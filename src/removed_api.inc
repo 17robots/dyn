@@ -2,7 +2,9 @@
    A use of one reports the hint instead of "no pub member". rename is set
    only when the replacement is the same module's member taking the same
    arguments, so `dyn fix` can swap the name and nothing else. module is
-   the SDK path the alias was imported from. */
+   the SDK path the alias was imported from. A member that moved to another
+   module goes in moved_apis below instead. Whole modules that moved or went
+   away are in removed_modules.inc. */
 typedef struct RemovedApi {
   const char *module, *member, *rename, *hint;
 } RemovedApi;
@@ -30,8 +32,6 @@ static const RemovedApi removed_apis[] = {
   {"std/mem", "ErrorKind", NULL, "arena pushes panic when the arena runs out; there is no error kind"},
   {"std/mem", "Allocation", NULL, "arena pushes panic when the arena runs out; use mem.push_bytes(arena, count)"},
   {"std/mem", "ArenaAllocation", NULL, "use mem.arena_alloc(block_size)"},
-  {"std/mem", "append", NULL, "use std/container/array: array.init(&items, arena), array.push(&items, value)"},
-  {"std/mem", "append_many", NULL, "use std/container/array: array.push_all(&items, values)"},
   {"std/mem", "append_grow", NULL, "use std/container/array, or std/bytes/builder for bytes"},
   {"std/mem", "append_many_grow", NULL, "use std/container/array, or builder.append_grow for bytes"},
   {"std/mem", "try_append", NULL, "use std/container/array; running out panics"},
@@ -98,16 +98,36 @@ static const RemovedApi removed_apis[] = {
   {"std/time", "DurationResult", NULL, "time.elapsed returns nanoseconds"},
   {"std/time", "DeadlineResult", NULL, "deadline functions return their values"},
   {"std/time", "ExpiredResult", NULL, "deadline functions return their values"},
+};
+
+/* Members that moved to another module: module.member is now
+   to_module's to_member. The message names the new module and member.
+   same_arguments says the new member takes the same arguments and means
+   the same, so `dyn fix` rewrites `old.member` to `new.to_member` and adds
+   `use "to_module"` when the file does not import it yet; without it the
+   hint says how the use changes and nothing is applied. module may be a
+   removed module (removed_modules.inc): a removed module's members still
+   get these. */
+typedef struct MovedApi {
+  const char *module, *member, *to_module, *to_member;
+  bool same_arguments;
+  const char *hint;
+} MovedApi;
+static const MovedApi moved_apis[] = {
   /* std/strings: byte searches live in std/bytes */
-  {"std/strings", "equal", NULL, "use bytes.equal(a, b) from std/bytes"},
-  {"std/strings", "compare", NULL, "use bytes.compare(a, b) from std/bytes"},
-  {"std/strings", "find", NULL, "use bytes.find(text, needle) from std/bytes; it returns the length when absent"},
-  {"std/strings", "find_byte", NULL, "use bytes.find_byte(text, byte) from std/bytes"},
-  {"std/strings", "contains", NULL, "use bytes.contains(text, needle) from std/bytes"},
-  {"std/strings", "starts_with", NULL, "use bytes.starts_with(text, prefix) from std/bytes"},
-  {"std/strings", "ends_with", NULL, "use bytes.ends_with(text, suffix) from std/bytes"},
+  {"std/strings", "equal", "std/bytes", "equal", true, NULL},
+  {"std/strings", "compare", "std/bytes", "compare", true, NULL},
+  {"std/strings", "find", "std/bytes", "find", true, NULL},
+  {"std/strings", "find_byte", "std/bytes", "find_byte", true, NULL},
+  {"std/strings", "contains", "std/bytes", "contains", true, NULL},
+  {"std/strings", "starts_with", "std/bytes", "starts_with", true, NULL},
+  {"std/strings", "ends_with", "std/bytes", "ends_with", true, NULL},
   /* std/bytes */
-  {"std/bytes", "Builder", NULL, "use builder.Builder from std/bytes/builder"},
+  {"std/bytes", "Builder", "std/bytes/builder", "Builder", false,
+   "make one with builder.from_buffer(storage) and grow it with builder.append_grow(arena, &b, bytes)"},
+  /* std/mem: growable arrays live in std/container/array */
+  {"std/mem", "append", "std/container/array", "push", false, "array.init(&items, arena), then array.push(&items, value)"},
+  {"std/mem", "append_many", "std/container/array", "push_all", false, "array.push_all(&items, values)"},
 };
 
 /* Names other languages use for std functions, and the Dyn function to use

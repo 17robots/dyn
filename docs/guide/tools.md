@@ -45,14 +45,34 @@ only a person or agent should apply it.
 With `--diagnostics json`, each diagnostic that has one carries
 `"fix": {"replacement", "path", "certain", "offset", "length", "range"}`:
 replace `length` bytes at byte `offset` of `path` with `replacement`. `range`
-gives the same span as lines and columns. A removed std or vendor function
+gives the same span as lines and columns. A fix may carry `"also":
+{"replacement", "offset", "length", "range"}`, a second edit in the same file
+that belongs to it: apply both or neither. A removed std or vendor function
 names its replacement in the message even when no fix is possible.
 
 `dyn fix` is also the migration tool between releases: run it on a project
-after upgrading, then work through what `check` still reports.
+after upgrading, then work through what `check` still reports. When a std
+module moves, `use` of the old path names the new one and `dyn fix` rewrites
+it, keeping the old name with an alias when the new path ends differently.
+Were `std/unicode/text` to move into `std/unicode`:
+
+```text
+main.dyn:1:5: error: module 'std/unicode/text' moved to 'std/unicode'; write use text "std/unicode" to keep the name 'text'
+ 1 | use "std/unicode/text"
+   |     ^~~~~~~~~~~~~~~~~~
+ fix: replace '"std/unicode/text"' with 'text "std/unicode"'
+```
+
+A member that moved to another module is rewritten with the `use` it needs
+when it takes the same arguments (`fix: replace 'strings.equal' with
+'bytes.equal', and insert 'use "std/bytes"' at 3:1`); otherwise the message
+names the new module and member. A removed module names what replaces it,
+and once nothing uses it `dyn fix` deletes its `use`. See
+[stability](stability.md#moving-std-modules).
 
 In an editor, `dyn lsp` publishes each fix in the diagnostic's `data.fix`
-(`range`, `newText`, `certain`) and offers it as a quick fix; a certain fix
+(`range`, `newText`, `certain`, and `also` with its own `range` and
+`newText`) and offers it as a quick fix that makes every edit; a certain fix
 is the preferred action.
 
 The compiler generates machine code directly for every target, in debug and

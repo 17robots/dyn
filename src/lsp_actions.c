@@ -395,16 +395,38 @@ static bool lsp_fix_actions(long id, const LspDocument *document, const char *ur
       if (!text[0]) snprintf(title, sizeof(title), "%s: delete", certain ? "Fix" : "Suggestion");
       else snprintf(title, sizeof(title), "%s: write '%.100s'", certain ? "Fix" : "Suggestion", text);
       char *escaped_title = json_escape(title, strlen(title));
-      if (escaped && escaped_title)
+      /* A second edit, such as the `use` line a moved member needs, goes in
+         the same workspace edit. */
+      const char *also = lsp_json_member(fix, "\"also\"");
+      if (also && also >= fix_end) also = NULL;
+      size_t also_line = 0, also_character = 0, also_end_line = 0, also_end_character = 0;
+      char *also_text = also ? json_string_after(also, "\"newText\"", 4096) : NULL;
+      char *escaped_also = NULL;
+      char second[1024] = "";
+      if (also_text && json_range_positions(also, &also_line, &also_character, &also_end_line, &also_end_character)) {
+        also_character = lsp_wire_column(document->text, also_line, also_character, true);
+        also_end_character = lsp_wire_column(document->text, also_end_line, also_end_character, true);
+        escaped_also = json_escape(also_text, strlen(also_text));
+        if (escaped_also)
+          lsp_bounded_printf(second, sizeof(second),
+              ",{\"range\":{\"start\":{\"line\":%zu,\"character\":%zu},"
+              "\"end\":{\"line\":%zu,\"character\":%zu}},\"newText\":\"%s\"}",
+              also_line, also_character, also_end_line, also_end_character, escaped_also);
+      }
+      /* Without its second edit the fix is not the fix. */
+      bool whole = !also || second[0];
+      if (escaped && escaped_title && whole)
         at += (size_t)lsp_bounded_printf(response + at, capacity - at,
             "%s{\"title\":\"%s\",\"kind\":\"quickfix\",\"isPreferred\":%s,"
             "\"edit\":{\"changes\":{\"%s\":[{\"range\":{\"start\":{\"line\":%zu,\"character\":%zu},"
-            "\"end\":{\"line\":%zu,\"character\":%zu}},\"newText\":\"%s\"}]}}}",
+            "\"end\":{\"line\":%zu,\"character\":%zu}},\"newText\":\"%s\"}%s]}}}",
             found ? "," : "", escaped_title, certain ? "true" : "false", uri,
-            line, character, end_line, end_character, escaped);
-      if (escaped && escaped_title) ++found;
+            line, character, end_line, end_character, escaped, second);
+      if (escaped && escaped_title && whole) ++found;
       free(escaped);
       free(escaped_title);
+      free(also_text);
+      free(escaped_also);
     }
     free(text);
     item = lsp_json_space(end);

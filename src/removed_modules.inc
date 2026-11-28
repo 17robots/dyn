@@ -1,0 +1,31 @@
+/* std and vendor modules that moved or were removed. A `use` of an old path
+   that no longer resolves reports what replaces it instead of "not found".
+
+   moved: the whole module moved, keeping its members and their arguments
+   (a merge into another module whose members keep their names counts too).
+   `dyn fix` rewrites the path in the `use`. When the last path segment
+   changes, so does the name the module binds, and the fix writes the old
+   name as an alias: `use "std/unicode/text"` becomes
+   `use text "std/unicode"`, and the rest of the file is unchanged. An alias
+   already written stays. hint is an optional note after the message.
+
+   moved NULL: the module was removed or split. hint names the module or
+   modules that replace it. Nothing is applied to the `use`, but its
+   members still get moved_apis and removed_apis hints (removed_api.inc),
+   and `dyn fix` applies the same-argument moves. Once nothing names the
+   module any more, `dyn fix` deletes the `use`.
+
+   Add a row in the change that moves or removes the module; the old path
+   must no longer exist in the SDK, or the row is never consulted.
+
+   Tests add rows without touching this table through DYN_TEST_MOVES (see
+   test_moves in module.c and tests/moved-modules.py). */
+typedef struct RemovedModule {
+  const char *path, *moved, *hint;
+} RemovedModule;
+static const RemovedModule removed_modules[] = {
+  {"std/errors", NULL, "its contents live in std/io (io.IoErr) and std/parse (parse.ParseErr)"},
+  {"std/fail", NULL, "fallible calls return T!io.IoErr from std/io; handle the result with try or catch"},
+  {"std/container/string_map", NULL, "use a std/container/hash slot table; see docs/migrations/containers.md"},
+  {"std/net/http/concurrent", NULL, "serve with std/net/http/evented and http.Routes(T)"},
+};

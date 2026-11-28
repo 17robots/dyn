@@ -782,7 +782,7 @@ bool lsp_publish_syntax(LspDocument *document) {
       char data[512];
       DynPoint fix_start = lsp_point(document, (uint32_t)fix.start), fix_end = lsp_point(document, (uint32_t)fix.end);
       lsp_fix_data(data, sizeof(data), fix.set, true, fix_start.row + 1, fix_start.column + 1, fix_end.row + 1,
-                   fix_end.column + 1, fix.replacement);
+                   fix_end.column + 1, fix.replacement, NULL);
       char *escaped = json_escape(message, strlen(message));
       DynPoint a = lsp_point(document, error->offset), b = lsp_point(document, end);
       if (a.row == b.row && a.column == b.column)

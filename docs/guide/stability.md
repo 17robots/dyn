@@ -65,3 +65,23 @@ not become stable merely because a cross-linked artifact exists.
 
 Upgrade notes for each release are in the [changelog](../../CHANGELOG.md), with
 longer guides under [migrations](../migrations/).
+
+## Moving std modules
+
+A std or vendor module that moves, merges into another or is removed keeps a
+row in the compiler's tables, so code written against the old layout gets an
+error that names the replacement, and `dyn fix` migrates what is mechanical:
+
+| Change | Table row | `check` says | `dyn fix` |
+| --- | --- | --- | --- |
+| Module moved, or merged into one whose members keep their names | `src/removed_modules.inc`: `{"std/old", "std/new", hint}` | `module 'std/old' moved to 'std/new'` | Rewrites the `use` path. When the last segment changes it writes the old name as an alias (`use text "std/unicode"`), so the file's references are unchanged; an alias already written stays |
+| Module removed or split | `{"std/old", NULL, "use std/a or std/b"}` | `module 'std/old' was removed: use std/a or std/b` | Nothing while the module is still named; its members get the rows below. Deletes the `use` once nothing names it |
+| Member moved to another module, same arguments | `src/removed_api.inc` `moved_apis`: `{"std/old", "member", "std/new", "name", true, NULL}` | `'old.member' moved to std/new: write new.name` | Rewrites `old.member` to `new.name` and adds `use "std/new"` when the file lacks it; a hint only if that name already means something else in the file |
+| Member moved, arguments differ | `{..., false, "how the call changes"}` | `'old.member' moved to std/new as new.name: how the call changes` | Nothing |
+| Member renamed in its module, or removed | `removed_apis` (`rename` for a same-argument rename) | `'old.member' was removed: hint` | Applies the rename |
+
+The change that moves a module adds its rows, records the move in the
+changelog with the old and new paths, and runs `dyn fix` over the repository's
+own examples and tests. A row is consulted only when the old path no longer
+resolves, so rows are added together with the move itself. The language server
+reports the same errors and offers each fix as one quick fix.

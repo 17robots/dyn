@@ -15,6 +15,10 @@ typedef struct {
   bool has_fix, fix_certain;
   unsigned fix_line, fix_column, fix_end_line, fix_end_column;
   char replacement[96];
+  /* The fix's second edit, when has_also. */
+  bool has_also;
+  unsigned also_line, also_column, also_end_line, also_end_column;
+  char also[96];
 } DynAnalysisDiagnostic;
 typedef struct {
   DynAnalysisDiagnostic *items;

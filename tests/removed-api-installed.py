@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Removed-API hints and their dyn fix renames work from an installed SDK,
-where std lives in share/dyn/<module> rather than std/<module>."""
+where std lives in share/dyn/<module> rather than std/<module>: same-module
+renames, members moved to another module, and removed modules."""
 import os
 from pathlib import Path
 import subprocess
@@ -35,4 +36,13 @@ with tempfile.TemporaryDirectory(prefix='dyn-removed-installed-') as temporary:
     fixed = subprocess.run([str(dyn), 'fix', str(project)], env=env, capture_output=True, text=True, timeout=60)
     text = (project / 'main.dyn').read_text()
     assert 'mem.push_bytes(arena, 4)' in text and fixed.returncode == 0, (fixed.stdout, fixed.stderr, text)
-print('PASS removed API from an installed SDK: hint and dyn fix rename')
+    (project / 'main.dyn').write_text('use "std/strings"\nuse "std/errors"\n\nfn main() {\n'
+                                      '  _ = strings.equal("a", "b")\n}\n')
+    checked = subprocess.run([str(dyn), 'check', str(project)], env=env, capture_output=True, text=True, timeout=60)
+    assert "module 'std/errors' was removed: its contents live in std/io" in checked.stderr, checked.stderr
+    assert "'strings.equal' moved to std/bytes: write bytes.equal" in checked.stderr, checked.stderr
+    fixed = subprocess.run([str(dyn), 'fix', str(project)], env=env, capture_output=True, text=True, timeout=60)
+    text = (project / 'main.dyn').read_text()
+    assert text == ('use "std/strings"\nuse "std/bytes"\n\nfn main() {\n  _ = bytes.equal("a", "b")\n}\n') and \
+        fixed.returncode == 0, (fixed.stdout, fixed.stderr, text)
+print('PASS removed API from an installed SDK: hints, dyn fix renames and moves, removed modules')

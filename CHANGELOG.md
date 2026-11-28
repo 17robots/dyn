@@ -149,6 +149,26 @@ Nothing to migrate; every change below is additive or internal.
   `std/slice` and `std/bytes` (`mem.copy` and `mem.move` still panic on a short destination where
   the `slice` versions truncate).
 - `std/semver` is now core: it no longer imports `std/io`.
+- `use` of a std module that moved or was removed names its replacement
+  instead of "not found in the selected Dyn SDK": `module 'std/errors' was
+  removed: its contents live in std/io (io.IoErr) and std/parse
+  (parse.ParseErr)`. Once a removed module is no longer named, `dyn fix`
+  deletes its `use`. For a module that moved, `dyn fix` rewrites the path and
+  keeps the old name as an alias when the new path ends differently
+  (`use "std/unicode/text"` becomes `use text "std/unicode"`). `dyn docs`
+  on an old path says the same. The tables
+  are `src/removed_modules.inc` and `moved_apis` in `src/removed_api.inc`;
+  see [stability](docs/guide/stability.md#moving-std-modules) for how the
+  coming std moves are announced.
+- A std member that moved to another module names its new home:
+  `'strings.equal' moved to std/bytes: write bytes.equal`. `dyn fix`
+  rewrites the call and adds `use "std/bytes"` when it takes the same
+  arguments; `mem.append` and `mem.append_many` (now `array.push` and
+  `array.push_all` in `std/container/array`) and `bytes.Builder` only hint.
+- A fix can carry a second edit in the same file: `--diagnostics json` adds
+  `"also": {replacement, offset, length, range}` to `fix`, text output
+  appends `, and insert '...' at L:C`, and `dyn lsp` adds `also` to
+  `data.fix` and applies both edits in one quick fix.
 
 ## 0.1.0-preview.47
 
