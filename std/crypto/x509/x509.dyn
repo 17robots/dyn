@@ -390,11 +390,6 @@ fn extensions(element: der.Element, view: *View) Reason {
   }
   return Reason.None
 }
-fn reason_text(reason: Reason) []const u8 {
-  if reason == Reason.UnsupportedAlgorithm { return "unsupported algorithm" }
-  if reason == Reason.UnsupportedExtension { return "unsupported critical extension" }
-  return "malformed certificate"
-}
 // All returned slices borrow the original DER, including the envelope. A
 // certificate it cannot read fails with its Reason: UnsupportedAlgorithm,
 // UnsupportedExtension (a critical one), or Malformed for any other defect.

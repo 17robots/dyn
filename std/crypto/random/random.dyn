@@ -1,7 +1,5 @@
-use crypto_core "std/crypto/core"
-
 // Fills destination with cryptographically secure random bytes. A target with
 // no random source fails with Unsupported, a failing source with System.
 pub fn fill(destination: []u8) ! {
-  try crypto_core.secure_random(destination)
+  try native_fill(destination)
 }

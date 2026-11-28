@@ -93,7 +93,8 @@ for index in range(16):
  s+=' curve('+','.join(map(literal,[key,peer_public,public,shared]))+')\n'
 s+=''' key: [32]u8
  output: [96]u8
- check(exchange_x25519_public_fails(output[..],output[64..96]))
+ check(!exchange_x25519_public_fails(output[..],output[64..96]))
+ check(exchange_x25519_public_fails(output[..31],key[..]))
  check(signature_ed25519_sign_fails(output[..],output[80..81],key[..]))
  check(signature_ed25519_public_fails(output[..31],key[..]))
  identity: [32]u8

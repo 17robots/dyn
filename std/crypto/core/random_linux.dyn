@@ -1,12 +1,7 @@
 #target(kernel: linux)
-use "std/os/linux/sys"
-// Linux getrandom, filling all of destination; fails when the source fails.
+use random "std/crypto/random"
+// std/crypto/random.fill: cryptographically secure random bytes. The
+// operating system code lives there; this name stays for existing callers.
 pub fn secure_random(destination: []u8) ! {
-  total: usize = 0
-  for total < destination.len {
-    got := #syscall(sys.Getrandom, &destination[total], destination.len - total, 0)
-    if got == -4 { } else if got <= 0 {
-      fail
-    } else { total += #cast(usize, got) }
-  }
+  try random.fill(destination)
 }

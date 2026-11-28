@@ -1,5 +1,7 @@
 // Private implementation shared by the public algorithm modules.
 // The algorithms' + and << are mod 2^32: they are written inside #wrapping.
+use bytes "std/bytes"
+
 fn rotr(x: u32, n: u32) u32 {
   return (x >> n) | #wrapping(x << (32 - n))
 }
@@ -279,3 +281,23 @@ pub fn equal_constant_time(left: []const u8, right: []const u8) bool {
   return difference == 0
 }
 
+// The argument checks of a caller-storage AEAD seal or open: a 32-byte key, a
+// nonce of nonce_min to nonce_max bytes, at most input_max payload bytes and
+// aad_max additional bytes, a 16-byte tag and output as long as input. Output
+// may be exactly input, for in-place use, and must not otherwise overlap input,
+// aad, key, nonce or tag. A seal writes the tag too, so with sealing the tag
+// must not overlap input, aad, key or nonce either.
+pub fn aead_valid(sealing: bool, output: []const u8, tag: []const u8, input: []const u8, aad: []const u8, key: []const u8, nonce: []const u8, nonce_min: usize, nonce_max: usize, input_max: u64, aad_max: u64) bool {
+  if key.len != 32 || nonce.len < nonce_min || nonce.len > nonce_max || output.len != input.len || tag.len != 16 ||
+    #cast(u64, input.len) > input_max || #cast(u64, aad.len) > aad_max {
+    return false
+  }
+  if bytes.overlaps(output, key) || bytes.overlaps(output, nonce) || bytes.overlaps(output, aad) || bytes.overlaps(output, tag) {
+    return false
+  }
+  if bytes.overlaps(output, input) && #cast(rawptr, &output[0]) != #cast(rawptr, &input[0]) { return false }
+  if sealing && (bytes.overlaps(tag, input) || bytes.overlaps(tag, aad) || bytes.overlaps(tag, key) || bytes.overlaps(tag, nonce)) {
+    return false
+  }
+  return true
+}
