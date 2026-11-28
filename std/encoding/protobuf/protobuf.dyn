@@ -21,62 +21,67 @@ fn ended(state: *Reader, offset: usize) Field {
   state.ended = true
   return Field{}
 }
-// Ends the reader for good and returns its failure.
-fn failed(state: *Reader, offset: usize, kind: Problem) parse.ParseErr {
+// Ends the reader for good and returns its failure, err.
+fn failed(state: *Reader, err: parse.ParseErr) parse.ParseErr {
   state.failed = true
-  state.error_kind = kind
-  state.error_offset = offset
-  _ = ended(state, offset)
-  return problem_err(kind, offset)
+  state.error_offset = parse.offset(err)
+  state.error_kind = Problem.Invalid
+  case err {
+    .TooLarge(_) => { state.error_kind = Problem.TooLarge }
+    _ => {}
+  }
+  _ = ended(state, state.error_offset)
+  return err
 }
-fn problem_err(kind: Problem, offset: usize) parse.ParseErr {
-  if kind == Problem.TooLarge { return parse.ParseErr.TooLarge(offset) }
-  return parse.ParseErr.Invalid(offset)
+// The failure a failed reader keeps returning.
+fn kept(state: *const Reader) parse.ParseErr {
+  if state.error_kind == Problem.TooLarge { return parse.ParseErr.TooLarge(state.error_offset) }
+  return parse.ParseErr.Invalid(state.error_offset)
 }
 // The next field. Malformed input fails with Invalid at its offset, groups
 // nested past 64 levels with TooLarge.
 pub fn next(state: *Reader) Field!parse.ParseErr {
-  if state.failed { fail failed(state, state.error_offset, state.error_kind) }
+  if state.failed { fail failed(state, kept(state)) }
   if state.offset == state.source.len {
-    if state.depth != 0 { fail failed(state, state.offset, Problem.Invalid) }
+    if state.depth != 0 { fail failed(state, parse.ParseErr.Invalid(state.offset)) }
     return ended(state, state.offset)
   }
   start := state.offset
   key := binary.uleb128_decode(state.source[start..])
   if !key.valid || (key.value >> 3) == 0 || (key.value >> 3) > 536870911 || (key.value & 7) > 5 {
-    fail failed(state, start, Problem.Invalid)
+    fail failed(state, parse.ParseErr.Invalid(start))
   }
   at := start + key.consumed
   wire := #cast(u8, key.value & 7)
   field := Field{ number: #cast(u32, key.value >> 3), wire: enums.from_int<Wire>(#cast(u64, wire)) }
   if field.wire == Wire.Varint {
     value := binary.uleb128_decode(state.source[at..])
-    if !value.valid { fail failed(state, at, Problem.Invalid) }
+    if !value.valid { fail failed(state, parse.ParseErr.Invalid(at)) }
     field.value = value.value
     at += value.consumed
   } else if field.wire == Wire.Fixed64 {
-    if state.source.len - at < 8 { fail failed(state, at, Problem.Invalid) }
+    if state.source.len - at < 8 { fail failed(state, parse.ParseErr.Invalid(at)) }
     field.value = binary.load_u64_le(state.source[at..at + 8])
     at += 8
   } else if field.wire == Wire.Fixed32 {
-    if state.source.len - at < 4 { fail failed(state, at, Problem.Invalid) }
+    if state.source.len - at < 4 { fail failed(state, parse.ParseErr.Invalid(at)) }
     field.value = binary.load_u32_le(state.source[at..at + 4])
     at += 4
   } else if field.wire == Wire.Bytes {
     length := binary.uleb128_decode(state.source[at..])
-    if !length.valid { fail failed(state, at, Problem.Invalid) }
+    if !length.valid { fail failed(state, parse.ParseErr.Invalid(at)) }
     at += length.consumed
-    if length.value > (state.source.len - at) { fail failed(state, at, Problem.Invalid) }
+    if length.value > (state.source.len - at) { fail failed(state, parse.ParseErr.Invalid(at)) }
     count := #cast(usize, length.value)
     field.bytes = state.source[at..at + count]
     at += count
   } else if field.wire == Wire.StartGroup {
-    if state.depth == state.groups.len { fail failed(state, start, Problem.TooLarge) }
+    if state.depth == state.groups.len { fail failed(state, parse.ParseErr.TooLarge(start)) }
     state.groups[state.depth] = field.number
     state.depth += 1
   } else {
     if state.depth == 0 || state.groups[state.depth - 1] != field.number {
-      fail failed(state, start, Problem.Invalid)
+      fail failed(state, parse.ParseErr.Invalid(start))
     }
     state.depth -= 1
   }
@@ -93,48 +98,46 @@ pub fn unzigzag(value: u64) i64 {
 fn key(field: Field) u64 {
   return (#cast(u64, field.number) << 3) | #cast(u64, field.wire)
 }
-// A schema-free wire encoder. Fixed fields retain their raw bits, so floating
-// types use bitcast. bytes represent strings, packed fields or nested messages.
-// Encode error offsets are field indexes. Inputs must remain alive and must not
-// borrow unused output-arena storage. No schema, reflection or generated code.
-// Fails, writing nothing, with Invalid (TooLarge past 64 levels or past
-// usize) at the index of the offending field.
-pub fn encode(arena: *mem.Arena, fields: []const Field) []u8!parse.ParseErr {
+// The encoded size of fields. Fails with Invalid (TooLarge past 64 levels
+// or past usize) at the index of the offending field.
+pub fn encoded_size(fields: []const Field) usize!parse.ParseErr {
   size: usize = 0
   groups: [64]u32
   depth: usize = 0
   for i in 0..fields.len {
     field := fields[i]
-    if field.number == 0 || field.number > 536870911 { fail problem_err(Problem.Invalid, i) }
+    if field.number == 0 || field.number > 536870911 { fail parse.ParseErr.Invalid(i) }
     extra := binary.uleb128_size(key(field))
     if field.wire == Wire.Varint {
       extra += binary.uleb128_size(field.value)
     } else if field.wire == Wire.Fixed32 {
-      if field.value > 0xffffffff { fail problem_err(Problem.Invalid, i) }
+      if field.value > 0xffffffff { fail parse.ParseErr.Invalid(i) }
       extra += 4
     } else if field.wire == Wire.Fixed64 {
       extra += 8
     } else if field.wire == Wire.Bytes {
       length_size := binary.uleb128_size(field.bytes.len)
-      if field.bytes.len > #max(usize) - extra - length_size {
-        fail problem_err(Problem.TooLarge, i)
-      }
+      if field.bytes.len > #max(usize) - extra - length_size { fail parse.ParseErr.TooLarge(i) }
       extra += length_size + field.bytes.len
     } else if field.wire == Wire.StartGroup {
-      if depth == groups.len { fail problem_err(Problem.TooLarge, i) }
+      if depth == groups.len { fail parse.ParseErr.TooLarge(i) }
       groups[depth] = field.number
       depth += 1
     } else if field.wire == Wire.EndGroup {
-      if depth == 0 || groups[depth - 1] != field.number { fail problem_err(Problem.Invalid, i) }
+      if depth == 0 || groups[depth - 1] != field.number { fail parse.ParseErr.Invalid(i) }
       depth -= 1
     } else {
-      fail problem_err(Problem.Invalid, i)
+      fail parse.ParseErr.Invalid(i)
     }
-    if extra > #max(usize) - size { fail problem_err(Problem.TooLarge, i) }
+    if extra > #max(usize) - size { fail parse.ParseErr.TooLarge(i) }
     size += extra
   }
-  if depth != 0 { fail problem_err(Problem.Invalid, fields.len) }
-  output := mem.push_array<u8>(arena, size)
+  if depth != 0 { fail parse.ParseErr.Invalid(fields.len) }
+  return size
+}
+
+// Writes checked fields, which take exactly output.len bytes.
+fn write_fields(output: []u8, fields: []const Field) {
   at: usize = 0
   for field in fields {
     at += binary.uleb128_encode(output[at..], key(field)).len
@@ -152,5 +155,29 @@ pub fn encode(arena: *mem.Arena, fields: []const Field) []u8!parse.ParseErr {
       at += field.bytes.len
     }
   }
+}
+
+// Encodes fields at the start of destination; the encoded bytes. Fails like
+// encoded_size, writing nothing. A destination shorter than encoded_size
+// panics.
+pub fn encode_into(destination: []u8, fields: []const Field) []u8!parse.ParseErr {
+  size := try encoded_size(fields)
+  if destination.len < size {
+    #panic("protobuf: destination too small")
+  }
+  write_fields(destination[..size], fields)
+  return destination[..size]
+}
+
+// A schema-free wire encoder. Fixed fields retain their raw bits, so floating
+// types use bitcast. bytes represent strings, packed fields or nested messages.
+// Encode error offsets are field indexes. Inputs must remain alive and must not
+// borrow unused output-arena storage. No schema, reflection or generated code.
+// Fails, writing nothing, with Invalid (TooLarge past 64 levels or past
+// usize) at the index of the offending field.
+pub fn encode(arena: *mem.Arena, fields: []const Field) []u8!parse.ParseErr {
+  size := try encoded_size(fields)
+  output := mem.push_array<u8>(arena, size)
+  write_fields(output, fields)
   return output
 }

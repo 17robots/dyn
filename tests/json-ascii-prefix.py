@@ -56,7 +56,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-json-prefix-') as tmp:
  run([os.environ.get('CC','cc'),'-O2','-ffreestanding','-fno-stack-protector','-c',w/'oracle.c','-o',w/'oracle.o'])
  for variant,relative,import_path in [('compact','std/encoding/json/read/read.dyn','std/encoding/json/read'),('mutable','std/encoding/json/json.dyn','std/encoding/json')]:
   module=sdk/relative
-  with module.open('a') as f:f.write('\npub fn test_prefix(source:[]const u8) usize { return ascii_string_prefix(source) }\n')
+  with module.open('a') as f:f.write('\npub fn test_prefix(source:[]const u8) usize { return scan.text_prefix(source) }\n')
   (project/'main.dyn').write_text(SOURCE.replace('std/encoding/json/read',import_path))
   for mode in ('ssa','tree'):
    env=dict(os.environ,DYN_SDK=str(sdk),DYN_NO_SSA='0' if mode=='ssa' else '1')

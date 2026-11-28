@@ -1,6 +1,10 @@
-// The JSON string scanners' fast path, shared by std/encoding/json and
-// std/encoding/json/read: x86-64 runs an SSE2 routine in the runtime, other
-// targets the loop below.
+// The JSON lexer shared by std/encoding/json and std/encoding/json/read:
+// whitespace, literals, number syntax, string bodies and their escapes. Each
+// parser keeps its own storage; nothing here allocates. Offsets are byte
+// offsets into source. x86-64 finds the end of plain string text with an
+// SSE2 routine in the runtime, other targets with the loop below.
+use parse "std/parse"
+use utf8 "std/unicode/utf8"
 
 // How many bytes start source before the first one a JSON string scanner
 // must look at: a byte below 32, at or above 128, '"' or '\\'.
@@ -14,4 +18,215 @@ fn text_prefix_bytes(source: []const u8) usize {
     if byte < 32 || byte >= 128 || byte == '"' || byte == '\\' { return i }
   }
   return source.len
+}
+
+// The offset of the first byte at or after at that is not JSON whitespace
+// (space, tab, line feed, carriage return), or source.len.
+pub fn skip_space(source: []const u8, at: usize) usize {
+  offset := at
+  for offset < source.len {
+    byte := source[offset]
+    if byte != ' ' && byte != '\n' && byte != '\r' && byte != '\t' { break }
+    offset += 1
+  }
+  return offset
+}
+
+// Whether source holds word at offset at.
+pub fn literal(source: []const u8, at: usize, word: []const u8) bool {
+  if at > source.len || word.len > source.len - at { return false }
+  for i in 0..word.len {
+    if source[at + i] != word[i] { return false }
+  }
+  return true
+}
+
+// What number found: Invalid syntax, an Integer whose magnitude fits u64
+// (negative or not), or any other valid number, Real.
+pub enum Form { Invalid, Integer, Real }
+
+// A number scanned by number. end is where it ends, or, for Invalid, where
+// its syntax broke. For an Integer, magnitude is its absolute value and
+// negative says whether it had a '-'.
+pub struct Number { end: usize, magnitude: u64, negative: bool, form: Form }
+
+// The JSON number that starts at at: an optional '-', an integer without
+// leading zeros, an optional fraction and an optional exponent.
+pub fn number(source: []const u8, at: usize) Number {
+  offset := at
+  negative := false
+  if offset < source.len && source[offset] == '-' {
+    negative = true
+    offset += 1
+  }
+  if offset >= source.len { return Number{ end: offset, form: .Invalid } }
+  byte := source[offset]
+  form := Form.Integer
+  magnitude: u64 = 0
+  if byte == '0' {
+    offset += 1
+  } else {
+    if byte < '1' || byte > '9' { return Number{ end: offset, form: .Invalid } }
+    for offset < source.len {
+      byte = source[offset]
+      if byte < '0' || byte > '9' { break }
+      digit := #cast(u64, byte - '0')
+      if magnitude > 1844674407370955161 || (magnitude == 1844674407370955161 && digit > 5) {
+        form = .Real
+      } else if form == .Integer {
+        magnitude = magnitude * 10 + digit
+      }
+      offset += 1
+    }
+  }
+  if offset < source.len && source[offset] == '.' {
+    form = .Real
+    offset += 1
+    begin := offset
+    for offset < source.len && source[offset] >= '0' && source[offset] <= '9' {
+      offset += 1
+    }
+    if offset == begin { return Number{ end: offset, form: .Invalid } }
+  }
+  if offset < source.len && (source[offset] == 'e' || source[offset] == 'E') {
+    form = .Real
+    offset += 1
+    if offset < source.len && (source[offset] == '+' || source[offset] == '-') {
+      offset += 1
+    }
+    begin := offset
+    for offset < source.len && source[offset] >= '0' && source[offset] <= '9' {
+      offset += 1
+    }
+    if offset == begin { return Number{ end: offset, form: .Invalid } }
+  }
+  return Number{ end: offset, magnitude: magnitude, negative: negative, form: form }
+}
+
+// A string body scanned by string_body: end is the offset of its closing
+// quote, or source.len when the string is malformed (no closing quote, a
+// byte below 32, a backslash at its end or invalid UTF-8). escape is the
+// offset of its first backslash, or end when it has none; unescape and
+// escapes_valid check the escapes.
+pub struct Body { end: usize, escape: usize }
+
+// The body of the string whose opening quote ends just before start.
+pub fn string_body(source: []const u8, start: usize) Body {
+  end := start
+  if start < source.len {
+    end += text_prefix(source[start..])
+  }
+  escape := source.len
+  ascii := true
+  for end < source.len {
+    byte := source[end]
+    if byte == '"' { break }
+    if byte >= 128 {
+      ascii = false
+    }
+    if byte == '\\' {
+      if escape == source.len {
+        escape = end
+      }
+      end += 1
+      if end >= source.len { return Body{ end: source.len, escape: source.len } }
+      byte = source[end]
+      if byte >= 128 {
+        ascii = false
+      }
+    }
+    if byte < 32 { return Body{ end: source.len, escape: source.len } }
+    end += 1
+  }
+  if end >= source.len || (!ascii && !utf8.valid(source[start..end])) {
+    return Body{ end: source.len, escape: source.len }
+  }
+  if escape == source.len {
+    escape = end
+  }
+  return Body{ end: end, escape: escape }
+}
+
+// The four hex digits at at, or 0x10000 when one is not a hex digit.
+fn hex4(body: []const u8, at: usize) u32 {
+  code: u32 = 0
+  for i in 0..4 {
+    part := parse.digit_value(body[at + i])
+    if part >= 16 { return 0x10000 }
+    code = code * 16 + part
+  }
+  return code
+}
+
+// The byte a one-character escape stands for, or 0 for one JSON lacks.
+fn simple_escape(escaped: u8) u8 {
+  if escaped == '"' || escaped == '\\' || escaped == '/' { return escaped }
+  if escaped == 'b' { return 8 }
+  if escaped == 'f' { return 12 }
+  if escaped == 'n' { return '\n' }
+  if escaped == 'r' { return '\r' }
+  if escaped == 't' { return '\t' }
+  return 0
+}
+
+// Whether every escape in body is one JSON's grammar allows: a \u escape
+// needs four hex digits, but may name a lone surrogate.
+pub fn escapes_valid(body: []const u8) bool {
+  at: usize = 0
+  for at < body.len {
+    if body[at] != '\\' {
+      at += 1
+      continue
+    }
+    if at + 1 >= body.len { return false }
+    escaped := body[at + 1]
+    at += 2
+    if escaped == 'u' {
+      if body.len - at < 4 || hex4(body, at) == 0x10000 { return false }
+      at += 4
+    } else if simple_escape(escaped) == 0 { return false }
+  }
+  return true
+}
+
+// Decodes the escapes in body, a string body without its quotes, into
+// output and returns the decoded length. output may be body's own storage:
+// decoding never writes ahead of what it has read. A malformed escape, or a
+// \u escape naming a surrogate that is not paired, fails. output must be at
+// least body.len long.
+pub fn unescape(output: []u8, body: []const u8) usize! {
+  source_at: usize = 0
+  output_at: usize = 0
+  for source_at < body.len {
+    byte := body[source_at]
+    source_at += 1
+    if byte != '\\' {
+      output[output_at] = byte
+      output_at += 1
+      continue
+    }
+    if source_at >= body.len { fail }
+    escaped := body[source_at]
+    source_at += 1
+    if escaped != 'u' {
+      decoded := simple_escape(escaped)
+      if decoded == 0 { fail }
+      output[output_at] = decoded
+      output_at += 1
+      continue
+    }
+    if body.len - source_at < 4 { fail }
+    code := hex4(body, source_at)
+    if code == 0x10000 { fail }
+    source_at += 4
+    if code >= 0xd800 && code <= 0xdbff {
+      if body.len - source_at < 6 || body[source_at] != '\\' || body[source_at + 1] != 'u' { fail }
+      low := hex4(body, source_at + 2)
+      if low < 0xdc00 || low > 0xdfff { fail }
+      source_at += 6
+      code = 0x10000 + (code - 0xd800) * 1024 + low - 0xdc00
+    } else if code >= 0xdc00 && code <= 0xdfff { fail }
+    output_at += utf8.encode(output[output_at..], code)
+  }
+  return output_at
 }

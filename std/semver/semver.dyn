@@ -1,5 +1,4 @@
 use parse "std/parse"
-use io "std/io"
 // Semantic Versioning 2.0 values. Prerelease/build slices borrow input.
 
 pub struct Version {

@@ -1,20 +1,16 @@
 // Number parsing shared by the parsers and decoders, and ParseErr, the
-// failure every parser and decoder reports.
+// failure every parser and decoder reports. parse, valid and parse_base, for
+// any integer type, f32, f64 and bool, are in number.dyn.
 
 // Whole text as a decimal u64: one or more ASCII digits, nothing else.
 // Invalid at the first bad byte (0 for empty text); TooLarge past the u64
 // range.
 pub fn u64_decimal(text: []const u8) u64!ParseErr {
   if text.len == 0 { fail ParseErr.Invalid(0) }
-  value: u64 = 0
-  for i in 0..text.len {
-    byte := text[i]
-    if byte < '0' || byte > '9' { fail ParseErr.Invalid(i) }
-    digit := #cast(u64, byte - '0')
-    if value > (18446744073709551615 - digit) / 10 { fail ParseErr.TooLarge(i) }
-    value = value * 10 + digit
-  }
-  return value
+  scanned := digits(text, 10)
+  if scanned.overflow { fail ParseErr.TooLarge(scanned.stop) }
+  if scanned.stop != text.len { fail ParseErr.Invalid(scanned.stop) }
+  return scanned.value
 }
 
 // Whole text as a decimal i64 with an optional leading '-'.

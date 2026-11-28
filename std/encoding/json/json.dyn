@@ -1,8 +1,6 @@
 use parse "std/parse"
 use memory "std/mem"
-use strings "std/strings"
 use stream "std/io"
-use utf8 "std/unicode/utf8"
 use "std/bytes"
 use "std/encoding/json/scan"
 
@@ -102,111 +100,32 @@ fn append(parent: *Value, child: *Value) {
   parent.last = child
 }
 
-fn whitespace(byte: u8) bool {
-  return byte == ' ' || byte == '\n' || byte == '\r' || byte == '\t'
-}
-fn digit(byte: u8) bool {
-  return byte >= '0' && byte <= '9'
-}
-fn hex(byte: u8) bool {
-  return digit(byte) || (byte >= 'a' && byte <= 'f') || (byte >= 'A' && byte <= 'F')
-}
-
-fn hex_value(byte: u8) usize {
-  if byte >= '0' && byte <= '9' { return (byte - '0') }
-  if byte >= 'a' && byte <= 'f' { return #cast(usize, (byte - 'a')) + 10 }
-  if byte >= 'A' && byte <= 'F' { return #cast(usize, (byte - 'A')) + 10 }
-  return 16
-}
-
-fn utf8_byte(value: usize, marker: u8) u8 {
-  converted: u8 = #cast(u8, value)
-  return converted | marker
-}
-
 fn skip(cursor: *Cursor) {
-  source := cursor.source
-  at := cursor.at
-  for at < source.len {
-    byte := source[at]
-    if byte != ' ' && byte != '\n' && byte != '\r' && byte != '\t' { break }
-    at += 1
-  }
-  cursor.at = at
+  cursor.at = scan.skip_space(cursor.source, cursor.at)
 }
 
 fn literal(cursor: *Cursor, content: []const u8) bool {
-  if cursor.at + content.len > cursor.source.len { return false }
-  for i in 0..content.len {
-    if cursor.source[cursor.at + i] != content[i] { return false }
-  }
+  if !scan.literal(cursor.source, cursor.at, content) { return false }
   cursor.at += content.len
   return true
 }
 
+// Moves past a string whose escapes follow JSON's grammar.
 fn string(cursor: *Cursor) bool {
   if cursor.at >= cursor.source.len || cursor.source[cursor.at] != '"' { return false }
-  cursor.at += 1
-  for cursor.at < cursor.source.len {
-    byte := cursor.source[cursor.at]
-    cursor.at += 1
-    if byte == '"' { return true }
-    if byte < 32 { return false }
-    if byte >= 128 {
-      decoded := utf8.decode(cursor.source, cursor.at - 1)
-      if !decoded.valid { return false }
-      cursor.at += decoded.width - 1
-    }
-    if byte == '\\' {
-      if cursor.at >= cursor.source.len { return false }
-      escaped := cursor.source[cursor.at]
-      cursor.at += 1
-      if escaped == 'u' {
-        for count in 0..4 {
-          if cursor.at >= cursor.source.len || !hex(cursor.source[cursor.at]) { return false }
-          cursor.at += 1
-        }
-      } else if escaped != '"' && escaped != '\\' && escaped != '/' && escaped != 'b' && escaped != 'f' && escaped != 'n' && escaped != 'r' && escaped != 't' {
-        return false
-      }
-    }
-  }
-  return false
+  start := cursor.at + 1
+  body := scan.string_body(cursor.source, start)
+  if body.end == cursor.source.len { return false }
+  if body.escape != body.end && !scan.escapes_valid(cursor.source[body.escape..body.end]) { return false }
+  cursor.at = body.end + 1
+  return true
 }
 
+// Moves past a number, or to where its syntax breaks.
 fn number(cursor: *Cursor) bool {
-  if cursor.at < cursor.source.len && cursor.source[cursor.at] == '-' {
-    cursor.at += 1
-  }
-  if cursor.at >= cursor.source.len { return false }
-  if cursor.source[cursor.at] == '0' {
-    cursor.at += 1
-  } else {
-    if cursor.source[cursor.at] < '1' || cursor.source[cursor.at] > '9' { return false }
-    for cursor.at < cursor.source.len && (cursor.source[cursor.at] >= '0' && cursor.source[cursor.at] <= '9') {
-      cursor.at += 1
-    }
-  }
-  if cursor.at < cursor.source.len && cursor.source[cursor.at] == '.' {
-    cursor.at += 1
-    exponent_start := cursor.at
-    for cursor.at < cursor.source.len && (cursor.source[cursor.at] >= '0' && cursor.source[cursor.at] <= '9') {
-      cursor.at += 1
-    }
-    if cursor.at == exponent_start { return false }
-  }
-  if cursor.at < cursor.source.len && (cursor.source[cursor.at] == 'e' || cursor.source[cursor.at] == 'E') {
-    cursor.at += 1
-    if cursor.at < cursor.source.len && (cursor.source[cursor.at] == '+' || cursor.source[cursor.at] == '-') {
-      cursor.at += 1
-    }
-    start := cursor.at
-    for cursor.at < cursor.source.len && (cursor.source[cursor.at] >= '0' && cursor.source[cursor.at] <= '9') {
-      cursor.at += 1
-    }
-    if cursor.at == start { return false }
-  }
-  return true
+  scanned := scan.number(cursor.source, cursor.at)
+  cursor.at = scanned.end
+  return scanned.form != scan.Form.Invalid
 }
 
 const MaximumDepth: usize = 256
@@ -274,190 +193,39 @@ pub fn valid(source: []const u8) bool {
   return cursor.at == source.len
 }
 
-fn write_string_into(destination: []u8, source: []const u8) []u8 {
-  if destination.len < 2 || !utf8.valid(source) { return destination[..0] }
-  at: usize = 0
-  destination[at] = '"'
-  at += 1
-  for byte in source {
-    escaped: u8 = 0
-    if byte == '"' {
-      escaped = '"'
-    } else if byte == '\\' {
-      escaped = '\\'
-    } else if byte == '\n' {
-      escaped = 'n'
-    } else if byte == '\r' {
-      escaped = 'r'
-    } else if byte == '\t' {
-      escaped = 't'
-    } else if byte == 8 {
-      escaped = 'b'
-    } else if byte == 12 {
-      escaped = 'f'
-    }
-    if escaped != 0 {
-      if at + 2 >= destination.len { return destination[..0] }
-      destination[at] = '\\'
-      destination[at + 1] = escaped
-      at += 2
-    } else {
-      if byte < 32 {
-        if destination.len - at <= 6 { return destination[..0] }
-        digits := "0123456789abcdef"
-        destination[at] = '\\'
-        destination[at + 1] = 'u'
-        destination[at + 2] = '0'
-        destination[at + 3] = '0'
-        destination[at + 4] = digits[(byte >> 4)]
-        destination[at + 5] = digits[(byte & 15)]
-        at += 6
-        continue
-      }
-      if at + 1 >= destination.len { return destination[..0] }
-      destination[at] = byte
-      at += 1
-    }
-  }
-  destination[at] = '"'
-  return destination[..at + 1]
-}
-
-fn failed_string(cursor: *Cursor) []const u8 {
-  if !cursor.failed {
-    cursor.failed = true
-  }
-  return cursor.source[..0]
-}
-
-// Stop before any byte that needs the full string scanner: a control byte,
-// a byte at or above 128, '"' or '\\'.
-fn ascii_string_prefix(source: []const u8) usize {
-  return scan.text_prefix(source)
-}
-
+// Decodes the string at the cursor into arena. A malformed string leaves
+// the cursor at the start of its text and sets failed.
 fn decoded_string(arena: *memory.Arena, cursor: *Cursor) []const u8 {
   source := cursor.source
   if cursor.at >= source.len || source[cursor.at] != '"' { return failed_string(cursor) }
   cursor.at += 1
   start := cursor.at
-  end := start
-  // Amortize scanner setup, and leave a leading special byte to the decoder.
-  if source.len - start >= 16 {
-    first := source[start]
-    if first >= 32 && first < 128 && first != '"' && first != '\\' {
-      end += ascii_string_prefix(source[start..])
-    }
-  }
-  has_escape: bool = false
-  ascii: bool = true
-  for end < source.len {
-    byte := source[end]
-    if byte == '"' { break }
-    if byte >= 128 {
-      ascii = false
-    }
-    if byte == '\\' {
-      has_escape = true
-      end += 1
-      if end >= source.len { return failed_string(cursor) }
-      byte = source[end]
-      if byte >= 128 {
-        ascii = false
-      }
-    }
-    if byte < 32 { return failed_string(cursor) }
-    end += 1
-  }
-
-  if end >= source.len { return failed_string(cursor) }
-  if !ascii && !utf8.valid(source[start..end]) { return failed_string(cursor) }
+  body := scan.string_body(source, start)
+  end := body.end
+  if end == source.len { return failed_string(cursor) }
   if end == start {
     cursor.at = end + 1
     return source[start..end]
   }
   mark := memory.arena_mark(arena)
   output := memory.push_bytes(arena, end - start)
-  if !has_escape {
+  if body.escape == end {
     _ = memory.copy(output, source[start..end])
     cursor.at = end + 1
     return output
   }
-  source_at := start
-  output_at: usize = 0
-  for source_at < end {
-    byte := source[source_at]
-    source_at += 1
-    if byte == '\\' {
-      if source_at >= end { return failed_string(cursor) }
-      escaped := source[source_at]
-      source_at += 1
-      if escaped == '"' || escaped == '\\' || escaped == '/' {
-        byte = escaped
-      } else if escaped == 'b' {
-        byte = 8
-      } else if escaped == 'f' {
-        byte = 12
-      } else if escaped == 'n' {
-        byte = '\n'
-      } else if escaped == 'r' {
-        byte = '\r'
-      } else if escaped == 't' {
-        byte = '\t'
-      } else if escaped == 'u' {
-        if source_at + 4 > end { return failed_string(cursor) }
-        code: usize = 0
-        for digits in 0..4 {
-          part := hex_value(source[source_at])
-          if part == 16 { return failed_string(cursor) }
-          code = code * 16 + part
-          source_at += 1
-        }
-        if code >= 55296 && code <= 56319 {
-          if source_at + 6 > end || source[source_at] != '\\' || source[source_at + 1] != 'u' {
-            return failed_string(cursor)
-          }
-          source_at += 2
-          low: usize = 0
-          for low_digits in 0..4 {
-            low_part := hex_value(source[source_at])
-            if low_part == 16 { return failed_string(cursor) }
-            low = low * 16 + low_part
-            source_at += 1
-          }
-          if low < 56320 || low > 57343 { return failed_string(cursor) }
-          code = 65536 + (code - 55296) * 1024 + low - 56320
-        } else if code >= 56320 && code <= 57343 { return failed_string(cursor) }
-        if code <= 127 {
-          output[output_at] = #cast(u8, code)
-          output_at += 1
-        } else if code <= 2047 {
-          output[output_at] = utf8_byte(code >> 6, 192)
-          output[output_at + 1] = utf8_byte(code & 63, 128)
-          output_at += 2
-        } else if code <= 65535 {
-          output[output_at] = utf8_byte(code >> 12, 224)
-          output[output_at + 1] = utf8_byte((code >> 6) & 63, 128)
-          output[output_at + 2] = utf8_byte(code & 63, 128)
-          output_at += 3
-        } else {
-          output[output_at] = utf8_byte(code >> 18, 240)
-          output[output_at + 1] = utf8_byte((code >> 12) & 63, 128)
-          output[output_at + 2] = utf8_byte((code >> 6) & 63, 128)
-          output[output_at + 3] = utf8_byte(code & 63, 128)
-          output_at += 4
-        }
-        continue
-      } else {
-        return failed_string(cursor)
-      }
-    }
-    output[output_at] = byte
-    output_at += 1
+  decoded := scan.unescape(output, source[start..end]) catch {
+    memory.arena_rewind(arena, mark)
+    return failed_string(cursor)
   }
   cursor.at = end + 1
-  memory.arena_rewind(arena, mark + output_at)
-  return output[..output_at]
+  memory.arena_rewind(arena, mark + decoded)
+  return output[..decoded]
+}
+
+fn failed_string(cursor: *Cursor) []const u8 {
+  cursor.failed = true
+  return cursor.source[..0]
 }
 
 fn parse_node(arena: *memory.Arena, cursor: *Cursor, depth: usize) *Value {
@@ -683,8 +451,8 @@ fn read_into(value: *const Value, target: any) []const u8 {
 
 fn read_number<T>(value: *const Value, target: *T) []const u8 {
   if value.kind != Kind.Number { return "is not a number" }
-  if !strings.valid<T>(value.text) { return "does not fit the type, or is not a whole number" }
-  target.* = strings.parse<T>(value.text)
+  if !parse.valid<T>(value.text) { return "does not fit the type, or is not a whole number" }
+  target.* = parse.parse<T>(value.text)
   return ""
 }
 
@@ -699,14 +467,42 @@ pub fn array_length(array: *const Value) usize {
   return count
 }
 
-// Element number index, or &nil_value.
+// Element number index, or &nil_value. Forwards to at.
 pub fn array_get(array: *const Value, index: usize) *const Value {
+  return at(array, index)
+}
+
+// value's kind; Missing for nil.
+pub fn kind(value: *const Value) Kind {
+  if value == nil { return .Missing }
+  return value.kind
+}
+
+// The element count of an array, the member count of an object, the byte
+// length of a string's text, and 0 for any other value. Containers count
+// their children, so this is linear in their size.
+pub fn length(value: *const Value) usize {
+  if value == nil { return 0 }
+  if value.kind == Kind.String { return value.text.len }
+  if value.kind != Kind.Array && value.kind != Kind.Object { return 0 }
+  count: usize = 0
+  child := value.first
+  for child != nil {
+    count += 1
+    child = child.next
+  }
+  return count
+}
+
+// Element number index of an array, or &nil_value. Linear in index; walk
+// value.first and next to visit every element.
+pub fn at(array: *const Value, index: usize) *const Value {
   if array == nil || array.kind != Kind.Array { return &nil_value }
   child := array.first
-  at: usize = 0
+  position: usize = 0
   for child != nil {
-    if at == index { return child }
-    at += 1
+    if position == index { return child }
+    position += 1
     child = child.next
   }
   return &nil_value
@@ -734,255 +530,36 @@ pub fn is_object(value: *const Value) bool {
   return value != nil && value.kind == Kind.Object
 }
 
-fn copy(destination: []u8, at: *usize, data: []const u8) bool {
-  if at.* > destination.len || data.len > destination.len - at.* { return false }
-  for byte in data {
-    destination[at.*] = byte
-    at.* += 1
-  }
-  return true
-}
-
-fn encode_value(destination: []u8, at: *usize, value: *const Value, depth: usize) bool {
-  if depth > MaximumDepth || value == nil { return false }
-  if value.kind == Kind.Null { return copy(destination, at, "null") }
-  if value.kind == Kind.Bool {
-    if value.boolean { return copy(destination, at, "true") }
-    return copy(destination, at, "false")
-  }
-  if value.kind == Kind.Number { return copy(destination, at, value.text) }
-  if value.kind == Kind.String {
-    string_encoded := write_string_into(destination[at.*..], value.text)
-    if string_encoded.len == 0 { return false }
-    at.* += string_encoded.len
-    return true
-  }
-  opening: u8 = '['
-  closing: u8 = ']'
-  if value.kind == Kind.Object {
-    opening = '{'
-    closing = '}'
-  }
-  if at.* >= destination.len { return false }
-  destination[at.*] = opening
-  at.* += 1
-  child := value.first
-  first := true
-  for child != nil {
-    if !first {
-      if !copy(destination, at, ",") { return false }
-    }
-    if value.kind == Kind.Object {
-      key_encoded := write_string_into(destination[at.*..], child.key)
-      if key_encoded.len == 0 { return false }
-      at.* += key_encoded.len
-      if !copy(destination, at, ":") { return false }
-    }
-    if !encode_value(destination, at, child, depth + 1) { return false }
-    first = false
-    child = child.next
-  }
-  if at.* >= destination.len { return false }
-  destination[at.*] = closing
-  at.* += 1
-  return true
-}
-
-fn encode_into(destination: []u8, value: *const Value) []u8 {
-  at: usize = 0
-  if !encode_value(destination, &at, value, 0) { return destination[..0] }
-  return destination[..at]
-}
-
-fn pretty_indent(destination: []u8, at: *usize, depth: usize, width: usize) bool {
-  count := depth * width
-  for count > 0 {
-    if !copy(destination, at, " ") { return false }
-    count -= 1
-  }
-  return true
-}
-
-fn encode_pretty_value(destination: []u8, at: *usize, value: *const Value,
-  depth: usize, width: usize) bool {
-  if value == nil || depth > MaximumDepth { return false }
-  if value.kind != Kind.Array && value.kind != Kind.Object {
-    return encode_value(destination, at, value, depth)
-  }
-  opening: []const u8 = "["
-  closing: []const u8 = "]"
-  if value.kind == Kind.Object {
-    opening = "{"
-    closing = "}"
-  }
-  if !copy(destination, at, opening) { return false }
-  child := value.first
-  if child == nil { return copy(destination, at, closing) }
-  if !copy(destination, at, "\n") { return false }
-  first := true
-  for child != nil {
-    if !first && !copy(destination, at, ",\n") { return false }
-    if !pretty_indent(destination, at, depth + 1, width) { return false }
-    if value.kind == Kind.Object {
-      encoded := write_string_into(destination[at.*..], child.key)
-      if encoded.len == 0 { return false }
-      at.* += encoded.len
-      if !copy(destination, at, ": ") { return false }
-    }
-    if !encode_pretty_value(destination, at, child, depth + 1, width) { return false }
-    first = false
-    child = child.next
-  }
-  if !copy(destination, at, "\n") || !pretty_indent(destination, at, depth, width) { return false }
-  return copy(destination, at, closing)
-}
-
-fn encode_pretty_into(destination: []u8, value: *const Value, indent: usize) []u8 {
-  if indent == 0 { return encode_into(destination, value) }
-  at: usize = 0
-  if !encode_pretty_value(destination, &at, value, 0, indent) { return destination[..0] }
-  return destination[..at]
-}
-
-fn hex_digit(value: u8) u8 {
-  if value < 10 { return value + '0' }
-  return value - 10 + 'a'
-}
-
-fn stream_string(destination: stream.Writer, source: []const u8) !stream.IoErr {
-  // Text that is not valid UTF-8 has no JSON form.
-  if !utf8.valid(source) { fail .InvalidInput }
-  try stream.write(destination, "\"")
-  start: usize = 0
-  for i in 0..source.len {
-    escaped: []const u8 = ""
-    byte := source[i]
-    if byte == '"' {
-      escaped = "\\\""
-    } else if byte == '\\' {
-      escaped = "\\\\"
-    } else if byte == 8 {
-      escaped = "\\b"
-    } else if byte == 12 {
-      escaped = "\\f"
-    } else if byte == 10 {
-      escaped = "\\n"
-    } else if byte == 13 {
-      escaped = "\\r"
-    } else if byte == 9 {
-      escaped = "\\t"
-    }
-    if escaped.len == 0 && byte >= 32 { continue }
-    try stream.write(destination, source[start..i])
-    if escaped.len == 0 {
-      control: [6]u8 = ['\\', 'u', '0', '0', '0', '0']
-      control[4] = hex_digit(byte / 16)
-      control[5] = hex_digit(byte % 16)
-      try stream.write(destination, control[..])
-    } else {
-      try stream.write(destination, escaped)
-    }
-    start = i + 1
-  }
-  try stream.write(destination, source[start..])
-  try stream.write(destination, "\"")
-}
-
-fn stream_value(destination: stream.Writer, value: *const Value, depth: usize) !stream.IoErr {
-  // A nil value, or one nested too deep, has no JSON form.
-  if value == nil || depth > MaximumDepth { fail .InvalidInput }
-  if value.kind == Kind.Null {
-    try stream.write(destination, "null")
-  } else if value.kind == Kind.Bool {
-    if value.boolean {
-      try stream.write(destination, "true")
-    } else {
-      try stream.write(destination, "false")
-    }
-  } else if value.kind == Kind.Number {
-    try stream.write(destination, value.text)
-  } else if value.kind == Kind.String {
-    try stream_string(destination, value.text)
-  } else {
-    opening: []const u8 = "["
-    closing: []const u8 = "]"
-    if value.kind == Kind.Object {
-      opening = "{"
-      closing = "}"
-    }
-    try stream.write(destination, opening)
-    child := value.first
-    for child != nil {
-      if child != value.first {
-        try stream.write(destination, ",")
-      }
-      if value.kind == Kind.Object {
-        try stream_string(destination, child.key)
-        try stream.write(destination, ":")
-      }
-      try stream_value(destination, child, depth + 1)
-      child = child.next
-    }
-    try stream.write(destination, closing)
-  }
-}
-
-// Writes value as compact JSON. Invalid UTF-8 text or nesting past
-// MaximumDepth fails with InvalidInput.
+// Writes value as compact JSON. Invalid UTF-8 text, a missing value or
+// nesting past MaximumDepth fails with InvalidInput; the sink's own failures
+// pass through. Output goes to destination in pieces as it is made, so a
+// failure can follow a partial write.
 pub fn write(destination: stream.Writer, value: *const Value) !stream.IoErr {
-  try stream_value(destination, value, 0)
+  storage: [1024]u8
+  target := draining(storage[..], destination, 0)
+  write_tree(&target, value, 0)
+  try drain_finish(&target)
 }
 
-// The output size is unknown, so write into a block from arena and retry with
-// a doubled block when it fills up. Each retry rewinds, so nothing is wasted.
-// Empty output means the value cannot be encoded (invalid UTF-8 or nesting
-// past MaximumDepth).
+// One pass counts the output and a second writes it into exactly that much
+// arena. Empty output, with nothing pushed, means the value cannot be encoded
+// (invalid UTF-8, a missing value or nesting past MaximumDepth).
 fn encode_arena(arena: *memory.Arena, value: *const Value, indent: usize, string: []const u8, quote: bool) []u8 {
   empty: []u8
-  if (quote && !utf8.valid(string)) || (!quote && !encodable(value, 0)) { return empty }
-  room := memory.arena_room(arena)
-  capacity := #cast(usize, 256)
-  if capacity > room {
-    capacity = room
-  }
-  for capacity <= #max(usize) / 4 {
-    mark := memory.arena_mark(arena)
-    space := memory.push_bytes(arena, capacity)
-    output: []u8
-    if quote {
-      output = write_string_into(space, string)
-    } else {
-      output = encode_pretty_into(space, value, indent)
-    }
-    if output.len > 0 {
-      memory.arena_rewind(arena, mark + output.len)
-      return output
-    }
-    memory.arena_rewind(arena, mark)
-    if capacity == room {
-      #panic("arena exhausted: the output does not fit")
-    }
-    capacity = capacity * 2
-    if capacity > room {
-      capacity = room
-    }
-  }
-  #panic("output size overflows")
-}
-
-// Whether every string and key is UTF-8 and nesting stays within
-// MaximumDepth, the only reasons other than space that encoding fails.
-fn encodable(value: *const Value, depth: usize) bool {
-  if value == nil || value.kind == Kind.Missing || depth > MaximumDepth { return false }
-  if (value.kind == Kind.String && !utf8.valid(value.text)) || !utf8.valid(value.key) {
-    return false
-  }
-  child := value.first
-  for child != nil {
-    if !encodable(child, depth + 1) { return false }
-    child = child.next
-  }
-  return true
+  scratch: [512]u8
+  sink: stream.Writer
+  counter := draining(scratch[..], sink, indent)
+  if quote { text(&counter, string) } else { write_tree(&counter, value, 0) }
+  drain_finish(&counter) catch { return empty }
+  size := counter.flushed
+  if size == 0 { return empty }
+  output := memory.push_bytes(arena, size)
+  target := writer(output)
+  target.indent = indent
+  if quote { text(&target, string) } else { write_tree(&target, value, 0) }
+  written := finish(&target) catch { #panic("json: the counted size does not match the output") }
+  if written.len != size { #panic("json: the counted size does not match the output") }
+  return output
 }
 
 // source as a quoted JSON string, in arena. Empty when source is not UTF-8.

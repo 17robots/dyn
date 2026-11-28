@@ -1,6 +1,9 @@
-// Generic slice helpers: element-wise equality, search, copy, fill, and reverse.
-// Slice `==` is intentionally not built in so equality stays O(1) everywhere;
-// call `slice.eql(a, b)` whenever you want an O(n) element comparison.
+// Generic slice helpers: element-wise equality, search, copy, move, fill,
+// zero and reverse. This is their home; std/mem forwards its copies here
+// (mem.copy and mem.move panic on a short destination where these
+// truncate). Slice `==` is intentionally not built in so equality stays O(1)
+// everywhere; call `slice.eql(a, b)` whenever you want an O(n) element
+// comparison.
 
 // Returns true when `a` and `b` have the same length and equal elements.
 pub fn eql<T>(a: []const T, b: []const T) bool {
@@ -35,6 +38,40 @@ pub fn copy<T>(dst: []T, src: []const T) usize {
     dst[i] = src[i]
   }
   return n
+}
+
+// Like copy, but `dst` and `src` may overlap: copies `min(dst.len, src.len)`
+// elements as if through a temporary and returns the number copied.
+pub fn move<T>(dst: []T, src: []const T) usize {
+  n := dst.len
+  if src.len < n {
+    n = src.len
+  }
+  if n == 0 { return 0 }
+  destination_address := #cast(usize, &dst[0])
+  source_address := #cast(usize, &src[0])
+  if destination_address > source_address && destination_address < source_address + n * #sizeof(T) {
+    // dst starts inside src: copy from the end so no element is
+    // overwritten before it is read.
+    i := n
+    for i > 0 {
+      i -= 1
+      dst[i] = src[i]
+    }
+  } else {
+    for i in 0..n {
+      dst[i] = src[i]
+    }
+  }
+  return n
+}
+
+// Sets every element of `dst` to its zero value.
+pub fn zero<T>(dst: []T) {
+  empty: T
+  for *item in dst {
+    item.* = empty
+  }
 }
 
 // Sets every element of `dst` to `value`.

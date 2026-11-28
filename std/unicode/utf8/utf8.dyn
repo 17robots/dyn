@@ -43,6 +43,12 @@ pub fn decode(text: []const u8, offset: usize) Decode {
 }
 
 pub fn valid(text: []const u8) bool {
+  return valid_prefix(text) == text.len
+}
+
+// How many bytes start text before its first invalid sequence: text.len
+// when all of text is valid, else the offset where decoding first fails.
+pub fn valid_prefix(text: []const u8) usize {
   offset: usize = 0
   for offset < text.len {
     // Eight ASCII bytes at a time: none has its high bit set.
@@ -56,10 +62,16 @@ pub fn valid(text: []const u8) bool {
       continue
     }
     decoded := decode(text, offset)
-    if !decoded.valid { return false }
+    if !decoded.valid { return offset }
     offset += decoded.width
   }
-  return true
+  return text.len
+}
+
+// Whether offset is a place text may be cut: its end, or a byte that is not a
+// continuation byte (10xxxxxx). An offset past the end is not.
+pub fn boundary(text: []const u8, offset: usize) bool {
+  return offset <= text.len && (offset == text.len || (text[offset] & 0xc0) != 0x80)
 }
 
 // Code points in text, counting each byte of invalid UTF-8 as one (the

@@ -36,8 +36,11 @@ search for a word finds the function that does it.
   optional value reads as `http.request_header(request, "x-tag") catch ""`.
 - **One place for byte search.** `std/bytes` owns `equal`, `find`,
   `find_byte`, `find_last`, `find_last_byte`, `contains`, `starts_with` and
-  `ends_with`; `std/strings` holds text work (trim, split, join, format, parse)
-  and does not repeat them. Every `find*` returns `text.len` on a miss,
+  `ends_with`, and the allocation-free text helpers: `trim`, `strip_prefix`,
+  ASCII classes and case, `equal_ascii_fold`. `std/parse` owns number parsing
+  (`parse`, `valid`, `parse_base`). `std/strings` holds text work that
+  allocates (split, join, format, replace) and forwards its older names for
+  the rest. Every `find*` returns `text.len` on a miss,
   always a safe slice bound: `text[..bytes.find(text, ",")]` is the text up to
   the first comma, or all of it.
 - **Names say what happens to memory.** `push_*` allocates from an arena the
@@ -80,13 +83,13 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | --- | --- |
 | `std/mem` | Arenas on OS pages, caller buffers or any block source; typed pushes, marks, reset and release |
 | `std/mem/heap` | Opt-in allocator on an arena for objects freed one at a time: size classes, no headers, not thread-safe |
-| `std/bytes` | Byte-slice operations, cursors and splitters |
+| `std/bytes` | Byte-slice operations, search, trimming, ASCII classes and case folding, cursors and splitters |
 | `std/bytes/builder` | Byte and UTF-8 string builder over caller storage or an arena |
 | `std/bytes/search` | Prepared KMP search |
-| `std/strings` | Parse, split, join, format, trim, glob, ASCII helpers and string lists; byte search is in `std/bytes` |
+| `std/strings` | Split, join, format, replace, glob and string lists; byte search and trimming are in `std/bytes`, number parsing in `std/parse` |
 | `std/fmt` | Formatting into a bounded caller buffer, including shortest round-trip floats |
 | `std/unicode/utf8`, `utf16`, `text` | Strict UTF-8 and UTF-16, case folding, normalization, and grapheme, word and line segmentation |
-| `std/text/scanner` | Line and field scanner with positions |
+| `std/text/scanner` | Line, field and delimiter scanner with line and column positions |
 | `std/text/position` | Line/column positions in bytes, UTF-16 units or code points and the byte offsets they name, with LSP line breaks |
 | `std/text/fuzzy` | Allocation-free fuzzy scoring with match positions, word-prefix and case-insensitive substring matching, for pickers and palettes |
 | `std/text/diff` | Exact line diffs as insert, delete and change hunks: Myers within a caller's edit bound, memory from arenas |
@@ -111,7 +114,7 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `std/encoding/json` | Validation, arena-backed mutable DOM parsing, queries and writing; a Writer into caller storage |
 | `std/encoding/jsonrpc` | Content-Length message framing (LSP and DAP base protocol): headers, and an incremental decoder with header and body limits |
 | `std/encoding/json/read` | [Experimental compact read-only DOM](json-read.md), with arena-owned values and text |
-| `std/encoding/csv` | RFC 4180 field scanner, stream scanner and writer |
+| `std/encoding/csv` | RFC 4180 field scanner, stream scanners (read-ahead, or a record at a time in caller storage) and writer |
 | `std/encoding/ini` | INI scanner and one-pass `parse` into an arena table |
 | `std/encoding/toml` | TOML 1.0 arena-owned tree, queries and normalized writing |
 | `std/encoding/xml` | XML document trees, event scanner, attributes, namespaces and writer |
@@ -147,7 +150,7 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `std/terminal` | Raw mode, terminal size, key decoding, virtual-terminal sequences on Windows, and full-screen sessions: alternate screen, bracketed paste, mouse and kitty keyboard modes, suspend to the shell and restore on a crash |
 | `std/dynlib` | Dynamic library loading (on Linux, link libc explicitly) |
 | `std/os/linux`, `macos`, `unix`, `windows`, `wasi` | Platform services, and the POSIX process start Linux and macOS share; prefer the portable packages above |
-| `std/parse` | Shared failures for parsers, decoders and stream decoders |
+| `std/parse` | Allocation-free number and bool parsing, and the shared failures for parsers, decoders and stream decoders |
 | `std/c` | C ABI scalar aliases and C-string helpers |
 
 ### Networking and crypto
