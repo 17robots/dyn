@@ -1735,28 +1735,10 @@ fn push_bytes(connection: *Connection, source: []const u8) bool {
   return true
 }
 
-fn frame_head(destination: []u8, opcode: u8, length: usize) []u8 {
-  destination[0] = 0x80 | opcode
-  if length < 126 {
-    destination[1] = #cast(u8, length)
-    return destination[..2]
-  }
-  if length <= 0xffff {
-    destination[1] = 126
-    destination[2] = #cast(u8, length >> 8)
-    destination[3] = #cast(u8, length)
-    return destination[..4]
-  }
-  destination[1] = 127
-  for i in 0..8 {
-    destination[2 + i] = #cast(u8, length >> #cast(usize, 56 - 8 * i))
-  }
-  return destination[..10]
-}
-
 fn push_frame(connection: *Connection, opcode: u8, payload: []const u8) bool {
   head_storage: [10]u8
-  head := frame_head(head_storage[..], opcode, payload.len)
+  head := websocket.write_frame_head(head_storage[..], opcode, payload.len, true, false, 0)
+  if head.len == 0 { return false }
   if head.len + payload.len > connection.output.len - connection.queued {
     _ = grow_output(connection)
   }
@@ -2389,61 +2371,99 @@ fn close_with(connection: *Connection, code: u16) {
   connection.close_after = true
 }
 
-// Parses every complete frame in input. Assembled fragments lead input; each
-// frame is removed once handled. False means close now.
-fn websocket_frames(worker: *Worker, index: usize) bool {
-  connection := &worker.connections[index]
-  for !connection.close_after && !connection.failed {
-    start := connection.frames.used
-    frame := websocket.parse_frame(connection.input[start..connection.used]) catch {
-      // A protocol violation in the frame.
-      close_with(connection, 1002)
-      connection.used = 0
-      return true
-    }
+// Where WebSocket frames arrive: the HTTP/1.1 connection at index, or one of
+// its HTTP/2 streams (h2.dyn).
+struct FrameSource { worker: *Worker, index: usize, h2: bool, stream: usize }
+
+// Why receive_frames stopped: the buffer holds part of a frame (Full when it
+// is full), the peer broke the protocol, sent Close, or could not be sent a
+// Pong, or the WebSocket closed while a handler ran.
+enum FramesEnd { More, Full, Violation, Closed, PongFailed, Gone }
+
+fn frames_live(source: FrameSource) bool {
+  connection := &source.worker.connections[source.index]
+  if !source.h2 { return !connection.close_after && !connection.failed }
+  stream := &connection.h2.streams[source.stream]
+  return stream.phase == Phase.WebSocket && !stream.close_sent
+}
+
+fn frames_send(source: FrameSource, opcode: u8, payload: []const u8) bool {
+  connection := &source.worker.connections[source.index]
+  if !source.h2 { return push_frame(connection, opcode, payload) }
+  return websocket_send(source.worker, connection, source.stream, opcode, payload)
+}
+
+fn frames_peer(source: FrameSource) Peer {
+  peer := peer_of(source.worker, source.index)
+  if source.h2 {
+    peer.stream = source.worker.connections[source.index].h2.streams[source.stream].id
+  }
+  return peer
+}
+
+// Handles every complete frame in buffer[..used.*] for source: Pings are
+// answered and messages go to Config.on_message. Assembled fragments lead
+// buffer; each frame's bytes are removed once handled. state and used belong
+// to source, and stay valid while a handler runs.
+fn receive_frames(source: FrameSource, buffer: []u8, used: *usize, state: *websocket.WebSocketMessageState) FramesEnd {
+  worker := source.worker
+  for frames_live(source) {
+    start := state.used
+    frame := websocket.parse_frame(buffer[start..used.*]) catch { return .Violation }
     if !frame.complete {
-      if connection.used == connection.input.len {
-        // The message cannot fit the receive buffer.
-        close_with(connection, 1009)
-      }
-      return true
+      if used.* == buffer.len { return .Full }
+      return .More
     }
     control: [125]u8
-    // Decodes into input at start: the payload lies after its header, so the
+    // Decodes into buffer at start: the payload lies after its header, so the
     // forward copy never overwrites bytes it still has to read.
-    received := websocket.receive(&connection.frames, connection.input[..start + frame.consumed], control[..], frame) catch {
-      // A protocol violation in the message.
-      close_with(connection, 1002)
-      connection.used = 0
-      return true
-    }
+    received := websocket.receive(state, buffer[..start + frame.consumed], control[..], frame) catch { return .Violation }
     end := start + frame.consumed
     kept := start
-    if received.detail == websocket.WebSocketEventKind.None {
-      kept = connection.frames.used
-    }
-    if received.detail == websocket.WebSocketEventKind.Ping {
-      if !push_frame(connection, 10, received.payload) { return false }
-    } else if received.detail == websocket.WebSocketEventKind.Close {
-      close_with(connection, 1000)
-    } else if received.detail == websocket.WebSocketEventKind.Ready {
-      if worker.config.on_message != nil {
-        kind := MessageKind.Text
-        if received.opcode == 2 {
-          kind = MessageKind.Binary
-        }
-        message := Message{ peer: peer_of(worker, index), kind: kind, payload: received.payload, context: worker.config.message_context }
-        worker.config.on_message(&message)
+    case received.detail {
+      .None => { kept = state.used }
+      .Ping => {
+        if !frames_send(source, 10, received.payload) { return .PongFailed }
       }
-      kept = 0
+      .Pong => {}
+      .Close => { return .Closed }
+      .Ready => {
+        if worker.config.on_message != nil {
+          kind := MessageKind.Text
+          if received.opcode == 2 {
+            kind = MessageKind.Binary
+          }
+          message := Message{ peer: frames_peer(source), kind: kind, payload: received.payload, context: worker.config.message_context }
+          worker.config.on_message(&message)
+          if !frames_live(source) { return .Gone }
+        }
+        kept = 0
+      }
     }
     // Drop the frame's bytes; keep assembled fragments in front.
-    remaining := connection.used - end
+    remaining := used.* - end
     for i in 0..remaining {
-      connection.input[kept + i] = connection.input[end + i]
+      buffer[kept + i] = buffer[end + i]
     }
-    connection.used = kept + remaining
+    used.* = kept + remaining
+  }
+  return .Gone
+}
+
+// Every complete frame in the connection's input. False means close now.
+fn websocket_frames(worker: *Worker, index: usize) bool {
+  connection := &worker.connections[index]
+  source := FrameSource{ worker: worker, index: index }
+  case receive_frames(source, connection.input, &connection.used, &connection.frames) {
+    .Violation => {
+      close_with(connection, 1002)
+      connection.used = 0
+    }
+    // The message cannot fit the receive buffer.
+    .Full => { close_with(connection, 1009) }
+    .Closed => { close_with(connection, 1000) }
+    .PongFailed => { return false }
+    .More, .Gone => {}
   }
   return true
 }
-
