@@ -4,902 +4,468 @@
 // other targets and operations use the same checked, bounds-safe scalar code.
 // This API does not expose native vector ABI types for FFI.
 
-pub type U8x16 = [16]u8
-
-pub fn u8x16_splat(value: u8) U8x16 {
-  output: U8x16
-  for i in 0..16 {
+// Each operation is written once, over any lane array V of elements T; the
+// typed functions below are its instances. Loops count to #typeof(V).length,
+// a constant, so O3 sees the fixed lane count it vectorizes.
+fn lanes_splat<V, T>(value: T) V {
+  output: V
+  for i in 0..#typeof(V).length {
     output[i] = value
   }
   return output
 }
-// Requires at least 16 elements; extra elements are ignored.
-pub fn u8x16_load(source: []const u8) U8x16 {
-  if source.len < 16 {
+fn lanes_load<V, T>(source: []const T) V {
+  output: V
+  if source.len < #typeof(V).length {
     #panic("short SIMD load")
   }
-  output: U8x16
-  for i in 0..16 {
+  for i in 0..#typeof(V).length {
     output[i] = source[i]
   }
   return output
 }
-// Writes exactly 16 elements; requires at least 16 elements.
-pub fn u8x16_store(destination: []u8, value: U8x16) {
-  if destination.len < 16 {
+fn lanes_store<V, T>(destination: []T, value: V) {
+  if destination.len < #typeof(V).length {
     #panic("short SIMD store")
   }
-  for i in 0..16 {
+  for i in 0..#typeof(V).length {
     destination[i] = value[i]
   }
 }
-
-pub fn u8x16_add(a, b: U8x16) U8x16 {
-  output: U8x16
-  for i in 0..16 {
-    output[i] = a[i] + b[i]
+fn lanes_add<V>(a, b: V) V {
+  output: V
+  for i in 0..#typeof(V).length {
+    output[i] = #wrapping(a[i] + b[i])
   }
   return output
 }
-
-pub fn u8x16_sub(a, b: U8x16) U8x16 {
-  output: U8x16
-  for i in 0..16 {
+fn lanes_sub<V>(a, b: V) V {
+  output: V
+  for i in 0..#typeof(V).length {
     output[i] = #wrapping(a[i] - b[i])
   }
   return output
 }
-
-pub fn u8x16_mul(a, b: U8x16) U8x16 {
-  output: U8x16
-  for i in 0..16 {
-    output[i] = a[i] * b[i]
+fn lanes_mul<V>(a, b: V) V {
+  output: V
+  for i in 0..#typeof(V).length {
+    output[i] = #wrapping(a[i] * b[i])
   }
   return output
 }
-
-pub fn u8x16_and(a, b: U8x16) U8x16 {
-  output: U8x16
-  for i in 0..16 {
+fn lanes_div<V>(a, b: V) V {
+  output: V
+  for i in 0..#typeof(V).length {
+    output[i] = a[i] / b[i]
+  }
+  return output
+}
+fn lanes_and<V>(a, b: V) V {
+  output: V
+  for i in 0..#typeof(V).length {
     output[i] = a[i] & b[i]
   }
   return output
 }
-
-pub fn u8x16_or(a, b: U8x16) U8x16 {
-  output: U8x16
-  for i in 0..16 {
+fn lanes_or<V>(a, b: V) V {
+  output: V
+  for i in 0..#typeof(V).length {
     output[i] = a[i] | b[i]
   }
   return output
 }
-
-pub fn u8x16_xor(a, b: U8x16) U8x16 {
-  output: U8x16
-  for i in 0..16 {
+fn lanes_xor<V>(a, b: V) V {
+  output: V
+  for i in 0..#typeof(V).length {
     output[i] = a[i] ^ b[i]
   }
   return output
 }
-
-// Full-bit equality mask in each lane: all ones for equal, zero otherwise.
-pub fn u8x16_equal(a, b: U8x16) U8x16 {
-  output: U8x16
-  for i in 0..16 {
+fn lanes_equal<V, T>(a, b: V) V {
+  output: V
+  for i in 0..#typeof(V).length {
     if a[i] == b[i] {
-      output[i] = #max(u8)
+      output[i] = ~#cast(T, 0)
     }
   }
   return output
 }
-// Select individual bits from a where mask is one and b where mask is zero.
-pub fn u8x16_select(mask, a, b: U8x16) U8x16 {
-  output: U8x16
-  for i in 0..16 {
+fn lanes_select<V>(mask, a, b: V) V {
+  output: V
+  for i in 0..#typeof(V).length {
     output[i] = (a[i] & mask[i]) | (b[i] & ~mask[i])
   }
   return output
+}
+
+pub type U8x16 = [16]u8
+
+pub fn u8x16_splat(value: u8) U8x16 {
+  return lanes_splat<U8x16, u8>(value)
+}
+// Requires at least 16 elements; extra elements are ignored.
+pub fn u8x16_load(source: []const u8) U8x16 {
+  return lanes_load<U8x16, u8>(source)
+}
+// Writes exactly 16 elements; requires at least 16 elements.
+pub fn u8x16_store(destination: []u8, value: U8x16) {
+  lanes_store(destination, value)
+}
+pub fn u8x16_add(a, b: U8x16) U8x16 {
+  return lanes_add(a, b)
+}
+pub fn u8x16_sub(a, b: U8x16) U8x16 {
+  return lanes_sub(a, b)
+}
+pub fn u8x16_mul(a, b: U8x16) U8x16 {
+  return lanes_mul(a, b)
+}
+pub fn u8x16_and(a, b: U8x16) U8x16 {
+  return lanes_and(a, b)
+}
+pub fn u8x16_or(a, b: U8x16) U8x16 {
+  return lanes_or(a, b)
+}
+pub fn u8x16_xor(a, b: U8x16) U8x16 {
+  return lanes_xor(a, b)
+}
+// Full-bit equality mask in each lane: all ones for equal, zero otherwise.
+pub fn u8x16_equal(a, b: U8x16) U8x16 {
+  return lanes_equal<U8x16, u8>(a, b)
+}
+// Select individual bits from a where mask is one and b where mask is zero.
+pub fn u8x16_select(mask, a, b: U8x16) U8x16 {
+  return lanes_select(mask, a, b)
 }
 
 pub type I8x16 = [16]i8
 
 pub fn i8x16_splat(value: i8) I8x16 {
-  output: I8x16
-  for i in 0..16 {
-    output[i] = value
-  }
-  return output
+  return lanes_splat<I8x16, i8>(value)
 }
 // Requires at least 16 elements; extra elements are ignored.
 pub fn i8x16_load(source: []const i8) I8x16 {
-  if source.len < 16 {
-    #panic("short SIMD load")
-  }
-  output: I8x16
-  for i in 0..16 {
-    output[i] = source[i]
-  }
-  return output
+  return lanes_load<I8x16, i8>(source)
 }
 // Writes exactly 16 elements; requires at least 16 elements.
 pub fn i8x16_store(destination: []i8, value: I8x16) {
-  if destination.len < 16 {
-    #panic("short SIMD store")
-  }
-  for i in 0..16 {
-    destination[i] = value[i]
-  }
+  lanes_store(destination, value)
 }
-
 pub fn i8x16_add(a, b: I8x16) I8x16 {
-  output: I8x16
-  for i in 0..16 {
-    output[i] = a[i] + b[i]
-  }
-  return output
+  return lanes_add(a, b)
 }
-
 pub fn i8x16_sub(a, b: I8x16) I8x16 {
-  output: I8x16
-  for i in 0..16 {
-    output[i] = #wrapping(a[i] - b[i])
-  }
-  return output
+  return lanes_sub(a, b)
 }
-
 pub fn i8x16_mul(a, b: I8x16) I8x16 {
-  output: I8x16
-  for i in 0..16 {
-    output[i] = a[i] * b[i]
-  }
-  return output
+  return lanes_mul(a, b)
 }
-
 pub fn i8x16_and(a, b: I8x16) I8x16 {
-  output: I8x16
-  for i in 0..16 {
-    output[i] = a[i] & b[i]
-  }
-  return output
+  return lanes_and(a, b)
 }
-
 pub fn i8x16_or(a, b: I8x16) I8x16 {
-  output: I8x16
-  for i in 0..16 {
-    output[i] = a[i] | b[i]
-  }
-  return output
+  return lanes_or(a, b)
 }
-
 pub fn i8x16_xor(a, b: I8x16) I8x16 {
-  output: I8x16
-  for i in 0..16 {
-    output[i] = a[i] ^ b[i]
-  }
-  return output
+  return lanes_xor(a, b)
 }
-
 // Full-bit equality mask in each lane: all ones for equal, zero otherwise.
 pub fn i8x16_equal(a, b: I8x16) I8x16 {
-  output: I8x16
-  for i in 0..16 {
-    if a[i] == b[i] {
-      output[i] = ~#cast(i8, 0)
-    }
-  }
-  return output
+  return lanes_equal<I8x16, i8>(a, b)
 }
 // Select individual bits from a where mask is one and b where mask is zero.
 pub fn i8x16_select(mask, a, b: I8x16) I8x16 {
-  output: I8x16
-  for i in 0..16 {
-    output[i] = (a[i] & mask[i]) | (b[i] & ~mask[i])
-  }
-  return output
+  return lanes_select(mask, a, b)
 }
 
 pub type U16x8 = [8]u16
 
 pub fn u16x8_splat(value: u16) U16x8 {
-  output: U16x8
-  for i in 0..8 {
-    output[i] = value
-  }
-  return output
+  return lanes_splat<U16x8, u16>(value)
 }
 // Requires at least 8 elements; extra elements are ignored.
 pub fn u16x8_load(source: []const u16) U16x8 {
-  if source.len < 8 {
-    #panic("short SIMD load")
-  }
-  output: U16x8
-  for i in 0..8 {
-    output[i] = source[i]
-  }
-  return output
+  return lanes_load<U16x8, u16>(source)
 }
 // Writes exactly 8 elements; requires at least 8 elements.
 pub fn u16x8_store(destination: []u16, value: U16x8) {
-  if destination.len < 8 {
-    #panic("short SIMD store")
-  }
-  for i in 0..8 {
-    destination[i] = value[i]
-  }
+  lanes_store(destination, value)
 }
-
 pub fn u16x8_add(a, b: U16x8) U16x8 {
-  output: U16x8
-  for i in 0..8 {
-    output[i] = a[i] + b[i]
-  }
-  return output
+  return lanes_add(a, b)
 }
-
 pub fn u16x8_sub(a, b: U16x8) U16x8 {
-  output: U16x8
-  for i in 0..8 {
-    output[i] = #wrapping(a[i] - b[i])
-  }
-  return output
+  return lanes_sub(a, b)
 }
-
 pub fn u16x8_mul(a, b: U16x8) U16x8 {
-  output: U16x8
-  for i in 0..8 {
-    output[i] = a[i] * b[i]
-  }
-  return output
+  return lanes_mul(a, b)
 }
-
 pub fn u16x8_and(a, b: U16x8) U16x8 {
-  output: U16x8
-  for i in 0..8 {
-    output[i] = a[i] & b[i]
-  }
-  return output
+  return lanes_and(a, b)
 }
-
 pub fn u16x8_or(a, b: U16x8) U16x8 {
-  output: U16x8
-  for i in 0..8 {
-    output[i] = a[i] | b[i]
-  }
-  return output
+  return lanes_or(a, b)
 }
-
 pub fn u16x8_xor(a, b: U16x8) U16x8 {
-  output: U16x8
-  for i in 0..8 {
-    output[i] = a[i] ^ b[i]
-  }
-  return output
+  return lanes_xor(a, b)
 }
-
 // Full-bit equality mask in each lane: all ones for equal, zero otherwise.
 pub fn u16x8_equal(a, b: U16x8) U16x8 {
-  output: U16x8
-  for i in 0..8 {
-    if a[i] == b[i] {
-      output[i] = #max(u16)
-    }
-  }
-  return output
+  return lanes_equal<U16x8, u16>(a, b)
 }
 // Select individual bits from a where mask is one and b where mask is zero.
 pub fn u16x8_select(mask, a, b: U16x8) U16x8 {
-  output: U16x8
-  for i in 0..8 {
-    output[i] = (a[i] & mask[i]) | (b[i] & ~mask[i])
-  }
-  return output
+  return lanes_select(mask, a, b)
 }
 
 pub type I16x8 = [8]i16
 
 pub fn i16x8_splat(value: i16) I16x8 {
-  output: I16x8
-  for i in 0..8 {
-    output[i] = value
-  }
-  return output
+  return lanes_splat<I16x8, i16>(value)
 }
 // Requires at least 8 elements; extra elements are ignored.
 pub fn i16x8_load(source: []const i16) I16x8 {
-  if source.len < 8 {
-    #panic("short SIMD load")
-  }
-  output: I16x8
-  for i in 0..8 {
-    output[i] = source[i]
-  }
-  return output
+  return lanes_load<I16x8, i16>(source)
 }
 // Writes exactly 8 elements; requires at least 8 elements.
 pub fn i16x8_store(destination: []i16, value: I16x8) {
-  if destination.len < 8 {
-    #panic("short SIMD store")
-  }
-  for i in 0..8 {
-    destination[i] = value[i]
-  }
+  lanes_store(destination, value)
 }
-
 pub fn i16x8_add(a, b: I16x8) I16x8 {
-  output: I16x8
-  for i in 0..8 {
-    output[i] = a[i] + b[i]
-  }
-  return output
+  return lanes_add(a, b)
 }
-
 pub fn i16x8_sub(a, b: I16x8) I16x8 {
-  output: I16x8
-  for i in 0..8 {
-    output[i] = #wrapping(a[i] - b[i])
-  }
-  return output
+  return lanes_sub(a, b)
 }
-
 pub fn i16x8_mul(a, b: I16x8) I16x8 {
-  output: I16x8
-  for i in 0..8 {
-    output[i] = a[i] * b[i]
-  }
-  return output
+  return lanes_mul(a, b)
 }
-
 pub fn i16x8_and(a, b: I16x8) I16x8 {
-  output: I16x8
-  for i in 0..8 {
-    output[i] = a[i] & b[i]
-  }
-  return output
+  return lanes_and(a, b)
 }
-
 pub fn i16x8_or(a, b: I16x8) I16x8 {
-  output: I16x8
-  for i in 0..8 {
-    output[i] = a[i] | b[i]
-  }
-  return output
+  return lanes_or(a, b)
 }
-
 pub fn i16x8_xor(a, b: I16x8) I16x8 {
-  output: I16x8
-  for i in 0..8 {
-    output[i] = a[i] ^ b[i]
-  }
-  return output
+  return lanes_xor(a, b)
 }
-
 // Full-bit equality mask in each lane: all ones for equal, zero otherwise.
 pub fn i16x8_equal(a, b: I16x8) I16x8 {
-  output: I16x8
-  for i in 0..8 {
-    if a[i] == b[i] {
-      output[i] = ~#cast(i16, 0)
-    }
-  }
-  return output
+  return lanes_equal<I16x8, i16>(a, b)
 }
 // Select individual bits from a where mask is one and b where mask is zero.
 pub fn i16x8_select(mask, a, b: I16x8) I16x8 {
-  output: I16x8
-  for i in 0..8 {
-    output[i] = (a[i] & mask[i]) | (b[i] & ~mask[i])
-  }
-  return output
+  return lanes_select(mask, a, b)
 }
 
 pub type U32x4 = [4]u32
 
 pub fn u32x4_splat(value: u32) U32x4 {
-  output: U32x4
-  for i in 0..4 {
-    output[i] = value
-  }
-  return output
+  return lanes_splat<U32x4, u32>(value)
 }
 // Requires at least 4 elements; extra elements are ignored.
 pub fn u32x4_load(source: []const u32) U32x4 {
-  if source.len < 4 {
-    #panic("short SIMD load")
-  }
-  output: U32x4
-  for i in 0..4 {
-    output[i] = source[i]
-  }
-  return output
+  return lanes_load<U32x4, u32>(source)
 }
 // Writes exactly 4 elements; requires at least 4 elements.
 pub fn u32x4_store(destination: []u32, value: U32x4) {
-  if destination.len < 4 {
-    #panic("short SIMD store")
-  }
-  for i in 0..4 {
-    destination[i] = value[i]
-  }
+  lanes_store(destination, value)
 }
-
 pub fn u32x4_add(a, b: U32x4) U32x4 {
-  output: U32x4
-  for i in 0..4 {
-    output[i] = a[i] + b[i]
-  }
-  return output
+  return lanes_add(a, b)
 }
-
 pub fn u32x4_sub(a, b: U32x4) U32x4 {
-  output: U32x4
-  for i in 0..4 {
-    output[i] = #wrapping(a[i] - b[i])
-  }
-  return output
+  return lanes_sub(a, b)
 }
-
 pub fn u32x4_mul(a, b: U32x4) U32x4 {
-  output: U32x4
-  for i in 0..4 {
-    output[i] = a[i] * b[i]
-  }
-  return output
+  return lanes_mul(a, b)
 }
-
 pub fn u32x4_and(a, b: U32x4) U32x4 {
-  output: U32x4
-  for i in 0..4 {
-    output[i] = a[i] & b[i]
-  }
-  return output
+  return lanes_and(a, b)
 }
-
 pub fn u32x4_or(a, b: U32x4) U32x4 {
-  output: U32x4
-  for i in 0..4 {
-    output[i] = a[i] | b[i]
-  }
-  return output
+  return lanes_or(a, b)
 }
-
 pub fn u32x4_xor(a, b: U32x4) U32x4 {
-  output: U32x4
-  for i in 0..4 {
-    output[i] = a[i] ^ b[i]
-  }
-  return output
+  return lanes_xor(a, b)
 }
-
 // Full-bit equality mask in each lane: all ones for equal, zero otherwise.
 pub fn u32x4_equal(a, b: U32x4) U32x4 {
-  output: U32x4
-  for i in 0..4 {
-    if a[i] == b[i] {
-      output[i] = #max(u32)
-    }
-  }
-  return output
+  return lanes_equal<U32x4, u32>(a, b)
 }
 // Select individual bits from a where mask is one and b where mask is zero.
 pub fn u32x4_select(mask, a, b: U32x4) U32x4 {
-  output: U32x4
-  for i in 0..4 {
-    output[i] = (a[i] & mask[i]) | (b[i] & ~mask[i])
-  }
-  return output
+  return lanes_select(mask, a, b)
 }
 
 pub type I32x4 = [4]i32
 
 pub fn i32x4_splat(value: i32) I32x4 {
-  output: I32x4
-  for i in 0..4 {
-    output[i] = value
-  }
-  return output
+  return lanes_splat<I32x4, i32>(value)
 }
 // Requires at least 4 elements; extra elements are ignored.
 pub fn i32x4_load(source: []const i32) I32x4 {
-  if source.len < 4 {
-    #panic("short SIMD load")
-  }
-  output: I32x4
-  for i in 0..4 {
-    output[i] = source[i]
-  }
-  return output
+  return lanes_load<I32x4, i32>(source)
 }
 // Writes exactly 4 elements; requires at least 4 elements.
 pub fn i32x4_store(destination: []i32, value: I32x4) {
-  if destination.len < 4 {
-    #panic("short SIMD store")
-  }
-  for i in 0..4 {
-    destination[i] = value[i]
-  }
+  lanes_store(destination, value)
 }
-
 pub fn i32x4_add(a, b: I32x4) I32x4 {
-  output: I32x4
-  for i in 0..4 {
-    output[i] = a[i] + b[i]
-  }
-  return output
+  return lanes_add(a, b)
 }
-
 pub fn i32x4_sub(a, b: I32x4) I32x4 {
-  output: I32x4
-  for i in 0..4 {
-    output[i] = #wrapping(a[i] - b[i])
-  }
-  return output
+  return lanes_sub(a, b)
 }
-
 pub fn i32x4_mul(a, b: I32x4) I32x4 {
-  output: I32x4
-  for i in 0..4 {
-    output[i] = a[i] * b[i]
-  }
-  return output
+  return lanes_mul(a, b)
 }
-
 pub fn i32x4_and(a, b: I32x4) I32x4 {
-  output: I32x4
-  for i in 0..4 {
-    output[i] = a[i] & b[i]
-  }
-  return output
+  return lanes_and(a, b)
 }
-
 pub fn i32x4_or(a, b: I32x4) I32x4 {
-  output: I32x4
-  for i in 0..4 {
-    output[i] = a[i] | b[i]
-  }
-  return output
+  return lanes_or(a, b)
 }
-
 pub fn i32x4_xor(a, b: I32x4) I32x4 {
-  output: I32x4
-  for i in 0..4 {
-    output[i] = a[i] ^ b[i]
-  }
-  return output
+  return lanes_xor(a, b)
 }
-
 // Full-bit equality mask in each lane: all ones for equal, zero otherwise.
 pub fn i32x4_equal(a, b: I32x4) I32x4 {
-  output: I32x4
-  for i in 0..4 {
-    if a[i] == b[i] {
-      output[i] = ~#cast(i32, 0)
-    }
-  }
-  return output
+  return lanes_equal<I32x4, i32>(a, b)
 }
 // Select individual bits from a where mask is one and b where mask is zero.
 pub fn i32x4_select(mask, a, b: I32x4) I32x4 {
-  output: I32x4
-  for i in 0..4 {
-    output[i] = (a[i] & mask[i]) | (b[i] & ~mask[i])
-  }
-  return output
+  return lanes_select(mask, a, b)
 }
 
 pub type U64x2 = [2]u64
 
 pub fn u64x2_splat(value: u64) U64x2 {
-  output: U64x2
-  for i in 0..2 {
-    output[i] = value
-  }
-  return output
+  return lanes_splat<U64x2, u64>(value)
 }
 // Requires at least 2 elements; extra elements are ignored.
 pub fn u64x2_load(source: []const u64) U64x2 {
-  if source.len < 2 {
-    #panic("short SIMD load")
-  }
-  output: U64x2
-  for i in 0..2 {
-    output[i] = source[i]
-  }
-  return output
+  return lanes_load<U64x2, u64>(source)
 }
 // Writes exactly 2 elements; requires at least 2 elements.
 pub fn u64x2_store(destination: []u64, value: U64x2) {
-  if destination.len < 2 {
-    #panic("short SIMD store")
-  }
-  for i in 0..2 {
-    destination[i] = value[i]
-  }
+  lanes_store(destination, value)
 }
-
 pub fn u64x2_add(a, b: U64x2) U64x2 {
-  output: U64x2
-  for i in 0..2 {
-    output[i] = a[i] + b[i]
-  }
-  return output
+  return lanes_add(a, b)
 }
-
 pub fn u64x2_sub(a, b: U64x2) U64x2 {
-  output: U64x2
-  for i in 0..2 {
-    output[i] = #wrapping(a[i] - b[i])
-  }
-  return output
+  return lanes_sub(a, b)
 }
-
 pub fn u64x2_mul(a, b: U64x2) U64x2 {
-  output: U64x2
-  for i in 0..2 {
-    output[i] = a[i] * b[i]
-  }
-  return output
+  return lanes_mul(a, b)
 }
-
 pub fn u64x2_and(a, b: U64x2) U64x2 {
-  output: U64x2
-  for i in 0..2 {
-    output[i] = a[i] & b[i]
-  }
-  return output
+  return lanes_and(a, b)
 }
-
 pub fn u64x2_or(a, b: U64x2) U64x2 {
-  output: U64x2
-  for i in 0..2 {
-    output[i] = a[i] | b[i]
-  }
-  return output
+  return lanes_or(a, b)
 }
-
 pub fn u64x2_xor(a, b: U64x2) U64x2 {
-  output: U64x2
-  for i in 0..2 {
-    output[i] = a[i] ^ b[i]
-  }
-  return output
+  return lanes_xor(a, b)
 }
-
 // Full-bit equality mask in each lane: all ones for equal, zero otherwise.
 pub fn u64x2_equal(a, b: U64x2) U64x2 {
-  output: U64x2
-  for i in 0..2 {
-    if a[i] == b[i] {
-      output[i] = #max(u64)
-    }
-  }
-  return output
+  return lanes_equal<U64x2, u64>(a, b)
 }
 // Select individual bits from a where mask is one and b where mask is zero.
 pub fn u64x2_select(mask, a, b: U64x2) U64x2 {
-  output: U64x2
-  for i in 0..2 {
-    output[i] = (a[i] & mask[i]) | (b[i] & ~mask[i])
-  }
-  return output
+  return lanes_select(mask, a, b)
 }
 
 pub type I64x2 = [2]i64
 
 pub fn i64x2_splat(value: i64) I64x2 {
-  output: I64x2
-  for i in 0..2 {
-    output[i] = value
-  }
-  return output
+  return lanes_splat<I64x2, i64>(value)
 }
 // Requires at least 2 elements; extra elements are ignored.
 pub fn i64x2_load(source: []const i64) I64x2 {
-  if source.len < 2 {
-    #panic("short SIMD load")
-  }
-  output: I64x2
-  for i in 0..2 {
-    output[i] = source[i]
-  }
-  return output
+  return lanes_load<I64x2, i64>(source)
 }
 // Writes exactly 2 elements; requires at least 2 elements.
 pub fn i64x2_store(destination: []i64, value: I64x2) {
-  if destination.len < 2 {
-    #panic("short SIMD store")
-  }
-  for i in 0..2 {
-    destination[i] = value[i]
-  }
+  lanes_store(destination, value)
 }
-
 pub fn i64x2_add(a, b: I64x2) I64x2 {
-  output: I64x2
-  for i in 0..2 {
-    output[i] = a[i] + b[i]
-  }
-  return output
+  return lanes_add(a, b)
 }
-
 pub fn i64x2_sub(a, b: I64x2) I64x2 {
-  output: I64x2
-  for i in 0..2 {
-    output[i] = #wrapping(a[i] - b[i])
-  }
-  return output
+  return lanes_sub(a, b)
 }
-
 pub fn i64x2_mul(a, b: I64x2) I64x2 {
-  output: I64x2
-  for i in 0..2 {
-    output[i] = a[i] * b[i]
-  }
-  return output
+  return lanes_mul(a, b)
 }
-
 pub fn i64x2_and(a, b: I64x2) I64x2 {
-  output: I64x2
-  for i in 0..2 {
-    output[i] = a[i] & b[i]
-  }
-  return output
+  return lanes_and(a, b)
 }
-
 pub fn i64x2_or(a, b: I64x2) I64x2 {
-  output: I64x2
-  for i in 0..2 {
-    output[i] = a[i] | b[i]
-  }
-  return output
+  return lanes_or(a, b)
 }
-
 pub fn i64x2_xor(a, b: I64x2) I64x2 {
-  output: I64x2
-  for i in 0..2 {
-    output[i] = a[i] ^ b[i]
-  }
-  return output
+  return lanes_xor(a, b)
 }
-
 // Full-bit equality mask in each lane: all ones for equal, zero otherwise.
 pub fn i64x2_equal(a, b: I64x2) I64x2 {
-  output: I64x2
-  for i in 0..2 {
-    if a[i] == b[i] {
-      output[i] = ~#cast(i64, 0)
-    }
-  }
-  return output
+  return lanes_equal<I64x2, i64>(a, b)
 }
 // Select individual bits from a where mask is one and b where mask is zero.
 pub fn i64x2_select(mask, a, b: I64x2) I64x2 {
-  output: I64x2
-  for i in 0..2 {
-    output[i] = (a[i] & mask[i]) | (b[i] & ~mask[i])
-  }
-  return output
+  return lanes_select(mask, a, b)
 }
 
 pub type F32x4 = [4]f32
 
 pub fn f32x4_splat(value: f32) F32x4 {
-  output: F32x4
-  for i in 0..4 {
-    output[i] = value
-  }
-  return output
+  return lanes_splat<F32x4, f32>(value)
 }
 // Requires at least 4 elements; extra elements are ignored.
 pub fn f32x4_load(source: []const f32) F32x4 {
-  if source.len < 4 {
-    #panic("short SIMD load")
-  }
-  output: F32x4
-  for i in 0..4 {
-    output[i] = source[i]
-  }
-  return output
+  return lanes_load<F32x4, f32>(source)
 }
 // Writes exactly 4 elements; requires at least 4 elements.
 pub fn f32x4_store(destination: []f32, value: F32x4) {
-  if destination.len < 4 {
-    #panic("short SIMD store")
-  }
-  for i in 0..4 {
-    destination[i] = value[i]
-  }
+  lanes_store(destination, value)
 }
-
 pub fn f32x4_add(a, b: F32x4) F32x4 {
-  output: F32x4
-  for i in 0..4 {
-    output[i] = a[i] + b[i]
-  }
-  return output
+  return lanes_add(a, b)
 }
-
 pub fn f32x4_sub(a, b: F32x4) F32x4 {
-  output: F32x4
-  for i in 0..4 {
-    output[i] = #wrapping(a[i] - b[i])
-  }
-  return output
+  return lanes_sub(a, b)
 }
-
 pub fn f32x4_mul(a, b: F32x4) F32x4 {
-  output: F32x4
-  for i in 0..4 {
-    output[i] = a[i] * b[i]
-  }
-  return output
+  return lanes_mul(a, b)
 }
-
 pub fn f32x4_div(a, b: F32x4) F32x4 {
-  output: F32x4
-  for i in 0..4 {
-    output[i] = a[i] / b[i]
-  }
-  return output
+  return lanes_div(a, b)
 }
 
 pub type F64x2 = [2]f64
 
 pub fn f64x2_splat(value: f64) F64x2 {
-  output: F64x2
-  for i in 0..2 {
-    output[i] = value
-  }
-  return output
+  return lanes_splat<F64x2, f64>(value)
 }
 // Requires at least 2 elements; extra elements are ignored.
 pub fn f64x2_load(source: []const f64) F64x2 {
-  if source.len < 2 {
-    #panic("short SIMD load")
-  }
-  output: F64x2
-  for i in 0..2 {
-    output[i] = source[i]
-  }
-  return output
+  return lanes_load<F64x2, f64>(source)
 }
 // Writes exactly 2 elements; requires at least 2 elements.
 pub fn f64x2_store(destination: []f64, value: F64x2) {
-  if destination.len < 2 {
-    #panic("short SIMD store")
-  }
-  for i in 0..2 {
-    destination[i] = value[i]
-  }
+  lanes_store(destination, value)
 }
-
 pub fn f64x2_add(a, b: F64x2) F64x2 {
-  output: F64x2
-  for i in 0..2 {
-    output[i] = a[i] + b[i]
-  }
-  return output
+  return lanes_add(a, b)
 }
-
 pub fn f64x2_sub(a, b: F64x2) F64x2 {
-  output: F64x2
-  for i in 0..2 {
-    output[i] = #wrapping(a[i] - b[i])
-  }
-  return output
+  return lanes_sub(a, b)
 }
-
 pub fn f64x2_mul(a, b: F64x2) F64x2 {
-  output: F64x2
-  for i in 0..2 {
-    output[i] = a[i] * b[i]
-  }
-  return output
+  return lanes_mul(a, b)
 }
-
 pub fn f64x2_div(a, b: F64x2) F64x2 {
-  output: F64x2
-  for i in 0..2 {
-    output[i] = a[i] / b[i]
-  }
-  return output
+  return lanes_div(a, b)
 }
