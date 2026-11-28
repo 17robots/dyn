@@ -1,0 +1,140 @@
+// Cookies (RFC 6265): reading the Cookie header, writing Set-Cookie.
+
+// Value of cookie name from the request's Cookie headers (RFC 6265 5.4).
+// Surrounding double quotes are removed; the value borrows request.raw.
+// NotFound when the request has no such cookie.
+pub fn cookie(request: *const Request, name: []const u8) []const u8!io.IoErr {
+  return try present(find_cookie(request, name))
+}
+
+fn find_cookie(request: *const Request, name: []const u8) HttpHeader {
+  head := request.raw[..request.header_length]
+  at: usize = 0
+  for at < head.len {
+    line_end := at + bytes.find(head[at..], "\r\n")
+    line := head[at..line_end]
+    at = line_end + 2
+    colon := bytes.find_byte(line, ':')
+    if colon == line.len || !ascii_equal(line[..colon], "cookie") { continue }
+    found := find_cookie_in(line[colon + 1..], name)
+    if found.found { return found }
+  }
+  return HttpHeader{}
+}
+
+// The cookie named name in one Cookie header value, such as "a=1; b=2";
+// NotFound when it is not there.
+pub fn cookie_in(header_value: []const u8, name: []const u8) []const u8!io.IoErr {
+  return try present(find_cookie_in(header_value, name))
+}
+
+fn find_cookie_in(header_value: []const u8, name: []const u8) HttpHeader {
+  rest := header_value
+  for rest.len > 0 {
+    end := bytes.find_byte(rest, ';')
+    pair := trim_ows(rest[..end])
+    equals := bytes.find_byte(pair, '=')
+    if equals < pair.len && bytes.equal(trim_ows(pair[..equals]), name) {
+      value := trim_ows(pair[equals + 1..])
+      if value.len >= 2 && value[0] == '"' && value[value.len - 1] == '"' {
+        value = value[1..value.len - 1]
+      }
+      return HttpHeader{ name: name, value: value, found: true }
+    }
+    if end >= rest.len { break }
+    rest = rest[end + 1..]
+  }
+  return HttpHeader{}
+}
+
+pub enum SameSite { Default, Lax, Strict, None }
+
+// A Set-Cookie value. max_age 0 leaves Max-Age out (a session cookie);
+// negative writes Max-Age=0, which deletes the cookie. expires 0 leaves
+// Expires out, otherwise it is unix seconds. SameSite None requires secure.
+// The longest Set-Cookie value respond writes from a Cookie.
+pub const CookieLength: usize = 1024
+
+pub struct Cookie {
+  name: []const u8,
+  value: []const u8,
+  path: []const u8,
+  domain: []const u8,
+  max_age: i64,
+  expires: i64,
+  secure: bool,
+  http_only: bool,
+  same_site: SameSite,
+  partitioned: bool,
+}
+
+
+fn cookie_octet(byte: u8) bool {
+  return byte == 0x21 || (byte >= 0x23 && byte <= 0x2b) || (byte >= 0x2d && byte <= 0x3a) ||
+    (byte >= 0x3c && byte <= 0x5b) || (byte >= 0x5d && byte <= 0x7e)
+}
+
+fn attribute_valid(value: []const u8) bool {
+  for byte in value {
+    if byte < 0x20 || byte == 0x7f || byte == ';' { return false }
+  }
+  return true
+}
+
+// Writes the Set-Cookie header value for cookie into destination. Fails with
+// InvalidInput when the name is not a token, the value has bytes outside
+// cookie-octet, an attribute has ';' or control bytes, SameSite None lacks
+// secure, or expires is out of range; with Capacity when destination is too
+// small.
+pub fn set_cookie(destination: []u8, item: Cookie) []u8!io.IoErr {
+  if item.name.len == 0 { fail .InvalidInput }
+  for byte in item.name {
+    if !token_byte(byte) { fail .InvalidInput }
+  }
+  for byte in item.value {
+    if !cookie_octet(byte) { fail .InvalidInput }
+  }
+  if !attribute_valid(item.path) || !attribute_valid(item.domain) || (item.same_site == SameSite.None && !item.secure) { fail .InvalidInput }
+  out := format.buffer(destination)
+  format.write(&out, item.name)
+  format.write_byte(&out, '=')
+  format.write(&out, item.value)
+  if item.path.len > 0 {
+    format.write(&out, "; Path=")
+    format.write(&out, item.path)
+  }
+  if item.domain.len > 0 {
+    format.write(&out, "; Domain=")
+    format.write(&out, item.domain)
+  }
+  if item.max_age > 0 {
+    format.write(&out, "; Max-Age=")
+    format.write_i64(&out, item.max_age)
+  } else if item.max_age < 0 {
+    format.write(&out, "; Max-Age=0")
+  }
+  if item.expires != 0 {
+    date_storage: [DateLength]u8
+    date := format_date(date_storage[..], item.expires)
+    if date.len == 0 { fail .InvalidInput }
+    format.write(&out, "; Expires=")
+    format.write(&out, date)
+  }
+  if item.secure {
+    format.write(&out, "; Secure")
+  }
+  if item.http_only {
+    format.write(&out, "; HttpOnly")
+  }
+  case item.same_site {
+    SameSite.Default => {}
+    SameSite.Lax => { format.write(&out, "; SameSite=Lax") }
+    SameSite.Strict => { format.write(&out, "; SameSite=Strict") }
+    SameSite.None => { format.write(&out, "; SameSite=None") }
+  }
+  if item.partitioned {
+    format.write(&out, "; Partitioned")
+  }
+  if format.overflowed(&out) { fail .Capacity }
+  return destination[..out.length]
+}

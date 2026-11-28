@@ -1,0 +1,158 @@
+#target(pointer_bits: 64)
+// Open streams and WebSockets on HTTP/1.1 connections, and the WebSocket
+// receive loop HTTP/2 streams share.
+
+// Starts a chunked response that stays open after the handler returns, such
+// as text/event-stream. Later bytes arrive through send and publish (topic,
+// or 0 for none); close_peer or the client ends it. Idle timeouts do not
+// apply. InvalidInput when response is not a fresh evented response.
+pub fn open_stream(response: *http.Response, options: http.ResponseOptions, topic: u64) Peer!io.IoErr {
+  connection := connection_of(response)
+  if connection != nil && connection.h2 != nil {
+    return try connection.worker.config.http2.open_stream(connection, response, options, topic)
+  }
+  if connection == nil || connection.mode != Mode.Http || response.started || response.finished || response.head_only { fail .InvalidInput }
+  _ = try http.respond_stream(response, options)
+  connection.mode = Mode.Stream
+  connection.topic = topic
+  connection.worker.on_deliver = deliver
+  return peer_of(connection.worker, connection.index)
+}
+
+// Answers a WebSocket upgrade request (RFC 6455 4.2) with 101 and switches
+// the connection to WebSocket frames; on HTTP/2, an extended CONNECT stream
+// (RFC 8441) gets 200 and carries the frames. Messages from the client go to
+// Config.on_message; send, publish (topic, or 0) and close_peer reach it.
+// Pings are answered; a client close is echoed. InvalidInput when request is
+// not a valid upgrade, or response is not a fresh evented response; the
+// handler should then answer 400. Capacity without room for the 101 response.
+pub fn upgrade(response: *http.Response, request: *const http.Request, topic: u64) Peer!io.IoErr {
+  connection := connection_of(response)
+  if connection != nil && connection.h2 != nil { return try connection.worker.config.http2.upgrade(connection, response, topic) }
+  if connection == nil || connection.mode != Mode.Http || response.started || response.finished { fail .InvalidInput }
+  if !bytes.equal(request.method, "GET") { fail .InvalidInput }
+  key := try websocket.validate_upgrade_request(request.raw[..request.header_length])
+  accept_storage: [64]u8
+  accepted := websocket.accept(accept_storage[..], key)
+  if accepted.len == 0 { fail .InvalidInput }
+  head_storage: [256]u8
+  head := format.buffer(head_storage[..])
+  format.write(&head, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ")
+  format.write(&head, accepted)
+  format.write(&head, "\r\n\r\n")
+  if !push_bytes(connection, format.bytes(&head)) { fail .Capacity }
+  response.started = true
+  response.finished = true
+  connection.mode = Mode.WebSocket
+  connection.topic = topic
+  connection.frames = websocket.message_state(true)
+  connection.on_frames = websocket_frames
+  connection.worker.on_deliver = deliver
+  return peer_of(connection.worker, connection.index)
+}
+
+fn close_with(connection: *Connection, code: u16) {
+  if !connection.close_sent {
+    payload: [2]u8 = [#cast(u8, code >> 8), #cast(u8, code)]
+    _ = push_frame(connection, 8, payload[..])
+    connection.close_sent = true
+  }
+  connection.close_after = true
+}
+
+// Where WebSocket frames arrive: the HTTP/1.1 connection at index, or one of
+// its HTTP/2 streams (h2.dyn).
+struct FrameSource { worker: *Worker, index: usize, h2: bool, stream: usize }
+
+// Why receive_frames stopped: the buffer holds part of a frame (Full when it
+// is full), the peer broke the protocol, sent Close, or could not be sent a
+// Pong, or the WebSocket closed while a handler ran.
+enum FramesEnd { More, Full, Violation, Closed, PongFailed, Gone }
+
+fn frames_live(source: FrameSource) bool {
+  connection := &source.worker.connections[source.index]
+  if !source.h2 { return !connection.close_after && !connection.failed }
+  stream := &connection.h2.streams[source.stream]
+  return stream.phase == Phase.WebSocket && !stream.close_sent
+}
+
+fn frames_send(source: FrameSource, opcode: u8, payload: []const u8) bool {
+  connection := &source.worker.connections[source.index]
+  if !source.h2 { return push_frame(connection, opcode, payload) }
+  return websocket_send(source.worker, connection, source.stream, opcode, payload)
+}
+
+fn frames_peer(source: FrameSource) Peer {
+  peer := peer_of(source.worker, source.index)
+  if source.h2 {
+    peer.stream = source.worker.connections[source.index].h2.streams[source.stream].id
+  }
+  return peer
+}
+
+// Handles every complete frame in buffer[..used.*] for source: Pings are
+// answered and messages go to Config.on_message. Assembled fragments lead
+// buffer; each frame's bytes are removed once handled. state and used belong
+// to source, and stay valid while a handler runs.
+fn receive_frames(source: FrameSource, buffer: []u8, used: *usize, state: *websocket.WebSocketMessageState) FramesEnd {
+  worker := source.worker
+  for frames_live(source) {
+    start := state.used
+    frame := websocket.parse_frame(buffer[start..used.*]) catch { return .Violation }
+    if !frame.complete {
+      if used.* == buffer.len { return .Full }
+      return .More
+    }
+    control: [125]u8
+    // Decodes into buffer at start: the payload lies after its header, so the
+    // forward copy never overwrites bytes it still has to read.
+    received := websocket.receive(state, buffer[..start + frame.consumed], control[..], frame) catch { return .Violation }
+    end := start + frame.consumed
+    kept := start
+    case received.detail {
+      .None => { kept = state.used }
+      .Ping => {
+        if !frames_send(source, 10, received.payload) { return .PongFailed }
+      }
+      .Pong => {}
+      .Close => { return .Closed }
+      .Ready => {
+        if worker.config.on_message != nil {
+          kind := MessageKind.Text
+          if received.opcode == 2 {
+            kind = MessageKind.Binary
+          }
+          message := Message{ peer: frames_peer(source), kind: kind, payload: received.payload, context: worker.config.message_context }
+          worker.config.on_message(&message)
+          if !frames_live(source) { return .Gone }
+        }
+        kept = 0
+      }
+    }
+    // Drop the frame's bytes; keep assembled fragments in front.
+    remaining := used.* - end
+    for i in 0..remaining {
+      buffer[kept + i] = buffer[end + i]
+    }
+    used.* = kept + remaining
+  }
+  return .Gone
+}
+
+// Every complete frame in the connection's input. False means close now.
+fn websocket_frames(worker: *Worker, index: usize) bool {
+  connection := &worker.connections[index]
+  source := FrameSource{ worker: worker, index: index }
+  case receive_frames(source, connection.input, &connection.used, &connection.frames) {
+    .Violation => {
+      close_with(connection, 1002)
+      connection.used = 0
+    }
+    // The message cannot fit the receive buffer.
+    .Full => { close_with(connection, 1009) }
+    .Closed => { close_with(connection, 1000) }
+    .PongFailed => { return false }
+    .More, .Gone => {}
+  }
+  return true
+}

@@ -1,0 +1,174 @@
+// Routes: method and path patterns with :name segments, typed handlers.
+
+// A GET route also answers HEAD; the response then sends its head only.
+fn method_matches(route: []const u8, method: []const u8) bool {
+  return bytes.equal(route, method) || (bytes.equal(route, "GET") && bytes.equal(method, "HEAD"))
+}
+
+// Typed application state. A server stores one Handler and one rawptr; bind
+// pairs them so the cast back to *T lives here, matched by construction, and
+// handlers receive *T directly. The Typed value must stay alive and unmoved
+// while any server uses the Binding.
+pub struct Typed<T> {
+  state: *T,
+  handler: fn(*Response, *const Request, *T) !io.IoErr,
+}
+
+pub struct Binding { handler: Handler, context: rawptr }
+
+fn typed_dispatch<T>(response: *Response, request: *const Request) !io.IoErr {
+  typed := #cast(*Typed<T>, request.context)
+  try typed.handler(response, request, typed.state)
+}
+
+pub fn bind<T>(typed: *Typed<T>) Binding {
+  return Binding{ handler: typed_dispatch<T>, context: typed }
+}
+
+// Typed router. Patterns are exact paths with optional :name segments, each
+// matching one nonempty path segment: "/users/:id/posts/:post". At most
+// MaxParams per pattern. A path that matches with another method gets 405
+// with an Allow header; no match runs fallback, or 404 when fallback is nil.
+pub struct TypedRoute<T> {
+  method: []const u8,
+  pattern: []const u8,
+  handler: fn(*Response, *const Request, *T) !io.IoErr,
+}
+
+pub struct Routes<T> {
+  routes: []TypedRoute<T>,
+  count: usize,
+  state: *T,
+  fallback: fn(*Response, *const Request, *T) !io.IoErr,
+}
+
+// Route storage is caller-supplied; method and pattern strings are borrowed.
+pub fn typed_routes<T>(storage: []TypedRoute<T>, state: *T) Routes<T> {
+  return Routes<T>{ routes: storage, state: state }
+}
+
+// Adds a route. A pattern that is not a path or has more than MaxParams
+// :name segments fails with InvalidInput; a full route table with Capacity.
+pub fn add<T>(router: *Routes<T>, method: []const u8, pattern: []const u8, handler: fn(*Response, *const Request, *T) !io.IoErr) !io.IoErr {
+  if handler == nil || pattern.len == 0 || pattern[0] != '/' || pattern_params(pattern) > MaxParams { fail .InvalidInput }
+  if router.count >= router.routes.len { fail .Capacity }
+  router.routes[router.count] = TypedRoute<T>{ method: method, pattern: pattern, handler: handler }
+  router.count += 1
+}
+
+fn routes_dispatch<T>(response: *Response, request: *const Request) !io.IoErr {
+  try serve_routes(#cast(*Routes<T>, request.context), response, request)
+}
+
+// Runs the matching route. Use it from a Typed handler that wraps routing
+// with its own work, such as counting or authentication.
+pub fn serve_routes<T>(router: *Routes<T>, response: *Response, request: *const Request) !io.IoErr {
+  captures: [MaxParams]Header
+  allow_storage: [128]u8
+  allow := format.buffer(allow_storage[..])
+  for i in 0..router.count {
+    candidate := &router.routes[i]
+    count := match_captures(candidate.pattern, request.path, captures[..])
+    if count < 0 { continue }
+    if method_matches(candidate.method, request.method) {
+      if count == 0 {
+        try candidate.handler(response, request, router.state)
+        return
+      }
+      // Only a pattern with :name segments pays for a Request copy.
+      matched := request.*
+      for k in 0..#cast(usize, count) {
+        matched.params[k] = captures[k]
+      }
+      matched.param_count = #cast(usize, count)
+      try candidate.handler(response, &matched, router.state)
+      return
+    }
+    if allow.length > 0 {
+      format.write(&allow, ", ")
+    }
+    format.write(&allow, candidate.method)
+  }
+  if allow.length > 0 && !format.overflowed(&allow) {
+    headers: [1]Header = [Header{ name: "Allow", value: format.bytes(&allow) }]
+    try respond(response, "method not allowed\n", ResponseOptions{ status: StatusMethodNotAllowed,
+      content_type: "text/plain; charset=utf-8", headers: headers[..] })
+    return
+  }
+  if router.fallback != nil {
+    try router.fallback(response, request, router.state)
+    return
+  }
+  try respond(response, "not found\n", ResponseOptions{ status: StatusNotFound, content_type: "text/plain; charset=utf-8" })
+}
+
+// Binds a router for a server start, like bind.
+pub fn bind_routes<T>(router: *Routes<T>) Binding {
+  return Binding{ handler: routes_dispatch<T>, context: router }
+}
+
+fn pattern_params(pattern: []const u8) usize {
+  count: usize = 0
+  for i in 0..pattern.len {
+    if pattern[i] == ':' && i > 0 && pattern[i - 1] == '/' {
+      count += 1
+    }
+  }
+  return count
+}
+
+// Matches path against pattern segment by segment, capturing :name segments
+// into request.params. Captures borrow path.
+pub fn match_path(pattern: []const u8, path: []const u8, request: *Request) bool {
+  count := match_captures(pattern, path, request.params[..])
+  if count < 0 {
+    request.param_count = 0
+    return false
+  }
+  request.param_count = #cast(usize, count)
+  return true
+}
+
+// The number of :name captures written to captures, or -1 for no match.
+fn match_captures(pattern: []const u8, path: []const u8, captures: []Header) isize {
+  count: usize = 0
+  p: usize = 0
+  q: usize = 0
+  for p < pattern.len && q < path.len {
+    if pattern[p] == path[q] && pattern[p] != ':' {
+      p += 1
+      q += 1
+      continue
+    }
+    if pattern[p] != ':' || p == 0 || pattern[p - 1] != '/' {
+      if pattern[p] != path[q] { return -1 }
+      p += 1
+      q += 1
+      continue
+    }
+    name_end := p + bytes.find_byte(pattern[p..], '/')
+    value_end := q + bytes.find_byte(path[q..], '/')
+    if value_end == q || count >= captures.len { return -1 }
+    captures[count] = Header{ name: pattern[p + 1..name_end], value: path[q..value_end] }
+    count += 1
+    p = name_end
+    q = value_end
+  }
+  if p != pattern.len || q != path.len { return -1 }
+  return #cast(isize, count)
+}
+
+// Path parameter captured by a Routes pattern, still percent-encoded.
+// NotFound when the pattern has no such parameter.
+pub fn param(request: *const Request, name: []const u8) []const u8!io.IoErr {
+  return try present(find_param(request, name))
+}
+
+fn find_param(request: *const Request, name: []const u8) HttpHeader {
+  for i in 0..request.param_count {
+    if bytes.equal(request.params[i].name, name) {
+      return HttpHeader{ name: request.params[i].name, value: request.params[i].value, found: true }
+    }
+  }
+  return HttpHeader{}
+}
