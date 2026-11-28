@@ -11,6 +11,7 @@ use font "std/font"
 use process "std/process"
 use strings "std/strings"
 use utf8 "std/unicode/utf8"
+use binary "std/encoding/binary"
 
 pub struct Entry {
   path: []const u8,
@@ -42,48 +43,21 @@ fn equal_fold(left: []const u8, right: []const u8) bool {
   return true
 }
 
-fn u16be(bytes: []const u8, at: usize) u16 {
-  return #cast(u16, bytes[at]) << 8 | #cast(u16, bytes[at + 1])
-}
-
-fn u32be(bytes: []const u8, at: usize) u32 {
-  return #cast(u32, u16be(bytes, at)) << 16 | #cast(u32, u16be(bytes, at + 2))
-}
-
-struct Table { value: []const u8, ok: bool }
-
-fn table(data: []const u8, tag: u32) Table {
-  count := #cast(usize, u16be(data, 4))
-  if 12 + count * 16 > data.len { return Table{} }
-  for i in 0..count {
-    at := 12 + i * 16
-    if u32be(data, at) == tag {
-      offset := #cast(usize, u32be(data, at + 8))
-      length := #cast(usize, u32be(data, at + 12))
-      if offset <= data.len && length <= data.len - offset {
-        return Table{ value: data[offset..offset + length], ok: true }
-      }
-      return Table{}
-    }
-  }
-  return Table{}
-}
-
 // A name table string as UTF-8 in arena: Windows Unicode records in English
 // preferred, then any Windows Unicode record, then Macintosh Roman ASCII.
 fn name(arena: *mem.Arena, names: []const u8, wanted: u16) []const u8 {
   if names.len < 6 { return "" }
-  count := #cast(usize, u16be(names, 2))
-  storage := #cast(usize, u16be(names, 4))
+  count := #cast(usize, binary.load_u16_be(names[2..]))
+  storage := #cast(usize, binary.load_u16_be(names[4..]))
   best: usize = 0
   best_rank := 0
   for i in 0..count {
     at := 6 + i * 12
     if at + 12 > names.len { break }
-    platform := u16be(names, at)
-    encoding := u16be(names, at + 2)
-    language := u16be(names, at + 4)
-    if u16be(names, at + 6) != wanted { continue }
+    platform := binary.load_u16_be(names[at..])
+    encoding := binary.load_u16_be(names[at + 2..])
+    language := binary.load_u16_be(names[at + 4..])
+    if binary.load_u16_be(names[at + 6..]) != wanted { continue }
     rank := 0
     if platform == 3 && (encoding == 1 || encoding == 10) {
       rank = 2
@@ -101,8 +75,8 @@ fn name(arena: *mem.Arena, names: []const u8, wanted: u16) []const u8 {
     }
   }
   if best_rank == 0 { return "" }
-  length := #cast(usize, u16be(names, best + 8))
-  offset := storage + u16be(names, best + 10)
+  length := #cast(usize, binary.load_u16_be(names[best + 8..]))
+  offset := storage + binary.load_u16_be(names[best + 10..])
   if offset > names.len || length > names.len - offset { return "" }
   raw := names[offset..offset + length]
   if best_rank == 1 {
@@ -118,11 +92,11 @@ fn name(arena: *mem.Arena, names: []const u8, wanted: u16) []const u8 {
   used: usize = 0
   at: usize = 0
   for at + 1 < length {
-    unit := #cast(u32, u16be(raw, at))
+    unit := #cast(u32, binary.load_u16_be(raw[at..]))
     at += 2
     if unit >= 0xd800 && unit <= 0xdbff {
       if at + 1 >= length { return "" }
-      low := #cast(u32, u16be(raw, at))
+      low := #cast(u32, binary.load_u16_be(raw[at..]))
       if low < 0xdc00 || low > 0xdfff { return "" }
       at += 2
       unit = 0x10000 + ((unit - 0xd800) << 10) + (low - 0xdc00)
@@ -145,17 +119,17 @@ pub fn describe(arena: *mem.Arena, path: []const u8, data: []const u8) Entry {
 }
 
 fn describe_data(arena: *mem.Arena, path: []const u8, data: []const u8) Entry {
-  if data.len < 12 || u32be(data, 0) != 65536 { return nil_entry }
-  count := #cast(usize, u16be(data, 4))
+  if data.len < 12 || binary.load_u32_be(data) != 65536 { return nil_entry }
+  count := #cast(usize, binary.load_u16_be(data[4..]))
   if count > (data.len - 12) / 16 { return nil_entry }
   for i in 0..count {
     at := 12 + i * 16
-    offset := #cast(usize, u32be(data, at + 8))
-    length := #cast(usize, u32be(data, at + 12))
+    offset := #cast(usize, binary.load_u32_be(data[at + 8..]))
+    length := #cast(usize, binary.load_u32_be(data[at + 12..]))
     if offset > data.len || length > data.len - offset { return nil_entry }
   }
   _ = font.open(data) catch { return nil_entry }
-  names := table(data, 0x6e616d65)
+  names := font.table(data, 0x6e616d65)
   if !names.ok { return nil_entry }
   // Typographic family and subfamily (16, 17) group weights under one name.
   family := name(arena, names.value, 16)
@@ -168,18 +142,18 @@ fn describe_data(arena: *mem.Arena, path: []const u8, data: []const u8) Entry {
   }
   if family.len == 0 { return nil_entry }
   entry := Entry{ path: strings.clone(arena, path), family: family, style: style, weight: 400 }
-  os2 := table(data, 0x4f532f32)
+  os2 := font.table(data, 0x4f532f32)
   if os2.ok && os2.value.len >= 64 {
-    value := u16be(os2.value, 4)
+    value := binary.load_u16_be(os2.value[4..])
     if value >= 1 && value <= 1000 {
       entry.weight = value
     }
     // fsSelection bit 0 is italic.
-    entry.italic = (u16be(os2.value, 62) & 1) != 0
+    entry.italic = (binary.load_u16_be(os2.value[62..]) & 1) != 0
   }
-  post := table(data, 0x706f7374)
+  post := font.table(data, 0x706f7374)
   if post.ok && post.value.len >= 16 {
-    entry.monospace = u32be(post.value, 12) != 0
+    entry.monospace = binary.load_u32_be(post.value[12..]) != 0
   }
   return entry
 }

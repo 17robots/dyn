@@ -1,0 +1,63 @@
+// Writes PNGs for tests/png-encode.py: png-encode DIRECTORY.
+use "std/image/png"
+use "std/fs"
+use "std/io"
+use "std/mem"
+use "std/process"
+use "std/rand"
+use "std/strings"
+
+fn write(arena: *mem.Arena, path: []const u8, data: []const u8) {
+  fs.write_all(path, data) catch { #panic("cannot write a PNG") }
+}
+
+// Encodes pixels at every level asked for, and through an arena too small
+// for the deflate workspace, checking each decodes back to pixels.
+fn encode_all(arena: *mem.Arena, directory: []const u8, name: []const u8, pixels: []const u8, width, height: usize,
+  channels: u8) {
+  levels: [4]u8 = [0, 1, 6, 9]
+  for level in levels {
+    encoded := png.encode_level(arena, pixels, width, height, channels, level) catch { #panic("encode") }
+    decoded := png.decode(arena, encoded) catch { #panic("decode") }
+    if !mem.equal(decoded.pixels, pixels) { #panic("round trip") }
+    write(arena, strings.format(arena, "{}/{}-{}.png", directory, name, level), encoded)
+  }
+  default := png.encode(arena, pixels, width, height, channels) catch { #panic("encode") }
+  write(arena, strings.format(arena, "{}/{}-default.png", directory, name), default)
+  storage: [16384]u8
+  small := mem.arena_from_buffer(storage[..])
+  if pixels.len < 4000 {
+    stored := png.encode(small, pixels, width, height, channels) catch { #panic("small arena") }
+    write(arena, strings.format(arena, "{}/{}-small.png", directory, name), stored)
+  }
+}
+
+fn main() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  arguments := process.arguments(arena) catch { #panic("arguments") }
+  directory := arguments[1]
+  gradient := mem.push_bytes(arena, 97 * 61 * 4)
+  for y in 0..61 {
+    for x in 0..97 {
+      at := (y * 97 + x) * 4
+      gradient[at] = #cast(u8, x * 2)
+      gradient[at + 1] = #cast(u8, y * 4)
+      gradient[at + 2] = #cast(u8, (x + y) & 255)
+      gradient[at + 3] = #cast(u8, 255 - x)
+    }
+  }
+  encode_all(arena, directory, "gradient", gradient, 97, 61, 4)
+  noise := mem.push_bytes(arena, 40 * 30 * 3)
+  state := rand.seeded(7)
+  rand.fill(&state, noise)
+  encode_all(arena, directory, "noise", noise, 40, 30, 3)
+  gray := mem.push_bytes(arena, 300 * 2)
+  for i in 0..gray.len {
+    gray[i] = #cast(u8, (i / 7) & 255)
+  }
+  encode_all(arena, directory, "gray", gray, 300, 2, 1)
+  pixel: [2]u8 = [200, 40]
+  encode_all(arena, directory, "pixel", pixel[..], 1, 1, 2)
+  io.println("png encode ok")
+}

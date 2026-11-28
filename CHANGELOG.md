@@ -12,6 +12,31 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## Unreleased
+
+Nothing to migrate; every change below is additive or internal.
+
+- Fix: `std/image/png` `encode` wrote every image uncompressed. It now picks a
+  filter per row, as libpng does, and compresses with `std/compress/deflate` at
+  the default level: a 1280x800 UI screenshot goes from 4.1 MB to 13 KB, a
+  1591x1080 photo from 5.2 MB to 1.9 MB. The deflate workspace (about 330 KiB)
+  comes from the arena and is given back; an arena without room for it still
+  gets the old stored PNG. New `png.encode_level` takes the level: 0 stores, 1
+  is faster than the old stored writer, 9 is smallest.
+- `std/compress/deflate` decodes through a 9-bit lookup table instead of
+  scanning every code for every bit: 8x faster streaming gzip, 12x faster
+  `gunzip`, and 15x faster PNG decoding of a real photo. CRC-32 for gzip and PNG
+  uses `std/hash`'s table instead of a bit loop.
+- `std/hash`: `adler32` and `adler32_update`.
+- `std/image`: `Info`, `Image` and `pixel_bytes`, shared by the codecs.
+  `png.Image`, `bmp.Image`, `gif.Image`, `jpeg.Image`, `pnm.Image` and
+  `tga.Image` (and their `Info`) are now the same type, `image.Image`; QOI keeps
+  its own, for `srgb`.
+- `std/font`: `table` and `Table`, the SFNT table directory lookup that
+  `std/font/system` now uses too.
+- `std/ui`: `outline`, the one-pixel frame `std/ui/box` borders use. A box of
+  zero width or height no longer draws border lines.
+
 ## 0.1.0-preview.47
 
 - Fix: a child started by `std/process` no longer inherits the signals a

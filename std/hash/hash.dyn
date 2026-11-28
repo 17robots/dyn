@@ -58,6 +58,34 @@ pub fn crc32_update(previous: u32, source: []const u8) u32 {
   return value ^ 4294967295
 }
 
+// Adler-32 (RFC 1950, as in zlib streams and PNG).
+pub fn adler32(source: []const u8) u32 {
+  return adler32_update(1, source)
+}
+
+// Continues an Adler-32 over more input: adler32_update(adler32(a), b) == adler32(a ++ b).
+pub fn adler32_update(previous: u32, source: []const u8) u32 {
+  low := (previous & 65535) % 65521
+  high := (previous >> 16) % 65521
+  at: usize = 0
+  for at < source.len {
+    // 5552 bytes is the most that cannot overflow high before the modulo,
+    // as in zlib.
+    end := source.len
+    if end - at > 5552 {
+      end = at + 5552
+    }
+    for byte in source[at..end] {
+      low += byte
+      high += low
+    }
+    low %= 65521
+    high %= 65521
+    at = end
+  }
+  return (high << 16) | low
+}
+
 pub fn checksum32(source: []const u8) u32 {
   value: u32 = 0
   for byte in source {

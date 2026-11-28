@@ -2,6 +2,7 @@ use mem "std/mem"
 use deflate "std/compress/deflate"
 use hashing "std/hash"
 use stream "std/io"
+use binary "std/encoding/binary"
 pub struct Entry {
   name: []const u8,
   payload: []const u8,
@@ -122,7 +123,7 @@ pub fn next_stream(state: *StreamReader) Entry!stream.IoErr {
     return Entry{}
   }
   if first != 4 { fail stream_failed(state, stream.IoErr.InvalidInput) }
-  signature := u32le(state.header_storage, 0)
+  signature := binary.load_u32_le(state.header_storage)
   if signature == 33639248 {
     state.ended = true
     return Entry{}
@@ -132,7 +133,7 @@ pub fn next_stream(state: *StreamReader) Entry!stream.IoErr {
       fail stream_failed(state, stream.IoErr.InvalidInput)
     }
     end_record(state.header_storage[..22]) catch err { fail stream_failed(state, err) }
-    if !stream_discard(state, u16le(state.header_storage, 20)) {
+    if !stream_discard(state, binary.load_u16_le(state.header_storage[20..])) {
       fail stream_failed(state, stream.IoErr.InvalidInput)
     }
     state.ended = true
@@ -142,14 +143,14 @@ pub fn next_stream(state: *StreamReader) Entry!stream.IoErr {
     fail stream_failed(state, stream.IoErr.InvalidInput)
   }
   header := state.header_storage[..30]
-  flags := u16le(header, 6)
-  method := u16le(header, 8)
-  checksum := u32le(header, 14)
+  flags := binary.load_u16_le(header[6..])
+  method := binary.load_u16_le(header[8..])
+  checksum := binary.load_u32_le(header[14..])
   if (flags & 1) != 0 || (flags & 8) != 0 { fail stream_failed(state, stream.IoErr.Unsupported) }
-  compressed_size := #cast(usize, u32le(header, 18))
-  uncompressed_size := #cast(usize, u32le(header, 22))
-  name_length := #cast(usize, u16le(header, 26))
-  extra_length := #cast(usize, u16le(header, 28))
+  compressed_size := #cast(usize, binary.load_u32_le(header[18..]))
+  uncompressed_size := #cast(usize, binary.load_u32_le(header[22..]))
+  name_length := #cast(usize, binary.load_u16_le(header[26..]))
+  extra_length := #cast(usize, binary.load_u16_le(header[28..]))
   if name_length > state.name_storage.len || compressed_size > state.payload_storage.len {
     fail stream_failed(state, stream.IoErr.Capacity)
   }
@@ -163,18 +164,11 @@ pub fn next_stream(state: *StreamReader) Entry!stream.IoErr {
     uncompressed_size: uncompressed_size, directory: name_length > 0 && name[name_length - 1] == '/' }
 }
 
-fn u16le(source: []const u8, at: usize) u16 {
-  return #cast(u16, source[at]) | (#cast(u16, source[at + 1]) << 8)
-}
-fn u32le(source: []const u8, at: usize) u32 {
-  return #cast(u32, source[at]) | (#cast(u32, source[at + 1]) << 8) |
-    (#cast(u32, source[at + 2]) << 16) | (#cast(u32, source[at + 3]) << 24)
-}
 // An end-of-directory record that is short is InvalidInput; one for a
 // multi-disk or ZIP64 archive Unsupported.
 fn end_record(source: []const u8) !stream.IoErr {
   if source.len < 22 { fail .InvalidInput }
-  if u16le(source, 4) != 0 || u16le(source, 6) != 0 || u16le(source, 8) != u16le(source, 10) || u16le(source, 10) == 65535 {
+  if binary.load_u16_le(source[4..]) != 0 || binary.load_u16_le(source[6..]) != 0 || binary.load_u16_le(source[8..]) != binary.load_u16_le(source[10..]) || binary.load_u16_le(source[10..]) == 65535 {
     fail .Unsupported
   }
 }
@@ -189,29 +183,29 @@ pub fn next(state: *ArchiveReader) Entry!stream.IoErr {
   if state.source.len > (#max(usize) >> 1) { fail archive_failed(state, stream.IoErr.Capacity) }
   if state.indexed { return try next_indexed(state) }
   if state.offset == state.source.len { return archive_ended(state) }
-  if state.offset <= state.source.len && state.source.len - state.offset >= 4 && u32le(state.source, state.offset) == 33639248 {
+  if state.offset <= state.source.len && state.source.len - state.offset >= 4 && binary.load_u32_le(state.source[state.offset..]) == 33639248 {
     return archive_ended(state)
   }
   start := state.offset
-  if start <= state.source.len && state.source.len - start >= 4 && u32le(state.source, start) == 101010256 {
+  if start <= state.source.len && state.source.len - start >= 4 && binary.load_u32_le(state.source[start..]) == 101010256 {
     remaining := state.source[start..]
     end_record(remaining) catch err { fail archive_failed(state, err) }
-    if #cast(usize, u16le(remaining, 20)) > remaining.len - 22 {
+    if #cast(usize, binary.load_u16_le(remaining[20..])) > remaining.len - 22 {
       fail archive_failed(state, stream.IoErr.InvalidInput)
     }
-    state.offset = start + 22 + u16le(remaining, 20)
+    state.offset = start + 22 + binary.load_u16_le(remaining[20..])
     return archive_ended(state)
   }
-  if start > state.source.len || state.source.len - start < 30 || u32le(state.source, start) != 67324752 {
+  if start > state.source.len || state.source.len - start < 30 || binary.load_u32_le(state.source[start..]) != 67324752 {
     fail archive_failed(state, stream.IoErr.InvalidInput)
   }
-  flags := u16le(state.source, start + 6)
-  method := u16le(state.source, start + 8)
+  flags := binary.load_u16_le(state.source[start + 6..])
+  method := binary.load_u16_le(state.source[start + 8..])
   if (flags & 1) != 0 || (flags & 8) != 0 { fail archive_failed(state, stream.IoErr.Unsupported) }
-  compressed_size := #cast(usize, u32le(state.source, start + 18))
-  uncompressed_size := #cast(usize, u32le(state.source, start + 22))
-  name_length := #cast(usize, u16le(state.source, start + 26))
-  extra_length := #cast(usize, u16le(state.source, start + 28))
+  compressed_size := #cast(usize, binary.load_u32_le(state.source[start + 18..]))
+  uncompressed_size := #cast(usize, binary.load_u32_le(state.source[start + 22..]))
+  name_length := #cast(usize, binary.load_u16_le(state.source[start + 26..]))
+  extra_length := #cast(usize, binary.load_u16_le(state.source[start + 28..]))
   data_start := start + 30
   if name_length > state.source.len - data_start {
     fail archive_failed(state, stream.IoErr.InvalidInput)
@@ -230,7 +224,7 @@ pub fn next(state: *ArchiveReader) Entry!stream.IoErr {
   state.offset = payload_end
   return Entry{
     name: name, payload: state.source[payload_start..payload_end], method: method, flags: flags,
-    checksum: u32le(state.source, start + 14), compressed_size: compressed_size,
+    checksum: binary.load_u32_le(state.source[start + 14..]), compressed_size: compressed_size,
     uncompressed_size: uncompressed_size, directory: directory,
   }
 }

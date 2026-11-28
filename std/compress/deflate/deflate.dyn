@@ -1,6 +1,8 @@
 use mem "std/mem"
 use parse "std/parse"
 use stream "std/io"
+use hashing "std/hash"
+use binary "std/encoding/binary"
 
 // done is false while the codec needs more input or output space; state.error
 // tells those cases from malformed input.
@@ -72,75 +74,101 @@ fn require_bytes(state: *Decoder, amount: usize) bool {
   }
   return true
 }
-fn header_byte(state: *Decoder) u8 {
-  byte := state.compressed_storage[state.engine.reader.at]
-  state.engine.reader.at += 1
-  state.header_crc = crc_byte(state.header_crc, byte)
-  return byte
-}
-// Header fields are consumed incrementally, even filenames larger than storage.
-fn gzip_header(state: *Decoder) bool {
-  for state.phase < 6 && state.error == 0 {
-    if state.phase == 0 {
-      if state.members > 0 && state.engine.reader.at == state.compressed_used {
-        if !refill(state) && state.error == 0 && state.source_ended {
-          state.finished = true
-          return false
-        }
+// A gzip member header (RFC 1952) read in pieces: each step takes what it can
+// of the bytes it is given and keeps its place, so a name or extra field may
+// be longer than any one buffer. crc covers the header bytes read so far.
+struct GzipHeader { phase: u8, flags: u8, extra: usize, crc: u32, invalid: bool }
+
+// Reads header bytes from input; the count used. phase reaches 6 when the
+// header is complete, and invalid is set when it is malformed.
+fn gzip_header_step(header: *GzipHeader, input: []const u8) usize {
+  at: usize = 0
+  // The header CRC covers every byte before its own field.
+  covered: usize = 0
+  for header.phase < 6 && !header.invalid {
+    if header.phase == 0 {
+      if input.len < 10 { break }
+      if input[0] != 31 || input[1] != 139 || input[2] != 8 || (input[3] & 224) != 0 {
+        header.invalid = true
+        break
       }
-      if !require_bytes(state, 10) { return false }
-      at := state.engine.reader.at
-      bytes := state.compressed_storage
-      if bytes[at] != 31 || bytes[at + 1] != 139 || bytes[at + 2] != 8 || (bytes[at + 3] & 224) != 0 {
-        state.error = -74
-        return false
+      header.flags = input[3]
+      at = 10
+      header.phase = 1
+    } else if header.phase == 1 {
+      if (header.flags & 4) != 0 {
+        if input.len - at < 2 { break }
+        header.extra = binary.load_u16_le(input[at..])
+        at += 2
       }
-      state.flags = bytes[at + 3]
-      for i in 0..10 {
-        _ = header_byte(state)
+      header.phase = 2
+    } else if header.phase == 2 {
+      take := input.len - at
+      if take > header.extra {
+        take = header.extra
       }
-      state.phase = 1
-    } else if state.phase == 1 {
-      if (state.flags & 4) != 0 {
-        if !require_bytes(state, 2) { return false }
-        low := #cast(usize, header_byte(state))
-        high := #cast(usize, header_byte(state))
-        state.extra = low + high * 256
-      }
-      state.phase = 2
-    } else if state.phase == 2 {
-      for state.extra > 0 {
-        if !require_bytes(state, 1) { return false }
-        _ = header_byte(state)
-        state.extra -= 1
-      }
-      state.phase = 3
-    } else if state.phase == 3 || state.phase == 4 {
+      at += take
+      header.extra -= take
+      if header.extra > 0 { break }
+      header.phase = 3
+    } else if header.phase == 3 || header.phase == 4 {
       flag: u8 = 8
-      if state.phase == 4 {
+      if header.phase == 4 {
         flag = 16
       }
-      if (state.flags & flag) != 0 {
-        for {
-          if !require_bytes(state, 1) { return false }
-          if header_byte(state) == 0 { break }
+      if (header.flags & flag) != 0 {
+        for at < input.len && input[at] != 0 {
+          at += 1
         }
+        if at == input.len { break }
+        at += 1
       }
-      state.phase += 1
+      header.phase += 1
     } else {
-      if (state.flags & 2) != 0 {
-        if !require_bytes(state, 2) { return false }
-        crc_at := state.engine.reader.at
-        expected := #cast(u32, state.compressed_storage[crc_at]) + #cast(u32, state.compressed_storage[crc_at + 1]) * 256
-        if ((state.header_crc ^ 4294967295) & 65535) != expected {
-          state.error = -74
-          return false
+      header.crc = hashing.crc32_update(header.crc, input[covered..at])
+      covered = at
+      if (header.flags & 2) != 0 {
+        if input.len - at < 2 { break }
+        if (header.crc & 65535) != binary.load_u16_le(input[at..]) {
+          header.invalid = true
+          break
         }
-        state.engine.reader.at += 2
+        at += 2
       }
-      state.phase = 6
+      header.phase = 6
     }
   }
+  if header.phase < 6 {
+    header.crc = hashing.crc32_update(header.crc, input[covered..at])
+  }
+  return at
+}
+
+// Reads the member header from the source, refilling storage as it goes.
+// The decoder keeps the CRC inverted, as it starts at 4294967295.
+fn gzip_header(state: *Decoder) bool {
+  if state.phase == 0 && state.members > 0 && state.engine.reader.at == state.compressed_used {
+    if !refill(state) && state.error == 0 && state.source_ended {
+      state.finished = true
+      return false
+    }
+  }
+  header := GzipHeader{ phase: state.phase, flags: state.flags, extra: state.extra, crc: state.header_crc ^ 4294967295 }
+  for state.error == 0 {
+    at := state.engine.reader.at
+    state.engine.reader.at = at + gzip_header_step(&header, state.compressed_storage[at..state.compressed_used])
+    if header.invalid {
+      state.error = -74
+    } else if header.phase == 6 {
+      break
+    } else if !refill(state) && state.error == 0 {
+      state.error = -74
+    }
+  }
+  state.phase = header.phase
+  state.flags = header.flags
+  state.extra = header.extra
+  state.header_crc = header.crc ^ 4294967295
   return state.error == 0
 }
 // A read of the decoded bytes. Malformed input fails with InvalidInput, too
@@ -161,7 +189,7 @@ fn decoder_read(data: rawptr, destination: []u8) usize!stream.IoErr {
       if !require_bytes(state, 8) { break }
       at := state.engine.reader.at
       bytes := state.compressed_storage[..state.compressed_used]
-      if little32(bytes, at) != (state.checksum ^ 4294967295) || little32(bytes, at + 4) != state.member_size {
+      if binary.load_u32_le(bytes[at..]) != (state.checksum ^ 4294967295) || binary.load_u32_le(bytes[at + 4..]) != state.member_size {
         state.error = -74
         break
       }
@@ -183,12 +211,18 @@ fn decoder_read(data: rawptr, destination: []u8) usize!stream.IoErr {
       state.error = state.engine.error
       break
     }
-    if state.gzip {
-      crc_at := before
-      for crc_at < result.written {
-        state.checksum = crc_byte(state.checksum, state.output_storage[crc_at % state.output_storage.len])
-        crc_at += 1
+    if state.gzip && result.written > before {
+      // The new bytes may wrap around the end of the history; checksum stays
+      // inverted, as header_crc does.
+      capacity := state.output_storage.len
+      start := before % capacity
+      count := result.written - before
+      first := capacity - start
+      if first > count {
+        first = count
       }
+      crc := hashing.crc32_update(state.checksum ^ 4294967295, state.output_storage[start..start + first])
+      state.checksum = hashing.crc32_update(crc, state.output_storage[..count - first]) ^ 4294967295
       // ISIZE is defined modulo 2^32. Use a wider intermediate for debug builds.
       state.member_size = ((#cast(u64, state.member_size) + #cast(u64, (result.written - before))) & 4294967295)
     }
@@ -261,117 +295,6 @@ pub fn deflate_stored_chunk(destination: []u8, input: []const u8, final: bool) R
   return Result{ written: written, consumed: read, done: true }
 }
 
-struct BitWriter { destination: []u8, written: usize, value: u32, count: usize, ok: bool }
-fn reverse_code(value: u32, count: usize) u32 {
-  result: u32 = 0
-  for i in 0..count {
-    result = result * 2 + (value & 1)
-    value >>= 1
-  }
-  return result
-}
-fn write_bits(writer: *BitWriter, value: u32, count: usize) {
-  if !writer.ok { return }
-  factor: u32 = 1
-  i: usize = 0
-  for i < writer.count {
-    factor *= 2
-    i += 1
-  }
-  writer.value += value * factor
-  writer.count += count
-  for writer.count >= 8 {
-    if writer.written == writer.destination.len {
-      writer.ok = false
-      return
-    }
-    writer.destination[writer.written] = (writer.value & 255)
-    writer.written += 1
-    writer.value >>= 8
-    writer.count -= 8
-  }
-}
-fn fixed_symbol(writer: *BitWriter, symbol: usize) {
-  code: u32 = 0
-  length: usize = 0
-  code_value: usize = 0
-  if symbol <= 143 {
-    code_value = 48 + symbol
-    length = 8
-  } else if symbol <= 255 {
-    code_value = 400 + symbol - 144
-    length = 9
-  } else if symbol <= 279 {
-    code_value = symbol - 256
-    length = 7
-  } else {
-    code_value = 192 + symbol - 280
-    length = 8
-  }
-  code = #cast(u32, code_value)
-  write_bits(writer, reverse_code(code, length), length)
-}
-fn dynamic_symbol(writer: *BitWriter, symbol: usize) {
-  code: usize = 0
-  length: usize = 0
-  if symbol <= 143 {
-    code = 52 + symbol
-    length = 8
-  } else if symbol <= 255 {
-    code = 400 + symbol - 144
-    length = 9
-  } else if symbol <= 281 {
-    code = symbol - 256
-    length = 7
-  } else {
-    code = 196 + symbol - 282
-    length = 8
-  }
-  write_bits(writer, reverse_code(#cast(u32, code), length), length)
-}
-fn encoded_symbol(writer: *BitWriter, symbol: usize, dynamic: bool) {
-  if dynamic { dynamic_symbol(writer, symbol) } else { fixed_symbol(writer, symbol) }
-}
-fn fixed_length(writer: *BitWriter, length: usize, dynamic: bool) {
-  index: usize = 0
-  for index + 1 < 29 {
-    next_base: usize = LengthBase[index + 1]
-    if next_base > length { break }
-    index += 1
-  }
-  encoded_symbol(writer, 257 + index, dynamic)
-  extra := #cast(usize, LengthExtra[index])
-  base: usize = LengthBase[index]
-  if extra != 0 {
-    value := length - base
-    write_bits(writer, #cast(u32, value), extra)
-  }
-}
-fn fixed_distance(writer: *BitWriter, distance: usize, dynamic: bool) {
-  index: usize = 0
-  for index + 1 < 30 {
-    next_base: usize = DistanceBase[index + 1]
-    if next_base > distance { break }
-    index += 1
-  }
-  if dynamic {
-    code: usize = index
-    length: usize = 4
-    if index >= 2 {
-      code = index + 2
-      length = 5
-    }
-    write_bits(writer, reverse_code(#cast(u32, code), length), length)
-  } else {
-    write_bits(writer, reverse_code(#cast(u32, index), 5), 5)
-  }
-  extra := #cast(usize, DistanceExtra[index])
-  base: usize = DistanceBase[index]
-  if extra != 0 {
-    value := distance - base
-    write_bits(writer, #cast(u32, value), extra)
-  }
-}
 fn hash3(input: []const u8, at: usize, capacity: usize) usize {
   a := #cast(usize, input[at])
   b := #cast(usize, input[at + 1])
@@ -381,59 +304,79 @@ fn hash3(input: []const u8, at: usize, capacity: usize) usize {
   return (a * first + b * second + c) % capacity
 }
 
-// Emits one fixed-Huffman DEFLATE block with greedy LZ77 matching. `scratch`
-// is a caller-owned hash table; 4096+ entries gives useful compression.
+// The code of base, the last of bases at most value.
+fn base_code(bases: []const u16, value: usize) usize {
+  index: usize = 0
+  for index + 1 < bases.len && #cast(usize, bases[index + 1]) <= value {
+    index += 1
+  }
+  return index
+}
+
+// Emits one Huffman DEFLATE block with greedy LZ77 matching. `scratch` is a
+// caller-owned hash table; 4096+ entries gives useful compression. The
+// dynamic block sends fixed lengths in its header, for 286 literal and 30
+// distance codes, rather than trees from the input.
 fn deflate_huffman_chunk(destination: []u8, input: []const u8, final: bool,
   scratch: []usize, dynamic: bool) Result {
   if scratch.len == 0 { return Result{} }
-  i: usize = 0
-  for i < scratch.len {
+  for i in 0..scratch.len {
     scratch[i] = 0
-    i += 1
   }
-  writer := BitWriter{ destination: destination, ok: true }
-  if final { write_bits(&writer, 1, 1) } else { write_bits(&writer, 0, 1) }
+  literal_lengths: [FixedLiteralCodes]u8
+  distance_lengths: [DistanceCodes]u8
+  fixed_tables(literal_lengths[..], distance_lengths[..])
+  bits := OutputBits{ destination: destination, ok: true }
+  header: u32 = 2
   if dynamic {
-    write_bits(&writer, 2, 2)
-    write_bits(&writer, 29, 5)
-    write_bits(&writer, 29, 5)
-    write_bits(&writer, 15, 4)
-    code_length_order: [19]u8 = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
-    for code_length_at in 0..19 {
-      code_symbol := code_length_order[code_length_at]
-      if code_symbol <= 12 { write_bits(&writer, 4, 3) } else { write_bits(&writer, 5, 3) }
+    header = 4
+    for i in 256..282 {
+      literal_lengths[i] = 7
     }
-    symbol: usize = 0
-    for symbol < 286 {
-      length: usize = 8
-      if symbol >= 144 && symbol <= 255 {
-        length = 9
-      } else if symbol >= 256 && symbol <= 281 {
-        length = 7
-      }
-      write_bits(&writer, reverse_code(#cast(u32, length), 4), 4)
-      symbol += 1
-    }
-    symbol = 0
-    for symbol < 30 {
-      if symbol < 2 {
-        write_bits(&writer, reverse_code(4, 4), 4)
-      } else {
-        write_bits(&writer, reverse_code(5, 4), 4)
-      }
-      symbol += 1
-    }
-  } else {
-    write_bits(&writer, 1, 2)
+    literal_lengths[286] = 0
+    literal_lengths[287] = 0
+    distance_lengths[0] = 4
+    distance_lengths[1] = 4
   }
+  if final {
+    header += 1
+  }
+  put_bits(&bits, header, 3)
+  if dynamic {
+    run_lengths: [LengthCodeCodes]u8
+    for i in 0..LengthCodeCodes {
+      run_lengths[i] = 4
+      if i > 12 {
+        run_lengths[i] = 5
+      }
+    }
+    run_codes: [LengthCodeCodes]u16
+    build_codes(run_lengths[..], run_codes[..])
+    put_bits(&bits, #cast(u32, LiteralCodes - 257), 5)
+    put_bits(&bits, #cast(u32, DistanceCodes - 1), 5)
+    put_bits(&bits, #cast(u32, LengthCodeCodes - 4), 4)
+    for i in 0..LengthCodeCodes {
+      put_bits(&bits, run_lengths[LengthOrder[i]], 3)
+    }
+    for length in literal_lengths[..LiteralCodes] {
+      put_bits(&bits, run_codes[length], run_lengths[length])
+    }
+    for length in distance_lengths {
+      put_bits(&bits, run_codes[length], run_lengths[length])
+    }
+  }
+  literal_codes: [FixedLiteralCodes]u16
+  distance_codes: [DistanceCodes]u16
+  build_codes(literal_lengths[..], literal_codes[..])
+  build_codes(distance_lengths[..], distance_codes[..])
   at: usize = 0
-  for at < input.len && writer.ok {
+  for at < input.len && bits.ok {
     best: usize = 0
     distance: usize = 0
     if at + 2 < input.len {
-      hash := hash3(input, at, scratch.len)
-      previous := scratch[hash]
-      scratch[hash] = at + 1
+      slot := hash3(input, at, scratch.len)
+      previous := scratch[slot]
+      scratch[slot] = at + 1
       if previous != 0 {
         candidate := previous - 1
         distance = at - candidate
@@ -452,11 +395,15 @@ fn deflate_huffman_chunk(destination: []u8, input: []const u8, final: bool,
       }
     }
     if best == 0 {
-      encoded_symbol(&writer, input[at], dynamic)
+      put_bits(&bits, literal_codes[input[at]], literal_lengths[input[at]])
       at += 1
     } else {
-      fixed_length(&writer, best, dynamic)
-      fixed_distance(&writer, distance, dynamic)
+      length_index := base_code(LengthBase[..], best)
+      put_bits(&bits, literal_codes[257 + length_index], literal_lengths[257 + length_index])
+      put_bits(&bits, #cast(u32, best - LengthBase[length_index]), LengthExtra[length_index])
+      distance_index := base_code(DistanceBase[..], distance)
+      put_bits(&bits, distance_codes[distance_index], distance_lengths[distance_index])
+      put_bits(&bits, #cast(u32, distance - DistanceBase[distance_index]), DistanceExtra[distance_index])
       for consumed in 1..best {
         if at + consumed + 2 < input.len {
           scratch[hash3(input, at + consumed, scratch.len)] = at + consumed + 1
@@ -465,18 +412,14 @@ fn deflate_huffman_chunk(destination: []u8, input: []const u8, final: bool,
       at += best
     }
   }
-  encoded_symbol(&writer, 256, dynamic)
-  if writer.ok && writer.count != 0 {
-    if writer.written == destination.len {
-      writer.ok = false
-    } else {
-      writer.destination[writer.written] = #cast(u8, writer.value)
-      writer.written += 1
-    }
-  }
-  return Result{ written: writer.written, consumed: at, done: writer.ok }
+  put_bits(&bits, literal_codes[EndOfBlock], literal_lengths[EndOfBlock])
+  align_bits(&bits)
+  return Result{ written: bits.written, consumed: at, done: bits.ok }
 }
 
+// One fixed-Huffman DEFLATE block with greedy LZ77 matching, padded to a
+// whole byte. `scratch` is a caller-owned hash table; 4096+ entries gives
+// useful compression. deflate compresses whole streams far better.
 pub fn deflate_fixed_chunk(destination: []u8, input: []const u8, final: bool,
   scratch: []usize) Result {
   return deflate_huffman_chunk(destination, input, final, scratch, false)
@@ -490,121 +433,126 @@ pub fn deflate_dynamic_chunk(destination: []u8, input: []const u8, final: bool,
 }
 
 struct Bits { input: []const u8, at: usize, value: u32, count: usize, short_input: bool }
-struct Huffman { counts: [16]u32, codes: [288]u32, lengths: [288]u8, symbol_count: usize }
+// A canonical Huffman code: counts of codes per length and the symbols in
+// code order, plus a table of every code of at most FastBits bits, indexed
+// by the next FastBits input bits: symbol | length << 9, or 0 for a longer
+// code.
+struct Huffman { counts: [16]u16, symbols: [288]u16, fast: [FastSize]u16 }
+const FastBits: usize = 9
+const FastSize: usize = 512
 
 fn bits(reader: *Bits, count: usize, output: *u32) bool {
-  shift_at: usize = 0
   for reader.count < count {
     if reader.at == reader.input.len {
       reader.short_input = true
       return false
     }
-    factor: u32 = 1
-    shift_at = 0
-    for shift_at < reader.count {
-      factor *= 2
-      shift_at += 1
-    }
-    reader.value += reader.input[reader.at] * factor
+    reader.value |= #cast(u32, reader.input[reader.at]) << #cast(u32, reader.count)
     reader.at += 1
     reader.count += 8
   }
-  divisor: u32 = 1
-  shift_at = 0
-  for shift_at < count {
-    divisor *= 2
-    shift_at += 1
-  }
-  mask := divisor - 1
-  output.* = reader.value & mask
-  reader.value = reader.value / divisor
+  output.* = reader.value & ((#cast(u32, 1) << #cast(u32, count)) - 1)
+  reader.value >>= #cast(u32, count)
   reader.count -= count
   return true
 }
 
+// Returns the whole bytes still in the bit buffer to the input, for a stored
+// block or the end of the stream, which start at a byte boundary.
+fn return_bytes(reader: *Bits) {
+  reader.at -= reader.count / 8
+  reader.count %= 8
+  reader.value &= (#cast(u32, 1) << #cast(u32, reader.count)) - 1
+}
+
 fn build(table: *Huffman, lengths: []const u8, symbols: usize, allow_empty: bool, require_complete: bool) bool {
-  i: usize = 0
-  zero_count: usize = 0
-  counts: [16]u32
-  codes: [288]u32
-  stored_lengths: [288]u8
-  for i < symbols {
+  counts: [16]u16
+  for i in 0..symbols {
     if lengths[i] > 15 { return false }
-    if lengths[i] == 0 {
-      zero_count += 1
-    }
-    length_index: usize = lengths[i]
-    counts[length_index] += 1
-    i += 1
+    counts[lengths[i]] += 1
   }
-  if zero_count == symbols {
+  if counts[0] == symbols {
     table.* = Huffman{}
     return allow_empty
   }
   counts[0] = 0
   left: u32 = 1
-  i = 1
-  for i < 16 {
+  for i in 1..16 {
     available := left * 2
-    used := counts[i]
+    used := #cast(u32, counts[i])
     if used > available { return false }
     left = available - used
-    i += 1
   }
   // RFC 1951 permits only complete trees, except a single one-bit code.
   if require_complete && left != 0 && counts[1] != 1 { return false }
+  // First code and first symbol slot of each length.
   next: [16]u32
+  offsets: [16]u16
   code: u32 = 0
-  i = 1
-  for i < 16 {
+  for i in 1..16 {
     code = (code + counts[i - 1]) * 2
     next[i] = code
-    i += 1
-  }
-  i = 0
-  for i < symbols {
-    length := lengths[i]
-    stored_lengths[i] = length
-    if length != 0 {
-      code_index: usize = length
-      source := next[code_index]
-      reversed: u32 = 0
-      bit: usize = 0
-      for bit < length {
-        reversed = reversed * 2 + (source & 1)
-        source /= 2
-        bit += 1
-      }
-      codes[i] = reversed
-      next[code_index] = next[code_index] + 1
-    }
-    i += 1
+    offsets[i] = offsets[i - 1] + counts[i - 1]
   }
   table.counts = counts
-  table.codes = codes
-  table.lengths = stored_lengths
-  table.symbol_count = symbols
+  for i in 0..FastSize {
+    table.fast[i] = 0
+  }
+  for i in 0..symbols {
+    length := #cast(usize, lengths[i])
+    if length == 0 { continue }
+    table.symbols[offsets[length]] = #cast(u16, i)
+    offsets[length] += 1
+    if length <= FastBits {
+      // The code is sent from its top bit, so the bit buffer holds it reversed.
+      source := next[length]
+      reversed: usize = 0
+      for bit in 0..length {
+        reversed = reversed * 2 + (source & 1)
+        source >>= 1
+      }
+      step := #cast(usize, 1) << #cast(u32, length)
+      slot := reversed
+      for slot < FastSize {
+        table.fast[slot] = #cast(u16, i | (length << 9))
+        slot += step
+      }
+    }
+    next[length] += 1
+  }
   return true
 }
 
-fn decode(reader: *Bits, table: *Huffman, output: *u16) bool {
+fn decode(reader: *Bits, table: *const Huffman, output: *u16) bool {
+  for reader.count < FastBits && reader.at < reader.input.len {
+    reader.value |= #cast(u32, reader.input[reader.at]) << #cast(u32, reader.count)
+    reader.at += 1
+    reader.count += 8
+  }
+  entry := table.fast[reader.value & (FastSize - 1)]
+  length := #cast(usize, entry >> 9)
+  if length != 0 && length <= reader.count {
+    output.* = entry & 511
+    reader.value >>= #cast(u32, length)
+    reader.count -= length
+    return true
+  }
+  // A longer code, or the input ends: one bit at a time, as in zlib's puff.
   code: u32 = 0
-  factor: u32 = 1
-  for length in 1..16 {
+  first: u32 = 0
+  index: u32 = 0
+  for bit_length in 1..16 {
     bit: u32 = 0
     if !bits(reader, 1, &bit) { return false }
-    code += bit * factor
-    symbol: usize = 0
-    for symbol < table.symbol_count {
-      symbol_length: usize = table.lengths[symbol]
-      symbol_code := table.codes[symbol]
-      if symbol_length == length && symbol_code == code {
-        output.* = #cast(u16, symbol)
-        return true
-      }
-      symbol += 1
+    code |= bit
+    count := #cast(u32, table.counts[bit_length])
+    if code - first < count {
+      output.* = table.symbols[index + code - first]
+      return true
     }
-    factor *= 2
+    index += count
+    first = (first + count) << 1
+    code <<= 1
   }
   return false
 }
@@ -772,6 +720,7 @@ fn resume_impl(state: *InflateState, destination: []u8, input: []const u8, parti
         break
       }
       if kind == 0 {
+        return_bytes(&state.reader)
         state.reader.value = 0
         state.reader.count = 0
         stored_length: u32 = 0
@@ -836,6 +785,7 @@ fn resume_impl(state: *InflateState, destination: []u8, input: []const u8, parti
         state.stage = 0
         if state.final != 0 {
           state.stage = 3
+          return_bytes(&state.reader)
         }
       } else {
         if symbol > 285 {
@@ -945,73 +895,20 @@ fn grow_until_done(arena: *mem.Arena, input: []const u8, gzip: bool) Inflated!pa
   #panic("output size overflows")
 }
 
-fn crc_byte(previous: u32, byte: u8) u32 {
-  crc := previous ^ byte
-  for i in 0..8 {
-    if (crc & 1) != 0 { crc = (crc >> 1) ^ 3988292384 } else { crc >>= 1 }
-  }
-  return crc
-}
-fn crc32(input: []const u8) u32 {
-  crc: u32 = 4294967295
-  for byte in input {
-    crc = crc_byte(crc, byte)
-  }
-  return crc ^ 4294967295
-}
-
-fn little32(input: []const u8, at: usize) u32 {
-  a: u32 = input[at]
-  b: u32 = input[at + 1]
-  c: u32 = input[at + 2]
-  d: u32 = input[at + 3]
-  return a + b * 256 + c * 65536 + d * 16777216
-}
-
 // A single gzip member. Prefixes remain borrowed, as for InflateState.
 pub struct GzipState { engine: InflateState, stage: u8, at: usize, flags: u8, error: isize }
 pub fn resume_gzip(state: *GzipState, destination: []u8, input: []const u8) Result {
-  for state.stage < 5 && state.error == 0 {
-    if state.stage == 0 {
-      if input.len < 10 { return Result{} }
-      if input[0] != 31 || input[1] != 139 || input[2] != 8 || (input[3] & 224) != 0 {
-        state.error = -74
-        break
-      }
-      state.flags = input[3]
-      state.at = 10
-      state.stage = 1
-    } else if state.stage == 1 {
-      if (state.flags & 4) != 0 {
-        if state.at + 2 > input.len { return Result{} }
-        extra := (#cast(usize, input[state.at])) + (#cast(usize, input[state.at + 1])) * 256
-        if extra > input.len - state.at - 2 { return Result{} }
-        state.at += 2 + extra
-      }
-      state.stage = 2
-    } else if state.stage == 2 || state.stage == 3 {
-      flag: u8 = 8
-      if state.stage == 3 {
-        flag = 16
-      }
-      if (state.flags & flag) != 0 {
-        for state.at < input.len && input[state.at] != 0 {
-          state.at += 1
-        }
-        if state.at == input.len { return Result{} }
-        state.at += 1
-      }
-      state.stage += 1
+  if state.stage < 5 && state.error == 0 {
+    // The header is read again from the start of input until it is whole.
+    header := GzipHeader{}
+    at := gzip_header_step(&header, input)
+    if header.invalid {
+      state.error = -74
+    } else if header.phase < 6 {
+      return Result{}
     } else {
-      if (state.flags & 2) != 0 {
-        if state.at + 2 > input.len { return Result{} }
-        expected := (#cast(u32, input[state.at])) + (#cast(u32, input[state.at + 1])) * 256
-        if (crc32(input[..state.at]) & 65535) != expected {
-          state.error = -74
-          break
-        }
-        state.at += 2
-      }
+      state.flags = header.flags
+      state.at = at
       state.stage = 5
     }
   }
@@ -1025,7 +922,8 @@ pub fn resume_gzip(state: *GzipState, destination: []u8, input: []const u8) Resu
     return Result{ written: body.written, consumed: trailer }
   }
   if state.stage != 6 {
-    if little32(input, trailer) != crc32(destination[..body.written]) || little32(input, trailer + 4) != #cast(u32, body.written) {
+    if binary.load_u32_le(input[trailer..]) != hashing.crc32(destination[..body.written]) ||
+      binary.load_u32_le(input[trailer + 4..]) != #cast(u32, body.written) {
       state.error = -74
       return Result{ written: body.written, consumed: trailer }
     }
@@ -1033,10 +931,3 @@ pub fn resume_gzip(state: *GzipState, destination: []u8, input: []const u8) Resu
   }
   return Result{ written: body.written, consumed: trailer + 8, done: true }
 }
-// RFC 1952 single member; consumed identifies any following member/trailing data.
-fn gunzip_internal(destination: []u8, input: []const u8) Result {
-  state := GzipState{}
-  return resume_gzip(&state, destination, input)
-}
-
-

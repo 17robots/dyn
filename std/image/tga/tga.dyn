@@ -2,10 +2,11 @@ use parse "std/parse"
 use io "std/io"
 use mem "std/mem"
 use binary "std/encoding/binary"
+use image "std/image"
 // True-color and gray TGA, including RLE and all origin directions. Color-map
 // images, 15/16-bit true color, and interleaving return Unsupported.
-pub struct Info { width: usize, height: usize, channels: u8 }
-pub struct Image { info: Info, pixels: []u8 }
+pub type Info = image.Info
+pub type Image = image.Image
 // Ownership: pixels borrow arena backing; source is read only during this call.
 // Inputs must not borrow unused backing of the output arena.
 // Invalid/unsupported input restores the arena mark. Allocation exhaustion panics.

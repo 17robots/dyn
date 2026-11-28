@@ -279,7 +279,8 @@ fn background(context: *Context, response: Response, enabled: bool) Color {
   if response.hovered { return context.style.hover }
   return context.style.background
 }
-fn outline(context: *Context, bounds: Rect, tint: Color) {
+// A one-pixel frame just inside bounds, in tint; nothing for an empty rectangle.
+pub fn outline(context: *Context, bounds: Rect, tint: Color) {
   if bounds.width <= 0 || bounds.height <= 0 { return }
   rectangle(context, Rect{ x: bounds.x, y: bounds.y, width: bounds.width, height: 1 }, tint)
   rectangle(context, Rect{ x: bounds.x, y: coordinate(#cast(i64, bounds.y) + #cast(i64, bounds.height) - 1), width: bounds.width, height: 1 }, tint)

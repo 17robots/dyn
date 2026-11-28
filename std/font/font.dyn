@@ -1,6 +1,7 @@
 use parse "std/parse"
 use mem "std/mem"
 use math "std/math"
+use binary "std/encoding/binary"
 
 // A face borrows immutable font bytes. Keep them alive for every lookup/raster.
 // This initial reader supports SFNT TrueType outlines and Unicode cmap 4/12.
@@ -11,26 +12,25 @@ pub struct Face {
   kern: []const u8,
 }
 pub struct Bitmap { pixels: []u8, width: usize, height: usize, x_offset: i32, y_offset: i32, advance: i32 }
-struct Table { value: []const u8, offset: usize, ok: bool }
-fn u16be(bytes: []const u8, at: usize) u16 {
-  return (#cast(u16, bytes[at]) << 8) | #cast(u16, bytes[at + 1])
-}
-fn i16be(bytes: []const u8, at: usize) i16 {
-  return #cast(i16, u16be(bytes, at))
-}
-fn u32be(bytes: []const u8, at: usize) u32 {
-  return (#cast(u32, u16be(bytes, at)) << 16) | #cast(u32, u16be(bytes, at + 2))
-}
+// An SFNT table: its bytes and where they start in the font. A missing
+// table has ok false and offset 0; one that lies outside the font has ok
+// false, and offset is where its directory entry gives those bounds.
+pub struct Table { value: []const u8, offset: usize, ok: bool }
 fn fits(bytes: []const u8, at, length: usize) bool {
   return at <= bytes.len && length <= bytes.len - at
 }
-fn table(data: []const u8, tag: u32) Table {
-  count := #cast(usize, u16be(data, 4))
+// The table of SFNT font data tagged tag, its four ASCII bytes read
+// big-endian: 0x6e616d65 is "name". Data too short for its table directory
+// has no tables. Borrows data.
+pub fn table(data: []const u8, tag: u32) Table {
+  if data.len < 12 { return Table{} }
+  count := #cast(usize, binary.load_u16_be(data[4..]))
+  if count > (data.len - 12) / 16 { return Table{} }
   for i in 0..count {
     at := 12 + i * 16
-    if u32be(data, at) == tag {
-      offset := #cast(usize, u32be(data, at + 8))
-      length := #cast(usize, u32be(data, at + 12))
+    if binary.load_u32_be(data[at..]) == tag {
+      offset := #cast(usize, binary.load_u32_be(data[at + 8..]))
+      length := #cast(usize, binary.load_u32_be(data[at + 12..]))
       if fits(data, offset, length) {
         return Table{ value: data[offset..offset + length], offset: offset, ok: true }
       }
@@ -41,14 +41,14 @@ fn table(data: []const u8, tag: u32) Table {
 }
 pub fn open(data: []const u8) Face!parse.ParseErr {
   if data.len < 12 { fail parse.ParseErr.Invalid(0) }
-  signature := u32be(data, 0)
+  signature := binary.load_u32_be(data)
   if signature != 65536 {
     if signature == 0x4f54544f || signature == 0x74746366 || signature == 0x74727565 || signature == 0x74797031 {
       fail parse.ParseErr.Unsupported(0)
     }
     fail parse.ParseErr.Invalid(0)
   }
-  if #cast(usize, u16be(data, 4)) > (data.len - 12) / 16 { fail parse.ParseErr.Invalid(4) }
+  if #cast(usize, binary.load_u16_be(data[4..])) > (data.len - 12) / 16 { fail parse.ParseErr.Invalid(4) }
   head := table(data, 0x68656164)
   maxp := table(data, 0x6d617870)
   hhea := table(data, 0x68686561)
@@ -60,10 +60,10 @@ pub fn open(data: []const u8) Face!parse.ParseErr {
     head.value.len < 54 || maxp.value.len < 6 || hhea.value.len < 36 || cmap.value.len < 4 {
     fail parse.ParseErr.Invalid(0)
   }
-  units := u16be(head.value, 18)
-  format := i16be(head.value, 50)
-  glyphs := u16be(maxp.value, 4)
-  metrics := u16be(hhea.value, 34)
+  units := binary.load_u16_be(head.value[18..])
+  format := #cast(i16, binary.load_u16_be(head.value[50..]))
+  glyphs := binary.load_u16_be(maxp.value[4..])
+  metrics := binary.load_u16_be(hhea.value[34..])
   if units < 16 || units > 16384 || glyphs == 0 || metrics == 0 || metrics > glyphs || (format != 0 && format != 1) {
     fail parse.ParseErr.Invalid(0)
   }
@@ -77,7 +77,7 @@ pub fn open(data: []const u8) Face!parse.ParseErr {
   }
   face := Face{ data: data, glyf: glyf.value, loca: loca.value, hmtx: hmtx.value,
     units_per_em: units, glyphs: glyphs, metrics: metrics, long_loca: format == 1,
-    ascent: i16be(hhea.value, 4), descent: i16be(hhea.value, 6), line_gap: i16be(hhea.value, 8) }
+    ascent: #cast(i16, binary.load_u16_be(hhea.value[4..])), descent: #cast(i16, binary.load_u16_be(hhea.value[6..])), line_gap: #cast(i16, binary.load_u16_be(hhea.value[8..])) }
   previous: usize = 0
   for i in 0..#cast(usize, glyphs) + 1 {
     current := location(&face, i)
@@ -86,44 +86,44 @@ pub fn open(data: []const u8) Face!parse.ParseErr {
     }
     previous = current
   }
-  count := #cast(usize, u16be(cmap.value, 2))
+  count := #cast(usize, binary.load_u16_be(cmap.value[2..]))
   if count > (cmap.value.len - 4) / 8 { fail parse.ParseErr.Invalid(cmap.offset + 2) }
   selected: []const u8
   best: u16 = 0
   for i in 0..count {
     at := 4 + i * 8
-    platform := u16be(cmap.value, at)
-    encoding := u16be(cmap.value, at + 2)
+    platform := binary.load_u16_be(cmap.value[at..])
+    encoding := binary.load_u16_be(cmap.value[at + 2..])
     if platform != 0 && !(platform == 3 && (encoding == 1 || encoding == 10)) { continue }
-    offset := #cast(usize, u32be(cmap.value, at + 4))
+    offset := #cast(usize, binary.load_u32_be(cmap.value[at + 4..]))
     if !fits(cmap.value, offset, 2) { fail parse.ParseErr.Invalid(cmap.offset + at + 4) }
     sub := cmap.value[offset..]
-    kind := u16be(sub, 0)
+    kind := binary.load_u16_be(sub)
     if (kind == 4 || kind == 12) && sub.len < 16 {
       fail parse.ParseErr.Invalid(cmap.offset + offset)
     }
     length: usize = 0
     if kind == 4 && sub.len >= 16 {
-      length = u16be(sub, 2)
+      length = binary.load_u16_be(sub[2..])
     } else if kind == 12 && sub.len >= 16 {
-      length = u32be(sub, 4)
+      length = binary.load_u32_be(sub[4..])
     } else {
       continue
     }
     if length < 16 || length > sub.len { fail parse.ParseErr.Invalid(cmap.offset + offset) }
     sub = sub[..length]
     if kind == 4 {
-      segments := #cast(usize, u16be(sub, 6)) / 2
-      if segments == 0 || (u16be(sub, 6) & 1) != 0 || segments > (length - 16) / 8 {
+      segments := #cast(usize, binary.load_u16_be(sub[6..])) / 2
+      if segments == 0 || (binary.load_u16_be(sub[6..]) & 1) != 0 || segments > (length - 16) / 8 {
         fail parse.ParseErr.Invalid(0)
       }
       prior: u16 = 0
       for j in 0..segments {
-        end := u16be(sub, 14 + j * 2)
-        start := u16be(sub, 16 + segments * 2 + j * 2)
+        end := binary.load_u16_be(sub[14 + j * 2..])
+        start := binary.load_u16_be(sub[16 + segments * 2 + j * 2..])
         if start > end || (j != 0 && start <= prior) { fail parse.ParseErr.Invalid(0) }
         range_at := 16 + segments * 6 + j * 2
-        range := #cast(usize, u16be(sub, range_at))
+        range := #cast(usize, binary.load_u16_be(sub[range_at..]))
         if range != 0 && ((range & 1) != 0 || range > length - range_at || !fits(sub, range_at + range, (#cast(usize, end) - #cast(usize, start)) * 2 + 2)) {
           fail parse.ParseErr.Invalid(0)
         }
@@ -131,13 +131,13 @@ pub fn open(data: []const u8) Face!parse.ParseErr {
       }
       if prior != 65535 { fail parse.ParseErr.Invalid(0) }
     } else {
-      groups := #cast(usize, u32be(sub, 12))
+      groups := #cast(usize, binary.load_u32_be(sub[12..]))
       if groups > (length - 16) / 12 { fail parse.ParseErr.Invalid(0) }
       prior: u32 = 0
       for j in 0..groups {
-        start := u32be(sub, 16 + j * 12)
-        end := u32be(sub, 20 + j * 12)
-        base := u32be(sub, 24 + j * 12)
+        start := binary.load_u32_be(sub[16 + j * 12..])
+        end := binary.load_u32_be(sub[20 + j * 12..])
+        base := binary.load_u32_be(sub[24 + j * 12..])
         if start > end || end > 1114111 || (j != 0 && start <= prior) || base >= glyphs || end - start >= glyphs - base {
           fail parse.ParseErr.Invalid(0)
         }
@@ -155,7 +155,7 @@ pub fn open(data: []const u8) Face!parse.ParseErr {
   if kern.ok {
     checked := validate_kern(kern.value, glyphs)
     if !checked.ok { fail parse.ParseErr.Invalid(kern.offset + checked.offset) }
-    if kern.value.len >= 4 && u16be(kern.value, 0) == 0 {
+    if kern.value.len >= 4 && binary.load_u16_be(kern.value) == 0 {
       face.kern = kern.value
     }
   }
@@ -163,8 +163,8 @@ pub fn open(data: []const u8) Face!parse.ParseErr {
   return face
 }
 fn location(face: *const Face, index: usize) usize {
-  if face.long_loca { return u32be(face.loca, index * 4) }
-  return #cast(usize, u16be(face.loca, index * 2)) * 2
+  if face.long_loca { return binary.load_u32_be(face.loca[index * 4..]) }
+  return #cast(usize, binary.load_u16_be(face.loca[index * 2..])) * 2
 }
 // Zero is the font's missing-glyph slot. Invalid Unicode also maps to zero.
 pub fn glyph_index(face: *const Face, codepoint: u32) u16 {
@@ -172,38 +172,38 @@ pub fn glyph_index(face: *const Face, codepoint: u32) u16 {
     return 0
   }
   sub := face.cmap
-  if u16be(sub, 0) == 12 {
+  if binary.load_u16_be(sub) == 12 {
     low: usize = 0
-    high := #cast(usize, u32be(sub, 12))
+    high := #cast(usize, binary.load_u32_be(sub[12..]))
     for low < high {
       mid := low + (high - low) / 2
-      start := u32be(sub, 16 + mid * 12)
-      end := u32be(sub, 20 + mid * 12)
+      start := binary.load_u32_be(sub[16 + mid * 12..])
+      end := binary.load_u32_be(sub[20 + mid * 12..])
       if codepoint < start {
         high = mid
       } else if codepoint > end {
         low = mid + 1
       } else {
-        return #cast(u16, (u32be(sub, 24 + mid * 12) + codepoint - start))
+        return #cast(u16, (binary.load_u32_be(sub[24 + mid * 12..]) + codepoint - start))
       }
     }
     return 0
   }
   if codepoint > 65535 { return 0 }
-  segments := #cast(usize, u16be(sub, 6)) / 2
+  segments := #cast(usize, binary.load_u16_be(sub[6..])) / 2
   for i in 0..segments {
-    end := #cast(u32, u16be(sub, 14 + i * 2))
+    end := #cast(u32, binary.load_u16_be(sub[14 + i * 2..]))
     if codepoint > end { continue }
-    start := #cast(u32, u16be(sub, 16 + segments * 2 + i * 2))
+    start := #cast(u32, binary.load_u16_be(sub[16 + segments * 2 + i * 2..]))
     if codepoint < start { return 0 }
-    delta := u16be(sub, 16 + segments * 4 + i * 2)
+    delta := binary.load_u16_be(sub[16 + segments * 4 + i * 2..])
     at := 16 + segments * 6 + i * 2
-    range := #cast(usize, u16be(sub, at))
+    range := #cast(usize, binary.load_u16_be(sub[at..]))
     value := #cast(u16, codepoint)
     if range != 0 {
       skip := #cast(usize, (codepoint - start)) * 2
       if range > sub.len - at || !fits(sub, at + range, skip + 2) { return 0 }
-      value = u16be(sub, at + range + skip)
+      value = binary.load_u16_be(sub[at + range + skip..])
       if value == 0 { return 0 }
     }
     // idDelta is modulo 65536.
@@ -239,15 +239,15 @@ pub fn raster(arena: *mem.Arena, face: *const Face, index: u16, pixels_per_em: u
   if start == end { return bitmap }
   data := face.glyf[start..end]
   if data.len < 10 { fail parse.ParseErr.Invalid(0) }
-  contours := i16be(data, 0)
+  contours := #cast(i16, binary.load_u16_be(data))
   if contours == 0 { return bitmap }
   if contours > 0 && !fits(data, 10, #cast(usize, contours) * 2 + 2) {
     fail parse.ParseErr.Invalid(0)
   }
-  x0 := i16be(data, 2)
-  y0 := i16be(data, 4)
-  x1 := i16be(data, 6)
-  y1 := i16be(data, 8)
+  x0 := #cast(i16, binary.load_u16_be(data[2..]))
+  y0 := #cast(i16, binary.load_u16_be(data[4..]))
+  x1 := #cast(i16, binary.load_u16_be(data[6..]))
+  y1 := #cast(i16, binary.load_u16_be(data[8..]))
   if x0 > x1 || y0 > y1 { fail parse.ParseErr.Invalid(0) }
   metric_base := metric_origin(face, index, x0)
   left := math.floor64((x0 - metric_base.x) * scale)

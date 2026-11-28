@@ -4,6 +4,7 @@ import gzip
 import os
 from pathlib import Path
 import random
+import struct
 import subprocess
 import tempfile
 import time
@@ -86,6 +87,22 @@ fn fixture(encoded_path: []const u8, expected_path: []const u8, wrapped: bool, c
     result = deflate.resume(&capacity, tiny[..], encoded)
     require(!result.done && capacity.error == -28, "linear output capacity")
   }
+  if wrapped {
+    // One member at a time through the one-shot decoder.
+    at: usize = 0
+    total: usize = 0
+    for at < encoded.len {
+      member := deflate.gunzip(owned, encoded[at..]) catch {
+        require(corrupt, "one-shot gunzip")
+        memory.arena_release(owned)
+        return
+      }
+      for i in 0..member.value.len { require(member.value[i] == expected[total + i], "one-shot gunzip output") }
+      total += member.value.len
+      at += member.consumed
+    }
+    require(!corrupt && total == expected.len, "one-shot gunzip end")
+  }
   memory.arena_release(owned)
 }
 fn main() {
@@ -140,6 +157,22 @@ def distant_fixture():
     return bytes(result), bytes(expected)
 
 
+def gzip_member(payload, name=b'', comment=b'', extra=b'', header_crc=False):
+    # Every optional header field (RFC 1952), each longer than the decoder's
+    # 1024-byte input storage when asked.
+    flags = (4 if extra else 0) | (8 if name else 0) | (16 if comment else 0) | (2 if header_crc else 0)
+    header = bytes([31, 139, 8, flags, 0, 0, 0, 0, 0, 255])
+    if extra:
+        header += struct.pack('<H', len(extra)) + extra
+    if name:
+        header += name + b'\0'
+    if comment:
+        header += comment + b'\0'
+    if header_crc:
+        header += struct.pack('<H', zlib.crc32(header) & 0xffff)
+    return header + raw(payload) + struct.pack('<II', zlib.crc32(payload), len(payload))
+
+
 with tempfile.TemporaryDirectory(prefix='dyn-deflate-') as temporary:
     work = Path(temporary)
     project = work / 'project'
@@ -157,14 +190,30 @@ with tempfile.TemporaryDirectory(prefix='dyn-deflate-') as temporary:
     bad_crc[-8] ^= 1
     bad_size = bytearray(wrapped)
     bad_size[-4] ^= 1
+    fields = gzip_member(payload, name=b'n' * 5000, comment=b'a comment', extra=b'x' * 3000, header_crc=True)
+    fields += gzip_member(distant_plain, name=b'second', header_crc=True)
+    assert gzip.decompress(fields) == payload + distant_plain
+    bad_header = bytearray(fields)
+    bad_header[10 + 2 + 3000 + 5001 + 10] ^= 1
+    # Byte i appears fib(i) times, shuffled: literal codes up to 15 bits,
+    # past the decoder's lookup table.
+    deep_plain = bytearray(byte for byte, count in enumerate([1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144, 233, 377,
+                                                              610, 987, 1597, 2584, 4181, 6765, 10946, 17711])
+                           for _ in range(count))
+    random.Random(5).shuffle(deep_plain)
+    deep_plain = bytes(deep_plain)
+    deep = raw(deep_plain, strategy=zlib.Z_HUFFMAN_ONLY)
     fixtures = [
         ('stored', raw(payload, level=0), payload, False, False),
+        ('deep', deep, deep_plain, False, False),
         ('fixed', raw(payload, strategy=zlib.Z_FIXED), payload, False, False),
         ('dynamic', dynamic, payload, False, False),
         ('distant', distant, distant_plain, False, False),
         ('gzip-concatenated', wrapped, payload + distant_plain, True, False),
         ('gzip-crc', bad_crc, payload + distant_plain, True, True),
         ('gzip-size', bad_size, payload + distant_plain, True, True),
+        ('gzip-fields', fields, payload + distant_plain, True, False),
+        ('gzip-header-crc', bad_header, payload + distant_plain, True, True),
         ('truncated', dynamic[:-2], payload, False, True),
         ('invalid', b'\x07', b'', False, True),
     ]
