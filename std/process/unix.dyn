@@ -1,0 +1,96 @@
+#target(family: unix)
+use io "std/io"
+use fs "std/fs"
+use time "std/time"
+use unix "std/os/unix"
+
+// Linux and macOS: std/os/unix does the fork and exec; the kernel files
+// keep pipes, executable checks, the environment and the arguments.
+const PathListSeparator: u8 = 58
+const DirectorySeparator: u8 = 47
+const WindowsPaths: bool = false
+// pipe's input end does not block.
+const PipeNonblocking: bool = true
+
+fn spawn_native(arena: *mem.Arena, path: []const u8, arguments: [][]const u8, configuration: Options) Child!io.IoErr {
+  process := try unix.spawn(arena, path, arguments, configuration.environment, unix.StartOptions{
+    input: native_stream(configuration.input), output: native_stream(configuration.output),
+    error: native_stream(configuration.error), directory: configuration.directory, group: configuration.group,
+  })
+  return Child{ handle: process, active: true, group: configuration.group }
+}
+fn wait_native(child: *Child, nonblocking: bool) Exit!io.IoErr {
+  value := try unix.wait(child.handle, nonblocking)
+  if value.process == 0 { return Exit{} }
+  child.active = false
+  return exit_of(value.wait_status)
+}
+// A raw wait status as an Exit: the code, or the signal that killed it.
+fn exit_of(status: i32) Exit {
+  if unix.exited(status) { return Exit{ code: unix.exit_status(status), finished: true } }
+  return Exit{ signal: unix.termination_signal(status), finished: true }
+}
+fn terminate_native(child: *Child) !io.IoErr {
+  try unix.send_signal(child.handle, 9)
+}
+// SIGKILL to target; ESRCH (nothing left to kill) is no failure.
+fn kill_present(target: isize) !io.IoErr {
+  unix.send_signal(target, 9) catch err {
+    case err {
+      .System(code) => {
+        if code == -3 { return }
+      }
+      _ => {}
+    }
+    fail err
+  }
+}
+// SIGKILL to the group the child leads, and to the child itself in case it
+// left the group.
+fn terminate_tree_native(child: *Child) !io.IoErr {
+  group_failed := false
+  group_error := io.IoErr.InvalidInput
+  kill_present(0 - child.handle) catch err {
+    group_failed = true
+    group_error = err
+  }
+  if child.active {
+    try kill_present(child.handle)
+  }
+  if group_failed { fail group_error }
+}
+fn close_tree_native(child: *Child) {
+  unix.send_signal(0 - child.handle, 9) catch {}
+}
+// A child that cannot be waited for holds nothing else.
+fn forget_native(_child: *Child) {
+}
+fn close_native(handle: isize) {
+  // Never retry a failed close: the descriptor may already be reused.
+  unix.close_descriptor(handle) catch {}
+}
+fn duplicate_native(value: isize) isize!io.IoErr {
+  return try unix.duplicate_above(value, 3)
+}
+// A pipe with nothing to read yet is no failure: count 0, not ended.
+fn read_native(handle: isize, destination: []u8) Read!io.IoErr {
+  file := fs.adopt_handle(handle)
+  count := fs.read(&file, destination) catch err {
+    case err {
+      .WouldBlock => { return Read{} }
+      _ => { fail err }
+    }
+  }
+  return Read{ count: count, ended: file.ended }
+}
+fn milliseconds_native() u64 {
+  now := time.monotonic_now()
+  return #cast(u64, now.seconds) * 1000 + #cast(u64, (now.nanoseconds / 1000000))
+}
+fn sleep_native() {
+  time.sleep(time.Millisecond)
+}
+// A value longer than destination fails with Capacity.
+fn environment_native(name: []const u8, destination: []u8) []u8!io.IoErr {
+  return try os.environment_get(name, destination)
+}

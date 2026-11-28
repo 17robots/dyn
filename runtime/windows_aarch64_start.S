@@ -290,6 +290,113 @@ dyn_win_last_error:
     adrp x16, __imp_GetLastError
     ldr x16, [x16, :lo12:__imp_GetLastError]
     br x16
+// std/process, std/process/pty and std/terminal: processes, pipes, Job
+// Objects and the environment, through std/os/windows.
+.global dyn_win_create_process
+dyn_win_create_process:
+    adrp x16, __imp_CreateProcessW
+    ldr x16, [x16, :lo12:__imp_CreateProcessW]
+    br x16
+.global dyn_win_exit_code
+dyn_win_exit_code:
+    adrp x16, __imp_GetExitCodeProcess
+    ldr x16, [x16, :lo12:__imp_GetExitCodeProcess]
+    br x16
+.global dyn_win_terminate_process
+dyn_win_terminate_process:
+    adrp x16, __imp_TerminateProcess
+    ldr x16, [x16, :lo12:__imp_TerminateProcess]
+    br x16
+.global dyn_win_resume_thread
+dyn_win_resume_thread:
+    adrp x16, __imp_ResumeThread
+    ldr x16, [x16, :lo12:__imp_ResumeThread]
+    br x16
+.global dyn_win_current_process
+dyn_win_current_process:
+    adrp x16, __imp_GetCurrentProcess
+    ldr x16, [x16, :lo12:__imp_GetCurrentProcess]
+    br x16
+.global dyn_win_duplicate_handle
+dyn_win_duplicate_handle:
+    adrp x16, __imp_DuplicateHandle
+    ldr x16, [x16, :lo12:__imp_DuplicateHandle]
+    br x16
+.global dyn_win_init_attributes
+dyn_win_init_attributes:
+    adrp x16, __imp_InitializeProcThreadAttributeList
+    ldr x16, [x16, :lo12:__imp_InitializeProcThreadAttributeList]
+    br x16
+.global dyn_win_update_attributes
+dyn_win_update_attributes:
+    adrp x16, __imp_UpdateProcThreadAttribute
+    ldr x16, [x16, :lo12:__imp_UpdateProcThreadAttribute]
+    br x16
+.global dyn_win_delete_attributes
+dyn_win_delete_attributes:
+    adrp x16, __imp_DeleteProcThreadAttributeList
+    ldr x16, [x16, :lo12:__imp_DeleteProcThreadAttributeList]
+    br x16
+.global dyn_win_create_pipe
+dyn_win_create_pipe:
+    adrp x16, __imp_CreatePipe
+    ldr x16, [x16, :lo12:__imp_CreatePipe]
+    br x16
+.global dyn_win_pipe_state
+dyn_win_pipe_state:
+    adrp x16, __imp_SetNamedPipeHandleState
+    ldr x16, [x16, :lo12:__imp_SetNamedPipeHandleState]
+    br x16
+.global dyn_win_peek_pipe
+dyn_win_peek_pipe:
+    adrp x16, __imp_PeekNamedPipe
+    ldr x16, [x16, :lo12:__imp_PeekNamedPipe]
+    br x16
+.global dyn_win_job_create
+dyn_win_job_create:
+    adrp x16, __imp_CreateJobObjectW
+    ldr x16, [x16, :lo12:__imp_CreateJobObjectW]
+    br x16
+.global dyn_win_job_limit
+dyn_win_job_limit:
+    adrp x16, __imp_SetInformationJobObject
+    ldr x16, [x16, :lo12:__imp_SetInformationJobObject]
+    br x16
+.global dyn_win_job_assign
+dyn_win_job_assign:
+    adrp x16, __imp_AssignProcessToJobObject
+    ldr x16, [x16, :lo12:__imp_AssignProcessToJobObject]
+    br x16
+.global dyn_win_job_terminate
+dyn_win_job_terminate:
+    adrp x16, __imp_TerminateJobObject
+    ldr x16, [x16, :lo12:__imp_TerminateJobObject]
+    br x16
+.global dyn_win_compare_ordinal
+dyn_win_compare_ordinal:
+    adrp x16, __imp_CompareStringOrdinal
+    ldr x16, [x16, :lo12:__imp_CompareStringOrdinal]
+    br x16
+.global dyn_win_environment
+dyn_win_environment:
+    adrp x16, __imp_GetEnvironmentVariableW
+    ldr x16, [x16, :lo12:__imp_GetEnvironmentVariableW]
+    br x16
+.global dyn_win_set_last_error
+dyn_win_set_last_error:
+    adrp x16, __imp_SetLastError
+    ldr x16, [x16, :lo12:__imp_SetLastError]
+    br x16
+.global dyn_win_tick_count
+dyn_win_tick_count:
+    adrp x16, __imp_GetTickCount64
+    ldr x16, [x16, :lo12:__imp_GetTickCount64]
+    br x16
+.global dyn_win_sleep
+dyn_win_sleep:
+    adrp x16, __imp_Sleep
+    ldr x16, [x16, :lo12:__imp_Sleep]
+    br x16
 .global dyn_win_socket_startup
 dyn_win_socket_startup:
     adrp x16, __imp_WSAStartup
@@ -385,156 +492,10 @@ dyn_win_socket_poll:
     adrp x16, __imp_WSAPoll
     ldr x16, [x16, :lo12:__imp_WSAPoll]
     br x16
-.global dyn_process_compare
-dyn_process_compare:
-    adrp x16, __imp_CompareStringOrdinal
-    ldr x16, [x16, :lo12:__imp_CompareStringOrdinal]
-    br x16
-.global dyn_process_create
-dyn_process_create:
-    adrp x16, __imp_CreateProcessW
-    ldr x16, [x16, :lo12:__imp_CreateProcessW]
-    br x16
-.global dyn_process_exit_code
-dyn_process_exit_code:
-    adrp x16, __imp_GetExitCodeProcess
-    ldr x16, [x16, :lo12:__imp_GetExitCodeProcess]
-    br x16
-.global dyn_process_terminate
-dyn_process_terminate:
-    adrp x16, __imp_TerminateProcess
-    ldr x16, [x16, :lo12:__imp_TerminateProcess]
-    br x16
-.global dyn_process_pipe
-dyn_process_pipe:
-    adrp x16, __imp_CreatePipe
-    ldr x16, [x16, :lo12:__imp_CreatePipe]
-    br x16
-.global dyn_process_peek
-dyn_process_peek:
-    adrp x16, __imp_PeekNamedPipe
-    ldr x16, [x16, :lo12:__imp_PeekNamedPipe]
-    br x16
-.global dyn_process_ticks
-dyn_process_ticks:
-    adrp x16, __imp_GetTickCount64
-    ldr x16, [x16, :lo12:__imp_GetTickCount64]
-    br x16
-.global dyn_process_sleep
-dyn_process_sleep:
-    adrp x16, __imp_Sleep
-    ldr x16, [x16, :lo12:__imp_Sleep]
-    br x16
-.global dyn_process_std
-dyn_process_std:
-    adrp x16, __imp_GetStdHandle
-    ldr x16, [x16, :lo12:__imp_GetStdHandle]
-    br x16
-.global dyn_process_current
-dyn_process_current:
-    adrp x16, __imp_GetCurrentProcess
-    ldr x16, [x16, :lo12:__imp_GetCurrentProcess]
-    br x16
-.global dyn_process_duplicate
-dyn_process_duplicate:
-    adrp x16, __imp_DuplicateHandle
-    ldr x16, [x16, :lo12:__imp_DuplicateHandle]
-    br x16
-.global dyn_process_init_attributes
-dyn_process_init_attributes:
-    adrp x16, __imp_InitializeProcThreadAttributeList
-    ldr x16, [x16, :lo12:__imp_InitializeProcThreadAttributeList]
-    br x16
-.global dyn_process_update_attributes
-dyn_process_update_attributes:
-    adrp x16, __imp_UpdateProcThreadAttribute
-    ldr x16, [x16, :lo12:__imp_UpdateProcThreadAttribute]
-    br x16
-.global dyn_process_delete_attributes
-dyn_process_delete_attributes:
-    adrp x16, __imp_DeleteProcThreadAttributeList
-    ldr x16, [x16, :lo12:__imp_DeleteProcThreadAttributeList]
-    br x16
-.global dyn_process_environment
-dyn_process_environment:
-    adrp x16, __imp_GetEnvironmentVariableW
-    ldr x16, [x16, :lo12:__imp_GetEnvironmentVariableW]
-    br x16
-.global dyn_process_set_error
-dyn_process_set_error:
-    adrp x16, __imp_SetLastError
-    ldr x16, [x16, :lo12:__imp_SetLastError]
-    br x16
-.global dyn_process_close
-dyn_process_close:
-    adrp x16, __imp_CloseHandle
-    ldr x16, [x16, :lo12:__imp_CloseHandle]
-    br x16
-.global dyn_process_wait
-dyn_process_wait:
-    adrp x16, __imp_WaitForSingleObject
-    ldr x16, [x16, :lo12:__imp_WaitForSingleObject]
-    br x16
-.global dyn_process_error
-dyn_process_error:
-    adrp x16, __imp_GetLastError
-    ldr x16, [x16, :lo12:__imp_GetLastError]
-    br x16
-.global dyn_process_read
-dyn_process_read:
-    adrp x16, __imp_ReadFile
-    ldr x16, [x16, :lo12:__imp_ReadFile]
-    br x16
-// std/process: process trees, nonblocking pipe writes.
-.global dyn_process_write
-dyn_process_write:
-    adrp x16, __imp_WriteFile
-    ldr x16, [x16, :lo12:__imp_WriteFile]
-    br x16
-.global dyn_process_job_create
-dyn_process_job_create:
-    adrp x16, __imp_CreateJobObjectW
-    ldr x16, [x16, :lo12:__imp_CreateJobObjectW]
-    br x16
-.global dyn_process_job_limit
-dyn_process_job_limit:
-    adrp x16, __imp_SetInformationJobObject
-    ldr x16, [x16, :lo12:__imp_SetInformationJobObject]
-    br x16
-.global dyn_process_job_assign
-dyn_process_job_assign:
-    adrp x16, __imp_AssignProcessToJobObject
-    ldr x16, [x16, :lo12:__imp_AssignProcessToJobObject]
-    br x16
-.global dyn_process_job_terminate
-dyn_process_job_terminate:
-    adrp x16, __imp_TerminateJobObject
-    ldr x16, [x16, :lo12:__imp_TerminateJobObject]
-    br x16
-.global dyn_process_resume
-dyn_process_resume:
-    adrp x16, __imp_ResumeThread
-    ldr x16, [x16, :lo12:__imp_ResumeThread]
-    br x16
-.global dyn_process_pipe_mode
-dyn_process_pipe_mode:
-    adrp x16, __imp_SetNamedPipeHandleState
-    ldr x16, [x16, :lo12:__imp_SetNamedPipeHandleState]
-    br x16
 .global dyn_watch_open
 dyn_watch_open:
     adrp x16, __imp_CreateFileW
     ldr x16, [x16, :lo12:__imp_CreateFileW]
-    br x16
-.global dyn_watch_close
-dyn_watch_close:
-    adrp x16, __imp_CloseHandle
-    ldr x16, [x16, :lo12:__imp_CloseHandle]
-    br x16
-.global dyn_watch_error
-dyn_watch_error:
-    adrp x16, __imp_GetLastError
-    ldr x16, [x16, :lo12:__imp_GetLastError]
     br x16
 .global dyn_watch_create_event
 dyn_watch_create_event:
@@ -677,141 +638,10 @@ dyn_terminal_exception_filter:
     adrp x16, __imp_SetUnhandledExceptionFilter
     ldr x16, [x16, :lo12:__imp_SetUnhandledExceptionFilter]
     br x16
-.global dyn_terminal_create_process
-dyn_terminal_create_process:
-    adrp x16, __imp_CreateProcessW
-    ldr x16, [x16, :lo12:__imp_CreateProcessW]
-    br x16
-.global dyn_terminal_environment
-dyn_terminal_environment:
-    adrp x16, __imp_GetEnvironmentVariableW
-    ldr x16, [x16, :lo12:__imp_GetEnvironmentVariableW]
-    br x16
 .global dyn_signal_buffer_info
 dyn_signal_buffer_info:
     adrp x16, __imp_GetConsoleScreenBufferInfo
     ldr x16, [x16, :lo12:__imp_GetConsoleScreenBufferInfo]
-    br x16
-// std/process/pty: pseudoconsole pipes, job objects and the lazy ConPTY lookup.
-.global dyn_pty_pipe
-dyn_pty_pipe:
-    adrp x16, __imp_CreatePipe
-    ldr x16, [x16, :lo12:__imp_CreatePipe]
-    br x16
-.global dyn_pty_pipe_state
-dyn_pty_pipe_state:
-    adrp x16, __imp_SetNamedPipeHandleState
-    ldr x16, [x16, :lo12:__imp_SetNamedPipeHandleState]
-    br x16
-.global dyn_pty_peek
-dyn_pty_peek:
-    adrp x16, __imp_PeekNamedPipe
-    ldr x16, [x16, :lo12:__imp_PeekNamedPipe]
-    br x16
-.global dyn_pty_read
-dyn_pty_read:
-    adrp x16, __imp_ReadFile
-    ldr x16, [x16, :lo12:__imp_ReadFile]
-    br x16
-.global dyn_pty_write
-dyn_pty_write:
-    adrp x16, __imp_WriteFile
-    ldr x16, [x16, :lo12:__imp_WriteFile]
-    br x16
-.global dyn_pty_close
-dyn_pty_close:
-    adrp x16, __imp_CloseHandle
-    ldr x16, [x16, :lo12:__imp_CloseHandle]
-    br x16
-.global dyn_pty_error
-dyn_pty_error:
-    adrp x16, __imp_GetLastError
-    ldr x16, [x16, :lo12:__imp_GetLastError]
-    br x16
-.global dyn_pty_wait
-dyn_pty_wait:
-    adrp x16, __imp_WaitForSingleObject
-    ldr x16, [x16, :lo12:__imp_WaitForSingleObject]
-    br x16
-.global dyn_pty_exit_code
-dyn_pty_exit_code:
-    adrp x16, __imp_GetExitCodeProcess
-    ldr x16, [x16, :lo12:__imp_GetExitCodeProcess]
-    br x16
-.global dyn_pty_terminate_process
-dyn_pty_terminate_process:
-    adrp x16, __imp_TerminateProcess
-    ldr x16, [x16, :lo12:__imp_TerminateProcess]
-    br x16
-.global dyn_pty_create_process
-dyn_pty_create_process:
-    adrp x16, __imp_CreateProcessW
-    ldr x16, [x16, :lo12:__imp_CreateProcessW]
-    br x16
-.global dyn_pty_init_attributes
-dyn_pty_init_attributes:
-    adrp x16, __imp_InitializeProcThreadAttributeList
-    ldr x16, [x16, :lo12:__imp_InitializeProcThreadAttributeList]
-    br x16
-.global dyn_pty_update_attributes
-dyn_pty_update_attributes:
-    adrp x16, __imp_UpdateProcThreadAttribute
-    ldr x16, [x16, :lo12:__imp_UpdateProcThreadAttribute]
-    br x16
-.global dyn_pty_delete_attributes
-dyn_pty_delete_attributes:
-    adrp x16, __imp_DeleteProcThreadAttributeList
-    ldr x16, [x16, :lo12:__imp_DeleteProcThreadAttributeList]
-    br x16
-.global dyn_pty_compare
-dyn_pty_compare:
-    adrp x16, __imp_CompareStringOrdinal
-    ldr x16, [x16, :lo12:__imp_CompareStringOrdinal]
-    br x16
-.global dyn_pty_job_create
-dyn_pty_job_create:
-    adrp x16, __imp_CreateJobObjectW
-    ldr x16, [x16, :lo12:__imp_CreateJobObjectW]
-    br x16
-.global dyn_pty_job_limits
-dyn_pty_job_limits:
-    adrp x16, __imp_SetInformationJobObject
-    ldr x16, [x16, :lo12:__imp_SetInformationJobObject]
-    br x16
-.global dyn_pty_job_assign
-dyn_pty_job_assign:
-    adrp x16, __imp_AssignProcessToJobObject
-    ldr x16, [x16, :lo12:__imp_AssignProcessToJobObject]
-    br x16
-.global dyn_pty_job_terminate
-dyn_pty_job_terminate:
-    adrp x16, __imp_TerminateJobObject
-    ldr x16, [x16, :lo12:__imp_TerminateJobObject]
-    br x16
-.global dyn_pty_resume
-dyn_pty_resume:
-    adrp x16, __imp_ResumeThread
-    ldr x16, [x16, :lo12:__imp_ResumeThread]
-    br x16
-.global dyn_pty_ticks
-dyn_pty_ticks:
-    adrp x16, __imp_GetTickCount64
-    ldr x16, [x16, :lo12:__imp_GetTickCount64]
-    br x16
-.global dyn_pty_sleep
-dyn_pty_sleep:
-    adrp x16, __imp_Sleep
-    ldr x16, [x16, :lo12:__imp_Sleep]
-    br x16
-.global dyn_pty_library
-dyn_pty_library:
-    adrp x16, __imp_LoadLibraryA
-    ldr x16, [x16, :lo12:__imp_LoadLibraryA]
-    br x16
-.global dyn_pty_symbol
-dyn_pty_symbol:
-    adrp x16, __imp_GetProcAddress
-    ldr x16, [x16, :lo12:__imp_GetProcAddress]
     br x16
 .global CreateThread
 CreateThread:
@@ -895,16 +725,6 @@ dyn_fs_reopen:
 dyn_fs_local_free:
     adrp x16, __imp_LocalFree
     ldr x16, [x16, :lo12:__imp_LocalFree]
-    br x16
-.global dyn_fs_environment
-dyn_fs_environment:
-    adrp x16, __imp_GetEnvironmentVariableW
-    ldr x16, [x16, :lo12:__imp_GetEnvironmentVariableW]
-    br x16
-.global dyn_fs_set_error
-dyn_fs_set_error:
-    adrp x16, __imp_SetLastError
-    ldr x16, [x16, :lo12:__imp_SetLastError]
     br x16
 .global dyn_fs_get_security
 dyn_fs_get_security:

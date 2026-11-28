@@ -1,21 +1,9 @@
 #target(kernel: windows)
 use io "std/io"
 use mem "std/mem"
-use utf8 "std/unicode/utf8"
 use utf16 "std/unicode/utf16"
+use win "std/os/windows"
 
-pub const Modify: u32 = 2
-pub const Attributes: u32 = 4
-pub const CloseWrite: u32 = 8
-pub const MoveFrom: u32 = 64
-pub const MoveTo: u32 = 128
-pub const Create: u32 = 256
-pub const Delete: u32 = 512
-pub const DeleteSelf: u32 = 1024
-pub const MoveSelf: u32 = 2048
-pub const Ignored: u32 = 32768
-pub const IsDirectory: u32 = 1073741824
-pub const Changes: u32 = 4046
 pub const SupportedEvents: u32 = 966
 pub const FixedWatchCapacity: usize = 16
 pub const HasCloseWrite: bool = false
@@ -31,17 +19,14 @@ struct Native { slots: [16]Slot, next_id: i32, cursor: usize }
 // ended is set by a next call that returns no event: none is pending now,
 // and a later call may return one.
 pub struct Watcher { native: *Native, owner: *mem.Arena, storage: []u8, rescan_required: bool, failed: bool, error: io.IoErr, ended: bool }
-pub struct Event { watch: i32, mask: u32, cookie: u32, name: []const u8, rescan: bool }
 extern fn native_open "dyn_watch_open"(name: *const u16, access: u32, share: u32, security: rawptr, creation: u32, flags: u32, template: rawptr) rawptr
-extern fn native_close "dyn_watch_close"(handle: rawptr) i32
-extern fn native_error "dyn_watch_error"() u32
 extern fn create_event "dyn_watch_create_event"(security: rawptr, manual: i32, initial: i32, name: rawptr) rawptr
 extern fn reset_event "dyn_watch_reset_event"(event: rawptr) i32
 extern fn read_changes "dyn_watch_read"(handle: rawptr, buffer: rawptr, size: u32, recursive: i32, filter: u32, transferred: *u32, overlap: *Overlapped, callback: rawptr) i32
 extern fn completion "dyn_watch_result"(handle: rawptr, overlap: *Overlapped, transferred: *u32, wait: i32) i32
 extern fn cancel "dyn_watch_cancel"(handle: rawptr, overlap: *Overlapped) i32
 fn error() isize {
-  return 0 - #cast(isize, native_error())
+  return 0 - #cast(isize, win.last_error_raw())
 }
 // Whether the read was queued; on failure code holds the negated native
 // code, which may be zero.
@@ -54,7 +39,7 @@ fn arm(slot: *Slot, code: *isize) bool {
   slot.used = 0
   slot.offset = 0
   if read_changes(slot.handle, &slot.buffer[0], 4096, 0, 31, nil, &slot.overlap, nil) == 0 {
-    native := native_error()
+    native := win.last_error_raw()
     if native != 997 {
       code.* = 0 - #cast(isize, native)
       return false
@@ -64,7 +49,7 @@ fn arm(slot: *Slot, code: *isize) bool {
   return true
 }
 pub fn open(storage: []u8) Watcher!io.IoErr {
-  if storage.len < 272 { fail io.linux_err(-28) }
+  if storage.len < 272 { fail .Capacity }
   owner := mem.arena_alloc(#sizeof(Native))
   native := mem.push<Native>(owner)
   native.next_id = 1
@@ -73,12 +58,12 @@ pub fn open(storage: []u8) Watcher!io.IoErr {
 fn retire(slot: *Slot) isize {
   if slot.pending {
     if cancel(slot.handle, &slot.overlap) == 0 {
-      code := native_error()
+      code := win.last_error_raw()
       if code != 1168 { return 0 - #cast(isize, code) }
     }
     transferred: u32 = 0
     if completion(slot.handle, &slot.overlap, &transferred, 1) == 0 {
-      code := native_error()
+      code := win.last_error_raw()
       if code != 995 && code != 1022 { return 0 - #cast(isize, code) }
       // Aborted or overflowed completion no longer borrows the slot. Unknown
       // errors retain it conservatively, so close never frees an active request.
@@ -86,11 +71,11 @@ fn retire(slot: *Slot) isize {
     slot.pending = false
   }
   if slot.handle != nil {
-    if native_close(slot.handle) == 0 { return error() }
+    if win.close_handle_raw(slot.handle) == 0 { return error() }
     slot.handle = nil
   }
   if slot.event != nil {
-    if native_close(slot.event) == 0 { return error() }
+    if win.close_handle_raw(slot.event) == 0 { return error() }
     slot.event = nil
   }
   slot.id = 0
@@ -100,8 +85,8 @@ fn retire(slot: *Slot) isize {
 }
 // Watches path; the watch identifier.
 pub fn add(state: *Watcher, path: []const u8, mask: u32) i32!io.IoErr {
-  if state.native == nil || path.len == 0 { fail io.linux_err(-22) }
-  if (mask & SupportedEvents) == 0 { fail io.linux_err(-95) }
+  if state.native == nil || path.len == 0 { fail .InvalidInput }
+  if (mask & SupportedEvents) == 0 { fail .Unsupported }
   index: usize = 16
   for i in 0..16 {
     if state.native.slots[i].handle == nil && state.native.slots[i].event == nil {
@@ -109,18 +94,10 @@ pub fn add(state: *Watcher, path: []const u8, mask: u32) i32!io.IoErr {
       break
     }
   }
-  if index == 16 || state.native.next_id == 2147483647 { fail io.linux_err(-28) }
+  if index == 16 || state.native.next_id == 2147483647 { fail .Capacity }
+  // A path that is not UTF-8, holds NUL or is too long.
   wide: [4096]u16
-  at: usize = 0
-  used: usize = 0
-  for at < path.len {
-    decoded := utf8.decode(path, at)
-    if !decoded.valid || decoded.codepoint == 0 { fail io.linux_err(-22) }
-    width := utf16.encode(wide[used..4095], decoded.codepoint)
-    if width == 0 { fail io.linux_err(-36) }
-    used += width
-    at += decoded.width
-  }
+  if utf16.from_utf8(wide[..], path) == 0 { fail .InvalidInput }
   slot := &state.native.slots[index]
   slot.handle = native_open(&wide[0], 1, 7, nil, 3, 1107296256, nil)
   if #cast(usize, slot.handle) == #max(usize) {
@@ -144,7 +121,7 @@ pub fn add(state: *Watcher, path: []const u8, mask: u32) i32!io.IoErr {
   return slot.id
 }
 pub fn remove(state: *Watcher, watch: i32) !io.IoErr {
-  if state.native == nil || watch <= 0 { fail io.linux_err(-22) }
+  if state.native == nil || watch <= 0 { fail .InvalidInput }
   for i in 0..16 {
     if state.native.slots[i].id == watch {
       code := retire(&state.native.slots[i])
@@ -152,7 +129,7 @@ pub fn remove(state: *Watcher, watch: i32) !io.IoErr {
       return
     }
   }
-  fail io.linux_err(-22)
+  fail .InvalidInput
 }
 pub fn close(state: *Watcher) {
   if state.native == nil { return }
@@ -204,7 +181,7 @@ pub fn next(state: *Watcher) Event!io.IoErr {
     if slot.pending {
       transferred: u32 = 0
       if completion(slot.handle, &slot.overlap, &transferred, 0) == 0 {
-        code := native_error()
+        code := win.last_error_raw()
         if code == 996 { continue }
         if code == 1022 {
           slot.pending = false
@@ -255,16 +232,9 @@ pub fn next(state: *Watcher) Event!io.IoErr {
       if mask == 0 { continue }
       bytes := #slice(#cast(*u8, &slot.buffer[0]), 4096)
       names := #slice(#cast(*u16, &bytes[at + 12]), length / 2)
-      position: usize = 0
-      used: usize = 0
-      for position < names.len {
-        decoded := utf16.decode(names, position)
-        if !decoded.valid { return rescan(state, slot.id) }
-        width := utf8.encode(state.storage[used..], decoded.codepoint)
-        if width == 0 { return rescan(state, slot.id) }
-        used += width
-        position += decoded.width
-      }
+      // A name that is not UTF-16, or does not fit storage, is lost.
+      used := utf16.to_utf8(state.storage, names)
+      if used == 0 { return rescan(state, slot.id) }
       return Event{ watch: slot.id, mask: mask, name: state.storage[..used] }
     }
   }

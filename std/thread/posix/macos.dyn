@@ -1,0 +1,21 @@
+#target(kernel: darwin)
+
+// macOS: std/thread's threads are pthreads from libSystem, so these are
+// those, with the 16 KiB minimum stack.
+pub struct Thread { native: *threading.Thread }
+
+fn spawn_untyped(arena: *mem.Arena, stack_size: usize, entry: fn(rawptr) isize, context: rawptr) *Thread!io.IoErr {
+  if stack_size < MinimumStack || entry == nil { fail .InvalidInput }
+  mark := mem.arena_mark(arena)
+  thread := mem.push<Thread>(arena)
+  thread.native = threading.spawn_with_size(arena, stack_size, #cast(fn(*u8) isize, entry), #cast(*u8, context)) catch err {
+    mem.arena_rewind(arena, mark)
+    fail err
+  }
+  return thread
+}
+
+// Waits for the thread. A joined Thread joins again as a no-op.
+pub fn join(thread: *Thread) !io.IoErr {
+  try threading.join(thread.native)
+}

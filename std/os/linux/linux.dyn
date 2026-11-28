@@ -3,6 +3,7 @@
 use memory "std/mem"
 use "std/os/linux/sys"
 use "std/io"
+use unix "std/os/unix"
 
 // value, or its failure when it is a negative system result.
 fn check(value: isize) isize!io.IoErr {
@@ -94,7 +95,7 @@ pub fn pipe() Pipe!io.IoErr {
 // Closes descriptor. Never retry a failed close: the descriptor may already
 // be reused.
 pub fn close_descriptor(descriptor: isize) !io.IoErr {
-  _ = try check(#syscall(sys.Close, descriptor))
+  try unix.close_descriptor(descriptor)
 }
 pub fn duplicate_to(descriptor: isize, target: isize) isize!io.IoErr {
   if descriptor == target { return try check(#syscall(sys.Fcntl, descriptor, 1, 0)) }
@@ -105,11 +106,12 @@ pub fn duplicate_to(descriptor: isize, target: isize) isize!io.IoErr {
   return try check(value)
 }
 pub fn send_signal(process: isize, signal: usize) !io.IoErr {
-  _ = try check(#syscall(sys.Kill, process, signal))
+  try unix.send_signal(process, signal)
 }
-// fork: 0 in the child, the child's id in the parent.
+// fork: 0 in the child, the child's id in the parent. clone with only
+// SIGCHLD is the one spelling every architecture has.
 pub fn fork_process() isize!io.IoErr {
-  return try check(fork_native())
+  return try check(#syscall(sys.Clone, 17, 0, 0, 0, 0))
 }
 
 fn terminate(arena: *memory.Arena, text: []const u8) *u8 {
@@ -146,6 +148,9 @@ pub fn execute(arena: *memory.Arena, path: []const u8, arguments: [][]const u8) 
   return value
 }
 
+// Starts path with arguments (argv[0] first) and environment (NAME=value
+// entries) and returns the child's process id; std/os/unix spawn does the
+// work. A child that cannot start fails here, reaped.
 pub fn spawn_environment(
   arena: *memory.Arena,
   path: []const u8,
@@ -153,175 +158,29 @@ pub fn spawn_environment(
   environment: [][]const u8,
   options: SpawnOptions,
 ) isize!io.IoErr {
-  mark := memory.arena_mark(arena)
-  defer memory.arena_rewind(arena, mark)
-  if path.len == 0 { fail io.linux_err(-22) }
-  for byte in path {
-    if byte == 0 { fail io.linux_err(-22) }
-  }
-  for argument in arguments {
-    for argument_byte in argument {
-      if argument_byte == 0 { fail io.linux_err(-22) }
-    }
-  }
-  path_raw := terminate(arena, path)
-  if path_raw == nil { fail io.linux_err(-28) }
-  directory_raw: *const u8 = nil
-  if options.directory.len > 0 {
-    for directory_byte in options.directory {
-      if directory_byte == 0 { fail io.linux_err(-22) }
-    }
-    directory_raw = terminate(arena, options.directory)
-    if directory_raw == nil { fail io.linux_err(-28) }
-  }
-  count := arguments.len
-  pointers := memory.push_array<CStringPointer>(arena, count + 1)
-  for index in 0..count {
-    pointers[index].value = terminate(arena, arguments[index])
-    if pointers[index].value == nil { fail io.linux_err(-28) }
-  }
-  pointers[count].value = nil
-  environment_pointers := memory.push_array<CStringPointer>(arena, environment.len + 1)
-  env_index: usize = 0
-  for env_index < environment.len {
-    for env_byte in environment[env_index] {
-      if env_byte == 0 { fail io.linux_err(-22) }
-    }
-    environment_pointers[env_index].value = terminate(arena, environment[env_index])
-    if environment_pointers[env_index].value == nil { fail io.linux_err(-28) }
-    env_index += 1
-  }
-  environment_pointers[env_index].value = nil
-  sources: [3]isize = [options.input, options.output, options.error]
-  redirected_sources: [3]isize = [-1, -1, -1]
-  defer {
-    for duplicate in redirected_sources {
-      if duplicate >= 0 {
-        _ = #syscall(sys.Close, duplicate)
-      }
-    }
-  }
-  for source_index in 0..3 {
-    if sources[source_index] >= 0 {
-      copied := #syscall(sys.Fcntl, sources[source_index], 1030, 3)
-      if copied < 0 { fail io.linux_err(copied) }
-      redirected_sources[source_index] = copied
-    }
-  }
-  descriptors: [2]i32
-  channel := #syscall(sys.Pipe2, &descriptors[0], 524288)
-  if channel < 0 { fail io.linux_err(channel) }
-  // Keep the error pipe out of the standard-descriptor range even if stdin/out/err
-  // were closed by the parent; redirection must not overwrite the reporting pipe.
-  input := #syscall(sys.Fcntl, descriptors[0], 1030, 3)
-  output := #syscall(sys.Fcntl, descriptors[1], 1030, 3)
-  _ = #syscall(sys.Close, descriptors[0])
-  _ = #syscall(sys.Close, descriptors[1])
-  if input < 0 || output < 0 {
-    if input >= 0 {
-      _ = #syscall(sys.Close, input)
-    }
-    if output >= 0 {
-      _ = #syscall(sys.Close, output)
-    }
-    fail io.linux_err(-24)
-  }
-  child := fork_native()
-  if child < 0 {
-    _ = #syscall(sys.Close, input)
-    _ = #syscall(sys.Close, output)
-    fail io.linux_err(child)
-  }
-  if child == 0 {
-    // In the child only raw system calls: the failure goes back to the parent.
-    _ = #syscall(sys.Close, input)
-    // The child starts with no blocked signals: std/process/signal blocks
-    // the signals it watches, and a new program must not inherit that.
-    unblocked: u64 = 0
-    failure := #syscall(sys.RtSigprocmask, 2, &unblocked, 0, 8)
-    if failure == 0 && options.group {
-      failure = #syscall(sys.Setpgid, 0, 0)
-    }
-    for stream in 0..3 {
-      if failure == 0 && redirected_sources[stream] >= 0 {
-        failure = raw_duplicate(redirected_sources[stream], #cast(isize, stream))
-      }
-    }
-    if failure == 0 && directory_raw != nil {
-      failure = #syscall(sys.Chdir, directory_raw)
-    }
-    if failure == 0 {
-      failure = #syscall(sys.Execve, path_raw, &pointers[0], &environment_pointers[0])
-    }
-    _ = #syscall(sys.Write, output, &failure, #sizeof(isize))
-    exit_process(127)
-  }
-  _ = #syscall(sys.Close, output)
-  reported: isize = 0
-  received := #syscall(sys.Read, input, &reported, #sizeof(isize))
-  for received == -4 {
-    received = #syscall(sys.Read, input, &reported, #sizeof(isize))
-  }
-  _ = #syscall(sys.Close, input)
-  if received != 0 {
-    send_signal(child, 9) catch {}
-    reap(child)
-    if received < 0 {
-      reported = received
-    } else if received != #cast(isize, #sizeof(isize)) {
-      reported = -5
-    }
-    fail io.linux_err(reported)
-  }
-  return child
-}
-
-// Waits for child, which is ending anyway; its failure changes nothing.
-fn reap(child: isize) {
-  _ = wait(child, false) catch { return }
-}
-
-// dup2 for the forked child: 0 or a negative code.
-fn raw_duplicate(descriptor: isize, target: isize) isize {
-  if descriptor == target {
-    value := #syscall(sys.Fcntl, descriptor, 1, 0)
-    if value < 0 { return value }
-    return 0
-  }
-  value := #syscall(sys.Dup2, descriptor, target, 0)
-  for value == -4 {
-    value = #syscall(sys.Dup2, descriptor, target, 0)
-  }
-  if value < 0 { return value }
-  return 0
+  return try unix.spawn(arena, path, arguments, environment, unix.StartOptions{
+    input: options.input, output: options.output, error: options.error,
+    directory: options.directory, group: options.group,
+  })
 }
 
 // Waits for process to end. nonblocking returns process 0 when it is
 // still running.
 pub fn wait(process: isize, nonblocking: bool) Waited!io.IoErr {
-  wait_status: i32 = 0
-  options: usize = 0
-  if nonblocking {
-    options = 1
-  }
-  value := #syscall(sys.Wait4, process, &wait_status, options, 0)
-  for value == -4 {
-    value = #syscall(sys.Wait4, process, &wait_status, options, 0)
-  }
-  _ = try check(value)
-  return Waited{ process: value, wait_status: wait_status }
+  value := try unix.wait(process, nonblocking)
+  return Waited{ process: value.process, wait_status: value.wait_status }
 }
 pub fn exited(status: i32) bool {
-  return (status & 127) == 0
+  return unix.exited(status)
 }
 pub fn exit_status(status: i32) u8 {
-  return ((status >> 8) & 255)
+  return unix.exit_status(status)
 }
 pub fn signaled(status: i32) bool {
-  return (status & 127) != 0 && (status & 127) != 127
+  return unix.signaled(status)
 }
 pub fn termination_signal(status: i32) u8 {
-  return (status & 127)
+  return unix.termination_signal(status)
 }
 
 // Ends the whole process: exit_group, so other threads end with it.
@@ -408,4 +267,49 @@ pub fn signal_default(signal: usize) !io.IoErr {
 pub fn spawn(arena: *memory.Arena, path: []const u8, arguments: [][]const u8, options: SpawnOptions) isize!io.IoErr {
   empty: [0][]const u8
   return try spawn_environment(arena, path, arguments, empty[..], options)
+}
+
+// Blocks SIGHUP, SIGINT and SIGTERM for the calling thread and returns the
+// mask it had, for restore_signals. A thread started in between inherits the
+// blocked mask, so those process signals reach the thread that unblocks or
+// watches them (std/process/signal), never a worker started earlier.
+pub fn block_quit_signals() u64 {
+  mask: u64 = 0x4003
+  previous: u64 = 0
+  _ = #syscall(sys.RtSigprocmask, 0, &mask, &previous, 8)
+  return previous
+}
+
+// Puts back the calling thread's mask from block_quit_signals.
+pub fn restore_signals(previous: u64) {
+  saved := previous
+  _ = #syscall(sys.RtSigprocmask, 2, &saved, 0, 8)
+}
+
+// The inaccessible bytes below every stack from stack_map. 64 KiB covers
+// 64 KiB pages.
+pub const StackGuard: usize = 65536
+
+// A stack mapping: bytes is the whole mapping, guard included, for
+// stack_unmap; the stack is bytes[StackGuard..]. code is the negative system
+// code when mapping failed, with bytes empty.
+pub struct Stack { bytes: []u8, code: isize }
+
+// A stack of size bytes, rounded up to whole pages, in its own private
+// anonymous mapping that is reserved lazily, with StackGuard bytes of no
+// access below it so an overflow faults instead of writing into the next
+// mapping. size must leave room for the guard and rounding below #max(usize).
+pub fn stack_map(size: usize) Stack {
+  total := StackGuard + (size + 4095) / 4096 * 4096
+  address := #syscall(sys.Mmap, 0, total, 3, 16418, -1, 0)
+  if address < 0 { return Stack{ code: address } }
+  base := #cast(*u8, address)
+  _ = #syscall(sys.Mprotect, base, StackGuard, 0)
+  return Stack{ bytes: #slice(base, total) }
+}
+
+// Releases a mapping from stack_map. An empty one does nothing.
+pub fn stack_unmap(bytes: []u8) {
+  if bytes.len == 0 { return }
+  _ = #syscall(sys.Munmap, &bytes[0], bytes.len)
 }

@@ -1,6 +1,5 @@
-#target(kernel: linux)
+#target(family: unix)
 use format "std/fmt"
-use platform "std/os/linux"
 use "std/sync"
 use fs "std/fs"
 use io "std/io"

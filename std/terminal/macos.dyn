@@ -2,24 +2,13 @@ use io "std/io"
 use "std/os/macos/sys"
 #target(kernel: darwin)
 
-// Darwin ioctl is syscall 54. Requests: TIOCGETA, TIOCSETA and TIOCGWINSZ.
-// The shim returns negative errno.
-fn control(descriptor: isize, request: isize, bytes: *const u8) isize {
-  return #syscall(sys.Ioctl, descriptor, request, bytes)
-}
+// TIOCGETA, TIOCSETA and TIOCGWINSZ.
+const GetState: usize = 1078490131
+const SetState: usize = 2152231956
+const GetSize: usize = 1074295912
 
-// The terminal settings of descriptor; fails when it is not a terminal.
-pub fn read_state(descriptor: isize) State!io.IoErr {
-  result: State
-  code := control(descriptor, 1078490131, &result.bytes[0])
-  if code < 0 { fail io.darwin_err(code) }
-  return result
-}
-
-pub fn restore(descriptor: isize, saved: *const State) !io.IoErr {
-  if saved == nil { fail .InvalidInput }
-  code := control(descriptor, 2152231956, &saved.bytes[0])
-  if code < 0 { fail io.darwin_err(code) }
+fn native_err(code: isize) io.IoErr {
+  return io.darwin_err(code)
 }
 
 // cfmakeraw in the Darwin termios layout: 64-bit iflag, oflag, cflag and
@@ -33,26 +22,6 @@ fn make_raw(_descriptor: isize, state: *State) {
   state.bytes[25] = state.bytes[25] & 250
   state.bytes[48] = 1
   state.bytes[49] = 0
-}
-
-pub fn size(descriptor: isize) Size!io.IoErr {
-  bytes: [8]u8
-  code := control(descriptor, 1074295912, &bytes[0])
-  if code < 0 { fail io.darwin_err(code) }
-  rows := #cast(usize, bytes[0]) + #cast(usize, bytes[1]) * 256
-  columns := #cast(usize, bytes[2]) + #cast(usize, bytes[3]) * 256
-  return Size{ columns: columns, rows: rows }
-}
-
-// Linux and macOS terminals interpret escape sequences in every mode.
-fn make_virtual(_descriptor: isize, _state: *State) bool {
-  return false
-}
-
-fn write_some(descriptor: isize, bytes: []const u8) usize!io.IoErr {
-  count := #syscall(sys.Write, descriptor, &bytes[0], bytes.len)
-  if count < 0 { fail io.darwin_err(count) }
-  return #cast(usize, count)
 }
 
 // Handlers go through libSystem's sigaction, which supplies the trampoline

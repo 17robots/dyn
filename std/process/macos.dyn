@@ -1,200 +1,17 @@
 #target(kernel: darwin)
 #link("System")
-// Native Darwin adapter. libSystem handles OS calls; buffers use the caller arena.
+// Native Darwin adapter: pipes through libSystem, the environment through
+// std/os/macos and the arguments through the runtime.
 use io "std/io"
-use c "std/c"
 use fs "std/fs"
-extern fn native_chdir "chdir"(path: *const u8) i32
-extern fn native_fork "fork"() i32
+use os "std/os/macos"
 extern fn native_pipe "pipe"(descriptors: *i32) i32
 // Darwin arm64 passes variadic arguments on the stack, not as fixed parameters.
 extern fn native_fcntl "fcntl"(descriptor: i32, command: i32, ...) i32
-extern fn native_dup "dup2"(source: i32, destination: i32) i32
-extern fn native_exec "execve"(path: *const u8, arguments: rawptr, environment: rawptr) i32
-extern fn native_exit "_exit"(code: i32)
-extern fn native_wait "waitpid"(child: i32, status: *i32, flags: i32) i32
-extern fn native_kill "kill"(child: i32, signal: i32) i32
-extern fn native_group "setpgid"(child: i32, group: i32) i32
-extern fn native_signal_mask "sigprocmask"(how: i32, set: *const u32, previous: *u32) i32
-extern fn native_read "read"(descriptor: i32, destination: *u8, count: usize) isize
 extern fn native_write "write"(descriptor: i32, source: rawptr, count: usize) isize
 extern fn native_close "close"(descriptor: i32) i32
-extern fn native_errno "__error"() *i32
-extern fn native_clock "clock_gettime"(clock: i32, output: *Timespec) i32
-extern fn native_sleep "nanosleep"(requested: *const Timespec, remaining: *Timespec) i32
-extern fn native_environment "getenv"(name: *const u8) *const u8
-struct Timespec { seconds: i64, nanoseconds: i64 }
-struct CString { value: *const u8 }
 fn mac_error() isize {
-  return 0 - #cast(isize, native_errno().*)
-}
-// nil for text holding NUL.
-fn c_string(arena: *mem.Arena, value: []const u8) *const u8 {
-  return c.string_from_bytes(arena, value) catch nil
-}
-fn c_vector(arena: *mem.Arena, values: [][]const u8) *CString {
-  if values.len > 2305843009213693950 { return nil }
-  slots := mem.push_array<CString>(arena, values.len + 1)
-  for at in 0..values.len {
-    slots[at].value = c_string(arena, values[at])
-    if slots[at].value == nil { return nil }
-  }
-  return &slots[0]
-}
-fn spawn_native(arena: *mem.Arena, path: []const u8, arguments: [][]const u8, configuration: Options) Child!io.IoErr {
-  mark := mem.arena_mark(arena)
-  defer mem.arena_rewind(arena, mark)
-  executable := c_string(arena, path)
-  argv := c_vector(arena, arguments)
-  env := c_vector(arena, configuration.environment)
-  if executable == nil || argv == nil || env == nil { fail io.darwin_err(-28) }
-  directory: *const u8 = nil
-  if configuration.directory.len > 0 {
-    directory = c_string(arena, configuration.directory)
-    if directory == nil { fail io.darwin_err(-28) }
-  }
-  sources: [3]isize = [native_stream(configuration.input), native_stream(configuration.output), native_stream(configuration.error)]
-  copies: [3]i32 = [-1, -1, -1]
-  defer {
-    for descriptor in copies {
-      if descriptor >= 0 {
-        _ = native_close(descriptor)
-      }
-    }
-  }
-  for source_index in 0..3 {
-    if sources[source_index] >= 0 {
-      copies[source_index] = native_fcntl(#cast(i32, sources[source_index]), 67, 3)
-      if copies[source_index] < 0 {
-        duplicate_error := mac_error()
-        fail io.darwin_err(duplicate_error)
-      }
-    }
-  }
-  channel: [2]i32
-  if native_pipe(&channel[0]) != 0 {
-    pipe_error := mac_error()
-    fail io.darwin_err(pipe_error)
-  }
-  reader := native_fcntl(channel[0], 67, 3)
-  writer := native_fcntl(channel[1], 67, 3)
-  _ = native_close(channel[0])
-  _ = native_close(channel[1])
-  if reader < 0 || writer < 0 {
-    if reader >= 0 {
-      _ = native_close(reader)
-    }
-    if writer >= 0 {
-      _ = native_close(writer)
-    }
-    fail io.darwin_err(-24)
-  }
-  child := native_fork()
-  if child < 0 {
-    failure := mac_error()
-    _ = native_close(reader)
-    _ = native_close(writer)
-    fail io.darwin_err(failure)
-  }
-  if child == 0 {
-    _ = native_close(reader)
-    // The child starts with no blocked signals (SIG_SETMASK is 3).
-    unblocked: u32 = 0
-    failed := native_signal_mask(3, &unblocked, nil) < 0
-    if !failed && configuration.group && native_group(0, 0) < 0 {
-      failed = true
-    }
-    if !failed && copies[0] >= 0 && native_dup(copies[0], 0) < 0 {
-      failed = true
-    }
-    if !failed && copies[1] >= 0 && native_dup(copies[1], 1) < 0 {
-      failed = true
-    }
-    if !failed && copies[2] >= 0 && native_dup(copies[2], 2) < 0 {
-      failed = true
-    }
-    if !failed && directory != nil && native_chdir(directory) < 0 {
-      failed = true
-    }
-    if !failed {
-      _ = native_exec(executable, argv, env)
-    }
-    error := mac_error()
-    _ = native_write(writer, &error, #sizeof(isize))
-    native_exit(127)
-    #panic("exit returned")
-  }
-  _ = native_close(writer)
-  reported: isize = 0
-  amount := native_read(reader, #cast(*u8, &reported), #sizeof(isize))
-  for amount < 0 && native_errno().* == 4 {
-    amount = native_read(reader, #cast(*u8, &reported), #sizeof(isize))
-  }
-  _ = native_close(reader)
-  if amount != 0 {
-    _ = native_kill(child, 9)
-    wait_status: i32 = 0
-    _ = native_wait(child, &wait_status, 0)
-    if amount != #cast(isize, #sizeof(isize)) {
-      reported = -5
-    }
-    fail io.darwin_err(reported)
-  }
-  return Child{ handle: child, active: true, group: configuration.group }
-}
-fn wait_native(child: *Child, nonblocking: bool) Exit!io.IoErr {
-  wait_status: i32 = 0
-  flags: i32 = 0
-  if nonblocking {
-    flags = 1
-  }
-  value := native_wait(#cast(i32, child.handle), &wait_status, flags)
-  for value < 0 && native_errno().* == 4 {
-    value = native_wait(#cast(i32, child.handle), &wait_status, flags)
-  }
-  if value < 0 { fail io.darwin_err(mac_error()) }
-  if value == 0 { return Exit{} }
-  child.active = false
-  if (wait_status & 127) == 0 {
-    return Exit{ code: #cast(u32, ((wait_status >> 8) & 255)), finished: true }
-  }
-  return Exit{ signal: #cast(u32, (wait_status & 127)), finished: true }
-}
-fn terminate_native(child: *Child) !io.IoErr {
-  if native_kill(#cast(i32, child.handle), 9) < 0 { fail io.darwin_err(mac_error()) }
-}
-// SIGKILL to the group the child leads, and to the child itself in case it
-// left the group. ESRCH: nothing is left.
-fn terminate_tree_native(child: *Child) !io.IoErr {
-  group_error: isize = 0
-  if native_kill(0 - #cast(i32, child.handle), 9) < 0 {
-    group_error = mac_error()
-  }
-  if child.active && native_kill(#cast(i32, child.handle), 9) < 0 {
-    leader_error := mac_error()
-    if leader_error != -3 { fail io.darwin_err(leader_error) }
-  }
-  if group_error != 0 && group_error != -3 { fail io.darwin_err(group_error) }
-}
-fn close_tree_native(child: *Child) {
-  _ = native_kill(0 - #cast(i32, child.handle), 9)
-}
-// A child that cannot be waited for holds nothing else.
-fn forget_native(_child: *Child) {
-}
-fn close_native(handle: isize) {
-  _ = native_close(#cast(i32, handle))
-}
-fn pipe_native() Pipe!io.IoErr {
-  descriptors: [2]i32
-  if native_pipe(&descriptors[0]) != 0 { fail io.darwin_err(mac_error()) }
-  if native_fcntl(descriptors[0], 2, 1) < 0 || native_fcntl(descriptors[1], 2, 1) < 0 || native_fcntl(descriptors[0], 4, 4) < 0 {
-    code := mac_error()
-    _ = native_close(descriptors[0])
-    _ = native_close(descriptors[1])
-    fail io.darwin_err(code)
-  }
-  return Pipe{ input: descriptors[0], output: descriptors[1] }
+  return 0 - #cast(isize, os.errno())
 }
 fn pipe_open_native(options: PipeOptions) Pipe!io.IoErr {
   descriptors: [2]i32
@@ -220,62 +37,17 @@ fn pipe_open_native(options: PipeOptions) Pipe!io.IoErr {
 fn pipe_write_native(handle: isize, source: []const u8) usize!io.IoErr {
   if native_fcntl(#cast(i32, handle), 73, 1) < 0 { fail io.darwin_err(mac_error()) }
   amount := native_write(#cast(i32, handle), #cast(rawptr, &source[0]), source.len)
-  for amount < 0 && native_errno().* == 4 {
+  for amount < 0 && os.errno() == 4 {
     amount = native_write(#cast(i32, handle), #cast(rawptr, &source[0]), source.len)
   }
   if amount < 0 { fail io.darwin_err(mac_error()) }
   return #cast(usize, amount)
 }
-const PathListSeparator: u8 = 58
-const DirectorySeparator: u8 = 47
-const WindowsPaths: bool = false
 // A regular file with an execute bit, symlinks followed (stat, which never
 // opens the file).
 fn executable_native(path: []const u8) bool {
   information := fs.metadata(path) catch { return false }
   return (information.mode & 0o170000) == 0o100000 && (information.mode & 0o111) != 0
-}
-// A pipe with nothing to read yet is no failure: count 0, not ended.
-fn read_native(handle: isize, destination: []u8) Read!io.IoErr {
-  amount := native_read(#cast(i32, handle), &destination[0], destination.len)
-  for amount < 0 && native_errno().* == 4 {
-    amount = native_read(#cast(i32, handle), &destination[0], destination.len)
-  }
-  if amount < 0 {
-    if native_errno().* != 35 { fail io.darwin_err(mac_error()) }
-    return Read{}
-  }
-  return Read{ count: #cast(usize, amount), ended: amount == 0 }
-}
-fn milliseconds_native() u64 {
-  time := Timespec{}
-  _ = native_clock(6, &time)
-  return #cast(u64, time.seconds) * 1000 + #cast(u64, (time.nanoseconds / 1000000))
-}
-fn sleep_native() {
-  delay := Timespec{ nanoseconds: 1000000 }
-  _ = native_sleep(&delay, nil)
-}
-// A value longer than destination fails with Capacity.
-fn environment_native(name: []const u8, destination: []u8) []u8!io.IoErr {
-  buffer: [4096]u8
-  key := c.string_into(buffer[..], name) catch { fail .InvalidInput }
-  value := native_environment(key)
-  if value == nil { fail .NotFound }
-  parsed := c.bytes_from_string(value, destination.len + 1) catch { fail .Capacity }
-  if parsed.len > destination.len { fail .Capacity }
-  i: usize = 0
-  for i < parsed.len {
-    destination[i] = parsed[i]
-    i += 1
-  }
-  return destination[..i]
-}
-
-fn duplicate_native(value: isize) isize!io.IoErr {
-  copied := native_fcntl(#cast(i32, value), 67, 3)
-  if copied < 0 { fail io.darwin_err(mac_error()) }
-  return copied
 }
 
 extern fn argument_count "dyn_arguments_count"() *i32

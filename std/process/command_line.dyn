@@ -161,17 +161,18 @@ fn windows_put(destination: []u8, at: usize, byte: u8, count: usize, writing: bo
 // text that is not UTF-8 or holds NUL, and Capacity for a line longer than
 // Windows allows (32767 UTF-16 units). On failure the arena is unchanged.
 pub fn windows_arguments(arena: *mem.Arena, command_line: []const u8) [][]const u8!io.IoErr {
-  units: [32767]u16
-  used: usize = 0
-  at: usize = 0
-  for at < command_line.len {
-    decoded := utf8.decode(command_line, at)
-    if !decoded.valid || decoded.codepoint == 0 { fail .InvalidInput }
-    width := utf16.encode(units[used..], decoded.codepoint)
-    if width == 0 { fail .Capacity }
-    used += width
-    at += decoded.width
+  // 32767 units and the NUL from_utf8 adds.
+  units: [32768]u16
+  used := utf16.from_utf8(units[..], command_line)
+  if used == 0 {
+    // Text shorter than units always fits: the conversion failed on it.
+    if command_line.len < units.len || !utf8.valid(command_line) { fail .InvalidInput }
+    for byte in command_line {
+      if byte == 0 { fail .InvalidInput }
+    }
+    fail .Capacity
   }
+  used -= 1
   mark := mem.arena_mark(arena)
   errdefer mem.arena_rewind(arena, mark)
   return try split_wide(arena, units[..used])

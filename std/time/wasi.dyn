@@ -1,12 +1,12 @@
 #target(kernel: wasi)
-extern fn clock_read "dyn_time_wasi_clock"(clock: u32, precision: u64, value: *u64) u32
+use wasi "std/os/wasi"
 fn native_clock(monotonic: bool) Instant {
   value: u64 = 0
   clock: u32 = 0
   if monotonic {
     clock = 1
   }
-  code := clock_read(clock, 1, &value)
+  code := wasi.clock_time(clock, 1, &value)
   if code != 0 { return Instant{} }
   return Instant{ seconds: #cast(i64, (value / 1000000000)), nanoseconds: #cast(i64, (value % 1000000000)) }
 }

@@ -12,7 +12,6 @@ extern fn create "pthread_create"(thread: *rawptr, attributes: *const Attributes
 extern fn wait "pthread_join"(thread: rawptr, value: *rawptr) i32
 extern fn native_id "pthread_mach_thread_np"(thread: rawptr) u32
 extern fn native_yield "sched_yield"() i32
-extern fn native_errno "__error"() *i32
 extern fn sysctl_by_name "sysctlbyname"(name: *const u8, value: rawptr, length: *usize, new_value: rawptr, new_length: usize) i32
 
 pub struct Thread { handle: rawptr, identifier: u32, entry: fn(rawptr) isize, context: rawptr, ready: sync.AtomicU32 }

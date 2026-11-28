@@ -1,28 +1,41 @@
 use io "std/io"
 use signal "std/process/signal"
-use sync "std/sync"
 #target(family: unix)
 
 extern fn swap_panic_hook "dyn_swap_panic_hook"(hook: fn(*const u8, u64)) fn(*const u8, u64)
 
-crash_claimed: sync.AtomicU32
-crash_armed: sync.AtomicU32
-
-fn crash_claim() bool {
-  return sync.compare_exchange_u32(&crash_claimed, 0, 1)
+// The terminal settings of descriptor; fails when it is not a terminal.
+pub fn read_state(descriptor: isize) State!io.IoErr {
+  result: State
+  code := #syscall(sys.Ioctl, descriptor, GetState, &result.bytes[0])
+  if code < 0 { fail native_err(code) }
+  return result
 }
 
-fn crash_release() {
-  sync.store_u32(&crash_claimed, 0)
+pub fn restore(descriptor: isize, saved: *const State) !io.IoErr {
+  if saved == nil { fail .InvalidInput }
+  code := #syscall(sys.Ioctl, descriptor, SetState, &saved.bytes[0])
+  if code < 0 { fail native_err(code) }
 }
 
-fn crash_set_armed(armed: bool) {
-  if armed { sync.store_u32(&crash_armed, 1) } else { sync.store_u32(&crash_armed, 0) }
+pub fn size(descriptor: isize) Size!io.IoErr {
+  bytes: [8]u8
+  code := #syscall(sys.Ioctl, descriptor, GetSize, &bytes[0])
+  if code < 0 { fail native_err(code) }
+  rows := #cast(usize, bytes[0]) + #cast(usize, bytes[1]) * 256
+  columns := #cast(usize, bytes[2]) + #cast(usize, bytes[3]) * 256
+  return Size{ columns: columns, rows: rows }
 }
 
-// Lock-free, so a signal handler may take it.
-fn crash_take() bool {
-  return sync.exchange_u32(&crash_armed, 0) != 0
+// Linux and macOS terminals interpret escape sequences in every mode.
+fn make_virtual(_descriptor: isize, _state: *State) bool {
+  return false
+}
+
+fn write_some(descriptor: isize, bytes: []const u8) usize!io.IoErr {
+  count := #syscall(sys.Write, descriptor, &bytes[0], bytes.len)
+  if count < 0 { fail native_err(count) }
+  return #cast(usize, count)
 }
 
 // termios lives on the terminal device, so input's settings cover output

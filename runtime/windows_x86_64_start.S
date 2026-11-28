@@ -150,6 +150,29 @@ import_jump dyn_win_load_library, LoadLibraryA
 import_jump dyn_win_get_symbol, GetProcAddress
 import_jump dyn_win_free_library, FreeLibrary
 import_jump dyn_win_last_error, GetLastError
+// std/process, std/process/pty and std/terminal: processes, pipes, Job
+// Objects and the environment, through std/os/windows.
+import_jump dyn_win_create_process, CreateProcessW
+import_jump dyn_win_exit_code, GetExitCodeProcess
+import_jump dyn_win_terminate_process, TerminateProcess
+import_jump dyn_win_resume_thread, ResumeThread
+import_jump dyn_win_current_process, GetCurrentProcess
+import_jump dyn_win_duplicate_handle, DuplicateHandle
+import_jump dyn_win_init_attributes, InitializeProcThreadAttributeList
+import_jump dyn_win_update_attributes, UpdateProcThreadAttribute
+import_jump dyn_win_delete_attributes, DeleteProcThreadAttributeList
+import_jump dyn_win_create_pipe, CreatePipe
+import_jump dyn_win_pipe_state, SetNamedPipeHandleState
+import_jump dyn_win_peek_pipe, PeekNamedPipe
+import_jump dyn_win_job_create, CreateJobObjectW
+import_jump dyn_win_job_limit, SetInformationJobObject
+import_jump dyn_win_job_assign, AssignProcessToJobObject
+import_jump dyn_win_job_terminate, TerminateJobObject
+import_jump dyn_win_compare_ordinal, CompareStringOrdinal
+import_jump dyn_win_environment, GetEnvironmentVariableW
+import_jump dyn_win_set_last_error, SetLastError
+import_jump dyn_win_tick_count, GetTickCount64
+import_jump dyn_win_sleep, Sleep
 .global dyn_win_arena_last_error
 .set dyn_win_arena_last_error, dyn_win_last_error
 // std/fs: permissions, links, locks, block cloning and environment.
@@ -162,8 +185,6 @@ import_jump dyn_fs_control, DeviceIoControl
 import_jump dyn_fs_volume, GetVolumeInformationByHandleW
 import_jump dyn_fs_reopen, ReOpenFile
 import_jump dyn_fs_local_free, LocalFree
-import_jump dyn_fs_environment, GetEnvironmentVariableW
-import_jump dyn_fs_set_error, SetLastError
 import_jump dyn_fs_get_security, GetSecurityInfo
 import_jump dyn_fs_set_security, SetSecurityInfo
 import_jump dyn_win_socket_startup, WSAStartup
@@ -186,38 +207,8 @@ import_jump dyn_net_set_option, setsockopt
 import_jump dyn_net_get_option, getsockopt
 import_jump dyn_win_socket_poll, WSAPoll
 
-import_jump dyn_process_compare, CompareStringOrdinal
-import_jump dyn_process_create, CreateProcessW
-import_jump dyn_process_exit_code, GetExitCodeProcess
-import_jump dyn_process_terminate, TerminateProcess
-import_jump dyn_process_pipe, CreatePipe
-import_jump dyn_process_peek, PeekNamedPipe
-import_jump dyn_process_ticks, GetTickCount64
-import_jump dyn_process_sleep, Sleep
-import_jump dyn_process_std, GetStdHandle
-import_jump dyn_process_current, GetCurrentProcess
-import_jump dyn_process_duplicate, DuplicateHandle
-import_jump dyn_process_init_attributes, InitializeProcThreadAttributeList
-import_jump dyn_process_update_attributes, UpdateProcThreadAttribute
-import_jump dyn_process_delete_attributes, DeleteProcThreadAttributeList
-import_jump dyn_process_environment, GetEnvironmentVariableW
-import_jump dyn_process_set_error, SetLastError
-import_jump dyn_process_close, CloseHandle
-import_jump dyn_process_wait, WaitForSingleObject
-import_jump dyn_process_error, GetLastError
-import_jump dyn_process_read, ReadFile
-// std/process: process trees, nonblocking pipe writes.
-import_jump dyn_process_write, WriteFile
-import_jump dyn_process_job_create, CreateJobObjectW
-import_jump dyn_process_job_limit, SetInformationJobObject
-import_jump dyn_process_job_assign, AssignProcessToJobObject
-import_jump dyn_process_job_terminate, TerminateJobObject
-import_jump dyn_process_resume, ResumeThread
-import_jump dyn_process_pipe_mode, SetNamedPipeHandleState
 
 import_jump dyn_watch_open, CreateFileW
-import_jump dyn_watch_close, CloseHandle
-import_jump dyn_watch_error, GetLastError
 import_jump dyn_watch_create_event, CreateEventW
 import_jump dyn_watch_reset_event, ResetEvent
 import_jump dyn_watch_read, ReadDirectoryChangesW
@@ -240,31 +231,6 @@ import_jump dyn_stdio_handle, GetStdHandle
 import_jump dyn_stdio_read, ReadFile
 import_jump dyn_stdio_write, WriteFile
 import_jump dyn_stdio_error, GetLastError
-// std/process/pty: pseudoconsole pipes, job objects and the lazy ConPTY lookup.
-import_jump dyn_pty_pipe, CreatePipe
-import_jump dyn_pty_pipe_state, SetNamedPipeHandleState
-import_jump dyn_pty_peek, PeekNamedPipe
-import_jump dyn_pty_read, ReadFile
-import_jump dyn_pty_write, WriteFile
-import_jump dyn_pty_close, CloseHandle
-import_jump dyn_pty_error, GetLastError
-import_jump dyn_pty_wait, WaitForSingleObject
-import_jump dyn_pty_exit_code, GetExitCodeProcess
-import_jump dyn_pty_terminate_process, TerminateProcess
-import_jump dyn_pty_create_process, CreateProcessW
-import_jump dyn_pty_init_attributes, InitializeProcThreadAttributeList
-import_jump dyn_pty_update_attributes, UpdateProcThreadAttribute
-import_jump dyn_pty_delete_attributes, DeleteProcThreadAttributeList
-import_jump dyn_pty_compare, CompareStringOrdinal
-import_jump dyn_pty_job_create, CreateJobObjectW
-import_jump dyn_pty_job_limits, SetInformationJobObject
-import_jump dyn_pty_job_assign, AssignProcessToJobObject
-import_jump dyn_pty_job_terminate, TerminateJobObject
-import_jump dyn_pty_resume, ResumeThread
-import_jump dyn_pty_ticks, GetTickCount64
-import_jump dyn_pty_sleep, Sleep
-import_jump dyn_pty_library, LoadLibraryA
-import_jump dyn_pty_symbol, GetProcAddress
 
 // std/terminal sessions and std/process/signal window changes.
 import_jump dyn_terminal_write, WriteFile
@@ -274,8 +240,6 @@ import_jump dyn_terminal_set_input_page, SetConsoleCP
 import_jump dyn_terminal_set_output_page, SetConsoleOutputCP
 import_jump dyn_terminal_control_handler, SetConsoleCtrlHandler
 import_jump dyn_terminal_exception_filter, SetUnhandledExceptionFilter
-import_jump dyn_terminal_create_process, CreateProcessW
-import_jump dyn_terminal_environment, GetEnvironmentVariableW
 import_jump dyn_signal_buffer_info, GetConsoleScreenBufferInfo
 
 // Minimal PE import directory, avoiding SDK/import-library dependency while

@@ -7,6 +7,8 @@ use "std/io"
 
 // libSystem has no BSD yield call; sched_yield wraps the swtch_pri Mach trap.
 extern fn native_yield "sched_yield"() i32
+extern fn native_errno "__error"() *i32
+extern fn native_getenv "getenv"(name: *const u8) *const u8
 
 pub struct PollDescriptor { descriptor: i32, events: i16, returned: i16 }
 pub const has_native_threads: bool = false
@@ -51,4 +53,39 @@ pub fn socket_connect(socket: usize, address: []const u8) bool {
 pub fn event_poll(items: []PollDescriptor, milliseconds: i32) isize {
   if items.len == 0 { return 0 }
   return #syscall(sys.Poll, &items[0], items.len, milliseconds)
+}
+
+// The calling thread's errno: the reason the last failed libSystem call
+// gave. #syscall reports a failure as this code negated instead.
+pub fn errno() i32 {
+  return native_errno().*
+}
+
+pub fn process_id() isize {
+  return #syscall(sys.Getpid)
+}
+
+// Reads the process environment through getenv, copying the value into
+// destination. Fails with NotFound when the variable is unset, InvalidInput
+// for an empty name, one holding '=' or NUL, or one longer than 4095 bytes,
+// and Capacity when the value does not fit destination. The environment
+// changes under it only when the program itself calls setenv.
+pub fn environment_get(name: []const u8, destination: []u8) []u8!io.IoErr {
+  if name.len == 0 { fail .InvalidInput }
+  for name_byte in name {
+    if name_byte == '=' { fail .InvalidInput }
+  }
+  storage: [4096]u8
+  key := cstrings.string_into(storage[..], name) catch { fail .InvalidInput }
+  value := native_getenv(key)
+  if value == nil { fail .NotFound }
+  length: usize = 0
+  for {
+    view := #slice(value, length + 1)
+    if view[length] == 0 { break }
+    if length == destination.len { fail .Capacity }
+    destination[length] = view[length]
+    length += 1
+  }
+  return destination[..length]
 }

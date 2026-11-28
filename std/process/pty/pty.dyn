@@ -14,8 +14,6 @@ use process "std/process"
 // every signal at its default action, so job control, Ctrl-C and SIGWINCH work.
 // Windows uses a pseudoconsole (ConPTY, Windows 10 1809 or later) and puts
 // the child in a job object, so terminate and close end its descendants too.
-// Linux on AArch64 and RISC-V fails with Unsupported until the compiler maps
-// the setsid system call.
 //
 // Ownership: the Terminal lives in the arena given to spawn; pass the pointer
 // around rather than copying it. It owns its descriptors and child until
@@ -47,61 +45,17 @@ pub struct Terminal {
 const DefaultColumns: u16 = 80
 const DefaultRows: u16 = 24
 
-fn has_nul(text: []const u8) bool {
-  for byte in text {
-    if byte == 0 { return true }
-  }
-  return false
-}
-
-// Whether any input lies in the arena's free space, where spawn's own
-// allocations would overwrite it.
-fn input_overlap(arena: *mem.Arena, path: []const u8, arguments: [][]const u8, configuration: Options) bool {
-  if mem.arena_overlaps_unallocated(arena, path) || mem.arena_overlaps_unallocated(arena, configuration.directory) {
-    return true
-  }
-  if arguments.len > 0 {
-    slots := #slice(#cast(*const u8, &arguments[0]), arguments.len * #sizeof([]const u8))
-    if mem.arena_overlaps_unallocated(arena, slots) { return true }
-  }
-  if configuration.environment.len > 0 {
-    slots := #slice(#cast(*const u8, &configuration.environment[0]), configuration.environment.len * #sizeof([]const u8))
-    if mem.arena_overlaps_unallocated(arena, slots) { return true }
-  }
-  for argument in arguments {
-    if mem.arena_overlaps_unallocated(arena, argument) { return true }
-  }
-  for entry in configuration.environment {
-    if mem.arena_overlaps_unallocated(arena, entry) { return true }
-  }
-  return false
-}
-
 // Opens a terminal of configuration.size and starts path on it with
 // arguments (argv[0] first). No shell parsing or PATH search is performed.
 // Ownership: the Terminal lives in arena; close it once.
 // Allocation: the Terminal, plus scratch that spawn rewinds before it returns.
-// Failure: an empty path or argv, NUL in any text, an environment entry
-// without '=' (or starting with it), or an input in the arena's free space
-// fails with InvalidInput. A child that cannot start (a missing program or
-// directory) fails here, with nothing left open and the child reaped.
+// Failure: inputs process.check_spawn rejects (an empty path or argv, NUL in
+// any text, an environment entry without '=' or starting with it, or an
+// input in the arena's free space) fail with InvalidInput. A child that
+// cannot start (a missing program or directory) fails here, with nothing
+// left open and the child reaped.
 pub fn spawn(arena: *mem.Arena, path: []const u8, arguments: [][]const u8, configuration: Options) *Terminal!io.IoErr {
-  if path.len == 0 || arguments.len == 0 { fail .InvalidInput }
-  if has_nul(path) || has_nul(configuration.directory) { fail .InvalidInput }
-  for argument in arguments {
-    if has_nul(argument) { fail .InvalidInput }
-  }
-  for entry in configuration.environment {
-    if entry.len == 0 || entry[0] == '=' || has_nul(entry) { fail .InvalidInput }
-    equal: bool = false
-    for environment_byte in entry {
-      if environment_byte == '=' {
-        equal = true
-      }
-    }
-    if !equal { fail .InvalidInput }
-  }
-  if input_overlap(arena, path, arguments, configuration) { fail .InvalidInput }
+  try process.check_spawn(arena, path, arguments, configuration.environment, configuration.directory)
   size := configuration.size
   if size.columns == 0 || size.rows == 0 {
     size = Size{ columns: DefaultColumns, rows: DefaultRows }

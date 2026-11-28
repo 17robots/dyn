@@ -1,0 +1,60 @@
+#target(kernel: linux)
+#link("c")
+// Linux: pthreads from libc, which std/thread's raw kernel threads lack.
+
+use io "std/io"
+use mem "std/mem"
+use os "std/os/linux"
+
+// Large enough for pthread_attr_t on every supported glibc and musl target.
+struct Attributes { storage: [8]u64 }
+extern fn attr_init "pthread_attr_init"(attributes: *Attributes) i32
+extern fn attr_stack_size "pthread_attr_setstacksize"(attributes: *Attributes, size: usize) i32
+extern fn attr_destroy "pthread_attr_destroy"(attributes: *Attributes) i32
+extern fn create "pthread_create"(thread: *usize, attributes: *const Attributes, entry: fn(rawptr) rawptr, context: rawptr) i32
+extern fn wait "pthread_join"(thread: usize, value: *rawptr) i32
+
+pub struct Thread { handle: usize, entry: fn(rawptr) isize, context: rawptr, joined: bool }
+
+fn trampoline(context: rawptr) rawptr {
+  thread := #cast(*Thread, context)
+  return #cast(rawptr, #cast(usize, thread.entry(thread.context)))
+}
+
+// pthread calls return a positive errno.
+fn spawn_failed(error: i32) io.IoErr {
+  return io.linux_err(0 - #cast(isize, error))
+}
+
+fn spawn_untyped(arena: *mem.Arena, stack_size: usize, entry: fn(rawptr) isize, context: rawptr) *Thread!io.IoErr {
+  if stack_size < MinimumStack || entry == nil { fail .InvalidInput }
+  attributes := Attributes{}
+  error := attr_init(&attributes)
+  if error != 0 { fail spawn_failed(error) }
+  defer {
+    _ = attr_destroy(&attributes)
+  }
+  error = attr_stack_size(&attributes, (stack_size + 4095) & ~#cast(usize, 4095))
+  if error != 0 { fail spawn_failed(error) }
+  mark := mem.arena_mark(arena)
+  thread := mem.push<Thread>(arena)
+  thread.entry = entry
+  thread.context = context
+  signals := os.block_quit_signals()
+  error = create(&thread.handle, &attributes, trampoline, thread)
+  os.restore_signals(signals)
+  if error != 0 {
+    mem.arena_rewind(arena, mark)
+    fail spawn_failed(error)
+  }
+  return thread
+}
+
+// Waits for the thread. A joined Thread joins again as a no-op.
+pub fn join(thread: *Thread) !io.IoErr {
+  if thread.joined { return }
+  value: rawptr = nil
+  error := wait(thread.handle, &value)
+  if error != 0 { fail spawn_failed(error) }
+  thread.joined = true
+}

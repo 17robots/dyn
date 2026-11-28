@@ -1,0 +1,12 @@
+#target(family: unix)
+
+// Linux and macOS read the TZif database; the kernel files supply read_link.
+const zoneinfo_root: []const u8 = "/usr/share/zoneinfo"
+
+fn platform_load(arena: *mem.Arena, name: []const u8) Zone!io.IoErr {
+  return try posix_load(arena, name)
+}
+
+fn platform_system(arena: *mem.Arena) Zone!io.IoErr {
+  return try posix_system(arena)
+}

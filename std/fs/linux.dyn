@@ -17,34 +17,6 @@ fn native_open(path: []const u8, mode: u8) isize {
   if mode == 4 { return open_flags(path, 65, 420) }
   return open_flags(path, 0, 0)
 }
-fn native_close(handle: isize) isize {
-  return #syscall(sys.Close, handle)
-}
-fn native_read(handle: isize, destination: []u8) isize {
-  return #syscall(sys.Read, handle, &destination[0], destination.len)
-}
-fn native_write(handle: isize, source: []const u8) isize {
-  return #syscall(sys.Write, handle, &source[0], source.len)
-}
-fn native_seek(handle: isize, offset: isize, origin: usize) isize {
-  return #syscall(sys.Lseek, handle, offset, origin)
-}
-fn native_sync(handle: isize) isize {
-  return #syscall(sys.Fsync, handle)
-}
 fn native_err(code: isize) io.IoErr {
   return io.linux_err(code)
-}
-fn native_valid(handle: isize) bool {
-  return handle >= 0
-}
-fn native_interrupted(code: isize) bool {
-  return code == -4
-}
-// Read-only private mapping of size bytes from offset zero.
-fn native_map(handle: isize, size: usize) isize {
-  return #syscall(sys.Mmap, 0, size, 1, 2, handle, 0)
-}
-fn native_unmap(address: usize, size: usize) isize {
-  return #syscall(sys.Munmap, address, size)
 }

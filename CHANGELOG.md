@@ -56,6 +56,44 @@ Nothing to migrate; every change below is additive or internal.
 - OS randomness lives in `std/crypto/random`; `std/crypto/core.secure_random`
   still works and forwards to it. `std/mmio` functions are `pub extern`
   declarations of the same names and signatures.
+- New: `std/os/unix`, the one POSIX fork and exec behind `std/os/linux`
+  `spawn`, `std/process` and `std/process/pty` on Linux and macOS, with `wait`,
+  the wait-status readers, `send_signal`, `close_descriptor` and
+  `duplicate_above`. `std/os/linux`'s `spawn_environment`, `wait`, `exited`,
+  `exit_status`, `signaled`, `termination_signal`, `send_signal` and
+  `close_descriptor` forward to it. Prefer `std/process`.
+- New: `utf16.from_utf8(destination, source)` (NUL-terminated, for Windows
+  wide strings) and `utf16.to_utf8(destination, source)`; both return 0 on
+  failure. `std/fs`, `std/fs/watch`, `std/process`, `std/process/pty` and
+  `std/time/zone` use them on Windows.
+- New: `process.check_spawn(arena, path, arguments, environment, directory)`,
+  the input check `process.spawn` and `pty.spawn` share, and on Windows
+  `process.windows_environment_block(arena, environment)`, the sorted block
+  `spawn` passes to `CreateProcessW`.
+- New: `environment_get` in `std/os/macos` and `std/os/windows`, matching
+  `std/os/linux`'s; `os/macos` `errno` and `process_id`; `os/windows`
+  `StartupInformation`, `ProcessInformation`, `job_kill_on_close` and the
+  process, pipe and Job Object imports `std/process`, `std/process/pty` and
+  `std/terminal` share; `os/linux` `block_quit_signals`, `restore_signals`,
+  `stack_map` and `stack_unmap`; `os/wasi` `read_raw` and `write_raw`
+  (`std/os/wasi/raw` forwards to them).
+- `std/thread/posix` builds on macOS, where its threads are `std/thread`'s
+  pthreads, so `posix.spawner()` users (`evented.serve` with C libraries) build
+  there. `std/testing`'s temporary paths work on macOS too.
+- `process.spawn` now rejects inputs in the arena's free space with
+  InvalidInput, as `capture` and `pty.spawn` already did: spawn's own
+  allocations would overwrite them.
+- Fix: on Windows, `process.spawn` with an environment entry, path or
+  directory that is not UTF-8 fails with InvalidInput instead of Capacity;
+  `pty.spawn` likewise for the path and directory.
+- Fix: `std/fs/watch` on Windows reported its failures through Linux error
+  codes; it now fails with the portable kinds directly (same kinds as before).
+- `std/fs/watch`'s event bits and `Event` are declared once for every
+  platform; `std/fs`, `std/io`, `std/terminal`, `std/dynlib` and
+  `std/time/zone` share their Linux and macOS code; the Windows runtime
+  replaces 57 per-module import stubs with 21 shared `dyn_win_*` ones.
+- `log.write` with a level below the logger's minimum returns about 6% sooner
+  (ordinal comparison); mutexes and `process.spawn` measure the same as before.
 
 ## 0.1.0-preview.47
 

@@ -1,0 +1,3 @@
+#target(kernel: darwin)
+// The process id in temporary names.
+use platform "std/os/macos"

@@ -1140,6 +1140,28 @@ Layer: std
 
 Layer: std
 
+- `const SupportedEvents: u32 = 4046`
+- `const HasCloseWrite: bool = true`
+- `const HasMoveCookies: bool = true`
+- `const HasDirectoryFlag: bool = true`
+- `const FixedWatchCapacity: usize = 0`: Zero means no fixed userspace slot limit;
+- `struct Watcher { descriptor: isize, active: bool, storage: []u8, used: usize, offset: usize, rescan_required: bool, failed: bool, error: io.IoErr, ended: bool }`: Zero is a closed watcher: active is false.
+- `fn open(storage: []u8) Watcher!io.IoErr`: Watches are non-recursive.
+- `fn add(state: *Watcher, path: []const u8, mask: u32) i32!io.IoErr`: Watches path;
+- `fn remove(state: *Watcher, watch: i32) !io.IoErr`
+- `fn close(state: *Watcher)`
+- `fn next(state: *Watcher) Event!io.IoErr`
+- `fn acknowledge_rescan(state: *Watcher)`: Call only after rebuilding the snapshot;
+- `const SupportedEvents: u32 = Changes & ~CloseWrite`
+- `const HasCloseWrite: bool = false`
+- `const HasMoveCookies: bool = false`
+- `const FixedWatchCapacity: usize = 16`
+- `struct Watcher { state: *State, storage: []u8, arena: *mem.Arena, rescan_required: bool, failed: bool, error: io.IoErr, ended: bool }`: Owns one bounded allocation: at most 16 streams and 63 queued names (1023 bytes).
+- `fn add(watcher: *Watcher, path: []const u8, mask: u32) i32!io.IoErr`: Watches path;
+- `fn remove(watcher: *Watcher, id: i32) !io.IoErr`
+- `fn close(watcher: *Watcher)`
+- `fn next(watcher: *Watcher) Event!io.IoErr`
+- `fn acknowledge_rescan(watcher: *Watcher)`
 - `const Modify: u32 = 2`
 - `const Attributes: u32 = 4`
 - `const CloseWrite: u32 = 8`
@@ -1152,29 +1174,7 @@ Layer: std
 - `const Ignored: u32 = 32768`
 - `const IsDirectory: u32 = 1073741824`
 - `const Changes: u32 = 4046`
-- `const SupportedEvents: u32 = Changes & ~CloseWrite`
-- `const HasCloseWrite: bool = false`
-- `const HasMoveCookies: bool = false`
-- `const HasDirectoryFlag: bool = true`
-- `const FixedWatchCapacity: usize = 16`
-- `struct Event { watch: i32, mask: u32, cookie: u32, name: []const u8, rescan: bool }`
-- `struct Watcher { state: *State, storage: []u8, arena: *mem.Arena, rescan_required: bool, failed: bool, error: io.IoErr, ended: bool }`: Owns one bounded allocation: at most 16 streams and 63 queued names (1023 bytes).
-- `fn open(storage: []u8) Watcher!io.IoErr`
-- `fn add(watcher: *Watcher, path: []const u8, mask: u32) i32!io.IoErr`: Watches path;
-- `fn remove(watcher: *Watcher, id: i32) !io.IoErr`
-- `fn close(watcher: *Watcher)`
-- `fn next(watcher: *Watcher) Event!io.IoErr`
-- `fn acknowledge_rescan(watcher: *Watcher)`
-- `const SupportedEvents: u32 = 4046`
-- `const HasCloseWrite: bool = true`
-- `const HasMoveCookies: bool = true`
-- `const FixedWatchCapacity: usize = 0`: Zero means no fixed userspace slot limit;
-- `struct Watcher { descriptor: isize, active: bool, storage: []u8, used: usize, offset: usize, rescan_required: bool, failed: bool, error: io.IoErr, ended: bool }`: Zero is a closed watcher: active is false.
-- `fn add(state: *Watcher, path: []const u8, mask: u32) i32!io.IoErr`: Watches path;
-- `fn remove(state: *Watcher, watch: i32) !io.IoErr`
-- `fn close(state: *Watcher)`
-- `fn next(state: *Watcher) Event!io.IoErr`
-- `fn acknowledge_rescan(state: *Watcher)`: Call only after rebuilding the snapshot;
+- `struct Event { watch: i32, mask: u32, cookie: u32, name: []const u8, rescan: bool }`: One change.
 - `const SupportedEvents: u32 = 966`
 - `const HasDirectoryFlag: bool = false`
 - `struct Watcher { native: *Native, owner: *mem.Arena, storage: []u8, rescan_required: bool, failed: bool, error: io.IoErr, ended: bool }`: Noncopyable owner.
@@ -1340,7 +1340,7 @@ Layer: heap
 - `fn buffer_writer_bytes(state: *const BufferWriter) []const u8`
 - `fn buffer_writer_reset(state: *BufferWriter)`
 - `fn buffer_writer_adapter(state: *BufferWriter) Writer`
-- `fn stdin() Reader`: Borrow the process standard descriptors;
+- `fn stdin() Reader`
 - `fn stdout() Writer`
 - `fn stderr() Writer`
 - `fn print(template: []const u8, arguments: ...any)`
@@ -2156,7 +2156,7 @@ Layer: std
 - `fn send_signal(process: isize, signal: usize) !io.IoErr`
 - `fn fork_process() isize!io.IoErr`: fork: 0 in the child, the child's id in the parent.
 - `fn execute(arena: *memory.Arena, path: []const u8, arguments: [][]const u8) isize`
-- `fn spawn_environment( arena: *memory.Arena, path: []const u8, arguments: [][]const u8, environment: [][]const u8, options: SpawnOptions, ) isize!io.IoErr`
+- `fn spawn_environment( arena: *memory.Arena, path: []const u8, arguments: [][]const u8, environment: [][]const u8, options: SpawnOptions, ) isize!io.IoErr`: Starts path with arguments (argv[0] first) and environment (NAME=value entries) and returns the child's process id;
 - `fn wait(process: isize, nonblocking: bool) Waited!io.IoErr`: Waits for process to end.
 - `fn exited(status: i32) bool`
 - `fn exit_status(status: i32) u8`
@@ -2168,6 +2168,12 @@ Layer: std
 - `fn signal_ignore(signal: usize) !io.IoErr`
 - `fn signal_default(signal: usize) !io.IoErr`
 - `fn spawn(arena: *memory.Arena, path: []const u8, arguments: [][]const u8, options: SpawnOptions) isize!io.IoErr`
+- `fn block_quit_signals() u64`: Blocks SIGHUP, SIGINT and SIGTERM for the calling thread and returns the mask it had, for restore_signals.
+- `fn restore_signals(previous: u64)`: Puts back the calling thread's mask from block_quit_signals.
+- `const StackGuard: usize = 65536`: The inaccessible bytes below every stack from stack_map.
+- `struct Stack { bytes: []u8, code: isize }`: A stack mapping: bytes is the whole mapping, guard included, for stack_unmap;
+- `fn stack_map(size: usize) Stack`: A stack of size bytes, rounded up to whole pages, in its own private anonymous mapping that is reserved lazily, with StackGuard bytes of no ...
+- `fn stack_unmap(bytes: []u8)`: Releases a mapping from stack_map.
 
 ## std/os/linux/sys
 
@@ -2325,31 +2331,41 @@ Layer: std
 - `fn socket_close(socket: usize) bool`
 - `fn socket_connect(socket: usize, address: []const u8) bool`
 - `fn event_poll(items: []PollDescriptor, milliseconds: i32) isize`
+- `fn errno() i32`: The calling thread's errno: the reason the last failed libSystem call gave.
+- `fn process_id() isize`
+- `fn environment_get(name: []const u8, destination: []u8) []u8!io.IoErr`: Reads the process environment through getenv, copying the value into destination.
 
 ## std/os/macos/sys
 
 Layer: std
 
-- `const Read: u64 = 3`: XNU BSD system call numbers for #syscall, from bsd/kern/syscalls.master.
+- `const Exit: u64 = 1`: XNU BSD system call numbers for #syscall, from bsd/kern/syscalls.master.
+- `const Read: u64 = 3`
 - `const Write: u64 = 4`
 - `const Open: u64 = 5`
 - `const Close: u64 = 6`
+- `const Wait4: u64 = 7`
 - `const Getpid: u64 = 20`
 - `const Link: u64 = 9`
 - `const Unlink: u64 = 10`
+- `const Chdir: u64 = 12`
 - `const Recvmsg: u64 = 27`
 - `const Recvfrom: u64 = 29`
 - `const Accept: u64 = 30`
 - `const Getpeername: u64 = 31`
 - `const Getsockname: u64 = 32`
 - `const Access: u64 = 33`
+- `const Kill: u64 = 37`
 - `const Sigaction: u64 = 46`
 - `const Sigprocmask: u64 = 48`
 - `const Ioctl: u64 = 54`
 - `const Symlink: u64 = 57`
 - `const Readlink: u64 = 58`
+- `const Execve: u64 = 59`
 - `const Munmap: u64 = 73`
 - `const Mprotect: u64 = 74`
+- `const Setpgid: u64 = 82`
+- `const Dup2: u64 = 90`
 - `const Fcntl: u64 = 92`
 - `const Fsync: u64 = 95`
 - `const Socket: u64 = 97`
@@ -2365,6 +2381,7 @@ Layer: std
 - `const Shutdown: u64 = 134`
 - `const Mkdir: u64 = 136`
 - `const Rmdir: u64 = 137`
+- `const Setsid: u64 = 147`
 - `const Mmap: u64 = 197`
 - `const Lseek: u64 = 199`
 - `const Truncate: u64 = 200`
@@ -2382,10 +2399,28 @@ Layer: std
 - `const RenameatxNp: u64 = 488`
 - `const Fclonefileat: u64 = 517`
 
+## std/os/unix
+
+Layer: std
+
+- `struct StartOptions { input: isize, output: isize, error: isize, directory: []const u8, group: bool, session: bool, }`: What the child gets before exec.
+- `struct Waited { process: isize, wait_status: i32 }`: wait_status is the raw status;
+- `fn spawn(arena: *mem.Arena, path: []const u8, arguments: [][]const u8, environment: [][]const u8, options: StartOptions) isize!io.IoErr`: Starts path with arguments (argv[0] first) and environment (NAME=value entries;
+- `fn wait(process: isize, nonblocking: bool) Waited!io.IoErr`: Waits for process to end, through interruptions.
+- `fn exited(status: i32) bool`
+- `fn exit_status(status: i32) u8`
+- `fn signaled(status: i32) bool`
+- `fn termination_signal(status: i32) u8`
+- `fn send_signal(process: isize, signal: usize) !io.IoErr`: kill(process, signal): a negative process names a process group.
+- `fn close_descriptor(descriptor: isize) !io.IoErr`: Closes descriptor.
+- `fn duplicate_above(descriptor: isize, lowest: isize) isize!io.IoErr`: A close-on-exec copy of descriptor, numbered lowest or above (F_DUPFD_CLOEXEC).
+
 ## std/os/wasi
 
 Layer: std
 
+- `extern fn read_raw "dyn_wasi_read"(fd: u32, data: rawptr, length: usize, received: *usize) u32`: The runtime's read and write: the WASI errno, 0 on success, with the count in received or written.
+- `extern fn write_raw "dyn_wasi_write"(fd: u32, data: rawptr, length: usize, written: *usize) u32`
 - `extern fn close "dyn_wasi_close"(fd: u32) u32`
 - `extern fn clock_time "dyn_wasi_clock"(clock: u32, precision: u64, time: *u64) u32`
 - `fn write(fd: u32, bytes: []const u8) usize!io.IoErr`: The count written.
@@ -2398,16 +2433,39 @@ Layer: std
 
 Layer: std
 
-- `extern fn read "dyn_wasi_read"(fd: u32, data: rawptr, length: usize, received: *usize) u32`: Shared runtime bindings.
-- `extern fn write "dyn_wasi_write"(fd: u32, data: rawptr, length: usize, written: *usize) u32`
+- `fn read(fd: u32, data: rawptr, length: usize, received: *usize) u32`: Shared runtime bindings, now std/os/wasi read_raw and write_raw.
+- `fn write(fd: u32, data: rawptr, length: usize, written: *usize) u32`
 
 ## std/os/windows
 
 Layer: std
 
 - `extern fn close_handle_raw "dyn_win_close_handle"(handle: rawptr) i32`
+- `extern fn read_file_raw "dyn_win_read_file"(handle: rawptr, bytes: *u8, count: u32, done: *u32, overlapped: rawptr) i32`
+- `extern fn write_file_raw "dyn_win_write_file"(handle: rawptr, bytes: *const u8, count: u32, done: *u32, overlapped: rawptr) i32`
 - `extern fn last_error_raw "dyn_win_last_error"() u32`
 - `extern fn wait_raw "dyn_win_wait"(handle: rawptr, milliseconds: u32) u32`
+- `extern fn create_process_raw "dyn_win_create_process"(application: *const u16, command: *u16, process_security: rawptr, thread_security: rawptr, inherit: i32, flags: u32, environment: rawptr, directory: rawptr, startup: *StartupInformation, result: *ProcessInformation) i32`: Processes, pipes and Job Objects, shared by std/process, std/process/pty and std/terminal.
+- `extern fn exit_code_raw "dyn_win_exit_code"(process: rawptr, code: *u32) i32`
+- `extern fn terminate_process_raw "dyn_win_terminate_process"(process: rawptr, code: u32) i32`
+- `extern fn resume_thread_raw "dyn_win_resume_thread"(thread: rawptr) u32`
+- `extern fn current_process_raw "dyn_win_current_process"() rawptr`
+- `extern fn duplicate_handle_raw "dyn_win_duplicate_handle"(source_process: rawptr, source: rawptr, target_process: rawptr, target: *rawptr, access: u32, inherit: i32, options: u32) i32`
+- `extern fn init_attributes_raw "dyn_win_init_attributes"(list: rawptr, count: u32, flags: u32, size: *usize) i32`
+- `extern fn update_attributes_raw "dyn_win_update_attributes"(list: rawptr, flags: u32, attribute: usize, value: rawptr, size: usize, previous: rawptr, returned: rawptr) i32`
+- `extern fn delete_attributes_raw "dyn_win_delete_attributes"(list: rawptr)`
+- `extern fn create_pipe_raw "dyn_win_create_pipe"(read: *rawptr, write: *rawptr, security: rawptr, size: u32) i32`
+- `extern fn pipe_state_raw "dyn_win_pipe_state"(pipe: rawptr, mode: *u32, collection: rawptr, timeout: rawptr) i32`
+- `extern fn peek_pipe_raw "dyn_win_peek_pipe"(pipe: rawptr, buffer: rawptr, size: u32, read: rawptr, available: *u32, left: rawptr) i32`
+- `extern fn job_create_raw "dyn_win_job_create"(security: rawptr, name: rawptr) rawptr`
+- `extern fn job_limit_raw "dyn_win_job_limit"(job: rawptr, class: u32, information: rawptr, size: u32) i32`
+- `extern fn job_assign_raw "dyn_win_job_assign"(job: rawptr, process: rawptr) i32`
+- `extern fn job_terminate_raw "dyn_win_job_terminate"(job: rawptr, code: u32) i32`
+- `extern fn compare_ordinal_raw "dyn_win_compare_ordinal"(left: *const u16, left_count: i32, right: *const u16, right_count: i32, ignore_case: i32) i32`
+- `extern fn environment_raw "dyn_win_environment"(name: *const u16, value: *u16, size: u32) u32`
+- `extern fn set_last_error_raw "dyn_win_set_last_error"(code: u32)`
+- `extern fn tick_count_raw "dyn_win_tick_count"() u64`
+- `extern fn sleep_raw "dyn_win_sleep"(milliseconds: u32)`
 - `struct Thread { handle: rawptr, id: u32 }`
 - `struct PollDescriptor { descriptor: usize, events: i16, returned: i16 }`
 - `const has_native_threads: bool = true`
@@ -2422,6 +2480,10 @@ Layer: std
 - `fn socket_close(socket: usize) bool`
 - `fn socket_connect(socket: usize, address: []const u8) bool`
 - `fn event_poll(items: []PollDescriptor, milliseconds: i32) isize`
+- `struct StartupInformation { size: u32, reserved: rawptr, desktop: rawptr, title: rawptr, x: u32, y: u32, width: u32, height: u32, columns: u32, rows: u32, fill: u32, flags: u32, show: u16, reserved_size: u16, reserved_bytes: rawptr, input: rawptr, output: rawptr, error: rawptr, attributes: rawptr, }`: STARTUPINFOEXW.
+- `struct ProcessInformation { process: rawptr, thread: rawptr, process_id: u32, thread_id: u32 }`: PROCESS_INFORMATION.
+- `fn job_kill_on_close() rawptr!io.IoErr`: A new Job Object that kills every process in it when its last handle closes (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE).
+- `fn environment_get(name: []const u8, destination: []u8) []u8!io.IoErr`: The value of environment variable name, as UTF-8 in destination.
 
 ## std/panic
 
@@ -2472,6 +2534,7 @@ Layer: std
 - `struct Exit { code: u32, signal: u32, finished: bool }`: How a child ended.
 - `struct Pipe { input: isize, output: isize }`
 - `struct Captured { output: []u8, errors: []u8, exit: Exit, timed_out: bool, limit_reached: bool }`
+- `fn check_spawn(arena: *mem.Arena, path: []const u8, arguments: [][]const u8, environment: [][]const u8, directory: []const u8) !io.IoErr`: Fails with InvalidInput for inputs spawn rejects: an empty path or argv, NUL in any text, an environment entry without '=' (or starting ...
 - `fn spawn(arena: *mem.Arena, path: []const u8, arguments: [][]const u8, configuration: Options) *Child!io.IoErr`: Starts path with arguments (argv[0] first).
 - `fn wait(child: *Child, nonblocking: bool) Exit!io.IoErr`: Waits for child to end;
 - `fn terminate(child: *Child) !io.IoErr`: Kills child.
@@ -2492,6 +2555,7 @@ Layer: std
 - `fn arguments(arena: *mem.Arena) [][]const u8!io.IoErr`: Includes argv[0].
 - `fn find_executable(arena: *mem.Arena, name: []const u8) []u8!io.IoErr`: The path of the program name would run as, looked up like `which` on PATH from the environment, in arena.
 - `fn find_executable_in(arena: *mem.Arena, name: []const u8, search: []const u8) []u8!io.IoErr`: The path of the program name, looked up in search, a list of directories in PATH syntax (':' between entries, ';' on Windows), in arena;
+- `fn windows_environment_block(arena: *mem.Arena, environment: [][]const u8) []u16!io.IoErr`: environment as the sorted UTF-16 block CreateProcessW takes with CREATE_UNICODE_ENVIRONMENT, in arena: each NAME=value entry followed by a ...
 
 ## std/process/pty
 
@@ -2807,9 +2871,6 @@ Layer: std
 
 Layer: std
 
-- `fn read_state(descriptor: isize) State!io.IoErr`: The terminal settings of descriptor;
-- `fn restore(descriptor: isize, saved: *const State) !io.IoErr`
-- `fn size(descriptor: isize) Size!io.IoErr`
 - `struct State { bytes: [72]u8 }`: Saved terminal settings.
 - `struct Size { columns: usize, rows: usize }`
 - `fn is_attached(descriptor: isize) bool`: Descriptors 0, 1 and 2 are the standard streams on every platform.
@@ -2824,6 +2885,9 @@ Layer: std
 - `enum KeyKind { Text, Escape, Up, Down, Left, Right, Home, End, Delete, Unknown, Incomplete }`
 - `struct Key { kind: KeyKind, codepoint: u32, consumed: usize }`
 - `fn key_decode(bytes: []const u8) Key`: Recognizes UTF-8 text and common CSI cursor keys.
+- `fn read_state(descriptor: isize) State!io.IoErr`: The terminal settings of descriptor;
+- `fn restore(descriptor: isize, saved: *const State) !io.IoErr`
+- `fn size(descriptor: isize) Size!io.IoErr`
 - `fn read_state(_descriptor: isize) State!io.IoErr`: WASI Preview 1 has no terminal control.
 - `fn restore(_descriptor: isize, saved: *const State) !io.IoErr`
 - `fn size(_descriptor: isize) Size!io.IoErr`
@@ -3014,9 +3078,10 @@ Layer: std
 Layer: std
 
 - `struct Thread { handle: usize, entry: fn(rawptr) isize, context: rawptr, joined: bool }`
-- `fn spawn<C>(arena: *mem.Arena, stack_size: usize, entry: fn(*C) isize, context: *C) *Thread!io.IoErr`: libc owns the stack;
 - `fn join(thread: *Thread) !io.IoErr`: Waits for the thread.
-- `fn spawner() threading.Spawner`
+- `struct Thread { native: *threading.Thread }`: macOS: std/thread's threads are pthreads from libSystem, so these are those, with the 16 KiB minimum stack.
+- `fn spawn<C>(arena: *mem.Arena, stack_size: usize, entry: fn(*C) isize, context: *C) *Thread!io.IoErr`: The system owns the stack;
+- `fn spawner() threading.Spawner`: A std/thread Spawner that starts these threads, for servers and pools.
 
 ## std/time
 
@@ -3224,6 +3289,8 @@ Layer: core
 - `fn encode(destination: []u16, codepoint: u32) usize`
 - `fn valid(source: []const u16) bool`
 - `fn codepoint_count(source: []const u16) usize`: Code points in source, counting each unit of invalid UTF-16 (an unpaired surrogate) as one.
+- `fn from_utf8(destination: []u16, source: []const u8) usize`: source as UTF-16 in destination, followed by one NUL unit, as Windows wide-string arguments take it.
+- `fn to_utf8(destination: []u8, source: []const u16) usize`: source as UTF-8 in destination: the bytes written.
 
 ## std/unicode/utf8
 

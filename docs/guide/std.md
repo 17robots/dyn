@@ -146,7 +146,7 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `std/time/zone` | Time zones from TZif files, POSIX rules or the Windows zone; local time, strftime-style formatting and RFC 3339 |
 | `std/terminal` | Raw mode, terminal size, key decoding, virtual-terminal sequences on Windows, and full-screen sessions: alternate screen, bracketed paste, mouse and kitty keyboard modes, suspend to the shell and restore on a crash |
 | `std/dynlib` | Dynamic library loading (on Linux, link libc explicitly) |
-| `std/os/linux`, `macos`, `windows`, `wasi` | Platform services; prefer the portable packages above |
+| `std/os/linux`, `macos`, `unix`, `windows`, `wasi` | Platform services, and the POSIX process start Linux and macOS share; prefer the portable packages above |
 | `std/parse` | Shared failures for parsers, decoders and stream decoders |
 | `std/c` | C ABI scalar aliases and C-string helpers |
 

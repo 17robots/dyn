@@ -1,8 +1,8 @@
 #target(kernel: darwin)
 #link("System")
+use os "std/os/macos"
 extern fn clock_read "dyn_time_clock"(clock: i32, value: *Instant) i32
 extern fn clock_sleep "dyn_time_sleep"(request: *const Instant, remaining: *Instant) i32
-extern fn clock_error "dyn_time_error"() *i32
 fn native_clock(monotonic: bool) Instant {
   value := Instant{}
   clock: i32 = 0
@@ -18,7 +18,7 @@ fn native_sleep(duration: i64) {
   for {
     if clock_sleep(&request, &remaining) == 0 { return }
     // Only an interrupted sleep continues; the request is valid by construction.
-    if clock_error().* != 4 { return }
+    if os.errno() != 4 { return }
     request = remaining
   }
 }

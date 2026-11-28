@@ -17,3 +17,61 @@ fn native_preserve_permissions(file: *const File, source_path: []const u8) isize
   if code < 0 { return code }
   return native_set_permissions(file, #cast(usize, info.mode) & 0o777)
 }
+
+fn terminated(path: []const u8, storage: []u8) *const u8 {
+  if path.len == 0 { return nil }
+  return cstrings.string_into(storage, path) catch nil
+}
+
+// Descriptor calls; the kernel files supply sys, the open flags and
+// native_err.
+fn native_close(handle: isize) isize {
+  return #syscall(sys.Close, handle)
+}
+fn native_read(handle: isize, destination: []u8) isize {
+  return #syscall(sys.Read, handle, &destination[0], destination.len)
+}
+fn native_write(handle: isize, source: []const u8) isize {
+  return #syscall(sys.Write, handle, &source[0], source.len)
+}
+fn native_seek(handle: isize, offset: isize, origin: usize) isize {
+  return #syscall(sys.Lseek, handle, offset, origin)
+}
+fn native_sync(handle: isize) isize {
+  return #syscall(sys.Fsync, handle)
+}
+fn native_valid(handle: isize) bool {
+  return handle >= 0
+}
+fn native_interrupted(code: isize) bool {
+  return code == -4
+}
+// Read-only private mapping of size bytes from offset zero.
+fn native_map(handle: isize, size: usize) isize {
+  return #syscall(sys.Mmap, 0, size, 1, 2, handle, 0)
+}
+fn native_unmap(address: usize, size: usize) isize {
+  return #syscall(sys.Munmap, address, size)
+}
+fn native_lock(handle: isize, operation: usize) isize {
+  value := #syscall(sys.Flock, handle, operation)
+  for value == -4 {
+    value = #syscall(sys.Flock, handle, operation)
+  }
+  return value
+}
+fn native_resize(handle: isize, length: u64) isize {
+  return #syscall(sys.Ftruncate, handle, length)
+}
+
+fn native_close_directory(directory: *Directory) {
+  directory.state.offset = 0
+  directory.state.used = 0
+  close(&directory.state.file)
+}
+fn directory_handle(directory: *const Directory) isize {
+  return directory.state.file.descriptor
+}
+fn directory_state_at(descriptor: isize) DirectoryState {
+  return DirectoryState{ file: adopt_handle(descriptor) }
+}

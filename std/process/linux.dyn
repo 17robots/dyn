@@ -2,58 +2,7 @@
 use io "std/io"
 use os "std/os/linux"
 use fs "std/fs"
-use time "std/time"
 use "std/os/linux/sys"
-fn spawn_native(arena: *mem.Arena, path: []const u8, arguments: [][]const u8, configuration: Options) Child!io.IoErr {
-  process := try os.spawn_environment(arena, path, arguments, configuration.environment,
-    os.SpawnOptions{ input: native_stream(configuration.input), output: native_stream(configuration.output), error: native_stream(configuration.error), directory: configuration.directory, group: configuration.group })
-  return Child{ handle: process, active: true, group: configuration.group }
-}
-fn wait_native(child: *Child, nonblocking: bool) Exit!io.IoErr {
-  value := try os.wait(child.handle, nonblocking)
-  if value.process == 0 { return Exit{} }
-  child.active = false
-  if os.exited(value.wait_status) {
-    return Exit{ code: os.exit_status(value.wait_status), finished: true }
-  }
-  return Exit{ signal: os.termination_signal(value.wait_status), finished: true }
-}
-fn terminate_native(child: *Child) !io.IoErr {
-  try os.send_signal(child.handle, 9)
-}
-// SIGKILL to the group the child leads, and to the child itself in case it
-// left the group. ESRCH: nothing is left.
-fn terminate_tree_native(child: *Child) !io.IoErr {
-  group := #syscall(sys.Kill, 0 - child.handle, 9)
-  if child.active {
-    leader := #syscall(sys.Kill, child.handle, 9)
-    if leader < 0 && leader != -3 { fail io.linux_err(leader) }
-  }
-  if group < 0 && group != -3 { fail io.linux_err(group) }
-}
-fn close_tree_native(child: *Child) {
-  _ = #syscall(sys.Kill, 0 - child.handle, 9)
-}
-// A child that cannot be waited for holds nothing else.
-fn forget_native(_child: *Child) {
-}
-fn close_native(handle: isize) {
-  // Never retry a failed close: the descriptor may already be reused.
-  os.close_descriptor(handle) catch {}
-}
-fn pipe_native() Pipe!io.IoErr {
-  descriptors: [2]i32
-  result := #syscall(sys.Pipe2, &descriptors[0], 524288)
-  if result < 0 { fail io.linux_err(result) }
-  flags := #syscall(sys.Fcntl, descriptors[0], 3, 0)
-  changed := #syscall(sys.Fcntl, descriptors[0], 4, flags | 2048)
-  if changed < 0 {
-    close_native(descriptors[0])
-    close_native(descriptors[1])
-    fail io.linux_err(changed)
-  }
-  return Pipe{ input: descriptors[0], output: descriptors[1] }
-}
 fn pipe_open_native(options: PipeOptions) Pipe!io.IoErr {
   descriptors: [2]i32
   result := #syscall(sys.Pipe2, &descriptors[0], 524288)
@@ -101,9 +50,6 @@ fn pipe_write_native(handle: isize, source: []const u8) usize!io.IoErr {
   if value < 0 { fail io.linux_err(value) }
   return #cast(usize, value)
 }
-const PathListSeparator: u8 = 58
-const DirectorySeparator: u8 = 47
-const WindowsPaths: bool = false
 // A regular file with an execute bit, symlinks followed. path is followed by
 // NUL in memory. statx, not open: opening a FIFO would block.
 fn executable_native(path: []const u8) bool {
@@ -111,33 +57,6 @@ fn executable_native(path: []const u8) bool {
   if #syscall(sys.Statx, -100, &path[0], 0, 2, &information[0]) < 0 { return false }
   mode := #cast(u16, information[28]) | (#cast(u16, information[29]) << 8)
   return (mode & 0o170000) == 0o100000 && (mode & 0o111) != 0
-}
-// A pipe with nothing to read yet is no failure: count 0, not ended.
-fn read_native(handle: isize, destination: []u8) Read!io.IoErr {
-  file := fs.adopt_handle(handle)
-  count := fs.read(&file, destination) catch err {
-    case err {
-      .WouldBlock => { return Read{} }
-      _ => { fail err }
-    }
-  }
-  return Read{ count: count, ended: file.ended }
-}
-fn milliseconds_native() u64 {
-  now := time.monotonic_now()
-  return #cast(u64, now.seconds) * 1000 + #cast(u64, (now.nanoseconds / 1000000))
-}
-fn sleep_native() {
-  time.sleep(time.Millisecond)
-}
-fn environment_native(name: []const u8, destination: []u8) []u8!io.IoErr {
-  return try os.environment_get(name, destination)
-}
-
-fn duplicate_native(value: isize) isize!io.IoErr {
-  copied := #syscall(sys.Fcntl, value, 1030, 3)
-  if copied < 0 { fail io.linux_err(copied) }
-  return copied
 }
 
 fn arguments_native(arena: *mem.Arena) [][]const u8!io.IoErr {

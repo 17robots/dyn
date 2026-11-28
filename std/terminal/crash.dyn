@@ -1,0 +1,24 @@
+#target(pointer_bits: 64)
+use sync "std/sync"
+
+// The crash latch on Linux, macOS and Windows: claimed by the one session
+// that restores on a crash, armed while its restore should run.
+crash_claimed: sync.AtomicU32
+crash_armed: sync.AtomicU32
+
+fn crash_claim() bool {
+  return sync.compare_exchange_u32(&crash_claimed, 0, 1)
+}
+
+fn crash_release() {
+  sync.store_u32(&crash_claimed, 0)
+}
+
+fn crash_set_armed(armed: bool) {
+  if armed { sync.store_u32(&crash_armed, 1) } else { sync.store_u32(&crash_armed, 0) }
+}
+
+// Lock-free, so a signal handler may take it.
+fn crash_take() bool {
+  return sync.exchange_u32(&crash_armed, 0) != 0
+}

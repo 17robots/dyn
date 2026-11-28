@@ -3,28 +3,10 @@
 use io "std/io"
 use "std/sync"
 use "std/os/linux/sys"
+use os "std/os/linux"
 
 // stack is the mapping spawn_with_size made for the thread, or empty.
 pub struct Thread { tid: sync.AtomicU32, stack: []u8 }
-// Below each mapped stack: no access, so an overflow faults instead of
-// writing into the next mapping. 64 KiB covers 64 KiB pages.
-const stack_guard: usize = 65536
-
-// New threads start with SIGHUP, SIGINT and SIGTERM blocked (the mask is
-// inherited), so those process signals reach the thread that unblocks or
-// watches them (std/process/signal), never a worker started earlier.
-fn block_quit_signals() u64 {
-  mask: u64 = 0x4003
-  previous: u64 = 0
-  _ = #syscall(sys.RtSigprocmask, 0, &mask, &previous, 8)
-  return previous
-}
-
-fn restore_signals(previous: u64) {
-  saved := previous
-  _ = #syscall(sys.RtSigprocmask, 2, &saved, 0, 8)
-}
-
 extern fn race_sync "dyn_race_sync"()
 
 extern fn spawn_raw "dyn_thread_spawn"(
@@ -48,9 +30,9 @@ fn spawn_untyped(arena: *mem.Arena, stack: []u8, entry: fn(rawptr) isize, contex
   mark := mem.arena_mark(arena)
   thread := mem.push<Thread>(arena)
   race_sync()
-  signals := block_quit_signals()
+  signals := os.block_quit_signals()
   value := spawn_raw(&stack[0], stack.len, entry, context, &thread.tid)
-  restore_signals(signals)
+  os.restore_signals(signals)
   if value < 0 {
     mem.arena_rewind(arena, mark)
     fail io.linux_err(value)
@@ -61,25 +43,22 @@ fn spawn_untyped(arena: *mem.Arena, stack: []u8, entry: fn(rawptr) isize, contex
 // Same stable caller-arena node and context lifetime as spawn. Owns a mapped
 // stack until successful join; failed creation releases it and rewinds the node.
 fn spawn_with_size_untyped(arena: *mem.Arena, size: usize, entry: fn(rawptr) isize, context: rawptr) *Thread!io.IoErr {
-  if size < 256 || entry == nil || size > #max(usize) - stack_guard - 4096 { fail .InvalidInput }
+  if size < 256 || entry == nil || size > #max(usize) - os.StackGuard - 4096 { fail .InvalidInput }
   mark := mem.arena_mark(arena)
   thread := mem.push<Thread>(arena)
   // Private, anonymous, reserved lazily; the guard is the lowest 64 KiB.
-  total := stack_guard + (size + 4095) / 4096 * 4096
-  address := #syscall(sys.Mmap, 0, total, 3, 16418, -1, 0)
-  if address < 0 {
+  stack := os.stack_map(size)
+  if stack.code < 0 {
     mem.arena_rewind(arena, mark)
-    fail io.linux_err(address)
+    fail io.linux_err(stack.code)
   }
-  base := #cast(*u8, address)
-  _ = #syscall(sys.Mprotect, base, stack_guard, 0)
-  thread.stack = #slice(base, total)
+  thread.stack = stack.bytes
   race_sync()
-  signals := block_quit_signals()
-  value := spawn_raw(&thread.stack[stack_guard], total - stack_guard, entry, context, &thread.tid)
-  restore_signals(signals)
+  signals := os.block_quit_signals()
+  value := spawn_raw(&thread.stack[os.StackGuard], thread.stack.len - os.StackGuard, entry, context, &thread.tid)
+  os.restore_signals(signals)
   if value < 0 {
-    _ = #syscall(sys.Munmap, base, total)
+    os.stack_unmap(thread.stack)
     mem.arena_rewind(arena, mark)
     fail io.linux_err(value)
   }
@@ -95,10 +74,8 @@ pub fn join(thread: *Thread) !io.IoErr {
     tid := sync.load_u32(&thread.tid)
     if tid == 0 {
       race_sync()
-      if thread.stack.len != 0 {
-        _ = #syscall(sys.Munmap, &thread.stack[0], thread.stack.len)
-        thread.stack = thread.stack[..0]
-      }
+      os.stack_unmap(thread.stack)
+      thread.stack = thread.stack[..0]
       return
     }
     result := #syscall(sys.Futex, &thread.tid, 0, tid, 0, 0, 0)
