@@ -36,6 +36,26 @@ Nothing to migrate; every change below is additive or internal.
   `std/font/system` now uses too.
 - `std/ui`: `outline`, the one-pixel frame `std/ui/box` borders use. A box of
   zero width or height no longer draws border lines.
+- Fix: `std/simd` integer `add` and `mul` wrap per lane under `--check-overflow`,
+  as documented; they panicked on overflow before. The lane operations are
+  now written once as generics, and every typed function keeps its name and
+  its SSE2/NEON lowering at O3.
+- `std/crypto/exchange`: `x25519` and `x25519_public` accept a destination
+  that overlaps their inputs, including in place, as `std/crypto/x25519`
+  always did; they rejected any overlap before.
+- `std/crypto/kdf`: `hkdf_expand` hashes the key into its HMAC pads once
+  (outputs of 64 bytes or more are 20 to 33% faster) and no longer uses
+  `scratch`, which may now be empty. The parameter stays.
+- `std/container/map`: `upsert` is about 20% faster on integer keys.
+- New: `std/container/ring` has `Queue<T>`, a ring of any element type over
+  caller storage (`queue`, `queue_push`, `queue_pop`, `queue_length`), next to
+  the byte `Ring`.
+- `std/collections` arrays and lookups run through `std/container/array` and
+  `std/container/map`; its API is unchanged. A key type `col.map` cannot hash
+  now reports the `map.init` message.
+- OS randomness lives in `std/crypto/random`; `std/crypto/core.secure_random`
+  still works and forwards to it. `std/mmio` functions are `pub extern`
+  declarations of the same names and signatures.
 
 ## 0.1.0-preview.47
 

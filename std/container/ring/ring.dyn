@@ -27,3 +27,36 @@ pub fn pop(state: *Ring) u8 {
   state.length -= 1
   return value
 }
+
+// A ring of any element type over caller storage: first in, first out, at most
+// data.len values. A zero Queue is empty and has no room.
+pub struct Queue<T> {
+  data: []T,
+  read: usize,
+  count: usize,
+}
+
+pub fn queue<T>(backing: []T) Queue<T> {
+  return Queue<T>{ data: backing }
+}
+pub fn queue_length<T>(state: *const Queue<T>) usize {
+  return state.count
+}
+
+// A full queue fails and keeps its values.
+pub fn queue_push<T>(state: *Queue<T>, value: T) ! {
+  if state.count == state.data.len || state.data.len == 0 { fail }
+  state.data[(state.read + state.count) % state.data.len] = value
+  state.count += 1
+}
+
+// The oldest value, or the zero value when the queue is empty. Check
+// queue_length first where empty is possible.
+pub fn queue_pop<T>(state: *Queue<T>) T {
+  result: T
+  if state.count == 0 { return result }
+  result = state.data[state.read]
+  state.read = (state.read + 1) % state.data.len
+  state.count -= 1
+  return result
+}

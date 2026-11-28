@@ -14,14 +14,27 @@
 // All storage lives in the caller's arena; growth leaves prior buffers in the
 // arena with no hidden frees or global allocator.
 
-use hash "std/container/hash"
+use array "std/container/array"
+use map_impl "std/container/map"
 use mem "std/mem"
+
+// Array and Map have the fields of array.Array and map.Map, in the same order,
+// so each is the same layout and the functions below work on it through those
+// modules; the asserts in as_array and as_map check that per instance. They
+// take *const so get and map_get can use them; those only read. Map keeps its
+// own insert and upsert: through a second call they measured 10% slower.
 
 // Growing array on an arena. `items` is the live prefix of `storage`.
 pub struct Array<T> {
   items: []T,
   storage: []T,
   arena: *mem.Arena,
+}
+
+fn as_array<T>(a: *const Array<T>) *array.Array<T> {
+  #assert(#sizeof(Array<T>) == #sizeof(array.Array<T>) && #offsetof(Array<T>, storage) == #offsetof(array.Array<T>, storage) &&
+      #offsetof(Array<T>, arena) == #offsetof(array.Array<T>, arena), "col.Array must match array.Array")
+  return #cast(*array.Array<T>, a)
 }
 
 // Creates an empty arena-backed array. Nothing is allocated until the first push.
@@ -37,63 +50,33 @@ pub fn push<T>(a: *Array<T>, value: T) {
 // Appends `value` to `a` and returns a pointer to the stored slot (valid until
 // the next growth).
 pub fn push_ref<T>(a: *Array<T>, value: T) *T {
-  count := a.items.len
-  if count == a.storage.len {
-    array_grow(a, count + 1)
-  }
-  a.storage[count] = value
-  a.items = a.storage[..count + 1]
-  return &a.storage[count]
-}
-
-fn array_grow<T>(a: *Array<T>, need: usize) {
-  if a.arena == nil {
+  if a.arena == nil && a.items.len == a.storage.len {
     #panic("create an array with col.array before calling col.push")
   }
-  capacity := a.storage.len * 2
-  if capacity < 8 {
-    capacity = 8
-  }
-  if capacity < need {
-    capacity = need
-  }
-  fresh := mem.push_array<T>(a.arena, capacity)
-  _ = mem.copy(fresh, a.items)
-  a.storage = fresh
-  a.items = fresh[..a.items.len]
+  return array.push_ref(as_array(a), value)
 }
 
 // Appends every element of `values` to `a`.
 pub fn push_all<T>(a: *Array<T>, values: []const T) {
-  count := a.items.len
-  if count + values.len > a.storage.len {
-    array_grow(a, count + values.len)
+  if a.arena == nil && a.items.len + values.len > a.storage.len {
+    #panic("create an array with col.array before calling col.push")
   }
-  for i in 0..values.len {
-    a.storage[count + i] = values[i]
-  }
-  a.items = a.storage[..count + values.len]
+  array.push_all(as_array(a), values)
 }
 
 // Returns a pointer to element `index`, or `nil` when out of bounds.
 pub fn get<T>(a: *const Array<T>, index: usize) *T {
-  if index >= a.items.len { return nil }
-  return &a.items[index]
+  return array.get(as_array(a), index)
 }
 
 // Removes and returns the last element, or the zero value if empty.
 pub fn pop<T>(a: *Array<T>) T {
-  result: T
-  count := a.items.len
-  if count == 0 { return result }
-  result = a.items[count - 1]
-  a.items = a.items[..count - 1]
-  return result
+  return array.pop(as_array(a))
 }
 
 // Clears all elements while keeping the backing slice in the arena.
 pub fn clear<T>(a: *Array<T>) {
-  a.items = a.items[..0]
+  array.clear(as_array(a))
 }
 
 // Hash map entry.
@@ -113,6 +96,18 @@ pub struct Map<K, V> {
   equal_key: fn(K, K) bool,
 }
 
+fn as_map<K, V>(m: *const Map<K, V>) *map_impl.Map<K, V> {
+  #assert(#sizeof(Map<K, V>) == #sizeof(map_impl.Map<K, V>) && #sizeof(Entry<K, V>) == #sizeof(map_impl.Entry<K, V>) &&
+      #offsetof(Entry<K, V>, value) == #offsetof(map_impl.Entry<K, V>, value) &&
+      #offsetof(Map<K, V>, entries) == #offsetof(map_impl.Map<K, V>, entries) &&
+      #offsetof(Map<K, V>, count) == #offsetof(map_impl.Map<K, V>, count) &&
+      #offsetof(Map<K, V>, arena) == #offsetof(map_impl.Map<K, V>, arena) &&
+      #offsetof(Map<K, V>, seed) == #offsetof(map_impl.Map<K, V>, seed) &&
+      #offsetof(Map<K, V>, hash_key) == #offsetof(map_impl.Map<K, V>, hash_key) &&
+      #offsetof(Map<K, V>, equal_key) == #offsetof(map_impl.Map<K, V>, equal_key), "col.Map must match map.Map")
+  return #cast(*map_impl.Map<K, V>, m)
+}
+
 // Map iterator.
 pub struct Walk<K, V> {
   map: *const Map<K, V>,
@@ -122,79 +117,30 @@ pub struct Walk<K, V> {
 
 // Creates an empty arena-backed map using the default hash/equality for `K`.
 pub fn map<K, V>(arena: *mem.Arena) Map<K, V> {
-  return map_seeded_with<K, V>(arena, 0x243f6a8885a308d3, default_hash, default_equal)
+  m: Map<K, V>
+  map_impl.init(as_map(&m), arena)
+  return m
 }
 
 // Creates an empty arena-backed map with a caller-chosen hash seed.
 pub fn map_seeded<K, V>(arena: *mem.Arena, seed: u64) Map<K, V> {
-  return map_seeded_with<K, V>(arena, seed, default_hash, default_equal)
+  m: Map<K, V>
+  map_impl.init_seeded(as_map(&m), arena, seed)
+  return m
 }
 
 // Creates an empty arena-backed map with custom hash and equality functions.
 pub fn map_with<K, V>(arena: *mem.Arena, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool) Map<K, V> {
-  return map_seeded_with<K, V>(arena, 0x243f6a8885a308d3, hash_key, equal_key)
+  m: Map<K, V>
+  map_impl.init_with(as_map(&m), arena, hash_key, equal_key)
+  return m
 }
 
 // Creates an empty arena-backed map with a custom seed, hash, and equality.
 pub fn map_seeded_with<K, V>(arena: *mem.Arena, seed: u64, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool) Map<K, V> {
-  return Map<K, V>{
-    arena: arena,
-    seed: seed,
-    hash_key: hash_key,
-    equal_key: equal_key,
-  }
-}
-
-fn default_hash<K>(seed: u64, key: K) u64 {
-  case K {
-    str, []u8 => { return hash.hash_bytes(seed, key) }
-    bool => {
-      if key { return mix_u64(seed, 1) }
-      return mix_u64(seed, 0)
-    }
-    u8, u16, u32, u64, usize => { return mix_u64(seed, #cast(u64, key)) }
-    i8 => { return mix_u64(seed, #cast(u64, #bitcast(u8, key))) }
-    i16 => { return mix_u64(seed, #cast(u64, #bitcast(u16, key))) }
-    i32 => { return mix_u64(seed, #cast(u64, #bitcast(u32, key))) }
-    i64 => { return mix_u64(seed, #bitcast(u64, key)) }
-    isize => { return mix_u64(seed, #cast(u64, #bitcast(usize, key))) }
-    _ => {
-      #assert(#typeof(K).kind == TypeKind.Enum || #typeof(K).kind == TypeKind.Pointer,
-        "col.map: keys must be integers, enums, bools, pointers or text; use col.map_with for custom keys")
-      if #sizeof(K) == 8 { return mix_u64(seed, #cast(*const u64, &key).*) }
-      if #sizeof(K) == 4 { return mix_u64(seed, #cast(u64, #cast(*const u32, &key).*)) }
-      if #sizeof(K) == 2 { return mix_u64(seed, #cast(u64, #cast(*const u16, &key).*)) }
-      return mix_u64(seed, #cast(u64, #cast(*const u8, &key).*))
-    }
-  }
-}
-
-fn default_equal<K>(left: K, right: K) bool {
-  case K {
-    str, []u8 => {
-      if left.len != right.len { return false }
-      for i in 0..left.len {
-        if left[i] != right[i] { return false }
-      }
-      return true
-    }
-    bool, u8, u16, u32, u64, usize, i8, i16, i32, i64, isize => { return left == right }
-    _ => {
-      if #sizeof(K) == 8 { return #cast(*const u64, &left).* == #cast(*const u64, &right).* }
-      if #sizeof(K) == 4 { return #cast(*const u32, &left).* == #cast(*const u32, &right).* }
-      if #sizeof(K) == 2 { return #cast(*const u16, &left).* == #cast(*const u16, &right).* }
-      return #cast(*const u8, &left).* == #cast(*const u8, &right).*
-    }
-  }
-}
-
-fn mix_u64(seed: u64, key: u64) u64 {
-  mixed := key ^ seed
-  mixed = mixed ^ (mixed >> 33)
-  mixed = #wrapping(mixed * 0xff51afd7ed558ccd)
-  mixed = mixed ^ (mixed >> 33)
-  mixed = #wrapping(mixed * 0xc4ceb9fe1a85ec53)
-  return mixed ^ (mixed >> 33)
+  m: Map<K, V>
+  map_impl.init_seeded_with(as_map(&m), arena, seed, hash_key, equal_key)
+  return m
 }
 
 fn map_locate<K, V>(m: *const Map<K, V>, key: K, code: u64) usize {
@@ -260,11 +206,7 @@ pub fn map_insert<K, V>(m: *Map<K, V>, key: K, value: V) {
 
 // Returns a pointer to the value for `key`, or `nil` when absent.
 pub fn map_get<K, V>(m: *const Map<K, V>, key: K) *V {
-  if m.count == 0 { return nil }
-  code := m.hash_key(m.seed, key)
-  at := map_locate(m, key, code)
-  if m.tags[at] == 0 { return nil }
-  return &m.entries[at].value
+  return map_impl.get(as_map(m), key)
 }
 
 // Inserts `initial` if `key` is absent and returns a pointer to its value slot.
@@ -289,27 +231,7 @@ pub fn map_contains<K, V>(m: *const Map<K, V>, key: K) bool {
 
 // Removes `key` from `m`. Returns true if it was present.
 pub fn map_remove<K, V>(m: *Map<K, V>, key: K) bool {
-  if m.count == 0 { return false }
-  code := m.hash_key(m.seed, key)
-  at := map_locate(m, key, code)
-  if m.tags[at] == 0 { return false }
-  mask := m.tags.len - 1
-  hole := at
-  cur := (hole + 1) & mask
-  for m.tags[cur] != 0 {
-    home := #cast(usize, m.hash_key(m.seed, m.entries[cur].key)) & mask
-    if ((cur - home) & mask) >= ((cur - hole) & mask) {
-      m.tags[hole] = m.tags[cur]
-      m.entries[hole] = m.entries[cur]
-      hole = cur
-    }
-    cur = (cur + 1) & mask
-  }
-  m.tags[hole] = 0
-  empty_entry: Entry<K, V>
-  m.entries[hole] = empty_entry
-  m.count -= 1
-  return true
+  return map_impl.remove(as_map(m), key)
 }
 
 // Starts an iteration over `m`.
@@ -317,17 +239,15 @@ pub fn map_walk<K, V>(m: *const Map<K, V>) Walk<K, V> {
   return Walk<K, V>{ map: m }
 }
 
-// Advances `it` to the next live entry.
+// Advances `it` to the next live entry. it.entry is a copy of it.
 pub fn map_next<K, V>(it: *Walk<K, V>) bool {
-  for it.at < it.map.tags.len {
-    i := it.at
-    it.at += 1
-    if it.map.tags[i] != 0 {
-      it.entry = it.map.entries[i]
-      return true
-    }
-  }
-  return false
+  inner := map_impl.walk(as_map(it.map))
+  inner.at = it.at
+  found := map_impl.next(&inner)
+  it.at = inner.at
+  if !found { return false }
+  it.entry = Entry<K, V>{ key: inner.entry.key, value: inner.entry.value }
+  return true
 }
 
 // Fixed-capacity generic ring buffer backed by an arena slice.

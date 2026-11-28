@@ -327,6 +327,11 @@ Layer: core
 - `fn length(state: *const Ring) usize`
 - `fn push(state: *Ring, byte: u8) !`: A full ring fails and keeps its bytes.
 - `fn pop(state: *Ring) u8`: The oldest byte, or 0 when the ring is empty.
+- `struct Queue<T> { data: []T, read: usize, count: usize, }`: A ring of any element type over caller storage: first in, first out, at most data.len values.
+- `fn queue<T>(backing: []T) Queue<T>`
+- `fn queue_length<T>(state: *const Queue<T>) usize`
+- `fn queue_push<T>(state: *Queue<T>, value: T) !`: A full queue fails and keeps its values.
+- `fn queue_pop<T>(state: *Queue<T>) T`: The oldest value, or the zero value when the queue is empty.
 
 ## std/container/slot_map
 
@@ -408,7 +413,8 @@ Layer: core
 - `fn hmac_sha256_sum(state: *const HmacSha256, destination: []u8, message: []const u8) []u8`
 - `fn hmac_sha256(destination: []u8, key: []const u8, message: []const u8) []u8`
 - `fn equal_constant_time(left: []const u8, right: []const u8) bool`
-- `fn secure_random(destination: []u8) !`: Linux getrandom, filling all of destination;
+- `fn aead_valid(sealing: bool, output: []const u8, tag: []const u8, input: []const u8, aad: []const u8, key: []const u8, nonce: []const u8, nonce_min: usize, nonce_max: usize, input_max: u64, aad_max: u64) bool`: The argument checks of a caller-storage AEAD seal or open: a 32-byte key, a nonce of nonce_min to nonce_max bytes, at most input_max ...
+- `fn secure_random(destination: []u8) !`: std/crypto/random.fill: cryptographically secure random bytes.
 
 ## std/crypto/curve25519
 
@@ -452,8 +458,8 @@ Layer: core
 
 Layer: core
 
-- `fn x25519_public(destination: []u8, private_key: []const u8) []u8!`: Destination must not overlap either borrowed input, including in its tail.
-- `fn x25519(destination: []u8, private_key: []const u8, peer_public_key: []const u8) []u8!`
+- `fn x25519_public(destination: []u8, private_key: []const u8) []u8!`: Destination may overlap the private key, including in place: it is copied before destination is written.
+- `fn x25519(destination: []u8, private_key: []const u8, peer_public_key: []const u8) []u8!`: Destination may overlap either input, as std/crypto/x25519 allows.
 
 ## std/crypto/hmac
 
@@ -469,7 +475,7 @@ Layer: core
 Layer: core
 
 - `fn hkdf_extract(destination: []u8, salt: []const u8, input_key_material: []const u8) []u8`
-- `fn hkdf_expand(destination: []u8, pseudorandom_key: []const u8, info: []const u8, scratch: []u8) !`: scratch needs 32 + len(info) + 1 bytes.
+- `fn hkdf_expand(destination: []u8, pseudorandom_key: []const u8, info: []const u8, scratch: []u8) !`: Maximum output is 255 SHA-256 blocks.
 - `fn hkdf(destination: []u8, salt: []const u8, input_key_material: []const u8, info: []const u8, scratch: []u8) !`
 
 ## std/crypto/p256
@@ -1662,14 +1668,14 @@ Layer: heap
 
 Layer: core
 
-- `fn load_u8(address: usize) u8`
-- `fn load_u16(address: usize) u16`
-- `fn load_u32(address: usize) u32`
-- `fn load_u64(address: usize) u64`
-- `fn store_u8(address: usize, value: u8)`
-- `fn store_u16(address: usize, value: u16)`
-- `fn store_u32(address: usize, value: u32)`
-- `fn store_u64(address: usize, value: u64)`
+- `extern fn load_u8 "dyn_mmio_load_u8"(address: usize) u8`
+- `extern fn load_u16 "dyn_mmio_load_u16"(address: usize) u16`
+- `extern fn load_u32 "dyn_mmio_load_u32"(address: usize) u32`
+- `extern fn load_u64 "dyn_mmio_load_u64"(address: usize) u64`
+- `extern fn store_u8 "dyn_mmio_store_u8"(address: usize, value: u8)`
+- `extern fn store_u16 "dyn_mmio_store_u16"(address: usize, value: u16)`
+- `extern fn store_u32 "dyn_mmio_store_u32"(address: usize, value: u32)`
+- `extern fn store_u64 "dyn_mmio_store_u64"(address: usize, value: u64)`
 
 ## std/net
 
