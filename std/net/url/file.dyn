@@ -1,3 +1,4 @@
+use bytes "std/bytes"
 use mem "std/mem"
 use parse "std/parse"
 
@@ -105,25 +106,15 @@ pub fn file_uri_from_path(arena: *mem.Arena, path: []const u8, style: PathStyle)
   return space[..at]
 }
 
-// Decodes the %XX escapes of source into destination at *used; offset is
-// where source starts in the URI, for failures.
+// Decodes the %XX escapes of source into destination at *used, which has
+// room for them; offset is where source starts in the URI, for failures. An
+// escaped NUL (%00) fails: a path cannot hold one. Escapes before it are
+// checked first, so the failure is at the first bad byte.
 fn unescape(destination: []u8, used: *usize, source: []const u8, offset: usize) !parse.ParseErr {
-  i: usize = 0
-  for i < source.len {
-    byte := source[i]
-    if byte == '%' {
-      if source.len - i < 3 || hex_value(source[i + 1]) < 0 || hex_value(source[i + 2]) < 0 {
-        fail parse.ParseErr.Invalid(offset + i)
-      }
-      byte = #cast(u8, hex_value(source[i + 1]) * 16 + hex_value(source[i + 2]))
-      if byte == 0 { fail parse.ParseErr.Invalid(offset + i) }
-      i += 3
-    } else {
-      i += 1
-    }
-    destination[used.*] = byte
-    used.* += 1
-  }
+  nul := bytes.find(source, "%00")
+  decoded := percent_decode_into(destination[used.*..], source[..nul], false) catch err { fail parse.shifted(err, offset) }
+  used.* += decoded.len
+  if nul < source.len { fail parse.ParseErr.Invalid(offset + nul) }
 }
 
 // The path a file URI names, in arena: the inverse of file_uri_from_path.

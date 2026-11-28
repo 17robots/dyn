@@ -106,36 +106,34 @@ fn percent_encode_into(destination: []u8, source: []const u8) Encoded {
   }
   return Encoded{ value: destination[..at] }
 }
-// Percent decoding treats '+' literally; it is not form-urlencoded decoding.
-fn percent_decode_into(destination: []u8, source: []const u8) Encoded {
-  required: usize = 0
+// Decodes the %XX escapes of source into destination; with plus_as_space
+// each '+' also becomes a space, as in application/x-www-form-urlencoded,
+// and otherwise stays literal. The decoded bytes, a prefix of destination.
+// Fails with Invalid at a malformed escape and TooLarge at the first byte of
+// source that does not fit; destination is then partly written.
+pub fn percent_decode_into(destination: []u8, source: []const u8, plus_as_space: bool) []u8!parse.ParseErr {
+  at: usize = 0
   i: usize = 0
   for i < source.len {
-    if source[i] == '%' {
-      if source.len - i < 3 || hex_value(source[i + 1]) < 0 || hex_value(source[i + 2]) < 0 {
-        return Encoded{ value: destination[..0], offset: i, failed: true }
-      }
-      i += 2
-    }
-    if required == destination.len {
-      return Encoded{ value: destination[..0], offset: i, failed: true }
-    }
-    required += 1
-    i += 1
-  }
-  i = 0
-  at: usize = 0
-  for i < source.len {
-    if source[i] == '%' {
-      destination[at] = #cast(u8, (hex_value(source[i + 1]) * 16 + hex_value(source[i + 2])))
+    if at == destination.len { fail parse.ParseErr.TooLarge(i) }
+    byte := source[i]
+    if byte == '%' {
+      if source.len - i < 3 { fail parse.ParseErr.Invalid(i) }
+      high := hex_value(source[i + 1])
+      low := hex_value(source[i + 2])
+      if high < 0 || low < 0 { fail parse.ParseErr.Invalid(i) }
+      byte = #cast(u8, high * 16 + low)
       i += 3
     } else {
-      destination[at] = source[i]
+      if plus_as_space && byte == '+' {
+        byte = ' '
+      }
       i += 1
     }
+    destination[at] = byte
     at += 1
   }
-  return Encoded{ value: destination[..at] }
+  return destination[..at]
 }
 
 // One component percent-encoded, slashes included, in arena.
@@ -151,12 +149,11 @@ pub fn percent_encode(arena: *mem.Arena, source: []const u8) []u8 {
 // escape fails with Invalid at its offset, with nothing pushed.
 pub fn percent_decode(arena: *mem.Arena, source: []const u8) []u8!parse.ParseErr {
   mark := mem.arena_mark(arena)
-  space := mem.push_bytes(arena, source.len)
-  decoded := percent_decode_into(space, source)
-  if decoded.failed {
+  // Decoding never grows text, so a TooLarge failure cannot happen.
+  decoded := percent_decode_into(mem.push_bytes(arena, source.len), source, false) catch err {
     mem.arena_rewind(arena, mark)
-    fail parse.ParseErr.Invalid(decoded.offset)
+    fail err
   }
-  mem.arena_rewind(arena, mark + decoded.value.len)
-  return decoded.value
+  mem.arena_rewind(arena, mark + decoded.len)
+  return decoded
 }

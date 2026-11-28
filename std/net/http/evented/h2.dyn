@@ -23,7 +23,7 @@ use bytes "std/bytes"
 use event "std/event"
 use io "std/io"
 use mem "std/mem"
-use network "std/net"
+use net "std/net"
 use http "std/net/http"
 use hpack "std/net/http/hpack"
 use qpack "std/net/http/qpack"
@@ -1107,12 +1107,7 @@ fn send_answer(worker: *Worker, index: usize, stream_index: usize, status: u16, 
   stream := &h2.streams[stream_index]
   stream.phase = Phase.Answering
   response := h2_response(worker, connection, stream_index)
-  handler: http.Handler = nil
-  if status == http.StatusPayloadTooLarge {
-    handler = worker.config.on_too_large
-  } else if status == http.StatusServiceUnavailable {
-    handler = worker.config.on_busy
-  }
+  handler := rejection_handler(worker, status)
   if handler != nil {
     request := stream_request(worker, stream)
     request.body = request.body[..0]
@@ -1559,11 +1554,11 @@ fn wait_window(worker: *Worker, connection: *Connection, stream_index: usize) bo
     }
     received := connection_read(connection, connection.input[connection.used..])
     if received.status == TransportStatus.WouldRead || received.status == TransportStatus.WouldWrite {
-      wanted := network.PollReadable
+      wanted := net.PollReadable
       if received.status == TransportStatus.WouldWrite {
-        wanted = network.PollWritable
+        wanted = net.PollWritable
       }
-      ready := network.wait(connection.descriptor, wanted, connection.write_timeout) catch { return false }
+      ready := net.wait(connection.descriptor, wanted, connection.write_timeout) catch { return false }
       if ready == 0 { return false }
       continue
     }

@@ -1,5 +1,5 @@
 use provider "vendor/openssl/tls"
-use memory "std/mem"
+use mem "std/mem"
 use io "std/io"
 pub type Context = provider.Context
 pub type Connection = provider.Connection
@@ -43,14 +43,14 @@ pub fn certificate_release(certificate: *Certificate) {
 // Complete provider-formatted subject copied into arena. Failure publishes an
 // empty value and consumes no arena bytes. Exhaustion panics.
 // https://github.com/openssl/openssl/blob/master/crypto/x509/x509_obj.c
-pub fn certificate_subject(arena: *memory.Arena, certificate: Certificate) []u8!io.IoErr {
+pub fn certificate_subject(arena: *mem.Arena, certificate: Certificate) []u8!io.IoErr {
   formatted := try provider.subject_text_owned(certificate)
   defer provider.subject_text_free_owned(formatted)
   length: usize = 0
   for (#cast(*const u8, #cast(usize, formatted) + length)).* != 0 {
     length += 1
   }
-  output := memory.push_bytes(arena, length)
+  output := mem.push_bytes(arena, length)
   source := #slice(formatted, length)
   for i in 0..length {
     output[i] = source[i]
@@ -79,11 +79,11 @@ pub fn shutdown(connection: Connection) Want!io.IoErr {
   return try provider.shutdown(connection)
 }
 // The provider's text for an error code, in arena.
-pub fn error_string(arena: *memory.Arena, code: u64) []u8 {
-  mark := memory.arena_mark(arena)
-  space := memory.push_bytes(arena, 256)
+pub fn error_string(arena: *mem.Arena, code: u64) []u8 {
+  mark := mem.arena_mark(arena)
+  space := mem.push_bytes(arena, 256)
   output := provider.error_string(space, code)
-  memory.arena_rewind(arena, mark + output.len)
+  mem.arena_rewind(arena, mark + output.len)
   return output
 }
 
@@ -91,7 +91,7 @@ pub fn client_config_create() Context!io.IoErr {
   return try provider.context_create_owned()
 }
 pub fn server_config_create(
-  arena: *memory.Arena,
+  arena: *mem.Arena,
   certificate: []const u8,
   key: []const u8,
 ) Context!io.IoErr {
@@ -104,7 +104,7 @@ pub fn config_release(context: *Context) {
   provider.context_free_owned(value)
 }
 pub fn client_connection_create(
-  arena: *memory.Arena,
+  arena: *mem.Arena,
   context: Context,
   descriptor: i32,
   hostname: []const u8,

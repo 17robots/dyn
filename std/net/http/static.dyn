@@ -3,7 +3,7 @@ use gzip "std/compress/gzip"
 use files "std/fs"
 use hash "std/hash"
 use io "std/io"
-use memory "std/mem"
+use mem "std/mem"
 use paths "std/path"
 use sorting "std/sort"
 
@@ -95,10 +95,10 @@ fn compressible(media: []const u8) bool {
 // An Asset for body with path, in arena: content type from the extension,
 // the strong ETag from a 64-bit FNV-1a hash, and a gzip copy at level 9 when
 // the type compresses and the copy is smaller. body is borrowed.
-pub fn make_asset(arena: *memory.Arena, path: []const u8, body: []const u8) Asset {
+pub fn make_asset(arena: *mem.Arena, path: []const u8, body: []const u8) Asset {
   item := Asset{ path: path, content_type: content_type(path), body: body }
   digest := hash.hash64(body)
-  tag := memory.push_bytes(arena, 18)
+  tag := mem.push_bytes(arena, 18)
   digits := "0123456789abcdef"
   tag[0] = '"'
   for i in 0..16 {
@@ -107,12 +107,12 @@ pub fn make_asset(arena: *memory.Arena, path: []const u8, body: []const u8) Asse
   tag[17] = '"'
   item.etag = tag
   if compressible(item.content_type) && body.len > 256 {
-    mark := memory.arena_mark(arena)
+    mark := mem.arena_mark(arena)
     encoded := gzip.compress(arena, body, 9)
     if encoded.len > 0 && encoded.len < body.len {
       item.gzip = encoded
     } else {
-      memory.arena_rewind(arena, mark)
+      mem.arena_rewind(arena, mark)
     }
   }
   return item
@@ -124,9 +124,9 @@ fn asset_less(left: Asset, right: Asset) bool {
 
 // Assets from path, body pairs, such as ("app.js", #load("static/app.js")),
 // sorted for find_asset. A last path without a body is left out.
-pub fn assets_of(arena: *memory.Arena, pairs: ...[]const u8) Assets {
+pub fn assets_of(arena: *mem.Arena, pairs: ...[]const u8) Assets {
   count := pairs.len / 2
-  items := memory.push_array<Asset>(arena, count)
+  items := mem.push_array<Asset>(arena, count)
   for i in 0..count {
     items[i] = make_asset(arena, pairs[2 * i], pairs[2 * i + 1])
   }
@@ -172,14 +172,14 @@ pub fn find_asset(assets: *const Assets, path: []const u8) *const Asset {
 // when storage is too small or a file exceeds maximum bytes, InvalidInput
 // for directories nested more than 32 deep, and with the operating system's
 // failure when a directory or file cannot be read.
-pub fn load_directory(arena: *memory.Arena, root: []const u8, storage: []Asset, maximum: usize) Assets!io.IoErr {
+pub fn load_directory(arena: *mem.Arena, root: []const u8, storage: []Asset, maximum: usize) Assets!io.IoErr {
   assets := Assets{ items: storage }
   try load_tree(arena, root, "", &assets, maximum, 0)
   sort_assets(&assets)
   return assets
 }
 
-fn load_tree(arena: *memory.Arena, root: []const u8, relative: []const u8, assets: *Assets, maximum: usize, depth: usize) !io.IoErr {
+fn load_tree(arena: *mem.Arena, root: []const u8, relative: []const u8, assets: *Assets, maximum: usize, depth: usize) !io.IoErr {
   if depth > 32 { fail .InvalidInput }
   directory_path := root
   if relative.len > 0 {

@@ -1,7 +1,7 @@
 use parse "std/parse"
 use io "std/io"
-use memory "std/mem"
-use network "std/net"
+use mem "std/mem"
+use net "std/net"
 use bytes "std/bytes"
 use "std/encoding/binary"
 use format "std/fmt"
@@ -673,19 +673,19 @@ fn trailer_name_byte(reader: *ChunkReader, byte: u8) {
 }
 
 // Borrowed inputs may live below the mark, but must not overlap future writes.
-fn validate_borrow(arena: *memory.Arena, input: []const u8) {
-  if memory.arena_overlaps_unallocated(arena, input) {
+fn validate_borrow(arena: *mem.Arena, input: []const u8) {
+  if mem.arena_overlaps_unallocated(arena, input) {
     #panic("HTTP input overlaps arena output")
   }
 }
 
 // Validate the complete wire before allocating or writing decoded payload.
 // A malformed or incomplete body fails with Invalid at its offset.
-pub fn decode_chunked(arena: *memory.Arena, input: []const u8) Chunked!parse.ParseErr {
+pub fn decode_chunked(arena: *mem.Arena, input: []const u8) Chunked!parse.ParseErr {
   validate_borrow(arena, input)
   scanned := scan_chunked(input, arena.data[..0], false)
   if scanned.scan != Scan.Done { fail parse.ParseErr.Invalid(scanned.offset) }
-  destination := memory.push_bytes(arena, scanned.count)
+  destination := mem.push_bytes(arena, scanned.count)
   _ = scan_chunked(input[..scanned.consumed], destination, true)
   return Chunked{ value: destination, consumed: scanned.consumed }
 }
@@ -1574,12 +1574,12 @@ fn response_begin(response: *Response, options: ResponseOptions, body_length: us
   }
   // The head (and a small body) is composed in staging: the server's, or
   // 8 KiB on this stack, which is zeroed on every call.
-  if response.staging.len >= 8 * memory.KiB {
+  if response.staging.len >= 8 * mem.KiB {
     try response_send(response, options, code, reason, content_type, body_length, chunked, date, payload, buffered,
-      response.staging[..8 * memory.KiB])
+      response.staging[..8 * mem.KiB])
     return
   }
-  staging: [8 * memory.KiB]u8
+  staging: [8 * mem.KiB]u8
   try response_send(response, options, code, reason, content_type, body_length, chunked, date, payload, buffered, staging[..])
 }
 
@@ -1830,25 +1830,7 @@ pub fn sse_event(destination: []u8, event: []const u8, id: []const u8, data: []c
 // space and %XX a byte. Fails with Invalid at a bad escape and TooLarge
 // where destination runs out; destination contents are then unspecified.
 pub fn form_decode(destination: []u8, source: []const u8) []u8!parse.ParseErr {
-  at: usize = 0
-  i: usize = 0
-  for i < source.len {
-    if at == destination.len { fail parse.ParseErr.TooLarge(i) }
-    byte := source[i]
-    if byte == '%' {
-      if source.len - i < 3 || hex(source[i + 1]) < 0 || hex(source[i + 2]) < 0 { fail parse.ParseErr.Invalid(i) }
-      destination[at] = #cast(u8, hex(source[i + 1]) * 16 + hex(source[i + 2]))
-      i += 3
-    } else {
-      if byte == '+' {
-        byte = ' '
-      }
-      destination[at] = byte
-      i += 1
-    }
-    at += 1
-  }
-  return destination[..at]
+  return try urls.percent_decode_into(destination, source, true)
 }
 
 // Raw, still-encoded value of the first field named name in an urlencoded
@@ -1974,10 +1956,10 @@ fn body_write(data: rawptr, source: []const u8) usize!io.IoErr {
   size := hex_size(size_storage[..], source.len)
   // A small chunk leaves in one write: four writes per chunk would each be a
   // segment, and stall on Nagle with delayed ACK.
-  if body.staging.len >= 4 * memory.KiB {
-    try chunk_write(body, size, source, body.staging[..4 * memory.KiB])
+  if body.staging.len >= 4 * mem.KiB {
+    try chunk_write(body, size, source, body.staging[..4 * mem.KiB])
   } else {
-    staging: [4 * memory.KiB]u8
+    staging: [4 * mem.KiB]u8
     try chunk_write(body, size, source, staging[..])
   }
   return source.len
@@ -2068,21 +2050,21 @@ fn reply_rejected(output: io.Writer, err: io.IoErr) {
 
 // Complete exchange; returned response slices belong to arena. Failures
 // rewind. A malformed or cut-short response fails with InvalidInput.
-pub fn client_do(arena: *memory.Arena, input: io.Reader, output: io.Writer,
+pub fn client_do(arena: *mem.Arena, input: io.Reader, output: io.Writer,
   method: []const u8, target: []const u8, host: []const u8, body: []const u8) ClientResponse!io.IoErr {
   validate_borrow(arena, method)
   validate_borrow(arena, target)
   validate_borrow(arena, host)
   validate_borrow(arena, body)
-  mark := memory.arena_mark(arena)
-  errdefer memory.arena_rewind(arena, mark)
+  mark := mem.arena_mark(arena)
+  errdefer mem.arena_rewind(arena, mark)
   request_bytes := write_request(arena, method, target, host, body)
   try io.write(output, request_bytes)
-  memory.arena_rewind(arena, mark)
+  mem.arena_rewind(arena, mark)
   return try client_receive(arena, input, method)
 }
 
-fn client_receive(arena: *memory.Arena, input: io.Reader, method: []const u8) ClientResponse!io.IoErr {
+fn client_receive(arena: *mem.Arena, input: io.Reader, method: []const u8) ClientResponse!io.IoErr {
   // The response is the arena's last allocation: it grows by moving into a
   // larger one, and completion rewinds the arena to its end.
   response_storage: []u8
@@ -2106,8 +2088,8 @@ fn client_receive(arena: *memory.Arena, input: io.Reader, method: []const u8) Cl
           response_storage[i] = response_storage[head.header_length + i]
         }
         used = remaining
-        response_mark := memory.arena_mark(arena) - response_storage.len
-        memory.arena_rewind(arena, response_mark + used)
+        response_mark := mem.arena_mark(arena) - response_storage.len
+        mem.arena_rewind(arena, response_mark + used)
         response_storage = response_storage[..used]
         head = HttpHead{}
         head_scan = 0
@@ -2141,15 +2123,15 @@ fn client_receive(arena: *memory.Arena, input: io.Reader, method: []const u8) Cl
         total := head.header_length + body_length
         // Growth can move the response into a later block, so its start is
         // unrelated to the exchange's rollback entry mark.
-        response_mark := memory.arena_mark(arena) - response_storage.len
-        memory.arena_rewind(arena, response_mark + total)
+        response_mark := mem.arena_mark(arena) - response_storage.len
+        mem.arena_rewind(arena, response_mark + total)
         return ClientResponse{ raw: response_storage[..total], body: response_storage[head.header_length..total], status: head.code }
       }
     }
     if ended { fail .InvalidInput }
     if response_storage.len - used < 4096 {
-      grown := memory.push_bytes(arena, 2 * response_storage.len + 4096)
-      _ = memory.copy(grown, response_storage[..used])
+      grown := mem.push_bytes(arena, 2 * response_storage.len + 4096)
+      _ = mem.copy(grown, response_storage[..used])
       response_storage = grown
     }
     count := try io.read(input, response_storage[used..])
@@ -2159,14 +2141,14 @@ fn client_receive(arena: *memory.Arena, input: io.Reader, method: []const u8) Cl
   return ClientResponse{}
 }
 
-pub fn client_do_connection(arena: *memory.Arena, connection: *network.Connection,
+pub fn client_do_connection(arena: *mem.Arena, connection: *net.Connection,
   method: []const u8, target: []const u8, host: []const u8, body: []const u8) ClientResponse!io.IoErr {
-  return try client_do(arena, network.connection_reader(connection), network.connection_writer(connection),
+  return try client_do(arena, net.connection_reader(connection), net.connection_writer(connection),
     method, target, host, body)
 }
 
 // A complete HTTP/1.1 request with Connection: close, in arena.
-pub fn write_request(arena: *memory.Arena, method: []const u8, target: []const u8, host: []const u8, body: []const u8) []u8 {
+pub fn write_request(arena: *mem.Arena, method: []const u8, target: []const u8, host: []const u8, body: []const u8) []u8 {
   validate_borrow(arena, method)
   validate_borrow(arena, target)
   validate_borrow(arena, host)
@@ -2187,19 +2169,19 @@ pub fn write_request(arena: *memory.Arena, method: []const u8, target: []const u
     }
     size += length
   }
-  mark := memory.arena_mark(arena)
-  space := memory.push_bytes(arena, size)
+  mark := mem.arena_mark(arena)
+  space := mem.push_bytes(arena, size)
   output := request_into(space, method, target, host, body)
-  memory.arena_rewind(arena, mark + output.len)
+  mem.arena_rewind(arena, mark + output.len)
   return output
 }
 
 // A complete HTTP/1.1 response with Connection: close, in arena.
-pub fn write_response(arena: *memory.Arena, code: u16, reason: []const u8, content_type: []const u8, body: []const u8) []u8 {
+pub fn write_response(arena: *mem.Arena, code: u16, reason: []const u8, content_type: []const u8, body: []const u8) []u8 {
   size: usize = 96 + reason.len + content_type.len + body.len
-  mark := memory.arena_mark(arena)
-  space := memory.push_bytes(arena, size)
+  mark := mem.arena_mark(arena)
+  space := mem.push_bytes(arena, size)
   output := response_into(space, code, reason, content_type, body)
-  memory.arena_rewind(arena, mark + output.len)
+  mem.arena_rewind(arena, mark + output.len)
   return output
 }
