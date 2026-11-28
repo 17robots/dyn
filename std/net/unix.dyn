@@ -1,6 +1,8 @@
 #target(family: unix)
 // Socket calls Linux and macOS make the same way; each kernel file supplies
 // its sys numbers and the constants that differ.
+
+// A socket descriptor as poll takes it.
 pub type Descriptor = i32
 pub struct PollDescriptor { descriptor: Descriptor, events: i16, returned: i16 }
 fn native_interrupted(code: isize) bool {

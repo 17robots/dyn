@@ -4,7 +4,7 @@
 // space and %XX a byte. Fails with Invalid at a bad escape and TooLarge
 // where destination runs out; destination contents are then unspecified.
 pub fn form_decode(destination: []u8, source: []const u8) []u8!parse.ParseErr {
-  return try urls.percent_decode_into(destination, source, true)
+  return try urls.percent_decode_to(destination, source, true)
 }
 
 // Raw, still-encoded value of the first field named name in an urlencoded

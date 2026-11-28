@@ -111,7 +111,7 @@ fn percent_encode_into(destination: []u8, source: []const u8) Encoded {
 // and otherwise stays literal. The decoded bytes, a prefix of destination.
 // Fails with Invalid at a malformed escape and TooLarge at the first byte of
 // source that does not fit; destination is then partly written.
-pub fn percent_decode_into(destination: []u8, source: []const u8, plus_as_space: bool) []u8!parse.ParseErr {
+pub fn percent_decode_to(destination: []u8, source: []const u8, plus_as_space: bool) []u8!parse.ParseErr {
   at: usize = 0
   i: usize = 0
   for i < source.len {
@@ -150,7 +150,7 @@ pub fn percent_encode(arena: *mem.Arena, source: []const u8) []u8 {
 pub fn percent_decode(arena: *mem.Arena, source: []const u8) []u8!parse.ParseErr {
   mark := mem.arena_mark(arena)
   // Decoding never grows text, so a TooLarge failure cannot happen.
-  decoded := percent_decode_into(mem.push_bytes(arena, source.len), source, false) catch err {
+  decoded := percent_decode_to(mem.push_bytes(arena, source.len), source, false) catch err {
     mem.arena_rewind(arena, mark)
     fail err
   }

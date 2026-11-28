@@ -112,7 +112,7 @@ pub fn file_uri_from_path(arena: *mem.Arena, path: []const u8, style: PathStyle)
 // checked first, so the failure is at the first bad byte.
 fn unescape(destination: []u8, used: *usize, source: []const u8, offset: usize) !parse.ParseErr {
   nul := bytes.find(source, "%00")
-  decoded := percent_decode_into(destination[used.*..], source[..nul], false) catch err { fail parse.shifted(err, offset) }
+  decoded := percent_decode_to(destination[used.*..], source[..nul], false) catch err { fail parse.shifted(err, offset) }
   used.* += decoded.len
   if nul < source.len { fail parse.ParseErr.Invalid(offset + nul) }
 }

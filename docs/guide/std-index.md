@@ -1208,6 +1208,7 @@ Layer: heap
 - `fn overflowed(source: *const Writer) bool`: Whether a write did not fit.
 - `fn finish(source: *const Writer) Trusted!`: The whole page;
 - `fn write_escaped(buffer: *fmt.Buffer, text: []const u8)`
+- `fn write_escaped_to(destination: io.Writer, text: []const u8) !io.IoErr`: Writes text to destination with & < > " ' replaced by entities, as write_escaped does.
 - `fn entity(byte: u8) []const u8`: Entity for one byte, or empty when the byte needs no escaping.
 
 ## std/html/template
@@ -1216,7 +1217,7 @@ Layer: heap
 
 - `type Template = core.Template`
 - `type Field = core.Field`
-- `fn parse(arena: *memory.Arena, source: []const u8) Template!parse.ParseErr`
+- `fn parse(arena: *mem.Arena, source: []const u8) Template!parse.ParseErr`
 - `fn render(destination: io.Writer, template: *const Template, fields: []const Field) !io.IoErr`: Escapes text and quoted attribute values.
 
 ## std/image
@@ -1681,14 +1682,15 @@ Layer: core
 
 Layer: std
 
-- `const EventReadable: u32 = 1`: Linux epoll.
-- `const EventWritable: u32 = 4`
-- `const EventError: u32 = 8`
-- `const EventHangup: u32 = 16`
+- `const EventReadable: u32 = #cast(u32, PollReadable)`: Linux epoll.
+- `const EventWritable: u32 = #cast(u32, PollWritable)`
+- `const EventError: u32 = #cast(u32, PollError)`
+- `const EventHangup: u32 = #cast(u32, PollHangup)`
 - `const EventEdgeTriggered: u32 = 2147483648`
 - `const EventAdd: usize = 1`
 - `const EventRemove: usize = 2`
 - `const EventModify: usize = 3`
+- `struct Event { bytes: [EventDataOffset + 8]u8 }`: One struct epoll_event: 12 bytes on x86_64, 16 on aarch64 and riscv64.
 - `fn event(events: u32, data: u64) Event`
 - `fn event_events(value: *const Event) u32`
 - `fn event_data(value: *const Event) u64`
@@ -1699,11 +1701,7 @@ Layer: std
 - `fn event_remove(queue: isize, descriptor: isize) !io.IoErr`
 - `fn event_wait(queue: isize, events: []Event, timeout_milliseconds: i32) usize!io.IoErr`: Waits for events;
 - `const AddressFamilyIpv6: usize = 10`
-- `type Descriptor = i32`
-- `struct PollDescriptor { descriptor: Descriptor, events: i16, returned: i16 }`
 - `fn receive_packet(descriptor: isize, bytes: []u8) usize!io.IoErr`: A value greater than capacity means the datagram was truncated.
-- `struct Event { bytes: [16]u8 }`: Linux UAPI naturally aligns the 64-bit epoll data field on AArch64.
-- `struct Event { bytes: [12]u8 }`: Linux UAPI packs epoll_event only on x86_64.
 - `const AddressFamilyIpv6: usize = 30`
 - `const AddressFamilyIpv4: usize = 2`
 - `const AddressFamilyUnix: usize = 1`
@@ -1786,6 +1784,8 @@ Layer: std
 - `struct Ip { bytes: [16]u8, length: usize, port: u16 }`: The IP of an IPv4 or IPv6 socket address: 4 or 16 bytes in network order, and the port.
 - `fn address_ip(address: *const Address) Ip`
 - `fn ip_text(destination: []u8, ip: Ip) []u8`: The IP as text: dotted IPv4, or IPv6 in RFC 5952 form (lowercase, the longest run of zero groups as ::).
+- `type Descriptor = i32`: A socket descriptor as poll takes it.
+- `struct PollDescriptor { descriptor: Descriptor, events: i16, returned: i16 }`
 - `const AddressFamilyIpv6: usize = 23`
 - `type Descriptor = isize`
 - `struct PollDescriptor { descriptor: Descriptor, events: i16, returned: i16, saved_events: i16 }`
@@ -1800,29 +1800,38 @@ Layer: std
 - `fn query_ipv6(arena: *mem.Arena, name: []const u8, identifier: u16) []u8!io.IoErr`: An AAAA query for name, in arena, by the rules of query_ipv4.
 - `fn parse_ipv4(arena: *mem.Arena, packet: []const u8, identifier: u16, name: []const u8) []Ipv4!io.IoErr`: Complete arena-owned answers, invalidated by rewind/reset/release.
 - `fn parse_ipv6(arena: *mem.Arena, packet: []const u8, identifier: u16, name: []const u8) []Ipv6!io.IoErr`
-- `fn resolve_ipv4(arena: *mem.Arena, name: []const u8, server: *const network.Ipv4Address, timeout_milliseconds: i32) []Ipv4!io.IoErr`: The server transport address is IPv4;
-- `fn resolve_ipv6(arena: *mem.Arena, name: []const u8, server: *const network.Ipv4Address, timeout_milliseconds: i32) []Ipv6!io.IoErr`
+- `fn resolve_ipv4(arena: *mem.Arena, name: []const u8, server: *const net.Ipv4Address, timeout_milliseconds: i32) []Ipv4!io.IoErr`: The server transport address is IPv4;
+- `fn resolve_ipv6(arena: *mem.Arena, name: []const u8, server: *const net.Ipv4Address, timeout_milliseconds: i32) []Ipv6!io.IoErr`
 
 ## std/net/http
 
 Layer: std
 
+- `struct ClientResponse { raw: []u8, body: []u8, status: u16, }`
+- `fn client_do(arena: *mem.Arena, input: io.Reader, output: io.Writer, method: []const u8, target: []const u8, host: []const u8, body: []const u8) ClientResponse!io.IoErr`: Complete exchange;
+- `fn client_do_connection(arena: *mem.Arena, connection: *net.Connection, method: []const u8, target: []const u8, host: []const u8, body: []const u8) ClientResponse!io.IoErr`
+- `fn write_request(arena: *mem.Arena, method: []const u8, target: []const u8, host: []const u8, body: []const u8) []u8`: A complete HTTP/1.1 request with Connection: close, in arena.
+- `fn write_response(arena: *mem.Arena, code: u16, reason: []const u8, content_type: []const u8, body: []const u8) []u8`: A complete HTTP/1.1 response with Connection: close, in arena.
 - `const CompressMinimum: usize = 1024`: Bodies shorter than this go out as they are: a gzip member has 18 bytes of framing, and small bodies fit one packet either way.
 - `const CompressHeaders: usize = 30`: Extra headers respond_compressed can carry besides Content-Encoding and Vary.
 - `fn respond_compressed(response: *Response, request: *const Request, body: []const u8, options: ResponseOptions, level: u8, encoder: *gzip.Encoder) !io.IoErr`: Like respond, with body gzipped at level (1-9) when that helps: the content type compresses (text, JSON, XML, SVG, JavaScript ...
+- `fn cookie(request: *const Request, name: []const u8) []const u8!io.IoErr`: Value of cookie name from the request's Cookie headers (RFC 6265 5.4).
+- `fn cookie_in(header_value: []const u8, name: []const u8) []const u8!io.IoErr`: The cookie named name in one Cookie header value, such as "a=1;
+- `enum SameSite { Default, Lax, Strict, None }`
+- `const CookieLength: usize = 1024`: A Set-Cookie value.
+- `struct Cookie { name: []const u8, value: []const u8, path: []const u8, domain: []const u8, max_age: i64, expires: i64, secure: bool, http_only: bool, same_site: SameSite, partitioned: bool, }`
+- `fn set_cookie(destination: []u8, item: Cookie) []u8!io.IoErr`: Writes the Set-Cookie header value for cookie into destination.
+- `const DateLength: usize = 29`
+- `fn format_date(destination: []u8, unix_seconds: i64) []u8`: IMF-fixdate (RFC 9110 5.6.7) for unix_seconds, such as "Sun, 06 Nov 1994 08:49:37 GMT", into the first DateLength bytes of destination.
+- `fn parse_date(text: []const u8) i64!parse.ParseErr`: Unix seconds from an IMF-fixdate, as in If-Modified-Since.
+- `fn form_decode(destination: []u8, source: []const u8) []u8!parse.ParseErr`: application/x-www-form-urlencoded value into destination: '+' becomes a space and %XX a byte.
+- `fn form_field(form: []const u8, name: []const u8) []const u8!io.IoErr`: Raw, still-encoded value of the first field named name in an urlencoded form or query string;
+- `fn query_has(request: *const Request, name: []const u8) bool`: Whether the query has a parameter called name, with or without a value ("?debug" and "?debug=1" both have debug).
+- `fn query_value(request: *const Request, name: []const u8, destination: []u8) []u8!io.IoErr`: Decoded query parameter name into destination.
+- `fn form_value(request: *const Request, name: []const u8, destination: []u8) []u8!io.IoErr`: Decoded urlencoded body field name into destination, by the rules of query_value.
 - `enum Framing { None, Length, Chunked, Close }`
 - `struct HttpHead { framing: Framing, code: u16, header_length: usize, content_length: usize, keep_alive: bool, chunked: bool }`: Parser offsets are byte positions in the supplied input;
 - `struct Url { scheme: []const u8, host: []const u8, port: u16, target: []const u8, secure: bool }`
-- `fn parse_response(input: []const u8) HttpHead!parse.ParseErr`: Parses a complete response or request head.
-- `fn parse_request(input: []const u8) HttpHead!parse.ParseErr`
-- `fn header(input: []const u8, name: []const u8) []const u8!io.IoErr`: The value of the first header field called name, matched without case, in a complete head.
-- `struct ChunkReader { phase: ChunkPhase, size: usize, // Decoded bytes so far. total: usize, // A trailer field name being read: its length and whether it can still be // Content-Length or Transfer-Encoding, which trailers must not carry. name_length: usize, maybe_length: bool, maybe_encoding: bool, }`: Incremental chunked body decoding (RFC 9112 7.1) for bodies read in pieces, such as uploads larger than any buffer.
-- `struct ChunkStep { consumed: usize, data: []const u8, done: bool }`: consumed bytes of input were used;
-- `fn chunk_reader() ChunkReader`
-- `fn chunk_step(reader: *ChunkReader, input: []const u8) ChunkStep!parse.ParseErr`: Reads framing from input until it reaches data, the end of the body or the end of input.
-- `fn decode_chunked(arena: *memory.Arena, input: []const u8) Chunked!parse.ParseErr`: Validate the complete wire before allocating or writing decoded payload.
-- `struct Chunked { value: []u8, consumed: usize }`: A decoded body, and how many input bytes its framing took.
-- `fn parse_url(input: []const u8) Url!parse.ParseErr`: An http or https URL with its host, port and request target.
 - `const StatusOk: u16 = 200`
 - `const StatusCreated: u16 = 201`
 - `const StatusNoContent: u16 = 204`
@@ -1863,18 +1872,6 @@ Layer: std
 - `struct Received { request: Request, response: Response, ended: bool }`: A received request and the response to write.
 - `struct Body { output: io.Writer, finished: bool, // A HEAD response: writes succeed and send nothing. discard: bool, // The response's staging, where small chunks are framed; empty: a stack // buffer, zeroed on each write. staging: []u8, }`: A streamed response body.
 - `type Handler = fn(*Response, *const Request) !io.IoErr`: Handles one request: writes the response.
-- `struct ClientResponse { raw: []u8, body: []u8, status: u16, }`
-- `struct Typed<T> { state: *T, handler: fn(*Response, *const Request, *T) !io.IoErr, }`: Typed application state.
-- `struct Binding { handler: Handler, context: rawptr }`
-- `fn bind<T>(typed: *Typed<T>) Binding`
-- `struct TypedRoute<T> { method: []const u8, pattern: []const u8, handler: fn(*Response, *const Request, *T) !io.IoErr, }`: Typed router.
-- `struct Routes<T> { routes: []TypedRoute<T>, count: usize, state: *T, fallback: fn(*Response, *const Request, *T) !io.IoErr, }`
-- `fn typed_routes<T>(storage: []TypedRoute<T>, state: *T) Routes<T>`: Route storage is caller-supplied;
-- `fn add<T>(router: *Routes<T>, method: []const u8, pattern: []const u8, handler: fn(*Response, *const Request, *T) !io.IoErr) !io.IoErr`: Adds a route.
-- `fn serve_routes<T>(router: *Routes<T>, response: *Response, request: *const Request) !io.IoErr`: Runs the matching route.
-- `fn bind_routes<T>(router: *Routes<T>) Binding`: Binds a router for a server start, like bind.
-- `fn match_path(pattern: []const u8, path: []const u8, request: *Request) bool`: Matches path against pattern segment by segment, capturing :name segments into request.params.
-- `fn param(request: *const Request, name: []const u8) []const u8!io.IoErr`: Path parameter captured by a Routes pattern, still percent-encoded.
 - `fn server(input: io.Reader, output: io.Writer, storage: []u8) Server`
 - `enum FrameStatus { Incomplete, Ready, Invalid, Capacity }`
 - `struct FrameResult { status: FrameStatus, request: Request, consumed: usize, offset: usize, total: usize, expect_continue: bool, // frame_request_head: the declared Content-Length, or chunked. body_length: usize, chunked: bool, }`: On Incomplete with a complete head, total is the request's full length and expect_continue says the client waits for 100 Continue before ...
@@ -1884,22 +1881,8 @@ Layer: std
 - `fn receive(state: *Server) Received!io.IoErr`: The next request.
 - `fn status_reason(status: u16) []const u8`: Reason phrase for status, or "Status" for codes without a registered one.
 - `fn status_has_body(status: u16) bool`: Responses with these codes never carry content (RFC 9110 6.4.1): the head has no Content-Type, Content-Length or Transfer-Encoding.
-- `const DateLength: usize = 29`
-- `fn format_date(destination: []u8, unix_seconds: i64) []u8`: IMF-fixdate (RFC 9110 5.6.7) for unix_seconds, such as "Sun, 06 Nov 1994 08:49:37 GMT", into the first DateLength bytes of destination.
-- `fn parse_date(text: []const u8) i64!parse.ParseErr`: Unix seconds from an IMF-fixdate, as in If-Modified-Since.
 - `fn request_header(request: *const Request, name: []const u8) []const u8!io.IoErr`: The value of the first request header named name (ASCII case-insensitive), borrowing request.raw;
-- `fn cookie(request: *const Request, name: []const u8) []const u8!io.IoErr`: Value of cookie name from the request's Cookie headers (RFC 6265 5.4).
-- `fn cookie_in(header_value: []const u8, name: []const u8) []const u8!io.IoErr`: The cookie named name in one Cookie header value, such as "a=1;
-- `enum SameSite { Default, Lax, Strict, None }`
-- `const CookieLength: usize = 1024`: A Set-Cookie value.
-- `struct Cookie { name: []const u8, value: []const u8, path: []const u8, domain: []const u8, max_age: i64, expires: i64, secure: bool, http_only: bool, same_site: SameSite, partitioned: bool, }`
-- `fn set_cookie(destination: []u8, item: Cookie) []u8!io.IoErr`: Writes the Set-Cookie header value for cookie into destination.
 - `fn sse_event(destination: []u8, event: []const u8, id: []const u8, data: []const u8) []u8!io.IoErr`: One Server-Sent Events message: optional event and id fields, a data line for each line of data (CR, LF or CRLF), then a blank line.
-- `fn form_decode(destination: []u8, source: []const u8) []u8!parse.ParseErr`: application/x-www-form-urlencoded value into destination: '+' becomes a space and %XX a byte.
-- `fn form_field(form: []const u8, name: []const u8) []const u8!io.IoErr`: Raw, still-encoded value of the first field named name in an urlencoded form or query string;
-- `fn query_has(request: *const Request, name: []const u8) bool`: Whether the query has a parameter called name, with or without a value ("?debug" and "?debug=1" both have debug).
-- `fn query_value(request: *const Request, name: []const u8, destination: []u8) []u8!io.IoErr`: Decoded query parameter name into destination.
-- `fn form_value(request: *const Request, name: []const u8, destination: []u8) []u8!io.IoErr`: Decoded urlencoded body field name into destination, by the rules of query_value.
 - `fn body_buffer(response: *Response, capacity: usize) []u8`: Returns exclusive transport-owned body storage, or empty when unavailable.
 - `fn respond_buffered(response: *Response, length: usize, options: ResponseOptions) !io.IoErr`: Commit the initialized prefix of body_buffer without copying its body.
 - `fn respond(response: *Response, body: []const u8, options: ResponseOptions) !io.IoErr`: Writes the whole response: head and body.
@@ -1908,10 +1891,6 @@ Layer: std
 - `fn body_finish(body: *Body) !io.IoErr`: Ends the body with the last chunk.
 - `fn body_abort(body: *Body)`: Stops the body without the last chunk, so the client sees it cut short.
 - `fn serve_stream(input: io.Reader, output: io.Writer, storage: []u8, handler: Handler, context: rawptr) !io.IoErr`: Serves HTTP/1.1 on one stream until the client closes or a request fails, one request at a time on the calling thread.
-- `fn client_do(arena: *memory.Arena, input: io.Reader, output: io.Writer, method: []const u8, target: []const u8, host: []const u8, body: []const u8) ClientResponse!io.IoErr`: Complete exchange;
-- `fn client_do_connection(arena: *memory.Arena, connection: *network.Connection, method: []const u8, target: []const u8, host: []const u8, body: []const u8) ClientResponse!io.IoErr`
-- `fn write_request(arena: *memory.Arena, method: []const u8, target: []const u8, host: []const u8, body: []const u8) []u8`: A complete HTTP/1.1 request with Connection: close, in arena.
-- `fn write_response(arena: *memory.Arena, code: u16, reason: []const u8, content_type: []const u8, body: []const u8) []u8`: A complete HTTP/1.1 response with Connection: close, in arena.
 - `struct Bucket { key: u64, tokens: i64, updated: i64, used: bool }`: Token buckets keyed by a 64-bit client key (see ip_key), for rate limits such as "5 logins per minute per address".
 - `struct Limiter { lock: sync.Mutex, buckets: []Bucket, // Tokens are counted in thousandths. burst: i64, rate: i64, period_milliseconds: i64, }`
 - `fn limiter(storage: []Bucket, burst: u32, rate: u32, period_milliseconds: i64) Limiter`: A limiter over storage (a multiple of 8 buckets;
@@ -1927,24 +1906,46 @@ Layer: std
 - `fn redirect(response: *Response, location: []const u8, cookies: []const Cookie) !io.IoErr`: 303 See Other to location, setting cookies (none is fine): the answer to a form post.
 - `fn page_writer(response: *Response, fallback: []u8) html.Writer`: A Writer for an HTML page (see page): over the response's send buffer when it is free, so the page goes out without a copy, else over ...
 - `fn page(response: *Response, code: u16, rendered: *const html.Writer) !io.IoErr`: Sends the page from page_writer with code as text/html, not cached, with Content-Security-Policy default-src 'self' and ...
+- `struct Typed<T> { state: *T, handler: fn(*Response, *const Request, *T) !io.IoErr, }`: Typed application state.
+- `struct Binding { handler: Handler, context: rawptr }`
+- `fn bind<T>(typed: *Typed<T>) Binding`
+- `struct TypedRoute<T> { method: []const u8, pattern: []const u8, handler: fn(*Response, *const Request, *T) !io.IoErr, }`: Typed router.
+- `struct Routes<T> { routes: []TypedRoute<T>, count: usize, state: *T, fallback: fn(*Response, *const Request, *T) !io.IoErr, }`
+- `fn typed_routes<T>(storage: []TypedRoute<T>, state: *T) Routes<T>`: Route storage is caller-supplied;
+- `fn add<T>(router: *Routes<T>, method: []const u8, pattern: []const u8, handler: fn(*Response, *const Request, *T) !io.IoErr) !io.IoErr`: Adds a route.
+- `fn serve_routes<T>(router: *Routes<T>, response: *Response, request: *const Request) !io.IoErr`: Runs the matching route.
+- `fn bind_routes<T>(router: *Routes<T>) Binding`: Binds a router for a server start, like bind.
+- `fn match_path(pattern: []const u8, path: []const u8, request: *Request) bool`: Matches path against pattern segment by segment, capturing :name segments into request.params.
+- `fn param(request: *const Request, name: []const u8) []const u8!io.IoErr`: Path parameter captured by a Routes pattern, still percent-encoded.
 - `struct Asset { // URL path below the mount, without a leading slash: "css/app.css". path: []const u8, content_type: []const u8, body: []const u8, // Empty when gzip would not be smaller. gzip: []const u8, // Quoted strong validator: "\"0123456789abcdef\"". etag: []const u8, // Unix seconds for Last-Modified, or 0 to leave it out. modified: i64, }`
 - `struct Assets { items: []Asset, count: usize }`: Assets in caller storage;
 - `fn content_type(name: []const u8) []const u8`: Content type for a file name by its extension, ASCII case-insensitive: "app.CSS" is text/css.
-- `fn make_asset(arena: *memory.Arena, path: []const u8, body: []const u8) Asset`: An Asset for body with path, in arena: content type from the extension, the strong ETag from a 64-bit FNV-1a hash, and a gzip copy at level ...
-- `fn assets_of(arena: *memory.Arena, pairs: ...[]const u8) Assets`: Orders assets by path so find_asset can search them.
-- `fn sort_assets(assets: *Assets)`
+- `fn make_asset(arena: *mem.Arena, path: []const u8, body: []const u8) Asset`: An Asset for body with path, in arena: content type from the extension, the strong ETag from a 64-bit FNV-1a hash, and a gzip copy at level ...
+- `fn assets_of(arena: *mem.Arena, pairs: ...[]const u8) Assets`: Assets from path, body pairs, such as ("app.js", #load("static/app.js")), sorted for find_asset.
+- `fn sort_assets(assets: *Assets)`: Orders assets by path so find_asset can search them, in O(n log n) without allocating;
 - `fn find_asset(assets: *const Assets, path: []const u8) *const Asset`: The asset at path, or nil.
-- `fn load_directory(arena: *memory.Arena, root: []const u8, storage: []Asset, maximum: usize) Assets!io.IoErr`: Every regular file below root, recursively, read into arena as assets in storage, sorted.
+- `fn load_directory(arena: *mem.Arena, root: []const u8, storage: []Asset, maximum: usize) Assets!io.IoErr`: Every regular file below root, recursively, read into arena as assets in storage, sorted.
 - `fn accepts_encoding(request: *const Request, coding: []const u8) bool`: Whether the request's Accept-Encoding allows coding (RFC 9110 12.5.3): it is listed, or "*" is, with a q-value above zero.
 - `fn etag_matches(request: *const Request, etag: []const u8) bool`: If-None-Match against etag: "*" or a listed tag, comparing weakly (W/ prefixes ignored), as RFC 9110 13.1.2 requires for GET and HEAD.
 - `struct ByteRange { start: usize, end: usize }`: A single byte range of a representation, as a half-open interval.
 - `fn byte_range(request: *const Request, length: usize) ByteRange!io.IoErr`: The byte range a Range header asks for in a representation length bytes long (RFC 9110 14.1.2): bytes=first-last, bytes=first- or ...
 - `fn serve_asset(response: *Response, request: *const Request, asset: *const Asset, cache_control: []const u8) !io.IoErr`: Answers request with asset: 304 when If-None-Match matches (or, without If-None-Match, when If-Modified-Since is not older than modified);
+- `fn parse_response(input: []const u8) HttpHead!parse.ParseErr`: Parses a complete response or request head.
+- `fn parse_request(input: []const u8) HttpHead!parse.ParseErr`
+- `fn header(input: []const u8, name: []const u8) []const u8!io.IoErr`: The value of the first header field called name, matched without case, in a complete head.
+- `struct ChunkReader { phase: ChunkPhase, size: usize, // Decoded bytes so far. total: usize, // A trailer field name being read: its length and whether it can still be // Content-Length or Transfer-Encoding, which trailers must not carry. name_length: usize, maybe_length: bool, maybe_encoding: bool, }`: Incremental chunked body decoding (RFC 9112 7.1) for bodies read in pieces, such as uploads larger than any buffer.
+- `struct ChunkStep { consumed: usize, data: []const u8, done: bool }`: consumed bytes of input were used;
+- `fn chunk_reader() ChunkReader`
+- `fn chunk_step(reader: *ChunkReader, input: []const u8) ChunkStep!parse.ParseErr`: Reads framing from input until it reaches data, the end of the body or the end of input.
+- `fn decode_chunked(arena: *mem.Arena, input: []const u8) Chunked!parse.ParseErr`: Validate the complete wire before allocating or writing decoded payload.
+- `struct Chunked { value: []u8, consumed: usize }`: A decoded body, and how many input bytes its framing took.
+- `fn parse_url(input: []const u8) Url!parse.ParseErr`: An http or https URL with its host, port and request target.
 
 ## std/net/http/evented
 
 Layer: std
 
+- `fn receive_body<J>(response: *http.Response, data: *J, chunk: fn(*J, []const u8) bool, finish: fn(*http.Response, *const http.Request, *J, BodyEnd) !io.IoErr) !io.IoErr`: In Config.large_body: reads the request body as it arrives instead of buffering it.
 - `struct Config { // Connections each worker can hold open at once. Further accepts wait in // the listen backlog. connections_per_worker: usize, receive_size: usize, send_size: usize, // Optional fixed overflow blocks shared by this worker's connections. Both // zero disables pooling. Blocks must exceed send_size. A drained or closed // connection returns its block; an exhausted pool uses synchronous flushing. overflow_send_size: usize, overflow_send_count: usize, // Optional per-worker pool of large receive blocks for request bodies // bigger than receive_size, up to upload_size bytes with the head. A // request borrows one block until it is handled; with none free it gets // 503. Both zero disables: larger requests get 413. Blocks must exceed // receive_size. upload_size: usize, upload_count: usize, // Closes connections with no complete request activity for this long. Zero disables. idle_timeout_milliseconds: i64, // Longest a worker waits on one client during a synchronous large flush. write_timeout_milliseconds: i32, stack_size: usize, // nil for plain TCP. Must stay alive and unchanged until join returns. transport: *const Transport, // nil starts std/thread threads. Workers that call C libraries need // threads with libc state: pass std/thread/posix spawner(). Must stay alive // until join returns. spawner: *const threading.Spawner, // What a new connection gets when every slot of its worker is busy and no // idle keep-alive connection can be evicted. overflow: Overflow, // A new client may close a keep-alive connection idle at least this long // when every slot is busy. Negative never evicts. evict_idle_milliseconds: i64, // Thread pool for run. nil: run fails with Unsupported. Work that calls C // libraries needs a pool started on threads with libc state. Must stay alive // until join returns. pool: *tasks.Pool, // Bytes of job storage per connection for run (see job). job_size: usize, // Per worker inbox for send, publish and close_peer: messages and payload // bytes accepted between two loop passes. A full inbox fails the post. inbox_messages: usize, inbox_bytes: usize, // WebSocket messages, on the worker thread. nil ignores them. The payload is // valid only during the call. on_message: fn(*const Message), // Message.context for on_message. Workers share it: synchronize what it // points to. message_context: rawptr, // Requests whose body is larger than any buffer here (upload_size, else // receive_size), set with large_bodies(handler): the handler is called // with the head only, and answers, or reads the body in pieces with // receive_body. Left zero, they get 413 and no streaming code is linked. large_body: LargeBodies, // Requests too large for the server that large_body does not take, // called with what was read of the request (the head when it fit). It // answers like any handler; the connection closes after. nil, or no // answer, sends 413. on_too_large: http.Handler, // Clients turned away for lack of room (Overflow.Reject, or no upload slot), // called with an empty request before anything is read. It answers like any // handler; the connection closes after. nil, or no answer, sends 503 with // Retry-After. on_busy: http.Handler, // HTTP/2: prior-knowledge cleartext clients, and TLS clients whose ALPN // chose "h2" (Transport.protocol). Needs receive_size of at least 17 KiB. // http2_connections state blocks (about 21 KiB each) bound the HTTP/2 // connections per worker; http2_slots request slots (receive_size plus // job_size each) bound the streams in progress per worker. // Set with http2(); left zero, no HTTP/2 code is linked. http2: Http2, http2_connections: usize, http2_slots: usize, // HTTP/3 on a UDP socket at the TCP listener's address, through quic // (std/net/http/evented/tls supplies OpenSSL's). Needs http2: QUIC // connections take its state blocks and request slots. TCP responses then // carry Alt-Svc. quic must stay alive until join returns. // Set with http3(); left zero, no HTTP/3 code is linked. http3: Http3, quic: *const Quic, // Bytes of each worker's request arena (see arena): scratch a handler // allocates from and never frees, reset before the next handler runs. request_arena_size: usize, // When set, one line per answered request: client, method, path, status // and microseconds in the handler (and its finish, for run and later). access_log: *log.Logger, // When nonzero, a warning line for every handler that runs at least this // many microseconds, a sign of blocking work on the event loop (move it to // run). It goes to access_log, or to standard error without one. slow_handler_microseconds: u64, // gzip level (1-9) for respond_compressed; each worker keeps one encoder // workspace (about 300 KiB). Zero sends bodies uncompressed. compress_level: u8, }`
 - `enum Overflow { Wait, Reject }`: Wait holds the client in a reserve slot until a regular one frees, then in the kernel backlog once reserve slots run out.
 - `struct Peer { worker: u32, index: u32, generation: u32, // An HTTP/2 stream on that connection; 0 for HTTP/1.1. stream: u32, }`: A stream or WebSocket connection, valid from any thread.
@@ -1958,26 +1959,17 @@ Layer: std
 - `struct Transport { data: rawptr, open: fn(rawptr, isize) rawptr, handshake: fn(rawptr) TransportIo, read: fn(rawptr, []u8) TransportIo, write: fn(rawptr, []const u8) TransportIo, close: fn(rawptr), // The application protocol the handshake agreed on (TLS ALPN), such as // "h2"; nil when the transport has none. protocol: fn(rawptr) []const u8, // The transport calls C code that keeps per-thread state; start then // requires Config.spawner. needs_native_threads: bool, }`: A byte-stream layer over each accepted nonblocking socket, such as TLS.
 - `fn default_config() Config`
 - `fn storage_size(config: Config, worker_count: usize) usize`: Bytes of backing storage start needs for this many workers.
-- `struct Worker { thread: *threading.Thread, // Handle from Config.spawner, instead of thread. native: rawptr, listener: *network.Listener, // Set by start_shared: this worker's own SO_REUSEPORT listener. own_listener: network.Listener, handler: http.Handler, context: rawptr, config: Config, connections: []Connection, free: []usize, free_count: usize, // Connections whose requests finish after this pass's events (later). later: []usize, later_count: usize, later_done: usize, // One past the highest slot ever taken. Free slots are reused last in, // first out, so scans over connections stop here, not at the capacity. slots_used: usize, send_pool: SendPool, upload_pool: SendPool, queue: event.Queue, // False while every slot is busy: the level-triggered listener would // otherwise wake the loop continuously. listening: bool, scratch: *mem.Arena, // Set by run and later on first use, and by open_stream: the loop reaches // job and stream code only through these, so a server that never defers or // streams does not link it. on_deferred: fn(*Worker, usize) bool, on_job_done: fn(*Worker, usize), on_later: fn(*Worker), on_deliver: fn(*Worker, usize, Post, []const u8), // Where response heads are composed: 8 KiB, reused by every response this // worker writes, so none zeroes a buffer of its own. head_staging: []u8, // Every slot's input and output buffers, receive_size and send_size each. slot_input: []u8, slot_output: []u8, // Job storage, job_stride bytes per slot. A slot's job arena is made on // its first job, so idle slots leave their pages untouched. job_bytes: []u8, job_stride: usize, // Why the loop stopped, reported by join. stop_failed: bool, stop_error: io.IoErr, // Set by invoke when the handler call just made failed; handled clears it. request_failed: bool, request_error: io.IoErr, stopping: sync.AtomicU32, // Counters are written by the worker only; read them after join. accepted: u64, requests: u64, rejected: u64, // Connections closed to make room, and connections refused with 503. evicted: u64, refused: u64, id: u32, waker: event.Waker, inbox: Inbox, // Jobs submitted and not yet finished; only the worker changes it. jobs_running: usize, // Connections in regular slots, at most connections_per_worker, and // clients parked in reserve slots. serving: usize, parked: usize, // All workers started together, and whether this one has no regular slot // free: on a shared listener, a full worker leaves accepting to the others. group: []Worker, full: sync.AtomicU32, // Current IMF-fixdate for Date headers, refreshed once per loop pass. date: [http.DateLength]u8, date_second: i64, // Workspace for respond_compressed; nil when Config.compress_level is zero. encoder: *gzip.Encoder, // The request arena; nil when Config.request_arena_size is zero. request_arena: *mem.Arena, h2: H2Pool, // HTTP/3: the UDP socket, QUIC listener, milliseconds to its next timer, // the QUIC connections' slots, and the Alt-Svc value for TCP responses. udp: isize, quic_listener: rawptr, quic_timer: i64, h3_connections: []usize, h3_count: usize, alt_svc: [48]u8, alt_svc_length: usize, }`
-- `fn start(arena: *mem.Arena, workers: []Worker, listener: *network.Listener, config: Config, handler: http.Handler, context: rawptr) !io.IoErr`: Starts one event loop per worker, all accepting from listener (made nonblocking here).
-- `fn start_shared(arena: *mem.Arena, workers: []Worker, address: network.Ipv4Address, backlog: usize, config: Config, handler: http.Handler, context: rawptr) !io.IoErr`: Like start, but every worker owns a listener on address with SO_REUSEPORT, so the kernel spreads new connections across workers instead of ...
+- `struct Worker { thread: *threading.Thread, // Handle from Config.spawner, instead of thread. native: rawptr, listener: *net.Listener, // Set by start_shared: this worker's own SO_REUSEPORT listener. own_listener: net.Listener, handler: http.Handler, context: rawptr, config: Config, connections: []Connection, free: []usize, free_count: usize, // Connections whose requests finish after this pass's events (later). later: []usize, later_count: usize, later_done: usize, // One past the highest slot ever taken. Free slots are reused last in, // first out, so scans over connections stop here, not at the capacity. slots_used: usize, send_pool: SendPool, upload_pool: SendPool, queue: event.Queue, // False while every slot is busy: the level-triggered listener would // otherwise wake the loop continuously. listening: bool, scratch: *mem.Arena, // Set by run and later on first use, and by open_stream: the loop reaches // job and stream code only through these, so a server that never defers or // streams does not link it. on_deferred: fn(*Worker, usize) bool, on_job_done: fn(*Worker, usize), on_later: fn(*Worker), on_deliver: fn(*Worker, usize, Post, []const u8), // Where response heads are composed: 8 KiB, reused by every response this // worker writes, so none zeroes a buffer of its own. head_staging: []u8, // Every slot's input and output buffers, receive_size and send_size each. slot_input: []u8, slot_output: []u8, // Job storage, job_stride bytes per slot. A slot's job arena is made on // its first job, so idle slots leave their pages untouched. job_bytes: []u8, job_stride: usize, // Why the loop stopped, reported by join. stop_failed: bool, stop_error: io.IoErr, // Set by invoke when the handler call just made failed; handled clears it. request_failed: bool, request_error: io.IoErr, stopping: sync.AtomicU32, // Counters are written by the worker only; read them after join. accepted: u64, requests: u64, rejected: u64, // Connections closed to make room, and connections refused with 503. evicted: u64, refused: u64, id: u32, waker: event.Waker, inbox: Inbox, // Jobs submitted and not yet finished; only the worker changes it. jobs_running: usize, // Connections in regular slots, at most connections_per_worker, and // clients parked in reserve slots. serving: usize, parked: usize, // All workers started together, and whether this one has no regular slot // free: on a shared listener, a full worker leaves accepting to the others. group: []Worker, full: sync.AtomicU32, // Current IMF-fixdate for Date headers, refreshed once per loop pass. date: [http.DateLength]u8, date_second: i64, // Workspace for respond_compressed; nil when Config.compress_level is zero. encoder: *gzip.Encoder, // The request arena; nil when Config.request_arena_size is zero. request_arena: *mem.Arena, h2: H2Pool, // HTTP/3: the UDP socket, QUIC listener, milliseconds to its next timer, // the QUIC connections' slots, and the Alt-Svc value for TCP responses. udp: isize, quic_listener: rawptr, quic_timer: i64, h3_connections: []usize, h3_count: usize, alt_svc: [48]u8, alt_svc_length: usize, }`
+- `fn start(arena: *mem.Arena, workers: []Worker, listener: *net.Listener, config: Config, handler: http.Handler, context: rawptr) !io.IoErr`: Starts one event loop per worker, all accepting from listener (made nonblocking here).
+- `fn start_shared(arena: *mem.Arena, workers: []Worker, address: net.Ipv4Address, backlog: usize, config: Config, handler: http.Handler, context: rawptr) !io.IoErr`: Like start, but every worker owns a listener on address with SO_REUSEPORT, so the kernel spreads new connections across workers instead of ...
 - `fn local_port(workers: []Worker) u16`: Local port of the first worker's listener, or 0.
 - `fn stop(workers: []Worker)`: Asks every worker to finish its current loop pass (at most about 100 ms).
 - `fn join(workers: []Worker) !io.IoErr`: Always joins every worker.
-- `fn send(workers: []Worker, peer: Peer, payload: []const u8, binary: bool) !io.IoErr`: Queues payload for peer from any thread: a WebSocket text frame (binary frame when binary), or a chunk of an open stream.
-- `fn publish(workers: []Worker, topic: u64, payload: []const u8, binary: bool) !io.IoErr`: Queues payload for every stream and WebSocket opened with topic, on every worker.
-- `fn close_peer(workers: []Worker, peer: Peer) !io.IoErr`: Ends a stream (final chunk) or WebSocket (close frame 1000), then closes it.
-- `fn client_ip(response: *http.Response) network.Ip`: The client's IP and port for an evented response;
+- `fn client_ip(response: *http.Response) net.Ip`: The client's IP and port for an evented response;
 - `fn respond_compressed(response: *http.Response, request: *const http.Request, body: []const u8, options: http.ResponseOptions) !io.IoErr`: http.respond_compressed with the worker's encoder at Config.compress_level: body is gzipped when the client accepts it and that helps.
 - `fn arena(response: *http.Response) *mem.Arena`: Scratch for the current handler, in the worker's request arena: allocate from it and never free.
 - `fn worker_index(response: *http.Response) usize`: Which of the started workers runs this handler, from 0: an index into per-worker state, such as one database connection each, which then ...
-- `fn serve(arena: *mem.Arena, workers: []Worker, address: network.Ipv4Address, config: Config, handler: http.Handler, context: rawptr) !io.IoErr`: Runs the server until SIGINT or SIGTERM: watches the signals first (before any thread starts, as std/process/signal requires), starts ...
-- `fn job<T>(response: *http.Response) *T`: Job storage for run, zeroed, in the connection's job arena: copy what the work needs into it.
-- `fn run<J>(response: *http.Response, data: *J, work: fn(*J), finish: fn(*http.Response, *const http.Request, *J) !io.IoErr) !io.IoErr`: Hands the request to Config.pool: work(data) runs on a pool thread, then finish answers the request on the worker thread with a fresh ...
-- `fn later<J>(response: *http.Response, data: *J, finish: fn(*http.Response, *const http.Request, *J) !io.IoErr) !io.IoErr`: Finishes the request on this worker once every connection that is ready now has had its turn: finish(response, request, data) runs after ...
-- `fn receive_body<J>(response: *http.Response, data: *J, chunk: fn(*J, []const u8) bool, finish: fn(*http.Response, *const http.Request, *J, BodyEnd) !io.IoErr) !io.IoErr`: In Config.large_body: reads the request body as it arrives instead of buffering it.
-- `fn open_stream(response: *http.Response, options: http.ResponseOptions, topic: u64) Peer!io.IoErr`: Starts a chunked response that stays open after the handler returns, such as text/event-stream.
-- `fn upgrade(response: *http.Response, request: *const http.Request, topic: u64) Peer!io.IoErr`: Answers a WebSocket upgrade request (RFC 6455 4.2) with 101 and switches the connection to WebSocket frames;
+- `fn serve(arena: *mem.Arena, workers: []Worker, address: net.Ipv4Address, config: Config, handler: http.Handler, context: rawptr) !io.IoErr`: Runs the server until SIGINT or SIGTERM: watches the signals first (before any thread starts, as std/process/signal requires), starts ...
 - `const Http2Streams: usize = 100`
 - `struct Http2 { storage_size: fn(Config) usize, valid: fn(Config) bool, start: fn(*mem.Arena, *Worker), serve: fn(*Worker, usize) bool, begin: fn(*Worker, usize) bool, close_all: fn(*Worker, *Connection), release: fn(*Worker, *Connection), job_done: fn(*Worker, usize), deliver: fn(*Worker, *Connection, Post, []const u8), job: fn(*Connection) *mem.Arena, run: fn(*Connection, rawptr, fn(rawptr), fn(*http.Response, *const http.Request, rawptr) !io.IoErr) !io.IoErr, receive_body: fn(*Connection, *http.Response, rawptr, fn(rawptr, []const u8) bool, fn(*http.Response, *const http.Request, rawptr, BodyEnd) !io.IoErr) !io.IoErr, open_stream: fn(*Connection, *http.Response, http.ResponseOptions, u64) Peer!io.IoErr, upgrade: fn(*Connection, *http.Response, u64) Peer!io.IoErr, }`: HTTP/2 for Config.http2: the calls the server makes into this file.
 - `fn http2() Http2`: HTTP/2 for Config.http2: prior-knowledge cleartext clients and TLS clients whose ALPN chose "h2".
@@ -1987,6 +1979,14 @@ Layer: std
 - `struct Quic { data: rawptr, // A listener over a bound nonblocking UDP socket, or nil. listen: fn(rawptr, isize) rawptr, // Processes network I/O and timers; milliseconds to the next timer or -1. handle_events: fn(rawptr) i64, accept_connection: fn(rawptr) rawptr, accept_stream: fn(rawptr) QuicStream, // A new server unidirectional stream on a connection, or nil. open_stream: fn(rawptr) rawptr, // End: the peer finished the stream; Failed: it was reset or broke. read: fn(rawptr, []u8) QuicIo, // Writes what fits; true concludes the stream after source. write: fn(rawptr, []const u8, bool) QuicIo, writable: fn(rawptr) usize, reset: fn(rawptr, u64), closed: fn(rawptr) bool, // Frees a stream handle. free: fn(rawptr), // Closes a connection with an application error code and frees it. close: fn(rawptr, u64), // The peer's sockaddr into the buffer; its length or 0. peer: fn(rawptr, []u8) usize, close_listener: fn(rawptr), }`: A QUIC server stack, like Transport for TLS.
 - `struct Http3 { storage_size: fn(Config) usize, valid: fn(Config) bool, start: fn(*mem.Arena, *Worker) !io.IoErr, close: fn(*Worker, *Connection), poll: fn(*Worker), stop: fn(*Worker), }`: HTTP/3 for Config.http3: the calls the server makes into this file.
 - `fn http3() Http3`: HTTP/3 for Config.http3, on a UDP socket at the TCP listener's address.
+- `fn job<T>(response: *http.Response) *T`: Job storage for run, zeroed, in the connection's job arena: copy what the work needs into it.
+- `fn run<J>(response: *http.Response, data: *J, work: fn(*J), finish: fn(*http.Response, *const http.Request, *J) !io.IoErr) !io.IoErr`: Hands the request to Config.pool: work(data) runs on a pool thread, then finish answers the request on the worker thread with a fresh ...
+- `fn later<J>(response: *http.Response, data: *J, finish: fn(*http.Response, *const http.Request, *J) !io.IoErr) !io.IoErr`: Finishes the request on this worker once every connection that is ready now has had its turn: finish(response, request, data) runs after ...
+- `fn send(workers: []Worker, peer: Peer, payload: []const u8, binary: bool) !io.IoErr`: Queues payload for peer from any thread: a WebSocket text frame (binary frame when binary), or a chunk of an open stream.
+- `fn publish(workers: []Worker, topic: u64, payload: []const u8, binary: bool) !io.IoErr`: Queues payload for every stream and WebSocket opened with topic, on every worker.
+- `fn close_peer(workers: []Worker, peer: Peer) !io.IoErr`: Ends a stream (final chunk) or WebSocket (close frame 1000), then closes it.
+- `fn open_stream(response: *http.Response, options: http.ResponseOptions, topic: u64) Peer!io.IoErr`: Starts a chunked response that stays open after the handler returns, such as text/event-stream.
+- `fn upgrade(response: *http.Response, request: *const http.Request, topic: u64) Peer!io.IoErr`: Answers a WebSocket upgrade request (RFC 6455 4.2) with 101 and switches the connection to WebSocket frames;
 
 ## std/net/http/evented/tls
 
@@ -2011,11 +2011,17 @@ Layer: core
 - `fn decoder(storage: []u8, entries: []Entry) Decoder`: Storage bounds the table: limit is storage.len bytes, and at most EntryOverhead bytes per entry (see entries_for).
 - `fn entries_for(storage_size: usize) usize`: Entries a decoder needs for storage bytes of table.
 - `fn decode_begin(decoder: *Decoder)`: Starts a header block: a size update is allowed again before its first field.
+- `struct Integer { value: usize, consumed: usize, valid: bool }`: An integer with an N-bit prefix as read: consumed bytes of the block, and valid false when the block is truncated or the value too large.
+- `fn read_integer(block: []const u8, prefix: u8) Integer`: Reads an integer with an N-bit prefix (RFC 7541 5.1) at the start of block, at most 2^28 or so.
+- `struct Text { length: usize, consumed: usize, valid: bool }`: A string literal as read: length bytes written to destination, consumed bytes of the block, and valid false when the block is malformed or ...
+- `fn read_string(block: []const u8, prefix: u8, destination: []u8) Text`: Reads a string literal (RFC 7541 5.2) whose length has an N-bit prefix, with the Huffman flag just above it, into destination.
 - `struct Decoded { length: usize, valid: bool }`
 - `fn huffman_decode(source: []const u8, destination: []u8) Decoded`: Huffman-decodes source into destination (RFC 7541 5.2): padding must be at most 7 one bits, and EOS never appears.
 - `fn huffman_length(source: []const u8) usize`: Bytes huffman_encode writes for source.
 - `fn huffman_encode(source: []const u8, destination: []u8) usize`: Huffman-codes source into destination, which must hold huffman_length bytes.
 - `fn decode_field(decoder: *Decoder, block: []const u8, scratch: []u8) Field!parse.ParseErr`: Decodes the representation at the start of block.
+- `fn write_integer(destination: []u8, flags: u8, prefix: u8, value: usize) usize`: Writes an integer with an N-bit prefix (RFC 7541 5.1) at the start of destination;
+- `fn write_string(destination: []u8, flags: u8, prefix: u8, text: []const u8, lowercase: bool) usize`: Writes a string literal (RFC 7541 5.2) whose length has an N-bit prefix under flags, the Huffman flag just above the prefix;
 - `fn encode_field(destination: []u8, name: []const u8, value: []const u8) usize`: Writes one field to destination and returns its length, or 0 when it does not fit.
 
 ## std/net/http/qpack
@@ -2064,17 +2070,17 @@ Layer: std
 - `fn selected_alpn(connection: Connection) []const u8`: Borrows provider connection memory.
 - `fn peer_certificate_owned(connection: Connection) Certificate`: nil when the peer sent no certificate.
 - `fn certificate_release(certificate: *Certificate)`: Frees the certificate and clears the handle;
-- `fn certificate_subject(arena: *memory.Arena, certificate: Certificate) []u8!io.IoErr`: Complete provider-formatted subject copied into arena.
+- `fn certificate_subject(arena: *mem.Arena, certificate: Certificate) []u8!io.IoErr`: Complete provider-formatted subject copied into arena.
 - `fn handshake(connection: Connection) Want!io.IoErr`: Runs the handshake.
 - `fn server_handshake(connection: Connection) Want!io.IoErr`
 - `fn read(connection: Connection, destination: []u8) Attempt!io.IoErr`: Reads what is available;
 - `fn write(connection: Connection, source: []const u8) Attempt!io.IoErr`
 - `fn shutdown(connection: Connection) Want!io.IoErr`: Sends close_notify.
-- `fn error_string(arena: *memory.Arena, code: u64) []u8`: The provider's text for an error code, in arena.
+- `fn error_string(arena: *mem.Arena, code: u64) []u8`: The provider's text for an error code, in arena.
 - `fn client_config_create() Context!io.IoErr`
-- `fn server_config_create( arena: *memory.Arena, certificate: []const u8, key: []const u8, ) Context!io.IoErr`
+- `fn server_config_create( arena: *mem.Arena, certificate: []const u8, key: []const u8, ) Context!io.IoErr`
 - `fn config_release(context: *Context)`: Frees the configuration and clears the handle;
-- `fn client_connection_create( arena: *memory.Arena, context: Context, descriptor: i32, hostname: []const u8, ) Connection!io.IoErr`
+- `fn client_connection_create( arena: *mem.Arena, context: Context, descriptor: i32, hostname: []const u8, ) Connection!io.IoErr`
 - `fn server_connection_create(context: Context, descriptor: i32) Connection!io.IoErr`
 - `fn connection_release(connection: *Connection)`: Frees the connection state and clears the handle.
 - `fn reader(connection: *Connection) io.Reader`: Blocking I/O adapters borrow the Connection slot and its live handle.
@@ -2089,6 +2095,7 @@ Layer: heap
 - `fn path_from_file_uri(arena: *mem.Arena, uri: []const u8, style: PathStyle) []u8!parse.ParseErr`: The path a file URI names, in arena: the inverse of file_uri_from_path.
 - `struct URL { scheme: []const u8, authority: []const u8, path: []const u8, query: []const u8, fragment: []const u8, }`
 - `fn parse(text: []const u8) URL!parse.ParseErr`: Splits text into its parts (RFC 3986), borrowing text.
+- `fn percent_decode_to(destination: []u8, source: []const u8, plus_as_space: bool) []u8!parse.ParseErr`: Decodes the %XX escapes of source into destination;
 - `fn percent_encode(arena: *mem.Arena, source: []const u8) []u8`: One component percent-encoded, slashes included, in arena.
 - `fn percent_decode(arena: *mem.Arena, source: []const u8) []u8!parse.ParseErr`: source with %XX escapes decoded, in arena.
 
@@ -2101,15 +2108,16 @@ Layer: std
 - `struct WebSocketMessageState { used: usize, opcode: u8, fragmented: bool, closed: bool, enforce_mask: bool, masked: bool }`
 - `struct WebSocketEvent { payload: []u8, detail: WebSocketEventKind, opcode: u8, close_code: u16 }`
 - `struct WebSocketConnection { input: io.Reader, output: io.Writer, frames: []u8, // Retain unread wire bytes; compact only on the next receive. frame_used: usize, frame_consumed: usize, input_ended: bool, message: []u8, control: []u8, state: WebSocketMessageState, client: bool, active: bool, // After a failure the stream position is lost: later calls fail with // InvalidInput. failed: bool, close_sent: bool, }`
-- `fn accept(destination: []u8, key: []const u8) []u8`: Concise public names;
+- `fn accept(destination: []u8, key: []const u8) []u8`: The RFC 6455 Sec-WebSocket-Accept value for key, in the first 28 bytes of destination;
 - `fn validate_upgrade_request(request: []const u8) []const u8!io.IoErr`: Checks the RFC 6455 upgrade fields of a request head;
-- `fn write_upgrade_response(arena: *mem.Arena, key: []const u8) []u8`: The 101 Switching Protocols response for key, in arena.
 - `fn validate_upgrade_response(response: []const u8, key: []const u8) !io.IoErr`: Checks a server's 101 response for key.
-- `fn write_frame(arena: *mem.Arena, opcode: u8, payload: []const u8, final: bool, masked: bool, mask: u32) []u8`: One encoded frame, in arena.
-- `fn parse_frame(input: []const u8) WebSocketFrame!parse.ParseErr`: One frame at the start of input;
-- `fn decode_frame(arena: *mem.Arena, frame: WebSocketFrame) []u8`: The frame's payload, unmasked, in arena.
-- `fn message_state(expect_masked: bool) WebSocketMessageState`
+- `fn write_frame_head(destination: []u8, opcode: u8, length: usize, final: bool, masked: bool, mask: u32) []u8`: Writes the head of an RFC 6455 frame carrying length payload bytes at the start of destination: 2 to 14 bytes, the mask key last when ...
 - `fn receive(state: *WebSocketMessageState, message: []u8, control: []u8, frame: WebSocketFrame) WebSocketEvent!io.IoErr`: Adds a complete frame to the message under way.
+- `fn write_upgrade_response(arena: *mem.Arena, key: []const u8) []u8`: The 101 Switching Protocols response for key, in arena;
+- `fn write_frame(arena: *mem.Arena, opcode: u8, payload: []const u8, final: bool, masked: bool, mask: u32) []u8`: One encoded frame, in arena;
+- `fn parse_frame(input: []const u8) WebSocketFrame!parse.ParseErr`: One frame at the start of input;
+- `fn decode_frame(arena: *mem.Arena, frame: WebSocketFrame) []u8`: The frame's payload, unmasked, in arena;
+- `fn message_state(expect_masked: bool) WebSocketMessageState`: Server receivers require masked frames;
 - `fn connection(input: io.Reader, output: io.Writer, frames: []u8, message: []u8, control: []u8, client: bool) WebSocketConnection`: Stateful stream wrapper.
 - `fn connection_send(state: *WebSocketConnection, opcode: u8, payload: []const u8, final: bool, mask: u32) !io.IoErr`
 - `fn connection_ping(state: *WebSocketConnection, payload: []const u8, mask: u32) !io.IoErr`

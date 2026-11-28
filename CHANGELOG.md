@@ -94,6 +94,22 @@ Nothing to migrate; every change below is additive or internal.
   replaces 57 per-module import stubs with 21 shared `dyn_win_*` ones.
 - `log.write` with a level below the logger's minimum returns about 6% sooner
   (ordinal comparison); mutexes and `process.spawn` measure the same as before.
+- Fix: an HTTP/2 response whose head did not fit the 8 KiB staging buffer
+  (a very large header, written field by field) was cut at the wrong offset
+  and failed. It is now framed correctly.
+- Fix: `std/net` sockets on macOS are close-on-exec, as on Linux, so they no
+  longer leak into programs started with `std/process`.
+- Faster: `http.load_directory` and `http.sort_assets` sort with `std/sort`
+  (20000 files: 916 ms to 43 ms to load); `html/template` renders through
+  `std/html`'s escaper (half the time, a tenth of the writes); response heads
+  are written with `fmt.Buffer` (`http.respond` about 5% faster).
+- New helpers: `hpack.read_integer`, `read_string`, `write_integer` and
+  `write_string` take the prefix width, for QPACK too;
+  `websocket.write_frame_head` writes a frame's head alone;
+  `url.percent_decode_to` decodes into caller storage, with `plus_as_space`
+  for forms; `html.write_escaped_to` escapes into an `io.Writer`.
+- `net.EventReadable`, `EventWritable`, `EventError` and `EventHangup` are
+  defined as the matching `Poll*` bits; their values are unchanged.
 
 ## 0.1.0-preview.47
 

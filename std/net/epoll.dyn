@@ -14,6 +14,7 @@ pub const EventAdd: usize = 1
 pub const EventRemove: usize = 2
 pub const EventModify: usize = 3
 
+// One struct epoll_event: 12 bytes on x86_64, 16 on aarch64 and riscv64.
 pub struct Event { bytes: [EventDataOffset + 8]u8 }
 
 pub fn event(events: u32, data: u64) Event {
