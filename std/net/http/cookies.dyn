@@ -15,7 +15,7 @@ fn find_cookie(request: *const Request, name: []const u8) HttpHeader {
     line := head[at..line_end]
     at = line_end + 2
     colon := bytes.find_byte(line, ':')
-    if colon == line.len || !ascii_equal(line[..colon], "cookie") { continue }
+    if colon == line.len || !bytes.equal_ascii_fold(line[..colon], "cookie") { continue }
     found := find_cookie_in(line[colon + 1..], name)
     if found.found { return found }
   }

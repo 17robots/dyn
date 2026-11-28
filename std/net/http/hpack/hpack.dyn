@@ -371,11 +371,6 @@ pub fn write_integer(destination: []u8, flags: u8, prefix: u8, value: usize) usi
   return at + 1
 }
 
-fn lower(byte: u8) u8 {
-  if byte >= 'A' && byte <= 'Z' { return byte + 32 }
-  return byte
-}
-
 // Writes a string literal (RFC 7541 5.2) whose length has an N-bit prefix
 // under flags, the Huffman flag just above the prefix; Huffman-coded when
 // that is shorter. lowercase folds ASCII letters (header names) of text up
@@ -385,7 +380,7 @@ pub fn write_string(destination: []u8, flags: u8, prefix: u8, text: []const u8, 
   source := text
   if lowercase && text.len <= folded.len {
     for i in 0..text.len {
-      folded[i] = lower(text[i])
+      folded[i] = bytes.ascii_to_lower(text[i])
     }
     source = folded[..text.len]
   }
@@ -403,21 +398,13 @@ pub fn write_string(destination: []u8, flags: u8, prefix: u8, text: []const u8, 
   return head + source.len
 }
 
-fn equal_folded(name: []const u8, known: []const u8) bool {
-  if name.len != known.len { return false }
-  for i in 0..name.len {
-    if lower(name[i]) != known[i] { return false }
-  }
-  return true
-}
-
 // Writes one field to destination and returns its length, or 0 when it does
 // not fit. Names are lowercased, as HTTP/2 requires; names longer than 256
 // bytes must already be lowercase.
 pub fn encode_field(destination: []u8, name: []const u8, value: []const u8) usize {
   name_index: usize = 0
   for index in 1..StaticCount + 1 {
-    if !equal_folded(name, static_name(index)) { continue }
+    if !bytes.equal_ascii_fold(name, static_name(index)) { continue }
     if name_index == 0 {
       name_index = index
     }

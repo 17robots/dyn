@@ -1,9 +1,6 @@
 // HTTP/1.1 message syntax: request and response heads, header fields,
 // chunked bodies, and http/https URLs.
 
-fn ascii_equal(left: []const u8, right: []const u8) bool {
-  return left.len == right.len && starts_ascii_case(left, 0, right)
-}
 fn trim_ows(value: []const u8) []const u8 {
   first: usize = 0
   last := value.len
@@ -135,18 +132,18 @@ fn http_parse_head(input: []const u8, response: bool) Parsed {
     invalid := value_invalid_at(value)
     if invalid < value.len { return parsed_failure(value_at + invalid) }
     name := input[cursor..colon]
-    if ascii_equal(name, "Content-Length") {
+    if bytes.equal_ascii_fold(name, "Content-Length") {
       parsed_length := parse_decimal(value, 0, value.len)
       if !parsed_length.ok { return parsed_failure(value_at + parsed_length.offset) }
       if has_length && content_length != parsed_length.value { return parsed_failure(value_at) }
       content_length = parsed_length.value
       has_length = true
-    } else if ascii_equal(name, "Transfer-Encoding") {
+    } else if bytes.equal_ascii_fold(name, "Transfer-Encoding") {
       // Only chunked is implemented. Never silently ignore unknown codings.
-      if has_transfer || !ascii_equal(value, "chunked") { return parsed_failure(value_at) }
+      if has_transfer || !bytes.equal_ascii_fold(value, "chunked") { return parsed_failure(value_at) }
       has_transfer = true
       chunked = true
-    } else if ascii_equal(name, "Connection") {
+    } else if bytes.equal_ascii_fold(name, "Connection") {
       at: usize = 0
       for at < value.len {
         finish := at
@@ -162,10 +159,10 @@ fn http_parse_head(input: []const u8, response: bool) Parsed {
         for item_i in 0..item.len {
           if !token_byte(item[item_i]) { return parsed_failure(value_at + item_at + item_i) }
         }
-        if ascii_equal(item, "close") {
+        if bytes.equal_ascii_fold(item, "close") {
           close_requested = true
         }
-        if ascii_equal(item, "keep-alive") {
+        if bytes.equal_ascii_fold(item, "keep-alive") {
           keep_alive = true
         }
         at = finish
@@ -238,7 +235,7 @@ fn field_in(head: []const u8, name: []const u8) HttpHeader {
 
 fn hex(value: u8) i16 {
   if value >= '0' && value <= '9' { return (value - '0') }
-  lower := ascii_lower(value)
+  lower := bytes.ascii_to_lower(value)
   if lower >= 'a' && lower <= 'f' { return (lower - 'a' + 10) }
   return -1
 }
@@ -322,7 +319,7 @@ fn chunk_progress(state: *ChunkProgress, input: []const u8) ScanResult {
           return ScanResult{ offset: value_at, scan: Scan.Invalid }
         }
       }
-      if ascii_equal(input[state.cursor..colon], "Content-Length") || ascii_equal(input[state.cursor..colon], "Transfer-Encoding") {
+      if bytes.equal_ascii_fold(input[state.cursor..colon], "Content-Length") || bytes.equal_ascii_fold(input[state.cursor..colon], "Transfer-Encoding") {
         return ScanResult{ offset: state.cursor, scan: Scan.Invalid }
       }
       state.cursor = end + 2
@@ -391,7 +388,7 @@ fn scan_chunked(input: []const u8, destination: []u8, write: bool) ScanResult {
             return ScanResult{ offset: value_at, scan: Scan.Invalid }
           }
         }
-        if ascii_equal(input[cursor..colon], "Content-Length") || ascii_equal(input[cursor..colon], "Transfer-Encoding") {
+        if bytes.equal_ascii_fold(input[cursor..colon], "Content-Length") || bytes.equal_ascii_fold(input[cursor..colon], "Transfer-Encoding") {
           return ScanResult{ offset: cursor, scan: Scan.Invalid }
         }
         cursor = end + 2
@@ -565,7 +562,7 @@ fn chunk_failed(reader: *ChunkReader, at: usize) parse.ParseErr {
 }
 
 fn trailer_name_byte(reader: *ChunkReader, byte: u8) {
-  lower := ascii_lower(byte)
+  lower := bytes.ascii_to_lower(byte)
   length := "content-length"
   encoding := "transfer-encoding"
   if reader.name_length >= length.len || length[reader.name_length] != lower {
@@ -601,8 +598,8 @@ pub struct Chunked { value: []u8, consumed: usize }
 // URL fails with Invalid at the offset where it went wrong.
 pub fn parse_url(input: []const u8) Url!parse.ParseErr {
   value := try urls.parse(input)
-  secure := ascii_equal(value.scheme, "https")
-  if !secure && !ascii_equal(value.scheme, "http") { fail parse.ParseErr.Invalid(0) }
+  secure := bytes.equal_ascii_fold(value.scheme, "https")
+  if !secure && !bytes.equal_ascii_fold(value.scheme, "http") { fail parse.ParseErr.Invalid(0) }
   authority_at := value.scheme.len + 3
   authority := value.authority
   if authority.len == 0 || bytes.find_byte(authority, '@') < authority.len {

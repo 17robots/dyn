@@ -1387,18 +1387,6 @@ fn h2_output(worker: *Worker, connection: *Connection, stream_index: usize, sour
   return true
 }
 
-fn header_is(name: []const u8, known: []const u8) bool {
-  if name.len != known.len { return false }
-  for i in 0..name.len {
-    byte := name[i]
-    if byte >= 'A' && byte <= 'Z' {
-      byte += 32
-    }
-    if byte != known[i] { return false }
-  }
-  return true
-}
-
 // Converts an HTTP/1.1 response head into a HEADERS frame (and
 // CONTINUATION frames past the peer's frame size).
 fn send_headers(worker: *Worker, connection: *Connection, stream_index: usize, head: []const u8, blocking: bool) bool {
@@ -1433,15 +1421,15 @@ fn send_headers(worker: *Worker, connection: *Connection, stream_index: usize, h
     for value.len > 0 && (value[0] == ' ' || value[0] == '\t') {
       value = value[1..]
     }
-    if header_is(name, "connection") || header_is(name, "keep-alive") || header_is(name, "proxy-connection") ||
-      header_is(name, "upgrade") {
+    if bytes.equal_ascii_fold(name, "connection") || bytes.equal_ascii_fold(name, "keep-alive") || bytes.equal_ascii_fold(name, "proxy-connection") ||
+      bytes.equal_ascii_fold(name, "upgrade") {
       continue
     }
-    if header_is(name, "transfer-encoding") {
+    if bytes.equal_ascii_fold(name, "transfer-encoding") {
       chunked = true
       continue
     }
-    if header_is(name, "content-length") {
+    if bytes.equal_ascii_fold(name, "content-length") {
       parsed: i64 = 0
       for byte in value {
         if byte >= '0' && byte <= '9' {

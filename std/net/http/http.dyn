@@ -27,17 +27,9 @@ fn parsed_failure(offset: usize) Parsed {
 enum Scan { Done, More, Invalid, Capacity }
 struct ScanResult { value: []u8, offset: usize, consumed: usize, count: usize, scan: Scan }
 
-fn ascii_lower(value: u8) u8 {
-  if value >= 'A' && value <= 'Z' { return value + 32 }
-  return value
-}
-
 fn starts_ascii_case(input: []const u8, at: usize, expected: []const u8) bool {
   if at > input.len || expected.len > input.len - at { return false }
-  for i in 0..expected.len {
-    if ascii_lower(input[at + i]) != ascii_lower(expected[i]) { return false }
-  }
-  return true
+  return bytes.equal_ascii_fold(input[at..at + expected.len], expected)
 }
 
 struct Decimal { value: usize, offset: usize, ok: bool }
@@ -269,7 +261,7 @@ fn frame_parsed(input: []const u8, capacity: usize, head: HttpHead) FrameResult 
   if input.len < total {
     expect := field(input, head, "Expect")
     return FrameResult{ status: FrameStatus.Incomplete, total: total,
-      expect_continue: expect.found && ascii_equal(trim_ows(expect.value), "100-continue") }
+      expect_continue: expect.found && bytes.equal_ascii_fold(trim_ows(expect.value), "100-continue") }
   }
   request := request_parts(input, head)
   if request.method.len == 0 { return FrameResult{ status: FrameStatus.Invalid } }
@@ -297,7 +289,7 @@ pub fn frame_request_decoding(input: []u8, capacity: usize) FrameResult {
     if input.len >= capacity { return FrameResult{ status: FrameStatus.Capacity } }
     expect := field(input, head, "Expect")
     return FrameResult{ status: FrameStatus.Incomplete, total: input.len + 1,
-      expect_continue: expect.found && ascii_equal(trim_ows(expect.value), "100-continue") }
+      expect_continue: expect.found && bytes.equal_ascii_fold(trim_ows(expect.value), "100-continue") }
   }
   if probe.scan != Scan.Done {
     return FrameResult{ status: FrameStatus.Invalid, offset: head.header_length + probe.offset }
@@ -332,7 +324,7 @@ pub fn frame_request_head(input: []const u8, capacity: usize) FrameResult {
   if request.method.len == 0 { return FrameResult{ status: FrameStatus.Invalid } }
   expect := field(input, head, "Expect")
   return FrameResult{ status: FrameStatus.Ready, request: request, consumed: head.header_length,
-    expect_continue: expect.found && ascii_equal(trim_ows(expect.value), "100-continue"),
+    expect_continue: expect.found && bytes.equal_ascii_fold(trim_ows(expect.value), "100-continue"),
     body_length: head.content_length, chunked: head.chunked }
 }
 

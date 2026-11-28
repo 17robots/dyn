@@ -80,7 +80,7 @@ pub fn content_type(name: []const u8) []const u8 {
   if dot == name.len || (slash != name.len && slash > dot) { return "application/octet-stream" }
   extension := name[dot + 1..]
   for item in MimeTypes {
-    if ascii_equal(item.extension, extension) { return item.content_type }
+    if bytes.equal_ascii_fold(item.extension, extension) { return item.content_type }
   }
   return "application/octet-stream"
 }
@@ -223,7 +223,7 @@ pub fn accepts_encoding(request: *const Request, coding: []const u8) bool {
     allowed := true
     if semicolon < item.len {
       parameters := trim_ows(item[semicolon + 1..])
-      if parameters.len >= 3 && ascii_lower(parameters[0]) == 'q' && parameters[1] == '=' {
+      if parameters.len >= 3 && bytes.ascii_to_lower(parameters[0]) == 'q' && parameters[1] == '=' {
         value := parameters[2..]
         allowed = false
         for byte in value {
@@ -233,7 +233,7 @@ pub fn accepts_encoding(request: *const Request, coding: []const u8) bool {
         }
       }
     }
-    if ascii_equal(name, coding) { return allowed }
+    if bytes.equal_ascii_fold(name, coding) { return allowed }
     if bytes.equal(name, "*") {
       wildcard = allowed
     }
@@ -289,7 +289,7 @@ pub fn byte_range(request: *const Request, length: usize) ByteRange!io.IoErr {
   header := find_header(request, "Range")
   if !header.found { fail .NotFound }
   value := trim_ows(header.value)
-  if value.len < 7 || !ascii_equal(value[..6], "bytes=") || bytes.find_byte(value, ',') != value.len {
+  if value.len < 7 || !bytes.equal_ascii_fold(value[..6], "bytes=") || bytes.find_byte(value, ',') != value.len {
     fail .NotFound
   }
   spec := trim_ows(value[6..])

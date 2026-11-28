@@ -64,7 +64,7 @@ pub fn respond_compressed(response: *Response, request: *const Request, body: []
 // Whether a response with these headers already names a content coding.
 fn has_coding(headers: []const Header) bool {
   for item in headers {
-    if ascii_equal(item.name, "Content-Encoding") { return true }
+    if bytes.equal_ascii_fold(item.name, "Content-Encoding") { return true }
   }
   return false
 }

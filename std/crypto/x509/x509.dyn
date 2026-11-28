@@ -148,7 +148,7 @@ fn name(encoded: der.Element) bool {
         if !utf8.valid(data) { return false }
       } else if tag == 19 {
         for byte in data {
-          c := lower(byte)
+          c := bytes.ascii_to_lower(byte)
           valid := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
           for extra in " '()+,-./:=?" {
             if byte == extra {
@@ -467,23 +467,12 @@ fn examine(encoded: []const u8) Inspected {
   if view.has_usage && (view.usage & 0x0400) != 0 && !view.ca { return failed(Reason.Malformed) }
   return Inspected{ value: view }
 }
-fn lower(c: u8) u8 {
-  if c >= 'A' && c <= 'Z' { return c + 32 }
-  return c
-}
-fn equal_name(left: []const u8, right: []const u8) bool {
-  if left.len != right.len { return false }
-  for i in 0..left.len {
-    if lower(left[i]) != lower(right[i]) { return false }
-  }
-  return true
-}
 fn dns_name(source: []const u8) bool {
   if source.len == 0 || source.len > 253 { return false }
   length: usize = 0
   previous: u8 = 0
   for byte in source {
-    c := lower(byte)
+    c := bytes.ascii_to_lower(byte)
     if c == '.' {
       if length == 0 || previous == '-' { return false }
       length = 0
@@ -507,9 +496,9 @@ fn dns_match(presented: []const u8, reference: []const u8) bool {
       first_dot += 1
     }
     if first_dot == 0 || first_dot == reference.len { return false }
-    return equal_name(suffix, reference[first_dot + 1..])
+    return bytes.equal_ascii_fold(suffix, reference[first_dot + 1..])
   }
-  return dns_name(presented) && equal_name(presented, reference)
+  return dns_name(presented) && bytes.equal_ascii_fold(presented, reference)
 }
 fn identity(view: *const View, options: Options) bool {
   if options.hostname.len == 0 && options.ip.len == 0 { return true }

@@ -97,21 +97,6 @@ fn ws_sha1_block(state: []u32, block: []const u8) {
   state[4] = ws_add32(state[4], e)
 }
 
-fn ws_equal_case(left: []const u8, right: []const u8) bool {
-  if left.len != right.len { return false }
-  for i in 0..left.len {
-    a := left[i]
-    b := right[i]
-    if a >= 'A' && a <= 'Z' {
-      a += 32
-    }
-    if b >= 'A' && b <= 'Z' {
-      b += 32
-    }
-    if a != b { return false }
-  }
-  return true
-}
 // Whether key is base64 for 16 bytes, as RFC 6455 requires.
 fn key_decodes(arena: *mem.Arena, key: []const u8) bool {
   decoded := base64.decode(arena, key) catch { return false }
@@ -176,7 +161,7 @@ pub fn validate_upgrade_request(request: []const u8) []const u8!io.IoErr {
   key := http.header(request, "Sec-WebSocket-Key") catch { fail .InvalidInput }
   scratch: [18 + mem.ArenaBufferOverhead]u8
   scratch_arena := mem.arena_from_buffer(scratch[..])
-  if !ws_equal_case(upgrade, "websocket") || !ws_equal_case(connection_header, "Upgrade") || !bytes.equal(version, "13") ||
+  if !bytes.equal_ascii_fold(upgrade, "websocket") || !bytes.equal_ascii_fold(connection_header, "Upgrade") || !bytes.equal(version, "13") ||
     !key_decodes(scratch_arena, key) { fail .InvalidInput }
   return key
 }
@@ -190,7 +175,7 @@ pub fn validate_upgrade_response(response: []const u8, key: []const u8) !io.IoEr
   accept_header := http.header(response, "Sec-WebSocket-Accept") catch { fail .InvalidInput }
   expected: [28]u8
   expected_accept := accept(expected[..], key)
-  if !ws_equal_case(upgrade, "websocket") || !ws_equal_case(connection_header, "Upgrade") || !bytes.equal(accept_header, expected_accept) {
+  if !bytes.equal_ascii_fold(upgrade, "websocket") || !bytes.equal_ascii_fold(connection_header, "Upgrade") || !bytes.equal(accept_header, expected_accept) {
     fail .InvalidInput
   }
 }

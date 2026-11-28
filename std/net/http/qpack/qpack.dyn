@@ -90,19 +90,6 @@ pub fn decode_field(section: []const u8, scratch: []u8) Field!parse.ParseErr {
 
 // ---------------------------------------------------------------- encoding
 
-fn lower(byte: u8) u8 {
-  if byte >= 'A' && byte <= 'Z' { return byte + 32 }
-  return byte
-}
-
-fn equal_folded(name: []const u8, known: []const u8) bool {
-  if name.len != known.len { return false }
-  for i in 0..name.len {
-    if lower(name[i]) != known[i] { return false }
-  }
-  return true
-}
-
 // The prefix of a section that uses no dynamic table: two zero bytes.
 pub fn encode_prefix(destination: []u8) usize {
   if destination.len < 2 { return 0 }
@@ -116,7 +103,7 @@ pub fn encode_prefix(destination: []u8) usize {
 pub fn encode_field(destination: []u8, name: []const u8, value: []const u8) usize {
   name_index := StaticCount
   for index in 0..StaticCount {
-    if !equal_folded(name, static_name(index)) { continue }
+    if !bytes.equal_ascii_fold(name, static_name(index)) { continue }
     if name_index == StaticCount {
       name_index = index
     }
