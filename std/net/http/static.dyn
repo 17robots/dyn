@@ -4,6 +4,8 @@ use files "std/fs"
 use hash "std/hash"
 use io "std/io"
 use memory "std/mem"
+use paths "std/path"
+use sorting "std/sort"
 
 // Static files served from memory: each Asset carries its bytes, a gzip
 // copy when that is smaller, a strong ETag and its content type. serve_asset
@@ -116,19 +118,10 @@ pub fn make_asset(arena: *memory.Arena, path: []const u8, body: []const u8) Asse
   return item
 }
 
-fn asset_less(left: []const u8, right: []const u8) bool {
-  shared := left.len
-  if right.len < shared {
-    shared = right.len
-  }
-  for i in 0..shared {
-    if left[i] != right[i] { return left[i] < right[i] }
-  }
-  return left.len < right.len
+fn asset_less(left: Asset, right: Asset) bool {
+  return bytes.compare(left.path, right.path) < 0
 }
 
-// Orders assets by path so find_asset can search them. load_directory
-// already returns them sorted; call this after adding assets yourself.
 // Assets from path, body pairs, such as ("app.js", #load("static/app.js")),
 // sorted for find_asset. A last path without a body is left out.
 pub fn assets_of(arena: *memory.Arena, pairs: ...[]const u8) Assets {
@@ -142,15 +135,18 @@ pub fn assets_of(arena: *memory.Arena, pairs: ...[]const u8) Assets {
   return assets
 }
 
+// Orders assets by path so find_asset can search them, in O(n log n)
+// without allocating; the order of assets with equal paths is unspecified.
+// load_directory already returns them sorted; call this after adding assets
+// yourself.
 pub fn sort_assets(assets: *Assets) {
-  for i in 1..assets.count {
-    item := assets.items[i]
-    at := i
-    for at > 0 && asset_less(item.path, assets.items[at - 1].path) {
-      assets.items[at] = assets.items[at - 1]
-      at -= 1
+  items := assets.items[..assets.count]
+  // Assets listed in order, the usual case for assets_of, need no sort.
+  for i in 1..items.len {
+    if asset_less(items[i], items[i - 1]) {
+      sorting.sort_by(items, asset_less)
+      return
     }
-    assets.items[at] = item
   }
 }
 
@@ -162,7 +158,7 @@ pub fn find_asset(assets: *const Assets, path: []const u8) *const Asset {
     middle := low + (high - low) / 2
     candidate := &assets.items[middle]
     if bytes.equal(candidate.path, path) { return candidate }
-    if asset_less(candidate.path, path) {
+    if bytes.compare(candidate.path, path) < 0 {
       low = middle + 1
     } else {
       high = middle
@@ -183,24 +179,11 @@ pub fn load_directory(arena: *memory.Arena, root: []const u8, storage: []Asset, 
   return assets
 }
 
-fn join_path(arena: *memory.Arena, left: []const u8, right: []const u8) []u8 {
-  if left.len == 0 {
-    joined := memory.push_bytes(arena, right.len)
-    _ = memory.copy(joined, right)
-    return joined
-  }
-  joined := memory.push_bytes(arena, left.len + 1 + right.len)
-  _ = memory.copy(joined[..left.len], left)
-  joined[left.len] = '/'
-  _ = memory.copy(joined[left.len + 1..], right)
-  return joined
-}
-
 fn load_tree(arena: *memory.Arena, root: []const u8, relative: []const u8, assets: *Assets, maximum: usize, depth: usize) !io.IoErr {
   if depth > 32 { fail .InvalidInput }
   directory_path := root
   if relative.len > 0 {
-    directory_path = join_path(arena, root, relative)
+    directory_path = paths.join(arena, root, relative)
   }
   listing: [4096]u8
   directory := try files.open_directory(directory_path, listing[..])
@@ -209,7 +192,7 @@ fn load_tree(arena: *memory.Arena, root: []const u8, relative: []const u8, asset
     entry := try files.directory_next(&directory)
     if directory.ended { return }
     if entry.name.len == 0 || entry.name[0] == '.' { continue }
-    child := join_path(arena, relative, entry.name)
+    child := paths.join(arena, relative, entry.name)
     if entry.kind == .Directory {
       try load_tree(arena, root, child, assets, maximum, depth + 1)
       continue
@@ -217,7 +200,7 @@ fn load_tree(arena: *memory.Arena, root: []const u8, relative: []const u8, asset
     if entry.kind != .File { continue }
     // More files than asset storage.
     if assets.count == assets.items.len { fail .Capacity }
-    path := join_path(arena, root, child)
+    path := paths.join(arena, root, child)
     // A failed read must not become an empty asset.
     contents := try files.read_all(arena, path, maximum)
     assets.items[assets.count] = make_asset(arena, child, contents)
