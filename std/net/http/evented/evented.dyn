@@ -2341,10 +2341,11 @@ pub fn upgrade(response: *http.Response, request: *const http.Request, topic: u6
   accepted := websocket.accept(accept_storage[..], key)
   if accepted.len == 0 { fail .InvalidInput }
   head_storage: [256]u8
-  head := append_text(head_storage[..], 0, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ")
-  head = append_text(head_storage[..], head.len, accepted)
-  head = append_text(head_storage[..], head.len, "\r\n\r\n")
-  if !push_bytes(connection, head) { fail .Capacity }
+  head := format.buffer(head_storage[..])
+  format.write(&head, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ")
+  format.write(&head, accepted)
+  format.write(&head, "\r\n\r\n")
+  if !push_bytes(connection, format.bytes(&head)) { fail .Capacity }
   response.started = true
   response.finished = true
   connection.mode = Mode.WebSocket
@@ -2353,13 +2354,6 @@ pub fn upgrade(response: *http.Response, request: *const http.Request, topic: u6
   connection.on_frames = websocket_frames
   connection.worker.on_deliver = deliver
   return peer_of(connection.worker, connection.index)
-}
-
-fn append_text(destination: []u8, at: usize, piece: []const u8) []u8 {
-  end := at + piece.len
-  if end > destination.len { return destination[..at] }
-  _ = mem.copy(destination[at..end], piece)
-  return destination[..end]
 }
 
 fn close_with(connection: *Connection, code: u16) {

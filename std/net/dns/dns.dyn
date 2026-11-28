@@ -79,7 +79,7 @@ fn question_matches(packet: []const u8, name: []const u8) bool {
   request := query(encoded[..], name, 0, 1)
   if request.len == 0 { return false }
   expected := read_name(request, 12, canonical[..])
-  return parsed.ok && expected.ok && same_name(storage[..parsed.length], canonical[..expected.length])
+  return parsed.ok && expected.ok && bytes.equal(storage[..parsed.length], canonical[..expected.length])
 }
 
 // An A query for name, in arena. A name that is not a valid DNS name, or that
@@ -157,13 +157,6 @@ pub fn parse_ipv6(arena: *mem.Arena, packet: []const u8, identifier: u16, name: 
   _ = try parse(packet, identifier, name, empty4, output, 28, true)
   return output
 }
-fn same_name(left: []const u8, right: []const u8) bool {
-  if left.len != right.len { return false }
-  for i in 0..left.len {
-    if left[i] != right[i] { return false }
-  }
-  return true
-}
 // Resolve the answer's canonical owner before collecting addresses. Re-scan the
 // bounded packet so records may arrive in any order without heap allocation.
 fn canonical_owner(packet: []const u8, start: usize, answers: usize, owner: []u8) Name {
@@ -187,11 +180,11 @@ fn canonical_owner(packet: []const u8, start: usize, answers: usize, owner: []u8
       length := #cast(usize, load_u16(packet, cursor + 8))
       cursor += 10
       if length > packet.len - cursor { return Name{offset: record_start} }
-      if kind == 5 && class == 1 && same_name(record_name[..parsed.length], owner[..current.length]) {
+      if kind == 5 && class == 1 && bytes.equal(record_name[..parsed.length], owner[..current.length]) {
         candidate: [254]u8
         alias := read_name(packet, cursor, candidate[..])
         if !alias.ok || alias.end != cursor + length { return Name{offset: record_start} }
-        if found && !same_name(target[..target_length], candidate[..alias.length]) {
+        if found && !bytes.equal(target[..target_length], candidate[..alias.length]) {
           return Name{offset: record_start}
         }
         target_length = alias.length
@@ -264,7 +257,7 @@ fn parse(packet: []const u8, identifier: u16, name: []const u8, addresses: []Ipv
     record_owner: [254]u8
     parsed_owner := read_name(packet, cursor, record_owner[..])
     if !parsed_owner.ok { fail .InvalidInput }
-    matches := same_name(record_owner[..parsed_owner.length], owner[..canonical.length])
+    matches := bytes.equal(record_owner[..parsed_owner.length], owner[..canonical.length])
     cursor = parsed_owner.end
     if cursor == 0 || cursor + 10 > packet.len { fail .InvalidInput }
     kind := load_u16(packet, cursor)

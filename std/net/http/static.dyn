@@ -362,10 +362,6 @@ fn range_current(request: *const Request, asset: *const Asset) bool {
   return asset.modified != 0 && parsed == asset.modified
 }
 
-fn put_decimal(destination: []u8, at: usize, value: usize) usize {
-  return append_bytes(destination, at, decimal(destination[at..], value))
-}
-
 // Answers request with asset: 304 when If-None-Match matches (or, without
 // If-None-Match, when If-Modified-Since is not older than modified); 206 for
 // a single byte range of the uncompressed bytes (416 when it starts past the
@@ -411,22 +407,18 @@ pub fn serve_asset(response: *Response, request: *const Request, asset: *const A
   outcome := range_outcome(request, asset.body.len, &wanted)
   if outcome != 1 && range_current(request, asset) {
     range_storage: [64]u8
-    at := append_bytes(range_storage[..], 0, "bytes ")
+    content_range := format.buffer(range_storage[..])
+    format.write(&content_range, "bytes ")
     if outcome == 2 {
-      at = append_bytes(range_storage[..], at, "*/")
-      at = put_decimal(range_storage[..], at, asset.body.len)
-      headers[count] = Header{ name: "Content-Range", value: range_storage[..at] }
+      format.print(&content_range, "*/{}", asset.body.len)
+      headers[count] = Header{ name: "Content-Range", value: format.bytes(&content_range) }
       count += 1
       try respond(response, "", ResponseOptions{ status: StatusRangeNotSatisfiable, content_type: asset.content_type,
         headers: headers[..count] })
       return
     }
-    at = put_decimal(range_storage[..], at, wanted.start)
-    at = append_bytes(range_storage[..], at, "-")
-    at = put_decimal(range_storage[..], at, wanted.end - 1)
-    at = append_bytes(range_storage[..], at, "/")
-    at = put_decimal(range_storage[..], at, asset.body.len)
-    headers[count] = Header{ name: "Content-Range", value: range_storage[..at] }
+    format.print(&content_range, "{}-{}/{}", wanted.start, wanted.end - 1, asset.body.len)
+    headers[count] = Header{ name: "Content-Range", value: format.bytes(&content_range) }
     count += 1
     try respond(response, asset.body[wanted.start..wanted.end], ResponseOptions{ status: StatusPartialContent,
       content_type: asset.content_type, headers: headers[..count] })

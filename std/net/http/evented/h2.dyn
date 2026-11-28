@@ -874,11 +874,6 @@ fn connection_specific(name: []const u8) bool {
 
 struct Head { length: usize, declared: i64, ok: bool, websocket: bool }
 
-fn append(destination: []u8, at: usize, piece: []const u8) usize {
-  if at + piece.len > destination.len { return destination.len + 1 }
-  return at + mem.copy(destination[at..], piece)
-}
-
 // Writes the request as an HTTP/1.1 head into destination (RFC 9113 8.3.1):
 // "METHOD path HTTP/1.1", host from :authority, then the regular fields.
 // Malformed requests (8.1.1) are not ok.
@@ -956,31 +951,32 @@ fn synthesize(fields: []const u8, destination: []u8) Head {
     if byte <= 32 || byte == 127 { return Head{} }
   }
   _ = scheme
-  used := append(destination, 0, method)
-  used = append(destination, used, " ")
-  used = append(destination, used, path)
-  used = append(destination, used, " HTTP/1.1\r\n")
+  out := format.buffer(destination)
+  format.write(&out, method)
+  format.write(&out, " ")
+  format.write(&out, path)
+  format.write(&out, " HTTP/1.1\r\n")
   if has_authority && !has_host {
-    used = append(destination, used, "host: ")
-    used = append(destination, used, authority)
-    used = append(destination, used, "\r\n")
+    format.write(&out, "host: ")
+    format.write(&out, authority)
+    format.write(&out, "\r\n")
   }
   if websocket_connect {
-    used = append(destination, used, "upgrade: websocket\r\nconnection: upgrade\r\n")
+    format.write(&out, "upgrade: websocket\r\nconnection: upgrade\r\n")
   }
   at = 0
   for at < fields.len {
     field := field_at(fields, at)
     at = field.next
     if field.name[0] == ':' { continue }
-    used = append(destination, used, field.name)
-    used = append(destination, used, ": ")
-    used = append(destination, used, field.value)
-    used = append(destination, used, "\r\n")
+    format.write(&out, field.name)
+    format.write(&out, ": ")
+    format.write(&out, field.value)
+    format.write(&out, "\r\n")
   }
-  used = append(destination, used, "\r\n")
-  if used > destination.len { return Head{} }
-  return Head{ length: used, declared: declared, ok: true, websocket: websocket_connect }
+  format.write(&out, "\r\n")
+  if format.overflowed(&out) { return Head{} }
+  return Head{ length: out.length, declared: declared, ok: true, websocket: websocket_connect }
 }
 
 // A method is a token; HTTP/2 keeps its case.
@@ -1350,8 +1346,9 @@ fn h2_output(worker: *Worker, connection: *Connection, stream_index: usize, sour
         search = 0
       }
       pool.head_used += count
-      end := find_text(pool.head[search..pool.head_used], "\r\n\r\n")
-      if end == pool.head.len + 1 {
+      window := pool.head[search..pool.head_used]
+      end := bytes.find(window, "\r\n\r\n")
+      if end == window.len {
         if pool.head_used == pool.head.len { return false }
         rest = rest[count..]
         continue
@@ -1395,14 +1392,6 @@ fn h2_output(worker: *Worker, connection: *Connection, stream_index: usize, sour
   return true
 }
 
-fn find_text(haystack: []const u8, needle: []const u8) usize {
-  if haystack.len < needle.len { return 0xffffffffffffffff }
-  for i in 0..haystack.len - needle.len + 1 {
-    if bytes.equal(haystack[i..i + needle.len], needle) { return i }
-  }
-  return 0xffffffffffffffff
-}
-
 fn header_is(name: []const u8, known: []const u8) bool {
   if name.len != known.len { return false }
   for i in 0..name.len {
@@ -1439,7 +1428,7 @@ fn send_headers(worker: *Worker, connection: *Connection, stream_index: usize, h
   chunked := false
   at := bytes.find_byte(head, '\n') + 1
   for at + 2 <= head.len && !(head[at] == '\r' && head[at + 1] == '\n') {
-    line_end := at + find_text(head[at..], "\r\n")
+    line_end := at + bytes.find(head[at..], "\r\n")
     line := head[at..line_end]
     at = line_end + 2
     colon := bytes.find_byte(line, ':')

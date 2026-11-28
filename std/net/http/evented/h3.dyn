@@ -193,25 +193,10 @@ fn h3_start(arena: *mem.Arena, worker: *Worker) !io.IoErr {
   worker.udp = descriptor
   worker.quic_listener = listener
   port := (#cast(u16, address.bytes[2]) << 8) | #cast(u16, address.bytes[3])
-  text: [16]u8
-  digits := decimal_text(text[..], port)
-  at := append_text(worker.alt_svc[..], 0, "h3=\":")
-  at = append_text(worker.alt_svc[..], at.len, digits)
-  at = append_text(worker.alt_svc[..], at.len, "\"; ma=86400")
-  worker.alt_svc_length = at.len
+  advertised := format.buffer(worker.alt_svc[..])
+  format.print(&advertised, "h3=\":{}\"; ma=86400", port)
+  worker.alt_svc_length = advertised.length
   try event.add(&worker.queue, descriptor, event.Readable, QuicToken)
-}
-
-fn decimal_text(destination: []u8, value: u64) []const u8 {
-  at := destination.len
-  number := value
-  for {
-    at -= 1
-    destination[at] = #cast(u8, '0' + number % 10)
-    number /= 10
-    if number == 0 { break }
-  }
-  return destination[at..]
 }
 
 fn h3_stop(worker: *Worker) {

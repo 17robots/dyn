@@ -1,6 +1,7 @@
 #target(pointer_bits: 64)
 
 
+use fmt "std/fmt"
 use io "std/io"
 use clock "std/time"
 
@@ -548,41 +549,21 @@ pub fn address_ip(address: *const Address) Ip {
   return result
 }
 
-fn put_decimal(destination: []u8, at: usize, value: u32) usize {
-  digits: [10]u8
-  count: usize = 0
-  rest := value
-  for true {
-    digits[count] = #cast(u8, '0' + rest % 10)
-    count += 1
-    rest /= 10
-    if rest == 0 { break }
-  }
-  position := at
-  for i in 0..count {
-    if position < destination.len {
-      destination[position] = digits[count - 1 - i]
-    }
-    position += 1
-  }
-  return position
-}
-
 // The IP as text: dotted IPv4, or IPv6 in RFC 5952 form (lowercase, the
 // longest run of zero groups as ::). Empty when destination is shorter than
 // 46 bytes or ip is empty.
 pub fn ip_text(destination: []u8, ip: Ip) []u8 {
   if destination.len < 46 || (ip.length != 4 && ip.length != 16) { return destination[..0] }
-  at: usize = 0
+  // 46 bytes fit every form, so no write below fails.
+  out := fmt.buffer(destination)
   if ip.length == 4 {
     for i in 0..4 {
       if i > 0 {
-        destination[at] = '.'
-        at += 1
+        fmt.write_byte(&out, '.')
       }
-      at = put_decimal(destination, at, ip.bytes[i])
+      fmt.write_u64(&out, ip.bytes[i])
     }
-    return destination[..at]
+    return destination[..out.length]
   }
   groups: [8]u32
   for i in 0..8 {
@@ -609,27 +590,23 @@ pub fn ip_text(destination: []u8, ip: Ip) []u8 {
   g: usize = 0
   for g < 8 {
     if g == best_start {
-      destination[at] = ':'
-      destination[at + 1] = ':'
-      at += 2
+      fmt.write(&out, "::")
       g += best_length
       continue
     }
     if g > 0 && g != best_start + best_length {
-      destination[at] = ':'
-      at += 1
+      fmt.write_byte(&out, ':')
     }
     value := groups[g]
     started := false
     for shift in 0..4 {
       nibble := (value >> #cast(u32, 12 - 4 * shift)) & 15
       if nibble != 0 || started || shift == 3 {
-        destination[at] = digits[nibble]
-        at += 1
+        fmt.write_byte(&out, digits[nibble])
         started = true
       }
     }
     g += 1
   }
-  return destination[..at]
+  return destination[..out.length]
 }

@@ -27,51 +27,44 @@ fn parsed_failure(offset: usize) Parsed {
 enum Scan { Done, More, Invalid, Capacity }
 struct ScanResult { value: []u8, offset: usize, consumed: usize, count: usize, scan: Scan }
 
-fn append_bytes(destination: []u8, offset: usize, source: []const u8) usize {
-  if offset > destination.len || source.len > destination.len - offset {
-    return destination.len + 1
-  }
-  for i in 0..source.len {
-    destination[offset + i] = source[i]
-  }
-  return offset + source.len
-}
-
-fn append_usize(destination: []u8, offset: usize, value: usize) usize {
-  digits: [20]u8
-  return append_bytes(destination, offset, decimal(digits[..], value))
-}
-
+// A request or response with Connection: close and Content-Length, at the
+// start of destination; empty when it does not fit.
 fn request_into(destination: []u8, method: []const u8, target: []const u8, host: []const u8, body: []const u8) []u8 {
-  offset := append_bytes(destination, 0, method)
-  offset = append_bytes(destination, offset, " ")
+  out := format.buffer(destination)
+  format.write(&out, method)
+  format.write(&out, " ")
   if target.len > 0 && target[0] == '?' {
-    offset = append_bytes(destination, offset, "/")
+    format.write(&out, "/")
   }
-  offset = append_bytes(destination, offset, target)
-  offset = append_bytes(destination, offset, " HTTP/1.1\r\nHost: ")
-  offset = append_bytes(destination, offset, host)
-  offset = append_bytes(destination, offset, "\r\nConnection: close\r\nContent-Length: ")
-  offset = append_usize(destination, offset, body.len)
-  offset = append_bytes(destination, offset, "\r\n\r\n")
-  offset = append_bytes(destination, offset, body)
-  if offset > destination.len { return destination[..0] }
-  return destination[..offset]
+  format.write(&out, target)
+  format.write(&out, " HTTP/1.1\r\nHost: ")
+  format.write(&out, host)
+  format.write(&out, "\r\nConnection: close\r\nContent-Length: ")
+  format.write_u64(&out, body.len)
+  format.write(&out, "\r\n\r\n")
+  format.write(&out, body)
+  return written(destination, &out)
 }
 
 fn response_into(destination: []u8, code: u16, reason: []const u8, content_type: []const u8, body: []const u8) []u8 {
-  offset := append_bytes(destination, 0, "HTTP/1.1 ")
-  offset = append_usize(destination, offset, code)
-  offset = append_bytes(destination, offset, " ")
-  offset = append_bytes(destination, offset, reason)
-  offset = append_bytes(destination, offset, "\r\nContent-Type: ")
-  offset = append_bytes(destination, offset, content_type)
-  offset = append_bytes(destination, offset, "\r\nConnection: close\r\nContent-Length: ")
-  offset = append_usize(destination, offset, body.len)
-  offset = append_bytes(destination, offset, "\r\n\r\n")
-  offset = append_bytes(destination, offset, body)
-  if offset > destination.len { return destination[..0] }
-  return destination[..offset]
+  out := format.buffer(destination)
+  format.write(&out, "HTTP/1.1 ")
+  format.write_u64(&out, code)
+  format.write(&out, " ")
+  format.write(&out, reason)
+  format.write(&out, "\r\nContent-Type: ")
+  format.write(&out, content_type)
+  format.write(&out, "\r\nConnection: close\r\nContent-Length: ")
+  format.write_u64(&out, body.len)
+  format.write(&out, "\r\n\r\n")
+  format.write(&out, body)
+  return written(destination, &out)
+}
+
+// What out wrote into destination, or nothing when a write did not fit.
+fn written(destination: []u8, out: *const format.Buffer) []u8 {
+  if format.overflowed(out) { return destination[..0] }
+  return destination[..out.length]
 }
 
 fn ascii_lower(value: u8) u8 {
@@ -964,7 +957,7 @@ fn routes_dispatch<T>(response: *Response, request: *const Request) !io.IoErr {
 pub fn serve_routes<T>(router: *Routes<T>, response: *Response, request: *const Request) !io.IoErr {
   captures: [MaxParams]Header
   allow_storage: [128]u8
-  allow_used: usize = 0
+  allow := format.buffer(allow_storage[..])
   for i in 0..router.count {
     candidate := &router.routes[i]
     count := match_captures(candidate.pattern, request.path, captures[..])
@@ -983,13 +976,13 @@ pub fn serve_routes<T>(router: *Routes<T>, response: *Response, request: *const 
       try candidate.handler(response, &matched, router.state)
       return
     }
-    if allow_used > 0 {
-      allow_used = append_bytes(allow_storage[..], allow_used, ", ")
+    if allow.length > 0 {
+      format.write(&allow, ", ")
     }
-    allow_used = append_bytes(allow_storage[..], allow_used, candidate.method)
+    format.write(&allow, candidate.method)
   }
-  if allow_used > 0 && allow_used <= allow_storage.len {
-    headers: [1]Header = [Header{ name: "Allow", value: allow_storage[..allow_used] }]
+  if allow.length > 0 && !format.overflowed(&allow) {
+    headers: [1]Header = [Header{ name: "Allow", value: format.bytes(&allow) }]
     try respond(response, "method not allowed\n", ResponseOptions{ status: StatusMethodNotAllowed,
       content_type: "text/plain; charset=utf-8", headers: headers[..] })
     return
@@ -1479,16 +1472,14 @@ fn text_valid(value: []const u8) bool {
 }
 
 enum HeadMode { Stage, Direct }
-// Stage counts every byte in used, and sets overflow once one does not fit.
-struct HeadWriter { mode: HeadMode, staging: []u8, used: usize, overflow: bool, response: *Response }
+// Stage writes into staging, which stops at the first piece that does not
+// fit; Direct writes each piece to the response.
+struct HeadWriter { mode: HeadMode, staging: format.Buffer, response: *Response }
 fn head_emit(writer: *HeadWriter, piece: []const u8) !io.IoErr {
   if writer.mode == HeadMode.Direct {
     try response_output(writer.response, piece)
-  } else if writer.overflow || piece.len > writer.staging.len - writer.used {
-    writer.overflow = true
-    writer.used += piece.len
   } else {
-    writer.used = append_bytes(writer.staging, writer.used, piece)
+    format.write(&writer.staging, piece)
   }
 }
 fn head_write(writer: *HeadWriter, options: ResponseOptions, status: u16, reason: []const u8, content_type: []const u8, body_length: usize, chunked: bool, date: []const u8) !io.IoErr {
@@ -1597,12 +1588,13 @@ fn response_send(response: *Response, options: ResponseOptions, code: u16, reaso
   staging: []u8) !io.IoErr {
   // One pass: the head goes straight into staging, and overflow says when it
   // did not fit (then it is written out directly, or refused when buffered).
-  stage := HeadWriter{ mode: HeadMode.Stage, staging: staging, response: response }
+  stage := HeadWriter{ mode: HeadMode.Stage, staging: format.buffer(staging), response: response }
   try head_write(&stage, options, code, reason, content_type, body_length, chunked && !buffered, date)
-  head_length := stage.used
+  head_length := stage.staging.length
+  overflow := format.overflowed(&stage.staging)
   if buffered {
     // The head does not fit 8 KiB.
-    if stage.overflow { fail .Capacity }
+    if overflow { fail .Capacity }
     sent_length := body_length
     if response.head_only {
       sent_length = 0
@@ -1621,12 +1613,12 @@ fn response_send(response: *Response, options: ResponseOptions, code: u16, reaso
     }
     return
   }
-  if !stage.overflow {
+  if !overflow {
     if payload.len <= staging.len - head_length {
       // Common case: head and body in one write.
-      used := append_bytes(staging, head_length, payload)
+      format.write(&stage.staging, payload)
       response.started = true
-      try response_output(response, staging[..used])
+      try response_output(response, format.bytes(&stage.staging))
       return
     }
     response.started = true
@@ -1993,11 +1985,12 @@ fn body_write(data: rawptr, source: []const u8) usize!io.IoErr {
 
 fn chunk_write(body: *Body, size: []const u8, source: []const u8, staging: []u8) !io.IoErr {
   if source.len <= staging.len - size.len - 4 {
-    used := append_bytes(staging[..], 0, size)
-    used = append_bytes(staging[..], used, "\r\n")
-    used = append_bytes(staging[..], used, source)
-    used = append_bytes(staging[..], used, "\r\n")
-    try body_output(body, staging[..used])
+    out := format.buffer(staging)
+    format.write(&out, size)
+    format.write(&out, "\r\n")
+    format.write(&out, source)
+    format.write(&out, "\r\n")
+    try body_output(body, format.bytes(&out))
   } else {
     try body_output(body, size)
     try body_output(body, "\r\n")
