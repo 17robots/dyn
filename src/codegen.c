@@ -336,7 +336,8 @@ static bool board_link_options(const DynBoard *board, BoardLink *link, DynLinkOp
     const DynBoardRegion *region = &board->regions[section->region];
     bool image = section->region == board->image_region;
     uint64_t end = fixed_stack && board->stack_region == section->region ? bottom : region->origin + region->length;
-    link->placements[i] = (DynLinkPlacement){section->name, section->align, image ? 0 : region->origin, image ? 0 : end};
+    link->placements[i] = (DynLinkPlacement){section->name, section->align, image ? 0 : region->origin, image ? 0 : end,
+                                             section->before};
   }
   options->placement_count = board->section_count;
   return true;
@@ -384,6 +385,10 @@ int dyn_link_executable_objects(const DynContext *context,
           : (release ? "dynrt_release.o" : "dynrt_start.o");
   bool nucleo = !strcmp(dyn_context_target(context)->name, "thumbv7em-none-nucleo-h753zi");
   const DynBoard *board = context->optimization ? (const DynBoard *)context->optimization->board : NULL;
+  if (!board && !strcmp(dyn_context_target(context)->name, "x86_64-none")) {
+    fprintf(stderr, "error: x86_64-none has no built-in board: link with --board FILE.dcf\n");
+    return 2;
+  }
   bool rv32_soft = !strcmp(dyn_context_target(context)->name, "riscv32-none-soft");
   bool thumb_soft = !strcmp(dyn_context_target(context)->name, "thumbv7em-none-soft");
   if (thumb_soft) runtime_name = release ? "dynrt_thumbv7em_none_soft_release.o" : "dynrt_thumbv7em_none_soft_start.o";
@@ -415,7 +420,8 @@ int dyn_link_executable_objects(const DynContext *context,
           ? (!strcmp(dyn_context_target(context)->arch, "x86_64") ? "dynrt_macos_x64_support.o" : "dynrt_macos_support.o")
       : !strcmp(dyn_context_target(context)->kernel, "none")
           ? (!strcmp(dyn_context_target(context)->arch, "riscv32") ? "dynrt_riscv32_none_support.o"
-             : !strcmp(dyn_context_target(context)->arch, "thumbv7em") ? "dynrt_thumbv7em_none_support.o" : "dynrt_riscv64_none_support.o")
+             : !strcmp(dyn_context_target(context)->arch, "thumbv7em") ? "dynrt_thumbv7em_none_support.o"
+             : !strcmp(dyn_context_target(context)->arch, "x86_64") ? "dynrt_x86_64_none_support.o" : "dynrt_riscv64_none_support.o")
       : !strcmp(dyn_context_target(context)->arch, "aarch64")
           ? "dynrt_aarch64_support.o"
           : !strcmp(dyn_context_target(context)->arch, "riscv64") ? "dynrt_riscv64_support.o" : "dynrt_support.o";

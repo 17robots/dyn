@@ -150,6 +150,17 @@ servers so they pick up the new `dyn`.
   MSRs, `lgdt`/`lidt`/`ltr`, `cli`/`sti`/`hlt`, `invlpg`, `rdtsc`, `cpuid`,
   `pause`, `swapgs`; and `switch_stack` on both. Taking their address is an
   error.
+- New target `x86_64-none`: ring 0 with no operating system, no FP or SIMD
+  registers (`float = "none"`), always with a board (`runtime = "none"`).
+  Its runtime has the hooks and panic machinery with no `syscall` and no
+  SSE; prologues check the stack against `dyn_stack_limit` (four
+  instructions), and `core/embedded/stack` covers it. `boards/limine-x86_64.dcf`
+  is an example board for a Limine kernel; `tests/limine` boots one with no
+  assembly and no linker script. Board sections take `position = "before"`
+  to precede the image (Limine reads requests only there). An `export fn`
+  entry starts on the loader's stack, so the stack limit word then starts at
+  0 until the program sets it. `fmod`/`fmodf` moved to a float-only file of
+  the runtime support.
 
 ## 0.1.0-preview.50
 

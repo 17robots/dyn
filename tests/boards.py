@@ -145,6 +145,15 @@ SCHEMA_ERRORS = [
     ('target = "riscv64-none"\nmemory = [ { name = "ram", origin = 0x80000000, length = 0x8000000 } ]\n'
      'image { region = "ram" }\nstack { region = "ram", size = 0x100000 }\nheap { }\n',
      ':5:6: error: heap: give a region or a size'),
+    ('target = "riscv64-none"\nmemory = [\n  { name = "ram", origin = 0x80000000, length = 0x7000000 }\n'
+     '  { name = "sram", origin = 0x87000000, length = 0x1000 }\n]\nimage { region = "ram" }\n'
+     'stack { region = "ram", size = 0x100000 }\n'
+     'sections = [ { name = ".far", region = "sram", position = "before", globals = ["x"] } ]\n',
+     ':8:59: error: sections[0].position: before is for the image\'s region'),
+    ('target = "riscv64-none"\nmemory = [ { name = "ram", origin = 0x80000000, length = 0x8000000 } ]\n'
+     'image { region = "ram" }\nstack { region = "ram", size = 0x100000 }\n'
+     'sections = [ { name = ".boot", functions = ["kmain"] } ]\n',
+     ':5:45: error: sections[0].functions: placing export fn functions is not supported yet'),
 ]
 
 with tempfile.TemporaryDirectory(prefix='dyn-boards-') as temporary:

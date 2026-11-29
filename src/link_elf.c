@@ -166,7 +166,7 @@ typedef struct {
   int link; /* Output whose section index goes in sh_link, or -1. */
   /* A board's output section (DynLinkPlacement): allocated, in its own
      segment, at region_start's next free address (zero: after the image). */
-  bool placed;
+  bool placed, before;
   uint64_t region_start, region_end;
 } LinkOutput;
 typedef struct {
@@ -1301,7 +1301,7 @@ static bool assign_outputs(Linker *linker) {
       return fail(linker, "out of memory%s%s", "", "");
     linker->extra[linker->extra_count++] = (LinkOutput){.name = (char *)placement->name, .type = SHT_NOBITS,
       .flags = SHF_ALLOC, .align = placement->align > 1 ? placement->align : 1, .placed = true,
-      .region_start = placement->region_start, .region_end = placement->region_end};
+      .before = placement->before, .region_start = placement->region_start, .region_end = placement->region_end};
   }
   for (size_t o = 0; o < linker->object_count; ++o) {
     LinkObject *object = linker->objects[o];
@@ -1663,6 +1663,23 @@ static size_t layout(Linker *linker, Segment *segments, uint64_t header_size) {
   static const int orders[2][3] = {{0, 1, 2}, {1, 0, 2}};
   uint64_t offset = header_size, end = linker->base, page = linker->page;
   size_t count = 0;
+  /* A board's sections placed before the image start at the base; the
+     image's own segments follow on the next page. */
+  uint64_t base = linker->base;
+  for (size_t e = 0; linker->bare && e < linker->extra_count; ++e) {
+    LinkOutput *output = &linker->extra[e];
+    if (!output->placed || !output->before || !output->count) continue;
+    uint64_t align = output->align > page ? output->align : page;
+    offset = align_up(offset, align);
+    uint64_t address = align_up(base, output->align), start = offset;
+    place(output, &offset, address - start, true);
+    uint32_t flags = 4 | (output->flags & SHF_WRITE ? 2 : 0) | (output->flags & SHF_EXEC ? 1 : 0);
+    segments[count++] = (Segment){start, address, output->type == SHT_NOBITS ? 0 : offset - start,
+                                  output->size, address, flags};
+    base = align_up(address + output->size, page);
+  }
+  end = base;
+  size_t first = count;
   for (int i = 0; i < 3; ++i) {
     int g = orders[linker->bare][i];
     bool any = g == 0 && !linker->bare;
@@ -1672,9 +1689,9 @@ static size_t layout(Linker *linker, Segment *segments, uint64_t header_size) {
     if (!any) continue;
     uint64_t start = g ? offset : 0;
     uint64_t address = g ? align_up(end, page) + (offset & (page - 1)) : linker->base;
-    if (linker->bare && !count) {
+    if (linker->bare && count == first) {
       offset = start = align_up(offset, page);
-      address = linker->base;
+      address = base;
     } else if (linker->bare) {
       start = offset;
       address = align_up(end, page) + (offset & (page - 1));
@@ -1716,11 +1733,12 @@ static size_t layout(Linker *linker, Segment *segments, uint64_t header_size) {
   uint64_t image_top = end;
   for (size_t e = 0; e < linker->extra_count; ++e) {
     LinkOutput *output = &linker->extra[e];
-    if (!output->placed || !output->count) continue;
+    if (!output->placed || output->before || !output->count) continue;
     uint64_t align = output->align > page ? output->align : page;
     uint64_t cursor = output->region_start ? output->region_start : image_top;
     for (size_t k = 0; k < e; ++k)
-      if (linker->extra[k].placed && linker->extra[k].count && linker->extra[k].region_start == output->region_start &&
+      if (linker->extra[k].placed && !linker->extra[k].before && linker->extra[k].count &&
+          linker->extra[k].region_start == output->region_start &&
           linker->extra[k].address + linker->extra[k].size > cursor)
         cursor = linker->extra[k].address + linker->extra[k].size;
     offset = align_up(offset, align);
@@ -2460,18 +2478,24 @@ static bool write_output(Linker *linker, const char *entry_name) {
                             (relro(linker) ? 1 : 0) + placed;
   uint64_t header_size = 64 + 56 * phdr_count;
   size_t segment_count = layout(linker, segments, header_size);
+  /* Segments: placed before the image, the image's own, placed after. */
+  size_t before = 0;
+  for (size_t e = 0; e < linker->extra_count; ++e) before += linker->extra[e].placed && linker->extra[e].before && linker->extra[e].count;
   size_t image_segments = segment_count - placed;
   if (linker->reserve[0].size || linker->reserve[1].size)
     linker->reserve_start = linker->reserve[0].size ? linker->reserve[0].address : linker->reserve[1].address;
-  for (size_t e = 0, s = image_segments; e < linker->extra_count; ++e) {
-    const LinkOutput *output = &linker->extra[e];
-    if (!output->placed || !output->count) continue;
-    const Segment *segment = &segments[s++];
-    uint64_t limit = output->region_start ? output->region_end : linker->image_end;
-    if (limit && (segment->address > limit || segment->memory_size > limit - segment->address))
-      return fail(linker, "placed section %s does not fit its region%s", output->name, "");
+  for (size_t pass = 0, s = 0; pass < 2; ++pass) {
+    if (pass) s = before + image_segments;
+    for (size_t e = 0; e < linker->extra_count; ++e) {
+      const LinkOutput *output = &linker->extra[e];
+      if (!output->placed || !output->count || output->before != !pass) continue;
+      const Segment *segment = &segments[s++];
+      uint64_t limit = output->region_start ? output->region_end : linker->image_end;
+      if (limit && (segment->address > limit || segment->memory_size > limit - segment->address))
+        return fail(linker, "placed section %s does not fit its region%s", output->name, "");
+    }
   }
-  for (size_t i = 0; i < image_segments; ++i) {
+  for (size_t i = before; i < before + image_segments; ++i) {
     const Segment *s = &segments[i];
     uint64_t limit = linker->data_base && (s->flags & 2) ? linker->data_end : linker->image_end;
     if (limit && (s->address > limit || s->memory_size > limit - s->address))
@@ -2480,7 +2504,7 @@ static bool write_output(Linker *linker, const char *entry_name) {
       return fail(linker, "bare-metal initialized data exceeds ROM%s%s", "", "");
   }
   plt_address = linker->outputs[OUT_PLT].address + (linker->lazy_plt ? 16 : 0);
-  define_linker_symbols(linker, segments, image_segments);
+  define_linker_symbols(linker, segments + before, image_segments);
   if (!define_board_symbols(linker)) return false;
   /* Section headers: null, allocated outputs, extras, .symtab, .strtab, .shstrtab. */
   Bytes shstrtab = {0}, symtab = {0}, strtab = {0};

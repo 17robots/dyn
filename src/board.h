@@ -24,6 +24,7 @@ typedef struct {
   char *name;
   int region; /* Index into regions; the image region when absent. */
   uint64_t align;
+  bool before; /* position = "before": ahead of the image's own sections. */
   DynBoardName *globals, *functions;
   size_t global_count, function_count;
   unsigned line, column;

@@ -3691,11 +3691,14 @@ static bool stack_limit_word(BackendContext *ctx, uint32_t *offset) {
   size_t at=align8(ctx->data_image.n);
   if (at>LIMIT-8 || !reserve(&ctx->data_image,at+8)) return false;
   memset(ctx->data_image.data+ctx->data_image.n,0,at+8-ctx->data_image.n);
-  uint64_t value=!ctx->bare_stack_checks || ctx->stack_limit_relocated ? 0 : ctx->bare_stack_limit;
+  /* An export fn entry starts on the loader's stack, which nothing describes:
+     the word starts at 0 (no limit) until the program sets it. */
+  bool loader_stack=ctx->entry_function!=SIZE_MAX;
+  uint64_t value=!ctx->bare_stack_checks || ctx->stack_limit_relocated || loader_stack ? 0 : ctx->bare_stack_limit;
   for (unsigned k=0;k<word;++k) ctx->data_image.data[at+k]=(unsigned char)(value>>(8*k));
   ctx->data_image.n=at+word;
   *offset=(uint32_t)at;
-  if (ctx->bare_stack_checks && ctx->stack_limit_relocated) {
+  if (ctx->bare_stack_checks && ctx->stack_limit_relocated && !loader_stack) {
     if (!ctx->runtime_index[RUNTIME_STACK_LIMIT_VALUE])
       ctx->runtime_index[RUNTIME_STACK_LIMIT_VALUE] = (unsigned)(ctx->runtime_base + ctx->runtime_count++);
     if (ctx->data_relocation_count==ctx->data_relocation_capacity &&

@@ -720,6 +720,15 @@ static int select_board(DynOptions *options, DynBoard *board) {
     }
   } else {
     const DynTarget *target = dyn_target_find(options->target);
+    /* x86_64-none never uses FP or SIMD registers: its runtime saves none.
+       It has no built-in board: an image needs --board. */
+    if (target && !strcmp(target->name, "x86_64-none")) {
+      options->optimization.no_float = true;
+      if ((!strcmp(options->command, "build") || !strcmp(options->command, "run")) && !options->emit_object) {
+        fprintf(stderr, "error: x86_64-none has no built-in board: give one with --board\n");
+        return 2;
+      }
+    }
     if (!target || strcmp(target->kernel, "none") || !dyn_board_default_name(target->name)) {
       if (options->runtime_mode && target && !strcmp(target->name, "x86_64-none")) {
         fprintf(stderr, "error: x86_64-none has no built-in board: give one with --board\n");
@@ -747,6 +756,11 @@ static int select_board(DynOptions *options, DynBoard *board) {
       dyn_board_free(board);
       return 2;
     }
+  }
+  if (!strcmp(board->target, "x86_64-none") && !board->no_float) {
+    fprintf(stderr, "%s: error: x86_64-none builds without floating point: set float = \"none\"\n", board->path);
+    dyn_board_free(board);
+    return 2;
   }
   if (board->no_float) options->optimization.no_float = true;
   options->optimization.board = board;

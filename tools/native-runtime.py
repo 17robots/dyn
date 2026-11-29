@@ -348,7 +348,9 @@ class Assembler:
         args = self.operands(tail[0]) if tail else []
         if line in ('rep movsb', 'rep stosb'):
             self.emit(b'\xf3\xa4' if line == 'rep movsb' else b'\xf3\xaa'); return
-        fixed = {'syscall': b'\x0f\x05', 'ud2': b'\x0f\x0b', 'ret': b'\xc3', 'retq': b'\xc3', 'cpuid': b'\x0f\xa2'}
+        fixed = {'syscall': b'\x0f\x05', 'ud2': b'\x0f\x0b', 'ret': b'\xc3', 'retq': b'\xc3', 'cpuid': b'\x0f\xa2',
+                 'cli': b'\xfa', 'sti': b'\xfb', 'hlt': b'\xf4', 'iretq': b'\x48\xcf', 'pushfq': b'\x9c',
+                 'popfq': b'\x9d', 'swapgs': b'\x0f\x01\xf8', 'pause': b'\xf3\x90', 'cld': b'\xfc'}
         if op in fixed:
             self.emit(fixed[op]); return
         suffix = op[-1] if op[-1] in 'qlb' else ''
@@ -1225,10 +1227,13 @@ def main():
     for base in ('riscv64_none', 'riscv64_none_sbi', 'riscv32_none', 'riscv32_none_soft', 'thumbv7em_none',
                  'thumbv7em_none_soft'):
         valid |= {f'dynrt_{base}_hooks.o', f'dynrt_{base}_hooks_release.o'}
-    valid |= {'dynrt_riscv64_none_sbi_start.o', 'dynrt_riscv64_none_sbi_release.o'}
+    valid |= {'dynrt_riscv64_none_sbi_start.o', 'dynrt_riscv64_none_sbi_release.o',
+              'dynrt_x86_64_none_hooks.o', 'dynrt_x86_64_none_hooks_release.o'}
     if name not in valid:
         parser.error('unknown startup runtime output: ' + name)
-    if 'nucleo_h753zi' in name:
+    if 'x86_64_none' in name:
+        target, source = 'x86_64-none', 'none_x86_64_start.S'
+    elif 'nucleo_h753zi' in name:
         target, source = 'thumbv7em-none', 'none_thumbv7em_start.S'
     elif 'thumbv7em_none_soft' in name:
         target, source = 'thumbv7em-none-soft', 'none_thumbv7em_start.S'
@@ -1269,7 +1274,7 @@ def main():
         defines.add('DYN_SHARED')
     assembler = Assembler(target).assemble(ROOT / 'runtime' / source, defines)
     assembler.assemble(ROOT / 'runtime' / ('native_memory_thumb.S' if assembler.thumb else 'native_memory_riscv64.S' if assembler.rv64 else 'native_memory_aarch64.S' if assembler.a64 else 'native_memory_x86_64.S'), defines | ({'DYN_WINDOWS'} if assembler.coff else set()) | ({'DYN_MACOS'} if assembler.macho else set()))
-    if not (assembler.thumb or assembler.rv64 or assembler.a64):
+    if not (assembler.thumb or assembler.rv64 or assembler.a64 or target == 'x86_64-none'):
         assembler.assemble(ROOT / 'runtime/native_sha256_x86_64.S', defines | ({'DYN_WINDOWS'} if assembler.coff else set()) |
                            ({'DYN_MACOS'} if assembler.macho else set()))
         assembler.assemble(ROOT / 'runtime/native_bytes_x86_64.S', defines | ({'DYN_WINDOWS'} if assembler.coff else set()) |

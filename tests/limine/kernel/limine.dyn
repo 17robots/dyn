@@ -1,0 +1,34 @@
+// Limine boot protocol requests and responses: ordinary globals, which the
+// board places in .limine_requests between the start and end markers.
+
+pub struct HhdmResponse {
+  revision: u64,
+  offset: u64,
+}
+
+pub struct HhdmRequest {
+  id: [4]u64,
+  revision: u64,
+  response: *HhdmResponse,
+}
+
+pub struct MemmapResponse {
+  revision: u64,
+  entry_count: u64,
+  entries: usize,
+}
+
+pub struct MemmapRequest {
+  id: [4]u64,
+  revision: u64,
+  response: *MemmapResponse,
+}
+
+const CommonMagic0: u64 = 0xc7b1dd30df4c8b88
+const CommonMagic1: u64 = 0x0a82e883a194f07b
+
+requests_start: [4]u64 = [0xf6b8f4b39de7d1ae, 0xfab91a6940fcb9cf, 0x785c6ed015d3e316, 0x181e920a7852b9d9]
+base_revision: [3]u64 = [0xf9562b2d5c95a6c8, 0x6a7b384944536bdc, 3]
+hhdm_request: HhdmRequest = HhdmRequest{ id: [CommonMagic0, CommonMagic1, 0x48dcf1cb8ad2b852, 0x63984e959a98244b], revision: 0, response: nil }
+memmap_request: MemmapRequest = MemmapRequest{ id: [CommonMagic0, CommonMagic1, 0x67cf3d9d378a806f, 0xe304acdfc50c3c62], revision: 0, response: nil }
+requests_end: [2]u64 = [0xadc0e0531bb10d03, 0x9572709f31764c62]

@@ -13,6 +13,10 @@ static const DynTarget targets[] = {
      "aarch64", "linux", "sysv", "none", "little", "64", true, false, false},
     {"riscv64-linux", "riscv64-unknown-linux-gnu", "/lib/ld-linux-riscv64-lp64d.so.1",
      "riscv64", "linux", "lp64d", "none", "little", "64", true, false, false},
+    /* Bare metal, x86-64 ring 0: no start runtime and no built-in board (a
+       board file gives the layout and hooks), no FP or SIMD registers. */
+    {"x86_64-none", "x86_64-unknown-none-elf", NULL, "x86_64", "none", "sysv",
+     "none", "little", "64", true, false, false},
     /* Bare metal: the QEMU virt board, machine mode, no operating system. */
     {"riscv64-none", "riscv64-unknown-none-elf", NULL, "riscv64", "none", "lp64d",
      "none", "little", "64", true, false, false},

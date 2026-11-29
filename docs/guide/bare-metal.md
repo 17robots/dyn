@@ -88,17 +88,18 @@ helpers; external C and handwritten assembly must manage their own stack use.
 Every bare-metal target reads the limit from the same word,
 `dyn_stack_limit` (the stack's bottom plus the 4 KiB headroom). On RISC-V
 the check is `auipc`, a load, an `addi` of the frame size and a branch; on
-Thumb `movw`/`movt`, a load, an `add` and `cmp`/`bhs`. The program defines
+Thumb `movw`/`movt`, a load, an `add` and `cmp`/`bhs`; on `x86_64-none` a
+RIP-relative `mov` into `r11`, an `add`, `cmp rsp, r11` and `jae` in each
+prologue (four instructions and one load). The program defines
 the word weakly in `.data` with the board's default above, so a kernel or
 runtime start file may define it instead, and a stack can sit anywhere.
 `core/embedded/stack` reads and moves it: `stack.set_bottom(address)`
 before switching to another stack (a task's kernel stack, a second hart's
 stack). There is one word per image, so harts that run at the same time
 need stacks above the smallest bottom; only the lower bound is checked.
-The module exists only on riscv64-none, riscv32-none and the thumbv7em-none
-targets: using it on any other target is a compile error, never a silent
-no-op. Hosted targets have no check and rely on guard pages; `x86_64-none`,
-when it is added, will read the same word.
+The module exists only on riscv64-none, riscv32-none, the thumbv7em-none
+targets and x86_64-none: using it on any other target is a compile error,
+never a silent no-op. Hosted targets have no check and rely on guard pages.
 
 The image needs no loader: its program headers place every segment inside RAM,
 and the ELF headers are not loaded.
@@ -224,7 +225,10 @@ The entry is either assembly or an `export fn`:
 - An `export fn` named by `entry` runs module initialization before its
   body, as `main` does, so it can be the whole program (`main` is then not
   needed). The loader must provide a stack: Limine does; OpenSBI and QEMU's
-  `-bios none` reset do not.
+  `-bios none` reset do not. Nothing describes the loader's stack, so the
+  stack limit word starts at 0 (no limit) in such a program: move to the
+  board's stack with `arch.switch_stack(__dyn_stack_top, next)` and call
+  `stack.set_bottom(__dyn_stack_bottom)` there.
 - An assembly entry sets `sp` (to `__dyn_stack_top`, say), clears `.bss` if
   the loader does not, enables the FPU unless the build is `float = "none"`,
   and calls `main`, which runs initialization. A program whose entry is
@@ -250,6 +254,40 @@ qemu-system-riscv64 -machine virt -bios default -nographic -kernel app.elf
 Both RISC-V start runtimes keep the hart id and the devicetree address the
 firmware or QEMU passes in `a0` and `a1`, as the words `dyn_boot_hart` and
 `dyn_boot_dtb` (`extern boot_dtb "dyn_boot_dtb": usize`).
+
+## x86_64-none
+
+`--target x86_64-none` is 64-bit ring 0 with no operating system. It has
+no Dyn start runtime and no built-in board: give a board with `runtime =
+"none"` and `float = "none"` (the target never uses FP or SIMD registers,
+so its runtime and the code it links save none and a kernel can leave SSE
+off). Its runtime objects are the hooks, the panic and trace machinery and
+`rep movsb`/`rep stosb` memory routines, with no `syscall` and no SSE
+(`fmod` is not built for it). Generated code has no red zone and stack checks
+on the `dyn_stack_limit` word, and `core/arch/x86_64` and
+`core/embedded/stack` work on it.
+
+`boards/limine-x86_64.dcf` is an example board for a kernel booted by
+[Limine](https://limine-bootloader.org): Limine itself is not part of Dyn.
+The kernel links at `0xffffffff80000000`, enters at `export fn entry
+"kmain"()` on Limine's stack, and its request globals go to
+`.limine_requests` at the image's start (`position = "before"`, where Limine
+looks for them). `tests/limine` is such a kernel with no assembly and no
+linker script; `tests/limine.py` boots it:
+
+```dyn
+export fn entry "kmain"() {
+  arch.switch_stack(#cast(usize, &stack_top), kernel_main)
+}
+
+fn kernel_main() {
+  stack.set_bottom(#cast(usize, &stack_bottom))
+  io.println("limine revision {}", base_revision[2] == 0)
+}
+```
+
+with `extern stack_top "__dyn_stack_top": u8` and the console and exit hooks
+on `arch.outb` to COM1 and QEMU's `isa-debug-exit` port.
 
 ## Memory
 

@@ -279,6 +279,20 @@ static void bare_stack_check(BackendContext *ctx, uint32_t bytes) {
     t32_land(ctx,enough);
     return;
   }
+  if (!ctx->rv64 && !ctx->rv32 && !ctx->a64) {
+    /* x86_64-none, in the prologue only (no flags are live there):
+       mov r11, [rip + dyn_stack_limit]; add r11, bytes; cmp rsp, r11; jae ok. */
+    CODE(0x4c, 0x8b, 0x1d); relocate(ctx, symbol, R_X86_64_PC32, -4); word(ctx, 0);
+    CODE(0x49, 0x81, 0xc3); word(ctx, bytes);
+    CODE(0x4c, 0x39, 0xdc);
+    CODE(0x73, 0x00);
+    size_t skip = ctx->text.n;
+    runtime_call(ctx, RUNTIME_STACK_OVERFLOW);
+    CODE(0x0f, 0x0b); /* ud2 if the handler returns */
+    if (ctx->text.n - skip > 127) { ctx->text.failed = true; return; }
+    ctx->text.data[skip - 1] = (unsigned char)(ctx->text.n - skip);
+    return;
+  }
   /* t1 <- dyn_stack_limit + bytes: auipc and a load through the anchor. */
   if (ctx->rv_anchor_count >= MAX_NODES) { ctx->text.failed = true; return; }
   unsigned anchor = ctx->rv_anchor_count++; ctx->rv_anchors[anchor] = (uint32_t)ctx->text.n;

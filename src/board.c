@@ -206,11 +206,24 @@ static bool board_read(const char *path, const dcf_value *root, DynBoard *b) {
     section->region = b->image_region;
     if (region->kind == DCF_STRING && (section->region = region_named(path, b, region, "sections.region")) < 0)
       return false;
+    section->before = is(dcf_get(item, "position"), "before");
+    if (section->before && section->region != b->image_region) {
+      const dcf_value *v = dcf_get(item, "position");
+      return board_error(path, v->line, v->column, "sections[%zu].position: before is for the image's region", s);
+    }
+    if (section->region == b->data_region || (b->heap_region >= 0 && section->region == b->heap_region &&
+                                              b->heap_region != b->image_region)) {
+      return board_error(path, region->line, region->column,
+                         "sections[%zu].region: the image's data and the heap start at that region's origin", s);
+    }
     if (!names(path, dcf_get(item, "globals"), &section->globals, &section->global_count) ||
         !names(path, dcf_get(item, "functions"), &section->functions, &section->function_count))
       return false;
-    if (!section->global_count && !section->function_count)
-      return board_error(path, item->line, item->column, "sections[%zu]: name globals or functions to place", s);
+    if (section->function_count)
+      return board_error(path, section->functions[0].line, section->functions[0].column,
+                         "sections[%zu].functions: placing export fn functions is not supported yet", s);
+    if (!section->global_count)
+      return board_error(path, item->line, item->column, "sections[%zu]: name the globals to place", s);
   }
   return true;
 }

@@ -1,0 +1,21 @@
+// An example board, not built in: an x86_64 kernel booted by Limine (base
+// revision 3). Limine maps the ELF in the top 2 GiB, gives the entry a
+// stack and enters it in 64-bit long mode with interrupts off; it reads the
+// requests only between its start and end markers, which the kernel's
+// globals below hold, in this order, at the image's start (where Limine 12
+// looks; after the image it ignores them). tests/limine has the kernel.
+//   dyn build kernel --board boards/limine-x86_64.dcf --output kernel.elf
+target = "x86_64-none"
+runtime = "none"
+float = "none"
+entry = "kmain"
+memory = [
+  { name = "kernel", origin = 0xffffffff80000000, length = 0x7ffff000 }
+]
+image { region = "kernel" }
+// Limine maps only the image, so the stack and the arenas are reserved in it.
+stack { size = 0x10000 }
+heap { size = 0x1000000 }
+sections = [
+  { name = ".limine_requests", position = "before", align = 8, globals = ["requests_start", "base_revision", "hhdm_request", "memmap_request", "requests_end"] }
+]

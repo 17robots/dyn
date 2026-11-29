@@ -21,11 +21,13 @@ typedef struct {
 } DynLinkValue;
 /* A board's output section: input sections of this name, kept even when
    nothing refers to them, in their own segment. region_start is zero for
-   the image's region (after the image's own segments); otherwise the
-   section starts at the region's next free address, below region_end. */
+   the image's region (after the image's own segments, or before them when
+   before is set); otherwise the section starts at the region's next free
+   address, below region_end. */
 typedef struct {
   const char *name;
   uint64_t align, region_start, region_end;
+  bool before; /* In the image's region, ahead of its own sections at base. */
 } DynLinkPlacement;
 typedef struct {
   bool shared; /* A shared library instead of an executable. */
