@@ -466,14 +466,18 @@ its own script, or pass `--linker-script`. What the compiler guarantees:
   functions; otherwise the operation is SeqCst. 64-bit cells on RISC-V32 and
   Thumb, which have no 64-bit atomic instructions, call the start runtime's
   routines. Each one turns interrupts off for its two-word access and then
-  restores the previous state (Thumb `PRIMASK`; RISC-V32 `mstatus.MIE`, or
-  `sstatus.SIE` in a supervisor runtime), so an interrupt handler that uses
-  the same cell never sees or causes a torn or lost update. They are atomic
-  on one core only: cores that share a 64-bit cell need a lock.
+  restores the previous state (Thumb `PRIMASK`, RISC-V32 `mstatus.MIE`), so
+  an interrupt handler that uses the same cell never sees or causes a torn
+  or lost update. They are atomic on one core only: cores that share a
+  64-bit cell need a lock.
 
-`projects/kernel-eval-v2` beside the compiler checkout has a riscv64
+`projects/kernel-eval-v3` beside the compiler checkout has a riscv64
 supervisor kernel on OpenSBI and an x86_64 kernel booted by Limine built
-this way.
+this way: each is `dyn build kernel --board board.dcf`, with no linker
+script; the x86_64 kernel has no assembly at all, and the riscv64 one only a
+`.incbin` of its user program. `projects/kernel-eval-v2` is the earlier
+version, with a start file, trap entry and CPU helpers in assembly and its
+own linker scripts.
 
 ## Code without floating point
 
