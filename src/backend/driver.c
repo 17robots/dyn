@@ -52,13 +52,13 @@ static double backend_timing(const DynContext *context, struct timespec *start) 
 }
 static const char *const runtime_names[] = {"dyn_panic", "dyn_trace_start", "dyn_trace_pop", "dyn_unwind_set", "dyn_unwind_link", "dyn_unwind_unlink", "dyn_unwind_continue", "fmod", "fmodf", "dyn_syscall6", "__chkstk", "dyn_check_failed",
   "dyn_rv32_divide", "dyn_rv32_multiply", "dyn_rv32_int_to_float", "dyn_rv32_float_to_int", "dyn_stack_overflow",
-  "dyn_soft_f32_add", "dyn_soft_f32_sub", "dyn_soft_f32_mul", "dyn_soft_f32_div", "dyn_soft_f32_rem", "dyn_soft_f32_eq", "dyn_soft_f32_ne", "dyn_soft_f32_lt", "dyn_soft_f32_le", "dyn_soft_f32_gt", "dyn_soft_f32_ge", "dyn_soft_f32_unordered", "dyn_soft_i64_to_f32", "dyn_soft_f32_to_i64", "dyn_soft_u64_to_f32", "dyn_soft_f32_to_u64", "dyn_soft_f64_add", "dyn_soft_f64_sub", "dyn_soft_f64_mul", "dyn_soft_f64_div", "dyn_soft_f64_rem", "dyn_soft_f64_eq", "dyn_soft_f64_ne", "dyn_soft_f64_lt", "dyn_soft_f64_le", "dyn_soft_f64_gt", "dyn_soft_f64_ge", "dyn_soft_f64_unordered", "dyn_soft_i64_to_f64", "dyn_soft_f64_to_i64", "dyn_soft_u64_to_f64", "dyn_soft_f64_to_u64", "dyn_soft_f32_to_f64", "dyn_soft_f64_to_f32"};
+  "dyn_soft_f32_add", "dyn_soft_f32_sub", "dyn_soft_f32_mul", "dyn_soft_f32_div", "dyn_soft_f32_rem", "dyn_soft_f32_eq", "dyn_soft_f32_ne", "dyn_soft_f32_lt", "dyn_soft_f32_le", "dyn_soft_f32_gt", "dyn_soft_f32_ge", "dyn_soft_f32_unordered", "dyn_soft_i64_to_f32", "dyn_soft_f32_to_i64", "dyn_soft_u64_to_f32", "dyn_soft_f32_to_u64", "dyn_soft_f64_add", "dyn_soft_f64_sub", "dyn_soft_f64_mul", "dyn_soft_f64_div", "dyn_soft_f64_rem", "dyn_soft_f64_eq", "dyn_soft_f64_ne", "dyn_soft_f64_lt", "dyn_soft_f64_le", "dyn_soft_f64_gt", "dyn_soft_f64_ge", "dyn_soft_f64_unordered", "dyn_soft_i64_to_f64", "dyn_soft_f64_to_i64", "dyn_soft_u64_to_f64", "dyn_soft_f64_to_u64", "dyn_soft_f32_to_f64", "dyn_soft_f64_to_f32", "dyn_stack_limit"};
 /* Thumb-2 names of the 32-bit helpers, in the same order. */
 static const char *const t32_runtime_names[] = {"dyn_t32_divide", "dyn_t32_multiply", "dyn_t32_int_to_float", "dyn_t32_float_to_int"};
-#define RUNTIME_COUNT 51
+#define RUNTIME_COUNT 52
 enum { RUNTIME_CHKSTK = 10, RUNTIME_CHECK_FAILED = 11, RUNTIME_RV32_DIVIDE, RUNTIME_RV32_MULTIPLY,
        RUNTIME_RV32_INT_TO_FLOAT, RUNTIME_RV32_FLOAT_TO_INT, RUNTIME_STACK_OVERFLOW,
-       RUNTIME_SOFT_F32_ADD, RUNTIME_SOFT_F32_SUB, RUNTIME_SOFT_F32_MUL, RUNTIME_SOFT_F32_DIV, RUNTIME_SOFT_F32_REM, RUNTIME_SOFT_F32_EQ, RUNTIME_SOFT_F32_NE, RUNTIME_SOFT_F32_LT, RUNTIME_SOFT_F32_LE, RUNTIME_SOFT_F32_GT, RUNTIME_SOFT_F32_GE, RUNTIME_SOFT_F32_UNORDERED, RUNTIME_SOFT_I64_TO_F32, RUNTIME_SOFT_F32_TO_I64, RUNTIME_SOFT_U64_TO_F32, RUNTIME_SOFT_F32_TO_U64, RUNTIME_SOFT_F64_ADD, RUNTIME_SOFT_F64_SUB, RUNTIME_SOFT_F64_MUL, RUNTIME_SOFT_F64_DIV, RUNTIME_SOFT_F64_REM, RUNTIME_SOFT_F64_EQ, RUNTIME_SOFT_F64_NE, RUNTIME_SOFT_F64_LT, RUNTIME_SOFT_F64_LE, RUNTIME_SOFT_F64_GT, RUNTIME_SOFT_F64_GE, RUNTIME_SOFT_F64_UNORDERED, RUNTIME_SOFT_I64_TO_F64, RUNTIME_SOFT_F64_TO_I64, RUNTIME_SOFT_U64_TO_F64, RUNTIME_SOFT_F64_TO_U64, RUNTIME_SOFT_F32_TO_F64, RUNTIME_SOFT_F64_TO_F32 };
+       RUNTIME_SOFT_F32_ADD, RUNTIME_SOFT_F32_SUB, RUNTIME_SOFT_F32_MUL, RUNTIME_SOFT_F32_DIV, RUNTIME_SOFT_F32_REM, RUNTIME_SOFT_F32_EQ, RUNTIME_SOFT_F32_NE, RUNTIME_SOFT_F32_LT, RUNTIME_SOFT_F32_LE, RUNTIME_SOFT_F32_GT, RUNTIME_SOFT_F32_GE, RUNTIME_SOFT_F32_UNORDERED, RUNTIME_SOFT_I64_TO_F32, RUNTIME_SOFT_F32_TO_I64, RUNTIME_SOFT_U64_TO_F32, RUNTIME_SOFT_F32_TO_U64, RUNTIME_SOFT_F64_ADD, RUNTIME_SOFT_F64_SUB, RUNTIME_SOFT_F64_MUL, RUNTIME_SOFT_F64_DIV, RUNTIME_SOFT_F64_REM, RUNTIME_SOFT_F64_EQ, RUNTIME_SOFT_F64_NE, RUNTIME_SOFT_F64_LT, RUNTIME_SOFT_F64_LE, RUNTIME_SOFT_F64_GT, RUNTIME_SOFT_F64_GE, RUNTIME_SOFT_F64_UNORDERED, RUNTIME_SOFT_I64_TO_F64, RUNTIME_SOFT_F64_TO_I64, RUNTIME_SOFT_U64_TO_F64, RUNTIME_SOFT_F64_TO_U64, RUNTIME_SOFT_F32_TO_F64, RUNTIME_SOFT_F64_TO_F32, RUNTIME_STACK_LIMIT };
 /* Check kinds pass to dyn_check_failed by number; runtime/support/support.dyn
    and runtime/reference_support.c name them in this order. */
 enum { GUARD_OVERFLOW, GUARD_DIVIDE, GUARD_DIVISION_OVERFLOW, GUARD_SHIFT, GUARD_FUNCTION, GUARD_NONNULL, GUARD_ALIGNED, GUARD_INDEX, GUARD_SLICE_ORDER, GUARD_SLICE_BOUNDS, GUARD_ENUM, GUARD_ENUM_TAG, GUARD_COUNT };
@@ -108,6 +108,13 @@ typedef struct {
   bool shared;
   unsigned runtime_index[RUNTIME_COUNT], stack_slots, frame_bytes, local_words;
   uint32_t bare_stack_limit; /* Includes 4 KiB headroom for bounded assembly helpers. */
+  /* RISC-V bare metal reads the limit from dyn_stack_limit, a word the
+     program defines weakly in .data with bare_stack_limit as its value (a
+     runtime or kernel may define it instead), and a context switch stores
+     the next stack's limit there. stack_limit_global is 1 + the index of a
+     foreign global the program declares under that name, or 0. */
+  bool stack_limit_variable;
+  uint32_t stack_limit_global;
   unsigned allocator_local_count, allocator_used;
   uint32_t allocator_save[4];
   unsigned loop_depth;
@@ -3319,6 +3326,17 @@ static bool suffix_functions(BackendContext *ctx, const DynIrProgram *ir) {
   return true;
 }
 #include "reachability.inc"
+/* The weak default dyn_stack_limit word in .data. */
+static bool stack_limit_word(BackendContext *ctx, uint32_t *offset) {
+  unsigned word=backend_pointer_bits/8;
+  size_t at=align8(ctx->data_image.n);
+  if (at>LIMIT-8 || !reserve(&ctx->data_image,at+8)) return false;
+  memset(ctx->data_image.data+ctx->data_image.n,0,at+8-ctx->data_image.n);
+  for (unsigned k=0;k<word;++k) ctx->data_image.data[at+k]=(unsigned char)((uint64_t)ctx->bare_stack_limit>>(8*k));
+  ctx->data_image.n=at+word;
+  *offset=(uint32_t)at;
+  return true;
+}
 
 static bool emit_object(BackendContext *ctx, const DynSource *source, const DynIrProgram *ir, const char *path) {
   ctx->active_ir=ir;
@@ -3471,7 +3489,8 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
       backend_report(ctx,"unsupported by native backend: global/function symbol collision\n"); goto done;
     }
     if (!strcmp(name,"__dyn_backend_initialize") || !strcmp(name,"__dyn_backend_initialized")) goto done;
-    for (unsigned j=0;j<RUNTIME_COUNT;++j) if (!strcmp(name,runtime_names[j])) {
+    bool limit_word=g->foreign && ctx->stack_limit_variable && (uint32_t)i+1==ctx->stack_limit_global;
+    for (unsigned j=0;j<RUNTIME_COUNT && !limit_word;++j) if (!strcmp(name,runtime_names[j])) {
       backend_report(ctx,"unsupported by native backend: reserved global symbol\n"); goto done;
     }
     size_t length=strlen(name)+1; if (length>string_limit-names) goto done;
@@ -3484,6 +3503,13 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     }
     symbols[ctx->global_symbols[i]]=(Elf64_Sym){.st_name=(Elf64_Word)names,
       .st_info=ELF64_ST_INFO(g->foreign||g->is_public?STB_GLOBAL:STB_LOCAL,STT_OBJECT),.st_shndx=g->foreign?SHN_UNDEF:ctx->global_data[i]?13:ctx->global_static[i]?11:8,.st_value=at,.st_size=size};
+    if (limit_word && !source->context.runtime_support) {
+      uint32_t offset;
+      if (!stack_limit_word(ctx,&offset)) goto done;
+      symbols[ctx->global_symbols[i]].st_info=ELF64_ST_INFO(STB_WEAK,STT_OBJECT);
+      symbols[ctx->global_symbols[i]].st_shndx=13; symbols[ctx->global_symbols[i]].st_value=offset;
+      symbols[ctx->global_symbols[i]].st_size=backend_pointer_bits/8;
+    }
     memcpy(strings+names,name,length); names+=length;
   }
   if (ctx->literals_symbol) {
@@ -3574,6 +3600,15 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     if (length > string_limit - names) goto done;
     symbols[ctx->runtime_index[i]] = (Elf64_Sym){.st_name = (Elf64_Word)names,
       .st_info = ELF64_ST_INFO(STB_GLOBAL, STT_FUNC), .st_shndx = SHN_UNDEF};
+    if (i == RUNTIME_STACK_LIMIT) {
+      symbols[ctx->runtime_index[i]].st_info = ELF64_ST_INFO(source->context.runtime_support ? STB_GLOBAL : STB_WEAK, STT_OBJECT);
+      uint32_t offset;
+      if (!source->context.runtime_support) {
+        if (!stack_limit_word(ctx, &offset)) goto done;
+        symbols[ctx->runtime_index[i]].st_shndx = 13; symbols[ctx->runtime_index[i]].st_value = offset;
+        symbols[ctx->runtime_index[i]].st_size = backend_pointer_bits / 8;
+      }
+    }
     memcpy(strings + names, runtime_name, length); names += length;
   }
   if (ctx->dwarf && !backend_dwarf_finish(ctx->dwarf,&debug)) goto done;
@@ -3829,6 +3864,11 @@ static bool object_target_mode(const DynSource *source, const DynIrProgram *ir,
     ctx->bare_stack_limit = ctx->t32
       ? (!strcmp(dyn_context_target(&source->context)->name, "thumbv7em-none-nucleo-h753zi") ? 0x20001000u : 0x20301000u)
       : 0x87f01000u;
+  ctx->stack_limit_variable = ctx->bare_stack_limit && (ctx->rv64 || ctx->rv32);
+  ctx->stack_limit_global = 0;
+  for (size_t i = 0; ctx->stack_limit_variable && i < ir->global_count; ++i)
+    if (ir->globals[i].foreign && ir->globals[i].link_name && !strcmp(ir->globals[i].link_name, "dyn_stack_limit"))
+      ctx->stack_limit_global = (uint32_t)i + 1;
   ctx->debug_mode = debug; ctx->report = report; ctx->a64 = a64; ctx->shared = shared;
   ctx->trace_table = debug && !source->context.runtime_support;
   const char *features = source->context.optimization ? source->context.optimization->features : NULL;

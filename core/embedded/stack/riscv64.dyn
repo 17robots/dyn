@@ -1,0 +1,30 @@
+#target(arch: riscv64, kernel: none)
+// The lowest address the current stack may use, for the stack checks the
+// compiler puts in every function prologue on RISC-V bare metal. A check
+// fails (dyn_stack_overflow, "stack overflow", status 104 on the stock
+// runtime) when a frame would reach below bottom + Headroom; the headroom
+// is for assembly helpers that run without checks.
+//
+// The value lives in the word dyn_stack_limit (bottom + Headroom). The
+// program defines it weakly in .data with the board's default (the last
+// MiB of the QEMU virt RAM); a runtime or kernel start file may define it
+// instead. A context switch stores the next stack's limit before switching
+// sp, from assembly or with set_bottom. There is one word per image: on
+// several harts, keep the smallest bottom of the stacks that run, or give
+// each hart the same layout. Only the lower bound is checked.
+
+extern limit_word "dyn_stack_limit": usize
+
+pub const Headroom: usize = 4096
+
+// The bottom of the stack the checks currently allow.
+pub fn bottom() usize {
+  return limit_word - Headroom
+}
+
+// Lets the checks allow frames down to bottom + Headroom. Call it before
+// switching to a new stack, or right after switching while the new frames
+// are still above the old limit.
+pub fn set_bottom(address: usize) {
+  limit_word = address + Headroom
+}

@@ -265,7 +265,23 @@ static void bare_stack_check(BackendContext *ctx, uint32_t bytes) {
     t16(ctx,0xDE00); /* UDF if a fatal handler unexpectedly returns. */
     t32_land(ctx,enough);
   } else {
-    rv_imm(ctx,6,threshold);
+    if (ctx->stack_limit_variable) {
+      /* t1 <- dyn_stack_limit + bytes: auipc and a load through the anchor. */
+      unsigned symbol;
+      if (ctx->stack_limit_global && ctx->global_symbols[ctx->stack_limit_global - 1])
+        symbol = ctx->global_symbols[ctx->stack_limit_global - 1];
+      else {
+        if (!ctx->runtime_index[RUNTIME_STACK_LIMIT])
+          ctx->runtime_index[RUNTIME_STACK_LIMIT] = (unsigned)(ctx->runtime_base + ctx->runtime_count++);
+        symbol = ctx->runtime_index[RUNTIME_STACK_LIMIT];
+      }
+      if (ctx->rv_anchor_count >= MAX_NODES) { ctx->text.failed = true; return; }
+      unsigned anchor = ctx->rv_anchor_count++; ctx->rv_anchors[anchor] = (uint32_t)ctx->text.n;
+      relocate(ctx, symbol, 23, 0); word(ctx, 6 << 7 | 0x17);            /* auipc t1, %pcrel_hi */
+      relocate(ctx, 0x80000000u | anchor, 24, 0); rv_i(ctx, 3, 6, 6, 0, ctx->rv32 ? 2 : 3); /* lw/ld t1, %pcrel_lo(t1) */
+      if (bytes < 2048) rv_i(ctx, 0x13, 6, 6, bytes, 0);
+      else { rv_imm(ctx, 7, bytes); rv_r(ctx, 0x33, 6, 6, 7, 0, 0); }
+    } else rv_imm(ctx,6,threshold);
     rv_b(ctx,2,6,7,16); /* bgeu sp,t1 past call and trap */
     runtime_call(ctx,RUNTIME_STACK_OVERFLOW);
     word(ctx,0x00100073); /* ebreak */

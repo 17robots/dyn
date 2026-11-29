@@ -60,6 +60,12 @@ servers so they pick up the new `dyn`.
   initializer code. A boot loader that scans the image (Limine requests)
   now sees the values, and there is less start-up code. COFF and Mach-O
   objects are unchanged.
+- RISC-V bare-metal stack checks compare `sp` with the word
+  `dyn_stack_limit` instead of the constant `0x87F01000`, so a stack can be
+  anywhere and a kernel can move the limit on a context switch. The program
+  defines the word weakly with the old default; a start file may define it.
+  New `core/embedded/stack` (`bottom`, `set_bottom`, `Headroom`). The check
+  is one instruction shorter.
 - `#typeof` on an `any` now also finds the element type of a boxed slice or
   pointer field. A reflective reader filling a `[]Route` field can reach
   `Route`'s `TypeInfo`; before, it got an empty `Invalid` one.

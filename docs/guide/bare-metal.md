@@ -82,6 +82,18 @@ Stack overflow prints `stack overflow` and exits with status 104 without
 running defers. The runtime reserves 4 KiB of headroom for bounded assembly
 helpers; external C and handwritten assembly must manage their own stack use.
 
+On RISC-V the check reads its limit from the word `dyn_stack_limit` (the
+stack's bottom plus the 4 KiB headroom): `auipc`, a load, an `addi` of the
+frame size and a branch, one instruction fewer than the constant it
+replaced. The program defines the word weakly in `.data` with the default
+above, so a kernel or runtime start file may define it instead, and a stack
+can sit anywhere. `core/embedded/stack` reads and moves it:
+`stack.set_bottom(address)` before switching to another stack (a task's
+kernel stack, a second hart's stack). There is one word per image, so harts
+that run at the same time need stacks above the smallest bottom; only the
+lower bound is checked. Thumb keeps its fixed limits. Hosted targets have
+no check and rely on guard pages.
+
 The image needs no loader: its program headers place every segment inside RAM,
 and the ELF headers are not loaded.
 

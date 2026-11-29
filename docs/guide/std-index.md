@@ -234,6 +234,12 @@ needs an operating system.
 - `fn store_u32(address: usize, value: u32)`
 - `fn store_u64(address: usize, value: u64)`
 
+## core/embedded/stack
+
+- `const Headroom: usize = 4096`
+- `fn bottom() usize`: The bottom of the stack the checks currently allow.
+- `fn set_bottom(address: usize)`: Lets the checks allow frames down to bottom + Headroom.
+
 ## core/embedded/timer
 
 - `struct MachineTimer { time: usize, compare: usize }`: Little-endian split 64-bit MTIME/MTIMECMP registers.
