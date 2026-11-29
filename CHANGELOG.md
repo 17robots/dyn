@@ -14,7 +14,9 @@ servers so they pick up the new `dyn`.
 
 ## Unreleased
 
-Nothing to migrate; every change below is additive or internal.
+Breaking: the std layout cleanup ([docs/migrations/0.1.0-preview.48.md](docs/migrations/0.1.0-preview.48.md)).
+Run `dyn fix` on each source directory; the `(breaking)` sections below list
+every old and new name. The first list is additive or internal.
 
 - Fix: `std/image/png` `encode` wrote every image uncompressed. It now picks a
   filter per row, as libpng does, and compresses with `std/compress/deflate` at
@@ -44,18 +46,17 @@ Nothing to migrate; every change below is additive or internal.
   that overlaps their inputs, including in place, as `std/crypto/x25519`
   always did; they rejected any overlap before.
 - `std/crypto/kdf`: `hkdf_expand` hashes the key into its HMAC pads once
-  (outputs of 64 bytes or more are 20 to 33% faster) and no longer uses
-  `scratch`, which may now be empty. The parameter stays.
+  (outputs of 64 bytes or more are 20 to 33% faster); its `scratch`
+  parameter is gone (see Crypto below).
 - `std/container/map`: `upsert` is about 20% faster on integer keys.
-- OS randomness lives in `std/crypto/random`; `std/crypto/core.secure_random`
-  still works and forwards to it. `std/embedded/mmio` (formerly `std/mmio`)
+- OS randomness lives in `std/crypto/random` (`random.fill`).
+  `std/embedded/mmio` (formerly `std/mmio`)
   functions are `pub extern` declarations of the same names and signatures.
 - New: `std/os/unix`, the one POSIX fork and exec behind `std/os/linux`
   `spawn`, `std/process` and `std/process/pty` on Linux and macOS, with `wait`,
   the wait-status readers, `send_signal`, `close_descriptor` and
-  `duplicate_above`. `std/os/linux`'s `spawn_environment`, `wait`, `exited`,
-  `exit_status`, `signaled`, `termination_signal`, `send_signal` and
-  `close_descriptor` forward to it. Prefer `std/process`.
+  `duplicate_above`; `std/os/linux`'s own copies are gone (see Os below).
+  Prefer `std/process`.
 - New: `utf16.from_utf8(destination, source)` (NUL-terminated, for Windows
   wide strings) and `utf16.to_utf8(destination, source)`; both return 0 on
   failure. `std/fs`, `std/fs/watch`, `std/process`, `std/process/pty` and
@@ -70,7 +71,7 @@ Nothing to migrate; every change below is additive or internal.
   process, pipe and Job Object imports `std/process`, `std/process/pty` and
   `std/terminal` share; `os/linux` `block_quit_signals`, `restore_signals`,
   `stack_map` and `stack_unmap`; `os/wasi` `read_raw` and `write_raw`
-  (`std/os/wasi/raw` forwards to them).
+  (which replace `std/os/wasi/raw`).
 - `std/thread/posix` builds on macOS, where its threads are `std/thread`'s
   pthreads, so `posix.spawner()` users (`evented.serve` with C libraries) build
   there. `std/testing`'s temporary paths work on macOS too.
