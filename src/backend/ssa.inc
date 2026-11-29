@@ -3688,7 +3688,7 @@ static void ssa_build(Ssa *s) {
     ssa_emit(s, SO_CALL, SC_NONE, -1, -1, -1, 1, 1);
     s->calls = true;
   }
-  if (f->is_main && ctx->initializer_symbol) {
+  if ((f->is_main || (size_t)(f - ir->functions) == ctx->entry_function) && ctx->initializer_symbol) {
     int32_t call = ssa_emit(s, SO_CALL, SC_NONE, -1, -1, -1, ctx->initializer_symbol, 0);
     (void)call;
     s->calls = true;

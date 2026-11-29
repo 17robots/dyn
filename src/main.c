@@ -1,6 +1,7 @@
 #define _XOPEN_SOURCE 700
 #define _POSIX_C_SOURCE 200809L
 #include "dyn.h"
+#include "board.h"
 #include "dyn_compact.h"
 #include "ir.h"
 #include "ir_dump.h"
@@ -704,6 +705,55 @@ static bool harness_discover_and_append(const DynContext *context, DynSources *s
   return true;
 }
 
+/* Bare metal: the --board file, or the target's built-in board, with
+   --runtime applied. A board names the target when --target is absent and
+   must agree with it otherwise; float = "none" means --no-float. */
+static int select_board(DynOptions *options, DynBoard *board) {
+  if (options->board_path) {
+    if (!dyn_board_load(options->board_path, board)) return 2;
+    if (!options->target_set) options->target = board->target;
+    else if (strcmp(options->target, board->target)) {
+      fprintf(stderr, "%s: error: the board is for %s, not --target %s\n", options->board_path, board->target,
+              options->target);
+      dyn_board_free(board);
+      return 2;
+    }
+  } else {
+    const DynTarget *target = dyn_target_find(options->target);
+    if (!target || strcmp(target->kernel, "none") || !dyn_board_default_name(target->name)) {
+      if (options->runtime_mode && target && !strcmp(target->name, "x86_64-none")) {
+        fprintf(stderr, "error: x86_64-none has no built-in board: give one with --board\n");
+        return 2;
+      }
+      if ((options->runtime_mode || options->linker_script) && (!target || strcmp(target->kernel, "none"))) {
+        fprintf(stderr, "error: %s applies to bare-metal targets only\n", options->runtime_mode ? "--runtime" : "--linker-script");
+        return 2;
+      }
+      options->optimization.linker_script = options->linker_script;
+      return 0;
+    }
+    if (!dyn_board_default(target->name, board)) return 2;
+  }
+  if (options->runtime_mode) {
+    board->runtime_none = !strcmp(options->runtime_mode, "none");
+    if (!board->runtime_none && strcmp(board->entry, "_start")) {
+      fprintf(stderr, "%s: error: --runtime dyn starts at the runtime's _start, not the board's entry %s\n",
+              board->path, board->entry);
+      dyn_board_free(board);
+      return 2;
+    }
+    if (!board->runtime_none && !strcmp(board->target, "x86_64-none")) {
+      fprintf(stderr, "error: x86_64-none has no Dyn start runtime: use --runtime none\n");
+      dyn_board_free(board);
+      return 2;
+    }
+  }
+  if (board->no_float) options->optimization.no_float = true;
+  options->optimization.board = board;
+  options->optimization.linker_script = options->linker_script;
+  return 0;
+}
+
 static int execute_command(DynOptions *options, const char *compiler) {
   DynWork work = {.remaining = options->max_work};
   unsigned vet_findings = 0;
@@ -712,10 +762,14 @@ static int execute_command(DynOptions *options, const char *compiler) {
   /* --no-float selects #target(float: none) files, such as the scalar
      search routines instead of the SSE ones. */
   static DynTarget no_float_target;
+  static DynBoard board;
+  int board_status = select_board(options, &board);
+  if (board_status) return board_status;
   const DynTarget *selected_target = dyn_target_find(options->target);
-  if (selected_target && options->optimization.no_float) {
+  if (selected_target && (options->optimization.no_float || (options->optimization.board && board.supervisor))) {
     no_float_target = *selected_target;
-    no_float_target.no_float = true;
+    no_float_target.no_float = options->optimization.no_float;
+    no_float_target.supervisor = options->optimization.board && board.supervisor;
     selected_target = &no_float_target;
   }
   DynContext context = {.diagnostic = options->fix_pass ? silent_diagnostic : NULL, .work = options->max_work ? &work : NULL, .target = selected_target, .optimization = &options->optimization, .runtime_support = options->runtime_support, .json_diagnostics = options->json_diagnostics, .vet = vet, .vet_unsafe = options->vet_unsafe, .vet_findings = &vet_findings, .vet_casts = vet ? &vet_casts : NULL, .timings = options->timings, .strict_syntax = true};

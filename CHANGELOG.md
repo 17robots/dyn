@@ -118,6 +118,30 @@ servers so they pick up the new `dyn`.
   with the FPU off. `tests/no-float.py` missed it because `llvm-objdump`
   prints those instructions as `<unknown>` without the extension list; it
   now names the extensions and rejects unknown instructions.
+- `dyn build --board FILE.dcf`: a board file (DCF, checked against the
+  shipped `boards/board.schema.dcf`, errors at `file:line:column` with the
+  key path) gives a bare-metal image's target, memory regions, image
+  address, stack (`check = "global"` or `"off"`), arena heap and output
+  sections for named globals (`globals = ["requests_start",
+  "./mm.root_table"]`, kept even when unused). The built-in linker lays the
+  image out from it and defines `__dyn_stack_top`, `__dyn_heap_start`,
+  `__dyn_region_<name>_start` and the rest, so no linker script is needed;
+  `--linker-script FILE` links with `ld.lld -T` instead. Without `--board`
+  each target uses its built-in board, the same text as `boards/qemu-virt-
+  riscv64.dcf`, `qemu-virt-riscv32.dcf` or `qemu-mps2-an500.dcf`: the same
+  layout as before, now with a size check that the image fits below the
+  stack. The start runtimes read the stack and arena bounds from those
+  symbols. `#target(privilege: ...)` is new (`user`, `machine`,
+  `supervisor`). The DCF C SDK is vendored in `vendor/dcf`.
+- `runtime = "none"` (or `--runtime none`): no Dyn start code; the image
+  starts at the board's `entry`, assembly or an `export fn` (which then
+  initializes the globals itself, so `main` is optional), and the console,
+  exit and panic go through `export fn`s named `dyn_hook_console_write`,
+  `dyn_hook_exit` and `dyn_hook_panic`, each with a weak default.
+  `privilege = "supervisor"` selects a riscv64 runtime on `sstatus`/`stvec`
+  for kernels under OpenSBI (`boards/qemu-virt-riscv64-sbi.dcf`, entered at
+  `0x80200000`). The RISC-V start runtimes keep the boot hart id and
+  devicetree address in `dyn_boot_hart` and `dyn_boot_dtb`.
 
 ## 0.1.0-preview.50
 

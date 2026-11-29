@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "dyn_load.h"
 #include "dyn.h"
+#include "board.h"
 #include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
@@ -260,6 +261,14 @@ static uint64_t optimization_key(uint64_t hash, const DynOptions *options) {
   hash = hash_bytes(hash, &o->check_lifetimes, sizeof(o->check_lifetimes));
   hash = hash_bytes(hash, &o->race, sizeof(o->race));
   hash = hash_bytes(hash, &o->no_float, sizeof(o->no_float));
+  /* The board decides placement, stack checks and the link layout. */
+  uint64_t board = o->board ? ((const DynBoard *)o->board)->hash : 0;
+  bool runtime_none = o->board && ((const DynBoard *)o->board)->runtime_none;
+  hash = hash_bytes(hash, &board, sizeof(board));
+  hash = hash_bytes(hash, &runtime_none, sizeof(runtime_none));
+  const char *script = options->linker_script ? options->linker_script : "";
+  hash = hash_bytes(hash, script, strlen(script) + 1);
+  if (options->linker_script) hash = hash_file(hash, options->linker_script);
   hash = hash_bytes(hash, &o->linked_symbol_count, sizeof(o->linked_symbol_count));
   for (size_t i = 0; i < o->linked_symbol_count; ++i)
     hash = hash_bytes(hash, o->linked_symbols[i], strlen(o->linked_symbols[i]) + 1);

@@ -1,0 +1,12 @@
+// QEMU virt, RV64GC, supervisor mode under OpenSBI (QEMU's -bios default),
+// which occupies the first 2 MiB of RAM and enters the image there:
+//   qemu-system-riscv64 -machine virt -bios default -nographic -kernel app.elf
+// The runtime uses sstatus/stvec; core/embedded's timer is the SBI timer.
+target = "riscv64-none"
+privilege = "supervisor"
+memory = [
+  { name = "ram", origin = 0x80200000, length = 0x7e00000 }
+]
+image { region = "ram" }
+stack { region = "ram", size = 0x100000 }
+heap { region = "ram" }

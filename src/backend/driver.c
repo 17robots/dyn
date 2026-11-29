@@ -5,6 +5,7 @@
 #include "dyn_timing.h"
 #include "elf64.h"
 #include "elf_class.h"
+#include "board.h"
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -52,13 +53,14 @@ static double backend_timing(const DynContext *context, struct timespec *start) 
 }
 static const char *const runtime_names[] = {"dyn_panic", "dyn_trace_start", "dyn_trace_pop", "dyn_unwind_set", "dyn_unwind_link", "dyn_unwind_unlink", "dyn_unwind_continue", "fmod", "fmodf", "dyn_syscall6", "__chkstk", "dyn_check_failed",
   "dyn_rv32_divide", "dyn_rv32_multiply", "dyn_rv32_int_to_float", "dyn_rv32_float_to_int", "dyn_stack_overflow",
-  "dyn_soft_f32_add", "dyn_soft_f32_sub", "dyn_soft_f32_mul", "dyn_soft_f32_div", "dyn_soft_f32_rem", "dyn_soft_f32_eq", "dyn_soft_f32_ne", "dyn_soft_f32_lt", "dyn_soft_f32_le", "dyn_soft_f32_gt", "dyn_soft_f32_ge", "dyn_soft_f32_unordered", "dyn_soft_i64_to_f32", "dyn_soft_f32_to_i64", "dyn_soft_u64_to_f32", "dyn_soft_f32_to_u64", "dyn_soft_f64_add", "dyn_soft_f64_sub", "dyn_soft_f64_mul", "dyn_soft_f64_div", "dyn_soft_f64_rem", "dyn_soft_f64_eq", "dyn_soft_f64_ne", "dyn_soft_f64_lt", "dyn_soft_f64_le", "dyn_soft_f64_gt", "dyn_soft_f64_ge", "dyn_soft_f64_unordered", "dyn_soft_i64_to_f64", "dyn_soft_f64_to_i64", "dyn_soft_u64_to_f64", "dyn_soft_f64_to_u64", "dyn_soft_f32_to_f64", "dyn_soft_f64_to_f32", "dyn_stack_limit"};
+  "dyn_soft_f32_add", "dyn_soft_f32_sub", "dyn_soft_f32_mul", "dyn_soft_f32_div", "dyn_soft_f32_rem", "dyn_soft_f32_eq", "dyn_soft_f32_ne", "dyn_soft_f32_lt", "dyn_soft_f32_le", "dyn_soft_f32_gt", "dyn_soft_f32_ge", "dyn_soft_f32_unordered", "dyn_soft_i64_to_f32", "dyn_soft_f32_to_i64", "dyn_soft_u64_to_f32", "dyn_soft_f32_to_u64", "dyn_soft_f64_add", "dyn_soft_f64_sub", "dyn_soft_f64_mul", "dyn_soft_f64_div", "dyn_soft_f64_rem", "dyn_soft_f64_eq", "dyn_soft_f64_ne", "dyn_soft_f64_lt", "dyn_soft_f64_le", "dyn_soft_f64_gt", "dyn_soft_f64_ge", "dyn_soft_f64_unordered", "dyn_soft_i64_to_f64", "dyn_soft_f64_to_i64", "dyn_soft_u64_to_f64", "dyn_soft_f64_to_u64", "dyn_soft_f32_to_f64", "dyn_soft_f64_to_f32", "dyn_stack_limit", "__dyn_stack_limit"};
 /* Thumb-2 names of the 32-bit helpers, in the same order. */
 static const char *const t32_runtime_names[] = {"dyn_t32_divide", "dyn_t32_multiply", "dyn_t32_int_to_float", "dyn_t32_float_to_int"};
-#define RUNTIME_COUNT 52
+#define RUNTIME_COUNT 53
 enum { RUNTIME_CHKSTK = 10, RUNTIME_CHECK_FAILED = 11, RUNTIME_RV32_DIVIDE, RUNTIME_RV32_MULTIPLY,
        RUNTIME_RV32_INT_TO_FLOAT, RUNTIME_RV32_FLOAT_TO_INT, RUNTIME_STACK_OVERFLOW,
-       RUNTIME_SOFT_F32_ADD, RUNTIME_SOFT_F32_SUB, RUNTIME_SOFT_F32_MUL, RUNTIME_SOFT_F32_DIV, RUNTIME_SOFT_F32_REM, RUNTIME_SOFT_F32_EQ, RUNTIME_SOFT_F32_NE, RUNTIME_SOFT_F32_LT, RUNTIME_SOFT_F32_LE, RUNTIME_SOFT_F32_GT, RUNTIME_SOFT_F32_GE, RUNTIME_SOFT_F32_UNORDERED, RUNTIME_SOFT_I64_TO_F32, RUNTIME_SOFT_F32_TO_I64, RUNTIME_SOFT_U64_TO_F32, RUNTIME_SOFT_F32_TO_U64, RUNTIME_SOFT_F64_ADD, RUNTIME_SOFT_F64_SUB, RUNTIME_SOFT_F64_MUL, RUNTIME_SOFT_F64_DIV, RUNTIME_SOFT_F64_REM, RUNTIME_SOFT_F64_EQ, RUNTIME_SOFT_F64_NE, RUNTIME_SOFT_F64_LT, RUNTIME_SOFT_F64_LE, RUNTIME_SOFT_F64_GT, RUNTIME_SOFT_F64_GE, RUNTIME_SOFT_F64_UNORDERED, RUNTIME_SOFT_I64_TO_F64, RUNTIME_SOFT_F64_TO_I64, RUNTIME_SOFT_U64_TO_F64, RUNTIME_SOFT_F64_TO_U64, RUNTIME_SOFT_F32_TO_F64, RUNTIME_SOFT_F64_TO_F32, RUNTIME_STACK_LIMIT };
+       RUNTIME_SOFT_F32_ADD, RUNTIME_SOFT_F32_SUB, RUNTIME_SOFT_F32_MUL, RUNTIME_SOFT_F32_DIV, RUNTIME_SOFT_F32_REM, RUNTIME_SOFT_F32_EQ, RUNTIME_SOFT_F32_NE, RUNTIME_SOFT_F32_LT, RUNTIME_SOFT_F32_LE, RUNTIME_SOFT_F32_GT, RUNTIME_SOFT_F32_GE, RUNTIME_SOFT_F32_UNORDERED, RUNTIME_SOFT_I64_TO_F32, RUNTIME_SOFT_F32_TO_I64, RUNTIME_SOFT_U64_TO_F32, RUNTIME_SOFT_F32_TO_U64, RUNTIME_SOFT_F64_ADD, RUNTIME_SOFT_F64_SUB, RUNTIME_SOFT_F64_MUL, RUNTIME_SOFT_F64_DIV, RUNTIME_SOFT_F64_REM, RUNTIME_SOFT_F64_EQ, RUNTIME_SOFT_F64_NE, RUNTIME_SOFT_F64_LT, RUNTIME_SOFT_F64_LE, RUNTIME_SOFT_F64_GT, RUNTIME_SOFT_F64_GE, RUNTIME_SOFT_F64_UNORDERED, RUNTIME_SOFT_I64_TO_F64, RUNTIME_SOFT_F64_TO_I64, RUNTIME_SOFT_U64_TO_F64, RUNTIME_SOFT_F64_TO_U64, RUNTIME_SOFT_F32_TO_F64, RUNTIME_SOFT_F64_TO_F32, RUNTIME_STACK_LIMIT,
+       RUNTIME_STACK_LIMIT_VALUE };
 /* Check kinds pass to dyn_check_failed by number; runtime/support/support.dyn
    and runtime/reference_support.c name them in this order. */
 enum { GUARD_OVERFLOW, GUARD_DIVIDE, GUARD_DIVISION_OVERFLOW, GUARD_SHIFT, GUARD_FUNCTION, GUARD_NONNULL, GUARD_ALIGNED, GUARD_INDEX, GUARD_SLICE_ORDER, GUARD_SLICE_BOUNDS, GUARD_ENUM, GUARD_ENUM_TAG, GUARD_COUNT };
@@ -81,6 +83,24 @@ typedef struct {
   Elf64_Rela *data_relocations;
   size_t data_relocation_count, data_relocation_capacity;
   bool *global_data;
+  /* A board's sections (DynBoardSection) for the program's own globals:
+     global_placed[i] is 1 + the section global i goes to, or 0. Each section
+     keeps its bytes and relocations like .data, and is NOBITS when no global
+     in it has a constant initializer. index is its ELF section. */
+  unsigned char *global_placed;
+  /* Runtime "none": the export fn the board enters at, which initializes
+     the program's globals first as main does; or SIZE_MAX. */
+  size_t entry_function;
+  struct {
+    const char *name;
+    Bytes image;
+    Elf64_Rela *relocations;
+    size_t relocation_count, relocation_capacity;
+    bool data;
+    unsigned index;
+    uint32_t align, name_offset;
+  } placed[64];
+  unsigned placed_count;
   /* Per function or global, sized for the program by object_target_mode:
      symbol_capacity is the larger count plus two (the initializer and the
      DLL entry). */
@@ -114,8 +134,12 @@ typedef struct {
      bare_stack_limit is the board's default bottom plus 4 KiB headroom for
      bounded assembly helpers, or 0 on hosted targets, which have no check.
      stack_limit_global is 1 + the index of a foreign global the program
-     declares under that name, or 0. */
-  uint32_t bare_stack_limit;
+     declares under that name, or 0. The board decides the rest:
+     bare_stack_checks is false for stack.check = "off" (the word then
+     starts at 0), and a stack reserved in the image, whose bottom only the
+     linker knows, starts the word at the symbol __dyn_stack_limit. */
+  uint64_t bare_stack_limit;
+  bool bare_stack_checks, stack_limit_relocated;
   /* --no-float: no FP/SIMD register in generated code (copies and zero
      fills use integer registers, no vector loops). */
   bool no_float;
@@ -3174,13 +3198,14 @@ static bool function(BackendContext *ctx, const DynSource *source, const DynIrPr
   }
   if (ctx->rv64 || ctx->rv32) rv_i(ctx,0x13,2,2,128,0);
   if (ctx->t32) t32_release_bank(ctx);
-  if (ctx->trace_table && f->is_main) trace_start_call(ctx);
+  bool entry = f->is_main || (size_t)(f - ir->functions) == ctx->entry_function;
+  if (ctx->trace_table && entry) trace_start_call(ctx);
   if (ctx->dwarf) {
     const char *path; unsigned line,column;
     dyn_location_get(locations,source,f->source_offset,&path,&line,&column);
     if (!backend_dwarf_line(ctx->dwarf,ctx->text.n,path,line,column,true)) return false;
   }
-  if (f->is_main && ctx->initializer_symbol) isa_call_symbol(ctx, ctx->initializer_symbol);
+  if (entry && ctx->initializer_symbol) isa_call_symbol(ctx, ctx->initializer_symbol);
   bool falls;
   if (!block(ctx, ir, f, f->body_start, f->body_count, 0, &falls) || ctx->stack_slots) return false;
   if (falls) { if (f->return_type != DYN_TYPE_VOID) return false; if (f->is_main) isa_zero(ctx, R_A); return_value(ctx,f->is_main?DYN_TYPE_I32:f->return_type); }
@@ -3594,9 +3619,120 @@ static bool stack_limit_word(BackendContext *ctx, uint32_t *offset) {
   size_t at=align8(ctx->data_image.n);
   if (at>LIMIT-8 || !reserve(&ctx->data_image,at+8)) return false;
   memset(ctx->data_image.data+ctx->data_image.n,0,at+8-ctx->data_image.n);
-  for (unsigned k=0;k<word;++k) ctx->data_image.data[at+k]=(unsigned char)((uint64_t)ctx->bare_stack_limit>>(8*k));
+  uint64_t value=!ctx->bare_stack_checks || ctx->stack_limit_relocated ? 0 : ctx->bare_stack_limit;
+  for (unsigned k=0;k<word;++k) ctx->data_image.data[at+k]=(unsigned char)(value>>(8*k));
   ctx->data_image.n=at+word;
   *offset=(uint32_t)at;
+  if (ctx->bare_stack_checks && ctx->stack_limit_relocated) {
+    if (!ctx->runtime_index[RUNTIME_STACK_LIMIT_VALUE])
+      ctx->runtime_index[RUNTIME_STACK_LIMIT_VALUE] = (unsigned)(ctx->runtime_base + ctx->runtime_count++);
+    if (ctx->data_relocation_count==ctx->data_relocation_capacity &&
+        !grow_relocations(&ctx->data_relocations,&ctx->data_relocation_capacity)) return false;
+    ctx->data_relocations[ctx->data_relocation_count++]=(Elf64_Rela){.r_offset=at,
+      .r_info=ELF64_R_INFO(ctx->runtime_index[RUNTIME_STACK_LIMIT_VALUE],ctx->t32?2:ctx->rv32?1:ctx->rv64?2:ctx->a64?R_AARCH64_ABS64:R_X86_64_64)};
+  }
+  return true;
+}
+
+/* A board's name for a global: its name in the main module, else the
+   module's import path, a dot and the name ("./mm.root_table"), which is
+   the module rewrite's dyn_m<hex path>_name (src/module_rewrite.c symbol). */
+static void board_global_symbol(const char *qualified, char *out, size_t capacity) {
+  const char *dot = strrchr(qualified, '.');
+  if (!dot || dot == qualified || capacity < 8) {
+    snprintf(out, capacity, "%s", qualified);
+    return;
+  }
+  static const char digits[] = "0123456789abcdef";
+  size_t used = 0;
+  memcpy(out, "dyn_m", 5);
+  used = 5;
+  for (const char *c = qualified; c < dot && used + 3 < capacity; ++c) {
+    out[used++] = digits[(unsigned char)*c >> 4];
+    out[used++] = digits[(unsigned char)*c & 15];
+  }
+  snprintf(out + used, capacity - used, "_%s", dot + 1);
+}
+/* Finds each global a board places; reports the board's position for a
+   name the program does not define. */
+static bool board_placement(BackendContext *ctx, const DynSource *source, const DynIrProgram *ir) {
+  const DynBoard *board = source->context.optimization ? (const DynBoard *)source->context.optimization->board : NULL;
+  if (!board || source->context.runtime_support || !board->section_count) return true;
+  if (board->section_count > 64) return false;
+  ctx->global_placed = calloc(ir->global_count ? ir->global_count : 1, 1);
+  if (!ctx->global_placed) return false;
+  bool ok = true;
+  for (size_t k = 0; k < board->section_count; ++k) {
+    const DynBoardSection *section = &board->sections[k];
+    ctx->placed[k].name = section->name;
+    ctx->placed[k].align = section->align > 8 ? (uint32_t)section->align : 8;
+    for (size_t n = 0; n < section->global_count; ++n) {
+      char symbol[512];
+      board_global_symbol(section->globals[n].text, symbol, sizeof(symbol));
+      size_t found = ir->global_count;
+      for (size_t i = 0; i < ir->global_count && found == ir->global_count; ++i)
+        if (!ir->globals[i].foreign && ir->globals[i].name && !strcmp(ir->globals[i].name, symbol)) found = i;
+      const char *problem = found == ir->global_count ? "the program has no global named %s"
+                            : ir->globals[found].is_const ? "%s is a const; only variables are placed"
+                            : ctx->global_placed[found] ? "%s is placed twice" : NULL;
+      if (problem) {
+        char message[640];
+        snprintf(message, sizeof(message), problem, section->globals[n].text);
+        fprintf(stderr, "%s:%u:%u: error: sections[%zu].globals: %s\n", board->path, section->globals[n].line,
+                section->globals[n].column, k, message);
+        ok = false;
+        continue;
+      }
+      ctx->global_placed[found] = (unsigned char)(k + 1);
+    }
+  }
+  ctx->placed_count = (unsigned)board->section_count;
+  return ok;
+}
+/* Lays the placed globals out in board order: constant initializers as
+   .data does, the rest zeroed (their initializer code still runs). */
+static bool placed_storage(BackendContext *ctx, const DynSource *source, const DynIrProgram *ir) {
+  const DynBoard *board = source->context.optimization ? (const DynBoard *)source->context.optimization->board : NULL;
+  for (unsigned k = 0; ctx->global_placed && k < ctx->placed_count; ++k) {
+    const DynBoardSection *section = &board->sections[k];
+    for (size_t n = 0; n < section->global_count; ++n) {
+      char symbol[512];
+      board_global_symbol(section->globals[n].text, symbol, sizeof(symbol));
+      size_t i = 0;
+      while (i < ir->global_count && (ir->globals[i].foreign || !ir->globals[i].name || strcmp(ir->globals[i].name, symbol))) ++i;
+      if (i == ir->global_count || !ctx->global_live[i]) continue;
+      const DynIrGlobal *g = &ir->globals[i];
+      uint32_t size, alignment;
+      if (!layout(ir, g->type, &size, &alignment, 0)) return false;
+      /* constant_value builds into constants_data: swap the section in. */
+      Bytes swap_bytes = ctx->constants_data; ctx->constants_data = ctx->placed[k].image; ctx->placed[k].image = swap_bytes;
+      Elf64_Rela *swap_relocations = ctx->constant_relocations; ctx->constant_relocations = ctx->placed[k].relocations; ctx->placed[k].relocations = swap_relocations;
+      size_t swap_count = ctx->constant_relocation_count; ctx->constant_relocation_count = ctx->placed[k].relocation_count; ctx->placed[k].relocation_count = swap_count;
+      size_t swap_capacity = ctx->constant_relocation_capacity; ctx->constant_relocation_capacity = ctx->placed[k].relocation_capacity; ctx->placed[k].relocation_capacity = swap_capacity;
+      size_t previous = ctx->constants_data.n, at = align_global(previous, g->type, size), rodata = ctx->rodata.n;
+      size_t relocations = ctx->constant_relocation_count;
+      bool room = at <= LIMIT && size <= LIMIT - at && reserve(&ctx->constants_data, at + size);
+      if (room) {
+        memset(ctx->constants_data.data + previous, 0, at + size - previous);
+        ctx->constants_data.n = at + size;
+        ctx->constant_offsets[i] = (uint32_t)at;
+        if (g->initializer != DYN_NO_EXPR && constant_value(ctx, ir, g->type, g->initializer, (uint32_t)at, 0)) {
+          ctx->global_static[i] = ctx->global_data[i] = true;
+          ctx->placed[k].data = true;
+        } else {
+          memset(ctx->constants_data.data + at, 0, size);
+          ctx->rodata.n = rodata;
+          ctx->constant_relocation_count = relocations;
+        }
+      }
+      swap_bytes = ctx->constants_data; ctx->constants_data = ctx->placed[k].image; ctx->placed[k].image = swap_bytes;
+      swap_relocations = ctx->constant_relocations; ctx->constant_relocations = ctx->placed[k].relocations; ctx->placed[k].relocations = swap_relocations;
+      swap_count = ctx->constant_relocation_count; ctx->constant_relocation_count = ctx->placed[k].relocation_count; ctx->placed[k].relocation_count = swap_count;
+      swap_capacity = ctx->constant_relocation_capacity; ctx->constant_relocation_capacity = ctx->placed[k].relocation_capacity; ctx->placed[k].relocation_capacity = swap_capacity;
+      if (!room) return false;
+      if (alignment > ctx->placed[k].align) ctx->placed[k].align = alignment;
+    }
+  }
   return true;
 }
 
@@ -3610,6 +3746,12 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
   if ((ctx->debug_mode || ctx->dwarf) && !dyn_location_build(&locations, source)) return false;
   ctx->debug_source=source; ctx->debug_locations=&locations;
   if (!suffix_functions(ctx, ir)) { dyn_location_free(&locations); return false; }
+  if (!board_placement(ctx, source, ir)) { dyn_location_free(&locations); return false; }
+  ctx->entry_function = SIZE_MAX;
+  const DynBoard *entry_board = source->context.optimization ? (const DynBoard *)source->context.optimization->board : NULL;
+  for (size_t i = 0; entry_board && entry_board->runtime_none && !source->context.runtime_support && i < ir->function_count; ++i)
+    if (ir->functions[i].exported && ir->functions[i].link_name && !strcmp(ir->functions[i].link_name, entry_board->entry))
+      ctx->entry_function = i;
   if (!reachable_functions(ctx, source, ir)) { dyn_location_free(&locations); return false; }
   /* Runtime functions emitted in place get no symbol: nothing calls them. */
   for (size_t i=0;i<ir->function_count;++i) {
@@ -3644,6 +3786,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
   for (size_t i=0;i<ir->global_count;++i) {
     const DynIrGlobal *g=&ir->globals[i];
     if (!ctx->global_live[i] || g->is_const || g->foreign || g->initializer==DYN_NO_EXPR) continue;
+    if (ctx->global_placed && ctx->global_placed[i]) continue;
     uint32_t size,a; if (!layout(ir,g->type,&size,&a,0)) { dyn_location_free(&locations); return false; }
     Bytes swap_bytes=ctx->constants_data; ctx->constants_data=ctx->data_image; ctx->data_image=swap_bytes;
     Elf64_Rela *swap_relocations=ctx->constant_relocations; ctx->constant_relocations=ctx->data_relocations; ctx->data_relocations=swap_relocations;
@@ -3665,12 +3808,26 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     swap_capacity=ctx->constant_relocation_capacity; ctx->constant_relocation_capacity=ctx->data_relocation_capacity; ctx->data_relocation_capacity=swap_capacity;
     if (!room) { dyn_location_free(&locations); return false; }
   }
+  if (!placed_storage(ctx, source, ir)) { dyn_location_free(&locations); return false; }
   bool literals = constant_literals(ctx, ir);
   free(ctx->expression_live); ctx->expression_live = NULL;
   if (!literals) { dyn_location_free(&locations); return false; }
   for (size_t i=0;i<ir->global_count;++i) if (ctx->global_live[i] && !ir->globals[i].foreign && !ctx->global_static[i] && ir->globals[i].initializer!=DYN_NO_EXPR) {
     ctx->initializer_symbol=(unsigned)ctx->runtime_base++;
     ctx->initializer_flag_symbol=(unsigned)ctx->runtime_base++; break;
+  }
+  /* Runtime "none": main or an export fn entry runs initialization; with
+     neither, globals that need it would silently stay zero. */
+  if (ctx->initializer_symbol && entry_board && entry_board->runtime_none && ctx->entry_function == SIZE_MAX &&
+      !source->context.runtime_support) {
+    bool has_main = false;
+    for (size_t i=0;i<ir->function_count;++i) has_main |= ir->functions[i].is_main && ctx->function_live[i];
+    if (!has_main) {
+      fprintf(stderr, "%s: error: runtime \"none\": globals need initialization at run time, but the board's entry %s is not "
+              "an export fn and the program has no main; enter at an export fn, or call main from the entry\n",
+              entry_board->path, entry_board->entry);
+      dyn_location_free(&locations); return false;
+    }
   }
   if (ctx->shared && (ctx->win64 || ctx->winarm64) && !source->context.runtime_support) {
     for (size_t i=0;i<ir->function_count;++i) {
@@ -3713,6 +3870,12 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
   if (next!=ctx->runtime_base) { dyn_location_free(&locations); return false; }
   for (size_t i=0;i<ctx->constant_relocation_count+ctx->data_relocation_count;++i) {
     Elf64_Rela *r=i<ctx->constant_relocation_count?&ctx->constant_relocations[i]:&ctx->data_relocations[i-ctx->constant_relocation_count];
+    unsigned symbol=(unsigned)ELF64_R_SYM(r->r_info);
+    if (symbol>=next || !remap[symbol]) { dyn_location_free(&locations); return false; }
+    r->r_info=ELF64_R_INFO(remap[symbol],ELF64_R_TYPE(r->r_info));
+  }
+  for (unsigned k=0;k<ctx->placed_count;++k) for (size_t i=0;i<ctx->placed[k].relocation_count;++i) {
+    Elf64_Rela *r=&ctx->placed[k].relocations[i];
     unsigned symbol=(unsigned)ELF64_R_SYM(r->r_info);
     if (symbol>=next || !remap[symbol]) { dyn_location_free(&locations); return false; }
     r->r_info=ELF64_R_INFO(remap[symbol],ELF64_R_TYPE(r->r_info));
@@ -3764,14 +3927,16 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     }
     size_t length=strlen(name)+1; if (length>string_limit-names) goto done;
     size_t at=0;
-    if (ctx->global_static[i]) at=ctx->constant_offsets[i];
+    unsigned placed=ctx->global_placed && !g->foreign ? ctx->global_placed[i] : 0;
+    if (placed) at=ctx->constant_offsets[i];
+    else if (ctx->global_static[i]) at=ctx->constant_offsets[i];
     else if (!g->foreign) {
       at=align_global(ctx->globals_data.n,g->type,size); if (at>LIMIT || size>LIMIT-at) goto done;
       /* Mutable globals begin zeroed; initializer code supplies their values. */
       ctx->globals_data.n=at+size;
     }
     symbols[ctx->global_symbols[i]]=(Elf64_Sym){.st_name=(Elf64_Word)names,
-      .st_info=ELF64_ST_INFO(g->foreign||g->is_public?STB_GLOBAL:STB_LOCAL,STT_OBJECT),.st_shndx=g->foreign?SHN_UNDEF:ctx->global_data[i]?13:ctx->global_static[i]?11:8,.st_value=at,.st_size=size};
+      .st_info=ELF64_ST_INFO(g->foreign||g->is_public?STB_GLOBAL:STB_LOCAL,STT_OBJECT),.st_shndx=g->foreign?SHN_UNDEF:placed?(Elf64_Half)(ctx->dwarf?23+2*(placed-1):15+2*(placed-1)):ctx->global_data[i]?13:ctx->global_static[i]?11:8,.st_value=at,.st_size=size};
     if (limit_word && !source->context.runtime_support) {
       uint32_t offset;
       if (!stack_limit_word(ctx,&offset)) goto done;
@@ -3863,6 +4028,11 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
       .st_info=ELF64_ST_INFO(STB_GLOBAL,STT_FUNC),.st_shndx=1,.st_value=begin,.st_size=ctx->text.n-begin};
     memcpy(strings+names,name,length); names+=length;
   }
+  /* The runtime support object's checks read the word too, so a program
+     whose own code has none (stack.check = "off") still defines it. */
+  if (ctx->bare_stack_limit && !source->context.runtime_support && !ctx->runtime_index[RUNTIME_STACK_LIMIT] &&
+      !(ctx->stack_limit_global && ctx->global_symbols[ctx->stack_limit_global - 1]))
+    ctx->runtime_index[RUNTIME_STACK_LIMIT] = (unsigned)(ctx->runtime_base + ctx->runtime_count++);
   for (unsigned i = 0; i < RUNTIME_COUNT; ++i) if (ctx->runtime_index[i]) {
     const char *runtime_name = ctx->t32 && i >= RUNTIME_RV32_DIVIDE && i <= RUNTIME_RV32_FLOAT_TO_INT ? t32_runtime_names[i-RUNTIME_RV32_DIVIDE] : runtime_names[i];
     size_t length = strlen(runtime_name) + 1;
@@ -3889,9 +4059,9 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     memcpy(grown,symbols,first*sizeof(*symbols));
     for(unsigned i=0;i<n;++i)grown[first+i]=(Elf64_Sym){.st_info=ELF64_ST_INFO(STB_LOCAL,STT_NOTYPE),.st_shndx=1,.st_value=ctx->rv_anchors[i]};
     memcpy(grown+first+n,symbols+first,(count-first)*sizeof(*symbols));free(symbols);symbols=grown;
-    for(unsigned group=0;group<3;++group) {
-      Elf64_Rela *items=group==2?ctx->data_relocations:group?ctx->constant_relocations:ctx->relocations;
-      size_t total=group==2?ctx->data_relocation_count:group?ctx->constant_relocation_count:ctx->relocation_count;
+    for(unsigned group=0;group<3+ctx->placed_count;++group) {
+      Elf64_Rela *items=group>=3?ctx->placed[group-3].relocations:group==2?ctx->data_relocations:group?ctx->constant_relocations:ctx->relocations;
+      size_t total=group>=3?ctx->placed[group-3].relocation_count:group==2?ctx->data_relocation_count:group?ctx->constant_relocation_count:ctx->relocation_count;
       for(size_t i=0;i<total;++i) {unsigned symbol=(unsigned)ELF64_R_SYM(items[i].r_info);
         symbol=symbol&0x80000000u?first+(symbol&0x7fffffffu):symbol>=first?symbol+n:symbol;
         items[i].r_info=ELF64_R_INFO(symbol,ELF64_R_TYPE(items[i].r_info));
@@ -3937,7 +4107,21 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
   /* Keep the extra terminator after .bss so later section-name offsets stay fixed. */
   size_t debug_name=sizeof("\0.text\0.rodata\0.rela.text\0.symtab\0.strtab\0.shstrtab\0.note.GNU-stack\0.bss\0\0.init_array\0.rela.init_array\0.data.rel.ro\0.rela.data.rel.ro\0.data\0.rela.data\0")-1;
   const char section_names[] = "\0.text\0.rodata\0.rela.text\0.symtab\0.strtab\0.shstrtab\0.note.GNU-stack\0.bss\0\0.init_array\0.rela.init_array\0.data.rel.ro\0.rela.data.rel.ro\0.data\0.rela.data\0" ".debug_info\0.rela.debug_info\0.debug_abbrev\0.rela.debug_abbrev\0.debug_line\0.rela.debug_line\0.debug_frame\0.rela.debug_frame\0";
-  uint16_t shnum = split_text ? (uint16_t)(15 + 2 * split_count) : (uint16_t)(ctx->dwarf ? 23 : 15);
+  uint16_t shnum = split_text ? (uint16_t)(15 + 2 * split_count) : (uint16_t)((ctx->dwarf ? 23 : 15) + 2 * ctx->placed_count);
+  /* Section names: the fixed ones, then each placed section and its .rela. */
+  size_t names_size = sizeof(section_names);
+  for (unsigned k = 0; k < ctx->placed_count; ++k) names_size += 2 * strlen(ctx->placed[k].name) + 7;
+  char *shstr = malloc(names_size);
+  if (!shstr) goto done;
+  memcpy(shstr, section_names, sizeof(section_names));
+  for (unsigned k = 0, at = sizeof(section_names); k < ctx->placed_count; ++k) {
+    size_t length = strlen(ctx->placed[k].name);
+    ctx->placed[k].name_offset = at;
+    memcpy(shstr + at, ctx->placed[k].name, length + 1);
+    memcpy(shstr + at + length + 1, ".rela", 5);
+    memcpy(shstr + at + length + 6, ctx->placed[k].name, length + 1);
+    at += (unsigned)(2 * length + 7);
+  }
   Elf64_Ehdr h = {.e_ident = {0x7f,'E','L','F',ELFCLASS64,ELFDATA2LSB,EV_CURRENT},
     .e_type = ET_REL, .e_machine = ctx->t32 ? 40 /* EM_ARM */ : ctx->rv64 || ctx->rv32 ? 243 : ctx->a64 ? EM_AARCH64 : EM_X86_64,
     .e_flags=ctx->t32 ? 0x05000400 /* EABI 5, hard float */ : ctx->rv64 || ctx->rv32?4:0, .e_version = EV_CURRENT,
@@ -3946,7 +4130,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
   if (ctx->t32 && ctx->soft_float) h.e_flags = (h.e_flags & ~0x400u) | 0x200u; /* ARM soft-float PCS; retain EABI version. */
   if (ctx->rv32 && ctx->soft_float) h.e_flags &= ~6u; /* Clear only EF_RISCV_FLOAT_ABI. */
   Elf64_Shdr *sh = calloc(shnum, sizeof(*sh));
-  if (!sh) goto done;
+  if (!sh) { free(shstr); goto done; }
   size_t symbytes = (ctx->runtime_base + ctx->runtime_count) * sizeof(*symbols);
   size_t relbytes = split_text ? 0 : ctx->relocation_count * sizeof(*ctx->relocations);
   size_t main_text_size = split_text ? 0 : ctx->text.n;
@@ -3965,12 +4149,12 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
   sh[5] = (Elf64_Shdr){.sh_name=34, .sh_type=SHT_STRTAB,
     .sh_offset=sh[4].sh_offset+symbytes, .sh_size=names, .sh_addralign=1};
   sh[6] = (Elf64_Shdr){.sh_name=42, .sh_type=SHT_STRTAB,
-    .sh_offset=sh[5].sh_offset+names, .sh_size=sizeof(section_names), .sh_addralign=1};
+    .sh_offset=sh[5].sh_offset+names, .sh_size=names_size, .sh_addralign=1};
   sh[7] = (Elf64_Shdr){.sh_name=52, .sh_type=SHT_PROGBITS, .sh_addralign=1};
   /* The linker must preserve preferred global storage alignment, including
      after ELF32 conversion. Object offsets alone do not align section bases. */
   sh[8]=(Elf64_Shdr){.sh_name=68,.sh_type=SHT_NOBITS,.sh_flags=SHF_ALLOC|SHF_WRITE,
-    .sh_offset=(sh[6].sh_offset+sizeof(section_names)+15)&~(size_t)15,.sh_size=ctx->globals_data.n,.sh_addralign=16};
+    .sh_offset=(sh[6].sh_offset+names_size+15)&~(size_t)15,.sh_size=ctx->globals_data.n,.sh_addralign=16};
   unsigned init_word=backend_pointer_bits/8;
   sh[9]=(Elf64_Shdr){.sh_name=74,.sh_type=SHT_INIT_ARRAY,.sh_flags=SHF_ALLOC|SHF_WRITE,
     .sh_offset=sh[8].sh_offset,.sh_size=ctx->initializer_symbol?init_word:0,.sh_addralign=init_word,.sh_entsize=init_word};
@@ -4016,16 +4200,33 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
       .sh_offset=cursor,.sh_size=count*sizeof(Elf64_Rela),.sh_link=4,.sh_info=section,.sh_addralign=8,.sh_entsize=sizeof(Elf64_Rela)};
     debug_name+=strlen(section_names+debug_name)+1; cursor+=sh[section+1].sh_size;
   }
+  for (unsigned k=0;k<ctx->placed_count;++k) {
+    unsigned section=(ctx->dwarf?23:15)+2*k;
+    cursor=(cursor+15)&~(size_t)15;
+    sh[section]=(Elf64_Shdr){.sh_name=ctx->placed[k].name_offset,.sh_type=ctx->placed[k].data?SHT_PROGBITS:SHT_NOBITS,
+      .sh_flags=SHF_ALLOC|SHF_WRITE,.sh_offset=cursor,.sh_size=ctx->placed[k].image.n,.sh_addralign=ctx->placed[k].align};
+    if (ctx->placed[k].data) cursor=align8(cursor+ctx->placed[k].image.n);
+    sh[section+1]=(Elf64_Shdr){.sh_name=ctx->placed[k].name_offset+(Elf64_Word)strlen(ctx->placed[k].name)+1,.sh_type=SHT_RELA,
+      .sh_offset=cursor,.sh_size=ctx->placed[k].relocation_count*sizeof(Elf64_Rela),.sh_link=4,.sh_info=section,
+      .sh_addralign=8,.sh_entsize=sizeof(Elf64_Rela)};
+    cursor+=sh[section+1].sh_size;
+  }
   h.e_shoff=align8(cursor);
   size_t shbytes=h.e_shnum*sizeof(*sh),total=h.e_shoff+shbytes;
   unsigned char *data = calloc(total, 1);
-  if (!data) { free(sh); goto done; }
+  if (!data) { free(sh); free(shstr); goto done; }
   memcpy(data, &h, sizeof(h));
   if (main_text_size) memcpy(data+sh[1].sh_offset, ctx->text.data, main_text_size);
   if (ctx->rodata.n) memcpy(data+sh[2].sh_offset, ctx->rodata.data, ctx->rodata.n);
   if (relbytes) memcpy(data+sh[3].sh_offset, ctx->relocations, relbytes);
   memcpy(data+sh[4].sh_offset, symbols, symbytes); memcpy(data+sh[5].sh_offset, strings, names);
-  memcpy(data+sh[6].sh_offset, section_names, sizeof(section_names));
+  memcpy(data+sh[6].sh_offset, shstr, names_size);
+  free(shstr);
+  for (unsigned k=0;k<ctx->placed_count;++k) {
+    unsigned section=(ctx->dwarf?23:15)+2*k;
+    if (ctx->placed[k].data && ctx->placed[k].image.n) memcpy(data+sh[section].sh_offset,ctx->placed[k].image.data,ctx->placed[k].image.n);
+    if (sh[section+1].sh_size) memcpy(data+sh[section+1].sh_offset,ctx->placed[k].relocations,sh[section+1].sh_size);
+  }
   if (ctx->initializer_symbol) {
     Elf64_Rela init={.r_info=ELF64_R_INFO(ctx->initializer_symbol,ctx->t32?2:ctx->rv32?1:ctx->rv64?2:ctx->a64?R_AARCH64_ABS64:R_X86_64_64)};
     memcpy(data+sh[10].sh_offset,&init,sizeof(init));
@@ -4129,10 +4330,19 @@ static bool object_target_mode(const DynSource *source, const DynIrProgram *ir,
   backend_pointer_bits=ctx->rv32 || ctx->t32?32:64;
   backend_rv_variadic=false;
   backend_winarm_variadic=false;
-  if (!strcmp(dyn_context_target(&source->context)->kernel, "none"))
-    ctx->bare_stack_limit = ctx->t32
-      ? (!strcmp(dyn_context_target(&source->context)->name, "thumbv7em-none-nucleo-h753zi") ? 0x20001000u : 0x20301000u)
-      : 0x87f01000u;
+  if (!strcmp(dyn_context_target(&source->context)->kernel, "none")) {
+    /* The board's stack bottom plus the headroom; the NUCLEO profile has no
+       board and keeps its fixed DTCM stack. */
+    const DynBoard *board = source->context.optimization ? (const DynBoard *)source->context.optimization->board : NULL;
+    uint64_t bottom = 0, top = 0;
+    ctx->bare_stack_limit = 0x20001000u;
+    ctx->bare_stack_checks = true;
+    if (board) {
+      ctx->bare_stack_checks = board->stack_check;
+      if (dyn_board_stack_range(board, &bottom, &top)) ctx->bare_stack_limit = bottom + DYN_BOARD_STACK_HEADROOM;
+      else ctx->stack_limit_relocated = true;
+    }
+  }
   ctx->no_float = source->context.optimization && source->context.optimization->no_float;
   ctx->stack_limit_global = 0;
   for (size_t i = 0; ctx->bare_stack_limit && i < ir->global_count; ++i)
@@ -4183,6 +4393,8 @@ static bool object_target_mode(const DynSource *source, const DynIrProgram *ir,
   free(ctx->dwarf_types);
   free(ctx->text.data); free(ctx->rodata.data); free(ctx->globals_data.data); free(ctx->constants_data.data);
   free(ctx->data_image.data); free(ctx->data_relocations);
+  for (unsigned k=0;k<ctx->placed_count;++k) { free(ctx->placed[k].image.data); free(ctx->placed[k].relocations); }
+  free(ctx->global_placed);
   free(ctx->strings);
   free(ctx->relocations); free(ctx->constant_relocations);
   free(ctx->trace_rows); free(ctx->trace_functions); free(ctx->trace_names);

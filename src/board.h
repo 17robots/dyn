@@ -1,0 +1,72 @@
+#ifndef DYN_BOARD_H
+#define DYN_BOARD_H
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* A board file (docs/guide/bare-metal.md "Board files"): where a bare-metal
+   image runs. It is a DCF document checked against boards/board.schema.dcf
+   (embedded from src/boards.inc), so defaults are filled in and errors name
+   the file, line, column and key path. Every bare-metal build has one: the
+   --board file, or the target's built-in board, which is the same text as
+   the shipped boards/<name>.dcf. */
+enum { DYN_BOARD_READ = 1, DYN_BOARD_WRITE = 2, DYN_BOARD_EXECUTE = 4 };
+typedef struct {
+  char *name;
+  uint64_t origin, length;
+  unsigned access;
+} DynBoardRegion;
+typedef struct {
+  char *text;
+  unsigned line, column;
+} DynBoardName;
+typedef struct {
+  char *name;
+  int region; /* Index into regions; the image region when absent. */
+  uint64_t align;
+  DynBoardName *globals, *functions;
+  size_t global_count, function_count;
+  unsigned line, column;
+} DynBoardSection;
+typedef struct DynBoardTag {
+  char *path; /* The file, or "<built-in NAME>". */
+  char *target;
+  bool supervisor, runtime_none, no_float, stack_check;
+  char *entry;
+  DynBoardRegion *regions;
+  size_t region_count;
+  int image_region, data_region; /* data_region is -1 without a separate one. */
+  uint64_t image_address;
+  int stack_region; /* -1: reserved in the image's .bss. */
+  uint64_t stack_size;
+  bool has_heap;
+  int heap_region; /* -1: reserved in the image's .bss. */
+  uint64_t heap_size; /* 0 with a region: all of its free part. */
+  DynBoardSection *sections;
+  size_t section_count;
+  uint64_t hash; /* Of the text, for build caches. */
+} DynBoard;
+
+/* Reads, checks and resolves a board file; on failure prints
+   "path:line:column: error: ..." and returns false. */
+bool dyn_board_load(const char *path, DynBoard *board);
+bool dyn_board_parse(const char *path, const char *text, size_t length, DynBoard *board);
+/* The built-in board of a bare-metal target, or NULL (x86_64-none has none). */
+bool dyn_board_default(const char *target, DynBoard *board);
+const char *dyn_board_default_name(const char *target);
+void dyn_board_free(DynBoard *board);
+/* Stack checks keep this much below the limit word for bounded runtime and
+   assembly helpers. */
+enum { DYN_BOARD_STACK_HEADROOM = 4096 };
+/* The stack's [bottom, top) when it lives in a region (known before the
+   link): the region's last stack.size bytes. False for a stack reserved in
+   the image. Inline: the code generator and linker use it without the
+   loader. */
+static inline bool dyn_board_stack_range(const DynBoard *board, uint64_t *bottom, uint64_t *top) {
+  if (board->stack_region < 0) return false;
+  const DynBoardRegion *region = &board->regions[board->stack_region];
+  *top = region->origin + region->length;
+  *bottom = *top - board->stack_size;
+  return true;
+}
+#endif

@@ -2,6 +2,7 @@ typedef struct {
   const DynIrProgram *ir;
   bool *live;
   bool *globals; /* optional: when set, only referenced globals are live */
+  const unsigned char *kept_globals; /* optional: nonzero entries are roots (a board's placed globals) */
   unsigned char *expressions, *statements;
   unsigned char *case_arms; /* optional: when set, dead `case any` arms stay 0 */
   uint32_t *queue;
@@ -208,7 +209,8 @@ static bool reachable_collect(Reachability *p, bool public_roots, bool all_roots
   for (size_t i = 0; ok && i < ir->global_count; ++i) {
     const DynIrGlobal *g = &ir->globals[i];
     if (!p->globals) ok = reachable_expression(p, g->initializer, 0);
-    else if (all_roots || (public_roots && g->is_public) || g->foreign || initializer_effects(ir, g->initializer, 0))
+    else if (all_roots || (public_roots && g->is_public) || g->foreign || (p->kept_globals && p->kept_globals[i]) ||
+             initializer_effects(ir, g->initializer, 0))
       ok = reachable_global(p, i, 0);
   }
   size_t at = 0;

@@ -99,7 +99,12 @@ NATIVE_STARTUPS = [
     'dynrt_nucleo_h753zi_start.o', 'dynrt_nucleo_h753zi_release.o',
     'dynrt_aarch64_start.o', 'dynrt_aarch64_release.o', 'dynrt_aarch64_shared.o',
     'dynrt_windows_start.o', 'dynrt_windows_shared.o', 'dynrt_windows_arm64_start.o', 'dynrt_windows_arm64_shared.o',
-    'dynrt_macos_start.o', 'dynrt_macos_shared.o', 'dynrt_macos_x64_start.o', 'dynrt_macos_x64_shared.o']
+    'dynrt_macos_start.o', 'dynrt_macos_shared.o', 'dynrt_macos_x64_start.o', 'dynrt_macos_x64_shared.o',
+    'dynrt_riscv64_none_sbi_start.o', 'dynrt_riscv64_none_sbi_release.o']
+# Runtime "none" (a board's runtime = "none"): hooks instead of a start file.
+BARE_HOOKS = [f'dynrt_{base}_hooks{suffix}.o' for base in ('riscv64_none', 'riscv64_none_sbi', 'riscv32_none',
+              'riscv32_none_soft', 'thumbv7em_none', 'thumbv7em_none_soft') for suffix in ('', '_release')]
+NATIVE_STARTUPS += BARE_HOOKS
 for name in NATIVE_STARTUPS:
     add(name, [COMPILER/'tools/native-runtime.py', *sorted(COMPILER.glob('runtime/*.S'))],
         [sys.executable, COMPILER/'tools/native-runtime.py', '--output', BUILD/name])
@@ -201,6 +206,7 @@ ALL += ['dynrt_riscv64_none_start.o', 'dynrt_riscv64_none_release.o', 'dynrt_ris
         'dynrt_nucleo_h753zi_support.o', 'dynrt_thumbv7em_none_support.o']
 ALL += ['dynrt_riscv32_none_soft_start.o', 'dynrt_riscv32_none_soft_release.o', 'dynrt_riscv32_none_soft_support.o']
 ALL += ['dynrt_thumbv7em_none_soft_start.o', 'dynrt_thumbv7em_none_soft_release.o', 'dynrt_thumbv7em_none_soft_support.o']
+ALL += ['dynrt_riscv64_none_sbi_start.o', 'dynrt_riscv64_none_sbi_release.o', *BARE_HOOKS]
 HOST = ['dyn-release', *WASM_RUNTIME, *NATIVE_STARTUPS, *NATIVE_SUPPORT]
 if sys.platform == 'win32':
     for name, (inputs, command) in artifacts.items():

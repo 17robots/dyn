@@ -86,11 +86,17 @@ class Assembler:
             offset = len(self.current.data)
         self.current.relocs.append((offset, name, kind, addend))
 
-    def preprocess(self, path, defines):
+    def preprocess(self, path, defines, macros=None):
+        # #define NAME text replaces NAME as a whole word in later lines.
+        macros = {} if macros is None else macros
         active = [True]
         result = []
         for line in path.read_text().splitlines():
             text = line.strip()
+            match = re.match(r'#define\s+(\w+)\s+(.*)', text)
+            if match and active[-1]:
+                macros[match[1]] = match[2].split('//', 1)[0].strip()
+                continue
             match = re.match(r'#(ifdef|ifndef)\s+(\w+)', text)
             if match:
                 yes = match[2] in defines
@@ -102,9 +108,12 @@ class Assembler:
             elif active[-1]:
                 match = re.match(r'#include "(.*?)"', text)
                 if match:
-                    result.extend(self.preprocess(path.parent / match[1], defines))
+                    result.extend(self.preprocess(path.parent / match[1], defines, macros))
                 elif not text.startswith('#'):
-                    result.append(line.split('//', 1)[0].strip())
+                    code = line.split('//', 1)[0].strip()
+                    for name, value in macros.items():
+                        code = re.sub(r'\b' + name + r'\b', value, code)
+                    result.append(code)
         if len(active) != 1:
             raise ValueError('unclosed preprocessor conditional')
         return result
@@ -230,6 +239,8 @@ class Assembler:
                 self.globals.add(name)
                 self.emit(bytes(int(size)))
                 self.current = old
+            elif op in ('.zero', '.space'):
+                self.emit(bytes(int(arg, 0)))
             elif op == '.p2align':
                 self.pad(1 << int(arg))
             elif op in ('.ascii', '.asciz'):
@@ -1209,6 +1220,12 @@ def main():
              'dynrt_thumbv7em_none_soft_start.o', 'dynrt_thumbv7em_none_soft_release.o',
              'dynrt_thumbv7em_none_start.o', 'dynrt_thumbv7em_none_release.o',
              'dynrt_nucleo_h753zi_start.o', 'dynrt_nucleo_h753zi_release.o'}
+    # Bare-metal variants: _sbi is the riscv64 supervisor runtime, _hooks
+    # runtime "none" (see runtime/none_riscv64_start.S).
+    for base in ('riscv64_none', 'riscv64_none_sbi', 'riscv32_none', 'riscv32_none_soft', 'thumbv7em_none',
+                 'thumbv7em_none_soft'):
+        valid |= {f'dynrt_{base}_hooks.o', f'dynrt_{base}_hooks_release.o'}
+    valid |= {'dynrt_riscv64_none_sbi_start.o', 'dynrt_riscv64_none_sbi_release.o'}
     if name not in valid:
         parser.error('unknown startup runtime output: ' + name)
     if 'nucleo_h753zi' in name:
@@ -1242,6 +1259,10 @@ def main():
         defines.update({'__ELF__', 'DYN_SOFT_FLOAT'})
     if 'nucleo_h753zi' in name:
         defines.add('DYN_NUCLEO_H753ZI')
+    if '_hooks' in name:
+        defines.add('DYN_RUNTIME_NONE')
+    if '_sbi' in name:
+        defines.add('DYN_SUPERVISOR')
     if 'release' in name or ('shared' in name and target != 'x86_64-linux'):
         defines.add('DYN_RELEASE')
     if 'shared' in name:

@@ -4,6 +4,7 @@
 #include "dyn_compact.h"
 #include "sema.h"
 #include "parser.h"
+#include "board.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -107,7 +108,10 @@ DynAnalysisResult dyn_analyze(const DynSource *source, DynAstProgram *ast, DynAn
       const ExpSnapshotTree *tree = exp_snapshot_tree(source->syntax_part_count ? source->compact_parts[i] : source->compact);
       if (analysis_compact_tree(source, analysis_partition_start(source, i), tree->nodes, tree->root, options.main_path, &result) == COMPACT_DECL_FAILED) return result;
     }
-  if (options.require_main && !result.has_main && (!options.owner_key || !strcmp(options.owner_key, "root"))) {
+  /* A runtime "none" image enters at the board's entry instead of main. */
+  const DynBoard *board = source->context.optimization ? (const DynBoard *)source->context.optimization->board : NULL;
+  if (options.require_main && !result.has_main && !(board && board->runtime_none) &&
+      (!options.owner_key || !strcmp(options.owner_key, "root"))) {
     dyn_diagnostic_source("error", source, 0, 0, "executable module requires 'fn main()' in main.dyn");
     ++result.errors;
   }

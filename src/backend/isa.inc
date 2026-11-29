@@ -254,7 +254,7 @@ static void isa_call_symbol(BackendContext *ctx, unsigned symbol) {
 /* Check before any stack store. Only caller-saved scratch is changed on the
    success path; argument registers and synthesized comparison flags survive. */
 static void bare_stack_check(BackendContext *ctx, uint32_t bytes) {
-  if (!ctx->bare_stack_limit || !bytes) return;
+  if (!ctx->bare_stack_checks || !bytes) return;
   /* The limit is the word dyn_stack_limit: the program's own global when it
      names one (core/embedded/stack), else the weak default the object
      defines, which a start file may replace. */
@@ -987,7 +987,7 @@ static void isa_return(BackendContext *ctx) {
 }
 /* Function prologue with a frame of ctx->frame_bytes below FP. */
 static void isa_enter(BackendContext *ctx) {
-  if (ctx->bare_stack_limit) {
+  if (ctx->bare_stack_checks) {
     bare_stack_check(ctx,ctx->frame_bytes + (ctx->t32 ? T32_PUSHED + 64 + 128 : ctx->rv32 ? 16 + R32_SAVED + 128 : 16 + 128));
     if (ctx->dwarf && !backend_dwarf_prologue(ctx->dwarf,ctx->text.n)) ctx->text.failed=true;
   }

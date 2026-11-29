@@ -7,6 +7,7 @@
 #include "frontend.h"
 #include "ir.h"
 #include "link_elf.h"
+#include "board.h"
 #include "link_macho.h"
 #include "link_coff.h"
 #include "link_wasm.h"
@@ -269,6 +270,77 @@ static int link_macho(const char *runtime, const char *support, const char *cons
 }
 static int link_wasm(const DynContext *, const char *, const char *,
                      const char *const *, size_t, bool);
+/* The built-in linker's layout for a board: the image at its address with
+   a limit, the stack and heap as values or reservations, region bounds, and
+   placed sections. Strings live in names until the link is done. */
+typedef struct {
+  DynLinkValue values[2 * 16 + 8];
+  DynLinkPlacement placements[64];
+  char names[2 * 16][96];
+} BoardLink;
+static void board_value(BoardLink *link, DynLinkOptions *options, const char *name, uint64_t value) {
+  link->values[options->value_count++] = (DynLinkValue){name, value};
+}
+static bool board_link_options(const DynBoard *board, BoardLink *link, DynLinkOptions *options) {
+  if (board->region_count > 16 || board->section_count > 64) {
+    fprintf(stderr, "%s: error: the built-in linker takes at most 16 memory regions and 64 sections\n", board->path);
+    return false;
+  }
+  options->values = link->values;
+  options->placements = link->placements;
+  options->entry = board->entry;
+  options->bare = true;
+  options->base = board->image_address;
+  for (size_t i = 0; i < board->region_count; ++i) {
+    const DynBoardRegion *r = &board->regions[i];
+    snprintf(link->names[2 * i], sizeof(link->names[0]), "__dyn_region_%s_start", r->name);
+    snprintf(link->names[2 * i + 1], sizeof(link->names[0]), "__dyn_region_%s_end", r->name);
+    board_value(link, options, link->names[2 * i], r->origin);
+    board_value(link, options, link->names[2 * i + 1], r->origin + r->length);
+  }
+  /* The end of a region below the stack, when the stack is in it. */
+  uint64_t bottom = 0, top = 0;
+  bool fixed_stack = dyn_board_stack_range(board, &bottom, &top);
+  const DynBoardRegion *code = &board->regions[board->image_region];
+  options->image_end = fixed_stack && board->stack_region == board->image_region ? bottom : code->origin + code->length;
+  if (board->data_region >= 0) {
+    const DynBoardRegion *data = &board->regions[board->data_region];
+    options->data_base = data->origin;
+    options->data_end = fixed_stack && board->stack_region == board->data_region ? bottom : data->origin + data->length;
+  }
+  if (fixed_stack) {
+    board_value(link, options, "__dyn_stack_bottom", bottom);
+    board_value(link, options, "__dyn_stack_top", top);
+    board_value(link, options, "__dyn_stack_limit", bottom + DYN_BOARD_STACK_HEADROOM);
+  } else options->stack_reserve = board->stack_size;
+  if (!board->has_heap) {
+    board_value(link, options, "__dyn_heap_start", 0);
+    board_value(link, options, "__dyn_heap_end", 0);
+  } else if (board->heap_region < 0) options->heap_reserve = board->heap_size;
+  else {
+    const DynBoardRegion *heap = &board->regions[board->heap_region];
+    uint64_t end = fixed_stack && board->stack_region == board->heap_region ? bottom : heap->origin + heap->length;
+    if (board->heap_region == board->image_region || board->heap_region == board->data_region) {
+      options->heap_after_image = true;
+      options->heap_limit = end;
+      options->heap_max = board->heap_size;
+    } else {
+      uint64_t start = heap->origin;
+      if (board->heap_size && board->heap_size < end - start) end = start + board->heap_size;
+      board_value(link, options, "__dyn_heap_start", start);
+      board_value(link, options, "__dyn_heap_end", end);
+    }
+  }
+  for (size_t i = 0; i < board->section_count; ++i) {
+    const DynBoardSection *section = &board->sections[i];
+    const DynBoardRegion *region = &board->regions[section->region];
+    bool image = section->region == board->image_region;
+    uint64_t end = fixed_stack && board->stack_region == section->region ? bottom : region->origin + region->length;
+    link->placements[i] = (DynLinkPlacement){section->name, section->align, image ? 0 : region->origin, image ? 0 : end};
+  }
+  options->placement_count = board->section_count;
+  return true;
+}
 int dyn_link_executable_objects(const DynContext *context,
                                 const char *const *object_paths,
                                 size_t object_count, const char *output_path,
@@ -311,11 +383,24 @@ int dyn_link_executable_objects(const DynContext *context,
           : !strcmp(dyn_context_target(context)->arch, "riscv64") ? (release ? "dynrt_riscv64_release.o" : "dynrt_riscv64_start.o")
           : (release ? "dynrt_release.o" : "dynrt_start.o");
   bool nucleo = !strcmp(dyn_context_target(context)->name, "thumbv7em-none-nucleo-h753zi");
+  const DynBoard *board = context->optimization ? (const DynBoard *)context->optimization->board : NULL;
   bool rv32_soft = !strcmp(dyn_context_target(context)->name, "riscv32-none-soft");
   bool thumb_soft = !strcmp(dyn_context_target(context)->name, "thumbv7em-none-soft");
   if (thumb_soft) runtime_name = release ? "dynrt_thumbv7em_none_soft_release.o" : "dynrt_thumbv7em_none_soft_start.o";
   if (rv32_soft) runtime_name = release ? "dynrt_riscv32_none_soft_release.o" : "dynrt_riscv32_none_soft_start.o";
   if (nucleo) runtime_name = release ? "dynrt_nucleo_h753zi_release.o" : "dynrt_nucleo_h753zi_start.o";
+  /* A board picks the supervisor runtime (_sbi) or runtime "none" (_hooks):
+     dynrt_<target>[_sbi]{_start,_release}.o or ..._hooks[_release].o. */
+  char bare_runtime[96];
+  if (board && !nucleo) {
+    char base[64];
+    snprintf(base, sizeof(base), "dynrt_%s%s", board->target, board->supervisor ? "_sbi" : "");
+    for (char *c = base; *c; ++c)
+      if (*c == '-') *c = '_';
+    snprintf(bare_runtime, sizeof(bare_runtime), "%s%s.o", base,
+             board->runtime_none ? (release ? "_hooks_release" : "_hooks") : (release ? "_release" : "_start"));
+    runtime_name = bare_runtime;
+  }
   if (snprintf(runtime, sizeof(runtime), "%s/%s", executable, runtime_name) >=
       (int)sizeof(runtime))
     return 2;
@@ -349,8 +434,10 @@ int dyn_link_executable_objects(const DynContext *context,
   const char *linker = darwin ? DYN_DARWIN_LINKER : windows ? DYN_WINDOWS_LINKER : "ld.lld";
   /* DYN_LINKER=external selects the system linker for differential checks. */
   const char *external = getenv("DYN_LINKER");
-  bool forced = external && !strcmp(external, "external");
-  if (nucleo && forced) {
+  /* --linker-script: the board's layout is the script's; ld.lld links. */
+  const char *script = context->optimization ? context->optimization->linker_script : NULL;
+  bool forced = (external && !strcmp(external, "external")) || script;
+  if (nucleo && forced && !script) {
     fprintf(stderr, "error: NUCLEO-H753ZI requires the built-in linker for its flash/RAM layout\n");
     return 2;
   }
@@ -402,6 +489,11 @@ int dyn_link_executable_objects(const DynContext *context,
                               .base = nucleo ? 0x08000000u : bare && !cortex_m ? 0x80000000u : 0, .bare = bare,
                               .data_base = nucleo ? 0x24000000u : 0,
                               .image_end = nucleo ? 0x08200000u : 0, .data_end = nucleo ? 0x24080000u : 0};
+    static BoardLink board_link;
+    if (board && !board_link_options(board, &board_link, &options)) {
+      free(inputs);
+      return 2;
+    }
     int status = dyn_link_elf(inputs, input_count, temporary, &options);
     free(inputs);
     if (status)
@@ -469,7 +561,12 @@ int dyn_link_executable_objects(const DynContext *context,
     arguments[argument_count++] = "console";
   } else {
     arguments[argument_count++] = "--gc-sections";
-
+    if (script) {
+      arguments[argument_count++] = "-T";
+      arguments[argument_count++] = (char *)script;
+      arguments[argument_count++] = "-e";
+      arguments[argument_count++] = (char *)(board ? board->entry : "_start");
+    }
   }
   arguments[argument_count++] = "-o";
   arguments[argument_count++] = temporary;

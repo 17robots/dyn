@@ -1,0 +1,92 @@
+// Dyn board files: `dyn build app --board FILE.dcf`. A board says where a
+// bare-metal image runs: its target, memory regions, where the image, the
+// stack and the arena heap go, which output section named Dyn globals and
+// exported functions go to, and which runtime starts it. The compiler checks
+// every board against this schema and fills in the defaults. The built-in
+// linker lays the image out from it; no linker script is needed.
+target {
+  type = "string"
+  required = true
+  one_of = ["riscv64-none", "riscv32-none", "riscv32-none-soft", "thumbv7em-none", "thumbv7em-none-soft", "x86_64-none"]
+  doc = "The --target the board builds for. A --target given on the command line must agree."
+}
+privilege {
+  type = "string"
+  default = "machine"
+  one_of = ["machine", "supervisor"]
+  doc = "The RISC-V mode the image runs in: machine (entered with -bios none) or supervisor (under SBI firmware such as OpenSBI). Selects the runtime's CSRs, core/embedded's interrupt and timer code and #target(privilege: ...). Other targets accept only the default; x86_64-none always runs in ring 0."
+}
+runtime {
+  type = "string"
+  default = "dyn"
+  one_of = ["dyn", "none"]
+  doc = "dyn: Dyn's start runtime for the target sets the stack, clears .bss, calls main and drives the QEMU console and exit device. none: no start code; the image enters at entry, and the console, exit and panic go through the dyn_hook_* symbols the program exports. --runtime overrides it."
+}
+float {
+  type = "string"
+  default = "hard"
+  one_of = ["hard", "none"]
+  doc = "none builds as with --no-float: no float types, and no FP or SIMD registers in generated code."
+}
+entry {
+  type = "string"
+  default = "_start"
+  doc = "The symbol the image starts at (ELF e_entry). With runtime = \"dyn\" it must be _start, the runtime's. With runtime = \"none\" name the program's assembly entry or an export fn; an export fn entry runs module initialization before its body, as main does."
+}
+memory {
+  type = "list"
+  required = true
+  min = 1
+  doc = "The address ranges the image may use. Regions must not overlap."
+  item {
+    type = "table"
+    fields {
+      name { type = "string", required = true, min = 1, doc = "Referred to by image, stack, heap and sections. The linker defines __dyn_region_<name>_start and __dyn_region_<name>_end." }
+      origin { type = "u64", required = true, doc = "First address." }
+      length { type = "u64", required = true, min = 1, doc = "Size in bytes." }
+      access { type = "string", default = "rwx", doc = "Some of r, w and x: what the region allows. Code needs x, data and the stack need w." }
+    }
+  }
+}
+image {
+  type = "table"
+  required = true
+  doc = "Where the program itself (code, constants, data, .bss) is linked."
+  fields {
+    region { type = "string", required = true, doc = "The memory region the image starts in." }
+    address { type = "u64", doc = "Load and link address; the region's origin when absent." }
+    data_region { type = "string", doc = "A separate region for writable data and .bss (a flash board). Initial data is stored in the image region and copied by the start runtime." }
+  }
+}
+stack {
+  type = "table"
+  required = true
+  doc = "The initial stack: the start runtime's sp, and the bound every stack check compares with."
+  fields {
+    region { type = "string", doc = "The stack takes the top size bytes of this region. Absent: it is reserved in the image's .bss, which the loader zero-fills." }
+    size { type = "u64", required = true, min = 8192, doc = "Bytes. The check keeps 4096 of them as headroom for runtime routines." }
+    check { type = "string", default = "global", one_of = ["global", "off"], doc = "global: generated code checks sp against the one dyn_stack_limit word (core/embedded/stack moves it). off: no stack checks; use guard pages." }
+  }
+}
+heap {
+  type = "table"
+  doc = "The memory heap/mem arenas take, between __dyn_heap_start and __dyn_heap_end. Absent: no arena memory (arena creation fails)."
+  fields {
+    region { type = "string", doc = "Absent: size bytes reserved in the image's .bss. Present: the region's free part, after the image and below the stack when they share it." }
+    size { type = "u64", doc = "Bytes; required without region. With a region, at most this much; absent, all of the free part." }
+  }
+}
+sections {
+  type = "list"
+  doc = "Output sections the program's own globals and exported functions are placed in, in this order, before the image's ordinary sections in their region."
+  item {
+    type = "table"
+    fields {
+      name { type = "string", required = true, min = 1, doc = "The output section, such as .limine_requests." }
+      region { type = "string", doc = "Absent: the image region." }
+      align { type = "u64", default = 1, min = 1, doc = "Alignment of the section start, a power of two." }
+      globals { type = "list", item { type = "string" }, doc = "Dyn globals, in this order: a name in the main module (\"requests_start\"), else the module's path and the name (\"./drivers/uart.buffer\", \"core/embedded/stack.limit\"). Placed globals are kept even when unused." }
+      functions { type = "list", item { type = "string" }, doc = "Symbols of export fn functions, in this order." }
+    }
+  }
+}

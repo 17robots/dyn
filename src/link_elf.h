@@ -13,6 +13,20 @@ typedef struct {
 typedef bool (*DynLinkLayout)(const uint64_t *sizes, const uint64_t *counts, size_t node_count,
                               const DynLinkEdge *edges, const uint64_t *offsets, size_t edge_count,
                               uint64_t *order);
+/* An absolute symbol the link defines when an input refers to it and no
+   input defines it (board region bounds, a fixed stack or heap). */
+typedef struct {
+  const char *name;
+  uint64_t value;
+} DynLinkValue;
+/* A board's output section: input sections of this name, kept even when
+   nothing refers to them, in their own segment. region_start is zero for
+   the image's region (after the image's own segments); otherwise the
+   section starts at the region's next free address, below region_end. */
+typedef struct {
+  const char *name;
+  uint64_t align, region_start, region_end;
+} DynLinkPlacement;
 typedef struct {
   bool shared; /* A shared library instead of an executable. */
   const char *entry; /* Executable entry symbol. */
@@ -22,6 +36,19 @@ typedef struct {
   uint64_t data_base; /* Optional bare-metal RAM base; initialized bytes live after ROM. */
   uint64_t image_end, data_end; /* Exclusive ROM/RAM limits; zero means unchecked. */
   bool bare; /* Bare-metal image loaded at base, even when base is zero. */
+  /* Bare metal: values to define, sections to place, and memory reserved
+     in the image after .bss: stack_reserve bytes define __dyn_stack_bottom,
+     __dyn_stack_top and __dyn_stack_limit (the bottom plus 4096),
+     heap_reserve bytes __dyn_heap_start and __dyn_heap_end. heap_after_image
+     instead starts the heap on the first page after the image and ends it at
+     heap_limit, or heap_max bytes in when that is smaller and nonzero. */
+  const DynLinkValue *values;
+  size_t value_count;
+  const DynLinkPlacement *placements;
+  size_t placement_count;
+  uint64_t stack_reserve, heap_reserve;
+  bool heap_after_image;
+  uint64_t heap_limit, heap_max;
 } DynLinkOptions;
 /* Links x86-64, AArch64 and RV64 objects, archives, shared libraries and GNU linker scripts
    into an executable or shared library at output. Prints a diagnostic and

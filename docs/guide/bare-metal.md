@@ -65,6 +65,9 @@ the board.
 
 ## What the runtime provides
 
+The table describes the built-in boards (see [Board files](#board-files)); a
+board moves the image, stack and arena memory.
+
 | Need | RISC-V (`virt`) | Cortex-M7 (`mps2-an500`) |
 | --- | --- | --- |
 | Start | Code starts at `0x80000000`. The runtime sets the stack, enables the FPU, clears `.bss` and calls `main`. | The vector table is at address 0 in SSRAM1 (4 MiB, which holds the whole image). The runtime enables the FPU and the UART, clears `.bss` and calls `main`. |
@@ -99,6 +102,154 @@ when it is added, will read the same word.
 
 The image needs no loader: its program headers place every segment inside RAM,
 and the ELF headers are not loaded.
+
+## Board files
+
+A board file says where an image runs. It is a [DCF](https://github.com/17robots/dcf)
+file, checked against [`boards/board.schema.dcf`](../../boards/board.schema.dcf), which documents
+every key with its default:
+
+```dcf
+// QEMU virt, RV64GC, machine mode, 128 MiB of RAM.
+target = "riscv64-none"
+privilege = "machine"
+memory = [
+  { name = "ram", origin = 0x80000000, length = 0x8000000 }
+]
+image { region = "ram" }
+stack { region = "ram", size = 0x100000 }
+heap { region = "ram" }
+```
+
+```sh
+dyn build app --board boards/qemu-virt-riscv64.dcf --output app.elf
+```
+
+A board gives the target (and `--target`, if also given, must agree), the
+memory regions, where the image is linked (`image.region`, `image.address`),
+the stack, the arena heap, the runtime (`runtime`, `privilege`), `float =
+"none"` for a `--no-float` build, and output sections for named globals. A
+mistake is reported at the board's line and column with the key path:
+
+```text
+app.dcf:4:50: error: stack.check: expected one of "global", "off"
+app.dcf:3:18: error: image.region: no memory region is named "rom"
+```
+
+Every bare-metal build has a board. Without `--board`, a target uses its
+built-in one, which is the same text as the shipped file:
+`boards/qemu-virt-riscv64.dcf` for `riscv64-none`, `qemu-virt-riscv32.dcf`
+for both `riscv32-none` targets and `qemu-mps2-an500.dcf` for both
+`thumbv7em-none` targets (`tests/boards.py` checks that building with the
+file gives the same bytes). `boards/qemu-virt-riscv64-sbi.dcf` is the same
+machine in supervisor mode under OpenSBI.
+
+The compiler's own linker lays the image out from the board; no linker
+script is needed:
+
+- **Image.** Code first at `image.address` (the region's origin by default),
+  then constants, then data and `.bss`. The image must fit its region, below
+  the stack when they share one. `image.data_region` puts writable data in
+  another region (a flash board; Thumb only), with its initial bytes in the
+  image region for the start runtime to copy.
+- **Stack.** `stack.region` gives the stack the top `stack.size` bytes of that
+  region. Without a region the stack is reserved in the image after `.bss`
+  (zeroed by the loader, as `.bss` is), for a loader that maps only the image.
+  `stack.check = "global"` (the default) is the one `dyn_stack_limit` word
+  described under [What the runtime provides](#what-the-runtime-provides):
+  it starts at the stack's bottom plus 4 KiB, a constant when the stack is in
+  a region and the linker symbol `__dyn_stack_limit` when it is reserved in
+  the image. `"off"` emits no stack checks (use guard pages); the word then
+  starts at 0, so the runtime's own checks always pass.
+- **Heap.** The memory `heap/mem` arenas take. In the image's region it
+  starts on the first page after the image (and any placed sections) and
+  ends below the stack or at the region's end, or after `heap.size` bytes.
+  In another region it starts at the region's origin. Without a region,
+  `heap.size` bytes are reserved in the image after the stack. Without a
+  `heap` table there is no arena memory.
+- **Symbols.** The linker defines `__dyn_stack_bottom`, `__dyn_stack_top`,
+  `__dyn_stack_limit`, `__dyn_heap_start`, `__dyn_heap_end` and, for each
+  region, `__dyn_region_<name>_start` and `__dyn_region_<name>_end`, all
+  absolute. The start runtimes read the stack and heap ones; a kernel can
+  declare any of them with `extern name "symbol": u8` and take its address.
+
+Named globals go to the board's own output sections, in board order, each in
+its own segment:
+
+```dcf
+sections = [
+  { name = ".limine_requests", globals = ["requests_start", "base_revision", "requests_end"] }
+  { name = ".page_tables", align = 4096, globals = ["./mm.root_table"] }
+]
+```
+
+A global is named as the build names it: by its name in the main module
+(`requests_start`), else by the module's path and the name: a project
+module from the project root (`"./mm.root_table"`), a library module by its
+import path (`"core/embedded/stack.limit"`). Only variables are placed, not
+`const`s, and a placed global is kept even when nothing uses it, so a
+loader can find it. A variable with a constant initializer has its value in
+the file; the rest of a section is zero-filled (`NOBITS` when nothing in it
+has a value). A section is in the image's region after the image unless it
+names another `region`, where it starts at the region's origin. With
+`--emit-object` the object has the same sections, for a linker script to
+place. A global the program does not have is an error at the board's line.
+
+For hardware the board cannot describe, `--linker-script FILE` links with
+`ld.lld -T FILE` instead of the built-in linker. The script must provide
+`__dyn_stack_top`, `__dyn_heap_start` and `__dyn_heap_end` (and keep the
+board's sections), and the board still decides placement and stack checks.
+
+## Runtime none
+
+`runtime = "none"` in the board, or `--runtime none`, links no Dyn start
+code: the image starts at the board's `entry`, which the program provides.
+The ABI pieces of the runtime stay (memory copies, the panic and trace
+machinery, the 64-bit helpers of the 32-bit targets, `core/embedded`'s
+interrupt functions), and the console, exit and panic go through hooks the
+program exports. Each has a weak default:
+
+| Hook | Called for | Default |
+| --- | --- | --- |
+| `export fn f "dyn_hook_console_write"(data: *const u8, size: usize)` | `io.stdout()`, `io.stderr()`, panic messages and traces | discards the bytes |
+| `export fn f "dyn_hook_exit"(status: i32)` | after a panic (101) or a stack overflow (104) | interrupts off, then waits for interrupts forever |
+| `export fn f "dyn_hook_panic"(message: *const u8, size: usize)` | a panic, after the trace is captured and the panic handler ran | writes the message (and the trace in debug builds) to the console, then exits with 101 |
+
+These are the only `dyn_` symbols a program may export; another
+`dyn_hook_` name is an error that lists them. If `dyn_hook_exit` or
+`dyn_hook_panic` returns, the runtime exits with the status or halts.
+
+The entry is either assembly or an `export fn`:
+
+- An `export fn` named by `entry` runs module initialization before its
+  body, as `main` does, so it can be the whole program (`main` is then not
+  needed). The loader must provide a stack: Limine does; OpenSBI and QEMU's
+  `-bios none` reset do not.
+- An assembly entry sets `sp` (to `__dyn_stack_top`, say), clears `.bss` if
+  the loader does not, enables the FPU unless the build is `float = "none"`,
+  and calls `main`, which runs initialization. A program whose entry is
+  neither `main` nor an `export fn` but whose globals need initialization at
+  run time is an error, since nothing would initialize them.
+
+On RISC-V the input section that defines the entry is linked first, at
+`image.address`: the CPU starts at the image's first byte (QEMU `-bios
+none`). On Thumb the program's vector table must be at the image's start.
+A stack overflow resets `sp` to `__dyn_stack_top` before it calls the
+console hook.
+
+The runtimes for `privilege = "supervisor"` (riscv64 only) use `sstatus`
+and `stvec` instead of `mstatus` and `mtvec`, and `core/embedded/interrupt`
+masks `sstatus.SIE`. Under OpenSBI the image is entered at `0x80200000` in
+S-mode (`boards/qemu-virt-riscv64-sbi.dcf`):
+
+```sh
+dyn build app --board boards/qemu-virt-riscv64-sbi.dcf --output app.elf
+qemu-system-riscv64 -machine virt -bios default -nographic -kernel app.elf
+```
+
+Both RISC-V start runtimes keep the hart id and the devicetree address the
+firmware or QEMU passes in `a0` and `a1`, as the words `dyn_boot_hart` and
+`dyn_boot_dtb` (`extern boot_dtb "dyn_boot_dtb": usize`).
 
 ## Memory
 
@@ -146,8 +297,12 @@ runtime call) and 2 on x86_64 (18); `mmio.store_u32` 2 (28) and 1 (16).
 
 ## Writing a kernel
 
-A kernel builds its object with `--emit-object --no-link` and links it with
-its own start file and linker script. What the compiler guarantees for that:
+A kernel builds with a board file: the built-in linker places the image,
+the stack and the arena memory, `runtime = "none"` lets the kernel supply
+its own entry and console, and `sections` places boot-protocol data. A
+kernel with unusual layout needs can still build its object with
+`--emit-object --no-link` (the board's sections are in it) and link it with
+its own script, or pass `--linker-script`. What the compiler guarantees:
 
 - **Entry points by name.** `export fn trap "kernel_trap"(frame: *TrapFrame)`
   gives a trap vector, an interrupt stub or a second hart's start code a
@@ -155,8 +310,9 @@ its own start file and linker script. What the compiler guarantees for that:
   assembly shares with `#assert(#offsetof(TrapFrame, sepc) == 256)`.
 - **Data the loader reads.** A mutable global with a constant initializer
   is in `.data` with its value before any code runs, so boot-protocol
-  requests (Limine) and tables can be plain Dyn globals. Place them with the
-  linker script by input section; Dyn has no per-global section attribute.
+  requests (Limine) and tables can be plain Dyn globals. A board's
+  `sections` put named globals in their own output section (see
+  [Board files](#board-files)); Dyn has no per-global section attribute.
 - **No red zone on x86_64.** Generated code never stores below `rsp`: every
   frame slot is above `rsp` after the prologue's adjustment, in debug and
   release. An interrupt or exception taken on the same stack in ring 0
@@ -215,8 +371,9 @@ is rejected.
 
 ## Limits
 
-- Each board layout is fixed: QEMU `virt` with 128 MiB of RAM and one hart,
-  or QEMU `mps2-an500`. Other boards need a different start runtime.
+- The Dyn start runtimes drive QEMU `virt`'s NS16550 UART and test device,
+  or `mps2-an500`'s CMSDK UART and semihosting. A board changes their memory
+  layout; other devices need their own console and exit.
 - The runtime reserves about 300 KiB of `.bss` for panic unwinding and trace
   records sized for 64 threads.
 - RV32 and Thumb hard- and soft-float release builds use SSA for a conservative

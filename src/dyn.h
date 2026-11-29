@@ -17,6 +17,9 @@ typedef struct {
   bool executable_link;
   /* --no-float builds use a copy with this set: #target(float: none). */
   bool no_float;
+  /* A board with privilege = "supervisor" uses a copy with this set:
+     #target(privilege: supervisor). */
+  bool supervisor;
 } DynTarget;
 
 unsigned dyn_target_pointer_bytes(const DynTarget *target);
@@ -71,6 +74,10 @@ typedef struct {
      type, and generated code uses no FP or SIMD registers. */
   bool no_float;
   unsigned level; /* Zero preserves the default O2 release policy. */
+  /* Bare metal: the --board file or the target's built-in board (board.h),
+     with --runtime applied. NULL on hosted targets. */
+  const struct DynBoardTag *board;
+  const char *linker_script; /* --linker-script: link with ld.lld -T instead. */
   const char *sample_profile;
   uint64_t profile_hash; /* Computed once per command, shared by module workers. */
   char *cpu, *features; /* Command-owned LLVM strings; contexts borrow these. */
@@ -151,6 +158,9 @@ typedef struct {
   size_t run_argument_count;
   const char *link_inputs[64];
   size_t link_input_count;
+  bool target_set; /* --target was given. */
+  /* --board FILE.dcf, --runtime dyn|none, --linker-script FILE. */
+  const char *board_path, *runtime_mode, *linker_script;
   size_t explicit_link_input_count; /* --link inputs; #link discoveries follow them. */
 } DynOptions;
 typedef struct {

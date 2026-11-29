@@ -164,6 +164,10 @@ typedef struct {
   uint64_t align, size, address, file_offset, flags, entry_size;
   uint32_t type, header_index, info;
   int link; /* Output whose section index goes in sh_link, or -1. */
+  /* A board's output section (DynLinkPlacement): allocated, in its own
+     segment, at region_start's next free address (zero: after the image). */
+  bool placed;
+  uint64_t region_start, region_end;
 } LinkOutput;
 typedef struct {
   const char *output_path;
@@ -217,6 +221,11 @@ typedef struct {
   size_t dynamic_entries;
   char **local_scripts;
   size_t local_script_count, local_script_capacity;
+  const DynLinkOptions *options;
+  /* Memory the board reserves in the image after .bss: the stack, then the
+     heap. reserve_start is the first one's address (where _end points). */
+  LinkSection reserve[2];
+  uint64_t reserve_start, image_top;
 } Linker;
 
 static bool fail(Linker *linker, const char *format, const char *a, const char *b) {
@@ -1146,6 +1155,13 @@ static bool exported(const Linker *linker, const LinkSymbol *symbol) {
   if (symbol->visibility != STV_DEFAULT && symbol->visibility != STV_PROTECTED) return false;
   return linker->shared_output || (linker->dynamic && symbol->library_reference);
 }
+/* The board placement an input section of this name goes to, or -1. */
+static int placement_of(const Linker *linker, const char *name) {
+  const DynLinkOptions *o = linker->options;
+  for (size_t i = 0; o && i < o->placement_count; ++i)
+    if (!strcmp(o->placements[i].name, name)) return (int)i;
+  return -1;
+}
 static bool collect_garbage(Linker *linker, const char *entry) {
   LinkSection **stack = NULL;
   size_t count = 0, capacity = 0;
@@ -1164,7 +1180,8 @@ static bool collect_garbage(Linker *linker, const char *entry) {
     for (size_t i = 1; ok && i < object->section_count; ++i) {
       LinkSection *section = &object->sections[i];
       int kind = classify(section);
-      if (kind == OUT_INIT_ARRAY || kind == OUT_FINI_ARRAY || section->flags & SHF_RETAIN)
+      if (kind == OUT_INIT_ARRAY || kind == OUT_FINI_ARRAY || section->flags & SHF_RETAIN ||
+          (kind >= 0 && placement_of(linker, section->name) >= 0))
         ok = mark(linker, &stack, &count, &capacity, section);
     }
   }
@@ -1277,6 +1294,15 @@ static bool assign_outputs(Linker *linker) {
                     (k == OUT_TDATA || k == OUT_TBSS ? SHF_TLS : 0);
   }
   linker->outputs[OUT_DYNSYM].info = 1;
+  const DynLinkOptions *options = linker->options;
+  for (size_t i = 0; options && i < options->placement_count; ++i) {
+    const DynLinkPlacement *placement = &options->placements[i];
+    if (!grow((void **)&linker->extra, &linker->extra_capacity, linker->extra_count, sizeof(*linker->extra)))
+      return fail(linker, "out of memory%s%s", "", "");
+    linker->extra[linker->extra_count++] = (LinkOutput){.name = (char *)placement->name, .type = SHT_NOBITS,
+      .flags = SHF_ALLOC, .align = placement->align > 1 ? placement->align : 1, .placed = true,
+      .region_start = placement->region_start, .region_end = placement->region_end};
+  }
   for (size_t o = 0; o < linker->object_count; ++o) {
     LinkObject *object = linker->objects[o];
     for (size_t i = 1; i < object->section_count; ++i) {
@@ -1288,6 +1314,15 @@ static bool assign_outputs(Linker *linker) {
         linker->has_tls = true;
       }
       int kind = classify(section);
+      int placed = kind >= 0 ? placement_of(linker, section->name) : -1;
+      if (placed >= 0) {
+        LinkOutput *output = &linker->extra[placed];
+        if (section->type != SHT_NOBITS) output->type = SHT_PROGBITS;
+        output->flags |= section->flags & (SHF_WRITE | SHF_EXEC);
+        section->output = OUT_ALLOC_COUNT + placed;
+        if (!add_to_output(linker, output, section)) return false;
+        continue;
+      }
       if (kind >= 0) {
         section->output = kind;
         if (!add_to_output(linker, &linker->outputs[kind], section)) return false;
@@ -1306,6 +1341,28 @@ static bool assign_outputs(Linker *linker) {
   }
   for (size_t i = 0; i < linker->common_count; ++i)
     if (!add_to_output(linker, &linker->outputs[OUT_BSS], linker->commons[i])) return false;
+  /* A bare-metal RISC-V image starts executing at its first byte (QEMU
+     -bios none, a board's reset vector): the input section holding the
+     entry symbol goes first. On Arm the vector table is first instead. */
+  const char *entry = options ? options->entry : NULL;
+  LinkSymbol *start = entry && linker->bare && linker->machine == MACHINE_RISCV ? symbol_find(linker, entry) : NULL;
+  LinkOutput *text = &linker->outputs[OUT_TEXT];
+  for (size_t i = 1; start && start->defined && i < text->count; ++i)
+    if (text->sections[i] == start->section) {
+      LinkSection *first = text->sections[i];
+      memmove(text->sections + 1, text->sections, i * sizeof(*text->sections));
+      text->sections[0] = first;
+      break;
+    }
+  /* The board's stack and heap reserved in the image follow .bss. */
+  uint64_t sizes[2] = {options ? options->stack_reserve : 0, options ? options->heap_reserve : 0};
+  for (int r = 0; r < 2; ++r) {
+    if (!sizes[r]) continue;
+    linker->reserve[r] = (LinkSection){.name = r ? ".dyn_heap" : ".dyn_stack", .size = sizes[r], .type = SHT_NOBITS,
+                                       .align = r ? 4096 : 16, .flags = SHF_ALLOC | SHF_WRITE, .live = true,
+                                       .output = OUT_BSS};
+    if (!add_to_output(linker, &linker->outputs[OUT_BSS], &linker->reserve[r])) return false;
+  }
   return true;
 }
 
@@ -1654,7 +1711,30 @@ static size_t layout(Linker *linker, Segment *segments, uint64_t header_size) {
     segments[count++] = (Segment){start, address, file_end - start, memory_end - start, load_address, flags[g]};
     end = address + (memory_end - start);
   }
-  for (size_t e = 0; e < linker->extra_count; ++e) place(&linker->extra[e], &offset, 0, false);
+  /* Board placements, each its own segment: in the image's region after
+     everything above, or at the next free address of another region. */
+  uint64_t image_top = end;
+  for (size_t e = 0; e < linker->extra_count; ++e) {
+    LinkOutput *output = &linker->extra[e];
+    if (!output->placed || !output->count) continue;
+    uint64_t align = output->align > page ? output->align : page;
+    uint64_t cursor = output->region_start ? output->region_start : image_top;
+    for (size_t k = 0; k < e; ++k)
+      if (linker->extra[k].placed && linker->extra[k].count && linker->extra[k].region_start == output->region_start &&
+          linker->extra[k].address + linker->extra[k].size > cursor)
+        cursor = linker->extra[k].address + linker->extra[k].size;
+    offset = align_up(offset, align);
+    uint64_t address = align_up(cursor, align), start = offset;
+    place(output, &offset, address - start, true);
+    uint64_t memory_end = output->address + output->size;
+    uint32_t flags = 4 | (output->flags & SHF_WRITE ? 2 : 0) | (output->flags & SHF_EXEC ? 1 : 0);
+    segments[count++] = (Segment){start, address, output->type == SHT_NOBITS ? 0 : offset - start,
+                                  memory_end - address, address, flags};
+    if (!output->region_start && memory_end > image_top) image_top = memory_end;
+  }
+  linker->image_top = image_top;
+  for (size_t e = 0; e < linker->extra_count; ++e)
+    if (!linker->extra[e].placed) place(&linker->extra[e], &offset, 0, false);
   return count;
 }
 
@@ -1678,8 +1758,9 @@ static void define_linker_symbols(Linker *linker, Segment *segments, size_t segm
     {"_etext", text->address + text->size}, {"etext", text->address + text->size},
     {"__data_start", last->address}, {"__data_load", last->load_address},
     {"__bss_start", bss->address}, {"_edata", last->address + last->file_size},
-    {"edata", last->address + last->file_size}, {"_end", last->address + last->memory_size},
-    {"end", last->address + last->memory_size},
+    {"edata", last->address + last->file_size},
+    {"_end", linker->reserve_start ? linker->reserve_start : last->address + last->memory_size},
+    {"end", linker->reserve_start ? linker->reserve_start : last->address + last->memory_size},
   };
   for (size_t i = 0; i < sizeof(defined) / sizeof(*defined); ++i) {
     LinkSymbol *symbol = symbol_find(linker, defined[i].name);
@@ -1687,6 +1768,39 @@ static void define_linker_symbols(Linker *linker, Segment *segments, size_t segm
     symbol->defined = symbol->absolute = true;
     symbol->value = defined[i].value;
   }
+}
+
+/* The board's symbols: values it gives, and the stack and heap the link
+   placed, unless an input defines them. They are in the symbol table even
+   when nothing refers to them, for debuggers and checks. */
+static void define_absolute(Linker *linker, const char *name, uint64_t value) {
+  LinkSymbol *symbol = symbol_intern(linker, name);
+  if (!symbol || symbol->defined) return;
+  symbol->binding = STB_GLOBAL;
+  symbol->defined = symbol->absolute = true;
+  symbol->value = value;
+}
+static bool define_board_symbols(Linker *linker) {
+  const DynLinkOptions *o = linker->options;
+  if (!o) return true;
+  for (size_t i = 0; i < o->value_count; ++i) define_absolute(linker, o->values[i].name, o->values[i].value);
+  if (o->stack_reserve) {
+    uint64_t bottom = linker->reserve[0].address;
+    define_absolute(linker, "__dyn_stack_bottom", bottom);
+    define_absolute(linker, "__dyn_stack_top", bottom + o->stack_reserve);
+    define_absolute(linker, "__dyn_stack_limit", bottom + 4096);
+  }
+  if (o->heap_reserve) {
+    define_absolute(linker, "__dyn_heap_start", linker->reserve[1].address);
+    define_absolute(linker, "__dyn_heap_end", linker->reserve[1].address + o->heap_reserve);
+  } else if (o->heap_after_image) {
+    uint64_t start = align_up(linker->image_top, 4096), end = o->heap_limit;
+    if (start > end) return fail(linker, "the image leaves no room for the board's heap%s%s", "", "");
+    if (o->heap_max && end - start > o->heap_max) end = start + o->heap_max;
+    define_absolute(linker, "__dyn_heap_start", start);
+    define_absolute(linker, "__dyn_heap_end", end);
+  }
+  return true;
 }
 
 /* AArch64 instruction fields. */
@@ -2067,11 +2181,16 @@ static bool symbol_entry(Linker *linker, Bytes *symbols, Bytes *names, const Lin
   write64(entry + 16, symbol->size);
   return bytes_append(names, symbol->name, strlen(symbol->name) + 1) && bytes_append(symbols, entry, 24);
 }
+/* Set by dyn_link_elf for the link in progress; links run one at a time. */
+static const Linker *listing_linker;
+static bool placed_output(const LinkSection *section) {
+  return listing_linker && listing_linker->extra[section->output - OUT_ALLOC_COUNT].placed;
+}
 static bool listed(const LinkSymbol *symbol) {
   if (!symbol->defined || !symbol->name[0]) return false;
   if (symbol->type != STT_FUNC && symbol->type != STT_OBJECT && symbol->type != STT_NOTYPE && symbol->type != STT_TLS) return false;
   if (symbol->section && (!symbol->section->live || symbol->section->output < 0 ||
-                          symbol->section->output >= OUT_ALLOC_COUNT))
+                          (symbol->section->output >= OUT_ALLOC_COUNT && !placed_output(symbol->section))))
     return false;
   return symbol->name[0] != '.';
 }
@@ -2330,14 +2449,29 @@ static void fill_dynamic(Linker *linker) {
 #undef DYNAMIC_ENTRY
 }
 static bool write_output(Linker *linker, const char *entry_name) {
-  Segment segments[3];
+  size_t placed = 0;
+  for (size_t e = 0; e < linker->extra_count; ++e) placed += linker->extra[e].placed && linker->extra[e].count;
+  Segment segments[3 + 64];
+  if (placed > 64) return fail(linker, "more than 64 placed sections%s%s", "", "");
   /* Loads and the stack note; dynamic output adds PT_DYNAMIC, and
-     executables PT_PHDR and PT_INTERP. */
+     executables PT_PHDR and PT_INTERP. A board's placed sections get a load
+     segment each; the fixed four count three loads. */
   const size_t phdr_count = (linker->dynamic ? (linker->shared_output ? 5 : 7) : 4) + (linker->has_tls ? 1 : 0) +
-                            (relro(linker) ? 1 : 0);
+                            (relro(linker) ? 1 : 0) + placed;
   uint64_t header_size = 64 + 56 * phdr_count;
   size_t segment_count = layout(linker, segments, header_size);
-  for (size_t i = 0; i < segment_count; ++i) {
+  size_t image_segments = segment_count - placed;
+  if (linker->reserve[0].size || linker->reserve[1].size)
+    linker->reserve_start = linker->reserve[0].size ? linker->reserve[0].address : linker->reserve[1].address;
+  for (size_t e = 0, s = image_segments; e < linker->extra_count; ++e) {
+    const LinkOutput *output = &linker->extra[e];
+    if (!output->placed || !output->count) continue;
+    const Segment *segment = &segments[s++];
+    uint64_t limit = output->region_start ? output->region_end : linker->image_end;
+    if (limit && (segment->address > limit || segment->memory_size > limit - segment->address))
+      return fail(linker, "placed section %s does not fit its region%s", output->name, "");
+  }
+  for (size_t i = 0; i < image_segments; ++i) {
     const Segment *s = &segments[i];
     uint64_t limit = linker->data_base && (s->flags & 2) ? linker->data_end : linker->image_end;
     if (limit && (s->address > limit || s->memory_size > limit - s->address))
@@ -2346,7 +2480,8 @@ static bool write_output(Linker *linker, const char *entry_name) {
       return fail(linker, "bare-metal initialized data exceeds ROM%s%s", "", "");
   }
   plt_address = linker->outputs[OUT_PLT].address + (linker->lazy_plt ? 16 : 0);
-  define_linker_symbols(linker, segments, segment_count);
+  define_linker_symbols(linker, segments, image_segments);
+  if (!define_board_symbols(linker)) return false;
   /* Section headers: null, allocated outputs, extras, .symtab, .strtab, .shstrtab. */
   Bytes shstrtab = {0}, symtab = {0}, strtab = {0};
   uint32_t header_count = 1;
@@ -2384,7 +2519,7 @@ static bool write_output(Linker *linker, const char *entry_name) {
         linker->outputs[k].file_offset + linker->outputs[k].size > end)
       end = linker->outputs[k].file_offset + linker->outputs[k].size;
   for (size_t e = 0; e < linker->extra_count; ++e)
-    if (linker->extra[e].file_offset + linker->extra[e].size > end)
+    if (linker->extra[e].type != SHT_NOBITS && linker->extra[e].file_offset + linker->extra[e].size > end)
       end = linker->extra[e].file_offset + linker->extra[e].size;
   uint64_t symtab_offset = align_up(end, 8);
   uint64_t strtab_offset = symtab_offset + symtab.size;
@@ -2422,6 +2557,7 @@ static bool write_output(Linker *linker, const char *entry_name) {
   }
   for (size_t e = 0; ok && e < linker->extra_count; ++e) {
     LinkOutput *output = &linker->extra[e];
+    if (output->type == SHT_NOBITS) continue;
     for (size_t i = 0; ok && i < output->count; ++i) {
       LinkSection *section = output->sections[i];
       uint8_t *at = image + output->file_offset + section->offset;
@@ -2497,7 +2633,11 @@ static bool write_output(Linker *linker, const char *entry_name) {
     for (size_t e = 0; e < linker->extra_count; ++e) {
       LinkOutput *output = &linker->extra[e];
       write32(h, extra_names[e]);
-      write32(h + 4, SHT_PROGBITS);
+      write32(h + 4, output->placed ? output->type : SHT_PROGBITS);
+      if (output->placed) {
+        write64(h + 8, output->flags);
+        write64(h + 16, output->address);
+      }
       write64(h + 24, output->file_offset);
       write64(h + 32, output->size);
       write64(h + 48, output->align);
@@ -2639,7 +2779,7 @@ int dyn_link_elf(const char *const *inputs, size_t input_count, const char *outp
                    .data_base = options->data_base, .image_end = options->image_end, .data_end = options->data_end,
                    .interpreter = options->interpreter ? options->interpreter : "/lib64/ld-linux-x86-64.so.2",
                    .base = options->shared ? 0 : options->base || options->bare ? options->base : IMAGE_BASE,
-                   .bare = !options->shared && (options->base || options->bare)};
+                   .bare = !options->shared && (options->base || options->bare), .options = options};
   const char *entry = options->shared ? NULL : options->entry;
   bool ok = true;
   for (size_t i = 0; ok && i < input_count; ++i) {
@@ -2656,6 +2796,7 @@ int dyn_link_elf(const char *const *inputs, size_t input_count, const char *outp
   for (size_t i = 0; ok && i < linker.local_script_count; ++i)
     ok = local_version_text(&linker, "embedded VERSION", linker.local_scripts[i], strlen(linker.local_scripts[i]));
   linker.dynamic = linker.shared_output || linker.shared_count;
+  listing_linker = &linker;
   ok = ok && collect_garbage(&linker, entry) &&
        assign_outputs(&linker) && plan_dynamic(&linker) && (!options->layout || order_text(&linker, options->layout)) &&
        write_output(&linker, entry);
@@ -2663,6 +2804,7 @@ int dyn_link_elf(const char *const *inputs, size_t input_count, const char *outp
     fprintf(stderr, "error: link: %s\n", linker.error[0] ? linker.error : "out of memory");
     remove(output);
   }
+  listing_linker = NULL;
   linker_free(&linker);
   return ok ? 0 : 2;
 }

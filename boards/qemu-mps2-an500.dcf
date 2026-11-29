@@ -1,0 +1,14 @@
+// QEMU mps2-an500, Cortex-M7 with a double-precision FPU:
+//   qemu-system-arm -machine mps2-an500 -semihosting-config enable=on,target=native \
+//     -nographic -kernel app.elf
+// The image (vector table first) is in SSRAM1 at 0; arenas and the stack
+// share SSRAM2/3. This is what --target thumbv7em-none and
+// thumbv7em-none-soft use when no --board is given.
+target = "thumbv7em-none"
+memory = [
+  { name = "ssram1", origin = 0x0, length = 0x400000 }
+  { name = "ssram23", origin = 0x20000000, length = 0x400000, access = "rw" }
+]
+image { region = "ssram1" }
+stack { region = "ssram23", size = 0x100000 }
+heap { region = "ssram23", size = 0x300000 }
