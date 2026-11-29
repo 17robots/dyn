@@ -559,7 +559,10 @@ void backend_dwarf_output_free(BackendDwarfOutput *out) {
   free(out->relocations); memset(out,0,sizeof(*out));
 }
 bool backend_dwarf_finish(BackendDwarf *d,BackendDwarfOutput *out) {
-  if (!d || d->failed || d->active || !d->function_count) return false;
+  if (!d || d->failed || d->active) return false;
+  /* An object with no code (a shared library of statically initialized
+     globals) has nothing to describe: its debug sections stay empty. */
+  if (!d->function_count) return true;
   bool ok=abbreviations(&out->sections[BACKEND_DWARF_ABBREV]) && information(d,out) && lines(d,out) && frames(d,out);
   if (!ok) backend_dwarf_output_free(out);
   return ok;

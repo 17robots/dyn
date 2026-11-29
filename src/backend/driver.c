@@ -74,6 +74,13 @@ typedef struct {
   const DynLocationIndex *debug_locations;
   Elf64_Rela *constant_relocations;
   size_t constant_relocation_count, constant_relocation_capacity;
+  /* ELF .data: the initial bytes of mutable globals whose initializer is
+     constant, so they hold their value before any code runs; and its
+     relocations. global_data marks those globals (global_static is set too). */
+  Bytes data_image;
+  Elf64_Rela *data_relocations;
+  size_t data_relocation_count, data_relocation_capacity;
+  bool *global_data;
   /* Per function or global, sized for the program by object_target_mode:
      symbol_capacity is the larger count plus two (the initializer and the
      DLL entry). */
@@ -3343,6 +3350,34 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
       ctx->constants_data.n=previous; ctx->rodata.n=rodata; ctx->constant_relocation_count=relocations;
     }
   }
+  /* Mutable globals with constant initializers start in .data, as a C
+     compiler places them: no initializer code, and the value is there for a
+     loader or the CPU before main (a boot protocol's request structures).
+     constant_value builds into constants_data, so the image is swapped in. */
+  for (size_t i=0;!(ctx->win64||ctx->winarm64||ctx->darwin) && i<ir->global_count;++i) {
+    const DynIrGlobal *g=&ir->globals[i];
+    if (!ctx->global_live[i] || g->is_const || g->foreign || g->initializer==DYN_NO_EXPR) continue;
+    uint32_t size,a; if (!layout(ir,g->type,&size,&a,0)) { dyn_location_free(&locations); return false; }
+    Bytes swap_bytes=ctx->constants_data; ctx->constants_data=ctx->data_image; ctx->data_image=swap_bytes;
+    Elf64_Rela *swap_relocations=ctx->constant_relocations; ctx->constant_relocations=ctx->data_relocations; ctx->data_relocations=swap_relocations;
+    size_t swap_count=ctx->constant_relocation_count; ctx->constant_relocation_count=ctx->data_relocation_count; ctx->data_relocation_count=swap_count;
+    size_t swap_capacity=ctx->constant_relocation_capacity; ctx->constant_relocation_capacity=ctx->data_relocation_capacity; ctx->data_relocation_capacity=swap_capacity;
+    size_t previous=ctx->constants_data.n, at=align_global(previous,g->type,size), rodata=ctx->rodata.n, relocations=ctx->constant_relocation_count;
+    bool room=at<=LIMIT && size<=LIMIT-at && reserve(&ctx->constants_data,at+size);
+    if (room) {
+      memset(ctx->constants_data.data+previous,0,at+size-previous); ctx->constants_data.n=at+size;
+      if (constant_value(ctx,ir,g->type,g->initializer,(uint32_t)at,0)) {
+        ctx->global_static[i]=ctx->global_data[i]=true; ctx->constant_offsets[i]=(uint32_t)at;
+      } else {
+        ctx->constants_data.n=previous; ctx->rodata.n=rodata; ctx->constant_relocation_count=relocations;
+      }
+    }
+    swap_bytes=ctx->constants_data; ctx->constants_data=ctx->data_image; ctx->data_image=swap_bytes;
+    swap_relocations=ctx->constant_relocations; ctx->constant_relocations=ctx->data_relocations; ctx->data_relocations=swap_relocations;
+    swap_count=ctx->constant_relocation_count; ctx->constant_relocation_count=ctx->data_relocation_count; ctx->data_relocation_count=swap_count;
+    swap_capacity=ctx->constant_relocation_capacity; ctx->constant_relocation_capacity=ctx->data_relocation_capacity; ctx->data_relocation_capacity=swap_capacity;
+    if (!room) { dyn_location_free(&locations); return false; }
+  }
   bool literals = constant_literals(ctx, ir);
   free(ctx->expression_live); ctx->expression_live = NULL;
   if (!literals) { dyn_location_free(&locations); return false; }
@@ -3389,8 +3424,9 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     }
   }
   if (next!=ctx->runtime_base) { dyn_location_free(&locations); return false; }
-  for (size_t i=0;i<ctx->constant_relocation_count;++i) {
-    Elf64_Rela *r=&ctx->constant_relocations[i]; unsigned symbol=(unsigned)ELF64_R_SYM(r->r_info);
+  for (size_t i=0;i<ctx->constant_relocation_count+ctx->data_relocation_count;++i) {
+    Elf64_Rela *r=i<ctx->constant_relocation_count?&ctx->constant_relocations[i]:&ctx->data_relocations[i-ctx->constant_relocation_count];
+    unsigned symbol=(unsigned)ELF64_R_SYM(r->r_info);
     if (symbol>=next || !remap[symbol]) { dyn_location_free(&locations); return false; }
     r->r_info=ELF64_R_INFO(remap[symbol],ELF64_R_TYPE(r->r_info));
   }
@@ -3409,7 +3445,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
   symbols[1] = (Elf64_Sym){.st_info = ELF64_ST_INFO(STB_LOCAL, STT_SECTION), .st_shndx = 2};
   if (ctx->dwarf) {
     symbols[2]=(Elf64_Sym){.st_info=ELF64_ST_INFO(STB_LOCAL,STT_SECTION),.st_shndx=1};
-    for (unsigned i=0;i<4;++i) symbols[3+i]=(Elf64_Sym){.st_info=ELF64_ST_INFO(STB_LOCAL,STT_SECTION),.st_shndx=(Elf64_Half)(13+2*i)};
+    for (unsigned i=0;i<4;++i) symbols[3+i]=(Elf64_Sym){.st_info=ELF64_ST_INFO(STB_LOCAL,STT_SECTION),.st_shndx=(Elf64_Half)(15+2*i)};
   }
   BackendDwarfOutput debug={0};
   struct timespec serialization = {0};
@@ -3447,7 +3483,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
       ctx->globals_data.n=at+size;
     }
     symbols[ctx->global_symbols[i]]=(Elf64_Sym){.st_name=(Elf64_Word)names,
-      .st_info=ELF64_ST_INFO(g->foreign||g->is_public?STB_GLOBAL:STB_LOCAL,STT_OBJECT),.st_shndx=g->foreign?SHN_UNDEF:ctx->global_static[i]?11:8,.st_value=at,.st_size=size};
+      .st_info=ELF64_ST_INFO(g->foreign||g->is_public?STB_GLOBAL:STB_LOCAL,STT_OBJECT),.st_shndx=g->foreign?SHN_UNDEF:ctx->global_data[i]?13:ctx->global_static[i]?11:8,.st_value=at,.st_size=size};
     memcpy(strings+names,name,length); names+=length;
   }
   if (ctx->literals_symbol) {
@@ -3549,9 +3585,9 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     memcpy(grown,symbols,first*sizeof(*symbols));
     for(unsigned i=0;i<n;++i)grown[first+i]=(Elf64_Sym){.st_info=ELF64_ST_INFO(STB_LOCAL,STT_NOTYPE),.st_shndx=1,.st_value=ctx->rv_anchors[i]};
     memcpy(grown+first+n,symbols+first,(count-first)*sizeof(*symbols));free(symbols);symbols=grown;
-    for(unsigned group=0;group<2;++group) {
-      Elf64_Rela *items=group?ctx->constant_relocations:ctx->relocations;
-      size_t total=group?ctx->constant_relocation_count:ctx->relocation_count;
+    for(unsigned group=0;group<3;++group) {
+      Elf64_Rela *items=group==2?ctx->data_relocations:group?ctx->constant_relocations:ctx->relocations;
+      size_t total=group==2?ctx->data_relocation_count:group?ctx->constant_relocation_count:ctx->relocation_count;
       for(size_t i=0;i<total;++i) {unsigned symbol=(unsigned)ELF64_R_SYM(items[i].r_info);
         symbol=symbol&0x80000000u?first+(symbol&0x7fffffffu):symbol>=first?symbol+n:symbol;
         items[i].r_info=ELF64_R_INFO(symbol,ELF64_R_TYPE(items[i].r_info));
@@ -3595,9 +3631,9 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     }
   }
   /* Keep the extra terminator after .bss so later section-name offsets stay fixed. */
-  size_t debug_name=sizeof("\0.text\0.rodata\0.rela.text\0.symtab\0.strtab\0.shstrtab\0.note.GNU-stack\0.bss\0\0.init_array\0.rela.init_array\0.data.rel.ro\0.rela.data.rel.ro\0")-1;
-  const char section_names[] = "\0.text\0.rodata\0.rela.text\0.symtab\0.strtab\0.shstrtab\0.note.GNU-stack\0.bss\0\0.init_array\0.rela.init_array\0.data.rel.ro\0.rela.data.rel.ro\0" ".debug_info\0.rela.debug_info\0.debug_abbrev\0.rela.debug_abbrev\0.debug_line\0.rela.debug_line\0.debug_frame\0.rela.debug_frame\0";
-  uint16_t shnum = split_text ? (uint16_t)(13 + 2 * split_count) : (uint16_t)(ctx->dwarf ? 21 : 13);
+  size_t debug_name=sizeof("\0.text\0.rodata\0.rela.text\0.symtab\0.strtab\0.shstrtab\0.note.GNU-stack\0.bss\0\0.init_array\0.rela.init_array\0.data.rel.ro\0.rela.data.rel.ro\0.data\0.rela.data\0")-1;
+  const char section_names[] = "\0.text\0.rodata\0.rela.text\0.symtab\0.strtab\0.shstrtab\0.note.GNU-stack\0.bss\0\0.init_array\0.rela.init_array\0.data.rel.ro\0.rela.data.rel.ro\0.data\0.rela.data\0" ".debug_info\0.rela.debug_info\0.debug_abbrev\0.rela.debug_abbrev\0.debug_line\0.rela.debug_line\0.debug_frame\0.rela.debug_frame\0";
+  uint16_t shnum = split_text ? (uint16_t)(15 + 2 * split_count) : (uint16_t)(ctx->dwarf ? 23 : 15);
   Elf64_Ehdr h = {.e_ident = {0x7f,'E','L','F',ELFCLASS64,ELFDATA2LSB,EV_CURRENT},
     .e_type = ET_REL, .e_machine = ctx->t32 ? 40 /* EM_ARM */ : ctx->rv64 || ctx->rv32 ? 243 : ctx->a64 ? EM_AARCH64 : EM_X86_64,
     .e_flags=ctx->t32 ? 0x05000400 /* EABI 5, hard float */ : ctx->rv64 || ctx->rv32?4:0, .e_version = EV_CURRENT,
@@ -3640,11 +3676,16 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     .sh_offset=(sh[10].sh_offset+sh[10].sh_size+15)&~(size_t)15,.sh_size=ctx->constants_data.n,.sh_addralign=16};
   sh[12]=(Elf64_Shdr){.sh_name=116,.sh_type=SHT_RELA,.sh_offset=align8(sh[11].sh_offset+sh[11].sh_size),
     .sh_size=ctx->constant_relocation_count*sizeof(*ctx->constant_relocations),.sh_link=4,.sh_info=11,.sh_addralign=8,.sh_entsize=sizeof(Elf64_Rela)};
-  size_t cursor=align8(sh[12].sh_offset+sh[12].sh_size);
+  /* Names follow ".rela.data.rel.ro" (at 116): ".data" at 134, ".rela.data" at 140. */
+  sh[13]=(Elf64_Shdr){.sh_name=134,.sh_type=SHT_PROGBITS,.sh_flags=SHF_ALLOC|SHF_WRITE,
+    .sh_offset=(align8(sh[12].sh_offset+sh[12].sh_size)+15)&~(size_t)15,.sh_size=ctx->data_image.n,.sh_addralign=16};
+  sh[14]=(Elf64_Shdr){.sh_name=140,.sh_type=SHT_RELA,.sh_offset=align8(sh[13].sh_offset+sh[13].sh_size),
+    .sh_size=ctx->data_relocation_count*sizeof(*ctx->data_relocations),.sh_link=4,.sh_info=13,.sh_addralign=8,.sh_entsize=sizeof(Elf64_Rela)};
+  size_t cursor=align8(sh[14].sh_offset+sh[14].sh_size);
   if (split_text) {
     size_t align = ctx->a64 ? 4 : 16;
     for (size_t f = 0; f < split_count; ++f) {
-      unsigned sec = (unsigned)(13 + 2 * f);
+      unsigned sec = (unsigned)(15 + 2 * f);
       cursor = (cursor + align - 1) & ~(align - 1);
       sh[sec] = (Elf64_Shdr){.sh_name=1, .sh_type=SHT_PROGBITS, .sh_flags=SHF_ALLOC|SHF_EXECINSTR,
         .sh_offset=cursor, .sh_size=split_funcs[f].size, .sh_addralign=align};
@@ -3662,7 +3703,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     }
   }
   for (unsigned i=0;ctx->dwarf && i<4;++i) {
-    unsigned section=13+2*i; size_t count=0;
+    unsigned section=15+2*i; size_t count=0;
     for (size_t j=0;j<debug.relocation_count;++j) count+=debug.relocations[j].section==i;
     sh[section]=(Elf64_Shdr){.sh_name=(Elf64_Word)debug_name,.sh_type=SHT_PROGBITS,
       .sh_offset=cursor,.sh_size=debug.sections[i].size,.sh_addralign=i==BACKEND_DWARF_FRAME?8:1};
@@ -3687,9 +3728,11 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
   }
   if (ctx->constants_data.n) memcpy(data+sh[11].sh_offset,ctx->constants_data.data,ctx->constants_data.n);
   if (sh[12].sh_size) memcpy(data+sh[12].sh_offset,ctx->constant_relocations,sh[12].sh_size);
+  if (ctx->data_image.n) memcpy(data+sh[13].sh_offset,ctx->data_image.data,ctx->data_image.n);
+  if (sh[14].sh_size) memcpy(data+sh[14].sh_offset,ctx->data_relocations,sh[14].sh_size);
   if (split_text) {
     for (size_t f = 0; f < split_count; ++f) {
-      unsigned sec = (unsigned)(13 + 2 * f);
+      unsigned sec = (unsigned)(15 + 2 * f);
       memcpy(data + sh[sec].sh_offset, ctx->text.data + split_funcs[f].begin, split_funcs[f].size);
       size_t out = 0;
       for (size_t r = 0; r < ctx->relocation_count; ++r) {
@@ -3703,7 +3746,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     }
   }
   for (unsigned i=0;ctx->dwarf && i<4;++i) {
-    unsigned section=13+2*i; size_t count=0;
+    unsigned section=15+2*i; size_t count=0;
     if (debug.sections[i].size) memcpy(data+sh[section].sh_offset,debug.sections[i].data,debug.sections[i].size);
     for (size_t j=0;j<debug.relocation_count;++j) {
       const BackendDwarfRelocation *r=&debug.relocations[j]; if (r->section!=i) continue;
@@ -3751,11 +3794,12 @@ static bool symbol_arrays(BackendContext *ctx, const DynIrProgram *ir) {
   ctx->global_static = calloc(n, sizeof(bool)); ctx->function_live = calloc(n, sizeof(bool));
   ctx->global_live = calloc(n, sizeof(bool)); ctx->function_suffixed = calloc(n, sizeof(bool));
   ctx->constant_offsets = calloc(n, sizeof(uint32_t));
+  ctx->global_data = calloc(n, sizeof(bool));
   ctx->function_symbols = calloc(n, sizeof(unsigned)); ctx->global_symbols = calloc(n, sizeof(unsigned));
   ctx->symbol_remap = calloc(2 * n + RUNTIME_COUNT, sizeof(unsigned));
   ctx->unwind_frames = calloc(n, sizeof(*ctx->unwind_frames));
   ctx->arm_epilogues = calloc(8 * n, sizeof(*ctx->arm_epilogues));
-  return ctx->global_static && ctx->function_live && ctx->global_live && ctx->function_suffixed && ctx->constant_offsets &&
+  return ctx->global_static && ctx->global_data && ctx->function_live && ctx->global_live && ctx->function_suffixed && ctx->constant_offsets &&
          ctx->function_symbols && ctx->global_symbols && ctx->symbol_remap && ctx->unwind_frames && ctx->arm_epilogues;
 }
 static void symbol_arrays_free(BackendContext *ctx) {
@@ -3763,7 +3807,7 @@ static void symbol_arrays_free(BackendContext *ctx) {
   free(ctx->visited_expr); free(ctx->pack_offsets); free(ctx->copy_offsets); free(ctx->touched_exprs); free(ctx->touched_stmts);
   free(ctx->global_static); free(ctx->function_live); free(ctx->global_live); free(ctx->function_suffixed);
   free(ctx->constant_offsets); free(ctx->function_symbols); free(ctx->global_symbols); free(ctx->symbol_remap);
-  free(ctx->unwind_frames); free(ctx->arm_epilogues);
+  free(ctx->unwind_frames); free(ctx->arm_epilogues); free(ctx->global_data);
 }
 static bool object_target_mode(const DynSource *source, const DynIrProgram *ir,
                           const char *path, bool debug, bool debug_info, bool report, ObjectTarget target, bool shared) {
@@ -3829,6 +3873,7 @@ static bool object_target_mode(const DynSource *source, const DynIrProgram *ir,
   backend_dwarf_free(ctx->dwarf);
   free(ctx->dwarf_types);
   free(ctx->text.data); free(ctx->rodata.data); free(ctx->globals_data.data); free(ctx->constants_data.data);
+  free(ctx->data_image.data); free(ctx->data_relocations);
   free(ctx->strings);
   free(ctx->relocations); free(ctx->constant_relocations);
   free(ctx->trace_rows); free(ctx->trace_functions); free(ctx->trace_names);

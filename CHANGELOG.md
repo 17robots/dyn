@@ -54,6 +54,12 @@ servers so they pick up the new `dyn`.
   `kernel.o.o`; an output name without `.o`/`.obj` still gets `.o`. An
   output that names a directory (by default the source directory's name)
   is reported before compiling instead of failing at "rename output".
+- On every ELF target (Linux and bare metal), a mutable global with a
+  constant initializer, such as `small: u64 = 0x1234` or a struct literal,
+  starts in `.data` with its value, instead of being zero until `main` runs
+  initializer code. A boot loader that scans the image (Limine requests)
+  now sees the values, and there is less start-up code. COFF and Mach-O
+  objects are unchanged.
 - `#typeof` on an `any` now also finds the element type of a boxed slice or
   pointer field. A reflective reader filling a `[]Route` field can reach
   `Route`'s `TypeInfo`; before, it got an empty `Invalid` one.
