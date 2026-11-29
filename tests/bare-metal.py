@@ -173,7 +173,7 @@ for target, bits, machine, low, high, variable, program, board in TARGETS:
         missing = subprocess.run([DYN, 'check', str(work / 'files'), '--target', target],
                                  capture_output=True, text=True, timeout=60)
         assert missing.returncode != 0, missing
-        assert missing.stderr.count(f"module 'std/fs' has no source file for target {target}") == 1, missing.stderr
+        assert missing.stderr.count(f'std/fs is for x86_64-linux, aarch64-linux, riscv64-linux, x86_64-macos, aarch64-macos, aarch64-windows, x86_64-windows; this build targets {target}') == 1, missing.stderr
         if not qemu:
             print(f'PASS {target} images (SKIP running: {program} not found)')
             continue

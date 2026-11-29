@@ -795,16 +795,20 @@ static int validate_member_at(Resolver *r, uint32_t start, uint32_t end, const D
     if (decl_named(r, targets[found], member, &pub) && pub)
       return 0;
     if (dyn_module_target_gap(&s->context, targets[found], module, sizeof(module))) {
-      /* One error per unavailable module; its other members fail the same way. */
+      /* One error per unavailable module; its other members fail the same way.
+         The quiet pass (another diagnostic sink) keeps its own record, so the
+         reporting pass after it still reports. */
       static _Thread_local char reported[4096];
       static _Thread_local const char *reported_text;
-      if (reported_text == s->text && !strcmp(reported, module))
+      static _Thread_local DynDiagnosticSink reported_sink;
+      if (reported_text == s->text && reported_sink == s->context.diagnostic && !strcmp(reported, module))
         return 1;
       reported_text = s->text;
+      reported_sink = s->context.diagnostic;
       snprintf(reported, sizeof(reported), "%s", module);
-      snprintf(message, sizeof(message),
-               "module '%s' has no source file for target %s; '%s.%s' is unavailable there",
-               module, dyn_context_target(&s->context)->name, qualifier, member);
+      if (!dyn_module_target_message(&s->context, targets[found], message, sizeof(message)))
+        snprintf(message, sizeof(message), "%s is not available for target %s", module,
+                 dyn_context_target(&s->context)->name);
     } else if (decl_named(r, targets[found], member, &pub))
       snprintf(message, sizeof(message), "'%s.%s' is not pub; only pub declarations can be used from another module",
                qualifier, member);

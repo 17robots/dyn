@@ -2012,4 +2012,19 @@ void lsp_import_hover_text(const char *path, size_t line, char *out,
   }
   exp_snapshot_release(tree);
   free(text);
+  /* A module with platform files names the targets it serves. */
+  const char *slash = strrchr(path, '/');
+  if (!slash || (size_t)(slash - path) >= 4096)
+    return;
+  char directory[4096], targets[1100];
+  memcpy(directory, path, (size_t)(slash - path));
+  directory[slash - path] = 0;
+  DynSources sources = {0};
+  if (dyn_sources_load_quiet(NULL, directory, &sources))
+    return;
+  dyn_module_targets(&sources, targets, sizeof(targets));
+  dyn_sources_free(&sources);
+  size_t used = strlen(out);
+  if (!strncmp(targets, "for ", 4) && used < capacity)
+    snprintf(out + used, capacity - used, "%s// targets: %s", used ? "\n" : "", targets + 4);
 }

@@ -77,9 +77,9 @@ static bool target_gap_reported(DynSpan span, const DynSource *s) {
   if (!dyn_source_target_gap(s, span.start_byte, name, sizeof(name))) return false;
   if (!strcmp(sema_report.gap_module, name)) return true;
   memcpy(sema_report.gap_module, name, strlen(name) + 1);
-  char message[4200];
-  snprintf(message, sizeof(message), "module '%s' has no source file for target %s; it is unavailable there",
-           name, dyn_context_target(&s->context)->name);
+  char message[5300];
+  if (!dyn_source_target_message(s, span.start_byte, message, sizeof(message)))
+    snprintf(message, sizeof(message), "%s is not available for target %s", name, dyn_context_target(&s->context)->name);
   dyn_diagnostic_source("error", s, span.start_byte, span.end_byte, message);
   return true;
 }

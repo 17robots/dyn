@@ -255,6 +255,13 @@ int dyn_sources_merge(const DynSources *sources, const char *module_name, DynSou
 bool dyn_source_target_gap(const DynSource *source, size_t byte, char *message, size_t capacity);
 /* Whether the module in directory has platform files but none for the target. */
 bool dyn_module_target_gap(const DynContext *context, const char *directory, char *name, size_t capacity);
+/* The error for such a module: "core/arch/x86_64 is for x86_64 targets
+   (x86_64-linux, ...); this build targets riscv64-none". */
+bool dyn_module_target_message(const DynContext *context, const char *directory, char *message, size_t capacity);
+bool dyn_source_target_message(const DynSource *source, size_t byte, char *message, size_t capacity);
+/* The targets a module's platform files serve ("for x86_64 targets (...)"),
+   or empty when it has none; returns the length. */
+size_t dyn_module_targets(const DynSources *sources, char *out, size_t capacity);
 /* Prepare caches a tree; tree returns an independently owned tree reference.
    Discard syntax before mutating source text. */
 bool dyn_source_prepare(DynSource *);

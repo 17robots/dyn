@@ -174,6 +174,14 @@ servers so they pick up the new `dyn`.
   `SbiError` failures. `core/embedded/timer` gains `supervisor_now`,
   `supervisor_deadline` and `supervisor_disarm` (time CSR and SBI timer)
   for S-mode kernels.
+- Using a module whose files are all for other targets reports, once, the
+  module, the targets it serves and the build's target: `core/arch/x86_64
+  is for x86_64-none; this build targets riscv64-none` (it was "module ...
+  has no source file for target ..."). `dyn docs` prints a `Targets:` line
+  (`"targets"` in `--json`) for such modules and the editor hover on one of
+  their members shows them. Fix: when the import was checked in the
+  parallel pass, this error was not printed at all and the build failed
+  silently.
 
 ## 0.1.0-preview.50
 

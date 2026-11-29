@@ -136,9 +136,9 @@ static void diagnostic_span(DynSpan p, const DynSource *s, unsigned *errors,
       return;
     }
     memcpy(lowering_gap_module, name, strlen(name) + 1);
-    char gap[4200];
-    snprintf(gap, sizeof(gap), "module '%s' has no source file for target %s; it is unavailable there",
-             name, dyn_context_target(&s->context)->name);
+    char gap[5300];
+    if (!dyn_source_target_message(s, p.start_byte, gap, sizeof(gap)))
+      snprintf(gap, sizeof(gap), "%s is not available for target %s", name, dyn_context_target(&s->context)->name);
     dyn_diagnostic_source("error", s, p.start_byte, p.end_byte, gap);
     ++*errors;
     return;

@@ -788,15 +788,25 @@ int dyn_docs_directory(const char *directory, bool json) {
   if (!out) { perror("error: create temporary docs output"); dyn_sources_free(&sources); return 2; }
   char *name = dyn_path_basename(directory);
   int result = 0;
+  /* "for x86_64-none": shown without its "for ". */
+  char targets[1100];
+  dyn_module_targets(&sources, targets, sizeof(targets));
+  if (targets[0] && strncmp(targets, "for ", 4)) targets[0] = 0;
   if (json) {
     fprintf(out, "{\"schema_version\":1,\"analysis\":\"syntax-only\","
                  "\"target_selection\":\"all-source-files\","
                  "\"source_fingerprint\":\"%016llx\",\"module\":",
             (unsigned long long)dyn_interface_source_hash(&sources));
     docs_quote(out, directory, strlen(directory));
+    if (targets[0]) {
+      fputs(",\"targets\":", out);
+      docs_quote(out, targets + 4, strlen(targets + 4));
+    }
     fputs(",\"files\":[", out);
-  } else
+  } else {
     fprintf(out, "# %s\n\n", name ? name : "module");
+    if (targets[0]) fprintf(out, "Targets: %s\n\n", targets + 4);
+  }
   for (size_t si = 0; si < sources.count; ++si) {
     DynSource *source = &sources.items[si];
     const ExpSnapshotTree *tree = dyn_compact_tree(source);
