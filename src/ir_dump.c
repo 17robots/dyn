@@ -132,22 +132,18 @@ static void declaration(Dump *d, const char *value, uint64_t module,
   }
   if (!value) { d->valid = false; return; }
   size_t n = strlen(value);
-  bool generated = n >= 22 && !memcmp(value,"dyn_m",5) && value[21] == '_';
-  for (size_t i = 5; generated && i < 21; ++i)
-    if (!((value[i] >= '0' && value[i] <= '9') ||
-          (value[i] >= 'a' && value[i] <= 'f') ||
-          (value[i] >= 'A' && value[i] <= 'F'))) generated = false;
+  size_t generated = dyn_module_prefix_length(value,n);
   if (generated) {
     char prefix[64];
     int k = snprintf(prefix,sizeof(prefix),"module.%zu.",ordinal);
-    number(d,(size_t)k+n-22); text(d,":");
+    number(d,(size_t)k+n-generated); text(d,":");
     if (d->out) {
       static const char digits[]="0123456789abcdef";
       for (size_t i=0;i<(size_t)k;++i) {
         unsigned c=(unsigned char)prefix[i];
         fputc(digits[c>>4],d->out); fputc(digits[c&15],d->out);
       }
-      for (size_t i=22;i<n;++i) {
+      for (size_t i=generated;i<n;++i) {
         unsigned c=(unsigned char)value[i];
         fputc(digits[c>>4],d->out); fputc(digits[c&15],d->out);
       }

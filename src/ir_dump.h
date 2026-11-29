@@ -92,9 +92,9 @@
  *
  * Module owner ordinals start at 0 and follow first encounter in the above
  * section order (structs, enums, globals, functions), including owner value 0.
- * Structural declaration names matching dyn_m<16 hex>_<name> become the byte
+ * Structural declaration names matching dyn_m<hex path>_<name> become the byte
  * string module.<owner ordinal>.<name>. Instance function names become the byte
- * string instance.<function index>; debug_name is never interpreted. Foreign
+ * string instance.<function index>; symbol is never interpreted. Foreign
  * link_name bytes, field/variant/param/local names and string bytes are verbatim.
  * Internal link_name is redundant with declaration identity and omitted.
  * Capacities, spans, paths (including target dynamic_linker), source locations,

@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "lsp_internal.h"
 #include "dyn_compact.h"
+extern char *realpath(const char *, char *);
 
 typedef struct {
   const char *text;
@@ -542,15 +543,28 @@ static bool lsp_module_analyses(LspModuleAnalyses *all, LspDocument *documents,
     }
     char *dir = lsp_directory(path);
     if (!dir) return false;
-    uint64_t hash = UINT64_C(1469598103934665603);
-    for (const unsigned char *p = (const unsigned char *)dir; *p; ++p)
-      hash = (hash ^ *p) * UINT64_C(1099511628211);
-    char owner[32];
+    char owner[8200], module_path[4096] = "";
     char *root_dir = lsp_root_directory(root);
+    /* As the rewrite computes it, from canonical paths. */
+    char *canonical_dir = realpath(dir, NULL), *canonical_root = root_dir ? realpath(root_dir, NULL) : NULL;
+    bool named = dyn_module_symbol_path(canonical_dir ? canonical_dir : dir,
+                                        canonical_root ? canonical_root : root_dir, module_path, sizeof(module_path));
+    free(canonical_dir);
+    free(canonical_root);
     bool at_root = root_dir && !strcmp(dir, root_dir);
     free(root_dir);
-    if (at_root) strcpy(owner, "root");
-    else snprintf(owner, sizeof(owner), "dyn_m%016llx", (unsigned long long)hash);
+    if (at_root || !named) strcpy(owner, "root");
+    else {
+      static const char digits[] = "0123456789abcdef";
+      size_t used = 0;
+      memcpy(owner, "dyn_m", 5);
+      used = 5;
+      for (const char *c = module_path; *c && used + 2 < sizeof(owner); ++c) {
+        owner[used++] = digits[(unsigned char)*c >> 4];
+        owner[used++] = digits[(unsigned char)*c & 15];
+      }
+      owner[used] = 0;
+    }
     free(dir);
     size_t root_length = strlen(root);
     char *entry = root_length > 4 && !strcmp(root + root_length - 4, ".dyn") ? strdup(root)

@@ -1,5 +1,6 @@
 #include "ir.h"
 #include "dyn_location.h"
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -63,6 +64,45 @@ static bool allocate(void **out, size_t count, size_t size) {
   return *out != NULL;
 }
 
+/* The object-file name: the link name of an extern or export, else the
+   readable module path form (heap.io.println, math.min.u32). */
+static char *ir_symbol(const char *name, const char *link_name, bool linked) {
+  if (linked) return strdup(link_name);
+  char readable[4096];
+  return strdup(dyn_symbol_readable(name, readable, sizeof(readable)) ? readable : name);
+}
+/* One type argument of an instance's name: ".u32" for a name, else its
+   Dyn spelling in parentheses, ".([]const u8)", ".(heap.io.Writer)", with
+   module names readable. Returns the bytes written. */
+static size_t instance_type_suffix(const char *type, char *out, size_t capacity) {
+  char readable[1024];
+  size_t used = 0;
+  for (const char *c = type; *c && used + 1 < sizeof(readable);) {
+    size_t prefix = dyn_module_prefix_length(c, strlen(c));
+    bool boundary = c == type || !(isalnum((unsigned char)c[-1]) || c[-1] == '_');
+    if (prefix && boundary) {
+      size_t end = prefix;
+      while (isalnum((unsigned char)c[end]) || c[end] == '_') ++end;
+      char name[1024], symbol[1024];
+      snprintf(name, sizeof(name), "%.*s", (int)end, c);
+      size_t n = dyn_symbol_readable(name, symbol, sizeof(symbol));
+      if (n && n < sizeof(readable) - used) {
+        memcpy(readable + used, symbol, n);
+        used += n;
+      }
+      c += end;
+      continue;
+    }
+    readable[used++] = *c;
+    ++c;
+  }
+  readable[used] = 0;
+  bool plain = used > 0 && !isdigit((unsigned char)readable[0]);
+  for (size_t i = 0; i < used; ++i)
+    if (!isalnum((unsigned char)readable[i]) && readable[i] != '_') plain = false;
+  int n = snprintf(out, capacity, plain ? ".%s" : ".(%s)", readable);
+  return n > 0 && (size_t)n < capacity ? (size_t)n : 0;
+}
 /* Copies a name into the program's name pool at *cursor. */
 enum { IR_INSTANCE_NAME = 256 };
 /* An instance has no source name, so reflection reports its full spelling. */
@@ -821,35 +861,35 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
   DynLocationIndex locations = ir->locations;
   for (size_t i = 0; i < a->function_count; ++i) {
     size_t n = a->functions[i].name.end_byte - a->functions[i].name.start_byte;
-    /* Instances share the generic's name; the suffix hashes the type arguments, so it stays stable when other code changes. */
-    ir->functions[i].name = malloc(n + 20);
+    /* An instance is the generic's name plus its type arguments, so it reads
+       well in symbols and traces and stays stable when other code changes. */
+    char suffix[1024] = "";
+    if (a->functions[i].is_instance) {
+      const DynAstInstance *instance = &a->instances[a->functions[i].instance];
+      uint32_t count = a->generics[instance->generic].type_param_count;
+      size_t used = 0;
+      for (uint32_t k = 0; k < count && used + 1 < sizeof(suffix); ++k) {
+        char type[512];
+        dyn_type_format_qualified((DynAstProgram *)a, instance->args[k], source, type, sizeof(type));
+        used += instance_type_suffix(type, suffix + used, sizeof(suffix) - used);
+      }
+    }
+    size_t suffix_length = strlen(suffix);
+    ir->functions[i].name = malloc(n + suffix_length + 20);
     if (!ir->functions[i].name) {
       dyn_ir_free(ir);
       return false;
     }
     memcpy(ir->functions[i].name, source->text + a->functions[i].name.start_byte, n);
-    ir->functions[i].name[n] = 0;
-    if (a->functions[i].is_instance) {
-      const DynAstInstance *instance = &a->instances[a->functions[i].instance];
-      uint32_t count = a->generics[instance->generic].type_param_count;
-      snprintf(ir->functions[i].name + n, 20, "__g%016llx", (unsigned long long)instance->hash);
-      /* Drop the module prefix (dyn_m<16 hex>_) for readability. */
-      const char *base = ir->functions[i].name;
-      size_t base_length = n;
-      if (n > 22 && !memcmp(base, "dyn_m", 5) && base[21] == '_') {
-        base += 22;
-        base_length -= 22;
+    memcpy(ir->functions[i].name + n, suffix, suffix_length + 1);
+    /* Two instances whose arguments spell alike (it should not happen) keep
+       distinct names through their argument hash. */
+    for (size_t k = 0; a->functions[i].is_instance && k < i; ++k)
+      if (ir->functions[k].instance && !strcmp(ir->functions[k].name, ir->functions[i].name)) {
+        snprintf(ir->functions[i].name + n + suffix_length, 20, "#%016llx",
+                 (unsigned long long)a->instances[a->functions[i].instance].hash);
+        break;
       }
-      char debug[512];
-      size_t used = (size_t)snprintf(debug, sizeof(debug), "%.*s(", (int)base_length, base);
-      for (uint32_t k = 0; k < count && used < sizeof(debug); ++k) {
-        char type[256];
-        dyn_type_format((DynAstProgram *)a, instance->args[k], source, type, sizeof(type));
-        used += (size_t)snprintf(debug + used, sizeof(debug) - used, "%s%s", k ? ", " : "", type);
-      }
-      if (used < sizeof(debug)) snprintf(debug + used, sizeof(debug) - used, ")");
-      ir->functions[i].debug_name = strdup(debug);
-    }
     ir->functions[i].generic = a->functions[i].is_generic;
     ir->functions[i].instance = a->functions[i].is_instance;
     size_t link_length = a->functions[i].link_name.end_byte - a->functions[i].link_name.start_byte;
@@ -880,6 +920,14 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
     ir->functions[i].module_owner = a->functions[i].module_owner;
     ir->functions[i].variadic_type = lower_type(a, a->functions[i].variadic_type);
     ir->functions[i].math_intrinsic = proofs ? math_identity(source, ir, &ir->functions[i]) : DYN_MATH_INTRINSIC_NONE;
+    if (!(ir->functions[i].symbol = ir_symbol(ir->functions[i].name, ir->functions[i].link_name,
+                                              ir->functions[i].foreign || ir->functions[i].exported))) {
+      dyn_ir_free(ir);
+      return false;
+    }
+    const DynOptimization *optimization = source->context.optimization;
+    for (size_t k = 0; optimization && !ir->functions[i].foreign && k < optimization->linked_symbol_count; ++k)
+      if (!strcmp(optimization->linked_symbols[k], ir->functions[i].symbol)) ir->functions[i].linked = true;
   }
   for (size_t i = 0; i < a->global_count; ++i) {
     size_t n = a->globals[i].name.end_byte - a->globals[i].name.start_byte;
@@ -906,6 +954,10 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
     ir->globals[i].foreign = a->globals[i].foreign;
     ir->globals[i].is_public = a->globals[i].is_public;
     ir->globals[i].module_owner = a->globals[i].module_owner;
+    if (!(ir->globals[i].symbol = ir_symbol(ir->globals[i].name, ir->globals[i].link_name, ir->globals[i].foreign))) {
+      dyn_ir_free(ir);
+      return false;
+    }
   }
   if (a->global_init_count) memcpy(ir->global_init_order, a->global_init_order, a->global_init_count * sizeof(*ir->global_init_order));
   for (size_t i = 0; i < a->pointer_count; ++i) ir->pointers[i] = (DynIrPointer){lower_type(a, a->pointers[i].pointee), a->pointers[i].is_const};
@@ -1027,7 +1079,8 @@ void dyn_ir_free(DynIrProgram *ir) {
   free(ir->local_statements);
   for (size_t i = 0; ir->strings && i < ir->string_count; ++i) free(ir->strings[i].data);
   for (size_t i = 0; ir->functions && i < ir->function_count; ++i) free(ir->functions[i].name);
-  for (size_t i = 0; ir->functions && i < ir->function_count; ++i) free(ir->functions[i].debug_name);
+  for (size_t i = 0; ir->functions && i < ir->function_count; ++i) free(ir->functions[i].symbol);
+  for (size_t i = 0; ir->globals && i < ir->global_count; ++i) free(ir->globals[i].symbol);
   for (size_t i = 0; ir->functions && i < ir->function_count; ++i) free(ir->functions[i].link_name);
   for (size_t i = 0; ir->globals && i < ir->global_count; ++i) free(ir->globals[i].name);
   for (size_t i = 0; ir->globals && i < ir->global_count; ++i) free(ir->globals[i].link_name);

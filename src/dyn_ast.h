@@ -498,6 +498,8 @@ static inline bool dyn_type_is_distinct(DynType t) {
   return t >= DYN_TYPE_DISTINCT_BASE && t < DYN_TYPE_PARAM_BASE;
 }
 void dyn_type_format(DynAstProgram *, DynType, const DynSource *, char *, size_t);
+/* The same, with module types keeping their dyn_m<hex>_ names (symbols). */
+void dyn_type_format_qualified(DynAstProgram *, DynType, const DynSource *, char *, size_t);
 
 
 /* The constant an expanded literal use names: a global or a local index. */

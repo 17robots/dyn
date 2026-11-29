@@ -8,6 +8,7 @@
 #include "native_opt.h"
 #include "native_cpu.h"
 #include "native_asm.h"
+#include "link_elf.h"
 #include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -998,6 +999,22 @@ static int execute_command(DynOptions *options, const char *compiler) {
     dyn_sources_free(&sources); free(main_path); free(base); return 2;
   }
   phase = timer_start();
+  /* A Dyn function a --link object references (assembly calling
+     drivers.uart.init) is kept and global even when Dyn code never calls it
+     and it is not pub; the object then depends on those names. */
+  if (options->explicit_link_input_count && !options->optimization.linked_symbols) {
+    char **defined = NULL, **used = NULL;
+    size_t defined_count = 0, used_count = 0;
+    if (dyn_link_elf_symbols(options->link_inputs, options->explicit_link_input_count, &defined, &defined_count,
+                             &used, &used_count)) {
+      options->optimization.linked_symbols = used;
+      options->optimization.linked_symbol_count = used_count;
+      used = NULL;
+      used_count = 0;
+    }
+    dyn_link_elf_names_free(defined, defined_count);
+    dyn_link_elf_names_free(used, used_count);
+  }
   /* Native objects depend on source and code-generation options, not link inputs or output names. Reuse them when relinking or running again. */
   bool restored = cacheable && dyn_object_cache_restore(&sources, options, compiler, output, object);
   if (restored && options->verbose) fprintf(stderr, "cached native object\n");
@@ -1146,6 +1163,7 @@ int main(int argc, char **argv) {
   {
     free(o.optimization.cpu);
     free(o.optimization.features);
+    dyn_link_elf_names_free(o.optimization.linked_symbols, o.optimization.linked_symbol_count);
   }
   for (size_t i = borrowed_links; i < o.link_input_count; ++i) free((void *)o.link_inputs[i]);
   return result;

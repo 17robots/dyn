@@ -74,7 +74,7 @@ def functions(obj):
     text = run('llvm-objdump', '-d', '--no-show-raw-insn', obj).stdout
     found, name = {}, None
     for line in text.splitlines():
-        header = re.match(r'^[0-9a-f]+ <(\w+)>:', line)
+        header = re.match(r"^[0-9a-f]+ <([^>]+)>:", line)
         if header:
             name = header.group(1)
             found[name] = []
@@ -92,7 +92,7 @@ def poll_loops(lines, load):
     start = address(lines[0])
     loops = []
     for line in lines:
-        m = re.match(r'^\s*([0-9a-f]+):\s+(?:j\w*|b[\w.]*)\s.*<\w+(?:\+0x([0-9a-f]+))?>', line)
+        m = re.match(r'^\s*([0-9a-f]+):\s+(?:j\w*|b[\w.]*)\s.*<[\w.]+(?:\+0x([0-9a-f]+))?>', line)
         if not m:
             continue
         at, target = int(m.group(1), 16), start + int(m.group(2) or '0', 16)

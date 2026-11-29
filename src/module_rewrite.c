@@ -36,6 +36,8 @@ typedef struct {
   size_t alias_count;
   bool root;
   uint64_t abi;
+  /* The module's import path (see dyn_module_symbol_path), in its symbols. */
+  char *symbol_path;
   /* Everything besides a file's own text that its rewrite depends on. */
   uint64_t rewrite_key;
 } Module;
@@ -244,18 +246,101 @@ static uint64_t hash_path(const char *s) {
   }
   return h;
 }
+/* A module's names in the rewritten source are "dyn_m" + the hex digits of
+   its import path + "_" + name: identifiers, so the rewritten text still
+   parses, and the path comes back from the name alone (no table, so cached
+   chunks name the same symbols). The path is the one a program imports the
+   module by, not where it is on disk, so a build gives the same names on
+   every machine and from every checkout: SDK modules use their import path
+   ("heap/io", "core/embedded/mmio") and project modules "./" plus their path
+   from the project root ("./lib", "./../shared/log" for a dependency beside
+   the project). The symbol the object file gets is the readable form,
+   heap.io.println (dyn_symbol_readable). */
+static bool append_path(char *out, size_t capacity, size_t *used, const char *text, size_t length) {
+  if (length >= capacity - *used) return false;
+  memcpy(out + *used, text, length);
+  *used += length;
+  out[*used] = 0;
+  return true;
+}
+static bool project_symbol_path(const char *dir, const char *project_root, char *out, size_t capacity) {
+  size_t used = 0;
+  if (!capacity) return false;
+  out[0] = 0;
+  if (!project_root) return append_path(out, capacity, &used, dir, strlen(dir));
+  /* Both are canonical absolute paths: split at the last common component. */
+  size_t common = 0;
+  for (size_t i = 0; dir[i] && dir[i] == project_root[i]; ++i)
+    if (dir[i] == '/') common = i;
+  size_t root_length = strlen(project_root), dir_length = strlen(dir);
+  if (!strncmp(dir, project_root, root_length) && (dir[root_length] == '/' || !dir[root_length])) common = root_length;
+  else if (!strncmp(dir, project_root, dir_length) && project_root[dir_length] == '/') common = dir_length;
+  if (!append_path(out, capacity, &used, "./", 2)) return false;
+  /* One "../" for each component of the root after the common prefix. */
+  for (size_t i = common; i < root_length; ++i)
+    if (project_root[i] == '/' && project_root[i + 1] && !append_path(out, capacity, &used, "../", 3)) return false;
+  const char *rest = dir + common + (dir[common] == '/');
+  return append_path(out, capacity, &used, rest, strlen(rest));
+}
+bool dyn_module_symbol_path(const char *dir, const char *project_root, char *out, size_t capacity) {
+  const char *library = dyn_library_import_path(dir);
+  if (!library) return project_symbol_path(dir, project_root, out, capacity);
+  size_t used = 0;
+  if (!capacity) return false;
+  out[0] = 0;
+  return append_path(out, capacity, &used, library, strlen(library));
+}
+/* The rewrite takes an SDK module's import path from the imports that name
+   it, so it needs no SDK lookup of its own. */
+static bool assign_symbol_paths(Module *modules, size_t count, const char *root) {
+  for (size_t i = 0; i < count; ++i) {
+    free(modules[i].symbol_path);
+    modules[i].symbol_path = NULL;
+  }
+  for (size_t i = 0; i < count; ++i)
+    for (size_t j = 0; j < modules[i].alias_count; ++j) {
+      const Alias *alias = &modules[i].aliases[j];
+      if (alias->module >= count || !alias->path || !dyn_sdk_path(alias->path) || modules[alias->module].symbol_path) continue;
+      size_t length = strlen(alias->path);
+      while (length && alias->path[length - 1] == '/') --length;
+      char *path = malloc(length + 1);
+      if (!path) return false;
+      memcpy(path, alias->path, length);
+      path[length] = 0;
+      modules[alias->module].symbol_path = path;
+    }
+  /* Project modules use their path from the root; only a module outside the
+     project that no import names by an SDK path needs the SDK's location. */
+  size_t root_length = strlen(root);
+  for (size_t i = 0; i < count; ++i) {
+    if (modules[i].symbol_path) continue;
+    const char *dir = modules[i].dir;
+    bool inside = !strncmp(dir, root, root_length) && (dir[root_length] == '/' || !dir[root_length]);
+    char path[4096];
+    bool ok = inside ? project_symbol_path(dir, root, path, sizeof(path)) : dyn_module_symbol_path(dir, root, path, sizeof(path));
+    if (!ok || !(modules[i].symbol_path = strdup(path))) return false;
+  }
+  return true;
+}
 static char *symbol(Edits *e, const Module *m, const char *name) {
   size_t length = strlen(name);
-  if (m->root) {
+  if (m->root || !m->symbol_path) {
     char *r = edit_text(e, length + 1);
     if (r) memcpy(r, name, length + 1);
     return r;
   }
-  /* "dyn_m" + 16 hex digits + "_" + name */
-  char *r = edit_text(e, 22 + length + 1);
-  if (r)
-    snprintf(r, 22 + length + 1, "dyn_m%016llx_%s",
-             (unsigned long long)hash_path(m->dir), name);
+  /* "dyn_m" + two hex digits per path byte + "_" + name */
+  size_t path_length = strlen(m->symbol_path);
+  char *r = edit_text(e, 5 + 2 * path_length + 1 + length + 1);
+  if (!r) return NULL;
+  static const char digits[] = "0123456789abcdef";
+  memcpy(r, "dyn_m", 5);
+  for (size_t i = 0; i < path_length; ++i) {
+    r[5 + 2 * i] = digits[(unsigned char)m->symbol_path[i] >> 4];
+    r[6 + 2 * i] = digits[(unsigned char)m->symbol_path[i] & 15];
+  }
+  r[5 + 2 * path_length] = '_';
+  memcpy(r + 6 + 2 * path_length, name, length + 1);
   return r;
 }
 /* Collect once, then sort/deduplicate. Tree traversal can revisit a name. */
@@ -564,6 +649,7 @@ static bool apply_edits(DynSource *s, Edits *e) {
 static void free_modules(Module *m, size_t count) {
   for (size_t i = 0; i < count; ++i) {
     free(m[i].dir);
+    free(m[i].symbol_path);
     for (size_t j = 0; j < m[i].decl_count; ++j)
       free(m[i].decls[j].name);
     free(m[i].decls);
@@ -1031,6 +1117,7 @@ int dyn_module_rewrite_project(const char *project_root, DynSources *sources) {
         !compact_rewrite_imports(s, m, root)) result = 2;
   }
   if (!result) resolve_aliases(modules, module_count, &index);
+  if (!result && !assign_symbol_paths(modules, module_count, root)) result = 2;
   free(index.slots);
   for (size_t si = 0; si < sources->count && !result; ++si) {
     if (dyn_source_target_enabled(&sources->items[si]) == 0)

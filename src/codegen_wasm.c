@@ -1742,8 +1742,9 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
     const char *name =
         f->is_main     ? "__original_main"
         : (f->foreign || f->exported) && f->link_name ? f->link_name
-                       : f->name; /* Root functions retain unmangled names. */
-    bool exp = f->exported || (f->is_public && !f->foreign && strncmp(f->name, "dyn_m", 5) != 0);
+        : f->symbol ? f->symbol
+                       : f->name; /* Root functions keep their own names; others heap.io.println. */
+    bool exp = f->exported || (f->is_public && !f->foreign && !dyn_module_prefix_length(f->name, strlen(f->name)));
     g.fn_symbol[i] = symbol(&g, name, 0,
                             f->foreign ? 0x10
                             : exp      ? 0x20
@@ -1786,7 +1787,7 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
   g.guard_symbol = datasym(&g, ".dyn.initialized", 4, 4, NULL, 2);
   for (size_t i = 0; i < ir->global_count; i++) {
     DynIrGlobal *x = &ir->globals[i];
-    const char *name = x->link_name ? x->link_name : x->name;
+    const char *name = x->foreign ? x->link_name : x->symbol ? x->symbol : x->name;
     g.global_symbol[i] =
         x->foreign ? symbol(&g, name, 1, 0x10, 0, 0, 0)
                    : datasym(&g, name, wsize(&g, x->type), wa(&g, x->type),

@@ -1392,21 +1392,9 @@ void lsp_type_format(LspSemantic *semantic, DynType type, char *out,
 
 static void lsp_unmangle_name(const char *text, size_t length,
                               const char **out_text, size_t *out_length) {
-  if (length > 22 && !memcmp(text, "dyn_m", 5) && text[21] == '_') {
-    bool hex = true;
-    for (size_t i = 5; i < 21; ++i)
-      if (!isxdigit((unsigned char)text[i])) {
-        hex = false;
-        break;
-      }
-    if (hex) {
-      *out_text = text + 22;
-      *out_length = length - 22;
-      return;
-    }
-  }
-  *out_text = text;
-  *out_length = length;
+  size_t prefix = dyn_module_prefix_length(text, length);
+  *out_text = text + prefix;
+  *out_length = length - prefix;
 }
 
 static void lsp_function_hover(LspSemantic *semantic, uint32_t index, char *out,

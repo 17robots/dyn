@@ -653,15 +653,13 @@ static uint32_t io_fence_word(const BackendContext *ctx, const DynIrFunction *ca
   if (!strcmp(callee->link_name, "dyn_io_fence_write")) return 0x0140000fu; /* fence w,o */
   return 0;
 }
-static const char *function_name(const DynIrFunction *f) { return f->foreign || f->exported ? f->link_name : f->name; }
-/* The name a failed check or a trace reports: an instance's readable name,
-   and a module function's own name (the path names its module). */
-static const char *report_name(const DynIrFunction *f) {
-  if (f->debug_name) return f->debug_name;
-  const char *name = f->foreign ? f->link_name : f->name;
-  if (!f->foreign && strlen(name) > 22 && !memcmp(name, "dyn_m", 5) && name[21] == '_') name += 22;
-  return name;
+/* The object-file symbol: the link name of an extern or export fn, else
+   the module path form, heap.io.println (ir.h DynIrFunction.symbol). */
+static const char *function_name(const DynIrFunction *f) {
+  return f->symbol ? f->symbol : f->foreign || f->exported ? f->link_name : f->name;
 }
+/* The name a failed check or a trace reports: the symbol. */
+static const char *report_name(const DynIrFunction *f) { return function_name(f); }
 static void guard(BackendContext *ctx, const DynIrFunction *f, Cond success, unsigned check) {
   if (ctx->message_offsets[check] == SIZE_MAX || ctx->message_origins[check] != ctx->check_origin ||
       ctx->message_bytes[check] != ctx->check_byte) {
@@ -3164,7 +3162,7 @@ static bool constant_literals(BackendContext *ctx, const DynIrProgram *ir) {
 }
 static bool global_initializer(BackendContext *ctx,const DynIrProgram *ir) {
   ctx->allocator_used = ctx->allocator_local_count = 0;
-  DynIrFunction f={.name="__dyn_init_root",.return_type=DYN_TYPE_VOID};
+  DynIrFunction f={.name="__dyn_init_root",.symbol="__dyn_init_root",.return_type=DYN_TYPE_VOID};
   if (ir->expression_count>ctx->node_capacity) return false;
   ctx->local_words=ctx->stack_slots=ctx->defer_count=ctx->loop_depth=0; ctx->unwinding=false;
   reset_scratch(ctx);
@@ -3182,10 +3180,14 @@ static bool global_initializer(BackendContext *ctx,const DynIrProgram *ir) {
   for (size_t i=0;i<ir->global_init_count;++i) {
     uint32_t id=ir->global_init_order[i]; const DynIrGlobal *g=&ir->globals[id];
     if (!ctx->global_live[id] || g->foreign || ctx->global_static[id] || g->initializer==DYN_NO_EXPR) continue;
-    char name[64];
-    if (!strncmp(g->name,"dyn_m",5) && strlen(g->name)>21 && g->name[21]=='_') snprintf(name,sizeof(name),"__dyn_init_%.21s",g->name);
+    /* Named for the module, __dyn_init_heap.io; the root's are __dyn_init_root. */
+    char name[4200];
+    const char *dot=strrchr(g->symbol,'.');
+    if (!g->foreign && dyn_module_prefix_length(g->name,strlen(g->name)) && dot)
+      snprintf(name,sizeof(name),"__dyn_init_%.*s",(int)(dot-g->symbol),g->symbol);
     else snprintf(name,sizeof(name),"__dyn_init_root");
     f.name=name;
+    f.symbol=name;
     for (unsigned j=0;j<GUARD_COUNT;++j) ctx->message_offsets[j]=ctx->guard_stubs[j]=SIZE_MAX;
     isa_symbol_address(ctx, R_A, ctx->global_symbols[id]);
     if (dyn_type_is_array(g->type) && ir->expressions[g->initializer].kind==DYN_EXPR_ARRAY) {
@@ -3232,7 +3234,9 @@ static unsigned dwarf_type(BackendContext *ctx, const DynIrProgram *ir, DynType 
     id = backend_dwarf_array_type(d, dwarf_type(ctx, ir, array->element, depth + 1), array->length);
   } else if (dyn_type_is_struct(t) && t - DYN_TYPE_STRUCT_BASE < ir->struct_count) {
     const DynIrStruct *record = &ir->structs[t - DYN_TYPE_STRUCT_BASE];
-    id = backend_dwarf_struct_type(d, record->name, record->size, record->field_count);
+    char readable[4096];
+    id = backend_dwarf_struct_type(d, dyn_symbol_readable(record->name, readable, sizeof(readable)) ? readable : record->name,
+                                   record->size, record->field_count);
     if (id) {
       ctx->dwarf_types[t] = id + 1;
       for (uint32_t i = 0; i < record->field_count; ++i) {
@@ -3244,7 +3248,9 @@ static unsigned dwarf_type(BackendContext *ctx, const DynIrProgram *ir, DynType 
     }
   } else if (dyn_type_is_enum(t) && t - DYN_TYPE_ENUM_BASE < ir->enum_count) {
     const DynIrEnum *e = &ir->enums[t - DYN_TYPE_ENUM_BASE];
-    unsigned tag = backend_dwarf_enum_type(d, e->name, dwarf_type(ctx, ir, e->tag_type, depth + 1),
+    char readable[4096];
+    const char *enum_name = dyn_symbol_readable(e->name, readable, sizeof(readable)) ? readable : e->name;
+    unsigned tag = backend_dwarf_enum_type(d, enum_name, dwarf_type(ctx, ir, e->tag_type, depth + 1),
                                            (memory_bits(e->tag_type) + 7) / 8, e->variant_count);
     for (uint32_t i = 0; tag && i < e->variant_count; ++i) {
       const DynIrVariant *v = &ir->variants[e->variant_start + i];
@@ -3253,7 +3259,7 @@ static unsigned dwarf_type(BackendContext *ctx, const DynIrProgram *ir, DynType 
     id = tag;
     if (tag && e->has_payload) {
       /* Mirrors codegen.c: tag at zero, payload union at the payload alignment. */
-      id = backend_dwarf_struct_type(d, e->name, e->size, 2);
+      id = backend_dwarf_struct_type(d, enum_name, e->size, 2);
       unsigned payload = backend_dwarf_union_type(d, "payload", e->payload_size, e->variant_count);
       for (uint32_t i = 0; payload && i < e->variant_count; ++i) {
         const DynIrVariant *v = &ir->variants[e->variant_start + i];
@@ -3363,7 +3369,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     if (pass) ctx->first_global=next;
     for (size_t i=0;i<ir->function_count;++i) {
       const DynIrFunction *f=&ir->functions[i];
-      if (!ctx->function_live[i] || (unsigned)(f->foreign||f->is_public||f->is_main||f->exported)!=pass) continue;
+      if (!ctx->function_live[i] || (unsigned)(f->foreign||f->is_public||f->is_main||f->exported||f->linked)!=pass) continue;
       unsigned old=ctx->function_symbols[i]; ctx->function_symbols[i]=next; remap[old]=next++;
     }
     for (size_t i=0;i<ir->global_count;++i) {
@@ -3393,7 +3399,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
   size_t string_limit = 4096;
   for (size_t i = 0; i < ir->function_count; ++i) string_limit += strlen(function_name(&ir->functions[i])) + 5;
   for (size_t i = 0; i < ir->global_count; ++i)
-    string_limit += strlen(ir->globals[i].foreign ? ir->globals[i].link_name : ir->globals[i].name) + 1;
+    string_limit += strlen(ir->globals[i].symbol) + 1;
   for (unsigned i = 0; i < RUNTIME_COUNT; ++i) string_limit += strlen(runtime_names[i]) + 1;
   if (string_limit > LIMIT) string_limit = LIMIT;
   char *strings = calloc(string_limit, 1);
@@ -3420,7 +3426,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
   bool ok = false;
   for (size_t i=0;i<ir->global_count;++i) {
     if (!ctx->global_live[i]) continue;
-    const DynIrGlobal *g=&ir->globals[i]; const char *name=g->foreign?g->link_name:g->name;
+    const DynIrGlobal *g=&ir->globals[i]; const char *name=g->symbol;
     uint32_t size,alignment;
     if (!layout(ir,g->type,&size,&alignment,0)) {
       backend_report(ctx,"unsupported by native backend global initializer: %s\n",name); goto done;
@@ -3485,7 +3491,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     if (ctx->dwarf && !f->foreign &&
         (!dwarf_variables(ctx, ir, f) || !backend_dwarf_end(ctx->dwarf,ctx->text.n))) goto done;
     symbols[ctx->function_symbols[i]] = (Elf64_Sym){.st_name = (Elf64_Word)names,
-      .st_info = ELF64_ST_INFO(f->foreign||f->is_public||f->is_main||f->exported?STB_GLOBAL:STB_LOCAL, STT_FUNC), .st_shndx = f->foreign ? SHN_UNDEF : 1,
+      .st_info = ELF64_ST_INFO(f->foreign||f->is_public||f->is_main||f->exported||f->linked?STB_GLOBAL:STB_LOCAL, STT_FUNC), .st_shndx = f->foreign ? SHN_UNDEF : 1,
       .st_value = f->foreign ? 0 : begin, .st_size = ctx->text.n - begin};
     if (source->context.runtime_support && !f->foreign)
       symbols[ctx->function_symbols[i]].st_other = 2; /* STV_HIDDEN */

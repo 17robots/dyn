@@ -259,6 +259,9 @@ static uint64_t optimization_key(uint64_t hash, const DynOptions *options) {
   hash = hash_bytes(hash, &o->check_overflow, sizeof(o->check_overflow));
   hash = hash_bytes(hash, &o->check_lifetimes, sizeof(o->check_lifetimes));
   hash = hash_bytes(hash, &o->race, sizeof(o->race));
+  hash = hash_bytes(hash, &o->linked_symbol_count, sizeof(o->linked_symbol_count));
+  for (size_t i = 0; i < o->linked_symbol_count; ++i)
+    hash = hash_bytes(hash, o->linked_symbols[i], strlen(o->linked_symbols[i]) + 1);
   bool has_profile = o->sample_profile != NULL;
   hash = hash_bytes(hash, &has_profile, sizeof(has_profile));
   if (has_profile) hash = hash_bytes(hash, &o->profile_hash, sizeof(o->profile_hash));

@@ -62,6 +62,8 @@ static _Thread_local SemaReport sema_report;
    abandons the function there; the driver checks it again in order. */
 typedef struct SemaWork SemaWork;
 static _Thread_local SemaWork *sema_work;
+/* dyn_type_format_qualified: struct and enum names keep their module prefix. */
+static _Thread_local bool type_names_qualified;
 static void sema_work_abort(void);
 /* A worker records each type it creates, in order: kind 0 pointer, 1 array, 2 slice, 3 function. */
 static void sema_work_created(unsigned kind, uint32_t index);
@@ -577,9 +579,8 @@ static bool shadows_module_global(Sema *sema, DynAstProgram *a, DynSpan name,
     return false;
   DynSpan owner = a->functions[sema->current_function].name;
   const char *prefix = s->text + owner.start_byte;
-  const size_t prefix_length = 22;
-  if (owner.end_byte - owner.start_byte <= prefix_length ||
-      memcmp(prefix, "dyn_m", 5) || prefix[21] != '_')
+  const size_t prefix_length = dyn_module_prefix_length(prefix, owner.end_byte - owner.start_byte);
+  if (!prefix_length)
     return false;
   const char *text = s->text + name.start_byte;
   size_t length = name.end_byte - name.start_byte;
@@ -1543,9 +1544,7 @@ static void type_name_params(DynAstProgram *a, DynType t, const DynSource *s,
                     ? a->structs[a->structs[t - DYN_TYPE_STRUCT_BASE].template_of ? a->structs[t - DYN_TYPE_STRUCT_BASE].template_of - 1 : t - DYN_TYPE_STRUCT_BASE].name
                     : a->enums[a->enums[t - DYN_TYPE_ENUM_BASE].template_of ? a->enums[t - DYN_TYPE_ENUM_BASE].template_of - 1 : t - DYN_TYPE_ENUM_BASE].name;
     size_t begin = p.start_byte, length = p.end_byte - p.start_byte;
-    if (length > 22 && !memcmp(s->text + begin, "dyn_m", 5) &&
-        s->text[begin + 21] == '_')
-      begin += 22;
+    if (!type_names_qualified) begin += dyn_module_prefix_length(s->text + begin, length);
     size_t n = p.end_byte - begin;
     if (n >= cap)
       n = cap - 1;
@@ -1674,6 +1673,11 @@ static void display_type_name(DynAstProgram *a, DynType t, const DynSource *s,
 void dyn_type_format(DynAstProgram *a, DynType t, const DynSource *s, char *out,
                      size_t capacity) {
   display_type_name(a, t, s, out, capacity);
+}
+void dyn_type_format_qualified(DynAstProgram *a, DynType t, const DynSource *s, char *out, size_t capacity) {
+  type_names_qualified = true;
+  display_type_name(a, t, s, out, capacity);
+  type_names_qualified = false;
 }
 #define type_name_into display_type_name
 static DynExprId reflection_expr(DynAstProgram *a, DynExprKind kind,
@@ -5761,9 +5765,7 @@ static void instance_trace(DynAstProgram *a, const DynSource *s, uint32_t instan
     char message[512];
     size_t at = 0;
     DynSpan name = a->functions[g.function].name;
-    if (name.end_byte - name.start_byte > 22 && !memcmp(s->text + name.start_byte, "dyn_m", 5) &&
-        s->text[name.start_byte + 21] == '_')
-      name.start_byte += 22;
+    name.start_byte += (uint32_t)dyn_module_prefix_length(s->text + name.start_byte, name.end_byte - name.start_byte);
     at += (size_t)snprintf(message, sizeof(message), "in instance %.*s(",
                            (int)(name.end_byte - name.start_byte), s->text + name.start_byte);
     for (uint32_t k = 0; k < g.type_param_count && at < sizeof(message); ++k) {
@@ -6353,10 +6355,9 @@ static void vet_copied_handles(const DynAstProgram *a, const DynSource *s) {
         const DynAstFn *callee = &a->functions[passed[x].function];
         const char *callee_name = s->text + callee->name.start_byte;
         size_t callee_length = callee->name.end_byte - callee->name.start_byte;
-        if (callee_length > 22 && !memcmp(callee_name, "dyn_m", 5) && callee_name[21] == '_') {
-          callee_name += 22;
-          callee_length -= 22;
-        }
+        size_t callee_prefix = dyn_module_prefix_length(callee_name, callee_length);
+        callee_name += callee_prefix;
+        callee_length -= callee_prefix;
         char message[320];
         snprintf(message, sizeof(message),
                  "'%.*s' is a copy of '%.*s', and both are passed to %.*s; what it releases is released twice",

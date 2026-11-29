@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include <time.h>
 #include "host.h"
+#include "dyn_symbols.h"
 
 /* Single honest target seam. Keep target-specific policy out of CLI/backend. */
 typedef struct {
@@ -68,6 +69,10 @@ typedef struct {
   const char *sample_profile;
   uint64_t profile_hash; /* Computed once per command, shared by module workers. */
   char *cpu, *features; /* Command-owned LLVM strings; contexts borrow these. */
+  /* Symbols the explicit --link objects reference: Dyn functions with one
+     of these symbols are kept and global. Command-owned. */
+  char **linked_symbols;
+  size_t linked_symbol_count;
 } DynOptimization;
 /* `dyn vet` reports a cast as implicit only when every target agrees: a
    type alias such as c.long can make a cast redundant on one target only.
@@ -309,6 +314,10 @@ bool dyn_path_in_library(const char *path);
 /* The import path (core/bytes) of a canonical path inside the SDK's
    core, heap, std or vendor trees, pointing into path, or NULL. */
 const char *dyn_library_import_path(const char *path);
+/* Module-owned names are "dyn_m" + hex(import path) + "_" + name in the
+   rewritten source (see module_rewrite.c). The import path of the module in
+   dir: "heap/io", or "./lib" for a project module. */
+bool dyn_module_symbol_path(const char *dir, const char *project_root, char *out, size_t capacity);
 bool dyn_cache_hit(const DynSources *sources, const DynOptions *options, const char *compiler_path, const char *output);
 uint64_t dyn_cache_file_hash(const char *compiler_path);
 bool dyn_cache_directory(char *path, size_t capacity);

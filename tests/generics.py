@@ -250,6 +250,6 @@ with tempfile.TemporaryDirectory(prefix='dyn-generics-') as temporary:
         assert checked.returncode != 0 and message in checked.stderr, (message, checked.stderr)
     (std/'main.dyn').write_text('use "core/math"\nfn main() {\n  _ = math.narrow<u8>(300)\n}\n')
     result = run('run', str(std))
-    assert result.returncode != 0 and 'narrow(u8, i32)' in result.stderr, result.stderr
+    assert result.returncode != 0 and 'at core.math.narrow.u8.i32 (' in result.stderr, result.stderr
 
 print('PASS generics: inference, type arguments, cross-module instances, diagnostics, cache, std helpers')

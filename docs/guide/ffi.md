@@ -73,6 +73,13 @@ exported names with the library's name, as C libraries do (`dcf_parse`, not `par
 An imported module whose only job is to provide exports (a trap handler, say) counts as used
 by `dyn vet`.
 
+Assembly and objects given with `--link` can also call any Dyn function by its symbol
+([debugging](debugging.md) lists the rules: `drivers.uart.init` for `init` in `./drivers/uart`).
+GNU assemblers need the dotted name quoted, `call "drivers.uart.init"`. A function such an object
+references is kept and given global binding even when no Dyn code calls it and it is not `pub`
+(ELF objects and archives). Use `export fn` instead for a name C code spells, a stable ABI, or a
+library other programs link against.
+
 ## Aggregate ABI boundary
 
 C-compatible nonempty structs now use one target ABI lowering path for direct

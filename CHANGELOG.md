@@ -38,6 +38,18 @@ servers so they pick up the new `dyn`.
   builds inline at every call: `mmio.load_u32` costs 2 instructions on x86_64 and 5 on riscv64, down from 18 and 30. On RISC-V it
   now adds the Linux `readl`/`writel` fences (`fence i,ir` after a load,
   `fence w,o` before a store). The runtime's `dyn_mmio_*` functions are gone.
+- Readable symbols: a module's functions and globals are named by the path
+  the program imports the module by, `heap.io.println`, `core.math.min`,
+  `drivers.uart.init` for the project module `./drivers/uart`, instead of
+  `dyn_m<hash>_println`; the main module keeps plain names; a generic
+  instance appends its type arguments (`core.math.min.u32`,
+  `heap.list.push.([]const u8)`). Stack traces, failed-check messages,
+  debuggers and `nm` show these names. They depend on import paths only,
+  never on directories, so the same program builds to the same symbols, and
+  the same release object bytes, from any checkout or install location.
+  Assembly calls a Dyn function by its name (`call "drivers.uart.init"`),
+  and a function that a `--link` object references is kept and made global
+  even when it is not `pub` and Dyn code never calls it.
 - `#typeof` on an `any` now also finds the element type of a boxed slice or
   pointer field. A reflective reader filling a `[]Route` field can reach
   `Route`'s `TypeInfo`; before, it got an empty `Invalid` one.

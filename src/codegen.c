@@ -24,15 +24,16 @@
 #include <unistd.h>
 
 static void global_module_key(const char *name, char *out, size_t capacity) {
-  if (!strncmp(name, "dyn_m", 5) && strlen(name) > 21 && name[21] == '_')
-    snprintf(out, capacity, "%.21s", name);
+  size_t prefix = dyn_module_prefix_length(name, strlen(name));
+  if (prefix)
+    snprintf(out, capacity, "%.*s", (int)(prefix - 1), name);
   else
     snprintf(out, capacity, "root");
 }
 static bool module_owns(const char *owner_key, const char *name) {
   if (!owner_key)
     return true;
-  char key[32];
+  char key[4200];
   global_module_key(name, key, sizeof(key));
   return !strcmp(owner_key, key);
 }
