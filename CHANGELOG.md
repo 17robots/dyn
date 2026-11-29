@@ -50,6 +50,10 @@ servers so they pick up the new `dyn`.
   Assembly calls a Dyn function by its name (`call "drivers.uart.init"`),
   and a function that a `--link` object references is kept and made global
   even when it is not `pub` and Dyn code never calls it.
+- `--emit-object --no-link --output kernel.o` writes `kernel.o`, not
+  `kernel.o.o`; an output name without `.o`/`.obj` still gets `.o`. An
+  output that names a directory (by default the source directory's name)
+  is reported before compiling instead of failing at "rename output".
 - `#typeof` on an `any` now also finds the element type of a boxed slice or
   pointer field. A reflective reader filling a `[]Route` field can reach
   `Route`'s `TypeInfo`; before, it got an empty `Invalid` one.

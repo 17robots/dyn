@@ -962,6 +962,12 @@ static int execute_command(DynOptions *options, const char *compiler) {
     remove(run_output);
   }
   const char *output = run ? run_output : options->output ? options->output : base;
+  /* Writing a file over a directory (the default output is the source
+     directory's name) fails late with "rename output"; say so first. */
+  if (!run && !options->no_link && dyn_path_is_directory(output)) {
+    fprintf(stderr, "error: output '%s' is a directory; name the output file with --output\n", output);
+    dyn_sources_free(&sources); free(main_path); free(base); return 2;
+  }
   // Run reuses native objects, but never persists its temporary executable.
   bool cacheable = strcmp(context.target->arch, "wasm32") && !options->shared && !options->no_link && !options->emit_object && !options->emit_asm;
   if (cacheable && !options->no_cache) options->compiler_hash = dyn_cache_file_hash(compiler);
@@ -994,7 +1000,13 @@ static int execute_command(DynOptions *options, const char *compiler) {
     }
     close(temporary);
   }
-  if ((!private_object && !kept_object && snprintf(object, sizeof(object), "%s.o", output) >= (int)sizeof(object)) || snprintf(assembly, sizeof(assembly), "%s.s", output) >= (int)sizeof(assembly)) {
+  /* An object that is itself the output (--emit-object --no-link) keeps a
+     name that already ends in .o or .obj; otherwise it is "<output>.o". */
+  size_t output_length = strlen(output);
+  bool named_object = options->emit_object && options->no_link &&
+      ((output_length > 2 && !strcmp(output + output_length - 2, ".o")) ||
+       (output_length > 4 && !strcmp(output + output_length - 4, ".obj")));
+  if ((!private_object && !kept_object && snprintf(object, sizeof(object), named_object ? "%s" : "%s.o", output) >= (int)sizeof(object)) || snprintf(assembly, sizeof(assembly), "%s.s", output) >= (int)sizeof(assembly)) {
     fprintf(stderr, "error: output path too long\n");
     dyn_sources_free(&sources); free(main_path); free(base); return 2;
   }
