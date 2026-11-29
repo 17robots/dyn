@@ -106,9 +106,13 @@ static void rv_multiply(BackendContext *c,bool checked,bool sign) {
 static void rv_enter(BackendContext *c) {
   rv_i(c,0x13,2,2,-16,0);rv_memory(c,true,8,2,0,3,false);rv_memory(c,true,1,2,8,3,false);
   rv_move(c,8,2);rv_address(c,2,2,-(int64_t)c->frame_bytes);
-  /* Preserve incoming banks before aggregate copies use caller-saved scratch. */
+  /* Preserve incoming banks before aggregate copies use caller-saved scratch.
+     --no-float code has no float parameter and never touches fa0-fa7. */
   rv_i(c,0x13,2,2,-128,0);
-  for(unsigned i=0;i<8;++i) {rv_memory(c,true,10+i,2,i*8,3,false);rv_memory(c,true,10+i,2,64+i*8,3,true); }
+  for(unsigned i=0;i<8;++i) {
+    rv_memory(c,true,10+i,2,i*8,3,false);
+    if(!c->no_float) rv_memory(c,true,10+i,2,64+i*8,3,true);
+  }
 }
 static void rv_return(BackendContext *c) {
   if(c->dwarf&&!backend_dwarf_epilogue(c->dwarf,c->text.n))c->text.failed=true;

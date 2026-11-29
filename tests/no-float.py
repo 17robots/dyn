@@ -30,12 +30,17 @@ def run(*command, check=True):
 
 def fp_instructions(obj, target):
     found = []
-    for line in run('llvm-objdump', '-d', '--no-show-raw-insn', obj).stdout.splitlines():
+    # Dyn's RISC-V objects carry no attributes section: name the extensions,
+    # or objdump prints F/D instructions as <unknown>.
+    extensions = ['--mattr=+m,+a,+f,+d,+c'] if target.startswith('riscv') else []
+    for line in run('llvm-objdump', '-d', '--no-show-raw-insn', *extensions, obj).stdout.splitlines():
         m = re.match(r'^\s*[0-9a-f]+:\s+(\S+)\s*(.*)$', line)
         if not m:
             continue
         mnemonic, operands = m.group(1), m.group(2).split('<')[0]
-        if target.startswith('x86'):
+        if mnemonic == '<unknown>':
+            bad = True
+        elif target.startswith('x86'):
             bad = mnemonic.startswith('f') or re.search(r'%[xyz]mm|%st\b|%mm', operands)
         elif target.startswith('riscv'):
             bad = (mnemonic.startswith('f') and not mnemonic.startswith('fence')) or \

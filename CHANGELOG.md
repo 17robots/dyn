@@ -113,6 +113,11 @@ servers so they pick up the new `dyn`.
   `mstatus.MIE` for the access and restore it, as the Thumb routines mask
   `PRIMASK`. Still one core only. `tests/rv32-atomic-irq.py` checks it with a
   timer interrupt updating the same cell.
+- Fix: `--no-float` debug builds for riscv64 still stored `fa0`-`fa7` in
+  every tree-emitted prologue (module initialization, for one), which traps
+  with the FPU off. `tests/no-float.py` missed it because `llvm-objdump`
+  prints those instructions as `<unknown>` without the extension list; it
+  now names the extensions and rejects unknown instructions.
 
 ## 0.1.0-preview.50
 
