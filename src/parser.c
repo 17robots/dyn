@@ -573,6 +573,14 @@ static uint32_t aggregate(Parser *p) {
   uint32_t end = p->token.end; expect(p, close);
   return node(p, array ? EXP_ARRAY : EXP_STRUCT, start, end, first, (Token){0});
 }
+/* Whether a line break separates the text from start up to end. */
+static bool line_break_between(const Parser *p, uint32_t start, uint32_t end) {
+  for (uint32_t at = start; at < end && at < p->length; ++at)
+    if (p->text[at] == '\n') return true;
+  return false;
+}
+/* A struct literal's '{' is on the line its type ends on, so a bare block
+   on the next line (`count := first` then `{`) stays a block. */
 static bool struct_start(Parser *p) {
   if (p->tree->error) return false;
   if (is(p, ".")) return src_next_is(p, "{");
@@ -590,13 +598,13 @@ static bool struct_start(Parser *p) {
   if (is(&probe, "<")) {
     Parser typed = *p; ExpTree types = {0}; typed.tree = &types;
     type_body(&typed);
-    bool ok = !types.error && is(&typed, "{");
+    bool ok = !types.error && is(&typed, "{") && !line_break_between(p, p->token.start, typed.token.start);
     free(types.nodes); free(types.errors);
     if (resource_error(&typed)) propagate_error(p, &types);
     return ok;
   }
   propagate_error(p, &scratch);
-  return !scratch.error && is(&probe, "{");
+  return !scratch.error && is(&probe, "{") && !line_break_between(p, p->token.start, probe.token.start);
 }
 static uint32_t parse(Parser *p, int minimum) {
   Token token = p->token;

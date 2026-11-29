@@ -490,6 +490,17 @@ fn aggregate(p: *Parser) u32 {
   return add_node(p, kind, start, end, first)
 }
 
+// Whether a line break separates the text from start up to end.
+fn line_break_between(p: *Parser, start: u32, end: u32) bool {
+  at := start
+  for at < end && at < p.length {
+    if p.text[at] == '\n' { return true }
+    at += 1
+  }
+  return false
+}
+// A struct literal's '{' is on the line its type ends on, so a bare block
+// on the next line (`count := first` then `{`) stays a block.
 fn struct_start(p: *Parser) bool {
   if p.tree.failed { return false }
   if token_is(p, ".") { return src_next_is(p, "{") }
@@ -510,14 +521,14 @@ fn struct_start(p: *Parser) bool {
     types := Tree{}
     typed.tree = &types
     _ = type_body(&typed)
-    ok := !types.failed && token_is(&typed, "{")
+    ok := !types.failed && token_is(&typed, "{") && !line_break_between(p, p.token.start, typed.token.start)
     if resource_error(&typed) {
       propagate_error(p, &types)
     }
     return ok
   }
   propagate_error(p, &scratch)
-  return !scratch.failed && token_is(&probe, "{")
+  return !scratch.failed && token_is(&probe, "{") && !line_break_between(p, p.token.start, probe.token.start)
 }
 
 fn parse_operand(p: *Parser, minimum: i32) u32 {
