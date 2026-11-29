@@ -30,6 +30,7 @@ def array(values):
 SOURCE = f'''use fmt "std/fmt"
 use io "std/io"
 use mem "std/mem"
+use "std/slice"
 const unsigned: [{len(unsigned)}]u64 = [
 {array(unsigned)}
 ]
@@ -50,7 +51,7 @@ fn check_unsigned(value: u64) {{
     fmt.write_u64(&state, value)
     if fmt.overflowed(&state) == enough {{ #panic("unsigned capacity") }}
     if enough {{
-      if !mem.equal(fmt.bytes(&state), fmt.bytes(&reference)) {{ #panic("unsigned bytes") }}
+      if !slice.equal(fmt.bytes(&state), fmt.bytes(&reference)) {{ #panic("unsigned bytes") }}
     }} else {{
       fmt.write_u64(&state, 0)
       if state.length != 0 || bounded[0] != '!' || !fmt.overflowed(&state) {{ #panic("unsigned rollback/sticky") }}
@@ -73,7 +74,7 @@ fn check_signed(bits: u64) {{
     fmt.write_i64(&state, value)
     if fmt.overflowed(&state) == enough {{ #panic("signed capacity") }}
     if enough {{
-      if !mem.equal(fmt.bytes(&state), fmt.bytes(&reference)) {{ #panic("signed bytes") }}
+      if !slice.equal(fmt.bytes(&state), fmt.bytes(&reference)) {{ #panic("signed bytes") }}
     }} else {{
       fmt.write_i64(&state, 0)
       if state.length != 0 || bounded[0] != '!' || !fmt.overflowed(&state) {{ #panic("signed rollback/sticky") }}
@@ -88,13 +89,13 @@ fn main() {{
   state := fmt.buffer(storage[..])
   fmt.write(&state, "id=")
   fmt.write_i64(&state, -42)
-  if fmt.overflowed(&state) || !mem.equal(fmt.bytes(&state), "id=-42") {{ #panic("append prefix") }}
+  if fmt.overflowed(&state) || !slice.equal(fmt.bytes(&state), "id=-42") {{ #panic("append prefix") }}
   fmt.clear(&state)
   fmt.write_u64_width(&state, 42, 5, '0')
-  if fmt.overflowed(&state) || !mem.equal(fmt.bytes(&state), "00042") {{ #panic("padding") }}
+  if fmt.overflowed(&state) || !slice.equal(fmt.bytes(&state), "00042") {{ #panic("padding") }}
   fmt.clear(&state)
   fmt.print(&state, "{{}}-{{}} {{{{ok}}}}", 7, "x")
-  if fmt.overflowed(&state) || !mem.equal(fmt.bytes(&state), "7-x {{ok}}") {{ #panic("print") }}
+  if fmt.overflowed(&state) || !slice.equal(fmt.bytes(&state), "7-x {{ok}}") {{ #panic("print") }}
   small: [4]u8
   tight := fmt.buffer(small[..])
   fmt.print(&tight, "ab{{}}", 123)

@@ -368,7 +368,7 @@ from a pointer and a length the compiler cannot verify, so a wrong count reads o
 never comparable. Fixed arrays copy by value; omitted literal elements zero-fill, including typed
 `[]`. Array/slice indexing is bounds-checked. Indexes and slice bounds accept any integer type no wider than `usize`, as in C; a negative signed value fails the bounds check like any other out-of-range index. Use `#cast` for wider types, such as `i64` on 32-bit targets. Exclusive ranges support `[..]`, `[..end]`,
 `[start..]`, and `[start..end]`, checking `start <= end <= len`. `xs.len` is the length of an array
-or slice, a `usize`. Slices are not comparable with `==`; `slice.eql<T>(a, b)` from `std/slice` and
+or slice, a `usize`. Slices are not comparable with `==`; `slice.equal<T>(a, b)` from `std/slice` and
 `bytes.equal` compare contents.
 `rawptr` has no direct indexing or slicing. Cast it explicitly to `*T`, then use
 `#slice`: `#slice(#cast(*T, memory), count)`.

@@ -1,6 +1,7 @@
 use io "std/io"
 use mem "std/mem"
 use fiber "std/fiber"
+use "std/slice"
 
 fn check(ok: bool, what: str) {
   if !ok { #panic(what) }
@@ -90,7 +91,7 @@ fn main() {
   p.other = inner
   outer := fiber.create(arena, 65536, nested, &p) catch { #panic("create outer") }
   check(fiber.resume(outer) == fiber.State.Done, "nested finishes")
-  check(mem.equal(p.log[..p.length], "xa-b-c-y"), "nested order")
+  check(slice.equal(p.log[..p.length], "xa-b-c-y"), "nested order")
   fiber.destroy(inner)
   fiber.destroy(outer)
 
@@ -116,7 +117,7 @@ fn main() {
   again := fiber.create_isolated(arena, 65536, bad, &crashed) catch { #panic("create isolated") }
   for fiber.resume(again) == fiber.State.Suspended {}
   check(again.state == fiber.State.Panicked, "second isolated panic")
-  check(mem.equal(fiber.panic_message(again), "request handler bug"), "panic message kept")
+  check(slice.equal(fiber.panic_message(again), "request handler bug"), "panic message kept")
   fiber.destroy(again)
 
   invalid := false

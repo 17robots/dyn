@@ -28,4 +28,16 @@ static const RemovedModule removed_modules[] = {
   {"std/fail", NULL, "fallible calls return T!io.IoErr from std/io; handle the result with try or catch"},
   {"std/container/string_map", NULL, "use a std/container/hash slot table; see docs/migrations/containers.md"},
   {"std/net/http/concurrent", NULL, "serve with std/net/http/evented and http.Routes(T)"},
+  /* core: std cleanup for preview 48 (docs/migrations/std-48-core.md) */
+  {"std/collections", NULL,
+   "use std/container/array (array.Array<T>), std/container/map (map.Map<K, V>) or std/container/ring "
+   "(ring.Ring<T>); see docs/migrations/std-48-core.md"},
+  {"std/progress", NULL, "keep the counters in a struct of your own"},
+  {"std/debug", NULL, "hex text is in std/encoding/hex (hex.encode); fill a pattern with slice.fill from std/slice"},
+  {"std/container/bit_set", NULL, "index a []u64 directly: words[bit / 64] & (1 << (bit % 64))"},
+  {"std/os", NULL,
+   "its constants were Linux-only: pick per-target code with #target(kernel: ...) files, and call the system "
+   "through std/os/linux, std/os/macos, std/os/windows or std/os/wasi"},
+  {"std/cache", "std/sync/cache", NULL},
+  {"std/mmio", "std/embedded/mmio", NULL},
 };

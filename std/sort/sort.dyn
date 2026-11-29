@@ -1,5 +1,3 @@
-use "std/mem"
-
 fn sift<T>(values: []T, root_value, length: usize) {
   root := root_value
   for root < length / 2 {
@@ -556,16 +554,18 @@ pub fn sort_by<T>(values: []T, less: fn(T, T) bool) {
 }
 
 // Sorts in place by less, keeping equal elements in their original order.
-// Bottom-up merge sort: O(n log n) comparisons, and a scratch copy of values
-// pushed onto arena and rewound before returning.
-pub fn stable_by<T>(arena: *mem.Arena, values: []T, less: fn(T, T) bool) {
+// Bottom-up merge sort: O(n log n) comparisons, through scratch, which must
+// hold at least values.len elements and not overlap values; its contents
+// afterwards are unspecified.
+// Panics when scratch is too short.
+pub fn stable_by<T>(values: []T, scratch: []T, less: fn(T, T) bool) {
   count := values.len
   if count < 2 { return }
-  mark := mem.arena_mark(arena)
-  defer { mem.arena_rewind(arena, mark) }
-  scratch := mem.push_array<T>(arena, count)
+  if scratch.len < count {
+    #panic("sort.stable_by: scratch is shorter than values")
+  }
   source := values
-  target := scratch
+  target := scratch[..count]
   width: usize = 1
   for width < count {
     start: usize = 0

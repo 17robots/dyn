@@ -47,15 +47,9 @@ Nothing to migrate; every change below is additive or internal.
   (outputs of 64 bytes or more are 20 to 33% faster) and no longer uses
   `scratch`, which may now be empty. The parameter stays.
 - `std/container/map`: `upsert` is about 20% faster on integer keys.
-- New: `std/container/ring` has `Queue<T>`, a ring of any element type over
-  caller storage (`queue`, `queue_push`, `queue_pop`, `queue_length`), next to
-  the byte `Ring`.
-- `std/collections` arrays and lookups run through `std/container/array` and
-  `std/container/map`; its API is unchanged. A key type `col.map` cannot hash
-  now reports the `map.init` message.
 - OS randomness lives in `std/crypto/random`; `std/crypto/core.secure_random`
-  still works and forwards to it. `std/mmio` functions are `pub extern`
-  declarations of the same names and signatures.
+  still works and forwards to it. `std/embedded/mmio` (formerly `std/mmio`)
+  functions are `pub extern` declarations of the same names and signatures.
 - New: `std/os/unix`, the one POSIX fork and exec behind `std/os/linux`
   `spawn`, `std/process` and `std/process/pty` on Linux and macOS, with `wait`,
   the wait-status readers, `send_signal`, `close_descriptor` and
@@ -145,9 +139,8 @@ Nothing to migrate; every change below is additive or internal.
 - `std/unicode/utf8` gains `valid_prefix` and `boundary`; `text/edit.boundary` forwards to it.
 - `std/io` prints text itself and everything else through `fmt.write_value`; `fmt.template_piece`
   is the one `{}` template parser behind `fmt.print` and `io.print`.
-- `std/slice` gains `move` and `zero`; `mem.move`, `zero`, `fill`, `equal` and `compare` forward to
-  `std/slice` and `std/bytes` (`mem.copy` and `mem.move` still panic on a short destination where
-  the `slice` versions truncate).
+- `std/slice` gains `move` and `zero`; `mem.move` forwards to it (`mem.copy` and `mem.move` still
+  panic on a short destination where the `slice` versions truncate).
 - `std/semver` is now core: it no longer imports `std/io`.
 - `use` of a std module that moved or was removed names its replacement
   instead of "not found in the selected Dyn SDK": `module 'std/errors' was
@@ -169,6 +162,56 @@ Nothing to migrate; every change below is additive or internal.
   `"also": {replacement, offset, length, range}` to `fix`, text output
   appends `, and insert '...' at L:C`, and `dyn lsp` adds `also` to
   `data.fix` and applies both edits in one quick fix.
+
+### Core (breaking)
+
+`dyn fix` migrates the same-argument moves and renames below; the rest name
+their replacement in the error. See
+[std-48-core](docs/migrations/std-48-core.md).
+
+- Removed `std/collections`; use `std/container/array`, `std/container/map`
+  and `std/container/ring`. `col.Array`, `push`, `push_ref`, `push_all`,
+  `get`, `pop`, `clear` → `array.*`; `col.Map`, `Entry`, `Walk`,
+  `map_insert`, `map_get`, `map_upsert`, `map_remove`, `map_walk`,
+  `map_next` → `map.Map`, `Entry`, `Walk`, `insert`, `get`, `upsert`,
+  `remove`, `walk`, `next` (`it.entry` is now a pointer); `col.Ring`,
+  `ring_pop` → `ring.Ring`, `ring.pop` (all `dyn fix`). By hand:
+  `col.array<T>(arena)` → `items: array.Array<T>` and
+  `array.init(&items, arena)`; `col.map`, `map_seeded`, `map_with`,
+  `map_seeded_with` → `map.init`, `init_seeded`, `init_with`,
+  `init_seeded_with` on a declared `map.Map<K, V>`; `col.ring<T>(arena, n)` →
+  `ring.init(mem.push_array<T>(arena, n))`; `col.ring_push` (returned
+  `false` when full) → `ring.push`, which fails; `col.map_contains(&m, k)` →
+  `map.get(&m, k) != nil`.
+- `std/container/ring`: `Ring` is generic, `Ring<T>` over caller storage of
+  any element type; the byte ring is `Ring<u8>` and runs at the same speed.
+  `init`, `length`, `push` and `pop` keep their names and arguments; a type
+  written as `ring.Ring` becomes `ring.Ring<u8>` by hand.
+- Removed `std/progress`, `std/debug` (`hexdump`, `poison`, `all_equal`),
+  `std/container/bit_set` and the root `std/os` (its Linux-only `Name`,
+  `PathSeparator`, `has_processes`, `has_memory_mapping`); nothing used
+  them. `std/os/linux`, `macos`, `unix`, `windows` and `wasi` stay.
+- Moved `std/cache` → `std/sync/cache` and `std/mmio` →
+  `std/embedded/mmio` (`dyn fix` rewrites the `use`; the `dyn_mmio_*` runtime
+  symbols are unchanged).
+- `sort.stable_by(arena, values, less)` → `sort.stable_by(values, scratch,
+  less)`: the caller passes scratch of at least `values.len` elements, and a
+  shorter one panics. `std/sort` no longer imports `std/mem` and is now in
+  the core layer. Same speed (100k records: 231 ms before, 234 ms after, for
+  40 sorts).
+- `std/testing`: `expect_equal_bytes`, `expect_equal_i64`, `expect_equal_u64`,
+  `expect_equal_usize`, `expect_equal_isize`, `expect_equal_bool` →
+  `expect_equal<T>` (`dyn fix`); text compares by content. With one mutable
+  and one constant slice write `expect_equal<[]const u8>`. `testing.Random`,
+  `random`, `random_next`, `random_below` are private; use `std/rand`
+  (`rand.State`, `seeded`, `next_u64`, `below`), a different generator.
+- `std/mem`: `mem.equal`, `mem.fill`, `mem.zero` → `slice.equal`,
+  `slice.fill`, `slice.zero` in `std/slice`, and `mem.compare` →
+  `bytes.compare` in `std/bytes` (all `dyn fix`). `mem.copy`, `mem.move`
+  (which panic on a short destination), `mem.clear` and `mem.swap` stay.
+- `slice.eql` → `slice.equal` (`dyn fix`), matching `bytes.equal`.
+- Removed `reflect.same`, `is_number`, `is_aggregate`, `element_is` and
+  `result_is`; compare `TypeInfo` ids or test `reflect.category(info)`.
 
 ## 0.1.0-preview.47
 

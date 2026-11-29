@@ -401,7 +401,7 @@ Chirp's creates ran at 119k per second that way and 191k with the mutex.
 ## Caching across workers
 
 Each worker can keep its own copy of something built from shared data, such
-as a rendered list, without locks. `std/cache` keeps them current: the
+as a rendered list, without locks. `std/sync/cache` keeps them current: the
 writer calls `cache.changed(&app.posts)` after a write, and a worker checks
 before using its copy.
 

@@ -4,6 +4,7 @@
 #include "dyn_compact.h"
 #include "dyn_imports.h"
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -590,6 +591,28 @@ static bool removed_module(const char *path, RemovedModule *out, char *storage, 
   }
   return false;
 }
+/* Whether directory holds a .dyn file of its own. A removed module whose
+   directory stays for its submodules (std/os keeps std/os/linux) has none,
+   and its removed_modules row applies as if the directory were gone. */
+static bool directory_has_sources(const char *directory) {
+  DIR *d = opendir(directory);
+  if (!d) return false;
+  bool found = false;
+  for (struct dirent *entry; !found && (entry = readdir(d));) {
+    size_t length = strlen(entry->d_name);
+    found = length > 4 && !strcmp(entry->d_name + length - 4, ".dyn");
+  }
+  closedir(d);
+  return found;
+}
+/* Whether target, the directory the import path resolved to, is a module
+   there: a directory, and for a removed_modules path one with sources. */
+static bool module_directory_present(const char *path, const char *target) {
+  if (!dyn_path_is_directory(target)) return false;
+  char storage[2048];
+  RemovedModule gone;
+  return !removed_module(path, &gone, storage, sizeof(storage)) || directory_has_sources(target);
+}
 bool dyn_module_gone(const char *path, char *message, size_t capacity) {
   char storage[2048];
   RemovedModule gone;
@@ -1016,7 +1039,7 @@ static int visit(Resolver *r, const char *directory,
                    alias);
           dyn_diagnostic_source("error", s, item.start, item.end, message);
           result = 1;
-        } else if (!target || (cached == path_count && !dyn_path_is_directory(target))) {
+        } else if (!target || (cached == path_count && !module_directory_present(path, target))) {
           char message[512], storage[2048];
           RemovedModule gone;
           if (removed_module(path, &gone, storage, sizeof(storage))) {

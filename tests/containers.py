@@ -51,19 +51,19 @@ fn main() {
   ring.push(&b, 2) catch { #panic("byte push") }
   check(ring.pop(&b) == 1 && ring.length(&b) == 1)
   backing: [3]Job
-  q := ring.queue(backing[..])
+  q := ring.init(backing[..])
   for i in 0..5 {
-    ring.queue_push(&q, Job{ id: #cast(u32, i), cost: 10 }) catch { check(i >= 3 && ring.queue_length(&q) == 3) }
+    ring.push(&q, Job{ id: #cast(u32, i), cost: 10 }) catch { check(i >= 3 && ring.length(&q) == 3) }
   }
-  check(ring.queue_pop(&q).id == 0 && ring.queue_pop(&q).id == 1)
-  ring.queue_push(&q, Job{ id: 7 }) catch { #panic("wrapped push") }
-  ring.queue_push(&q, Job{ id: 8 }) catch { #panic("wrapped push") }
-  check(ring.queue_pop(&q).id == 2 && ring.queue_pop(&q).id == 7 && ring.queue_pop(&q).id == 8)
-  check(ring.queue_length(&q) == 0 && ring.queue_pop(&q).cost == 0)
-  none: ring.Queue<u32>
+  check(ring.pop(&q).id == 0 && ring.pop(&q).id == 1)
+  ring.push(&q, Job{ id: 7 }) catch { #panic("wrapped push") }
+  ring.push(&q, Job{ id: 8 }) catch { #panic("wrapped push") }
+  check(ring.pop(&q).id == 2 && ring.pop(&q).id == 7 && ring.pop(&q).id == 8)
+  check(ring.length(&q) == 0 && ring.pop(&q).cost == 0)
+  none: ring.Ring<u32>
   failed := false
-  ring.queue_push(&none, 1) catch { failed = true }
-  check(failed && ring.queue_pop(&none) == 0)
+  ring.push(&none, 1) catch { failed = true }
+  check(failed && ring.pop(&none) == 0)
 }
 '''
 FAILURES = {

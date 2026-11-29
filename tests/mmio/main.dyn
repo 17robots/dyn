@@ -1,5 +1,5 @@
-// std/mmio performs each access; repeated stores are all kept.
-use "std/mmio"
+// std/embedded/mmio performs each access; repeated stores are all kept.
+use "std/embedded/mmio"
 
 fn main() {
   cell: [2]u32 = [0, 0]

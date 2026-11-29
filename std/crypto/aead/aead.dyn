@@ -1,6 +1,7 @@
 use aes "std/crypto/aesgcm"
 use mem "std/mem"
 use native "std/crypto/chacha20poly1305"
+use "std/slice"
 pub enum Cipher { Aes256Gcm, Chacha20Poly1305 }
 pub struct Sealed { ciphertext: []u8, tag: []u8 }
 
@@ -43,7 +44,7 @@ pub fn seal(arena: *mem.Arena, kind: Cipher, plaintext: []const u8, additional: 
     aes.seal(ciphertext, tag, plaintext, additional, key, nonce) catch { sealed = false }
   }
   if !sealed {
-    mem.zero(output)
+    slice.zero(output)
     mem.arena_rewind(arena, mark)
     fail
   }
@@ -67,7 +68,7 @@ pub fn open(arena: *mem.Arena, kind: Cipher, ciphertext: []const u8, tag: []cons
     aes.open(plaintext, ciphertext, tag, additional, key, nonce) catch { opened = false }
   }
   if !opened {
-    mem.zero(plaintext)
+    slice.zero(plaintext)
     mem.arena_rewind(arena, mark)
     fail
   }

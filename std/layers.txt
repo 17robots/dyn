@@ -12,7 +12,6 @@
 
 core std/bytes
 core std/bytes/search
-core std/container/bit_set
 core std/container/list
 core std/container/ring
 core std/container/slot_map
@@ -37,6 +36,7 @@ core std/crypto/signature
 core std/crypto/x25519
 core std/crypto/x509
 core std/embedded/interrupt
+core std/embedded/mmio
 core std/embedded/timer
 core std/embedded/uart
 core std/encoding/binary
@@ -47,18 +47,17 @@ core std/hash
 core std/image
 core std/image/color
 core std/math
-core std/mmio
 core std/net/http/hpack
 core std/net/http/qpack
 core std/observe
 core std/panic
 core std/parse
-core std/progress
 core std/rand
 core std/reflect
 core std/semver
 core std/simd
 core std/slice
+core std/sort
 core std/text/fuzzy
 core std/text/position
 core std/text/scanner
@@ -71,7 +70,6 @@ heap std/audio/wav
 heap std/bufio
 heap std/bytes/builder
 heap std/c
-heap std/collections
 heap std/compress/deflate
 heap std/compress/gzip
 heap std/container/array
@@ -81,7 +79,6 @@ heap std/container/map
 heap std/crypto/aead
 heap std/crypto/aes
 heap std/crypto/pem
-heap std/debug
 heap std/encoding/base32
 heap std/encoding/base64
 heap std/encoding/cbor
@@ -115,7 +112,6 @@ heap std/mem
 heap std/mem/heap
 heap std/net/url
 heap std/path
-heap std/sort
 heap std/strings
 heap std/text/diff
 heap std/text/edit
@@ -128,7 +124,6 @@ heap std/ui/software
 heap std/ui/text
 heap std/unicode/text
 
-std std/cache
 std std/compress/zstd
 std std/crypto/random
 std std/dynlib
@@ -146,7 +141,6 @@ std std/net/http/evented/tls
 std std/net/http/session
 std std/net/tls
 std std/net/websocket
-std std/os
 std std/os/linux
 std std/os/linux/sys
 std std/os/macos
@@ -160,6 +154,7 @@ std std/process/pty
 std std/process/signal
 std std/profile
 std std/sync
+std std/sync/cache
 std std/terminal
 std std/testing
 std std/thread

@@ -1,62 +1,39 @@
-pub struct Ring {
-  data: []u8,
+// A ring buffer over caller storage: first in, first out, at most data.len
+// values of any type. Bytes are a Ring<u8>:
+//
+//   storage: [64]u8
+//   bytes := ring.init(storage[..])
+//   ring.push(&bytes, 'a') catch { ... full ... }
+//   oldest := ring.pop(&bytes)
+//
+// A zero Ring is empty and has no room.
+pub struct Ring<T> {
+  data: []T,
   read: usize,
   length: usize,
 }
 
-pub fn init(backing: []u8) Ring {
-  return Ring{ data: backing, read: 0, length: 0 }
+pub fn init<T>(backing: []T) Ring<T> {
+  return Ring<T>{ data: backing }
 }
-pub fn length(state: *const Ring) usize {
+pub fn length<T>(state: *const Ring<T>) usize {
   return state.length
 }
 
-// A full ring fails and keeps its bytes.
-pub fn push(state: *Ring, byte: u8) ! {
+// A full ring fails and keeps its values.
+pub fn push<T>(state: *Ring<T>, value: T) ! {
   if state.length == state.data.len || state.data.len == 0 { fail }
-  state.data[(state.read + state.length) % state.data.len] = byte
+  state.data[(state.read + state.length) % state.data.len] = value
   state.length += 1
 }
 
-// The oldest byte, or 0 when the ring is empty. Check length first where
-// empty is possible.
-pub fn pop(state: *Ring) u8 {
-  if state.length == 0 { return 0 }
-  value := state.data[state.read]
-  state.read = (state.read + 1) % state.data.len
-  state.length -= 1
-  return value
-}
-
-// A ring of any element type over caller storage: first in, first out, at most
-// data.len values. A zero Queue is empty and has no room.
-pub struct Queue<T> {
-  data: []T,
-  read: usize,
-  count: usize,
-}
-
-pub fn queue<T>(backing: []T) Queue<T> {
-  return Queue<T>{ data: backing }
-}
-pub fn queue_length<T>(state: *const Queue<T>) usize {
-  return state.count
-}
-
-// A full queue fails and keeps its values.
-pub fn queue_push<T>(state: *Queue<T>, value: T) ! {
-  if state.count == state.data.len || state.data.len == 0 { fail }
-  state.data[(state.read + state.count) % state.data.len] = value
-  state.count += 1
-}
-
-// The oldest value, or the zero value when the queue is empty. Check
-// queue_length first where empty is possible.
-pub fn queue_pop<T>(state: *Queue<T>) T {
+// The oldest value, or the zero value when the ring is empty. Check length
+// first where empty is possible.
+pub fn pop<T>(state: *Ring<T>) T {
   result: T
-  if state.count == 0 { return result }
+  if state.length == 0 { return result }
   result = state.data[state.read]
   state.read = (state.read + 1) % state.data.len
-  state.count -= 1
+  state.length -= 1
   return result
 }

@@ -4,7 +4,7 @@
 // one to store, cached answers from memory, remember adds what the store
 // returned, and forget invalidates every worker's cache after a logout.
 use bytes "std/bytes"
-use versions "std/cache"
+use versions "std/sync/cache"
 use crypto "std/crypto/core"
 use io "std/io"
 use random "std/crypto/random"

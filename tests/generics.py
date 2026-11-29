@@ -90,6 +90,7 @@ EXPECTED = '9 1\n16 32 16\n11 13\n3 1.5\n2 1\n0 5'
 
 STD = '''use "std/io"
 use "std/mem"
+use "std/slice"
 use "std/math"
 use "std/sort"
 
@@ -107,13 +108,13 @@ fn main() {
   one := mem.push<i64>(arena)
   many := mem.push_array<u16>(arena, 3)
   bytes := mem.push_bytes(arena, 8)
-  mem.fill(bytes, 5)
+  slice.fill(bytes, 5)
   io.println_to(out, "{} {} {} {} {}", node.value, nodes[3].value, one.*, many[2], bytes[7]) catch {}
   xs: [4]i32 = [1, 2, 3, 4]
   _ = mem.move(xs[1..], xs[..3])
   mem.swap(&xs[0], &xs[3])
-  mem.zero(nodes)
-  io.println_to(out, "{} {} {} {}", xs[0], xs[3], mem.equal(xs[1..3], xs[2..4]), nodes[3].value) catch {}
+  slice.zero(nodes)
+  io.println_to(out, "{} {} {} {}", xs[0], xs[3], slice.equal(xs[1..3], xs[2..4]), nodes[3].value) catch {}
   x: u32 = 7
   io.println_to(out, "{} {} {} {} {}", math.min(x, 3), math.max(2.5, 4.0), math.clamp(15, 0, 10), math.abs(-4), math.narrow<u8>(200)) catch {}
   big: [40]i64

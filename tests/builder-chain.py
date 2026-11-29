@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 ENV = dict(os.environ, DYN_SDK=str(ROOT))
 SOURCE = r'''use mem "std/mem"
+use "std/slice"
 use builder "std/bytes/builder"
 use bytes "std/bytes"
 fn require(ok: bool) { if !ok { #panic("builder chain contract") } }
@@ -49,7 +50,7 @@ fn current_block() {
   arena := mem.arena_from_source(source)
   defer mem.arena_release(arena)
   guard := mem.push_bytes(arena, 100)
-  mem.fill(guard, 91)
+  slice.fill(guard, 91)
   state: builder.Builder
   builder.reserve(arena, &state, 64)
   require(arena.current.previous == arena)

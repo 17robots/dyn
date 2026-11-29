@@ -27,29 +27,29 @@ fn copy_into(destination: []u8, source: []const u8) usize {
 }
 
 // Applies one random mutation to sample[..length] and returns the new length.
-fn mutate(generator: *Random, sample: []u8, length: usize, corpus: []const []const u8) usize {
+fn mutate(generator: *Xorshift, sample: []u8, length: usize, corpus: []const []const u8) usize {
   capacity := sample.len
-  choice := random_below(generator, 7)
+  choice := xorshift_below(generator, 7)
   if length == 0 && choice < 4 {
     choice = 4
   }
   if choice == 0 {
-    at := random_below(generator, length)
-    sample[at] ^= #cast(u8, 1) << #cast(u8, random_below(generator, 8))
+    at := xorshift_below(generator, length)
+    sample[at] ^= #cast(u8, 1) << #cast(u8, xorshift_below(generator, 8))
     return length
   }
   if choice == 1 {
-    sample[random_below(generator, length)] = random_next(generator) & 255
+    sample[xorshift_below(generator, length)] = xorshift_next(generator) & 255
     return length
   }
   if choice == 2 {
-    sample[random_below(generator, length)] = interesting[random_below(generator, interesting.len)]
+    sample[xorshift_below(generator, length)] = interesting[xorshift_below(generator, interesting.len)]
     return length
   }
   if choice == 3 {
     // Delete a range.
-    at := random_below(generator, length)
-    count := 1 + random_below(generator, length - at)
+    at := xorshift_below(generator, length)
+    count := 1 + xorshift_below(generator, length - at)
     for i in at..length - count {
       sample[i] = sample[i + count]
     }
@@ -57,19 +57,19 @@ fn mutate(generator: *Random, sample: []u8, length: usize, corpus: []const []con
   }
   if choice == 4 && length < capacity {
     // Insert a random byte.
-    at := random_below(generator, length + 1)
+    at := xorshift_below(generator, length + 1)
     index := length
     for index > at {
       sample[index] = sample[index - 1]
       index -= 1
     }
-    sample[at] = random_next(generator) & 255
+    sample[at] = xorshift_next(generator) & 255
     return length + 1
   }
   if choice == 5 && length != 0 && length < capacity {
     // Duplicate a range after itself.
-    at := random_below(generator, length)
-    count := 1 + random_below(generator, length - at)
+    at := xorshift_below(generator, length)
+    count := 1 + xorshift_below(generator, length - at)
     if length + count > capacity {
       count = capacity - length
     }
@@ -82,10 +82,10 @@ fn mutate(generator: *Random, sample: []u8, length: usize, corpus: []const []con
   }
   if corpus.len != 0 {
     // Splice: keep a prefix, append a suffix of another corpus entry.
-    other := corpus[random_below(generator, corpus.len)]
-    keep := random_below(generator, length + 1)
+    other := corpus[xorshift_below(generator, corpus.len)]
+    keep := xorshift_below(generator, length + 1)
     if other.len == 0 { return keep }
-    from := random_below(generator, other.len)
+    from := xorshift_below(generator, other.len)
     return keep + copy_into(sample[keep..], other[from..])
   }
   return length
@@ -115,18 +115,18 @@ pub fn fuzz(options: FuzzOptions, corpus: []const []const u8, work: []u8,
     }
     iteration += 1
   }
-  generator := random(options.seed)
+  generator := xorshift(options.seed)
   for case_index in 0..options.cases {
     length: usize = 0
-    if corpus.len != 0 && random_below(&generator, 4) != 0 {
-      length = copy_into(sample, corpus[random_below(&generator, corpus.len)])
+    if corpus.len != 0 && xorshift_below(&generator, 4) != 0 {
+      length = copy_into(sample, corpus[xorshift_below(&generator, corpus.len)])
     } else {
-      length = random_below(&generator, capacity + 1)
+      length = xorshift_below(&generator, capacity + 1)
       for i in 0..length {
-        sample[i] = random_next(&generator) & 255
+        sample[i] = xorshift_next(&generator) & 255
       }
     }
-    rounds := 1 + random_below(&generator, 4)
+    rounds := 1 + xorshift_below(&generator, 4)
     for round in 0..rounds {
       length = mutate(&generator, sample, length, corpus)
     }

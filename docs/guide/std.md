@@ -99,7 +99,8 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `std/container/hash` | Intrusive chained hash tables and seeded SipHash-1-3 |
 | `std/container/chunk` | Chunk lists that grow on a shared arena without copying |
 | `std/container/slot_map` | Generation handles into caller slot arrays |
-| `std/container/ring`, `bit_set` | Ring buffer and bit set over caller storage |
+| `std/container/array`, `map` | Growing arrays and hash maps of any element and key type on an arena |
+| `std/container/ring` | Ring buffer of any element type over caller storage |
 | `std/sort` | In-place sort and binary search for any ordered element type |
 | `std/simd` | Portable 128-bit integer and floating-point lanes; supported O3 operations use SSE2/NEON |
 | `std/math` | Scalar arithmetic, bit helpers, concrete vectors, matrices, quaternions and ranges |
@@ -144,7 +145,7 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `std/thread`, `std/sync` | Arena-backed thread handles, scopes that join every thread; portable synchronization and bounded channels |
 | `std/thread/pool` | Fixed worker pool over a bounded arena queue with typed `submit`, and wait groups |
 | `std/fiber` | Linux stackful fibers: `resume`/`yield_now`, guarded stacks, isolated fibers whose panics stop only the fiber |
-| `std/cache` | Per-worker copies of shared data: writers call `changed`, each worker rebuilds when `stale` says so |
+| `std/sync/cache` | Per-worker copies of shared data: writers call `changed`, each worker rebuilds when `stale` says so |
 | `std/time` | Monotonic and realtime clocks, durations, deadlines, calendar dates and UTC ISO-8601 |
 | `std/time/zone` | Time zones from TZif files, POSIX rules or the Windows zone; local time, strftime-style formatting and RFC 3339 |
 | `std/terminal` | Raw mode, terminal size, key decoding, virtual-terminal sequences on Windows, and full-screen sessions: alternate screen, bracketed paste, mouse and kitty keyboard modes, suspend to the shell and restore on a crash |
@@ -163,7 +164,7 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `std/ui/box` | Box-model UI: keyed boxes, semantic layout, custom rendering, animation, UTF-8 selection/editing, keyboard focus, tabs, menus, tooltips, splitters, scrolling and virtual lists |
 | `std/ui/software` | RGBA software rendering with caller-provided bitmap glyphs |
 | `std/text/layout`, `std/ui/text` | Unicode line layout, Latin pair kerning and positioned UI glyphs |
-| `std/embedded/uart`, `timer`, `interrupt` | Polling UART, CLINT/SysTick and bare-metal critical sections |
+| `std/embedded/uart`, `timer`, `interrupt`, `mmio` | Polling UART, CLINT/SysTick, bare-metal critical sections and device register access |
 | `std/audio/wav` | PCM and IEEE floating-point WAVE decoding and encoding |
 | `std/image/pnm` | Plain/binary PPM and PGM decoding and binary encoding |
 | `std/encoding/protobuf`, `msgpack`, `cbor` | Borrowed streaming tokens and arena-owned wire encoders |
@@ -188,9 +189,7 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `std/testing` | Expectations, benchmarks, temporary paths, property checks with shrinking, mutation fuzzing and structured fuzz input |
 | `std/profile` | Monotonic spans recorded into caller storage |
 | `std/observe` | Optional allocation-free event log for file capabilities and application code |
-| `std/progress` | Nested progress counters in caller storage |
 | `std/log` | Logging to an explicit writer |
-| `std/debug` | Hex dumps |
 | `std/reflect` | Categories over `#typeof` metadata |
 
 ## Platforms

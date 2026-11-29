@@ -7,6 +7,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve()
 SOURCE = r'''use "std/mem"
+use "std/slice"
 use "std/io"
 fn check(ok: bool, message: []const u8) {
   if !ok { #panic(message) }
@@ -59,7 +60,7 @@ fn zero_sized() {
 fn buffers() {
   storage: [1400]u8
   for offset in 0..16 {
-    mem.fill(storage[..], 171)
+    slice.fill(storage[..], 171)
     arena := mem.arena_from_buffer(storage[16+offset..1300])
     address := #cast(usize, arena)
     begin := #cast(usize, &storage[16+offset])
@@ -100,7 +101,7 @@ fn followup() {
   check(mem.ArenaBufferOverhead == 159, "documented caller overhead")
   backing: [256]u8
   for offset in 0..16 {
-    mem.fill(backing[..], 171)
+    slice.fill(backing[..], 171)
     begin := 16 + offset
     end := begin + 64 + mem.ArenaBufferOverhead
     fixed := mem.arena_from_buffer(backing[begin..end])

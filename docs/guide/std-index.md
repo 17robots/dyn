@@ -152,47 +152,6 @@ Layer: heap
 - `type long = i64`
 - `type unsigned_long = u64`
 
-## std/cache
-
-Layer: std
-
-- `struct Shared { version: sync.AtomicU64 }`: The shared side: one per piece of shared data.
-- `struct Copy { built: u64 }`: One worker's side.
-- `fn changed(shared: *Shared)`: Marks every worker's copy stale.
-- `fn stale(copy: *const Copy, shared: *Shared) u64`: Zero when copy is current;
-- `fn rebuilt(copy: *Copy, version: u64)`: Stamps copy with the version stale returned before the rebuild.
-
-## std/collections
-
-Layer: heap
-
-- `struct Array<T> { items: []T, storage: []T, arena: *mem.Arena, }`: Growing array on an arena.
-- `fn array<T>(arena: *mem.Arena) Array<T>`: Creates an empty arena-backed array.
-- `fn push<T>(a: *Array<T>, value: T)`: Appends `value` to the end of `a`.
-- `fn push_ref<T>(a: *Array<T>, value: T) *T`: Appends `value` to `a` and returns a pointer to the stored slot (valid until the next growth).
-- `fn push_all<T>(a: *Array<T>, values: []const T)`: Appends every element of `values` to `a`.
-- `fn get<T>(a: *const Array<T>, index: usize) *T`: Returns a pointer to element `index`, or `nil` when out of bounds.
-- `fn pop<T>(a: *Array<T>) T`: Removes and returns the last element, or the zero value if empty.
-- `fn clear<T>(a: *Array<T>)`: Clears all elements while keeping the backing slice in the arena.
-- `struct Entry<K, V> { key: K, value: V, }`: Hash map entry.
-- `struct Map<K, V> { tags: []u8, entries: []Entry<K, V>, count: usize, arena: *mem.Arena, seed: u64, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool, }`: Open-addressed hash map on an arena with 1-byte tag probes.
-- `struct Walk<K, V> { map: *const Map<K, V>, at: usize, entry: Entry<K, V>, }`: Map iterator.
-- `fn map<K, V>(arena: *mem.Arena) Map<K, V>`: Creates an empty arena-backed map using the default hash/equality for `K`.
-- `fn map_seeded<K, V>(arena: *mem.Arena, seed: u64) Map<K, V>`: Creates an empty arena-backed map with a caller-chosen hash seed.
-- `fn map_with<K, V>(arena: *mem.Arena, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool) Map<K, V>`: Creates an empty arena-backed map with custom hash and equality functions.
-- `fn map_seeded_with<K, V>(arena: *mem.Arena, seed: u64, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool) Map<K, V>`: Creates an empty arena-backed map with a custom seed, hash, and equality.
-- `fn map_insert<K, V>(m: *Map<K, V>, key: K, value: V)`: Inserts or overwrites `key` with `value`.
-- `fn map_get<K, V>(m: *const Map<K, V>, key: K) *V`: Returns a pointer to the value for `key`, or `nil` when absent.
-- `fn map_upsert<K, V>(m: *Map<K, V>, key: K, initial: V) *V`: Inserts `initial` if `key` is absent and returns a pointer to its value slot.
-- `fn map_contains<K, V>(m: *const Map<K, V>, key: K) bool`: Returns true when `key` is in `m`.
-- `fn map_remove<K, V>(m: *Map<K, V>, key: K) bool`: Removes `key` from `m`.
-- `fn map_walk<K, V>(m: *const Map<K, V>) Walk<K, V>`: Starts an iteration over `m`.
-- `fn map_next<K, V>(it: *Walk<K, V>) bool`: Advances `it` to the next live entry.
-- `struct Ring<T> { data: []T, read: usize, count: usize, }`: Fixed-capacity generic ring buffer backed by an arena slice.
-- `fn ring<T>(arena: *mem.Arena, capacity: usize) Ring<T>`: Creates a ring buffer with `capacity` slots in `arena`.
-- `fn ring_push<T>(r: *Ring<T>, value: T) bool`: Pushes `value` into `r`.
-- `fn ring_pop<T>(r: *Ring<T>) T`: Pops the oldest element from `r`, or the zero value when empty.
-
 ## std/compress/deflate
 
 Layer: heap
@@ -262,14 +221,6 @@ Layer: heap
 - `fn pop<T>(a: *Array<T>) T`: The last element, removed, or the zero value when the array is empty.
 - `fn clear<T>(a: *Array<T>)`: Empties the array.
 
-## std/container/bit_set
-
-Layer: core
-
-- `fn clear(words: []u64)`
-- `fn get(words: []const u64, bit: usize) bool`
-- `fn set(words: []u64, bit: usize, value: bool) bool`
-
 ## std/container/chunk
 
 Layer: heap
@@ -334,16 +285,11 @@ Layer: heap
 
 Layer: core
 
-- `struct Ring { data: []u8, read: usize, length: usize, }`
-- `fn init(backing: []u8) Ring`
-- `fn length(state: *const Ring) usize`
-- `fn push(state: *Ring, byte: u8) !`: A full ring fails and keeps its bytes.
-- `fn pop(state: *Ring) u8`: The oldest byte, or 0 when the ring is empty.
-- `struct Queue<T> { data: []T, read: usize, count: usize, }`: A ring of any element type over caller storage: first in, first out, at most data.len values.
-- `fn queue<T>(backing: []T) Queue<T>`
-- `fn queue_length<T>(state: *const Queue<T>) usize`
-- `fn queue_push<T>(state: *Queue<T>, value: T) !`: A full queue fails and keeps its values.
-- `fn queue_pop<T>(state: *Queue<T>) T`: The oldest value, or the zero value when the queue is empty.
+- `struct Ring<T> { data: []T, read: usize, length: usize, }`: A ring buffer over caller storage: first in, first out, at most data.len values of any type.
+- `fn init<T>(backing: []T) Ring<T>`
+- `fn length<T>(state: *const Ring<T>) usize`
+- `fn push<T>(state: *Ring<T>, value: T) !`: A full ring fails and keeps its values.
+- `fn pop<T>(state: *Ring<T>) T`: The oldest value, or the zero value when the ring is empty.
 
 ## std/container/slot_map
 
@@ -593,14 +539,6 @@ Layer: core
 - `fn inspect(encoded: []const u8) View!Reason`: All returned slices borrow the original DER, including the envelope.
 - `fn validate(chain: []const []const u8, anchors: []const []const u8, options: Options) Validation`: Exact anchor DER matching permits a directly pinned end certificate.
 
-## std/debug
-
-Layer: heap
-
-- `fn hexdump(arena: *mem.Arena, source: []const u8, columns: usize) []u8`: Compact deterministic hex dump in arena.
-- `fn poison(destination: []u8, pattern: u8)`
-- `fn all_equal(source: []const u8, pattern: u8) bool`
-
 ## std/dynlib
 
 Layer: std
@@ -626,6 +564,19 @@ Layer: core
 - `fn nvic_disable(irq: u16)`
 - `fn nvic_pend(irq: u16)`
 - `fn nvic_clear(irq: u16)`
+
+## std/embedded/mmio
+
+Layer: core
+
+- `extern fn load_u8 "dyn_mmio_load_u8"(address: usize) u8`
+- `extern fn load_u16 "dyn_mmio_load_u16"(address: usize) u16`
+- `extern fn load_u32 "dyn_mmio_load_u32"(address: usize) u32`
+- `extern fn load_u64 "dyn_mmio_load_u64"(address: usize) u64`
+- `extern fn store_u8 "dyn_mmio_store_u8"(address: usize, value: u8)`
+- `extern fn store_u16 "dyn_mmio_store_u16"(address: usize, value: u16)`
+- `extern fn store_u32 "dyn_mmio_store_u32"(address: usize, value: u32)`
+- `extern fn store_u64 "dyn_mmio_store_u64"(address: usize, value: u64)`
 
 ## std/embedded/timer
 
@@ -1692,12 +1643,8 @@ Layer: heap
 - `fn push_bytes(arena: *Arena, count: usize) []u8`: Pushes count uninitialized bytes, for buffers that are written before they are read.
 - `fn copy<T>(destination: []T, source: []const T) usize`: Copies source into the start of destination and returns the element count.
 - `fn move<T>(destination: []T, source: []const T) usize`: Like copy, but source and destination may overlap.
-- `fn zero<T>(items: []T)`: Sets every element to its zero value.
 - `fn clear<T>(value: *T)`: Zeroes the value behind a pointer byte by byte, without a temporary copy, so it is safe for structs too large for the stack.
-- `fn fill<T>(items: []T, value: T)`
 - `fn swap<T>(a, b: *T)`
-- `fn equal<T>(left, right: []const T) bool`: Elementwise ==.
-- `fn compare(left: []const u8, right: []const u8) i32`: Byte order: -1, 0 or 1.
 - `const KiB: usize = 1024`: Binary byte units.
 - `const MiB: usize = 1024 * KiB`
 - `const GiB: usize = 1024 * MiB`
@@ -1713,19 +1660,6 @@ Layer: heap
 - `fn alloc_array<T>(h: *Heap, count: usize) []T`: count fresh elements.
 - `fn free_array<T>(h: *Heap, items: []T)`: Gives a slice from alloc_array or resize_array back, whole.
 - `fn resize_array<T>(h: *Heap, items: []T, count: usize) []T`: A slice of count elements that starts with items' elements;
-
-## std/mmio
-
-Layer: core
-
-- `extern fn load_u8 "dyn_mmio_load_u8"(address: usize) u8`
-- `extern fn load_u16 "dyn_mmio_load_u16"(address: usize) u16`
-- `extern fn load_u32 "dyn_mmio_load_u32"(address: usize) u32`
-- `extern fn load_u64 "dyn_mmio_load_u64"(address: usize) u64`
-- `extern fn store_u8 "dyn_mmio_store_u8"(address: usize, value: u8)`
-- `extern fn store_u16 "dyn_mmio_store_u16"(address: usize, value: u16)`
-- `extern fn store_u32 "dyn_mmio_store_u32"(address: usize, value: u32)`
-- `extern fn store_u64 "dyn_mmio_store_u64"(address: usize, value: u64)`
 
 ## std/net
 
@@ -2185,15 +2119,6 @@ Layer: core
 - `fn record(destination: *Log, event: Event)`: Full logs drop new events and count them in dropped;
 - `fn recorded(value: *const Log) []const Event`
 - `fn clear(value: *Log)`
-
-## std/os
-
-Layer: std
-
-- `const Name: []const u8 = "linux"`: Stable system-facing values.
-- `const PathSeparator: u8 = '/'`
-- `const has_processes: bool = true`
-- `const has_memory_mapping: bool = true`
 
 ## std/os/linux
 
@@ -2660,18 +2585,6 @@ Layer: std
 - `fn recorded(value: *Trace) []Event`
 - `fn clear(value: *Trace)`
 
-## std/progress
-
-Layer: core
-
-- `struct Node { name: []const u8, completed: u64, total: u64, active: bool }`
-- `struct Progress { nodes: []Node, length: usize, dropped: usize }`
-- `fn progress(storage: []Node) Progress`
-- `fn begin(state: *Progress, name: []const u8, total: u64) usize`
-- `fn advance(state: *Progress, index: usize, amount: u64)`: A dropped or ended node (see begin) is ignored.
-- `fn end(state: *Progress, index: usize)`
-- `fn reset(state: *Progress)`
-
 ## std/rand
 
 Layer: core
@@ -2690,11 +2603,6 @@ Layer: core
 - `fn address(value: any) usize`: The address of the value an any holds.
 - `fn point(target: *any, type_id: u64, address: usize)`: Makes target an any for the value of type type_id at address, borrowed, not copied.
 - `fn category(info: TypeInfo) Kind`: Bridge existing compiler metadata into public reflection vocabulary.
-- `fn same(left: TypeInfo, right: TypeInfo) bool`
-- `fn is_number(info: TypeInfo) bool`
-- `fn is_aggregate(info: TypeInfo) bool`
-- `fn element_is(info: TypeInfo, element: TypeInfo) bool`
-- `fn result_is(info: TypeInfo, result: TypeInfo) bool`
 
 ## std/semver
 
@@ -2827,7 +2735,7 @@ Layer: core
 
 Layer: core
 
-- `fn eql<T>(a: []const T, b: []const T) bool`: Returns true when `a` and `b` have the same length and equal elements.
+- `fn equal<T>(a: []const T, b: []const T) bool`: Returns true when `a` and `b` have the same length and equal elements.
 - `fn find<T>(items: []const T, target: T) usize`: Returns the first index where `items[i] == target`, or `items.len` if absent.
 - `fn contains<T>(items: []const T, target: T) bool`: Returns true when `target` appears in `items`.
 - `fn copy<T>(dst: []T, src: []const T) usize`: Copies `min(dst.len, src.len)` elements from `src` into `dst` and returns the number copied.
@@ -2838,12 +2746,12 @@ Layer: core
 
 ## std/sort
 
-Layer: heap
+Layer: core
 
 - `fn sort<T>(values: []T)`: Sorts in place without allocating.
 - `fn search<T>(values: []const T, target: T) usize`: Binary search in sorted values: the index of target, or len(values) when it is missing (never an insertion point), as bytes.find does.
 - `fn sort_by<T>(values: []T, less: fn(T, T) bool)`: Sorts in place by less without allocating, as sort does.
-- `fn stable_by<T>(arena: *mem.Arena, values: []T, less: fn(T, T) bool)`: Sorts in place by less, keeping equal elements in their original order.
+- `fn stable_by<T>(values: []T, scratch: []T, less: fn(T, T) bool)`: Sorts in place by less, keeping equal elements in their original order.
 
 ## std/strings
 
@@ -2930,6 +2838,16 @@ Layer: std
 - `fn once_begin(value: *Once) bool`: Returns true exactly once.
 - `fn once_complete(value: *Once)`
 
+## std/sync/cache
+
+Layer: std
+
+- `struct Shared { version: sync.AtomicU64 }`: The shared side: one per piece of shared data.
+- `struct Copy { built: u64 }`: One worker's side.
+- `fn changed(shared: *Shared)`: Marks every worker's copy stale.
+- `fn stale(copy: *const Copy, shared: *Shared) u64`: Zero when copy is current;
+- `fn rebuilt(copy: *Copy, version: u64)`: Stamps copy with the version stale returned before the rebuild.
+
 ## std/terminal
 
 Layer: std
@@ -2983,16 +2901,7 @@ Layer: std
 - `fn temporary_path(arena: *mem.Arena, prefix: []const u8, suffix: []const u8) []u8`
 - `fn expect(condition: bool, message: []const u8)`
 - `fn expect_false(condition: bool, message: []const u8)`
-- `fn expect_equal_bytes(left: []const u8, right: []const u8, message: []const u8)`
-- `fn expect_equal_i64(left: i64, right: i64, message: []const u8)`
-- `fn expect_equal_u64(left: u64, right: u64, message: []const u8)`
-- `fn expect_equal_usize(left: usize, right: usize, message: []const u8)`
-- `fn expect_equal_isize(left: isize, right: isize, message: []const u8)`
-- `fn expect_equal_bool(left: bool, right: bool, message: []const u8)`
-- `struct Random { state: u64 }`
-- `fn random(seed_value: u64) Random`
-- `fn random_next(generator: *Random) u64`
-- `fn random_below(generator: *Random, bound: usize) usize`
+- `fn expect_equal<T>(left, right: T, message: []const u8)`: Panics with message unless left and right are equal.
 - `struct Benchmark { started: clock.Instant, iterations: usize }`
 - `fn benchmark_start(iterations: usize) Benchmark`
 - `fn benchmark_elapsed(benchmark: *Benchmark) i64`: Nanoseconds since benchmark_start.

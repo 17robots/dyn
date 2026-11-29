@@ -1,12 +1,12 @@
 // Generic slice helpers: element-wise equality, search, copy, move, fill,
-// zero and reverse. This is their home; std/mem forwards its copies here
-// (mem.copy and mem.move panic on a short destination where these
-// truncate). Slice `==` is intentionally not built in so equality stays O(1)
-// everywhere; call `slice.eql(a, b)` whenever you want an O(n) element
-// comparison.
+// zero and reverse. mem.copy and mem.move are the copies that panic on a
+// short destination, where these truncate. Slice `==` is intentionally not
+// built in so equality stays O(1) everywhere; call `slice.equal(a, b)`
+// whenever you want an O(n) element comparison. For bytes, bytes.equal is
+// the same test.
 
 // Returns true when `a` and `b` have the same length and equal elements.
-pub fn eql<T>(a: []const T, b: []const T) bool {
+pub fn equal<T>(a: []const T, b: []const T) bool {
   if a.len != b.len { return false }
   for i in 0..a.len {
     if a[i] != b[i] { return false }

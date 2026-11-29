@@ -24,6 +24,7 @@ SOURCE = '''use parse "std/parse"
 use b "std/encoding/base64"
 use h "std/encoding/hex"
 use mem "std/mem"
+use "std/slice"
 use bytes "std/bytes"
 // failed: the decode failed with Invalid at offset.
 struct Decoded { value: []u8, failed: bool, offset: usize }
@@ -44,7 +45,7 @@ fn bd(a: *mem.Arena, input: []const u8) Decoded {
 }
 fn good(raw: []const u8, hx: []const u8, upper: []const u8, b64: []const u8) {
   backing: [4096 + mem.ArenaBufferOverhead]u8
-  mem.fill(backing[..], 99)
+  slice.fill(backing[..], 99)
   a := mem.arena_from_buffer(backing[..])
   prefix := mem.push_bytes(a, 7)
   a.poison_on_rewind = true
@@ -58,7 +59,7 @@ fn good(raw: []const u8, hx: []const u8, upper: []const u8, b64: []const u8) {
 }
 fn bad(input: []const u8, off: usize, hex: bool) {
   backing: [128 + mem.ArenaBufferOverhead]u8
-  mem.fill(backing[..], 99)
+  slice.fill(backing[..], 99)
   a := mem.arena_from_buffer(backing[..])
   prefix := mem.push_bytes(a, 7)
   a.poison_on_rewind = true
@@ -77,7 +78,7 @@ fn bad(input: []const u8, off: usize, hex: bool) {
 fn overlap(hex: bool, start: usize) {
   backing: [32 + mem.ArenaBufferOverhead]u8
   snapshot: [32]u8
-  mem.fill(backing[..], 99)
+  slice.fill(backing[..], 99)
   input := "!!!!"
   a := mem.arena_from_buffer(backing[..])
   payload := a.data[mem.ArenaHeader..mem.ArenaHeader + 32]

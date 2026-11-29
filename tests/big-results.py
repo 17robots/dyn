@@ -57,6 +57,7 @@ SOURCE = '''use big "std/math/big"
 use parse "std/parse"
 use io "std/io"
 use mem "std/mem"
+use "std/slice"
 use bytes "std/bytes"
 
 const data: []const u8 = #load("cases.txt")
@@ -122,7 +123,7 @@ fn main() {
     #panic("parse failure")
   }
   hex := big.parse(arena, "-FfeE", 16) catch { #panic("bases") }
-  if !mem.equal(big.format(arena, hex, 36), "-1ejy") {
+  if !slice.equal(big.format(arena, hex, 36), "-1ejy") {
     #panic("bases")
   }
 }

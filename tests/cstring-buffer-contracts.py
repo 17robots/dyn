@@ -17,6 +17,7 @@ ENV = dict(os.environ, DYN_SDK=str(ROOT))
 SOURCE = r'''use c "std/c"
 use io "std/io"
 use mem "std/mem"
+use "std/slice"
 use fs "std/fs"
 fn check(ok:bool) { if !ok { #panic("CString buffer contract") } }
 // The kinds of failure these fixtures meet; Ok when a call worked.
@@ -40,30 +41,30 @@ fn kind(destination:[]u8, source:[]const u8) Kind {
 }
 fn main() {
  backing:[6]u8
- mem.fill(backing[..],165)
+ slice.fill(backing[..],165)
  exact:=c.string_into(backing[1..5],"abc") catch { #panic("exact") }
  check(exact==&backing[1])
- check(mem.equal(backing[1..5],"abc\x00") && backing[0]==165 && backing[5]==165)
+ check(slice.equal(backing[1..5],"abc\x00") && backing[0]==165 && backing[5]==165)
  empty:=c.string_into(backing[1..2],"") catch { #panic("empty") }
  check(empty==&backing[1] && backing[1]==0)
  check(backing[0]==165 && backing[2]=='b' && backing[5]==165)
- mem.fill(backing[..],165)
+ slice.fill(backing[..],165)
  check(kind(backing[1..4],"abc") == Kind.Capacity)
  check(kind(backing[..0],"") == Kind.Capacity)
  check(kind(backing[..],"a\x00b") == Kind.InvalidInput)
  for byte in backing { check(byte==165) }
  _=mem.copy(backing[..],"abcde!")
  overlap:=c.string_into(backing[1..5],backing[..3]) catch { #panic("overlap") }
- check(overlap==&backing[1] && mem.equal(backing[..],"aabc\x00!"))
+ check(overlap==&backing[1] && slice.equal(backing[..],"aabc\x00!"))
  reverse:=c.string_into(backing[..4],backing[1..4]) catch { #panic("reverse") }
- check(reverse==&backing[0] && mem.equal(backing[..],"abc\x00\x00!"))
+ check(reverse==&backing[0] && slice.equal(backing[..],"abc\x00\x00!"))
  before:[6]u8
  _=mem.copy(before[..],backing[..])
- check(kind(backing[1..],backing[..5]) == Kind.InvalidInput && mem.equal(backing[..],before[..]))
+ check(kind(backing[1..],backing[..5]) == Kind.InvalidInput && slice.equal(backing[..],before[..]))
  huge:=#slice(&backing[0], ~#cast(usize,0))
- check(kind(backing[..],huge) == Kind.InvalidInput && mem.equal(backing[..],before[..]))
+ check(kind(backing[..],huge) == Kind.InvalidInput && slice.equal(backing[..],before[..]))
  path:[4300]u8
- mem.fill(path[..],'a')
+ slice.fill(path[..],'a')
  removed := false
  fs.remove(path[..]) catch { removed = true }
  check(removed)
@@ -105,12 +106,13 @@ with tempfile.TemporaryDirectory(prefix='dyn-cstring-buffers-') as temporary:
     gl = '''use gl "vendor/opengl"
 use c "std/c"
 use mem "std/mem"
+use "std/slice"
 const names:[COUNT][]const u8=[NAMES]
 visited:usize=0
 fail_second:bool=false
 fn loader(name:*const u8) rawptr {
  text:=c.bytes_from_string(name,64) catch { #panic("OpenGL CString loader") }
- if visited>=names.len || !mem.equal(text,names[visited]) { #panic("OpenGL CString loader") }
+ if visited>=names.len || !slice.equal(text,names[visited]) { #panic("OpenGL CString loader") }
  visited+=1
  if fail_second && visited==2 { return nil }
  return #cast(rawptr,1)

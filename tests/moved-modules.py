@@ -4,9 +4,8 @@ the error names the replacement, `dyn fix` applies what is mechanical, and
 the language server offers the same fix as one quick fix.
 
 The shipped tables (src/removed_modules.inc, moved_apis in
-src/removed_api.inc) hold only moves that already happened, and no whole
-module has moved yet. DYN_TEST_MOVES adds rows for this test alone, one per
-line, fields split by '|':
+src/removed_api.inc) hold only moves that already happened. DYN_TEST_MOVES
+adds rows for this test alone, one per line, fields split by '|':
 
   module|OLD|NEW|HINT                                  NEW empty: removed
   member|MODULE|MEMBER|TO_MODULE|TO_MEMBER|SAME|HINT   SAME 1: dyn fix applies it
@@ -14,7 +13,10 @@ line, fields split by '|':
 The old paths here do not exist, and the new ones are real std modules, so
 the fixed programs check clean. Real rows cover the rest: std/errors (a
 removed module), strings.equal (moved to std/bytes, same arguments) and
-mem.append (moved to std/container/array, arguments differ)."""
+mem.append (moved to std/container/array, arguments differ), and the
+preview 48 core rows: std/cache moved to std/sync/cache, std/os removed while
+std/os/linux stays, the members of the removed std/collections, mem.equal
+moved to std/slice and testing.expect_equal_u64 renamed."""
 import json
 import os
 from pathlib import Path
@@ -25,7 +27,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 MOVES = '\n'.join([
-    'module|std/old/cache|std/cache|',
+    'module|std/old/cache|std/sync/cache|',
     'module|std/textual|std/unicode/utf8|its members keep their names',
     'module|std/oldbytes||use std/bytes or std/bytes/builder',
     'member|std/oldbytes|same|std/bytes|equal|1|',
@@ -51,13 +53,13 @@ with tempfile.TemporaryDirectory(prefix='dyn-moved-modules-') as temporary:
     moved = project(temporary, 'moved', 'use "std/old/cache"\n\nfn main() {\n  _ = cache.Cache\n}\n')
     checked = run('check', str(moved))
     assert checked.returncode == 1, checked.stderr
-    assert "error: module 'std/old/cache' moved to 'std/cache'\n" in checked.stderr, checked.stderr
-    assert " fix: replace 'std/old/cache' with 'std/cache'" in checked.stderr, checked.stderr
+    assert "error: module 'std/old/cache' moved to 'std/sync/cache'\n" in checked.stderr, checked.stderr
+    assert " fix: replace 'std/old/cache' with 'std/sync/cache'" in checked.stderr, checked.stderr
     plain = run('check', str(moved), env=dict(ENV, DYN_TEST_MOVES=''))
     assert "module 'std/old/cache' not found in the selected Dyn SDK" in plain.stderr, plain.stderr
     # dyn docs on an old path says where the module went.
     docs = run('docs', 'std/old/cache')
-    assert docs.returncode == 2 and docs.stderr == "error: module 'std/old/cache' moved to 'std/cache'\n", docs.stderr
+    assert docs.returncode == 2 and docs.stderr == "error: module 'std/old/cache' moved to 'std/sync/cache'\n", docs.stderr
     docs = run('docs', 'std/errors')
     assert docs.stderr.startswith("error: module 'std/errors' was removed: its contents live in std/io"), docs.stderr
 
@@ -78,7 +80,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-moved-modules-') as temporary:
     assert fixed.returncode == 0, (fixed.stdout, fixed.stderr)
     assert (renamed / 'main.dyn').read_text() == source.replace(
         'use "std/textual"', 'use textual "std/unicode/utf8"').replace(
-        'use t "std/textual"', 'use t "std/unicode/utf8"').replace('std/old/cache', 'std/cache'), \
+        'use t "std/textual"', 'use t "std/unicode/utf8"').replace('std/old/cache', 'std/sync/cache'), \
         (renamed / 'main.dyn').read_text()
     assert '0 fixes applied' in run('fix', str(renamed)).stdout
 
@@ -157,6 +159,36 @@ with tempfile.TemporaryDirectory(prefix='dyn-moved-modules-') as temporary:
     assert (split / 'main.dyn').read_text() == ('use "std/io"\nuse "std/bytes"\n\nfn main() {\n'
                                                 '  if bytes.equal("a", "b") {\n    io.print("x")\n  }\n}\n')
 
+    # Preview 48 core rows, end to end. std/os still holds std/os/linux, so
+    # the removed row applies to a directory without sources of its own.
+    source = ('use col "std/collections"\nuse "std/cache"\nuse "std/mem"\nuse "std/testing"\n\nfn main() {\n'
+              '  arena := mem.arena_alloc(0)\n  items: col.Array<i32>\n  items.arena = arena\n  col.push(&items, 4)\n'
+              '  testing.expect_equal_u64(1, 1, "one")\n  testing.expect(mem.equal(items.items, items.items), "same")\n'
+              '  shared: cache.Shared\n  cache.changed(&shared)\n}\n')
+    core = project(temporary, 'core', source)
+    checked = run('check', str(core), env=dict(os.environ, DYN_SDK=str(ROOT)))
+    assert "module 'std/cache' moved to 'std/sync/cache'" in checked.stderr, checked.stderr
+    assert "'col.Array' moved to std/container/array: write array.Array" in checked.stderr, checked.stderr
+    assert "'mem.equal' moved to std/slice: write slice.equal" in checked.stderr, checked.stderr
+    assert ("'testing.expect_equal_u64' was removed: use testing.expect_equal(left, right, message)"
+            in checked.stderr), checked.stderr
+    fixed = run('fix', str(core), env=dict(os.environ, DYN_SDK=str(ROOT)))
+    assert fixed.returncode == 0, (fixed.stdout, fixed.stderr)
+    assert (core / 'main.dyn').read_text() == ('use "std/sync/cache"\nuse "std/mem"\nuse "std/testing"\n'
+                                               'use "std/container/array"\nuse "std/slice"\n\nfn main() {\n'
+                                               '  arena := mem.arena_alloc(0)\n  items: array.Array<i32>\n'
+                                               '  items.arena = arena\n  array.push(&items, 4)\n'
+                                               '  testing.expect_equal(1, 1, "one")\n'
+                                               '  testing.expect(slice.equal(items.items, items.items), "same")\n'
+                                               '  shared: cache.Shared\n  cache.changed(&shared)\n}\n'), \
+        (core / 'main.dyn').read_text()
+    gone = project(temporary, 'gone', 'use "std/os"\n\nfn main() {}\n')
+    checked = run('check', str(gone), env=dict(os.environ, DYN_SDK=str(ROOT)))
+    assert "error: module 'std/os' was removed: its constants were Linux-only" in checked.stderr, checked.stderr
+    linux = project(temporary, 'linux', 'use "std/os/linux"\n\nfn main() {\n  _ = linux.process_id()\n}\n')
+    checked = run('check', str(linux), '--target', 'x86_64-linux', env=dict(os.environ, DYN_SDK=str(ROOT)))
+    assert checked.returncode == 0, checked.stderr
+
     # The language server publishes both edits in data.fix and its quick fix
     # applies them together.
     lsp = Path(temporary) / 'lsp'
@@ -200,4 +232,4 @@ with tempfile.TemporaryDirectory(prefix='dyn-moved-modules-') as temporary:
     edits = actions[0]['edit']['changes'][path.as_uri()]
     assert edits == [{'range': fix['range'], 'newText': 'bytes.equal'}, fix['also']], edits
 print('PASS moved modules: moved and removed use paths, alias kept, cross-module member moves and hints, '
-      'dyn fix and LSP quick fix')
+      'dyn fix and LSP quick fix, preview 48 core rows')
