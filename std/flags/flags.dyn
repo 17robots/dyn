@@ -1,4 +1,4 @@
-use "std/strings"
+use numbers "std/parse"
 use memory "std/mem"
 use bytes "std/bytes"
 // Command-line parser. Option definitions and returned strings are borrowed.
@@ -131,9 +131,9 @@ fn parse_buffers(
       text_value := values[option_index].text
       valid := true
       if definition.kind == Kind.Integer {
-        valid = strings.valid<i64>(text_value)
+        valid = numbers.valid<i64>(text_value)
       } else if definition.kind == Kind.Float {
-        valid = strings.valid<f64>(text_value)
+        valid = numbers.valid<f64>(text_value)
       } else if definition.kind == Kind.Choice {
         valid = false
         for choice_value in definition.choices {

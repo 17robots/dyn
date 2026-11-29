@@ -106,13 +106,13 @@ Nothing to migrate; every change below is additive or internal.
   defined as the matching `Poll*` bits; their values are unchanged.
 - `std/bytes` is the home of the allocation-free text helpers: `trim`, `trim_left`, `trim_right`,
   `strip_prefix`, `strip_suffix`, `ascii_is_digit`, `ascii_is_alpha`, `ascii_is_whitespace`,
-  `ascii_to_lower` and `ascii_to_upper` move here from `std/strings` (which forwards them), with new
+  `ascii_to_lower` and `ascii_to_upper` move here from `std/strings` (see Text, breaking), with new
   `ascii_lower` (in place) and `equal_ascii_fold`. `equal` and `compare` skip equal bytes eight at a
   time, `find_last` runs a backward KMP for needles up to 256 bytes (linear, where it was a
   comparison at every offset), `find_last_byte` reads words, and `count_occurrences` is built on
   `find`.
 - `std/parse` (core) now holds `parse<T>`, `valid<T>`, `parse_base<T>` and `digit_value`;
-  `strings.parse`, `valid` and `parse_base` forward there. `parse<f64>` takes Clinger's exact fast
+  `strings.parse`, `valid` and `parse_base` move there. `parse<f64>` takes Clinger's exact fast
   path for up to 15 significant digits and powers of ten up to 1e22 (about 130 times faster for
   typical decimals); longer inputs keep the exact big-integer path. `u64_decimal` and `i64_decimal`
   share the same digit scanner and keep their error offsets.
@@ -127,16 +127,16 @@ Nothing to migrate; every change below is additive or internal.
 - `std/encoding/json/scan` holds the lexer both JSON parsers share: `skip_space`, `literal`, `number`,
   `string_body`, `escapes_valid` and `unescape`. `json.valid` and the tokenizer are about 10% faster.
   `json/read` reports a malformed number after a `-` one byte later, as `json.parse` does.
-- Hex, Base32 and Base64 export `encoded_len`, `decoded_len`, `encode_into` and `decode_into` for
+- Hex, Base32 and Base64 export `encoded_len`, `decoded_len`, `encode_to` and `decode_to` for
   caller storage; `hex.encode_upper` is new. CBOR, MessagePack and protobuf export `encoded_size` and
-  `encode_into`.
+  `encode_to`.
 - `std/encoding/csv`: `stream_scanner` reads its input 512 bytes at a time instead of one (1.8
   times faster), and the new `buffered_scanner(input, storage)` with `next_buffered` reads a record
   at a time into caller storage and returns fields that borrow it (7.7 times faster than the old
   stream scanner).
 - `std/text/scanner` gains `next_until`; `next_line`, `next_field` and `advance` find line breaks
   with `bytes.find_byte` and keep the column from the line start (2 to 3 times faster).
-- `std/unicode/utf8` gains `valid_prefix` and `boundary`; `text/edit.boundary` forwards to it.
+- `std/unicode/utf8` gains `valid_prefix` and `boundary`, which replaces `text/edit.boundary`.
 - `std/io` prints text itself and everything else through `fmt.write_value`; `fmt.template_piece`
   is the one `{}` template parser behind `fmt.print` and `io.print`.
 - `std/slice` gains `move` and `zero`; `mem.move` forwards to it (`mem.copy` and `mem.move` still
@@ -252,6 +252,45 @@ See [the crypto migration](docs/migrations/std-48-crypto.md).
 - `kdf.hkdf_expand(destination, key, info)` and `kdf.hkdf(destination, salt,
   key, info)` lose their unused `scratch` argument; an old call fails with
   `kdf.hkdf takes 4 arguments (...), got 5`. Delete the last argument.
+
+### Text (breaking)
+
+Run `dyn fix` after upgrading: it rewrites every moved name below and adds
+the `use` it needs. [Migration note](docs/migrations/std-48-text.md).
+
+- `std/unicode/text` → `std/unicode` (`dyn fix` writes `use text "std/unicode"`
+  so the file's references keep working). `std/unicode/utf8` and
+  `std/unicode/utf16` are unchanged.
+- `std/strings` keeps only what builds text in an arena (`clone`, `join`,
+  `split`, `replace`, `format`, `format_arguments`, `glob_match`, `List`).
+  Moved, same arguments:
+  - `strings.trim`, `trim_left`, `trim_right`, `strip_prefix`, `strip_suffix`,
+    `ascii_is_digit`, `ascii_is_alpha`, `ascii_is_whitespace`,
+    `ascii_to_lower`, `ascii_to_upper` → the same names in `std/bytes`.
+  - `strings.parse`, `parse_base`, `valid` → `parse.parse`, `parse.parse_base`,
+    `parse.valid` in `std/parse`.
+  - `strings.Scanner` → `scanner.Scanner` in `std/text/scanner` (its `text`
+    field is `source`), `strings.scanner` → `scanner.scanner`,
+    `scanner_rest` → `scanner.rest`, `scan_until` → `scanner.next_until`,
+    `scan_field` → `scanner.next_field`, `scan_line` → `scanner.next_line`.
+- `text/edit.boundary` → `utf8.boundary` in `std/unicode/utf8`.
+- `std/bytes` drops `Cursor`, `cursor`, `cursor_remaining`, `cursor_rest`,
+  `cursor_read` and `cursor_skip`, which nothing used: slice with an offset,
+  or read through `io.cursor`.
+- `hex.encode(arena, source, uppercase)` → `hex.encode(arena, source)` for
+  lowercase and `hex.encode_upper(arena, source)` for uppercase (hand edit:
+  drop `, false`; `, true` becomes `encode_upper`).
+- CBOR, MessagePack and protobuf `Reader`: `error_kind` and `error_offset`
+  become `error: parse.ParseErr`, the failure a failed reader repeats
+  (`parse.offset(reader.error)` is the old `error_offset`).
+- `utf8.decode` of invalid UTF-8 gives `codepoint` U+FFFD (was 0), as
+  `utf16.decode` and `utf8.next` already did; `valid` is still false and
+  `width` still 1. At the end of the text it still gives 0 and width 0.
+- The caller-storage codec forms added in this release are named `_to`, like
+  `url.percent_decode_to`: hex, Base32 and Base64 `encode_to` and
+  `decode_to`, CBOR, MessagePack and protobuf `encode_to`.
+- `json.Writer` keeps its nesting in bits: 152 bytes instead of 624, at the
+  same speed.
 
 ## 0.1.0-preview.47
 

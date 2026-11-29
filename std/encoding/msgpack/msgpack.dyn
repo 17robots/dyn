@@ -8,13 +8,11 @@ use parse "std/parse"
 // Extension payloads (including timestamps) remain opaque.
 pub enum Kind { Nil, Bool, Unsigned, Signed, Float, Text, Bytes, Array, Map, Extension }
 pub struct Token { kind: Kind, value: u64, integer: i64, real: f64, boolean: bool, bytes: []const u8, extension: i8 }
-// After a failure the reader stays failed: next fails the same way again.
+// After a failure the reader stays failed, with the failure in error: next
+// fails the same way again.
 // start is where the last value next returned begins. ended turns true when
 // next returns no value, at the end of the input or after a failure.
-pub struct Reader { source: []const u8, offset: usize, remaining: [64]u64, depth: usize, failed: bool, error_kind: Problem, error_offset: usize, start: usize, ended: bool }
-// What is wrong with a token: TooLarge is nesting past 64 levels or a count
-// or size past what the platform holds.
-enum Problem { None, Invalid, TooLarge }
+pub struct Reader { source: []const u8, offset: usize, remaining: [64]u64, depth: usize, failed: bool, error: parse.ParseErr, start: usize, ended: bool }
 pub fn reader(source: []const u8) Reader {
   return Reader{ source: source }
 }
@@ -26,19 +24,9 @@ fn ended(state: *Reader, offset: usize) Token {
 // Ends the reader for good and returns its failure, err.
 fn failed(state: *Reader, err: parse.ParseErr) parse.ParseErr {
   state.failed = true
-  state.error_offset = parse.offset(err)
-  state.error_kind = Problem.Invalid
-  case err {
-    .TooLarge(_) => { state.error_kind = Problem.TooLarge }
-    _ => {}
-  }
-  _ = ended(state, state.error_offset)
+  state.error = err
+  _ = ended(state, parse.offset(err))
   return err
-}
-// The failure a failed reader keeps returning.
-fn kept(state: *const Reader) parse.ParseErr {
-  if state.error_kind == Problem.TooLarge { return parse.ParseErr.TooLarge(state.error_offset) }
-  return parse.ParseErr.Invalid(state.error_offset)
 }
 fn number(source: []const u8) u64 {
   value: u64 = 0
@@ -77,7 +65,7 @@ fn complete(state: *Reader) bool {
 // The next token. Malformed input fails with Invalid at its offset, nesting
 // past 64 levels or a count past the platform's with TooLarge.
 pub fn next(state: *Reader) Token!parse.ParseErr {
-  if state.failed { fail failed(state, kept(state)) }
+  if state.failed { fail failed(state, state.error) }
   start := state.offset
   if start == state.source.len {
     if !complete(state) { fail failed(state, parse.ParseErr.Invalid(start)) }
@@ -313,7 +301,7 @@ fn write_tokens(output: []u8, tokens: []const Token) {
 // Encodes tokens at the start of destination; the encoded bytes. Fails like
 // encoded_size, writing nothing. A destination shorter than encoded_size
 // panics.
-pub fn encode_into(destination: []u8, tokens: []const Token) []u8!parse.ParseErr {
+pub fn encode_to(destination: []u8, tokens: []const Token) []u8!parse.ParseErr {
   size := try encoded_size(tokens)
   if destination.len < size {
     #panic("msgpack: destination too small")

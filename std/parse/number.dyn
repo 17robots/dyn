@@ -1,6 +1,5 @@
 // Parsing text into numbers and bools without allocating: parse, valid and
-// parse_base for any integer type, f32, f64 and bool. std/strings forwards
-// its functions of the same names here.
+// parse_base for any integer type, f32, f64 and bool.
 use bytes "std/bytes"
 
 fn digit_byte(byte: u8) bool {

@@ -12,11 +12,13 @@ adds rows for this test alone, one per line, fields split by '|':
 
 The old paths here do not exist, and the new ones are real std modules, so
 the fixed programs check clean. Real rows cover the rest: std/errors (a
-removed module), strings.equal (moved to std/bytes, same arguments) and
-mem.append (moved to std/container/array, arguments differ), and the
-preview 48 core rows: std/cache moved to std/sync/cache, std/os removed while
+removed module), strings.equal (moved to std/bytes, same arguments),
+mem.append (moved to std/container/array, arguments differ), the preview 48
+core rows (std/cache moved to std/sync/cache, std/os removed while
 std/os/linux stays, the members of the removed std/collections, mem.equal
-moved to std/slice and testing.expect_equal_u64 renamed."""
+moved to std/slice and testing.expect_equal_u64 renamed) and text rows
+(std/unicode/text moved to std/unicode, the std/strings scanner and
+forwards, and bytes.cursor removed)."""
 import json
 import os
 from pathlib import Path
@@ -105,7 +107,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-moved-modules-') as temporary:
     # reference is rewritten and the use added, in one fix.
     source = ('use "std/io"\nuse "std/strings"\n\nfn main() {\n'
               '  if strings.equal("a", "b") || strings.starts_with("ab", "a") {\n    io.print("x")\n  }\n'
-              '  _ = strings.trim(" x ")\n}\n')
+              '  _ = strings.glob_match("x*", "xy")\n}\n')
     member = project(temporary, 'member', source)
     report = [json.loads(line) for line in run('check', str(member), '--diagnostics', 'json').stderr.splitlines()]
     assert [r['message'] for r in report] == ["'strings.equal' moved to std/bytes: write bytes.equal",
@@ -188,6 +190,31 @@ with tempfile.TemporaryDirectory(prefix='dyn-moved-modules-') as temporary:
     linux = project(temporary, 'linux', 'use "std/os/linux"\n\nfn main() {\n  _ = linux.process_id()\n}\n')
     checked = run('check', str(linux), '--target', 'x86_64-linux', env=dict(os.environ, DYN_SDK=str(ROOT)))
     assert checked.returncode == 0, checked.stderr
+
+    # Real rows from the 0.1.0-preview.48 text cleanup: std/unicode/text is
+    # std/unicode, and std/strings' scanner and forwards live in
+    # std/text/scanner, std/parse and std/bytes. One fix applies them all.
+    source = ('use "std/io"\nuse "std/strings"\nuse "std/unicode/text"\n\nfn main() {\n'
+              '  lines := strings.scanner("a\\nb")\n  first := strings.scan_line(&lines)\n'
+              '  n := strings.parse<i32>(strings.trim(" 7 "))\n'
+              '  io.println("{} {} {}", first, n, text.UnicodeVersion)\n}\n')
+    text_rows = project(temporary, 'text_rows', source)
+    checked = run('check', str(text_rows), env=dict(ENV, DYN_TEST_MOVES=''))
+    assert ("error: module 'std/unicode/text' moved to 'std/unicode'; write use text \"std/unicode\" to keep "
+            "the name 'text'") in checked.stderr, checked.stderr
+    assert "'strings.scan_line' moved to std/text/scanner: write scanner.next_line" in checked.stderr, checked.stderr
+    fixed = run('fix', str(text_rows), env=dict(ENV, DYN_TEST_MOVES=''))
+    assert fixed.returncode == 0, (fixed.stdout, fixed.stderr)
+    assert (text_rows / 'main.dyn').read_text() == (
+        'use "std/io"\nuse "std/strings"\nuse text "std/unicode"\nuse "std/text/scanner"\nuse "std/parse"\n'
+        'use "std/bytes"\n\nfn main() {\n'
+        '  lines := scanner.scanner("a\\nb")\n  first := scanner.next_line(&lines)\n'
+        '  n := parse.parse<i32>(bytes.trim(" 7 "))\n'
+        '  io.println("{} {} {}", first, n, text.UnicodeVersion)\n}\n'), (text_rows / 'main.dyn').read_text()
+    # A removed member names what to write instead and is left alone.
+    removed_member = project(temporary, 'removed_member', 'use "std/bytes"\n\nfn main() {\n  _ = bytes.cursor("x")\n}\n')
+    checked = run('check', str(removed_member), env=dict(ENV, DYN_TEST_MOVES=''))
+    assert "'bytes.cursor' was removed: slice the bytes with an offset" in checked.stderr, checked.stderr
 
     # The language server publishes both edits in data.fix and its quick fix
     # applies them together.

@@ -237,39 +237,6 @@ pub fn split_next(state: *Splitter) []const u8 {
   return piece
 }
 
-pub struct Cursor {
-  data: []const u8,
-  offset: usize,
-}
-
-pub fn cursor(data: []const u8) Cursor {
-  return Cursor{ data: data, offset: 0 }
-}
-pub fn cursor_remaining(state: *const Cursor) usize {
-  return state.data.len - state.offset
-}
-pub fn cursor_rest(state: *const Cursor) []const u8 {
-  return state.data[state.offset..]
-}
-
-pub fn cursor_read(state: *Cursor, destination: []u8) usize {
-  take := cursor_remaining(state)
-  if destination.len < take {
-    take = destination.len
-  }
-  for i in 0..take {
-    destination[i] = state.data[state.offset + i]
-  }
-  state.offset += take
-  return take
-}
-
-pub fn cursor_skip(state: *Cursor, amount: usize) bool {
-  if amount > cursor_remaining(state) { return false }
-  state.offset += amount
-  return true
-}
-
 // Empty slices never overlap. Uses differences so address addition cannot overflow.
 pub fn overlaps(left: []const u8, right: []const u8) bool {
   if left.len == 0 || right.len == 0 { return false }

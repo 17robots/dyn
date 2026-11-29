@@ -85,12 +85,12 @@ fn arguments(rest: []const u8, wants_line: bool, wants_text: bool) Arguments {
 }
 
 fn run(editor: *Editor, line: []const u8) {
-  text := strings.trim(line)
+  text := bytes.trim(line)
   space := bytes.find_byte(text, ' ')
   name := text[..space]
   rest: []const u8 = ""
   if space < text.len {
-    rest = strings.trim(text[space + 1..])
+    rest = bytes.trim(text[space + 1..])
   }
   count := editor.lines.items.len
   case name {

@@ -11,16 +11,16 @@ fn main() {
   arena := mem.arena_alloc(mem.MiB)
   defer mem.arena_release(arena)
   digest: [32]u8
-  io.println("{}", hex.encode(arena, sha2.sum256(digest[..], "abc"), false))
+  io.println("{}", hex.encode(arena, sha2.sum256(digest[..], "abc")))
   long: [1000]u8
   for i in 0..1000 {
     long[i] = #cast(u8, i * 7)
   }
-  io.println("{}", hex.encode(arena, sha2.sum256(digest[..], long[..]), false))
+  io.println("{}", hex.encode(arena, sha2.sum256(digest[..], long[..])))
   mac: [32]u8
-  io.println("{}", hex.encode(arena, hmac.sha256(mac[..], "key", "The quick brown fox jumps over the lazy dog"), false))
+  io.println("{}", hex.encode(arena, hmac.sha256(mac[..], "key", "The quick brown fox jumps over the lazy dog")))
   derived: [32]u8
   scratch: [20]u8
   password.pbkdf2_sha256(derived[..], "password", "salt", 4096, scratch[..]) catch { #panic("unexpected failure") }
-  io.println("{}", hex.encode(arena, derived[..], false))
+  io.println("{}", hex.encode(arena, derived[..]))
 }

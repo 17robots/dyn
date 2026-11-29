@@ -29,16 +29,16 @@ fn main() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
   short: [32]u8
-  io.println("{}", hex.encode(arena, core.sha256(short[..], "abc"), false))
+  io.println("{}", hex.encode(arena, core.sha256(short[..], "abc")))
   long: [64]u8
-  io.println("{}", hex.encode(arena, sha.digest(long[..], "abc"), false))
+  io.println("{}", hex.encode(arena, sha.digest(long[..], "abc")))
   state: sha.State
   sha.update(&state, "ab")
   sha.update(&state, "c")
-  io.println("{}", hex.encode(arena, sha.finish(&state, long[..]), false))
+  io.println("{}", hex.encode(arena, sha.finish(&state, long[..])))
   envelope: [10]u8 = [48, 8, 48, 0, 48, 0, 3, 2, 0, 170]
   parsed := certificate.parse(envelope[..]) catch { #panic("parse") }
-  io.println("{}", hex.encode(arena, certificate.fingerprint_sha256(short[..], parsed), false))
+  io.println("{}", hex.encode(arena, certificate.fingerprint_sha256(short[..], parsed)))
   core.secure_random(short[..]) catch { #panic("random") }
   _ = core.equal_constant_time(short[..], short[..])
 }
@@ -57,16 +57,16 @@ fn main() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
   short: [32]u8
-  io.println("{}", hex.encode(arena, sha2.sum256(short[..], "abc"), false))
+  io.println("{}", hex.encode(arena, sha2.sum256(short[..], "abc")))
   long: [64]u8
-  io.println("{}", hex.encode(arena, sha2.sum512(long[..], "abc"), false))
+  io.println("{}", hex.encode(arena, sha2.sum512(long[..], "abc")))
   state: sha2.Sha512
   sha2.update512(&state, "ab")
   sha2.update512(&state, "c")
-  io.println("{}", hex.encode(arena, sha2.finish512(&state, long[..]), false))
+  io.println("{}", hex.encode(arena, sha2.finish512(&state, long[..])))
   envelope: [10]u8 = [48, 8, 48, 0, 48, 0, 3, 2, 0, 170]
   parsed := certificate.parse(envelope[..]) catch { #panic("parse") }
-  io.println("{}", hex.encode(arena, certificate.fingerprint_sha256(short[..], parsed), false))
+  io.println("{}", hex.encode(arena, certificate.fingerprint_sha256(short[..], parsed)))
   random.fill(short[..]) catch { #panic("random") }
   _ = core.equal_constant_time(short[..], short[..])
 }

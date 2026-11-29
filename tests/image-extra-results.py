@@ -14,7 +14,7 @@ use io "std/io"
 use mem "std/mem"
 use fs "std/fs"
 use process "std/process"
-use strings "std/strings"
+use "std/parse"
 use "std/bytes"
 fn main() {
   arena := mem.arena_alloc(0)
@@ -41,7 +41,7 @@ fn fs_write_file(path: []const u8, data: []const u8) bool {
 }
 '''
 ENCODER='''if bytes.starts_with(args[1], "encode") {
-  channels := strings.parse<u8>(args[1][6..])
+  channels := parse.parse<u8>(args[1][6..])
   pixels: [16]u8
   for i in 0..4 { for j in 0..#cast(usize, channels) { pixels[i * #cast(usize, channels) + j] = #cast(u8, (i * 51 + j * 37)) } }
   encoded := codec.encode(arena, pixels[..4 * #cast(usize, channels)], 2, 2, channels) catch { #panic("unexpected failure") }

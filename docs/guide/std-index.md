@@ -76,12 +76,6 @@ Layer: core
 - `struct Splitter { value: []const u8, separator: []const u8, offset: usize, // Set after the last piece is returned. done: bool, // Set by the split_next call after that, which returns "". ended: bool, }`
 - `fn splitter(value: []const u8, separator: []const u8) Splitter`
 - `fn split_next(state: *Splitter) []const u8`: The next piece.
-- `struct Cursor { data: []const u8, offset: usize, }`
-- `fn cursor(data: []const u8) Cursor`
-- `fn cursor_remaining(state: *const Cursor) usize`
-- `fn cursor_rest(state: *const Cursor) []const u8`
-- `fn cursor_read(state: *Cursor, destination: []u8) usize`
-- `fn cursor_skip(state: *Cursor, amount: usize) bool`
 - `fn overlaps(left: []const u8, right: []const u8) bool`: Empty slices never overlap.
 - `fn ascii_is_digit(byte: u8) bool`
 - `fn ascii_is_alpha(byte: u8) bool`
@@ -566,9 +560,9 @@ Layer: core
 Layer: heap
 
 - `fn encoded_len(source_len: usize) usize`: The encoded size of source_len bytes.
-- `fn encode_into(destination: []u8, source: []const u8) []u8`: Writes source in base32 at the start of destination;
+- `fn encode_to(destination: []u8, source: []const u8) []u8`: Writes source in base32 at the start of destination;
 - `fn decoded_len(source: []const u8) usize!parse.ParseErr`: The decoded size of source, after checking all of it.
-- `fn decode_into(destination: []u8, source: []const u8) []u8!parse.ParseErr`: Decodes source at the start of destination;
+- `fn decode_to(destination: []u8, source: []const u8) []u8!parse.ParseErr`: Decodes source at the start of destination;
 - `fn encode(arena: *mem.Arena, source: []const u8) []u8`: Encodes source into arena.
 - `fn decode(arena: *mem.Arena, source: []const u8) []u8!parse.ParseErr`: Decodes validated input into arena.
 
@@ -577,9 +571,9 @@ Layer: heap
 Layer: heap
 
 - `fn encoded_len(source_len: usize) usize`: The encoded size of source_len bytes.
-- `fn encode_into(destination: []u8, source: []const u8) []u8`: Writes source in base64 at the start of destination;
+- `fn encode_to(destination: []u8, source: []const u8) []u8`: Writes source in base64 at the start of destination;
 - `fn decoded_len(source: []const u8) usize!parse.ParseErr`: The decoded size of source, after checking all of it.
-- `fn decode_into(destination: []u8, source: []const u8) []u8!parse.ParseErr`: Decodes source at the start of destination;
+- `fn decode_to(destination: []u8, source: []const u8) []u8!parse.ParseErr`: Decodes source at the start of destination;
 - `fn encode(arena: *mem.Arena, source: []const u8) []u8`: Encodes source into arena.
 - `fn decode(arena: *mem.Arena, source: []const u8) []u8!parse.ParseErr`: Decodes validated input into arena.
 
@@ -611,11 +605,11 @@ Layer: heap
 - `enum Kind { Unsigned, Negative, Bytes, Text, Array, Map, Tag, Bool, Null, Undefined, Simple, Float, End }`: RFC 8949: https://www.rfc-editor.org/rfc/rfc8949.html Borrowed preorder tokens, with End only for indefinite containers/strings.
 - `struct Token { kind: Kind, value: u64, bytes: []const u8, real: f64, boolean: bool, indefinite: bool }`
 - `struct Frame { kind: Kind, remaining: u64, indefinite: bool, odd: bool }`
-- `struct Reader { source: []const u8, offset: usize, frames: [64]Frame, depth: usize, failed: bool, error_kind: Problem, error_offset: usize, start: usize, ended: bool }`: After a failure the reader stays failed: next fails the same way again.
+- `struct Reader { source: []const u8, offset: usize, frames: [64]Frame, depth: usize, failed: bool, error: parse.ParseErr, start: usize, ended: bool }`: After a failure the reader stays failed, with the failure in error: next fails the same way again.
 - `fn reader(source: []const u8) Reader`
 - `fn next(state: *Reader) Token!parse.ParseErr`: The next token.
 - `fn encoded_size(tokens: []const Token) usize!parse.ParseErr`: The encoded size of tokens, after checking their structure.
-- `fn encode_into(destination: []u8, tokens: []const Token) []u8!parse.ParseErr`: Encodes tokens at the start of destination;
+- `fn encode_to(destination: []u8, tokens: []const Token) []u8!parse.ParseErr`: Encodes tokens at the start of destination;
 - `fn encode(arena: *mem.Arena, tokens: []const Token) []u8!parse.ParseErr`: Arena-owned output.
 
 ## std/encoding/csv
@@ -641,10 +635,10 @@ Layer: heap
 Layer: heap
 
 - `fn encoded_len(source_len: usize) usize`: The encoded size of source_len bytes.
-- `fn encode_into(destination: []u8, source: []const u8) []u8`: Writes source in lowercase hex at the start of destination;
+- `fn encode_to(destination: []u8, source: []const u8) []u8`: Writes source in lowercase hex at the start of destination;
 - `fn decoded_len(source: []const u8) usize!parse.ParseErr`: The decoded size of source, after checking all of it.
-- `fn decode_into(destination: []u8, source: []const u8) []u8!parse.ParseErr`: Decodes source at the start of destination;
-- `fn encode(arena: *mem.Arena, source: []const u8, uppercase: bool) []u8`: Encodes source into arena, in uppercase when uppercase is set.
+- `fn decode_to(destination: []u8, source: []const u8) []u8!parse.ParseErr`: Decodes source at the start of destination;
+- `fn encode(arena: *mem.Arena, source: []const u8) []u8`: Encodes source into arena in lowercase hex.
 - `fn encode_upper(arena: *mem.Arena, source: []const u8) []u8`: Encodes source into arena in uppercase hex.
 - `fn decode(arena: *mem.Arena, source: []const u8) []u8!parse.ParseErr`: Decodes validated input into arena.
 
@@ -702,7 +696,7 @@ Layer: heap
 - `fn encode(arena: *memory.Arena, value: *const Value) []u8`: value as compact JSON, in arena.
 - `fn encode_pretty(arena: *memory.Arena, value: *const Value, indent: usize) []u8`: value as JSON indented by indent spaces per level, in arena.
 - `const MaxDepth: usize = 256`: JSON output into bounded caller storage, without a Value tree.
-- `struct Writer { buffer: format.Buffer, // Per open container: true for an object; whether it holds a member yet. objects: [MaxDepth]bool, members: [MaxDepth]bool, depth: usize, // An object member's key was written and its value is due. keyed: bool, // Misuse or a value JSON cannot hold stopped the writer. invalid: bool, // Spaces per nesting level. Zero, the default, writes compact JSON; set it // after writer() to start each member and element on its own line, // indented, with ": " after each key. indent: usize, // For the Value encoders: when drains is set, a full buffer is handed to // sink (when it has a write function) and emptied, so output is not // bounded by storage; flushed counts the bytes handed over, and // sink_failed and sink_error keep the sink's first failure. drains: bool, sink: stream.Writer, flushed: usize, sink_failed: bool, sink_error: stream.IoErr, }`
+- `struct Writer { buffer: format.Buffer, // The innermost open container: whether it is an object, and whether it // holds a member yet. object: bool, member: bool, // Whether each container around it is an object: bit level % 64 of word // level / 64 for the one at depth level. Those containers all hold a // member already, the one the inner container is. objects: [MaxDepth / 64]u64, depth: usize, // An object member's key was written and its value is due. keyed: bool, // Misuse or a value JSON cannot hold stopped the writer. invalid: bool, // Spaces per nesting level. Zero, the default, writes compact JSON; set it // after writer() to start each member and element on its own line, // indented, with ": " after each key. indent: usize, // For the Value encoders: when drains is set, a full buffer is handed to // sink (when it has a write function) and emptied, so output is not // bounded by storage; flushed counts the bytes handed over, and // sink_failed and sink_error keep the sink's first failure. drains: bool, sink: stream.Writer, flushed: usize, sink_failed: bool, sink_error: stream.IoErr, }`
 - `fn writer(storage: []u8) Writer`
 - `fn finish(target: *const Writer) []const u8!stream.IoErr`: The JSON written.
 - `fn object_begin(target: *Writer)`
@@ -794,11 +788,11 @@ Layer: heap
 
 - `enum Kind { Nil, Bool, Unsigned, Signed, Float, Text, Bytes, Array, Map, Extension }`: MessagePack specification: https://github.com/msgpack/msgpack/blob/master/spec.md Flattened preorder tokens.
 - `struct Token { kind: Kind, value: u64, integer: i64, real: f64, boolean: bool, bytes: []const u8, extension: i8 }`
-- `struct Reader { source: []const u8, offset: usize, remaining: [64]u64, depth: usize, failed: bool, error_kind: Problem, error_offset: usize, start: usize, ended: bool }`: After a failure the reader stays failed: next fails the same way again.
+- `struct Reader { source: []const u8, offset: usize, remaining: [64]u64, depth: usize, failed: bool, error: parse.ParseErr, start: usize, ended: bool }`: After a failure the reader stays failed, with the failure in error: next fails the same way again.
 - `fn reader(source: []const u8) Reader`
 - `fn next(state: *Reader) Token!parse.ParseErr`: The next token.
 - `fn encoded_size(tokens: []const Token) usize!parse.ParseErr`: The encoded size of tokens, which must be a complete preorder sequence.
-- `fn encode_into(destination: []u8, tokens: []const Token) []u8!parse.ParseErr`: Encodes tokens at the start of destination;
+- `fn encode_to(destination: []u8, tokens: []const Token) []u8!parse.ParseErr`: Encodes tokens at the start of destination;
 - `fn encode(arena: *mem.Arena, tokens: []const Token) []u8!parse.ParseErr`: Tokens must be a complete preorder sequence.
 
 ## std/encoding/protobuf
@@ -807,13 +801,13 @@ Layer: heap
 
 - `enum Wire { Varint, Fixed64, Bytes, StartGroup, EndGroup, Fixed32 }`
 - `struct Field { number: u32, wire: Wire, value: u64, bytes: []const u8 }`
-- `struct Reader { source: []const u8, offset: usize, failed: bool, error_kind: Problem, error_offset: usize, groups: [64]u32, depth: usize, start: usize, ended: bool }`: Input and field bytes are borrowed.
+- `struct Reader { source: []const u8, offset: usize, failed: bool, error: parse.ParseErr, groups: [64]u32, depth: usize, start: usize, ended: bool }`: Input and field bytes are borrowed.
 - `fn reader(source: []const u8) Reader`
 - `fn next(state: *Reader) Field!parse.ParseErr`: The next field.
 - `fn zigzag(value: i64) u64`
 - `fn unzigzag(value: u64) i64`
 - `fn encoded_size(fields: []const Field) usize!parse.ParseErr`: The encoded size of fields.
-- `fn encode_into(destination: []u8, fields: []const Field) []u8!parse.ParseErr`: Encodes fields at the start of destination;
+- `fn encode_to(destination: []u8, fields: []const Field) []u8!parse.ParseErr`: Encodes fields at the start of destination;
 - `fn encode(arena: *mem.Arena, fields: []const Field) []u8!parse.ParseErr`: A schema-free wire encoder.
 
 ## std/encoding/toml
@@ -2712,25 +2706,6 @@ Layer: core
 
 Layer: heap
 
-- `fn strip_prefix(text: []const u8, prefix: []const u8) []const u8`
-- `fn strip_suffix(text: []const u8, suffix: []const u8) []const u8`
-- `fn ascii_is_digit(byte: u8) bool`
-- `fn ascii_is_alpha(byte: u8) bool`
-- `fn ascii_is_whitespace(byte: u8) bool`
-- `fn ascii_to_lower(byte: u8) u8`
-- `fn ascii_to_upper(byte: u8) u8`
-- `fn trim(text: []const u8) []const u8`: Returns a borrowed view of text;
-- `struct Scanner { text: []const u8, offset: usize, ended: bool }`: ended turns true when a scan finds nothing left;
-- `fn scanner(text: []const u8) Scanner`
-- `fn scanner_rest(state: *const Scanner) []const u8`
-- `fn scan_until(state: *Scanner, delimiter: u8) []const u8`: The text up to the next delimiter, which is consumed, or the rest of the text.
-- `fn scan_field(state: *Scanner) []const u8`: The next run of non-whitespace bytes.
-- `fn trim_left(text: []const u8) []const u8`
-- `fn trim_right(text: []const u8) []const u8`
-- `fn scan_line(state: *Scanner) []const u8`: The next line without its \n or \r\n.
-- `fn parse<T>(text: []const u8) T`: Parses text as T: an integer type, f32, f64 or bool ("true" or "false").
-- `fn parse_base<T>(text: []const u8, base: u8) T`: Like parse for integer types, in base 2 through 36.
-- `fn valid<T>(text: []const u8) bool`: Whether text parses as T, by the same rules as parse.
 - `fn clone(arena: *memory.Arena, source: []const u8) []u8`: Copies source into arena.
 - `fn join(arena: *memory.Arena, parts: [][]const u8, separator: []const u8) []u8`: Joins parts with separator between them.
 - `fn split(arena: *memory.Arena, source: []const u8, separator: []const u8) [][]const u8`: Splits source on separator.
@@ -2883,7 +2858,6 @@ Layer: heap
 - `struct Replacement { text: []const u8, start: usize, end: usize, token: u64 }`
 - `struct Buffer { storage: []u8, length: usize, cursor: usize, anchor: usize, token: u64 }`: token zero means unpublished.
 - `struct Tracker { serial: u64, token: u64, owner: u64, length: usize, cursor: usize, anchor: usize, cause: Cause, bytes: [4096]u8, }`
-- `fn boundary(text: []const u8, offset: usize) bool`: Forwards to utf8.boundary.
 - `enum EditErr { InvalidInput, Capacity, Stale }`: Validates the shared bounded context.
 - `fn validate(context: *const Context) !EditErr`
 - `fn snapshot(tracker: *Tracker, owner: u64, text: []const u8, cursor, anchor: usize, cause: Cause) Context!EditErr`: The returned view borrows tracker until its next changed snapshot.
@@ -3186,7 +3160,7 @@ Layer: heap
 
 - `fn label(context: *ui.Context, bounds: ui.Rect, value: *const layout.Layout, tint: ui.Color)`: Layout and text need survive only this call;
 
-## std/unicode/text
+## std/unicode
 
 Layer: heap
 
@@ -3224,7 +3198,7 @@ Layer: core
 
 Layer: core
 
-- `struct Decode { codepoint: u32, width: usize, valid: bool, }`
+- `struct Decode { codepoint: u32, width: usize, valid: bool, }`: valid is false for a byte of invalid UTF-8, which decodes to U+FFFD with width 1, and at or past the end of text, where codepoint and width ...
 - `fn decode(text: []const u8, offset: usize) Decode`
 - `fn valid(text: []const u8) bool`
 - `fn valid_prefix(text: []const u8) usize`: How many bytes start text before its first invalid sequence: text.len when all of text is valid, else the offset where decoding first fails.

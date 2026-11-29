@@ -54,7 +54,7 @@ names its replacement in the message even when no fix is possible.
 after upgrading, then work through what `check` still reports. When a std
 module moves, `use` of the old path names the new one and `dyn fix` rewrites
 it, keeping the old name with an alias when the new path ends differently.
-Were `std/unicode/text` to move into `std/unicode`:
+`std/unicode/text` moved into `std/unicode` in 0.1.0-preview.48:
 
 ```text
 main.dyn:1:5: error: module 'std/unicode/text' moved to 'std/unicode'; write use text "std/unicode" to keep the name 'text'

@@ -1,7 +1,7 @@
 use parse "std/parse"
 use mem "std/mem"
 use utf8 "std/unicode/utf8"
-use unicode "std/unicode/text"
+use unicode "std/unicode"
 use math "std/math"
 
 pub enum Align { Left, Center, Right }

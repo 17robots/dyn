@@ -13,6 +13,7 @@ use "std/io"
 use "std/math"
 use "std/mem"
 use "std/strings"
+use "std/bytes"
 
 // Prints the line with a caret under offset.
 fn point_at(offset: usize, message: []const u8) {
@@ -44,7 +45,7 @@ fn main() {
       return
     }
     if reader.ended { return }
-    if strings.trim(line).len == 0 { continue }
+    if bytes.trim(line).len == 0 { continue }
     io.println("> {}", line)
 
     // Everything a line puts in frame is gone at the end of the iteration.

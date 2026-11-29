@@ -117,7 +117,7 @@ heap std/ui
 heap std/ui/box
 heap std/ui/software
 heap std/ui/text
-heap std/unicode/text
+heap std/unicode
 
 std std/compress/zstd
 std std/crypto/random

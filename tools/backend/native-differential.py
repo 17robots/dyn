@@ -408,7 +408,7 @@ def build_program(rng, per_function):
     program = f'''use "std/io"
 use "std/mem"
 use "std/process"
-use "std/strings"
+use numbers "std/parse"
 {source}
 {dispatch_source}
 fn main() {{
@@ -416,8 +416,8 @@ fn main() {{
   arena := mem.arena_from_buffer(backing[..])
   arguments := process.arguments(arena) catch {{ #panic("case index required") }}
   if arguments.len < 2 {{ #panic("case index required") }}
-  if !strings.valid<u64>(arguments[1]) {{ #panic("bad case index") }}
-  index := strings.parse<u64>(arguments[1])
+  if !numbers.valid<u64>(arguments[1]) {{ #panic("bad case index") }}
+  index := numbers.parse<u64>(arguments[1])
   case index / 128 {{
 {arms}
     _ => {{ #panic("unknown case") }}

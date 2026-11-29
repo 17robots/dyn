@@ -164,14 +164,8 @@ def check(path):
         # recoverable validation errors (see guide/buffer-contracts.md). This
         # exempts its name only, not other wrappers or parameter heuristics.
         c_string_adapter = path.parts[-3:] == ('std', 'c', 'c.dyn') and name == 'string_into'
-        # Codecs whose exact output size follows from the input pair their
-        # arena functions with encode_into/decode_into and a size function
-        # (see guide/buffer-contracts.md). This exempts those names only.
-        codec = (path.parts[-4:-2] == ('std', 'encoding') and
-                 path.parts[-2] in ('hex', 'base32', 'base64', 'cbor', 'msgpack', 'protobuf') and
-                 name in ('encode_into', 'decode_into'))
-        if name.endswith('_into') and not c_string_adapter and not codec:
-            problems.append((number, f'{name}: caller-buffer form; take the arena first and drop _into'))
+        if name.endswith('_into') and not c_string_adapter:
+            problems.append((number, f'{name}: caller-buffer form; take the arena first, or name a caller-storage form _to'))
         for suffix in ('_size', '_count'):
             base = name[:-len(suffix)]
             if name.endswith(suffix) and base in names:

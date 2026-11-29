@@ -43,7 +43,7 @@ BOARDS = {
 def bare_program(program, address):
     """Replaces the command-line main with one that reads the index from RAM."""
     start = program.index('fn main() {')
-    head = program[:start].replace('use "std/process"\n', '').replace('use "std/strings"\n', '')
+    head = program[:start].replace('use "std/process"\n', '').replace('use numbers "std/parse"\n', '')
     tail = program[start:]
     body = tail[tail.index('  case index / 128 {'):]
     return (head.replace('use "std/io"\n', 'use "std/io"\nuse "std/embedded/mmio"\n') +

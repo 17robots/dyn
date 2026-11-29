@@ -3,7 +3,7 @@
 //
 // Text and query are UTF-8 and compare one code point at a time. ASCII
 // letters match either case; other code points match only themselves (fold
-// both with unicode/text.case_fold first for full case-insensitivity). A
+// both with unicode.case_fold first for full case-insensitivity). A
 // byte of invalid UTF-8 is one code point that matches only the same byte.
 use utf8 "std/unicode/utf8"
 use bytes "std/bytes"

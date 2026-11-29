@@ -2,8 +2,9 @@
 
 Std has one way to produce data whose size depends on the input: the function
 takes `arena: *mem.Arena` first and returns the result in that arena. There are
-no caller-buffer duplicates (`_into`) and no size-query companions (`_size`,
-`_count`), except for codecs whose exact size follows from the input (below).
+no caller-buffer duplicates and no size-query companions (`_size`, `_count`),
+except for codecs whose exact size follows from the input (below), which add a
+`_to` form that writes into caller storage.
 To produce into fixed storage, wrap it in an arena:
 
 ```dyn
@@ -21,8 +22,9 @@ panics.
 
 The hex, Base32 and Base64 codecs, and the CBOR, MessagePack and protobuf
 encoders, also write into caller storage: `encoded_len`/`decoded_len` (or
-`encoded_size`) give the exact size, `encode_into`/`decode_into` write it at
-the start of a destination at least that long. A shorter or overlapping
+`encoded_size`) give the exact size, `encode_to`/`decode_to` write it at
+the start of a destination at least that long (`url.percent_decode_to` follows
+the same rule). A shorter or overlapping
 destination panics; malformed input fails with `Invalid` before anything is
 written. Their arena functions push exactly that size.
 

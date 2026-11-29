@@ -1,5 +1,4 @@
 use "std/bytes"
-use "std/strings"
 use "std/encoding/json"
 use "std/fs"
 use "std/path"
@@ -12,6 +11,7 @@ use "std/net/http"
 use "std/net/http/evented"
 use "std/sync"
 use "std/time"
+use "std/parse"
 
 const Maximum: u64 = 9007199254740991
 const Services: [16][]const u8 = ["svc00", "svc01", "svc02", "svc03", "svc04", "svc05", "svc06", "svc07", "svc08", "svc09", "svc10", "svc11", "svc12", "svc13", "svc14", "svc15"]
@@ -23,7 +23,7 @@ fn numeric(root: *const json.Value, key: []const u8) Number {
   if node.kind != json.Kind.Number { return Number{} }
   // Integer fields normally use the integer reader. Fraction/exponent spellings
   // retain the same binary64 validation semantics as the other DOM ports.
-  if strings.valid<u64>(node.text) {
+  if parse.valid<u64>(node.text) {
     integer := json.as<u64>(node) catch { return Number{} }
     return Number{ value: integer, ok: integer <= Maximum }
   }

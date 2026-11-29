@@ -6,6 +6,7 @@ use "std/fs"
 use "std/io"
 use "std/mem"
 use "std/strings"
+use "std/text/scanner"
 
 const MaxFileBytes: usize = 1 << 20
 
@@ -25,9 +26,9 @@ fn load(tasks: *array.Array<Task>, arena: *mem.Arena, path: []const u8) !(io.IoE
     }
   }
   line_number: usize = 0
-  scan := strings.scanner(read)
+  scan := scanner.scanner(read)
   for {
-    line := strings.scan_line(&scan)
+    line := scanner.next_line(&scan)
     if scan.ended { break }
     line_number += 1
     if line.len == 0 { continue }

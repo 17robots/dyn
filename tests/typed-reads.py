@@ -8,7 +8,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = r'''use mem "std/mem"
-use strings "std/strings"
+use numbers "std/parse"
 use bytes "std/bytes"
 use json "std/encoding/json"
 use ini "std/encoding/ini"
@@ -64,16 +64,16 @@ fn i32_of(object: *const json.Value, key: []const u8) i32 {
 }
 fn main() {
   arena := mem.arena_alloc(0)
-  check(strings.parse<u16>("8080") == 8080, "u16")
-  check(strings.parse<u8>("256") == 0 && !strings.valid<u8>("256"), "u8 overflow")
-  check(strings.parse<i8>("-128") == -128 && strings.parse<i8>("-129") == 0, "i8 range")
-  check(strings.parse<i64>("-9223372036854775808") == -9223372036854775807 - 1, "i64 minimum")
-  check(strings.parse<u64>("+7") == 7 && strings.parse<u64>("-7") == 0, "signs")
-  check(strings.parse<f64>("1.5e2") == 150.0 && strings.parse<f32>("0.5") == 0.5, "floats")
-  check(strings.parse<bool>("true") && !strings.parse<bool>("nope") && !strings.valid<bool>("nope"), "bool")
-  check(strings.parse<u32>("80o") == 0 && !strings.valid<u32>("80o") && strings.valid<u32>("80"), "garbage")
-  check(strings.parse_base<u32>("ff", 16) == 255 && strings.parse_base<u8>("777", 8) == 0, "bases")
-  check(strings.parse<isize>("-5") == -5 && strings.parse<usize>("5") == 5, "pointer-sized")
+  check(numbers.parse<u16>("8080") == 8080, "u16")
+  check(numbers.parse<u8>("256") == 0 && !numbers.valid<u8>("256"), "u8 overflow")
+  check(numbers.parse<i8>("-128") == -128 && numbers.parse<i8>("-129") == 0, "i8 range")
+  check(numbers.parse<i64>("-9223372036854775808") == -9223372036854775807 - 1, "i64 minimum")
+  check(numbers.parse<u64>("+7") == 7 && numbers.parse<u64>("-7") == 0, "signs")
+  check(numbers.parse<f64>("1.5e2") == 150.0 && numbers.parse<f32>("0.5") == 0.5, "floats")
+  check(numbers.parse<bool>("true") && !numbers.parse<bool>("nope") && !numbers.valid<bool>("nope"), "bool")
+  check(numbers.parse<u32>("80o") == 0 && !numbers.valid<u32>("80o") && numbers.valid<u32>("80"), "garbage")
+  check(numbers.parse_base<u32>("ff", 16) == 255 && numbers.parse_base<u8>("777", 8) == 0, "bases")
+  check(numbers.parse<isize>("-5") == -5 && numbers.parse<usize>("5") == 5, "pointer-sized")
   name := "config.json"
   dot := bytes.find(name, ".")
   check(dot == 6 && bytes.equal(name[..dot], "config"), "find")
@@ -91,11 +91,11 @@ fn main() {
     count += 1
   }
   check(count == 3, "split pieces")
-  lines := strings.scanner("one\r\ntwo")
-  first := strings.scan_line(&lines)
-  second := strings.scan_line(&lines)
+  lines := text.scanner("one\r\ntwo")
+  first := text.next_line(&lines)
+  second := text.next_line(&lines)
   check(bytes.equal(first, "one") && bytes.equal(second, "two") && !lines.ended, "scanner")
-  _ = strings.scan_line(&lines)
+  _ = text.next_line(&lines)
   check(lines.ended, "scanner end")
   fields := text.Scanner{ source: "a  bc" }
   check(bytes.equal(text.next_field(&fields), "a") && bytes.equal(text.next_field(&fields), "bc"), "fields")
@@ -146,8 +146,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-typed-reads-') as temporary:
     source.write_text(UNSIGNED)
     result = subprocess.run([DYN, 'check', str(project), '--no-cache'], capture_output=True, text=True, timeout=30)
     assert result.returncode == 1 and 'an unsigned value is never negative' in result.stderr, result.stderr
-    source.write_text('use strings "std/strings"\nstruct P { x: i32 }\nfn main() {\n  _ = strings.parse<P>("1")\n}\n')
+    source.write_text('use numbers "std/parse"\nstruct P { x: i32 }\nfn main() {\n  _ = numbers.parse<P>("1")\n}\n')
     subprocess.run([DYN, 'build', str(project), '--no-cache', '--quiet', '--output', str(output)], check=True, timeout=90)
     result = subprocess.run([str(output)], capture_output=True, text=True, timeout=10)
     assert result.returncode != 0 and 'parse: unsupported type' in result.stderr, result.stderr
-print('PASS typed reads: strings.parse/valid, json.get, length on a miss, result-returning scanners and decoders (debug/release)')
+print('PASS typed reads: parse.parse/valid, json.get, length on a miss, result-returning scanners and decoders (debug/release)')

@@ -2,7 +2,6 @@ use "std/bufio"
 use "std/bytes"
 use "std/fs"
 use "std/io"
-use "std/strings"
 
 // Newline characters in path, read a buffer at a time.
 fn count(path: []const u8) usize!io.IoErr {
@@ -38,7 +37,7 @@ fn run(line: []const u8) bool {
   space := bytes.find_byte(line, ' ')
   if space < line.len {
     command = line[..space]
-    rest = strings.trim(line[space + 1..])
+    rest = bytes.trim(line[space + 1..])
   }
   case command {
     "count" => {
@@ -55,7 +54,7 @@ fn run(line: []const u8) bool {
         return false
       }
       from := rest[..split]
-      to := strings.trim(rest[split + 1..])
+      to := bytes.trim(rest[split + 1..])
       copy(from, to) catch err {
         io.eprintln("jobs: copy {} to {}: {}", from, to, err)
         return false
@@ -87,7 +86,7 @@ fn main() i32 {
       return 1
     }
     if input.ended { break }
-    text := strings.trim(line)
+    text := bytes.trim(line)
     if bytes.equal(text, "quit") { break }
     if text.len != 0 && !run(text) {
       all_good = false

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Text and encoding helpers: json kind/length/at and indented Writer, codec _len/_into, wire encoded_size/encode_into, utf8 valid_prefix/boundary, slice move/zero, parse digit_value."""
+"""Text and encoding helpers: json kind/length/at and indented Writer, codec _len/_to, wire encoded_size/encode_to, utf8 valid_prefix/boundary, slice move/zero, parse digit_value."""
 import base64
 import os
 import subprocess
@@ -21,17 +21,17 @@ for name, encoded in (('hex', raw.hex().encode()), ('base64', base64.b64encode(r
     expect({name}.encoded_len(raw.len) == want.len, "{name} encoded_len")
     expect((({name}.decoded_len(want)) catch 0) == raw.len, "{name} decoded_len")
     text_storage: [200]u8
-    expect(bytes.equal({name}.encode_into(text_storage[..], raw), want), "{name} encode_into")
+    expect(bytes.equal({name}.encode_to(text_storage[..], raw), want), "{name} encode_to")
     out: [100]u8
-    decoded := {name}.decode_into(out[..], want) catch {{ #panic("{name} decode_into") }}
-    expect(bytes.equal(decoded, raw), "{name} decode_into bytes")
+    decoded := {name}.decode_to(out[..], want) catch {{ #panic("{name} decode_to") }}
+    expect(bytes.equal(decoded, raw), "{name} decode_to bytes")
     bad: [100]u8
     for i in 0..bad.len {{ bad[i] = 7 }}
     broken := text_storage[..want.len]
     broken[3] = '!'
     failure: usize = 999
     for {{
-      _ = {name}.decode_into(bad[..], broken) catch err {{
+      _ = {name}.decode_to(bad[..], broken) catch err {{
         failure = parse.offset(err)
         break
       }}
@@ -97,6 +97,32 @@ fn main() {
   written := json.finish(&w) catch { #panic("writer") }
   expect(bytes.equal(written, json.encode_pretty(arena, root, 2)), "indented writer")
   // Deep nesting: 256 levels fit the Writer.
+  // Closing a container restores the kind of the one around it.
+  mixed_storage: [64]u8
+  mixed := json.writer(mixed_storage[..])
+  json.object_begin(&mixed)
+  json.key(&mixed, "a")
+  json.array_begin(&mixed)
+  json.object_begin(&mixed)
+  json.key(&mixed, "b")
+  json.array_begin(&mixed)
+  json.integer(&mixed, 1)
+  json.object_begin(&mixed)
+  json.object_end(&mixed)
+  json.array_end(&mixed)
+  json.object_end(&mixed)
+  json.integer(&mixed, 2)
+  json.array_end(&mixed)
+  json.key(&mixed, "c")
+  json.integer(&mixed, 3)
+  json.object_end(&mixed)
+  mixed_text := json.finish(&mixed) catch { #panic("mixed nesting") }
+  expect(bytes.equal(mixed_text, "{\\"a\\":[{\\"b\\":[1,{}]},2],\\"c\\":3}"), "mixed nesting")
+  wrong := json.writer(mixed_storage[..])
+  json.array_begin(&wrong)
+  json.object_begin(&wrong)
+  json.array_end(&wrong)
+  expect(wrong.invalid, "mismatched close")
   deep_storage: [600]u8
   deep := json.writer(deep_storage[..])
   for i in 0..json.MaxDepth { json.array_begin(&deep) }
@@ -104,19 +130,31 @@ fn main() {
   json.array_begin(&deep)
   expect(deep.invalid, "past MaxDepth")
 ''' + '\n'.join(codec_checks) + '''
-  expect(bytes.equal(hex.encode_upper(arena, "\\xab\\x01"), "AB01") && bytes.equal(hex.encode(arena, "\\xab", true), "AB"), "hex upper")
+  expect(bytes.equal(hex.encode_upper(arena, "\\xab\\x01"), "AB01") && bytes.equal(hex.encode(arena, "\\xab"), "ab"), "hex upper")
   empty: []u8
   tokens: [3]cbor.Token = [cbor.Token{ kind: .Array, value: 2 }, cbor.Token{ kind: .Unsigned, value: 500 }, cbor.Token{ kind: .Text, bytes: "hi" }]
   size := cbor.encoded_size(tokens[..]) catch 0
   out: [32]u8
-  encoded := cbor.encode_into(out[..], tokens[..]) catch { #panic("cbor into") }
-  expect(size == 7 && bytes.equal(encoded, cbor.encode(arena, tokens[..]) catch empty), "cbor encode_into")
+  encoded := cbor.encode_to(out[..], tokens[..]) catch { #panic("cbor encode_to") }
+  expect(size == 7 && bytes.equal(encoded, cbor.encode(arena, tokens[..]) catch empty), "cbor encode_to")
   packs: [2]msgpack.Token = [msgpack.Token{ kind: .Array, value: 1 }, msgpack.Token{ kind: .Unsigned, value: 300 }]
-  packed_bytes := msgpack.encode_into(out[..], packs[..]) catch { #panic("msgpack into") }
-  expect((msgpack.encoded_size(packs[..]) catch 0) == 4 && bytes.equal(packed_bytes, msgpack.encode(arena, packs[..]) catch empty), "msgpack encode_into")
+  packed_bytes := msgpack.encode_to(out[..], packs[..]) catch { #panic("msgpack encode_to") }
+  expect((msgpack.encoded_size(packs[..]) catch 0) == 4 && bytes.equal(packed_bytes, msgpack.encode(arena, packs[..]) catch empty), "msgpack encode_to")
   fields: [2]protobuf.Field = [protobuf.Field{ number: 1, wire: .Varint, value: 150 }, protobuf.Field{ number: 2, wire: .Bytes, bytes: "ab" }]
-  wire := protobuf.encode_into(out[..], fields[..]) catch { #panic("protobuf into") }
-  expect(bytes.equal(wire, "\\x08\\x96\\x01\\x12\\x02ab") && (protobuf.encoded_size(fields[..]) catch 0) == 7, "protobuf encode_into")
+  wire := protobuf.encode_to(out[..], fields[..]) catch { #panic("protobuf encode_to") }
+  expect(bytes.equal(wire, "\\x08\\x96\\x01\\x12\\x02ab") && (protobuf.encoded_size(fields[..]) catch 0) == 7, "protobuf encode_to")
+  // A failed reader keeps its failure in error and repeats it.
+  deep_cbor: [70]u8
+  for i in 0..deep_cbor.len { deep_cbor[i] = 0x82 }
+  cbor_reader := cbor.reader(deep_cbor[..])
+  for !cbor_reader.ended { _ = cbor.next(&cbor_reader) catch cbor.Token{} }
+  expect(cbor_reader.failed && too_large(cbor_reader.error) == 64 && too_large(cbor_failure(&cbor_reader)) == 64, "cbor reader error")
+  pack_reader := msgpack.reader("\\xc1")
+  _ = msgpack.next(&pack_reader) catch msgpack.Token{}
+  expect(pack_reader.failed && invalid(pack_reader.error) == 0, "msgpack reader error")
+  wire_reader := protobuf.reader("\\x08")
+  _ = protobuf.next(&wire_reader) catch protobuf.Field{}
+  expect(wire_reader.failed && invalid(wire_reader.error) == 1, "protobuf reader error")
   expect(utf8.valid_prefix("abc\\xc3\\xa9d") == 6 && utf8.valid_prefix("ab\\xffc") == 2 && utf8.valid_prefix("x\\xe2\\x82") == 1, "valid_prefix")
   expect(utf8.boundary("a\\xc3\\xa9", 1) && !utf8.boundary("a\\xc3\\xa9", 2) && utf8.boundary("a\\xc3\\xa9", 3) && !utf8.boundary("a", 2), "boundary")
   numbers: [6]u32 = [1, 2, 3, 4, 5, 6]
@@ -129,7 +167,23 @@ fn main() {
 }
 '''
 SOURCE = SOURCE.replace('(parse.u64_decimal("18446744073709551616") catch err { parse.offset(err) == 19 ? 1 : 0 }) == 1', 'u64_offset() == 19')
-SOURCE += '''fn u64_offset() usize {
+SOURCE += '''fn too_large(err: parse.ParseErr) usize {
+  case err {
+    .TooLarge(at) => { return at }
+    _ => { return 999 }
+  }
+}
+fn invalid(err: parse.ParseErr) usize {
+  case err {
+    .Invalid(at) => { return at }
+    _ => { return 999 }
+  }
+}
+fn cbor_failure(state: *cbor.Reader) parse.ParseErr {
+  _ = cbor.next(state) catch err { return err }
+  return parse.ParseErr.Unsupported(999)
+}
+fn u64_offset() usize {
   _ = parse.u64_decimal("18446744073709551616") catch err { return parse.offset(err) }
   return 0
 }
@@ -145,4 +199,4 @@ with tempfile.TemporaryDirectory(prefix='dyn-text-helpers-') as tmp:
         assert build.returncode == 0, build.stdout + build.stderr
         result = subprocess.run([str(output)], capture_output=True, text=True)
         assert result.returncode == 0, result.stderr
-print('PASS text helpers: json kind/length/at and indented Writer, codec and wire _into, utf8 prefixes, slice move/zero (debug/release)')
+print('PASS text helpers: json kind/length/at and indented Writer, codec and wire _to, utf8 prefixes, slice move/zero (debug/release)')

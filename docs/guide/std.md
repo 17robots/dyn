@@ -39,8 +39,8 @@ search for a word finds the function that does it.
   `ends_with`, and the allocation-free text helpers: `trim`, `strip_prefix`,
   ASCII classes and case, `equal_ascii_fold`. `std/parse` owns number parsing
   (`parse`, `valid`, `parse_base`). `std/strings` holds text work that
-  allocates (split, join, format, replace) and forwards its older names for
-  the rest. Every `find*` returns `text.len` on a miss,
+  allocates (split, join, format, replace), and `std/text/scanner` reads
+  lines and fields. Every `find*` returns `text.len` on a miss,
   always a safe slice bound: `text[..bytes.find(text, ",")]` is the text up to
   the first comma, or all of it.
 - **Names say what happens to memory.** `push_*` allocates from an arena the
@@ -83,12 +83,12 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | --- | --- |
 | `std/mem` | Arenas on OS pages, caller buffers or any block source; typed pushes, marks, reset and release |
 | `std/mem/heap` | Opt-in allocator on an arena for objects freed one at a time: size classes, no headers, not thread-safe |
-| `std/bytes` | Byte-slice operations, search, trimming, ASCII classes and case folding, cursors and splitters |
+| `std/bytes` | Byte-slice operations, search, trimming, ASCII classes and case folding, and a splitter |
 | `std/bytes/builder` | Byte and UTF-8 string builder over caller storage or an arena |
 | `std/bytes/search` | Prepared KMP search |
-| `std/strings` | Split, join, format, replace, glob and string lists; byte search and trimming are in `std/bytes`, number parsing in `std/parse` |
+| `std/strings` | Split, join, format, replace, glob and string lists in an arena; byte search and trimming are in `std/bytes`, number parsing in `std/parse`, line scanning in `std/text/scanner` |
 | `std/fmt` | Formatting into a bounded caller buffer, including shortest round-trip floats |
-| `std/unicode/utf8`, `utf16`, `text` | Strict UTF-8 and UTF-16, case folding, normalization, and grapheme, word and line segmentation |
+| `std/unicode`, `std/unicode/utf8`, `utf16` | Case folding, normalization, and grapheme, word and line segmentation; strict UTF-8 and UTF-16 |
 | `std/text/scanner` | Line, field and delimiter scanner with line and column positions |
 | `std/text/position` | Line/column positions in bytes, UTF-16 units or code points and the byte offsets they name, with LSP line breaks |
 | `std/text/fuzzy` | Allocation-free fuzzy scoring with match positions, word-prefix and case-insensitive substring matching, for pickers and palettes |

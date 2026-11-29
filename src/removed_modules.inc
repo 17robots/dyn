@@ -46,4 +46,8 @@ static const RemovedModule removed_modules[] = {
    "through std/os/linux, std/os/macos, std/os/windows or std/os/wasi"},
   {"std/cache", "std/sync/cache", NULL},
   {"std/mmio", "std/embedded/mmio", NULL},
+
+  /* text group (0.1.0-preview.48) */
+  {"std/unicode/text", "std/unicode", NULL},
+
 };

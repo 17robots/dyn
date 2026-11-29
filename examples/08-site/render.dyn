@@ -6,7 +6,7 @@
 
 use "std/bytes"
 use "std/html"
-use "std/strings"
+use "std/text/scanner"
 
 enum Block {
   Nothing,
@@ -44,18 +44,18 @@ fn footer(w: *html.Writer) {
 
 // The first line of a page, trimmed.
 fn page_title(text: []const u8) []const u8 {
-  scan := strings.scanner(text)
-  return strings.trim(strings.scan_line(&scan))
+  scan := scanner.scanner(text)
+  return bytes.trim(scanner.next_line(&scan))
 }
 
 fn render_page(w: *html.Writer, text: []const u8) {
-  scan := strings.scanner(text)
-  title := strings.trim(strings.scan_line(&scan))
+  scan := scanner.scanner(text)
+  title := bytes.trim(scanner.next_line(&scan))
   header(w, title)
   open_tag(w, "<p><a href=\"index.html\">All pages</a></p>\n")
   block := Block.Nothing
   for {
-    line := strings.trim(strings.scan_line(&scan))
+    line := bytes.trim(scanner.next_line(&scan))
     if scan.ended { break }
     if line.len == 0 {
       close_block(w, block)

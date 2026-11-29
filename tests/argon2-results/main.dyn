@@ -31,7 +31,7 @@ fn main() {
     workspace := mem.push_array<u64>(arena, password.argon2id_workspace_words(parameters))
     tag: [32]u8
     password.argon2id_keyed(tag[..], secret_password[..], salt[..], secret[..], associated[..], parameters, workspace) catch { #panic("unexpected failure") }
-    io.println("{}", hex.encode(arena, tag[..], false))
+    io.println("{}", hex.encode(arena, tag[..]))
     return
   }
   if bytes.equal(arguments[1], "blake2b") {
@@ -50,7 +50,7 @@ fn main() {
       at += take
       step = step * 3 + 7
     }
-    io.println("{}", hex.encode(arena, blake2b.finish(&state, digest[..]), false))
+    io.println("{}", hex.encode(arena, blake2b.finish(&state, digest[..])))
     return
   }
   parameters := password.Argon2Parameters{ memory: number(arguments[3]), iterations: number(arguments[4]), parallelism: number(arguments[5]) }

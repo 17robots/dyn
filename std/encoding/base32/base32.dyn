@@ -4,7 +4,7 @@ use bytes "std/bytes"
 // Base32 (RFC 4648, section 6) with '=' padding. Decoding accepts either
 // case and is strict: padding is required, and unused bits must be zero.
 //
-// The _into functions write into caller storage, which must be at least the
+// The _to functions write into caller storage, which must be at least the
 // size encoded_len or decoded_len gives and must not overlap source; a
 // shorter or overlapping destination panics. Decoding validates all of
 // source before it writes, so a failure leaves destination unchanged. The
@@ -35,7 +35,7 @@ pub fn encoded_len(source_len: usize) usize {
 }
 
 // Writes source in base32 at the start of destination; the encoded bytes.
-pub fn encode_into(destination: []u8, source: []const u8) []u8 {
+pub fn encode_to(destination: []u8, source: []const u8) []u8 {
   required := encoded_len(source.len)
   if destination.len < required {
     #panic("base32: destination too small")
@@ -149,7 +149,7 @@ pub fn decoded_len(source: []const u8) usize!parse.ParseErr {
 
 // Decodes source at the start of destination; the decoded bytes. Fails like
 // decoded_len, writing nothing.
-pub fn decode_into(destination: []u8, source: []const u8) []u8!parse.ParseErr {
+pub fn decode_to(destination: []u8, source: []const u8) []u8!parse.ParseErr {
   size := try decoded_len(source)
   if destination.len < size {
     #panic("base32: destination too small")
@@ -165,7 +165,7 @@ pub fn decode_into(destination: []u8, source: []const u8) []u8!parse.ParseErr {
 
 // Encodes source into arena. Size overflow panics.
 pub fn encode(arena: *mem.Arena, source: []const u8) []u8 {
-  return encode_into(mem.push_bytes(arena, encoded_len(source.len)), source)
+  return encode_to(mem.push_bytes(arena, encoded_len(source.len)), source)
 }
 
 // Decodes validated input into arena. Failures preserve the arena and source:

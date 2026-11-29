@@ -82,9 +82,9 @@ pub fn start(arena: *mem.Arena, seconds: i64) New!io.IoErr {
   // Hex takes two characters a byte.
   raw: [TokenLength / 2]u8
   random.fill(raw[..]) catch { fail io.IoErr.System(0) }
-  token := hex.encode(arena, raw[..], false)
+  token := hex.encode(arena, raw[..])
   random.fill(raw[..CsrfLength / 2]) catch { fail io.IoErr.System(0) }
-  csrf := hex.encode(arena, raw[..CsrfLength / 2], false)
+  csrf := hex.encode(arena, raw[..CsrfLength / 2])
   cookie := http.Cookie{ name: CookieName, value: token, path: "/", max_age: seconds, http_only: true, same_site: http.SameSite.Lax }
   return New{ token: token, csrf: csrf, cookie: cookie }
 }

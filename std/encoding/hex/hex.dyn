@@ -3,7 +3,7 @@ use parse "std/parse"
 use bytes "std/bytes"
 // Hexadecimal: two digits per byte. Decoding accepts either case.
 //
-// The _into functions write into caller storage, which must be at least the
+// The _to functions write into caller storage, which must be at least the
 // size encoded_len or decoded_len gives and must not overlap source; a
 // shorter or overlapping destination panics. Decoding validates all of
 // source before it writes, so a failure leaves destination unchanged. The
@@ -20,7 +20,7 @@ pub fn encoded_len(source_len: usize) usize {
   return source_len * 2
 }
 
-fn encode_alphabet_into(destination: []u8, source: []const u8, alphabet: []const u8) []u8 {
+fn encode_alphabet_to(destination: []u8, source: []const u8, alphabet: []const u8) []u8 {
   required := encoded_len(source.len)
   if destination.len < required {
     #panic("hex: destination too small")
@@ -38,8 +38,8 @@ fn encode_alphabet_into(destination: []u8, source: []const u8, alphabet: []const
 
 // Writes source in lowercase hex at the start of destination; the encoded
 // bytes.
-pub fn encode_into(destination: []u8, source: []const u8) []u8 {
-  return encode_alphabet_into(destination, source, Lower)
+pub fn encode_to(destination: []u8, source: []const u8) []u8 {
+  return encode_alphabet_to(destination, source, Lower)
 }
 
 // The decoded size of source, after checking all of it. Malformed input fails
@@ -61,7 +61,7 @@ fn decode_valid(destination: []u8, source: []const u8) {
 
 // Decodes source at the start of destination; the decoded bytes. Fails like
 // decoded_len, writing nothing.
-pub fn decode_into(destination: []u8, source: []const u8) []u8!parse.ParseErr {
+pub fn decode_to(destination: []u8, source: []const u8) []u8!parse.ParseErr {
   size := try decoded_len(source)
   if destination.len < size {
     #panic("hex: destination too small")
@@ -74,19 +74,14 @@ pub fn decode_into(destination: []u8, source: []const u8) []u8!parse.ParseErr {
   return output
 }
 
-// Encodes source into arena, in uppercase when uppercase is set. Size
-// overflow panics.
-pub fn encode(arena: *mem.Arena, source: []const u8, uppercase: bool) []u8 {
-  alphabet := Lower
-  if uppercase {
-    alphabet = Upper
-  }
-  return encode_alphabet_into(mem.push_bytes(arena, encoded_len(source.len)), source, alphabet)
+// Encodes source into arena in lowercase hex. Size overflow panics.
+pub fn encode(arena: *mem.Arena, source: []const u8) []u8 {
+  return encode_alphabet_to(mem.push_bytes(arena, encoded_len(source.len)), source, Lower)
 }
 
 // Encodes source into arena in uppercase hex.
 pub fn encode_upper(arena: *mem.Arena, source: []const u8) []u8 {
-  return encode_alphabet_into(mem.push_bytes(arena, encoded_len(source.len)), source, Upper)
+  return encode_alphabet_to(mem.push_bytes(arena, encoded_len(source.len)), source, Upper)
 }
 
 // Decodes validated input into arena. Failures preserve the arena and source:

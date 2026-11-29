@@ -113,6 +113,15 @@ static const RemovedApi removed_apis[] = {
   {"std/reflect", "is_aggregate", NULL, "test reflect.category(info) for Kind.Array, Kind.Slice or Kind.Struct"},
   {"std/reflect", "element_is", NULL, "compare the ids: info.element_id == element.id"},
   {"std/reflect", "result_is", NULL, "compare the ids: info.result_id == result.id"},
+
+  /* text group (0.1.0-preview.48) */
+  {"std/bytes", "Cursor", NULL, "slice the bytes with an offset, or read them through io.cursor(data) and io.cursor_reader"},
+  {"std/bytes", "cursor", NULL, "slice the bytes with an offset, or read them through io.cursor(data) and io.cursor_reader"},
+  {"std/bytes", "cursor_remaining", NULL, "slice the bytes with an offset: data.len - offset"},
+  {"std/bytes", "cursor_rest", NULL, "slice the bytes with an offset: data[offset..]"},
+  {"std/bytes", "cursor_read", NULL, "copy with slice.copy(destination, data[offset..]), or read through io.cursor(data)"},
+  {"std/bytes", "cursor_skip", NULL, "advance the offset yourself, or use scanner.advance from std/text/scanner"},
+
 };
 
 /* Members that moved to another module: module.member is now
@@ -223,6 +232,29 @@ static const MovedApi moved_apis[] = {
   {"std/testing", "random_next", "std/rand", "next_u64", false, "rand.next_u64(&state) on a rand.State"},
   {"std/testing", "random_below", "std/rand", "below", false,
    "rand.below(&state, limit) on a rand.State; it panics on a zero limit"},
+
+  /* text group (0.1.0-preview.48): std/strings keeps only arena builders */
+  {"std/strings", "strip_prefix", "std/bytes", "strip_prefix", true, NULL},
+  {"std/strings", "strip_suffix", "std/bytes", "strip_suffix", true, NULL},
+  {"std/strings", "ascii_is_digit", "std/bytes", "ascii_is_digit", true, NULL},
+  {"std/strings", "ascii_is_alpha", "std/bytes", "ascii_is_alpha", true, NULL},
+  {"std/strings", "ascii_is_whitespace", "std/bytes", "ascii_is_whitespace", true, NULL},
+  {"std/strings", "ascii_to_lower", "std/bytes", "ascii_to_lower", true, NULL},
+  {"std/strings", "ascii_to_upper", "std/bytes", "ascii_to_upper", true, NULL},
+  {"std/strings", "trim", "std/bytes", "trim", true, NULL},
+  {"std/strings", "trim_left", "std/bytes", "trim_left", true, NULL},
+  {"std/strings", "trim_right", "std/bytes", "trim_right", true, NULL},
+  {"std/strings", "parse", "std/parse", "parse", true, NULL},
+  {"std/strings", "parse_base", "std/parse", "parse_base", true, NULL},
+  {"std/strings", "valid", "std/parse", "valid", true, NULL},
+  {"std/strings", "Scanner", "std/text/scanner", "Scanner", true, "its text field is source; it also counts line and column"},
+  {"std/strings", "scanner", "std/text/scanner", "scanner", true, NULL},
+  {"std/strings", "scanner_rest", "std/text/scanner", "rest", true, NULL},
+  {"std/strings", "scan_until", "std/text/scanner", "next_until", true, NULL},
+  {"std/strings", "scan_field", "std/text/scanner", "next_field", true, NULL},
+  {"std/strings", "scan_line", "std/text/scanner", "next_line", true, NULL},
+  {"std/text/edit", "boundary", "std/unicode/utf8", "boundary", true, NULL},
+
 };
 
 /* Names other languages use for std functions, and the Dyn function to use
@@ -259,8 +291,8 @@ static const RemovedApi foreign_names[] = {
   {"std/io", "printf", "print", "Dyn calls it io.print(\"{} items\", count); templates use {}"},
   {"std/strings", "lines", NULL, "use strings.split(arena, text, \"\\n\")"},
   {"std/strings", "split_lines", NULL, "use strings.split(arena, text, \"\\n\")"},
-  {"std/strings", "to_lower", "ascii_to_lower", "Dyn calls it strings.ascii_to_lower"},
-  {"std/strings", "to_upper", "ascii_to_upper", "Dyn calls it strings.ascii_to_upper"},
+  {"std/strings", "to_lower", NULL, "Dyn calls it bytes.ascii_to_lower (std/bytes), or bytes.ascii_lower(text) in place"},
+  {"std/strings", "to_upper", NULL, "Dyn calls it bytes.ascii_to_upper (std/bytes)"},
   {"std/strings", "concat", "format", "use strings.format(arena, \"{}{}\", a, b) or strings.join"},
   {"std/process", "args", NULL, "use process.start().args"},
   {"std/process", "argv", NULL, "use process.start().args"},

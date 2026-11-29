@@ -6,13 +6,11 @@ pub enum Wire { Varint, Fixed64, Bytes, StartGroup, EndGroup, Fixed32 }
 pub struct Field { number: u32, wire: Wire, value: u64, bytes: []const u8 }
 // Input and field bytes are borrowed. Groups are emitted as explicit start/end
 // fields; caller storage bounds their nesting to 64. After a failure the
-// reader stays failed: next fails the same way again.
+// reader stays failed, with the failure in error: next fails the same way
+// again.
 // start is where the last value next returned begins. ended turns true when
 // next returns no value, at the end of the input or after a failure.
-pub struct Reader { source: []const u8, offset: usize, failed: bool, error_kind: Problem, error_offset: usize, groups: [64]u32, depth: usize, start: usize, ended: bool }
-// What is wrong with a field: TooLarge is groups nested past 64 levels or a
-// size past what the platform holds.
-enum Problem { None, Invalid, TooLarge }
+pub struct Reader { source: []const u8, offset: usize, failed: bool, error: parse.ParseErr, groups: [64]u32, depth: usize, start: usize, ended: bool }
 pub fn reader(source: []const u8) Reader {
   return Reader{ source: source }
 }
@@ -24,24 +22,14 @@ fn ended(state: *Reader, offset: usize) Field {
 // Ends the reader for good and returns its failure, err.
 fn failed(state: *Reader, err: parse.ParseErr) parse.ParseErr {
   state.failed = true
-  state.error_offset = parse.offset(err)
-  state.error_kind = Problem.Invalid
-  case err {
-    .TooLarge(_) => { state.error_kind = Problem.TooLarge }
-    _ => {}
-  }
-  _ = ended(state, state.error_offset)
+  state.error = err
+  _ = ended(state, parse.offset(err))
   return err
-}
-// The failure a failed reader keeps returning.
-fn kept(state: *const Reader) parse.ParseErr {
-  if state.error_kind == Problem.TooLarge { return parse.ParseErr.TooLarge(state.error_offset) }
-  return parse.ParseErr.Invalid(state.error_offset)
 }
 // The next field. Malformed input fails with Invalid at its offset, groups
 // nested past 64 levels with TooLarge.
 pub fn next(state: *Reader) Field!parse.ParseErr {
-  if state.failed { fail failed(state, kept(state)) }
+  if state.failed { fail failed(state, state.error) }
   if state.offset == state.source.len {
     if state.depth != 0 { fail failed(state, parse.ParseErr.Invalid(state.offset)) }
     return ended(state, state.offset)
@@ -160,7 +148,7 @@ fn write_fields(output: []u8, fields: []const Field) {
 // Encodes fields at the start of destination; the encoded bytes. Fails like
 // encoded_size, writing nothing. A destination shorter than encoded_size
 // panics.
-pub fn encode_into(destination: []u8, fields: []const Field) []u8!parse.ParseErr {
+pub fn encode_to(destination: []u8, fields: []const Field) []u8!parse.ParseErr {
   size := try encoded_size(fields)
   if destination.len < size {
     #panic("protobuf: destination too small")
