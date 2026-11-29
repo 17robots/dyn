@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Bare `{ ... }` blocks: defers run at the closing brace, locals end there,
-and a block that returns ends the function. Debug, release and O3 agree."""
+a block that returns ends the function, and a block on the line after a
+name is a block, not a struct literal. Debug, release and O3 agree."""
 import os
 from pathlib import Path
 import subprocess
@@ -18,6 +19,7 @@ inner
 3
 loop 0
 loop 1
+11
 10
 deferred block
 '''

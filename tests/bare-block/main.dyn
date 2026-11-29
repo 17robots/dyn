@@ -56,6 +56,12 @@ fn main() {
       if i == 1 { break }
     }
   }
+  // A line ending in a name, then a block: the block is not a struct literal.
+  ten := 10
+  last := ten
+  {
+    io.println("{}", last + 1)
+  }
   {}
   defer {
     io.println("deferred block")
