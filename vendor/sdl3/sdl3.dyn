@@ -1,5 +1,6 @@
 use io "heap/io"
 use "heap/c"
+use "core/slice"
 use "heap/mem"
 #link("SDL3")
 
@@ -28,11 +29,18 @@ pub fn init_audio() !io.IoErr {
 pub fn quit() {
   native_quit()
 }
-// SDL's failure of operation: System(0). SDL keeps no code; last_error gives
-// its message until the next SDL call.
+// SDL's message for the last failure recorded here, copied so a later SDL
+// call (quit, for example) cannot clear it. One copy is shared by every
+// thread.
+recorded_error: [512]u8
+recorded_length: usize = 0
+// SDL's failure of operation: Library(0). SDL keeps no code; record_error
+// saves its message, and last_error returns it.
 pub fn record_error(operation: []const u8) !io.IoErr {
   _ = operation
-  fail io.IoErr.System(0)
+  message := c.bytes_from_string(native_error(), recorded_error.len) catch ""
+  recorded_length = slice.copy<u8>(recorded_error[..], message)
+  fail io.IoErr.Library(0)
 }
 // Fails as record_error when the SDL call returned false.
 fn checked(operation: []const u8, ok: bool) !io.IoErr {
@@ -41,7 +49,7 @@ fn checked(operation: []const u8, ok: bool) !io.IoErr {
   }
 }
 
-// The calls below fail with System(0) when SDL fails; last_error gives SDL's
+// The calls below fail with Library(0) when SDL fails; last_error gives SDL's
 // message.
 pub fn window_create(title: []const u8, title_buffer: []u8, width: i32, height: i32, flags: u64) Window!io.IoErr {
   if width <= 0 || height <= 0 { fail .InvalidInput }
@@ -94,9 +102,13 @@ pub fn event_requests_close(event: *const Event) bool {
   kind := event_type(event)
   return kind == EventQuit || kind == EventWindowCloseRequested || kind == EventWindowDestroyed
 }
-// Borrows SDL thread-local buffer until the next SDL call.
+// SDL's message for the last failure this package recorded, at most maximum
+// bytes. It stays valid after later SDL calls, quit included, until the next
+// failure is recorded.
 pub fn last_error(maximum: usize) []const u8 {
-  return c.bytes_from_string(native_error(), maximum) catch ""
+  length := recorded_length
+  if length > maximum { length = maximum }
+  return recorded_error[..length]
 }
 
 pub type AudioStream = rawptr

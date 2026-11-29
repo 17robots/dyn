@@ -16,7 +16,7 @@ framebuffer-sRGB, logic-op, rasterizer discard, dithering, multisample coverage
 controls, polygon smoothing and user clip planes. Reset state needed by subsequent GL work.
 The caller owns framebuffer selection, clearing, presentation, and synchronization
 with other GL users. Do not invoke rendering inside active transform feedback or
-conditional rendering. Open/render drain GL error flags and return `System` for
+conditional rendering. Open/render drain GL error flags and return `Library` for
 preexisting or newly observed GL errors; errors may leave earlier draws visible.
 Only visible glyph coverage is uploaded, so a narrow clip can render a glyph
 larger than the device texture limit. A visible crop exceeding that limit returns

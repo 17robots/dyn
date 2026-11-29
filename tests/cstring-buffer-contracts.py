@@ -33,6 +33,7 @@ fn kind_of(err: io.IoErr) Kind {
   .Unsupported => { return Kind.Unsupported }
   .Capacity => { return Kind.Capacity }
   .System => { return Kind.System }
+  .Library => { return Kind.System }
  }
 }
 fn kind(destination:[]u8, source:[]const u8) Kind {

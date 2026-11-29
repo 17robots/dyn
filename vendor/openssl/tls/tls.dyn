@@ -11,7 +11,7 @@ use "heap/mem"
 //
 // Calls that can fail return T!io.IoErr: a bad argument fails with
 // InvalidInput, a failed certificate check with PermissionDenied, anything
-// else OpenSSL reports with System and its error code.
+// else OpenSSL reports with Library and its error code.
 // Waiting for the socket is not a failure: the call returns a Want instead.
 pub type Context = rawptr
 pub type Connection = rawptr
@@ -30,10 +30,10 @@ const FileTypePem: i32 = 1
 const ErrorWantRead: i32 = 2
 const ErrorWantWrite: i32 = 3
 
-// OpenSSL's pending error as a System failure with its code; error_string
+// OpenSSL's pending error as a Library failure with its code; error_string
 // gives OpenSSL's text for the code.
 fn provider_failed() io.IoErr {
-  return io.IoErr.System(#bitcast(isize, #cast(usize, provider_error())))
+  return io.IoErr.Library(#bitcast(isize, #cast(usize, provider_error())))
 }
 
 // The result of an SSL_* call that returned status: a want when the socket

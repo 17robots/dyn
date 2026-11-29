@@ -13,9 +13,10 @@ There are two layers:
 
 - **Wrappers** such as `vendor/sqlite` or `vendor/sdl3` are small, hand-written,
   Dyn-shaped APIs with documented ownership. They follow std's failure model: a
-  call that can fail returns `T!io.IoErr`, with `System(code)` keeping the
-  library's own code where no portable kind fits; destroy and close functions
-  cannot fail.
+  call that can fail returns `T!io.IoErr`, with `Library(code)` keeping the
+  library's own code where no portable kind fits (the wrapper's `error_text`
+  or `last_error` explains it; `System` is only for operating-system codes);
+  destroy and close functions cannot fail.
 - **Raw bindings** under `vendor/<name>/raw` are generated from the installed C
   headers and expose the full C API. See [raw bindings](#raw-bindings).
 

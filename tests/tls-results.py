@@ -68,12 +68,14 @@ fn denied(err: io.IoErr) bool {
 fn system(err: io.IoErr, code: isize) bool {
   case err {
     .System(native) => { return native == code }
+    .Library(native) => { return native == code }
     _ => { return false }
   }
 }
 fn provider_code(err: io.IoErr) bool {
   case err {
     .System(native) => { return native != 0 }
+    .Library(native) => { return native != 0 }
     _ => { return false }
   }
 }

@@ -75,18 +75,18 @@ pub fn open(font: *Font, api: Api, bytes: []const u8, index: u32, pixels: u32) !
   }
   library: rawptr
   error := api.init(&library)
-  if error != 0 { fail io.IoErr.System(#cast(isize, error)) }
+  if error != 0 { fail io.IoErr.Library(#cast(isize, error)) }
   face: rawptr
   error = api.new_memory_face(library, &bytes[0], #cast(Long, bytes.len), #cast(Long, index), &face)
   if error != 0 {
     _ = api.done(library)
-    fail io.IoErr.System(#cast(isize, error))
+    fail io.IoErr.Library(#cast(isize, error))
   }
   error = api.set_pixel_sizes(face, 0, pixels)
   if error != 0 {
     _ = api.done_face(face)
     _ = api.done(library)
-    fail io.IoErr.System(#cast(isize, error))
+    fail io.IoErr.Library(#cast(isize, error))
   }
   font.* = Font{api: api, library: library, face: face, bytes: bytes}
 }
@@ -103,7 +103,7 @@ pub fn close(font: *Font) {
 // baseline is relative to the pen; set to zero for baseline-positioned glyphs.
 // glyph_ids selects shaped glyph IDs instead of Unicode code points.
 // failed records the first failure, in failure: InvalidInput for no font or
-// line height, Capacity for a glyph outside i32, System with FreeType's code.
+// line height, Capacity for a glyph outside i32, Library with FreeType's code.
 pub struct Adapter { font: *Font, baseline: i32, line_height: i32, glyph_ids: bool, failed: bool, failure: io.IoErr }
 fn adapter_failed(adapter: *Adapter, err: io.IoErr) software.Glyph {
   if !adapter.failed {
@@ -120,7 +120,7 @@ fn glyph(data: rawptr, codepoint: u32) software.Glyph {
     index = adapter.font.api.char_index(adapter.font.face, #cast(ULong, codepoint))
   }
   error := adapter.font.api.load_glyph(adapter.font.face, index, LoadRender)
-  if error != 0 { return adapter_failed(adapter, io.IoErr.System(#cast(isize, error))) }
+  if error != 0 { return adapter_failed(adapter, io.IoErr.Library(#cast(isize, error))) }
   value := bitmap(adapter.font.face) catch err { return adapter_failed(adapter, err) }
   advance := value.advance_x / 64
   offset := #cast(i64, adapter.baseline) - #cast(i64, value.top)

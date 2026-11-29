@@ -40,6 +40,7 @@ fn kind(err: io.IoErr) []const u8 {
     .Unsupported => { return "Unsupported" }
     .Capacity => { return "Capacity" }
     .System(_) => { return "System" }
+    .Library(_) => { return "System" }
   }
 }
 fn require(ok: bool, what: []const u8) {

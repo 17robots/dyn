@@ -19,7 +19,7 @@ struct Build { arena: *mem.Arena, limits: Limits, count: usize, coverage_bytes: 
 pub fn open(renderer: *Renderer, limits: Limits) !io.IoErr {
   if renderer.handle != nil { fail .InvalidInput }
   handle := native_open()
-  if handle == nil { fail io.IoErr.System(#cast(isize, 0)) }
+  if handle == nil { fail io.IoErr.Library(#cast(isize, 0)) }
   chosen := limits
   if chosen.draws == 0 {
     chosen.draws = 65536
@@ -206,7 +206,7 @@ pub fn render(renderer: *Renderer, scratch: *mem.Arena, surface: *software.Surfa
   }
   code := native_render(renderer.handle, &words[0], #cast(u32, words.len), &output[0], #cast(u32, surface.width), #cast(u32, surface.height))
   if code == 2 { fail .Capacity }
-  if code != 1 { fail io.IoErr.System(#cast(isize, 0)) }
+  if code != 1 { fail io.IoErr.Library(#cast(isize, 0)) }
   if surface.stride != width * 4 {
     for row in 0..height {
       _ = mem.copy(surface.pixels[row * surface.stride..row * surface.stride + width * 4], output[row * width * 4..(row + 1) * width * 4])

@@ -21,7 +21,8 @@ search for a word finds the function that does it.
   `arena_alloc` or `arena_from_buffer`; a nil arena handle does not allocate.
 - **Failure is a return value.** A function the world can make fail returns
   `T!E`: `io.IoErr` for the filesystem, processes and the network (one shared
-  set of kinds, with `System(code)` keeping the system's code), and
+  set of kinds, with `System(code)` keeping the system's code and
+  `Library(code)` a native library's own code), and
   `parse.ParseErr` (`Invalid(offset)`, `TooLarge(offset)` or
   `Unsupported(offset)`) for parsers and decoders.
   Callers use `try` to pass a failure on, `catch` to handle it, and

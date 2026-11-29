@@ -37,7 +37,7 @@ const batch_fragment: []const u8 = "#version 330 core\nin vec2 uv; in vec4 tint;
 
 pub fn open_batch(batch: *Batch, api: gl.Api) !io.IoErr {
   if batch.program != 0 { fail .InvalidInput }
-  if !healthy(&api) { fail io.IoErr.System(#cast(isize, 0)) }
+  if !healthy(&api) { fail io.IoErr.Library(#cast(isize, 0)) }
   vertex := shader(&api, gl.VertexShader, batch_vertex)
   fragment := shader(&api, gl.FragmentShader, batch_fragment)
   if vertex == 0 || fragment == 0 {
@@ -47,7 +47,7 @@ pub fn open_batch(batch: *Batch, api: gl.Api) !io.IoErr {
     if fragment != 0 {
       api.delete_shader(fragment)
     }
-    fail io.IoErr.System(#cast(isize, 0))
+    fail io.IoErr.Library(#cast(isize, 0))
   }
   batch.api = api
   batch.program = api.create_program()
@@ -60,7 +60,7 @@ pub fn open_batch(batch: *Batch, api: gl.Api) !io.IoErr {
   api.get_program_iv(batch.program, gl.LinkStatus, &valid)
   if valid == 0 {
     close_batch(batch)
-    fail io.IoErr.System(#cast(isize, 0))
+    fail io.IoErr.Library(#cast(isize, 0))
   }
   viewport_name := "viewport\x00"
   batch.viewport = api.get_uniform_location(batch.program, &viewport_name[0])
@@ -84,7 +84,7 @@ pub fn open_batch(batch: *Batch, api: gl.Api) !io.IoErr {
   api.tex_image_2d(gl.Texture2d, 0, #cast(i32, gl.R8), atlas_size, atlas_size, 0, gl.Red, gl.UnsignedByte, nil)
   if batch.vao == 0 || batch.buffer == 0 || batch.atlas == 0 || !healthy(&api) {
     close_batch(batch)
-    fail io.IoErr.System(#cast(isize, 0))
+    fail io.IoErr.Library(#cast(isize, 0))
   }
   reset_atlas(batch)
 }
@@ -236,7 +236,7 @@ pub fn render_batch(batch: *Batch, commands: *const ui.Command, width, height: i
   }
   if width == 0 || height == 0 { return }
   api := &batch.api
-  if !healthy(api) { fail io.IoErr.System(#cast(isize, 0)) }
+  if !healthy(api) { fail io.IoErr.Library(#cast(isize, 0)) }
   api.viewport(0, 0, width, height)
   api.use_program(batch.program)
   api.bind_vertex_array(batch.vao)
@@ -330,5 +330,5 @@ pub fn render_batch(batch: *Batch, commands: *const ui.Command, width, height: i
     command = command.next
   }
   flush(batch, &stream)
-  if !healthy(api) { fail io.IoErr.System(#cast(isize, 0)) }
+  if !healthy(api) { fail io.IoErr.Library(#cast(isize, 0)) }
 }

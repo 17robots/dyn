@@ -8,7 +8,7 @@ extern fn sqlite_error_text "sqlite3_errstr"(code: i32) c.string
 
 // The io.IoErr for a SQLite result code, or for one of the wrapper's negative
 // codes below. A code with no portable meaning, a constraint among them, stays
-// System with SQLite's extended code, which constraint and error_text read.
+// Library with SQLite's extended code, which constraint and error_text read.
 fn sqlite_err(code: i32) io.IoErr {
   primary := code & 255
   if code == InvalidArgument { return io.IoErr.InvalidInput }
@@ -18,13 +18,13 @@ fn sqlite_err(code: i32) io.IoErr {
   if primary == 5 || primary == 6 { return io.IoErr.WouldBlock }
   if primary == 14 { return io.IoErr.NotFound }
   if primary == 20 || primary == 21 || primary == 25 { return io.IoErr.InvalidInput }
-  return io.IoErr.System(#cast(isize, code))
+  return io.IoErr.Library(#cast(isize, code))
 }
 fn checked(code: i32) !io.IoErr {
   if code != 0 { fail sqlite_err(code) }
 }
 
-// SQLite's text for the code of a System failure.
+// SQLite's text for the code of a Library failure.
 pub fn error_text(code: isize) []const u8 {
   return c.bytes_from_string(sqlite_error_text(#cast(i32, code)), 160) catch ""
 }

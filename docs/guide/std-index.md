@@ -1387,7 +1387,7 @@ needs an operating system.
 - `fn wasi_text(code: isize) []const u8`
 - `struct Reader { data: rawptr, read: fn(rawptr, []u8) usize!IoErr, }`: Byte streams.
 - `struct Writer { data: rawptr, write: fn(rawptr, []const u8) usize!IoErr, }`: A write returns how many bytes of source it took, possibly fewer than all;
-- `enum IoErr { NotFound, PermissionDenied, AlreadyExists, InvalidInput, WouldBlock, Interrupted, Unsupported, Capacity, System(isize), }`: Why an I/O call failed, shared by heap/io, std/fs, std/net and std/process.
+- `enum IoErr { NotFound, PermissionDenied, AlreadyExists, InvalidInput, WouldBlock, Interrupted, Unsupported, Capacity, System(isize), Library(isize), }`: Why an I/O call failed, shared by heap/io, std/fs, std/net and std/process.
 - `fn text(err: IoErr) []const u8`: What err means, such as "not found";
 - `fn read(reader: Reader, destination: []u8) usize!IoErr`: Reads into destination;
 - `fn read_exact(reader: Reader, destination: []u8) usize!IoErr`: Fills destination.

@@ -17,7 +17,10 @@ pub struct Writer {
 
 // Why an I/O call failed, shared by heap/io, std/fs, std/net and
 // std/process. System carries the system's own code when no other variant
-// fits; it is negative (the errno, or the Windows error, negated).
+// fits; it is negative (the errno, or the Windows error, negated). Library
+// carries a native library's own code (SQLite, curl, Lua, SDL...), which
+// means nothing to the operating system; the library's wrapper explains it,
+// for example sqlite.error_text(code). It is 0 when the library has no code.
 pub enum IoErr {
   NotFound,
   PermissionDenied,
@@ -28,10 +31,11 @@ pub enum IoErr {
   Unsupported,
   Capacity,
   System(isize),
+  Library(isize),
 }
 
 // What err means, such as "not found"; for System, the system's own text
-// for its code when there is one.
+// for its code when there is one; for Library, "library error".
 pub fn text(err: IoErr) []const u8 {
   case err {
     .NotFound => { return "not found" }
@@ -47,6 +51,7 @@ pub fn text(err: IoErr) []const u8 {
       if reason.len == 0 { return "system error" }
       return reason
     }
+    .Library(_) => { return "library error" }
   }
 }
 

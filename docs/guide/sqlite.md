@@ -3,7 +3,7 @@
 `vendor/sqlite` wraps provider-owned database and statement handles. Dyn scratch/output
 storage may come from stack buffers or std arenas; SQLite's internal allocations are owned
 and released by SQLite. A call that can fail returns `T!io.IoErr`. A SQLite code with no
-portable kind stays `System(code)` with SQLite's extended code: `error_text(code)` gives
+portable kind is `Library(code)` with SQLite's extended code: `error_text(code)` gives
 SQLite's text for it, and `error_message(database)` the connection's own description of
 the last failure. Successful `open(name, buffer)` requires `close(database)`. Failed
 opens own no handle. A busy/failed close

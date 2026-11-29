@@ -26,7 +26,7 @@ pub fn pop(state: State, count: usize) !io.IoErr {
 // Text-only protected execution. On success leaves exactly one result (nil if
 // chunk returns none); on failure leaves one error. Earlier stack values survive.
 // Chunk source borrowed only during call. Caller must pop result/error.
-// A syntax error fails with InvalidInput, a runtime error with System, running
+// A syntax error fails with InvalidInput, a runtime error with Library, running
 // out of memory with Capacity; the message is Lua's and native its code. With
 // no state, or no stack room, the stack is unchanged.
 pub fn execute(state: State, source: []const u8) !io.IoErr {
@@ -47,8 +47,21 @@ pub fn execute(state: State, source: []const u8) !io.IoErr {
     // Lua leaves its message on the stack, for the caller to read.
     if code == 3 { fail .InvalidInput }
     if code == 4 { fail .Capacity }
-    fail io.IoErr.System(code)
+    fail io.IoErr.Library(code)
   }
+}
+// What a Library code from execute means: Lua's status name.
+pub fn error_text(code: isize) []const u8 {
+  if code == 2 { return "Lua runtime error" }
+  if code == 3 { return "Lua syntax error" }
+  if code == 4 { return "Lua out of memory" }
+  if code == 5 { return "Lua error in the error handler" }
+  return "Lua error"
+}
+// After execute fails, the message Lua left on top of the stack, borrowed
+// until it is popped; empty when the top is not a string.
+pub fn error_message(state: State) []const u8 {
+  return bytes(state, -1) catch ""
 }
 fn valid_index(state: State, index: i32) bool {
   if state == nil || index == 0 { return false }
