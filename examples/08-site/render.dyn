@@ -4,9 +4,9 @@
 // starts with "# " is a heading, lines that start with "- " are a list, and
 // other lines are paragraphs separated by blank lines.
 
-use "std/bytes"
-use "std/html"
-use "std/text/scanner"
+use "core/bytes"
+use "heap/html"
+use "core/text/scanner"
 
 enum Block {
   Nothing,

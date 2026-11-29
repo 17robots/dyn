@@ -16,8 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build' /
                           ('dyn-release.exe' if os.name == 'nt' else 'dyn-release'))).resolve())
 IMPORTS = '''use thread "std/thread"
-use mem "std/mem"
-use io "std/io"
+use mem "heap/mem"
+use io "heap/io"
 use sync "std/sync"
 '''
 SOURCE = IMPORTS + r'''

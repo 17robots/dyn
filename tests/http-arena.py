@@ -11,11 +11,11 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get('DYN', ROOT / 'build' / 'dyn-release')).resolve()
 ENV = dict(os.environ, DYN_SDK=str(ROOT))
 SOURCE = r'''
-use io "std/io"
+use io "heap/io"
 use http "std/net/http"
-use bytes "std/bytes"
-use mem "std/mem"
-use parse "std/parse"
+use bytes "core/bytes"
+use mem "heap/mem"
+use parse "core/parse"
 struct Oracle { expected: []const u8, at: usize }
 fn oracle_write(raw: rawptr, data: []const u8) usize!io.IoErr {
   oracle := #cast(*Oracle, raw)

@@ -1,12 +1,12 @@
 // Writes PNGs for tests/png-encode.py: png-encode DIRECTORY.
-use "std/image/png"
+use "heap/image/png"
 use "std/fs"
-use "std/io"
-use "std/mem"
+use "heap/io"
+use "heap/mem"
 use "std/process"
-use "std/rand"
-use "std/strings"
-use "std/slice"
+use "core/rand"
+use "heap/strings"
+use "core/slice"
 
 fn write(arena: *mem.Arena, path: []const u8, data: []const u8) {
   fs.write_all(path, data) catch { #panic("cannot write a PNG") }

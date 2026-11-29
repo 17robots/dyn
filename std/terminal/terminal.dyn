@@ -1,5 +1,5 @@
-use "std/unicode/utf8"
-use io "std/io"
+use "core/unicode/utf8"
+use io "heap/io"
 // Saved terminal settings. The layout is private to each platform: Linux and
 // macOS store termios, Windows stores the console mode.
 pub struct State { bytes: [72]u8 }

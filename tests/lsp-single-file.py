@@ -13,7 +13,7 @@ spec = importlib.util.spec_from_file_location('navigation', ROOT / 'tests/lsp-na
 navigation = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(navigation)
 
-HELLO = 'use "std/io"\n\nfn greet() i32 {\n  return 7\n}\n\nfn main() {\n  io.println("hello {}", greet())\n}\n'
+HELLO = 'use "heap/io"\n\nfn greet() i32 {\n  return 7\n}\n\nfn main() {\n  io.println("hello {}", greet())\n}\n'
 OTHER = 'fn main() {\n  x: u8 = true\n  _ = x\n}\n'
 with tempfile.TemporaryDirectory(prefix='dyn-lsp-single-') as directory:
     root = Path(directory).resolve()

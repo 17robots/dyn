@@ -1,10 +1,10 @@
-use "std/bytes"
-use "std/encoding/json"
+use "core/bytes"
+use "heap/encoding/json"
 use "std/fs"
-use "std/io"
-use "std/mem"
-use "std/parse"
-use "std/path"
+use "heap/io"
+use "heap/mem"
+use "core/parse"
+use "heap/path"
 use "std/process"
 
 // Reads the whole-number "port" of the JSON file at path into value. On

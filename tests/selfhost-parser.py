@@ -15,7 +15,7 @@ PIECES = [b'{', b'}', b'(', b')', b'[', b']', b'.', b'..', b'...', b',', b':', b
           b'if ', b'for ', b'case ', b'fn ', b'x', b'\x0b', b'\x00', b'..=', b'=>',
           b'#reverse(', b'#step(', b'#wrapping(', b'#cast(']
 
-corpus = sorted(path for directory in ('std', 'runtime', 'vendor', 'tests')
+corpus = sorted(path for directory in ('core', 'heap', 'std', 'runtime', 'vendor', 'tests')
                 for path in (ROOT / directory).rglob('*.dyn'))
 with tempfile.TemporaryDirectory(prefix='dyn-selfhost-parser-') as temporary:
     work = Path(temporary)

@@ -1,8 +1,8 @@
 // Computing the value of an Expr tree.
 
-use "std/bytes"
-use "std/container/map"
-use "std/math"
+use "core/bytes"
+use "heap/container/map"
+use "core/math"
 
 // Evaluation fails in its own ways, so it has its own result: a value and a
 // problem, where the zero Problem means it worked. The value is 0 on failure.

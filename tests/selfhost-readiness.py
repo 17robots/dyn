@@ -12,9 +12,9 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
-SOURCE = r'''use "std/bytes"
-use "std/io"
-use "std/mem"
+SOURCE = r'''use "core/bytes"
+use "heap/io"
+use "heap/mem"
 use "std/process"
 struct Symbol { name: []const u8, value: u8 }
 struct Symbols { entries: [8]Symbol, count: usize }

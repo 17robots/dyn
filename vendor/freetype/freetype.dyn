@@ -1,6 +1,6 @@
 use dynlib "std/dynlib"
-use io "std/io"
-use software "std/ui/software"
+use io "heap/io"
+use software "heap/ui/software"
 // Dynamic FreeType 2 bindings. The caller owns the loader handle and keeps it
 // open until all faces/libraries and tables are dead. Memory faces borrow bytes.
 // C long is target-specific (32-bit Windows, pointer-width Unix).

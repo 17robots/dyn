@@ -10,8 +10,8 @@ def run(args, **kw):
     if result.returncode: raise RuntimeError(shlex.join(map(str,args))+"\n"+result.stdout+result.stderr)
     return result
 source = r'''
-use mem "std/mem"
-use list "std/container/list"
+use mem "heap/mem"
+use list "core/container/list"
 struct Slot { free_next: *Slot, value: u32 }
 const nil_slot: Slot = Slot{}
 extern fn host_add "host_add"(a: i32, b: i32) i32

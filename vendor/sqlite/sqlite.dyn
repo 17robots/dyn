@@ -1,5 +1,5 @@
-use io "std/io"
-use "std/c"
+use io "heap/io"
+use "heap/c"
 #link("sqlite3")
 
 pub type Database = rawptr

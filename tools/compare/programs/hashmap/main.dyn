@@ -1,5 +1,5 @@
-use "std/io"
-use "std/mem"
+use "heap/io"
+use "heap/mem"
 
 const Bits: u64 = 23
 const Capacity: usize = 1 << 23

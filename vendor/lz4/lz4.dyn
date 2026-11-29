@@ -1,4 +1,4 @@
-use io "std/io"
+use io "heap/io"
 #link("lz4")
 // Raw LZ4 blocks, not the framed format. Caller supplies the decompressed bound.
 // Buffers must not overlap. Failure may modify destination; discard its contents.

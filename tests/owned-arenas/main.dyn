@@ -1,4 +1,4 @@
-use "std/mem"
+use "heap/mem"
 fn expect(condition: bool, message: []const u8) { if !condition { #panic(message) } }
 
 fn main() {

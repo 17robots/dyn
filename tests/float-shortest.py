@@ -20,10 +20,10 @@ while len(values) < 6000:
 values += [rng.uniform(-1e6, 1e6) for _ in range(1000)] + [float(rng.randint(-10**17, 10**17)) for _ in range(500)]
 bits = [int.from_bytes(struct.pack('<d', value), 'little') for value in values]
 rows = ',\n'.join('  ' + ', '.join(str(b) for b in bits[i:i + 6]) for i in range(0, len(bits), 6))
-SOURCE = f'''use fmt "std/fmt"
-use io "std/io"
-use mem "std/mem"
-use "std/slice"
+SOURCE = f'''use fmt "heap/fmt"
+use io "heap/io"
+use mem "heap/mem"
+use "core/slice"
 
 const values: [{len(bits)}]u64 = [
 {rows}

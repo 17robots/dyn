@@ -7,8 +7,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = r'''use "std/enums"
-use "std/hash"
+SOURCE = r'''use "core/enums"
+use "core/hash"
 
 enum(u8) Op { Nop, Add, Sub, Halt }
 enum(i8) Dir { Back, Stay, Forward }

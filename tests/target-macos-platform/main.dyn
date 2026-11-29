@@ -1,4 +1,4 @@
-use mem "std/mem"
+use mem "heap/mem"
 use platform "std/os/macos"
 
 #target(arch: aarch64, kernel: darwin, abi: aapcs)

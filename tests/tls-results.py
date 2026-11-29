@@ -49,9 +49,9 @@ int main(int argc, char **argv) {
 
 COMMON = r'''
 use tls "std/net/tls"
-use mem "std/mem"
-use "std/slice"
-use io "std/io"
+use mem "heap/mem"
+use "core/slice"
+use io "heap/io"
 fn check(ok: bool) { if !ok { #panic("TLS result contract") } }
 fn invalid(err: io.IoErr) bool {
   case err {

@@ -1,8 +1,8 @@
-use "std/encoding/json"
+use "heap/encoding/json"
 use "std/fs"
-use "std/io"
-use "std/mem"
-use "std/parse"
+use "heap/io"
+use "heap/mem"
+use "core/parse"
 use "std/process"
 
 // Why a JSON member could not be read.

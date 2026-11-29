@@ -1,7 +1,7 @@
 use dynlib "std/dynlib"
-use mem "std/mem"
-use io "std/io"
-use utf8 "std/unicode/utf8"
+use mem "heap/mem"
+use io "heap/io"
+use utf8 "core/unicode/utf8"
 
 // FriBidi's fixed-width public C ABI. The API table borrows a caller-owned
 // loader handle. Keep it loaded during calls; all helper results are copied

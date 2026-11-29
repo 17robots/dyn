@@ -225,7 +225,7 @@ try:
             wav.writeframes(bytes([1,0,2,0,3,0,4,0]))
         for name, body in cases.items():
             module = manifest[name]['module']
-            imports = 'use raw "vendor/' + module + '"\nuse "std/c"\n'
+            imports = 'use raw "vendor/' + module + '"\nuse "heap/c"\n'
             if name in ('vulkan', 'opengl'):
                 imports += 'use "std/dynlib"\n#link("c")\n'
             if name == 'sdl3':
@@ -233,7 +233,7 @@ try:
             if name == 'opengl':
                 imports += 'recorded_mask: u32 = 0\nfn record_clear(mask: u32) {\nrecorded_mask = mask\n}\n'
             if name == 'stb_image_resize':
-                imports += 'use "std/mem"\nuse image "vendor/stb/image_resize"\n'
+                imports += 'use "heap/mem"\nuse image "vendor/stb/image_resize"\n'
             (work / 'main.dyn').write_text(imports + 'fn main() {\nif !raw.verify_layout() { #panic("layout") }\n' + body + '\n}\n')
             for mode in ([], ['--release']):
                 result = subprocess.run([dyn, 'build', str(work), '--no-cache', '--max-work', '100000000', '--output', str(work / 'test'), *mode], env=env, text=True, capture_output=True, timeout=180)

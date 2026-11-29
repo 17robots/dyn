@@ -117,7 +117,7 @@ def remark_controls(names):
 
 
 def fixtures():
-    source=r'''use "std/io"
+    source=r'''use "heap/io"
     extern fn cpacr() u32
     extern fn opaque() u32
     extern fn touch(p:rawptr)
@@ -215,7 +215,7 @@ def fixtures():
     groups = [("cleanup", source, cases)]
     original = source
     source = original
-    source=r'''use "std/io"
+    source=r'''use "heap/io"
     extern fn opaque() u32
     extern fn cpacr() u32
     fn mark(s:[]const u8) { io.print("{}", s) }
@@ -290,7 +290,7 @@ def fixtures():
     cases=[('scalarshot','if scalarshot(0xdeadbeef87654321)!=0xdeadbeef87654321 { #panic("scalar snapshot") }',0,b'S\n'),('descshot',r'mark(descshot("ORIGINAL\n"))',0,b'D\nORIGINAL\n')]
     groups.append(('snapshots', source, cases))
     source = original
-    source=r'''use "std/io"
+    source=r'''use "heap/io"
     extern fn cpacr() u32
     fn mark(s:[]const u8) { io.print("{}", s) }
     fn checkany(x:any) { case x { u64(n) => { if n!=0x1122334455667788 { #panic("any") }

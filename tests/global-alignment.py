@@ -123,7 +123,7 @@ def check(path, preceding, linked=False):
 
 
 def source(preceding):
-    return f'''use "std/io"
+    return f'''use "heap/io"
 pub preceding: [{preceding}]u8
 pub bytes: [17]u8
 pub matrix: [4][9]i64

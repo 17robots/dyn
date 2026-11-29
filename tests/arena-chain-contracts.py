@@ -6,9 +6,9 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve()
-SOURCE = r'''use "std/mem"
-use "std/slice"
-use "std/io"
+SOURCE = r'''use "heap/mem"
+use "core/slice"
+use "heap/io"
 fn check(ok: bool, message: []const u8) {
   if !ok { #panic(message) }
 }
@@ -171,7 +171,7 @@ def run():
         assert result.returncode == 0 and 'ARENA CHAIN PASS' in result.stdout, (name, result.returncode, result.stdout, result.stderr)
         print('PASS arena chain', name, flush=True)
     for case, opening, message in PANICS:
-        (project / 'main.dyn').write_text('use "std/mem"\nfn main() {\n  storage: [512]u8\n  arena := mem.' + opening + '\n  _ = storage\n  _ = arena\n}\n')
+        (project / 'main.dyn').write_text('use "heap/mem"\nfn main() {\n  storage: [512]u8\n  arena := mem.' + opening + '\n  _ = storage\n  _ = arena\n}\n')
         for name, flags, extra_env in [
             ('debug', [], {}),
             ('release', ['--release'], {}),

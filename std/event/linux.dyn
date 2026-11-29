@@ -1,6 +1,6 @@
 #target(kernel: linux)
 use "std/os/linux/sys"
-use binary "std/encoding/binary"
+use binary "core/encoding/binary"
 // epoll. One struct epoll_event follows the kernel UAPI layout: the 64-bit
 // data field is at EventDataOffset, which linux_<arch>.dyn sets (12 bytes on
 // x86_64, 16 on aarch64 and riscv64). The data field holds the entry index.

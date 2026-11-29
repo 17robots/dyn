@@ -4,9 +4,9 @@ import os,subprocess,tempfile,threading
 from pathlib import Path
 R=Path(__file__).resolve().parents[1];DYN=str(Path(os.environ.get('DYN',R/'build/dyn-release')).resolve())
 SOURCE=r'''use "std/fs"
-use "std/io"
-use "std/mem"
-use "std/bytes"
+use "heap/io"
+use "heap/mem"
+use "core/bytes"
 use "std/process"
 // The bytes read, or why the read failed.
 struct Outcome { data: []u8, failed: bool, error: io.IoErr }

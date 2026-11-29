@@ -1,5 +1,5 @@
-use io "std/io"
-use "std/c"
+use io "heap/io"
+use "heap/c"
 #link("dyn_cgltf")
 // cgltf 1.15. Provider owns parsed model; keep input bytes alive until destroy.
 // In particular GLB binary buffers borrow input. Handles must not be copied for ownership.

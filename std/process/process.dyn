@@ -1,6 +1,6 @@
-use mem "std/mem"
-use io "std/io"
-use builder "std/bytes/builder"
+use mem "heap/mem"
+use io "heap/io"
+use builder "heap/bytes/builder"
 use fs "std/fs"
 
 // Handles are native descriptors/HANDLE values. -1 inherits that standard stream.

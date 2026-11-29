@@ -43,9 +43,9 @@ elif mode == 'exhaust':
     while True: os.write(1, b'X' * 4096)
 ''')
     source = r'''use "std/process"
-use "std/mem"
-use "std/bytes"
-use "std/io"
+use "heap/mem"
+use "core/bytes"
+use "heap/io"
 // The capture, or why it failed.
 struct Capture { result: process.Captured, failed: bool, error: io.IoErr }
 fn run_capture(arena: *mem.Arena, path: []const u8, arguments: [][]const u8, options: process.Options, policy: process.CaptureOptions) Capture {
@@ -132,7 +132,7 @@ fn main() {
         assert result.returncode == 0, (mode, result.stdout, result.stderr)
         pidfile = root / ('pid-' + mode)
         (project / 'main.dyn').write_text('''use "std/process"
-use "std/mem"
+use "heap/mem"
 fn main() { storage: [16384]u8
 arena := mem.arena_from_buffer(storage[..])
 argv: [4][]const u8 = [PYTHON, SCRIPT, "exhaust", PID]

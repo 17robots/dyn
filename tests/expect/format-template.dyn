@@ -1,6 +1,6 @@
 // Templates are ordinary arguments: the compiler checks nothing in them
 // (dyn vet does), and a mismatch prints {?} or {+value} at run time.
-use "std/io"
+use "heap/io"
 
 fn main() {
   io.println("{} and {}", 1)

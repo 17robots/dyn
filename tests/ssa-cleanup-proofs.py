@@ -11,7 +11,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve()
 FUNCTIONS = r'''
-use "std/io"
+use "heap/io"
 extern fn opaque(value:usize) usize
 extern foreign_byte:u8
 extern fn foreign_alignment() usize

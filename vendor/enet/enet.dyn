@@ -1,5 +1,5 @@
-use io "std/io"
-use "std/c"
+use io "heap/io"
+use "heap/c"
 #link("dyn_enet")
 // ENet 1.3.18, configurable reliable channels. Provider owns hosts/packets. Initialize once
 // before creating hosts and deinitialize after destroying all hosts. Hosts and

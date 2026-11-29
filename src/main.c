@@ -546,8 +546,8 @@ static bool harness_discover_and_append(const DynContext *context, DynSources *s
   char *code = NULL;
   size_t len = 0, cap = 0;
   bool ok = strbuf_append(&code, &len, &cap,
-                          "use __dyn_io \"std/io\"\n"
-                          "use __dyn_fmt \"std/fmt\"\n");
+                          "use __dyn_io \"heap/io\"\n"
+                          "use __dyn_fmt \"heap/fmt\"\n");
   if (is_bench)
     ok = ok && strbuf_append(&code, &len, &cap, "use __dyn_time \"std/time\"\n");
   ok = ok && strbuf_append(&code, &len, &cap,

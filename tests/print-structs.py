@@ -10,11 +10,11 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "std/fmt"
-use "std/html"
-use "std/io"
-use "std/strings"
-use "std/mem"
+SOURCE = '''use "heap/fmt"
+use "heap/html"
+use "heap/io"
+use "heap/strings"
+use "heap/mem"
 
 struct Vec2 { x: f64, y: f64 }
 enum Op { Add, Sub }
@@ -69,7 +69,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-print-structs-') as temporary:
         result = subprocess.run([*emulator, str(program)], capture_output=True, text=True, timeout=60)
         assert result.returncode == 0 and result.stdout == EXPECTED, (name, result)
     (work / 'bad').mkdir()
-    (work / 'bad' / 'main.dyn').write_text('use "std/io"\n\nfn main() {\n  io.println("{} {}", 1)\n  io.println("{}", 1, 2)\n}\n')
+    (work / 'bad' / 'main.dyn').write_text('use "heap/io"\n\nfn main() {\n  io.println("{} {}", 1)\n  io.println("{}", 1, 2)\n}\n')
     vetted = subprocess.run([DYN, 'vet', str(work / 'bad')], capture_output=True, text=True, timeout=60)
     assert vetted.returncode != 0, vetted
     assert 'format template has 2 {} but the call passes 1 value\n' in vetted.stderr, vetted.stderr

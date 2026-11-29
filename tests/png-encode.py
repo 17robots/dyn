@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""std/image/png encoder: every level and the small-arena fallback write PNGs
+"""heap/image/png encoder: every level and the small-arena fallback write PNGs
 that an independent decoder (zlib and the RFC 2083 filters, here) reads back
 to the same pixels, with valid chunk CRCs and zlib headers; compressed levels
 are smaller than the raw rows, and level 0 stores them."""

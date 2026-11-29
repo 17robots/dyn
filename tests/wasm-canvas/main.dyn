@@ -1,4 +1,4 @@
-use mem "std/mem"
+use mem "heap/mem"
 
 // Storage belongs to this Wasm instance, not a temporary function stack.
 backing: [65536]u8

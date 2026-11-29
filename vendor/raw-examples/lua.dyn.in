@@ -1,8 +1,8 @@
-use "std/mem"
-use "std/c"
-use "std/strings"
-use "std/bytes"
-use "std/io"
+use "heap/mem"
+use "heap/c"
+use "heap/strings"
+use "core/bytes"
+use "heap/io"
 use lua "vendor/lua/raw"
 
 fn main() {

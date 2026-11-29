@@ -11,7 +11,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = '''use "std/fs"
-use "std/io"
+use "heap/io"
 use "std/net"
 
 struct Pool { size: i32 }

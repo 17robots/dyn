@@ -9,16 +9,16 @@ import subprocess
 import tempfile
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
-SOURCE=r'''use io "std/io"
+SOURCE=r'''use io "heap/io"
 use ft "vendor/freetype"
 use hb "vendor/harfbuzz"
 use dynlib "std/dynlib"
 use fs "std/fs"
-use mem "std/mem"
-use binary "std/encoding/binary"
-use ui "std/ui"
-use software "std/ui/software"
-use errors "std/io"
+use mem "heap/mem"
+use binary "core/encoding/binary"
+use ui "heap/ui"
+use software "heap/ui/software"
+use errors "heap/io"
 // The kinds of failure these fixtures meet; Ok when a call worked.
 enum Kind { Ok, NotFound, PermissionDenied, AlreadyExists, InvalidInput, WouldBlock, Interrupted, Unsupported, Capacity, System }
 fn kind_of(err: io.IoErr) Kind {

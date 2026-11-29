@@ -1,7 +1,7 @@
 // Argon2id at OWASP's first setting, 20 hashes.
-use "std/crypto/password"
-use "std/io"
-use "std/mem"
+use "core/crypto/password"
+use "heap/io"
+use "heap/mem"
 
 fn main() {
   arena := mem.arena_alloc(64 * mem.MiB)

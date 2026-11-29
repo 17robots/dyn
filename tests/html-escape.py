@@ -44,9 +44,9 @@ for source in inputs:
     cases.append(f'  Case{{ start: {offset}, length: {len(source)}, limit: {len(full) + 2} }}')
     offset += len(source)
 size = max(max(len(oracle(source, 100000)[0]) + 2, 6 * len(source) + 2) for source in inputs) + 3
-SOURCE = f'''use fmt "std/fmt"
-use html "std/html"
-use io "std/io"
+SOURCE = f'''use fmt "heap/fmt"
+use html "heap/html"
+use io "heap/io"
 struct Case {{ start: usize, length: usize, limit: usize }}
 const backing: [{len(backing)}]u8 = [{','.join(map(str, backing))}]
 const cases: [{len(cases)}]Case = [

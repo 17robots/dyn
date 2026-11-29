@@ -1,0 +1,363 @@
+use parse "core/parse"
+use io "heap/io"
+use mem "heap/mem"
+use deflate "heap/compress/deflate"
+use hashing "core/hash"
+use binary "core/encoding/binary"
+use image "core/image"
+
+// Decoding fails with Invalid for malformed data, at its offset when known, and
+// TooLarge for an impossible size or data past the codec's working limits.
+// Encoding fails with InvalidInput or Capacity.
+
+// The header's description of the image, without decoding it.
+pub fn inspect(source: []const u8) image.Info!parse.ParseErr {
+  info := inspect_info(source)
+  if info.width == 0 { fail parse.ParseErr.Invalid(0) }
+  return info
+}
+
+fn chunk_type(source: []const u8, at: usize, a: u8, b: u8, c: u8, d: u8) bool {
+  return source[at] == a && source[at + 1] == b && source[at + 2] == c && source[at + 3] == d
+}
+
+fn inspect_info(source: []const u8) image.Info {
+  if source.len < 33 || source[0] != 137 || source[1] != 80 || source[2] != 78 || source[3] != 71 ||
+    source[4] != 13 || source[5] != 10 || source[6] != 26 || source[7] != 10 || binary.load_u32_be(source[8..]) != 13 ||
+    !chunk_type(source, 12, 'I', 'H', 'D', 'R') {
+    return image.Info{}
+  }
+  width := binary.load_u32_be(source[16..])
+  height := binary.load_u32_be(source[20..])
+  color := source[25]
+  channels: u8 = 0
+  if color == 0 {
+    channels = 1
+  } else if color == 4 {
+    channels = 2
+  } else if color == 2 {
+    channels = 3
+  } else if color == 6 {
+    channels = 4
+  }
+  if width == 0 || height == 0 || channels == 0 || source[24] != 8 || source[26] != 0 || source[27] != 0 || source[28] != 0 {
+    return image.Info{}
+  }
+  return image.Info{ width: width, height: height, channels: channels }
+}
+
+fn paeth(a: u8, b: u8, c: u8) u8 {
+  ai: i32 = a
+  bi: i32 = b
+  ci: i32 = c
+  p := ai + bi - ci
+  pa := p - ai
+  if pa < 0 {
+    pa = -pa
+  }
+  pb := p - bi
+  if pb < 0 {
+    pb = -pb
+  }
+  pc := p - ci
+  if pc < 0 {
+    pc = -pc
+  }
+  if pa <= pb && pa <= pc { return a }
+  if pb <= pc { return b }
+  return c
+}
+
+fn add_byte(value: u8, predictor: u8) u8 {
+  total: u16 = #cast(u16, value) + #cast(u16, predictor)
+  return #cast(u8, total)
+}
+
+// The byte filter predicts from: left, above and upper left are 0 off the image.
+fn predict(filter: u8, left: u8, above: u8, upper_left: u8) u8 {
+  if filter == 1 { return left }
+  if filter == 2 { return above }
+  if filter == 3 { return #cast(u8, ((#cast(u16, left) + #cast(u16, above)) / 2)) }
+  if filter == 4 { return paeth(left, above, upper_left) }
+  return 0
+}
+
+fn magnitude(value: u8) u32 {
+  if value < 128 { return value }
+  return 256 - #cast(u32, value)
+}
+
+// The filter for row, previous being the row above (zeros for the first):
+// the one whose bytes, read as signed, sum smallest in magnitude, as libpng
+// chooses. Pixels left of the image are zeros.
+fn choose_filter(row: []const u8, previous: []const u8, channels: usize) u8 {
+  none: u64 = 0
+  sub: u64 = 0
+  up: u64 = 0
+  average: u64 = 0
+  predicted: u64 = 0
+  for x in 0..channels {
+    value := row[x]
+    above := previous[x]
+    none += magnitude(value)
+    up += magnitude(#wrapping(value - above))
+    average += magnitude(#wrapping(value - above / 2))
+  }
+  sub = none
+  predicted = up
+  for x in channels..row.len {
+    value := row[x]
+    left := row[x - channels]
+    above := previous[x]
+    none += magnitude(value)
+    sub += magnitude(#wrapping(value - left))
+    up += magnitude(#wrapping(value - above))
+    average += magnitude(#wrapping(value - #cast(u8, ((#cast(u16, left) + #cast(u16, above)) / 2))))
+    predicted += magnitude(#wrapping(value - paeth(left, above, previous[x - channels])))
+  }
+  costs: [5]u64 = [none, sub, up, average, predicted]
+  best: u8 = 0
+  for filter in 1..5 {
+    if costs[filter] < costs[best] {
+      best = #cast(u8, filter)
+    }
+  }
+  return best
+}
+
+// Writes row through filter into output, previous being the row above.
+fn filter_row(output: []u8, row: []const u8, previous: []const u8, channels: usize, filter: u8) {
+  for x in 0..row.len {
+    left: u8 = 0
+    upper_left: u8 = 0
+    if x >= channels {
+      left = row[x - channels]
+      upper_left = previous[x - channels]
+    }
+    output[x] = #wrapping(row[x] - predict(filter, left, previous[x], upper_left))
+  }
+}
+
+// Decodes non-interlaced 8-bit grayscale, grayscale-alpha, RGB, and RGBA PNG
+// into pixels, with room in compressed for every IDAT byte and scanlines for
+// the filtered rows.
+fn decode_into(info: image.Info, pixels: []u8, compressed: []u8, scanlines: []u8, source: []const u8) !parse.ParseErr {
+  row_size := #cast(usize, info.width) * #cast(usize, info.channels)
+  scanline_size := (row_size + 1) * info.height
+  at: usize = 8
+  compressed_used: usize = 0
+  ended := false
+  for at + 12 <= source.len {
+    length := #cast(usize, binary.load_u32_be(source[at..]))
+    type_at := at + 4
+    data_at := at + 8
+    if length > source.len - data_at - 4 { fail parse.ParseErr.Invalid(at) }
+    if hashing.crc32(source[type_at..data_at + length]) != binary.load_u32_be(source[data_at + length..]) {
+      fail parse.ParseErr.Invalid(data_at + length)
+    }
+    if chunk_type(source, type_at, 'I', 'D', 'A', 'T') {
+      if length > compressed.len - compressed_used { fail parse.ParseErr.TooLarge(0) }
+      for i in 0..length {
+        compressed[compressed_used + i] = source[data_at + i]
+      }
+      compressed_used += length
+    } else if chunk_type(source, type_at, 'I', 'E', 'N', 'D') {
+      ended = true
+      break
+    }
+    at = data_at + length + 4
+  }
+  if !ended || compressed_used < 6 { fail parse.ParseErr.Invalid(0) }
+  cmf := compressed[0]
+  flg := compressed[1]
+  header_value: usize = #cast(usize, cmf) * 256 + #cast(usize, flg)
+  if (cmf & 15) != 8 || (cmf >> 4) > 7 || header_value % 31 != 0 || (flg & 32) != 0 {
+    fail parse.ParseErr.Invalid(0)
+  }
+  inflater := deflate.InflateState{}
+  inflated := deflate.resume(&inflater, scanlines[..scanline_size], compressed[2..compressed_used - 4])
+  if !inflated.done || inflated.written != scanline_size ||
+    hashing.adler32(scanlines[..scanline_size]) != binary.load_u32_be(compressed[compressed_used - 4..]) {
+    fail parse.ParseErr.Invalid(0)
+  }
+  y: usize = 0
+  for y < info.height {
+    filter := scanlines[y * (row_size + 1)]
+    if filter > 4 { fail parse.ParseErr.Invalid(0) }
+    for x in 0..row_size {
+      raw := scanlines[y * (row_size + 1) + 1 + x]
+      left: u8 = 0
+      above: u8 = 0
+      upper_left: u8 = 0
+      channels := #cast(usize, info.channels)
+      if x >= channels {
+        left = pixels[y * row_size + x - channels]
+      }
+      if y > 0 {
+        above = pixels[(y - 1) * row_size + x]
+      }
+      if y > 0 && x >= channels {
+        upper_left = pixels[(y - 1) * row_size + x - channels]
+      }
+      pixels[y * row_size + x] = add_byte(raw, predict(filter, left, above, upper_left))
+    }
+    y += 1
+  }
+}
+
+// Fills in the length and CRC of the chunk at at, whose type and length bytes
+// of data are already in place; the offset after it.
+fn finish_chunk(destination: []u8, at: usize, length: usize) usize {
+  binary.store_u32_be(destination[at..], #cast(u32, length))
+  end := at + 8 + length
+  binary.store_u32_be(destination[end..], hashing.crc32(destination[at + 4..end]))
+  return end + 4
+}
+
+fn put_type(destination: []u8, at: usize, kind: []const u8) {
+  for i in 0..4 {
+    destination[at + 4 + i] = kind[i]
+  }
+}
+
+// Bytes of PNG around the deflate stream: signature, IHDR, the IDAT chunk
+// and its zlib header and Adler-32, and IEND.
+const Overhead: usize = 63
+
+// Encodes tightly packed 8-bit grayscale, grayscale-alpha, RGB, or RGBA
+// pixels into destination, which holds Overhead bytes plus
+// deflate.deflate_bound of the filtered rows; scanlines holds those rows and
+// zeros is a row of zero bytes. The rows are compressed at level (1-9), or
+// without an encoder stored unfiltered and uncompressed.
+fn encode_into(destination: []u8, scanlines: []u8, zeros: []const u8, encoder: *deflate.Encoder, level: u8,
+  pixels: []const u8, width: usize, height: usize, channels: u8) []u8!io.IoErr {
+  row_size := #cast(usize, width) * #cast(usize, channels)
+  scanline_size := (row_size + 1) * height
+  for y in 0..height {
+    scanline_at := y * (row_size + 1)
+    row := pixels[y * row_size..(y + 1) * row_size]
+    output := scanlines[scanline_at + 1..scanline_at + 1 + row_size]
+    if encoder == nil {
+      scanlines[scanline_at] = 0
+      for x in 0..row_size {
+        output[x] = row[x]
+      }
+      continue
+    }
+    previous := zeros
+    if y > 0 {
+      previous = pixels[(y - 1) * row_size..y * row_size]
+    }
+    filter := choose_filter(row, previous, channels)
+    scanlines[scanline_at] = filter
+    filter_row(output, row, previous, channels, filter)
+  }
+  signature: [8]u8 = [137, 80, 78, 71, 13, 10, 26, 10]
+  for i in 0..8 {
+    destination[i] = signature[i]
+  }
+  put_type(destination, 8, "IHDR")
+  binary.store_u32_be(destination[16..], #cast(u32, width))
+  binary.store_u32_be(destination[20..], #cast(u32, height))
+  destination[24] = 8
+  color: [4]u8 = [0, 4, 2, 6]
+  destination[25] = color[channels - 1]
+  destination[26] = 0
+  destination[27] = 0
+  destination[28] = 0
+  at := finish_chunk(destination, 8, 13)
+  // IDAT: a zlib stream (RFC 1950), whose header names the level as zlib
+  // does: fastest, fast, default or best.
+  put_type(destination, at, "IDAT")
+  destination[at + 8] = 0x78
+  room := destination[at + 10..destination.len - 20]
+  written: usize = 0
+  if encoder != nil {
+    destination[at + 9] = 0x01
+    if level >= 7 {
+      destination[at + 9] = 0xda
+    } else if level == 6 {
+      destination[at + 9] = 0x9c
+    } else if level >= 2 {
+      destination[at + 9] = 0x5e
+    }
+    stream := deflate.deflate(room, scanlines[..scanline_size], level, encoder) catch { fail .Capacity }
+    written = stream.len
+  } else {
+    destination[at + 9] = 0x01
+    stored := deflate.deflate_stored_chunk(room, scanlines[..scanline_size], true)
+    if !stored.done { fail .Capacity }
+    written = stored.written
+  }
+  zlib_size := written + 6
+  // PNG stores the IDAT length in a u32.
+  if zlib_size > 4294967295 { fail .Capacity }
+  binary.store_u32_be(destination[at + 10 + written..], hashing.adler32(scanlines[..scanline_size]))
+  at = finish_chunk(destination, at, zlib_size)
+  put_type(destination, at, "IEND")
+  at = finish_chunk(destination, at, 0)
+  return destination[..at]
+}
+
+// Decodes non-interlaced 8-bit grayscale, grayscale-alpha, RGB, and RGBA PNG.
+// Pixels are in arena; failure pushes nothing.
+pub fn decode(arena: *mem.Arena, source: []const u8) image.Image!parse.ParseErr {
+  info := inspect_info(source)
+  if info.width == 0 { fail parse.ParseErr.Invalid(0) }
+  size := image.pixel_bytes(info.width, info.height, info.channels)
+  limit := #max(usize)
+  if size == 0 || size > limit - info.height { fail parse.ParseErr.TooLarge(0) }
+  scan := size + info.height
+  if size > limit - scan || source.len > limit - size - scan { fail parse.ParseErr.TooLarge(0) }
+  mark := mem.arena_mark(arena)
+  errdefer mem.arena_rewind(arena, mark)
+  pixels := mem.push_bytes(arena, size)
+  workspace := mem.arena_mark(arena)
+  compressed := mem.push_bytes(arena, source.len)
+  scanlines := mem.push_bytes(arena, scan)
+  try decode_into(info, pixels, compressed, scanlines, source)
+  mem.arena_rewind(arena, workspace)
+  return image.Image{ info: info, pixels: pixels }
+}
+
+// Encodes tightly packed 8-bit grayscale, grayscale-alpha, RGB, or RGBA pixels
+// into arena, filtered per row and compressed at deflate.DefaultLevel. The
+// deflate workspace (deflate.Encoder, about 330 KiB) is taken from arena and
+// given back; only the output stays. An arena without room for it gets rows
+// stored uncompressed.
+pub fn encode(arena: *mem.Arena, pixels: []const u8, width: usize, height: usize, channels: u8) []u8!io.IoErr {
+  return try encode_level(arena, pixels, width, height, channels, deflate.DefaultLevel)
+}
+
+// encode at a deflate level: 1 is fastest, 9 smallest, and 0 stores the rows
+// uncompressed, needing no workspace. Levels past 9 are 9.
+pub fn encode_level(arena: *mem.Arena, pixels: []const u8, width: usize, height: usize, channels: u8,
+  level: u8) []u8!io.IoErr {
+  if width == 0 || height == 0 || channels < 1 || channels > 4 { fail .InvalidInput }
+  size := image.pixel_bytes(width, height, channels)
+  limit := #max(usize)
+  if size == 0 || size > limit - height { fail .Capacity }
+  if size != pixels.len || width > 2147483647 || height > 2147483647 { fail .InvalidInput }
+  scan := size + height
+  // deflate_bound(scan) without overflow.
+  slack := 5 * (scan / 16383 + 2) + 64
+  if scan > limit - slack - Overhead { fail .Capacity }
+  output := deflate.deflate_bound(scan) + Overhead
+  if scan > limit - output { fail .Capacity }
+  mark := mem.arena_mark(arena)
+  destination := mem.push_bytes(arena, output)
+  scanlines := mem.push_bytes(arena, scan)
+  encoder: *deflate.Encoder
+  zeros := pixels[..0]
+  row_size := size / height
+  if level > 0 && mem.arena_room(arena) >= #sizeof(deflate.Encoder) + 15 + row_size {
+    encoder = mem.push<deflate.Encoder>(arena)
+    zeros = mem.push_array<u8>(arena, row_size)
+  }
+  encoded := encode_into(destination, scanlines, zeros, encoder, level, pixels, width, height, channels) catch err {
+    mem.arena_rewind(arena, mark)
+    fail err
+  }
+  mem.arena_rewind(arena, mark + encoded.len)
+  return encoded
+}

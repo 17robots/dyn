@@ -6,13 +6,13 @@
 //
 // Run: dyn run examples/06-ledger -- examples/06-ledger/expenses.csv
 
-use "std/container/map"
-use "std/encoding/csv"
-use "std/fmt"
+use "heap/container/map"
+use "heap/encoding/csv"
+use "heap/fmt"
 use "std/fs"
-use "std/io"
-use "std/math"
-use "std/mem"
+use "heap/io"
+use "core/math"
+use "heap/mem"
 use "std/process"
 
 const Columns := 4

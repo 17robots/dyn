@@ -1,13 +1,13 @@
 // argon2-results PASSWORD SALT M T P LENGTH: prints the PHC string, then
 // verifies it. "rfc" prints the RFC 9106 5.3 tag; "blake2b LENGTH KEY TEXT"
 // prints a BLAKE2b digest in hex.
-use "std/bytes"
-use "std/crypto/blake2b"
-use "std/crypto/password"
-use "std/encoding/hex"
-use "std/io"
-use "std/mem"
-use "std/parse"
+use "core/bytes"
+use "core/crypto/blake2b"
+use "core/crypto/password"
+use "heap/encoding/hex"
+use "heap/io"
+use "heap/mem"
+use "core/parse"
 use "std/process"
 
 fn number(text: []const u8) u32 {

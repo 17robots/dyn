@@ -45,8 +45,8 @@ def face(family, style='Regular', weight=400, italic=False, mono=False):
     return u32(65536) + u16(len(tables)) + bytes(6) + directory + body
 
 SOURCE = r'''use system "std/font/system"
-use mem "std/mem"
-use bytes "std/bytes"
+use mem "heap/mem"
+use bytes "core/bytes"
 fn check(ok: bool, label: []const u8) { if !ok { #panic(label) } }
 fn main() {
   arena := mem.arena_alloc(0)
@@ -75,7 +75,7 @@ fn main() {
   check(bytes.equal(regular.family, "Test 😀"), "check 59")
 }'''
 SCAN_SOURCE = r'''use system "std/font/system"
-use mem "std/mem"
+use mem "heap/mem"
 fn check(ok: bool) { if !ok { #panic("font scan contract") } }
 fn main() {
   arena := mem.arena_alloc(0)

@@ -184,9 +184,7 @@ static char *resolve_checked(Resolver *r, const char *current, const char *path,
                              bool *oom) {
   if (!path || !*path)
     return NULL;
-  if (!strncmp(path, "std/", 4))
-    return dyn_sdk_resolve(path, oom);
-  if (!strncmp(path, "vendor/", 7))
+  if (dyn_sdk_path(path))
     return dyn_sdk_resolve(path, oom);
   const char *slash = strchr(path, '/');
   size_t first = slash ? (size_t)(slash - path) : strlen(path);
@@ -624,9 +622,9 @@ bool dyn_module_gone(const char *path, char *message, size_t capacity) {
     snprintf(message, capacity, "was removed: %s", hint[0] ? hint : "nothing replaces it");
   return true;
 }
-/* Whether directory is the SDK module path (std/mem, vendor/sqlite): a
-   checkout keeps that path, while an installed SDK keeps std modules in
-   share/dyn/mem, so the module also resolves the way `use` resolves it. */
+/* Whether directory is the SDK module path (heap/mem, vendor/sqlite). The
+   directory ends with that path in a checkout and in an installed SDK, and
+   the module also resolves the way `use` resolves it. */
 static bool api_module_is(const char *directory, const char *path) {
   size_t length = strlen(directory), module = strlen(path);
   if (length >= module && !strcmp(directory + length - module, path) &&
@@ -1057,11 +1055,11 @@ static int visit(Resolver *r, const char *directory,
               result = 2;
             free(pseudo);
           } else {
-          if (!strncmp(path, "std/", 4) || !strncmp(path, "vendor/", 7))
+          if (dyn_sdk_path(path))
             snprintf(message, sizeof(message),
                      "module '%s' not found in the selected Dyn SDK; install a "
                      "matching SDK or set DYN_SDK to the SDK root containing "
-                     "std/ and vendor/", path);
+                     "core/, heap/, std/ and vendor/", path);
           else
             snprintf(message, sizeof(message),
                      "import '%s' does not resolve inside project root", path);

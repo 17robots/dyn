@@ -1,7 +1,7 @@
 #target(kernel: windows)
-use io "std/io"
-use utf8 "std/unicode/utf8"
-use utf16 "std/unicode/utf16"
+use io "heap/io"
+use utf8 "core/unicode/utf8"
+use utf16 "core/unicode/utf16"
 
 extern fn find_first "dyn_fs_find_first"(pattern: *const u16, data: *u8) rawptr
 extern fn find_next "dyn_fs_find_next"(handle: rawptr, data: *u8) i32

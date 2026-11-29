@@ -7,13 +7,13 @@
 //
 // Run: dyn run examples/05-calc < examples/05-calc/input.txt
 
-use "std/bufio"
-use "std/container/map"
-use "std/io"
-use "std/math"
-use "std/mem"
-use "std/strings"
-use "std/bytes"
+use "heap/bufio"
+use "heap/container/map"
+use "heap/io"
+use "core/math"
+use "heap/mem"
+use "heap/strings"
+use "core/bytes"
 
 // Prints the line with a caret under offset.
 fn point_at(offset: usize, message: []const u8) {

@@ -1,7 +1,7 @@
-use "std/bufio"
-use "std/bytes"
+use "heap/bufio"
+use "core/bytes"
 use "std/fs"
-use "std/io"
+use "heap/io"
 
 // Newline characters in path, read a buffer at a time.
 fn count(path: []const u8) usize!io.IoErr {

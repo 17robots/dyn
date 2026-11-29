@@ -34,7 +34,7 @@ TARGETS = (
 )
 
 DYN_SOURCE = r'''
-use "std/io"
+use "heap/io"
 g8: i8
 g16: u16
 g32: i32

@@ -1,6 +1,6 @@
 // PBKDF2-HMAC-SHA256, 50 derivations of 20000 iterations.
-use "std/crypto/password"
-use "std/io"
+use "core/crypto/password"
+use "heap/io"
 
 fn main() {
   derived: [32]u8

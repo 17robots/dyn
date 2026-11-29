@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""std/math/big against Python integers: arithmetic, truncated division, shifts, bases, bytes, power_mod, gcd."""
+"""heap/math/big against Python integers: arithmetic, truncated division, shifts, bases, bytes, power_mod, gcd."""
 import os
 from pathlib import Path
 import random
@@ -53,12 +53,12 @@ for a, b in cases:
     exponent = abs(a) % 4096
     out += [pow(a, exponent, modulus) if modulus > 0 else 'none']
     expected.append(' '.join(str(x) for x in out))
-SOURCE = '''use big "std/math/big"
-use parse "std/parse"
-use io "std/io"
-use mem "std/mem"
-use "std/slice"
-use bytes "std/bytes"
+SOURCE = '''use big "heap/math/big"
+use parse "core/parse"
+use io "heap/io"
+use mem "heap/mem"
+use "core/slice"
+use bytes "core/bytes"
 
 const data: []const u8 = #load("cases.txt")
 

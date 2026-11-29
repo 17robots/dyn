@@ -25,7 +25,7 @@ checks = ''.join(f'''  for round in 0..3 {{
     total += value{size}.bytes[{size} - 1]
   }}
 ''' for size in SIZES)
-SOURCE = f'''use "std/io"
+SOURCE = f'''use "heap/io"
 
 {structs}
 fn main() {{

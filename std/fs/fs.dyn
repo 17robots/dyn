@@ -1,5 +1,5 @@
-use memory "std/mem"
-use io "std/io"
+use memory "heap/mem"
+use io "heap/io"
 // Files and directories. Every call that can fail returns T!io.IoErr.
 //
 // A file handle is a plain value: copy it freely, and close it once. Closing

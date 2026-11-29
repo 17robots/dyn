@@ -1,5 +1,5 @@
 use "std/fs"
-use "std/io"
+use "heap/io"
 use "std/process"
 
 // Appends every byte of path to output, a buffer at a time.

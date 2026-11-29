@@ -1,7 +1,7 @@
 // Prints thread.cpu_count().
-use "std/fmt"
-use "std/io"
-use "std/mem"
+use "heap/fmt"
+use "heap/io"
+use "heap/mem"
 use "std/thread"
 
 fn main() {

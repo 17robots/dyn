@@ -71,7 +71,7 @@ fn main() {
   if pair[1].a != 5 || pair[1].d != 8 { #panic("snapshot alias") }
 }
 """,
-    'wide-memory': '''use "std/io"
+    'wide-memory': '''use "heap/io"
 big: i64 = -7234210387
 small: i32 = -5
 bytes: [4]i8 = [-1, 2, -3, 4]
@@ -80,7 +80,7 @@ fn main() {
   io.println("{} {} {} {} {}", big, small, bytes[0] + bytes[2], halves[0], #cast(u64, (-(big + 1))))
 }
 ''',
-    'large-frame': '''use "std/io"
+    'large-frame': '''use "heap/io"
 seed: u8 = initial()
 fn initial() u8 { return 120 }
 fn main() {
@@ -91,7 +91,7 @@ fn main() {
   io.println("{} {} {}", text[0], text[4100], text[5999])
 }
 ''',
-    'struct-values': '''use "std/io"
+    'struct-values': '''use "heap/io"
 struct Mixed { a: i32, b: u8, flag: bool, scale: f64, small: f32, wide: i64 }
 struct Point { x: i64, y: i64 }
 points: [64]Point
@@ -112,7 +112,7 @@ fn main() {
   io.println("{} {} {} {}", partial.a, partial.b, partial.flag, partial.wide)
 }
 ''',
-    'unroll-jam': '''use "std/io"
+    'unroll-jam': '''use "heap/io"
 a: [1024]f64
 b: [1024]f64
 c: [1024]f64
@@ -156,7 +156,7 @@ fn main() {
   io.println("{} {} {}", total, small, c[100])
 }
 ''',
-    'accumulate': '''use "std/io"
+    'accumulate': '''use "heap/io"
 fn fib(n: u64) u64 {
   if n < 2 { return n }
   return fib(n - 1) + fib(n - 2)
@@ -185,7 +185,7 @@ fn main() {
   io.println("{}", grow(4))
 }
 ''',
-    'jump-tables': '''use "std/io"
+    'jump-tables': '''use "heap/io"
 enum Key { Up, Down, Left, Right, Enter, Escape, Tab }
 fn pick(x: i64) i64 {
   case x {
@@ -225,7 +225,7 @@ fn main() {
   io.println("{}", total)
 }
 ''',
-    'stack-arguments': '''use "std/io"
+    'stack-arguments': '''use "heap/io"
 struct Pair { a: i64, b: f64 }
 struct Wide { a: i64, b: i64, c: i64 }
 fn many(a: i64, b: i8, c: i64, d: u16, e: i64, f: i32, g: i64, h: u8, i: i64, j: i8, k: f32, l: f64, m: Pair, n: Wide) f64 {

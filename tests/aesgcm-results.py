@@ -9,7 +9,7 @@ import private_display  # hides the desktop display; see tests/private_display.p
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 import random
-SOURCE=r'''use aead "std/crypto/aesgcm"
+SOURCE=r'''use aead "core/crypto/aesgcm"
 fn seal_ok(output: []u8, tag: []u8, input: []const u8, aad: []const u8, key: []const u8, nonce: []const u8) bool {
  aead.seal(output, tag, input, aad, key, nonce) catch { return false }
  return true
@@ -18,9 +18,9 @@ fn open_ok(output: []u8, input: []const u8, tag: []const u8, aad: []const u8, ke
  aead.open(output, input, tag, aad, key, nonce) catch { return false }
  return true
 }
-use bytes "std/bytes"
-use mem "std/mem"
-use "std/slice"
+use bytes "core/bytes"
+use mem "heap/mem"
+use "core/slice"
 fn check(ok: bool) { if !ok { #panic("native AES-GCM contract") } }
 fn vector(key: []const u8, nonce: []const u8, aad: []const u8, message: []const u8, cipher: []const u8, expected: []const u8) {
  arena := mem.arena_alloc(0)

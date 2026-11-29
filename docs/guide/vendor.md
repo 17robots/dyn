@@ -168,7 +168,7 @@ with AddressSanitizer and UndefinedBehaviorSanitizer.
 
 ## Ownership and lifetimes
 
-Dyn-owned heap storage goes through `std/mem`. Passing an arena for conversion or
+Dyn-owned heap storage goes through `heap/mem`. Passing an arena for conversion or
 output does **not** redirect a native library's internal allocations. No wrapper
 silently installs process-global allocator hooks. These policies describe the
 shipped bindings, not a guarantee that an entire native dependency is heap-free.
@@ -252,7 +252,7 @@ pointers is not made safe by the wrapper. Delete GL objects while context is sti
 current, then destroy context/window. Apple OpenGL is deprecated; this addition
 justs no new macOS graphics support promise.
 
-Dyn-owned heap memory still comes only from `std/mem` arenas. Stack slices work
+Dyn-owned heap memory still comes only from `heap/mem` arenas. Stack slices work
 for LZ4 and PCM output; buffer-backed arenas work for UI/audio contexts. Native
 providers retain their own allocation policies and matching destruction calls.
 Resize uses a private synchronous arena callback; temporary allocations are
@@ -545,7 +545,7 @@ Linux; this native package is separate from the browser FFmpeg integration. Neit
 `vendor/text/layout` combines them with Unicode grapheme/line-break segmentation
 and caller-selected fonts. It returns owned source bytes, visual glyphs, lines
 and source-cluster hit geometry. These modules remain optional and do not change
-`std/text/layout`'s dependency-free Latin layout contract. See the
+`heap/text/layout`'s dependency-free Latin layout contract. See the
 [shaped layout contract](../../vendor/text/layout/README.md).
 
 `vendor/freetype.face_metrics` exposes checked unscaled scalable-face metrics

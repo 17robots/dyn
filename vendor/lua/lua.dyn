@@ -1,4 +1,4 @@
-use io "std/io"
+use io "heap/io"
 #link("lua5.4")
 // Lua 5.4 default ABI (64-bit integers, double numbers). State is provider-owned.
 // No standard libraries are opened automatically. This is not a sandbox.

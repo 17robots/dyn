@@ -12,7 +12,7 @@ ERRORS = {
     # A branch on a constant is still type-checked: folding is not `when`.
     'fn count<K>(key: K) usize {\n  if #typeof(K).kind == TypeKind.Slice {\n    return key.len\n  }\n  return 1\n}\nfn main() {\n  _ = count(4)\n}\n':
         'field access requires struct or struct pointer',
-    'use "std/container/map"\nuse "std/mem"\nstruct P { x: i32 }\nfn main() {\n  m: map.Map<P, i32>\n  map.init(&m, mem.arena_alloc(0))\n}\n':
+    'use "heap/container/map"\nuse "heap/mem"\nstruct P { x: i32 }\nfn main() {\n  m: map.Map<P, i32>\n  map.init(&m, mem.arena_alloc(0))\n}\n':
         'map.init: keys must be integers, enums, bools, pointers or text; use map.init_with for other keys',
     'fn only<K>(key: K) K {\n  #assert(#typeof(K).kind == TypeKind.Integer, "only integers")\n  return key\n}\nfn main() {\n  _ = only(true)\n}\n':
         '#assert failed: only integers',
@@ -59,7 +59,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-language-forms-') as temporary:
     # A panic skips defers: the handler runs, then the panic reports and exits.
     crash = Path(temporary) / 'crash'
     crash.mkdir()
-    (crash / 'main.dyn').write_text('use "std/io"\nuse "std/panic"\n'
+    (crash / 'main.dyn').write_text('use "heap/io"\nuse "core/panic"\n'
         'fn report(message: []const u8) { io.eprintln("report: {}", message) }\n'
         'fn work() {\n  defer io.eprintln("cleanup")\n  #panic("disk full")\n}\n'
         'fn main() {\n  panic.set_handler(report)\n  work()\n}\n')

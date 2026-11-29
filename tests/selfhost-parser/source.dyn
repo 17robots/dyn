@@ -979,7 +979,7 @@ fn src_declaration(p: *Parser) u32 {
     child = src_assert(p)
   } else if !public && (token_is(p, "import") || token_is(p, "package")) &&
     (src_peek(p).kind == TokenKind.Name || src_peek(p).kind == TokenKind.Text) {
-    fail(p, p.token.start, "Dyn imports a module with use, as in use \"std/io\"")
+    fail(p, p.token.start, "Dyn imports a module with use, as in use \"heap/io\"")
   } else if p.token.kind == TokenKind.Name && src_peek(p).kind == TokenKind.End {
     // A dangling declaration name is the offending token, not the empty
     // position after its trailing newline. Editors need a visible range.

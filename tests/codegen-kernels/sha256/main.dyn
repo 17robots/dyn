@@ -1,6 +1,6 @@
 // SHA-256 over 128 MiB in 64 KiB pieces.
-use "std/crypto/sha2"
-use "std/io"
+use "core/crypto/sha2"
+use "heap/io"
 
 fn main() {
   data: [65536]u8

@@ -7,8 +7,8 @@
 // when threads call into C libraries.
 #target(family: unix)
 
-use io "std/io"
-use mem "std/mem"
+use io "heap/io"
+use mem "heap/mem"
 use threading "std/thread"
 
 const MinimumStack: usize = 16384

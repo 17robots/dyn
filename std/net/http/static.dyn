@@ -1,11 +1,11 @@
-use bytes "std/bytes"
-use gzip "std/compress/gzip"
+use bytes "core/bytes"
+use gzip "heap/compress/gzip"
 use files "std/fs"
-use hash "std/hash"
-use io "std/io"
-use mem "std/mem"
-use paths "std/path"
-use sorting "std/sort"
+use hash "core/hash"
+use io "heap/io"
+use mem "heap/mem"
+use paths "heap/path"
+use sorting "core/sort"
 
 // Static files served from memory: each Asset carries its bytes, a gzip
 // copy when that is smaller, a strong ETag and its content type. serve_asset

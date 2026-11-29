@@ -35,7 +35,7 @@ void dyn_race_sync(void) {}
 void dyn_race_read(unsigned long long address, unsigned long long size) { (void)address; (void)size; }
 void dyn_race_write(unsigned long long address, unsigned long long size) { (void)address; (void)size; }
 
-// Raw mechanism only. Arena allocation/reuse policy is implemented in std/mem.
+// Raw mechanism only. Arena allocation/reuse policy is implemented in heap/mem.
 size_t dyn_wasm_grow_pages(size_t pages) {
   return __builtin_wasm_memory_grow(0, pages);
 }

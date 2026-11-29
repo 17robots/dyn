@@ -21,7 +21,7 @@ fn private_callback() {}
 const UnusedCallback: fn() = private_callback
 ''')
     source = project / 'main.dyn'
-    source.write_text('''use "std/mem"
+    source.write_text('''use "heap/mem"
 use "./layout"
 const Later: usize = Base + 1
 const Base: usize = 2

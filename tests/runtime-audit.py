@@ -31,7 +31,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-runtime-audit-') as temporary:
         binary.mkdir(parents=True)
         compiler = binary / 'dyn'
         shutil.copy2(DYN, compiler)
-        shutil.copytree(ROOT / 'std', sdk / 'std')
+        for library in ('core', 'heap', 'std'):
+            shutil.copytree(ROOT / library, sdk / library)
         for name in ('dynrt_start.o', 'dynrt_release.o', 'dynrt_support.o'):
             source = DYN.parent / name
             if not source.exists():

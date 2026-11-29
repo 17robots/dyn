@@ -1,8 +1,8 @@
-// Compresses a file with std/compress/gzip: deflate-encode LEVEL INPUT OUTPUT.
-use "std/compress/gzip"
+// Compresses a file with heap/compress/gzip: deflate-encode LEVEL INPUT OUTPUT.
+use "heap/compress/gzip"
 use "std/fs"
-use "std/io"
-use "std/mem"
+use "heap/io"
+use "heap/mem"
 use "std/process"
 use "std/time"
 

@@ -10,7 +10,7 @@ def run(args,**kwargs):
  p=subprocess.run(list(map(str,args)),capture_output=True,text=True,timeout=120,**kwargs)
  assert p.returncode==0,(args,p.stdout,p.stderr)
  return p
-SOURCE='''use json "std/encoding/json/read"
+SOURCE='''use json "heap/encoding/json/read"
 extern fn oracle() i32
 pub fn prefix(source:[]const u8) usize { return json.test_prefix(source) }
 pub fn floating(source:[]const u8,a,b,c,d,e,f,g,h:f64) f64 {
@@ -50,14 +50,14 @@ int oracle(void){
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-json-prefix-') as tmp:
- w=Path(tmp);sdk=w/'sdk';shutil.copytree(R/'std',sdk/'std')
+ w=Path(tmp);sdk=w/'sdk';[shutil.copytree(R/library,sdk/library) for library in ('core','heap','std')]
  project=w/'project';project.mkdir()
  (w/'oracle.c').write_text(C)
  run([os.environ.get('CC','cc'),'-O2','-ffreestanding','-fno-stack-protector','-c',w/'oracle.c','-o',w/'oracle.o'])
- for variant,relative,import_path in [('compact','std/encoding/json/read/read.dyn','std/encoding/json/read'),('mutable','std/encoding/json/json.dyn','std/encoding/json')]:
+ for variant,relative,import_path in [('compact','heap/encoding/json/read/read.dyn','heap/encoding/json/read'),('mutable','heap/encoding/json/json.dyn','heap/encoding/json')]:
   module=sdk/relative
   with module.open('a') as f:f.write('\npub fn test_prefix(source:[]const u8) usize { return scan.text_prefix(source) }\n')
-  (project/'main.dyn').write_text(SOURCE.replace('std/encoding/json/read',import_path))
+  (project/'main.dyn').write_text(SOURCE.replace('heap/encoding/json/read',import_path))
   for mode in ('ssa','tree'):
    env=dict(os.environ,DYN_SDK=str(sdk),DYN_NO_SSA='0' if mode=='ssa' else '1')
    binary=w/(variant+'-'+mode)

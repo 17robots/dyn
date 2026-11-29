@@ -1,6 +1,6 @@
 // parse.u64_decimal and parse.i64_decimal edges: limits, overflow, offsets.
-use "std/io"
-use "std/parse"
+use "heap/io"
+use "core/parse"
 
 fn check(ok: bool, label: []const u8) {
   if !ok {

@@ -1,8 +1,8 @@
 #target(kernel: linux)
-use mem "std/mem"
-use c "std/c"
-use io "std/io"
-use ui "std/ui"
+use mem "heap/mem"
+use c "heap/c"
+use io "heap/io"
+use ui "heap/ui"
 #link("X11")
 #link("GL")
 // Xlib and GLX are thread-affine. Keep this owner alive until close; do not
@@ -10,7 +10,7 @@ use ui "std/ui"
 pub struct Window {
   display: rawptr, handle: usize, context: rawptr, colormap: usize, close_atom: usize, protocol_atom: usize,
   width: i32, height: i32, input: ui.Input, close_requested: bool,
-  // Desktop input for std/ui/box, reset by each poll; see desktop.dyn.
+  // Desktop input for heap/ui/box, reset by each poll; see desktop.dyn.
   desktop: Desktop,
   events: ordered.Queue, events_enabled: bool, wake_active: bool, wake_descriptor: i32, ordered_pressed: [256]u8,
 }

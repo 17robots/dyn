@@ -7,7 +7,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = os.environ.get('DYN', str(ROOT/'build/dyn'))
-SOURCE = r'''use "std/enums"
+SOURCE = r'''use "core/enums"
 enum(u64) Big { Zero, Top }
 enum(i8) Sign { Zero, Plus }
 extern fn note "note"(value: i32)
@@ -63,11 +63,11 @@ const bytes = require('node:fs').readFileSync(process.argv[1]);
 })().catch(e=>{console.error(e);process.exit(1)});
 '''
 # Release executable pruning retains function IDs, but the inliner rebuilds
-# body/local tables only for live functions. An unused std/io body must never
+# body/local tables only for live functions. An unused heap/io body must never
 # be emitted against those rebuilt tables. Keep an indirect global initializer
 # and callback call live as well, so function/table indices are checked at runtime.
-WASI_SOURCE = r'''use "std/enums"
-use "std/io"
+WASI_SOURCE = r'''use "core/enums"
+use "heap/io"
 struct Point { x: i64, y: i64 }
 points: [32]Point
 fn step(p: Point, d: Point) Point {

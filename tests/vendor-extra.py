@@ -22,8 +22,8 @@ dyn=str(Path(env.get('DYN',BUILD/'dyn-release')).resolve())
 FIXTURES = {
     'stb': r'''use atlas "vendor/stb/rect_pack"
 use image "vendor/stb/image_resize"
-use "std/mem"
-use "std/io"
+use "heap/mem"
+use "heap/io"
 fn resize_fails(scratch: *mem.Arena, source: []const u8, width: usize, destination: []u8, out_width: usize) bool {
   image.resize(scratch, source, width, 2, destination, out_width, out_width, 4, false) catch { return true }
   return false
@@ -94,11 +94,11 @@ fn main() {
     'microui-sdl3': r'''use ui "vendor/microui"
 use sdl "vendor/sdl3"
 use backend "vendor/sdl3/microui"
-use "std/mem"
+use "heap/mem"
 use "std/os/linux"
-use io "std/io"
-use "std/strings"
-use "std/bytes"
+use io "heap/io"
+use "heap/strings"
+use "core/bytes"
 use "std/time"
 fn main() {
   arena := mem.arena_alloc(1024 * 1024)
@@ -169,11 +169,11 @@ fn main() {
 }
 ''',
     'audio-playback': r'''use audio "vendor/miniaudio"
-use "std/mem"
+use "heap/mem"
 use "std/os/linux"
-use io "std/io"
-use "std/strings"
-use "std/bytes"
+use io "heap/io"
+use "heap/strings"
+use "core/bytes"
 use "std/time"
 fn sound_fails(arena: *mem.Arena, engine: rawptr, path: []const u8, buffer: []u8) bool {
   _ = audio.sound_create(arena, engine, path, buffer) catch { return true }
@@ -237,8 +237,8 @@ fn main() {
 }
 ''',
     'lz4': r'''use "vendor/lz4"
-use io "std/io"
-use "std/bytes"
+use io "heap/io"
+use "core/bytes"
 fn rejected(compress: bool, destination: []u8, source: []const u8) bool {
   if compress {
     _ = lz4.compress(destination, source) catch { return true }
@@ -277,9 +277,9 @@ fn main() {
 }
 ''',
     'cgltf': r'''use "vendor/cgltf"
-use io "std/io"
-use "std/bytes"
-use "std/mem"
+use io "heap/io"
+use "core/bytes"
+use "heap/mem"
 use "std/fs"
 use "std/os/linux"
 fn parses(text: []const u8) bool {
@@ -390,7 +390,7 @@ fn main() {
 }
 ''',
     'box2d': r'''use physics "vendor/box2d"
-use "std/io"
+use "heap/io"
 fn stale(body: physics.Body) bool {
   _ = physics.position(body) catch { return true }
   return false
@@ -481,9 +481,9 @@ fn main() {
 }
 ''',
     'microui': r'''use ui "vendor/microui"
-use "std/mem"
-use io "std/io"
-use "std/bytes"
+use "heap/mem"
+use io "heap/io"
+use "core/bytes"
 fn rejected(step: fn(ui.Context) !io.IoErr, context: ui.Context) bool {
   step(context) catch { return true }
   return false
@@ -545,8 +545,8 @@ fn main() {
 ''',
     'enet': r'''use "vendor/enet"
 use "std/time"
-use io "std/io"
-use "std/bytes"
+use io "heap/io"
+use "core/bytes"
 fn client_fails(peers: usize, channels: usize) bool {
   host := enet.client_channels_owned(peers, channels) catch { return true }
   enet.destroy_owned(host)
@@ -636,10 +636,10 @@ fn main() {
 }
 ''',
     'miniaudio': r'''use audio "vendor/miniaudio"
-use "std/mem"
+use "heap/mem"
 use "std/os/linux"
 use "std/fs"
-use "std/io"
+use "heap/io"
 use "std/time"
 fn read_fails(decoder: rawptr, output: []f32) bool {
   _ = audio.decoder_read(decoder, output) catch { return true }
@@ -710,10 +710,10 @@ fn main() {
 }
 ''',
     'sdl3-mixer': r'''use "vendor/sdl3/mixer"
-use "std/mem"
+use "heap/mem"
 use "std/os/linux"
 use "std/fs"
-use "std/io"
+use "heap/io"
 fn generate_fails(engine: mixer.Mixer, samples: []f32) bool {
   _ = mixer.generate(engine, samples) catch { return true }
   return false

@@ -1,5 +1,5 @@
-use io "std/io"
-use "std/mem"
+use io "heap/io"
+use "heap/mem"
 #link("dyn_stb")
 // Integer skyline packing, no rotation. Caller owns rectangles; scratch arena is
 // rewound before return. Inputs must not overlap newly allocated scratch storage.

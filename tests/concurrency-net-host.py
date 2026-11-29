@@ -10,9 +10,9 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT/'build'/('dyn-release.exe' if os.name == 'nt' else 'dyn-release'))).resolve())
 SOURCE = r'''use "std/net"
 use "std/thread"
-use mem "std/mem"
+use mem "heap/mem"
 use "std/sync"
-use "std/bytes"
+use "core/bytes"
 struct Context { listener: net.Listener, ready: sync.AtomicU32, count: sync.AtomicU64 }
 fn worker(shared: *Context) isize {
   for sync.load_u32(&shared.ready) == 0 { thread.yield_now() }

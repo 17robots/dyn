@@ -7,16 +7,16 @@
 //
 // Run: dyn run examples/08-site -- examples/08-site/pages build/site
 
-use "std/bytes"
-use "std/container/array"
+use "core/bytes"
+use "heap/container/array"
 use "std/fs"
-use "std/html"
-use "std/io"
-use "std/mem"
-use "std/path"
+use "heap/html"
+use "heap/io"
+use "heap/mem"
+use "heap/path"
 use "std/process"
-use "std/sort"
-use "std/strings"
+use "core/sort"
+use "heap/strings"
 
 const MaxPageBytes: usize = 1 << 20
 

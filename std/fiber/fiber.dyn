@@ -18,7 +18,7 @@
 // One thread at a time uses this module: the running fiber and the panic
 // hook for isolated fibers are process-wide.
 
-use mem "std/mem"
+use mem "heap/mem"
 use os "std/os/linux"
 
 pub enum State { Suspended, Running, Done, Panicked }

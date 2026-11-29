@@ -1,8 +1,8 @@
 // JSON: build a 1 MiB document, then parse it 60 times.
-use "std/encoding/json"
-use "std/fmt"
-use "std/io"
-use "std/mem"
+use "heap/encoding/json"
+use "heap/fmt"
+use "heap/io"
+use "heap/mem"
 
 fn main() {
   arena := mem.arena_alloc(512 * mem.MiB)

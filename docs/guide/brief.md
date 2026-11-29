@@ -19,10 +19,10 @@ those. A `suggestion:` line is a guess to check by hand.
 
 ```dyn
 use "std/fs"
-use "std/io"
-use "std/mem"
+use "heap/io"
+use "heap/mem"
 use "std/process"
-use "std/strings"
+use "heap/strings"
 
 struct Tally {
   lines: usize,
@@ -65,7 +65,7 @@ fn main() i32 {
 ## Shape
 
 - A directory is a module. Its `.dyn` files share one namespace; `main.dyn`
-  holds `fn main()` or `fn main() i32`. Imports are `use "std/io"` and
+  holds `fn main()` or `fn main() i32`. Imports are `use "heap/io"` and
   every imported name is qualified: `io.println`, `io.IoErr`.
 - One statement per line, no semicolons. `x := value` declares, `x: T`
   declares a zero (or field-default) value. No shadowing: pick a new name.
@@ -87,7 +87,7 @@ fn main() i32 {
   `mem.push<Node>(arena)` names it. Inside a generic, `case T { ... }` picks
   code per type at compile time.
 - `defer` runs at block exit. A panic ends the program; it is for bugs.
-  `panic.assert(condition, "message")` (`std/panic`) checks one at run time,
+  `panic.assert(condition, "message")` (`core/panic`) checks one at run time,
   in every build; `#assert` checks constants at compile time.
 
 ## Failure: `T!E`, `try` and `catch`
@@ -101,7 +101,7 @@ fn main() i32 {
    `continue` or `#panic`. `f() catch fallback` gives a value instead, and a
    void call can `catch {}`.
 3. `case err { .NotFound => { ... } _ => { ... } }` reacts to one kind.
-   `io.IoErr` is the error of `std/io`, `std/fs` and `std/process`;
+   `io.IoErr` is the error of `heap/io`, `std/fs` and `std/process`;
    `io.println("{}", err)` prints its meaning, such as "not found". Name the
    path in your message: the error does not carry it.
 
@@ -125,24 +125,27 @@ overflow: check `fmt.overflowed(&buffer)` once, or let `finish` fail.
   `mem.arena_reset(arena)`.
 - Running out panics. Functions that allocate take the arena first:
   `fs.read_all(arena, path, maximum)`.
-- Growing lists: `std/container/array`; bytes: `std/bytes/builder`.
+- Growing lists: `heap/container/array`; bytes: `heap/bytes/builder`.
 
 ## Where things are
 
-Qualify with the module's last path element: `use "std/encoding/json"` gives
-`json.parse`. `dyn docs MODULE` lists everything in one.
+Qualify with the module's last path element: `use "heap/encoding/json"` gives
+`json.parse`. `dyn docs MODULE` lists everything in one. The first path element
+is the layer: `core/` needs no operating system and no arena, `heap/` takes an
+arena, and `std/` needs an operating system. An old `std/` path of a core or
+heap module is an error that names the new one.
 
 | Module | Use it for |
 | --- | --- |
-| `std/io` | `println`, `eprintln`, `stdin()`, `stdout()`, `read`, `write`, `copy`, `IoErr` |
-| `std/bufio` | `reader(io.stdin(), storage)`, `read_line`, buffered `writer` |
+| `heap/io` | `println`, `eprintln`, `stdin()`, `stdout()`, `read`, `write`, `copy`, `IoErr` |
+| `heap/bufio` | `reader(io.stdin(), storage)`, `read_line`, buffered `writer` |
 | `std/fs` | `open`, `create`, `read`, `write`, `close`, `read_all`, `write_all`, `list`, `remove`, `rename`, `metadata`, `make_directory`, `atomic_begin`/`atomic_commit` |
 | `std/process` | `start().args`, `environment`, `spawn`, `wait` |
-| `std/encoding/json` | `parse`, `get<T>(value, key)`, `is_string`, `is_number`, `writer` |
-| `std/strings` | `format`, `split`, `join`, `trim`, `clone`, `parse` |
-| `std/bytes` | `equal`, `find`, `contains`, `starts_with`, `ends_with`, `count_occurrences` |
-| `std/path` | `join`, `basename`, `extension` |
-| `std/container/array`, `map`, `ring` | `Array<T>` and `Map<K, V>` with `init(&value, arena)`; `ring.init(storage)` |
+| `heap/encoding/json` | `parse`, `get<T>(value, key)`, `is_string`, `is_number`, `writer` |
+| `heap/strings` | `format`, `split`, `join`, `trim`, `clone`, `parse` |
+| `core/bytes` | `equal`, `find`, `contains`, `starts_with`, `ends_with`, `count_occurrences` |
+| `heap/path` | `join`, `basename`, `extension` |
+| `heap/container/array`, `map`, `ring` | `Array<T>` and `Map<K, V>` with `init(&value, arena)`; `ring.init(storage)` |
 | `std/thread`, `std/sync` | `scope`/`scope_spawn`/`scope_join`, `channel<T>`, mutexes |
 
 ## Not X, write Y
@@ -165,6 +168,6 @@ From Go, Rust, Zig and C:
 | `file.close()`, methods | `fs.close(&file)` |
 | `f()?`, `err != nil` | `try f()`, `f() catch err { ... }` |
 | `malloc`, `Box::new`, `allocator.create` | `mem.push(T, arena)` |
-| `Vec<T>`, `ArrayList(T)`, `append` | `items: array.Array<T>`, `array.init(&items, arena)`, `array.push` (`std/container/array`) |
+| `Vec<T>`, `ArrayList(T)`, `append` | `items: array.Array<T>`, `array.init(&items, arena)`, `array.push` (`heap/container/array`) |
 | `fmt.Printf("%d", n)`, `println!("{}", n)` | `io.println("{}", n)` |
-| `import "fmt"`, `@import("std")` | `use "std/fmt"` |
+| `import "fmt"`, `@import("std")` | `use "heap/fmt"` |

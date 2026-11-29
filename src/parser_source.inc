@@ -724,7 +724,7 @@ static uint32_t src_declaration(Parser *p) {
   else if (!public && is(p, "#assert")) child = src_assert(p);
   else if (!public && (is(p, "import") || is(p, "package")) &&
            (src_peek(p).kind == NAME || src_peek(p).kind == STRING)) {
-    fail(p, p->token.start, "Dyn imports a module with use, as in use \"std/io\"");
+    fail(p, p->token.start, "Dyn imports a module with use, as in use \"heap/io\"");
     child = NONE;
   } else if (p->token.kind == NAME && src_peek(p).kind == END) {
     /* A dangling declaration name is the offending token, not the empty

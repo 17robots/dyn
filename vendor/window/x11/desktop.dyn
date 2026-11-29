@@ -1,7 +1,7 @@
 #target(kernel: linux)
-use box "std/ui/box"
-use math "std/math"
-use utf8 "std/unicode/utf8"
+use box "heap/ui/box"
+use math "core/math"
+use utf8 "core/unicode/utf8"
 
 // Text, editing keys, wheel, clipboard, cursors, DPI and event waiting.
 // Typed text uses an X input method when one is available, so dead keys and

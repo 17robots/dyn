@@ -1,6 +1,6 @@
 #target(kernel: windows)
-use io "std/io"
-use utf16 "std/unicode/utf16"
+use io "heap/io"
+use utf16 "core/unicode/utf16"
 use fs "std/fs"
 use win "std/os/windows"
 extern fn argument_command "dyn_arguments_command"() *const u16

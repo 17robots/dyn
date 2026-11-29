@@ -1,5 +1,5 @@
-use mem "std/mem"
-use io "std/io"
+use mem "heap/mem"
+use io "heap/io"
 // Finding a program on the search path, as `which` does.
 
 // What Windows tries when PATHEXT is unset or empty.

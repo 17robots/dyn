@@ -1,4 +1,4 @@
-use "std/io"
+use "heap/io"
 
 text: [1048576]u8
 

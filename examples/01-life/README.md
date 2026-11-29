@@ -13,7 +13,7 @@ The program prints five generations. Compare with [session.txt](session.txt).
 
 ## What it teaches
 
-- **Imports and output.** `use "std/io"` binds the module `io`, and
+- **Imports and output.** `use "heap/io"` binds the module `io`, and
   `io.println("{} alive", n)` fills each `{}` with the next argument.
 - **Constants.** `const Width := 12` is built from a literal, so it adapts to
   whatever integer type each use needs: an array length, a `usize` index.

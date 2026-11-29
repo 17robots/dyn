@@ -101,9 +101,9 @@ def fixture():
     offset=12+16*len(tables);directory=b'';body=b''
     for tag,data in tables.items(): directory+=tag.encode()+u32(0)+u32(offset)+u32(len(data));body+=data;offset+=len(data)
     return u32(0x10000)+u16(len(tables))+b'\0'*6+directory+body
-SOURCE='''use font "std/font"
-use mem "std/mem"
-use parse "std/parse"
+SOURCE='''use font "heap/font"
+use mem "heap/mem"
+use parse "core/parse"
 fn check(ok: bool) { if !ok { #panic("composite contract") } }
 enum Kind { Ok, InvalidInput, Capacity, Unsupported }
 struct Failure { kind: Kind, offset: usize }

@@ -7,9 +7,9 @@
 //
 // Run: dyn run examples/02-wordcount -- examples/02-wordcount/poem.txt
 
-use "std/fmt"
+use "heap/fmt"
 use "std/fs"
-use "std/io"
+use "heap/io"
 use "std/process"
 
 // Counts for one input. Every field starts at zero.

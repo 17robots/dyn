@@ -19,10 +19,10 @@ with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_STORED) as archive:
 data = buffer.getvalue()
 literal = '"' + "".join(f"\\x{byte:02x}" for byte in data) + '"'
 
-SOURCE = r'''use zip "std/archive/zip"
-use io "std/io"
-use mem "std/mem"
-use bytes "std/bytes"
+SOURCE = r'''use zip "heap/archive/zip"
+use io "heap/io"
+use mem "heap/mem"
+use bytes "core/bytes"
 fn check(ok: bool) { if !ok { #panic("zip fixture") } }
 struct Input { source: []const u8, offset: usize, fail: usize, calls: usize, native: isize }
 fn read(data: rawptr, destination: []u8) usize!io.IoErr {
@@ -187,8 +187,8 @@ fn main() {
 }
 '''
 
-ARENA_SOURCE = r'''use zip "std/archive/zip"
-use mem "std/mem"
+ARENA_SOURCE = r'''use zip "heap/archive/zip"
+use mem "heap/mem"
 fn main() {
  storage: [1+mem.ArenaBufferOverhead]u8
  pad := (16-(#cast(usize,&storage[0])&15))&15

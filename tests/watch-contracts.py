@@ -20,8 +20,8 @@ def bounded_descriptors():
 
 SOURCE = r'''use watch "std/fs/watch"
 use fs "std/fs"
-use io "std/io"
-use bytes "std/bytes"
+use io "heap/io"
+use bytes "core/bytes"
 fn require(ok: bool, message: []const u8) { if !ok { #panic(message) } }
 // failed with code (the system's, or 0) when the watcher failed.
 struct Got { value: watch.Event, found: bool, failed: bool, code: isize }

@@ -13,10 +13,10 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 TYPES = [(f'{s}{w}', w, s == 'i') for w in (8, 16, 32, 64) for s in ('i', 'u')]
 TYPES += [('isize', struct.calcsize('P') * 8, True), ('usize', struct.calcsize('P') * 8, False)]
-HEADER = '''use io "std/io"
-use "std/math"
+HEADER = '''use io "heap/io"
+use "core/math"
 use "std/fs"
-use "std/mem"
+use "heap/mem"
 fn require(ok: bool, label: []const u8) { if !ok { #panic(label) } }
 fn read(data: []const u8, cursor: *usize) u64 {
   result: u64 = 0

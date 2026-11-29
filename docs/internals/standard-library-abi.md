@@ -19,7 +19,7 @@ calls, callbacks, and indirect calls. Dyn-only values retain a compiler-private
 ABI. Rebuild every Dyn object/library when upgrading this development compiler;
 do not mix old aggregate signatures with the new lowering. See [compatibility](../guide/stability.md).
 
-`std/c` selects target scalar widths. Struct storage still requires binding-specific
+`heap/c` selects target scalar widths. Struct storage still requires binding-specific
 size/alignment/field-offset tests. Payload enums, slices, strings, `any` and native
 Dyn variadic packs are not C types. Raw function casts do not validate signatures.
 Foreign pointers never imply ownership. See [FFI](../guide/ffi.md).

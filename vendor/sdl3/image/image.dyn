@@ -1,5 +1,5 @@
-use io "std/io"
-use "std/c"
+use io "heap/io"
+use "heap/c"
 use "vendor/sdl3"
 #link("SDL3_image")
 // SDL_image 3.x. The surface is provider-owned; use sdl3.surface_destroy_owned.

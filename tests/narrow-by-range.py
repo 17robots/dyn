@@ -9,7 +9,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "std/io"
+SOURCE = '''use "heap/io"
 
 const Mask := 0x3f
 
@@ -57,7 +57,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-narrow-by-range-') as temporary:
         checked = subprocess.run([DYN, 'check', str(bad)], capture_output=True, text=True, timeout=60)
         assert checked.returncode != 0 and 'mismatch' in checked.stderr, (line, checked.stderr)
     (work / 'casts').mkdir()
-    (work / 'casts' / 'main.dyn').write_text('use "std/io"\n\nfn main() {\n  x: u64 = 300\n'
+    (work / 'casts' / 'main.dyn').write_text('use "heap/io"\n\nfn main() {\n  x: u64 = 300\n'
                                              '  a: u8 = #cast(u8, x & 0xff)\n  b: u8 = #cast(u8, x >> 8)\n'
                                              '  io.println("{} {}", a, b)\n}\n')
     vetted = subprocess.run([DYN, 'vet', str(work / 'casts')], capture_output=True, text=True, timeout=60)

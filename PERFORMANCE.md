@@ -25,7 +25,7 @@ Clang 23.1 `-O2`, Go 1.27, and Zig 0.17 (ReleaseFast / ReleaseSafe), seconds:
 | points | 0.010 | 0.009 | 0.012 | 0.013 | 0.010 | 0.009 |
 | sieve | 0.123 | 0.114 | 0.113 | 0.132 | 0.106 | 0.109 |
 
-`std/sort` now uses pattern-defeating branchless cyclic Lomuto partitioning
+`core/sort` now uses pattern-defeating branchless cyclic Lomuto partitioning
 (`pdqsort` with Tukey's ninther pivot selection), optimal branchless sorting
 networks (`sort2`–`sort8`), and a branchless split-loop bidirectional merge
 for slices of 9–16 elements. Extended `sort` drops from 11.06 ms to 2.86–3.04 ms
@@ -133,15 +133,15 @@ safety):
   panic, so `dyn_panic` calls `dyn_unwind_begin` directly (preserving
   `panic.set_handler` and stderr reporting) instead of pulling `dyn_trace_capture`,
   `trace_walk`, and `unwind_slot` into every release binary.
-- **Stack-buffered scalar formatting in `std/io/io.dyn`**: `print_value` formats
+- **Stack-buffered scalar formatting in `heap/io/io.dyn`**: `print_value` formats
   scalar integers and floats into a 64-byte stack buffer via `fmt.buffer`,
-  dropping the `std/mem` arena dependency from programs that only print scalars.
+  dropping the `heap/mem` arena dependency from programs that only print scalars.
 - **Whole-program `case any` arm reachability pruning**
   (`src/ir_reachability.inc`, `src/backend/reachability.inc`,
   `src/backend/driver.c`, `src/backend/ssa.inc`): tracks every type converted
   to `any` (including variadic `...any` arguments) across executable builds,
   falling back conservatively to all arms whenever `any` is dereferenced, cast
-  to/from pointer or raw memory (such as `std/reflect`), or crosses a foreign
+  to/from pointer or raw memory (such as `core/reflect`), or crosses a foreign
   boundary; dead `case any` arms (and transitively unreachable formatting/float
   or reflection helpers) are omitted from IR reachability and codegen.
 - **Per-function `.text` section splitting for runtime support objects**

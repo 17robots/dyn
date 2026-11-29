@@ -9,10 +9,10 @@
 //
 // Run: dyn run examples/09-primes --release -- 10000000 8
 
-use "std/io"
-use "std/math"
-use "std/mem"
-use "std/parse"
+use "heap/io"
+use "core/math"
+use "heap/mem"
+use "core/parse"
 use "std/process"
 use "std/sync"
 use "std/thread"

@@ -5,7 +5,7 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 DYN=os.environ.get('DYN',str(ROOT/'build/dyn'))
 source=r'''
-use mem "std/mem"
+use mem "heap/mem"
 arenas: [8]*mem.Arena
 pub fn allocate(slot: usize, size: usize) usize {
   made := mem.arena_alloc(size + mem.ArenaHeader)

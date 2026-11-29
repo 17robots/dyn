@@ -185,7 +185,7 @@ WebAssembly.instantiate(fs.readFileSync(process.argv[1]),{}).then(({instance})=>
   instance.exports.dyn_initialize(); instance.exports.exercise();
 }).catch(e=>{console.error(e);process.exit(1)});''', wasm)
 
-    (module/'main.dyn').write_text('''use io "std/io"
+    (module/'main.dyn').write_text('''use io "heap/io"
 fn fail() { defer { io.println("inner") }
 #panic("inline panic") }
 fn main() { defer { io.println("outer") }

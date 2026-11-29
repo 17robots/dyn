@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""std/container/array behaves the same in debug, release and on AArch64."""
+"""heap/container/array behaves the same in debug, release and on AArch64."""
 import os
 from pathlib import Path
 import shutil
@@ -19,7 +19,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-container-array-') as temporary:
     # push before init names the fix.
     unset = Path(temporary) / 'unset'
     unset.mkdir()
-    (unset / 'main.dyn').write_text('use "std/container/array"\n'
+    (unset / 'main.dyn').write_text('use "heap/container/array"\n'
         'fn main() {\n  a: array.Array<i32>\n  array.push(&a, 2)\n}\n')
     subprocess.run([DYN, 'build', str(unset), '--quiet', '--no-cache', '--output', str(unset / 'program')],
                    check=True, timeout=120)

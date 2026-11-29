@@ -1,5 +1,5 @@
-use "std/container/array"
-use "std/mem"
+use "heap/container/array"
+use "heap/mem"
 
 fn check(ok: bool) {
   if !ok {

@@ -1,5 +1,5 @@
 use av "vendor/ffmpeg/raw"
-use "std/io"
+use "heap/io"
 
 // Minimal real decoder lifecycle. Native buffers are released with FFmpeg calls.
 fn main() {

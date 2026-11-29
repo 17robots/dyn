@@ -9,9 +9,9 @@ import tempfile
 import private_display  # hides the desktop display; see tests/private_display.py
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
-SOURCE=r'''use edit "std/text/edit"
-use mem "std/mem"
-use bytes "std/bytes"
+SOURCE=r'''use edit "heap/text/edit"
+use mem "heap/mem"
+use bytes "core/bytes"
 use events "vendor/window/events"
 fn check(ok: bool, why: []const u8) { if !ok { #panic(why) } }
 // A call's failure as a kind; Ok when it worked.

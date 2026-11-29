@@ -130,7 +130,7 @@ def main():
         number += 1
     if (number - 1) not in roots:
         roots.append(number - 1)
-    main_lines = ['use "std/io"'] + [f'use "m{r}"' for r in roots]
+    main_lines = ['use "heap/io"'] + [f'use "m{r}"' for r in roots]
     main_lines += ['', 'fn main() {', '  t: i64 = 0']
     main_lines += [f'  t += m{r}.run({i})' for i, r in enumerate(roots)]
     main_lines += ['  io.println("{}", t)', '}', '']

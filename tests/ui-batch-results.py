@@ -9,15 +9,15 @@ import private_display  # hides the desktop display; see tests/private_display.p
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = r'''use io "std/io"
+SOURCE = r'''use io "heap/io"
 use window "vendor/window"
 use gl "vendor/opengl"
 use gpu "vendor/ui/opengl"
-use ui "std/ui"
-use box "std/ui/box"
-use software "std/ui/software"
-use mem "std/mem"
-use errors "std/io"
+use ui "heap/ui"
+use box "heap/ui/box"
+use software "heap/ui/software"
+use mem "heap/mem"
+use errors "heap/io"
 // The kinds of failure these fixtures meet; Ok when a call worked.
 enum Kind { Ok, NotFound, PermissionDenied, AlreadyExists, InvalidInput, WouldBlock, Interrupted, Unsupported, Capacity, System }
 fn kind_of(err: io.IoErr) Kind {
@@ -187,10 +187,10 @@ fn main() {
 
 persistent_arena: *mem.Arena
 '''
-CLIPBOARD = r'''use io "std/io"
-use errors "std/io"
+CLIPBOARD = r'''use io "heap/io"
+use errors "heap/io"
 use window "vendor/window"
-use bytes "std/bytes"
+use bytes "core/bytes"
 use time "std/time"
 // The kinds of failure these fixtures meet; Ok when a call worked.
 enum Kind { Ok, NotFound, PermissionDenied, AlreadyExists, InvalidInput, WouldBlock, Interrupted, Unsupported, Capacity, System }

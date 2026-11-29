@@ -1,5 +1,5 @@
 #target(kernel: linux)
-use io "std/io"
+use io "heap/io"
 use "std/os/linux/sys"
 
 const CloseOnExec: usize = 524288

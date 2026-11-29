@@ -9,7 +9,7 @@ from C, Go, Rust or Zig.
 
 ```sh
 dyn guide --brief
-dyn docs std/strings --json > build/strings-declarations.json
+dyn docs heap/strings --json > build/strings-declarations.json
 dyn check app --diagnostics json
 dyn fix app
 dyn build app --output build/app

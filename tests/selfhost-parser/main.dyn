@@ -2,9 +2,9 @@
 // reachable tree in preorder, one "kind start end flags" line per node, or
 // "error offset message" when parsing fails. tests/selfhost-parser.py compares
 // the output with the C parser through tests/selfhost-parser-oracle.c.
-use "std/fmt"
+use "heap/fmt"
 use "std/fs"
-use "std/io"
+use "heap/io"
 use "std/process"
 
 struct Output {

@@ -1,10 +1,10 @@
 #target(kernel: windows)
-use mem "std/mem"
-use io "std/io"
+use mem "heap/mem"
+use io "heap/io"
 use sync "std/sync"
 use process "std/process"
 use dynlib "std/dynlib"
-use utf16 "std/unicode/utf16"
+use utf16 "core/unicode/utf16"
 use win "std/os/windows"
 
 // Windows pseudoconsoles (ConPTY). The child runs suspended until it is in a

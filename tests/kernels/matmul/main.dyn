@@ -1,5 +1,5 @@
-use "std/io"
-use "std/mem"
+use "heap/io"
+use "heap/mem"
 fn mul(a: []f64, b: []f64, c: []f64, n: usize) {
   for i in 0..n {
     for k in 0..n {

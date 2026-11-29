@@ -109,13 +109,13 @@ fn main() {}
     check(project(root, 'load-missing', '''const A: []const u8 = #load("missing.bin")
 fn main() {}
 '''), '#load cannot read file')
-    run(project(root, 'use-list', '''use memory "std/mem", "std/bytes",
-  m "std/math"
+    run(project(root, 'use-list', '''use memory "heap/mem", "core/bytes",
+  m "core/math"
 fn main() {
   if memory.KiB != 1024 || !bytes.equal("a", "a") || m.min(2, 3) != 2 { #panic("imports") }
 }
 '''))
-    check(project(root, 'use-list-duplicate', '''use a "std/mem", a "std/strings"
+    check(project(root, 'use-list-duplicate', '''use a "heap/mem", a "heap/strings"
 fn main() {}
 '''), "duplicate import alias 'a'")
     run(project(root, 'assert-pass', '''#assert(#sizeof(Header) == 12 && #alignof(Header) == 1, "packed header")

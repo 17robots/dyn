@@ -7,14 +7,14 @@ import tempfile
 
 DYN = str(Path(os.environ.get('DYN', './build/dyn-release')).resolve())
 cases = {
-    'bounds': '''use "std/io"
+    'bounds': '''use "heap/io"
 fn checked(index: usize) u8 { values: [1]u8 = [7]
 return values[index] }
 fn main() { defer { io.println("cleanup") }
 _ = checked(2) }''',
     'direct': 'fn main() { #panic("owned panic message") }',
-    'local': '''use "std/io"
-use "std/mem"
+    'local': '''use "heap/io"
+use "heap/mem"
 fn main() {
   owned := mem.arena_alloc(64)
   defer { mem.arena_release(owned)
@@ -23,8 +23,8 @@ fn main() {
   _ = mem.copy(text, "owned panic message")
   #panic(text[..19])
 }''',
-    'caller': '''use "std/io"
-use "std/mem"
+    'caller': '''use "heap/io"
+use "heap/mem"
 fn fail(text: []const u8) { #panic(text) }
 fn main() {
   owned := mem.arena_alloc(64)
@@ -42,7 +42,7 @@ fn cleanup() {
   io.println("nested cleanup call")
 }
 '''
-cases['bounded'] = '''use "std/io"
+cases['bounded'] = '''use "heap/io"
 fn main() {
   text: [6000]u8
   index: usize = 0
@@ -52,7 +52,7 @@ fn main() {
   #panic(text[..])
 }
 '''
-cases['unicode-bound'] = ('use "std/io"\nfn main() { '
+cases['unicode-bound'] = ('use "heap/io"\nfn main() { '
     'defer { io.println("cleanup") }\n#panic("' +
     'x' + '🙂' * 1100 + '") }\n')
 with tempfile.TemporaryDirectory(prefix='dyn-panic-lifetime-') as temporary:

@@ -9,9 +9,9 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = r'''use "std/mem"
-use "std/slice"
-use "std/io"
+SOURCE = r'''use "heap/mem"
+use "core/slice"
+use "heap/io"
 struct Padded { a: u8, b: usize, c: u8 }
 fn expect(ok: bool) { if !ok { #panic("arena zero contract") } }
 fn fill(bytes: []u8) { for *b in bytes { b.* = 171 } }
@@ -126,9 +126,9 @@ def run(work):
             print('PASS arena zero', name, flush=True)
     for failure in ('overflow', 'exhaustion'):
         count = '(~#cast(usize,0))/#sizeof(u64)+1' if failure == 'overflow' else '8'
-        source = '''use mem "std/mem"
-use "std/io"
-use "std/panic"
+        source = '''use mem "heap/mem"
+use "heap/io"
+use "core/panic"
 failure_backing:[mem.ArenaBufferOverhead+16]u8
 failure_arena:*mem.Arena
 fn report(message:[]const u8) {

@@ -127,7 +127,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-formatter-') as temporary:
 
     # Every std, runtime and vendor module stays formatted. Flattening their
     # indentation and reformatting reproduces them exactly, keeping comments.
-    directories = sorted({path.parent for top in ('std', 'runtime', 'vendor')
+    directories = sorted({path.parent for top in ('core', 'heap', 'std', 'runtime', 'vendor')
                           for path in (ROOT / top).rglob('*.dyn')})
     for index, directory in enumerate(directories):
         check = fmt(directory, '--check')

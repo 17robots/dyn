@@ -1,13 +1,13 @@
 # Experimental read-only JSON
 
-`std/encoding/json/read` provides a compact, read-only DOM alongside the mutable
-`std/encoding/json` module. It uses contiguous 16-byte values and owns a copy of
+`heap/encoding/json/read` provides a compact, read-only DOM alongside the mutable
+`heap/encoding/json` module. It uses contiguous 16-byte values and owns a copy of
 the input in the caller's arena. This is an experimental API, not a replacement
 for the existing mutable tree, constructors, or writer.
 
 ```dyn
-use json "std/encoding/json/read"
-use "std/mem"
+use json "heap/encoding/json/read"
+use "heap/mem"
 
 fn main() {
   arena := mem.arena_alloc(mem.MiB)

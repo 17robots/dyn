@@ -1,7 +1,7 @@
 // SSA folds: a subslice of constant length (its constant indexes need no
 // run-time check), a + b + 2 * x * y as one multiply and an LEA, and
 // constants on the left of commutative operators. Debug and release agree.
-use "std/io"
+use "heap/io"
 
 fn window_sum(r: []u64, base: usize) u64 {
   v := r[base..base + 4]

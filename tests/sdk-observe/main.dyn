@@ -1,5 +1,5 @@
-use "std/observe"
-use slots "std/container/slot_map"
+use "core/observe"
+use slots "core/container/slot_map"
 struct Record { generation: u32, name: []const u8 }
 const nil_record: Record = Record{}
 fn expect(ok: bool) { if !ok { #panic("observe contract") } }

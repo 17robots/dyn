@@ -20,7 +20,7 @@ parser.add_argument('--cross', action='store_true', help='cross-link all four na
 options = parser.parse_args()
 SOURCE = r'''use net "std/net"
 use dns "std/net/dns"
-use mem "std/mem"
+use mem "heap/mem"
 use random "std/crypto/random"
 fn require(value: bool, message: []const u8) { if !value { #panic(message) } }
 // NXDOMAIN is NotFound.

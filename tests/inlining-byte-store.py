@@ -10,8 +10,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get('DYN', ROOT / 'build' / 'dyn-release')).resolve()
-SOURCE = r'''use "std/encoding/binary"
-use "std/io"
+SOURCE = r'''use "core/encoding/binary"
+use "heap/io"
 
 fn fill(destination: []u8, words: []const u64) {
   for i in 0..words.len {

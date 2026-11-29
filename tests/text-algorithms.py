@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Platform-neutral text algorithms: std/text/fuzzy scoring and positions,
-std/text/diff line diffs (checked against a reference: every diff applies,
+"""Platform-neutral text algorithms: core/text/fuzzy scoring and positions,
+heap/text/diff line diffs (checked against a reference: every diff applies,
 exact diffs are shortest, the edit bound holds and scratch_bytes is enough),
-std/text/position line/column offsets in bytes, UTF-16 units and code
-points, std/encoding/jsonrpc Content-Length framing, std/net/url file URIs
+core/text/position line/column offsets in bytes, UTF-16 units and code
+points, core/encoding/jsonrpc Content-Length framing, heap/net/url file URIs
 for Posix and Windows paths, and utf8.truncate. Each program checks for
 Linux, macOS and Windows on x86_64 and aarch64, then runs on this host."""
 import os
@@ -102,11 +102,11 @@ for _ in range(300):
 corpus_texts = ',\n  '.join(dyn_string(text) for text, _ in pairs)
 corpus_queries = ',\n  '.join(dyn_string(query) for _, query in pairs)
 
-FUZZY = r'''use fuzzy "std/text/fuzzy"
-use utf8 "std/unicode/utf8"
-use "std/bytes"
-use "std/io"
-use "std/panic"
+FUZZY = r'''use fuzzy "core/text/fuzzy"
+use utf8 "core/unicode/utf8"
+use "core/bytes"
+use "heap/io"
+use "core/panic"
 const Texts: [COUNT]str = [
   TEXTS
 ]
@@ -196,10 +196,10 @@ for _ in range(250):
     new = b''.join(rng.choice([b'a\n', b'b\n', b'c\n', b'\n', b'd\n']) for _ in range(rng.randint(0, 12)))
     cases.append((old, new, rng.choice([0, 1, 2, 3, 5, 8, 100, 100, 100])))
 
-DIFF = r'''use diff "std/text/diff"
-use "std/io"
-use "std/mem"
-use "std/panic"
+DIFF = r'''use diff "heap/text/diff"
+use "heap/io"
+use "heap/mem"
+use "core/panic"
 const Olds: [COUNT]str = [
   OLDS
 ]
@@ -283,8 +283,8 @@ for old, new, bound in cases:
 assert at == len(output)
 assert inexact > 10, inexact
 
-POSITION = r'''use position "std/text/position"
-use "std/panic"
+POSITION = r'''use position "core/text/position"
+use "core/panic"
 fn offset(text: str, line: usize, column: usize, unit: position.Unit) usize {
   return position.offset_from_position(text, position.Position{ line: line, column: column }, unit) catch 9999
 }
@@ -335,10 +335,10 @@ fn main() {
 '''
 run('position', POSITION)
 
-JSONRPC = r'''use jsonrpc "std/encoding/jsonrpc"
-use parse "std/parse"
-use "std/bytes"
-use "std/panic"
+JSONRPC = r'''use jsonrpc "core/encoding/jsonrpc"
+use parse "core/parse"
+use "core/bytes"
+use "core/panic"
 fn failure(decoder: *jsonrpc.Decoder, input: str) parse.ParseErr {
   _ = jsonrpc.decode(decoder, input) catch err { return err }
   #panic("decode should fail")
@@ -419,11 +419,11 @@ fn main() {
 '''
 run('jsonrpc', JSONRPC)
 
-URL = r'''use url "std/net/url"
-use parse "std/parse"
-use "std/bytes"
-use "std/mem"
-use "std/panic"
+URL = r'''use url "heap/net/url"
+use parse "core/parse"
+use "core/bytes"
+use "heap/mem"
+use "core/panic"
 arena: *mem.Arena
 fn uri(path: str, style: url.PathStyle) str {
   return url.file_uri_from_path(arena, path, style) catch { return "!" }

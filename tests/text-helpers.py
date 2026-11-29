@@ -41,19 +41,19 @@ for name, encoded in (('hex', raw.hex().encode()), ('base64', base64.b64encode(r
     for b in bad {{ expect(b == 7, "{name} untouched") }}
   }}''')
 
-SOURCE = '''use json "std/encoding/json"
-use hex "std/encoding/hex"
-use base64 "std/encoding/base64"
-use base32 "std/encoding/base32"
-use cbor "std/encoding/cbor"
-use msgpack "std/encoding/msgpack"
-use protobuf "std/encoding/protobuf"
-use utf8 "std/unicode/utf8"
-use slice "std/slice"
-use parse "std/parse"
-use mem "std/mem"
-use io "std/io"
-use "std/bytes"
+SOURCE = '''use json "heap/encoding/json"
+use hex "heap/encoding/hex"
+use base64 "heap/encoding/base64"
+use base32 "heap/encoding/base32"
+use cbor "heap/encoding/cbor"
+use msgpack "heap/encoding/msgpack"
+use protobuf "heap/encoding/protobuf"
+use utf8 "core/unicode/utf8"
+use slice "core/slice"
+use parse "core/parse"
+use mem "heap/mem"
+use io "heap/io"
+use "core/bytes"
 fn expect(ok: bool, message: []const u8) { if !ok { #panic(message) } }
 fn count_write(data: rawptr, source: []const u8) usize!io.IoErr {
   total := #cast(*usize, data)

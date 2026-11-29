@@ -11,8 +11,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "std/io"
-use "std/mem"
+SOURCE = '''use "heap/io"
+use "heap/mem"
 
 struct Node { kind: u8, flag: bool, text: []const u8, first: *Node, next: *Node, count: u64, weight: u32 }
 

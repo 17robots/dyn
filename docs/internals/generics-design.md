@@ -345,7 +345,7 @@ Phase 1 std and builtins (done):
 - `Allocator`, `#allocator`, `#AllocResult`, `AllocError` and the eight
   `#alloc*` builtins are removed; allocation is arena-only. Migration:
   `docs/migrations/0.1.0-preview.19.md`.
-- `std/mem`, `std/math`, and `std/sort` use type
+- `heap/mem`, `core/math`, and `core/sort` use type
   parameters as listed above.
 - The lifetime checker treats `mem.push*` like the arena pushes, so use
   after `arena_reset` is still an error.

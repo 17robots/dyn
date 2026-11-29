@@ -9,12 +9,12 @@ def run(*args, ok=True, **kwargs):
     return p
 with tempfile.TemporaryDirectory(prefix='dyn-performance-') as directory:
     root = Path(directory); src=root/'src'; src.mkdir()
-    body=['use bytes "std/bytes"', 'use search "std/bytes/search"', 'use t "std/testing"',
-          '''use mem "std/mem"
-use hash "std/container/hash"
-use io "std/io"
-use bufio "std/bufio"
-use builder "std/bytes/builder"
+    body=['use bytes "core/bytes"', 'use search "core/bytes/search"', 'use t "std/testing"',
+          '''use mem "heap/mem"
+use hash "heap/container/hash"
+use io "heap/io"
+use bufio "heap/bufio"
+use builder "heap/bytes/builder"
 struct Sink { calls: usize, used: usize, fail_after: usize, fail: bool, bytes: [64]u8 }
 struct Entry { key: []const u8, hash: u64, hash_next: *Entry, bytes: [1]u8, value: usize }
 const nil_entry: Entry = Entry{}
@@ -140,8 +140,8 @@ fn main() {''']
         # Target isolation must preserve the existing Linux temporary helpers.
         (src/'main.dyn').write_text('''use t "std/testing"
 use fs "std/fs"
-use io "std/io"
-use mem "std/mem"
+use io "heap/io"
+use mem "heap/mem"
 fn main() {
   arena := mem.arena_alloc(0)
   created := t.temporary_directory(arena, "dyn-performance-contract") catch { #panic("temporary directory") }
@@ -169,7 +169,7 @@ fn main() {
         run(DYN,'build',src,'--release',*args,ok=False)
     run(DYN,'build',src,'--opt-level','3',ok=False)
     if platform.system()=='Linux' and platform.machine()=='x86_64':
-        (src/'main.dyn').write_text('use io "std/io"\nfn main() {\n state: u64 = 1729\n for i in 0..1000 {\n state = (state * 48271) % 2147483647\n }\n io.println("{}", state)\n}\n')
+        (src/'main.dyn').write_text('use io "heap/io"\nfn main() {\n state: u64 = 1729\n for i in 0..1000 {\n state = (state * 48271) % 2147483647\n }\n io.println("{}", state)\n}\n')
         profile=root/'sample.prof'; profile.write_text('main:10000:1\n'+''.join(f' {i}: 1000\n' for i in range(1,7)))
         profiled=build('--sample-profile',profile,'--opt-remarks'); run(output)
         assert 'samples from profile' in profiled.stdout + profiled.stderr, profiled.stdout + profiled.stderr

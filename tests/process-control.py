@@ -23,9 +23,9 @@ WINDOWS = os.name == 'nt'
 # helper leaf: prints L and sleeps. helper echo ARGS...: writes each argument
 # followed by NUL.
 HELPER = r'''use process "std/process"
-use io "std/io"
+use io "heap/io"
 use time "std/time"
-use bytes "std/bytes"
+use bytes "core/bytes"
 fn main() {
   program := process.start()
   args := program.args
@@ -50,10 +50,10 @@ fn main() {
 '''
 
 MAIN = r'''use process "std/process"
-use io "std/io"
-use mem "std/mem"
+use io "heap/io"
+use mem "heap/mem"
 use time "std/time"
-use bytes "std/bytes"
+use bytes "core/bytes"
 use event "std/event"
 const Helper: []const u8 = HELPER_PATH
 const Fixture: []const u8 = FIXTURE_PATH

@@ -1,7 +1,7 @@
-use mem "std/mem"
-use io "std/io"
-use utf8 "std/unicode/utf8"
-use utf16 "std/unicode/utf16"
+use mem "heap/mem"
+use io "heap/io"
+use utf8 "core/unicode/utf8"
+use utf16 "core/unicode/utf16"
 // Command-line text: quoting arguments for a POSIX shell and for a Windows
 // command line, and splitting a Windows command line the way the Microsoft
 // C runtime does. The functions work on every target, so code can prepare a

@@ -1,11 +1,11 @@
 // SHA-256, HMAC and PBKDF2 vectors; tests/sha256-hardware.py runs them with
 // and without the CPU's SHA instructions.
-use "std/crypto/hmac"
-use "std/crypto/password"
-use "std/crypto/sha2"
-use "std/encoding/hex"
-use "std/io"
-use "std/mem"
+use "core/crypto/hmac"
+use "core/crypto/password"
+use "core/crypto/sha2"
+use "heap/encoding/hex"
+use "heap/io"
+use "heap/mem"
 
 fn main() {
   arena := mem.arena_alloc(mem.MiB)

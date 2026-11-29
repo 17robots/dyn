@@ -9,7 +9,7 @@ import private_display  # hides the desktop display; see tests/private_display.p
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 import random
-SOURCE=r'''use poly "std/crypto/poly1305"
+SOURCE=r'''use poly "core/crypto/poly1305"
 fn check(ok: bool) { if !ok { #panic("Poly1305 contract") } }
 fn finish_fails(state: *poly.State) bool {
  _ = poly.finish(state) catch { return true }

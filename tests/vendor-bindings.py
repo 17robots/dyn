@@ -93,10 +93,8 @@ void T_get_callback(T_Callback *out) { *out=shift; }
         tools.mkdir(parents=True)
         sdk = location / 'share/dyn' if installed else location
         sdk.mkdir(parents=True, exist_ok=True)
-        if installed:
-            shutil.copytree(ROOT / 'std', sdk, dirs_exist_ok=True)
-        else:
-            shutil.copytree(ROOT / 'std', sdk / 'std')
+        for library in ('core', 'heap', 'std'):
+            shutil.copytree(ROOT / library, sdk / library)
         vendor = sdk / 'vendor'
         vendor.mkdir()
         (vendor / 'providers.json').write_text('{}')
@@ -190,7 +188,7 @@ fn main() {
 }
 '''
     program = re.sub(r'\bT_\w+', lambda match: 'raw.' + match[0], program).replace('verify_layout()', 'raw.verify_layout()')
-    (work / 'main.dyn').write_text('use raw "./module"\nuse "std/c"\n' + program)
+    (work / 'main.dyn').write_text('use raw "./module"\nuse "heap/c"\n' + program)
     for mode in ([], ['--release']):
         run([DYN, 'build', work, '--no-cache', '--output', work / 'test', *mode], env)
         run([work / 'test'], env)

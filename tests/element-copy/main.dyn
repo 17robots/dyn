@@ -1,5 +1,5 @@
-use "std/io"
-use "std/mem"
+use "heap/io"
+use "heap/mem"
 use "std/process"
 
 // Every copy below is the loop mem.copy runs: `for i in 0..n { d[i] = s[i] }`.

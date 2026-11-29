@@ -1,7 +1,7 @@
-use io "std/io"
+use io "heap/io"
 #target(kernel: linux)
-use "std/c"
-use "std/mem"
+use "heap/c"
+use "heap/mem"
 #link("ssl")
 #link("crypto")
 

@@ -1,6 +1,6 @@
 use provider "vendor/openssl/tls"
-use mem "std/mem"
-use io "std/io"
+use mem "heap/mem"
+use io "heap/io"
 pub type Context = provider.Context
 pub type Connection = provider.Connection
 pub type Certificate = provider.Certificate

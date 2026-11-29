@@ -10,9 +10,9 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = r'''use "std/mem"
+SOURCE = r'''use "heap/mem"
 use "std/net"
-use "std/io"
+use "heap/io"
 use "std/net/http"
 use "std/net/http/evented"
 

@@ -33,9 +33,9 @@ for key, suffix in [('PKG_CONFIG_PATH', 'lib/pkgconfig'), ('DYN_LIBRARY_PATH', '
 dyn = str(Path(env.get('DYN', BUILD/'dyn-release')).resolve())
 FIXTURES = {
     'tree-sitter-example': r'''use ts "vendor/tree_sitter"
-use io "std/io"
-use "std/strings"
-use "std/bytes"
+use io "heap/io"
+use "heap/strings"
+use "core/bytes"
 // Grammar is separate from runtime. This example uses the packaged C grammar.
 #link("tree-sitter-c")
 extern fn language "tree_sitter_c"() ts.Language
@@ -76,8 +76,8 @@ fn main() {
 }
 ''',
     'regex-example': r'''use regex "vendor/pcre2"
-use io "std/io"
-use "std/bytes"
+use io "heap/io"
+use "core/bytes"
 fn rejected(pattern: regex.Pattern, data: regex.MatchData, subject: []const u8, start: usize) bool {
   _ = regex.match(pattern, data, subject, start) catch { return true }
   return false
@@ -142,8 +142,8 @@ fn main() {
 }
 ''',
     'lua-example': r'''use "vendor/lua"
-use io "std/io"
-use "std/bytes"
+use io "heap/io"
+use "core/bytes"
 fn executes(state: lua.State, source: []const u8) bool {
   lua.execute(state, source) catch { return false }
   return true
@@ -194,10 +194,10 @@ fn main() {
 }
 ''',
     'archive-example': r'''use "vendor/archive"
-use "std/mem"
+use "heap/mem"
 use "std/fs"
 use "std/os/linux"
-use "std/io"
+use "heap/io"
 fn main() {
   storage := mem.arena_alloc(16 * 1024 * 1024)
   defer {
@@ -232,9 +232,9 @@ fn main() {
 }
 ''',
     'curl-example': r'''use "vendor/curl"
-use "std/mem"
+use "heap/mem"
 use "std/os/linux"
-use "std/io"
+use "heap/io"
 fn main() {
   storage: [65536]u8
   arena := mem.arena_from_buffer(storage[..])
@@ -254,10 +254,10 @@ fn main() {
 ''',
     'sdl3-image-example': r'''use "vendor/sdl3"
 use image "vendor/sdl3/image"
-use "std/mem"
+use "heap/mem"
 use "std/fs"
 use "std/os/linux"
-use "std/io"
+use "heap/io"
 fn decodes(bytes: []const u8) bool {
   surface := image.decode_owned(bytes) catch { return false }
   sdl3.surface_destroy_owned(surface)
@@ -287,9 +287,9 @@ fn main() {
 ''',
     'sdl3-font-example': r'''use "vendor/sdl3"
 use ttf "vendor/sdl3/ttf"
-use "std/mem"
+use "heap/mem"
 use "std/os/linux"
-use "std/io"
+use "heap/io"
 fn opens(file: []const u8, buffer: []u8, points: f32) bool {
   font := ttf.open_owned(file, buffer, points) catch { return false }
   ttf.destroy_owned(font)
@@ -326,12 +326,12 @@ fn main() {
 ''',
     'opengl-example': r'''use "vendor/sdl3"
 use gl "vendor/opengl"
-use "std/mem"
+use "heap/mem"
 use "std/os/linux"
-use io "std/io"
-use "std/strings"
-use "std/bytes"
-use c "std/c"
+use io "heap/io"
+use "heap/strings"
+use "core/bytes"
+use c "heap/c"
 fn shader(api: *gl.Api, kind: u32, source: []const u8) u32 {
   value := api.create_shader(kind)
   if value == 0 {
@@ -579,9 +579,9 @@ fn main() {
 }
 ''',
     'curl-contract': r'''use "vendor/curl"
-use "std/mem"
+use "heap/mem"
 use "std/os/linux"
-use "std/bytes"
+use "core/bytes"
 // Whether a transfer fails; capacity says it failed with Capacity.
 fn get_fails(url: []const u8, url_buffer: []u8, destination: []u8, timeout_ms: i32) bool {
   _ = curl.get_into(url, url_buffer, destination, timeout_ms) catch { return true }
@@ -621,7 +621,7 @@ fn main() {
 use "vendor/sdl3"
 use image "vendor/sdl3/image"
 use ttf "vendor/sdl3/ttf"
-use "std/mem"
+use "heap/mem"
 use "std/os/linux"
 extern fn node_size "oracle_node_size"() usize
 extern fn node_align "oracle_node_align"() usize

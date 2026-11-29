@@ -1,0 +1,427 @@
+// HPACK (RFC 7541), the header compression of HTTP/2.
+//
+// A Decoder keeps the peer's dynamic table in caller storage and decodes one
+// field representation at a time; names and values are written to caller
+// scratch, so they stay valid while the table changes. encode_field writes a
+// field the simple way: a static-table index when one matches, otherwise a
+// literal the peer does not index, Huffman-coded when that is shorter. The
+// encoder never uses a dynamic table, so it needs no state.
+use bytes "core/bytes"
+use parse "core/parse"
+
+// The table size both sides start with (SETTINGS_HEADER_TABLE_SIZE).
+pub const DefaultTableSize: usize = 4096
+// Bytes each entry adds to a table's size besides its name and value.
+pub const EntryOverhead: usize = 32
+pub const StaticCount: usize = 61
+
+pub struct Entry { offset: usize, name_length: usize, value_length: usize }
+
+// Entry bytes live in storage[start..end], oldest first; entries is a ring,
+// oldest at first. size is the RFC 7541 4.1 size; max_size the current limit,
+// at most limit (the size we advertised).
+pub struct Table {
+  storage: []u8,
+  start: usize,
+  end: usize,
+  entries: []Entry,
+  first: usize,
+  count: usize,
+  size: usize,
+  max_size: usize,
+  limit: usize,
+}
+
+pub struct Decoder {
+  table: Table,
+  // A field was decoded since decode_begin: size updates must come first.
+  fields: bool,
+}
+
+// One decoded representation. name and value point into scratch. update is
+// set for a dynamic table size update, which has no field. consumed bytes of
+// the block were read.
+pub struct Field {
+  name: []const u8,
+  value: []const u8,
+  consumed: usize,
+  update: bool,
+  // A never-indexed literal: intermediaries must not compress it.
+  sensitive: bool,
+}
+
+// Storage bounds the table: limit is storage.len bytes, and at most
+// EntryOverhead bytes per entry (see entries_for). Advertise it as
+// SETTINGS_HEADER_TABLE_SIZE; it must be at least DefaultTableSize, which a
+// peer may use before it sees the setting.
+pub fn decoder(storage: []u8, entries: []Entry) Decoder {
+  // An entry takes at least EntryOverhead bytes of size.
+  limit := storage.len
+  if limit > entries.len * EntryOverhead {
+    limit = entries.len * EntryOverhead
+  }
+  size := limit
+  if size > DefaultTableSize {
+    size = DefaultTableSize
+  }
+  table := Table{ storage: storage, entries: entries, max_size: size, limit: limit }
+  return Decoder{ table: table }
+}
+
+// Entries a decoder needs for storage bytes of table.
+pub fn entries_for(storage_size: usize) usize {
+  return storage_size / EntryOverhead
+}
+
+// Starts a header block: a size update is allowed again before its first field.
+pub fn decode_begin(decoder: *Decoder) {
+  decoder.fields = false
+}
+
+// Malformed or truncated input fails with Invalid, a field larger than
+// scratch with TooLarge, at the offending offset in the block.
+fn failed(too_large: bool, offset: usize) parse.ParseErr {
+  if too_large { return parse.ParseErr.TooLarge(offset) }
+  return parse.ParseErr.Invalid(offset)
+}
+
+// An integer with an N-bit prefix as read: consumed bytes of the block, and
+// valid false when the block is truncated or the value too large.
+pub struct Integer { value: usize, consumed: usize, valid: bool }
+
+// Reads an integer with an N-bit prefix (RFC 7541 5.1) at the start of
+// block, at most 2^28 or so. QPACK (RFC 9204 4.1.1) uses the same coding.
+pub fn read_integer(block: []const u8, prefix: u8) Integer {
+  if block.len == 0 { return Integer{} }
+  mask := (#cast(usize, 1) << #cast(usize, prefix)) - 1
+  value := block[0] & mask
+  if value < mask { return Integer{ value: value, consumed: 1, valid: true } }
+  shift: usize = 0
+  at: usize = 1
+  for at < block.len {
+    byte := block[at]
+    at += 1
+    value += (#cast(usize, byte) & 127) << shift
+    shift += 7
+    if (byte & 128) == 0 { return Integer{ value: value, consumed: at, valid: true } }
+    if shift > 21 { return Integer{} }
+  }
+  return Integer{}
+}
+
+// A string literal as read: length bytes written to destination, consumed
+// bytes of the block, and valid false when the block is malformed or
+// truncated or destination too small.
+pub struct Text { length: usize, consumed: usize, valid: bool }
+
+// Reads a string literal (RFC 7541 5.2) whose length has an N-bit prefix,
+// with the Huffman flag just above it, into destination. HPACK uses a 7-bit
+// prefix; QPACK (RFC 9204 4.1.2) also 3, 5 and 7.
+pub fn read_string(block: []const u8, prefix: u8, destination: []u8) Text {
+  if block.len == 0 { return Text{} }
+  huffman := (block[0] & (#cast(u8, 1) << prefix)) != 0
+  length := read_integer(block, prefix)
+  if !length.valid || length.value > block.len - length.consumed { return Text{} }
+  encoded := block[length.consumed..length.consumed + length.value]
+  if !huffman {
+    if encoded.len > destination.len { return Text{} }
+    for i in 0..encoded.len {
+      destination[i] = encoded[i]
+    }
+    return Text{ length: encoded.len, consumed: length.consumed + length.value, valid: true }
+  }
+  decoded := huffman_decode(encoded, destination)
+  if !decoded.valid { return Text{} }
+  return Text{ length: decoded.length, consumed: length.consumed + length.value, valid: true }
+}
+
+pub struct Decoded { length: usize, valid: bool }
+
+// Huffman-decodes source into destination (RFC 7541 5.2): padding must be at
+// most 7 one bits, and EOS never appears.
+pub fn huffman_decode(source: []const u8, destination: []u8) Decoded {
+  code: u32 = 0
+  length: usize = 0
+  written: usize = 0
+  for byte in source {
+    for bit in 0..8 {
+      code = (code << 1) | ((#cast(u32, byte) >> #cast(u32, 7 - bit)) & 1)
+      length += 1
+      count := #cast(u32, LengthCount[length])
+      first := FirstCode[length]
+      if count != 0 && code >= first && code - first < count {
+        symbol := DecodeSymbols[#cast(usize, FirstIndex[length]) + #cast(usize, code - first)]
+        if symbol == 256 || written == destination.len { return Decoded{} }
+        destination[written] = #cast(u8, symbol)
+        written += 1
+        code = 0
+        length = 0
+      } else if length == 30 { return Decoded{} }
+    }
+  }
+  if length > 7 || code != (#cast(u32, 1) << #cast(u32, length)) - 1 { return Decoded{} }
+  return Decoded{ length: written, valid: true }
+}
+
+// Bytes huffman_encode writes for source.
+pub fn huffman_length(source: []const u8) usize {
+  bits: usize = 0
+  for byte in source {
+    bits += HuffmanLengths[byte]
+  }
+  return (bits + 7) / 8
+}
+
+// Huffman-codes source into destination, which must hold huffman_length bytes.
+pub fn huffman_encode(source: []const u8, destination: []u8) usize {
+  pending: u64 = 0
+  bits: usize = 0
+  written: usize = 0
+  for byte in source {
+    length := #cast(usize, HuffmanLengths[byte])
+    pending = #wrapping(pending << #cast(u64, length)) | HuffmanCodes[byte]
+    bits += length
+    for bits >= 8 {
+      bits -= 8
+      destination[written] = #cast(u8, pending >> #cast(u64, bits))
+      written += 1
+    }
+  }
+  if bits > 0 {
+    // Pad with the most significant bits of EOS: ones.
+    destination[written] = #cast(u8, #wrapping(pending << #cast(u64, 8 - bits)) | ((#cast(u64, 1) << #cast(u64, 8 - bits)) - 1))
+    written += 1
+  }
+  return written
+}
+
+fn static_name(index: usize) []const u8 {
+  start := #cast(usize, StaticNameStart[index - 1])
+  return StaticText[start..start + StaticNameLength[index - 1]]
+}
+
+fn static_value(index: usize) []const u8 {
+  start := #cast(usize, StaticValueStart[index - 1])
+  return StaticText[start..start + StaticValueLength[index - 1]]
+}
+
+// Dynamic entry index (1 is the newest).
+fn dynamic_entry(table: *const Table, index: usize) Entry {
+  position := (table.first + table.count - index) % table.entries.len
+  return table.entries[position]
+}
+
+fn evict_oldest(table: *Table) {
+  oldest := table.entries[table.first]
+  table.size -= oldest.name_length + oldest.value_length + EntryOverhead
+  table.start = oldest.offset + oldest.name_length + oldest.value_length
+  table.first = (table.first + 1) % table.entries.len
+  table.count -= 1
+  if table.count == 0 {
+    table.start = 0
+    table.end = 0
+  }
+}
+
+fn shrink(table: *Table, size: usize) {
+  for table.count > 0 && table.size > size {
+    evict_oldest(table)
+  }
+}
+
+// Adds a field (RFC 7541 4.4); one larger than the table empties it.
+fn insert(table: *Table, name: []const u8, value: []const u8) {
+  size := name.len + value.len
+  if size + EntryOverhead > table.max_size {
+    shrink(table, 0)
+    return
+  }
+  shrink(table, table.max_size - size - EntryOverhead)
+  if table.end + size > table.storage.len {
+    // Compact: live bytes are contiguous, oldest first.
+    live := table.end - table.start
+    for i in 0..live {
+      table.storage[i] = table.storage[table.start + i]
+    }
+    for i in 0..table.count {
+      position := (table.first + i) % table.entries.len
+      table.entries[position].offset -= table.start
+    }
+    table.start = 0
+    table.end = live
+  }
+  at := table.end
+  for i in 0..name.len {
+    table.storage[at + i] = name[i]
+  }
+  for i in 0..value.len {
+    table.storage[at + name.len + i] = value[i]
+  }
+  table.end += size
+  position := (table.first + table.count) % table.entries.len
+  table.entries[position] = Entry{ offset: at, name_length: name.len, value_length: value.len }
+  table.count += 1
+  table.size += size + EntryOverhead
+}
+
+struct Named { name: []const u8, value: []const u8, found: bool }
+
+// Field index (RFC 7541 2.3.3): static first, then dynamic.
+fn lookup(table: *const Table, index: usize) Named {
+  if index == 0 { return Named{} }
+  if index <= StaticCount {
+    return Named{ name: static_name(index), value: static_value(index), found: true }
+  }
+  if index - StaticCount > table.count { return Named{} }
+  entry := dynamic_entry(table, index - StaticCount)
+  name := table.storage[entry.offset..entry.offset + entry.name_length]
+  value := table.storage[entry.offset + entry.name_length..entry.offset + entry.name_length + entry.value_length]
+  return Named{ name: name, value: value, found: true }
+}
+
+fn copy_into(destination: []u8, source: []const u8) bool {
+  if source.len > destination.len { return false }
+  for i in 0..source.len {
+    destination[i] = source[i]
+  }
+  return true
+}
+
+// Decodes the representation at the start of block. Name and value are
+// copied or decoded into scratch, so a table change cannot move them. Fails
+// with Invalid for malformed input (a COMPRESSION_ERROR) and TooLarge when
+// scratch is too small.
+pub fn decode_field(decoder: *Decoder, block: []const u8, scratch: []u8) Field!parse.ParseErr {
+  if block.len == 0 { fail failed(false, 0) }
+  first := block[0]
+  table := &decoder.table
+  if (first & 0x80) != 0 {
+    index := read_integer(block, 7)
+    named := lookup(table, index.value)
+    if !index.valid || !named.found { fail failed(false, 0) }
+    if !copy_into(scratch, named.name) || !copy_into(scratch[named.name.len..], named.value) {
+      fail failed(true, 0)
+    }
+    decoder.fields = true
+    name_length := named.name.len
+    return Field{ name: scratch[..name_length], value: scratch[name_length..name_length + named.value.len], consumed: index.consumed }
+  }
+  if (first & 0xe0) == 0x20 {
+    size := read_integer(block, 5)
+    if !size.valid || size.value > table.limit || decoder.fields { fail failed(false, 0) }
+    table.max_size = size.value
+    shrink(table, size.value)
+    return Field{ consumed: size.consumed, update: true }
+  }
+  indexing := (first & 0xc0) == 0x40
+  prefix: u8 = 4
+  if indexing {
+    prefix = 6
+  }
+  index := read_integer(block, prefix)
+  if !index.valid { fail failed(false, 0) }
+  at := index.consumed
+  name_length: usize = 0
+  if index.value == 0 {
+    name := read_string(block[at..], 7, scratch)
+    if !name.valid { fail failed(false, at) }
+    at += name.consumed
+    name_length = name.length
+  } else {
+    named := lookup(table, index.value)
+    if !named.found { fail failed(false, 0) }
+    if !copy_into(scratch, named.name) { fail failed(true, 0) }
+    name_length = named.name.len
+  }
+  value := read_string(block[at..], 7, scratch[name_length..])
+  if !value.valid { fail failed(false, at) }
+  at += value.consumed
+  name := scratch[..name_length]
+  text := scratch[name_length..name_length + value.length]
+  if indexing {
+    insert(table, name, text)
+  }
+  decoder.fields = true
+  return Field{ name: name, value: text, consumed: at, sensitive: (first & 0xf0) == 0x10 }
+}
+
+// ---------------------------------------------------------------- encoding
+
+// Writes an integer with an N-bit prefix (RFC 7541 5.1) at the start of
+// destination; the bits of destination[0] above the prefix come from flags.
+// Its length, or 0 when it does not fit.
+pub fn write_integer(destination: []u8, flags: u8, prefix: u8, value: usize) usize {
+  if destination.len == 0 { return 0 }
+  mask := (#cast(usize, 1) << #cast(usize, prefix)) - 1
+  if value < mask {
+    destination[0] = flags | #cast(u8, value)
+    return 1
+  }
+  destination[0] = flags | #cast(u8, mask)
+  rest := value - mask
+  at: usize = 1
+  for rest >= 128 {
+    if at == destination.len { return 0 }
+    destination[at] = #cast(u8, rest & 127) | 128
+    rest >>= 7
+    at += 1
+  }
+  if at == destination.len { return 0 }
+  destination[at] = #cast(u8, rest)
+  return at + 1
+}
+
+// Writes a string literal (RFC 7541 5.2) whose length has an N-bit prefix
+// under flags, the Huffman flag just above the prefix; Huffman-coded when
+// that is shorter. lowercase folds ASCII letters (header names) of text up
+// to 256 bytes. Its length, or 0 when it does not fit.
+pub fn write_string(destination: []u8, flags: u8, prefix: u8, text: []const u8, lowercase: bool) usize {
+  folded: [256]u8
+  source := text
+  if lowercase && text.len <= folded.len {
+    for i in 0..text.len {
+      folded[i] = bytes.ascii_to_lower(text[i])
+    }
+    source = folded[..text.len]
+  }
+  coded := huffman_length(source)
+  if coded < source.len {
+    head := write_integer(destination, flags | (#cast(u8, 1) << prefix), prefix, coded)
+    if head == 0 || coded > destination.len - head { return 0 }
+    return head + huffman_encode(source, destination[head..])
+  }
+  head := write_integer(destination, flags, prefix, source.len)
+  if head == 0 || source.len > destination.len - head { return 0 }
+  for i in 0..source.len {
+    destination[head + i] = source[i]
+  }
+  return head + source.len
+}
+
+// Writes one field to destination and returns its length, or 0 when it does
+// not fit. Names are lowercased, as HTTP/2 requires; names longer than 256
+// bytes must already be lowercase.
+pub fn encode_field(destination: []u8, name: []const u8, value: []const u8) usize {
+  name_index: usize = 0
+  for index in 1..StaticCount + 1 {
+    if !bytes.equal_ascii_fold(name, static_name(index)) { continue }
+    if name_index == 0 {
+      name_index = index
+    }
+    known := static_value(index)
+    if known.len > 0 && bytes.equal(known, value) {
+      return write_integer(destination, 0x80, 7, index)
+    }
+  }
+  // Literal without indexing (RFC 7541 6.2.2).
+  at := write_integer(destination, 0, 4, name_index)
+  if at == 0 { return 0 }
+  if name_index == 0 {
+    written := write_string(destination[at..], 0, 7, name, true)
+    if written == 0 { return 0 }
+    at += written
+  }
+  written := write_string(destination[at..], 0, 7, value, false)
+  if written == 0 { return 0 }
+  return at + written
+}

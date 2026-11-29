@@ -1,0 +1,159 @@
+use mem "heap/mem"
+use parse "core/parse"
+pub struct URL {
+  scheme: []const u8,
+  authority: []const u8,
+  path: []const u8,
+  query: []const u8,
+  fragment: []const u8,
+}
+
+// Splits text into its parts (RFC 3986), borrowing text. Only the scheme is
+// checked; a bad scheme fails with Invalid at its offset.
+pub fn parse(text: []const u8) URL!parse.ParseErr {
+  empty := text[0..0]
+  result := URL{ scheme: empty, authority: empty, path: empty, query: empty, fragment: empty }
+  at: usize = 0
+  colon: isize = -1
+  scan: usize = 0
+  for scan < text.len && text[scan] != '/' && text[scan] != '?' && text[scan] != '#' {
+    if text[scan] == ':' {
+      colon = #cast(isize, scan)
+      break
+    }
+    scan += 1
+  }
+  if colon >= 0 {
+    // An empty scheme.
+    if colon == 0 { fail parse.ParseErr.Invalid(0) }
+    i: usize = 0
+    for i < #cast(usize, colon) {
+      byte := text[i]
+      alpha := (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z')
+      if !alpha && (i == 0 || !((byte >= '0' && byte <= '9') || byte == '+' || byte == '-' || byte == '.')) { fail parse.ParseErr.Invalid(i) }
+      i += 1
+    }
+    result.scheme = text[..#cast(usize, colon)]
+    at = #cast(usize, colon) + 1
+  }
+  if at + 2 <= text.len && text[at] == '/' && text[at + 1] == '/' {
+    at += 2
+    end := at
+    for end < text.len && text[end] != '/' && text[end] != '?' && text[end] != '#' {
+      end += 1
+    }
+    result.authority = text[at..end]
+    at = end
+  }
+  path_end := at
+  for path_end < text.len && text[path_end] != '?' && text[path_end] != '#' {
+    path_end += 1
+  }
+  result.path = text[at..path_end]
+  at = path_end
+  if at < text.len && text[at] == '?' {
+    at += 1
+    query_end := at
+    for query_end < text.len && text[query_end] != '#' {
+      query_end += 1
+    }
+    result.query = text[at..query_end]
+    at = query_end
+  }
+  if at < text.len && text[at] == '#' {
+    result.fragment = text[at + 1..]
+  }
+  return result
+}
+
+struct Encoded { value: []u8, offset: usize, failed: bool }
+fn unreserved(byte: u8) bool {
+  return (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') ||
+    (byte >= '0' && byte <= '9') || byte == '-' || byte == '.' || byte == '_' || byte == '~'
+}
+fn hex_value(byte: u8) isize {
+  if byte >= '0' && byte <= '9' { return (byte - '0') }
+  if byte >= 'a' && byte <= 'f' { return #cast(isize, (byte - 'a')) + 10 }
+  if byte >= 'A' && byte <= 'F' { return #cast(isize, (byte - 'A')) + 10 }
+  return -1
+}
+// Encode one component, including slashes. Source and destination must not overlap.
+// Capacity/validation failures leave destination unchanged.
+fn percent_encode_into(destination: []u8, source: []const u8) Encoded {
+  required: usize = 0
+  for byte in source {
+    amount: usize = 3
+    if unreserved(byte) {
+      amount = 1
+    }
+    if amount > destination.len - required {
+      return Encoded{ value: destination[..0], failed: true }
+    }
+    required += amount
+  }
+  alphabet := "0123456789abcdef"
+  at: usize = 0
+  for input_byte in source {
+    if unreserved(input_byte) {
+      destination[at] = input_byte
+      at += 1
+    } else {
+      destination[at] = '%'
+      destination[at + 1] = alphabet[(input_byte >> 4)]
+      destination[at + 2] = alphabet[(input_byte & 15)]
+      at += 3
+    }
+  }
+  return Encoded{ value: destination[..at] }
+}
+// Decodes the %XX escapes of source into destination; with plus_as_space
+// each '+' also becomes a space, as in application/x-www-form-urlencoded,
+// and otherwise stays literal. The decoded bytes, a prefix of destination.
+// Fails with Invalid at a malformed escape and TooLarge at the first byte of
+// source that does not fit; destination is then partly written.
+pub fn percent_decode_to(destination: []u8, source: []const u8, plus_as_space: bool) []u8!parse.ParseErr {
+  at: usize = 0
+  i: usize = 0
+  for i < source.len {
+    if at == destination.len { fail parse.ParseErr.TooLarge(i) }
+    byte := source[i]
+    if byte == '%' {
+      if source.len - i < 3 { fail parse.ParseErr.Invalid(i) }
+      high := hex_value(source[i + 1])
+      low := hex_value(source[i + 2])
+      if high < 0 || low < 0 { fail parse.ParseErr.Invalid(i) }
+      byte = #cast(u8, high * 16 + low)
+      i += 3
+    } else {
+      if plus_as_space && byte == '+' {
+        byte = ' '
+      }
+      i += 1
+    }
+    destination[at] = byte
+    at += 1
+  }
+  return destination[..at]
+}
+
+// One component percent-encoded, slashes included, in arena.
+pub fn percent_encode(arena: *mem.Arena, source: []const u8) []u8 {
+  mark := mem.arena_mark(arena)
+  space := mem.push_bytes(arena, 3 * source.len)
+  encoded := percent_encode_into(space, source)
+  mem.arena_rewind(arena, mark + encoded.value.len)
+  return encoded.value
+}
+
+// source with %XX escapes decoded, in arena. '+' stays literal. A malformed
+// escape fails with Invalid at its offset, with nothing pushed.
+pub fn percent_decode(arena: *mem.Arena, source: []const u8) []u8!parse.ParseErr {
+  mark := mem.arena_mark(arena)
+  // Decoding never grows text, so a TooLarge failure cannot happen.
+  decoded := percent_decode_to(mem.push_bytes(arena, source.len), source, false) catch err {
+    mem.arena_rewind(arena, mark)
+    fail err
+  }
+  mem.arena_rewind(arena, mark + decoded.len)
+  return decoded
+}

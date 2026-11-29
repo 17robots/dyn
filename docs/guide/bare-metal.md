@@ -97,12 +97,12 @@ arenas first and carve short-lived work out of them with
 
 ## Device registers
 
-Use `std/embedded/mmio` for hardware registers. Each call performs exactly
+Use `core/embedded/mmio` for hardware registers. Each call performs exactly
 one access of the stated width, and the compiler never removes, merges or
 caches it:
 
 ```dyn
-use "std/embedded/mmio"
+use "core/embedded/mmio"
 
 const UartData: usize = 0x10000000
 const UartStatus: usize = 0x10000005
@@ -120,9 +120,9 @@ for devices. Each `mmio` access costs one call.
 
 ## Library support
 
-Every module in the core and heap layers of `std/layers.txt` works: bytes,
-UTF-8, hashing, crypto primitives, containers, `std/mem`, `std/io`,
-`std/embedded/mmio`, `std/fmt`, strings, parsers, codecs and images. The test suite
+Every module under `core/` and `heap/` works: bytes,
+UTF-8, hashing, crypto primitives, containers, `heap/mem`, `heap/io`,
+`core/embedded/mmio`, `heap/fmt`, strings, parsers, codecs and images. The test suite
 checks each of them for riscv64-none, riscv32-none and thumbv7em-none. The
 std layer needs an operating system (`std/fs`, `std/net`, `std/process`,
 `std/thread`, `std/time`) and does not compile for these targets. `#syscall`

@@ -19,9 +19,9 @@ if platform.system() != 'Linux':
 
 CASES = {
     'lua': ('lua5.4', r'''use "vendor/lua"
-use io "std/io"
-use "std/strings"
-use "std/bytes"
+use io "heap/io"
+use "heap/strings"
+use "core/bytes"
 fn fails(state: lua.State, source: []const u8) bool {
   lua.execute(state, source) catch { return true }
   return false
@@ -72,9 +72,9 @@ fn main() {
 }
 ''', 'Lua: 42; protected syntax/runtime failures; balanced stack'),
     'pcre2': ('libpcre2-8', r'''use regex "vendor/pcre2"
-use io "std/io"
-use "std/strings"
-use "std/bytes"
+use io "heap/io"
+use "heap/strings"
+use "core/bytes"
 fn fails(pattern: regex.Pattern, data: regex.MatchData, subject: []const u8, start: usize) bool {
   _ = regex.match(pattern, data, subject, start) catch { return true }
   return false
@@ -139,7 +139,7 @@ fn main() {
 }
 ''', 'PCRE2: captured ada; no-match and invalid pattern handled'),
     'sqlite': ('sqlite3', r'''use sqlite "vendor/sqlite"
-use io "std/io"
+use io "heap/io"
 
 fn prepares(database: sqlite.Database, sql: []const u8) bool {
   _ = sqlite.prepare(database, sql) catch { return false }
@@ -173,9 +173,9 @@ fn main() {
 }
 ''', 'sqlite ok'),
     'lz4': ('liblz4', r'''use "vendor/lz4"
-use io "std/io"
-use "std/strings"
-use "std/bytes"
+use io "heap/io"
+use "heap/strings"
+use "core/bytes"
 fn compress_fails(destination: []u8, source: []const u8) bool {
   _ = lz4.compress(destination, source) catch { return true }
   return false

@@ -29,7 +29,7 @@ def mod(name):
 b = mod('bare-ssa')
 soft = mod('bare-ssa-soft')
 
-src='use "std/io"\nstruct Big { a:u64,b:u64,c:u64,d:u64,e:u64 }\n'
+src='use "heap/io"\nstruct Big { a:u64,b:u64,c:u64,d:u64,e:u64 }\n'
 names=[];checks=[]
 def fn(n,pars,ret,body):
  global src

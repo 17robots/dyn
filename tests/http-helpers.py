@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Pure std/net/http helpers (dates, status reasons, cookies, SSE, MIME types,
-Accept-Encoding, If-None-Match, multipart) and the std/encoding/json Writer."""
+Accept-Encoding, If-None-Match, multipart) and the heap/encoding/json Writer."""
 import json
 import os
 from pathlib import Path

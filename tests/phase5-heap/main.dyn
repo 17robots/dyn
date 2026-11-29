@@ -1,6 +1,6 @@
-use io "std/io"
-use mem "std/mem"
-use heap "std/mem/heap"
+use io "heap/io"
+use mem "heap/mem"
+use heap "heap/mem/heap"
 
 fn check(ok: bool, what: str) {
   if !ok { #panic(what) }

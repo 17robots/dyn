@@ -10,14 +10,14 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 
-SOURCE = r'''use bytes "std/bytes"
-use hpack "std/net/http/hpack"
-use html "std/html"
-use io "std/io"
-use mem "std/mem"
+SOURCE = r'''use bytes "core/bytes"
+use hpack "core/net/http/hpack"
+use html "heap/html"
+use io "heap/io"
+use mem "heap/mem"
 use net "std/net"
-use parse "std/parse"
-use url "std/net/url"
+use parse "core/parse"
+use url "heap/net/url"
 use websocket "std/net/websocket"
 
 fn check(ok: bool, what: []const u8) {
@@ -124,7 +124,7 @@ pub fn main() {
 
 EVENT = r'''use net "std/net"
 use event "std/event"
-use io "std/io"
+use io "heap/io"
 pub fn main() {
   if event.Readable != 1 || event.Writable != 4 || event.Error != 8 || event.Hangup != 16 { io.println("FAIL event bits") }
   if event.Readable != #cast(u32, net.PollReadable) || event.Hangup != #cast(u32, net.PollHangup) { io.println("FAIL poll bits") }

@@ -1,6 +1,6 @@
 // Messages name what the reader wrote: the unknown name, the expected type,
 // the literal that does not fit.
-use "std/io"
+use "heap/io"
 
 struct Point { x: i32, y: i32 }
 

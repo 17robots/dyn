@@ -15,8 +15,8 @@ even where the kernel would otherwise back them with 2 MiB huge pages. Handlers 
 ordinary `http.Handler` shape and run on the worker that owns the connection.
 
 ```dyn
-use "std/io"
-use "std/mem"
+use "heap/io"
+use "heap/mem"
 use "std/net"
 use "std/net/http"
 use "std/net/http/evented"
@@ -124,7 +124,7 @@ A negative `max_age` deletes the cookie.
 
 ## Passwords
 
-Store passwords with Argon2id from `std/crypto/password`: about 13 ms for
+Store passwords with Argon2id from `core/crypto/password`: about 13 ms for
 the recommended setting, within 1.4 times of the SIMD reference C. It is memory-hard,
 so it needs a workspace: `argon2id_workspace_words(parameters)` u64 words,
 about 19 MiB for `Argon2Recommended` (OWASP's first configuration). Store the
@@ -143,9 +143,9 @@ once, and the connection reads nothing until finish has run. Job data lives
 in per-connection storage from `evented.job` (`Config.job_size` bytes):
 
 ```dyn
-use "std/crypto/password"
-use "std/io"
-use "std/mem"
+use "core/crypto/password"
+use "heap/io"
+use "heap/mem"
 use "std/net/http"
 use "std/net/http/evented"
 
@@ -196,13 +196,13 @@ of the p99 latency.
 
 ## JSON
 
-`std/encoding/json` parses into an arena (`json.parse`) and writes into
+`heap/encoding/json` parses into an arena (`json.parse`) and writes into
 caller storage without a tree (`json.writer`). `json.object_of` writes a
 struct as an object, each field by name, and `json.array_of` a slice of
 them:
 
 ```dyn
-use "std/encoding/json"
+use "heap/encoding/json"
 
 struct Post { id: i64, author: []const u8, body: []const u8 }
 
@@ -225,13 +225,13 @@ container left open).
 
 ## HTML
 
-`std/html` escapes text by default; raw markup must be marked with
+`heap/html` escapes text by default; raw markup must be marked with
 `html.trusted`. `html.print` fills `{}` with escaped text, numbers, or
 `Trusted` markup as it is:
 
 ```dyn
-use "std/html"
-use "std/io"
+use "heap/html"
+use "heap/io"
 use "std/net/http"
 
 fn greet(response: *http.Response, storage: []u8, name: []const u8) !io.IoErr {
@@ -286,7 +286,7 @@ It answers from the head, or reads the body as it arrives with
 `large_bodies` such requests get 413, and the streaming code is not linked:
 
 ```dyn
-use "std/io"
+use "heap/io"
 use "std/net/http"
 use "std/net/http/evented"
 
@@ -367,8 +367,8 @@ their SQL, and runs them in one call each. Open one connection per worker
 and pick it with `evented.worker_index`; then no handler shares a statement.
 
 ```dyn
-use "std/io"
-use "std/mem"
+use "heap/io"
+use "heap/mem"
 use "std/net/http"
 use "std/net/http/evented"
 use "vendor/sqlite"
@@ -460,7 +460,7 @@ reaches the handler as an ordinary `GET` with `Upgrade: websocket`, and
 request slot, so they are limited to `receive_size`, as on HTTP/1.1.
 
 ```dyn
-use "std/mem"
+use "heap/mem"
 use "std/net/http/evented"
 
 fn http2_config() evented.Config {
@@ -489,7 +489,7 @@ window waits inside the handler for `WINDOW_UPDATE` (up to
 `write_timeout_milliseconds`), as an HTTP/1.1 response waits for the socket;
 browsers grant megabytes. Pushes to an `open_stream` stream never wait: one
 whose window is closed is reset. Headers are HPACK-compressed
-(`std/net/http/hpack`); the server sends no dynamic-table entries, only
+(`core/net/http/hpack`); the server sends no dynamic-table entries, only
 static indexes and Huffman-coded literals.
 
 ## HTTP/3
@@ -508,7 +508,7 @@ with SO_REUSEPORT, and every TCP response carries
 request.
 
 ```dyn
-use "std/mem"
+use "heap/mem"
 use "std/net/http/evented"
 use https "std/net/http/evented/tls"
 
@@ -528,7 +528,7 @@ Streams run the same handler, with the same `run`, `open_stream`,
 `receive_body` and response helpers; QUIC does flow control, and a response
 that outruns it waits inside the handler as on HTTP/2. QPACK runs without a
 dynamic table: the server advertises capacity 0, so header blocks decode
-independently (`std/net/http/qpack`). QUIC timers (acknowledgements, loss
+independently (`core/net/http/qpack`). QUIC timers (acknowledgements, loss
 recovery) run in the worker's loop. Not offered over HTTP/3: server push and
 WebSockets (RFC 9220); browsers keep using TCP for WebSockets.
 

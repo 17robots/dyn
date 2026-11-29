@@ -8,9 +8,9 @@ import tempfile
 import private_display  # hides the desktop display; see tests/private_display.py
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
-SOURCE=r'''use pnm "std/image/pnm"
-use mem "std/mem"
-use bytes "std/bytes"
+SOURCE=r'''use pnm "heap/image/pnm"
+use mem "heap/mem"
+use bytes "core/bytes"
 fn check(ok: bool) { if !ok { #panic("PNM contract") } }
 fn decode_fails(arena: *mem.Arena, data: []const u8) bool {
  _ = pnm.decode(arena, data) catch { return true }

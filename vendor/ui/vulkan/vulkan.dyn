@@ -1,8 +1,8 @@
-use mem "std/mem"
-use ui "std/ui"
-use software "std/ui/software"
-use utf8 "std/unicode/utf8"
-use io "std/io"
+use mem "heap/mem"
+use ui "heap/ui"
+use software "heap/ui/software"
+use utf8 "core/unicode/utf8"
+use io "heap/io"
 #link("dyn_ui_vulkan")
 // Headless Vulkan compute renderer. Ordered integer compositing matches the
 // software renderer, including straight alpha over transparent destinations.

@@ -40,7 +40,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-fix-corpus-') as temporary:
     # JSON carries the fix with its byte offset, and whether dyn fix applies it.
     project = Path(temporary) / 'json'
     project.mkdir()
-    (project / 'main.dyn').write_text('use "std/mem"\nfn main() {\n  a := mem.arena_alloc(0)\n'
+    (project / 'main.dyn').write_text('use "heap/mem"\nfn main() {\n  a := mem.arena_alloc(0)\n'
                                       '  _ = mem.push_bytes_uninit(a, 1)\n  _ = mem.push_aray(u8, a, 1)\n}\n')
     reports = [json.loads(line) for line in run('check', str(project), '--diagnostics', 'json').stderr.splitlines()]
     renamed, guessed = reports

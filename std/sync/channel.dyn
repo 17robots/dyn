@@ -1,5 +1,5 @@
 #target(pointer_bits: 64)
-use mem "std/mem"
+use mem "heap/mem"
 
 // Why a channel call did not move a value. Closed: the channel was closed
 // (and, for a receive, is drained). Full and Empty come only from the

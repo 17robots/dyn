@@ -1,5 +1,5 @@
 use fs "std/fs"
-use io "std/io"
+use io "heap/io"
 use process "std/process"
 
 // Zone files are small; a larger file is not a zone.

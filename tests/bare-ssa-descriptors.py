@@ -39,7 +39,7 @@ b = sibling('bare-ssa')
 calls = sibling('bare-ssa-calls')
 
 SOURCE = r'''
-use "std/io"
+use "heap/io"
 extern fn oracle() u32
 extern fn cdesc_addr() rawptr
 fn cdesc(x:[]const u8) []const u8 { return #cast(fn([]const u8) []const u8,cdesc_addr())(x) }

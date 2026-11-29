@@ -7,9 +7,9 @@ import subprocess
 import tempfile
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
-SOURCE = r'''use "std/io"
-use "std/bufio"
-use "std/encoding/ini"
+SOURCE = r'''use "heap/io"
+use "heap/bufio"
+use "heap/encoding/ini"
 struct Sink { calls: usize }
 // A destination that fails every write.
 fn fail_write(data: rawptr, source: []const u8) usize!io.IoErr {

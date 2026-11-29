@@ -37,7 +37,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-sema-late-') as temporary:
         project = Path(temporary) / shape
         project.mkdir()
         body = ''.join(special.get(i, PLAIN).format(i=i) for i in range(FUNCTIONS))
-        (project / 'main.dyn').write_text('use "std/mem"\n\n' + body + '\nfn main() {}\n')
+        (project / 'main.dyn').write_text('use "heap/mem"\n\n' + body + '\nfn main() {}\n')
         for command in (['check'], ['vet'], ['check', '--diagnostics', 'json']):
             runs = []
             for serial in ('1', ''):

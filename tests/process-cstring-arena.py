@@ -10,8 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 unix = (ROOT / 'std/os/unix/unix.dyn').read_text()
 # Compile the production conversion/setup bodies, replacing only OS entry points.
-adapter = ('use mem "std/mem"\nuse c "std/c"\nuse bytes "std/bytes"\n'
-           'use io "std/io"\n'
+adapter = ('use mem "heap/mem"\nuse c "heap/c"\nuse bytes "core/bytes"\n'
+           'use io "heap/io"\n'
            + unix[unix.index('pub struct StartOptions'):unix.index('// Waits for a child that is ending anyway')])
 MOCKS = '''
 fn native_err(code: isize) io.IoErr { return io.linux_err(code) }
@@ -96,7 +96,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-process-cstring-') as temporary:
     native = root / 'native'
     native.mkdir()
     (native / 'main.dyn').write_text('''use "std/process"
-use "std/mem"
+use "heap/mem"
 fn main() {
   storage: [4096]u8
   arena := mem.arena_from_buffer(storage[..])

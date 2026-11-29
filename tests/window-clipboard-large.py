@@ -9,7 +9,7 @@ import private_display  # hides the desktop display; see tests/private_display.p
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 ORACLE=r'''#target(kernel: linux)
-use errors "std/io"
+use errors "heap/io"
 pub fn clipboard_inject_wake(reader: *Window) { ordered_push(reader, ordered.Event{kind:ordered.Kind.Wake}) }
 pub fn clipboard_inject(reader: *Window, kind: usize, format: i32, data: *const u8, count: i32, notify: bool) {
  _ = change_property(reader.display,reader.handle,reader.desktop.property_atom,kind,format,0,data,count)
@@ -21,12 +21,12 @@ pub fn clipboard_inject(reader: *Window, kind: usize, format: i32, data: *const 
  poll(reader) catch { #panic("clipboard injection poll") }
 }
 '''
-SOURCE=r'''use io "std/io"
+SOURCE=r'''use io "heap/io"
 use window "probe"
 use events "vendor/window/events"
-use mem "std/mem"
-use bytes "std/bytes"
-use errors "std/io"
+use mem "heap/mem"
+use bytes "core/bytes"
+use errors "heap/io"
 // The kinds of failure these fixtures meet; Ok when a call worked.
 enum Kind { Ok, NotFound, PermissionDenied, AlreadyExists, InvalidInput, WouldBlock, Interrupted, Unsupported, Capacity, System }
 fn kind_of(err: io.IoErr) Kind {

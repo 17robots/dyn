@@ -114,6 +114,11 @@ char *lsp_root_directory(const char *root);
 size_t lsp_imports(const LspDocument *document, LspImport *imports,
                    size_t capacity);
 char *lsp_resolve_import(const LspDocument *document, const char *path);
+/* The SDK roots an import path can start with, in order: core, heap, std,
+   vendor. lsp_library_root returns the owned directory of one, or NULL. */
+#define LSP_LIBRARY_COUNT 4
+extern const char *const lsp_library_names[LSP_LIBRARY_COUNT];
+char *lsp_library_root(size_t index);
 char *lsp_first_dyn_file(const char *directory);
 char *lsp_path_uri(const char *path);
 bool lsp_directory_has_dyn(const char *directory);

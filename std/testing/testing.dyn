@@ -1,6 +1,6 @@
 use clock "std/time"
-use io "std/io"
-use bytes "std/bytes"
+use io "heap/io"
+use bytes "core/bytes"
 pub fn expect(condition: bool, message: []const u8) {
   if !condition {
     #panic(message)
@@ -25,7 +25,7 @@ pub fn expect_equal<T>(left, right: T, message: []const u8) {
 }
 
 // The xorshift generator fuzz and check_property mutate inputs with. Its
-// sequence is part of their seed contract; std/rand is the public generator.
+// sequence is part of their seed contract; core/rand is the public generator.
 struct Xorshift { state: u64 }
 fn xorshift(seed_value: u64) Xorshift {
   actual := seed_value

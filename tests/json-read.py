@@ -47,7 +47,7 @@ fn parse(arena: *mem.Arena, source: []const u8) Parsed {
  }
  return Parsed{ root: root }
 }'''
-lines=['use json "std/encoding/json/read"','use mutable "std/encoding/json"','use mem "std/mem"', 'use "std/slice"','use "std/io"','fn require(ok:bool,label:[]const u8) { if !ok { #panic(label) } }','fn more(it:*json.Iterator) bool {\n_=json.next(it)\nreturn !it.ended\n}','fn blocks(arena:*const mem.Arena) usize {\ncount:usize=0\nblock:=arena.current\nfor block!=nil {\ncount+=1\nblock=block.previous\n}\nreturn count\n}',HELPER,MUTABLE,'fn main() {','require(#sizeof(json.Value)==16,"compact value size")','arena:=mem.arena_alloc(mem.MiB)\ndefer mem.arena_release(arena)','_=mem.push_bytes(arena,3)\nprefix_mark:=mem.arena_mark(arena)']
+lines=['use json "heap/encoding/json/read"','use mutable "heap/encoding/json"','use mem "heap/mem"', 'use "core/slice"','use "heap/io"','fn require(ok:bool,label:[]const u8) { if !ok { #panic(label) } }','fn more(it:*json.Iterator) bool {\n_=json.next(it)\nreturn !it.ended\n}','fn blocks(arena:*const mem.Arena) usize {\ncount:usize=0\nblock:=arena.current\nfor block!=nil {\ncount+=1\nblock=block.previous\n}\nreturn count\n}',HELPER,MUTABLE,'fn main() {','require(#sizeof(json.Value)==16,"compact value size")','arena:=mem.arena_alloc(mem.MiB)\ndefer mem.arena_release(arena)','_=mem.push_bytes(arena,3)\nprefix_mark:=mem.arena_mark(arena)']
 for i,v in enumerate(values):
  raw=json.dumps(v,ensure_ascii=i%2==0,separators=(',',':')).encode();lines+=['if true {',f'original:={quote(raw)}','input:=mem.push_bytes(arena,original.len)\n_=mem.copy(input,original)','mark:=mem.arena_mark(arena)','result:=parse(arena,input)','require(result.code==0,"valid metadata")','for i in 0..input.len { input[i]=255 }']
  # errors is not re-exported as Kind; use zero enum via cast.
@@ -156,12 +156,12 @@ for name,flags in [('debug',[]),('release',['--release'])]:
 # Required arena storage follows the ordinary panic contract, including peak
 # growth capacity rather than just the final retained tree size.
 for raw,size in [(b'{"a":0}',56),(b'[0,1,2,3,4,5]',16)]:
- (P/'main.dyn').write_text('use json "std/encoding/json/read"\nuse mem "std/mem"\nfn main() {\nbacking:['+str(size)+'+mem.ArenaBufferOverhead]u8\npad:=(16-(#cast(usize,&backing[0])&15))&15\narena:=mem.arena_from_buffer(backing[pad..pad+mem.ArenaHeader+'+str(size)+'])\n_=json.parse(arena,'+quote(raw)+') catch { return }\n}\n')
+ (P/'main.dyn').write_text('use json "heap/encoding/json/read"\nuse mem "heap/mem"\nfn main() {\nbacking:['+str(size)+'+mem.ArenaBufferOverhead]u8\npad:=(16-(#cast(usize,&backing[0])&15))&15\narena:=mem.arena_from_buffer(backing[pad..pad+mem.ArenaHeader+'+str(size)+'])\n_=json.parse(arena,'+quote(raw)+') catch { return }\n}\n')
  for name,flags in [('debug',[]),('release',['--release'])]:
   binary=W/('panic-'+name);subprocess.run([str(DYN),'build',str(P),'--no-cache','--quiet','--output',str(binary),*flags],env=env,check=True,timeout=120)
   result=subprocess.run([str(binary)],capture_output=True,timeout=10);assert result.returncode==101 and b'arena exhausted' in result.stderr,(name,result.returncode,result.stderr)
 # Input in the arena's free space is a caller bug: parse panics.
-(P/'main.dyn').write_text('use json "std/encoding/json/read"\nuse mem "std/mem"\nfn main() {\nstorage:[1024]u8\nfixed:=mem.arena_from_buffer(storage[..])\ninput:=fixed.data[mem.ArenaHeader+10..mem.ArenaHeader+20]\n_=mem.copy(input,"[1,2,3,4] ")\n_=json.parse(fixed,input) catch { return }\n}\n')
+(P/'main.dyn').write_text('use json "heap/encoding/json/read"\nuse mem "heap/mem"\nfn main() {\nstorage:[1024]u8\nfixed:=mem.arena_from_buffer(storage[..])\ninput:=fixed.data[mem.ArenaHeader+10..mem.ArenaHeader+20]\n_=mem.copy(input,"[1,2,3,4] ")\n_=json.parse(fixed,input) catch { return }\n}\n')
 for name,flags in [('debug',[]),('release',['--release'])]:
  binary=W/('alias-'+name);subprocess.run([str(DYN),'build',str(P),'--no-cache','--quiet','--output',str(binary),*flags],env=env,check=True,timeout=120)
  result=subprocess.run([str(binary)],capture_output=True,timeout=10);assert result.returncode!=0 and b'overlaps arena output' in result.stderr,(name,result.returncode,result.stderr)
@@ -173,10 +173,10 @@ if '--cross' in sys.argv:
   exec(compile(ast.Module(body=[n for n in tree.body if isinstance(n,ast.FunctionDef)],type_ignores=[]),name,'exec'),ns)
   return ns
  arm=helpers('thumb-soft.py');rv=helpers('rv32-soft.py')
- cross_source=r'''use json "std/encoding/json/read"
-use io "std/io"
-use mem "std/mem"
-use "std/slice"
+ cross_source=r'''use json "heap/encoding/json/read"
+use io "heap/io"
+use mem "heap/mem"
+use "core/slice"
 // code: 0 parsed, 1 Invalid, 2 TooLarge; a failed parse leaves the missing root.
 struct Parsed { root: *const json.Value, offset: usize, code: u8 }
 fn parse(arena: *mem.Arena, source: []const u8) Parsed {

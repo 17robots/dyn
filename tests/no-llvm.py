@@ -39,7 +39,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-no-llvm-') as directory:
     assert 'LLVM' not in symbols and 'dyn_thinlto' not in symbols, symbols
     app = root / 'app'
     app.mkdir()
-    (app / 'main.dyn').write_text('''use "std/io"
+    (app / 'main.dyn').write_text('''use "heap/io"
 fn identity<T>(value:T) T { return value }
 fn initial() u64 { return 19 }
 first:u64=initial()

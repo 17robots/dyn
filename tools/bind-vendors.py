@@ -76,16 +76,12 @@ def main():
                        ('DYN_LIBRARY_PATH', str(output / 'lib') + ':' + str(prefix / 'lib'))]:
         env[key] = value + (os.pathsep + env[key] if env.get(key) else '')
     env['DYN_SDK'] = str(output)
-    # This subtree is a generated snapshot. Remove obsolete target adapters.
-    snapshot = output / 'std'
-    if snapshot.is_symlink(): snapshot.unlink()
-    elif snapshot.exists(): shutil.rmtree(snapshot)
-    standard = SOURCE_SDK / 'std'
-    if standard.is_dir():
-        shutil.copytree(standard, output / 'std', dirs_exist_ok=True)
-    else:
-        shutil.copytree(SOURCE_SDK, output / 'std', dirs_exist_ok=True,
-                        ignore=shutil.ignore_patterns('vendor'))
+    # These subtrees are generated snapshots. Remove obsolete target adapters.
+    for library in ('core', 'heap', 'std'):
+        snapshot = output / library
+        if snapshot.is_symlink(): snapshot.unlink()
+        elif snapshot.exists(): shutil.rmtree(snapshot)
+        shutil.copytree(SOURCE_SDK / library, snapshot)
     shutil.copytree(VENDOR, output / 'vendor', dirs_exist_ok=True)
     cc = shlex.split(args.cc)
     report_path = output / 'raw-bindings-report.json'

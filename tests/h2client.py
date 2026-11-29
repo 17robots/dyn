@@ -1,5 +1,5 @@
 """A small HTTP/2 client for tests: frames, flow control and HPACK (decoding
-the server's Huffman strings with the tables in std/net/http/hpack), with
+the server's Huffman strings with the tables in core/net/http/hpack), with
 every frame recorded so tests can check exactly what the server sent."""
 from pathlib import Path
 import re
@@ -12,7 +12,7 @@ DATA, HEADERS, PRIORITY, RST, SETTINGS, PUSH, PING, GOAWAY, WINDOW, CONTINUATION
 
 
 def _tables():
-    text = (ROOT / 'std/net/http/hpack/tables.dyn').read_text()
+    text = (ROOT / 'core/net/http/hpack/tables.dyn').read_text()
 
     def array(name):
         body = re.search(r'const %s: \[\d+\]\w+ = \[(.*?)\]' % name, text, re.S).group(1)

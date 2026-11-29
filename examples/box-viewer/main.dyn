@@ -1,4 +1,4 @@
-// A log viewer built on std/ui/box: a toolbar, a filter field and a virtual
+// A log viewer built on heap/ui/box: a toolbar, a filter field and a virtual
 // list of 100,000 rows, drawn by the batched OpenGL renderer. The loop sleeps
 // until input arrives unless something is animating.
 //
@@ -7,21 +7,21 @@
 use window "vendor/window"
 use gl "vendor/opengl"
 use gpu "vendor/ui/opengl"
-use ui "std/ui"
-use box "std/ui/box"
-use software "std/ui/software"
-use font "std/font"
+use ui "heap/ui"
+use box "heap/ui/box"
+use software "heap/ui/software"
+use font "heap/font"
 use system_fonts "std/font/system"
-use ui_font "std/ui/font"
+use ui_font "heap/ui/font"
 use fs "std/fs"
-use io "std/io"
-use mem "std/mem"
+use io "heap/io"
+use mem "heap/mem"
 use process "std/process"
-use bytes "std/bytes"
-use fmt "std/fmt"
+use bytes "core/bytes"
+use fmt "heap/fmt"
 use time "std/time"
-use png "std/image/png"
-use "std/parse"
+use png "heap/image/png"
+use "core/parse"
 
 const row_count: usize = 100000
 

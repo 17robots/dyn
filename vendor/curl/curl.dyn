@@ -1,6 +1,6 @@
-use io "std/io"
-use "std/c"
-use "std/mem"
+use io "heap/io"
+use "heap/c"
+use "heap/mem"
 #link("curl")
 
 // The response bytes written to destination and the HTTP status.

@@ -16,7 +16,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
-SOURCE = '''use "std/io"
+SOURCE = '''use "heap/io"
 struct Pair { a: u64, b: u64 }
 fn repeat(p: *const u64) u64 { a := p.*
 b := p.*
@@ -113,7 +113,7 @@ fn main() {
 # no text case, so only SSA builds run these.
 ARMS = 40
 FIELDS = 80
-TEXT_CASE = ('use "std/io"\nfn pick(key: []const u8) u64 {\n  case key {\n' +
+TEXT_CASE = ('use "heap/io"\nfn pick(key: []const u8) u64 {\n  case key {\n' +
              ''.join(f'    "k{i}" => {{ return {i} }}\n' for i in range(ARMS)) +
              '    _ => { return 999 }\n  }\n}\n'
              'struct Wide {\n' + ''.join(f'  f{i}: u64,\n' for i in range(FIELDS)) + '}\n'

@@ -14,8 +14,8 @@ with tempfile.TemporaryDirectory(prefix='dyn process directory ') as temporary:
     (nested/'marker').write_text('child')
     child = root/'child'; child.mkdir()
     (child/'main.dyn').write_text('''use "std/fs"
-use "std/io"
-use "std/mem"
+use "heap/io"
+use "heap/mem"
 fn main() { storage: [128 + mem.ArenaBufferOverhead]u8
 arena := mem.arena_from_buffer(storage[..])
   value := fs.read_all(arena, "marker", 16) catch { #panic("child cwd") }
@@ -26,9 +26,9 @@ arena := mem.arena_from_buffer(storage[..])
     parent = root/'parent'; parent.mkdir()
     source = r"""use "std/process"
 use "std/fs"
-use "std/mem"
-use "std/bytes"
-use "std/io"
+use "heap/mem"
+use "core/bytes"
+use "heap/io"
 // Leaves message where the test runner can read it, then stops.
 fn stop(message: []const u8) {
   fs.write_all("failure", message) catch {}

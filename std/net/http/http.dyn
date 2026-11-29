@@ -1,11 +1,11 @@
-use parse "std/parse"
-use io "std/io"
-use mem "std/mem"
+use parse "core/parse"
+use io "heap/io"
+use mem "heap/mem"
 use net "std/net"
-use bytes "std/bytes"
-use "std/encoding/binary"
-use fmt "std/fmt"
-use urls "std/net/url"
+use bytes "core/bytes"
+use "core/encoding/binary"
+use fmt "heap/fmt"
+use urls "heap/net/url"
 use clock "std/time"
 
 pub enum Framing { None, Length, Chunked, Close }

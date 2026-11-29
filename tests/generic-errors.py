@@ -9,9 +9,9 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn')).resolve())
-SOURCE = '''use "std/container/array"
-use "std/container/map"
-use "std/mem"
+SOURCE = '''use "heap/container/array"
+use "heap/container/map"
+use "heap/mem"
 
 struct Point {
   x: i32,

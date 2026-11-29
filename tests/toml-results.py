@@ -11,10 +11,10 @@ import tempfile
 import tomllib
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
-CLI='''use toml "std/encoding/toml"
-use io "std/io"
-use mem "std/mem"
-use parse "std/parse"
+CLI='''use toml "heap/encoding/toml"
+use io "heap/io"
+use mem "heap/mem"
+use parse "core/parse"
 use fs "std/fs"
 use process "std/process"
 fn main() {
@@ -104,7 +104,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-toml-') as directory:
   for failure in failures:print(failure)
   raise SystemExit(f'{len(failures)} of {len(cases)} TOML cases failed')
  portable=work/'portable';portable.mkdir()
- probe='use toml "std/encoding/toml"\nuse mem "std/mem"\nfn encode_fails(arena: *mem.Arena, root: *const toml.Value) bool {\n _ = toml.encode(arena,root) catch { return true }\n return false\n}\nfn main() {\n arena := mem.arena_alloc(0)\n defer { mem.arena_release(arena) }\n source: ['+str(len(VALID[2]))+']u8 = ['+','.join(map(str,VALID[2]))+']\n root := toml.parse(arena,source[..]) catch { #panic("parse") }\n encoded := toml.encode(arena,root) catch { #panic("encode") }\n _ = toml.parse(arena,encoded) catch { #panic("reparse") }\n cycle := toml.Value{kind:toml.Kind.Table}\n child := toml.Value{kind:toml.Kind.String,key:"x"}\n child.next = &child\n cycle.first = &child\n if !encode_fails(arena,&cycle) { #panic("cycle") }\n}\n'
+ probe='use toml "heap/encoding/toml"\nuse mem "heap/mem"\nfn encode_fails(arena: *mem.Arena, root: *const toml.Value) bool {\n _ = toml.encode(arena,root) catch { return true }\n return false\n}\nfn main() {\n arena := mem.arena_alloc(0)\n defer { mem.arena_release(arena) }\n source: ['+str(len(VALID[2]))+']u8 = ['+','.join(map(str,VALID[2]))+']\n root := toml.parse(arena,source[..]) catch { #panic("parse") }\n encoded := toml.encode(arena,root) catch { #panic("encode") }\n _ = toml.parse(arena,encoded) catch { #panic("reparse") }\n cycle := toml.Value{kind:toml.Kind.Table}\n child := toml.Value{kind:toml.Kind.String,key:"x"}\n child.next = &child\n cycle.first = &child\n if !encode_fails(arena,&cycle) { #panic("cycle") }\n}\n'
  (portable/'main.dyn').write_text(probe)
  for target in ('aarch64-linux','riscv64-linux','x86_64-macos','aarch64-macos','x86_64-windows','aarch64-windows','wasm32-wasi'):
   output=work/target

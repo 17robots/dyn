@@ -1,15 +1,15 @@
 // Usage: font-ui-demo FONT.ttf OUTPUT.png. No platform font service is used.
-use io "std/io"
-use ui "std/ui"
-use software "std/ui/software"
-use mem "std/mem"
-use png "std/image/png"
+use io "heap/io"
+use ui "heap/ui"
+use software "heap/ui/software"
+use mem "heap/mem"
+use png "heap/image/png"
 use fs "std/fs"
-use fmt "std/fmt"
-use font "std/font"
-use ui_font "std/ui/font"
+use fmt "heap/fmt"
+use font "heap/font"
+use ui_font "heap/ui/font"
 use process "std/process"
-use layout "std/text/layout"
+use layout "heap/text/layout"
 fn main() {
   frame := mem.arena_alloc(0)
   output := mem.arena_alloc(0)

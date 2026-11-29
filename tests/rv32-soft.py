@@ -60,7 +60,7 @@ def check_image(path):
 C = ['#include <stdint.h>', '#include <stdarg.h>',
      'typedef union { float f; uint32_t u; } Fbits;',
      'typedef union { double f; uint64_t u; } Dbits;']
-D = ['use "std/io"']
+D = ['use "heap/io"']
 B = []
 for width, one, two, seven, half, inf, nan, sign in (
         (32, 0x3f800000, 0x40000000, 0x40e00000, 0x3f000000, 0x7f800000, 0x7fc00000, 0x80000000),

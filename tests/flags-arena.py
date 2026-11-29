@@ -7,10 +7,10 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use mem "std/mem"
-use flags "std/flags"
-use strings "std/strings"
-use "std/bytes"
+SOURCE = '''use mem "heap/mem"
+use flags "heap/flags"
+use strings "heap/strings"
+use "core/bytes"
 fn check(ok: bool, message: []const u8) { if !ok { #panic(message) } }
 // A parse's value, or failed and its error.
 struct Outcome { value: flags.Parsed, failed: bool, failure: flags.ArgsErr }
@@ -91,8 +91,8 @@ fn main() {
   check(!result.failed && result.value.values.len == 0 && result.value.positionals.len == 0 && mem.arena_used(zero) == 0, "empty")
 }
 '''
-PANIC = '''use mem "std/mem"
-use flags "std/flags"
+PANIC = '''use mem "heap/mem"
+use flags "heap/flags"
 fn main() {
   storage: [1+mem.ArenaBufferOverhead]u8
   pad := (16-(#cast(usize,&storage[0])&15))&15

@@ -23,7 +23,7 @@ fn swap_extension(list: []const u8, wanted: []const u8) bool {
   }
   return false
 }
-use "std/io"
+use "heap/io"
 fn show(l: []const u8, w: []const u8) {
   io.println("{}", swap_extension(l, w))
 }

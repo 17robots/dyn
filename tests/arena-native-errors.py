@@ -115,8 +115,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-arena-native-errors-') as temporary
     work = Path(temporary)
     model = work / 'model'
     model.mkdir()
-    (model / 'mem.dyn').write_text((ROOT / 'std/mem/mem.dyn').read_text())
-    (model / 'sizes.dyn').write_text((ROOT / 'std/mem/sizes.dyn').read_text())
+    (model / 'mem.dyn').write_text((ROOT / 'heap/mem/mem.dyn').read_text())
+    (model / 'sizes.dyn').write_text((ROOT / 'heap/mem/sizes.dyn').read_text())
     (model / 'mapping.dyn').write_text(MOCK)
     for case, message in CASES:
         (work / 'main.dyn').write_text(SOURCE.replace('CASE', case))

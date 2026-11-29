@@ -14,7 +14,7 @@ DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn')).resolve())
 if platform.system() != 'Linux' or platform.machine() != 'x86_64':
     print('SKIP debug panics: Linux x86-64 execution')
     raise SystemExit(0)
-SOURCE = '''use "std/io"
+SOURCE = '''use "heap/io"
 use "std/process"
 
 fn get(values: []i32, at: i64) i32 {
@@ -65,7 +65,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-debug-panics-') as directory:
                                                    f'  at main ({main}:23)'], (tree, result)
 # A deep stack keeps its 48 innermost and 16 outermost frames and counts the
 # rest: deep's own failing line, its 70 recursive calls, then main.
-DEEP = '''use "std/io"
+DEEP = '''use "heap/io"
 
 fn shallow(n: u64) u64 {
   return n + 1

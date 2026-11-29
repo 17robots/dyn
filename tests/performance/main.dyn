@@ -1,11 +1,11 @@
-use bytes "std/bytes"
-use search "std/bytes/search"
-use hash "std/container/hash"
-use builder "std/bytes/builder"
-use memory "std/mem"
+use bytes "core/bytes"
+use search "core/bytes/search"
+use hash "heap/container/hash"
+use builder "heap/bytes/builder"
+use memory "heap/mem"
 use testing "std/testing"
-use io "std/io"
-use utf8 "std/unicode/utf8"
+use io "heap/io"
+use utf8 "core/unicode/utf8"
 
 struct Entry { key: []const u8, hash: u64, hash_next: *Entry, bytes: [1]u8, value: usize }
 const nil_entry: Entry = Entry{}

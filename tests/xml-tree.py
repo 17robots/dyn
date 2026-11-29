@@ -11,9 +11,9 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve()
-source = '''use xml "std/encoding/xml"
-use mem "std/mem"
-use bytes "std/bytes"
+source = '''use xml "heap/encoding/xml"
+use mem "heap/mem"
+use bytes "core/bytes"
 fn check(ok: bool) { if !ok { #panic("xml tree contract") } }
 // code: 0 parsed, 1 Invalid at offset. A failed parse leaves the nil root.
 struct Tree { root: *const xml.Node, offset: usize, code: u8 }
@@ -118,8 +118,8 @@ source += '''
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-xml-tree-') as temporary:
     work = Path(temporary)
-    for name, code in [('main', source), ('capacity', '''use xml "std/encoding/xml"
-use mem "std/mem"
+    for name, code in [('main', source), ('capacity', '''use xml "heap/encoding/xml"
+use mem "heap/mem"
 fn main() {
   backing: [8]u8
   arena := mem.arena_from_buffer(backing[..])

@@ -1,10 +1,10 @@
 #target(kernel: darwin)
-use io "std/io"
-use mem "std/mem"
-use c "std/c"
+use io "heap/io"
+use mem "heap/mem"
+use c "heap/c"
 use sync "std/sync"
-use bytes "std/bytes"
-use utf8 "std/unicode/utf8"
+use bytes "core/bytes"
+use utf8 "core/unicode/utf8"
 use "std/os/macos/sys"
 use os "std/os/macos"
 

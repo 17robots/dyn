@@ -2,14 +2,14 @@
 // header validation and HTML escaping. Each property returns false on a
 // violation; debug builds also panic on any out-of-bounds access. The first
 // argument scales the case count.
-use "std/bytes"
-use "std/fmt"
-use "std/html"
-use "std/io"
+use "core/bytes"
+use "heap/fmt"
+use "heap/html"
+use "heap/io"
 use "std/net/http"
-use "std/parse"
+use "core/parse"
 use "std/process"
-use "std/mem"
+use "heap/mem"
 use "std/testing"
 
 // The framer must agree with itself: a prefix of a request is Incomplete, and

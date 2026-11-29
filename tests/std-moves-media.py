@@ -28,41 +28,41 @@ def project(root, name, text):
 
 with tempfile.TemporaryDirectory(prefix='dyn-moves-media-') as temporary:
     # Merged modules: the use is rewritten, keeping the old name as an alias.
-    source = ('use "std/image/color"\nuse font_ui "std/font/ui"\nuse "std/ui/text"\nuse "std/font"\n\n'
+    source = ('use "std/image/color"\nuse font_ui "std/font/ui"\nuse "std/ui/text"\nuse "heap/font"\n\n'
               'fn main() {\n  _ = color.luminance(color.rgba(1, 2, 3, 4))\n'
               '  atlas: font.Atlas\n  _ = font_ui.atlas_renderer(&atlas)\n  _ = text.label\n}\n')
     merged = project(temporary, 'merged', source)
     checked = run('check', str(merged))
     assert checked.returncode == 1, checked.stderr
-    assert ("module 'std/image/color' moved to 'std/image'; write use color \"std/image\" to keep the name "
+    assert ("module 'std/image/color' moved to 'core/image'; write use color \"core/image\" to keep the name "
             "'color'; its members keep their names") in checked.stderr, checked.stderr
-    assert "module 'std/font/ui' moved to 'std/ui/font'; its members keep their names" in checked.stderr
-    assert "module 'std/ui/text' moved to 'std/ui/font'" in checked.stderr, checked.stderr
+    assert "module 'std/font/ui' moved to 'heap/ui/font'; its members keep their names" in checked.stderr
+    assert "module 'std/ui/text' moved to 'heap/ui/font'" in checked.stderr, checked.stderr
     fixed = run('fix', str(merged))
     assert fixed.returncode == 0, (fixed.stdout, fixed.stderr)
     assert (merged / 'main.dyn').read_text() == source.replace(
-        'use "std/image/color"', 'use color "std/image"').replace(
-        'use font_ui "std/font/ui"', 'use font_ui "std/ui/font"').replace(
-        'use "std/ui/text"', 'use text "std/ui/font"'), (merged / 'main.dyn').read_text()
+        'use "std/image/color"', 'use color "core/image"').replace(
+        'use font_ui "std/font/ui"', 'use font_ui "heap/ui/font"').replace(
+        'use "std/ui/text"', 'use text "heap/ui/font"'), (merged / 'main.dyn').read_text()
     assert run('check', str(merged)).returncode == 0
 
-    # The codecs' Image is std/image's: the reference and the use are fixed.
-    source = ('use png "std/image/png"\nuse qoi "std/image/qoi"\n\n'
+    # The codecs' Image is core/image's: the reference and the use are fixed.
+    source = ('use png "heap/image/png"\nuse qoi "heap/image/qoi"\n\n'
               'fn main() {\n  a: png.Image\n  b: qoi.Image\n  _ = a\n  _ = b\n}\n')
     codecs = project(temporary, 'codecs', source)
     checked = run('check', str(codecs))
-    assert "'png.Image' moved to std/image: write image.Image\n" in checked.stderr, checked.stderr
-    assert ("'qoi.Image' moved to std/image: write image.Image; decode reports 4 channels and no srgb; "
+    assert "'png.Image' moved to core/image: write image.Image\n" in checked.stderr, checked.stderr
+    assert ("'qoi.Image' moved to core/image: write image.Image; decode reports 4 channels and no srgb; "
             "qoi.inspect(source) reads the header's channels and srgb") in checked.stderr, checked.stderr
     fixed = run('fix', str(codecs))
     assert fixed.returncode == 0, (fixed.stdout, fixed.stderr)
     assert (codecs / 'main.dyn').read_text() == source.replace(
-        'use qoi "std/image/qoi"\n', 'use qoi "std/image/qoi"\nuse "std/image"\n').replace(
+        'use qoi "heap/image/qoi"\n', 'use qoi "heap/image/qoi"\nuse "core/image"\n').replace(
         'png.Image', 'image.Image').replace('qoi.Image', 'image.Image'), (codecs / 'main.dyn').read_text()
     assert run('check', str(codecs)).returncode == 0
 
     # Removed members name their replacement and are left for a hand edit.
-    source = ('use "std/compress/deflate"\nuse "std/hash"\n\nfn main() {\n  out: [64]u8\n  table: [16]usize\n'
+    source = ('use "heap/compress/deflate"\nuse "core/hash"\n\nfn main() {\n  out: [64]u8\n  table: [16]usize\n'
               '  _ = deflate.deflate_fixed_chunk(out[..], "x", true, table[..])\n  _ = hash.checksum32("x")\n}\n')
     removed = project(temporary, 'removed', source)
     fixed = run('fix', str(removed))

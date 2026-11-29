@@ -1,5 +1,5 @@
 #target(pointer_bits: 64)
-use io "std/io"
+use io "heap/io"
 use time "std/time"
 
 pub struct Mutex { state: AtomicU32 }

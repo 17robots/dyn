@@ -10,7 +10,7 @@ Each language implementation has two modes: `report FILE` and `search DIRECTORY`
 
 `{"records":N,"bytes":N,"latency_us":N,"errors":N,"services":[[N,N,N,N],...16 entries...]}`
 
-Use ordinary DOM JSON APIs for all implementations. Dyn uses std/encoding/json; C uses installed yyjson; Rust uses cached serde_json::Value; Go uses encoding/json; Node JSON.parse; Python json.loads. No typed-deserialization or simd-specific alternate path. Each implementation may release/reuse per-record allocations idiomatically. No deliberate duplicate application work.
+Use ordinary DOM JSON APIs for all implementations. Dyn uses heap/encoding/json; C uses installed yyjson; Rust uses cached serde_json::Value; Go uses encoding/json; Node JSON.parse; Python json.loads. No typed-deserialization or simd-specific alternate path. Each implementation may release/reuse per-record allocations idiomatically. No deliberate duplicate application work.
 
 `search`: recursively visit directories, no symlink following. Only regular files whose basename ends in `.txt` are read. Read each selected file completely and examine byte lines (LF split, trailing LF does not create another line). Count a line once if it contains ASCII byte substring `ERROR`. Empty file has zero lines; consecutive LF creates empty lines. Count files, bytes, lines, matching_lines, matching_files. Output exactly these five integer keys in one JSON object. Traversal order is irrelevant; results commute. No regex, external grep, or shell process. File contents are arbitrary bytes. Use each standard library's substring/search primitive (C memmem is allowed on Linux); no custom SIMD.
 

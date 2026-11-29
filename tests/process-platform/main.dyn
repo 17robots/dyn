@@ -1,6 +1,6 @@
-use io "std/io"
+use io "heap/io"
 use process "std/process"
-use mem "std/mem"
+use mem "heap/mem"
 fn main() {
   arena := mem.arena_alloc(0)
   // Unset in the parent.

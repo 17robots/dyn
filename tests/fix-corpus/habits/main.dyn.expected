@@ -1,6 +1,6 @@
-use "std/io"
-use "std/mem"
-use "std/strings"
+use "heap/io"
+use "heap/mem"
+use "heap/strings"
 
 fn total(values: []const u32) u32 {
   sum: u32 = 0

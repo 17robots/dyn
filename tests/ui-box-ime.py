@@ -8,11 +8,11 @@ import tempfile
 import private_display  # hides the desktop display; see tests/private_display.py
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
-SOURCE=r'''use box "std/ui/box"
-use ui "std/ui"
-use mem "std/mem"
-use bytes "std/bytes"
-use utf8 "std/unicode/utf8"
+SOURCE=r'''use box "heap/ui/box"
+use ui "heap/ui"
+use mem "heap/mem"
+use bytes "core/bytes"
+use utf8 "core/unicode/utf8"
 fn check(ok: bool, why: []const u8) { if !ok { #panic(why) } }
 fn measure(data: *u8, text: []const u8) f32 {
   _ = data

@@ -86,7 +86,7 @@ for kind, ct in [('f32','float'), ('f64','double')]:
 cases += [('Nested', 'struct { double a[2]; } v;', 'v:Inner',
            'v:Inner{a:[1.5,2.5]}', [('v.a[0]',1.5),('v.a[1]',2.5)])]
 c = []
-dyn = ['use "std/io"', 'struct Inner { a:[2]f64 }']
+dyn = ['use "heap/io"', 'struct Inner { a:[2]f64 }']
 body = []
 checks = 0
 for name, cf, df, init, leaves in cases:

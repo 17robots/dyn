@@ -7,12 +7,12 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get('DYN', ROOT / 'build' / ('dyn-release.exe' if os.name == 'nt' else 'dyn-release'))).resolve()
-SOURCE = r'''use text "std/text/template"
-use html "std/html/template"
-use io "std/io"
-use mem "std/mem"
-use bytes "std/bytes"
-use parse "std/parse"
+SOURCE = r'''use text "heap/text/template"
+use html "heap/html/template"
+use io "heap/io"
+use mem "heap/mem"
+use bytes "core/bytes"
+use parse "core/parse"
 fn check(ok: bool) { if !ok { #panic("template results") } }
 struct Sink { calls: usize }
 fn refuse(data: rawptr, source: []const u8) usize!io.IoErr {
@@ -116,8 +116,8 @@ fn main() {
 
 # Nonempty literals retain an arena copy; storage exhaustion must panic rather
 # than return a portable parse failure. Keep each wrapper in its own process.
-PANIC_SOURCE = r'''use template "std/PACKAGE/template"
-use mem "std/mem"
+PANIC_SOURCE = r'''use template "heap/PACKAGE/template"
+use mem "heap/mem"
 fn main() {
   storage: [1 + mem.ArenaBufferOverhead]u8
   arena := mem.arena_from_buffer(storage[..])

@@ -33,7 +33,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-check-line-') as temporary:
     # own fault stack, on every Linux target.
     overflow = Path(temporary) / 'overflow'
     overflow.mkdir()
-    (overflow / 'main.dyn').write_text('''use "std/mem"
+    (overflow / 'main.dyn').write_text('''use "heap/mem"
 use "std/thread"
 
 fn down(n: u64) u64 {

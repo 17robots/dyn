@@ -1,6 +1,6 @@
 #target(kernel: windows)
-use io "std/io"
-use utf16 "std/unicode/utf16"
+use io "heap/io"
+use utf16 "core/unicode/utf16"
 use win "std/os/windows"
 
 extern fn win_lock "dyn_fs_lock"(handle: rawptr, flags: u32, reserved: u32, low: u32, high: u32, overlapped: *u64) i32

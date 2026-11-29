@@ -37,13 +37,13 @@
 // has no TLS dependency; std/net/http/evented/tls supplies an OpenSSL one.
 #target(pointer_bits: 64)
 
-use bytes "std/bytes"
-use gzip "std/compress/gzip"
+use bytes "core/bytes"
+use gzip "heap/compress/gzip"
 use event "std/event"
-use fmt "std/fmt"
-use io "std/io"
-use log "std/log"
-use mem "std/mem"
+use fmt "heap/fmt"
+use io "heap/io"
+use log "heap/log"
+use mem "heap/mem"
 use net "std/net"
 use http "std/net/http"
 use websocket "std/net/websocket"

@@ -14,10 +14,10 @@ DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn')).resolve())
 if platform.system() != 'Linux' or platform.machine() != 'x86_64':
     print('SKIP check overflow: Linux x86-64 execution')
     raise SystemExit(0)
-SOURCE = '''use "std/container/map"
-use "std/io"
-use "std/math"
-use "std/mem"
+SOURCE = '''use "heap/container/map"
+use "heap/io"
+use "core/math"
+use "heap/mem"
 use "std/process"
 
 fn bump(x: i32) i32 {

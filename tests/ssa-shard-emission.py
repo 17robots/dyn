@@ -56,7 +56,7 @@ fn framed{i}(seed: u64) u64 {{
 '''
 
 
-SOURCE = 'use "std/io"\n\nsink: u64 = 0\n\nfn note(x: u64) {\n  sink += x\n}\n' + \
+SOURCE = 'use "heap/io"\n\nsink: u64 = 0\n\nfn note(x: u64) {\n  sink += x\n}\n' + \
     ''.join(function(i) for i in range(FUNCTIONS)) + '''
 fn main() {
   values: [5]u64

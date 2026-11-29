@@ -22,7 +22,7 @@ SDL owns native windows, textures, surfaces, devices, streams and fonts. Pair
 successful creations with the documented destroy/quit calls. Image and font
 rendering return the same `sdl3.Surface` type and use
 `sdl3.surface_destroy_owned`. Caller path/decoding buffers remain caller-owned;
-Dyn-owned heap buffers come from `std/mem` arenas.
+Dyn-owned heap buffers come from `heap/mem` arenas.
 
 General OpenGL bindings live in `vendor/opengl`; they accept `sdl3.gl_proc` or
 another context provider's loader. SDL-specific GL lifecycle functions live here.

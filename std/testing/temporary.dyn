@@ -1,9 +1,9 @@
 #target(family: unix)
-use format "std/fmt"
+use format "heap/fmt"
 use "std/sync"
 use fs "std/fs"
-use io "std/io"
-use mem "std/mem"
+use io "heap/io"
+use mem "heap/mem"
 pub struct TemporaryDirectory { path: []const u8, active: bool }
 // Reserves a private 0700 directory. Its path is in arena. A prefix holding
 // NUL or '/' fails with InvalidInput.

@@ -49,12 +49,12 @@ def fixture(long_loca=False, cmap12=False):
         body += data; offset += len(data)
     return u32(0x10000)+u16(len(tables))+b'\0'*6+directory+body,positions
 
-SOURCE = r'''use font "std/font"
-use ui_font "std/ui/font"
-use ui "std/ui"
-use software "std/ui/software"
-use mem "std/mem"
-use parse "std/parse"
+SOURCE = r'''use font "heap/font"
+use ui_font "heap/ui/font"
+use ui "heap/ui"
+use software "heap/ui/software"
+use mem "heap/mem"
+use parse "core/parse"
 fn check(ok: bool) { if !ok { #panic("font contract") } }
 fn opens(bytes: []const u8) bool {
   _ = font.open(bytes) catch { return false }

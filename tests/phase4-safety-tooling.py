@@ -40,7 +40,7 @@ def run_dyn(source, extra_args=(), single_file=False, expect_rc=0):
 
 # 1. Shebang support in single-file scripting + dyn fmt
 shebang_src = """#!/usr/bin/env dyn run
-use "std/io"
+use "heap/io"
 
 fn main() {
   io.println("shebang-ok")
@@ -153,7 +153,7 @@ nocopy_negatives = [
     ("nocopy struct F { fd: i32 }\nfn main() { arr: [1]F = [F{ fd: 1 }]\n for item in arr { _ = item } }", "cannot copy nocopy type"),
     ("nocopy struct F { fd: i32 }\nenum E { A(F), B }\nfn main() { e := E.A(F{ fd: 1 })\n case e { .A(x) => { _ = x }\n .B => {} } }", "cannot copy nocopy type"),
     ("nocopy struct F { fd: i32 }\nfn bad(p: *const F) F { return #take(p) }\nfn main() {}", "#take requires a mutable pointer"),
-    ("use \"std/mem\"\nfn main() { a := mem.arena_alloc(4096)\n defer mem.arena_release(a)\n b := a.*\n _ = b }", "cannot copy nocopy type"),
+    ("use \"heap/mem\"\nfn main() { a := mem.arena_alloc(4096)\n defer mem.arena_release(a)\n b := a.*\n _ = b }", "cannot copy nocopy type"),
 ]
 for src, msg in nocopy_negatives:
     check_dyn(src, expect_ok=False, expect_err=msg)
@@ -186,7 +186,7 @@ for src in cfg_escape_positives:
 
 # 4. Hardened Arenas: mem.Ref<T>, PROT_NONE trapping, thread-affinity, --check-lifetimes
 ref_valid_src = """
-use "std/mem"
+use "heap/mem"
 
 struct Node { val: i64 }
 
@@ -205,7 +205,7 @@ fn main() {
 run_dyn(ref_valid_src, expect_rc=0)
 
 ref_dangling_src = """
-use "std/mem"
+use "heap/mem"
 fn main() {
   a := mem.arena_alloc(65536)
   defer mem.arena_release(a)
@@ -220,7 +220,7 @@ assert "dangling mem.Ref" in res.stderr, res.stderr
 
 # PROT_NONE trapping on rewound OS pages + restore on subsequent push
 prot_restore_src = """
-use "std/mem"
+use "heap/mem"
 fn main() {
   a := mem.arena_alloc(65536)
   defer mem.arena_release(a)
@@ -239,7 +239,7 @@ run_dyn(prot_restore_src, expect_rc=0)
 run_dyn(prot_restore_src, extra_args=("--check-lifetimes",), expect_rc=0)
 
 prot_trap_src = """
-use "std/mem"
+use "heap/mem"
 fn main() {
   a := mem.arena_alloc(65536)
   defer mem.arena_release(a)
@@ -257,7 +257,7 @@ assert "should have faulted" not in res.stderr, res.stderr
 
 # Thread-affinity check + arena_transfer
 thread_affinity_bad = """
-use "std/mem"
+use "heap/mem"
 use "std/thread"
 
 struct Ctx { arena: *mem.Arena }
@@ -281,7 +281,7 @@ res = run_dyn(thread_affinity_bad, extra_args=("--check-lifetimes",), expect_rc=
 assert "other than its owner" in res.stderr, res.stderr
 
 thread_affinity_transfer = """
-use "std/mem"
+use "heap/mem"
 use "std/thread"
 
 struct Ctx { arena: *mem.Arena }
@@ -309,7 +309,7 @@ run_dyn(thread_affinity_transfer, extra_args=("--check-lifetimes",), expect_rc=0
 
 # 5. Dynamic Data-Race Detector (--race)
 race_bad_src = """
-use "std/mem"
+use "heap/mem"
 use "std/thread"
 
 shared_counter: u64 = 0
@@ -339,7 +339,7 @@ res = run_dyn(race_bad_src, extra_args=("--race",), expect_rc=101)
 assert "DATA RACE" in res.stderr, res.stderr
 
 race_good_src = """
-use "std/mem"
+use "heap/mem"
 use "std/thread"
 use "std/sync"
 
@@ -379,7 +379,7 @@ run_dyn(race_good_src, extra_args=("--race",), expect_rc=0)
 with tempfile.TemporaryDirectory(prefix="dyn-p4-suite-") as d:
     root = Path(d)
     (root / "main.dyn").write_text("""
-use "std/io"
+use "heap/io"
 
 pub fn add(a, b: i64) i64 {
   return a + b

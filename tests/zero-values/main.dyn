@@ -1,8 +1,8 @@
-use "std/mem"
-use io "std/io"
-use csv "std/encoding/csv"
-use ini "std/encoding/ini"
-use text "std/text/scanner"
+use "heap/mem"
+use io "heap/io"
+use csv "heap/encoding/csv"
+use ini "heap/encoding/ini"
+use text "core/text/scanner"
 use "std/net"
 
 

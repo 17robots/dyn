@@ -30,10 +30,10 @@ except (OSError, AttributeError) as exc:
     raise SystemExit(0)
 
 SOURCE = '''use z "std/compress/zstd"
-use io "std/io"
-use mem "std/mem"
+use io "heap/io"
+use mem "heap/mem"
 use fs "std/fs"
-use bytes "std/bytes"
+use bytes "core/bytes"
 struct Input { source: []const u8, at: usize, chunk: usize }
 fn read(data: rawptr, destination: []u8) usize!io.IoErr {
  state := #cast(*Input, data)
@@ -181,7 +181,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-zstd-results-') as temporary:
     project = Path(temporary)
     for name, data in [('raw', raw), ('encoded', encoded), ('unknown', unknown), ('concatenated', encoded * 2)]:
         (project / name).write_bytes(data)
-    panic_source = '''use mem "std/mem"
+    panic_source = '''use mem "heap/mem"
 use z "std/compress/zstd"
 fn main() {
  storage: [1 + mem.ArenaBufferOverhead]u8

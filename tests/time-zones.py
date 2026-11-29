@@ -24,7 +24,7 @@ calendar_days = [rng.randrange(-800000, 800000) for _ in range(300)] + [0, -1, 5
 if not Path('/usr/share/zoneinfo/Europe/Berlin').exists():
     print('SKIP time zones: no zoneinfo database')
     raise SystemExit(0)
-lines = ['use time "std/time"', 'use zone "std/time/zone"', 'use mem "std/mem"', 'use io "std/io"', '',
+lines = ['use time "std/time"', 'use zone "std/time/zone"', 'use mem "heap/mem"', 'use io "heap/io"', '',
          f'const instants: [{len(instants)}]i64 = [{", ".join(map(str, instants))}]',
          f'const days: [{len(calendar_days)}]i64 = [{", ".join(map(str, calendar_days))}]', '',
          'fn posix_fails(arena: *mem.Arena, text: []const u8) bool {', '  _ = zone.parse_posix(arena, text) catch { return true }', '  return false', '}', '', 'fn main() {', '  arena := mem.arena_alloc(16777216)', '  defer {', '    mem.arena_release(arena)', '  }',
@@ -101,7 +101,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-time-zones-') as directory:
         windows = project / 'windows'
         windows.mkdir()
         (windows / 'main.dyn').write_text('''use zone "std/time/zone"
-use mem "std/mem"
+use mem "heap/mem"
 
 fn load_unsupported(arena: *mem.Arena, name: []const u8) bool {
   _ = zone.load(arena, name) catch err {

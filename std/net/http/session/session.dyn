@@ -3,13 +3,13 @@
 // keeps sessions where it likes (a SQLite table, say): start makes a new
 // one to store, cached answers from memory, remember adds what the store
 // returned, and forget invalidates every worker's cache after a logout.
-use bytes "std/bytes"
+use bytes "core/bytes"
 use versions "std/sync/cache"
-use crypto "std/crypto/core"
-use io "std/io"
+use crypto "core/crypto/core"
+use io "heap/io"
 use random "std/crypto/random"
-use hex "std/encoding/hex"
-use mem "std/mem"
+use hex "heap/encoding/hex"
+use mem "heap/mem"
 use http "std/net/http"
 
 // The cookie's name, and the lengths of a token and a CSRF secret (hex).

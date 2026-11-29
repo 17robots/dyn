@@ -90,17 +90,17 @@ pub fn output_value(output: *u8) {}
 
     def test_only_fixed_c_string_adapter_name_is_exempt(self):
         source = 'pub fn string_into(destination: []u8, source: []const u8) StringResult {}\n'
-        self.assertEqual(self.check_source(source, 'std/c/c.dyn'), [])
-        for relative in ('std/c/raw.dyn', 'std/other/c.dyn', 'mystd/c/c.dyn',
-                         'std/c/nested/c.dyn', 'std/c/c.dyn.extra'):
+        self.assertEqual(self.check_source(source, 'heap/c/c.dyn'), [])
+        for relative in ('heap/c/raw.dyn', 'std/c/c.dyn', 'heap/other/c.dyn', 'myheap/c/c.dyn',
+                         'heap/c/nested/c.dyn', 'heap/c/c.dyn.extra'):
             with self.subTest(relative=relative):
                 self.assertEqual(len(self.check_source(source, relative)), 1)
         for name in ('strings_into', 'string_other_into', 'wrapper_into'):
             with self.subTest(name=name):
                 self.assertEqual(len(self.check_source(source.replace('string_into', name),
-                                                       'std/c/c.dyn')), 1)
+                                                       'heap/c/c.dyn')), 1)
         # Exempting the fixed adapter name must not exempt its other diagnostics.
-        problems = self.check_source('pub fn string_into(out: *u8) {}\n', 'std/c/c.dyn')
+        problems = self.check_source('pub fn string_into(out: *u8) {}\n', 'heap/c/c.dyn')
         self.assertEqual(len(problems), 1)
         self.assertIn('out parameter', problems[0][1])
 
@@ -110,7 +110,7 @@ pub fn output_value(output: *u8) {}
 ) isize
 pub fn wrapper_into(out: *u8) {}
 '''
-        for relative in ('std/os/raw.dyn', 'std/c/raw.dyn'):
+        for relative in ('std/os/raw.dyn', 'heap/c/raw.dyn'):
             with self.subTest(relative=relative):
                 self.assertEqual([line for line, _ in self.check_source(source, relative)], [4, 4])
         self.assertEqual([line for line, _ in self.check_source(source, 'std/other/raw.dyn')],

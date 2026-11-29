@@ -27,10 +27,10 @@ signed = sorted(signed)
 def array(values):
     return ',\n'.join('  ' + ', '.join(map(str, values[i:i+8])) for i in range(0, len(values), 8))
 
-SOURCE = f'''use fmt "std/fmt"
-use io "std/io"
-use mem "std/mem"
-use "std/slice"
+SOURCE = f'''use fmt "heap/fmt"
+use io "heap/io"
+use mem "heap/mem"
+use "core/slice"
 const unsigned: [{len(unsigned)}]u64 = [
 {array(unsigned)}
 ]

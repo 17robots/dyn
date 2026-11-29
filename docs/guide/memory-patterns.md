@@ -18,7 +18,7 @@ for the 144-byte header and up to 15 bytes of alignment padding, guaranteeing
 at least `WorkspaceBytes` of payload capacity.
 
 ```dyn
-use "std/mem"
+use "heap/mem"
 
 const WorkspaceBytes: usize = 4 * mem.KiB
 struct Item { value: u64 }
@@ -48,10 +48,10 @@ output arena, marks scratch on entry and rewinds it on exit. The copied result
 survives the rewind; copying a slice descriptor would not.
 
 ```dyn
-use "std/mem"
-use "std/slice"
-use "std/strings"
-use "std/bytes"
+use "heap/mem"
+use "core/slice"
+use "heap/strings"
+use "core/bytes"
 
 fn make_label(output: *mem.Arena, scratch: *mem.Arena) []u8 {
   mark := mem.arena_mark(scratch)
@@ -79,14 +79,14 @@ scratch storage is installed.
 
 ## Bounded text construction
 
-`std/bytes/builder` already provides fixed append, explicit reservation, and
+`heap/bytes/builder` already provides fixed append, explicit reservation, and
 explicit growth within a supplied arena. Reacquire its byte view after mutation.
 Capacity failure preserves old content. Builders manipulate bytes; UTF-8 validity
 is a separate concern.
 
 ```dyn
-use builder "std/bytes/builder"
-use "std/bytes"
+use builder "heap/bytes/builder"
+use "core/bytes"
 
 fn main() {
   storage: [8]u8
@@ -110,9 +110,9 @@ per-frame work, keep two arenas and swap them each frame, resetting the one
 that becomes current, so last frame's data stays readable for one more frame.
 
 ```dyn
-use "std/mem"
-use "std/strings"
-use "std/bytes"
+use "heap/mem"
+use "heap/strings"
+use "core/bytes"
 
 fn main() {
   current := mem.arena_alloc(mem.MiB)
@@ -141,7 +141,7 @@ larger than the preferred size; the last block can be smaller when necessary to
 fit the remaining budget. Earlier allocation addresses stay stable.
 
 ```dyn
-use "std/mem"
+use "heap/mem"
 
 fn main() {
   source := mem.pages(16 * mem.KiB)
@@ -173,7 +173,7 @@ a second time. OS release failure is not exercised by these examples.
   `mem.arena_from_buffer` when the copy must live there, and views only while
   their backing remains valid. `strings.split`
   copies the descriptor table but borrows the input bytes.
-- Use intrusive free lists and generation handles (`std/container/list`,
+- Use intrusive free lists and generation handles (`core/container/list`,
   `slot_map`) for independent deletion. Resolve a handle at each use; a stale
   handle gives the stub.
 - Hash-table removal unlinks the node but does not reclaim its memory. Reuse

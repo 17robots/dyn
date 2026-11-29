@@ -19,14 +19,14 @@
 //   WINDOW_UPDATE inside the handler (up to write_timeout_milliseconds), as an
 //   HTTP/1.1 response waits for the socket. Browsers grant megabytes.
 // - Frames are processed in order; a header block must fit receive_size.
-use bytes "std/bytes"
+use bytes "core/bytes"
 use event "std/event"
-use io "std/io"
-use mem "std/mem"
+use io "heap/io"
+use mem "heap/mem"
 use net "std/net"
 use http "std/net/http"
-use hpack "std/net/http/hpack"
-use qpack "std/net/http/qpack"
+use hpack "core/net/http/hpack"
+use qpack "core/net/http/qpack"
 use websocket "std/net/websocket"
 use sync "std/sync"
 use tasks "std/thread/pool"

@@ -26,8 +26,8 @@ Core invariants that stay unchanged:
 ### Imports (`use`)
 - Alias always comes **before** the path (Go style), supporting multiple comma-separated imports on one line with no `as` keyword:
   ```dyn
-  use "std/io"
-  use col "std/collections", raw "std/io", "std/mem"
+  use "heap/io"
+  use col "std/collections", raw "heap/io", "heap/mem"
   ```
 
 ### Literals, headers, and loops
@@ -93,7 +93,7 @@ fn default_hash<K>(seed: u64, key: K) u64 {
 }
 ```
 
-- Eliminates unsafe `#cast(*const u64, &key).*` pointer-punning in `std/container/map`.
+- Eliminates unsafe `#cast(*const u64, &key).*` pointer-punning in `heap/container/map`.
 - Zero runtime overhead, no traits, no specialization system.
 - **`#typeof` stays** as Dyn's zero-macro reflection primitive (`json.object_of`, `enums.from_int`, `fmt`, `#typeof(T).name`, `#assert`).
 
@@ -168,7 +168,7 @@ All `case` bindings use `Pattern(name)` or `Pattern(*name)`:
 - **No `u8` special-casing on slices:** Keep `==` strictly O(1) everywhere (no hidden loops on any `[]T`). General runtime slice comparison uses `slice.eql<T>(a, b)` uniformly for `[]u8`, `[]i32`, `[]u32`, etc.
 - **`case` on constant text / numeric slices** remains supported via length + discriminating-element dispatch tables.
 - **`std/collections`:** Group common arena-backed containers (`Array<T>`, `Map<K, V>`, `Chunk<T>`, `Ring<T>`) with single-line value constructors (`col.array<Task>(arena)`, `col.map<str, u32>(arena)`) to eliminate `array.Array` / `map.Map` stutter and two-step `init` boilerplate.
-- **Opt-in `std/mem/heap`:** Explicit general-purpose allocator alongside arenas for the rare workloads with unpredictable per-object lifetimes (still zero hidden allocation).
+- **Opt-in `heap/mem/heap`:** Explicit general-purpose allocator alongside arenas for the rare workloads with unpredictable per-object lifetimes (still zero hidden allocation).
 
 ---
 
@@ -212,7 +212,7 @@ All `case` bindings use `Pattern(name)` or `Pattern(*name)`:
 - **Built-in `dyn test`, `dyn bench`, and `dyn fuzz`:**
   - `*_test.dyn` files excluded from normal builds and run by `dyn test` (`--filter`, `--race`, `--check-lifetimes`), `dyn bench` (warmup + median/p95/arena stats), and `dyn fuzz` (coverage-guided mutation using 1-instruction SSA basic-block edge counters).
 - **SSA backend performance:**
-  - Continued focus on cross-function inlining, bounds/generation check hoisting, LICM, and explicit `std/simd` codegen to stay within ~5–15% of `clang -O2` while keeping ~100 ms compile times.
+  - Continued focus on cross-function inlining, bounds/generation check hoisting, LICM, and explicit `core/simd` codegen to stay within ~5–15% of `clang -O2` while keeping ~100 ms compile times.
 - **Decentralized dependencies (future):**
   - Optional URL + SHA-256 pinned dependency entries in `dyn.project` (no central registry).
 
@@ -225,7 +225,7 @@ All `case` bindings use `Pattern(name)` or `Pattern(*name)`:
    - Delete `tree-sitter-dyn/src/scanner.c` and update `tree-sitter-dyn/grammar.js` + `dyn fmt`.
 2. **Phase 2 — `<T>` Generics & `case T`:**
    - Switch generics to `<T>`, remove `$T`, `T: type`, `#instance`, and call-arg speculation.
-   - Implement compile-time `case T`; clean up `std/container/map` and consolidate `std/collections` with value constructors.
+   - Implement compile-time `case T`; clean up `heap/container/map` and consolidate `std/collections` with value constructors.
 3. **Phase 3 — `T!E` & Composable Enum Unions:**
    - Allow payload on enum variant 0.
    - Implement `A | B` enum unions, return-only `T!E`, `fail`, `try`, `catch`, and `errdefer`.
@@ -233,4 +233,4 @@ All `case` bindings use `Pattern(name)` or `Pattern(*name)`:
 4. **Phase 4 — Safety & Tooling:**
    - `nocopy` structs, CFG stack-escape pass in `lifetime.h`, `PROT_NONE` + thread-affine debug arenas, `dyn run file.dyn`, `dyn test` / `dyn bench` / `dyn fuzz`, and `--race`.
 5. **Phase 5 — Concurrency & Performance:**
-   - `thread.Scope`, `sync.Channel<T>`, typed `pool.submit<C>`, opt-in `std/mem/heap`, opt-in `std/fiber` + `fiber.run_isolated`, and SSA optimization / `std/simd` passes.
+   - `thread.Scope`, `sync.Channel<T>`, typed `pool.submit<C>`, opt-in `heap/mem/heap`, opt-in `std/fiber` + `fiber.run_isolated`, and SSA optimization / `core/simd` passes.

@@ -1,12 +1,12 @@
 // Loading and saving the task list. The text of the file is loaded into an
 // arena and the tasks borrow it: nothing is copied or freed one by one.
 
-use "std/container/array"
+use "heap/container/array"
 use "std/fs"
-use "std/io"
-use "std/mem"
-use "std/strings"
-use "std/text/scanner"
+use "heap/io"
+use "heap/mem"
+use "heap/strings"
+use "core/text/scanner"
 
 const MaxFileBytes: usize = 1 << 20
 

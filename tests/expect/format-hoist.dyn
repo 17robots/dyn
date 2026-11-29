@@ -1,8 +1,8 @@
 // A struct argument prints at run time like any other value, from any
 // expression and in any position.
-use "std/io"
-use "std/mem"
-use "std/strings"
+use "heap/io"
+use "heap/mem"
+use "heap/strings"
 
 struct Vec2 { x: i32, y: i32 }
 

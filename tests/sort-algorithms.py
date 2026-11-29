@@ -69,7 +69,7 @@ void check_f64(double *out) {
   if(memcmp(actual_bits,original_bits,count*8)) exit(73);
 }
 '''
-SOURCE = '''use "std/sort"
+SOURCE = '''use "core/sort"
 extern fn next_case(kind: i32) isize
 extern fn fill_u32(out: *u32)
 extern fn fill_i64(out: *i64)
@@ -195,15 +195,15 @@ with tempfile.TemporaryDirectory(prefix='dyn-sort-algorithms-') as directory:
     # a particular adversarial permutation reaches the public depth budget.
     probe = work / 'probe'
     probe.mkdir()
-    (probe / 'probe.dyn').write_text((ROOT / 'std/sort/sort.dyn').read_text().replace(
+    (probe / 'probe.dyn').write_text((ROOT / 'core/sort/sort.dyn').read_text().replace(
         'fn introsort<T>(', 'pub fn introsort<T>('))
     for mode, extra in (('debug', ['--debug']), ('release', ['--release']),
                         ('release-tree', ['--release']),
                         ('heap-depth0', ['--release']), ('heap-depth1', ['--release'])):
         if mode.startswith('heap-depth'):
             depth = int(mode[-1])
-            (work / 'main.dyn').write_text(SOURCE.replace('use "std/sort"',
-                'use "std/sort"\nuse "probe"').replace(
+            (work / 'main.dyn').write_text(SOURCE.replace('use "core/sort"',
+                'use "core/sort"\nuse "probe"').replace(
                 'sort.sort(storage[..count])', f'probe.introsort(storage[..count], {depth})'))
         else:
             (work / 'main.dyn').write_text(SOURCE)

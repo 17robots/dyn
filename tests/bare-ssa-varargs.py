@@ -32,7 +32,7 @@ b = mod('bare-ssa')
 soft = mod('bare-ssa-soft')
 
 OBJDUMP = shlex.split(os.environ.get('LLVM_OBJDUMP', 'llvm-objdump'))
-src='use "std/io"\n';c='#include <stdarg.h>\ntypedef unsigned W; typedef unsigned long long U;\nW cpacr(void){\n#ifdef __arm__\nreturn *(volatile W*)0xe000ed88;\n#else\nreturn 0;\n#endif\n}\nU bits(double x){union{double f;U u;}v={x};return v.u;}\nW bitsf(float x){union{float f;W u;}v={x};return v.u;}\n'
+src='use "heap/io"\n';c='#include <stdarg.h>\ntypedef unsigned W; typedef unsigned long long U;\nW cpacr(void){\n#ifdef __arm__\nreturn *(volatile W*)0xe000ed88;\n#else\nreturn 0;\n#endif\n}\nU bits(double x){union{double f;U u;}v={x};return v.u;}\nW bitsf(float x){union{float f;W u;}v={x};return v.u;}\n'
 names=[];checks=[]
 def fn(n,p,t,body):
  global src

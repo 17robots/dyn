@@ -41,7 +41,7 @@ fn main() {
 }
 '''
 FAILURE=r'''
-use "std/io"
+use "heap/io"
 calls:u64
 fn side(x:u64) u64 { calls+=1
 defer { calls+=10 }
@@ -56,8 +56,8 @@ fn main() {
 }
 '''
 TARGET_FAILURE=r'''
-use "std/io"
-use "std/panic"
+use "heap/io"
+use "core/panic"
 calls:u64
 fn side(x:u64) u64 { calls+=1
 return x }

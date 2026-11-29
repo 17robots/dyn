@@ -10,7 +10,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = '''use "std/sync/cache"
-use "std/io"
+use "heap/io"
 
 fn main() {
   shared := cache.Shared{}

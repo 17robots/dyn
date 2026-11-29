@@ -585,10 +585,10 @@ fn main() {
 '''
 
 STDLIB_PROGRAM = r'''
-use mem "std/mem"
-use parse "std/parse"
+use mem "heap/mem"
+use parse "core/parse"
 use fs "std/fs"
-use io "std/io"
+use io "heap/io"
 
 fn read_and_parse(arena: *mem.Arena, path: str) i64!(io.IoErr | parse.ParseErr) {
   raw := try fs.read_all(arena, path, 4096)
@@ -733,7 +733,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-phase3-') as tmp:
     subprocess.run([DYN, 'fmt', '--check', str(fmt_dir)], check=True, timeout=30)
     assert first_fmt == (fmt_dir / 'main.dyn').read_text()
 
-    # Stdlib T!E integration (std/fs + std/parse composed into IoErr | ParseErr)
+    # Stdlib T!E integration (std/fs + core/parse composed into IoErr | ParseErr)
     std_proj = root / 'std_app'
     std_proj.mkdir()
     (std_proj / 'main.dyn').write_text(STDLIB_PROGRAM)

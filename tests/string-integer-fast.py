@@ -8,10 +8,10 @@ def digits(n,b):
  sign='-' if n<0 else '';n=abs(n);out=''
  while n:out='0123456789abcdefghijklmnopqrstuvwxyz'[n%b]+out;n//=b
  return sign+(out or '0')
-header='''use io "std/io"
-use "std/parse"
+header='''use io "heap/io"
+use "core/parse"
 use "std/fs"
-use "std/mem"
+use "heap/mem"
 fn require(ok: bool) { if !ok { #panic("integer parsing oracle") } }
 fn word(data: []const u8, at: *usize) u64 {
  result: u64

@@ -166,7 +166,7 @@ read. Only Wasm still uses an external linker (`wasm-ld`). `DYN_LINKER=external`
 forces the external linker, including its ThinLTO, for differential checks.
 
 Standard-library imports resolve relative to compiler executable, never process working
-directory. Initial `std/terminal` and `std/io` are ordinary Dyn over `{data,len}` UTF-8 strings and `#syscall`;
+directory. Initial `std/terminal` and `heap/io` are ordinary Dyn over `{data,len}` UTF-8 strings and `#syscall`;
 its ABI is documented in [the std ABI](standard-library-abi.md).
 
 `tools/build.py` compiles each source file to its own object in parallel (`JOBS` or `--jobs` sets

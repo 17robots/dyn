@@ -53,8 +53,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-http-serve-') as temporary:
 
 # Without load-balancing SO_REUSEPORT (macOS, Windows) serve shares one
 # listener across workers. Both targets build; the Windows one runs under wine.
-PORTABLE = '''use "std/io"
-use "std/mem"
+PORTABLE = '''use "heap/io"
+use "heap/mem"
 use "std/net"
 use "std/net/http"
 use "std/net/http/evented"

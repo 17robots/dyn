@@ -54,18 +54,18 @@ names its replacement in the message even when no fix is possible.
 after upgrading, then work through what `check` still reports. When a std
 module moves, `use` of the old path names the new one and `dyn fix` rewrites
 it, keeping the old name with an alias when the new path ends differently.
-`std/unicode/text` moved into `std/unicode` in 0.1.0-preview.48:
+`std/unicode/text` moved into `heap/unicode` in 0.1.0-preview.48:
 
 ```text
-main.dyn:1:5: error: module 'std/unicode/text' moved to 'std/unicode'; write use text "std/unicode" to keep the name 'text'
+main.dyn:1:5: error: module 'std/unicode/text' moved to 'heap/unicode'; write use text "heap/unicode" to keep the name 'text'
  1 | use "std/unicode/text"
    |     ^~~~~~~~~~~~~~~~~~
- fix: replace '"std/unicode/text"' with 'text "std/unicode"'
+ fix: replace '"std/unicode/text"' with 'text "heap/unicode"'
 ```
 
 A member that moved to another module is rewritten with the `use` it needs
 when it takes the same arguments (`fix: replace 'strings.equal' with
-'bytes.equal', and insert 'use "std/bytes"' at 3:1`); otherwise the message
+'bytes.equal', and insert 'use "core/bytes"' at 3:1`); otherwise the message
 names the new module and member. A removed module names what replaces it,
 and once nothing uses it `dyn fix` deletes its `use`. See
 [stability](stability.md#moving-std-modules).
@@ -122,7 +122,7 @@ effect system.
 
 `dyn check` and `dyn build` reject some proven straight-line escapes through local
 pointer/slice aliases and direct aggregate fields. They also diagnose reads/writes
-through tracked arena allocations after `std/mem.arena_reset`.
+through tracked arena allocations after `heap/mem.arena_reset`.
 
 This is deliberately incomplete. Control-flow joins, deferred cleanup, indirect
 writes and unknown calls discard facts. Rewind offsets, failed release, foreign
@@ -155,7 +155,7 @@ proofs. IDs are snapshot-local. Invalid programs produce no semantic index.
 
 ## Bounded runtime observation
 
-`std/observe` stores events in caller-owned memory. A `Log` contains an event slice,
+`core/observe` stores events in caller-owned memory. A `Log` contains an event slice,
 count and saturating dropped count. `record`, `recorded` and `clear` allocate nothing.
 Events carry kind, numeric resource/value and optional borrowed source/line labels.
 

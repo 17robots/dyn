@@ -1,7 +1,7 @@
-use io "std/io"
-use mem "std/mem"
+use io "heap/io"
+use mem "heap/mem"
 use fiber "std/fiber"
-use "std/slice"
+use "core/slice"
 
 fn check(ok: bool, what: str) {
   if !ok { #panic(what) }

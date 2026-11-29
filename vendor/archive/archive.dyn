@@ -1,5 +1,5 @@
-use io "std/io"
-use "std/c"
+use io "heap/io"
+use "heap/c"
 #link("archive")
 // An archive being read. next sets ended once no entry is left, or when it
 // fails.

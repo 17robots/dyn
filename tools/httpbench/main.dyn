@@ -5,12 +5,12 @@
 //
 // Prints one line: requests, rate, p50/p99/max latency in microseconds and
 // errors. Latency is recorded in a log-linear histogram (about 1.5% error).
-use "std/fmt"
-use "std/io"
-use "std/mem"
+use "heap/fmt"
+use "heap/io"
+use "heap/mem"
 use "std/net"
 use "std/net/http"
-use "std/parse"
+use "core/parse"
 use "std/process"
 use "std/sync"
 use "std/thread"

@@ -1,5 +1,5 @@
-use "std/io"
-use "std/mem"
+use "heap/io"
+use "heap/mem"
 struct V { x: f32, y: f32, z: f32 }
 fn add(a: V, b: V) V {
   return V{ x: a.x + b.x, y: a.y + b.y, z: a.z + b.z }

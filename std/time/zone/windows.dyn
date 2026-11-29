@@ -1,8 +1,8 @@
 use native_windows "std/os/windows"
 #target(kernel: windows)
 
-use io "std/io"
-use utf16 "std/unicode/utf16"
+use io "heap/io"
+use utf16 "core/unicode/utf16"
 
 extern fn zone_information "dyn_time_zone_information"(information: *u8) u32
 

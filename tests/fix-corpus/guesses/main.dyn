@@ -1,4 +1,4 @@
-use "std/mem"
+use "heap/mem"
 
 fn main() {
   arena := mem.arena_alloc(0)

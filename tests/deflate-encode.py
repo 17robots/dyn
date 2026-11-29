@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""std/compress/gzip encoder: every level round-trips through Python's gzip on
+"""heap/compress/gzip encoder: every level round-trips through Python's gzip on
 text, JSON, source code, a binary, random and degenerate inputs, and output
 stays within 2% of zlib at the same level (levels 4-9; 1-3 must not exceed
 zlib by more than 2% either)."""

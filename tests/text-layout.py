@@ -8,13 +8,13 @@ import tempfile
 import private_display  # hides the desktop display; see tests/private_display.py
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
-SOURCE=r'''use layout "std/text/layout"
-use ui "std/ui"
-use ui_font "std/ui/font"
-use software "std/ui/software"
-use mem "std/mem"
-use bytes "std/bytes"
-use parse "std/parse"
+SOURCE=r'''use layout "heap/text/layout"
+use ui "heap/ui"
+use ui_font "heap/ui/font"
+use software "heap/ui/software"
+use mem "heap/mem"
+use bytes "core/bytes"
+use parse "core/parse"
 fn check(ok: bool) { if !ok { #panic("layout contract") } }
 enum Kind { Ok, InvalidInput, Capacity, Unsupported }
 struct Failure { kind: Kind, offset: usize }

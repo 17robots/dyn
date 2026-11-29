@@ -12,6 +12,28 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.49
+
+Breaking: core and heap modules leave `std/`
+([docs/migrations/0.1.0-preview.49.md](docs/migrations/0.1.0-preview.49.md)).
+Run `dyn fix` on each source directory.
+
+- (breaking) The first part of a library import path is now its layer:
+  `use "core/bytes"`, `use "heap/fmt"`, `use "heap/io"`, `use "std/fs"`. The
+  48 core modules moved to `core/...` and the 57 heap modules to `heap/...`;
+  the 37 std modules keep their paths. Each module keeps its members and the
+  name it binds. An old path is an error that names the new one, and
+  `dyn fix` rewrites it.
+- (breaking) A group follows its members' layers, so it can span roots:
+  `core/bytes` and `heap/bytes/builder`, `core/image` and `heap/image/png`,
+  `core/net/http/hpack` under the std-layer `std/net/http`, and
+  `std/crypto/random` beside `core/crypto/sha2`.
+- (breaking) Installed SDKs keep the libraries in `share/dyn/core`,
+  `share/dyn/heap`, `share/dyn/std` and `share/dyn/vendor`; std modules no
+  longer sit directly in `share/dyn`.
+- `std/layers.txt` is gone: `tests/std-layers.py` reads the layer from the
+  path. The language server completes and auto-imports from all four roots.
+
 ## 0.1.0-preview.48
 
 Breaking: the std layout cleanup ([docs/migrations/0.1.0-preview.48.md](docs/migrations/0.1.0-preview.48.md)).

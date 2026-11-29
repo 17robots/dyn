@@ -1,6 +1,6 @@
 use provider "vendor/zstd"
-use stream "std/io"
-use memory "std/mem"
+use stream "heap/io"
+use memory "heap/mem"
 // A frame's decompressed size, when the frame header records it.
 pub struct FrameSize { size: u64, known: bool }
 // A failed decoder stays failed: later reads report the same failure.

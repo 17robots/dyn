@@ -9,12 +9,12 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get("DYN", ROOT / "build/dyn-release")).resolve()
 ENV = dict(os.environ, DYN_SDK=str(ROOT))
 SOURCE = r'''
-use png "std/image/png"
-use qoi "std/image/qoi"
-use image "std/image"
-use mem "std/mem"
-use io "std/io"
-use parse "std/parse"
+use png "heap/image/png"
+use qoi "heap/image/qoi"
+use image "core/image"
+use mem "heap/mem"
+use io "heap/io"
+use parse "core/parse"
 enum Kind { Ok, InvalidInput, Capacity, Unsupported }
 struct Failure { kind: Kind, offset: usize }
 fn failure_of(err: parse.ParseErr) Failure {
@@ -136,9 +136,9 @@ with tempfile.TemporaryDirectory(prefix="dyn-image-results-") as directory:
         print("PASS image result contracts " + mode, flush=True)
 
 # Fixed arena exhaustion is a programming error, not an external-input result.
-PANIC_SOURCE = '''use png "std/image/png"
-use qoi "std/image/qoi"
-use mem "std/mem"
+PANIC_SOURCE = '''use png "heap/image/png"
+use qoi "heap/image/qoi"
+use mem "heap/mem"
 fn main() {
   backing: [mem.ArenaBufferOverhead+1]u8
   skip := (16-(#cast(usize,&backing[0]) & 15)) & 15

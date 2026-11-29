@@ -1,4 +1,4 @@
-use sorting "std/sort"
+use sorting "core/sort"
 
 pub struct Samples { count: usize, minimum, median, p90, maximum: i64 }
 

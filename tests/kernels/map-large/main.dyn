@@ -1,6 +1,6 @@
-use "std/container/map"
-use "std/io"
-use "std/mem"
+use "heap/container/map"
+use "heap/io"
+use "heap/mem"
 fn main() {
   arena := mem.arena_alloc(0)
   m: map.Map<u64, u64>
