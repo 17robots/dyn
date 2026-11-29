@@ -14,6 +14,16 @@ import struct
 ROOT = Path(__file__).resolve().parents[1]
 
 
+# RISC-V CSR numbers the runtime sources name (privileged spec, table 2.2).
+CSRS = {
+    'sstatus': 0x100, 'sie': 0x104, 'stvec': 0x105, 'sscratch': 0x140, 'sepc': 0x141,
+    'scause': 0x142, 'stval': 0x143, 'sip': 0x144, 'satp': 0x180,
+    'mstatus': 0x300, 'misa': 0x301, 'medeleg': 0x302, 'mideleg': 0x303, 'mie': 0x304,
+    'mtvec': 0x305, 'mscratch': 0x340, 'mepc': 0x341, 'mcause': 0x342, 'mtval': 0x343,
+    'mip': 0x344, 'mhartid': 0xf14, 'cycle': 0xc00, 'time': 0xc01, 'instret': 0xc02,
+}
+
+
 def pack(fmt, *args):
     return struct.pack('<' + fmt, *args)
 
@@ -637,11 +647,28 @@ class Assembler:
             else:i(reg,base,n,f3,7 if op in ('fld','flw') else 3)
             return
         if op=='ecall':self.word(0x73);return
-        if op in ('csrw','csrs','csrr'):
-            csr={'mstatus':0x300,'mtvec':0x305,'mcause':0x342,'mepc':0x341,'mtval':0x343}[a[1] if op=='csrr' else a[0]]
-            if op=='csrr':self.word(0x73|r(a[0])<<7|2<<12|csr<<20)
-            else:self.word(0x73|(1 if op=='csrw' else 2)<<12|r(a[1])<<15|csr<<20)
-            return
+        # Zicsr: csrrw/csrrs/csrrc (funct3 1-3) and their immediate forms
+        # (5-7), plus the pseudo-instructions that write x0 or read only.
+        if op.startswith('csr'):
+            def csr(name):
+                return CSRS[name] if name in CSRS else int(name,0)
+            full={'csrrw':1,'csrrs':2,'csrrc':3,'csrrwi':5,'csrrsi':6,'csrrci':7}
+            short={'csrw':1,'csrs':2,'csrc':3,'csrwi':5,'csrsi':6,'csrci':7}
+            if op in full:
+                f3=full[op];rd=r(a[0]);number=csr(a[1]);source=int(a[2],0) if f3>4 else r(a[2])
+            elif op in short:
+                f3=short[op];rd=0;number=csr(a[0]);source=int(a[1],0) if f3>4 else r(a[1])
+            elif op=='csrr':
+                f3=2;rd=r(a[0]);number=csr(a[1]);source=0
+            else:
+                raise ValueError('unsupported RISC-V instruction '+line)
+            if not 0<=source<32:raise ValueError('CSR immediate out of range')
+            self.word(0x73|rd<<7|f3<<12|source<<15|number<<20);return
+        if op=='sret':self.word(0x10200073);return
+        if op=='mret':self.word(0x30200073);return
+        if op=='sfence.vma':
+            rs1=r(a[0]) if a else 0;rs2=r(a[1]) if len(a)>1 else 0
+            self.word(0x12000073|rs1<<15|rs2<<20);return
         if op=='wfi':self.word(0x10500073);return
         if op=='ebreak':self.word(0x100073);return
         if op=='fence':self.word(0x0330000f);return

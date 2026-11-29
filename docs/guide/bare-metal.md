@@ -177,7 +177,11 @@ its own start file and linker script. What the compiler guarantees for that:
   a constant at the call, as it is after release builds inline the module's
   functions; otherwise the operation is SeqCst. 64-bit cells on RISC-V32 and
   Thumb, which have no 64-bit atomic instructions, call the start runtime's
-  routines, which are atomic only on one core.
+  routines. Each one turns interrupts off for its two-word access and then
+  restores the previous state (Thumb `PRIMASK`; RISC-V32 `mstatus.MIE`, or
+  `sstatus.SIE` in a supervisor runtime), so an interrupt handler that uses
+  the same cell never sees or causes a torn or lost update. They are atomic
+  on one core only: cores that share a 64-bit cell need a lock.
 
 `projects/kernel-eval-v2` beside the compiler checkout has a riscv64
 supervisor kernel on OpenSBI and an x86_64 kernel booted by Limine built

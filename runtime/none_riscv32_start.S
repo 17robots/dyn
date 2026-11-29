@@ -135,30 +135,57 @@ dyn_trap:
     li a0, 103
     call dyn_exit
 // 64-bit atomics for core/sync/atomic; RV32 has no 64-bit atomic
-// instructions. One hart with interrupts off: they need no locking. The code
-// generator emits the 32-bit operations in place. The last argument (the
-// Ordering) is ignored: the fences order everything.
+// instructions. Each routine clears the hart's interrupt enable (mstatus.MIE,
+// or sstatus.SIE in a supervisor runtime) for the two-word access and then
+// restores the bit it found, so an interrupt handler using the same cell
+// cannot interleave, as Thumb's routines mask PRIMASK. That is atomic on one
+// hart only: harts that share a 64-bit cell need a lock. The code generator
+// emits the 32-bit operations in place. The last argument (the Ordering) is
+// ignored: the fences order everything. t3 holds the previous enable bit.
+#ifdef DYN_SUPERVISOR
+.macro irq_off64
+    csrrci t3, sstatus, 2
+.endm
+.macro irq_on64
+    andi t3, t3, 2
+    csrs sstatus, t3
+.endm
+#else
+.macro irq_off64
+    csrrci t3, mstatus, 8
+.endm
+.macro irq_on64
+    andi t3, t3, 8
+    csrs mstatus, t3
+.endm
+#endif
 .global dyn_atomic_load_u64
 dyn_atomic_load_u64:
     fence rw, rw
+    irq_off64
     lw a1, 4(a0)
     lw a0, 0(a0)
+    irq_on64
     fence rw, rw
     ret
 .global dyn_atomic_store_u64
 dyn_atomic_store_u64:
     fence rw, rw
+    irq_off64
     sw a1, 0(a0)
     sw a2, 4(a0)
+    irq_on64
     fence rw, rw
     ret
 .global dyn_atomic_exchange_u64
 dyn_atomic_exchange_u64:
     fence rw, rw
+    irq_off64
     lw t0, 0(a0)
     lw t1, 4(a0)
     sw a1, 0(a0)
     sw a2, 4(a0)
+    irq_on64
     mv a0, t0
     mv a1, t1
     fence rw, rw
@@ -166,6 +193,7 @@ dyn_atomic_exchange_u64:
 .global dyn_atomic_fetch_add_u64
 dyn_atomic_fetch_add_u64:
     fence rw, rw
+    irq_off64
     lw t0, 0(a0)
     lw t1, 4(a0)
     add t2, t0, a1
@@ -174,6 +202,7 @@ dyn_atomic_fetch_add_u64:
     add a2, a2, a3
     sw t2, 0(a0)
     sw a2, 4(a0)
+    irq_on64
     mv a0, t0
     mv a1, t1
     fence rw, rw
@@ -182,6 +211,7 @@ dyn_atomic_fetch_add_u64:
 .global dyn_atomic_compare_exchange_u64
 dyn_atomic_compare_exchange_u64:
     fence rw, rw
+    irq_off64
     lw t0, 0(a0)
     lw t1, 4(a0)
     bne t0, a1, .Lcasfail64
@@ -193,6 +223,7 @@ dyn_atomic_compare_exchange_u64:
 .Lcasfail64:
     li a0, 0
 .Lcasend64:
+    irq_on64
     fence rw, rw
     ret
 

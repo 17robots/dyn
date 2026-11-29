@@ -107,6 +107,12 @@ servers so they pick up the new `dyn`.
 - `#typeof` on an `any` now also finds the element type of a boxed slice or
   pointer field. A reflective reader filling a `[]Route` field can reach
   `Route`'s `TypeInfo`; before, it got an empty `Invalid` one.
+- Fix: on `riscv32-none` the runtime's 64-bit atomic routines
+  (`core/sync/atomic` `_u64` operations, which RV32 cannot do in one
+  instruction) were not atomic against interrupt handlers. They now clear
+  `mstatus.MIE` for the access and restore it, as the Thumb routines mask
+  `PRIMASK`. Still one core only. `tests/rv32-atomic-irq.py` checks it with a
+  timer interrupt updating the same cell.
 
 ## 0.1.0-preview.50
 
