@@ -45,6 +45,34 @@ C-to-Dyn callbacks, nullable pointers, direct foreign mutable storage and storag
 raw objects, static archives, and shared objects. Dyn can declare foreign data
 symbols with `extern local_name "link_symbol": Type`; such declarations never initialize or own storage.
 
+## Exporting Dyn functions
+
+`export fn` defines a Dyn function under an exact linker symbol, so C, assembly, a
+trap vector or a loader can call it:
+
+```dyn
+export fn parse "dcf_parse"(data: *const u8, length: usize) i32 {
+  return 0
+}
+```
+
+The local name (`parse`) is what Dyn code calls. The string is the symbol, with the same
+character rule as `extern`. The function uses the C calling convention, as every Dyn function
+does, and is a root: it is always emitted with global binding, even if no Dyn code calls it or
+every Dyn call to it is inlined. Its parameters and result are limited to what `extern fn`
+accepts at a C boundary: no slices, `str`, `any`, direct arrays, `!E` failure results, Dyn
+variadics or type parameters. Pass a pointer and a length instead of a slice.
+
+The compiler rejects, showing both declarations where there are two: a second export of the
+same symbol in a build, an export whose symbol an `extern fn` or `extern` data declaration in
+the same build also names, symbols starting with `dyn_` (the runtime's), symbols containing
+`.` (Dyn names its own functions `module.path.name`), and `main` or `_start`. A shared library cannot see the symbols of the program that loads it, and the
+program cannot see the library's, so the compiler cannot catch a clash between them: prefix
+exported names with the library's name, as C libraries do (`dcf_parse`, not `parse`).
+
+An imported module whose only job is to provide exports (a trap handler, say) counts as used
+by `dyn vet`.
+
 ## Aggregate ABI boundary
 
 C-compatible nonempty structs now use one target ABI lowering path for direct

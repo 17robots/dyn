@@ -5952,6 +5952,57 @@ static void sema_late_finish(SemaLate *late, unsigned *errors) {
   free(late->checks);
   free(late);
 }
+/* export fn: a C-boundary signature under a symbol no other export, extern
+   or runtime name in the build uses. A clash shows both declarations. */
+static bool export_symbol_is(DynSpan name, const DynSource *s, const char *word) {
+  size_t n = strlen(word);
+  return name.end_byte - name.start_byte == n && !memcmp(s->text + name.start_byte, word, n);
+}
+static void sema_check_export(DynAstProgram *a, const DynSource *s, unsigned *errors, uint32_t f) {
+  DynAstFn *fn = &a->functions[f];
+  DynSpan symbol = fn->link_name;
+  if (fn->is_main)
+    error_span(fn->name, s, errors, "main cannot be exported: it is the program entry");
+  if (fn->variadic)
+    error_span(fn->name, s, errors, "export fn cannot be variadic");
+  if (!foreign_symbol_valid(symbol, s)) {
+    error_span(symbol, s, errors, "export symbol must be a non-empty linker symbol");
+    return;
+  }
+  if (symbol.end_byte - symbol.start_byte >= 4 && !memcmp(s->text + symbol.start_byte, "dyn_", 4))
+    error_span(symbol, s, errors, "export symbols starting with dyn_ are reserved for the Dyn runtime");
+  else if (export_symbol_is(symbol, s, "main") || export_symbol_is(symbol, s, "_start"))
+    error_span(symbol, s, errors, "export symbol is reserved for the program entry; pick another name");
+  if (memchr(s->text + symbol.start_byte, '.', symbol.end_byte - symbol.start_byte))
+    error_span(symbol, s, errors, "export symbols cannot contain '.': dotted names are Dyn's own function symbols");
+  bool boundary = !dyn_type_is_array(underlying_type(a, fn->return_type)) &&
+                  sema_c_abi_type(a, fn->return_type, 0);
+  if (!boundary)
+    error_span(fn->name, s, errors,
+               "export fn result needs a C boundary type: no slices, str, any, arrays or failure results");
+  for (uint32_t i = 0; i < fn->param_count; ++i) {
+    DynAstParam *p = &a->params[fn->param_start + i];
+    if (dyn_type_is_array(underlying_type(a, p->type)) || !sema_c_abi_type(a, p->type, 0))
+      error_span(p->name, s, errors,
+                 "export fn parameter needs a C boundary type: no slices, str, any or arrays; pass a pointer and a length");
+  }
+  for (uint32_t other = 0; other < a->function_count; ++other) {
+    DynAstFn *o = &a->functions[other];
+    if (other == f || (!o->foreign && !o->exported) || !dyn_span_text_equal(symbol, o->link_name, s)) continue;
+    if (o->exported && other > f) continue;
+    error_span(symbol, s, errors, o->foreign ? "export symbol is also declared by an extern fn in this build"
+                                             : "export symbol is already exported in this build");
+    note_span(o->link_name, s, o->foreign ? "the extern fn is declared here" : "first exported here");
+    break;
+  }
+  for (uint32_t g = 0; g < a->global_count; ++g) {
+    DynAstGlobal *o = &a->globals[g];
+    if (!o->foreign || !dyn_span_text_equal(symbol, o->link_name, s)) continue;
+    error_span(symbol, s, errors, "export symbol is also declared as extern data in this build");
+    note_span(o->link_name, s, "the extern data is declared here");
+    break;
+  }
+}
 /* Checks function f's signature rules and body: one turn of
    sema_program's loop. A continue in the body ends the turn. */
 #include "sema_errors.inc"
@@ -6005,6 +6056,7 @@ static void sema_check_function(Sema *sema, DynAstProgram *a, const DynSource *s
       }
       continue;
     }
+    if (fn->exported) sema_check_export(a, s, errors, f);
     /* A cached/imported interface deliberately has no implementation body.
        Its signature was checked while loading declarations; its owner checks
        the body in a separate frontend job. */

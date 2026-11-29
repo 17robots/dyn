@@ -268,6 +268,8 @@ typedef struct {
   uint32_t param_start, param_count, body_start, body_count, local_start,
       local_count;
   bool is_main, foreign, variadic, is_public, interface_only;
+  /* export fn: emitted under link_name, always kept, C-boundary types only. */
+  bool exported;
   /* A generic is a template: never checked or emitted. An instance is an ordinary function whose body is lowered on first use. */
   bool is_generic, is_instance, body_pending;
   uint32_t generic, instance;

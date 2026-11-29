@@ -133,6 +133,8 @@ typedef struct {
   DynType return_type;
   uint32_t param_start, param_count, body_start, body_count, local_start, local_count, variadic_local_id, source_line, source_offset;
   bool is_main, foreign, variadic, is_public, generic, instance;
+  /* export fn: defined under link_name with global binding; a reachability root. */
+  bool exported;
   uint64_t module_owner;
   DynType variadic_type;
   DynMathIntrinsic math_intrinsic;

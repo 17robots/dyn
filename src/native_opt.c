@@ -596,7 +596,7 @@ static void inline_uniform_call(Inline *b, const DynIrExpr *call) {
       !b->in->unstable_locals)
     return;
   const DynIrFunction *f = &b->in->functions[call->integer];
-  if (f->is_public || f->is_main || f->foreign || f->generic || f->variadic ||
+  if (f->is_public || f->exported || f->is_main || f->foreign || f->generic || f->variadic ||
       f->param_count > 8 || f->param_count != call->item_count ||
       (uint64_t)f->param_start + f->param_count > b->in->param_count ||
       (uint64_t)call->item_start + call->item_count > b->in->item_count)

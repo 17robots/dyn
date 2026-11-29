@@ -559,6 +559,7 @@ static bool compact_add_function_signatures(const DynSource *s,
                        ? ns
                        : (DynSpan){compact_span(link_name).start_byte + 1,
                                    compact_span(link_name).end_byte - 1};
+    fn.exported = compact_flag(d, EXP_EXPORT);
     fn.is_main = !foreign && ns.end_byte - ns.start_byte == 4 &&
                  !memcmp(s->text + ns.start_byte, "main", 4);
     for (CompactNode c = compact_child(d, 0); !compact_null(c); c = compact_next(c)) {
@@ -1137,7 +1138,7 @@ static bool *lazy_reachable(const DynSource *s, DynAstProgram *a, DynNameIndex *
     uint32_t id = find_function(index, a, compact_span(compact_field(d, EXP_ROLE_NAME)), s);
     if (id == UINT32_MAX) continue;
     body[id] = span;
-    if (!lazy_text_in_library(s, span) && !reachable[id]) {
+    if ((!lazy_text_in_library(s, span) || compact_flag(d, EXP_EXPORT)) && !reachable[id]) {
       reachable[id] = true;
       queue[count++] = id;
     }

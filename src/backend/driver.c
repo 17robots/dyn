@@ -643,12 +643,12 @@ static void store_memory(BackendContext *ctx, DynType type) {
   type=storage_type(ctx->active_ir,type);
   isa_store_value(ctx, memory_bits(type));
 }
-static const char *function_name(const DynIrFunction *f) { return f->foreign ? f->link_name : f->name; }
+static const char *function_name(const DynIrFunction *f) { return f->foreign || f->exported ? f->link_name : f->name; }
 /* The name a failed check or a trace reports: an instance's readable name,
    and a module function's own name (the path names its module). */
 static const char *report_name(const DynIrFunction *f) {
   if (f->debug_name) return f->debug_name;
-  const char *name = function_name(f);
+  const char *name = f->foreign ? f->link_name : f->name;
   if (!f->foreign && strlen(name) > 22 && !memcmp(name, "dyn_m", 5) && name[21] == '_') name += 22;
   return name;
 }
@@ -3281,12 +3281,12 @@ static bool suffix_functions(BackendContext *ctx, const DynIrProgram *ir) {
   const char **foreign=malloc((ir->function_count?ir->function_count:1)*sizeof(*foreign));
   if (!foreign) return false;
   for (size_t i=0;i<ir->function_count;++i)
-    if (ir->functions[i].foreign) foreign[count++]=ir->functions[i].link_name;
+    if (ir->functions[i].foreign || ir->functions[i].exported) foreign[count++]=ir->functions[i].link_name;
   qsort(foreign,count,sizeof(*foreign),compare_names);
   for (size_t i=0;i<ir->function_count;++i) {
     const DynIrFunction *f=&ir->functions[i];
     const char *name=f->name;
-    ctx->function_suffixed[i]=!f->foreign && !f->is_main && name &&
+    ctx->function_suffixed[i]=!f->foreign && !f->exported && !f->is_main && name &&
       (!strcmp(name,"exit") || !strcmp(name,"_exit") ||
        bsearch(&name,foreign,count,sizeof(*foreign),compare_names));
   }
@@ -3351,7 +3351,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     if (pass) ctx->first_global=next;
     for (size_t i=0;i<ir->function_count;++i) {
       const DynIrFunction *f=&ir->functions[i];
-      if (!ctx->function_live[i] || (unsigned)(f->foreign||f->is_public||f->is_main)!=pass) continue;
+      if (!ctx->function_live[i] || (unsigned)(f->foreign||f->is_public||f->is_main||f->exported)!=pass) continue;
       unsigned old=ctx->function_symbols[i]; ctx->function_symbols[i]=next; remap[old]=next++;
     }
     for (size_t i=0;i<ir->global_count;++i) {
@@ -3473,7 +3473,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     if (ctx->dwarf && !f->foreign &&
         (!dwarf_variables(ctx, ir, f) || !backend_dwarf_end(ctx->dwarf,ctx->text.n))) goto done;
     symbols[ctx->function_symbols[i]] = (Elf64_Sym){.st_name = (Elf64_Word)names,
-      .st_info = ELF64_ST_INFO(f->foreign||f->is_public||f->is_main?STB_GLOBAL:STB_LOCAL, STT_FUNC), .st_shndx = f->foreign ? SHN_UNDEF : 1,
+      .st_info = ELF64_ST_INFO(f->foreign||f->is_public||f->is_main||f->exported?STB_GLOBAL:STB_LOCAL, STT_FUNC), .st_shndx = f->foreign ? SHN_UNDEF : 1,
       .st_value = f->foreign ? 0 : begin, .st_size = ctx->text.n - begin};
     if (source->context.runtime_support && !f->foreign)
       symbols[ctx->function_symbols[i]].st_other = 2; /* STV_HIDDEN */

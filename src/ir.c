@@ -858,6 +858,7 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
     ir->functions[i].foreign = a->functions[i].foreign;
     ir->functions[i].variadic = a->functions[i].variadic;
     ir->functions[i].is_public = a->functions[i].is_public;
+    ir->functions[i].exported = a->functions[i].exported;
     ir->functions[i].module_owner = a->functions[i].module_owner;
     ir->functions[i].variadic_type = lower_type(a, a->functions[i].variadic_type);
     ir->functions[i].math_intrinsic = proofs ? math_identity(source, ir, &ir->functions[i]) : DYN_MATH_INTRINSIC_NONE;

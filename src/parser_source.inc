@@ -550,12 +550,29 @@ static uint32_t src_param(Parser *p, bool variadic_allowed) {
   append(p, &first, &last, src_node(p, SRC_QUALIFIER, colon, src_end(p, target, colon), target));
   return src_node(p, SRC_FN_PARAM, start, src_end(p, last, start), first);
 }
-static uint32_t src_function(Parser *p, bool external) {
+/* `export fn local "symbol"(...)` is an SRC_FN with a link-name string and
+   EXP_EXPORT: the mirror of `extern fn`, a body emitted under that symbol. */
+static uint32_t src_function(Parser *p, bool external, bool exported) {
   uint32_t start = p->token.start, first = NONE, last = NONE;
   if (external) expect(p, "extern");
+  if (exported) {
+    expect(p, "export");
+    if (!is(p, "fn")) {
+      fail(p, p->token.start, "export declares a function, as in export fn handle \"kernel_trap\"(...)");
+      return NONE;
+    }
+  }
   expect(p, "fn"); append(p, &first, &last, name(p));
-  if (!external) src_type_parameters(p, &first, &last);
-  if (external && p->token.kind == STRING)
+  if (exported && is(p, "<")) {
+    fail(p, p->token.start, "export fn cannot be generic: a linker symbol names one function");
+    return NONE;
+  }
+  if (!external && !exported) src_type_parameters(p, &first, &last);
+  if (exported && p->token.kind != STRING) {
+    fail(p, p->token.start, "export fn needs its linker symbol, as in export fn handle \"kernel_trap\"(...)");
+    return NONE;
+  }
+  if ((external || exported) && p->token.kind == STRING)
     append(p, &first, &last, src_literal(p, STRING, EXP_STRING));
   expect(p, "(");
   ++p->bracket_depth;
@@ -563,7 +580,7 @@ static uint32_t src_function(Parser *p, bool external) {
     if (external && (is(p, "..") || is(p, "..."))) {
       append(p, &first, &last, src_variadic(p)); break;
     }
-    append(p, &first, &last, src_param(p, !external));
+    append(p, &first, &last, src_param(p, !external && !exported));
     if (!take(p, ",")) break;
   }
   --p->bracket_depth;
@@ -576,7 +593,8 @@ static uint32_t src_function(Parser *p, bool external) {
     if (!is(p, "{")) append(p, &first, &last, return_type(p, true));
     append(p, &first, &last, src_block(p)); end = src_end(p, last, end);
   }
-  return src_node(p, external ? SRC_EXTERN_FN : SRC_FN, start, end, first);
+  uint32_t fn = src_node(p, external ? SRC_EXTERN_FN : SRC_FN, start, end, first);
+  return exported ? mark(p, fn, EXP_EXPORT) : fn;
 }
 static void src_type_parameters(Parser *p, uint32_t *first, uint32_t *last) {
   if (!take(p, "<")) return;
@@ -660,8 +678,9 @@ static uint32_t src_enum(Parser *p) {
   uint32_t end = p->token.end; expect(p, "}");
   return src_node(p, SRC_ENUM, start, end, first);
 }
+static bool src_export(Parser *p) { return is(p, "export"); }
 static bool src_declaration_keyword(Parser *p) {
-  return is(p, "fn") || is(p, "pub") || is(p, "const") || is(p, "extern") ||
+  return is(p, "fn") || is(p, "pub") || is(p, "const") || is(p, "extern") || src_export(p) ||
       is(p, "struct") || src_packed(p) || src_nocopy(p) || is(p, "enum") || is(p, "type") ||
       src_distinct(p) || is(p, "use");
 }
@@ -706,9 +725,10 @@ static uint32_t src_declaration(Parser *p) {
   if (is(p, "#target") || is(p, "#link")) return src_directive(p);
   uint32_t start = p->token.start, child;
   bool public = take(p, "pub");
-  if (is(p, "fn")) child = src_function(p, false);
+  if (is(p, "fn")) child = src_function(p, false, false);
+  else if (src_export(p)) child = src_function(p, false, true);
   else if (is(p, "extern")) {
-    if (src_next_is(p, "fn")) child = src_function(p, true);
+    if (src_next_is(p, "fn")) child = src_function(p, true, false);
     else {
       uint32_t begin = p->token.start, first = NONE, last = NONE; lex(p);
       append(p, &first, &last, name(p));

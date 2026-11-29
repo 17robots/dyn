@@ -1433,8 +1433,11 @@ static void lsp_function_hover(LspSemantic *semantic, uint32_t index, char *out,
   const char *fn_name = semantic->source.text + fn->name.start_byte;
   size_t fn_name_len = fn->name.end_byte - fn->name.start_byte;
   lsp_unmangle_name(fn_name, fn_name_len, &fn_name, &fn_name_len);
-  APPEND("%s%sfn %.*s(", fn->is_public ? "pub " : "",
-         fn->foreign ? "extern " : "", (int)fn_name_len, fn_name);
+  int symbol_len = fn->exported ? (int)(fn->link_name.end_byte - fn->link_name.start_byte) : 0;
+  APPEND("%s%sfn %.*s%s%.*s%s(", fn->is_public ? "pub " : "",
+         fn->foreign ? "extern " : fn->exported ? "export " : "", (int)fn_name_len, fn_name,
+         fn->exported ? " \"" : "", symbol_len, semantic->source.text + fn->link_name.start_byte,
+         fn->exported ? "\"" : "");
   for (uint32_t i = 0; i < fn->param_count; ++i) {
     DynAstParam *p = &a->params[fn->param_start + i];
     char type[128];

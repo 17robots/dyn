@@ -41,7 +41,8 @@ typedef enum {
   EXP_INSTANCE = 2048, /* f<T>: names a generic instance */
   EXP_WRAPPING = 8192, /* #wrapping(expr): a group whose arithmetic wraps */
   EXP_INDEXED = 4096, /* for x, i in xs: the condition holds an index name */
-  EXP_NOCOPY = 16384 /* nocopy struct: values cannot be implicitly copied */
+  EXP_NOCOPY = 16384, /* nocopy struct: values cannot be implicitly copied */
+  EXP_EXPORT = 32768 /* export fn: the body is emitted under its link-name string */
 } ExpFlag;
 typedef enum {
   EXP_ROLE_NONE, EXP_ROLE_NAME, EXP_ROLE_LINK_NAME, EXP_ROLE_PATH,

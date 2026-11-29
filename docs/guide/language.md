@@ -76,6 +76,15 @@ documented runtime dependency automatically.
 Foreign data uses `extern local_name "link_symbol": Type`. It names existing mutable native
 storage, performs no initialization, and transfers no ownership.
 
+`export fn local_name "link_symbol"(parameters) Result { body }` is the mirror of `extern fn`: a
+Dyn function that assembly, C or a loader calls by that exact symbol. Dyn code calls it by its
+local name. The symbol is global and always emitted, even when nothing in Dyn calls it or every
+call is inlined. Parameters and result must be C boundary types (no slices, `str`, `any`,
+arrays, failure results, variadics or type parameters). Two exports of one symbol, an export
+whose symbol an `extern` also declares, symbols starting with `dyn_`, `main`/`_start`, and
+symbols containing `.` (the form of Dyn's own function symbols) are compile errors. `export`
+is a declaration keyword, like `extern`.
+
 Foreign declarations may end their parameter list with `...` for C ABI variadics. Calls require
 all fixed parameters, apply C default promotions (`f32` and integer types narrower than 32 bits),
 and otherwise accept only integers, `f64`, or pointers as variadic arguments. Taking a foreign

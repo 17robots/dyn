@@ -40,7 +40,7 @@
  * globals / global: owner name [link_name if foreign] type initializer
  *                   const foreign public
  * global_init_order / global_init: global(global ref)
- * functions / function: owner name [link_name if foreign] return_type params
+ * functions / function: owner name [link_name if foreign or export fn] return_type params
  *                       body locals main foreign variadic public generic instance
  *                       [variadic_type variadic_local if variadic]
  * params / param: name type local

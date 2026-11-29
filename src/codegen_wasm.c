@@ -1741,9 +1741,9 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
     free(args);
     const char *name =
         f->is_main     ? "__original_main"
-        : f->foreign && f->link_name ? f->link_name
+        : (f->foreign || f->exported) && f->link_name ? f->link_name
                        : f->name; /* Root functions retain unmangled names. */
-    bool exp = f->is_public && !f->foreign && strncmp(f->name, "dyn_m", 5) != 0;
+    bool exp = f->exported || (f->is_public && !f->foreign && strncmp(f->name, "dyn_m", 5) != 0);
     g.fn_symbol[i] = symbol(&g, name, 0,
                             f->foreign ? 0x10
                             : exp      ? 0x20
@@ -1757,7 +1757,7 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
       g.import_count++;
     }
     if (exp)
-      exportfn(&g, f->name, g.fn_index[i]);
+      exportfn(&g, name, g.fn_index[i]);
   }
   unsigned init_type = signature(&g, DYN_TYPE_VOID, NULL, 0);
   g.init_symbol = symbol(&g, "dyn_initialize", 0, 0x20, g.init_index, 0, 0);

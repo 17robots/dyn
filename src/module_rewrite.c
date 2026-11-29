@@ -659,9 +659,27 @@ static bool text_uses_alias(const char *text, size_t length, const char *alias, 
   }
   return false;
 }
+/* An import whose module defines an export fn is used by the linker even when
+   no code names the module. */
+static bool module_has_export(const DynSources *sources, const size_t *owners, const Module *importer,
+                              const char *path) {
+  size_t target = ALIAS_UNRESOLVED;
+  for (size_t i = 0; path && i < importer->alias_count; ++i)
+    if (importer->aliases[i].path && !strcmp(importer->aliases[i].path, path)) target = importer->aliases[i].module;
+  if (target == ALIAS_UNRESOLVED || target == ALIAS_NO_MODULE) return false;
+  for (size_t j = 0; j < sources->count; ++j) {
+    if (owners[j] != target) continue;
+    const DynSource *s = &sources->items[j];
+    const char *text = s->original_text ? s->original_text : s->text;
+    size_t length = s->original_text ? s->original_length : s->length;
+    for (size_t at = 0; at + 10 <= length; ++at)
+      if (!memcmp(text + at, "export fn ", 10) && (!at || text[at - 1] == '\n')) return true;
+  }
+  return false;
+}
 /* A text search: a mention in a comment or string counts as a use, so vet stays
    silent rather than reporting an import that is needed. */
-static void vet_unused_imports(DynSources *sources, const size_t *owners) {
+static void vet_unused_imports(DynSources *sources, const size_t *owners, const Module *modules) {
   for (size_t i = 0; i < sources->count; ++i) {
     DynSource *source = &sources->items[i];
     if (!source->context.vet || !dyn_source_target_enabled(source)) continue;
@@ -682,7 +700,7 @@ static void vet_unused_imports(DynSources *sources, const size_t *owners) {
           used = text_uses_alias(sources->items[j].original_text ? sources->items[j].original_text : sources->items[j].text,
                                  sources->items[j].original_text ? sources->items[j].original_length : sources->items[j].length,
                                  alias, strlen(alias));
-      if (!used) {
+      if (!used && !module_has_export(sources, owners, &modules[owners[i]], import_path)) {
         dyn_diagnostic_source("warning", source, view.start, view.end, "import is never used");
         if (source->context.vet_findings) ++*source->context.vet_findings;
       }
@@ -693,7 +711,7 @@ static void vet_unused_imports(DynSources *sources, const size_t *owners) {
   }
 }
 static bool capture_dependencies(DynSources *sources, Module *modules, size_t count, const size_t *owners) {
-  vet_unused_imports(sources, owners);
+  vet_unused_imports(sources, owners, modules);
   bool reflection = false;
   bool *selected = calloc(count, sizeof(*selected));
   if (!selected) return false;

@@ -375,7 +375,7 @@ static void lsp_unused_nodes(const ExpSnapshotTree *tree, LspDocument *document,
         if (dyn_node_is(child, EXP_NAME))
           names[name_count++] = child;
       label = "parameter";
-    } else if (kind == SRC_FN && !exported) {
+    } else if (kind == SRC_FN && !exported && !(dyn_node_flags(node) & EXP_EXPORT)) {
       DynNode name = dyn_node_field(node, EXP_ROLE_NAME);
       if (!dyn_node_null(name)) {
         names[name_count++] = name;

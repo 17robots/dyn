@@ -327,7 +327,7 @@ static bool fn_type_start(Parser *p) {
 static bool optional_type_start(Parser *p) {
   if (p->token.newline) return false;
   if (fn_type_start(p)) return true;
-  static const char *const declarations[] = {"fn", "pub", "use", "const", "type", "struct", "enum", "extern"};
+  static const char *const declarations[] = {"fn", "pub", "use", "const", "type", "struct", "enum", "extern", "export"};
   for (size_t i = 0; i < sizeof(declarations) / sizeof(*declarations); ++i)
     if (is(p, declarations[i])) return false;
   if (src_distinct(p) || src_packed(p)) return false;

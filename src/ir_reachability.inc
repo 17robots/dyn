@@ -199,7 +199,7 @@ static bool reachable_collect(Reachability *p, bool public_roots, bool all_roots
   if (public_roots || all_roots) p->any_all = true;
   for (size_t i = 0; ok && i < ir->function_count; ++i) {
     const DynIrFunction *f = &ir->functions[i];
-    if (f->is_main || (public_roots && f->is_public) || f->foreign || all_roots)
+    if (f->is_main || f->exported || (public_roots && f->is_public) || f->foreign || all_roots)
       ok = reachable_function(p, i);
   }
   /* Without a globals map every initializer is a root. With one, roots are

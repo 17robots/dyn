@@ -363,7 +363,7 @@ static void walk(Dump *d,const DynTarget *t) {
   SECTION(functions,function_count) {
     const DynIrFunction *f=&p->functions[i]; row(d,"function",i);
     declaration(d,f->name,f->module_owner,f->instance,i);
-    if(f->foreign) name(d,"link_name",f->link_name,true);
+    if(f->foreign||f->exported) name(d,"link_name",f->link_name,true);
     type(d,"return_type",f->return_type);
     range(d,"params","param",f->param_start,f->param_count,p->param_count);
     BODY("body",f->body_start,f->body_count);

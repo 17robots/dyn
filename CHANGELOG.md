@@ -14,6 +14,15 @@ servers so they pick up the new `dyn`.
 
 ## Unreleased
 
+- `export fn local "symbol"(params) Result { body }` defines a Dyn function
+  under an exact, global linker symbol, the mirror of `extern fn`: assembly,
+  C, a trap vector or a loader can call it by name. It is always emitted,
+  even when nothing calls it or every call is inlined, and takes only C
+  boundary types (no slices, `str`, `any`, arrays, `!E`, variadics or
+  generics). Duplicate exports, an export that an `extern` also declares,
+  `dyn_` symbols, `main`/`_start` and symbols containing `.` (Dyn's own
+  function names) are errors. `export` is a declaration keyword like
+  `extern`; prefix exported symbols in libraries (`dcf_parse`).
 - `#typeof` on an `any` now also finds the element type of a boxed slice or
   pointer field. A reflective reader filling a `[]Route` field can reach
   `Route`'s `TypeInfo`; before, it got an empty `Invalid` one.
