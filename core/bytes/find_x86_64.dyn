@@ -1,4 +1,4 @@
-#target(arch: x86_64)
+#target(arch: x86_64, float: hard)
 
 // find_byte runs the runtime's SSE2 routine, sixteen bytes at a time.
 extern fn native_find_byte "dyn_find_byte"(data: *const u8, length: usize, byte: u8) usize

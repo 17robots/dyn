@@ -141,6 +141,22 @@ Measured on the evaluation kernels (QEMU `-icount`, instructions per access
 over an empty loop, release): `mmio.load_u32` 5 on riscv64 (30 before, as a
 runtime call) and 2 on x86_64 (18); `mmio.store_u32` 2 (28) and 1 (16).
 
+## Code without floating point
+
+`dyn build app --no-float` is for code that runs with the FPU off: a kernel
+that never saves FP state, or that switches it lazily. Any `f32` or `f64`
+value in the code the program reaches, its own or a library's, is an error
+that names the use. Reachability is the executable's: only what `main`,
+`export fn` and initializers reach counts, even for `--emit-object`, and a
+`case` arm on `any` for a float type that is never boxed is dropped, so
+`io.println("{}", count)` is fine. Generated code then uses no FP or SIMD
+register on any target: zero fills and copies use integer stores or
+`rep stosb`, nothing is vectorized, and `#target(float: none)` files replace
+the SSE search and SHA routines on x86_64. The runtime objects the stock
+x86_64 Linux build links still use SSE in a few routines (`fmod`, the
+failed-check report); a kernel supplies its own. `tests/no-float.py` scans
+every instruction on x86_64, aarch64 and riscv64.
+
 ## Library support
 
 Every module under `core/` and `heap/` works: bytes,

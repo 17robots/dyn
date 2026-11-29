@@ -709,7 +709,16 @@ static int execute_command(DynOptions *options, const char *compiler) {
   unsigned vet_findings = 0;
   bool vet = is_command(options, "vet");
   DynVetCasts vet_casts = {0};
-  DynContext context = {.diagnostic = options->fix_pass ? silent_diagnostic : NULL, .work = options->max_work ? &work : NULL, .target = dyn_target_find(options->target), .optimization = &options->optimization, .runtime_support = options->runtime_support, .json_diagnostics = options->json_diagnostics, .vet = vet, .vet_unsafe = options->vet_unsafe, .vet_findings = &vet_findings, .vet_casts = vet ? &vet_casts : NULL, .timings = options->timings, .strict_syntax = true};
+  /* --no-float selects #target(float: none) files, such as the scalar
+     search routines instead of the SSE ones. */
+  static DynTarget no_float_target;
+  const DynTarget *selected_target = dyn_target_find(options->target);
+  if (selected_target && options->optimization.no_float) {
+    no_float_target = *selected_target;
+    no_float_target.no_float = true;
+    selected_target = &no_float_target;
+  }
+  DynContext context = {.diagnostic = options->fix_pass ? silent_diagnostic : NULL, .work = options->max_work ? &work : NULL, .target = selected_target, .optimization = &options->optimization, .runtime_support = options->runtime_support, .json_diagnostics = options->json_diagnostics, .vet = vet, .vet_unsafe = options->vet_unsafe, .vet_findings = &vet_findings, .vet_casts = vet ? &vet_casts : NULL, .timings = options->timings, .strict_syntax = true};
   if (is_command(options, "help")) {
     dyn_cli_help(options->input);
     return 0;
@@ -1045,9 +1054,13 @@ static int execute_command(DynOptions *options, const char *compiler) {
     /* Explicit objects, libraries and --link inputs preserve public ABI roots.
        Libraries discovered from #link are C providers that reach Dyn code only
        through function values, so they do not keep public functions alive. */
+    /* --no-float keeps only what main, export fn and initializers reach, so
+       an unused public float function of a library cannot keep FP code in
+       an object either. */
     if (!result && native && !options->shared &&
-        !options->emit_object && !options->emit_asm && !options->no_link &&
-        !options->runtime_support && !options->explicit_link_input_count) {
+        ((!options->emit_object && !options->emit_asm && !options->no_link && !options->explicit_link_input_count) ||
+         options->optimization.no_float) &&
+        !options->runtime_support) {
       struct timespec pruning = timer_start();
       if (!dyn_ir_prune_functions(&prepared)) {
         fprintf(stderr, "error: failed to compute executable reachability\n");

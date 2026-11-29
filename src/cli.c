@@ -29,6 +29,7 @@ void dyn_cli_help(const char *command) {
       "  --check-overflow  (panic when + - * << or negation in the program's own code overflows)\n"
       "  --check-lifetimes  (enable hardened arena PROT_NONE, poison, and thread-affinity checks)\n"
       "  --race  (instrument shared memory reads/writes for dynamic data-race detection)\n"
+      "  --no-float  (reject float code; generated code uses no FP or SIMD registers)\n"
       "  --filter <substring>  (filter tests/benchmarks/fuzz targets by name)\n"
       "  --iterations <count>  (iteration count for dyn bench / dyn fuzz)\n"
       "  --sample-profile <text profile>  (release builds only)\n"
@@ -120,6 +121,8 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
     } else if (strcmp(a, "--no-check-overflow") == 0) {
       o->overflow_set = true;
       o->no_check_overflow = true;
+    } else if (strcmp(a, "--no-float") == 0) {
+      o->optimization.no_float = true;
     } else if (strcmp(a, "--check-lifetimes") == 0) {
       o->optimization.check_lifetimes = true;
     } else if (strcmp(a, "--race") == 0) {

@@ -15,6 +15,8 @@
 typedef struct {
   const char *name, *triple, *dynamic_linker, *arch, *kernel, *abi, *libc, *endian, *pointer_bits;
   bool executable_link;
+  /* --no-float builds use a copy with this set: #target(float: none). */
+  bool no_float;
 } DynTarget;
 
 unsigned dyn_target_pointer_bytes(const DynTarget *target);
@@ -65,6 +67,9 @@ typedef struct {
   bool check_lifetimes;
   /* --race: instruments shared memory reads/writes for dynamic data-race detection. */
   bool race;
+  /* --no-float: the program and the library code it reaches use no float
+     type, and generated code uses no FP or SIMD registers. */
+  bool no_float;
   unsigned level; /* Zero preserves the default O2 release policy. */
   const char *sample_profile;
   uint64_t profile_hash; /* Computed once per command, shared by module workers. */

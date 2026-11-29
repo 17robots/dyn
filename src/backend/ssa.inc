@@ -2420,6 +2420,7 @@ static bool ssa_byte_count_predicate(Ssa *s, DynExprId id, uint64_t index, uint6
   return true;
 }
 static bool ssa_byte_count(Ssa *s, const DynIrStmt *st) {
+  if (s->ctx->no_float) return false; /* SIMD lowering */
   const DynIrProgram *ir = s->ir;
   if (!s->ctx->vectorize || s->ctx->a64 || s->ctx->rv64 || s->ctx->rv32 || s->ctx->t32 ||
       s->defer_count || !st->for_range || st->for_reverse || st->for_inclusive || st->for_pointer ||
@@ -2543,6 +2544,7 @@ static void ssa_axpy_guard(Ssa *s, int32_t a, int32_t b, uint32_t scalar_path) {
    still panic after the earlier writes, so the vector path runs only when the
    whole range is in bounds; every other case takes the ordinary loop. */
 static bool ssa_axpy(Ssa *s, const DynIrStmt *st, unsigned depth) {
+  if (s->ctx->no_float) return false; /* SIMD lowering */
   const DynIrProgram *ir = s->ir;
   if (s->scalar_loop == st || !s->ctx->vectorize || s->ctx->rv64 || s->ctx->rv32 || s->ctx->t32 ||
       !st->for_range || st->for_reverse || st->for_inclusive || st->for_pointer || st->body_count != 1 ||
@@ -2605,6 +2607,7 @@ static bool ssa_axpy(Ssa *s, const DynIrStmt *st, unsigned depth) {
 /* `for x in xs { t += x }` and `t += x * x` over a slice of 32- or 64-bit
    integers. Squares stay 32-bit: SSE2 has no 64-bit lane multiply. */
 static bool ssa_sum(Ssa *s, const DynIrStmt *st, unsigned depth) {
+  if (s->ctx->no_float) return false; /* SIMD lowering */
   const DynIrProgram *ir = s->ir;
   if (s->scalar_loop == st || !s->ctx->vectorize || s->ctx->rv64 || s->ctx->rv32 || s->ctx->t32 ||
       st->for_reverse || st->for_pointer || st->for_inclusive || st->for_index || st->body_count != 1 ||
@@ -2817,6 +2820,7 @@ static bool ssa_copy_loop(Ssa *s, const DynIrStmt *st, unsigned depth) {
   return true;
 }
 static bool ssa_vector(Ssa *s, const DynIrStmt *st) {
+  if (s->ctx->no_float) return false; /* SIMD lowering */
   const DynIrProgram *ir = s->ir;
   if (!s->ctx->vectorize || !st->for_range || st->for_reverse || st->for_inclusive || st->for_pointer ||
       st->body_count != 1 || st->body_start >= ir->child_count || st->target >= ir->expression_count ||
@@ -8098,6 +8102,7 @@ static bool vp_registers(Vp *p) {
   return true;
 }
 static bool ssa_vloops(Ssa *s, const uint32_t *order, uint32_t n) {
+  if (s->ctx->no_float) return false; /* SIMD lowering */
   BackendContext *ctx = s->ctx;
   if (!ctx->vectorize || ctx->rv64 || ctx->rv32 || ctx->t32 || ctx->win64) return false;
   bool changed = false;
@@ -10836,10 +10841,10 @@ static void ssa_zero_memory(SsaEmit *e, SsaValue *v) {
   if (!size) return;
   if (size <= 256) {
     /* Unaligned stores: 16 bytes at a time from a zeroed scratch register,
-       then the tail. */
+       then the tail. --no-float uses 8-byte immediate stores throughout. */
     SsaMemory m = ssa_address_of(e, v->a, -1, 1, 0, X_R10, X_R11);
     uint32_t at = 0;
-    if (size >= 32) {
+    if (size >= 32 && !ctx->no_float) {
       x86_reg_op(ctx, 0x66, false, OP2(0x0f, 0xef), SSA_XS1 - X_XMM0, SSA_XS1 - X_XMM0, false); /* pxor */
       for (; size - at >= 16; at += 16) {
         SsaMemory slot = m; slot.disp += (int32_t)at;
@@ -10856,7 +10861,7 @@ static void ssa_zero_memory(SsaEmit *e, SsaValue *v) {
     }
     return;
   }
-  if (size <= 4096) {
+  if (size <= 4096 && !ctx->no_float) {
     /* A loop of two 16-byte stores, then the tail: rep stosb costs a fixed
        30 or so cycles to start, which dominated a 296-byte status struct
        zeroed per loop iteration, and unrolled stores would cost about ten

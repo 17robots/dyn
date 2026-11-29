@@ -1,0 +1,66 @@
+use "heap/io"
+use "heap/mem"
+use "heap/container/array"
+use "core/bytes"
+
+struct Big {
+  a: [24]u64,
+  name: [64]u8,
+}
+
+big_template: Big
+
+fn sum(values: []const u64) u64 {
+  total: u64 = 0
+  for v in values {
+    total += v
+  }
+  return total
+}
+
+fn count_spaces(text: []const u8) usize {
+  n: usize = 0
+  for c in text {
+    if c == ' ' {
+      n += 1
+    }
+  }
+  return n
+}
+
+fn mix() u32 {
+  a: [16]u32
+  b: [16]u32
+  for i in 0..16 {
+    b[i] = #cast(u32, i)
+  }
+  for i in 0..16 {
+    a[i] = a[i] ^ b[i]
+  }
+  return a[5]
+}
+
+fn copy_slice(destination: []u8, source: []const u8) {
+  for i in 0..destination.len {
+    destination[i] = source[i]
+  }
+}
+
+fn main() {
+  arena := mem.arena_alloc(1 << 16)
+  values: [64]u64
+  for i in 0..values.len {
+    values[i] = #cast(u64, i)
+  }
+  local: Big = big_template
+  local.a[3] = 9
+  other := local
+  zeroed: [300]u8
+  buffer := mem.push_array<u8>(arena, 300)
+  copy_slice(buffer, zeroed[..])
+  _ = mix()
+  items: array.Array<Big>
+  array.init(&items, arena)
+  array.push(&items, other)
+  io.println("{} {} {} {}", sum(values[..]), count_spaces("a b c"), bytes.find_byte("hello", 'l'), array.get(&items, 0).a[3])
+}

@@ -71,6 +71,12 @@ servers so they pick up the new `dyn`.
   `-1` as `i8` is `ff`). A non-integer prints `{?}` and the print fails
   with `InvalidInput`, as a missing argument does. `fmt.write_hex` writes
   one value. `dyn vet` counts `{x}` with `{}`.
+- `--no-float` builds code that never touches an FP or SIMD register, for
+  kernels that keep the FPU off. A float value anywhere the program reaches
+  is an error naming it; copies and zero fills use integer registers; no
+  loop is vectorized; and `#target(float: none)` selects scalar versions of
+  the x86_64 SSE routines. Only what `main`, `export fn` and initializers
+  reach is kept, even with `--emit-object`.
 - `#typeof` on an `any` now also finds the element type of a boxed slice or
   pointer field. A reflective reader filling a `[]Route` field can reach
   `Route`'s `TypeInfo`; before, it got an empty `Invalid` one.

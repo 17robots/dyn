@@ -1,0 +1,7 @@
+#target(arch: x86_64, float: none)
+
+// --no-float: the runtime's SSE2 routine is out of reach; find_byte reads
+// eight bytes at a time.
+fn find_byte_target(value: []const u8, byte: u8) usize {
+  return find_byte_words(value, byte)
+}

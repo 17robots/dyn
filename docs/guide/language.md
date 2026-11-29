@@ -638,8 +638,9 @@ built on them, such as `core/embedded/mmio`'s, at every call, a loop condition i
 `#target(key: value)` at the top of a file keeps that file only for matching targets. The keys
 are `arch`, `kernel` (`linux`, `darwin`, `windows`, `wasi`, `none`, `browser`), `family` (`unix`
 on Linux and macOS, so one file can hold POSIX code both share; the kernel name everywhere else),
-`abi`, `libc`, `endian`, `pointer_bits` and `streams` (`yes` on every target with standard input,
-output and error, which is every target but the browser).
+`abi`, `libc`, `endian`, `pointer_bits`, `float` (`hard`; `soft` on the soft-float targets; `none` in
+a `--no-float` build, for code that must not touch FP or SIMD registers) and `streams` (`yes` on
+every target with standard input, output and error, which is every target but the browser).
 
 Conversions require exactly two arguments, with the type first. The value may be
 any expression and is evaluated exactly once. The closing parenthesis delimits

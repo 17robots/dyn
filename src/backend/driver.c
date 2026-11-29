@@ -114,6 +114,9 @@ typedef struct {
      the next stack's limit there. stack_limit_global is 1 + the index of a
      foreign global the program declares under that name, or 0. */
   bool stack_limit_variable;
+  /* --no-float: no FP/SIMD register in generated code (copies and zero
+     fills use integer registers, no vector loops). */
+  bool no_float;
   uint32_t stack_limit_global;
   unsigned allocator_local_count, allocator_used;
   uint32_t allocator_save[4];
@@ -3326,6 +3329,43 @@ static bool suffix_functions(BackendContext *ctx, const DynIrProgram *ir) {
   return true;
 }
 #include "reachability.inc"
+/* --no-float: an f32 or f64 value anywhere in the code the program reaches
+   (its own and the library's, after unused functions and case arms are
+   dropped) is an error naming the use. */
+static bool no_float_type(DynType type) { return type == DYN_TYPE_F32 || type == DYN_TYPE_F64; }
+static bool no_float_check(BackendContext *ctx, const DynSource *source, const DynIrProgram *ir) {
+  unsigned reported = 0;
+  for (size_t i = 0; i < ir->function_count && reported < 8; ++i) {
+    const DynIrFunction *f = &ir->functions[i];
+    if (!ctx->function_live[i] || f->generic) continue;
+    bool uses = no_float_type(f->return_type);
+    for (uint32_t k = 0; !uses && k < f->param_count && f->param_start + k < ir->param_count; ++k)
+      uses = no_float_type(ir->params[f->param_start + k].type);
+    if (!uses) continue;
+    char message[512];
+    snprintf(message, sizeof(message), "--no-float: %s '%s' takes or returns a float", f->foreign ? "extern fn" : "function",
+             report_name(f));
+    dyn_diagnostic_source("error", source, f->source_offset, f->source_offset + 1, message);
+    ++reported;
+  }
+  for (size_t i = 0; i < ir->expression_count && reported < 8; ++i) {
+    const DynIrExpr *e = &ir->expressions[i];
+    if (!ctx->expression_live || !ctx->expression_live[i] || !no_float_type(e->type)) continue;
+    char message[256];
+    snprintf(message, sizeof(message), "--no-float: this is a %s value; float code needs FP registers",
+             e->type == DYN_TYPE_F32 ? "f32" : "f64");
+    dyn_diagnostic_source("error", source, e->span.start_byte, e->span.end_byte, message);
+    ++reported;
+  }
+  for (size_t i = 0; i < ir->global_count && reported < 8; ++i) {
+    if (!ctx->global_live[i] || !no_float_type(ir->globals[i].type)) continue;
+    char message[256];
+    snprintf(message, sizeof(message), "--no-float: global '%s' is a float", ir->globals[i].symbol);
+    dyn_diagnostic_source("error", source, ir->globals[i].span.start_byte, ir->globals[i].span.end_byte, message);
+    ++reported;
+  }
+  return !reported;
+}
 /* The weak default dyn_stack_limit word in .data. */
 static bool stack_limit_word(BackendContext *ctx, uint32_t *offset) {
   unsigned word=backend_pointer_bits/8;
@@ -3349,6 +3389,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
   ctx->debug_source=source; ctx->debug_locations=&locations;
   if (!suffix_functions(ctx, ir)) { dyn_location_free(&locations); return false; }
   if (!reachable_functions(ctx, source, ir)) { dyn_location_free(&locations); return false; }
+  if (ctx->no_float && !no_float_check(ctx, source, ir)) { dyn_location_free(&locations); return false; }
   unsigned mapping_symbol=ctx->dwarf?7:2;
   unsigned section_symbols=mapping_symbol+(ctx->t32?1:0);
   ctx->runtime_base=section_symbols;
@@ -3865,6 +3906,7 @@ static bool object_target_mode(const DynSource *source, const DynIrProgram *ir,
       ? (!strcmp(dyn_context_target(&source->context)->name, "thumbv7em-none-nucleo-h753zi") ? 0x20001000u : 0x20301000u)
       : 0x87f01000u;
   ctx->stack_limit_variable = ctx->bare_stack_limit && (ctx->rv64 || ctx->rv32);
+  ctx->no_float = source->context.optimization && source->context.optimization->no_float;
   ctx->stack_limit_global = 0;
   for (size_t i = 0; ctx->stack_limit_variable && i < ir->global_count; ++i)
     if (ir->globals[i].foreign && ir->globals[i].link_name && !strcmp(ir->globals[i].link_name, "dyn_stack_limit"))
@@ -3888,7 +3930,7 @@ static bool object_target_mode(const DynSource *source, const DynIrProgram *ir,
     fprintf(stderr, "\n");
   }
   /* Plain --release (level 0, meaning 2) vectorizes, as LLVM and GCC do at -O2. */
-  ctx->vectorize = !ctx->rv64 && !ctx->rv32 && !ctx->t32 && !debug && !debug_info && source->context.optimization &&
+  ctx->vectorize = !ctx->no_float && !ctx->rv64 && !ctx->rv32 && !ctx->t32 && !debug && !debug_info && source->context.optimization &&
                    (source->context.optimization->level ? source->context.optimization->level : 2) >= 2;
   ctx->byte_fill = !ctx->rv64 && !ctx->rv32 && !ctx->t32 && !debug && !debug_info && source->context.optimization &&
                    (source->context.optimization->level ? source->context.optimization->level : 2) >= 2;

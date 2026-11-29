@@ -1,4 +1,4 @@
-#target(arch: x86_64)
+#target(arch: x86_64, float: hard)
 
 // SHA-256 blocks with the CPU's SHA instructions, in the runtime; false when
 // the CPU has none (the runtime asks CPUID once).
