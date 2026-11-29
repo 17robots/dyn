@@ -30,9 +30,10 @@ with tempfile.TemporaryDirectory(prefix='dyn-narrow-hoist-') as temporary:
                         '--emit-asm', '--output', str(listing)], check=True, timeout=180)
         text = (work / 'program.s.s').read_text() if (work / 'program.s.s').exists() else listing.read_text()
         main = text[text.index('_main"'):] if '_main"' in text else text
-        assert ': ror ' in main, 'release main uses ROR'
+        # Instructions print as themselves, or as a comment over .byte lines.
+        assert re.search(r'(?m)^  (// \+0x[0-9a-f]+: )?ror ', main), 'release main uses ROR'
         # 64-bit rotates by 32, 24 and 63 are each one ROR on a 64-bit register.
-        assert re.search(r': ror r(ax|bx|cx|dx|si|di|8|9|1[0-5]), 0x18', text), 'release uses a 64-bit ROR'
+        assert re.search(r'(?m)^  (// \+0x[0-9a-f]+: )?ror r(ax|bx|cx|dx|si|di|8|9|1[0-5]), (0x18|24)$', text), 'release uses a 64-bit ROR'
     # AArch64 W-register forms and EXTR, under qemu when it is installed.
     qemu = shutil.which('qemu-aarch64')
     if qemu:

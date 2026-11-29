@@ -32,7 +32,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-native-combine-') as temporary:
         functions = re.findall(r'\n"([^"\n]*(?:main|_(?:load|store)_u(?:16|32|64)_le))":\n(.*?)(?=\n"|\Z)', text, re.S)
         assert any(name == 'main' for name, _ in functions), [name for name, _ in functions]
         for name, body in functions:
-            ops = [m.group(1) for m in re.finditer(r'// \+0x[0-9a-f]+: (.*)', body)]
+            # Instructions print as themselves, or as a comment over .byte lines.
+            ops = [m.group(1) for m in re.finditer(r'(?m)^(?:  // \+0x[0-9a-f]+: |  (?![./]))(.*)', body)]
             byte_loads = sum(op.startswith('movzx') and 'byte ptr' in op for op in ops)
             byte_stores = sum(op.startswith('mov byte ptr') for op in ops)
             assert byte_loads == 0 and byte_stores == 0, (name, byte_loads, byte_stores)

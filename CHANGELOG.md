@@ -182,6 +182,22 @@ servers so they pick up the new `dyn`.
   their members shows them. Fix: when the import was checked in the
   parallel pass, this error was not printed at all and the build failed
   silently.
+- The compiler has a built-in assembler: a text parser over an instruction
+  table for x86_64 (Intel syntax), AArch64, RV64, RV32 and Thumb-2 on the
+  backends' encoders. Each entry records its operand forms, what it reads
+  and writes (operands and fixed registers, such as `cpuid` writing
+  eax-edx), operand widths, its memory effect and whether it ends control
+  flow; GNU local labels (`1:`, `1b`, `1f`) work. It covers the integer
+  instructions the backends emit, the SSE2 scalar subset, atomics, fences,
+  exclusive/acquire-release accesses and the privileged instructions
+  kernels need (CSRs, `sret`/`mret`, `sfence.vma`, port I/O, control
+  registers, MSRs, `lgdt`/`lidt`, `iretq`, `mrs`/`msr`, `cpsid`). An
+  unknown instruction, or one of another architecture (`mov rax, rbx` for
+  riscv64), is an error naming it. `tests/assembler.py` checks every table
+  entry against llvm-mc byte for byte, and that each encoding disassembles
+  and assembles back to itself. `--emit-asm` now prints these instructions
+  (x86_64 in `.intel_syntax noprefix`) instead of `.byte` lines wherever
+  the table decodes them exactly.
 
 ## 0.1.0-preview.50
 
