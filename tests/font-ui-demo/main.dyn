@@ -7,10 +7,9 @@ use png "std/image/png"
 use fs "std/fs"
 use fmt "std/fmt"
 use font "std/font"
-use font_ui "std/font/ui"
+use ui_font "std/ui/font"
 use process "std/process"
 use layout "std/text/layout"
-use ui_text "std/ui/text"
 fn main() {
   frame := mem.arena_alloc(0)
   output := mem.arena_alloc(0)
@@ -58,13 +57,13 @@ fn main() {
   fmt.write(&label, "COUNT ")
   fmt.write_i64(&label, #cast(i64, count))
   ui.label(&context, ui.Rect{ x: 32, y: 64, width: 416, height: 24 }, fmt.bytes(&label), context.style.accent)
-  metrics := font_ui.LayoutAdapter{ atlas: &cached, face: &face, pixels_per_em: 24 }
-  positioned := layout.build(frame, "AV Café Å ñ ü Ç", font_ui.layout_font(&metrics), layout.Options{ width: 416 }) catch { #panic("unexpected failure") }
-  ui_text.label(&context, ui.Rect{ x: 32, y: 188, width: 416, height: 28 }, &positioned, context.style.foreground)
+  metrics := ui_font.LayoutAdapter{ atlas: &cached, face: &face, pixels_per_em: 24 }
+  positioned := layout.build(frame, "AV Café Å ñ ü Ç", ui_font.layout_font(&metrics), layout.Options{ width: 416 }) catch { #panic("unexpected failure") }
+  ui_font.label(&context, ui.Rect{ x: 32, y: 188, width: 416, height: 28 }, &positioned, context.style.foreground)
   ui.end(&context)
   pixels := mem.push_array<u8>(output, #cast(usize, 480 * 240 * 4))
   surface := software.Surface{ pixels: pixels, width: 480, height: 240, stride: 480 * 4 }
-  software.render(&surface, ui.first(&context), font_ui.atlas_renderer(&cached)) catch { #panic("UI demo render") }
+  software.render(&surface, ui.first(&context), ui_font.atlas_renderer(&cached)) catch { #panic("UI demo render") }
   if count != 3 {
     #panic("UI demo render")
   }

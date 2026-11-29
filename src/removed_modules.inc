@@ -52,4 +52,10 @@ static const RemovedModule removed_modules[] = {
 
   /* os group (0.1.0-preview.48) */
   {"std/os/wasi/raw", NULL, "use std/os/wasi: wasi.read_raw and wasi.write_raw take the same arguments; wasi.read and wasi.write take slices"},
+
+  /* media: std cleanup phase B */
+  {"std/image/color", "std/image", "its members keep their names"},
+  {"std/font/ui", "std/ui/font", "its members keep their names"},
+  {"std/ui/text", "std/ui/font", "label keeps its name"},
+
 };

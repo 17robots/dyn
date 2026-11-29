@@ -12,7 +12,7 @@ use box "std/ui/box"
 use software "std/ui/software"
 use font "std/font"
 use system_fonts "std/font/system"
-use font_ui "std/font/ui"
+use ui_font "std/ui/font"
 use fs "std/fs"
 use io "std/io"
 use mem "std/mem"
@@ -206,7 +206,7 @@ fn main() {
   state := box.push_state(persistent, measure, atlas, #cast(f32, atlas.line_height))
   state.scale = scale
   context := ui.Context{ style: ui.default_style }
-  glyphs := font_ui.atlas_renderer(atlas)
+  glyphs := ui_font.atlas_renderer(atlas)
   last := time.monotonic_now()
   text_focus: u64 = 0
   drawn: usize = 0

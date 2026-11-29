@@ -5,8 +5,6 @@ use binary "std/encoding/binary"
 use image "std/image"
 // Windows DIB headers, uncompressed indexed/BGR and contiguous bitfields.
 // RLE, embedded JPEG/PNG and OS/2 DIB variants return Unsupported.
-pub type Info = image.Info
-pub type Image = image.Image
 fn mask_valid(mask: u32, bits: u16) bool {
   if bits < 32 && mask >> bits != 0 { return false }
   if mask == 0 { return true }
@@ -28,7 +26,7 @@ fn component(pixel, mask: u32, missing: u8) u8 {
 // Ownership: pixels borrow arena backing; source is read only during this call.
 // Inputs must not borrow unused backing of the output arena.
 // Invalid/unsupported input restores the arena mark. Allocation exhaustion panics.
-pub fn decode(arena: *mem.Arena, source: []const u8) Image!parse.ParseErr {
+pub fn decode(arena: *mem.Arena, source: []const u8) image.Image!parse.ParseErr {
   if source.len < 54 || source[0] != 66 || source[1] != 77 { fail parse.ParseErr.Invalid(0) }
   dib := #cast(usize, binary.load_u32_le(source[14..]))
   if dib != 40 && dib != 52 && dib != 56 && dib != 108 && dib != 124 {
@@ -156,7 +154,7 @@ pub fn decode(arena: *mem.Arena, source: []const u8) Image!parse.ParseErr {
     }
   }
   success = true
-  return Image{ info: Info{ width: width, height: height, channels: 4 }, pixels: pixels }
+  return image.Image{ info: image.Info{ width: width, height: height, channels: 4 }, pixels: pixels }
 }
 // RGB is written as a 24-bit Windows DIB. RGBA uses V4 bitfields, preserving alpha.
 // Ownership: encoded bytes borrow arena backing; pixels are not retained.

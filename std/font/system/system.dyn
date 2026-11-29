@@ -10,6 +10,7 @@ use fs "std/fs"
 use font "std/font"
 use process "std/process"
 use strings "std/strings"
+use bytes "std/bytes"
 use utf8 "std/unicode/utf8"
 use binary "std/encoding/binary"
 
@@ -26,22 +27,6 @@ pub struct Entry {
 pub nil_entry: Entry
 
 const depth_limit: usize = 8
-
-fn equal_fold(left: []const u8, right: []const u8) bool {
-  if left.len != right.len { return false }
-  for i in 0..left.len {
-    a := left[i]
-    b := right[i]
-    if a >= 65 && a <= 90 {
-      a += 32
-    }
-    if b >= 65 && b <= 90 {
-      b += 32
-    }
-    if a != b { return false }
-  }
-  return true
-}
 
 // A name table string as UTF-8 in arena: Windows Unicode records in English
 // preferred, then any Windows Unicode record, then Macintosh Roman ASCII.
@@ -161,7 +146,7 @@ fn describe_data(arena: *mem.Arena, path: []const u8, data: []const u8) Entry {
 fn font_file(name: []const u8) bool {
   if name.len < 4 { return false }
   ending := name[name.len - 4..]
-  return equal_fold(ending, ".ttf") || equal_fold(ending, ".otf")
+  return bytes.equal_ascii_fold(ending, ".ttf") || bytes.equal_ascii_fold(ending, ".otf")
 }
 
 struct Walk { entries: []Entry, count: usize }
@@ -258,7 +243,7 @@ pub fn find(entries: []const Entry, family: []const u8, weight: u16, italic: boo
   best_score: u32 = 4294967295
   for i in 0..entries.len {
     entry := &entries[i]
-    if equal_fold(entry.family, family) {
+    if bytes.equal_ascii_fold(entry.family, family) {
       score := closeness(entry, weight, italic)
       if score < best_score {
         best_score = score

@@ -9,8 +9,6 @@ enum Problem { None, Invalid, TooLarge, Unsupported }
 // Interleaved and separate scans, restart markers, 1..4 sampling factors.
 // No progressive/arithmetic/lossless, CMYK, DNL or color-profile processing.
 // Chroma uses nearest-neighbor upsampling. IDCT is a portable f64 reference.
-pub type Info = image.Info
-pub type Image = image.Image
 struct Huffman { counts: [16]u16, first: [16]u32, offsets: [16]u16, values: [256]u8, valid: bool }
 struct Component { id: u8, h: u8, v: u8, quant: u8, dc_table: u8, ac_table: u8, prediction: i32, stride: usize, rows: usize, pixels: []u8, decoded: bool }
 struct Decoder {
@@ -362,7 +360,7 @@ fn channel(decoder: *const Decoder, index: usize, x, y: usize) i32 {
 // Ownership: pixels borrow arena backing; source is read only during this call.
 // Inputs must not borrow unused backing of the output arena.
 // Invalid/unsupported input restores the arena mark. Allocation exhaustion panics.
-pub fn decode(arena: *mem.Arena, source: []const u8) Image!parse.ParseErr {
+pub fn decode(arena: *mem.Arena, source: []const u8) image.Image!parse.ParseErr {
   if source.len < 4 || source[0] != 255 || source[1] != 216 { fail parse.ParseErr.Invalid(0) }
   decoder := Decoder{ source: source, at: 2 }
   for x in 0..8 {
@@ -450,7 +448,7 @@ pub fn decode(arena: *mem.Arena, source: []const u8) Image!parse.ParseErr {
         }
       }
       success = true
-      return Image{ info: Info{ width: decoder.width, height: decoder.height, channels: 4 }, pixels: pixels }
+      return image.Image{ info: image.Info{ width: decoder.width, height: decoder.height, channels: 4 }, pixels: pixels }
     }
     if marker == 0 || marker == 216 || marker == 1 || (marker >= 208 && marker <= 215) {
       fail parse.ParseErr.Invalid(decoder.at - 1)

@@ -41,7 +41,6 @@ core std/encoding/jsonrpc
 core std/enums
 core std/hash
 core std/image
-core std/image/color
 core std/math
 core std/net/http/hpack
 core std/net/http/qpack
@@ -90,7 +89,6 @@ heap std/encoding/xml
 heap std/flags
 heap std/fmt
 heap std/font
-heap std/font/ui
 heap std/html
 heap std/html/template
 heap std/image/bmp
@@ -115,8 +113,8 @@ heap std/text/regex
 heap std/text/template
 heap std/ui
 heap std/ui/box
+heap std/ui/font
 heap std/ui/software
-heap std/ui/text
 heap std/unicode
 
 std std/compress/zstd

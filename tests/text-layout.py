@@ -10,7 +10,7 @@ ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 SOURCE=r'''use layout "std/text/layout"
 use ui "std/ui"
-use ui_text "std/ui/text"
+use ui_font "std/ui/font"
 use software "std/ui/software"
 use mem "std/mem"
 use bytes "std/bytes"
@@ -70,7 +70,7 @@ fn main() {
   check(result.value.glyphs[1].x == 8.0 && result.value.glyphs[2].x == 0.0 && result.value.glyphs[2].y == 12.0)
   context := ui.Context{ style: ui.default_style }
   ui.begin(&context, arena, ui.Input{}, ui.Rect{ width: 32, height: 32 })
-  ui_text.label(&context, ui.Rect{ x: 2, y: 3, width: 28, height: 28 }, &result.value, ui.Color{ r: 255, a: 255 })
+  ui_font.label(&context, ui.Rect{ x: 2, y: 3, width: 28, height: 28 }, &result.value, ui.Color{ r: 255, a: 255 })
   ui.end(&context)
   pixels: [4096]u8
   surface := software.Surface{ pixels: pixels[..], width: 32, height: 32, stride: 128 }
@@ -110,7 +110,7 @@ fn main() {
   result = build(arena, "AAA", layout.Font{ advance: big_advance, line_height: 1 }, layout.Options{})
   check(result.failure.kind == Kind.Ok && result.value.glyphs[2].x == 4000000000.0)
   ui.begin(&context, arena, ui.Input{}, ui.Rect{ width: 32, height: 32 })
-  ui_text.label(&context, ui.Rect{ width: 32, height: 32 }, &result.value, ui.Color{ r: 255, a: 255 })
+  ui_font.label(&context, ui.Rect{ width: 32, height: 32 }, &result.value, ui.Color{ r: 255, a: 255 })
   ui.end(&context)
   for i in 0..pixels.len { pixels[i] = 0 }
   check(renders(&surface, ui.first(&context), software.Font{ glyph: big_glyph, line_height: 1 }) && pixels[0] == 0)

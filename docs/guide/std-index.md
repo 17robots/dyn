@@ -155,8 +155,6 @@ Layer: heap
 - `fn decoder(input: stream.Reader, compressed_bytes: []u8, history: []u8) Decoder`
 - `fn decoder_reader(state: *Decoder) stream.Reader`
 - `fn deflate_stored_chunk(destination: []u8, input: []const u8, final: bool) Result`: Emits byte-aligned stored DEFLATE blocks.
-- `fn deflate_fixed_chunk(destination: []u8, input: []const u8, final: bool, scratch: []usize) Result`: One fixed-Huffman DEFLATE block with greedy LZ77 matching, padded to a whole byte.
-- `fn deflate_dynamic_chunk(destination: []u8, input: []const u8, final: bool, scratch: []usize) Result`: Dynamic-Huffman block using deterministic RFC 1951 trees and the same LZ77 matcher.
 - `struct InflateState { reader: Bits, literal: Huffman, distance: Huffman, stage: u8, final: u32, stored: usize, written: usize, error: isize, output_full: bool, }`: State retains block trees and bit position.
 - `fn resume(state: *InflateState, destination: []u8, input: []const u8) Result`
 - `struct Inflated { value: []u8, consumed: usize }`: Output in arena and the input bytes used.
@@ -197,7 +195,6 @@ Layer: std
 - `fn compress(arena: *memory.Arena, source: []const u8, level: i32) []u8!stream.IoErr`: Compresses source into arena at level.
 - `fn decompress(arena: *memory.Arena, source: []const u8) []u8!stream.IoErr`: One frame whose header records its size, into arena.
 - `fn frame_size(source: []const u8) FrameSize!stream.IoErr`
-- `fn error_name(code: usize, maximum: usize) []const u8`
 - `fn decoder_workspace_size(window_log: u32) usize`: Workspace and input storage must remain alive and disjoint from output.
 - `fn decoder(input: stream.Reader, compressed_bytes: []u8, workspace: []u8, window_log: u32) Decoder`
 - `fn decoder_reader(state: *Decoder) stream.Reader`
@@ -997,16 +994,6 @@ Layer: std
 - `fn sans(entries: []const Entry) *const Entry`: A regular proportional face for interface text.
 - `fn covering(entries: []const Entry, codepoint: u32, regular_only: bool) *const Entry`: The first entry in caller-provided order whose cmap maps codepoint;
 
-## std/font/ui
-
-Layer: heap
-
-- `struct Adapter { face: *const font.Face, arena: *mem.Arena, pixels_per_em: u16, failed: bool, failure: parse.ParseErr }`: Keep this state at a stable address while rendering.
-- `fn renderer(state: *Adapter) software.Font`
-- `fn atlas_renderer(atlas: *font.Atlas) software.Font`: No allocation or rerasterization.
-- `struct LayoutAdapter { atlas: *const font.Atlas, face: *const font.Face, pixels_per_em: u16 }`
-- `fn layout_font(adapter: *LayoutAdapter) layout.Font`: Keep adapter, atlas and face bytes alive until layout.build returns.
-
 ## std/fs
 
 Layer: std
@@ -1138,7 +1125,6 @@ Layer: core
 - `fn crc32_update(previous: u32, source: []const u8) u32`: Continues a CRC-32 over more input: crc32_update(crc32(a), b) == crc32(a ++ b).
 - `fn adler32(source: []const u8) u32`: Adler-32 (RFC 1950, as in zlib streams and PNG).
 - `fn adler32_update(previous: u32, source: []const u8) u32`: Continues an Adler-32 over more input: adler32_update(adler32(a), b) == adler32(a ++ b).
-- `fn checksum32(source: []const u8) u32`
 - `fn wyhash(source: []const u8, seed: u64) u64`
 
 ## std/html
@@ -1174,11 +1160,15 @@ Layer: heap
 
 Layer: core
 
+- `struct Rgba { r: u8, g: u8, b: u8, a: u8 }`
+- `fn rgba(r: u8, g: u8, b: u8, a: u8) Rgba`
+- `fn premultiply(value: Rgba) Rgba`
+- `fn luminance(value: Rgba) u8`
 - `enum Format { Unknown, Gray8, GrayAlpha8, Rgb8, Rgba8 }`
 - `struct View { pixels: []u8, width: usize, height: usize, stride: usize, format: Format, }`
 - `fn bytes_per_pixel(format: Format) usize`
 - `fn view(pixels: []u8, width: usize, height: usize, stride: usize, format: Format) View`
-- `fn row(source: *View, y: u32) []u8`
+- `fn row(source: *View, y: usize) []u8`
 - `struct Info { width: usize, height: usize, channels: u8 }`: A decoded image's size, and the 8-bit samples per pixel in its pixels.
 - `struct Image { info: Info, pixels: []u8 }`: Tightly packed pixels, row after row, info.channels samples each.
 - `fn pixel_bytes(width: usize, height: usize, channels: usize) usize`: Bytes of tightly packed width by height pixels of channels samples, or 0 when that overflows usize: checked before a codec allocates.
@@ -1187,45 +1177,28 @@ Layer: core
 
 Layer: heap
 
-- `type Info = image.Info`: Windows DIB headers, uncompressed indexed/BGR and contiguous bitfields.
-- `type Image = image.Image`
-- `fn decode(arena: *mem.Arena, source: []const u8) Image!parse.ParseErr`: Ownership: pixels borrow arena backing;
+- `fn decode(arena: *mem.Arena, source: []const u8) image.Image!parse.ParseErr`: Ownership: pixels borrow arena backing;
 - `fn encode(arena: *mem.Arena, pixels: []const u8, width, height: usize, channels: u8) []u8!io.IoErr`: RGB is written as a 24-bit Windows DIB.
-
-## std/image/color
-
-Layer: core
-
-- `struct Rgba { r: u8, g: u8, b: u8, a: u8 }`
-- `fn rgba(r: u8, g: u8, b: u8, a: u8) Rgba`
-- `fn premultiply(value: Rgba) Rgba`
-- `fn luminance(value: Rgba) u8`
 
 ## std/image/gif
 
 Layer: heap
 
-- `type Info = image.Info`: Decodes the first composited GIF87a/89a image, including interlace and transparency.
-- `type Image = image.Image`
-- `struct Decoded { image: Image, consumed: usize }`: An image and the source bytes it took.
+- `struct Decoded { image: image.Image, consumed: usize }`: Decodes the first composited GIF87a/89a image, including interlace and transparency.
 - `fn decode(arena: *mem.Arena, source: []const u8) Decoded!parse.ParseErr`: Ownership: pixels borrow arena backing;
 
 ## std/image/jpeg
 
 Layer: heap
 
-- `type Info = image.Info`: ITU-T T.81 baseline sequential Huffman JPEG, 8-bit gray/RGB/YCbCr.
-- `type Image = image.Image`
-- `fn decode(arena: *mem.Arena, source: []const u8) Image!parse.ParseErr`: Ownership: pixels borrow arena backing;
+- `fn decode(arena: *mem.Arena, source: []const u8) image.Image!parse.ParseErr`: Ownership: pixels borrow arena backing;
 
 ## std/image/png
 
 Layer: heap
 
-- `type Info = image.Info`
-- `type Image = image.Image`: Decoding fails with Invalid for malformed data, at its offset when known, and TooLarge for an impossible size or data past the codec's ...
-- `fn inspect(source: []const u8) Info!parse.ParseErr`: The header's description of the image, without decoding it.
-- `fn decode(arena: *mem.Arena, source: []const u8) Image!parse.ParseErr`: Decodes non-interlaced 8-bit grayscale, grayscale-alpha, RGB, and RGBA PNG.
+- `fn inspect(source: []const u8) image.Info!parse.ParseErr`: The header's description of the image, without decoding it.
+- `fn decode(arena: *mem.Arena, source: []const u8) image.Image!parse.ParseErr`: Decodes non-interlaced 8-bit grayscale, grayscale-alpha, RGB, and RGBA PNG.
 - `fn encode(arena: *mem.Arena, pixels: []const u8, width: usize, height: usize, channels: u8) []u8!io.IoErr`: Encodes tightly packed 8-bit grayscale, grayscale-alpha, RGB, or RGBA pixels into arena, filtered per row and compressed at ...
 - `fn encode_level(arena: *mem.Arena, pixels: []const u8, width: usize, height: usize, channels: u8, level: u8) []u8!io.IoErr`: encode at a deflate level: 1 is fastest, 9 smallest, and 0 stores the rows uncompressed, needing no workspace.
 
@@ -1233,9 +1206,7 @@ Layer: heap
 
 Layer: heap
 
-- `type Info = image.Info`: consumed permits concatenated raw images.
-- `type Image = image.Image`
-- `struct Decoded { image: Image, consumed: usize }`: An image and the source bytes it took.
+- `struct Decoded { image: image.Image, consumed: usize }`: P2/P3/P5/P6 portable graymaps/pixmaps.
 - `fn decode(arena: *mem.Arena, source: []const u8) Decoded!parse.ParseErr`
 - `fn encode(arena: *mem.Arena, pixels: []const u8, width: usize, height: usize, channels: u8) []u8!io.IoErr`: Emit binary P5 (one channel) or P6 (three channels) with Maxval 255.
 
@@ -1243,19 +1214,16 @@ Layer: heap
 
 Layer: heap
 
-- `struct Info { width: usize, height: usize, channels: u8, srgb: bool }`
-- `struct Image { info: Info, pixels: []u8 }`: Decoding fails with Invalid for malformed data, at its offset when known, and TooLarge for an impossible size or data past the codec's ...
+- `struct Info { width: usize, height: usize, channels: u8, srgb: bool }`: A QOI header: the image's size, the channels the file stores (3 or 4) and whether its color space is sRGB (otherwise every channel is ...
 - `fn inspect(source: []const u8) Info!parse.ParseErr`: The header's description of the image, without decoding it.
-- `fn decode(arena: *mem.Arena, source: []const u8) Image!parse.ParseErr`: Decodes QOI into RGBA8 pixels in arena.
+- `fn decode(arena: *mem.Arena, source: []const u8) image.Image!parse.ParseErr`: Decodes QOI into RGBA8 pixels in arena, so info.channels is 4 whatever the file stores;
 - `fn encode(arena: *mem.Arena, pixels: []const u8, width: usize, height: usize, channels: u8, srgb: bool) []u8!io.IoErr`: Encodes tightly packed RGB8 or RGBA8 pixels into arena.
 
 ## std/image/tga
 
 Layer: heap
 
-- `type Info = image.Info`: True-color and gray TGA, including RLE and all origin directions.
-- `type Image = image.Image`
-- `fn decode(arena: *mem.Arena, source: []const u8) Image!parse.ParseErr`: Ownership: pixels borrow arena backing;
+- `fn decode(arena: *mem.Arena, source: []const u8) image.Image!parse.ParseErr`: True-color and gray TGA, including RLE and all origin directions.
 - `fn encode(arena: *mem.Arena, pixels: []const u8, width, height: usize, channels: u8) []u8!io.IoErr`: Ownership: encoded bytes borrow arena backing;
 
 ## std/io
@@ -3001,7 +2969,7 @@ Layer: std
 
 Layer: heap
 
-- `type Color = color.Rgba`
+- `type Color = image.Rgba`
 - `struct Rect { x: i32, y: i32, width: i32, height: i32 }`
 - `enum Kind { None, Rectangle, Text, Glyph }`
 - `struct Command { kind: Kind, bounds: Rect, clip: Rect, color: Color, text: []const u8, codepoint: u32, glyph_x: i64, glyph_y: i64, next: *Command, radius: i32 }`: Command nodes and text belong to the frame arena.
@@ -3104,6 +3072,17 @@ Layer: heap
 - `struct FieldSignal { signal: Signal, focused: bool, changed: bool, submitted: bool, correction_failed: bool, correction_error: text_edits.EditErr }`: correction_failed: a correction was offered and rejected, for correction_error.
 - `fn text_field(state: *State, label: []const u8, storage: []u8, edit: *Edit) FieldSignal`
 
+## std/ui/font
+
+Layer: heap
+
+- `struct Adapter { face: *const font.Face, arena: *mem.Arena, pixels_per_em: u16, failed: bool, failure: parse.ParseErr }`: Keep this state at a stable address while rendering.
+- `fn renderer(state: *Adapter) software.Font`
+- `fn atlas_renderer(atlas: *font.Atlas) software.Font`: No allocation or rerasterization.
+- `struct LayoutAdapter { atlas: *const font.Atlas, face: *const font.Face, pixels_per_em: u16 }`
+- `fn layout_font(adapter: *LayoutAdapter) layout.Font`: Keep adapter, atlas and face bytes alive until layout.build returns.
+- `fn label(context: *ui.Context, bounds: ui.Rect, value: *const layout.Layout, tint: ui.Color)`: Layout and text need survive only this call;
+
 ## std/ui/software
 
 Layer: heap
@@ -3113,12 +3092,6 @@ Layer: heap
 - `struct Font { data: rawptr, glyph: fn(rawptr, u32) Glyph, line_height: i32 }`: A caller supplies bitmap glyphs at the desired size.
 - `fn rounded_coverage(shape: ui.Rect, radius: i32, x, y: i32) u8`: Coverage of a rounded rectangle at a pixel center, from its signed distance.
 - `fn render(surface: *Surface, commands: *const ui.Command, font: Font) !`: Render in order after ui.end.
-
-## std/ui/text
-
-Layer: heap
-
-- `fn label(context: *ui.Context, bounds: ui.Rect, value: *const layout.Layout, tint: ui.Color)`: Layout and text need survive only this call;
 
 ## std/unicode
 

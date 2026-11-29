@@ -30,8 +30,8 @@ Nothing to migrate; every change below is additive or internal.
 - `std/hash`: `adler32` and `adler32_update`.
 - `std/image`: `Info`, `Image` and `pixel_bytes`, shared by the codecs.
   `png.Image`, `bmp.Image`, `gif.Image`, `jpeg.Image`, `pnm.Image` and
-  `tga.Image` (and their `Info`) are now the same type, `image.Image`; QOI keeps
-  its own, for `srgb`.
+  `tga.Image` (and their `Info`) are now the same type, `image.Image`; the
+  aliases themselves go in Media (breaking) below.
 - `std/font`: `table` and `Table`, the SFNT table directory lookup that
   `std/font/system` now uses too.
 - `std/ui`: `outline`, the one-pixel frame `std/ui/box` borders use. A box of
@@ -334,6 +334,40 @@ applies the same-argument moves; the rest name their replacement.
   surrogate keeps its three-byte form.
 - The macOS runtime's unused `dyn_sync_error` and `dyn_time_error`, and the
   WASI runtime's `dyn_time_wasi_clock`, are gone.
+
+### Media (breaking)
+
+`dyn fix` migrates the moved modules and the codec types; the removed
+functions need a hand edit. See
+[docs/migrations/std-48-media.md](docs/migrations/std-48-media.md).
+
+- `std/image/color` → `std/image` (`Rgba`, `rgba`, `premultiply`,
+  `luminance` keep their names; `dyn fix` writes `use color "std/image"`).
+- `std/font/ui` → `std/ui/font` and `std/ui/text` → `std/ui/font`: one module
+  for TrueType glyphs in `std/ui` (`Adapter`, `renderer`, `atlas_renderer`,
+  `LayoutAdapter`, `layout_font` and `label` keep their names).
+- `png.Image`, `png.Info`, and the same pair in `bmp`, `gif`, `jpeg`, `pnm`
+  and `tga` → `image.Image` and `image.Info` from `std/image`; `qoi.Image` →
+  `image.Image` too. `qoi.decode` now reports `info.channels` 4, the channels
+  of its RGBA8 pixels, and has no `srgb`: `qoi.inspect(source)` still returns
+  `qoi.Info` with the file's channels and `srgb`.
+- Removed `deflate.deflate_fixed_chunk` and `deflate.deflate_dynamic_chunk`:
+  use `deflate.deflate(destination, source, level, encoder)`, which chooses
+  stored, fixed or dynamic Huffman for each block. `deflate_stored_chunk`
+  stays.
+- Removed `hash.checksum32` (a byte sum nothing used): use `hash.crc32` or
+  `hash.adler32`.
+- Removed `zstd.error_name` from `std/compress/zstd`, which fails with
+  `io.IoErr` and never hands out a raw code; `vendor/zstd` keeps
+  `error_name`.
+- `image.row(view, y)` takes `y` as `usize`, like the view's height, and
+  `image.view` with a zero stride returns an empty view instead of dividing
+  by zero.
+- Faster: `hash.wyhash` reads words with `std/encoding/binary`, 3.2x faster
+  on 1 MiB and 1.8 to 2.9x on 8 to 100-byte keys; hashes are unchanged.
+- `std/archive/tar` parses PAX decimals with `parse.u64_decimal` and
+  `std/font/system` compares names with `bytes.equal_ascii_fold`; behavior is
+  unchanged.
 
 ## 0.1.0-preview.47
 

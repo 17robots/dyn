@@ -5,10 +5,8 @@ use image "std/image"
 // Decodes the first composited GIF87a/89a image, including interlace and
 // transparency. consumed ends after that image's data; later animation frames
 // remain available to the caller. No animation timing/disposal is performed.
-pub type Info = image.Info
-pub type Image = image.Image
 // An image and the source bytes it took.
-pub struct Decoded { image: Image, consumed: usize }
+pub struct Decoded { image: image.Image, consumed: usize }
 struct Bits { source: []const u8, at: usize, remaining: usize, buffer: u32, count: u8, ended: bool, failed: bool }
 fn byte(bits: *Bits) u8 {
   if bits.ended || bits.failed {
@@ -255,7 +253,7 @@ pub fn decode(arena: *mem.Arena, source: []const u8) Decoded!parse.ParseErr {
     if bits.failed { fail parse.ParseErr.Invalid(bits.at) }
     mem.arena_rewind(arena, scratch)
     success = true
-    return Decoded{ image: Image{ info: Info{ width: width, height: height, channels: 4 }, pixels: pixels }, consumed: bits.at }
+    return Decoded{ image: image.Image{ info: image.Info{ width: width, height: height, channels: 4 }, pixels: pixels }, consumed: bits.at }
   }
   fail parse.ParseErr.Invalid(at)
 }

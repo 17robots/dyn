@@ -5,12 +5,10 @@ use binary "std/encoding/binary"
 use image "std/image"
 // True-color and gray TGA, including RLE and all origin directions. Color-map
 // images, 15/16-bit true color, and interleaving return Unsupported.
-pub type Info = image.Info
-pub type Image = image.Image
 // Ownership: pixels borrow arena backing; source is read only during this call.
 // Inputs must not borrow unused backing of the output arena.
 // Invalid/unsupported input restores the arena mark. Allocation exhaustion panics.
-pub fn decode(arena: *mem.Arena, source: []const u8) Image!parse.ParseErr {
+pub fn decode(arena: *mem.Arena, source: []const u8) image.Image!parse.ParseErr {
   if source.len < 18 { fail parse.ParseErr.Invalid(0) }
   kind := source[2]
   if source[1] != 0 || (kind != 2 && kind != 3 && kind != 10 && kind != 11) || (source[17] & 192) != 0 {
@@ -90,7 +88,7 @@ pub fn decode(arena: *mem.Arena, source: []const u8) Image!parse.ParseErr {
     produced += length
   }
   success = true
-  return Image{ info: Info{ width: width, height: height, channels: 4 }, pixels: pixels }
+  return image.Image{ info: image.Info{ width: width, height: height, channels: 4 }, pixels: pixels }
 }
 // Ownership: encoded bytes borrow arena backing; pixels are not retained.
 // Inputs must not borrow unused backing of the output arena.

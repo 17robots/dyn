@@ -11,6 +11,7 @@ ENV = dict(os.environ, DYN_SDK=str(ROOT))
 SOURCE = r'''
 use png "std/image/png"
 use qoi "std/image/qoi"
+use image "std/image"
 use mem "std/mem"
 use io "std/io"
 use parse "std/parse"
@@ -82,15 +83,16 @@ fn main() {
   }
   rgb := qoi.encode(arena, pixels[..3], 1, 1, 3, false) catch { #panic("unexpected failure") }
   rgbd := qoi.decode(arena, rgb) catch { #panic("unexpected failure") }
-  if rgbd.info.srgb || rgbd.pixels[3] != 255 { #panic("QOI RGB") }
+  rgbi := qoi.inspect(rgb) catch { #panic("unexpected failure") }
+  if rgbi.srgb || rgbi.channels != 3 || rgbd.info.channels != 4 || rgbd.pixels[3] != 255 { #panic("QOI RGB") }
   if pi.height != 1 || pi.channels != 4 || pd.info.width == 0 ||
     pd.info.height != 1 || pd.info.channels != 4 ||
     qi.width != 2 || qi.height != 1 || qi.channels != 4 || !qi.srgb ||
-    qd.info.width == 0 || qd.info.height != 1 || qd.info.channels != 4 || !qd.info.srgb {
+    qd.info.width == 0 || qd.info.height != 1 || qd.info.channels != 4 {
     #panic("success image info")
   }
-  pzero: png.Image
-  qzero: qoi.Image
+  pzero: image.Image
+  qzero: image.Image
   if pzero.info.width != 0 || qzero.info.width != 0 || pzero.pixels.len != 0 || qzero.pixels.len != 0 { #panic("zero values") }
   mark := mem.arena_mark(arena)
   marker_original := q[q.len-1]

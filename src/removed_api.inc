@@ -141,6 +141,14 @@ static const RemovedApi removed_apis[] = {
   {"std/os/windows", "job_limit_raw", NULL, "use os/windows job_kill_on_close(), or std/process"},
   {"std/os/windows", "environment_raw", NULL, "use os/windows environment_get(name, destination) or process.environment(arena, name)"},
   {"std/os/windows", "set_last_error_raw", NULL, "std/os/windows no longer exports it; declare the import in your own module"},
+
+  /* media: std cleanup phase B */
+  {"std/compress/deflate", "deflate_fixed_chunk", NULL,
+   "use deflate.deflate(destination, source, level, encoder), which picks stored, fixed or dynamic Huffman per block"},
+  {"std/compress/deflate", "deflate_dynamic_chunk", NULL,
+   "use deflate.deflate(destination, source, level, encoder), which picks stored, fixed or dynamic Huffman per block"},
+  {"std/hash", "checksum32", NULL, "add the bytes in a loop, or check data with hash.crc32 or hash.adler32"},
+
 };
 
 /* Members that moved to another module: module.member is now
@@ -303,6 +311,25 @@ static const MovedApi moved_apis[] = {
    "unix.close_descriptor(descriptor) returns nothing: drop the try or catch"},
   {"std/os/wasi/raw", "read", "std/os/wasi", "read_raw", true, NULL},
   {"std/os/wasi/raw", "write", "std/os/wasi", "write_raw", true, NULL},
+
+  /* media: std cleanup phase B. The codecs return std/image's Image. */
+  {"std/image/bmp", "Image", "std/image", "Image", true, NULL},
+  {"std/image/bmp", "Info", "std/image", "Info", true, NULL},
+  {"std/image/gif", "Image", "std/image", "Image", true, NULL},
+  {"std/image/gif", "Info", "std/image", "Info", true, NULL},
+  {"std/image/jpeg", "Image", "std/image", "Image", true, NULL},
+  {"std/image/jpeg", "Info", "std/image", "Info", true, NULL},
+  {"std/image/png", "Image", "std/image", "Image", true, NULL},
+  {"std/image/png", "Info", "std/image", "Info", true, NULL},
+  {"std/image/pnm", "Image", "std/image", "Image", true, NULL},
+  {"std/image/pnm", "Info", "std/image", "Info", true, NULL},
+  {"std/image/tga", "Image", "std/image", "Image", true, NULL},
+  {"std/image/tga", "Info", "std/image", "Info", true, NULL},
+  {"std/image/qoi", "Image", "std/image", "Image", true,
+   "decode reports 4 channels and no srgb; qoi.inspect(source) reads the header's channels and srgb"},
+  {"std/compress/zstd", "error_name", "vendor/zstd", "error_name", true,
+   "std/compress/zstd fails with io.IoErr and never hands out a raw code"},
+
 };
 
 /* Names other languages use for std functions, and the Dyn function to use

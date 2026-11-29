@@ -4,11 +4,12 @@ use mem "std/mem"
 use binary "std/encoding/binary"
 use image "std/image"
 
+// A QOI header: the image's size, the channels the file stores (3 or 4) and
+// whether its color space is sRGB (otherwise every channel is linear).
 pub struct Info { width: usize, height: usize, channels: u8, srgb: bool }
 // Decoding fails with Invalid for malformed data, at its offset when known, and
 // TooLarge for an impossible size or data past the codec's working limits.
 // Encoding fails with InvalidInput or Capacity.
-pub struct Image { info: Info, pixels: []u8 }
 
 // The header's description of the image, without decoding it.
 pub fn inspect(source: []const u8) Info!parse.ParseErr {
@@ -227,8 +228,10 @@ fn encode_into(destination: []u8, pixels: []const u8, width: usize, height: usiz
   return destination[..output]
 }
 
-// Decodes QOI into RGBA8 pixels in arena. Failure pushes nothing.
-pub fn decode(arena: *mem.Arena, source: []const u8) Image!parse.ParseErr {
+// Decodes QOI into RGBA8 pixels in arena, so info.channels is 4 whatever
+// the file stores; qoi.inspect reads the header's channels and color space.
+// Failure pushes nothing.
+pub fn decode(arena: *mem.Arena, source: []const u8) image.Image!parse.ParseErr {
   info := inspect_info(source)
   if info.width == 0 { fail parse.ParseErr.Invalid(0) }
   size := image.pixel_bytes(info.width, info.height, 4)
@@ -237,7 +240,7 @@ pub fn decode(arena: *mem.Arena, source: []const u8) Image!parse.ParseErr {
   errdefer mem.arena_rewind(arena, mark)
   pixels := mem.push_bytes(arena, size)
   try decode_into(info, pixels, source)
-  return Image{ info: info, pixels: pixels }
+  return image.Image{ info: image.Info{ width: info.width, height: info.height, channels: 4 }, pixels: pixels }
 }
 
 // Encodes tightly packed RGB8 or RGBA8 pixels into arena.

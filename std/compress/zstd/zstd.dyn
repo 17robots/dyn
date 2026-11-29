@@ -54,9 +54,6 @@ pub fn frame_size(source: []const u8) FrameSize!stream.IoErr {
   size := try provider.frame_size(source)
   return FrameSize{ size: size.size, known: size.known }
 }
-pub fn error_name(code: usize, maximum: usize) []const u8 {
-  return provider.error_name(code, maximum)
-}
 
 // Workspace and input storage must remain alive and disjoint from output.
 // window_log bounds native history to 2^window_log bytes; no hidden heap
