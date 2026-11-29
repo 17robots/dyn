@@ -23,6 +23,11 @@ servers so they pick up the new `dyn`.
   `dyn_` symbols, `main`/`_start` and symbols containing `.` (Dyn's own
   function names) are errors. `export` is a declaration keyword like
   `extern`; prefix exported symbols in libraries (`dcf_parse`).
+- Release builds inline calls in a `for condition { ... }` loop's condition
+  like calls in any statement: a small function the condition calls, such as
+  an MMIO read in a poll loop, is expanded on every iteration instead of
+  staying a call. `continue` still evaluates the condition next. No source
+  change.
 - `#typeof` on an `any` now also finds the element type of a boxed slice or
   pointer field. A reflective reader filling a `[]Route` field can reach
   `Route`'s `TypeInfo`; before, it got an empty `Invalid` one.

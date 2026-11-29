@@ -327,7 +327,9 @@ static bool profile_read(const char *path, const DynIrProgram *ir,
 /* Direct calls in statement positions can be expanded without changing the IR
    contract. A one-shot loop supplies a lexical cleanup boundary and a common
    exit for multiple returns. Arguments are captured before entering that scope.
-   Calls outside unconditional expression spines and deferred call captures remain calls. */
+   A `for condition` loop's condition counts as a statement at the top of the
+   loop body (see inline_one). Calls outside unconditional expression spines
+   and deferred call captures remain calls. */
 /* Expressions and statements are rebuilt by appending to the arrays they
    came from, so in reads the original records through view, which follows
    those arrays when they move. Never hold a pointer into them across an
@@ -1329,6 +1331,12 @@ static bool inline_has_call(const DynIrProgram *ir, DynExprId id, unsigned *budg
   if (e->kind == DYN_EXPR_CALL || e->kind == DYN_EXPR_INDIRECT_CALL || e->item_count) return true;
   return inline_has_call(ir, e->left, budget) || inline_has_call(ir, e->right, budget);
 }
+/* Whether s is `for condition { ... }` with a call in its condition. */
+static bool inline_condition_loop(const Inline *b, const DynIrStmt *s) {
+  unsigned budget = 32;
+  return s->kind == DYN_STMT_FOR && !s->for_range && s->target == DYN_NO_EXPR &&
+         s->expression < b->in->expression_count && inline_has_call(b->in, s->expression, &budget);
+}
 /* A scalar operand without calls: capturing it first keeps the order, and a
    call inside it is left for the spine to expand instead. */
 static bool inline_scalar_operand(const DynIrProgram *ir, DynExprId id) {
@@ -1505,6 +1513,19 @@ static void inline_plan_add(Inline *b, uint32_t parent, DynExprId site, uint32_t
   InlinePlan node = {.parent = parent, .function = function, .site = site, .weight = weight};
   b->plan[b->plan_count++] = node;
 }
+/* The call an expression's spine starts with, as a plan node. */
+static void inline_plan_site(Inline *b, uint32_t parent, DynExprId expression, double weight) {
+  DynExprId wrappers[32]; bool right[32]; unsigned n = 0;
+  DynExprId e = inline_spine(b->in, b->addressed, expression, wrappers, right, &n);
+  if (e >= b->in->expression_count) return;
+  const DynIrExpr *call = &b->in->expressions[e];
+  if (call->kind == DYN_EXPR_CALL && call->integer < b->in->function_count)
+    inline_plan_add(b, parent, e, (uint32_t)call->integer, weight);
+  else if (call->kind == DYN_EXPR_INDIRECT_CALL && call->left < b->in->expression_count) {
+    uint32_t guess = inline_guess(b, b->in->expressions[call->left].type);
+    if (guess != UINT32_MAX) inline_plan_add(b, parent, e, guess, weight);
+  }
+}
 static void inline_plan_walk(Inline *b, uint32_t parent, uint32_t start, uint32_t count, double weight,
                              bool expand, unsigned depth, unsigned *visits) {
   if (depth > 64 || (uint64_t)start + count > b->in->child_count) return;
@@ -1520,23 +1541,14 @@ static void inline_plan_walk(Inline *b, uint32_t parent, uint32_t start, uint32_
                      inline_simple_target(b->in, s->target)) ||
                     (s->kind == DYN_STMT_ASSIGN && s->assignment_op != DYN_OP_NONE &&
                      inline_stable_operand(b->in, b->addressed, s->target));
-    if (expand && eligible && s->expression < b->in->expression_count) {
-      DynExprId wrappers[32]; bool right[32]; unsigned n = 0;
-      DynExprId e = inline_spine(b->in, b->addressed, s->expression, wrappers, right, &n);
-      if (e < b->in->expression_count) {
-        const DynIrExpr *call = &b->in->expressions[e];
-        if (call->kind == DYN_EXPR_CALL && call->integer < b->in->function_count)
-          inline_plan_add(b, parent, e, (uint32_t)call->integer, weight);
-        else if (call->kind == DYN_EXPR_INDIRECT_CALL && call->left < b->in->expression_count) {
-          uint32_t guess = inline_guess(b, b->in->expressions[call->left].type);
-          if (guess != UINT32_MAX) inline_plan_add(b, parent, e, guess, weight);
-        }
-      }
-    }
-    bool child_expand = expand && s->kind != DYN_STMT_DEFER;
+    if (expand && eligible && s->expression < b->in->expression_count)
+      inline_plan_site(b, parent, s->expression, weight);
     double body = s->kind == DYN_STMT_FOR ? weight * 8 : s->kind == DYN_STMT_IF ? weight / 2 : weight;
     double otherwise = s->kind == DYN_STMT_IF ? weight / 2 : body;
     if (body > 1e6) body = 1e6;
+    /* A loop condition runs with the body; inline_one expands it there. */
+    if (expand && inline_condition_loop(b, s)) inline_plan_site(b, parent, s->expression, body);
+    bool child_expand = expand && s->kind != DYN_STMT_DEFER;
     inline_plan_walk(b, parent, s->body_start, s->body_count, body, child_expand, depth + 1, visits);
     inline_plan_walk(b, parent, s->else_start, s->else_count, otherwise, child_expand, depth + 1, visits);
     if ((uint64_t)s->case_arm_start + s->case_arm_count > b->in->case_arm_count) return;
@@ -1730,6 +1742,7 @@ static unsigned inline_hoist(Inline *b, const InlineScope *scope, DynExprId id, 
 static void inline_hoist_clear(Inline *b, const DynExprId *sites, unsigned count) {
   for (unsigned i = 0; i < count; ++i) b->substitute[sites[i]] = 0;
 }
+static void inline_one(Inline *b, const InlineScope *scope, DynIrStmt s, InlineList *list, unsigned depth);
 static void inline_block(Inline *b, const InlineScope *scope, uint32_t start,
                          uint32_t count, InlineList *list, unsigned depth) {
   if (b->failed)
@@ -1746,6 +1759,12 @@ static void inline_block(Inline *b, const InlineScope *scope, uint32_t start,
     }
     DynIrStmt s = b->in->statements[id];
     if (!s.check_origin) s.check_origin = scope->check_origin;
+    inline_one(b, scope, s, list, depth);
+  }
+}
+/* Rebuilds one statement into list, expanding the calls it admits. */
+static void inline_one(Inline *b, const InlineScope *scope, DynIrStmt s, InlineList *list, unsigned depth) {
+  {
     DynExprId value = DYN_NO_EXPR;
     /* A compound assignment to a local no pointer reaches reads the same
        value whether the call runs before or after that read. */
@@ -1777,9 +1796,15 @@ static void inline_block(Inline *b, const InlineScope *scope, uint32_t start,
     /* An expanded call with no value has run; `_ = f()` of one is done too. */
     if (expanded && (s.kind == DYN_STMT_EXPR || s.kind == DYN_STMT_ASSIGN) && value == DYN_NO_EXPR) {
       inline_hoist_clear(b, hoisted, hoisted_count);
-      continue;
+      return;
     }
-    s.expression = expanded ? value : inline_expr(b, scope, s.expression, 0);
+    /* `for condition { body }` becomes `for { if condition {} else { break } body }`
+       below, so calls in the condition expand like any statement's; a
+       `continue` still evaluates the condition next. */
+    bool rewrite = scope->expand && inline_condition_loop(b, &s);
+    DynExprId condition = s.expression;
+    if (rewrite) s.expression = DYN_NO_EXPR;
+    else s.expression = expanded ? value : inline_expr(b, scope, s.expression, 0);
     inline_hoist_clear(b, hoisted, hoisted_count);
     if (!captured)
       s.target = inline_expr(b, scope, s.target, 0);
@@ -1804,6 +1829,31 @@ static void inline_block(Inline *b, const InlineScope *scope, uint32_t start,
     if (s.kind == DYN_STMT_DEFER)
       child.expand = false;
     InlineList body = {0}, otherwise = {0};
+    if (rewrite) {
+      DynIrStmt check = inline_empty(DYN_STMT_IF, s.span);
+      check.expression = condition;
+      check.check_origin = s.check_origin;
+      inline_one(b, &child, check, &body, depth + 1);
+      if (b->failed) {
+        inline_list_release(b, &body);
+        return;
+      }
+      if (body.count == 1) {
+        /* Nothing expanded: keep the loop's own condition. */
+        s.expression = b->out.statements[body.ids[0]].expression;
+        body.count = 0;
+      } else {
+        DynIrStmt exit = inline_empty(DYN_STMT_BREAK, s.span);
+        exit.target_loop_id = s.loop_id;
+        exit.check_origin = s.check_origin;
+        InlineList leave = {0};
+        inline_statement(b, &leave, exit);
+        uint32_t check_id = body.ids[body.count - 1];
+        uint32_t leave_start = inline_children(b, &leave);
+        b->out.statements[check_id].else_start = leave_start;
+        b->out.statements[check_id].else_count = 1;
+      }
+    }
     inline_block(b, &child, s.body_start, s.body_count, &body, depth + 1);
     inline_block(b, &child, s.else_start, s.else_count, &otherwise, depth + 1);
     s.body_count = (uint32_t)body.count;
@@ -1812,13 +1862,13 @@ static void inline_block(Inline *b, const InlineScope *scope, uint32_t start,
     s.else_start = inline_children(b, &otherwise);
     if ((uint64_t)s.case_arm_start + s.case_arm_count > b->in->case_arm_count) {
       b->failed = true;
-      break;
+      return;
     }
     uint32_t arm_start = (uint32_t)b->out.case_arm_count;
     if (!inline_grow(b, (void **)&b->out.case_arms, &b->arms_cap,
                      b->out.case_arm_count + s.case_arm_count,
                      sizeof(*b->out.case_arms)))
-      break;
+      return;
     b->out.case_arm_count += s.case_arm_count;
     for (uint32_t j = 0; j < s.case_arm_count; ++j) {
       DynIrCaseArm arm = b->in->case_arms[s.case_arm_start + j];

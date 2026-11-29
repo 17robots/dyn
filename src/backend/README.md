@@ -62,7 +62,9 @@ copy loops, `for i in 0..n { d[i] = s[i] }` as `mem.copy` has them, become
 one forward copy on x86-64 when `n` fits both slices. Dense
 `case` statements become jump tables. On x86-64 System V, a recursive
 function whose first pure unsigned guard returns an argument can bypass frame
-setup on that path. Small leaf
+setup on that path. Calls in a
+`for condition` loop's condition expand like any statement's (`src/native_opt.c`
+treats the loop as `for { if condition {} else { break } ... }`). Small leaf
 functions inside loops are inlined under a separate size budget at O2; their
 arguments are captured once, and constant subtrees are shared. Runtime checks
 retain their originating callee through inlining, including tree fallback and
