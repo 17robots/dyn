@@ -613,6 +613,7 @@ collections, and ordinary algorithms belong in libraries.
 - Build input and OS boundary: `#load` and `#syscall`.
 - Iteration: `#reverse` and `#step`, valid only in a `for` iterable.
 - Floating-point operations the hardware has: `#sqrt`, `#floor`, `#ceil`, `#trunc`, `#round` and `#fma`.
+- Device registers: `#volatile_load(T, address)` and `#volatile_store(T, address, value)`.
 - Module directives: `#target` and `#link`, documented with platform and FFI rules.
 
 `#sizeof(T)` and `#alignof(T)` are the short forms of `#typeof(T).size` and `#typeof(T).alignment`.
@@ -623,6 +624,16 @@ rounds halves away from zero. `#fma(x, y, z)` computes `x * y + z` with one roun
 rounding operations on AArch64, and on x86-64 with SSE4.1; `fma` on AArch64, RISC-V and x86-64
 with FMA3) and a correctly rounded software routine elsewhere. The software comes with the
 compiler, so these need no import; `core/math` wraps them for generic code.
+
+`#volatile_load(T, address)` reads a `T` at `address: usize` and
+`#volatile_store(T, address, value)` writes `value` as a `T` (a literal value is typed by `T`, as
+in `#volatile_store(u8, address, 0x20)`). `T` is an integer type of 1, 2, 4 or 8 bytes. Each performs exactly one access of that width.
+No optimization removes, merges, duplicates or caches it, or moves it across another volatile
+access, a call or any other memory effect, in debug or release. The address is checked like a
+pointer: nil or misaligned panics, which costs nothing for a constant address. On the 64-bit
+targets the access is one instruction in place; RISC-V32 and Thumb call a small routine, and there
+an 8-byte access is two 4-byte accesses, low address first. Release builds inline small functions
+built on them, such as `core/embedded/mmio`'s, at every call, a loop condition included.
 
 `#target(key: value)` at the top of a file keeps that file only for matching targets. The keys
 are `arch`, `kernel` (`linux`, `darwin`, `windows`, `wasi`, `none`, `browser`), `family` (`unix`

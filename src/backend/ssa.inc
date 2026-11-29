@@ -72,6 +72,11 @@ typedef enum {
   SO_VHADD,      /* f32 lane 0 + lane 1 of a, in that order */
   SO_VLOOP,      /* x86-64 SysV: four-lane f32 loop; a: frame {i, end, bases, sums, inputs}; list: program */
   SO_SELECT,     /* b if a is nonzero, else c: integers only, x86-64 and AArch64 */
+  /* #volatile_load / #volatile_store on the 64-bit targets: one access of
+     aux2's memory type at address a (store: of c). A memory effect that no
+     pass removes, merges, fuses, hoists or moves across another effect. */
+  SO_VLOAD, SO_VSTORE,
+  SO_FENCE,      /* RISC-V64: the fence instruction word aux; orders like a call */
   SO_COUNT
 } SsaOp;
 enum { SC_NONE, SC_INT, SC_F64, SC_F32 };
@@ -382,7 +387,8 @@ static int32_t ssa_value(Ssa *s, uint32_t block, SsaOp op, uint8_t cls, int32_t 
   v->block = block; v->reg = v->slot = -1; v->hint = -1; v->scale = 1;
   v->effect = op == SO_CHECK || op == SO_CHECK_SHL || op == SO_ADDO || op == SO_SUBO || op == SO_MULO ||
               op == SO_LOAD || op == SO_STORE || op == SO_CALL || op == SO_COPYMEM || op == SO_ZEROMEM || op == SO_FILLMEM || op == SO_BYTE_COUNT || op == SO_SUM || op == SO_AXPY || op == SO_COPYN || op == SO_VLOOP ||
-              op == SO_PANIC || op == SO_DIV || op == SO_REM || op == SO_RESULT || op == SO_PARAM || op == SO_VECTOR || op == SO_TRAP;
+              op == SO_PANIC || op == SO_DIV || op == SO_REM || op == SO_RESULT || op == SO_PARAM || op == SO_VECTOR || op == SO_TRAP ||
+              op == SO_VLOAD || op == SO_VSTORE || op == SO_FENCE;
   return (int32_t)s->value_count++;
 }
 /* Appends a value to the current block. */
@@ -1654,6 +1660,10 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
       pack_type = ir->slices[callee->variadic_type - DYN_TYPE_SLICE_BASE].element;
     }
   }
+  if (callee && ctx->rv64 && !e->item_count && io_fence_word(ctx, callee)) {
+    ssa_emit(s, SO_FENCE, SC_NONE, -1, -1, -1, io_fence_word(ctx, callee), 0);
+    return 0;
+  }
   if (callee && isa_math_supported(ctx, callee->math_intrinsic, result)) {
     DynMathIntrinsic kind = callee->math_intrinsic;
     unsigned count = kind == DYN_MATH_INTRINSIC_FMA ? 3 : kind == DYN_MATH_INTRINSIC_COPYSIGN ? 2 : 1;
@@ -1677,6 +1687,34 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
       return ssa_emit(s, SO_BITS, ssa_class(result), bits, -1, -1, 0, 0);
     }
     return ssa_emit(s, SO_MATH, ssa_class(result), operands[0], operands[1], operands[2], kind, 0);
+  }
+  /* #volatile_load(T, address) / #volatile_store(address, value): the
+     prelude body's nil and alignment checks, then one access in place. The
+     32-bit targets call the body. */
+  DynMathIntrinsic volatile_kind = callee ? callee->math_intrinsic : DYN_MATH_INTRINSIC_NONE;
+  if (callee && !ilp32 && (volatile_kind == DYN_MATH_INTRINSIC_VOLATILE_LOAD ||
+                           volatile_kind == DYN_MATH_INTRINSIC_VOLATILE_STORE)) {
+    bool store = volatile_kind == DYN_MATH_INTRINSIC_VOLATILE_STORE;
+    uint32_t count = store ? 2 : 1, size, alignment;
+    if (callee->param_count != count || e->item_count != count ||
+        (uint64_t)callee->param_start + count > ir->param_count) { SSA_GIVE_UP(s); return 0; }
+    DynType type = store ? ir->params[callee->param_start + 1].type : callee->return_type;
+    if (!layout(ir, type, &size, &alignment, 0) || (size != 1 && size != 2 && size != 4 && size != 8)) {
+      SSA_GIVE_UP(s); return 0;
+    }
+    int32_t address = ssa_expr(s, ir->items[e->item_start].expression, NULL, depth + 1);
+    int32_t value = store ? ssa_expr(s, ir->items[e->item_start + 1].expression, NULL, depth + 1) : -1;
+    ssa_check(s, address, ssa_const(s, 0, SC_INT), CC_NE, GUARD_NONNULL);
+    if (size > 1) {
+      int32_t low = ssa_emit(s, SO_AND, SC_INT, address, ssa_const(s, size - 1, SC_INT), -1, 0, 0);
+      ssa_check(s, low, ssa_const(s, 0, SC_INT), CC_E, GUARD_ALIGNED);
+    }
+    int64_t memory = SSA_MEM(size * 8, signed_scalar(type) ? 1 : 0, 0);
+    if (store) {
+      ssa_emit(s, SO_VSTORE, SC_NONE, address, -1, value, 0, memory);
+      return 0;
+    }
+    return ssa_emit(s, SO_VLOAD, SC_INT, address, -1, -1, 0, memory);
   }
   uint32_t pack_element = 0, pack_alignment = 0, pack_bytes = 0;
   if (packed) {
@@ -6828,7 +6866,8 @@ static bool ssa_coalesce_checks(Ssa *s, const uint32_t *order, uint32_t n) {
       for (uint32_t q = k + 1; q < block->values.count; ++q) {
         SsaValue *u = &s->values[block->values.items[q]];
         if (u->dead) continue;
-        if (u->op == SO_STORE || u->op == SO_CALL || u->op == SO_PANIC || u->op == SO_TRAP || u->op == SO_VLOOP) break;
+        if (u->op == SO_STORE || u->op == SO_CALL || u->op == SO_PANIC || u->op == SO_TRAP || u->op == SO_VLOOP ||
+            u->op == SO_VLOAD || u->op == SO_VSTORE || u->op == SO_FENCE) break;
         if (u->op == SO_CHECK) {
           if (u->cond != CC_B || u->aux != GUARD_INDEX || u->b != len || u->check_origin != origin || u->a < 0) break;
           uint64_t offq = 0;
@@ -8715,7 +8754,8 @@ static bool ssa_hoist(Ssa *s, const uint32_t *order, uint32_t n) {
         uint32_t hid = h->values.items[hk];
         SsaValue *hv = &s->values[hid];
         if (!hstop && !hv->dead) {
-          if (hv->op == SO_CALL || hv->op == SO_PANIC || hv->op == SO_TRAP || hv->op == SO_VLOOP) hstop = true;
+          if (hv->op == SO_CALL || hv->op == SO_PANIC || hv->op == SO_TRAP || hv->op == SO_VLOOP ||
+              hv->op == SO_VLOAD || hv->op == SO_VSTORE || hv->op == SO_FENCE) hstop = true;
           else if (hv->op == SO_STORE && !ssa_is_frame_addr(s, hv->a, 0)) hstop = true;
           else if (hv->op == SO_CHECK) {
             bool inv = true;
@@ -8788,7 +8828,8 @@ static bool ssa_hoist(Ssa *s, const uint32_t *order, uint32_t n) {
               uint32_t bid = cur->values.items[bk];
               SsaValue *bv = &s->values[bid];
               if (bv->dead) continue;
-              if (bv->op == SO_CALL || bv->op == SO_PANIC || bv->op == SO_TRAP || bv->op == SO_VLOOP) { stop_scan = true; break; }
+              if (bv->op == SO_CALL || bv->op == SO_PANIC || bv->op == SO_TRAP || bv->op == SO_VLOOP ||
+                  bv->op == SO_VLOAD || bv->op == SO_VSTORE || bv->op == SO_FENCE) { stop_scan = true; break; }
               if (bv->op == SO_STORE && !ssa_is_frame_addr(s, bv->a, 0)) { stop_scan = true; break; }
               if (bv->op == SO_CHECK) {
                 bool inv = true;
@@ -11944,6 +11985,7 @@ static void ssa_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
     ssa_put(e, v, d);
     return;
   }
+  case SO_VLOAD:
   case SO_LOAD: {
     if (v->fused) return;
     d = ssa_target(e, v);
@@ -11958,6 +12000,7 @@ static void ssa_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
     ssa_put(e, v, d);
     return;
   }
+  case SO_VSTORE:
   case SO_STORE: {
     unsigned bits = v->aux2 & 0xff;
     bool fl = v->aux2 >> 9 & 1;

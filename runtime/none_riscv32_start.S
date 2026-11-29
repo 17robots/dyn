@@ -552,6 +552,16 @@ dyn_rv32_float_to_int:
 .Lstack_overflow: .ascii "stack overflow\n"
 
 .text
+// core/embedded/mmio ordering, as Linux readl/writel on RISC-V: a device
+// load is followed by fence i,ir and a device store preceded by fence w,o.
+.global dyn_io_fence_read
+dyn_io_fence_read:
+    .long 0x08a0000f
+    ret
+.global dyn_io_fence_write
+dyn_io_fence_write:
+    .long 0x0140000f
+    ret
 .global dyn_irq_disable
 dyn_irq_disable:
     // csrrci a0, mstatus, 8: atomically read and clear MIE.

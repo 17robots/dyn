@@ -48,6 +48,16 @@ dyn_panic:
     li a7, 94
     ecall
     ebreak
+// core/embedded/mmio ordering, as Linux readl/writel on RISC-V: a device
+// load is followed by fence i,ir and a device store preceded by fence w,o.
+.global dyn_io_fence_read
+dyn_io_fence_read:
+    .long 0x08a0000f
+    ret
+.global dyn_io_fence_write
+dyn_io_fence_write:
+    .long 0x0140000f
+    ret
 .global dyn_syscall6
 dyn_syscall6:
     mv a7, a0

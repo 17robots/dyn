@@ -1,14 +1,22 @@
 // Memory-mapped device registers. Every call performs exactly one access of
-// the stated width, in program order with other mmio calls: the compiler never
-// removes, merges, or caches it. Use this, not ordinary pointers, for hardware
-// registers. Addresses must be aligned to the access width; a misaligned or
-// nil address panics. Each access costs one call into the runtime.
-
-pub extern fn load_u8 "dyn_mmio_load_u8"(address: usize) u8
-pub extern fn load_u16 "dyn_mmio_load_u16"(address: usize) u16
-pub extern fn load_u32 "dyn_mmio_load_u32"(address: usize) u32
-pub extern fn load_u64 "dyn_mmio_load_u64"(address: usize) u64
-pub extern fn store_u8 "dyn_mmio_store_u8"(address: usize, value: u8)
-pub extern fn store_u16 "dyn_mmio_store_u16"(address: usize, value: u16)
-pub extern fn store_u32 "dyn_mmio_store_u32"(address: usize, value: u32)
-pub extern fn store_u64 "dyn_mmio_store_u64"(address: usize, value: u64)
+// the stated width, in program order with other mmio calls and with calls:
+// the compiler never removes, merges, duplicates or caches it. Use this, not
+// ordinary pointers, for hardware registers. Addresses must be aligned to the
+// access width; a misaligned or nil address panics (free when the address is
+// a constant).
+//
+// Ordering against ordinary memory follows Linux readl/writel. On RISC-V,
+// where the ISA leaves device and memory accesses unordered, a load is
+// followed by `fence i,ir` (later memory reads see what the device made
+// visible) and a store is preceded by `fence w,o` (the device sees earlier
+// memory writes, such as a DMA descriptor, before the doorbell). Other
+// architectures need no instruction: x86 orders uncached accesses, and Arm
+// Device memory keeps device accesses in order. Use #volatile_load/#volatile_store directly for
+// accesses that need no ordering with memory.
+//
+// The functions are in the architecture files: load_u8, load_u16, load_u32,
+// load_u64 (address: usize) and store_u8, store_u16, store_u32, store_u64
+// (address: usize, value). Each one is a single #volatile_load or
+// #volatile_store, with the RISC-V fence where there is one; release builds
+// inline them at every call, even in a loop condition, so an access costs
+// what the instruction costs.

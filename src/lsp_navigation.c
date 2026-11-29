@@ -110,6 +110,10 @@ const char *lsp_builtin_hover(const char *text, size_t line, size_t character) {
       {"#trunc", "#trunc(x: f64) -> f64\nRounds toward zero."},
       {"#round", "#round(x: f64) -> f64\nRounds to the nearest integer, halves away from zero."},
       {"#fma", "#fma(x, y, z) -> T\nx * y + z with one rounding, for f32 or f64."},
+      {"#volatile_load", "#volatile_load(T, address: usize) -> T\nExactly one access of an integer T "
+                         "(1, 2, 4 or 8 bytes), never removed, merged or reordered."},
+      {"#volatile_store", "#volatile_store(T, address: usize, value: T)\nExactly one store of an integer T "
+                          "(1, 2, 4 or 8 bytes), never removed, merged or reordered."},
       {"#syscall",
        "#syscall(number, arguments...) -> isize\nPerforms a target system call "
        "with at most six integer or pointer arguments."},

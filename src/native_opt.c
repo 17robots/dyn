@@ -853,6 +853,13 @@ static bool inline_leaf_expr(const DynIrProgram *ir, DynExprId id,
   case DYN_EXPR_BINARY: case DYN_EXPR_CONVERT: case DYN_EXPR_STRUCT:
   case DYN_EXPR_FIELD: case DYN_EXPR_CAST: case DYN_EXPR_BITCAST:
     break;
+  case DYN_EXPR_CALL:
+    /* #volatile_load is one instruction in place, so a function returning
+       one (core/embedded/mmio) is still a leaf. */
+    if (e->integer >= ir->function_count ||
+        ir->functions[e->integer].math_intrinsic != DYN_MATH_INTRINSIC_VOLATILE_LOAD)
+      return false;
+    break;
   default:
     return false;
   }
@@ -1665,7 +1672,8 @@ static bool inline_pure_expr(const DynIrProgram *ir, DynExprId id, unsigned *rem
 static bool inline_pure_leaf(const DynIrProgram *ir, uint64_t function) {
   if (function >= ir->function_count) return false;
   const DynIrFunction *f = &ir->functions[function];
-  if (f->foreign || f->generic || f->variadic || !inline_leaf(ir, f)) return false;
+  if (f->foreign || f->generic || f->variadic || f->math_intrinsic != DYN_MATH_INTRINSIC_NONE ||
+      !inline_leaf(ir, f)) return false;
   unsigned remaining = 24;
   return inline_pure_expr(ir, ir->statements[ir->children[f->body_start]].expression, &remaining);
 }

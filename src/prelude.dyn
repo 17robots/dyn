@@ -143,6 +143,17 @@ fn dyn_builtin_sqrt(dyn_builtin_x: f64) f64 {
   return #bitcast(f64, (#cast(u64, dyn_builtin_result_high) << 32) | #cast(u64, dyn_builtin_result_low))
 }
 
+// #volatile_load(T, address) and #volatile_store(T, address, value): exactly one
+// access of T's width. The code generator emits the access in place where it
+// can; elsewhere these bodies run as opaque calls the optimizer never inlines.
+fn dyn_builtin_volatile_load<T>(dyn_builtin_address: usize) T {
+  return (#cast(*T, dyn_builtin_address)).*
+}
+
+fn dyn_builtin_volatile_store<T>(dyn_builtin_address: usize, dyn_builtin_value: T) {
+  (#cast(*T, dyn_builtin_address)).* = dyn_builtin_value
+}
+
 // x * y + z with one rounding, to f32 or f64.
 fn dyn_builtin_fma<T>(dyn_builtin_x, dyn_builtin_y, dyn_builtin_z: T) T {
   if #sizeof(T) == 4 {

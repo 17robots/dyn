@@ -469,7 +469,7 @@ fn src_expression_start(p: *Parser) bool {
   if kind == TokenKind.Name || kind == TokenKind.Number || kind == TokenKind.Text || kind == TokenKind.Character {
     return true
   }
-  starts: [30][]const u8 = ["(", "[", ".", "-", "&", "!", "~", "#cast", "#bitcast", "#wrapping", "#sizeof", "#alignof", "#offsetof", "#typeof", "#max", "#min", "#len", "#init", "#take", "#instance", "#slice", "#offset", "#load", "#syscall", "#sqrt", "#floor", "#ceil", "#trunc", "#round", "#fma"]
+  starts: [32][]const u8 = ["(", "[", ".", "-", "&", "!", "~", "#cast", "#bitcast", "#wrapping", "#sizeof", "#alignof", "#offsetof", "#typeof", "#max", "#min", "#len", "#init", "#take", "#instance", "#slice", "#offset", "#load", "#syscall", "#sqrt", "#floor", "#ceil", "#trunc", "#round", "#fma", "#volatile_load", "#volatile_store"]
   for candidate in starts {
     if token_is(p, candidate) { return true }
   }
@@ -697,19 +697,36 @@ fn src_param(p: *Parser, variadic_allowed: bool) u32 {
   return add_node(p, SrcFnParam, start, src_end(p, last, start), first)
 }
 
-fn src_function(p: *Parser, external: bool) u32 {
+// `export fn local "symbol"(...)` is an SrcFn with a link-name string and
+// FlagExport: the mirror of `extern fn`, a body emitted under that symbol.
+fn src_function(p: *Parser, external: bool, exported: bool) u32 {
   start := p.token.start
   first := None
   last := None
   if external {
     expect(p, "extern")
   }
+  if exported {
+    expect(p, "export")
+    if !token_is(p, "fn") {
+      fail(p, p.token.start, "export declares a function, as in export fn handle \"kernel_trap\"(...)")
+      return None
+    }
+  }
   expect(p, "fn")
   chain(p, &first, &last, parse_name(p))
-  if !external {
+  if exported && token_is(p, "<") {
+    fail(p, p.token.start, "export fn cannot be generic: a linker symbol names one function")
+    return None
+  }
+  if !external && !exported {
     src_type_parameters(p, &first, &last)
   }
-  if external && p.token.kind == TokenKind.Text {
+  if exported && p.token.kind != TokenKind.Text {
+    fail(p, p.token.start, "export fn needs its linker symbol, as in export fn handle \"kernel_trap\"(...)")
+    return None
+  }
+  if (external || exported) && p.token.kind == TokenKind.Text {
     chain(p, &first, &last, src_literal(p, TokenKind.Text, ExpString))
   }
   expect(p, "(")
@@ -719,7 +736,7 @@ fn src_function(p: *Parser, external: bool) u32 {
       chain(p, &first, &last, src_variadic(p))
       break
     }
-    chain(p, &first, &last, src_param(p, !external))
+    chain(p, &first, &last, src_param(p, !external && !exported))
     if !take(p, ",") { break }
   }
   p.bracket_depth -= 1
@@ -741,7 +758,11 @@ fn src_function(p: *Parser, external: bool) u32 {
   if external {
     kind = SrcExternFn
   }
-  return add_node(p, kind, start, end, first)
+  function := add_node(p, kind, start, end, first)
+  if exported {
+    return mark(p, function, FlagExport)
+  }
+  return function
 }
 
 fn src_type_parameters(p: *Parser, first: *u32, last: *u32) {
@@ -862,8 +883,12 @@ fn src_enum(p: *Parser) u32 {
   return add_node(p, SrcEnum, start, end, first)
 }
 
+fn src_export(p: *Parser) bool {
+  return token_is(p, "export")
+}
+
 fn src_declaration_keyword(p: *Parser) bool {
-  if src_distinct(p) || src_packed(p) || src_nocopy(p) { return true }
+  if src_distinct(p) || src_packed(p) || src_nocopy(p) || src_export(p) { return true }
   keywords: [8][]const u8 = ["fn", "pub", "const", "extern", "struct", "enum", "type", "use"]
   for keyword in keywords {
     if token_is(p, keyword) { return true }
@@ -949,10 +974,12 @@ fn src_declaration(p: *Parser) u32 {
   child := None
   public := take(p, "pub")
   if token_is(p, "fn") {
-    child = src_function(p, false)
+    child = src_function(p, false, false)
+  } else if src_export(p) {
+    child = src_function(p, false, true)
   } else if token_is(p, "extern") {
     if src_next_is(p, "fn") {
-      child = src_function(p, true)
+      child = src_function(p, true, false)
     } else {
       begin := p.token.start
       first := None

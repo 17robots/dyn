@@ -389,6 +389,7 @@ static void rvs_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
     rvs_put(e, v, d);
     return;
   }
+  case SO_VLOAD: case SO_VSTORE:
   case SO_LOAD: case SO_STORE: case SO_LEA: {
     SsaMemory m = {8, -1, v->scale, 0};
     int64_t disp = v->aux;
@@ -413,7 +414,7 @@ static void rvs_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
       rvs_put(e, v, d);
       return;
     }
-    if (v->op == SO_LOAD) {
+    if (v->op == SO_LOAD || v->op == SO_VLOAD) {
       d = rvs_target(v);
       rvs_access(ctx, false, bits, sign, fl, d, m);
       rvs_put(e, v, d);
@@ -436,6 +437,7 @@ static void rvs_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
     return;
   }
   case SO_TRAP: isa_trap(ctx); return;
+  case SO_FENCE: word(ctx, (uint32_t)v->aux); return;
   case SO_COPYMEM: rvs_copy_memory(e, v); return;
   case SO_ZEROMEM: rvs_zero_memory(e, v); return;
   case SO_CALL: ssa_call_emit(e, block, k); return;

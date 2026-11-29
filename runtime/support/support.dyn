@@ -264,34 +264,6 @@ pub fn fmodf(input: f32, divisor: f32) f32 {
   return #bitcast(f32, ((#bitcast(u32, x)) | sign))
 }
 
-// Device register access for core/embedded/mmio. This object is compiled apart from the
-// program, so a call here is opaque: the optimizer can neither remove, merge
-// nor reorder the access across other calls.
-pub fn dyn_mmio_load_u8(address: usize) u8 {
-  return (#cast(*u8, address)).*
-}
-pub fn dyn_mmio_load_u16(address: usize) u16 {
-  return (#cast(*u16, address)).*
-}
-pub fn dyn_mmio_load_u32(address: usize) u32 {
-  return (#cast(*u32, address)).*
-}
-pub fn dyn_mmio_load_u64(address: usize) u64 {
-  return (#cast(*u64, address)).*
-}
-pub fn dyn_mmio_store_u8(address: usize, value: u8) {
-  (#cast(*u8, address)).* = value
-}
-pub fn dyn_mmio_store_u16(address: usize, value: u16) {
-  (#cast(*u16, address)).* = value
-}
-pub fn dyn_mmio_store_u32(address: usize, value: u32) {
-  (#cast(*u32, address)).* = value
-}
-pub fn dyn_mmio_store_u64(address: usize, value: u64) {
-  (#cast(*u64, address)).* = value
-}
-
 // Dynamic data-race detector (--race) and lifetime-check flag (--check-lifetimes).
 // Zero pages are allocated unless --race actually executes instrumented accesses.
 race_table: u64

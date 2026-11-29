@@ -225,14 +225,14 @@ needs an operating system.
 
 ## core/embedded/mmio
 
-- `extern fn load_u8 "dyn_mmio_load_u8"(address: usize) u8`
-- `extern fn load_u16 "dyn_mmio_load_u16"(address: usize) u16`
-- `extern fn load_u32 "dyn_mmio_load_u32"(address: usize) u32`
-- `extern fn load_u64 "dyn_mmio_load_u64"(address: usize) u64`
-- `extern fn store_u8 "dyn_mmio_store_u8"(address: usize, value: u8)`
-- `extern fn store_u16 "dyn_mmio_store_u16"(address: usize, value: u16)`
-- `extern fn store_u32 "dyn_mmio_store_u32"(address: usize, value: u32)`
-- `extern fn store_u64 "dyn_mmio_store_u64"(address: usize, value: u64)`
+- `fn load_u8(address: usize) u8`
+- `fn load_u16(address: usize) u16`
+- `fn load_u32(address: usize) u32`
+- `fn load_u64(address: usize) u64`
+- `fn store_u8(address: usize, value: u8)`
+- `fn store_u16(address: usize, value: u16)`
+- `fn store_u32(address: usize, value: u32)`
+- `fn store_u64(address: usize, value: u64)`
 
 ## core/embedded/timer
 

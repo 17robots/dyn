@@ -643,6 +643,16 @@ static void store_memory(BackendContext *ctx, DynType type) {
   type=storage_type(ctx->active_ir,type);
   isa_store_value(ctx, memory_bits(type));
 }
+/* core/embedded/mmio's RISC-V ordering helpers become their fence in place,
+   so a program that supplies its own runtime (a kernel's start file) does
+   not need to define them. The runtime still defines both for indirect use. */
+static uint32_t io_fence_word(const BackendContext *ctx, const DynIrFunction *callee) {
+  if (!(ctx->rv64 || ctx->rv32) || !callee->foreign || callee->param_count || callee->variadic ||
+      callee->return_type != DYN_TYPE_VOID || !callee->link_name) return 0;
+  if (!strcmp(callee->link_name, "dyn_io_fence_read")) return 0x08a0000fu;  /* fence i,ir */
+  if (!strcmp(callee->link_name, "dyn_io_fence_write")) return 0x0140000fu; /* fence w,o */
+  return 0;
+}
 static const char *function_name(const DynIrFunction *f) { return f->foreign || f->exported ? f->link_name : f->name; }
 /* The name a failed check or a trace reports: an instance's readable name,
    and a module function's own name (the path names its module). */
@@ -1617,6 +1627,8 @@ static bool call_with(BackendContext *ctx, const DynIrProgram *ir, const DynIrFu
         (!callee->variadic && callee->param_count != e->item_count) || callee->param_count>e->item_count ||
         !abi_supported(ir,callee->return_type)) return false;
     packed=callee->variadic&&!callee->foreign; variadic=callee->variadic&&!packed; fixed=callee->param_count;
+    uint32_t fence=io_fence_word(ctx,callee);
+    if (fence && !e->item_count) { word(ctx,fence); return !ctx->text.failed; }
     /* Preflight the complete trusted signature before evaluating any operand.
        Snapshot in source order: nested argument calls may destroy A/C/D. */
     unsigned math_arity=callee->math_intrinsic == DYN_MATH_INTRINSIC_FMA ? 3 :

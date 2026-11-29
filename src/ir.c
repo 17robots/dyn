@@ -7,15 +7,33 @@
 /* The compiler prelude's math builtins, which #sqrt(x) and the others call,
    carry their instruction's identity: the code generator emits the
    instruction where the target has one and calls the body elsewhere. */
+static bool volatile_width(DynType type) {
+  return type == DYN_TYPE_U8 || type == DYN_TYPE_I8 || type == DYN_TYPE_U16 || type == DYN_TYPE_I16 ||
+         type == DYN_TYPE_U32 || type == DYN_TYPE_I32 || type == DYN_TYPE_U64 || type == DYN_TYPE_I64 ||
+         type == DYN_TYPE_USIZE || type == DYN_TYPE_ISIZE;
+}
 static DynMathIntrinsic math_identity(const DynSource *source, const DynIrProgram *ir, const DynIrFunction *fn) {
-  if (!source->map_count || fn->source_offset >= source->maps[0].start || fn->foreign || fn->variadic ||
-      (fn->return_type != DYN_TYPE_F32 && fn->return_type != DYN_TYPE_F64))
+  if (!source->map_count || fn->source_offset >= source->maps[0].start || fn->foreign || fn->variadic)
     return DYN_MATH_INTRINSIC_NONE;
   const char *original, *ignored_path;
   size_t length, offset;
   dyn_source_position(source, fn->source_offset, &ignored_path, &original, &length, &offset);
   size_t end = offset;
   while (end < length && ((original[end] >= 'a' && original[end] <= 'z') || original[end] == '_')) ++end;
+  /* The volatile access instances: (usize) T and (usize, T) void. */
+  bool load = end - offset == 25 && !memcmp(original + offset, "dyn_builtin_volatile_load", 25);
+  bool store = end - offset == 26 && !memcmp(original + offset, "dyn_builtin_volatile_store", 26);
+  if (load || store) {
+    if (!fn->instance || fn->param_count != (load ? 1u : 2u) || fn->param_start > ir->param_count ||
+        fn->param_count > ir->param_count - fn->param_start ||
+        ir->params[fn->param_start].type != DYN_TYPE_USIZE)
+      return DYN_MATH_INTRINSIC_NONE;
+    if (load) return volatile_width(fn->return_type) ? DYN_MATH_INTRINSIC_VOLATILE_LOAD : DYN_MATH_INTRINSIC_NONE;
+    return fn->return_type == DYN_TYPE_VOID && volatile_width(ir->params[fn->param_start + 1].type)
+               ? DYN_MATH_INTRINSIC_VOLATILE_STORE : DYN_MATH_INTRINSIC_NONE;
+  }
+  if (fn->return_type != DYN_TYPE_F32 && fn->return_type != DYN_TYPE_F64)
+    return DYN_MATH_INTRINSIC_NONE;
   static const struct { const char *name; DynMathIntrinsic kind; uint32_t count; } builtins[] = {
     {"dyn_builtin_sqrt", DYN_MATH_INTRINSIC_SQRT, 1}, {"dyn_builtin_floor", DYN_MATH_INTRINSIC_FLOOR, 1},
     {"dyn_builtin_ceil", DYN_MATH_INTRINSIC_CEIL, 1}, {"dyn_builtin_trunc", DYN_MATH_INTRINSIC_TRUNC, 1},

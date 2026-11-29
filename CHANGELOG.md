@@ -28,6 +28,16 @@ servers so they pick up the new `dyn`.
   an MMIO read in a poll loop, is expanded on every iteration instead of
   staying a call. `continue` still evaluates the condition next. No source
   change.
+- `#volatile_load(T, address)` and `#volatile_store(T, address, value)` perform
+  exactly one access of an integer width (1, 2, 4 or 8 bytes) that no
+  optimization removes, merges, duplicates or reorders against other volatile
+  accesses and calls. The 64-bit targets emit one instruction in place. The
+  type comes first in both, so a literal store value is typed by it:
+  `#volatile_store(u32, address, 1)`.
+- `core/embedded/mmio` is plain Dyn on the volatile builtins, which release
+  builds inline at every call: `mmio.load_u32` costs 2 instructions on x86_64 and 5 on riscv64, down from 18 and 30. On RISC-V it
+  now adds the Linux `readl`/`writel` fences (`fence i,ir` after a load,
+  `fence w,o` before a store). The runtime's `dyn_mmio_*` functions are gone.
 - `#typeof` on an `any` now also finds the element type of a boxed slice or
   pointer field. A reflective reader filling a `[]Route` field can reach
   `Route`'s `TypeInfo`; before, it got an empty `Invalid` one.

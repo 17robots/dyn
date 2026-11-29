@@ -725,6 +725,35 @@ static uint32_t parse(Parser *p, int minimum) {
     if (child != NONE && !p->tree->error) p->tree->nodes[child].next = count;
     left = mark(p, node(p, EXP_POINTER_OP, token.start, end, child, (Token){0}), flags);
     primary = true;
+  } else if (is(p, "#volatile_load") || is(p, "#volatile_store")) {
+    /* #volatile_load(T, address) and #volatile_store(T, address, value) are
+       the prelude's generic dyn_builtin_volatile_load<T>(address) and
+       dyn_builtin_volatile_store<T>(address, value): calls with an explicit
+       type, so a store's value is typed by T. */
+    bool store = is(p, "#volatile_store");
+    lex(p); expect(p, "(");
+    bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
+    ++p->bracket_depth;
+    uint32_t callee = node(p, EXP_NAME, token.start, token.end, NONE, (Token){0});
+    uint32_t width = type(p);
+    expect(p, ",");
+    uint32_t address = expression(p, 0);
+    uint32_t value = NONE;
+    if (store) {
+      expect(p, ",");
+      value = expression(p, 0);
+    }
+    --p->bracket_depth;
+    p->no_struct_literal = prev_no_struct;
+    uint32_t end = p->token.end; expect(p, ")");
+    if (p->tree->error || callee == NONE || width == NONE || address == NONE || (store && value == NONE)) return NONE;
+    p->tree->nodes[address].next = value;
+    p->tree->nodes[callee].next = width;
+    uint32_t generic = mark(p, node(p, EXP_GENERIC_TYPE, token.start, p->tree->nodes[width].end, callee, (Token){0}), EXP_PRIMARY);
+    if (generic == NONE) return NONE;
+    p->tree->nodes[generic].next = address;
+    left = mark(p, node(p, EXP_CALL, token.start, end, generic, (Token){0}), EXP_PRIMARY);
+    primary = true;
   } else if (is(p, "#sqrt") || is(p, "#floor") || is(p, "#ceil") || is(p, "#trunc") || is(p, "#round") ||
              is(p, "#fma")) {
     /* A math builtin names a function of the compiler's prelude, so

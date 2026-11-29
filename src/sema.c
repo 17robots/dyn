@@ -2182,6 +2182,24 @@ static DynType check_generic_call(Sema *sema, DynAstProgram *a, DynExprId id,
     if (failed)
       return a->expressions[id].type = DYN_TYPE_ERROR;
   }
+  /* #volatile_load(T, address) and #volatile_store(T, address, value): T is
+     a plain integer of 1, 2, 4 or 8 bytes. */
+  DynSpan generic_name = a->functions[g.function].name;
+  if (dyn_reflection_prelude_span(generic_name, s) &&
+      (span_is(generic_name, s, "dyn_builtin_volatile_load") ||
+       span_is(generic_name, s, "dyn_builtin_volatile_store"))) {
+    bool load = span_is(generic_name, s, "dyn_builtin_volatile_load");
+    DynType width = args[0];
+    if (!(width == DYN_TYPE_U8 || width == DYN_TYPE_I8 || width == DYN_TYPE_U16 || width == DYN_TYPE_I16 ||
+          width == DYN_TYPE_U32 || width == DYN_TYPE_I32 || width == DYN_TYPE_U64 || width == DYN_TYPE_I64 ||
+          width == DYN_TYPE_USIZE || width == DYN_TYPE_ISIZE)) {
+      char name[384];
+      display_type_name(a, width, s, name, sizeof(name));
+      error_format(call, s, errors, "%s needs an integer type of 1, 2, 4 or 8 bytes, not %s",
+                   load ? "#volatile_load" : "#volatile_store", name);
+      return a->expressions[id].type = DYN_TYPE_ERROR;
+    }
+  }
   uint32_t depth = 0;
   if (sema->current_function != UINT32_MAX &&
       a->functions[sema->current_function].is_instance)

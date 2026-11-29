@@ -124,7 +124,11 @@ typedef enum {
   DYN_MATH_INTRINSIC_TRUNC,
   DYN_MATH_INTRINSIC_ROUND,
   DYN_MATH_INTRINSIC_COPYSIGN,
-  DYN_MATH_INTRINSIC_FMA
+  DYN_MATH_INTRINSIC_FMA,
+  /* #volatile_load / #volatile_store: one access of the integer width, never
+     removed, merged, duplicated or moved across other volatile accesses and calls. */
+  DYN_MATH_INTRINSIC_VOLATILE_LOAD,
+  DYN_MATH_INTRINSIC_VOLATILE_STORE
 } DynMathIntrinsic;
 /* Private derived identity; never serialized in the public IR dump. */
 typedef struct {

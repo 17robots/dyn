@@ -806,6 +806,7 @@ static void a64s_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
     a64s_put(e, v, d);
     return;
   }
+  case SO_VLOAD: case SO_VSTORE:
   case SO_LOAD: case SO_STORE: case SO_LEA: {
     SsaMemory m = {A64_FP, -1, v->scale, (int32_t)v->aux};
     int64_t disp = v->aux;
@@ -827,7 +828,7 @@ static void a64s_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
       a64s_put(e, v, d);
       return;
     }
-    if (v->op == SO_LOAD) {
+    if (v->op == SO_LOAD || v->op == SO_VLOAD) {
       d = a64s_target(v);
       a64s_memory(ctx, bits, sign, fl, false, fl ? a64s_v(d) : d, m);
       a64s_put(e, v, d);

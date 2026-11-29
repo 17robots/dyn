@@ -98,8 +98,8 @@ arenas first and carve short-lived work out of them with
 ## Device registers
 
 Use `core/embedded/mmio` for hardware registers. Each call performs exactly
-one access of the stated width, and the compiler never removes, merges or
-caches it:
+one access of the stated width, and the compiler never removes, merges,
+duplicates or caches it, or moves it across another device access or a call:
 
 ```dyn
 use "core/embedded/mmio"
@@ -116,7 +116,18 @@ fn uart_put(byte: u8) {
 
 Ordinary pointer loads and stores may be combined or removed when the
 compiler proves the program cannot observe the difference, so never use them
-for devices. Each `mmio` access costs one call.
+for devices. The module is plain Dyn on `#volatile_load(T, address)` and
+`#volatile_store(T, address, value)`, and release builds inline each call: the
+loop above is a load, a test and a branch. On RISC-V each load is followed
+by `fence i,ir` and each store preceded by `fence w,o`, as Linux `readl` and
+`writel` do, so memory reads after a device read see what the device wrote and
+a device write sees earlier memory writes (a DMA descriptor before its
+doorbell). The builtins themselves add no fence; use them directly for
+registers that need no ordering with memory.
+
+Measured on the evaluation kernels (QEMU `-icount`, instructions per access
+over an empty loop, release): `mmio.load_u32` 5 on riscv64 (30 before, as a
+runtime call) and 2 on x86_64 (18); `mmio.store_u32` 2 (28) and 1 (16).
 
 ## Library support
 
