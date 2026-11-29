@@ -31,9 +31,9 @@ pub fn job<T>(response: *http.Response) *T {
 
 fn job_too_large(name: []const u8, size: usize, limit: usize) {
   storage: [192]u8
-  message := format.buffer(storage[..])
-  format.print(&message, "evented.job: {} needs {} bytes, but Config.job_size is {}; raise job_size", name, size, limit)
-  #panic(format.bytes(&message))
+  message := fmt.buffer(storage[..])
+  fmt.print(&message, "evented.job: {} needs {} bytes, but Config.job_size is {}; raise job_size", name, size, limit)
+  #panic(fmt.bytes(&message))
 }
 
 // Hands the request to Config.pool: work(data) runs on a pool thread, then

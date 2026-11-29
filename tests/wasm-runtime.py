@@ -89,7 +89,6 @@ const fs = require('node:fs');
   assert.equal(e.dyn_wasi_close(7),6); assert.equal(e.dyn_wasi_args_sizes(10,20),5);
   assert.equal(e.dyn_wasi_args(30,40),4); assert.equal(e.dyn_wasi_open_read(3,100,5,200),3);
   assert.equal(e.dyn_wasi_random(100,8),2); assert.equal(e.dyn_wasi_clock(1,123n,100),1);
-  assert.equal(e.dyn_time_wasi_clock(1,123n,100),1);
   assert.throws(()=>e.dyn_panic(0,0),WebAssembly.RuntimeError);
   const pages = e.memory.buffer.byteLength/65536;
   assert.equal(e.dyn_wasm_grow_pages(1),pages); assert.equal(e.memory.buffer.byteLength,(pages+1)*65536);

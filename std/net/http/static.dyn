@@ -390,18 +390,18 @@ pub fn serve_asset(response: *Response, request: *const Request, asset: *const A
   outcome := range_outcome(request, asset.body.len, &wanted)
   if outcome != 1 && range_current(request, asset) {
     range_storage: [64]u8
-    content_range := format.buffer(range_storage[..])
-    format.write(&content_range, "bytes ")
+    content_range := fmt.buffer(range_storage[..])
+    fmt.write(&content_range, "bytes ")
     if outcome == 2 {
-      format.print(&content_range, "*/{}", asset.body.len)
-      headers[count] = Header{ name: "Content-Range", value: format.bytes(&content_range) }
+      fmt.print(&content_range, "*/{}", asset.body.len)
+      headers[count] = Header{ name: "Content-Range", value: fmt.bytes(&content_range) }
       count += 1
       try respond(response, "", ResponseOptions{ status: StatusRangeNotSatisfiable, content_type: asset.content_type,
         headers: headers[..count] })
       return
     }
-    format.print(&content_range, "{}-{}/{}", wanted.start, wanted.end - 1, asset.body.len)
-    headers[count] = Header{ name: "Content-Range", value: format.bytes(&content_range) }
+    fmt.print(&content_range, "{}-{}/{}", wanted.start, wanted.end - 1, asset.body.len)
+    headers[count] = Header{ name: "Content-Range", value: fmt.bytes(&content_range) }
     count += 1
     try respond(response, asset.body[wanted.start..wanted.end], ResponseOptions{ status: StatusPartialContent,
       content_type: asset.content_type, headers: headers[..count] })

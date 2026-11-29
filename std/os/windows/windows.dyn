@@ -21,6 +21,7 @@ pub extern fn exit_code_raw "dyn_win_exit_code"(process: rawptr, code: *u32) i32
 pub extern fn terminate_process_raw "dyn_win_terminate_process"(process: rawptr, code: u32) i32
 pub extern fn resume_thread_raw "dyn_win_resume_thread"(thread: rawptr) u32
 pub extern fn current_process_raw "dyn_win_current_process"() rawptr
+extern fn current_process_id_raw "dyn_win_current_process_id"() u32
 pub extern fn duplicate_handle_raw "dyn_win_duplicate_handle"(source_process: rawptr, source: rawptr, target_process: rawptr, target: *rawptr, access: u32, inherit: i32, options: u32) i32
 pub extern fn init_attributes_raw "dyn_win_init_attributes"(list: rawptr, count: u32, flags: u32, size: *usize) i32
 pub extern fn update_attributes_raw "dyn_win_update_attributes"(list: rawptr, flags: u32, attribute: usize, value: rawptr, size: usize, previous: rawptr, returned: rawptr) i32
@@ -28,13 +29,13 @@ pub extern fn delete_attributes_raw "dyn_win_delete_attributes"(list: rawptr)
 pub extern fn create_pipe_raw "dyn_win_create_pipe"(read: *rawptr, write: *rawptr, security: rawptr, size: u32) i32
 pub extern fn pipe_state_raw "dyn_win_pipe_state"(pipe: rawptr, mode: *u32, collection: rawptr, timeout: rawptr) i32
 pub extern fn peek_pipe_raw "dyn_win_peek_pipe"(pipe: rawptr, buffer: rawptr, size: u32, read: rawptr, available: *u32, left: rawptr) i32
-pub extern fn job_create_raw "dyn_win_job_create"(security: rawptr, name: rawptr) rawptr
-pub extern fn job_limit_raw "dyn_win_job_limit"(job: rawptr, class: u32, information: rawptr, size: u32) i32
+extern fn job_create_raw "dyn_win_job_create"(security: rawptr, name: rawptr) rawptr
+extern fn job_limit_raw "dyn_win_job_limit"(job: rawptr, class: u32, information: rawptr, size: u32) i32
 pub extern fn job_assign_raw "dyn_win_job_assign"(job: rawptr, process: rawptr) i32
 pub extern fn job_terminate_raw "dyn_win_job_terminate"(job: rawptr, code: u32) i32
 pub extern fn compare_ordinal_raw "dyn_win_compare_ordinal"(left: *const u16, left_count: i32, right: *const u16, right_count: i32, ignore_case: i32) i32
-pub extern fn environment_raw "dyn_win_environment"(name: *const u16, value: *u16, size: u32) u32
-pub extern fn set_last_error_raw "dyn_win_set_last_error"(code: u32)
+extern fn environment_raw "dyn_win_environment"(name: *const u16, value: *u16, size: u32) u32
+extern fn set_last_error_raw "dyn_win_set_last_error"(code: u32)
 pub extern fn tick_count_raw "dyn_win_tick_count"() u64
 pub extern fn sleep_raw "dyn_win_sleep"(milliseconds: u32)
 extern fn socket_raw "dyn_win_socket"(family: i32, kind: i32, protocol: i32) usize
@@ -67,7 +68,6 @@ fn socket_initialize() i32 {
 
 pub struct Thread { handle: rawptr, id: u32 }
 pub struct PollDescriptor { descriptor: usize, events: i16, returned: i16 }
-pub const has_native_threads: bool = true
 
 fn terminated(path: []const u8, storage: []u8) *const u8 {
   if path.len == 0 { return nil }
@@ -165,6 +165,11 @@ struct JobLimits { basic: BasicLimits, counters: [6]u64, process_memory: usize, 
 // A new Job Object that kills every process in it when its last handle
 // closes (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE). Close it with
 // close_handle_raw. Failure: the system's code, with nothing left open.
+// This process's id, as std/os/linux and std/os/macos give it.
+pub fn process_id() isize {
+  return #cast(isize, current_process_id_raw())
+}
+
 pub fn job_kill_on_close() rawptr!io.IoErr {
   job := job_create_raw(nil, nil)
   if job == nil { fail io.windows_err(thread_error()) }

@@ -1,30 +1,51 @@
 #target(kernel: linux)
+use "std/os/linux/sys"
+use binary "std/encoding/binary"
+// epoll. One struct epoll_event follows the kernel UAPI layout: the 64-bit
+// data field is at EventDataOffset, which linux_<arch>.dyn sets (12 bytes on
+// x86_64, 16 on aarch64 and riscv64). The data field holds the entry index.
+struct NativeEvent { bytes: [EventDataOffset + 8]u8 }
+const ControlAdd: usize = 1
+const ControlRemove: usize = 2
+const ControlModify: usize = 3
+
 fn native_open() isize!io.IoErr {
-  return try net.event_queue()
+  value := #syscall(sys.EpollCreate1, 524288)
+  if value < 0 { fail io.linux_err(value) }
+  return value
 }
 fn native_close(handle: isize) {
   net.close(handle)
 }
 fn native_control(queue: *Queue, index: usize, entry: Entry) !io.IoErr {
   old := queue.entries[index]
+  operation := ControlAdd
+  descriptor := entry.descriptor
   if !entry.active {
-    try net.event_remove(queue.handle, old.descriptor)
+    // Linux ignores the event for EPOLL_CTL_DEL; it still gets valid storage.
+    operation = ControlRemove
+    descriptor = old.descriptor
   } else if old.active {
-    try net.event_modify(queue.handle, entry.descriptor, entry.events, index)
-  } else {
-    try net.event_add(queue.handle, entry.descriptor, entry.events, index)
+    operation = ControlModify
   }
+  value := NativeEvent{}
+  binary.store_u32_le(value.bytes[..4], entry.events)
+  binary.store_u64_le(value.bytes[EventDataOffset..EventDataOffset + 8], index)
+  code := #syscall(sys.EpollCtl, queue.handle, operation, descriptor, &value)
+  if code < 0 { fail io.linux_err(code) }
 }
-const NativeEventSize: usize = #sizeof(net.Event)
+const NativeEventSize: usize = #sizeof(NativeEvent)
 
+// An interrupted epoll_wait fails with Interrupted; wait resumes it.
 fn native_wait(arena: *mem.Arena, queue: *Queue, timeout: i32) []Event!io.IoErr {
-  native := #slice(#cast(*net.Event, &queue.native[0]), queue.batch)
-  count := try net.event_wait(queue.handle, native, timeout)
-  events := mem.push_array<Event>(arena, count)
+  native := #slice(#cast(*NativeEvent, &queue.native[0]), queue.batch)
+  code := #syscall(sys.EpollWait, queue.handle, &native[0], native.len, timeout)
+  if code < 0 { fail io.linux_err(code) }
+  events := mem.push_array<Event>(arena, #cast(usize, code))
   for i in 0..events.len {
-    index := #cast(usize, net.event_data(&native[i]))
-    entry := queue.entries[index]
-    events[i] = Event{ descriptor: entry.descriptor, token: entry.token, events: net.event_events(&native[i]) & 29 }
+    bytes := native[i].bytes[..]
+    entry := queue.entries[#cast(usize, binary.load_u64_le(bytes[EventDataOffset..EventDataOffset + 8]))]
+    events[i] = Event{ descriptor: entry.descriptor, token: entry.token, events: binary.load_u32_le(bytes[..4]) & Reported }
   }
   return events
 }

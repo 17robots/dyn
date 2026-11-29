@@ -292,6 +292,49 @@ the `use` it needs. [Migration note](docs/migrations/std-48-text.md).
 - `json.Writer` keeps its nesting in bits: 152 bytes instead of 624, at the
   same speed.
 
+### Os (breaking)
+
+See [docs/migrations/std-48-os.md](docs/migrations/std-48-os.md). `dyn fix`
+applies the same-argument moves; the rest name their replacement.
+
+- `std/net`'s Linux epoll layer is gone; `std/event` is the readiness queue on
+  every platform. `net.EventReadable`, `EventWritable`, `EventError` and
+  `EventHangup` → `event.Readable`, `Writable`, `Error`, `Hangup` (`dyn fix`);
+  `net.event_queue` → `event.open(arena, capacity)`; `net.event_add`,
+  `event_modify`, `event_remove`, `event_wait` → `event.add`, `modify`,
+  `remove`, `wait` on an `event.Queue`; `net.event`, `event_events`,
+  `event_data`, `event_control`, `net.Event`, `EventEdgeTriggered`,
+  `EventAdd`, `EventModify` and `EventRemove` removed (read `.events` and
+  `.token` of the `event.Event` that `event.wait` returns).
+- `std/os/wasi/raw` removed: `raw.read` → `wasi.read_raw`, `raw.write` →
+  `wasi.write_raw` in `std/os/wasi` (`dyn fix`).
+- `std/os/linux` `wait`, `exited`, `exit_status`, `signaled`,
+  `termination_signal`, `send_signal`, `Waited` and `SpawnOptions` (as
+  `StartOptions`) → `std/os/unix` (`dyn fix`); `spawn_environment` and
+  `spawn` → `unix.spawn(arena, path, arguments, environment, options)`;
+  `close_descriptor` → `unix.close_descriptor`, which now returns nothing.
+  Prefer `std/process`.
+- `process.pipe()` removed: use `process.open_pipe(process.PipeOptions{
+  nonblocking_input: true })` for the nonblocking read end it gave on Linux
+  and macOS, or `PipeOptions{}` for blocking ends as on Windows.
+- `std/os/macos` and `std/os/windows` `has_native_threads` removed;
+  `std/os/windows` no longer exports `job_create_raw`, `job_limit_raw`,
+  `environment_raw` and `set_last_error_raw`.
+- New: `time.monotonic_milliseconds()`,
+  `time.deadline_remaining_milliseconds(deadline)` (rounded up, for resuming
+  an i32 poll timeout), `fmt.write_u64_hex(buffer, value)` and
+  `std/os/windows` `process_id()`.
+- `std/event`'s bits are defined as `net.Poll*`, and `event.wait` and
+  `net.poll` resume an interrupted wait through the same deadline helper. The
+  epoll descriptor is close-on-exec. `std/thread/posix`'s `Thread` has one
+  shape on Linux and macOS (`pthread_create` on both).
+- HTTP chunk size lines are written with `fmt.write_u64_hex`.
+- Fix: on Windows, `fs.directory_next` cut a name at an unpaired surrogate,
+  so two files could list under one name. Names are now WTF-8: an unpaired
+  surrogate keeps its three-byte form.
+- The macOS runtime's unused `dyn_sync_error` and `dyn_time_error`, and the
+  WASI runtime's `dyn_time_wasi_clock`, are gone.
+
 ## 0.1.0-preview.47
 
 - Fix: a child started by `std/process` no longer inherits the signals a

@@ -122,6 +122,25 @@ static const RemovedApi removed_apis[] = {
   {"std/bytes", "cursor_read", NULL, "copy with slice.copy(destination, data[offset..]), or read through io.cursor(data)"},
   {"std/bytes", "cursor_skip", NULL, "advance the offset yourself, or use scanner.advance from std/text/scanner"},
 
+  /* os group (0.1.0-preview.48): std/net's epoll layer, std/os forwards,
+     process.pipe, raw Windows imports */
+  {"std/net", "Event", NULL, "std/event reports readiness as event.Event values from event.wait(arena, &queue, timeout)"},
+  {"std/net", "event", NULL, "std/event fills the native records: event.add(&queue, descriptor, events, token)"},
+  {"std/net", "event_events", NULL, "read .events of the event.Event that event.wait returns"},
+  {"std/net", "event_data", NULL, "read .token of the event.Event that event.wait returns"},
+  {"std/net", "event_control", NULL, "use event.add, event.modify or event.remove on an event.Queue"},
+  {"std/net", "EventEdgeTriggered", NULL, "std/event is level-triggered: read until WouldBlock or wait again"},
+  {"std/net", "EventAdd", NULL, "use event.add(&queue, descriptor, events, token)"},
+  {"std/net", "EventModify", NULL, "use event.modify(&queue, descriptor, events, token)"},
+  {"std/net", "EventRemove", NULL, "use event.remove(&queue, descriptor)"},
+  {"std/process", "pipe", NULL,
+   "use process.open_pipe(process.PipeOptions{ nonblocking_input: true }) for the nonblocking read end pipe() gave on Linux and macOS, or process.PipeOptions{} for blocking ends as on Windows"},
+  {"std/os/macos", "has_native_threads", NULL, "std/thread starts threads on every target that has them"},
+  {"std/os/windows", "has_native_threads", NULL, "std/thread starts threads on every target that has them"},
+  {"std/os/windows", "job_create_raw", NULL, "use os/windows job_kill_on_close(), or std/process"},
+  {"std/os/windows", "job_limit_raw", NULL, "use os/windows job_kill_on_close(), or std/process"},
+  {"std/os/windows", "environment_raw", NULL, "use os/windows environment_get(name, destination) or process.environment(arena, name)"},
+  {"std/os/windows", "set_last_error_raw", NULL, "std/os/windows no longer exports it; declare the import in your own module"},
 };
 
 /* Members that moved to another module: module.member is now
@@ -255,6 +274,35 @@ static const MovedApi moved_apis[] = {
   {"std/strings", "scan_line", "std/text/scanner", "next_line", true, NULL},
   {"std/text/edit", "boundary", "std/unicode/utf8", "boundary", true, NULL},
 
+  /* os group (0.1.0-preview.48): std/event owns the readiness queue,
+     std/os/unix the Linux and macOS spawn calls, std/os/wasi its raw calls */
+  {"std/net", "EventReadable", "std/event", "Readable", true, NULL},
+  {"std/net", "EventWritable", "std/event", "Writable", true, NULL},
+  {"std/net", "EventError", "std/event", "Error", true, NULL},
+  {"std/net", "EventHangup", "std/event", "Hangup", true, NULL},
+  {"std/net", "event_queue", "std/event", "open", false,
+   "queue := event.open(arena, capacity) gives an event.Queue; event.close(&queue) ends it"},
+  {"std/net", "event_add", "std/event", "add", false, "event.add(&queue, descriptor, events, token)"},
+  {"std/net", "event_modify", "std/event", "modify", false, "event.modify(&queue, descriptor, events, token)"},
+  {"std/net", "event_remove", "std/event", "remove", false, "event.remove(&queue, descriptor)"},
+  {"std/net", "event_wait", "std/event", "wait", false,
+   "ready := event.wait(arena, &queue, timeout_milliseconds) returns the events, pushed in arena"},
+  {"std/os/linux", "spawn_environment", "std/os/unix", "spawn", false,
+   "unix.spawn(arena, path, arguments, environment, unix.StartOptions{...}); prefer process.spawn"},
+  {"std/os/linux", "spawn", "std/os/unix", "spawn", false,
+   "unix.spawn(arena, path, arguments, environment, unix.StartOptions{...}) takes the environment; prefer process.spawn"},
+  {"std/os/linux", "SpawnOptions", "std/os/unix", "StartOptions", true, NULL},
+  {"std/os/linux", "Waited", "std/os/unix", "Waited", true, NULL},
+  {"std/os/linux", "wait", "std/os/unix", "wait", true, NULL},
+  {"std/os/linux", "exited", "std/os/unix", "exited", true, NULL},
+  {"std/os/linux", "exit_status", "std/os/unix", "exit_status", true, NULL},
+  {"std/os/linux", "signaled", "std/os/unix", "signaled", true, NULL},
+  {"std/os/linux", "termination_signal", "std/os/unix", "termination_signal", true, NULL},
+  {"std/os/linux", "send_signal", "std/os/unix", "send_signal", true, NULL},
+  {"std/os/linux", "close_descriptor", "std/os/unix", "close_descriptor", false,
+   "unix.close_descriptor(descriptor) returns nothing: drop the try or catch"},
+  {"std/os/wasi/raw", "read", "std/os/wasi", "read_raw", true, NULL},
+  {"std/os/wasi/raw", "write", "std/os/wasi", "write_raw", true, NULL},
 };
 
 /* Names other languages use for std functions, and the Dyn function to use

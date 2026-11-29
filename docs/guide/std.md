@@ -169,7 +169,7 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `std/image/pnm` | Plain/binary PPM and PGM decoding and binary encoding |
 | `std/encoding/protobuf`, `msgpack`, `cbor` | Borrowed streaming tokens and arena-owned wire encoders |
 | `std/event` | Portable level-triggered readiness queues: epoll, kqueue and WSAPoll |
-| `std/net` | IPv4, IPv6 and Unix streams, IPv4 UDP multicast, polling and event queues |
+| `std/net` | IPv4, IPv6 and Unix streams, IPv4 UDP multicast and polling; readiness queues are `std/event` |
 | `std/net/dns` | DNS queries into caller storage |
 | `std/net/http`, `http/evented`, `http/session` | HTTP/1 client, protocol core, typed router, cookies, static assets, pages, multipart, SSE and rate limits; the event-loop server (epoll/kqueue) with thread-pool jobs, streams, WebSockets, HTTP/2 and HTTP/3; and cookie sessions with a per-worker cache. See [web apps](web-apps.md) |
 | `std/net/websocket` | RFC 6455 handshake and frame codec |

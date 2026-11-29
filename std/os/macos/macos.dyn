@@ -11,7 +11,6 @@ extern fn native_errno "__error"() *i32
 extern fn native_getenv "getenv"(name: *const u8) *const u8
 
 pub struct PollDescriptor { descriptor: i32, events: i16, returned: i16 }
-pub const has_native_threads: bool = false
 fn checked(value: isize) isize!io.IoErr {
   if value < 0 { fail io.darwin_err(value) }
   return value

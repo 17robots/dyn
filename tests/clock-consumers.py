@@ -12,6 +12,7 @@ SOURCE = '''use time "std/time"
 use profile "std/profile"
 use testing "std/testing"
 use net "std/net"
+use event "std/event"
 use dns "std/net/dns"
 use process "std/process"
 use mem "std/mem"
@@ -41,11 +42,12 @@ fn main() {
   descriptors: [0]net.PollDescriptor
   polled := net.poll(descriptors[..], 10) catch { #panic("net.poll") }
   require(polled == 0)
-  queue := net.event_queue() catch { #panic("net.event_queue") }
-  defer net.close(queue)
-  notifications: [1]net.Event
-  waited := net.event_wait(queue, notifications[..], 10) catch { #panic("net.event_wait") }
-  require(waited == 0)
+  queue_arena := mem.arena_alloc(0)
+  defer mem.arena_release(queue_arena)
+  queue := event.open(queue_arena, 1) catch { #panic("event.open") }
+  defer event.close(&queue)
+  waited := event.wait(queue_arena, &queue, 10) catch { #panic("event.wait") }
+  require(waited.len == 0)
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
   server := net.ipv4(127,0,0,1,53)

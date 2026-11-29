@@ -65,7 +65,7 @@ fn routes_dispatch<T>(response: *Response, request: *const Request) !io.IoErr {
 pub fn serve_routes<T>(router: *Routes<T>, response: *Response, request: *const Request) !io.IoErr {
   captures: [MaxParams]Header
   allow_storage: [128]u8
-  allow := format.buffer(allow_storage[..])
+  allow := fmt.buffer(allow_storage[..])
   for i in 0..router.count {
     candidate := &router.routes[i]
     count := match_captures(candidate.pattern, request.path, captures[..])
@@ -85,12 +85,12 @@ pub fn serve_routes<T>(router: *Routes<T>, response: *Response, request: *const 
       return
     }
     if allow.length > 0 {
-      format.write(&allow, ", ")
+      fmt.write(&allow, ", ")
     }
-    format.write(&allow, candidate.method)
+    fmt.write(&allow, candidate.method)
   }
-  if allow.length > 0 && !format.overflowed(&allow) {
-    headers: [1]Header = [Header{ name: "Allow", value: format.bytes(&allow) }]
+  if allow.length > 0 && !fmt.overflowed(&allow) {
+    headers: [1]Header = [Header{ name: "Allow", value: fmt.bytes(&allow) }]
     try respond(response, "method not allowed\n", ResponseOptions{ status: StatusMethodNotAllowed,
       content_type: "text/plain; charset=utf-8", headers: headers[..] })
     return

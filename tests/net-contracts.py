@@ -163,17 +163,29 @@ int net_audit_stop(void) {
 }
 """
 WAIT_SOURCE = r'''use "std/net"
+use "std/event"
+use "std/mem"
 use "std/time"
 extern fn start "net_audit_start"(readiness: i32) i32
 extern fn stop "net_audit_stop"() i32
+// The number of events, and the first one's token.
+fn queue_wait(arena: *mem.Arena, queue: *event.Queue, timeout: i32, token: *u64) usize {
+  ready := event.wait(arena, queue, timeout) catch { #panic("event.wait") }
+  if ready.len > 0 {
+    token.* = ready[0].token
+  }
+  return ready.len
+}
 fn main() {
   descriptor := start(READY)
   if descriptor < 0 { #panic("signal helper") }
-  queue := net.event_queue() catch { #panic("net.event_queue") }
-  defer { net.close(queue) }
-  net.event_add(queue, #cast(isize, descriptor), net.EventReadable, 42) catch { #panic("net.event_add") }
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  queue := event.open(arena, 1) catch { #panic("event.open") }
+  defer event.close(&queue)
+  event.add(&queue, #cast(isize, descriptor), event.Readable, 42) catch { #panic("event.add") }
   items: [1]net.PollDescriptor = [net.PollDescriptor{ descriptor: descriptor, events: net.PollReadable }]
-  events: [1]net.Event
+  token: u64 = 0
   before := time.monotonic_now()
   outcome := OPERATION
   after := time.monotonic_now()
@@ -236,8 +248,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-net-contracts-') as temporary, Exit
     for kind, operation, verify in (
         ('poll', 'net.poll(items[..], TIMEOUT) catch { #panic("net.poll") }',
          'if !net.poll_has(&items[0], net.PollReadable) { #panic("poll readiness") }'),
-        ('epoll', 'net.event_wait(queue, events[..], TIMEOUT) catch { #panic("net.event_wait") }',
-         'if net.event_data(&events[0]) != 42 { #panic("epoll readiness") }'),
+        ('event', 'queue_wait(arena, &queue, TIMEOUT, &token)',
+         'if token != 42 { #panic("event readiness") }'),
     ):
         for timeout in (100, 1000, -1, 0):
             project = Path(temporary) / f'interrupted-{kind}-{timeout}'

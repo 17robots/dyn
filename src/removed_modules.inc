@@ -50,4 +50,6 @@ static const RemovedModule removed_modules[] = {
   /* text group (0.1.0-preview.48) */
   {"std/unicode/text", "std/unicode", NULL},
 
+  /* os group (0.1.0-preview.48) */
+  {"std/os/wasi/raw", NULL, "use std/os/wasi: wasi.read_raw and wasi.write_raw take the same arguments; wasi.read and wasi.write take slices"},
 };

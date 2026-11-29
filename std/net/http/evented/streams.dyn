@@ -36,11 +36,11 @@ pub fn upgrade(response: *http.Response, request: *const http.Request, topic: u6
   accepted := websocket.accept(accept_storage[..], key)
   if accepted.len == 0 { fail .InvalidInput }
   head_storage: [256]u8
-  head := format.buffer(head_storage[..])
-  format.write(&head, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ")
-  format.write(&head, accepted)
-  format.write(&head, "\r\n\r\n")
-  if !push_bytes(connection, format.bytes(&head)) { fail .Capacity }
+  head := fmt.buffer(head_storage[..])
+  fmt.write(&head, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ")
+  fmt.write(&head, accepted)
+  fmt.write(&head, "\r\n\r\n")
+  if !push_bytes(connection, fmt.bytes(&head)) { fail .Capacity }
   response.started = true
   response.finished = true
   connection.mode = Mode.WebSocket

@@ -87,21 +87,16 @@ fn push_frame(connection: *Connection, opcode: u8, payload: []const u8) bool {
 
 fn push_chunk(connection: *Connection, payload: []const u8) bool {
   if payload.len == 0 { return true }
-  size_storage: [24]u8
-  digits := "0123456789abcdef"
-  at := size_storage.len - 2
-  size_storage[at] = '\r'
-  size_storage[at + 1] = '\n'
-  number := payload.len
-  for number > 0 {
-    at -= 1
-    size_storage[at] = digits[number & 15]
-    number >>= 4
-  }
+  if connection.failed || connection.close_after { return false }
   if payload.len + 24 > connection.output.len - connection.queued {
     _ = grow_output(connection)
   }
-  return push_bytes(connection, size_storage[at..]) && push_bytes(connection, payload) && push_bytes(connection, "\r\n")
+  // The size goes straight into the output, as push_bytes would put it.
+  size := fmt.buffer(connection.output[connection.queued..])
+  fmt.write_u64_hex(&size, payload.len)
+  if fmt.overflowed(&size) { return false }
+  connection.queued += fmt.bytes(&size).len
+  return push_bytes(connection, "\r\n") && push_bytes(connection, payload) && push_bytes(connection, "\r\n")
 }
 
 fn deliver(worker: *Worker, index: usize, item: Post, payload: []const u8) {

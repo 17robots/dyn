@@ -94,6 +94,18 @@ fn main() {{
   fmt.write_u64_width(&state, 42, 5, '0')
   if fmt.overflowed(&state) || !slice.equal(fmt.bytes(&state), "00042") {{ #panic("padding") }}
   fmt.clear(&state)
+  hex_values: [8]u64 = [0, 9, 10, 15, 16, 8000, 4294967296, 18446744073709551615]
+  hex_texts: [8][]const u8 = ["0", "9", "a", "f", "10", "1f40", "100000000", "ffffffffffffffff"]
+  for value, i in hex_values {{
+    fmt.write_u64_hex(&state, value)
+    if fmt.overflowed(&state) || !slice.equal(fmt.bytes(&state), hex_texts[i]) {{ #panic("hex") }}
+    fmt.clear(&state)
+  }}
+  hex_small: [3]u8
+  hex_tight := fmt.buffer(hex_small[..])
+  fmt.write(&hex_tight, "x")
+  fmt.write_u64_hex(&hex_tight, 4096)
+  if !fmt.overflowed(&hex_tight) || !slice.equal(fmt.bytes(&hex_tight), "x") {{ #panic("hex overflow") }}
   fmt.print(&state, "{{}}-{{}} {{{{ok}}}}", 7, "x")
   if fmt.overflowed(&state) || !slice.equal(fmt.bytes(&state), "7-x {{ok}}") {{ #panic("print") }}
   small: [4]u8

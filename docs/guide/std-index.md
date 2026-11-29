@@ -875,10 +875,10 @@ Layer: core
 
 Layer: std
 
-- `const Readable: u32 = 1`
-- `const Writable: u32 = 4`
-- `const Error: u32 = 8`
-- `const Hangup: u32 = 16`
+- `const Readable: u32 = #cast(u32, net.PollReadable)`: The readiness bits are net's poll bits: one set for poll and every queue backend.
+- `const Writable: u32 = #cast(u32, net.PollWritable)`
+- `const Error: u32 = #cast(u32, net.PollError)`
+- `const Hangup: u32 = #cast(u32, net.PollHangup)`
 - `struct Event { descriptor: isize, token: u64, events: u32 }`
 - `struct Queue { handle: isize, active: bool, entries: []Entry, failed: bool, free: []u32, free_count: usize, table: []u32, used_slots: usize, batch: usize, // Where the system writes up to batch ready events: made once by open, so // a wait neither allocates nor zeroes it. Empty where the platform builds // its list per wait. native: []u64, }`: One owner, one thread.
 - `fn open(arena: *mem.Arena, capacity: usize) Queue!io.IoErr`: A capacity outside 1 to 2147483647 fails with InvalidInput.
@@ -954,6 +954,7 @@ Layer: heap
 - `fn write_padding(state: *Buffer, byte: u8, amount: usize)`
 - `fn write_quoted(state: *Buffer, value: []const u8)`
 - `fn write_u64_width(state: *Buffer, value: u64, width: usize, padding: u8)`
+- `fn write_u64_hex(state: *Buffer, value: u64)`: value in lowercase hexadecimal, no prefix: "0" for zero, "1f40" for 8000.
 - `fn write_value(state: *Buffer, value: any)`: One value, as print would insert it;
 - `fn write_values(state: *Buffer, values: ...any)`: Each value in turn, as print would insert it;
 - `fn print(state: *Buffer, template: []const u8, arguments: ...any)`: Formats template into the buffer: {} inserts the next argument, {{ and }} write braces.
@@ -1614,24 +1615,6 @@ Layer: heap
 
 Layer: std
 
-- `const EventReadable: u32 = #cast(u32, PollReadable)`: Linux epoll.
-- `const EventWritable: u32 = #cast(u32, PollWritable)`
-- `const EventError: u32 = #cast(u32, PollError)`
-- `const EventHangup: u32 = #cast(u32, PollHangup)`
-- `const EventEdgeTriggered: u32 = 2147483648`
-- `const EventAdd: usize = 1`
-- `const EventRemove: usize = 2`
-- `const EventModify: usize = 3`
-- `struct Event { bytes: [EventDataOffset + 8]u8 }`: One struct epoll_event: 12 bytes on x86_64, 16 on aarch64 and riscv64.
-- `fn event(events: u32, data: u64) Event`
-- `fn event_events(value: *const Event) u32`
-- `fn event_data(value: *const Event) u64`
-- `fn event_queue() isize!io.IoErr`: A new epoll queue descriptor.
-- `fn event_control(queue: isize, operation: usize, descriptor: isize, value: *Event) !io.IoErr`
-- `fn event_add(queue: isize, descriptor: isize, events: u32, data: u64) !io.IoErr`: Registration helpers keep epoll's operation numbers and remove-event pointer convention out of application code.
-- `fn event_modify(queue: isize, descriptor: isize, events: u32, data: u64) !io.IoErr`
-- `fn event_remove(queue: isize, descriptor: isize) !io.IoErr`
-- `fn event_wait(queue: isize, events: []Event, timeout_milliseconds: i32) usize!io.IoErr`: Waits for events;
 - `const AddressFamilyIpv6: usize = 10`
 - `fn receive_packet(descriptor: isize, bytes: []u8) usize!io.IoErr`: A value greater than capacity means the datagram was truncated.
 - `const AddressFamilyIpv6: usize = 30`
@@ -2079,26 +2062,15 @@ Layer: std
 - `fn thread_id() isize`
 - `fn yield_thread()`
 - `struct Pipe { input: isize, output: isize }`
-- `struct Waited { process: isize, wait_status: i32 }`: wait_status is the raw status;
-- `struct SpawnOptions { input: isize, output: isize, error: isize, directory: []const u8, group: bool }`: group makes the child the leader of a new process group (setpgid(0, 0) before exec), so that send_signal(-child, signal) reaches its ...
 - `fn pipe() Pipe!io.IoErr`
-- `fn close_descriptor(descriptor: isize) !io.IoErr`: Closes descriptor.
 - `fn duplicate_to(descriptor: isize, target: isize) isize!io.IoErr`
-- `fn send_signal(process: isize, signal: usize) !io.IoErr`
 - `fn fork_process() isize!io.IoErr`: fork: 0 in the child, the child's id in the parent.
 - `fn execute(arena: *memory.Arena, path: []const u8, arguments: [][]const u8) isize`
-- `fn spawn_environment( arena: *memory.Arena, path: []const u8, arguments: [][]const u8, environment: [][]const u8, options: SpawnOptions, ) isize!io.IoErr`: Starts path with arguments (argv[0] first) and environment (NAME=value entries) and returns the child's process id;
-- `fn wait(process: isize, nonblocking: bool) Waited!io.IoErr`: Waits for process to end.
-- `fn exited(status: i32) bool`
-- `fn exit_status(status: i32) u8`
-- `fn signaled(status: i32) bool`
-- `fn termination_signal(status: i32) u8`
 - `fn exit_process(status: u8)`: Ends the whole process: exit_group, so other threads end with it.
 - `fn environment_get(name: []const u8, destination: []u8) []u8!io.IoErr`: Reads the process's initial environment.
 - `fn current_directory(destination: []u8) []u8!io.IoErr`: The working directory, in destination.
 - `fn signal_ignore(signal: usize) !io.IoErr`
 - `fn signal_default(signal: usize) !io.IoErr`
-- `fn spawn(arena: *memory.Arena, path: []const u8, arguments: [][]const u8, options: SpawnOptions) isize!io.IoErr`
 - `fn block_quit_signals() u64`: Blocks SIGHUP, SIGINT and SIGTERM for the calling thread and returns the mask it had, for restore_signals.
 - `fn restore_signals(previous: u64)`: Puts back the calling thread's mask from block_quit_signals.
 - `const StackGuard: usize = 65536`: The inaccessible bytes below every stack from stack_map.
@@ -2254,7 +2226,6 @@ Layer: std
 Layer: std
 
 - `struct PollDescriptor { descriptor: i32, events: i16, returned: i16 }`
-- `const has_native_threads: bool = false`
 - `fn file_open(path: []const u8, write_access: bool, create: bool) isize!io.IoErr`
 - `fn file_close(handle: isize) !io.IoErr`
 - `fn thread_yield()`
@@ -2343,7 +2314,7 @@ Layer: std
 - `fn signaled(status: i32) bool`
 - `fn termination_signal(status: i32) u8`
 - `fn send_signal(process: isize, signal: usize) !io.IoErr`: kill(process, signal): a negative process names a process group.
-- `fn close_descriptor(descriptor: isize) !io.IoErr`: Closes descriptor.
+- `fn close_descriptor(descriptor: isize)`: Closes descriptor.
 - `fn duplicate_above(descriptor: isize, lowest: isize) isize!io.IoErr`: A close-on-exec copy of descriptor, numbered lowest or above (F_DUPFD_CLOEXEC).
 
 ## std/os/wasi
@@ -2359,13 +2330,6 @@ Layer: std
 - `fn open_read(directory: u32, path: []const u8) u32!io.IoErr`: Relative to a directory descriptor granted by the host.
 - `fn random(bytes: []u8) u32`
 - `fn arguments(arena: *mem.Arena) [][]const u8!io.IoErr`: Both strings and slice descriptors belong to the supplied arena.
-
-## std/os/wasi/raw
-
-Layer: std
-
-- `fn read(fd: u32, data: rawptr, length: usize, received: *usize) u32`: Shared runtime bindings, now std/os/wasi read_raw and write_raw.
-- `fn write(fd: u32, data: rawptr, length: usize, written: *usize) u32`
 
 ## std/os/windows
 
@@ -2388,18 +2352,13 @@ Layer: std
 - `extern fn create_pipe_raw "dyn_win_create_pipe"(read: *rawptr, write: *rawptr, security: rawptr, size: u32) i32`
 - `extern fn pipe_state_raw "dyn_win_pipe_state"(pipe: rawptr, mode: *u32, collection: rawptr, timeout: rawptr) i32`
 - `extern fn peek_pipe_raw "dyn_win_peek_pipe"(pipe: rawptr, buffer: rawptr, size: u32, read: rawptr, available: *u32, left: rawptr) i32`
-- `extern fn job_create_raw "dyn_win_job_create"(security: rawptr, name: rawptr) rawptr`
-- `extern fn job_limit_raw "dyn_win_job_limit"(job: rawptr, class: u32, information: rawptr, size: u32) i32`
 - `extern fn job_assign_raw "dyn_win_job_assign"(job: rawptr, process: rawptr) i32`
 - `extern fn job_terminate_raw "dyn_win_job_terminate"(job: rawptr, code: u32) i32`
 - `extern fn compare_ordinal_raw "dyn_win_compare_ordinal"(left: *const u16, left_count: i32, right: *const u16, right_count: i32, ignore_case: i32) i32`
-- `extern fn environment_raw "dyn_win_environment"(name: *const u16, value: *u16, size: u32) u32`
-- `extern fn set_last_error_raw "dyn_win_set_last_error"(code: u32)`
 - `extern fn tick_count_raw "dyn_win_tick_count"() u64`
 - `extern fn sleep_raw "dyn_win_sleep"(milliseconds: u32)`
 - `struct Thread { handle: rawptr, id: u32 }`
 - `struct PollDescriptor { descriptor: usize, events: i16, returned: i16 }`
-- `const has_native_threads: bool = true`
 - `fn file_open(path: []const u8, write_access: bool, create: bool) isize!io.IoErr`
 - `fn file_close(handle: isize) !io.IoErr`
 - `fn thread_spawn(thread: *Thread, stack_size: usize, entry: fn(rawptr) isize, context: rawptr) bool`
@@ -2413,7 +2372,8 @@ Layer: std
 - `fn event_poll(items: []PollDescriptor, milliseconds: i32) isize`
 - `struct StartupInformation { size: u32, reserved: rawptr, desktop: rawptr, title: rawptr, x: u32, y: u32, width: u32, height: u32, columns: u32, rows: u32, fill: u32, flags: u32, show: u16, reserved_size: u16, reserved_bytes: rawptr, input: rawptr, output: rawptr, error: rawptr, attributes: rawptr, }`: STARTUPINFOEXW.
 - `struct ProcessInformation { process: rawptr, thread: rawptr, process_id: u32, thread_id: u32 }`: PROCESS_INFORMATION.
-- `fn job_kill_on_close() rawptr!io.IoErr`: A new Job Object that kills every process in it when its last handle closes (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE).
+- `fn process_id() isize`: A new Job Object that kills every process in it when its last handle closes (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE).
+- `fn job_kill_on_close() rawptr!io.IoErr`
 - `fn environment_get(name: []const u8, destination: []u8) []u8!io.IoErr`: The value of environment variable name, as UTF-8 in destination.
 
 ## std/panic
@@ -2475,8 +2435,7 @@ Layer: std
 - `fn terminate(child: *Child) !io.IoErr`: Kills child.
 - `fn terminate_tree(child: *Child) !io.IoErr`: Kills child and every process in its tree: the process group it leads on Linux and macOS, the Job Object on Windows.
 - `fn close(child: *Child)`: Ends everything child owns, and never fails: a child spawned with Options.group has its whole tree killed (on Windows the Job Object is ...
-- `fn pipe() Pipe!io.IoErr`: A pipe: write to output, read from input.
-- `fn close_pipe(handle: isize)`
+- `fn close_pipe(handle: isize)`: Closes one end of a pipe from open_pipe.
 - `struct PipeOptions { nonblocking_input: bool, nonblocking_output: bool }`: Which ends of a pipe from open_pipe never block.
 - `fn open_pipe(options: PipeOptions) Pipe!io.IoErr`: A pipe whose chosen ends do not block: write to output, read from input, and close both with close_pipe.
 - `fn read_pipe(handle: isize, destination: []u8) usize!io.IoErr`: Reads what is available from a pipe's input end into destination, waiting for data only on a blocking end.
@@ -2979,10 +2938,9 @@ Layer: std
 
 Layer: std
 
-- `struct Thread { handle: usize, entry: fn(rawptr) isize, context: rawptr, joined: bool }`
-- `fn join(thread: *Thread) !io.IoErr`: Waits for the thread.
-- `struct Thread { native: *threading.Thread }`: macOS: std/thread's threads are pthreads from libSystem, so these are those, with the 16 KiB minimum stack.
+- `struct Thread { handle: rawptr, entry: fn(rawptr) isize, context: rawptr, joined: bool }`: One shape on Linux and macOS.
 - `fn spawn<C>(arena: *mem.Arena, stack_size: usize, entry: fn(*C) isize, context: *C) *Thread!io.IoErr`: The system owns the stack;
+- `fn join(thread: *Thread) !io.IoErr`: Waits for the thread.
 - `fn spawner() threading.Spawner`: A std/thread Spawner that starts these threads, for servers and pools.
 
 ## std/time
@@ -3003,10 +2961,12 @@ Layer: std
 - `fn elapsed(start, end: Instant) i64`: Nanoseconds from start to end;
 - `fn monotonic_now() Instant`: The clocks.
 - `fn realtime_now() Instant`
+- `fn monotonic_milliseconds() i64`: The monotonic clock in whole milliseconds, for timestamps that are only compared or subtracted.
 - `fn sleep(duration: i64)`: Sleeps at least duration nanoseconds;
 - `fn deadline_after(duration: i64) Deadline`: The deadline duration from now.
 - `fn deadline_expired(deadline: *const Deadline) bool`
 - `fn deadline_remaining(deadline: *const Deadline) i64`: Nanoseconds left before deadline;
+- `fn deadline_remaining_milliseconds(deadline: *const Deadline) i32`: Milliseconds left before deadline, rounded up so a wait given them cannot end before it, and at most 2147483647;
 - `fn valid(value: *const DateTime) bool`
 - `fn parse_iso8601(input: []const u8) DateTime!parse.ParseErr`: Parses YYYY-MM-DDTHH:MM:SSZ.
 - `fn format_iso8601(arena: *mem.Arena, value: *const DateTime) []u8`: value as YYYY-MM-DDTHH:MM:SSZ in arena, or "" when value is not a valid date in years 0 through 9999.

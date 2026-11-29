@@ -1,21 +1,22 @@
 #target(kernel: darwin)
+#link("System")
+// macOS: pthreads from libSystem, with ARM64's 16 KiB pages.
 
-// macOS: std/thread's threads are pthreads from libSystem, so these are
-// those, with the 16 KiB minimum stack.
-pub struct Thread { native: *threading.Thread }
+const PageSize: usize = 16384
 
-fn spawn_untyped(arena: *mem.Arena, stack_size: usize, entry: fn(rawptr) isize, context: rawptr) *Thread!io.IoErr {
-  if stack_size < MinimumStack || entry == nil { fail .InvalidInput }
-  mark := mem.arena_mark(arena)
-  thread := mem.push<Thread>(arena)
-  thread.native = threading.spawn_with_size(arena, stack_size, #cast(fn(*u8) isize, entry), #cast(*u8, context)) catch err {
-    mem.arena_rewind(arena, mark)
-    fail err
-  }
-  return thread
+// pthread calls return a positive errno.
+fn native_err(error: i32) io.IoErr {
+  return io.darwin_err(0 - #cast(isize, error))
 }
 
-// Waits for the thread. A joined Thread joins again as a no-op.
-pub fn join(thread: *Thread) !io.IoErr {
-  try threading.join(thread.native)
+fn block_signals() u64 {
+  return 0
+}
+fn restore_signals(_previous: u64) {}
+
+// Debug programs give each thread a stack for fault reports, as std/thread's
+// threads do here; release programs return at once.
+extern fn trace_thread "dyn_trace_thread"()
+fn thread_started() {
+  trace_thread()
 }

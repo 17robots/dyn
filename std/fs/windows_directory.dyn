@@ -63,11 +63,21 @@ fn native_directory_next(directory: *Directory, entry: *DirectoryEntry) isize {
       count += 1
       index += 2
     }
+    // WTF-8: an unpaired surrogate, which NTFS allows in a name, keeps its
+    // three-byte form, so every name lists whole and distinct. 260 units
+    // take at most 780 bytes; storage holds at least 1040.
     position: usize = 0
     for position < count {
       decoded := utf16.decode(units[..count], position)
-      if !decoded.valid || used + 4 > directory.storage.len { break }
-      used += utf8.encode(directory.storage[used..], decoded.codepoint)
+      if decoded.valid {
+        used += utf8.encode(directory.storage[used..], decoded.codepoint)
+      } else {
+        lone := units[position]
+        directory.storage[used] = #cast(u8, 224 | (lone >> 12))
+        directory.storage[used + 1] = #cast(u8, 128 | ((lone >> 6) & 63))
+        directory.storage[used + 2] = #cast(u8, 128 | (lone & 63))
+        used += 3
+      }
       position += decoded.width
     }
     name := directory.storage[..used]

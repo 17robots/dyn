@@ -191,9 +191,8 @@ def wasi():
         obj.imported('wasi_' + name, params, [I32], 'wasi_snapshot_preview1', name)
     for suffix in ('write', 'read'):
         obj.function('dyn_wasi_' + suffix, [I32]*4, [I32], [('get', '__stack_pointer'), const(16), b'\x6b', setlocal(4), local(4), ('set', '__stack_pointer'), local(4), local(1), b'\x36\x02\x00', local(4), local(2), b'\x36\x02\x04', local(0), local(4), const(1), local(3), ('call', 'wasi_fd_' + suffix), setlocal(5), local(4), const(16), b'\x6a', ('set', '__stack_pointer'), local(5)], [I32]*2)
-    for suffix, target, params in [('close', 'fd_close', [I32]), ('args_sizes', 'args_sizes_get', [I32]*2), ('args', 'args_get', [I32]*2), ('random', 'random_get', [I32]*2), ('clock', 'clock_time_get', [I32,I64,I32]), ('time_clock', 'clock_time_get', [I32,I64,I32])]:
-        name = 'dyn_time_wasi_clock' if suffix == 'time_clock' else 'dyn_wasi_' + suffix
-        obj.function(name, params, [I32], [*[local(i) for i in range(len(params))], ('call', 'wasi_' + target)])
+    for suffix, target, params in [('close', 'fd_close', [I32]), ('args_sizes', 'args_sizes_get', [I32]*2), ('args', 'args_get', [I32]*2), ('random', 'random_get', [I32]*2), ('clock', 'clock_time_get', [I32,I64,I32])]:
+        obj.function('dyn_wasi_' + suffix, params, [I32], [*[local(i) for i in range(len(params))], ('call', 'wasi_' + target)])
     obj.function('dyn_wasi_open_read', [I32]*4, [I32], [local(0), const(0), local(1), local(2), const(0), const64(2), const64(0), const(0), local(3), ('call', 'wasi_path_open')])
     return obj
 

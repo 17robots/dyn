@@ -24,7 +24,7 @@ fn check_size(_size: Size) !io.IoErr {}
 // Never retry a failed close: the descriptor may already be reused.
 fn close_raw(descriptor: isize) {
   if descriptor >= 0 {
-    unix.close_descriptor(descriptor) catch {}
+    unix.close_descriptor(descriptor)
   }
 }
 

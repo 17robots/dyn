@@ -107,12 +107,6 @@ _dyn_time_clock:
 .global _dyn_time_sleep
 _dyn_time_sleep:
     jmp _nanosleep
-.global _dyn_sync_error
-_dyn_sync_error:
-    jmp ___error
-.global _dyn_time_error
-_dyn_time_error:
-    jmp ___error
 .global _dyn_arguments_count
 _dyn_arguments_count:
     jmp __NSGetArgc

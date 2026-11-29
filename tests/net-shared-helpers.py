@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """The helpers std/net modules share: HPACK prefixed integers and strings,
 WebSocket frame heads, url.percent_decode_to, file URI escapes, the io.Writer
-HTML escaper, and the epoll event codec."""
+HTML escaper, and std/event's readiness bits, which are net's poll bits."""
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -123,21 +122,19 @@ pub fn main() {
 }
 '''
 
-LINUX = r'''use net "std/net"
+EVENT = r'''use net "std/net"
+use event "std/event"
 use io "std/io"
 pub fn main() {
-  value := net.event(net.EventReadable | net.EventHangup, 0x0102030405060708)
-  if net.event_events(&value) != 17 || net.event_data(&value) != 0x0102030405060708 { io.println("FAIL event codec") }
-  if net.EventReadable != 1 || net.EventWritable != 4 || net.EventError != 8 || net.EventHangup != 16 { io.println("FAIL event bits") }
+  if event.Readable != 1 || event.Writable != 4 || event.Error != 8 || event.Hangup != 16 { io.println("FAIL event bits") }
+  if event.Readable != #cast(u32, net.PollReadable) || event.Hangup != #cast(u32, net.PollHangup) { io.println("FAIL poll bits") }
   io.println("ok")
 }
 '''
 
 with tempfile.TemporaryDirectory(prefix='dyn-net-helpers-') as temporary:
     work = Path(temporary)
-    programs = [('helpers', SOURCE)]
-    if sys.platform == 'linux':
-        programs.append(('epoll', LINUX))
+    programs = [('helpers', SOURCE), ('event', EVENT)]
     for name, source in programs:
         directory = work / name
         directory.mkdir()

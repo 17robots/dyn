@@ -142,7 +142,6 @@ std std/os/macos
 std std/os/macos/sys
 std std/os/unix
 std std/os/wasi
-std std/os/wasi/raw
 std std/os/windows
 std std/process
 std std/process/pty

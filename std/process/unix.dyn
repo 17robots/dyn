@@ -9,7 +9,7 @@ use unix "std/os/unix"
 const PathListSeparator: u8 = 58
 const DirectorySeparator: u8 = 47
 const WindowsPaths: bool = false
-// pipe's input end does not block.
+// capture's pipes do not block at the read end.
 const PipeNonblocking: bool = true
 
 fn spawn_native(arena: *mem.Arena, path: []const u8, arguments: [][]const u8, configuration: Options) Child!io.IoErr {
@@ -67,7 +67,7 @@ fn forget_native(_child: *Child) {
 }
 fn close_native(handle: isize) {
   // Never retry a failed close: the descriptor may already be reused.
-  unix.close_descriptor(handle) catch {}
+  unix.close_descriptor(handle)
 }
 fn duplicate_native(value: isize) isize!io.IoErr {
   return try unix.duplicate_above(value, 3)
@@ -84,8 +84,7 @@ fn read_native(handle: isize, destination: []u8) Read!io.IoErr {
   return Read{ count: count, ended: file.ended }
 }
 fn milliseconds_native() u64 {
-  now := time.monotonic_now()
-  return #cast(u64, now.seconds) * 1000 + #cast(u64, (now.nanoseconds / 1000000))
+  return #cast(u64, time.monotonic_milliseconds())
 }
 fn sleep_native() {
   time.sleep(time.Millisecond)
