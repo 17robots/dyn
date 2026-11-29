@@ -155,7 +155,7 @@ fn count_write(data: rawptr, source: []const u8) usize!io.IoErr {
 }
 
 // Formats into arena using the io.print template language: {} inserts a value,
-// {{ and }} write literal braces. Allocates exactly the formatted length.
+// {x} an integer in hexadecimal, {{ and }} write literal braces. Allocates exactly the formatted length.
 // Panics on a bad template or argument count.
 pub fn format_arguments(arena: *memory.Arena, template: []const u8, arguments: []const any) []u8 {
   size: usize = 0

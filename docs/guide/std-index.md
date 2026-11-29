@@ -1294,11 +1294,12 @@ needs an operating system.
 - `fn write_u64_hex(state: *Buffer, value: u64)`: value in lowercase hexadecimal, no prefix: "0" for zero, "1f40" for 8000.
 - `fn write_value(state: *Buffer, value: any)`: One value, as print would insert it;
 - `fn write_values(state: *Buffer, values: ...any)`: Each value in turn, as print would insert it;
-- `fn print(state: *Buffer, template: []const u8, arguments: ...any)`: Formats template into the buffer: {} inserts the next argument, {{ and }} write braces.
+- `fn print(state: *Buffer, template: []const u8, arguments: ...any)`: Formats template into the buffer: {} inserts the next argument, {x} the next integer in lowercase hexadecimal, {{ and }} write braces.
 - `fn print_arguments(state: *Buffer, template: []const u8, arguments: []const any)`
-- `enum PieceKind { Text, Hole, Stray }`: What a template piece is: Text to write as is, a Hole ({}) for the next argument, or a Stray lone brace, written as is though the template ...
+- `enum PieceKind { Text, Hole, Stray, Hex }`: What a template piece is: Text to write as is, a Hole ({}) for the next argument, a Stray lone brace, written as is though the template ...
 - `struct Piece { text: []const u8, end: usize, kind: PieceKind }`: A piece of a print template, from template_piece.
 - `fn template_piece(template: []const u8, at: usize) Piece`: The piece of template that starts at at, which must be below template.len.
+- `fn write_hex(state: *Buffer, value: any)`: value, an integer, as {x} writes it: lowercase hexadecimal at its width.
 - `fn f64_shortest(arena: *mem.Arena, value: f64) []u8`: The shortest round-trip text of value in arena storage;
 
 ## heap/font
@@ -1536,7 +1537,7 @@ needs an operating system.
 - `fn split(arena: *memory.Arena, source: []const u8, separator: []const u8) [][]const u8`: Splits source on separator.
 - `fn replace(arena: *memory.Arena, source: []const u8, needle: []const u8, replacement: []const u8) []u8`: A copy of source with every needle replaced.
 - `fn glob_match(pattern: []const u8, text: []const u8) bool`: Byte wildcard matching: * matches any sequence, ? one byte, backslash escapes.
-- `fn format_arguments(arena: *memory.Arena, template: []const u8, arguments: []const any) []u8`: Formats into arena using the io.print template language: {} inserts a value, {{ and }} write literal braces.
+- `fn format_arguments(arena: *memory.Arena, template: []const u8, arguments: []const any) []u8`: Formats into arena using the io.print template language: {} inserts a value, {x} an integer in hexadecimal, {{ and }} write literal braces.
 - `fn format(arena: *memory.Arena, template: []const u8, arguments: ...any) []u8`
 - `struct ListNode { next: *ListNode, value: []const u8, }`: Singly linked list of string views whose nodes live in an arena.
 - `struct List { first: *ListNode, last: *ListNode, count: usize, total: usize, }`

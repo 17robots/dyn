@@ -125,7 +125,8 @@ fn print_value(writer: Writer, value: any) !IoErr {
 }
 
 // print_arguments is the non-variadic entry point used by forwarding wrappers.
-// The format language is intentionally small: {} inserts a value; {{ and }}
+// The format language is intentionally small: {} inserts a value, {x} an
+// integer in lowercase hexadecimal (no prefix: write "0x{x}"); {{ and }}
 // write literal braces. dyn vet checks a literal template's {} count. A
 // template made at run time that does not match its arguments still prints:
 // a {} with no argument prints {?}, a lone brace prints as itself, and each
@@ -138,11 +139,23 @@ pub fn print_arguments(writer: Writer, template: []const u8, arguments: []const 
   for at < template.len {
     piece := format.template_piece(template, at)
     at = piece.end
-    if piece.kind != format.PieceKind.Hole {
+    if piece.kind != format.PieceKind.Hole && piece.kind != format.PieceKind.Hex {
       mismatch = mismatch || piece.kind == format.PieceKind.Stray
       try write(writer, piece.text)
     } else if argument_index < arguments.len {
-      try print_value(writer, arguments[argument_index])
+      if piece.kind == format.PieceKind.Hex {
+        small: [24]u8
+        rendered := format.buffer(small[..])
+        format.write_hex(&rendered, arguments[argument_index])
+        if rendered.broken {
+          mismatch = true
+          try write(writer, "{?}")
+        } else {
+          try write(writer, rendered.data[..rendered.length])
+        }
+      } else {
+        try print_value(writer, arguments[argument_index])
+      }
       argument_index += 1
     } else {
       mismatch = true

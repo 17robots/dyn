@@ -175,6 +175,7 @@ static const char *const guide_page_0[] = {
     "| `malloc`, `Box::new`, `allocator.create` | `mem.push<T>(arena)` |\n",
     "| `Vec<T>`, `ArrayList(T)`, `append` | `items: array.Array<T>`, `array.init(&items, arena)`, `array.push` (`heap/container/array`) |\n",
     "| `fmt.Printf(\"%d\", n)`, `println!(\"{}\", n)` | `io.println(\"{}\", n)` |\n",
+    "| `printf(\"%#lx\", n)`, `println!(\"{:#x}\", n)` | `io.println(\"0x{x}\", n)` |\n",
     "| `import \"fmt\"`, `@import(\"std\")` | `use \"heap/fmt\"` |\n",
     0,
 };

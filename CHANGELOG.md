@@ -66,6 +66,11 @@ servers so they pick up the new `dyn`.
   defines the word weakly with the old default; a start file may define it.
   New `core/embedded/stack` (`bottom`, `set_bottom`, `Headroom`). The check
   is one instruction shorter.
+- Print templates take `{x}`: the next argument, an integer, in lowercase
+  hexadecimal at its width with no prefix (`io.println("0x{x}", address)`;
+  `-1` as `i8` is `ff`). A non-integer prints `{?}` and the print fails
+  with `InvalidInput`, as a missing argument does. `fmt.write_hex` writes
+  one value. `dyn vet` counts `{x}` with `{}`.
 - `#typeof` on an `any` now also finds the element type of a boxed slice or
   pointer field. A reflective reader filling a `[]Route` field can reach
   `Route`'s `TypeInfo`; before, it got an empty `Invalid` one.

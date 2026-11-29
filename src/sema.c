@@ -1782,9 +1782,12 @@ static void vet_format_template(const DynAstProgram *a, const DynAstFn *callee, 
     braces = true;
     unsigned char next = i + 1 < text->length ? text->data[i + 1] : 0;
     if (c == '{' && next == '}') ++holes;
-    else if (next != c) {
+    else if (c == '{' && next == 'x' && i + 2 < text->length && text->data[i + 2] == '}') {
+      ++holes;
+      ++i;
+    } else if (next != c) {
       sema_vet_note(s, a->expressions[template].span, false,
-                    c == '{' ? "format template: only {} inserts a value; write {{ for a literal brace"
+                    c == '{' ? "format template: only {} and {x} insert a value; write {{ for a literal brace"
                              : "format template: write }} for a literal brace");
       return;
     }

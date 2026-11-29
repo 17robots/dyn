@@ -495,8 +495,8 @@ pub fn write_values(state: *Buffer, values: ...any) {
   _ = put_arguments(state, values)
 }
 
-// Formats template into the buffer: {} inserts the next argument, {{ and }}
-// write braces. A literal template is checked by the compiler; a run-time
+// Formats template into the buffer: {} inserts the next argument, {x} the
+// next integer in lowercase hexadecimal, {{ and }} write braces. A literal template is checked by the compiler; a run-time
 // template that does not match prints {?} for a missing value and {+value}
 // for an extra one, as io.print does. Sticky like the other writes.
 pub fn print(state: *Buffer, template: []const u8, arguments: ...any) {
@@ -512,10 +512,14 @@ pub fn print_arguments(state: *Buffer, template: []const u8, arguments: []const 
   for ok && at < template.len {
     piece := template_piece(template, at)
     at = piece.end
-    if piece.kind != PieceKind.Hole {
+    if piece.kind != PieceKind.Hole && piece.kind != PieceKind.Hex {
       ok = put(state, piece.text)
     } else if next_argument < arguments.len {
-      ok = put_value(state, arguments[next_argument])
+      if piece.kind == PieceKind.Hex {
+        ok = put_hex_value(state, arguments[next_argument])
+      } else {
+        ok = put_value(state, arguments[next_argument])
+      }
       next_argument += 1
     } else {
       ok = put(state, "{?}")
@@ -532,9 +536,10 @@ pub fn print_arguments(state: *Buffer, template: []const u8, arguments: []const 
 }
 
 // What a template piece is: Text to write as is, a Hole ({}) for the next
-// argument, or a Stray lone brace, written as is though the template
-// language has no meaning for it.
-pub enum PieceKind { Text, Hole, Stray }
+// argument, a Stray lone brace, written as is though the template language
+// has no meaning for it, or a Hex hole ({x}): the next argument, an integer,
+// in lowercase hexadecimal.
+pub enum PieceKind { Text, Hole, Stray, Hex }
 
 // A piece of a print template, from template_piece. text is what to write
 // for Text and Stray: a run of literal text, or one brace for {{, }} or a
@@ -543,7 +548,8 @@ pub struct Piece { text: []const u8, end: usize, kind: PieceKind }
 
 // The piece of template that starts at at, which must be below
 // template.len. Every print function in fmt and heap/io walks its template
-// with this: {} takes the next argument, {{ and }} are literal braces.
+// with this: {} takes the next argument, {x} takes it in hexadecimal, and
+// {{ and }} are literal braces.
 pub fn template_piece(template: []const u8, at: usize) Piece {
   end := at
   for end < template.len && template[end] != '{' && template[end] != '}' {
@@ -556,6 +562,9 @@ pub fn template_piece(template: []const u8, at: usize) Piece {
     following = template[at + 1]
   }
   if byte == '{' && following == '}' { return Piece{ text: template[at..at], end: at + 2, kind: .Hole } }
+  if byte == '{' && following == 'x' && at + 2 < template.len && template[at + 2] == '}' {
+    return Piece{ text: template[at..at], end: at + 3, kind: .Hex }
+  }
   if following == byte { return Piece{ text: template[at..at + 1], end: at + 2 } }
   return Piece{ text: template[at..at + 1], end: at + 1, kind: .Stray }
 }
@@ -597,6 +606,49 @@ fn put_reflected(state: *Buffer, value: any) bool {
     if variant.value == tag { return put(state, variant.name) }
   }
   return put_u64(state, tag)
+}
+
+// An integer's bits at its width in lowercase hexadecimal, no prefix:
+// {x} of 255u8 is "ff", of -1i8 also "ff", of 0x1f40u64 "1f40". Anything
+// else has no hexadecimal form and fails, as a {} without text form does.
+fn put_hex(state: *Buffer, value: any) bool {
+  bits: u64 = 0
+  case value {
+    u8(item) => { bits = item }
+    u16(item) => { bits = item }
+    u32(item) => { bits = item }
+    u64(item) => { bits = item }
+    usize(item) => { bits = item }
+    i8(item) => { bits = #cast(u64, #bitcast(u8, item)) }
+    i16(item) => { bits = #cast(u64, #bitcast(u16, item)) }
+    i32(item) => { bits = #cast(u64, #bitcast(u32, item)) }
+    i64(item) => { bits = #bitcast(u64, item) }
+    isize(item) => { bits = #cast(u64, #bitcast(usize, item)) }
+    _ => { return false }
+  }
+  start := state.length
+  write_u64_hex(state, bits)
+  if stopped(state) {
+    state.length = start
+    return false
+  }
+  return true
+}
+
+// A {x} argument: its hexadecimal form, or {?} when it is not an integer.
+fn put_hex_value(state: *Buffer, value: any) bool {
+  start := state.length
+  if put_hex(state, value) { return true }
+  state.length = start
+  return !stopped(state) && put(state, "{?}")
+}
+
+// value, an integer, as {x} writes it: lowercase hexadecimal at its width.
+// A value of another type fails the write.
+pub fn write_hex(state: *Buffer, value: any) {
+  if !put_hex(state, value) {
+    _ = full(state)
+  }
 }
 
 fn put_value(state: *Buffer, value: any) bool {
