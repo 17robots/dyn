@@ -77,6 +77,9 @@ servers so they pick up the new `dyn`.
   loop is vectorized; and `#target(float: none)` selects scalar versions of
   the x86_64 SSE routines. Only what `main`, `export fn` and initializers
   reach is kept, even with `--emit-object`.
+- Docs: the bare-metal guide has a "Writing a kernel" section: `export fn`
+  entry points, boot data in `.data`, and the x86_64 guarantee that
+  generated code never uses a red zone (now tested).
 - `#typeof` on an `any` now also finds the element type of a boxed slice or
   pointer field. A reflective reader filling a `[]Route` field can reach
   `Route`'s `TypeInfo`; before, it got an empty `Invalid` one.

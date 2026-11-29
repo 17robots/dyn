@@ -141,6 +141,35 @@ Measured on the evaluation kernels (QEMU `-icount`, instructions per access
 over an empty loop, release): `mmio.load_u32` 5 on riscv64 (30 before, as a
 runtime call) and 2 on x86_64 (18); `mmio.store_u32` 2 (28) and 1 (16).
 
+## Writing a kernel
+
+A kernel builds its object with `--emit-object --no-link` and links it with
+its own start file and linker script. What the compiler guarantees for that:
+
+- **Entry points by name.** `export fn trap "kernel_trap"(frame: *TrapFrame)`
+  gives a trap vector, an interrupt stub or a second hart's start code a
+  fixed symbol to call (see the FFI guide). Pin the frame layout the
+  assembly shares with `#assert(#offsetof(TrapFrame, sepc) == 256)`.
+- **Data the loader reads.** A mutable global with a constant initializer
+  is in `.data` with its value before any code runs, so boot-protocol
+  requests (Limine) and tables can be plain Dyn globals. Place them with the
+  linker script by input section; Dyn has no per-global section attribute.
+- **No red zone on x86_64.** Generated code never stores below `rsp`: every
+  frame slot is above `rsp` after the prologue's adjustment, in debug and
+  release. An interrupt or exception taken on the same stack in ring 0
+  cannot overwrite live data, so kernels need no `-mno-red-zone`
+  equivalent. Generated x86_64 code uses only PC-relative and GOT
+  relocations, so it links at `0xffffffff80000000` without a code model
+  option, and has no stack probes.
+- **Device registers and the FPU.** `core/embedded/mmio` and
+  `#volatile_load`/`#volatile_store` (above) for devices, `--no-float`
+  (below) to keep the FPU off, and `core/embedded/stack` to move the RISC-V
+  stack limit when switching stacks.
+
+`projects/kernel-eval-v2` beside the compiler checkout has a riscv64
+supervisor kernel on OpenSBI and an x86_64 kernel booted by Limine built
+this way.
+
 ## Code without floating point
 
 `dyn build app --no-float` is for code that runs with the FPU off: a kernel
