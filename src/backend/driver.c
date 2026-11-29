@@ -889,6 +889,75 @@ static bool atomic_tree_body(BackendContext *c, DynAtomicCall atomic, unsigned o
   }
   return !c->text.failed;
 }
+/* core/arch's instructions (dyn_insn_*), for this target: "riscv64" or
+   "x86_64" (System V argument registers), else NULL. */
+static const char *insn_arch(const BackendContext *c) {
+  if (c->rv64) return "riscv64";
+  if (!c->a64 && !c->rv32 && !c->t32 && !c->win64 && !c->winarm64) return "x86_64";
+  return NULL;
+}
+/* An instruction in place of the call, the arguments in their C ABI
+   registers (a0.. / rdi, rsi, rdx) and the result left in a0 / rax, as the
+   callee would. Only registers a call may change are changed. */
+static bool insn_body(BackendContext *ctx, DynInsn insn) {
+  if (ctx->rv64) {
+    const unsigned a0 = 10, a1 = 11;
+    switch (insn.kind) {
+    case DYN_INSN_RV_CSR_READ: word(ctx, 0x73u | a0 << 7 | 2u << 12 | insn.number << 20); return true;      /* csrr a0, csr */
+    case DYN_INSN_RV_CSR_WRITE: word(ctx, 0x73u | 1u << 12 | a0 << 15 | insn.number << 20); return true;    /* csrw csr, a0 */
+    case DYN_INSN_RV_CSR_SET: word(ctx, 0x73u | 2u << 12 | a0 << 15 | insn.number << 20); return true;      /* csrs csr, a0 */
+    case DYN_INSN_RV_CSR_CLEAR: word(ctx, 0x73u | 3u << 12 | a0 << 15 | insn.number << 20); return true;    /* csrc csr, a0 */
+    case DYN_INSN_RV_CSR_SWAP: word(ctx, 0x73u | a0 << 7 | 1u << 12 | a0 << 15 | insn.number << 20); return true; /* csrrw a0, csr, a0 */
+    case DYN_INSN_RV_SFENCE_VMA: word(ctx, 0x12000073u); return true;
+    case DYN_INSN_RV_SFENCE_VMA_ADDRESS: word(ctx, 0x12000073u | a0 << 15); return true;
+    case DYN_INSN_RV_SFENCE_VMA_ASID: word(ctx, 0x12000073u | a0 << 20); return true;
+    case DYN_INSN_RV_SFENCE_VMA_BOTH: word(ctx, 0x12000073u | a0 << 15 | a1 << 20); return true;
+    case DYN_INSN_RV_FENCE: word(ctx, 0x0ff0000fu); return true;   /* fence iorw, iorw */
+    case DYN_INSN_RV_FENCE_I: word(ctx, 0x0000100fu); return true;
+    case DYN_INSN_RV_WFI: word(ctx, 0x10500073u); return true;
+    case DYN_INSN_RV_ECALL: word(ctx, 0x00000073u); return true;   /* SBI: a0-a5, a6 FID, a7 EID; a0 error, a1 value */
+    case DYN_INSN_RV_EBREAK: word(ctx, 0x00100073u); return true;
+    case DYN_INSN_RV_SWITCH_STACK:
+      /* mv sp, a0; li s0, 0; jalr a1; ebreak: next never returns. */
+      word(ctx, 0x00050113u); word(ctx, 0x00000413u); word(ctx, 0x000580e7u); word(ctx, 0x00100073u);
+      return true;
+    default: return false;
+    }
+  }
+  switch (insn.kind) {
+  case DYN_INSN_X86_IN8: CODE(0x89, 0xfa, 0xec, 0x0f, 0xb6, 0xc0); return true;         /* mov edx, edi; in al, dx; movzx eax, al */
+  case DYN_INSN_X86_IN16: CODE(0x89, 0xfa, 0x66, 0xed, 0x0f, 0xb7, 0xc0); return true;  /* in ax, dx; movzx eax, ax */
+  case DYN_INSN_X86_IN32: CODE(0x89, 0xfa, 0xed); return true;                          /* in eax, dx */
+  case DYN_INSN_X86_OUT8: CODE(0x89, 0xfa, 0x89, 0xf0, 0xee); return true;              /* mov edx, edi; mov eax, esi; out dx, al */
+  case DYN_INSN_X86_OUT16: CODE(0x89, 0xfa, 0x89, 0xf0, 0x66, 0xef); return true;
+  case DYN_INSN_X86_OUT32: CODE(0x89, 0xfa, 0x89, 0xf0, 0xef); return true;
+  case DYN_INSN_X86_READ_CR: CODE(0x0f, 0x20, 0xc0 | insn.number << 3); return true;   /* mov rax, crN */
+  case DYN_INSN_X86_WRITE_CR: CODE(0x0f, 0x22, 0xc7 | insn.number << 3); return true;  /* mov crN, rdi */
+  case DYN_INSN_X86_RDMSR: CODE(0x89, 0xf9, 0x0f, 0x32, 0x48, 0xc1, 0xe2, 0x20, 0x48, 0x09, 0xd0); return true; /* mov ecx, edi; rdmsr; shl rdx, 32; or rax, rdx */
+  case DYN_INSN_X86_WRMSR: CODE(0x89, 0xf9, 0x89, 0xf0, 0x48, 0x89, 0xf2, 0x48, 0xc1, 0xea, 0x20, 0x0f, 0x30); return true; /* ecx, eax, rdx >> 32; wrmsr */
+  case DYN_INSN_X86_LGDT: CODE(0x0f, 0x01, 0x17); return true;     /* lgdt [rdi] */
+  case DYN_INSN_X86_LIDT: CODE(0x0f, 0x01, 0x1f); return true;     /* lidt [rdi] */
+  case DYN_INSN_X86_LTR: CODE(0x0f, 0x00, 0xdf); return true;      /* ltr di */
+  case DYN_INSN_X86_CLI: CODE(0xfa); return true;
+  case DYN_INSN_X86_STI: CODE(0xfb); return true;
+  case DYN_INSN_X86_HLT: CODE(0xf4); return true;
+  case DYN_INSN_X86_STI_HLT: CODE(0xfb, 0xf4); return true;        /* the interrupt shadow: no interrupt between them */
+  case DYN_INSN_X86_INVLPG: CODE(0x0f, 0x01, 0x3f); return true;   /* invlpg [rdi] */
+  case DYN_INSN_X86_RDTSC: CODE(0x0f, 0x31, 0x48, 0xc1, 0xe2, 0x20, 0x48, 0x09, 0xd0); return true;
+  case DYN_INSN_X86_CPUID:
+    /* cpuid(leaf, subleaf, out *[4]u32): rbx is callee-saved, kept in r9. */
+    CODE(0x49, 0x89, 0xd0, 0x49, 0x89, 0xd9, 0x89, 0xf8, 0x89, 0xf1, 0x0f, 0xa2);
+    CODE(0x41, 0x89, 0x00, 0x41, 0x89, 0x58, 0x04, 0x41, 0x89, 0x48, 0x08, 0x41, 0x89, 0x50, 0x0c, 0x4c, 0x89, 0xcb);
+    return true;
+  case DYN_INSN_X86_PAUSE: CODE(0xf3, 0x90); return true;
+  case DYN_INSN_X86_SWAPGS: CODE(0x0f, 0x01, 0xf8); return true;
+  case DYN_INSN_X86_FLAGS: CODE(0x9c, 0x58); return true;          /* pushfq; pop rax */
+  case DYN_INSN_X86_READ_CS: CODE(0x8c, 0xc8, 0x0f, 0xb7, 0xc0); return true; /* mov eax, cs; movzx eax, ax */
+  case DYN_INSN_X86_INT3: CODE(0xcc); return true;
+  case DYN_INSN_X86_SWITCH_STACK: CODE(0x48, 0x89, 0xfc, 0x31, 0xed, 0xff, 0xd6, 0x0f, 0x0b); return true; /* mov rsp, rdi; xor ebp, ebp; call rsi; ud2 */
+  default: return false;
+  }
+}
 /* The object-file symbol: the link name of an extern or export fn, else
    the module path form, heap.io.println (ir.h DynIrFunction.symbol). */
 static const char *function_name(const DynIrFunction *f) {
@@ -2006,13 +2075,16 @@ static bool call_with(BackendContext *ctx, const DynIrProgram *ir, const DynIrFu
   if (variadic && !ctx->a64 && !ctx->rv64 && !ctx->rv32 && !ctx->t32 && !ctx->win64) { byte(ctx,0xb8); word(ctx,fp); } /* SysV vector register count in AL. */
   if (indirect) isa_call_stack(ctx, reserved+argument_count*slot);
   else {
-    /* core/sync/atomic's operations run in place of the call. */
+    /* core/sync/atomic's operations and core/arch's instructions run in
+       place of the call. */
+    DynInsn insn=dyn_insn_call(ir,callee,insn_arch(ctx));
     DynAtomicCall atomic=dyn_atomic_call(ir,callee);
     uint64_t order=0;
     bool known=atomic.op!=DYN_ATOMIC_NONE && e->item_count &&
                ir->items[e->item_start+e->item_count-1].expression<ir->expression_count &&
                constant_bits(ctx,ir,&ir->expressions[ir->items[e->item_start+e->item_count-1].expression],&order,0);
-    if (atomic.op==DYN_ATOMIC_NONE || !atomic_tree_body(ctx,atomic,dyn_atomic_order(atomic.op,known,order)))
+    if (insn.kind!=DYN_INSN_NONE) { if (!insn_body(ctx,insn)) ctx->text.failed=true; }
+    else if (atomic.op==DYN_ATOMIC_NONE || !atomic_tree_body(ctx,atomic,dyn_atomic_order(atomic.op,known,order)))
       isa_call_symbol(ctx, ctx->function_symbols[e->integer]);
   }
   isa_release(ctx, (pushed + indirect) * slot + reserved);
@@ -3756,7 +3828,8 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
   /* Runtime functions emitted in place get no symbol: nothing calls them. */
   for (size_t i=0;i<ir->function_count;++i) {
     DynAtomicCall atomic=dyn_atomic_call(ir,&ir->functions[i]);
-    if ((atomic.op!=DYN_ATOMIC_NONE && !((ctx->rv32||ctx->t32) && atomic.bits==64)) || io_fence_word(ctx,&ir->functions[i]))
+    if ((atomic.op!=DYN_ATOMIC_NONE && !((ctx->rv32||ctx->t32) && atomic.bits==64)) || io_fence_word(ctx,&ir->functions[i]) ||
+        dyn_insn_call(ir,&ir->functions[i],insn_arch(ctx)).kind!=DYN_INSN_NONE)
       ctx->function_live[i]=false;
   }
   if (ctx->no_float && !no_float_check(ctx, source, ir)) { dyn_location_free(&locations); return false; }

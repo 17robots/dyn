@@ -1,0 +1,23 @@
+#target(arch: riscv64, kernel: none)
+// core/arch/riscv64 in machine mode on QEMU virt (tests/core-arch.py).
+use "heap/io"
+use arch "core/arch/riscv64"
+
+fn main() {
+  arch.write_mscratch(0x1234)
+  old := arch.swap_mscratch(0x5678)
+  arch.set_mie(arch.InterruptMachineSoftware)
+  enabled := arch.read_mie() & arch.InterruptMachineSoftware
+  arch.clear_mie(arch.InterruptMachineSoftware)
+  before := arch.read_time()
+  arch.fence()
+  arch.fence_i()
+  arch.sfence_vma()
+  arch.sfence_vma_address(0x80000000)
+  arch.sfence_vma_asid(1)
+  arch.sfence_vma_address_asid(0x80000000, 1)
+  after := arch.read_time()
+  rv64 := (arch.read_misa() >> 62) == 2
+  io.println("hart {} scratch {x} {x} mie {} {} time {} rv64 {}", arch.read_mhartid(), old, arch.read_mscratch(),
+             enabled != 0, (arch.read_mie() & arch.InterruptMachineSoftware) == 0, after >= before, rv64)
+}

@@ -142,6 +142,14 @@ servers so they pick up the new `dyn`.
   for kernels under OpenSBI (`boards/qemu-virt-riscv64-sbi.dcf`, entered at
   `0x80200000`). The RISC-V start runtimes keep the boot hart id and
   devicetree address in `dyn_boot_hart` and `dyn_boot_dtb`.
+- New `core/arch/riscv64` and `core/arch/x86_64`: CPU instructions as
+  functions the compiler emits in place, in debug and release, with no call
+  (`dyn_insn_*` symbols, like the atomics): riscv64 CSR read/write/set/
+  clear/swap for the supervisor and machine CSRs, `rdtime`, `sfence.vma`,
+  `fence`, `fence.i`, `wfi`, `ebreak`; x86_64 port I/O, control registers,
+  MSRs, `lgdt`/`lidt`/`ltr`, `cli`/`sti`/`hlt`, `invlpg`, `rdtsc`, `cpuid`,
+  `pause`, `swapgs`; and `switch_stack` on both. Taking their address is an
+  error.
 
 ## 0.1.0-preview.50
 

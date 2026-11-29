@@ -6,6 +6,200 @@ Every public declaration in the standard library, grouped by module. Generated b
 module's path is its layer: core and heap build on every target, bare metal included; std
 needs an operating system.
 
+## core/arch/riscv64
+
+- `extern fn read_sstatus "dyn_insn_riscv64_csr_read_sstatus"() usize`
+- `extern fn write_sstatus "dyn_insn_riscv64_csr_write_sstatus"(value: usize)`
+- `extern fn set_sstatus "dyn_insn_riscv64_csr_set_sstatus"(mask: usize)`
+- `extern fn clear_sstatus "dyn_insn_riscv64_csr_clear_sstatus"(mask: usize)`
+- `extern fn swap_sstatus "dyn_insn_riscv64_csr_swap_sstatus"(value: usize) usize`
+- `extern fn read_sie "dyn_insn_riscv64_csr_read_sie"() usize`
+- `extern fn write_sie "dyn_insn_riscv64_csr_write_sie"(value: usize)`
+- `extern fn set_sie "dyn_insn_riscv64_csr_set_sie"(mask: usize)`
+- `extern fn clear_sie "dyn_insn_riscv64_csr_clear_sie"(mask: usize)`
+- `extern fn swap_sie "dyn_insn_riscv64_csr_swap_sie"(value: usize) usize`
+- `extern fn read_stvec "dyn_insn_riscv64_csr_read_stvec"() usize`
+- `extern fn write_stvec "dyn_insn_riscv64_csr_write_stvec"(value: usize)`
+- `extern fn set_stvec "dyn_insn_riscv64_csr_set_stvec"(mask: usize)`
+- `extern fn clear_stvec "dyn_insn_riscv64_csr_clear_stvec"(mask: usize)`
+- `extern fn swap_stvec "dyn_insn_riscv64_csr_swap_stvec"(value: usize) usize`
+- `extern fn read_scounteren "dyn_insn_riscv64_csr_read_scounteren"() usize`
+- `extern fn write_scounteren "dyn_insn_riscv64_csr_write_scounteren"(value: usize)`
+- `extern fn set_scounteren "dyn_insn_riscv64_csr_set_scounteren"(mask: usize)`
+- `extern fn clear_scounteren "dyn_insn_riscv64_csr_clear_scounteren"(mask: usize)`
+- `extern fn swap_scounteren "dyn_insn_riscv64_csr_swap_scounteren"(value: usize) usize`
+- `extern fn read_sscratch "dyn_insn_riscv64_csr_read_sscratch"() usize`
+- `extern fn write_sscratch "dyn_insn_riscv64_csr_write_sscratch"(value: usize)`
+- `extern fn set_sscratch "dyn_insn_riscv64_csr_set_sscratch"(mask: usize)`
+- `extern fn clear_sscratch "dyn_insn_riscv64_csr_clear_sscratch"(mask: usize)`
+- `extern fn swap_sscratch "dyn_insn_riscv64_csr_swap_sscratch"(value: usize) usize`
+- `extern fn read_sepc "dyn_insn_riscv64_csr_read_sepc"() usize`
+- `extern fn write_sepc "dyn_insn_riscv64_csr_write_sepc"(value: usize)`
+- `extern fn set_sepc "dyn_insn_riscv64_csr_set_sepc"(mask: usize)`
+- `extern fn clear_sepc "dyn_insn_riscv64_csr_clear_sepc"(mask: usize)`
+- `extern fn swap_sepc "dyn_insn_riscv64_csr_swap_sepc"(value: usize) usize`
+- `extern fn read_scause "dyn_insn_riscv64_csr_read_scause"() usize`
+- `extern fn write_scause "dyn_insn_riscv64_csr_write_scause"(value: usize)`
+- `extern fn set_scause "dyn_insn_riscv64_csr_set_scause"(mask: usize)`
+- `extern fn clear_scause "dyn_insn_riscv64_csr_clear_scause"(mask: usize)`
+- `extern fn swap_scause "dyn_insn_riscv64_csr_swap_scause"(value: usize) usize`
+- `extern fn read_stval "dyn_insn_riscv64_csr_read_stval"() usize`
+- `extern fn write_stval "dyn_insn_riscv64_csr_write_stval"(value: usize)`
+- `extern fn set_stval "dyn_insn_riscv64_csr_set_stval"(mask: usize)`
+- `extern fn clear_stval "dyn_insn_riscv64_csr_clear_stval"(mask: usize)`
+- `extern fn swap_stval "dyn_insn_riscv64_csr_swap_stval"(value: usize) usize`
+- `extern fn read_sip "dyn_insn_riscv64_csr_read_sip"() usize`
+- `extern fn write_sip "dyn_insn_riscv64_csr_write_sip"(value: usize)`
+- `extern fn set_sip "dyn_insn_riscv64_csr_set_sip"(mask: usize)`
+- `extern fn clear_sip "dyn_insn_riscv64_csr_clear_sip"(mask: usize)`
+- `extern fn swap_sip "dyn_insn_riscv64_csr_swap_sip"(value: usize) usize`
+- `extern fn read_satp "dyn_insn_riscv64_csr_read_satp"() usize`
+- `extern fn write_satp "dyn_insn_riscv64_csr_write_satp"(value: usize)`
+- `extern fn set_satp "dyn_insn_riscv64_csr_set_satp"(mask: usize)`
+- `extern fn clear_satp "dyn_insn_riscv64_csr_clear_satp"(mask: usize)`
+- `extern fn swap_satp "dyn_insn_riscv64_csr_swap_satp"(value: usize) usize`
+- `extern fn read_mstatus "dyn_insn_riscv64_csr_read_mstatus"() usize`
+- `extern fn write_mstatus "dyn_insn_riscv64_csr_write_mstatus"(value: usize)`
+- `extern fn set_mstatus "dyn_insn_riscv64_csr_set_mstatus"(mask: usize)`
+- `extern fn clear_mstatus "dyn_insn_riscv64_csr_clear_mstatus"(mask: usize)`
+- `extern fn swap_mstatus "dyn_insn_riscv64_csr_swap_mstatus"(value: usize) usize`
+- `extern fn read_misa "dyn_insn_riscv64_csr_read_misa"() usize`
+- `extern fn write_misa "dyn_insn_riscv64_csr_write_misa"(value: usize)`
+- `extern fn set_misa "dyn_insn_riscv64_csr_set_misa"(mask: usize)`
+- `extern fn clear_misa "dyn_insn_riscv64_csr_clear_misa"(mask: usize)`
+- `extern fn swap_misa "dyn_insn_riscv64_csr_swap_misa"(value: usize) usize`
+- `extern fn read_medeleg "dyn_insn_riscv64_csr_read_medeleg"() usize`
+- `extern fn write_medeleg "dyn_insn_riscv64_csr_write_medeleg"(value: usize)`
+- `extern fn set_medeleg "dyn_insn_riscv64_csr_set_medeleg"(mask: usize)`
+- `extern fn clear_medeleg "dyn_insn_riscv64_csr_clear_medeleg"(mask: usize)`
+- `extern fn swap_medeleg "dyn_insn_riscv64_csr_swap_medeleg"(value: usize) usize`
+- `extern fn read_mideleg "dyn_insn_riscv64_csr_read_mideleg"() usize`
+- `extern fn write_mideleg "dyn_insn_riscv64_csr_write_mideleg"(value: usize)`
+- `extern fn set_mideleg "dyn_insn_riscv64_csr_set_mideleg"(mask: usize)`
+- `extern fn clear_mideleg "dyn_insn_riscv64_csr_clear_mideleg"(mask: usize)`
+- `extern fn swap_mideleg "dyn_insn_riscv64_csr_swap_mideleg"(value: usize) usize`
+- `extern fn read_mie "dyn_insn_riscv64_csr_read_mie"() usize`
+- `extern fn write_mie "dyn_insn_riscv64_csr_write_mie"(value: usize)`
+- `extern fn set_mie "dyn_insn_riscv64_csr_set_mie"(mask: usize)`
+- `extern fn clear_mie "dyn_insn_riscv64_csr_clear_mie"(mask: usize)`
+- `extern fn swap_mie "dyn_insn_riscv64_csr_swap_mie"(value: usize) usize`
+- `extern fn read_mtvec "dyn_insn_riscv64_csr_read_mtvec"() usize`
+- `extern fn write_mtvec "dyn_insn_riscv64_csr_write_mtvec"(value: usize)`
+- `extern fn set_mtvec "dyn_insn_riscv64_csr_set_mtvec"(mask: usize)`
+- `extern fn clear_mtvec "dyn_insn_riscv64_csr_clear_mtvec"(mask: usize)`
+- `extern fn swap_mtvec "dyn_insn_riscv64_csr_swap_mtvec"(value: usize) usize`
+- `extern fn read_mcounteren "dyn_insn_riscv64_csr_read_mcounteren"() usize`
+- `extern fn write_mcounteren "dyn_insn_riscv64_csr_write_mcounteren"(value: usize)`
+- `extern fn set_mcounteren "dyn_insn_riscv64_csr_set_mcounteren"(mask: usize)`
+- `extern fn clear_mcounteren "dyn_insn_riscv64_csr_clear_mcounteren"(mask: usize)`
+- `extern fn swap_mcounteren "dyn_insn_riscv64_csr_swap_mcounteren"(value: usize) usize`
+- `extern fn read_mscratch "dyn_insn_riscv64_csr_read_mscratch"() usize`
+- `extern fn write_mscratch "dyn_insn_riscv64_csr_write_mscratch"(value: usize)`
+- `extern fn set_mscratch "dyn_insn_riscv64_csr_set_mscratch"(mask: usize)`
+- `extern fn clear_mscratch "dyn_insn_riscv64_csr_clear_mscratch"(mask: usize)`
+- `extern fn swap_mscratch "dyn_insn_riscv64_csr_swap_mscratch"(value: usize) usize`
+- `extern fn read_mepc "dyn_insn_riscv64_csr_read_mepc"() usize`
+- `extern fn write_mepc "dyn_insn_riscv64_csr_write_mepc"(value: usize)`
+- `extern fn set_mepc "dyn_insn_riscv64_csr_set_mepc"(mask: usize)`
+- `extern fn clear_mepc "dyn_insn_riscv64_csr_clear_mepc"(mask: usize)`
+- `extern fn swap_mepc "dyn_insn_riscv64_csr_swap_mepc"(value: usize) usize`
+- `extern fn read_mcause "dyn_insn_riscv64_csr_read_mcause"() usize`
+- `extern fn write_mcause "dyn_insn_riscv64_csr_write_mcause"(value: usize)`
+- `extern fn set_mcause "dyn_insn_riscv64_csr_set_mcause"(mask: usize)`
+- `extern fn clear_mcause "dyn_insn_riscv64_csr_clear_mcause"(mask: usize)`
+- `extern fn swap_mcause "dyn_insn_riscv64_csr_swap_mcause"(value: usize) usize`
+- `extern fn read_mtval "dyn_insn_riscv64_csr_read_mtval"() usize`
+- `extern fn write_mtval "dyn_insn_riscv64_csr_write_mtval"(value: usize)`
+- `extern fn set_mtval "dyn_insn_riscv64_csr_set_mtval"(mask: usize)`
+- `extern fn clear_mtval "dyn_insn_riscv64_csr_clear_mtval"(mask: usize)`
+- `extern fn swap_mtval "dyn_insn_riscv64_csr_swap_mtval"(value: usize) usize`
+- `extern fn read_mip "dyn_insn_riscv64_csr_read_mip"() usize`
+- `extern fn write_mip "dyn_insn_riscv64_csr_write_mip"(value: usize)`
+- `extern fn set_mip "dyn_insn_riscv64_csr_set_mip"(mask: usize)`
+- `extern fn clear_mip "dyn_insn_riscv64_csr_clear_mip"(mask: usize)`
+- `extern fn swap_mip "dyn_insn_riscv64_csr_swap_mip"(value: usize) usize`
+- `extern fn read_pmpcfg0 "dyn_insn_riscv64_csr_read_pmpcfg0"() usize`
+- `extern fn write_pmpcfg0 "dyn_insn_riscv64_csr_write_pmpcfg0"(value: usize)`
+- `extern fn set_pmpcfg0 "dyn_insn_riscv64_csr_set_pmpcfg0"(mask: usize)`
+- `extern fn clear_pmpcfg0 "dyn_insn_riscv64_csr_clear_pmpcfg0"(mask: usize)`
+- `extern fn swap_pmpcfg0 "dyn_insn_riscv64_csr_swap_pmpcfg0"(value: usize) usize`
+- `extern fn read_pmpaddr0 "dyn_insn_riscv64_csr_read_pmpaddr0"() usize`
+- `extern fn write_pmpaddr0 "dyn_insn_riscv64_csr_write_pmpaddr0"(value: usize)`
+- `extern fn set_pmpaddr0 "dyn_insn_riscv64_csr_set_pmpaddr0"(mask: usize)`
+- `extern fn clear_pmpaddr0 "dyn_insn_riscv64_csr_clear_pmpaddr0"(mask: usize)`
+- `extern fn swap_pmpaddr0 "dyn_insn_riscv64_csr_swap_pmpaddr0"(value: usize) usize`
+- `extern fn read_cycle "dyn_insn_riscv64_csr_read_cycle"() usize`
+- `extern fn read_time "dyn_insn_riscv64_csr_read_time"() usize`
+- `extern fn read_instret "dyn_insn_riscv64_csr_read_instret"() usize`
+- `extern fn read_mhartid "dyn_insn_riscv64_csr_read_mhartid"() usize`
+- `extern fn sfence_vma "dyn_insn_riscv64_sfence_vma"()`: Address translation fences: everything, one page, one address space (ASID), or one page of one address space.
+- `extern fn sfence_vma_address "dyn_insn_riscv64_sfence_vma_address"(address: usize)`
+- `extern fn sfence_vma_asid "dyn_insn_riscv64_sfence_vma_asid"(asid: usize)`
+- `extern fn sfence_vma_address_asid "dyn_insn_riscv64_sfence_vma_address_asid"(address: usize, asid: usize)`
+- `extern fn fence "dyn_insn_riscv64_fence"()`: fence iorw, iorw: orders every earlier memory and device access before every later one.
+- `extern fn fence_i "dyn_insn_riscv64_fence_i"()`: Makes earlier stores visible to instruction fetch on this hart.
+- `extern fn wfi "dyn_insn_riscv64_wfi"()`
+- `extern fn ebreak "dyn_insn_riscv64_ebreak"()`
+- `const StatusSie: usize = 0x2`: sstatus and mstatus bits.
+- `const StatusMie: usize = 0x8`
+- `const StatusSpie: usize = 0x20`
+- `const StatusMpie: usize = 0x80`
+- `const StatusSpp: usize = 0x100`
+- `const StatusMpp: usize = 0x1800`
+- `const StatusFs: usize = 0x6000`
+- `const StatusSum: usize = 0x40000`
+- `const StatusMxr: usize = 0x80000`
+- `const InterruptSupervisorSoftware: usize = 0x2`: sie/sip and mie/mip bits: software, timer and external interrupts.
+- `const InterruptMachineSoftware: usize = 0x8`
+- `const InterruptSupervisorTimer: usize = 0x20`
+- `const InterruptMachineTimer: usize = 0x80`
+- `const InterruptSupervisorExternal: usize = 0x200`
+- `const InterruptMachineExternal: usize = 0x800`
+- `const CauseInterrupt: usize = 0x8000000000000000`: scause/mcause: the top bit marks an interrupt;
+- `const SatpSv39: usize = 0x8000000000000000`: satp: the Sv39 mode field, the ASID shift and the root page number.
+- `const SatpAsidShift: usize = 44`
+- `fn satp_value(root_address: usize, asid: usize) usize`
+- `extern fn switch_stack "dyn_insn_riscv64_switch_stack"(top: usize, next: fn())`: Moves to the stack whose top is top (16-byte aligned) and calls next there, which must not return (ebreak follows): a second hart's start ...
+
+## core/arch/x86_64
+
+- `extern fn inb "dyn_insn_x86_64_inb"(port: u16) u8`: Port I/O: in and out with the port in dx.
+- `extern fn inw "dyn_insn_x86_64_inw"(port: u16) u16`
+- `extern fn inl "dyn_insn_x86_64_inl"(port: u16) u32`
+- `extern fn outb "dyn_insn_x86_64_outb"(port: u16, value: u8)`
+- `extern fn outw "dyn_insn_x86_64_outw"(port: u16, value: u16)`
+- `extern fn outl "dyn_insn_x86_64_outl"(port: u16, value: u32)`
+- `extern fn read_cr0 "dyn_insn_x86_64_read_cr0"() u64`: Control registers.
+- `extern fn read_cr2 "dyn_insn_x86_64_read_cr2"() u64`
+- `extern fn read_cr3 "dyn_insn_x86_64_read_cr3"() u64`
+- `extern fn read_cr4 "dyn_insn_x86_64_read_cr4"() u64`
+- `extern fn write_cr0 "dyn_insn_x86_64_write_cr0"(value: u64)`
+- `extern fn write_cr2 "dyn_insn_x86_64_write_cr2"(value: u64)`
+- `extern fn write_cr3 "dyn_insn_x86_64_write_cr3"(value: u64)`: Loads a page-table root;
+- `extern fn write_cr4 "dyn_insn_x86_64_write_cr4"(value: u64)`
+- `extern fn rdmsr "dyn_insn_x86_64_rdmsr"(msr: u32) u64`: Model-specific registers: edx:eax as one u64.
+- `extern fn wrmsr "dyn_insn_x86_64_wrmsr"(msr: u32, value: u64)`
+- `packed struct DescriptorPointer { limit: u16, base: u64, }`: The operand of lgdt and lidt: the table's size in bytes minus one, and its address.
+- `extern fn lgdt "dyn_insn_x86_64_lgdt"(pointer: *const DescriptorPointer)`
+- `extern fn lidt "dyn_insn_x86_64_lidt"(pointer: *const DescriptorPointer)`
+- `extern fn ltr "dyn_insn_x86_64_ltr"(selector: u16)`: Loads the task register with a TSS selector.
+- `extern fn cli "dyn_insn_x86_64_cli"()`: Interrupts and waiting.
+- `extern fn sti "dyn_insn_x86_64_sti"()`
+- `extern fn hlt "dyn_insn_x86_64_hlt"()`
+- `extern fn sti_hlt "dyn_insn_x86_64_sti_hlt"()`: sti;
+- `extern fn pause "dyn_insn_x86_64_pause"()`
+- `extern fn flags "dyn_insn_x86_64_flags"() u64`: RFLAGS (pushfq;
+- `const FlagInterrupts: u64 = 0x200`
+- `fn interrupts_enabled() bool`
+- `extern fn invlpg "dyn_insn_x86_64_invlpg"(address: usize)`: Invalidates the TLB entry for the page holding address.
+- `extern fn rdtsc "dyn_insn_x86_64_rdtsc"() u64`
+- `extern fn swapgs "dyn_insn_x86_64_swapgs"()`
+- `extern fn read_cs "dyn_insn_x86_64_read_cs"() u16`: The current code segment selector.
+- `extern fn int3 "dyn_insn_x86_64_int3"()`: A breakpoint exception (vector 3).
+- `struct CpuidResult { eax: u32, ebx: u32, ecx: u32, edx: u32, }`
+- `fn cpuid(leaf: u32, subleaf: u32) CpuidResult`
+- `extern fn switch_stack "dyn_insn_x86_64_switch_stack"(top: usize, next: fn())`: Moves to the stack whose top is top (16-byte aligned) and calls next there, which must not return (ud2 follows): a runtime "none" entry ...
+
 ## core/bytes
 
 - `fn equal(left: []const u8, right: []const u8) bool`

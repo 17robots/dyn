@@ -5673,10 +5673,11 @@ static bool sema_block(Sema *sema, DynAstProgram *a, uint32_t start,
   return terminated || endless;
 }
 /* Runtime functions every code generator emits as instructions in place
-   (core/sync/atomic's dyn_atomic_*, core/embedded/mmio's dyn_io_fence_*):
+   (core/sync/atomic's dyn_atomic_*, core/embedded/mmio's dyn_io_fence_*,
+   core/arch's dyn_insn_*):
    they have no address to take. */
 static bool lowered_in_place(DynSpan name, const DynSource *s) {
-  static const char *const prefixes[] = {"dyn_atomic_", "dyn_io_fence_"};
+  static const char *const prefixes[] = {"dyn_atomic_", "dyn_io_fence_", "dyn_insn_"};
   size_t length = name.end_byte > name.start_byte ? name.end_byte - name.start_byte : 0;
   for (size_t i = 0; i < sizeof(prefixes) / sizeof(*prefixes); ++i) {
     size_t n = strlen(prefixes[i]);

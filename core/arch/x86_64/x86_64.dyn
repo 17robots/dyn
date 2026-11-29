@@ -1,0 +1,91 @@
+#target(arch: x86_64, kernel: none)
+// x86-64 privileged and special instructions for ring-0 code (x86_64-none).
+// Each function is the instruction itself: the compiler emits it where the
+// call is, with the arguments in their usual registers and no call or
+// runtime routine, in debug and release builds alike. Taking one's address
+// is a compile error; wrap it in a function for that.
+
+// Port I/O: in and out with the port in dx.
+pub extern fn inb "dyn_insn_x86_64_inb"(port: u16) u8
+pub extern fn inw "dyn_insn_x86_64_inw"(port: u16) u16
+pub extern fn inl "dyn_insn_x86_64_inl"(port: u16) u32
+pub extern fn outb "dyn_insn_x86_64_outb"(port: u16, value: u8)
+pub extern fn outw "dyn_insn_x86_64_outw"(port: u16, value: u16)
+pub extern fn outl "dyn_insn_x86_64_outl"(port: u16, value: u32)
+
+// Control registers.
+pub extern fn read_cr0 "dyn_insn_x86_64_read_cr0"() u64
+pub extern fn read_cr2 "dyn_insn_x86_64_read_cr2"() u64
+pub extern fn read_cr3 "dyn_insn_x86_64_read_cr3"() u64
+pub extern fn read_cr4 "dyn_insn_x86_64_read_cr4"() u64
+pub extern fn write_cr0 "dyn_insn_x86_64_write_cr0"(value: u64)
+pub extern fn write_cr2 "dyn_insn_x86_64_write_cr2"(value: u64)
+// Loads a page-table root; flushes non-global TLB entries.
+pub extern fn write_cr3 "dyn_insn_x86_64_write_cr3"(value: u64)
+pub extern fn write_cr4 "dyn_insn_x86_64_write_cr4"(value: u64)
+
+// Model-specific registers: edx:eax as one u64.
+pub extern fn rdmsr "dyn_insn_x86_64_rdmsr"(msr: u32) u64
+pub extern fn wrmsr "dyn_insn_x86_64_wrmsr"(msr: u32, value: u64)
+
+// The operand of lgdt and lidt: the table's size in bytes minus one, and
+// its address.
+pub packed struct DescriptorPointer {
+  limit: u16,
+  base: u64,
+}
+
+pub extern fn lgdt "dyn_insn_x86_64_lgdt"(pointer: *const DescriptorPointer)
+pub extern fn lidt "dyn_insn_x86_64_lidt"(pointer: *const DescriptorPointer)
+// Loads the task register with a TSS selector.
+pub extern fn ltr "dyn_insn_x86_64_ltr"(selector: u16)
+
+// Interrupts and waiting.
+pub extern fn cli "dyn_insn_x86_64_cli"()
+pub extern fn sti "dyn_insn_x86_64_sti"()
+pub extern fn hlt "dyn_insn_x86_64_hlt"()
+// sti; hlt: an interrupt that arrives between them still wakes the hlt.
+pub extern fn sti_hlt "dyn_insn_x86_64_sti_hlt"()
+pub extern fn pause "dyn_insn_x86_64_pause"()
+// RFLAGS (pushfq; pop).
+pub extern fn flags "dyn_insn_x86_64_flags"() u64
+
+pub const FlagInterrupts: u64 = 0x200
+
+pub fn interrupts_enabled() bool {
+  return (flags() & FlagInterrupts) != 0
+}
+
+// Invalidates the TLB entry for the page holding address.
+pub extern fn invlpg "dyn_insn_x86_64_invlpg"(address: usize)
+pub extern fn rdtsc "dyn_insn_x86_64_rdtsc"() u64
+pub extern fn swapgs "dyn_insn_x86_64_swapgs"()
+// The current code segment selector.
+pub extern fn read_cs "dyn_insn_x86_64_read_cs"() u16
+// A breakpoint exception (vector 3).
+pub extern fn int3 "dyn_insn_x86_64_int3"()
+
+pub struct CpuidResult {
+  eax: u32,
+  ebx: u32,
+  ecx: u32,
+  edx: u32,
+}
+
+extern fn cpuid_into "dyn_insn_x86_64_cpuid"(leaf: u32, subleaf: u32, result: *CpuidResult)
+
+pub fn cpuid(leaf: u32, subleaf: u32) CpuidResult {
+  result: CpuidResult
+  cpuid_into(leaf, subleaf, &result)
+  return result
+}
+
+#assert(#sizeof(DescriptorPointer) == 10)
+#assert(#sizeof(CpuidResult) == 16)
+
+// Moves to the stack whose top is top (16-byte aligned) and calls next
+// there, which must not return (ud2 follows): a runtime "none" entry leaving
+// the loader's stack for the board's (__dyn_stack_top). Then set the stack
+// limit (core/embedded/stack.set_bottom), which starts unset for an export
+// fn entry.
+pub extern fn switch_stack "dyn_insn_x86_64_switch_stack"(top: usize, next: fn())

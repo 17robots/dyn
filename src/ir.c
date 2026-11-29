@@ -92,6 +92,76 @@ unsigned dyn_atomic_order(DynAtomicOp op, bool known, uint64_t value) {
   return (unsigned)value;
 }
 
+DynInsn dyn_insn_named(const char *link_name, const char *arch) {
+  static const struct { const char *name; unsigned number; bool writable; } csrs[] = {
+    {"sstatus", 0x100, true}, {"sie", 0x104, true}, {"stvec", 0x105, true}, {"scounteren", 0x106, true},
+    {"sscratch", 0x140, true}, {"sepc", 0x141, true}, {"scause", 0x142, true}, {"stval", 0x143, true},
+    {"sip", 0x144, true}, {"satp", 0x180, true}, {"mstatus", 0x300, true}, {"misa", 0x301, true},
+    {"medeleg", 0x302, true}, {"mideleg", 0x303, true}, {"mie", 0x304, true}, {"mtvec", 0x305, true},
+    {"mcounteren", 0x306, true}, {"mscratch", 0x340, true}, {"mepc", 0x341, true}, {"mcause", 0x342, true},
+    {"mtval", 0x343, true}, {"mip", 0x344, true}, {"pmpcfg0", 0x3a0, true}, {"pmpaddr0", 0x3b0, true},
+    {"cycle", 0xc00, false}, {"time", 0xc01, false}, {"instret", 0xc02, false}, {"mhartid", 0xf14, false},
+  };
+  static const struct { const char *name; DynInsnKind kind; unsigned number, arguments; bool result; } fixed[] = {
+    {"riscv64_sfence_vma", DYN_INSN_RV_SFENCE_VMA, 0, 0, false},
+    {"riscv64_sfence_vma_address", DYN_INSN_RV_SFENCE_VMA_ADDRESS, 0, 1, false},
+    {"riscv64_sfence_vma_asid", DYN_INSN_RV_SFENCE_VMA_ASID, 0, 1, false},
+    {"riscv64_sfence_vma_address_asid", DYN_INSN_RV_SFENCE_VMA_BOTH, 0, 2, false},
+    {"riscv64_fence", DYN_INSN_RV_FENCE, 0, 0, false}, {"riscv64_fence_i", DYN_INSN_RV_FENCE_I, 0, 0, false},
+    {"riscv64_wfi", DYN_INSN_RV_WFI, 0, 0, false}, {"riscv64_ecall", DYN_INSN_RV_ECALL, 0, 8, true},
+    {"riscv64_ebreak", DYN_INSN_RV_EBREAK, 0, 0, false}, {"riscv64_switch_stack", DYN_INSN_RV_SWITCH_STACK, 0, 2, false},
+    {"x86_64_inb", DYN_INSN_X86_IN8, 0, 1, true}, {"x86_64_inw", DYN_INSN_X86_IN16, 0, 1, true},
+    {"x86_64_inl", DYN_INSN_X86_IN32, 0, 1, true}, {"x86_64_outb", DYN_INSN_X86_OUT8, 0, 2, false},
+    {"x86_64_outw", DYN_INSN_X86_OUT16, 0, 2, false}, {"x86_64_outl", DYN_INSN_X86_OUT32, 0, 2, false},
+    {"x86_64_read_cr0", DYN_INSN_X86_READ_CR, 0, 0, true}, {"x86_64_read_cr2", DYN_INSN_X86_READ_CR, 2, 0, true},
+    {"x86_64_read_cr3", DYN_INSN_X86_READ_CR, 3, 0, true}, {"x86_64_read_cr4", DYN_INSN_X86_READ_CR, 4, 0, true},
+    {"x86_64_write_cr0", DYN_INSN_X86_WRITE_CR, 0, 1, false}, {"x86_64_write_cr2", DYN_INSN_X86_WRITE_CR, 2, 1, false},
+    {"x86_64_write_cr3", DYN_INSN_X86_WRITE_CR, 3, 1, false}, {"x86_64_write_cr4", DYN_INSN_X86_WRITE_CR, 4, 1, false},
+    {"x86_64_rdmsr", DYN_INSN_X86_RDMSR, 0, 1, true}, {"x86_64_wrmsr", DYN_INSN_X86_WRMSR, 0, 2, false},
+    {"x86_64_lgdt", DYN_INSN_X86_LGDT, 0, 1, false}, {"x86_64_lidt", DYN_INSN_X86_LIDT, 0, 1, false},
+    {"x86_64_ltr", DYN_INSN_X86_LTR, 0, 1, false}, {"x86_64_cli", DYN_INSN_X86_CLI, 0, 0, false},
+    {"x86_64_sti", DYN_INSN_X86_STI, 0, 0, false}, {"x86_64_hlt", DYN_INSN_X86_HLT, 0, 0, false},
+    {"x86_64_sti_hlt", DYN_INSN_X86_STI_HLT, 0, 0, false}, {"x86_64_invlpg", DYN_INSN_X86_INVLPG, 0, 1, false},
+    {"x86_64_rdtsc", DYN_INSN_X86_RDTSC, 0, 0, true}, {"x86_64_cpuid", DYN_INSN_X86_CPUID, 0, 3, false},
+    {"x86_64_pause", DYN_INSN_X86_PAUSE, 0, 0, false}, {"x86_64_swapgs", DYN_INSN_X86_SWAPGS, 0, 0, false},
+    {"x86_64_flags", DYN_INSN_X86_FLAGS, 0, 0, true}, {"x86_64_read_cs", DYN_INSN_X86_READ_CS, 0, 0, true},
+    {"x86_64_int3", DYN_INSN_X86_INT3, 0, 0, false}, {"x86_64_switch_stack", DYN_INSN_X86_SWITCH_STACK, 0, 2, false},
+  };
+  DynInsn none = {DYN_INSN_NONE, 0, 0, false};
+  if (!link_name || strncmp(link_name, "dyn_insn_", 9) || !arch) return none;
+  const char *name = link_name + 9;
+  size_t arch_length = strlen(arch);
+  if (strncmp(name, arch, arch_length) || name[arch_length] != '_') return none;
+  for (size_t i = 0; i < sizeof(fixed) / sizeof(*fixed); ++i)
+    if (!strcmp(name, fixed[i].name)) return (DynInsn){fixed[i].kind, fixed[i].number, fixed[i].arguments, fixed[i].result};
+  /* riscv64_csr_<read|write|set|clear|swap>_<csr> */
+  if (strcmp(arch, "riscv64") || strncmp(name, "riscv64_csr_", 12)) return none;
+  static const struct { const char *name; DynInsnKind kind; unsigned arguments; bool result; } ops[] = {
+    {"read_", DYN_INSN_RV_CSR_READ, 0, true}, {"write_", DYN_INSN_RV_CSR_WRITE, 1, false},
+    {"set_", DYN_INSN_RV_CSR_SET, 1, false}, {"clear_", DYN_INSN_RV_CSR_CLEAR, 1, false},
+    {"swap_", DYN_INSN_RV_CSR_SWAP, 1, true},
+  };
+  const char *rest = name + 12;
+  for (size_t i = 0; i < sizeof(ops) / sizeof(*ops); ++i) {
+    size_t n = strlen(ops[i].name);
+    if (strncmp(rest, ops[i].name, n)) continue;
+    for (size_t c = 0; c < sizeof(csrs) / sizeof(*csrs); ++c)
+      if (!strcmp(rest + n, csrs[c].name) && (csrs[c].writable || ops[i].kind == DYN_INSN_RV_CSR_READ))
+        return (DynInsn){ops[i].kind, csrs[c].number, ops[i].arguments, ops[i].result};
+  }
+  return none;
+}
+DynInsn dyn_insn_call(const DynIrProgram *ir, const DynIrFunction *callee, const char *arch) {
+  DynInsn none = {DYN_INSN_NONE, 0, 0, false};
+  if (!callee->foreign || callee->variadic || !callee->link_name) return none;
+  DynInsn insn = dyn_insn_named(callee->link_name, arch);
+  if (insn.kind == DYN_INSN_NONE || callee->param_count != insn.arguments ||
+      (callee->return_type != DYN_TYPE_VOID) != insn.result)
+    return none;
+  (void)ir;
+  return insn;
+}
+
 static bool allocate(void **out, size_t count, size_t size) {
   if (!count) {
     *out = NULL;

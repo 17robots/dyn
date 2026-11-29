@@ -1671,6 +1671,7 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
   if (ilp32 && !ssa_call_plan(s,e,&plan)) { SSA_GIVE_UP(s); return 0; }
   bool sret = ilp32 ? plan.sret : abi_memory(ctx, ir, result);
   const DynIrFunction *callee = NULL;
+  DynInsn insn = {DYN_INSN_NONE, 0, 0, false};
   unsigned fixed;
   bool packed = false;
   DynType pack_type = DYN_TYPE_VOID;
@@ -1696,7 +1697,11 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
       ssa_emit(s, SO_FENCE, SC_NONE, -1, -1, -1, io_fence_word(ctx, callee), 0);
       return 0;
     }
-    if (callee->generic || callee->is_main || !ctx->function_symbols[e->integer] ||
+    /* core/arch's instructions: a call whose emitter puts the instruction
+       where the call would be (SO_CALL aux2 3, aux the DynInsn packed). */
+    insn = dyn_insn_call(ir, callee, insn_arch(ctx));
+    if (insn.kind != DYN_INSN_NONE && callee->param_count != e->item_count) { SSA_GIVE_UP(s); return 0; }
+    if (callee->generic || callee->is_main || (!ctx->function_symbols[e->integer] && insn.kind == DYN_INSN_NONE) ||
         (!callee->variadic && callee->param_count != e->item_count) || callee->param_count > e->item_count) { SSA_GIVE_UP(s); return 0; }
     fixed = callee->param_count;
     packed = callee->variadic && !callee->foreign;
@@ -1876,7 +1881,9 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
      An indirect call's target arrives in RAX too: the emitter moves it to
      R11 and sets AL from al_count. */
   else if (c_variadic && !ctx->a64 && !ctx->rv64 && !ctx->win64) ssa_argument(s, &list, ssa_const(s, fp, SC_INT), SSA_TARGET, 0);
-  int32_t call = ssa_emit(s, SO_CALL, SC_NONE, -1, -1, -1, indirect ? 0 : ctx->function_symbols[e->integer], indirect ? 2 : 0);
+  int32_t call = insn.kind != DYN_INSN_NONE
+                     ? ssa_emit(s, SO_CALL, SC_NONE, -1, -1, -1, (int64_t)insn.kind | (int64_t)insn.number << 8, 3)
+                     : ssa_emit(s, SO_CALL, SC_NONE, -1, -1, -1, indirect ? 0 : ctx->function_symbols[e->integer], indirect ? 2 : 0);
   if (!s->failed && indirect && c_variadic && !ctx->a64 && !ctx->rv64 && !ctx->win64) s->values[call].al_count = (uint8_t)(fp + 1);
   if (!s->failed) {
     s->values[call].list = ssa_list(s, list.items, list.count);
@@ -11647,6 +11654,10 @@ static void ssa_call_emit(SsaEmit *e, SsaBlock *block, uint32_t *k) {
   else if (v->aux2 == 1) {
     if (v->aux == 1) trace_start_argument(ctx);
     runtime_call(ctx, (unsigned)v->aux);
+  }
+  else if (v->aux2 == 3) {
+    DynInsn insn = {(DynInsnKind)(v->aux & 255), (unsigned)(v->aux >> 8), 0, false};
+    if (!insn_body(ctx, insn)) ctx->text.failed = true;
   }
   else if (ctx->win64) { byte(ctx, 0xe8); relocate(ctx, (unsigned)v->aux, R_X86_64_PLT32, -4); word(ctx, 0); } /* home area is in the frame */
   else isa_call_symbol(ctx, (unsigned)v->aux);

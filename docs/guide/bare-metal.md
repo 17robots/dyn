@@ -295,6 +295,49 @@ Measured on the evaluation kernels (QEMU `-icount`, instructions per access
 over an empty loop, release): `mmio.load_u32` 5 on riscv64 (30 before, as a
 runtime call) and 2 on x86_64 (18); `mmio.store_u32` 2 (28) and 1 (16).
 
+## CPU instructions
+
+`core/arch/riscv64` and `core/arch/x86_64` give privileged and special
+instructions as ordinary-looking functions. Each one is an `extern fn` on a
+`dyn_insn_<arch>_<name>` symbol that the code generator emits in place, in
+debug and release builds alike: the arguments go to their C registers and
+the instruction follows, with no call and no runtime routine, so a kernel
+with its own start file needs nothing from Dyn's runtime for them. Taking
+one's address is a compile error; wrap it in a function for that.
+
+```dyn
+use arch "core/arch/riscv64"
+
+fn enable_timer() {
+  arch.set_sie(arch.InterruptSupervisorTimer)
+  arch.set_sstatus(arch.StatusSie)
+}
+```
+
+- **riscv64**: for each CSR a kernel needs (`sstatus`, `sie`, `sip`, `stvec`,
+  `sepc`, `scause`, `stval`, `satp`, `sscratch`, `scounteren` and the
+  machine ones `mstatus`, `mie`, `mip`, `mtvec`, `mepc`, `mcause`, `mtval`,
+  `mscratch`, `medeleg`, `mideleg`, `misa`, `mcounteren`, `pmpcfg0`,
+  `pmpaddr0`), `read_`, `write_`, `set_` (bits), `clear_` and `swap_`
+  functions, and `read_` only for `time`, `cycle`, `instret` and `mhartid`.
+  A CSR number is part of the instruction, which is why each has its own
+  functions. Then `sfence_vma` (all, `_address`, `_asid`,
+  `_address_asid`), `fence`, `fence_i`, `wfi`, `ebreak` and
+  `switch_stack(top, next)`, plus constants for the status, interrupt,
+  cause and `satp` fields.
+- **x86_64**: `inb`/`inw`/`inl`, `outb`/`outw`/`outl`, `read_cr0`-`read_cr4`
+  and `write_cr0`-`write_cr4`, `rdmsr`/`wrmsr`, `lgdt`/`lidt` (with
+  `DescriptorPointer`), `ltr`, `cli`, `sti`, `hlt`, `sti_hlt`, `pause`,
+  `flags`/`interrupts_enabled`, `invlpg`, `rdtsc`, `cpuid`, `swapgs`,
+  `read_cs`, `int3` and `switch_stack(top, next)`.
+
+In release builds `arch.read_time()` is `rdtime a0` and a move into the
+register that keeps the value (9 instructions through a `.S` helper before);
+a CSR write is the instruction after its operand is in `a0`. The modules
+exist only for their architecture on bare metal: using one elsewhere is a
+compile error. `tests/core-arch.py` disassembles a program that calls every
+function and checks that each instruction is there and nothing is called.
+
 ## Writing a kernel
 
 A kernel builds with a board file: the built-in linker places the image,
