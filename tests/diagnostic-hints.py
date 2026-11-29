@@ -49,10 +49,20 @@ with tempfile.TemporaryDirectory(prefix='dyn-diagnostic-hints-') as temporary:
         (project / 'main.dyn').write_text(source)
         checked = subprocess.run([DYN, 'check', str(project)], capture_output=True, text=True, timeout=60)
         assert checked.returncode != 0 and message in checked.stderr, (source, checked.stderr)
+    # With the wrong argument count the count error stands alone: arguments
+    # do not line up with parameters, so no mismatch, hint or fix follows.
+    project = Path(temporary) / 'count'
+    project.mkdir()
+    (project / 'main.dyn').write_text('struct Response { status: u16 }\nfn text(response: *Response, code: u16, body: []const u8) {\n'
+                                      '  _ = response\n  _ = code\n  _ = body\n}\n\nfn main() {\n  status: i32 = 0\n'
+                                      '  response: Response\n  text(status, &response, 200, "x")\n}\n')
+    checked = subprocess.run([DYN, 'check', str(project)], capture_output=True, text=True, timeout=60)
+    assert 'text takes 3 arguments (response: *Response, code: u16, body: []const u8), got 4' in checked.stderr, checked.stderr
+    assert 'mismatch' not in checked.stderr and 'did you mean' not in checked.stderr and 'fix:' not in checked.stderr, checked.stderr
     # A variable named import is still a variable.
     project = Path(temporary) / 'variable'
     project.mkdir()
     (project / 'main.dyn').write_text('import: i32 = 5\n\nfn main() {\n  _ = import\n}\n')
     checked = subprocess.run([DYN, 'check', str(project)], capture_output=True, text=True, timeout=60)
     assert checked.returncode == 0, checked.stderr
-print('PASS diagnostic hints: member suggestions, related members, moved functions, private members, use instead of import, array literals, swapped arguments, a struct for its field')
+print('PASS diagnostic hints: member suggestions, related members, moved functions, private members, use instead of import, array literals, swapped arguments, a struct for its field, a wrong argument count alone')

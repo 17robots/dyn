@@ -993,7 +993,7 @@ pub fn try_set_clipboard(window: *Window, text: []const u8) !io.IoErr {
   _ = set_owner(window.display, desktop.clipboard_atom, window.handle, 0)
   if get_owner(window.display, desktop.clipboard_atom) != window.handle {
     mem.arena_release(arena)
-    fail io.IoErr.System(#cast(isize, 0))
+    fail io.IoErr.Library(#cast(isize, 0))
   }
   mem.arena_release(desktop.owned_arena)
   desktop.owned_arena = nil
@@ -1121,6 +1121,7 @@ fn problem_of(err: io.IoErr) Problem {
     .AlreadyExists => { return Problem.AlreadyExists }
     .WouldBlock => { return Problem.WouldBlock }
     .System(_) => { return Problem.System }
+    .Library(_) => { return Problem.System }
     _ => { return Problem.InvalidInput }
   }
 }

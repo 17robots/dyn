@@ -36,7 +36,7 @@ fn shader(api: *const gl.Api, kind: u32, source: []const u8) u32 {
 pub fn open(renderer: *Renderer, api: gl.Api) !io.IoErr {
   if renderer.program != 0 { fail .InvalidInput }
   // Pass a successfully loaded GL 3.3 table from vendor/opengl.load.
-  if !healthy(&api) { fail io.IoErr.System(#cast(isize, 0)) }
+  if !healthy(&api) { fail io.IoErr.Library(#cast(isize, 0)) }
   vertex := shader(&api, gl.VertexShader, "#version 330 core\nlayout(location=0) in vec2 p; layout(location=1) in vec2 t; uniform vec2 viewport; out vec2 uv; void main(){uv=t;gl_Position=vec4(p.x/viewport.x*2.-1.,1.-p.y/viewport.y*2.,0.,1.);}")
   fragment := shader(&api, gl.FragmentShader, "#version 330 core\nin vec2 uv; uniform sampler2D image; uniform vec4 tint; out vec4 color; void main(){color=vec4(tint.rgb,tint.a*texture(image,uv).r);}")
   if vertex == 0 || fragment == 0 {
@@ -46,7 +46,7 @@ pub fn open(renderer: *Renderer, api: gl.Api) !io.IoErr {
     if fragment != 0 {
       api.delete_shader(fragment)
     }
-    fail io.IoErr.System(#cast(isize, 0))
+    fail io.IoErr.Library(#cast(isize, 0))
   }
   renderer.api = api
   api.get_integer(gl.MaxTextureSize, &renderer.max_texture)
@@ -60,7 +60,7 @@ pub fn open(renderer: *Renderer, api: gl.Api) !io.IoErr {
   api.get_program_iv(renderer.program, gl.LinkStatus, &valid)
   if valid == 0 {
     close(renderer)
-    fail io.IoErr.System(#cast(isize, 0))
+    fail io.IoErr.Library(#cast(isize, 0))
   }
   viewport_name := "viewport\x00"
   renderer.viewport = api.get_uniform_location(renderer.program, &viewport_name[0])
@@ -81,7 +81,7 @@ pub fn open(renderer: *Renderer, api: gl.Api) !io.IoErr {
   valid_api := healthy(&api)
   if !valid_resources || !valid_api {
     close(renderer)
-    fail io.IoErr.System(#cast(isize, 0))
+    fail io.IoErr.Library(#cast(isize, 0))
   }
 }
 pub fn close(renderer: *Renderer) {
@@ -152,7 +152,7 @@ pub fn render(renderer: *Renderer, commands: *const ui.Command, width, height: i
   if width < 0 || height < 0 { fail .InvalidInput }
   if width == 0 || height == 0 { return }
   api := &renderer.api
-  if !healthy(api) { fail io.IoErr.System(#cast(isize, 0)) }
+  if !healthy(api) { fail io.IoErr.Library(#cast(isize, 0)) }
   api.viewport(0, 0, width, height)
   api.use_program(renderer.program)
   api.bind_vertex_array(renderer.vao)
@@ -239,7 +239,7 @@ pub fn render(renderer: *Renderer, commands: *const ui.Command, width, height: i
     }
     command = command.next
   }
-  if !healthy(api) { fail io.IoErr.System(#cast(isize, 0)) }
+  if !healthy(api) { fail io.IoErr.Library(#cast(isize, 0)) }
 }
 
 // Records a renderer failure of kind for operation.

@@ -53,7 +53,7 @@ pub fn open(window: *Window, title: []const u8, width, height: i32) !io.IoErr {
     fail .InvalidInput
   }
   handle := native_open(name, width, height)
-  if handle == nil { fail io.IoErr.System(#cast(isize, 0)) }
+  if handle == nil { fail io.IoErr.Library(#cast(isize, 0)) }
   window.* = Window{handle: handle, width: width, height: height}
   errdefer close(window)
   try poll(window)
@@ -68,7 +68,7 @@ pub fn poll(window: *Window) !io.IoErr {
   if window.handle == nil { fail .InvalidInput }
   previous_composition := window.composition.active != 0
   frame := Frame{}
-  if native_poll(window.handle, &frame) == 0 { fail io.IoErr.System(#cast(isize, 0)) }
+  if native_poll(window.handle, &frame) == 0 { fail io.IoErr.Library(#cast(isize, 0)) }
   window.width = frame.width
   window.height = frame.height
   window.close_requested = (frame.flags & 128) != 0
@@ -81,11 +81,11 @@ pub fn poll(window: *Window) !io.IoErr {
 }
 pub fn make_current(window: *Window) !io.IoErr {
   if window.handle == nil { fail .InvalidInput }
-  if native_current(window.handle) == 0 { fail io.IoErr.System(#cast(isize, 0)) }
+  if native_current(window.handle) == 0 { fail io.IoErr.Library(#cast(isize, 0)) }
 }
 pub fn swap(window: *Window) !io.IoErr {
   if window.handle == nil { fail .InvalidInput }
-  if native_swap(window.handle) == 0 { fail io.IoErr.System(#cast(isize, 0)) }
+  if native_swap(window.handle) == 0 { fail io.IoErr.Library(#cast(isize, 0)) }
 }
 
 // Offers text on the clipboard; longer text is truncated to 64 KiB.
@@ -163,7 +163,7 @@ pub fn next_event(window: *Window, output: *OrderedEvent) bool {
 // Thread-safe; join all wake callers before close. Wakes may coalesce.
 pub fn wake(window: *const Window) !io.IoErr {
   if window.handle == nil { fail .InvalidInput }
-  if native_wake(window.handle) == 0 { fail io.IoErr.System(#cast(isize, 0)) }
+  if native_wake(window.handle) == 0 { fail io.IoErr.Library(#cast(isize, 0)) }
 }
 
 // Opt-in before poll. Toggling clears queued events; disabled by default.
@@ -235,7 +235,7 @@ fn checked_status(code: i32) !io.IoErr {
   if code == -1 { fail .Unsupported }
   if code == -2 { fail .Capacity }
   if code == -3 || code == -4 { fail .InvalidInput }
-  fail io.IoErr.System(#cast(isize, code))
+  fail io.IoErr.Library(#cast(isize, code))
 }
 pub fn set_title(window: *Window, title: []const u8) !io.IoErr {
   if window.handle == nil { fail .InvalidInput }

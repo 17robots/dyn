@@ -41,7 +41,7 @@ pub fn match_data_destroy_owned(data: MatchData) {
 }
 // Subject borrowed for call; offsets refer to caller subject. Match data is mutable
 // and thread-confined. Captures are meaningful only after a match. Whether it
-// matched; a match error (such as a resource limit) fails with System and
+// matched; a match error (such as a resource limit) fails with Library and
 // PCRE2's code, and no pattern or data, or a start past the subject, with
 // InvalidInput.
 pub fn match(pattern: Pattern, data: MatchData, subject: []const u8, start: usize) bool!io.IoErr {
@@ -52,7 +52,7 @@ pub fn match(pattern: Pattern, data: MatchData, subject: []const u8, start: usiz
     pointer = &subject[0]
   }
   code := native_match(pattern, pointer, subject.len, start, 0, data, nil)
-  if code < 0 && code != NoMatch { fail io.IoErr.System(code) }
+  if code < 0 && code != NoMatch { fail io.IoErr.Library(code) }
   return code >= 0
 }
 // Where group index matched (0 is the whole match). NotFound for a group that

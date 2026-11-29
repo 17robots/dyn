@@ -68,7 +68,7 @@ pub fn text(arena: *mem.Arena, statement: *const Statement, index: usize) []cons
 // Whether err is SQLite's SQLITE_CONSTRAINT, such as a UNIQUE column.
 pub fn constraint(err: io.IoErr) bool {
   case err {
-    .System(code) => { return (code & 255) == 19 }
+    .Library(code) => { return (code & 255) == 19 }
     _ => { return false }
   }
 }

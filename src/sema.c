@@ -3002,8 +3002,12 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
       if (!sema_c_abi_function(a, callee))
         error_span(a->expressions[id].span, s, errors,
                    "type has no supported C ABI; use C-compatible storage or a pointer adapter");
-      if ((!callee->variadic && a->expressions[id].item_count != callee->param_count) ||
-          (callee->variadic && a->expressions[id].item_count < callee->param_count))
+      /* With the wrong count, arguments do not line up with parameters, so
+         the count error stands alone: no per-argument mismatches, and no
+         fixes built on a pairing that is wrong. */
+      bool count_wrong = (!callee->variadic && a->expressions[id].item_count != callee->param_count) ||
+                         (callee->variadic && a->expressions[id].item_count < callee->param_count);
+      if (count_wrong)
         error_argument_count(a, a->expressions[id].span, s, errors, callee, a->expressions[id].item_count);
       uint32_t count = a->expressions[id].item_count < callee->param_count
                            ? a->expressions[id].item_count
@@ -3026,7 +3030,7 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
           if (can_convert(sema, a, value, target))
             a->items[arg_index].expression = convert_expr(a, a->items[arg_index].expression, target);
           else
-            mismatch = true;
+            mismatch = !count_wrong;
         }
         if (held != UINT32_MAX) {
           bool swapped = mismatch && fits_argument(sema, a, held_value, target) &&

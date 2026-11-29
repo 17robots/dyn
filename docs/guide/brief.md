@@ -103,7 +103,9 @@ fn main() i32 {
 3. `case err { .NotFound => { ... } _ => { ... } }` reacts to one kind.
    `io.IoErr` is the error of `heap/io`, `std/fs` and `std/process`;
    `io.println("{}", err)` prints its meaning, such as "not found". Name the
-   path in your message: the error does not carry it. Other error enums with
+   path in your message: the error does not carry it. A vendor wrapper's own
+   failure is `.Library(code)`, printed as "library error"; the wrapper's
+   `error_text(code)` (or `sdl3.last_error`) explains it. Other error enums with
    payloads, such as `parse.ParseErr`, have no text form: `case` on them.
 
 Iterators return their value and set `ended` on their state at the end:

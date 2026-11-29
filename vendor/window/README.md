@@ -210,7 +210,7 @@ window closure; receive memory and simultaneous outgoing transfers stay bounded.
 refresh interval (1) on the owning GLX drawable and leaves that context current.
 Call on the serialized GUI thread. It checks advertised extension tokens before
 loading EXT/MESA/SGI procedures; SGI alone cannot disable synchronization. Missing
-capability returns `Unsupported`, while X/GLX errors return `System`. Driver or
+capability returns `Unsupported`, while X/GLX errors return `Library`. Driver or
 compositor policy can still override requested pacing. See the
 [Khronos swap-control contract](https://github.com/KhronosGroup/OpenGL-Registry/blob/main/extensions/EXT/EXT_swap_control.txt).
 

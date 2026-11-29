@@ -35,12 +35,14 @@ fn kind_of(err: io.IoErr) Kind {
   .Unsupported => { return Kind.Unsupported }
   .Capacity => { return Kind.Capacity }
   .System => { return Kind.System }
+  .Library => { return Kind.System }
  }
 }
 struct Failure { kind: Kind, native: isize }
 fn failure_of(err: io.IoErr) Failure {
   case err {
     .System(code) => { return Failure{ kind: Kind.System, native: code } }
+    .Library(code) => { return Failure{ kind: Kind.System, native: code } }
     _ => { return Failure{ kind: kind_of(err) } }
   }
 }

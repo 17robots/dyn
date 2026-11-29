@@ -12,6 +12,32 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.50
+
+- (breaking) `io.IoErr` has a new variant, `Library(code)`, for a native
+  library's own failure code. Vendor wrappers (SQLite, curl, Lua, PCRE2,
+  OpenSSL, SDL, FreeType, HarfBuzz, ENet, miniaudio and the rest) used to
+  fail with `System(code)`, which printed their code as an operating-system
+  error: a Lua runtime error printed "no such file or directory". They now
+  fail with `Library(code)`, which prints as "library error"; the wrapper's
+  `error_text(code)` explains the code. A `case` on `io.IoErr` that lists
+  every variant needs a `.Library(code)` arm (or `_`). `System` stays for
+  operating-system codes.
+- `vendor/lua`: `error_text(code)` names Lua's status, and
+  `error_message(state)` borrows the message Lua left on the stack after a
+  failed `execute`.
+- `vendor/sdl3`: `record_error` copies SDL's message when a call fails, so
+  `last_error` still returns it after later SDL calls, `quit` included.
+- A call with the wrong number of arguments reports only the count. It no
+  longer pairs arguments with the wrong parameters, so the misleading
+  mismatches and fixes are gone (`http.text(status, response, 200, "x")`
+  used to suggest `response.status`).
+- A bare block on the line after a line ending in a name (`count := first`,
+  then `{`) is a block, not a struct literal: a struct literal's `{` is on
+  the line its type ends on.
+- Docs: `mem.push<T>(arena)` and `mem.push_array<T>(arena, n)` everywhere,
+  and the preview 32 generics guide restored and marked historical.
+
 ## 0.1.0-preview.49
 
 Breaking: core and heap modules leave `std/`

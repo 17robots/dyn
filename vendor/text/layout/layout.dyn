@@ -728,6 +728,7 @@ fn problem_of(err: io.IoErr) Problem {
     .AlreadyExists => { return Problem.AlreadyExists }
     .WouldBlock => { return Problem.WouldBlock }
     .System(_) => { return Problem.System }
+    .Library(_) => { return Problem.System }
     _ => { return Problem.InvalidInput }
   }
 }

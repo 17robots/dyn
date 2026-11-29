@@ -51,6 +51,22 @@ fn main() {
     #panic("Lua syntax failure")
   }
   lua.pop(state, 1) catch { #panic("unexpected failure") }
+  // A runtime error is a Library error with Lua's own code and message, and
+  // prints as a library error, not as an operating-system one.
+  lua.execute(state, "return missing_function()") catch err {
+    case err {
+      .Library(code) => {
+        if !bytes.equal(lua.error_text(code), "Lua runtime error") {
+          #panic("Lua error text")
+        }
+      }
+      _ => { #panic("Lua runtime error kind") }
+    }
+    if !bytes.contains(lua.error_message(state), "missing_function") || !bytes.equal(io.text(err), "library error") {
+      #panic("Lua error message")
+    }
+  }
+  lua.pop(state, 1) catch { #panic("unexpected failure") }
   if !fails(state, "return missing()") {
     #panic("Lua runtime failure")
   }

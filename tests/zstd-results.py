@@ -57,6 +57,7 @@ fn kind_of(err: io.IoErr) Kind {
   .Unsupported => { return Kind.Unsupported }
   .Capacity => { return Kind.Capacity }
   .System => { return Kind.System }
+  .Library => { return Kind.System }
  }
 }
 // One read's count, or the kind of its failure.
