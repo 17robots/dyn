@@ -9,9 +9,9 @@ use "heap/io"
 use "std/net"
 use "std/net/http"
 use "std/net/http/evented"
-use "std/sync"
 use "std/time"
 use "core/parse"
+use "core/sync/atomic"
 
 const Maximum: u64 = 9007199254740991
 const Services: [16][]const u8 = ["svc00", "svc01", "svc02", "svc03", "svc04", "svc05", "svc06", "svc07", "svc08", "svc09", "svc10", "svc11", "svc12", "svc13", "svc14", "svc15"]
@@ -178,7 +178,7 @@ fn search(directory: []const u8) {
   member(arena, root, "matching_files", result.matching_files)
   print_json(json.encode(arena, root))
 }
-struct App { quit: sync.AtomicU32 }
+struct App { quit: atomic.AtomicU32 }
 fn handle(response: *http.Response, request: *const http.Request) !io.IoErr {
   if bytes.equal(request.method, "GET") && bytes.equal(request.target, "/health") {
     try http.respond(response, "ok\n", http.ResponseOptions{ content_type: "text/plain", close_connection: true })
@@ -186,7 +186,7 @@ fn handle(response: *http.Response, request: *const http.Request) !io.IoErr {
   }
   if bytes.equal(request.method, "POST") && bytes.equal(request.target, "/quit") {
     try http.respond(response, "bye\n", http.ResponseOptions{ close_connection: true })
-    sync.store_u32(&#cast(*App, request.context).quit, 1)
+    atomic.store_u32(&#cast(*App, request.context).quit, 1, atomic.SeqCst)
     return
   }
   if !bytes.equal(request.method, "POST") || !bytes.equal(request.target, "/summarize") {
@@ -230,7 +230,7 @@ fn serve() {
   workers := mem.push_array<evented.Worker>(arena, 4)
   evented.start_shared(arena, workers, net.ipv4(127, 0, 0, 1, 0), 128, config, handle, state) catch { #panic("start server") }
   io.println("port {}", evented.local_port(workers))
-  for sync.load_u32(&state.quit) == 0 {
+  for atomic.load_u32(&state.quit, atomic.SeqCst) == 0 {
     time.sleep(time.Millisecond)
   }
   evented.stop(workers)

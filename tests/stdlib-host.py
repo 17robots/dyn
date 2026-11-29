@@ -14,7 +14,7 @@ use "std/process"
 use "std/time"
 use "heap/mem"
 use "core/bytes"
-use "std/sync"
+use "core/sync/atomic"
 fn require(value: bool, message: []const u8) { if !value { io.eprintln("{}", message)
 #panic(message) } }
 fn lines(text: []const u8, expected: []const u8, buffering: usize) {
@@ -46,22 +46,22 @@ fn error_write(data: rawptr, source: []const u8) usize!io.IoErr {
   fail .PermissionDenied
 }
 fn main() {
-  counter32 := sync.atomic_u32(7)
-  require(sync.load_u32(&counter32) == 7, "atomic32 initial")
-  sync.store_u32(&counter32, 9)
-  require(sync.exchange_u32(&counter32, 11) == 9, "atomic32 exchange")
-  require(sync.fetch_add_u32(&counter32, 2) == 11, "atomic32 add")
-  require(!sync.compare_exchange_u32(&counter32, 11, 0), "atomic32 failed CAS")
-  require(sync.compare_exchange_u32(&counter32, 13, 17), "atomic32 CAS")
-  require(sync.load_u32(&counter32) == 17, "atomic32 final")
-  counter64 := sync.atomic_u64(4294967296)
-  require(sync.load_u64(&counter64) == 4294967296, "atomic64 initial")
-  sync.store_u64(&counter64, 4294967297)
-  require(sync.exchange_u64(&counter64, 4294967298) == 4294967297, "atomic64 exchange")
-  require(sync.fetch_add_u64(&counter64, 2) == 4294967298, "atomic64 add")
-  require(!sync.compare_exchange_u64(&counter64, 4294967298, 0), "atomic64 failed CAS")
-  require(sync.compare_exchange_u64(&counter64, 4294967300, 17), "atomic64 CAS")
-  require(sync.load_u64(&counter64) == 17, "atomic64 final")
+  counter32 := atomic.atomic_u32(7)
+  require(atomic.load_u32(&counter32, atomic.SeqCst) == 7, "atomic32 initial")
+  atomic.store_u32(&counter32, 9, atomic.SeqCst)
+  require(atomic.exchange_u32(&counter32, 11, atomic.SeqCst) == 9, "atomic32 exchange")
+  require(atomic.fetch_add_u32(&counter32, 2, atomic.SeqCst) == 11, "atomic32 add")
+  require(!atomic.compare_exchange_u32(&counter32, 11, 0, atomic.SeqCst), "atomic32 failed CAS")
+  require(atomic.compare_exchange_u32(&counter32, 13, 17, atomic.SeqCst), "atomic32 CAS")
+  require(atomic.load_u32(&counter32, atomic.SeqCst) == 17, "atomic32 final")
+  counter64 := atomic.atomic_u64(4294967296)
+  require(atomic.load_u64(&counter64, atomic.SeqCst) == 4294967296, "atomic64 initial")
+  atomic.store_u64(&counter64, 4294967297, atomic.SeqCst)
+  require(atomic.exchange_u64(&counter64, 4294967298, atomic.SeqCst) == 4294967297, "atomic64 exchange")
+  require(atomic.fetch_add_u64(&counter64, 2, atomic.SeqCst) == 4294967298, "atomic64 add")
+  require(!atomic.compare_exchange_u64(&counter64, 4294967298, 0, atomic.SeqCst), "atomic64 failed CAS")
+  require(atomic.compare_exchange_u64(&counter64, 4294967300, 17, atomic.SeqCst), "atomic64 CAS")
+  require(atomic.load_u64(&counter64, atomic.SeqCst) == 17, "atomic64 final")
   backing: [131072+mem.ArenaBufferOverhead]u8
   arena := mem.arena_from_buffer(backing[..])
   arguments := process.arguments(arena) catch { #panic("cannot read arguments") }

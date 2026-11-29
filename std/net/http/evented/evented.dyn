@@ -52,6 +52,7 @@ use sync "std/sync"
 use threading "std/thread"
 use tasks "std/thread/pool"
 use clock "std/time"
+use atomic "core/sync/atomic"
 
 pub struct Config {
   // Connections each worker can hold open at once. Further accepts wait in
@@ -439,7 +440,7 @@ pub struct Worker {
   // Set by invoke when the handler call just made failed; handled clears it.
   request_failed: bool,
   request_error: io.IoErr,
-  stopping: sync.AtomicU32,
+  stopping: atomic.AtomicU32,
   // Counters are written by the worker only; read them after join.
   accepted: u64,
   requests: u64,
@@ -459,7 +460,7 @@ pub struct Worker {
   // All workers started together, and whether this one has no regular slot
   // free: on a shared listener, a full worker leaves accepting to the others.
   group: []Worker,
-  full: sync.AtomicU32,
+  full: atomic.AtomicU32,
   // Current IMF-fixdate for Date headers, refreshed once per loop pass.
   date: [http.DateLength]u8,
   date_second: i64,
@@ -845,13 +846,13 @@ fn recycle(worker: *Worker, index: usize) {
     worker: worker, index: index, generation: generation, jobs: jobs }
   worker.free[worker.free_count] = index
   worker.free_count += 1
-  if regular && sync.load_u32(&worker.stopping) == 0 {
+  if regular && atomic.load_u32(&worker.stopping, atomic.SeqCst) == 0 {
     promote(worker)
   }
   if worker.serving < worker.config.connections_per_worker {
-    sync.store_u32(&worker.full, 0)
+    atomic.store_u32(&worker.full, 0, atomic.SeqCst)
   }
-  if !worker.listening && sync.load_u32(&worker.stopping) == 0 {
+  if !worker.listening && atomic.load_u32(&worker.stopping, atomic.SeqCst) == 0 {
     worker.listening = true
     event.add(&worker.queue, worker.listener.descriptor, event.Readable, ListenerToken) catch { worker.listening = false }
   }
@@ -1188,7 +1189,7 @@ fn stop_listening(worker: *Worker) {
 fn other_has_room(worker: *const Worker) bool {
   if worker.own_listener.active { return false }
   for *other in worker.group {
-    if other != worker && sync.load_u32(&other.full) == 0 { return true }
+    if other != worker && atomic.load_u32(&other.full, atomic.SeqCst) == 0 { return true }
   }
   return false
 }
@@ -1239,7 +1240,7 @@ fn on_accept(worker: *Worker) {
     // reserve slot left they wait in the kernel backlog.
     crowded := worker.serving >= worker.config.connections_per_worker
     if crowded && (other_has_room(worker) || worker.free_count == 0) {
-      sync.store_u32(&worker.full, 1)
+      atomic.store_u32(&worker.full, 1, atomic.SeqCst)
       stop_listening(worker)
       return
     }
@@ -1254,7 +1255,7 @@ fn on_accept(worker: *Worker) {
     // Only now, with a client waiting, make room for it.
     regular := worker.serving < worker.config.connections_per_worker || evict_idle(worker, clock.monotonic_milliseconds())
     if !regular {
-      sync.store_u32(&worker.full, 1)
+      atomic.store_u32(&worker.full, 1, atomic.SeqCst)
     }
     refusal := !regular && worker.config.overflow == Overflow.Reject
     if refusal && worker.config.transport != nil {
@@ -1319,7 +1320,7 @@ fn refresh_date(worker: *Worker) {
 fn worker_main(worker: *Worker) isize {
   last_sweep := clock.monotonic_milliseconds()
   refresh_date(worker)
-  for sync.load_u32(&worker.stopping) == 0 {
+  for atomic.load_u32(&worker.stopping, atomic.SeqCst) == 0 {
     mark := mem.arena_mark(worker.scratch)
     timeout: i32 = 100
     if worker.quic_listener != nil && worker.quic_timer >= 0 && worker.quic_timer < 100 {
@@ -1611,7 +1612,7 @@ pub fn local_port(workers: []Worker) u16 {
 // Call stop, then join, then close the listener.
 pub fn stop(workers: []Worker) {
   for *worker in workers {
-    sync.store_u32(&worker.stopping, 1)
+    atomic.store_u32(&worker.stopping, 1, atomic.SeqCst)
   }
 }
 

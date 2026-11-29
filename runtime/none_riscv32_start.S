@@ -134,46 +134,10 @@ dyn_trap:
     li sp, 0x88000000
     li a0, 103
     call dyn_exit
-// Atomics. One hart with interrupts off: 64-bit operations need no locking.
-.global dyn_atomic_load_u32
-dyn_atomic_load_u32:
-    fence rw, rw
-    lw a0, 0(a0)
-    fence rw, rw
-    ret
-.global dyn_atomic_store_u32
-dyn_atomic_store_u32:
-    fence rw, rw
-    sw a1, 0(a0)
-    fence rw, rw
-    ret
-.global dyn_atomic_exchange_u32
-dyn_atomic_exchange_u32:
-    fence rw, rw
-    amoswap.w.aqrl a0, a1, (a0)
-    fence rw, rw
-    ret
-.global dyn_atomic_fetch_add_u32
-dyn_atomic_fetch_add_u32:
-    fence rw, rw
-    amoadd.w.aqrl a0, a1, (a0)
-    fence rw, rw
-    ret
-.global dyn_atomic_compare_exchange_u32
-dyn_atomic_compare_exchange_u32:
-    fence rw, rw
-.Lcas32:
-    lr.w.aq t0, (a0)
-    bne t0, a1, .Lcasfail32
-    sc.w.rl t1, a2, (a0)
-    bne t1, zero, .Lcas32
-    li a0, 1
-    beq zero, zero, .Lcasend32
-.Lcasfail32:
-    li a0, 0
-.Lcasend32:
-    fence rw, rw
-    ret
+// 64-bit atomics for core/sync/atomic; RV32 has no 64-bit atomic
+// instructions. One hart with interrupts off: they need no locking. The code
+// generator emits the 32-bit operations in place. The last argument (the
+// Ordering) is ignored: the fences order everything.
 .global dyn_atomic_load_u64
 dyn_atomic_load_u64:
     fence rw, rw
@@ -552,16 +516,6 @@ dyn_rv32_float_to_int:
 .Lstack_overflow: .ascii "stack overflow\n"
 
 .text
-// core/embedded/mmio ordering, as Linux readl/writel on RISC-V: a device
-// load is followed by fence i,ir and a device store preceded by fence w,o.
-.global dyn_io_fence_read
-dyn_io_fence_read:
-    .long 0x08a0000f
-    ret
-.global dyn_io_fence_write
-dyn_io_fence_write:
-    .long 0x0140000f
-    ret
 .global dyn_irq_disable
 dyn_irq_disable:
     // csrrci a0, mstatus, 8: atomically read and clear MIE.

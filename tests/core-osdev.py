@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """core/sync/atomic (explicit orderings, spin lock) and core/embedded/pages
-(page pool) on the host and, under QEMU when installed, riscv64 bare metal
-and Cortex-M7, debug and release."""
+(page pool) on the host and, under QEMU when installed, riscv64 and
+riscv32 bare metal and Cortex-M7, debug and release."""
 import os
 from pathlib import Path
 import shutil
@@ -14,6 +14,7 @@ ENV = dict(os.environ, DYN_SDK=os.environ.get('DYN_SDK', str(ROOT)))
 EXPECTED = 'atomic 40 true false 7 0 5\nlock false true\npages true true true 0 true 0\n'
 BOARDS = {
     'riscv64-none': ['qemu-system-riscv64', '-machine', 'virt', '-bios', 'none', '-nographic', '-kernel'],
+    'riscv32-none': ['qemu-system-riscv32', '-machine', 'virt', '-bios', 'none', '-nographic', '-kernel'],
     'thumbv7em-none': ['qemu-system-arm', '-machine', 'mps2-an500', '-semihosting-config', 'enable=on,target=native',
                        '-nographic', '-kernel'],
 }
@@ -38,4 +39,4 @@ with tempfile.TemporaryDirectory(prefix='dyn-core-osdev-') as temporary:
             if shutil.which(qemu[0]):
                 result = run('timeout', '20', *qemu, image)
                 assert result.stdout.replace('\r', '') == EXPECTED, (target, mode, result.stdout)
-print('PASS core/sync/atomic and core/embedded/pages on the host, riscv64 and Cortex-M7 (debug/release)')
+print('PASS core/sync/atomic and core/embedded/pages on the host, riscv64, riscv32 and Cortex-M7 (debug/release)')

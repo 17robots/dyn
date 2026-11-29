@@ -10,6 +10,7 @@
 #include <stdatomic.h>
 #include <unistd.h>
 #endif
+static bool lowered_in_place(DynSpan name, const DynSource *s);
 
 typedef struct {
   uint32_t *buckets, *next;
@@ -3255,6 +3256,15 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
                    "type has no supported C ABI; use C-compatible storage or a pointer adapter");
         return a->expressions[id].type = DYN_TYPE_ERROR;
       }
+      if (a->functions[fn].foreign && lowered_in_place(a->functions[fn].link_name, s)) {
+        char message[256];
+        DynSpan link = a->functions[fn].link_name;
+        snprintf(message, sizeof(message),
+                 "%.*s is lowered to an instruction; wrap it in a function to take its address",
+                 (int)(link.end_byte - link.start_byte), s->text + link.start_byte);
+        error_span(a->expressions[id].span, s, errors, message);
+        return a->expressions[id].type = DYN_TYPE_ERROR;
+      }
       a->expressions[id].kind = DYN_EXPR_FUNCTION;
       a->expressions[id].integer = fn;
       return a->expressions[id].type = reported_type(function_pointer_type(a, fn), a->expressions[id].span, s, errors);
@@ -5661,6 +5671,18 @@ static bool sema_block(Sema *sema, DynAstProgram *a, uint32_t start,
       a->locals[i].active = false;
   }
   return terminated || endless;
+}
+/* Runtime functions every code generator emits as instructions in place
+   (core/sync/atomic's dyn_atomic_*, core/embedded/mmio's dyn_io_fence_*):
+   they have no address to take. */
+static bool lowered_in_place(DynSpan name, const DynSource *s) {
+  static const char *const prefixes[] = {"dyn_atomic_", "dyn_io_fence_"};
+  size_t length = name.end_byte > name.start_byte ? name.end_byte - name.start_byte : 0;
+  for (size_t i = 0; i < sizeof(prefixes) / sizeof(*prefixes); ++i) {
+    size_t n = strlen(prefixes[i]);
+    if (length > n && !strncmp(s->text + name.start_byte, prefixes[i], n)) return true;
+  }
+  return false;
 }
 static bool foreign_symbol_valid(DynSpan name, const DynSource *s) {
   if (name.end_byte <= name.start_byte)

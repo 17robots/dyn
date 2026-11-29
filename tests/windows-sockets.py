@@ -23,13 +23,13 @@ fn sockets() {
 CASES = {
     'first-open': COMMON + 'fn main() { sockets() }\n',
     'concurrent-first-open': COMMON + '''
-use sync "std/sync"
-ready: sync.AtomicU32 = sync.AtomicU32{}
-start: sync.AtomicU32 = sync.AtomicU32{}
+use atomic "core/sync/atomic"
+ready: atomic.AtomicU32 = atomic.AtomicU32{}
+start: atomic.AtomicU32 = atomic.AtomicU32{}
 fn worker(context: rawptr) isize {
   _ = context
-  _ = sync.fetch_add_u32(&ready, 1)
-  for sync.fetch_add_u32(&start, 0) == 0 { win.thread_yield() }
+  _ = atomic.fetch_add_u32(&ready, 1, atomic.SeqCst)
+  for atomic.fetch_add_u32(&start, 0, atomic.SeqCst) == 0 { win.thread_yield() }
   sockets()
   return 0
 }
@@ -38,8 +38,8 @@ fn main() {
   for i in 0..8 {
     if !win.thread_spawn(&threads[i], 65536, worker, nil) { #panic("spawn") }
   }
-  for sync.fetch_add_u32(&ready, 0) != 8 { win.thread_yield() }
-  _ = sync.exchange_u32(&start, 1)
+  for atomic.fetch_add_u32(&ready, 0, atomic.SeqCst) != 8 { win.thread_yield() }
+  _ = atomic.exchange_u32(&start, 1, atomic.SeqCst)
   for i in 0..8 {
     if !win.thread_join(&threads[i]) { #panic("join") }
   }

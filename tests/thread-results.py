@@ -18,13 +18,13 @@ DYN = str(Path(os.environ.get('DYN', ROOT / 'build' /
 IMPORTS = '''use thread "std/thread"
 use mem "heap/mem"
 use io "heap/io"
-use sync "std/sync"
+use atomic "core/sync/atomic"
 '''
 SOURCE = IMPORTS + r'''
-struct Shared { gate: sync.AtomicU32, arrived: sync.AtomicU32, value: u32 }
+struct Shared { gate: atomic.AtomicU32, arrived: atomic.AtomicU32, value: u32 }
 fn worker(shared: *Shared) isize {
-  sync.store_u32(&shared.arrived, 1)
-  for sync.load_u32(&shared.gate) == 0 { thread.yield_now() }
+  atomic.store_u32(&shared.arrived, 1, atomic.SeqCst)
+  for atomic.load_u32(&shared.gate, atomic.SeqCst) == 0 { thread.yield_now() }
   shared.value = 42
   return 0
 }
@@ -78,7 +78,7 @@ fn main() {
   borrowed := thread.spawn(arena, stack[..], worker, &second) catch { #panic("borrowed spawn") }
   if borrowed == nil { #panic("borrowed spawn") }
   if borrowed == stable || owned_mark <= mark { #panic("stable distinct nodes") }
-  for sync.load_u32(&first.arrived) == 0 || sync.load_u32(&second.arrived) == 0 { thread.yield_now() }
+  for atomic.load_u32(&first.arrived, atomic.SeqCst) == 0 || atomic.load_u32(&second.arrived, atomic.SeqCst) == 0 { thread.yield_now() }
   if thread.id(stable) == 0 || thread.id(borrowed) == 0 || thread.id(stable) == thread.id(borrowed) { #panic("two active ids") }
   base := #cast(usize, &storage[0])
   end := base + storage.len
@@ -91,8 +91,8 @@ fn main() {
   tail := mem.push_bytes(arena, 64)
   for *byte in tail { byte.* = 99 }
   retained := mem.arena_mark(arena)
-  sync.store_u32(&first.gate, 1)
-  sync.store_u32(&second.gate, 1)
+  atomic.store_u32(&first.gate, 1, atomic.SeqCst)
+  atomic.store_u32(&second.gate, 1, atomic.SeqCst)
   joined(stable)
   joined(borrowed)
   if first.value != 42 || second.value != 42 { #panic("join visibility") }

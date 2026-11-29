@@ -34,57 +34,6 @@ _dyn_panic:
     mov $101, %edi
     call __exit
     ud2
-.global _dyn_atomic_load_u32
-_dyn_atomic_load_u32:
-    mov (%rdi), %eax
-    ret
-.global _dyn_atomic_store_u32
-_dyn_atomic_store_u32:
-    xchg %esi, (%rdi)
-    ret
-.global _dyn_atomic_exchange_u32
-_dyn_atomic_exchange_u32:
-    mov %esi, %eax
-    xchg %eax, (%rdi)
-    ret
-.global _dyn_atomic_fetch_add_u32
-_dyn_atomic_fetch_add_u32:
-    mov %esi, %eax
-    lock xadd %eax, (%rdi)
-    ret
-.global _dyn_atomic_compare_exchange_u32
-_dyn_atomic_compare_exchange_u32:
-    mov %esi, %eax
-    lock cmpxchg %edx, (%rdi)
-    sete %al
-    movzbl %al, %eax
-    ret
-
-.global _dyn_atomic_load_u64
-_dyn_atomic_load_u64:
-    mov (%rdi), %rax
-    ret
-.global _dyn_atomic_store_u64
-_dyn_atomic_store_u64:
-    xchg %rsi, (%rdi)
-    ret
-.global _dyn_atomic_exchange_u64
-_dyn_atomic_exchange_u64:
-    mov %rsi, %rax
-    xchg %rax, (%rdi)
-    ret
-.global _dyn_atomic_fetch_add_u64
-_dyn_atomic_fetch_add_u64:
-    mov %rsi, %rax
-    lock xadd %rax, (%rdi)
-    ret
-.global _dyn_atomic_compare_exchange_u64
-_dyn_atomic_compare_exchange_u64:
-    mov %rsi, %rax
-    lock cmpxchg %rdx, (%rdi)
-    sete %al
-    movzbl %al, %eax
-    ret
 
 .global _dyn_syscall6
 _dyn_syscall6:

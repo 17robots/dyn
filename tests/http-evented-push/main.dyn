@@ -13,19 +13,19 @@ use "std/net/http/evented"
 use https "std/net/http/evented/tls"
 use "core/parse"
 use "std/process"
-use "std/sync"
 use "std/thread/pool"
 use "std/thread/posix"
 use "std/time"
+use atomic "core/sync/atomic"
 
 const WorkerCount: usize = 2
 const EventsTopic: u64 = 1
 const ChatTopic: u64 = 2
 
 struct App {
-  quit: sync.AtomicU32,
+  quit: atomic.AtomicU32,
   // Large bodies whose client left mid-upload.
-  abandoned: sync.AtomicU32,
+  abandoned: atomic.AtomicU32,
   workers: []evented.Worker,
   assets: http.Assets,
   router: http.Routes<App>,
@@ -224,7 +224,7 @@ fn upload(response: *http.Response, request: *const http.Request, app: *App) !io
 }
 
 fn quit(response: *http.Response, request: *const http.Request, app: *App) !io.IoErr {
-  sync.store_u32(&app.quit, 1)
+  atomic.store_u32(&app.quit, 1, atomic.SeqCst)
   try text(response, 200, "bye\n")
 }
 
@@ -281,7 +281,7 @@ fn large_finish(response: *http.Response, request: *const http.Request, job: *Up
       return
     }
     evented.BodyEnd.Closed => {
-      _ = sync.fetch_add_u32(&job.app.abandoned, 1)
+      _ = atomic.fetch_add_u32(&job.app.abandoned, 1, atomic.SeqCst)
       return
     }
   }
@@ -312,7 +312,7 @@ fn large_body(response: *http.Response, request: *const http.Request) !io.IoErr 
 fn abandoned(response: *http.Response, request: *const http.Request, app: *App) !io.IoErr {
   storage: [16]u8
   line := fmt.buffer(storage[..])
-  fmt.print(&line, "{}", sync.load_u32(&app.abandoned))
+  fmt.print(&line, "{}", atomic.load_u32(&app.abandoned, atomic.SeqCst))
   try text(response, 200, fmt.bytes(&line))
 }
 
@@ -442,7 +442,7 @@ fn main() {
   listener := net.tcp_listen_ipv4(&address, 64) catch { #panic("listen") }
   evented.start(storage, workers[..], &listener, config, binding.handler, binding.context) catch { #panic("start server") }
   io.println("port {}", evented.local_port(workers[..]))
-  for sync.load_u32(&app.quit) == 0 {
+  for atomic.load_u32(&app.quit, atomic.SeqCst) == 0 {
     time.sleep(20 * time.Millisecond)
   }
   evented.stop(workers[..])

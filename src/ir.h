@@ -229,6 +229,22 @@ typedef struct DynIrProgram {
      locals, which then are not separate allocations. */
   char *names;
 } DynIrProgram;
+/* core/sync/atomic's operations are the runtime's dyn_atomic_<op>_u32/_u64
+   functions, whose last parameter is the Ordering. Every code generator emits
+   them in place instead of calling: the ordering must then be a constant
+   where the operation is emitted, and any other value gets the strongest
+   form (SeqCst). Taking their address is a compile error (sema). */
+typedef enum {
+  DYN_ATOMIC_NONE, DYN_ATOMIC_LOAD, DYN_ATOMIC_STORE, DYN_ATOMIC_EXCHANGE, DYN_ATOMIC_FETCH_ADD,
+  DYN_ATOMIC_COMPARE_EXCHANGE
+} DynAtomicOp;
+/* core/sync/atomic's Ordering, in declaration order. */
+enum { DYN_ORDER_RELAXED, DYN_ORDER_ACQUIRE, DYN_ORDER_RELEASE, DYN_ORDER_ACQ_REL, DYN_ORDER_SEQ_CST };
+typedef struct { DynAtomicOp op; unsigned bits; } DynAtomicCall;
+/* The operation callee is, when its link name and signature are one of them. */
+DynAtomicCall dyn_atomic_call(const DynIrProgram *ir, const DynIrFunction *callee);
+/* The ordering an operation gets (see the definition). */
+unsigned dyn_atomic_order(DynAtomicOp op, bool known, uint64_t value);
 bool dyn_ir_lower(const DynAstProgram *ast, const DynSource *source, DynIrProgram *ir);
 /* Checked structural lowering before optional range-proof optimization. */
 bool dyn_ir_lower_structural(const DynAstProgram *ast, const DynSource *source, DynIrProgram *ir);

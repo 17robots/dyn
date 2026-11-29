@@ -11,11 +11,11 @@ DYN = str(Path(os.environ.get('DYN', ROOT/'build'/('dyn-release.exe' if os.name 
 SOURCE = r'''use "std/net"
 use "std/thread"
 use mem "heap/mem"
-use "std/sync"
 use "core/bytes"
-struct Context { listener: net.Listener, ready: sync.AtomicU32, count: sync.AtomicU64 }
+use atomic "core/sync/atomic"
+struct Context { listener: net.Listener, ready: atomic.AtomicU32, count: atomic.AtomicU64 }
 fn worker(shared: *Context) isize {
-  for sync.load_u32(&shared.ready) == 0 { thread.yield_now() }
+  for atomic.load_u32(&shared.ready, atomic.SeqCst) == 0 { thread.yield_now() }
   connection := net.listener_accept(&shared.listener) catch { #panic("net.listener_accept") }
   defer { net.connection_close(&connection) }
   buffer: [4]u8
@@ -27,7 +27,7 @@ fn worker(shared: *Context) isize {
   }
   if !bytes.equal(buffer[..], "ping") { #panic("request") }
   _ = net.connection_write(&connection, "pong") catch { #panic("net.connection_write") }
-  for i in 0..10000 { _ = sync.fetch_add_u64(&shared.count, 1) }
+  for i in 0..10000 { _ = atomic.fetch_add_u64(&shared.count, 1, atomic.SeqCst) }
   return 0
 }
 fn receive_would_block(udp: isize, buffer: []u8, address: []u8, length: *u32) bool {
@@ -63,7 +63,7 @@ fn main() {
   if port == 0 { #panic("ephemeral port") }
   active:=thread.spawn(arena, stack[..], worker, &shared) catch { #panic("unexpected failure") }
   if active==nil || thread.id(active)==0 { #panic("active ownership") }
-  sync.store_u32(&shared.ready, 1)
+  atomic.store_u32(&shared.ready, 1, atomic.SeqCst)
   address = net.ipv4(127, 0, 0, 1, port)
   connection := net.tcp_connect_ipv4(&address) catch { #panic("net.tcp_connect_ipv4") }
   net.send_timeout(connection.descriptor, 2000) catch { #panic("net.send_timeout") }
@@ -87,7 +87,7 @@ fn main() {
   net.connection_close(&connection)
   thread.join(active) catch { #panic("unexpected failure") }
   thread.join(active) catch { #panic("unexpected failure") }
-  if thread.id(active) != 0 || sync.load_u64(&shared.count) != 10000 { #panic("join visibility") }
+  if thread.id(active) != 0 || atomic.load_u64(&shared.count, atomic.SeqCst) != 10000 { #panic("join visibility") }
   udp := net.socket(net.AddressFamilyIpv4, net.SocketDatagram, 0) catch { #panic("net.socket") }
   defer { net.close(udp) }
   address = net.ipv4(127, 0, 0, 1, 0)

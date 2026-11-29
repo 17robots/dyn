@@ -213,61 +213,10 @@ dyn_trap:
 // Soft mode reuses bytes 88..151 for the complete private frame bank.
 // r11+4028 == unbiased FP-64 (T32_BIAS=4092, T32_SAVED=64).
 // Snapshot, rather than merely retaining the frame pointer: execution after
-// Atomics. 32-bit operations use exclusive access; 64-bit ones run with
-// interrupts masked, which suffices on a single core.
-.global dyn_atomic_load_u32
-dyn_atomic_load_u32:
-    dmb sy
-    ldr.w r0, [r0]
-    dmb sy
-    bx lr
-.global dyn_atomic_store_u32
-dyn_atomic_store_u32:
-    dmb sy
-    str.w r1, [r0]
-    dmb sy
-    bx lr
-.global dyn_atomic_exchange_u32
-dyn_atomic_exchange_u32:
-    dmb sy
-.Lexchange32:
-    ldrex r2, [r0]
-    strex r3, r1, [r0]
-    cmp.w r3, #0
-    bne.w .Lexchange32
-    dmb sy
-    mov r0, r2
-    bx lr
-.global dyn_atomic_fetch_add_u32
-dyn_atomic_fetch_add_u32:
-    dmb sy
-.Ladd32:
-    ldrex r2, [r0]
-    add.w r12, r2, r1
-    strex r3, r12, [r0]
-    cmp.w r3, #0
-    bne.w .Ladd32
-    dmb sy
-    mov r0, r2
-    bx lr
-.global dyn_atomic_compare_exchange_u32
-dyn_atomic_compare_exchange_u32:
-    dmb sy
-.Lcas32:
-    ldrex r3, [r0]
-    cmp.w r3, r1
-    bne.w .Lcasfail32
-    strex r12, r2, [r0]
-    cmp.w r12, #0
-    bne.w .Lcas32
-    mov.w r0, #1
-    b.w .Lcasend32
-.Lcasfail32:
-    clrex
-    mov.w r0, #0
-.Lcasend32:
-    dmb sy
-    bx lr
+// 64-bit atomics for core/sync/atomic, with interrupts masked, which
+// suffices on a single core; ARMv7-M has no 64-bit exclusive access. The
+// code generator emits the 32-bit operations in place. The last argument
+// (the Ordering) is ignored: masking orders everything.
 .global dyn_atomic_load_u64
 dyn_atomic_load_u64:
     mrs r12, primask

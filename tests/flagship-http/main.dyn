@@ -11,6 +11,7 @@ use "std/net/http"
 use "std/net/http/evented"
 use "std/sync"
 use "std/time"
+use "core/sync/atomic"
 
 const WorkerCount: usize = 4
 const NoteCapacity: usize = 64 * mem.KiB
@@ -23,7 +24,7 @@ struct App {
   notes_used: usize,
   notes_count: usize,
   notes_lock: sync.Mutex,
-  quit: sync.AtomicU32,
+  quit: atomic.AtomicU32,
 }
 
 fn text(response: *http.Response, code: u16, body: []const u8) !io.IoErr {
@@ -75,7 +76,7 @@ fn handle_add(response: *http.Response, request: *const http.Request, state: *Ap
 }
 
 fn handle_quit(response: *http.Response, request: *const http.Request, state: *App) !io.IoErr {
-  sync.store_u32(&state.quit, 1)
+  atomic.store_u32(&state.quit, 1, atomic.SeqCst)
   try http.respond(response, "bye\n", http.ResponseOptions{ content_type: "text/plain; charset=utf-8", close_connection: true })
 }
 
@@ -96,7 +97,7 @@ fn main() {
   evented.start_shared(arena, workers, net.ipv4(127, 0, 0, 1, 0), 64, config, binding.handler, binding.context) catch { #panic("start server") }
   io.println("port {}", evented.local_port(workers))
 
-  for sync.load_u32(&state.quit) == 0 {
+  for atomic.load_u32(&state.quit, atomic.SeqCst) == 0 {
     time.sleep(10 * time.Millisecond)
   }
   evented.stop(workers)

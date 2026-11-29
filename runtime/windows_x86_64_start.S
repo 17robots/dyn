@@ -60,39 +60,6 @@ dyn_panic:
     callq *__imp_ExitProcess(%rip)
     ud2
 
-// Sequentially consistent atomics. x86 loads/stores already preserve acquire/release;
-// locked read/modify/write instructions provide total ordering.
-.global dyn_atomic_load_u32
-dyn_atomic_load_u32: movl (%rcx), %eax; retq
-.global dyn_atomic_store_u32
-dyn_atomic_store_u32: xchgl %edx, (%rcx); retq
-.global dyn_atomic_exchange_u32
-dyn_atomic_exchange_u32: movl %edx, %eax; xchgl %eax, (%rcx); retq
-.global dyn_atomic_fetch_add_u32
-dyn_atomic_fetch_add_u32: movl %edx, %eax; lock xaddl %eax, (%rcx); retq
-.global dyn_atomic_compare_exchange_u32
-dyn_atomic_compare_exchange_u32:
-    movl %edx, %eax
-    lock cmpxchgl %r8d, (%rcx)
-    sete %al
-    movzbl %al, %eax
-    retq
-.global dyn_atomic_load_u64
-dyn_atomic_load_u64: movq (%rcx), %rax; retq
-.global dyn_atomic_store_u64
-dyn_atomic_store_u64: xchgq %rdx, (%rcx); retq
-.global dyn_atomic_exchange_u64
-dyn_atomic_exchange_u64: movq %rdx, %rax; xchgq %rax, (%rcx); retq
-.global dyn_atomic_fetch_add_u64
-dyn_atomic_fetch_add_u64: movq %rdx, %rax; lock xaddq %rax, (%rcx); retq
-.global dyn_atomic_compare_exchange_u64
-dyn_atomic_compare_exchange_u64:
-    movq %rdx, %rax
-    lock cmpxchgq %r8, (%rcx)
-    sete %al
-    movzbl %al, %eax
-    retq
-
 // Caller supplies stack size, not storage: Win32 owns actual thread stack.
 // rawptr dyn_win_thread_spawn(size, entry, context, tid_out)
 .global dyn_win_thread_spawn
@@ -207,7 +174,6 @@ import_jump dyn_net_peer, getpeername
 import_jump dyn_net_set_option, setsockopt
 import_jump dyn_net_get_option, getsockopt
 import_jump dyn_win_socket_poll, WSAPoll
-
 
 import_jump dyn_watch_open, CreateFileW
 import_jump dyn_watch_create_event, CreateEventW

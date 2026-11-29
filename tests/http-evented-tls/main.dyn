@@ -12,13 +12,13 @@ use https "std/net/http/evented/tls"
 use "std/net/tls"
 use "std/process"
 use "std/thread/posix"
-use "std/sync"
 use "std/time"
+use atomic "core/sync/atomic"
 
 const BigSize: usize = 200 * mem.KiB
 
 struct App {
-  quit: sync.AtomicU32,
+  quit: atomic.AtomicU32,
   big: []u8,
 }
 
@@ -70,7 +70,7 @@ fn handle(response: *http.Response, request: *const http.Request, app: *App) !io
     return
   }
   if bytes.equal(request.path, "/quit") {
-    sync.store_u32(&app.quit, 1)
+    atomic.store_u32(&app.quit, 1, atomic.SeqCst)
     try http.respond(response, "bye\n", http.ResponseOptions{ content_type: "text/plain", close_connection: true })
     return
   }
@@ -149,7 +149,7 @@ fn main() i32 {
     return 1
   }
   io.println("port {}", evented.local_port(workers))
-  for sync.load_u32(&app.quit) == 0 {
+  for atomic.load_u32(&app.quit, atomic.SeqCst) == 0 {
     time.sleep(10 * time.Millisecond)
   }
   evented.stop(workers)

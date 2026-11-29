@@ -790,6 +790,8 @@ needs an operating system.
 - `const SeqCst := Ordering{ kind: 4 }`: One total order of every SeqCst operation, plus AcqRel.
 - `struct AtomicU32 { value: u32 }`
 - `struct AtomicU64 { value: u64 }`
+- `fn atomic_u32(value: u32) AtomicU32`: A cell holding value, for a struct literal or a global's initializer.
+- `fn atomic_u64(value: u64) AtomicU64`
 - `fn load_u32(cell: *const AtomicU32, order: Ordering) u32`
 - `fn store_u32(cell: *AtomicU32, desired: u32, order: Ordering)`
 - `fn exchange_u32(cell: *AtomicU32, desired: u32, order: Ordering) u32`: The previous value.
@@ -2217,7 +2219,7 @@ needs an operating system.
 - `struct Transport { data: rawptr, open: fn(rawptr, isize) rawptr, handshake: fn(rawptr) TransportIo, read: fn(rawptr, []u8) TransportIo, write: fn(rawptr, []const u8) TransportIo, close: fn(rawptr), // The application protocol the handshake agreed on (TLS ALPN), such as // "h2"; nil when the transport has none. protocol: fn(rawptr) []const u8, // The transport calls C code that keeps per-thread state; start then // requires Config.spawner. needs_native_threads: bool, }`: A byte-stream layer over each accepted nonblocking socket, such as TLS.
 - `fn default_config() Config`
 - `fn storage_size(config: Config, worker_count: usize) usize`: Bytes of backing storage start needs for this many workers.
-- `struct Worker { thread: *threading.Thread, // Handle from Config.spawner, instead of thread. native: rawptr, listener: *net.Listener, // Set by start_shared: this worker's own SO_REUSEPORT listener. own_listener: net.Listener, handler: http.Handler, context: rawptr, config: Config, connections: []Connection, free: []usize, free_count: usize, // Connections whose requests finish after this pass's events (later). later: []usize, later_count: usize, later_done: usize, // One past the highest slot ever taken. Free slots are reused last in, // first out, so scans over connections stop here, not at the capacity. slots_used: usize, send_pool: SendPool, upload_pool: SendPool, queue: event.Queue, // False while every slot is busy: the level-triggered listener would // otherwise wake the loop continuously. listening: bool, scratch: *mem.Arena, // Set by run and later on first use, and by open_stream: the loop reaches // job and stream code only through these, so a server that never defers or // streams does not link it. on_deferred: fn(*Worker, usize) bool, on_job_done: fn(*Worker, usize), on_later: fn(*Worker), on_deliver: fn(*Worker, usize, Post, []const u8), // Where response heads are composed: 8 KiB, reused by every response this // worker writes, so none zeroes a buffer of its own. head_staging: []u8, // Every slot's input and output buffers, receive_size and send_size each. slot_input: []u8, slot_output: []u8, // Job storage, job_stride bytes per slot. A slot's job arena is made on // its first job, so idle slots leave their pages untouched. job_bytes: []u8, job_stride: usize, // Why the loop stopped, reported by join. stop_failed: bool, stop_error: io.IoErr, // Set by invoke when the handler call just made failed; handled clears it. request_failed: bool, request_error: io.IoErr, stopping: sync.AtomicU32, // Counters are written by the worker only; read them after join. accepted: u64, requests: u64, rejected: u64, // Connections closed to make room, and connections refused with 503. evicted: u64, refused: u64, id: u32, waker: event.Waker, inbox: Inbox, // Jobs submitted and not yet finished; only the worker changes it. jobs_running: usize, // Connections in regular slots, at most connections_per_worker, and // clients parked in reserve slots. serving: usize, parked: usize, // All workers started together, and whether this one has no regular slot // free: on a shared listener, a full worker leaves accepting to the others. group: []Worker, full: sync.AtomicU32, // Current IMF-fixdate for Date headers, refreshed once per loop pass. date: [http.DateLength]u8, date_second: i64, // Workspace for respond_compressed; nil when Config.compress_level is zero. encoder: *gzip.Encoder, // The request arena; nil when Config.request_arena_size is zero. request_arena: *mem.Arena, h2: H2Pool, // HTTP/3: the UDP socket, QUIC listener, milliseconds to its next timer, // the QUIC connections' slots, and the Alt-Svc value for TCP responses. udp: isize, quic_listener: rawptr, quic_timer: i64, h3_connections: []usize, h3_count: usize, alt_svc: [48]u8, alt_svc_length: usize, }`
+- `struct Worker { thread: *threading.Thread, // Handle from Config.spawner, instead of thread. native: rawptr, listener: *net.Listener, // Set by start_shared: this worker's own SO_REUSEPORT listener. own_listener: net.Listener, handler: http.Handler, context: rawptr, config: Config, connections: []Connection, free: []usize, free_count: usize, // Connections whose requests finish after this pass's events (later). later: []usize, later_count: usize, later_done: usize, // One past the highest slot ever taken. Free slots are reused last in, // first out, so scans over connections stop here, not at the capacity. slots_used: usize, send_pool: SendPool, upload_pool: SendPool, queue: event.Queue, // False while every slot is busy: the level-triggered listener would // otherwise wake the loop continuously. listening: bool, scratch: *mem.Arena, // Set by run and later on first use, and by open_stream: the loop reaches // job and stream code only through these, so a server that never defers or // streams does not link it. on_deferred: fn(*Worker, usize) bool, on_job_done: fn(*Worker, usize), on_later: fn(*Worker), on_deliver: fn(*Worker, usize, Post, []const u8), // Where response heads are composed: 8 KiB, reused by every response this // worker writes, so none zeroes a buffer of its own. head_staging: []u8, // Every slot's input and output buffers, receive_size and send_size each. slot_input: []u8, slot_output: []u8, // Job storage, job_stride bytes per slot. A slot's job arena is made on // its first job, so idle slots leave their pages untouched. job_bytes: []u8, job_stride: usize, // Why the loop stopped, reported by join. stop_failed: bool, stop_error: io.IoErr, // Set by invoke when the handler call just made failed; handled clears it. request_failed: bool, request_error: io.IoErr, stopping: atomic.AtomicU32, // Counters are written by the worker only; read them after join. accepted: u64, requests: u64, rejected: u64, // Connections closed to make room, and connections refused with 503. evicted: u64, refused: u64, id: u32, waker: event.Waker, inbox: Inbox, // Jobs submitted and not yet finished; only the worker changes it. jobs_running: usize, // Connections in regular slots, at most connections_per_worker, and // clients parked in reserve slots. serving: usize, parked: usize, // All workers started together, and whether this one has no regular slot // free: on a shared listener, a full worker leaves accepting to the others. group: []Worker, full: atomic.AtomicU32, // Current IMF-fixdate for Date headers, refreshed once per loop pass. date: [http.DateLength]u8, date_second: i64, // Workspace for respond_compressed; nil when Config.compress_level is zero. encoder: *gzip.Encoder, // The request arena; nil when Config.request_arena_size is zero. request_arena: *mem.Arena, h2: H2Pool, // HTTP/3: the UDP socket, QUIC listener, milliseconds to its next timer, // the QUIC connections' slots, and the Alt-Svc value for TCP responses. udp: isize, quic_listener: rawptr, quic_timer: i64, h3_connections: []usize, h3_count: usize, alt_svc: [48]u8, alt_svc_length: usize, }`
 - `fn start(arena: *mem.Arena, workers: []Worker, listener: *net.Listener, config: Config, handler: http.Handler, context: rawptr) !io.IoErr`: Starts one event loop per worker, all accepting from listener (made nonblocking here).
 - `fn start_shared(arena: *mem.Arena, workers: []Worker, address: net.Ipv4Address, backlog: usize, config: Config, handler: http.Handler, context: rawptr) !io.IoErr`: Like start, but every worker owns a listener on address with SO_REUSEPORT, so the kernel spreads new connections across workers instead of ...
 - `fn local_port(workers: []Worker) u16`: Local port of the first worker's listener, or 0.
@@ -2707,20 +2709,6 @@ needs an operating system.
 
 ## std/sync
 
-- `struct AtomicU32 { value: u32 }`: Every supported native 64-bit runtime supplies these atomic operations.
-- `struct AtomicU64 { value: u64 }`
-- `fn atomic_u32(value: u32) AtomicU32`
-- `fn atomic_u64(value: u64) AtomicU64`
-- `fn load_u32(value: *const AtomicU32) u32`
-- `fn store_u32(value: *AtomicU32, desired: u32)`
-- `fn exchange_u32(value: *AtomicU32, desired: u32) u32`
-- `fn fetch_add_u32(value: *AtomicU32, amount: u32) u32`
-- `fn compare_exchange_u32(value: *AtomicU32, expected: u32, desired: u32) bool`
-- `fn load_u64(value: *const AtomicU64) u64`
-- `fn store_u64(value: *AtomicU64, desired: u64)`
-- `fn exchange_u64(value: *AtomicU64, desired: u64) u64`
-- `fn fetch_add_u64(value: *AtomicU64, amount: u64) u64`
-- `fn compare_exchange_u64(value: *AtomicU64, expected: u64, desired: u64) bool`
 - `enum ChanErr { Closed, Full, Empty }`: Why a channel call did not move a value.
 - `nocopy struct Channel<T> { lock: Mutex, readable: Condition, writable: Condition, items: []T, head: usize, count: usize, closed: bool, }`: A bounded first-in first-out queue between threads.
 - `fn channel<T>(arena: *mem.Arena, capacity: usize) *Channel<T>`: A channel that holds up to capacity values.
@@ -2730,14 +2718,14 @@ needs an operating system.
 - `fn try_recv<T>(c: *Channel<T>) T!ChanErr`: As recv, without waiting: fails with Empty when nothing is queued and the channel is open.
 - `fn close<T>(c: *Channel<T>)`: Stops further sends and wakes every waiting thread.
 - `fn channel_len<T>(c: *Channel<T>) usize`: Values queued right now.
-- `struct Mutex { state: AtomicU32 }`
+- `struct Mutex { state: atomic.AtomicU32 }`
 - `fn mutex() Mutex`
 - `fn try_lock(value: *Mutex) bool`
 - `fn lock(value: *Mutex)`
 - `fn unlock(value: *Mutex)`
-- `struct Condition { sequence: AtomicU32 }`
-- `struct Semaphore { count: AtomicU32 }`
-- `struct Once { state: AtomicU32 }`
+- `struct Condition { sequence: atomic.AtomicU32 }`
+- `struct Semaphore { count: atomic.AtomicU32 }`
+- `struct Once { state: atomic.AtomicU32 }`
 - `fn condition() Condition`
 - `fn condition_wait(value: *Condition, lock_value: *Mutex)`: Mutex must be held on entry.
 - `enum Wait { Signaled, TimedOut }`
@@ -2754,7 +2742,7 @@ needs an operating system.
 
 ## std/sync/cache
 
-- `struct Shared { version: sync.AtomicU64 }`: The shared side: one per piece of shared data.
+- `struct Shared { version: atomic.AtomicU64 }`: The shared side: one per piece of shared data.
 - `struct Copy { built: u64 }`: One worker's side.
 - `fn changed(shared: *Shared)`: Marks every worker's copy stale.
 - `fn stale(copy: *const Copy, shared: *Shared) u64`: Zero when copy is current;
@@ -2824,12 +2812,12 @@ needs an operating system.
 - `fn scope(arena: *mem.Arena) Scope`
 - `fn scope_spawn<C>(scope: *Scope, stack_size: usize, entry: fn(*C) isize, context: *C) !io.IoErr`: Starts entry(context) on a new thread with an owned stack of stack_size bytes.
 - `fn scope_join(scope: *Scope)`: Waits for every thread the scope started, newest first.
-- `struct Thread { handle: rawptr, identifier: u32, entry: fn(rawptr) isize, context: rawptr, ready: sync.AtomicU32 }`
+- `struct Thread { handle: rawptr, identifier: u32, entry: fn(rawptr) isize, context: rawptr, ready: atomic.AtomicU32 }`
 - `fn join(thread: *Thread) !io.IoErr`: Ownership: success ends worker access and clears the native owner.
 - `fn id(thread: *const Thread) u32`: Mach thread identifier while unjoined;
 - `fn yield_now()`
 - `fn cpu_count() usize`: Logical CPUs currently available (hw.activecpu), at least 1.
-- `struct Thread { tid: sync.AtomicU32, stack: []u8 }`: stack is the mapping spawn_with_size made for the thread, or empty.
+- `struct Thread { tid: atomic.AtomicU32, stack: []u8 }`: stack is the mapping spawn_with_size made for the thread, or empty.
 - `struct Thread { native: win.Thread }`
 
 ## std/thread/pool

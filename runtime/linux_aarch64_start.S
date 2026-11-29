@@ -70,38 +70,6 @@ dyn_syscall6:
     svc #0
     ret
 
-.section .text.dyn_atomic_load_u32,"ax",%progbits
-.global dyn_atomic_load_u32
-dyn_atomic_load_u32: ldar w0, [x0]; ret
-.global dyn_atomic_store_u32
-dyn_atomic_store_u32: stlr w1, [x0]; ret
-.global dyn_atomic_exchange_u32
-dyn_atomic_exchange_u32:
-1:  ldaxr w2, [x0]; stlxr w3, w1, [x0]; cbnz w3, 1b; mov w0, w2; ret
-.global dyn_atomic_fetch_add_u32
-dyn_atomic_fetch_add_u32:
-1:  ldaxr w2, [x0]; add w4, w2, w1; stlxr w3, w4, [x0]; cbnz w3, 1b; mov w0, w2; ret
-.global dyn_atomic_compare_exchange_u32
-dyn_atomic_compare_exchange_u32:
-1:  ldaxr w3, [x0]; cmp w3, w1; b.ne 2f; stlxr w4, w2, [x0]; cbnz w4, 1b; mov w0, #1; ret
-2:  clrex; mov w0, #0; ret
-
-.section .text.dyn_atomic_load_u64,"ax",%progbits
-.global dyn_atomic_load_u64
-dyn_atomic_load_u64: ldar x0, [x0]; ret
-.global dyn_atomic_store_u64
-dyn_atomic_store_u64: stlr x1, [x0]; ret
-.global dyn_atomic_exchange_u64
-dyn_atomic_exchange_u64:
-1:  ldaxr x2, [x0]; stlxr w3, x1, [x0]; cbnz w3, 1b; mov x0, x2; ret
-.global dyn_atomic_fetch_add_u64
-dyn_atomic_fetch_add_u64:
-1:  ldaxr x2, [x0]; add x4, x2, x1; stlxr w3, x4, [x0]; cbnz w3, 1b; mov x0, x2; ret
-.global dyn_atomic_compare_exchange_u64
-dyn_atomic_compare_exchange_u64:
-1:  ldaxr x3, [x0]; cmp x3, x1; b.ne 2f; stlxr w4, x2, [x0]; cbnz w4, 1b; mov w0, #1; ret
-2:  clrex; mov w0, #0; ret
-
 // clone-based thread. Caller owns stack until join completes.
 // void dyn_fiber_switch(usize *save, usize load): saves x19-x30 and d8-d15
 // on the current stack, stores its pointer in *save and resumes the stack at

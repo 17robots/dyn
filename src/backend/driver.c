@@ -670,6 +670,199 @@ static uint32_t io_fence_word(const BackendContext *ctx, const DynIrFunction *ca
   if (!strcmp(callee->link_name, "dyn_io_fence_write")) return 0x0140000fu; /* fence w,o */
   return 0;
 }
+/* core/sync/atomic's operations are the runtime's dyn_atomic_<op>_u32/_u64
+   functions, whose last parameter is the ordering's kind. Every code generator emits
+   them in place instead of calling: the ordering must then be a constant
+   where the operation is emitted, and any other value gets the strongest
+   form (SeqCst). Taking their address is a compile error (sema). */
+static bool order_acquires(unsigned order) { return order == DYN_ORDER_ACQUIRE || order == DYN_ORDER_ACQ_REL || order == DYN_ORDER_SEQ_CST; }
+static bool order_releases(unsigned order) { return order == DYN_ORDER_RELEASE || order == DYN_ORDER_ACQ_REL || order == DYN_ORDER_SEQ_CST; }
+/* RISC-V fences of the standard atomics mapping (unprivileged spec, table A.6). */
+enum { RV_FENCE_RW_RW = 0x0330000fu, RV_FENCE_R_RW = 0x0230000fu, RV_FENCE_RW_W = 0x0310000fu };
+/* RISC-V A: amo<op>/lr/sc (funct5) with aq/rl from the ordering. */
+static void rv_atomic(BackendContext *c, unsigned funct5, bool wide, unsigned order, unsigned rd, unsigned rs1, unsigned rs2) {
+  bool aq = order_acquires(order), rl = order_releases(order);
+  if (funct5 == 2) rl = order == DYN_ORDER_SEQ_CST; /* lr: .aqrl only for SeqCst */
+  if (funct5 == 3) aq = false;                  /* sc */
+  word(c, funct5 << 27 | (unsigned)aq << 26 | (unsigned)rl << 25 | rs2 << 20 | rs1 << 15 | (wide ? 3u : 2u) << 12 | rd << 7 | 0x2f);
+}
+/* RISC-V atomics in place, from address register a, operand b, expected x
+   (compare-exchange; desired is b) into rd, with t0/t1 temporaries. wide
+   selects .d. Loads and stores take the fences of the standard mapping.
+   Compare-exchange sign-extends a 32-bit expected value as lr.w does. */
+static void rv_atomic_inline(BackendContext *c, DynAtomicOp op, bool wide, unsigned order, unsigned rd, unsigned a,
+                             unsigned b, unsigned x, unsigned t0, unsigned t1) {
+  unsigned f3 = wide ? 3 : 2;
+  switch (op) {
+  case DYN_ATOMIC_LOAD:
+    if (order == DYN_ORDER_SEQ_CST) word(c, RV_FENCE_RW_RW);
+    rv_i(c, 3, rd, a, 0, wide || c->rv32 ? f3 : 6); /* ld / lw / lwu */
+    if (order != DYN_ORDER_RELAXED) word(c, RV_FENCE_R_RW);
+    return;
+  case DYN_ATOMIC_STORE:
+    if (order != DYN_ORDER_RELAXED) word(c, RV_FENCE_RW_W);
+    word(c, 0x23 | f3 << 12 | a << 15 | b << 20);
+    return;
+  case DYN_ATOMIC_EXCHANGE: case DYN_ATOMIC_FETCH_ADD:
+    rv_atomic(c, op == DYN_ATOMIC_EXCHANGE ? 1 : 0, wide, order, t0, a, b);
+    rv_move(c, rd, t0);
+    return;
+  case DYN_ATOMIC_COMPARE_EXCHANGE: {
+    /* 1: lr t0, (a); bne t0, x', 3f; sc t1, b, (a); bnez t1, 1b; li rd, 1; j 4f; 3: li rd, 0; 4: */
+    size_t loop = c->text.n;
+    rv_atomic(c, 2, wide, order, t0, a, 0);
+    unsigned expected = x;
+    if (!wide && !c->rv32) { rv_i(c, 0x1b, t1, x, 0, 0); expected = t1; } /* sext.w */
+    rv_b(c, t0, expected, 1, 20);
+    rv_atomic(c, 3, wide, order, t1, a, b);
+    rv_b(c, t1, 0, 1, (int)((int64_t)loop - (int64_t)c->text.n));
+    rv_i(c, 0x13, rd, 0, 1, 0);
+    rv_b(c, 0, 0, 0, 8);
+    rv_i(c, 0x13, rd, 0, 0, 0);
+    return;
+  }
+  default: c->text.failed = true;
+  }
+}
+/* AArch64 exclusive pairs and acquire/release accesses, as the runtime had
+   them: ldar/stlr for ordered loads and stores, ld[a]xr/st[l]xr loops. */
+static uint32_t a64_exclusive(bool load, bool wide, bool ordered, unsigned status, unsigned rt, unsigned rn) {
+  uint32_t base = load ? 0x885f7c00u : 0x88007c00u;
+  return base | (uint32_t)wide << 30 | (uint32_t)ordered << 15 | (load ? 0 : status << 16) | rn << 5 | rt;
+}
+static void a64_atomic_inline(BackendContext *c, DynAtomicOp op, bool wide, unsigned order, unsigned rd, unsigned a,
+                              unsigned b, unsigned x, unsigned t0, unsigned t1) {
+  uint32_t sf = wide ? 0x80000000u : 0;
+  bool acquire = order_acquires(order), release = order_releases(order);
+  switch (op) {
+  case DYN_ATOMIC_LOAD:
+    if (order == DYN_ORDER_RELAXED) a64_word(c, (wide ? 0xf9400000u : 0xb9400000u) | a << 5 | rd); /* ldr */
+    else a64_word(c, (wide ? 0xc8dffc00u : 0x88dffc00u) | a << 5 | rd);                        /* ldar */
+    return;
+  case DYN_ATOMIC_STORE:
+    if (order == DYN_ORDER_RELAXED) a64_word(c, (wide ? 0xf9000000u : 0xb9000000u) | a << 5 | b);  /* str */
+    else a64_word(c, (wide ? 0xc89ffc00u : 0x889ffc00u) | a << 5 | b);                         /* stlr */
+    return;
+  case DYN_ATOMIC_EXCHANGE:
+    /* 1: ldxr t0, [a]; stxr w t1, b, [a]; cbnz w t1, 1b; mov rd, t0 */
+    a64_word(c, a64_exclusive(true, wide, acquire, 0, t0, a));
+    a64_word(c, a64_exclusive(false, wide, release, t1, b, a));
+    a64_word(c, 0x35000000u | (uint32_t)(-2 & 0x7ffff) << 5 | t1);
+    a64_word(c, 0x2a0003e0u | sf | t0 << 16 | rd);
+    return;
+  case DYN_ATOMIC_FETCH_ADD:
+    /* 1: ldxr t0, [a]; add t0, t0, b; stxr w t1, t0, [a]; cbnz w t1, 1b; sub rd, t0, b */
+    a64_word(c, a64_exclusive(true, wide, acquire, 0, t0, a));
+    a64_word(c, 0x0b000000u | sf | b << 16 | t0 << 5 | t0);
+    a64_word(c, a64_exclusive(false, wide, release, t1, t0, a));
+    a64_word(c, 0x35000000u | (uint32_t)(-3 & 0x7ffff) << 5 | t1);
+    a64_word(c, 0x4b000000u | sf | b << 16 | t0 << 5 | rd);
+    return;
+  case DYN_ATOMIC_COMPARE_EXCHANGE:
+    /* 1: ldxr t0, [a]; cmp t0, x; b.ne 2f; stxr w t0, b, [a]; cbnz w t0, 1b;
+       2: clrex; cset rd, eq. The status reuses t0: the compare is done. */
+    a64_word(c, a64_exclusive(true, wide, acquire, 0, t0, a));
+    a64_word(c, 0x6b00001fu | sf | x << 16 | t0 << 5);
+    a64_word(c, 0x54000001u | 3u << 5);
+    a64_word(c, a64_exclusive(false, wide, release, t0, b, a));
+    a64_word(c, 0x35000000u | (uint32_t)(-4 & 0x7ffff) << 5 | t0);
+    a64_word(c, 0xd503305fu);
+    a64_word(c, 0x1a9f17e0u | rd);
+    return;
+  default: c->text.failed = true;
+  }
+  (void)t1;
+}
+/* x86-64: plain moves for loads and non-SeqCst stores (x86-TSO), xchg for a
+   SeqCst store and exchange, lock xadd, lock cmpxchg (expected in eax). The
+   ABI registers: a address, b operand or desired; eax result. */
+static void x86_atomic_rex(BackendContext *c, bool wide, unsigned reg, unsigned rm) {
+  if (wide || reg >= 8 || rm >= 8) byte(c, 0x40 | (unsigned)wide << 3 | (reg >> 3) << 2 | (rm >> 3));
+}
+static void x86_atomic_mem(BackendContext *c, int prefix, bool wide, unsigned op1, int op2, unsigned reg, unsigned base) {
+  if (prefix >= 0) byte(c, (unsigned)prefix);
+  x86_atomic_rex(c, wide, reg, base);
+  byte(c, op1);
+  if (op2 >= 0) byte(c, (unsigned)op2);
+  if ((base & 7) == 4) { byte(c, 0x04 | (reg & 7) << 3); byte(c, 0x24); }        /* [rsp/r12] */
+  else if ((base & 7) == 5) { byte(c, 0x45 | (reg & 7) << 3); byte(c, 0); }      /* [rbp/r13 + 0] */
+  else byte(c, (reg & 7) << 3 | (base & 7));
+}
+/* The tree emitter's call site, with the arguments in their ABI registers:
+   the instructions in place of the call, leaving the result where the
+   routine would. False when the target has no in-place form (64-bit cells
+   on RISC-V32 and Thumb keep the runtime routine). */
+static bool atomic_tree_body(BackendContext *c, DynAtomicCall atomic, unsigned order) {
+  bool wide = atomic.bits == 64;
+  DynAtomicOp op = atomic.op;
+  if ((c->rv32 || c->t32) && wide) return false;
+  if (c->rv64 || c->rv32) {
+    if (op == DYN_ATOMIC_COMPARE_EXCHANGE) rv_atomic_inline(c, op, wide, order, 10, 10, 12, 11, 5, 6);
+    else rv_atomic_inline(c, op, wide, order, 10, 10, 11, 11, 5, 6);
+    return !c->text.failed;
+  }
+  if (c->a64) {
+    if (op == DYN_ATOMIC_COMPARE_EXCHANGE) a64_atomic_inline(c, op, wide, order, 0, 0, 2, 1, 16, 17);
+    else a64_atomic_inline(c, op, wide, order, 0, 0, 1, 1, 16, 17);
+    return !c->text.failed;
+  }
+  if (c->t32) {
+    /* ARMv7-M: dmb around ldrex/strex loops (r3, r12 temporaries). */
+    bool acquire = order_acquires(order), release = order_releases(order);
+    if (release || (op == DYN_ATOMIC_LOAD && order == DYN_ORDER_SEQ_CST)) t32w(c, 0xF3BF, 0x8F5F); /* dmb sy */
+    if (op == DYN_ATOMIC_LOAD) t32w(c, 0xF8D0, 0x0000);                                      /* ldr.w r0, [r0] */
+    else if (op == DYN_ATOMIC_STORE) t32w(c, 0xF8C0, 0x1000);                                /* str.w r1, [r0] */
+    else if (op == DYN_ATOMIC_EXCHANGE || op == DYN_ATOMIC_FETCH_ADD) {
+      size_t loop = c->text.n;
+      t32w(c, 0xE850, 0x2F00);                                                           /* ldrex r2, [r0] */
+      if (op == DYN_ATOMIC_FETCH_ADD) { t32w(c, 0xEB02, 0x0C01); t32w(c, 0xE840, 0xC300); }  /* add.w r12, r2, r1; strex r3, r12, [r0] */
+      else t32w(c, 0xE840, 0x1300);                                                      /* strex r3, r1, [r0] */
+      t32w(c, 0xF1B3, 0x0F00);                                                           /* cmp.w r3, #0 */
+      t32_back(c, loop, T32_NE);
+      t16(c, 0x4610);                                                                    /* mov r0, r2 */
+    } else {
+      size_t loop = c->text.n;
+      t32w(c, 0xE850, 0x3F00);                                                           /* ldrex r3, [r0] */
+      t32w(c, 0xEBB3, 0x0F01);                                                           /* cmp.w r3, r1 */
+      size_t fail = t32_skip(c, T32_NE);
+      t32w(c, 0xE840, 0x2C00);                                                           /* strex r12, r2, [r0] */
+      t32w(c, 0xF1BC, 0x0F00);                                                           /* cmp.w r12, #0 */
+      t32_back(c, loop, T32_NE);
+      t32w(c, 0xF04F, 0x0001);                                                           /* mov.w r0, #1 */
+      size_t done = t32_jump(c);
+      t32_land(c, fail);
+      t32w(c, 0xF3BF, 0x8F2F);                                                           /* clrex */
+      t32w(c, 0xF04F, 0x0000);                                                           /* mov.w r0, #0 */
+      t32_land(c, done);
+    }
+    if (acquire || (op == DYN_ATOMIC_STORE && order == DYN_ORDER_SEQ_CST)) t32w(c, 0xF3BF, 0x8F5F);
+    return !c->text.failed;
+  }
+  /* x86-64: System V rdi, rsi, rdx; Microsoft x64 rcx, rdx, r8. */
+  unsigned a = c->win64 ? 1 : 7, b = c->win64 ? 2 : 6, d = c->win64 ? 8 : 2;
+  switch (op) {
+  case DYN_ATOMIC_LOAD: x86_atomic_mem(c, -1, wide, 0x8b, -1, 0, a); break;                      /* mov eax, [a] */
+  case DYN_ATOMIC_STORE:
+    x86_atomic_mem(c, -1, wide, order == DYN_ORDER_SEQ_CST ? 0x87 : 0x89, -1, b, a);            /* xchg/mov [a], b */
+    break;
+  case DYN_ATOMIC_EXCHANGE:
+    x86_atomic_rex(c, wide, b, 0); byte(c, 0x89); byte(c, 0xc0 | (b & 7) << 3);             /* mov eax, b */
+    x86_atomic_mem(c, -1, wide, 0x87, -1, 0, a);                                            /* xchg [a], eax */
+    break;
+  case DYN_ATOMIC_FETCH_ADD:
+    x86_atomic_rex(c, wide, b, 0); byte(c, 0x89); byte(c, 0xc0 | (b & 7) << 3);             /* mov eax, b */
+    x86_atomic_mem(c, 0xf0, wide, 0x0f, 0xc1, 0, a);                                        /* lock xadd [a], eax */
+    break;
+  case DYN_ATOMIC_COMPARE_EXCHANGE:
+    x86_atomic_rex(c, wide, b, 0); byte(c, 0x89); byte(c, 0xc0 | (b & 7) << 3);             /* mov eax, expected */
+    x86_atomic_mem(c, 0xf0, wide, 0x0f, 0xb1, d, a);                                        /* lock cmpxchg [a], desired */
+    byte(c, 0x0f); byte(c, 0x94); byte(c, 0xc0);                                            /* sete al */
+    byte(c, 0x0f); byte(c, 0xb6); byte(c, 0xc0);                                            /* movzx eax, al */
+    break;
+  default: c->text.failed = true;
+  }
+  return !c->text.failed;
+}
 /* The object-file symbol: the link name of an extern or export fn, else
    the module path form, heap.io.println (ir.h DynIrFunction.symbol). */
 static const char *function_name(const DynIrFunction *f) {
@@ -1599,6 +1792,24 @@ static bool constant_bits(BackendContext *ctx, const DynIrProgram *ir, const Dyn
     const DynIrExpr *value = &ir->expressions[g->initializer];
     return value->type == e->type && constant_bits(ctx, ir, value, bits, depth + 1);
   }
+  /* A field of a constant struct (a const global or a literal, as the
+     inliner substitutes for a parameter given one) is that field's value. */
+  if (e->kind == DYN_EXPR_FIELD && e->left < ir->expression_count) {
+    const DynIrExpr *record = &ir->expressions[e->left];
+    for (unsigned hops = 0; record->kind == DYN_EXPR_GLOBAL && hops < 8; ++hops) {
+      if (record->integer >= ir->global_count) return false;
+      const DynIrGlobal *g = &ir->globals[record->integer];
+      if (!g->is_const || g->foreign || g->type != record->type || g->initializer >= ir->expression_count) return false;
+      record = &ir->expressions[g->initializer];
+    }
+    if (record->kind != DYN_EXPR_STRUCT || (uint64_t)record->item_start + record->item_count > ir->item_count) return false;
+    for (uint32_t i = 0; i < record->item_count; ++i) {
+      const DynIrItem *item = &ir->items[record->item_start + i];
+      if (item->field_index != e->integer || item->expression >= ir->expression_count) continue;
+      const DynIrExpr *value = &ir->expressions[item->expression];
+      return value->type == e->type && constant_bits(ctx, ir, value, bits, depth + 1);
+    }
+  }
   return false;
 }
 static bool call_with(BackendContext *ctx, const DynIrProgram *ir, const DynIrFunction *f,
@@ -1768,7 +1979,16 @@ static bool call_with(BackendContext *ctx, const DynIrProgram *ir, const DynIrFu
   if (sret) isa_result_pointer(ctx, ctx->temporary_offsets[e-ir->expressions]);
   if (variadic && !ctx->a64 && !ctx->rv64 && !ctx->rv32 && !ctx->t32 && !ctx->win64) { byte(ctx,0xb8); word(ctx,fp); } /* SysV vector register count in AL. */
   if (indirect) isa_call_stack(ctx, reserved+argument_count*slot);
-  else isa_call_symbol(ctx, ctx->function_symbols[e->integer]);
+  else {
+    /* core/sync/atomic's operations run in place of the call. */
+    DynAtomicCall atomic=dyn_atomic_call(ir,callee);
+    uint64_t order=0;
+    bool known=atomic.op!=DYN_ATOMIC_NONE && e->item_count &&
+               ir->items[e->item_start+e->item_count-1].expression<ir->expression_count &&
+               constant_bits(ctx,ir,&ir->expressions[ir->items[e->item_start+e->item_count-1].expression],&order,0);
+    if (atomic.op==DYN_ATOMIC_NONE || !atomic_tree_body(ctx,atomic,dyn_atomic_order(atomic.op,known,order)))
+      isa_call_symbol(ctx, ctx->function_symbols[e->integer]);
+  }
   isa_release(ctx, (pushed + indirect) * slot + reserved);
   ctx->stack_slots -= pushed + indirect;
   if (ctx->rv32) rv32_call_result(ctx, e->type);
@@ -3389,6 +3609,12 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
   ctx->debug_source=source; ctx->debug_locations=&locations;
   if (!suffix_functions(ctx, ir)) { dyn_location_free(&locations); return false; }
   if (!reachable_functions(ctx, source, ir)) { dyn_location_free(&locations); return false; }
+  /* Runtime functions emitted in place get no symbol: nothing calls them. */
+  for (size_t i=0;i<ir->function_count;++i) {
+    DynAtomicCall atomic=dyn_atomic_call(ir,&ir->functions[i]);
+    if ((atomic.op!=DYN_ATOMIC_NONE && !((ctx->rv32||ctx->t32) && atomic.bits==64)) || io_fence_word(ctx,&ir->functions[i]))
+      ctx->function_live[i]=false;
+  }
   if (ctx->no_float && !no_float_check(ctx, source, ir)) { dyn_location_free(&locations); return false; }
   unsigned mapping_symbol=ctx->dwarf?7:2;
   unsigned section_symbols=mapping_symbol+(ctx->t32?1:0);

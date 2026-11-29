@@ -119,106 +119,12 @@ dyn_trap:
     li sp, 0x88000000
     li a0, 103
     call dyn_exit
-.global dyn_atomic_load_u32
-dyn_atomic_load_u32:
-    fence rw, rw
-    lwu a0, 0(a0)
-    fence rw, rw
-    ret
-.global dyn_atomic_store_u32
-dyn_atomic_store_u32:
-    fence rw, rw
-    sw a1, 0(a0)
-    fence rw, rw
-    ret
-.global dyn_atomic_exchange_u32
-dyn_atomic_exchange_u32:
-    fence rw, rw
-    amoswap.w.aqrl a0, a1, (a0)
-    slli a0, a0, 32
-    srli a0, a0, 32
-    fence rw, rw
-    ret
-.global dyn_atomic_fetch_add_u32
-dyn_atomic_fetch_add_u32:
-    fence rw, rw
-    amoadd.w.aqrl a0, a1, (a0)
-    slli a0, a0, 32
-    srli a0, a0, 32
-    fence rw, rw
-    ret
-.global dyn_atomic_compare_exchange_u32
-dyn_atomic_compare_exchange_u32:
-    fence rw, rw
-    slli a1, a1, 32
-    srai a1, a1, 32
-.Lcas32:
-    lr.w.aq t0, (a0)
-    bne t0, a1, .Lcasfail32
-    sc.w.rl t1, a2, (a0)
-    bne t1, zero, .Lcas32
-    li a0, 1
-    j .Lcasend32
-.Lcasfail32:
-    li a0, 0
-.Lcasend32:
-    fence rw, rw
-    ret
-.global dyn_atomic_load_u64
-dyn_atomic_load_u64:
-    fence rw, rw
-    ld a0, 0(a0)
-    fence rw, rw
-    ret
-.global dyn_atomic_store_u64
-dyn_atomic_store_u64:
-    fence rw, rw
-    sd a1, 0(a0)
-    fence rw, rw
-    ret
-.global dyn_atomic_exchange_u64
-dyn_atomic_exchange_u64:
-    fence rw, rw
-    amoswap.d.aqrl a0, a1, (a0)
-    fence rw, rw
-    ret
-.global dyn_atomic_fetch_add_u64
-dyn_atomic_fetch_add_u64:
-    fence rw, rw
-    amoadd.d.aqrl a0, a1, (a0)
-    fence rw, rw
-    ret
-.global dyn_atomic_compare_exchange_u64
-dyn_atomic_compare_exchange_u64:
-    fence rw, rw
-.Lcas64:
-    lr.d.aq t0, (a0)
-    bne t0, a1, .Lcasfail64
-    sc.d.rl t1, a2, (a0)
-    bne t1, zero, .Lcas64
-    li a0, 1
-    j .Lcasend64
-.Lcasfail64:
-    li a0, 0
-.Lcasend64:
-    fence rw, rw
-    ret
 .section .rodata
 .Lnewline: .byte 10
 .Ltrap: .ascii "unexpected trap"
 .Lstack_overflow: .ascii "stack overflow\n"
 
 .text
-// core/embedded/mmio ordering, as Linux readl/writel on RISC-V: a device
-// load is followed by fence i,ir and a device store preceded by fence w,o.
-.global dyn_io_fence_read
-dyn_io_fence_read:
-    .long 0x08a0000f
-    ret
-.global dyn_io_fence_write
-dyn_io_fence_write:
-    .long 0x0140000f
-    ret
 .global dyn_irq_disable
 dyn_irq_disable:
     // csrrci a0, mstatus, 8: atomically read and clear MIE.

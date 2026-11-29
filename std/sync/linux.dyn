@@ -1,9 +1,9 @@
 #target(kernel: linux)
 use "std/os/linux/sys"
-fn native_wait(address: *AtomicU32, expected: u32) isize {
+fn native_wait(address: *atomic.AtomicU32, expected: u32) isize {
   return #syscall(sys.Futex, address, 0, expected, 0, 0, 0)
 }
-fn native_wake(address: *AtomicU32, all: bool) {
+fn native_wake(address: *atomic.AtomicU32, all: bool) {
   count: usize = 1
   if all {
     count = 2147483647
@@ -12,7 +12,7 @@ fn native_wake(address: *AtomicU32, all: bool) {
 }
 const UnfairLock: bool = false
 
-fn native_wait_timeout(address: *AtomicU32, expected: u32, duration: i64) isize {
+fn native_wait_timeout(address: *atomic.AtomicU32, expected: u32, duration: i64) isize {
   request := time.Instant{seconds: duration / time.Second, nanoseconds: duration % time.Second}
   code := #syscall(sys.Futex, address, 0, expected, &request, 0, 0)
   if code == -110 { return 1 }

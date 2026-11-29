@@ -21,9 +21,20 @@ fn unwind_remember(tid: u64, index: usize) {
     atomic_store(&unwind_hints[#cast(usize, tid % unwind_hint_count)], (tid << 6) | index)
   }
 }
-extern fn atomic_load "dyn_atomic_load_u64"(p: *const u64) u64
-extern fn atomic_store "dyn_atomic_store_u64"(p: *u64, value: u64)
-extern fn atomic_claim "dyn_atomic_compare_exchange_u64"(p: *u64, expected: u64, desired: u64) bool
+// core/sync/atomic's operations, which the code generators emit in place;
+// the last argument is the ordering's kind, 4 for SeqCst.
+extern fn atomic_load_ordered "dyn_atomic_load_u64"(p: *const u64, order: u32) u64
+extern fn atomic_store_ordered "dyn_atomic_store_u64"(p: *u64, value: u64, order: u32)
+extern fn atomic_claim_ordered "dyn_atomic_compare_exchange_u64"(p: *u64, expected: u64, desired: u64, order: u32) bool
+fn atomic_load(p: *const u64) u64 {
+  return atomic_load_ordered(p, 4)
+}
+fn atomic_store(p: *u64, value: u64) {
+  atomic_store_ordered(p, value, 4)
+}
+fn atomic_claim(p: *u64, expected: u64, desired: u64) bool {
+  return atomic_claim_ordered(p, expected, desired, 4)
+}
 extern fn panic_raw "dyn_panic"(message: *const u8, length: u64)
 
 fn chunk_at(address: u64) *UnwindChunk {

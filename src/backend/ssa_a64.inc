@@ -875,6 +875,16 @@ static void a64s_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
   case SO_AXPY: a64s_axpy(e, v); return;
   case SO_VLOOP: a64s_vloop(e, v); return;
   case SO_TRAP: isa_trap(ctx); return;
+  case SO_ATOMIC: {
+    /* x15 address, x16 operand, x14 expected or status, x17 loaded value. */
+    unsigned a = a64s_get(e, v->a, A_S3);
+    unsigned b = v->b >= 0 ? a64s_get(e, v->b, A_S1) : A_ZR;
+    unsigned x = v->c >= 0 ? a64s_get(e, v->c, A_S4) : A_ZR;
+    d = v->cls == SC_NONE ? A_ZR : a64s_target(v);
+    a64_atomic_inline(ctx, (DynAtomicOp)(v->aux & 15), v->aux2 == 64, (unsigned)(v->aux >> 4 & 15), d, a, b, x, A_S2, A_S4);
+    if (v->cls != SC_NONE) a64s_put(e, v, d);
+    return;
+  }
   case SO_COPYMEM: a64s_copy_memory(e, v); return;
   case SO_ZEROMEM: a64s_zero_memory(e, v); return;
   case SO_CALL: ssa_call_emit(e, block, k); return;

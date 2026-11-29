@@ -167,7 +167,14 @@ its own start file and linker script. What the compiler guarantees for that:
   stack limit when switching stacks.
 - **Several harts and page frames.** `core/sync/atomic` has atomics with an
   explicit ordering (`atomic.Acquire`, `atomic.SeqCst`, ...) and a `SpinLock`; `core/embedded/pages` hands out
-  fixed-size pages from one region.
+  fixed-size pages from one region. Every atomic operation is emitted in
+  place (RISC-V `amo*`, `lr`/`sc` and the fences of the standard mapping;
+  Thumb `ldrex`/`strex` and `dmb`), so a kernel with its own start file needs
+  no runtime routine for them. The ordering picks the instructions when it is
+  a constant at the call, as it is after release builds inline the module's
+  functions; otherwise the operation is SeqCst. 64-bit cells on RISC-V32 and
+  Thumb, which have no 64-bit atomic instructions, call the start runtime's
+  routines, which are atomic only on one core.
 
 `projects/kernel-eval-v2` beside the compiler checkout has a riscv64
 supervisor kernel on OpenSBI and an x86_64 kernel booted by Limine built

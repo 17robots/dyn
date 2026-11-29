@@ -74,6 +74,17 @@ that uses it when one is free there; a phi of the loop's header, such as a
 counter that later calls push out of registers, is carried in it and stored
 to its slot at each exit. Emission runs twice so the second pass can use short branches.
 
+`core/sync/atomic`'s operations, the runtime's `dyn_atomic_*` functions
+(`dyn_atomic_call` in `src/ir.c`), are emitted in place by every code
+generator: SSA lowers loads and the stores that need no exchange to
+`SO_VLOAD`/`SO_VSTORE` with RISC-V fences, and the rest to `SO_ATOMIC`
+(x86-64 `xchg`/`lock xadd`/`lock cmpxchg`, AArch64 `ldar`/`stlr` and
+exclusive loops, RISC-V `amo*` and `lr`/`sc`); the tree emitter puts the
+same instructions where the call would be, with the arguments in their
+registers. The ordering argument picks the instructions when it is a
+constant there, else SeqCst. Such functions get no symbol, except the 64-bit
+routines RISC-V32 and Thumb still call.
+
 RISC-V32 always uses the tree emitter. Each model register is a pair of
 32-bit registers (low words where RV64 keeps the value, high words in s2-s9),
 so every operation keeps its 64-bit meaning; `usize` and pointers are 32 bits

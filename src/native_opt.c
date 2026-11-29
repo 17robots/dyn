@@ -410,6 +410,11 @@ typedef struct {
      output local pointer_to[i], so p.* is that local and p.field its field. */
   uint32_t pointer_from[8], pointer_to[8];
   uint32_t pointer_count;
+  /* Parameters given a constant (inline_constant): parameter literal_from[i]
+     reads the caller's expression literal_to[i]. */
+  uint32_t literal_from[8];
+  DynExprId literal_to[8];
+  uint32_t literal_count;
 } InlineScope;
 typedef struct {
   uint32_t *ids;
@@ -632,6 +637,13 @@ static void inline_uniform_call(Inline *b, const DynIrExpr *call) {
   }
 }
 static DynExprId inline_name(Inline *b, uint32_t local, DynSpan span);
+/* An expression with no operands whose value never changes. */
+static bool inline_constant(const DynIrProgram *ir, const DynIrExpr *e) {
+  if (e->kind == DYN_EXPR_ENUM) return !e->item_count;
+  if (e->kind != DYN_EXPR_GLOBAL || e->integer >= ir->global_count) return false;
+  const DynIrGlobal *g = &ir->globals[e->integer];
+  return g->is_const && !g->foreign && g->type == e->type;
+}
 static DynExprId inline_expr(Inline *b, const InlineScope *scope, DynExprId id, unsigned depth);
 /* The output local a pointer parameter named by expression id points at,
    or UINT32_MAX. */
@@ -687,6 +699,14 @@ static DynExprId inline_expr(Inline *b, const InlineScope *scope, DynExprId id,
                          scope->check_origin != 0))
     return id;
   DynIrExpr e = b->in->expressions[id];
+  for (uint32_t i = 0; e.kind == DYN_EXPR_NAME && i < scope->literal_count; ++i) {
+    if (scope->literal_from[i] != e.integer) continue;
+    DynIrExpr literal = b->in->expressions[scope->literal_to[i]];
+    literal.span = e.span;
+    uint32_t copy;
+    INLINE_APPEND(b, expression, expressions_cap, literal, copy);
+    return copy;
+  }
   if (scope->pointer_count) {
     DynExprId rewritten = inline_pointer_use(b, scope, &e, depth);
     if (rewritten != DYN_NO_EXPR || b->failed) return rewritten;
@@ -1103,6 +1123,22 @@ static bool inline_call_bound(Inline *b, const InlineScope *scope,
        whose address is never taken, reads that local instead of a copy:
        neither side can change it while the body runs. */
     uint32_t param = b->in->params[f->param_start + i].local_id;
+    /* A constant (a payload-free enum literal or a const global, such as an
+       atomic ordering) given to a parameter the body neither changes nor
+       addresses is read as that constant, so the code generator sees its
+       value (core/sync/atomic chooses its instructions by it). */
+    DynExprId given = b->in->items[call->item_start + i].expression;
+    for (uint32_t k = 0; given < b->in->expression_count && b->in->expressions[given].kind == DYN_EXPR_NAME &&
+                         k < scope->literal_count; ++k)
+      if (scope->literal_from[k] == b->in->expressions[given].integer) given = scope->literal_to[k];
+    if (!bound && b->written && param < b->in->local_count && nested.literal_count < 8 &&
+        !b->written[param] && !b->addressed[param] && given < b->in->expression_count &&
+        inline_constant(b->in, &b->in->expressions[given]) &&
+        b->in->expressions[given].type == b->in->locals[param].type) {
+      nested.literal_from[nested.literal_count] = param;
+      nested.literal_to[nested.literal_count++] = given;
+      continue;
+    }
     if (!bound && b->written && param < b->in->local_count && nested.alias_count < 8 &&
         !b->written[param] && !b->addressed[param] &&
         (dyn_type_is_struct(b->in->locals[param].type) || dyn_type_is_array(b->in->locals[param].type))) {

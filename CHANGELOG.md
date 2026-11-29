@@ -80,11 +80,25 @@ servers so they pick up the new `dyn`.
 - Docs: the bare-metal guide has a "Writing a kernel" section: `export fn`
   entry points, boot data in `.data`, and the x86_64 guarantee that
   generated code never uses a red zone (now tested).
-- New `core/sync/atomic`: `AtomicU32`/`AtomicU64` load, store, exchange,
-  compare-exchange and fetch-add, each taking an explicit ordering (one of
+- (breaking) Atomics have one module, `core/sync/atomic`: `AtomicU32`/`AtomicU64`
+  (`atomic_u32`/`atomic_u64` make one) with load, store, exchange,
+  compare-exchange and fetch-add, each taking a required ordering, one of
   the constants `atomic.Relaxed`, `atomic.Acquire`, `atomic.Release`,
-  `atomic.AcqRel` and `atomic.SeqCst`), and a `SpinLock`; it works on every target, bare metal included (the runtime
-  routines are sequentially consistent, which satisfies every ordering).
+  `atomic.AcqRel` and `atomic.SeqCst`, and a `SpinLock`.
+  It works on every target, bare metal and wasm included. `std/sync`'s
+  atomics are gone: `sync.load_u32(&cell)` becomes
+  `atomic.load_u32(&cell, atomic.SeqCst)` (SeqCst is what they
+  did), and the compiler says so; `dyn fix` rewrites the types and
+  constructors. Each operation is now emitted in place, with no call: x86_64
+  `mov`/`xchg`/`lock xadd`/`lock cmpxchg`, AArch64 `ldar`/`stlr` and
+  `ldxr`/`stxr` loops, RISC-V `amo*`, `lr`/`sc` and fences, Thumb
+  `ldrex`/`strex` with `dmb`, choosing the instructions by the ordering when
+  it is a constant at the call (release builds inline it there) and using
+  SeqCst otherwise. A load that is SeqCst on x86_64 is one `mov`; a Relaxed
+  RISC-V add is one `amoadd`. Taking the address of a runtime function
+  emitted in place (`dyn_atomic_*`, `dyn_io_fence_*`) is an error: wrap it
+  in a function. The start runtimes keep only the 64-bit routines for
+  RISC-V32 and Thumb, which have no 64-bit atomic instructions.
   New `core/embedded/pages`: a page pool over one region (`pool`, `take`,
   `give`, `available`, `zero_page`).
 - `#typeof` on an `any` now also finds the element type of a boxed slice or

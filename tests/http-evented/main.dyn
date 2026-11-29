@@ -11,14 +11,14 @@ use "std/net"
 use "std/net/http"
 use "std/net/http/evented"
 use "std/process"
-use "std/sync"
 use "std/time"
+use "core/sync/atomic"
 
 const WorkerCount: usize = 2
 const BigSize: usize = 200 * mem.KiB
 
 struct App {
-  quit: sync.AtomicU32,
+  quit: atomic.AtomicU32,
   big: []u8,
   router: http.Routes<App>,
   route_storage: [4]http.TypedRoute<App>,
@@ -199,7 +199,7 @@ fn handle(response: *http.Response, request: *const http.Request, app: *App) !io
     return
   }
   if bytes.equal(request.target, "/quit") {
-    sync.store_u32(&app.quit, 1)
+    atomic.store_u32(&app.quit, 1, atomic.SeqCst)
     try http.respond(response, "bye\n", http.ResponseOptions{ content_type: "text/plain", close_connection: true })
     return
   }
@@ -254,7 +254,7 @@ fn main() {
     evented.start(arena, workers, &listener, config, binding.handler, binding.context) catch { #panic("start server") }
   }
   io.println("port {}", evented.local_port(workers))
-  for sync.load_u32(&state.quit) == 0 {
+  for atomic.load_u32(&state.quit, atomic.SeqCst) == 0 {
     time.sleep(10 * time.Millisecond)
   }
   evented.stop(workers)

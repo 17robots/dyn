@@ -3,6 +3,7 @@ use mem "heap/mem"
 use sync "std/sync"
 use thread "std/thread"
 use pool "std/thread/pool"
+use atomic "core/sync/atomic"
 
 fn check(ok: bool, what: str) {
   if !ok { #panic(what) }
@@ -111,10 +112,10 @@ fn pipeline(arena: *mem.Arena) !io.IoErr {
   check(total == 7998000, "pipeline sum")
 }
 
-counter: sync.AtomicU64
+counter: atomic.AtomicU64
 
 fn add_value(value: *u64) {
-  _ = sync.fetch_add_u64(&counter, value.*)
+  _ = atomic.fetch_add_u64(&counter, value.*, atomic.SeqCst)
 }
 
 fn typed_pool(arena: *mem.Arena) {
@@ -129,7 +130,7 @@ fn typed_pool(arena: *mem.Arena) {
   }
   pool.wait(workers)
   pool.stop(workers) catch { #panic("pool stop") }
-  check(sync.load_u64(&counter) == 5050, "typed pool sum")
+  check(atomic.load_u64(&counter, atomic.SeqCst) == 5050, "typed pool sum")
 }
 
 fn bad_spawn(arena: *mem.Arena) {

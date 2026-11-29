@@ -55,6 +55,43 @@ static DynMathIntrinsic math_identity(const DynSource *source, const DynIrProgra
 }
 
 
+DynAtomicCall dyn_atomic_call(const DynIrProgram *ir, const DynIrFunction *callee) {
+  static const struct { const char *name; DynAtomicOp op; uint32_t operands; } ops[] = {
+    {"load", DYN_ATOMIC_LOAD, 0}, {"store", DYN_ATOMIC_STORE, 1}, {"exchange", DYN_ATOMIC_EXCHANGE, 1},
+    {"fetch_add", DYN_ATOMIC_FETCH_ADD, 1}, {"compare_exchange", DYN_ATOMIC_COMPARE_EXCHANGE, 2},
+  };
+  DynAtomicCall none = {DYN_ATOMIC_NONE, 0};
+  if (!callee->foreign || callee->variadic || !callee->link_name || strncmp(callee->link_name, "dyn_atomic_", 11)) return none;
+  const char *name = callee->link_name + 11;
+  for (size_t i = 0; i < sizeof(ops) / sizeof(*ops); ++i) {
+    size_t n = strlen(ops[i].name);
+    if (strncmp(name, ops[i].name, n) || name[n] != '_' || name[n + 1] != 'u') continue;
+    unsigned bits = !strcmp(name + n + 2, "32") ? 32 : !strcmp(name + n + 2, "64") ? 64 : 0;
+    DynType cell = bits == 32 ? DYN_TYPE_U32 : DYN_TYPE_U64;
+    uint32_t count = ops[i].operands + 2;
+    if (!bits || callee->param_count != count || callee->param_start > ir->param_count ||
+        count > ir->param_count - callee->param_start || !dyn_type_is_pointer(ir->params[callee->param_start].type))
+      return none;
+    for (uint32_t k = 1; k + 1 < count; ++k)
+      if (ir->params[callee->param_start + k].type != cell) return none;
+    DynType order = ir->params[callee->param_start + count - 1].type;
+    if (order != DYN_TYPE_U32) return none;
+    DynType returned = ops[i].op == DYN_ATOMIC_STORE ? DYN_TYPE_VOID : ops[i].op == DYN_ATOMIC_COMPARE_EXCHANGE ? DYN_TYPE_BOOL : cell;
+    if (callee->return_type != returned) return none;
+    return (DynAtomicCall){ops[i].op, bits};
+  }
+  return none;
+}
+/* The ordering an operation gets: a load is Relaxed, Acquire or SeqCst, a
+   store Relaxed, Release or SeqCst; an ordering that does not apply, or one
+   not known at compile time, is SeqCst. */
+unsigned dyn_atomic_order(DynAtomicOp op, bool known, uint64_t value) {
+  if (!known || value > DYN_ORDER_SEQ_CST) return DYN_ORDER_SEQ_CST;
+  if (op == DYN_ATOMIC_LOAD) return value == DYN_ORDER_RELAXED || value == DYN_ORDER_ACQUIRE ? (unsigned)value : DYN_ORDER_SEQ_CST;
+  if (op == DYN_ATOMIC_STORE) return value == DYN_ORDER_RELAXED || value == DYN_ORDER_RELEASE ? (unsigned)value : DYN_ORDER_SEQ_CST;
+  return (unsigned)value;
+}
+
 static bool allocate(void **out, size_t count, size_t size) {
   if (!count) {
     *out = NULL;
