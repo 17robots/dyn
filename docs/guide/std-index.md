@@ -234,6 +234,15 @@ needs an operating system.
 - `fn store_u32(address: usize, value: u32)`
 - `fn store_u64(address: usize, value: u64)`
 
+## core/embedded/pages
+
+- `struct Pool { free: usize, next: usize, end: usize, size: usize, available: usize, }`
+- `fn pool(start: usize, end: usize, size: usize) Pool`: The pages of [start, end) that are aligned to size, a power of two.
+- `fn take(p: *Pool) usize`: A page, or 0 when none is left.
+- `fn give(p: *Pool, page: usize)`: Returns page, which take handed out, to the pool.
+- `fn available(p: *const Pool) usize`: Pages still to take.
+- `fn zero_page(p: *const Pool, page: usize)`: Fills page with zero bytes, a word at a time.
+
 ## core/embedded/stack
 
 - `const Headroom: usize = 4096`
@@ -770,6 +779,31 @@ needs an operating system.
 - `fn search<T>(values: []const T, target: T) usize`: Binary search in sorted values: the index of target, or len(values) when it is missing (never an insertion point), as bytes.find does.
 - `fn sort_by<T>(values: []T, less: fn(T, T) bool)`: Sorts in place by less without allocating, as sort does.
 - `fn stable_by<T>(values: []T, scratch: []T, less: fn(T, T) bool)`: Sorts in place by less, keeping equal elements in their original order.
+
+## core/sync/atomic
+
+- `struct Ordering { kind: u32 }`: A memory ordering.
+- `const Relaxed := Ordering{ kind: 0 }`: No ordering beyond the operation's own atomicity.
+- `const Acquire := Ordering{ kind: 1 }`: Later reads and writes stay after this load.
+- `const Release := Ordering{ kind: 2 }`: Earlier reads and writes stay before this store.
+- `const AcqRel := Ordering{ kind: 3 }`: Acquire and Release, for a read-modify-write.
+- `const SeqCst := Ordering{ kind: 4 }`: One total order of every SeqCst operation, plus AcqRel.
+- `struct AtomicU32 { value: u32 }`
+- `struct AtomicU64 { value: u64 }`
+- `fn load_u32(cell: *const AtomicU32, order: Ordering) u32`
+- `fn store_u32(cell: *AtomicU32, desired: u32, order: Ordering)`
+- `fn exchange_u32(cell: *AtomicU32, desired: u32, order: Ordering) u32`: The previous value.
+- `fn compare_exchange_u32(cell: *AtomicU32, expected: u32, desired: u32, order: Ordering) bool`: Stores desired when the cell holds expected;
+- `fn fetch_add_u32(cell: *AtomicU32, amount: u32, order: Ordering) u32`: Adds amount, wrapping;
+- `fn load_u64(cell: *const AtomicU64, order: Ordering) u64`
+- `fn store_u64(cell: *AtomicU64, desired: u64, order: Ordering)`
+- `fn exchange_u64(cell: *AtomicU64, desired: u64, order: Ordering) u64`: The previous value.
+- `fn compare_exchange_u64(cell: *AtomicU64, expected: u64, desired: u64, order: Ordering) bool`: Stores desired when the cell holds expected;
+- `fn fetch_add_u64(cell: *AtomicU64, amount: u64, order: Ordering) u64`: Adds amount, wrapping;
+- `struct SpinLock { held: AtomicU32 }`: A test-and-set lock for short critical sections between harts or CPUs.
+- `fn try_lock(lock: *SpinLock) bool`
+- `fn lock(lock: *SpinLock)`
+- `fn unlock(lock: *SpinLock)`
 
 ## core/text/fuzzy
 

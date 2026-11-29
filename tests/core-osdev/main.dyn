@@ -1,0 +1,37 @@
+use "heap/io"
+use "core/sync/atomic"
+use "core/embedded/pages"
+
+region: [8192]u8
+counter: atomic.AtomicU64
+flag: atomic.AtomicU32
+guard: atomic.SpinLock
+
+fn main() {
+  atomic.store_u64(&counter, 40, atomic.Release)
+  before := atomic.fetch_add_u64(&counter, 2, atomic.AcqRel)
+  swapped := atomic.compare_exchange_u64(&counter, 42, 7, atomic.SeqCst)
+  missed := atomic.compare_exchange_u64(&counter, 42, 9, atomic.SeqCst)
+  old := atomic.exchange_u32(&flag, 5, atomic.Relaxed)
+  io.println("atomic {} {} {} {} {} {}", before, swapped, missed, atomic.load_u64(&counter, atomic.Acquire), old,
+             atomic.load_u32(&flag, atomic.Relaxed))
+  atomic.lock(&guard)
+  held := atomic.try_lock(&guard)
+  atomic.unlock(&guard)
+  io.println("lock {} {}", held, atomic.try_lock(&guard))
+  start := #cast(usize, &region[0])
+  pool := pages.pool(start, start + region.len, 1024)
+  count := pages.available(&pool)
+  a := pages.take(&pool)
+  b := pages.take(&pool)
+  pages.give(&pool, a)
+  c := pages.take(&pool)
+  #cast(*u64, b).* = 0xffff
+  pages.zero_page(&pool, b)
+  taken: usize = 0
+  for pages.take(&pool) != 0 {
+    taken += 1
+  }
+  io.println("pages {} {} {} {} {} {}", count == 7 || count == 8, (a & 1023) == 0, c == a, #cast(*u64, b).*, taken + 2 == count,
+             pages.available(&pool))
+}

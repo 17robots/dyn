@@ -1,0 +1,112 @@
+// Lock-free atomics for every target, bare metal included: load, store,
+// exchange, compare-exchange and fetch-add on u32 and u64 cells, each with
+// an explicit memory ordering, plus a spin lock. The operations are the
+// runtime's dyn_atomic_* routines (one call each), which are sequentially
+// consistent; every ordering is therefore honoured, and a weaker one never
+// costs less today. Name the ordering the algorithm needs anyway: it says
+// what the code relies on, and lets a later lowering be cheaper.
+
+// A memory ordering. Name one of the constants below: atomic.Relaxed,
+// atomic.Acquire, atomic.Release, atomic.AcqRel or atomic.SeqCst.
+pub struct Ordering { kind: u32 }
+
+// No ordering beyond the operation's own atomicity.
+pub const Relaxed := Ordering{ kind: 0 }
+// Later reads and writes stay after this load.
+pub const Acquire := Ordering{ kind: 1 }
+// Earlier reads and writes stay before this store.
+pub const Release := Ordering{ kind: 2 }
+// Acquire and Release, for a read-modify-write.
+pub const AcqRel := Ordering{ kind: 3 }
+// One total order of every SeqCst operation, plus AcqRel.
+pub const SeqCst := Ordering{ kind: 4 }
+
+pub struct AtomicU32 { value: u32 }
+pub struct AtomicU64 { value: u64 }
+
+extern fn load_u32_raw "dyn_atomic_load_u32"(value: *const u32) u32
+extern fn store_u32_raw "dyn_atomic_store_u32"(value: *u32, desired: u32)
+extern fn exchange_u32_raw "dyn_atomic_exchange_u32"(value: *u32, desired: u32) u32
+extern fn fetch_add_u32_raw "dyn_atomic_fetch_add_u32"(value: *u32, amount: u32) u32
+extern fn compare_exchange_u32_raw "dyn_atomic_compare_exchange_u32"(value: *u32, expected: u32, desired: u32) bool
+extern fn load_u64_raw "dyn_atomic_load_u64"(value: *const u64) u64
+extern fn store_u64_raw "dyn_atomic_store_u64"(value: *u64, desired: u64)
+extern fn exchange_u64_raw "dyn_atomic_exchange_u64"(value: *u64, desired: u64) u64
+extern fn fetch_add_u64_raw "dyn_atomic_fetch_add_u64"(value: *u64, amount: u64) u64
+extern fn compare_exchange_u64_raw "dyn_atomic_compare_exchange_u64"(value: *u64, expected: u64, desired: u64) bool
+
+pub fn load_u32(cell: *const AtomicU32, order: Ordering) u32 {
+  _ = order
+  return load_u32_raw(&cell.value)
+}
+
+pub fn store_u32(cell: *AtomicU32, desired: u32, order: Ordering) {
+  _ = order
+  store_u32_raw(&cell.value, desired)
+}
+
+// The previous value.
+pub fn exchange_u32(cell: *AtomicU32, desired: u32, order: Ordering) u32 {
+  _ = order
+  return exchange_u32_raw(&cell.value, desired)
+}
+
+// Stores desired when the cell holds expected; true when it did.
+pub fn compare_exchange_u32(cell: *AtomicU32, expected: u32, desired: u32, order: Ordering) bool {
+  _ = order
+  return compare_exchange_u32_raw(&cell.value, expected, desired)
+}
+
+// Adds amount, wrapping; the previous value.
+pub fn fetch_add_u32(cell: *AtomicU32, amount: u32, order: Ordering) u32 {
+  _ = order
+  return fetch_add_u32_raw(&cell.value, amount)
+}
+
+pub fn load_u64(cell: *const AtomicU64, order: Ordering) u64 {
+  _ = order
+  return load_u64_raw(&cell.value)
+}
+
+pub fn store_u64(cell: *AtomicU64, desired: u64, order: Ordering) {
+  _ = order
+  store_u64_raw(&cell.value, desired)
+}
+
+// The previous value.
+pub fn exchange_u64(cell: *AtomicU64, desired: u64, order: Ordering) u64 {
+  _ = order
+  return exchange_u64_raw(&cell.value, desired)
+}
+
+// Stores desired when the cell holds expected; true when it did.
+pub fn compare_exchange_u64(cell: *AtomicU64, expected: u64, desired: u64, order: Ordering) bool {
+  _ = order
+  return compare_exchange_u64_raw(&cell.value, expected, desired)
+}
+
+// Adds amount, wrapping; the previous value.
+pub fn fetch_add_u64(cell: *AtomicU64, amount: u64, order: Ordering) u64 {
+  _ = order
+  return fetch_add_u64_raw(&cell.value, amount)
+}
+
+// A test-and-set lock for short critical sections between harts or CPUs.
+// It does not mask interrupts: pair it with core/embedded/interrupt when an
+// interrupt handler takes the same lock.
+pub struct SpinLock { held: AtomicU32 }
+
+pub fn try_lock(lock: *SpinLock) bool {
+  return compare_exchange_u32(&lock.held, 0, 1, Acquire)
+}
+
+pub fn lock(lock: *SpinLock) {
+  for !try_lock(lock) {
+    for load_u32(&lock.held, Relaxed) != 0 {
+    }
+  }
+}
+
+pub fn unlock(lock: *SpinLock) {
+  store_u32(&lock.held, 0, Release)
+}

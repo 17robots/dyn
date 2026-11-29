@@ -80,6 +80,13 @@ servers so they pick up the new `dyn`.
 - Docs: the bare-metal guide has a "Writing a kernel" section: `export fn`
   entry points, boot data in `.data`, and the x86_64 guarantee that
   generated code never uses a red zone (now tested).
+- New `core/sync/atomic`: `AtomicU32`/`AtomicU64` load, store, exchange,
+  compare-exchange and fetch-add, each taking an explicit ordering (one of
+  the constants `atomic.Relaxed`, `atomic.Acquire`, `atomic.Release`,
+  `atomic.AcqRel` and `atomic.SeqCst`), and a `SpinLock`; it works on every target, bare metal included (the runtime
+  routines are sequentially consistent, which satisfies every ordering).
+  New `core/embedded/pages`: a page pool over one region (`pool`, `take`,
+  `give`, `available`, `zero_page`).
 - `#typeof` on an `any` now also finds the element type of a boxed slice or
   pointer field. A reflective reader filling a `[]Route` field can reach
   `Route`'s `TypeInfo`; before, it got an empty `Invalid` one.

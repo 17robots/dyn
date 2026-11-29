@@ -165,6 +165,9 @@ its own start file and linker script. What the compiler guarantees for that:
   `#volatile_load`/`#volatile_store` (above) for devices, `--no-float`
   (below) to keep the FPU off, and `core/embedded/stack` to move the RISC-V
   stack limit when switching stacks.
+- **Several harts and page frames.** `core/sync/atomic` has atomics with an
+  explicit ordering (`atomic.Acquire`, `atomic.SeqCst`, ...) and a `SpinLock`; `core/embedded/pages` hands out
+  fixed-size pages from one region.
 
 `projects/kernel-eval-v2` beside the compiler checkout has a riscv64
 supervisor kernel on OpenSBI and an x86_64 kernel booted by Limine built
