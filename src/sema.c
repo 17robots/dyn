@@ -2585,7 +2585,9 @@ static void sema_fill_type_table(Sema *sema, DynAstProgram *a, const DynSource *
       if (item < a->expression_count) ok = type_table_add(a, &types, &count, &capacity, a->expressions[item].type);
     }
   }
-  /* The types inside: struct fields, array elements, enum payloads. */
+  /* The types inside: struct fields, array, slice and pointer elements,
+     enum payloads. A reader that fills a struct through reflection, such as
+     a decoder of a []Route field, needs each element's TypeInfo. */
   for (size_t i = 0; i < count && ok; ++i) {
     DynType type = types[i];
     if (dyn_type_is_distinct(type) && type - DYN_TYPE_DISTINCT_BASE < a->alias_count)
@@ -2596,6 +2598,10 @@ static void sema_fill_type_table(Sema *sema, DynAstProgram *a, const DynSource *
         ok = type_table_add(a, &types, &count, &capacity, a->fields[st->field_start + f].type);
     } else if (dyn_type_is_array(type))
       ok = type_table_add(a, &types, &count, &capacity, array_info(a, type)->element);
+    else if (slice_info(a, type))
+      ok = type_table_add(a, &types, &count, &capacity, slice_info(a, type)->element);
+    else if (pointer_info(a, type))
+      ok = type_table_add(a, &types, &count, &capacity, pointer_info(a, type)->pointee);
     else if (dyn_type_is_enum(type)) {
       const DynAstEnum *en = &a->enums[type - DYN_TYPE_ENUM_BASE];
       for (uint32_t v = 0; v < en->variant_count && ok; ++v)

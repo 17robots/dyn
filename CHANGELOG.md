@@ -12,6 +12,12 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## Unreleased
+
+- `#typeof` on an `any` now also finds the element type of a boxed slice or
+  pointer field. A reflective reader filling a `[]Route` field can reach
+  `Route`'s `TypeInfo`; before, it got an empty `Invalid` one.
+
 ## 0.1.0-preview.50
 
 - (breaking) `io.IoErr` has a new variant, `Library(code)`, for a native
