@@ -175,6 +175,16 @@ pub extern fn fence "dyn_insn_riscv64_fence"()
 // Makes earlier stores visible to instruction fetch on this hart.
 pub extern fn fence_i "dyn_insn_riscv64_fence_i"()
 pub extern fn wfi "dyn_insn_riscv64_wfi"()
+
+// ecall with a0-a7 as given; a0 and a1 after it. An S-mode kernel's SBI
+// calls (core/arch/riscv64/sbi) and a U-mode program's system calls.
+pub struct EcallResult {
+  a0: usize,
+  a1: usize,
+}
+
+pub extern fn ecall "dyn_insn_riscv64_ecall"(a0: usize, a1: usize, a2: usize, a3: usize, a4: usize, a5: usize,
+  a6: usize, a7: usize) EcallResult
 pub extern fn ebreak "dyn_insn_riscv64_ebreak"()
 
 // sstatus and mstatus bits.
@@ -212,3 +222,54 @@ pub fn satp_value(root_address: usize, asid: usize) usize {
 // a kernel leaving its boot stack. Set the stack limit for the new stack
 // (core/embedded/stack.set_bottom) when stack checks are on.
 pub extern fn switch_stack "dyn_insn_riscv64_switch_stack"(top: usize, next: fn())
+
+// Trap entry (dyn_riscv64_trap_entry in the runtime, for every riscv64
+// board and runtime "none"): point stvec (S-mode) or mtvec (M-mode) at
+// trap_entry(). It saves every integer register in a TrapFrame on the
+// kernel stack and calls the program's
+//   export fn trap "dyn_hook_trap"(frame: *arch.TrapFrame)
+// then restores the frame, which the hook may rewrite (a context switch),
+// and returns with sret or mret. sscratch (mscratch) holds the kernel stack
+// top while U-mode runs and 0 while the kernel runs; returning to U-mode
+// sets it to the frame's end again. No FP state is saved: build --no-float.
+// Without a hook, a trap is fatal (status 102). A kernel with its own entry
+// just doesn't use this one.
+pub struct TrapFrame {
+  regs: [32]usize,
+  epc: usize,
+  status: usize,
+  cause: usize,
+  tval: usize,
+}
+
+#assert(#offsetof(TrapFrame, epc) == 256)
+#assert(#offsetof(TrapFrame, tval) == 280)
+#assert(#sizeof(TrapFrame) == 288)
+
+pub const RegisterSp: usize = 2
+pub const RegisterA0: usize = 10
+pub const RegisterA7: usize = 17
+
+extern fn trap_entry_code "dyn_riscv64_trap_entry"()
+extern fn hart_entry_code "dyn_riscv64_hart_entry"()
+
+// The trap entry's address, for stvec/mtvec in direct mode.
+pub fn trap_entry() usize {
+  return #cast(usize, trap_entry_code)
+}
+
+// Restores frame, which must sit right below a kernel stack's top (frame +
+// #sizeof(TrapFrame) is the top), and returns from the trap: the first
+// entry to a user task. Never returns.
+pub extern fn trap_return "dyn_riscv64_trap_return"(frame: *TrapFrame)
+
+// A second hart's start address for SBI hart_start, with the hart's stack
+// top as the opaque word: it calls the program's
+//   export fn secondary "dyn_hook_hart_start"(hart: usize)
+// on that stack. One stack-limit word serves every hart, so with stack checks
+// on the stack must lie above the limit: carve it from the board's stack
+// region (below the boot hart's frames), or lower the limit first
+// (core/embedded/stack.set_bottom).
+pub fn hart_entry() usize {
+  return #cast(usize, hart_entry_code)
+}

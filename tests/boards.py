@@ -378,8 +378,8 @@ SECTIONS
     hook.mkdir()
     (hook / 'main.dyn').write_text('export fn x "dyn_hook_consol"() {\n}\n\nfn main() {\n}\n')
     result = run(DYN, 'build', hook, '--target', 'riscv64-none', '--quiet', '--no-cache', '--output', work / 'hook.elf')
-    expect('main.dyn:1:14: error: unknown runtime hook; the hooks are dyn_hook_console_write, dyn_hook_exit and '
-           'dyn_hook_panic' in result.stdout, result.stdout)
+    expect('main.dyn:1:14: error: unknown runtime hook; the hooks are dyn_hook_console_write, dyn_hook_exit, '
+           'dyn_hook_panic, dyn_hook_trap, dyn_hook_interrupt and dyn_hook_hart_start' in result.stdout, result.stdout)
 
 if failures:
     for failure in failures:

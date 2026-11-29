@@ -139,6 +139,8 @@ needs an operating system.
 - `extern fn fence "dyn_insn_riscv64_fence"()`: fence iorw, iorw: orders every earlier memory and device access before every later one.
 - `extern fn fence_i "dyn_insn_riscv64_fence_i"()`: Makes earlier stores visible to instruction fetch on this hart.
 - `extern fn wfi "dyn_insn_riscv64_wfi"()`
+- `struct EcallResult { a0: usize, a1: usize, }`: ecall with a0-a7 as given;
+- `extern fn ecall "dyn_insn_riscv64_ecall"(a0: usize, a1: usize, a2: usize, a3: usize, a4: usize, a5: usize, a6: usize, a7: usize) EcallResult`
 - `extern fn ebreak "dyn_insn_riscv64_ebreak"()`
 - `const StatusSie: usize = 0x2`: sstatus and mstatus bits.
 - `const StatusMie: usize = 0x8`
@@ -160,6 +162,31 @@ needs an operating system.
 - `const SatpAsidShift: usize = 44`
 - `fn satp_value(root_address: usize, asid: usize) usize`
 - `extern fn switch_stack "dyn_insn_riscv64_switch_stack"(top: usize, next: fn())`: Moves to the stack whose top is top (16-byte aligned) and calls next there, which must not return (ebreak follows): a second hart's start ...
+- `struct TrapFrame { regs: [32]usize, epc: usize, status: usize, cause: usize, tval: usize, }`: Trap entry (dyn_riscv64_trap_entry in the runtime, for every riscv64 board and runtime "none"): point stvec (S-mode) or mtvec (M-mode) at ...
+- `const RegisterSp: usize = 2`
+- `const RegisterA0: usize = 10`
+- `const RegisterA7: usize = 17`
+- `fn trap_entry() usize`: The trap entry's address, for stvec/mtvec in direct mode.
+- `extern fn trap_return "dyn_riscv64_trap_return"(frame: *TrapFrame)`: Restores frame, which must sit right below a kernel stack's top (frame + #sizeof(TrapFrame) is the top), and returns from the trap: the ...
+- `fn hart_entry() usize`: A second hart's start address for SBI hart_start, with the hart's stack top as the opaque word: it calls the program's export fn secondary ...
+
+## core/arch/riscv64/sbi
+
+- `enum SbiError { Failed, NotSupported, InvalidParam, Denied, InvalidAddress, AlreadyAvailable, AlreadyStarted, AlreadyStopped, NoSharedMemory, InvalidState, BadRange, Timeout, Io, Unknown, }`: The SBI 2.0 error codes, -1 to -13;
+- `fn spec_version() usize`: The SBI specification version: major << 24 | minor.
+- `fn probe_extension(extension: usize) bool`: Whether the firmware implements extension (an EID such as 0x54494d45).
+- `fn set_timer(time: u64) !SbiError`: Programs the next timer interrupt at time (the time CSR's clock) and clears the pending one;
+- `fn console_putchar(byte: u8)`: The legacy console (extensions 0x01 and 0x02): a byte out, and a byte in or -1 when none is waiting.
+- `fn console_getchar() isize`
+- `fn debug_console_write(address: usize, length: usize) usize!SbiError`: The debug console (DBCN): writes bytes at a physical address, returning how many were written.
+- `fn debug_console_write_byte(byte: u8) !SbiError`
+- `fn hart_start(hart: usize, start: usize, opaque: usize) !SbiError`: Hart state management: start hart at start (a physical address, entered in S-mode with a0 = hart and a1 = opaque), stop the calling hart ...
+- `fn hart_stop() !SbiError`
+- `enum HartState { Started, Stopped, StartPending, StopPending, Suspended, SuspendPending, ResumePending }`
+- `fn hart_status(hart: usize) HartState!SbiError`
+- `enum ResetType { Shutdown, ColdReboot, WarmReboot }`
+- `enum ResetReason { None, SystemFailure }`
+- `fn system_reset(kind: ResetType, reason: ResetReason) !SbiError`: Shuts down or reboots;
 
 ## core/arch/x86_64
 
@@ -199,6 +226,8 @@ needs an operating system.
 - `struct CpuidResult { eax: u32, ebx: u32, ecx: u32, edx: u32, }`
 - `fn cpuid(leaf: u32, subleaf: u32) CpuidResult`
 - `extern fn switch_stack "dyn_insn_x86_64_switch_stack"(top: usize, next: fn())`: Moves to the stack whose top is top (16-byte aligned) and calls next there, which must not return (ud2 follows): a runtime "none" entry ...
+- `struct InterruptFrame { rax: u64, rbx: u64, rcx: u64, rdx: u64, rsi: u64, rdi: u64, rbp: u64, r8: u64, r9: u64, r10: u64, r11: u64, r12: u64, r13: u64, r14: u64, r15: u64, vector: u64, error: u64, rip: u64, cs: u64, rflags: u64, rsp: u64, ss: u64, }`: Interrupt and exception entry (dyn_x86_64_isr_table in the x86_64-none runtime): isr_table[vector] is the address of that vector's stub ...
+- `extern isr_table "dyn_x86_64_isr_table": [256]u64`
 
 ## core/bytes
 
@@ -445,6 +474,9 @@ needs an operating system.
 
 ## core/embedded/timer
 
+- `fn supervisor_now() u64`: The time CSR: the platform's timer, 10 MHz on QEMU virt.
+- `fn supervisor_deadline(ticks: u64) !sbi.SbiError`: A timer interrupt at ticks (supervisor_now's clock);
+- `fn supervisor_disarm() !sbi.SbiError`
 - `struct MachineTimer { time: usize, compare: usize }`: Little-endian split 64-bit MTIME/MTIMECMP registers.
 - `fn clint(base: usize, hart_index: usize) MachineTimer`
 - `fn now(timer: *const MachineTimer) u64`: RV32-safe coherent read.

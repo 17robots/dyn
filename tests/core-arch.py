@@ -28,10 +28,8 @@ def run(*command, check=True):
 def module_externs(path):
     """name -> (link name, parameters) for every extern fn of a core/arch module."""
     found = {}
-    for line in Path(path).read_text().splitlines():
-        m = re.match(r'(?:pub )?extern fn (\w+) "(dyn_insn_\w+)"\(([^)]*)\)', line)
-        if m:
-            found[m[1]] = (m[2], [p.split(':')[1].strip() for p in m[3].split(',') if p.strip()])
+    for m in re.finditer(r'(?:pub )?extern fn (\w+) "(dyn_insn_\w+)"\(([^)]*)\)', Path(path).read_text()):
+        found[m[1]] = (m[2], [p.split(':')[1].strip() for p in m[3].split(',') if p.strip()])
     return found
 
 
@@ -62,7 +60,7 @@ def x86_argument(kind, index):
 
 
 EXPECTED = {
-    'riscv64-none': ['csrr', 'csrw', 'csrs', 'csrc', 'csrrw', 'sfence.vma', 'fence.i', 'fence', 'wfi', 'ebreak',
+    'riscv64-none': ['csrr', 'csrw', 'csrs', 'csrc', 'csrrw', 'sfence.vma', 'fence.i', 'fence', 'wfi', 'ebreak', 'ecall',
                      'rdtime', 'rdcycle', 'rdinstret'],
 }
 
@@ -130,4 +128,24 @@ with tempfile.TemporaryDirectory(prefix='dyn-core-arch-') as temporary:
             out = run('timeout', '20', 'qemu-system-riscv64', '-machine', 'virt', '-bios', 'none', '-nographic',
                       '-kernel', image).stdout.replace('\r', '')
             assert out == 'hart 0 scratch 1234 5678 mie true true time true rv64 true\n', (mode, out)
-print('PASS core/arch: riscv64 and x86_64 instructions emitted in place (debug/release), no address, riscv64 under QEMU')
+    # SBI under OpenSBI with two harts: HSM, the trap entry and timer.
+    if shutil.which('qemu-system-riscv64'):
+        for mode in ([], ['--release']):
+            image = work / f'sbi{len(mode)}.elf'
+            run(DYN, 'build', ROOT / 'tests/core-arch/sbi', '--board', ROOT / 'boards/qemu-virt-riscv64-sbi.dcf',
+                '--quiet', '--no-cache', '--output', image, *mode)
+            out = run('timeout', '30', 'qemu-system-riscv64', '-machine', 'virt', '-smp', '2', '-bios', 'default',
+                      '-nographic', '-kernel', image).stdout.replace('\r', '')
+            out = out[out.index('sbi '):] if 'sbi ' in out else out
+            assert out == ('sbi 3000000 timer true hsm true\nok\nhart 1 started\ntick 1\n'
+                           'hart 5: invalid param true\n'), (mode, out)
+    # The trap stubs: every register in the frame, in the documented order.
+    hooks = Path(DYN).parent / 'dynrt_riscv64_none_sbi_hooks.o'
+    rv = run('llvm-objdump', '-d', '--mattr=+m,+a,+f,+d,+c', hooks).stdout
+    entry = rv[rv.index('<dyn_riscv64_trap_entry>:'):]
+    entry = entry[:entry.index('<dyn_riscv64_trap_return>:')]
+    for register in [1, 3, 4] + list(range(6, 32)):
+        assert re.search(rf'sd\s+\w+, 0x{8 * register:x}\(sp\)', entry), register
+    assert 'sret' in entry and 'sscratch' in entry and 'dyn_hook_trap' not in run('llvm-nm', '-u', hooks).stdout
+print('PASS core/arch: riscv64 and x86_64 instructions emitted in place (debug/release), no address, riscv64 under '
+      'QEMU, SBI with HSM, trap entry and timer under OpenSBI')

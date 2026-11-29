@@ -89,3 +89,42 @@ pub fn cpuid(leaf: u32, subleaf: u32) CpuidResult {
 // limit (core/embedded/stack.set_bottom), which starts unset for an export
 // fn entry.
 pub extern fn switch_stack "dyn_insn_x86_64_switch_stack"(top: usize, next: fn())
+
+// Interrupt and exception entry (dyn_x86_64_isr_table in the x86_64-none
+// runtime): isr_table[vector] is the address of that vector's stub, for an
+// IDT gate. A stub saves every integer register in an InterruptFrame, with a
+// zero error code for vectors that push none, and calls the program's
+//   export fn isr "dyn_hook_interrupt"(frame: *arch.InterruptFrame)
+// then restores the frame (the hook may rewrite it) and returns with iretq.
+// No FP or SSE state is saved. Without a hook, an interrupt is fatal (status
+// 102). A kernel with its own stubs just doesn't use these.
+pub struct InterruptFrame {
+  rax: u64,
+  rbx: u64,
+  rcx: u64,
+  rdx: u64,
+  rsi: u64,
+  rdi: u64,
+  rbp: u64,
+  r8: u64,
+  r9: u64,
+  r10: u64,
+  r11: u64,
+  r12: u64,
+  r13: u64,
+  r14: u64,
+  r15: u64,
+  vector: u64,
+  error: u64,
+  rip: u64,
+  cs: u64,
+  rflags: u64,
+  rsp: u64,
+  ss: u64,
+}
+
+#assert(#offsetof(InterruptFrame, vector) == 120)
+#assert(#offsetof(InterruptFrame, rip) == 136)
+#assert(#sizeof(InterruptFrame) == 176)
+
+pub extern isr_table "dyn_x86_64_isr_table": [256]u64

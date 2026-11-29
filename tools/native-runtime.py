@@ -369,6 +369,9 @@ class Assembler:
             self.branch(args[0], 'x32'); self.word(0); return
         if op == 'loop':
             self.emit(b'\xe2'); self.branch(args[0], 'x8'); self.emit(b'\0'); return
+        if base == 'push' and args[0].startswith('$'):
+            value = int(args[0][1:], 0)
+            self.emit(bytes([0x6a, value & 0xff]) if -128 <= value < 128 else b'\x68' + pack('i', value)); return
         if base in ('push', 'pop'):
             r, _ = self.reg(args[0])
             self.emit((b'\x41' if r >= 8 else b'') + bytes([(0x50 if base == 'push' else 0x58) + (r & 7)])); return

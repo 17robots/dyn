@@ -376,6 +376,57 @@ exist only for their architecture on bare metal: using one elsewhere is a
 compile error. `tests/core-arch.py` disassembles a program that calls every
 function and checks that each instruction is there and nothing is called.
 
+## Traps, harts and SBI
+
+The runtime has trap entry code a kernel can point the CPU at instead of
+writing its own (it is linked only when used; a kernel with its own entry
+just doesn't use it):
+
+- **riscv64**: `arch.write_stvec(arch.trap_entry())` (or `mtvec` in a
+  machine-mode runtime). The entry saves `x1`-`x31` in an `arch.TrapFrame`
+  (`regs[32]`, then `epc`, `status`, `cause`, `tval`; 288 bytes, pinned with
+  `#assert`) on the kernel stack and calls `export fn f "dyn_hook_trap"(frame:
+  *arch.TrapFrame)`. When the hook returns, the frame, which it may have
+  rewritten for a context switch, is restored and the entry returns with
+  `sret` (`mret`). `sscratch` holds the kernel stack top while U-mode runs
+  and 0 while the kernel runs. `arch.trap_return(frame)` enters a user task
+  the first time, from a frame at the top of its kernel stack.
+- **Second harts**: `sbi.hart_start(hart, arch.hart_entry(), stack_top)`
+  starts a hart on `stack_top` in `export fn f "dyn_hook_hart_start"(hart:
+  usize)`. One stack limit word serves every hart: carve the hart's stack
+  from the board's stack region, above the limit, or move the limit first.
+- **x86_64**: `arch.isr_table[vector]` is the address of a stub for each of
+  the 256 vectors, for the IDT. A stub pushes a zero error code where the CPU
+  pushes none, saves every integer register in an `arch.InterruptFrame`
+  (176 bytes, the layout `projects/kernel-eval` used) and calls `export fn f
+  "dyn_hook_interrupt"(frame: *arch.InterruptFrame)` on a 16-byte aligned
+  stack, then restores the frame and returns with `iretq`.
+
+No FP or SIMD state is saved: build such kernels with `--no-float`. Without
+the hook a trap or interrupt is fatal (status 102). `tests/limine` installs
+an IDT from `isr_table`.
+
+`core/arch/riscv64/sbi` calls the SBI firmware with one in-place `ecall`:
+`spec_version`, `probe_extension`, `set_timer`, the legacy
+`console_putchar`/`console_getchar`, the debug console's
+`debug_console_write` and `debug_console_write_byte`, `hart_start`,
+`hart_stop`, `hart_status` (a `HartState`) and `system_reset`. A failure is
+the firmware's error code as an `SbiError` (`InvalidParam`, `Denied`,
+`AlreadyStarted` and the rest of SBI 2.0's codes):
+
+```dyn
+sbi.hart_start(1, arch.hart_entry(), top) catch err {
+  io.println("hart 1 did not start")
+}
+```
+
+`core/embedded/timer` has `supervisor_now`, `supervisor_deadline` and
+`supervisor_disarm` for an S-mode kernel, which cannot reach the CLINT's
+`mtimecmp`: the `time` CSR and the SBI timer. `core/embedded/interrupt`
+follows the runtime's privilege (`sstatus.SIE` in a supervisor runtime).
+`tests/core-arch/sbi` starts hart 1, takes a timer interrupt through the
+trap entry and reads an SBI error, under OpenSBI.
+
 ## Writing a kernel
 
 A kernel builds with a board file: the built-in linker places the image,

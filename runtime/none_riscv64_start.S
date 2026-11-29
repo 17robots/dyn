@@ -21,11 +21,26 @@
 #define STATUS sstatus
 #define TVEC stvec
 #define IE 2
+#define SCRATCH sscratch
+#define EPC sepc
+#define CAUSE scause
+#define TVAL stval
+#define TRET sret
+#define PREVIOUS 0x100
 #else
 #define STATUS mstatus
 #define TVEC mtvec
 #define IE 8
+#define SCRATCH mscratch
+#define EPC mepc
+#define CAUSE mcause
+#define TVAL mtval
+#define TRET mret
+#define PREVIOUS 0x1800
 #endif
+// core/arch/riscv64's TrapFrame: x0-x31 (x2 the interrupted sp), then epc,
+// status, cause and tval.
+#define FRAME 288
 .text
 #ifndef DYN_RUNTIME_NONE
 .global _start
@@ -199,9 +214,161 @@ dyn_trap:
     li a0, 103
     call dyn_exit
 #endif
+
+// Trap entry for core/arch/riscv64 (point TVEC at dyn_riscv64_trap_entry):
+// saves every integer register in a TrapFrame on the kernel stack, calls
+// dyn_hook_trap(frame), then restores the frame, which the hook may have
+// rewritten (a context switch), and returns with sret/mret. SCRATCH holds
+// the kernel stack top while a lower mode (U-mode) runs and 0 while the
+// kernel runs; returning to the lower mode sets it to frame + FRAME again.
+// Nothing else is used: no FP state is saved (build the kernel --no-float).
+.section .text.dyn_trap
+.p2align 2
+.global dyn_riscv64_trap_entry
+dyn_riscv64_trap_entry:
+    csrrw sp, SCRATCH, sp
+    bne sp, zero, .Ltrap_lower
+    csrrw sp, SCRATCH, sp
+    addi sp, sp, -FRAME
+    sd t0, 40(sp)
+    addi t0, sp, FRAME
+    sd t0, 16(sp)
+    beq zero, zero, .Ltrap_save
+.Ltrap_lower:
+    addi sp, sp, -FRAME
+    sd t0, 40(sp)
+    csrr t0, SCRATCH
+    sd t0, 16(sp)
+    csrw SCRATCH, zero
+.Ltrap_save:
+    sd x1, 8(sp)
+    sd x3, 24(sp)
+    sd x4, 32(sp)
+    sd x6, 48(sp)
+    sd x7, 56(sp)
+    sd x8, 64(sp)
+    sd x9, 72(sp)
+    sd x10, 80(sp)
+    sd x11, 88(sp)
+    sd x12, 96(sp)
+    sd x13, 104(sp)
+    sd x14, 112(sp)
+    sd x15, 120(sp)
+    sd x16, 128(sp)
+    sd x17, 136(sp)
+    sd x18, 144(sp)
+    sd x19, 152(sp)
+    sd x20, 160(sp)
+    sd x21, 168(sp)
+    sd x22, 176(sp)
+    sd x23, 184(sp)
+    sd x24, 192(sp)
+    sd x25, 200(sp)
+    sd x26, 208(sp)
+    sd x27, 216(sp)
+    sd x28, 224(sp)
+    sd x29, 232(sp)
+    sd x30, 240(sp)
+    sd x31, 248(sp)
+    csrr t0, EPC
+    sd t0, 256(sp)
+    csrr t0, STATUS
+    sd t0, 264(sp)
+    csrr t0, CAUSE
+    sd t0, 272(sp)
+    csrr t0, TVAL
+    sd t0, 280(sp)
+    // A fresh frame-pointer chain for traces.
+    li s0, 0
+    mv a0, sp
+    call dyn_hook_trap
+.Ltrap_restore:
+    ld t0, 264(sp)
+    li t1, PREVIOUS
+    and t1, t0, t1
+    bne t1, zero, .Ltrap_kernel
+    addi t1, sp, FRAME
+    csrw SCRATCH, t1
+.Ltrap_kernel:
+    csrw STATUS, t0
+    ld t0, 256(sp)
+    csrw EPC, t0
+    ld x1, 8(sp)
+    ld x3, 24(sp)
+    ld x4, 32(sp)
+    ld x5, 40(sp)
+    ld x6, 48(sp)
+    ld x7, 56(sp)
+    ld x8, 64(sp)
+    ld x9, 72(sp)
+    ld x10, 80(sp)
+    ld x11, 88(sp)
+    ld x12, 96(sp)
+    ld x13, 104(sp)
+    ld x14, 112(sp)
+    ld x15, 120(sp)
+    ld x16, 128(sp)
+    ld x17, 136(sp)
+    ld x18, 144(sp)
+    ld x19, 152(sp)
+    ld x20, 160(sp)
+    ld x21, 168(sp)
+    ld x22, 176(sp)
+    ld x23, 184(sp)
+    ld x24, 192(sp)
+    ld x25, 200(sp)
+    ld x26, 208(sp)
+    ld x27, 216(sp)
+    ld x28, 224(sp)
+    ld x29, 232(sp)
+    ld x30, 240(sp)
+    ld x31, 248(sp)
+    ld sp, 16(sp)
+    TRET
+// dyn_riscv64_trap_return(frame): restores a TrapFrame that sits right below
+// a kernel stack's top (frame + FRAME is the top), as after a trap: the
+// first entry to a user task.
+.global dyn_riscv64_trap_return
+dyn_riscv64_trap_return:
+    mv sp, a0
+    beq zero, zero, .Ltrap_restore
+// The default hook: an unexpected trap is fatal (status 102).
+.weak dyn_hook_trap
+dyn_hook_trap:
+    la a0, .Ltrap_unexpected
+    li a1, 16
+    call dyn_console_write
+    li a0, 102
+    call dyn_exit
+
+// A second hart's start for SBI hart_start (or a release from a spin
+// table): a0 = hart id, a1 = the opaque word, here the hart's stack top.
+// Calls dyn_hook_hart_start(hart) on that stack, with no frame-pointer chain;
+// if it returns the hart waits for interrupts forever.
+.section .text.dyn_hart
+.p2align 2
+.global dyn_riscv64_hart_entry
+dyn_riscv64_hart_entry:
+    mv sp, a1
+    li s0, 0
+#ifndef DYN_RUNTIME_NONE
+    la t0, dyn_trap
+    csrw TVEC, t0
+    li t0, 0x2000
+    csrs STATUS, t0
+#endif
+    call dyn_hook_hart_start
+.Lhart_idle:
+    wfi
+    beq zero, zero, .Lhart_idle
+.weak dyn_hook_hart_start
+dyn_hook_hart_start:
+    ret
+
 .section .rodata
 .Lnewline: .byte 10
 .Ltrap: .ascii "unexpected trap"
+.Ltrap_unexpected: .ascii "unexpected trap\n"
 .Lstack_overflow: .ascii "stack overflow\n"
 
 .text

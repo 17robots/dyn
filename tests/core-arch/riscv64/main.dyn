@@ -19,5 +19,5 @@ fn main() {
   after := arch.read_time()
   rv64 := (arch.read_misa() >> 62) == 2
   io.println("hart {} scratch {x} {x} mie {} {} time {} rv64 {}", arch.read_mhartid(), old, arch.read_mscratch(),
-             enabled != 0, (arch.read_mie() & arch.InterruptMachineSoftware) == 0, after >= before, rv64)
+    enabled != 0, (arch.read_mie() & arch.InterruptMachineSoftware) == 0, after >= before, rv64)
 }

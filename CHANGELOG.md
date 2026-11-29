@@ -161,6 +161,19 @@ servers so they pick up the new `dyn`.
   entry starts on the loader's stack, so the stack limit word then starts at
   0 until the program sets it. `fmod`/`fmodf` moved to a float-only file of
   the runtime support.
+- Trap entry in the bare-metal runtimes: riscv64 `arch.trap_entry()` saves
+  every integer register in an `arch.TrapFrame` and calls `export fn ...
+  "dyn_hook_trap"(frame)`, restoring the frame and returning with
+  `sret`/`mret` (`sscratch` holds the kernel stack while U-mode runs;
+  `arch.trap_return(frame)` enters a user task); `arch.hart_entry()` starts
+  a second hart in `"dyn_hook_hart_start"(hart)`; x86_64
+  `arch.isr_table[vector]` stubs save an `arch.InterruptFrame` and call
+  `"dyn_hook_interrupt"(frame)`, returning with `iretq`. New
+  `core/arch/riscv64/sbi`: timer, legacy and debug console, HSM
+  (`hart_start`, `hart_stop`, `hart_status`), system reset, probing, with
+  `SbiError` failures. `core/embedded/timer` gains `supervisor_now`,
+  `supervisor_deadline` and `supervisor_disarm` (time CSR and SBI timer)
+  for S-mode kernels.
 
 ## 0.1.0-preview.50
 

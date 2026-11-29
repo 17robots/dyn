@@ -20,7 +20,8 @@ ENV = dict(os.environ, DYN_SDK=os.environ.get('DYN_SDK', str(ROOT)))
 LIMINE = Path('/usr/share/limine')
 KERNEL = ROOT / 'tests/limine/kernel'
 BOARD = ROOT / 'boards/limine-x86_64.dcf'
-EXPECTED = 'limine revision true hhdm true memmap true\ncpuid leaves true cr0 pe true long true\narena 7 cs 28\n'
+EXPECTED = ('limine revision true hhdm true memmap true\ncpuid leaves true cr0 pe true long true\narena 7 cs 28\n'
+            'interrupts 2 vector 3 segment true\n')
 
 
 def run(*command, check=True, timeout=120):

@@ -6017,12 +6017,14 @@ static void sema_check_export(DynAstProgram *a, const DynSource *s, unsigned *er
   }
   /* The bare-metal runtime's hooks (docs/guide/bare-metal.md, "Runtime
      none") are the one kind of dyn_ symbol a program defines. */
-  static const char *const hooks[] = {"dyn_hook_console_write", "dyn_hook_exit", "dyn_hook_panic"};
+  static const char *const hooks[] = {"dyn_hook_console_write", "dyn_hook_exit", "dyn_hook_panic", "dyn_hook_trap",
+                                      "dyn_hook_interrupt", "dyn_hook_hart_start"};
   bool hook = false;
   for (size_t i = 0; i < sizeof(hooks) / sizeof(*hooks); ++i) hook |= export_symbol_is(symbol, s, hooks[i]);
   if (!hook && symbol.end_byte - symbol.start_byte >= 9 && !memcmp(s->text + symbol.start_byte, "dyn_hook_", 9))
     error_span(symbol, s, errors,
-               "unknown runtime hook; the hooks are dyn_hook_console_write, dyn_hook_exit and dyn_hook_panic");
+               "unknown runtime hook; the hooks are dyn_hook_console_write, dyn_hook_exit, dyn_hook_panic, "
+               "dyn_hook_trap, dyn_hook_interrupt and dyn_hook_hart_start");
   else if (!hook && symbol.end_byte - symbol.start_byte >= 4 && !memcmp(s->text + symbol.start_byte, "dyn_", 4))
     error_span(symbol, s, errors, "export symbols starting with dyn_ are reserved for the Dyn runtime");
   else if (export_symbol_is(symbol, s, "main") || export_symbol_is(symbol, s, "_start"))
