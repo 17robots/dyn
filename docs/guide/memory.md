@@ -157,7 +157,7 @@ a chunk list (`heap/container/chunk`).
   ```dyn
   spark := list.free_pop(&state.first_free, &nil_particle)
   if spark == &nil_particle {
-    spark = mem.push(Particle, arena)
+    spark = mem.push<Particle>(arena)
   } else {
     mem.clear(spark)
   }

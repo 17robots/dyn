@@ -20,7 +20,7 @@ Commands: `add TEXT`, `insert N TEXT`, `delete N`, `change N TEXT`, `undo`,
   `main.dyn`. Only `pub` declarations are visible outside it, and they are
   always qualified: `stack.push(&editor.undo, e)`.
 - **Growing storage in an arena.** When a stack is full, `push` moves its
-  items to storage twice the size with `mem.push_array(T, ...)`. The old
+  items to storage twice the size with `mem.push_array<T>(...)`. The old
   storage stays in the arena until the arena is released; with arenas you
   free lifetimes, not objects.
 - **Edits as data.** Each change is an `Edit` value that records what it

@@ -47,7 +47,7 @@ shape:
 
 | Job | Shape |
 | --- | --- |
-| Fixed list | a slice from `mem.push_array(T, &arena, n)` |
+| Fixed list | a slice from `mem.push_array<T>(&arena, n)` |
 | Growing list | `array.Array<T>` with `array.init` (`heap/container/array`) |
 | Growing list on a shared arena | a chunk list (`heap/container/chunk`) |
 | Trees, free lists, an item in several lists | intrusive links (`core/container/list`) |

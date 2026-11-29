@@ -103,7 +103,8 @@ fn main() i32 {
 3. `case err { .NotFound => { ... } _ => { ... } }` reacts to one kind.
    `io.IoErr` is the error of `heap/io`, `std/fs` and `std/process`;
    `io.println("{}", err)` prints its meaning, such as "not found". Name the
-   path in your message: the error does not carry it.
+   path in your message: the error does not carry it. Other error enums with
+   payloads, such as `parse.ParseErr`, have no text form: `case` on them.
 
 Iterators return their value and set `ended` on their state at the end:
 `entry := try fs.directory_next(&directory)`, then
@@ -118,7 +119,7 @@ overflow: check `fmt.overflowed(&buffer)` once, or let `finish` fail.
 
 - `arena := mem.arena_alloc(0)` then `defer mem.arena_release(arena)`.
   Fixed storage: `mem.arena_from_buffer(storage[..])`.
-- `mem.push(T, arena)`, `mem.push_array(T, arena, n)` (zeroed),
+- `mem.push<T>(arena)`, `mem.push_array<T>(arena, n)` (zeroed),
   `mem.push_bytes(arena, n)` (uninitialized).
 - Temporary work: `mark := mem.arena_mark(arena)`,
   `defer mem.arena_rewind(arena, mark)`. Per loop or request:
@@ -167,7 +168,7 @@ From Go, Rust, Zig and C:
 | `x as u32`, `@intCast(x)`, `(u32)x` | `#cast(u32, x)` |
 | `file.close()`, methods | `fs.close(&file)` |
 | `f()?`, `err != nil` | `try f()`, `f() catch err { ... }` |
-| `malloc`, `Box::new`, `allocator.create` | `mem.push(T, arena)` |
+| `malloc`, `Box::new`, `allocator.create` | `mem.push<T>(arena)` |
 | `Vec<T>`, `ArrayList(T)`, `append` | `items: array.Array<T>`, `array.init(&items, arena)`, `array.push` (`heap/container/array`) |
 | `fmt.Printf("%d", n)`, `println!("{}", n)` | `io.println("{}", n)` |
 | `import "fmt"`, `@import("std")` | `use "heap/fmt"` |

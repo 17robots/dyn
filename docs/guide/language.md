@@ -215,7 +215,7 @@ type. Structs/enums remain nominal.
 A struct field may declare a default: `struct Player { health: i32 = 100, armor: i32 }`. Defaults
 are compile-time values. Every fresh value of the struct takes them: a literal's omitted fields
 (`Player{}` or `Player{armor: 5}`), a declaration without an initializer (`p: Player`), and
-`mem.push(Player, arena)`. A declaration without an initializer is the one way to get a fresh
+`mem.push<Player>(arena)`. A declaration without an initializer is the one way to get a fresh
 value: `buffer: [64]u8 = []` is an error because the `= []` adds nothing. A field without a default is zero, and an omitted struct-typed field is
 that struct's own fresh value. `#init(pointer)` makes `*pointer` a fresh `T`, zero and then the
 defaults, which is how `mem.push` and custom allocators make fresh values from uninitialized

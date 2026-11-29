@@ -1,5 +1,10 @@
 # Generics: one spelling
 
+> Historical: this guide records the preview 32 spelling. Generics have since
+> moved to angle brackets (`fn zero<T>() T`, `struct Map<K, V>`,
+> `key_hash<u32>`); see the generics section of
+> [the language guide](../guide/language.md).
+
 Preview 32 gives each kind of generic one way to be written. Run the tool first, then fix
 what it reports:
 
@@ -12,11 +17,11 @@ dyn check path/to/project
 
 ```dyn
 // Before
-fn zero<T>(T: type) T { ... }
+fn zero($T: type) T { ... }
 
 // After
-fn zero<T>() T { ... }
-fn pair<V>(K) Map(K, V) { ... }
+fn zero(T: type) T { ... }
+fn pair(K, V: type) Map(K, V) { ... }
 ```
 
 Calls do not change: `zero(u32)`.
@@ -27,10 +32,10 @@ Write `$T` at every parameter that supplies `T`. The result type and the body us
 
 ```dyn
 // Before
-fn eql<T>(a: T, b: T) bool { ... }
+fn eql(a: $T, b: T) bool { ... }
 
 // After
-fn eql<T>(a: T, b: T) bool { ... }
+fn eql(a: $T, b: $T) bool { ... }
 ```
 
 If a function took `T: type` and also a parameter whose type contains `T`, drop the type
@@ -38,12 +43,12 @@ parameter and let the argument supply it. You have to make this change by hand:
 
 ```dyn
 // Before
-fn first<T>(items: []T) T { ... }
-x := first<u32>(items)
+fn first(T: type, items: []T) T { ... }
+x := first(u32, items)
 
 // After
-fn first<T>(items: []T) T { ... }
-x := first<items>()
+fn first(items: []$T) T { ... }
+x := first(items)
 ```
 
 ## Structs and enums
@@ -52,12 +57,12 @@ Their parentheses hold only types, so the names are bare:
 
 ```dyn
 // Before
-struct Map<$K: type, $V: type> { ... }
-enum(u8) Slot<$T: type> { Empty, Full: T }
+struct Map($K: type, $V: type) { ... }
+enum(u8) Slot($T: type) { Empty, Full: T }
 
 // After
-struct Map<K, V> { ... }
-enum(u8) Slot<T> { Empty, Full: T }
+struct Map(K, V) { ... }
+enum(u8) Slot(T) { Empty, Full: T }
 ```
 
 ## Instances as function values
@@ -70,7 +75,7 @@ per type parameter in declaration order. You have to make this change by hand:
 hash := key_hash(u32)
 
 // After
-hash := key_hash<u32>
+hash := #instance(key_hash, u32)
 ```
 
 ## Float literals
