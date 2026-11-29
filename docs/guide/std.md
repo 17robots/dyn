@@ -175,11 +175,12 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `std/net/websocket` | RFC 6455 handshake and frame codec |
 | `std/net/url` | URL parsing and component encoding |
 | `std/net/tls` | Verified TLS client and server through OpenSSL; link it explicitly |
-| `std/crypto/sha2`, `sha512`, `blake2b`, `hmac`, `kdf`, `password` | SHA-256/SHA-512, BLAKE2b, HMAC-SHA-256 with prepared keys, HKDF, PBKDF2 and Argon2id |
-| `std/crypto/aes`, `chacha20`, `aead` | Native AES-256-GCM and ChaCha20-Poly1305 |
+| `std/crypto/sha2`, `blake2b`, `hmac`, `kdf`, `password` | SHA-256 and SHA-512, BLAKE2b, HMAC-SHA-256 with prepared keys, HKDF, PBKDF2 and Argon2id |
+| `std/crypto/aead`, `chacha20` | AES-256-GCM and ChaCha20-Poly1305 into an arena, chosen by `aead.Cipher`; the ChaCha20 stream cipher |
 | `std/crypto/aesgcm`, `chacha20poly1305`, `poly1305` | Native caller-storage AEAD and one-time authentication |
-| `std/crypto/exchange`, `signature`, `x25519`, `ed25519`, `p256` | Native X25519, Ed25519 and deterministic ECDSA P-256 |
-| `std/crypto/der`, `pem`, `certificate`, `x509` | Borrowed certificate envelopes and explicit native trust-path validation |
+| `std/crypto/x25519`, `ed25519`, `p256` | Native X25519, Ed25519 and deterministic ECDSA P-256 |
+| `std/crypto/der`, `pem`, `x509` | Borrowed DER and PEM, certificate envelopes and explicit native trust-path validation |
+| `std/crypto/core` | Constant-time comparison and the AEAD argument checks the crypto modules share |
 | `std/crypto/random` | OS entropy |
 
 ### Tooling
@@ -523,7 +524,7 @@ may borrow unused output-arena backing.
 
 ### Native authenticated encryption
 
-`crypto/aead` and its AES adapter use native Dyn implementations without OpenSSL.
+`crypto/aead` uses native Dyn implementations without OpenSSL.
 The existing arena, alias-rejection, rollback and failure-zeroing contracts remain.
 Key size is 32 bytes; tags are 16 bytes; ChaCha nonces are 12 bytes and AES-GCM
 nonces are 1..128 bytes. The facade preserves the existing INT_MAX payload/AAD
@@ -551,9 +552,11 @@ shared secrets. Ed25519 verifies canonical encodings and scalars, nonidentity
 prime-subgroup public keys, and signature equations. SHA-512 is a native streaming
 implementation. P-256 uses uncompressed SEC1 65-byte public keys and raw 64-byte
 r||s signatures; message APIs use SHA-256, with separate digest APIs in `p256`.
-Signing uses deterministic RFC 6979 and does not normalize to low-S. The existing
-`exchange` and `signature` result/tail/overlap contracts remain; `signature` also
-exposes `p256_public`, `p256_sign` and `p256_verify`. Provider diagnostics are zero.
+Signing uses deterministic RFC 6979 and does not normalize to low-S. Keys,
+secrets and signatures go into the start of a caller's destination; bytes past
+them are never touched. Ed25519 and P-256 reject a destination that overlaps an
+input and leave it unchanged on any failure; X25519 allows overlap, and clears
+the 32 bytes when the peer key gives an all-zero secret.
 
 `x509.inspect` borrows strict DER fields and validates supported public keys.
 `x509.validate` takes a leaf-first ordered chain, explicit DER anchors and caller
@@ -574,11 +577,12 @@ anchors are explicit trust policy; chain entries are time-checked. Native TLS
 continues to use its separate OpenSSL provider; these modules do not replace
 TLS handshake or trust-store behavior.
 
-HKDF expansion and PBKDF2 require destination/scratch to be disjoint from each
-other and borrowed inputs, including provided slice tails. Invalid lengths and
-aliases are rejected before writes. HMAC itself permits destination overlap with
-inputs because it consumes inputs before emitting the digest; oversized inputs
-return an empty slice. These contracts prevent key corruption across KDF blocks.
+HKDF expansion and PBKDF2 require destination (and PBKDF2's scratch) to be
+disjoint from each other and borrowed inputs, including provided slice tails.
+Invalid lengths and aliases are rejected before writes. HMAC itself permits
+destination overlap with inputs because it consumes inputs before emitting the
+digest; oversized inputs return an empty slice. These contracts prevent key
+corruption across KDF blocks.
 
 ### Vendor graphics and fonts
 

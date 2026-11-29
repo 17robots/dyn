@@ -9,60 +9,58 @@ DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 def literal(b):return '"'+''.join('\\x%02x'%x for x in b)+'"'
 s='''use x "std/crypto/x25519"
 use ed "std/crypto/ed25519"
-use exchange "std/crypto/exchange"
-use signature "std/crypto/signature"
-use sha "std/crypto/sha512"
+use sha "std/crypto/sha2"
 use bytes "std/bytes"
-fn exchange_x25519_fails(output: []u8, a1: []const u8, a2: []const u8) bool {
- _ = exchange.x25519(output, a1, a2) catch { return true }
+fn x25519_fails(output: []u8, a1: []const u8, a2: []const u8) bool {
+ x.shared(output, a1, a2) catch { return true }
  return false
 }
-fn exchange_x25519_public_fails(output: []u8, a1: []const u8) bool {
- _ = exchange.x25519_public(output, a1) catch { return true }
+fn x25519_public_fails(output: []u8, a1: []const u8) bool {
+ x.public_key(output, a1) catch { return true }
  return false
 }
-fn signature_ed25519_public_fails(output: []u8, a1: []const u8) bool {
- _ = signature.ed25519_public(output, a1) catch { return true }
+fn ed25519_public_fails(output: []u8, a1: []const u8) bool {
+ ed.public_key(output, a1) catch { return true }
  return false
 }
-fn signature_ed25519_sign_fails(output: []u8, a1: []const u8, a2: []const u8) bool {
- _ = signature.ed25519_sign(output, a1, a2) catch { return true }
+fn ed25519_sign_fails(output: []u8, a1: []const u8, a2: []const u8) bool {
+ ed.sign(output, a1, a2) catch { return true }
  return false
 }
 fn check(ok: bool) { if !ok { #panic("curve contract") } }
 fn hash(message: []const u8,expected: []const u8) {
  output: [64]u8
- check(bytes.equal(sha.digest(output[..],message),expected))
+ check(bytes.equal(sha.sum512(output[..],message),expected))
  for split in 0..message.len+1 {
-  state:=sha.init()
-  sha.update(&state,message[..split])
-  sha.update(&state,"")
-  sha.update(&state,message[split..])
-  check(bytes.equal(sha.finish(&state,output[..]),expected))
+  state:=sha.Sha512{}
+  sha.update512(&state,message[..split])
+  sha.update512(&state,"")
+  sha.update512(&state,message[split..])
+  check(bytes.equal(sha.finish512(&state,output[..]),expected))
  }
 }
 fn curve(private: []const u8,peer: []const u8,public: []const u8,secret: []const u8) {
  output: [40]u8
  for i in 0..40 { output[i]=165 }
- check(!exchange_x25519_public_fails(output[..],private) && bytes.equal(output[..32],public))
- check(!exchange_x25519_fails(output[..],private,peer) && bytes.equal(output[..32],secret))
+ check(!x25519_public_fails(output[..],private) && bytes.equal(output[..32],public))
+ check(!x25519_fails(output[..],private,peer) && bytes.equal(output[..32],secret))
  for i in 32..40 { check(output[i]==165) }
  zero: [32]u8
- check(exchange_x25519_fails(output[..],private,zero[..]))
+ check(x25519_fails(output[..],private,zero[..]))
  for i in 0..32 { check(output[i]==0) }
  for i in 32..40 { check(output[i]==165) }
 }
 fn sign(key: []const u8,message: []const u8,public: []const u8,expected: []const u8) {
  output: [72]u8
  for i in 0..72 { output[i]=165 }
- check(!signature_ed25519_public_fails(output[..],key) && bytes.equal(output[..32],public))
- check(!signature_ed25519_sign_fails(output[..],message,key) && bytes.equal(output[..64],expected))
+ check(!ed25519_public_fails(output[..],key) && bytes.equal(output[..32],public))
+ check(!ed25519_sign_fails(output[..],message,key) && bytes.equal(output[..64],expected))
  check(ed.valid_public_key(public))
- check(signature.ed25519_verify(output[..64],message,public))
+ check(ed.verify(output[..64],message,public))
  for i in 64..72 { check(output[i]==165) }
  for i in 0..64 {
   output[i]^=1
-  check(!signature.ed25519_verify(output[..64],message,public))
+  check(!ed.verify(output[..64],message,public))
   output[i]^=1
  }
 }
@@ -93,10 +91,10 @@ for index in range(16):
  s+=' curve('+','.join(map(literal,[key,peer_public,public,shared]))+')\n'
 s+=''' key: [32]u8
  output: [96]u8
- check(!exchange_x25519_public_fails(output[..],output[64..96]))
- check(exchange_x25519_public_fails(output[..31],key[..]))
- check(signature_ed25519_sign_fails(output[..],output[80..81],key[..]))
- check(signature_ed25519_public_fails(output[..31],key[..]))
+ check(!x25519_public_fails(output[..],output[64..96]))
+ check(x25519_public_fails(output[..31],key[..]))
+ check(ed25519_sign_fails(output[..],output[80..81],key[..]))
+ check(ed25519_public_fails(output[..31],key[..]))
  identity: [32]u8
  identity[0]=1
  signature_bytes: [64]u8

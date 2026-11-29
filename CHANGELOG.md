@@ -213,6 +213,46 @@ their replacement in the error. See
 - Removed `reflect.same`, `is_number`, `is_aggregate`, `element_is` and
   `result_is`; compare `TypeInfo` ids or test `reflect.category(info)`.
 
+### Crypto (breaking)
+
+Each algorithm now lives in one module; the thin facades are gone. `dyn fix`
+rewrites the moves that keep their arguments; the rest name the replacement.
+See [the crypto migration](docs/migrations/std-48-crypto.md).
+
+- `std/crypto/aes` removed: `aes.gcm_seal(arena, ...)` and `aes.gcm_open` →
+  `aead.seal(arena, aead.Cipher.Aes256Gcm, ...)` and `aead.open` in
+  `std/crypto/aead` (hint), or `std/crypto/aesgcm` for caller storage.
+- `std/crypto/signature` removed: `ed25519_public`, `ed25519_sign` →
+  `ed25519.public_key`, `ed25519.sign`; `p256_public`, `p256_sign` →
+  `p256.public_key`, `p256.sign` (hints: they return no slice, the result is
+  the start of destination); `ed25519_verify`, `p256_verify` →
+  `ed25519.verify`, `p256.verify` (`dyn fix`).
+- `std/crypto/exchange` removed: `x25519_public` → `x25519.public_key`,
+  `exchange.x25519` → `x25519.shared` (hints, as above).
+- `std/crypto/certificate` merged into `std/crypto/x509`: `Certificate`,
+  `parse` and `fingerprint_sha256` keep their names (`dyn fix` rewrites the
+  `use`).
+- `std/crypto/sha512` merged into `std/crypto/sha2`: `State` → `Sha512`,
+  `update` → `update512`, `finish` → `finish512`, `digest` → `sum512`
+  (`dyn fix`); `init()` → `init512(&state)`, or declare `state: sha2.Sha512`
+  (zero is an empty stream) (hint).
+- SHA-256 and HMAC-SHA256 moved out of `std/crypto/core` into the modules that
+  already named them: `core.Sha256`, `sha256_init`, `sha256_update`,
+  `sha256_finish`, `sha256` → `sha2.Sha256`, `init`, `update`, `finish`,
+  `sum256`; `core.HmacSha256`, `hmac_sha256` → `hmac.Sha256Key`, `hmac.sha256`
+  (`dyn fix`); `core.hmac_sha256_init(&state, key)` → `hmac.sha256_key(key)`,
+  `core.hmac_sha256_sum(&state, destination, message)` →
+  `hmac.sha256_with(destination, &key, message)` (hints). New
+  `sha2.compress256(state, blocks)`, the raw SHA-256 compression HMAC's
+  prepared keys resume from.
+- `core.secure_random` → `random.fill` in `std/crypto/random` (`dyn fix`).
+- `sha2.equal_constant_time` → `core.equal_constant_time` (`dyn fix`).
+  `std/crypto/core` keeps only the helpers the crypto modules share:
+  `equal_constant_time` and `aead_valid`.
+- `kdf.hkdf_expand(destination, key, info)` and `kdf.hkdf(destination, salt,
+  key, info)` lose their unused `scratch` argument; an old call fails with
+  `kdf.hkdf takes 4 arguments (...), got 5`. Delete the last argument.
+
 ## 0.1.0-preview.47
 
 - Fix: a child started by `std/process` no longer inherits the signals a

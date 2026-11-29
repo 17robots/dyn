@@ -311,13 +311,6 @@ Layer: heap
 - `fn seal(arena: *mem.Arena, kind: Cipher, plaintext: []const u8, additional: []const u8, key: []const u8, nonce: []const u8) Sealed!`: Produces arena-owned ciphertext (same length as plaintext) and a 16-byte tag.
 - `fn open(arena: *mem.Arena, kind: Cipher, ciphertext: []const u8, tag: []const u8, additional: []const u8, key: []const u8, nonce: []const u8) []u8!`: Produces arena-owned authenticated plaintext of ciphertext length.
 
-## std/crypto/aes
-
-Layer: heap
-
-- `fn gcm_seal(arena: *mem.Arena, plaintext: []const u8, additional: []const u8, key: []const u8, nonce: []const u8) aead.Sealed!`: AES-256-GCM: arena-owned ciphertext and 16-byte tag.
-- `fn gcm_open(arena: *mem.Arena, ciphertext: []const u8, tag: []const u8, additional: []const u8, key: []const u8, nonce: []const u8) []u8!`: Returns arena-owned authenticated plaintext;
-
 ## std/crypto/aesgcm
 
 Layer: core
@@ -334,14 +327,6 @@ Layer: core
 - `fn update(state: *State, input: []const u8)`
 - `fn finish(state: *State, destination: []u8) []u8`: Writes the digest into the first length bytes of destination;
 - `fn sum(destination: []u8, input: []const u8) []u8`: One-shot digest of input, destination.len bytes long (1-64), unkeyed.
-
-## std/crypto/certificate
-
-Layer: core
-
-- `struct Certificate { encoded: []const u8, tbs: []const u8, signature_algorithm: []const u8, signature_bits: []const u8 }`: Borrowed DER envelope;
-- `fn parse(encoded: []const u8) Certificate!parse.ParseErr`: Malformed DER fails with Invalid (TooLarge for an impossible length) at the offending byte.
-- `fn fingerprint_sha256(destination: []u8, certificate: Certificate) []u8`
 
 ## std/crypto/chacha20
 
@@ -361,18 +346,8 @@ Layer: core
 
 Layer: core
 
-- `struct Sha256 { state: [8]u32, tail: [64]u8, tail_length: usize, length: u64, initialized: bool, failed: bool }`: Zero is an empty SHA-256 stream.
-- `fn sha256_init(context: *Sha256)`
-- `fn sha256_update(context: *Sha256, input: []const u8)`: Adds one chunk.
-- `fn sha256_finish(context: *Sha256, destination: []u8) []u8`: Finishes into 32 caller-owned bytes, or returns an empty slice on failure.
-- `fn sha256(destination: []u8, input: []const u8) []u8`: Writes 32-byte SHA-256 digest.
-- `struct HmacSha256 { inner: Sha256, outer: Sha256 }`: HMAC-SHA256 with the key pads already hashed.
-- `fn hmac_sha256_init(state: *HmacSha256, key: []const u8)`: A key longer than a block that cannot be hashed (beyond SHA-256's input limit) leaves the state failed, and sums then give an empty MAC.
-- `fn hmac_sha256_sum(state: *const HmacSha256, destination: []u8, message: []const u8) []u8`
-- `fn hmac_sha256(destination: []u8, key: []const u8, message: []const u8) []u8`
-- `fn equal_constant_time(left: []const u8, right: []const u8) bool`
+- `fn equal_constant_time(left: []const u8, right: []const u8) bool`: Whether left and right hold the same bytes, in time that depends only on their lengths.
 - `fn aead_valid(sealing: bool, output: []const u8, tag: []const u8, input: []const u8, aad: []const u8, key: []const u8, nonce: []const u8, nonce_min: usize, nonce_max: usize, input_max: u64, aad_max: u64) bool`: The argument checks of a caller-storage AEAD seal or open: a 32-byte key, a nonce of nonce_min to nonce_max bytes, at most input_max ...
-- `fn secure_random(destination: []u8) !`: std/crypto/random.fill: cryptographically secure random bytes.
 
 ## std/crypto/curve25519
 
@@ -412,29 +387,22 @@ Layer: core
 - `fn valid_public_key(key: []const u8) bool`
 - `fn verify(signature: []const u8, message: []const u8, key: []const u8) bool`
 
-## std/crypto/exchange
-
-Layer: core
-
-- `fn x25519_public(destination: []u8, private_key: []const u8) []u8!`: Destination may overlap the private key, including in place: it is copied before destination is written.
-- `fn x25519(destination: []u8, private_key: []const u8, peer_public_key: []const u8) []u8!`: Destination may overlap either input, as std/crypto/x25519 allows.
-
 ## std/crypto/hmac
 
 Layer: core
 
-- `fn sha256(destination: []u8, key: []const u8, message: []const u8) []u8`
-- `type Sha256Key = crypto_core.HmacSha256`: A key prepared once for many HMAC-SHA256 computations.
-- `fn sha256_key(key: []const u8) Sha256Key`
-- `fn sha256_with(destination: []u8, key: *const Sha256Key, message: []const u8) []u8`
+- `struct Sha256Key { inner: sha2.Sha256, outer: sha2.Sha256 }`: A key prepared once for many HMAC-SHA256 computations: its pads already hashed, so each sha256_with call costs two SHA-256 compressions ...
+- `fn sha256_with(destination: []u8, key: *const Sha256Key, message: []const u8) []u8`: The MAC of message with a prepared key into 32 bytes of destination.
+- `fn sha256(destination: []u8, key: []const u8, message: []const u8) []u8`: HMAC-SHA256 of message under key into 32 bytes of destination, which may overlap the inputs: they are consumed before the MAC is written.
+- `fn sha256_key(key: []const u8) Sha256Key`: Prepares key for sha256_with.
 
 ## std/crypto/kdf
 
 Layer: core
 
-- `fn hkdf_extract(destination: []u8, salt: []const u8, input_key_material: []const u8) []u8`
-- `fn hkdf_expand(destination: []u8, pseudorandom_key: []const u8, info: []const u8, scratch: []u8) !`: Maximum output is 255 SHA-256 blocks.
-- `fn hkdf(destination: []u8, salt: []const u8, input_key_material: []const u8, info: []const u8, scratch: []u8) !`
+- `fn hkdf_extract(destination: []u8, salt: []const u8, input_key_material: []const u8) []u8`: HKDF-Extract (RFC 5869) with HMAC-SHA256: the 32-byte pseudorandom key into destination.
+- `fn hkdf_expand(destination: []u8, pseudorandom_key: []const u8, info: []const u8) !`: HKDF-Expand (RFC 5869) with HMAC-SHA256 into all of destination, at most 255 SHA-256 blocks (8160 bytes).
+- `fn hkdf(destination: []u8, salt: []const u8, input_key_material: []const u8, info: []const u8) !`: HKDF (RFC 5869) with HMAC-SHA256: hkdf_extract, then hkdf_expand into all of destination.
 
 ## std/crypto/p256
 
@@ -491,33 +459,17 @@ Layer: std
 
 Layer: core
 
-- `type Sha256 = crypto_core.Sha256`
-- `fn init(context: *Sha256)`
-- `fn update(context: *Sha256, input: []const u8)`
-- `fn finish(context: *Sha256, destination: []u8) []u8`
-- `fn sum256(destination: []u8, input: []const u8) []u8`
-- `fn equal_constant_time(left: []const u8, right: []const u8) bool`
-
-## std/crypto/sha512
-
-Layer: core
-
-- `struct State { words: [8]u64, buffer: [128]u8, used: usize, low: u64, high: u64, initialized: bool, failed: bool }`
-- `fn init() State`
-- `fn update(state: *State, input: []const u8)`: Adds input.
-- `fn finish(state: *State, destination: []u8) []u8`
-- `fn digest(destination: []u8, input: []const u8) []u8`
-
-## std/crypto/signature
-
-Layer: core
-
-- `fn ed25519_public(destination: []u8, private_key: []const u8) []u8!`: Destination must not overlap any borrowed input, including in its tail.
-- `fn ed25519_sign(destination: []u8, message: []const u8, private_key: []const u8) []u8!`
-- `fn ed25519_verify(signature: []const u8, message: []const u8, public_key: []const u8) bool`
-- `fn p256_public(destination: []u8, private_key: []const u8) []u8!`: P-256 private keys are 32-byte big-endian scalars in 1..n-1.
-- `fn p256_sign(destination: []u8, message: []const u8, private_key: []const u8) []u8!`
-- `fn p256_verify(signature: []const u8, message: []const u8, public_key: []const u8) bool`
+- `fn compress256(state: *[8]u32, data: []const u8)`: Compresses each whole 64-byte block of data into state, a raw SHA-256 chaining value, with no padding or length.
+- `struct Sha256 { state: [8]u32, tail: [64]u8, tail_length: usize, length: u64, initialized: bool, failed: bool }`: Zero is an empty SHA-256 stream.
+- `fn init(context: *Sha256)`: Starts context as an empty stream, or resets a used or failed one.
+- `fn update(context: *Sha256, input: []const u8)`: Adds one chunk.
+- `fn finish(context: *Sha256, destination: []u8) []u8`: Finishes into 32 caller-owned bytes, or returns an empty slice on failure.
+- `fn sum256(destination: []u8, input: []const u8) []u8`: Writes the 32-byte SHA-256 digest.
+- `struct Sha512 { words: [8]u64, buffer: [128]u8, used: usize, low: u64, high: u64, initialized: bool, failed: bool }`: Zero is an empty SHA-512 stream.
+- `fn init512(state: *Sha512)`: Starts state as an empty stream, or resets a used or failed one.
+- `fn update512(state: *Sha512, input: []const u8)`: Adds input.
+- `fn finish512(state: *Sha512, destination: []u8) []u8`: Finishes into 64 caller-owned bytes, or returns an empty slice when destination is shorter or an update failed.
+- `fn sum512(destination: []u8, input: []const u8) []u8`: Writes the 64-byte SHA-512 digest.
 
 ## std/crypto/x25519
 
@@ -530,10 +482,13 @@ Layer: core
 
 Layer: core
 
+- `struct Certificate { encoded: []const u8, tbs: []const u8, signature_algorithm: []const u8, signature_bits: []const u8 }`: A certificate's DER envelope: the signed part, the signature algorithm and the signature bits, all borrowed from encoded.
+- `fn parse(encoded: []const u8) Certificate!parse.ParseErr`: Malformed DER fails with Invalid (TooLarge for an impossible length) at the offending byte.
+- `fn fingerprint_sha256(destination: []u8, certificate: Certificate) []u8`: The SHA-256 of the whole DER certificate into 32 bytes of destination, or an empty slice when destination is shorter.
 - `enum Algorithm { Unsupported, Ed25519, P256 }`: Strict, allocation-free ordered-path profile of RFC5280/RFC8410/RFC9525.
 - `enum Purpose { Any, Server, Client }`
 - `enum Reason { None, Malformed, UnsupportedAlgorithm, UnsupportedExtension, Expired, NotYetValid, Untrusted, Issuer, Signature, Constraints, Hostname, TooDeep }`
-- `struct View { envelope: certificate.Certificate, issuer: []const u8, subject: []const u8, public_key: []const u8, key_algorithm: Algorithm, signature_algorithm: Algorithm, not_before: i64, not_after: i64, ca: bool, basic_constraints: bool, basic_critical: bool, has_path_length: bool, path_length: i64, has_usage: bool, usage: u16, has_extended_usage: bool, server: bool, client: bool, san: []const u8, san_critical: bool, }`
+- `struct View { envelope: Certificate, issuer: []const u8, subject: []const u8, public_key: []const u8, key_algorithm: Algorithm, signature_algorithm: Algorithm, not_before: i64, not_after: i64, ca: bool, basic_constraints: bool, basic_critical: bool, has_path_length: bool, path_length: i64, has_usage: bool, usage: u16, has_extended_usage: bool, server: bool, client: bool, san: []const u8, san_critical: bool, }`
 - `struct Options { now: i64, hostname: []const u8, ip: []const u8, purpose: Purpose }`
 - `struct Validation { reason: Reason, index: usize, anchor: usize, valid: bool }`: The verdict on a chain: valid, or the reason it is not and the index of the certificate at fault.
 - `fn inspect(encoded: []const u8) View!Reason`: All returned slices borrow the original DER, including the envelope.

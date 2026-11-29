@@ -28,6 +28,12 @@ static const RemovedModule removed_modules[] = {
   {"std/fail", NULL, "fallible calls return T!io.IoErr from std/io; handle the result with try or catch"},
   {"std/container/string_map", NULL, "use a std/container/hash slot table; see docs/migrations/containers.md"},
   {"std/net/http/concurrent", NULL, "serve with std/net/http/evented and http.Routes(T)"},
+  /* crypto: thin facades merged into the primitives they wrapped */
+  {"std/crypto/aes", NULL, "use std/crypto/aead with aead.Cipher.Aes256Gcm, or std/crypto/aesgcm for caller storage"},
+  {"std/crypto/signature", NULL, "use std/crypto/ed25519 or std/crypto/p256"},
+  {"std/crypto/exchange", NULL, "use std/crypto/x25519"},
+  {"std/crypto/certificate", "std/crypto/x509", "its members keep their names"},
+  {"std/crypto/sha512", NULL, "SHA-512 is in std/crypto/sha2: Sha512, init512, update512, finish512 and sum512"},
   /* core: std cleanup for preview 48 (docs/migrations/std-48-core.md) */
   {"std/collections", NULL,
    "use std/container/array (array.Array<T>), std/container/map (map.Map<K, V>) or std/container/ring "

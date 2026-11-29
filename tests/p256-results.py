@@ -41,17 +41,8 @@ def vector(key,message):
  public=scalar(key)
  return b'\4'+b''.join(x.to_bytes(32,'big') for x in public),r.to_bytes(32,'big')+s.to_bytes(32,'big')
 def literal(value):return '"'+''.join('\\x%02x'%b for b in value)+'"'
-s='''use facade "std/crypto/signature"
-use p "std/crypto/p256"
+s='''use p "std/crypto/p256"
 use bytes "std/bytes"
-fn facade_p256_public_fails(output: []u8, a1: []const u8) bool {
- _ = facade.p256_public(output, a1) catch { return true }
- return false
-}
-fn facade_p256_sign_fails(output: []u8, a1: []const u8, a2: []const u8) bool {
- _ = facade.p256_sign(output, a1, a2) catch { return true }
- return false
-}
 fn public_fails(output: []u8, key: []const u8) bool {
  p.public_key(output, key) catch { return true }
  return false
@@ -66,10 +57,10 @@ fn vector(key: []const u8,message: []const u8,expected_public: []const u8,expect
  signature: [72]u8
  for i in 0..73 { public[i]=165 }
  for i in 0..72 { signature[i]=165 }
- check(!facade_p256_public_fails(public[..],key) && bytes.equal(public[..65],expected_public))
- check(!facade_p256_sign_fails(signature[..],message,key) && bytes.equal(signature[..64],expected_signature))
+ check(!public_fails(public[..],key) && bytes.equal(public[..65],expected_public))
+ check(!sign_fails(signature[..],message,key) && bytes.equal(signature[..64],expected_signature))
  check(p.valid_public_key(public[..65]))
- check(facade.p256_verify(signature[..64],message,public[..65]))
+ check(p.verify(signature[..64],message,public[..65]))
  for i in 65..73 { check(public[i]==165) }
  for i in 64..72 { check(signature[i]==165) }
  signature[0]^=1
@@ -109,16 +100,15 @@ s+=''' key: [32]u8
  signature: [64]u8
  public: [65]u8
  for i in 0..96 { output[i]=165 }
- invalid:=facade.p256_public(output[..],key[..]) catch output[..0]
- check(invalid.len==0)
- check(facade_p256_sign_fails(output[..],"",key[..]))
+ check(public_fails(output[..],key[..]))
+ check(sign_fails(output[..],"",key[..]))
  for i in 0..96 { check(output[i]==165) }
  check(public_fails(output[..],key[..]) && sign_fails(output[..],"",key[..]))
  key[31]=1
  check(public_fails(output[..64],key[..]))
- check(facade_p256_public_fails(output[..],output[64..96]))
  check(public_fails(output[..],output[64..96]))
- check(facade_p256_sign_fails(output[..],output[80..81],key[..]))
+ check(public_fails(output[..],output[64..96]))
+ check(sign_fails(output[..],output[80..81],key[..]))
  check(sign_fails(output[..],output[80..81],key[..]))
  check(!p.valid_public_key(public[..]) && !p.valid_public_key(public[..64]))
  check(!p.verify(signature[..],"",public[..]))

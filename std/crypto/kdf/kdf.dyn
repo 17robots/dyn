@@ -2,6 +2,9 @@ use hmac "std/crypto/hmac"
 use sha2 "std/crypto/sha2"
 use bytes "std/bytes"
 
+// HKDF-Extract (RFC 5869) with HMAC-SHA256: the 32-byte pseudorandom key into
+// destination. An empty salt means 32 zero bytes. Empty when destination is
+// shorter than 32 bytes.
 pub fn hkdf_extract(destination: []u8, salt: []const u8, input_key_material: []const u8) []u8 {
   if destination.len < 32 { return destination[..0] }
   zero_salt: [32]u8
@@ -12,18 +15,18 @@ pub fn hkdf_extract(destination: []u8, salt: []const u8, input_key_material: []c
   return hmac.sha256(destination, actual_salt, input_key_material)
 }
 
-// Maximum output is 255 SHA-256 blocks. scratch is not used: it may be empty,
-// and is kept so existing calls still compile. Destination must not overlap the
-// borrowed key or info, including unused slice tails. Validation failure leaves
-// all storage unchanged.
-pub fn hkdf_expand(destination: []u8, pseudorandom_key: []const u8, info: []const u8, scratch: []u8) ! {
+// HKDF-Expand (RFC 5869) with HMAC-SHA256 into all of destination, at most
+// 255 SHA-256 blocks (8160 bytes). Destination must not overlap the borrowed
+// key or info, including unused slice tails. A key shorter than 32 bytes, too
+// long an output or an overlap fails before anything is written.
+pub fn hkdf_expand(destination: []u8, pseudorandom_key: []const u8, info: []const u8) ! {
   limit: u64 = 2305843009213693951
   if pseudorandom_key.len < 32 || pseudorandom_key.len > limit || destination.len > 8160 || info.len > #max(usize) - 33 || info.len > limit - 97 {
     fail
   }
   if bytes.overlaps(destination, pseudorandom_key) || bytes.overlaps(destination, info) { fail }
   // The key is hashed into its pads once. A block message of at most 55 bytes
-  // (info up to 22 bytes) goes through sha256_with's one-block path; a longer
+  // (info up to 22 bytes) goes through hmac.sha256_with's one-block path; a longer
   // one continues copies of the keyed hash states.
   key := hmac.sha256_key(pseudorandom_key)
   if key.inner.failed { fail }
@@ -68,8 +71,10 @@ pub fn hkdf_expand(destination: []u8, pseudorandom_key: []const u8, info: []cons
   }
 }
 
-pub fn hkdf(destination: []u8, salt: []const u8, input_key_material: []const u8, info: []const u8, scratch: []u8) ! {
+// HKDF (RFC 5869) with HMAC-SHA256: hkdf_extract, then hkdf_expand into all
+// of destination.
+pub fn hkdf(destination: []u8, salt: []const u8, input_key_material: []const u8, info: []const u8) ! {
   extracted: [32]u8
   if hkdf_extract(extracted[..], salt, input_key_material).len != 32 { fail }
-  try hkdf_expand(destination, extracted[..], info, scratch)
+  try hkdf_expand(destination, extracted[..], info)
 }

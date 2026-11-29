@@ -15,10 +15,9 @@ import private_display  # hides the desktop display; see tests/private_display.p
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get("DYN", ROOT / "build/dyn-release")).resolve())
 
-AEAD = r'''use aead "std/crypto/aead"
-use aes "std/crypto/aes"
+AEAD = r'''use "std/slice"
+use aead "std/crypto/aead"
 use mem "std/mem"
-use "std/slice"
 fn check(ok: bool) { if !ok { #panic("fixture failed") } }
 fn seal_fails(arena: *mem.Arena, kind: aead.Cipher, plaintext: []const u8, additional: []const u8, key: []const u8, nonce: []const u8) bool {
  _ = aead.seal(arena, kind, plaintext, additional, key, nonce) catch { return true }
@@ -37,9 +36,9 @@ fn main() {
  key: [32]u8
  nonce: [12]u8
  plain: [16]u8
- sealed := aes.gcm_seal(arena, plain[..], "", key[..], nonce[..]) catch { #panic("unexpected failure") }
+ sealed := aead.seal(arena, aead.Cipher.Aes256Gcm, plain[..], "", key[..], nonce[..]) catch { #panic("unexpected failure") }
  check(slice.equal(sealed.ciphertext, "\xce\xa7\x40\x3d\x4d\x60\x6b\x6e\x07\x4e\xc5\xd3\xba\xf3\x9d\x18") && slice.equal(sealed.tag, "\xd0\xd1\xc8\xa7\x99\x99\x6b\xf0\x26\x5b\x98\xb5\xd4\x8a\xb9\x19"))
- opened := aes.gcm_open(arena, sealed.ciphertext, sealed.tag, "", key[..], nonce[..]) catch { #panic("unexpected failure") }
+ opened := aead.open(arena, aead.Cipher.Aes256Gcm, sealed.ciphertext, sealed.tag, "", key[..], nonce[..]) catch { #panic("unexpected failure") }
  check(slice.equal(opened, plain[..]) && mem.arena_used(arena) == 55)
  mark := mem.arena_mark(arena)
  sealed.tag[0] ^= 1
@@ -47,9 +46,9 @@ fn main() {
  for i in mark..mark + 16 { check(arena.data[i] == 0) }
  for byte in prefix { check(byte == 77) }
  sealed.tag[0] ^= 1
- empty := aes.gcm_seal(arena, "", "", key[..], nonce[..]) catch { #panic("unexpected failure") }
+ empty := aead.seal(arena, aead.Cipher.Aes256Gcm, "", "", key[..], nonce[..]) catch { #panic("unexpected failure") }
  check(empty.ciphertext.len == 0 && slice.equal(empty.tag, "\x53\x0f\x8a\xfb\xc7\x45\x36\xb9\xa9\x63\xb4\xf1\xc4\xcb\x73\x8b"))
- empty_open := aes.gcm_open(arena, "", empty.tag, "", key[..], nonce[..]) catch { #panic("unexpected failure") }
+ empty_open := aead.open(arena, aead.Cipher.Aes256Gcm, "", empty.tag, "", key[..], nonce[..]) catch { #panic("unexpected failure") }
  check(empty_open.len == 0)
  ch := aead.seal(arena, aead.Cipher.Chacha20Poly1305, "\x69\x6e\x64\x65\x70\x65\x6e\x64\x65\x6e\x74\x20\x4f\x70\x65\x6e\x53\x53\x4c\x20\x43\x68\x61\x43\x68\x61\x20\x6f\x72\x61\x63\x6c\x65\x20\x70\x6c\x61\x69\x6e\x74\x65\x78\x74", "\x62\x6f\x72\x72\x6f\x77\x65\x64\x20\x61\x61\x64", "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f", "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b") catch { #panic("unexpected failure") }
  check(slice.equal(ch.ciphertext, "\xe0\x95\x6c\x65\x59\x72\xcb\x24\xd2\xed\x4b\xd3\xd7\x6d\x6b\x0d\x9a\x23\xfe\xc7\x12\x1c\xcc\xfa\x8e\xf6\x0f\xaa\x07\xa1\xc5\x50\x89\xa0\x5c\x9f\x87\x77\xdf\xec\x52\x4a\x02") && slice.equal(ch.tag, "\x46\x3e\x13\xac\xd0\x49\xe9\xc3\x29\x84\x24\x9a\xe9\x49\xc1\x4e"))
@@ -80,8 +79,8 @@ fn main() {
  long_nonce: [129]u8
  check(seal_fails(arena, aead.Cipher.Aes256Gcm, "data", "", "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f", long_nonce[..]) && mem.arena_mark(arena) == mark)
  // GCM retains its variable nonempty nonce support.
- nonstandard := aes.gcm_seal(arena, "data", "", "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f", "12345678") catch { #panic("unexpected failure") }
- _ = aes.gcm_open(arena, nonstandard.ciphertext, nonstandard.tag, "", "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f", "12345678") catch { #panic("unexpected failure") }
+ nonstandard := aead.seal(arena, aead.Cipher.Aes256Gcm, "data", "", "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f", "12345678") catch { #panic("unexpected failure") }
+ _ = aead.open(arena, aead.Cipher.Aes256Gcm, nonstandard.ciphertext, nonstandard.tag, "", "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f", "12345678") catch { #panic("unexpected failure") }
  for algorithm in 0..2 {
  overlap_kind := aead.Cipher.Aes256Gcm
  if algorithm == 1 { overlap_kind = aead.Cipher.Chacha20Poly1305 }
@@ -132,9 +131,26 @@ fn main() {
 }
 '''
 
-KEYS = r'''use ex "std/crypto/exchange"
-use sig "std/crypto/signature"
+KEYS = r'''use x "std/crypto/x25519"
+use ed "std/crypto/ed25519"
 use "std/bytes"
+// The written prefix of destination, or an empty slice when the call fails.
+fn x_public(destination: []u8, key: []const u8) []u8 {
+  x.public_key(destination, key) catch { return destination[..0] }
+  return destination[..32]
+}
+fn x_shared(destination: []u8, key: []const u8, peer: []const u8) []u8 {
+  x.shared(destination, key, peer) catch { return destination[..0] }
+  return destination[..32]
+}
+fn ed_public(destination: []u8, key: []const u8) []u8 {
+  ed.public_key(destination, key) catch { return destination[..0] }
+  return destination[..32]
+}
+fn ed_sign(destination: []u8, message: []const u8, key: []const u8) []u8 {
+  ed.sign(destination, message, key) catch { return destination[..0] }
+  return destination[..64]
+}
 fn check(ok: bool) { if !ok { #panic("key contract") } }
 fn filled(data: []const u8, value: u8) bool { for i in 0..data.len { if data[i] != value { return false } }
 return true }
@@ -151,7 +167,7 @@ fn main() {
   zero: [32]u8
   fill(output[..])
   if true {
-    r := ex.x25519_public(output[..], alice[..]) catch { #panic("unexpected failure") }
+    r := x_public(output[..], alice[..])
     check(r.len == 32 && bytes.equal(r, alice_public[..]) && filled(output[32..], 165))
     check(&r[0] == &output[0])
     r[0] = 19
@@ -159,7 +175,7 @@ fn main() {
   }
   fill(output[..])
   if true {
-    r := ex.x25519(output[..], alice[..], bob_public[..]) catch { #panic("unexpected failure") }
+    r := x_shared(output[..], alice[..], bob_public[..])
     check(r.len == 32 && bytes.equal(r, shared[..]) && filled(output[32..], 165))
     check(&r[0] == &output[0])
     r[0] = 19
@@ -167,7 +183,7 @@ fn main() {
   }
   fill(output[..])
   if true {
-    r := sig.ed25519_public(output[..], seed[..]) catch { #panic("unexpected failure") }
+    r := ed_public(output[..], seed[..])
     check(r.len == 32 && bytes.equal(r, public[..]) && filled(output[32..], 165))
     check(&r[0] == &output[0])
     r[0] = 19
@@ -175,66 +191,66 @@ fn main() {
   }
   fill(output[..])
   if true {
-    r := sig.ed25519_sign(output[..], "", seed[..]) catch { #panic("unexpected failure") }
+    r := ed_sign(output[..], "", seed[..])
     check(r.len == 64 && bytes.equal(r, signature[..]) && filled(output[64..], 165))
     check(&r[0] == &output[0])
     r[0] = 19
     check(output[0] == 19)
   }
-  check(sig.ed25519_verify(signature[..], "", public[..]))
-  check(!sig.ed25519_verify(signature[..], "x", public[..]))
-  check(!sig.ed25519_verify(signature[..63], "", public[..]))
+  check(ed.verify(signature[..], "", public[..]))
+  check(!ed.verify(signature[..], "x", public[..]))
+  check(!ed.verify(signature[..63], "", public[..]))
   fill(output[..])
   if true {
-    r := ex.x25519_public(output[..31], alice[..]) catch output[..0]
+    r := x_public(output[..31], alice[..])
     check(r.len == 0)
     check(filled(output[..], 165))
   }
   fill(output[..])
   if true {
-    r := ex.x25519_public(output[..], alice[..31]) catch output[..0]
+    r := x_public(output[..], alice[..31])
     check(r.len == 0)
     check(filled(output[..], 165))
   }
   fill(output[..])
   if true {
-    r := ex.x25519(output[..31], alice[..], bob_public[..]) catch output[..0]
+    r := x_shared(output[..31], alice[..], bob_public[..])
     check(r.len == 0)
     check(filled(output[..], 165))
   }
   fill(output[..])
   if true {
-    r := ex.x25519(output[..], alice[..31], bob_public[..]) catch output[..0]
+    r := x_shared(output[..], alice[..31], bob_public[..])
     check(r.len == 0)
     check(filled(output[..], 165))
   }
   fill(output[..])
   if true {
-    r := ex.x25519(output[..], alice[..], bob_public[..31]) catch output[..0]
+    r := x_shared(output[..], alice[..], bob_public[..31])
     check(r.len == 0)
     check(filled(output[..], 165))
   }
   fill(output[..])
   if true {
-    r := sig.ed25519_public(output[..31], seed[..]) catch output[..0]
+    r := ed_public(output[..31], seed[..])
     check(r.len == 0)
     check(filled(output[..], 165))
   }
   fill(output[..])
   if true {
-    r := sig.ed25519_public(output[..], seed[..31]) catch output[..0]
+    r := ed_public(output[..], seed[..31])
     check(r.len == 0)
     check(filled(output[..], 165))
   }
   fill(output[..])
   if true {
-    r := sig.ed25519_sign(output[..63], "", seed[..]) catch output[..0]
+    r := ed_sign(output[..63], "", seed[..])
     check(r.len == 0)
     check(filled(output[..], 165))
   }
   fill(output[..])
   if true {
-    r := sig.ed25519_sign(output[..], "", seed[..31]) catch output[..0]
+    r := ed_sign(output[..], "", seed[..31])
     check(r.len == 0)
     check(filled(output[..], 165))
   }
@@ -242,53 +258,53 @@ fn main() {
   fill(output[..])
   if true {
     for i in 0..32 { output[i] = alice[i] }
-    r := ex.x25519_public(output[..], output[..32]) catch output[..0]
+    r := x_public(output[..], output[..32])
     check(r.len == 32 && bytes.equal(r, alice_public[..]) && filled(output[32..], 165))
   }
   fill(output[..])
   if true {
     for i in 0..32 { output[64 + i] = alice[i] }
-    r := ex.x25519_public(output[..], output[64..96]) catch output[..0]
+    r := x_public(output[..], output[64..96])
     check(r.len == 32 && bytes.equal(r, alice_public[..]) && filled(output[32..64], 165) && bytes.equal(output[64..], alice[..]))
   }
   fill(output[..])
   if true {
     for i in 0..32 { output[32 + i] = bob_public[i] }
-    r := ex.x25519(output[..], alice[..], output[32..64]) catch output[..0]
+    r := x_shared(output[..], alice[..], output[32..64])
     check(r.len == 32 && bytes.equal(r, shared[..]) && bytes.equal(output[32..64], bob_public[..]))
   }
   fill(output[..])
   if true {
     for i in 0..32 { output[16 + i] = alice[i] }
-    r := ex.x25519(output[..], output[16..48], bob_public[..]) catch output[..0]
+    r := x_shared(output[..], output[16..48], bob_public[..])
     check(r.len == 32 && bytes.equal(r, shared[..]) && filled(output[48..], 165))
   }
   fill(output[..])
   if true {
-    r := sig.ed25519_public(output[..], output[64..96]) catch output[..0]
+    r := ed_public(output[..], output[64..96])
     check(r.len == 0)
     check(filled(output[..], 165))
   }
   fill(output[..])
   if true {
-    r := sig.ed25519_sign(output[..], "", output[..32]) catch output[..0]
+    r := ed_sign(output[..], "", output[..32])
     check(r.len == 0)
     check(filled(output[..], 165))
   }
   fill(output[..])
   if true {
-    r := sig.ed25519_sign(output[..], output[80..96], seed[..]) catch output[..0]
+    r := ed_sign(output[..], output[80..96], seed[..])
     check(r.len == 0)
     check(filled(output[..], 165))
   }
   fill(output[..])
   if true {
-    r := sig.ed25519_sign(output[..], output[..1], seed[..]) catch output[..0]
+    r := ed_sign(output[..], output[..1], seed[..])
     check(r.len == 0)
     check(filled(output[..], 165))
   }
   fill(output[..])
-  failed := ex.x25519(output[..], alice[..], zero[..]) catch output[..0]
+  failed := x_shared(output[..], alice[..], zero[..])
   check(failed.len == 0)
   check(filled(output[..32], 0) && filled(output[32..], 165))
   check(bytes.equal(alice[..], alice[..]) && filled(zero[..], 0))
