@@ -1,18 +1,18 @@
 // System font discovery without fontconfig. scan walks the platform font
 // directories, maps each TrueType file just long enough to read its family,
 // style, weight, slant and pitch, and returns entries in the caller's arena.
-// Faces that std/font cannot open (CFF-flavored OpenType and collections)
+// Faces that heap/font cannot open (CFF-flavored OpenType and collections)
 // are skipped.
 
-use io "std/io"
-use mem "std/mem"
+use io "heap/io"
+use mem "heap/mem"
 use fs "std/fs"
-use font "std/font"
+use font "heap/font"
 use process "std/process"
-use strings "std/strings"
-use bytes "std/bytes"
-use utf8 "std/unicode/utf8"
-use binary "std/encoding/binary"
+use strings "heap/strings"
+use bytes "core/bytes"
+use utf8 "core/unicode/utf8"
+use binary "core/encoding/binary"
 
 pub struct Entry {
   path: []const u8,

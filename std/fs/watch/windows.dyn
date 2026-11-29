@@ -1,7 +1,7 @@
 #target(kernel: windows)
-use io "std/io"
-use mem "std/mem"
-use utf16 "std/unicode/utf16"
+use io "heap/io"
+use mem "heap/mem"
+use utf16 "core/unicode/utf16"
 use win "std/os/windows"
 
 pub const SupportedEvents: u32 = 966

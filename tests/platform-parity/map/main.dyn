@@ -1,6 +1,6 @@
 use fs "std/fs"
-use io "std/io"
-use bytes "std/bytes"
+use io "heap/io"
+use bytes "core/bytes"
 fn check(ok: bool) {
   if !ok {
     #panic("fs map")

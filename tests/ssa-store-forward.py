@@ -36,7 +36,7 @@ assert payload_reads('0:\tmov %rdi,0x10(%rip)\n1:\tmov 0x10(%rip),%rax')
 assert not payload_reads('0:\tlea 0x10(%rip),%rax\n1:\tmov %rdi,(%rax)')
 assert not payload_reads('0:\tmov 0x10(%rip),%rax\n1:\tmov %rdi,(%rax)')
 
-SOURCE = '''use "std/io"
+SOURCE = '''use "heap/io"
 global: u64 = 0
 calls: u64 = 0
 struct Pair { a: u64, b: u64 }

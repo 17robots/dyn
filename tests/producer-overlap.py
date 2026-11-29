@@ -6,11 +6,11 @@ import subprocess
 import tempfile
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
-SOURCE=r'''use zip "std/archive/zip"
-use text "std/unicode"
-use mem "std/mem"
-use hashing "std/hash"
-use bytes "std/bytes"
+SOURCE=r'''use zip "heap/archive/zip"
+use text "heap/unicode"
+use mem "heap/mem"
+use hashing "core/hash"
+use bytes "core/bytes"
 fn extract_fails(arena: *mem.Arena, entry: zip.Entry) bool {
   _=zip.extract(arena,entry) catch { return true }
   return false

@@ -1,7 +1,7 @@
 // gzip level 6 over 8 MiB of semi-repetitive text, 4 times.
-use "std/compress/gzip"
-use "std/io"
-use "std/mem"
+use "heap/compress/gzip"
+use "heap/io"
+use "heap/mem"
 
 fn main() {
   arena := mem.arena_alloc(256 * mem.MiB)

@@ -8,11 +8,11 @@ import tempfile
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 SOURCE=r'''use gpu "vendor/ui/vulkan"
-use ui "std/ui"
-use software "std/ui/software"
-use mem "std/mem"
-use errors "std/io"
-use io "std/io"
+use ui "heap/ui"
+use software "heap/ui/software"
+use mem "heap/mem"
+use errors "heap/io"
+use io "heap/io"
 // The kinds of failure these fixtures meet; Ok when a call worked.
 enum Kind { Ok, NotFound, PermissionDenied, AlreadyExists, InvalidInput, WouldBlock, Interrupted, Unsupported, Capacity, System }
 fn kind_of(err: io.IoErr) Kind {

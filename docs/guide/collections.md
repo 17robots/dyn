@@ -2,23 +2,23 @@
 
 | Need | Use | Moves items | Allocates on add |
 | --- | --- | --- | --- |
-| Bytes or text | `std/bytes/builder` | Yes, when it grows | Only `append_grow` |
-| Everyday growing list | `array.Array<T>` (`std/container/array`) | Yes, when it grows | Yes |
+| Bytes or text | `heap/bytes/builder` | Yes, when it grows | Only `append_grow` |
+| Everyday growing list | `array.Array<T>` (`heap/container/array`) | Yes, when it grows | Yes |
 | Long list with stable items | Chunk list | Never | One chunk at a time |
 | Links through your own nodes | Intrusive list or tree | Never | No |
-| Lookup by key | `std/container/map` | Yes, when it grows | Yes |
-| Lookup through your own nodes | `std/container/hash` | Never | No, only the slots |
+| Lookup by key | `heap/container/map` | Yes, when it grows | Yes |
+| Lookup through your own nodes | `heap/container/hash` | Never | No, only the slots |
 | Reusable slots behind stale checks | Generation handles | Never | No |
 
 ## Byte/string builder
 
-`std/bytes/builder` is a byte-oriented builder usable for UTF-8 strings without imposing
+`heap/bytes/builder` is a byte-oriented builder usable for UTF-8 strings without imposing
 text validation. `Builder{}` starts empty; `from_buffer(storage)` starts with borrowed
 stack or arena storage. It never stores an allocator or obtains heap memory implicitly.
 
 ```dyn
-use "std/bytes/builder"
-use "std/mem"
+use "heap/bytes/builder"
+use "heap/mem"
 
 fn main() {
   storage: [256]u8
@@ -48,13 +48,13 @@ shape:
 | Job | Shape |
 | --- | --- |
 | Fixed list | a slice from `mem.push_array(T, &arena, n)` |
-| Growing list | `array.Array<T>` with `array.init` (`std/container/array`) |
-| Growing list on a shared arena | a chunk list (`std/container/chunk`) |
-| Trees, free lists, an item in several lists | intrusive links (`std/container/list`) |
-| Lookup by key | `map.Map<K, V>` with `map.init` (`std/container/map`) |
-| Lookup through your own nodes | hash slots chained through `hash_next` (`std/container/hash`) |
-| References that survive deletion | generation handles (`std/container/slot_map`) |
-| First in, first out over fixed storage | `ring.Ring<T>` with `ring.init(storage)` (`std/container/ring`) |
+| Growing list | `array.Array<T>` with `array.init` (`heap/container/array`) |
+| Growing list on a shared arena | a chunk list (`heap/container/chunk`) |
+| Trees, free lists, an item in several lists | intrusive links (`core/container/list`) |
+| Lookup by key | `map.Map<K, V>` with `map.init` (`heap/container/map`) |
+| Lookup through your own nodes | hash slots chained through `hash_next` (`heap/container/hash`) |
+| References that survive deletion | generation handles (`core/container/slot_map`) |
+| First in, first out over fixed storage | `ring.Ring<T>` with `ring.init(storage)` (`core/container/ring`) |
 
 Lookups that can miss take a stub and return it instead of nil. A stub is a
 constant, so reading it is safe and writing through it is a compile error:
@@ -65,12 +65,12 @@ const nil_entity: Entity = Entity{}
 
 ## Arrays
 
-`std/container/array` is the everyday growing list. Like a map, it takes its arena
+`heap/container/array` is the everyday growing list. Like a map, it takes its arena
 once, and arrays can share one:
 
 ```dyn
-use "std/container/array"
-use "std/mem"
+use "heap/container/array"
+use "heap/mem"
 
 struct Enemy {
   hp: i32,
@@ -107,7 +107,7 @@ A chunk list grows on any arena, including one shared with other data. For a
 different chunk size, declare your own structs with the same field names:
 
 ```dyn
-use "std/container/chunk"
+use "heap/container/chunk"
 
 fn spawn(arena: *mem.Arena, enemies: *chunk.List<Enemy>) {
   enemy := chunk.push(arena, enemies, Enemy{hp: 10})
@@ -128,12 +128,12 @@ fn spawn(arena: *mem.Arena, enemies: *chunk.List<Enemy>) {
 
 ## Intrusive lists and trees
 
-`std/container/list` links nodes through fields on your own struct: `next`,
+`core/container/list` links nodes through fields on your own struct: `next`,
 `prev`, `first`, `last`, `parent` and `free_next`. A struct missing a field the
 function needs is a compile error at the call (`Node has no field 'prev'`).
 
 ```dyn
-use "std/container/list"
+use "core/container/list"
 
 struct Node {
   parent: *Node,
@@ -167,12 +167,12 @@ fn reuse(first_free: **Node, root: *Node, arena: *mem.Arena) *Node {
 
 ## Hash tables
 
-`std/container/map` is the everyday map. It grows, takes any key type, and needs
+`heap/container/map` is the everyday map. It grows, takes any key type, and needs
 no node struct:
 
 ```dyn
-use "std/container/map"
-use "std/mem"
+use "heap/container/map"
+use "heap/mem"
 
 fn main() {
   arena := mem.arena_alloc(0)
@@ -214,7 +214,7 @@ A table is a slot slice, `[]*T`, and nodes chain through `key`, `hash` and
 `hash_next`. Nothing is allocated after the slots:
 
 ```dyn
-use "std/container/hash"
+use "heap/container/hash"
 
 struct Symbol { key: []const u8, hash: u64, hash_next: *Symbol, kind: u32 }
 const nil_symbol: Symbol = Symbol{}
@@ -240,12 +240,12 @@ fn lookup(table: []*Symbol, name: []const u8, seed: u64) *Symbol {
 
 ## Generation handles
 
-`std/container/slot_map` gives references into your slot array that stop
+`core/container/slot_map` gives references into your slot array that stop
 resolving once the slot is freed, even after it is reused. The slot struct
 carries `generation: u32`; an odd generation means live:
 
 ```dyn
-use slots "std/container/slot_map"
+use slots "core/container/slot_map"
 
 struct Enemy { generation: u32, free_next: *Enemy, hp: i32 }
 const nil_enemy: Enemy = Enemy{}

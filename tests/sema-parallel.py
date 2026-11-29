@@ -50,8 +50,8 @@ def function(i):
 '''
 
 
-HEAD = '''use "std/io"
-use "std/mem"
+HEAD = '''use "heap/io"
+use "heap/mem"
 
 struct Pair { left: i64, right: i64 }
 

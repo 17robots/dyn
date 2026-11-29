@@ -20,12 +20,12 @@ def literal(data):
     return '"' + ''.join('\\x%02x' % byte for byte in data) + '"'
 
 
-SOURCE = '''use parse "std/parse"
-use b "std/encoding/base64"
-use h "std/encoding/hex"
-use mem "std/mem"
-use "std/slice"
-use bytes "std/bytes"
+SOURCE = '''use parse "core/parse"
+use b "heap/encoding/base64"
+use h "heap/encoding/hex"
+use mem "heap/mem"
+use "core/slice"
+use bytes "core/bytes"
 // failed: the decode failed with Invalid at offset.
 struct Decoded { value: []u8, failed: bool, offset: usize }
 fn failure(err: parse.ParseErr) Decoded {
@@ -181,8 +181,8 @@ def main():
             subprocess.run([str(work / 'program')], check=True, capture_output=True, timeout=15)
             print(f'PASS encoding edges {mode}: {count} oracle cases, invalid bytes/positions, tails, rollback, overlap', flush=True)
             for module, encoded in [('base64', 'AAAA'), ('hex', '6162'), ('base32', 'MZXQ====')]:
-                (work / 'main.dyn').write_text(f'''use mem "std/mem"
-use codec "std/encoding/{module}"
+                (work / 'main.dyn').write_text(f'''use mem "heap/mem"
+use codec "heap/encoding/{module}"
 fn main() {{
   backing: [mem.ArenaBufferOverhead]u8
   arena := mem.arena_from_buffer(backing[..])
@@ -196,8 +196,8 @@ fn main() {{
                 assert b'arena exhausted' in result.stderr, (module, mode, result.stderr)
                 print(f'PASS {module} exhaustion panic {mode}', flush=True)
                 # Valid input in the arena's free space is a caller bug: decode panics.
-                (work / 'main.dyn').write_text(f'''use mem "std/mem"
-use codec "std/encoding/{module}"
+                (work / 'main.dyn').write_text(f'''use mem "heap/mem"
+use codec "heap/encoding/{module}"
 fn main() {{
   backing: [32 + mem.ArenaBufferOverhead]u8
   arena := mem.arena_from_buffer(backing[..])
@@ -209,8 +209,8 @@ fn main() {{
                 build(work, mode)
                 result = subprocess.run([str(work / 'program')], capture_output=True, timeout=10)
                 assert result.returncode != 0 and b'overlaps arena output' in result.stderr, (module, mode, result.stderr)
-                (work / 'main.dyn').write_text(f'''use mem "std/mem"
-use codec "std/encoding/{module}"
+                (work / 'main.dyn').write_text(f'''use mem "heap/mem"
+use codec "heap/encoding/{module}"
 fn main() {{
   backing: [32 + mem.ArenaBufferOverhead]u8
   arena := mem.arena_from_buffer(backing[..])

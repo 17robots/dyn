@@ -8,7 +8,7 @@ import sys
 import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
-ORACLE = r'''use oracle_bytes "std/bytes"
+ORACLE = r'''use oracle_bytes "core/bytes"
 extern fn abi "dyn_xim_abi"(index: u32) usize
 fn ime_check(ok: bool, message: []const u8) { if !ok { #panic(message) } }
 fn ime_drain(host: *Window) { value := ordered.Event{}

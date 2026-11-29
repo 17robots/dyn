@@ -1,5 +1,5 @@
-use "std/io"
-use "std/mem"
+use "heap/io"
+use "heap/mem"
 struct Body { x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, m: f64 }
 fn step(b: []Body, dt: f64) {
   n := b.len

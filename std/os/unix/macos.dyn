@@ -1,6 +1,6 @@
 #target(kernel: darwin)
 #link("System")
-use io "std/io"
+use io "heap/io"
 use os "std/os/macos"
 use "std/os/macos/sys"
 

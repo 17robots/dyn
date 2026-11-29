@@ -15,7 +15,7 @@ use net "std/net"
 use event "std/event"
 use dns "std/net/dns"
 use process "std/process"
-use mem "std/mem"
+use mem "heap/mem"
 struct Filter { code: u16, jt: u8, jf: u8, k: u32 }
 struct Program { length: u16, filter: *Filter }
 fn require(ok: bool) { if !ok { #panic("clock consumer contract") } }

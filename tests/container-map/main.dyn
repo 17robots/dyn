@@ -1,5 +1,5 @@
-use "std/container/map"
-use "std/mem"
+use "heap/container/map"
+use "heap/mem"
 
 struct Point { x: i32, y: i32 }
 

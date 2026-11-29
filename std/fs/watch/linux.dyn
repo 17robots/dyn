@@ -1,8 +1,8 @@
 #target(kernel: linux)
-use mem "std/mem"
-use io "std/io"
+use mem "heap/mem"
+use io "heap/io"
 use fs "std/fs"
-use c "std/c"
+use c "heap/c"
 use "std/os/linux/sys"
 
 pub const SupportedEvents: u32 = 4046

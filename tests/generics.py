@@ -63,7 +63,7 @@ pub fn count_down<T>(n: T) T {
 }
 '''
 
-MAIN = '''use "std/io"
+MAIN = '''use "heap/io"
 use "util"
 
 struct Cell { ch: u32, fg: u32 }
@@ -88,11 +88,11 @@ fn main() {
 '''
 EXPECTED = '9 1\n16 32 16\n11 13\n3 1.5\n2 1\n0 5'
 
-STD = '''use "std/io"
-use "std/mem"
-use "std/slice"
-use "std/math"
-use "std/sort"
+STD = '''use "heap/io"
+use "heap/mem"
+use "core/slice"
+use "core/math"
+use "core/sort"
 
 struct Node { value: i32, next: *Node }
 
@@ -214,7 +214,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-generics-') as temporary:
     for n in range(1, 8):
         (big/f'part{n}.dyn').write_text(f'fn value{n}() i64 {{\n  return {n}\n}}\n' + filler(f'p{n}'))
     (big/'part3.dyn').write_text('fn value3() i64 {\n  return pick(1, 2)\n}\n' + filler('p3'))
-    (big/'main.dyn').write_text('use "std/io"\nfn main() {\n  total := ' +
+    (big/'main.dyn').write_text('use "heap/io"\nfn main() {\n  total := ' +
                                 ' + '.join(f'value{n}()' for n in range(1, 8)) +
                                 '\n  io.println("{}", total)\n}\n')
     def build_big():
@@ -245,10 +245,10 @@ with tempfile.TemporaryDirectory(prefix='dyn-generics-') as temporary:
         result = subprocess.run([str(output)], capture_output=True, text=True, timeout=30)
         assert result.stdout.strip() == STD_EXPECTED, (release, result.stdout, result.stderr)
     for message, body in STD_ERRORS.items():
-        (std/'main.dyn').write_text('use "std/mem"\nuse "std/math"\nstruct Node { value: i32 }\nfn main() {\n' + body + '\n}\n')
+        (std/'main.dyn').write_text('use "heap/mem"\nuse "core/math"\nstruct Node { value: i32 }\nfn main() {\n' + body + '\n}\n')
         checked = run('check', str(std))
         assert checked.returncode != 0 and message in checked.stderr, (message, checked.stderr)
-    (std/'main.dyn').write_text('use "std/math"\nfn main() {\n  _ = math.narrow<u8>(300)\n}\n')
+    (std/'main.dyn').write_text('use "core/math"\nfn main() {\n  _ = math.narrow<u8>(300)\n}\n')
     result = run('run', str(std))
     assert result.returncode != 0 and 'narrow(u8, i32)' in result.stderr, result.stderr
 

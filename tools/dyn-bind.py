@@ -183,7 +183,7 @@ def field_lines(body: str) -> list[tuple[str, str]] | None:
 def generate(text: str) -> str:
     text = strip_comments(text)
     declarations = declaration_source(text)
-    output = ['use "std/c"', ""]
+    output = ['use "heap/c"', ""]
     unsupported_functions: list[str] = []
     unsupported_enums: list[str] = []
     unsupported_macros: list[str] = []

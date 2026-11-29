@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""std/crypto/blake2b against hashlib, and std/crypto/password Argon2id
+"""core/crypto/blake2b against hashlib, and core/crypto/password Argon2id
 against the RFC 9106 test vector and, when installed, the reference argon2
 command-line tool."""
 import hashlib

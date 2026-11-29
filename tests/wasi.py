@@ -5,8 +5,8 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 DYN=os.environ.get('DYN',str(ROOT/'build/dyn'))
 source=r'''
-use io "std/io"
-use mem "std/mem"
+use io "heap/io"
+use mem "heap/mem"
 use wasi "std/os/wasi"
 use terminal "std/terminal"
 fn main() {

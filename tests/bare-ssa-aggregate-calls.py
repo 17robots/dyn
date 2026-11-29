@@ -29,7 +29,7 @@ spec = importlib.util.spec_from_file_location('bare_ssa', ROOT/'tests/bare-ssa.p
 b = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(b)
 
-source='use "std/io"\n'
+source='use "heap/io"\n'
 c='typedef unsigned W;\n'
 names=[];checks=[]
 for name,fields,values in [('Byte',[('a','u8')],[19]),('Odd',[('a','u8'),('b','u8'),('c','u8')],[19,23,27]),('Seven',[(x,'u8') for x in 'abcdefg'],list(range(11,18))),('Mixed',[('a','f64'),('b','u32')],[3.5,27]),('MixRev',[('a','u32'),('b','f32')],[27,3.5]),('Large',[(x,'u64') for x in 'abcde'],[11,22,33,44,55])]+[(f'H{n}',[(chr(97+i),'f32') for i in range(n)],[i+1.5 for i in range(n)]) for n in range(1,5)]+[(f'D{n}',[(chr(97+i),'f64') for i in range(n)],[i+1.5 for i in range(n)]) for n in range(1,5)]:

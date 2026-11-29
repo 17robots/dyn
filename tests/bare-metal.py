@@ -24,7 +24,7 @@ os.environ['DYN_NO_INLINE'] = '1'
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-PANIC = '''use "std/io"
+PANIC = '''use "heap/io"
 
 fn pick(values: []const u8, index: usize) u8 {
   return values[index]

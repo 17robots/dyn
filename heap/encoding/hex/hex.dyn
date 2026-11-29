@@ -1,0 +1,99 @@
+use mem "heap/mem"
+use parse "core/parse"
+use bytes "core/bytes"
+// Hexadecimal: two digits per byte. Decoding accepts either case.
+//
+// The _to functions write into caller storage, which must be at least the
+// size encoded_len or decoded_len gives and must not overlap source; a
+// shorter or overlapping destination panics. Decoding validates all of
+// source before it writes, so a failure leaves destination unchanged. The
+// arena functions push exactly that size.
+
+const Lower: []const u8 = "0123456789abcdef"
+const Upper: []const u8 = "0123456789ABCDEF"
+
+// The encoded size of source_len bytes. Panics when it overflows usize.
+pub fn encoded_len(source_len: usize) usize {
+  if source_len > #max(usize) / 2 {
+    #panic("hex: size overflows")
+  }
+  return source_len * 2
+}
+
+fn encode_alphabet_to(destination: []u8, source: []const u8, alphabet: []const u8) []u8 {
+  required := encoded_len(source.len)
+  if destination.len < required {
+    #panic("hex: destination too small")
+  }
+  output := destination[..required]
+  if bytes.overlaps(output, source) {
+    #panic("hex: source and destination overlap")
+  }
+  for i in 0..source.len {
+    output[i * 2] = alphabet[source[i] >> 4]
+    output[i * 2 + 1] = alphabet[source[i] & 15]
+  }
+  return output
+}
+
+// Writes source in lowercase hex at the start of destination; the encoded
+// bytes.
+pub fn encode_to(destination: []u8, source: []const u8) []u8 {
+  return encode_alphabet_to(destination, source, Lower)
+}
+
+// The decoded size of source, after checking all of it. Malformed input fails
+// with Invalid at an offending byte, or at the end of an odd-length input.
+pub fn decoded_len(source: []const u8) usize!parse.ParseErr {
+  if source.len % 2 != 0 { fail parse.ParseErr.Invalid(source.len) }
+  for i in 0..source.len {
+    if parse.digit_value(source[i]) >= 16 { fail parse.ParseErr.Invalid(i) }
+  }
+  return source.len / 2
+}
+
+// Writes validated input, decoded.
+fn decode_valid(destination: []u8, source: []const u8) {
+  for i in 0..source.len / 2 {
+    destination[i] = parse.digit_value(source[i * 2]) * 16 + parse.digit_value(source[i * 2 + 1])
+  }
+}
+
+// Decodes source at the start of destination; the decoded bytes. Fails like
+// decoded_len, writing nothing.
+pub fn decode_to(destination: []u8, source: []const u8) []u8!parse.ParseErr {
+  size := try decoded_len(source)
+  if destination.len < size {
+    #panic("hex: destination too small")
+  }
+  output := destination[..size]
+  if bytes.overlaps(output, source) {
+    #panic("hex: source and destination overlap")
+  }
+  decode_valid(output, source)
+  return output
+}
+
+// Encodes source into arena in lowercase hex. Size overflow panics.
+pub fn encode(arena: *mem.Arena, source: []const u8) []u8 {
+  return encode_alphabet_to(mem.push_bytes(arena, encoded_len(source.len)), source, Lower)
+}
+
+// Encodes source into arena in uppercase hex.
+pub fn encode_upper(arena: *mem.Arena, source: []const u8) []u8 {
+  return encode_alphabet_to(mem.push_bytes(arena, encoded_len(source.len)), source, Upper)
+}
+
+// Decodes validated input into arena. Failures preserve the arena and source:
+// malformed input fails with Invalid at an offending byte, or at the
+// end of a truncated group. Arena exhaustion panics.
+pub fn decode(arena: *mem.Arena, source: []const u8) []u8!parse.ParseErr {
+  size := try decoded_len(source)
+  // Check borrowed backing before allocation or rewind can modify aliased input.
+  if mem.arena_overlaps_unallocated(arena, source) {
+    #panic("hex.decode: input overlaps arena output")
+  }
+  output := mem.push_bytes(arena, size)
+  decode_valid(output, source)
+  return output
+}

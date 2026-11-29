@@ -146,7 +146,7 @@ def check(path):
     # Copied libraries keep working only when their imports never depend on
     # the importing project's root.
     for imported, number in imports(path.read_text()):
-        if not imported.startswith(('std/', 'vendor/', './', '../')):
+        if not imported.startswith(('core/', 'heap/', 'std/', 'vendor/', './', '../')):
             problems.append((number, f'use "{imported}": resolves from the project root; use a ./ or ../ path'))
     if path.resolve().is_relative_to(ROOT / 'vendor'):
         return problems
@@ -155,7 +155,7 @@ def check(path):
     # Raw extern declarations must preserve the platform/C ABI, including out
     # pointers and signed results. This does not exempt ordinary wrappers in
     # these directories, or extern declarations elsewhere in std.
-    raw_directory = any(path.parts[i:i + 2] in (('std', 'os'), ('std', 'c'))
+    raw_directory = any(path.parts[i:i + 2] in (('std', 'os'), ('heap', 'c'))
                         for i in range(len(path.parts) - 1))
     for name, number, parameters, result, raw in declarations_found:
         if raw and raw_directory:
@@ -163,7 +163,7 @@ def check(path):
         # The fixed C-string adapter preserves raw ABI scratch capacity and
         # recoverable validation errors (see guide/buffer-contracts.md). This
         # exempts its name only, not other wrappers or parameter heuristics.
-        c_string_adapter = path.parts[-3:] == ('std', 'c', 'c.dyn') and name == 'string_into'
+        c_string_adapter = path.parts[-3:] == ('heap', 'c', 'c.dyn') and name == 'string_into'
         if name.endswith('_into') and not c_string_adapter:
             problems.append((number, f'{name}: caller-buffer form; take the arena first, or name a caller-storage form _to'))
         for suffix in ('_size', '_count'):
@@ -180,7 +180,7 @@ def check(path):
 
 def main():
     failures = 0
-    for path in sorted([*(ROOT / 'std').rglob('*.dyn'), *(ROOT / 'vendor').rglob('*.dyn')]):
+    for path in sorted(path for library in ('core', 'heap', 'std', 'vendor') for path in (ROOT / library).rglob('*.dyn')):
         for number, message in check(path):
             print(f'{path.relative_to(ROOT)}:{number}: {message}')
             failures += 1

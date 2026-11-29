@@ -27,8 +27,8 @@ def run(*args, **kwargs):
 with tempfile.TemporaryDirectory(prefix='dyn-standard-streams-') as temporary:
     root = Path(temporary)
     project = root/'streams'; project.mkdir()
-    (project/'main.dyn').write_text('''use "std/io"
-use "std/bufio"
+    (project/'main.dyn').write_text('''use "heap/io"
+use "heap/bufio"
 use "std/time"
 fn main() {
   clock := time.monotonic_now()
@@ -58,7 +58,7 @@ fn main() {
             result = run(executable, stdin=handle)
         assert (result.stdout, result.stderr) == (b'[from file]\n', b'done\n')
     errors = root/'errors'; errors.mkdir()
-    (errors/'main.dyn').write_text('''use "std/io"
+    (errors/'main.dyn').write_text('''use "heap/io"
 fn read_fails(destination: []u8) bool {
   _ = io.read(io.stdin(), destination) catch { return true }
   return false
@@ -82,7 +82,7 @@ fn main() {
         result = run(failure_program, stdin=unreadable, stdout=unwritable)
     assert result.stderr == b'errors handled\n'
     if not args.host_only:
-        # Link the WASI variant: accidental std/io -> std/os/wasi -> std/io cycles
+        # Link the WASI variant: accidental heap/io -> std/os/wasi -> heap/io cycles
         # and missing runtime imports must fail this check.
         # Both public APIs must share one declaration for each runtime symbol.
         (project/'wasi.dyn').write_text('''#target(kernel: wasi)
@@ -113,7 +113,7 @@ fn check_descriptors() {
                 assert (result.stdout, result.stderr) == (b'[wasi]\n[last]\n', b'done\n')
                 print('PASS WASI standard-stream execution')
     project = root/'portable'; project.mkdir()
-    (project/'main.dyn').write_text('''use "std/io"
+    (project/'main.dyn').write_text('''use "heap/io"
 use "std/time"
 fn main() {
   date := time.parse_iso8601("2024-02-29T12:34:56Z") catch { #panic("date failed") }

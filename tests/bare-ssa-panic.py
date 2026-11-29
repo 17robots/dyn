@@ -41,7 +41,7 @@ b = module('bare-ssa')
 c = module('bare-ssa-checked')
 soft = module('bare-ssa-soft')
 helpers = module('bare-ssa-cases')
-SOURCE = r'''use "std/io"
+SOURCE = r'''use "heap/io"
 extern fn opaque() u32
 extern fn cpacr() u32
 pub fn literal() { #panic("hello") }

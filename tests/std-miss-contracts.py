@@ -6,11 +6,11 @@ import subprocess
 import tempfile
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
-SOURCE=r'''use parse "std/parse"
-use sort "std/sort"
-use mem "std/mem"
-use mdesk "std/encoding/mdesk"
-use json "std/encoding/json"
+SOURCE=r'''use parse "core/parse"
+use sort "core/sort"
+use mem "heap/mem"
+use mdesk "heap/encoding/mdesk"
+use json "heap/encoding/json"
 fn mdesk_offset(arena:*mem.Arena, source:[]const u8) usize {
   _=mdesk.parse(arena,source) catch err { return parse.offset(err) }
   #panic("mdesk accepted malformed text")

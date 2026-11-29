@@ -1,6 +1,6 @@
-use io "std/io"
-use "std/c"
-use "std/mem"
+use io "heap/io"
+use "heap/c"
+use "heap/mem"
 #link("SDL3")
 
 // Optional SDL3 adapter; importing this package links SDL3. Handles are

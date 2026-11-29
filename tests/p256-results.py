@@ -41,8 +41,8 @@ def vector(key,message):
  public=scalar(key)
  return b'\4'+b''.join(x.to_bytes(32,'big') for x in public),r.to_bytes(32,'big')+s.to_bytes(32,'big')
 def literal(value):return '"'+''.join('\\x%02x'%b for b in value)+'"'
-s='''use p "std/crypto/p256"
-use bytes "std/bytes"
+s='''use p "core/crypto/p256"
+use bytes "core/bytes"
 fn public_fails(output: []u8, key: []const u8) bool {
  p.public_key(output, key) catch { return true }
  return false

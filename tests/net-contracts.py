@@ -16,7 +16,7 @@ if sys.platform != 'linux':
     raise SystemExit(0)
 
 CASES = {
-    'unopened-connection': '''use io "std/io"
+    'unopened-connection': '''use io "heap/io"
 use "std/net"
 fn main() {
   connection := net.Connection{}
@@ -24,7 +24,7 @@ fn main() {
   if #syscall(72, 0, 1, 0) < 0 { #panic("closed stdin") }
 }
 ''',
-    'unopened-listener': '''use io "std/io"
+    'unopened-listener': '''use io "heap/io"
 use "std/net"
 fn main() {
   listener := net.Listener{}
@@ -114,7 +114,7 @@ for operation, expression in {
     'connection-write': 'net.connection_write(connection, "x") catch err { return err }',
     'send-to': '_ = net.send_to(SOCKET_FD, "x", 0, address.bytes[..]) catch err { return err }',
 }.items():
-    CASES['disconnected-' + operation] = '''use "std/io"
+    CASES['disconnected-' + operation] = '''use "heap/io"
 use "std/net"
 fn attempt(connection: *net.Connection, address: *const net.Ipv4Address) io.IoErr {
   EXPRESSION
@@ -164,7 +164,7 @@ int net_audit_stop(void) {
 """
 WAIT_SOURCE = r'''use "std/net"
 use "std/event"
-use "std/mem"
+use "heap/mem"
 use "std/time"
 extern fn start "net_audit_start"(readiness: i32) i32
 extern fn stop "net_audit_stop"() i32

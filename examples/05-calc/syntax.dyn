@@ -7,9 +7,9 @@
 //   power   = atom ("^" unary)?
 //   atom    = number | name | name "(" sum ")" | "(" sum ")"
 
-use "std/bytes"
-use "std/mem"
-use "std/parse"
+use "core/bytes"
+use "heap/mem"
+use "core/parse"
 
 // A tagged enum: each variant may carry one value. The first variant
 // carries nothing, so a zero Token is End.

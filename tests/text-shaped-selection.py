@@ -16,12 +16,12 @@ def lit(text): return '"'+''.join(f'\\x{x:02x}' for x in text.encode())+'"'
 SOURCE=r'''use layout "vendor/text/layout"
 use hb "vendor/harfbuzz"
 use bidi "vendor/fribidi"
-use mem "std/mem"
-use "std/io"
+use mem "heap/mem"
+use "heap/io"
 use fs "std/fs"
 use dynlib "std/dynlib"
-use errors "std/io"
-use binary "std/encoding/binary"
+use errors "heap/io"
+use binary "core/encoding/binary"
 // The kinds of failure these fixtures meet; Ok when a call worked.
 enum Kind { Ok, NotFound, PermissionDenied, AlreadyExists, InvalidInput, WouldBlock, Interrupted, Unsupported, Capacity, System }
 fn kind_of(err: io.IoErr) Kind {

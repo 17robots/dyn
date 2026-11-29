@@ -7,17 +7,17 @@ import sys
 import tempfile
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
-SOURCE=r'''use "std/mem"
-use "std/slice"
-use "std/bytes"
-use errors "std/io"
-use b32 "std/encoding/base32"
-use b64 "std/encoding/base64"
-use "std/encoding/hex"
-use "std/encoding/json"
+SOURCE=r'''use "heap/mem"
+use "core/slice"
+use "core/bytes"
+use errors "heap/io"
+use b32 "heap/encoding/base32"
+use b64 "heap/encoding/base64"
+use "heap/encoding/hex"
+use "heap/encoding/json"
 use "std/net/dns"
 use "std/net/http"
-use "std/crypto/aead"
+use "heap/crypto/aead"
 use "std/process"
 fn check(ok:bool) { if !ok { #panic("chained producer contract") } }
 struct Fixture { arena:*mem.Arena, prefix:[]u8, second:[]u8 }

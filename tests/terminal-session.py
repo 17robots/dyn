@@ -26,7 +26,7 @@ TARGETS = ('x86_64-linux', 'aarch64-linux', 'x86_64-macos', 'aarch64-macos', 'x8
 
 SESSION = r'''use terminal "std/terminal"
 use signal "std/process/signal"
-use io "std/io"
+use io "heap/io"
 
 fn fault() {
   address := #cast(*u32, #cast(usize, 8))
@@ -87,7 +87,7 @@ pub fn main() {
 # Needs no terminal: runs everywhere, standard streams redirected.
 CONTRACT = r'''use terminal "std/terminal"
 use signal "std/process/signal"
-use io "std/io"
+use io "heap/io"
 
 fn check(ok: bool, what: []const u8) {
   if !ok { #panic(what) }
@@ -172,7 +172,7 @@ pub fn main() {
 # whole.
 WINDOWS_SESSION = r'''use terminal "std/terminal"
 use signal "std/process/signal"
-use io "std/io"
+use io "heap/io"
 
 pub fn main() {
   session: terminal.Session

@@ -2,7 +2,7 @@
 #link("System")
 // Native Darwin adapter: pipes through libSystem, the environment through
 // std/os/macos and the arguments through the runtime.
-use io "std/io"
+use io "heap/io"
 use fs "std/fs"
 use os "std/os/macos"
 extern fn native_pipe "pipe"(descriptors: *i32) i32

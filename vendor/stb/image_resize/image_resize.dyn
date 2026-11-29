@@ -1,5 +1,5 @@
-use io "std/io"
-use "std/mem"
+use io "heap/io"
+use "heap/mem"
 #link("dyn_stb")
 // Tightly packed u8 pixels, 1..4 channels, dimensions 1..32768. RGBA uses
 // straight alpha. RGB/RGBA may use sRGB; alpha remains linear. No in-place resize.

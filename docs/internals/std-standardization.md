@@ -230,7 +230,7 @@ mem.append(&level.enemy_arena, &level.enemies, Enemy{ hp: 10 })
 ```
 
 A chunk list grows on any arena. The caller writes two small structs per
-element type; `std/container/chunk` works through their field names:
+element type; `heap/container/chunk` works through their field names:
 
 ```dyn
 struct EnemyChunk { next: *EnemyChunk, count: usize, items: [64]Enemy }
@@ -276,7 +276,7 @@ It is a syntactic guard, not proof of every semantic rule or comment contract.
 
 ## Math
 
-`std/math` now provides the portable API below. Sampled numerical regression
+`core/math` now provides the portable API below. Sampled numerical regression
 tests meet the accuracy target on the tested inputs; no global bound is
 established. Fleury's code leans on concrete vector and range types, so std gets them
 as ordinary structs (no generic types):
@@ -298,7 +298,7 @@ as ordinary structs (no generic types):
   contains, overlaps, intersect, union, pad, center, dimension, clamp.
 
 Decided: `sqrt`, `floor`, `ceil`, `trunc`, `round`, `fma` and `copysign`
-become compiler intrinsics, reachable only through `std/math`, that lower to one instruction where the
+become compiler intrinsics, reachable only through `core/math`, that lower to one instruction where the
 target has it and to a runtime helper elsewhere (soft-float targets). The rest
 is plain Dyn, so results match on every target, including bare metal. Accuracy
 target: within 1 ulp of a correctly rounded result for f64, checked against

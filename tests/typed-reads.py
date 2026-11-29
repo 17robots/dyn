@@ -7,17 +7,17 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = r'''use mem "std/mem"
-use numbers "std/parse"
-use bytes "std/bytes"
-use json "std/encoding/json"
-use ini "std/encoding/ini"
-use io "std/io"
-use hex "std/encoding/hex"
-use utf8 "std/unicode/utf8"
+SOURCE = r'''use mem "heap/mem"
+use numbers "core/parse"
+use bytes "core/bytes"
+use json "heap/encoding/json"
+use ini "heap/encoding/ini"
+use io "heap/io"
+use hex "heap/encoding/hex"
+use utf8 "core/unicode/utf8"
 use time "std/time"
-use rand "std/rand"
-use text "std/text/scanner"
+use rand "core/rand"
+use text "core/text/scanner"
 fn check(ok: bool, message: []const u8) {
   if !ok {
     #panic(message)
@@ -133,7 +133,7 @@ fn main() {
   check(rand.below(&state, 10) < 10, "rand below")
 }
 '''
-UNSIGNED = 'use "std/bytes"\nfn main() {\n  at := bytes.find("abc", "z")\n  if at < 0 {\n    #panic("x")\n  }\n}\n'
+UNSIGNED = 'use "core/bytes"\nfn main() {\n  at := bytes.find("abc", "z")\n  if at < 0 {\n    #panic("x")\n  }\n}\n'
 with tempfile.TemporaryDirectory(prefix='dyn-typed-reads-') as temporary:
     project = Path(temporary)
     source = project / 'main.dyn'
@@ -146,7 +146,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-typed-reads-') as temporary:
     source.write_text(UNSIGNED)
     result = subprocess.run([DYN, 'check', str(project), '--no-cache'], capture_output=True, text=True, timeout=30)
     assert result.returncode == 1 and 'an unsigned value is never negative' in result.stderr, result.stderr
-    source.write_text('use numbers "std/parse"\nstruct P { x: i32 }\nfn main() {\n  _ = numbers.parse<P>("1")\n}\n')
+    source.write_text('use numbers "core/parse"\nstruct P { x: i32 }\nfn main() {\n  _ = numbers.parse<P>("1")\n}\n')
     subprocess.run([DYN, 'build', str(project), '--no-cache', '--quiet', '--output', str(output)], check=True, timeout=90)
     result = subprocess.run([str(output)], capture_output=True, text=True, timeout=10)
     assert result.returncode != 0 and 'parse: unsupported type' in result.stderr, result.stderr

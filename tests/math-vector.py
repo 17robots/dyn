@@ -187,7 +187,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-math-vector-') as tmp:
     module.mkdir()
     # Snapshot current module siblings without modifying concurrently owned files.
     for filename in ('math.dyn','float.dyn','vector.dyn'):
-        (module/filename).write_text((ROOT/'std/math'/filename).read_text())
+        (module/filename).write_text((ROOT/'core/math'/filename).read_text())
     header = 'extern fn input(index: u32) u32\n'
     header = 'use "math"\n' + header
     (work/'input.c').write_text('#include <stdint.h>\nstatic const uint32_t data[] = {' + ','.join(map(str,words)) + '};\nuint32_t input(uint32_t i) { return data[i]; }\n')

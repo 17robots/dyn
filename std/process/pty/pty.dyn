@@ -1,5 +1,5 @@
-use mem "std/mem"
-use io "std/io"
+use mem "heap/mem"
+use io "heap/io"
 use process "std/process"
 
 // Pseudo-terminals: a child process whose standard streams are a terminal

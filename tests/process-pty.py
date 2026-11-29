@@ -19,10 +19,10 @@ TARGETS = ('x86_64-linux', 'aarch64-linux', 'x86_64-macos', 'aarch64-macos', 'x8
 # The child: prints what it was given and its window, prints the window again
 # for each "size" line it reads, then echoes the first other line and exits 7.
 # With "hang" it waits on its input forever instead.
-CHILD = r'''use io "std/io"
-use bytes "std/bytes"
+CHILD = r'''use io "heap/io"
+use bytes "core/bytes"
 use fs "std/fs"
-use mem "std/mem"
+use mem "heap/mem"
 use process "std/process"
 use terminal "std/terminal"
 fn line(buffer: []u8) []u8 {
@@ -70,9 +70,9 @@ PROGRAM = r'''use pty "std/process/pty"
 use process "std/process"
 use time "std/time"
 use event "std/event"
-use mem "std/mem"
-use io "std/io"
-use bytes "std/bytes"
+use mem "heap/mem"
+use io "heap/io"
+use bytes "core/bytes"
 
 // What the child printed, with terminal escape sequences removed: Windows
 // pseudoconsoles redraw text with cursor and mode sequences between runs.
@@ -361,7 +361,7 @@ fn main() {
 
 # How many descriptors are open, and whether any child is left unreaped.
 UNIX = r'''#target(family: unix)
-use mem "std/mem"
+use mem "heap/mem"
 use fs "std/fs"
 fn open_descriptors(arena: *mem.Arena) usize {
   mark := mem.arena_mark(arena)
@@ -387,7 +387,7 @@ fn no_children() bool {
 }
 '''
 WINDOWS = r'''#target(kernel: windows)
-use mem "std/mem"
+use mem "heap/mem"
 // Windows has no zombies; handle counts are not checked here.
 fn open_descriptors(_arena: *mem.Arena) usize {
   return 0

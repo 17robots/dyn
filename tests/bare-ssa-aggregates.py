@@ -36,7 +36,7 @@ b = sibling('bare-ssa')
 calls = sibling('bare-ssa-calls')
 
 SOURCE = r'''
-use "std/io"
+use "heap/io"
 struct Inner { x:u32,y:u64 }
 struct Outer { pre:u32,inner:Inner,post:u32 }
 struct Descs { pre:u32,text:[]const u8,mid:u32,view:[]u8,post:u32 }

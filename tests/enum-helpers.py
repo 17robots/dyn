@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""std/enums, and zero-result division (debug/release)."""
+"""core/enums, and zero-result division (debug/release)."""
 import os
 from pathlib import Path
 import subprocess

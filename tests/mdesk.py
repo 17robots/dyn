@@ -7,10 +7,10 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = r'''use "std/parse"
-use "std/bytes"
-use "std/encoding/mdesk"
-use "std/mem"
+SOURCE = r'''use "core/parse"
+use "core/bytes"
+use "heap/encoding/mdesk"
+use "heap/mem"
 
 fn expect(condition: bool, message: []const u8) {
   if !condition {

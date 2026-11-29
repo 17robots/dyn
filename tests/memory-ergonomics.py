@@ -7,7 +7,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "std/mem"
+SOURCE = '''use "heap/mem"
 struct Item { tag: u8, value: u64 }
 fn expect(ok: bool) { if !ok { #panic("memory ergonomics contract") } }
 fn main() {

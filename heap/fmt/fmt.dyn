@@ -1,0 +1,608 @@
+// Formatting. Buffer writes into bounded caller-owned storage and rolls back
+// compound writes that do not fit; the free functions return text in an arena.
+
+use mem "heap/mem"
+use reflect "core/reflect"
+
+// Writes into storage. A write that does not fit leaves the buffer as it was
+// before that write and stops it: later writes do nothing, so the text never
+// has a gap. Callers write freely and call finish once at the end. A zero
+// Buffer writes nothing.
+pub struct Buffer { data: []u8, length: usize, broken: bool }
+pub fn buffer(storage: []u8) Buffer {
+  return Buffer{ data: storage, length: 0 }
+}
+// Whether writes have stopped because one did not fit.
+fn stopped(state: *const Buffer) bool {
+  return state.broken
+}
+// Records that a write did not fit; false, for the put functions to return.
+fn full(state: *Buffer) bool {
+  state.broken = true
+  return false
+}
+// The text written; fails when a write did not fit.
+pub fn finish(state: *const Buffer) []const u8! {
+  if state.broken { fail }
+  return state.data[..state.length]
+}
+// Whether a write did not fit.
+pub fn overflowed(state: *const Buffer) bool {
+  return state.broken
+}
+// The text written so far, also after a write that did not fit.
+pub fn bytes(state: *const Buffer) []const u8 {
+  return state.data[..state.length]
+}
+pub fn remaining(state: *const Buffer) usize {
+  if state.length > state.data.len { return 0 }
+  return state.data.len - state.length
+}
+// Empties the buffer and lets it write again.
+pub fn clear(state: *Buffer) {
+  state.length = 0
+  state.broken = false
+}
+
+fn put(state: *Buffer, value: []const u8) bool {
+  if stopped(state) || state.length > state.data.len || value.len > state.data.len - state.length {
+    return full(state)
+  }
+  // Give the copy loop an exact-length local slice. This keeps descriptor
+  // loads and redundant destination checks out of the per-byte loop.
+  destination := state.data[state.length..]
+  destination = destination[..value.len]
+  for i in 0..value.len {
+    destination[i] = value[i]
+  }
+  state.length += value.len
+  return true
+}
+
+fn put_byte(state: *Buffer, value: u8) bool {
+  if stopped(state) || state.length >= state.data.len { return full(state) }
+  state.data[state.length] = value
+  state.length += 1
+  return true
+}
+
+fn u64_base_into(destination: []u8, value: u64, base: u8, uppercase: bool) []u8 {
+  if base < 2 || base > 36 {
+    #panic("format base must be between 2 and 36")
+  }
+  radix := #cast(u64, base)
+  digit_count: usize = 1
+  remaining_value := value
+  for remaining_value >= radix {
+    remaining_value /= radix
+    digit_count += 1
+  }
+  if destination.len < digit_count { return destination[..0] }
+  at := digit_count
+  remaining_value = value
+  for at > 0 {
+    at -= 1
+    digit := #cast(u8, (remaining_value % radix))
+    if digit < 10 {
+      destination[at] = digit + '0'
+    } else if uppercase {
+      destination[at] = digit - 10 + 'A'
+    } else {
+      destination[at] = digit - 10 + 'a'
+    }
+    remaining_value /= radix
+  }
+  return destination[..digit_count]
+}
+
+fn u64_decimal_into(destination: []u8, value: u64) []u8 {
+  // Keep the radix constant so the backend can reduce division by ten.
+  digit_count: usize = 1
+  remaining_value := value
+  for remaining_value >= 10 {
+    remaining_value /= 10
+    digit_count += 1
+  }
+  if destination.len < digit_count { return destination[..0] }
+  at := digit_count
+  remaining_value = value
+  for at > 0 {
+    at -= 1
+    quotient := remaining_value / 10
+    digit := remaining_value - quotient * 10
+    destination[at] = #cast(u8, digit) + '0'
+    remaining_value = quotient
+  }
+  return destination[..digit_count]
+}
+
+fn i64_decimal_into(destination: []u8, value: i64) []u8 {
+  negative := value < 0
+  magnitude: u64 = 0
+  if negative {
+    magnitude = #cast(u64, (-(value + 1)))
+    magnitude += 1
+  } else {
+    magnitude = #cast(u64, value)
+  }
+  if !negative { return u64_decimal_into(destination, magnitude) }
+  if destination.len == 0 { return destination[..0] }
+  destination[0] = '-'
+  digits := u64_decimal_into(destination[1..], magnitude)
+  if digits.len == 0 { return destination[..0] }
+  return destination[..digits.len + 1]
+}
+
+fn put_u64(state: *Buffer, value: u64) bool {
+  storage: [20]u8
+  return put(state, u64_decimal_into(storage[..], value))
+}
+
+fn put_i64(state: *Buffer, value: i64) bool {
+  storage: [20]u8
+  return put(state, i64_decimal_into(storage[..], value))
+}
+
+fn put_bool(state: *Buffer, value: bool) bool {
+  if value { return put(state, "true") }
+  return put(state, "false")
+}
+
+fn put_padding(state: *Buffer, byte: u8, amount: usize) bool {
+  if stopped(state) || state.length > state.data.len || amount > remaining(state) {
+    return full(state)
+  }
+  for i in 0..amount {
+    state.data[state.length + i] = byte
+  }
+  state.length += amount
+  return true
+}
+
+fn put_quoted(state: *Buffer, value: []const u8) bool {
+  start := state.length
+  if !put_byte(state, '"') { return false }
+  for byte in value {
+    escaped: u8 = 0
+    if byte == '"' {
+      escaped = '"'
+    } else if byte == '\\' {
+      escaped = '\\'
+    } else if byte == 10 {
+      escaped = 'n'
+    } else if byte == 13 {
+      escaped = 'r'
+    } else if byte == 9 {
+      escaped = 't'
+    }
+    if escaped != 0 {
+      if !put_byte(state, '\\') || !put_byte(state, escaped) {
+        state.length = start
+        return false
+      }
+    } else if byte < 32 {
+      if !put(state, "\\u00") {
+        state.length = start
+        return false
+      }
+      high := byte / 16
+      low := byte % 16
+      if !put_byte(state, if_hex(high)) || !put_byte(state, if_hex(low)) {
+        state.length = start
+        return false
+      }
+    } else if !put_byte(state, byte) {
+      state.length = start
+      return false
+    }
+  }
+  if !put_byte(state, '"') {
+    state.length = start
+    return false
+  }
+  return true
+}
+
+fn if_hex(value: u8) u8 {
+  if value < 10 { return value + '0' }
+  return value - 10 + 'a'
+}
+
+// One value as print inserts it; false, with nothing written, when it has
+// no text form or does not fit.
+fn put_one(state: *Buffer, value: any) bool {
+  ok := false
+  case value {
+    f32(item) => {
+      ok = put_f64(state, item)
+    }
+    f64(item) => {
+      ok = put_f64(state, item)
+    }
+    bool(item) => {
+      ok = put_bool(state, item)
+    }
+    i8(item) => {
+      ok = put_i64(state, item)
+    }
+    i16(item) => {
+      ok = put_i64(state, item)
+    }
+    i32(item) => {
+      ok = put_i64(state, item)
+    }
+    i64(item) => {
+      ok = put_i64(state, item)
+    }
+    isize(item) => {
+      ok = put_i64(state, item)
+    }
+    u8(item) => {
+      ok = put_u64(state, item)
+    }
+    u16(item) => {
+      ok = put_u64(state, item)
+    }
+    u32(item) => {
+      ok = put_u64(state, item)
+    }
+    u64(item) => {
+      ok = put_u64(state, item)
+    }
+    usize(item) => {
+      ok = put_u64(state, item)
+    }
+    []const u8(item) => {
+      ok = put(state, item)
+    }
+    []u8(item) => {
+      ok = put(state, item)
+    }
+    _ => {
+      ok = put_reflected(state, value)
+    }
+  }
+  return ok
+}
+
+fn put_arguments(state: *Buffer, arguments: []const any) bool {
+  start := state.length
+  for argument in arguments {
+    if !put_one(state, argument) {
+      state.length = start
+      return false
+    }
+  }
+  return true
+}
+
+fn put_values(state: *Buffer, values: ...any) bool {
+  return put_arguments(state, values)
+}
+
+// Rounded decimal formatting, not a shortest-roundtrip serialization format.
+// Up to 15 fractional digits; trailing zeroes are removed. Very small/large
+// magnitudes use a decimal exponent. Failure returns an empty slice.
+fn f64_decimal_into(destination: []u8, value: f64, precision: usize) []u8 {
+  if precision > 15 { return destination[..0] }
+  scratch: [64]u8
+  // 64 bytes fit every rendering.
+  state := buffer(scratch[..])
+  bits := #bitcast(u64, value)
+  negative := (bits >> 63) != 0
+  exponent_bits := (bits >> 52) & 2047
+  fraction_bits := bits & 4503599627370495
+  if exponent_bits == 2047 && fraction_bits != 0 {
+    _ = put(&state, "nan")
+  } else {
+    if negative {
+      _ = put_byte(&state, '-')
+    }
+    if exponent_bits == 2047 {
+      _ = put(&state, "inf")
+    } else {
+      magnitude := value
+      if negative {
+        magnitude = -magnitude
+      }
+      scale: u64 = 1
+      for i in 0..precision {
+        scale *= 10
+      }
+      scientific := magnitude != 0.0 && (magnitude < 0.000001 || magnitude * #cast(f64, scale) >= 1000000000000000000.0)
+      exponent: i64 = 0
+      if scientific {
+        for magnitude >= 10.0 {
+          magnitude /= 10.0
+          exponent += 1
+        }
+        for magnitude < 1.0 {
+          magnitude *= 10.0
+          exponent -= 1
+        }
+      }
+      scaled := magnitude * #cast(f64, scale)
+      rounded := #cast(u64, scaled)
+      if scaled - #cast(f64, rounded) >= 0.5 {
+        rounded += 1
+      }
+      if scientific && rounded >= 10 * scale {
+        rounded /= 10
+        exponent += 1
+      }
+      _ = put_u64(&state, rounded / scale)
+      fraction := rounded % scale
+      if fraction != 0 {
+        digits := precision
+        for fraction % 10 == 0 {
+          fraction /= 10
+          digits -= 1
+        }
+        fraction_storage: [20]u8
+        rendered := u64_decimal_into(fraction_storage[..], fraction)
+        _ = put_byte(&state, '.')
+        _ = put_padding(&state, '0', digits - rendered.len)
+        _ = put(&state, rendered)
+      }
+      if scientific {
+        _ = put_byte(&state, 'e')
+        _ = put_i64(&state, exponent)
+      }
+    }
+  }
+  if state.length > destination.len { return destination[..0] }
+  index: usize = 0
+  for index < state.length {
+    destination[index] = scratch[index]
+    index += 1
+  }
+  return destination[..state.length]
+}
+
+fn put_f64(state: *Buffer, value: f64) bool {
+  storage: [64]u8
+  return put(state, f64_decimal_into(storage[..], value, 6))
+}
+
+fn put_u64_width(state: *Buffer, value: u64, width: usize, padding: u8) bool {
+  storage: [20]u8
+  rendered := u64_decimal_into(storage[..], value)
+  length := rendered.len
+  if width > length {
+    length = width
+  }
+  if stopped(state) || state.length > state.data.len || length > remaining(state) {
+    return full(state)
+  }
+  _ = put_padding(state, padding, length - rendered.len)
+  return put(state, rendered)
+}
+
+fn copy_out(arena: *mem.Arena, text: []const u8) []u8 {
+  output := mem.push_bytes(arena, text.len)
+  _ = mem.copy(output, text)
+  return output
+}
+
+// value in base 2 through 36. Panics on another base.
+pub fn u64_base(arena: *mem.Arena, value: u64, base: u8, uppercase: bool) []u8 {
+  storage: [64]u8
+  return copy_out(arena, u64_base_into(storage[..], value, base, uppercase))
+}
+
+pub fn u64_decimal(arena: *mem.Arena, value: u64) []u8 {
+  storage: [20]u8
+  return copy_out(arena, u64_decimal_into(storage[..], value))
+}
+
+pub fn i64_decimal(arena: *mem.Arena, value: i64) []u8 {
+  storage: [20]u8
+  return copy_out(arena, i64_decimal_into(storage[..], value))
+}
+
+// Rounded decimal with up to 15 fractional digits; trailing zeroes are
+// removed. Very small or large magnitudes use a decimal exponent. Not a
+// shortest-roundtrip format. Panics when precision is above 15.
+pub fn f64_decimal(arena: *mem.Arena, value: f64, precision: usize) []u8 {
+  if precision > 15 {
+    #panic("fmt.f64_decimal: precision above 15")
+  }
+  storage: [64]u8
+  return copy_out(arena, f64_decimal_into(storage[..], value, precision))
+}
+
+// Sticky writes: each does nothing once one did not fit, and a value
+// that does not fit stops the buffer and leaves it as it was.
+pub fn write(state: *Buffer, value: []const u8) {
+  _ = put(state, value)
+}
+pub fn write_byte(state: *Buffer, value: u8) {
+  _ = put_byte(state, value)
+}
+pub fn write_u64(state: *Buffer, value: u64) {
+  _ = put_u64(state, value)
+}
+pub fn write_i64(state: *Buffer, value: i64) {
+  _ = put_i64(state, value)
+}
+pub fn write_bool(state: *Buffer, value: bool) {
+  _ = put_bool(state, value)
+}
+pub fn write_f64(state: *Buffer, value: f64) {
+  _ = put_f64(state, value)
+}
+pub fn write_f64_shortest(state: *Buffer, value: f64) {
+  _ = put_f64_shortest(state, value)
+}
+pub fn write_padding(state: *Buffer, byte: u8, amount: usize) {
+  _ = put_padding(state, byte, amount)
+}
+pub fn write_quoted(state: *Buffer, value: []const u8) {
+  _ = put_quoted(state, value)
+}
+pub fn write_u64_width(state: *Buffer, value: u64, width: usize, padding: u8) {
+  _ = put_u64_width(state, value, width, padding)
+}
+// value in lowercase hexadecimal, no prefix: "0" for zero, "1f40" for 8000.
+// Digits by shift and mask, without division, straight into the buffer.
+pub fn write_u64_hex(state: *Buffer, value: u64) {
+  // The digit count by halving: four compares, no loop.
+  count: usize = 1
+  rest := value
+  if rest >= 4294967296 {
+    count += 8
+    rest >>= 32
+  }
+  if rest >= 65536 {
+    count += 4
+    rest >>= 16
+  }
+  if rest >= 256 {
+    count += 2
+    rest >>= 8
+  }
+  if rest >= 16 {
+    count += 1
+  }
+  if stopped(state) || state.length > state.data.len || count > state.data.len - state.length {
+    _ = full(state)
+    return
+  }
+  digits := "0123456789abcdef"
+  destination := state.data[state.length..]
+  destination = destination[..count]
+  number := value
+  at := count
+  for at > 0 {
+    at -= 1
+    destination[at] = digits[number & 15]
+    number >>= 4
+  }
+  state.length += count
+}
+// One value, as print would insert it; a value with no text form fails the
+// write.
+pub fn write_value(state: *Buffer, value: any) {
+  start := state.length
+  if !put_one(state, value) {
+    state.length = start
+  }
+}
+
+// Each value in turn, as print would insert it; a value with no text form
+// fails the write.
+pub fn write_values(state: *Buffer, values: ...any) {
+  _ = put_arguments(state, values)
+}
+
+// Formats template into the buffer: {} inserts the next argument, {{ and }}
+// write braces. A literal template is checked by the compiler; a run-time
+// template that does not match prints {?} for a missing value and {+value}
+// for an extra one, as io.print does. Sticky like the other writes.
+pub fn print(state: *Buffer, template: []const u8, arguments: ...any) {
+  print_arguments(state, template, arguments)
+}
+
+pub fn print_arguments(state: *Buffer, template: []const u8, arguments: []const any) {
+  if stopped(state) { return }
+  start := state.length
+  next_argument: usize = 0
+  at: usize = 0
+  ok := true
+  for ok && at < template.len {
+    piece := template_piece(template, at)
+    at = piece.end
+    if piece.kind != PieceKind.Hole {
+      ok = put(state, piece.text)
+    } else if next_argument < arguments.len {
+      ok = put_value(state, arguments[next_argument])
+      next_argument += 1
+    } else {
+      ok = put(state, "{?}")
+    }
+  }
+  for ok && next_argument < arguments.len {
+    ok = put(state, " {+") && put_value(state, arguments[next_argument]) && put(state, "}")
+    next_argument += 1
+  }
+  if !ok {
+    state.length = start
+    _ = full(state)
+  }
+}
+
+// What a template piece is: Text to write as is, a Hole ({}) for the next
+// argument, or a Stray lone brace, written as is though the template
+// language has no meaning for it.
+pub enum PieceKind { Text, Hole, Stray }
+
+// A piece of a print template, from template_piece. text is what to write
+// for Text and Stray: a run of literal text, or one brace for {{, }} or a
+// lone brace. end is where the next piece starts.
+pub struct Piece { text: []const u8, end: usize, kind: PieceKind }
+
+// The piece of template that starts at at, which must be below
+// template.len. Every print function in fmt and heap/io walks its template
+// with this: {} takes the next argument, {{ and }} are literal braces.
+pub fn template_piece(template: []const u8, at: usize) Piece {
+  end := at
+  for end < template.len && template[end] != '{' && template[end] != '}' {
+    end += 1
+  }
+  if end > at { return Piece{ text: template[at..end], end: end } }
+  byte := template[at]
+  following: u8 = 0
+  if at + 1 < template.len {
+    following = template[at + 1]
+  }
+  if byte == '{' && following == '}' { return Piece{ text: template[at..at], end: at + 2, kind: .Hole } }
+  if following == byte { return Piece{ text: template[at..at + 1], end: at + 2 } }
+  return Piece{ text: template[at..at + 1], end: at + 1, kind: .Stray }
+}
+
+// A struct prints as Name{field: value, ...} and a plain enum as its
+// variant's name, read through the value's TypeInfo. Anything else has no
+// text form here.
+fn put_reflected(state: *Buffer, value: any) bool {
+  info := #typeof(value)
+  at := reflect.address(value)
+  if info.kind == TypeKind.Struct {
+    if !put(state, info.name) || !put(state, "{") { return false }
+    for i in 0..info.fields.len {
+      member := info.fields[i]
+      if i > 0 && !put(state, ", ") { return false }
+      if !put(state, member.name) || !put(state, ": ") { return false }
+      field: any
+      reflect.point(&field, member.type_id, at + #cast(usize, member.value))
+      if !put_value(state, field) { return false }
+    }
+    return put(state, "}")
+  }
+  if info.kind != TypeKind.Enum { return false }
+  tag: u64 = 0
+  if info.size == 1 {
+    tag = #cast(*const u8, at).*
+  } else if info.size == 2 {
+    tag = #cast(*const u16, at).*
+  } else if info.size == 4 {
+    tag = #cast(*const u32, at).*
+  } else if info.size == 8 {
+    tag = #cast(*const u64, at).*
+  } else {
+    return false
+  }
+  for variant in info.variants {
+    // A variant with a payload has no plain text form.
+    if variant.type_id != 0 { return false }
+    if variant.value == tag { return put(state, variant.name) }
+  }
+  return put_u64(state, tag)
+}
+
+fn put_value(state: *Buffer, value: any) bool {
+  start := state.length
+  if put_one(state, value) { return true }
+  state.length = start
+  // put_arguments rolled back; a type with no text form prints a marker.
+  return !stopped(state) && put(state, "{?}")
+}

@@ -1,4 +1,4 @@
-use "std/io"
+use "heap/io"
 
 fn fib(n: i64) i64 {
   if n < 2 {

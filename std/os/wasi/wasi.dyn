@@ -1,6 +1,6 @@
 #target(kernel: wasi)
-use io "std/io"
-use mem "std/mem"
+use io "heap/io"
+use mem "heap/mem"
 // The runtime's read and write: the WASI errno, 0 on success, with the count
 // in received or written. Prefer read and write, which take slices.
 pub extern fn read_raw "dyn_wasi_read"(fd: u32, data: rawptr, length: usize, received: *usize) u32

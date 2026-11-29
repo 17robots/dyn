@@ -1,5 +1,5 @@
 // A local never takes the name of a module its file imports.
-use "std/bytes"
+use "core/bytes"
 
 fn main() {
   bytes := "abc" // error: a local cannot take the name of the imported module 'bytes'

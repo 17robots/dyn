@@ -219,29 +219,30 @@ class Contracts(unittest.TestCase):
     def test_partial_import_semantic_tokens_keep_server_alive(self):
         path = self.file('main.dyn', '')
         messages = [opened(path, '')]
-        for index, text in enumerate(['use "', 'use "s', 'use "st', 'use "std', 'use "std/'], 2):
+        for index, text in enumerate(['use "', 'use "h', 'use "hea', 'use "heap', 'use "heap/'], 2):
             messages.append(request('textDocument/didChange', {
                 'textDocument': {'uri': path.as_uri(), 'version': index},
                 'contentChanges': [{'text': text}]}))
             messages.append(request('textDocument/semanticTokens/full', {'textDocument': {'uri': path.as_uri()}}, index))
         messages.append(request('textDocument/completion', {
-            'textDocument': {'uri': path.as_uri()}, 'position': {'line': 0, 'character': 9}}, 20))
+            'textDocument': {'uri': path.as_uri()}, 'position': {'line': 0, 'character': 10}}, 20))
         responses, stderr = run_lsp(messages)
         self.assertEqual(stderr, '')
         for index in range(2, 7):
             self.assertIn('result', next(r for r in responses if r.get('id') == index))
         result = next(r['result'] for r in responses if r.get('id') == 20)
         items = result.get('items', []) if isinstance(result, dict) else result
-        self.assertTrue({'io', 'mem', 'net'} <= {item['label'] for item in items}, items)
+        self.assertTrue({'io', 'mem', 'fmt'} <= {item['label'] for item in items}, items)
 
     def test_completion_nested_import_paths_after_edits(self):
         path = self.file('main.dyn', 'use ""')
         messages = [opened(path, 'use ""')]
-        cases = [('std/', {'io', 'mem', 'net'}),
-                 ('std/bytes/', {'builder'}),
+        cases = [('heap/', {'io', 'mem', 'fmt'}),
+                 ('core/', {'bytes', 'parse', 'math'}),
+                 ('heap/bytes/', {'builder'}),
                  ('std/net/', {'http', 'tls', 'dns'}),
                  ('std/net/http/', {'evented'}),
-                 ('std/encoding/', {'json', 'base64'})]
+                 ('heap/encoding/', {'json', 'base64'})]
         previous = ''
         for ident, (typed, expected) in enumerate(cases, 2):
             messages.append(request('textDocument/didChange', {
@@ -278,11 +279,11 @@ class Contracts(unittest.TestCase):
                 capabilities = next(r['result']['capabilities'] for r in responses if r.get('id') == 1)
                 self.assertIn('"', capabilities['completionProvider']['triggerCharacters'])
                 items = next(r['result'] for r in responses if r.get('id') == 2)
-                self.assertTrue({'std', 'vendor'} <= {item['label'] for item in items}, items)
+                self.assertTrue({'core', 'heap', 'std', 'vendor'} <= {item['label'] for item in items}, items)
                 self.assertEqual(next(item['insertText'] for item in items if item['label'] == 'std'), 'std')
 
     def test_completion_declarations_follow_syntax(self):
-        text = ('use stream "std/io"\n'
+        text = ('use stream "heap/io"\n'
                 'value: i32 = 42\nfn one() {} fn two() {}\n'
                 'pub /* comment */ fn commented() {}\n'
                 '/* fn fake() {} */\nfn main() { | }')
@@ -314,8 +315,8 @@ class Contracts(unittest.TestCase):
     def test_completion_import_path_whitespace(self):
         for prefix in ['use\t', 'use  ', 'use /* comment */ ']:
             with self.subTest(prefix=prefix):
-                labels = {i['label'] for i in self.complete(prefix + '"std/|"\nfn main() {}')}
-                self.assertTrue({'io', 'net', 'mem'} <= labels, labels)
+                labels = {i['label'] for i in self.complete(prefix + '"heap/|"\nfn main() {}')}
+                self.assertTrue({'io', 'fmt', 'mem'} <= labels, labels)
 
     def test_completion_nested_fields_in_incomplete_statements(self):
         definitions = 'struct Inner { value: i32 }\nstruct Outer { inner: Inner }\n' + 'fn make() Inner { return Inner{ value: 1 } }\n'
@@ -674,7 +675,7 @@ class Contracts(unittest.TestCase):
         self.assertFalse(any(d.get('severity') == 1 for d in diagnostics(responses, path)), diagnostics(responses, path))
 
     def test_local_name_does_not_count_as_import_use(self):
-        text = 'use "std/io"\nfn main() { io := 42\n_ = io }\n'
+        text = 'use "heap/io"\nfn main() { io := 42\n_ = io }\n'
         path = self.file('main.dyn', text)
         responses, stderr = run_lsp([opened(path, text)])
         self.assertEqual(stderr, '')
@@ -698,7 +699,7 @@ class Contracts(unittest.TestCase):
                         diagnostics(responses, path))
 
     def test_library_import_diagnostics(self):
-        text = 'use "std/io"\npub struct Sink { writer: io.Writer }\n'
+        text = 'use "heap/io"\npub struct Sink { writer: io.Writer }\n'
         path = self.file('library.dyn', text)
         checked = subprocess.run([DYN, 'check', str(self.root), '--quiet'], capture_output=True)
         self.assertEqual(checked.returncode, 0, checked.stderr.decode())
@@ -754,7 +755,7 @@ class Contracts(unittest.TestCase):
         self.assertEqual(diagnostics(responses, path), [])
 
     def test_import_used_by_unopened_sibling(self):
-        text = 'use "std/io"\n'
+        text = 'use "heap/io"\n'
         path = self.file('imports.dyn', text)
         self.file('types.dyn', 'pub struct Sink { writer: io.Writer }\n')
         responses, stderr = run_lsp([opened(path, text)])
@@ -859,7 +860,7 @@ class Contracts(unittest.TestCase):
                     {'capabilities': {'general': {'positionEncodings': [encoding]}}})
                 self.assertEqual(stderr, '')
                 actions = next(r['result'] for r in responses if r.get('id') == 2)
-                action = next(a for a in actions if a['title'] == 'Import Validation from std/crypto/x509')
+                action = next(a for a in actions if a['title'] == 'Import Validation from core/crypto/x509')
                 edit = next(e for e in action['edit']['changes'][path.as_uri()] if e['newText'] == 'x509.Validation')
                 self.assertEqual(edit['range'], {'start': {'line': 0, 'character': start},
                                                 'end': {'line': 0, 'character': start + len('Validation')}})
@@ -917,12 +918,12 @@ class Contracts(unittest.TestCase):
         # A removed std function (semantic) and let (syntax): each diagnostic
         # carries its fix, and code actions turn it into an edit.
         cases = (
-            ('use "std/mem"\nfn main() {\n  a := mem.arena_alloc(0)\n  _ = mem.push_bytes_uninit(a, 1)\n}\n',
+            ('use "heap/mem"\nfn main() {\n  a := mem.arena_alloc(0)\n  _ = mem.push_bytes_uninit(a, 1)\n}\n',
              'was removed', 'push_bytes', {'start': {'line': 3, 'character': 10}, 'end': {'line': 3, 'character': 27}},
              True),
             ('fn main() {\n  let x = 1\n  _ = x\n}\n', 'no let or var', 'x :=',
              {'start': {'line': 1, 'character': 2}, 'end': {'line': 1, 'character': 9}}, True),
-            ('use "std/mem"\nfn main() {\n  a := mem.arena_alloc(0)\n  _ = mem.push_aray(u8, a, 1)\n}\n',
+            ('use "heap/mem"\nfn main() {\n  a := mem.arena_alloc(0)\n  _ = mem.push_aray(u8, a, 1)\n}\n',
              'did you mean', 'push_array', {'start': {'line': 3, 'character': 10}, 'end': {'line': 3, 'character': 19}},
              False),
         )

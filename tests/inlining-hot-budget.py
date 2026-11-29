@@ -126,7 +126,7 @@ static void resources(void) {
 }
 int main(void){late(true,false);late(false,false);late(true,true);late(false,true);reservation(1000,0);reservation(1000,128);reservation(5000,0);rejected_sites();resources();puts("PASS hot reservation: late loops, no-loop/O2 controls, quarter caps, bounded scan, resource debits, recursion");}
 '''
-SOURCE = '''use "std/io"
+SOURCE = '''use "heap/io"
 state:u64=0
 fn leaf(x:u64) u64 {return (x+1)}
 fn cold(x:u64) u64 {return leaf(x)}

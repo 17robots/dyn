@@ -65,9 +65,9 @@ for n, raw in enumerate(invalid):
     require(result.code != 0 && result.offset == 1 && result.code == 1 && json.is_missing(result.root), "invalid {n}")
     require(mem.arena_mark(arena) == mark, "rollback {n}")
   }}''')
-source = '''use json "std/encoding/json"
-use mem "std/mem"
-use "std/slice"
+source = '''use json "heap/encoding/json"
+use mem "heap/mem"
+use "core/slice"
 fn require(ok: bool, message: []const u8) { if !ok { #panic(message) } }
 // code: 0 parsed, 1 Invalid, 2 TooLarge; a failed parse leaves the missing root.
 struct Parsed { root: *const json.Value, offset: usize, code: u8 }
@@ -96,7 +96,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-json-string-') as directory:
     (project / 'main.dyn').write_text(source)
     capacity = work / 'capacity'
     capacity.mkdir()
-    (capacity / 'main.dyn').write_text('use json "std/encoding/json"\nuse mem "std/mem"\nfn main() {\n  backing: [2+mem.ArenaBufferOverhead]u8\n  pad := (16-(#cast(usize,&backing[0])&15))&15\n  arena := mem.arena_from_buffer(backing[pad..pad+mem.ArenaHeader+2])\n  _ = json.parse(arena, "\\"plain\\"") catch { return }\n}\n')
+    (capacity / 'main.dyn').write_text('use json "heap/encoding/json"\nuse mem "heap/mem"\nfn main() {\n  backing: [2+mem.ArenaBufferOverhead]u8\n  pad := (16-(#cast(usize,&backing[0])&15))&15\n  arena := mem.arena_from_buffer(backing[pad..pad+mem.ArenaHeader+2])\n  _ = json.parse(arena, "\\"plain\\"") catch { return }\n}\n')
     for mode in ('--debug', '--release'):
         output = work / 'out'
         subprocess.run([str(DYN), 'build', str(project), '--no-cache', '--quiet', '--output', str(output), mode], cwd=ROOT, check=True, timeout=120)

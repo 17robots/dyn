@@ -32,7 +32,7 @@ def bits(text):
 rows = []
 for text in cases:
     rows.append(f'  check("{text}", {bits(text)})')
-source = '''use parse "std/parse"
+source = '''use parse "core/parse"
 fn check(text: []const u8, expected: u64) {
   value := parse.parse<f64>(text)
   if !parse.valid<f64>(text) || #bitcast(u64, value) != expected { #panic(text) }

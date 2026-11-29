@@ -1,4 +1,4 @@
-use "std/io"
+use "heap/io"
 
 struct Pair { a: i32, b: i32 }
 enum Shape { Dot, Circle(f64), Box(Pair), Count(i64) }

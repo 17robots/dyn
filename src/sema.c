@@ -26,7 +26,7 @@ typedef struct {
   size_t active_loop_count, active_loop_capacity;
   /* Set by an endless for (no condition, no break) as its statement ends. */
   bool last_endless;
-  /* Per function: 0 unknown, 1 not a std/mem function, 2 + i is mem_names[i]. */
+  /* Per function: 0 unknown, 1 not a heap/mem function, 2 + i is mem_names[i]. */
   /* On a lifetime-check worker: where its vet findings count (SemaLate). */
   unsigned *late_vet;
   /* Format call arguments evaluated once into unnamed locals, in order, by
@@ -3984,7 +3984,7 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
     if (a->expressions[id].op == DYN_OP_ADD && dyn_type_is_slice(text) && text - DYN_TYPE_SLICE_BASE < a->slice_count &&
         a->slices[text - DYN_TYPE_SLICE_BASE].element == DYN_TYPE_U8)
       error_span(a->expressions[id].span, s, errors,
-                 "Dyn has no string +: use strings.format(arena, \"{}{}\", a, b), or std/bytes/builder");
+                 "Dyn has no string +: use strings.format(arena, \"{}{}\", a, b), or heap/bytes/builder");
     else
       error_span(a->expressions[id].span, s, errors, "arithmetic requires numeric operands");
   }

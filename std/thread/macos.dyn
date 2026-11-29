@@ -1,6 +1,6 @@
 #target(kernel: darwin)
 #link("System")
-use io "std/io"
+use io "heap/io"
 use sync "std/sync"
 
 // Apple LP64 pthread_attr_t: eight-byte signature plus 56 opaque bytes.

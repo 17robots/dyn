@@ -1,5 +1,5 @@
-use io "std/io"
-use parse "std/parse"
+use io "heap/io"
+use parse "core/parse"
 #link("pcre2-8")
 // PCRE2 8-bit API. Compiled patterns and match data are provider-owned.
 pub type Pattern = rawptr

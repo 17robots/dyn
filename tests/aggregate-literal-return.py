@@ -19,7 +19,7 @@ if platform.system() != 'Linux' or platform.machine() != 'x86_64':
     raise SystemExit(0)
 
 SOURCE = r'''
-use "std/io"
+use "heap/io"
 enum Error { None, Bad }
 struct Result { error:Error, code:i64, memory:rawptr, size:u64, ok:bool }
 struct Triple { a:u64, b:u64, c:u64 }

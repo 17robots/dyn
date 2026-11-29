@@ -14,10 +14,10 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 ENV = dict(os.environ, DYN_SDK=str(ROOT))
 
-SOURCE = r'''use c "std/c"
-use io "std/io"
-use mem "std/mem"
-use "std/slice"
+SOURCE = r'''use c "heap/c"
+use io "heap/io"
+use mem "heap/mem"
+use "core/slice"
 use fs "std/fs"
 fn check(ok:bool) { if !ok { #panic("CString buffer contract") } }
 // The kinds of failure these fixtures meet; Ok when a call worked.
@@ -104,9 +104,9 @@ with tempfile.TemporaryDirectory(prefix='dyn-cstring-buffers-') as temporary:
                        (ROOT / 'vendor/opengl/opengl.dyn').read_text())
     assert names and len(set(names)) == len(names)
     gl = '''use gl "vendor/opengl"
-use c "std/c"
-use mem "std/mem"
-use "std/slice"
+use c "heap/c"
+use mem "heap/mem"
+use "core/slice"
 const names:[COUNT][]const u8=[NAMES]
 visited:usize=0
 fail_second:bool=false

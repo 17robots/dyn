@@ -7,10 +7,10 @@ import private_display  # hides the desktop display; see tests/private_display.p
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 def literal(b):return '"'+''.join('\\x%02x'%x for x in b)+'"'
-s='''use x "std/crypto/x25519"
-use ed "std/crypto/ed25519"
-use sha "std/crypto/sha2"
-use bytes "std/bytes"
+s='''use x "core/crypto/x25519"
+use ed "core/crypto/ed25519"
+use sha "core/crypto/sha2"
+use bytes "core/bytes"
 fn x25519_fails(output: []u8, a1: []const u8, a2: []const u8) bool {
  x.shared(output, a1, a2) catch { return true }
  return false

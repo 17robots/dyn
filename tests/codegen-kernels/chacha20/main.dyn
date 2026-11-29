@@ -1,6 +1,6 @@
 // ChaCha20 over 128 MiB in 64 KiB pieces.
-use "std/crypto/chacha20"
-use "std/io"
+use "core/crypto/chacha20"
+use "heap/io"
 
 fn main() {
   data: [65536]u8

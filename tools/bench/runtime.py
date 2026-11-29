@@ -66,8 +66,8 @@ def stage(args):
                 module = source
                 flags = []
                 if target == 'wasm32-browser':
-                    # Browser modules expose a checksum instead of requiring std/io.
-                    text = (source/'main.dyn').read_text().replace('use "std/io"', '')
+                    # Browser modules expose a checksum instead of requiring heap/io.
+                    text = (source/'main.dyn').read_text().replace('use "heap/io"', '')
                     if text.count('fn main() {') != 1:
                         raise SystemExit(f'{name}: unsupported browser entry point')
                     text = text.replace('fn main() {', 'pub fn checksum() u64 {')

@@ -8,10 +8,10 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 ENV = dict(os.environ, DYN_SDK=str(ROOT))
-SOURCE = r'''use mem "std/mem"
-use "std/slice"
-use builder "std/bytes/builder"
-use bytes "std/bytes"
+SOURCE = r'''use mem "heap/mem"
+use "core/slice"
+use builder "heap/bytes/builder"
+use bytes "core/bytes"
 fn require(ok: bool) { if !ok { #panic("builder chain contract") } }
 fn moving(block: usize, bounded: bool) {
   arena: *mem.Arena
@@ -117,7 +117,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-builder-chain-') as temporary:
         before = project / 'before'
         before.mkdir()
         (before / 'main.dyn').write_text(Path(baseline).read_text())
-        (project / 'main.dyn').write_text(SOURCE.replace('"std/bytes/builder"', '"./before"'))
+        (project / 'main.dyn').write_text(SOURCE.replace('"heap/bytes/builder"', '"./before"'))
         output = root / 'baseline'
         build(project, output, 'release', ENV)
         result = subprocess.run([str(output)], capture_output=True, timeout=15)
@@ -137,7 +137,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-builder-chain-') as temporary:
             build(project, output, mode, env)
             subprocess.run([str(output)], env=env, check=True, timeout=15)
             for name, body in PANICS.items():
-                (project / 'main.dyn').write_text('use mem "std/mem"\nuse builder "std/bytes/builder"\nfn main() {\n  ' + body + '\n}\n')
+                (project / 'main.dyn').write_text('use mem "heap/mem"\nuse builder "heap/bytes/builder"\nfn main() {\n  ' + body + '\n}\n')
                 build(project, output, mode, env)
                 result = subprocess.run([str(output)], env=env, capture_output=True, timeout=15)
                 assert result.returncode != 0 and b'arena exhausted' in result.stderr, (name, mode, tree, result)

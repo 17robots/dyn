@@ -12,7 +12,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-generic-identity-') as directory:
     for name, size in (('left', 1), ('right', 7)):
         package = work / name
         package.mkdir()
-        (package / 'main.dyn').write_text('''use mem "std/mem"
+        (package / 'main.dyn').write_text('''use mem "heap/mem"
 pub struct Event { bytes: [''' + str(size) + ''']u64 }
 pub enum Mode { A, B }
 pub distinct type Id = u64

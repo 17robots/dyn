@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = r'''use "std/bytes"
+SOURCE = r'''use "core/bytes"
 fn expect(ok: bool, message: []const u8) { if !ok { #panic(message) } }
 fn scalar_last(h: []const u8, n: []const u8) usize {
   if n.len == 0 || n.len > h.len { return h.len }

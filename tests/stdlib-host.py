@@ -8,12 +8,12 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get('DYN', ROOT/'build'/('dyn-release.exe' if os.name == 'nt' else 'dyn-release'))).resolve()
 SOURCE = r'''use "std/fs"
-use "std/io"
-use "std/bufio"
+use "heap/io"
+use "heap/bufio"
 use "std/process"
 use "std/time"
-use "std/mem"
-use "std/bytes"
+use "heap/mem"
+use "core/bytes"
 use "std/sync"
 fn require(value: bool, message: []const u8) { if !value { io.eprintln("{}", message)
 #panic(message) } }

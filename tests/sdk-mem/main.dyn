@@ -1,5 +1,5 @@
-use memory "std/mem"
-use list "std/container/list"
+use memory "heap/mem"
+use list "core/container/list"
 
 struct Slot { free_next: *Slot, value: [16]u8 }
 const nil_slot: Slot = Slot{}

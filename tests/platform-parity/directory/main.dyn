@@ -1,6 +1,6 @@
 use fs "std/fs"
-use io "std/io"
-use bytes "std/bytes"
+use io "heap/io"
+use bytes "core/bytes"
 
 fn check(ok: bool, message: []const u8) {
   if !ok {

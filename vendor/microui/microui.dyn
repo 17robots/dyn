@@ -1,7 +1,7 @@
-use io "std/io"
-use "std/mem"
-use "std/c"
-use "std/slice"
+use io "heap/io"
+use "heap/mem"
+use "heap/c"
+use "core/slice"
 #link("dyn_microui")
 // Fixed-capacity UI state lives entirely in caller arena. No provider heap.
 // Keep arena alive; reset only when finished. Single-threaded. Initial text

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Phase 5: sync.Channel<T>, thread.Scope, typed pool.submit<C>, std/mem/heap
+"""Phase 5: sync.Channel<T>, thread.Scope, typed pool.submit<C>, heap/mem/heap
 and std/fiber (switching, nesting, isolation) in debug and release, natively
 and under qemu-user for AArch64 and RISC-V when it is installed."""
 import os
@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-phase5-') as scratch:
     # Programs that do not use std/fiber link none of it.
     hello = Path(scratch) / 'hello'
     hello.mkdir()
-    (hello / 'main.dyn').write_text('use io "std/io"\nfn main() {\n  io.println("hi")\n}\n')
+    (hello / 'main.dyn').write_text('use io "heap/io"\nfn main() {\n  io.println("hi")\n}\n')
     binary = Path(scratch) / 'hello-bin'
     built = subprocess.run([DYN, 'build', str(hello), '--release', '--output', str(binary), '--no-cache'],
                            capture_output=True, text=True, env=env, timeout=120)

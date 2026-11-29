@@ -7,7 +7,7 @@ separate steps, with real application checks at each step.
 
 ## Shared implementation
 
-`std/ui/box` provides keyed state, layout, animation, virtual lists and widgets.
+`heap/ui/box` provides keyed state, layout, animation, virtual lists and widgets.
 Text fields support UTF-8 byte-boundary editing, mouse and Shift selection,
 Unicode 17 word boundaries, selected copy/cut/paste and horizontal scrolling.
 Accepted replacement input is copied before mutation, including when a paste
@@ -32,7 +32,7 @@ options let DNA retain its established panel geometry at the adapter boundary.
 roots, returns arena-owned family/style metadata, and matches weight and slant.
 Fallback selection checks the actual cmap. Directory traversal skips unreadable
 files, is capped by entry count and depth, and does not follow symlink
-directories. Only faces supported by `std/font` are returned: CFF OpenType,
+directories. Only faces supported by `heap/font` are returned: CFF OpenType,
 collections and variable-font behavior remain unsupported. Platform font
 registries and fontconfig configuration are not interpreted. Fallback order
 is caller-controlled; otherwise enumeration follows filesystem order.

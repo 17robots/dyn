@@ -127,16 +127,12 @@ static void lsp_completion_namespace(const char *label, char *body,
 static void lsp_completion_imports(const LspDocument *document,
                                    const char *typed, char *body,
                                    size_t capacity, size_t *at, bool *comma) {
-  char *std_package = lsp_resolve_import(document, "std/io"),
-       *std_root = std_package ? lsp_directory(std_package) : NULL;
-  char *vendor_package = lsp_resolve_import(document, "vendor/sqlite"),
-       *vendor_root = vendor_package ? lsp_directory(vendor_package) : NULL;
   char *project = lsp_project_root(document->uri),
        *current = lsp_directory(lsp_file_path(document->uri));
   char *directory = NULL;
   if (!*typed) {
-    lsp_completion_namespace("std", body, capacity, at, comma);
-    lsp_completion_namespace("vendor", body, capacity, at, comma);
+    for (size_t i = 0; i < LSP_LIBRARY_COUNT; ++i)
+      lsp_completion_namespace(lsp_library_names[i], body, capacity, at, comma);
     *at += (size_t)lsp_bounded_printf(
         body + *at, capacity - *at,
         "%s{\"label\":\".\",\"kind\":19,\"insertText\":\".\"}",
@@ -150,16 +146,20 @@ static void lsp_completion_imports(const LspDocument *document,
     directory = project ? strdup(project) : NULL;
   } else {
     const char *slash = strrchr(typed, '/');
+    size_t library = LSP_LIBRARY_COUNT;
+    for (size_t i = 0; i < LSP_LIBRARY_COUNT; ++i) {
+      size_t n = strlen(lsp_library_names[i]);
+      if (!strncmp(typed, lsp_library_names[i], n) && (slash ? slash == typed + n : !typed[n]))
+        library = i;
+    }
     if (slash) {
       size_t n = (size_t)(slash - typed);
       char path[1024];
       if (n < sizeof(path)) {
         memcpy(path, typed, n);
         path[n] = 0;
-        if (!strcmp(path, "std"))
-          directory = std_root ? strdup(std_root) : NULL;
-        else if (!strcmp(path, "vendor"))
-          directory = vendor_root ? strdup(vendor_root) : NULL;
+        if (library < LSP_LIBRARY_COUNT)
+          directory = lsp_library_root(library);
         else if (!strcmp(path, "."))
           directory = current ? strdup(current) : NULL;
         else if (!strcmp(path, ".."))
@@ -167,20 +167,14 @@ static void lsp_completion_imports(const LspDocument *document,
         else
           directory = lsp_resolve_import(document, path);
       }
-    } else if (!strcmp(typed, "std"))
-      lsp_completion_namespace("std", body, capacity, at, comma);
-    else if (!strcmp(typed, "vendor"))
-      lsp_completion_namespace("vendor", body, capacity, at, comma);
+    } else if (library < LSP_LIBRARY_COUNT)
+      lsp_completion_namespace(lsp_library_names[library], body, capacity, at, comma);
     else
       directory = project ? strdup(project) : NULL;
   }
   if (directory)
     lsp_completion_packages(directory, body, capacity, at, comma);
   free(directory);
-  free(std_package);
-  free(std_root);
-  free(vendor_package);
-  free(vendor_root);
   free(project);
   free(current);
 }
@@ -278,24 +272,17 @@ static void lsp_completion_auto_imports(const LspDocument *document,
                                         bool *comma) {
   if (strlen(prefix) < 2)
     return;
-  char *std_package = lsp_resolve_import(document, "std/io"),
-       *std_root = std_package ? lsp_directory(std_package) : NULL;
-  char *vendor_package = lsp_resolve_import(document, "vendor/sqlite"),
-       *vendor_root = vendor_package ? lsp_directory(vendor_package) : NULL;
+  for (size_t i = 0; i < LSP_LIBRARY_COUNT; ++i) {
+    char *root = lsp_library_root(i);
+    if (root)
+      lsp_completion_auto_import_directory(document, root, lsp_library_names[i], prefix,
+                                           body, capacity, at, comma, 0);
+    free(root);
+  }
   char *project = lsp_project_root(document->uri);
-  if (std_root)
-    lsp_completion_auto_import_directory(document, std_root, "std", prefix,
-                                         body, capacity, at, comma, 0);
-  if (vendor_root)
-    lsp_completion_auto_import_directory(document, vendor_root, "vendor",
-                                         prefix, body, capacity, at, comma, 0);
   if (project)
     lsp_completion_auto_import_directory(document, project, "", prefix, body,
                                          capacity, at, comma, 0);
-  free(std_package);
-  free(std_root);
-  free(vendor_package);
-  free(vendor_root);
   free(project);
 }
 

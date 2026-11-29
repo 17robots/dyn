@@ -11,8 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 TARGETS = ('x86_64-linux', 'aarch64-linux', 'x86_64-macos', 'aarch64-macos', 'x86_64-windows', 'aarch64-windows')
 
-PROGRAM = '''use io "std/io"
-use mem "std/mem"
+PROGRAM = '''use io "heap/io"
+use mem "heap/mem"
 use process "std/process"
 use signal "std/process/signal"
 fn main() {

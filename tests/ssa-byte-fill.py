@@ -14,7 +14,7 @@ DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
 
 
 def success_source():
-    lines = ['use "std/io"']
+    lines = ['use "heap/io"']
     checks = []
     names = []
     for n in (64, 65, 131, 8195):
@@ -58,7 +58,7 @@ pub fn repeated(rounds:usize) {
     return '\n'.join(lines+['fn main() {', *checks, 'io.print("OK\\n")', '}']), names
 
 
-REJECT = '''use "std/io"
+REJECT = '''use "heap/io"
 small: [64]u8
 wide: [64]u16
 calls: u64

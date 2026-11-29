@@ -3,12 +3,12 @@
 // fields and Huffman strings, each with the fields it encodes (both hex).
 // Decodes every block in order with one decoder, then round-trips each field
 // list through encode_field. Prints the counts and the first mismatch.
-use "std/bytes"
-use "std/encoding/hex"
-use "std/io"
-use "std/mem"
-use "std/net/http/hpack"
-use "std/net/http/qpack"
+use "core/bytes"
+use "heap/encoding/hex"
+use "heap/io"
+use "heap/mem"
+use "core/net/http/hpack"
+use "core/net/http/qpack"
 
 const Vectors: []const u8 = #load("vectors.txt")
 

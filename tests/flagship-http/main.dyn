@@ -2,10 +2,10 @@
 // Handlers get application state from the typed router, not module globals.
 // GET /health, GET /notes, POST /notes and POST /quit. Prints "port N" once
 // listening on 127.0.0.1, then serves until a client posts /quit.
-use "std/bytes"
-use "std/fmt"
-use "std/io"
-use "std/mem"
+use "core/bytes"
+use "heap/fmt"
+use "heap/io"
+use "heap/mem"
 use "std/net"
 use "std/net/http"
 use "std/net/http/evented"

@@ -13,7 +13,7 @@ class Contracts(unittest.TestCase):
     def test_public_entry_survives_dependency_interface_compilation(self):
         with tempfile.TemporaryDirectory(prefix='dyn-public-main-') as directory:
             root = Path(directory)
-            (root / 'main.dyn').write_text('use "std/io"\npub fn main() { _ = io.Reader{} }\n')
+            (root / 'main.dyn').write_text('use "heap/io"\npub fn main() { _ = io.Reader{} }\n')
             result = subprocess.run([DYN, 'build', directory, '--quiet', '--no-cache',
                                      '--output', str(root / 'program')], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -25,7 +25,7 @@ class Contracts(unittest.TestCase):
             (root / 'kinds').mkdir()
             (root / 'kinds/main.dyn').write_text('enum Internal { WantRead } pub type ErrorKind = Internal\n')
             (root / 'main.dyn').write_text(
-                'use reflection "std/reflect"\nuse tls "./kinds"\n'
+                'use reflection "core/reflect"\nuse tls "./kinds"\n'
                 'fn main() {\nkind := tls.ErrorKind.WantRead\n'
                 'if kind != tls.ErrorKind.WantRead || reflection.category(#typeof(u8)) != reflection.Kind.Integer '
                 '{ #panic("alias and reflection") } }\n')
@@ -395,7 +395,7 @@ class Contracts(unittest.TestCase):
     def test_trace_uses_original_file_and_line(self):
         with tempfile.TemporaryDirectory(prefix='dyn-trace-') as directory:
             root = Path(directory)
-            (root / 'main.dyn').write_text('use "std/mem"\nfn main() {\n  storage: [16 + mem.ArenaBufferOverhead]u8\n  arena := mem.arena_from_buffer(storage[..])\n  _ = arena\n  fail()\n}\n')
+            (root / 'main.dyn').write_text('use "heap/mem"\nfn main() {\n  storage: [16 + mem.ArenaBufferOverhead]u8\n  arena := mem.arena_from_buffer(storage[..])\n  _ = arena\n  fail()\n}\n')
             helper = root / 'helper.dyn'
             helper.write_text('fn fail() { #panic("expected failure") }\n')
             output = root / 'program'

@@ -8,10 +8,10 @@ import tempfile
 import private_display  # hides the desktop display; see tests/private_display.py
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
-SOURCE=r'''use parse "std/parse"
-use pb "std/encoding/protobuf"
-use mem "std/mem"
-use bytes "std/bytes"
+SOURCE=r'''use parse "core/parse"
+use pb "heap/encoding/protobuf"
+use mem "heap/mem"
+use bytes "core/bytes"
 // code: 0 none, 1 Invalid, 2 TooLarge.
 fn code_of(err: parse.ParseErr) u8 {
  case err {

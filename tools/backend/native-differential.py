@@ -405,10 +405,10 @@ def build_program(rng, per_function):
         dispatch_arms.append(f'    {group} => {{ dispatch_{group}(index) }}')
     dispatch_source = '\n'.join(dispatchers)
     arms = '\n'.join(dispatch_arms)
-    program = f'''use "std/io"
-use "std/mem"
+    program = f'''use "heap/io"
+use "heap/mem"
 use "std/process"
-use numbers "std/parse"
+use numbers "core/parse"
 {source}
 {dispatch_source}
 fn main() {{

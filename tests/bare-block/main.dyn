@@ -1,5 +1,5 @@
 // A bare block scopes its locals and runs its defers at its closing brace.
-use "std/io"
+use "heap/io"
 use "std/sync"
 
 struct Store {

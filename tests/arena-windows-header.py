@@ -9,7 +9,7 @@ import private_display  # hides the desktop display; see tests/private_display.p
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "std/mem"
+SOURCE = '''use "heap/mem"
 fn expect(ok: bool) { if !ok { #panic("Windows arena header contract") } }
 fn main() {
   for cycle in 0..3 {

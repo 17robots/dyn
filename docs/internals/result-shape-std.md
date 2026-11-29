@@ -23,13 +23,13 @@ not listed, so the lists are a lower bound.
   `parse.Kind` and `parse.Failure`. User code may define its own.
 
 ```dyn
-// std/io
+// heap/io
 pub enum Kind { Ok, NotFound, PermissionDenied, AlreadyExists, Full, WouldBlock, Other }
 pub struct Failure { kind: Kind, native: isize }
 pub struct Bytes { value: []u8, failure: Failure }
 pub struct Count { value: usize, failure: Failure }
 
-// std/parse
+// core/parse
 pub enum Kind { Ok, Syntax, Truncated, Overflow, Capacity, Unsupported, Checksum, Overlap }
 pub struct Failure { kind: Kind, offset: usize, message: []const u8 }
 ```
@@ -151,7 +151,7 @@ it. Otherwise forward the source failure unchanged.
 
 ## Every module
 
-### `std/archive/tar`
+### `heap/archive/tar`
 
 | Today | Becomes |
 |---|---|
@@ -162,7 +162,7 @@ fn next(state: *ArchiveReader) Result
 fn read_stream(state: *StreamReader, destination: []u8) Result
 ```
 
-### `std/archive/zip`
+### `heap/archive/zip`
 
 | Today | Becomes |
 |---|---|
@@ -177,7 +177,7 @@ fn next_stream(state: *StreamReader) EntryResult
 fn open_checked(source: []const u8) OpenResult
 ```
 
-### `std/audio/wav`
+### `heap/audio/wav`
 
 | Today | Becomes |
 |---|---|
@@ -189,7 +189,7 @@ fn decode(arena: *mem.Arena, source: []const u8) DecodeResult
 fn encode(arena: *mem.Arena, audio: *const Audio, encoding: Encoding) EncodeResult
 ```
 
-### `std/c`
+### `heap/c`
 
 | Today | Becomes |
 |---|---|
@@ -199,7 +199,7 @@ fn encode(arena: *mem.Arena, audio: *const Audio, encoding: Encoding) EncodeResu
 fn bytes_from_string(value: string, maximum: usize) BytesResult
 ```
 
-### `std/compress/deflate`
+### `heap/compress/deflate`
 
 | Today | Becomes |
 |---|---|
@@ -226,7 +226,7 @@ fn decompress(arena: *memory.Arena, source: []const u8) BufferResult
 fn frame_size(source: []const u8) SizeResult
 ```
 
-### `std/crypto/aead`
+### `heap/crypto/aead`
 
 | Today | Becomes |
 |---|---|
@@ -248,7 +248,7 @@ fn seal(arena: *mem.Arena, kind: Cipher, plaintext: []const u8, additional: []co
 fn parse(encoded: []const u8) Result
 ```
 
-### `std/crypto/der`
+### `core/crypto/der`
 
 | Today | Becomes |
 |---|---|
@@ -258,7 +258,7 @@ fn parse(encoded: []const u8) Result
 fn next(state: *Cursor) Result
 ```
 
-### `std/crypto/pem`
+### `heap/crypto/pem`
 
 | Today | Becomes |
 |---|---|
@@ -268,7 +268,7 @@ fn next(state: *Cursor) Result
 fn decode(arena: *mem.Arena, source: []const u8) Block
 ```
 
-### `std/crypto/x509`
+### `core/crypto/x509`
 
 | Today | Becomes |
 |---|---|
@@ -292,7 +292,7 @@ fn open(path: []const u8, flags: i32) OpenResult
 fn symbol(handle: Handle, name: []const u8) SymbolResult
 ```
 
-### `std/embedded/timer`
+### `core/embedded/timer`
 
 | Today | Becomes |
 |---|---|
@@ -308,7 +308,7 @@ fn start(timer: *const SysTick, period: u32, interrupt: bool, processor_clock: b
 |---|---|
 | `Result` | `Result { value: []u8, required, failure }` |
 
-### `std/encoding/cbor`
+### `heap/encoding/cbor`
 
 | Today | Becomes |
 |---|---|
@@ -320,7 +320,7 @@ fn encode(arena: *mem.Arena, tokens: []const Token) EncodeResult
 fn next(state: *Reader) Result
 ```
 
-### `std/encoding/ini`
+### `heap/encoding/ini`
 
 | Today | Becomes |
 |---|---|
@@ -330,7 +330,7 @@ fn next(state: *Reader) Result
 fn next(state: *Scanner) Entry
 ```
 
-### `std/encoding/json`
+### `heap/encoding/json`
 
 | Today | Becomes |
 |---|---|
@@ -340,7 +340,7 @@ fn next(state: *Scanner) Entry
 fn parse(arena: *memory.Arena, source: []const u8) ParseResult
 ```
 
-### `std/encoding/json/read`
+### `heap/encoding/json/read`
 
 | Today | Becomes |
 |---|---|
@@ -350,7 +350,7 @@ fn parse(arena: *memory.Arena, source: []const u8) ParseResult
 fn parse(arena: *memory.Arena, source: []const u8) ParseResult
 ```
 
-### `std/encoding/mdesk`
+### `heap/encoding/mdesk`
 
 | Today | Becomes |
 |---|---|
@@ -360,7 +360,7 @@ fn parse(arena: *memory.Arena, source: []const u8) ParseResult
 fn parse(arena: *mem.Arena, source: []const u8) ParseResult
 ```
 
-### `std/encoding/msgpack`
+### `heap/encoding/msgpack`
 
 | Today | Becomes |
 |---|---|
@@ -372,7 +372,7 @@ fn encode(arena: *mem.Arena, tokens: []const Token) EncodeResult
 fn next(state: *Reader) Result
 ```
 
-### `std/encoding/protobuf`
+### `heap/encoding/protobuf`
 
 | Today | Becomes |
 |---|---|
@@ -384,7 +384,7 @@ fn encode(arena: *mem.Arena, fields: []const Field) EncodeResult
 fn next(state: *Reader) FieldResult
 ```
 
-### `std/encoding/toml`
+### `heap/encoding/toml`
 
 | Today | Becomes |
 |---|---|
@@ -396,7 +396,7 @@ fn encode(arena: *mem.Arena, root: *const Value) EncodeResult
 fn parse(arena: *mem.Arena, source: []const u8) ParseResult
 ```
 
-### `std/encoding/xml`
+### `heap/encoding/xml`
 
 | Today | Becomes |
 |---|---|
@@ -426,7 +426,7 @@ fn remove(queue: *Queue, descriptor: isize) io.Failure
 fn wait(arena: *mem.Arena, queue: *Queue, timeout_milliseconds: i32) WaitResult
 ```
 
-### `std/flags`
+### `heap/flags`
 
 | Today | Becomes |
 |---|---|
@@ -437,7 +437,7 @@ fn wait(arena: *mem.Arena, queue: *Queue, timeout_milliseconds: i32) WaitResult
 fn parse(arena: *memory.Arena, options: []const Option, arguments: [][]const u8) Result
 ```
 
-### `std/font`
+### `heap/font`
 
 | Today | Becomes |
 |---|---|
@@ -516,7 +516,7 @@ fn read(directory: *const Directory, path: []const u8, destination: []u8) io.Cou
 | `OpenResult` | platform copy of the shared definition |
 | `Result` | platform copy of the shared definition |
 
-### `std/image/bmp`
+### `heap/image/bmp`
 
 | Today | Becomes |
 |---|---|
@@ -528,7 +528,7 @@ fn decode(arena: *mem.Arena, source: []const u8) Result
 fn encode(arena: *mem.Arena, pixels: []const u8, width, height: u32, channels: u8) EncodeResult
 ```
 
-### `std/image/gif`
+### `heap/image/gif`
 
 | Today | Becomes |
 |---|---|
@@ -538,7 +538,7 @@ fn encode(arena: *mem.Arena, pixels: []const u8, width, height: u32, channels: u
 fn decode(arena: *mem.Arena, source: []const u8) Result
 ```
 
-### `std/image/jpeg`
+### `heap/image/jpeg`
 
 | Today | Becomes |
 |---|---|
@@ -548,7 +548,7 @@ fn decode(arena: *mem.Arena, source: []const u8) Result
 fn decode(arena: *mem.Arena, source: []const u8) Result
 ```
 
-### `std/image/png`
+### `heap/image/png`
 
 | Today | Becomes |
 |---|---|
@@ -562,7 +562,7 @@ fn encode(arena: *mem.Arena, pixels: []const u8, width: u32, height: u32, channe
 fn inspect(source: []const u8) InfoResult
 ```
 
-### `std/image/pnm`
+### `heap/image/pnm`
 
 | Today | Becomes |
 |---|---|
@@ -574,7 +574,7 @@ fn decode(arena: *mem.Arena, source: []const u8) Result
 fn encode(arena: *mem.Arena, pixels: []const u8, width: u32, height: u32, channels: u8) EncodeResult
 ```
 
-### `std/image/qoi`
+### `heap/image/qoi`
 
 | Today | Becomes |
 |---|---|
@@ -588,7 +588,7 @@ fn encode(arena: *mem.Arena, pixels: []const u8, width: u32, height: u32, channe
 fn inspect(source: []const u8) InfoResult
 ```
 
-### `std/image/tga`
+### `heap/image/tga`
 
 | Today | Becomes |
 |---|---|
@@ -600,7 +600,7 @@ fn decode(arena: *mem.Arena, source: []const u8) Result
 fn encode(arena: *mem.Arena, pixels: []const u8, width, height: u32, channels: u8) EncodeResult
 ```
 
-### `std/math`
+### `core/math`
 
 | Today | Becomes |
 |---|---|
@@ -627,7 +627,7 @@ fn quat_to_mat3(q: Quat) Mat3
 fn quat_to_rotation_vector(q: Quat) Vec3
 ```
 
-### `std/math/big`
+### `heap/math/big`
 
 | Today | Becomes |
 |---|---|
@@ -641,7 +641,7 @@ fn power_mod(arena: *mem.Arena, base: Int, exponent: Int, modulus: Int) Int
 fn to_u64(value: Int) U64Result
 ```
 
-### `std/mem`
+### `heap/mem`
 
 | Today | Becomes |
 |---|---|
@@ -771,7 +771,7 @@ fn shutdown(connection: Connection) io.Count
 fn write(connection: Connection, source: []const u8) io.Count
 ```
 
-### `std/net/url`
+### `heap/net/url`
 
 | Today | Becomes |
 |---|---|
@@ -826,7 +826,7 @@ fn validate_upgrade_response(response: []const u8, key: []const u8) io.Failure
 |---|---|
 | `IoResult` | unchanged thin layer |
 
-### `std/path`
+### `heap/path`
 
 | Today | Becomes |
 |---|---|
@@ -884,7 +884,7 @@ fn watch(set: Set) WatchResult
 fn finish(destination: *Trace, span: Span) io.Failure
 ```
 
-### `std/semver`
+### `core/semver`
 
 | Today | Becomes |
 |---|---|
@@ -924,7 +924,7 @@ fn restore(descriptor: isize, saved: *const State) io.Failure
 fn temporary_directory(arena: *mem.Arena, prefix: []const u8) TemporaryResult
 ```
 
-### `std/text/edit`
+### `heap/text/edit`
 
 | Today | Becomes |
 |---|---|
@@ -937,7 +937,7 @@ fn snapshot(tracker: *Tracker, owner: u64, text: []const u8, cursor, anchor: usi
 fn validate(context: *const Context) Failure
 ```
 
-### `std/text/layout`
+### `heap/text/layout`
 
 | Today | Becomes |
 |---|---|
@@ -947,7 +947,7 @@ fn validate(context: *const Context) Failure
 fn build(arena: *mem.Arena, source: []const u8, font: Font, requested: Options) Result
 ```
 
-### `std/text/regex`
+### `heap/text/regex`
 
 | Today | Becomes |
 |---|---|
@@ -960,7 +960,7 @@ fn find(program: Program, text: []const u8) MatchResult
 fn next(state: *Iterator) MatchResult
 ```
 
-### `std/text/template`
+### `heap/text/template`
 
 | Today | Becomes |
 |---|---|
@@ -1035,13 +1035,13 @@ fn parse_tzif(arena: *mem.Arena, name: []const u8, data: []const u8) ZoneResult
 fn system(arena: *mem.Arena) ZoneResult
 ```
 
-### `std/ui/box`
+### `heap/ui/box`
 
 | Today | Becomes |
 |---|---|
 | `StateResult` | *State, zero when no result |
 
-### `std/ui/software`
+### `heap/ui/software`
 
 | Today | Becomes |
 |---|---|

@@ -21,7 +21,7 @@ caller-buffer functions and their error reporting see
 | Layer | Responsibility |
 | --- | --- |
 | Compiler | Type parameters for typed pushes, `#sizeof`/`#alignof`, narrow escape and arena-copy checks |
-| Std | Arenas, typed pushes, mark/rewind/reset/release; growing arrays in `std/container/array`, intrusive free lists in `std/container/list` |
+| Std | Arenas, typed pushes, mark/rewind/reset/release; growing arrays in `heap/container/array`, intrusive free lists in `core/container/list` |
 | Application | Lifetime grouping, budgets, synchronization, cleanup order, recovery policy |
 
 The compiler's checks are deliberately narrow. There is no borrow checker,
@@ -139,12 +139,12 @@ rewind on failure. Rewinding also releases later backing blocks.
 
 ### Growing contiguous data
 
-`std/container/array` grows a typed array on an arena: when it fills up it
+`heap/container/array` grows a typed array on an arena: when it fills up it
 moves to storage twice the size, and the old storage stays in the arena until
-a rewind or reset. `std/bytes/builder` does the same for bytes, except that a
+a rewind or reset. `heap/bytes/builder` does the same for bytes, except that a
 builder whose storage is the arena's newest push grows in place. Pointers into
 the old storage do not follow a move. For elements that must never move, use
-a chunk list (`std/container/chunk`).
+a chunk list (`heap/container/chunk`).
 
 ### Other lifetime patterns
 
@@ -164,7 +164,7 @@ a chunk list (`std/container/chunk`).
   spark.life = 30
   list.free_push(&state.first_free, spark)
   ```
-- `std/container/slot_map` adds generation-checked handles for objects that are
+- `core/container/slot_map` adds generation-checked handles for objects that are
   deleted independently. See [collections](collections.md).
 
 ## Handles
@@ -256,6 +256,6 @@ panics instead of returning a join error.
 ## WebAssembly
 
 On `wasm32-browser` and `wasm32-wasi`, owned arenas get pages through
-`memory.grow`. Page splitting, reuse and coalescing live in `std/mem`. Released
+`memory.grow`. Page splitting, reuse and coalescing live in `heap/mem`. Released
 memory is reused within the instance but linear memory never shrinks. Any growth
 can detach JavaScript typed-array views, so rebuild them after allocating.

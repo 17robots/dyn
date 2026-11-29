@@ -19,15 +19,15 @@ def literal(data):
     return '"' + ''.join('\\x%02x' % b for b in data) + '"'
 
 
-SOURCE = f'''use mem "std/mem"
-use strings "std/strings"
-use "std/bytes"
-use fmt "std/fmt"
-use base64 "std/encoding/base64"
-use json "std/encoding/json"
-use deflate "std/compress/deflate"
-use gzip "std/compress/gzip"
-use path "std/path"
+SOURCE = f'''use mem "heap/mem"
+use strings "heap/strings"
+use "core/bytes"
+use fmt "heap/fmt"
+use base64 "heap/encoding/base64"
+use json "heap/encoding/json"
+use deflate "heap/compress/deflate"
+use gzip "heap/compress/gzip"
+use path "heap/path"
 fn check(ok: bool, message: []const u8) {{
   if !ok {{
     #panic(message)
@@ -78,7 +78,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-arena-producers-') as temporary:
         subprocess.run([DYN, 'build', str(project), '--no-cache', '--quiet', '--output', str(output),
                         *(['--release'] if release else [])], check=True, timeout=120)
         subprocess.run([str(output)], check=True, timeout=20)
-    source.write_text('use mem "std/mem"\nuse json "std/encoding/json"\nfn main() {\n  storage: [8 + mem.ArenaBufferOverhead]u8\n  arena := mem.arena_from_buffer(storage[..])\n  _ = json.write_string(arena, "a long string that cannot fit")\n}\n')
+    source.write_text('use mem "heap/mem"\nuse json "heap/encoding/json"\nfn main() {\n  storage: [8 + mem.ArenaBufferOverhead]u8\n  arena := mem.arena_from_buffer(storage[..])\n  _ = json.write_string(arena, "a long string that cannot fit")\n}\n')
     subprocess.run([DYN, 'build', str(project), '--no-cache', '--quiet', '--output', str(output)], check=True, timeout=120)
     result = subprocess.run([str(output)], capture_output=True, text=True, timeout=10)
     assert result.returncode != 0 and 'arena exhausted' in result.stderr, result.stderr

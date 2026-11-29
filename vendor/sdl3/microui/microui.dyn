@@ -1,4 +1,4 @@
-use io "std/io"
+use io "heap/io"
 use "vendor/sdl3"
 use ui "vendor/microui"
 #link("dyn_microui_sdl3")

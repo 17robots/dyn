@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bounded std/rand zero-state and seeded-sequence regression (debug/release)."""
+"""Bounded core/rand zero-state and seeded-sequence regression (debug/release)."""
 import os
 from pathlib import Path
 import subprocess
@@ -24,7 +24,7 @@ def array(values):
     return ','.join(map(str, values))
 
 
-source = ['''use rand "std/rand"
+source = ['''use rand "core/rand"
 fn main() {
   zero: rand.State
   explicit := rand.seeded(0)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""std/container/map behaves the same in debug, release and on AArch64."""
+"""heap/container/map behaves the same in debug, release and on AArch64."""
 import os
 from pathlib import Path
 import shutil
@@ -19,7 +19,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-container-map-') as temporary:
     # insert before init names the fix.
     unset = Path(temporary) / 'unset'
     unset.mkdir()
-    (unset / 'main.dyn').write_text('use "std/container/map"\n'
+    (unset / 'main.dyn').write_text('use "heap/container/map"\n'
         'fn main() {\n  m: map.Map<u64, i32>\n  map.insert(&m, 1, 2)\n}\n')
     subprocess.run([DYN, 'build', str(unset), '--quiet', '--no-cache', '--output', str(unset / 'program')],
                    check=True, timeout=120)

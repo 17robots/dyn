@@ -1,6 +1,6 @@
 use "std/net/tls"
-use "std/io"
-use "std/mem"
+use "heap/io"
+use "heap/mem"
 fn invalid_descriptor(arena: *mem.Arena, context: tls.Context) bool {
   _ = tls.client_connection_create(arena, context, -1, "example.test") catch err {
     case err {

@@ -114,7 +114,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-font-kerning-') as directory:
     work = Path(directory)
     for name, table, ok, expected, relative_offset, borrowed in cases:
         data, locations, _ = fixture(table)
-        source = ('use font "std/font"\nuse math "std/math"\nuse parse "std/parse"\n'
+        source = ('use font "heap/font"\nuse math "core/math"\nuse parse "core/parse"\n'
                   'data: []const u8 = "' + ''.join('\\x%02x' % byte for byte in data) + '"\n'
                   'fn open_offset(source: []const u8) usize {\n  _ = font.open(source) catch err { return parse.offset(err) }\n  return 0\n}\n'
                   'fn main() {\n')
@@ -144,7 +144,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-font-kerning-') as directory:
         at = records[b'kern']
         field_at = at + (8 if field == 'offset' else 12)
         data[field_at:field_at + 4] = u32(len(data) + 100)
-        (work / 'main.dyn').write_text('use font "std/font"\nuse parse "std/parse"\ndata: []const u8 = "' + ''.join('\\x%02x' % byte for byte in data) + '"\nfn main() {\n _ = font.open(data) catch err {\n  if parse.offset(err) != ' + str(at + 8) + ' { #panic("kern directory bounds") }\n  return\n }\n #panic("kern directory bounds")\n}\n')
+        (work / 'main.dyn').write_text('use font "heap/font"\nuse parse "core/parse"\ndata: []const u8 = "' + ''.join('\\x%02x' % byte for byte in data) + '"\nfn main() {\n _ = font.open(data) catch err {\n  if parse.offset(err) != ' + str(at + 8) + ' { #panic("kern directory bounds") }\n  return\n }\n #panic("kern directory bounds")\n}\n')
         for mode in ('--debug', '--release'):
             output = work / 'program'
             subprocess.run([DYN, 'build', str(work), mode, '--quiet', '--no-cache', '--output', str(output)], check=True, timeout=300)

@@ -12,11 +12,11 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get('DYN', ROOT / 'build' / ('dyn-release.exe' if os.name == 'nt' else 'dyn-release'))).resolve()
-SOURCE = r'''use deflate "std/compress/deflate"
-use gzip "std/compress/gzip"
-use io "std/io"
+SOURCE = r'''use deflate "heap/compress/deflate"
+use gzip "heap/compress/gzip"
+use io "heap/io"
 use fs "std/fs"
-use memory "std/mem"
+use memory "heap/mem"
 fn require(ok: bool, message: []const u8) { if !ok { #panic(message) } }
 struct Source { bytes: []const u8, at: usize, chunk: usize }
 fn source_read(data: rawptr, destination: []u8) usize!io.IoErr {

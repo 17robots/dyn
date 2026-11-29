@@ -1,4 +1,4 @@
-use io "std/io"
+use io "heap/io"
 use "std/os/linux/sys"
 #target(kernel: linux)
 

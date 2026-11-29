@@ -8,12 +8,12 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = r'''use mem "std/mem"
-use "std/slice"
-use fmt "std/fmt"
-use builder "std/bytes/builder"
+SOURCE = r'''use mem "heap/mem"
+use "core/slice"
+use fmt "heap/fmt"
+use builder "heap/bytes/builder"
 use process "std/process"
-use io "std/io"
+use io "heap/io"
 use watch "std/fs/watch"
 fn check(ok: bool, message: []const u8) {
   if !ok {

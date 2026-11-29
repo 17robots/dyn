@@ -1,7 +1,7 @@
 // A job type larger than Config.job_size: evented.job panics and names the
 // type, the sizes and the fix. Prints "port N" once listening.
-use "std/io"
-use "std/mem"
+use "heap/io"
+use "heap/mem"
 use "std/net"
 use "std/net/http"
 use "std/net/http/evented"

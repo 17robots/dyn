@@ -6,7 +6,7 @@ R=Path(__file__).resolve().parents[1];DYN=str(Path(os.environ.get('DYN',R/'build
 if not sys.platform.startswith('linux'):
  print('SKIP arena resident: Linux /proc only');sys.exit(0)
 COUNT=32
-SOURCE=r'''use "std/mem"
+SOURCE=r'''use "heap/mem"
 fn wait() {
  ready:="ready\n"
  _=#syscall(1,1,&ready[0],ready.len)

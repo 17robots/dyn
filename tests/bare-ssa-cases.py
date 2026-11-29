@@ -41,7 +41,7 @@ b = module('bare-ssa')
 soft = module('bare-ssa-soft')
 
 SOURCE = r'''
-use "std/io"
+use "heap/io"
 enum Key { A,B,C,D,E }
 pub fn dense(x:i64) i64 { case x { -2=>{return 12}-1=>{return 13}0,1=>{return 21}2=>{return 22}3=>{return 23}_=>{return 99} } }
 pub fn sparse(x:i64) i64 { case x { -9000000000..-8999999997=>{return 10}4294967297=>{return 20}9000000000=>{return 30}_=>{return 40} } }

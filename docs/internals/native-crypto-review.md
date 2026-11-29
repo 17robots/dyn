@@ -7,7 +7,7 @@ execution on every processor, operating system, compiler version or backend.
 
 The source review covered every function in `std/crypto`, including the complete
 private-operation paths and the small public wrappers. The relevant transitive
-paths in `std/encoding/binary`, `std/bytes`, SHA256/HMAC, memory arenas and Linux
+paths in `core/encoding/binary`, `core/bytes`, SHA256/HMAC, memory arenas and Linux
 syscall-number translation were also inspected. X509 is an explicit ordered-chain
 profile, separate from the TLS provider. Review outcomes for malformed X509 names,
 SANs and leaf public keys were supplied to its implementation owner.
@@ -38,7 +38,7 @@ P256 signing API has identical control flow for every private key and digest.
 
 ### AES256-GCM and the arena AEAD facade
 
-`std/crypto/aesgcm` uses an eight-iteration GF(2^8) multiply and a fixed addition
+`core/crypto/aesgcm` uses an eight-iteration GF(2^8) multiply and a fixed addition
 chain for x^254, followed by the AES affine transform. Reduction uses masks,
 including for zero; there is no secret-indexed S-box. AES256 expands 60 words,
 uses 14 rounds, and omits MixColumns in round14. Key-schedule and round branches
@@ -239,14 +239,14 @@ The public wrappers keep the reviewed call paths externally callable and prevent
 a constant-only main from being the sole emitted evidence.
 
 ```dyn
-use aes "std/crypto/aesgcm"
-use chacha "std/crypto/chacha20"
-use poly "std/crypto/poly1305"
-use field "std/crypto/curve25519"
-use x "std/crypto/x25519"
-use ed "std/crypto/ed25519"
-use p "std/crypto/p256"
-use sha "std/crypto/sha2"
+use aes "core/crypto/aesgcm"
+use chacha "core/crypto/chacha20"
+use poly "core/crypto/poly1305"
+use field "core/crypto/curve25519"
+use x "core/crypto/x25519"
+use ed "core/crypto/ed25519"
+use p "core/crypto/p256"
+use sha "core/crypto/sha2"
 pub fn aes_seal(o: []u8,t: []u8,m: []const u8,a: []const u8,k: []const u8,n: []const u8) ! { try aes.seal(o,t,m,a,k,n) }
 pub fn aes_open(o: []u8,m: []const u8,t: []const u8,a: []const u8,k: []const u8,n: []const u8) ! { try aes.open(o,m,t,a,k,n) }
 pub fn chacha_block(o: []u8,k: []const u8,n: []const u8,c: u32) ! { try chacha.block(o,k,n,c) }
@@ -307,7 +307,7 @@ WASM32 in debug/release. This specifically exercises the ceiling division and
 counter bound without allocating or reading the forged payload:
 
 ```dyn
-use chacha "std/crypto/chacha20"
+use chacha "core/crypto/chacha20"
 fn main() {
   key: [32]u8
   nonce: [12]u8
@@ -359,36 +359,36 @@ digests also cover reviewed source in the shared working tree. Compiler binary
 SHA256: `b281ea7e64900dcf4bd306ec6240193cc5025f82c474dce3bc5f3e49ba245618`.
 
 ```text
-b2f812e1342805389874570422674b686771ec6c8cdc9ee3e2007cadba4d5121  std/crypto/aead/aead.dyn
+b2f812e1342805389874570422674b686771ec6c8cdc9ee3e2007cadba4d5121  heap/crypto/aead/aead.dyn
 eb260550a464a5d49f4b9c71ce16a07184b03d75b33799a760124c65420aa945  std/crypto/aes/aes.dyn
-b1abff21042bc95db6b28a37c9fbce7de62ef64a5298e0310126cd4aa817e06e  std/crypto/aesgcm/aesgcm.dyn
+b1abff21042bc95db6b28a37c9fbce7de62ef64a5298e0310126cd4aa817e06e  core/crypto/aesgcm/aesgcm.dyn
 8eb4894708f541e346d6b6ffbeeffb0339fa69b8cf714c16dbad294eaa68e9a2  std/crypto/certificate/certificate.dyn
-bbec69263e152348dc771be5080510b645c613b0b99001a8c2bb1f4337d69c51  std/crypto/chacha20/chacha20.dyn
-d34b243abf7ffcdbd66b299c4987dd3491c3cdb98420ea7910a6e898eefed318  std/crypto/chacha20poly1305/chacha20poly1305.dyn
-4c824db956866db2f25a4f92be474cee0933702565e8833b30aba0f04175c9c8  std/crypto/core/core.dyn
+bbec69263e152348dc771be5080510b645c613b0b99001a8c2bb1f4337d69c51  core/crypto/chacha20/chacha20.dyn
+d34b243abf7ffcdbd66b299c4987dd3491c3cdb98420ea7910a6e898eefed318  core/crypto/chacha20poly1305/chacha20poly1305.dyn
+4c824db956866db2f25a4f92be474cee0933702565e8833b30aba0f04175c9c8  core/crypto/core/core.dyn
 abddb787b6b6ab2c1f338f5a604f6246ea01b1578c08a95f5df052fd2a6bdfdc  std/crypto/core/random_linux.dyn
 bc4441bed10bbc99eb4bc07996385c044a0344631a8b4668904a6a8c56b7d64a  std/crypto/core/random_macos.dyn
 6d19274b54b1169792cf8519d8ff1cdfa3b50377b4bd0fa1e58f47611974e8cf  std/crypto/core/random_wasm.dyn
 6c3eaaa885f9395209ca588a2be3af65a010c2b55b7de29c3420373f3d877dd2  std/crypto/core/random_windows.dyn
-28db678fc43319d22da4dfc430b365a46243601a0074f29d30f8f0ea53690405  std/crypto/curve25519/curve25519.dyn
-4c3613499fe98530d2d4938c1a4e7ca281b8489f25230212852a1b9c09f38b49  std/crypto/der/der.dyn
-542493c828d91891eec51edfeba9bdf12d5d5fdbbbc5a967729709cecb1e7dbf  std/crypto/ed25519/ed25519.dyn
+28db678fc43319d22da4dfc430b365a46243601a0074f29d30f8f0ea53690405  core/crypto/curve25519/curve25519.dyn
+4c3613499fe98530d2d4938c1a4e7ca281b8489f25230212852a1b9c09f38b49  core/crypto/der/der.dyn
+542493c828d91891eec51edfeba9bdf12d5d5fdbbbc5a967729709cecb1e7dbf  core/crypto/ed25519/ed25519.dyn
 6d903af00a950dc2dcaaf93980a6bbffd87ecf370114bdc2ee419e6f7a86a659  std/crypto/exchange/exchange.dyn
-0f35d1328bc37c2d23233154da92bf092a67211cceba04cd95bbd546b8bdf40b  std/crypto/hmac/hmac.dyn
-7ec26372fb4f924a51d6c8f186cff8cd4ba2b1dc163426e0cd6e8ae7d811e994  std/crypto/kdf/kdf.dyn
-bb5ebb09cc5d78e774c4169609991f5e55442f2b15cf651d36c2837c5b369f51  std/crypto/p256/p256.dyn
-d2c564c28597a8f9a16a18710a39aba079f1b1dfda09d253f51090b6cabc4492  std/crypto/password/password.dyn
-f190b004ffa0e4918f29a8a93889b5844f7e45399cb66ed3bb9f7a320c9d7fc5  std/crypto/pem/pem.dyn
-5826a01c2df33d68880e0d05bd006d6e56947e096d201cc0272967c189c1950d  std/crypto/poly1305/poly1305.dyn
+0f35d1328bc37c2d23233154da92bf092a67211cceba04cd95bbd546b8bdf40b  core/crypto/hmac/hmac.dyn
+7ec26372fb4f924a51d6c8f186cff8cd4ba2b1dc163426e0cd6e8ae7d811e994  core/crypto/kdf/kdf.dyn
+bb5ebb09cc5d78e774c4169609991f5e55442f2b15cf651d36c2837c5b369f51  core/crypto/p256/p256.dyn
+d2c564c28597a8f9a16a18710a39aba079f1b1dfda09d253f51090b6cabc4492  core/crypto/password/password.dyn
+f190b004ffa0e4918f29a8a93889b5844f7e45399cb66ed3bb9f7a320c9d7fc5  heap/crypto/pem/pem.dyn
+5826a01c2df33d68880e0d05bd006d6e56947e096d201cc0272967c189c1950d  core/crypto/poly1305/poly1305.dyn
 b7d888d5d4d78def2e62de1cefcc14ce2d73f2bd0dc95170a2272435d72a5db2  std/crypto/random/random.dyn
-fe951980ece0f433e2615f467ed563c45051d7c54bab5b1b74a89355fa004f8f  std/crypto/sha2/sha2.dyn
+fe951980ece0f433e2615f467ed563c45051d7c54bab5b1b74a89355fa004f8f  core/crypto/sha2/sha2.dyn
 a03049fd6e06bee639227442a99bb7e073f788edb83cb8dfbc75a105d81b4e43  std/crypto/sha512/sha512.dyn
 f1602bc7b8e0fa27d56e9a5d19a5e7df07b05bb1afeb836f312ad231989f5f45  std/crypto/signature/signature.dyn
-4077ea84ac87fe827263755338075959da18c6d013244a4287400243ce4cefb7  std/crypto/x25519/x25519.dyn
-869daafb400789ae13e0d577a1c337748a011363ff3d2cf8f14ec2aec9d9ea9b  std/crypto/x509/x509.dyn
-165ce486c4e8d49e08630dd96339ed8e000248ac6f5e723857af860dfd7e78da  std/encoding/binary/binary.dyn
-81d3048b40504bf8fc693558af1804e98accc5fde51c67ef2f990b421616f88a  std/bytes/bytes.dyn
-9910db9c73a4069319a14a7681a4f557854e7e86952d5cfe8aa168e251cebafb  std/mem/mem.dyn
+4077ea84ac87fe827263755338075959da18c6d013244a4287400243ce4cefb7  core/crypto/x25519/x25519.dyn
+869daafb400789ae13e0d577a1c337748a011363ff3d2cf8f14ec2aec9d9ea9b  core/crypto/x509/x509.dyn
+165ce486c4e8d49e08630dd96339ed8e000248ac6f5e723857af860dfd7e78da  core/encoding/binary/binary.dyn
+81d3048b40504bf8fc693558af1804e98accc5fde51c67ef2f990b421616f88a  core/bytes/bytes.dyn
+9910db9c73a4069319a14a7681a4f557854e7e86952d5cfe8aa168e251cebafb  heap/mem/mem.dyn
 be7e263b3532d261016af26ebc5a7ab7905a2ac6bcfa3e4c987996b1a47a6aed  src/target.c
 ```
 

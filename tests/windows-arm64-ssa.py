@@ -16,7 +16,7 @@ os.environ['DYN_NO_INLINE'] = '1'
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve()
-SOURCE = '''use "std/io"
+SOURCE = '''use "heap/io"
 struct Pair { a: i64, b: f64 }
 struct Wide { a: i64, b: i64, c: i64 }
 fn many(a: i64, b: i8, c: i64, d: u16, e: i64, f: i32, g: i64, h: u8, i: i64, j: i8, k: f32, l: f64, m: Pair, n: Wide) f64 {

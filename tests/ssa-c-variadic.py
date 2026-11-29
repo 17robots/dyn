@@ -54,7 +54,7 @@ long long sum(int count, ...) {
   return total;
 }
 '''
-SOURCE = '''use "std/io"
+SOURCE = '''use "heap/io"
 
 extern fn mix "mix"(kinds: *const u8, ...) f64
 extern fn sum "sum"(count: i32, ...) i64

@@ -25,7 +25,7 @@ INPUTS = {'u64': (0x12345678fedcba98, 64), 'i64': (-81985529216486896, 64),
 
 
 def source(bits):
-    declarations = ['use "std/io"']
+    declarations = ['use "heap/io"']
     checks = []
     names = []
     for kind, pointer in POINTERS.items():

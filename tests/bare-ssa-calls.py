@@ -29,7 +29,7 @@ b = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(b)
 
 src=r'''
-use "std/io"
+use "heap/io"
 g:u64
 cb:fn(u64) u64
 extern fn cwide(x:u64) u64

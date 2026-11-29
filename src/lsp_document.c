@@ -265,6 +265,13 @@ char *lsp_resolve_import(const LspDocument *document, const char *path) {
   return result;
 }
 
+const char *const lsp_library_names[LSP_LIBRARY_COUNT] = {"core", "heap", "std", "vendor"};
+char *lsp_library_root(size_t index) {
+  char path[16];
+  snprintf(path, sizeof(path), "%s/", lsp_library_names[index]);
+  return dyn_module_resolve_sdk(path);
+}
+
 char *lsp_first_dyn_file(const char *directory) {
   DIR *dir = opendir(directory);
   if (!dir)

@@ -10,7 +10,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 randomizer = random.Random(0x52414e4745)
-source = ['use m "std/math"', 'const unsigned_midpoint:u64=9223372036854775807']
+source = ['use m "core/math"', 'const unsigned_midpoint:u64=9223372036854775807']
 checks = 0
 for suffix, scalar in [('u64', 'u64'), ('i64', 'i64'), ('f32', 'f32')]:
     typename = 'Rng1' + suffix
@@ -115,7 +115,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-math-range-') as temporary:
         build('\n'.join(source))
         subprocess.run([str(work/'test')],check=True,timeout=20)
         for expression in negative:
-            build('use m "std/math"\nfn main() { _='+expression+' }')
+            build('use m "core/math"\nfn main() { _='+expression+' }')
             result = subprocess.run([str(work/'test')],capture_output=True,timeout=10)
             assert result.returncode != 0, (expression, result)
         print(f'PASS math ranges {"release" if release else "debug"}: {checks} interval checks, rectangles, wide centers, {len(negative)} rejection cases')

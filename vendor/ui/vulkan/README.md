@@ -2,7 +2,7 @@
 
 This adapter executes ordered rectangle, text and positioned-glyph commands on a
 Vulkan compute queue and returns caller-owned straight-alpha RGBA pixels. Integer
-compositing matches `std/ui/software` exactly, including transparent destinations.
+compositing matches `heap/ui/software` exactly, including transparent destinations.
 Glyph callback coverage is cropped and copied before another callback can replace
 it. The native bridge owns its device, pipeline and reusable mapped storage buffer.
 

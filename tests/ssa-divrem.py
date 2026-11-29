@@ -216,7 +216,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-divrem-') as directory:
                 a, b = ('-9223372036854775807 - 1', '-1') if which == 'overflow' else ('37', '0')
                 ops = ['q := a / b', 'r := a % b']
                 if reverse: ops.reverse()
-                panic_cases.append(f'''use "std/io"
+                panic_cases.append(f'''use "heap/io"
 fn calculate(a,b:{ty}) {{
  defer io.println("cleanup")
  io.println("before")
@@ -232,7 +232,7 @@ fn main() {{ calculate({a},{b}) }}
     for reverse in [False, True]:
         first_op = '%' if reverse else '/'
         second_op = '/' if reverse else '%'
-        panic_cases.append(f'''use "std/io"
+        panic_cases.append(f'''use "heap/io"
 fn calculate(a,b:i64) {{
  defer io.println("cleanup")
  io.println("before")

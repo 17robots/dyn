@@ -15,11 +15,11 @@ def literal(value):
     return '"' + ''.join('\\x%02x' % byte for byte in value) + '"'
 
 
-SOURCE = '''use text "std/unicode"
-use mem "std/mem"
-use "std/slice"
-use bytes "std/bytes"
-use parse "std/parse"
+SOURCE = '''use text "heap/unicode"
+use mem "heap/mem"
+use "core/slice"
+use bytes "core/bytes"
+use parse "core/parse"
 fn require(ok: bool, message: []const u8) { if !ok { #panic(message) } }
 enum Kind { Ok, InvalidInput, Capacity, Unsupported }
 struct Failure { kind: Kind, offset: usize }
@@ -232,8 +232,8 @@ def main():
                 subprocess.run([str(work / 'run')], check=True, capture_output=True, timeout=30)
                 print(f'PASS Unicode {mode} {"tree" if tree else "SSA"}: {goldens} goldens, {invalid} invalid UTF-8 cases × 5 operations; 120 chained conversions, overlap, zero, grapheme EOF/sticky', flush=True)
                 for operation in ['text.case_fold(a, "ABCD")', 'text.normalize(a, "ABCD", text.Form.NFD)']:
-                    (work / 'main.dyn').write_text('''use text "std/unicode"
-    use mem "std/mem"
+                    (work / 'main.dyn').write_text('''use text "heap/unicode"
+    use mem "heap/mem"
     fn main() {
      backing: [1+mem.ArenaBufferOverhead]u8
      pad := (16-(#cast(usize,&backing[0])&15))&15

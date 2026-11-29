@@ -296,14 +296,19 @@ int dyn_module_rewrite_project(const char *project_root, DynSources *sources);
 char *dyn_module_resolve_import(const DynContext *, const char *project_root, const char *current, const char *path);
 /* Owned canonical SDK path, or NULL. Does not read a project manifest. */
 char *dyn_module_resolve_sdk(const char *path);
-/* When the SDK path (std/unicode/text) is a module that moved or was
-   removed, writes "moved to 'std/unicode'" or "was removed: use std/io" and
+/* When the SDK path (heap/unicode/text) is a module that moved or was
+   removed, writes "moved to 'heap/unicode'" or "was removed: use heap/io" and
    returns true. */
 bool dyn_module_gone(const char *path, char *message, size_t capacity);
-/* An SDK path, such as "std/fmt", resolved; sets *oom when allocation fails. */
+/* An SDK path, such as "heap/fmt", resolved; sets *oom when allocation fails. */
 char *dyn_sdk_resolve(const char *path, bool *oom);
-/* Whether path is a file of the SDK's std or vendor trees. */
+/* Whether path starts with an SDK root: core/, heap/, std/ or vendor/. */
+bool dyn_sdk_path(const char *path);
+/* Whether path is a file of the SDK's core, heap, std or vendor trees. */
 bool dyn_path_in_library(const char *path);
+/* The import path (core/bytes) of a canonical path inside the SDK's
+   core, heap, std or vendor trees, pointing into path, or NULL. */
+const char *dyn_library_import_path(const char *path);
 bool dyn_cache_hit(const DynSources *sources, const DynOptions *options, const char *compiler_path, const char *output);
 uint64_t dyn_cache_file_hash(const char *compiler_path);
 bool dyn_cache_directory(char *path, size_t capacity);

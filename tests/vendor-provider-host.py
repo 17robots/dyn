@@ -74,8 +74,8 @@ for dyn, (native, fields) in LAYOUTS.items():
         C += f'printf("{dyn}.{field} %zu\\n", offsetof({native}, {field}));\n'
 C += '}\n'
 SOURCE = r'''use ts "vendor/tree_sitter"
-use "std/bytes"
-use "std/io"
+use "core/bytes"
+use "heap/io"
 extern fn grammar "tree_sitter_dyn"() ts.Language
 fn require(ok: bool) { if !ok { #panic("Tree-sitter provider contract") } }
 fn language_fails(parser: ts.Parser) bool {

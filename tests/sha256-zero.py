@@ -8,7 +8,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
-source = ['use sha "std/crypto/sha2"\nuse bytes "std/bytes"']
+source = ['use sha "core/crypto/sha2"\nuse bytes "core/bytes"']
 for length in (0, 1, 3, 55, 56, 63, 64, 65, 1000):
     data = bytes((i * 37 + 11) % 256 for i in range(length))
     text = ''.join('\\x%02x' % byte for byte in data)

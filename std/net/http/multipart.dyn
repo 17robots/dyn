@@ -1,4 +1,4 @@
-use bytes "std/bytes"
+use bytes "core/bytes"
 
 // multipart/form-data request bodies (RFC 7578). Parts borrow the request
 // body; nothing is copied or allocated. The whole body must fit the server's

@@ -1,13 +1,13 @@
-use surrounding_edit "std/text/edit"
+use surrounding_edit "heap/text/edit"
 use ordered "vendor/window/events"
 pub type OrderedEvent = ordered.Event
 pub type EventKind = ordered.Kind
-use mem "std/mem"
-use c "std/c"
-use utf8 "std/unicode/utf8"
-use io "std/io"
-use ui "std/ui"
-use box "std/ui/box"
+use mem "heap/mem"
+use c "heap/c"
+use utf8 "core/unicode/utf8"
+use io "heap/io"
+use ui "heap/ui"
+use box "heap/ui/box"
 #link("dyn_window")
 // Native bridge owns its OS allocations. Keep the owning Window on its GUI
 // thread, close renderer resources before close, and never copy a live owner.

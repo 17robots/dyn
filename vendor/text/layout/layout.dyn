@@ -1,8 +1,8 @@
-use mem "std/mem"
-use io "std/io"
-use math "std/math"
-use utf8 "std/unicode/utf8"
-use unicode "std/unicode"
+use mem "heap/mem"
+use io "heap/io"
+use math "core/math"
+use utf8 "core/unicode/utf8"
+use unicode "heap/unicode"
 use hb "vendor/harfbuzz"
 use bidi "vendor/fribidi"
 

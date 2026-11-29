@@ -1,9 +1,9 @@
-use "std/bytes"
-use "std/fmt"
+use "core/bytes"
+use "heap/fmt"
 use "std/fs"
-use "std/io"
-use "std/mem"
-use "std/path"
+use "heap/io"
+use "heap/mem"
+use "heap/path"
 use "std/process"
 
 fn main() i32 {

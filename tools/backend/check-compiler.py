@@ -27,7 +27,7 @@ def main():
         return result
     with tempfile.TemporaryDirectory(prefix='dyn-native-compiler-') as directory:
         root = Path(directory); source = root/'main.dyn'; output = root/'app'
-        source.write_text('''use "std/io"
+        source.write_text('''use "heap/io"
 counter:u64
 fn next() u64 { counter+=1
 return counter }

@@ -14,7 +14,7 @@ DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
 if platform.system() != 'Linux' or platform.machine() != 'x86_64':
     print('SKIP recursive frame bypass: requires x86-64 Linux')
     raise SystemExit(0)
-SOURCE = '''use "std/io"
+SOURCE = '''use "heap/io"
 count:u64=0
 pub fn less(n:u64) u64 { if n<2 { return n }
 return less(n-1)+less(n-2) }

@@ -264,7 +264,7 @@ pub fn fmodf(input: f32, divisor: f32) f32 {
   return #bitcast(f32, ((#bitcast(u32, x)) | sign))
 }
 
-// Device register access for std/embedded/mmio. This object is compiled apart from the
+// Device register access for core/embedded/mmio. This object is compiled apart from the
 // program, so a call here is opaque: the optimizer can neither remove, merge
 // nor reorder the access across other calls.
 pub fn dyn_mmio_load_u8(address: usize) u8 {

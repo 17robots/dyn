@@ -9,11 +9,11 @@ import tempfile
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 def literal(data): return '"'+''.join('\\x%02x'%b for b in data)+'"'
-source='''use parse "std/parse"
-use codec "std/encoding/base32"
-use mem "std/mem"
-use "std/slice"
-use bytes "std/bytes"
+source='''use parse "core/parse"
+use codec "heap/encoding/base32"
+use mem "heap/mem"
+use "core/slice"
+use bytes "core/bytes"
 fn good(raw,encoded:[]const u8) {
   backing:[2048 + mem.ArenaBufferOverhead]u8
   slice.fill(backing[..],99)
@@ -57,8 +57,8 @@ for at in range(8):
     source+=f'bad({literal(raw)},{at})\n'
 source+='}\n'
 # Input in the arena's free space is a caller bug: decode panics.
-OVERLAP='''use codec "std/encoding/base32"
-use mem "std/mem"
+OVERLAP='''use codec "heap/encoding/base32"
+use mem "heap/mem"
 fn main() {
   backing:[8 + mem.ArenaBufferOverhead]u8
   arena:=mem.arena_from_buffer(backing[..])

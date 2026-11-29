@@ -1,7 +1,7 @@
 // Port of the bounded lexer in src/parser.c. Token kinds, error messages and
 // work charging match the C parser byte for byte so the dumps can be compared.
-use "std/bytes"
-use "std/mem"
+use "core/bytes"
+use "heap/mem"
 
 const None: u32 = 0xFFFFFFFF
 const MaxDepth: u32 = 1024

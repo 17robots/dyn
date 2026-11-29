@@ -12,13 +12,13 @@
 // ---------------------------------------------------------------- Modules ---
 // A directory is a module; this file is its main.dyn. `use` binds the module
 // by its last path segment. Names are always qualified: io.println, mem.push.
-use "std/enums"
-use "std/io"
-use "std/mem"
-use "std/container/array"
-use "std/container/map"
+use "core/enums"
+use "heap/io"
+use "heap/mem"
+use "heap/container/array"
+use "heap/container/map"
 use files "std/fs"       // an import can be renamed
-use "std/panic"
+use "core/panic"
 
 // --------------------------------------------------- Constants and globals ---
 // Constants and types are PascalCase; functions, locals and fields are

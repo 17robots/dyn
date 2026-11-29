@@ -1,6 +1,6 @@
 use native_windows "std/os/windows"
-use io "std/io"
-use utf16 "std/unicode/utf16"
+use io "heap/io"
+use utf16 "core/unicode/utf16"
 #target(kernel: windows)
 
 extern fn get_mode "dyn_terminal_get_mode"(handle: rawptr, mode: *u32) i32

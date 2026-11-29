@@ -3,11 +3,11 @@
 // system zone rule. All zone data lives in the caller's arena.
 
 use time "std/time"
-use mem "std/mem"
-use bytes "std/bytes"
-use parse "std/parse"
-use io "std/io"
-use strings "std/strings"
+use mem "heap/mem"
+use bytes "core/bytes"
+use parse "core/parse"
+use io "heap/io"
+use strings "heap/strings"
 
 // One local-time type: seconds east of UTC, daylight flag and abbreviation.
 pub struct Type { offset: i32, dst: bool, abbreviation: []const u8 }

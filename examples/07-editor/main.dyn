@@ -11,13 +11,13 @@
 // Run: dyn run examples/07-editor < examples/07-editor/script.txt
 
 use "./stack"
-use "std/bufio"
-use "std/bytes"
-use "std/container/array"
-use "std/io"
-use "std/mem"
-use "std/parse"
-use "std/strings"
+use "heap/bufio"
+use "core/bytes"
+use "heap/container/array"
+use "heap/io"
+use "heap/mem"
+use "core/parse"
+use "heap/strings"
 
 struct Editor {
   lines: array.Array<[]const u8>,

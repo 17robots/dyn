@@ -2,7 +2,7 @@
 // belongs to the same module, so main.dyn and store.dyn see these names
 // without importing anything.
 
-use "std/parse"
+use "core/parse"
 
 // The first variant is the zero value, so a zero Task is an open task.
 enum State {

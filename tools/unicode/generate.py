@@ -116,6 +116,6 @@ for name,items in [('Properties',ranges),*maps.items(),('MappingValues',values),
  out.append(f'const {name}: [{len(items)}]u32 = [\n')
  for at in range(0,len(items),24): out.append('  '+', '.join(map(str,items[at:at+24]))+',\n')
  out.append(']\n')
-dest=ROOT/'std/unicode'
+dest=ROOT/'heap/unicode'
 (dest/'tables_generated.dyn').write_text(''.join(out))
 print(f'generated {len(ranges)//3} property ranges; {len(values)} mapping scalars; {len(segments)//3} segment ranges')

@@ -2,9 +2,9 @@
 // own type: a Cents never mixes with a plain i64, or with a count, by
 // accident. Converting either way takes an explicit #cast.
 
-use "std/bytes"
-use "std/fmt"
-use "std/parse"
+use "core/bytes"
+use "heap/fmt"
+use "core/parse"
 
 distinct type Cents = i64
 

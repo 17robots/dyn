@@ -27,10 +27,10 @@ def literal(data):
     return '"' + "".join(f"\\x{byte:02x}" for byte in data) + '"'
 
 
-SOURCE = r'''use tar "std/archive/tar"
-use io "std/io"
-use bytes "std/bytes"
-use parse "std/parse"
+SOURCE = r'''use tar "heap/archive/tar"
+use io "heap/io"
+use bytes "core/bytes"
+use parse "core/parse"
 fn check(ok: bool) { if !ok { #panic("tar fixture") } }
 struct Input { source: []const u8, offset: usize, fail: usize, calls: usize, native: isize }
 fn read(data: rawptr, destination: []u8) usize!io.IoErr {

@@ -411,9 +411,8 @@ bool dyn_module_target_gap(const DynContext *context, const char *directory, cha
     cached_gap = gated && !enabled;
   }
   if (!cached_gap) return false;
-  const char *shown = strstr(cached, "/std/");
-  shown = shown ? shown + 1 : cached;
-  int n = snprintf(name, capacity, "%s", shown);
+  const char *shown = dyn_library_import_path(cached);
+  int n = snprintf(name, capacity, "%s", shown ? shown : cached);
   return n > 0 && (size_t)n < capacity;
 }
 #include "prelude.inc"
@@ -638,8 +637,10 @@ void dyn_source_free(DynSource *s) {
   memset(s, 0, sizeof(*s));
 }
 
-/* SDK paths: `use "std/..."` and `use "vendor/..."` resolve against DYN_SDK, or
-   else against the directories around the running compiler. */
+/* SDK paths: `use "core/..."`, `use "heap/..."`, `use "std/..."` and
+   `use "vendor/..."` resolve against DYN_SDK, or else against the
+   directories around the running compiler: a checkout keeps them under
+   compiler/, an installed SDK under share/dyn/. */
 static bool sdk_within(const char *root, const char *path) {
   size_t n = strlen(root);
   return !strncmp(root, path, n) && (path[n] == 0 || path[n] == '/');
@@ -663,102 +664,78 @@ static char *resolve_configured_sdk(const char *path, bool *oom) {
   free(root);
   return result;
 }
-static char *resolve_std(const char *path, bool *oom) {
-  char *configured = resolve_configured_sdk(path, oom);
-  if (configured)
-    return configured;
-  char executable[4096];
-  ssize_t n = dyn_host_executable(executable, sizeof(executable) - 1);
-  if (n < 0)
-    return NULL;
-  executable[n] = 0;
-  char *slash = strrchr(executable, '/');
-  if (!slash)
-    return NULL;
-  *slash = 0;
-  char relative[4096];
-  if (snprintf(relative, sizeof(relative), "%s/../compiler/%s", executable,
-               path) < (int)sizeof(relative)) {
-    char *found = realpath(relative, NULL);
-    if (found)
-      return found;
-  }
-  if (snprintf(relative, sizeof(relative), "%s/../%s", executable, path) <
-      (int)sizeof(relative)) {
-    char *found = realpath(relative, NULL);
-    if (found)
-      return found;
-  }
-  if (snprintf(relative, sizeof(relative), "%s/../share/dyn/%s", executable,
-               path + 4) < (int)sizeof(relative))
-    return realpath(relative, NULL);
-  return NULL;
-}
-static char *resolve_vendor(const char *path, bool *oom) {
-  char *configured = resolve_configured_sdk(path, oom);
-  if (configured)
-    return configured;
-  char executable[4096];
-  ssize_t n = dyn_host_executable(executable, sizeof(executable) - 1);
-  if (n < 0)
-    return NULL;
-  executable[n] = 0;
-  char *slash = strrchr(executable, '/');
-  if (!slash)
-    return NULL;
-  *slash = 0;
-  char relative[4096];
-  if (snprintf(relative, sizeof(relative), "%s/../compiler/%s", executable,
-               path) < (int)sizeof(relative)) {
-    char *found = realpath(relative, NULL);
-    if (found)
-      return found;
-  }
-  if (snprintf(relative, sizeof(relative), "%s/../sdk/%s", executable, path) <
-      (int)sizeof(relative)) {
-    char *found = realpath(relative, NULL);
-    if (found)
-      return found;
-  }
-  if (snprintf(relative, sizeof(relative), "%s/../%s", executable, path) <
-      (int)sizeof(relative)) {
-    char *found = realpath(relative, NULL);
-    if (found)
-      return found;
-  }
-  if (snprintf(relative, sizeof(relative), "%s/../share/dyn/%s", executable,
-               path) < (int)sizeof(relative))
-    return realpath(relative, NULL);
-  return NULL;
+bool dyn_sdk_path(const char *path) {
+  static const char *const roots[] = {"core/", "heap/", "std/", "vendor/"};
+  for (size_t i = 0; path && i < sizeof(roots) / sizeof(roots[0]); ++i)
+    if (!strncmp(path, roots[i], strlen(roots[i])))
+      return true;
+  return false;
 }
 char *dyn_sdk_resolve(const char *path, bool *oom) {
-  if (!path) return NULL;
-  if (!strncmp(path, "std/", 4)) return resolve_std(path, oom);
-  if (!strncmp(path, "vendor/", 7)) return resolve_vendor(path, oom);
+  if (!dyn_sdk_path(path)) return NULL;
+  char *configured = resolve_configured_sdk(path, oom);
+  if (configured)
+    return configured;
+  char executable[4096];
+  ssize_t n = dyn_host_executable(executable, sizeof(executable) - 1);
+  if (n < 0)
+    return NULL;
+  executable[n] = 0;
+  char *slash = strrchr(executable, '/');
+  if (!slash)
+    return NULL;
+  *slash = 0;
+  static const char *const places[] = {"%s/../compiler/%s", "%s/../sdk/%s", "%s/../%s", "%s/../share/dyn/%s"};
+  for (size_t i = 0; i < sizeof(places) / sizeof(places[0]); ++i) {
+    char relative[4096];
+    if (snprintf(relative, sizeof(relative), places[i], executable, path) < (int)sizeof(relative)) {
+      char *found = realpath(relative, NULL);
+      if (found)
+        return found;
+    }
+  }
   return NULL;
 }
 char *dyn_module_resolve_sdk(const char *path) {
   bool oom = false;
   return dyn_sdk_resolve(path, &oom);
 }
-/* The SDK's std and vendor directories, found the way `use` finds them.
-   Each thread resolves them once. */
-static _Thread_local char *library_roots[2];
+/* The SDK's core, heap, std and vendor directories, found the way `use`
+   finds them. Each thread resolves them once. */
+static _Thread_local char *library_roots[4];
 static _Thread_local bool library_ready;
-bool dyn_path_in_library(const char *path) {
-  if (!path) return false;
+static void library_roots_ready(void) {
   if (!library_ready) {
-    library_roots[0] = dyn_module_resolve_sdk("std/");
-    library_roots[1] = dyn_module_resolve_sdk("vendor/");
+    library_roots[0] = dyn_module_resolve_sdk("core/");
+    library_roots[1] = dyn_module_resolve_sdk("heap/");
+    library_roots[2] = dyn_module_resolve_sdk("std/");
+    library_roots[3] = dyn_module_resolve_sdk("vendor/");
     library_ready = true;
   }
+}
+bool dyn_path_in_library(const char *path) {
+  if (!path) return false;
+  library_roots_ready();
   /* The SDK's files are always opened by the canonical path the resolver
      returns, so the path compares as it is. */
-  for (size_t i = 0; i < 2; ++i) {
+  for (size_t i = 0; i < 4; ++i) {
     const char *root = library_roots[i];
     if (!root) continue;
     size_t n = strlen(root);
     if (!strncmp(root, path, n) && path[n] == '/') return true;
   }
   return false;
+}
+const char *dyn_library_import_path(const char *path) {
+  if (!path) return NULL;
+  library_roots_ready();
+  for (size_t i = 0; i < 4; ++i) {
+    const char *root = library_roots[i];
+    if (!root) continue;
+    size_t n = strlen(root);
+    if (strncmp(root, path, n) || (path[n] != '/' && path[n] != 0)) continue;
+    const char *name = strrchr(root, '/');
+    return name ? path + (name + 1 - root) : path;
+  }
+  return NULL;
 }

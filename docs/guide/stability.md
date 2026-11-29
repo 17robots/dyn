@@ -74,7 +74,7 @@ error that names the replacement, and `dyn fix` migrates what is mechanical:
 
 | Change | Table row | `check` says | `dyn fix` |
 | --- | --- | --- | --- |
-| Module moved, or merged into one whose members keep their names | `src/removed_modules.inc`: `{"std/old", "std/new", hint}` | `module 'std/old' moved to 'std/new'` | Rewrites the `use` path. When the last segment changes it writes the old name as an alias (`use text "std/unicode"`), so the file's references are unchanged; an alias already written stays |
+| Module moved, or merged into one whose members keep their names | `src/removed_modules.inc`: `{"std/old", "std/new", hint}` | `module 'std/old' moved to 'std/new'` | Rewrites the `use` path. When the last segment changes it writes the old name as an alias (`use text "heap/unicode"`), so the file's references are unchanged; an alias already written stays |
 | Module removed or split | `{"std/old", NULL, "use std/a or std/b"}` | `module 'std/old' was removed: use std/a or std/b` | Nothing while the module is still named; its members get the rows below. Deletes the `use` once nothing names it |
 | Member moved to another module, same arguments | `src/removed_api.inc` `moved_apis`: `{"std/old", "member", "std/new", "name", true, NULL}` | `'old.member' moved to std/new: write new.name` | Rewrites `old.member` to `new.name` and adds `use "std/new"` when the file lacks it; a hint only if that name already means something else in the file |
 | Member moved, arguments differ | `{..., false, "how the call changes"}` | `'old.member' moved to std/new as new.name: how the call changes` | Nothing |

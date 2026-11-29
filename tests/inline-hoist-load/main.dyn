@@ -1,6 +1,6 @@
 // A pure-looking leaf that reads through a pointer must not run before a
 // sibling argument's call that writes the same memory.
-use "std/io"
+use "heap/io"
 
 struct Status { code: i32 }
 

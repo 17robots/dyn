@@ -11,9 +11,9 @@ import wave
 import private_display  # hides the desktop display; see tests/private_display.py
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
-source=r'''use wav "std/audio/wav"
-use io "std/io"
-use mem "std/mem"
+source=r'''use wav "heap/audio/wav"
+use io "heap/io"
+use mem "heap/mem"
 use fs "std/fs"
 fn check(ok: bool) { if !ok { #panic("WAV contract") } }
 fn encode_invalid(arena: *mem.Arena, audio: *const wav.Audio) bool {
@@ -113,9 +113,9 @@ with tempfile.TemporaryDirectory(prefix='dyn-wav-') as directory:
         assert data[58:]==struct.pack('<6f',-1,-.5,0,.25,.5,1)
         with wave.open(str(work/'extended.wav'),'rb') as extended:
             assert extended.getnchannels()==2 and extended.getsampwidth()==3
-    core = r'''use wav "std/audio/wav"
-use io "std/io"
-use mem "std/mem"
+    core = r'''use wav "heap/audio/wav"
+use io "heap/io"
+use mem "heap/mem"
 fn check(ok: bool) { if !ok { #panic("WAV portable") } }
 fn main() {
   arena := mem.arena_alloc(0)

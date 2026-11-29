@@ -1,8 +1,8 @@
 // for x, i and text cases: the forms added by the 2026-11-13 standardization.
-use "std/enums"
-use "std/io"
-use "std/mem"
-use "std/strings"
+use "core/enums"
+use "heap/io"
+use "heap/mem"
+use "heap/strings"
 
 struct Pair { a: i32, b: i32 }
 struct Player { health: i32 = 100, armor: i32 }

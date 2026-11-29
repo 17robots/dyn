@@ -1,8 +1,8 @@
 #target(pointer_bits: 64)
 
 
-use fmt "std/fmt"
-use io "std/io"
+use fmt "heap/fmt"
+use io "heap/io"
 use clock "std/time"
 
 pub const AddressFamilyIpv4: usize = 2

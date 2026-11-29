@@ -1,4 +1,4 @@
-use "std/io"
+use "heap/io"
 
 a: [65536]f64
 b: [65536]f64

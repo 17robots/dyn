@@ -27,7 +27,7 @@ def project(root, name, text):
 with tempfile.TemporaryDirectory(prefix='dyn-os-moves-') as temporary:
     # The readiness bits keep their values in std/event and are rewritten;
     # the queue calls take an event.Queue now, so they only get a hint.
-    source = ('use "std/net"\nuse "std/io"\n\nfn main() {\n'
+    source = ('use "std/net"\nuse "heap/io"\n\nfn main() {\n'
               '  queue := net.event_queue() catch { return }\n'
               '  bits := net.EventReadable | net.EventHangup\n'
               '  io.println("{} {}", queue, bits)\n}\n')
@@ -39,7 +39,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-os-moves-') as temporary:
     assert "'net.EventReadable' moved to std/event: write event.Readable" in checked.stderr, checked.stderr
     fixed = run('fix', str(events))
     assert fixed.returncode == 1 and '3 fixes applied' in fixed.stdout, (fixed.stdout, fixed.stderr)
-    assert (events / 'main.dyn').read_text() == source.replace('use "std/io"\n', 'use "std/io"\nuse "std/event"\n') \
+    assert (events / 'main.dyn').read_text() == source.replace('use "heap/io"\n', 'use "heap/io"\nuse "std/event"\n') \
         .replace('net.EventReadable', 'event.Readable').replace('net.EventHangup', 'event.Hangup')
     removed = project(temporary, 'removed', 'use "std/net"\n\nfn main() {\n  _ = net.EventEdgeTriggered\n}\n')
     assert "'net.EventEdgeTriggered' was removed: std/event is level-triggered" in run('check', str(removed)).stderr

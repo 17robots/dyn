@@ -1,5 +1,5 @@
-use io "std/io"
-use "std/c"
+use io "heap/io"
+use "heap/c"
 use "vendor/sdl3"
 #link("SDL3_ttf")
 pub type Font = rawptr

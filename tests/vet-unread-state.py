@@ -13,8 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = '''// A status-shaped type of the fixture's own is defined at the end.
 use "std/fs"
-use "std/io"
-use "std/mem"
+use "heap/io"
+use "heap/mem"
 use "std/process"
 
 struct Counts { lines: u64 }

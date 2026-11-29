@@ -1,6 +1,6 @@
 use pool "std/thread/pool"
 use sync "std/sync"
-use mem "std/mem"
+use mem "heap/mem"
 fn check(ok: bool) {
   if !ok {
     #panic("thread pool")

@@ -1,4 +1,4 @@
-use "std/io"
+use "heap/io"
 struct P { x: u64, y: u64, z: u64 }
 fn total(ps: []P, from: usize, to: usize) u64 {
   t: u64 = 0

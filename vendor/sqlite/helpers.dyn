@@ -1,4 +1,4 @@
-use "std/mem"
+use "heap/mem"
 
 // Shorter forms for the usual statement life: run a write, read a first row,
 // walk rows. Each gives the statement back ready for its next use, also when

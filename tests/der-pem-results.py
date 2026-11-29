@@ -8,13 +8,13 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 
-SOURCE = r'''use parse "std/parse"
-use der "std/crypto/der"
-use pem "std/crypto/pem"
-use x509 "std/crypto/x509"
-use mem "std/mem"
-use strings "std/strings"
-use "std/bytes"
+SOURCE = r'''use parse "core/parse"
+use der "core/crypto/der"
+use pem "heap/crypto/pem"
+use x509 "core/crypto/x509"
+use mem "heap/mem"
+use strings "heap/strings"
+use "core/bytes"
 fn check(ok: bool) { if !ok { #panic("DER/PEM result regression") } }
 enum Kind { Ok, InvalidInput, Capacity, Unsupported }
 struct Failure { kind: Kind, offset: usize }

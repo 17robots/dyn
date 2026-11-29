@@ -1,4 +1,4 @@
-use "std/io"
+use "heap/io"
 fn pick(xs: []u64, n: usize) *u64 {
   p: *u64 = nil
   for i in 0..xs.len {

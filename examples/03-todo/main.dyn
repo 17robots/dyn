@@ -10,12 +10,12 @@
 //
 // Run: dyn run examples/03-todo -- add learn Dyn
 
-use "std/container/array"
-use "std/io"
-use "std/mem"
-use "std/parse"
+use "heap/container/array"
+use "heap/io"
+use "heap/mem"
+use "core/parse"
 use "std/process"
-use "std/strings"
+use "heap/strings"
 
 fn usage() i32 {
   io.eprintln("usage: todo list | add TEXT... | done N | remove N | clear")

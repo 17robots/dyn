@@ -1,5 +1,5 @@
 // First occurrence of a byte, sixteen bytes at a time with SSE2, for
-// std/bytes.find_byte on x86-64:
+// core/bytes.find_byte on x86-64:
 //   usize dyn_find_byte(const u8 *data, usize length, u8 byte)
 // Returns the index of the first match, or length. Reads only data[0..length].
 // Registers: r10 data, r11 bytes left, rcx index, xmm1 the byte in every

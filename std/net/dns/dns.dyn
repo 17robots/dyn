@@ -1,9 +1,9 @@
-use mem "std/mem"
+use mem "heap/mem"
 use net "std/net"
-use io "std/io"
+use io "heap/io"
 use random "std/crypto/random"
 use time "std/time"
-use bytes "std/bytes"
+use bytes "core/bytes"
 
 pub struct Ipv4 { a: u8, b: u8, c: u8, d: u8 }
 pub struct Ipv6 { bytes: [16]u8 }

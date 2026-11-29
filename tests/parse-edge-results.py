@@ -6,12 +6,12 @@ import subprocess
 import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
-SOURCE = r'''use semver "std/semver"
-use url "std/net/url"
-use parse "std/parse"
-use mem "std/mem"
-use strings "std/strings"
-use "std/bytes"
+SOURCE = r'''use semver "core/semver"
+use url "heap/net/url"
+use parse "core/parse"
+use mem "heap/mem"
+use strings "heap/strings"
+use "core/bytes"
 fn semver_failure(input: []const u8) parse.ParseErr {
   _ = semver.parse(input) catch err { return err }
   #panic("semver should fail")

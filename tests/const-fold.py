@@ -8,7 +8,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "std/io"
+SOURCE = '''use "heap/io"
 const Bits: u64 = 23
 const Capacity: usize = 1 << 23
 const Negative: i64 = -64 >> 3

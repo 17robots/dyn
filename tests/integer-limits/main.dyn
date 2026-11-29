@@ -1,4 +1,4 @@
-use "std/io"
+use "heap/io"
 use "std/os/linux/sys"
 const Top: usize = #max(usize)
 fn wider(value: u32) u64 {

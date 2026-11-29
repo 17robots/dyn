@@ -139,7 +139,7 @@ the downloaded application before running it.
 Create `hello/main.dyn` in your project directory:
 
 ```dyn
-use "std/io"
+use "heap/io"
 
 fn main() {
   io.println("Hello, Dyn!")
@@ -160,7 +160,7 @@ To build an executable, use `dyn build hello --release --output hello-app`
 
 Standard streams are `io.stdin()`, `io.stdout()` and `io.stderr()` on all three
 native hosts and WASI. They borrow process handles and use caller-owned buffers.
-Use `std/bufio` for line input. Streams preserve bytes: Windows console encoding
+Use `heap/bufio` for line input. Streams preserve bytes: Windows console encoding
 follows its code page. `bufio.read_line` strips LF or CRLF and preserves lone CR.
 Preview 3 callers must rename `terminal.stdin/stdout/stderr` to their `io`
 equivalents. `std/terminal` retains Linux terminal controls and key decoding.
@@ -187,7 +187,7 @@ may be newer than the latest published preview.
 | `std/thread` / `std/net` | Thread lifecycle and TCP/UDP, IPv4/IPv6, DNS, socket options and poll work on the native targets. Epoll remains Linux-only. Winsock initializes once per process. Darwin binaries require macOS 15 or newer. DNS uses native cryptographic entropy and portable UDP truncation detection for TCP fallback. |
 | `net.Connection{}` / `net.Listener{}` | Inactive, including results from failed constructors. Successful values own their descriptors; do not copy owners. Stream adapters borrow the connection's address. Close each successful owner; writes to disconnected sockets return errors without SIGPIPE. |
 | `std/fs/watch` | Non-recursive watches use Linux inotify, Windows asynchronous directory changes or macOS FSEvents. Inactive/failed opens are safe to close. Overflow requires rebuilding and reconciling the directory snapshot; consult the platform capabilities below. |
-| `std/encoding/json` | Parsing and both string-writing APIs reject invalid UTF-8. Arena parse failures rewind allocations. Streaming writer errors can leave earlier output written; `json.finish` reports the first one. |
+| `heap/encoding/json` | Parsing and both string-writing APIs reject invalid UTF-8. Arena parse failures rewind allocations. Streaming writer errors can leave earlier output written; `json.finish` reports the first one. |
 
 File owners must not be copied; this remains a programmer obligation. A borrowed
 file must not outlive its owner, and stream adapters borrow the File's address.
@@ -408,22 +408,22 @@ both copies. Arena rewind/reset invalidates affected views. The compiler already
 uses bounded memory copies for large values; pointer arguments are not assumed
 non-aliasing merely because they are `const`.
 
-- `std/bytes/search`: reusable KMP pattern with caller-owned prefix storage.
+- `core/bytes/search`: reusable KMP pattern with caller-owned prefix storage.
   Preparation is O(needle length), each search is O(text length), with no hidden
   allocation. Both needle and table must remain alive and unchanged. Prefer it
   for repeated searches or adversarial repeated-prefix input; simple one-off
-  searches remain available in `std/bytes`.
-- `std/container/hash`: the slot count is fixed when the table is made and
+  searches remain available in `core/bytes`.
+- `heap/container/hash`: the slot count is fixed when the table is made and
   insertion never allocates, so size the slots for the expected entry count.
   Seed `hash_bytes` from `std/crypto/random` for keys from untrusted input.
 - `std/bytes/builder.reserve`: extends the last arena allocation in place when
   possible; otherwise copies live bytes to new storage. Interleaved allocations
   can therefore increase retained storage. Reacquire views after mutation.
-- `std/bufio`: large writes bypass staging copies while retaining a buffered tail.
+- `heap/bufio`: large writes bypass staging copies while retaining a buffered tail.
   Short writes, ordering, partial errors and sticky errors retain their contracts.
 - `std/testing.summarize`: caller-owned sample statistics without allocation;
-  sorts samples in place. `std/mem.arena_used` measures arena use, and
-  `std/observe` supplies optional event records.
+  sorts samples in place. `heap/mem.arena_used` measures arena use, and
+  `core/observe` supplies optional event records.
 
 Performance changes must preserve empty inputs, overlap rules, arithmetic bounds,
 allocation-failure behavior and ABI contracts. `tests/performance-contracts.py`

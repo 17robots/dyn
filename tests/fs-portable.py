@@ -25,8 +25,8 @@ DYN = str(Path(os.environ.get('DYN', ROOT / 'build' / ('dyn-release.exe' if os.n
 TARGETS = ('x86_64-linux', 'aarch64-linux', 'x86_64-macos', 'aarch64-macos', 'x86_64-windows', 'aarch64-windows')
 
 PROGRAM = r'''use fs "std/fs"
-use io "std/io"
-use mem "std/mem"
+use io "heap/io"
+use mem "heap/mem"
 use time "std/time"
 
 fn kind(err: io.IoErr) []const u8 {

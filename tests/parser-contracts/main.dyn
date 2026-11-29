@@ -1,12 +1,12 @@
-use parse "std/parse"
-use csv "std/encoding/csv"
-use xml "std/encoding/xml"
-use ini "std/encoding/ini"
-use io "std/io"
-use bytes "std/bytes"
-use json "std/encoding/json"
-use mem "std/mem"
-use utf8 "std/unicode/utf8"
+use parse "core/parse"
+use csv "heap/encoding/csv"
+use xml "heap/encoding/xml"
+use ini "heap/encoding/ini"
+use io "heap/io"
+use bytes "core/bytes"
+use json "heap/encoding/json"
+use mem "heap/mem"
+use utf8 "core/unicode/utf8"
 struct Chunk { source: []const u8, at: usize, split: usize, limit: usize }
 fn read_chunk(data: rawptr, destination: []u8) usize!io.IoErr {
   state := #cast(*Chunk, data)

@@ -10,10 +10,10 @@ import private_display  # hides the desktop display; see tests/private_display.p
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = r'''use event "std/event"
-use "std/bytes"
-use "std/io"
+use "core/bytes"
+use "heap/io"
 use net "std/net"
-use mem "std/mem"
+use mem "heap/mem"
 fn check(ok: bool) { if !ok { #panic("event readiness") } }
 fn is(err: io.IoErr, text: []const u8) bool {
   return bytes.equal(io.text(err), text)

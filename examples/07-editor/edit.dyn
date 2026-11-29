@@ -1,7 +1,7 @@
 // The document and the edits that change it. Every edit can be undone
 // because it records what it needs to put things back.
 
-use "std/container/array"
+use "heap/container/array"
 
 // An edit to one line. Delete keeps the text it removed so undo can put
 // it back; Change keeps both texts.

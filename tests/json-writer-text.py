@@ -38,7 +38,7 @@ def literal(text):
     return '"' + ''.join('\\x%02x' % b for b in text.encode()) + '"'
 
 
-source = ['use "std/encoding/json"', 'use "std/io"', '', 'fn show(text: []const u8) {', '  storage: [512]u8',
+source = ['use "heap/encoding/json"', 'use "heap/io"', '', 'fn show(text: []const u8) {', '  storage: [512]u8',
           '  out := json.writer(storage[..])', '  json.text(&out, text)', '  io.println("{}", json.finish(&out) catch "")', '}', '',
           'fn main() {']
 source += [f'  show({literal(case)})' for case in cases]

@@ -1,8 +1,8 @@
-use io "std/io"
-use surrounding_edit "std/text/edit"
+use io "heap/io"
+use surrounding_edit "heap/text/edit"
 #target(kernel: linux)
 use x11 "vendor/window/x11"
-use box "std/ui/box"
+use box "heap/ui/box"
 // Linux default currently uses X11/GLX, including XWayland. Explicit native
 // Wayland is a separate backend; availability never silently selects SDL.
 pub type Window = x11.Window

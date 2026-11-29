@@ -1,11 +1,11 @@
 // std pieces that keep web apps short: json.object_of/array_of, html.print,
 // std/net/http/session, http.assets_of, process.environment_or and one-write
 // log lines.
-use "std/encoding/json"
-use "std/html"
-use "std/io"
-use "std/log"
-use "std/mem"
+use "heap/encoding/json"
+use "heap/html"
+use "heap/io"
+use "heap/log"
+use "heap/mem"
 use "std/net/http"
 use sessions "std/net/http/session"
 use "std/process"

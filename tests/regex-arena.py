@@ -36,9 +36,9 @@ for index, (pattern, text) in enumerate(cases):
       require(mem.arena_used(arena) == before, "match allocated")
     }}
   }}''')
-source = '''use regex "std/text/regex"
-use mem "std/mem"
-use parse "std/parse"
+source = '''use regex "heap/text/regex"
+use mem "heap/mem"
+use parse "core/parse"
 fn require(ok: bool, message: []const u8) { if !ok { #panic(message) } }
 enum Kind { Ok, InvalidInput, Capacity, Unsupported }
 struct Failure { kind: Kind, offset: usize }
@@ -118,8 +118,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-regex-arena-') as temporary:
     (main / 'main.dyn').write_text(source)
     small = work / 'capacity'
     small.mkdir()
-    (small / 'main.dyn').write_text('''use mem "std/mem"
-use regex "std/text/regex"
+    (small / 'main.dyn').write_text('''use mem "heap/mem"
+use regex "heap/text/regex"
 fn main() {
   backing: [8+mem.ArenaBufferOverhead]u8
   pad := (16-(#cast(usize,&backing[0])&15))&15

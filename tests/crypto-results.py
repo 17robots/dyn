@@ -15,9 +15,9 @@ import private_display  # hides the desktop display; see tests/private_display.p
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get("DYN", ROOT / "build/dyn-release")).resolve())
 
-AEAD = r'''use "std/slice"
-use aead "std/crypto/aead"
-use mem "std/mem"
+AEAD = r'''use "core/slice"
+use aead "heap/crypto/aead"
+use mem "heap/mem"
 fn check(ok: bool) { if !ok { #panic("fixture failed") } }
 fn seal_fails(arena: *mem.Arena, kind: aead.Cipher, plaintext: []const u8, additional: []const u8, key: []const u8, nonce: []const u8) bool {
  _ = aead.seal(arena, kind, plaintext, additional, key, nonce) catch { return true }
@@ -131,9 +131,9 @@ fn main() {
 }
 '''
 
-KEYS = r'''use x "std/crypto/x25519"
-use ed "std/crypto/ed25519"
-use "std/bytes"
+KEYS = r'''use x "core/crypto/x25519"
+use ed "core/crypto/ed25519"
+use "core/bytes"
 // The written prefix of destination, or an empty slice when the call fails.
 fn x_public(destination: []u8, key: []const u8) []u8 {
   x.public_key(destination, key) catch { return destination[..0] }
@@ -340,7 +340,7 @@ with tempfile.TemporaryDirectory(prefix="dyn-crypto-results-") as temporary:
             arguments = '"hello", "", key[..], nonce[..]'
             if operation == "open":
                 arguments = '"hello", tag[..], "", key[..], nonce[..]'
-            source = ('use mem "std/mem"\nuse aead "std/crypto/aead"\n'
+            source = ('use mem "heap/mem"\nuse aead "heap/crypto/aead"\n'
                       'fn main() {\n backing: [mem.ArenaBufferOverhead+4]u8\n'
                       ' arena := mem.arena_from_buffer(backing[..])\n'
                       ' _ = mem.push_bytes(arena, arena.data.len - arena.offset - 4)\n'

@@ -83,9 +83,10 @@ with tempfile.TemporaryDirectory(prefix='dyn-ir-dump-') as temporary:
     other=execute(relocated,'--target','x86_64-linux',env=env)
     assert other.returncode==0 and other.stdout==first.stdout,other.stderr
     relocated_sdk=work/'sdk';relocated_sdk.mkdir()
-    shutil.copytree(ROOT/'std',relocated_sdk/'std')
+    for library in ('core','heap','std'):
+        shutil.copytree(ROOT/library,relocated_sdk/library)
     stdproject=work/'stdapp';stdproject.mkdir()
-    (stdproject/'main.dyn').write_text('use m "std/math"\nfn main(){ _=m.max(#cast(i32,1),#cast(i32,2)) }')
+    (stdproject/'main.dyn').write_text('use m "core/math"\nfn main(){ _=m.max(#cast(i32,1),#cast(i32,2)) }')
     sdkone=execute(stdproject,env=env)
     sdktwo=execute(stdproject,env=dict(env,DYN_SDK=str(relocated_sdk)))
     assert sdkone.returncode==sdktwo.returncode==0,(sdkone.stderr,sdktwo.stderr)

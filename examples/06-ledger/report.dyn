@@ -1,13 +1,13 @@
 // Totals by a key, sorted, as a text table.
 
-use "std/bytes"
-use "std/container/array"
-use "std/container/map"
-use "std/fmt"
-use "std/io"
-use "std/mem"
-use "std/sort"
-use "std/strings"
+use "core/bytes"
+use "heap/container/array"
+use "heap/container/map"
+use "heap/fmt"
+use "heap/io"
+use "heap/mem"
+use "core/sort"
+use "heap/strings"
 
 struct Total {
   amount: Cents,

@@ -7,8 +7,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = r'''use scanner "std/text/scanner"
-use "std/bytes"
+SOURCE = r'''use scanner "core/text/scanner"
+use "core/bytes"
 fn expect(ok: bool, message: []const u8) { if !ok { #panic(message) } }
 // The byte-at-a-time model: offset, line and column after each consumed byte.
 struct Model { source: []const u8, offset: usize, line: usize, column: usize }

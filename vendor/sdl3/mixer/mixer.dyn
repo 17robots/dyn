@@ -1,4 +1,4 @@
-use io "std/io"
+use io "heap/io"
 use "vendor/sdl3"
 #link("SDL3_mixer")
 // SDL_mixer 3.2.4. Balance init/quit after destroying mixers and audio.

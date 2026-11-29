@@ -31,10 +31,10 @@ def loaded_bytes(path):
             total += int(fields[5], 16)
     return total
 
-plain = 'use "std/io"\n\nfn main() {\n  io.println("hi")\n}\n'
-extra = ('use "std/io"\nuse "std/container/map"\nuse "std/fs"\nuse "std/process"\nuse "std/text"\nuse "std/time"\n\n'
+plain = 'use "heap/io"\n\nfn main() {\n  io.println("hi")\n}\n'
+extra = ('use "heap/io"\nuse "heap/container/map"\nuse "std/fs"\nuse "std/process"\nuse "heap/text/regex"\nuse "std/time"\n\n'
          'fn main() {\n  io.println("hi")\n}\n')
-effects = ('use "std/io"\n\ncounter: i32 = 0\ntouched: i32 = touch()\nconst unused_table: [4]i64 = [1, 2, 3, 4]\n\n'
+effects = ('use "heap/io"\n\ncounter: i32 = 0\ntouched: i32 = touch()\nconst unused_table: [4]i64 = [1, 2, 3, 4]\n\n'
            'fn touch() i32 {\n  io.println("init")\n  return 1\n}\n\nfn main() {\n  io.println("hi")\n}\n')
 with tempfile.TemporaryDirectory(prefix='dyn-unused-') as directory:
     work = Path(directory)

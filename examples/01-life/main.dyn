@@ -5,7 +5,7 @@
 //
 // Run: dyn run examples/01-life
 
-use "std/io"
+use "heap/io"
 
 // Constants built from literals adapt to the type each use needs.
 const Width := 12

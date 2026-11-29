@@ -1,0 +1,218 @@
+use mem "heap/mem"
+use parse "core/parse"
+use bytes "core/bytes"
+// Standard base64 (RFC 4648, section 4) with '=' padding. Decoding is
+// strict: padding is required, and unused bits must be zero.
+//
+// The _to functions write into caller storage, which must be at least the
+// size encoded_len or decoded_len gives and must not overlap source; a
+// shorter or overlapping destination panics. Decoding validates all of
+// source before it writes, so a failure leaves destination unchanged. The
+// arena functions push exactly that size.
+const Alphabet: []const u8 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+// A pass over the input: the size it decodes to, or failed.
+struct Result { required: usize, failed: bool }
+
+// The encoded size of source_len bytes. Panics when it overflows usize.
+pub fn encoded_len(source_len: usize) usize {
+  maximum := #max(usize)
+  if source_len > maximum - 2 || (source_len + 2) / 3 > maximum / 4 {
+    #panic("base64: size overflows")
+  }
+  return (source_len + 2) / 3 * 4
+}
+
+// Writes source in base64 at the start of destination; the encoded bytes.
+pub fn encode_to(destination: []u8, source: []const u8) []u8 {
+  required := encoded_len(source.len)
+  if destination.len < required {
+    #panic("base64: destination too small")
+  }
+  if bytes.overlaps(destination[..required], source) {
+    #panic("base64: source and destination overlap")
+  }
+  input: usize = 0
+  output: usize = 0
+  for input < source.len {
+    left := source.len - input
+    a := #cast(usize, source[input])
+    b: usize = 0
+    c: usize = 0
+    if left > 1 {
+      b = source[input + 1]
+    }
+    if left > 2 {
+      c = source[input + 2]
+    }
+    destination[output] = Alphabet[a / 4]
+    destination[output + 1] = Alphabet[(a % 4) * 16 + b / 16]
+    if left > 1 {
+      destination[output + 2] = Alphabet[(b % 16) * 4 + c / 64]
+    } else {
+      destination[output + 2] = '='
+    }
+    if left > 2 {
+      destination[output + 3] = Alphabet[c % 64]
+    } else {
+      destination[output + 3] = '='
+    }
+    input += 3
+    output += 4
+  }
+  return destination[..output]
+}
+
+fn digit_value(byte: u8) isize {
+  if byte >= 'A' && byte <= 'Z' { return (byte - 'A') }
+  if byte >= 'a' && byte <= 'z' { return #cast(isize, (byte - 'a')) + 26 }
+  if byte >= '0' && byte <= '9' { return #cast(isize, (byte - '0')) + 52 }
+  if byte == '+' { return 62 }
+  if byte == '/' { return 63 }
+  return -1
+}
+
+fn decoded_extent(source: []const u8, output: *usize) bool {
+  if source.len == 0 {
+    output.* = 0
+    return true
+  }
+  if source.len % 4 != 0 { return false }
+  padding: usize = 0
+  if source[source.len - 1] == '=' {
+    padding += 1
+  }
+  if source[source.len - 2] == '=' {
+    padding += 1
+  }
+  output.* = (source.len / 4) * 3 - padding
+  return true
+}
+
+fn decode_pass(destination: []u8, source: []const u8, write: bool, offset: *usize) Result {
+  offset.* = source.len
+  required: usize = 0
+  if !decoded_extent(source, &required) || (write && required > destination.len) {
+    return Result{ failed: true }
+  }
+  input: usize = 0
+  output: usize = 0
+  for input < source.len {
+    last := input + 4 == source.len
+    if source[input] == '=' || source[input + 1] == '=' {
+      offset.* = input
+      if source[input] != '=' {
+        offset.* += 1
+      }
+      return Result{ failed: true }
+    }
+    if !last && (source[input + 2] == '=' || source[input + 3] == '=') {
+      offset.* = input + 2
+      if source[input + 2] != '=' {
+        offset.* += 1
+      }
+      return Result{ failed: true }
+    }
+    if source[input + 2] == '=' && source[input + 3] != '=' {
+      offset.* = input + 3
+      return Result{ failed: true }
+    }
+    a := digit_value(source[input])
+    b := digit_value(source[input + 1])
+    c: isize = 0
+    d: isize = 0
+    if source[input + 2] != '=' {
+      c = digit_value(source[input + 2])
+    }
+    if source[input + 3] != '=' {
+      d = digit_value(source[input + 3])
+    }
+    if a < 0 || b < 0 || c < 0 || d < 0 {
+      offset.* = input
+      if a >= 0 {
+        offset.* = input + 1
+        if b >= 0 {
+          offset.* = input + 2
+          if c >= 0 {
+            offset.* = input + 3
+          }
+        }
+      }
+      return Result{ failed: true }
+    }
+    // Reject non-canonical encodings with non-zero unused bits.
+    if source[input + 2] == '=' && b % 16 != 0 {
+      offset.* = input + 1
+      return Result{ failed: true }
+    }
+    if source[input + 3] == '=' && source[input + 2] != '=' && c % 4 != 0 {
+      offset.* = input + 2
+      return Result{ failed: true }
+    }
+    if write {
+      destination[output] = #cast(u8, (a * 4 + b / 16))
+    }
+    output += 1
+    if source[input + 2] != '=' {
+      if write {
+        destination[output] = #cast(u8, ((b % 16) * 16 + c / 4))
+      }
+      output += 1
+    }
+    if source[input + 3] != '=' {
+      if write {
+        destination[output] = #cast(u8, ((c % 4) * 64 + d))
+      }
+      output += 1
+    }
+    input += 4
+  }
+  return Result{ required: output }
+}
+
+
+// The decoded size of source, after checking all of it. Malformed input fails
+// with Invalid at an offending byte, or at the end of a truncated group.
+pub fn decoded_len(source: []const u8) usize!parse.ParseErr {
+  empty: [0]u8
+  offset: usize = 0
+  measured := decode_pass(empty[..], source, false, &offset)
+  if measured.failed { fail parse.ParseErr.Invalid(offset) }
+  return measured.required
+}
+
+// Decodes source at the start of destination; the decoded bytes. Fails like
+// decoded_len, writing nothing.
+pub fn decode_to(destination: []u8, source: []const u8) []u8!parse.ParseErr {
+  size := try decoded_len(source)
+  if destination.len < size {
+    #panic("base64: destination too small")
+  }
+  output := destination[..size]
+  if bytes.overlaps(output, source) {
+    #panic("base64: source and destination overlap")
+  }
+  offset: usize = 0
+  _ = decode_pass(output, source, true, &offset)
+  return output
+}
+
+// Encodes source into arena. Size overflow panics.
+pub fn encode(arena: *mem.Arena, source: []const u8) []u8 {
+  return encode_to(mem.push_bytes(arena, encoded_len(source.len)), source)
+}
+
+// Decodes validated input into arena. Failures preserve the arena and source:
+// malformed input fails with Invalid at an offending byte, or at the
+// end of a truncated group. Arena exhaustion panics.
+pub fn decode(arena: *mem.Arena, source: []const u8) []u8!parse.ParseErr {
+  size := try decoded_len(source)
+  // Check borrowed backing before allocation or rewind can modify aliased input.
+  if mem.arena_overlaps_unallocated(arena, source) {
+    #panic("base64.decode: input overlaps arena output")
+  }
+  output := mem.push_bytes(arena, size)
+  offset: usize = 0
+  _ = decode_pass(output, source, true, &offset)
+  return output
+}

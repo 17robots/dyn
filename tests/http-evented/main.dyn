@@ -2,11 +2,11 @@
 // buffer limits, synchronous large flushes and idle timeouts. Prints "port N"
 // once listening on 127.0.0.1; POST /quit stops it. With argument "shared",
 // every worker owns an SO_REUSEPORT listener (evented.start_shared).
-use "std/bytes"
-use "std/fmt"
-use "std/html"
-use "std/io"
-use "std/mem"
+use "core/bytes"
+use "heap/fmt"
+use "heap/html"
+use "heap/io"
+use "heap/mem"
 use "std/net"
 use "std/net/http"
 use "std/net/http/evented"

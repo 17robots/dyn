@@ -7,9 +7,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = r'''use csv "std/encoding/csv"
-use io "std/io"
-use "std/bytes"
+SOURCE = r'''use csv "heap/encoding/csv"
+use io "heap/io"
+use "core/bytes"
 fn expect(ok: bool, message: []const u8) { if !ok { #panic(message) } }
 // Hands out at most step bytes per read.
 struct Chunks { data: []const u8, at: usize, step: usize }

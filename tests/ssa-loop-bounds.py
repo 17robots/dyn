@@ -8,7 +8,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
-FUNCTIONS = '''use "std/io"
+FUNCTIONS = '''use "heap/io"
 pub fn loop_sum(s:[]const u8) u64 {
   sum:u64=0
   for i in 0..s.len { sum=(sum+#cast(u64,s[i])) }

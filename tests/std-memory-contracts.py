@@ -7,11 +7,11 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = r'''use "std/mem"
-use "std/strings"
-use "std/bytes"
-use "std/encoding/ini"
-use list "std/container/list"
+SOURCE = r'''use "heap/mem"
+use "heap/strings"
+use "core/bytes"
+use "heap/encoding/ini"
+use list "core/container/list"
 struct Slot { free_next: *Slot, value: u64 }
 const nil_slot: Slot = Slot{}
 fn expect(ok: bool) { if !ok { #panic("std memory contract") } }

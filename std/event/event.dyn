@@ -1,6 +1,6 @@
 #target(pointer_bits: 64)
-use mem "std/mem"
-use io "std/io"
+use mem "heap/mem"
+use io "heap/io"
 use net "std/net"
 use clock "std/time"
 

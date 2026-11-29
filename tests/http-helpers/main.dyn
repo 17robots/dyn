@@ -1,10 +1,10 @@
-// Prints the results of std/net/http and std/encoding/json helpers, one per
+// Prints the results of std/net/http and heap/encoding/json helpers, one per
 // line, for tests/http-helpers.py to compare.
-use "std/encoding/json"
-use "std/io"
+use "heap/encoding/json"
+use "heap/io"
 use "std/net"
 use "std/net/http"
-use "std/parse"
+use "core/parse"
 
 // The JSON a writer finished, or "" when it failed.
 fn finished(w: *const json.Writer) []const u8 {

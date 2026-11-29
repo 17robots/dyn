@@ -1,5 +1,5 @@
 // sqlite.bind_values over every supported type, then sqlite.done; prints what a query reads back.
-use "std/io"
+use "heap/io"
 use "vendor/sqlite"
 
 // The failure of binding values sqlite cannot take.

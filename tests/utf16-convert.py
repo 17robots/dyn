@@ -8,8 +8,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn')).resolve())
 
-SOURCE = r'''use utf16 "std/unicode/utf16"
-use bytes "std/bytes"
+SOURCE = r'''use utf16 "core/unicode/utf16"
+use bytes "core/bytes"
 fn require(ok: bool, message: []const u8) { if !ok { #panic(message) } }
 fn main() i32 {
   wide: [8]u16

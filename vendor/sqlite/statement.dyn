@@ -1,4 +1,4 @@
-use "std/unicode/utf8"
+use "core/unicode/utf8"
 
 // A statement owns its provider handle. Do not copy live statements or access
 // fields directly. Database must remain open until every statement is finalized.

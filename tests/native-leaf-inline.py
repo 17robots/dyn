@@ -75,8 +75,8 @@ fn main() {
     if literal_sizes:
         assert len(literal_sizes) == 2 and literal_sizes[1] <= literal_sizes[0], literal_sizes
     (module / 'main.dyn').write_text('''
-use "std/io"
-use "std/panic"
+use "heap/io"
+use "core/panic"
 fn add(a: i8, b: i8) i8 { return a / b }
 fn report(message: []const u8) { io.println("cleanup") }
 fn main() {

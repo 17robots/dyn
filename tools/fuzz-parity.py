@@ -169,7 +169,7 @@ class Program:
         names = {f'v{i}': rng.choice(list(TYPES)) for i in range(6)}
         names['f0'] = 'f64'
         names['f1'] = 'f64'
-        self.lines += ['use "std/io"', '', 'struct State { a: u32, b: i64, c: u8 }', '',
+        self.lines += ['use "heap/io"', '', 'struct State { a: u32, b: i64, c: u8 }', '',
                        'fn if_greater(x: i64, y: i64) i64 {', '  if x > y { return x }', '  return y', '}', '',
                        'fn mix(x: i64, y: u32) i64 {', f'  return (x * 31 + #cast(i64, y)) ^ (x >> 7)', '}', '',
                        'fn adjust(state: *State, by: i64) {', '  state.b += by', '  if state.b > 1000 { state.b -= 777 }',

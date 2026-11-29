@@ -1,4 +1,4 @@
-use io "std/io"
+use io "heap/io"
 use "std/os/macos/sys"
 #target(kernel: darwin)
 struct Kevent { ident: u64, filter: i16, flags: u16, filter_flags: u32, data: i64, user: u64 }

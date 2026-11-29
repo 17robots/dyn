@@ -1,4 +1,4 @@
-use "std/io"
+use "heap/io"
 
 const Size: i64 = 3000
 const Iterations: i64 = 50

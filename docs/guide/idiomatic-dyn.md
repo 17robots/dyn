@@ -15,7 +15,7 @@ errors; importing the same module under multiple aliases within one file is a
 `dyn vet` finding.
 
 ```dyn
-use "std/io"
+use "heap/io"
 
 fn greeting(name: []const u8) {
   io.println("hello, {}", name)
@@ -47,7 +47,7 @@ distinct type UserId = u32
 ```
 
 Fixed-array lengths accept integer constants and simple nonnegative constant
-arithmetic: `[BufferCapacity]u8` or, after importing `std/mem`, `[4 * mem.KiB]u8`.
+arithmetic: `[BufferCapacity]u8` or, after importing `heap/mem`, `[4 * mem.KiB]u8`.
 They do not accept runtime lengths. See the tested
 [memory patterns](memory-patterns.md) for complete examples.
 
@@ -63,7 +63,7 @@ Dyn does not hide allocation. Start by deciding how long the value must live.
 - Foreign or OS resource: use its explicit acquire/release pair.
 
 ```dyn
-use "std/mem"
+use "heap/mem"
 
 fn do_work(scratch: *mem.Arena) {
   mark := mem.arena_mark(scratch)
@@ -189,7 +189,7 @@ A function that can fail returns `T!E`: its value, or an error `E`. `E` is
 an enum, or a union of enums (`FsErr | ParseErr`) when a function can fail in
 more than one module's way. `try` passes a failure up, running `defer` and
 `errdefer` on the way; `catch` handles it where the program knows what to do.
-`std/io`, `std/fs` and `std/process` fail with `io.IoErr`, and printing one
+`heap/io`, `std/fs` and `std/process` fail with `io.IoErr`, and printing one
 gives its meaning ("not found"). The error does not carry the path, so the
 code that catches it names what it was working on:
 
@@ -209,7 +209,7 @@ copy(arena, path, copy_path) catch err {
 
 React to one kind with `case`: `.NotFound => { ... }`, `_ => { fail err }`.
 
-Parsers and decoders (`std/encoding/*`, `std/parse`, `std/semver`, URLs and
+Parsers and decoders (`heap/encoding/*`, `core/parse`, `core/semver`, URLs and
 HTTP heads) fail with `parse.ParseErr`: `Invalid(offset)` for malformed input
 or `TooLarge(offset)` past a limit, with the byte offset where it went wrong.
 A lookup fails with `NotFound` when the value is missing and `InvalidInput`
@@ -232,7 +232,7 @@ the end of the input is not a failure. Cleanup cannot fail (`fs.close`,
 1. **Return `T!E`.** System work fails with `io.IoErr`; decoders fail with
    `parse.ParseErr` and the byte offset. A module whose failures mean
    something of their own declares an enum for them, such as `flags.ArgsErr`
-   or `text_edits.EditErr`. A core module that cannot use `std/io`, such as a
+   or `text_edits.EditErr`. A core module that cannot use `heap/io`, such as a
    crypto primitive, fails with a bare `!`.
 2. **Pass failures up with `try`.** A failure from `fs` or `json` reaches your
    caller unchanged; there is nothing to translate. Fail with your own with
@@ -280,7 +280,7 @@ for {
 }
 ```
 
-`pop` on `std/container/array` and `std/container/ring` returns the zero value
+`pop` on `heap/container/array` and `core/container/ring` returns the zero value
 when empty; check the count first where empty is possible.
 
 Ownership is independent of success: say whether a returned slice borrows the
@@ -325,12 +325,12 @@ choice, not an arbitrary collection of flags.
 
 ## Text and I/O
 
-`std/io` owns the small `Reader`/`Writer` seam, standard streams, and formatted output.
-`std/fmt` remains useful when text must first be constructed in caller-owned
+`heap/io` owns the small `Reader`/`Writer` seam, standard streams, and formatted output.
+`heap/fmt` remains useful when text must first be constructed in caller-owned
 storage. None of these require printing to be a compiler builtin or allocate implicitly.
 
 ```dyn
-use "std/io"
+use "heap/io"
 
 io.println("count: {}", count)
 try io.println_to(log_file, "count: {}", count)
@@ -355,7 +355,7 @@ for {
 `io.write` writes everything, `io.read_exact` fills its buffer or fails if the stream ends partway,
 and `io.copy` copies a reader to a writer.
 Treat partial operations and native errors as ordinary results. Do not assume text is C-compatible;
-use `std/c` helpers at explicit FFI boundaries.
+use `heap/c` helpers at explicit FFI boundaries.
 
 ## C interoperability
 
@@ -389,7 +389,7 @@ what to do with it.
 
 ```dyn
 use "std/fs"
-use "std/io"
+use "heap/io"
 
 fn save(path: []const u8) !io.IoErr {
   file := try fs.create(path)

@@ -285,7 +285,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-math-matrix-') as tmp:
     module = source/'math'
     module.mkdir(parents=True)
     for filename in ('math.dyn','float.dyn','vector.dyn','matrix.dyn'):
-        (module/filename).write_text((ROOT/'std/math'/filename).read_text())
+        (module/filename).write_text((ROOT/'core/math'/filename).read_text())
     (work/'input.c').write_text('#include <stdint.h>\nstatic const uint32_t data[] = {'+','.join(map(str,words))+'};\nuint32_t input(uint32_t i) { return data[i]; }\n')
     subprocess.run([*shlex.split(os.environ.get('CC','cc')),'-shared','-fPIC',str(work/'input.c'),'-o',str(work/'input.so')],check=True)
     (source/'main.dyn').write_text('use "math"\nextern fn input(i:u32) u32\n'+'\n'.join(functions)+'\nfn main() {\n'+'\n'.join(f'test_{i}()' for i in range(len(functions)))+'\n}\n')

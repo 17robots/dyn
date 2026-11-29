@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""std/layers.txt names the layer of every std module, and the layers hold:
-core imports only core, heap only core and heap, and every core and heap
-module checks for the bare-metal targets riscv64-none, riscv32-none and
-thumbv7em-none. Imports in files for one operating system do not count:
-bare-metal builds never compile them."""
+"""The first directory of every library module's path is its layer: core,
+heap or std. The layers hold: core imports only core, heap only core and
+heap, and every core and heap module checks for the bare-metal targets
+riscv64-none, riscv32-none and thumbv7em-none. Imports in files for one
+operating system do not count: bare-metal builds never compile them."""
 import concurrent.futures
 import os
 from pathlib import Path
@@ -16,18 +16,14 @@ TARGETS = ('riscv64-none', 'riscv32-none', 'thumbv7em-none')
 ORDER = {'core': 0, 'heap': 1, 'std': 2}
 
 layers = {}
-for number, line in enumerate((ROOT / 'std/layers.txt').read_text().splitlines(), 1):
-    if not line.strip() or line.startswith('#'):
-        continue
-    layer, module = line.split()
-    assert layer in ORDER, (number, line)
-    assert module not in layers, f'std/layers.txt lists {module} twice'
-    layers[module] = layer
-modules = sorted({path.parent.relative_to(ROOT).as_posix() for path in (ROOT / 'std').rglob('*.dyn')})
-missing = [module for module in modules if module not in layers]
-assert not missing, f'std/layers.txt is missing {missing}'
-stale = [module for module in layers if module not in modules]
-assert not stale, f'std/layers.txt lists modules that do not exist: {stale}'
+for layer in ORDER:
+    for path in (ROOT / layer).rglob('*.dyn'):
+        layers[path.parent.relative_to(ROOT).as_posix()] = layer
+groups = {}
+for module in layers:
+    groups.setdefault(module.split('/', 1)[1], []).append(module)
+twice = sorted(paths for paths in groups.values() if len(paths) > 1)
+assert not twice, f'modules with the same path in two layers: {twice}'
 
 
 def bare_metal(path):
@@ -44,10 +40,9 @@ for module, layer in layers.items():
         if not bare_metal(path):
             continue
         for use in re.findall(r'^use .*$', path.read_text(), re.M):
-            for imported in re.findall(r'"((?:std|vendor)/[^"]+)"', use):
-                if ORDER[layers.get(imported, 'std')] > ORDER[layer]:
-                    problems.append(f'{module} ({layer}) imports {imported} ({layers.get(imported, "vendor")})'
-                                    f' in {path.name}')
+            for imported in re.findall(r'"((?:core|heap|std|vendor)/[^"]+)"', use):
+                if ORDER.get(imported.split('/')[0], 2) > ORDER[layer]:
+                    problems.append(f'{module} ({layer}) imports {imported} in {path.name}')
 assert not problems, '\n'.join(problems)
 
 
@@ -58,7 +53,7 @@ def check(job):
     return module, target, result.returncode, result.stderr
 
 
-jobs = [(module, target) for module, layer in layers.items() if layer != 'std' for target in TARGETS]
+jobs = [(module, target) for module, layer in sorted(layers.items()) if layer != 'std' for target in TARGETS]
 with concurrent.futures.ThreadPoolExecutor(max(1, min(16, os.cpu_count() or 1))) as pool:
     failures = [f'{module} on {target}: {stderr.strip().splitlines()[0] if stderr.strip() else code}'
                 for module, target, code, stderr in pool.map(check, jobs) if code]

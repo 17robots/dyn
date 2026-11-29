@@ -2,10 +2,10 @@
 // comes from the caller's arena when the pool starts; submit never allocates
 // and reports a full queue instead of growing it.
 
-use mem "std/mem"
+use mem "heap/mem"
 use sync "std/sync"
 use thread "std/thread"
-use io "std/io"
+use io "heap/io"
 // One queued unit of work. Private to this module: build tasks with submit.
 struct Task { run: fn(rawptr), data: rawptr }
 

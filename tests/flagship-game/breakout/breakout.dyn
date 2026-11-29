@@ -1,8 +1,8 @@
 // Breakout core: fixed-step simulation and a software renderer. Platform
 // independent, so it also builds for wasm32-browser. Positions use 1/256 pixel
 // fixed point so every target computes the same frames.
-use "std/mem"
-use "std/container/array"
+use "heap/mem"
+use "heap/container/array"
 
 pub const Width: i32 = 160
 pub const Height: i32 = 120

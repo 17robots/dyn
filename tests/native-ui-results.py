@@ -13,11 +13,11 @@ DYN = str(Path(os.environ.get('DYN', ROOT/('build/dyn-release.exe' if sys.platfo
 SOURCE = r'''use window "vendor/window"
 use gl "vendor/opengl"
 use gpu "vendor/ui/opengl"
-use ui "std/ui"
-use "std/io"
-use software "std/ui/software"
-use errors "std/io"
-use mem "std/mem"
+use ui "heap/ui"
+use "heap/io"
+use software "heap/ui/software"
+use errors "heap/io"
+use mem "heap/mem"
 // The kinds of failure these fixtures meet; Ok when a call worked.
 enum Kind { Ok, NotFound, PermissionDenied, AlreadyExists, InvalidInput, WouldBlock, Interrupted, Unsupported, Capacity, System }
 fn kind_of(err: io.IoErr) Kind {

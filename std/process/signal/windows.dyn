@@ -1,7 +1,7 @@
 use native_windows "std/os/windows"
 #target(kernel: windows)
 
-use io "std/io"
+use io "heap/io"
 use sync "std/sync"
 
 // Console control events arrive on a thread that Windows creates. The handler

@@ -12,7 +12,7 @@ DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 with tempfile.TemporaryDirectory(prefix='dyn-owner-warnings-') as temporary:
     project = Path(temporary)
     source = project / 'main.dyn'
-    source.write_text('''use "std/mem"
+    source.write_text('''use "heap/mem"
 fn main() {
   storage: [64 + mem.ArenaBufferOverhead]u8
   original := mem.arena_from_buffer(storage[..])
@@ -23,7 +23,7 @@ fn main() {
     command = [DYN, 'check', str(project), '--no-cache', '--diagnostics', 'json']
     normal = subprocess.run(command, capture_output=True, text=True, timeout=30)
     assert normal.returncode == 1 and 'cannot copy nocopy type' in normal.stderr, normal.stderr
-    source.write_text('''use "std/mem"
+    source.write_text('''use "heap/mem"
 fn main() {
   storage: [64 + mem.ArenaBufferOverhead]u8
   original := mem.arena_from_buffer(storage[..])
@@ -35,15 +35,15 @@ fn main() {
     for removed in ('--warnings-as-errors', '--no-warnings'):
         rejected = subprocess.run([*command, removed], capture_output=True, text=True, timeout=30)
         assert rejected.returncode == 2, (removed, rejected.stderr)
-    (project / 'other.dyn').write_text('use memory "std/mem"\n')
+    (project / 'other.dyn').write_text('use memory "heap/mem"\n')
     aliases = subprocess.run([DYN, 'vet', str(project), '--no-cache'], capture_output=True, text=True, timeout=30)
     assert 'imported more than once' not in aliases.stderr, aliases.stderr
-    (project / 'other.dyn').write_text('use memory \"std/mem\"\nuse another \"std/mem\"\n')
+    (project / 'other.dyn').write_text('use memory \"heap/mem\"\nuse another \"heap/mem\"\n')
     aliases = subprocess.run([DYN, 'vet', str(project), '--no-cache'], capture_output=True, text=True, timeout=30)
     assert aliases.returncode == 1 and 'imported more than once' in aliases.stderr, aliases.stderr
     assert 'imported more than once' not in subprocess.run(command, capture_output=True, text=True, timeout=30).stderr
     (project / 'other.dyn').unlink()
-    source.write_text('''use "std/mem"
+    source.write_text('''use "heap/mem"
 fn main() {
   created := mem.arena_alloc(mem.KiB)
   pointer := mem.push<u8>(created)

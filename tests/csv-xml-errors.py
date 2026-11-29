@@ -12,11 +12,11 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get("DYN", ROOT / "build/dyn-release")).resolve()
 
-SOURCE = r'''use csv "std/encoding/csv"
-use xml "std/encoding/xml"
-use parse "std/parse"
-use io "std/io"
-use bytes "std/bytes"
+SOURCE = r'''use csv "heap/encoding/csv"
+use xml "heap/encoding/xml"
+use parse "core/parse"
+use io "heap/io"
+use bytes "core/bytes"
 struct Probe { calls: usize, code: isize, mode: usize }
 fn check(ok: bool) { if !ok { #panic("CSV/XML diagnostic contract") } }
 // A failure as a comparable kind: 0 none, 1 malformed (Invalid or

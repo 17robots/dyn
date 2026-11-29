@@ -69,7 +69,7 @@ try:
         for name, body in CASES.items():
             project = work/name
             project.mkdir()
-            (project/'main.dyn').write_text('use raw "vendor/'+name+'/raw"\nuse "std/c"\nfn main() { if !raw.verify_layout() { #panic("layout") }\n'+body+'\n}\n')
+            (project/'main.dyn').write_text('use raw "vendor/'+name+'/raw"\nuse "heap/c"\nfn main() { if !raw.verify_layout() { #panic("layout") }\n'+body+'\n}\n')
             for release in (False, True):
                 binary = project/'probe'
                 subprocess.run([DYN, 'build', str(project), '--quiet', '--no-cache', '--output', str(binary)] +

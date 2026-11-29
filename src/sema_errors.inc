@@ -230,7 +230,7 @@ static bool el_skip_race_span(const DynSource *s, DynSpan span) {
       const char *p = s->maps[i].path;
       if (!p) return false;
       if (strstr(p, "/std/sync/") || strstr(p, "/std/thread/") ||
-          strstr(p, "/std/mem/") || strstr(p, "/std/os/") ||
+          strstr(p, "/heap/mem/") || strstr(p, "/std/os/") ||
           strstr(p, "/runtime/"))
         return true;
       return false;

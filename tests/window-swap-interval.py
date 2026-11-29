@@ -8,10 +8,10 @@ import tempfile
 import private_display  # hides the desktop display; see tests/private_display.py
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
-MOCK=r'''use errors "std/io"
-use io "std/io"
-use c "std/c"
-use bytes "std/bytes"
+MOCK=r'''use errors "heap/io"
+use io "heap/io"
+use c "heap/c"
+use bytes "core/bytes"
 pub struct Window {display:rawptr,context:rawptr,handle:usize}
 context_error_display:rawptr
 context_error_seen:bool
@@ -182,8 +182,8 @@ fn main(){
 }
 '''
 NATIVE=r'''use window "vendor/window/x11"
-use errors "std/io"
-use io "std/io"
+use errors "heap/io"
+use io "heap/io"
 // The kinds of failure these fixtures meet; Ok when a call worked.
 enum Kind { Ok, NotFound, PermissionDenied, AlreadyExists, InvalidInput, WouldBlock, Interrupted, Unsupported, Capacity, System }
 fn kind_of(err: io.IoErr) Kind {

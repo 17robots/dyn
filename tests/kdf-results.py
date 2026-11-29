@@ -10,11 +10,11 @@ ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 import hashlib
 import hmac
-SOURCE=r'''use hmac "std/crypto/hmac"
-use kdf "std/crypto/kdf"
-use password "std/crypto/password"
-use chacha "std/crypto/chacha20"
-use bytes "std/bytes"
+SOURCE=r'''use hmac "core/crypto/hmac"
+use kdf "core/crypto/kdf"
+use password "core/crypto/password"
+use chacha "core/crypto/chacha20"
+use bytes "core/bytes"
 fn check(ok: bool) { if !ok { #panic("KDF contract") } }
 fn hkdf_ok(destination: []u8, salt: []const u8, material: []const u8, info: []const u8) bool {
  kdf.hkdf(destination, salt, material, info) catch { return false }

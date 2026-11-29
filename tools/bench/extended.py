@@ -59,11 +59,11 @@ case "allocate":v:=make([][]uint64,n);for r:=0;r<rounds;r++{x:=seed+uint32(r);fo
 default:panic("mode")};fmt.Println(sum)}
 '''
 DYN = r'''
-use "std/io"
-use "std/mem"
+use "heap/io"
+use "heap/mem"
 use "std/process"
-use "std/sort"
-use "std/bytes"
+use "core/sort"
+use "core/bytes"
 
 fn number(text: []const u8) usize {
   value: usize = 0

@@ -11,10 +11,10 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get('DYN', ROOT / 'build' / 'dyn-release')).resolve()
 ENV = dict(os.environ, DYN_SDK=str(ROOT))
 SOURCE = r'''
-use io "std/io"
+use io "heap/io"
 use http "std/net/http"
-use bytes "std/bytes"
-use mem "std/mem"
+use bytes "core/bytes"
+use mem "heap/mem"
 struct Feed { data: []const u8, at: usize, cut: usize, step: usize }
 fn read_feed(raw: rawptr, destination: []u8) usize!io.IoErr {
   feed := #cast(*Feed, raw)

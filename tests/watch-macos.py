@@ -12,9 +12,9 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 NATIVE = platform.system() == 'Darwin' and platform.machine() == 'arm64'
 SOURCE = r'''use watch "./watch"
-use io "std/io"
+use io "heap/io"
 use time "std/time"
-use bytes "std/bytes"
+use bytes "core/bytes"
 fn require(ok: bool, message: []const u8) { if !ok { #panic(message) } }
 fn stage(name: []const u8) { io.println("{}",name) }
 fn await_event(state: *watch.Watcher, id: i32, name: []const u8, mask: u32, renamed: bool) {

@@ -8,10 +8,10 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get("DYN", ROOT / "build/dyn-release")).resolve())
 CASES = {
     'json-format': r'''
-use json "std/encoding/json"
-use memory "std/mem"
-use fmt "std/fmt"
-use bytes "std/bytes"
+use json "heap/encoding/json"
+use memory "heap/mem"
+use fmt "heap/fmt"
+use bytes "core/bytes"
 fn expect_decimal(value:f64, precision:usize, expected:[]const u8) {
   output:[128 + memory.ArenaBufferOverhead]u8
   scratch:=memory.arena_from_buffer(output[..])
@@ -52,11 +52,11 @@ fn main() {
 }
 ''',
     'containers': r'''
-use mem "std/mem"
-use hash "std/container/hash"
-use list "std/container/list"
-use slots "std/container/slot_map"
-use fmt "std/fmt"
+use mem "heap/mem"
+use hash "heap/container/hash"
+use list "core/container/list"
+use slots "core/container/slot_map"
+use fmt "heap/fmt"
 struct Entry {
   generation: u32,
   key: []const u8,

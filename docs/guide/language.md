@@ -13,7 +13,7 @@ arguments and an arena that lives for the whole program, call `process.start()` 
 `dyn check` also accepts library modules.
 
 ```dyn
-use "std/io"
+use "heap/io"
 use "std/process"
 
 fn main() i32 {
@@ -31,8 +31,8 @@ Compiler resource contract currently limits one source file to 64 MiB, one modul
 files, one merged module to 256 MiB, and syntax nesting to 1024 levels. Exceeding a limit is a diagnostic, not an allocation
 failure or compiler crash.
 
-`use "std/terminal"` binds `terminal`; `use raw_io "std/io"` binds `raw_io`; `use io "std/io",
-files "std/fs", "std/mem"` imports several modules in one `use`. An alias always comes before its
+`use "std/terminal"` binds `terminal`; `use raw_io "heap/io"` binds `raw_io`; `use io "heap/io",
+files "std/fs", "heap/mem"` imports several modules in one `use`. An alias always comes before its
 path; `as` is invalid. Relative
 imports use `./` or `../` but cannot escape project root. Other paths resolve from project
 root; `std/` and `vendor/` resolve only inside the SDK. Third-party libraries
@@ -193,7 +193,7 @@ parameters, `Box(T)` declarations and `#instance(f, T)`.
 A string is a `[]const u8`: pointer and byte count, no trailing zero. The type does not
 guarantee UTF-8. Source files and literal text are UTF-8, but `\x` escapes can write any byte,
 and bytes read from files, sockets, or the OS arrive unchecked. Text APIs that require UTF-8
-say so and validate; check external input with `utf8.valid` from `std/unicode/utf8` before
+say so and validate; check external input with `utf8.valid` from `core/unicode/utf8` before
 treating it as text. `const` prevents writes through this view only: another `[]u8` alias of the
 same memory can still change the bytes. Character literals are untyped integer constants holding a Unicode scalar value:
 they take any expected integer type the value fits, and default to `u32`. `str` is a built-in
@@ -287,7 +287,7 @@ passing it by value, assigning it, or reading it through a pointer with `p.*`. T
 over to every struct, array or enum that contains one. Pass `&file` to borrow it. `#take(&file)`
 moves the value out and leaves `file` fresh, as a declaration without an initializer would, so the
 old name can no longer close the same handle. A function may still return a `nocopy` value it made.
-`mem.Arena`, `heap.Heap` (`std/mem/heap`), `sync.Channel<T>`, `thread.Scope` and `fiber.Fiber` are `nocopy`.
+`mem.Arena`, `heap.Heap` (`heap/mem/heap`), `sync.Channel<T>`, `thread.Scope` and `fiber.Fiber` are `nocopy`.
 
 Dyn has no general union types. Reinterpret a number's bits with `#bitcast`, and store one of
 several shapes in a payload enum. To match a C union's layout, declare a field of the largest member's
@@ -368,7 +368,7 @@ from a pointer and a length the compiler cannot verify, so a wrong count reads o
 never comparable. Fixed arrays copy by value; omitted literal elements zero-fill, including typed
 `[]`. Array/slice indexing is bounds-checked. Indexes and slice bounds accept any integer type no wider than `usize`, as in C; a negative signed value fails the bounds check like any other out-of-range index. Use `#cast` for wider types, such as `i64` on 32-bit targets. Exclusive ranges support `[..]`, `[..end]`,
 `[start..]`, and `[start..end]`, checking `start <= end <= len`. `xs.len` is the length of an array
-or slice, a `usize`. Slices are not comparable with `==`; `slice.equal<T>(a, b)` from `std/slice` and
+or slice, a `usize`. Slices are not comparable with `==`; `slice.equal<T>(a, b)` from `core/slice` and
 `bytes.equal` compare contents.
 `rawptr` has no direct indexing or slicing. Cast it explicitly to `*T`, then use
 `#slice`: `#slice(#cast(*T, memory), count)`.
@@ -448,7 +448,7 @@ site. Deferred blocks observe captured storage at execution. Deferred statements
 `return`, `break`, `continue`, declarations, and nested `defer`. `errdefer` is a `defer` that runs
 only when the function leaves by failing (see [errors](#errors)).
 
-A panic does not run defers. It runs the handler that `std/panic` installs with
+A panic does not run defers. It runs the handler that `core/panic` installs with
 `panic.set_handler(report)`, prints the message and a stack trace, and exits with status 101. The
 handler runs once, for work the operating system will not do at exit, such as restoring a
 terminal's mode, logging or flushing a crash report; it cannot resume the program. The operating
@@ -503,7 +503,7 @@ use two's-complement representation. `+`, `-`, `*`, `<<` and unary negation wrap
 in a constant expression is a compile error. Shift counts are masked to the left operand's width, so
 `x << 33` on a `u32` shifts by 1. Right shift is arithmetic for signed and logical for unsigned
 values. Bitwise operators require integers. Division and remainder by zero panic, and the signed
-minimum divided by `-1` panics. `std/math` has `add_overflows`, `sub_overflows`, `mul_overflows` and
+minimum divided by `-1` panics. `core/math` has `add_overflows`, `sub_overflows`, `mul_overflows` and
 saturating arithmetic for code that wants them.
 
 Integer arithmetic wraps in debug and release builds alike. `--check-overflow`, in either mode,
@@ -613,7 +613,7 @@ rounds halves away from zero. `#fma(x, y, z)` computes `x * y + z` with one roun
 `f64`. Each is one instruction where the target has it (`sqrt` everywhere with an FPU; the
 rounding operations on AArch64, and on x86-64 with SSE4.1; `fma` on AArch64, RISC-V and x86-64
 with FMA3) and a correctly rounded software routine elsewhere. The software comes with the
-compiler, so these need no import; `std/math` wraps them for generic code.
+compiler, so these need no import; `core/math` wraps them for generic code.
 
 `#target(key: value)` at the top of a file keeps that file only for matching targets. The keys
 are `arch`, `kernel` (`linux`, `darwin`, `windows`, `wasi`, `none`, `browser`), `family` (`unix`

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """End-to-end tests for Phase 2: <T> generics, compile-time case T, str,
-std/slice, and the std/container value types."""
+core/slice, and the std/container value types."""
 import os
 from pathlib import Path
 import subprocess
@@ -11,11 +11,11 @@ DYN_DEBUG = str(Path(os.environ.get('DYN_DEBUG', ROOT / 'build/dyn')).resolve())
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 
 PROGRAM = r'''
-use array "std/container/array"
-use map "std/container/map"
-use mem "std/mem"
-use ring "std/container/ring"
-use slice "std/slice"
+use array "heap/container/array"
+use map "heap/container/map"
+use mem "heap/mem"
+use ring "core/container/ring"
+use slice "core/slice"
 
 struct Pair<A, B> {
   first: A,
@@ -104,7 +104,7 @@ fn main() {
   if !check_bools(a < b, c > d) { #panic("cmp2") }
   if !check_bools(a < b, c > (d)) { #panic("cmp3") }
 
-  // 6. std/slice
+  // 6. core/slice
   xs: [3]i32 = [1, 2, 3]
   ys: [3]i32 = [1, 2, 3]
   zs: [3]i32 = [1, 2, 4]
@@ -191,4 +191,4 @@ with tempfile.TemporaryDirectory(prefix='dyn-phase2-') as tmp:
         assert res.returncode != 0, f'{tag}: expected failure, got success'
         assert expected in res.stderr, f'{tag}: expected {expected!r} in:\n{res.stderr}'
 
-print('PASS Phase 2 generics, compile-time case T, str, std/slice, generic containers')
+print('PASS Phase 2 generics, compile-time case T, str, core/slice, generic containers')

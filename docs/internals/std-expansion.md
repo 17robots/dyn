@@ -8,7 +8,7 @@ more, before the compatibility freeze. Each phase is its own stacked PR on top
 of `syntax-statements`. Every new module follows the std rules: caller-owned
 storage, arenas first, nil stubs on a miss, and real errors only at the edges.
 
-PNG and QOI encoders already exist (`std/image/png`, `std/image/qoi`), so they
+PNG and QOI encoders already exist (`heap/image/png`, `heap/image/qoi`), so they
 are removed from the gap list.
 
 ## Phase 1: platform parity
@@ -35,10 +35,10 @@ segmentation.
 4. Local time, time zones and calendar formatting (`std/time`).
 5. Read-only memory-mapped files (`fs.map`).
 6. Unicode grapheme, word and line segmentation (`std/unicode/segment`).
-7. Fast non-cryptographic hashes (wyhash) and CRC32 (`std/hash`).
+7. Fast non-cryptographic hashes (wyhash) and CRC32 (`core/hash`).
 8. Shortest round-trip float formatting and exact parsing (verify `fmt`).
-9. Big integers (`std/math/big`).
-10. Portable 128-bit SIMD lanes (`std/simd`).
+9. Big integers (`heap/math/big`).
+10. Portable 128-bit SIMD lanes (`core/simd`).
 11. Unix domain sockets, UDP multicast, IPv6 checks (`std/net`).
 12. Fuzzing support in `std/testing`.
 
@@ -47,7 +47,7 @@ registered regression coverage. `std/event` exposes level-triggered readiness,
 not asynchronous operation completion. Windows uses WSAPoll, with linear scans;
 IOCP requires a separate submitted-operation/buffer-lifetime API and remains
 future work. Queue timers, callbacks and GUI message pumping are not provided.
-`std/simd` uses existing O3 SSE2/NEON lowering for supported 32/64-bit integer
+`core/simd` uses existing O3 SSE2/NEON lowering for supported 32/64-bit integer
 operations and scalar fallbacks elsewhere; it does not add native vector FFI
 or hardware float SIMD. Native macOS and real Windows qualification are pending.
 
@@ -71,8 +71,8 @@ packages, including pointers, arrays, slices and function types.
 ## Phase 2: embedded helpers
 
 Move the board helpers out of `tests/bare-metal/board_*.dyn` into std beside
-`std/mmio`: `std/embedded/uart`, `std/embedded/timer` (CLINT/mtime, SysTick)
-and `std/embedded/interrupt` (mtvec/NVIC enable, disable and critical
+`std/mmio`: `core/embedded/uart`, `core/embedded/timer` (CLINT/mtime, SysTick)
+and `core/embedded/interrupt` (mtvec/NVIC enable, disable and critical
 sections). Board tests then use std.
 
 ## Phase 3: portable media and data
@@ -80,11 +80,11 @@ sections). Board tests then use std.
 Pure Dyn, no platform calls:
 
 - Fonts: TrueType parsing and an antialiased glyph rasterizer
-  (`std/font`), plus a glyph atlas packer.
+  (`heap/font`), plus a glyph atlas packer.
 - Text layout: line breaking, kerning and simple shaping for Latin text
-  (`std/text/layout`). Complex scripts stay in vendor (HarfBuzz).
+  (`heap/text/layout`). Complex scripts stay in vendor (HarfBuzz).
 - Immediate-mode UI core: widgets that emit a draw-command list
-  (`std/ui`). Rendering backends live in vendor.
+  (`heap/ui`). Rendering backends live in vendor.
 - More image codecs: BMP, TGA, PPM/PGM read and write; GIF and baseline
   JPEG decode.
 - Audio formats: WAV read and write.
@@ -92,9 +92,9 @@ Pure Dyn, no platform calls:
 
 ### GUI foundation progress (2026-10-26)
 
-The first GUI slice is implemented locally: `std/ui` emits caller-arena-owned
+The first GUI slice is implemented locally: `heap/ui` emits caller-arena-owned
 rectangle and text commands with clip snapshots, stable IDs, pointer capture,
-forward keyboard focus, buttons, checkboxes and integer sliders. `std/ui/software`
+forward keyboard focus, buttons, checkboxes and integer sliders. `heap/ui/software`
 executes those commands into caller RGBA storage using a caller-supplied bitmap
 glyph callback. This provides a complete headless rendering path without SDL or
 other native dependencies. `tests/ui-demo` produces an inspected 480x240 PNG.
@@ -124,7 +124,7 @@ and std lint pass. Real macOS and real Windows GUI execution remain unverified.
 
 ### Initial TrueType font slice (2026-10-26)
 
-`std/font` now loads single SFNT TrueType faces with cmap 4/12, horizontal metrics
+`heap/font` now loads single SFNT TrueType faces with cmap 4/12, horizontal metrics
 and short/long loca, rasterizes simple quadratic outlines without hinting, and
 packs caller-sized alpha atlases. `std/font/ui` connects direct or cached glyphs
 to the existing software renderer. The cache renders without new allocations.
@@ -179,7 +179,7 @@ real Windows execution remain separate qualification work.
 
 - `vendor/window`: native windows and input for X11, Wayland, Win32 and
   Cocoa, behind one small API.
-- Renderers for `std/ui` draw commands on OpenGL and Vulkan, both of which
+- Renderers for `heap/ui` draw commands on OpenGL and Vulkan, both of which
   already have bindings in `vendor/`.
 - New bindings where useful: WebGPU (wgpu-native), Metal, Direct3D 12,
   FreeType, HarfBuzz, GLFW, raylib and Dear ImGui (cimgui).
@@ -270,7 +270,7 @@ Final full-suite evidence is recorded in [the expansion qualification record](qu
 
 ## Surrounding-text correction follow-up
 
-Added `std/text/edit`, ordered replacement assembly, and box textbox revision
+Added `heap/text/edit`, ordered replacement assembly, and box textbox revision
 checks. Native Wayland/Cocoa snapshots carry selection, revision and change
 cause. X11 explicitly rejects this capability while retaining basic IME input.
 Windows IMM supports document feed and selected-range reconversion. Qualification covers transactional Unicode edits, stale revisions,

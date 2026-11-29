@@ -2,11 +2,11 @@
 // started first (raw and libc threads) must not take the signal. Each request
 // is logged to stderr (Config.access_log), with a warning for a handler
 // slower than Config.slow_handler_microseconds.
-use "std/bytes"
-use "std/fmt"
-use "std/io"
-use "std/log"
-use "std/mem"
+use "core/bytes"
+use "heap/fmt"
+use "heap/io"
+use "heap/log"
+use "heap/mem"
 use "std/net"
 use "std/net/http"
 use "std/net/http/evented"

@@ -11,13 +11,13 @@
 // field sections decode independently and need no encoder stream), and flow
 // control inside QUIC. Server push and WebSockets over HTTP/3 (RFC 9220) are
 // not offered; browsers use HTTP/1.1 or HTTP/2 for WebSockets.
-use bytes "std/bytes"
+use bytes "core/bytes"
 use event "std/event"
-use io "std/io"
-use mem "std/mem"
+use io "heap/io"
+use mem "heap/mem"
 use net "std/net"
 use http "std/net/http"
-use qpack "std/net/http/qpack"
+use qpack "core/net/http/qpack"
 
 pub enum QuicStatus { Ok, WouldBlock, End, Failed }
 pub struct QuicIo { count: usize, status: QuicStatus }

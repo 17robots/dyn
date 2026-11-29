@@ -1,6 +1,6 @@
 // BLAKE2b-512 over 128 MiB in 64 KiB pieces.
-use "std/crypto/blake2b"
-use "std/io"
+use "core/crypto/blake2b"
+use "heap/io"
 
 fn main() {
   data: [65536]u8

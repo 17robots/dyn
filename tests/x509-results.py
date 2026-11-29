@@ -8,7 +8,7 @@ import tempfile
 import private_display  # hides the desktop display; see tests/private_display.py
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
-SOURCE=r'''use x509 "std/crypto/x509"
+SOURCE=r'''use x509 "core/crypto/x509"
 fn check(ok: bool) { if !ok { #panic("X509 contract") } }
 fn inspect_kind(encoded: []const u8) x509.Reason {
  _ = x509.inspect(encoded) catch err { return err }

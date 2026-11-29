@@ -1,6 +1,6 @@
-use mem "std/mem"
-use "std/enums"
-use parse "std/parse"
+use mem "heap/mem"
+use "core/enums"
+use parse "core/parse"
 pub const Nanosecond: i64 = 1
 pub const Microsecond: i64 = 1000
 pub const Millisecond: i64 = 1000000

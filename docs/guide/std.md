@@ -1,8 +1,8 @@
 # Standard library
 
 Every std package is ordinary Dyn source shipped with the SDK. The source is the
-API reference: `dyn docs std/strings` prints a module's public declarations and
-their contracts, and `dyn docs std/strings --json` gives the same as JSON.
+API reference: `dyn docs heap/strings` prints a module's public declarations and
+their contracts, and `dyn docs heap/strings --json` gives the same as JSON.
 [The std index](std-index.md) lists every public declaration in one page, one line each, so a
 search for a word finds the function that does it.
 
@@ -34,12 +34,12 @@ search for a word finds the function that does it.
   Predicates return `bool`, and end of input is an ordinary result. A
   migrated lookup fails with `NotFound` when the value is missing, so an
   optional value reads as `http.request_header(request, "x-tag") catch ""`.
-- **One place for byte search.** `std/bytes` owns `equal`, `find`,
+- **One place for byte search.** `core/bytes` owns `equal`, `find`,
   `find_byte`, `find_last`, `find_last_byte`, `contains`, `starts_with` and
   `ends_with`, and the allocation-free text helpers: `trim`, `strip_prefix`,
-  ASCII classes and case, `equal_ascii_fold`. `std/parse` owns number parsing
-  (`parse`, `valid`, `parse_base`). `std/strings` holds text work that
-  allocates (split, join, format, replace), and `std/text/scanner` reads
+  ASCII classes and case, `equal_ascii_fold`. `core/parse` owns number parsing
+  (`parse`, `valid`, `parse_base`). `heap/strings` holds text work that
+  allocates (split, join, format, replace), and `core/text/scanner` reads
   lines and fields. Every `find*` returns `text.len` on a miss,
   always a safe slice bound: `text[..bytes.find(text, ",")]` is the text up to
   the first comma, or all of it.
@@ -61,17 +61,21 @@ search for a word finds the function that does it.
 
 ## Layers
 
-Every std module belongs to one of three layers, listed in `std/layers.txt`:
+The standard library has three layers, and the first part of a module's
+import path names its layer: `use "core/bytes"`, `use "heap/fmt"`,
+`use "std/fs"`.
 
 - **core**: no operating system and no memory source. Bytes, UTF-8, hashing,
-  crypto primitives, intrusive containers, `std/parse`, `std/math`.
-- **heap**: arenas from `std/mem`, plus everything built on them: formatting,
-  strings, parsers and codecs, images, `std/io` streams.
+  crypto primitives, intrusive containers, `core/parse`, `core/math`.
+- **heap**: arenas from `heap/mem`, plus everything built on them: formatting,
+  strings, parsers and codecs, images, `heap/io` streams.
 - **std**: needs an operating system: files, sockets, processes, threads,
   clocks, and the raw system bindings in `std/os`.
 
 Core and heap build for every target, bare metal included, and import only
-their own layer or lower; `tests/std-layers.py` checks both on riscv64-none,
+their own layer or lower. A group such as bytes or image can span layers:
+`core/bytes` searches and compares, and `heap/bytes/builder` grows a buffer in
+an arena. `tests/std-layers.py` checks the layers on riscv64-none,
 riscv32-none and thumbv7em-none. On bare metal, arenas come from the region
 between the program image and the stack (see [bare metal](bare-metal.md)).
 
@@ -81,64 +85,64 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 
 | Package | Purpose |
 | --- | --- |
-| `std/mem` | Arenas on OS pages, caller buffers or any block source; typed pushes, marks, reset and release |
-| `std/mem/heap` | Opt-in allocator on an arena for objects freed one at a time: size classes, no headers, not thread-safe |
-| `std/bytes` | Byte-slice operations, search, trimming, ASCII classes and case folding, and a splitter |
-| `std/bytes/builder` | Byte and UTF-8 string builder over caller storage or an arena |
-| `std/bytes/search` | Prepared KMP search |
-| `std/strings` | Split, join, format, replace, glob and string lists in an arena; byte search and trimming are in `std/bytes`, number parsing in `std/parse`, line scanning in `std/text/scanner` |
-| `std/fmt` | Formatting into a bounded caller buffer, including shortest round-trip floats |
-| `std/unicode`, `std/unicode/utf8`, `utf16` | Case folding, normalization, and grapheme, word and line segmentation; strict UTF-8 and UTF-16 |
-| `std/text/scanner` | Line, field and delimiter scanner with line and column positions |
-| `std/text/position` | Line/column positions in bytes, UTF-16 units or code points and the byte offsets they name, with LSP line breaks |
-| `std/text/fuzzy` | Allocation-free fuzzy scoring with match positions, word-prefix and case-insensitive substring matching, for pickers and palettes |
-| `std/text/diff` | Exact line diffs as insert, delete and change hunks: Myers within a caller's edit bound, memory from arenas |
-| `std/text/regex` | Thompson-NFA regular expressions compiled into an arena; reusable workspace |
-| `std/html`, `std/text/template`, `std/html/template` | HTML text escaping into bounded buffers; text templates, and HTML templates that escape text and quoted attributes |
-| `std/container/list` | Intrusive stacks, queues, doubly linked lists, trees and free lists |
-| `std/container/hash` | Intrusive chained hash tables and seeded SipHash-1-3 |
-| `std/container/chunk` | Chunk lists that grow on a shared arena without copying |
-| `std/container/slot_map` | Generation handles into caller slot arrays |
-| `std/container/array`, `map` | Growing arrays and hash maps of any element and key type on an arena |
-| `std/container/ring` | Ring buffer of any element type over caller storage |
-| `std/sort` | In-place sort and binary search for any ordered element type |
-| `std/simd` | Portable 128-bit integer and floating-point lanes; supported O3 operations use SSE2/NEON |
-| `std/math` | Scalar arithmetic, bit helpers, concrete vectors, matrices, quaternions and ranges |
-| `std/math/big` | Arena-backed arbitrary-precision integers: arithmetic, division, shifts, bases, bytes, `power_mod` and `gcd` |
-| `std/hash` | Stable non-cryptographic hashes (FNV-1a, wyhash), CRC-32 and checksums |
-| `std/rand` | Deterministic caller-owned PRNG; not for cryptography |
+| `heap/mem` | Arenas on OS pages, caller buffers or any block source; typed pushes, marks, reset and release |
+| `heap/mem/heap` | Opt-in allocator on an arena for objects freed one at a time: size classes, no headers, not thread-safe |
+| `core/bytes` | Byte-slice operations, search, trimming, ASCII classes and case folding, and a splitter |
+| `heap/bytes/builder` | Byte and UTF-8 string builder over caller storage or an arena |
+| `core/bytes/search` | Prepared KMP search |
+| `heap/strings` | Split, join, format, replace, glob and string lists in an arena; byte search and trimming are in `core/bytes`, number parsing in `core/parse`, line scanning in `core/text/scanner` |
+| `heap/fmt` | Formatting into a bounded caller buffer, including shortest round-trip floats |
+| `heap/unicode`, `core/unicode/utf8`, `utf16` | Case folding, normalization, and grapheme, word and line segmentation; strict UTF-8 and UTF-16 |
+| `core/text/scanner` | Line, field and delimiter scanner with line and column positions |
+| `core/text/position` | Line/column positions in bytes, UTF-16 units or code points and the byte offsets they name, with LSP line breaks |
+| `core/text/fuzzy` | Allocation-free fuzzy scoring with match positions, word-prefix and case-insensitive substring matching, for pickers and palettes |
+| `heap/text/diff` | Exact line diffs as insert, delete and change hunks: Myers within a caller's edit bound, memory from arenas |
+| `heap/text/regex` | Thompson-NFA regular expressions compiled into an arena; reusable workspace |
+| `heap/html`, `heap/text/template`, `heap/html/template` | HTML text escaping into bounded buffers; text templates, and HTML templates that escape text and quoted attributes |
+| `core/container/list` | Intrusive stacks, queues, doubly linked lists, trees and free lists |
+| `heap/container/hash` | Intrusive chained hash tables and seeded SipHash-1-3 |
+| `heap/container/chunk` | Chunk lists that grow on a shared arena without copying |
+| `core/container/slot_map` | Generation handles into caller slot arrays |
+| `heap/container/array`, `map` | Growing arrays and hash maps of any element and key type on an arena |
+| `core/container/ring` | Ring buffer of any element type over caller storage |
+| `core/sort` | In-place sort and binary search for any ordered element type |
+| `core/simd` | Portable 128-bit integer and floating-point lanes; supported O3 operations use SSE2/NEON |
+| `core/math` | Scalar arithmetic, bit helpers, concrete vectors, matrices, quaternions and ranges |
+| `heap/math/big` | Arena-backed arbitrary-precision integers: arithmetic, division, shifts, bases, bytes, `power_mod` and `gcd` |
+| `core/hash` | Stable non-cryptographic hashes (FNV-1a, wyhash), CRC-32 and checksums |
+| `core/rand` | Deterministic caller-owned PRNG; not for cryptography |
 
 ### Encoding and formats
 
 | Package | Purpose |
 | --- | --- |
-| `std/encoding/json` | Validation, arena-backed mutable DOM parsing, queries and writing; a Writer into caller storage |
-| `std/encoding/jsonrpc` | Content-Length message framing (LSP and DAP base protocol): headers, and an incremental decoder with header and body limits |
-| `std/encoding/json/read` | [Experimental compact read-only DOM](json-read.md), with arena-owned values and text |
-| `std/encoding/csv` | RFC 4180 field scanner, stream scanners (read-ahead, or a record at a time in caller storage) and writer |
-| `std/encoding/ini` | INI scanner and one-pass `parse` into an arena table |
-| `std/encoding/toml` | TOML 1.0 arena-owned tree, queries and normalized writing |
-| `std/encoding/xml` | XML document trees, event scanner, attributes, namespaces and writer |
-| `std/encoding/mdesk` | Metadesk-style labeled trees with tags |
-| `std/encoding/hex`, `base32`, `base64` | Codecs into caller buffers that validate before writing |
-| `std/encoding/binary` | Fixed-width endian and unsigned LEB128 encoding |
-| `std/semver` | Semantic Versioning 2.0 values |
-| `std/compress/deflate`, `gzip`, `zstd` | DEFLATE encode (zlib-level sizes) and decode, gzip members, zstd compress and decompress |
-| `std/archive/tar`, `zip` | TAR (ustar, PAX, GNU) and ZIP reading |
-| `std/image` | The decoded `Image` every codec returns, strided pixel views and RGBA color |
-| `std/image/png`, `qoi` | PNG and QOI encode and decode, with caller RGBA storage |
-| `std/image/bmp`, `tga`, `gif`, `jpeg` | BMP/TGA read-write, first-frame GIF and baseline JPEG decode |
+| `heap/encoding/json` | Validation, arena-backed mutable DOM parsing, queries and writing; a Writer into caller storage |
+| `core/encoding/jsonrpc` | Content-Length message framing (LSP and DAP base protocol): headers, and an incremental decoder with header and body limits |
+| `heap/encoding/json/read` | [Experimental compact read-only DOM](json-read.md), with arena-owned values and text |
+| `heap/encoding/csv` | RFC 4180 field scanner, stream scanners (read-ahead, or a record at a time in caller storage) and writer |
+| `heap/encoding/ini` | INI scanner and one-pass `parse` into an arena table |
+| `heap/encoding/toml` | TOML 1.0 arena-owned tree, queries and normalized writing |
+| `heap/encoding/xml` | XML document trees, event scanner, attributes, namespaces and writer |
+| `heap/encoding/mdesk` | Metadesk-style labeled trees with tags |
+| `heap/encoding/hex`, `base32`, `base64` | Codecs into caller buffers that validate before writing |
+| `core/encoding/binary` | Fixed-width endian and unsigned LEB128 encoding |
+| `core/semver` | Semantic Versioning 2.0 values |
+| `heap/compress/deflate`, `gzip`, `zstd` | DEFLATE encode (zlib-level sizes) and decode, gzip members, zstd compress and decompress |
+| `heap/archive/tar`, `zip` | TAR (ustar, PAX, GNU) and ZIP reading |
+| `core/image` | The decoded `Image` every codec returns, strided pixel views and RGBA color |
+| `heap/image/png`, `qoi` | PNG and QOI encode and decode, with caller RGBA storage |
+| `heap/image/bmp`, `tga`, `gif`, `jpeg` | BMP/TGA read-write, first-frame GIF and baseline JPEG decode |
 
 ### Operating system
 
 | Package | Purpose |
 | --- | --- |
-| `std/io` | `Reader`/`Writer` callbacks, standard streams and `print`/`println` |
-| `std/bufio` | Buffered readers and writers over caller storage |
+| `heap/io` | `Reader`/`Writer` callbacks, standard streams and `print`/`println` |
+| `heap/bufio` | Buffered readers and writers over caller storage |
 | `std/fs` | Files, directories, metadata, links, permissions, private files, atomic writes, clones, locks and read-only mappings |
 | `std/fs/capability` | File access limited to a directory descriptor |
 | `std/fs/watch` | File watching: inotify, kqueue or ReadDirectoryChangesW |
-| `std/path` | Lexical slash-separated paths |
+| `heap/path` | Lexical slash-separated paths |
 | `std/process` | Spawn, capture, process trees, nonblocking pipes, PATH lookup, shell and Windows quoting, environment and arguments |
 | `std/process/pty` | Pseudo-terminals: a child on a terminal this program reads, types into and resizes; POSIX ptys and Windows ConPTY |
 | `std/process/signal` | Interrupt, terminate and hangup signals as queued events, read with `poll` or `wait` |
@@ -152,37 +156,37 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `std/terminal` | Raw mode, terminal size, key decoding, virtual-terminal sequences on Windows, and full-screen sessions: alternate screen, bracketed paste, mouse and kitty keyboard modes, suspend to the shell and restore on a crash |
 | `std/dynlib` | Dynamic library loading (on Linux, link libc explicitly) |
 | `std/os/linux`, `macos`, `unix`, `windows`, `wasi` | Platform services, and the POSIX process start Linux and macOS share; prefer the portable packages above |
-| `std/parse` | Allocation-free number and bool parsing, and the shared failures for parsers, decoders and stream decoders |
-| `std/c` | C ABI scalar aliases and C-string helpers |
+| `core/parse` | Allocation-free number and bool parsing, and the shared failures for parsers, decoders and stream decoders |
+| `heap/c` | C ABI scalar aliases and C-string helpers |
 
 ### Networking and crypto
 
 | Package | Purpose |
 | --- | --- |
 | `std/font/system` | System and explicit-directory TrueType discovery, owned family/style metadata, weight/slant matching, defaults and cmap fallback; no fontconfig dependency |
-| `std/font` | TrueType simple/composite rasterizer and atlas packing |
-| `std/ui` | Immediate-mode buttons, checkboxes, integer sliders and arena-owned draw commands |
-| `std/ui/box` | Box-model UI: keyed boxes, semantic layout, custom rendering, animation, UTF-8 selection/editing, keyboard focus, tabs, menus, tooltips, splitters, scrolling and virtual lists |
-| `std/ui/software` | RGBA software rendering with caller-provided bitmap glyphs |
-| `std/ui/font` | TrueType glyphs for `std/ui`: software renderer fonts from a face or atlas, a layout font, and laid-out labels |
-| `std/text/layout` | Unicode line layout and Latin pair kerning |
-| `std/embedded/uart`, `timer`, `interrupt`, `mmio` | Polling UART, CLINT/SysTick, bare-metal critical sections and device register access |
-| `std/audio/wav` | PCM and IEEE floating-point WAVE decoding and encoding |
-| `std/image/pnm` | Plain/binary PPM and PGM decoding and binary encoding |
-| `std/encoding/protobuf`, `msgpack`, `cbor` | Borrowed streaming tokens and arena-owned wire encoders |
+| `heap/font` | TrueType simple/composite rasterizer and atlas packing |
+| `heap/ui` | Immediate-mode buttons, checkboxes, integer sliders and arena-owned draw commands |
+| `heap/ui/box` | Box-model UI: keyed boxes, semantic layout, custom rendering, animation, UTF-8 selection/editing, keyboard focus, tabs, menus, tooltips, splitters, scrolling and virtual lists |
+| `heap/ui/software` | RGBA software rendering with caller-provided bitmap glyphs |
+| `heap/ui/font` | TrueType glyphs for `heap/ui`: software renderer fonts from a face or atlas, a layout font, and laid-out labels |
+| `heap/text/layout` | Unicode line layout and Latin pair kerning |
+| `core/embedded/uart`, `timer`, `interrupt`, `mmio` | Polling UART, CLINT/SysTick, bare-metal critical sections and device register access |
+| `heap/audio/wav` | PCM and IEEE floating-point WAVE decoding and encoding |
+| `heap/image/pnm` | Plain/binary PPM and PGM decoding and binary encoding |
+| `heap/encoding/protobuf`, `msgpack`, `cbor` | Borrowed streaming tokens and arena-owned wire encoders |
 | `std/event` | Portable level-triggered readiness queues: epoll, kqueue and WSAPoll |
 | `std/net` | IPv4, IPv6 and Unix streams, IPv4 UDP multicast and polling; readiness queues are `std/event` |
 | `std/net/dns` | DNS queries into caller storage |
 | `std/net/http`, `http/evented`, `http/session` | HTTP/1 client, protocol core, typed router, cookies, static assets, pages, multipart, SSE and rate limits; the event-loop server (epoll/kqueue) with thread-pool jobs, streams, WebSockets, HTTP/2 and HTTP/3; and cookie sessions with a per-worker cache. See [web apps](web-apps.md) |
 | `std/net/websocket` | RFC 6455 handshake and frame codec |
-| `std/net/url` | URL parsing and component encoding |
+| `heap/net/url` | URL parsing and component encoding |
 | `std/net/tls` | Verified TLS client and server through OpenSSL; link it explicitly |
-| `std/crypto/sha2`, `blake2b`, `hmac`, `kdf`, `password` | SHA-256 and SHA-512, BLAKE2b, HMAC-SHA-256 with prepared keys, HKDF, PBKDF2 and Argon2id |
-| `std/crypto/aead`, `chacha20` | AES-256-GCM and ChaCha20-Poly1305 into an arena, chosen by `aead.Cipher`; the ChaCha20 stream cipher |
-| `std/crypto/aesgcm`, `chacha20poly1305`, `poly1305` | Native caller-storage AEAD and one-time authentication |
-| `std/crypto/x25519`, `ed25519`, `p256` | Native X25519, Ed25519 and deterministic ECDSA P-256 |
-| `std/crypto/der`, `pem`, `x509` | Borrowed DER and PEM, certificate envelopes and explicit native trust-path validation |
-| `std/crypto/core` | Constant-time comparison and the AEAD argument checks the crypto modules share |
+| `core/crypto/sha2`, `blake2b`, `hmac`, `kdf`, `password` | SHA-256 and SHA-512, BLAKE2b, HMAC-SHA-256 with prepared keys, HKDF, PBKDF2 and Argon2id |
+| `heap/crypto/aead`, `chacha20` | AES-256-GCM and ChaCha20-Poly1305 into an arena, chosen by `aead.Cipher`; the ChaCha20 stream cipher |
+| `core/crypto/aesgcm`, `chacha20poly1305`, `poly1305` | Native caller-storage AEAD and one-time authentication |
+| `core/crypto/x25519`, `ed25519`, `p256` | Native X25519, Ed25519 and deterministic ECDSA P-256 |
+| `core/crypto/der`, `pem`, `x509` | Borrowed DER and PEM, certificate envelopes and explicit native trust-path validation |
+| `core/crypto/core` | Constant-time comparison and the AEAD argument checks the crypto modules share |
 | `std/crypto/random` | OS entropy |
 
 ### Tooling
@@ -191,9 +195,9 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | --- | --- |
 | `std/testing` | Expectations, benchmarks, temporary paths, property checks with shrinking, mutation fuzzing and structured fuzz input |
 | `std/profile` | Monotonic spans recorded into caller storage |
-| `std/observe` | Optional allocation-free event log for file capabilities and application code |
-| `std/log` | Logging to an explicit writer |
-| `std/reflect` | Categories over `#typeof` metadata |
+| `core/observe` | Optional allocation-free event log for file capabilities and application code |
+| `heap/log` | Logging to an explicit writer |
+| `core/reflect` | Categories over `#typeof` metadata |
 
 ## Platforms
 
@@ -216,7 +220,7 @@ its native dependency, and each package documents its supported subset. See
 
 ## Math conventions
 
-`std/math` uses concrete `Vec2`, `Vec3`, `Vec4` (f32) and `Vec2i` (i32)
+`core/math` uses concrete `Vec2`, `Vec3`, `Vec4` (f32) and `Vec2i` (i32)
 structs. Functions use type prefixes such as `vec3_dot` and `vec3_normalize`.
 Vector multiplication is componentwise; matrix multiplication composes
 transforms. Finite vector normalization widens its intermediate arithmetic to
@@ -316,7 +320,7 @@ now (x86-64, AArch64 and RISC-V), and one thread at a time uses them.
 
 ### Portable lanes
 
-`std/simd` provides `U8x16`, `I8x16`, `U16x8`, `I16x8`, `U32x4`, `I32x4`,
+`core/simd` provides `U8x16`, `I8x16`, `U16x8`, `I16x8`, `U32x4`, `I32x4`,
 `U64x2`, `I64x2`, `F32x4` and `F64x2`. Each is a 16-byte array alias with
 ordinary element alignment and indexing. Functions use the lane type as a
 prefix, for example `u32x4_add(a, b)`, `u32x4_splat(value)`, `u32x4_load(slice)`
@@ -336,7 +340,7 @@ vector ABI types and must not be passed to C functions expecting vector types.
 
 ### Immediate-mode UI
 
-`std/ui` is a portable UI core with no window system or native library dependency.
+`heap/ui` is a portable UI core with no window system or native library dependency.
 Construct `ui.Context{ style: ui.default_style }` once, then call `begin`, submit widgets, and call `end`
 for each frame. The application supplies integer rectangle bounds and stable,
 nonzero widget IDs; IDs must be unique within a frame. `button`, `checkbox` and
@@ -365,7 +369,7 @@ starting a second frame, reading an unfinished list, or using ID zero panics in
 both debug and release. `push_clip` returns the previous clip; pass it to
 `pop_clip` to restore it. Each command snapshots its clip and color.
 
-`std/ui/software` renders this list into caller-owned straight-alpha RGBA bytes.
+`heap/ui/software` renders this list into caller-owned straight-alpha RGBA bytes.
 A surface provides width, height and byte stride; its pixel slice must contain
 all full row strides, including padding. The renderer clips to the surface and
 the command bounds and performs source-over alpha blending. A caller-provided
@@ -502,7 +506,7 @@ one child per tag, and preserves its full negative-integer range as -1-n. Tag
 semantics and duplicate-key policy belong to the caller. Neither codec promises
 a canonical serialization profile. Multiple top-level values are supported.
 
-Every image decoder returns `image.Image` (`std/image`): an `Info` with width,
+Every image decoder returns `image.Image` (`core/image`): an `Info` with width,
 height and samples per pixel, and the tightly packed pixels. PNG and PNM keep
 the file's channels; BMP, TGA, GIF, JPEG and QOI return RGBA8. `qoi.inspect`
 reads the channels a QOI file stores and whether it is sRGB.
@@ -610,7 +614,7 @@ and line layout, which remain application policy.
 
 ### Revision-checked text editing
 
-`std/text/edit` provides bounded surrounding-text snapshots, revision tokens,
+`heap/text/edit` provides bounded surrounding-text snapshots, revision tokens,
 UTF-8 byte-boundary checks and transactional caller-buffer replacements.
 `Tracker` owns up to 4096 bytes; `apply` uses caller scratch and preserves the
 destination on rejection. Native integration is documented in

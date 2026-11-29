@@ -1,0 +1,143 @@
+use io "heap/io"
+use parse "core/parse"
+use byte_ops "core/bytes"
+use "heap/mem"
+// Allocation-free INI scanner. Names and values borrow the input.
+// The first malformed line stops scanning: next fails with Invalid at
+// its offset, and the scanner remembers the line in error_line. Later calls
+// fail the same way.
+pub enum Kind { Section, Pair }
+pub struct Entry { section: []const u8, key: []const u8, value: []const u8, kind: Kind, line: usize }
+// line counts the lines read so far, so a zero Scanner{ source: text } is ready to use.
+// ended turns true when next returns no entry, at the end of the input or
+// after a failure.
+pub struct Scanner { source: []const u8, offset: usize, line: usize, section: []const u8, failed: bool, error_offset: usize, error_line: usize, ended: bool }
+
+pub fn scanner(source: []const u8) Scanner {
+  return Scanner{ source: source }
+}
+fn space(byte: u8) bool {
+  return byte == ' ' || byte == '\t'
+}
+fn trim(source: []const u8) []const u8 {
+  first: usize = 0
+  last := source.len
+  for first < last && space(source[first]) {
+    first += 1
+  }
+  for last > first && space(source[last - 1]) {
+    last -= 1
+  }
+  return source[first..last]
+}
+
+fn ended(state: *Scanner) Entry {
+  state.ended = true
+  return Entry{}
+}
+
+// A line without a section name or key: the scanner stays failed there.
+fn record(state: *Scanner, line: usize, offset: usize) parse.ParseErr {
+  if !state.failed {
+    state.failed = true
+    state.error_offset = offset
+    state.error_line = line
+  }
+  state.ended = true
+  return parse.ParseErr.Invalid(state.error_offset)
+}
+
+pub fn next(state: *Scanner) Entry!parse.ParseErr {
+  if state.failed { fail record(state, state.error_line, state.error_offset) }
+  for state.offset < state.source.len {
+    start := state.offset
+    finish := start
+    for finish < state.source.len && state.source[finish] != '\n' && state.source[finish] != '\r' {
+      finish += 1
+    }
+    state.offset = finish
+    if state.offset < state.source.len && state.source[state.offset] == '\r' {
+      state.offset += 1
+    }
+    if state.offset < state.source.len && state.source[state.offset] == '\n' {
+      state.offset += 1
+    }
+    state.line += 1
+    line_number := state.line
+    line := trim(state.source[start..finish])
+    if line.len == 0 || line[0] == ';' || line[0] == '#' { } else if line[0] == '[' {
+      section_name := line[..0]
+      if line.len >= 3 && line[line.len - 1] == ']' {
+        section_name = trim(line[1..line.len - 1])
+      }
+      if section_name.len == 0 {
+        fail record(state, line_number, start)
+      } else {
+        state.section = section_name
+        return Entry{ section: section_name, kind: Kind.Section, line: line_number }
+      }
+    } else {
+      separator := line.len
+      scan: usize = 0
+      for scan < line.len {
+        if line[scan] == '=' {
+          separator = scan
+          scan = line.len
+        } else {
+          scan += 1
+        }
+      }
+      key_name := line[..0]
+      if separator < line.len {
+        key_name = trim(line[..separator])
+      }
+      if key_name.len == 0 {
+        fail record(state, line_number, start)
+      } else {
+        pair_value := trim(line[separator + 1..])
+        return Entry{ section: state.section, key: key_name, value: pair_value, kind: Kind.Pair, line: line_number }
+      }
+    }
+  }
+  return ended(state)
+}
+
+// The value of key in section, borrowing source. An absent key fails with
+// NotFound, malformed text up to the key with InvalidInput. Read an optional
+// key with catch and a default.
+pub fn find(source: []const u8, section: []const u8, key: []const u8) []const u8!io.IoErr {
+  state := scanner(source)
+  for {
+    item := next(&state) catch { fail .InvalidInput }
+    if state.ended { break }
+    if item.kind == Kind.Pair && byte_ops.equal(item.section, section) && byte_ops.equal(item.key, key) {
+      return item.value
+    }
+  }
+  fail .NotFound
+}
+
+// A materialized entry table. Entries still borrow source bytes, including
+// section names. Any malformed line fails the whole parse with Invalid at
+// its offset.
+// Ownership: table borrows the arena; entry text separately borrows source.
+// Invalidation: arena rewind, reset or release; keep source alive and unchanged.
+// Allocation: two scans, one exact-size table allocation; no hidden scratch.
+// Failure: stops at the first syntax error before allocating; a full fixed arena panics.
+pub fn parse(arena: *mem.Arena, source: []const u8) []Entry!parse.ParseErr {
+  empty: []Entry
+  state := scanner(source)
+  count: usize = 0
+  for {
+    _ = try next(&state)
+    if state.ended { break }
+    count += 1
+  }
+  if count == 0 { return empty }
+  entries := mem.push_array<Entry>(arena, count)
+  state = scanner(source)
+  for i in 0..count {
+    entries[i] = try next(&state)
+  }
+  return entries
+}

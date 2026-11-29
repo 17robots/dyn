@@ -73,13 +73,12 @@ static void lsp_find_public_import(const char *directory, const char *import_pat
 }
 static void lsp_missing_import(const LspDocument *document, const char *symbol,
                                size_t length, LspImportChoices *choices) {
-  char *std_package = lsp_resolve_import(document, "std/io"),
-       *std_root = std_package ? lsp_directory(std_package) : NULL;
-  char *vendor_package = lsp_resolve_import(document, "vendor/sqlite"),
-       *vendor_root = vendor_package ? lsp_directory(vendor_package) : NULL;
-  if (std_root) lsp_find_public_import(std_root, "std", symbol, length, choices, 0);
-  if (vendor_root) lsp_find_public_import(vendor_root, "vendor", symbol, length, choices, 0);
-  free(std_package); free(std_root); free(vendor_package); free(vendor_root);
+  (void)document;
+  for (size_t i = 0; i < LSP_LIBRARY_COUNT; ++i) {
+    char *root = lsp_library_root(i);
+    if (root) lsp_find_public_import(root, lsp_library_names[i], symbol, length, choices, 0);
+    free(root);
+  }
 }
 static bool lsp_send_import_choices(long id, const LspImportChoices *choices,
                                     const char *uri, const char *word, size_t length,

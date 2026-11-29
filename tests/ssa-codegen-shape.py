@@ -22,7 +22,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "std/io"
+SOURCE = '''use "heap/io"
 
 fn count_down(n: i64, total: i64) i64 {
   if n == 0 {

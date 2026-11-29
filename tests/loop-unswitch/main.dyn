@@ -1,4 +1,4 @@
-use "std/io"
+use "heap/io"
 struct Slot { tid: u64, top: u64 }
 fn find(slots: []Slot, tid: u64, claim: bool, grows: *u64) *Slot {
   for true {

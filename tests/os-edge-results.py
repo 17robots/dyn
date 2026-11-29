@@ -10,8 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = '''use terminal "std/terminal"
 use cap "std/fs/capability"
-use bytes "std/bytes"
-use io "std/io"
+use bytes "core/bytes"
+use io "heap/io"
 fn require(ok: bool) { if !ok { #panic("OS edge result contract") } }
 // 1 NotFound, 2 InvalidInput, 3 another failure.
 fn read_failure(directory: *const cap.Directory, path: []const u8, output: []u8) u8 {

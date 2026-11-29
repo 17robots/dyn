@@ -7,9 +7,9 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get('DYN', ROOT / 'build' / ('dyn-release.exe' if os.name == 'nt' else 'dyn-release'))).resolve()
-SOURCE = r'''use regex "std/text/regex"
-use io "std/io"
-use memory "std/mem"
+SOURCE = r'''use regex "heap/text/regex"
+use io "heap/io"
+use memory "heap/mem"
 fn require(ok:bool,message:[]const u8){ if !ok { #panic(message) } }
 fn compile(arena:*memory.Arena,pattern:[]const u8) regex.Program {
   return regex.compile(arena,pattern) catch { #panic("compile") }

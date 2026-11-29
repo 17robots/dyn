@@ -1,11 +1,11 @@
-use io "std/io"
-use mem "std/mem"
-use base64 "std/encoding/base64"
-use bytes "std/bytes"
-use fmt "std/fmt"
+use io "heap/io"
+use mem "heap/mem"
+use base64 "heap/encoding/base64"
+use bytes "core/bytes"
+use fmt "heap/fmt"
 use http "std/net/http"
-use parse "std/parse"
-use utf8 "std/unicode/utf8"
+use parse "core/parse"
+use utf8 "core/unicode/utf8"
 
 // complete is false when input holds only part of a frame: read more.
 pub struct WebSocketFrame { payload: []const u8, opcode: u8, mask: u32, consumed: usize, final: bool, masked: bool, complete: bool }

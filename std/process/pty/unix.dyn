@@ -1,6 +1,6 @@
 #target(family: unix)
-use mem "std/mem"
-use io "std/io"
+use mem "heap/mem"
+use io "heap/io"
 use time "std/time"
 use process "std/process"
 use unix "std/os/unix"

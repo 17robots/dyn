@@ -16,7 +16,7 @@ cases = []
 for size in (0, 1, 2, 15, 16, 17, 100, 1000):
     keys = [generator.randrange(0, max(1, size // 3)) for _ in range(size)]
     cases.append(keys)
-lines = ['use "std/io"', 'use "std/sort"', '',
+lines = ['use "heap/io"', 'use "core/sort"', '',
          'struct Record { key: i32, order: i32 }',
          'fn by_key(a: Record, b: Record) bool { return a.key < b.key }', '',
          'fn check(records: []Record) {',
@@ -36,7 +36,7 @@ for index, keys in enumerate(cases):
     expected.append(''.join(f'{key}:{order} ' for order, key in ordered))
     expected.append(''.join(f'{key} ' for _, key in ordered))
 lines += ['}']
-SHORT = ('use "std/sort"\n\nfn less(a: i32, b: i32) bool {\n  return a < b\n}\n\nfn main() {\n'
+SHORT = ('use "core/sort"\n\nfn less(a: i32, b: i32) bool {\n  return a < b\n}\n\nfn main() {\n'
          '  values: [3]i32 = [3, 2, 1]\n  scratch: [2]i32\n  sort.stable_by(values[..], scratch[..], less)\n}\n')
 with tempfile.TemporaryDirectory(prefix='dyn-sort-by-') as temporary:
     work = Path(temporary)

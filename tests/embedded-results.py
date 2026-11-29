@@ -7,8 +7,8 @@ import subprocess
 import tempfile
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
-SOURCE='''use uart "std/embedded/uart"
-use timer "std/embedded/timer"
+SOURCE='''use uart "core/embedded/uart"
+use timer "core/embedded/timer"
 fn check(ok: bool) { if !ok { #panic("embedded helper") } }
 // Whether starting the timer worked.
 fn start(tick: *timer.SysTick, period: u32, interrupt: bool, clock: bool) bool {
@@ -52,7 +52,7 @@ fn main() {
   check(registers[2] == 0xffffffff && registers[3] == 0xffffffff)
 }
 '''
-PRIVILEGED='''use irq "std/embedded/interrupt"
+PRIVILEGED='''use irq "core/embedded/interrupt"
 fn main() {
   a := irq.disable()
   b := irq.disable()

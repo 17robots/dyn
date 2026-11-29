@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes std/net/http/qpack/tables.dyn: the QPACK static table (RFC 9204
+"""Writes core/net/http/qpack/tables.dyn: the QPACK static table (RFC 9204
 Appendix A), read from the RFC text. Usage: tools/gen-qpack-table.py rfc9204.txt
 (https://www.rfc-editor.org/rfc/rfc9204.txt)."""
 from pathlib import Path
@@ -56,5 +56,5 @@ out.append(array('StaticNameStart', 'u16', [s[0] for s in spans]))
 out.append(array('StaticNameLength', 'u8', [s[1] for s in spans]))
 out.append(array('StaticValueStart', 'u16', [s[2] for s in spans]))
 out.append(array('StaticValueLength', 'u8', [s[3] for s in spans]))
-(ROOT / 'std/net/http/qpack/tables.dyn').write_text('\n'.join(out))
-print('wrote std/net/http/qpack/tables.dyn: %d entries' % len(entries))
+(ROOT / 'core/net/http/qpack/tables.dyn').write_text('\n'.join(out))
+print('wrote core/net/http/qpack/tables.dyn: %d entries' % len(entries))

@@ -1,6 +1,6 @@
-use "std/bytes"
-use "std/enums"
-use "std/math"
+use "core/bytes"
+use "core/enums"
+use "core/math"
 
 enum Key { Null, Space, Shift }
 

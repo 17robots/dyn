@@ -1,8 +1,8 @@
 #target(kernel: linux)
 
-use memory "std/mem"
+use memory "heap/mem"
 use "std/os/linux/sys"
-use "std/io"
+use "heap/io"
 
 // value, or its failure when it is a negative system result.
 fn check(value: isize) isize!io.IoErr {

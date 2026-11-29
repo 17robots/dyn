@@ -101,7 +101,7 @@ def main():
             for name, body, panic in cases:
                 project = work/name
                 project.mkdir()
-                (project/'main.dyn').write_text('use "std/io"\n' + funcs +
+                (project/'main.dyn').write_text('use "heap/io"\n' + funcs +
                     'fn main() {\n' + body + '\nio.print("OK\\n") }')
                 names = [fn for fn in re.findall(r'pub fn (\w+)', funcs) if fn+'(' in body]
                 fallback = []

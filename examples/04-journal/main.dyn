@@ -15,11 +15,11 @@
 //
 // Run: dyn run examples/04-journal < examples/04-journal/commands.txt
 
-use "std/bufio"
-use "std/bytes"
-use "std/io"
-use "std/mem"
-use "std/strings"
+use "heap/bufio"
+use "core/bytes"
+use "heap/io"
+use "heap/mem"
+use "heap/strings"
 
 // Notes form a linked list, newest first. Each note and its text are pushed
 // onto the permanent arena right after mark, so rewinding the arena to mark

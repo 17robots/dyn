@@ -1,7 +1,7 @@
 // vendor/sqlite helpers: the statement cache, run, first, query/next, the
 // column readers, constraint, open_schema and transaction.
-use "std/io"
-use "std/mem"
+use "heap/io"
+use "heap/mem"
 use "std/process"
 use "vendor/sqlite"
 

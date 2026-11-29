@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes std/net/http/hpack/tables.dyn: the HPACK static table (RFC 7541
+"""Writes core/net/http/hpack/tables.dyn: the HPACK static table (RFC 7541
 Appendix A) and Huffman code (Appendix B), read from Go's vendored copy of
 golang.org/x/net/http2/hpack. Usage: tools/gen-hpack-tables.py GOROOT"""
 import re
@@ -62,5 +62,5 @@ out.append(dyn_array('DecodeSymbols', 'u16', order))
 out.append(dyn_array('FirstCode', 'u32', first_code, 8))
 out.append(dyn_array('FirstIndex', 'u16', first_index))
 out.append(dyn_array('LengthCount', 'u16', count))
-(ROOT / 'std/net/http/hpack/tables.dyn').write_text('\n'.join(out))
-print('wrote std/net/http/hpack/tables.dyn')
+(ROOT / 'core/net/http/hpack/tables.dyn').write_text('\n'.join(out))
+print('wrote core/net/http/hpack/tables.dyn')

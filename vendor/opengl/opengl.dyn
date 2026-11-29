@@ -1,5 +1,5 @@
-use "std/c"
-use "std/io"
+use "heap/c"
+use "heap/io"
 // OpenGL 3.3 core subset. No link dependency: caller supplies context loader.
 // Table belongs to that context and thread; reload for a different context.
 // Calls use native GL contracts and errors (get_error); no hidden allocations.

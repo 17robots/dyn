@@ -4,7 +4,7 @@
 // Edit values; each instance is checked as ordinary code for its T, so an
 // operation T does not support is an error at that instance.
 
-use "std/mem"
+use "heap/mem"
 
 pub struct Stack<T> {
   items: []T,       // the used front of storage

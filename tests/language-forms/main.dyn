@@ -1,9 +1,9 @@
 // Type patterns, generic struct literals, single-line
 // blocks and constants that adapt to their use.
-use "std/container/map"
-use "std/enums"
-use "std/io"
-use "std/mem"
+use "heap/container/map"
+use "core/enums"
+use "heap/io"
+use "heap/mem"
 
 struct Point { x: i32, y: i32 }
 struct Box<T> { value: T }

@@ -1,7 +1,7 @@
-use io "std/io"
-use "std/mem"
-use "std/c"
-use "std/slice"
+use io "heap/io"
+use "heap/mem"
+use "heap/c"
+use "core/slice"
 #link("dyn_miniaudio")
 // miniaudio 0.11.23. Context bytes belong to caller arena. Provider owns its
 // internal allocations/workers. Close before resetting arena; never move state.

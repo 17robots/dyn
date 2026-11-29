@@ -1,7 +1,7 @@
 // u32 arithmetic, rotates and near-rotates, and statements with several
 // calls to pure helpers, mixed with calls that have effects or can trap.
 // Debug and release must print the same lines.
-use "std/io"
+use "heap/io"
 
 counter: u32 = 0
 
