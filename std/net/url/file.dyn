@@ -1,3 +1,4 @@
+use bytes "std/bytes"
 use mem "std/mem"
 use parse "std/parse"
 
@@ -8,10 +9,6 @@ pub enum PathStyle { Posix, Windows }
 
 const UpperHex: []const u8 = "0123456789ABCDEF"
 
-fn lower(byte: u8) u8 {
-  if byte >= 'A' && byte <= 'Z' { return byte + 32 }
-  return byte
-}
 fn letter(byte: u8) bool {
   return (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z')
 }
@@ -57,7 +54,7 @@ pub fn file_uri_from_path(arena: *mem.Arena, path: []const u8, style: PathStyle)
   } else {
     unc := false
     if rest.len >= 8 && rest[0] == '\\' && rest[1] == '\\' && rest[2] == '?' && rest[3] == '\\' &&
-      lower(rest[4]) == 'u' && lower(rest[5]) == 'n' && lower(rest[6]) == 'c' && rest[7] == '\\' {
+      bytes.ascii_to_lower(rest[4]) == 'u' && bytes.ascii_to_lower(rest[5]) == 'n' && bytes.ascii_to_lower(rest[6]) == 'c' && rest[7] == '\\' {
       // "\\?\UNC\server\share" is "\\server\share".
       rest = rest[8..]
       unc = true
@@ -105,25 +102,15 @@ pub fn file_uri_from_path(arena: *mem.Arena, path: []const u8, style: PathStyle)
   return space[..at]
 }
 
-// Decodes the %XX escapes of source into destination at *used; offset is
-// where source starts in the URI, for failures.
+// Decodes the %XX escapes of source into destination at *used, which has
+// room for them; offset is where source starts in the URI, for failures. An
+// escaped NUL (%00) fails: a path cannot hold one. Escapes before it are
+// checked first, so the failure is at the first bad byte.
 fn unescape(destination: []u8, used: *usize, source: []const u8, offset: usize) !parse.ParseErr {
-  i: usize = 0
-  for i < source.len {
-    byte := source[i]
-    if byte == '%' {
-      if source.len - i < 3 || hex_value(source[i + 1]) < 0 || hex_value(source[i + 2]) < 0 {
-        fail parse.ParseErr.Invalid(offset + i)
-      }
-      byte = #cast(u8, hex_value(source[i + 1]) * 16 + hex_value(source[i + 2]))
-      if byte == 0 { fail parse.ParseErr.Invalid(offset + i) }
-      i += 3
-    } else {
-      i += 1
-    }
-    destination[used.*] = byte
-    used.* += 1
-  }
+  nul := bytes.find(source, "%00")
+  decoded := percent_decode_to(destination[used.*..], source[..nul], false) catch err { fail parse.shifted(err, offset) }
+  used.* += decoded.len
+  if nul < source.len { fail parse.ParseErr.Invalid(offset + nul) }
 }
 
 // The path a file URI names, in arena: the inverse of file_uri_from_path.
@@ -137,7 +124,7 @@ fn unescape(destination: []u8, used: *usize, source: []const u8, offset: usize) 
 // under Posix, or a path with no drive and no host under Windows. Nothing is
 // pushed on failure.
 pub fn path_from_file_uri(arena: *mem.Arena, uri: []const u8, style: PathStyle) []u8!parse.ParseErr {
-  if uri.len < 5 || lower(uri[0]) != 'f' || lower(uri[1]) != 'i' || lower(uri[2]) != 'l' || lower(uri[3]) != 'e' || uri[4] != ':' {
+  if uri.len < 5 || bytes.ascii_to_lower(uri[0]) != 'f' || bytes.ascii_to_lower(uri[1]) != 'i' || bytes.ascii_to_lower(uri[2]) != 'l' || bytes.ascii_to_lower(uri[3]) != 'e' || uri[4] != ':' {
     fail parse.ParseErr.Invalid(0)
   }
   at: usize = 5
@@ -157,8 +144,8 @@ pub fn path_from_file_uri(arena: *mem.Arena, uri: []const u8, style: PathStyle) 
   }
   if at == uri.len || uri[at] != '/' { fail parse.ParseErr.Invalid(at) }
   host := uri[host_start..host_end]
-  if host.len == 9 && lower(host[0]) == 'l' && lower(host[1]) == 'o' && lower(host[2]) == 'c' && lower(host[3]) == 'a' &&
-    lower(host[4]) == 'l' && lower(host[5]) == 'h' && lower(host[6]) == 'o' && lower(host[7]) == 's' && lower(host[8]) == 't' {
+  if host.len == 9 && bytes.ascii_to_lower(host[0]) == 'l' && bytes.ascii_to_lower(host[1]) == 'o' && bytes.ascii_to_lower(host[2]) == 'c' && bytes.ascii_to_lower(host[3]) == 'a' &&
+    bytes.ascii_to_lower(host[4]) == 'l' && bytes.ascii_to_lower(host[5]) == 'h' && bytes.ascii_to_lower(host[6]) == 'o' && bytes.ascii_to_lower(host[7]) == 's' && bytes.ascii_to_lower(host[8]) == 't' {
     host = host[..0]
   }
   if host.len > 0 && style == PathStyle.Posix { fail parse.ParseErr.Unsupported(host_start) }

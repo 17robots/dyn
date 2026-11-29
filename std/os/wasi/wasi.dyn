@@ -1,7 +1,10 @@
 #target(kernel: wasi)
-use wasi_raw "std/os/wasi/raw"
 use io "std/io"
 use mem "std/mem"
+// The runtime's read and write: the WASI errno, 0 on success, with the count
+// in received or written. Prefer read and write, which take slices.
+pub extern fn read_raw "dyn_wasi_read"(fd: u32, data: rawptr, length: usize, received: *usize) u32
+pub extern fn write_raw "dyn_wasi_write"(fd: u32, data: rawptr, length: usize, written: *usize) u32
 pub extern fn close "dyn_wasi_close"(fd: u32) u32
 extern fn native_sizes "dyn_wasi_args_sizes"(count: *usize, bytes: *usize) u32
 extern fn native_args "dyn_wasi_args"(pointers: rawptr, bytes: rawptr) u32
@@ -17,7 +20,7 @@ fn wasi_failed(error: u32) io.IoErr {
 pub fn write(fd: u32, bytes: []const u8) usize!io.IoErr {
   if bytes.len == 0 { return 0 }
   count: usize = 0
-  error := wasi_raw.write(fd, #cast(rawptr, &bytes[0]), bytes.len, &count)
+  error := write_raw(fd, #cast(rawptr, &bytes[0]), bytes.len, &count)
   if error != 0 { fail wasi_failed(error) }
   return count
 }
@@ -25,7 +28,7 @@ pub fn write(fd: u32, bytes: []const u8) usize!io.IoErr {
 pub fn read(fd: u32, bytes: []u8) usize!io.IoErr {
   if bytes.len == 0 { return 0 }
   count: usize = 0
-  error := wasi_raw.read(fd, &bytes[0], bytes.len, &count)
+  error := read_raw(fd, &bytes[0], bytes.len, &count)
   if error != 0 { fail wasi_failed(error) }
   return count
 }

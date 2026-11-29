@@ -12,6 +12,144 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## Unreleased
+
+Nothing to migrate; every change below is additive or internal.
+
+- Fix: `std/image/png` `encode` wrote every image uncompressed. It now picks a
+  filter per row, as libpng does, and compresses with `std/compress/deflate` at
+  the default level: a 1280x800 UI screenshot goes from 4.1 MB to 13 KB, a
+  1591x1080 photo from 5.2 MB to 1.9 MB. The deflate workspace (about 330 KiB)
+  comes from the arena and is given back; an arena without room for it still
+  gets the old stored PNG. New `png.encode_level` takes the level: 0 stores, 1
+  is faster than the old stored writer, 9 is smallest.
+- `std/compress/deflate` decodes through a 9-bit lookup table instead of
+  scanning every code for every bit: 8x faster streaming gzip, 12x faster
+  `gunzip`, and 15x faster PNG decoding of a real photo. CRC-32 for gzip and PNG
+  uses `std/hash`'s table instead of a bit loop.
+- `std/hash`: `adler32` and `adler32_update`.
+- `std/image`: `Info`, `Image` and `pixel_bytes`, shared by the codecs.
+  `png.Image`, `bmp.Image`, `gif.Image`, `jpeg.Image`, `pnm.Image` and
+  `tga.Image` (and their `Info`) are now the same type, `image.Image`; QOI keeps
+  its own, for `srgb`.
+- `std/font`: `table` and `Table`, the SFNT table directory lookup that
+  `std/font/system` now uses too.
+- `std/ui`: `outline`, the one-pixel frame `std/ui/box` borders use. A box of
+  zero width or height no longer draws border lines.
+- Fix: `std/simd` integer `add` and `mul` wrap per lane under `--check-overflow`,
+  as documented; they panicked on overflow before. The lane operations are
+  now written once as generics, and every typed function keeps its name and
+  its SSE2/NEON lowering at O3.
+- `std/crypto/exchange`: `x25519` and `x25519_public` accept a destination
+  that overlaps their inputs, including in place, as `std/crypto/x25519`
+  always did; they rejected any overlap before.
+- `std/crypto/kdf`: `hkdf_expand` hashes the key into its HMAC pads once
+  (outputs of 64 bytes or more are 20 to 33% faster) and no longer uses
+  `scratch`, which may now be empty. The parameter stays.
+- `std/container/map`: `upsert` is about 20% faster on integer keys.
+- New: `std/container/ring` has `Queue<T>`, a ring of any element type over
+  caller storage (`queue`, `queue_push`, `queue_pop`, `queue_length`), next to
+  the byte `Ring`.
+- `std/collections` arrays and lookups run through `std/container/array` and
+  `std/container/map`; its API is unchanged. A key type `col.map` cannot hash
+  now reports the `map.init` message.
+- OS randomness lives in `std/crypto/random`; `std/crypto/core.secure_random`
+  still works and forwards to it. `std/mmio` functions are `pub extern`
+  declarations of the same names and signatures.
+- New: `std/os/unix`, the one POSIX fork and exec behind `std/os/linux`
+  `spawn`, `std/process` and `std/process/pty` on Linux and macOS, with `wait`,
+  the wait-status readers, `send_signal`, `close_descriptor` and
+  `duplicate_above`. `std/os/linux`'s `spawn_environment`, `wait`, `exited`,
+  `exit_status`, `signaled`, `termination_signal`, `send_signal` and
+  `close_descriptor` forward to it. Prefer `std/process`.
+- New: `utf16.from_utf8(destination, source)` (NUL-terminated, for Windows
+  wide strings) and `utf16.to_utf8(destination, source)`; both return 0 on
+  failure. `std/fs`, `std/fs/watch`, `std/process`, `std/process/pty` and
+  `std/time/zone` use them on Windows.
+- New: `process.check_spawn(arena, path, arguments, environment, directory)`,
+  the input check `process.spawn` and `pty.spawn` share, and on Windows
+  `process.windows_environment_block(arena, environment)`, the sorted block
+  `spawn` passes to `CreateProcessW`.
+- New: `environment_get` in `std/os/macos` and `std/os/windows`, matching
+  `std/os/linux`'s; `os/macos` `errno` and `process_id`; `os/windows`
+  `StartupInformation`, `ProcessInformation`, `job_kill_on_close` and the
+  process, pipe and Job Object imports `std/process`, `std/process/pty` and
+  `std/terminal` share; `os/linux` `block_quit_signals`, `restore_signals`,
+  `stack_map` and `stack_unmap`; `os/wasi` `read_raw` and `write_raw`
+  (`std/os/wasi/raw` forwards to them).
+- `std/thread/posix` builds on macOS, where its threads are `std/thread`'s
+  pthreads, so `posix.spawner()` users (`evented.serve` with C libraries) build
+  there. `std/testing`'s temporary paths work on macOS too.
+- `process.spawn` now rejects inputs in the arena's free space with
+  InvalidInput, as `capture` and `pty.spawn` already did: spawn's own
+  allocations would overwrite them.
+- Fix: on Windows, `process.spawn` with an environment entry, path or
+  directory that is not UTF-8 fails with InvalidInput instead of Capacity;
+  `pty.spawn` likewise for the path and directory.
+- Fix: `std/fs/watch` on Windows reported its failures through Linux error
+  codes; it now fails with the portable kinds directly (same kinds as before).
+- `std/fs/watch`'s event bits and `Event` are declared once for every
+  platform; `std/fs`, `std/io`, `std/terminal`, `std/dynlib` and
+  `std/time/zone` share their Linux and macOS code; the Windows runtime
+  replaces 57 per-module import stubs with 21 shared `dyn_win_*` ones.
+- `log.write` with a level below the logger's minimum returns about 6% sooner
+  (ordinal comparison); mutexes and `process.spawn` measure the same as before.
+- Fix: an HTTP/2 response whose head did not fit the 8 KiB staging buffer
+  (a very large header, written field by field) was cut at the wrong offset
+  and failed. It is now framed correctly.
+- Fix: `std/net` sockets on macOS are close-on-exec, as on Linux, so they no
+  longer leak into programs started with `std/process`.
+- Faster: `http.load_directory` and `http.sort_assets` sort with `std/sort`
+  (20000 files: 916 ms to 43 ms to load); `html/template` renders through
+  `std/html`'s escaper (half the time, a tenth of the writes); response heads
+  are written with `fmt.Buffer` (`http.respond` about 5% faster).
+- New helpers: `hpack.read_integer`, `read_string`, `write_integer` and
+  `write_string` take the prefix width, for QPACK too;
+  `websocket.write_frame_head` writes a frame's head alone;
+  `url.percent_decode_to` decodes into caller storage, with `plus_as_space`
+  for forms; `html.write_escaped_to` escapes into an `io.Writer`.
+- `net.EventReadable`, `EventWritable`, `EventError` and `EventHangup` are
+  defined as the matching `Poll*` bits; their values are unchanged.
+- `std/bytes` is the home of the allocation-free text helpers: `trim`, `trim_left`, `trim_right`,
+  `strip_prefix`, `strip_suffix`, `ascii_is_digit`, `ascii_is_alpha`, `ascii_is_whitespace`,
+  `ascii_to_lower` and `ascii_to_upper` move here from `std/strings` (which forwards them), with new
+  `ascii_lower` (in place) and `equal_ascii_fold`. `equal` and `compare` skip equal bytes eight at a
+  time, `find_last` runs a backward KMP for needles up to 256 bytes (linear, where it was a
+  comparison at every offset), `find_last_byte` reads words, and `count_occurrences` is built on
+  `find`.
+- `std/parse` (core) now holds `parse<T>`, `valid<T>`, `parse_base<T>` and `digit_value`;
+  `strings.parse`, `valid` and `parse_base` forward there. `parse<f64>` takes Clinger's exact fast
+  path for up to 15 significant digits and powers of ten up to 1e22 (about 130 times faster for
+  typical decimals); longer inputs keep the exact big-integer path. `u64_decimal` and `i64_decimal`
+  share the same digit scanner and keep their error offsets.
+- `std/encoding/json`: `encode`, `encode_pretty`, `write_string` and `write` all write through
+  `Writer`, so there is one serializer and one escaper. `encode` counts its output and pushes exactly
+  that much instead of retrying with doubled blocks (about 25% faster; `write` 2.5 times faster).
+  Output is unchanged except that `Writer` now writes `\b` and `\f` like the Value encoders did,
+  instead of `\u0008` and `\u000c`. `Writer` gains `indent` (set it after `writer()` for pretty
+  output) and `MaxDepth` is 256, matching the Value tree. `json.write` of a missing value now fails
+  with `InvalidInput` instead of writing `[]`. New `kind`, `length` and `at` sit beside `is_*`,
+  `array_length` and `array_get`.
+- `std/encoding/json/scan` holds the lexer both JSON parsers share: `skip_space`, `literal`, `number`,
+  `string_body`, `escapes_valid` and `unescape`. `json.valid` and the tokenizer are about 10% faster.
+  `json/read` reports a malformed number after a `-` one byte later, as `json.parse` does.
+- Hex, Base32 and Base64 export `encoded_len`, `decoded_len`, `encode_into` and `decode_into` for
+  caller storage; `hex.encode_upper` is new. CBOR, MessagePack and protobuf export `encoded_size` and
+  `encode_into`.
+- `std/encoding/csv`: `stream_scanner` reads its input 512 bytes at a time instead of one (1.8
+  times faster), and the new `buffered_scanner(input, storage)` with `next_buffered` reads a record
+  at a time into caller storage and returns fields that borrow it (7.7 times faster than the old
+  stream scanner).
+- `std/text/scanner` gains `next_until`; `next_line`, `next_field` and `advance` find line breaks
+  with `bytes.find_byte` and keep the column from the line start (2 to 3 times faster).
+- `std/unicode/utf8` gains `valid_prefix` and `boundary`; `text/edit.boundary` forwards to it.
+- `std/io` prints text itself and everything else through `fmt.write_value`; `fmt.template_piece`
+  is the one `{}` template parser behind `fmt.print` and `io.print`.
+- `std/slice` gains `move` and `zero`; `mem.move`, `zero`, `fill`, `equal` and `compare` forward to
+  `std/slice` and `std/bytes` (`mem.copy` and `mem.move` still panic on a short destination where
+  the `slice` versions truncate).
+- `std/semver` is now core: it no longer imports `std/io`.
+
 ## 0.1.0-preview.47
 
 - Fix: a child started by `std/process` no longer inherits the signals a

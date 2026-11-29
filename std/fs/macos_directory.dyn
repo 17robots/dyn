@@ -1,6 +1,7 @@
 use io "std/io"
 use mem "std/mem"
 use "std/os/macos/sys"
+use platform "std/os/macos"
 #target(kernel: darwin)
 
 // Directory listing through getdirentries64. Entry kinds come from d_type,
@@ -52,11 +53,6 @@ fn native_directory_next(directory: *Directory, entry: *DirectoryEntry) isize {
   return 0
 }
 
-fn native_close_directory(directory: *Directory) {
-  directory.state.offset = 0
-  directory.state.used = 0
-  close(&directory.state.file)
-}
 
 // struct stat64: dev @0, mode @4, ino @8, mtime @48, ctime @64 (seconds,
 // then nanoseconds), size @96.
@@ -231,39 +227,12 @@ fn native_sync_directory(path: []const u8) isize {
   _ = native_close(opened)
   return code
 }
-fn native_lock(handle: isize, operation: usize) isize {
-  value := #syscall(sys.Flock, handle, operation)
-  for value == -4 {
-    value = #syscall(sys.Flock, handle, operation)
-  }
-  return value
-}
 fn native_truncate(path: []const u8, length: u64) isize {
   return path_call(sys.Truncate, path, #cast(usize, length))
 }
-fn native_resize(handle: isize, length: u64) isize {
-  return #syscall(sys.Ftruncate, handle, length)
-}
 
-// libSystem's getenv; the process environment does not change under it
-// unless the program itself calls setenv.
-extern fn native_getenv "getenv"(name: *const u8) *const u8
 fn native_environment(variable: []const u8, destination: []u8) []u8!io.IoErr {
-  space: [256]u8
-  name := terminated(variable, space[..])
-  if name == nil { fail .InvalidInput }
-  value := native_getenv(name)
-  if value == nil { fail .NotFound }
-  length: usize = 0
-  bytes := #cast(*const u8, value)
-  for {
-    view := #slice(bytes, length + 1)
-    if view[length] == 0 { break }
-    if length == destination.len { fail .Capacity }
-    destination[length] = view[length]
-    length += 1
-  }
-  return destination[..length]
+  return try platform.environment_get(variable, destination)
 }
 fn native_app_directory(kind: AppDirectory, destination: []u8) []u8!io.IoErr {
   case kind {
@@ -299,10 +268,4 @@ fn native_open_directory_at(parent: isize, name: []const u8) isize {
   raw := terminated(name, space[..])
   if raw == nil { return -63 }
   return #syscall(sys.Openat, parent, raw, 17826048, 0)
-}
-fn directory_handle(directory: *const Directory) isize {
-  return directory.state.file.descriptor
-}
-fn directory_state_at(descriptor: isize) DirectoryState {
-  return DirectoryState{ file: adopt_handle(descriptor) }
 }

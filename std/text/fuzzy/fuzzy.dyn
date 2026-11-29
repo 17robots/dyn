@@ -6,6 +6,7 @@
 // both with unicode/text.case_fold first for full case-insensitivity). A
 // byte of invalid UTF-8 is one code point that matches only the same byte.
 use utf8 "std/unicode/utf8"
+use bytes "std/bytes"
 
 // What score returns when query is not a subsequence of text.
 pub const NoMatch: i32 = -1
@@ -181,24 +182,16 @@ pub fn word_prefix_match(text: []const u8, query: []const u8) bool {
 fn word_with_prefix(text: []const u8, word: []const u8) bool {
   for at in 0..text.len {
     if text.len - at < word.len { return false }
-    if word_start(text, at) && equal_fold(text[at..at + word.len], word) { return true }
+    if word_start(text, at) && bytes.equal_ascii_fold(text[at..at + word.len], word) { return true }
   }
   return false
 }
-fn equal_fold(left: []const u8, right: []const u8) bool {
-  if left.len != right.len { return false }
-  for index in 0..left.len {
-    if fold(left[index]) != fold(right[index]) { return false }
-  }
-  return true
-}
-
 // Whether query occurs in text as a substring, ignoring ASCII case. An empty
 // query occurs in every text.
 pub fn substring_match(text: []const u8, query: []const u8) bool {
   if query.len > text.len { return false }
   for at in 0..text.len - query.len + 1 {
-    if equal_fold(text[at..at + query.len], query) { return true }
+    if bytes.equal_ascii_fold(text[at..at + query.len], query) { return true }
   }
   return false
 }

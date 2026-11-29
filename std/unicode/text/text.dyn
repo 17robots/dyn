@@ -250,24 +250,13 @@ fn normalize_into(destination: []u8, source: []const u8, form: Form, work: []u32
 
 // Converted text borrows arena storage until rewind/reset/release. Invalid
 // UTF-8 fails with InvalidInput at its offset and leaves the arena mark
-// unchanged. Exhaustion panics.
-
-// Return source length when valid, otherwise the first undecodable byte offset.
-// Preflight must run before allocation, including for an empty fixed arena.
-fn invalid_utf8_offset(source: []const u8, start: usize) usize {
-  at := start
-  for at < source.len {
-    decoded := utf8.decode(source, at)
-    if !decoded.valid { return at }
-    at += decoded.width
-  }
-  return source.len
-}
+// unchanged. Exhaustion panics. Validation runs before allocation, including
+// for an empty fixed arena.
 
 // Locale-independent full default case folding, without normalization, into arena.
 // Invalid UTF-8 fails with Invalid at its offset.
 pub fn case_fold(arena: *mem.Arena, source: []const u8) []u8!parse.ParseErr {
-  invalid := invalid_utf8_offset(source, 0)
+  invalid := utf8.valid_prefix(source)
   if invalid != source.len { fail parse.ParseErr.Invalid(invalid) }
   room := mem.arena_room(arena)
   capacity := 2 * source.len + 16
@@ -299,7 +288,7 @@ pub fn case_fold(arena: *mem.Arena, source: []const u8) []u8!parse.ParseErr {
 // Invalid UTF-8 fails with Invalid at its offset.
 pub fn normalize(arena: *mem.Arena, source: []const u8, form: Form) []u8!parse.ParseErr {
   empty: []u8
-  invalid := invalid_utf8_offset(source, 0)
+  invalid := utf8.valid_prefix(source)
   if invalid != source.len { fail parse.ParseErr.Invalid(invalid) }
   // Each output byte needs eight work bytes beside it, plus alignment.
   room := mem.arena_room(arena)

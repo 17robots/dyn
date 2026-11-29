@@ -1,6 +1,6 @@
 use native_windows "std/os/windows"
 use io "std/io"
-use sync "std/sync"
+use utf16 "std/unicode/utf16"
 #target(kernel: windows)
 
 extern fn get_mode "dyn_terminal_get_mode"(handle: rawptr, mode: *u32) i32
@@ -13,8 +13,6 @@ extern fn set_input_page "dyn_terminal_set_input_page"(page: u32) i32
 extern fn set_output_page "dyn_terminal_set_output_page"(page: u32) i32
 extern fn control_handler "dyn_terminal_control_handler"(handler: fn(u32) i32, add: i32) i32
 extern fn exception_filter "dyn_terminal_exception_filter"(filter: rawptr) rawptr
-extern fn create_process "dyn_terminal_create_process"(application: *const u16, command: *u16, process_security: rawptr, thread_security: rawptr, inherit: i32, flags: u32, environment: rawptr, directory: rawptr, startup: *Startup, result: *ProcessInformation) i32
-extern fn environment_value "dyn_terminal_environment"(name: *const u16, value: *u16, size: u32) u32
 extern fn swap_panic_hook "dyn_swap_panic_hook"(hook: fn(*const u8, u64)) fn(*const u8, u64)
 
 const line_input: u32 = 2
@@ -236,14 +234,6 @@ fn crash_uninstall() {
   }
 }
 
-struct Startup {
-  size: u32, reserved: rawptr, desktop: rawptr, title: rawptr,
-  x: u32, y: u32, width: u32, height: u32, columns: u32, rows: u32,
-  fill: u32, flags: u32, show: u16, reserved_size: u16, reserved_bytes: rawptr,
-  input: rawptr, output: rawptr, error: rawptr,
-}
-struct ProcessInformation { process: rawptr, thread: rawptr, process_id: u32, thread_id: u32 }
-
 // Ctrl-C and Ctrl-Break reach every process on the console; while the shell
 // runs they are its own.
 fn shell_control(event: u32) i32 {
@@ -254,44 +244,32 @@ fn shell_control(event: u32) i32 {
 // Runs "%ComSpec%" (quoted), else cmd.exe, in this console and waits for it.
 fn pause() !io.IoErr {
   command: [1024]u16
-  name: [8]u16 = [67, 111, 109, 83, 112, 101, 99, 0]
-  length := environment_value(&name[0], &command[1], 1020)
-  if length == 0 || length >= 1020 {
+  text: [3072]u8
+  shell := native_windows.environment_get("ComSpec", text[..]) catch text[..0]
+  // The value quoted: units 1 to count - 1, then the closing quote over its
+  // NUL.
+  count: usize = 0
+  if shell.len > 0 {
+    count = utf16.from_utf8(command[1..1021], shell)
+  }
+  if count == 0 {
     fallback: [8]u16 = [99, 109, 100, 46, 101, 120, 101, 0]
     for unit, i in fallback {
       command[i] = unit
     }
   } else {
     command[0] = 34
-    command[length + 1] = 34
-    command[length + 2] = 0
+    command[count] = 34
+    command[count + 1] = 0
   }
   if control_handler(shell_control, 1) == 0 { fail failure() }
   defer _ = control_handler(shell_control, 0)
-  startup := Startup{ size: #cast(u32, #sizeof(Startup)) }
-  child := ProcessInformation{}
-  if create_process(nil, &command[0], nil, nil, 0, 0, nil, nil, &startup, &child) == 0 { fail failure() }
+  // STARTUPINFOW: no attribute list.
+  startup := native_windows.StartupInformation{ size: #cast(u32, #offsetof(native_windows.StartupInformation, attributes)) }
+  child := native_windows.ProcessInformation{}
+  if native_windows.create_process_raw(nil, &command[0], nil, nil, 0, 0, nil, nil, &startup, &child) == 0 { fail failure() }
   _ = native_windows.close_handle_raw(child.thread)
   _ = native_windows.wait_raw(child.process, 4294967295)
   _ = native_windows.close_handle_raw(child.process)
 }
 
-crash_claimed: sync.AtomicU32
-crash_armed: sync.AtomicU32
-
-fn crash_claim() bool {
-  return sync.compare_exchange_u32(&crash_claimed, 0, 1)
-}
-
-fn crash_release() {
-  sync.store_u32(&crash_claimed, 0)
-}
-
-fn crash_set_armed(armed: bool) {
-  if armed { sync.store_u32(&crash_armed, 1) } else { sync.store_u32(&crash_armed, 0) }
-}
-
-// Lock-free, so a signal handler may take it.
-fn crash_take() bool {
-  return sync.exchange_u32(&crash_armed, 0) != 0
-}

@@ -8,10 +8,6 @@ use "std/os/linux/sys"
 // getdents64 state: the directory's descriptor and the records in storage.
 struct DirectoryState { file: File, offset: usize, used: usize }
 
-fn terminated(path: []const u8, storage: []u8) *const u8 {
-  if path.len == 0 { return nil }
-  return cstrings.string_into(storage, path) catch nil
-}
 
 fn native_open_directory(path: []const u8, storage: []u8, directory: *Directory) isize {
   if storage.len < 24 { return -22 }
@@ -59,11 +55,6 @@ fn native_directory_next(directory: *Directory, entry: *DirectoryEntry) isize {
   return 0
 }
 
-fn native_close_directory(directory: *Directory) {
-  directory.state.offset = 0
-  directory.state.used = 0
-  close(&directory.state.file)
-}
 
 // statx has one fixed layout on supported Linux architectures (Linux 4.11+):
 // raw[3] holds the mode, raw[4] the inode, raw[5] the size, raw[12..14] the
@@ -238,21 +229,11 @@ fn native_sync_directory(path: []const u8) isize {
   _ = native_close(opened)
   return code
 }
-fn native_lock(handle: isize, operation: usize) isize {
-  value := #syscall(sys.Flock, handle, operation)
-  for value == -4 {
-    value = #syscall(sys.Flock, handle, operation)
-  }
-  return value
-}
 fn native_truncate(path: []const u8, length: u64) isize {
   storage: [4096 + mem.ArenaBufferOverhead]u8
   name := terminated(path, storage[..])
   if name == nil { return -36 }
   return #syscall(sys.Truncate, name, length)
-}
-fn native_resize(handle: isize, length: u64) isize {
-  return #syscall(sys.Ftruncate, handle, length)
 }
 
 fn native_environment(variable: []const u8, destination: []u8) []u8!io.IoErr {
@@ -296,12 +277,6 @@ fn native_open_directory_at(parent: isize, name: []const u8) isize {
   raw := terminated(name, storage[..])
   if raw == nil { return -36 }
   return #syscall(sys.Openat, parent, raw, directory_flag | no_follow_flag | 524288, 0)
-}
-fn directory_handle(directory: *const Directory) isize {
-  return directory.state.file.descriptor
-}
-fn directory_state_at(descriptor: isize) DirectoryState {
-  return DirectoryState{ file: adopt_handle(descriptor) }
 }
 
 // renameat2, fchmod, faccessat and copy_file_range: the compiler maps each to

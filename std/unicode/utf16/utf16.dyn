@@ -1,3 +1,5 @@
+use utf8 "std/unicode/utf8"
+
 pub const Replacement: u32 = 65533
 
 pub struct Decode { codepoint: u32, width: usize, valid: bool }
@@ -57,4 +59,60 @@ pub fn codepoint_count(source: []const u16) usize {
     count += 1
   }
   return count
+}
+
+// source as UTF-16 in destination, followed by one NUL unit, as Windows
+// wide-string arguments take it. Returns the units written, the NUL
+// included, so an empty source gives 1. Returns 0 when source is not UTF-8,
+// holds NUL, or does not fit with its NUL; destination is then partly
+// written. A failure for space alone needs more units than source has bytes,
+// plus one.
+pub fn from_utf8(destination: []u16, source: []const u8) usize {
+  used: usize = 0
+  at: usize = 0
+  for at < source.len {
+    byte := source[at]
+    if byte < 128 {
+      if byte == 0 || used == destination.len { return 0 }
+      destination[used] = byte
+      used += 1
+      at += 1
+    } else {
+      decoded := utf8.decode(source, at)
+      if !decoded.valid { return 0 }
+      width := encode(destination[used..], decoded.codepoint)
+      if width == 0 { return 0 }
+      used += width
+      at += decoded.width
+    }
+  }
+  if used == destination.len { return 0 }
+  destination[used] = 0
+  return used + 1
+}
+
+// source as UTF-8 in destination: the bytes written. No NUL is added, and a
+// NUL unit becomes a NUL byte. Returns 0 when source holds an unpaired
+// surrogate or does not fit; destination is then partly written. An empty
+// source also gives 0. Three bytes per unit always fit.
+pub fn to_utf8(destination: []u8, source: []const u16) usize {
+  used: usize = 0
+  at: usize = 0
+  for at < source.len {
+    unit := source[at]
+    if unit < 128 {
+      if used == destination.len { return 0 }
+      destination[used] = #cast(u8, unit)
+      used += 1
+      at += 1
+    } else {
+      decoded := decode(source, at)
+      if !decoded.valid { return 0 }
+      width := utf8.encode(destination[used..], decoded.codepoint)
+      if width == 0 { return 0 }
+      used += width
+      at += decoded.width
+    }
+  }
+  return used
 }

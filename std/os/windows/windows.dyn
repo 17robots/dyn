@@ -3,16 +3,40 @@
 use mem "std/mem"
 use cstrings "std/c"
 use sync "std/sync"
+use utf16 "std/unicode/utf16"
 use "std/io"
 
 extern fn create_file_raw "dyn_win_create_file"(name: *const u8, access: u32, share: u32, security: rawptr, creation: u32, attributes: u32, template: rawptr) rawptr
 pub extern fn close_handle_raw "dyn_win_close_handle"(handle: rawptr) i32
-extern fn read_file_raw "dyn_win_read_file"(handle: rawptr, bytes: *u8, count: u32, done: *u32, overlapped: rawptr) i32
-extern fn write_file_raw "dyn_win_write_file"(handle: rawptr, bytes: *const u8, count: u32, done: *u32, overlapped: rawptr) i32
+pub extern fn read_file_raw "dyn_win_read_file"(handle: rawptr, bytes: *u8, count: u32, done: *u32, overlapped: rawptr) i32
+pub extern fn write_file_raw "dyn_win_write_file"(handle: rawptr, bytes: *const u8, count: u32, done: *u32, overlapped: rawptr) i32
 pub extern fn last_error_raw "dyn_win_last_error"() u32
 extern fn thread_spawn_raw "dyn_win_thread_spawn"(size: usize, entry: fn(rawptr) isize, context: rawptr, tid: *u32) rawptr
 pub extern fn wait_raw "dyn_win_wait"(handle: rawptr, milliseconds: u32) u32
 extern fn yield_raw "dyn_win_yield"() i32
+// Processes, pipes and Job Objects, shared by std/process, std/process/pty
+// and std/terminal. Each is the Win32 function of the same name.
+pub extern fn create_process_raw "dyn_win_create_process"(application: *const u16, command: *u16, process_security: rawptr, thread_security: rawptr, inherit: i32, flags: u32, environment: rawptr, directory: rawptr, startup: *StartupInformation, result: *ProcessInformation) i32
+pub extern fn exit_code_raw "dyn_win_exit_code"(process: rawptr, code: *u32) i32
+pub extern fn terminate_process_raw "dyn_win_terminate_process"(process: rawptr, code: u32) i32
+pub extern fn resume_thread_raw "dyn_win_resume_thread"(thread: rawptr) u32
+pub extern fn current_process_raw "dyn_win_current_process"() rawptr
+pub extern fn duplicate_handle_raw "dyn_win_duplicate_handle"(source_process: rawptr, source: rawptr, target_process: rawptr, target: *rawptr, access: u32, inherit: i32, options: u32) i32
+pub extern fn init_attributes_raw "dyn_win_init_attributes"(list: rawptr, count: u32, flags: u32, size: *usize) i32
+pub extern fn update_attributes_raw "dyn_win_update_attributes"(list: rawptr, flags: u32, attribute: usize, value: rawptr, size: usize, previous: rawptr, returned: rawptr) i32
+pub extern fn delete_attributes_raw "dyn_win_delete_attributes"(list: rawptr)
+pub extern fn create_pipe_raw "dyn_win_create_pipe"(read: *rawptr, write: *rawptr, security: rawptr, size: u32) i32
+pub extern fn pipe_state_raw "dyn_win_pipe_state"(pipe: rawptr, mode: *u32, collection: rawptr, timeout: rawptr) i32
+pub extern fn peek_pipe_raw "dyn_win_peek_pipe"(pipe: rawptr, buffer: rawptr, size: u32, read: rawptr, available: *u32, left: rawptr) i32
+pub extern fn job_create_raw "dyn_win_job_create"(security: rawptr, name: rawptr) rawptr
+pub extern fn job_limit_raw "dyn_win_job_limit"(job: rawptr, class: u32, information: rawptr, size: u32) i32
+pub extern fn job_assign_raw "dyn_win_job_assign"(job: rawptr, process: rawptr) i32
+pub extern fn job_terminate_raw "dyn_win_job_terminate"(job: rawptr, code: u32) i32
+pub extern fn compare_ordinal_raw "dyn_win_compare_ordinal"(left: *const u16, left_count: i32, right: *const u16, right_count: i32, ignore_case: i32) i32
+pub extern fn environment_raw "dyn_win_environment"(name: *const u16, value: *u16, size: u32) u32
+pub extern fn set_last_error_raw "dyn_win_set_last_error"(code: u32)
+pub extern fn tick_count_raw "dyn_win_tick_count"() u64
+pub extern fn sleep_raw "dyn_win_sleep"(milliseconds: u32)
 extern fn socket_raw "dyn_win_socket"(family: i32, kind: i32, protocol: i32) usize
 extern fn socket_close_raw "dyn_win_close_socket"(socket: usize) i32
 extern fn socket_connect_raw "dyn_win_connect"(socket: usize, address: *const u8, length: i32) i32
@@ -118,4 +142,68 @@ pub fn event_poll(items: []PollDescriptor, milliseconds: i32) isize {
   value := socket_poll_raw(&items[0], #cast(u32, items.len), milliseconds)
   if value < 0 { return 0 - #cast(isize, socket_error_raw()) }
   return value
+}
+
+// STARTUPINFOEXW. Without EXTENDED_STARTUPINFO_PRESENT set size to
+// #offsetof(StartupInformation, attributes), the size of STARTUPINFOW.
+pub struct StartupInformation {
+  size: u32, reserved: rawptr, desktop: rawptr, title: rawptr,
+  x: u32, y: u32, width: u32, height: u32, columns: u32, rows: u32,
+  fill: u32, flags: u32, show: u16, reserved_size: u16, reserved_bytes: rawptr,
+  input: rawptr, output: rawptr, error: rawptr, attributes: rawptr,
+}
+// PROCESS_INFORMATION.
+pub struct ProcessInformation { process: rawptr, thread: rawptr, process_id: u32, thread_id: u32 }
+// JOBOBJECT_EXTENDED_LIMIT_INFORMATION.
+struct BasicLimits {
+  process_time: i64, job_time: i64, flags: u32,
+  minimum_working_set: usize, maximum_working_set: usize, active_processes: u32,
+  affinity: usize, priority: u32, scheduling: u32,
+}
+struct JobLimits { basic: BasicLimits, counters: [6]u64, process_memory: usize, job_memory: usize, peak_process: usize, peak_job: usize }
+
+// A new Job Object that kills every process in it when its last handle
+// closes (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE). Close it with
+// close_handle_raw. Failure: the system's code, with nothing left open.
+pub fn job_kill_on_close() rawptr!io.IoErr {
+  job := job_create_raw(nil, nil)
+  if job == nil { fail io.windows_err(thread_error()) }
+  limits := JobLimits{}
+  limits.basic.flags = 8192
+  if job_limit_raw(job, 9, #cast(rawptr, &limits), #cast(u32, #sizeof(JobLimits))) == 0 {
+    code := thread_error()
+    _ = close_handle_raw(job)
+    fail io.windows_err(code)
+  }
+  return job
+}
+
+// The value of environment variable name, as UTF-8 in destination. Fails
+// with NotFound when it is unset, InvalidInput for an empty name, one holding
+// '=' or NUL or not UTF-8, or a value that is not UTF-16, and Capacity when
+// the value does not fit destination.
+pub fn environment_get(name: []const u8, destination: []u8) []u8!io.IoErr {
+  if name.len == 0 { fail .InvalidInput }
+  for byte in name {
+    if byte == '=' { fail .InvalidInput }
+  }
+  key: [32768]u16
+  if utf16.from_utf8(key[..], name) == 0 { fail .InvalidInput }
+  value: [32768]u16
+  set_last_error_raw(0)
+  length := environment_raw(&key[0], &value[0], 32768)
+  if length == 0 {
+    error := last_error_raw()
+    if error == 203 { fail .NotFound }
+    if error != 0 { fail io.windows_err(0 - #cast(isize, error)) }
+    return destination[..0]
+  }
+  if length >= 32768 { fail .Capacity }
+  units := value[..length]
+  used := utf16.to_utf8(destination, units)
+  if used == 0 {
+    if !utf16.valid(units) { fail .InvalidInput }
+    fail .Capacity
+  }
+  return destination[..used]
 }

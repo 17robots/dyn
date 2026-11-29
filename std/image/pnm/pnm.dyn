@@ -1,14 +1,15 @@
 use parse "std/parse"
 use io "std/io"
 use mem "std/mem"
+use image "std/image"
 // P2/P3/P5/P6 portable graymaps/pixmaps. Samples up to 65535 are rounded
 // to 8 bits, without changing transfer functions. decode reads one image
 
 // consumed permits concatenated raw images. Binary headers consume exactly
 // one whitespace byte after Maxval: raster whitespace and '#' are pixel data.
 // See https://netpbm.sourceforge.net/doc/ppm.html and ../pgm.html.
-pub struct Info { width: usize, height: usize, channels: u8 }
-pub struct Image { info: Info, pixels: []u8 }
+pub type Info = image.Info
+pub type Image = image.Image
 // An image and the source bytes it took.
 pub struct Decoded { image: Image, consumed: usize }
 struct Cursor { source: []const u8, at: usize, failed: bool }

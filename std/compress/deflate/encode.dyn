@@ -25,8 +25,7 @@ const LengthCodeCodes: usize = 19
 const EndOfBlock: usize = 256
 
 // Workspace for deflate. Reusable, and needs no zeroing: each call starts it
-// afresh. Large, so put it in an arena (mem.push_uninit or mem.push), not on
-// a stack.
+// afresh. Large, so put it in an arena (mem.push), not on a stack.
 pub struct Encoder {
   head: [HashSize]u32,
   previous: [WindowSize]u32,

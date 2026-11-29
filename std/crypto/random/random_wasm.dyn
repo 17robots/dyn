@@ -1,7 +1,7 @@
 #target(arch: wasm32)
 // No native entropy import is wired for these targets. Never silently substitute
 // a deterministic generator for an API promising cryptographic randomness.
-pub fn secure_random(destination: []u8) ! {
+fn native_fill(destination: []u8) ! {
   if destination.len == 0 { return }
   fail
 }

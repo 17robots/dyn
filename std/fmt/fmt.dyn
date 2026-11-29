@@ -208,61 +208,67 @@ fn if_hex(value: u8) u8 {
   return value - 10 + 'a'
 }
 
+// One value as print inserts it; false, with nothing written, when it has
+// no text form or does not fit.
+fn put_one(state: *Buffer, value: any) bool {
+  ok := false
+  case value {
+    f32(item) => {
+      ok = put_f64(state, item)
+    }
+    f64(item) => {
+      ok = put_f64(state, item)
+    }
+    bool(item) => {
+      ok = put_bool(state, item)
+    }
+    i8(item) => {
+      ok = put_i64(state, item)
+    }
+    i16(item) => {
+      ok = put_i64(state, item)
+    }
+    i32(item) => {
+      ok = put_i64(state, item)
+    }
+    i64(item) => {
+      ok = put_i64(state, item)
+    }
+    isize(item) => {
+      ok = put_i64(state, item)
+    }
+    u8(item) => {
+      ok = put_u64(state, item)
+    }
+    u16(item) => {
+      ok = put_u64(state, item)
+    }
+    u32(item) => {
+      ok = put_u64(state, item)
+    }
+    u64(item) => {
+      ok = put_u64(state, item)
+    }
+    usize(item) => {
+      ok = put_u64(state, item)
+    }
+    []const u8(item) => {
+      ok = put(state, item)
+    }
+    []u8(item) => {
+      ok = put(state, item)
+    }
+    _ => {
+      ok = put_reflected(state, value)
+    }
+  }
+  return ok
+}
+
 fn put_arguments(state: *Buffer, arguments: []const any) bool {
   start := state.length
   for argument in arguments {
-    ok := false
-    case argument {
-      f32(value) => {
-        ok = put_f64(state, value)
-      }
-      f64(value) => {
-        ok = put_f64(state, value)
-      }
-      bool(value) => {
-        ok = put_bool(state, value)
-      }
-      i8(value) => {
-        ok = put_i64(state, value)
-      }
-      i16(value) => {
-        ok = put_i64(state, value)
-      }
-      i32(value) => {
-        ok = put_i64(state, value)
-      }
-      i64(value) => {
-        ok = put_i64(state, value)
-      }
-      isize(value) => {
-        ok = put_i64(state, value)
-      }
-      u8(value) => {
-        ok = put_u64(state, value)
-      }
-      u16(value) => {
-        ok = put_u64(state, value)
-      }
-      u32(value) => {
-        ok = put_u64(state, value)
-      }
-      u64(value) => {
-        ok = put_u64(state, value)
-      }
-      usize(value) => {
-        ok = put_u64(state, value)
-      }
-      []const u8(value) => {
-        ok = put(state, value)
-      }
-      []u8(value) => {
-        ok = put(state, value)
-      }
-      _ => {
-        ok = put_reflected(state, argument)
-      }
-    }
-    if !ok {
+    if !put_one(state, argument) {
       state.length = start
       return false
     }
@@ -440,8 +446,10 @@ pub fn write_u64_width(state: *Buffer, value: u64, width: usize, padding: u8) {
 // One value, as print would insert it; a value with no text form fails the
 // write.
 pub fn write_value(state: *Buffer, value: any) {
-  one: [1]any = [value]
-  _ = put_arguments(state, one[..])
+  start := state.length
+  if !put_one(state, value) {
+    state.length = start
+  }
 }
 
 // Each value in turn, as print would insert it; a value with no text form
@@ -462,40 +470,19 @@ pub fn print_arguments(state: *Buffer, template: []const u8, arguments: []const 
   if stopped(state) { return }
   start := state.length
   next_argument: usize = 0
-  index: usize = 0
-  span_start: usize = 0
+  at: usize = 0
   ok := true
-  for ok && index < template.len {
-    byte := template[index]
-    if byte != '{' && byte != '}' {
-      index += 1
-      continue
-    }
-    ok = put(state, template[span_start..index])
-    following: u8 = 0
-    if index + 1 < template.len {
-      following = template[index + 1]
-    }
-    step: usize = 1
-    if byte == '{' && following == '}' {
-      step = 2
-      if next_argument < arguments.len {
-        ok = ok && put_value(state, arguments[next_argument])
-        next_argument += 1
-      } else {
-        ok = ok && put(state, "{?}")
-      }
+  for ok && at < template.len {
+    piece := template_piece(template, at)
+    at = piece.end
+    if piece.kind != PieceKind.Hole {
+      ok = put(state, piece.text)
+    } else if next_argument < arguments.len {
+      ok = put_value(state, arguments[next_argument])
+      next_argument += 1
     } else {
-      if following == byte {
-        step = 2
-      }
-      ok = ok && put(state, template[index..index + 1])
+      ok = put(state, "{?}")
     }
-    index += step
-    span_start = index
-  }
-  if ok && span_start < template.len {
-    ok = put(state, template[span_start..])
   }
   for ok && next_argument < arguments.len {
     ok = put(state, " {+") && put_value(state, arguments[next_argument]) && put(state, "}")
@@ -505,6 +492,35 @@ pub fn print_arguments(state: *Buffer, template: []const u8, arguments: []const 
     state.length = start
     _ = full(state)
   }
+}
+
+// What a template piece is: Text to write as is, a Hole ({}) for the next
+// argument, or a Stray lone brace, written as is though the template
+// language has no meaning for it.
+pub enum PieceKind { Text, Hole, Stray }
+
+// A piece of a print template, from template_piece. text is what to write
+// for Text and Stray: a run of literal text, or one brace for {{, }} or a
+// lone brace. end is where the next piece starts.
+pub struct Piece { text: []const u8, end: usize, kind: PieceKind }
+
+// The piece of template that starts at at, which must be below
+// template.len. Every print function in fmt and std/io walks its template
+// with this: {} takes the next argument, {{ and }} are literal braces.
+pub fn template_piece(template: []const u8, at: usize) Piece {
+  end := at
+  for end < template.len && template[end] != '{' && template[end] != '}' {
+    end += 1
+  }
+  if end > at { return Piece{ text: template[at..end], end: end } }
+  byte := template[at]
+  following: u8 = 0
+  if at + 1 < template.len {
+    following = template[at + 1]
+  }
+  if byte == '{' && following == '}' { return Piece{ text: template[at..at], end: at + 2, kind: .Hole } }
+  if following == byte { return Piece{ text: template[at..at + 1], end: at + 2 } }
+  return Piece{ text: template[at..at + 1], end: at + 1, kind: .Stray }
 }
 
 // A struct prints as Name{field: value, ...} and a plain enum as its
@@ -547,8 +563,9 @@ fn put_reflected(state: *Buffer, value: any) bool {
 }
 
 fn put_value(state: *Buffer, value: any) bool {
-  one: [1]any = [value]
-  if put_arguments(state, one[..]) { return true }
+  start := state.length
+  if put_one(state, value) { return true }
+  state.length = start
   // put_arguments rolled back; a type with no text form prints a marker.
   return !stopped(state) && put(state, "{?}")
 }

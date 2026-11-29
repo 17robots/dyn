@@ -1,5 +1,8 @@
 #target(kernel: wasi)
-use wasi_raw "std/os/wasi/raw"
+// The runtime's read and write, as std/os/wasi read_raw and write_raw: std/os/wasi
+// itself builds on std/io.
+extern fn wasi_read "dyn_wasi_read"(fd: u32, data: rawptr, length: usize, received: *usize) u32
+extern fn wasi_write "dyn_wasi_write"(fd: u32, data: rawptr, length: usize, written: *usize) u32
 
 // Borrow the process standard descriptors; callers do not own or close them.
 pub fn stdin() Reader {
@@ -15,7 +18,7 @@ pub fn stderr() Writer {
 fn stdin_stream(_data: rawptr, destination: []u8) usize!IoErr {
   if destination.len == 0 { return 0 }
   count: usize = 0
-  error := wasi_raw.read(0, &destination[0], destination.len, &count)
+  error := wasi_read(0, &destination[0], destination.len, &count)
   if error != 0 { fail wasi_err(0 - #cast(isize, error)) }
   return count
 }
@@ -23,7 +26,7 @@ fn stdin_stream(_data: rawptr, destination: []u8) usize!IoErr {
 fn write_descriptor(descriptor: u32, source: []const u8) usize!IoErr {
   if source.len == 0 { return 0 }
   count: usize = 0
-  error := wasi_raw.write(descriptor, #cast(rawptr, &source[0]), source.len, &count)
+  error := wasi_write(descriptor, #cast(rawptr, &source[0]), source.len, &count)
   if error != 0 { fail wasi_err(0 - #cast(isize, error)) }
   return count
 }

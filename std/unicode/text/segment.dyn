@@ -101,16 +101,6 @@ pub struct LineBreak { offset: usize, mandatory: bool }
 // point indexes, and its starting byte.
 struct Unit { class: u8, flags: u32, first: usize, last: usize, start: usize }
 
-fn first_invalid(text: []const u8) usize {
-  offset: usize = 0
-  for offset < text.len {
-    decoded := utf8.decode(text, offset)
-    if !decoded.valid { return offset }
-    offset += decoded.width
-  }
-  return offset
-}
-
 // Decodes text into per code point values and starting bytes.
 fn decode_values(text: []const u8, values: []u32, starts: []usize) {
   offset: usize = 0
@@ -153,7 +143,8 @@ fn mid_num_q(class: u8) bool {
 // allocates nothing.
 pub fn word_breaks(arena: *mem.Arena, text: []const u8) []usize!parse.ParseErr {
   empty: []usize
-  if !utf8.valid(text) { fail parse.ParseErr.Invalid(first_invalid(text)) }
+  invalid := utf8.valid_prefix(text)
+  if invalid != text.len { fail parse.ParseErr.Invalid(invalid) }
   count := utf8.codepoint_count(text)
   n := count
   if n == 0 { return empty }
@@ -404,7 +395,8 @@ fn line_decision(units: []Unit, values: []u32, u: usize) u8 {
 // Invalid UTF-8 fails as for word_breaks.
 pub fn line_breaks(arena: *mem.Arena, text: []const u8) []LineBreak!parse.ParseErr {
   empty: []LineBreak
-  if !utf8.valid(text) { fail parse.ParseErr.Invalid(first_invalid(text)) }
+  invalid := utf8.valid_prefix(text)
+  if invalid != text.len { fail parse.ParseErr.Invalid(invalid) }
   count := utf8.codepoint_count(text)
   n := count
   if n == 0 { return empty }

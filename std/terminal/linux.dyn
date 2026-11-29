@@ -2,18 +2,13 @@ use io "std/io"
 use "std/os/linux/sys"
 #target(kernel: linux)
 
-// The terminal settings of descriptor; fails when it is not a terminal.
-pub fn read_state(descriptor: isize) State!io.IoErr {
-  result: State
-  code := #syscall(sys.Ioctl, descriptor, 21505, &result.bytes[0])
-  if code < 0 { fail io.linux_err(code) }
-  return result
-}
+// TCGETS, TCSETS and TIOCGWINSZ.
+const GetState: usize = 21505
+const SetState: usize = 21506
+const GetSize: usize = 21523
 
-pub fn restore(descriptor: isize, saved: *const State) !io.IoErr {
-  if saved == nil { fail .InvalidInput }
-  code := #syscall(sys.Ioctl, descriptor, 21506, &saved.bytes[0])
-  if code < 0 { fail io.linux_err(code) }
+fn native_err(code: isize) io.IoErr {
+  return io.linux_err(code)
 }
 
 // Clears IGNBRK, BRKINT, ICRNL, IXON, OPOST-adjacent input bits, ISIG,
@@ -25,26 +20,6 @@ fn make_raw(_descriptor: isize, state: *State) {
   state.bytes[12] = state.bytes[12] & 160
   state.bytes[22] = 0
   state.bytes[23] = 1
-}
-
-pub fn size(descriptor: isize) Size!io.IoErr {
-  bytes: [8]u8
-  code := #syscall(sys.Ioctl, descriptor, 21523, &bytes[0])
-  if code < 0 { fail io.linux_err(code) }
-  rows := #cast(usize, bytes[0]) + #cast(usize, bytes[1]) * 256
-  columns := #cast(usize, bytes[2]) + #cast(usize, bytes[3]) * 256
-  return Size{ columns: columns, rows: rows }
-}
-
-// Linux and macOS terminals interpret escape sequences in every mode.
-fn make_virtual(_descriptor: isize, _state: *State) bool {
-  return false
-}
-
-fn write_some(descriptor: isize, bytes: []const u8) usize!io.IoErr {
-  count := #syscall(sys.Write, descriptor, &bytes[0], bytes.len)
-  if count < 0 { fail io.linux_err(count) }
-  return #cast(usize, count)
 }
 
 // The fatal signals crash_restore covers; bit n - 1 of crash_installed is

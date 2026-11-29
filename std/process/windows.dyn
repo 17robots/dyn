@@ -1,93 +1,86 @@
 #target(kernel: windows)
 use io "std/io"
-use utf8 "std/unicode/utf8"
 use utf16 "std/unicode/utf16"
 use fs "std/fs"
-extern fn win_create "dyn_process_create"(application: *const u16, command: *u16, process_security: rawptr, thread_security: rawptr, inherit: i32, flags: u32, environment: *u16, directory: rawptr, startup: *Startup, result: *ProcessInformation) i32
-extern fn win_close "dyn_process_close"(handle: rawptr) i32
-extern fn win_wait "dyn_process_wait"(handle: rawptr, milliseconds: u32) u32
-extern fn win_error "dyn_process_error"() u32
-extern fn win_exit_code "dyn_process_exit_code"(handle: rawptr, code: *u32) i32
-extern fn win_terminate "dyn_process_terminate"(handle: rawptr, code: u32) i32
-extern fn win_pipe "dyn_process_pipe"(input: *rawptr, output: *rawptr, security: rawptr, size: u32) i32
-extern fn win_peek "dyn_process_peek"(handle: rawptr, buffer: rawptr, size: u32, read: rawptr, available: *u32, left: rawptr) i32
-extern fn win_read "dyn_process_read"(handle: rawptr, buffer: *u8, size: u32, read: *u32, overlapped: rawptr) i32
-extern fn win_ticks "dyn_process_ticks"() u64
-extern fn win_sleep "dyn_process_sleep"(milliseconds: u32)
-extern fn win_std "dyn_process_std"(kind: u32) rawptr
-extern fn win_current "dyn_process_current"() rawptr
-extern fn win_duplicate "dyn_process_duplicate"(source_process: rawptr, source: rawptr, target_process: rawptr, target: *rawptr, access: u32, inherit: i32, options: u32) i32
-extern fn win_init_attributes "dyn_process_init_attributes"(list: rawptr, count: u32, flags: u32, size: *usize) i32
-extern fn win_update_attributes "dyn_process_update_attributes"(list: rawptr, flags: u32, attribute: usize, value: rawptr, size: usize, previous: rawptr, returned: rawptr) i32
-extern fn win_delete_attributes "dyn_process_delete_attributes"(list: rawptr)
-extern fn win_environment "dyn_process_environment"(name: *const u16, value: *u16, size: u32) u32
-extern fn win_set_error "dyn_process_set_error"(code: u32)
-extern fn win_compare "dyn_process_compare"(left: *const u16, left_count: i32, right: *const u16, right_count: i32, ignore_case: i32) i32
-extern fn win_write "dyn_process_write"(handle: rawptr, buffer: *const u8, size: u32, written: *u32, overlapped: rawptr) i32
-extern fn win_job_create "dyn_process_job_create"(security: rawptr, name: rawptr) rawptr
-extern fn win_job_limit "dyn_process_job_limit"(job: rawptr, kind: i32, information: rawptr, size: u32) i32
-extern fn win_job_assign "dyn_process_job_assign"(job: rawptr, process: rawptr) i32
-extern fn win_job_terminate "dyn_process_job_terminate"(job: rawptr, code: u32) i32
-extern fn win_resume "dyn_process_resume"(thread: rawptr) u32
-extern fn win_pipe_mode "dyn_process_pipe_mode"(pipe: rawptr, mode: *u32, count: rawptr, timeout: rawptr) i32
-struct Startup {
-  size: u32, reserved: rawptr, desktop: rawptr, title: rawptr,
-  x: u32, y: u32, width: u32, height: u32, columns: u32, rows: u32,
-  fill: u32, flags: u32, show: u16, reserved_size: u16, reserved_bytes: rawptr,
-  input: rawptr, output: rawptr, error: rawptr, attributes: rawptr,
-}
-struct ProcessInformation { process: rawptr, thread: rawptr, process_id: u32, thread_id: u32 }
-// JOBOBJECT_EXTENDED_LIMIT_INFORMATION.
-struct BasicLimits {
-  process_time: i64, job_time: i64, flags: u32,
-  minimum_working: usize, maximum_working: usize, active_processes: u32,
-  affinity: usize, priority: u32, scheduling: u32,
-}
-struct JobLimits { basic: BasicLimits, counters: [6]u64, process_memory: usize, job_memory: usize, peak_process: usize, peak_job: usize }
+use win "std/os/windows"
+extern fn argument_command "dyn_arguments_command"() *const u16
 struct Wide { data: []u16, ok: bool }
+const PathListSeparator: u8 = 59
+const DirectorySeparator: u8 = 92
+const WindowsPaths: bool = true
+// pipe's ends both block.
+const PipeNonblocking: bool = false
 fn win_failure() isize {
-  return 0 - #cast(isize, win_error())
+  return 0 - #cast(isize, win.last_error_raw())
 }
 fn handle(value: isize) rawptr {
   return #cast(rawptr, #cast(usize, value))
 }
-fn encode_wide(destination: []u16, source: []const u8) usize {
-  used: usize = 0
-  at: usize = 0
-  for at < source.len {
-    decoded := utf8.decode(source, at)
-    if !decoded.valid { return 0 }
-    width := utf16.encode(destination[used..], decoded.codepoint)
-    if width == 0 { return 0 }
-    used += width
-    at += decoded.width
-  }
-  if used == destination.len { return 0 }
-  destination[used] = 0
-  return used + 1
-}
 fn wide(arena: *mem.Arena, source: []const u8) Wide {
   if source.len > 32766 { return Wide{} }
   destination := mem.push_array<u16>(arena, source.len + 1)
-  length := encode_wide(destination, source)
+  length := utf16.from_utf8(destination, source)
   if length == 0 { return Wide{} }
   return Wide{ data: destination[..length], ok: true }
+}
+// The failure for text wide could not convert: Capacity when it is too long
+// for Windows, InvalidInput when it is not UTF-8.
+fn wide_failure(source: []const u8) io.IoErr {
+  if source.len > 32766 { return io.IoErr.Capacity }
+  return io.IoErr.InvalidInput
+}
+
+// environment as the sorted UTF-16 block CreateProcessW takes with
+// CREATE_UNICODE_ENVIRONMENT, in arena: each NAME=value entry followed by a
+// NUL, in case-insensitive ordinal order (CompareStringOrdinal), then one
+// more NUL; no entries give two NULs. What spawn passes. Windows only.
+// Fails with InvalidInput for an entry that is not UTF-8 or holds NUL, and
+// Capacity for a block longer than Windows allows (32767 units).
+pub fn windows_environment_block(arena: *mem.Arena, environment: [][]const u8) []u16!io.IoErr {
+  capacity: usize = 2
+  for item in environment {
+    if item.len > 32766 || capacity > 32767 - item.len - 1 { fail .Capacity }
+    capacity += item.len + 1
+  }
+  block := mem.push_array<u16>(arena, capacity)
+  used: usize = 0
+  // Keep a valid backing pointer even for the supported empty environment.
+  storage := mem.push_array<Wide>(arena, environment.len + 1)
+  entries := storage[..environment.len]
+  index: usize = 0
+  for entry in environment {
+    converted := wide(arena, entry)
+    if !converted.ok { fail .InvalidInput }
+    position := index
+    for position > 0 && win.compare_ordinal_raw(&entries[position - 1].data[0], #cast(i32, entries[position - 1].data.len) - 1, &converted.data[0], #cast(i32, converted.data.len) - 1, 1) == 3 {
+      entries[position] = entries[position - 1]
+      position -= 1
+    }
+    entries[position] = converted
+    index += 1
+  }
+  for sorted in entries {
+    for unit in sorted.data {
+      block[used] = unit
+      used += 1
+    }
+  }
+  if environment.len == 0 {
+    block[0] = 0
+    used = 1
+  }
+  block[used] = 0
+  return block[..used + 1]
 }
 fn spawn_native(arena: *mem.Arena, path: []const u8, arguments: [][]const u8, configuration: Options) Child!io.IoErr {
   mark := mem.arena_mark(arena)
   defer mem.arena_rewind(arena, mark)
   application := wide(arena, path)
-  if !application.ok {
-    // The command line is too long.
-    fail .Capacity
-  }
+  if !application.ok { fail wide_failure(path) }
   directory: rawptr = nil
   if configuration.directory.len > 0 {
     converted_directory := wide(arena, configuration.directory)
-    if !converted_directory.ok {
-      // The command line is too long.
-      fail .Capacity
-    }
+    if !converted_directory.ok { fail wide_failure(configuration.directory) }
     directory = &converted_directory.data[0]
   }
   // The command line spawn passes is the one windows_command_line documents.
@@ -101,61 +94,28 @@ fn spawn_native(arena: *mem.Arena, path: []const u8, arguments: [][]const u8, co
     // An argument cannot be passed on a Windows command line.
     fail .InvalidInput
   }
-  environment_capacity: usize = 2
-  for item in configuration.environment {
-    if item.len > 32766 || environment_capacity > 32767 - item.len - 1 {
-      // The command line is too long.
-      fail .Capacity
-    }
-    environment_capacity += item.len + 1
-  }
-  environment := mem.push_array<u16>(arena, environment_capacity)
-  environment_used: usize = 0
-  // Keep a valid backing pointer even for the supported empty environment.
-  entries_storage := mem.push_array<Wide>(arena, configuration.environment.len + 1)
-  entries := entries_storage[..configuration.environment.len]
-  entry_index: usize = 0
-  for entry in configuration.environment {
-    converted := wide(arena, entry)
-    if !converted.ok {
-      // The command line is too long.
-      fail .Capacity
-    }
-    position := entry_index
-    for position > 0 && win_compare(&entries[position - 1].data[0], #cast(i32, entries[position - 1].data.len) - 1, &converted.data[0], #cast(i32, converted.data.len) - 1, 1) == 3 {
-      entries[position] = entries[position - 1]
-      position -= 1
-    }
-    entries[position] = converted
-    entry_index += 1
-  }
-  for sorted_entry in entries {
-    for unit in sorted_entry.data {
-      environment[environment_used] = unit
-      environment_used += 1
-    }
-  }
+  environment := try windows_environment_block(arena, configuration.environment)
   handles: [3]rawptr
   sources: [3]isize = [native_stream(configuration.input), native_stream(configuration.output), native_stream(configuration.error)]
   inherited_count: usize = 0
   defer {
     for owned in handles {
       if owned != nil {
-        _ = win_close(owned)
+        _ = win.close_handle_raw(owned)
       }
     }
   }
-  startup := Startup{ size: #cast(u32, #sizeof(Startup)), flags: 256 }
+  startup := win.StartupInformation{ size: #cast(u32, #sizeof(win.StartupInformation)), flags: 256 }
   for index in 0..3 {
     source: rawptr = nil
     if sources[index] == -1 {
-      source = win_std(4294967286 - #cast(u32, index))
+      source = io.standard_handle(4294967286 - #cast(u32, index))
     } else {
       source = handle(sources[index])
     }
     duplicate: rawptr = nil
     if source != nil && #cast(usize, source) != 18446744073709551615 {
-      if win_duplicate(win_current(), source, win_current(), &duplicate, 0, 1, 2) == 0 {
+      if win.duplicate_handle_raw(win.current_process_raw(), source, win.current_process_raw(), &duplicate, 0, 1, 2) == 0 {
         duplicate_error := win_failure()
         fail io.windows_err(duplicate_error)
       }
@@ -171,20 +131,20 @@ fn spawn_native(arena: *mem.Arena, path: []const u8, arguments: [][]const u8, co
     }
   }
   size: usize = 0
-  _ = win_init_attributes(nil, 1, 0, &size)
+  _ = win.init_attributes_raw(nil, 1, 0, &size)
   // The attribute list holds pointers: keep it 8-byte aligned.
   attributes := mem.push_array<u64>(arena, (size + 7) / 8)
   startup.attributes = &attributes[0]
-  if win_init_attributes(startup.attributes, 1, 0, &size) == 0 {
+  if win.init_attributes_raw(startup.attributes, 1, 0, &size) == 0 {
     initialize_error := win_failure()
     fail io.windows_err(initialize_error)
   }
-  defer win_delete_attributes(startup.attributes)
-  if inherited_count > 0 && win_update_attributes(startup.attributes, 0, 131074, &handles[0], inherited_count * #sizeof(rawptr), nil, nil) == 0 {
+  defer win.delete_attributes_raw(startup.attributes)
+  if inherited_count > 0 && win.update_attributes_raw(startup.attributes, 0, 131074, &handles[0], inherited_count * #sizeof(rawptr), nil, nil) == 0 {
     attribute_error := win_failure()
     fail io.windows_err(attribute_error)
   }
-  information := ProcessInformation{}
+  information := win.ProcessInformation{}
   inherit: i32 = 0
   if inherited_count > 0 {
     inherit = 1
@@ -193,39 +153,27 @@ fn spawn_native(arena: *mem.Arena, path: []const u8, arguments: [][]const u8, co
   flags: u32 = 525312
   job: rawptr = nil
   if configuration.group {
-    job = win_job_create(nil, nil)
-    if job == nil {
-      job_error := win_failure()
-      fail io.windows_err(job_error)
-    }
-    limits := JobLimits{}
-    // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: closing the last handle kills the job.
-    limits.basic.flags = 8192
-    if win_job_limit(job, 9, &limits, #cast(u32, #sizeof(JobLimits))) == 0 {
-      limit_error := win_failure()
-      _ = win_close(job)
-      fail io.windows_err(limit_error)
-    }
+    job = try win.job_kill_on_close()
     // CREATE_SUSPENDED: nothing runs before the process is in the job.
     flags = flags | 4
   }
-  if win_create(&application.data[0], &command.data[0], nil, nil, inherit, flags, &environment[0], directory, &startup, &information) == 0 {
+  if win.create_process_raw(&application.data[0], &command.data[0], nil, nil, inherit, flags, &environment[0], directory, &startup, &information) == 0 {
     create_error := win_failure()
     if job != nil {
-      _ = win_close(job)
+      _ = win.close_handle_raw(job)
     }
     fail io.windows_err(create_error)
   }
-  if job != nil && (win_job_assign(job, information.process) == 0 || win_resume(information.thread) == 4294967295) {
+  if job != nil && (win.job_assign_raw(job, information.process) == 0 || win.resume_thread_raw(information.thread) == 4294967295) {
     join_error := win_failure()
-    _ = win_terminate(information.process, 1)
-    _ = win_wait(information.process, 4294967295)
-    _ = win_close(information.thread)
-    _ = win_close(information.process)
-    _ = win_close(job)
+    _ = win.terminate_process_raw(information.process, 1)
+    _ = win.wait_raw(information.process, 4294967295)
+    _ = win.close_handle_raw(information.thread)
+    _ = win.close_handle_raw(information.process)
+    _ = win.close_handle_raw(job)
     fail io.windows_err(join_error)
   }
-  _ = win_close(information.thread)
+  _ = win.close_handle_raw(information.thread)
   return Child{ handle: #cast(isize, #cast(usize, information.process)), active: true, group: configuration.group, job: #cast(isize, #cast(usize, job)) }
 }
 fn wait_native(child: *Child, nonblocking: bool) Exit!io.IoErr {
@@ -233,50 +181,47 @@ fn wait_native(child: *Child, nonblocking: bool) Exit!io.IoErr {
   if nonblocking {
     timeout = 0
   }
-  value := win_wait(handle(child.handle), timeout)
+  value := win.wait_raw(handle(child.handle), timeout)
   if value == 258 { return Exit{} }
   if value != 0 { fail io.windows_err(win_failure()) }
   code: u32 = 0
-  if win_exit_code(handle(child.handle), &code) == 0 { fail io.windows_err(win_failure()) }
-  _ = win_close(handle(child.handle))
+  if win.exit_code_raw(handle(child.handle), &code) == 0 { fail io.windows_err(win_failure()) }
+  _ = win.close_handle_raw(handle(child.handle))
   child.active = false
   return Exit{ code: code, finished: true }
 }
 fn terminate_native(child: *Child) !io.IoErr {
-  if win_terminate(handle(child.handle), 1) == 0 { fail io.windows_err(win_failure()) }
+  if win.terminate_process_raw(handle(child.handle), 1) == 0 { fail io.windows_err(win_failure()) }
 }
 // Every process in the job, the child included, ends with code 1.
 fn terminate_tree_native(child: *Child) !io.IoErr {
-  if win_job_terminate(handle(child.job), 1) == 0 { fail io.windows_err(win_failure()) }
+  if win.job_terminate_raw(handle(child.job), 1) == 0 { fail io.windows_err(win_failure()) }
 }
 // Kills what is left in the job, then closes it; kill-on-close would end
 // the processes anyway once the last handle is gone.
 fn close_tree_native(child: *Child) {
-  _ = win_job_terminate(handle(child.job), 1)
-  _ = win_close(handle(child.job))
+  _ = win.job_terminate_raw(handle(child.job), 1)
+  _ = win.close_handle_raw(handle(child.job))
 }
 fn forget_native(child: *Child) {
-  _ = win_close(handle(child.handle))
+  _ = win.close_handle_raw(handle(child.handle))
 }
 fn close_native(value: isize) {
-  _ = win_close(handle(value))
-}
-fn pipe_native() Pipe!io.IoErr {
-  input: rawptr = nil
-  output: rawptr = nil
-  if win_pipe(&input, &output, nil, 0) == 0 { fail io.windows_err(win_failure()) }
-  return Pipe{ input: #cast(isize, #cast(usize, input)), output: #cast(isize, #cast(usize, output)) }
+  _ = win.close_handle_raw(handle(value))
 }
 // PIPE_NOWAIT on the chosen ends of an anonymous pipe: an empty read fails
 // with ERROR_NO_DATA and a full write takes nothing.
 fn pipe_open_native(options: PipeOptions) Pipe!io.IoErr {
-  made := try pipe_native()
+  input: rawptr = nil
+  output: rawptr = nil
+  if win.create_pipe_raw(&input, &output, nil, 0) == 0 { fail io.windows_err(win_failure()) }
+  made := Pipe{ input: #cast(isize, #cast(usize, input)), output: #cast(isize, #cast(usize, output)) }
   chosen: [2]bool = [options.nonblocking_input, options.nonblocking_output]
   ends: [2]isize = [made.input, made.output]
   for index in 0..2 {
     if chosen[index] {
       mode: u32 = 1
-      if win_pipe_mode(handle(ends[index]), &mode, nil, nil) == 0 {
+      if win.pipe_state_raw(handle(ends[index]), &mode, nil, nil) == 0 {
         mode_error := win_failure()
         close_native(made.input)
         close_native(made.output)
@@ -294,17 +239,14 @@ fn pipe_write_native(value: isize, source: []const u8) usize!io.IoErr {
     amount = 2147483647
   }
   written: u32 = 0
-  if win_write(handle(value), &source[0], #cast(u32, amount), &written, nil) == 0 {
-    error := win_error()
+  if win.write_file_raw(handle(value), &source[0], #cast(u32, amount), &written, nil) == 0 {
+    error := win.last_error_raw()
     if error == 232 || error == 109 { fail io.IoErr.System(-109) }
     fail io.windows_err(0 - #cast(isize, error))
   }
   if written == 0 { fail .WouldBlock }
   return written
 }
-const PathListSeparator: u8 = 59
-const DirectorySeparator: u8 = 92
-const WindowsPaths: bool = true
 // Any file that is not a directory; the extension decides executability.
 fn executable_native(path: []const u8) bool {
   information := fs.metadata(path) catch { return false }
@@ -313,8 +255,8 @@ fn executable_native(path: []const u8) bool {
 // A pipe with nothing to read yet is no failure: count 0, not ended.
 fn read_native(value: isize, destination: []u8) Read!io.IoErr {
   available: u32 = 0
-  if win_peek(handle(value), nil, 0, nil, &available, nil) == 0 {
-    error := win_error()
+  if win.peek_pipe_raw(handle(value), nil, 0, nil, &available, nil) == 0 {
+    error := win.last_error_raw()
     if error == 109 { return Read{ ended: true } }
     fail io.windows_err(0 - #cast(isize, error))
   }
@@ -324,43 +266,36 @@ fn read_native(value: isize, destination: []u8) Read!io.IoErr {
     amount = destination.len
   }
   read: u32 = 0
-  if win_read(handle(value), &destination[0], #cast(u32, amount), &read, nil) == 0 { fail io.windows_err(win_failure()) }
+  if win.read_file_raw(handle(value), &destination[0], #cast(u32, amount), &read, nil) == 0 { fail io.windows_err(win_failure()) }
   return Read{ count: read }
 }
 fn milliseconds_native() u64 {
-  return win_ticks()
+  return win.tick_count_raw()
 }
 fn sleep_native() {
-  win_sleep(1)
+  win.sleep_raw(1)
 }
 // A value longer than destination fails with Capacity.
 fn environment_native(name: []const u8, destination: []u8) []u8!io.IoErr {
-  key: [32768]u16
-  value: [32768]u16
-  if encode_wide(key[..], name) == 0 { fail .InvalidInput }
-  win_set_error(0)
-  length := win_environment(&key[0], &value[0], 32768)
-  if length == 0 {
-    error := win_error()
-    if error == 203 { fail .NotFound }
-    if error != 0 { fail io.windows_err(0 - #cast(isize, error)) }
-  }
-  if length >= 32768 { fail .Capacity }
-  at: usize = 0
-  used: usize = 0
-  for at < length {
-    decoded := utf16.decode(value[..length], at)
-    if !decoded.valid { fail .InvalidInput }
-    width := utf8.encode(destination[used..], decoded.codepoint)
-    if width == 0 { fail .Capacity }
-    used += width
-    at += decoded.width
-  }
-  return destination[..used]
+  return try win.environment_get(name, destination)
 }
 
 fn duplicate_native(value: isize) isize!io.IoErr {
   copied: rawptr = nil
-  if win_duplicate(win_current(), handle(value), win_current(), &copied, 0, 0, 2) == 0 { fail io.windows_err(win_failure()) }
+  if win.duplicate_handle_raw(win.current_process_raw(), handle(value), win.current_process_raw(), &copied, 0, 0, 2) == 0 { fail io.windows_err(win_failure()) }
   return #cast(isize, #cast(usize, copied))
+}
+
+// The process's own command line, split by the C runtime's rules
+// (split_wide in command_line.dyn).
+fn arguments_native(arena: *mem.Arena) [][]const u8!io.IoErr {
+  raw := argument_command()
+  if raw == nil { fail .InvalidInput }
+  native := #slice(raw, 32767)
+  length: usize = 0
+  for length < 32767 && native[length] != 0 {
+    length += 1
+  }
+  if length == 32767 { fail .Capacity }
+  return try split_wide(arena, #slice(raw, length))
 }

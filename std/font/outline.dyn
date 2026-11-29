@@ -7,14 +7,14 @@ fn metric_origin(face: *const Face, index: u16, xmin: i16) Point {
   if index >= face.metrics {
     at = #cast(usize, face.metrics) * 4 + (#cast(usize, index) - #cast(usize, face.metrics)) * 2
   }
-  return Point{ x: #cast(i32, xmin) - #cast(i32, i16be(face.hmtx, at)) }
+  return Point{ x: #cast(i32, xmin) - #cast(i32, #cast(i16, binary.load_u16_be(face.hmtx[at..]))) }
 }
 fn metric_advance(face: *const Face, index: u16) Point {
   metric := #cast(usize, index)
   if index >= face.metrics {
     metric = face.metrics - 1
   }
-  return Point{ x: u16be(face.hmtx, metric * 4) }
+  return Point{ x: binary.load_u16_be(face.hmtx[metric * 4..]) }
 }
 fn read_outline(arena: *mem.Arena, face: *const Face, index: u16, depth: usize, budget: *OutlineBudget) Outline {
   if index >= face.glyphs { return Outline{ kind: Problem.Invalid } }
@@ -31,29 +31,29 @@ fn read_outline(arena: *mem.Arena, face: *const Face, index: u16, depth: usize, 
     return Outline{ origin: metric_origin(face, index, 0), advance: metric_advance(face, index), ok: true }
   }
   if data.len < 10 { return Outline{ kind: Problem.Invalid } }
-  contours := i16be(data, 0)
-  x0 := i16be(data, 2)
-  y0 := i16be(data, 4)
-  x1 := i16be(data, 6)
-  y1 := i16be(data, 8)
+  contours := #cast(i16, binary.load_u16_be(data))
+  x0 := #cast(i16, binary.load_u16_be(data[2..]))
+  y0 := #cast(i16, binary.load_u16_be(data[4..]))
+  x1 := #cast(i16, binary.load_u16_be(data[6..]))
+  y1 := #cast(i16, binary.load_u16_be(data[8..]))
   if x0 > x1 || y0 > y1 { return Outline{ kind: Problem.Invalid } }
   origin := metric_origin(face, index, x0)
   advance := metric_advance(face, index)
   if contours < 0 { return composite_outline(arena, face, data, origin, advance, depth, budget) }
   if contours == 0 { return Outline{ origin: origin, advance: advance, ok: true } }
   if !fits(data, 10, #cast(usize, contours) * 2 + 2) { return Outline{ kind: Problem.Invalid } }
-  count := #cast(usize, u16be(data, 10 + (#cast(usize, contours) - 1) * 2)) + 1
+  count := #cast(usize, binary.load_u16_be(data[10 + (#cast(usize, contours) - 1) * 2..])) + 1
   if count > budget.points { return Outline{ kind: Problem.TooLarge } }
   budget.points -= count
   ends := mem.push_array<usize>(arena, #cast(usize, contours))
   for i in 0..ends.len {
-    ends[i] = u16be(data, 10 + i * 2)
+    ends[i] = binary.load_u16_be(data[10 + i * 2..])
     if (i != 0 && ends[i] <= ends[i - 1]) || ends[i] >= count {
       return Outline{ kind: Problem.Invalid }
     }
   }
   at := 10 + ends.len * 2
-  instructions := #cast(usize, u16be(data, at))
+  instructions := #cast(usize, binary.load_u16_be(data[at..]))
   at += 2
   if !fits(data, at, instructions) { return Outline{ kind: Problem.Invalid } }
   at += instructions
@@ -95,7 +95,7 @@ fn read_outline(arena: *mem.Arena, face: *const Face, index: u16, depth: usize, 
         }
       } else if (flags[j] & same) == 0 {
         if !fits(data, at, 2) { return Outline{ kind: Problem.Invalid } }
-        delta = i16be(data, at)
+        delta = #cast(i16, binary.load_u16_be(data[at..]))
         at += 2
       }
       coordinate += delta

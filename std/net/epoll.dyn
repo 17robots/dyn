@@ -1,55 +1,35 @@
-use "std/os/linux/sys"
 #target(kernel: linux)
-// Linux epoll. Target-specific Event storage follows the kernel UAPI layout.
-pub const EventReadable: u32 = 1
-pub const EventWritable: u32 = 4
-pub const EventError: u32 = 8
-pub const EventHangup: u32 = 16
+use "std/os/linux/sys"
+use binary "std/encoding/binary"
+// Linux epoll. Event follows the kernel UAPI layout: the 64-bit data field is
+// at EventDataOffset, which epoll_<arch>.dyn sets per architecture. std/event
+// is the portable queue built on these calls.
+// The readiness bits are the poll bits: one set for poll, epoll and std/event.
+pub const EventReadable: u32 = #cast(u32, PollReadable)
+pub const EventWritable: u32 = #cast(u32, PollWritable)
+pub const EventError: u32 = #cast(u32, PollError)
+pub const EventHangup: u32 = #cast(u32, PollHangup)
 pub const EventEdgeTriggered: u32 = 2147483648
 pub const EventAdd: usize = 1
 pub const EventRemove: usize = 2
 pub const EventModify: usize = 3
 
-
-fn event_put_u32(bytes: []u8, value: u32) {
-  bytes[0] = #cast(u8, value)
-  bytes[1] = #cast(u8, (value >> 8))
-  bytes[2] = #cast(u8, (value >> 16))
-  bytes[3] = (value >> 24)
-}
-
-fn event_put_u64(bytes: []u8, value: u64) {
-  event_put_u32(bytes[..4], #cast(u32, value))
-  event_put_u32(bytes[4..8], (value >> 32))
-}
+// One struct epoll_event: 12 bytes on x86_64, 16 on aarch64 and riscv64.
+pub struct Event { bytes: [EventDataOffset + 8]u8 }
 
 pub fn event(events: u32, data: u64) Event {
   value := Event{}
-  event_put_u32(value.bytes[..4], events)
-  event_put_u64(value.bytes[EventDataOffset..EventDataOffset + 8], data)
+  binary.store_u32_le(value.bytes[..4], events)
+  binary.store_u64_le(value.bytes[EventDataOffset..EventDataOffset + 8], data)
   return value
 }
 
 pub fn event_events(value: *const Event) u32 {
-  a: u32 = value.bytes[0]
-  b: u32 = value.bytes[1]
-  c: u32 = value.bytes[2]
-  d: u32 = value.bytes[3]
-  return a | (b << 8) | (c << 16) | (d << 24)
-}
-
-fn event_u32_at(value: *const Event, offset: usize) u32 {
-  a: u32 = value.bytes[offset]
-  b: u32 = value.bytes[offset + 1]
-  c: u32 = value.bytes[offset + 2]
-  d: u32 = value.bytes[offset + 3]
-  return a | (b << 8) | (c << 16) | (d << 24)
+  return binary.load_u32_le(value.bytes[..4])
 }
 
 pub fn event_data(value: *const Event) u64 {
-  low: u64 = event_u32_at(value, EventDataOffset)
-  high: u64 = event_u32_at(value, EventDataOffset + 4)
-  return low | (high << 32)
+  return binary.load_u64_le(value.bytes[EventDataOffset..EventDataOffset + 8])
 }
 
 // A new epoll queue descriptor.
@@ -84,15 +64,12 @@ pub fn event_remove(queue: isize, descriptor: isize) !io.IoErr {
 // No room for events fails with InvalidInput.
 pub fn event_wait(queue: isize, events: []Event, timeout_milliseconds: i32) usize!io.IoErr {
   if events.len == 0 { fail .InvalidInput }
-  start := clock.Instant{}
-  if timeout_milliseconds > 0 {
-    start = clock.monotonic_now()
-  }
+  deadline := wait_deadline(timeout_milliseconds)
   remaining := timeout_milliseconds
   value := #syscall(sys.EpollWait, queue, &events[0], events.len, remaining)
   for value == -4 {
     if timeout_milliseconds > 0 {
-      remaining = interrupted_timeout(start, timeout_milliseconds)
+      remaining = deadline_milliseconds(&deadline)
       if remaining == 0 { return 0 }
     }
     value = #syscall(sys.EpollWait, queue, &events[0], events.len, remaining)

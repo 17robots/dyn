@@ -2,7 +2,6 @@ use native_windows "std/os/windows"
 #target(kernel: windows)
 
 use io "std/io"
-use utf8 "std/unicode/utf8"
 use utf16 "std/unicode/utf16"
 
 extern fn zone_information "dyn_time_zone_information"(information: *u8) u32
@@ -35,15 +34,10 @@ fn name(arena: *mem.Arena, data: []const u8, at: usize, units: usize) []const u8
     wide[count] = word(data, at + count * 2)
     count += 1
   }
+  // Three bytes per unit always fit; a name that is not UTF-16 reads as
+  // empty.
   output := mem.push_bytes(arena, count * 3)
-  used: usize = 0
-  index: usize = 0
-  for index < count {
-    decoded := utf16.decode(wide[..count], index)
-    if !decoded.valid { break }
-    used += utf8.encode(output[used..], decoded.codepoint)
-    index += decoded.width
-  }
+  used := utf16.to_utf8(output, wide[..count])
   return output[..used]
 }
 

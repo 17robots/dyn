@@ -2,24 +2,11 @@ use parse "std/parse"
 use io "std/io"
 use mem "std/mem"
 use math "std/math"
+use binary "std/encoding/binary"
 pub enum Encoding { Pcm8, Pcm16, Pcm24, Pcm32, Float32 }
 // Interleaved normalized samples; floating WAV samples are preserved, including
 // out-of-range values. channel_mask is zero when speaker assignment is unknown.
 pub struct Audio { samples: []f32, rate: u32, channels: u16, channel_mask: u32 }
-fn u16le(data: []const u8, at: usize) u16 {
-  return #cast(u16, data[at]) | (#cast(u16, data[at + 1]) << 8)
-}
-fn u32le(data: []const u8, at: usize) u32 {
-  return #cast(u32, u16le(data, at)) | (#cast(u32, u16le(data, at + 2)) << 16)
-}
-fn put16(data: []u8, at: usize, value: u16) {
-  data[at] = #cast(u8, value)
-  data[at + 1] = (value >> 8)
-}
-fn put32(data: []u8, at: usize, value: u32) {
-  put16(data, at, #cast(u16, value))
-  put16(data, at + 2, value >> 16)
-}
 fn tag(data: []const u8, at: usize, a, b, c, d: u8) bool {
   return data[at] == a && data[at + 1] == b && data[at + 2] == c && data[at + 3] == d
 }
@@ -44,7 +31,7 @@ pub fn decode(arena: *mem.Arena, source: []const u8) Audio!parse.ParseErr {
   if !tag(source, 0, 82, 73, 70, 70) || !tag(source, 8, 87, 65, 86, 69) {
     fail parse.ParseErr.Invalid(0)
   }
-  size := #cast(usize, u32le(source, 4))
+  size := #cast(usize, binary.load_u32_le(source[4..]))
   if size < 4 || size > source.len - 8 { fail parse.ParseErr.Invalid(4) }
   end := size + 8
   at: usize = 12
@@ -54,7 +41,7 @@ pub fn decode(arena: *mem.Arena, source: []const u8) Audio!parse.ParseErr {
   have_data := false
   for at < end {
     if end - at < 8 { fail parse.ParseErr.Invalid(at) }
-    length := #cast(usize, u32le(source, at + 4))
+    length := #cast(usize, binary.load_u32_le(source[at + 4..]))
     payload := at + 8
     if length > end - payload || (length & 1) > end - payload - length {
       fail parse.ParseErr.Invalid(at + 4)
@@ -71,26 +58,26 @@ pub fn decode(arena: *mem.Arena, source: []const u8) Audio!parse.ParseErr {
     at = payload + length + (length & 1)
   }
   if format.len < 16 || !have_data { fail parse.ParseErr.Invalid(0) }
-  code := u16le(format, 0)
-  channels := u16le(format, 2)
-  rate := u32le(format, 4)
-  align := u16le(format, 12)
-  bits := u16le(format, 14)
+  code := binary.load_u16_le(format)
+  channels := binary.load_u16_le(format[2..])
+  rate := binary.load_u32_le(format[4..])
+  align := binary.load_u16_le(format[12..])
+  bits := binary.load_u16_le(format[14..])
   mask: u32 = 0
   precision := bits
   if code == 65534 {
-    if format.len < 40 || u16le(format, 16) < 22 || #cast(usize, u16le(format, 16)) > format.len - 18 {
+    if format.len < 40 || binary.load_u16_le(format[16..]) < 22 || #cast(usize, binary.load_u16_le(format[16..])) > format.len - 18 {
       fail parse.ParseErr.Invalid(0)
     }
-    valid_bits := u16le(format, 18)
+    valid_bits := binary.load_u16_le(format[18..])
     precision = valid_bits
     if valid_bits == 0 || valid_bits > bits { fail parse.ParseErr.Invalid(0) }
-    mask = u32le(format, 20)
+    mask = binary.load_u32_le(format[20..])
     // Subformat GUID is {PCM/IEEE,0000,0010,8000,00aa00389b71}.
-    if u16le(format, 26) != 0 || u32le(format, 28) != 0x00100000 || u32le(format, 32) != 0xaa000080 || u32le(format, 36) != 0x719b3800 {
+    if binary.load_u16_le(format[26..]) != 0 || binary.load_u32_le(format[28..]) != 0x00100000 || binary.load_u32_le(format[32..]) != 0xaa000080 || binary.load_u32_le(format[36..]) != 0x719b3800 {
       fail parse.ParseErr.Unsupported(0)
     }
-    code = u16le(format, 24)
+    code = binary.load_u16_le(format[24..])
     if code == 3 && valid_bits != bits { fail parse.ParseErr.Invalid(0) }
   }
   if code != 1 && code != 3 { fail parse.ParseErr.Unsupported(0) }
@@ -98,7 +85,7 @@ pub fn decode(arena: *mem.Arena, source: []const u8) Audio!parse.ParseErr {
     fail parse.ParseErr.Unsupported(0)
   }
   stride := #cast(usize, bits / 8)
-  if channels == 0 || rate == 0 || channels * stride != align || #cast(u64, rate) * #cast(u64, align) != #cast(u64, u32le(format, 8)) || !mask_valid(mask, channels) || data.len % #cast(usize, align) != 0 {
+  if channels == 0 || rate == 0 || channels * stride != align || #cast(u64, rate) * #cast(u64, align) != #cast(u64, binary.load_u32_le(format[8..])) || !mask_valid(mask, channels) || data.len % #cast(usize, align) != 0 {
     fail parse.ParseErr.Invalid(data_offset)
   }
   sample_count := data.len / stride
@@ -109,10 +96,10 @@ pub fn decode(arena: *mem.Arena, source: []const u8) Audio!parse.ParseErr {
     value: f64 = 0.0
     if code == 3 {
       if bits == 32 {
-        samples[i] = #bitcast(f32, u32le(data, pos))
+        samples[i] = #bitcast(f32, binary.load_u32_le(data[pos..]))
         continue
       } else {
-        raw := #cast(u64, u32le(data, pos)) | (#cast(u64, u32le(data, pos + 4)) << 32)
+        raw := #cast(u64, binary.load_u32_le(data[pos..])) | (#cast(u64, binary.load_u32_le(data[pos + 4..])) << 32)
         value = #bitcast(f64, raw)
       }
     } else {
@@ -120,11 +107,11 @@ pub fn decode(arena: *mem.Arena, source: []const u8) Audio!parse.ParseErr {
       if bits == 8 {
         raw = data[pos]
       } else if bits == 16 {
-        raw = u16le(data, pos)
+        raw = binary.load_u16_le(data[pos..])
       } else if bits == 24 {
         raw = #cast(u32, data[pos]) | (#cast(u32, data[pos + 1]) << 8) | (#cast(u32, data[pos + 2]) << 16)
       } else {
-        raw = u32le(data, pos)
+        raw = binary.load_u32_le(data[pos..])
       }
       if precision < bits {
         raw &= ~((#cast(u32, 1) << (bits - precision)) - 1)
@@ -198,7 +185,7 @@ pub fn encode(arena: *mem.Arena, audio: *const Audio, encoding: Encoding) []u8!i
   output[1] = 73
   output[2] = 70
   output[3] = 70
-  put32(output, 4, #cast(u32, output.len - 8))
+  binary.store_u32_le(output[4..], #cast(u32, output.len - 8))
   output[8] = 87
   output[9] = 65
   output[10] = 86
@@ -207,28 +194,28 @@ pub fn encode(arena: *mem.Arena, audio: *const Audio, encoding: Encoding) []u8!i
   output[13] = 109
   output[14] = 116
   output[15] = 32
-  put32(output, 16, fmt_size)
+  binary.store_u32_le(output[16..], fmt_size)
   code: u16 = 1
   if floating {
     code = 3
   }
-  put16(output, 20, code)
+  binary.store_u16_le(output[20..], code)
   if extended {
-    put16(output, 20, 65534)
+    binary.store_u16_le(output[20..], 65534)
   }
-  put16(output, 22, audio.channels)
-  put32(output, 24, audio.rate)
-  put32(output, 28, audio.rate * align)
-  put16(output, 32, #cast(u16, align))
-  put16(output, 34, bits)
+  binary.store_u16_le(output[22..], audio.channels)
+  binary.store_u32_le(output[24..], audio.rate)
+  binary.store_u32_le(output[28..], audio.rate * align)
+  binary.store_u16_le(output[32..], #cast(u16, align))
+  binary.store_u16_le(output[34..], bits)
   if extended {
-    put16(output, 36, 22)
-    put16(output, 38, bits)
-    put32(output, 40, audio.channel_mask)
-    put16(output, 44, code)
-    put32(output, 48, 0x00100000)
-    put32(output, 52, 0xaa000080)
-    put32(output, 56, 0x719b3800)
+    binary.store_u16_le(output[36..], 22)
+    binary.store_u16_le(output[38..], bits)
+    binary.store_u32_le(output[40..], audio.channel_mask)
+    binary.store_u16_le(output[44..], code)
+    binary.store_u32_le(output[48..], 0x00100000)
+    binary.store_u32_le(output[52..], 0xaa000080)
+    binary.store_u32_le(output[56..], 0x719b3800)
   }
   if floating {
     fact := header - 20
@@ -236,20 +223,20 @@ pub fn encode(arena: *mem.Arena, audio: *const Audio, encoding: Encoding) []u8!i
     output[fact + 1] = 97
     output[fact + 2] = 99
     output[fact + 3] = 116
-    put32(output, fact + 4, 4)
-    put32(output, fact + 8, #cast(u32, audio.samples.len / #cast(usize, audio.channels)))
+    binary.store_u32_le(output[fact + 4..], 4)
+    binary.store_u32_le(output[fact + 8..], #cast(u32, audio.samples.len / #cast(usize, audio.channels)))
   }
   data := header - 8
   output[data] = 100
   output[data + 1] = 97
   output[data + 2] = 116
   output[data + 3] = 97
-  put32(output, data + 4, #cast(u32, length))
+  binary.store_u32_le(output[data + 4..], #cast(u32, length))
   for i in 0..audio.samples.len {
     at := header + i * stride
     value := #cast(f64, audio.samples[i])
     if floating {
-      put32(output, at, #bitcast(u32, audio.samples[i]))
+      binary.store_u32_le(output[at..], #bitcast(u32, audio.samples[i]))
     } else {
       maximum: f64 = 128.0
       if bits == 16 {

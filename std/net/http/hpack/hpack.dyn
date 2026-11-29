@@ -6,6 +6,7 @@
 // field the simple way: a static-table index when one matches, otherwise a
 // literal the peer does not index, Huffman-coded when that is shorter. The
 // encoder never uses a dynamic table, so it needs no state.
+use bytes "std/bytes"
 use parse "std/parse"
 
 // The table size both sides start with (SETTINGS_HEADER_TABLE_SIZE).
@@ -84,10 +85,13 @@ fn failed(too_large: bool, offset: usize) parse.ParseErr {
   return parse.ParseErr.Invalid(offset)
 }
 
-struct Integer { value: usize, consumed: usize, valid: bool }
+// An integer with an N-bit prefix as read: consumed bytes of the block, and
+// valid false when the block is truncated or the value too large.
+pub struct Integer { value: usize, consumed: usize, valid: bool }
 
-// An integer with an N-bit prefix (RFC 7541 5.1), at most 2^28 or so.
-fn read_integer(block: []const u8, prefix: u8) Integer {
+// Reads an integer with an N-bit prefix (RFC 7541 5.1) at the start of
+// block, at most 2^28 or so. QPACK (RFC 9204 4.1.1) uses the same coding.
+pub fn read_integer(block: []const u8, prefix: u8) Integer {
   if block.len == 0 { return Integer{} }
   mask := (#cast(usize, 1) << #cast(usize, prefix)) - 1
   value := block[0] & mask
@@ -105,13 +109,18 @@ fn read_integer(block: []const u8, prefix: u8) Integer {
   return Integer{}
 }
 
-struct Text { length: usize, consumed: usize, valid: bool }
+// A string literal as read: length bytes written to destination, consumed
+// bytes of the block, and valid false when the block is malformed or
+// truncated or destination too small.
+pub struct Text { length: usize, consumed: usize, valid: bool }
 
-// A string literal (RFC 7541 5.2) decoded into destination.
-fn read_string(block: []const u8, destination: []u8) Text {
+// Reads a string literal (RFC 7541 5.2) whose length has an N-bit prefix,
+// with the Huffman flag just above it, into destination. HPACK uses a 7-bit
+// prefix; QPACK (RFC 9204 4.1.2) also 3, 5 and 7.
+pub fn read_string(block: []const u8, prefix: u8, destination: []u8) Text {
   if block.len == 0 { return Text{} }
-  huffman := (block[0] & 0x80) != 0
-  length := read_integer(block, 7)
+  huffman := (block[0] & (#cast(u8, 1) << prefix)) != 0
+  length := read_integer(block, prefix)
   if !length.valid || length.value > block.len - length.consumed { return Text{} }
   encoded := block[length.consumed..length.consumed + length.value]
   if !huffman {
@@ -222,13 +231,13 @@ fn shrink(table: *Table, size: usize) {
 
 // Adds a field (RFC 7541 4.4); one larger than the table empties it.
 fn insert(table: *Table, name: []const u8, value: []const u8) {
-  bytes := name.len + value.len
-  if bytes + EntryOverhead > table.max_size {
+  size := name.len + value.len
+  if size + EntryOverhead > table.max_size {
     shrink(table, 0)
     return
   }
-  shrink(table, table.max_size - bytes - EntryOverhead)
-  if table.end + bytes > table.storage.len {
+  shrink(table, table.max_size - size - EntryOverhead)
+  if table.end + size > table.storage.len {
     // Compact: live bytes are contiguous, oldest first.
     live := table.end - table.start
     for i in 0..live {
@@ -248,11 +257,11 @@ fn insert(table: *Table, name: []const u8, value: []const u8) {
   for i in 0..value.len {
     table.storage[at + name.len + i] = value[i]
   }
-  table.end += bytes
+  table.end += size
   position := (table.first + table.count) % table.entries.len
   table.entries[position] = Entry{ offset: at, name_length: name.len, value_length: value.len }
   table.count += 1
-  table.size += bytes + EntryOverhead
+  table.size += size + EntryOverhead
 }
 
 struct Named { name: []const u8, value: []const u8, found: bool }
@@ -314,7 +323,7 @@ pub fn decode_field(decoder: *Decoder, block: []const u8, scratch: []u8) Field!p
   at := index.consumed
   name_length: usize = 0
   if index.value == 0 {
-    name := read_string(block[at..], scratch)
+    name := read_string(block[at..], 7, scratch)
     if !name.valid { fail failed(false, at) }
     at += name.consumed
     name_length = name.length
@@ -324,7 +333,7 @@ pub fn decode_field(decoder: *Decoder, block: []const u8, scratch: []u8) Field!p
     if !copy_into(scratch, named.name) { fail failed(true, 0) }
     name_length = named.name.len
   }
-  value := read_string(block[at..], scratch[name_length..])
+  value := read_string(block[at..], 7, scratch[name_length..])
   if !value.valid { fail failed(false, at) }
   at += value.consumed
   name := scratch[..name_length]
@@ -338,9 +347,10 @@ pub fn decode_field(decoder: *Decoder, block: []const u8, scratch: []u8) Field!p
 
 // ---------------------------------------------------------------- encoding
 
-// Appends an integer with an N-bit prefix; the prefix bits of destination[0]
-// above it are kept from flags. 0 when it does not fit.
-fn write_integer(destination: []u8, flags: u8, prefix: u8, value: usize) usize {
+// Writes an integer with an N-bit prefix (RFC 7541 5.1) at the start of
+// destination; the bits of destination[0] above the prefix come from flags.
+// Its length, or 0 when it does not fit.
+pub fn write_integer(destination: []u8, flags: u8, prefix: u8, value: usize) usize {
   if destination.len == 0 { return 0 }
   mask := (#cast(usize, 1) << #cast(usize, prefix)) - 1
   if value < mask {
@@ -361,42 +371,31 @@ fn write_integer(destination: []u8, flags: u8, prefix: u8, value: usize) usize {
   return at + 1
 }
 
-fn lower(byte: u8) u8 {
-  if byte >= 'A' && byte <= 'Z' { return byte + 32 }
-  return byte
-}
-
-// A string literal, Huffman-coded when shorter; lowercase folds ASCII letters
-// (header names). 0 when it does not fit.
-fn write_string(destination: []u8, text: []const u8, lowercase: bool) usize {
+// Writes a string literal (RFC 7541 5.2) whose length has an N-bit prefix
+// under flags, the Huffman flag just above the prefix; Huffman-coded when
+// that is shorter. lowercase folds ASCII letters (header names) of text up
+// to 256 bytes. Its length, or 0 when it does not fit.
+pub fn write_string(destination: []u8, flags: u8, prefix: u8, text: []const u8, lowercase: bool) usize {
   folded: [256]u8
   source := text
   if lowercase && text.len <= folded.len {
     for i in 0..text.len {
-      folded[i] = lower(text[i])
+      folded[i] = bytes.ascii_to_lower(text[i])
     }
     source = folded[..text.len]
   }
   coded := huffman_length(source)
   if coded < source.len {
-    head := write_integer(destination, 0x80, 7, coded)
+    head := write_integer(destination, flags | (#cast(u8, 1) << prefix), prefix, coded)
     if head == 0 || coded > destination.len - head { return 0 }
     return head + huffman_encode(source, destination[head..])
   }
-  head := write_integer(destination, 0, 7, source.len)
+  head := write_integer(destination, flags, prefix, source.len)
   if head == 0 || source.len > destination.len - head { return 0 }
   for i in 0..source.len {
     destination[head + i] = source[i]
   }
   return head + source.len
-}
-
-fn equal_folded(name: []const u8, known: []const u8) bool {
-  if name.len != known.len { return false }
-  for i in 0..name.len {
-    if lower(name[i]) != known[i] { return false }
-  }
-  return true
 }
 
 // Writes one field to destination and returns its length, or 0 when it does
@@ -405,12 +404,12 @@ fn equal_folded(name: []const u8, known: []const u8) bool {
 pub fn encode_field(destination: []u8, name: []const u8, value: []const u8) usize {
   name_index: usize = 0
   for index in 1..StaticCount + 1 {
-    if !equal_folded(name, static_name(index)) { continue }
+    if !bytes.equal_ascii_fold(name, static_name(index)) { continue }
     if name_index == 0 {
       name_index = index
     }
     known := static_value(index)
-    if known.len > 0 && known.len == value.len && copy_equal(known, value) {
+    if known.len > 0 && bytes.equal(known, value) {
       return write_integer(destination, 0x80, 7, index)
     }
   }
@@ -418,18 +417,11 @@ pub fn encode_field(destination: []u8, name: []const u8, value: []const u8) usiz
   at := write_integer(destination, 0, 4, name_index)
   if at == 0 { return 0 }
   if name_index == 0 {
-    written := write_string(destination[at..], name, true)
+    written := write_string(destination[at..], 0, 7, name, true)
     if written == 0 { return 0 }
     at += written
   }
-  written := write_string(destination[at..], value, false)
+  written := write_string(destination[at..], 0, 7, value, false)
   if written == 0 { return 0 }
   return at + written
-}
-
-fn copy_equal(left: []const u8, right: []const u8) bool {
-  for i in 0..left.len {
-    if left[i] != right[i] { return false }
-  }
-  return true
 }

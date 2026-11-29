@@ -84,7 +84,15 @@ for data, seed in cases:
     lines.append(f'  check(hash.crc32({literal(data)}) == {zlib.crc32(data)})')
     cut = len(data) // 3
     lines.append(f'  check(hash.crc32_update(hash.crc32({literal(data[:cut])}), {literal(data[cut:])}) == {zlib.crc32(data)})')
+    lines.append(f'  check(hash.adler32({literal(data)}) == {zlib.adler32(data)})')
+    lines.append(f'  check(hash.adler32_update(hash.adler32({literal(data[:cut])}), {literal(data[cut:])}) == {zlib.adler32(data)})')
 lines.append('  check(hash.crc32("123456789") == 0xcbf43926)')
+lines.append('  check(hash.adler32("Wikipedia") == 0x11e60398)')
+# Past zlib's 5552-byte batch, with every byte 255: the largest sums.
+lines.append('  ones: [20000]u8')
+lines.append('  for i in 0..ones.len { ones[i] = 255 }')
+lines.append(f'  check(hash.adler32(ones[..]) == {zlib.adler32(bytes([255]) * 20000)})')
+lines.append(f'  check(hash.adler32_update(hash.adler32(ones[..7000]), ones[7000..]) == {zlib.adler32(bytes([255]) * 20000)})')
 lines.append('}')
 with tempfile.TemporaryDirectory(prefix='dyn-hash-results-') as directory:
     project = Path(directory)
@@ -93,4 +101,4 @@ with tempfile.TemporaryDirectory(prefix='dyn-hash-results-') as directory:
         output = project / 'program'
         subprocess.run([DYN, 'build', str(project), mode, '--no-cache', '--quiet', '--output', str(output)], check=True, timeout=300)
         subprocess.run([str(output)], check=True, timeout=60)
-print('PASS hash results: wyhash upstream vectors and oracle, CRC-32 against zlib, incremental CRC-32 (debug/release)')
+print('PASS hash results: wyhash upstream vectors and oracle, CRC-32 against zlib, incremental CRC-32, Adler-32 against zlib (debug/release)')

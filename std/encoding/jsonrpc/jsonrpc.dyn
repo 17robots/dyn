@@ -10,6 +10,7 @@
 // This module frames bytes; it neither reads the stream nor parses the JSON
 // (see std/encoding/json). Nothing allocates.
 use parse "std/parse"
+use bytes "std/bytes"
 
 // The longest header that header makes: "Content-Length: ", 20 digits and
 // "\r\n\r\n".
@@ -136,11 +137,6 @@ fn header_end(decoder: *Decoder, buffered: []const u8) usize {
   return 0
 }
 
-fn lower(byte: u8) u8 {
-  if byte >= 'A' && byte <= 'Z' { return byte + 32 }
-  return byte
-}
-
 // The Content-Length of a header that ends with "\r\n\r\n".
 fn content_length(decoder: *const Decoder, header_text: []const u8) usize!parse.ParseErr {
   name := "content-length"
@@ -160,15 +156,7 @@ fn content_length(decoder: *const Decoder, header_text: []const u8) usize!parse.
       colon += 1
     }
     if colon == end || colon == at { fail parse.ParseErr.Invalid(colon) }
-    matched := colon - at == name.len
-    index: usize = 0
-    for matched && index < name.len {
-      if lower(header_text[at + index]) != name[index] {
-        matched = false
-      }
-      index += 1
-    }
-    if matched {
+    if bytes.equal_ascii_fold(header_text[at..colon], name) {
       if found { fail parse.ParseErr.Invalid(at) }
       found = true
       first := colon + 1

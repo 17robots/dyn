@@ -3,7 +3,8 @@
 Std has one way to produce data whose size depends on the input: the function
 takes `arena: *mem.Arena` first and returns the result in that arena. There are
 no caller-buffer duplicates (`_into`) and no size-query companions (`_size`,
-`_count`). To produce into fixed storage, wrap it in an arena:
+`_count`), except for codecs whose exact size follows from the input (below).
+To produce into fixed storage, wrap it in an arena:
 
 ```dyn
 storage: [64 + mem.ArenaBufferOverhead]u8
@@ -12,10 +13,18 @@ text := fmt.u64_decimal(arena, 42)
 ```
 
 Running out of arena panics, like every arena push. Producers that cannot know
-their output size in advance (JSON encoding, inflate, case folding) write into a
-trial block and retry with a bigger one, rewinding between attempts, so the
-arena keeps only the final output. A fixed-buffer arena that cannot hold the
-output panics.
+their output size in advance (inflate, case folding) write into a trial block
+and retry with a bigger one, rewinding between attempts, so the arena keeps
+only the final output. JSON encoding counts its output in a first pass and
+pushes exactly that much. A fixed-buffer arena that cannot hold the output
+panics.
+
+The hex, Base32 and Base64 codecs, and the CBOR, MessagePack and protobuf
+encoders, also write into caller storage: `encoded_len`/`decoded_len` (or
+`encoded_size`) give the exact size, `encode_into`/`decode_into` write it at
+the start of a destination at least that long. A shorter or overlapping
+destination panics; malformed input fails with `Invalid` before anything is
+written. Their arena functions push exactly that size.
 
 Caller storage remains at fixed-size, streaming, and raw ABI boundaries:
 
@@ -37,7 +46,7 @@ is reported as `ok` false; size never is.
 | --- | --- |
 | `strings.clone`, `join`, `split`, `replace`, `format` | Slice in arena; `split` elements borrow the source |
 | `fmt.u64_decimal`, `i64_decimal`, `f64_decimal`, `u64_base` | Text in arena |
-| Hex/Base32/Base64 `encode`, `decode` | Bytes in arena; `decode` returns `{value, ok}` |
+| Hex/Base32/Base64 `encode`, `decode` | Bytes in arena; `decode` fails with `Invalid` at the offending byte |
 | JSON `encode`, `encode_pretty`, `write_string` | Text in arena; empty when the value is not encodable |
 | `path.join`, `clean`, `safe_join`, `relative`, `url.percent_encode`, `percent_decode`, `file_uri_from_path`, `path_from_file_uri` | Text in arena |
 | `diff.lines` | Hunks in arena; temporary work in a scratch arena, rewound |

@@ -29,7 +29,7 @@ struct App {
   workers: []evented.Worker,
   assets: http.Assets,
   router: http.Routes<App>,
-  route_storage: [19]http.TypedRoute<App>,
+  route_storage: [20]http.TypedRoute<App>,
   // Requests deferred with later on each worker in the current pass, and the
   // size of the batch the last finish closed.
   pending: [WorkerCount]usize,
@@ -335,6 +335,18 @@ fn cookies(response: *http.Response, request: *const http.Request, app: *App) !i
   try http.respond(response, body, http.ResponseOptions{ content_type: "text/plain", cookies: set[..] })
 }
 
+// A head over the 8 KiB staging buffer is written field by field.
+fn wide(response: *http.Response, request: *const http.Request, app: *App) !io.IoErr {
+  _ = app
+  _ = request
+  value: [9000]u8
+  for i in 0..value.len {
+    value[i] = 'a' + #cast(u8, i % 26)
+  }
+  headers: [1]http.Header = [http.Header{ name: "X-Wide", value: value[..] }]
+  try http.respond(response, "wide\n", http.ResponseOptions{ content_type: "text/plain", headers: headers[..] })
+}
+
 fn handle(response: *http.Response, request: *const http.Request, app: *App) !io.IoErr {
   try http.serve_routes(&app.router, response, request)
 }
@@ -372,6 +384,7 @@ fn main() {
   http.add(&app.router, "GET", "/health", health) catch { #panic("add route") }
   http.add(&app.router, "GET", "/fail", failing) catch { #panic("add route") }
   http.add(&app.router, "GET", "/cookies", cookies) catch { #panic("add route") }
+  http.add(&app.router, "GET", "/wide", wide) catch { #panic("add route") }
   http.add(&app.router, "GET", "/report", report) catch { #panic("add route") }
   http.add(&app.router, "GET", "/abandoned", abandoned) catch { #panic("add route") }
   http.add(&app.router, "GET", "/big", big) catch { #panic("add route") }

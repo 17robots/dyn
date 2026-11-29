@@ -180,24 +180,6 @@ fn grow<K, V>(m: *Map<K, V>) {
   m.entries = entries
 }
 
-// The index of key, adding the key when absent; the caller sets the value.
-fn place<K, V>(m: *Map<K, V>, key: K) usize {
-  if m.arena == nil {
-    #panic("call map.init before adding to a map")
-  }
-  if (m.count + 1) * 4 > m.tags.len * 3 {
-    grow(m)
-  }
-  code := m.hash_key(m.seed, key)
-  at := locate(m, key, code)
-  if m.tags[at] == 0 {
-    m.tags[at] = tag_of(code)
-    m.entries[at].key = key
-    m.count += 1
-  }
-  return at
-}
-
 // Sets key to value, adding it when absent.
 pub fn insert<K, V>(m: *Map<K, V>, key: K, value: V) {
   if m.arena == nil {
@@ -221,12 +203,20 @@ pub fn insert<K, V>(m: *Map<K, V>, key: K, value: V) {
 // as in map.upsert(&counts, word, 0).* += 1. The pointer goes stale at the
 // next insert or upsert.
 pub fn upsert<K, V>(m: *Map<K, V>, key: K, initial: V) *V {
-  before := m.count
-  entry := &m.entries[place(m, key)]
-  if m.count != before {
-    entry.value = initial
+  if m.arena == nil {
+    #panic("call map.init before adding to a map")
   }
-  return &entry.value
+  if (m.count + 1) * 4 > m.tags.len * 3 {
+    grow(m)
+  }
+  code := m.hash_key(m.seed, key)
+  at := locate(m, key, code)
+  if m.tags[at] == 0 {
+    m.tags[at] = tag_of(code)
+    m.entries[at] = Entry<K, V>{ key: key, value: initial }
+    m.count += 1
+  }
+  return &m.entries[at].value
 }
 
 // The value for key, or nil when key is absent. An empty map needs no init.

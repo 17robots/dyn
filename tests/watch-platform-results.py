@@ -17,7 +17,11 @@ def run(name,s):
    subprocess.run([dyn,'build',t,'--quiet','--no-cache','--'+mode,'--output',str(p/'probe')],env=env,check=True,timeout=120)
    subprocess.run([str(p/'probe')],check=True,timeout=10)
    print('PASS',name,mode)
-s=(root/'std/fs/watch/windows.dyn').read_text().replace('#target(kernel: windows)','')
+shared=(root/'std/fs/watch/watch.dyn').read_text()
+s=(root/'std/fs/watch/windows.dyn').read_text().replace('#target(kernel: windows)','')+shared
+# std/os/windows is windows-only: its CloseHandle and GetLastError become mocks.
+s=s.replace('use win "std/os/windows"\n','').replace('win.close_handle_raw(','native_close(').replace('win.last_error_raw()','native_error()')
+s+='extern fn native_close "dyn_watch_close"(handle: rawptr) i32\nextern fn native_error "dyn_watch_error"() u32\n'
 def win(m):
  line=m[0]; name=re.search(r'fn (\w+)',line)[1]; sig=re.sub(r' "[^"]+"','',line.removeprefix('extern '))
  body={'native_error':'return mock_code','reset_event':'mock_resets += 1\nreturn mock_reset','read_changes':'mock_reads += 1\nreturn mock_read','native_open':'return #cast(rawptr, 1)','create_event':'return #cast(rawptr, 2)','native_close':'return 1','completion':'return 0','cancel':'return 1'}[name]
@@ -74,7 +78,10 @@ fn add_failure(state: *Watcher, path: []const u8, mask: u32) isize {
 }
 '''
 run('windows',s)
-s=(root/'std/fs/watch/macos.dyn').read_text().replace('#target(kernel: darwin)','')
+s=(root/'std/fs/watch/macos.dyn').read_text().replace('#target(kernel: darwin)','')+shared
+# std/os/macos is darwin-only: errno becomes a mock.
+s=s.replace('use os "std/os/macos"\n','').replace('os.errno()','native_errno().*')
+s+='extern fn native_errno "__error"() *i32\n'
 # std/os/macos/sys is darwin-only: inline the numbers it names.
 numbers=dict(re.findall(r'pub const (\w+): u64 = (\d+)',(root/'std/os/macos/sys/sys.dyn').read_text()))
 s=re.sub(r'sys\.(\w+)',lambda m:numbers[m[1]],s.replace('use "std/os/macos/sys"\n',''))

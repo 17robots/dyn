@@ -1,0 +1,3 @@
+#target(arch: x86_64, kernel: linux)
+// Linux UAPI packs epoll_event only on x86_64.
+const EventDataOffset: usize = 4

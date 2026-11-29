@@ -1,0 +1,59 @@
+// application/x-www-form-urlencoded bodies and query strings.
+
+// application/x-www-form-urlencoded value into destination: '+' becomes a
+// space and %XX a byte. Fails with Invalid at a bad escape and TooLarge
+// where destination runs out; destination contents are then unspecified.
+pub fn form_decode(destination: []u8, source: []const u8) []u8!parse.ParseErr {
+  return try urls.percent_decode_to(destination, source, true)
+}
+
+// Raw, still-encoded value of the first field named name in an urlencoded
+// form or query string; NotFound when there is none.
+pub fn form_field(form: []const u8, name: []const u8) []const u8!io.IoErr {
+  return try present(find_form_field(form, name))
+}
+
+fn find_form_field(form: []const u8, name: []const u8) HttpHeader {
+  start: usize = 0
+  for start <= form.len {
+    end := start + bytes.find_byte(form[start..], '&')
+    pair := form[start..end]
+    equals := bytes.find_byte(pair, '=')
+    if bytes.equal(pair[..equals], name) {
+      if equals == pair.len { return HttpHeader{ name: pair, value: pair[..0], found: true } }
+      return HttpHeader{ name: pair[..equals], value: pair[equals + 1..], found: true }
+    }
+    start = end + 1
+  }
+  return HttpHeader{}
+}
+
+// Whether the query has a parameter called name, with or without a value
+// ("?debug" and "?debug=1" both have debug).
+pub fn query_has(request: *const Request, name: []const u8) bool {
+  return find_form_field(request.query, name).found
+}
+
+// Decoded query parameter name into destination. Fails with NotFound when
+// absent, InvalidInput for bad percent-encoding, Capacity when destination
+// is too small.
+pub fn query_value(request: *const Request, name: []const u8, destination: []u8) []u8!io.IoErr {
+  return try decoded_field(find_form_field(request.query, name), destination)
+}
+
+fn decoded_field(found: HttpHeader, destination: []u8) []u8!io.IoErr {
+  if !found.found { fail .NotFound }
+  decoded := form_decode(destination, found.value) catch err {
+    case err {
+      .TooLarge(_) => { fail .Capacity }
+      _ => { fail .InvalidInput }
+    }
+  }
+  return decoded
+}
+
+// Decoded urlencoded body field name into destination, by the rules of
+// query_value. The caller checks the content type when it matters.
+pub fn form_value(request: *const Request, name: []const u8, destination: []u8) []u8!io.IoErr {
+  return try decoded_field(find_form_field(request.body, name), destination)
+}

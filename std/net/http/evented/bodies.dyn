@@ -1,0 +1,189 @@
+#target(pointer_bits: 64)
+// Large request bodies, read in pieces as they arrive (Config.large_body).
+
+// In Config.large_body: reads the request body as it arrives instead of
+// buffering it. chunk(data, piece) runs on the worker thread for each piece,
+// chunked framing already removed; keep it quick, as for any handler, and
+// return false to stop reading. finish answers on the worker thread once the
+// body has ended (see BodyEnd), with a fresh response and the same request;
+// it may hand slow work to run with the same data. data must point into job
+// storage (see job) or other memory that outlives finish. The client gets
+// 100 Continue now if it asked for it. InvalidInput outside the large_body
+// handler or without data, chunk and finish; Capacity without room for 100
+// Continue.
+pub fn receive_body<J>(response: *http.Response, data: *J, chunk: fn(*J, []const u8) bool, finish: fn(*http.Response, *const http.Request, *J, BodyEnd) !io.IoErr) !io.IoErr {
+  connection := connection_of(response)
+  if data == nil || chunk == nil || finish == nil { fail .InvalidInput }
+  if connection != nil && connection.h2 != nil {
+    try connection.worker.config.http2.receive_body(connection, response, data, #cast(fn(rawptr, []const u8) bool, chunk),
+      #cast(fn(*http.Response, *const http.Request, rawptr, BodyEnd) !io.IoErr, finish))
+    return
+  }
+  if connection == nil || connection.mode != Mode.Body || connection.body_started || response.started || response.finished { fail .InvalidInput }
+  if connection.body_expect && !connection.continue_sent {
+    if !push_bytes(connection, "HTTP/1.1 100 Continue\r\n\r\n") { fail .Capacity }
+    connection.continue_sent = true
+  }
+  connection.body_data = data
+  connection.body_chunk = #cast(fn(rawptr, []const u8) bool, chunk)
+  connection.body_finish = #cast(fn(*http.Response, *const http.Request, rawptr, BodyEnd) !io.IoErr, finish)
+  connection.body_started = true
+  // The handler returns before any response: mark it so the server waits.
+  response.finished = true
+}
+
+// A complete head whose body fits no buffer: input holds the head first.
+// Config.large_body answers it or starts receive_body.
+fn body_begin(worker: *Worker, index: usize, head: http.FrameResult) bool {
+  connection := &worker.connections[index]
+  connection.mode = Mode.Body
+  connection.body_head = head.consumed
+  connection.body_left = head.body_length
+  connection.body_chunked = head.chunked
+  connection.body_reader = http.chunk_reader()
+  connection.body_expect = head.expect_continue
+  connection.body_started = false
+  request := head_request(connection)
+  response := new_response(connection)
+  response.head_only = bytes.equal(request.method, "HEAD")
+  worker.requests += 1
+  invoke(worker, worker.config.large_body.handler, &response, &request)
+  _ = handled(worker, &request, &response, !connection.body_started && connection.mode != Mode.Deferred)
+  if connection.body_started {
+    if !body_feed(worker, index) { return false }
+    return !connection.active || settle_body(worker, index)
+  }
+  // Answered from the head alone: close after the reply, draining the unread
+  // body so the client sees it.
+  connection.mode = Mode.Http
+  connection.body_head = 0
+  connection.close_after = true
+  connection.rejected = true
+  connection.used = 0
+  if connection.failed || !flush(connection) { return false }
+  if connection.queued > 0 {
+    connection.writing = true
+    return set_interest(worker, index, write_interest(connection))
+  }
+  finish(worker, index)
+  return true
+}
+
+// The request whose head leads input, with an empty body.
+fn head_request(connection: *Connection) http.Request {
+  framed := http.frame_request_head(connection.input[..connection.body_head], connection.body_head)
+  request := framed.request
+  request.context = connection.worker.context
+  return request
+}
+
+// Sends what receive_body queued (100 Continue) without blocking.
+fn settle_body(worker: *Worker, index: usize) bool {
+  connection := &worker.connections[index]
+  if connection.failed || !flush(connection) { return false }
+  if connection.queued > 0 {
+    connection.writing = true
+    return set_interest(worker, index, write_interest(connection))
+  }
+  return true
+}
+
+// Hands every buffered body byte to chunk, then drops it, keeping the head.
+// False means close now.
+fn body_feed(worker: *Worker, index: usize) bool {
+  connection := &worker.connections[index]
+  at := connection.body_head
+  end := connection.used
+  outcome := BodyEnd.Complete
+  ended := false
+  for at < end && !ended {
+    piece: []const u8 = connection.input[at..at]
+    if connection.body_chunked {
+      step := http.chunk_step(&connection.body_reader, connection.input[at..end]) catch {
+        outcome = BodyEnd.Invalid
+        ended = true
+        break
+      }
+      piece = step.data
+      at += step.consumed
+      ended = step.done
+      if step.consumed == 0 { break }
+    } else {
+      count := end - at
+      if count > connection.body_left {
+        count = connection.body_left
+      }
+      piece = connection.input[at..at + count]
+      connection.body_left -= count
+      at += count
+      ended = connection.body_left == 0
+    }
+    if piece.len > 0 && !connection.body_chunk(connection.body_data, piece) {
+      outcome = BodyEnd.Stopped
+      ended = true
+    }
+  }
+  // Keep the head and whatever follows the body: the next request.
+  rest := connection.used - at
+  for i in 0..rest {
+    connection.input[connection.body_head + i] = connection.input[at + i]
+  }
+  connection.used = connection.body_head + rest
+  if !ended { return true }
+  return body_end(worker, index, outcome)
+}
+
+// Runs finish once the body ended, then serves what follows it. False means
+// close now.
+fn body_end(worker: *Worker, index: usize, outcome: BodyEnd) bool {
+  connection := &worker.connections[index]
+  request := head_request(connection)
+  response := new_response(connection)
+  response.head_only = bytes.equal(request.method, "HEAD")
+  data := connection.body_data
+  done := connection.body_finish
+  connection.body_started = false
+  connection.continue_sent = false
+  if outcome == BodyEnd.Closed {
+    done(&response, &request, data, outcome) catch err {
+      worker.request_failed = true
+      worker.request_error = err
+    }
+    _ = handled(worker, &request, &response, false)
+    return false
+  }
+  connection.mode = Mode.Http
+  done(&response, &request, data, outcome) catch err {
+    worker.request_failed = true
+    worker.request_error = err
+  }
+  done_failed := handled(worker, &request, &response, connection.mode == Mode.Http)
+  head := connection.body_head
+  connection.body_head = 0
+  if connection.mode == Mode.Deferred {
+    // finish called run: the head stays in input until that job answers.
+    connection.job_request = request
+    connection.job_consumed = head
+    return flush_and_wait(worker, index)
+  }
+  if outcome != BodyEnd.Complete {
+    connection.rejected = true
+    connection.close_after = true
+  }
+  if done_failed || !response.finished || !request.keep_alive {
+    connection.close_after = true
+  }
+  shift_input(connection, head)
+  if connection.close_after {
+    connection.used = 0
+    if connection.failed || !flush(connection) { return false }
+    if connection.queued > 0 {
+      connection.writing = true
+      return set_interest(worker, index, write_interest(connection))
+    }
+    finish(worker, index)
+    return true
+  }
+  // Pipelined requests may follow the body.
+  return serve_buffered(worker, index)
+}

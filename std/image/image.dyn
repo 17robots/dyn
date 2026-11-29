@@ -30,3 +30,19 @@ pub fn row(source: *View, y: u32) []u8 {
   return source.pixels[start..start + length]
 }
 
+
+// A decoded image's size, and the 8-bit samples per pixel in its pixels.
+pub struct Info { width: usize, height: usize, channels: u8 }
+// Tightly packed pixels, row after row, info.channels samples each.
+pub struct Image { info: Info, pixels: []u8 }
+
+// Bytes of tightly packed width by height pixels of channels samples, or 0
+// when that overflows usize: checked before a codec allocates.
+pub fn pixel_bytes(width: usize, height: usize, channels: usize) usize {
+  if width == 0 || height == 0 || channels == 0 { return 0 }
+  limit := #max(usize)
+  if width > limit / height { return 0 }
+  count := width * height
+  if count > limit / channels { return 0 }
+  return count * channels
+}

@@ -7,6 +7,7 @@
 // attributes; those need context-specific encoding.
 use "std/encoding/binary"
 use fmt "std/fmt"
+use io "std/io"
 
 // Each byte's escaped form as a little-endian word, and its length: the
 // byte itself for ordinary bytes, an entity for & < > " '.
@@ -295,6 +296,32 @@ pub fn write_escaped(buffer: *fmt.Buffer, text: []const u8) {
     start = i + 1
   }
   fmt.write(buffer, text[start..])
+}
+
+// Writes text to destination with & < > " ' replaced by entities, as
+// write_escaped does. Runs that need no escaping are written as they are;
+// the rest go out escaped through a small stack buffer, so a long text takes
+// a few writes, not one per entity. Fails as destination does.
+pub fn write_escaped_to(destination: io.Writer, text: []const u8) !io.IoErr {
+  storage: [1024]u8
+  at: usize = 0
+  for at < text.len {
+    clean := clean_prefix(text[at..])
+    if clean > 0 {
+      try io.write(destination, text[at..at + clean])
+      at += clean
+      if at == text.len { return }
+    }
+    // Up to a sixth of storage: the most that always fits escaped.
+    end := at + storage.len / 6
+    if end > text.len {
+      end = text.len
+    }
+    out := fmt.buffer(storage[..])
+    write_escaped(&out, text[at..end])
+    try io.write(destination, fmt.bytes(&out))
+    at = end
+  }
 }
 
 // Entity for one byte, or empty when the byte needs no escaping.

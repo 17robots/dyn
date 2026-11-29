@@ -1,0 +1,170 @@
+#target(pointer_bits: 64)
+// run and later: slow work on the thread pool, finished on the worker.
+
+// Job storage for run, zeroed, in the connection's job arena: copy what the
+// work needs into it. nil when response is not an evented response or a job
+// is already running. Panics when T is larger than Config.job_size, which no
+// request could change.
+pub fn job<T>(response: *http.Response) *T {
+  connection := connection_of(response)
+  if connection != nil && #sizeof(T) > connection.worker.config.job_size {
+    job_too_large(#typeof(T).name, #sizeof(T), connection.worker.config.job_size)
+  }
+  if connection != nil && connection.h2 != nil {
+    jobs := connection.worker.config.http2.job(connection)
+    if jobs == nil { return nil }
+    mem.arena_reset(jobs)
+    return mem.push<T>(jobs)
+  }
+  if connection == nil || connection.job_running || connection.worker.job_stride == 0 { return nil }
+  // In Config.large_body, before receive_body: storage for the reader.
+  large_head := connection.mode == Mode.Body && !connection.body_started
+  if connection.mode != Mode.Http && !large_head { return nil }
+  if connection.jobs == nil {
+    worker := connection.worker
+    at := connection.index * worker.job_stride
+    connection.jobs = mem.arena_from_buffer(worker.job_bytes[at..at + worker.job_stride])
+  }
+  mem.arena_reset(connection.jobs)
+  return mem.push<T>(connection.jobs)
+}
+
+fn job_too_large(name: []const u8, size: usize, limit: usize) {
+  storage: [192]u8
+  message := format.buffer(storage[..])
+  format.print(&message, "evented.job: {} needs {} bytes, but Config.job_size is {}; raise job_size", name, size, limit)
+  #panic(format.bytes(&message))
+}
+
+// Hands the request to Config.pool: work(data) runs on a pool thread, then
+// finish answers the request on the worker thread with a fresh response and
+// the same request. The handler returns right after run; the connection reads
+// nothing until finish has run. data must point into job storage (see job) or
+// other memory that outlives finish. Fails with Unsupported without a pool
+// (Config.pool), Capacity when the pool's queue is full, InvalidInput
+// outside an unanswered evented request or without work, finish and data.
+pub fn run<J>(response: *http.Response, data: *J, work: fn(*J), finish: fn(*http.Response, *const http.Request, *J) !io.IoErr) !io.IoErr {
+  connection := connection_of(response)
+  if connection != nil && connection.h2 != nil && !response.started && !response.finished {
+    if connection.worker.config.pool == nil { fail .Unsupported }
+    if work == nil || finish == nil || data == nil { fail .InvalidInput }
+    try connection.worker.config.http2.run(connection, data, #cast(fn(rawptr), work), #cast(fn(*http.Response, *const http.Request, rawptr) !io.IoErr, finish))
+    response.finished = true
+    return
+  }
+  if connection == nil || connection.mode != Mode.Http || connection.job_running || response.started || response.finished { fail .InvalidInput }
+  worker := connection.worker
+  if worker.config.pool == nil { fail .Unsupported }
+  if work == nil || finish == nil || data == nil { fail .InvalidInput }
+  connection.job_data = data
+  connection.job_work = #cast(fn(rawptr), work)
+  connection.job_finish = #cast(fn(*http.Response, *const http.Request, rawptr) !io.IoErr, finish)
+  connection.job_running = true
+  use_jobs(worker)
+  if !tasks.submit(worker.config.pool, job_main, connection) {
+    connection.job_running = false
+    fail .Capacity
+  }
+  connection.mode = Mode.Deferred
+  worker.jobs_running += 1
+  // The handler returns before any response: mark it so the server waits.
+  response.finished = true
+}
+
+// Finishes the request on this worker once every connection that is ready
+// now has had its turn: finish(response, request, data) runs after the
+// current pass over events, before the worker waits again. Group work across
+// requests this way, such as one database transaction for many writes. data
+// must outlive finish (see job). InvalidInput on HTTP/2 and HTTP/3 streams,
+// outside a handler, with a job already running, or without finish and data.
+pub fn later<J>(response: *http.Response, data: *J, finish: fn(*http.Response, *const http.Request, *J) !io.IoErr) !io.IoErr {
+  connection := connection_of(response)
+  if connection == nil || connection.h2 != nil || connection.mode != Mode.Http || connection.job_running || response.started ||
+    response.finished { fail .InvalidInput }
+  if finish == nil || data == nil { fail .InvalidInput }
+  worker := connection.worker
+  if worker.later_count == worker.later.len {
+    // Requests deferred while finish_later runs: drop the finished prefix.
+    pending := worker.later_count - worker.later_done
+    for i in 0..pending {
+      worker.later[i] = worker.later[worker.later_done + i]
+    }
+    worker.later_count = pending
+    worker.later_done = 0
+  }
+  connection.job_data = data
+  connection.job_finish = #cast(fn(*http.Response, *const http.Request, rawptr) !io.IoErr, finish)
+  connection.job_running = true
+  connection.mode = Mode.Deferred
+  use_jobs(worker)
+  worker.on_later = finish_later
+  worker.jobs_running += 1
+  worker.later[worker.later_count] = connection.index
+  worker.later_count += 1
+  response.finished = true
+}
+
+// Puts the job code within the loop's reach; see Worker.on_deferred.
+fn use_jobs(worker: *Worker) {
+  worker.on_deferred = flush_and_wait
+  worker.on_job_done = job_done
+}
+
+// Requests deferred with later, including any that their finishing defers.
+fn finish_later(worker: *Worker) {
+  for worker.later_done < worker.later_count {
+    index := worker.later[worker.later_done]
+    worker.later_done += 1
+    job_done(worker, index)
+  }
+  worker.later_count = 0
+  worker.later_done = 0
+}
+
+// On a pool thread.
+fn job_main(connection: *Connection) {
+  connection.job_work(connection.job_data)
+  worker := connection.worker
+  inbox := &worker.inbox
+  sync.lock(&inbox.lock)
+  half := inbox.pending
+  inbox.done[half][inbox.done_count[half]] = connection.index
+  inbox.done_count[half] += 1
+  sync.unlock(&inbox.lock)
+  event.wake(&worker.waker)
+}
+
+fn job_done(worker: *Worker, index: usize) {
+  connection := &worker.connections[index]
+  worker.jobs_running -= 1
+  connection.job_running = false
+  if connection.zombie {
+    recycle(worker, index)
+    return
+  }
+  connection.mode = Mode.Http
+  request := connection.job_request
+  response := new_response(connection)
+  response.head_only = bytes.equal(request.method, "HEAD")
+  started := log_start(worker)
+  connection.job_finish(&response, &request, connection.job_data) catch err {
+    worker.request_failed = true
+    worker.request_error = err
+  }
+  finish_failed := handled(worker, &request, &response, connection.mode == Mode.Http)
+  log_request(worker, &connection.remote, &request, &response, started)
+  if finish_failed || !response.finished || !request.keep_alive {
+    connection.close_after = true
+  }
+  shift_input(connection, connection.job_consumed)
+  connection.job_consumed = 0
+  connection.writing = false
+  if !set_interest(worker, index, event.Readable) {
+    close_connection(worker, index)
+    return
+  }
+  // Pipelined requests may be waiting behind the one just answered.
+  if !serve_buffered(worker, index) {
+    close_connection(worker, index)
+  }
+}

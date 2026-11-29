@@ -39,6 +39,8 @@ fn main() {
  scratch: [100]u8
  key: [32]u8
  for i in 0..32 { key[i] = #cast(u8,i) }
+ prk_bytes: [32]u8
+ _ = kdf.hkdf_extract(prk_bytes[..], "salt", key[..])
 '''
 
 def literal(b): return '"'+''.join('\\x%02x'%x for x in b)+'"'
@@ -50,13 +52,14 @@ for counter in range(1,4):
  t=hmac.digest(prk,t+b'info'+bytes([counter]),'sha256');result+=t
 SOURCE+=' check(bytes.equal(hmac.sha256(output[..],key[..],"message"),'+literal(mac)+'))\n'
 SOURCE+=' check(hkdf_ok(output[..96],"salt",key[..],"info",scratch[..]) && bytes.equal(output[..96],'+literal(result)+'))\n'
+# hkdf_expand does not use scratch: it may be empty or overlap anything.
+SOURCE+=' check(hkdf_ok(output[..96],"salt",key[..],"info",scratch[..0]) && bytes.equal(output[..96],'+literal(result)+'))\n'
+SOURCE+=' check(expand_ok(output[..64],prk_bytes[..],"info",output[..]) && bytes.equal(output[..64],'+literal(result[:64])+'))\n'
+SOURCE+=' check(expand_ok(output[..64],prk_bytes[..],scratch[..4],scratch[..]) && expand_ok(output[..64],scratch[..32],"info",scratch[..]))\n'
 SOURCE+=' check(pbkdf2_ok(output[..96],"password","salt",2,scratch[..]) && bytes.equal(output[..96],'+literal(hashlib.pbkdf2_hmac('sha256',b'password',b'salt',2,96))+'))\n'
 SOURCE+=r''' for i in 0..100 { output[i] = 165 }
  check(!expand_ok(output[..64],output[..32],"info",scratch[..]) && filled(output[..],165))
  check(!expand_ok(output[..64],key[..],output[63..64],scratch[..]) && filled(output[..],165))
- check(!expand_ok(output[..64],key[..],"info",output[63..]) && filled(output[..],165))
- check(!expand_ok(output[..64],key[..],scratch[..4],scratch[..]))
- check(!expand_ok(output[..64],scratch[..32],"info",scratch[..]))
  check(!pbkdf2_ok(output[..64],output[..32],"salt",2,scratch[..]) && filled(output[..],165))
  check(!pbkdf2_ok(output[..64],"password",output[63..64],2,scratch[..]) && filled(output[..],165))
  check(!pbkdf2_ok(output[..64],"password","salt",2,output[63..]) && filled(output[..],165))

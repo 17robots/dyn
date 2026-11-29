@@ -6,11 +6,9 @@ pub struct Logger { output: stream.Writer, minimum: Level }
 pub fn logger(output: stream.Writer, minimum: Level) Logger {
   return Logger{ output: output, minimum: minimum }
 }
+// Levels rise in declaration order.
 fn enabled(level, minimum: Level) bool {
-  if minimum == Level.Debug { return true }
-  if minimum == Level.Info { return level != Level.Debug }
-  if minimum == Level.Warning { return level == Level.Warning || level == Level.Error }
-  return level == Level.Error
+  return #cast(u32, level) >= #cast(u32, minimum)
 }
 fn name(level: Level) []const u8 {
   if level == Level.Debug { return "debug" }

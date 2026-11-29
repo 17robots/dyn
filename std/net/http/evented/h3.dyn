@@ -15,7 +15,7 @@ use bytes "std/bytes"
 use event "std/event"
 use io "std/io"
 use mem "std/mem"
-use network "std/net"
+use net "std/net"
 use http "std/net/http"
 use qpack "std/net/http/qpack"
 
@@ -170,48 +170,33 @@ fn h3_start(arena: *mem.Arena, worker: *Worker) !io.IoErr {
   config := worker.config
   worker.h2.read = mem.push_bytes(arena, MaxFrame + 1024)
   worker.h3_connections = mem.push_array<usize>(arena, config.http2_connections)
-  address := network.Address{}
-  try network.local_address(worker.listener.descriptor, &address)
+  address := net.Address{}
+  try net.local_address(worker.listener.descriptor, &address)
   family := #cast(usize, address.bytes[0]) | (#cast(usize, address.bytes[1]) << 8)
-  descriptor := try network.socket(family, network.SocketDatagram, 0)
+  descriptor := try net.socket(family, net.SocketDatagram, 0)
   // Best effort: a second server on the port is the only one that needs them.
-  network.reuse_address(descriptor, true) catch {}
-  network.reuse_port(descriptor, true) catch {}
-  network.nonblocking(descriptor, true) catch err {
-    network.close(descriptor)
+  net.reuse_address(descriptor, true) catch {}
+  net.reuse_port(descriptor, true) catch {}
+  net.nonblocking(descriptor, true) catch err {
+    net.close(descriptor)
     fail err
   }
-  network.bind(descriptor, address.bytes[..address.length]) catch err {
-    network.close(descriptor)
+  net.bind(descriptor, address.bytes[..address.length]) catch err {
+    net.close(descriptor)
     fail err
   }
   listener := config.quic.listen(config.quic.data, descriptor)
   if listener == nil {
-    network.close(descriptor)
+    net.close(descriptor)
     fail io.IoErr.System(0)
   }
   worker.udp = descriptor
   worker.quic_listener = listener
   port := (#cast(u16, address.bytes[2]) << 8) | #cast(u16, address.bytes[3])
-  text: [16]u8
-  digits := decimal_text(text[..], port)
-  at := append_text(worker.alt_svc[..], 0, "h3=\":")
-  at = append_text(worker.alt_svc[..], at.len, digits)
-  at = append_text(worker.alt_svc[..], at.len, "\"; ma=86400")
-  worker.alt_svc_length = at.len
+  advertised := format.buffer(worker.alt_svc[..])
+  format.print(&advertised, "h3=\":{}\"; ma=86400", port)
+  worker.alt_svc_length = advertised.length
   try event.add(&worker.queue, descriptor, event.Readable, QuicToken)
-}
-
-fn decimal_text(destination: []u8, value: u64) []const u8 {
-  at := destination.len
-  number := value
-  for {
-    at -= 1
-    destination[at] = #cast(u8, '0' + number % 10)
-    number /= 10
-    if number == 0 { break }
-  }
-  return destination[at..]
 }
 
 fn h3_stop(worker: *Worker) {
@@ -219,7 +204,7 @@ fn h3_stop(worker: *Worker) {
   event.remove(&worker.queue, worker.udp) catch {}
   worker.config.quic.close_listener(worker.quic_listener)
   worker.quic_listener = nil
-  network.close(worker.udp)
+  net.close(worker.udp)
 }
 
 // The Alt-Svc value for TCP responses, or empty.
@@ -746,5 +731,5 @@ fn h3_send_data(worker: *Worker, connection: *Connection, stream_index: usize, d
 
 // Waits for a datagram; a failure only ends the wait.
 fn wait_udp(worker: *Worker, milliseconds: i32) {
-  _ = network.wait(worker.udp, network.PollReadable, milliseconds) catch { return }
+  _ = net.wait(worker.udp, net.PollReadable, milliseconds) catch { return }
 }

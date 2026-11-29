@@ -11,7 +11,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 random.seed(0x4a534f4e)
-pieces = ['a', 'b', 'z', ' ', '0', '"', '\\', '\n', '\r', '\t', '\x01', '\x1f', '\x7f', 'é', '€', '😀', '<', '/']
+pieces = ['a', 'b', 'z', ' ', '0', '"', '\\', '\n', '\r', '\t', '\x08', '\x0c', '\x01', '\x1f', '\x7f', 'é', '€', '😀', '<', '/']
 cases = []
 for length in range(0, 40):
     for _ in range(6):
@@ -27,6 +27,8 @@ def escape(text):
         elif ch == '\n': out.append('\\n')
         elif ch == '\r': out.append('\\r')
         elif ch == '\t': out.append('\\t')
+        elif ch == '\b': out.append('\\b')
+        elif ch == '\f': out.append('\\f')
         elif ord(ch) < 0x20: out.append('\\u00%02x' % ord(ch))
         else: out.append(ch)
     return '"' + ''.join(out) + '"'

@@ -40,7 +40,7 @@ fn boundary_of(content_type: []const u8) []const u8 {
     end := bytes.find_byte(rest, ';')
     item := trim_ows(rest[..end])
     equals := bytes.find_byte(item, '=')
-    if equals < item.len && ascii_equal(trim_ows(item[..equals]), "boundary") {
+    if equals < item.len && bytes.equal_ascii_fold(trim_ows(item[..equals]), "boundary") {
       value := trim_ows(item[equals + 1..])
       if value.len >= 2 && value[0] == '"' && value[value.len - 1] == '"' {
         value = value[1..value.len - 1]
@@ -58,7 +58,7 @@ fn boundary_of(content_type: []const u8) []const u8 {
 // bytes), or the body does not start with the first delimiter.
 pub fn multipart(request: *const Request) Parts!io.IoErr {
   header := find_header(request, "Content-Type")
-  if !header.found || header.value.len < 19 || !ascii_equal(header.value[..19], "multipart/form-data") {
+  if !header.found || header.value.len < 19 || !bytes.equal_ascii_fold(header.value[..19], "multipart/form-data") {
     fail .InvalidInput
   }
   boundary := boundary_of(header.value)
@@ -102,7 +102,7 @@ fn disposition_parameter(value: []const u8, wanted: []const u8) HttpHeader {
     }
     item := trim_ows(rest[..end])
     equals := bytes.find_byte(item, '=')
-    if equals < item.len && ascii_equal(trim_ows(item[..equals]), wanted) {
+    if equals < item.len && bytes.equal_ascii_fold(trim_ows(item[..equals]), wanted) {
       text := trim_ows(item[equals + 1..])
       if text.len >= 2 && text[0] == '"' && text[text.len - 1] == '"' {
         text = text[1..text.len - 1]
@@ -147,14 +147,14 @@ pub fn next_part(reader: *Parts) Part!io.IoErr {
     if colon == line.len { fail parts_failed(reader) }
     field := trim_ows(line[..colon])
     value := trim_ows(line[colon + 1..])
-    if ascii_equal(field, "content-disposition") {
-      if value.len < 9 || !ascii_equal(value[..9], "form-data") { fail parts_failed(reader) }
+    if bytes.equal_ascii_fold(field, "content-disposition") {
+      if value.len < 9 || !bytes.equal_ascii_fold(value[..9], "form-data") { fail parts_failed(reader) }
       part.name = disposition_parameter(value, "name").value
       file := disposition_parameter(value, "filename")
       part.filename = file.value
       part.has_filename = file.found
       disposition = true
-    } else if ascii_equal(field, "content-type") {
+    } else if bytes.equal_ascii_fold(field, "content-type") {
       part.content_type = value
     }
   }

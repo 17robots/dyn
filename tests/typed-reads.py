@@ -149,5 +149,5 @@ with tempfile.TemporaryDirectory(prefix='dyn-typed-reads-') as temporary:
     source.write_text('use strings "std/strings"\nstruct P { x: i32 }\nfn main() {\n  _ = strings.parse<P>("1")\n}\n')
     subprocess.run([DYN, 'build', str(project), '--no-cache', '--quiet', '--output', str(output)], check=True, timeout=90)
     result = subprocess.run([str(output)], capture_output=True, text=True, timeout=10)
-    assert result.returncode != 0 and 'strings.parse: unsupported type' in result.stderr, result.stderr
+    assert result.returncode != 0 and 'parse: unsupported type' in result.stderr, result.stderr
 print('PASS typed reads: strings.parse/valid, json.get, length on a miss, result-returning scanners and decoders (debug/release)')

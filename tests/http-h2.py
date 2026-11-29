@@ -173,6 +173,10 @@ def exercise(port):
     assert (status, body) == (500, b'internal server error\n'), (status, body)
     status, headers, body = c.response(c.request('GET', '/cookies?debug'))
     assert (status, body, headers.get('set-cookie')) == (200, b'debug\n', 'theme=dark; Path=/'), headers
+    # A head over the 8 KiB staging buffer reaches HTTP/2 written in pieces.
+    status, headers, body = c.response(c.request('GET', '/wide'))
+    wide = bytes(ord('a') + i % 26 for i in range(9000)).decode()
+    assert (status, body, headers.get('x-wide')) == (200, b'wide\n', wide), (status, body, len(headers.get('x-wide', '')))
     assert c.response(c.request('GET', '/health'))[2] == b'ok\n'
     status, _, body = c.response(c.request('POST', '/upload', b'small'))
     assert body == b'5 %d' % sum(b'small'), body

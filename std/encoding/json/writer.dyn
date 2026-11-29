@@ -8,7 +8,9 @@ use utf8 "std/unicode/utf8"
 // outside an object, a value without its key, nesting past MaxDepth or a
 // number JSON cannot hold, later writes do nothing. finish reports it once at
 // the end: Capacity for a write that did not fit, InvalidInput for the rest.
-pub const MaxDepth: usize = 64
+// The Value encoders (encode, encode_pretty, write, write_string) write
+// through a Writer too, so every JSON output escapes text the same way.
+pub const MaxDepth: usize = 256
 
 pub struct Writer {
   buffer: format.Buffer,
@@ -20,6 +22,19 @@ pub struct Writer {
   keyed: bool,
   // Misuse or a value JSON cannot hold stopped the writer.
   invalid: bool,
+  // Spaces per nesting level. Zero, the default, writes compact JSON; set it
+  // after writer() to start each member and element on its own line,
+  // indented, with ": " after each key.
+  indent: usize,
+  // For the Value encoders: when drains is set, a full buffer is handed to
+  // sink (when it has a write function) and emptied, so output is not
+  // bounded by storage; flushed counts the bytes handed over, and
+  // sink_failed and sink_error keep the sink's first failure.
+  drains: bool,
+  sink: stream.Writer,
+  flushed: usize,
+  sink_failed: bool,
+  sink_error: stream.IoErr,
 }
 
 pub fn writer(storage: []u8) Writer {
@@ -45,12 +60,106 @@ pub fn finish(target: *const Writer) []const u8!stream.IoErr {
   return format.bytes(&target.buffer)
 }
 
+// Hands the buffered bytes to the sink and empties the buffer.
+fn drain(target: *Writer) {
+  if failed(target) { return }
+  pending := format.bytes(&target.buffer)
+  if target.sink.write != nil && pending.len != 0 {
+    stream.write(target.sink, pending) catch err {
+      target.sink_failed = true
+      target.sink_error = err
+      target.buffer.broken = true
+      return
+    }
+  }
+  target.flushed += pending.len
+  format.clear(&target.buffer)
+}
+
+// Makes room for count bytes when the writer drains.
+fn reserve(target: *Writer, count: usize) {
+  if target.drains && format.remaining(&target.buffer) < count {
+    drain(target)
+  }
+}
+
+fn put(target: *Writer, value: []const u8) {
+  if target.drains && target.sink.write == nil {
+    // Only counting: nothing needs the bytes.
+    if !failed(target) {
+      target.flushed += value.len
+    }
+    return
+  }
+  if target.drains && format.remaining(&target.buffer) < value.len {
+    drain(target)
+    if value.len > target.buffer.data.len && !failed(target) {
+      // Larger than the whole buffer: straight to the sink.
+      if target.sink.write != nil {
+        stream.write(target.sink, value) catch err {
+          target.sink_failed = true
+          target.sink_error = err
+          target.buffer.broken = true
+          return
+        }
+      }
+      target.flushed += value.len
+      return
+    }
+  }
+  format.write(&target.buffer, value)
+}
+
+fn put_byte(target: *Writer, value: u8) {
+  if target.drains && target.sink.write == nil {
+    if !failed(target) {
+      target.flushed += 1
+    }
+    return
+  }
+  reserve(target, 1)
+  format.write_byte(&target.buffer, value)
+}
+
+// Whether anything was written yet, drained bytes included.
+fn started(target: *const Writer) bool {
+  return target.buffer.length > 0 || target.flushed > 0
+}
+
+const Spaces: []const u8 = "                                "
+
+// A line break and the indentation of level, when the writer indents.
+fn newline(target: *Writer, level: usize) {
+  if target.indent == 0 { return }
+  put_byte(target, '\n')
+  count := level * target.indent
+  for count > 0 {
+    step := count
+    if step > Spaces.len {
+      step = Spaces.len
+    }
+    put(target, Spaces[..step])
+    count -= step
+  }
+}
+
+// Separator before an element or member of the innermost container: a
+// comma after the first, and a new line when the writer indents.
+fn separate(target: *Writer) {
+  level := target.depth - 1
+  if target.members[level] {
+    put_byte(target, ',')
+  }
+  target.members[level] = true
+  newline(target, target.depth)
+}
+
 // Separator before a value: a comma between array elements; inside an
 // object the value must follow its key.
 fn before_value(target: *Writer) bool {
   if failed(target) { return false }
   if target.depth == 0 {
-    if target.buffer.length > 0 {
+    if started(target) {
       rejected(target, "a second top-level value")
       return false
     }
@@ -65,10 +174,7 @@ fn before_value(target: *Writer) bool {
     target.keyed = false
     return true
   }
-  if target.members[level] {
-    format.write_byte(&target.buffer, ',')
-  }
-  target.members[level] = true
+  separate(target)
   return true
 }
 
@@ -78,7 +184,7 @@ fn open(target: *Writer, object: bool, byte: u8) {
     rejected(target, "nesting deeper than MaxDepth")
     return
   }
-  format.write_byte(&target.buffer, byte)
+  put_byte(target, byte)
   target.objects[target.depth] = object
   target.members[target.depth] = false
   target.depth += 1
@@ -91,7 +197,10 @@ fn close(target: *Writer, object: bool, byte: u8) {
     return
   }
   target.depth -= 1
-  format.write_byte(&target.buffer, byte)
+  if target.members[target.depth] {
+    newline(target, target.depth)
+  }
+  put_byte(target, byte)
 }
 
 pub fn object_begin(target: *Writer) {
@@ -133,13 +242,15 @@ fn clean_prefix(text: []const u8) usize {
   return at
 }
 
+// value as a JSON string. '"', '\\' and the controls with a short escape
+// (\b, \f, \n, \r, \t) use it; other bytes below 0x20 are \u00XX.
 fn quoted(target: *Writer, value: []const u8) {
   if !utf8.valid(value) {
     rejected(target, "text is not valid UTF-8")
     return
   }
   digits := "0123456789abcdef"
-  format.write_byte(&target.buffer, '"')
+  put_byte(target, '"')
   start: usize = 0
   i: usize = 0
   for i < value.len {
@@ -147,27 +258,31 @@ fn quoted(target: *Writer, value: []const u8) {
     if i == value.len { break }
     byte := value[i]
     i += 1
-    if byte >= 0x20 && byte != '"' && byte != '\\' { continue }
-    format.write(&target.buffer, value[start..i - 1])
+    put(target, value[start..i - 1])
     start = i
     if byte == '"' {
-      format.write(&target.buffer, "\\\"")
+      put(target, "\\\"")
     } else if byte == '\\' {
-      format.write(&target.buffer, "\\\\")
+      put(target, "\\\\")
     } else if byte == '\n' {
-      format.write(&target.buffer, "\\n")
+      put(target, "\\n")
     } else if byte == '\r' {
-      format.write(&target.buffer, "\\r")
+      put(target, "\\r")
     } else if byte == '\t' {
-      format.write(&target.buffer, "\\t")
+      put(target, "\\t")
+    } else if byte == 8 {
+      put(target, "\\b")
+    } else if byte == 12 {
+      put(target, "\\f")
     } else {
+      reserve(target, 6)
       format.write(&target.buffer, "\\u00")
       format.write_byte(&target.buffer, digits[byte >> 4])
       format.write_byte(&target.buffer, digits[byte & 15])
     }
   }
-  format.write(&target.buffer, value[start..])
-  format.write_byte(&target.buffer, '"')
+  put(target, value[start..])
+  put_byte(target, '"')
 }
 
 // The next object member's name.
@@ -177,13 +292,13 @@ pub fn key(target: *Writer, name: []const u8) {
     rejected(target, "a key outside an object, or two keys in a row")
     return
   }
-  level := target.depth - 1
-  if target.members[level] {
-    format.write_byte(&target.buffer, ',')
-  }
-  target.members[level] = true
+  separate(target)
   quoted(target, name)
-  format.write_byte(&target.buffer, ':')
+  if target.indent == 0 {
+    put_byte(target, ':')
+  } else {
+    put(target, ": ")
+  }
   target.keyed = true
 }
 
@@ -193,14 +308,19 @@ pub fn text(target: *Writer, value: []const u8) {
   }
 }
 
+// The longest decimal text of an i64, u64 or shortest f64.
+const NumberRoom: usize = 32
+
 pub fn integer(target: *Writer, value: i64) {
   if before_value(target) {
+    reserve(target, NumberRoom)
     format.write_i64(&target.buffer, value)
   }
 }
 
 pub fn unsigned(target: *Writer, value: u64) {
   if before_value(target) {
+    reserve(target, NumberRoom)
     format.write_u64(&target.buffer, value)
   }
 }
@@ -212,19 +332,20 @@ pub fn float(target: *Writer, value: f64) {
     return
   }
   if before_value(target) {
+    reserve(target, NumberRoom)
     format.write_f64_shortest(&target.buffer, value)
   }
 }
 
 pub fn boolean(target: *Writer, value: bool) {
   if before_value(target) {
-    format.write_bool(&target.buffer, value)
+    if value { put(target, "true") } else { put(target, "false") }
   }
 }
 
 pub fn null(target: *Writer) {
   if before_value(target) {
-    format.write(&target.buffer, "null")
+    put(target, "null")
   }
 }
 
@@ -232,7 +353,7 @@ pub fn null(target: *Writer) {
 // The caller vouches that it is one valid JSON value.
 pub fn raw(target: *Writer, encoded: []const u8) {
   if before_value(target) {
-    format.write(&target.buffer, encoded)
+    put(target, encoded)
   }
 }
 
@@ -322,4 +443,74 @@ fn write_member(target: *Writer, at: usize, type_id: u64) {
   } else {
     rejected(target, "a value of a type JSON cannot hold")
   }
+}
+
+// The Value encoders below share this Writer path.
+
+// Writes value and its children. An empty container is written as raw
+// text, so it takes no nesting level.
+fn write_tree(target: *Writer, value: *const Value, depth: usize) {
+  if failed(target) { return }
+  if value == nil || value.kind == Kind.Missing || depth > MaximumDepth {
+    rejected(target, "a missing value, or nesting past MaximumDepth")
+    return
+  }
+  if value.kind == Kind.Null {
+    null(target)
+  } else if value.kind == Kind.Bool {
+    boolean(target, value.boolean)
+  } else if value.kind == Kind.Number {
+    raw(target, value.text)
+  } else if value.kind == Kind.String {
+    text(target, value.text)
+  } else if value.kind == Kind.Array {
+    if value.first == nil {
+      raw(target, "[]")
+      return
+    }
+    array_begin(target)
+    child := value.first
+    for child != nil {
+      write_tree(target, child, depth + 1)
+      child = child.next
+    }
+    array_end(target)
+  } else {
+    if value.first == nil {
+      raw(target, "{}")
+      return
+    }
+    object_begin(target)
+    child := value.first
+    for child != nil {
+      key(target, child.key)
+      write_tree(target, child, depth + 1)
+      child = child.next
+    }
+    object_end(target)
+  }
+}
+
+// A Writer over storage that drains into sink, or, with a zero sink, only
+// counts what it would write.
+fn draining(storage: []u8, sink: stream.Writer, indent: usize) Writer {
+  result := writer(storage)
+  result.drains = true
+  result.sink = sink
+  result.indent = indent
+  return result
+}
+
+// Writes the rest and reports how the writer ended: the sink's failure, or
+// InvalidInput for a value that has no JSON form. What was written before a
+// rejected value still goes out, as it would have unbuffered.
+fn drain_finish(target: *Writer) !stream.IoErr {
+  if target.sink_failed { fail target.sink_error }
+  pending := format.bytes(&target.buffer)
+  if target.sink.write != nil && pending.len != 0 {
+    try stream.write(target.sink, pending)
+  }
+  target.flushed += pending.len
+  format.clear(&target.buffer)
+  if target.invalid || target.depth != 0 || target.keyed { fail .InvalidInput }
 }

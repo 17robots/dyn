@@ -41,6 +41,31 @@ def escaped_bytes(key):
 HASHES = 'use hash "std/container/hash"\nfn main() {\n' + ''.join(
     f'  if hash.hash_bytes({seed}, "{escaped_bytes(key)}") != {hash_bytes(seed, key)} {{\n    #panic("hash {seed} {len(key)}")\n  }}\n'
     for seed in SEEDS for key in KEYS) + '}\n'
+RINGS = r'''use ring "std/container/ring"
+struct Job { id: u32, cost: u64 }
+fn check(ok: bool) { if !ok { #panic("ring") } }
+fn main() {
+  bytes_backing: [3]u8
+  b := ring.init(bytes_backing[..])
+  ring.push(&b, 1) catch { #panic("byte push") }
+  ring.push(&b, 2) catch { #panic("byte push") }
+  check(ring.pop(&b) == 1 && ring.length(&b) == 1)
+  backing: [3]Job
+  q := ring.queue(backing[..])
+  for i in 0..5 {
+    ring.queue_push(&q, Job{ id: #cast(u32, i), cost: 10 }) catch { check(i >= 3 && ring.queue_length(&q) == 3) }
+  }
+  check(ring.queue_pop(&q).id == 0 && ring.queue_pop(&q).id == 1)
+  ring.queue_push(&q, Job{ id: 7 }) catch { #panic("wrapped push") }
+  ring.queue_push(&q, Job{ id: 8 }) catch { #panic("wrapped push") }
+  check(ring.queue_pop(&q).id == 2 && ring.queue_pop(&q).id == 7 && ring.queue_pop(&q).id == 8)
+  check(ring.queue_length(&q) == 0 && ring.queue_pop(&q).cost == 0)
+  none: ring.Queue<u32>
+  failed := false
+  ring.queue_push(&none, 1) catch { failed = true }
+  check(failed && ring.queue_pop(&none) == 0)
+}
+'''
 FAILURES = {
     'node is not an element': 'use slots "std/container/slot_map"\nstruct S { generation: u32 }\nfn main() {\n  a: [2]S\n  b: S\n  _ = slots.handle_of(a[..], &b)\n}\n',
 }
@@ -48,7 +73,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-containers-') as temporary:
     project = Path(temporary)
     source = project / 'main.dyn'
     output = project / ('program.exe' if os.name == 'nt' else 'program')
-    for program in (CONTAINERS, HASHES):
+    for program in (CONTAINERS, HASHES, RINGS):
         source.write_text(program)
         for release in (False, True):
             subprocess.run([DYN, 'build', str(project), '--no-cache', '--quiet', '--output', str(output),
@@ -62,4 +87,4 @@ with tempfile.TemporaryDirectory(prefix='dyn-containers-') as temporary:
     source.write_text('use list "std/container/list"\nstruct N { value: i32 }\nfn main() {\n  first: *N\n  n: N\n  list.sll_stack_push(&first, &n)\n}\n')
     result = subprocess.run([DYN, 'check', str(project), '--no-cache'], capture_output=True, text=True, timeout=30)
     assert result.returncode == 1 and "N has no field 'next'" in result.stderr, result.stderr
-print('PASS containers: intrusive list, hash, chunk and slot_map; SipHash-1-3 matches reference (debug/release)')
+print('PASS containers: intrusive list, hash, chunk, slot_map and rings; SipHash-1-3 matches reference (debug/release)')

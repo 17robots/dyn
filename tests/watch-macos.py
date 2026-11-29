@@ -175,6 +175,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-watch-macos-') as temporary:
     module.mkdir(parents=True)
     (source / 'main.dyn').write_text(SOURCE)
     (module / 'macos.dyn').write_text((ROOT/'std/fs/watch/macos.dyn').read_text()+AUDIT)
+    (module / 'watch.dyn').write_text((ROOT/'std/fs/watch/watch.dyn').read_text())
     for mode in ('--debug', '--release'):
         output = root/'program'
         command = [DYN,'build',str(source),'--target','aarch64-macos',mode,'--no-cache','--quiet','--output',str(output)]

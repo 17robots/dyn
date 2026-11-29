@@ -1,4 +1,5 @@
 use binary "std/encoding/binary"
+use core "std/crypto/core"
 // RFC 8439 section 2.5. A one-time authenticator: NEVER reuse a key.
 // Five base-2^26 limbs; secret arithmetic has fixed loop bounds, no secret
 // indexes, and no secret-dependent branches. Message lengths are public.
@@ -126,9 +127,5 @@ pub fn authenticate(message: []const u8, key: []const u8) [16]u8! {
 // Fixed 16-byte comparison; length is public.
 pub fn equal(left: []const u8, right: []const u8) bool {
   if left.len != 16 || right.len != 16 { return false }
-  difference: u32 = 0
-  for i in 0..16 {
-    difference |= left[i] ^ right[i]
-  }
-  return difference == 0
+  return core.equal_constant_time(left, right)
 }

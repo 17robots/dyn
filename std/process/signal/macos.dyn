@@ -1,6 +1,7 @@
 use io "std/io"
 use "std/os/macos/sys"
 use sync "std/sync"
+use os "std/os/macos"
 #target(kernel: darwin)
 
 // Watched signals are ignored and read from a kqueue with EVFILT_SIGNAL, which
@@ -16,7 +17,6 @@ struct Disposition { handler: usize, mask: u32, flags: i32 }
 
 extern fn native_sigaction "sigaction"(number: i32, action: rawptr, previous: rawptr) i32
 extern fn native_kill "kill"(process: i32, number: i32) i32
-extern fn native_errno "__error"() *i32
 
 // Watches that include Suspend, and SIGTSTPs that stop_job sent while one
 // existed: kqueue records those too, and platform_next drops them.
@@ -148,7 +148,7 @@ fn platform_close(state: *Watch) bool {
 }
 
 fn last_errno() io.IoErr {
-  return io.darwin_err(0 - #cast(isize, native_errno().*))
+  return io.darwin_err(0 - #cast(isize, os.errno()))
 }
 
 // A watch leaves SIGTSTP ignored; the default action stops the process group
@@ -168,7 +168,7 @@ fn platform_stop() !io.IoErr {
   sent := native_kill(0, 18)
   failure: i32 = 0
   if sent != 0 {
-    failure = native_errno().*
+    failure = os.errno()
     if counted {
       _ = take_stop()
     }

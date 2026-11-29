@@ -7,7 +7,24 @@
 use stream "std/io"
 use parse "std/parse"
 pub struct Scanner { source: []const u8, offset: usize, finished: bool, ended: bool }
-pub struct StreamScanner { input: stream.Reader, lookahead: u8, has_lookahead: bool, record_ended: bool, input_done: bool, finished: bool, ended: bool }
+// pending holds bytes read ahead from input and not scanned yet, so the
+// stream is read a block at a time.
+pub struct StreamScanner {
+  input: stream.Reader, lookahead: u8, has_lookahead: bool, record_ended: bool, input_done: bool, finished: bool, ended: bool,
+  pending: [512]u8, pending_at: usize, pending_used: usize,
+}
+// Reads a stream a record at a time into caller storage and scans its fields
+// there, like the byte scanner; see buffered_scanner.
+pub struct BufferedScanner {
+  input: stream.Reader, storage: []u8,
+  // storage[consumed..used] is read and not returned yet; scanned bytes of it
+  // were searched for the end of the record, with quoted inside a quote.
+  used: usize, consumed: usize, scanned: usize, quoted: bool,
+  // The current record and where it starts in storage; in_record while it
+  // has fields left.
+  record: Scanner, record_start: usize, in_record: bool,
+  input_done: bool, records: usize, failed: bool, ended: bool,
+}
 pub struct Field { text: []u8, end_record: bool, end_input: bool }
 struct ByteResult { value: u8, end: bool }
 pub struct Writer { sink: stream.Writer, fields: usize }
@@ -24,15 +41,20 @@ fn stream_byte(state: *StreamScanner) ByteResult!stream.IoErr {
     state.has_lookahead = false
     return ByteResult{ value: state.lookahead }
   }
-  if state.input_done { return ByteResult{ end: true } }
-  byte: [1]u8
-  count := stream.read(state.input, byte[..]) catch err {
-    stream_end(state)
-    fail err
+  if state.pending_at == state.pending_used {
+    if state.input_done { return ByteResult{ end: true } }
+    count := stream.read(state.input, state.pending[..]) catch err {
+      stream_end(state)
+      fail err
+    }
+    state.pending_at = 0
+    state.pending_used = count
+    state.input_done = count == 0
+    if count == 0 { return ByteResult{ end: true } }
   }
-  state.input_done = count == 0
-  if count == 0 { return ByteResult{ end: true } }
-  return ByteResult{ value: byte[0] }
+  byte := state.pending[state.pending_at]
+  state.pending_at += 1
+  return ByteResult{ value: byte }
 }
 
 fn stream_unread(state: *StreamScanner, value: u8) {
@@ -51,7 +73,8 @@ fn stream_end(state: *StreamScanner) {
   state.ended = true
 }
 
-// Reads one field from an arbitrarily chunked input stream.
+// Reads one field from an arbitrarily chunked input stream, copying it into
+// destination. The stream is read ahead a block at a time, up to its end.
 pub fn next_stream(state: *StreamScanner, destination: []u8) Field!stream.IoErr {
   if state.finished {
     stream_end(state)
@@ -234,4 +257,109 @@ pub fn next(state: *Scanner, destination: []u8) Field!parse.ParseErr {
   }
   state.offset = at
   return Field{ text: destination[..output_at], end_record: end_record, end_input: state.finished }
+}
+
+// A scanner that reads input a whole record at a time into storage and
+// returns fields that borrow storage until the next call: no destination is
+// needed, and a quoted field is unescaped in place. A record longer than
+// storage fails with Capacity. Fields come out as next returns them for the
+// same bytes; end_input is set once the scanner has seen the end of input.
+pub fn buffered_scanner(input: stream.Reader, storage: []u8) BufferedScanner {
+  return BufferedScanner{ input: input, storage: storage }
+}
+
+fn buffered_end(state: *BufferedScanner) Field {
+  state.ended = true
+  return Field{}
+}
+
+fn buffered_fail(state: *BufferedScanner, err: stream.IoErr) stream.IoErr {
+  state.failed = true
+  _ = buffered_end(state)
+  return err
+}
+
+const Incomplete: usize = #max(usize)
+
+// The end of the record that starts at consumed, or Incomplete when storage
+// does not hold all of it yet. A line break outside quotes ends a record; \r\n counts
+// as one.
+fn record_end(state: *BufferedScanner) usize {
+  at := state.consumed + state.scanned
+  for at < state.used {
+    byte := state.storage[at]
+    if byte == '"' {
+      state.quoted = !state.quoted
+    } else if !state.quoted && byte == '\n' {
+      return at + 1
+    } else if !state.quoted && byte == '\r' {
+      if at + 1 < state.used {
+        if state.storage[at + 1] == '\n' { return at + 2 }
+        return at + 1
+      }
+      if state.input_done { return at + 1 }
+      // Whether \n follows is not known yet.
+      state.scanned = at - state.consumed
+      return Incomplete
+    }
+    at += 1
+  }
+  state.scanned = at - state.consumed
+  if state.input_done { return state.used }
+  return Incomplete
+}
+
+// Makes storage hold the next record and starts scanning it. False at the
+// end of input.
+fn buffered_record(state: *BufferedScanner) bool!stream.IoErr {
+  for {
+    end := record_end(state)
+    // Empty input is one empty field, as next gives for it.
+    if end != Incomplete && (end > state.consumed || state.records == 0) {
+      state.record = scanner(state.storage[state.consumed..end])
+      state.record_start = state.consumed
+      state.consumed = end
+      state.scanned = 0
+      state.quoted = false
+      state.in_record = true
+      state.records += 1
+      return true
+    }
+    if end != Incomplete { return false }
+    if state.consumed > 0 {
+      // Move the unread bytes to the front to make room.
+      remaining := state.used - state.consumed
+      for i in 0..remaining {
+        state.storage[i] = state.storage[state.consumed + i]
+      }
+      state.used = remaining
+      state.consumed = 0
+    }
+    if state.used == state.storage.len { fail .Capacity }
+    count := try stream.read(state.input, state.storage[state.used..])
+    state.used += count
+    state.input_done = count == 0
+  }
+  return false
+}
+
+// The next field. Malformed text fails with InvalidInput, a record larger
+// than storage with Capacity; the reader's failures pass through. The field
+// borrows storage until the next call.
+pub fn next_buffered(state: *BufferedScanner) Field!stream.IoErr {
+  if state.failed || state.ended { return buffered_end(state) }
+  if !state.in_record {
+    more := buffered_record(state) catch err { fail buffered_fail(state, err) }
+    if !more { return buffered_end(state) }
+  }
+  record := &state.record
+  // The field is unescaped over its own bytes, which have been read by then.
+  destination := state.storage[state.record_start + record.offset..state.record_start + record.source.len]
+  field := next(record, destination) catch { fail buffered_fail(state, .InvalidInput) }
+  if record.finished {
+    state.in_record = false
+    field.end_record = true
+  }
+  field.end_input = !state.in_record && state.input_done && state.consumed == state.used
+  return field
 }

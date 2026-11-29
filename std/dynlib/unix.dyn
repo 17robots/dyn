@@ -1,4 +1,6 @@
-#target(kernel: darwin)
+#target(family: unix)
+// The POSIX loader: dlopen, dlsym and dlclose, from libc on Linux and
+// libSystem on macOS.
 
 extern fn native_open "dlopen"(path: *const u8, flags: i32) rawptr
 extern fn native_symbol "dlsym"(handle: rawptr, name: *const u8) rawptr

@@ -91,79 +91,29 @@ pub fn write(writer: Writer, source: []const u8) !IoErr {
   }
 }
 
+// Text and IoErr print here; every other value prints through
+// fmt.write_value. A value with no text form prints as a marker rather than
+// ending the line.
 fn print_value(writer: Writer, value: any) !IoErr {
-  storage: [64]u8
-  buf := format.buffer(storage[..])
   case value {
-    f32(item) => {
-      format.write_f64(&buf, item)
-      try write(writer, format.bytes(&buf))
-    }
-    f64(item) => {
-      format.write_f64(&buf, item)
-      try write(writer, format.bytes(&buf))
-    }
-    bool(item) => {
-      if item {
-        try write(writer, "true")
-      } else {
-        try write(writer, "false")
-      }
-    }
-    i8(item) => {
-      format.write_i64(&buf, item)
-      try write(writer, format.bytes(&buf))
-    }
-    i16(item) => {
-      format.write_i64(&buf, item)
-      try write(writer, format.bytes(&buf))
-    }
-    i32(item) => {
-      format.write_i64(&buf, item)
-      try write(writer, format.bytes(&buf))
-    }
-    i64(item) => {
-      format.write_i64(&buf, item)
-      try write(writer, format.bytes(&buf))
-    }
-    isize(item) => {
-      format.write_i64(&buf, item)
-      try write(writer, format.bytes(&buf))
-    }
-    u8(item) => {
-      format.write_u64(&buf, item)
-      try write(writer, format.bytes(&buf))
-    }
-    u16(item) => {
-      format.write_u64(&buf, item)
-      try write(writer, format.bytes(&buf))
-    }
-    u32(item) => {
-      format.write_u64(&buf, item)
-      try write(writer, format.bytes(&buf))
-    }
-    u64(item) => {
-      format.write_u64(&buf, item)
-      try write(writer, format.bytes(&buf))
-    }
-    usize(item) => {
-      format.write_u64(&buf, item)
-      try write(writer, format.bytes(&buf))
-    }
     []u8(item) => { try write(writer, item) }
     []const u8(item) => { try write(writer, item) }
     IoErr(item) => { try write(writer, text(item)) }
     _ => {
-      // Structs and plain enums print through fmt, which reads their
-      // TypeInfo; a type with no text form prints as a marker rather than
-      // ending the line.
-      text: [1024]u8
-      rendered := format.buffer(text[..])
+      // Numbers fit 64 bytes; a struct may need the larger buffer.
+      small: [64]u8
+      rendered := format.buffer(small[..])
       format.write_value(&rendered, value)
-      if format.overflowed(&rendered) || format.bytes(&rendered).len == 0 {
+      if rendered.broken {
+        large: [1024]u8
+        rendered = format.buffer(large[..])
+        format.write_value(&rendered, value)
+      }
+      // Nothing written means the value has no text form.
+      if rendered.broken || rendered.length == 0 {
         try write(writer, "{?}")
       } else {
-        try write(writer, format.bytes(&rendered))
+        try write(writer, rendered.data[..rendered.length])
       }
     }
   }
@@ -179,46 +129,20 @@ fn print_value(writer: Writer, value: any) !IoErr {
 pub fn print_arguments(writer: Writer, template: []const u8, arguments: []const any) !IoErr {
   argument_index: usize = 0
   mismatch := false
-  span_start: usize = 0
-  index: usize = 0
-  for index < template.len {
-    byte := template[index]
-    if byte != '{' && byte != '}' {
-      index += 1
-      continue
-    }
-    if span_start < index {
-      try write(writer, template[span_start..index])
-    }
-    next: u8 = 0
-    if index + 1 < template.len {
-      next = template[index + 1]
-    }
-    piece := template[index..index + 1]
-    step: usize = 1
-    if byte == '{' && next == '}' {
-      step = 2
-      if argument_index < arguments.len {
-        try print_value(writer, arguments[argument_index])
-        argument_index += 1
-        piece = ""
-      } else {
-        mismatch = true
-        piece = "{?}"
-      }
-    } else if next == byte {
-      step = 2
+  at: usize = 0
+  for at < template.len {
+    piece := format.template_piece(template, at)
+    at = piece.end
+    if piece.kind != format.PieceKind.Hole {
+      mismatch = mismatch || piece.kind == format.PieceKind.Stray
+      try write(writer, piece.text)
+    } else if argument_index < arguments.len {
+      try print_value(writer, arguments[argument_index])
+      argument_index += 1
     } else {
       mismatch = true
+      try write(writer, "{?}")
     }
-    if piece.len > 0 {
-      try write(writer, piece)
-    }
-    index += step
-    span_start = index
-  }
-  if span_start < template.len {
-    try write(writer, template[span_start..])
   }
   for argument_index < arguments.len {
     mismatch = true

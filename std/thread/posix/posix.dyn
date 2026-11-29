@@ -1,91 +1,25 @@
-// POSIX threads on Linux, through libc. std/thread starts raw kernel threads
-// that have no libc thread state, so C code that keeps per-thread state (malloc
-// caches, errno, OpenSSL) is unsafe on them once several run at once. Use
-// these threads, or posix.spawner(), when threads call into C libraries.
-// Importing this module links libc.
-#target(kernel: linux)
-#link("c")
+// POSIX threads, for threads that call into C libraries. On Linux they come
+// from libc: std/thread starts raw kernel threads that have no libc thread
+// state, so C code that keeps per-thread state (malloc caches, errno,
+// OpenSSL) is unsafe on them once several run at once. Importing this module
+// links libc there. On macOS std/thread's threads already are pthreads, and
+// these are those. Use these threads, or posix.spawner(), when threads call
+// into C libraries.
+#target(family: unix)
 
 use io "std/io"
 use mem "std/mem"
-use "std/os/linux/sys"
 use threading "std/thread"
 
-// Large enough for pthread_attr_t on every supported glibc and musl target.
-struct Attributes { storage: [8]u64 }
-extern fn attr_init "pthread_attr_init"(attributes: *Attributes) i32
-extern fn attr_stack_size "pthread_attr_setstacksize"(attributes: *Attributes, size: usize) i32
-extern fn attr_destroy "pthread_attr_destroy"(attributes: *Attributes) i32
-extern fn create "pthread_create"(thread: *usize, attributes: *const Attributes, entry: fn(rawptr) rawptr, context: rawptr) i32
-extern fn wait "pthread_join"(thread: usize, value: *rawptr) i32
+const MinimumStack: usize = 16384
 
-// New threads start with SIGHUP, SIGINT and SIGTERM blocked (the mask is
-// inherited), so those process signals reach the thread that unblocks or
-// watches them (std/process/signal), never a worker started earlier.
-fn block_quit_signals() u64 {
-  mask: u64 = 0x4003
-  previous: u64 = 0
-  _ = #syscall(sys.RtSigprocmask, 0, &mask, &previous, 8)
-  return previous
-}
-
-fn restore_signals(previous: u64) {
-  saved := previous
-  _ = #syscall(sys.RtSigprocmask, 2, &saved, 0, 8)
-}
-
-pub struct Thread { handle: usize, entry: fn(rawptr) isize, context: rawptr, joined: bool }
-
-fn trampoline(context: rawptr) rawptr {
-  thread := #cast(*Thread, context)
-  return #cast(rawptr, #cast(usize, thread.entry(thread.context)))
-}
-
-// libc owns the stack; stack_size is rounded up to whole pages. thread and
-// context must stay alive and unmoved until join succeeds. Arena exhaustion
-// panics; a native failure restores the arena mark.
+// The system owns the stack; stack_size is rounded up to whole pages. thread
+// and context must stay alive and unmoved until join succeeds. Arena
+// exhaustion panics; a native failure restores the arena mark.
 // Starts entry(context) on a POSIX thread; context stays alive until join.
 // A stack under 16 KiB or a nil entry fails with InvalidInput.
 pub fn spawn<C>(arena: *mem.Arena, stack_size: usize, entry: fn(*C) isize, context: *C) *Thread!io.IoErr {
   return try spawn_untyped(arena, stack_size, #cast(fn(rawptr) isize, entry), context)
-}
-
-// pthread calls return a positive errno.
-fn spawn_failed(error: i32) io.IoErr {
-  return io.linux_err(0 - #cast(isize, error))
-}
-
-fn spawn_untyped(arena: *mem.Arena, stack_size: usize, entry: fn(rawptr) isize, context: rawptr) *Thread!io.IoErr {
-  if stack_size < 16384 || entry == nil { fail .InvalidInput }
-  attributes := Attributes{}
-  error := attr_init(&attributes)
-  if error != 0 { fail spawn_failed(error) }
-  defer {
-    _ = attr_destroy(&attributes)
-  }
-  error = attr_stack_size(&attributes, (stack_size + 4095) & ~#cast(usize, 4095))
-  if error != 0 { fail spawn_failed(error) }
-  mark := mem.arena_mark(arena)
-  thread := mem.push<Thread>(arena)
-  thread.entry = entry
-  thread.context = context
-  signals := block_quit_signals()
-  error = create(&thread.handle, &attributes, trampoline, thread)
-  restore_signals(signals)
-  if error != 0 {
-    mem.arena_rewind(arena, mark)
-    fail spawn_failed(error)
-  }
-  return thread
-}
-
-// Waits for the thread. A joined Thread joins again as a no-op.
-pub fn join(thread: *Thread) !io.IoErr {
-  if thread.joined { return }
-  value: rawptr = nil
-  error := wait(thread.handle, &value)
-  if error != 0 { fail spawn_failed(error) }
-  thread.joined = true
 }
 
 fn spawner_spawn(data: rawptr, arena: *mem.Arena, stack_size: usize, entry: fn(rawptr) isize, context: rawptr) rawptr {
@@ -97,6 +31,7 @@ fn spawner_join(data: rawptr, handle: rawptr) bool {
   return true
 }
 
+// A std/thread Spawner that starts these threads, for servers and pools.
 pub fn spawner() threading.Spawner {
   return threading.Spawner{ data: nil, spawn: spawner_spawn, join: spawner_join }
 }

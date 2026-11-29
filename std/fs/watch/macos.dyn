@@ -6,25 +6,13 @@ use sync "std/sync"
 use bytes "std/bytes"
 use utf8 "std/unicode/utf8"
 use "std/os/macos/sys"
+use os "std/os/macos"
 
-pub const Modify: u32 = 2
-pub const Attributes: u32 = 4
-pub const CloseWrite: u32 = 8
-pub const MoveFrom: u32 = 64
-pub const MoveTo: u32 = 128
-pub const Create: u32 = 256
-pub const Delete: u32 = 512
-pub const DeleteSelf: u32 = 1024
-pub const MoveSelf: u32 = 2048
-pub const Ignored: u32 = 32768
-pub const IsDirectory: u32 = 1073741824
-pub const Changes: u32 = 4046
 pub const SupportedEvents: u32 = Changes & ~CloseWrite
 pub const HasCloseWrite: bool = false
 pub const HasMoveCookies: bool = false
 pub const HasDirectoryFlag: bool = true
 pub const FixedWatchCapacity: usize = 16
-pub struct Event { watch: i32, mask: u32, cookie: u32, name: []const u8, rescan: bool }
 // Owns one bounded allocation: at most 16 streams and 63 queued names (1023 bytes).
 // Do not copy a live owner. Public operations are confined to one caller thread.
 // The caller output buffer must outlive the watcher; names expire on next Event.
@@ -52,7 +40,6 @@ struct State {
   read: sync.AtomicU32, write: sync.AtomicU32, lost: sync.AtomicU32,
   slots: [16]Slot, records: [64]Record,
 }
-extern fn native_errno "__error"() *i32
 extern fn library_open "dlopen"(path: *const u8, flags: i32) rawptr
 extern fn library_symbol "dlsym"(handle: rawptr, name: *const u8) rawptr
 extern fn library_close "dlclose"(handle: rawptr) i32
@@ -246,7 +233,7 @@ pub fn add(watcher: *Watcher, path: []const u8, mask: u32) i32!io.IoErr {
   terminated := c.string_into(input[..], path) catch { fail io.darwin_err(-22) }
   canonical: [1024]u8
   if state.api.canonical(terminated, &canonical[0]) == nil {
-    code := 0 - #cast(isize, native_errno().*)
+    code := 0 - #cast(isize, os.errno())
     fail io.darwin_err(code)
   }
   rooted_path := c.bytes_from_string(&canonical[0], 1024) catch { fail io.darwin_err(-22) }

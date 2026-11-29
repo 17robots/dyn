@@ -1,0 +1,87 @@
+// HTTP dates (RFC 9110 5.6.7): IMF-fixdate, written and read.
+
+const WeekdayNames: []const u8 = "ThuFriSatSunMonTueWed"
+const MonthNames: []const u8 = "JanFebMarAprMayJunJulAugSepOctNovDec"
+pub const DateLength: usize = 29
+
+fn put_two(destination: []u8, at: usize, value: u32) {
+  destination[at] = #cast(u8, '0' + value / 10)
+  destination[at + 1] = #cast(u8, '0' + value % 10)
+}
+
+// IMF-fixdate (RFC 9110 5.6.7) for unix_seconds, such as
+// "Sun, 06 Nov 1994 08:49:37 GMT", into the first DateLength bytes of
+// destination. Empty when destination is shorter or the year is outside 1-9999.
+pub fn format_date(destination: []u8, unix_seconds: i64) []u8 {
+  if destination.len < DateLength || unix_seconds < -62135596800 || unix_seconds > 253402300799 {
+    return destination[..0]
+  }
+  days := unix_seconds / 86400
+  seconds := unix_seconds % 86400
+  if seconds < 0 {
+    seconds += 86400
+    days -= 1
+  }
+  civil := clock.civil_from_days(days)
+  weekday := #cast(usize, ((days % 7) + 7) % 7)
+  for i in 0..3 {
+    destination[i] = WeekdayNames[weekday * 3 + i]
+  }
+  destination[3] = ','
+  destination[4] = ' '
+  put_two(destination, 5, civil.day)
+  destination[7] = ' '
+  month := #cast(usize, civil.month - 1)
+  for i in 0..3 {
+    destination[8 + i] = MonthNames[month * 3 + i]
+  }
+  destination[11] = ' '
+  year := #cast(u32, civil.year)
+  put_two(destination, 12, year / 100)
+  put_two(destination, 14, year % 100)
+  destination[16] = ' '
+  second_of_day := #cast(u32, seconds)
+  put_two(destination, 17, second_of_day / 3600)
+  destination[19] = ':'
+  put_two(destination, 20, second_of_day / 60 % 60)
+  destination[22] = ':'
+  put_two(destination, 23, second_of_day % 60)
+  destination[25] = ' '
+  destination[26] = 'G'
+  destination[27] = 'M'
+  destination[28] = 'T'
+  return destination[..DateLength]
+}
+
+
+fn two_digits(text: []const u8, at: usize) i64 {
+  high := text[at]
+  low := text[at + 1]
+  if high < '0' || high > '9' || low < '0' || low > '9' { return -1 }
+  return ((high - '0') * 10 + (low - '0'))
+}
+
+// Unix seconds from an IMF-fixdate, as in If-Modified-Since. The obsolete
+// RFC 850 and asctime forms fail with Invalid.
+pub fn parse_date(text: []const u8) i64!parse.ParseErr {
+  if text.len != DateLength || text[3] != ',' || text[4] != ' ' || text[7] != ' ' || text[11] != ' ' ||
+    text[16] != ' ' || text[19] != ':' || text[22] != ':' || !bytes.equal(text[25..], " GMT") { fail parse.ParseErr.Invalid(0) }
+  month: usize = 12
+  for i in 0..12 {
+    if bytes.equal(text[8..11], MonthNames[i * 3..i * 3 + 3]) {
+      month = i
+    }
+  }
+  day := two_digits(text, 5)
+  century := two_digits(text, 12)
+  year_low := two_digits(text, 14)
+  hour := two_digits(text, 17)
+  minute := two_digits(text, 20)
+  second := two_digits(text, 23)
+  if month == 12 || day < 1 || day > 31 || century < 0 || year_low < 0 || hour < 0 || hour > 23 || minute < 0 ||
+    minute > 59 || second < 0 || second > 60 { fail parse.ParseErr.Invalid(5) }
+  year := century * 100 + year_low
+  if year < 1 { fail parse.ParseErr.Invalid(12) }
+  days := clock.days_from_civil(#cast(i32, year), #cast(u8, month + 1), #cast(u8, day))
+  return days * 86400 + hour * 3600 + minute * 60 + second
+}

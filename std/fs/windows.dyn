@@ -31,23 +31,26 @@ fn limit(length: usize) u32 {
   if length > 4294967295 { return 4294967295 }
   return #cast(u32, length)
 }
+// path as a NUL-terminated wide string in storage: 0, or a negative code:
+// ERROR_INVALID_NAME (123) for a path that is empty, not UTF-8 or holds NUL,
+// ERROR_FILENAME_EXCED_RANGE (206) for one too long.
+fn wide_into(storage: []u16, path: []const u8) isize {
+  if path.len == 0 { return -123 }
+  if utf16.from_utf8(storage, path) != 0 { return 0 }
+  // A path shorter than storage always fits: the conversion failed on it.
+  if path.len < storage.len || !utf8.valid(path) { return -123 }
+  for byte in path {
+    if byte == 0 { return -123 }
+  }
+  return -206
+}
 // Paths are borrowed UTF-8, converted into bounded stack storage; no hidden allocation.
 // A handle, or a negative code: ERROR_INVALID_NAME (123) for a path that is
 // empty or not UTF-8, ERROR_FILENAME_EXCED_RANGE (206) for one too long.
 fn native_open(path: []const u8, mode: u8) isize {
   storage: [32768]u16
-  at: usize = 0
-  used: usize = 0
-  if path.len == 0 { return -123 }
-  for at < path.len {
-    codepoint := utf8.decode(path, at)
-    if !codepoint.valid || codepoint.codepoint == 0 { return -123 }
-    width := utf16.encode(storage[used..32767], codepoint.codepoint)
-    if width == 0 { return -206 }
-    used += width
-    at += codepoint.width
-  }
-  storage[used] = 0
+  converted := wide_into(storage[..], path)
+  if converted < 0 { return converted }
   access: u32 = 2147483648
   creation: u32 = 3
   if mode == 1 {

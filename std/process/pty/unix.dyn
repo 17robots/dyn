@@ -1,21 +1,19 @@
 #target(family: unix)
 use mem "std/mem"
 use io "std/io"
-use c "std/c"
 use time "std/time"
 use process "std/process"
+use unix "std/os/unix"
 
-// POSIX pseudo-terminals, shared by Linux and macOS. The kernel files supply
-// raw system calls that return a value or a negative errno; the forked child
-// makes only those calls before exec, with nothing locked or allocated.
-struct CString { value: *const u8 }
+// POSIX pseudo-terminals, shared by Linux and macOS. std/os/unix starts the
+// child as a session leader on the terminal; the kernel files open the
+// terminal and supply raw calls that return a value or a negative errno.
 struct WindowSize { rows: u16, columns: u16, width: u16, height: u16 }
 struct PollDescriptor { descriptor: i32, events: i16, returned: i16 }
 
-const SignalKill: isize = 9
+const SignalKill: usize = 9
 const ErrorInterrupted: isize = -4
 const ErrorInputOutput: isize = -5
-const ErrorNoProcess: isize = -3
 // POLLIN, and POLLIN | POLLERR | POLLHUP | POLLNVAL: the same on Linux and
 // macOS.
 const PollIn: i16 = 1
@@ -23,85 +21,19 @@ const PollDone: i16 = 57
 
 fn check_size(_size: Size) !io.IoErr {}
 
-// nil for text that does not fit or holds NUL (already rejected by spawn).
-fn c_string(arena: *mem.Arena, value: []const u8) *const u8 {
-  return c.string_from_bytes(arena, value) catch nil
-}
-fn c_vector(arena: *mem.Arena, values: [][]const u8) *CString {
-  slots := mem.push_array<CString>(arena, values.len + 1)
-  for at in 0..values.len {
-    slots[at].value = c_string(arena, values[at])
-    if slots[at].value == nil { return nil }
-  }
-  return &slots[0]
-}
-
 // Never retry a failed close: the descriptor may already be reused.
 fn close_raw(descriptor: isize) {
   if descriptor >= 0 {
-    _ = native_close(descriptor)
+    unix.close_descriptor(descriptor) catch {}
   }
-}
-
-// descriptor, or a close-on-exec copy of it at 3 or above when it took one of
-// the standard stream numbers, which the child is about to replace.
-fn above_streams(descriptor: isize) isize!io.IoErr {
-  if descriptor > 2 { return descriptor }
-  copied := native_duplicate_above(descriptor, 3)
-  close_raw(descriptor)
-  if copied < 0 { fail native_err(copied) }
-  return copied
-}
-
-// The forked child: becomes a session leader with peer as its controlling
-// terminal and standard streams, then execs. Any failure goes back to the
-// parent through report as a negative errno.
-fn child_start(peer: isize, report: isize, directory: *const u8, path: *const u8, argv: *CString, environment: *CString) {
-  failure := native_reset_signals()
-  if failure >= 0 {
-    failure = native_setsid()
-  }
-  if failure >= 0 {
-    failure = native_control_terminal(peer)
-  }
-  for stream in 0..3 {
-    if failure >= 0 {
-      failure = native_duplicate_to(peer, #cast(isize, stream))
-    }
-  }
-  if failure >= 0 {
-    _ = native_close(peer)
-    if directory != nil {
-      failure = native_chdir(directory)
-    }
-  }
-  if failure >= 0 {
-    failure = native_execve(path, argv, environment)
-  }
-  if failure >= 0 {
-    failure = ErrorInputOutput
-  }
-  _ = native_write(report, #cast(*const u8, &failure), #sizeof(isize))
-  native_exit(127)
 }
 
 fn spawn_native(arena: *mem.Arena, path: []const u8, arguments: [][]const u8, configuration: Options, size: Size) Terminal!io.IoErr {
-  if !SessionSupported { fail .Unsupported }
-  executable := c_string(arena, path)
-  argv := c_vector(arena, arguments)
-  environment := c_vector(arena, configuration.environment)
-  if executable == nil || argv == nil || environment == nil { fail .InvalidInput }
-  directory: *const u8 = nil
-  if configuration.directory.len > 0 {
-    directory = c_string(arena, configuration.directory)
-    if directory == nil { fail .InvalidInput }
-  }
   master := native_open_master()
   if master < 0 { fail native_err(master) }
   errdefer close_raw(master)
-  opened_peer := native_open_peer(master)
-  if opened_peer < 0 { fail native_err(opened_peer) }
-  peer := try above_streams(opened_peer)
+  peer := native_open_peer(master)
+  if peer < 0 { fail native_err(peer) }
   // The parent's copy closes on every path, so the master hangs up when the
   // child and its descendants close theirs.
   defer close_raw(peer)
@@ -110,46 +42,29 @@ fn spawn_native(arena: *mem.Arena, path: []const u8, arguments: [][]const u8, co
   window := WindowSize{ rows: size.rows, columns: size.columns, width: size.width, height: size.height }
   sized := native_set_size(peer, &window)
   if sized < 0 { fail native_err(sized) }
-  channel: [2]isize = [-1, -1]
-  piped := native_report_pipe(&channel)
-  if piped < 0 { fail native_err(piped) }
-  defer close_raw(channel[0])
-  writer := try above_streams(channel[1])
-  child := native_fork()
-  if child < 0 {
-    close_raw(writer)
-    fail native_err(child)
-  }
-  if child == 0 {
-    child_start(peer, writer, directory, executable, argv, environment)
-  }
-  close_raw(writer)
-  // The pipe closes on exec: no bytes means the child started.
-  reported: isize = 0
-  received := native_read(channel[0], #cast(*u8, &reported), #sizeof(isize))
-  for received == ErrorInterrupted {
-    received = native_read(channel[0], #cast(*u8, &reported), #sizeof(isize))
-  }
-  if received != 0 {
-    _ = native_kill(child, SignalKill)
-    reap(child)
-    if received < 0 {
-      reported = received
-    } else if received != #cast(isize, #sizeof(isize)) {
-      reported = ErrorInputOutput
-    }
-    fail native_err(reported)
-  }
+  child := try unix.spawn(arena, path, arguments, configuration.environment, unix.StartOptions{
+    input: peer, output: peer, error: peer, directory: configuration.directory, session: true,
+  })
   return Terminal{ terminal: master, input: master, process: child, open: true, running: true }
+}
+
+// SIGKILL to target; ESRCH, nothing left to kill, is reported as false.
+fn kill_present(target: isize) bool!io.IoErr {
+  unix.send_signal(target, SignalKill) catch err {
+    case err {
+      .System(code) => {
+        if code == -3 { return false }
+      }
+      _ => {}
+    }
+    fail err
+  }
+  return true
 }
 
 // Waits for a child that is ending anyway; its failure changes nothing.
 fn reap(child: isize) {
-  status: i32 = 0
-  value := native_wait(child, &status, false)
-  for value == ErrorInterrupted {
-    value = native_wait(child, &status, false)
-  }
+  _ = unix.wait(child, false) catch { return }
 }
 
 fn read_native(terminal: *Terminal, destination: []u8) usize!io.IoErr {
@@ -197,28 +112,21 @@ fn resize_native(terminal: *Terminal, size: Size) !io.IoErr {
 }
 
 fn wait_native(terminal: *Terminal, nonblocking: bool) process.Exit!io.IoErr {
-  status: i32 = 0
-  value := native_wait(terminal.process, &status, nonblocking)
-  for value == ErrorInterrupted {
-    value = native_wait(terminal.process, &status, nonblocking)
-  }
-  if value < 0 { fail native_err(value) }
-  if value == 0 { return process.Exit{} }
+  value := try unix.wait(terminal.process, nonblocking)
+  if value.process == 0 { return process.Exit{} }
   terminal.running = false
-  if (status & 127) == 0 {
-    return process.Exit{ code: #cast(u32, ((status >> 8) & 255)), finished: true }
+  if unix.exited(value.wait_status) {
+    return process.Exit{ code: unix.exit_status(value.wait_status), finished: true }
   }
-  return process.Exit{ signal: #cast(u32, (status & 127)), finished: true }
+  return process.Exit{ signal: unix.termination_signal(value.wait_status), finished: true }
 }
 
 // The child leads its own session, so its process group id is its pid. Until
 // it is reaped, the pid cannot be reused.
 fn terminate_native(terminal: *Terminal) !io.IoErr {
-  value := native_kill(0 - terminal.process, SignalKill)
-  if value == ErrorNoProcess {
-    value = native_kill(terminal.process, SignalKill)
+  if !try kill_present(0 - terminal.process) {
+    _ = try kill_present(terminal.process)
   }
-  if value < 0 && value != ErrorNoProcess { fail native_err(value) }
 }
 
 fn close_native(terminal: *Terminal) {
@@ -229,8 +137,8 @@ fn close_native(terminal: *Terminal) {
   terminal.terminal = -1
   terminal.input = -1
   if terminal.running {
-    _ = native_kill(0 - terminal.process, SignalKill)
-    _ = native_kill(terminal.process, SignalKill)
+    unix.send_signal(0 - terminal.process, SignalKill) catch {}
+    unix.send_signal(terminal.process, SignalKill) catch {}
     reap(terminal.process)
   }
 }

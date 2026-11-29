@@ -1,6 +1,5 @@
 use parse "std/parse"
 use mem "std/mem"
-use io "std/io"
 use utf8 "std/unicode/utf8"
 use unicode "std/unicode/text"
 use math "std/math"

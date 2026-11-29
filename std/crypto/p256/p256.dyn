@@ -254,16 +254,20 @@ pub fn sign_hash(output: []u8, digest: []const u8, private_key: []const u8) ! {
     material[i + 33] = private_key[i]
   }
   encode(material[65..], z)
-  _ = hmac.sha256(key[..], key[..], material[..])
-  _ = hmac.sha256(value[..], key[..], value[..])
+  // Each new K is prepared once and then computes every V that follows it.
+  prepared := hmac.sha256_key(key[..])
+  _ = hmac.sha256_with(key[..], &prepared, material[..])
+  prepared = hmac.sha256_key(key[..])
+  _ = hmac.sha256_with(value[..], &prepared, value[..])
   for i in 0..32 {
     material[i] = value[i]
   }
   material[32] = 1
-  _ = hmac.sha256(key[..], key[..], material[..])
-  _ = hmac.sha256(value[..], key[..], value[..])
+  _ = hmac.sha256_with(key[..], &prepared, material[..])
+  prepared = hmac.sha256_key(key[..])
+  _ = hmac.sha256_with(value[..], &prepared, value[..])
   for attempt in 0..128 {
-    _ = hmac.sha256(value[..], key[..], value[..])
+    _ = hmac.sha256_with(value[..], &prepared, value[..])
     nonce := decode(value[..])
     if zero_bit(nonce) == 0 && canonical(nonce, N) {
       r := reduced(affine(scalar(generator(), nonce)).x, N)
@@ -278,8 +282,9 @@ pub fn sign_hash(output: []u8, digest: []const u8, private_key: []const u8) ! {
       material[i] = value[i]
     }
     material[32] = 0
-    _ = hmac.sha256(key[..], key[..], material[..33])
-    _ = hmac.sha256(value[..], key[..], value[..])
+    _ = hmac.sha256_with(key[..], &prepared, material[..33])
+    prepared = hmac.sha256_key(key[..])
+    _ = hmac.sha256_with(value[..], &prepared, value[..])
   }
   fail
 }

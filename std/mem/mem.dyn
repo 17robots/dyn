@@ -1,3 +1,6 @@
+use slice "std/slice"
+use byte_ops "std/bytes"
+
 // Arenas and typed pushes.
 //
 // An arena hands out memory by moving a cursor forward, and takes it back all
@@ -647,6 +650,11 @@ pub fn push_bytes(arena: *Arena, count: usize) []u8 {
   return #slice(push_raw(arena, count, 1), count)
 }
 
+// The element helpers below forward to std/slice, their home, and
+// compare to std/bytes; copy and move here panic on a short destination
+// where slice.copy and slice.move truncate. copy keeps its own loop: it is
+// on hot paths, and the inliner does not remove a forwarding call there.
+
 // Copies source into the start of destination and returns the element count.
 // Panics if destination is shorter than source. Use move for overlapping ranges.
 pub fn copy<T>(destination: []T, source: []const T) usize {
@@ -664,31 +672,12 @@ pub fn move<T>(destination: []T, source: []const T) usize {
   if destination.len < source.len {
     #panic("move destination too small")
   }
-  if source.len == 0 { return 0 }
-  destination_address := #cast(usize, &destination[0])
-  source_address := #cast(usize, &source[0])
-  i: usize = 0
-  if destination_address > source_address && destination_address < source_address + source.len * #sizeof(T) {
-    i = source.len
-    for i > 0 {
-      i -= 1
-      destination[i] = source[i]
-    }
-  } else {
-    for i < source.len {
-      destination[i] = source[i]
-      i += 1
-    }
-  }
-  return source.len
+  return slice.move(destination, source)
 }
 
 // Sets every element to its zero value.
 pub fn zero<T>(items: []T) {
-  empty: T
-  for *item in items {
-    item.* = empty
-  }
+  slice.zero(items)
 }
 
 // Zeroes the value behind a pointer byte by byte, without a temporary copy,
@@ -698,9 +687,7 @@ pub fn clear<T>(value: *T) {
 }
 
 pub fn fill<T>(items: []T, value: T) {
-  for *item in items {
-    item.* = value
-  }
+  slice.fill(items, value)
 }
 
 pub fn swap<T>(a, b: *T) {
@@ -711,23 +698,10 @@ pub fn swap<T>(a, b: *T) {
 
 // Elementwise ==. Elements must support ==.
 pub fn equal<T>(left, right: []const T) bool {
-  if left.len != right.len { return false }
-  for i in 0..left.len {
-    if left[i] != right[i] { return false }
-  }
-  return true
+  return slice.eql(left, right)
 }
 
+// Byte order: -1, 0 or 1. Forwards to bytes.compare.
 pub fn compare(left: []const u8, right: []const u8) i32 {
-  count := left.len
-  if right.len < count {
-    count = right.len
-  }
-  for i in 0..count {
-    if left[i] < right[i] { return -1 }
-    if left[i] > right[i] { return 1 }
-  }
-  if left.len < right.len { return -1 }
-  if left.len > right.len { return 1 }
-  return 0
+  return byte_ops.compare(left, right)
 }

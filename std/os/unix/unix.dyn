@@ -1,0 +1,208 @@
+#target(family: unix)
+use mem "std/mem"
+use c "std/c"
+use io "std/io"
+
+// POSIX process start, wait and signals, shared by Linux and macOS: the one
+// fork and exec behind std/os/linux spawn, std/process and
+// std/process/pty. Prefer std/process. The kernel files supply raw system
+// calls that return a value or a negative errno; the forked child makes only
+// those calls before exec, with nothing locked or allocated.
+
+// What the child gets before exec. input, output and error are descriptors
+// for its standard streams, or -1 to keep the parent's; the parent keeps
+// its own and closes them. An empty directory keeps the parent's.
+// group makes the child the leader of a new process group (setpgid(0, 0)),
+// so that send_signal(-child, signal) reaches its descendants. session makes
+// it a session leader (setsid) whose controlling terminal is input, with
+// every catchable signal at its default action, as a terminal's programs
+// expect. The child always starts with no blocked signals: std/process/signal
+// blocks the signals it watches, and a new program must not inherit that.
+pub struct StartOptions {
+  input: isize, output: isize, error: isize,
+  directory: []const u8, group: bool, session: bool,
+}
+
+// wait_status is the raw status; read it with exited, exit_status, signaled
+// and termination_signal.
+pub struct Waited { process: isize, wait_status: i32 }
+
+struct CString { value: *const u8 }
+
+const ErrorInterrupted: isize = -4
+const ErrorInputOutput: isize = -5
+const SignalKill: isize = 9
+
+// value as a NUL-terminated string in arena; text holding NUL fails.
+fn c_string(arena: *mem.Arena, value: []const u8) *const u8!io.IoErr {
+  return try c.string_from_bytes(arena, value)
+}
+
+fn c_vector(arena: *mem.Arena, values: [][]const u8) *CString!io.IoErr {
+  slots := mem.push_array<CString>(arena, values.len + 1)
+  for at in 0..values.len {
+    slots[at].value = try c_string(arena, values[at])
+  }
+  return &slots[0]
+}
+
+// Never retry a failed close: the descriptor may already be reused.
+fn close_raw(descriptor: isize) {
+  if descriptor >= 0 {
+    _ = native_close(descriptor)
+  }
+}
+
+// Starts path with arguments (argv[0] first) and environment (NAME=value
+// entries; empty gives the child none) and returns the child's process id.
+// No shell parsing or PATH search is performed.
+// Allocation: scratch in arena, rewound before it returns.
+// Failure: an empty path or text holding NUL fails with InvalidInput. A child
+// that cannot start (a missing program or directory) fails here with the
+// reason exec gave, the child reaped.
+pub fn spawn(arena: *mem.Arena, path: []const u8, arguments: [][]const u8, environment: [][]const u8, options: StartOptions) isize!io.IoErr {
+  if path.len == 0 { fail .InvalidInput }
+  mark := mem.arena_mark(arena)
+  defer mem.arena_rewind(arena, mark)
+  executable := try c_string(arena, path)
+  argv := try c_vector(arena, arguments)
+  envp := try c_vector(arena, environment)
+  directory: *const u8 = nil
+  if options.directory.len > 0 {
+    directory = try c_string(arena, options.directory)
+  }
+  // Close-on-exec copies at 3 or above: redirection must not overwrite a
+  // source the child still needs, nor the reporting pipe.
+  sources: [3]isize = [options.input, options.output, options.error]
+  copies: [3]isize = [-1, -1, -1]
+  defer {
+    for copied in copies {
+      close_raw(copied)
+    }
+  }
+  for index in 0..3 {
+    if sources[index] >= 0 {
+      copied := native_duplicate_above(sources[index], 3)
+      if copied < 0 { fail native_err(copied) }
+      copies[index] = copied
+    }
+  }
+  if options.session && copies[0] < 0 { fail .InvalidInput }
+  channel: [2]isize = [-1, -1]
+  piped := native_report_pipe(&channel)
+  if piped < 0 { fail native_err(piped) }
+  child := native_fork()
+  if child < 0 {
+    close_raw(channel[0])
+    close_raw(channel[1])
+    fail native_err(child)
+  }
+  if child == 0 {
+    close_raw(channel[0])
+    child_start(&copies, channel[1], options, directory, executable, argv, envp)
+  }
+  close_raw(channel[1])
+  // The pipe closes on exec: no bytes means the child started.
+  reported: isize = 0
+  received := native_read(channel[0], #cast(*u8, &reported), #sizeof(isize))
+  for received == ErrorInterrupted {
+    received = native_read(channel[0], #cast(*u8, &reported), #sizeof(isize))
+  }
+  close_raw(channel[0])
+  if received != 0 {
+    _ = native_kill(child, SignalKill)
+    reap(child)
+    if received < 0 {
+      reported = received
+    } else if received != #cast(isize, #sizeof(isize)) {
+      reported = ErrorInputOutput
+    }
+    fail native_err(reported)
+  }
+  return child
+}
+
+// The forked child: only raw system calls, and any failure goes back to
+// the parent through report as a negative errno.
+fn child_start(copies: *[3]isize, report: isize, options: StartOptions, directory: *const u8, path: *const u8, argv: *CString, environment: *CString) {
+  failure := native_reset_signals(options.session)
+  if failure >= 0 && options.session {
+    failure = native_setsid()
+    if failure >= 0 {
+      failure = native_control_terminal(copies.*[0])
+    }
+  }
+  if failure >= 0 && options.group {
+    failure = native_setpgid()
+  }
+  for stream in 0..3 {
+    if failure >= 0 && copies.*[stream] >= 0 {
+      failure = native_duplicate_to(copies.*[stream], #cast(isize, stream))
+    }
+  }
+  if failure >= 0 && directory != nil {
+    failure = native_chdir(directory)
+  }
+  if failure >= 0 {
+    failure = native_execve(path, argv, environment)
+  }
+  if failure >= 0 {
+    failure = ErrorInputOutput
+  }
+  _ = native_write(report, #cast(*const u8, &failure), #sizeof(isize))
+  native_exit(127)
+}
+
+// Waits for a child that is ending anyway; its failure changes nothing.
+fn reap(child: isize) {
+  status: i32 = 0
+  value := native_wait(child, &status, false)
+  for value == ErrorInterrupted {
+    value = native_wait(child, &status, false)
+  }
+}
+
+// Waits for process to end, through interruptions. nonblocking returns
+// process 0 when it is still running.
+pub fn wait(process: isize, nonblocking: bool) Waited!io.IoErr {
+  status: i32 = 0
+  value := native_wait(process, &status, nonblocking)
+  for value == ErrorInterrupted {
+    value = native_wait(process, &status, nonblocking)
+  }
+  if value < 0 { fail native_err(value) }
+  return Waited{ process: value, wait_status: status }
+}
+pub fn exited(status: i32) bool {
+  return (status & 127) == 0
+}
+pub fn exit_status(status: i32) u8 {
+  return ((status >> 8) & 255)
+}
+pub fn signaled(status: i32) bool {
+  return (status & 127) != 0 && (status & 127) != 127
+}
+pub fn termination_signal(status: i32) u8 {
+  return (status & 127)
+}
+
+// kill(process, signal): a negative process names a process group.
+pub fn send_signal(process: isize, signal: usize) !io.IoErr {
+  value := native_kill(process, #cast(isize, signal))
+  if value < 0 { fail native_err(value) }
+}
+
+// Closes descriptor. Never retry a failed close: the descriptor may already
+// be reused.
+pub fn close_descriptor(descriptor: isize) !io.IoErr {
+  value := native_close(descriptor)
+  if value < 0 { fail native_err(value) }
+}
+
+// A close-on-exec copy of descriptor, numbered lowest or above
+// (F_DUPFD_CLOEXEC).
+pub fn duplicate_above(descriptor: isize, lowest: isize) isize!io.IoErr {
+  value := native_duplicate_above(descriptor, lowest)
+  if value < 0 { fail native_err(value) }
+  return value
+}

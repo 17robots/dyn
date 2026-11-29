@@ -1,0 +1,3 @@
+#target(arch: riscv64, kernel: linux)
+// Linux UAPI naturally aligns the 64-bit epoll data field on RV64.
+const EventDataOffset: usize = 8

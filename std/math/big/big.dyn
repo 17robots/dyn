@@ -5,7 +5,6 @@
 
 use parse "std/parse"
 use mem "std/mem"
-use io "std/io"
 pub struct Int { limbs: []const u32, negative: bool }
 
 pub struct Division { quotient: Int, remainder: Int }

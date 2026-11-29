@@ -5,7 +5,7 @@ fn transformed(point: Point, matrix: Matrix) Point {
     y: point.x * matrix.yx + point.y * matrix.yy, on: point.on }
 }
 fn f2dot14(data: []const u8, at: usize) f64 {
-  return #cast(f64, i16be(data, at)) / 16384.0
+  return #cast(f64, #cast(i16, binary.load_u16_be(data[at..]))) / 16384.0
 }
 fn composite_outline(arena: *mem.Arena, face: *const Face, data: []const u8, origin, advance: Point, depth: usize, budget: *OutlineBudget) Outline {
   result := Outline{ origin: origin, advance: advance }
@@ -14,8 +14,8 @@ fn composite_outline(arena: *mem.Arena, face: *const Face, data: []const u8, ori
   component_number: usize = 0
   for true {
     if !fits(data, at, 4) { return Outline{ kind: Problem.Invalid } }
-    flags := u16be(data, at)
-    index := u16be(data, at + 2)
+    flags := binary.load_u16_be(data[at..])
+    index := binary.load_u16_be(data[at + 2..])
     at += 4
     if (flags & 0xe010) != 0 { return Outline{ kind: Problem.Invalid } }
     forms := flags & 0xc8
@@ -34,11 +34,11 @@ fn composite_outline(arena: *mem.Arena, face: *const Face, data: []const u8, ori
     b: i32 = 0
     if words {
       if xy {
-        a = i16be(data, at)
-        b = i16be(data, at + 2)
+        a = #cast(i16, binary.load_u16_be(data[at..]))
+        b = #cast(i16, binary.load_u16_be(data[at + 2..]))
       } else {
-        a = u16be(data, at)
-        b = u16be(data, at + 2)
+        a = binary.load_u16_be(data[at..])
+        b = binary.load_u16_be(data[at + 2..])
       }
     } else {
       if xy {
@@ -130,7 +130,7 @@ fn composite_outline(arena: *mem.Arena, face: *const Face, data: []const u8, ori
   }
   if instructions {
     if !fits(data, at, 2) { return Outline{ kind: Problem.Invalid } }
-    length := #cast(usize, u16be(data, at))
+    length := #cast(usize, binary.load_u16_be(data[at..]))
     if !fits(data, at + 2, length) { return Outline{ kind: Problem.Invalid } }
   }
   result.ok = true

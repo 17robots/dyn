@@ -14,16 +14,9 @@ fn valid(kind: Cipher, count: usize, additional: []const u8, key: []const u8, no
   if kind == Cipher.Chacha20Poly1305 && nonce.len != 12 { return false }
   return true
 }
-fn overlaps(left: []const u8, right: []const u8) bool {
-  if left.len == 0 || right.len == 0 { return false }
-  a := #cast(usize, &left[0])
-  b := #cast(usize, &right[0])
-  if a <= b { return b - a < left.len }
-  return a - b < right.len
-}
 // Reject unused backing before allocations can overwrite borrowed inputs.
 // Allocated inputs remain stable when this arena adds blocks.
-fn conflicts(arena: *mem.Arena, _count: usize, first: []const u8, second: []const u8, additional: []const u8, key: []const u8, nonce: []const u8) bool {
+fn conflicts(arena: *mem.Arena, first: []const u8, second: []const u8, additional: []const u8, key: []const u8, nonce: []const u8) bool {
   return mem.arena_overlaps_unallocated(arena, first) || mem.arena_overlaps_unallocated(arena, second) || mem.arena_overlaps_unallocated(arena, additional) || mem.arena_overlaps_unallocated(arena, key) || mem.arena_overlaps_unallocated(arena, nonce)
 }
 
@@ -38,7 +31,7 @@ pub fn seal(arena: *mem.Arena, kind: Cipher, plaintext: []const u8, additional: 
   count := plaintext.len
   if !valid(kind, count, additional, key, nonce) || count > #max(usize) - 16 { fail }
   empty: []const u8
-  if conflicts(arena, count + 16, plaintext, empty, additional, key, nonce) { fail }
+  if conflicts(arena, plaintext, empty, additional, key, nonce) { fail }
   mark := mem.arena_mark(arena)
   output := mem.push_bytes(arena, count + 16)
   ciphertext := output[..count]
@@ -64,7 +57,7 @@ pub fn seal(arena: *mem.Arena, kind: Cipher, plaintext: []const u8, additional: 
 pub fn open(arena: *mem.Arena, kind: Cipher, ciphertext: []const u8, tag: []const u8, additional: []const u8, key: []const u8, nonce: []const u8) []u8! {
   count := ciphertext.len
   if !valid(kind, count, additional, key, nonce) || tag.len != 16 { fail }
-  if conflicts(arena, count, ciphertext, tag, additional, key, nonce) { fail }
+  if conflicts(arena, ciphertext, tag, additional, key, nonce) { fail }
   mark := mem.arena_mark(arena)
   plaintext := mem.push_bytes(arena, count)
   opened := true

@@ -4,21 +4,60 @@ use "std/encoding/binary"
 
 pub fn equal(left: []const u8, right: []const u8) bool {
   if left.len != right.len { return false }
-  return compare(left, right) == 0
+  length := left.len
+  if length < 8 {
+    for i in 0..length {
+      if left[i] != right[i] { return false }
+    }
+    return true
+  }
+  // Eight bytes at a time; the last word may overlap the one before it.
+  at: usize = 0
+  for length - at > 8 {
+    if binary.load_u64_le(left[at..at + 8]) != binary.load_u64_le(right[at..at + 8]) { return false }
+    at += 8
+  }
+  return binary.load_u64_le(left[length - 8..]) == binary.load_u64_le(right[length - 8..])
 }
 
+// -1, 0 or 1 as left sorts before, with or after right, byte by byte; a
+// prefix sorts first.
 pub fn compare(left: []const u8, right: []const u8) i32 {
   shared := left.len
   if right.len < shared {
     shared = right.len
   }
-  for i in 0..shared {
-    if left[i] < right[i] { return -1 }
-    if left[i] > right[i] { return 1 }
+  at := mismatch(left, right, shared)
+  if at < shared {
+    if left[at] < right[at] { return -1 }
+    return 1
   }
   if left.len < right.len { return -1 }
   if left.len > right.len { return 1 }
   return 0
+}
+
+// The first offset below count where left and right differ, or count. The
+// first eight bytes go one at a time, as unrelated text usually differs
+// early; equal words after them are skipped eight bytes at a time.
+fn mismatch(left: []const u8, right: []const u8, count: usize) usize {
+  head := count
+  if head > 8 {
+    head = 8
+  }
+  at: usize = 0
+  for at < head {
+    if left[at] != right[at] { return at }
+    at += 1
+  }
+  for count - at >= 8 {
+    if binary.load_u64_le(left[at..at + 8]) != binary.load_u64_le(right[at..at + 8]) { break }
+    at += 8
+  }
+  for at < count && left[at] == right[at] {
+    at += 1
+  }
+  return at
 }
 
 pub fn starts_with(value: []const u8, prefix: []const u8) bool {
@@ -54,10 +93,18 @@ fn find_byte_words(value: []const u8, byte: u8) usize {
 }
 
 pub fn find_last_byte(value: []const u8, byte: u8) usize {
-  i := value.len
-  for i > 0 {
-    i -= 1
-    if value[i] == byte { return i }
+  // Eight bytes at a time from the end, as find_byte_words does from the
+  // start.
+  pattern := #cast(u64, byte) * 0x0101010101010101
+  end := value.len
+  for end >= 8 {
+    word := binary.load_u64_le(value[end - 8..end]) ^ pattern
+    if (#wrapping(word - 0x0101010101010101) & ~word & 0x8080808080808080) != 0 { break }
+    end -= 8
+  }
+  for end > 0 {
+    end -= 1
+    if value[end] == byte { return end }
   }
   return value.len
 }
@@ -82,14 +129,52 @@ pub fn find(value: []const u8, needle: []const u8) usize {
   return value.len
 }
 
-// An empty needle matches at the end.
+// An empty needle matches at the end. Needles up to 256 bytes run a
+// backward KMP over a table on the stack, linear in value.len; longer ones
+// skip to each candidate start with find_last_byte, as find does.
 pub fn find_last(value: []const u8, needle: []const u8) usize {
   if needle.len == 0 || needle.len > value.len { return value.len }
   if needle.len == 1 { return find_last_byte(value, needle[0]) }
-  i := value.len - needle.len + 1
-  for i > 0 {
-    i -= 1
-    if equal(value[i..i + needle.len], needle) { return i }
+  if needle.len <= 256 { return find_last_kmp(value, needle) }
+  first := needle[0]
+  end := value.len - needle.len + 1
+  for end > 0 {
+    at := find_last_byte(value[..end], first)
+    if at == end { return value.len }
+    if equal(value[at..at + needle.len], needle) { return at }
+    end = at
+  }
+  return value.len
+}
+
+// KMP on the reversed text and needle: table[i] is the longest proper
+// border of the last i + 1 needle bytes.
+fn find_last_kmp(value: []const u8, needle: []const u8) usize {
+  table: [256]u16
+  last := needle.len - 1
+  matched: usize = 0
+  for index in 1..needle.len {
+    byte := needle[last - index]
+    for matched > 0 && byte != needle[last - matched] {
+      matched = table[matched - 1]
+    }
+    if byte == needle[last - matched] {
+      matched += 1
+    }
+    table[index] = #cast(u16, matched)
+  }
+  matched = 0
+  at := value.len
+  for at > 0 {
+    at -= 1
+    byte := value[at]
+    for matched > 0 && byte != needle[last - matched] {
+      matched = table[matched - 1]
+    }
+    if byte == needle[last - matched] {
+      matched += 1
+      if matched == needle.len { return at }
+    }
   }
   return value.len
 }
@@ -98,17 +183,18 @@ pub fn contains(value: []const u8, needle: []const u8) bool {
   return needle.len == 0 || find(value, needle) < value.len
 }
 
+// Non-overlapping occurrences of needle, left to right. An empty needle
+// occurs value.len + 1 times.
 pub fn count_occurrences(value: []const u8, needle: []const u8) usize {
   if needle.len == 0 { return value.len + 1 }
   found_count: usize = 0
   offset: usize = 0
-  for offset + needle.len <= value.len {
-    if equal(value[offset..offset + needle.len], needle) {
-      found_count += 1
-      offset += needle.len
-    } else {
-      offset += 1
-    }
+  for offset < value.len {
+    rest := value[offset..]
+    found := find(rest, needle)
+    if found == rest.len { break }
+    found_count += 1
+    offset += found + needle.len
   }
   return found_count
 }
@@ -191,4 +277,74 @@ pub fn overlaps(left: []const u8, right: []const u8) bool {
   b := #cast(usize, &right[0])
   if a <= b { return b - a < left.len }
   return a - b < right.len
+}
+
+// ASCII classes and case. Bytes outside ASCII are neither letters, digits
+// nor whitespace, and case conversion leaves them as they are.
+
+pub fn ascii_is_digit(byte: u8) bool {
+  return byte >= '0' && byte <= '9'
+}
+pub fn ascii_is_alpha(byte: u8) bool {
+  return (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z')
+}
+// Space, tab, line feed or carriage return.
+pub fn ascii_is_whitespace(byte: u8) bool {
+  return byte == ' ' || byte == 9 || byte == 10 || byte == 13
+}
+pub fn ascii_to_lower(byte: u8) u8 {
+  if byte >= 'A' && byte <= 'Z' { return byte + ('a' - 'A') }
+  return byte
+}
+pub fn ascii_to_upper(byte: u8) u8 {
+  if byte >= 'a' && byte <= 'z' { return byte - ('a' - 'A') }
+  return byte
+}
+
+// Lowers the ASCII letters of text in place.
+pub fn ascii_lower(text: []u8) {
+  for *byte in text {
+    byte.* = ascii_to_lower(byte.*)
+  }
+}
+
+// Whether left and right are equal when ASCII letters are compared without
+// case; other bytes must match exactly.
+pub fn equal_ascii_fold(left: []const u8, right: []const u8) bool {
+  if left.len != right.len { return false }
+  for i in 0..left.len {
+    if left[i] != right[i] && ascii_to_lower(left[i]) != ascii_to_lower(right[i]) { return false }
+  }
+  return true
+}
+
+// Trimming borrows text: the result is a view of it, never a copy.
+
+// text without leading and trailing ASCII whitespace.
+pub fn trim(text: []const u8) []const u8 {
+  return trim_right(trim_left(text))
+}
+pub fn trim_left(text: []const u8) []const u8 {
+  at: usize = 0
+  for at < text.len && ascii_is_whitespace(text[at]) {
+    at += 1
+  }
+  return text[at..]
+}
+pub fn trim_right(text: []const u8) []const u8 {
+  end := text.len
+  for end > 0 && ascii_is_whitespace(text[end - 1]) {
+    end -= 1
+  }
+  return text[..end]
+}
+// text without prefix when it starts with prefix, else text.
+pub fn strip_prefix(text: []const u8, prefix: []const u8) []const u8 {
+  if starts_with(text, prefix) { return text[prefix.len..] }
+  return text
+}
+// text without suffix when it ends with suffix, else text.
+pub fn strip_suffix(text: []const u8, suffix: []const u8) []const u8 {
+  if ends_with(text, suffix) { return text[..text.len - suffix.len] }
+  return text
 }

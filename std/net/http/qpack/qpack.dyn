@@ -4,6 +4,7 @@
 // decodes on its own, in any order, and needs no encoder or decoder stream.
 // The encoder here likewise sends static indexes and literals, Huffman-coded
 // when shorter (the code is HPACK's).
+use bytes "std/bytes"
 use hpack "std/net/http/hpack"
 use parse "std/parse"
 
@@ -13,48 +14,6 @@ pub const StaticCount: usize = 99
 pub struct Field { name: []const u8, value: []const u8, consumed: usize }
 
 pub struct Prefix { consumed: usize, valid: bool }
-
-struct Integer { value: usize, consumed: usize, valid: bool }
-
-fn read_integer(block: []const u8, prefix: u8) Integer {
-  if block.len == 0 { return Integer{} }
-  mask := (#cast(usize, 1) << #cast(usize, prefix)) - 1
-  value := block[0] & mask
-  if value < mask { return Integer{ value: value, consumed: 1, valid: true } }
-  shift: usize = 0
-  at: usize = 1
-  for at < block.len {
-    byte := block[at]
-    at += 1
-    value += (#cast(usize, byte) & 127) << shift
-    shift += 7
-    if (byte & 128) == 0 { return Integer{ value: value, consumed: at, valid: true } }
-    if shift > 21 { return Integer{} }
-  }
-  return Integer{}
-}
-
-struct Text { length: usize, consumed: usize, valid: bool }
-
-// A string literal whose length has an N-bit prefix, with the Huffman flag
-// just above it.
-fn read_string(block: []const u8, prefix: u8, destination: []u8) Text {
-  if block.len == 0 { return Text{} }
-  huffman := (block[0] & (#cast(u8, 1) << prefix)) != 0
-  length := read_integer(block, prefix)
-  if !length.valid || length.value > block.len - length.consumed { return Text{} }
-  encoded := block[length.consumed..length.consumed + length.value]
-  if huffman {
-    decoded := hpack.huffman_decode(encoded, destination)
-    if !decoded.valid { return Text{} }
-    return Text{ length: decoded.length, consumed: length.consumed + length.value, valid: true }
-  }
-  if encoded.len > destination.len { return Text{} }
-  for i in 0..encoded.len {
-    destination[i] = encoded[i]
-  }
-  return Text{ length: encoded.len, consumed: length.consumed + length.value, valid: true }
-}
 
 fn static_name(index: usize) []const u8 {
   start := #cast(usize, StaticNameStart[index])
@@ -84,9 +43,9 @@ fn copy_into(destination: []u8, source: []const u8) bool {
 // Reads the field section prefix (RFC 9204 4.5.1). Without a dynamic table
 // the Required Insert Count must be zero; the base is then unused.
 pub fn decode_prefix(section: []const u8) Prefix {
-  count := read_integer(section, 8)
+  count := hpack.read_integer(section, 8)
   if !count.valid || count.value != 0 { return Prefix{} }
-  base := read_integer(section[count.consumed..], 7)
+  base := hpack.read_integer(section[count.consumed..], 7)
   if !base.valid { return Prefix{} }
   return Prefix{ consumed: count.consumed + base.consumed, valid: true }
 }
@@ -98,7 +57,7 @@ pub fn decode_field(section: []const u8, scratch: []u8) Field!parse.ParseErr {
   first := section[0]
   if (first & 0x80) != 0 {
     // Indexed field line; T (0x40) selects the static table.
-    index := read_integer(section, 6)
+    index := hpack.read_integer(section, 6)
     if (first & 0x40) == 0 || !index.valid || index.value >= StaticCount { fail failed(false, 0) }
     name := static_name(index.value)
     value := static_value(index.value)
@@ -107,20 +66,20 @@ pub fn decode_field(section: []const u8, scratch: []u8) Field!parse.ParseErr {
   }
   if (first & 0xc0) == 0x40 {
     // Literal with a name reference; T (0x10) selects the static table.
-    index := read_integer(section, 4)
+    index := hpack.read_integer(section, 4)
     if (first & 0x10) == 0 || !index.valid || index.value >= StaticCount { fail failed(false, 0) }
     name := static_name(index.value)
     if !copy_into(scratch, name) { fail failed(true, 0) }
-    value := read_string(section[index.consumed..], 7, scratch[name.len..])
+    value := hpack.read_string(section[index.consumed..], 7, scratch[name.len..])
     if !value.valid { fail failed(false, index.consumed) }
     return Field{ name: scratch[..name.len], value: scratch[name.len..name.len + value.length],
       consumed: index.consumed + value.consumed }
   }
   if (first & 0xe0) == 0x20 {
     // Literal with a literal name: H at 0x08, a 3-bit length.
-    name := read_string(section, 3, scratch)
+    name := hpack.read_string(section, 3, scratch)
     if !name.valid { fail failed(false, 0) }
-    value := read_string(section[name.consumed..], 7, scratch[name.length..])
+    value := hpack.read_string(section[name.consumed..], 7, scratch[name.length..])
     if !value.valid { fail failed(false, name.consumed) }
     return Field{ name: scratch[..name.length], value: scratch[name.length..name.length + value.length],
       consumed: name.consumed + value.consumed }
@@ -130,73 +89,6 @@ pub fn decode_field(section: []const u8, scratch: []u8) Field!parse.ParseErr {
 }
 
 // ---------------------------------------------------------------- encoding
-
-fn write_integer(destination: []u8, flags: u8, prefix: u8, value: usize) usize {
-  if destination.len == 0 { return 0 }
-  mask := (#cast(usize, 1) << #cast(usize, prefix)) - 1
-  if value < mask {
-    destination[0] = flags | #cast(u8, value)
-    return 1
-  }
-  destination[0] = flags | #cast(u8, mask)
-  rest := value - mask
-  at: usize = 1
-  for rest >= 128 {
-    if at == destination.len { return 0 }
-    destination[at] = #cast(u8, rest & 127) | 128
-    rest >>= 7
-    at += 1
-  }
-  if at == destination.len { return 0 }
-  destination[at] = #cast(u8, rest)
-  return at + 1
-}
-
-fn lower(byte: u8) u8 {
-  if byte >= 'A' && byte <= 'Z' { return byte + 32 }
-  return byte
-}
-
-// A string with an N-bit length prefix under flags, the Huffman flag just
-// above the prefix; Huffman-coded when shorter. lowercase folds a name.
-fn write_string(destination: []u8, flags: u8, prefix: u8, text: []const u8, lowercase: bool) usize {
-  folded: [256]u8
-  source := text
-  if lowercase && text.len <= folded.len {
-    for i in 0..text.len {
-      folded[i] = lower(text[i])
-    }
-    source = folded[..text.len]
-  }
-  coded := hpack.huffman_length(source)
-  if coded < source.len {
-    head := write_integer(destination, flags | (#cast(u8, 1) << prefix), prefix, coded)
-    if head == 0 || coded > destination.len - head { return 0 }
-    return head + hpack.huffman_encode(source, destination[head..])
-  }
-  head := write_integer(destination, flags, prefix, source.len)
-  if head == 0 || source.len > destination.len - head { return 0 }
-  for i in 0..source.len {
-    destination[head + i] = source[i]
-  }
-  return head + source.len
-}
-
-fn equal_folded(name: []const u8, known: []const u8) bool {
-  if name.len != known.len { return false }
-  for i in 0..name.len {
-    if lower(name[i]) != known[i] { return false }
-  }
-  return true
-}
-
-fn equal(left: []const u8, right: []const u8) bool {
-  if left.len != right.len { return false }
-  for i in 0..left.len {
-    if left[i] != right[i] { return false }
-  }
-  return true
-}
 
 // The prefix of a section that uses no dynamic table: two zero bytes.
 pub fn encode_prefix(destination: []u8) usize {
@@ -211,27 +103,27 @@ pub fn encode_prefix(destination: []u8) usize {
 pub fn encode_field(destination: []u8, name: []const u8, value: []const u8) usize {
   name_index := StaticCount
   for index in 0..StaticCount {
-    if !equal_folded(name, static_name(index)) { continue }
+    if !bytes.equal_ascii_fold(name, static_name(index)) { continue }
     if name_index == StaticCount {
       name_index = index
     }
-    if equal(static_value(index), value) {
+    if bytes.equal(static_value(index), value) {
       // Indexed field line, static (1 1 index).
-      return write_integer(destination, 0xc0, 6, index)
+      return hpack.write_integer(destination, 0xc0, 6, index)
     }
   }
   if name_index < StaticCount {
     // Literal with a static name reference (0 1 N=0 T=1 index).
-    at := write_integer(destination, 0x50, 4, name_index)
+    at := hpack.write_integer(destination, 0x50, 4, name_index)
     if at == 0 { return 0 }
-    written := write_string(destination[at..], 0, 7, value, false)
+    written := hpack.write_string(destination[at..], 0, 7, value, false)
     if written == 0 { return 0 }
     return at + written
   }
   // Literal with a literal name (0 0 1 N=0 H length).
-  at := write_string(destination, 0x20, 3, name, true)
+  at := hpack.write_string(destination, 0x20, 3, name, true)
   if at == 0 { return 0 }
-  written := write_string(destination[at..], 0, 7, value, false)
+  written := hpack.write_string(destination[at..], 0, 7, value, false)
   if written == 0 { return 0 }
   return at + written
 }

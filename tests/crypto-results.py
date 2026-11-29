@@ -237,29 +237,30 @@ fn main() {
     check(r.len == 0)
     check(filled(output[..], 165))
   }
+  // X25519 copies its inputs before writing, so destination may overlap them.
   fill(output[..])
   if true {
+    for i in 0..32 { output[i] = alice[i] }
     r := ex.x25519_public(output[..], output[..32]) catch output[..0]
-    check(r.len == 0)
-    check(filled(output[..], 165))
+    check(r.len == 32 && bytes.equal(r, alice_public[..]) && filled(output[32..], 165))
   }
   fill(output[..])
   if true {
+    for i in 0..32 { output[64 + i] = alice[i] }
     r := ex.x25519_public(output[..], output[64..96]) catch output[..0]
-    check(r.len == 0)
-    check(filled(output[..], 165))
+    check(r.len == 32 && bytes.equal(r, alice_public[..]) && filled(output[32..64], 165) && bytes.equal(output[64..], alice[..]))
   }
   fill(output[..])
   if true {
+    for i in 0..32 { output[32 + i] = bob_public[i] }
     r := ex.x25519(output[..], alice[..], output[32..64]) catch output[..0]
-    check(r.len == 0)
-    check(filled(output[..], 165))
+    check(r.len == 32 && bytes.equal(r, shared[..]) && bytes.equal(output[32..64], bob_public[..]))
   }
   fill(output[..])
   if true {
+    for i in 0..32 { output[16 + i] = alice[i] }
     r := ex.x25519(output[..], output[16..48], bob_public[..]) catch output[..0]
-    check(r.len == 0)
-    check(filled(output[..], 165))
+    check(r.len == 32 && bytes.equal(r, shared[..]) && filled(output[48..], 165))
   }
   fill(output[..])
   if true {

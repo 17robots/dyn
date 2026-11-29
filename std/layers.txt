@@ -56,6 +56,7 @@ core std/parse
 core std/progress
 core std/rand
 core std/reflect
+core std/semver
 core std/simd
 core std/slice
 core std/text/fuzzy
@@ -114,7 +115,6 @@ heap std/mem
 heap std/mem/heap
 heap std/net/url
 heap std/path
-heap std/semver
 heap std/sort
 heap std/strings
 heap std/text/diff
@@ -151,6 +151,7 @@ std std/os/linux
 std std/os/linux/sys
 std std/os/macos
 std std/os/macos/sys
+std std/os/unix
 std std/os/wasi
 std std/os/wasi/raw
 std std/os/windows

@@ -1,7 +1,7 @@
 #target(kernel: windows)
 use io "std/io"
-use utf8 "std/unicode/utf8"
 use utf16 "std/unicode/utf16"
+use win "std/os/windows"
 
 extern fn win_lock "dyn_fs_lock"(handle: rawptr, flags: u32, reserved: u32, low: u32, high: u32, overlapped: *u64) i32
 extern fn win_unlock "dyn_fs_unlock"(handle: rawptr, reserved: u32, low: u32, high: u32, overlapped: *u64) i32
@@ -10,8 +10,6 @@ extern fn win_control "dyn_fs_control"(handle: rawptr, code: u32, input: rawptr,
 extern fn win_volume "dyn_fs_volume"(handle: rawptr, name: rawptr, name_size: u32, serial: rawptr, component: rawptr, flags: *u32, system: rawptr, system_size: u32) i32
 extern fn win_reopen "dyn_fs_reopen"(handle: rawptr, access: u32, share: u32, flags: u32) rawptr
 extern fn win_local_free "dyn_fs_local_free"(memory: rawptr) rawptr
-extern fn win_environment "dyn_fs_environment"(name: *const u16, value: *u16, size: u32) u32
-extern fn win_set_error "dyn_fs_set_error"(code: u32)
 extern fn win_get_security "dyn_fs_get_security"(handle: rawptr, kind: u32, information: u32, owner: *rawptr, group: *rawptr, dacl: *rawptr, sacl: rawptr, descriptor: *rawptr) u32
 extern fn win_set_security "dyn_fs_set_security"(handle: rawptr, kind: u32, information: u32, owner: rawptr, group: rawptr, dacl: rawptr, sacl: rawptr) u32
 
@@ -314,15 +312,10 @@ fn native_symbolic_link(target: []const u8, link: []const u8) isize {
 // UTF-16 units as UTF-8 in destination: its length, or -122 when it does
 // not fit (Capacity), -123 for unpaired surrogates.
 fn utf8_from_wide(units: []const u16, destination: []u8) isize {
-  used: usize = 0
-  at: usize = 0
-  for at < units.len {
-    decoded := utf16.decode(units, at)
-    if !decoded.valid { return -123 }
-    width := utf8.encode(destination[used..], decoded.codepoint)
-    if width == 0 { return -122 }
-    used += width
-    at += decoded.width
+  used := utf16.to_utf8(destination, units)
+  if used == 0 && units.len > 0 {
+    if !utf16.valid(units) { return -123 }
+    return -122
   }
   return #cast(isize, used)
 }
@@ -393,21 +386,7 @@ fn native_lock(handle: isize, operation: usize) isize {
 }
 
 fn native_environment(variable: []const u8, destination: []u8) []u8!io.IoErr {
-  name := WidePath{}
-  wide_path(variable, &name)
-  if !name.ok { fail .InvalidInput }
-  value: [32768]u16
-  win_set_error(0)
-  length := win_environment(&name.units[0], &value[0], 32768)
-  if length == 0 {
-    error := win_error()
-    if error == 203 { fail .NotFound }
-    if error != 0 { fail native_err(0 - #cast(isize, error)) }
-  }
-  if length >= 32768 { fail .Capacity }
-  used := utf8_from_wide(value[..length], destination)
-  try check(used)
-  return destination[..#cast(usize, used)]
+  return try win.environment_get(variable, destination)
 }
 fn native_app_directory(kind: AppDirectory, destination: []u8) []u8!io.IoErr {
   case kind {

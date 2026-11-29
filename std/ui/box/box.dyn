@@ -15,7 +15,6 @@ use hash "std/hash"
 use math "std/math"
 use ui "std/ui"
 use text_edits "std/text/edit"
-use io "std/io"
 pub const Clickable: u32 = 1
 pub const DrawBackground: u32 = 2
 pub const DrawBorder: u32 = 4
@@ -815,10 +814,7 @@ fn draw(state: *State, context: *ui.Context, box: *const Box) {
     ui.rounded_rectangle(context, bounds, box.radius, tint)
   }
   if (box.flags & DrawBorder) != 0 && box.radius == 0 {
-    ui.rectangle(context, ui.Rect{ x: bounds.x, y: bounds.y, width: bounds.width, height: 1 }, box.border)
-    ui.rectangle(context, ui.Rect{ x: bounds.x, y: bounds.y + bounds.height - 1, width: bounds.width, height: 1 }, box.border)
-    ui.rectangle(context, ui.Rect{ x: bounds.x, y: bounds.y, width: 1, height: bounds.height }, box.border)
-    ui.rectangle(context, ui.Rect{ x: bounds.x + bounds.width - 1, y: bounds.y, width: 1, height: bounds.height }, box.border)
+    ui.outline(context, bounds, box.border)
   }
   saved := context.clip
   if (box.flags & Clip) != 0 {

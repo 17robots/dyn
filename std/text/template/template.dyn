@@ -6,18 +6,6 @@ use parse "std/parse"
 pub struct Template { source: []const u8 }
 pub struct Field { name: []const u8, value: []const u8 }
 
-fn trim(source: []const u8) []const u8 {
-  start: usize = 0
-  end := source.len
-  for start < end && (source[start] == ' ' || source[start] == '\t' || source[start] == '\n' || source[start] == '\r') {
-    start += 1
-  }
-  for end > start && (source[end - 1] == ' ' || source[end - 1] == '\t' || source[end - 1] == '\n' || source[end - 1] == '\r') {
-    end -= 1
-  }
-  return source[start..end]
-}
-
 fn valid_name(name: []const u8) bool {
   if name.len == 0 { return false }
   for i in 0..name.len {
@@ -41,7 +29,7 @@ pub fn parse(arena: *memory.Arena, source: []const u8) Template!parse.ParseErr {
       for end + 1 < source.len && !(source[end] == '}' && source[end + 1] == '}') {
         end += 1
       }
-      if end + 1 >= source.len || !valid_name(trim(source[cursor + 2..end])) { fail parse.ParseErr.Invalid(cursor) }
+      if end + 1 >= source.len || !valid_name(byte_ops.trim(source[cursor + 2..end])) { fail parse.ParseErr.Invalid(cursor) }
       cursor = end + 2
     } else {
       cursor += 1
@@ -84,8 +72,8 @@ pub fn render_with(destination: stream.Writer, template: *const Template, fields
       for end + 1 < template.source.len && !(template.source[end] == '}' && template.source[end + 1] == '}') {
         end += 1
       }
-      if end + 1 >= template.source.len || !valid_name(trim(template.source[cursor + 2..end])) { fail .InvalidInput }
-      try render_field(destination, value(fields, trim(template.source[cursor + 2..end])))
+      if end + 1 >= template.source.len || !valid_name(byte_ops.trim(template.source[cursor + 2..end])) { fail .InvalidInput }
+      try render_field(destination, value(fields, byte_ops.trim(template.source[cursor + 2..end])))
       cursor = end + 2
       literal = cursor
     } else {
