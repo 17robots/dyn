@@ -429,5 +429,5 @@ Performance changes must preserve empty inputs, overlap rules, arithmetic bounds
 allocation-failure behavior and ABI contracts. `tests/performance-contracts.py`
 checks these alongside independent search oracles and compiler option/cache tests.
 
-Allocation goes through arenas: `mem.push(T, arena)`, `mem.push_array(T, arena, n)`
+Allocation goes through arenas: `mem.push<T>(arena)`, `mem.push_array<T>(arena, n)`
 and `mem.push_bytes(arena, n)`. See [memory patterns](docs/guide/memory-patterns.md).

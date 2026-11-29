@@ -31,7 +31,7 @@ must live, and put it where it lives that long.
   first: after the rewind its pointers are stale.
 - **Arenas are explicit.** `mem.arena_alloc(0)` creates one with the default
   block size (address space only; pages cost memory when touched), and
-  `defer mem.arena_release(...)` returns it. `mem.push(Note, arena)` gives a
+  `defer mem.arena_release(...)` returns it. `mem.push<Note>(arena)` gives a
   zeroed `*Note` with its field defaults.
 - **Linked lists in an arena** need no individual frees: `Note.previous`
   points at the older note, and `nil` ends the list.

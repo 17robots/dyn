@@ -13,9 +13,9 @@ own imports so a basic SDL application does not require image/font providers.
 
 ```dyn
 use "vendor/sdl3"
-use "vendor/sdl3/image" image
-use "vendor/sdl3/ttf" ttf
-use "vendor/sdl3/mixer" mixer
+use image "vendor/sdl3/image"
+use ttf "vendor/sdl3/ttf"
+use mixer "vendor/sdl3/mixer"
 ```
 
 SDL owns native windows, textures, surfaces, devices, streams and fonts. Pair

@@ -12,7 +12,7 @@ compiler and SDK, not necessarily the latest published preview.
 
 ## Fixed budgets and array allocation
 
-`mem.push_array(T, arena, count)` checks the multiplication and returns zeroed
+`mem.push_array<T>(arena, count)` checks the multiplication and returns zeroed
 `[]T`. Exhausting a fixed arena panics. The buffer below includes 159 bytes
 for the 144-byte header and up to 15 bytes of alignment padding, guaranteeing
 at least `WorkspaceBytes` of payload capacity.
@@ -209,8 +209,8 @@ mean unspecified, not safe or allocation-free.
 
 ## Typed arena pushes
 
-`mem.push(T, arena)` returns a `*T` that is zeroed and then given the type's field
-defaults. `mem.push_array(T, arena, count)` returns a zeroed `[]T`. Both use
+`mem.push<T>(arena)` returns a `*T` that is zeroed and then given the type's field
+defaults. `mem.push_array<T>(arena, count)` returns a zeroed `[]T`. Both use
 the type's size and alignment, so call sites need no casts.
 `mem.push_bytes(arena, count)` returns uninitialized `[]u8`, with no
 alignment padding, for buffers that are overwritten right away. All three panic when the arena is

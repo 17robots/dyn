@@ -118,7 +118,7 @@ into storage that lives long enough.
 `mem.KiB`, `mem.MiB`, and `mem.GiB` express binary byte units, not recommended
 budgets. The capacities above are illustrative. Name application limits and measure
 use with `mem.arena_used` before selecting budgets. For an input-dependent array count, use
-`mem.push_array(Item, arena, count)`: it checks the size multiplication and returns
+`mem.push_array<Item>(arena, count)`: it checks the size multiplication and returns
 zeroed `[]Item`.
 
 ## Slices, strings, arrays, and pointers
