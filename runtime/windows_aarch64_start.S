@@ -317,6 +317,11 @@ dyn_win_current_process:
     adrp x16, __imp_GetCurrentProcess
     ldr x16, [x16, :lo12:__imp_GetCurrentProcess]
     br x16
+.global dyn_win_current_process_id
+dyn_win_current_process_id:
+    adrp x16, __imp_GetCurrentProcessId
+    ldr x16, [x16, :lo12:__imp_GetCurrentProcessId]
+    br x16
 .global dyn_win_duplicate_handle
 dyn_win_duplicate_handle:
     adrp x16, __imp_DuplicateHandle
@@ -832,6 +837,7 @@ kernel_lookup:
     thunk Sleep
     thunk GetStdHandle
     thunk GetCurrentProcess
+    thunk GetCurrentProcessId
     thunk GetCurrentThreadId
     thunk SetUnhandledExceptionFilter
     thunk AddVectoredExceptionHandler
@@ -966,6 +972,7 @@ iat Sleep
 .global __imp_GetStdHandle
 iat GetStdHandle
 iat GetCurrentProcess
+iat GetCurrentProcessId
 .global __imp_GetCurrentThreadId
 iat GetCurrentThreadId
 .global __imp_SetUnhandledExceptionFilter
@@ -1099,6 +1106,7 @@ hint GetTickCount64
 hint Sleep
 hint GetStdHandle
 hint GetCurrentProcess
+hint GetCurrentProcessId
 hint GetCurrentThreadId
 hint SetUnhandledExceptionFilter
 hint AddVectoredExceptionHandler

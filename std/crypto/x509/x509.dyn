@@ -1,4 +1,3 @@
-use certificate "std/crypto/certificate"
 use der "std/crypto/der"
 use ed "std/crypto/ed25519"
 use p256 "std/crypto/p256"
@@ -14,7 +13,7 @@ pub enum Algorithm { Unsupported, Ed25519, P256 }
 pub enum Purpose { Any, Server, Client }
 pub enum Reason { None, Malformed, UnsupportedAlgorithm, UnsupportedExtension, Expired, NotYetValid, Untrusted, Issuer, Signature, Constraints, Hostname, TooDeep }
 pub struct View {
-  envelope: certificate.Certificate, issuer: []const u8, subject: []const u8,
+  envelope: Certificate, issuer: []const u8, subject: []const u8,
   public_key: []const u8, key_algorithm: Algorithm, signature_algorithm: Algorithm,
   not_before: i64, not_after: i64, ca: bool, basic_constraints: bool,
   basic_critical: bool, has_path_length: bool, path_length: i64, has_usage: bool, usage: u16,
@@ -399,7 +398,7 @@ pub fn inspect(encoded: []const u8) View!Reason {
   return inspected.value
 }
 fn examine(encoded: []const u8) Inspected {
-  envelope := certificate.parse(encoded) catch { return failed(Reason.Malformed) }
+  envelope := parse(encoded) catch { return failed(Reason.Malformed) }
   view := View{envelope: envelope}
   outer := one(view.envelope.tbs, 48)
   if !outer.found { return failed(Reason.Malformed) }

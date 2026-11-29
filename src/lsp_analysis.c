@@ -43,14 +43,16 @@ static LspSemantic lsp_snapshot_view(DynAnalysisSnapshot *snapshot);
 
 /* The fix the core reported for the diagnostic that comes next. */
 static _Thread_local struct {
-  bool set, certain;
-  char path[256], replacement[96];
+  bool set, certain, has_also;
+  char path[256], replacement[96], also[96];
   unsigned line, column, end_line, end_column;
+  unsigned also_line, also_column, also_end_line, also_end_column;
 } lsp_pending_fix;
 void lsp_note_fix(const DynFixReport *fix, void *data) {
   (void)data;
   lsp_pending_fix.set = fix->path && strlen(fix->path) < sizeof(lsp_pending_fix.path) &&
-                        strlen(fix->replacement) < sizeof(lsp_pending_fix.replacement);
+                        strlen(fix->replacement) < sizeof(lsp_pending_fix.replacement) &&
+                        (!fix->also || strlen(fix->also) < sizeof(lsp_pending_fix.also));
   if (!lsp_pending_fix.set) return;
   snprintf(lsp_pending_fix.path, sizeof(lsp_pending_fix.path), "%s", fix->path);
   snprintf(lsp_pending_fix.replacement, sizeof(lsp_pending_fix.replacement), "%s", fix->replacement);
@@ -59,21 +61,36 @@ void lsp_note_fix(const DynFixReport *fix, void *data) {
   lsp_pending_fix.column = fix->column;
   lsp_pending_fix.end_line = fix->end_line;
   lsp_pending_fix.end_column = fix->end_column;
+  lsp_pending_fix.has_also = fix->also != NULL;
+  snprintf(lsp_pending_fix.also, sizeof(lsp_pending_fix.also), "%s", fix->also ? fix->also : "");
+  lsp_pending_fix.also_line = fix->also_line;
+  lsp_pending_fix.also_column = fix->also_column;
+  lsp_pending_fix.also_end_line = fix->also_end_line;
+  lsp_pending_fix.also_end_column = fix->also_end_column;
 }
 size_t lsp_fix_data(char *out, size_t capacity, bool has_fix, bool certain, unsigned line, unsigned column,
-                    unsigned end_line, unsigned end_column, const char *replacement) {
+                    unsigned end_line, unsigned end_column, const char *replacement, const LspFixAlso *also) {
   if (!capacity) return 0;
   out[0] = 0;
   if (!has_fix) return 0;
   char *escaped = json_escape(replacement, strlen(replacement));
-  if (!escaped) return 0;
+  char *escaped_also = also ? json_escape(also->text, strlen(also->text)) : NULL;
+  if (!escaped || (also && !escaped_also)) { free(escaped); free(escaped_also); return 0; }
+  char second[512] = "";
+  if (also)
+    lsp_bounded_printf(second, sizeof(second),
+        ",\"also\":{\"range\":{\"start\":{\"line\":%u,\"character\":%u},\"end\":{\"line\":%u,"
+        "\"character\":%u}},\"newText\":\"%s\"}",
+        also->line ? also->line - 1 : 0, also->column ? also->column - 1 : 0,
+        also->end_line ? also->end_line - 1 : 0, also->end_column ? also->end_column - 1 : 0, escaped_also);
   /* Byte columns, like every range here; lsp_send converts them. */
   int written = lsp_bounded_printf(out, capacity,
       ",\"data\":{\"fix\":{\"range\":{\"start\":{\"line\":%u,\"character\":%u},\"end\":{\"line\":%u,"
-      "\"character\":%u}},\"newText\":\"%s\",\"certain\":%s}}",
+      "\"character\":%u}},\"newText\":\"%s\",\"certain\":%s%s}}",
       line ? line - 1 : 0, column ? column - 1 : 0, end_line ? end_line - 1 : 0, end_column ? end_column - 1 : 0,
-      escaped, certain ? "true" : "false");
+      escaped, certain ? "true" : "false", second);
   free(escaped);
+  free(escaped_also);
   return written > 0 ? (size_t)written : 0;
 }
 static void lsp_collect_diagnostic(const char *severity, const char *path,
@@ -110,6 +127,12 @@ static void lsp_collect_diagnostic(const char *severity, const char *path,
   item->fix_end_line = lsp_pending_fix.end_line;
   item->fix_end_column = lsp_pending_fix.end_column;
   snprintf(item->replacement, sizeof(item->replacement), "%s", fixed ? lsp_pending_fix.replacement : "");
+  item->has_also = fixed && lsp_pending_fix.has_also;
+  item->also_line = lsp_pending_fix.also_line;
+  item->also_column = lsp_pending_fix.also_column;
+  item->also_end_line = lsp_pending_fix.also_end_line;
+  item->also_end_column = lsp_pending_fix.also_end_column;
+  snprintf(item->also, sizeof(item->also), "%s", item->has_also ? lsp_pending_fix.also : "");
 }
 
 static int lsp_identifier_compare(const void *left, const void *right) {
@@ -609,9 +632,10 @@ void lsp_publish_semantic(LspDocument *documents, size_t count) {
         unsigned end_line = item->end_line ? item->end_line - 1 : line,
                  end_column =
                      item->end_column ? item->end_column - 1 : column + 1;
-        char data[512];
+        char data[1024];
+        LspFixAlso also = {item->also_line, item->also_column, item->also_end_line, item->also_end_column, item->also};
         lsp_fix_data(data, sizeof(data), item->has_fix, item->fix_certain, item->fix_line, item->fix_column,
-                     item->fix_end_line, item->fix_end_column, item->replacement);
+                     item->fix_end_line, item->fix_end_column, item->replacement, item->has_also ? &also : NULL);
         at += (size_t)lsp_bounded_printf(
             body + at, capacity - at,
             "%s{\"range\":{\"start\":{\"line\":%u,\"character\":%u},\"end\":{"

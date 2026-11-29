@@ -14,7 +14,9 @@ servers so they pick up the new `dyn`.
 
 ## Unreleased
 
-Nothing to migrate; every change below is additive or internal.
+Breaking: the std layout cleanup ([docs/migrations/0.1.0-preview.48.md](docs/migrations/0.1.0-preview.48.md)).
+Run `dyn fix` on each source directory; the `(breaking)` sections below list
+every old and new name. The first list is additive or internal.
 
 - Fix: `std/image/png` `encode` wrote every image uncompressed. It now picks a
   filter per row, as libpng does, and compresses with `std/compress/deflate` at
@@ -30,8 +32,8 @@ Nothing to migrate; every change below is additive or internal.
 - `std/hash`: `adler32` and `adler32_update`.
 - `std/image`: `Info`, `Image` and `pixel_bytes`, shared by the codecs.
   `png.Image`, `bmp.Image`, `gif.Image`, `jpeg.Image`, `pnm.Image` and
-  `tga.Image` (and their `Info`) are now the same type, `image.Image`; QOI keeps
-  its own, for `srgb`.
+  `tga.Image` (and their `Info`) are now the same type, `image.Image`; the
+  aliases themselves go in Media (breaking) below.
 - `std/font`: `table` and `Table`, the SFNT table directory lookup that
   `std/font/system` now uses too.
 - `std/ui`: `outline`, the one-pixel frame `std/ui/box` borders use. A box of
@@ -44,24 +46,17 @@ Nothing to migrate; every change below is additive or internal.
   that overlaps their inputs, including in place, as `std/crypto/x25519`
   always did; they rejected any overlap before.
 - `std/crypto/kdf`: `hkdf_expand` hashes the key into its HMAC pads once
-  (outputs of 64 bytes or more are 20 to 33% faster) and no longer uses
-  `scratch`, which may now be empty. The parameter stays.
+  (outputs of 64 bytes or more are 20 to 33% faster); its `scratch`
+  parameter is gone (see Crypto below).
 - `std/container/map`: `upsert` is about 20% faster on integer keys.
-- New: `std/container/ring` has `Queue<T>`, a ring of any element type over
-  caller storage (`queue`, `queue_push`, `queue_pop`, `queue_length`), next to
-  the byte `Ring`.
-- `std/collections` arrays and lookups run through `std/container/array` and
-  `std/container/map`; its API is unchanged. A key type `col.map` cannot hash
-  now reports the `map.init` message.
-- OS randomness lives in `std/crypto/random`; `std/crypto/core.secure_random`
-  still works and forwards to it. `std/mmio` functions are `pub extern`
-  declarations of the same names and signatures.
+- OS randomness lives in `std/crypto/random` (`random.fill`).
+  `std/embedded/mmio` (formerly `std/mmio`)
+  functions are `pub extern` declarations of the same names and signatures.
 - New: `std/os/unix`, the one POSIX fork and exec behind `std/os/linux`
   `spawn`, `std/process` and `std/process/pty` on Linux and macOS, with `wait`,
   the wait-status readers, `send_signal`, `close_descriptor` and
-  `duplicate_above`. `std/os/linux`'s `spawn_environment`, `wait`, `exited`,
-  `exit_status`, `signaled`, `termination_signal`, `send_signal` and
-  `close_descriptor` forward to it. Prefer `std/process`.
+  `duplicate_above`; `std/os/linux`'s own copies are gone (see Os below).
+  Prefer `std/process`.
 - New: `utf16.from_utf8(destination, source)` (NUL-terminated, for Windows
   wide strings) and `utf16.to_utf8(destination, source)`; both return 0 on
   failure. `std/fs`, `std/fs/watch`, `std/process`, `std/process/pty` and
@@ -76,7 +71,7 @@ Nothing to migrate; every change below is additive or internal.
   process, pipe and Job Object imports `std/process`, `std/process/pty` and
   `std/terminal` share; `os/linux` `block_quit_signals`, `restore_signals`,
   `stack_map` and `stack_unmap`; `os/wasi` `read_raw` and `write_raw`
-  (`std/os/wasi/raw` forwards to them).
+  (which replace `std/os/wasi/raw`).
 - `std/thread/posix` builds on macOS, where its threads are `std/thread`'s
   pthreads, so `posix.spawner()` users (`evented.serve` with C libraries) build
   there. `std/testing`'s temporary paths work on macOS too.
@@ -112,13 +107,13 @@ Nothing to migrate; every change below is additive or internal.
   defined as the matching `Poll*` bits; their values are unchanged.
 - `std/bytes` is the home of the allocation-free text helpers: `trim`, `trim_left`, `trim_right`,
   `strip_prefix`, `strip_suffix`, `ascii_is_digit`, `ascii_is_alpha`, `ascii_is_whitespace`,
-  `ascii_to_lower` and `ascii_to_upper` move here from `std/strings` (which forwards them), with new
+  `ascii_to_lower` and `ascii_to_upper` move here from `std/strings` (see Text, breaking), with new
   `ascii_lower` (in place) and `equal_ascii_fold`. `equal` and `compare` skip equal bytes eight at a
   time, `find_last` runs a backward KMP for needles up to 256 bytes (linear, where it was a
   comparison at every offset), `find_last_byte` reads words, and `count_occurrences` is built on
   `find`.
 - `std/parse` (core) now holds `parse<T>`, `valid<T>`, `parse_base<T>` and `digit_value`;
-  `strings.parse`, `valid` and `parse_base` forward there. `parse<f64>` takes Clinger's exact fast
+  `strings.parse`, `valid` and `parse_base` move there. `parse<f64>` takes Clinger's exact fast
   path for up to 15 significant digits and powers of ten up to 1e22 (about 130 times faster for
   typical decimals); longer inputs keep the exact big-integer path. `u64_decimal` and `i64_decimal`
   share the same digit scanner and keep their error offsets.
@@ -133,22 +128,247 @@ Nothing to migrate; every change below is additive or internal.
 - `std/encoding/json/scan` holds the lexer both JSON parsers share: `skip_space`, `literal`, `number`,
   `string_body`, `escapes_valid` and `unescape`. `json.valid` and the tokenizer are about 10% faster.
   `json/read` reports a malformed number after a `-` one byte later, as `json.parse` does.
-- Hex, Base32 and Base64 export `encoded_len`, `decoded_len`, `encode_into` and `decode_into` for
+- Hex, Base32 and Base64 export `encoded_len`, `decoded_len`, `encode_to` and `decode_to` for
   caller storage; `hex.encode_upper` is new. CBOR, MessagePack and protobuf export `encoded_size` and
-  `encode_into`.
+  `encode_to`.
 - `std/encoding/csv`: `stream_scanner` reads its input 512 bytes at a time instead of one (1.8
   times faster), and the new `buffered_scanner(input, storage)` with `next_buffered` reads a record
   at a time into caller storage and returns fields that borrow it (7.7 times faster than the old
   stream scanner).
 - `std/text/scanner` gains `next_until`; `next_line`, `next_field` and `advance` find line breaks
   with `bytes.find_byte` and keep the column from the line start (2 to 3 times faster).
-- `std/unicode/utf8` gains `valid_prefix` and `boundary`; `text/edit.boundary` forwards to it.
+- `std/unicode/utf8` gains `valid_prefix` and `boundary`, which replaces `text/edit.boundary`.
 - `std/io` prints text itself and everything else through `fmt.write_value`; `fmt.template_piece`
   is the one `{}` template parser behind `fmt.print` and `io.print`.
-- `std/slice` gains `move` and `zero`; `mem.move`, `zero`, `fill`, `equal` and `compare` forward to
-  `std/slice` and `std/bytes` (`mem.copy` and `mem.move` still panic on a short destination where
-  the `slice` versions truncate).
+- `std/slice` gains `move` and `zero`; `mem.move` forwards to it (`mem.copy` and `mem.move` still
+  panic on a short destination where the `slice` versions truncate).
 - `std/semver` is now core: it no longer imports `std/io`.
+- `use` of a std module that moved or was removed names its replacement
+  instead of "not found in the selected Dyn SDK": `module 'std/errors' was
+  removed: its contents live in std/io (io.IoErr) and std/parse
+  (parse.ParseErr)`. Once a removed module is no longer named, `dyn fix`
+  deletes its `use`. For a module that moved, `dyn fix` rewrites the path and
+  keeps the old name as an alias when the new path ends differently
+  (`use "std/unicode/text"` becomes `use text "std/unicode"`). `dyn docs`
+  on an old path says the same. The tables
+  are `src/removed_modules.inc` and `moved_apis` in `src/removed_api.inc`;
+  see [stability](docs/guide/stability.md#moving-std-modules) for how the
+  coming std moves are announced.
+- A std member that moved to another module names its new home:
+  `'strings.equal' moved to std/bytes: write bytes.equal`. `dyn fix`
+  rewrites the call and adds `use "std/bytes"` when it takes the same
+  arguments; `mem.append` and `mem.append_many` (now `array.push` and
+  `array.push_all` in `std/container/array`) and `bytes.Builder` only hint.
+- A fix can carry a second edit in the same file: `--diagnostics json` adds
+  `"also": {replacement, offset, length, range}` to `fix`, text output
+  appends `, and insert '...' at L:C`, and `dyn lsp` adds `also` to
+  `data.fix` and applies both edits in one quick fix.
+
+### Core (breaking)
+
+`dyn fix` migrates the same-argument moves and renames below; the rest name
+their replacement in the error. See
+[std-48-core](docs/migrations/std-48-core.md).
+
+- Removed `std/collections`; use `std/container/array`, `std/container/map`
+  and `std/container/ring`. `col.Array`, `push`, `push_ref`, `push_all`,
+  `get`, `pop`, `clear` → `array.*`; `col.Map`, `Entry`, `Walk`,
+  `map_insert`, `map_get`, `map_upsert`, `map_remove`, `map_walk`,
+  `map_next` → `map.Map`, `Entry`, `Walk`, `insert`, `get`, `upsert`,
+  `remove`, `walk`, `next` (`it.entry` is now a pointer); `col.Ring`,
+  `ring_pop` → `ring.Ring`, `ring.pop` (all `dyn fix`). By hand:
+  `col.array<T>(arena)` → `items: array.Array<T>` and
+  `array.init(&items, arena)`; `col.map`, `map_seeded`, `map_with`,
+  `map_seeded_with` → `map.init`, `init_seeded`, `init_with`,
+  `init_seeded_with` on a declared `map.Map<K, V>`; `col.ring<T>(arena, n)` →
+  `ring.init(mem.push_array<T>(arena, n))`; `col.ring_push` (returned
+  `false` when full) → `ring.push`, which fails; `col.map_contains(&m, k)` →
+  `map.get(&m, k) != nil`.
+- `std/container/ring`: `Ring` is generic, `Ring<T>` over caller storage of
+  any element type; the byte ring is `Ring<u8>` and runs at the same speed.
+  `init`, `length`, `push` and `pop` keep their names and arguments; a type
+  written as `ring.Ring` becomes `ring.Ring<u8>` by hand.
+- Removed `std/progress`, `std/debug` (`hexdump`, `poison`, `all_equal`),
+  `std/container/bit_set` and the root `std/os` (its Linux-only `Name`,
+  `PathSeparator`, `has_processes`, `has_memory_mapping`); nothing used
+  them. `std/os/linux`, `macos`, `unix`, `windows` and `wasi` stay.
+- Moved `std/cache` → `std/sync/cache` and `std/mmio` →
+  `std/embedded/mmio` (`dyn fix` rewrites the `use`; the `dyn_mmio_*` runtime
+  symbols are unchanged).
+- `sort.stable_by(arena, values, less)` → `sort.stable_by(values, scratch,
+  less)`: the caller passes scratch of at least `values.len` elements, and a
+  shorter one panics. `std/sort` no longer imports `std/mem` and is now in
+  the core layer. Same speed (100k records: 231 ms before, 234 ms after, for
+  40 sorts).
+- `std/testing`: `expect_equal_bytes`, `expect_equal_i64`, `expect_equal_u64`,
+  `expect_equal_usize`, `expect_equal_isize`, `expect_equal_bool` →
+  `expect_equal<T>` (`dyn fix`); text compares by content. With one mutable
+  and one constant slice write `expect_equal<[]const u8>`. `testing.Random`,
+  `random`, `random_next`, `random_below` are private; use `std/rand`
+  (`rand.State`, `seeded`, `next_u64`, `below`), a different generator.
+- `std/mem`: `mem.equal`, `mem.fill`, `mem.zero` → `slice.equal`,
+  `slice.fill`, `slice.zero` in `std/slice`, and `mem.compare` →
+  `bytes.compare` in `std/bytes` (all `dyn fix`). `mem.copy`, `mem.move`
+  (which panic on a short destination), `mem.clear` and `mem.swap` stay.
+- `slice.eql` → `slice.equal` (`dyn fix`), matching `bytes.equal`.
+- Removed `reflect.same`, `is_number`, `is_aggregate`, `element_is` and
+  `result_is`; compare `TypeInfo` ids or test `reflect.category(info)`.
+
+### Crypto (breaking)
+
+Each algorithm now lives in one module; the thin facades are gone. `dyn fix`
+rewrites the moves that keep their arguments; the rest name the replacement.
+See [the crypto migration](docs/migrations/std-48-crypto.md).
+
+- `std/crypto/aes` removed: `aes.gcm_seal(arena, ...)` and `aes.gcm_open` →
+  `aead.seal(arena, aead.Cipher.Aes256Gcm, ...)` and `aead.open` in
+  `std/crypto/aead` (hint), or `std/crypto/aesgcm` for caller storage.
+- `std/crypto/signature` removed: `ed25519_public`, `ed25519_sign` →
+  `ed25519.public_key`, `ed25519.sign`; `p256_public`, `p256_sign` →
+  `p256.public_key`, `p256.sign` (hints: they return no slice, the result is
+  the start of destination); `ed25519_verify`, `p256_verify` →
+  `ed25519.verify`, `p256.verify` (`dyn fix`).
+- `std/crypto/exchange` removed: `x25519_public` → `x25519.public_key`,
+  `exchange.x25519` → `x25519.shared` (hints, as above).
+- `std/crypto/certificate` merged into `std/crypto/x509`: `Certificate`,
+  `parse` and `fingerprint_sha256` keep their names (`dyn fix` rewrites the
+  `use`).
+- `std/crypto/sha512` merged into `std/crypto/sha2`: `State` → `Sha512`,
+  `update` → `update512`, `finish` → `finish512`, `digest` → `sum512`
+  (`dyn fix`); `init()` → `init512(&state)`, or declare `state: sha2.Sha512`
+  (zero is an empty stream) (hint).
+- SHA-256 and HMAC-SHA256 moved out of `std/crypto/core` into the modules that
+  already named them: `core.Sha256`, `sha256_init`, `sha256_update`,
+  `sha256_finish`, `sha256` → `sha2.Sha256`, `init`, `update`, `finish`,
+  `sum256`; `core.HmacSha256`, `hmac_sha256` → `hmac.Sha256Key`, `hmac.sha256`
+  (`dyn fix`); `core.hmac_sha256_init(&state, key)` → `hmac.sha256_key(key)`,
+  `core.hmac_sha256_sum(&state, destination, message)` →
+  `hmac.sha256_with(destination, &key, message)` (hints). New
+  `sha2.compress256(state, blocks)`, the raw SHA-256 compression HMAC's
+  prepared keys resume from.
+- `core.secure_random` → `random.fill` in `std/crypto/random` (`dyn fix`).
+- `sha2.equal_constant_time` → `core.equal_constant_time` (`dyn fix`).
+  `std/crypto/core` keeps only the helpers the crypto modules share:
+  `equal_constant_time` and `aead_valid`.
+- `kdf.hkdf_expand(destination, key, info)` and `kdf.hkdf(destination, salt,
+  key, info)` lose their unused `scratch` argument; an old call fails with
+  `kdf.hkdf takes 4 arguments (...), got 5`. Delete the last argument.
+
+### Text (breaking)
+
+Run `dyn fix` after upgrading: it rewrites every moved name below and adds
+the `use` it needs. [Migration note](docs/migrations/std-48-text.md).
+
+- `std/unicode/text` → `std/unicode` (`dyn fix` writes `use text "std/unicode"`
+  so the file's references keep working). `std/unicode/utf8` and
+  `std/unicode/utf16` are unchanged.
+- `std/strings` keeps only what builds text in an arena (`clone`, `join`,
+  `split`, `replace`, `format`, `format_arguments`, `glob_match`, `List`).
+  Moved, same arguments:
+  - `strings.trim`, `trim_left`, `trim_right`, `strip_prefix`, `strip_suffix`,
+    `ascii_is_digit`, `ascii_is_alpha`, `ascii_is_whitespace`,
+    `ascii_to_lower`, `ascii_to_upper` → the same names in `std/bytes`.
+  - `strings.parse`, `parse_base`, `valid` → `parse.parse`, `parse.parse_base`,
+    `parse.valid` in `std/parse`.
+  - `strings.Scanner` → `scanner.Scanner` in `std/text/scanner` (its `text`
+    field is `source`), `strings.scanner` → `scanner.scanner`,
+    `scanner_rest` → `scanner.rest`, `scan_until` → `scanner.next_until`,
+    `scan_field` → `scanner.next_field`, `scan_line` → `scanner.next_line`.
+- `text/edit.boundary` → `utf8.boundary` in `std/unicode/utf8`.
+- `std/bytes` drops `Cursor`, `cursor`, `cursor_remaining`, `cursor_rest`,
+  `cursor_read` and `cursor_skip`, which nothing used: slice with an offset,
+  or read through `io.cursor`.
+- `hex.encode(arena, source, uppercase)` → `hex.encode(arena, source)` for
+  lowercase and `hex.encode_upper(arena, source)` for uppercase (hand edit:
+  drop `, false`; `, true` becomes `encode_upper`).
+- CBOR, MessagePack and protobuf `Reader`: `error_kind` and `error_offset`
+  become `error: parse.ParseErr`, the failure a failed reader repeats
+  (`parse.offset(reader.error)` is the old `error_offset`).
+- `utf8.decode` of invalid UTF-8 gives `codepoint` U+FFFD (was 0), as
+  `utf16.decode` and `utf8.next` already did; `valid` is still false and
+  `width` still 1. At the end of the text it still gives 0 and width 0.
+- The caller-storage codec forms added in this release are named `_to`, like
+  `url.percent_decode_to`: hex, Base32 and Base64 `encode_to` and
+  `decode_to`, CBOR, MessagePack and protobuf `encode_to`.
+- `json.Writer` keeps its nesting in bits: 152 bytes instead of 624, at the
+  same speed.
+
+### Os (breaking)
+
+See [docs/migrations/std-48-os.md](docs/migrations/std-48-os.md). `dyn fix`
+applies the same-argument moves; the rest name their replacement.
+
+- `std/net`'s Linux epoll layer is gone; `std/event` is the readiness queue on
+  every platform. `net.EventReadable`, `EventWritable`, `EventError` and
+  `EventHangup` → `event.Readable`, `Writable`, `Error`, `Hangup` (`dyn fix`);
+  `net.event_queue` → `event.open(arena, capacity)`; `net.event_add`,
+  `event_modify`, `event_remove`, `event_wait` → `event.add`, `modify`,
+  `remove`, `wait` on an `event.Queue`; `net.event`, `event_events`,
+  `event_data`, `event_control`, `net.Event`, `EventEdgeTriggered`,
+  `EventAdd`, `EventModify` and `EventRemove` removed (read `.events` and
+  `.token` of the `event.Event` that `event.wait` returns).
+- `std/os/wasi/raw` removed: `raw.read` → `wasi.read_raw`, `raw.write` →
+  `wasi.write_raw` in `std/os/wasi` (`dyn fix`).
+- `std/os/linux` `wait`, `exited`, `exit_status`, `signaled`,
+  `termination_signal`, `send_signal`, `Waited` and `SpawnOptions` (as
+  `StartOptions`) → `std/os/unix` (`dyn fix`); `spawn_environment` and
+  `spawn` → `unix.spawn(arena, path, arguments, environment, options)`;
+  `close_descriptor` → `unix.close_descriptor`, which now returns nothing.
+  Prefer `std/process`.
+- `process.pipe()` removed: use `process.open_pipe(process.PipeOptions{
+  nonblocking_input: true })` for the nonblocking read end it gave on Linux
+  and macOS, or `PipeOptions{}` for blocking ends as on Windows.
+- `std/os/macos` and `std/os/windows` `has_native_threads` removed;
+  `std/os/windows` no longer exports `job_create_raw`, `job_limit_raw`,
+  `environment_raw` and `set_last_error_raw`.
+- New: `time.monotonic_milliseconds()`,
+  `time.deadline_remaining_milliseconds(deadline)` (rounded up, for resuming
+  an i32 poll timeout), `fmt.write_u64_hex(buffer, value)` and
+  `std/os/windows` `process_id()`.
+- `std/event`'s bits are defined as `net.Poll*`, and `event.wait` and
+  `net.poll` resume an interrupted wait through the same deadline helper. The
+  epoll descriptor is close-on-exec. `std/thread/posix`'s `Thread` has one
+  shape on Linux and macOS (`pthread_create` on both).
+- HTTP chunk size lines are written with `fmt.write_u64_hex`.
+- Fix: on Windows, `fs.directory_next` cut a name at an unpaired surrogate,
+  so two files could list under one name. Names are now WTF-8: an unpaired
+  surrogate keeps its three-byte form.
+- The macOS runtime's unused `dyn_sync_error` and `dyn_time_error`, and the
+  WASI runtime's `dyn_time_wasi_clock`, are gone.
+
+### Media (breaking)
+
+`dyn fix` migrates the moved modules and the codec types; the removed
+functions need a hand edit. See
+[docs/migrations/std-48-media.md](docs/migrations/std-48-media.md).
+
+- `std/image/color` → `std/image` (`Rgba`, `rgba`, `premultiply`,
+  `luminance` keep their names; `dyn fix` writes `use color "std/image"`).
+- `std/font/ui` → `std/ui/font` and `std/ui/text` → `std/ui/font`: one module
+  for TrueType glyphs in `std/ui` (`Adapter`, `renderer`, `atlas_renderer`,
+  `LayoutAdapter`, `layout_font` and `label` keep their names).
+- `png.Image`, `png.Info`, and the same pair in `bmp`, `gif`, `jpeg`, `pnm`
+  and `tga` → `image.Image` and `image.Info` from `std/image`; `qoi.Image` →
+  `image.Image` too. `qoi.decode` now reports `info.channels` 4, the channels
+  of its RGBA8 pixels, and has no `srgb`: `qoi.inspect(source)` still returns
+  `qoi.Info` with the file's channels and `srgb`.
+- Removed `deflate.deflate_fixed_chunk` and `deflate.deflate_dynamic_chunk`:
+  use `deflate.deflate(destination, source, level, encoder)`, which chooses
+  stored, fixed or dynamic Huffman for each block. `deflate_stored_chunk`
+  stays.
+- Removed `hash.checksum32` (a byte sum nothing used): use `hash.crc32` or
+  `hash.adler32`.
+- Removed `zstd.error_name` from `std/compress/zstd`, which fails with
+  `io.IoErr` and never hands out a raw code; `vendor/zstd` keeps
+  `error_name`.
+- `image.row(view, y)` takes `y` as `usize`, like the view's height, and
+  `image.view` with a zero stride returns an empty view instead of dividing
+  by zero.
+- Faster: `hash.wyhash` reads words with `std/encoding/binary`, 3.2x faster
+  on 1 MiB and 1.8 to 2.9x on 8 to 100-byte keys; hashes are unchanged.
+- `std/archive/tar` parses PAX decimals with `parse.u64_decimal` and
+  `std/font/system` compares names with `bytes.equal_ascii_fold`; behavior is
+  unchanged.
 
 ## 0.1.0-preview.47
 

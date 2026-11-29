@@ -6,6 +6,7 @@ use "std/mem"
 use "std/process"
 use "std/rand"
 use "std/strings"
+use "std/slice"
 
 fn write(arena: *mem.Arena, path: []const u8, data: []const u8) {
   fs.write_all(path, data) catch { #panic("cannot write a PNG") }
@@ -19,7 +20,7 @@ fn encode_all(arena: *mem.Arena, directory: []const u8, name: []const u8, pixels
   for level in levels {
     encoded := png.encode_level(arena, pixels, width, height, channels, level) catch { #panic("encode") }
     decoded := png.decode(arena, encoded) catch { #panic("decode") }
-    if !mem.equal(decoded.pixels, pixels) { #panic("round trip") }
+    if !slice.equal(decoded.pixels, pixels) { #panic("round trip") }
     write(arena, strings.format(arena, "{}/{}-{}.png", directory, name, level), encoded)
   }
   default := png.encode(arena, pixels, width, height, channels) catch { #panic("encode") }

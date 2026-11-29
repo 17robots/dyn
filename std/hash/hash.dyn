@@ -1,5 +1,7 @@
 // Stable non-cryptographic hashes and checksums.
 
+use binary "std/encoding/binary"
+
 // 64-bit FNV-1a.
 pub fn hash64(source: []const u8) u64 {
   value: u64 = 14695981039346656037
@@ -86,14 +88,6 @@ pub fn adler32_update(previous: u32, source: []const u8) u32 {
   return (high << 16) | low
 }
 
-pub fn checksum32(source: []const u8) u32 {
-  value: u32 = 0
-  for byte in source {
-    value += byte
-  }
-  return value
-}
-
 // wyhash final version 4.3 with the default secret: fast, well distributed
 // 64-bit hashing for tables. Not for cryptography or untrusted keys where
 // collisions matter; use the seeded SipHash in std/container/hash for those.
@@ -126,19 +120,11 @@ fn wy_mix(a: u64, b: u64) u64 {
 }
 
 fn wy_read8(source: []const u8, at: usize) u64 {
-  value: u64 = 0
-  for i in 0..8 {
-    value |= #cast(u64, source[at + i]) << #cast(u64, 8 * i)
-  }
-  return value
+  return binary.load_u64_le(source[at..])
 }
 
 fn wy_read4(source: []const u8, at: usize) u64 {
-  value: u64 = 0
-  for i in 0..4 {
-    value |= #cast(u64, source[at + i]) << #cast(u64, 8 * i)
-  }
-  return value
+  return binary.load_u32_le(source[at..])
 }
 
 pub fn wyhash(source: []const u8, seed: u64) u64 {

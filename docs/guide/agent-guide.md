@@ -19,7 +19,9 @@ dyn build app --output build/app
 `dyn guide --brief` is one page of what to write and what not to bring from
 Go, Rust, Zig or C. In JSON diagnostics, a `fix` with `"certain": true` is
 safe to apply as given (`dyn fix` applies all of them); one with `false` is a
-suggestion to judge.
+suggestion to judge. A fix with an `also` member has a second edit in the same
+file, such as the `use` line a member moved to another module needs; apply
+both or neither.
 
 `dyn docs` takes a module directory. `std/...` and `vendor/...` resolve inside
 the SDK, so the same command works from any directory. It needs no language

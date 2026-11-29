@@ -8,7 +8,7 @@ struct Wide { data: []u16, ok: bool }
 const PathListSeparator: u8 = 59
 const DirectorySeparator: u8 = 92
 const WindowsPaths: bool = true
-// pipe's ends both block.
+// capture's pipes block at both ends; it peeks before reading.
 const PipeNonblocking: bool = false
 fn win_failure() isize {
   return 0 - #cast(isize, win.last_error_raw())

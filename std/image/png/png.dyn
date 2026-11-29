@@ -6,14 +6,12 @@ use hashing "std/hash"
 use binary "std/encoding/binary"
 use image "std/image"
 
-pub type Info = image.Info
 // Decoding fails with Invalid for malformed data, at its offset when known, and
 // TooLarge for an impossible size or data past the codec's working limits.
 // Encoding fails with InvalidInput or Capacity.
-pub type Image = image.Image
 
 // The header's description of the image, without decoding it.
-pub fn inspect(source: []const u8) Info!parse.ParseErr {
+pub fn inspect(source: []const u8) image.Info!parse.ParseErr {
   info := inspect_info(source)
   if info.width == 0 { fail parse.ParseErr.Invalid(0) }
   return info
@@ -23,11 +21,11 @@ fn chunk_type(source: []const u8, at: usize, a: u8, b: u8, c: u8, d: u8) bool {
   return source[at] == a && source[at + 1] == b && source[at + 2] == c && source[at + 3] == d
 }
 
-fn inspect_info(source: []const u8) Info {
+fn inspect_info(source: []const u8) image.Info {
   if source.len < 33 || source[0] != 137 || source[1] != 80 || source[2] != 78 || source[3] != 71 ||
     source[4] != 13 || source[5] != 10 || source[6] != 26 || source[7] != 10 || binary.load_u32_be(source[8..]) != 13 ||
     !chunk_type(source, 12, 'I', 'H', 'D', 'R') {
-    return Info{}
+    return image.Info{}
   }
   width := binary.load_u32_be(source[16..])
   height := binary.load_u32_be(source[20..])
@@ -43,9 +41,9 @@ fn inspect_info(source: []const u8) Info {
     channels = 4
   }
   if width == 0 || height == 0 || channels == 0 || source[24] != 8 || source[26] != 0 || source[27] != 0 || source[28] != 0 {
-    return Info{}
+    return image.Info{}
   }
-  return Info{ width: width, height: height, channels: channels }
+  return image.Info{ width: width, height: height, channels: channels }
 }
 
 fn paeth(a: u8, b: u8, c: u8) u8 {
@@ -143,7 +141,7 @@ fn filter_row(output: []u8, row: []const u8, previous: []const u8, channels: usi
 // Decodes non-interlaced 8-bit grayscale, grayscale-alpha, RGB, and RGBA PNG
 // into pixels, with room in compressed for every IDAT byte and scanlines for
 // the filtered rows.
-fn decode_into(info: Info, pixels: []u8, compressed: []u8, scanlines: []u8, source: []const u8) !parse.ParseErr {
+fn decode_into(info: image.Info, pixels: []u8, compressed: []u8, scanlines: []u8, source: []const u8) !parse.ParseErr {
   row_size := #cast(usize, info.width) * #cast(usize, info.channels)
   scanline_size := (row_size + 1) * info.height
   at: usize = 8
@@ -303,7 +301,7 @@ fn encode_into(destination: []u8, scanlines: []u8, zeros: []const u8, encoder: *
 
 // Decodes non-interlaced 8-bit grayscale, grayscale-alpha, RGB, and RGBA PNG.
 // Pixels are in arena; failure pushes nothing.
-pub fn decode(arena: *mem.Arena, source: []const u8) Image!parse.ParseErr {
+pub fn decode(arena: *mem.Arena, source: []const u8) image.Image!parse.ParseErr {
   info := inspect_info(source)
   if info.width == 0 { fail parse.ParseErr.Invalid(0) }
   size := image.pixel_bytes(info.width, info.height, info.channels)
@@ -319,7 +317,7 @@ pub fn decode(arena: *mem.Arena, source: []const u8) Image!parse.ParseErr {
   scanlines := mem.push_bytes(arena, scan)
   try decode_into(info, pixels, compressed, scanlines, source)
   mem.arena_rewind(arena, workspace)
-  return Image{ info: info, pixels: pixels }
+  return image.Image{ info: info, pixels: pixels }
 }
 
 // Encodes tightly packed 8-bit grayscale, grayscale-alpha, RGB, or RGBA pixels

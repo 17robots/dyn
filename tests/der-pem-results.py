@@ -11,7 +11,7 @@ DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = r'''use parse "std/parse"
 use der "std/crypto/der"
 use pem "std/crypto/pem"
-use certificate "std/crypto/certificate"
+use x509 "std/crypto/x509"
 use mem "std/mem"
 use strings "std/strings"
 use "std/bytes"
@@ -26,7 +26,7 @@ fn failure_of(err: parse.ParseErr) Failure {
  }
 }
 fn certificate_failure(encoded: []const u8) Failure {
-  _ = certificate.parse(encoded) catch err { return failure_of(err) }
+  _ = x509.parse(encoded) catch err { return failure_of(err) }
   #panic("certificate parse should fail")
 }
 fn next_failure(cursor: *der.Cursor) Failure {
@@ -45,7 +45,7 @@ fn next(cursor: *der.Cursor) der.Element {
 }
 fn main() {
   certificate_bytes:[10]u8=[48,8,48,0,48,0,3,2,0,170]
-  parsed:=certificate.parse(certificate_bytes[..]) catch { #panic("parse") }
+  parsed:=x509.parse(certificate_bytes[..]) catch { #panic("parse") }
   check(parsed.signature_bits[0]==170)
   for i in 0..10 {
     broken:=certificate_failure(certificate_bytes[..i])

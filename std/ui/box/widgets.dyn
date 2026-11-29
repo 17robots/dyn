@@ -2,7 +2,7 @@
 // a checkbox value or text buffer belongs to the caller.
 
 use utf8 "std/unicode/utf8"
-use unicode_text "std/unicode/text"
+use unicode_text "std/unicode"
 
 // A box that lays its children left to right.
 pub fn row(state: *State, label: []const u8) *Box {

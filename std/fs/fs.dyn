@@ -373,7 +373,9 @@ pub fn open_directory(path: []const u8, storage: []u8) Directory!io.IoErr {
   return directory
 }
 // The next entry, without "." and "..". At the end it sets
-// directory.ended and returns an entry with an empty name.
+// directory.ended and returns an entry with an empty name. A name is the
+// system's bytes: on Linux and macOS not always UTF-8; on Windows WTF-8,
+// UTF-8 except that an unpaired surrogate keeps its three-byte form.
 pub fn directory_next(directory: *Directory) DirectoryEntry!io.IoErr {
   entry: DirectoryEntry
   try check(native_directory_next(directory, &entry))

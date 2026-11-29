@@ -4,8 +4,8 @@ Dyn's license does not replace third-party terms.
 
 ## Unicode data
 
-The SDK includes its Unicode notice at `std/unicode/text/LICENSE-UNICODE.txt` in
-source, or `share/dyn/unicode/text/LICENSE-UNICODE.txt` in the SDK archive.
+The SDK includes its Unicode notice at `std/unicode/LICENSE-UNICODE.txt` in
+source, or `share/dyn/unicode/LICENSE-UNICODE.txt` in the SDK archive.
 
 ## Ported algorithms
 

@@ -9,7 +9,7 @@ def digits(n,b):
  while n:out='0123456789abcdefghijklmnopqrstuvwxyz'[n%b]+out;n//=b
  return sign+(out or '0')
 header='''use io "std/io"
-use "std/strings"
+use "std/parse"
 use "std/fs"
 use "std/mem"
 fn require(ok: bool) { if !ok { #panic("integer parsing oracle") } }
@@ -55,8 +55,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-string-integers-') as tmp:
   valid := word(data,&at) != 0
   text := data[at..at+length]
   at += length
-  require(strings.parse_base<{name}>(text, base) == expected)
-  if base == 10 {{ require(strings.valid<{name}>(text) == valid)\n   require(strings.parse<{name}>(text) == expected) }}
+  require(parse.parse_base<{name}>(text, base) == expected)
+  if base == 10 {{ require(parse.valid<{name}>(text) == valid)\n   require(parse.parse<{name}>(text) == expected) }}
  }}
 }}
 ''')

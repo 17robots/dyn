@@ -8,6 +8,7 @@ import tempfile
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 SOURCE=r'''use "std/mem"
+use "std/slice"
 use "std/bytes"
 use errors "std/io"
 use b32 "std/encoding/base32"
@@ -25,9 +26,9 @@ fn fresh() Fixture {
  source.block_size=160
  arena:=mem.arena_from_source(source)
  prefix:=mem.push_bytes(arena,16)
- mem.fill(prefix,91)
+ slice.fill(prefix,91)
  second:=mem.push_bytes(arena,256)
- mem.fill(second,77)
+ slice.fill(second,77)
  _=mem.push<u8>(arena)
  check(mem.arena_mark(arena)>arena.data.len)
  return Fixture{arena:arena,prefix:prefix,second:second}

@@ -23,6 +23,7 @@ rows = ',\n'.join('  ' + ', '.join(str(b) for b in bits[i:i + 6]) for i in range
 SOURCE = f'''use fmt "std/fmt"
 use io "std/io"
 use mem "std/mem"
+use "std/slice"
 
 const values: [{len(bits)}]u64 = [
 {rows}
@@ -46,7 +47,7 @@ fn main() {{
   }}
   backing: [64 + mem.ArenaBufferOverhead]u8
   arena := mem.arena_from_buffer(backing[..])
-  if !mem.equal(fmt.f64_shortest(arena, -2.5e-9), "-2.5e-9") {{
+  if !slice.equal(fmt.f64_shortest(arena, -2.5e-9), "-2.5e-9") {{
     #panic("arena")
   }}
 }}

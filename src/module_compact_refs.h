@@ -39,7 +39,7 @@ static int validate_compact_ref(Resolver *r, const DynSource *s, const ExpSnapsh
     if (!qualifier || !member) { dyn_name_text_free(&qualifier_text); dyn_name_text_free(&member_text); return 1; }
     if (alias_index(aliases, count, qualifier) < count &&
         !dyn_scope_local_at(locals, nodes[base].start, qualifier))
-      errors = validate_member_at(r,node->start,node->end,s,aliases,targets,count,qualifier,member);
+      errors = validate_member_at(r,node->start,node->end,s,directory,aliases,targets,count,locals,qualifier,member);
     dyn_name_text_free(&qualifier_text); dyn_name_text_free(&member_text);
   } else if (node->kind == EXP_FIELD_TYPE || node->kind == EXP_STRUCT) {
     uint32_t names = nodes[first].kind == EXP_NAME ? 1 : 0;
@@ -50,7 +50,7 @@ static int validate_compact_ref(Resolver *r, const DynSource *s, const ExpSnapsh
       char *qualifier=compact_ref_text(&qualifier_text,s,tree,first), *member=compact_ref_text(&member_text,s,tree,nodes[first].next);
       if (!qualifier || !member) { dyn_name_text_free(&qualifier_text); dyn_name_text_free(&member_text); return 1; }
       if (!(value && dyn_scope_local_at(locals,node->start,qualifier)))
-        errors = validate_member_at(r,node->start,node->end,s,aliases,targets,count,qualifier,member);
+        errors = validate_member_at(r,node->start,node->end,s,directory,aliases,targets,count,locals,qualifier,member);
       dyn_name_text_free(&qualifier_text); dyn_name_text_free(&member_text);
     } else if (names == 1) {
       DynNameText name_text;

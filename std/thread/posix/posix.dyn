@@ -2,9 +2,9 @@
 // from libc: std/thread starts raw kernel threads that have no libc thread
 // state, so C code that keeps per-thread state (malloc caches, errno,
 // OpenSSL) is unsafe on them once several run at once. Importing this module
-// links libc there. On macOS std/thread's threads already are pthreads, and
-// these are those. Use these threads, or posix.spawner(), when threads call
-// into C libraries.
+// links libc there. On macOS std/thread's threads already are pthreads from
+// libSystem; these are the same kind. Use these threads, or posix.spawner(),
+// when threads call into C libraries.
 #target(family: unix)
 
 use io "std/io"
@@ -13,6 +13,28 @@ use threading "std/thread"
 
 const MinimumStack: usize = 16384
 
+// Large enough for pthread_attr_t on every supported glibc, musl and Apple
+// LP64 target (Apple's is an eight-byte signature and 56 opaque bytes).
+struct Attributes { storage: [8]u64 }
+// The same signatures as std/thread's on macOS, which declares these too:
+// pointers as rawptr, pthread_t (an integer on Linux, a pointer on macOS) as
+// rawptr.
+extern fn attr_init "pthread_attr_init"(attributes: rawptr) i32
+extern fn attr_stack_size "pthread_attr_setstacksize"(attributes: rawptr, size: usize) i32
+extern fn attr_destroy "pthread_attr_destroy"(attributes: rawptr) i32
+extern fn create "pthread_create"(thread: rawptr, attributes: rawptr, entry: fn(rawptr) rawptr, context: rawptr) i32
+extern fn wait "pthread_join"(thread: rawptr, value: *rawptr) i32
+
+// One shape on Linux and macOS. The arena owns it; keep it unmoved until
+// join succeeds.
+pub struct Thread { handle: rawptr, entry: fn(rawptr) isize, context: rawptr, joined: bool }
+
+fn trampoline(context: rawptr) rawptr {
+  thread_started()
+  thread := #cast(*Thread, context)
+  return #cast(rawptr, #cast(usize, thread.entry(thread.context)))
+}
+
 // The system owns the stack; stack_size is rounded up to whole pages. thread
 // and context must stay alive and unmoved until join succeeds. Arena
 // exhaustion panics; a native failure restores the arena mark.
@@ -20,6 +42,39 @@ const MinimumStack: usize = 16384
 // A stack under 16 KiB or a nil entry fails with InvalidInput.
 pub fn spawn<C>(arena: *mem.Arena, stack_size: usize, entry: fn(*C) isize, context: *C) *Thread!io.IoErr {
   return try spawn_untyped(arena, stack_size, #cast(fn(rawptr) isize, entry), context)
+}
+
+fn spawn_untyped(arena: *mem.Arena, stack_size: usize, entry: fn(rawptr) isize, context: rawptr) *Thread!io.IoErr {
+  if stack_size < MinimumStack || entry == nil || stack_size > #max(usize) - (PageSize - 1) { fail .InvalidInput }
+  attributes := Attributes{}
+  error := attr_init(&attributes)
+  if error != 0 { fail native_err(error) }
+  defer {
+    _ = attr_destroy(&attributes)
+  }
+  error = attr_stack_size(&attributes, (stack_size + PageSize - 1) & ~(PageSize - 1))
+  if error != 0 { fail native_err(error) }
+  mark := mem.arena_mark(arena)
+  thread := mem.push<Thread>(arena)
+  thread.entry = entry
+  thread.context = context
+  signals := block_signals()
+  error = create(&thread.handle, &attributes, trampoline, thread)
+  restore_signals(signals)
+  if error != 0 {
+    mem.arena_rewind(arena, mark)
+    fail native_err(error)
+  }
+  return thread
+}
+
+// Waits for the thread. A joined Thread joins again as a no-op.
+pub fn join(thread: *Thread) !io.IoErr {
+  if thread.joined { return }
+  value: rawptr = nil
+  error := wait(thread.handle, &value)
+  if error != 0 { fail native_err(error) }
+  thread.joined = true
 }
 
 fn spawner_spawn(data: rawptr, arena: *mem.Arena, stack_size: usize, entry: fn(rawptr) isize, context: rawptr) rawptr {

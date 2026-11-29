@@ -95,46 +95,46 @@ pub fn set_cookie(destination: []u8, item: Cookie) []u8!io.IoErr {
     if !cookie_octet(byte) { fail .InvalidInput }
   }
   if !attribute_valid(item.path) || !attribute_valid(item.domain) || (item.same_site == SameSite.None && !item.secure) { fail .InvalidInput }
-  out := format.buffer(destination)
-  format.write(&out, item.name)
-  format.write_byte(&out, '=')
-  format.write(&out, item.value)
+  out := fmt.buffer(destination)
+  fmt.write(&out, item.name)
+  fmt.write_byte(&out, '=')
+  fmt.write(&out, item.value)
   if item.path.len > 0 {
-    format.write(&out, "; Path=")
-    format.write(&out, item.path)
+    fmt.write(&out, "; Path=")
+    fmt.write(&out, item.path)
   }
   if item.domain.len > 0 {
-    format.write(&out, "; Domain=")
-    format.write(&out, item.domain)
+    fmt.write(&out, "; Domain=")
+    fmt.write(&out, item.domain)
   }
   if item.max_age > 0 {
-    format.write(&out, "; Max-Age=")
-    format.write_i64(&out, item.max_age)
+    fmt.write(&out, "; Max-Age=")
+    fmt.write_i64(&out, item.max_age)
   } else if item.max_age < 0 {
-    format.write(&out, "; Max-Age=0")
+    fmt.write(&out, "; Max-Age=0")
   }
   if item.expires != 0 {
     date_storage: [DateLength]u8
     date := format_date(date_storage[..], item.expires)
     if date.len == 0 { fail .InvalidInput }
-    format.write(&out, "; Expires=")
-    format.write(&out, date)
+    fmt.write(&out, "; Expires=")
+    fmt.write(&out, date)
   }
   if item.secure {
-    format.write(&out, "; Secure")
+    fmt.write(&out, "; Secure")
   }
   if item.http_only {
-    format.write(&out, "; HttpOnly")
+    fmt.write(&out, "; HttpOnly")
   }
   case item.same_site {
     SameSite.Default => {}
-    SameSite.Lax => { format.write(&out, "; SameSite=Lax") }
-    SameSite.Strict => { format.write(&out, "; SameSite=Strict") }
-    SameSite.None => { format.write(&out, "; SameSite=None") }
+    SameSite.Lax => { fmt.write(&out, "; SameSite=Lax") }
+    SameSite.Strict => { fmt.write(&out, "; SameSite=Strict") }
+    SameSite.None => { fmt.write(&out, "; SameSite=None") }
   }
   if item.partitioned {
-    format.write(&out, "; Partitioned")
+    fmt.write(&out, "; Partitioned")
   }
-  if format.overflowed(&out) { fail .Capacity }
+  if fmt.overflowed(&out) { fail .Capacity }
   return destination[..out.length]
 }

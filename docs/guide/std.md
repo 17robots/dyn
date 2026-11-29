@@ -39,8 +39,8 @@ search for a word finds the function that does it.
   `ends_with`, and the allocation-free text helpers: `trim`, `strip_prefix`,
   ASCII classes and case, `equal_ascii_fold`. `std/parse` owns number parsing
   (`parse`, `valid`, `parse_base`). `std/strings` holds text work that
-  allocates (split, join, format, replace) and forwards its older names for
-  the rest. Every `find*` returns `text.len` on a miss,
+  allocates (split, join, format, replace), and `std/text/scanner` reads
+  lines and fields. Every `find*` returns `text.len` on a miss,
   always a safe slice bound: `text[..bytes.find(text, ",")]` is the text up to
   the first comma, or all of it.
 - **Names say what happens to memory.** `push_*` allocates from an arena the
@@ -83,12 +83,12 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | --- | --- |
 | `std/mem` | Arenas on OS pages, caller buffers or any block source; typed pushes, marks, reset and release |
 | `std/mem/heap` | Opt-in allocator on an arena for objects freed one at a time: size classes, no headers, not thread-safe |
-| `std/bytes` | Byte-slice operations, search, trimming, ASCII classes and case folding, cursors and splitters |
+| `std/bytes` | Byte-slice operations, search, trimming, ASCII classes and case folding, and a splitter |
 | `std/bytes/builder` | Byte and UTF-8 string builder over caller storage or an arena |
 | `std/bytes/search` | Prepared KMP search |
-| `std/strings` | Split, join, format, replace, glob and string lists; byte search and trimming are in `std/bytes`, number parsing in `std/parse` |
+| `std/strings` | Split, join, format, replace, glob and string lists in an arena; byte search and trimming are in `std/bytes`, number parsing in `std/parse`, line scanning in `std/text/scanner` |
 | `std/fmt` | Formatting into a bounded caller buffer, including shortest round-trip floats |
-| `std/unicode/utf8`, `utf16`, `text` | Strict UTF-8 and UTF-16, case folding, normalization, and grapheme, word and line segmentation |
+| `std/unicode`, `std/unicode/utf8`, `utf16` | Case folding, normalization, and grapheme, word and line segmentation; strict UTF-8 and UTF-16 |
 | `std/text/scanner` | Line, field and delimiter scanner with line and column positions |
 | `std/text/position` | Line/column positions in bytes, UTF-16 units or code points and the byte offsets they name, with LSP line breaks |
 | `std/text/fuzzy` | Allocation-free fuzzy scoring with match positions, word-prefix and case-insensitive substring matching, for pickers and palettes |
@@ -99,7 +99,8 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `std/container/hash` | Intrusive chained hash tables and seeded SipHash-1-3 |
 | `std/container/chunk` | Chunk lists that grow on a shared arena without copying |
 | `std/container/slot_map` | Generation handles into caller slot arrays |
-| `std/container/ring`, `bit_set` | Ring buffer and bit set over caller storage |
+| `std/container/array`, `map` | Growing arrays and hash maps of any element and key type on an arena |
+| `std/container/ring` | Ring buffer of any element type over caller storage |
 | `std/sort` | In-place sort and binary search for any ordered element type |
 | `std/simd` | Portable 128-bit integer and floating-point lanes; supported O3 operations use SSE2/NEON |
 | `std/math` | Scalar arithmetic, bit helpers, concrete vectors, matrices, quaternions and ranges |
@@ -124,7 +125,8 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `std/semver` | Semantic Versioning 2.0 values |
 | `std/compress/deflate`, `gzip`, `zstd` | DEFLATE encode (zlib-level sizes) and decode, gzip members, zstd compress and decompress |
 | `std/archive/tar`, `zip` | TAR (ustar, PAX, GNU) and ZIP reading |
-| `std/image/png`, `qoi`, `color` | PNG and QOI encode and decode, with caller RGBA storage |
+| `std/image` | The decoded `Image` every codec returns, strided pixel views and RGBA color |
+| `std/image/png`, `qoi` | PNG and QOI encode and decode, with caller RGBA storage |
 | `std/image/bmp`, `tga`, `gif`, `jpeg` | BMP/TGA read-write, first-frame GIF and baseline JPEG decode |
 
 ### Operating system
@@ -144,7 +146,7 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `std/thread`, `std/sync` | Arena-backed thread handles, scopes that join every thread; portable synchronization and bounded channels |
 | `std/thread/pool` | Fixed worker pool over a bounded arena queue with typed `submit`, and wait groups |
 | `std/fiber` | Linux stackful fibers: `resume`/`yield_now`, guarded stacks, isolated fibers whose panics stop only the fiber |
-| `std/cache` | Per-worker copies of shared data: writers call `changed`, each worker rebuilds when `stale` says so |
+| `std/sync/cache` | Per-worker copies of shared data: writers call `changed`, each worker rebuilds when `stale` says so |
 | `std/time` | Monotonic and realtime clocks, durations, deadlines, calendar dates and UTC ISO-8601 |
 | `std/time/zone` | Time zones from TZif files, POSIX rules or the Windows zone; local time, strftime-style formatting and RFC 3339 |
 | `std/terminal` | Raw mode, terminal size, key decoding, virtual-terminal sequences on Windows, and full-screen sessions: alternate screen, bracketed paste, mouse and kitty keyboard modes, suspend to the shell and restore on a crash |
@@ -158,27 +160,29 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | Package | Purpose |
 | --- | --- |
 | `std/font/system` | System and explicit-directory TrueType discovery, owned family/style metadata, weight/slant matching, defaults and cmap fallback; no fontconfig dependency |
-| `std/font`, `font/ui` | TrueType simple/composite rasterizer, atlas packing and software UI font adapters |
+| `std/font` | TrueType simple/composite rasterizer and atlas packing |
 | `std/ui` | Immediate-mode buttons, checkboxes, integer sliders and arena-owned draw commands |
 | `std/ui/box` | Box-model UI: keyed boxes, semantic layout, custom rendering, animation, UTF-8 selection/editing, keyboard focus, tabs, menus, tooltips, splitters, scrolling and virtual lists |
 | `std/ui/software` | RGBA software rendering with caller-provided bitmap glyphs |
-| `std/text/layout`, `std/ui/text` | Unicode line layout, Latin pair kerning and positioned UI glyphs |
-| `std/embedded/uart`, `timer`, `interrupt` | Polling UART, CLINT/SysTick and bare-metal critical sections |
+| `std/ui/font` | TrueType glyphs for `std/ui`: software renderer fonts from a face or atlas, a layout font, and laid-out labels |
+| `std/text/layout` | Unicode line layout and Latin pair kerning |
+| `std/embedded/uart`, `timer`, `interrupt`, `mmio` | Polling UART, CLINT/SysTick, bare-metal critical sections and device register access |
 | `std/audio/wav` | PCM and IEEE floating-point WAVE decoding and encoding |
 | `std/image/pnm` | Plain/binary PPM and PGM decoding and binary encoding |
 | `std/encoding/protobuf`, `msgpack`, `cbor` | Borrowed streaming tokens and arena-owned wire encoders |
 | `std/event` | Portable level-triggered readiness queues: epoll, kqueue and WSAPoll |
-| `std/net` | IPv4, IPv6 and Unix streams, IPv4 UDP multicast, polling and event queues |
+| `std/net` | IPv4, IPv6 and Unix streams, IPv4 UDP multicast and polling; readiness queues are `std/event` |
 | `std/net/dns` | DNS queries into caller storage |
 | `std/net/http`, `http/evented`, `http/session` | HTTP/1 client, protocol core, typed router, cookies, static assets, pages, multipart, SSE and rate limits; the event-loop server (epoll/kqueue) with thread-pool jobs, streams, WebSockets, HTTP/2 and HTTP/3; and cookie sessions with a per-worker cache. See [web apps](web-apps.md) |
 | `std/net/websocket` | RFC 6455 handshake and frame codec |
 | `std/net/url` | URL parsing and component encoding |
 | `std/net/tls` | Verified TLS client and server through OpenSSL; link it explicitly |
-| `std/crypto/sha2`, `sha512`, `blake2b`, `hmac`, `kdf`, `password` | SHA-256/SHA-512, BLAKE2b, HMAC-SHA-256 with prepared keys, HKDF, PBKDF2 and Argon2id |
-| `std/crypto/aes`, `chacha20`, `aead` | Native AES-256-GCM and ChaCha20-Poly1305 |
+| `std/crypto/sha2`, `blake2b`, `hmac`, `kdf`, `password` | SHA-256 and SHA-512, BLAKE2b, HMAC-SHA-256 with prepared keys, HKDF, PBKDF2 and Argon2id |
+| `std/crypto/aead`, `chacha20` | AES-256-GCM and ChaCha20-Poly1305 into an arena, chosen by `aead.Cipher`; the ChaCha20 stream cipher |
 | `std/crypto/aesgcm`, `chacha20poly1305`, `poly1305` | Native caller-storage AEAD and one-time authentication |
-| `std/crypto/exchange`, `signature`, `x25519`, `ed25519`, `p256` | Native X25519, Ed25519 and deterministic ECDSA P-256 |
-| `std/crypto/der`, `pem`, `certificate`, `x509` | Borrowed certificate envelopes and explicit native trust-path validation |
+| `std/crypto/x25519`, `ed25519`, `p256` | Native X25519, Ed25519 and deterministic ECDSA P-256 |
+| `std/crypto/der`, `pem`, `x509` | Borrowed DER and PEM, certificate envelopes and explicit native trust-path validation |
+| `std/crypto/core` | Constant-time comparison and the AEAD argument checks the crypto modules share |
 | `std/crypto/random` | OS entropy |
 
 ### Tooling
@@ -188,9 +192,7 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `std/testing` | Expectations, benchmarks, temporary paths, property checks with shrinking, mutation fuzzing and structured fuzz input |
 | `std/profile` | Monotonic spans recorded into caller storage |
 | `std/observe` | Optional allocation-free event log for file capabilities and application code |
-| `std/progress` | Nested progress counters in caller storage |
 | `std/log` | Logging to an explicit writer |
-| `std/debug` | Hex dumps |
 | `std/reflect` | Categories over `#typeof` metadata |
 
 ## Platforms
@@ -430,7 +432,7 @@ caches glyph zero for lookup misses. `atlas_glyph` performs binary lookup and
 returns that fallback, or `nil_glyph` for an empty atlas. Atlas bytes and glyph
 records belong to the output arena. Cached output does not borrow font bytes.
 
-`font/ui.atlas_renderer(atlas)` adapts a stable atlas descriptor to the software
+`ui/font.atlas_renderer(atlas)` adapts a stable atlas descriptor to the software
 renderer without allocation or rasterization. The direct `Adapter` alternative
 rasterizes on demand into its caller arena and keeps a sticky failure category;
 the software renderer returns `InvalidInput` for that failed callback. Both use
@@ -461,8 +463,8 @@ offsets refer to the returned text, not the original source. Layout preserves
 grapheme clusters, uses Unicode line-break opportunities, handles mandatory
 breaks, tabs and conditional soft hyphens, and supports left/center/right alignment.
 Oversized words use emergency wrapping. Combining marks have zero advance; bidi,
-GSUB/GPOS and complex-script shaping are not implemented. `font/ui.LayoutAdapter`
-provides atlas advances and legacy TrueType pair kerning. `ui/text.label` snapshots
+GSUB/GPOS and complex-script shaping are not implemented. `ui/font.LayoutAdapter`
+provides atlas advances and legacy TrueType pair kerning. `ui/font.label` snapshots
 positioned glyph commands into the UI frame arena.
 
 Embedded UART descriptors provide caller-selected register addresses, access
@@ -500,6 +502,11 @@ one child per tag, and preserves its full negative-integer range as -1-n. Tag
 semantics and duplicate-key policy belong to the caller. Neither codec promises
 a canonical serialization profile. Multiple top-level values are supported.
 
+Every image decoder returns `image.Image` (`std/image`): an `Info` with width,
+height and samples per pixel, and the tightly packed pixels. PNG and PNM keep
+the file's channels; BMP, TGA, GIF, JPEG and QOI return RGBA8. `qoi.inspect`
+reads the channels a QOI file stores and whether it is sRGB.
+
 The additional image decoders return arena-owned RGBA8 pixels and cap images at
 16,777,216 pixels. BMP supports known Windows DIB headers, indexed 1/4/8-bit,
 16/24/32-bit and contiguous bitfields; RLE and OS/2 headers are unsupported. TGA
@@ -524,7 +531,7 @@ may borrow unused output-arena backing.
 
 ### Native authenticated encryption
 
-`crypto/aead` and its AES adapter use native Dyn implementations without OpenSSL.
+`crypto/aead` uses native Dyn implementations without OpenSSL.
 The existing arena, alias-rejection, rollback and failure-zeroing contracts remain.
 Key size is 32 bytes; tags are 16 bytes; ChaCha nonces are 12 bytes and AES-GCM
 nonces are 1..128 bytes. The facade preserves the existing INT_MAX payload/AAD
@@ -552,9 +559,11 @@ shared secrets. Ed25519 verifies canonical encodings and scalars, nonidentity
 prime-subgroup public keys, and signature equations. SHA-512 is a native streaming
 implementation. P-256 uses uncompressed SEC1 65-byte public keys and raw 64-byte
 r||s signatures; message APIs use SHA-256, with separate digest APIs in `p256`.
-Signing uses deterministic RFC 6979 and does not normalize to low-S. The existing
-`exchange` and `signature` result/tail/overlap contracts remain; `signature` also
-exposes `p256_public`, `p256_sign` and `p256_verify`. Provider diagnostics are zero.
+Signing uses deterministic RFC 6979 and does not normalize to low-S. Keys,
+secrets and signatures go into the start of a caller's destination; bytes past
+them are never touched. Ed25519 and P-256 reject a destination that overlaps an
+input and leave it unchanged on any failure; X25519 allows overlap, and clears
+the 32 bytes when the peer key gives an all-zero secret.
 
 `x509.inspect` borrows strict DER fields and validates supported public keys.
 `x509.validate` takes a leaf-first ordered chain, explicit DER anchors and caller
@@ -575,11 +584,12 @@ anchors are explicit trust policy; chain entries are time-checked. Native TLS
 continues to use its separate OpenSSL provider; these modules do not replace
 TLS handshake or trust-store behavior.
 
-HKDF expansion and PBKDF2 require destination/scratch to be disjoint from each
-other and borrowed inputs, including provided slice tails. Invalid lengths and
-aliases are rejected before writes. HMAC itself permits destination overlap with
-inputs because it consumes inputs before emitting the digest; oversized inputs
-return an empty slice. These contracts prevent key corruption across KDF blocks.
+HKDF expansion and PBKDF2 require destination (and PBKDF2's scratch) to be
+disjoint from each other and borrowed inputs, including provided slice tails.
+Invalid lengths and aliases are rejected before writes. HMAC itself permits
+destination overlap with inputs because it consumes inputs before emitting the
+digest; oversized inputs return an empty slice. These contracts prevent key
+corruption across KDF blocks.
 
 ### Vendor graphics and fonts
 

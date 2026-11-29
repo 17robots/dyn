@@ -3,7 +3,6 @@
 use memory "std/mem"
 use "std/os/linux/sys"
 use "std/io"
-use unix "std/os/unix"
 
 // value, or its failure when it is a negative system result.
 fn check(value: isize) isize!io.IoErr {
@@ -79,23 +78,12 @@ pub fn yield_thread() {
 }
 
 pub struct Pipe { input: isize, output: isize }
-// wait_status is the raw status; read it with exited, exit_status, signaled
-// and termination_signal.
-pub struct Waited { process: isize, wait_status: i32 }
-// group makes the child the leader of a new process group (setpgid(0, 0)
-// before exec), so that send_signal(-child, signal) reaches its descendants.
-pub struct SpawnOptions { input: isize, output: isize, error: isize, directory: []const u8, group: bool }
 struct CStringPointer { value: *u8 }
 
 pub fn pipe() Pipe!io.IoErr {
   descriptors: [2]i32
   _ = try check(#syscall(sys.Pipe2, &descriptors[0], 0))
   return Pipe{ input: descriptors[0], output: descriptors[1] }
-}
-// Closes descriptor. Never retry a failed close: the descriptor may already
-// be reused.
-pub fn close_descriptor(descriptor: isize) !io.IoErr {
-  try unix.close_descriptor(descriptor)
 }
 pub fn duplicate_to(descriptor: isize, target: isize) isize!io.IoErr {
   if descriptor == target { return try check(#syscall(sys.Fcntl, descriptor, 1, 0)) }
@@ -104,9 +92,6 @@ pub fn duplicate_to(descriptor: isize, target: isize) isize!io.IoErr {
     value = #syscall(sys.Dup2, descriptor, target, 0)
   }
   return try check(value)
-}
-pub fn send_signal(process: isize, signal: usize) !io.IoErr {
-  try unix.send_signal(process, signal)
 }
 // fork: 0 in the child, the child's id in the parent. clone with only
 // SIGCHLD is the one spelling every architecture has.
@@ -146,41 +131,6 @@ pub fn execute(arena: *memory.Arena, path: []const u8, arguments: [][]const u8) 
   pointers[length] = CStringPointer{ value: nil }
   value := #syscall(sys.Execve, path_raw, &pointers[0], &pointers[length])
   return value
-}
-
-// Starts path with arguments (argv[0] first) and environment (NAME=value
-// entries) and returns the child's process id; std/os/unix spawn does the
-// work. A child that cannot start fails here, reaped.
-pub fn spawn_environment(
-  arena: *memory.Arena,
-  path: []const u8,
-  arguments: [][]const u8,
-  environment: [][]const u8,
-  options: SpawnOptions,
-) isize!io.IoErr {
-  return try unix.spawn(arena, path, arguments, environment, unix.StartOptions{
-    input: options.input, output: options.output, error: options.error,
-    directory: options.directory, group: options.group,
-  })
-}
-
-// Waits for process to end. nonblocking returns process 0 when it is
-// still running.
-pub fn wait(process: isize, nonblocking: bool) Waited!io.IoErr {
-  value := try unix.wait(process, nonblocking)
-  return Waited{ process: value.process, wait_status: value.wait_status }
-}
-pub fn exited(status: i32) bool {
-  return unix.exited(status)
-}
-pub fn exit_status(status: i32) u8 {
-  return unix.exit_status(status)
-}
-pub fn signaled(status: i32) bool {
-  return unix.signaled(status)
-}
-pub fn termination_signal(status: i32) u8 {
-  return unix.termination_signal(status)
 }
 
 // Ends the whole process: exit_group, so other threads end with it.
@@ -262,11 +212,6 @@ pub fn signal_ignore(signal: usize) !io.IoErr {
 }
 pub fn signal_default(signal: usize) !io.IoErr {
   try signal_disposition(signal, 0)
-}
-
-pub fn spawn(arena: *memory.Arena, path: []const u8, arguments: [][]const u8, options: SpawnOptions) isize!io.IoErr {
-  empty: [0][]const u8
-  return try spawn_environment(arena, path, arguments, empty[..], options)
 }
 
 // Blocks SIGHUP, SIGINT and SIGTERM for the calling thread and returns the

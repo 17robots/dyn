@@ -9,6 +9,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = r'''use mem "std/mem"
+use "std/slice"
 use fmt "std/fmt"
 use builder "std/bytes/builder"
 use process "std/process"
@@ -25,7 +26,7 @@ fn main() {
   fmt.write(&out, "abc")
   fmt.write(&out, "toolong")
   fmt.write(&out, "d")
-  check(fmt.overflowed(&out) && mem.equal(fmt.bytes(&out), "abc"), "fmt keeps the first failure")
+  check(fmt.overflowed(&out) && slice.equal(fmt.bytes(&out), "abc"), "fmt keeps the first failure")
   // clear empties the buffer and its overflow.
   fmt.clear(&out)
   fmt.write(&out, "ok")
@@ -35,11 +36,11 @@ fn main() {
   fmt.write(&out, "")
   check(!fmt.overflowed(&out), "fmt exact capacity and empty append")
   fmt.write(&out, "e")
-  check(fmt.overflowed(&out) && mem.equal(fmt.bytes(&out), "abcd"), "fmt overflow preserves bytes")
+  check(fmt.overflowed(&out) && slice.equal(fmt.bytes(&out), "abcd"), "fmt overflow preserves bytes")
   fmt.clear(&out)
   fmt.write(&out, "ab")
   fmt.write(&out, storage[..2])
-  check(!fmt.overflowed(&out) && mem.equal(fmt.bytes(&out), "abab"), "fmt append from own backing")
+  check(!fmt.overflowed(&out) && slice.equal(fmt.bytes(&out), "abab"), "fmt append from own backing")
   bad := fmt.buffer(storage[..])
   bad.length = 5
   fmt.write(&bad, "")
@@ -52,7 +53,7 @@ fn main() {
   arena := mem.arena_alloc(0)
   builder.clear(&text)
   builder.append_grow(arena, &text, "grown")
-  check(mem.equal(builder.bytes(&text), "grown"), "builder clear")
+  check(slice.equal(builder.bytes(&text), "grown"), "builder clear")
   arguments: [1][]const u8 = ["true"]
   spawned := process.spawn(arena, "/bin/true", arguments[..], process.Options{}) catch { #panic("zero options spawn") }
   exited := process.wait(spawned, false) catch { #panic("zero options wait") }

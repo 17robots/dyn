@@ -14,9 +14,14 @@ pub const MaxDepth: usize = 256
 
 pub struct Writer {
   buffer: format.Buffer,
-  // Per open container: true for an object; whether it holds a member yet.
-  objects: [MaxDepth]bool,
-  members: [MaxDepth]bool,
+  // The innermost open container: whether it is an object, and whether it
+  // holds a member yet.
+  object: bool,
+  member: bool,
+  // Whether each container around it is an object: bit level % 64 of word
+  // level / 64 for the one at depth level. Those containers all hold a
+  // member already, the one the inner container is.
+  objects: [MaxDepth / 64]u64,
   depth: usize,
   // An object member's key was written and its value is due.
   keyed: bool,
@@ -146,11 +151,10 @@ fn newline(target: *Writer, level: usize) {
 // Separator before an element or member of the innermost container: a
 // comma after the first, and a new line when the writer indents.
 fn separate(target: *Writer) {
-  level := target.depth - 1
-  if target.members[level] {
+  if target.member {
     put_byte(target, ',')
   }
-  target.members[level] = true
+  target.member = true
   newline(target, target.depth)
 }
 
@@ -165,8 +169,7 @@ fn before_value(target: *Writer) bool {
     }
     return true
   }
-  level := target.depth - 1
-  if target.objects[level] {
+  if target.object {
     if !target.keyed {
       rejected(target, "an object member without its key")
       return false
@@ -185,19 +188,32 @@ fn open(target: *Writer, object: bool, byte: u8) {
     return
   }
   put_byte(target, byte)
-  target.objects[target.depth] = object
-  target.members[target.depth] = false
+  // Keep the enclosing container's kind while this one is open (at depth
+  // 0, the top level's false).
+  level := target.depth
+  bit := #cast(u64, 1) << (level & 63)
+  if target.object {
+    target.objects[level >> 6] |= bit
+  } else {
+    target.objects[level >> 6] &= ~bit
+  }
+  target.object = object
+  target.member = false
   target.depth += 1
 }
 
 fn close(target: *Writer, object: bool, byte: u8) {
   if failed(target) { return }
-  if target.depth == 0 || target.objects[target.depth - 1] != object || target.keyed {
+  if target.depth == 0 || target.object != object || target.keyed {
     rejected(target, "a close that does not match the open container")
     return
   }
+  member := target.member
   target.depth -= 1
-  if target.members[target.depth] {
+  level := target.depth
+  target.object = ((target.objects[level >> 6] >> (level & 63)) & 1) != 0
+  target.member = true
+  if member {
     newline(target, target.depth)
   }
   put_byte(target, byte)
@@ -288,7 +304,7 @@ fn quoted(target: *Writer, value: []const u8) {
 // The next object member's name.
 pub fn key(target: *Writer, name: []const u8) {
   if failed(target) { return }
-  if target.depth == 0 || !target.objects[target.depth - 1] || target.keyed {
+  if target.depth == 0 || !target.object || target.keyed {
     rejected(target, "a key outside an object, or two keys in a row")
     return
   }

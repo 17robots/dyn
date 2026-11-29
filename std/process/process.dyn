@@ -161,12 +161,7 @@ pub fn close(child: *Child) {
     if exited.finished { return }
   }
 }
-// A pipe: write to output, read from input. Close both with close_pipe.
-// On Linux and macOS the input end does not block; on Windows both block.
-// Use open_pipe to choose.
-pub fn pipe() Pipe!io.IoErr {
-  return try open_pipe(PipeOptions{ nonblocking_input: PipeNonblocking })
-}
+// Closes one end of a pipe from open_pipe.
 pub fn close_pipe(handle: isize) {
   close_native(handle)
 }
@@ -285,9 +280,11 @@ pub fn capture(arena: *mem.Arena, path: []const u8, arguments: [][]const u8,
       close_native(borrowed_input)
     }
   }
-  stdout := try pipe()
+  // The read ends do not block where capture polls them (Linux and macOS);
+  // on Windows both ends block and capture peeks before reading.
+  stdout := try open_pipe(PipeOptions{ nonblocking_input: PipeNonblocking })
   defer close_native(stdout.input)
-  stderr := pipe() catch err {
+  stderr := open_pipe(PipeOptions{ nonblocking_input: PipeNonblocking }) catch err {
     close_native(stdout.output)
     fail err
   }

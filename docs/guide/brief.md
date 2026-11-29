@@ -142,7 +142,7 @@ Qualify with the module's last path element: `use "std/encoding/json"` gives
 | `std/strings` | `format`, `split`, `join`, `trim`, `clone`, `parse` |
 | `std/bytes` | `equal`, `find`, `contains`, `starts_with`, `ends_with`, `count_occurrences` |
 | `std/path` | `join`, `basename`, `extension` |
-| `std/collections` | `array<T>(arena)`, `map<K, V>(arena)`, `ring<T>(arena, n)` |
+| `std/container/array`, `map`, `ring` | `Array<T>` and `Map<K, V>` with `init(&value, arena)`; `ring.init(storage)` |
 | `std/thread`, `std/sync` | `scope`/`scope_spawn`/`scope_join`, `channel<T>`, mutexes |
 
 ## Not X, write Y
@@ -165,6 +165,6 @@ From Go, Rust, Zig and C:
 | `file.close()`, methods | `fs.close(&file)` |
 | `f()?`, `err != nil` | `try f()`, `f() catch err { ... }` |
 | `malloc`, `Box::new`, `allocator.create` | `mem.push(T, arena)` |
-| `Vec<T>`, `ArrayList(T)`, `append` | `col.array<T>(arena)`, `col.push` (`std/collections`) |
+| `Vec<T>`, `ArrayList(T)`, `append` | `items: array.Array<T>`, `array.init(&items, arena)`, `array.push` (`std/container/array`) |
 | `fmt.Printf("%d", n)`, `println!("{}", n)` | `io.println("{}", n)` |
 | `import "fmt"`, `@import("std")` | `use "std/fmt"` |

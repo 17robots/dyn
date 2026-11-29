@@ -1,4 +1,4 @@
-use mmio "std/mmio"
+use mmio "std/embedded/mmio"
 // Little-endian split 64-bit MTIME/MTIMECMP registers. These descriptors borrow
 // hardware registers; clock frequency and hart ownership belong to the caller.
 // Split accesses require strongly ordered device I/O (the RISC-V MTIMER

@@ -35,10 +35,10 @@ for index, raw in enumerate(valid):
       raw := %s
       result := parse(arena, raw)
       require(result.code == 0 && result.root.kind == json.Kind.Number, "numeric kind %d")
-      require(mem.equal(result.root.text, raw), "numeric exact token %d")
+      require(slice.equal(result.root.text, raw), "numeric exact token %d")
       state := json.tokenizer(raw)
       token := json.token_next(&state)
-      require(token.kind == json.TokenKind.Number && token.offset == 0 && mem.equal(token.text, raw) && state.offset == raw.len, "numeric tokenizer %d")
+      require(token.kind == json.TokenKind.Number && token.offset == 0 && slice.equal(token.text, raw) && state.offset == raw.len, "numeric tokenizer %d")
       require(json.token_next(&state).kind == json.TokenKind.End, "numeric end")
       mem.arena_rewind(arena, mark)
     }''' % (quote(raw), index, index, index))
@@ -58,6 +58,7 @@ for raw in [b'-', b'1.', b'1e', b'1e+', b'1e-', b'1.e2', b'1e.2']:
     }''' % quote(raw))
 source = '''use json "std/encoding/json"
 use mem "std/mem"
+use "std/slice"
 fn require(ok: bool, message: []const u8) { if !ok { #panic(message) } }
 // code: 0 parsed, 1 Invalid, 2 TooLarge; a failed parse leaves the missing root.
 struct Parsed { root: *const json.Value, offset: usize, code: u8 }
@@ -114,7 +115,7 @@ fn main() {
     whitespace[131071] = '0'
     hold := mem.arena_mark(arena)
     result := parse(arena, whitespace)
-    require(result.code == 0 && mem.equal(result.root.text, "0"), "large whitespace bounds")
+    require(result.code == 0 && slice.equal(result.root.text, "0"), "large whitespace bounds")
     mem.arena_rewind(arena, hold)
     whitespace[131071] = 32
     result = parse(arena, whitespace)
@@ -126,7 +127,7 @@ fn main() {
     for i in 0..digits.len { digits[i] = '9' }
     hold := mem.arena_mark(arena)
     result := parse(arena, digits)
-    require(result.code == 0 && result.root.text.len == digits.len && mem.equal(result.root.text, digits), "large number bounds")
+    require(result.code == 0 && result.root.text.len == digits.len && slice.equal(result.root.text, digits), "large number bounds")
     mem.arena_rewind(arena, hold)
     digits[digits.len-1] = '.'
     result = parse(arena, digits)

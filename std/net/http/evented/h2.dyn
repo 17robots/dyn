@@ -951,31 +951,31 @@ fn synthesize(fields: []const u8, destination: []u8) Head {
     if byte <= 32 || byte == 127 { return Head{} }
   }
   _ = scheme
-  out := format.buffer(destination)
-  format.write(&out, method)
-  format.write(&out, " ")
-  format.write(&out, path)
-  format.write(&out, " HTTP/1.1\r\n")
+  out := fmt.buffer(destination)
+  fmt.write(&out, method)
+  fmt.write(&out, " ")
+  fmt.write(&out, path)
+  fmt.write(&out, " HTTP/1.1\r\n")
   if has_authority && !has_host {
-    format.write(&out, "host: ")
-    format.write(&out, authority)
-    format.write(&out, "\r\n")
+    fmt.write(&out, "host: ")
+    fmt.write(&out, authority)
+    fmt.write(&out, "\r\n")
   }
   if websocket_connect {
-    format.write(&out, "upgrade: websocket\r\nconnection: upgrade\r\n")
+    fmt.write(&out, "upgrade: websocket\r\nconnection: upgrade\r\n")
   }
   at = 0
   for at < fields.len {
     field := field_at(fields, at)
     at = field.next
     if field.name[0] == ':' { continue }
-    format.write(&out, field.name)
-    format.write(&out, ": ")
-    format.write(&out, field.value)
-    format.write(&out, "\r\n")
+    fmt.write(&out, field.name)
+    fmt.write(&out, ": ")
+    fmt.write(&out, field.value)
+    fmt.write(&out, "\r\n")
   }
-  format.write(&out, "\r\n")
-  if format.overflowed(&out) { return Head{} }
+  fmt.write(&out, "\r\n")
+  if fmt.overflowed(&out) { return Head{} }
   return Head{ length: out.length, declared: declared, ok: true, websocket: websocket_connect }
 }
 
@@ -1529,7 +1529,7 @@ fn send_data(worker: *Worker, connection: *Connection, stream_index: usize, data
 // keeping the rest for later. Waits up to write_timeout_milliseconds.
 fn wait_window(worker: *Worker, connection: *Connection, stream_index: usize) bool {
   h2 := connection.h2
-  started := now_milliseconds()
+  started := clock.monotonic_milliseconds()
   // Updates may already be buffered behind the frame being answered.
   if !control_scan(worker, connection) { return false }
   for {
@@ -1537,7 +1537,7 @@ fn wait_window(worker: *Worker, connection: *Connection, stream_index: usize) bo
     stream := &h2.streams[stream_index]
     if stream.reset || stream.phase == Phase.Free { return true }
     if stream.send_window > 0 && h2.send_window > 0 { return true }
-    if now_milliseconds() - started > connection.write_timeout || connection.used == connection.input.len {
+    if clock.monotonic_milliseconds() - started > connection.write_timeout || connection.used == connection.input.len {
       return false
     }
     received := connection_read(connection, connection.input[connection.used..])
@@ -1552,7 +1552,7 @@ fn wait_window(worker: *Worker, connection: *Connection, stream_index: usize) bo
     }
     if received.status != TransportStatus.Ok || received.count == 0 { return false }
     connection.used += received.count
-    connection.last_active = now_milliseconds()
+    connection.last_active = clock.monotonic_milliseconds()
     if !control_scan(worker, connection) { return false }
   }
   return false

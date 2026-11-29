@@ -12,10 +12,11 @@ def literal(data): return '"'+''.join('\\x%02x'%b for b in data)+'"'
 source='''use parse "std/parse"
 use codec "std/encoding/base32"
 use mem "std/mem"
+use "std/slice"
 use bytes "std/bytes"
 fn good(raw,encoded:[]const u8) {
   backing:[2048 + mem.ArenaBufferOverhead]u8
-  mem.fill(backing[..],99)
+  slice.fill(backing[..],99)
   arena:=mem.arena_from_buffer(backing[..])
   _=mem.push_bytes(arena,7)
   decoded:=codec.decode(arena,encoded) catch { #panic("base32 oracle") }
@@ -24,7 +25,7 @@ fn good(raw,encoded:[]const u8) {
 }
 fn bad(encoded:[]const u8,offset:usize) {
   backing:[256 + mem.ArenaBufferOverhead]u8
-  mem.fill(backing[..],99)
+  slice.fill(backing[..],99)
   arena:=mem.arena_from_buffer(backing[..])
   prefix:=mem.push_bytes(arena,7)
   prefix[0]=91

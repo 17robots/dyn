@@ -1,6 +1,7 @@
 use io "std/io"
 use "std/mem"
 use "std/c"
+use "std/slice"
 #link("dyn_microui")
 // Fixed-capacity UI state lives entirely in caller arena. No provider heap.
 // Keep arena alive; reset only when finished. Single-threaded. Initial text
@@ -29,7 +30,7 @@ fn native_storage(arena: *mem.Arena, size: usize, alignment: usize) rawptr {
     #panic("native state has an invalid size or alignment")
   }
   storage := mem.push_bytes(arena, size + alignment - 1)
-  mem.zero(storage)
+  slice.zero(storage)
   skip := (alignment - (#cast(usize, &storage[0]) & (alignment - 1))) & (alignment - 1)
   return &storage[skip]
 }

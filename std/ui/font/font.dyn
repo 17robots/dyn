@@ -3,6 +3,12 @@ use software "std/ui/software"
 use mem "std/mem"
 use math "std/math"
 use parse "std/parse"
+use layout "std/text/layout"
+
+// TrueType fonts for std/ui: software.Font renderers over a std/font face
+// or atlas, a text/layout font from an atlas, and label (label.dyn), which
+// draws a laid-out text.
+
 // Keep this state at a stable address while rendering. Face and its bytes outlive
 // the adapter; arena stores bitmaps until reset. A failure is sticky until reset
 // by the caller. The software renderer receives an invalid glyph on failure.
@@ -56,7 +62,6 @@ pub fn atlas_renderer(atlas: *font.Atlas) software.Font {
   return software.Font{ data: atlas, glyph: atlas_glyph, line_height: atlas.line_height }
 }
 
-use layout "std/text/layout"
 pub struct LayoutAdapter { atlas: *const font.Atlas, face: *const font.Face, pixels_per_em: u16 }
 fn layout_advance(raw: rawptr, codepoint: u32) f64 {
   adapter := #cast(*const LayoutAdapter, raw)

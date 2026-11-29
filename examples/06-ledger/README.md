@@ -44,4 +44,5 @@ carries on. See [session.txt](session.txt).
 2. Accept an optional second argument, a month like `2026-10`, and report
    only that month.
 3. Use `sort.stable_by` to sort categories by count while keeping equal
-   counts in amount order. Why does it need an arena when `sort_by` does not?
+   counts in amount order. Why does it need scratch storage when `sort_by`
+   does not?

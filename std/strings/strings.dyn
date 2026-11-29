@@ -1,118 +1,13 @@
 use memory "std/mem"
 use byte_ops "std/bytes"
-use numbers "std/parse"
 use io "std/io"
 
 // UTF-8 strings are immutable byte slices. Operations work on bytes unless named otherwise.
 
-// Byte search and comparison live in std/bytes: bytes.equal, find, find_byte,
-// find_last, find_last_byte, contains, starts_with and ends_with. A miss
-// returns text.len, always a safe slice bound.
-
-// ASCII helpers, trimming and prefix stripping live in std/bytes; these
-// forward there.
-
-pub fn strip_prefix(text: []const u8, prefix: []const u8) []const u8 {
-  return byte_ops.strip_prefix(text, prefix)
-}
-pub fn strip_suffix(text: []const u8, suffix: []const u8) []const u8 {
-  return byte_ops.strip_suffix(text, suffix)
-}
-
-pub fn ascii_is_digit(byte: u8) bool {
-  return byte_ops.ascii_is_digit(byte)
-}
-pub fn ascii_is_alpha(byte: u8) bool {
-  return byte_ops.ascii_is_alpha(byte)
-}
-pub fn ascii_is_whitespace(byte: u8) bool {
-  return byte_ops.ascii_is_whitespace(byte)
-}
-pub fn ascii_to_lower(byte: u8) u8 {
-  return byte_ops.ascii_to_lower(byte)
-}
-pub fn ascii_to_upper(byte: u8) u8 {
-  return byte_ops.ascii_to_upper(byte)
-}
-
-// Returns a borrowed view of text; no allocation or copy. Keep input storage alive and unchanged.
-pub fn trim(text: []const u8) []const u8 {
-  return byte_ops.trim(text)
-}
-
-// ended turns true when a scan finds nothing left; the scan returns "".
-pub struct Scanner { text: []const u8, offset: usize, ended: bool }
-pub fn scanner(text: []const u8) Scanner {
-  return Scanner{ text: text, offset: 0, ended: false }
-}
-pub fn scanner_rest(state: *const Scanner) []const u8 {
-  return state.text[state.offset..]
-}
-
-// The text up to the next delimiter, which is consumed, or the rest of the
-// text. Sets state.ended once the text is used up.
-pub fn scan_until(state: *Scanner, delimiter: u8) []const u8 {
-  if state.offset >= state.text.len {
-    state.ended = true
-    return ""
-  }
-  start := state.offset
-  rest := state.text[start..]
-  found := byte_ops.find_byte(rest, delimiter)
-  if found == rest.len {
-    state.offset = state.text.len
-  } else {
-    state.offset = start + found + 1
-  }
-  return rest[..found]
-}
-
-// The next run of non-whitespace bytes. Sets state.ended when only
-// whitespace is left.
-pub fn scan_field(state: *Scanner) []const u8 {
-  for state.offset < state.text.len && ascii_is_whitespace(state.text[state.offset]) {
-    state.offset += 1
-  }
-  if state.offset == state.text.len {
-    state.ended = true
-    return ""
-  }
-  start := state.offset
-  for state.offset < state.text.len && !ascii_is_whitespace(state.text[state.offset]) {
-    state.offset += 1
-  }
-  return state.text[start..state.offset]
-}
-
-pub fn trim_left(text: []const u8) []const u8 {
-  return byte_ops.trim_left(text)
-}
-pub fn trim_right(text: []const u8) []const u8 {
-  return byte_ops.trim_right(text)
-}
-// The next line without its \n or \r\n. Sets state.ended at the end of the
-// text.
-pub fn scan_line(state: *Scanner) []const u8 {
-  return strip_suffix(scan_until(state, 10), "\r")
-}
-
-// Parses text as T: an integer type, f32, f64 or bool ("true" or "false").
-// Integers accept an optional sign; floats use decimal syntax. Returns zero
-// when text is not a valid T or does not fit. Use valid first when bad input
-// must be reported. Another T panics. Forwards to std/parse.
-pub fn parse<T>(text: []const u8) T {
-  return numbers.parse<T>(text)
-}
-
-// Like parse for integer types, in base 2 through 36.
-pub fn parse_base<T>(text: []const u8, base: u8) T {
-  return numbers.parse_base<T>(text, base)
-}
-
-// Whether text parses as T, by the same rules as parse.
-pub fn valid<T>(text: []const u8) bool {
-  return numbers.valid<T>(text)
-}
+// Text in an arena: clone, join, split, replace, format and a list of
+// views. Byte search, comparison, ASCII classes, trimming and prefix
+// stripping live in std/bytes, number parsing in std/parse, and line and
+// field scanning in std/text/scanner.
 
 // Builders put their output in arena, arena first. Sizes too large to
 // address panic, like any exhausted arena.

@@ -20,6 +20,7 @@ fn open_ok(output: []u8, input: []const u8, tag: []const u8, aad: []const u8, ke
 }
 use bytes "std/bytes"
 use mem "std/mem"
+use "std/slice"
 fn check(ok: bool) { if !ok { #panic("native AEAD contract") } }
 fn vector(key: []const u8, nonce: []const u8, aad: []const u8, message: []const u8, cipher: []const u8, expected: []const u8) {
  arena := mem.arena_alloc(0)
@@ -33,7 +34,7 @@ fn vector(key: []const u8, nonce: []const u8, aad: []const u8, message: []const 
  wrong_key: [32]u8
  for i in 0..32 { wrong_key[i] = key[i] }
  wrong_key[0] ^= 1
- mem.fill(output,165)
+ slice.fill(output,165)
  check(!open_ok(output,cipher,tag[..],aad,wrong_key[..],nonce))
  for byte in output { check(byte == 165) }
  wrong_nonce: [128]u8
@@ -57,7 +58,7 @@ fn vector(key: []const u8, nonce: []const u8, aad: []const u8, message: []const 
  }
  for i in 0..16 {
   tag[i] ^= 1
-  mem.fill(output,165)
+  slice.fill(output,165)
   check(!open_ok(output,cipher,tag[..],aad,key,nonce))
   for byte in output { check(byte == 165) }
   tag[i] ^= 1

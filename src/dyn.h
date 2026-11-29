@@ -296,6 +296,10 @@ int dyn_module_rewrite_project(const char *project_root, DynSources *sources);
 char *dyn_module_resolve_import(const DynContext *, const char *project_root, const char *current, const char *path);
 /* Owned canonical SDK path, or NULL. Does not read a project manifest. */
 char *dyn_module_resolve_sdk(const char *path);
+/* When the SDK path (std/unicode/text) is a module that moved or was
+   removed, writes "moved to 'std/unicode'" or "was removed: use std/io" and
+   returns true. */
+bool dyn_module_gone(const char *path, char *message, size_t capacity);
 /* An SDK path, such as "std/fmt", resolved; sets *oom when allocation fails. */
 char *dyn_sdk_resolve(const char *path, bool *oom);
 /* Whether path is a file of the SDK's std or vendor trees. */
@@ -320,6 +324,12 @@ void dyn_diagnostic_source(const char *severity, const DynSource *source, size_t
    up reporting nothing leaves no stale fix behind. */
 void dyn_diagnostic_fix(const DynSource *source, size_t at, size_t start, size_t end, const char *replacement,
                         bool certain);
+/* A second edit for the pending fix, in the same file: replace bytes
+   start..end of source with replacement as well. A member that moved to
+   another module uses it to add the `use` line its rewritten call needs.
+   Output, `dyn fix` and the language server carry the two edits together.
+   Call it after dyn_diagnostic_fix; the next dyn_diagnostic_fix clears it. */
+void dyn_diagnostic_fix_also(const DynSource *source, size_t start, size_t end, const char *replacement);
 /* While set on a thread, every fix reported there also goes to sink, just
    before its diagnostic: its file, byte offset and length in that file, the
    same span as one-based lines and byte columns, and replacement. `dyn fix`
@@ -329,6 +339,10 @@ typedef struct DynFixReport {
   size_t offset, length;
   unsigned line, column, end_line, end_column;
   bool certain;
+  /* The second edit, located the same way, when also is set. */
+  const char *also;
+  size_t also_offset, also_length;
+  unsigned also_line, also_column, also_end_line, also_end_column;
 } DynFixReport;
 typedef void (*DynFixSink)(const DynFixReport *fix, void *data);
 void dyn_diagnostic_fix_sink(DynFixSink sink, void *data);
@@ -350,10 +364,12 @@ typedef struct DynDiagnosticRecord {
   const DynSource *source;
   size_t start, end;
   char *severity, *message;
-  /* The fix, when replacement is set. */
+  /* The fix, when replacement is set, and its second edit, when also is. */
   size_t fix_start, fix_end;
   char *replacement;
   bool certain;
+  size_t also_start, also_end;
+  char *also;
 } DynDiagnosticRecord;
 typedef struct DynDiagnosticCapture {
   DynDiagnosticRecord *items;

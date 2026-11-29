@@ -40,7 +40,7 @@
 use bytes "std/bytes"
 use gzip "std/compress/gzip"
 use event "std/event"
-use format "std/fmt"
+use fmt "std/fmt"
 use io "std/io"
 use log "std/log"
 use mem "std/mem"
@@ -501,16 +501,16 @@ fn log_request(worker: *const Worker, remote: *const net.Address, request: *cons
   address: [64]u8
   status: [8]u8
   micros: [24]u8
-  status_text := format.buffer(status[..])
-  format.write_u64(&status_text, response.status)
-  micros_text := format.buffer(micros[..])
-  format.write_i64(&micros_text, elapsed)
+  status_text := fmt.buffer(status[..])
+  fmt.write_u64(&status_text, response.status)
+  micros_text := fmt.buffer(micros[..])
+  fmt.write_i64(&micros_text, elapsed)
   fields: [5]log.Field = [
     log.Field{ name: "client", value: net.ip_text(address[..], net.address_ip(remote)) },
     log.Field{ name: "method", value: request.method },
     log.Field{ name: "path", value: request.path },
-    log.Field{ name: "status", value: format.bytes(&status_text) },
-    log.Field{ name: "us", value: format.bytes(&micros_text) },
+    log.Field{ name: "status", value: fmt.bytes(&status_text) },
+    log.Field{ name: "us", value: fmt.bytes(&micros_text) },
   ]
   // A failed log write does not fail the request.
   log.write(worker.config.access_log, log.Level.Info, "request", fields[..]) catch {}
@@ -518,22 +518,17 @@ fn log_request(worker: *const Worker, remote: *const net.Address, request: *cons
 
 fn log_slow(worker: *const Worker, request: *const http.Request, elapsed: i64) {
   micros: [24]u8
-  micros_text := format.buffer(micros[..])
-  format.write_i64(&micros_text, elapsed)
+  micros_text := fmt.buffer(micros[..])
+  fmt.write_i64(&micros_text, elapsed)
   fields: [3]log.Field = [
     log.Field{ name: "method", value: request.method },
     log.Field{ name: "path", value: request.path },
-    log.Field{ name: "us", value: format.bytes(&micros_text) },
+    log.Field{ name: "us", value: fmt.bytes(&micros_text) },
   ]
   standard := log.logger(io.stderr(), log.Level.Warning)
   destination := worker.config.access_log
   if destination == nil { destination = &standard }
   log.write(destination, log.Level.Warning, "slow handler", fields[..]) catch {}
-}
-
-fn now_milliseconds() i64 {
-  now := clock.monotonic_now()
-  return now.seconds * 1000 + now.nanoseconds / clock.Millisecond
 }
 
 // Runs handler, remembering a failure for handled.
@@ -1087,7 +1082,7 @@ fn on_readable(worker: *Worker, index: usize) {
       return
     }
     connection.used += received.count
-    connection.last_active = now_milliseconds()
+    connection.last_active = clock.monotonic_milliseconds()
     if !serve_buffered(worker, index) {
       close_connection(worker, index)
       return
@@ -1111,7 +1106,7 @@ fn on_writable(worker: *Worker, index: usize) {
     }
     return
   }
-  connection.last_active = now_milliseconds()
+  connection.last_active = clock.monotonic_milliseconds()
   connection.writing = false
   if !set_interest(worker, index, event.Readable) {
     close_connection(worker, index)
@@ -1147,7 +1142,7 @@ fn on_handshake(worker: *Worker, index: usize) {
     return
   }
   connection.handshaking = false
-  connection.last_active = now_milliseconds()
+  connection.last_active = clock.monotonic_milliseconds()
   if has_http2(worker.config) && connection.transport.protocol != nil &&
     bytes.equal(connection.transport.protocol(connection.session), "h2") {
     connection.fresh = false
@@ -1201,7 +1196,7 @@ fn other_has_room(worker: *const Worker) bool {
 // Starts serving a placed connection: reads, or a TLS handshake first.
 fn begin(worker: *Worker, index: usize) {
   connection := &worker.connections[index]
-  connection.last_active = now_milliseconds()
+  connection.last_active = clock.monotonic_milliseconds()
   connection.fresh = true
   if !set_interest(worker, index, event.Readable) {
     close_connection(worker, index)
@@ -1257,7 +1252,7 @@ fn on_accept(worker: *Worker) {
     net.no_delay(descriptor, true) catch {}
     worker.accepted += 1
     // Only now, with a client waiting, make room for it.
-    regular := worker.serving < worker.config.connections_per_worker || evict_idle(worker, now_milliseconds())
+    regular := worker.serving < worker.config.connections_per_worker || evict_idle(worker, clock.monotonic_milliseconds())
     if !regular {
       sync.store_u32(&worker.full, 1)
     }
@@ -1273,7 +1268,7 @@ fn on_accept(worker: *Worker) {
     connection.descriptor = descriptor
     connection.active = true
     connection.remote = remote
-    connection.last_active = now_milliseconds()
+    connection.last_active = clock.monotonic_milliseconds()
     connection.write_timeout = worker.config.write_timeout_milliseconds
     connection.interest = 0
     if regular {
@@ -1322,7 +1317,7 @@ fn refresh_date(worker: *Worker) {
 }
 
 fn worker_main(worker: *Worker) isize {
-  last_sweep := now_milliseconds()
+  last_sweep := clock.monotonic_milliseconds()
   refresh_date(worker)
   for sync.load_u32(&worker.stopping) == 0 {
     mark := mem.arena_mark(worker.scratch)
@@ -1370,12 +1365,12 @@ fn worker_main(worker: *Worker) isize {
     }
     // Parked clients take slots from connections that have since gone idle.
     if worker.parked > 0 {
-      now := now_milliseconds()
+      now := clock.monotonic_milliseconds()
       for worker.parked > 0 && evict_idle(worker, now) {
       }
     }
     if worker.config.idle_timeout_milliseconds > 0 {
-      now := now_milliseconds()
+      now := clock.monotonic_milliseconds()
       if now - last_sweep >= 1000 {
         sweep_idle(worker, now)
         last_sweep = now

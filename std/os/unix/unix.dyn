@@ -192,11 +192,10 @@ pub fn send_signal(process: isize, signal: usize) !io.IoErr {
   if value < 0 { fail native_err(value) }
 }
 
-// Closes descriptor. Never retry a failed close: the descriptor may already
-// be reused.
-pub fn close_descriptor(descriptor: isize) !io.IoErr {
-  value := native_close(descriptor)
-  if value < 0 { fail native_err(value) }
+// Closes descriptor. A failed close is not reported: the descriptor is gone
+// either way, and retrying could close one reused since.
+pub fn close_descriptor(descriptor: isize) {
+  _ = native_close(descriptor)
 }
 
 // A close-on-exec copy of descriptor, numbered lowest or above

@@ -4,6 +4,7 @@
 #include "dyn_compact.h"
 #include "dyn_imports.h"
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -536,6 +537,93 @@ static bool imported_decl(Resolver *r, char **targets, size_t count,
   return false;
 }
 #include "removed_api.inc"
+#include "removed_modules.inc"
+/* The import target bound to a removed_modules path: the alias stays bound
+   so its members can name their replacements, but nothing is loaded. Real
+   targets are absolute paths, so none starts this way. */
+#define GONE_TARGET "?gone:"
+static const char *gone_target_path(const char *target) {
+  return strncmp(target, GONE_TARGET, sizeof(GONE_TARGET) - 1) ? NULL : target + sizeof(GONE_TARGET) - 1;
+}
+/* Test hook: DYN_TEST_MOVES adds rows to removed_modules and moved_apis,
+   one per line, fields split by '|', so tests/moved-modules.py can run
+   moves no shipped table has yet:
+
+     module|OLD|NEW|HINT                                    NEW empty: removed
+     member|MODULE|MEMBER|TO_MODULE|TO_MEMBER|SAME|HINT     SAME: 1 or 0
+
+   Reads the row at at into storage and splits it into fields when it is a
+   want-field row of kind; otherwise fields[0] is NULL. Returns the next row. */
+static const char *test_moves_next(const char *at, const char *kind, size_t want, char *storage, size_t capacity,
+                                   char **fields) {
+  const char *end = strchr(at, '\n');
+  size_t length = end ? (size_t)(end - at) : strlen(at);
+  fields[0] = NULL;
+  if (length < capacity) {
+    memcpy(storage, at, length);
+    storage[length] = 0;
+    size_t count = 0;
+    for (char *field = storage; field && count < want;) {
+      fields[count++] = field;
+      char *bar = strchr(field, '|');
+      if (bar) *bar = 0;
+      field = bar ? bar + 1 : NULL;
+    }
+    if (count != want || strcmp(fields[0], kind)) fields[0] = NULL;
+  }
+  return end ? end + 1 : at + length;
+}
+/* The removed_modules row for an import path, or false. Fields may point
+   into storage. */
+static bool removed_module(const char *path, RemovedModule *out, char *storage, size_t capacity) {
+  for (size_t i = 0; i < sizeof(removed_modules) / sizeof(removed_modules[0]); ++i)
+    if (!strcmp(removed_modules[i].path, path)) {
+      *out = removed_modules[i];
+      return true;
+    }
+  char *fields[4];
+  for (const char *at = getenv("DYN_TEST_MOVES"); at && *at;) {
+    at = test_moves_next(at, "module", 4, storage, capacity, fields);
+    if (fields[0] && !strcmp(fields[1], path)) {
+      *out = (RemovedModule){fields[1], fields[2][0] ? fields[2] : NULL, fields[3][0] ? fields[3] : NULL};
+      return true;
+    }
+  }
+  return false;
+}
+/* Whether directory holds a .dyn file of its own. A removed module whose
+   directory stays for its submodules (std/os keeps std/os/linux) has none,
+   and its removed_modules row applies as if the directory were gone. */
+static bool directory_has_sources(const char *directory) {
+  DIR *d = opendir(directory);
+  if (!d) return false;
+  bool found = false;
+  for (struct dirent *entry; !found && (entry = readdir(d));) {
+    size_t length = strlen(entry->d_name);
+    found = length > 4 && !strcmp(entry->d_name + length - 4, ".dyn");
+  }
+  closedir(d);
+  return found;
+}
+/* Whether target, the directory the import path resolved to, is a module
+   there: a directory, and for a removed_modules path one with sources. */
+static bool module_directory_present(const char *path, const char *target) {
+  if (!dyn_path_is_directory(target)) return false;
+  char storage[2048];
+  RemovedModule gone;
+  return !removed_module(path, &gone, storage, sizeof(storage)) || directory_has_sources(target);
+}
+bool dyn_module_gone(const char *path, char *message, size_t capacity) {
+  char storage[2048];
+  RemovedModule gone;
+  if (!path || !removed_module(path, &gone, storage, sizeof(storage))) return false;
+  const char *hint = gone.hint ? gone.hint : "";
+  if (gone.moved)
+    snprintf(message, capacity, "moved to '%s'%s%s", gone.moved, hint[0] ? "; " : "", hint);
+  else
+    snprintf(message, capacity, "was removed: %s", hint[0] ? hint : "nothing replaces it");
+  return true;
+}
 /* Whether directory is the SDK module path (std/mem, vendor/sqlite): a
    checkout keeps that path, while an installed SDK keeps std modules in
    share/dyn/mem, so the module also resolves the way `use` resolves it. */
@@ -549,13 +637,127 @@ static bool api_module_is(const char *directory, const char *path) {
   free(resolved);
   return same;
 }
+/* Whether the import target directory is module, which may be a removed
+   module's path. */
+static bool api_module_matches(const char *directory, const char *module) {
+  const char *gone = gone_target_path(directory);
+  return gone ? !strcmp(gone, module) : api_module_is(directory, module);
+}
 /* The entry for member of the module in directory in table, or NULL. */
 static const RemovedApi *api_entry(const RemovedApi *table, size_t count, const char *directory, const char *member) {
   for (size_t i = 0; i < count; ++i) {
     const RemovedApi *api = &table[i];
-    if (!strcmp(api->member, member) && api_module_is(directory, api->module)) return api;
+    if (!strcmp(api->member, member) && api_module_matches(directory, api->module)) return api;
   }
   return NULL;
+}
+/* The moved_apis row for member of the module in directory, or false.
+   Fields may point into storage. */
+static bool moved_member(const char *directory, const char *member, MovedApi *out, char *storage, size_t capacity) {
+  for (size_t i = 0; i < sizeof(moved_apis) / sizeof(moved_apis[0]); ++i)
+    if (!strcmp(moved_apis[i].member, member) && api_module_matches(directory, moved_apis[i].module)) {
+      *out = moved_apis[i];
+      return true;
+    }
+  char *fields[7];
+  for (const char *at = getenv("DYN_TEST_MOVES"); at && *at;) {
+    at = test_moves_next(at, "member", 7, storage, capacity, fields);
+    if (fields[0] && !strcmp(fields[2], member) && api_module_matches(directory, fields[1])) {
+      *out = (MovedApi){fields[1], fields[2], fields[3], fields[4], !strcmp(fields[5], "1"),
+                        fields[6][0] ? fields[6] : NULL};
+      return true;
+    }
+  }
+  return false;
+}
+/* Where a new `use` line goes in s: on the line after its last `use`, or
+   at the start of the file when it has none. */
+static size_t use_insert_offset(const DynSource *s) {
+  const ExpSnapshotTree *tree = dyn_compact_tree(s);
+  if (!tree || tree->root == UINT32_MAX) return 0;
+  size_t at = 0;
+  for (uint32_t d = tree->nodes[tree->root].first; d != UINT32_MAX; d = tree->nodes[d].next) {
+    uint32_t use = tree->nodes[d].kind == SRC_DECLARATION ? tree->nodes[d].first : UINT32_MAX;
+    if (use != UINT32_MAX && tree->nodes[use].kind == SRC_USE) at = tree->nodes[use].end;
+  }
+  if (!at) return 0;
+  while (at < s->length && s->text[at] != '\n') ++at;
+  return at < s->length ? at + 1 : at;
+}
+/* The name s imports the module in directory target under, or NULL. */
+static char *file_alias_for(Resolver *r, const char *directory, const DynSource *s, const char *target) {
+  DynImports imports;
+  DynImportView item;
+  char *found = NULL;
+  if (!dyn_imports_open(&imports, s)) return NULL;
+  while (!found && dyn_imports_next(&imports, &item)) {
+    char *path = dyn_import_copy(item.path, item.path_length);
+    char *resolved = path ? resolve(r, directory, path) : NULL;
+    if (resolved && !strcmp(resolved, target))
+      found = item.alias_node ? dyn_import_copy(item.alias, item.alias_length) : dyn_path_basename(path);
+    free(path);
+    free(resolved);
+  }
+  dyn_imports_close(&imports);
+  return found;
+}
+static bool local_named(const DynScopeIndex *locals, const char *name) {
+  size_t length = strlen(name);
+  for (size_t i = 0; locals && i < locals->count; ++i)
+    if (locals->items[i].length == length && !memcmp(locals->items[i].name, name, length)) return true;
+  return false;
+}
+/* The message for a use of qualifier.member, which api moved to another
+   module, and when the move keeps the arguments, the fix: the reference
+   rewritten to the new module's name for it, plus the `use` line when this
+   file does not import the new module yet. No fix when that name means
+   something else here. */
+static void moved_member_report(Resolver *r, uint32_t start, uint32_t end, const DynSource *s, const char *directory,
+                                char **aliases, char **targets, size_t count, const DynScopeIndex *locals,
+                                const char *qualifier, const char *member, const MovedApi *api, char *message,
+                                size_t capacity) {
+  char *base = dyn_path_basename(api->to_module);
+  char *target = resolve(r, directory, api->to_module);
+  if (target && !dyn_path_is_directory(target)) { free(target); target = NULL; }
+  char *alias = target ? file_alias_for(r, directory, s, target) : NULL;
+  const char *name = alias ? alias : base ? base : api->to_module;
+  bool taken;
+  if (alias)
+    taken = dyn_scope_local_at(locals, start, alias);
+  else {
+    bool pub = false;
+    size_t bound = base ? alias_index(aliases, count, base) : count;
+    taken = !base || (bound < count && (!target || strcmp(targets[bound], target))) ||
+            decl_named(r, directory, base, &pub) || local_named(locals, base);
+  }
+  const char *hint = api->hint ? api->hint : "";
+  if (!api->same_arguments)
+    snprintf(message, capacity, "'%s.%s' moved to %s as %s.%s%s%s", qualifier, member, api->to_module, name,
+             api->to_member, hint[0] ? ": " : "", hint);
+  else if (taken)
+    snprintf(message, capacity, "'%s.%s' moved to %s: write %s.%s, importing %s under a name that is free here%s%s",
+             qualifier, member, api->to_module, name, api->to_member, api->to_module, hint[0] ? "; " : "", hint);
+  else
+    snprintf(message, capacity, "'%s.%s' moved to %s: write %s.%s%s%s", qualifier, member, api->to_module, name,
+             api->to_member, hint[0] ? "; " : "", hint);
+  size_t qualifier_length = strlen(qualifier), member_length = strlen(member);
+  bool span = end <= s->length && end - start > qualifier_length + member_length &&
+              !memcmp(s->text + start, qualifier, qualifier_length) &&
+              !memcmp(s->text + end - member_length, member, member_length);
+  if (api->same_arguments && target && !taken && span) {
+    char replacement[256], use[300];
+    snprintf(replacement, sizeof(replacement), "%s.%s", name, api->to_member);
+    dyn_diagnostic_fix(s, start, start, end, replacement, true);
+    if (!alias) {
+      size_t at = use_insert_offset(s);
+      bool open = at && at == s->length && s->text[at - 1] != '\n';
+      snprintf(use, sizeof(use), "%suse \"%s\"%s", open ? "\n" : "", api->to_module, open ? "" : "\n");
+      dyn_diagnostic_fix_also(s, at, at, use);
+    }
+  }
+  free(base);
+  free(target);
+  free(alias);
 }
 /* Offers name in place of the member that ends the reference start..end. */
 static const RemovedApi *removed_member(const char *directory, const char *member) {
@@ -571,14 +773,29 @@ static void fix_member(const DynSource *s, uint32_t start, uint32_t end, const c
   dyn_diagnostic_fix(s, start, end - length, end, name, certain);
 }
 static int validate_member_at(Resolver *r, uint32_t start, uint32_t end, const DynSource *s,
-                           char **aliases, char **targets, size_t count,
-                           const char *qualifier, const char *member) {
+                           const char *directory, char **aliases, char **targets, size_t count,
+                           const DynScopeIndex *locals, const char *qualifier, const char *member) {
   size_t found = alias_index(aliases, count, qualifier);
   if (found < count) {
     bool pub = false;
+    char message[8192], module[4096], storage[2048];
+    MovedApi moved;
+    if (gone_target_path(targets[found])) {
+      /* The module is gone and its `use` says so; a member says more only
+         when the tables know where it went. */
+      const RemovedApi *api = removed_member(targets[found], member);
+      if (moved_member(targets[found], member, &moved, storage, sizeof(storage)))
+        moved_member_report(r, start, end, s, directory, aliases, targets, count, locals, qualifier, member, &moved,
+                            message, sizeof(message));
+      else if (api)
+        snprintf(message, sizeof(message), "'%s.%s' was removed: %s", qualifier, member, api->hint);
+      else
+        return 0;
+      dyn_diagnostic_source("error", s, start, end, message);
+      return 1;
+    }
     if (decl_named(r, targets[found], member, &pub) && pub)
       return 0;
-    char message[8192], module[4096];
     if (dyn_module_target_gap(&s->context, targets[found], module, sizeof(module))) {
       /* One error per unavailable module; its other members fail the same way. */
       static _Thread_local char reported[4096];
@@ -597,6 +814,9 @@ static int validate_member_at(Resolver *r, uint32_t start, uint32_t end, const D
       const RemovedApi *api = removed_member(targets[found], member);
       snprintf(message, sizeof(message), "'%s.%s' was removed: %s", qualifier, member, api->hint);
       if (api->rename) fix_member(s, start, end, member, api->rename, true);
+    } else if (moved_member(targets[found], member, &moved, storage, sizeof(storage))) {
+      moved_member_report(r, start, end, s, directory, aliases, targets, count, locals, qualifier, member, &moved,
+                          message, sizeof(message));
     } else if (foreign_member(targets[found], member)) {
       const RemovedApi *api = foreign_member(targets[found], member);
       snprintf(message, sizeof(message), "'%s' has no pub member '%s': %s", qualifier, member, api->hint);
@@ -633,6 +853,98 @@ static int validate_source_refs(Resolver *r, const DynSource *s,
                                 const char *directory, char **aliases, char **targets,
                                 size_t count, const DynScopeIndex *locals) {
   return validate_compact_refs(r, s, dyn_compact_tree(s), directory, aliases, targets, count, locals);
+}
+/* Whether any file of the module names alias outside its `use` lines.
+   A local of that name counts too, so the answer errs towards yes. */
+static bool alias_referenced(const DynSources *sources, const char *alias) {
+  size_t length = strlen(alias);
+  for (size_t i = 0; i < sources->count; ++i) {
+    const DynSource *s = &sources->items[i];
+    const ExpSnapshotTree *tree = dyn_compact_tree(s);
+    if (!tree) return true;
+    for (uint32_t n = 0; n < tree->count; ++n) {
+      const ExpNode *node = &tree->nodes[n];
+      if (node->kind != EXP_NAME || node->end - node->start != length || memcmp(s->text + node->start, alias, length))
+        continue;
+      uint32_t up = node->parent;
+      while (up != UINT32_MAX && tree->nodes[up].kind != SRC_USE) up = tree->nodes[up].parent;
+      if (up == UINT32_MAX) return true;
+    }
+  }
+  return false;
+}
+/* The bytes to delete to drop the import that starts at start: the whole
+   line of a `use` that imports only it, or it and one neighboring comma in a
+   `use` of several. False when the line holds anything else. */
+static bool import_removal_span(const DynSource *s, uint32_t start, size_t *from, size_t *to) {
+  const ExpSnapshotTree *tree = dyn_compact_tree(s);
+  if (!tree || tree->root == UINT32_MAX) return false;
+  const ExpNode *nodes = tree->nodes;
+  for (uint32_t d = nodes[tree->root].first; d != UINT32_MAX; d = nodes[d].next) {
+    uint32_t use = nodes[d].kind == SRC_DECLARATION ? nodes[d].first : UINT32_MAX;
+    if (use == UINT32_MAX || nodes[use].kind != SRC_USE) continue;
+    for (uint32_t previous = UINT32_MAX, id = nodes[use].first; id != UINT32_MAX; previous = id, id = nodes[id].next) {
+      if (nodes[id].start != start) continue;
+      if (previous == UINT32_MAX && nodes[id].next == UINT32_MAX) {
+        size_t a = nodes[use].start, b = nodes[use].end;
+        while (a && (s->text[a - 1] == ' ' || s->text[a - 1] == '\t')) --a;
+        while (b < s->length && (s->text[b] == ' ' || s->text[b] == '\t' || s->text[b] == '\r')) ++b;
+        if ((a && s->text[a - 1] != '\n') || (b < s->length && s->text[b] != '\n')) return false;
+        *from = a;
+        *to = b < s->length ? b + 1 : b;
+      } else if (nodes[id].next != UINT32_MAX) {
+        *from = nodes[id].start;
+        *to = nodes[nodes[id].next].start;
+      } else {
+        *from = nodes[previous].end;
+        *to = nodes[id].end;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+/* The error for a `use` of a removed_modules path. A moved module's fix
+   rewrites the path, writing the old bound name as an alias when the new
+   path ends differently. A removed module has no fix until nothing names
+   it; then the fix deletes the import. */
+static void report_gone_module(Resolver *r, const char *directory, const DynSources *sources, const DynSource *s,
+                               const DynImportView *item, const char *path, const char *alias,
+                               const RemovedModule *gone) {
+  char message[2048], storage[2048];
+  const char *hint = gone->hint ? gone->hint : "";
+  if (gone->moved) {
+    char *base = dyn_path_basename(gone->moved);
+    bool keep = item->alias_node || (base && !strcmp(base, alias));
+    char *resolved = resolve(r, directory, gone->moved);
+    RemovedModule next;
+    bool reachable = (resolved && dyn_path_is_directory(resolved)) ||
+                     removed_module(gone->moved, &next, storage, sizeof(storage));
+    free(resolved);
+    size_t at = (size_t)(item->path - s->text), end = at + item->path_length;
+    bool quoted = at && end < s->length && s->text[at - 1] == '"' && s->text[end] == '"';
+    if (keep)
+      snprintf(message, sizeof(message), "module '%s' moved to '%s'%s%s", path, gone->moved, hint[0] ? "; " : "",
+               hint);
+    else
+      snprintf(message, sizeof(message), "module '%s' moved to '%s'; write use %s \"%s\" to keep the name '%s'%s%s",
+               path, gone->moved, alias, gone->moved, alias, hint[0] ? "; " : "", hint);
+    if (reachable && quoted && keep)
+      dyn_diagnostic_fix(s, item->start, at, end, gone->moved, true);
+    else if (reachable && quoted) {
+      char replacement[256];
+      int written = snprintf(replacement, sizeof(replacement), "%s \"%s\"", alias, gone->moved);
+      if (written > 0 && (size_t)written < sizeof(replacement))
+        dyn_diagnostic_fix(s, item->start, at - 1, end + 1, replacement, true);
+    }
+    free(base);
+  } else {
+    snprintf(message, sizeof(message), "module '%s' was removed: %s", path, hint[0] ? hint : "nothing replaces it");
+    size_t from, to;
+    if (!alias_referenced(sources, alias) && import_removal_span(s, item->start, &from, &to))
+      dyn_diagnostic_fix(s, item->start, from, to, "", true);
+  }
+  dyn_diagnostic_source("error", s, item->start, item->end, message);
 }
 static int visit(Resolver *r, const char *directory,
                  const DynSources *provided) {
@@ -688,6 +1000,9 @@ static int visit(Resolver *r, const char *directory,
   /* Resolved import paths, shared by every file whatever alias they use. */
   char **paths = NULL, **resolved = NULL;
   size_t path_count = 0, resolved_count = 0;
+  /* Imports of moved or removed modules: reported, then the rest of the
+     module is still checked so every one of them and their members shows. */
+  size_t gone_imports = 0;
   for (size_t si = 0; si < sources->count && !result; ++si) {
     if (!dyn_work_step(&r->context, 1)) { result = 2; break; }
     if (dyn_source_target_enabled(&sources->items[si]) == 0)
@@ -724,8 +1039,24 @@ static int visit(Resolver *r, const char *directory,
                    alias);
           dyn_diagnostic_source("error", s, item.start, item.end, message);
           result = 1;
-        } else if (!target || (cached == path_count && !dyn_path_is_directory(target))) {
-          char message[512];
+        } else if (!target || (cached == path_count && !module_directory_present(path, target))) {
+          char message[512], storage[2048];
+          RemovedModule gone;
+          if (removed_module(path, &gone, storage, sizeof(storage))) {
+            report_gone_module(r, directory, sources, s, &item, path, alias, &gone);
+            ++gone_imports;
+            size_t length = strlen(path);
+            char *pseudo = malloc(sizeof(GONE_TARGET) + length);
+            if (pseudo) {
+              memcpy(pseudo, GONE_TARGET, sizeof(GONE_TARGET) - 1);
+              memcpy(pseudo + sizeof(GONE_TARGET) - 1, path, length + 1);
+            }
+            if (!pseudo || !push(&file_aliases, &file_alias_count, alias) ||
+                (existing == alias_count &&
+                 (!push(&aliases, &alias_count, alias) || !push(&targets, &target_count, pseudo))))
+              result = 2;
+            free(pseudo);
+          } else {
           if (!strncmp(path, "std/", 4) || !strncmp(path, "vendor/", 7))
             snprintf(message, sizeof(message),
                      "module '%s' not found in the selected Dyn SDK; install a "
@@ -736,6 +1067,7 @@ static int visit(Resolver *r, const char *directory,
                      "import '%s' does not resolve inside project root", path);
           dyn_diagnostic_source("error", s, item.start, item.end, message);
           result = 1;
+          }
         } else if (has(r->stack, r->stack_count, target)) {
           char message[2048] = "cyclic import: ";
           size_t at = strlen(message), first = 0;
@@ -799,7 +1131,7 @@ static int visit(Resolver *r, const char *directory,
   for (size_t i = 0; i < resolved_count; ++i) free(resolved[i]);
   free(paths); free(resolved);
   size_t first_out = r->out ? r->out->count : 0;
-  for (size_t si = 0; si < sources->count && !result && !r->defer_refs; ++si) {
+  for (size_t si = 0; si < sources->count && !result && (!r->defer_refs || gone_imports); ++si) {
     if (!dyn_work_step(&r->context, 1)) { result = 2; break; }
     if (dyn_source_target_enabled(&sources->items[si]) == 0)
       continue;
@@ -810,6 +1142,7 @@ static int visit(Resolver *r, const char *directory,
                                 targets, alias_count, &locals);
     dyn_scope_free(&locals);
   }
+  if (!result && gone_imports) result = 1;
   if (r->out && sources == &owned && !result && owned.count) {
     /* Hand loaded sources over instead of copying their text and trees. */
     DynSource *grown = realloc(r->out->items, (r->out->count + owned.count) * sizeof(*grown));

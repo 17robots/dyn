@@ -20,7 +20,9 @@ CASES = (
     ('use "std/fs"\n\nfn main() {\n  fs.create_dir_all("x") catch {}\n}\n',
      "'fs' has no pub member 'create_dir_all': Dyn calls it fs.make_directory(path)"),
     ('use "std/strings"\n\nfn main() {\n  _ = strings.equal("a", "b")\n}\n',
-     "'strings.equal' was removed: use bytes.equal(a, b) from std/bytes"),
+     "'strings.equal' moved to std/bytes: write bytes.equal\n"
+     " 4 |   _ = strings.equal(\"a\", \"b\")\n   |       ^~~~~~~~~~~~~\n"
+     " fix: replace 'strings.equal' with 'bytes.equal', and insert 'use \"std/bytes\"' at 2:1"),
     # Neighboring arguments that each fit the other's place are reported as
     # swapped, with the swap as a suggestion; a plain mismatch is not.
     ('use "std/mem"\n\nstruct Status { failed: bool }\nfn load(arena: *mem.Arena, status: *Status, text: []const u8) {\n  _ = arena\n  _ = status\n  _ = text\n}\n\n'

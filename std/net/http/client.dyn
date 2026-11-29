@@ -4,40 +4,40 @@
 // A request or response with Connection: close and Content-Length, at the
 // start of destination; empty when it does not fit.
 fn request_into(destination: []u8, method: []const u8, target: []const u8, host: []const u8, body: []const u8) []u8 {
-  out := format.buffer(destination)
-  format.write(&out, method)
-  format.write(&out, " ")
+  out := fmt.buffer(destination)
+  fmt.write(&out, method)
+  fmt.write(&out, " ")
   if target.len > 0 && target[0] == '?' {
-    format.write(&out, "/")
+    fmt.write(&out, "/")
   }
-  format.write(&out, target)
-  format.write(&out, " HTTP/1.1\r\nHost: ")
-  format.write(&out, host)
-  format.write(&out, "\r\nConnection: close\r\nContent-Length: ")
-  format.write_u64(&out, body.len)
-  format.write(&out, "\r\n\r\n")
-  format.write(&out, body)
+  fmt.write(&out, target)
+  fmt.write(&out, " HTTP/1.1\r\nHost: ")
+  fmt.write(&out, host)
+  fmt.write(&out, "\r\nConnection: close\r\nContent-Length: ")
+  fmt.write_u64(&out, body.len)
+  fmt.write(&out, "\r\n\r\n")
+  fmt.write(&out, body)
   return written(destination, &out)
 }
 
 fn response_into(destination: []u8, code: u16, reason: []const u8, content_type: []const u8, body: []const u8) []u8 {
-  out := format.buffer(destination)
-  format.write(&out, "HTTP/1.1 ")
-  format.write_u64(&out, code)
-  format.write(&out, " ")
-  format.write(&out, reason)
-  format.write(&out, "\r\nContent-Type: ")
-  format.write(&out, content_type)
-  format.write(&out, "\r\nConnection: close\r\nContent-Length: ")
-  format.write_u64(&out, body.len)
-  format.write(&out, "\r\n\r\n")
-  format.write(&out, body)
+  out := fmt.buffer(destination)
+  fmt.write(&out, "HTTP/1.1 ")
+  fmt.write_u64(&out, code)
+  fmt.write(&out, " ")
+  fmt.write(&out, reason)
+  fmt.write(&out, "\r\nContent-Type: ")
+  fmt.write(&out, content_type)
+  fmt.write(&out, "\r\nConnection: close\r\nContent-Length: ")
+  fmt.write_u64(&out, body.len)
+  fmt.write(&out, "\r\n\r\n")
+  fmt.write(&out, body)
   return written(destination, &out)
 }
 
 // What out wrote into destination, or nothing when a write did not fit.
-fn written(destination: []u8, out: *const format.Buffer) []u8 {
-  if format.overflowed(out) { return destination[..0] }
+fn written(destination: []u8, out: *const fmt.Buffer) []u8 {
+  if fmt.overflowed(out) { return destination[..0] }
   return destination[..out.length]
 }
 

@@ -68,21 +68,3 @@ pub fn category(info: TypeInfo) Kind {
     }
   }
 }
-
-pub fn same(left: TypeInfo, right: TypeInfo) bool {
-  return left.id == right.id
-}
-pub fn is_number(info: TypeInfo) bool {
-  value_category := category(info)
-  return value_category == Kind.Integer || value_category == Kind.Float
-}
-pub fn is_aggregate(info: TypeInfo) bool {
-  value_category := category(info)
-  return value_category == Kind.Array || value_category == Kind.Slice || value_category == Kind.Struct
-}
-pub fn element_is(info: TypeInfo, element: TypeInfo) bool {
-  return info.element_id != 0 && info.element_id == element.id
-}
-pub fn result_is(info: TypeInfo, result: TypeInfo) bool {
-  return info.result_id != 0 && info.result_id == result.id
-}

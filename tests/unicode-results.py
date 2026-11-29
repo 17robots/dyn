@@ -15,8 +15,9 @@ def literal(value):
     return '"' + ''.join('\\x%02x' % byte for byte in value) + '"'
 
 
-SOURCE = '''use text "std/unicode/text"
+SOURCE = '''use text "std/unicode"
 use mem "std/mem"
+use "std/slice"
 use bytes "std/bytes"
 use parse "std/parse"
 fn require(ok: bool, message: []const u8) { if !ok { #panic(message) } }
@@ -58,7 +59,7 @@ fn convert(a: *mem.Arena, input: []const u8, mode: usize) Converted {
 }
 fn good(input: []const u8, expected: []const u8, mode: usize) {
  backing: [8192+mem.ArenaBufferOverhead]u8
- mem.fill(backing[..], 99)
+ slice.fill(backing[..], 99)
  a := mem.arena_from_buffer(backing[..])
  prefix := mem.push_bytes(a, 7)
  r := convert(a, input, mode)
@@ -72,11 +73,11 @@ fn chained(input: []const u8, expected: []const u8, mode: usize, block: usize, p
  a := mem.arena_from_source(source)
  defer mem.arena_release(a)
  prefix := mem.push_bytes(a, 3)
- mem.fill(prefix, 91)
+ slice.fill(prefix, 91)
  guard: []u8
  if prior {
   guard = mem.push_bytes(a, 257)
-  mem.fill(guard, 73)
+  slice.fill(guard, 73)
   require(a.current != a, "forced prior chain")
  }
  owned_input := mem.push_bytes(a, input.len)
@@ -98,7 +99,7 @@ fn chained(input: []const u8, expected: []const u8, mode: usize, block: usize, p
 fn bad(input: []const u8, off: usize) {
  for mode in 0..5 {
   backing: [256+mem.ArenaBufferOverhead]u8
-  mem.fill(backing[..], 99)
+  slice.fill(backing[..], 99)
   a := mem.arena_from_buffer(backing[..])
   prefix := mem.push_bytes(a, 7)
   a.poison_on_rewind = true
@@ -118,7 +119,7 @@ fn bad(input: []const u8, off: usize) {
 fn overlap(start: usize, mode: usize) {
  backing: [1024+mem.ArenaBufferOverhead]u8
  snapshot: [1024+mem.ArenaBufferOverhead]u8
- mem.fill(backing[..], 99)
+ slice.fill(backing[..], 99)
  a := mem.arena_from_buffer(backing[..])
  _ = mem.push_bytes(a, 8)
  at := mem.ArenaHeader + start
@@ -231,7 +232,7 @@ def main():
                 subprocess.run([str(work / 'run')], check=True, capture_output=True, timeout=30)
                 print(f'PASS Unicode {mode} {"tree" if tree else "SSA"}: {goldens} goldens, {invalid} invalid UTF-8 cases × 5 operations; 120 chained conversions, overlap, zero, grapheme EOF/sticky', flush=True)
                 for operation in ['text.case_fold(a, "ABCD")', 'text.normalize(a, "ABCD", text.Form.NFD)']:
-                    (work / 'main.dyn').write_text('''use text "std/unicode/text"
+                    (work / 'main.dyn').write_text('''use text "std/unicode"
     use mem "std/mem"
     fn main() {
      backing: [1+mem.ArenaBufferOverhead]u8

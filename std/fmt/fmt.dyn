@@ -443,6 +443,43 @@ pub fn write_quoted(state: *Buffer, value: []const u8) {
 pub fn write_u64_width(state: *Buffer, value: u64, width: usize, padding: u8) {
   _ = put_u64_width(state, value, width, padding)
 }
+// value in lowercase hexadecimal, no prefix: "0" for zero, "1f40" for 8000.
+// Digits by shift and mask, without division, straight into the buffer.
+pub fn write_u64_hex(state: *Buffer, value: u64) {
+  // The digit count by halving: four compares, no loop.
+  count: usize = 1
+  rest := value
+  if rest >= 4294967296 {
+    count += 8
+    rest >>= 32
+  }
+  if rest >= 65536 {
+    count += 4
+    rest >>= 16
+  }
+  if rest >= 256 {
+    count += 2
+    rest >>= 8
+  }
+  if rest >= 16 {
+    count += 1
+  }
+  if stopped(state) || state.length > state.data.len || count > state.data.len - state.length {
+    _ = full(state)
+    return
+  }
+  digits := "0123456789abcdef"
+  destination := state.data[state.length..]
+  destination = destination[..count]
+  number := value
+  at := count
+  for at > 0 {
+    at -= 1
+    destination[at] = digits[number & 15]
+    number >>= 4
+  }
+  state.length += count
+}
 // One value, as print would insert it; a value with no text form fails the
 // write.
 pub fn write_value(state: *Buffer, value: any) {

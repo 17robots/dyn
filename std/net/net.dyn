@@ -479,30 +479,18 @@ pub fn would_block(err: io.IoErr) bool {
   }
 }
 
-// The deadline of a finite wait of milliseconds; unused for a wait that
-// polls (0) or waits indefinitely (negative).
-fn wait_deadline(milliseconds: i32) clock.Deadline {
-  if milliseconds <= 0 { return clock.Deadline{} }
-  return clock.deadline_after(milliseconds * clock.Millisecond)
-}
-
-// The milliseconds left before deadline, for a wait resumed after EINTR:
-// rounded up, so converting back cannot expire the deadline early; 0 once it
-// has passed.
-fn deadline_milliseconds(deadline: *const clock.Deadline) i32 {
-  remaining := clock.deadline_remaining(deadline)
-  return #cast(i32, ((remaining + clock.Millisecond - 1) / clock.Millisecond))
-}
-
 // Waits for readiness on descriptors; the number ready, 0 on timeout. A
 // negative timeout waits indefinitely, zero polls.
 pub fn poll(descriptors: []PollDescriptor, timeout_milliseconds: i32) usize!io.IoErr {
-  deadline := wait_deadline(timeout_milliseconds)
+  deadline := clock.Deadline{}
+  if timeout_milliseconds > 0 {
+    deadline = clock.deadline_after(timeout_milliseconds * clock.Millisecond)
+  }
   remaining := timeout_milliseconds
   value := poll_native(descriptors, remaining)
   for native_interrupted(value) {
     if timeout_milliseconds > 0 {
-      remaining = deadline_milliseconds(&deadline)
+      remaining = clock.deadline_remaining_milliseconds(&deadline)
       if remaining == 0 {
         for i in 0..descriptors.len {
           descriptors[i].returned = 0

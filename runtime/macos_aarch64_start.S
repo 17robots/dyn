@@ -144,10 +144,6 @@ _dyn_atomic_compare_exchange_u64:
 _dyn_time_clock: b _clock_gettime
 .global _dyn_time_sleep
 _dyn_time_sleep: b _nanosleep
-.global _dyn_sync_error
-_dyn_sync_error: b ___error
-.global _dyn_time_error
-_dyn_time_error: b ___error
 .global _dyn_arguments_count
 _dyn_arguments_count: b __NSGetArgc
 .global _dyn_arguments_vector

@@ -71,7 +71,7 @@ fn undo(journal: *Journal) {
 fn lower(frame: *mem.Arena, text: []const u8) []const u8 {
   copy := strings.clone(frame, text)
   for *byte in copy {
-    byte.* = strings.ascii_to_lower(byte.*)
+    byte.* = bytes.ascii_to_lower(byte.*)
   }
   return copy
 }
@@ -113,10 +113,10 @@ struct Command {
 }
 
 fn split_command(line: []const u8) Command {
-  text := strings.trim(line)
+  text := bytes.trim(line)
   space := bytes.find_byte(text, ' ')   // #len(text) when there is no space
   if space == text.len { return Command{ name: text } }
-  return Command{ name: text[..space], rest: strings.trim(text[space + 1..]) }
+  return Command{ name: text[..space], rest: bytes.trim(text[space + 1..]) }
 }
 
 fn run(journal: *Journal, frame: *mem.Arena, line: []const u8) {

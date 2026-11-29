@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""std/mmio links on every native target and performs real accesses."""
+"""std/embedded/mmio links on every native target and performs real accesses."""
 import os
 from pathlib import Path
 import subprocess
@@ -19,4 +19,4 @@ with tempfile.TemporaryDirectory(prefix='dyn-mmio-') as temporary:
         subprocess.run([DYN, 'build', str(ROOT / 'tests/mmio'), '--quiet', '--no-cache', '--output', str(host), *mode],
                        check=True, timeout=120)
         subprocess.run([str(host)], check=True, timeout=30)
-print('PASS std/mmio on every native target (debug/release); device access runs on QEMU in bare-metal.py')
+print('PASS std/embedded/mmio on every native target (debug/release); device access runs on QEMU in bare-metal.py')

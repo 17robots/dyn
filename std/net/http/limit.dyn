@@ -31,15 +31,10 @@ pub fn limiter(storage: []Bucket, burst: u32, rate: u32, period_milliseconds: i6
     period_milliseconds: period_milliseconds }
 }
 
-fn now_milliseconds() i64 {
-  now := clock.monotonic_now()
-  return now.seconds * 1000 + now.nanoseconds / clock.Millisecond
-}
-
 // Spends one token for key: true when allowed. A limiter without buckets or
 // with a zero period allows everything.
 pub fn allow(limiter: *Limiter, key: u64) bool {
-  return allow_at(limiter, key, now_milliseconds())
+  return allow_at(limiter, key, clock.monotonic_milliseconds())
 }
 
 // allow with an explicit monotonic time in milliseconds, for tests.

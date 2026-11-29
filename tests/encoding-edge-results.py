@@ -24,6 +24,7 @@ SOURCE = '''use parse "std/parse"
 use b "std/encoding/base64"
 use h "std/encoding/hex"
 use mem "std/mem"
+use "std/slice"
 use bytes "std/bytes"
 // failed: the decode failed with Invalid at offset.
 struct Decoded { value: []u8, failed: bool, offset: usize }
@@ -44,7 +45,7 @@ fn bd(a: *mem.Arena, input: []const u8) Decoded {
 }
 fn good(raw: []const u8, hx: []const u8, upper: []const u8, b64: []const u8) {
   backing: [4096 + mem.ArenaBufferOverhead]u8
-  mem.fill(backing[..], 99)
+  slice.fill(backing[..], 99)
   a := mem.arena_from_buffer(backing[..])
   prefix := mem.push_bytes(a, 7)
   a.poison_on_rewind = true
@@ -53,12 +54,12 @@ fn good(raw: []const u8, hx: []const u8, upper: []const u8, b64: []const u8) {
   z := hd(a, upper)
   if x.failed || y.failed || z.failed || !bytes.equal(x.value, raw) || !bytes.equal(y.value, raw) || !bytes.equal(z.value, raw) { #panic("decode oracle") }
   if mem.arena_mark(a) != mem.ArenaHeader + 7 + 3 * raw.len { #panic("exact decode allocation") }
-  if !bytes.equal(h.encode(a, raw, false), hx) || !bytes.equal(h.encode(a, raw, true), upper) || !bytes.equal(b.encode(a, raw), b64) { #panic("encode oracle") }
+  if !bytes.equal(h.encode(a, raw), hx) || !bytes.equal(h.encode_upper(a, raw), upper) || !bytes.equal(b.encode(a, raw), b64) { #panic("encode oracle") }
   for c in prefix { if c != 99 { #panic("success changed prefix") } }
 }
 fn bad(input: []const u8, off: usize, hex: bool) {
   backing: [128 + mem.ArenaBufferOverhead]u8
-  mem.fill(backing[..], 99)
+  slice.fill(backing[..], 99)
   a := mem.arena_from_buffer(backing[..])
   prefix := mem.push_bytes(a, 7)
   a.poison_on_rewind = true
@@ -77,7 +78,7 @@ fn bad(input: []const u8, off: usize, hex: bool) {
 fn overlap(hex: bool, start: usize) {
   backing: [32 + mem.ArenaBufferOverhead]u8
   snapshot: [32]u8
-  mem.fill(backing[..], 99)
+  slice.fill(backing[..], 99)
   input := "!!!!"
   a := mem.arena_from_buffer(backing[..])
   payload := a.data[mem.ArenaHeader..mem.ArenaHeader + 32]
@@ -208,7 +209,6 @@ fn main() {{
                 build(work, mode)
                 result = subprocess.run([str(work / 'program')], capture_output=True, timeout=10)
                 assert result.returncode != 0 and b'overlaps arena output' in result.stderr, (module, mode, result.stderr)
-                arguments = 'arena, input, false' if module == 'hex' else 'arena, input'
                 (work / 'main.dyn').write_text(f'''use mem "std/mem"
 use codec "std/encoding/{module}"
 fn main() {{
@@ -216,7 +216,7 @@ fn main() {{
   arena := mem.arena_from_buffer(backing[..])
   input := arena.data[mem.ArenaHeader..mem.ArenaHeader+1]
   input[0] = 'a'
-  _ = codec.encode({arguments})
+  _ = codec.encode(arena, input)
 }}
 ''')
                 build(work, mode)

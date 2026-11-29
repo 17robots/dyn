@@ -1,4 +1,4 @@
-// SHA-256 blocks with the x86 SHA extensions (SHA-NI), for std/crypto/core.
+// SHA-256 blocks with the x86 SHA extensions (SHA-NI), for std/crypto/sha2.
 //   bool dyn_sha256_blocks(u32 state[8], const u8 *data, usize count)
 // Returns false, changing nothing, when the CPU lacks SHA, SSSE3 or SSE4.1;
 // the first call asks CPUID and later calls read the cached answer.

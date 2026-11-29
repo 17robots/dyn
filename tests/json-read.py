@@ -9,7 +9,7 @@ def check(node,v,label):
  def req(s):out.append('require('+s+','+quote(label.encode())+')')
  if v is None:req('json.kind('+node+')==json.Kind.Null')
  elif isinstance(v,bool):req('json.kind('+node+')==json.Kind.Bool && json.as_bool('+node+')=='+str(v).lower())
- elif isinstance(v,str):req('json.kind('+node+')==json.Kind.String && mem.equal(json.as_text('+node+'),'+quote(v.encode())+')')
+ elif isinstance(v,str):req('json.kind('+node+')==json.Kind.String && slice.equal(json.as_text('+node+'),'+quote(v.encode())+')')
  elif isinstance(v,(int,float)):
   bits=struct.unpack('<Q',struct.pack('<d',float(v)))[0];req('json.kind('+node+')==json.Kind.Number && #bitcast(u64,json.as_f64('+node+'))=='+str(bits))
  elif isinstance(v,list):
@@ -47,7 +47,7 @@ fn parse(arena: *mem.Arena, source: []const u8) Parsed {
  }
  return Parsed{ root: root }
 }'''
-lines=['use json "std/encoding/json/read"','use mutable "std/encoding/json"','use mem "std/mem"','use "std/io"','fn require(ok:bool,label:[]const u8) { if !ok { #panic(label) } }','fn more(it:*json.Iterator) bool {\n_=json.next(it)\nreturn !it.ended\n}','fn blocks(arena:*const mem.Arena) usize {\ncount:usize=0\nblock:=arena.current\nfor block!=nil {\ncount+=1\nblock=block.previous\n}\nreturn count\n}',HELPER,MUTABLE,'fn main() {','require(#sizeof(json.Value)==16,"compact value size")','arena:=mem.arena_alloc(mem.MiB)\ndefer mem.arena_release(arena)','_=mem.push_bytes(arena,3)\nprefix_mark:=mem.arena_mark(arena)']
+lines=['use json "std/encoding/json/read"','use mutable "std/encoding/json"','use mem "std/mem"', 'use "std/slice"','use "std/io"','fn require(ok:bool,label:[]const u8) { if !ok { #panic(label) } }','fn more(it:*json.Iterator) bool {\n_=json.next(it)\nreturn !it.ended\n}','fn blocks(arena:*const mem.Arena) usize {\ncount:usize=0\nblock:=arena.current\nfor block!=nil {\ncount+=1\nblock=block.previous\n}\nreturn count\n}',HELPER,MUTABLE,'fn main() {','require(#sizeof(json.Value)==16,"compact value size")','arena:=mem.arena_alloc(mem.MiB)\ndefer mem.arena_release(arena)','_=mem.push_bytes(arena,3)\nprefix_mark:=mem.arena_mark(arena)']
 for i,v in enumerate(values):
  raw=json.dumps(v,ensure_ascii=i%2==0,separators=(',',':')).encode();lines+=['if true {',f'original:={quote(raw)}','input:=mem.push_bytes(arena,original.len)\n_=mem.copy(input,original)','mark:=mem.arena_mark(arena)','result:=parse(arena,input)','require(result.code==0,"valid metadata")','for i in 0..input.len { input[i]=255 }']
  # errors is not re-exported as Kind; use zero enum via cast.
@@ -90,7 +90,7 @@ for pad in 0..16 {
   it:=json.iterator(json.get(result.root,"x"))
   require(json.as_u64(json.next(&it).value)==0 && json.as_bool(json.next(&it).value),"array iterator")
   item:=json.next(&it)
-  require(!it.ended && mem.equal(json.as_text(item.value),"a\x00b") && !more(&it),"iterator decoded bytes")
+  require(!it.ended && slice.equal(json.as_text(item.value),"a\x00b") && !more(&it),"iterator decoded bytes")
 }
 if true {
   backing:[80+mem.ArenaBufferOverhead]u8
@@ -121,7 +121,7 @@ chain_source = [
  'chain: *mem.Arena = nil',
  'blocks_from:=mem.pages(0)\nif bounded { blocks_from.limit=256*mem.KiB }\nblocks_from.block_size=#cast(usize,block_size)\nchain=mem.arena_from_source(blocks_from)',
  'prefix:=mem.push_array<u8>(chain, 8)',
- 'mem.fill(prefix,91)',
+ 'slice.fill(prefix,91)',
  'if preforced { _=mem.push_bytes(chain,512)\n_=mem.push_bytes(chain,8)\nrequire(blocks(chain)>1,"pre-forced chain") }',
  'saved_mark:=mem.arena_mark(chain)',
  'saved_blocks:=blocks(chain)\nsaved_backing:=chain.backing',
@@ -134,7 +134,7 @@ chain_source = [
  f'input_data: [{len(chain_raw)}]u8 = [{",".join(map(str,chain_raw))}]',
  'owned:=parse(chain,input_data[..])',
  'require(owned.code==0,"chained object document")',
- 'mem.fill(input_data[..],255)',
+ 'slice.fill(input_data[..],255)',
  'it:=json.iterator(owned.root)',
  'for i in 0..80 { entry:=json.next(&it)\nrequire(!it.ended && json.as_u64(json.at(json.get(entry.value,"nested"),0))==#cast(u64,i),"chained iterator subtree") }',
  'require(!more(&it),"chained iterator end")',
@@ -176,6 +176,7 @@ if '--cross' in sys.argv:
  cross_source=r'''use json "std/encoding/json/read"
 use io "std/io"
 use mem "std/mem"
+use "std/slice"
 // code: 0 parsed, 1 Invalid, 2 TooLarge; a failed parse leaves the missing root.
 struct Parsed { root: *const json.Value, offset: usize, code: u8 }
 fn parse(arena: *mem.Arena, source: []const u8) Parsed {
@@ -213,11 +214,11 @@ fn main() {
  require(json.as_i64(json.get(root,"i"))==-9223372036854775807-1)
  require(json.as_u64(json.get(root,"u"))==18446744073709551615)
  require(#bitcast(u64,json.as_f64(json.get(root,"real")))==4608308318706860032)
- require(mem.equal(json.as_text(json.get(root,"utf")),"caf\xc3\xa9"))
+ require(slice.equal(json.as_text(json.get(root,"utf")),"caf\xc3\xa9"))
  it:=json.iterator(json.get(root,""))
  require(more(&it) && json.as_bool(json.next(&it).value))
  item:=json.next(&it)
- require(!it.ended && mem.equal(json.as_text(item.value),"a\x00b") && !more(&it))
+ require(!it.ended && slice.equal(json.as_text(item.value),"a\x00b") && !more(&it))
  mem.arena_reset(arena)
  zero:=parse(arena,"-0")
  require(zero.code==0 && #bitcast(u64,json.as_f64(zero.root))==9223372036854775808)
@@ -232,7 +233,7 @@ fn main() {
  cross_chain = '\n'.join([
   'blocks_from:=mem.pages(128*mem.KiB)\nblocks_from.block_size=512\nchain:=mem.arena_from_source(blocks_from)',
   'prefix:=mem.push_array<u8>(chain, 8)',
-  'mem.fill(prefix,91)',
+  'slice.fill(prefix,91)',
   '_=mem.push_bytes(chain,512)',
   '_=mem.push_bytes(chain,8)',
   'before:=mem.arena_mark(chain)',
@@ -244,7 +245,7 @@ fn main() {
   'require(mem.arena_mark(chain)==before && blocks(chain)==before_blocks)',
   'owned:=parse(chain,"{\\"key\\":[\\"a\\\\u0000b\\",{\\"last\\":42}]}")',
   'require(owned.code==0 && json.as_u64(json.get(json.at(json.get(owned.root,"key"),1),"last"))==42)',
-  'require(mem.equal(json.as_text(json.at(json.get(owned.root,"key"),0)),"a\\x00b"))',
+  'require(slice.equal(json.as_text(json.at(json.get(owned.root,"key"),0)),"a\\x00b"))',
   'mem.arena_rewind(chain,before)',
   'failed:=parse(chain,"[1,]")',
   'require(failed.code!=0 && mem.arena_mark(chain)==before && blocks(chain)==before_blocks)',

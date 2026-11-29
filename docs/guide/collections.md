@@ -41,8 +41,8 @@ fn main() {
 - Do not independently mutate copies of a builder sharing storage. No internal locking.
 
 Most collections are slices and plain structs that you declare, and std supplies
-generic functions that work on them. `array.Array<T>`, `chunk.List<T>` and
-`map.Map<K, V>` are the generic types. Each job has one
+generic functions that work on them. `array.Array<T>`, `chunk.List<T>`,
+`map.Map<K, V>` and `ring.Ring<T>` are the generic types. Each job has one
 shape:
 
 | Job | Shape |
@@ -54,6 +54,7 @@ shape:
 | Lookup by key | `map.Map<K, V>` with `map.init` (`std/container/map`) |
 | Lookup through your own nodes | hash slots chained through `hash_next` (`std/container/hash`) |
 | References that survive deletion | generation handles (`std/container/slot_map`) |
+| First in, first out over fixed storage | `ring.Ring<T>` with `ring.init(storage)` (`std/container/ring`) |
 
 Lookups that can miss take a stub and return it instead of nil. A stub is a
 constant, so reading it is safe and writing through it is a compile error:

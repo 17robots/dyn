@@ -3,15 +3,12 @@ use io "std/io"
 use mem "std/mem"
 use image "std/image"
 // P2/P3/P5/P6 portable graymaps/pixmaps. Samples up to 65535 are rounded
-// to 8 bits, without changing transfer functions. decode reads one image
-
+// to 8 bits, without changing transfer functions. decode reads one image;
 // consumed permits concatenated raw images. Binary headers consume exactly
 // one whitespace byte after Maxval: raster whitespace and '#' are pixel data.
 // See https://netpbm.sourceforge.net/doc/ppm.html and ../pgm.html.
-pub type Info = image.Info
-pub type Image = image.Image
 // An image and the source bytes it took.
-pub struct Decoded { image: Image, consumed: usize }
+pub struct Decoded { image: image.Image, consumed: usize }
 struct Cursor { source: []const u8, at: usize, failed: bool }
 fn whitespace(c: u8) bool {
   return c == ' ' || (c >= 9 && c <= 13)
@@ -111,7 +108,7 @@ pub fn decode(arena: *mem.Arena, source: []const u8) Decoded!parse.ParseErr {
   if plain {
     skip(&cursor)
   }
-  return Decoded{ image: Image{ info: Info{ width: width, height: height, channels: #cast(u8, channels) }, pixels: pixels }, consumed: cursor.at }
+  return Decoded{ image: image.Image{ info: image.Info{ width: width, height: height, channels: #cast(u8, channels) }, pixels: pixels }, consumed: cursor.at }
 }
 fn digits(value: usize) usize {
   count: usize = 1

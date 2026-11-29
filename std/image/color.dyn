@@ -1,3 +1,5 @@
+// Straight-alpha 8-bit RGBA color.
+
 pub struct Rgba { r: u8, g: u8, b: u8, a: u8 }
 
 pub fn rgba(r: u8, g: u8, b: u8, a: u8) Rgba {

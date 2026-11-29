@@ -30,6 +30,10 @@ typedef struct PendingFix {
   size_t at, start, end;
   char replacement[256];
   bool set, certain;
+  /* The second edit; see dyn_diagnostic_fix_also. */
+  size_t also_start, also_end;
+  char also[256];
+  bool also_set;
 } PendingFix;
 static _Thread_local PendingFix pending_fix;
 static _Thread_local DynFixSink fix_sink;
@@ -45,12 +49,28 @@ void dyn_diagnostic_fix(const DynSource *source, size_t at, size_t start, size_t
   pending_fix = (PendingFix){.source = source, .at = at, .start = start, .end = end, .set = true, .certain = certain};
   memcpy(pending_fix.replacement, replacement ? replacement : "", length + 1);
 }
+void dyn_diagnostic_fix_also(const DynSource *source, size_t start, size_t end, const char *replacement) {
+  size_t length = replacement ? strlen(replacement) : 0;
+  if (!pending_fix.set || pending_fix.source != source || end < start || length >= sizeof(pending_fix.also)) {
+    /* A fix that cannot carry its second edit is not the fix: drop both. */
+    pending_fix.set = false;
+    return;
+  }
+  pending_fix.also_start = start;
+  pending_fix.also_end = end;
+  pending_fix.also_set = true;
+  memcpy(pending_fix.also, replacement ? replacement : "", length + 1);
+}
 /* A located fix, for output. */
 typedef struct Fix {
   const char *replacement, *path, *text;
   size_t start, end;
   unsigned line, column, end_line, end_column;
   bool certain;
+  /* The second edit, in the same file, when also is set. */
+  const char *also;
+  size_t also_start, also_end;
+  unsigned also_line, also_column, also_end_line, also_end_column;
 } Fix;
 static void report(const DynContext *context, const char *severity,
                    const char *path, unsigned line, unsigned column,
@@ -101,8 +121,18 @@ static void report(const DynContext *context, const char *severity,
     fprintf(stderr, ",\"certain\":%s", fix->certain ? "true" : "false");
     fprintf(stderr,
             ",\"offset\":%zu,\"length\":%zu,\"range\":{\"start\":{\"line\":%u,\"column\":%u},"
-            "\"end\":{\"line\":%u,\"column\":%u}}}",
+            "\"end\":{\"line\":%u,\"column\":%u}}",
             fix->start, fix->end - fix->start, fix->line, fix->column, fix->end_line, fix->end_column);
+    if (fix->also) {
+      fputs(",\"also\":{\"replacement\":", stderr);
+      quote(fix->also);
+      fprintf(stderr,
+              ",\"offset\":%zu,\"length\":%zu,\"range\":{\"start\":{\"line\":%u,\"column\":%u},"
+              "\"end\":{\"line\":%u,\"column\":%u}}}",
+              fix->also_start, fix->also_end - fix->also_start, fix->also_line, fix->also_column,
+              fix->also_end_line, fix->also_end_column);
+    }
+    fputs("}", stderr);
   }
   fputs("}\n", stderr);
 }
@@ -136,6 +166,23 @@ static void diagnostic_snippet(const char *text, size_t length, size_t at, size_
     if (((unsigned char)text[i] & 0xc0) != 0x80) fputc('~', stderr);
   fputc('\n', stderr);
 }
+/* One edit of a text fix line: "insert 'x' at 3:1", "delete 'y'" or
+   "replace 'y' with 'x'". A whole line inserted or deleted is shown
+   without its line break. */
+static int fix_shown(const char *text, size_t length) {
+  if (length && text[length - 1] == '\n') --length;
+  if (length && text[length - 1] == '\r') --length;
+  return (int)length;
+}
+static void fix_edit_text(const char *text, size_t start, size_t end, const char *replacement, unsigned line,
+                          unsigned column) {
+  if (start == end)
+    fprintf(stderr, "insert '%.*s' at %u:%u", fix_shown(replacement, strlen(replacement)), replacement, line, column);
+  else if (!replacement[0])
+    fprintf(stderr, "delete '%.*s'", fix_shown(text + start, end - start), text + start);
+  else
+    fprintf(stderr, "replace '%.*s' with '%s'", (int)(end - start), text + start, replacement);
+}
 _Thread_local DynDiagnosticCapture *dyn_diagnostic_capture;
 static bool diagnostic_keep(DynDiagnosticCapture *capture, const char *severity, const DynSource *source,
                             size_t start, size_t end, const char *message, const PendingFix *fix) {
@@ -147,13 +194,15 @@ static bool diagnostic_keep(DynDiagnosticCapture *capture, const char *severity,
   }
   char *kept_severity = strdup(severity), *kept_message = strdup(message);
   char *kept_fix = fix ? strdup(fix->replacement) : NULL;
-  if (!kept_severity || !kept_message || (fix && !kept_fix)) {
-    free(kept_severity); free(kept_message); free(kept_fix);
+  char *kept_also = fix && fix->also_set ? strdup(fix->also) : NULL;
+  if (!kept_severity || !kept_message || (fix && !kept_fix) || (fix && fix->also_set && !kept_also)) {
+    free(kept_severity); free(kept_message); free(kept_fix); free(kept_also);
     return false;
   }
   capture->items[capture->count++] = (DynDiagnosticRecord){source, start, end, kept_severity, kept_message,
                                                            fix ? fix->start : 0, fix ? fix->end : 0, kept_fix,
-                                                           fix && fix->certain};
+                                                           fix && fix->certain, kept_also ? fix->also_start : 0,
+                                                           kept_also ? fix->also_end : 0, kept_also};
   return true;
 }
 void dyn_diagnostic_replay(DynDiagnosticCapture *capture, size_t first, size_t count) {
@@ -162,6 +211,7 @@ void dyn_diagnostic_replay(DynDiagnosticCapture *capture, size_t first, size_t c
   for (size_t i = first; i < first + count && i < capture->count; ++i) {
     DynDiagnosticRecord *r = &capture->items[i];
     if (r->replacement) dyn_diagnostic_fix(r->source, r->start, r->fix_start, r->fix_end, r->replacement, r->certain);
+    if (r->replacement && r->also) dyn_diagnostic_fix_also(r->source, r->also_start, r->also_end, r->also);
     dyn_diagnostic_source(r->severity, r->source, r->start, r->end, r->message);
   }
   dyn_diagnostic_capture = kept;
@@ -171,6 +221,7 @@ void dyn_diagnostic_capture_free(DynDiagnosticCapture *capture) {
     free(capture->items[i].severity);
     free(capture->items[i].message);
     free(capture->items[i].replacement);
+    free(capture->items[i].also);
   }
   free(capture->items);
   *capture = (DynDiagnosticCapture){0};
@@ -199,16 +250,37 @@ void dyn_diagnostic_source(const char *severity, const DynSource *source,
     size_t length, fix_at, fix_end_at;
     dyn_source_position(source, fix->start, &fix_path, &text, &length, &fix_at);
     dyn_source_position(source, fix->end, &fix_end_path, &text, &length, &fix_end_at);
-    if (fix_path && fix_end_path && !strcmp(fix_path, fix_end_path) && fix_at <= fix_end_at) {
+    /* The second edit must land in the same file, or the fix is dropped. */
+    const char *also_path = NULL, *also_end_path = NULL;
+    size_t also_at = 0, also_end_at = 0;
+    bool also_ok = true;
+    if (fix->also_set) {
+      const char *also_text;
+      size_t also_length;
+      dyn_source_position(source, fix->also_start, &also_path, &also_text, &also_length, &also_at);
+      dyn_source_position(source, fix->also_end, &also_end_path, &also_text, &also_length, &also_end_at);
+      also_ok = also_path && also_end_path && fix_path && !strcmp(also_path, fix_path) &&
+                !strcmp(also_end_path, fix_path) && also_at <= also_end_at;
+    }
+    if (also_ok && fix_path && fix_end_path && !strcmp(fix_path, fix_end_path) && fix_at <= fix_end_at) {
       located = (Fix){.replacement = fix->replacement, .path = fix_path, .text = text, .start = fix_at, .end = fix_end_at,
                       .certain = fix->certain};
       const char *ignored;
       dyn_source_location(source, fix->start, &ignored, &located.line, &located.column);
       dyn_source_location(source, fix->end, &ignored, &located.end_line, &located.end_column);
+      if (fix->also_set) {
+        located.also = fix->also;
+        located.also_start = also_at;
+        located.also_end = also_end_at;
+        dyn_source_location(source, fix->also_start, &ignored, &located.also_line, &located.also_column);
+        dyn_source_location(source, fix->also_end, &ignored, &located.also_end_line, &located.also_end_column);
+      }
       has_fix = true;
       if (fix_sink) {
         DynFixReport reported = {fix_path, fix->replacement, fix_at, fix_end_at - fix_at, located.line,
-                                 located.column, located.end_line, located.end_column, fix->certain};
+                                 located.column, located.end_line, located.end_column, fix->certain,
+                                 located.also, also_at, also_end_at - also_at, located.also_line,
+                                 located.also_column, located.also_end_line, located.also_end_column};
         fix_sink(&reported, fix_sink_data);
       }
     }
@@ -230,13 +302,14 @@ void dyn_diagnostic_source(const char *severity, const DynSource *source,
   if (has_fix) {
     /* dyn fix applies a fix; a suggestion is a guess to check by hand. */
     const char *label = located.certain ? "fix" : "suggestion";
-    if (located.start == located.end)
-      fprintf(stderr, " %s: insert '%s' at %u:%u\n", label, located.replacement, located.line, located.column);
-    else if (!located.replacement[0])
-      fprintf(stderr, " %s: delete '%.*s'\n", label, (int)(located.end - located.start), located.text + located.start);
-    else
-      fprintf(stderr, " %s: replace '%.*s' with '%s'\n", label, (int)(located.end - located.start),
-              located.text + located.start, located.replacement);
+    fprintf(stderr, " %s: ", label);
+    fix_edit_text(located.text, located.start, located.end, located.replacement, located.line, located.column);
+    if (located.also) {
+      fputs(", and ", stderr);
+      fix_edit_text(located.text, located.also_start, located.also_end, located.also, located.also_line,
+                    located.also_column);
+    }
+    fputc('\n', stderr);
   }
 }
 

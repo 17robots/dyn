@@ -157,6 +157,7 @@ import_jump dyn_win_exit_code, GetExitCodeProcess
 import_jump dyn_win_terminate_process, TerminateProcess
 import_jump dyn_win_resume_thread, ResumeThread
 import_jump dyn_win_current_process, GetCurrentProcess
+import_jump dyn_win_current_process_id, GetCurrentProcessId
 import_jump dyn_win_duplicate_handle, DuplicateHandle
 import_jump dyn_win_init_attributes, InitializeProcThreadAttributeList
 import_jump dyn_win_update_attributes, UpdateProcThreadAttribute
@@ -340,6 +341,7 @@ kernel_lookup:
     thunk Sleep
     thunk GetStdHandle
     thunk GetCurrentProcess
+    thunk GetCurrentProcessId
     thunk GetCurrentThreadId
     thunk SetUnhandledExceptionFilter
     thunk AddVectoredExceptionHandler
@@ -474,6 +476,7 @@ iat Sleep
 .global __imp_GetStdHandle
 iat GetStdHandle
 iat GetCurrentProcess
+iat GetCurrentProcessId
 .global __imp_GetCurrentThreadId
 iat GetCurrentThreadId
 .global __imp_SetUnhandledExceptionFilter
@@ -607,6 +610,7 @@ hint GetTickCount64
 hint Sleep
 hint GetStdHandle
 hint GetCurrentProcess
+hint GetCurrentProcessId
 hint GetCurrentThreadId
 hint SetUnhandledExceptionFilter
 hint AddVectoredExceptionHandler

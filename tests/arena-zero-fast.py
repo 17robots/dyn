@@ -10,6 +10,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = r'''use "std/mem"
+use "std/slice"
 use "std/io"
 struct Padded { a: u8, b: usize, c: u8 }
 fn expect(ok: bool) { if !ok { #panic("arena zero contract") } }
@@ -83,7 +84,7 @@ fn main() {
   expect(reused == item)
   verify(backing[..], arena, start, #sizeof(Padded))
   fill(backing[..])
-  mem.zero(backing[..])
+  slice.zero(backing[..])
   for b in backing { expect(b == 0) }
   io.println("ARENA ZERO PASS")
 }

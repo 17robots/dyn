@@ -1,7 +1,7 @@
 use mem "std/mem"
-use color "std/image/color"
+use image "std/image"
 
-pub type Color = color.Rgba
+pub type Color = image.Rgba
 pub struct Rect { x: i32, y: i32, width: i32, height: i32 }
 pub enum Kind { None, Rectangle, Text, Glyph }
 // Command nodes and text belong to the frame arena. Read them after end and

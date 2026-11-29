@@ -293,10 +293,37 @@ typedef struct FixEdits {
   const char *root; /* Only files under this real directory change. */
   bool failed;
 } FixEdits;
+/* Adds one edit. A second edit at the same offset is the same one unless
+   both insert: then each text goes in once, so two moves that add their own
+   `use` line after the last one both land. Any other clash waits for the
+   next pass. */
+static bool fix_add(FixEdits *edits, const char *real, size_t offset, size_t length, const char *replacement) {
+  for (size_t i = 0; i < edits->count; ++i) {
+    FixEdit *e = &edits->items[i];
+    if (strcmp(e->path, real) || e->offset != offset) continue;
+    if (e->length || length || strstr(e->replacement, replacement)) return true;
+    size_t have = strlen(e->replacement), add = strlen(replacement);
+    char *joined = realloc(e->replacement, have + add + 1);
+    if (!joined) return false;
+    memcpy(joined + have, replacement, add + 1);
+    e->replacement = joined;
+    return true;
+  }
+  if (edits->count == edits->capacity) {
+    size_t capacity = edits->capacity ? 2 * edits->capacity : 32;
+    FixEdit *grown = realloc(edits->items, capacity * sizeof(*grown));
+    if (!grown) return false;
+    edits->items = grown;
+    edits->capacity = capacity;
+  }
+  char *path = strdup(real), *text = strdup(replacement);
+  if (!path || !text) { free(path); free(text); return false; }
+  edits->items[edits->count++] = (FixEdit){path, text, offset, length};
+  return true;
+}
 static void fix_collect(const DynFixReport *fix, void *data) {
   FixEdits *edits = data;
-  const char *path = fix->path, *replacement = fix->replacement;
-  size_t offset = fix->offset, length = fix->length;
+  const char *path = fix->path;
   if (!fix->certain || !path || edits->failed) return;
   char *real = realpath(path, NULL);
   size_t root = strlen(edits->root);
@@ -304,21 +331,17 @@ static void fix_collect(const DynFixReport *fix, void *data) {
     free(real);
     return;
   }
+  /* A fix with a second edit lands whole or waits: its own edit offset is
+     taken means another fix got there first this pass. */
   for (size_t i = 0; i < edits->count; ++i)
-    if (!strcmp(edits->items[i].path, real) && edits->items[i].offset == offset) {
+    if (!strcmp(edits->items[i].path, real) && edits->items[i].offset == fix->offset) {
       free(real);
       return;
     }
-  if (edits->count == edits->capacity) {
-    size_t capacity = edits->capacity ? 2 * edits->capacity : 32;
-    FixEdit *grown = realloc(edits->items, capacity * sizeof(*grown));
-    if (!grown) { free(real); edits->failed = true; return; }
-    edits->items = grown;
-    edits->capacity = capacity;
-  }
-  char *text = strdup(replacement);
-  if (!text) { free(real); edits->failed = true; return; }
-  edits->items[edits->count++] = (FixEdit){real, text, offset, length};
+  if (!fix_add(edits, real, fix->offset, fix->length, fix->replacement) ||
+      (fix->also && !fix_add(edits, real, fix->also_offset, fix->also_length, fix->also)))
+    edits->failed = true;
+  free(real);
 }
 static int fix_order(const void *left, const void *right) {
   const FixEdit *a = left, *b = right;
@@ -709,6 +732,12 @@ static int execute_command(DynOptions *options, const char *compiler) {
         options->input = sdk_path;
         available = dyn_path_is_directory(options->input) || single_file_module(options);
       }
+    }
+    char gone[2048];
+    if (!available && is_command(options, "docs") && dyn_module_gone(options->input, gone, sizeof(gone))) {
+      fprintf(stderr, "error: module '%s' %s\n", options->input, gone);
+      free(sdk_path);
+      return 2;
     }
     if (!available) {
       fprintf(stderr, "error: %s requires a module directory or a .dyn file\n", options->command);

@@ -3,7 +3,7 @@
 // coding, with length-limited Huffman codes built from the block's symbol
 // counts. Levels follow zlib's search parameters, so output sizes are close to
 // zlib at the same level. All memory is the caller's: an Encoder workspace
-// (about 400 KiB) and the destination.
+// (about 330 KiB) and the destination.
 
 pub const MinLevel: u8 = 1
 pub const MaxLevel: u8 = 9

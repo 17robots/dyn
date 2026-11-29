@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """End-to-end tests for Phase 2: <T> generics, compile-time case T, str,
-std/slice, and std/collections."""
+std/slice, and the std/container value types."""
 import os
 from pathlib import Path
 import subprocess
@@ -11,8 +11,10 @@ DYN_DEBUG = str(Path(os.environ.get('DYN_DEBUG', ROOT / 'build/dyn')).resolve())
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 
 PROGRAM = r'''
-use col "std/collections"
+use array "std/container/array"
+use map "std/container/map"
 use mem "std/mem"
+use ring "std/container/ring"
 use slice "std/slice"
 
 struct Pair<A, B> {
@@ -106,28 +108,31 @@ fn main() {
   xs: [3]i32 = [1, 2, 3]
   ys: [3]i32 = [1, 2, 3]
   zs: [3]i32 = [1, 2, 4]
-  if !slice.eql<i32>(xs[..], ys[..]) { #panic("slice.eql true") }
-  if slice.eql<i32>(xs[..], zs[..]) { #panic("slice.eql false") }
+  if !slice.equal<i32>(xs[..], ys[..]) { #panic("slice.equal true") }
+  if slice.equal<i32>(xs[..], zs[..]) { #panic("slice.equal false") }
   if slice.find(xs[..], 2) != 1 { #panic("slice.find") }
   if !slice.contains(xs[..], 3) { #panic("slice.contains") }
   slice.reverse(xs[..])
   if xs[0] != 3 || xs[2] != 1 { #panic("slice.reverse") }
 
-  // 7. std/collections value constructors
-  nums := col.array<i32>(arena)
-  col.push(&nums, 10)
-  col.push(&nums, 20)
-  if nums.items.len != 2 || nums.items[1] != 20 { #panic("col.array") }
+  // 7. generic containers
+  nums: array.Array<i32>
+  array.init(&nums, arena)
+  array.push(&nums, 10)
+  array.push(&nums, 20)
+  if nums.items.len != 2 || nums.items[1] != 20 { #panic("array") }
 
-  counts := col.map<str, u32>(arena)
-  col.map_upsert(&counts, "alpha", 0).* += 3
-  col.map_upsert(&counts, "beta", 0).* += 7
-  got := col.map_get(&counts, "alpha")
-  if got == nil || got.* != 3 { #panic("col.map") }
+  counts: map.Map<str, u32>
+  map.init(&counts, arena)
+  map.upsert(&counts, "alpha", 0).* += 3
+  map.upsert(&counts, "beta", 0).* += 7
+  got := map.get(&counts, "alpha")
+  if got == nil || got.* != 3 { #panic("map") }
 
-  q := col.ring<u32>(arena, 4)
-  if !col.ring_push(&q, 11) || !col.ring_push(&q, 22) { #panic("col.ring push") }
-  if col.ring_pop(&q) != 11 || col.ring_pop(&q) != 22 { #panic("col.ring pop") }
+  q := ring.init(mem.push_array<u32>(arena, 4))
+  ring.push(&q, 11) catch { #panic("ring push") }
+  ring.push(&q, 22) catch { #panic("ring push") }
+  if ring.pop(&q) != 11 || ring.pop(&q) != 22 { #panic("ring pop") }
 }
 
 fn check_bools(x: bool, y: bool) bool {
@@ -186,4 +191,4 @@ with tempfile.TemporaryDirectory(prefix='dyn-phase2-') as tmp:
         assert res.returncode != 0, f'{tag}: expected failure, got success'
         assert expected in res.stderr, f'{tag}: expected {expected!r} in:\n{res.stderr}'
 
-print('PASS Phase 2 generics, compile-time case T, str, std/slice, std/collections')
+print('PASS Phase 2 generics, compile-time case T, str, std/slice, generic containers')

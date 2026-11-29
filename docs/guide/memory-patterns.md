@@ -49,6 +49,7 @@ survives the rewind; copying a slice descriptor would not.
 
 ```dyn
 use "std/mem"
+use "std/slice"
 use "std/strings"
 use "std/bytes"
 
@@ -67,7 +68,7 @@ fn main() {
   scratch := mem.arena_from_buffer(scratch_storage[..])
   label := make_label(output, scratch)
   if mem.arena_used(scratch) != 0 { #panic("scratch contract") }
-  mem.zero(scratch.data[mem.ArenaHeader..])
+  slice.zero(scratch.data[mem.ArenaHeader..])
   if !bytes.equal(label, "retained") { #panic("retained output") }
 }
 ```

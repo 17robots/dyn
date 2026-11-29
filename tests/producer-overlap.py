@@ -7,7 +7,7 @@ import tempfile
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 SOURCE=r'''use zip "std/archive/zip"
-use text "std/unicode/text"
+use text "std/unicode"
 use mem "std/mem"
 use hashing "std/hash"
 use bytes "std/bytes"

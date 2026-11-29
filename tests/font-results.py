@@ -50,7 +50,7 @@ def fixture(long_loca=False, cmap12=False):
     return u32(0x10000)+u16(len(tables))+b'\0'*6+directory+body,positions
 
 SOURCE = r'''use font "std/font"
-use font_ui "std/font/ui"
+use ui_font "std/ui/font"
 use ui "std/ui"
 use software "std/ui/software"
 use mem "std/mem"
@@ -164,18 +164,18 @@ fn main() {
   ui.end(&context)
   pixels: [8192]u8
   surface := software.Surface{ pixels: pixels[..], width: 64, height: 32, stride: 256 }
-  adapter := font_ui.Adapter{ face: &face, arena: arena, pixels_per_em: 16 }
-  check(renders(&surface, ui.first(&context), font_ui.renderer(&adapter)) && !adapter.failed && pixels[3] == 255)
+  adapter := ui_font.Adapter{ face: &face, arena: arena, pixels_per_em: 16 }
+  check(renders(&surface, ui.first(&context), ui_font.renderer(&adapter)) && !adapter.failed && pixels[3] == 255)
   expected := pixels
   for i in 0..pixels.len { pixels[i] = 0 }
   before = mem.arena_mark(arena)
-  check(renders(&surface, ui.first(&context), font_ui.atlas_renderer(&cached)))
+  check(renders(&surface, ui.first(&context), ui_font.atlas_renderer(&cached)))
   check(mem.arena_mark(arena) == before)
   for i in 0..pixels.len { check(pixels[i] == expected[i]) }
   ui.begin(&context, frame, ui.Input{}, ui.Rect{ width: 64, height: 32 })
   ui.label(&context, ui.Rect{ width: 64, height: 32 }, "D", ui.Color{ a: 255 })
   ui.end(&context)
-  check(!renders(&surface, ui.first(&context), font_ui.renderer(&adapter)) && adapter.failed && adapter_invalid(adapter.failure))
+  check(!renders(&surface, ui.first(&context), ui_font.renderer(&adapter)) && adapter.failed && adapter_invalid(adapter.failure))
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-font-results-') as directory:

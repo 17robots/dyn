@@ -50,6 +50,7 @@ int main(int argc, char **argv) {
 COMMON = r'''
 use tls "std/net/tls"
 use mem "std/mem"
+use "std/slice"
 use io "std/io"
 fn check(ok: bool) { if !ok { #panic("TLS result contract") } }
 fn invalid(err: io.IoErr) bool {
@@ -112,7 +113,7 @@ fn subject_err(arena: *mem.Arena) io.IoErr {
 }
 fn main() {
   backing: [16384]u8
-  mem.fill(backing[..], 165)
+  slice.fill(backing[..], 165)
   arena := mem.arena_from_buffer(backing[..])
   prefix := mem.push_bytes(arena, 7)
   mark := mem.arena_mark(arena)
@@ -130,11 +131,11 @@ fn main() {
   _ = bio_free(bio)
   check(cert != nil)
   subject := tls.certificate_subject(arena, cert) catch { #panic("certificate subject") }
-  check(subject.len > 1023 && mem.equal(subject, ORACLE))
+  check(subject.len > 1023 && slice.equal(subject, ORACLE))
   check(mem.arena_mark(arena) == mark + subject.len)
   tls.certificate_release(&cert)
   tls.certificate_release(&cert)
-  check(cert == nil && mem.equal(subject, ORACLE))
+  check(cert == nil && slice.equal(subject, ORACLE))
   for byte in prefix { check(byte == 165) }
   for byte in arena.data[mem.arena_mark(arena)..] { check(byte == 165) }
 }
@@ -171,7 +172,7 @@ fn subject_err(arena: *mem.Arena, conn: tls.Certificate) io.IoErr {
 }
 fn main() {
   backing: [mem.ArenaBufferOverhead+32]u8
-  mem.fill(backing[..], 165)
+  slice.fill(backing[..], 165)
   arena := mem.arena_from_buffer(backing[..])
   storage := arena.data[mem.ArenaHeader..mem.ArenaHeader+32]
   _ = mem.push_bytes(arena, 7)

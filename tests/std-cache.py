@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""std/cache: a zeroed copy is stale, rebuilt makes it current, changed
+"""std/sync/cache: a zeroed copy is stale, rebuilt makes it current, changed
 makes every copy stale, and a version read before a rebuild stays stale when
 a write lands during it."""
 import os
@@ -9,7 +9,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "std/cache"
+SOURCE = '''use "std/sync/cache"
 use "std/io"
 
 fn main() {
@@ -34,4 +34,4 @@ with tempfile.TemporaryDirectory(prefix='dyn-std-cache-') as temporary:
     (project / 'main.dyn').write_text(SOURCE)
     run = subprocess.run([DYN, 'run', str(project)], capture_output=True, text=True, timeout=180)
     assert run.returncode == 0 and run.stdout.endswith('true\ntrue true\ntrue\ntrue\n'), run
-print('PASS std/cache: stale, rebuilt, changed, and writes during a rebuild')
+print('PASS std/sync/cache: stale, rebuilt, changed, and writes during a rebuild')

@@ -1,6 +1,7 @@
 use io "std/io"
 use "std/mem"
 use "std/c"
+use "std/slice"
 #link("dyn_miniaudio")
 // miniaudio 0.11.23. Context bytes belong to caller arena. Provider owns its
 // internal allocations/workers. Close before resetting arena; never move state.
@@ -160,7 +161,7 @@ fn native_storage(arena: *mem.Arena, size: usize, alignment: usize) rawptr {
     #panic("native state has an invalid size or alignment")
   }
   storage := mem.push_bytes(arena, size + alignment - 1)
-  mem.zero(storage)
+  slice.zero(storage)
   skip := (alignment - (#cast(usize, &storage[0]) & (alignment - 1))) & (alignment - 1)
   return &storage[skip]
 }

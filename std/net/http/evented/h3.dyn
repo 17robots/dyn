@@ -193,8 +193,8 @@ fn h3_start(arena: *mem.Arena, worker: *Worker) !io.IoErr {
   worker.udp = descriptor
   worker.quic_listener = listener
   port := (#cast(u16, address.bytes[2]) << 8) | #cast(u16, address.bytes[3])
-  advertised := format.buffer(worker.alt_svc[..])
-  format.print(&advertised, "h3=\":{}\"; ma=86400", port)
+  advertised := fmt.buffer(worker.alt_svc[..])
+  fmt.print(&advertised, "h3=\":{}\"; ma=86400", port)
   worker.alt_svc_length = advertised.length
   try event.add(&worker.queue, descriptor, event.Readable, QuicToken)
 }
@@ -249,7 +249,7 @@ fn h3_accept(worker: *Worker, handle: rawptr) {
   connection.descriptor = -1
   connection.active = true
   connection.mode = Mode.Http2
-  connection.last_active = now_milliseconds()
+  connection.last_active = clock.monotonic_milliseconds()
   connection.write_timeout = worker.config.write_timeout_milliseconds
   connection.remote.length = quic.peer(handle, connection.remote.bytes[..])
   worker.serving += 1
@@ -312,7 +312,7 @@ fn h3_service(worker: *Worker, index: usize) bool {
   for {
     accepted := quic.accept_stream(h2.handle)
     if accepted.handle == nil { break }
-    connection.last_active = now_milliseconds()
+    connection.last_active = clock.monotonic_milliseconds()
     if accepted.unidirectional {
       if h2.uni_count == UniStreams {
         quic.reset(accepted.handle, H3StreamCreationError)
@@ -423,7 +423,7 @@ fn h3_read_stream(worker: *Worker, index: usize, stream_index: usize) {
       }
       return
     }
-    connection.last_active = now_milliseconds()
+    connection.last_active = clock.monotonic_milliseconds()
     h3_frames(worker, index, stream_index, buffer[..read.count])
   }
 }
@@ -666,7 +666,7 @@ fn h3_write(worker: *Worker, connection: *Connection, stream_index: usize, sourc
   if handle == nil || stream.reset { return true }
   if !blocking && quic.writable(handle) < source.len { return false }
   at: usize = 0
-  started := now_milliseconds()
+  started := clock.monotonic_milliseconds()
   for at < source.len || conclude {
     last := conclude && at == source.len
     written := quic.write(handle, source[at..], false)
@@ -677,7 +677,7 @@ fn h3_write(worker: *Worker, connection: *Connection, stream_index: usize, sourc
     if written.status == QuicStatus.Failed { return false }
     if written.status == QuicStatus.Ok && last { return true }
     if written.status == QuicStatus.WouldBlock {
-      if !blocking || now_milliseconds() - started > connection.write_timeout { return false }
+      if !blocking || clock.monotonic_milliseconds() - started > connection.write_timeout { return false }
       // Let QUIC send and take acknowledgements, then wait for packets.
       timer := quic.handle_events(worker.quic_listener)
       wait := 10

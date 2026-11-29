@@ -1,5 +1,4 @@
 use slice "std/slice"
-use byte_ops "std/bytes"
 
 // Arenas and typed pushes.
 //
@@ -650,10 +649,10 @@ pub fn push_bytes(arena: *Arena, count: usize) []u8 {
   return #slice(push_raw(arena, count, 1), count)
 }
 
-// The element helpers below forward to std/slice, their home, and
-// compare to std/bytes; copy and move here panic on a short destination
-// where slice.copy and slice.move truncate. copy keeps its own loop: it is
-// on hot paths, and the inliner does not remove a forwarding call there.
+// Element copies that panic on a short destination, where slice.copy and
+// slice.move truncate. Equality, fill and zero live in std/slice, byte order
+// in std/bytes. copy keeps its own loop: it is on hot paths, and the inliner
+// does not remove a forwarding call there.
 
 // Copies source into the start of destination and returns the element count.
 // Panics if destination is shorter than source. Use move for overlapping ranges.
@@ -675,33 +674,14 @@ pub fn move<T>(destination: []T, source: []const T) usize {
   return slice.move(destination, source)
 }
 
-// Sets every element to its zero value.
-pub fn zero<T>(items: []T) {
-  slice.zero(items)
-}
-
 // Zeroes the value behind a pointer byte by byte, without a temporary copy,
 // so it is safe for structs too large for the stack.
 pub fn clear<T>(value: *T) {
-  zero(#slice(#cast(*u8, value), #sizeof(T)))
-}
-
-pub fn fill<T>(items: []T, value: T) {
-  slice.fill(items, value)
+  slice.zero(#slice(#cast(*u8, value), #sizeof(T)))
 }
 
 pub fn swap<T>(a, b: *T) {
   t := a.*
   a.* = b.*
   b.* = t
-}
-
-// Elementwise ==. Elements must support ==.
-pub fn equal<T>(left, right: []const T) bool {
-  return slice.eql(left, right)
-}
-
-// Byte order: -1, 0 or 1. Forwards to bytes.compare.
-pub fn compare(left: []const u8, right: []const u8) i32 {
-  return byte_ops.compare(left, right)
 }
