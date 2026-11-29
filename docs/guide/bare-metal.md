@@ -82,17 +82,20 @@ Stack overflow prints `stack overflow` and exits with status 104 without
 running defers. The runtime reserves 4 KiB of headroom for bounded assembly
 helpers; external C and handwritten assembly must manage their own stack use.
 
-On RISC-V the check reads its limit from the word `dyn_stack_limit` (the
-stack's bottom plus the 4 KiB headroom): `auipc`, a load, an `addi` of the
-frame size and a branch, one instruction fewer than the constant it
-replaced. The program defines the word weakly in `.data` with the default
-above, so a kernel or runtime start file may define it instead, and a stack
-can sit anywhere. `core/embedded/stack` reads and moves it:
-`stack.set_bottom(address)` before switching to another stack (a task's
-kernel stack, a second hart's stack). There is one word per image, so harts
-that run at the same time need stacks above the smallest bottom; only the
-lower bound is checked. Thumb keeps its fixed limits. Hosted targets have
-no check and rely on guard pages.
+Every bare-metal target reads the limit from the same word,
+`dyn_stack_limit` (the stack's bottom plus the 4 KiB headroom). On RISC-V
+the check is `auipc`, a load, an `addi` of the frame size and a branch; on
+Thumb `movw`/`movt`, a load, an `add` and `cmp`/`bhs`. The program defines
+the word weakly in `.data` with the board's default above, so a kernel or
+runtime start file may define it instead, and a stack can sit anywhere.
+`core/embedded/stack` reads and moves it: `stack.set_bottom(address)`
+before switching to another stack (a task's kernel stack, a second hart's
+stack). There is one word per image, so harts that run at the same time
+need stacks above the smallest bottom; only the lower bound is checked.
+The module exists only on riscv64-none, riscv32-none and the thumbv7em-none
+targets: using it on any other target is a compile error, never a silent
+no-op. Hosted targets have no check and rely on guard pages; `x86_64-none`,
+when it is added, will read the same word.
 
 The image needs no loader: its program headers place every segment inside RAM,
 and the ELF headers are not loaded.
@@ -163,7 +166,7 @@ its own start file and linker script. What the compiler guarantees for that:
   option, and has no stack probes.
 - **Device registers and the FPU.** `core/embedded/mmio` and
   `#volatile_load`/`#volatile_store` (above) for devices, `--no-float`
-  (below) to keep the FPU off, and `core/embedded/stack` to move the RISC-V
+  (below) to keep the FPU off, and `core/embedded/stack` to move the
   stack limit when switching stacks.
 - **Several harts and page frames.** `core/sync/atomic` has atomics with an
   explicit ordering (`atomic.Acquire`, `atomic.SeqCst`, ...) and a `SpinLock`; `core/embedded/pages` hands out

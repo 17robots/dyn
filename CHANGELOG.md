@@ -60,12 +60,15 @@ servers so they pick up the new `dyn`.
   initializer code. A boot loader that scans the image (Limine requests)
   now sees the values, and there is less start-up code. COFF and Mach-O
   objects are unchanged.
-- RISC-V bare-metal stack checks compare `sp` with the word
-  `dyn_stack_limit` instead of the constant `0x87F01000`, so a stack can be
-  anywhere and a kernel can move the limit on a context switch. The program
-  defines the word weakly with the old default; a start file may define it.
-  New `core/embedded/stack` (`bottom`, `set_bottom`, `Headroom`). The check
-  is one instruction shorter.
+- Bare-metal stack checks (RISC-V and Thumb) compare `sp` with the word
+  `dyn_stack_limit` instead of a constant built into the compiler
+  (`0x87F01000` on RISC-V, `0x20301000`/`0x20001000` on Thumb), so a stack
+  can be anywhere and a kernel can move the limit on a context switch. The
+  program defines the word weakly with the board's old default; a start
+  file may define it. New `core/embedded/stack` (`bottom`, `set_bottom`,
+  `Headroom`) on riscv64-none, riscv32-none and thumbv7em-none; using it on
+  another target is a compile error. The check is two instructions shorter
+  on RISC-V and two longer (a load and an add) on Thumb.
 - Print templates take `{x}`: the next argument, an integer, in lowercase
   hexadecimal at its width with no prefix (`io.println("0x{x}", address)`;
   `-1` as `i8` is `ff`). A non-integer prints `{?}` and the print fails

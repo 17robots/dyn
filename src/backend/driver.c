@@ -107,13 +107,15 @@ typedef struct {
   unsigned initializer_symbol, initializer_flag_symbol, first_global, dll_entry_symbol;
   bool shared;
   unsigned runtime_index[RUNTIME_COUNT], stack_slots, frame_bytes, local_words;
-  uint32_t bare_stack_limit; /* Includes 4 KiB headroom for bounded assembly helpers. */
-  /* RISC-V bare metal reads the limit from dyn_stack_limit, a word the
-     program defines weakly in .data with bare_stack_limit as its value (a
-     runtime or kernel may define it instead), and a context switch stores
-     the next stack's limit there. stack_limit_global is 1 + the index of a
-     foreign global the program declares under that name, or 0. */
-  bool stack_limit_variable;
+  /* Bare-metal stack checks (RISC-V and Thumb) read the limit from
+     dyn_stack_limit, a word the program defines weakly in .data with
+     bare_stack_limit as its value (a runtime or kernel may define it
+     instead), and a context switch stores the next stack's limit there.
+     bare_stack_limit is the board's default bottom plus 4 KiB headroom for
+     bounded assembly helpers, or 0 on hosted targets, which have no check.
+     stack_limit_global is 1 + the index of a foreign global the program
+     declares under that name, or 0. */
+  uint32_t bare_stack_limit;
   /* --no-float: no FP/SIMD register in generated code (copies and zero
      fills use integer registers, no vector loops). */
   bool no_float;
@@ -3756,7 +3758,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
       backend_report(ctx,"unsupported by native backend: global/function symbol collision\n"); goto done;
     }
     if (!strcmp(name,"__dyn_backend_initialize") || !strcmp(name,"__dyn_backend_initialized")) goto done;
-    bool limit_word=g->foreign && ctx->stack_limit_variable && (uint32_t)i+1==ctx->stack_limit_global;
+    bool limit_word=g->foreign && ctx->bare_stack_limit && (uint32_t)i+1==ctx->stack_limit_global;
     for (unsigned j=0;j<RUNTIME_COUNT && !limit_word;++j) if (!strcmp(name,runtime_names[j])) {
       backend_report(ctx,"unsupported by native backend: reserved global symbol\n"); goto done;
     }
@@ -4131,10 +4133,9 @@ static bool object_target_mode(const DynSource *source, const DynIrProgram *ir,
     ctx->bare_stack_limit = ctx->t32
       ? (!strcmp(dyn_context_target(&source->context)->name, "thumbv7em-none-nucleo-h753zi") ? 0x20001000u : 0x20301000u)
       : 0x87f01000u;
-  ctx->stack_limit_variable = ctx->bare_stack_limit && (ctx->rv64 || ctx->rv32);
   ctx->no_float = source->context.optimization && source->context.optimization->no_float;
   ctx->stack_limit_global = 0;
-  for (size_t i = 0; ctx->stack_limit_variable && i < ir->global_count; ++i)
+  for (size_t i = 0; ctx->bare_stack_limit && i < ir->global_count; ++i)
     if (ir->globals[i].foreign && ir->globals[i].link_name && !strcmp(ir->globals[i].link_name, "dyn_stack_limit"))
       ctx->stack_limit_global = (uint32_t)i + 1;
   ctx->debug_mode = debug; ctx->report = report; ctx->a64 = a64; ctx->shared = shared;
