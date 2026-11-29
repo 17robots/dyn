@@ -145,13 +145,13 @@ zero, so their DWARF needs no relocations; macOS builds keep the object beside
 the output (`<output>.dynnative.o`), where the executable's debug map finds it.
 Windows objects carry DWARF in COFF sections (GDB and LLDB read it; Visual
 Studio and WinDbg need CodeView, which is not written), plus `.pdata`/`.xdata`
-unwind tables describing the fixed prologue. On ELF, a mutable global whose
-initializer is constant (literals, constant aggregates, addresses of
-functions and globals, string literals) starts in `.data` with its bytes
-and relocations, as a C compiler places it, so a loader or the CPU sees the
+unwind tables describing the fixed prologue. In every object format, a
+mutable global whose initializer is constant (literals, constant aggregates,
+addresses of functions and globals, string literals) starts in the data
+section (ELF and COFF `.data`, Mach-O `__DATA,__data`) with its bytes and
+relocations, as a C compiler places it, so a loader or the CPU sees the
 value before any code runs. Other initializers run from `main` on every
-target (only ELF also lists them in `.init_array`) into zero-fill storage;
-COFF and Mach-O objects still initialize every mutable global that way.
+target (only ELF also lists them in `.init_array`) into zero-fill storage.
 
 ## Calling conventions
 

@@ -74,9 +74,9 @@ typedef struct {
   const DynLocationIndex *debug_locations;
   Elf64_Rela *constant_relocations;
   size_t constant_relocation_count, constant_relocation_capacity;
-  /* ELF .data: the initial bytes of mutable globals whose initializer is
-     constant, so they hold their value before any code runs; and its
-     relocations. global_data marks those globals (global_static is set too). */
+  /* .data (Mach-O __DATA,__data): the initial bytes of mutable globals
+     whose initializer is constant, so they hold their value before any code
+     runs; and its relocations. global_data marks those globals (global_static is set too). */
   Bytes data_image;
   Elf64_Rela *data_relocations;
   size_t data_relocation_count, data_relocation_capacity;
@@ -3641,7 +3641,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
      compiler places them: no initializer code, and the value is there for a
      loader or the CPU before main (a boot protocol's request structures).
      constant_value builds into constants_data, so the image is swapped in. */
-  for (size_t i=0;!(ctx->win64||ctx->winarm64||ctx->darwin) && i<ir->global_count;++i) {
+  for (size_t i=0;i<ir->global_count;++i) {
     const DynIrGlobal *g=&ir->globals[i];
     if (!ctx->global_live[i] || g->is_const || g->foreign || g->initializer==DYN_NO_EXPR) continue;
     uint32_t size,a; if (!layout(ir,g->type,&size,&a,0)) { dyn_location_free(&locations); return false; }

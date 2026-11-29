@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Mutable globals with constant initializers start in ELF .data.
+"""Mutable globals with constant initializers start in the data section.
 
 A boot loader reads such data before any code runs (Limine requests), so the
 bytes must be in the image, not filled in by initializer code from main. Each
 ELF target's object holds the initial bytes in .data (debug and release),
 address-valued initializers carry relocations, globals whose initializer
 calls a function still run initializer code, and the hosted program sees and
-can change the values. COFF and Mach-O objects still build."""
+can change the values. Mach-O (__DATA,__data) and COFF (.data) objects hold
+the same bytes and relocations, so every platform behaves alike; those are
+inspected, not run."""
 import os
+import re
 from pathlib import Path
 import struct
 import subprocess
@@ -67,6 +70,35 @@ def data_bytes(obj):
     return Path(str(obj) + '.data').read_bytes()
 
 
+def object_data(path, section_name):
+    """Mach-O or COFF: the data section's bytes, each symbol's (section, offset
+    in it) and the symbols the data section's relocations name."""
+    headers = []
+    for line in run('llvm-objdump', '-h', path).splitlines():
+        parts = line.split()
+        if len(parts) >= 4 and parts[0].isdigit():
+            headers.append((parts[1], int(parts[3], 16)))
+    symbols = {}
+    for line in run('llvm-objdump', '-t', path).splitlines():
+        coff = re.match(r'^\[\s*\d+\]\(sec\s+(-?\d+)\).*\s0x([0-9a-f]+) (\S+)$', line)
+        macho = re.match(r'^([0-9a-f]+) .* (?:__\w+,)?(\S+) _?(\S+)$', line)
+        if coff:
+            number = int(coff.group(1))
+            section = headers[number - 1][0] if number > 0 else '*UND*'
+            symbols[coff.group(3)] = (section, int(coff.group(2), 16))
+        elif macho:
+            section = macho.group(2)
+            base = next((address for name, address in headers if name == section), 0)
+            symbols[macho.group(3)] = (section, int(macho.group(1), 16) - base)
+    dumped = Path(str(path) + '.data')
+    flag = f'__DATA,{section_name}' if section_name.startswith('__') else section_name
+    run('llvm-objcopy', f'--dump-section={flag}={dumped}', path, str(path) + '.copy')
+    text = run('llvm-objdump', '-r', path)
+    relocations = text.split(f'RELOCATION RECORDS FOR [{section_name}]:')
+    names = relocations[1].split('RELOCATION RECORDS')[0].split() if len(relocations) > 1 else []
+    return dumped.read_bytes(), headers, symbols, names
+
+
 with tempfile.TemporaryDirectory(prefix='dyn-static-globals-') as temporary:
     work = Path(temporary)
     app = work / 'app'
@@ -94,6 +126,24 @@ with tempfile.TemporaryDirectory(prefix='dyn-static-globals-') as temporary:
             assert section == '.bss', (target, tag, 'computed', section)
             relocations = run('readelf', '-rW', path).split("Relocation section '.rela.data'")
             assert len(relocations) == 2 and 'small' in relocations[1].split('Relocation section')[0], (target, tag)
-    for target in ('x86_64-windows', 'aarch64-macos'):
-        run(DYN, 'build', app, '--target', target, '--quiet', '--no-cache', '--output', work / target)
-print('PASS constant-initialized globals start in .data on six ELF targets; computed ones keep initializer code')
+        for target, section_name in (('x86_64-macos', '__data'), ('aarch64-macos', '__data'),
+                                     ('x86_64-windows', '.data'), ('aarch64-windows', '.data')):
+            obj = work / f'{target}-{tag}'
+            run(DYN, 'build', app, '--target', target, '--quiet', '--no-cache', '--emit-object', '--no-link',
+                '--output', obj, *mode)
+            path = Path(str(obj) + '.o')
+            data, sections, symbols, relocations = object_data(path, section_name)
+            for name, expected in (('small', struct.pack('<Q', 0x1234567887654321)),
+                                   ('table', struct.pack('<4I', 11, 22, 33, 44)),
+                                   ('request', struct.pack('<4QQ', 0xc7b1dd30df4c8b88, 0x0a82e883a194f07b,
+                                                           0x48dcf1cb8ad2b852, 0x63984e959a98244b, 3))):
+                section, offset = symbols[name]
+                assert section == section_name, (target, tag, name, section)
+                assert data[offset:offset + len(expected)] == expected, (target, tag, name, data[offset:offset + 48].hex())
+            assert symbols['computed'][0] != section_name, (target, tag, 'computed', symbols['computed'])
+            assert any(name.lstrip('_') == 'small' for name in relocations), (target, tag, relocations)
+        for target in ('x86_64-windows', 'aarch64-macos'):
+            run(DYN, 'build', app, '--target', target, '--quiet', '--no-cache', '--output', work / f'{target}-{tag}-exe',
+                *mode)
+print('PASS constant-initialized globals start in the data section on six ELF, two Mach-O and two COFF targets; '
+      'computed ones keep initializer code')

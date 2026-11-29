@@ -1,14 +1,15 @@
 /* COFF (x86-64 Windows) object writer, included by driver.c.
 
    The emitter records symbols and relocations in ELF form. This writer maps
-   them onto four COFF sections and moves RELA addends into the relocated bytes,
-   as COFF requires. Sections: .text, .rdata (string literals), .data (mutable
-   globals), .rdata (constant globals, which carry ADDR64 relocations), the
+   them onto COFF sections and moves RELA addends into the relocated bytes,
+   as COFF requires. Sections: .text, .rdata (string literals), .bss (mutable
+   globals), .rdata (constant globals, which carry ADDR64 relocations), .data
+   (mutable globals with constant initializers, ELF .data), the
    .xdata/.pdata unwind tables Windows needs to walk native frames, and, with
    debug info, DWARF sections as MinGW toolchains and LLVM's own Windows debug
    builds use. */
 
-enum { COFF_TEXT = 1, COFF_RODATA, COFF_DATA, COFF_CONSTANTS, COFF_XDATA, COFF_PDATA, COFF_DEBUG, COFF_SECTION_LIMIT = COFF_DEBUG + BACKEND_DWARF_SECTION_COUNT - 1 };
+enum { COFF_TEXT = 1, COFF_RODATA, COFF_DATA, COFF_CONSTANTS, COFF_INITIALIZED, COFF_XDATA, COFF_PDATA, COFF_DEBUG, COFF_SECTION_LIMIT = COFF_DEBUG + BACKEND_DWARF_SECTION_COUNT - 1 };
 enum { DYN_COFF_REL_AMD64_ADDR64 = 1, DYN_COFF_REL_AMD64_ADDR32NB = 3, DYN_COFF_REL_AMD64_REL32 = 4, DYN_COFF_REL_AMD64_SECREL = 11 };
 
 static void put16(unsigned char *p, uint16_t v) { p[0] = (unsigned char)v; p[1] = (unsigned char)(v >> 8); }
@@ -21,7 +22,8 @@ static void coff_append(Bytes *b, const void *data, size_t n) {
 
 /* ELF section index (driver.c layout) to COFF section number; 0 is undefined. */
 static int coff_section(unsigned shndx) {
-  return shndx == 1 ? COFF_TEXT : shndx == 2 ? COFF_RODATA : shndx == 8 ? COFF_DATA : shndx == 11 ? COFF_CONSTANTS : 0;
+  return shndx == 1 ? COFF_TEXT : shndx == 2 ? COFF_RODATA : shndx == 8 ? COFF_DATA : shndx == 11 ? COFF_CONSTANTS
+       : shndx == 13 ? COFF_INITIALIZED : 0;
 }
 
 /* Relocations of one section: 10 bytes each, with the in-place addend written
@@ -171,19 +173,23 @@ static bool write_coff(BackendContext *ctx, const char *path, const Elf64_Sym *s
   }
 
   const unsigned char *contents[COFF_SECTION_LIMIT] = {ctx->text.data, ctx->rodata.data, ctx->globals_data.data,
-    ctx->constants_data.data, xdata.data, pdata.data};
-  size_t sizes[COFF_SECTION_LIMIT] = {ctx->text.n, ctx->rodata.n, ctx->globals_data.n, ctx->constants_data.n, xdata.n, pdata.n};
-  const char *names[COFF_SECTION_LIMIT] = {".text", ".rdata", ".bss", ".rdata", ".xdata", ".pdata",
+    ctx->constants_data.data, ctx->data_image.data, xdata.data, pdata.data};
+  size_t sizes[COFF_SECTION_LIMIT] = {ctx->text.n, ctx->rodata.n, ctx->globals_data.n, ctx->constants_data.n, ctx->data_image.n,
+    xdata.n, pdata.n};
+  const char *names[COFF_SECTION_LIMIT] = {".text", ".rdata", ".bss", ".rdata", ".data", ".xdata", ".pdata",
     ".debug_info", ".debug_abbrev", ".debug_line", ".debug_frame"};
   uint32_t flags[COFF_SECTION_LIMIT] = {
     0x60500020u, /* code, execute, read, 16-byte aligned */
     0x40400040u, /* initialized data, read, 8-byte aligned */
     0xc0500080u, /* zero-filled data, read, write, 16-byte aligned */
     0x40500040u, /* constant globals, read, 16-byte aligned */
+    0xc0500040u, /* .data: initialized data, read, write, 16-byte aligned */
     0x40300040u, /* .xdata: initialized data, read, 4-byte aligned */
     0x40300040u};
-  const Elf64_Rela *relocations[COFF_SECTION_LIMIT] = {ctx->relocations, NULL, NULL, ctx->constant_relocations, NULL, table_relocations};
-  size_t relocation_counts[COFF_SECTION_LIMIT] = {ctx->relocation_count, 0, 0, ctx->constant_relocation_count, 0, (ctx->a64?2:3) * (size_t)frames};
+  const Elf64_Rela *relocations[COFF_SECTION_LIMIT] = {ctx->relocations, NULL, NULL, ctx->constant_relocations, ctx->data_relocations,
+    NULL, table_relocations};
+  size_t relocation_counts[COFF_SECTION_LIMIT] = {ctx->relocation_count, 0, 0, ctx->constant_relocation_count, ctx->data_relocation_count,
+    0, (ctx->a64?2:3) * (size_t)frames};
   /* DWARF relocations name DWARF sections or .text; regroup them per section. */
   Elf64_Rela *debug_relocations = calloc(debug->relocation_count + 1, sizeof(*debug_relocations));
   if (!debug_relocations) { free(symbol_map); free(table_relocations); free(xdata.data); free(pdata.data); return false; }
