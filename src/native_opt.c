@@ -1044,6 +1044,9 @@ static bool inline_admits(const Inline *b, const InlineScope *scope, uint64_t id
     return false;
   const DynIrFunction *f = &b->in->functions[id];
   if (inline_holds_large_value(b->in, f)) return false;
+  /* A function whose body is only #asm keeps its own code when its text
+     may read its parameters from their argument registers (asm_kept). */
+  if (f->asm_kept) return false;
   /* A planned site expands exactly when the plan chose it. */
   if (node) return b->plan[node].chosen && b->plan[node].function == id;
   if (f->foreign || f->generic || f->variadic || f->is_main ||
@@ -1608,7 +1611,8 @@ static bool inline_plan_fits(const Inline *b, uint32_t node) {
   const DynIrExpr *call = &b->in->expressions[x->site];
   if (f->foreign || f->generic || f->variadic || f->is_main || f->local_count > 128 ||
       call->item_count != f->param_count || (uint64_t)f->param_start + f->param_count > b->in->param_count ||
-      f->math_intrinsic != DYN_MATH_INTRINSIC_NONE)
+      f->math_intrinsic != DYN_MATH_INTRINSIC_NONE ||
+      f->asm_kept)
     return false;
   /* A repeating site may be twice the size, like LLVM's bonus for loops,
      when it runs often for its size: a large callee behind a branch, such

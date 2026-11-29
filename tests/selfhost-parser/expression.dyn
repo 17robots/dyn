@@ -40,6 +40,7 @@ const ExpFallibleType: u16 = 37
 const ExpTry: u16 = 38
 const ExpCatch: u16 = 39
 const ExpTake: u16 = 40
+const ExpAsm: u16 = 41
 
 const FlagConst: u16 = 1
 const FlagPublic: u16 = 2
@@ -676,6 +677,49 @@ fn parse_operand(p: *Parser, minimum: i32) u32 {
       kind = ExpLoad
     }
     left = add_node(p, kind, token.start, end, first)
+  } else if token_is(p, "#asm") {
+    lex(p)
+    expect(p, "(")
+    prev_no_struct := p.no_struct_literal
+    p.no_struct_literal = false
+    p.bracket_depth += 1
+    first := None
+    last := None
+    if token_is(p, "{") {
+      // #asm({ "line" "line" }, ...): one string per line, no separators.
+      open := p.token
+      lex(p)
+      lines := None
+      last_line := None
+      for p.token.kind == TokenKind.Text && !p.tree.failed {
+        literal := p.token
+        lex(p)
+        chain(p, &lines, &last_line, add_node(p, ExpString, literal.start, literal.end, None))
+      }
+      if lines == None {
+        fail(p, p.token.start, "#asm({ ... }) holds one string per line")
+        return None
+      }
+      close := p.token.end
+      expect(p, "}")
+      chain(p, &first, &last, add_node(p, ExpArray, open.start, close, lines))
+    } else {
+      literal := p.token
+      if literal.kind != TokenKind.Text {
+        fail(p, literal.start, "#asm takes a string, or { \"line\" \"line\" }, then its operands")
+        return None
+      }
+      lex(p)
+      chain(p, &first, &last, add_node(p, ExpString, literal.start, literal.end, None))
+    }
+    for take(p, ",") && !token_is(p, ")") && !p.tree.failed {
+      chain(p, &first, &last, expression(p, 0))
+    }
+    p.bracket_depth -= 1
+    p.no_struct_literal = prev_no_struct
+    end := p.token.end
+    expect(p, ")")
+    left = add_node(p, ExpAsm, token.start, end, first)
   } else if token_is(p, "#offset") {
     fail(p, token.start, "#offset was removed: index a pointer range with #slice(pointer, count)[i]")
     return None

@@ -636,6 +636,46 @@ static DynExprId compact_expr_node(CompactNode node, const DynSource *s, DynAstP
                                                    : DYN_EXPR_CAST;
     e.integer = compact_type(compact_child(node, 0), s, a);
     e.left = compact_expr(compact_child(node, 1), s, a, errors);
+  } else if (k == EXP_ASM) {
+    e.kind = DYN_EXPR_ASM;
+    e.type = DYN_TYPE_VOID;
+    CompactNode text = compact_first(node);
+    if (compact_kind(text) == EXP_STRING) e.integer = parse_string(compact_span(text), s, a, errors);
+    else {
+      /* { "line" "line" }: one string, the lines joined by newlines. */
+      size_t total = 0;
+      uint32_t first_line = (uint32_t)a->string_count;
+      for (CompactNode line = compact_first(text); !compact_null(line); line = compact_next(line))
+        parse_string(compact_span(line), s, a, errors);
+      uint32_t lines = (uint32_t)a->string_count - first_line;
+      for (uint32_t i = 0; i < lines; ++i) total += a->strings[first_line + i].length + 1;
+      unsigned char *joined = malloc(total ? total : 1);
+      if (!joined || !reserve_string(a)) {
+        free(joined);
+        compact_diagnostic(node, s, errors, "out of memory");
+        return DYN_NO_EXPR;
+      }
+      size_t at = 0;
+      for (uint32_t i = 0; i < lines; ++i) {
+        memcpy(joined + at, a->strings[first_line + i].data, a->strings[first_line + i].length);
+        at += a->strings[first_line + i].length;
+        if (i + 1 < lines) joined[at++] = '\n';
+      }
+      a->strings[a->string_count] = (DynAstString){joined, at};
+      e.integer = a->string_count++;
+    }
+    e.item_start = (uint32_t)a->item_count;
+    e.item_count = compact_count(node) - 1;
+    if (!reserve_items(a, e.item_count)) {
+      compact_diagnostic(node, s, errors, "out of memory");
+      return DYN_NO_EXPR;
+    }
+    a->item_count += e.item_count;
+    uint32_t item_index = 0;
+    for (CompactNode arg = compact_next(text); !compact_null(arg); arg = compact_next(arg)) {
+      DynExprId expression = compact_expr(arg, s, a, errors);
+      a->items[e.item_start + item_index++] = (DynAstItem){.expression = expression, .field_index = UINT32_MAX};
+    }
   } else if (!(k != EXP_SYSCALL)) {
     e.kind = DYN_EXPR_SYSCALL;
     e.type = DYN_TYPE_INFER;
@@ -1090,6 +1130,61 @@ static uint32_t compact_stmt(CompactNode n, const DynSource *s, DynAstProgram *a
     st.kind = DYN_STMT_PANIC;
     if (compact_count(n))
       st.expression = compact_expr(compact_child(n, 0), s, a, errors);
+  } else if (k == EXP_ASM) {
+    /* A bare block: the #asm, then for each operand that is a place an
+       assignment of its value after the #asm. Sema keeps the assignments of
+       the operands the instructions write and empties the rest. */
+    st.kind = DYN_STMT_IF;
+    st.bare_block = true;
+    if (!reserve_expr(a)) {
+      compact_diagnostic(n, s, errors, "out of memory");
+      a->statements[id] = st;
+      return id;
+    }
+    a->expressions[a->expression_count] = (DynAstExpr){.kind = DYN_EXPR_BOOL, .type = DYN_TYPE_BOOL,
+      .boolean = true, .span = st.span, .left = DYN_NO_EXPR, .right = DYN_NO_EXPR};
+    st.expression = (DynExprId)a->expression_count++;
+    uint32_t ids[33];
+    uint32_t count = 0;
+    if (!reserve_stmt(a)) {
+      compact_diagnostic(n, s, errors, "out of memory");
+      a->statements[id] = st;
+      return id;
+    }
+    uint32_t asm_id = (uint32_t)a->statement_count++;
+    DynAstStmt asm_statement = {.kind = DYN_STMT_EXPR, .span = st.span, .target = DYN_NO_EXPR,
+                                .local_id = UINT32_MAX, .loop_depth = loop_depth, .target_loop_id = UINT32_MAX};
+    asm_statement.expression = compact_expr(n, s, a, errors);
+    a->statements[asm_id] = asm_statement;
+    ids[count++] = asm_id;
+    uint32_t operand = 0;
+    for (CompactNode arg = compact_next(compact_first(n)); !compact_null(arg) && count < 33;
+         arg = compact_next(arg), ++operand) {
+      CompactNode target = compact_unwrap(arg);
+      uint16_t kind = compact_kind(target);
+      if (kind != EXP_NAME && kind != EXP_FIELD && kind != EXP_DEREF) continue;
+      if (!reserve_stmt(a) || !reserve_expr(a)) {
+        compact_diagnostic(n, s, errors, "out of memory");
+        break;
+      }
+      uint32_t assign = (uint32_t)a->statement_count++;
+      DynAstStmt out = {.kind = DYN_STMT_ASSIGN, .span = compact_span(target), .target = DYN_NO_EXPR,
+                        .local_id = UINT32_MAX, .loop_depth = loop_depth, .target_loop_id = UINT32_MAX};
+      if (kind == EXP_NAME) out.name = compact_span(target);
+      else out.target = compact_expr(target, s, a, errors);
+      if (!reserve_expr(a)) break;
+      a->expressions[a->expression_count] = (DynAstExpr){.kind = DYN_EXPR_ASM_RESULT, .type = DYN_TYPE_INFER,
+        .integer = operand, .span = compact_span(target), .left = DYN_NO_EXPR, .right = DYN_NO_EXPR};
+      out.expression = (DynExprId)a->expression_count++;
+      a->statements[assign] = out;
+      ids[count++] = assign;
+    }
+    st.body_start = (uint32_t)a->child_count;
+    for (uint32_t i = 0; i < count; ++i) {
+      if (!reserve_child(a)) break;
+      a->children[a->child_count++] = ids[i];
+    }
+    st.body_count = count;
   } else if (!(k != EXP_SYSCALL)) {
     st.kind = DYN_STMT_EXPR;
     st.expression = compact_expr(n, s, a, errors);

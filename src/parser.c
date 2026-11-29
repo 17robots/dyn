@@ -709,6 +709,33 @@ static uint32_t parse(Parser *p, int minimum) {
     p->no_struct_literal = prev_no_struct;
     uint32_t end = p->token.end; expect(p, ")");
     left = node(p, load ? EXP_LOAD : EXP_SYSCALL, token.start, end, first, (Token){0});
+  } else if (is(p, "#asm")) {
+    lex(p); expect(p, "(");
+    bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
+    ++p->bracket_depth;
+    uint32_t first = NONE, last = NONE;
+    if (is(p, "{")) {
+      /* #asm({ "line" "line" }, ...): one string per line, no separators. */
+      Token open = p->token; lex(p);
+      uint32_t lines = NONE, last_line = NONE;
+      while (p->token.kind == STRING && !p->tree->error) {
+        Token literal = p->token; lex(p);
+        append(p, &lines, &last_line, node(p, EXP_STRING, literal.start, literal.end, NONE, (Token){0}));
+      }
+      if (lines == NONE) { fail(p, p->token.start, "#asm({ ... }) holds one string per line"); return NONE; }
+      uint32_t close = p->token.end; expect(p, "}");
+      append(p, &first, &last, node(p, EXP_ARRAY, open.start, close, lines, (Token){0}));
+    } else {
+      Token literal = p->token;
+      if (literal.kind != STRING) { fail(p, literal.start, "#asm takes a string, or { \"line\" \"line\" }, then its operands"); return NONE; }
+      lex(p);
+      append(p, &first, &last, node(p, EXP_STRING, literal.start, literal.end, NONE, (Token){0}));
+    }
+    while (take(p, ",") && !is(p, ")") && !p->tree->error) append(p, &first, &last, expression(p, 0));
+    --p->bracket_depth;
+    p->no_struct_literal = prev_no_struct;
+    uint32_t end = p->token.end; expect(p, ")");
+    left = node(p, EXP_ASM, token.start, end, first, (Token){0});
   } else if (is(p, "#offset")) {
     fail(p, token.start, "#offset was removed: index a pointer range with #slice(pointer, count)[i]");
     return NONE;

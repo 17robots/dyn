@@ -144,6 +144,9 @@ typedef struct {
   bool exported;
   /* A --link object references its symbol: kept, global binding. */
   bool linked;
+  /* The body is only #asm (see DynAstFn): emitted with no prologue, frame
+     or stack check; never inlined when asm_kept. */
+  bool asm_only, asm_ends, asm_kept;
   uint64_t module_owner;
   DynType variadic_type;
   DynMathIntrinsic math_intrinsic;

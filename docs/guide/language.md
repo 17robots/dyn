@@ -614,6 +614,7 @@ collections, and ordinary algorithms belong in libraries.
 - Iteration: `#reverse` and `#step`, valid only in a `for` iterable.
 - Floating-point operations the hardware has: `#sqrt`, `#floor`, `#ceil`, `#trunc`, `#round` and `#fma`.
 - Device registers: `#volatile_load(T, address)` and `#volatile_store(T, address, value)`.
+- Instructions: `#asm`, below.
 - Module directives: `#target` and `#link`, documented with platform and FFI rules.
 
 `#sizeof(T)` and `#alignof(T)` are the short forms of `#typeof(T).size` and `#typeof(T).alignment`.
@@ -634,6 +635,62 @@ pointer: nil or misaligned panics, which costs nothing for a constant address. O
 targets the access is one instruction in place; RISC-V32 and Thumb call a small routine, and there
 an 8-byte access is two 4-byte accesses, low address first. Release builds inline small functions
 built on them, such as `core/embedded/mmio`'s, at every call, a loop condition included.
+
+### Assembly
+
+`#asm("text", operands...)` runs instructions of the build target in place;
+`#asm({ "line" "line" }, operands...)` writes a block one line per string.
+Each `{}` takes the next operand, as in print templates; the number of `{}`
+must equal the number of operands, and a variable used twice is listed
+twice (it gets the same register both times). x86_64 uses Intel syntax.
+
+```dyn
+value: u64 = 0
+#asm("csrr {}, sstatus", value)
+#asm({
+  "1: lr.w {}, ({})"
+  "bne {}, {}, 2f"
+  "sc.w {}, {}, ({})"
+  "bnez {}, 1b"
+  "2:"
+}, old, cell, old, expected, status, desired, cell, status)
+```
+
+Operands are variables, struct fields, constants (an immediate where the
+instruction takes one, such as `#offsetof(Frame, epc)`) and function names
+(for `call {}`); an operand the instructions only read can be any expression,
+one they write must be a variable or a field. The compiler's instruction
+table says which operands are read and written, the registers an instruction
+requires (x86 `in al, dx` takes its value and port there; `cpuid` writes
+eax-edx), what it clobbers, the width (`amoadd.w` needs a 32-bit value) and
+whether it touches memory: the compiler picks the other registers, moves
+values into the required ones, keeps nothing it needs in a register the block
+writes, and treats memory as read and written unless no instruction touches
+it. System instructions count as touching memory (CSRs, `cli`/`sti`,
+`cpsid`, control registers, port I/O, fences, `ecall`), so a critical section
+between two of them keeps its loads and stores inside. Every `#asm` stays where it is written: it is never removed, duplicated,
+or moved across another `#asm`, a volatile access or a call. Functions that
+contain `#asm` inline as usual, so a one-instruction wrapper costs one
+instruction at each call in release builds.
+
+Errors: an unknown instruction, one of another architecture, an operand of
+the wrong width, a `{}` without an operand or an operand without a `{}`, an
+output that is not a place, changing the stack pointer, and a jump to a label
+outside the block (local labels are GNU's `1:`, `1b`, `1f`). There is no
+`#asm` for WebAssembly.
+
+A function whose body is only `#asm` gets no prologue, frame or stack check,
+so trap vectors and entry stubs can be written in Dyn. Its operands are its
+parameters (in their argument registers), constants and function names, and
+it may change the stack pointer; the text may also read the parameters
+from their argument registers by name (`mv sp, a0`). When its last
+instruction ends control flow (`ret`, `sret`, `mret`, `iretq`, `eret`, a
+jump) nothing is added after it; otherwise the compiler appends the return.
+A result of such a function is what the text leaves in the ABI result
+register. It is never inlined when it ends control flow, has a result,
+moves the stack pointer or names a register in its text; one that uses
+only `{}` operands, such as `fn wfi() { #asm("wfi") }`, inlines like any
+function. Debug stack traces skip these frames.
 
 `#target(key: value)` at the top of a file keeps that file only for matching targets. The keys
 are `arch`, `kernel` (`linux`, `darwin`, `windows`, `wasi`, `none`, `browser`), `family` (`unix`

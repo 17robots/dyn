@@ -114,6 +114,9 @@ const char *lsp_builtin_hover(const char *text, size_t line, size_t character) {
                          "(1, 2, 4 or 8 bytes), never removed, merged or reordered."},
       {"#volatile_store", "#volatile_store(T, address: usize, value: T)\nExactly one store of an integer T "
                           "(1, 2, 4 or 8 bytes), never removed, merged or reordered."},
+      {"#asm", "#asm(\"text {}\", operands...) or #asm({ \"line\" \"line\" }, operands...)\nInstructions of the "
+               "build target; each {} takes the next operand. Registers, widths, clobbers and memory effects come "
+               "from the instruction table; never removed or reordered."},
       {"#syscall",
        "#syscall(number, arguments...) -> isize\nPerforms a target system call "
        "with at most six integer or pointer arguments."},

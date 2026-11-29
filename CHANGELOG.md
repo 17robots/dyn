@@ -198,6 +198,25 @@ servers so they pick up the new `dyn`.
   and assembles back to itself. `--emit-asm` now prints these instructions
   (x86_64 in `.intel_syntax noprefix`) instead of `.byte` lines wherever
   the table decodes them exactly.
+- `#asm("text {}", operands...)` and `#asm({ "line" "line" }, operands...)`
+  run instructions in place on x86_64 (Intel syntax), AArch64, RISC-V and
+  Thumb, in debug and release, in both code generators. Each `{}` takes the
+  next operand; the instruction table supplies which operands are read or
+  written, required registers (`in al, dx`), clobbers (`cpuid`), widths and
+  memory effects, and the compiler chooses the remaining registers. Outputs
+  are variables or fields; constants become immediates; function names work
+  with `call {}`. Every `#asm` is volatile and ordered against other `#asm`,
+  volatile accesses and calls, and is a memory barrier only when some
+  instruction touches memory or is a system instruction (CSRs, interrupt
+  masking, control registers, port I/O, fences, traps). Functions with `#asm` inline normally:
+  a wrapper around `csrr` is one instruction where it is called. A function
+  whose body is only `#asm` has no prologue, frame or stack check (trap and
+  boot stubs). Its text may read its parameters from their argument
+  registers; it is never inlined when it does (names a register), ends
+  control flow, has a result or moves the stack pointer. Errors name an unknown instruction, one of another architecture,
+  width mismatches (`amoadd.w needs a 32-bit value; old is u64`), operand
+  count mismatches, non-place outputs, stack pointer changes and jumps out
+  of the block. Not available on WebAssembly.
 
 ## 0.1.0-preview.50
 

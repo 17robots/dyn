@@ -16,6 +16,7 @@
 #include "output.h"
 #include "dwarf.h"
 #include "native_cpu.h"
+#include "asm.h"
 
 /* Per-section and per-object byte bound; buffers grow on demand up to it. */
 #define LIMIT (1024u * 1024u * 1024u)
@@ -127,6 +128,8 @@ typedef struct {
   unsigned initializer_symbol, initializer_flag_symbol, first_global, dll_entry_symbol;
   bool shared;
   unsigned runtime_index[RUNTIME_COUNT], stack_slots, frame_bytes, local_words;
+  /* Tree emitter: the frame words of the last #asm's outputs, or 0. */
+  uint32_t asm_results;
   /* Bare-metal stack checks (RISC-V and Thumb) read the limit from
      dyn_stack_limit, a word the program defines weakly in .data with
      bare_stack_limit as its value (a runtime or kernel may define it
@@ -2136,8 +2139,16 @@ static bool call_value(BackendContext *ctx, const DynIrProgram *ir, const DynIrF
   free(plan);
   return ok;
 }
+static bool tree_asm(BackendContext *ctx, const DynIrProgram *ir, const DynIrFunction *f, const DynIrExpr *e, unsigned depth);
 static bool expression_value(BackendContext *ctx, const DynIrProgram *ir, const DynIrFunction *f,
                              const DynIrExpr *e, unsigned depth) {
+  if (e->kind==DYN_EXPR_ASM) return tree_asm(ctx, ir, f, e, depth);
+  if (e->kind==DYN_EXPR_ASM_RESULT) {
+    if (e->integer>=32 || !ctx->asm_results) return false;
+    isa_load(ctx, R_A, ctx->asm_results+8*(uint32_t)e->integer);
+    normalize(ctx, e->type);
+    return true;
+  }
   if (e->kind==DYN_EXPR_SYSCALL) {
     if (ctx->win64 || ctx->winarm64) return false; /* no Windows system call runtime */
     if (e->item_count>7 || (uint64_t)e->item_start+e->item_count>ir->item_count) return false;
@@ -2610,6 +2621,13 @@ static bool expression_scratch(BackendContext *ctx, const DynIrProgram *ir,DynEx
     uint32_t size,alignment; if (!frame_layout(ir,e->type,&size,&alignment,0)) return false;
     *slots+=(size?size+7:8)/8; if (*slots>MAX_SCRATCH) return false;
     ctx->temporary_offsets[id]=0u-8*(ctx->local_words+*slots);
+  }
+  if (e->kind==DYN_EXPR_ASM) {
+    /* One word per operand: the outputs wait there for their assignments. */
+    *slots+=e->item_count?e->item_count:1; if (*slots>MAX_SCRATCH) return false;
+    ctx->temporary_offsets[id]=0u-8*(ctx->local_words+*slots);
+    for (uint32_t i=0;i<e->item_count;++i)
+      if (!expression_scratch(ctx,ir,ir->items[e->item_start+i].expression,depth+1,slots)) return false;
   }
   if (e->kind==DYN_EXPR_CONVERT && e->type==DYN_TYPE_ANY) {
     uint32_t size,a; if (e->left>=ir->expression_count || !frame_layout(ir,ir->expressions[e->left].type,&size,&a,0)) return false;
@@ -3176,6 +3194,281 @@ static bool emit_defers(BackendContext *ctx, const DynIrProgram *ir, const DynIr
 #include "allocation.inc"
 #include "ssa.inc"
 
+/* #asm in the tree emitter: each read operand is evaluated and pushed,
+   then popped into the register it was given (the caller-saved working
+   registers, or the instruction's fixed one); callee-saved registers the
+   text writes are saved around it; outputs go to the #asm's frame words
+   for the assignments after it. */
+static int tree_register(const BackendContext *ctx, unsigned r) {
+  if (ctx->t32) return t32_lo[r];
+  if (ctx->rv32) return r32_lo[r];
+  if (ctx->rv64) return rv_reg[r];
+  if (ctx->a64) return a64_reg[r];
+  return x86_code[r] | x86_extended[r] << 3;
+}
+static uint64_t asm_callee_saved(const BackendContext *ctx) {
+  /* The Thumb and RISC-V32 tree prologues save r4-r11 and s1-s11 already. */
+  if (ctx->t32 || ctx->rv32) return 0;
+  if (ctx->rv64) return UINT64_C(0x0ffc0200); /* s1-s11 */
+  if (ctx->a64) return UINT64_C(0x1ff80000); /* x19-x28 */
+  if (ctx->win64) return UINT64_C(1) << 3 | UINT64_C(1) << 6 | UINT64_C(1) << 7 | UINT64_C(0xf000);
+  return UINT64_C(1) << 3 | UINT64_C(0xf000); /* rbx, r12-r15 */
+}
+/* Saves or restores one register with the assembler's own text. */
+static bool asm_save(BackendContext *ctx, int reg, bool restore) {
+  uint8_t arch = asm_target_arch(ctx);
+  const char *name = asm_register_name((AsmArch)arch, reg, ctx->rv32 || ctx->t32 ? 32 : 64);
+  if (!name) return false;
+  char line[64];
+  if (ctx->t32) snprintf(line, sizeof(line), restore ? "pop {%s}" : "push {%s}", name);
+  else if (ctx->rv32) snprintf(line, sizeof(line), restore ? "lw %s, 0(sp) ; addi sp, sp, 16" : "addi sp, sp, -16 ; sw %s, 0(sp)", name);
+  else if (ctx->rv64) snprintf(line, sizeof(line), restore ? "ld %s, 0(sp) ; addi sp, sp, 16" : "addi sp, sp, -16 ; sd %s, 0(sp)", name);
+  else if (ctx->a64) snprintf(line, sizeof(line), restore ? "ldr %s, [sp], #16" : "str %s, [sp, #-16]!", name);
+  else snprintf(line, sizeof(line), restore ? "pop %s" : "push %s", name);
+  const char *lines[1] = {line};
+  AsmBlock block;
+  AsmOutput out = {0};
+  char error[128];
+  bool ok = asm_parse((AsmArch)arch, lines, NULL, 1, NULL, 0, &block) && asm_encode(&block, NULL, &out, error, sizeof(error));
+  for (size_t i = 0; ok && i < out.count; ++i) byte(ctx, out.bytes[i]);
+  asm_block_free(&block);
+  asm_output_free(&out);
+  return ok;
+}
+static bool tree_asm(BackendContext *ctx, const DynIrProgram *ir, const DynIrFunction *f, const DynIrExpr *e, unsigned depth) {
+  if (e->item_count > 32 || (uint64_t)e->item_start + e->item_count > ir->item_count) return false;
+  DynExprId id = (DynExprId)(e - ir->expressions);
+  uint32_t base = ctx->temporary_offsets[id];
+  if (!base) return false;
+  AsmHoleInfo infos[32];
+  AsmHoleValue values[32];
+  uint32_t symbols[32];
+  asm_operands(ctx, ir, e, infos, symbols, values);
+  const char *lines[256];
+  size_t lengths[256];
+  size_t line_count = asm_lines(&ir->strings[e->integer], lines, lengths, 256);
+  AsmBlock block;
+  if (!asm_parse((AsmArch)asm_target_arch(ctx), lines, lengths, line_count, infos, e->item_count, &block)) {
+    backend_report(ctx, "#asm cannot be encoded here: %s\n", block.error);
+    asm_block_free(&block);
+    return false;
+  }
+  uint64_t written;
+  uint64_t taken = asm_named_registers(&block, &written);
+  for (uint32_t i = 0; i < e->item_count; ++i)
+    if (block.holes[i].fixed >= 0) taken |= UINT64_C(1) << block.holes[i].fixed;
+  unsigned pool_count = 8;
+  static const unsigned char t32_pool[] = {R_A, R_D, R_C, R_SI, R_DI, R_8, R_10, R_11};
+  int abstract[32];
+  for (uint32_t i = 0; i < e->item_count; ++i) {
+    abstract[i] = -1;
+    if (block.holes[i].as != ASM_OPERAND_REG) continue;
+    if (block.holes[i].fixed >= 0) {
+      for (unsigned r = 0; r < 8 && abstract[i] < 0; ++r)
+        if (tree_register(ctx, r) == block.holes[i].fixed) abstract[i] = (int)r;
+      if (abstract[i] < 0) { asm_block_free(&block); return false; }
+      continue;
+    }
+    const DynIrExpr *x = &ir->expressions[ir->items[e->item_start + i].expression];
+    for (uint32_t j = 0; j < i && abstract[i] < 0; ++j) {
+      const DynIrExpr *y = &ir->expressions[ir->items[e->item_start + j].expression];
+      if (abstract[j] >= 0 && block.holes[j].fixed < 0 && x->kind == DYN_EXPR_NAME && y->kind == DYN_EXPR_NAME &&
+          x->integer == y->integer)
+        abstract[i] = abstract[j];
+    }
+    for (unsigned k = 0; k < pool_count && abstract[i] < 0; ++k) {
+      unsigned r = ctx->t32 ? t32_pool[k] : k;
+      int hw = tree_register(ctx, r);
+      if (!(taken >> hw & 1)) {
+        abstract[i] = (int)r;
+        taken |= UINT64_C(1) << hw;
+      }
+    }
+    if (abstract[i] < 0) {
+      backend_report(ctx, "#asm has more register operands than free registers\n");
+      asm_block_free(&block);
+      return false;
+    }
+  }
+  /* Inputs: evaluate and push in order, pop in reverse. */
+  uint32_t pushed[32], push_count = 0;
+  for (uint32_t i = 0; i < e->item_count; ++i) {
+    if (abstract[i] < 0 || !(block.holes[i].access & ASM_ACCESS_READ) || infos[i].kind == ASM_HOLE_CONSTANT) continue;
+    const DynIrExpr *x = &ir->expressions[ir->items[e->item_start + i].expression];
+    bool overwritten = false, repeated = false;
+    for (uint32_t j = 0; j < i; ++j) {
+      const DynIrExpr *y = &ir->expressions[ir->items[e->item_start + j].expression];
+      bool same = x->kind == DYN_EXPR_NAME && y->kind == DYN_EXPR_NAME && x->integer == y->integer;
+      if (same && block.holes[j].access == ASM_ACCESS_WRITE) overwritten = true;
+      if (same && abstract[j] == abstract[i] && (block.holes[j].access & ASM_ACCESS_READ)) repeated = true;
+    }
+    if (overwritten || repeated) continue;
+    if (!expression(ctx, ir, f, ir->items[e->item_start + i].expression, depth + 1)) { asm_block_free(&block); return false; }
+    isa_push(ctx, R_A);
+    pushed[push_count++] = i;
+  }
+  for (uint32_t k = push_count; k-- > 0;) isa_pop(ctx, (Reg)abstract[pushed[k]]);
+  for (uint32_t i = 0; i < e->item_count; ++i) {
+    if (abstract[i] >= 0) {
+      values[i].as = ASM_OPERAND_REG;
+      values[i].reg = (int16_t)tree_register(ctx, (unsigned)abstract[i]);
+      if (infos[i].kind == ASM_HOLE_CONSTANT && (block.holes[i].access & ASM_ACCESS_READ))
+        isa_immediate(ctx, (Reg)abstract[i], (uint64_t)values[i].imm);
+    } else if (infos[i].kind == ASM_HOLE_CONSTANT) values[i].as = ASM_OPERAND_IMM;
+  }
+  if (block.has_call && ctx->holding) { asm_block_free(&block); return false; }
+  uint64_t saved = written & asm_callee_saved(ctx);
+  for (int r = 0; r < 32; ++r) if (saved >> r & 1 && !asm_save(ctx, r, false)) { asm_block_free(&block); return false; }
+  bool ok = asm_place(ctx, ir, id, infos, values, symbols);
+  for (int r = 32; r-- > 0;) if (ok && saved >> r & 1 && !asm_save(ctx, r, true)) ok = false;
+  for (uint32_t i = 0; ok && i < e->item_count; ++i)
+    if (abstract[i] >= 0 && (block.holes[i].access & ASM_ACCESS_WRITE)) isa_store(ctx, (Reg)abstract[i], base + 8 * i);
+  ctx->asm_results = base;
+  asm_block_free(&block);
+  return ok && !ctx->text.failed;
+}
+/* The register a function's parameter arrives in, or -1 past them. */
+static int asm_parameter_register(const BackendContext *ctx, uint32_t index) {
+  static const unsigned char sysv[] = {7, 6, 2, 1, 8, 9}, win64[] = {1, 2, 8, 9};
+  if (ctx->t32) return index < 4 ? (int)index : -1;
+  if (ctx->rv32 || ctx->rv64) return index < 8 ? 10 + (int)index : -1;
+  if (ctx->a64) return index < 8 ? (int)index : -1;
+  if (ctx->win64) return index < 4 ? win64[index] : -1;
+  return index < 6 ? sysv[index] : -1;
+}
+/* reg <- other with the assembler's own text. */
+static bool asm_move(BackendContext *ctx, int to, int from, bool immediate, int64_t value) {
+  uint8_t arch = asm_target_arch(ctx);
+  const char *dst = asm_register_name((AsmArch)arch, to, ctx->rv32 || ctx->t32 ? 32 : 64);
+  const char *src = immediate ? NULL : asm_register_name((AsmArch)arch, from, ctx->rv32 || ctx->t32 ? 32 : 64);
+  if (!dst || (!immediate && !src)) return false;
+  char line[96];
+  if (immediate) {
+    if (ctx->t32) snprintf(line, sizeof(line), "movw %s, #%lld ; movt %s, #%lld", dst, (long long)(value & 0xffff), dst,
+                           (long long)((value >> 16) & 0xffff));
+    else if (ctx->a64) snprintf(line, sizeof(line), "movz %s, #%lld ; movk %s, #%lld, lsl #16 ; movk %s, #%lld, lsl #32 ; movk %s, #%lld, lsl #48",
+                                dst, (long long)(value & 0xffff), dst, (long long)((value >> 16) & 0xffff), dst,
+                                (long long)((value >> 32) & 0xffff), dst, (long long)(((uint64_t)value >> 48) & 0xffff));
+    else if (ctx->rv32 || ctx->rv64) snprintf(line, sizeof(line), "li %s, %lld", dst, (long long)value);
+    else snprintf(line, sizeof(line), value >= INT32_MIN && value <= INT32_MAX ? "mov %s, %lld" : "movabs %s, %lld", dst,
+                  (long long)value);
+  } else if (ctx->t32 || ctx->a64 || !(ctx->rv32 || ctx->rv64)) snprintf(line, sizeof(line), "mov %s, %s", dst, src);
+  else snprintf(line, sizeof(line), "mv %s, %s", dst, src);
+  const char *lines[1] = {line};
+  AsmBlock block;
+  AsmOutput out = {0};
+  char error[128];
+  bool ok = asm_parse((AsmArch)arch, lines, NULL, 1, NULL, 0, &block) && asm_encode(&block, NULL, &out, error, sizeof(error));
+  for (size_t i = 0; ok && i < out.count; ++i) byte(ctx, out.bytes[i]);
+  asm_block_free(&block);
+  asm_output_free(&out);
+  return ok;
+}
+/* A function whose body is only #asm: the blocks with parameters in their
+   ABI registers (moved first into the registers an instruction requires),
+   then the return unless the last block ends control flow. No prologue,
+   frame, stack check or trace rows. */
+static bool asm_only_function(BackendContext *ctx, const DynIrProgram *ir, const DynIrFunction *f) {
+  for (uint32_t i = 0; i < f->body_count; ++i) {
+    const DynIrStmt *st = &ir->statements[ir->children[f->body_start + i]];
+    /* Each #asm, as sema left it in its block or on its own. */
+    const DynIrStmt *first = st;
+    if (st->kind == DYN_STMT_IF) {
+      if (!st->body_count) continue;
+      first = &ir->statements[ir->children[st->body_start]];
+    }
+    if (first->kind != DYN_STMT_EXPR || first->expression >= ir->expression_count) return false;
+    const DynIrExpr *e = &ir->expressions[first->expression];
+    if (e->kind != DYN_EXPR_ASM || e->item_count > 32) return false;
+    AsmHoleInfo infos[32];
+    AsmHoleValue values[32];
+    uint32_t symbols[32];
+    asm_operands(ctx, ir, e, infos, symbols, values);
+    const char *lines[256];
+    size_t lengths[256];
+    size_t line_count = asm_lines(&ir->strings[e->integer], lines, lengths, 256);
+    AsmBlock block;
+    if (!asm_parse((AsmArch)asm_target_arch(ctx), lines, lengths, line_count, infos, e->item_count, &block)) {
+      backend_report(ctx, "#asm cannot be encoded here: %s\n", block.error);
+      asm_block_free(&block);
+      return false;
+    }
+    uint64_t written;
+    uint64_t taken = asm_named_registers(&block, &written);
+    int from[32], to[32];
+    for (uint32_t k = 0; k < e->item_count; ++k) {
+      from[k] = to[k] = -1;
+      const DynIrExpr *x = &ir->expressions[ir->items[e->item_start + k].expression];
+      if (infos[k].kind == ASM_HOLE_FUNCTION) continue;
+      if (infos[k].kind == ASM_HOLE_CONSTANT && block.holes[k].as != ASM_OPERAND_REG) {
+        values[k].as = ASM_OPERAND_IMM;
+        continue;
+      }
+      if (infos[k].kind != ASM_HOLE_CONSTANT)
+        for (uint32_t p = 0; p < f->param_count && x->kind == DYN_EXPR_NAME; ++p)
+          if (ir->params[f->param_start + p].local_id == x->integer) from[k] = asm_parameter_register(ctx, p);
+      if (infos[k].kind != ASM_HOLE_CONSTANT && from[k] < 0) {
+        backend_report(ctx, "#asm in %s: a parameter beyond the argument registers\n", f->symbol);
+        asm_block_free(&block);
+        return false;
+      }
+      to[k] = block.holes[k].fixed >= 0 ? block.holes[k].fixed : from[k];
+      if (to[k] >= 0) taken |= UINT64_C(1) << to[k];
+    }
+    /* A constant in a register position: any register nothing else uses. */
+    for (uint32_t k = 0; k < e->item_count; ++k) {
+      if (infos[k].kind != ASM_HOLE_CONSTANT || block.holes[k].as != ASM_OPERAND_REG || to[k] >= 0) continue;
+      for (int r = 0; r < 16 && to[k] < 0; ++r) {
+        bool parameter = false;
+        for (uint32_t p = 0; p < f->param_count; ++p) if (asm_parameter_register(ctx, p) == r) parameter = true;
+        if (!(taken >> r & 1) && !parameter && (asm_callee_saved(ctx) >> r & 1) == 0 && r != asm_stack_pointer((AsmArch)asm_target_arch(ctx)) &&
+            !(ctx->rv64 || ctx->rv32 ? r < 5 : ctx->a64 ? r >= 29 : r == 5))
+          to[k] = r;
+      }
+      if (to[k] < 0) { asm_block_free(&block); return false; }
+      taken |= UINT64_C(1) << to[k];
+    }
+    /* Parameters into the registers instructions require: a parallel move. */
+    bool done[32] = {false};
+    for (unsigned round = 0; round < 64; ++round) {
+      bool progress = false, pending = false;
+      for (uint32_t k = 0; k < e->item_count; ++k) {
+        if (done[k] || from[k] < 0 || from[k] == to[k]) continue;
+        pending = true;
+        bool blocked = false;
+        for (uint32_t j = 0; j < e->item_count; ++j)
+          if (j != k && !done[j] && from[j] == to[k] && from[j] != to[j]) blocked = true;
+        if (blocked) continue;
+        if (!asm_move(ctx, to[k], from[k], false, 0)) { asm_block_free(&block); return false; }
+        done[k] = progress = true;
+      }
+      if (!pending) break;
+      if (!progress) {
+        backend_report(ctx, "#asm in %s: its parameters' registers would have to swap\n", f->symbol);
+        asm_block_free(&block);
+        return false;
+      }
+    }
+    for (uint32_t k = 0; k < e->item_count; ++k) {
+      if (to[k] < 0) continue;
+      if (infos[k].kind == ASM_HOLE_CONSTANT && !asm_move(ctx, to[k], 0, true, infos[k].value)) {
+        asm_block_free(&block);
+        return false;
+      }
+      values[k].as = ASM_OPERAND_REG;
+      values[k].reg = (int16_t)to[k];
+    }
+    asm_block_free(&block);
+    if (!asm_place(ctx, ir, first->expression, infos, values, symbols)) return false;
+  }
+  if (!f->asm_ends) {
+    if (ctx->t32) { byte(ctx, 0x70); byte(ctx, 0x47); } /* bx lr */
+    else if (ctx->rv32 || ctx->rv64) word(ctx, 0x00008067); /* ret */
+    else if (ctx->a64) a64_word(ctx, 0xd65f03c0); /* ret */
+    else byte(ctx, 0xc3); /* ret */
+  }
+  return !ctx->text.failed;
+}
 static bool function(BackendContext *ctx, const DynSource *source, const DynIrProgram *ir, const DynIrFunction *f, const DynLocationIndex *locations) {
   if (f->generic ||
       !abi_supported(ir,f->return_type) || f->param_count > 512)
@@ -3187,6 +3480,7 @@ static bool function(BackendContext *ctx, const DynSource *source, const DynIrPr
   for (uint32_t i = 0; i < f->param_count; ++i)
     if (!abi_supported(ir,ir->params[f->param_start + i].type)) return false;
   if (f->foreign) return true;
+  if (f->asm_only) return asm_only_function(ctx, ir, f);
   if (f->variadic && (!dyn_type_is_slice(f->variadic_type) || !abi_supported(ir,f->variadic_type))) return false;
   if (f->local_count > MAX_LOCALS || (uint64_t)f->local_start + f->local_count > ir->local_count) return false;
   /* emit_object already set active_ir; SSA workers read it concurrently. */
@@ -4044,7 +4338,8 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     /* Keep recursive entries stable across changes to preceding functions.
        Padding belongs outside the function's symbol and debug ranges. */
     size_t length = strlen(name) + 1 + (ctx->function_suffixed[i] ? 4 : 0), begin = ctx->text.n;
-    if (ctx->dwarf && !f->foreign) {
+    /* An asm-only function has no frame for DWARF to describe. */
+    if (ctx->dwarf && !f->foreign && !f->asm_only) {
       const char *file; unsigned line,column;
       dyn_location_get(&locations,source,f->source_offset,&file,&line,&column);
       if (!backend_dwarf_begin(ctx->dwarf,begin,name,file,line,column)) goto done;
@@ -4060,7 +4355,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     }
     if (ctx->trace_table && !f->foreign && ctx->text.n > begin &&
         !trace_function(ctx, f, source, &locations, (uint32_t)begin, ctx->function_symbols[i])) goto done;
-    if (ctx->dwarf && !f->foreign &&
+    if (ctx->dwarf && !f->foreign && !f->asm_only &&
         (!dwarf_variables(ctx, ir, f) || !backend_dwarf_end(ctx->dwarf,ctx->text.n))) goto done;
     symbols[ctx->function_symbols[i]] = (Elf64_Sym){.st_name = (Elf64_Word)names,
       .st_info = ELF64_ST_INFO(f->foreign||f->is_public||f->is_main||f->exported||f->linked?STB_GLOBAL:STB_LOCAL, STT_FUNC), .st_shndx = f->foreign ? SHN_UNDEF : 1,

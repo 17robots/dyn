@@ -452,6 +452,9 @@ its own script, or pass `--linker-script`. What the compiler guarantees:
   equivalent. Generated x86_64 code uses only PC-relative and GOT
   relocations, so it links at `0xffffffff80000000` without a code model
   option, and has no stack probes.
+- **Instructions.** `#asm` (see the language guide) runs any instruction of
+  the target with operands the compiler places, and a function whose body is
+  only `#asm` has no prologue, for trap entry and boot stubs.
 - **Device registers and the FPU.** `core/embedded/mmio` and
   `#volatile_load`/`#volatile_store` (above) for devices, `--no-float`
   (below) to keep the FPU off, and `core/embedded/stack` to move the

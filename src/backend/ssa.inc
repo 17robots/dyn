@@ -81,6 +81,11 @@ typedef enum {
      a address, b operand (compare-exchange: desired), c expected. Orders like
      a call; on x86-64 compare-exchange clobbers rax. */
   SO_ATOMIC,
+  /* #asm: list the input values, in registers the builder chose (Ssa.asm
+     aux); every output is an SO_ASM_OUT right after it (a the SO_ASM, aux
+     the output's register), all written by SO_ASM's emission. Ordered like a
+     call; a memory barrier unless no instruction touches memory. */
+  SO_ASM, SO_ASM_OUT,
   SO_COUNT
 } SsaOp;
 enum { SC_NONE, SC_INT, SC_F64, SC_F32 };
@@ -183,6 +188,26 @@ typedef struct {
   const DynIrStmt *scalar_loop; /* versioned loop now lowering its scalar path */
   bool calls;
   uint32_t check_origin;
+  /* #asm blocks of this function (SO_ASM aux), and the output value of each
+     operand of the last one (DYN_EXPR_ASM_RESULT). */
+  struct SsaAsm {
+    DynExprId expression;
+    AsmHoleInfo infos[32];
+    AsmHoleValue values[32];
+    uint32_t symbols[32];       /* function symbol of a FUNCTION operand */
+    uint8_t input_reg[32];      /* register of list item i */
+    uint64_t clobbers;          /* registers it writes or claims */
+    bool memory;                /* some instruction reads or writes memory */
+    /* For choosing registers again once the function is simplified
+       (ssa_asm_assign): the hole whose register each hole shares (itself,
+       or -1 for a fixed register or no register), its input list item, the
+       registers no operand may take and those the text itself writes. */
+    int8_t leader[32], input[32];
+    uint64_t taken, written;
+    bool call;
+  } *asm_blocks;
+  uint32_t asm_count, asm_capacity;
+  int32_t asm_results[32];
   uint32_t pos;         /* see SsaValue.pos */
   /* Debug information: where each local is visible, as 1 + source bytes
      [scope_low, scope_high]; 0 when it is visible in the whole function. */
@@ -392,7 +417,7 @@ static int32_t ssa_value(Ssa *s, uint32_t block, SsaOp op, uint8_t cls, int32_t 
   v->effect = op == SO_CHECK || op == SO_CHECK_SHL || op == SO_ADDO || op == SO_SUBO || op == SO_MULO ||
               op == SO_LOAD || op == SO_STORE || op == SO_CALL || op == SO_COPYMEM || op == SO_ZEROMEM || op == SO_FILLMEM || op == SO_BYTE_COUNT || op == SO_SUM || op == SO_AXPY || op == SO_COPYN || op == SO_VLOOP ||
               op == SO_PANIC || op == SO_DIV || op == SO_REM || op == SO_RESULT || op == SO_PARAM || op == SO_VECTOR || op == SO_TRAP ||
-              op == SO_VLOAD || op == SO_VSTORE || op == SO_FENCE || op == SO_ATOMIC;
+              op == SO_VLOAD || op == SO_VSTORE || op == SO_FENCE || op == SO_ATOMIC || op == SO_ASM || op == SO_ASM_OUT;
   return (int32_t)s->value_count++;
 }
 /* Appends a value to the current block. */
@@ -894,6 +919,261 @@ static int32_t ssa_unary(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned d
   ssa_check(s, n, t, CC_E, GUARD_OVERFLOW);
   return n;
 }
+static uint8_t asm_target_arch(const BackendContext *ctx);
+static uint64_t ssa_caller_saved(const BackendContext *ctx);
+static int ssa_location_register(const BackendContext *ctx, int location);
+static size_t asm_lines(const DynIrString *text, const char **lines, size_t *lengths, size_t capacity);
+/* #asm in a function the SSA path lowers: classify each operand as the
+   front end did (a function, a constant or a value), parse the block, give
+   each register operand a register (its fixed one, else the next free one
+   of the caller-saved pool) and emit SO_ASM and its outputs. */
+static bool asm_constant(const DynIrProgram *ir, const DynIrExpr *e, int64_t *value, unsigned depth) {
+  if (depth > 8) return false;
+  if ((e->kind == DYN_EXPR_INT || e->kind == DYN_EXPR_CHAR || e->kind == DYN_EXPR_BOOL) &&
+      (integer_type(e->type) || e->type == DYN_TYPE_BOOL)) {
+    *value = e->kind == DYN_EXPR_BOOL ? e->boolean : (int64_t)e->integer;
+    return true;
+  }
+  if (e->kind == DYN_EXPR_GLOBAL && e->integer < ir->global_count) {
+    const DynIrGlobal *g = &ir->globals[e->integer];
+    return g->is_const && !g->foreign && g->initializer < ir->expression_count &&
+           asm_constant(ir, &ir->expressions[g->initializer], value, depth + 1);
+  }
+  if ((e->kind == DYN_EXPR_CONVERT || e->kind == DYN_EXPR_CAST) && integer_type(e->type) && e->left < ir->expression_count)
+    return asm_constant(ir, &ir->expressions[e->left], value, depth + 1);
+  if (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_NEG && e->left < ir->expression_count &&
+      asm_constant(ir, &ir->expressions[e->left], value, depth + 1)) {
+    *value = (int64_t)(0 - (uint64_t)*value);
+    return true;
+  }
+  uint64_t bits;
+  if (e->kind == DYN_EXPR_BINARY && integer_type(e->type) && fold_integer(ir, e, &bits, 0)) {
+    *value = (int64_t)bits;
+    return true;
+  }
+  return false;
+}
+static unsigned asm_value_width(DynType t) {
+  if (t == DYN_TYPE_BOOL) return 8;
+  if (integer_type(t)) return integer_bits(t);
+  if (dyn_type_is_pointer(t) || t == DYN_TYPE_RAWPTR || dyn_type_is_function(t)) return backend_pointer_bits;
+  return 0;
+}
+static void asm_operands(BackendContext *ctx, const DynIrProgram *ir, const DynIrExpr *e, AsmHoleInfo *infos,
+                         uint32_t *symbols, AsmHoleValue *values) {
+  for (uint32_t i = 0; i < e->item_count; ++i) {
+    const DynIrExpr *x = &ir->expressions[ir->items[e->item_start + i].expression];
+    memset(&infos[i], 0, sizeof(infos[i]));
+    memset(&values[i], 0, sizeof(values[i]));
+    symbols[i] = 0;
+    int64_t value;
+    if (x->kind == DYN_EXPR_FUNCTION && x->integer < ir->function_count) {
+      infos[i].kind = ASM_HOLE_FUNCTION;
+      values[i].as = ASM_OPERAND_SYMBOL;
+      values[i].symbol = ir->functions[x->integer].symbol;
+      symbols[i] = ctx->function_symbols[x->integer];
+    } else if (asm_constant(ir, x, &value, 0)) {
+      infos[i].kind = ASM_HOLE_CONSTANT;
+      infos[i].value = value;
+      infos[i].width = (uint8_t)asm_value_width(x->type);
+      values[i].imm = value;
+    } else {
+      infos[i].kind = ASM_HOLE_VALUE;
+      infos[i].width = (uint8_t)asm_value_width(x->type);
+      infos[i].assignable = true;
+    }
+  }
+}
+/* Registers an #asm operand may take, in order: caller-saved and allocatable. */
+static size_t asm_pool(const BackendContext *ctx, uint8_t *pool) {
+  static const uint8_t x86[] = {X_RAX, X_RCX, X_RDX, X_RSI, X_RDI, X_R8, X_R9};
+  static const uint8_t win64[] = {X_RAX, X_RCX, X_RDX, X_R8, X_R9};
+  static const uint8_t a64[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13};
+  static const uint8_t rv[] = {10, 11, 12, 13, 14, 15, 16, 17};
+  const uint8_t *from = ctx->a64 ? a64 : ctx->rv64 ? rv : ctx->win64 ? win64 : x86;
+  size_t n = ctx->a64 ? sizeof(a64) : ctx->rv64 ? sizeof(rv) : ctx->win64 ? sizeof(win64) : sizeof(x86);
+  memcpy(pool, from, n);
+  return n;
+}
+/* Registers the block names in its text or uses implicitly: an operand
+   never gets one. written receives those it writes. */
+static uint64_t asm_named_registers(const AsmBlock *block, uint64_t *written) {
+  uint64_t named = 0;
+  *written = block->writes;
+  for (size_t i = 0; i < block->count; ++i) {
+    const AsmInstruction *in = &block->instructions[i];
+    if (!in->entry) continue;
+    for (size_t k = 0; k < in->count; ++k) {
+      const AsmOperand *op = &in->operands[k];
+      if (op->kind == ASM_OPERAND_REG && op->cls == ASM_CLASS_GPR && op->reg >= 0 && op->reg < 32) {
+        named |= UINT64_C(1) << op->reg;
+        char access = in->entry->access[k];
+        if (access == 'w' || access == 'x') *written |= UINT64_C(1) << op->reg;
+      }
+      if (op->kind == ASM_OPERAND_MEM) {
+        if (op->reg >= 0 && op->reg < 32) named |= UINT64_C(1) << op->reg;
+        if (op->index >= 0 && op->index < 32) named |= UINT64_C(1) << op->index;
+      }
+    }
+  }
+  return named | block->reads | block->writes;
+}
+static int32_t ssa_asm(Ssa *s, const DynIrExpr *e, unsigned depth) {
+  BackendContext *ctx = s->ctx;
+  const DynIrProgram *ir = s->ir;
+  if (e->item_count > 32 || (uint64_t)e->item_start + e->item_count > ir->item_count) { SSA_GIVE_UP(s); return 0; }
+  s->asm_blocks = ssa_grow(s, s->asm_blocks, &s->asm_capacity, s->asm_count + 1, sizeof(*s->asm_blocks));
+  if (s->failed) return 0;
+  uint32_t index = s->asm_count++;
+  struct SsaAsm *info = &s->asm_blocks[index];
+  memset(info, 0, sizeof(*info));
+  info->expression = (DynExprId)(e - ir->expressions);
+  asm_operands(ctx, ir, e, info->infos, info->symbols, info->values);
+  const char *lines[256];
+  size_t lengths[256];
+  size_t line_count = asm_lines(&ir->strings[e->integer], lines, lengths, 256);
+  AsmBlock block;
+  if (!asm_parse(asm_target_arch(ctx), lines, lengths, line_count, info->infos, e->item_count, &block)) {
+    asm_block_free(&block);
+    SSA_GIVE_UP(s);
+    return 0;
+  }
+  uint64_t written;
+  uint64_t taken = asm_named_registers(&block, &written);
+  /* Never the stack, frame or link registers (or gp/tp on RISC-V). */
+  taken |= ctx->rv64 ? (UINT64_C(1) << 0 | UINT64_C(1) << 1 | UINT64_C(1) << 2 | UINT64_C(1) << 3 | UINT64_C(1) << 4 |
+                        UINT64_C(1) << 8)
+           : ctx->a64 ? (UINT64_C(1) << 29 | UINT64_C(1) << 30 | UINT64_C(1) << 31)
+                      : (UINT64_C(1) << X_RSP | UINT64_C(1) << X_RBP);
+  for (uint32_t i = 0; i < e->item_count; ++i)
+    if (block.holes[i].fixed >= 0) taken |= UINT64_C(1) << block.holes[i].fixed;
+  uint64_t taken0 = taken;
+  uint8_t pool[16];
+  size_t pool_count = asm_pool(ctx, pool), next = 0;
+  int16_t reg[32];
+  /* Read operands are evaluated first, so a parameter can keep the register
+     it arrives in. */
+  int32_t read_value[32];
+  for (uint32_t i = 0; i < e->item_count; ++i) {
+    read_value[i] = -1;
+    if (block.holes[i].as != ASM_OPERAND_REG || !(block.holes[i].access & ASM_ACCESS_READ)) continue;
+    /* A variable an earlier operand only writes is read after that write:
+       its old value is not an input. */
+    const DynIrExpr *x = &ir->expressions[ir->items[e->item_start + i].expression];
+    bool overwritten = false;
+    for (uint32_t j = 0; j < i && !overwritten; ++j) {
+      const DynIrExpr *y = &ir->expressions[ir->items[e->item_start + j].expression];
+      overwritten = x->kind == DYN_EXPR_NAME && y->kind == DYN_EXPR_NAME && x->integer == y->integer &&
+                    block.holes[j].access == ASM_ACCESS_WRITE;
+    }
+    if (overwritten) continue;
+    read_value[i] = info->infos[i].kind == ASM_HOLE_CONSTANT
+        ? ssa_const(s, (uint64_t)info->values[i].imm, SC_INT)
+        : ssa_expr(s, ir->items[e->item_start + i].expression, NULL, depth + 1);
+    if (s->failed || s->unsupported) { asm_block_free(&block); return 0; }
+  }
+  for (uint32_t i = 0; i < e->item_count; ++i) reg[i] = -1;
+  for (uint32_t i = 0; i < e->item_count; ++i) {
+    if (block.holes[i].as != ASM_OPERAND_REG || block.holes[i].fixed >= 0 || read_value[i] < 0) continue;
+    const SsaValue *p = &s->values[read_value[i]];
+    if (p->op != SO_PARAM) continue;
+    int arrives = ssa_location_register(ctx, (int)p->aux);
+    for (size_t k = 0; k < pool_count && reg[i] < 0; ++k)
+      if (pool[k] == arrives && !(taken >> arrives & 1)) {
+        reg[i] = (int16_t)arrives;
+        taken |= UINT64_C(1) << arrives;
+      }
+  }
+  /* Read operands take pool registers before write-only ones. */
+  for (unsigned pass = 0; pass < 2; ++pass)
+  for (uint32_t i = 0; i < e->item_count; ++i) {
+    if (reg[i] >= 0 || block.holes[i].as != ASM_OPERAND_REG) continue;
+    if (pass == 0 && !(block.holes[i].access & ASM_ACCESS_READ)) continue;
+    if (block.holes[i].fixed >= 0) { reg[i] = block.holes[i].fixed; continue; }
+    /* The same variable listed twice shares one register. */
+    const DynIrExpr *x = &ir->expressions[ir->items[e->item_start + i].expression];
+    for (uint32_t j = 0; j < e->item_count && reg[i] < 0; ++j) {
+      const DynIrExpr *y = &ir->expressions[ir->items[e->item_start + j].expression];
+      if (reg[j] >= 0 && block.holes[j].fixed < 0 && x->kind == DYN_EXPR_NAME && y->kind == DYN_EXPR_NAME &&
+          x->integer == y->integer)
+        reg[i] = reg[j];
+    }
+    while (reg[i] < 0 && next < pool_count) {
+      if (!(taken >> pool[next] & 1)) {
+        reg[i] = pool[next];
+        taken |= UINT64_C(1) << pool[next];
+      }
+      ++next;
+    }
+    if (reg[i] < 0) {
+      asm_block_free(&block);
+      backend_report(ctx, "#asm has more register operands than free registers\n");
+      ctx->text.failed = true;
+      SSA_GIVE_UP(s);
+      return 0;
+    }
+  }
+  int32_t inputs[32];
+  uint32_t input_count = 0;
+  uint64_t claimed = written;
+  for (uint32_t i = 0; i < e->item_count; ++i) {
+    info->leader[i] = info->input[i] = -1;
+    info->values[i].reg = reg[i];
+    if (reg[i] < 0) {
+      if (info->infos[i].kind == ASM_HOLE_CONSTANT) info->values[i].as = ASM_OPERAND_IMM;
+      continue;
+    }
+    info->values[i].as = ASM_OPERAND_REG;
+    claimed |= UINT64_C(1) << reg[i];
+    if (block.holes[i].fixed < 0)
+      for (uint32_t j = 0; j <= i && info->leader[i] < 0; ++j)
+        if (reg[j] == reg[i]) info->leader[i] = (int8_t)j;
+    if (!(block.holes[i].access & ASM_ACCESS_READ) || read_value[i] < 0) continue;
+    bool shared = false;
+    for (uint32_t j = 0; j < input_count; ++j)
+      if (info->input_reg[j] == reg[i]) { shared = true; info->input[i] = (int8_t)j; }
+    if (shared) continue;
+    info->input[i] = (int8_t)input_count;
+    info->input_reg[input_count] = (uint8_t)reg[i];
+    inputs[input_count++] = read_value[i];
+  }
+  info->taken = taken0;
+  info->written = written;
+  info->call = block.has_call;
+  if (block.has_call) {
+    claimed |= ssa_caller_saved(ctx);
+    s->calls = true;
+  }
+  info->clobbers = claimed;
+  info->memory = block.memory != ASM_MEMORY_NONE || block.has_call;
+  int32_t v = ssa_emit(s, SO_ASM, SC_NONE, -1, -1, -1, index, 0);
+  if (s->failed) { asm_block_free(&block); return 0; }
+  s->values[v].list = ssa_list(s, inputs, input_count);
+  s->values[v].count = input_count;
+  for (uint32_t i = 0; i < 32; ++i) s->asm_results[i] = -1;
+  for (uint32_t i = 0; i < e->item_count; ++i) {
+    if (reg[i] < 0 || !(block.holes[i].access & ASM_ACCESS_WRITE)) continue;
+    int32_t out = -1;
+    for (uint32_t j = 0; j < i; ++j) if (reg[j] == reg[i] && s->asm_results[j] >= 0) out = s->asm_results[j];
+    if (out < 0) out = ssa_emit(s, SO_ASM_OUT, SC_INT, v, -1, -1, reg[i], 0);
+    s->asm_results[i] = out;
+  }
+  /* A narrow output takes the form the rest of the code keeps its type in;
+     x86-64 and AArch64 writes of 32-bit registers already zero-extend. */
+  for (uint32_t i = 0; i < e->item_count; ++i) {
+    if (s->asm_results[i] < 0) continue;
+    DynType type = ir->expressions[ir->items[e->item_start + i].expression].type;
+    unsigned bits = type == DYN_TYPE_BOOL ? 8 : integer_type(type) ? integer_bits(type) : 64;
+    bool sign = integer_type(type) && signed_scalar(type);
+    if (bits >= 64 || (bits == 32 && !sign && !ctx->rv64)) continue;
+    int32_t raw = s->asm_results[i];
+    int32_t narrow = ssa_emit(s, SO_EXT, SC_INT, raw, -1, -1, bits, sign);
+    for (uint32_t j = i; j < e->item_count; ++j)
+      if (s->asm_results[j] == raw) s->asm_results[j] = narrow;
+  }
+  asm_block_free(&block);
+  return v;
+}
 /* A descriptor slice of an array, pointer or descriptor. */
 static int32_t ssa_slice(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned depth) {
   const DynIrProgram *ir = s->ir;
@@ -1069,6 +1349,11 @@ static int32_t ssa_expr_value(Ssa *s, DynExprId id, int32_t *second, unsigned de
   }
   case DYN_EXPR_CALL: case DYN_EXPR_INDIRECT_CALL:
     return ssa_call(s, e, second, depth, -1);
+  case DYN_EXPR_ASM:
+    return ssa_asm(s, e, depth);
+  case DYN_EXPR_ASM_RESULT:
+    if (e->integer >= 32 || s->asm_results[e->integer] < 0) { SSA_GIVE_UP(s); return 0; }
+    return s->asm_results[e->integer];
   case DYN_EXPR_SYSCALL: {
     if (s->ctx->win64 || s->ctx->winarm64) break;
     /* dyn_syscall6: six register arguments and the seventh on the stack. */
@@ -3738,6 +4023,10 @@ static uint32_t ssa_operands(Ssa *s, uint32_t id, int32_t **slots, uint32_t capa
     for (uint32_t i = 0; i < v->count && n < capacity; ++i) slots[n++] = (int32_t *)&s->lists[v->list + 3 * i];
     return n;
   }
+  if (v->op == SO_ASM) {
+    for (uint32_t i = 0; i < v->count && n < capacity; ++i) slots[n++] = (int32_t *)&s->lists[v->list + i];
+    return n;
+  }
   if (v->a >= 0) slots[n++] = &v->a;
   if (v->b >= 0) slots[n++] = &v->b;
   if (v->c >= 0) slots[n++] = &v->c;
@@ -3971,6 +4260,15 @@ static bool ssa_close_value(Ssa *s, const uint32_t *order, uint32_t n, const boo
   }
   return true;
 }
+/* A cloned #asm gets its own record: ssa_asm_assign may choose its
+   registers differently from the original's. */
+static bool ssa_clone_asm(Ssa *s, int32_t copy) {
+  s->asm_blocks = ssa_grow(s, s->asm_blocks, &s->asm_capacity, s->asm_count + 1, sizeof(*s->asm_blocks));
+  if (s->failed) return false;
+  s->asm_blocks[s->asm_count] = s->asm_blocks[s->values[copy].aux];
+  s->values[copy].aux = s->asm_count++;
+  return true;
+}
 static bool ssa_unswitch(Ssa *s, const uint32_t *order, uint32_t n) {
   if (s->ctx->rv32 || s->ctx->t32) return false;
   for (uint32_t i = 0; i < n; ++i) {
@@ -4095,7 +4393,8 @@ static bool ssa_unswitch(Ssa *s, const uint32_t *order, uint32_t n) {
         s->values[copy] = s->values[id];
         s->values[copy].block = block_map[b];
         SsaValue *v = &s->values[copy];
-        uint32_t words = v->op == SO_PHI ? v->count : v->op == SO_CALL ? 3 * v->count : 0;
+        uint32_t words = v->op == SO_PHI || v->op == SO_ASM ? v->count : v->op == SO_CALL ? 3 * v->count : 0;
+        if (v->op == SO_ASM && !ssa_clone_asm(s, copy)) break;
         if (words) {
           int32_t *items = ssa_temp(s, words * sizeof(int32_t));
           if (!items) { ssa_out_of_memory(s); break; }
@@ -6919,7 +7218,8 @@ static bool ssa_coalesce_checks(Ssa *s, const uint32_t *order, uint32_t n) {
         SsaValue *u = &s->values[block->values.items[q]];
         if (u->dead) continue;
         if (u->op == SO_STORE || u->op == SO_CALL || u->op == SO_PANIC || u->op == SO_TRAP || u->op == SO_VLOOP ||
-            u->op == SO_VLOAD || u->op == SO_VSTORE || u->op == SO_FENCE || u->op == SO_ATOMIC) break;
+            u->op == SO_VLOAD || u->op == SO_VSTORE || u->op == SO_FENCE || u->op == SO_ATOMIC ||
+            (u->op == SO_ASM && s->asm_blocks[u->aux].memory)) break;
         if (u->op == SO_CHECK) {
           if (u->cond != CC_B || u->aux != GUARD_INDEX || u->b != len || u->check_origin != origin || u->a < 0) break;
           uint64_t offq = 0;
@@ -7407,7 +7707,9 @@ static bool ssa_self_inline(Ssa *s, const uint32_t *order, uint32_t n) {
         if (s->failed) return false;
         s->values[copy] = s->values[id];
         s->values[copy].block = block_maps[d][b];
-        uint32_t words = s->values[copy].op == SO_PHI ? s->values[copy].count : s->values[copy].op == SO_CALL ? 3 * s->values[copy].count : 0;
+        uint32_t words = s->values[copy].op == SO_PHI || s->values[copy].op == SO_ASM ? s->values[copy].count
+                         : s->values[copy].op == SO_CALL ? 3 * s->values[copy].count : 0;
+        if (s->values[copy].op == SO_ASM && !ssa_clone_asm(s, copy)) return false;
         if (words) {
           int32_t *items = ssa_temp(s, words * sizeof(int32_t));
           if (!items) { ssa_out_of_memory(s); return false; }
@@ -8808,7 +9110,8 @@ static bool ssa_hoist(Ssa *s, const uint32_t *order, uint32_t n) {
         SsaValue *hv = &s->values[hid];
         if (!hstop && !hv->dead) {
           if (hv->op == SO_CALL || hv->op == SO_PANIC || hv->op == SO_TRAP || hv->op == SO_VLOOP ||
-              hv->op == SO_VLOAD || hv->op == SO_VSTORE || hv->op == SO_FENCE || hv->op == SO_ATOMIC) hstop = true;
+              hv->op == SO_VLOAD || hv->op == SO_VSTORE || hv->op == SO_FENCE || hv->op == SO_ATOMIC ||
+              (hv->op == SO_ASM && s->asm_blocks[hv->aux].memory)) hstop = true;
           else if (hv->op == SO_STORE && !ssa_is_frame_addr(s, hv->a, 0)) hstop = true;
           else if (hv->op == SO_CHECK) {
             bool inv = true;
@@ -8882,7 +9185,8 @@ static bool ssa_hoist(Ssa *s, const uint32_t *order, uint32_t n) {
               SsaValue *bv = &s->values[bid];
               if (bv->dead) continue;
               if (bv->op == SO_CALL || bv->op == SO_PANIC || bv->op == SO_TRAP || bv->op == SO_VLOOP ||
-                  bv->op == SO_VLOAD || bv->op == SO_VSTORE || bv->op == SO_FENCE || bv->op == SO_ATOMIC) { stop_scan = true; break; }
+                  bv->op == SO_VLOAD || bv->op == SO_VSTORE || bv->op == SO_FENCE || bv->op == SO_ATOMIC ||
+                  (bv->op == SO_ASM && s->asm_blocks[bv->aux].memory)) { stop_scan = true; break; }
               if (bv->op == SO_STORE && !ssa_is_frame_addr(s, bv->a, 0)) { stop_scan = true; break; }
               if (bv->op == SO_CHECK) {
                 bool inv = true;
@@ -9156,6 +9460,9 @@ static int ssa_location_register(const BackendContext *ctx, int location) {
 #define SSA_CALLER_SAVED ((UINT64_C(1) << X_RAX) | (UINT64_C(1) << X_RCX) | (UINT64_C(1) << X_RDX) | (UINT64_C(1) << X_RSI) | \
                           (UINT64_C(1) << X_RDI) | (UINT64_C(1) << X_R8) | (UINT64_C(1) << X_R9) | (UINT64_C(1) << X_R10) | \
                           (UINT64_C(1) << X_R11) | UINT64_C(0xffff) << X_XMM0)
+static uint64_t ssa_caller_saved(const BackendContext *ctx) {
+  return ctx->a64 ? A64_CALLER_SAVED : ctx->rv64 ? RV_CALLER_SAVED : ctx->win64 ? WIN64_CALLER_SAVED : SSA_CALLER_SAVED;
+}
 /* A register clobber at position. A saveable one is an unprotected call:
    a value may keep a clobbered register across it when the call saves and
    restores that register around itself, at cost per crossing. */
@@ -9177,6 +9484,7 @@ static bool ssa_located(const SsaValue *v) {
   return !v->dead && v->cls != SC_NONE && !constant && v->op != SO_FRAME && !v->fused;
 }
 static uint64_t ssa_clobbers(Ssa *s, const SsaValue *v) {
+  if (v->op == SO_ASM) return s->asm_blocks[v->aux].clobbers;
   if (s->ctx->a64 && v->op == SO_VLOOP) return A64_CALLER_SAVED;
   if ((s->ctx->a64 || s->ctx->rv64) && v->op != SO_CALL && v->op != SO_PANIC) return 0;
   switch (v->op) {
@@ -9456,8 +9764,109 @@ static bool ssa_two_address(const SsaValue *v) {
 /* Register preferences that remove moves: phis and their operands share a
    register, two-address results reuse their first operand's, and values
    headed to or from fixed registers prefer them. */
+/* The register an #asm operand would best take now that the function is
+   simplified: a parameter's arrival register for an input, the result
+   register for an output the function returns; -1 for none. */
+static int asm_preference(SsaAlloc *a, const struct SsaAsm *info, const SsaValue *v, uint32_t hole, int32_t output) {
+  Ssa *s = a->s;
+  if (info->input[hole] >= 0) {
+    int32_t at = (int32_t)s->lists[v->list + (uint32_t)info->input[hole]];
+    for (unsigned depth = 0; depth < 8 && at >= 0; ++depth) {
+      const SsaValue *x = &s->values[at];
+      if (x->op == SO_PARAM) return ssa_location_register(s->ctx, (int)x->aux);
+      if (x->op == SO_COPY || (x->op == SO_EXT && x->a >= 0 && s->values[x->a].end == x->start)) { at = x->a; continue; }
+      if (x->op == SO_PHI && x->count) {
+        int32_t first = (int32_t)s->lists[x->list];
+        bool same = true;
+        for (uint32_t p = 1; p < x->count; ++p) same = same && (int32_t)s->lists[x->list + p] == first;
+        if (same) { at = first; continue; }
+      }
+      break;
+    }
+  }
+  if (output >= 0) {
+    for (uint32_t i = 0; i < a->n; ++i) {
+      const SsaBlock *block = &s->blocks[a->order[i]];
+      if (block->kind != SB_RETURN || block->control < 0) continue;
+      int32_t at = block->control;
+      for (unsigned depth = 0; depth < 4 && at >= 0 && at != output; ++depth) {
+        const SsaValue *x = &s->values[at];
+        at = x->op == SO_EXT || x->op == SO_COPY ? x->a : -1;
+      }
+      if (at == output) return ssa_result_register(s->ctx, 0);
+    }
+  }
+  return -1;
+}
+/* Chooses each #asm block's operand registers again, now that copies and
+   trivial phis are gone: a value stays in the register it is in where it
+   can, so free register choice costs no moves. Holes keep distinct
+   registers (or the register they share), so the text means the same. */
+static void ssa_asm_assign(SsaAlloc *a) {
+  Ssa *s = a->s;
+  if (!s->asm_count) return;
+  for (uint32_t i = 0; i < a->n; ++i) {
+    SsaBlock *block = &s->blocks[a->order[i]];
+    for (uint32_t k = 0; k < block->values.count; ++k) {
+      SsaValue *v = &s->values[block->values.items[k]];
+      if (v->dead || v->op != SO_ASM) continue;
+      struct SsaAsm *info = &s->asm_blocks[v->aux];
+      const DynIrExpr *x = &s->ir->expressions[info->expression];
+      uint32_t holes = x->item_count;
+      uint8_t pool[16];
+      size_t pool_count = asm_pool(s->ctx, pool);
+      uint64_t taken = info->taken;
+      int16_t chosen[32];
+      /* The outputs follow their SO_ASM; each belongs to the hole group
+         whose register it was written in. */
+      int32_t output[32];
+      for (uint32_t h = 0; h < holes; ++h) chosen[h] = -1, output[h] = -1;
+      for (uint32_t j = k + 1; j < block->values.count; ++j) {
+        uint32_t id = block->values.items[j];
+        if (s->values[id].op != SO_ASM_OUT || s->values[id].a != (int32_t)block->values.items[k]) break;
+        for (uint32_t h = 0; h < holes; ++h)
+          if (info->leader[h] >= 0 && info->values[h].reg == s->values[id].aux) output[info->leader[h]] = (int32_t)id;
+      }
+      for (uint32_t h = 0; h < holes; ++h) {
+        if (info->leader[h] != (int8_t)h) continue;
+        int pref = asm_preference(a, info, v, h, output[h]);
+        for (uint32_t j = h + 1; j < holes && pref < 0; ++j)
+          if (info->leader[j] == (int8_t)h) pref = asm_preference(a, info, v, j, output[h]);
+        bool allowed = false;
+        for (size_t p = 0; p < pool_count; ++p) allowed = allowed || pool[p] == pref;
+        if (pref >= 0 && allowed && !(taken >> pref & 1)) {
+          chosen[h] = (int16_t)pref;
+          taken |= UINT64_C(1) << pref;
+        }
+      }
+      size_t next = 0;
+      for (uint32_t h = 0; h < holes; ++h) {
+        if (info->leader[h] != (int8_t)h || chosen[h] >= 0) continue;
+        while (next < pool_count && (taken >> pool[next] & 1)) ++next;
+        if (next == pool_count) return; /* cannot happen: the builder found as many */
+        chosen[h] = pool[next];
+        taken |= UINT64_C(1) << pool[next];
+      }
+      uint64_t clobbers = info->written;
+      for (uint32_t h = 0; h < holes; ++h) {
+        if (info->values[h].as != ASM_OPERAND_REG) continue;
+        if (info->leader[h] >= 0) {
+          int16_t reg = chosen[info->leader[h]];
+          info->values[h].reg = reg;
+          if (info->input[h] >= 0) info->input_reg[info->input[h]] = (uint8_t)reg;
+        }
+        clobbers |= UINT64_C(1) << info->values[h].reg;
+      }
+      for (uint32_t h = 0; h < holes; ++h)
+        if (output[h] >= 0) s->values[output[h]].aux = chosen[h];
+      if (info->call) clobbers |= ssa_caller_saved(s->ctx);
+      info->clobbers = clobbers;
+    }
+  }
+}
 static void ssa_hints(SsaAlloc *a) {
   Ssa *s = a->s;
+  ssa_asm_assign(a);
   for (uint32_t i = 0; i < a->n; ++i) {
     SsaBlock *block = &s->blocks[a->order[i]];
     for (uint32_t k = 0; k < block->values.count; ++k) {
@@ -9485,6 +9894,15 @@ static void ssa_hints(SsaAlloc *a) {
         v->hint = -2 - ssa_location_register(s->ctx, (int)v->aux);
         break;
       case SO_RESULT: if (v->aux < X_X87) v->hint = -2 - ssa_result_register(s->ctx, v->aux); break;
+      case SO_ASM:
+        for (uint32_t p = 0; p < v->count; ++p) {
+          int32_t op = (int32_t)s->lists[v->list + p];
+          SsaValue *o = &s->values[op];
+          if (o->hint != -1 || o->end != v->start || o->op == SO_CONST || o->op == SO_FRAME) continue;
+          o->hint = -2 - (int32_t)s->asm_blocks[v->aux].input_reg[p];
+        }
+        break;
+      case SO_ASM_OUT: v->hint = -2 - (int32_t)v->aux; break;
       case SO_DIV: v->hint = -2 - X_RAX; break;
       case SO_MULH: v->hint = -2 - X_RDX; break;
       case SO_REM: v->hint = -2 - X_RDX; break;
@@ -9890,6 +10308,16 @@ static bool ssa_allocate(SsaAlloc *a) {
                          : s->ctx->win64 ? (v->reg == X_RSI || v->reg == X_RDI || v->reg == X_RBX || v->reg == X_R12)
                          : (v->reg == X_RBX || (v->reg >= X_R12 && v->reg <= X_R15)))
       a->used_callee |= UINT64_C(1) << v->reg;
+  }
+  /* Callee-saved registers an #asm writes are preserved like allocated ones. */
+  for (uint32_t i = 0; i < s->value_count; ++i) {
+    const SsaValue *v = &s->values[i];
+    if (v->op != SO_ASM || v->dead) continue;
+    uint64_t callee = s->ctx->a64 ? A64_CALLEE_SAVED : s->ctx->rv64 ? RV_CALLEE_SAVED : s->ctx->win64
+        ? (UINT64_C(1) << X_RSI | UINT64_C(1) << X_RDI | UINT64_C(1) << X_RBX | UINT64_C(1) << X_R12 |
+           UINT64_C(1) << X_R13 | UINT64_C(1) << X_R14 | UINT64_C(1) << X_R15)
+        : (UINT64_C(1) << X_RBX | UINT64_C(1) << X_R12 | UINT64_C(1) << X_R13 | UINT64_C(1) << X_R14 | UINT64_C(1) << X_R15);
+    a->used_callee |= s->asm_blocks[v->aux].clobbers & callee;
   }
   /* Each saved value gets an entry at every call it crosses. */
   uint32_t save_capacity = 0;
@@ -10949,6 +11377,112 @@ static void ssa_zero_memory(SsaEmit *e, SsaValue *v) {
 /* SO_ATOMIC on x86-64: xchg for a SeqCst store and exchange, lock xadd,
    and lock cmpxchg with the expected value in rax (SO_ATOMIC clobbers it).
    r10 and r11 are the emitter's scratch registers. */
+/* #asm: the inputs into the registers the builder chose (one parallel
+   move), the instructions from the built-in assembler, then every output
+   from its register to where the allocator keeps it. */
+static uint8_t asm_target_arch(const BackendContext *ctx) {
+  return ctx->a64 ? ASM_AARCH64 : ctx->rv64 ? ASM_RISCV64 : ctx->rv32 ? ASM_RISCV32 : ctx->t32 ? ASM_THUMB : ASM_X86_64;
+}
+static unsigned asm_relocation(const BackendContext *ctx, uint8_t kind) {
+  switch (kind) {
+  case ASM_RELOC_X86_PLT32: return R_X86_64_PLT32;
+  case ASM_RELOC_X86_PC32: return 2; /* R_X86_64_PC32 */
+  case ASM_RELOC_A64_CALL26: return R_AARCH64_CALL26;
+  case ASM_RELOC_A64_JUMP26: return 282; /* R_AARCH64_JUMP26 */
+  case ASM_RELOC_RV_CALL: return 19; /* R_RISCV_CALL_PLT */
+  case ASM_RELOC_ARM_THM_CALL: return 10;
+  case ASM_RELOC_ARM_THM_JUMP24: return 30;
+  default: (void)ctx; return 0;
+  }
+}
+/* Splits a template into lines for the assembler. */
+static size_t asm_lines(const DynIrString *text, const char **lines, size_t *lengths, size_t capacity) {
+  size_t count = 0, begin = 0;
+  for (size_t i = 0; i <= text->length && count < capacity; ++i)
+    if (i == text->length || text->data[i] == '\n') {
+      lines[count] = (const char *)text->data + begin;
+      lengths[count++] = i - begin;
+      begin = i + 1;
+    }
+  return count;
+}
+/* Encodes an #asm block at the current text position with the given hole
+   values; fixups become relocations against the hole's function symbol. */
+static bool asm_place(BackendContext *ctx, const DynIrProgram *ir, DynExprId expression, const AsmHoleInfo *infos,
+                      const AsmHoleValue *values, const uint32_t *symbols) {
+  const DynIrExpr *x = &ir->expressions[expression];
+  const char *lines[256];
+  size_t lengths[256];
+  size_t n = asm_lines(&ir->strings[x->integer], lines, lengths, 256);
+  AsmBlock block;
+  AsmOutput out = {0};
+  char error[256];
+  bool ok = asm_parse(asm_target_arch(ctx), lines, lengths, n, infos, x->item_count, &block) &&
+            asm_encode(&block, values, &out, error, sizeof(error));
+  if (!ok) {
+    backend_report(ctx, "#asm cannot be encoded here: %s\n", block.error[0] ? block.error : error);
+    asm_block_free(&block);
+    asm_output_free(&out);
+    return false;
+  }
+  size_t fixup = 0;
+  for (size_t i = 0; i < out.count; ++i) {
+    while (fixup < out.fixup_count && out.fixups[fixup].offset == i) {
+      const AsmFixup *f = &out.fixups[fixup++];
+      unsigned symbol = 0;
+      for (uint32_t h = 0; h < x->item_count; ++h)
+        if (values[h].as == ASM_OPERAND_SYMBOL && values[h].symbol && !strcmp(values[h].symbol, f->symbol)) symbol = symbols[h];
+      unsigned type = asm_relocation(ctx, f->kind);
+      if (!symbol || !type) {
+        backend_report(ctx, "#asm: %s cannot refer to %s here\n", "an instruction", f->symbol);
+        asm_block_free(&block);
+        asm_output_free(&out);
+        return false;
+      }
+      relocate(ctx, symbol, type, f->addend);
+    }
+    byte(ctx, out.bytes[i]);
+  }
+  asm_block_free(&block);
+  asm_output_free(&out);
+  return true;
+}
+static void ssa_asm_emit(SsaEmit *e, SsaValue *v) {
+  BackendContext *ctx = e->ctx;
+  Ssa *s = e->s;
+  struct SsaAsm *info = &s->asm_blocks[v->aux];
+  SsaMove moves[64];
+  uint32_t n = 0;
+  for (uint32_t i = 0; i < v->count && n < 64; ++i) {
+    moves[n] = ssa_source(e, (int32_t)s->lists[v->list + i]);
+    moves[n].dst_kind = L_REG;
+    moves[n].dst = info->input_reg[i];
+    moves[n].cls = SC_INT;
+    ++n;
+  }
+  ssa_parallel(e, moves, n);
+  if (!asm_place(ctx, s->ir, info->expression, info->infos, info->values, info->symbols)) {
+    ctx->text.failed = true;
+    return;
+  }
+  n = 0;
+  SsaBlock *block = &s->blocks[v->block];
+  bool after = false;
+  for (uint32_t k = 0; k < block->values.count && n < 64; ++k) {
+    uint32_t id = block->values.items[k];
+    if (&s->values[id] == v) { after = true; continue; }
+    if (!after) continue;
+    SsaValue *out = &s->values[id];
+    if (out->op != SO_ASM_OUT || out->a != (int32_t)(v - s->values)) break;
+    if (!ssa_located(out) || (out->reg < 0 && out->slot < 0 && out->slot != -2)) continue;
+    moves[n].src_kind = L_REG;
+    moves[n].src = out->aux;
+    moves[n].cls = SC_INT;
+    ssa_destination(e, &moves[n], (int32_t)id);
+    ++n;
+  }
+  ssa_parallel(e, moves, n);
+}
 static void ssa_atomic_emit(SsaEmit *e, SsaValue *v) {
   BackendContext *ctx = e->ctx;
   DynAtomicOp op = (DynAtomicOp)(v->aux & 15);
@@ -12165,6 +12699,8 @@ static void ssa_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
   case SO_ZEROMEM: ssa_zero_memory(e, v); return;
   case SO_FILLMEM: ssa_fill_memory(e, v); return;
   case SO_ATOMIC: ssa_atomic_emit(e, v); return;
+  case SO_ASM: ssa_asm_emit(e, v); return;
+  case SO_ASM_OUT: return;
   case SO_BYTE_COUNT: ssa_byte_count_emit(e, v); return;
   case SO_SUM: ssa_sum_emit(e, v); return;
   case SO_COPYN: ssa_copy_bytes(e, v); return;

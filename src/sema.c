@@ -1,4 +1,5 @@
 #include "sema.h"
+#include "asm.h"
 #include <ctype.h>
 #include <limits.h>
 #include <stdarg.h>
@@ -36,6 +37,15 @@ typedef struct {
   size_t hoist_count, hoist_capacity;
   uint32_t defer_depth;
   bool allow_fallible;
+  /* The #asm just checked: which operands its instructions write (bit k),
+     whether it passed, and for the asm-only function rule whether it
+     writes the stack pointer and where. */
+  uint32_t asm_written;
+  bool asm_ok, asm_writes_sp, asm_ends_flow;
+  DynSpan asm_sp_span;
+  /* Per function: an #asm wrote sp (an error unless the body is only #asm). */
+  bool function_writes_sp;
+  DynSpan function_sp_span;
 } Sema;
 #define SEMA_HOIST_PENDING UINT32_MAX
 #define SEMA_HOIST_DROPPED (UINT32_MAX - 1)
@@ -2807,6 +2817,192 @@ static void check_nocopy_value(DynAstProgram *a, DynExprId id, const DynSource *
                name);
 }
 
+/* A function whose body is only #asm statements, with no outputs, gets no
+   prologue, frame or stack check. Its operands can only be its parameters
+   (in their ABI registers), constants and function names; only it may
+   change the stack pointer. */
+static bool asm_statement(const DynAstProgram *a, const DynAstStmt *st, const DynAstExpr **asm_expr) {
+  if (st->kind != DYN_STMT_IF || !st->bare_block || !st->body_count) return false;
+  const DynAstStmt *first = &a->statements[a->children[st->body_start]];
+  if (first->kind != DYN_STMT_EXPR || first->expression == DYN_NO_EXPR ||
+      a->expressions[first->expression].kind != DYN_EXPR_ASM)
+    return false;
+  for (uint32_t k = 1; k < st->body_count; ++k) {
+    const DynAstStmt *other = &a->statements[a->children[st->body_start + k]];
+    if (other->kind != DYN_STMT_IF || other->body_count) return false; /* an output */
+  }
+  *asm_expr = &a->expressions[first->expression];
+  return true;
+}
+static void sema_asm_only(Sema *sema, DynAstProgram *a, uint32_t f, const DynSource *s, unsigned *errors) {
+  DynAstFn *fn = &a->functions[f];
+  bool only = fn->body_count > 0;
+  const DynAstExpr *last = NULL;
+  for (uint32_t i = 0; i < fn->body_count && only; ++i)
+    only = asm_statement(a, &a->statements[a->children[fn->body_start + i]], &last);
+  fn->asm_only = only;
+  fn->asm_ends = only && last && last->boolean;
+  fn->asm_kept = only && (fn->asm_ends || fn->return_type != DYN_TYPE_VOID);
+  for (uint32_t i = 0; i < fn->body_count && only && !fn->asm_kept; ++i) {
+    const DynAstExpr *block = NULL;
+    asm_statement(a, &a->statements[a->children[fn->body_start + i]], &block);
+    fn->asm_kept = block && block->instance != 0;
+  }
+  if (!only) {
+    if (sema->function_writes_sp)
+      error_span(sema->function_sp_span, s, errors,
+                 "#asm changes the stack pointer; only a function whose body is only #asm may");
+    return;
+  }
+  for (uint32_t i = 0; i < fn->body_count; ++i) {
+    const DynAstExpr *e = NULL;
+    asm_statement(a, &a->statements[a->children[fn->body_start + i]], &e);
+    for (uint32_t k = 0; k < e->item_count; ++k) {
+      const DynAstExpr *x = &a->expressions[a->items[e->item_start + k].expression];
+      bool parameter = x->kind == DYN_EXPR_NAME && x->integer >= fn->local_start &&
+                       x->integer < (uint64_t)fn->local_start + fn->param_count;
+      ConstantInt c = constant_int_at(a, a->items[e->item_start + k].expression, 8);
+      if (!parameter && x->kind != DYN_EXPR_FUNCTION && !(c.valid && !c.overflow))
+        error_span(x->span, s, errors,
+                   "in a function whose body is only #asm, operands are its parameters, constants and function names");
+    }
+  }
+}
+/* #asm: the operands, then the template against the target's table. */
+static unsigned asm_operand_width(Sema *sema, DynAstProgram *a, DynType t) {
+  t = underlying_type(a, t);
+  switch (t) {
+  case DYN_TYPE_BOOL: case DYN_TYPE_I8: case DYN_TYPE_U8: return 8;
+  case DYN_TYPE_I16: case DYN_TYPE_U16: return 16;
+  case DYN_TYPE_I32: case DYN_TYPE_U32: return 32;
+  case DYN_TYPE_I64: case DYN_TYPE_U64: return 64;
+  case DYN_TYPE_ISIZE: case DYN_TYPE_USIZE: case DYN_TYPE_RAWPTR: return sema->pointer_bytes * 8;
+  default: break;
+  }
+  if (dyn_type_is_pointer(t) || dyn_type_is_function(t)) return sema->pointer_bytes * 8;
+  return 0;
+}
+static bool asm_place(const DynAstProgram *a, DynExprId id) {
+  const DynAstExpr *e = &a->expressions[id];
+  return e->kind == DYN_EXPR_NAME || e->kind == DYN_EXPR_FIELD ||
+         (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_DEREF);
+}
+static DynType sema_check_asm(Sema *sema, DynAstProgram *a, DynExprId id, const DynSource *s, unsigned *errors) {
+  DynAstExpr *e = &a->expressions[id];
+  sema->asm_ok = false;
+  sema->asm_written = 0;
+  sema->asm_writes_sp = sema->asm_ends_flow = false;
+  const DynTarget *target = dyn_context_target(&s->context);
+  AsmArch arch = asm_arch_for(target->arch);
+  for (uint32_t i = 0; i < e->item_count; ++i)
+    check_expr(sema, a, a->items[e->item_start + i].expression, s, errors, DYN_TYPE_INFER);
+  e = &a->expressions[id];
+  if (arch == ASM_ARCH_COUNT) {
+    error_format(e->span, s, errors, "#asm has no assembler for %s; use Dyn code there", target->name);
+    return e->type = DYN_TYPE_ERROR;
+  }
+  if (e->item_count > 32) {
+    error_span(e->span, s, errors, "#asm takes at most 32 operands");
+    return e->type = DYN_TYPE_ERROR;
+  }
+  AsmHoleInfo infos[32];
+  memset(infos, 0, sizeof(infos));
+  for (uint32_t i = 0; i < e->item_count; ++i) {
+    DynExprId item = a->items[e->item_start + i].expression;
+    DynAstExpr *x = &a->expressions[item];
+    if (x->type == DYN_TYPE_ERROR) return e->type = DYN_TYPE_ERROR;
+    if (x->kind == DYN_EXPR_FUNCTION) {
+      infos[i].kind = ASM_HOLE_FUNCTION;
+      continue;
+    }
+    ConstantInt c = constant_int_at(a, item, 8);
+    if (c.valid && !c.overflow && integer(sema, x->type)) {
+      /* The code generators read the value sema found: the operand
+         becomes its literal. */
+      if (x->kind != DYN_EXPR_INT) {
+        x->kind = DYN_EXPR_INT;
+        x->integer = (uint64_t)c.value;
+        x->left = x->right = DYN_NO_EXPR;
+        x->item_count = 0;
+      }
+      infos[i].kind = ASM_HOLE_CONSTANT;
+      infos[i].value = c.value;
+      infos[i].width = (uint8_t)asm_operand_width(sema, a, x->type);
+      continue;
+    }
+    unsigned width = asm_operand_width(sema, a, x->type);
+    if (!width) {
+      char name[256];
+      display_type_name(a, x->type, s, name, sizeof(name));
+      error_format(x->span, s, errors, "#asm operands are integers, bools, pointers or function names; this one is %s",
+                   name);
+      return e->type = DYN_TYPE_ERROR;
+    }
+    infos[i].kind = ASM_HOLE_VALUE;
+    infos[i].width = (uint8_t)width;
+    infos[i].assignable = asm_place(a, item);
+  }
+  const DynAstString *text = &a->strings[e->integer];
+  const char *lines[256];
+  size_t lengths[256], line_count = 0;
+  size_t begin = 0;
+  for (size_t i = 0; i <= text->length && line_count < 256; ++i)
+    if (i == text->length || text->data[i] == '\n') {
+      lines[line_count] = (const char *)text->data + begin;
+      lengths[line_count++] = i - begin;
+      begin = i + 1;
+    }
+  AsmBlock block;
+  if (!asm_parse(arch, lines, lengths, line_count, infos, e->item_count, &block)) {
+    if (block.error_hole >= 0 && (uint32_t)block.error_hole < e->item_count) {
+      /* A width mismatch names the operand and its type. */
+      const DynAstExpr *x = &a->expressions[a->items[e->item_start + block.error_hole].expression];
+      char name[256];
+      display_type_name(a, x->type, s, name, sizeof(name));
+      error_format(x->span, s, errors, "%s needs a %u-bit value; %.*s is %s", block.error_mnemonic,
+                   (unsigned)block.error_width, (int)(x->span.end_byte - x->span.start_byte), s->text + x->span.start_byte,
+                   name);
+    } else if (block.error_line && line_count > 1)
+      error_format(e->span, s, errors, "#asm line %u: %s", block.error_line, block.error);
+    else error_format(e->span, s, errors, "#asm: %s", block.error);
+    asm_block_free(&block);
+    return e->type = DYN_TYPE_ERROR;
+  }
+  bool ok = true;
+  for (uint32_t i = 0; i < e->item_count; ++i) {
+    const AsmHoleUse *use = &block.holes[i];
+    DynAstExpr *x = &a->expressions[a->items[e->item_start + i].expression];
+    if (!(use->access & ASM_ACCESS_WRITE)) continue;
+    if (infos[i].kind != ASM_HOLE_VALUE || !infos[i].assignable) {
+      error_format(x->span, s, errors, "#asm writes operand %u; give a variable or a field, not %.*s", i + 1,
+                   (int)(x->span.end_byte - x->span.start_byte), s->text + x->span.start_byte);
+      ok = false;
+      continue;
+    }
+    sema->asm_written |= UINT32_C(1) << i;
+  }
+  /* Registers the text names itself (not x0): an asm-only function that
+     does may rely on where its arguments arrive, so it is never inlined. */
+  bool named = false;
+  for (size_t k = 0; k < block.count && !named; ++k)
+    for (size_t o = 0; block.instructions[k].entry && o < block.instructions[k].count && !named; ++o) {
+      const AsmOperand *op = &block.instructions[k].operands[o];
+      named = (op->kind == ASM_OPERAND_REG && op->cls == ASM_CLASS_GPR && !(op->reg == 0 && (arch == ASM_RISCV64 || arch == ASM_RISCV32))) ||
+              (op->kind == ASM_OPERAND_MEM && op->reg >= 0 && op->hole < 0);
+    }
+  sema->asm_writes_sp = block.writes_sp;
+  sema->asm_ends_flow = block.ends_flow;
+  e->boolean = block.ends_flow;
+  e->instance = (uint32_t)block.writes_sp | (uint32_t)named << 1;
+  sema->asm_sp_span = e->span;
+  if (block.writes_sp && !sema->function_writes_sp) {
+    sema->function_writes_sp = true;
+    sema->function_sp_span = e->span;
+  }
+  asm_block_free(&block);
+  sema->asm_ok = ok;
+  return e->type = ok ? DYN_TYPE_VOID : DYN_TYPE_ERROR;
+}
 static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
                                const DynSource *s, unsigned *errors,
                                DynType expected) {
@@ -3537,6 +3733,11 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
     }
     return a->expressions[id].type = target;
   }
+  if (a->expressions[id].kind == DYN_EXPR_ASM_RESULT) {
+    /* The assignment that writes an #asm output: the place's type. */
+    return a->expressions[id].type = expected == DYN_TYPE_INFER ? DYN_TYPE_ERROR : expected;
+  }
+  if (a->expressions[id].kind == DYN_EXPR_ASM) return sema_check_asm(sema, a, id, s, errors);
   if (a->expressions[id].kind == DYN_EXPR_SYSCALL) {
     if (a->expressions[id].item_count < 1 || a->expressions[id].item_count > 7)
       error_span(a->expressions[id].span, s, errors,
@@ -5655,6 +5856,21 @@ static bool sema_block(Sema *sema, DynAstProgram *a, uint32_t start,
   if (scoped) ++sema->block_depth;
   for (uint32_t i = 0; i < count; ++i) {
     DynAstStmt *st = &a->statements[a->children[start + i]];
+    /* The assignment of an #asm operand after it: kept when the
+       instructions write the operand, an empty block otherwise. */
+    if (st->kind == DYN_STMT_ASSIGN && st->expression != DYN_NO_EXPR &&
+        a->expressions[st->expression].kind == DYN_EXPR_ASM_RESULT) {
+      uint64_t operand = a->expressions[st->expression].integer;
+      if (!sema->asm_ok || operand >= 32 || !(sema->asm_written & (UINT32_C(1) << operand))) {
+        a->expressions[st->expression] = (DynAstExpr){.kind = DYN_EXPR_BOOL, .type = DYN_TYPE_BOOL, .boolean = true,
+                                                      .span = st->span, .left = DYN_NO_EXPR, .right = DYN_NO_EXPR};
+        st->kind = DYN_STMT_IF;
+        st->bare_block = true;
+        st->target = DYN_NO_EXPR;
+        st->body_count = st->else_count = 0;
+        continue;
+      }
+    }
     if (terminated) {
       error_span(st->span, s, errors, "unreachable statement");
       continue;
@@ -6182,8 +6398,10 @@ static void sema_check_function(Sema *sema, DynAstProgram *a, const DynSource *s
     }
     sema->hoist_count = 0;
     sema->defer_depth = 0;
+    sema->function_writes_sp = false;
     bool terminated =
         sema_block(sema, a, fn->body_start, fn->body_count, s, errors, false);
+    sema_asm_only(sema, a, f, s, errors);
     sema_report.has_origin = false;
     fn = &a->functions[f];
     if (sema->hoist_count && !sema_work) sema_place_hoists(sema, a, fn, s, errors);
@@ -6195,7 +6413,7 @@ static void sema_check_function(Sema *sema, DynAstProgram *a, const DynSource *s
     bool void_return = fn->return_type == DYN_TYPE_VOID ||
                        (type_is_fallible(a, fn->return_type) &&
                         a->enums[fn->return_type - DYN_TYPE_ENUM_BASE].ok_type == DYN_TYPE_VOID);
-    if (!void_return && !terminated)
+    if (!void_return && !terminated && !fn->asm_only)
       error_span(fn->name, s, errors,
                  "non-void function may exit without return");
     for (uint32_t i = fn->local_start; i < a->local_count; ++i)

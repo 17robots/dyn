@@ -455,6 +455,8 @@ static void rvs_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
   }
   case SO_COPYMEM: rvs_copy_memory(e, v); return;
   case SO_ZEROMEM: rvs_zero_memory(e, v); return;
+  case SO_ASM: ssa_asm_emit(e, v); return;
+  case SO_ASM_OUT: return;
   case SO_CALL: ssa_call_emit(e, block, k); return;
   case SO_PANIC: {
     SsaMove moves[2] = {ssa_source(e, v->a), ssa_source(e, v->b)};

@@ -96,7 +96,16 @@ typedef enum {
   DYN_EXPR_TRY,
   DYN_EXPR_CATCH,
   /* Phase 4 #take(&x): moves value out and resets source in place before IR. */
-  DYN_EXPR_TAKE
+  DYN_EXPR_TAKE,
+  /* #asm: integer the template string (lines joined by newlines), items the
+     operands in {} order, type void. Sema checks it against the target's
+     instruction table (src/asm.h). Every #asm is an effect: it is never
+     removed, duplicated or reordered against another #asm, a volatile
+     access or a call. */
+  DYN_EXPR_ASM,
+  /* Operand integer's value after the #asm just before it: the right side of
+     the assignment that writes each output operand. */
+  DYN_EXPR_ASM_RESULT
 } DynExprKind;
 static inline bool dyn_type_is_param(DynType t) {
   return t >= DYN_TYPE_PARAM_BASE && t < DYN_TYPE_PARAM_BASE + DYN_MAX_TYPE_PARAMS;
@@ -270,6 +279,12 @@ typedef struct {
   bool is_main, foreign, variadic, is_public, interface_only;
   /* export fn: emitted under link_name, always kept, C-boundary types only. */
   bool exported;
+  /* The body is only #asm statements: no prologue, frame or stack check;
+     asm_ends when its last instruction ends control flow, asm_kept when
+     it is never inlined: it ends control flow, has a result, moves the
+     stack pointer or names registers in its text, which then may be its
+     arguments' (sema). */
+  bool asm_only, asm_ends, asm_kept;
   /* A generic is a template: never checked or emitted. An instance is an ordinary function whose body is lowered on first use. */
   bool is_generic, is_instance, body_pending;
   uint32_t generic, instance;
