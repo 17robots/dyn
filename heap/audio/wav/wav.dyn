@@ -24,15 +24,11 @@ fn mask_valid(mask: u32, channels: u16) bool {
 // subformats. Unknown chunks are skipped with RIFF padding. Compressed formats
 // and RF64/RIFX return Unsupported. No native audio provider is used.
 pub fn decode(arena: *mem.Arena, source: []const u8) Audio!parse.ParseErr {
-  if source.len < 12 { fail parse.ParseErr.Invalid(0) }
-  if tag(source, 0, 82, 73, 70, 88) || tag(source, 0, 82, 70, 54, 52) {
-    fail parse.ParseErr.Unsupported(0)
-  }
-  if !tag(source, 0, 82, 73, 70, 70) || !tag(source, 8, 87, 65, 86, 69) {
-    fail parse.ParseErr.Invalid(0)
-  }
+  if source.len < 12 { fail .Invalid(0) }
+  if tag(source, 0, 82, 73, 70, 88) || tag(source, 0, 82, 70, 54, 52) { fail .Unsupported(0) }
+  if !tag(source, 0, 82, 73, 70, 70) || !tag(source, 8, 87, 65, 86, 69) { fail .Invalid(0) }
   size := #cast(usize, binary.load_u32_le(source[4..]))
-  if size < 4 || size > source.len - 8 { fail parse.ParseErr.Invalid(4) }
+  if size < 4 || size > source.len - 8 { fail .Invalid(4) }
   end := size + 8
   at: usize = 12
   format: []const u8
@@ -40,24 +36,22 @@ pub fn decode(arena: *mem.Arena, source: []const u8) Audio!parse.ParseErr {
   data_offset: usize = 0
   have_data := false
   for at < end {
-    if end - at < 8 { fail parse.ParseErr.Invalid(at) }
+    if end - at < 8 { fail .Invalid(at) }
     length := #cast(usize, binary.load_u32_le(source[at + 4..]))
     payload := at + 8
-    if length > end - payload || (length & 1) > end - payload - length {
-      fail parse.ParseErr.Invalid(at + 4)
-    }
+    if length > end - payload || (length & 1) > end - payload - length { fail .Invalid(at + 4) }
     if tag(source, at, 102, 109, 116, 32) {
-      if format.len != 0 || length < 16 { fail parse.ParseErr.Invalid(at) }
+      if format.len != 0 || length < 16 { fail .Invalid(at) }
       format = source[payload..payload + length]
     } else if tag(source, at, 100, 97, 116, 97) {
-      if have_data { fail parse.ParseErr.Unsupported(at) }
+      if have_data { fail .Unsupported(at) }
       data = source[payload..payload + length]
       data_offset = payload
       have_data = true
     }
     at = payload + length + (length & 1)
   }
-  if format.len < 16 || !have_data { fail parse.ParseErr.Invalid(0) }
+  if format.len < 16 || !have_data { fail .Invalid(0) }
   code := binary.load_u16_le(format)
   channels := binary.load_u16_le(format[2..])
   rate := binary.load_u32_le(format[4..])
@@ -67,29 +61,29 @@ pub fn decode(arena: *mem.Arena, source: []const u8) Audio!parse.ParseErr {
   precision := bits
   if code == 65534 {
     if format.len < 40 || binary.load_u16_le(format[16..]) < 22 || #cast(usize, binary.load_u16_le(format[16..])) > format.len - 18 {
-      fail parse.ParseErr.Invalid(0)
+      fail .Invalid(0)
     }
     valid_bits := binary.load_u16_le(format[18..])
     precision = valid_bits
-    if valid_bits == 0 || valid_bits > bits { fail parse.ParseErr.Invalid(0) }
+    if valid_bits == 0 || valid_bits > bits { fail .Invalid(0) }
     mask = binary.load_u32_le(format[20..])
     // Subformat GUID is {PCM/IEEE,0000,0010,8000,00aa00389b71}.
     if binary.load_u16_le(format[26..]) != 0 || binary.load_u32_le(format[28..]) != 0x00100000 || binary.load_u32_le(format[32..]) != 0xaa000080 || binary.load_u32_le(format[36..]) != 0x719b3800 {
-      fail parse.ParseErr.Unsupported(0)
+      fail .Unsupported(0)
     }
     code = binary.load_u16_le(format[24..])
-    if code == 3 && valid_bits != bits { fail parse.ParseErr.Invalid(0) }
+    if code == 3 && valid_bits != bits { fail .Invalid(0) }
   }
-  if code != 1 && code != 3 { fail parse.ParseErr.Unsupported(0) }
+  if code != 1 && code != 3 { fail .Unsupported(0) }
   if (code == 1 && bits != 8 && bits != 16 && bits != 24 && bits != 32) || (code == 3 && bits != 32 && bits != 64) {
-    fail parse.ParseErr.Unsupported(0)
+    fail .Unsupported(0)
   }
   stride := #cast(usize, bits / 8)
   if channels == 0 || rate == 0 || channels * stride != align || #cast(u64, rate) * #cast(u64, align) != #cast(u64, binary.load_u32_le(format[8..])) || !mask_valid(mask, channels) || data.len % #cast(usize, align) != 0 {
-    fail parse.ParseErr.Invalid(data_offset)
+    fail .Invalid(data_offset)
   }
   sample_count := data.len / stride
-  if sample_count > #max(usize) / #sizeof(f32) { fail parse.ParseErr.TooLarge(data_offset) }
+  if sample_count > #max(usize) / #sizeof(f32) { fail .TooLarge(data_offset) }
   samples := mem.push_array<f32>(arena, sample_count)
   for i in 0..samples.len {
     pos := i * stride
@@ -136,16 +130,16 @@ pub fn decode(arena: *mem.Arena, source: []const u8) Audio!parse.ParseErr {
 pub fn encode(arena: *mem.Arena, audio: *const Audio, encoding: Encoding) []u8!io.IoErr {
   empty: []u8
   bits: u16 = 0
-  if encoding == Encoding.Pcm8 {
+  if encoding == .Pcm8 {
     bits = 8
   }
-  if encoding == Encoding.Pcm16 {
+  if encoding == .Pcm16 {
     bits = 16
   }
-  if encoding == Encoding.Pcm24 {
+  if encoding == .Pcm24 {
     bits = 24
   }
-  if encoding == Encoding.Pcm32 || encoding == Encoding.Float32 {
+  if encoding == .Pcm32 || encoding == .Float32 {
     bits = 32
   }
   if bits == 0 || audio.channels == 0 || audio.rate == 0 || audio.samples.len % #cast(usize, audio.channels) != 0 || !mask_valid(audio.channel_mask, audio.channels) {
@@ -155,7 +149,7 @@ pub fn encode(arena: *mem.Arena, audio: *const Audio, encoding: Encoding) []u8!i
   if align > 65535 || #cast(u64, audio.rate) * #cast(u64, align) > 0xffffffff { fail .Capacity }
   stride := #cast(usize, bits / 8)
   extended := audio.channel_mask != 0 || audio.channels > 2
-  floating := encoding == Encoding.Float32
+  floating := encoding == .Float32
   header: usize = 44
   fmt_size: u32 = 16
   if floating {
@@ -254,7 +248,7 @@ pub fn encode(arena: *mem.Arena, audio: *const Audio, encoding: Encoding) []u8!i
       if value > 1.0 {
         value = 1.0
       }
-      sample := #cast(i64, math.floor64(value * maximum + 0.5))
+      sample := #cast(i64, math.floor(value * maximum + 0.5))
       if sample >= #cast(i64, maximum) {
         sample = #cast(i64, maximum) - 1
       }

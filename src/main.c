@@ -1,6 +1,7 @@
 #define _XOPEN_SOURCE 700
 #define _POSIX_C_SOURCE 200809L
 #include "dyn.h"
+#include "board.h"
 #include "dyn_compact.h"
 #include "ir.h"
 #include "ir_dump.h"
@@ -8,6 +9,8 @@
 #include "native_opt.h"
 #include "native_cpu.h"
 #include "native_asm.h"
+#include "link_elf.h"
+#include "asm.h"
 #include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -703,12 +706,159 @@ static bool harness_discover_and_append(const DynContext *context, DynSources *s
   return true;
 }
 
+/* Bare metal: the --board file, or the target's built-in board, with
+   --runtime applied. A board names the target when --target is absent and
+   must agree with it otherwise; float = "none" means --no-float. */
+static int select_board(DynOptions *options, DynBoard *board) {
+  if (options->board_path) {
+    if (!dyn_board_load(options->board_path, board)) return 2;
+    if (!options->target_set) options->target = board->target;
+    else if (strcmp(options->target, board->target)) {
+      fprintf(stderr, "%s: error: the board is for %s, not --target %s\n", options->board_path, board->target,
+              options->target);
+      dyn_board_free(board);
+      return 2;
+    }
+  } else {
+    const DynTarget *target = dyn_target_find(options->target);
+    /* x86_64-none never uses FP or SIMD registers: its runtime saves none.
+       It has no built-in board: an image needs --board. */
+    if (target && !strcmp(target->name, "x86_64-none")) {
+      options->optimization.no_float = true;
+      if ((!strcmp(options->command, "build") || !strcmp(options->command, "run")) && !options->emit_object) {
+        fprintf(stderr, "error: x86_64-none has no built-in board: give one with --board\n");
+        return 2;
+      }
+    }
+    if (!target || strcmp(target->kernel, "none") || !dyn_board_default_name(target->name)) {
+      if (options->runtime_mode && target && !strcmp(target->name, "x86_64-none")) {
+        fprintf(stderr, "error: x86_64-none has no built-in board: give one with --board\n");
+        return 2;
+      }
+      if ((options->runtime_mode || options->linker_script) && (!target || strcmp(target->kernel, "none"))) {
+        fprintf(stderr, "error: %s applies to bare-metal targets only\n", options->runtime_mode ? "--runtime" : "--linker-script");
+        return 2;
+      }
+      options->optimization.linker_script = options->linker_script;
+      return 0;
+    }
+    if (!dyn_board_default(target->name, board)) return 2;
+  }
+  if (options->runtime_mode) {
+    board->runtime_none = !strcmp(options->runtime_mode, "none");
+    if (!board->runtime_none && strcmp(board->entry, "_start")) {
+      fprintf(stderr, "%s: error: --runtime dyn starts at the runtime's _start, not the board's entry %s\n",
+              board->path, board->entry);
+      dyn_board_free(board);
+      return 2;
+    }
+    if (!board->runtime_none && !strcmp(board->target, "x86_64-none")) {
+      fprintf(stderr, "error: x86_64-none has no Dyn start runtime: use --runtime none\n");
+      dyn_board_free(board);
+      return 2;
+    }
+  }
+  if (!strcmp(board->target, "x86_64-none") && !board->no_float) {
+    fprintf(stderr, "%s: error: x86_64-none builds without floating point: set float = \"none\"\n", board->path);
+    dyn_board_free(board);
+    return 2;
+  }
+  if (board->no_float) options->optimization.no_float = true;
+  options->optimization.board = board;
+  options->optimization.linker_script = options->linker_script;
+  return 0;
+}
+
+/* --link FILE.S (or .s): the built-in assembler writes an object, which
+   replaces the input. Its name in the temporary directory is the hash of
+   its bytes, so caches keyed on link inputs see .incbin'd files too. */
+static int assemble_link_inputs(DynOptions *options, const DynTarget *target) {
+  static char *objects[64];
+  static size_t object_count;
+  for (size_t i = 0; i < options->explicit_link_input_count; ++i) {
+    const char *input = options->link_inputs[i];
+    size_t length = strlen(input);
+    if (length < 3 || input[length - 2] != '.' || (input[length - 1] != 'S' && input[length - 1] != 's')) continue;
+    AsmArch arch = target ? asm_arch_for(target->arch) : ASM_ARCH_COUNT;
+    if (arch == ASM_ARCH_COUNT) {
+      fprintf(stderr, "%s: error: the built-in assembler has no %s instructions\n", input, target ? target->arch : "target");
+      return 2;
+    }
+    FILE *in = fopen(input, "rb");
+    if (!in) {
+      fprintf(stderr, "error: cannot read '%s'\n", input);
+      return 2;
+    }
+    char *text = NULL;
+    size_t size = 0, capacity = 0;
+    for (;;) {
+      if (size == capacity) {
+        capacity = capacity ? capacity * 2 : 65536;
+        char *grown = realloc(text, capacity);
+        if (!grown) break;
+        text = grown;
+      }
+      size_t got = fread(text + size, 1, capacity - size, in);
+      if (!got) break;
+      size += got;
+    }
+    fclose(in);
+    /* e_flags the linker checks: RISC-V's float ABI, Arm EABI 5. */
+    bool soft = !strcmp(target->abi, "ilp32");
+    uint32_t flags = arch == ASM_RISCV64 || arch == ASM_RISCV32 ? (soft && arch == ASM_RISCV32 ? 0u : 4u)
+                     : arch == ASM_THUMB ? 0x05000000u : 0u;
+    unsigned char *object = NULL;
+    size_t object_size = 0;
+    char error[1024];
+    bool ok = text && asm_assemble_file(arch, flags, input, text, size, &object, &object_size, error, sizeof(error));
+    free(text);
+    if (!ok) {
+      fprintf(stderr, "%s\n", text ? error : "error: out of memory");
+      return 2;
+    }
+    uint64_t hash = 1469598103934665603ull;
+    for (size_t k = 0; k < object_size; ++k) hash = (hash ^ object[k]) * 1099511628211ull;
+    const char *root = getenv("TMPDIR");
+    if (!root) root = "/tmp";
+    char path[4096];
+    snprintf(path, sizeof(path), "%s/dyn-asm-%016llx.o", root, (unsigned long long)hash);
+    FILE *out = fopen(path, "wb");
+    ok = out && fwrite(object, 1, object_size, out) == object_size;
+    if (out && fclose(out)) ok = false;
+    free(object);
+    if (!ok || object_count == sizeof(objects) / sizeof(*objects)) {
+      fprintf(stderr, "error: cannot write the object for '%s'\n", input);
+      return 2;
+    }
+    objects[object_count] = strdup(path);
+    if (!objects[object_count]) return 2;
+    options->link_inputs[i] = objects[object_count++];
+    if (options->verbose) fprintf(stderr, "+ (built-in) assemble %s -o %s\n", input, path);
+  }
+  return 0;
+}
+
 static int execute_command(DynOptions *options, const char *compiler) {
   DynWork work = {.remaining = options->max_work};
   unsigned vet_findings = 0;
   bool vet = is_command(options, "vet");
   DynVetCasts vet_casts = {0};
-  DynContext context = {.diagnostic = options->fix_pass ? silent_diagnostic : NULL, .work = options->max_work ? &work : NULL, .target = dyn_target_find(options->target), .optimization = &options->optimization, .runtime_support = options->runtime_support, .json_diagnostics = options->json_diagnostics, .vet = vet, .vet_unsafe = options->vet_unsafe, .vet_findings = &vet_findings, .vet_casts = vet ? &vet_casts : NULL, .timings = options->timings, .strict_syntax = true};
+  /* --no-float selects #target(float: none) files, such as the scalar
+     search routines instead of the SSE ones. */
+  static DynTarget no_float_target;
+  static DynBoard board;
+  int board_status = select_board(options, &board);
+  if (board_status) return board_status;
+  const DynTarget *selected_target = dyn_target_find(options->target);
+  int assembled = assemble_link_inputs(options, selected_target);
+  if (assembled) return assembled;
+  if (selected_target && (options->optimization.no_float || (options->optimization.board && board.supervisor))) {
+    no_float_target = *selected_target;
+    no_float_target.no_float = options->optimization.no_float;
+    no_float_target.supervisor = options->optimization.board && board.supervisor;
+    selected_target = &no_float_target;
+  }
+  DynContext context = {.diagnostic = options->fix_pass ? silent_diagnostic : NULL, .work = options->max_work ? &work : NULL, .target = selected_target, .optimization = &options->optimization, .runtime_support = options->runtime_support, .json_diagnostics = options->json_diagnostics, .vet = vet, .vet_unsafe = options->vet_unsafe, .vet_findings = &vet_findings, .vet_casts = vet ? &vet_casts : NULL, .timings = options->timings, .strict_syntax = true, .fix_pass = options->fix_pass};
   if (is_command(options, "help")) {
     dyn_cli_help(options->input);
     return 0;
@@ -763,6 +913,8 @@ static int execute_command(DynOptions *options, const char *compiler) {
     options->no_cache = true;
     if (!options->verbose) options->quiet = true;
   }
+  /* `dyn fix` migrates the module's *_test.dyn files too. */
+  if (options->fix_pass) context.include_tests = true;
   if (!is_command(options, "check") && !vet && !is_command(options, "build") && !is_command(options, "query") && !run) {
     fprintf(stderr, "error: command '%s' is not implemented\n", options->command);
     return 2;
@@ -880,15 +1032,6 @@ static int execute_command(DynOptions *options, const char *compiler) {
   }
   dyn_sources_free(&sources);
   sources = project_sources;
-  /* Windows has no numeric syscall ABI. Darwin's target runtime deliberately exposes its stable BSD syscall shim, so target-gated Darwin adapters may use native Darwin numbers. */
-  if (!strcmp(context.target->kernel, "windows") || !strcmp(context.target->arch, "wasm32")) {
-    for (size_t i = 0; i < sources.count; ++i)
-      if (dyn_source_target_enabled(&sources.items[i]) != 0 && strstr(sources.items[i].text, "#syscall(")) {
-        fprintf(stderr, "error: target '%s' does not provide target-mapped " "#syscall numbers: %s\n", context.target->name, sources.items[i].path);
-        dyn_sources_free(&sources);
-        return 1;
-      }
-  }
   if (options->timings) fprintf(stderr, "timing load %.3f ms\n", elapsed_ms(phase));
   char *main_path = dyn_path_join(options->input, harness_cmd ? "__dyn_harness.dyn" : (single_file_name ? single_file_name : "main.dyn"));
   if (options->emit_ir) {
@@ -961,6 +1104,12 @@ static int execute_command(DynOptions *options, const char *compiler) {
     remove(run_output);
   }
   const char *output = run ? run_output : options->output ? options->output : base;
+  /* Writing a file over a directory (the default output is the source
+     directory's name) fails late with "rename output"; say so first. */
+  if (!run && !options->no_link && dyn_path_is_directory(output)) {
+    fprintf(stderr, "error: output '%s' is a directory; name the output file with --output\n", output);
+    dyn_sources_free(&sources); free(main_path); free(base); return 2;
+  }
   // Run reuses native objects, but never persists its temporary executable.
   bool cacheable = strcmp(context.target->arch, "wasm32") && !options->shared && !options->no_link && !options->emit_object && !options->emit_asm;
   if (cacheable && !options->no_cache) options->compiler_hash = dyn_cache_file_hash(compiler);
@@ -993,11 +1142,33 @@ static int execute_command(DynOptions *options, const char *compiler) {
     }
     close(temporary);
   }
-  if ((!private_object && !kept_object && snprintf(object, sizeof(object), "%s.o", output) >= (int)sizeof(object)) || snprintf(assembly, sizeof(assembly), "%s.s", output) >= (int)sizeof(assembly)) {
+  /* An object that is itself the output (--emit-object --no-link) keeps a
+     name that already ends in .o or .obj; otherwise it is "<output>.o". */
+  size_t output_length = strlen(output);
+  bool named_object = options->emit_object && options->no_link &&
+      ((output_length > 2 && !strcmp(output + output_length - 2, ".o")) ||
+       (output_length > 4 && !strcmp(output + output_length - 4, ".obj")));
+  if ((!private_object && !kept_object && snprintf(object, sizeof(object), named_object ? "%s" : "%s.o", output) >= (int)sizeof(object)) || snprintf(assembly, sizeof(assembly), "%s.s", output) >= (int)sizeof(assembly)) {
     fprintf(stderr, "error: output path too long\n");
     dyn_sources_free(&sources); free(main_path); free(base); return 2;
   }
   phase = timer_start();
+  /* A Dyn function a --link object references (assembly calling
+     drivers.uart.init) is kept and global even when Dyn code never calls it
+     and it is not pub; the object then depends on those names. */
+  if (options->explicit_link_input_count && !options->optimization.linked_symbols) {
+    char **defined = NULL, **used = NULL;
+    size_t defined_count = 0, used_count = 0;
+    if (dyn_link_elf_symbols(options->link_inputs, options->explicit_link_input_count, &defined, &defined_count,
+                             &used, &used_count)) {
+      options->optimization.linked_symbols = used;
+      options->optimization.linked_symbol_count = used_count;
+      used = NULL;
+      used_count = 0;
+    }
+    dyn_link_elf_names_free(defined, defined_count);
+    dyn_link_elf_names_free(used, used_count);
+  }
   /* Native objects depend on source and code-generation options, not link inputs or output names. Reuse them when relinking or running again. */
   bool restored = cacheable && dyn_object_cache_restore(&sources, options, compiler, output, object);
   if (restored && options->verbose) fprintf(stderr, "cached native object\n");
@@ -1016,9 +1187,13 @@ static int execute_command(DynOptions *options, const char *compiler) {
     /* Explicit objects, libraries and --link inputs preserve public ABI roots.
        Libraries discovered from #link are C providers that reach Dyn code only
        through function values, so they do not keep public functions alive. */
+    /* --no-float keeps only what main, export fn and initializers reach, so
+       an unused public float function of a library cannot keep FP code in
+       an object either. */
     if (!result && native && !options->shared &&
-        !options->emit_object && !options->emit_asm && !options->no_link &&
-        !options->runtime_support && !options->explicit_link_input_count) {
+        ((!options->emit_object && !options->emit_asm && !options->no_link && !options->explicit_link_input_count) ||
+         options->optimization.no_float) &&
+        !options->runtime_support) {
       struct timespec pruning = timer_start();
       if (!dyn_ir_prune_functions(&prepared)) {
         fprintf(stderr, "error: failed to compute executable reachability\n");
@@ -1146,6 +1321,7 @@ int main(int argc, char **argv) {
   {
     free(o.optimization.cpu);
     free(o.optimization.features);
+    dyn_link_elf_names_free(o.optimization.linked_symbols, o.optimization.linked_symbol_count);
   }
   for (size_t i = borrowed_links; i < o.link_input_count; ++i) free((void *)o.link_inputs[i]);
   return result;

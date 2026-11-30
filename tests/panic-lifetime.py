@@ -15,23 +15,25 @@ _ = checked(2) }''',
     'direct': 'fn main() { #panic("owned panic message") }',
     'local': '''use "heap/io"
 use "heap/mem"
+use "core/slice"
 fn main() {
   owned := mem.arena_alloc(64)
   defer { mem.arena_release(owned)
   io.println("cleanup") }
   text := mem.push_bytes(owned, 32)
-  _ = mem.copy(text, "owned panic message")
+  _ = slice.copy(text, "owned panic message")
   #panic(text[..19])
 }''',
     'caller': '''use "heap/io"
 use "heap/mem"
+use "core/slice"
 fn fail(text: []const u8) { #panic(text) }
 fn main() {
   owned := mem.arena_alloc(64)
   defer { mem.arena_release(owned)
   io.println("cleanup") }
   text := mem.push_bytes(owned, 32)
-  _ = mem.copy(text, "owned panic message")
+  _ = slice.copy(text, "owned panic message")
   fail(text[..19])
 }''',
 }

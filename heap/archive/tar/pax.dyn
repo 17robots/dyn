@@ -16,7 +16,7 @@ fn pax(source: []const u8, values: *Overrides, global: bool) bool {
       space += 1
     }
     if space == source.len { return false }
-    length := parse.u64_decimal(source[at..space]) catch { return false }
+    length := parse.value<u64>(source[at..space]) catch { return false }
     if length > (source.len - at) || length <= (space - at + 2) { return false }
     end := at + #cast(usize, length)
     if source[end - 1] != '\n' { return false }
@@ -40,7 +40,7 @@ fn pax(source: []const u8, values: *Overrides, global: bool) bool {
       values.has_size = !global || value.len > 0
       values.delete_size = value.len == 0
       if value.len > 0 {
-        values.size = parse.u64_decimal(value) catch { return false }
+        values.size = parse.value<u64>(value) catch { return false }
       }
     }
     // Sparse payloads need a different extraction model; never expose them as ordinary files.
@@ -142,7 +142,7 @@ pub fn next(state: *ArchiveReader) Entry!parse.ParseErr {
 }
 fn malformed(state: *ArchiveReader, offset: usize) parse.ParseErr {
   _ = archive_ended(state)
-  return parse.ParseErr.Invalid(offset)
+  return .Invalid(offset)
 }
 fn archive_ended(state: *ArchiveReader) Entry {
   state.ended = true

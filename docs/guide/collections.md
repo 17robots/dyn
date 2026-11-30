@@ -2,19 +2,20 @@
 
 | Need | Use | Moves items | Allocates on add |
 | --- | --- | --- | --- |
-| Bytes or text | `heap/bytes/builder` | Yes, when it grows | Only `append_grow` |
+| Bytes or text | `heap/bytes/builder` | Yes, when it grows | Yes |
 | Everyday growing list | `array.Array<T>` (`heap/container/array`) | Yes, when it grows | Yes |
 | Long list with stable items | Chunk list | Never | One chunk at a time |
 | Links through your own nodes | Intrusive list or tree | Never | No |
 | Lookup by key | `heap/container/map` | Yes, when it grows | Yes |
-| Lookup through your own nodes | `heap/container/hash` | Never | No, only the slots |
+| Lookup through your own nodes | `heap/container/chain` | Never | No, only the slots |
 | Reusable slots behind stale checks | Generation handles | Never | No |
 
 ## Byte/string builder
 
 `heap/bytes/builder` is a byte-oriented builder usable for UTF-8 strings without imposing
-text validation. `Builder{}` starts empty; `from_buffer(storage)` starts with borrowed
-stack or arena storage. It never stores an allocator or obtains heap memory implicitly.
+text validation. `Builder{}` starts empty; `Builder{ storage: bytes }` uses borrowed stack
+or arena storage first. It never stores an allocator or obtains heap memory implicitly.
+For fixed storage that must never grow, write into a `fmt.Buffer` instead.
 
 ```dyn
 use "heap/bytes/builder"
@@ -24,17 +25,16 @@ fn main() {
   storage: [256]u8
   arena := mem.arena_from_buffer(storage[..])
   text := builder.Builder{}
-  builder.append_grow(arena, &text, "hello")
+  builder.append(arena, &text, "hello")
   _ = builder.bytes(&text)
 }
 ```
 
-- `append(status, &builder, bytes)` is bounded and allocation-free, and fails with
-  `Capacity` when the storage is full. `reserve` reserves exact capacity from an arena;
-  `append_grow` grows geometrically. Both panic when the arena runs out, like any arena
-  push; they cannot fail otherwise.
+- `append(arena, &builder, bytes)` grows geometrically; `reserve` reserves exact capacity
+  from an arena. Both panic when the arena runs out, like any arena push; they cannot
+  fail otherwise.
 - Appending bytes borrowed from the same builder is supported, including during growth.
-- A failed append preserves length, bytes and storage. `clear` retains capacity.
+- `clear` retains capacity.
 - Reacquire byte views after mutation. Old arena buffers remain allocated; growth cannot
   reclaim them without invalidating other arena allocations. Reset/release the owning arena
   only after all builder uses and borrowed views have ended.
@@ -54,7 +54,7 @@ shape:
 | Lookup by key | `map.Map<K, V>` with `map.init` (`heap/container/map`) |
 | Lookup through your own nodes | hash slots chained through `hash_next` (`heap/container/hash`) |
 | References that survive deletion | generation handles (`core/container/slot_map`) |
-| First in, first out over fixed storage | `ring.Ring<T>` with `ring.init(storage)` (`core/container/ring`) |
+| First in, first out over fixed storage | `ring.Ring<T>` with `ring.init(&ring, storage)` (`core/container/ring`) |
 
 Lookups that can miss take a stub and return it instead of nil. A stub is a
 constant, so reading it is safe and writing through it is a compile error:
@@ -151,7 +151,7 @@ fn reuse(first_free: **Node, root: *Node, arena: *mem.Arena) *Node {
   if node == &nil_node {
     node = mem.push<Node>(arena)
   } else {
-    mem.clear(node)
+    #init(node)
   }
   list.tree_push_child(root, node)
   return node
@@ -195,12 +195,12 @@ fn main() {
 
 `map.init(&m, arena)` works for keys that are integers, enums, bools, pointers or text
 (`[]u8`, `[]const u8`): they hash and compare by value, text by content. Any other key type is a
-compile error at that `init`; give `map.init_with(&m, arena, hash, equal)` a pair instead:
-`fn(seed: u64, key: K) u64` and `fn(a: K, b: K) bool`.
+compile error at that `init`; give `map.init_with(&m, arena, map.DefaultSeed, hash, equal)`
+a pair instead: `fn(seed: u64, key: K) u64` and `fn(a: K, b: K) bool`.
 
 `get` returns a pointer or nil, and that pointer goes stale at the next `insert`. Text
-keys are borrowed. For keys an attacker chooses, use `map.init_seeded(&m, arena, seed)` with a seed from
-`std/crypto/random`.
+keys are borrowed. For keys an attacker chooses, pass a seed from `std/crypto/random` to
+`map.init_with(&m, arena, seed, map.default_hash, map.default_equal)`.
 
 `insert` sets a value. `upsert(&m, key, initial)` returns the value for key, adding
 `initial` first when it is absent, so counting takes one lookup. `walk` and `next`
@@ -214,24 +214,25 @@ A table is a slot slice, `[]*T`, and nodes chain through `key`, `hash` and
 `hash_next`. Nothing is allocated after the slots:
 
 ```dyn
-use "heap/container/hash"
+use "core/hash"
+use "heap/container/chain"
 
 struct Symbol { key: []const u8, hash: u64, hash_next: *Symbol, kind: u32 }
 const nil_symbol: Symbol = Symbol{}
 
 fn define(table: []*Symbol, symbol: *Symbol, seed: u64) {
-  symbol.hash = hash.hash_bytes(seed, symbol.key)
-  hash.insert(table, symbol)
+  symbol.hash = hash.siphash13(seed, symbol.key)
+  chain.insert(table, symbol)
 }
 
 fn lookup(table: []*Symbol, name: []const u8, seed: u64) *Symbol {
-  return hash.find(table, hash.hash_bytes(seed, name), name, &nil_symbol)
+  return chain.find(table, hash.siphash13(seed, name), name, &nil_symbol)
 }
 ```
 
 - `slots(T, &arena, count)` makes the table. The slot count is fixed; choose it
   for the expected size.
-- `hash_bytes(seed, key)` is SipHash-1-3. With a seed the input cannot predict
+- `hash.siphash13(seed, key)` (core/hash) is SipHash-1-3. With a seed the input cannot predict
   (from `std/crypto/random`), keys cannot be built to collide.
 - `insert` does not check for an existing key. `remove` returns whether the
   node was in the table.
@@ -269,7 +270,7 @@ fn damage(enemies: []Enemy, target: slots.Handle) {
 ## Sets and priority queues
 
 There is no set type. A set is a hash table whose nodes hold only `key`, `hash`
-and `hash_next`, and membership is a `hash.find` that does not return the stub.
+and `hash_next`, and membership is a `chain.find` that does not return the stub.
 
 For a priority queue, keep a slice of items and restore order with a binary heap
 in the slice: place a new item at the end and swap it with its parent while it

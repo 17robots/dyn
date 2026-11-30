@@ -59,8 +59,8 @@ fn crash_signal(number: i32, information: rawptr, context: rawptr) {
   // SIG_UNBLOCK for this thread, in case the signal was blocked when it was
   // forced.
   bit: u32 = #cast(u32, 1) << (index - 1)
-  _ = #syscall(sys.Sigprocmask, 2, &bit, 0)
-  _ = native_kill(#cast(i32, #syscall(sys.Getpid)), number)
+  _ = sys.syscall3(sys.Sigprocmask, 2, &bit, 0)
+  _ = native_kill(#cast(i32, sys.syscall0(sys.Getpid)), number)
   native_exit(128 + number)
 }
 

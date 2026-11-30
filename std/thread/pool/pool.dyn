@@ -128,7 +128,7 @@ pub fn start_spawned(arena: *mem.Arena, workers: usize, capacity: usize, stack_s
     if native == nil {
       stop(pool) catch {}
       mem.arena_rewind(arena, mark)
-      fail io.IoErr.System(0)
+      fail .System(0)
     }
     pool.natives[i] = native
     pool.started += 1
@@ -147,7 +147,7 @@ pub fn stop(pool: *Pool) !io.IoErr {
   sync.unlock(&pool.lock)
   for i in 0..pool.started {
     if pool.spawner != nil {
-      if !pool.spawner.join(pool.spawner.data, pool.natives[i]) { fail io.IoErr.System(0) }
+      if !pool.spawner.join(pool.spawner.data, pool.natives[i]) { fail .System(0) }
       continue
     }
     try thread.join(pool.workers[i])

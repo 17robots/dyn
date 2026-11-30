@@ -158,7 +158,7 @@ fn main() {
   before := mem.arena_mark(arena)
   check(atlas_too_small(arena, &face, codepoints[..]))
   check(mem.arena_mark(arena) == before)
-  context := ui.Context{ style: ui.default_style }
+  context := ui.Context{ style: ui.DefaultStyle }
   ui.begin(&context, frame, ui.Input{}, ui.Rect{ width: 64, height: 32 })
   ui.label(&context, ui.Rect{ width: 64, height: 32 }, "ABC", ui.Color{ r: 200, a: 255 })
   ui.end(&context)

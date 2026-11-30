@@ -56,7 +56,7 @@ source = '''use dns "std/net/dns"
 use io "heap/io"
 use mem "heap/mem"
 use errors "heap/io"
-use net "std/net"
+use "std/net/socket"
 fn require(ok: bool) { if !ok { #panic("DNS result contract") } }
 // The kinds of failure these fixtures meet; Ok when a call worked.
 enum Kind { Ok, NotFound, PermissionDenied, AlreadyExists, InvalidInput, WouldBlock, Interrupted, Unsupported, Capacity, System }
@@ -119,7 +119,7 @@ fn query6(arena: *mem.Arena, status: *Status, name: []const u8, id: u16) []u8 {
   }
   return result
 }
-fn resolve4(arena: *mem.Arena, status: *Status, name: []const u8, server: *const net.Ipv4Address, timeout: i32) []dns.Ipv4 {
+fn resolve4(arena: *mem.Arena, status: *Status, name: []const u8, server: *const socket.Ipv4Address, timeout: i64) []dns.Ipv4 {
   empty: []dns.Ipv4
   result := dns.resolve_ipv4(arena, name, server, timeout) catch err {
     record(status, err)
@@ -127,7 +127,7 @@ fn resolve4(arena: *mem.Arena, status: *Status, name: []const u8, server: *const
   }
   return result
 }
-fn resolve6(arena: *mem.Arena, status: *Status, name: []const u8, server: *const net.Ipv4Address, timeout: i32) []dns.Ipv6 {
+fn resolve6(arena: *mem.Arena, status: *Status, name: []const u8, server: *const socket.Ipv4Address, timeout: i64) []dns.Ipv6 {
   empty: []dns.Ipv6
   result := dns.resolve_ipv6(arena, name, server, timeout) catch err {
     record(status, err)
@@ -191,7 +191,7 @@ source += f'''fn aliases() {{
   query := query4(arena, &inside, payload[..text.len], 7)
   require(query.len == 0 && inside.failure.kind == Kind.InvalidInput && mem.arena_mark(arena) == mem.ArenaHeader)
   for i in 0..text.len {{ require(payload[i] == text[i]) }}
-  server := net.ipv4(127,0,0,1,53)
+  server := socket.ipv4(127,0,0,1,53)
   rejected4: Status
   rejected6: Status
   _ = resolve4(arena, &rejected4, payload[..text.len], &server, 0)

@@ -7,7 +7,7 @@ fn open_flags(path: []const u8, flags: usize, mode: usize) isize {
   storage: [4096]u8
   raw := terminated(path, storage[..])
   if raw == nil { return -36 }
-  return #syscall(sys.Openat, -100, raw, flags | 524288, mode)
+  return sys.syscall4(sys.Openat, -100, raw, flags | 524288, mode)
 }
 
 fn native_open(path: []const u8, mode: u8) isize {

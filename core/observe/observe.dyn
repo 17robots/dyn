@@ -1,4 +1,6 @@
-// Optional, allocation-free runtime events. All text fields borrow caller storage.
+// Optional, allocation-free runtime events: what happened to which resource.
+// It has no clock, so core code can record; std/profile times spans. All text
+// fields borrow caller storage.
 // Keep event backing and labels alive until consumers finish. Thread-confined.
 pub enum Kind { Allocated, AllocationFailed, Reclaimed, Released, ResourceOpened, ResourceClosed, Denied, Checkpoint }
 pub struct Event { kind: Kind, resource: u64, value: u64, source: []const u8, line: usize }

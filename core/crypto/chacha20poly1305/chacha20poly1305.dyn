@@ -16,7 +16,8 @@ fn valid(sealing: bool, output: []const u8, tag: []const u8, input: []const u8, 
 fn mac(ciphertext: []const u8, aad: []const u8, key: []const u8, nonce: []const u8) [16]u8! {
   first: [64]u8
   try chacha.block(first[..], key, nonce, 0)
-  state := try poly.init(first[..32])
+  state: poly.State
+  try poly.init(&state, first[..32])
   zero: [16]u8
   poly.update(&state, aad)
   if aad.len % 16 != 0 {
@@ -30,7 +31,7 @@ fn mac(ciphertext: []const u8, aad: []const u8, key: []const u8, nonce: []const 
   binary.store_u64_le(lengths[..8], aad.len)
   binary.store_u64_le(lengths[8..], ciphertext.len)
   poly.update(&state, lengths[..])
-  return try poly.finish(&state)
+  return poly.finish(&state)
 }
 pub fn seal(output: []u8, tag: []u8, input: []const u8, aad: []const u8, key: []const u8, nonce: []const u8) ! {
   if !valid(true, output, tag, input, aad, key, nonce) { fail }

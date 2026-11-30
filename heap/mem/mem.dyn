@@ -1,5 +1,3 @@
-use slice "core/slice"
-
 // Arenas and typed pushes.
 //
 // An arena hands out memory by moving a cursor forward, and takes it back all
@@ -647,41 +645,4 @@ pub fn push_bytes(arena: *Arena, count: usize) []u8 {
     return empty
   }
   return #slice(push_raw(arena, count, 1), count)
-}
-
-// Element copies that panic on a short destination, where slice.copy and
-// slice.move truncate. Equality, fill and zero live in core/slice, byte order
-// in core/bytes. copy keeps its own loop: it is on hot paths, and the inliner
-// does not remove a forwarding call there.
-
-// Copies source into the start of destination and returns the element count.
-// Panics if destination is shorter than source. Use move for overlapping ranges.
-pub fn copy<T>(destination: []T, source: []const T) usize {
-  if destination.len < source.len {
-    #panic("copy destination too small")
-  }
-  for i in 0..source.len {
-    destination[i] = source[i]
-  }
-  return source.len
-}
-
-// Like copy, but source and destination may overlap.
-pub fn move<T>(destination: []T, source: []const T) usize {
-  if destination.len < source.len {
-    #panic("move destination too small")
-  }
-  return slice.move(destination, source)
-}
-
-// Zeroes the value behind a pointer byte by byte, without a temporary copy,
-// so it is safe for structs too large for the stack.
-pub fn clear<T>(value: *T) {
-  slice.zero(#slice(#cast(*u8, value), #sizeof(T)))
-}
-
-pub fn swap<T>(a, b: *T) {
-  t := a.*
-  a.* = b.*
-  b.* = t
 }

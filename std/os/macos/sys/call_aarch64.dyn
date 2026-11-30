@@ -1,0 +1,103 @@
+#target(kernel: darwin, arch: aarch64)
+// The BSD system call: x16 holds the number with class 2 (0x2000000),
+// arguments in x0-x5. Each function's parameters arrive in x0-x6 (number
+// in x0), so it moves them down one register.
+
+fn raw0(number: u64) isize {
+  #asm({
+    "mov x16, x0"
+    "movk x16, #0x200, lsl #16"
+    "svc #0x80"
+    "b.cc 1f"
+    "neg x0, x0"
+    "1:"
+    "ret"
+  })
+}
+fn raw1(number: u64, a: usize) isize {
+  #asm({
+    "mov x16, x0"
+    "mov x0, x1"
+    "movk x16, #0x200, lsl #16"
+    "svc #0x80"
+    "b.cc 1f"
+    "neg x0, x0"
+    "1:"
+    "ret"
+  })
+}
+fn raw2(number: u64, a: usize, b: usize) isize {
+  #asm({
+    "mov x16, x0"
+    "mov x0, x1"
+    "mov x1, x2"
+    "movk x16, #0x200, lsl #16"
+    "svc #0x80"
+    "b.cc 1f"
+    "neg x0, x0"
+    "1:"
+    "ret"
+  })
+}
+fn raw3(number: u64, a: usize, b: usize, c: usize) isize {
+  #asm({
+    "mov x16, x0"
+    "mov x0, x1"
+    "mov x1, x2"
+    "mov x2, x3"
+    "movk x16, #0x200, lsl #16"
+    "svc #0x80"
+    "b.cc 1f"
+    "neg x0, x0"
+    "1:"
+    "ret"
+  })
+}
+fn raw4(number: u64, a: usize, b: usize, c: usize, d: usize) isize {
+  #asm({
+    "mov x16, x0"
+    "mov x0, x1"
+    "mov x1, x2"
+    "mov x2, x3"
+    "mov x3, x4"
+    "movk x16, #0x200, lsl #16"
+    "svc #0x80"
+    "b.cc 1f"
+    "neg x0, x0"
+    "1:"
+    "ret"
+  })
+}
+fn raw5(number: u64, a: usize, b: usize, c: usize, d: usize, e: usize) isize {
+  #asm({
+    "mov x16, x0"
+    "mov x0, x1"
+    "mov x1, x2"
+    "mov x2, x3"
+    "mov x3, x4"
+    "mov x4, x5"
+    "movk x16, #0x200, lsl #16"
+    "svc #0x80"
+    "b.cc 1f"
+    "neg x0, x0"
+    "1:"
+    "ret"
+  })
+}
+fn raw6(number: u64, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) isize {
+  #asm({
+    "mov x16, x0"
+    "mov x0, x1"
+    "mov x1, x2"
+    "mov x2, x3"
+    "mov x3, x4"
+    "mov x4, x5"
+    "mov x5, x6"
+    "movk x16, #0x200, lsl #16"
+    "svc #0x80"
+    "b.cc 1f"
+    "neg x0, x0"
+    "1:"
+    "ret"
+  })
+}

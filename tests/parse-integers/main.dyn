@@ -9,12 +9,12 @@ fn check(ok: bool, label: []const u8) {
 }
 
 fn u64_failure(text: []const u8) parse.ParseErr {
-  _ = parse.u64_decimal(text) catch err { return err }
+  _ = parse.value<u64>(text) catch err { return err }
   #panic("u64 should fail")
 }
 
 fn i64_failure(text: []const u8) parse.ParseErr {
-  _ = parse.i64_decimal(text) catch err { return err }
+  _ = parse.value<i64>(text) catch err { return err }
   #panic("i64 should fail")
 }
 
@@ -26,11 +26,11 @@ fn too_large(err: parse.ParseErr) bool {
 }
 
 fn u64(text: []const u8) u64 {
-  return parse.u64_decimal(text) catch { #panic("u64") }
+  return parse.value<u64>(text) catch { #panic("u64") }
 }
 
 fn i64(text: []const u8) i64 {
-  return parse.i64_decimal(text) catch { #panic("i64") }
+  return parse.value<i64>(text) catch { #panic("i64") }
 }
 
 fn main() {

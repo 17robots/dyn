@@ -350,29 +350,6 @@ class Contracts(unittest.TestCase):
                 updated = text[:offset(edit['range']['start'])] + edit['newText'] + text[offset(edit['range']['end']):]
                 self.assertEqual(updated.strip(), 'fn main() {}')
 
-    def test_remove_unused_import_from_list(self):
-        self.file('helper/helper.dyn', 'pub fn answer() i32 { return 42 }\n')
-        self.file('other/other.dyn', 'pub fn value() i32 { return 1 }\n')
-        body = '\nfn main() { _ = o.value() }\n'
-        cases = [('use h "./helper", o "./other"', 'h', 'use o "./other"'),
-                 ('use o "./other", h "./helper"', 'h', 'use o "./other"')]
-        for use, alias, expected in cases:
-            with self.subTest(use=use):
-                text = use + body
-                path = self.file('main.dyn', text)
-                column = use.index('"./helper"') + 1
-                params = {'textDocument': {'uri': path.as_uri()},
-                          'range': {'start': {'line': 0, 'character': column}, 'end': {'line': 0, 'character': column}},
-                          'context': {'diagnostics': [{'code': 'unused-use', 'message': 'unused import'}]}}
-                responses, stderr = run_lsp([opened(path, text), request('textDocument/codeAction', params, 2)])
-                self.assertEqual(stderr, '')
-                actions = next(r['result'] for r in responses if r.get('id') == 2)
-                action = next((a for a in actions if a['title'] == 'Remove unused use'), None)
-                self.assertIsNotNone(action, actions)
-                edit = action['edit']['changes'][path.as_uri()][0]
-                start, end = edit['range']['start']['character'], edit['range']['end']['character']
-                self.assertEqual(use[:start] + edit['newText'] + use[end:], expected)
-
     def test_import_comments_keep_path_and_alias(self):
         self.file('helper/helper.dyn', 'pub fn answer() i32 { return 42 }\n')
         for use in ['use /* alias */ h "./helper"', 'use h /* path */ "./helper"', 'use h\n"./helper"']:
@@ -461,7 +438,7 @@ class Contracts(unittest.TestCase):
         comp_res = next(r['result'] for r in responses if r.get('id') == 11)
         items = comp_res['items'] if isinstance(comp_res, dict) else comp_res
         labels = {item['label'] for item in items}
-        for kw in ('try', 'catch', 'fail', 'errdefer', 'nocopy', 'str', '#take', '#slice'):
+        for kw in ('try', 'catch', 'fail', 'errdefer', 'nocopy', '#take', '#slice'):
             self.assertIn(kw, labels)
 
     def test_enum_shorthand_completion_follows_checked_context(self):
@@ -497,8 +474,8 @@ class Contracts(unittest.TestCase):
     def test_fill_fields_spells_struct_literals_and_hover_spells_str(self):
         self.file('types/module.dyn', 'pub struct Inner { n: i32 }\npub struct Record { inner: Inner, flag: bool }\n')
         text = ('use t "./types"\nstruct Local { x: i32 }\n'
-                'struct Outer { local: Local, record: t.Record, name: str }\n'
-                'fn greet(name: str, parts: [][]const u8) str { return name }\n'
+                'struct Outer { local: Local, record: t.Record, name: []const u8 }\n'
+                'fn greet(name: []const u8, parts: [][]const u8) []const u8 { return name }\n'
                 'fn main() {\n value := Outer{\n }\n _ = value\n _ = greet\n}\n')
         path = self.file('main.dyn', text)
         point = {'line': 6, 'character': 1}
@@ -517,7 +494,7 @@ class Contracts(unittest.TestCase):
         result = subprocess.run([DYN, 'check', str(self.root), '--quiet'], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         hover = next(r['result'] for r in responses if r.get('id') == 3)
-        self.assertIn('fn greet(name: str, parts: []str) str', hover['contents']['value'])
+        self.assertIn('fn greet(name: []const u8, parts: [][]const u8) []const u8', hover['contents']['value'])
 
     def test_default_utf16_positions_and_edits(self):
         text = 'fn main() { /* 😀 */ missing() }\n'

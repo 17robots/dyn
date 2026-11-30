@@ -1,17 +1,50 @@
-// Bare-metal RV64 for the QEMU virt board, entered in machine mode on one hart
-// (qemu-system-riscv64 -machine virt -bios none -kernel program).
-// RAM is 0x80000000..0x88000000 (the default 128 MiB); the stack is its last
-// 1 MiB and arenas take the memory between the image end and the stack.
-// Output goes to the NS16550 UART at 0x10000000. Exit writes the SiFive test
-// device at 0x100000, which ends QEMU with the program's status.
+// Bare-metal RV64 runtime. The board (docs/guide/bare-metal.md, "Board
+// files") places the image; the linker defines __dyn_stack_top and
+// __dyn_heap_start/end from it.
+//
+// Assembled four ways:
+//   default            runtime "dyn", machine mode: QEMU virt entered with
+//                      -bios none on one hart. Output goes to the NS16550
+//                      UART at 0x10000000; exit writes the SiFive test
+//                      device at 0x100000, which ends QEMU with the status.
+//   DYN_SUPERVISOR     runtime "dyn", supervisor mode under SBI firmware
+//                      (OpenSBI, QEMU's -bios default): sstatus/stvec, the
+//                      same UART and test device (OpenSBI leaves both
+//                      reachable from S-mode).
+//   DYN_RUNTIME_NONE   runtime "none": no _start; the program's entry starts
+//                      the image, and the console, exit and panic go
+//                      through the dyn_hook_* symbols, weak here.
+//   both               runtime "none" for a supervisor-mode kernel.
+// Both start runtimes keep the a0 (hart id) and a1 (devicetree address) the
+// firmware or QEMU passes in dyn_boot_hart and dyn_boot_dtb.
+#ifdef DYN_SUPERVISOR
+#define STATUS sstatus
+#define TVEC stvec
+#define IE 2
+#else
+#define STATUS mstatus
+#define TVEC mtvec
+#define IE 8
+#endif
 .text
+#ifndef DYN_RUNTIME_NONE
 .global _start
 _start:
-    li sp, 0x88000000
+    la sp, __dyn_stack_top
+    la t0, dyn_boot_hart
+    sd a0, 0(t0)
+    la t0, dyn_boot_dtb
+    sd a1, 0(t0)
     la t0, dyn_trap
+#ifdef DYN_SUPERVISOR
+    csrw stvec, t0
+    li t0, 0x2000
+    csrs sstatus, t0
+#else
     csrw mtvec, t0
     li t0, 0x2000
     csrs mstatus, t0
+#endif
     la t0, __bss_start
     la t1, _end
     beq t0, zero, .Lmain
@@ -55,18 +88,54 @@ dyn_console_write:
     beq zero, zero, .Lnext
 .Ldone:
     ret
-// Arena backing: [dyn_memory_start(), dyn_memory_end()).
+#else
+// Runtime "none": the program's hooks. Each default here is weak, so an
+// `export fn` (or assembly) of the same name replaces it.
+// dyn_console_write(data, size): io.stdout, io.stderr, panic messages and
+// traces. The default discards the bytes.
+.global dyn_console_write
+dyn_console_write:
+    tail dyn_hook_console_write
+.weak dyn_hook_console_write
+dyn_hook_console_write:
+    ret
+// dyn_exit(status): returning from a panic (101) or a stack overflow (104).
+// The default turns interrupts off and waits for interrupts forever.
+.global dyn_exit
+dyn_exit:
+    call dyn_hook_exit
+.Lhalt:
+    csrci STATUS, IE
+    wfi
+    beq zero, zero, .Lhalt
+.weak dyn_hook_exit
+dyn_hook_exit:
+    beq zero, zero, .Lhalt
+// dyn_hook_panic(message, size): after the trace is captured and the panic
+// handler ran. The default writes the message and, in debug builds, the
+// stack trace to the console, then exits with 101.
+.weak dyn_hook_panic
+dyn_hook_panic:
+    beq a1, zero, .Lpanic_trace
+    call dyn_console_write
+    la a0, .Lnewline
+    li a1, 1
+    call dyn_console_write
+.Lpanic_trace:
+#ifndef DYN_RELEASE
+    call dyn_trace_dump
+#endif
+    li a0, 101
+    call dyn_exit
+#endif
+// Arena backing: [dyn_memory_start(), dyn_memory_end()), the board's heap.
 .global dyn_memory_start
 dyn_memory_start:
-    la a0, _end
-    li t0, 4095
-    add a0, a0, t0
-    li t0, -4096
-    and a0, a0, t0
+    la a0, __dyn_heap_start
     ret
 .global dyn_memory_end
 dyn_memory_end:
-    li a0, 0x87F00000
+    la a0, __dyn_heap_end
     ret
 .global dyn_panic
 dyn_panic:
@@ -83,6 +152,11 @@ dyn_panic:
     ld a0, 0(sp)
     ld a1, 8(sp)
     addi sp, sp, 16
+#ifdef DYN_RUNTIME_NONE
+    call dyn_hook_panic
+    li a0, 101
+    call dyn_exit
+#else
     beq a1, zero, .Ltrace
     call dyn_console_write
     la a0, .Lnewline
@@ -94,135 +168,98 @@ dyn_panic:
 #endif
     li a0, 101
     call dyn_exit
-// Any exception is fatal: there is no recovery on bare metal.
+#endif
+// A stack overflow reports on the board's stack and exits with 104.
 .p2align 2
 .global dyn_stack_overflow
 dyn_stack_overflow:
-    li sp, 0x88000000
+    la sp, __dyn_stack_top
     la a0, .Lstack_overflow
     li a1, 15
     li a2, 0
     call dyn_console_write
     li a0, 104
     call dyn_exit
+#ifndef DYN_RUNTIME_NONE
+// Any exception is fatal: there is no recovery on bare metal.
+.p2align 2
 dyn_trap:
     la t0, .Ltrap_again
-    csrw mtvec, t0
-    li sp, 0x88000000
+    csrw TVEC, t0
+    la sp, __dyn_stack_top
     la a0, .Ltrap
     li a1, 15
     call dyn_console_write
     li a0, 102
     call dyn_exit
 // A trap while reporting a trap exits at once instead of looping.
+.p2align 2
 .Ltrap_again:
-    li sp, 0x88000000
+    la sp, __dyn_stack_top
     li a0, 103
     call dyn_exit
-.global dyn_atomic_load_u32
-dyn_atomic_load_u32:
-    fence rw, rw
-    lwu a0, 0(a0)
-    fence rw, rw
+#endif
+
+// core/arch/riscv64's trap entry (trap_supervisor.dyn, trap_machine.dyn)
+// calls dyn_hook_trap(frame).
+.section .text.dyn_trap
+.p2align 2
+// The default hook: an unexpected trap is fatal (status 102).
+.weak dyn_hook_trap
+dyn_hook_trap:
+    la a0, .Ltrap_unexpected
+    li a1, 16
+    call dyn_console_write
+    li a0, 102
+    call dyn_exit
+
+// What a second hart needs before Dyn code runs (core/arch/riscv64's
+// hart_entry calls it first): the runtime's trap handler and the FP unit.
+// Nothing for runtime "none". Uses t0 only.
+.section .text.dyn_hart
+.p2align 2
+.global dyn_riscv64_hart_prepare
+dyn_riscv64_hart_prepare:
+#ifndef DYN_RUNTIME_NONE
+    la t0, dyn_trap
+    csrw TVEC, t0
+    li t0, 0x2000
+    csrs STATUS, t0
+#endif
     ret
-.global dyn_atomic_store_u32
-dyn_atomic_store_u32:
-    fence rw, rw
-    sw a1, 0(a0)
-    fence rw, rw
+.weak dyn_hook_hart_start
+dyn_hook_hart_start:
     ret
-.global dyn_atomic_exchange_u32
-dyn_atomic_exchange_u32:
-    fence rw, rw
-    amoswap.w.aqrl a0, a1, (a0)
-    slli a0, a0, 32
-    srli a0, a0, 32
-    fence rw, rw
-    ret
-.global dyn_atomic_fetch_add_u32
-dyn_atomic_fetch_add_u32:
-    fence rw, rw
-    amoadd.w.aqrl a0, a1, (a0)
-    slli a0, a0, 32
-    srli a0, a0, 32
-    fence rw, rw
-    ret
-.global dyn_atomic_compare_exchange_u32
-dyn_atomic_compare_exchange_u32:
-    fence rw, rw
-    slli a1, a1, 32
-    srai a1, a1, 32
-.Lcas32:
-    lr.w.aq t0, (a0)
-    bne t0, a1, .Lcasfail32
-    sc.w.rl t1, a2, (a0)
-    bne t1, zero, .Lcas32
-    li a0, 1
-    j .Lcasend32
-.Lcasfail32:
-    li a0, 0
-.Lcasend32:
-    fence rw, rw
-    ret
-.global dyn_atomic_load_u64
-dyn_atomic_load_u64:
-    fence rw, rw
-    ld a0, 0(a0)
-    fence rw, rw
-    ret
-.global dyn_atomic_store_u64
-dyn_atomic_store_u64:
-    fence rw, rw
-    sd a1, 0(a0)
-    fence rw, rw
-    ret
-.global dyn_atomic_exchange_u64
-dyn_atomic_exchange_u64:
-    fence rw, rw
-    amoswap.d.aqrl a0, a1, (a0)
-    fence rw, rw
-    ret
-.global dyn_atomic_fetch_add_u64
-dyn_atomic_fetch_add_u64:
-    fence rw, rw
-    amoadd.d.aqrl a0, a1, (a0)
-    fence rw, rw
-    ret
-.global dyn_atomic_compare_exchange_u64
-dyn_atomic_compare_exchange_u64:
-    fence rw, rw
-.Lcas64:
-    lr.d.aq t0, (a0)
-    bne t0, a1, .Lcasfail64
-    sc.d.rl t1, a2, (a0)
-    bne t1, zero, .Lcas64
-    li a0, 1
-    j .Lcasend64
-.Lcasfail64:
-    li a0, 0
-.Lcasend64:
-    fence rw, rw
-    ret
+
 .section .rodata
 .Lnewline: .byte 10
 .Ltrap: .ascii "unexpected trap"
+.Ltrap_unexpected: .ascii "unexpected trap\n"
 .Lstack_overflow: .ascii "stack overflow\n"
 
 .text
+// core/embedded/interrupt: the hart's global interrupt enable, mstatus.MIE
+// or, in a supervisor runtime, sstatus.SIE.
 .global dyn_irq_disable
 dyn_irq_disable:
-    // csrrci a0, mstatus, 8: atomically read and clear MIE.
-    .long 0x30047573
+    csrrci a0, STATUS, IE
     ret
 .global dyn_irq_restore
 dyn_irq_restore:
-    andi a0, a0, 8
-    li t0, 8
-    // csrrc zero, mstatus, t0: clear only MIE before restoring its saved bit.
-    .long 0x3002b073
-    csrs mstatus, a0
+    andi a0, a0, IE
+    csrci STATUS, IE
+    csrs STATUS, a0
     ret
 .global dyn_irq_vector
 dyn_irq_vector:
-    csrw mtvec, a0
+    csrw TVEC, a0
     ret
+
+#ifndef DYN_RUNTIME_NONE
+.bss
+.p2align 3
+.global dyn_boot_hart
+dyn_boot_hart: .zero 8
+.global dyn_boot_dtb
+dyn_boot_dtb: .zero 8
+#endif

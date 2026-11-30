@@ -1,8 +1,8 @@
 // Helpers the std/crypto modules share: a constant-time comparison, and the
 // argument checks of the caller-storage AEADs (core/crypto/aesgcm and
 // core/crypto/chacha20poly1305). The algorithms themselves live in their own
-// modules: SHA-2 in core/crypto/sha2, HMAC in core/crypto/hmac, random bytes in
-// std/crypto/random.
+// modules: SHA-2 in core/crypto/sha256 and core/crypto/sha512, HMAC in
+// core/crypto/hmac, random bytes in std/crypto/random.
 use bytes "core/bytes"
 
 // Whether left and right hold the same bytes, in time that depends only on

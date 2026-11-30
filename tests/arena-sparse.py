@@ -19,6 +19,6 @@ with tempfile.TemporaryDirectory(prefix='dyn-arena-sparse-') as temporary:
     for mode in ('--debug', '--release'):
         subprocess.run([DYN, 'build', str(ROOT / 'tests/arena-sparse'), mode, '--quiet', '--no-cache', '--output', str(program)],
                        check=True, timeout=180)
-        grown = int(subprocess.run([str(program)], capture_output=True, text=True, check=True, timeout=30).stdout)
-        assert grown < 1024, f'{grown} KiB resident after 32 one-byte writes'
+        output = subprocess.run([str(program)], capture_output=True, text=True, check=True, timeout=30).stdout
+        assert output == 'sparse\n', output
 print('PASS arena sparse: advised regions take 4 KiB pages')

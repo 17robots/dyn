@@ -2,11 +2,11 @@
 use io "heap/io"
 use mem "heap/mem"
 use c "heap/c"
-use sync "std/sync"
 use bytes "core/bytes"
 use utf8 "core/unicode/utf8"
 use "std/os/macos/sys"
 use os "std/os/macos"
+use atomic "core/sync/atomic"
 
 pub const SupportedEvents: u32 = Changes & ~CloseWrite
 pub const HasCloseWrite: bool = false
@@ -20,7 +20,7 @@ pub const FixedWatchCapacity: usize = 16
 // CloseWrite is unavailable. Rescan must rebuild/reconcile the watched snapshot.
 // ended is set by a next call that returns no event: none is pending now,
 // and a later call may return one.
-pub struct Watcher { state: *State, storage: []u8, arena: *mem.Arena, rescan_required: bool, failed: bool, error: io.IoErr, ended: bool }
+pub struct Watcher { state: *State, storage: []u8, arena: *mem.Arena, rescan_required: bool, failed: bool, failure: io.IoErr, ended: bool }
 struct Context { version: isize, info: rawptr, retain: rawptr, release: rawptr, describe: rawptr }
 type Callback = fn(rawptr, rawptr, usize, rawptr, *const u32, *const u64)
 struct API {
@@ -37,7 +37,7 @@ struct Slot { owner: *State, stream: rawptr, started: bool, path: rawptr, paths:
 struct Record { watch: i32, mask: u32, length: usize, rescan: bool, name: [1024]u8 }
 struct State {
   api: API, queue: rawptr, serial: i32,
-  read: sync.AtomicU32, write: sync.AtomicU32, lost: sync.AtomicU32,
+  read: atomic.AtomicU32, write: atomic.AtomicU32, lost: atomic.AtomicU32,
   slots: [16]Slot, records: [64]Record,
 }
 extern fn library_open "dlopen"(path: *const u8, flags: i32) rawptr
@@ -131,10 +131,10 @@ pub fn open(storage: []u8) Watcher!io.IoErr {
 }
 fn publish(slot: *Slot, name: []const u8, mask: u32, rescan: bool) {
   state := slot.owner
-  write := sync.load_u32(&state.write)
+  write := atomic.load_u32(&state.write, atomic.SeqCst)
   following := (write + 1) % 64
-  if following == sync.load_u32(&state.read) || name.len > 1023 {
-    sync.store_u32(&state.lost, 1)
+  if following == atomic.load_u32(&state.read, atomic.SeqCst) || name.len > 1023 {
+    atomic.store_u32(&state.lost, 1, atomic.SeqCst)
     return
   }
   record := &state.records[write]
@@ -145,13 +145,13 @@ fn publish(slot: *Slot, name: []const u8, mask: u32, rescan: bool) {
   for i in 0..name.len {
     record.name[i] = name[i]
   }
-  sync.store_u32(&state.write, following)
+  atomic.store_u32(&state.write, following, atomic.SeqCst)
 }
 fn callback(_stream: rawptr, info: rawptr, count: usize, paths: rawptr, flags: *const u32, _ids: *const u64) {
   if count == 0 { return }
   slot := #cast(*Slot, info)
   if count > 1024 {
-    sync.store_u32(&slot.owner.lost, 1)
+    atomic.store_u32(&slot.owner.lost, 1, atomic.SeqCst)
     count = 1024
   }
   names := #slice(#cast(**const u8, paths), count)
@@ -162,14 +162,14 @@ fn callback(_stream: rawptr, info: rawptr, count: usize, paths: rawptr, flags: *
     // cannot be represented as a complete sequence of child-name events.
     rescan := (kind & 239) != 0
     if rescan {
-      sync.store_u32(&slot.owner.lost, 1)
+      atomic.store_u32(&slot.owner.lost, 1, atomic.SeqCst)
     }
     path := c.bytes_from_string(names[i], 1024) catch {
-      sync.store_u32(&slot.owner.lost, 1)
+      atomic.store_u32(&slot.owner.lost, 1, atomic.SeqCst)
       continue
     }
     if !utf8.valid(path) {
-      sync.store_u32(&slot.owner.lost, 1)
+      atomic.store_u32(&slot.owner.lost, 1, atomic.SeqCst)
       continue
     }
     if path.len < slot.length || !bytes.equal(path[..slot.length], slot.root[..slot.length]) {
@@ -239,9 +239,9 @@ pub fn add(watcher: *Watcher, path: []const u8, mask: u32) i32!io.IoErr {
   rooted_path := c.bytes_from_string(&canonical[0], 1024) catch { fail io.darwin_err(-22) }
   if !utf8.valid(rooted_path) { fail io.darwin_err(-22) }
   // FSEvents watches trees; this adapter promises only direct directory children.
-  directory := #syscall(sys.Open, &canonical[0], 17858560, 0) // O_CLOEXEC|O_DIRECTORY|O_EVTONLY
+  directory := sys.syscall3(sys.Open, &canonical[0], 17858560, 0) // O_CLOEXEC|O_DIRECTORY|O_EVTONLY
   if directory < 0 { fail io.darwin_err(directory) }
-  _ = #syscall(sys.Close, directory)
+  _ = sys.syscall1(sys.Close, directory)
   index: usize = 16
   for i in 0..16 {
     if state.slots[i].stream == nil && index == 16 {
@@ -326,24 +326,24 @@ pub fn next(watcher: *Watcher) Event!io.IoErr {
   watcher.ended = false
   if watcher.failed {
     watcher.ended = true
-    fail watcher.error
+    fail watcher.failure
   }
   state := watcher.state
   if state == nil {
     watcher.failed = true
-    watcher.error = io.darwin_err(-9)
+    watcher.failure = io.darwin_err(-9)
     watcher.ended = true
-    fail watcher.error
+    fail watcher.failure
   }
-  if sync.exchange_u32(&state.lost, 0) != 0 {
+  if atomic.exchange_u32(&state.lost, 0, atomic.SeqCst) != 0 {
     watcher.rescan_required = true
     return Event{ watch: -1, name: watcher.storage[..0], rescan: true }
   }
   for attempts in 0..64 {
-    read := sync.load_u32(&state.read)
-    if read == sync.load_u32(&state.write) { return idle(watcher) }
+    read := atomic.load_u32(&state.read, atomic.SeqCst)
+    if read == atomic.load_u32(&state.write, atomic.SeqCst) { return idle(watcher) }
     record := state.records[read]
-    sync.store_u32(&state.read, (read + 1) % 64)
+    atomic.store_u32(&state.read, (read + 1) % 64, atomic.SeqCst)
     live := false
     for i in 0..16 {
       if state.slots[i].stream != nil && state.slots[i].id == record.watch {

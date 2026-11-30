@@ -19,13 +19,13 @@ fn native_err(code: isize) io.IoErr {
 
 // The master, unlocked, nonblocking and close-on-exec.
 fn native_open_master() isize {
-  path: str = "/dev/ptmx\0"
-  master := #syscall(sys.Openat, AtWorkingDirectory, &path[0], MasterFlags, 0)
+  path: []const u8 = "/dev/ptmx\0"
+  master := sys.syscall4(sys.Openat, AtWorkingDirectory, &path[0], MasterFlags, 0)
   if master < 0 { return master }
   unlocked: i32 = 0
-  value := #syscall(sys.Ioctl, master, SetLock, &unlocked)
+  value := sys.syscall3(sys.Ioctl, master, SetLock, &unlocked)
   if value < 0 {
-    _ = #syscall(sys.Close, master)
+    _ = sys.syscall1(sys.Close, master)
     return value
   }
   return master
@@ -35,13 +35,13 @@ fn native_open_master() isize {
 // TIOCGPTPEER (Linux 4.13) opens it without a path lookup; older kernels go
 // through /dev/pts/N.
 fn native_open_peer(master: isize) isize {
-  peer := #syscall(sys.Ioctl, master, GetPeer, PeerFlags)
+  peer := sys.syscall3(sys.Ioctl, master, GetPeer, PeerFlags)
   if peer >= 0 || (peer != -22 && peer != -25) { return peer }
   number: u32 = 0
-  value := #syscall(sys.Ioctl, master, GetNumber, &number)
+  value := sys.syscall3(sys.Ioctl, master, GetNumber, &number)
   if value < 0 { return value }
   path: [32]u8
-  prefix: str = "/dev/pts/"
+  prefix: []const u8 = "/dev/pts/"
   for at in 0..prefix.len {
     path[at] = prefix[at]
   }
@@ -59,19 +59,19 @@ fn native_open_peer(master: isize) isize {
     used += 1
   }
   path[used] = 0
-  return #syscall(sys.Openat, AtWorkingDirectory, &path[0], PeerFlags, 0)
+  return sys.syscall4(sys.Openat, AtWorkingDirectory, &path[0], PeerFlags, 0)
 }
 
 fn native_set_size(descriptor: isize, window: *WindowSize) isize {
-  return #syscall(sys.Ioctl, descriptor, SetSize, window)
+  return sys.syscall3(sys.Ioctl, descriptor, SetSize, window)
 }
 
 fn native_read(descriptor: isize, destination: *u8, count: usize) isize {
-  return #syscall(sys.Read, descriptor, destination, count)
+  return sys.syscall3(sys.Read, descriptor, destination, count)
 }
 
 fn native_write(descriptor: isize, source: *const u8, count: usize) isize {
-  return #syscall(sys.Write, descriptor, source, count)
+  return sys.syscall3(sys.Write, descriptor, source, count)
 }
 
 struct PollTimeout { seconds: isize, nanoseconds: isize }
@@ -85,5 +85,5 @@ fn native_poll(entry: *PollDescriptor, milliseconds: i32) isize {
     timeout.nanoseconds = #cast(isize, (milliseconds % 1000)) * 1000000
     limit = &timeout
   }
-  return #syscall(sys.Ppoll, entry, 1, limit, 0, 8)
+  return sys.syscall5(sys.Ppoll, entry, 1, limit, 0, 8)
 }

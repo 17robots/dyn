@@ -1,0 +1,69 @@
+// A pool of fixed-size pages over one memory region, for page tables, kernel
+// stacks and frames. take returns a page or 0 when the pool is empty; give
+// returns one in any order. Free pages are linked through their first word,
+// so the region must be writable memory the pool owns. Taking costs a few
+// loads and stores; the pool neither zeroes nor checks pages (zero_page
+// zeroes one). It is not synchronized: guard it with a lock when several
+// harts or interrupt handlers use it.
+
+pub struct Pool {
+  free: usize,
+  next: usize,
+  end: usize,
+  size: usize,
+  available: usize,
+}
+
+// The pages of [start, end) that are aligned to size, a power of two.
+pub fn pool(start: usize, end: usize, size: usize) Pool {
+  if size == 0 || (size & (size - 1)) != 0 || size < #sizeof(usize) {
+    #panic("pages: page size must be a power of two of at least one word")
+  }
+  first := (start + size - 1) & ~(size - 1)
+  last := end & ~(size - 1)
+  count: usize = 0
+  if last > first {
+    count = (last - first) / size
+  } else {
+    last = first
+  }
+  return Pool{ free: 0, next: first, end: last, size: size, available: count }
+}
+
+// A page, or 0 when none is left. Pages given back are reused first.
+pub fn take(p: *Pool) usize {
+  if p.free != 0 {
+    page := p.free
+    p.free = #cast(*usize, page).*
+    p.available -= 1
+    return page
+  }
+  if p.next >= p.end { return 0 }
+  page := p.next
+  p.next += p.size
+  p.available -= 1
+  return page
+}
+
+// Returns page, which take handed out, to the pool.
+pub fn give(p: *Pool, page: usize) {
+  if page == 0 || (page & (p.size - 1)) != 0 {
+    #panic("pages: give of a page the pool did not hand out")
+  }
+  #cast(*usize, page).* = p.free
+  p.free = page
+  p.available += 1
+}
+
+// Pages still to take.
+pub fn available(p: *const Pool) usize {
+  return p.available
+}
+
+// Fills page with zero bytes, a word at a time.
+pub fn zero_page(p: *const Pool, page: usize) {
+  words := #slice(#cast(*usize, page), p.size / #sizeof(usize))
+  for i in 0..words.len {
+    words[i] = 0
+  }
+}

@@ -67,7 +67,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-moves-media-') as temporary:
     removed = project(temporary, 'removed', source)
     fixed = run('fix', str(removed))
     assert fixed.returncode == 1, (fixed.stdout, fixed.stderr)
-    assert ("'deflate.deflate_fixed_chunk' was removed: use deflate.deflate(destination, source, level, "
+    assert ("'deflate.deflate_fixed_chunk' was removed: use deflate.compress_to(destination, source, level, "
             "encoder), which picks stored, fixed or dynamic Huffman per block") in fixed.stderr, fixed.stderr
     assert "'hash.checksum32' was removed: add the bytes in a loop" in fixed.stderr, fixed.stderr
     assert (removed / 'main.dyn').read_text() == source

@@ -17,20 +17,20 @@ fn parse_cents(text: []const u8) Cents!parse.ParseErr {
     digits = text[1..]
   }
   dot := bytes.find_byte(digits, '.')       // #len(digits) when absent
-  whole := try parse.u64_decimal(digits[..dot])
+  whole := try parse.value<u64>(digits[..dot])
   fraction: u64 = 0
   if dot < digits.len {
     decimals := digits[dot + 1..]
     // An amount has at most two decimals.
-    if decimals.len > 2 { fail parse.ParseErr.Invalid(dot + 1) }
-    fraction = try parse.u64_decimal(decimals)
+    if decimals.len > 2 { fail .Invalid(dot + 1) }
+    fraction = try parse.value<u64>(decimals)
     if decimals.len == 1 {
       fraction *= 10
     }
   }
   // A debug build checks every + and * for overflow; a release build wraps.
   // An amount this large is bad input, not a reason to crash, so test it.
-  if whole > 1000000000000 { fail parse.ParseErr.TooLarge(0) }
+  if whole > 1000000000000 { fail .TooLarge(0) }
   cents := #cast(Cents, whole * 100 + fraction)
   if negative {
     cents = -cents

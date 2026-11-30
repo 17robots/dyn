@@ -11,22 +11,21 @@ use "core/parse"
 use "std/process"
 use "heap/mem"
 use "std/testing"
+use "core/slice"
 
 // The framer must agree with itself: a prefix of a request is Incomplete, and
 // a longer buffer frames the same request.
 fn framing(context: rawptr, input: []const u8) bool {
   capacity: usize = 512
-  whole := http.frame_request(input, capacity)
-  if whole.status == http.FrameStatus.Ready {
+  whole := http.frame_request(input, capacity) catch { return true }
+  if whole.status == .Ready {
     request := whole.request
-    if whole.consumed == 0 || whole.consumed > input.len || request.method.len == 0 {
-      return false
-    }
+    if whole.consumed == 0 || whole.consumed > input.len || request.method.len == 0 { return false }
     if request.body.len != whole.consumed - request.header_length { return false }
     if request.path.len + request.query.len > request.target.len { return false }
     for cut in 0..whole.consumed {
-      prefix := http.frame_request(input[..cut], capacity)
-      if prefix.status == http.FrameStatus.Ready { return false }
+      prefix := http.frame_request(input[..cut], capacity) catch { continue }
+      if prefix.status == .Ready { return false }
     }
   }
   return true
@@ -55,25 +54,6 @@ fn form_round_trip(context: rawptr, input: []const u8) bool {
   return raw.len <= input.len
 }
 
-// Splits input at the first zero byte into pattern and path. Captures must be
-// nonempty slices of path, and a match must be repeatable.
-fn path_match(context: rawptr, input: []const u8) bool {
-  split := bytes.find_byte(input, 0)
-  if split == input.len { return true }
-  pattern := input[..split]
-  path := input[split + 1..]
-  request := http.Request{}
-  matched := http.match_path(pattern, path, &request)
-  if !matched { return true }
-  if request.param_count > http.MaxParams { return false }
-  for i in 0..request.param_count {
-    value := request.params[i].value
-    if value.len == 0 || bytes.find_byte(value, '/') != value.len { return false }
-  }
-  again := http.Request{}
-  return http.match_path(pattern, path, &again) && again.param_count == request.param_count
-}
-
 struct Capture { bytes: [4096]u8, length: usize }
 
 fn capture_write(data: rawptr, source: []const u8) usize!io.IoErr {
@@ -83,7 +63,7 @@ fn capture_write(data: rawptr, source: []const u8) usize!io.IoErr {
   if count > room {
     count = room
   }
-  _ = mem.copy(capture.bytes[capture.length..capture.length + count], source[..count])
+  _ = slice.copy(capture.bytes[capture.length..capture.length + count], source[..count])
   capture.length += count
   return source.len
 }
@@ -153,7 +133,7 @@ fn main() {
   scale: u64 = 1
   arguments := process.arguments(arena) catch { #panic("cannot read arguments") }
   if arguments.len > 1 {
-    parsed := parse.u64_decimal(arguments[1]) catch 0
+    parsed := parse.value<u64>(arguments[1]) catch 0
     if parsed > 0 {
       scale = parsed
     }
@@ -169,8 +149,6 @@ fn main() {
   run("framing", cases, requests[..], framing)
   forms: [2][]const u8 = ["a=1&b=%20+x", "%zz%4"]
   run("form", cases, forms[..], form_round_trip)
-  paths: [3][]const u8 = ["/users/:id\x00/users/7", "/a/:b/c/:d\x00/a/x/c/y", "/:a/:b/:c/:d/:e\x00/1/2/3/4/5"]
-  run("path", cases, paths[..], path_match)
   headers: [3][]const u8 = ["HX-Trigger:refresh", "X:a\r\nSet-Cookie: x", "Bad Name:v"]
   run("headers", cases, headers[..], header_injection)
   texts: [2][]const u8 = ["<script>alert('x')</script>", "a & \"b\""]

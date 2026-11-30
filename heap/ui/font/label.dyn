@@ -6,7 +6,7 @@ fn coordinate(value: f64) Coordinate {
   // Origins farther away cannot intersect any i32 rectangle even with the
   // most extreme i32 glyph bearings/dimensions. Never clamp ink into view.
   if value != value || value < -8589934592.0 || value > 8589934592.0 { return Coordinate{} }
-  return Coordinate{ value: #cast(i64, math.floor64(value + 0.5)), ok: true }
+  return Coordinate{ value: #cast(i64, math.floor(value + 0.5)), ok: true }
 }
 // Layout and text need survive only this call; draw commands copy positions
 // and codepoints into the current frame arena. The font used to render must

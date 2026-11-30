@@ -9,7 +9,7 @@ DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 def literal(b):return '"'+''.join('\\x%02x'%x for x in b)+'"'
 s='''use x "core/crypto/x25519"
 use ed "core/crypto/ed25519"
-use sha "core/crypto/sha2"
+use sha "core/crypto/sha512"
 use bytes "core/bytes"
 fn x25519_fails(output: []u8, a1: []const u8, a2: []const u8) bool {
  x.shared(output, a1, a2) catch { return true }
@@ -30,13 +30,13 @@ fn ed25519_sign_fails(output: []u8, a1: []const u8, a2: []const u8) bool {
 fn check(ok: bool) { if !ok { #panic("curve contract") } }
 fn hash(message: []const u8,expected: []const u8) {
  output: [64]u8
- check(bytes.equal(sha.sum512(output[..],message),expected))
+ check(bytes.equal(sha.sum(output[..],message),expected))
  for split in 0..message.len+1 {
-  state:=sha.Sha512{}
-  sha.update512(&state,message[..split])
-  sha.update512(&state,"")
-  sha.update512(&state,message[split..])
-  check(bytes.equal(sha.finish512(&state,output[..]),expected))
+  state:=sha.State{}
+  sha.update(&state,message[..split])
+  sha.update(&state,"")
+  sha.update(&state,message[split..])
+  check(bytes.equal(sha.finish(&state,output[..]),expected))
  }
 }
 fn curve(private: []const u8,peer: []const u8,public: []const u8,secret: []const u8) {

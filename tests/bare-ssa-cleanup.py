@@ -117,6 +117,8 @@ def remark_controls(names):
 
 
 def fixtures():
+    # A panic or a failed check runs no defers (rules.md, rule 22): the
+    # expected output of a panicking case is its message alone.
     source=r'''use "heap/io"
     extern fn cpacr() u32
     extern fn opaque() u32
@@ -193,7 +195,7 @@ def fixtures():
     mark("MUTATE\n") }
     #panic(a[0..4]) }
     '''
-    cases=[('outer','outer()',101,b'I\nO\nBOOM\n'),('indirect','indirect(boom)',101,b'D\nBOOM\n'),('callback','acrossc()',101,b'C\nBOOM\n'),('recur','recur(3)',101,b'R\n'*4+b'BOOM\n'),('repeated','repeated(100)',101,b'END\nBOOM\n'),('looped','looped()',0,b'L\n'*3+b'DONE\n'),('nested','nested()',0,b'B\nM\nA\n'),('early','if early(1)!=0x1122334455667788 { #panic("return") }',0,b'F\nE\n'),('capture','capture()\ncaptureagg()\ncaptureindirect()',0,b'NEW\nOLD\nBIG\nCAP\n'),('snapshot','x:=snapshot()\nif x.a!=0x1122334455667788 || x.c!=33 { #panic("snapshot") }',0,b'SNAP\n'),('largeland','largeland(opaque())',101,b'FRAME\nBOOM\n'),('repanic','repanic()',101,b'SECOND\n'),('owned','owned()',101,b'MUTATE\nOLD\n\n')]
+    cases=[('outer','outer()',101,b'BOOM\n'),('indirect','indirect(boom)',101,b'BOOM\n'),('callback','acrossc()',101,b'BOOM\n'),('recur','recur(3)',101,b'BOOM\n'),('repeated','repeated(100)',101,b'BOOM\n'),('looped','looped()',0,b'L\n'*3+b'DONE\n'),('nested','nested()',0,b'B\nM\nA\n'),('early','if early(1)!=0x1122334455667788 { #panic("return") }',0,b'F\nE\n'),('capture','capture()\ncaptureagg()\ncaptureindirect()',0,b'NEW\nOLD\nBIG\nCAP\n'),('snapshot','x:=snapshot()\nif x.a!=0x1122334455667788 || x.c!=33 { #panic("snapshot") }',0,b'SNAP\n'),('largeland','largeland(opaque())',101,b'BOOM\n'),('repanic','repanic()',101,b'BOOM\n'),('owned','owned()',101,b'OLD\n\n')]
     # Exercise every arithmetic failure with a pending defer, including both
     # high-product overflow and successful boundary products.
     for ty in ['u64','i64','u32','i32','u8','i8']:
@@ -204,11 +206,11 @@ def fixtures():
       a,v=(mx,2) if op=='mul' else (mx,1) if op=='add' else (mn,1) if op=='sub' else (1,0)
       # Integer overflow wraps; only division keeps its runtime check.
       if op in ('div','rem'):
-       cases.append((name,f'_={name}({a},{v})',101,f'CHECK\nruntime check failed (divide.ok) in {name}\n'.encode()))
+       cases.append((name,f'_={name}({a},{v})',101,f'runtime check failed (divide.ok) in {name}\n'.encode()))
       else:
        cases.append((name,f'_={name}({a},{v})',0,b'CHECK\n'))
       if sign and op in ('div','rem'):
-       cases.append((name+'min',f'_={name}({mn},-1)',101,f'CHECK\nruntime check failed (division.overflow.ok) in {name}\n'.encode()))
+       cases.append((name+'min',f'_={name}({mn},-1)',101,f'runtime check failed (division.overflow.ok) in {name}\n'.encode()))
     source+='pub fn shift(a:u64,b:u64) u64 { defer mark("CHECK\\n")\nreturn a<<b }\n'
     cases += [('shiftcount','_=shift(1,64)',0,b'CHECK\n'),('shiftbits','_=shift(18446744073709551615,1)',0,b'CHECK\n'),('mulbounds','if mul_i64(-9223372036854775808,1)!=-9223372036854775808 || mul_u64(18446744073709551615,1)!=18446744073709551615 || mul_i64(-3,-7)!=21 || mul_u64(0,18446744073709551615)!=0 { #panic("multiply") }',0,b'CHECK\n'*4)]
     assert len(cases) == 52 and len(re.findall(r"pub fn (\w+)", source)) == 48
@@ -257,7 +259,7 @@ def fixtures():
     _=opaque()
     boom() }
     '''
-    cases=[('nullcall','nullcall(#cast(fn(),#cast(rawptr,0)))',101,b'CHECK\nruntime check failed (function.nonnull.ok) in nullcall\n'),('index','_=index("abc",4)',101,b'CHECK\nruntime check failed (index.ok) in index\n'),('sliceorder','_=slicing("abc",2,1)',101,b'CHECK\nruntime check failed (slice.order.ok) in slicing\n'),('slicebounds','_=slicing("abc",0,4)',101,b'CHECK\nruntime check failed (slice.bounds.ok) in slicing\n'),('bank','bank(123456789.25,0xdeadbeef87654321)',101,b'BANK\nBOOM\n')]
+    cases=[('nullcall','nullcall(#cast(fn(),#cast(rawptr,0)))',101,b'runtime check failed (function.nonnull.ok) in nullcall\n'),('index','_=index("abc",4)',101,b'runtime check failed (index.ok) in index\n'),('sliceorder','_=slicing("abc",2,1)',101,b'runtime check failed (slice.order.ok) in slicing\n'),('slicebounds','_=slicing("abc",0,4)',101,b'runtime check failed (slice.bounds.ok) in slicing\n'),('bank','bank(123456789.25,0xdeadbeef87654321)',101,b'BOOM\n')]
     groups.append(('guards', source, cases))
     source = original
     source+=r'''
@@ -276,7 +278,7 @@ def fixtures():
     _=opaque()
     boom() }
     '''
-    cases=[('nonnull','_=deref(nil)',101,b'CHECK\nruntime check failed (pointer.nonnull.ok) in deref\n'),('aligned','_=deref(#cast(*u64,1))',101,b'CHECK\nruntime check failed (pointer.aligned.ok) in deref\n')]
+    cases=[('nonnull','_=deref(nil)',101,b'runtime check failed (pointer.nonnull.ok) in deref\n'),('aligned','_=deref(#cast(*u64,1))',101,b'runtime check failed (pointer.aligned.ok) in deref\n')]
     groups.append(('pointer-guards', source, cases))
     source = original
     source+=r'''

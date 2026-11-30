@@ -1,7 +1,9 @@
-use byte_ops "core/bytes"
-use stream "heap/io"
-use memory "heap/mem"
+use "core/bytes"
+use "heap/io"
+use "heap/mem"
 use parse "core/parse"
+use html "heap/html"
+use "core/slice"
 
 pub struct Template { source: []const u8 }
 pub struct Field { name: []const u8, value: []const u8 }
@@ -21,7 +23,7 @@ fn valid_name(name: []const u8) bool {
 // Validates before allocating; the retained source borrows the arena's lifetime.
 // Required storage exhaustion panics, including for nonempty literal templates.
 // A malformed {{field}} fails with Invalid at its offset.
-pub fn parse(arena: *memory.Arena, source: []const u8) Template!parse.ParseErr {
+pub fn parse(arena: *mem.Arena, source: []const u8) Template!parse.ParseErr {
   cursor: usize = 0
   for cursor < source.len {
     if cursor + 1 < source.len && source[cursor] == '{' && source[cursor + 1] == '{' {
@@ -29,51 +31,57 @@ pub fn parse(arena: *memory.Arena, source: []const u8) Template!parse.ParseErr {
       for end + 1 < source.len && !(source[end] == '}' && source[end + 1] == '}') {
         end += 1
       }
-      if end + 1 >= source.len || !valid_name(byte_ops.trim(source[cursor + 2..end])) { fail parse.ParseErr.Invalid(cursor) }
+      if end + 1 >= source.len || !valid_name(bytes.trim(source[cursor + 2..end])) { fail .Invalid(cursor) }
       cursor = end + 2
     } else {
       cursor += 1
     }
   }
-  retained := memory.push_bytes(arena, source.len)
-  _ = memory.copy(retained, source)
+  retained := mem.push_bytes(arena, source.len)
+  _ = slice.copy(retained, source)
   return Template{ source: retained }
 }
 
 fn value(fields: []const Field, name: []const u8) []const u8 {
   for field in fields {
-    if byte_ops.equal(field.name, name) { return field.value }
+    if bytes.equal(field.name, name) { return field.value }
   }
   return ""
 }
 
-fn write(destination: stream.Writer, source: []const u8) !stream.IoErr {
-  try stream.write(destination, source)
+fn write(destination: io.Writer, source: []const u8) !io.IoErr {
+  try io.write(destination, source)
 }
 
-pub fn render(destination: stream.Writer, template: *const Template, fields: []const Field) !stream.IoErr {
+pub fn render(destination: io.Writer, template: *const Template, fields: []const Field) !io.IoErr {
   try render_with(destination, template, fields, write)
+}
+
+// Like render, escaping each field's value for HTML text and quoted attribute
+// values. Not a JS/CSS/URL-context sanitizer.
+pub fn render_html(destination: io.Writer, template: *const Template, fields: []const Field) !io.IoErr {
+  try render_with(destination, template, fields, html.write_escaped_to)
 }
 
 // Field rendering seam shared by plain-text and HTML templates. Literal text
 // is unchanged. A malformed field fails with InvalidInput, as does a nil
 // template or renderer.
-pub fn render_with(destination: stream.Writer, template: *const Template, fields: []const Field,
-  render_field: fn(stream.Writer, []const u8) !stream.IoErr) !stream.IoErr {
+pub fn render_with(destination: io.Writer, template: *const Template, fields: []const Field,
+  render_field: fn(io.Writer, []const u8) !io.IoErr) !io.IoErr {
   if template == nil || render_field == nil { fail .InvalidInput }
   cursor: usize = 0
   literal: usize = 0
   for cursor < template.source.len {
     if cursor + 1 < template.source.len && template.source[cursor] == '{' && template.source[cursor + 1] == '{' {
       if cursor > literal {
-        try stream.write(destination, template.source[literal..cursor])
+        try io.write(destination, template.source[literal..cursor])
       }
       end := cursor + 2
       for end + 1 < template.source.len && !(template.source[end] == '}' && template.source[end + 1] == '}') {
         end += 1
       }
-      if end + 1 >= template.source.len || !valid_name(byte_ops.trim(template.source[cursor + 2..end])) { fail .InvalidInput }
-      try render_field(destination, value(fields, byte_ops.trim(template.source[cursor + 2..end])))
+      if end + 1 >= template.source.len || !valid_name(bytes.trim(template.source[cursor + 2..end])) { fail .InvalidInput }
+      try render_field(destination, value(fields, bytes.trim(template.source[cursor + 2..end])))
       cursor = end + 2
       literal = cursor
     } else {
@@ -81,6 +89,6 @@ pub fn render_with(destination: stream.Writer, template: *const Template, fields
     }
   }
   if literal < template.source.len {
-    try stream.write(destination, template.source[literal..])
+    try io.write(destination, template.source[literal..])
   }
 }

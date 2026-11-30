@@ -1,5 +1,6 @@
 use io "heap/io"
 use process "std/process"
+use time "std/time"
 use mem "heap/mem"
 fn main() {
   arena := mem.arena_alloc(0)
@@ -17,7 +18,7 @@ fn main() {
   options.environment = environment[..]
   output: [8]u8
   errors: [8]u8
-  result := process.capture(allocation, executable(), argv[..], options, process.CaptureOptions{timeout_milliseconds: 5000}) catch { #panic("native process capture failed") }
+  result := process.capture(allocation, executable(), argv[..], options, process.CaptureOptions{timeout: 5000 * time.Millisecond}) catch { #panic("native process capture failed") }
   if result.exit.code != 0 || result.output.len != 0 || result.errors.len != 0 { #panic("native process capture") }
   _ = process.spawn(allocation, "no-such-dyn-process-executable", argv[..], options) catch { return }
   #panic("missing executable")

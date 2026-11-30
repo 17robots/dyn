@@ -290,7 +290,8 @@ def guest_run(image, mode, panic=False):
         raise AssertionError(f'{mode} QEMU timeout: {output[-65536:]!r}')
     if panic:
         assert guest.returncode == 101 and b'runtime check failed' in output, (mode, guest.returncode, output)
-        assert output.count(b'UNWIND BANK PASS') == 4, output
+        # A failed check runs no defers (rules.md, rule 22): the cleanups never print.
+        assert output.count(b'UNWIND BANK PASS') == 0, output
     else:
         assert guest.returncode == 0 and b'THUMB SOFT PASS' in output, (mode, guest.returncode, output)
 
@@ -332,4 +333,4 @@ with tempfile.TemporaryDirectory(prefix='dyn-thumb-soft-') as tmp:
     run([DYN, 'build', str(source), '--target', 'thumbv7em-none-soft', '--no-cache', '--quiet', '--debug', '--link', str(obj), '--output', str(image)])
     check_image(image)
     guest_run(image, 'checked panic', panic=True)
-    print('PASS thumb-soft checked panic: four recursive frame-bank cleanups', flush=True)
+    print('PASS thumb-soft checked panic: four recursive frames, no defers run', flush=True)

@@ -1,0 +1,70 @@
+// Lock-free atomics for every native target, bare metal included: load,
+// store, exchange, compare-exchange and fetch-add on u32 and u64 cells, each
+// with an explicit memory ordering, plus a spin lock.
+//
+// Each operation is #asm in the file for the architecture (x86_64 mov,
+// xchg, lock xadd and lock cmpxchg; AArch64 ldar/stlr and ldxr/stxr loops;
+// RISC-V amo*, lr/sc and fences; Thumb ldrex/strex with dmb). A case on the
+// ordering picks the instructions: it folds where the ordering is a
+// constant, as after release builds inline the call; a debug build tests it
+// at run time. A load takes Relaxed, Acquire or SeqCst and a store Relaxed,
+// Release or SeqCst; an ordering that does not apply means SeqCst.
+//
+// 64-bit cells on RISC-V32 and Thumb, which have no 64-bit atomic
+// instructions, mask interrupts around the two-word access in the file's own
+// functions: they are atomic only against code on the same core.
+
+// A memory ordering. Name one of the constants below: atomic.Relaxed,
+// atomic.Acquire, atomic.Release, atomic.AcqRel or atomic.SeqCst.
+pub struct Ordering { kind: u32 }
+
+// No ordering beyond the operation's own atomicity.
+pub const Relaxed := Ordering{ kind: 0 }
+// Later reads and writes stay after this load.
+pub const Acquire := Ordering{ kind: 1 }
+// Earlier reads and writes stay before this store.
+pub const Release := Ordering{ kind: 2 }
+// Acquire and Release, for a read-modify-write.
+pub const AcqRel := Ordering{ kind: 3 }
+// One total order of every SeqCst operation, plus AcqRel.
+pub const SeqCst := Ordering{ kind: 4 }
+
+pub struct AtomicU32 { value: u32 }
+pub struct AtomicU64 { value: u64 }
+
+// A cell holding value, for a struct literal or a global's initializer.
+pub fn atomic_u32(value: u32) AtomicU32 {
+  return AtomicU32{ value: value }
+}
+
+pub fn atomic_u64(value: u64) AtomicU64 {
+  return AtomicU64{ value: value }
+}
+
+// The operations, in the architecture files: load_u32, store_u32,
+// exchange_u32, compare_exchange_u32 and fetch_add_u32, and the same for
+// u64. load_u32(cell, order) returns the value; store_u32(cell, desired,
+// order); exchange_u32(cell, desired, order) returns the previous value;
+// compare_exchange_u32(cell, expected, desired, order) stores desired when
+// the cell holds expected and returns true when it did; fetch_add_u32(cell,
+// amount, order) adds amount, wrapping, and returns the previous value.
+
+// A test-and-set lock for short critical sections between harts or CPUs.
+// It does not mask interrupts: pair it with core/embedded/interrupt when an
+// interrupt handler takes the same lock.
+pub struct SpinLock { held: AtomicU32 }
+
+pub fn try_lock(lock: *SpinLock) bool {
+  return compare_exchange_u32(&lock.held, 0, 1, Acquire)
+}
+
+pub fn lock(lock: *SpinLock) {
+  for !try_lock(lock) {
+    for load_u32(&lock.held, Relaxed) != 0 {
+    }
+  }
+}
+
+pub fn unlock(lock: *SpinLock) {
+  store_u32(&lock.held, 0, Release)
+}

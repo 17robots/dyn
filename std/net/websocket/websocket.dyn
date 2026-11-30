@@ -6,6 +6,7 @@ use fmt "heap/fmt"
 use http "std/net/http"
 use parse "core/parse"
 use utf8 "core/unicode/utf8"
+use "core/slice"
 
 // complete is false when input holds only part of a frame: read more.
 pub struct WebSocketFrame { payload: []const u8, opcode: u8, mask: u32, consumed: usize, final: bool, masked: bool, complete: bool }
@@ -244,7 +245,7 @@ fn frame_into(destination: []u8, opcode: u8, payload: []const u8, final: bool, m
       output[i] = payload[i] ^ keys[i & 3]
     }
   } else {
-    _ = mem.copy(output, payload)
+    _ = slice.copy(output, payload)
   }
   return destination[..head.len + payload.len]
 }
@@ -329,12 +330,12 @@ pub fn receive(state: *WebSocketMessageState, message: []u8, control: []u8, fram
         fail .InvalidInput
       }
       state.closed = true
-      return WebSocketEvent{ payload: payload, detail: WebSocketEventKind.Close, opcode: frame.opcode, close_code: code }
+      return WebSocketEvent{ payload: payload, detail: .Close, opcode: frame.opcode, close_code: code }
     }
     if frame.opcode == 9 {
-      return WebSocketEvent{ payload: payload, detail: WebSocketEventKind.Ping, opcode: frame.opcode }
+      return WebSocketEvent{ payload: payload, detail: .Ping, opcode: frame.opcode }
     }
-    return WebSocketEvent{ payload: payload, detail: WebSocketEventKind.Pong, opcode: frame.opcode }
+    return WebSocketEvent{ payload: payload, detail: .Pong, opcode: frame.opcode }
   }
   if frame.opcode == 0 {
     if !state.fragmented { fail .InvalidInput }
@@ -347,7 +348,7 @@ pub fn receive(state: *WebSocketMessageState, message: []u8, control: []u8, fram
   state.used += frame.payload.len
   if !frame.final {
     state.fragmented = true
-    return WebSocketEvent{ detail: WebSocketEventKind.None, opcode: state.opcode }
+    return WebSocketEvent{ detail: .None, opcode: state.opcode }
   }
   state.fragmented = false
   result_payload := message[..state.used]
@@ -357,7 +358,7 @@ pub fn receive(state: *WebSocketMessageState, message: []u8, control: []u8, fram
     fail .InvalidInput
   }
   state.used = 0
-  return WebSocketEvent{ payload: result_payload, detail: WebSocketEventKind.Ready, opcode: message_opcode }
+  return WebSocketEvent{ payload: result_payload, detail: .Ready, opcode: message_opcode }
 }
 
 // The 101 Switching Protocols response for key, in arena; empty for a key
@@ -389,7 +390,7 @@ pub fn write_frame(arena: *mem.Arena, opcode: u8, payload: []const u8, final: bo
 // fails with Invalid at its offset.
 pub fn parse_frame(input: []const u8) WebSocketFrame!parse.ParseErr {
   scanned := scan_frame(input)
-  if scanned.invalid { fail parse.ParseErr.Invalid(scanned.offset) }
+  if scanned.invalid { fail .Invalid(scanned.offset) }
   return scanned.frame
 }
 // The frame's payload, unmasked, in arena; empty for an incomplete frame.
@@ -437,7 +438,7 @@ fn connection_failed(state: *WebSocketConnection, err: io.IoErr) io.IoErr {
 fn connection_usable(state: *WebSocketConnection) !io.IoErr {
   if state.failed { fail .InvalidInput }
   if !state.active || state.frame_used > state.frames.len || state.frame_consumed > state.frame_used {
-    fail connection_failed(state, io.IoErr.InvalidInput)
+    fail connection_failed(state, .InvalidInput)
   }
 }
 
@@ -445,8 +446,8 @@ pub fn connection_send(state: *WebSocketConnection, opcode: u8, payload: []const
   try connection_usable(state)
   // The connection is closing.
   if state.close_sent || (state.state.closed && opcode != 8) { fail .InvalidInput }
-  if state.output.write == nil { fail connection_failed(state, io.IoErr.InvalidInput) }
-  if !frame_allowed(opcode, payload.len, final) { fail connection_failed(state, io.IoErr.InvalidInput) }
+  if state.output.write == nil { fail connection_failed(state, .InvalidInput) }
+  if !frame_allowed(opcode, payload.len, final) { fail connection_failed(state, .InvalidInput) }
   // Sending must not overwrite wire bytes retained by receive.
   if state.frame_consumed == state.frame_used {
     state.frame_consumed = 0
@@ -457,7 +458,7 @@ pub fn connection_send(state: *WebSocketConnection, opcode: u8, payload: []const
     frame = frame_into(state.frames[state.frame_used..], opcode, payload, final, state.client, mask)
   }
   // The frame does not fit frame storage.
-  if frame.len == 0 { fail connection_failed(state, io.IoErr.Capacity) }
+  if frame.len == 0 { fail connection_failed(state, .Capacity) }
   io.write(state.output, frame) catch err { fail connection_failed(state, err) }
   if opcode == 8 {
     state.close_sent = true
@@ -483,8 +484,8 @@ pub fn connection_close(state: *WebSocketConnection, payload: []const u8, mask: 
 // until the next receive call.
 pub fn connection_receive(state: *WebSocketConnection) WebSocketEvent!io.IoErr {
   try connection_usable(state)
-  if state.state.closed { return WebSocketEvent{ detail: WebSocketEventKind.Close, opcode: 8 } }
-  if state.input.read == nil { fail connection_failed(state, io.IoErr.InvalidInput) }
+  if state.state.closed { return WebSocketEvent{ detail: .Close, opcode: 8 } }
+  if state.input.read == nil { fail connection_failed(state, .InvalidInput) }
   remaining := state.frame_used - state.frame_consumed
   for i in 0..remaining {
     state.frames[i] = state.frames[state.frame_consumed + i]
@@ -493,11 +494,11 @@ pub fn connection_receive(state: *WebSocketConnection) WebSocketEvent!io.IoErr {
   state.frame_consumed = 0
   for true {
     scanned := scan_frame(state.frames[..state.frame_used])
-    if scanned.invalid { fail connection_failed(state, io.IoErr.InvalidInput) }
+    if scanned.invalid { fail connection_failed(state, .InvalidInput) }
     if scanned.frame.complete {
       event := receive(&state.state, state.message, state.control, scanned.frame) catch err { fail connection_failed(state, err) }
       state.frame_consumed = scanned.frame.consumed
-      if event.detail == WebSocketEventKind.None {
+      if event.detail == .None {
         remaining = state.frame_used - state.frame_consumed
         for i in 0..remaining {
           state.frames[i] = state.frames[state.frame_consumed + i]
@@ -509,9 +510,9 @@ pub fn connection_receive(state: *WebSocketConnection) WebSocketEvent!io.IoErr {
       return event
     }
     // The stream ended inside a frame.
-    if state.input_ended { fail connection_failed(state, io.IoErr.InvalidInput) }
+    if state.input_ended { fail connection_failed(state, .InvalidInput) }
     // The frame does not fit frame storage.
-    if state.frame_used == state.frames.len { fail connection_failed(state, io.IoErr.Capacity) }
+    if state.frame_used == state.frames.len { fail connection_failed(state, .Capacity) }
     count := io.read(state.input, state.frames[state.frame_used..]) catch err { fail connection_failed(state, err) }
     state.frame_used += count
     state.input_ended = count == 0

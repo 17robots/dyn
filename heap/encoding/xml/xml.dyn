@@ -1,4 +1,4 @@
-use stream "heap/io"
+use "heap/io"
 use parse "core/parse"
 use utf8 "core/unicode/utf8"
 use bytes "core/bytes"
@@ -10,15 +10,15 @@ pub enum Kind { Start, End, Text, Comment, Processing, Cdata }
 // event, at the end of the input or after a failure; that event is zero.
 pub struct Event { kind: Kind, name: []const u8, text: []const u8, attributes: []const u8, self_closing: bool }
 pub struct Scanner { source: []const u8, offset: usize, failed: bool, ended: bool }
-pub struct StreamScanner { input: stream.Reader, storage: []u8, used: usize, consumed: usize, scanned: usize, quote: u8, input_done: bool, failed: bool, ended: bool }
+pub struct StreamScanner { input: io.Reader, storage: []u8, used: usize, consumed: usize, scanned: usize, quote: u8, input_done: bool, failed: bool, ended: bool }
 pub struct AttributeScanner { source: []const u8, offset: usize, failed: bool, ended: bool }
 pub struct Attribute { name: []const u8, value: []const u8 }
-pub struct Writer { sink: stream.Writer }
+pub struct Writer { sink: io.Writer }
 
 pub fn scanner(source: []const u8) Scanner {
   return Scanner{ source: source }
 }
-pub fn stream_scanner(input: stream.Reader, storage: []u8) StreamScanner {
+pub fn stream_scanner(input: io.Reader, storage: []u8) StreamScanner {
   return StreamScanner{ input: input, storage: storage }
 }
 
@@ -40,7 +40,7 @@ fn stream_ended(state: *StreamScanner) Event {
   state.ended = true
   return Event{}
 }
-pub fn next_stream(state: *StreamScanner) Event!stream.IoErr {
+pub fn next_stream(state: *StreamScanner) Event!io.IoErr {
   if state.failed { return stream_ended(state) }
   shift_stream(state)
   for true {
@@ -87,7 +87,7 @@ pub fn next_stream(state: *StreamScanner) Event!stream.IoErr {
       _ = stream_ended(state)
       fail .Capacity
     }
-    count := stream.read(state.input, state.storage[state.used..]) catch err {
+    count := io.read(state.input, state.storage[state.used..]) catch err {
       state.failed = true
       _ = stream_ended(state)
       fail err
@@ -99,11 +99,11 @@ pub fn next_stream(state: *StreamScanner) Event!stream.IoErr {
   }
   return stream_ended(state)
 }
-pub fn writer(destination_writer: stream.Writer) Writer {
+pub fn writer(destination_writer: io.Writer) Writer {
   return Writer{ sink: destination_writer }
 }
 
-fn escaped(state: *Writer, value: []const u8, attribute: bool) !stream.IoErr {
+fn escaped(state: *Writer, value: []const u8, attribute: bool) !io.IoErr {
   start: usize = 0
   for i in 0..value.len {
     replacement: []const u8 = ""
@@ -117,12 +117,12 @@ fn escaped(state: *Writer, value: []const u8, attribute: bool) !stream.IoErr {
       replacement = "&quot;"
     }
     if replacement.len > 0 {
-      if i > start { try stream.write(state.sink, value[start..i]) }
-      try stream.write(state.sink, replacement)
+      if i > start { try io.write(state.sink, value[start..i]) }
+      try io.write(state.sink, replacement)
       start = i + 1
     }
   }
-  if start < value.len { try stream.write(state.sink, value[start..]) }
+  if start < value.len { try io.write(state.sink, value[start..]) }
 }
 
 fn xml_name(name: []const u8) bool {
@@ -131,35 +131,35 @@ fn xml_name(name: []const u8) bool {
 
 // Names and text that XML cannot hold fail with InvalidInput before any
 // byte is written.
-pub fn write_text(state: *Writer, value: []const u8) !stream.IoErr {
+pub fn write_text(state: *Writer, value: []const u8) !io.IoErr {
   if !valid_characters(value) { fail .InvalidInput }
   try escaped(state, value, false)
 }
-pub fn write_start(state: *Writer, name: []const u8) !stream.IoErr {
+pub fn write_start(state: *Writer, name: []const u8) !io.IoErr {
   if !xml_name(name) { fail .InvalidInput }
-  try stream.write(state.sink, "<")
-  try stream.write(state.sink, name)
+  try io.write(state.sink, "<")
+  try io.write(state.sink, name)
 }
-pub fn write_attribute(state: *Writer, name: []const u8, value: []const u8) !stream.IoErr {
+pub fn write_attribute(state: *Writer, name: []const u8, value: []const u8) !io.IoErr {
   if !xml_name(name) || !valid_characters(value) { fail .InvalidInput }
-  try stream.write(state.sink, " ")
-  try stream.write(state.sink, name)
-  try stream.write(state.sink, "=\"")
+  try io.write(state.sink, " ")
+  try io.write(state.sink, name)
+  try io.write(state.sink, "=\"")
   try escaped(state, value, true)
-  try stream.write(state.sink, "\"")
+  try io.write(state.sink, "\"")
 }
-pub fn write_start_end(state: *Writer, self_closing: bool) !stream.IoErr {
+pub fn write_start_end(state: *Writer, self_closing: bool) !io.IoErr {
   if self_closing {
-    try stream.write(state.sink, "/>")
+    try io.write(state.sink, "/>")
     return
   }
-  try stream.write(state.sink, ">")
+  try io.write(state.sink, ">")
 }
-pub fn write_end(state: *Writer, name: []const u8) !stream.IoErr {
+pub fn write_end(state: *Writer, name: []const u8) !io.IoErr {
   if !xml_name(name) { fail .InvalidInput }
-  try stream.write(state.sink, "</")
-  try stream.write(state.sink, name)
-  try stream.write(state.sink, ">")
+  try io.write(state.sink, "</")
+  try io.write(state.sink, name)
+  try io.write(state.sink, ">")
 }
 fn whitespace(byte: u8) bool {
   return byte == ' ' || byte == '\t' || byte == '\r' || byte == '\n'
@@ -172,7 +172,7 @@ fn starts(source: []const u8, at: usize, expected: []const u8) bool {
 fn fail_at(state: *Scanner, at: usize) parse.ParseErr {
   state.failed = true
   _ = scan_ended(state)
-  return parse.ParseErr.Invalid(at)
+  return .Invalid(at)
 }
 fn scan_ended(state: *Scanner) Event {
   state.ended = true
@@ -276,7 +276,7 @@ pub fn next(state: *Scanner) Event!parse.ParseErr {
       text_end += 1
     }
     state.offset = text_end
-    return Event{ kind: Kind.Text, text: state.source[start..text_end] }
+    return Event{ kind: .Text, text: state.source[start..text_end] }
   }
   if starts(state.source, start, "<![CDATA[") {
     cdata_end := start + 9
@@ -285,7 +285,7 @@ pub fn next(state: *Scanner) Event!parse.ParseErr {
     }
     if cdata_end + 3 > state.source.len { fail fail_at(state, start) }
     state.offset = cdata_end + 3
-    return Event{ kind: Kind.Cdata, text: state.source[start + 9..cdata_end] }
+    return Event{ kind: .Cdata, text: state.source[start + 9..cdata_end] }
   }
   if starts(state.source, start, "<!--") {
     comment_end := start + 4
@@ -294,7 +294,7 @@ pub fn next(state: *Scanner) Event!parse.ParseErr {
     }
     if comment_end + 3 > state.source.len { fail fail_at(state, start) }
     state.offset = comment_end + 3
-    return Event{ kind: Kind.Comment, text: state.source[start + 4..comment_end] }
+    return Event{ kind: .Comment, text: state.source[start + 4..comment_end] }
   }
   processing := starts(state.source, start, "<?")
   closing := starts(state.source, start, "</")
@@ -312,7 +312,7 @@ pub fn next(state: *Scanner) Event!parse.ParseErr {
     }
     if at >= state.source.len || state.source[at] != '>' { fail fail_at(state, at) }
     state.offset = at + 1
-    return Event{ kind: Kind.End, name: name }
+    return Event{ kind: .End, name: name }
   }
   attributes_start := at
   quote: u8 = 0
@@ -347,7 +347,7 @@ pub fn next(state: *Scanner) Event!parse.ParseErr {
   }
   event_kind := Kind.Start
   if processing {
-    event_kind = Kind.Processing
+    event_kind = .Processing
   }
   return Event{ kind: event_kind, name: name, attributes: state.source[attributes_start..attributes_end], self_closing: self_closing }
 }
@@ -359,7 +359,7 @@ pub fn attributes(event: Event) AttributeScanner {
 fn attribute_error(state: *AttributeScanner) parse.ParseErr {
   state.failed = true
   _ = attribute_ended(state)
-  return parse.ParseErr.Invalid(state.offset)
+  return .Invalid(state.offset)
 }
 fn attribute_ended(state: *AttributeScanner) Attribute {
   state.ended = true
@@ -426,12 +426,12 @@ pub fn valid(source: []const u8, stack: [][]const u8) bool {
   for {
     item := next(&state) catch { return false }
     if state.ended { return depth == 0 && roots == 1 }
-    if item.kind == Kind.Text && !valid_text(item.text, false) { return false }
-    if item.kind == Kind.Cdata || item.kind == Kind.Comment {
+    if item.kind == .Text && !valid_text(item.text, false) { return false }
+    if item.kind == .Cdata || item.kind == .Comment {
       if !valid_characters(item.text) { return false }
-      if item.kind == Kind.Cdata && depth == 0 { return false }
+      if item.kind == .Cdata && depth == 0 { return false }
     }
-    if item.kind == Kind.Comment {
+    if item.kind == .Comment {
       i: usize = 0
       for i < item.text.len {
         if i + 1 < item.text.len && item.text[i] == '-' && item.text[i + 1] == '-' { return false }
@@ -439,7 +439,7 @@ pub fn valid(source: []const u8, stack: [][]const u8) bool {
       }
       if item.text.len > 0 && item.text[item.text.len - 1] == '-' { return false }
     }
-    if item.kind == Kind.Start {
+    if item.kind == .Start {
       if !valid_attributes(item) { return false }
       if depth == 0 {
         roots += 1
@@ -449,10 +449,10 @@ pub fn valid(source: []const u8, stack: [][]const u8) bool {
         stack[depth] = item.name
         depth += 1
       }
-    } else if item.kind == Kind.End {
+    } else if item.kind == .End {
       if depth == 0 || !bytes.equal(stack[depth - 1], item.name) { return false }
       depth -= 1
-    } else if item.kind == Kind.Text && depth == 0 {
+    } else if item.kind == .Text && depth == 0 {
       for byte in item.text {
         if !whitespace(byte) { return false }
       }

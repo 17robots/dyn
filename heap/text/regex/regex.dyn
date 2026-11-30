@@ -1,7 +1,6 @@
 use mem "heap/mem"
 use parse "core/parse"
 // What stopped the compiler.
-enum Problem { None, Invalid, TooLarge }
 // Where a group matched, as a half-open interval. A group that took no part in
 // the match is Span{}.
 pub struct Span { start: usize, end: usize }
@@ -13,8 +12,8 @@ struct Instruction { op: u8, byte: u8, x: usize, y: usize, z: usize }
 // All slices belong to the compile arena, including the retained pattern bytes.
 // Copies share mutable workspace: serialize find/next calls on a program and its
 // copies. Compile separately for concurrent use. Reset/release invalidates all.
-// A program from a failed compile matches nothing.
-pub struct Program { pattern: []const u8, code: []Instruction, start: usize, groups: usize, workspace: []usize, captures: []Span, error: Problem, valid: bool }
+// A zero Program, which did not come from compile, has no code.
+pub struct Program { pattern: []const u8, code: []Instruction, start: usize, groups: usize, workspace: []usize, captures: []Span }
 
 const Char: u8 = 1
 const Any: u8 = 2
@@ -319,7 +318,8 @@ fn patch_list(code: []Instruction, first: usize, target: usize) {
 }
 
 // Private postfix emission and Thompson patching in arena allocations.
-fn compile_into(pattern: []const u8, storage: []Instruction, workspace: []Instruction, scratch: []usize) Program {
+// Fails only when compile sized storage wrong.
+fn compile_into(pattern: []const u8, storage: []Instruction, workspace: []Instruction, scratch: []usize) Program! {
   // Bound recursive compilation independently of caller workspace size.
   nesting: usize = 0
   escaped := false
@@ -335,15 +335,15 @@ fn compile_into(pattern: []const u8, storage: []Instruction, workspace: []Instru
       in_class = false
     } else if !in_class && byte == '(' {
       nesting += 1
-      if nesting > 128 { return Program{ error: Problem.TooLarge } }
+      if nesting > 128 { fail }
     } else if !in_class && byte == ')' && nesting > 0 {
       nesting -= 1
     }
   }
   state := CompileState{ pattern: pattern, tokens: workspace, ok: true }
   if pattern.len == 0 || !expression(&state, 0, pattern.len) || !state.ok {
-    if state.capacity { return Program{ error: Problem.TooLarge } }
-    return Program{ error: Problem.Invalid }
+    if state.capacity { fail }
+    fail
   }
   top: usize = 0
   used: usize = 0
@@ -351,9 +351,7 @@ fn compile_into(pattern: []const u8, storage: []Instruction, workspace: []Instru
   for i < state.used {
     item := workspace[i]
     if item.op < ConcatToken {
-      if used >= storage.len || top * 2 + 1 >= scratch.len {
-        return Program{ error: Problem.TooLarge }
-      }
+      if used >= storage.len || top * 2 + 1 >= scratch.len { fail }
       storage[used] = item
       part: usize = 0
       if item.op == Save {
@@ -366,7 +364,7 @@ fn compile_into(pattern: []const u8, storage: []Instruction, workspace: []Instru
       used += 1
       top += 1
     } else if item.op == ConcatToken {
-      if top < 2 { return Program{ error: Problem.Invalid } }
+      if top < 2 { fail }
       right := Fragment{ start: scratch[(top - 1) * 2], out: scratch[(top - 1) * 2 + 1] }
       left := Fragment{ start: scratch[(top - 2) * 2], out: scratch[(top - 2) * 2 + 1] }
       patch_list(storage, left.out, right.start)
@@ -374,8 +372,8 @@ fn compile_into(pattern: []const u8, storage: []Instruction, workspace: []Instru
       scratch[(top - 1) * 2] = left.start
       scratch[(top - 1) * 2 + 1] = right.out
     } else if item.op == AlternateToken {
-      if top < 2 { return Program{ error: Problem.Invalid } }
-      if used >= storage.len { return Program{ error: Problem.TooLarge } }
+      if top < 2 { fail }
+      if used >= storage.len { fail }
       right2 := Fragment{ start: scratch[(top - 1) * 2], out: scratch[(top - 1) * 2 + 1] }
       left2 := Fragment{ start: scratch[(top - 2) * 2], out: scratch[(top - 2) * 2 + 1] }
       storage[used] = Instruction{ op: Split, x: left2.start, y: right2.start }
@@ -385,8 +383,8 @@ fn compile_into(pattern: []const u8, storage: []Instruction, workspace: []Instru
       scratch[(top - 1) * 2 + 1] = joined
       used += 1
     } else if item.op == StarToken || item.op == PlusToken || item.op == OptionalToken {
-      if top < 1 { return Program{ error: Problem.Invalid } }
-      if used >= storage.len { return Program{ error: Problem.TooLarge } }
+      if top < 1 { fail }
+      if used >= storage.len { fail }
       value := Fragment{ start: scratch[(top - 1) * 2], out: scratch[(top - 1) * 2 + 1] }
       storage[used] = Instruction{ op: Split, x: value.start }
       if item.op == StarToken {
@@ -404,13 +402,13 @@ fn compile_into(pattern: []const u8, storage: []Instruction, workspace: []Instru
     }
     i += 1
   }
-  if top != 1 { return Program{ error: Problem.Invalid } }
-  if used >= storage.len { return Program{ error: Problem.TooLarge } }
+  if top != 1 { fail }
+  if used >= storage.len { fail }
   start := scratch[0]
   storage[used] = Instruction{ op: Accept }
   patch_list(storage, scratch[1], used)
   used += 1
-  return Program{ pattern: pattern, code: storage[..used], start: start, groups: state.groups, error: Problem.None, valid: true }
+  return Program{ pattern: pattern, code: storage[..used], start: start, groups: state.groups }
 }
 
 // Arena exhaustion/size overflow panics, like other arena producers. A
@@ -433,7 +431,7 @@ pub fn compile(arena: *mem.Arena, pattern: []const u8) Program!parse.ParseErr {
     } else if !in_class && b == '(' {
       depth += 1
       // Nesting too deep.
-      if depth > 128 { fail parse.ParseErr.Invalid(i) }
+      if depth > 128 { fail .Invalid(i) }
     } else if !in_class && b == ')' && depth > 0 {
       depth -= 1
     }
@@ -443,7 +441,7 @@ pub fn compile(arena: *mem.Arena, pattern: []const u8) Program!parse.ParseErr {
     if count.capacity {
       #panic("regex compile size overflow")
     }
-    fail parse.ParseErr.Invalid(count.offset)
+    fail .Invalid(count.offset)
   }
   if count.used > (NoPatch - 1) / 2 {
     #panic("regex compile size overflow")
@@ -457,11 +455,8 @@ pub fn compile(arena: *mem.Arena, pattern: []const u8) Program!parse.ParseErr {
   mark := mem.arena_mark(arena)
   tokens := mem.push_array<Instruction>(arena, count.used)
   scratch := mem.push_array<usize>(arena, count.used * 2)
-  program := compile_into(retained, storage, tokens, scratch)
+  program := compile_into(retained, storage, tokens, scratch) catch { #panic("regex compiler sizing invariant") }
   mem.arena_rewind(arena, mark)
-  if !program.valid {
-    #panic("regex compiler sizing invariant")
-  }
   required := workspace_size(program, program.groups)
   if required == 0 {
     #panic("regex match size overflow")
@@ -532,7 +527,7 @@ fn expand(program: Program, text: []const u8, at: usize, seed: []usize,
 // Private workspace sizing. Zero means invalid
 // program or size overflow. Space depends on the program, never on input length.
 fn workspace_size(program: Program, capture_count: usize) usize {
-  if !program.valid || program.code.len == 0 { return 0 }
+  if program.code.len == 0 { return 0 }
   groups := capture_count
   if groups > program.groups {
     groups = program.groups
@@ -555,7 +550,7 @@ fn execute(program: Program, text: []const u8, captures: []Span, workspace: []us
     captures[i] = Span{}
   }
   required := workspace_size(program, captures.len)
-  if !program.valid { return false }
+  if program.code.len == 0 { return false }
   if required == 0 || workspace.len < required {
     #panic("regex workspace invariant")
   }
@@ -633,7 +628,7 @@ pub fn find(program: Program, text: []const u8) Match! {
   return try find_from(program, text, 0)
 }
 fn find_from(program: Program, text: []const u8, from: usize) Match! {
-  if !program.valid { #panic("regex.find: the program did not come from compile") }
+  if program.code.len == 0 { #panic("regex.find: the program did not come from compile") }
   whole := Span{}
   if !execute(program, text, program.captures, program.workspace, from, &whole) { fail }
   return Match{ start: whole.start, end: whole.end, captures: program.captures }
@@ -744,7 +739,7 @@ pub fn iterator(program: Program, text: []const u8) Iterator {
 // After an empty match the search moves on one byte.
 pub fn next(state: *Iterator) Match {
   if state.ended { return Match{} }
-  if !state.program.valid || state.offset > state.text.len {
+  if state.program.code.len == 0 || state.offset > state.text.len {
     state.ended = true
     return Match{}
   }

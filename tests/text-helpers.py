@@ -63,12 +63,12 @@ fn count_write(data: rawptr, source: []const u8) usize!io.IoErr {
 fn main() {
   arena := mem.arena_alloc(0)
   root := json.parse(arena, "{\\"a\\":[1,2,3],\\"s\\":\\"h\\\\u00e9\\",\\"o\\":{\\"x\\":null}}") catch { #panic("parse") }
-  expect(json.kind(root) == json.Kind.Object && json.length(root) == 3, "object kind/length")
+  expect(json.kind(root) == json.Kind.Object && json.count(root) == 3, "object kind/count")
   items := json.object_get(root, "a")
-  expect(json.kind(items) == json.Kind.Array && json.length(items) == 3 && json.array_length(items) == 3, "array")
-  expect(bytes.equal(json.at(items, 2).text, "3") && json.at(items, 3) == &json.nil_value && json.array_get(items, 1) == json.at(items, 1), "at")
-  expect(json.length(json.object_get(root, "s")) == 3 && json.kind(nil) == json.Kind.Missing && json.length(nil) == 0, "string length, nil")
-  expect(json.at(root, 0) == &json.nil_value && json.array_length(root) == 0, "at on an object")
+  expect(json.kind(items) == json.Kind.Array && json.count(items) == 3, "array")
+  expect(bytes.equal(json.at(items, 2).text, "3") && json.at(items, 3) == &json.Nil, "at")
+  expect(json.object_get(root, "s").text.len == 3 && json.count(json.object_get(root, "s")) == 0 && json.kind(nil) == json.Kind.Missing && json.count(nil) == 0, "string, nil")
+  expect(json.at(root, 0) == &json.Nil, "at on an object")
   // A missing value has no JSON form.
   total: usize = 0
   failed := false
@@ -133,40 +133,40 @@ fn main() {
   expect(bytes.equal(hex.encode_upper(arena, "\\xab\\x01"), "AB01") && bytes.equal(hex.encode(arena, "\\xab"), "ab"), "hex upper")
   empty: []u8
   tokens: [3]cbor.Token = [cbor.Token{ kind: .Array, value: 2 }, cbor.Token{ kind: .Unsigned, value: 500 }, cbor.Token{ kind: .Text, bytes: "hi" }]
-  size := cbor.encoded_size(tokens[..]) catch 0
+  size := cbor.encoded_len(tokens[..]) catch 0
   out: [32]u8
   encoded := cbor.encode_to(out[..], tokens[..]) catch { #panic("cbor encode_to") }
   expect(size == 7 && bytes.equal(encoded, cbor.encode(arena, tokens[..]) catch empty), "cbor encode_to")
   packs: [2]msgpack.Token = [msgpack.Token{ kind: .Array, value: 1 }, msgpack.Token{ kind: .Unsigned, value: 300 }]
   packed_bytes := msgpack.encode_to(out[..], packs[..]) catch { #panic("msgpack encode_to") }
-  expect((msgpack.encoded_size(packs[..]) catch 0) == 4 && bytes.equal(packed_bytes, msgpack.encode(arena, packs[..]) catch empty), "msgpack encode_to")
+  expect((msgpack.encoded_len(packs[..]) catch 0) == 4 && bytes.equal(packed_bytes, msgpack.encode(arena, packs[..]) catch empty), "msgpack encode_to")
   fields: [2]protobuf.Field = [protobuf.Field{ number: 1, wire: .Varint, value: 150 }, protobuf.Field{ number: 2, wire: .Bytes, bytes: "ab" }]
   wire := protobuf.encode_to(out[..], fields[..]) catch { #panic("protobuf encode_to") }
-  expect(bytes.equal(wire, "\\x08\\x96\\x01\\x12\\x02ab") && (protobuf.encoded_size(fields[..]) catch 0) == 7, "protobuf encode_to")
+  expect(bytes.equal(wire, "\\x08\\x96\\x01\\x12\\x02ab") && (protobuf.encoded_len(fields[..]) catch 0) == 7, "protobuf encode_to")
   // A failed reader keeps its failure in error and repeats it.
   deep_cbor: [70]u8
   for i in 0..deep_cbor.len { deep_cbor[i] = 0x82 }
   cbor_reader := cbor.reader(deep_cbor[..])
   for !cbor_reader.ended { _ = cbor.next(&cbor_reader) catch cbor.Token{} }
-  expect(cbor_reader.failed && too_large(cbor_reader.error) == 64 && too_large(cbor_failure(&cbor_reader)) == 64, "cbor reader error")
+  expect(cbor_reader.failed && too_large(cbor_reader.failure) == 64 && too_large(cbor_failure(&cbor_reader)) == 64, "cbor reader error")
   pack_reader := msgpack.reader("\\xc1")
   _ = msgpack.next(&pack_reader) catch msgpack.Token{}
-  expect(pack_reader.failed && invalid(pack_reader.error) == 0, "msgpack reader error")
+  expect(pack_reader.failed && invalid(pack_reader.failure) == 0, "msgpack reader error")
   wire_reader := protobuf.reader("\\x08")
   _ = protobuf.next(&wire_reader) catch protobuf.Field{}
-  expect(wire_reader.failed && invalid(wire_reader.error) == 1, "protobuf reader error")
+  expect(wire_reader.failed && invalid(wire_reader.failure) == 1, "protobuf reader error")
   expect(utf8.valid_prefix("abc\\xc3\\xa9d") == 6 && utf8.valid_prefix("ab\\xffc") == 2 && utf8.valid_prefix("x\\xe2\\x82") == 1, "valid_prefix")
   expect(utf8.boundary("a\\xc3\\xa9", 1) && !utf8.boundary("a\\xc3\\xa9", 2) && utf8.boundary("a\\xc3\\xa9", 3) && !utf8.boundary("a", 2), "boundary")
   numbers: [6]u32 = [1, 2, 3, 4, 5, 6]
   expect(slice.move(numbers[1..], numbers[..5]) == 5 && numbers[1] == 1 && numbers[5] == 5, "move overlap")
-  expect(slice.move(numbers[..2], numbers[3..]) == 2 && numbers[0] == 3 && numbers[1] == 4, "move truncates")
+  expect(slice.move(numbers[..2], numbers[3..5]) == 2 && numbers[0] == 3 && numbers[1] == 4, "move a prefix")
   slice.zero(numbers[..3])
   expect(numbers[0] == 0 && numbers[2] == 0 && numbers[3] == 3, "zero")
   expect(parse.digit_value('7') == 7 && parse.digit_value('f') == 15 && parse.digit_value('Z') == 35 && parse.digit_value('-') == 255, "digit_value")
-  expect((parse.u64_decimal("18446744073709551616") catch err { parse.offset(err) == 19 ? 1 : 0 }) == 1, "u64 offset")
+  expect((parse.value<u64>("18446744073709551616") catch err { parse.offset(err) == 19 ? 1 : 0 }) == 1, "u64 offset")
 }
 '''
-SOURCE = SOURCE.replace('(parse.u64_decimal("18446744073709551616") catch err { parse.offset(err) == 19 ? 1 : 0 }) == 1', 'u64_offset() == 19')
+SOURCE = SOURCE.replace('(parse.value<u64>("18446744073709551616") catch err { parse.offset(err) == 19 ? 1 : 0 }) == 1', 'u64_offset() == 19')
 SOURCE += '''fn too_large(err: parse.ParseErr) usize {
   case err {
     .TooLarge(at) => { return at }
@@ -184,7 +184,7 @@ fn cbor_failure(state: *cbor.Reader) parse.ParseErr {
   return parse.ParseErr.Unsupported(999)
 }
 fn u64_offset() usize {
-  _ = parse.u64_decimal("18446744073709551616") catch err { return parse.offset(err) }
+  _ = parse.value<u64>("18446744073709551616") catch err { return parse.offset(err) }
   return 0
 }
 '''

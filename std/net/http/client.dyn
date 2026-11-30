@@ -1,3 +1,4 @@
+use "core/slice"
 // The HTTP/1.1 client: one exchange over a connection, and request and
 // response writers.
 
@@ -97,26 +98,26 @@ fn client_receive(arena: *mem.Arena, input: io.Reader, method: []const u8) Clien
       }
       framing := head.framing
       if bytes.equal(method, "HEAD") || (bytes.equal(method, "CONNECT") && head.code >= 200 && head.code < 300) {
-        framing = Framing.None
+        framing = .None
       }
       body_length: usize = 0
-      complete := framing == Framing.None
-      if framing == Framing.Length {
+      complete := framing == .None
+      if framing == .Length {
         body_length = head.content_length
         complete = used - head.header_length >= body_length
-      } else if framing == Framing.Close {
+      } else if framing == .Close {
         body_length = used - head.header_length
         complete = ended
-      } else if framing == Framing.Chunked {
+      } else if framing == .Chunked {
         scanned := chunk_progress(&chunks, response_storage[head.header_length..used])
         decoded := scanned
-        if scanned.scan == Scan.Done {
+        if scanned.scan == .Done {
           decoded = scan_chunked(response_storage[head.header_length..used], response_storage[head.header_length..], true)
         }
-        if decoded.scan == Scan.Done {
+        if decoded.scan == .Done {
           body_length = decoded.count
           complete = true
-        } else if decoded.scan != Scan.More { fail .InvalidInput }
+        } else if decoded.scan != .More { fail .InvalidInput }
       }
       if complete {
         total := head.header_length + body_length
@@ -130,7 +131,7 @@ fn client_receive(arena: *mem.Arena, input: io.Reader, method: []const u8) Clien
     if ended { fail .InvalidInput }
     if response_storage.len - used < 4096 {
       grown := mem.push_bytes(arena, 2 * response_storage.len + 4096)
-      _ = mem.copy(grown, response_storage[..used])
+      _ = slice.copy(grown, response_storage[..used])
       response_storage = grown
     }
     count := try io.read(input, response_storage[used..])

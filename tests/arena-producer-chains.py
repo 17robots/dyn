@@ -19,6 +19,7 @@ use "std/net/dns"
 use "std/net/http"
 use "heap/crypto/aead"
 use "std/process"
+use "std/time"
 fn check(ok:bool) { if !ok { #panic("chained producer contract") } }
 struct Fixture { arena:*mem.Arena, prefix:[]u8, second:[]u8 }
 fn fresh() Fixture {
@@ -50,7 +51,7 @@ fn main() {
  check(mem.arena_overlaps_unallocated(f.arena,tail))
  // Malformed input in the free space fails before the overlap check (valid
  // input there panics) and leaves the arena and the input alone.
- _=mem.copy(tail,"Y!==")
+ _=slice.copy(tail,"Y!==")
  mark:=mem.arena_mark(f.arena)
  check(b64_fails(f.arena,tail[..4]) && mem.arena_mark(f.arena)==mark)
  check(bytes.equal(tail[..4],"Y!=="))
@@ -77,7 +78,7 @@ fn main() {
 }
 '''
 def main():
-    source=SOURCE.replace('PROCESS_CASE', 'arguments:[3][]const u8=["/bin/sh","-c","printf chain"]\n captured:=process.capture(f.arena,"/bin/sh",arguments[..],process.Options{},process.CaptureOptions{timeout_milliseconds:2000}) catch { #panic("capture") }\n check(captured.exit.code==0 && bytes.equal(captured.output,"chain"))' if sys.platform=='linux' else '_=process.Options{}')
+    source=SOURCE.replace('PROCESS_CASE', 'arguments:[3][]const u8=["/bin/sh","-c","printf chain"]\n captured:=process.capture(f.arena,"/bin/sh",arguments[..],process.Options{},process.CaptureOptions{timeout: 2000 * time.Millisecond}) catch { #panic("capture") }\n check(captured.exit.code==0 && bytes.equal(captured.output,"chain"))' if sys.platform=='linux' else '_=process.Options{}')
     with tempfile.TemporaryDirectory(prefix='dyn-chain-producers-') as temporary:
         project=Path(temporary)
         (project/'main.dyn').write_text(source)

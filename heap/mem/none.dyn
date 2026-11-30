@@ -3,16 +3,60 @@
 // between the program image and the stack, in last-in first-out order: releasing
 // the newest mapping returns its memory, releasing an older one keeps it reserved
 // until every newer mapping is released too.
+//
+// The region is the board's heap (__dyn_heap_start to __dyn_heap_end) or,
+// with heap.boot in the board (__dyn_heap_boot is 1), the memory found at
+// boot: boot_<arch>.dyn reads the devicetree on RISC-V; elsewhere the
+// program calls set_region with what its loader reports.
 extern fn memory_start "dyn_memory_start"() usize
 extern fn memory_end "dyn_memory_end"() usize
+extern heap_boot "__dyn_heap_boot": u8
 // Region bytes each arena block takes by default.
 const DefaultBlock: usize = 1 * MiB
 // Bytes in use from the region start.
 bare_used: usize
+region_start: usize
+region_end: usize
+region_known: bool
+
+struct BootRegion {
+  start: usize,
+  end: usize,
+}
+
+fn region() {
+  if region_known { return }
+  region_known = true
+  region_start = memory_start()
+  region_end = memory_end()
+  if #cast(usize, &heap_boot) == 1 {
+    found := boot_region()
+    region_start = found.start
+    region_end = found.end
+  }
+}
+
+// Bare metal: arenas take their memory from [start, end) from now on,
+// instead of the board's heap or the memory found at boot. A kernel booted
+// by Limine or UEFI gives a range of their memory map. Panics once arenas
+// have taken memory from the region before.
+pub fn set_region(start: usize, end: usize) {
+  if bare_used != 0 {
+    #panic("mem.set_region: arenas already use memory of the old region")
+  }
+  aligned := (start + 15) & ~#cast(usize, 15)
+  if end < aligned {
+    #panic("mem.set_region: the region ends before it starts")
+  }
+  region_start = aligned
+  region_end = end
+  region_known = true
+}
 
 fn mapping_allocate(size: usize) Mapping {
-  start := memory_start()
-  capacity := memory_end() - start
+  region()
+  start := region_start
+  capacity := region_end - start
   aligned := (size + 15) & ~#cast(usize, 15)
   if size == 0 || aligned < size || aligned > capacity - bare_used { return Mapping{ error: -12 } }
   bytes := #slice(#cast(*u8, start + bare_used), size)
@@ -20,7 +64,7 @@ fn mapping_allocate(size: usize) Mapping {
   return Mapping{ bytes: bytes, committed: size, ok: true }
 }
 fn mapping_release(bytes: []u8) isize {
-  start := memory_start()
+  start := region_start
   at := #cast(usize, &bytes[0]) - start
   if at + ((bytes.len + 15) & ~#cast(usize, 15)) == bare_used {
     bare_used = at

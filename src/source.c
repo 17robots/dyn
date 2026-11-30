@@ -340,12 +340,16 @@ void dyn_source_target_record(DynSource *s) {
   s->target_length = s->length;
   s->target_for = dyn_context_target(&s->context);
 }
+static int source_target_scan_for(const char *text, const DynTarget *target);
 static int source_target_scan(const DynSource *s) {
+  return source_target_scan_for(s->text, dyn_context_target(&s->context));
+}
+static int source_target_scan_for(const char *text, const DynTarget *target) {
   /* Most files have no target directive. The substring test is only a
      rejection fast path; the lexer below still excludes comments/literals. */
-  if (!s->text) return 1;
-  if (!strstr(s->text, "#target")) return 1;
-  const char *p = source_target_directive(s->text);
+  if (!text) return 1;
+  if (!strstr(text, "#target")) return 1;
+  const char *p = source_target_directive(text);
   if (!p)
     return 1;
   p = source_skip_trivia(p);
@@ -366,8 +370,7 @@ static int source_target_scan(const DynSource *s) {
     p = source_skip_trivia(p);
     while ((*p == '_' || isalnum((unsigned char)*p)) && v + 1 < sizeof(value))
       value[v++] = *p++;
-    const char *want =
-        dyn_target_property(dyn_context_target(&s->context), key);
+    const char *want = dyn_target_property(target, key);
     if (!want)
       return -1;
     if (strcmp(value, want))
@@ -391,29 +394,97 @@ bool dyn_source_target_gap(const DynSource *s, size_t byte, char *name, size_t c
   directory[slash - path] = 0;
   return dyn_module_target_gap(&s->context, directory, name, capacity);
 }
-bool dyn_module_target_gap(const DynContext *context, const char *directory, char *name, size_t capacity) {
+/* The targets a module with platform files serves: "x86_64 targets
+   (x86_64-linux, x86_64-none, ...)" when they are every target of one
+   architecture, else the list. Empty for a module with no platform files
+   or one that serves every target. */
+static void module_target_support(const DynSources *sources, char *out, size_t capacity) {
+  bool gated = false;
+  for (size_t i = 0; i < sources->count; ++i)
+    if (source_target_directive(sources->items[i].text)) gated = true;
+  if (!gated) {
+    snprintf(out, capacity, "%s", "");
+    return;
+  }
+  bool served[64] = {false};
+  const DynTarget *target;
+  for (size_t t = 0; t < 64 && (target = dyn_target_at(t)); ++t)
+    for (size_t i = 0; i < sources->count && !served[t]; ++i)
+      served[t] = source_target_directive(sources->items[i].text) &&
+                  source_target_scan_for(sources->items[i].text, target) == 1;
+  char list[1024] = "";
+  size_t used = 0, count = 0;
+  const char *arch = NULL;
+  bool one_arch = true;
+  for (size_t t = 0; t < 64 && (target = dyn_target_at(t)); ++t) {
+    if (!served[t]) continue;
+    if (arch && strcmp(arch, target->arch)) one_arch = false;
+    arch = target->arch;
+    int n = snprintf(list + used, sizeof(list) - used, "%s%s", count ? ", " : "", target->name);
+    if (n > 0 && (size_t)n < sizeof(list) - used) used += (size_t)n;
+    ++count;
+  }
+  /* "x86_64 targets" only when the module serves every target of that architecture. */
+  for (size_t t = 0; one_arch && arch && t < 64 && (target = dyn_target_at(t)); ++t)
+    if (!served[t] && !strcmp(target->arch, arch)) one_arch = false;
+  size_t total = 0;
+  while (total < 64 && dyn_target_at(total)) ++total;
+  if (count == total) snprintf(out, capacity, "%s", "");
+  else if (!count) snprintf(out, capacity, "%s", "for no target");
+  else if (one_arch && count > 1) snprintf(out, capacity, "for %s targets (%s)", arch, list);
+  else snprintf(out, capacity, "for %s", list);
+}
+static _Thread_local char gap_cached[4096];
+static _Thread_local bool gap_cached_gap;
+static _Thread_local char gap_cached_support[1100];
+static bool module_gap(const DynContext *context, const char *directory) {
   size_t length = strlen(directory);
   if (!length || length >= 4096) return false;
-  static _Thread_local char cached[4096];
-  static _Thread_local bool cached_gap;
-  if (strcmp(cached, directory)) {
-    memcpy(cached, directory, length + 1);
+  if (strcmp(gap_cached, directory)) {
+    memcpy(gap_cached, directory, length + 1);
     DynSources sources = {0};
     size_t gated = 0, enabled = 0;
-    if (!dyn_sources_load_quiet(context, cached, &sources)) {
+    gap_cached_support[0] = 0;
+    if (!dyn_sources_load_quiet(context, gap_cached, &sources)) {
       for (size_t i = 0; i < sources.count; ++i) {
         if (!source_target_directive(sources.items[i].text)) continue;
         ++gated;
         if (dyn_source_target_enabled(&sources.items[i]) == 1) ++enabled;
       }
+      if (gated && !enabled) module_target_support(&sources, gap_cached_support, sizeof(gap_cached_support));
       dyn_sources_free(&sources);
     }
-    cached_gap = gated && !enabled;
+    gap_cached_gap = gated && !enabled;
   }
-  if (!cached_gap) return false;
-  const char *shown = dyn_library_import_path(cached);
-  int n = snprintf(name, capacity, "%s", shown ? shown : cached);
+  return gap_cached_gap;
+}
+bool dyn_module_target_gap(const DynContext *context, const char *directory, char *name, size_t capacity) {
+  if (!module_gap(context, directory)) return false;
+  const char *shown = dyn_library_import_path(gap_cached);
+  int n = snprintf(name, capacity, "%s", shown ? shown : gap_cached);
   return n > 0 && (size_t)n < capacity;
+}
+bool dyn_module_target_message(const DynContext *context, const char *directory, char *message, size_t capacity) {
+  char name[4096];
+  if (!dyn_module_target_gap(context, directory, name, sizeof(name))) return false;
+  int n = snprintf(message, capacity, "%s is %s; this build targets %s", name, gap_cached_support,
+                   dyn_context_target(context)->name);
+  return n > 0 && (size_t)n < capacity;
+}
+bool dyn_source_target_message(const DynSource *s, size_t byte, char *message, size_t capacity) {
+  const char *path = NULL;
+  unsigned line = 0, column = 0;
+  dyn_source_location(s, byte, &path, &line, &column);
+  const char *slash = path ? strrchr(path, '/') : NULL;
+  if (!slash || (size_t)(slash - path) >= 4096) return false;
+  char directory[4096];
+  memcpy(directory, path, (size_t)(slash - path));
+  directory[slash - path] = 0;
+  return dyn_module_target_message(&s->context, directory, message, capacity);
+}
+size_t dyn_module_targets(const DynSources *sources, char *out, size_t capacity) {
+  module_target_support(sources, out, capacity);
+  return strlen(out);
 }
 #include "prelude.inc"
 static const char instrumentation_prelude[] =

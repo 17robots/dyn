@@ -81,21 +81,22 @@ pub fn decode_begin(decoder: *Decoder) {
 // Malformed or truncated input fails with Invalid, a field larger than
 // scratch with TooLarge, at the offending offset in the block.
 fn failed(too_large: bool, offset: usize) parse.ParseErr {
-  if too_large { return parse.ParseErr.TooLarge(offset) }
-  return parse.ParseErr.Invalid(offset)
+  if too_large { return .TooLarge(offset) }
+  return .Invalid(offset)
 }
 
-// An integer with an N-bit prefix as read: consumed bytes of the block, and
-// valid false when the block is truncated or the value too large.
-pub struct Integer { value: usize, consumed: usize, valid: bool }
+// An integer with an N-bit prefix as read, and the bytes of the block it took.
+pub struct Integer { value: usize, consumed: usize }
 
 // Reads an integer with an N-bit prefix (RFC 7541 5.1) at the start of
-// block, at most 2^28 or so. QPACK (RFC 9204 4.1.1) uses the same coding.
-pub fn read_integer(block: []const u8, prefix: u8) Integer {
-  if block.len == 0 { return Integer{} }
+// block, at most 2^28 or so. QPACK (RFC 9204 4.1.1) uses the same coding. A
+// truncated block fails with Invalid at its end, a larger value with
+// TooLarge, at the offset in block.
+pub fn read_integer(block: []const u8, prefix: u8) Integer!parse.ParseErr {
+  if block.len == 0 { fail .Invalid(0) }
   mask := (#cast(usize, 1) << #cast(usize, prefix)) - 1
   value := block[0] & mask
-  if value < mask { return Integer{ value: value, consumed: 1, valid: true } }
+  if value < mask { return Integer{ value: value, consumed: 1 } }
   shift: usize = 0
   at: usize = 1
   for at < block.len {
@@ -103,47 +104,48 @@ pub fn read_integer(block: []const u8, prefix: u8) Integer {
     at += 1
     value += (#cast(usize, byte) & 127) << shift
     shift += 7
-    if (byte & 128) == 0 { return Integer{ value: value, consumed: at, valid: true } }
-    if shift > 21 { return Integer{} }
+    if (byte & 128) == 0 { return Integer{ value: value, consumed: at } }
+    if shift > 21 { fail .TooLarge(at - 1) }
   }
-  return Integer{}
+  fail .Invalid(block.len)
 }
 
-// A string literal as read: length bytes written to destination, consumed
-// bytes of the block, and valid false when the block is malformed or
-// truncated or destination too small.
-pub struct Text { length: usize, consumed: usize, valid: bool }
+// A string literal as read: length bytes written to destination, and the
+// bytes of the block it took.
+pub struct Text { length: usize, consumed: usize }
 
 // Reads a string literal (RFC 7541 5.2) whose length has an N-bit prefix,
 // with the Huffman flag just above it, into destination. HPACK uses a 7-bit
-// prefix; QPACK (RFC 9204 4.1.2) also 3, 5 and 7.
-pub fn read_string(block: []const u8, prefix: u8, destination: []u8) Text {
-  if block.len == 0 { return Text{} }
+// prefix; QPACK (RFC 9204 4.1.2) also 3, 5 and 7. A malformed or truncated
+// block fails with Invalid, a destination too small with TooLarge, at the
+// offset in block.
+pub fn read_string(block: []const u8, prefix: u8, destination: []u8) Text!parse.ParseErr {
+  if block.len == 0 { fail .Invalid(0) }
   huffman := (block[0] & (#cast(u8, 1) << prefix)) != 0
-  length := read_integer(block, prefix)
-  if !length.valid || length.value > block.len - length.consumed { return Text{} }
+  length := try read_integer(block, prefix)
+  if length.value > block.len - length.consumed { fail .Invalid(block.len) }
   encoded := block[length.consumed..length.consumed + length.value]
   if !huffman {
-    if encoded.len > destination.len { return Text{} }
+    if encoded.len > destination.len { fail .TooLarge(length.consumed) }
     for i in 0..encoded.len {
       destination[i] = encoded[i]
     }
-    return Text{ length: encoded.len, consumed: length.consumed + length.value, valid: true }
+    return Text{ length: encoded.len, consumed: length.consumed + length.value }
   }
-  decoded := huffman_decode(encoded, destination)
-  if !decoded.valid { return Text{} }
-  return Text{ length: decoded.length, consumed: length.consumed + length.value, valid: true }
+  decoded := huffman_decode(encoded, destination) catch err { fail parse.shifted(err, length.consumed) }
+  return Text{ length: decoded, consumed: length.consumed + length.value }
 }
 
-pub struct Decoded { length: usize, valid: bool }
-
-// Huffman-decodes source into destination (RFC 7541 5.2): padding must be at
-// most 7 one bits, and EOS never appears.
-pub fn huffman_decode(source: []const u8, destination: []u8) Decoded {
+// Huffman-decodes source into destination (RFC 7541 5.2): the bytes written.
+// Padding must be at most 7 one bits, and EOS never appears: other input
+// fails with Invalid, a destination too small with TooLarge, at the offset
+// in source.
+pub fn huffman_decode(source: []const u8, destination: []u8) usize!parse.ParseErr {
   code: u32 = 0
   length: usize = 0
   written: usize = 0
-  for byte in source {
+  for at in 0..source.len {
+    byte := source[at]
     for bit in 0..8 {
       code = (code << 1) | ((#cast(u32, byte) >> #cast(u32, 7 - bit)) & 1)
       length += 1
@@ -151,20 +153,21 @@ pub fn huffman_decode(source: []const u8, destination: []u8) Decoded {
       first := FirstCode[length]
       if count != 0 && code >= first && code - first < count {
         symbol := DecodeSymbols[#cast(usize, FirstIndex[length]) + #cast(usize, code - first)]
-        if symbol == 256 || written == destination.len { return Decoded{} }
+        if symbol == 256 { fail .Invalid(at) }
+        if written == destination.len { fail .TooLarge(at) }
         destination[written] = #cast(u8, symbol)
         written += 1
         code = 0
         length = 0
-      } else if length == 30 { return Decoded{} }
+      } else if length == 30 { fail .Invalid(at) }
     }
   }
-  if length > 7 || code != (#cast(u32, 1) << #cast(u32, length)) - 1 { return Decoded{} }
-  return Decoded{ length: written, valid: true }
+  if length > 7 || code != (#cast(u32, 1) << #cast(u32, length)) - 1 { fail .Invalid(source.len) }
+  return written
 }
 
 // Bytes huffman_encode writes for source.
-pub fn huffman_length(source: []const u8) usize {
+pub fn huffman_len(source: []const u8) usize {
   bits: usize = 0
   for byte in source {
     bits += HuffmanLengths[byte]
@@ -172,7 +175,7 @@ pub fn huffman_length(source: []const u8) usize {
   return (bits + 7) / 8
 }
 
-// Huffman-codes source into destination, which must hold huffman_length bytes.
+// Huffman-codes source into destination, which must hold huffman_len bytes.
 pub fn huffman_encode(source: []const u8, destination: []u8) usize {
   pending: u64 = 0
   bits: usize = 0
@@ -296,9 +299,9 @@ pub fn decode_field(decoder: *Decoder, block: []const u8, scratch: []u8) Field!p
   first := block[0]
   table := &decoder.table
   if (first & 0x80) != 0 {
-    index := read_integer(block, 7)
+    index := read_integer(block, 7) catch { fail failed(false, 0) }
     named := lookup(table, index.value)
-    if !index.valid || !named.found { fail failed(false, 0) }
+    if !named.found { fail failed(false, 0) }
     if !copy_into(scratch, named.name) || !copy_into(scratch[named.name.len..], named.value) {
       fail failed(true, 0)
     }
@@ -307,8 +310,8 @@ pub fn decode_field(decoder: *Decoder, block: []const u8, scratch: []u8) Field!p
     return Field{ name: scratch[..name_length], value: scratch[name_length..name_length + named.value.len], consumed: index.consumed }
   }
   if (first & 0xe0) == 0x20 {
-    size := read_integer(block, 5)
-    if !size.valid || size.value > table.limit || decoder.fields { fail failed(false, 0) }
+    size := read_integer(block, 5) catch { fail failed(false, 0) }
+    if size.value > table.limit || decoder.fields { fail failed(false, 0) }
     table.max_size = size.value
     shrink(table, size.value)
     return Field{ consumed: size.consumed, update: true }
@@ -318,13 +321,11 @@ pub fn decode_field(decoder: *Decoder, block: []const u8, scratch: []u8) Field!p
   if indexing {
     prefix = 6
   }
-  index := read_integer(block, prefix)
-  if !index.valid { fail failed(false, 0) }
+  index := read_integer(block, prefix) catch { fail failed(false, 0) }
   at := index.consumed
   name_length: usize = 0
   if index.value == 0 {
-    name := read_string(block[at..], 7, scratch)
-    if !name.valid { fail failed(false, at) }
+    name := read_string(block[at..], 7, scratch) catch err { fail parse.shifted(err, at) }
     at += name.consumed
     name_length = name.length
   } else {
@@ -333,8 +334,7 @@ pub fn decode_field(decoder: *Decoder, block: []const u8, scratch: []u8) Field!p
     if !copy_into(scratch, named.name) { fail failed(true, 0) }
     name_length = named.name.len
   }
-  value := read_string(block[at..], 7, scratch[name_length..])
-  if !value.valid { fail failed(false, at) }
+  value := read_string(block[at..], 7, scratch[name_length..]) catch err { fail parse.shifted(err, at) }
   at += value.consumed
   name := scratch[..name_length]
   text := scratch[name_length..name_length + value.length]
@@ -380,11 +380,11 @@ pub fn write_string(destination: []u8, flags: u8, prefix: u8, text: []const u8, 
   source := text
   if lowercase && text.len <= folded.len {
     for i in 0..text.len {
-      folded[i] = bytes.ascii_to_lower(text[i])
+      folded[i] = bytes.ascii_lower(text[i])
     }
     source = folded[..text.len]
   }
-  coded := huffman_length(source)
+  coded := huffman_len(source)
   if coded < source.len {
     head := write_integer(destination, flags | (#cast(u8, 1) << prefix), prefix, coded)
     if head == 0 || coded > destination.len - head { return 0 }

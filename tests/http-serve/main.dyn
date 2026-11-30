@@ -7,12 +7,19 @@ use "heap/fmt"
 use "heap/io"
 use "heap/log"
 use "heap/mem"
-use "std/net"
 use "std/net/http"
 use "std/net/http/evented"
 use "std/thread/pool"
 use "std/thread/posix"
 use "std/time"
+use "std/net/socket"
+
+struct Site {}
+site: Site
+
+fn page(response: *http.Response, request: *const http.Request, state: *Site) !io.IoErr {
+  try hello(response, request)
+}
 
 fn hello(response: *http.Response, request: *const http.Request) !io.IoErr {
   if bytes.equal(request.path, "/slow") { time.sleep(20 * time.Millisecond) }
@@ -22,7 +29,7 @@ fn hello(response: *http.Response, request: *const http.Request) !io.IoErr {
 fn main() i32 {
   config := evented.default_config()
   config.connections_per_worker = 16
-  logger := log.logger(io.stderr(), log.Level.Info)
+  logger := log.logger(io.stderr(), .Info)
   config.access_log = &logger
   config.slow_handler_microseconds = 10000
   arena := mem.arena_alloc(evented.storage_size(config, 2) + 2 * mem.MiB)
@@ -32,7 +39,7 @@ fn main() i32 {
   libc := pool.start_spawned(arena, 2, 16, 64 * mem.KiB, &spawner) catch { return 1 }
   workers: [2]evented.Worker
   // Port 18097: the test connects there.
-  evented.serve(arena, workers[..], net.ipv4(127, 0, 0, 1, 18097), config, hello, nil) catch { return 1 }
+  evented.serve(arena, workers[..], socket.ipv4(127, 0, 0, 1, 18097), config, page, &site) catch { return 1 }
   pool.stop(raw) catch { return 1 }
   pool.stop(libc) catch { return 1 }
   io.println("stopped {}", workers.len)

@@ -136,21 +136,10 @@ static uint32_t src_if(Parser *p) {
   }
   return src_node(p, SRC_IF, start, src_end(p, last, start), first);
 }
-/* #step(first..last, n) */
-static uint32_t src_step(Parser *p) {
-  uint32_t start = p->token.start; lex(p); expect(p, "(");
-  bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
-  ++p->bracket_depth;
-  uint32_t range = src_range(p, false);
-  expect(p, ",");
-  uint32_t step = expression(p, 0);
-  --p->bracket_depth;
-  p->no_struct_literal = prev_no_struct;
-  uint32_t end = p->token.end;
-  expect(p, ")");
-  if (range == NONE || step == NONE || p->tree->error) return NONE;
-  p->tree->nodes[range].next = step;
-  return src_node(p, SRC_STEP, start, end, range);
+/* #step was removed: a condition loop says the same. */
+static uint32_t src_step_removed(Parser *p) {
+  fail(p, p->token.start, "#step was removed: write a condition loop, `i := first` then `for i < last { ...; i += step }`");
+  return NONE;
 }
 static uint32_t src_for(Parser *p) {
   uint32_t start = p->token.start, first = NONE, last = NONE;
@@ -186,12 +175,13 @@ static uint32_t src_for(Parser *p) {
         uint32_t reverse_start = p->token.start; lex(p); expect(p, "(");
         bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
         ++p->bracket_depth;
-        uint32_t value = is(p, "#step") ? src_step(p) : src_range(p, false);
+        if (is(p, "#step")) return src_step_removed(p);
+        uint32_t value = src_range(p, false);
         --p->bracket_depth;
         p->no_struct_literal = prev_no_struct;
         uint32_t end = p->token.end; expect(p, ")");
         append(p, &cf, &cl, src_node(p, SRC_REVERSE, reverse_start, end, value));
-      } else if (is(p, "#step")) append(p, &cf, &cl, src_step(p));
+      } else if (is(p, "#step")) return src_step_removed(p);
       else append(p, &cf, &cl, src_range(p, true));
     } else {
       if (!src_restore(p, saved, count)) return NONE;
@@ -317,6 +307,13 @@ static bool src_is_fail_stmt(Parser *p) {
     return false;
   return true;
 }
+/* An expression builtin from src/builtins.inc. */
+static bool src_expression_builtin(Parser *p) {
+  if (p->length <= p->token.start || p->text[p->token.start] != '#') return false;
+  for (size_t i = 0; i < sizeof(dyn_builtins) / sizeof(*dyn_builtins); ++i)
+    if (dyn_builtins[i].kind == DYN_BUILTIN_EXPRESSION && is(p, dyn_builtins[i].name)) return true;
+  return false;
+}
 static bool src_expression_start(Parser *p) {
   if (is(p, "return") || is(p, "break") || is(p, "continue") ||
       is(p, "const") || is(p, "if") || is(p, "case") || is(p, "for") ||
@@ -324,11 +321,9 @@ static bool src_expression_start(Parser *p) {
       src_is_fail_stmt(p)) return false;
   return is(p, "try") || p->token.kind == NAME || p->token.kind == NUMBER || p->token.kind == STRING ||
       p->token.kind == CHARACTER || is(p, "(") || is(p, "[") || is(p, ".") ||
-      is(p, "-") || is(p, "&") || is(p, "!") || is(p, "~") ||
-      is(p, "#cast") || is(p, "#bitcast") || is(p, "#wrapping") || is(p, "#sizeof") ||
-      is(p, "#alignof") || is(p, "#offsetof") || is(p, "#typeof") || is(p, "#max") || is(p, "#min") ||
-      is(p, "#len") || is(p, "#init") || is(p, "#take") || is(p, "#instance") || is(p, "#slice") || is(p, "#offset") || is(p, "#load") || is(p, "#syscall") ||
-      is(p, "#sqrt") || is(p, "#floor") || is(p, "#ceil") || is(p, "#trunc") || is(p, "#round") || is(p, "#fma");
+      is(p, "-") || is(p, "&") || is(p, "!") || is(p, "~") || src_expression_builtin(p) ||
+      /* Removed builtins still start an expression, so the parser names their replacement. */
+      is(p, "#len") || is(p, "#instance") || is(p, "#offset") || is(p, "#syscall");
 }
 static uint32_t src_assert(Parser *p);
 static uint32_t src_panic(Parser *p) {
@@ -363,7 +358,7 @@ static uint32_t src_statement_body(Parser *p) {
       unsigned kind = p->tree->nodes[child].kind;
       if (kind != SRC_BLOCK && kind != EXP_CALL && kind != EXP_CATCH && kind != SRC_ASSIGNMENT &&
           kind != SRC_IF && kind != SRC_CASE && kind != SRC_FOR &&
-          kind != SRC_PANIC && kind != EXP_SYSCALL)
+          kind != SRC_PANIC && kind != EXP_ASM)
         fail(p, start, "invalid deferred statement");
     }
     return src_node(p, is_errdefer ? SRC_ERRDEFER : SRC_DEFER, start, src_end(p, child, start), child);
@@ -419,7 +414,7 @@ static uint32_t src_statement_body(Parser *p) {
     p->tree->nodes[value].next = right;
     return node(p, (ExpKind)SRC_ASSIGNMENT, start, p->tree->nodes[right].end, value, operator);
   }
-  if (p->tree->nodes[value].kind != EXP_CALL && p->tree->nodes[value].kind != EXP_SYSCALL &&
+  if (p->tree->nodes[value].kind != EXP_CALL && p->tree->nodes[value].kind != EXP_ASM &&
       p->tree->nodes[value].kind != EXP_TRY && p->tree->nodes[value].kind != EXP_CATCH &&
       !(p->tree->nodes[value].kind == EXP_LEN && at(p, start, "#init"))) {
     fail(p, start, "expression is not a statement"); return NONE;
@@ -550,12 +545,29 @@ static uint32_t src_param(Parser *p, bool variadic_allowed) {
   append(p, &first, &last, src_node(p, SRC_QUALIFIER, colon, src_end(p, target, colon), target));
   return src_node(p, SRC_FN_PARAM, start, src_end(p, last, start), first);
 }
-static uint32_t src_function(Parser *p, bool external) {
+/* `export fn local "symbol"(...)` is an SRC_FN with a link-name string and
+   EXP_EXPORT: the mirror of `extern fn`, a body emitted under that symbol. */
+static uint32_t src_function(Parser *p, bool external, bool exported) {
   uint32_t start = p->token.start, first = NONE, last = NONE;
   if (external) expect(p, "extern");
+  if (exported) {
+    expect(p, "export");
+    if (!is(p, "fn")) {
+      fail(p, p->token.start, "export declares a function, as in export fn handle \"kernel_trap\"(...)");
+      return NONE;
+    }
+  }
   expect(p, "fn"); append(p, &first, &last, name(p));
-  if (!external) src_type_parameters(p, &first, &last);
-  if (external && p->token.kind == STRING)
+  if (exported && is(p, "<")) {
+    fail(p, p->token.start, "export fn cannot be generic: a linker symbol names one function");
+    return NONE;
+  }
+  if (!external && !exported) src_type_parameters(p, &first, &last);
+  if (exported && p->token.kind != STRING) {
+    fail(p, p->token.start, "export fn needs its linker symbol, as in export fn handle \"kernel_trap\"(...)");
+    return NONE;
+  }
+  if ((external || exported) && p->token.kind == STRING)
     append(p, &first, &last, src_literal(p, STRING, EXP_STRING));
   expect(p, "(");
   ++p->bracket_depth;
@@ -563,7 +575,7 @@ static uint32_t src_function(Parser *p, bool external) {
     if (external && (is(p, "..") || is(p, "..."))) {
       append(p, &first, &last, src_variadic(p)); break;
     }
-    append(p, &first, &last, src_param(p, !external));
+    append(p, &first, &last, src_param(p, !external && !exported));
     if (!take(p, ",")) break;
   }
   --p->bracket_depth;
@@ -576,7 +588,8 @@ static uint32_t src_function(Parser *p, bool external) {
     if (!is(p, "{")) append(p, &first, &last, return_type(p, true));
     append(p, &first, &last, src_block(p)); end = src_end(p, last, end);
   }
-  return src_node(p, external ? SRC_EXTERN_FN : SRC_FN, start, end, first);
+  uint32_t fn = src_node(p, external ? SRC_EXTERN_FN : SRC_FN, start, end, first);
+  return exported ? mark(p, fn, EXP_EXPORT) : fn;
 }
 static void src_type_parameters(Parser *p, uint32_t *first, uint32_t *last) {
   if (!take(p, "<")) return;
@@ -660,8 +673,9 @@ static uint32_t src_enum(Parser *p) {
   uint32_t end = p->token.end; expect(p, "}");
   return src_node(p, SRC_ENUM, start, end, first);
 }
+static bool src_export(Parser *p) { return is(p, "export"); }
 static bool src_declaration_keyword(Parser *p) {
-  return is(p, "fn") || is(p, "pub") || is(p, "const") || is(p, "extern") ||
+  return is(p, "fn") || is(p, "pub") || is(p, "const") || is(p, "extern") || src_export(p) ||
       is(p, "struct") || src_packed(p) || src_nocopy(p) || is(p, "enum") || is(p, "type") ||
       src_distinct(p) || is(p, "use");
 }
@@ -706,9 +720,10 @@ static uint32_t src_declaration(Parser *p) {
   if (is(p, "#target") || is(p, "#link")) return src_directive(p);
   uint32_t start = p->token.start, child;
   bool public = take(p, "pub");
-  if (is(p, "fn")) child = src_function(p, false);
+  if (is(p, "fn")) child = src_function(p, false, false);
+  else if (src_export(p)) child = src_function(p, false, true);
   else if (is(p, "extern")) {
-    if (src_next_is(p, "fn")) child = src_function(p, true);
+    if (src_next_is(p, "fn")) child = src_function(p, true, false);
     else {
       uint32_t begin = p->token.start, first = NONE, last = NONE; lex(p);
       append(p, &first, &last, name(p));

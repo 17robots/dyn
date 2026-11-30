@@ -142,7 +142,7 @@ fn job_done(worker: *Worker, index: usize) {
     recycle(worker, index)
     return
   }
-  connection.mode = Mode.Http
+  connection.mode = .Http
   request := connection.job_request
   response := new_response(connection)
   response.head_only = bytes.equal(request.method, "HEAD")
@@ -151,7 +151,7 @@ fn job_done(worker: *Worker, index: usize) {
     worker.request_failed = true
     worker.request_error = err
   }
-  finish_failed := handled(worker, &request, &response, connection.mode == Mode.Http)
+  finish_failed := handled(worker, &request, &response, connection.mode == .Http)
   log_request(worker, &connection.remote, &request, &response, started)
   if finish_failed || !response.finished || !request.keep_alive {
     connection.close_after = true

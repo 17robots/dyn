@@ -43,7 +43,9 @@ elif mode == 'exhaust':
     while True: os.write(1, b'X' * 4096)
 ''')
     source = r'''use "std/process"
+use "std/time"
 use "heap/mem"
+use "core/slice"
 use "core/bytes"
 use "heap/io"
 // The capture, or why it failed.
@@ -61,7 +63,7 @@ fn invalid_input(capture: Capture) bool {
 }
 fn copy(arena: *mem.Arena, source: []const u8) []u8 {
   destination := mem.push_bytes(arena, source.len)
-  _ = mem.move(destination, source)
+  _ = slice.move(destination, source)
   return destination
 }
 fn main() {
@@ -80,11 +82,11 @@ fn main() {
   _ = copy(arena, "later allocation")
   if result.output[0] != 0 || result.errors[131071] != 128 || !bytes.equal(command, PYTHON) { #panic("lifetime") }
   argv[2] = "exit"
-  exited_status := run_capture(arena, command, argv[..], process.Options{}, process.CaptureOptions{timeout_milliseconds: -9})
+  exited_status := run_capture(arena, command, argv[..], process.Options{}, process.CaptureOptions{timeout: -9})
   exited := exited_status.result
   if exited_status.failed || exited.exit.code != 7 || !bytes.equal(exited.output, "ok") { #panic("nonzero exit") }
   argv[2] = "limit"
-  limited_status := run_capture(arena, command, argv[..], process.Options{}, process.CaptureOptions{output_limit: 4097, error_limit: 2049, timeout_milliseconds: 2000})
+  limited_status := run_capture(arena, command, argv[..], process.Options{}, process.CaptureOptions{output_limit: 4097, error_limit: 2049, timeout: 2000 * time.Millisecond})
   limited := limited_status.result
   if limited_status.failed || !limited.limit_reached || limited.timed_out || limited.output.len > 4097 || limited.errors.len > 2049 { #panic("explicit limits") }
   if limited.output.len != 4097 && limited.errors.len != 2049 { #panic("limit prefix") }
@@ -101,7 +103,7 @@ fn main() {
   empty := empty_status.result
   if empty_status.failed || empty.output.len != 0 || empty.errors.len != 0 { #panic("empty zero policy") }
   argv[2] = "sleep"
-  timed_status := run_capture(arena, command, argv[..], process.Options{}, process.CaptureOptions{timeout_milliseconds: 200})
+  timed_status := run_capture(arena, command, argv[..], process.Options{}, process.CaptureOptions{timeout: 200 * time.Millisecond})
   timed := timed_status.result
   if timed_status.failed || !timed.timed_out || !bytes.equal(timed.output, "prefix") || !bytes.equal(timed.errors, "error") { #panic("timeout partial") }
   mark := mem.arena_mark(arena)

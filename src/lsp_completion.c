@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "lsp_internal.h"
+#include "builtins.inc"
 
 static const unsigned lsp_completion_kinds[] = {3, 22, 13, 25, 21, 6};
 typedef struct {
@@ -610,76 +611,45 @@ void lsp_completion(long id, LspDocument *documents, size_t count,
     const char *words[] = {"pub",      "type",     "const", "else",
                            "return",   "true",     "false", "nil",
                            "try",      "catch",    "fail",  "errdefer",
-                           "nocopy",   "str",      "break", "continue"};
+                           "nocopy",   "break",    "continue"};
     for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); ++i)
       at += (size_t)lsp_bounded_printf(
           body + at, capacity - at,
           "%s{\"label\":\"%s\",\"kind\":14,\"detail\":\"keyword\"}",
           comma ? "," : "", words[i]),
           comma = true;
-    struct {
-      const char *label, *signature, *snippet;
-    } builtins[] = {
-        {"#cast", "#cast(type, value) -> type", "#cast(${1:type}, ${2:value})"},
-        {"#bitcast", "#bitcast(type, value) -> type",
-         "#bitcast(${1:type}, ${2:value})"},
-        {"#take", "#take(&value) -> value", "#take(&${1:value})"},
-        {"#slice", "#slice(pointer, length) -> []T",
-         "#slice(${1:pointer}, ${2:length})"},
-        {"#init", "#init(pointer) -> void", "#init(${1:pointer})"},
-        {"#instance", "#instance(generic, types...)",
-         "#instance(${1:generic}, ${2:type})"},
-        {"#offset", "#offset(struct_type, field) -> usize",
-         "#offset(${1:struct_type}, ${2:field})"},
-        {"#reverse", "for item in #reverse(range_or_collection)",
-         "#reverse(${1:range_or_collection})"},
-        {"#step", "for i in #step(first..last, step)", "#step(${1:first..last}, ${2:step})"},
-        {"#wrapping", "#wrapping(expression) -> same type", "#wrapping(${1:expression})"},
-        {"#sizeof", "#sizeof(type_or_value) -> usize",
-         "#sizeof(${1:type_or_value})"},
-        {"#alignof", "#alignof(type_or_value) -> usize",
-         "#alignof(${1:type_or_value})"},
-        {"#max", "#max(integer_type) -> integer_type", "#max(${1:integer_type})"},
-        {"#min", "#min(integer_type) -> integer_type", "#min(${1:integer_type})"},
-        {"#typeof", "#typeof(type_or_value) -> TypeInfo",
-         "#typeof(${1:type_or_value})"},
-        {"#sqrt", "#sqrt(x: f64) -> f64", "#sqrt(${1:x})"},
-        {"#floor", "#floor(x: f64) -> f64", "#floor(${1:x})"},
-        {"#ceil", "#ceil(x: f64) -> f64", "#ceil(${1:x})"},
-        {"#trunc", "#trunc(x: f64) -> f64", "#trunc(${1:x})"},
-        {"#round", "#round(x: f64) -> f64", "#round(${1:x})"},
-        {"#fma", "#fma(x, y, z: f32 or f64) -> same type", "#fma(${1:x}, ${2:y}, ${3:z})"},
-        {"#syscall", "#syscall(number, arguments...) -> isize",
-         "#syscall(${1:number}${2:, arguments})"},
-        {"#panic", "#panic(message: str) -> never",
-         "#panic(${1:message})"},
-        {"#target", "#target(condition)", "#target(${1:condition})"},
-        {"#link", "#link(\\\"library\\\")", "#link(\\\"${1:library}\\\")"},
-    };
-    for (size_t i = 0; i < sizeof(builtins) / sizeof(builtins[0]); ++i)
-      at += (size_t)lsp_bounded_printf(
-          body + at, capacity - at,
-          "%s{\"label\":\"%s\",\"kind\":3,\"detail\":\"%s\",\"documentation\":{"
-          "\"kind\":\"plaintext\",\"value\":\"%s\"},\"insertText\":\"%s\","
-          "\"insertTextFormat\":2}",
-          comma ? "," : "", builtins[i].label, builtins[i].signature,
-          builtins[i].signature, builtins[i].snippet),
-          comma = true;
+    for (size_t i = 0; i < sizeof(dyn_builtins) / sizeof(dyn_builtins[0]); ++i) {
+      const DynBuiltin *builtin = &dyn_builtins[i];
+      char *signature = json_escape(builtin->signature, strlen(builtin->signature));
+      char *doc = json_escape(builtin->doc, strlen(builtin->doc));
+      char *snippet = json_escape(builtin->snippet, strlen(builtin->snippet));
+      if (signature && doc && snippet)
+        at += (size_t)lsp_bounded_printf(
+            body + at, capacity - at,
+            "%s{\"label\":\"%s\",\"kind\":3,\"detail\":\"%s\",\"documentation\":{"
+            "\"kind\":\"plaintext\",\"value\":\"%s\"},\"insertText\":\"%s\","
+            "\"insertTextFormat\":2}",
+            comma ? "," : "", builtin->name, signature, doc, snippet),
+            comma = true;
+      free(signature);
+      free(doc);
+      free(snippet);
+    }
     const char *labels[] = {"fn",     "main", "if",       "for",   "case",
                             "struct", "enum", "use",      "defer", "errdefer",
                             "catch"};
     const char *snippets[] = {
-        "fn ${1:name}(${2}) {\\n\\t$0\\n}",
-        "fn main() {\\n\\t$0\\n}",
-        "if ${1:condition} {\\n\\t$0\\n}",
-        "for ${1:item} in ${2:items} {\\n\\t$0\\n}",
-        "case ${1:value} {\\n\\t${2:_ => { $0 }}\\n}",
-        "struct ${1:Name} {\\n\\t${2:field}: ${3:type},\\n}",
-        "enum ${1:Name} {\\n\\t${2:Value},\\n}",
+        "fn ${1:name}(${2}) {\\n  $0\\n}",
+        "fn main() {\\n  $0\\n}",
+        "if ${1:condition} {\\n  $0\\n}",
+        "for ${1:item} in ${2:items} {\\n  $0\\n}",
+        "case ${1:value} {\\n  ${2:_ => { $0 }}\\n}",
+        "struct ${1:Name} {\\n  ${2:field}: ${3:type},\\n}",
+        "enum ${1:Name} {\\n  ${2:Value},\\n}",
         "use \\\"${1:std/package}\\\"$0",
-        "defer {\\n\\t$0\\n}",
-        "errdefer {\\n\\t$0\\n}",
-        "catch ${1:err} {\\n\\t$0\\n}"};
+        "defer {\\n  $0\\n}",
+        "errdefer {\\n  $0\\n}",
+        "catch ${1:err} {\\n  $0\\n}"};
     for (size_t i = 0; i < sizeof(labels) / sizeof(labels[0]); ++i)
       if (!lsp_completion_has_label(body, at, labels[i], strlen(labels[i])))
         at += (size_t)lsp_bounded_printf(

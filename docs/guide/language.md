@@ -7,7 +7,7 @@ Dyn well, read [idiomatic Dyn](idiomatic-dyn.md) first.
 
 A directory is one module; its immediate `.dyn` files share one namespace. Files are
 sorted canonically for deterministic processing. `dyn build DIR` requires `DIR/main.dyn`
-containing `fn main()` (optional `pub`). `fn main() i32` returns the process exit code; plain
+containing `fn main()`, which is never `pub`. `fn main() i32` returns the process exit code; plain
 `fn main()` exits 0. `main` takes no parameters, so nothing runs before its first line; for the
 arguments and an arena that lives for the whole program, call `process.start()` yourself.
 `dyn check` also accepts library modules.
@@ -31,9 +31,8 @@ Compiler resource contract currently limits one source file to 64 MiB, one modul
 files, one merged module to 256 MiB, and syntax nesting to 1024 levels. Exceeding a limit is a diagnostic, not an allocation
 failure or compiler crash.
 
-`use "std/terminal"` binds `terminal`; `use raw_io "heap/io"` binds `raw_io`; `use io "heap/io",
-files "std/fs", "heap/mem"` imports several modules in one `use`. An alias always comes before its
-path; `as` is invalid. Relative
+`use "std/terminal"` binds `terminal`; `use raw_io "heap/io"` binds `raw_io`. Each `use` imports
+one module, on its own line. An alias always comes before its path; `as` is invalid. Relative
 imports use `./` or `../` but cannot escape project root. Other paths resolve from project
 root; `std/` and `vendor/` resolve only inside the SDK. Third-party libraries
 are copied into the project (see [style](style.md#third-party-code)) and must use
@@ -75,6 +74,15 @@ repeatable `--link PATH`; ordinary programs acquire no foreign runtime dependenc
 documented runtime dependency automatically.
 Foreign data uses `extern local_name "link_symbol": Type`. It names existing mutable native
 storage, performs no initialization, and transfers no ownership.
+
+`export fn local_name "link_symbol"(parameters) Result { body }` is the mirror of `extern fn`: a
+Dyn function that assembly, C or a loader calls by that exact symbol. Dyn code calls it by its
+local name. The symbol is global and always emitted, even when nothing in Dyn calls it or every
+call is inlined. Parameters and result must be C boundary types (no slices, `str`, `any`,
+arrays, failure results, variadics or type parameters). Two exports of one symbol, an export
+whose symbol an `extern` also declares, symbols starting with `dyn_`, `main`/`_start`, and
+symbols containing `.` (the form of Dyn's own function symbols) are compile errors. `export`
+is a declaration keyword, like `extern`.
 
 Foreign declarations may end their parameter list with `...` for C ABI variadics. Calls require
 all fixed parameters, apply C default promotions (`f32` and integer types narrower than 32 bits),
@@ -196,15 +204,20 @@ and bytes read from files, sockets, or the OS arrive unchecked. Text APIs that r
 say so and validate; check external input with `utf8.valid` from `core/unicode/utf8` before
 treating it as text. `const` prevents writes through this view only: another `[]u8` alias of the
 same memory can still change the bytes. Character literals are untyped integer constants holding a Unicode scalar value:
-they take any expected integer type the value fits, and default to `u32`. `str` is a built-in
-alias for `[]const u8`, so `names: []str` and `fn greet(name: str)` read well.
+they take any expected integer type the value fits, and default to `u32`. Text is always written
+`[]const u8`; the old `str` alias is a reserved word and an error (`dyn fix` rewrites it).
 
 A backtick string, `` `C:\temp\n` ``, is raw: no escape is processed and it may span lines, so
 `` `a\nb` `` is four bytes and a multi-line template keeps its newlines.
 
 `distinct`, `packed`, `union`, `nocopy` and `type` are reserved keywords and cannot be names.
-`union` declares nothing; the one union Dyn has is a union of error enums, written `A | B`
-(see [errors](#errors)).
+`union` is only reserved: it declares nothing, and Dyn has no union types. To share storage
+between shapes, use a payload enum; to reinterpret a number's bits, `#bitcast`; to match a C
+union's layout, a field of the largest member's size and alignment, such as `[4]u32` for a
+16-byte, 4-aligned union. (The error-enum union `A | B` is written with `|`, not the keyword;
+see [errors](#errors).) The vector names `u8x16`, `i8x16`, `u16x8`, `i16x8`, `u32x4`, `i32x4`,
+`u64x2`, `i64x2`, `f32x4` and `f64x2` are reserved for 128-bit vector types and cannot be
+names; today `core/simd` provides the vectors as library code.
 
 `type` creates module-level transparent aliases; aliases may be forward-referenced and
 alias cycles fail. There are no local aliases; declare them at module scope.
@@ -220,7 +233,7 @@ value: `buffer: [64]u8 = []` is an error because the `= []` adds nothing. A fiel
 that struct's own fresh value. `#init(pointer)` makes `*pointer` a fresh `T`, zero and then the
 defaults, which is how `mem.push` and custom allocators make fresh values from uninitialized
 memory; for a fixed-size `T` it compiles to stores in place. Zeroed bulk memory (`mem.push_array`, fixed arrays, `[]` initializers) stays zero: write
-a loop when its elements need defaults. Unions have no defaults.
+a loop when its elements need defaults.
 
 Implicit numeric conversion is allowed only when destination represents every source-type
 value exactly. Constants adapt when their specific value fits, and a literal that does not fit
@@ -261,12 +274,8 @@ bindings are rejected. Inclusive ranges may end at the type's maximum without ov
 2, 1, 0 and `#reverse(1..=3)` gives 3, 2, 1. A descending range stays empty with or without
 `#reverse`. `for value in #reverse(values)` and `for *value in #reverse(values)` visit array or
 slice elements from last to first. `#reverse` is valid only as a `for` iterable and never wraps an
-unsigned bound. `for i in #step(first..last, n)` visits `first`, `first + n`, and so on while the value
-is in the range: `#step(0..10, 3)` gives 0, 3, 6, 9 and `#step(0..=10, 5)` gives 0, 5, 10. The step
-has the range's type and must be positive; a constant zero or negative step is an error, and a
-zero step at run time divides by zero. Bounds and step evaluate once, in order, and the counter
-never passes the type's limit, so `#step(250..=255, 2)` on a `u8` stops at 254. `continue` moves
-to the next value. `#reverse(#step(0..10, 3))` visits the same values from the last: 9, 6, 3, 0.
+unsigned bound. A loop that steps by more than one is a condition loop: `i := first`, then
+`for i < last { ...; i += step }`.
 `break` and `continue` act on the innermost loop. A label before a loop lets them name an outer
 one: `outer: for row in rows { for cell in row { if cell == 0 { continue outer } } }`. Transfers run
 defers for every exited scope.
@@ -288,10 +297,6 @@ over to every struct, array or enum that contains one. Pass `&file` to borrow it
 moves the value out and leaves `file` fresh, as a declaration without an initializer would, so the
 old name can no longer close the same handle. A function may still return a `nocopy` value it made.
 `mem.Arena`, `heap.Heap` (`heap/mem/heap`), `sync.Channel<T>`, `thread.Scope` and `fiber.Fiber` are `nocopy`.
-
-Dyn has no general union types. Reinterpret a number's bits with `#bitcast`, and store one of
-several shapes in a payload enum. To match a C union's layout, declare a field of the largest member's
-size and alignment, such as `[4]u32` for a 16-byte, 4-aligned union.
 
 Functions may accept and return primitive or struct values. Arguments evaluate left-to-right and
 must match declared parameter count/types, subject to normal lossless conversions. Non-void
@@ -462,8 +467,8 @@ A function that can fail says so in its result type. `T!E` returns a `T` or fail
 one way to fail, such as a cipher given a bad key:
 
 ```dyn
-fn port(text: str) u16!parse.ParseErr {
-  value := try parse.u64_decimal(text)
+fn port(text: []const u8) u16!parse.ParseErr {
+  value := try parse.value<u64>(text)
   if value > 65535 { fail .TooLarge(0) }
   return #cast(u16, value)
 }
@@ -511,8 +516,7 @@ makes `+`, `-`, `*`, `<<`, unary negation and their compound assignments panic w
 `overflow.ok` instead of wrapping, in every module, std and vendor included. Write
 `#wrapping(expr)` where code means to wrap, such as a hash or a rotation: its integer arithmetic
 wraps even in a checked build, and it compiles to the same instructions as without it. Calls
-inside it keep their own rules. `math.wrapping_add`, `wrapping_sub` and `wrapping_mul` do the same
-as functions. The checks find overflow bugs; they do not change
+inside it keep their own rules. The checks find overflow bugs; they do not change
 the meaning of a correct program.
 
 Untyped integer constants are evaluated exactly for the implemented constant-expression operators,
@@ -601,25 +605,99 @@ collections, and ordinary algorithms belong in libraries.
 - Representation and pointers: `#slice` and `#init`.
 - Ownership: `#take(&value)` moves a `nocopy` value out and leaves `value` fresh.
 - Validation and termination: compile-time `#assert` and runtime `#panic`.
-- Build input and OS boundary: `#load` and `#syscall`.
-- Iteration: `#reverse` and `#step`, valid only in a `for` iterable.
+- Build input: `#load`.
+- Iteration: `#reverse`, valid only in a `for` iterable.
 - Floating-point operations the hardware has: `#sqrt`, `#floor`, `#ceil`, `#trunc`, `#round` and `#fma`.
+- Device registers: `#volatile_load(T, address)` and `#volatile_store(T, address, value)`.
+- Instructions: `#asm`, below.
 - Module directives: `#target` and `#link`, documented with platform and FFI rules.
 
 `#sizeof(T)` and `#alignof(T)` are the short forms of `#typeof(T).size` and `#typeof(T).alignment`.
 
-`#sqrt(x)`, `#floor(x)`, `#ceil(x)`, `#trunc(x)` and `#round(x)` take and return `f64`; `#round`
-rounds halves away from zero. `#fma(x, y, z)` computes `x * y + z` with one rounding, in `f32` or
-`f64`. Each is one instruction where the target has it (`sqrt` everywhere with an FPU; the
+`#sqrt(x)`, `#floor(x)`, `#ceil(x)`, `#trunc(x)` and `#round(x)` take `f32` or `f64` and return
+the same type; `#round` rounds halves away from zero. `#fma(x, y, z)` computes `x * y + z` with
+one rounding, in `f32` or `f64`. An integer argument is an error. Each is one instruction where
+the target has it for `f64` (`sqrt` everywhere with an FPU; the
 rounding operations on AArch64, and on x86-64 with SSE4.1; `fma` on AArch64, RISC-V and x86-64
 with FMA3) and a correctly rounded software routine elsewhere. The software comes with the
 compiler, so these need no import; `core/math` wraps them for generic code.
 
+`#volatile_load(T, address)` reads a `T` at `address: usize` and
+`#volatile_store(T, address, value)` writes `value` as a `T` (a literal value is typed by `T`, as
+in `#volatile_store(u8, address, 0x20)`). `T` is an integer type of 1, 2, 4 or 8 bytes. Each performs exactly one access of that width.
+No optimization removes, merges, duplicates or caches it, or moves it across another volatile
+access, a call or any other memory effect, in debug or release. The address is checked like a
+pointer: nil or misaligned panics, which costs nothing for a constant address. On the 64-bit
+targets the access is one instruction in place; RISC-V32 and Thumb call a small routine, and there
+an 8-byte access is two 4-byte accesses, low address first. Release builds inline small functions
+built on them, such as `core/embedded/mmio`'s, at every call, a loop condition included.
+
+### Assembly
+
+`#asm("text", operands...)` runs instructions of the build target in place;
+`#asm({ "line" "line" }, operands...)` writes a block one line per string.
+Each `{}` takes the next operand, as in print templates; the number of `{}`
+must equal the number of operands, and a variable used twice is listed
+twice (it gets the same register both times). x86_64 uses Intel syntax.
+
+```dyn
+value: u64 = 0
+#asm("csrr {}, sstatus", value)
+#asm({
+  "1: lr.w {}, ({})"
+  "bne {}, {}, 2f"
+  "sc.w {}, {}, ({})"
+  "bnez {}, 1b"
+  "2:"
+}, old, cell, old, expected, status, desired, cell, status)
+```
+
+Operands are variables, struct fields, constants (an immediate where the
+instruction takes one, such as `#offsetof(Frame, epc)`, or a `const` built
+from `#sizeof`, `#offsetof`, arithmetic and `#cast`, as in `const Down: isize =
+-#cast(isize, #sizeof(Frame))`) and function names
+(for `call {}`); an operand the instructions only read can be any expression,
+one they write must be a variable or a field. The compiler's instruction
+table says which operands are read and written, the registers an instruction
+requires (x86 `in al, dx` takes its value and port there; `cpuid` writes
+eax-edx), what it clobbers, the width (`amoadd.w` needs a 32-bit value) and
+whether it touches memory: the compiler picks the other registers, moves
+values into the required ones, keeps nothing it needs in a register the block
+writes, and treats memory as read and written unless no instruction touches
+it. System instructions count as touching memory (CSRs, `cli`/`sti`,
+`cpsid`, control registers, port I/O, fences, `ecall`), so a critical section
+between two of them keeps its loads and stores inside. Every `#asm` stays where it is written: it is never removed, duplicated,
+or moved across another `#asm`, a volatile access or a call. Functions that
+contain `#asm` inline as usual, so a one-instruction wrapper costs one
+instruction at each call in release builds.
+
+Errors: an unknown instruction, one of another architecture, an operand of
+the wrong width, a `{}` without an operand or an operand without a `{}`, an
+output that is not a place, changing the stack pointer, and a jump to a label
+outside the block (local labels are GNU's `1:`, `1b`, `1f`). There is no
+`#asm` for WebAssembly.
+
+A function whose body is only `#asm` gets no prologue, frame or stack check,
+so trap vectors and entry stubs can be written in Dyn. Its operands are its
+parameters (in their argument registers), constants and function names, and
+it may change the stack pointer; the text may also read the parameters
+from their argument registers by name (`mv sp, a0`). When its last
+instruction ends control flow (`ret`, `sret`, `mret`, `iretq`, `eret`, a
+jump) nothing is added after it; otherwise the compiler appends the return.
+A result of such a function is what the text leaves in the ABI result
+register. It is never inlined when it ends control flow, has a result,
+moves the stack pointer or names a register in its text; one that uses
+only `{}` operands, such as `fn wfi() { #asm("wfi") }`, inlines like any
+function. Debug stack traces skip these frames.
+
 `#target(key: value)` at the top of a file keeps that file only for matching targets. The keys
 are `arch`, `kernel` (`linux`, `darwin`, `windows`, `wasi`, `none`, `browser`), `family` (`unix`
 on Linux and macOS, so one file can hold POSIX code both share; the kernel name everywhere else),
-`abi`, `libc`, `endian`, `pointer_bits` and `streams` (`yes` on every target with standard input,
-output and error, which is every target but the browser).
+`abi`, `libc`, `endian`, `pointer_bits`, `float` (`hard`; `soft` on the soft-float targets; `none` in
+a `--no-float` build, for code that must not touch FP or SIMD registers), `privilege` (`user` on
+hosted targets; on bare metal `machine`, or `supervisor` with a supervisor board and on
+`x86_64-none`) and `streams` (`yes` on every target with standard input, output and error, which
+is every target but the browser).
 
 Conversions require exactly two arguments, with the type first. The value may be
 any expression and is evaluated exactly once. The closing parenthesis delimits
@@ -635,13 +713,12 @@ value operands. `#cast(T, value)` performs explicit numeric conversion
 or compatible pointer conversion; explicit integer-pointer casts serve OS ABI boundaries. Narrowing follows destination representation. `#bitcast(T, value)`
 requires numbers of equal size; it never takes pointers.
 `#max(T)` and `#min(T)` are the largest and smallest values of integer type `T`, as constants of
-type `T`; `#max(usize)` is the target's. `#syscall(number, args...)` returns `isize` and accepts at
-most six integer/pointer arguments. A Linux number is the x86-64 one: on aarch64 and riscv64 the
-compiler substitutes the number of the call with the same name, and a call the target lacks, such
-as `open`, is a compile error that names the replacement (`openat`). Only the number changes;
-arguments and structures keep each architecture's layout. It does not depend on `std`. The number
-may be a named constant: `std/os/linux/sys` and `std/os/macos/sys` name the calls std makes and
-other common ones, as in `#syscall(sys.Getpid)`.
+type `T`; `#max(usize)` is the target's. System calls are library code, not a builtin:
+`sys.syscall0(number)` to `sys.syscall6(number, a, b, c, d, e, f)` from `std/os/linux/sys` and
+`std/os/macos/sys` take integers or pointers, make the call with `#asm` and return the kernel's
+`isize` (a negative errno on failure, on macOS too). The modules name each call with the number
+of the build's architecture (`sys.Openat` is 257 on x86_64 and 56 on aarch64), and a call an
+architecture lacks has no constant there, so using it is a compile error on that architecture.
 `#offsetof(Type, field)` is a field's byte offset as a `usize` constant.
 `#init(pointer)` is a statement that sets `*T` to a fresh `T`, as a declaration without an
 initializer would: zero, then field defaults. It works for every type. `#take(&value)` returns
@@ -657,8 +734,12 @@ or in a function body.
 For a value of type `any` it is the boxed value's `TypeInfo`, found at run time: the compiler
 keeps a table of the types the program boxes into `any` and the types inside them.
 It requires no standard-library import. Metadata includes an ID (the same for a type and for an
-`any` holding it; unique in a program, not stable across builds), `TypeKind`, name, size, and
-alignment. Only types passed to `#typeof` emit name metadata. Bare function names are accepted.
+`any` holding it; unique in a program, not stable across builds), `TypeKind`, name, size,
+alignment, `signed` (an integer type that is signed, including a `distinct` one), `element_id` (a
+pointer's pointee, an array's or slice's element, a function's result), `underlying_id` (the type
+a `distinct` type is made from) and an array's `length`; an absent id is 0. `TypeKind` has
+`Rawptr` and `Any` for those two types. Only types passed to `#typeof` emit name metadata. Bare
+function names are accepted.
 Struct fields, enum variants, and function arguments expose immutable name/type-ID descriptors
 (`TypeMember`); its `value` is a field's byte offset or a variant's tag;
 recursive relationships use IDs rather than nested metadata.

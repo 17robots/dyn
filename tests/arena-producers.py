@@ -38,17 +38,17 @@ fn decode_fails(arena: *mem.Arena, text: []const u8) bool {{
   return false
 }}
 fn inflate_fails(arena: *mem.Arena, data: []const u8) bool {{
-  _ = deflate.inflate(arena, data) catch {{ return true }}
+  _ = deflate.decompress(arena, data) catch {{ return true }}
   return false
 }}
 fn main() {{
   arena := mem.arena_alloc(0)
   check(bytes.equal(strings.join(arena, strings.split(arena, "a,b,c", ","), "+"), "a+b+c"), "join split")
   check(bytes.equal(strings.replace(arena, "a-b-c", "-", "::"), "a::b::c"), "replace")
-  check(bytes.equal(fmt.i64_decimal(arena, -42), "-42") && bytes.equal(fmt.u64_base(arena, 255, 16, false), "ff"), "fmt")
+  check(bytes.equal(fmt.format_i64(arena, -42), "-42") && bytes.equal(fmt.format_u64_base(arena, 255, 16, false), "ff"), "fmt")
   digits: [3 + mem.ArenaBufferOverhead]u8
   fixed := mem.arena_from_buffer(digits[..])
-  check(bytes.equal(fmt.u64_decimal(fixed, 123), "123") && mem.arena_used(fixed) == 3, "fixed storage")
+  check(bytes.equal(fmt.format_u64(fixed, 123), "123") && mem.arena_used(fixed) == 3, "fixed storage")
   encoded := base64.encode(arena, "hello")
   check(bytes.equal(encoded, "aGVsbG8="), "base64 encode")
   before := mem.arena_used(arena)
@@ -59,7 +59,7 @@ fn main() {{
   _ = json.add_member(doc, "name", json.push_string(arena, "boss"))
   check(bytes.equal(json.encode(arena, doc), "{{\\"name\\":\\"boss\\"}}"), "json encode")
   mark := mem.arena_used(arena)
-  big := deflate.inflate(arena, {literal(DEFLATED)}) catch {{ #panic("inflate") }}
+  big := deflate.decompress(arena, {literal(DEFLATED)}) catch {{ #panic("inflate") }}
   check(big.value.len == {len(PAYLOAD)} && big.value[{len(PAYLOAD) - 1}] == {PAYLOAD[-1]}, "inflate grows")
   check(mem.arena_used(arena) == mark + {len(PAYLOAD)}, "retries leave only the output")
   member := gzip.decompress(arena, {literal(GZIPPED)}) catch {{ #panic("gunzip") }}

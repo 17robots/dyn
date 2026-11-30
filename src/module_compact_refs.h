@@ -22,12 +22,50 @@ static bool compact_ref_value_type(const ExpSnapshotTree *tree, uint32_t id) {
   return parent != UINT32_MAX && (tree->nodes[parent].kind == EXP_TYPEOF ||
     tree->nodes[parent].kind == EXP_SIZE || tree->nodes[parent].kind == EXP_ALIGN);
 }
+/* Names reserved for 128-bit vector types, so they can be added without
+   breaking a program that used one as an ordinary name. */
+static bool compact_reserved_vector_name(const char *text, size_t length) {
+  static const char *const names[] = {"u8x16", "i8x16", "u16x8", "i16x8", "u32x4",
+                                      "i32x4", "u64x2", "i64x2", "f32x4", "f64x2"};
+  for (size_t i = 0; i < sizeof(names) / sizeof(*names); ++i)
+    if (length == strlen(names[i]) && !memcmp(text, names[i], length)) return true;
+  return false;
+}
 static int validate_compact_ref(Resolver *r, const DynSource *s, const ExpSnapshotTree *tree,
                                 uint32_t id, const char *directory, char **aliases,
                                 char **targets, size_t count, const DynScopeIndex *locals) {
   const ExpNode *nodes = tree->nodes, *node = &nodes[id];
+  if (node->kind == EXP_PRIMITIVE && node->end - node->start == 3 && !memcmp(s->text + node->start, "str", 3)) {
+    /* The str alias is gone; the word stays reserved so it cannot mean
+       anything else. */
+    dyn_diagnostic_fix(s, node->start, node->start, node->end, "[]const u8", true);
+    dyn_diagnostic_source("error", s, node->start, node->end, "'str' was removed: write []const u8");
+    return 1;
+  }
+  if (node->kind == EXP_NAME && compact_reserved_vector_name(s->text + node->start, node->end - node->start)) {
+    char message[160];
+    snprintf(message, sizeof(message), "'%.*s' is reserved for a vector type; choose another name",
+             (int)(node->end - node->start), s->text + node->start);
+    dyn_diagnostic_source("error", s, node->start, node->end, message);
+    return 1;
+  }
   uint32_t first = node->first;
   if (first == UINT32_MAX) return 0;
+  if (node->kind == SRC_USE && nodes[first].next != UINT32_MAX) {
+    /* One import per `use`: the fix gives each its own line. */
+    char replacement[256];
+    size_t used = 0;
+    bool fits = true;
+    for (uint32_t item = first; item != UINT32_MAX && fits; item = nodes[item].next) {
+      int wrote = snprintf(replacement + used, sizeof(replacement) - used, "%suse %.*s", used ? "\n" : "",
+                           (int)(nodes[item].end - nodes[item].start), s->text + nodes[item].start);
+      fits = wrote > 0 && (size_t)wrote < sizeof(replacement) - used;
+      if (fits) used += (size_t)wrote;
+    }
+    if (fits) dyn_diagnostic_fix(s, node->start, node->start, node->end, replacement, true);
+    dyn_diagnostic_source("error", s, node->start, node->end, "one module per use: write each import on its own line");
+    return 1;
+  }
   int errors = 0;
   if (node->kind == EXP_FIELD) {
     if (nodes[first].kind == EXP_FIELD) return 0;
@@ -39,7 +77,13 @@ static int validate_compact_ref(Resolver *r, const DynSource *s, const ExpSnapsh
     if (!qualifier || !member) { dyn_name_text_free(&qualifier_text); dyn_name_text_free(&member_text); return 1; }
     if (alias_index(aliases, count, qualifier) < count &&
         !dyn_scope_local_at(locals, nodes[base].start, qualifier))
+    {
+      pattern_tree = tree;
+      pattern_field = id;
       errors = validate_member_at(r,node->start,node->end,s,directory,aliases,targets,count,locals,qualifier,member);
+      pattern_tree = NULL;
+      pattern_field = UINT32_MAX;
+    }
     dyn_name_text_free(&qualifier_text); dyn_name_text_free(&member_text);
   } else if (node->kind == EXP_FIELD_TYPE || node->kind == EXP_STRUCT) {
     uint32_t names = nodes[first].kind == EXP_NAME ? 1 : 0;

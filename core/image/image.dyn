@@ -12,10 +12,10 @@ pub struct View {
 }
 
 pub fn bytes_per_pixel(format: Format) usize {
-  if format == Format.Gray8 { return 1 }
-  if format == Format.GrayAlpha8 { return 2 }
-  if format == Format.Rgb8 { return 3 }
-  if format == Format.Rgba8 { return 4 }
+  if format == .Gray8 { return 1 }
+  if format == .GrayAlpha8 { return 2 }
+  if format == .Rgb8 { return 3 }
+  if format == .Rgba8 { return 4 }
   return 0
 }
 

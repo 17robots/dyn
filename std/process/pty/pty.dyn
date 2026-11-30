@@ -1,6 +1,7 @@
 use mem "heap/mem"
 use io "heap/io"
 use process "std/process"
+use time "std/time"
 
 // Pseudo-terminals: a child process whose standard streams are a terminal
 // that this program drives. spawn opens the terminal and starts the child on
@@ -87,12 +88,24 @@ pub fn write(terminal: *Terminal, source: []const u8) usize!io.IoErr {
   return try write_native(terminal, source)
 }
 
-// Waits up to milliseconds until read would not fail with WouldBlock, and
-// says whether it would not. Negative milliseconds wait without limit and 0
-// only checks. On Windows the wait checks the pipe every millisecond. A
-// closed terminal fails with InvalidInput.
-pub fn readable(terminal: *Terminal, milliseconds: i32) bool!io.IoErr {
+// Waits up to timeout nanoseconds (rounded up to whole milliseconds) until
+// read would not fail with WouldBlock, and says whether it would not. A
+// negative timeout waits without limit and 0 only checks. On Windows the
+// wait checks the pipe every millisecond. A closed terminal fails with
+// InvalidInput.
+pub fn readable(terminal: *Terminal, timeout: i64) bool!io.IoErr {
   if !terminal.open { fail .InvalidInput }
+  milliseconds: i32 = -1
+  if timeout >= 0 {
+    rounded := (timeout - 1) / time.Millisecond + 1
+    if timeout == 0 {
+      rounded = 0
+    }
+    if rounded > 2147483647 {
+      rounded = 2147483647
+    }
+    milliseconds = #cast(i32, rounded)
+  }
   return try readable_native(terminal, milliseconds)
 }
 

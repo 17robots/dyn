@@ -1,0 +1,183 @@
+// FIPS 180-4 SHA-256: streaming, caller-owned state and output. Zero is an
+// empty stream. SHA-512 is core/crypto/sha512. The algorithm's + and << are
+// mod 2^32: they are written inside #wrapping.
+
+fn rotr(x: u32, n: u32) u32 {
+  return (x >> n) | #wrapping(x << (32 - n))
+}
+
+const K: [64]u32 = [
+  1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748, 2870763221,
+  3624381080, 310598401, 607225278, 1426881987, 1925078388, 2162078206, 2614888103, 3248222580,
+  3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986,
+  2554220882, 2821834349, 2952996808, 3210313671, 3336571891, 3584528711, 113926993, 338241895,
+  666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, 2177026350, 2456956037,
+  2730485921, 2820302411, 3259730800, 3345764771, 3516065817, 3600352804, 4094571909, 275423344,
+  430227734, 506948616, 659060556, 883997877, 958139571, 1322822218, 1537002063, 1747873779,
+  1955562222, 2024104815, 2227730452, 2361852424, 2428436474, 2756734187, 3204031479, 3329325298
+]
+
+// Compresses each whole 64-byte block of data into state, a raw SHA-256
+// chaining value, with no padding or length. A partial block at the end is
+// ignored. Uses the CPU's SHA instructions where there are some. For
+// constructions that resume a saved state, such as HMAC with a prepared key.
+pub fn compress(state: *[8]u32, data: []const u8) {
+  if data.len < 64 || hardware_blocks(state, data) { return }
+  at: usize = 0
+  for data.len - at >= 64 {
+    block(state, data[at..at + 64])
+    at += 64
+  }
+}
+
+fn block(state: *[8]u32, input: []const u8) {
+  if input.len < 64 { return }
+  words: [64]u32
+  for i in 0..16 {
+    at := i * 4
+    words[i] = #wrapping((#cast(u32, input[at]) << 24) | (#cast(u32, input[at + 1]) << 16) | (#cast(u32, input[at + 2]) << 8) | #cast(u32, input[at + 3]))
+  }
+  for i in 16..64 {
+    word_x := words[i - 15]
+    word_y := words[i - 2]
+    extend0 := rotr(word_x, 7) ^ rotr(word_x, 18) ^ (word_x >> 3)
+    extend1 := rotr(word_y, 17) ^ rotr(word_y, 19) ^ (word_y >> 10)
+    words[i] = #wrapping(words[i - 16] + extend0 + words[i - 7] + extend1)
+  }
+  a := state.*[0]
+  b := state.*[1]
+  c := state.*[2]
+  d := state.*[3]
+  e := state.*[4]
+  f := state.*[5]
+  g := state.*[6]
+  h := state.*[7]
+  for i in 0..64 {
+    round1 := rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)
+    choose := (e & f) ^ (~e & g)
+    t1 := #wrapping(h + round1 + choose + K[i] + words[i])
+    round0 := rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)
+    majority := (a & b) ^ (a & c) ^ (b & c)
+    t2 := #wrapping(round0 + majority)
+    h = g
+    g = f
+    f = e
+    e = #wrapping(d + t1)
+    d = c
+    c = b
+    b = a
+    a = #wrapping(t1 + t2)
+  }
+  state.*[0] = #wrapping(state.*[0] + a)
+  state.*[1] = #wrapping(state.*[1] + b)
+  state.*[2] = #wrapping(state.*[2] + c)
+  state.*[3] = #wrapping(state.*[3] + d)
+  state.*[4] = #wrapping(state.*[4] + e)
+  state.*[5] = #wrapping(state.*[5] + f)
+  state.*[6] = #wrapping(state.*[6] + g)
+  state.*[7] = #wrapping(state.*[7] + h)
+}
+
+// Zero is an empty SHA-256 stream. Explicit init resets a used or failed stream.
+pub struct State { state: [8]u32, tail: [64]u8, tail_length: usize, length: u64, initialized: bool, failed: bool }
+
+// Starts context as an empty stream, or resets a used or failed one.
+pub fn init(context: *State) {
+  context.state = [1779033703, 3144134277, 1013904242, 2773480762, 1359893119, 2600822924, 528734635, 1541459225]
+  context.tail_length = 0
+  context.length = 0
+  context.initialized = true
+  context.failed = false
+}
+
+// Adds one chunk. Input past SHA-256's limit (2^61 bytes in all) latches
+// failed, and finish then gives an empty digest.
+pub fn update(context: *State, input: []const u8) {
+  if !context.initialized {
+    init(context)
+  }
+  if context.failed { return }
+  input_length: u64 = input.len
+  maximum: u64 = 2305843009213693951
+  if input_length > maximum - context.length {
+    context.failed = true
+    return
+  }
+  context.length += input_length
+  at: usize = 0
+  if context.tail_length != 0 {
+    block_size: usize = 64
+    needed := block_size - context.tail_length
+    take: usize = input.len
+    if take > needed {
+      take = needed
+    }
+    for i in 0..take {
+      context.tail[context.tail_length + i] = input[i]
+    }
+    context.tail_length += take
+    at += take
+    if context.tail_length == 64 {
+      compress(&context.state, context.tail[..])
+      context.tail_length = 0
+    } else {
+      return
+    }
+  }
+  whole := (input.len - at) / 64 * 64
+  compress(&context.state, input[at..at + whole])
+  at += whole
+  rest: usize = 0
+  for at + rest < input.len {
+    context.tail[rest] = input[at + rest]
+    rest += 1
+  }
+  context.tail_length = rest
+}
+
+// Finishes into 32 caller-owned bytes, or returns an empty slice on failure.
+// An oversized update latches failed; init resets the context for reuse.
+pub fn finish(context: *State, destination: []u8) []u8 {
+  if !context.initialized {
+    init(context)
+  }
+  if context.failed { return destination[..0] }
+  if destination.len < 32 { return destination[..0] }
+  tail: [128]u8
+  remaining := context.tail_length
+  i: usize = 0
+  for i < remaining {
+    tail[i] = context.tail[i]
+    i += 1
+  }
+  tail[remaining] = 128
+  length: usize = 64
+  if remaining >= 56 {
+    length = 128
+  }
+  bits := context.length * 8
+  i = 0
+  for i < 8 {
+    tail[length - 1 - i] = #cast(u8, (bits >> (i * 8)))
+    i += 1
+  }
+  compress(&context.state, tail[..length])
+  i = 0
+  for i < 8 {
+    destination[i * 4] = (context.state[i] >> 24)
+    destination[i * 4 + 1] = #cast(u8, (context.state[i] >> 16))
+    destination[i * 4 + 2] = #cast(u8, (context.state[i] >> 8))
+    destination[i * 4 + 3] = #cast(u8, context.state[i])
+    i += 1
+  }
+  return destination[..32]
+}
+
+// Writes the 32-byte SHA-256 digest. Empty slice means destination too small
+// or oversized input.
+pub fn sum(destination: []u8, input: []const u8) []u8 {
+  context := State{}
+  init(&context)
+  update(&context, input)
+  return finish(&context, destination)
+}

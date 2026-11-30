@@ -3,5 +3,5 @@ use "std/os/linux/sys"
 
 // readlinkat(AT_FDCWD, path, storage); path ends in a zero byte.
 fn read_link(path: []const u8, storage: []u8) isize {
-  return #syscall(sys.Readlinkat, -100, &path[0], &storage[0], storage.len)
+  return sys.syscall4(sys.Readlinkat, -100, &path[0], &storage[0], storage.len)
 }

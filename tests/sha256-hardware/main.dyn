@@ -2,21 +2,21 @@
 // and without the CPU's SHA instructions.
 use "core/crypto/hmac"
 use "core/crypto/password"
-use "core/crypto/sha2"
 use "heap/encoding/hex"
 use "heap/io"
 use "heap/mem"
+use "core/crypto/sha256"
 
 fn main() {
   arena := mem.arena_alloc(mem.MiB)
   defer mem.arena_release(arena)
   digest: [32]u8
-  io.println("{}", hex.encode(arena, sha2.sum256(digest[..], "abc")))
+  io.println("{}", hex.encode(arena, sha256.sum(digest[..], "abc")))
   long: [1000]u8
   for i in 0..1000 {
     long[i] = #cast(u8, i * 7)
   }
-  io.println("{}", hex.encode(arena, sha2.sum256(digest[..], long[..])))
+  io.println("{}", hex.encode(arena, sha256.sum(digest[..], long[..])))
   mac: [32]u8
   io.println("{}", hex.encode(arena, hmac.sha256(mac[..], "key", "The quick brown fox jumps over the lazy dog")))
   derived: [32]u8

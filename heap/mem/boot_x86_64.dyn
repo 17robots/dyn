@@ -1,0 +1,6 @@
+#target(kernel: none, arch: x86_64)
+// heap.boot here: no memory until the program calls set_region with what
+// its loader reports (a Limine or UEFI memory map).
+fn boot_region() BootRegion {
+  return BootRegion{ start: 0, end: 0 }
+}

@@ -1,9 +1,9 @@
-use stream "heap/io"
+use "heap/io"
 
 pub enum Level { Debug, Info, Warning, Error }
 pub struct Field { name: []const u8, value: []const u8 }
-pub struct Logger { output: stream.Writer, minimum: Level }
-pub fn logger(output: stream.Writer, minimum: Level) Logger {
+pub struct Logger { output: io.Writer, minimum: Level }
+pub fn logger(output: io.Writer, minimum: Level) Logger {
   return Logger{ output: output, minimum: minimum }
 }
 // Levels rise in declaration order.
@@ -11,14 +11,14 @@ fn enabled(level, minimum: Level) bool {
   return #cast(u32, level) >= #cast(u32, minimum)
 }
 fn name(level: Level) []const u8 {
-  if level == Level.Debug { return "debug" }
-  if level == Level.Info { return "info" }
-  if level == Level.Warning { return "warning" }
+  if level == .Debug { return "debug" }
+  if level == .Info { return "info" }
+  if level == .Warning { return "warning" }
   return "error"
 }
 // Writes one line, "level: message name=value ...", when level is at least
 // the logger's minimum.
-pub fn write(target: *Logger, level: Level, message: []const u8, fields: []const Field) !stream.IoErr {
+pub fn write(target: *Logger, level: Level, message: []const u8, fields: []const Field) !io.IoErr {
   if !enabled(level, target.minimum) { return }
   // A line that fits goes out in one write, so lines from several threads
   // do not interleave; a longer one is written in pieces.
@@ -34,19 +34,19 @@ pub fn write(target: *Logger, level: Level, message: []const u8, fields: []const
   }
   length = put(line[..], length, "\n")
   if length <= line.len {
-    try stream.write(target.output, line[..length])
+    try io.write(target.output, line[..length])
     return
   }
-  try stream.write(target.output, name(level))
-  try stream.write(target.output, ": ")
-  try stream.write(target.output, message)
+  try io.write(target.output, name(level))
+  try io.write(target.output, ": ")
+  try io.write(target.output, message)
   for field in fields {
-    try stream.write(target.output, " ")
-    try stream.write(target.output, field.name)
-    try stream.write(target.output, "=")
-    try stream.write(target.output, field.value)
+    try io.write(target.output, " ")
+    try io.write(target.output, field.name)
+    try io.write(target.output, "=")
+    try io.write(target.output, field.value)
   }
-  try stream.write(target.output, "\n")
+  try io.write(target.output, "\n")
 }
 
 // Appends text at length, or returns more than line.len once it no longer fits.

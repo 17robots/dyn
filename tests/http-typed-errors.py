@@ -26,12 +26,9 @@ fn for_other(response: *http.Response, request: *const http.Request, other: *Oth
 CASES = {
     'good': ('''fn main() {
   app := App{}
-  typed := http.Typed<App>{ state: &app, handler: for_app }
-  _ = http.bind(&typed)
-  storage: [4]http.TypedRoute<App>
-  router := http.typed_routes(storage[..], &app)
-  http.add(&router, "GET", "/", for_app) catch { #panic("add route") }
-  _ = http.bind_routes(&router)
+  routes: [1]http.Route<App> = [http.get("/", for_app)]
+  router := http.router(routes[..], &app)
+  if router.failed { #panic("bad route") }
   page_storage: [64]u8
   page := html.writer(page_storage[..])
   html.markup(&page, html.trusted("<p>"))
@@ -40,15 +37,16 @@ CASES = {
 ''', None),
     'typed handler': ('''fn main() {
   app := App{}
-  typed := http.Typed<App>{ state: &app, handler: for_other }
-  _ = http.bind(&typed)
+  routes: [1]http.Route<App> = [http.get("/", for_app)]
+  _ = http.router(routes[..], &app)
+  other: [1]http.Route<Other> = [http.get("/", for_app)]
+  _ = other
 }
-''', 'type mismatch'),
+''', 'error'),
     'route handler': ('''fn main() {
   app := App{}
-  storage: [4]http.TypedRoute<App>
-  router := http.typed_routes(storage[..], &app)
-  http.add(&router, "GET", "/", for_other) catch { #panic("add route") }
+  routes: [1]http.Route<App> = [http.get("/", for_other)]
+  _ = http.router(routes[..], &app)
 }
 ''', 'error'),
     'raw markup': ('''fn main() {

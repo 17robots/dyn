@@ -1,6 +1,8 @@
-use memory "heap/mem"
-use byte_ops "core/bytes"
+use "heap/mem"
+use "core/bytes"
 use io "heap/io"
+use "heap/fmt"
+use "core/slice"
 
 // UTF-8 strings are immutable byte slices. Operations work on bytes unless named otherwise.
 
@@ -13,9 +15,9 @@ use io "heap/io"
 // address panic, like any exhausted arena.
 
 // Copies source into arena.
-pub fn clone(arena: *memory.Arena, source: []const u8) []u8 {
-  output := memory.push_bytes(arena, source.len)
-  _ = memory.copy(output, source)
+pub fn clone(arena: *mem.Arena, source: []const u8) []u8 {
+  output := mem.push_bytes(arena, source.len)
+  _ = slice.copy(output, source)
   return output
 }
 
@@ -27,7 +29,7 @@ fn checked_add(total: usize, more: usize) usize {
 }
 
 // Joins parts with separator between them.
-pub fn join(arena: *memory.Arena, parts: [][]const u8, separator: []const u8) []u8 {
+pub fn join(arena: *mem.Arena, parts: [][]const u8, separator: []const u8) []u8 {
   total: usize = 0
   for i in 0..parts.len {
     total = checked_add(total, parts[i].len)
@@ -35,13 +37,13 @@ pub fn join(arena: *memory.Arena, parts: [][]const u8, separator: []const u8) []
       total = checked_add(total, separator.len)
     }
   }
-  output := memory.push_bytes(arena, total)
+  output := mem.push_bytes(arena, total)
   at: usize = 0
   for i in 0..parts.len {
     if i > 0 {
-      at += memory.copy(output[at..], separator)
+      at += slice.copy(output[at..], separator)
     }
-    at += memory.copy(output[at..], parts[i])
+    at += slice.copy(output[at..], parts[i])
   }
   return output
 }
@@ -49,7 +51,7 @@ pub fn join(arena: *memory.Arena, parts: [][]const u8, separator: []const u8) []
 // Splits source on separator. Only the slice table lives in arena; elements
 // borrow source, so keep both alive. Empty fields, including the last, are
 // kept. Panics when separator is empty.
-pub fn split(arena: *memory.Arena, source: []const u8, separator: []const u8) [][]const u8 {
+pub fn split(arena: *mem.Arena, source: []const u8, separator: []const u8) [][]const u8 {
   if separator.len == 0 {
     #panic("split separator is empty")
   }
@@ -57,15 +59,15 @@ pub fn split(arena: *memory.Arena, source: []const u8, separator: []const u8) []
   at: usize = 0
   for {
     rest := source[at..]
-    found := byte_ops.find(rest, separator)
+    found := bytes.find(rest, separator)
     if found == rest.len { break }
     count += 1
     at += found + separator.len
   }
-  values := memory.push_array<[]const u8>(arena, count)
+  values := mem.push_array<[]const u8>(arena, count)
   at = 0
   for i in 0..count - 1 {
-    end := at + byte_ops.find(source[at..], separator)
+    end := at + bytes.find(source[at..], separator)
     values[i] = source[at..end]
     at = end + separator.len
   }
@@ -74,7 +76,7 @@ pub fn split(arena: *memory.Arena, source: []const u8, separator: []const u8) []
 }
 
 // A copy of source with every needle replaced. Panics when needle is empty.
-pub fn replace(arena: *memory.Arena, source: []const u8, needle: []const u8, replacement: []const u8) []u8 {
+pub fn replace(arena: *mem.Arena, source: []const u8, needle: []const u8, replacement: []const u8) []u8 {
   if needle.len == 0 {
     #panic("replace needle is empty")
   }
@@ -82,24 +84,24 @@ pub fn replace(arena: *memory.Arena, source: []const u8, needle: []const u8, rep
   at: usize = 0
   for {
     rest := source[at..]
-    found := byte_ops.find(rest, needle)
+    found := bytes.find(rest, needle)
     if found == rest.len { break }
     total = checked_add(total - needle.len, replacement.len)
     at += found + needle.len
   }
-  output := memory.push_bytes(arena, total)
+  output := mem.push_bytes(arena, total)
   at = 0
   written: usize = 0
   for {
     rest := source[at..]
-    next := byte_ops.find(rest, needle)
+    next := bytes.find(rest, needle)
     if next == rest.len { break }
     end := at + next
-    written += memory.copy(output[written..], source[at..end])
-    written += memory.copy(output[written..], replacement)
+    written += slice.copy(output[written..], source[at..end])
+    written += slice.copy(output[written..], replacement)
     at = end + needle.len
   }
-  written += memory.copy(output[written..], source[at..])
+  written += slice.copy(output[written..], source[at..])
   return output
 }
 
@@ -155,21 +157,21 @@ fn count_write(data: rawptr, source: []const u8) usize!io.IoErr {
 }
 
 // Formats into arena using the io.print template language: {} inserts a value,
-// {{ and }} write literal braces. Allocates exactly the formatted length.
+// {x} an integer in hexadecimal, {{ and }} write literal braces. Allocates exactly the formatted length.
 // Panics on a bad template or argument count.
-pub fn format_arguments(arena: *memory.Arena, template: []const u8, arguments: []const any) []u8 {
+pub fn format_arguments(arena: *mem.Arena, template: []const u8, arguments: []const any) []u8 {
   size: usize = 0
   // A template that does not match its arguments formats with markers; see
   // io.print_arguments.
   // Neither writer can fail: one counts, the other has exactly that room.
   io.print_arguments(io.Writer{ data: &size, write: count_write }, template, arguments) catch { #panic("strings.format: count") }
-  output := memory.push_bytes(arena, size)
-  buffer := io.buffer_writer(output)
-  io.print_arguments(io.buffer_writer_adapter(&buffer), template, arguments) catch { #panic("strings.format: write") }
+  output := mem.push_bytes(arena, size)
+  buffer := fmt.buffer(output)
+  io.print_arguments(io.buffer_writer(&buffer), template, arguments) catch { #panic("strings.format: write") }
   return output
 }
 
-pub fn format(arena: *memory.Arena, template: []const u8, arguments: ...any) []u8 {
+pub fn format(arena: *mem.Arena, template: []const u8, arguments: ...any) []u8 {
   return format_arguments(arena, template, arguments)
 }
 
@@ -187,8 +189,8 @@ pub struct List {
 }
 
 // Pushes one node; value is not copied.
-pub fn list_push(arena: *memory.Arena, list: *List, value: []const u8) {
-  node := memory.push<ListNode>(arena)
+pub fn list_push(arena: *mem.Arena, list: *List, value: []const u8) {
+  node := mem.push<ListNode>(arena)
   node.value = value
   if list.last == nil { list.first = node } else { list.last.next = node }
   list.last = node
@@ -197,24 +199,24 @@ pub fn list_push(arena: *memory.Arena, list: *List, value: []const u8) {
 }
 
 // Formats into arena, then pushes the result.
-pub fn list_push_format(arena: *memory.Arena, list: *List, template: []const u8, arguments: ...any) {
+pub fn list_push_format(arena: *mem.Arena, list: *List, template: []const u8, arguments: ...any) {
   list_push(arena, list, format_arguments(arena, template, arguments))
 }
 
 // Joins every node into one arena allocation.
-pub fn list_join(arena: *memory.Arena, list: *const List, separator: []const u8) []u8 {
+pub fn list_join(arena: *mem.Arena, list: *const List, separator: []const u8) []u8 {
   size := list.total
   if list.count > 1 {
     size += (list.count - 1) * separator.len
   }
-  output := memory.push_bytes(arena, size)
+  output := mem.push_bytes(arena, size)
   at: usize = 0
   node := list.first
   for node != nil {
     if node != list.first {
-      at += memory.copy(output[at..], separator)
+      at += slice.copy(output[at..], separator)
     }
-    at += memory.copy(output[at..], node.value)
+    at += slice.copy(output[at..], node.value)
     node = node.next
   }
   return output

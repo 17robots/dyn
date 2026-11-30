@@ -8,7 +8,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[2]
 BUILD = Path(os.environ.get('BUILD', ROOT / 'build')).resolve()
 BUILD.mkdir(parents=True, exist_ok=True)
-sources = ['frontend.c', 'ast.c', 'sema.c', 'sema_globals.c', 'source.c',
+sources = ['frontend.c', 'ast.c', 'asm.c', 'sema.c', 'sema_globals.c', 'source.c',
            'source_tree.c', 'diagnostic.c', 'target.c', 'ir.c', 'parser.c', 'snapshot.c']
 command = [*shlex.split(os.environ.get('CC', 'cc')), '-std=c11', '-O2', '-g',
            '-Wall', '-Wextra', '-Wpedantic', '-Werror', '-D_POSIX_C_SOURCE=200809L',

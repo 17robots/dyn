@@ -15,6 +15,7 @@ use hash "core/hash"
 use math "core/math"
 use ui "heap/ui"
 use text_edits "heap/text/edit"
+use "core/slice"
 pub const Clickable: u32 = 1
 pub const DrawBackground: u32 = 2
 pub const DrawBorder: u32 = 4
@@ -42,19 +43,19 @@ pub enum SizeKind { None, Pixels, Text, Parent, Children }
 pub struct Size { kind: SizeKind, value: f32, strictness: f32 }
 
 pub fn pixels(value: f32, strictness: f32) Size {
-  return Size{ kind: SizeKind.Pixels, value: value, strictness: strictness }
+  return Size{ kind: .Pixels, value: value, strictness: strictness }
 }
 
 pub fn text_size(padding: f32, strictness: f32) Size {
-  return Size{ kind: SizeKind.Text, value: padding, strictness: strictness }
+  return Size{ kind: .Text, value: padding, strictness: strictness }
 }
 
 pub fn percent(fraction: f32, strictness: f32) Size {
-  return Size{ kind: SizeKind.Parent, value: fraction, strictness: strictness }
+  return Size{ kind: .Parent, value: fraction, strictness: strictness }
 }
 
 pub fn children(strictness: f32) Size {
-  return Size{ kind: SizeKind.Children, strictness: strictness }
+  return Size{ kind: .Children, strictness: strictness }
 }
 
 pub struct Box {
@@ -231,7 +232,7 @@ pub fn key(seed: u64, label: []const u8) u64 {
 
 // Hashes an explicit identity without interpreting label suffixes.
 pub fn key_bytes(seed: u64, identity: []const u8) u64 {
-  value := hash.wyhash(identity, seed)
+  value := hash.wyhash(seed, identity)
   if value == 0 { return 1 }
   return value
 }
@@ -256,7 +257,7 @@ pub fn find(state: *const State, value: u64) *Box {
 }
 
 fn derived(value: u64) u64 {
-  next := hash.wyhash("derived", value)
+  next := hash.wyhash(value, "derived")
   if next == 0 { return 1 }
   return next
 }
@@ -379,7 +380,7 @@ pub fn build(state: *State, flags: u32, label: []const u8) *Box {
   }
   shown := display_text(label)
   copied := mem.push_bytes(state.frame, shown.len)
-  _ = mem.copy(copied, shown)
+  _ = slice.copy(copied, shown)
   return build_key(state, flags, key(seed, label), copied)
 }
 
@@ -527,9 +528,9 @@ fn scrolls(box: *const Box, axis: usize) bool {
 
 fn standalone(state: *State, box: *Box, axis: usize) {
   semantic := size_of(box, axis)
-  if semantic.kind == SizeKind.Pixels {
+  if semantic.kind == .Pixels {
     box.size[axis] = semantic.value * state.scale
-  } else if semantic.kind == SizeKind.Text {
+  } else if semantic.kind == .Text {
     if axis == 0 {
       box.size[0] = state.measure(state.measure_data, box.text) + 2.0 * semantic.value * state.scale + 2.0 * box.padding[axis]
     } else {
@@ -545,10 +546,10 @@ fn standalone(state: *State, box: *Box, axis: usize) {
 
 fn upward(box: *Box, axis: usize) {
   semantic := size_of(box, axis)
-  if semantic.kind == SizeKind.Parent && box.parent != nil {
+  if semantic.kind == .Parent && box.parent != nil {
     // The nearest ancestor with a size that does not depend on its children.
     owner := box.parent
-    for owner.parent != nil && size_of(owner, axis).kind == SizeKind.Children {
+    for owner.parent != nil && size_of(owner, axis).kind == .Children {
       owner = owner.parent
     }
     available := owner.size[axis] - 2.0 * owner.padding[axis]
@@ -570,7 +571,7 @@ fn downward(box: *Box, axis: usize) {
     downward(child, axis)
     child = child.next
   }
-  if size_of(box, axis).kind == SizeKind.Children {
+  if size_of(box, axis).kind == .Children {
     total: f32 = 0.0
     child = box.first
     for child != nil {

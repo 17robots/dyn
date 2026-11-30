@@ -57,7 +57,7 @@ fn main() {
 
   cache: sessions.Cache
   shared := sessions.Shared{}
-  started := sessions.start(arena, 3600) catch { #panic("session start") }
+  started := sessions.start(arena, 3600 * 1000000000) catch { #panic("session start") }
   io.println("start {} {} {} {}", true, started.token.len, started.csrf.len, started.cookie.name)
   io.println("cold {}", cached(&cache, &shared, started.token, 100))
   kept := sessions.remember(&cache, started.token, 7, started.csrf, "ann", 200) catch { #panic("remember") }

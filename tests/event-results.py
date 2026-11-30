@@ -12,7 +12,7 @@ DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = r'''use event "std/event"
 use "core/bytes"
 use "heap/io"
-use net "std/net"
+use "std/net/socket"
 use mem "heap/mem"
 fn check(ok: bool) { if !ok { #panic("event readiness") } }
 fn is(err: io.IoErr, text: []const u8) bool {
@@ -39,7 +39,7 @@ fn wait_err(scratch: *mem.Arena, queue: *event.Queue) io.IoErr {
   #panic("event.wait unexpectedly succeeded")
 }
 fn wait(scratch: *mem.Arena, queue: *event.Queue, timeout: i32) []event.Event {
-  return event.wait(scratch, queue, timeout) catch { #panic("event.wait") }
+  return event.wait(scratch, queue, #cast(i64, timeout) * 1000000) catch { #panic("event.wait") }
 }
 fn main() {
   arena := mem.arena_alloc(0)
@@ -49,21 +49,21 @@ fn main() {
   check(is(open_err(arena, 0), "invalid input"))
   queue := event.open(arena, 1) catch { #panic("event.open") }
   _ = wait(scratch, &queue, 0)
-  descriptor := net.socket(net.AddressFamilyIpv4, net.SocketDatagram, 0) catch { #panic("net.socket") }
-  address := net.ipv4(127, 0, 0, 1, 0)
-  net.bind_ipv4(descriptor, &address) catch { #panic("net.bind_ipv4") }
-  local := net.Address{}
-  net.local_address(descriptor, &local) catch { #panic("net.local_address") }
-  net.nonblocking(descriptor, true) catch { #panic("net.nonblocking") }
+  descriptor := socket.open(socket.AddressFamilyIpv4, socket.SocketDatagram, 0) catch { #panic("socket.open") }
+  address := socket.ipv4(127, 0, 0, 1, 0)
+  socket.bind_ipv4(descriptor, &address) catch { #panic("socket.bind_ipv4") }
+  local := socket.Address{}
+  socket.local_address(descriptor, &local) catch { #panic("socket.local_address") }
+  socket.nonblocking(descriptor, true) catch { #panic("socket.nonblocking") }
   check(is(add_err(&queue, descriptor, 0, 0), "invalid input"))
   event.add(&queue, descriptor, event.Readable, 42) catch { #panic("event.add") }
   check(is(add_err(&queue, descriptor, event.Readable, 9), "already exists"))
-  other := net.socket(net.AddressFamilyIpv4, net.SocketDatagram, 0) catch { #panic("net.socket") }
+  other := socket.open(socket.AddressFamilyIpv4, socket.SocketDatagram, 0) catch { #panic("socket.open") }
   check(is(add_err(&queue, other, event.Readable, 1), "too large or out of space"))
-  net.close(other)
+  socket.close(other)
   empty := wait(scratch, &queue, 5)
   check(empty.len == 0)
-  _ = net.send_to(descriptor, "x", 0, local.bytes[..local.length]) catch { #panic("net.send_to") }
+  _ = socket.send_to(descriptor, "x", 0, local.bytes[..local.length]) catch { #panic("socket.send_to") }
   ready := wait(scratch, &queue, 1000)
   check(ready.len == 1)
   check(ready[0].descriptor == descriptor && ready[0].token == 42 && (ready[0].events & event.Readable) != 0)
@@ -84,7 +84,7 @@ fn main() {
   event.close(&queue)
   check(is(wait_err(scratch, &queue), "invalid input"))
   // The queue never closes registered descriptors.
-  net.close(descriptor)
+  socket.close(descriptor)
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-event-results-') as directory:

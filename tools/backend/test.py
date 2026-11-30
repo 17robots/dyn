@@ -389,7 +389,7 @@ pub fn generic_recursion(a:u64) u64 { return generic_count(a) }
 pub fn generic_panic(a:u64,b:u64) u64 { return generic_add(a,b) }
 """
 
-GLOBAL_COUNT=10
+GLOBAL_COUNT=11
 SOURCE += """
 pub global_counter:u64 = 7
 pub global_small:i8 = -128
@@ -400,6 +400,10 @@ pub global_u16:u16
 pub global_flag:bool
 const global_constant:u64 = 99
 pub global_copy:u64 = global_constant
+// A call is not a constant initializer: this one runs from .init_array.
+pub global_seeded:u64 = global_seed(3)
+pub fn global_seed(a:u64) u64 { return a*a+global_constant }
+pub fn globals_seeded() u64 { return global_seeded }
 pub global_callback:fn(u64) u64
 pub fn globals_f32(a:f32) f32 { global_f32=a
 return global_f32 }
@@ -512,12 +516,12 @@ def inspect(path, debug):
     # A panic reports and exits; there is no unwinding, so no unwind runtime.
     runtime_symbols = {b'dyn_panic', b'fmod', b'fmodf', b'dyn_check_failed'}
     # Three generic templates; each instance a caller still calls keeps a
-    # symbol (`name__g...`); small ones inlined at every use keep none. Fixed
+    # symbol (`name.T`); small ones inlined at every use keep none. Fixed
     # symbols: null, the .rodata section, literals, initializer and initialized
     # flag.
     strtab = sections[b'.strtab']
     symbol_names = [data[strtab[4] + s[0]:strtab[4] + strtab[5]].split(b'\0')[0] for s in symbols]
-    instances = sum(1 for name in symbol_names if re.match(rb'generic_(min|count|add)__g', name))
+    instances = sum(1 for name in symbol_names if re.match(rb'generic_(min|count|add)\.', name))
     assert 1 <= instances <= 5, instances
     concrete_functions = SOURCE.count('pub fn ') - 3 + instances
     expected_count = concrete_functions + SOURCE.count('extern fn ') + GLOBAL_COUNT + 5 + len(runtime_symbols)
@@ -557,7 +561,7 @@ def inspect(path, debug):
             if symbols[symbol][3] == 1:
                 assert symbols[symbol][1] & 15 == 2 and symbols[symbol][4] < sections[b'.text'][5]
                 function_relocations += 1
-            else: assert symbols[symbol][3] in (0,2,8,11)
+            else: assert symbols[symbol][3] in (0,2,8,11,13), symbols[symbol]
     assert function_relocations > 0
     run(['readelf', '-h', '-S', '-s', '-r', path])
 
@@ -865,7 +869,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-scalar-backend-') as directory:
             run([*CC,override_c,override_asm,library,'-lm','-Wl,-rpath,'+str(root),'-o',override_exe])
             run([override_exe])
         fast, production = ctypes.CDLL(str(native)), ctypes.CDLL(str(production_path))
-        generic_symbol=next(line.split()[-1] for line in run(['nm','-D',native]).stdout.splitlines() if ' generic_add__g' in line)
+        generic_symbol=next(line.split()[-1] for line in run(['nm','-D',native]).stdout.splitlines() if ' generic_add.' in line)
         for name, ty, argc in specs:
             ours, reference = [configure(lib, name, ty, argc) for lib in (fast, production)]
             edges = [0, 1, 2, (1 << 63) - 1, 1 << 63, (1 << 64) - 1]
@@ -1072,6 +1076,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-scalar-backend-') as directory:
             assert configure(lib,'generic_recursion',u64,1)(10)==10;count+=1
         for lib in (fast,production):
             assert configure(lib,'globals_read',u64,0)()==106
+            assert configure(lib,'globals_seeded',u64,0)()==108
             assert ctypes.c_int8.in_dll(lib,'global_small').value==-128
             assert ctypes.c_double.in_dll(lib,'global_float').value==-1.25
             assert ctypes.c_bool.in_dll(lib,'global_flag').value==False

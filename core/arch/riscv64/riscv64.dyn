@@ -1,0 +1,751 @@
+#target(arch: riscv64, kernel: none)
+// RISC-V privileged and special instructions for bare-metal code. Each
+// function is one #asm block, so a release build's call costs the
+// instruction itself.
+//
+// A CSR number is part of the instruction, so each CSR has its own
+// functions: read_<csr> (csrr), write_<csr> (csrw), set_<csr> (csrs: the
+// bits of a mask) and clear_<csr> (csrc), and swap_<csr> (csrrw: writes
+// and returns the old value). Supervisor CSRs need S-mode or higher, machine
+// CSRs M-mode. time, cycle, instret and mhartid are read-only.
+
+pub fn read_sstatus() usize {
+  value: usize = 0
+  #asm("csrr {}, sstatus", value)
+  return value
+}
+
+pub fn write_sstatus(value: usize) {
+  #asm("csrw sstatus, {}", value)
+}
+
+pub fn set_sstatus(mask: usize) {
+  #asm("csrs sstatus, {}", mask)
+}
+
+pub fn clear_sstatus(mask: usize) {
+  #asm("csrc sstatus, {}", mask)
+}
+
+pub fn swap_sstatus(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, sstatus, {}", old, value)
+  return old
+}
+
+pub fn read_sie() usize {
+  value: usize = 0
+  #asm("csrr {}, sie", value)
+  return value
+}
+
+pub fn write_sie(value: usize) {
+  #asm("csrw sie, {}", value)
+}
+
+pub fn set_sie(mask: usize) {
+  #asm("csrs sie, {}", mask)
+}
+
+pub fn clear_sie(mask: usize) {
+  #asm("csrc sie, {}", mask)
+}
+
+pub fn swap_sie(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, sie, {}", old, value)
+  return old
+}
+
+pub fn read_stvec() usize {
+  value: usize = 0
+  #asm("csrr {}, stvec", value)
+  return value
+}
+
+pub fn write_stvec(value: usize) {
+  #asm("csrw stvec, {}", value)
+}
+
+pub fn set_stvec(mask: usize) {
+  #asm("csrs stvec, {}", mask)
+}
+
+pub fn clear_stvec(mask: usize) {
+  #asm("csrc stvec, {}", mask)
+}
+
+pub fn swap_stvec(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, stvec, {}", old, value)
+  return old
+}
+
+pub fn read_scounteren() usize {
+  value: usize = 0
+  #asm("csrr {}, scounteren", value)
+  return value
+}
+
+pub fn write_scounteren(value: usize) {
+  #asm("csrw scounteren, {}", value)
+}
+
+pub fn set_scounteren(mask: usize) {
+  #asm("csrs scounteren, {}", mask)
+}
+
+pub fn clear_scounteren(mask: usize) {
+  #asm("csrc scounteren, {}", mask)
+}
+
+pub fn swap_scounteren(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, scounteren, {}", old, value)
+  return old
+}
+
+pub fn read_sscratch() usize {
+  value: usize = 0
+  #asm("csrr {}, sscratch", value)
+  return value
+}
+
+pub fn write_sscratch(value: usize) {
+  #asm("csrw sscratch, {}", value)
+}
+
+pub fn set_sscratch(mask: usize) {
+  #asm("csrs sscratch, {}", mask)
+}
+
+pub fn clear_sscratch(mask: usize) {
+  #asm("csrc sscratch, {}", mask)
+}
+
+pub fn swap_sscratch(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, sscratch, {}", old, value)
+  return old
+}
+
+pub fn read_sepc() usize {
+  value: usize = 0
+  #asm("csrr {}, sepc", value)
+  return value
+}
+
+pub fn write_sepc(value: usize) {
+  #asm("csrw sepc, {}", value)
+}
+
+pub fn set_sepc(mask: usize) {
+  #asm("csrs sepc, {}", mask)
+}
+
+pub fn clear_sepc(mask: usize) {
+  #asm("csrc sepc, {}", mask)
+}
+
+pub fn swap_sepc(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, sepc, {}", old, value)
+  return old
+}
+
+pub fn read_scause() usize {
+  value: usize = 0
+  #asm("csrr {}, scause", value)
+  return value
+}
+
+pub fn write_scause(value: usize) {
+  #asm("csrw scause, {}", value)
+}
+
+pub fn set_scause(mask: usize) {
+  #asm("csrs scause, {}", mask)
+}
+
+pub fn clear_scause(mask: usize) {
+  #asm("csrc scause, {}", mask)
+}
+
+pub fn swap_scause(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, scause, {}", old, value)
+  return old
+}
+
+pub fn read_stval() usize {
+  value: usize = 0
+  #asm("csrr {}, stval", value)
+  return value
+}
+
+pub fn write_stval(value: usize) {
+  #asm("csrw stval, {}", value)
+}
+
+pub fn set_stval(mask: usize) {
+  #asm("csrs stval, {}", mask)
+}
+
+pub fn clear_stval(mask: usize) {
+  #asm("csrc stval, {}", mask)
+}
+
+pub fn swap_stval(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, stval, {}", old, value)
+  return old
+}
+
+pub fn read_sip() usize {
+  value: usize = 0
+  #asm("csrr {}, sip", value)
+  return value
+}
+
+pub fn write_sip(value: usize) {
+  #asm("csrw sip, {}", value)
+}
+
+pub fn set_sip(mask: usize) {
+  #asm("csrs sip, {}", mask)
+}
+
+pub fn clear_sip(mask: usize) {
+  #asm("csrc sip, {}", mask)
+}
+
+pub fn swap_sip(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, sip, {}", old, value)
+  return old
+}
+
+pub fn read_satp() usize {
+  value: usize = 0
+  #asm("csrr {}, satp", value)
+  return value
+}
+
+pub fn write_satp(value: usize) {
+  #asm("csrw satp, {}", value)
+}
+
+pub fn set_satp(mask: usize) {
+  #asm("csrs satp, {}", mask)
+}
+
+pub fn clear_satp(mask: usize) {
+  #asm("csrc satp, {}", mask)
+}
+
+pub fn swap_satp(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, satp, {}", old, value)
+  return old
+}
+
+pub fn read_mstatus() usize {
+  value: usize = 0
+  #asm("csrr {}, mstatus", value)
+  return value
+}
+
+pub fn write_mstatus(value: usize) {
+  #asm("csrw mstatus, {}", value)
+}
+
+pub fn set_mstatus(mask: usize) {
+  #asm("csrs mstatus, {}", mask)
+}
+
+pub fn clear_mstatus(mask: usize) {
+  #asm("csrc mstatus, {}", mask)
+}
+
+pub fn swap_mstatus(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, mstatus, {}", old, value)
+  return old
+}
+
+pub fn read_misa() usize {
+  value: usize = 0
+  #asm("csrr {}, misa", value)
+  return value
+}
+
+pub fn write_misa(value: usize) {
+  #asm("csrw misa, {}", value)
+}
+
+pub fn set_misa(mask: usize) {
+  #asm("csrs misa, {}", mask)
+}
+
+pub fn clear_misa(mask: usize) {
+  #asm("csrc misa, {}", mask)
+}
+
+pub fn swap_misa(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, misa, {}", old, value)
+  return old
+}
+
+pub fn read_medeleg() usize {
+  value: usize = 0
+  #asm("csrr {}, medeleg", value)
+  return value
+}
+
+pub fn write_medeleg(value: usize) {
+  #asm("csrw medeleg, {}", value)
+}
+
+pub fn set_medeleg(mask: usize) {
+  #asm("csrs medeleg, {}", mask)
+}
+
+pub fn clear_medeleg(mask: usize) {
+  #asm("csrc medeleg, {}", mask)
+}
+
+pub fn swap_medeleg(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, medeleg, {}", old, value)
+  return old
+}
+
+pub fn read_mideleg() usize {
+  value: usize = 0
+  #asm("csrr {}, mideleg", value)
+  return value
+}
+
+pub fn write_mideleg(value: usize) {
+  #asm("csrw mideleg, {}", value)
+}
+
+pub fn set_mideleg(mask: usize) {
+  #asm("csrs mideleg, {}", mask)
+}
+
+pub fn clear_mideleg(mask: usize) {
+  #asm("csrc mideleg, {}", mask)
+}
+
+pub fn swap_mideleg(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, mideleg, {}", old, value)
+  return old
+}
+
+pub fn read_mie() usize {
+  value: usize = 0
+  #asm("csrr {}, mie", value)
+  return value
+}
+
+pub fn write_mie(value: usize) {
+  #asm("csrw mie, {}", value)
+}
+
+pub fn set_mie(mask: usize) {
+  #asm("csrs mie, {}", mask)
+}
+
+pub fn clear_mie(mask: usize) {
+  #asm("csrc mie, {}", mask)
+}
+
+pub fn swap_mie(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, mie, {}", old, value)
+  return old
+}
+
+pub fn read_mtvec() usize {
+  value: usize = 0
+  #asm("csrr {}, mtvec", value)
+  return value
+}
+
+pub fn write_mtvec(value: usize) {
+  #asm("csrw mtvec, {}", value)
+}
+
+pub fn set_mtvec(mask: usize) {
+  #asm("csrs mtvec, {}", mask)
+}
+
+pub fn clear_mtvec(mask: usize) {
+  #asm("csrc mtvec, {}", mask)
+}
+
+pub fn swap_mtvec(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, mtvec, {}", old, value)
+  return old
+}
+
+pub fn read_mcounteren() usize {
+  value: usize = 0
+  #asm("csrr {}, mcounteren", value)
+  return value
+}
+
+pub fn write_mcounteren(value: usize) {
+  #asm("csrw mcounteren, {}", value)
+}
+
+pub fn set_mcounteren(mask: usize) {
+  #asm("csrs mcounteren, {}", mask)
+}
+
+pub fn clear_mcounteren(mask: usize) {
+  #asm("csrc mcounteren, {}", mask)
+}
+
+pub fn swap_mcounteren(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, mcounteren, {}", old, value)
+  return old
+}
+
+pub fn read_mscratch() usize {
+  value: usize = 0
+  #asm("csrr {}, mscratch", value)
+  return value
+}
+
+pub fn write_mscratch(value: usize) {
+  #asm("csrw mscratch, {}", value)
+}
+
+pub fn set_mscratch(mask: usize) {
+  #asm("csrs mscratch, {}", mask)
+}
+
+pub fn clear_mscratch(mask: usize) {
+  #asm("csrc mscratch, {}", mask)
+}
+
+pub fn swap_mscratch(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, mscratch, {}", old, value)
+  return old
+}
+
+pub fn read_mepc() usize {
+  value: usize = 0
+  #asm("csrr {}, mepc", value)
+  return value
+}
+
+pub fn write_mepc(value: usize) {
+  #asm("csrw mepc, {}", value)
+}
+
+pub fn set_mepc(mask: usize) {
+  #asm("csrs mepc, {}", mask)
+}
+
+pub fn clear_mepc(mask: usize) {
+  #asm("csrc mepc, {}", mask)
+}
+
+pub fn swap_mepc(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, mepc, {}", old, value)
+  return old
+}
+
+pub fn read_mcause() usize {
+  value: usize = 0
+  #asm("csrr {}, mcause", value)
+  return value
+}
+
+pub fn write_mcause(value: usize) {
+  #asm("csrw mcause, {}", value)
+}
+
+pub fn set_mcause(mask: usize) {
+  #asm("csrs mcause, {}", mask)
+}
+
+pub fn clear_mcause(mask: usize) {
+  #asm("csrc mcause, {}", mask)
+}
+
+pub fn swap_mcause(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, mcause, {}", old, value)
+  return old
+}
+
+pub fn read_mtval() usize {
+  value: usize = 0
+  #asm("csrr {}, mtval", value)
+  return value
+}
+
+pub fn write_mtval(value: usize) {
+  #asm("csrw mtval, {}", value)
+}
+
+pub fn set_mtval(mask: usize) {
+  #asm("csrs mtval, {}", mask)
+}
+
+pub fn clear_mtval(mask: usize) {
+  #asm("csrc mtval, {}", mask)
+}
+
+pub fn swap_mtval(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, mtval, {}", old, value)
+  return old
+}
+
+pub fn read_mip() usize {
+  value: usize = 0
+  #asm("csrr {}, mip", value)
+  return value
+}
+
+pub fn write_mip(value: usize) {
+  #asm("csrw mip, {}", value)
+}
+
+pub fn set_mip(mask: usize) {
+  #asm("csrs mip, {}", mask)
+}
+
+pub fn clear_mip(mask: usize) {
+  #asm("csrc mip, {}", mask)
+}
+
+pub fn swap_mip(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, mip, {}", old, value)
+  return old
+}
+
+pub fn read_pmpcfg0() usize {
+  value: usize = 0
+  #asm("csrr {}, pmpcfg0", value)
+  return value
+}
+
+pub fn write_pmpcfg0(value: usize) {
+  #asm("csrw pmpcfg0, {}", value)
+}
+
+pub fn set_pmpcfg0(mask: usize) {
+  #asm("csrs pmpcfg0, {}", mask)
+}
+
+pub fn clear_pmpcfg0(mask: usize) {
+  #asm("csrc pmpcfg0, {}", mask)
+}
+
+pub fn swap_pmpcfg0(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, pmpcfg0, {}", old, value)
+  return old
+}
+
+pub fn read_pmpaddr0() usize {
+  value: usize = 0
+  #asm("csrr {}, pmpaddr0", value)
+  return value
+}
+
+pub fn write_pmpaddr0(value: usize) {
+  #asm("csrw pmpaddr0, {}", value)
+}
+
+pub fn set_pmpaddr0(mask: usize) {
+  #asm("csrs pmpaddr0, {}", mask)
+}
+
+pub fn clear_pmpaddr0(mask: usize) {
+  #asm("csrc pmpaddr0, {}", mask)
+}
+
+pub fn swap_pmpaddr0(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, pmpaddr0, {}", old, value)
+  return old
+}
+
+pub fn read_cycle() usize {
+  value: usize = 0
+  #asm("csrr {}, cycle", value)
+  return value
+}
+
+pub fn read_time() usize {
+  value: usize = 0
+  #asm("csrr {}, time", value)
+  return value
+}
+
+pub fn read_instret() usize {
+  value: usize = 0
+  #asm("csrr {}, instret", value)
+  return value
+}
+
+pub fn read_mhartid() usize {
+  value: usize = 0
+  #asm("csrr {}, mhartid", value)
+  return value
+}
+
+// Address translation fences: everything, one page, one address space
+// (ASID), or one page of one address space.
+pub fn sfence_vma() {
+  #asm("sfence.vma")
+}
+
+pub fn sfence_vma_address(address: usize) {
+  #asm("sfence.vma {}", address)
+}
+
+pub fn sfence_vma_asid(asid: usize) {
+  #asm("sfence.vma zero, {}", asid)
+}
+
+pub fn sfence_vma_address_asid(address: usize, asid: usize) {
+  #asm("sfence.vma {}, {}", address, asid)
+}
+// fence iorw, iorw: orders every earlier memory and device access before
+// every later one.
+pub fn fence() {
+  #asm("fence iorw, iorw")
+}
+
+// Makes earlier stores visible to instruction fetch on this hart.
+pub fn fence_i() {
+  #asm("fence.i")
+}
+
+pub fn wfi() {
+  #asm("wfi")
+}
+
+// ecall with a0-a7 as given; a0 and a1 after it. An S-mode kernel's SBI
+// calls (core/arch/riscv64/sbi) and a U-mode program's system calls.
+pub struct EcallResult {
+  a0: usize,
+  a1: usize,
+}
+
+// A function of its own: the arguments arrive in a0-a7, and a0:a1 are
+// its result.
+pub fn ecall(a0: usize, a1: usize, a2: usize, a3: usize, a4: usize, a5: usize, a6: usize, a7: usize) EcallResult {
+  #asm({
+    "ecall"
+    "ret"
+  })
+}
+
+pub fn ebreak() {
+  #asm("ebreak")
+}
+
+// sstatus and mstatus bits.
+pub const StatusSie: usize = 0x2
+pub const StatusMie: usize = 0x8
+pub const StatusSpie: usize = 0x20
+pub const StatusMpie: usize = 0x80
+pub const StatusSpp: usize = 0x100
+pub const StatusMpp: usize = 0x1800
+pub const StatusFs: usize = 0x6000
+pub const StatusSum: usize = 0x40000
+pub const StatusMxr: usize = 0x80000
+
+// sie/sip and mie/mip bits: software, timer and external interrupts.
+pub const InterruptSupervisorSoftware: usize = 0x2
+pub const InterruptMachineSoftware: usize = 0x8
+pub const InterruptSupervisorTimer: usize = 0x20
+pub const InterruptMachineTimer: usize = 0x80
+pub const InterruptSupervisorExternal: usize = 0x200
+pub const InterruptMachineExternal: usize = 0x800
+
+// scause/mcause: the top bit marks an interrupt; the rest is the code.
+pub const CauseInterrupt: usize = 0x8000000000000000
+
+// satp: the Sv39 mode field, the ASID shift and the root page number.
+pub const SatpSv39: usize = 0x8000000000000000
+pub const SatpAsidShift: usize = 44
+
+pub fn satp_value(root_address: usize, asid: usize) usize {
+  return SatpSv39 | (asid << SatpAsidShift) | (root_address >> 12)
+}
+
+// Moves to the stack whose top is top (16-byte aligned) and calls next
+// there, which must not return (ebreak follows): a second hart's start, or
+// a kernel leaving its boot stack. Set the stack limit for the new stack
+// (core/embedded/stack.set_bottom) when stack checks are on.
+pub fn switch_stack(top: usize, next: fn()) {
+  #asm({
+    "mv sp, a0"
+    "li s0, 0"
+    "jalr a1"
+    "ebreak"
+  })
+}
+
+// Trap entry (trap_supervisor.dyn and trap_machine.dyn, for every riscv64
+// board and runtime "none"): point stvec (S-mode) or mtvec (M-mode) at
+// trap_entry(). It saves every integer register in a TrapFrame on the
+// kernel stack and calls the program's
+//   export fn trap "dyn_hook_trap"(frame: *arch.TrapFrame)
+// then restores the frame, which the hook may rewrite (a context switch),
+// and returns with sret or mret. sscratch (mscratch) holds the kernel stack
+// top while U-mode runs and 0 while the kernel runs; returning to U-mode
+// sets it to the frame's end again. No FP state is saved: build --no-float.
+// Without a hook, a trap is fatal (status 102). A kernel with its own entry
+// just doesn't use this one.
+pub struct TrapFrame {
+  regs: [32]usize,
+  epc: usize,
+  status: usize,
+  cause: usize,
+  tval: usize,
+}
+
+#assert(#offsetof(TrapFrame, epc) == 256)
+#assert(#offsetof(TrapFrame, tval) == 280)
+#assert(#sizeof(TrapFrame) == 288)
+// The frame's size as #asm immediates: the trap entry moves sp by them.
+const TrapFrameBytes: isize = #cast(isize, #sizeof(TrapFrame))
+const TrapFrameDown: isize = -#cast(isize, #sizeof(TrapFrame))
+
+pub const RegisterSp: usize = 2
+pub const RegisterA0: usize = 10
+pub const RegisterA7: usize = 17
+
+// The trap entry's address, for stvec/mtvec in direct mode.
+pub fn trap_entry() usize {
+  return #cast(usize, trap_entry_code)
+}
+
+// A second hart's start address for SBI hart_start, with the hart's stack
+// top as the opaque word: it calls the program's
+//   export fn secondary "dyn_hook_hart_start"(hart: usize)
+// on that stack. One stack-limit word serves every hart, so with stack checks
+// on the stack must lie above the limit: carve it from the board's stack
+// region (below the boot hart's frames), or lower the limit first
+// (core/embedded/stack.set_bottom).
+pub fn hart_entry() usize {
+  return #cast(usize, hart_entry_code)
+}

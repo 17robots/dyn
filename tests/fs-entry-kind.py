@@ -13,7 +13,7 @@ DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 PROGRAM = '''use fs "std/fs"
 use io "heap/io"
 use "heap/mem"
-fn kind_name(kind: fs.EntryKind) str {
+fn kind_name(kind: fs.EntryKind) []const u8 {
   case kind {
     .File => { return "file" }
     .Directory => { return "directory" }

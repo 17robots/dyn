@@ -33,7 +33,7 @@ fn main() {
   codepoints[98] = 241
   codepoints[99] = 252
   cached := font.atlas(output, &face, codepoints[..], 24, 512, 256) catch { #panic("unexpected failure") }
-  context := ui.Context{ style: ui.default_style }
+  context := ui.Context{ style: ui.DefaultStyle }
   viewport := ui.Rect{ width: 480, height: 240 }
   count: i32 = 2
   grid := true

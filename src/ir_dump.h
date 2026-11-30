@@ -40,7 +40,7 @@
  * globals / global: owner name [link_name if foreign] type initializer
  *                   const foreign public
  * global_init_order / global_init: global(global ref)
- * functions / function: owner name [link_name if foreign] return_type params
+ * functions / function: owner name [link_name if foreign or export fn] return_type params
  *                       body locals main foreign variadic public generic instance
  *                       [variadic_type variadic_local if variadic]
  * params / param: name type local
@@ -70,7 +70,8 @@
  * int/char: bits; float: bits (double representation copied with memcpy);
  * bool: value(bool); string: string; name: local; global: global;
  * function: function; call: function items; indirect_call: signature callee items;
- * struct: struct items; enum: variant items; array/syscall: items;
+ * struct: struct items; enum: variant items; array: items; asm: string items;
+ * asm_result: index (decimal: the output of the #asm before it);
  * field: base field(decimal relative field index); slice: base start stop;
  * binary: op left right wrap; unary: op operand wrap [signed_literal(bool)
  * if op=neg]; index: base index;
@@ -92,9 +93,9 @@
  *
  * Module owner ordinals start at 0 and follow first encounter in the above
  * section order (structs, enums, globals, functions), including owner value 0.
- * Structural declaration names matching dyn_m<16 hex>_<name> become the byte
+ * Structural declaration names matching dyn_m<hex path>_<name> become the byte
  * string module.<owner ordinal>.<name>. Instance function names become the byte
- * string instance.<function index>; debug_name is never interpreted. Foreign
+ * string instance.<function index>; symbol is never interpreted. Foreign
  * link_name bytes, field/variant/param/local names and string bytes are verbatim.
  * Internal link_name is redundant with declaration identity and omitted.
  * Capacities, spans, paths (including target dynamic_linker), source locations,

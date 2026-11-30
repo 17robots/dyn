@@ -184,7 +184,7 @@ may be newer than the latest published preview.
 | `time.monotonic_now()` / `realtime_now()` | Native clocks; monotonic measures durations, realtime uses Unix epoch. A target without a clock reads zero, and `sleep` returns at once where it cannot sleep (WASI, the browser). Date and duration helpers are portable. |
 | `T!io.IoErr` | Fallible calls return their value or an `io.IoErr`; `try` passes a failure up and `catch` handles it. The kinds are portable, and `System(code)` keeps the original code. Parsers fail with `parse.ParseErr` and the byte offset. |
 | `std/sync` | Atomics, mutexes, conditions, semaphores and once initialization work on Linux x64/ARM64, macOS ARM64 and Windows x64. Darwin mutexes use ownership-aware unfair locks; other waiters use native address waits. |
-| `std/thread` / `std/net` | Thread lifecycle and TCP/UDP, IPv4/IPv6, DNS, socket options and poll work on the native targets. Epoll remains Linux-only. Winsock initializes once per process. Darwin binaries require macOS 15 or newer. DNS uses native cryptographic entropy and portable UDP truncation detection for TCP fallback. |
+| `std/thread` / `std/net` / `std/net/socket` | Thread lifecycle and TCP/UDP, IPv4/IPv6, DNS, socket options and poll work on the native targets. Epoll remains Linux-only. Winsock initializes once per process. Darwin binaries require macOS 15 or newer. DNS uses native cryptographic entropy and portable UDP truncation detection for TCP fallback. |
 | `net.Connection{}` / `net.Listener{}` | Inactive, including results from failed constructors. Successful values own their descriptors; do not copy owners. Stream adapters borrow the connection's address. Close each successful owner; writes to disconnected sockets return errors without SIGPIPE. |
 | `std/fs/watch` | Non-recursive watches use Linux inotify, Windows asynchronous directory changes or macOS FSEvents. Inactive/failed opens are safe to close. Overflow requires rebuilding and reconciling the directory snapshot; consult the platform capabilities below. |
 | `heap/encoding/json` | Parsing and both string-writing APIs reject invalid UTF-8. Arena parse failures rewind allocations. Streaming writer errors can leave earlier output written; `json.finish` reports the first one. |
@@ -198,7 +198,8 @@ No hidden heap ownership is transferred to the caller.
 
 Migration: replace raw `File{ descriptor: ... }` construction with an explicit
 adopt or borrow operation. Use `read_until` for byte-exact delimiters into a
-buffer you pass; it reports `bufio.ReadStatus.More` when that buffer fills.
+buffer you pass; it fails with `Capacity` when that buffer fills, and sets
+`reader.ended` at the end of the input.
 
 ## Library qualification
 

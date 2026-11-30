@@ -1,5 +1,5 @@
 use hmac "core/crypto/hmac"
-use sha2 "core/crypto/sha2"
+use "core/crypto/sha256"
 use bytes "core/bytes"
 
 // HKDF-Extract (RFC 5869) with HMAC-SHA256: the 32-byte pseudorandom key into
@@ -47,14 +47,14 @@ pub fn hkdf_expand(destination: []u8, pseudorandom_key: []const u8, info: []cons
       if hmac.sha256_with(previous[..], &key, short[..previous_length + info.len + 1]).len != 32 { fail }
     } else {
       inner := key.inner
-      sha2.update(&inner, previous[..previous_length])
-      sha2.update(&inner, info)
-      sha2.update(&inner, counter[..])
+      sha256.update(&inner, previous[..previous_length])
+      sha256.update(&inner, info)
+      sha256.update(&inner, counter[..])
       digest: [32]u8
-      if sha2.finish(&inner, digest[..]).len != 32 { fail }
+      if sha256.finish(&inner, digest[..]).len != 32 { fail }
       outer := key.outer
-      sha2.update(&outer, digest[..])
-      if sha2.finish(&outer, previous[..]).len != 32 { fail }
+      sha256.update(&outer, digest[..])
+      if sha256.finish(&outer, previous[..]).len != 32 { fail }
     }
     previous_length = 32
     take := destination.len - output_at

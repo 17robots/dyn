@@ -9,13 +9,14 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT/'build'/('dyn-release.exe' if os.name == 'nt' else 'dyn-release'))).resolve())
 SOURCE = r'''use "std/net"
+use "std/net/socket"
 use "std/thread"
 use mem "heap/mem"
-use "std/sync"
 use "core/bytes"
-struct Context { listener: net.Listener, ready: sync.AtomicU32, count: sync.AtomicU64 }
+use atomic "core/sync/atomic"
+struct Context { listener: net.Listener, ready: atomic.AtomicU32, count: atomic.AtomicU64 }
 fn worker(shared: *Context) isize {
-  for sync.load_u32(&shared.ready) == 0 { thread.yield_now() }
+  for atomic.load_u32(&shared.ready, atomic.SeqCst) == 0 { thread.yield_now() }
   connection := net.listener_accept(&shared.listener) catch { #panic("net.listener_accept") }
   defer { net.connection_close(&connection) }
   buffer: [4]u8
@@ -27,11 +28,11 @@ fn worker(shared: *Context) isize {
   }
   if !bytes.equal(buffer[..], "ping") { #panic("request") }
   _ = net.connection_write(&connection, "pong") catch { #panic("net.connection_write") }
-  for i in 0..10000 { _ = sync.fetch_add_u64(&shared.count, 1) }
+  for i in 0..10000 { _ = atomic.fetch_add_u64(&shared.count, 1, atomic.SeqCst) }
   return 0
 }
 fn receive_would_block(udp: isize, buffer: []u8, address: []u8, length: *u32) bool {
-  _ = net.receive_from(udp, buffer, 0, address, length) catch err { return net.would_block(err) }
+  _ = socket.receive_from(udp, buffer, 0, address, length) catch err { return socket.would_block(err) }
   return false
 }
 // Whether a spawn with too small a stack fails with InvalidInput.
@@ -53,28 +54,28 @@ fn main() {
   stack: [131072]u8
   mark:=mem.arena_mark(arena)
   if !short_stack_rejected(arena, stack[..0]) || mem.arena_mark(arena)!=mark { #panic("short stack") }
-  address := net.ipv4(127, 0, 0, 1, 0)
-  shared := Context{ listener: net.tcp_listen_ipv4(&address, 4) catch { #panic("listen") } }
+  address := socket.ipv4(127, 0, 0, 1, 0)
+  shared := Context{ listener: net.listen_tcp_ipv4(&address, 4) catch { #panic("listen") } }
   defer { net.listener_close(&shared.listener) }
-  local := net.Address{}
-  net.local_address(shared.listener.descriptor, &local) catch { #panic("net.local_address") }
+  local := socket.Address{}
+  socket.local_address(shared.listener.descriptor, &local) catch { #panic("socket.local_address") }
   if local.length != 16 { #panic("local address") }
   port := (#cast(u16, local.bytes[2]) << 8) | #cast(u16, local.bytes[3])
   if port == 0 { #panic("ephemeral port") }
   active:=thread.spawn(arena, stack[..], worker, &shared) catch { #panic("unexpected failure") }
   if active==nil || thread.id(active)==0 { #panic("active ownership") }
-  sync.store_u32(&shared.ready, 1)
-  address = net.ipv4(127, 0, 0, 1, port)
-  connection := net.tcp_connect_ipv4(&address) catch { #panic("net.tcp_connect_ipv4") }
-  net.send_timeout(connection.descriptor, 2000) catch { #panic("net.send_timeout") }
-  net.receive_timeout(connection.descriptor, 2000) catch { #panic("net.receive_timeout") }
-  net.socket_error(connection.descriptor) catch { #panic("net.socket_error") }
-  peer := net.Address{}
-  net.peer_address(connection.descriptor, &peer) catch { #panic("net.peer_address") }
+  atomic.store_u32(&shared.ready, 1, atomic.SeqCst)
+  address = socket.ipv4(127, 0, 0, 1, port)
+  connection := net.connect_tcp_ipv4(&address) catch { #panic("net.connect_tcp_ipv4") }
+  socket.send_timeout(connection.descriptor, 2000000000) catch { #panic("socket.send_timeout") }
+  socket.receive_timeout(connection.descriptor, 2000000000) catch { #panic("socket.receive_timeout") }
+  socket.pending_error(connection.descriptor) catch { #panic("socket.pending_error") }
+  peer := socket.Address{}
+  socket.peer_address(connection.descriptor, &peer) catch { #panic("socket.peer_address") }
   if peer.bytes[2] != local.bytes[2] || peer.bytes[3] != local.bytes[3] { #panic("peer address") }
   _ = net.connection_write(&connection, "ping") catch { #panic("net.connection_write") }
-  item := net.PollDescriptor{ descriptor: #cast(net.Descriptor, connection.descriptor), events: net.PollReadable | net.PollError | net.PollHangup }
-  if (net.poll(#slice(&item, 1), 2000) catch 0) != 1 || !net.poll_has(&item, net.PollReadable) || item.events != 25 { #panic("poll") }
+  item := socket.PollDescriptor{ descriptor: #cast(socket.Descriptor, connection.descriptor), events: socket.PollReadable | socket.PollError | socket.PollHangup }
+  if (socket.poll(#slice(&item, 1), 2000000000) catch 0) != 1 || !socket.poll_has(&item, socket.PollReadable) || item.events != 25 { #panic("poll") }
   buffer: [4]u8
   at: usize = 0
   for at < 4 {
@@ -87,27 +88,27 @@ fn main() {
   net.connection_close(&connection)
   thread.join(active) catch { #panic("unexpected failure") }
   thread.join(active) catch { #panic("unexpected failure") }
-  if thread.id(active) != 0 || sync.load_u64(&shared.count) != 10000 { #panic("join visibility") }
-  udp := net.socket(net.AddressFamilyIpv4, net.SocketDatagram, 0) catch { #panic("net.socket") }
-  defer { net.close(udp) }
-  address = net.ipv4(127, 0, 0, 1, 0)
-  net.bind_ipv4(udp, &address) catch { #panic("net.bind_ipv4") }
-  net.local_address(udp, &local) catch { #panic("net.local_address") }
-  net.nonblocking(udp, true) catch { #panic("net.nonblocking") }
+  if thread.id(active) != 0 || atomic.load_u64(&shared.count, atomic.SeqCst) != 10000 { #panic("join visibility") }
+  udp := socket.open(socket.AddressFamilyIpv4, socket.SocketDatagram, 0) catch { #panic("socket.open") }
+  defer { socket.close(udp) }
+  address = socket.ipv4(127, 0, 0, 1, 0)
+  socket.bind_ipv4(udp, &address) catch { #panic("socket.bind_ipv4") }
+  socket.local_address(udp, &local) catch { #panic("socket.local_address") }
+  socket.nonblocking(udp, true) catch { #panic("socket.nonblocking") }
   length: u32 = 0
   if !receive_would_block(udp, buffer[..], peer.bytes[..], &length) { #panic("would block") }
-  _ = net.send_to(udp, buffer[..0], 0, local.bytes[..local.length]) catch { #panic("net.send_to") }
-  if (net.wait(udp, net.PollReadable, 2000) catch 0) == 0 { #panic("udp readiness") }
-  packet := net.receive_from(udp, buffer[..], 0, peer.bytes[..], &length) catch { #panic("net.receive_from") }
+  _ = socket.send_to(udp, buffer[..0], 0, local.bytes[..local.length]) catch { #panic("socket.send_to") }
+  if (socket.wait(udp, socket.PollReadable, 2000000000) catch 0) == 0 { #panic("udp readiness") }
+  packet := socket.receive_from(udp, buffer[..], 0, peer.bytes[..], &length) catch { #panic("socket.receive_from") }
   if packet != 0 || length != 16 { #panic("empty datagram delivery") }
-  net.nonblocking(udp, false) catch { #panic("net.nonblocking") }
+  socket.nonblocking(udp, false) catch { #panic("socket.nonblocking") }
   loopback: [16]u8
   loopback[15] = 1
-  ipv6 := net.ipv6(loopback, 0, 0)
-  v6 := net.socket(net.AddressFamilyIpv6, net.SocketDatagram, 0) catch { #panic("net.socket") }
-  defer { net.close(v6) }
-  net.bind_ipv6(v6, &ipv6) catch { #panic("net.bind_ipv6") }
-  net.local_address(v6, &local) catch { #panic("net.local_address") }
+  ipv6 := socket.ipv6(loopback, 0, 0)
+  v6 := socket.open(socket.AddressFamilyIpv6, socket.SocketDatagram, 0) catch { #panic("socket.open") }
+  defer { socket.close(v6) }
+  socket.bind_ipv6(v6, &ipv6) catch { #panic("socket.bind_ipv6") }
+  socket.local_address(v6, &local) catch { #panic("socket.local_address") }
   if local.length != 28 { #panic("ipv6 bind") }
 }
 '''

@@ -34,7 +34,8 @@ to `f64`. Dyn slices, strings, structs, enums, and bools are rejected as variadi
 String literals are immutable UTF-8 byte arrays without a trailing zero. Their slice length is
 the byte count. The compiler emits storage only for literals actually used by the program.
 
-The initial Linux x86-64 OS boundary is `#syscall`, backed by `dyn_syscall6`. `std/terminal`
+The Linux and macOS OS boundary is `sys.syscall0` to `sys.syscall6` (`std/os/linux/sys`,
+`std/os/macos/sys`), `#asm` per architecture. `std/terminal`
 and `write_error` call Linux `write` for file descriptors 1 and 2. Variadic `print`, `println`, and
 `eprint` are ordinary procedural Dyn functions. Integer, float, bool, and string
 formatting uses stack scratch storage. Float output defaults to six fractional digits with trailing
@@ -43,7 +44,7 @@ otherwise numeric `u8`/character intent explicit. `fmt.Buffer` formats into call
 
 Fixed-buffer arenas and free lists borrow caller-provided slices. They perform no hidden allocation.
 Descriptor reads retry interruption. Descriptor writes retry interruption and partial writes until
-complete or failed. Monotonic time is an ordinary `#syscall` wrapper. See `runtime-and-stdlib.md` for
+complete or failed. Monotonic time is an ordinary system call wrapper. See `runtime-and-stdlib.md` for
 ownership, invalidation, and currently unsupported platform surfaces.
 
 Owned and growing arenas use explicit target-specific mappings. OS allocation returns a thin pointer which is
@@ -54,7 +55,7 @@ Core runtime symbols currently reserved for generated code are:
 - `_start`
 - `dyn_panic`
 - `dyn_unwind_begin` (runs the `panic.set_handler` handler)
-- `dyn_syscall6`
+- `dyn_syscall6` (the runtime's own system calls; generated code never calls it)
 - `__dyn_init_*`
 
 These symbols are not source-level standard-library APIs.

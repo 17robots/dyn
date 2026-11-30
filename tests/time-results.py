@@ -35,7 +35,8 @@ REAL = '''use time "std/time"
 '''
 # A clock the kernel refuses reads zero: nothing fails, deadlines expire.
 DENIED = '''use time "std/time"
-''' + REQUIRE + '''struct Filter { code: u16, jt: u8, jf: u8, k: u32 }
+''' + REQUIRE + '''use sys "std/os/linux/sys"
+struct Filter { code: u16, jt: u8, jf: u8, k: u32 }
 struct Program { length: u16, filter: *Filter }
 fn main() {
   // Deny only clock_gettime with EPERM; allow compiler/runtime exit and I/O.
@@ -46,8 +47,8 @@ fn main() {
     Filter{code: 6, k: 2147418112},
   ]
   program := Program{length: 4, filter: &filters[0]}
-  require(#syscall(157, 38, 1, 0, 0, 0) == 0)
-  require(#syscall(317, 1, 0, &program) == 0)
+  require(sys.syscall5(157, 38, 1, 0, 0, 0) == 0)
+  require(sys.syscall3(317, 1, 0, &program) == 0)
   mono := time.monotonic_now()
   wall := time.realtime_now()
   require(mono.seconds == 0 && mono.nanoseconds == 0 && wall.seconds == 0)

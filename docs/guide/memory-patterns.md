@@ -79,25 +79,26 @@ scratch storage is installed.
 
 ## Bounded text construction
 
-`heap/bytes/builder` already provides fixed append, explicit reservation, and
-explicit growth within a supplied arena. Reacquire its byte view after mutation.
-Capacity failure preserves old content. Builders manipulate bytes; UTF-8 validity
-is a separate concern.
+`fmt.Buffer` is the one writer into fixed caller storage. A write that does not
+fit leaves the text as it was and stops the buffer, so callers write freely and
+check once: `fmt.finish` fails when anything did not fit. `io.buffer_writer(&buffer)`
+passes it where an `io.Writer` is expected. To grow in an arena instead, use
+`heap/bytes/builder`. Bytes are bytes; UTF-8 validity is a separate concern.
 
 ```dyn
-use builder "heap/bytes/builder"
+use "heap/fmt"
 use "core/bytes"
 
 fn main() {
   storage: [8]u8
-  text := builder.from_buffer(storage[..])
-  builder.append(&text, "hello") catch { #panic("hello fits") }
-  full := false
-  builder.append(&text, " world") catch { full = true }
-  if !full { #panic("capacity") }
-  if !bytes.equal(builder.bytes(&text), "hello") { #panic("failure changed text") }
-  builder.clear(&text)
-  builder.append(&text, "again") catch { #panic("reuse") }
+  text := fmt.buffer(storage[..])
+  fmt.write(&text, "hello")
+  fmt.write(&text, " world")
+  if !fmt.overflowed(&text) { #panic("capacity") }
+  if !bytes.equal(fmt.bytes(&text), "hello") { #panic("failure changed text") }
+  fmt.clear(&text)
+  fmt.write(&text, "again")
+  _ = fmt.finish(&text) catch { #panic("reuse") }
 }
 ```
 

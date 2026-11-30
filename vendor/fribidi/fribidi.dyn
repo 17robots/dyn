@@ -89,7 +89,7 @@ pub fn resolve(arena: *mem.Arena, api: *const Api, text: []const u8, base: u32) 
   resolved := base
   if api.log2vis(&logical[0], #cast(i32, count), &resolved, &visual[0], &logical_to_visual[0], &visual_to_logical[0], &levels[0]) == 0 {
     mem.arena_rewind(arena, mark)
-    fail io.IoErr.Library(#cast(isize, 0))
+    fail .Library(#cast(isize, 0))
   }
   if !direction(resolved) {
     mem.arena_rewind(arena, mark)
@@ -133,7 +133,7 @@ pub fn reorder(arena: *mem.Arena, api: *const Api, paragraph: *const Paragraph, 
   }
   if api.reorder_line(0, &paragraph.types[start], #cast(i32, end - start), 0, paragraph.base, &levels[0], nil, &map[0]) == 0 {
     mem.arena_rewind(arena, mark)
-    fail io.IoErr.Library(#cast(isize, 0))
+    fail .Library(#cast(isize, 0))
   }
   scratch := mem.arena_mark(arena)
   seen := mem.push_array<u8>(arena, map.len)

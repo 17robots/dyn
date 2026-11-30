@@ -2,9 +2,9 @@
 
 use mem "heap/mem"
 use cstrings "heap/c"
-use sync "std/sync"
 use utf16 "core/unicode/utf16"
 use "heap/io"
+use atomic "core/sync/atomic"
 
 extern fn create_file_raw "dyn_win_create_file"(name: *const u8, access: u32, share: u32, security: rawptr, creation: u32, attributes: u32, template: rawptr) rawptr
 pub extern fn close_handle_raw "dyn_win_close_handle"(handle: rawptr) i32
@@ -45,19 +45,19 @@ extern fn socket_poll_raw "dyn_win_socket_poll"(items: *PollDescriptor, count: u
 extern fn socket_error_raw "dyn_win_socket_error"() i32
 extern fn socket_startup_raw "dyn_win_socket_startup"(version: u16, data: rawptr) i32
 
-socket_startup_state: sync.AtomicU32 = sync.AtomicU32{}
+socket_startup_state: atomic.AtomicU32 = atomic.AtomicU32{}
 socket_startup_error: i32 = 0
 
 fn socket_initialize() i32 {
-  if sync.load_u32(&socket_startup_state) != 2 {
-    if sync.compare_exchange_u32(&socket_startup_state, 0, 1) {
+  if atomic.load_u32(&socket_startup_state, atomic.SeqCst) != 2 {
+    if atomic.compare_exchange_u32(&socket_startup_state, 0, 1, atomic.SeqCst) {
       // WSADATA needs pointer alignment; Win64's 408 bytes fit in this storage.
       // Keep one Winsock reference for process lifetime, independent of sockets.
       data: [64]u64
       socket_startup_error = socket_startup_raw(514, &data[0])
-      sync.store_u32(&socket_startup_state, 2)
+      atomic.store_u32(&socket_startup_state, 2, atomic.SeqCst)
     } else {
-      for sync.load_u32(&socket_startup_state) != 2 {
+      for atomic.load_u32(&socket_startup_state, atomic.SeqCst) != 2 {
         _ = yield_raw()
       }
     }

@@ -11,6 +11,7 @@ DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
 SOURCE = r'''use box "heap/ui/box"
 use ui "heap/ui"
 use mem "heap/mem"
+use "core/slice"
 use bytes "core/bytes"
 use utf8 "core/unicode/utf8"
 fn check(ok: bool, why: []const u8) { if !ok { #panic(why) } }
@@ -38,7 +39,7 @@ fn main() {
   state := box.push_state(persistent, measure, nil, 16.0)
   app := App{}
   initial := "héllo world"
-  _ = mem.copy(app.storage[..initial.len], initial)
+  _ = slice.copy(app.storage[..initial.len], initial)
   app.edit.length = initial.len
   frame(state, arena, &app, box.Input{})
   frame(state, arena, &app, box.Input{ tab: true })
@@ -123,7 +124,7 @@ fn main() {
   check(flexible.rect[0] == 10.0 && flexible.rect[1] == 5.0 && footer.rect[1] == 35.0, "padding geometry")
   check(absolute.rect[0] == 150.0 && absolute.rect[1] == 100.0, "screen absolute")
   check(box.hit(state, 155.0, 105.0) == absolute.key, "unclipped absolute child hit")
-  context := ui.Context{ style: ui.default_style }
+  context := ui.Context{ style: ui.DefaultStyle }
   ui.begin(&context, arena, ui.Input{}, ui.Rect{ width: 300, height: 200 })
   box.render(state, &context)
   ui.end(&context)

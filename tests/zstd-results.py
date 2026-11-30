@@ -29,9 +29,10 @@ except (OSError, AttributeError) as exc:
     print('SKIP zstd-results: native zstd prerequisite:', exc)
     raise SystemExit(0)
 
-SOURCE = '''use z "std/compress/zstd"
+SOURCE = '''use z "vendor/zstd"
 use io "heap/io"
 use mem "heap/mem"
+use "core/slice"
 use fs "std/fs"
 use bytes "core/bytes"
 struct Input { source: []const u8, at: usize, chunk: usize }
@@ -40,7 +41,7 @@ fn read(data: rawptr, destination: []u8) usize!io.IoErr {
  amount := state.source.len - state.at
  if amount > state.chunk { amount = state.chunk }
  if amount > destination.len { amount = destination.len }
- _ = mem.copy(destination[..amount], state.source[state.at..state.at + amount])
+ _ = slice.copy(destination[..amount], state.source[state.at..state.at + amount])
  state.at += amount
  return amount
 }
@@ -106,7 +107,13 @@ fn refuse(data: rawptr, destination: []u8) usize!io.IoErr {
  fail .PermissionDenied
 }
 fn decompress_err(arena: *mem.Arena, source: []const u8) Kind {
- _ = z.decompress(arena, source) catch err { return kind_of(err) }
+ _ = z.decompress(arena, source) catch err {
+  case err {
+   .Invalid => { return Kind.InvalidInput }
+   .Unsupported => { return Kind.Unsupported }
+   .TooLarge => { return Kind.Capacity }
+  }
+ }
  return Kind.Ok
 }
 fn results(arena: *mem.Arena, encoded: []const u8, unknown: []const u8, workspace: []u8) {
@@ -183,7 +190,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-zstd-results-') as temporary:
     for name, data in [('raw', raw), ('encoded', encoded), ('unknown', unknown), ('concatenated', encoded * 2)]:
         (project / name).write_bytes(data)
     panic_source = '''use mem "heap/mem"
-use z "std/compress/zstd"
+use z "vendor/zstd"
 fn main() {
  storage: [1 + mem.ArenaBufferOverhead]u8
  arena := mem.arena_from_buffer(storage[..])

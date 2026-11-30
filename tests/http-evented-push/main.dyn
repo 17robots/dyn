@@ -13,23 +13,24 @@ use "std/net/http/evented"
 use https "std/net/http/evented/tls"
 use "core/parse"
 use "std/process"
-use "std/sync"
 use "std/thread/pool"
 use "std/thread/posix"
 use "std/time"
+use atomic "core/sync/atomic"
+use "core/slice"
+use "std/net/socket"
 
 const WorkerCount: usize = 2
 const EventsTopic: u64 = 1
 const ChatTopic: u64 = 2
 
 struct App {
-  quit: sync.AtomicU32,
+  quit: atomic.AtomicU32,
   // Large bodies whose client left mid-upload.
-  abandoned: sync.AtomicU32,
+  abandoned: atomic.AtomicU32,
   workers: []evented.Worker,
   assets: http.Assets,
-  router: http.Routes<App>,
-  route_storage: [20]http.TypedRoute<App>,
+  router: http.Router<App>,
   // Requests deferred with later on each worker in the current pass, and the
   // size of the batch the last finish closed.
   pending: [WorkerCount]usize,
@@ -84,7 +85,7 @@ fn report(response: *http.Response, request: *const http.Request, app: *App) !io
   storage: [64 * mem.KiB]u8
   page := fmt.buffer(storage[..])
   count_storage: [8]u8
-  count := http.query_value(request, "n", count_storage[..]) catch count_storage[..0]
+  count := http.query(request, "n", count_storage[..]) catch count_storage[..0]
   rows := 400
   if bytes.equal(count, "2") {
     rows = 2
@@ -98,7 +99,7 @@ fn report(response: *http.Response, request: *const http.Request, app: *App) !io
   }
   fmt.write(&page, "]")
   cache: [1]http.Header = [http.Header{ name: "Cache-Control", value: "no-store" }]
-  try evented.respond_compressed(response, request, fmt.bytes(&page), http.ResponseOptions{ content_type: "application/json", headers: cache[..] })
+  try evented.respond_gzip(response, request, fmt.bytes(&page), http.ResponseOptions{ content_type: "application/json", headers: cache[..] })
 }
 
 fn hash_work(job: *Hash) {
@@ -157,7 +158,7 @@ fn hash(response: *http.Response, request: *const http.Request, app: *App) !io.I
     try text(response, 500, "no job storage\n")
     return
   }
-  job.length = mem.copy(job.input[..], request.body)
+  job.length = slice.copy(job.input[..], request.body)
   evented.run(response, job, hash_work, hash_finish) catch { try text(response, 503, "pool busy\n") }
 }
 
@@ -206,7 +207,7 @@ fn asset(response: *http.Response, request: *const http.Request, app: *App) !io.
 
 fn client(response: *http.Response, request: *const http.Request, app: *App) !io.IoErr {
   storage: [64]u8
-  try text(response, 200, net.ip_text(storage[..], evented.client_ip(response)))
+  try text(response, 200, socket.ip_text(storage[..], evented.client_ip(response)))
 }
 
 // Upload: answers the body's length and byte sum.
@@ -224,7 +225,7 @@ fn upload(response: *http.Response, request: *const http.Request, app: *App) !io
 }
 
 fn quit(response: *http.Response, request: *const http.Request, app: *App) !io.IoErr {
-  sync.store_u32(&app.quit, 1)
+  atomic.store_u32(&app.quit, 1, atomic.SeqCst)
   try text(response, 200, "bye\n")
 }
 
@@ -233,7 +234,7 @@ fn quit(response: *http.Response, request: *const http.Request, app: *App) !io.I
 
 fn on_message(message: *const evented.Message) {
   app := #cast(*App, message.context)
-  if message.kind == evented.MessageKind.Closed { return }
+  if message.kind == .Closed { return }
   if bytes.starts_with(message.payload, "all:") {
     evented.publish(app.workers, ChatTopic, message.payload[4..], false) catch {}
     return
@@ -246,7 +247,7 @@ fn on_message(message: *const evented.Message) {
   out := fmt.buffer(storage[..])
   fmt.write(&out, "echo:")
   fmt.write(&out, message.payload)
-  evented.send(app.workers, message.peer, fmt.bytes(&out), message.kind == evented.MessageKind.Binary) catch {}
+  evented.send(app.workers, message.peer, fmt.bytes(&out), message.kind == .Binary) catch {}
 }
 
 // Bodies larger than any upload block, read as they arrive: POST /large
@@ -266,29 +267,28 @@ fn large_finish(response: *http.Response, request: *const http.Request, job: *Up
   storage: [64]u8
   line := fmt.buffer(storage[..])
   case end {
-    evented.BodyEnd.Complete => {
+    .Complete => {
       fmt.print(&line, "{} {}", job.count, job.sum)
       try text(response, 200, fmt.bytes(&line))
       return
     }
-    evented.BodyEnd.Stopped => {
+    .Stopped => {
       fmt.print(&line, "stopped after {}", job.count)
       try text(response, http.StatusPayloadTooLarge, fmt.bytes(&line))
       return
     }
-    evented.BodyEnd.Invalid => {
+    .Invalid => {
       try text(response, http.StatusBadRequest, "bad chunks\n")
       return
     }
-    evented.BodyEnd.Closed => {
-      _ = sync.fetch_add_u32(&job.app.abandoned, 1)
+    .Closed => {
+      _ = atomic.fetch_add_u32(&job.app.abandoned, 1, atomic.SeqCst)
       return
     }
   }
 }
 
 fn large_body(response: *http.Response, request: *const http.Request) !io.IoErr {
-  typed := #cast(*http.Typed<App>, request.context)
   if !bytes.equal(request.path, "/large") {
     try text(response, http.StatusPayloadTooLarge, "too large\n")
     return
@@ -298,11 +298,11 @@ fn large_body(response: *http.Response, request: *const http.Request) !io.IoErr 
     try text(response, http.StatusServiceUnavailable, "busy\n")
     return
   }
-  job.app = typed.state
+  job.app = evented.state<App>(request)
   storage: [16]u8
-  limit := http.query_value(request, "limit", storage[..]) catch storage[..0]
+  limit := http.query(request, "limit", storage[..]) catch storage[..0]
   if limit.len > 0 {
-    job.limit = #cast(usize, parse.u64_decimal(limit) catch 0)
+    job.limit = #cast(usize, parse.value<u64>(limit) catch 0)
   }
   evented.receive_body(response, job, large_chunk, large_finish) catch {
     try text(response, http.StatusInternalServerError, "cannot read\n")
@@ -312,7 +312,7 @@ fn large_body(response: *http.Response, request: *const http.Request) !io.IoErr 
 fn abandoned(response: *http.Response, request: *const http.Request, app: *App) !io.IoErr {
   storage: [16]u8
   line := fmt.buffer(storage[..])
-  fmt.print(&line, "{}", sync.load_u32(&app.abandoned))
+  fmt.print(&line, "{}", atomic.load_u32(&app.abandoned, atomic.SeqCst))
   try text(response, 200, fmt.bytes(&line))
 }
 
@@ -324,12 +324,13 @@ fn failing(response: *http.Response, request: *const http.Request, app: *App) !i
   fail .InvalidInput
 }
 
-// Cookies from ResponseOptions; query_has picks the body.
+// Cookies from ResponseOptions; a debug query parameter picks the body.
 fn cookies(response: *http.Response, request: *const http.Request, app: *App) !io.IoErr {
   _ = app
   set: [1]http.Cookie = [http.Cookie{ name: "theme", value: "dark", path: "/" }]
   body: []const u8 = "plain\n"
-  if http.query_has(request, "debug") {
+  flag: [8]u8
+  if !bytes.equal(http.query_or(request, "debug", flag[..], "absent") catch "", "absent") {
     body = "debug\n"
   }
   try http.respond(response, body, http.ResponseOptions{ content_type: "text/plain", cookies: set[..] })
@@ -347,8 +348,28 @@ fn wide(response: *http.Response, request: *const http.Request, app: *App) !io.I
   try http.respond(response, "wide\n", http.ResponseOptions{ content_type: "text/plain", headers: headers[..] })
 }
 
+routes: [17]http.Route<App> = [
+  http.get("/health", health),
+  http.get("/fail", failing),
+  http.get("/cookies", cookies),
+  http.get("/wide", wide),
+  http.get("/report", report),
+  http.get("/abandoned", abandoned),
+  http.get("/big", big),
+  http.get("/scratch", scratch),
+  http.get("/later", deferred),
+  http.post("/hash", hash),
+  http.get("/events", events),
+  http.get("/chat", chat),
+  http.post("/broadcast", broadcast),
+  http.post("/quit", quit),
+  http.get("/static/:name", asset),
+  http.get("/ip", client),
+  http.post("/upload", upload),
+]
+
 fn handle(response: *http.Response, request: *const http.Request, app: *App) !io.IoErr {
-  try http.serve_routes(&app.router, response, request)
+  try http.dispatch(&app.router, response, request)
 }
 
 // The server's 503 replaced: a client turned away gets this instead.
@@ -372,34 +393,16 @@ fn main() {
   for i in 0..style.len {
     style[i] = rule[i % rule.len]
   }
-  asset_storage[0] = http.make_asset(arena, "style.css", style[..])
+  asset_storage[0] = http.push_asset(arena, "style.css", style[..])
   asset_storage[0].modified = 784111777
-  asset_storage[1] = http.make_asset(arena, "logo.png", "\x89PNG not really")
+  asset_storage[1] = http.push_asset(arena, "logo.png", "\x89PNG not really")
   app.assets = http.Assets{ items: asset_storage[..], count: 2 }
   http.sort_assets(&app.assets)
   for i in 0..app.big.len {
     app.big[i] = #cast(u8, 'a' + i % 26)
   }
-  app.router = http.typed_routes(app.route_storage[..], &app)
-  http.add(&app.router, "GET", "/health", health) catch { #panic("add route") }
-  http.add(&app.router, "GET", "/fail", failing) catch { #panic("add route") }
-  http.add(&app.router, "GET", "/cookies", cookies) catch { #panic("add route") }
-  http.add(&app.router, "GET", "/wide", wide) catch { #panic("add route") }
-  http.add(&app.router, "GET", "/report", report) catch { #panic("add route") }
-  http.add(&app.router, "GET", "/abandoned", abandoned) catch { #panic("add route") }
-  http.add(&app.router, "GET", "/big", big) catch { #panic("add route") }
-  http.add(&app.router, "GET", "/scratch", scratch) catch { #panic("add route") }
-  http.add(&app.router, "GET", "/later", deferred) catch { #panic("add route") }
-  http.add(&app.router, "POST", "/hash", hash) catch { #panic("add route") }
-  http.add(&app.router, "GET", "/events", events) catch { #panic("add route") }
-  http.add(&app.router, "GET", "/chat", chat) catch { #panic("add route") }
-  http.add(&app.router, "POST", "/broadcast", broadcast) catch { #panic("add route") }
-  http.add(&app.router, "POST", "/quit", quit) catch { #panic("add route") }
-  http.add(&app.router, "GET", "/static/:name", asset) catch { #panic("add route") }
-  http.add(&app.router, "GET", "/ip", client) catch { #panic("add route") }
-  http.add(&app.router, "POST", "/upload", upload) catch { #panic("add route") }
-  typed := http.Typed<App>{ state: &app, handler: handle }
-  binding := http.bind(&typed)
+  app.router = http.router(routes[..], &app)
+  if app.router.failed { #panic("bad route") }
   config := evented.default_config()
   config.connections_per_worker = 8
   config.receive_size = 4 * mem.KiB
@@ -412,12 +415,12 @@ fn main() {
   config.pool = jobs
   config.on_message = on_message
   config.message_context = &app
-  config.idle_timeout_milliseconds = 60000
-  config.overflow = evented.Overflow.Reject
+  config.idle_timeout = 60 * time.Second
+  config.overflow = .Reject
   config.on_busy = busy
   arguments := process.arguments(arena) catch { #panic("cannot read arguments") }
   if arguments.len > 1 && bytes.equal(arguments[1], "wait") {
-    config.overflow = evented.Overflow.Wait
+    config.overflow = .Wait
   }
   quic_stack := evented.Quic{}
   if arguments.len == 4 && bytes.equal(arguments[1], "h3") {
@@ -434,15 +437,15 @@ fn main() {
     config.http2_connections = 8
     config.http2_slots = 16
   }
-  config.evict_idle_milliseconds = 200
+  config.evict_idle_after = 200 * time.Millisecond
   config.compress_level = 6
   config.large_body = evented.large_bodies(large_body)
   storage := mem.arena_from_source(mem.within(arena, evented.storage_size(config, WorkerCount) + mem.MiB))
-  address := net.ipv4(127, 0, 0, 1, 0)
-  listener := net.tcp_listen_ipv4(&address, 64) catch { #panic("listen") }
-  evented.start(storage, workers[..], &listener, config, binding.handler, binding.context) catch { #panic("start server") }
+  address := socket.ipv4(127, 0, 0, 1, 0)
+  listener := net.listen_tcp_ipv4(&address, 64) catch { #panic("listen") }
+  evented.start(storage, workers[..], &listener, config, handle, &app) catch { #panic("start server") }
   io.println("port {}", evented.local_port(workers[..]))
-  for sync.load_u32(&app.quit) == 0 {
+  for atomic.load_u32(&app.quit, atomic.SeqCst) == 0 {
     time.sleep(20 * time.Millisecond)
   }
   evented.stop(workers[..])

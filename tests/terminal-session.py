@@ -33,7 +33,7 @@ fn fault() {
   address.* = 1
 }
 
-pub fn main() {
+fn main() {
   watching := signal.watch(signal.Set{ terminate: true, window_change: true, suspend: true, continue: true }) catch {
     #panic("watch")
   }
@@ -133,7 +133,7 @@ fn wait_invalid(state: *signal.Watch) bool {
   return false
 }
 
-pub fn main() {
+fn main() {
   zero: terminal.Session
   check(suspend_invalid(&zero), "suspend of a zero session")
   check(enter_invalid(), "enter nil")
@@ -174,7 +174,7 @@ WINDOWS_SESSION = r'''use terminal "std/terminal"
 use signal "std/process/signal"
 use io "heap/io"
 
-pub fn main() {
+fn main() {
   session: terminal.Session
   modes := terminal.Modes{ alternate_screen: true, mouse: true, crash_restore: true }
   terminal.enter(&session, 0, 1, modes) catch { #panic("enter") }

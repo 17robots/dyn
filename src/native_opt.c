@@ -327,7 +327,9 @@ static bool profile_read(const char *path, const DynIrProgram *ir,
 /* Direct calls in statement positions can be expanded without changing the IR
    contract. A one-shot loop supplies a lexical cleanup boundary and a common
    exit for multiple returns. Arguments are captured before entering that scope.
-   Calls outside unconditional expression spines and deferred call captures remain calls. */
+   A `for condition` loop's condition counts as a statement at the top of the
+   loop body (see inline_one). Calls outside unconditional expression spines
+   and deferred call captures remain calls. */
 /* Expressions and statements are rebuilt by appending to the arrays they
    came from, so in reads the original records through view, which follows
    those arrays when they move. Never hold a pointer into them across an
@@ -408,6 +410,11 @@ typedef struct {
      output local pointer_to[i], so p.* is that local and p.field its field. */
   uint32_t pointer_from[8], pointer_to[8];
   uint32_t pointer_count;
+  /* Parameters given a constant (inline_constant): parameter literal_from[i]
+     reads the caller's expression literal_to[i]. */
+  uint32_t literal_from[8];
+  DynExprId literal_to[8];
+  uint32_t literal_count;
 } InlineScope;
 typedef struct {
   uint32_t *ids;
@@ -596,7 +603,7 @@ static void inline_uniform_call(Inline *b, const DynIrExpr *call) {
       !b->in->unstable_locals)
     return;
   const DynIrFunction *f = &b->in->functions[call->integer];
-  if (f->is_public || f->is_main || f->foreign || f->generic || f->variadic ||
+  if (f->is_public || f->exported || f->linked || f->is_main || f->foreign || f->generic || f->variadic ||
       f->param_count > 8 || f->param_count != call->item_count ||
       (uint64_t)f->param_start + f->param_count > b->in->param_count ||
       (uint64_t)call->item_start + call->item_count > b->in->item_count)
@@ -630,6 +637,13 @@ static void inline_uniform_call(Inline *b, const DynIrExpr *call) {
   }
 }
 static DynExprId inline_name(Inline *b, uint32_t local, DynSpan span);
+/* An expression with no operands whose value never changes. */
+static bool inline_constant(const DynIrProgram *ir, const DynIrExpr *e) {
+  if (e->kind == DYN_EXPR_ENUM) return !e->item_count;
+  if (e->kind != DYN_EXPR_GLOBAL || e->integer >= ir->global_count) return false;
+  const DynIrGlobal *g = &ir->globals[e->integer];
+  return g->is_const && !g->foreign && g->type == e->type;
+}
 static DynExprId inline_expr(Inline *b, const InlineScope *scope, DynExprId id, unsigned depth);
 /* The output local a pointer parameter named by expression id points at,
    or UINT32_MAX. */
@@ -685,6 +699,14 @@ static DynExprId inline_expr(Inline *b, const InlineScope *scope, DynExprId id,
                          scope->check_origin != 0))
     return id;
   DynIrExpr e = b->in->expressions[id];
+  for (uint32_t i = 0; e.kind == DYN_EXPR_NAME && i < scope->literal_count; ++i) {
+    if (scope->literal_from[i] != e.integer) continue;
+    DynIrExpr literal = b->in->expressions[scope->literal_to[i]];
+    literal.span = e.span;
+    uint32_t copy;
+    INLINE_APPEND(b, expression, expressions_cap, literal, copy);
+    return copy;
+  }
   if (scope->pointer_count) {
     DynExprId rewritten = inline_pointer_use(b, scope, &e, depth);
     if (rewritten != DYN_NO_EXPR || b->failed) return rewritten;
@@ -712,6 +734,30 @@ static DynExprId inline_expr(Inline *b, const InlineScope *scope, DynExprId id,
     e.integer = inline_expr(b, scope, (DynExprId)e.integer, depth + 1);
   e.left = inline_expr(b, scope, e.left, depth + 1);
   e.right = inline_expr(b, scope, e.right, depth + 1);
+  /* A field of a constant struct (atomic.Acquire.kind, after the inliner
+     gave the ordering parameter its constant) is the field's literal, so a
+     case on it folds. */
+  if (e.kind == DYN_EXPR_FIELD && e.left < b->out.expression_count) {
+    const DynIrExpr *record = &b->out.expressions[e.left];
+    for (unsigned hops = 0; record && record->kind == DYN_EXPR_GLOBAL && hops < 8; ++hops) {
+      const DynIrGlobal *g = record->integer < b->in->global_count ? &b->in->globals[record->integer] : NULL;
+      record = g && g->is_const && !g->foreign && g->type == record->type && g->initializer < b->in->expression_count
+                   ? &b->in->expressions[g->initializer] : NULL;
+    }
+    if (record && record->kind == DYN_EXPR_STRUCT && (uint64_t)record->item_start + record->item_count <= b->in->item_count)
+      for (uint32_t i = 0; i < record->item_count; ++i) {
+        const DynIrItem *item = &b->in->items[record->item_start + i];
+        if (item->field_index != e.integer || item->expression >= b->in->expression_count) continue;
+        DynIrExpr literal = b->in->expressions[item->expression];
+        if ((literal.kind != DYN_EXPR_INT && literal.kind != DYN_EXPR_BOOL) || literal.type != e.type) break;
+        literal.span = e.span;
+        literal.check_origin = e.check_origin;
+        uint32_t folded;
+        INLINE_APPEND(b, expression, expressions_cap, literal, folded);
+        ++b->constants;
+        return folded;
+      }
+  }
   if ((uint64_t)e.item_start + e.item_count > b->in->item_count) {
     b->failed = true;
     return DYN_NO_EXPR;
@@ -803,10 +849,24 @@ static unsigned inline_cost(const DynIrProgram *ir, uint32_t start,
             inline_cost(ir, s->else_start, s->else_count, depth + 1, discount);
     if ((uint64_t)s->case_arm_start + s->case_arm_count > ir->case_arm_count)
       return 257;
+    /* A case on an integer variable or its field (an atomic ordering's
+       kind) counts its largest arm: given a constant, it folds to that one
+       arm. */
+    const DynIrExpr *subject = s->kind == DYN_STMT_CASE && s->expression < ir->expression_count
+                                   ? &ir->expressions[s->expression] : NULL;
+    if (subject && subject->kind == DYN_EXPR_FIELD && subject->left < ir->expression_count)
+      subject = &ir->expressions[subject->left];
+    bool fold = subject && subject->kind == DYN_EXPR_NAME && s->expression < ir->expression_count &&
+                ir->expressions[s->expression].type < DYN_TYPE_STRUCT_BASE &&
+                !dyn_type_is_enum(ir->expressions[s->expression].type);
+    unsigned largest = 0;
     for (uint32_t j = 0; j < s->case_arm_count && cost <= 256; ++j) {
       const DynIrCaseArm *arm = &ir->case_arms[s->case_arm_start + j];
-      cost += 1 + inline_cost(ir, arm->body_start, arm->body_count, depth + 1, discount);
+      unsigned arm_cost = 1 + inline_cost(ir, arm->body_start, arm->body_count, depth + 1, discount);
+      if (!fold) cost += arm_cost;
+      else if (arm_cost > largest) largest = arm_cost;
     }
+    cost += largest;
   }
   return cost;
 }
@@ -850,6 +910,13 @@ static bool inline_leaf_expr(const DynIrProgram *ir, DynExprId id,
     break;
   case DYN_EXPR_BINARY: case DYN_EXPR_CONVERT: case DYN_EXPR_STRUCT:
   case DYN_EXPR_FIELD: case DYN_EXPR_CAST: case DYN_EXPR_BITCAST:
+    break;
+  case DYN_EXPR_CALL:
+    /* #volatile_load is one instruction in place, so a function returning
+       one (core/embedded/mmio) is still a leaf. */
+    if (e->integer >= ir->function_count ||
+        ir->functions[e->integer].math_intrinsic != DYN_MATH_INTRINSIC_VOLATILE_LOAD)
+      return false;
     break;
   default:
     return false;
@@ -1015,6 +1082,9 @@ static bool inline_admits(const Inline *b, const InlineScope *scope, uint64_t id
     return false;
   const DynIrFunction *f = &b->in->functions[id];
   if (inline_holds_large_value(b->in, f)) return false;
+  /* A function whose body is only #asm keeps its own code when its text
+     may read its parameters from their argument registers (asm_kept). */
+  if (f->asm_kept) return false;
   /* A planned site expands exactly when the plan chose it. */
   if (node) return b->plan[node].chosen && b->plan[node].function == id;
   if (f->foreign || f->generic || f->variadic || f->is_main ||
@@ -1094,6 +1164,22 @@ static bool inline_call_bound(Inline *b, const InlineScope *scope,
        whose address is never taken, reads that local instead of a copy:
        neither side can change it while the body runs. */
     uint32_t param = b->in->params[f->param_start + i].local_id;
+    /* A constant (a payload-free enum literal or a const global, such as an
+       atomic ordering) given to a parameter the body neither changes nor
+       addresses is read as that constant, so the code generator sees its
+       value (core/sync/atomic chooses its instructions by it). */
+    DynExprId given = b->in->items[call->item_start + i].expression;
+    for (uint32_t k = 0; given < b->in->expression_count && b->in->expressions[given].kind == DYN_EXPR_NAME &&
+                         k < scope->literal_count; ++k)
+      if (scope->literal_from[k] == b->in->expressions[given].integer) given = scope->literal_to[k];
+    if (!bound && b->written && param < b->in->local_count && nested.literal_count < 8 &&
+        !b->written[param] && !b->addressed[param] && given < b->in->expression_count &&
+        inline_constant(b->in, &b->in->expressions[given]) &&
+        b->in->expressions[given].type == b->in->locals[param].type) {
+      nested.literal_from[nested.literal_count] = param;
+      nested.literal_to[nested.literal_count++] = given;
+      continue;
+    }
     if (!bound && b->written && param < b->in->local_count && nested.alias_count < 8 &&
         !b->written[param] && !b->addressed[param] &&
         (dyn_type_is_struct(b->in->locals[param].type) || dyn_type_is_array(b->in->locals[param].type))) {
@@ -1329,6 +1415,12 @@ static bool inline_has_call(const DynIrProgram *ir, DynExprId id, unsigned *budg
   if (e->kind == DYN_EXPR_CALL || e->kind == DYN_EXPR_INDIRECT_CALL || e->item_count) return true;
   return inline_has_call(ir, e->left, budget) || inline_has_call(ir, e->right, budget);
 }
+/* Whether s is `for condition { ... }` with a call in its condition. */
+static bool inline_condition_loop(const Inline *b, const DynIrStmt *s) {
+  unsigned budget = 32;
+  return s->kind == DYN_STMT_FOR && !s->for_range && s->target == DYN_NO_EXPR &&
+         s->expression < b->in->expression_count && inline_has_call(b->in, s->expression, &budget);
+}
 /* A scalar operand without calls: capturing it first keeps the order, and a
    call inside it is left for the spine to expand instead. */
 static bool inline_scalar_operand(const DynIrProgram *ir, DynExprId id) {
@@ -1505,6 +1597,19 @@ static void inline_plan_add(Inline *b, uint32_t parent, DynExprId site, uint32_t
   InlinePlan node = {.parent = parent, .function = function, .site = site, .weight = weight};
   b->plan[b->plan_count++] = node;
 }
+/* The call an expression's spine starts with, as a plan node. */
+static void inline_plan_site(Inline *b, uint32_t parent, DynExprId expression, double weight) {
+  DynExprId wrappers[32]; bool right[32]; unsigned n = 0;
+  DynExprId e = inline_spine(b->in, b->addressed, expression, wrappers, right, &n);
+  if (e >= b->in->expression_count) return;
+  const DynIrExpr *call = &b->in->expressions[e];
+  if (call->kind == DYN_EXPR_CALL && call->integer < b->in->function_count)
+    inline_plan_add(b, parent, e, (uint32_t)call->integer, weight);
+  else if (call->kind == DYN_EXPR_INDIRECT_CALL && call->left < b->in->expression_count) {
+    uint32_t guess = inline_guess(b, b->in->expressions[call->left].type);
+    if (guess != UINT32_MAX) inline_plan_add(b, parent, e, guess, weight);
+  }
+}
 static void inline_plan_walk(Inline *b, uint32_t parent, uint32_t start, uint32_t count, double weight,
                              bool expand, unsigned depth, unsigned *visits) {
   if (depth > 64 || (uint64_t)start + count > b->in->child_count) return;
@@ -1520,23 +1625,14 @@ static void inline_plan_walk(Inline *b, uint32_t parent, uint32_t start, uint32_
                      inline_simple_target(b->in, s->target)) ||
                     (s->kind == DYN_STMT_ASSIGN && s->assignment_op != DYN_OP_NONE &&
                      inline_stable_operand(b->in, b->addressed, s->target));
-    if (expand && eligible && s->expression < b->in->expression_count) {
-      DynExprId wrappers[32]; bool right[32]; unsigned n = 0;
-      DynExprId e = inline_spine(b->in, b->addressed, s->expression, wrappers, right, &n);
-      if (e < b->in->expression_count) {
-        const DynIrExpr *call = &b->in->expressions[e];
-        if (call->kind == DYN_EXPR_CALL && call->integer < b->in->function_count)
-          inline_plan_add(b, parent, e, (uint32_t)call->integer, weight);
-        else if (call->kind == DYN_EXPR_INDIRECT_CALL && call->left < b->in->expression_count) {
-          uint32_t guess = inline_guess(b, b->in->expressions[call->left].type);
-          if (guess != UINT32_MAX) inline_plan_add(b, parent, e, guess, weight);
-        }
-      }
-    }
-    bool child_expand = expand && s->kind != DYN_STMT_DEFER;
+    if (expand && eligible && s->expression < b->in->expression_count)
+      inline_plan_site(b, parent, s->expression, weight);
     double body = s->kind == DYN_STMT_FOR ? weight * 8 : s->kind == DYN_STMT_IF ? weight / 2 : weight;
     double otherwise = s->kind == DYN_STMT_IF ? weight / 2 : body;
     if (body > 1e6) body = 1e6;
+    /* A loop condition runs with the body; inline_one expands it there. */
+    if (expand && inline_condition_loop(b, s)) inline_plan_site(b, parent, s->expression, body);
+    bool child_expand = expand && s->kind != DYN_STMT_DEFER;
     inline_plan_walk(b, parent, s->body_start, s->body_count, body, child_expand, depth + 1, visits);
     inline_plan_walk(b, parent, s->else_start, s->else_count, otherwise, child_expand, depth + 1, visits);
     if ((uint64_t)s->case_arm_start + s->case_arm_count > b->in->case_arm_count) return;
@@ -1553,7 +1649,8 @@ static bool inline_plan_fits(const Inline *b, uint32_t node) {
   const DynIrExpr *call = &b->in->expressions[x->site];
   if (f->foreign || f->generic || f->variadic || f->is_main || f->local_count > 128 ||
       call->item_count != f->param_count || (uint64_t)f->param_start + f->param_count > b->in->param_count ||
-      f->math_intrinsic != DYN_MATH_INTRINSIC_NONE)
+      f->math_intrinsic != DYN_MATH_INTRINSIC_NONE ||
+      f->asm_kept)
     return false;
   /* A repeating site may be twice the size, like LLVM's bonus for loops,
      when it runs often for its size: a large callee behind a branch, such
@@ -1653,7 +1750,8 @@ static bool inline_pure_expr(const DynIrProgram *ir, DynExprId id, unsigned *rem
 static bool inline_pure_leaf(const DynIrProgram *ir, uint64_t function) {
   if (function >= ir->function_count) return false;
   const DynIrFunction *f = &ir->functions[function];
-  if (f->foreign || f->generic || f->variadic || !inline_leaf(ir, f)) return false;
+  if (f->foreign || f->generic || f->variadic || f->math_intrinsic != DYN_MATH_INTRINSIC_NONE ||
+      !inline_leaf(ir, f)) return false;
   unsigned remaining = 24;
   return inline_pure_expr(ir, ir->statements[ir->children[f->body_start]].expression, &remaining);
 }
@@ -1730,6 +1828,7 @@ static unsigned inline_hoist(Inline *b, const InlineScope *scope, DynExprId id, 
 static void inline_hoist_clear(Inline *b, const DynExprId *sites, unsigned count) {
   for (unsigned i = 0; i < count; ++i) b->substitute[sites[i]] = 0;
 }
+static void inline_one(Inline *b, const InlineScope *scope, DynIrStmt s, InlineList *list, unsigned depth);
 static void inline_block(Inline *b, const InlineScope *scope, uint32_t start,
                          uint32_t count, InlineList *list, unsigned depth) {
   if (b->failed)
@@ -1746,6 +1845,12 @@ static void inline_block(Inline *b, const InlineScope *scope, uint32_t start,
     }
     DynIrStmt s = b->in->statements[id];
     if (!s.check_origin) s.check_origin = scope->check_origin;
+    inline_one(b, scope, s, list, depth);
+  }
+}
+/* Rebuilds one statement into list, expanding the calls it admits. */
+static void inline_one(Inline *b, const InlineScope *scope, DynIrStmt s, InlineList *list, unsigned depth) {
+  {
     DynExprId value = DYN_NO_EXPR;
     /* A compound assignment to a local no pointer reaches reads the same
        value whether the call runs before or after that read. */
@@ -1777,9 +1882,15 @@ static void inline_block(Inline *b, const InlineScope *scope, uint32_t start,
     /* An expanded call with no value has run; `_ = f()` of one is done too. */
     if (expanded && (s.kind == DYN_STMT_EXPR || s.kind == DYN_STMT_ASSIGN) && value == DYN_NO_EXPR) {
       inline_hoist_clear(b, hoisted, hoisted_count);
-      continue;
+      return;
     }
-    s.expression = expanded ? value : inline_expr(b, scope, s.expression, 0);
+    /* `for condition { body }` becomes `for { if condition {} else { break } body }`
+       below, so calls in the condition expand like any statement's; a
+       `continue` still evaluates the condition next. */
+    bool rewrite = scope->expand && inline_condition_loop(b, &s);
+    DynExprId condition = s.expression;
+    if (rewrite) s.expression = DYN_NO_EXPR;
+    else s.expression = expanded ? value : inline_expr(b, scope, s.expression, 0);
     inline_hoist_clear(b, hoisted, hoisted_count);
     if (!captured)
       s.target = inline_expr(b, scope, s.target, 0);
@@ -1804,6 +1915,31 @@ static void inline_block(Inline *b, const InlineScope *scope, uint32_t start,
     if (s.kind == DYN_STMT_DEFER)
       child.expand = false;
     InlineList body = {0}, otherwise = {0};
+    if (rewrite) {
+      DynIrStmt check = inline_empty(DYN_STMT_IF, s.span);
+      check.expression = condition;
+      check.check_origin = s.check_origin;
+      inline_one(b, &child, check, &body, depth + 1);
+      if (b->failed) {
+        inline_list_release(b, &body);
+        return;
+      }
+      if (body.count == 1) {
+        /* Nothing expanded: keep the loop's own condition. */
+        s.expression = b->out.statements[body.ids[0]].expression;
+        body.count = 0;
+      } else {
+        DynIrStmt exit = inline_empty(DYN_STMT_BREAK, s.span);
+        exit.target_loop_id = s.loop_id;
+        exit.check_origin = s.check_origin;
+        InlineList leave = {0};
+        inline_statement(b, &leave, exit);
+        uint32_t check_id = body.ids[body.count - 1];
+        uint32_t leave_start = inline_children(b, &leave);
+        b->out.statements[check_id].else_start = leave_start;
+        b->out.statements[check_id].else_count = 1;
+      }
+    }
     inline_block(b, &child, s.body_start, s.body_count, &body, depth + 1);
     inline_block(b, &child, s.else_start, s.else_count, &otherwise, depth + 1);
     s.body_count = (uint32_t)body.count;
@@ -1812,13 +1948,13 @@ static void inline_block(Inline *b, const InlineScope *scope, uint32_t start,
     s.else_start = inline_children(b, &otherwise);
     if ((uint64_t)s.case_arm_start + s.case_arm_count > b->in->case_arm_count) {
       b->failed = true;
-      break;
+      return;
     }
     uint32_t arm_start = (uint32_t)b->out.case_arm_count;
     if (!inline_grow(b, (void **)&b->out.case_arms, &b->arms_cap,
                      b->out.case_arm_count + s.case_arm_count,
                      sizeof(*b->out.case_arms)))
-      break;
+      return;
     b->out.case_arm_count += s.case_arm_count;
     for (uint32_t j = 0; j < s.case_arm_count; ++j) {
       DynIrCaseArm arm = b->in->case_arms[s.case_arm_start + j];
@@ -2004,6 +2140,12 @@ static bool inline_program_within(DynNativeOptimization *o, bool leaf_only, bool
       }
       root = s->target;
     } else if ((s->kind == DYN_STMT_FOR && s->for_pointer) || s->kind == DYN_STMT_CASE) {
+      /* An enum case may bind its payload by reference; a case on an
+         integer, bool or text only reads its subject. */
+      if (s->kind == DYN_STMT_CASE && s->expression < b.in->expression_count &&
+          !dyn_type_is_enum(b.in->expressions[s->expression].type) &&
+          !dyn_type_is_struct(b.in->expressions[s->expression].type))
+        continue;
       root = s->expression;
     } else {
       continue;

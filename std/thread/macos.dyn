@@ -1,7 +1,7 @@
 #target(kernel: darwin)
 #link("System")
 use io "heap/io"
-use sync "std/sync"
+use atomic "core/sync/atomic"
 
 // Apple LP64 pthread_attr_t: eight-byte signature plus 56 opaque bytes.
 struct Attributes { storage: [8]u64 }
@@ -15,7 +15,7 @@ extern fn native_id "pthread_mach_thread_np"(thread: rawptr) u32
 extern fn native_yield "sched_yield"() i32
 extern fn sysctl_by_name "sysctlbyname"(name: *const u8, value: rawptr, length: *usize, new_value: rawptr, new_length: usize) i32
 
-pub struct Thread { handle: rawptr, identifier: u32, entry: fn(rawptr) isize, context: rawptr, ready: sync.AtomicU32 }
+pub struct Thread { handle: rawptr, identifier: u32, entry: fn(rawptr) isize, context: rawptr, ready: atomic.AtomicU32 }
 
 // Debug programs give each thread a stack for fault reports; release
 // programs return at once.
@@ -25,7 +25,7 @@ fn trampoline(context: rawptr) rawptr {
   trace_thread()
   thread := #cast(*Thread, context)
   // Publish the native handle/id before entry can complete and retire its port.
-  for sync.load_u32(&thread.ready) == 0 {
+  for atomic.load_u32(&thread.ready, atomic.SeqCst) == 0 {
     _ = native_yield()
   }
   value := thread.entry(thread.context)
@@ -60,7 +60,7 @@ fn spawn_with_size_untyped(arena: *mem.Arena, stack_size: usize, entry: fn(rawpt
   thread := mem.push<Thread>(arena)
   thread.entry = entry
   thread.context = context
-  sync.store_u32(&thread.ready, 0)
+  atomic.store_u32(&thread.ready, 0, atomic.SeqCst)
   handle: rawptr = nil
   error = create(&handle, &attributes, trampoline, thread)
   if error != 0 {
@@ -70,7 +70,7 @@ fn spawn_with_size_untyped(arena: *mem.Arena, stack_size: usize, entry: fn(rawpt
   }
   thread.handle = handle
   thread.identifier = native_id(handle)
-  sync.store_u32(&thread.ready, 1)
+  atomic.store_u32(&thread.ready, 1, atomic.SeqCst)
   return thread
 }
 

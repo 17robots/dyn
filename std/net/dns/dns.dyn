@@ -1,9 +1,10 @@
 use mem "heap/mem"
-use net "std/net"
 use io "heap/io"
 use random "std/crypto/random"
 use time "std/time"
 use bytes "core/bytes"
+use "core/slice"
+use "std/net/socket"
 
 pub struct Ipv4 { a: u8, b: u8, c: u8, d: u8 }
 pub struct Ipv6 { bytes: [16]u8 }
@@ -97,7 +98,7 @@ fn query_arena(arena: *mem.Arena, name: []const u8, identifier: u16, kind: u16) 
   encoded := query(storage[..], name, identifier, kind)
   if encoded.len == 0 { fail .InvalidInput }
   output := mem.push_bytes(arena, encoded.len)
-  _ = mem.copy(output, encoded)
+  _ = slice.copy(output, encoded)
   return output
 }
 fn query(destination: []u8, name: []const u8, identifier: u16, kind: u16) []u8 {
@@ -216,7 +217,7 @@ fn parse(packet: []const u8, identifier: u16, name: []const u8, addresses: []Ipv
     code := flags & 15
     // NXDOMAIN.
     if code == 3 { fail .NotFound }
-    fail io.IoErr.System(0 - #cast(isize, code))
+    fail .System(0 - #cast(isize, code))
   }
   questions := #cast(usize, load_u16(packet, 4))
   answers := #cast(usize, load_u16(packet, 6))
@@ -285,20 +286,21 @@ fn parse(packet: []const u8, identifier: u16, name: []const u8, addresses: []Ipv
 }
 
 // The server transport address is IPv4; IPv6 refers to AAAA result records.
-// One deadline covers UDP, TCP connect, framing, and every partial transfer.
-// Running out of time fails with Interrupted.
-pub fn resolve_ipv4(arena: *mem.Arena, name: []const u8, server: *const net.Ipv4Address,
-  timeout_milliseconds: i32) []Ipv4!io.IoErr {
+// One deadline, timeout nanoseconds from now (negative waits forever),
+// covers UDP, TCP connect, framing, and every partial transfer. Running out
+// of time fails with Interrupted.
+pub fn resolve_ipv4(arena: *mem.Arena, name: []const u8, server: *const socket.Ipv4Address,
+  timeout: i64) []Ipv4!io.IoErr {
   if conflicts(arena, name) { fail .InvalidInput }
   packet: [65535]u8
-  received := try exchange(name, server, packet[..], timeout_milliseconds, 1)
+  received := try exchange(name, server, packet[..], timeout, 1)
   return try parse_ipv4(arena, packet[..received.length], received.identifier, name)
 }
-pub fn resolve_ipv6(arena: *mem.Arena, name: []const u8, server: *const net.Ipv4Address,
-  timeout_milliseconds: i32) []Ipv6!io.IoErr {
+pub fn resolve_ipv6(arena: *mem.Arena, name: []const u8, server: *const socket.Ipv4Address,
+  timeout: i64) []Ipv6!io.IoErr {
   if conflicts(arena, name) { fail .InvalidInput }
   packet: [65535]u8
-  received := try exchange(name, server, packet[..], timeout_milliseconds, 28)
+  received := try exchange(name, server, packet[..], timeout, 28)
   return try parse_ipv6(arena, packet[..received.length], received.identifier, name)
 }
 
@@ -306,51 +308,50 @@ struct Packet { length: usize, identifier: u16 }
 
 // Waits until descriptor is ready for events, within the deadline.
 fn ready(descriptor: isize, events: i16, deadline: *const time.Deadline, finite: bool) !io.IoErr {
-  timeout: i32 = -1
+  timeout: i64 = -1
   if finite {
-    remaining := time.deadline_remaining(deadline)
-    if remaining == 0 { fail .Interrupted }
-    timeout = #cast(i32, ((remaining + time.Millisecond - 1) / time.Millisecond))
+    timeout = time.deadline_remaining(deadline)
+    if timeout == 0 { fail .Interrupted }
   }
-  if try net.wait(descriptor, events, timeout) == 0 { fail .Interrupted }
+  if try socket.wait(descriptor, events, timeout) == 0 { fail .Interrupted }
 }
 // A server that closes the connection early fails with InvalidInput.
 fn transfer(descriptor: isize, buffer: []u8, sending: bool, deadline: *const time.Deadline, finite: bool) !io.IoErr {
   at: usize = 0
   for at < buffer.len {
-    events := net.PollReadable
+    events := socket.PollReadable
     if sending {
-      events = net.PollWritable
+      events = socket.PollWritable
     }
     try ready(descriptor, events, deadline, finite)
-    moved := net.Attempt{}
+    moved := socket.Attempt{}
     if sending {
-      moved = try net.try_send(descriptor, buffer[at..], 0)
+      moved = try socket.try_send(descriptor, buffer[at..], 0)
     } else {
-      moved = try net.try_receive(descriptor, buffer[at..], 0)
+      moved = try socket.try_receive(descriptor, buffer[at..], 0)
     }
     if moved.blocked { continue }
     if moved.count == 0 { fail .InvalidInput }
     at += moved.count
   }
 }
-fn tcp(name: []const u8, server: *const net.Ipv4Address, packet: []u8,
+fn tcp(name: []const u8, server: *const socket.Ipv4Address, packet: []u8,
   identifier: u16, kind: u16, deadline: *const time.Deadline, finite: bool) Packet!io.IoErr {
   request := query(packet, name, identifier, kind)
   if request.len == 0 { fail .InvalidInput }
-  descriptor := try net.socket(net.AddressFamilyIpv4, net.SocketStream, 0)
+  descriptor := try socket.open(socket.AddressFamilyIpv4, socket.SocketStream, 0)
   defer {
-    net.close(descriptor)
+    socket.close(descriptor)
   }
-  try net.nonblocking(descriptor, true)
+  try socket.nonblocking(descriptor, true)
   pending := false
-  net.connect_ipv4(descriptor, server) catch err {
-    if !net.would_block(err) { fail err }
+  socket.connect_ipv4(descriptor, server) catch err {
+    if !socket.would_block(err) { fail err }
     pending = true
   }
   if pending {
-    try ready(descriptor, net.PollWritable, deadline, finite)
-    try net.socket_error(descriptor)
+    try ready(descriptor, socket.PollWritable, deadline, finite)
+    try socket.pending_error(descriptor)
   }
   prefix: [2]u8
   store_u16(prefix[..], 0, #cast(u16, request.len))
@@ -363,35 +364,35 @@ fn tcp(name: []const u8, server: *const net.Ipv4Address, packet: []u8,
   try transfer(descriptor, packet[..length], false, deadline, finite)
   return Packet{ length: length, identifier: identifier }
 }
-fn exchange(name: []const u8, server: *const net.Ipv4Address, packet: []u8,
-  timeout_milliseconds: i32, kind: u16) Packet!io.IoErr {
-  finite := timeout_milliseconds >= 0
+fn exchange(name: []const u8, server: *const socket.Ipv4Address, packet: []u8,
+  timeout: i64, kind: u16) Packet!io.IoErr {
+  finite := timeout >= 0
   deadline := time.Deadline{}
   if finite {
-    deadline = time.deadline_after(timeout_milliseconds * time.Millisecond)
+    deadline = time.deadline_after(timeout)
   }
   entropy: [2]u8
   // No system randomness: System(0).
-  random.fill(entropy[..]) catch { fail io.IoErr.System(0) }
+  random.fill(entropy[..]) catch { fail .System(0) }
   identifier := load_u16(entropy[..], 0)
   request := query(packet, name, identifier, kind)
   if request.len == 0 { fail .InvalidInput }
-  descriptor := try net.socket(net.AddressFamilyIpv4, net.SocketDatagram, 0)
+  descriptor := try socket.open(socket.AddressFamilyIpv4, socket.SocketDatagram, 0)
   defer {
-    net.close(descriptor)
+    socket.close(descriptor)
   }
-  try net.nonblocking(descriptor, true)
-  try net.connect_ipv4(descriptor, server)
-  sent := try net.send(descriptor, request, 0)
+  try socket.nonblocking(descriptor, true)
+  try socket.connect_ipv4(descriptor, server)
+  sent := try socket.send(descriptor, request, 0)
   // The query was cut short: EIO.
-  if sent != request.len { fail io.IoErr.System(-5) }
+  if sent != request.len { fail .System(-5) }
   for {
-    try ready(descriptor, net.PollReadable, &deadline, finite)
-    length := net.receive_packet(descriptor, packet) catch err {
+    try ready(descriptor, socket.PollReadable, &deadline, finite)
+    length := socket.receive_packet(descriptor, packet) catch err {
       case err {
         .Interrupted => { continue }
         _ => {
-          if net.would_block(err) { continue }
+          if socket.would_block(err) { continue }
           fail err
         }
       }

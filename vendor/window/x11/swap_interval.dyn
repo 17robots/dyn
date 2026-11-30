@@ -55,11 +55,11 @@ pub fn set_swap_interval(window: *Window, interval: i32) !io.IoErr {
   context_error_seen = false
   make_current(window) catch {
     _ = sync(window.display, 0)
-    fail io.IoErr.Library(#cast(isize, 0))
+    fail .Library(#cast(isize, 0))
   }
   pointer := swap_extensions(window.display, screen(window.display))
   _ = sync(window.display, 0)
-  if context_error_seen { fail io.IoErr.Library(#cast(isize, 0)) }
+  if context_error_seen { fail .Library(#cast(isize, 0)) }
   if pointer == nil { fail .Unsupported }
   length := c.string_length(pointer, 65536)
   if length == 65536 { fail .Capacity }
@@ -70,7 +70,7 @@ pub fn set_swap_interval(window: *Window, interval: i32) !io.IoErr {
     if apply != nil {
       apply(window.display, window.handle, interval)
       _ = sync(window.display, 0)
-      if context_error_seen { fail io.IoErr.Library(#cast(isize, 0)) }
+      if context_error_seen { fail .Library(#cast(isize, 0)) }
       return
     }
   }
@@ -80,7 +80,7 @@ pub fn set_swap_interval(window: *Window, interval: i32) !io.IoErr {
     if apply != nil {
       code := apply(#cast(u32, interval))
       _ = sync(window.display, 0)
-      if code != 0 || context_error_seen { fail io.IoErr.Library(#cast(isize, 0)) }
+      if code != 0 || context_error_seen { fail .Library(#cast(isize, 0)) }
       return
     }
   }
@@ -90,11 +90,11 @@ pub fn set_swap_interval(window: *Window, interval: i32) !io.IoErr {
     if apply != nil {
       code := apply(interval)
       _ = sync(window.display, 0)
-      if code != 0 || context_error_seen { fail io.IoErr.Library(#cast(isize, 0)) }
+      if code != 0 || context_error_seen { fail .Library(#cast(isize, 0)) }
       return
     }
   }
   _ = sync(window.display, 0)
-  if context_error_seen { fail io.IoErr.Library(#cast(isize, 0)) }
+  if context_error_seen { fail .Library(#cast(isize, 0)) }
   fail .Unsupported
 }

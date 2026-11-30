@@ -17,10 +17,10 @@ use "heap/mem"
 // their tripled forms) or single symbol characters. Labels borrow the source.
 //
 // Lookups never return nil: a missing node is the shared, all-zero nil node, so
-// lookups chain and read as empty. Check with is_nil. Never write through a
+// lookups chain and read as empty. Check with is_missing. Never write through a
 // node returned by a lookup without checking it first.
 
-pub enum Kind { Nil, Root, Main, Tag }
+pub enum Kind { Missing, Root, Main, Tag }
 pub enum Label { None, Identifier, Number, String, Symbol }
 
 pub struct Node {
@@ -50,7 +50,7 @@ struct Parser {
 }
 
 // The read-only stub returned for every miss. All fields are zero.
-pub const nil_node: Node = Node{}
+pub const Nil: Node = Node{}
 
 // Nodes are pushed with mem.push, so a full fixed arena panics. The root is
 // never nil. Malformed text fails with Invalid at the offending byte and
@@ -59,39 +59,34 @@ pub fn parse(arena: *mem.Arena, source: []const u8) *Node!parse.ParseErr {
   mark := mem.arena_mark(arena)
   parser := Parser{ arena: arena, source: source }
   root := mem.push<Node>(arena)
-  root.kind = Kind.Root
+  root.kind = .Root
   parse_children(&parser, root, 0)
   if parser.failed {
     mem.arena_rewind(arena, mark)
-    fail parse.ParseErr.Invalid(parser.error_offset)
+    fail .Invalid(parser.error_offset)
   }
   return root
 }
 
-// The shared nil node. Its fields are all zero.
-pub fn empty() *Node {
-  return #cast(*Node, &nil_node)
-}
-
-pub fn is_nil(node: *const Node) bool {
-  return node == nil || node.kind == Kind.Nil
+pub fn is_missing(node: *const Node) bool {
+  return node == nil || node.kind == .Missing
 }
 
 // First child labeled name, or the nil node.
 pub fn child(node: *const Node, name: []const u8) *Node {
-  if !is_nil(node) {
+  if !is_missing(node) {
     current := node.first
     for current != nil {
       if bytes.equal(current.string, name) { return current }
       current = current.next
     }
   }
-  return #cast(*Node, &nil_node)
+  return #cast(*Node, &Nil)
 }
 
 // Child number index, or the nil node.
 pub fn child_at(node: *const Node, index: usize) *Node {
-  if !is_nil(node) {
+  if !is_missing(node) {
     current := node.first
     at: usize = 0
     for current != nil {
@@ -100,12 +95,12 @@ pub fn child_at(node: *const Node, index: usize) *Node {
       current = current.next
     }
   }
-  return #cast(*Node, &nil_node)
+  return #cast(*Node, &Nil)
 }
 
 pub fn child_count(node: *const Node) usize {
   count: usize = 0
-  if !is_nil(node) {
+  if !is_missing(node) {
     current := node.first
     for current != nil {
       count += 1
@@ -117,18 +112,18 @@ pub fn child_count(node: *const Node) usize {
 
 // Tag named name, or the nil node. A tag's arguments are its children.
 pub fn tag(node: *const Node, name: []const u8) *Node {
-  if !is_nil(node) {
+  if !is_missing(node) {
     current := node.first_tag
     for current != nil {
       if bytes.equal(current.string, name) { return current }
       current = current.next
     }
   }
-  return #cast(*Node, &nil_node)
+  return #cast(*Node, &Nil)
 }
 
 pub fn has_tag(node: *const Node, name: []const u8) bool {
-  return !is_nil(tag(node, name))
+  return !is_missing(tag(node, name))
 }
 
 // 1-based line of a byte offset, for error messages.
@@ -224,7 +219,7 @@ fn read_string(parser: *Parser, node: *Node, quote: u8) {
       closed = parser.at + 2 < source.len && byte == quote && source[parser.at + 1] == quote && source[parser.at + 2] == quote
     }
     if closed {
-      node.label = Label.String
+      node.label = .String
       node.string = source[body..parser.at]
       parser.at += width
       return
@@ -242,19 +237,19 @@ fn read_label(parser: *Parser, node: *Node) {
     for parser.at < source.len && (letter(source[parser.at]) || digit(source[parser.at])) {
       parser.at += 1
     }
-    node.label = Label.Identifier
+    node.label = .Identifier
     node.string = source[start..parser.at]
   } else if digit(byte) {
     for parser.at < source.len && (letter(source[parser.at]) || digit(source[parser.at]) || source[parser.at] == '.') {
       parser.at += 1
     }
-    node.label = Label.Number
+    node.label = .Number
     node.string = source[start..parser.at]
   } else if byte == '"' || byte == '\'' || byte == '`' {
     read_string(parser, node, byte)
   } else {
     parser.at += 1
-    node.label = Label.Symbol
+    node.label = .Symbol
     node.string = source[start..parser.at]
   }
 }
@@ -315,7 +310,7 @@ fn parse_group(parser: *Parser, node: *Node) {
 fn parse_node(parser: *Parser) *Node {
   source := parser.source
   node := mem.push<Node>(parser.arena)
-  node.kind = Kind.Main
+  node.kind = .Main
   node.offset = parser.at
   for parser.at < source.len && source[parser.at] == '@' {
     tag_offset := parser.at
@@ -325,7 +320,7 @@ fn parse_node(parser: *Parser) *Node {
       return node
     }
     tag_node := mem.push<Node>(parser.arena)
-    tag_node.kind = Kind.Tag
+    tag_node.kind = .Tag
     tag_node.offset = tag_offset
     read_label(parser, tag_node)
     if parser.at < source.len && source[parser.at] == '(' {

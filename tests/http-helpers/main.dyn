@@ -2,9 +2,10 @@
 // line, for tests/http-helpers.py to compare.
 use "heap/encoding/json"
 use "heap/io"
-use "std/net"
 use "std/net/http"
 use "core/parse"
+use "std/time"
+use "std/net/socket"
 
 // The JSON a writer finished, or "" when it failed.
 fn finished(w: *const json.Writer) []const u8 {
@@ -16,8 +17,8 @@ fn finish_failed(w: *const json.Writer) bool {
   return false
 }
 fn request(raw: []const u8) http.Request {
-  framed := http.frame_request(raw, 8192)
-  if framed.status != http.FrameStatus.Ready {
+  framed := http.frame_request(raw, 8192) catch { #panic("frame") }
+  if framed.status != .Ready {
     #panic("frame")
   }
   return framed.request
@@ -40,7 +41,7 @@ fn chunk_pieces(message: []const u8) {
       length += 1
     }
     at += step.consumed
-    if step.done {
+    if step.ended {
       state = "done"
       break
     }
@@ -104,10 +105,10 @@ fn main() {
   io.println("{}", date_kind("Sunday, 06-Nov-94 08:49:37 GMT"))
   io.println("{}", http.status_reason(304))
   io.println("{}", http.status_reason(599))
-  io.println("{}", http.set_cookie(storage[..], http.Cookie{ name: "sid", value: "abc", path: "/", max_age: 60, http_only: true, secure: true, same_site: http.SameSite.Strict }) catch storage[..0])
+  io.println("{}", http.set_cookie(storage[..], http.Cookie{ name: "sid", value: "abc", path: "/", max_age: 60, http_only: true, secure: true, same_site: .Strict }) catch storage[..0])
   io.println("{}", http.set_cookie(storage[..], http.Cookie{ name: "sid", value: "", max_age: -1 }) catch storage[..0])
   io.println("{}", cookie_kind(storage[..], http.Cookie{ name: "x", value: "a;b" }))
-  io.println("{}", cookie_kind(storage[..], http.Cookie{ name: "x", value: "1", same_site: http.SameSite.None }))
+  io.println("{}", cookie_kind(storage[..], http.Cookie{ name: "x", value: "1", same_site: .None }))
   with_cookies := request("GET / HTTP/1.1\r\nHost: x\r\nCookie: a=1; theme=\"dark\"\r\nCookie: sid=s3\r\n\r\n")
   theme := http.cookie(&with_cookies, "theme") catch "?"
   sid := http.cookie(&with_cookies, "sid") catch "?"
@@ -158,15 +159,15 @@ fn main() {
   json.integer(&wrong, 1)
   io.println("{}", finish_failed(&wrong))
   buckets: [16]http.Bucket
-  limit := http.limiter(buckets[..], 3, 1, 1000)
+  limit := http.limiter(buckets[..], 3, 1, time.Second)
   allowed: usize = 0
   for i in 0..10 {
     if http.allow_at(&limit, 7, 0) {
       allowed += 1
     }
   }
-  io.println("limit {} {} {} {}", allowed, http.allow_at(&limit, 7, 500), http.allow_at(&limit, 7, 1000), http.allow_at(&limit, 8, 1000))
-  six := net.Ip{ length: 16 }
+  io.println("limit {} {} {} {}", allowed, http.allow_at(&limit, 7, 500 * time.Millisecond), http.allow_at(&limit, 7, 1000 * time.Millisecond), http.allow_at(&limit, 8, 1000))
+  six := socket.Ip{ length: 16 }
   six.bytes[0] = 0x20
   six.bytes[1] = 0x01
   six.bytes[2] = 0x0d
@@ -174,7 +175,7 @@ fn main() {
   six.bytes[11] = 1
   six.bytes[15] = 1
   address_text: [64]u8
-  io.println("{}", net.ip_text(address_text[..], six))
+  io.println("{}", socket.ip_text(address_text[..], six))
   tiny: [4]u8
   small := json.writer(tiny[..])
   json.text(&small, "too long")

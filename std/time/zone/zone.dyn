@@ -151,7 +151,7 @@ fn read_i64(data: []const u8, at: usize) i64 {
 // result borrows nothing from data. name is copied into the zone.
 // Data that is not a valid TZif file fails with Invalid(0).
 pub fn parse_tzif(arena: *mem.Arena, name: []const u8, data: []const u8) Zone!parse.ParseErr {
-  if data.len < 44 || !bytes.starts_with(data, "TZif") { fail parse.ParseErr.Invalid(0) }
+  if data.len < 44 || !bytes.starts_with(data, "TZif") { fail .Invalid(0) }
   mark := mem.arena_mark(arena)
   version := data[4]
   at: usize = 0
@@ -167,7 +167,7 @@ pub fn parse_tzif(arena: *mem.Arena, name: []const u8, data: []const u8) Zone!pa
     character_count := #cast(usize, read_u32(counts, 20))
     at = 44 + transition_count * 5 + type_count * 6 + character_count + leap_count * 8 + standard_count + utc_count
     time_size = 8
-    if at + 44 > data.len || !bytes.starts_with(data[at..], "TZif") { fail parse.ParseErr.Invalid(0) }
+    if at + 44 > data.len || !bytes.starts_with(data[at..], "TZif") { fail .Invalid(0) }
   }
   counts := data[at + 20..at + 44]
   utc_count := #cast(usize, read_u32(counts, 0))
@@ -178,7 +178,7 @@ pub fn parse_tzif(arena: *mem.Arena, name: []const u8, data: []const u8) Zone!pa
   character_count := #cast(usize, read_u32(counts, 20))
   body := at + 44
   size := transition_count * time_size + transition_count + type_count * 6 + character_count + leap_count * (time_size + 4) + standard_count + utc_count
-  if type_count == 0 || type_count > 256 || body + size > data.len { fail parse.ParseErr.Invalid(0) }
+  if type_count == 0 || type_count > 256 || body + size > data.len { fail .Invalid(0) }
   zone := Zone{ name: strings.clone(arena, name) }
   zone.transitions = mem.push_array<i64>(arena, transition_count)
   zone.transition_types = mem.push_array<u8>(arena, transition_count)
@@ -195,7 +195,7 @@ pub fn parse_tzif(arena: *mem.Arena, name: []const u8, data: []const u8) Zone!pa
     index := data[indexes + i]
     if index >= type_count {
       mem.arena_rewind(arena, mark)
-      fail parse.ParseErr.Invalid(0)
+      fail .Invalid(0)
     }
     zone.transition_types[i] = index
   }
@@ -207,7 +207,7 @@ pub fn parse_tzif(arena: *mem.Arena, name: []const u8, data: []const u8) Zone!pa
     designation := #cast(usize, data[entry + 5])
     if designation >= character_count {
       mem.arena_rewind(arena, mark)
-      fail parse.ParseErr.Invalid(0)
+      fail .Invalid(0)
     }
     end := designation
     for end < character_count && characters[end] != 0 {
@@ -225,7 +225,7 @@ pub fn parse_tzif(arena: *mem.Arena, name: []const u8, data: []const u8) Zone!pa
       if close < data.len && close > footer + 1 {
         rule := parse_posix(arena, data[footer + 1..close]) catch {
           mem.arena_rewind(arena, mark)
-          fail parse.ParseErr.Invalid(footer + 1)
+          fail .Invalid(footer + 1)
         }
         zone.has_rule = true
         zone.standard = rule.standard
@@ -384,7 +384,7 @@ pub fn parse_posix(arena: *mem.Arena, text: []const u8) Zone!parse.ParseErr {
   }
   if !cursor.ok || cursor.at != text.len {
     mem.arena_rewind(arena, mark)
-    fail parse.ParseErr.Invalid(cursor.at)
+    fail .Invalid(cursor.at)
   }
   return zone
 }

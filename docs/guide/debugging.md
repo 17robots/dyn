@@ -58,6 +58,19 @@ stack trace:
   at main (src/main.dyn:9)
 ```
 
+### Symbol names
+
+Debuggers, profilers, `nm` and stack traces see the same names. A function of the main module
+keeps its own name (`main`, `fail`). A function of any other module is named by the path the
+program imports the module by, with `/` written as `.`: `heap.io.println`, `core.math.min`, and
+`drivers.uart.init` for the project module `./drivers/uart` (a module outside the project, such as
+`../shared/log`, starts with `^` for each `..`: `^.shared.log.write`). Globals are named the same
+way. An instance of a generic function appends each type argument: a plain type name after a dot
+(`core.math.min.u32`), anything else in parentheses with its Dyn spelling
+(`heap.list.push.([]const u8)`, `heap.list.push.(heap.io.Writer)`). `extern fn` and `export fn`
+use their link symbol. Names never depend on where the project or the SDK is on disk, so two
+checkouts build identical objects.
+
 A failed runtime check names the function, file and line, and a failed index check also the index
 and the length it had to be below:
 
@@ -73,8 +86,8 @@ the debugger's C-like casts when inspecting values.
 
 Integer arithmetic wraps. To find overflow that is not meant, build with `--check-overflow`:
 `+`, `-`, `*`, `<<` and negation in your own modules then panic with `overflow.ok` and a stack
-trace. Library code keeps wrapping. Use `math.wrapping_add`, `wrapping_sub` and `wrapping_mul`
-from `core/math` where your code wraps on purpose. The flag works in debug and release builds.
+trace. Library code keeps wrapping. Write `#wrapping(a + b)` where your code wraps on
+purpose. The flag works in debug and release builds.
 
 ## Memory faults
 

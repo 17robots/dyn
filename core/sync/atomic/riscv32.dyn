@@ -1,0 +1,208 @@
+#target(arch: riscv32)
+// RISC-V A: amoswap/amoadd with .aq/.rl/.aqrl from the ordering, lr/sc
+// loops for compare-exchange, and the fences of the standard mapping
+// (unprivileged spec, table A.6) around loads and stores. A case on the
+// ordering folds once a release build inlines the call.
+//
+// RV32 has no 64-bit atomic instructions. A 64-bit cell clears the
+// interrupt enable (mstatus.MIE: riscv32 boards run in machine mode)
+// around a two-word access and restores it, so an interrupt handler
+// using the same cell cannot interleave. That is atomic on one hart
+// only: harts that share a 64-bit cell need a lock.
+
+pub fn load_u32(cell: *const AtomicU32, order: Ordering) u32 {
+  value: u32 = 0
+  case order.kind {
+    0 => { #asm("lw {}, 0({})", value, cell) }
+    1 => {
+      #asm({
+        "lw {}, 0({})"
+        "fence r, rw"
+      }, value, cell)
+    }
+    _ => {
+      #asm({
+        "fence rw, rw"
+        "lw {}, 0({})"
+        "fence r, rw"
+      }, value, cell)
+    }
+  }
+  return value
+}
+
+pub fn store_u32(cell: *AtomicU32, desired: u32, order: Ordering) {
+  case order.kind {
+    0 => { #asm("sw {}, 0({})", desired, cell) }
+    _ => {
+      #asm({
+        "fence rw, w"
+        "sw {}, 0({})"
+      }, desired, cell)
+    }
+  }
+}
+
+pub fn exchange_u32(cell: *AtomicU32, desired: u32, order: Ordering) u32 {
+  old: u32 = 0
+  case order.kind {
+    0 => { #asm("amoswap.w {}, {}, ({})", old, desired, cell) }
+    1 => { #asm("amoswap.w.aq {}, {}, ({})", old, desired, cell) }
+    2 => { #asm("amoswap.w.rl {}, {}, ({})", old, desired, cell) }
+    _ => { #asm("amoswap.w.aqrl {}, {}, ({})", old, desired, cell) }
+  }
+  return old
+}
+
+pub fn compare_exchange_u32(cell: *AtomicU32, expected: u32, desired: u32, order: Ordering) bool {
+  old: u32 = 0
+  status: usize = 0
+  case order.kind {
+    0 => {
+      #asm({
+        "1: lr.w {}, ({})"
+        "bne {}, {}, 2f"
+        "sc.w {}, {}, ({})"
+        "bnez {}, 1b"
+        "2:"
+      }, old, cell, old, expected, status, desired, cell, status)
+    }
+    1 => {
+      #asm({
+        "1: lr.w.aq {}, ({})"
+        "bne {}, {}, 2f"
+        "sc.w {}, {}, ({})"
+        "bnez {}, 1b"
+        "2:"
+      }, old, cell, old, expected, status, desired, cell, status)
+    }
+    2 => {
+      #asm({
+        "1: lr.w {}, ({})"
+        "bne {}, {}, 2f"
+        "sc.w.rl {}, {}, ({})"
+        "bnez {}, 1b"
+        "2:"
+      }, old, cell, old, expected, status, desired, cell, status)
+    }
+    3 => {
+      #asm({
+        "1: lr.w.aq {}, ({})"
+        "bne {}, {}, 2f"
+        "sc.w.rl {}, {}, ({})"
+        "bnez {}, 1b"
+        "2:"
+      }, old, cell, old, expected, status, desired, cell, status)
+    }
+    _ => {
+      #asm({
+        "1: lr.w.aqrl {}, ({})"
+        "bne {}, {}, 2f"
+        "sc.w.rl {}, {}, ({})"
+        "bnez {}, 1b"
+        "2:"
+      }, old, cell, old, expected, status, desired, cell, status)
+    }
+  }
+  return old == expected
+}
+
+pub fn fetch_add_u32(cell: *AtomicU32, amount: u32, order: Ordering) u32 {
+  old: u32 = 0
+  case order.kind {
+    0 => { #asm("amoadd.w {}, {}, ({})", old, amount, cell) }
+    1 => { #asm("amoadd.w.aq {}, {}, ({})", old, amount, cell) }
+    2 => { #asm("amoadd.w.rl {}, {}, ({})", old, amount, cell) }
+    _ => { #asm("amoadd.w.aqrl {}, {}, ({})", old, amount, cell) }
+  }
+  return old
+}
+
+// The 64-bit operations are functions of their own, called like the
+// routines they replace: a 64-bit cell's address in a0, a value in a1:a2
+// (compare-exchange: expected a1:a2, desired a3:a4), the result in a0 or
+// a0:a1. t3 holds the interrupt enable bit found on entry.
+
+pub fn load_u64(cell: *const AtomicU64, order: Ordering) u64 {
+  #asm({
+    "fence rw, rw"
+    "csrrci t3, mstatus, 8"
+    "lw a1, 4(a0)"
+    "lw a0, 0(a0)"
+    "andi t3, t3, 8"
+    "csrs mstatus, t3"
+    "fence rw, rw"
+    "ret"
+  })
+}
+
+pub fn store_u64(cell: *AtomicU64, desired: u64, order: Ordering) {
+  #asm({
+    "fence rw, rw"
+    "csrrci t3, mstatus, 8"
+    "sw a1, 0(a0)"
+    "sw a2, 4(a0)"
+    "andi t3, t3, 8"
+    "csrs mstatus, t3"
+    "fence rw, rw"
+    "ret"
+  })
+}
+
+pub fn exchange_u64(cell: *AtomicU64, desired: u64, order: Ordering) u64 {
+  #asm({
+    "fence rw, rw"
+    "csrrci t3, mstatus, 8"
+    "lw t0, 0(a0)"
+    "lw t1, 4(a0)"
+    "sw a1, 0(a0)"
+    "sw a2, 4(a0)"
+    "andi t3, t3, 8"
+    "csrs mstatus, t3"
+    "mv a0, t0"
+    "mv a1, t1"
+    "fence rw, rw"
+    "ret"
+  })
+}
+
+pub fn fetch_add_u64(cell: *AtomicU64, amount: u64, order: Ordering) u64 {
+  #asm({
+    "fence rw, rw"
+    "csrrci t3, mstatus, 8"
+    "lw t0, 0(a0)"
+    "lw t1, 4(a0)"
+    "add t2, t0, a1"
+    "sltu a3, t2, t0"
+    "add a2, t1, a2"
+    "add a2, a2, a3"
+    "sw t2, 0(a0)"
+    "sw a2, 4(a0)"
+    "andi t3, t3, 8"
+    "csrs mstatus, t3"
+    "mv a0, t0"
+    "mv a1, t1"
+    "fence rw, rw"
+    "ret"
+  })
+}
+
+pub fn compare_exchange_u64(cell: *AtomicU64, expected: u64, desired: u64, order: Ordering) bool {
+  #asm({
+    "fence rw, rw"
+    "csrrci t3, mstatus, 8"
+    "lw t0, 0(a0)"
+    "lw t1, 4(a0)"
+    "bne t0, a1, 1f"
+    "bne t1, a2, 1f"
+    "sw a3, 0(a0)"
+    "sw a4, 4(a0)"
+    "li a0, 1"
+    "j 2f"
+    "1: li a0, 0"
+    "2: andi t3, t3, 8"
+    "csrs mstatus, t3"
+    "fence rw, rw"
+    "ret"
+  })
+}

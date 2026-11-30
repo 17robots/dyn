@@ -1,5 +1,7 @@
 // mem.advise_sparse: touching one byte every 2 MiB of an advised region costs
-// one 4 KiB page each, not a huge page. Prints resident KiB before and after.
+// one 4 KiB page each, not a huge page. Prints "sparse" when the writes grew
+// the resident set by less than 1 MiB (huge pages would make it 64 MiB), so
+// the output does not depend on which page the binary's layout leaves resident.
 use "std/fs"
 use "heap/io"
 use "heap/mem"
@@ -18,7 +20,7 @@ fn resident_kib() u64 {
   for end < rest.len && rest[end] != ' ' {
     end += 1
   }
-  return (parse.u64_decimal(rest[..end]) catch 0) * 4
+  return (parse.value<u64>(rest[..end]) catch 0) * 4
 }
 
 fn main() {
@@ -32,7 +34,12 @@ fn main() {
     region[at] = 1
     at += 2 * mem.MiB
   }
-  io.println("{}", resident_kib() - before)
+  grown := resident_kib() - before
+  if grown < 1024 {
+    io.println("sparse")
+  } else {
+    io.println("{} KiB resident after 32 one-byte writes", grown)
+  }
 }
 
 // The whole file at path; empty when it cannot be read.

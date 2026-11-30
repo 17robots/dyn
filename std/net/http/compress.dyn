@@ -1,7 +1,8 @@
 use gzip "heap/compress/gzip"
+use "heap/compress/deflate"
 
 // Gzip for dynamic responses. Static assets carry a precompressed copy
-// instead (see make_asset).
+// instead (see push_asset).
 
 // Bodies shorter than this go out as they are: a gzip member has 18 bytes of
 // framing, and small bodies fit one packet either way.
@@ -20,7 +21,7 @@ pub const CompressHeaders: usize = 30
 // that already set Content-Encoding, or carry more than CompressHeaders
 // headers, send body as respond would.
 pub fn respond_compressed(response: *Response, request: *const Request, body: []const u8, options: ResponseOptions,
-  level: u8, encoder: *gzip.Encoder) !io.IoErr {
+  level: i32, encoder: *deflate.Encoder) !io.IoErr {
   if !compressible(options.content_type) || body.len < CompressMinimum || options.headers.len > CompressHeaders ||
     has_coding(options.headers) {
     try respond(response, body, options)
@@ -46,7 +47,7 @@ pub fn respond_compressed(response: *Response, request: *const Request, body: []
     return
   }
   // A body that does not compress into the reservation goes out as it is.
-  encoded := gzip.write(storage, body, level, encoder) catch {
+  encoded := gzip.compress_to(storage, body, level, encoder) catch {
     try respond(response, body, varied)
     return
   }

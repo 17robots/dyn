@@ -1,0 +1,74 @@
+#target(kernel: linux)
+use "std/os/linux/sys"
+pub const AddressFamilyIpv6: usize = 10
+const UnixPathLimit: usize = 107
+const SocketLevel: usize = 1
+const ReuseOption: usize = 2
+const ErrorOption: usize = 4
+const TcpLevel: usize = 6
+const NoDelayOption: usize = 1
+// Zero: no load-balancing SO_REUSEPORT on this platform.
+const ReusePortOption: usize = 15
+const NoSignalFlag: usize = 16384
+const NonblockingFlag: isize = 2048
+const ReceiveTimeoutOption: usize = 20
+const SendTimeoutOption: usize = 21
+fn native_would_block(code: isize) bool {
+  return code == -11 || code == -115
+}
+fn address_family(bytes: []u8, _length: usize, family: usize) {
+  bytes[0] = #cast(u8, family)
+}
+fn read_family(bytes: []const u8) usize {
+  return bytes[0]
+}
+// SOCK_CLOEXEC: sockets, like files, do not leak into spawned programs.
+fn native_socket(family: usize, kind: usize, protocol: usize) isize {
+  return sys.syscall3(sys.Socket, family, kind | 524288, protocol)
+}
+// One accept4 sets SOCK_CLOEXEC, and SOCK_NONBLOCK when asked.
+fn native_accept(descriptor: isize, address: *u8, length: *u32, nonblocking: bool) isize {
+  flags: usize = 524288
+  if nonblocking { flags = flags | 2048 }
+  return sys.syscall4(sys.Accept4, descriptor, address, length, flags)
+}
+// ppoll on every architecture: aarch64 and riscv64 have no poll.
+struct PollTimeout { seconds: isize, nanoseconds: isize }
+fn poll_native(descriptors: []PollDescriptor, timeout_milliseconds: i32) isize {
+  descriptor_pointer: *PollDescriptor = nil
+  if descriptors.len > 0 {
+    descriptor_pointer = &descriptors[0]
+  }
+  timeout := PollTimeout{}
+  timeout_pointer: *PollTimeout = nil
+  if timeout_milliseconds >= 0 {
+    timeout.seconds = (timeout_milliseconds / 1000)
+    timeout.nanoseconds = #cast(isize, (timeout_milliseconds % 1000)) * 1000000
+    timeout_pointer = &timeout
+  }
+  return sys.syscall5(sys.Ppoll, descriptor_pointer, descriptors.len, timeout_pointer, 0, 8)
+}
+
+// A value greater than capacity means the datagram was truncated.
+pub fn receive_packet(descriptor: isize, bytes: []u8) usize!io.IoErr {
+  data: *u8 = nil
+  if bytes.len > 0 {
+    data = &bytes[0]
+  }
+  value := native_receive(descriptor, data, bytes.len, 32, nil, nil)
+  for value == -4 {
+    value = native_receive(descriptor, data, bytes.len, 32, nil, nil)
+  }
+  _ = try check(value)
+  return #cast(usize, value)
+}
+
+fn native_err(code: isize) io.IoErr {
+  return io.linux_err(code)
+}
+
+const MulticastJoinOption: usize = 35
+const MulticastLeaveOption: usize = 36
+const MulticastInterfaceOption: usize = 32
+const MulticastTtlOption: usize = 33
+const MulticastLoopOption: usize = 34

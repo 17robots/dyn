@@ -3,13 +3,13 @@ use parse "core/parse"
 // offset advances only on success. After invalid UTF-8 the iterator stays
 // failed: next_grapheme fails the same way again. ended turns true when
 // next_grapheme returns no cluster, at the end of the text or after a failure.
-pub struct Graphemes { source: []const u8, offset: usize, failed: bool, error_offset: usize, ended: bool }
+pub struct Graphemes { source: []const u8, offset: usize, failed: bool, failure: parse.ParseErr, ended: bool }
 // Stops the iterator for good and returns the failure at offset.
 fn invalid(state: *Graphemes, offset: usize) parse.ParseErr {
   state.failed = true
-  state.error_offset = offset
+  state.failure = .Invalid(offset)
   state.ended = true
-  return parse.ParseErr.Invalid(offset)
+  return state.failure
 }
 pub fn graphemes(source: []const u8) Graphemes {
   return Graphemes{ source: source }
@@ -24,7 +24,7 @@ pub fn next_grapheme(state: *Graphemes) []const u8!parse.ParseErr {
     state.ended = true
     return ""
   }
-  if state.failed { fail invalid(state, state.error_offset) }
+  if state.failed { fail state.failure }
   start := state.offset
   first := utf8.decode(state.source, start)
   if !first.valid { fail invalid(state, start) }

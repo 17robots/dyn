@@ -56,7 +56,7 @@ fn numbers() {
   io.println("numbers: {} {} {} {}", wide, narrow, ratio, bits != 0)
   // Debug builds stop with overflow.ok when + - * << or negation overflows;
   // release builds wrap. Code that means to wrap, like a hash, says so with
-  // math.wrapping_add, wrapping_sub or wrapping_mul. Division by zero always
+  // #wrapping(a + b). Division by zero always
   // panics. Floats are IEEE-754. Float to integer casts saturate, and NaN
   // becomes 0, on every target.
   io.println("saturate: {}", #cast(u8, 1000.0))
@@ -154,16 +154,16 @@ enum Shape {
 // one-statement block may stay on one line.
 fn area(s: Shape) f32 {
   case s {
-    Shape.Null => { return 0.0 }
-    Shape.Circle(r) => { return 3.14159 * r * r }
-    Shape.Rect(size) => { return size.x * size.y }
+    .Null => { return 0.0 }
+    .Circle(r) => { return 3.14159 * r * r }
+    .Rect(size) => { return size.x * size.y }
   }
 }
 
 // `Variant(*name)` binds a pointer to the payload so the arm can change it in place.
 fn grow(s: *Shape) {
   case s.* {
-    Shape.Circle(*r) => {
+    .Circle(*r) => {
       r.* += 1.0
     }
     _ => {}
@@ -173,10 +173,10 @@ fn grow(s: *Shape) {
 fn enums() {
   c := Color.Green
   op := enums.from_int<Op>(2)                // an integer becomes an enum only here
-  io.println("color tag {} op is Sub {} errno {}", #cast(u32, c), op == Op.Sub, #cast(i32, Errno.Io))
+  io.println("color tag {} op is Sub {} errno {}", #cast(u32, c), op == .Sub, #cast(i32, Errno.Io))
   circle := Shape.Circle(2.0)
   grow(&circle)
-  io.println("areas {} {}", area(circle), area(Shape.Rect(Vec2{ x: 2.0, y: 3.0 })))
+  io.println("areas {} {}", area(circle), area(.Rect(Vec2{ x: 2.0, y: 3.0 })))
   number: f64 = 1.0
   io.println("1.0 as bits {}", #bitcast(u64, number)) // same-size numbers only
 }

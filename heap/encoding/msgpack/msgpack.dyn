@@ -12,7 +12,7 @@ pub struct Token { kind: Kind, value: u64, integer: i64, real: f64, boolean: boo
 // fails the same way again.
 // start is where the last value next returned begins. ended turns true when
 // next returns no value, at the end of the input or after a failure.
-pub struct Reader { source: []const u8, offset: usize, remaining: [64]u64, depth: usize, failed: bool, error: parse.ParseErr, start: usize, ended: bool }
+pub struct Reader { source: []const u8, offset: usize, remaining: [64]u64, depth: usize, failed: bool, failure: parse.ParseErr, start: usize, ended: bool }
 pub fn reader(source: []const u8) Reader {
   return Reader{ source: source }
 }
@@ -24,7 +24,7 @@ fn ended(state: *Reader, offset: usize) Token {
 // Ends the reader for good and returns its failure, err.
 fn failed(state: *Reader, err: parse.ParseErr) parse.ParseErr {
   state.failed = true
-  state.error = err
+  state.failure = err
   _ = ended(state, parse.offset(err))
   return err
 }
@@ -43,14 +43,14 @@ fn accept(state: *Reader, token: Token, offset: usize) !parse.ParseErr {
   if state.depth > 0 {
     state.remaining[state.depth - 1] -= 1
   }
-  if token.kind == Kind.Array || token.kind == Kind.Map {
-    if token.value > 0xffffffff { fail parse.ParseErr.Invalid(offset) }
+  if token.kind == .Array || token.kind == .Map {
+    if token.value > 0xffffffff { fail .Invalid(offset) }
     count := token.value
-    if token.kind == Kind.Map {
+    if token.kind == .Map {
       count *= 2
     }
     if count != 0 {
-      if state.depth == state.remaining.len { fail parse.ParseErr.TooLarge(offset) }
+      if state.depth == state.remaining.len { fail .TooLarge(offset) }
       state.remaining[state.depth] = count
       state.depth += 1
     }
@@ -65,10 +65,10 @@ fn complete(state: *Reader) bool {
 // The next token. Malformed input fails with Invalid at its offset, nesting
 // past 64 levels or a count past the platform's with TooLarge.
 pub fn next(state: *Reader) Token!parse.ParseErr {
-  if state.failed { fail failed(state, state.error) }
+  if state.failed { fail failed(state, state.failure) }
   start := state.offset
   if start == state.source.len {
-    if !complete(state) { fail failed(state, parse.ParseErr.Invalid(start)) }
+    if !complete(state) { fail failed(state, .Invalid(start)) }
     return ended(state, start)
   }
   tag := state.source[start]
@@ -77,100 +77,100 @@ pub fn next(state: *Reader) Token!parse.ParseErr {
   size: usize = 0
   payload := false
   if tag < 0x80 {
-    token.kind = Kind.Unsigned
+    token.kind = .Unsigned
     token.value = tag
   } else if tag < 0x90 {
-    token.kind = Kind.Map
+    token.kind = .Map
     token.value = tag & 15
   } else if tag < 0xa0 {
-    token.kind = Kind.Array
+    token.kind = .Array
     token.value = tag & 15
   } else if tag < 0xc0 {
-    token.kind = Kind.Text
+    token.kind = .Text
     token.value = tag & 31
     payload = true
   } else if tag >= 0xe0 {
-    token.kind = Kind.Signed
+    token.kind = .Signed
     token.integer = #cast(i8, tag)
   } else if tag == 0xc0 {
-    token.kind = Kind.Nil
+    token.kind = .Nil
   } else if tag == 0xc1 {
-    fail failed(state, parse.ParseErr.Invalid(start))
+    fail failed(state, .Invalid(start))
   } else if tag == 0xc2 || tag == 0xc3 {
-    token.kind = Kind.Bool
+    token.kind = .Bool
     token.boolean = tag == 0xc3
   } else if tag >= 0xc4 && tag <= 0xc9 {
-    token.kind = Kind.Bytes
+    token.kind = .Bytes
     if tag >= 0xc7 {
-      token.kind = Kind.Extension
+      token.kind = .Extension
     }
     size = #cast(usize, 1) << #cast(usize, (tag - 0xc4) % 3)
     payload = true
   } else if tag == 0xca || tag == 0xcb {
-    token.kind = Kind.Float
+    token.kind = .Float
     size = 4
     if tag == 0xcb {
       size = 8
     }
   } else if tag >= 0xcc && tag <= 0xcf {
-    token.kind = Kind.Unsigned
+    token.kind = .Unsigned
     size = #cast(usize, 1) << #cast(usize, tag - 0xcc)
   } else if tag >= 0xd0 && tag <= 0xd3 {
-    token.kind = Kind.Signed
+    token.kind = .Signed
     size = #cast(usize, 1) << #cast(usize, tag - 0xd0)
   } else if tag >= 0xd4 && tag <= 0xd8 {
-    token.kind = Kind.Extension
+    token.kind = .Extension
     token.value = #cast(u64, 1) << #cast(u64, tag - 0xd4)
     payload = true
   } else if tag >= 0xd9 && tag <= 0xdb {
-    token.kind = Kind.Text
+    token.kind = .Text
     size = #cast(usize, 1) << #cast(usize, tag - 0xd9)
     payload = true
   } else {
-    token.kind = Kind.Array
+    token.kind = .Array
     if tag >= 0xde {
-      token.kind = Kind.Map
+      token.kind = .Map
     }
     size = 2
     if (tag & 1) != 0 {
       size = 4
     }
   }
-  if size > state.source.len - at { fail failed(state, parse.ParseErr.Invalid(at)) }
+  if size > state.source.len - at { fail failed(state, .Invalid(at)) }
   if size != 0 {
     raw := number(state.source[at..at + size])
     at += size
-    if token.kind == Kind.Float {
+    if token.kind == .Float {
       if size == 4 {
         token.real = #bitcast(f32, #cast(u32, raw))
       } else {
         token.real = #bitcast(f64, raw)
       }
-    } else if token.kind == Kind.Signed {
+    } else if token.kind == .Signed {
       shift := #cast(u64, 64 - size * 8)
       token.integer = #cast(i64, raw << shift) >> shift
     } else {
       token.value = raw
     }
   }
-  if token.kind == Kind.Extension {
-    if at == state.source.len { fail failed(state, parse.ParseErr.Invalid(at)) }
+  if token.kind == .Extension {
+    if at == state.source.len { fail failed(state, .Invalid(at)) }
     token.extension = #cast(i8, state.source[at])
     at += 1
   }
   if payload {
-    if token.value > (state.source.len - at) { fail failed(state, parse.ParseErr.Invalid(at)) }
+    if token.value > (state.source.len - at) { fail failed(state, .Invalid(at)) }
     count := #cast(usize, token.value)
     token.bytes = state.source[at..at + count]
     at += count
     token.value = 0
   }
-  if token.kind == Kind.Array || token.kind == Kind.Map {
+  if token.kind == .Array || token.kind == .Map {
     minimum := token.value
-    if token.kind == Kind.Map {
+    if token.kind == .Map {
       minimum *= 2
     }
-    if minimum > (state.source.len - at) { fail failed(state, parse.ParseErr.Invalid(at)) }
+    if minimum > (state.source.len - at) { fail failed(state, .Invalid(at)) }
   }
   accept(state, token, start) catch err { fail failed(state, err) }
   state.offset = at
@@ -184,38 +184,38 @@ fn put(output: []u8, at: *usize, value: u64, size: usize) {
   at.* += size
 }
 fn header(token: Token) u8 {
-  if token.kind == Kind.Nil { return 0xc0 }
-  if token.kind == Kind.Bool {
+  if token.kind == .Nil { return 0xc0 }
+  if token.kind == .Bool {
     if token.boolean { return 0xc3 }
     return 0xc2
   }
-  if token.kind == Kind.Signed { return 0xd3 }
-  if token.kind == Kind.Float { return 0xcb }
-  if token.kind == Kind.Unsigned {
+  if token.kind == .Signed { return 0xd3 }
+  if token.kind == .Float { return 0xcb }
+  if token.kind == .Unsigned {
     if token.value < 128 { return #cast(u8, token.value) }
     if token.value <= 255 { return 0xcc }
     if token.value <= 65535 { return 0xcd }
     if token.value <= 0xffffffff { return 0xce }
     return 0xcf
   }
-  if token.kind == Kind.Array {
+  if token.kind == .Array {
     if token.value < 16 { return 0x90 | #cast(u8, token.value) }
     if token.value <= 65535 { return 0xdc }
     return 0xdd
   }
-  if token.kind == Kind.Map {
+  if token.kind == .Map {
     if token.value < 16 { return 0x80 | #cast(u8, token.value) }
     if token.value <= 65535 { return 0xde }
     return 0xdf
   }
   length := token.bytes.len
-  if token.kind == Kind.Text {
+  if token.kind == .Text {
     if length < 32 { return 0xa0 | #cast(u8, length) }
     if length <= 255 { return 0xd9 }
     if length <= 65535 { return 0xda }
     return 0xdb
   }
-  if token.kind == Kind.Extension {
+  if token.kind == .Extension {
     if length == 1 { return 0xd4 }
     if length == 2 { return 0xd5 }
     if length == 4 { return 0xd6 }
@@ -243,27 +243,27 @@ fn extra(tag: u8) usize {
 // The encoded size of tokens, which must be a complete preorder sequence.
 // Fails with Invalid (TooLarge past 64 levels or past usize) at the index of
 // the offending token.
-pub fn encoded_size(tokens: []const Token) usize!parse.ParseErr {
+pub fn encoded_len(tokens: []const Token) usize!parse.ParseErr {
   state := Reader{}
   size: usize = 0
   for i in 0..tokens.len {
     token := tokens[i]
     if #cast(u32, token.kind) > #cast(u32, Kind.Extension) || #cast(u64, token.bytes.len) > 0xffffffff {
-      fail parse.ParseErr.Invalid(i)
+      fail .Invalid(i)
     }
     try accept(&state, token, i)
     count := 1 + extra(header(token))
-    if token.kind == Kind.Extension {
+    if token.kind == .Extension {
       count += 1
     }
-    if token.kind == Kind.Text || token.kind == Kind.Bytes || token.kind == Kind.Extension {
-      if token.bytes.len > #max(usize) - count { fail parse.ParseErr.TooLarge(i) }
+    if token.kind == .Text || token.kind == .Bytes || token.kind == .Extension {
+      if token.bytes.len > #max(usize) - count { fail .TooLarge(i) }
       count += token.bytes.len
     }
-    if count > #max(usize) - size { fail parse.ParseErr.TooLarge(i) }
+    if count > #max(usize) - size { fail .TooLarge(i) }
     size += count
   }
-  if !complete(&state) { fail parse.ParseErr.Invalid(tokens.len) }
+  if !complete(&state) { fail .Invalid(tokens.len) }
   return size
 }
 
@@ -275,21 +275,21 @@ fn write_tokens(output: []u8, tokens: []const Token) {
     output[at] = tag
     at += 1
     value := token.value
-    if token.kind == Kind.Signed {
+    if token.kind == .Signed {
       value = #cast(u64, token.integer)
     }
-    if token.kind == Kind.Float {
+    if token.kind == .Float {
       value = #bitcast(u64, token.real)
     }
-    if token.kind == Kind.Text || token.kind == Kind.Bytes || token.kind == Kind.Extension {
+    if token.kind == .Text || token.kind == .Bytes || token.kind == .Extension {
       value = token.bytes.len
     }
     put(output, &at, value, extra(tag))
-    if token.kind == Kind.Extension {
+    if token.kind == .Extension {
       output[at] = #cast(u8, token.extension)
       at += 1
     }
-    if token.kind == Kind.Text || token.kind == Kind.Bytes || token.kind == Kind.Extension {
+    if token.kind == .Text || token.kind == .Bytes || token.kind == .Extension {
       for byte in token.bytes {
         output[at] = byte
         at += 1
@@ -299,10 +299,10 @@ fn write_tokens(output: []u8, tokens: []const Token) {
 }
 
 // Encodes tokens at the start of destination; the encoded bytes. Fails like
-// encoded_size, writing nothing. A destination shorter than encoded_size
+// encoded_len, writing nothing. A destination shorter than encoded_len
 // panics.
 pub fn encode_to(destination: []u8, tokens: []const Token) []u8!parse.ParseErr {
-  size := try encoded_size(tokens)
+  size := try encoded_len(tokens)
   if destination.len < size {
     #panic("msgpack: destination too small")
   }
@@ -315,7 +315,7 @@ pub fn encode_to(destination: []u8, tokens: []const Token) []u8!parse.ParseErr {
 // Fails, writing nothing, with Invalid (TooLarge past 64 levels or past
 // usize) at the index of the offending token.
 pub fn encode(arena: *mem.Arena, tokens: []const Token) []u8!parse.ParseErr {
-  size := try encoded_size(tokens)
+  size := try encoded_len(tokens)
   output := mem.push_array<u8>(arena, size)
   write_tokens(output, tokens)
   return output

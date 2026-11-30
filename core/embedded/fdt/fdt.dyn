@@ -1,0 +1,428 @@
+use binary "core/encoding/binary"
+use bytes "core/bytes"
+
+// A flattened devicetree (FDT, the DTB a firmware hands a kernel): nodes,
+// properties, reg and compatible. Reading allocates nothing and copies
+// nothing: a Tree, its Nodes and every property value borrow the blob,
+// which must stay in place. On RISC-V the Dyn start runtimes keep the
+// address the firmware passes in a1 as dyn_boot_dtb:
+//
+//   extern boot_dtb "dyn_boot_dtb": usize
+//   tree := fdt.open(boot_dtb) catch { ... }
+//   uart := fdt.find_compatible(&tree, "ns16550a") catch { ... }
+//   base := fdt.reg(&tree, uart, 0) catch { ... }
+//
+// Nodes come in document order. A node's reg is read with its parent's
+// #address-cells and #size-cells (2 and 1 when the parent has none). The
+// format is version 17 of the devicetree specification, read big-endian.
+
+pub enum FdtErr {
+  // No 0xd00dfeed magic, or a version this reader does not know.
+  BadHeader,
+  // Offsets or sizes outside the blob, or a token that cannot be there.
+  Malformed,
+  // No such node, property or entry.
+  NotFound,
+}
+
+const Magic: u32 = 0xd00dfeed
+const BeginNode: u32 = 1
+const EndNode: u32 = 2
+const Property: u32 = 3
+const Nop: u32 = 4
+const End: u32 = 9
+const MaxDepth: usize = 32
+
+pub struct Tree {
+  blob: []const u8,
+  structure: []const u8,
+  strings: []const u8,
+  reservations: []const u8,
+  // The physical id of the CPU the firmware booted on.
+  boot_cpu: u32,
+}
+
+pub struct Node {
+  // Where the node's properties start in the structure block.
+  offset: usize,
+  // With its unit address: "serial@10000000"; the root's is "".
+  name: []const u8,
+  depth: u32,
+  // The cells of this node's reg: its parent's #address-cells and #size-cells.
+  address_cells: u32,
+  size_cells: u32,
+}
+
+pub struct Reg {
+  address: u64,
+  size: u64,
+}
+
+// The blob's header, checked: offsets inside totalsize, version 16 or 17.
+pub fn read(blob: []const u8) Tree!FdtErr {
+  if blob.len < 40 { fail .BadHeader }
+  if binary.load_u32_be(blob[0..4]) != Magic { fail .BadHeader }
+  total := #cast(usize, binary.load_u32_be(blob[4..8]))
+  if total > blob.len || total < 40 { fail .Malformed }
+  structure := #cast(usize, binary.load_u32_be(blob[8..12]))
+  strings := #cast(usize, binary.load_u32_be(blob[12..16]))
+  reservations := #cast(usize, binary.load_u32_be(blob[16..20]))
+  last_compatible := binary.load_u32_be(blob[24..28])
+  if last_compatible > 17 { fail .BadHeader }
+  strings_size := #cast(usize, binary.load_u32_be(blob[32..36]))
+  structure_size := #cast(usize, binary.load_u32_be(blob[36..40]))
+  if structure > total || structure_size > total - structure { fail .Malformed }
+  if strings > total || strings_size > total - strings { fail .Malformed }
+  if reservations > total || (reservations & 7) != 0 { fail .Malformed }
+  return Tree{
+    blob: blob[0..total],
+    structure: blob[structure..structure + structure_size],
+    strings: blob[strings..strings + strings_size],
+    reservations: blob[reservations..total],
+    boot_cpu: binary.load_u32_be(blob[28..32]),
+  }
+}
+
+// The blob at address, sized by its own header (dyn_boot_dtb).
+pub fn open(address: usize) Tree!FdtErr {
+  if address == 0 { fail .NotFound }
+  header := #slice(#cast(*const u8, address), 8)
+  if binary.load_u32_be(header[0..4]) != Magic { fail .BadHeader }
+  total := #cast(usize, binary.load_u32_be(header[4..8]))
+  return try read(#slice(#cast(*const u8, address), total))
+}
+
+// The blob's bytes, for keeping it out of free memory.
+pub fn size(tree: *const Tree) usize {
+  return tree.blob.len
+}
+
+fn word(tree: *const Tree, at: usize) u32 {
+  return binary.load_u32_be(tree.structure[at..at + 4])
+}
+
+fn align4(value: usize) usize {
+  return (value + 3) & ~#cast(usize, 3)
+}
+
+// The root node.
+pub fn root(tree: *const Tree) Node {
+  state := walk(tree)
+  node := next(&state)
+  if state.ended { return Node{ offset: 0, name: "", depth: 0, address_cells: 2, size_cells: 1 } }
+  return node
+}
+
+// Every node in document order: the root, then each node before its
+// children. next sets ended after the last one (and on a malformed blob,
+// with failed set).
+pub struct Walk {
+  tree: *const Tree,
+  offset: usize,
+  depth: u32,
+  address_cells: [32]u32,
+  size_cells: [32]u32,
+  ended: bool,
+  failed: bool,
+}
+
+pub fn walk(tree: *const Tree) Walk {
+  state := Walk{ tree: tree, offset: 0, depth: 0, ended: false, failed: false }
+  state.address_cells[0] = 2
+  state.size_cells[0] = 1
+  return state
+}
+
+fn stop(state: *Walk, failed: bool) Node {
+  state.ended = true
+  state.failed = failed
+  return Node{ offset: 0, name: "", depth: 0, address_cells: 2, size_cells: 1 }
+}
+
+pub fn next(state: *Walk) Node {
+  tree := state.tree
+  for !state.ended {
+    if state.offset + 4 > tree.structure.len { return stop(state, true) }
+    token := word(tree, state.offset)
+    if token == Nop {
+      state.offset += 4
+      continue
+    }
+    if token == End { return stop(state, false) }
+    if token == EndNode {
+      if state.depth == 0 { return stop(state, true) }
+      state.depth -= 1
+      state.offset += 4
+      continue
+    }
+    if token == Property {
+      if state.offset + 12 > tree.structure.len { return stop(state, true) }
+      length := #cast(usize, word(tree, state.offset + 4))
+      if length > tree.structure.len - state.offset - 12 { return stop(state, true) }
+      state.offset += 12 + align4(length)
+      continue
+    }
+    if token != BeginNode { return stop(state, true) }
+    start := state.offset + 4
+    name_end := start + bytes.find_byte(tree.structure[start..], 0)
+    if name_end >= tree.structure.len { return stop(state, true) }
+    depth := state.depth
+    if #cast(usize, depth) + 1 >= MaxDepth { return stop(state, true) }
+    node := Node{
+      offset: align4(name_end + 1),
+      name: tree.structure[start..name_end],
+      depth: depth,
+      address_cells: state.address_cells[depth],
+      size_cells: state.size_cells[depth],
+    }
+    // The cells this node gives its children, read from its properties
+    // (which come before its children).
+    state.address_cells[depth + 1] = cells(tree, node, "#address-cells", 2)
+    state.size_cells[depth + 1] = cells(tree, node, "#size-cells", 1)
+    state.depth = depth + 1
+    state.offset = node.offset
+    return node
+  }
+  return stop(state, state.failed)
+}
+
+fn cells(tree: *const Tree, node: Node, name: []const u8, default: u32) u32 {
+  return property_u32(tree, node, name) catch { return default }
+}
+
+// The node at path: "/" is the root, "/soc/serial@10000000" a child of a
+// child. A component without "@" also matches a name with a unit address
+// ("/memory" finds "memory@80000000"), the first such in document order.
+pub fn find(tree: *const Tree, path: []const u8) Node!FdtErr {
+  if path.len == 0 || path[0] != '/' { fail .NotFound }
+  state := walk(tree)
+  current := next(&state)
+  if state.ended { fail .Malformed }
+  rest := path[1..]
+  for rest.len > 0 {
+    slash := bytes.find_byte(rest, '/')
+    component := rest[0..slash]
+    if slash < rest.len {
+      rest = rest[slash + 1..]
+    } else {
+      rest = rest[rest.len..]
+    }
+    if component.len == 0 { continue }
+    // The next node one level down whose name matches, before the walk
+    // leaves current.
+    want := current.depth + 1
+    found := false
+    for !found {
+      candidate := next(&state)
+      if state.ended || candidate.depth < want { break }
+      if candidate.depth == want && name_matches(candidate.name, component) {
+        current = candidate
+        found = true
+      }
+    }
+    if !found { fail .NotFound }
+  }
+  return current
+}
+
+fn name_matches(name: []const u8, component: []const u8) bool {
+  if bytes.equal(name, component) { return true }
+  at := bytes.find_byte(name, '@')
+  return bytes.find_byte(component, '@') == component.len && at < name.len && bytes.equal(name[0..at], component)
+}
+
+// The first node in document order whose compatible list has value.
+pub fn find_compatible(tree: *const Tree, value: []const u8) Node!FdtErr {
+  state := walk(tree)
+  for {
+    node := next(&state)
+    if state.ended { break }
+    if is_compatible(tree, node, value) { return node }
+  }
+  if state.failed { fail .Malformed }
+  fail .NotFound
+}
+
+// The value of node's property name, without padding.
+pub fn property(tree: *const Tree, node: Node, name: []const u8) []const u8!FdtErr {
+  at := node.offset
+  for at + 4 <= tree.structure.len {
+    token := word(tree, at)
+    if token == Nop {
+      at += 4
+      continue
+    }
+    if token != Property { break }
+    if at + 12 > tree.structure.len { fail .Malformed }
+    length := #cast(usize, word(tree, at + 4))
+    name_offset := #cast(usize, word(tree, at + 8))
+    if length > tree.structure.len - at - 12 || name_offset >= tree.strings.len { fail .Malformed }
+    names := tree.strings[name_offset..]
+    stored := names[0..bytes.find_byte(names, 0)]
+    if bytes.equal(stored, name) { return tree.structure[at + 12..at + 12 + length] }
+    at += 12 + align4(length)
+  }
+  fail .NotFound
+}
+
+// A property that is one 32-bit cell.
+pub fn property_u32(tree: *const Tree, node: Node, name: []const u8) u32!FdtErr {
+  value := try property(tree, node, name)
+  if value.len != 4 { fail .Malformed }
+  return binary.load_u32_be(value)
+}
+
+// A string property, without its terminating NUL.
+pub fn property_string(tree: *const Tree, node: Node, name: []const u8) []const u8!FdtErr {
+  value := try property(tree, node, name)
+  if value.len == 0 || value[value.len - 1] != 0 { fail .Malformed }
+  return value[0..value.len - 1]
+}
+
+// Whether value is one of the strings of node's compatible property.
+pub fn is_compatible(tree: *const Tree, node: Node, value: []const u8) bool {
+  list := property(tree, node, "compatible") catch { return false }
+  for list.len > 0 {
+    end := bytes.find_byte(list, 0)
+    if bytes.equal(list[0..end], value) { return true }
+    if end >= list.len { break }
+    list = list[end + 1..]
+  }
+  return false
+}
+
+// A number of cells (1 or 2) from value at index.
+fn read_cells(value: []const u8, at: usize, count: u32) u64 {
+  result: u64 = 0
+  for i in 0..#cast(usize, count) {
+    result = (result << 32) | binary.load_u32_be(value[at + 4 * i..at + 4 * i + 4])
+  }
+  return result
+}
+
+// Entry index of node's reg: an address and a size in its parent's cells.
+pub fn reg(tree: *const Tree, node: Node, index: usize) Reg!FdtErr {
+  value := try property(tree, node, "reg")
+  if node.address_cells > 2 || node.size_cells > 2 { fail .Malformed }
+  entry := 4 * #cast(usize, node.address_cells + node.size_cells)
+  if entry == 0 || value.len % entry != 0 { fail .Malformed }
+  if index >= value.len / entry { fail .NotFound }
+  at := index * entry
+  address := read_cells(value, at, node.address_cells)
+  size := read_cells(value, at + 4 * #cast(usize, node.address_cells), node.size_cells)
+  return Reg{ address: address, size: size }
+}
+
+// Range index over every node whose device_type is "memory", in document
+// order: the RAM the firmware reports.
+pub fn memory(tree: *const Tree, index: usize) Reg!FdtErr {
+  state := walk(tree)
+  left := index
+  for {
+    node := next(&state)
+    if state.ended { break }
+    kind := property_string(tree, node, "device_type") catch { continue }
+    if !bytes.equal(kind, "memory") { continue }
+    count: usize = 0
+    for {
+      range := reg(tree, node, count) catch { break }
+      if count == left { return range }
+      count += 1
+    }
+    left -= count
+  }
+  if state.failed { fail .Malformed }
+  fail .NotFound
+}
+
+// Entry index of the memory reservation block (/memreserve/): memory the
+// firmware keeps for itself.
+pub fn reservation(tree: *const Tree, index: usize) Reg!FdtErr {
+  at := 16 * index
+  if at + 16 > tree.reservations.len { fail .Malformed }
+  address := binary.load_u64_be(tree.reservations[at..at + 8])
+  size := binary.load_u64_be(tree.reservations[at + 8..at + 16])
+  if address == 0 && size == 0 { fail .NotFound }
+  return Reg{ address: address, size: size }
+}
+
+// Range index of the children of /reserved-memory: memory set aside for
+// firmware and devices (OpenSBI's own image, for one).
+pub fn reserved(tree: *const Tree, index: usize) Reg!FdtErr {
+  parent := try find(tree, "/reserved-memory")
+  state := walk(tree)
+  // Skip to the parent, then read its children's reg.
+  for {
+    node := next(&state)
+    if state.ended { fail .NotFound }
+    if node.offset == parent.offset { break }
+  }
+  left := index
+  for {
+    node := next(&state)
+    if state.ended || node.depth <= parent.depth { break }
+    if node.depth != parent.depth + 1 { continue }
+    entry := reg(tree, node, 0) catch { continue }
+    if left == 0 { return entry }
+    left -= 1
+  }
+  fail .NotFound
+}
+
+// The largest part of the RAM the tree reports that is not in taken (the
+// image and the stack, say), the /memreserve/ block, /reserved-memory or
+// the blob itself: where a kernel's heap can go. The range starts on a
+// 16-byte boundary. NotFound when no RAM is left.
+pub fn largest_free(tree: *const Tree, taken: []const Reg) Reg!FdtErr {
+  holes: [64]Reg
+  count: usize = 0
+  for range in taken {
+    if count < holes.len {
+      holes[count] = range
+      count += 1
+    }
+  }
+  holes[count] = Reg{ address: #cast(u64, #cast(usize, &tree.blob[0])), size: #cast(u64, tree.blob.len) }
+  count += 1
+  for i in 0..16 {
+    entry := reservation(tree, i) catch { break }
+    if count < holes.len {
+      holes[count] = entry
+      count += 1
+    }
+  }
+  for i in 0..16 {
+    entry := reserved(tree, i) catch { break }
+    if count < holes.len {
+      holes[count] = entry
+      count += 1
+    }
+  }
+  best := Reg{ address: 0, size: 0 }
+  for i in 0..64 {
+    ram := memory(tree, i) catch { break }
+    end := ram.address + ram.size
+    // A free run starts at the RAM's start or at the end of a hole, and
+    // runs to the RAM's end or the next hole.
+    for c in 0..count + 1 {
+      start := ram.address
+      if c < count { start = holes[c].address + holes[c].size }
+      start = (start + 15) & ~#cast(u64, 15)
+      if start < ram.address || start >= end || inside(holes[0..count], start) { continue }
+      stop := end
+      for hole in holes[0..count] {
+        if hole.address >= start && hole.address < stop { stop = hole.address }
+      }
+      if stop - start > best.size { best = Reg{ address: start, size: stop - start } }
+    }
+  }
+  if best.size == 0 { fail .NotFound }
+  return best
+}
+
+fn inside(holes: []const Reg, at: u64) bool {
+  for hole in holes {
+    if at >= hole.address && at - hole.address < hole.size { return true }
+  }
+  return false
+}

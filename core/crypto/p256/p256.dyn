@@ -1,7 +1,7 @@
 // NIST P-256 / ECDSA-SHA256. Fixed-width, fixed-schedule arithmetic.
 // Keys use SEC1 uncompressed65; signatures are raw32-byte r ||32-byte s.
 // Compiler/machine constant-time qualification is separate.
-use sha "core/crypto/sha2"
+use "core/crypto/sha256"
 use hmac "core/crypto/hmac"
 use bytes "core/bytes"
 struct Number { limbs: [8]u32 }
@@ -221,7 +221,7 @@ pub fn verify_hash(signature: []const u8, digest: []const u8, public_key: []cons
 }
 pub fn verify(signature: []const u8, message: []const u8, public_key: []const u8) bool {
   digest: [32]u8
-  if sha.sum256(digest[..], message).len != 32 { return false }
+  if sha256.sum(digest[..], message).len != 32 { return false }
   return verify_hash(signature, digest[..], public_key)
 }
 pub fn public_key(output: []u8, private_key: []const u8) ! {
@@ -291,6 +291,6 @@ pub fn sign_hash(output: []u8, digest: []const u8, private_key: []const u8) ! {
 pub fn sign(output: []u8, message: []const u8, private_key: []const u8) ! {
   if bytes.overlaps(output, message) { fail }
   digest: [32]u8
-  if sha.sum256(digest[..], message).len != 32 { fail }
+  if sha256.sum(digest[..], message).len != 32 { fail }
   try sign_hash(output, digest[..], private_key)
 }

@@ -12,13 +12,14 @@
 // r10, r12, lr and s24-s28 and preserve every other register.
 .syntax unified
 .text
+#ifndef DYN_RUNTIME_NONE
 // Vector table: initial stack pointer, reset, then every exception.
 .global _vectors
 _vectors:
 #ifdef DYN_NUCLEO_H753ZI
     .long 0x20020000
 #else
-    .long 0x20400000
+    .long __dyn_stack_top
 #endif
     .long _start
     .long dyn_trap
@@ -127,12 +128,66 @@ dyn_console_write:
 // Arena backing: [dyn_memory_start(), dyn_memory_end()).
 .global dyn_memory_start
 dyn_memory_start:
-    mov.w r0, #0x20000000
+    movw r0, #:lower16:__dyn_heap_start
+    movt r0, #:upper16:__dyn_heap_start
     bx lr
 .global dyn_memory_end
 dyn_memory_end:
-    movw r0, #0
-    movt r0, #0x202F
+    movw r0, #:lower16:__dyn_heap_end
+    movt r0, #:upper16:__dyn_heap_end
+    bx lr
+#endif
+#else
+// Runtime "none": no vector table or reset handler; the program's entry and
+// vector table start the image. The console, exit and panic go through the
+// dyn_hook_* symbols, weak defaults here (see none_riscv64_start.S). A hook
+// takes its size as usize, in r1.
+.global dyn_console_write
+dyn_console_write:
+    mov r1, r2
+    b.w dyn_hook_console_write
+.weak dyn_hook_console_write
+dyn_hook_console_write:
+    bx lr
+.global dyn_exit
+dyn_exit:
+    bl dyn_hook_exit
+.Lhalt:
+    cpsid i
+    wfi
+    b.w .Lhalt
+.weak dyn_hook_exit
+dyn_hook_exit:
+    b.w .Lhalt
+.weak dyn_hook_panic
+dyn_hook_panic:
+    mov r4, r0
+    mov r5, r1
+    cmp.w r5, #0
+    beq.w .Lpanic_trace
+    mov r2, r5
+    mov.w r3, #0
+    bl dyn_console_write
+    movw r0, #:lower16:.Lnewline
+    movt r0, #:upper16:.Lnewline
+    mov.w r2, #1
+    mov.w r3, #0
+    bl dyn_console_write
+.Lpanic_trace:
+#ifndef DYN_RELEASE
+    bl dyn_trace_dump
+#endif
+    mov.w r0, #101
+    bl dyn_exit
+.global dyn_memory_start
+dyn_memory_start:
+    movw r0, #:lower16:__dyn_heap_start
+    movt r0, #:upper16:__dyn_heap_start
+    bx lr
+.global dyn_memory_end
+dyn_memory_end:
+    movw r0, #:lower16:__dyn_heap_end
+    movt r0, #:upper16:__dyn_heap_end
     bx lr
 #endif
 // dyn_panic(message, length: u64): the length arrives in r2:r3.
@@ -149,6 +204,13 @@ dyn_panic:
     mov r2, r5
     mov r3, r6
     bl dyn_unwind_begin
+#ifdef DYN_RUNTIME_NONE
+    mov r0, r4
+    mov r1, r5
+    bl dyn_hook_panic
+    mov.w r0, #101
+    bl dyn_exit
+#endif
     cmp.w r5, #0
     beq.w .Ltrace
     mov r0, r4
@@ -174,7 +236,8 @@ dyn_stack_overflow:
     movw r0, #0
     movt r0, #0x2002
 #else
-    mov.w r0, #0x20400000
+    movw r0, #:lower16:__dyn_stack_top
+    movt r0, #:upper16:__dyn_stack_top
 #endif
     mov sp, r0
     movw r0, #:lower16:.Lstack_overflow
@@ -184,12 +247,14 @@ dyn_stack_overflow:
     bl dyn_console_write
     mov.w r0, #104
     bl dyn_exit
+#ifndef DYN_RUNTIME_NONE
 dyn_trap:
 #ifdef DYN_NUCLEO_H753ZI
     movw r0, #0
     movt r0, #0x2002
 #else
-    mov.w r0, #0x20400000
+    movw r0, #:lower16:__dyn_stack_top
+    movt r0, #:upper16:__dyn_stack_top
 #endif
     mov sp, r0
     movw r1, #:lower16:.Ltrapped
@@ -209,133 +274,11 @@ dyn_trap:
 .Ltrap_again:
     mov.w r0, #103
     bl dyn_exit
+#endif
 // Unwind buffers: one eight-byte slot per register from offset 8.
 // Soft mode reuses bytes 88..151 for the complete private frame bank.
 // r11+4028 == unbiased FP-64 (T32_BIAS=4092, T32_SAVED=64).
 // Snapshot, rather than merely retaining the frame pointer: execution after
-// Atomics. 32-bit operations use exclusive access; 64-bit ones run with
-// interrupts masked, which suffices on a single core.
-.global dyn_atomic_load_u32
-dyn_atomic_load_u32:
-    dmb sy
-    ldr.w r0, [r0]
-    dmb sy
-    bx lr
-.global dyn_atomic_store_u32
-dyn_atomic_store_u32:
-    dmb sy
-    str.w r1, [r0]
-    dmb sy
-    bx lr
-.global dyn_atomic_exchange_u32
-dyn_atomic_exchange_u32:
-    dmb sy
-.Lexchange32:
-    ldrex r2, [r0]
-    strex r3, r1, [r0]
-    cmp.w r3, #0
-    bne.w .Lexchange32
-    dmb sy
-    mov r0, r2
-    bx lr
-.global dyn_atomic_fetch_add_u32
-dyn_atomic_fetch_add_u32:
-    dmb sy
-.Ladd32:
-    ldrex r2, [r0]
-    add.w r12, r2, r1
-    strex r3, r12, [r0]
-    cmp.w r3, #0
-    bne.w .Ladd32
-    dmb sy
-    mov r0, r2
-    bx lr
-.global dyn_atomic_compare_exchange_u32
-dyn_atomic_compare_exchange_u32:
-    dmb sy
-.Lcas32:
-    ldrex r3, [r0]
-    cmp.w r3, r1
-    bne.w .Lcasfail32
-    strex r12, r2, [r0]
-    cmp.w r12, #0
-    bne.w .Lcas32
-    mov.w r0, #1
-    b.w .Lcasend32
-.Lcasfail32:
-    clrex
-    mov.w r0, #0
-.Lcasend32:
-    dmb sy
-    bx lr
-.global dyn_atomic_load_u64
-dyn_atomic_load_u64:
-    mrs r12, primask
-    cpsid i
-    ldr.w r1, [r0, #4]
-    ldr.w r0, [r0]
-    msr primask, r12
-    bx lr
-// store_u64(address, value r2:r3)
-.global dyn_atomic_store_u64
-dyn_atomic_store_u64:
-    mrs r12, primask
-    cpsid i
-    str.w r2, [r0]
-    str.w r3, [r0, #4]
-    msr primask, r12
-    bx lr
-.global dyn_atomic_exchange_u64
-dyn_atomic_exchange_u64:
-    mrs r12, primask
-    cpsid i
-    mov r1, r0
-    ldr.w r0, [r1]
-    str.w r2, [r1]
-    ldr.w r2, [r1, #4]
-    str.w r3, [r1, #4]
-    mov r1, r2
-    msr primask, r12
-    bx lr
-.global dyn_atomic_fetch_add_u64
-dyn_atomic_fetch_add_u64:
-    push.w {r4, r5, r6, lr}
-    mrs r12, primask
-    cpsid i
-    ldr.w r4, [r0]
-    ldr.w r5, [r0, #4]
-    adds.w r6, r4, r2
-    str.w r6, [r0]
-    adc.w r6, r5, r3
-    str.w r6, [r0, #4]
-    msr primask, r12
-    mov r0, r4
-    mov r1, r5
-    pop.w {r4, r5, r6, pc}
-// compare_exchange_u64(address, expected r2:r3, desired on the stack) bool
-.global dyn_atomic_compare_exchange_u64
-dyn_atomic_compare_exchange_u64:
-    push.w {r4, r5, r6, lr}
-    mrs r12, primask
-    cpsid i
-    ldr.w r4, [r0]
-    ldr.w r5, [r0, #4]
-    cmp.w r4, r2
-    bne.w .Lcasfail64
-    cmp.w r5, r3
-    bne.w .Lcasfail64
-    ldr.w r6, [sp, #16]
-    str.w r6, [r0]
-    ldr.w r6, [sp, #20]
-    str.w r6, [r0, #4]
-    mov.w r0, #1
-    b.w .Lcasend64
-.Lcasfail64:
-    mov.w r0, #0
-.Lcasend64:
-    msr primask, r12
-    pop.w {r4, r5, r6, pc}
-
 // 64-bit division. r10: 0 unsigned quotient, 1 unsigned remainder,
 // 2 signed quotient, 3 signed remainder. The caller has excluded a zero
 // divisor and the signed overflow case.

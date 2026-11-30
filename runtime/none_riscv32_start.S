@@ -1,9 +1,11 @@
 // Bare-metal RV32 for the QEMU virt board, entered in machine mode on one hart
-// (qemu-system-riscv32 -machine virt -bios none -kernel program).
-// RAM is 0x80000000..0x88000000 (the default 128 MiB); the stack is its last
-// 1 MiB and arenas take the memory between the image end and the stack.
-// Output goes to the NS16550 UART at 0x10000000. Exit writes the SiFive test
-// device at 0x100000, which ends QEMU with the program's status.
+// (qemu-system-riscv32 -machine virt -bios none -kernel program). The board
+// places the image; the linker defines __dyn_stack_top and
+// __dyn_heap_start/end from it. Output goes to the NS16550 UART at
+// 0x10000000. Exit writes the SiFive test device at 0x100000, which ends QEMU
+// with the program's status. DYN_RUNTIME_NONE assembles runtime "none": no
+// _start, and the console, exit and panic go through weak dyn_hook_*
+// symbols, as in none_riscv64_start.S.
 //
 // Code generated for RV32 keeps every 64-bit value in a register pair: the
 // low word where RV64 keeps the whole value (a0 for A, t0 for C) and the
@@ -11,9 +13,14 @@
 // model directly: inputs in A and C, mode in t1, result in A. They may change
 // t1, t2, a7, t3-t6, s10 and s11 and preserve every other register.
 .text
+#ifndef DYN_RUNTIME_NONE
 .global _start
 _start:
-    li sp, 0x88000000
+    la sp, __dyn_stack_top
+    la t0, dyn_boot_hart
+    sw a0, 0(t0)
+    la t0, dyn_boot_dtb
+    sw a1, 0(t0)
     la t0, dyn_trap
     csrw mtvec, t0
 #ifndef DYN_SOFT_FLOAT
@@ -64,18 +71,49 @@ dyn_console_write:
     beq zero, zero, .Lnext
 .Ldone:
     ret
+#else
+// Runtime "none": the program's hooks, weak defaults here (see
+// none_riscv64_start.S). Sizes are u64: the high word arrives in a2.
+.global dyn_console_write
+dyn_console_write:
+    tail dyn_hook_console_write
+.weak dyn_hook_console_write
+dyn_hook_console_write:
+    ret
+.global dyn_exit
+dyn_exit:
+    call dyn_hook_exit
+.Lhalt:
+    csrci mstatus, 8
+    wfi
+    beq zero, zero, .Lhalt
+.weak dyn_hook_exit
+dyn_hook_exit:
+    beq zero, zero, .Lhalt
+.weak dyn_hook_panic
+dyn_hook_panic:
+    beq a1, zero, .Lpanic_trace
+    li a2, 0
+    call dyn_console_write
+    la a0, .Lnewline
+    li a1, 1
+    li a2, 0
+    call dyn_console_write
+.Lpanic_trace:
+#ifndef DYN_RELEASE
+    call dyn_trace_dump
+#endif
+    li a0, 101
+    call dyn_exit
+#endif
 // Arena backing: [dyn_memory_start(), dyn_memory_end()).
 .global dyn_memory_start
 dyn_memory_start:
-    la a0, _end
-    li t0, 4095
-    add a0, a0, t0
-    li t0, -4096
-    and a0, a0, t0
+    la a0, __dyn_heap_start
     ret
 .global dyn_memory_end
 dyn_memory_end:
-    li a0, 0x87F00000
+    la a0, __dyn_heap_end
     ret
 // dyn_panic(message, length: u64): the length's high word arrives in a2.
 .global dyn_panic
@@ -94,6 +132,13 @@ dyn_panic:
     call dyn_unwind_begin
     lw a0, 0(sp)
     lw a1, 4(sp)
+#ifdef DYN_RUNTIME_NONE
+    lw a2, 8(sp)
+    addi sp, sp, 16
+    call dyn_hook_panic
+    li a0, 101
+    call dyn_exit
+#endif
     addi sp, sp, 16
     beq a1, zero, .Ltrace
     li a2, 0
@@ -112,17 +157,18 @@ dyn_panic:
 .p2align 2
 .global dyn_stack_overflow
 dyn_stack_overflow:
-    li sp, 0x88000000
+    la sp, __dyn_stack_top
     la a0, .Lstack_overflow
     li a1, 15
     li a2, 0
     call dyn_console_write
     li a0, 104
     call dyn_exit
+#ifndef DYN_RUNTIME_NONE
 dyn_trap:
     la t0, .Ltrap_again
     csrw mtvec, t0
-    li sp, 0x88000000
+    la sp, __dyn_stack_top
     la a0, .Ltrap
     li a1, 15
     li a2, 0
@@ -131,107 +177,10 @@ dyn_trap:
     call dyn_exit
 // A trap while reporting a trap exits at once instead of looping.
 .Ltrap_again:
-    li sp, 0x88000000
+    la sp, __dyn_stack_top
     li a0, 103
     call dyn_exit
-// Atomics. One hart with interrupts off: 64-bit operations need no locking.
-.global dyn_atomic_load_u32
-dyn_atomic_load_u32:
-    fence rw, rw
-    lw a0, 0(a0)
-    fence rw, rw
-    ret
-.global dyn_atomic_store_u32
-dyn_atomic_store_u32:
-    fence rw, rw
-    sw a1, 0(a0)
-    fence rw, rw
-    ret
-.global dyn_atomic_exchange_u32
-dyn_atomic_exchange_u32:
-    fence rw, rw
-    amoswap.w.aqrl a0, a1, (a0)
-    fence rw, rw
-    ret
-.global dyn_atomic_fetch_add_u32
-dyn_atomic_fetch_add_u32:
-    fence rw, rw
-    amoadd.w.aqrl a0, a1, (a0)
-    fence rw, rw
-    ret
-.global dyn_atomic_compare_exchange_u32
-dyn_atomic_compare_exchange_u32:
-    fence rw, rw
-.Lcas32:
-    lr.w.aq t0, (a0)
-    bne t0, a1, .Lcasfail32
-    sc.w.rl t1, a2, (a0)
-    bne t1, zero, .Lcas32
-    li a0, 1
-    beq zero, zero, .Lcasend32
-.Lcasfail32:
-    li a0, 0
-.Lcasend32:
-    fence rw, rw
-    ret
-.global dyn_atomic_load_u64
-dyn_atomic_load_u64:
-    fence rw, rw
-    lw a1, 4(a0)
-    lw a0, 0(a0)
-    fence rw, rw
-    ret
-.global dyn_atomic_store_u64
-dyn_atomic_store_u64:
-    fence rw, rw
-    sw a1, 0(a0)
-    sw a2, 4(a0)
-    fence rw, rw
-    ret
-.global dyn_atomic_exchange_u64
-dyn_atomic_exchange_u64:
-    fence rw, rw
-    lw t0, 0(a0)
-    lw t1, 4(a0)
-    sw a1, 0(a0)
-    sw a2, 4(a0)
-    mv a0, t0
-    mv a1, t1
-    fence rw, rw
-    ret
-.global dyn_atomic_fetch_add_u64
-dyn_atomic_fetch_add_u64:
-    fence rw, rw
-    lw t0, 0(a0)
-    lw t1, 4(a0)
-    add t2, t0, a1
-    sltu a3, t2, t0
-    add a2, t1, a2
-    add a2, a2, a3
-    sw t2, 0(a0)
-    sw a2, 4(a0)
-    mv a0, t0
-    mv a1, t1
-    fence rw, rw
-    ret
-// compare_exchange_u64(address, expected a1:a2, desired a3:a4) bool
-.global dyn_atomic_compare_exchange_u64
-dyn_atomic_compare_exchange_u64:
-    fence rw, rw
-    lw t0, 0(a0)
-    lw t1, 4(a0)
-    bne t0, a1, .Lcasfail64
-    bne t1, a2, .Lcasfail64
-    sw a3, 0(a0)
-    sw a4, 4(a0)
-    li a0, 1
-    beq zero, zero, .Lcasend64
-.Lcasfail64:
-    li a0, 0
-.Lcasend64:
-    fence rw, rw
-    ret
-
+#endif
 // 64-bit division. t1: 0 unsigned quotient, 1 unsigned remainder,
 // 2 signed quotient, 3 signed remainder. The caller has excluded a zero
 // divisor and the signed overflow case.
@@ -552,20 +501,26 @@ dyn_rv32_float_to_int:
 .Lstack_overflow: .ascii "stack overflow\n"
 
 .text
+// core/embedded/interrupt: mstatus.MIE.
 .global dyn_irq_disable
 dyn_irq_disable:
-    // csrrci a0, mstatus, 8: atomically read and clear MIE.
-    .long 0x30047573
+    csrrci a0, mstatus, 8
     ret
 .global dyn_irq_restore
 dyn_irq_restore:
     andi a0, a0, 8
-    li t0, 8
-    // csrrc zero, mstatus, t0: clear only MIE before restoring its saved bit.
-    .long 0x3002b073
+    csrci mstatus, 8
     csrs mstatus, a0
     ret
 .global dyn_irq_vector
 dyn_irq_vector:
     csrw mtvec, a0
     ret
+#ifndef DYN_RUNTIME_NONE
+.bss
+.p2align 2
+.global dyn_boot_hart
+dyn_boot_hart: .zero 4
+.global dyn_boot_dtb
+dyn_boot_dtb: .zero 4
+#endif

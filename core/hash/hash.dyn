@@ -3,7 +3,7 @@
 use binary "core/encoding/binary"
 
 // 64-bit FNV-1a.
-pub fn hash64(source: []const u8) u64 {
+pub fn fnv1a64(source: []const u8) u64 {
   value: u64 = 14695981039346656037
   for byte in source {
     value = #wrapping((value ^ byte) * 1099511628211)
@@ -127,7 +127,8 @@ fn wy_read4(source: []const u8, at: usize) u64 {
   return binary.load_u32_le(source[at..])
 }
 
-pub fn wyhash(source: []const u8, seed: u64) u64 {
+// wyhash of source keyed by seed.
+pub fn wyhash(seed: u64, source: []const u8) u64 {
   length := source.len
   value := seed ^ wy_mix(seed ^ wy_secret0, wy_secret1)
   a: u64 = 0
@@ -167,4 +168,62 @@ pub fn wyhash(source: []const u8, seed: u64) u64 {
   b ^= value
   product := multiply_wide(a, b)
   return wy_mix(product.low ^ wy_secret0 ^ length, product.high ^ wy_secret1)
+}
+
+fn sip_rotate(value: u64, bits: u64) u64 {
+  return #wrapping(value << bits) | (value >> (64 - bits))
+}
+
+struct Sip { v0: u64, v1: u64, v2: u64, v3: u64 }
+
+fn sip_round(s: *Sip) {
+  s.v0 = #wrapping(s.v0 + s.v1)
+  s.v1 = sip_rotate(s.v1, 13) ^ s.v0
+  s.v0 = sip_rotate(s.v0, 32)
+  s.v2 = #wrapping(s.v2 + s.v3)
+  s.v3 = sip_rotate(s.v3, 16) ^ s.v2
+  s.v0 = #wrapping(s.v0 + s.v3)
+  s.v3 = sip_rotate(s.v3, 21) ^ s.v0
+  s.v2 = #wrapping(s.v2 + s.v1)
+  s.v1 = sip_rotate(s.v1, 17) ^ s.v2
+  s.v2 = sip_rotate(s.v2, 32)
+}
+
+// SipHash-1-3 keyed by seed. With a seed the input cannot predict, such as one
+// from std/crypto/random, an attacker cannot build keys that collide on purpose.
+// The same seed and key always give the same hash.
+pub fn siphash13(seed: u64, source: []const u8) u64 {
+  k0 := seed
+  k1 := seed ^ 0x9e3779b97f4a7c15
+  s := Sip{
+    v0: k0 ^ 0x736f6d6570736575,
+    v1: k1 ^ 0x646f72616e646f6d,
+    v2: k0 ^ 0x6c7967656e657261,
+    v3: k1 ^ 0x7465646279746573,
+  }
+  length := source.len
+  full := length - length % 8
+  i: usize = 0
+  for i < full {
+    word: u64 = 0
+    for b in 0..8 {
+      word |= #cast(u64, source[i + b]) << #cast(u64, 8 * b)
+    }
+    s.v3 ^= word
+    sip_round(&s)
+    s.v0 ^= word
+    i += 8
+  }
+  last: u64 = #cast(u64, length & 0xff) << 56
+  for b in 0..length - full {
+    last |= #cast(u64, source[full + b]) << #cast(u64, 8 * b)
+  }
+  s.v3 ^= last
+  sip_round(&s)
+  s.v0 ^= last
+  s.v2 ^= 0xff
+  sip_round(&s)
+  sip_round(&s)
+  sip_round(&s)
+  return s.v0 ^ s.v1 ^ s.v2 ^ s.v3
 }

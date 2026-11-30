@@ -1,5 +1,36 @@
 # Std standardization
 
+**This page is a historical record of the 2026-10 pass.** Its rules describe
+the `{value, ok, kind, error}` results and `.error` fields that the 2026-11-26
+redesign replaced. The current rules are below; [std](../guide/std.md) and
+[idiomatic Dyn](../guide/idiomatic-dyn.md) give them in full.
+
+## Current rules (T!E, 2026-11-26 and the 2026-11-29 cleanup)
+
+1. A function that can fail returns `T!E`. `E` is `io.IoErr` (I/O and the OS),
+   `parse.ParseErr` (malformed input, with the byte offset in its payload) or
+   the module's own `<Noun>Err` enum, with no "no error" variant. Core, which
+   has no OS, fails with bare `!` when one reason is all there is.
+2. A miss that is normal is a value, not a failure: a lookup returns a stub
+   (`json.Nil`) or the length, and an optional value has an
+   `X_or(..., fallback)` form that still fails on malformed input.
+3. An iterator's end is `state.ended`. `done` and `complete` mean "this frame
+   or step is whole", never the end of input.
+4. A non-blocking attempt reports "not now" as a value (`bool`, `Attempt`),
+   never as an error.
+5. Builders and writers are sticky: the first overflow sets `failed: bool` and
+   `failure: E`, later calls do nothing, and `finish` returns `T!`.
+6. Cleanup cannot fail, so it works in a `defer`: `close` and `release` return
+   nothing.
+7. A decoder reports bad input with `T!parse.ParseErr`, not a `valid: bool`
+   field. UTF-8 and UTF-16 decoding are the one exception: an invalid sequence
+   there is data (U+FFFD), so their `Decode` keeps `valid`.
+8. Mutators whose failure is a program bug (`json.add` on a cycle) panic and
+   return nothing.
+9. Every public duration is `i64` nanoseconds (`50 * time.Millisecond`).
+
+## The 2026-10 pass
+
 Status: agreed 2026-10-22 and 2026-10-23; audited implementation closure
 recorded 2026-10-24. The concrete violations identified by the std audits are
 fixed and independently reviewed. The registered suite passes 183/183 gates
@@ -48,7 +79,7 @@ exceptions. They do not exempt ordinary complete producers or stream error
 diagnostics. Semantic regression tests and reviews establish this closure;
 syntactic std lint alone does not.
 
-## Rules
+## Rules (2026-10, superseded)
 
 ### 1. Storage is yours
 
@@ -72,7 +103,7 @@ position returns the length on a miss, so the result is always a safe slice
 bound. Compare with the stub or the length only when the miss matters.
 
 ```dyn
-v := json.object_get(root, "name") // &json.nil_value on a miss
+v := json.object_get(root, "name") // &json.Nil on a miss
 i := bytes.find(text, ":")       // text.len on a miss
 ```
 

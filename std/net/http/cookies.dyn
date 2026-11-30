@@ -94,7 +94,7 @@ pub fn set_cookie(destination: []u8, item: Cookie) []u8!io.IoErr {
   for byte in item.value {
     if !cookie_octet(byte) { fail .InvalidInput }
   }
-  if !attribute_valid(item.path) || !attribute_valid(item.domain) || (item.same_site == SameSite.None && !item.secure) { fail .InvalidInput }
+  if !attribute_valid(item.path) || !attribute_valid(item.domain) || (item.same_site == .None && !item.secure) { fail .InvalidInput }
   out := fmt.buffer(destination)
   fmt.write(&out, item.name)
   fmt.write_byte(&out, '=')
@@ -127,10 +127,10 @@ pub fn set_cookie(destination: []u8, item: Cookie) []u8!io.IoErr {
     fmt.write(&out, "; HttpOnly")
   }
   case item.same_site {
-    SameSite.Default => {}
-    SameSite.Lax => { fmt.write(&out, "; SameSite=Lax") }
-    SameSite.Strict => { fmt.write(&out, "; SameSite=Strict") }
-    SameSite.None => { fmt.write(&out, "; SameSite=None") }
+    .Default => {}
+    .Lax => { fmt.write(&out, "; SameSite=Lax") }
+    .Strict => { fmt.write(&out, "; SameSite=Strict") }
+    .None => { fmt.write(&out, "; SameSite=None") }
   }
   if item.partitioned {
     fmt.write(&out, "; Partitioned")

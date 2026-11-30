@@ -34,10 +34,11 @@ pub fn symbol(handle: Handle, name: []const u8) rawptr!io.IoErr {
   return try platform_symbol(handle, native_name)
 }
 
-// Clears the owned handle only after a successful close. Failure retains
-// ownership; a handle that is not open fails with InvalidInput.
-pub fn close(handle: *Handle) !io.IoErr {
-  if handle == nil || handle.* == nil { fail .InvalidInput }
-  try platform_close(handle.*)
+// Unloads the library and clears the handle. Cleanup cannot fail, so it
+// works in a defer: a handle that is not open is left alone, and the
+// system's answer to the unload is not reported.
+pub fn close(handle: *Handle) {
+  if handle == nil || handle.* == nil { return }
+  platform_close(handle.*)
   handle.* = nil
 }

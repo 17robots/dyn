@@ -1,19 +1,19 @@
 use "core/encoding/binary"
-use format "heap/fmt"
+use "heap/fmt"
 use utf8 "core/unicode/utf8"
 
 // JSON output into bounded caller storage, without a Value tree. Separators
 // are automatic: write a key before each object member, then its value.
 // Failures are sticky: after a write that does not fit, invalid UTF-8, a key
 // outside an object, a value without its key, nesting past MaxDepth or a
-// number JSON cannot hold, later writes do nothing. finish reports it once at
-// the end: Capacity for a write that did not fit, InvalidInput for the rest.
+// number JSON cannot hold, later writes do nothing. finish fails once at the
+// end. A Writer with a sink reports the sink's failure as io.IoErr.
 // The Value encoders (encode, encode_pretty, write, write_string) write
 // through a Writer too, so every JSON output escapes text the same way.
 pub const MaxDepth: usize = 256
 
 pub struct Writer {
-  buffer: format.Buffer,
+  buffer: fmt.Buffer,
   // The innermost open container: whether it is an object, and whether it
   // holds a member yet.
   object: bool,
@@ -36,14 +36,14 @@ pub struct Writer {
   // bounded by storage; flushed counts the bytes handed over, and
   // sink_failed and sink_error keep the sink's first failure.
   drains: bool,
-  sink: stream.Writer,
+  sink: io.Writer,
   flushed: usize,
   sink_failed: bool,
-  sink_error: stream.IoErr,
+  sink_error: io.IoErr,
 }
 
 pub fn writer(storage: []u8) Writer {
-  return Writer{ buffer: format.buffer(storage) }
+  return Writer{ buffer: fmt.buffer(storage) }
 }
 
 fn failed(target: *const Writer) bool {
@@ -57,20 +57,19 @@ fn rejected(target: *Writer, message: []const u8) {
   target.invalid = true
 }
 
-// The JSON written. Fails with Capacity when a write did not fit, and with
-// InvalidInput after misuse or while a container or member is still open.
-pub fn finish(target: *const Writer) []const u8!stream.IoErr {
-  if target.invalid || target.depth != 0 || target.keyed { fail .InvalidInput }
-  if target.buffer.broken { fail .Capacity }
-  return format.bytes(&target.buffer)
+// The JSON written. Fails, like every builder's finish, when a write did not
+// fit, after misuse, or while a container or member is still open.
+pub fn finish(target: *const Writer) []const u8! {
+  if target.invalid || target.depth != 0 || target.keyed || target.buffer.broken { fail }
+  return fmt.bytes(&target.buffer)
 }
 
 // Hands the buffered bytes to the sink and empties the buffer.
 fn drain(target: *Writer) {
   if failed(target) { return }
-  pending := format.bytes(&target.buffer)
+  pending := fmt.bytes(&target.buffer)
   if target.sink.write != nil && pending.len != 0 {
-    stream.write(target.sink, pending) catch err {
+    io.write(target.sink, pending) catch err {
       target.sink_failed = true
       target.sink_error = err
       target.buffer.broken = true
@@ -78,12 +77,12 @@ fn drain(target: *Writer) {
     }
   }
   target.flushed += pending.len
-  format.clear(&target.buffer)
+  fmt.clear(&target.buffer)
 }
 
 // Makes room for count bytes when the writer drains.
 fn reserve(target: *Writer, count: usize) {
-  if target.drains && format.remaining(&target.buffer) < count {
+  if target.drains && fmt.remaining(&target.buffer) < count {
     drain(target)
   }
 }
@@ -96,12 +95,12 @@ fn put(target: *Writer, value: []const u8) {
     }
     return
   }
-  if target.drains && format.remaining(&target.buffer) < value.len {
+  if target.drains && fmt.remaining(&target.buffer) < value.len {
     drain(target)
     if value.len > target.buffer.data.len && !failed(target) {
       // Larger than the whole buffer: straight to the sink.
       if target.sink.write != nil {
-        stream.write(target.sink, value) catch err {
+        io.write(target.sink, value) catch err {
           target.sink_failed = true
           target.sink_error = err
           target.buffer.broken = true
@@ -112,7 +111,7 @@ fn put(target: *Writer, value: []const u8) {
       return
     }
   }
-  format.write(&target.buffer, value)
+  fmt.write(&target.buffer, value)
 }
 
 fn put_byte(target: *Writer, value: u8) {
@@ -123,7 +122,7 @@ fn put_byte(target: *Writer, value: u8) {
     return
   }
   reserve(target, 1)
-  format.write_byte(&target.buffer, value)
+  fmt.write_byte(&target.buffer, value)
 }
 
 // Whether anything was written yet, drained bytes included.
@@ -292,9 +291,9 @@ fn quoted(target: *Writer, value: []const u8) {
       put(target, "\\f")
     } else {
       reserve(target, 6)
-      format.write(&target.buffer, "\\u00")
-      format.write_byte(&target.buffer, digits[byte >> 4])
-      format.write_byte(&target.buffer, digits[byte & 15])
+      fmt.write(&target.buffer, "\\u00")
+      fmt.write_byte(&target.buffer, digits[byte >> 4])
+      fmt.write_byte(&target.buffer, digits[byte & 15])
     }
   }
   put(target, value[start..])
@@ -330,14 +329,14 @@ const NumberRoom: usize = 32
 pub fn integer(target: *Writer, value: i64) {
   if before_value(target) {
     reserve(target, NumberRoom)
-    format.write_i64(&target.buffer, value)
+    fmt.write_i64(&target.buffer, value)
   }
 }
 
 pub fn unsigned(target: *Writer, value: u64) {
   if before_value(target) {
     reserve(target, NumberRoom)
-    format.write_u64(&target.buffer, value)
+    fmt.write_u64(&target.buffer, value)
   }
 }
 
@@ -349,7 +348,7 @@ pub fn float(target: *Writer, value: f64) {
   }
   if before_value(target) {
     reserve(target, NumberRoom)
-    format.write_f64_shortest(&target.buffer, value)
+    fmt.write_f64_shortest(&target.buffer, value)
   }
 }
 
@@ -467,19 +466,19 @@ fn write_member(target: *Writer, at: usize, type_id: u64) {
 // text, so it takes no nesting level.
 fn write_tree(target: *Writer, value: *const Value, depth: usize) {
   if failed(target) { return }
-  if value == nil || value.kind == Kind.Missing || depth > MaximumDepth {
+  if value == nil || value.kind == .Missing || depth > MaximumDepth {
     rejected(target, "a missing value, or nesting past MaximumDepth")
     return
   }
-  if value.kind == Kind.Null {
+  if value.kind == .Null {
     null(target)
-  } else if value.kind == Kind.Bool {
+  } else if value.kind == .Bool {
     boolean(target, value.boolean)
-  } else if value.kind == Kind.Number {
+  } else if value.kind == .Number {
     raw(target, value.text)
-  } else if value.kind == Kind.String {
+  } else if value.kind == .String {
     text(target, value.text)
-  } else if value.kind == Kind.Array {
+  } else if value.kind == .Array {
     if value.first == nil {
       raw(target, "[]")
       return
@@ -509,7 +508,7 @@ fn write_tree(target: *Writer, value: *const Value, depth: usize) {
 
 // A Writer over storage that drains into sink, or, with a zero sink, only
 // counts what it would write.
-fn draining(storage: []u8, sink: stream.Writer, indent: usize) Writer {
+fn draining(storage: []u8, sink: io.Writer, indent: usize) Writer {
   result := writer(storage)
   result.drains = true
   result.sink = sink
@@ -520,13 +519,13 @@ fn draining(storage: []u8, sink: stream.Writer, indent: usize) Writer {
 // Writes the rest and reports how the writer ended: the sink's failure, or
 // InvalidInput for a value that has no JSON form. What was written before a
 // rejected value still goes out, as it would have unbuffered.
-fn drain_finish(target: *Writer) !stream.IoErr {
+fn drain_finish(target: *Writer) !io.IoErr {
   if target.sink_failed { fail target.sink_error }
-  pending := format.bytes(&target.buffer)
+  pending := fmt.bytes(&target.buffer)
   if target.sink.write != nil && pending.len != 0 {
-    try stream.write(target.sink, pending)
+    try io.write(target.sink, pending)
   }
   target.flushed += pending.len
-  format.clear(&target.buffer)
+  fmt.clear(&target.buffer)
   if target.invalid || target.depth != 0 || target.keyed { fail .InvalidInput }
 }

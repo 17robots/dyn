@@ -23,7 +23,7 @@
 // - A response larger than its send buffer leases an overflow block when
 //   available. When the pool is exhausted or the block is too small, it is
 //   flushed synchronously: the
-//   worker waits (up to write_timeout_milliseconds) for the socket to drain.
+//   worker waits (up to write_timeout) for the socket to drain.
 // - A request larger than the receive buffer borrows an upload block; one
 //   larger than that goes to the handler set with Config.large_body =
 //   large_bodies(handler), which reads it in pieces with receive_body, or
@@ -52,6 +52,10 @@ use sync "std/sync"
 use threading "std/thread"
 use tasks "std/thread/pool"
 use clock "std/time"
+use atomic "core/sync/atomic"
+use "core/slice"
+use "heap/compress/deflate"
+use "std/net/socket"
 
 pub struct Config {
   // Connections each worker can hold open at once. Further accepts wait in
@@ -71,10 +75,11 @@ pub struct Config {
   // receive_size.
   upload_size: usize,
   upload_count: usize,
-  // Closes connections with no complete request activity for this long. Zero disables.
-  idle_timeout_milliseconds: i64,
+  // Closes connections with no complete request activity for this long, in
+  // nanoseconds. Zero disables.
+  idle_timeout: i64,
   // Longest a worker waits on one client during a synchronous large flush.
-  write_timeout_milliseconds: i32,
+  write_timeout: i64,
   stack_size: usize,
   // nil for plain TCP. Must stay alive and unchanged until join returns.
   transport: *const Transport,
@@ -86,8 +91,8 @@ pub struct Config {
   // idle keep-alive connection can be evicted.
   overflow: Overflow,
   // A new client may close a keep-alive connection idle at least this long
-  // when every slot is busy. Negative never evicts.
-  evict_idle_milliseconds: i64,
+  // when every slot is busy, in nanoseconds. Negative never evicts.
+  evict_idle_after: i64,
   // Thread pool for run. nil: run fails with Unsupported. Work that calls C
   // libraries needs a pool started on threads with libc state. Must stay alive
   // until join returns.
@@ -145,9 +150,9 @@ pub struct Config {
   // many microseconds, a sign of blocking work on the event loop (move it to
   // run). It goes to access_log, or to standard error without one.
   slow_handler_microseconds: u64,
-  // gzip level (1-9) for respond_compressed; each worker keeps one encoder
+  // gzip level (1-9) for respond_gzip; each worker keeps one encoder
   // workspace (about 300 KiB). Zero sends bodies uncompressed.
-  compress_level: u8,
+  compress_level: i32,
 }
 
 // Wait holds the client in a reserve slot until a regular one frees, then in
@@ -209,21 +214,21 @@ struct Inbox {
   pending: usize,
 }
 
-pub enum TransportStatus { Ok, WouldRead, WouldWrite, End, Failed }
+pub enum TransportStatus { Ok, WouldRead, WouldWrite, End }
 pub struct TransportIo { count: usize, status: TransportStatus }
 
 // A byte-stream layer over each accepted nonblocking socket, such as TLS.
 // open returns a session handle or nil; the worker calls handshake until Ok,
 // then read and write. WouldRead and WouldWrite mean retry after that
-// readiness, with the same arguments. close releases the session; the worker
+// readiness, with the same arguments; a failure closes the connection. close releases the session; the worker
 // closes the socket itself. All functions run on the worker that owns the
 // connection.
 pub struct Transport {
   data: rawptr,
   open: fn(rawptr, isize) rawptr,
-  handshake: fn(rawptr) TransportIo,
-  read: fn(rawptr, []u8) TransportIo,
-  write: fn(rawptr, []const u8) TransportIo,
+  handshake: fn(rawptr) TransportIo!io.IoErr,
+  read: fn(rawptr, []u8) TransportIo!io.IoErr,
+  write: fn(rawptr, []const u8) TransportIo!io.IoErr,
   close: fn(rawptr),
   // The application protocol the handshake agreed on (TLS ALPN), such as
   // "h2"; nil when the transport has none.
@@ -238,11 +243,11 @@ pub fn default_config() Config {
     connections_per_worker: 1024,
     receive_size: 16 * mem.KiB,
     send_size: 16 * mem.KiB,
-    idle_timeout_milliseconds: 30000,
-    write_timeout_milliseconds: 5000,
+    idle_timeout: 30 * clock.Second,
+    write_timeout: 5 * clock.Second,
     stack_size: 512 * mem.KiB,
-    overflow: Overflow.Wait,
-    evict_idle_milliseconds: 1000,
+    overflow: .Wait,
+    evict_idle_after: 1 * clock.Second,
     job_size: 1 * mem.KiB,
     http2_connections: 256,
     http2_slots: 64,
@@ -269,7 +274,7 @@ fn worker_storage(config: Config) usize {
   per_worker += slots * (config.job_size + mem.ArenaBufferOverhead + 2 * #sizeof(usize))
   per_worker += 2 * (config.inbox_messages * #sizeof(Post) + config.inbox_bytes) + 64
   if config.compress_level > 0 {
-    per_worker += #sizeof(gzip.Encoder) + #alignof(gzip.Encoder)
+    per_worker += #sizeof(deflate.Encoder) + #alignof(deflate.Encoder)
   }
   if has_http2(config) {
     per_worker += config.http2.storage_size(config)
@@ -335,7 +340,7 @@ struct Connection {
   rejected: bool,
   failed: bool,
   last_active: i64,
-  write_timeout: i32,
+  write_timeout: i64,
   transport: *const Transport,
   session: rawptr,
   handshaking: bool,
@@ -361,7 +366,7 @@ struct Connection {
   // Closed while its job ran: the slot is freed when the job reports back.
   zombie: bool,
   // The client's address, from accept.
-  remote: net.Address,
+  remote: socket.Address,
   // A reserve slot answering 503, or holding a client until a regular slot
   // frees (Overflow.Wait); neither counts in Worker.serving.
   refusal: bool,
@@ -439,7 +444,7 @@ pub struct Worker {
   // Set by invoke when the handler call just made failed; handled clears it.
   request_failed: bool,
   request_error: io.IoErr,
-  stopping: sync.AtomicU32,
+  stopping: atomic.AtomicU32,
   // Counters are written by the worker only; read them after join.
   accepted: u64,
   requests: u64,
@@ -459,12 +464,12 @@ pub struct Worker {
   // All workers started together, and whether this one has no regular slot
   // free: on a shared listener, a full worker leaves accepting to the others.
   group: []Worker,
-  full: sync.AtomicU32,
+  full: atomic.AtomicU32,
   // Current IMF-fixdate for Date headers, refreshed once per loop pass.
   date: [http.DateLength]u8,
   date_second: i64,
-  // Workspace for respond_compressed; nil when Config.compress_level is zero.
-  encoder: *gzip.Encoder,
+  // Workspace for respond_gzip; nil when Config.compress_level is zero.
+  encoder: *deflate.Encoder,
   // The request arena; nil when Config.request_arena_size is zero.
   request_arena: *mem.Arena,
   h2: H2Pool,
@@ -490,7 +495,7 @@ fn log_start(worker: *const Worker) i64 {
   return now.seconds * 1000000 + now.nanoseconds / 1000
 }
 
-fn log_request(worker: *const Worker, remote: *const net.Address, request: *const http.Request,
+fn log_request(worker: *const Worker, remote: *const socket.Address, request: *const http.Request,
   response: *const http.Response, started: i64) {
   if started == 0 { return }
   elapsed := log_start(worker) - started
@@ -506,14 +511,14 @@ fn log_request(worker: *const Worker, remote: *const net.Address, request: *cons
   micros_text := fmt.buffer(micros[..])
   fmt.write_i64(&micros_text, elapsed)
   fields: [5]log.Field = [
-    log.Field{ name: "client", value: net.ip_text(address[..], net.address_ip(remote)) },
+    log.Field{ name: "client", value: socket.ip_text(address[..], socket.address_ip(remote)) },
     log.Field{ name: "method", value: request.method },
     log.Field{ name: "path", value: request.path },
     log.Field{ name: "status", value: fmt.bytes(&status_text) },
     log.Field{ name: "us", value: fmt.bytes(&micros_text) },
   ]
   // A failed log write does not fail the request.
-  log.write(worker.config.access_log, log.Level.Info, "request", fields[..]) catch {}
+  log.write(worker.config.access_log, .Info, "request", fields[..]) catch {}
 }
 
 fn log_slow(worker: *const Worker, request: *const http.Request, elapsed: i64) {
@@ -525,10 +530,10 @@ fn log_slow(worker: *const Worker, request: *const http.Request, elapsed: i64) {
     log.Field{ name: "path", value: request.path },
     log.Field{ name: "us", value: fmt.bytes(&micros_text) },
   ]
-  standard := log.logger(io.stderr(), log.Level.Warning)
+  standard := log.logger(io.stderr(), .Warning)
   destination := worker.config.access_log
   if destination == nil { destination = &standard }
-  log.write(destination, log.Level.Warning, "slow handler", fields[..]) catch {}
+  log.write(destination, .Warning, "slow handler", fields[..]) catch {}
 }
 
 // Runs handler, remembering a failure for handled.
@@ -565,25 +570,23 @@ fn log_failure(worker: *const Worker, request: *const http.Request, err: io.IoEr
     log.Field{ name: "error", value: io.text(err) },
   ]
   // A failed log write does not fail the request.
-  log.write(worker.config.access_log, log.Level.Error, "handler failed", fields[..]) catch {}
+  log.write(worker.config.access_log, .Error, "handler failed", fields[..]) catch {}
 }
 
-fn connection_read(connection: *Connection, destination: []u8) TransportIo {
+fn connection_read(connection: *Connection, destination: []u8) TransportIo!io.IoErr {
   if connection.transport != nil {
-    return connection.transport.read(connection.session, destination)
+    return try connection.transport.read(connection.session, destination)
   }
-  worker := connection.worker
-  received := net.try_receive(connection.descriptor, destination, 0) catch { return TransportIo{ status: TransportStatus.Failed } }
-  if received.blocked { return TransportIo{ status: TransportStatus.WouldRead } }
-  if received.count == 0 { return TransportIo{ status: TransportStatus.End } }
+  received := try socket.try_receive(connection.descriptor, destination, 0)
+  if received.blocked { return TransportIo{ status: .WouldRead } }
+  if received.count == 0 { return TransportIo{ status: .End } }
   return TransportIo{ count: received.count }
 }
 
-fn connection_write(connection: *Connection, source: []const u8) TransportIo {
-  if connection.transport != nil { return connection.transport.write(connection.session, source) }
-  worker := connection.worker
-  sent := net.try_send(connection.descriptor, source, 0) catch { return TransportIo{ status: TransportStatus.Failed } }
-  if sent.blocked { return TransportIo{ status: TransportStatus.WouldWrite } }
+fn connection_write(connection: *Connection, source: []const u8) TransportIo!io.IoErr {
+  if connection.transport != nil { return try connection.transport.write(connection.session, source) }
+  sent := try socket.try_send(connection.descriptor, source, 0)
+  if sent.blocked { return TransportIo{ status: .WouldWrite } }
   return TransportIo{ count: sent.count }
 }
 
@@ -623,7 +626,7 @@ fn grow_output(connection: *Connection) bool {
   pool.free_count -= 1
   slot := pool.free[pool.free_count]
   backing := pool.backing[slot * pool.block_size..(slot + 1) * pool.block_size]
-  _ = mem.copy(backing[..connection.queued], connection.output[..connection.queued])
+  _ = slice.copy(backing[..connection.queued], connection.output[..connection.queued])
   connection.output = backing
   connection.overflow_slot = slot + 1
   return true
@@ -637,19 +640,19 @@ fn flush(connection: *Connection) bool {
     if connection.write_pending {
       end = connection.retry_end
     }
-    sent := connection_write(connection, connection.output[connection.sent..end])
-    if sent.status == TransportStatus.WouldWrite {
+    sent := connection_write(connection, connection.output[connection.sent..end]) catch { return false }
+    if sent.status == .WouldWrite {
       connection.write_pending = true
       connection.retry_end = end
       return true
     }
-    if sent.status == TransportStatus.WouldRead {
+    if sent.status == .WouldRead {
       connection.write_pending = true
       connection.retry_end = end
       connection.flush_wants_read = true
       return true
     }
-    if sent.status != TransportStatus.Ok { return false }
+    if sent.status != .Ok { return false }
     connection.write_pending = false
     connection.sent += sent.count
   }
@@ -666,11 +669,11 @@ fn flush_blocking(connection: *Connection) bool {
   for connection.queued > 0 {
     if !flush(connection) { return false }
     if connection.queued == 0 { return true }
-    wanted := net.PollWritable
+    wanted := socket.PollWritable
     if connection.flush_wants_read {
-      wanted = net.PollReadable
+      wanted = socket.PollReadable
     }
-    ready := net.wait(connection.descriptor, wanted, connection.write_timeout) catch { return false }
+    ready := socket.wait(connection.descriptor, wanted, connection.write_timeout) catch { return false }
     if ready == 0 { return false }
   }
   return true
@@ -700,7 +703,7 @@ fn output_write(data: rawptr, source: []const u8) usize!io.IoErr {
     if count > room {
       count = room
     }
-    _ = mem.copy(connection.output[connection.queued..connection.queued + count], source[written..written + count])
+    _ = slice.copy(connection.output[connection.queued..connection.queued + count], source[written..written + count])
     connection.queued += count
     written += count
   }
@@ -730,7 +733,7 @@ fn commit_body(data: rawptr, head: []const u8, length: usize) usize!io.IoErr {
   if !connection.body_reserved || head.len > 8192 || length > connection.output.len - 8192 { fail .InvalidInput }
   connection.sent = 8192 - head.len
   connection.queued = 8192 + length
-  _ = mem.copy(connection.output[connection.sent..8192], head)
+  _ = slice.copy(connection.output[connection.sent..8192], head)
   connection.body_reserved = false
   return head.len + length
 }
@@ -764,8 +767,8 @@ fn reject(connection: *Connection, status: u16, body: []const u8, input: []const
   if handler != nil {
     // What was read of the request: its head when the head fit.
     request := http.Request{}
-    head := http.frame_request_head(input, input.len + 1)
-    if head.status == http.FrameStatus.Ready {
+    head := http.frame_request_head(input, input.len + 1) catch http.FrameResult{}
+    if head.status == .Ready {
       request = head.request
     }
     request.context = worker.context
@@ -791,19 +794,19 @@ fn close_connection(worker: *Worker, index: usize) {
     connection.transport.close(connection.session)
   }
   if connection.descriptor >= 0 {
-    net.close(connection.descriptor)
+    socket.close(connection.descriptor)
   }
   release_output(connection)
   connection.failed = true
   if connection.h2 != nil && connection.h2.quic {
     worker.config.http3.close(worker, connection)
   }
-  if connection.mode == Mode.Body && connection.body_started {
+  if connection.mode == .Body && connection.body_started {
     // The finish function still owns its data: let it clean up.
-    _ = worker.config.large_body.end(worker, index, BodyEnd.Closed)
+    _ = worker.config.large_body.end(worker, index, .Closed)
   }
-  if connection.mode == Mode.WebSocket && worker.config.on_message != nil {
-    message := Message{ peer: peer_of(worker, index), kind: MessageKind.Closed, context: worker.config.message_context }
+  if connection.mode == .WebSocket && worker.config.on_message != nil {
+    message := Message{ peer: peer_of(worker, index), kind: .Closed, context: worker.config.message_context }
     worker.config.on_message(&message)
   }
   if connection.h2 != nil {
@@ -845,13 +848,13 @@ fn recycle(worker: *Worker, index: usize) {
     worker: worker, index: index, generation: generation, jobs: jobs }
   worker.free[worker.free_count] = index
   worker.free_count += 1
-  if regular && sync.load_u32(&worker.stopping) == 0 {
+  if regular && atomic.load_u32(&worker.stopping, atomic.SeqCst) == 0 {
     promote(worker)
   }
   if worker.serving < worker.config.connections_per_worker {
-    sync.store_u32(&worker.full, 0)
+    atomic.store_u32(&worker.full, 0, atomic.SeqCst)
   }
-  if !worker.listening && sync.load_u32(&worker.stopping) == 0 {
+  if !worker.listening && atomic.load_u32(&worker.stopping, atomic.SeqCst) == 0 {
     worker.listening = true
     event.add(&worker.queue, worker.listener.descriptor, event.Readable, ListenerToken) catch { worker.listening = false }
   }
@@ -861,10 +864,10 @@ fn recycle(worker: *Worker, index: usize) {
 // connection must close now.
 fn serve_buffered(worker: *Worker, index: usize) bool {
   connection := &worker.connections[index]
-  if connection.mode == Mode.Deferred { return worker.on_deferred(worker, index) }
-  if connection.mode == Mode.Body { return worker.config.large_body.feed(worker, index) }
-  if connection.mode == Mode.Http2 { return worker.config.http2.serve(worker, index) }
-  if connection.fresh && connection.mode == Mode.Http && has_http2(worker.config) {
+  if connection.mode == .Deferred { return worker.on_deferred(worker, index) }
+  if connection.mode == .Body { return worker.config.large_body.feed(worker, index) }
+  if connection.mode == .Http2 { return worker.config.http2.serve(worker, index) }
+  if connection.fresh && connection.mode == .Http && has_http2(worker.config) {
     // Prior knowledge (RFC 9113 3.3): the client starts with the preface.
     if preface_prefix(connection.input[..connection.used]) {
       if connection.used < Preface.len { return true }
@@ -874,7 +877,7 @@ fn serve_buffered(worker: *Worker, index: usize) bool {
     }
     connection.fresh = false
   }
-  if connection.mode == Mode.Stream {
+  if connection.mode == .Stream {
     // A stream's client has nothing more to say; discard what it sends.
     connection.used = 0
   }
@@ -884,31 +887,33 @@ fn serve_buffered(worker: *Worker, index: usize) bool {
     capacity = connection.uploads.block_size
   }
   wanted: usize = 0
-  for connection.mode == Mode.Http && !connection.writing && !connection.close_after && !connection.failed {
-    framed := http.frame_request_decoding(connection.input[consumed..connection.used], capacity)
-    if framed.status == http.FrameStatus.Incomplete {
+  for connection.mode == .Http && !connection.writing && !connection.close_after && !connection.failed {
+    framed := http.frame_request_decoding(connection.input[consumed..connection.used], capacity) catch err {
+      case err {
+        .TooLarge(_) => {
+          if worker.config.large_body.begin != nil {
+            head := http.frame_request_head(connection.input[consumed..connection.used], capacity) catch http.FrameResult{}
+            if head.status == .Ready {
+              shift_input(connection, consumed)
+              return worker.config.large_body.begin(worker, index, head)
+            }
+          }
+          worker.rejected += 1
+          reject(connection, http.StatusPayloadTooLarge, "request too large\n", connection.input[consumed..connection.used])
+        }
+        _ => {
+          worker.rejected += 1
+          reject(connection, http.StatusBadRequest, "bad request\n", "")
+        }
+      }
+      break
+    }
+    if framed.status == .Incomplete {
       wanted = framed.total
       if framed.expect_continue && !connection.continue_sent && framed.total > 0 {
         connection.continue_sent = true
         if !push_bytes(connection, "HTTP/1.1 100 Continue\r\n\r\n") { return false }
       }
-      break
-    }
-    if framed.status == http.FrameStatus.Invalid {
-      worker.rejected += 1
-      reject(connection, http.StatusBadRequest, "bad request\n", "")
-      break
-    }
-    if framed.status == http.FrameStatus.Capacity {
-      if worker.config.large_body.begin != nil {
-        head := http.frame_request_head(connection.input[consumed..connection.used], capacity)
-        if head.status == http.FrameStatus.Ready {
-          shift_input(connection, consumed)
-          return worker.config.large_body.begin(worker, index, head)
-        }
-      }
-      worker.rejected += 1
-      reject(connection, http.StatusPayloadTooLarge, "request too large\n", connection.input[consumed..connection.used])
       break
     }
     connection.continue_sent = false
@@ -919,16 +924,16 @@ fn serve_buffered(worker: *Worker, index: usize) bool {
     worker.requests += 1
     started := log_start(worker)
     invoke(worker, worker.handler, &response, &request)
-    handler_failed := handled(worker, &request, &response, connection.mode == Mode.Http)
+    handler_failed := handled(worker, &request, &response, connection.mode == .Http)
     log_request(worker, &connection.remote, &request, &response, started)
     consumed += framed.consumed
-    if connection.mode == Mode.Deferred {
+    if connection.mode == .Deferred {
       // run took the request: it stays in input until finish answers it.
       connection.job_request = request
       connection.job_consumed = consumed
       return worker.on_deferred(worker, index)
     }
-    if connection.mode == Mode.Stream || connection.mode == Mode.WebSocket { break }
+    if connection.mode == .Stream || connection.mode == .WebSocket { break }
     if handler_failed || !response.finished {
       // A handler that failed or never finished leaves the stream unframed.
       connection.close_after = true
@@ -939,7 +944,7 @@ fn serve_buffered(worker: *Worker, index: usize) bool {
   }
   shift_input(connection, consumed)
   // A request larger than the receive buffer moves to an upload block.
-  if connection.mode == Mode.Http && !connection.close_after && wanted > connection.input.len &&
+  if connection.mode == .Http && !connection.close_after && wanted > connection.input.len &&
     !grow_input(connection, wanted) {
     if wanted <= capacity {
       worker.rejected += 1
@@ -947,14 +952,14 @@ fn serve_buffered(worker: *Worker, index: usize) bool {
     } else {
       // No block could ever hold it (a chunked body with no upload pool).
       if worker.config.large_body.begin != nil {
-        head := http.frame_request_head(connection.input[..connection.used], capacity)
-        if head.status == http.FrameStatus.Ready { return worker.config.large_body.begin(worker, index, head) }
+        head := http.frame_request_head(connection.input[..connection.used], capacity) catch http.FrameResult{}
+        if head.status == .Ready { return worker.config.large_body.begin(worker, index, head) }
       }
       worker.rejected += 1
       reject(connection, http.StatusPayloadTooLarge, "request too large\n", connection.input[..connection.used])
     }
   }
-  if connection.mode == Mode.WebSocket && !connection.writing && !connection.close_after {
+  if connection.mode == .WebSocket && !connection.writing && !connection.close_after {
     if !connection.on_frames(worker, index) { return false }
   }
   if connection.failed || !flush(connection) { return false }
@@ -987,7 +992,7 @@ fn grow_input(connection: *Connection, total: usize) bool {
   pool.free_count -= 1
   slot := pool.free[pool.free_count]
   block := pool.backing[slot * pool.block_size..(slot + 1) * pool.block_size]
-  _ = mem.copy(block[..connection.used], connection.input[..connection.used])
+  _ = slice.copy(block[..connection.used], connection.input[..connection.used])
   connection.input = block
   connection.input_slot = slot + 1
   return true
@@ -999,7 +1004,7 @@ fn release_input(connection: *Connection) {
   if connection.input_slot == 0 || connection.job_running || connection.used > connection.base_input.len {
     return
   }
-  _ = mem.copy(connection.base_input[..connection.used], connection.input[..connection.used])
+  _ = slice.copy(connection.base_input[..connection.used], connection.input[..connection.used])
   pool := connection.uploads
   pool.free[pool.free_count] = connection.input_slot - 1
   pool.free_count += 1
@@ -1035,12 +1040,12 @@ fn finish(worker: *Worker, index: usize) {
   }
   connection.draining = true
   connection.used = 0
-  net.shutdown(connection.descriptor, net.ShutdownWrite) catch { close_connection(worker, index) }
+  socket.shutdown(connection.descriptor, socket.ShutdownWrite) catch { close_connection(worker, index) }
 }
 
 fn drain(worker: *Worker, index: usize) {
   connection := &worker.connections[index]
-  received := net.try_receive(connection.descriptor, connection.input, 0) catch {
+  received := socket.try_receive(connection.descriptor, connection.input, 0) catch {
     close_connection(worker, index)
     return
   }
@@ -1064,30 +1069,33 @@ fn on_readable(worker: *Worker, index: usize) {
       return
     }
     room := connection.input.len - connection.used
-    received := connection_read(connection, connection.input[connection.used..])
-    if received.status == TransportStatus.WouldRead {
+    received := connection_read(connection, connection.input[connection.used..]) catch {
+      close_connection(worker, index)
+      return
+    }
+    if received.status == .WouldRead {
       if !set_interest(worker, index, event.Readable) {
         close_connection(worker, index)
       }
       return
     }
-    if received.status == TransportStatus.WouldWrite {
+    if received.status == .WouldWrite {
       if !set_interest(worker, index, event.Writable) {
         close_connection(worker, index)
       }
       return
     }
-    if received.status != TransportStatus.Ok || received.count == 0 {
+    if received.status != .Ok || received.count == 0 {
       close_connection(worker, index)
       return
     }
     connection.used += received.count
-    connection.last_active = clock.monotonic_milliseconds()
+    connection.last_active = clock.monotonic()
     if !serve_buffered(worker, index) {
       close_connection(worker, index)
       return
     }
-    if !connection.active || connection.writing || connection.draining || connection.mode == Mode.Deferred {
+    if !connection.active || connection.writing || connection.draining || connection.mode == .Deferred {
       return
     }
     if connection.transport == nil && received.count < room { return }
@@ -1106,7 +1114,7 @@ fn on_writable(worker: *Worker, index: usize) {
     }
     return
   }
-  connection.last_active = clock.monotonic_milliseconds()
+  connection.last_active = clock.monotonic()
   connection.writing = false
   if !set_interest(worker, index, event.Readable) {
     close_connection(worker, index)
@@ -1124,25 +1132,28 @@ fn on_writable(worker: *Worker, index: usize) {
 
 fn on_handshake(worker: *Worker, index: usize) {
   connection := &worker.connections[index]
-  step := connection.transport.handshake(connection.session)
-  if step.status == TransportStatus.WouldRead {
+  step := connection.transport.handshake(connection.session) catch {
+    close_connection(worker, index)
+    return
+  }
+  if step.status == .WouldRead {
     if !set_interest(worker, index, event.Readable) {
       close_connection(worker, index)
     }
     return
   }
-  if step.status == TransportStatus.WouldWrite {
+  if step.status == .WouldWrite {
     if !set_interest(worker, index, event.Writable) {
       close_connection(worker, index)
     }
     return
   }
-  if step.status != TransportStatus.Ok {
+  if step.status != .Ok {
     close_connection(worker, index)
     return
   }
   connection.handshaking = false
-  connection.last_active = clock.monotonic_milliseconds()
+  connection.last_active = clock.monotonic()
   if has_http2(worker.config) && connection.transport.protocol != nil &&
     bytes.equal(connection.transport.protocol(connection.session), "h2") {
     connection.fresh = false
@@ -1153,17 +1164,17 @@ fn on_handshake(worker: *Worker, index: usize) {
 }
 
 // Closes the longest idle keep-alive connection, idle at least
-// Config.evict_idle_milliseconds: between requests, nothing buffered or
+// Config.evict_idle_after: between requests, nothing buffered or
 // queued, plain HTTP. Closing an idle connection is allowed (RFC 9112 9.5);
 // clients retry. The threshold keeps a client that sends requests back to back
 // from losing its connection between two of them.
 fn evict_idle(worker: *Worker, now: i64) bool {
-  limit := worker.config.evict_idle_milliseconds
+  limit := worker.config.evict_idle_after
   if limit < 0 { return false }
   oldest: usize = worker.connections.len
   for i in 0..worker.slots_used {
     connection := &worker.connections[i]
-    if !connection.active || connection.parked || connection.refusal || connection.mode != Mode.Http ||
+    if !connection.active || connection.parked || connection.refusal || connection.mode != .Http ||
       connection.writing || connection.used != 0 || connection.queued != 0 || connection.handshaking ||
       connection.draining || connection.close_after || now - connection.last_active < limit {
       continue
@@ -1188,7 +1199,7 @@ fn stop_listening(worker: *Worker) {
 fn other_has_room(worker: *const Worker) bool {
   if worker.own_listener.active { return false }
   for *other in worker.group {
-    if other != worker && sync.load_u32(&other.full) == 0 { return true }
+    if other != worker && atomic.load_u32(&other.full, atomic.SeqCst) == 0 { return true }
   }
   return false
 }
@@ -1196,7 +1207,7 @@ fn other_has_room(worker: *const Worker) bool {
 // Starts serving a placed connection: reads, or a TLS handshake first.
 fn begin(worker: *Worker, index: usize) {
   connection := &worker.connections[index]
-  connection.last_active = clock.monotonic_milliseconds()
+  connection.last_active = clock.monotonic()
   connection.fresh = true
   if !set_interest(worker, index, event.Readable) {
     close_connection(worker, index)
@@ -1239,27 +1250,27 @@ fn on_accept(worker: *Worker) {
     // reserve slot left they wait in the kernel backlog.
     crowded := worker.serving >= worker.config.connections_per_worker
     if crowded && (other_has_room(worker) || worker.free_count == 0) {
-      sync.store_u32(&worker.full, 1)
+      atomic.store_u32(&worker.full, 1, atomic.SeqCst)
       stop_listening(worker)
       return
     }
-    remote := net.Address{}
+    remote := socket.Address{}
     // Blocked: another worker won the race. Failures (EMFILE, ECONNABORTED)
     // are per-connection; keep serving.
-    accepted := net.try_accept_address(worker.listener.descriptor, &remote, true) catch { return }
+    accepted := socket.try_accept_address(worker.listener.descriptor, &remote, true) catch { return }
     if accepted.blocked { return }
     descriptor := accepted.descriptor
-    net.no_delay(descriptor, true) catch {}
+    socket.no_delay(descriptor, true) catch {}
     worker.accepted += 1
     // Only now, with a client waiting, make room for it.
-    regular := worker.serving < worker.config.connections_per_worker || evict_idle(worker, clock.monotonic_milliseconds())
+    regular := worker.serving < worker.config.connections_per_worker || evict_idle(worker, clock.monotonic())
     if !regular {
-      sync.store_u32(&worker.full, 1)
+      atomic.store_u32(&worker.full, 1, atomic.SeqCst)
     }
-    refusal := !regular && worker.config.overflow == Overflow.Reject
+    refusal := !regular && worker.config.overflow == .Reject
     if refusal && worker.config.transport != nil {
       // A TLS client cannot read a reply before its handshake: just close.
-      net.close(descriptor)
+      socket.close(descriptor)
       worker.refused += 1
       continue
     }
@@ -1268,8 +1279,8 @@ fn on_accept(worker: *Worker) {
     connection.descriptor = descriptor
     connection.active = true
     connection.remote = remote
-    connection.last_active = clock.monotonic_milliseconds()
-    connection.write_timeout = worker.config.write_timeout_milliseconds
+    connection.last_active = clock.monotonic()
+    connection.write_timeout = worker.config.write_timeout
     connection.interest = 0
     if regular {
       worker.serving += 1
@@ -1294,15 +1305,15 @@ fn on_accept(worker: *Worker) {
 }
 
 fn sweep_idle(worker: *Worker, now: i64) {
-  limit := worker.config.idle_timeout_milliseconds
+  limit := worker.config.idle_timeout
   for i in 0..worker.slots_used {
     connection := &worker.connections[i]
     // Streams and WebSockets stay open until a side closes them; parked
     // clients wait for a slot.
     // QUIC keeps its own idle timeout.
-    quiet_h2 := connection.mode == Mode.Http2 && (connection.h2 == nil ||
+    quiet_h2 := connection.mode == .Http2 && (connection.h2 == nil ||
         (!connection.h2.quic && connection.h2.stream_count == 0 && connection.h2.jobs == 0))
-    if connection.active && (connection.mode == Mode.Http || connection.mode == Mode.Body || quiet_h2) && !connection.parked &&
+    if connection.active && (connection.mode == .Http || connection.mode == .Body || quiet_h2) && !connection.parked &&
       now - connection.last_active > limit {
       close_connection(worker, i)
     }
@@ -1317,16 +1328,16 @@ fn refresh_date(worker: *Worker) {
 }
 
 fn worker_main(worker: *Worker) isize {
-  last_sweep := clock.monotonic_milliseconds()
+  last_sweep := clock.monotonic()
   refresh_date(worker)
-  for sync.load_u32(&worker.stopping) == 0 {
+  for atomic.load_u32(&worker.stopping, atomic.SeqCst) == 0 {
     mark := mem.arena_mark(worker.scratch)
     timeout: i32 = 100
     if worker.quic_listener != nil && worker.quic_timer >= 0 && worker.quic_timer < 100 {
       // QUIC timers (acknowledgements, loss recovery) run in this loop.
       timeout = #cast(i32, worker.quic_timer)
     }
-    waited := event.wait(worker.scratch, &worker.queue, timeout) catch err {
+    waited := event.wait(worker.scratch, &worker.queue, #cast(i64, timeout) * clock.Millisecond) catch err {
       worker.stop_failed = true
       worker.stop_error = err
       break
@@ -1365,13 +1376,13 @@ fn worker_main(worker: *Worker) isize {
     }
     // Parked clients take slots from connections that have since gone idle.
     if worker.parked > 0 {
-      now := clock.monotonic_milliseconds()
+      now := clock.monotonic()
       for worker.parked > 0 && evict_idle(worker, now) {
       }
     }
-    if worker.config.idle_timeout_milliseconds > 0 {
-      now := clock.monotonic_milliseconds()
-      if now - last_sweep >= 1000 {
+    if worker.config.idle_timeout > 0 {
+      now := clock.monotonic()
+      if now - last_sweep >= clock.Second {
         sweep_idle(worker, now)
         last_sweep = now
       }
@@ -1407,7 +1418,7 @@ fn worker_main(worker: *Worker) isize {
 // An invalid Config, or a worker still running, fails with InvalidInput.
 // One wait while jobs finish; failures are ignored, the loop retries.
 fn wait_quietly(worker: *Worker) {
-  _ = event.wait(worker.scratch, &worker.queue, 100) catch { return }
+  _ = event.wait(worker.scratch, &worker.queue, 100 * clock.Millisecond) catch { return }
 }
 
 fn valid_start(workers: []Worker, config: Config, handler: http.Handler) !io.IoErr {
@@ -1416,7 +1427,7 @@ fn valid_start(workers: []Worker, config: Config, handler: http.Handler) !io.IoE
     (config.overflow_send_count == 0) != (config.overflow_send_size == 0) ||
     (config.overflow_send_count > 0 && config.overflow_send_size <= config.send_size) ||
     (config.upload_count == 0) != (config.upload_size == 0) || (config.upload_count > 0 && config.upload_size <= config.receive_size) ||
-    config.compress_level > 9 || (has_http2(config) && !config.http2.valid(config)) ||
+    config.compress_level < 0 || config.compress_level > 9 || (has_http2(config) && !config.http2.valid(config)) ||
     (has_http3(config) && !config.http3.valid(config)) ||
     (config.transport != nil && config.transport.needs_native_threads && config.spawner == nil) ||
     workers.len > 0xffffffff || config.connections_per_worker > 0xffffffff { fail .InvalidInput }
@@ -1500,7 +1511,7 @@ fn start_worker(outer: *mem.Arena, worker: *Worker) !io.IoErr {
   worker.scratch = mem.arena_from_buffer(mem.push_bytes(arena, scratch_size(config)))
   worker.head_staging = mem.push_bytes(arena, 8 * mem.KiB)
   if config.compress_level > 0 {
-    worker.encoder = mem.push<gzip.Encoder>(arena)
+    worker.encoder = mem.push<deflate.Encoder>(arena)
   }
   if has_http2(config) {
     config.http2.start(arena, worker)
@@ -1508,7 +1519,7 @@ fn start_worker(outer: *mem.Arena, worker: *Worker) !io.IoErr {
   if config.request_arena_size > 0 {
     worker.request_arena = mem.arena_from_buffer(mem.push_bytes(arena, config.request_arena_size + mem.ArenaBufferOverhead))
   }
-  try net.nonblocking(worker.listener.descriptor, true)
+  try socket.nonblocking(worker.listener.descriptor, true)
   worker.queue = try event.open(arena, count + 2)
   errdefer event.close(&worker.queue)
   worker.listening = true
@@ -1522,7 +1533,7 @@ fn start_worker(outer: *mem.Arena, worker: *Worker) !io.IoErr {
   if config.spawner != nil {
     worker.native = config.spawner.spawn(config.spawner.data, arena, config.stack_size, #cast(fn(rawptr) isize, worker_main), worker)
     // The spawner could not start a worker.
-    if worker.native == nil { fail io.IoErr.System(0) }
+    if worker.native == nil { fail .System(0) }
   } else {
     stack := mem.push_bytes(arena, config.stack_size)
     worker.thread = try threading.spawn(arena, stack, worker_main, worker)
@@ -1541,13 +1552,50 @@ fn abandon(workers: []Worker, started: usize) usize {
   return started
 }
 
+// The handler and state a typed start binds, in the arena: the one place a
+// request's context becomes *T again.
+struct Bound<T> {
+  state: *T,
+  handler: fn(*http.Response, *const http.Request, *T) !io.IoErr,
+}
+
+fn bound_dispatch<T>(response: *http.Response, request: *const http.Request) !io.IoErr {
+  bound := #cast(*Bound<T>, request.context)
+  try bound.handler(response, request, bound.state)
+}
+
+fn bind<T>(arena: *mem.Arena, handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) *Bound<T> {
+  bound := mem.push<Bound<T>>(arena)
+  bound.state = state
+  bound.handler = handler
+  return bound
+}
+
+// The state a typed start or serve bound, from a request: for the untyped
+// hooks, such as a large_bodies handler, that receive only the request. T
+// must be the state's type.
+pub fn state<T>(request: *const http.Request) *T {
+  return #cast(*Bound<T>, request.context).state
+}
+
+fn route_dispatch<T>(response: *http.Response, request: *const http.Request, table: *http.Router<T>) !io.IoErr {
+  try http.dispatch(table, response, request)
+}
+
 // Starts one event loop per worker, all accepting from listener (made
-// nonblocking here). arena must hold storage_size(config, workers.len) and
-// stay alive, unrewound, until join returns. Workers must be zeroed or joined.
-// Every Request carries context; workers share it, so synchronize mutable state.
-// After a failure the workers that started before it are stopped again. A
-// listener that is not open fails with InvalidInput.
-pub fn start(arena: *mem.Arena, workers: []Worker, listener: *net.Listener, config: Config,
+// nonblocking here). Each request runs handler with state; workers share
+// state, so synchronize what changes. arena must hold storage_size(config,
+// workers.len) and stay alive, unrewound, until join returns. Workers must
+// be zeroed or joined. After a failure the workers that started before it
+// are stopped again. A listener that is not open, or a nil handler, fails
+// with InvalidInput.
+pub fn start<T>(arena: *mem.Arena, workers: []Worker, listener: *net.Listener, config: Config,
+  handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) !io.IoErr {
+  if handler == nil { fail .InvalidInput }
+  try start_raw(arena, workers, listener, config, bound_dispatch<T>, bind(arena, handler, state))
+}
+
+fn start_raw(arena: *mem.Arena, workers: []Worker, listener: *net.Listener, config: Config,
   handler: http.Handler, context: rawptr) !io.IoErr {
   try valid_start(workers, config, handler)
   if listener == nil || !listener.active { fail .InvalidInput }
@@ -1567,7 +1615,13 @@ pub fn start(arena: *mem.Arena, workers: []Worker, listener: *net.Listener, conf
 // of them. Port 0 picks one free port shared by all; read it back with
 // local_port. join closes the listeners. Linux only: elsewhere it fails with
 // Unsupported; use start there, or serve, which does.
-pub fn start_shared(arena: *mem.Arena, workers: []Worker, address: net.Ipv4Address, backlog: usize,
+pub fn start_shared<T>(arena: *mem.Arena, workers: []Worker, address: socket.Ipv4Address, backlog: usize,
+  config: Config, handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) !io.IoErr {
+  if handler == nil { fail .InvalidInput }
+  try start_shared_raw(arena, workers, address, backlog, config, bound_dispatch<T>, bind(arena, handler, state))
+}
+
+fn start_shared_raw(arena: *mem.Arena, workers: []Worker, address: socket.Ipv4Address, backlog: usize,
   config: Config, handler: http.Handler, context: rawptr) !io.IoErr {
   try valid_start(workers, config, handler)
   for i in 0..workers.len {
@@ -1575,16 +1629,16 @@ pub fn start_shared(arena: *mem.Arena, workers: []Worker, address: net.Ipv4Addre
   }
   for i in 0..workers.len {
     worker := &workers[i]
-    worker.own_listener = net.tcp_listen_ipv4_shared(&address, backlog) catch err {
+    worker.own_listener = net.listen_tcp_ipv4_shared(&address, backlog) catch err {
       _ = abandon(workers, i)
       fail err
     }
     worker.listener = &worker.own_listener
     if i == 0 {
       // Pin a kernel-chosen port so later listeners join the same group.
-      bound := net.Address{}
+      bound := socket.Address{}
       named := true
-      net.local_address(worker.own_listener.descriptor, &bound) catch { named = false }
+      socket.local_address(worker.own_listener.descriptor, &bound) catch { named = false }
       if named {
         address.bytes[2] = bound.bytes[2]
         address.bytes[3] = bound.bytes[3]
@@ -1602,8 +1656,8 @@ pub fn start_shared(arena: *mem.Arena, workers: []Worker, address: net.Ipv4Addre
 // Local port of the first worker's listener, or 0.
 pub fn local_port(workers: []Worker) u16 {
   if workers.len == 0 || workers[0].listener == nil { return 0 }
-  bound := net.Address{}
-  net.local_address(workers[0].listener.descriptor, &bound) catch { return 0 }
+  bound := socket.Address{}
+  socket.local_address(workers[0].listener.descriptor, &bound) catch { return 0 }
   return #cast(u16, bound.bytes[2]) * 256 + #cast(u16, bound.bytes[3])
 }
 
@@ -1611,7 +1665,7 @@ pub fn local_port(workers: []Worker) u16 {
 // Call stop, then join, then close the listener.
 pub fn stop(workers: []Worker) {
   for *worker in workers {
-    sync.store_u32(&worker.stopping, 1)
+    atomic.store_u32(&worker.stopping, 1, atomic.SeqCst)
   }
 }
 
@@ -1628,7 +1682,7 @@ pub fn join(workers: []Worker) !io.IoErr {
         // The spawner could not join a worker.
         if !failed {
           failed = true
-          first = io.IoErr.System(0)
+          first = .System(0)
         }
         continue
       }
@@ -1659,16 +1713,16 @@ pub fn join(workers: []Worker) !io.IoErr {
 // The client's IP and port for an evented response; empty bytes otherwise.
 // Behind a proxy this is the proxy: read X-Forwarded-For only from proxies
 // you trust.
-pub fn client_ip(response: *http.Response) net.Ip {
+pub fn client_ip(response: *http.Response) socket.Ip {
   connection := connection_of(response)
-  if connection == nil { return net.Ip{} }
-  return net.address_ip(&connection.remote)
+  if connection == nil { return socket.Ip{} }
+  return socket.address_ip(&connection.remote)
 }
 
 // http.respond_compressed with the worker's encoder at Config.compress_level:
 // body is gzipped when the client accepts it and that helps. Uncompressed
 // when compress_level is zero or response is not an evented response.
-pub fn respond_compressed(response: *http.Response, request: *const http.Request, body: []const u8,
+pub fn respond_gzip(response: *http.Response, request: *const http.Request, body: []const u8,
   options: http.ResponseOptions) !io.IoErr {
   connection := connection_of(response)
   if connection == nil {
@@ -1704,7 +1758,21 @@ pub fn worker_index(response: *http.Response) usize {
 // Where the kernel cannot balance SO_REUSEPORT listeners (macOS, Windows),
 // the workers share one listener through start instead.
 // arena must hold storage_size(config, workers.len).
-pub fn serve(arena: *mem.Arena, workers: []Worker, address: net.Ipv4Address, config: Config, handler: http.Handler,
+pub fn serve<T>(arena: *mem.Arena, workers: []Worker, address: socket.Ipv4Address, config: Config,
+  handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) !io.IoErr {
+  if handler == nil { fail .InvalidInput }
+  try serve_raw(arena, workers, address, config, bound_dispatch<T>, bind(arena, handler, state))
+}
+
+// serve with a route table. A router that recorded a bad route fails with
+// its failure before anything listens.
+pub fn serve_router<T>(arena: *mem.Arena, workers: []Worker, address: socket.Ipv4Address, config: Config,
+  table: *http.Router<T>) !io.IoErr {
+  if table.failed { fail table.failure }
+  try serve(arena, workers, address, config, route_dispatch<T>, table)
+}
+
+fn serve_raw(arena: *mem.Arena, workers: []Worker, address: socket.Ipv4Address, config: Config, handler: http.Handler,
   context: rawptr) !io.IoErr {
   signals := try signal.watch(signal.Set{ interrupt: true, terminate: true })
   defer signal.close(&signals)
@@ -1722,13 +1790,13 @@ pub fn serve(arena: *mem.Arena, workers: []Worker, address: net.Ipv4Address, con
 
 // start_shared, or one shared listener through start where the system
 // cannot balance SO_REUSEPORT listeners.
-fn serve_start(arena: *mem.Arena, workers: []Worker, address: net.Ipv4Address, listener: *net.Listener, config: Config,
+fn serve_start(arena: *mem.Arena, workers: []Worker, address: socket.Ipv4Address, listener: *net.Listener, config: Config,
   handler: http.Handler, context: rawptr) !io.IoErr {
-  start_shared(arena, workers, address, 1024, config, handler, context) catch err {
+  start_shared_raw(arena, workers, address, 1024, config, handler, context) catch err {
     case err {
       .Unsupported => {
-        listener.* = try net.tcp_listen_ipv4(&address, 1024)
-        try start(arena, workers, listener, config, handler, context)
+        listener.* = try net.listen_tcp_ipv4(&address, 1024)
+        try start_raw(arena, workers, listener, config, handler, context)
         return
       }
       _ => { fail err }

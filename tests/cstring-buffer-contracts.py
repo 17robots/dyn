@@ -54,13 +54,13 @@ fn main() {
  check(kind(backing[..0],"") == Kind.Capacity)
  check(kind(backing[..],"a\x00b") == Kind.InvalidInput)
  for byte in backing { check(byte==165) }
- _=mem.copy(backing[..],"abcde!")
+ _=slice.copy(backing[..],"abcde!")
  overlap:=c.string_into(backing[1..5],backing[..3]) catch { #panic("overlap") }
  check(overlap==&backing[1] && slice.equal(backing[..],"aabc\x00!"))
  reverse:=c.string_into(backing[..4],backing[1..4]) catch { #panic("reverse") }
  check(reverse==&backing[0] && slice.equal(backing[..],"abc\x00\x00!"))
  before:[6]u8
- _=mem.copy(before[..],backing[..])
+ _=slice.copy(before[..],backing[..])
  check(kind(backing[1..],backing[..5]) == Kind.InvalidInput && slice.equal(backing[..],before[..]))
  huge:=#slice(&backing[0], ~#cast(usize,0))
  check(kind(backing[..],huge) == Kind.InvalidInput && slice.equal(backing[..],before[..]))
@@ -79,7 +79,7 @@ fn main() {
  database:=sqlite.open(":memory:",backing[1..10]) catch { #panic("SQLite exact CString buffer") }
  if database==nil { #panic("SQLite exact CString buffer") }
  if backing[0]!=165 || backing[10]!=165 { #panic("SQLite CString canaries") }
- sqlite.close(database) catch { #panic("SQLite close") }
+ sqlite.close(database)
 }
 '''
 

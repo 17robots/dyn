@@ -42,8 +42,7 @@ bool dyn_module_name_equal(DynSpan use, DynSpan declaration,
   /* Compiler-generated reflection declarations precede every source map. */
   if (source->map_count && declaration.start_byte < source->maps[0].start)
     return true;
-  if (use.end_byte - use.start_byte >= 5 &&
-      !memcmp(source->text + use.start_byte, "dyn_m", 5))
+  if (dyn_module_prefix_length(source->text + use.start_byte, use.end_byte - use.start_byte))
     return true;
   const char *a = module_source_path(source, use.start_byte);
   const char *b = module_source_path(source, declaration.start_byte);
@@ -137,9 +136,9 @@ static void diagnostic_span(DynSpan p, const DynSource *s, unsigned *errors,
       return;
     }
     memcpy(lowering_gap_module, name, strlen(name) + 1);
-    char gap[4200];
-    snprintf(gap, sizeof(gap), "module '%s' has no source file for target %s; it is unavailable there",
-             name, dyn_context_target(&s->context)->name);
+    char gap[5300];
+    if (!dyn_source_target_message(s, p.start_byte, gap, sizeof(gap)))
+      snprintf(gap, sizeof(gap), "%s is not available for target %s", name, dyn_context_target(&s->context)->name);
     dyn_diagnostic_source("error", s, p.start_byte, p.end_byte, gap);
     ++*errors;
     return;
@@ -574,8 +573,10 @@ static bool report_reserved_name(DynSpan name, const DynSource *s, unsigned *err
   if (dyn_reflection_prelude_span(name, s)) return false;
   const char *text = s->text + name.start_byte;
   size_t n = name.end_byte - name.start_byte;
-  /* Module-owned names carry a dyn_m<16 hex>_ prefix. */
-  if (n > 22 && !memcmp(text, "dyn_m", 5) && text[21] == '_') { text += 22; n -= 22; }
+  /* Module-owned names carry a dyn_m<hex>_ prefix. */
+  size_t prefix = dyn_module_prefix_length(text, n);
+  text += prefix;
+  n -= prefix;
   char message[160];
   static const char *types[] = {"TypeInfo", "TypeMember", "TypeKind"};
   for (size_t i = 0; i < sizeof(types) / sizeof(*types); ++i)
@@ -1295,22 +1296,12 @@ bool dyn_ast_lower_instance(DynAstProgram *a, const DynSource *s, uint32_t funct
   return ok;
 }
 static uint64_t declaration_owner(DynSpan name, const DynSource *s) {
-  if (name.end_byte - name.start_byte < 22 ||
-      memcmp(s->text + name.start_byte, "dyn_m", 5) ||
-      s->text[name.start_byte + 21] != '_')
-    return 0;
-  uint64_t value = 0;
-  for (uint32_t i = 5; i < 21; ++i) {
-    unsigned char c = (unsigned char)s->text[name.start_byte + i];
-    uint64_t digit = c >= '0' && c <= '9'   ? c - '0'
-                     : c >= 'a' && c <= 'f' ? c - 'a' + 10
-                     : c >= 'A' && c <= 'F' ? c - 'A' + 10
-                                            : 16;
-    if (digit == 16)
-      return 0;
-    value = value * 16 + digit;
-  }
-  return value;
+  const char *text = s->text + name.start_byte;
+  size_t prefix = dyn_module_prefix_length(text, name.end_byte - name.start_byte);
+  if (!prefix) return 0;
+  char path[2048];
+  dyn_module_prefix_path(text, prefix, path, sizeof(path));
+  return dyn_module_owner_value(path);
 }
 static uint64_t type_layout(DynType t, bool alignment, DynAstProgram *a,
                             unsigned char *state, const DynSource *s,
@@ -1503,23 +1494,18 @@ static bool reserve_generic(DynAstProgram *a, size_t params) {
   }
   return true;
 }
+/* An owner key is "root" or a module's "dyn_m<hex>" prefix without its "_". */
 static uint64_t owner_key_value(const char *owner_key) {
   if (!owner_key || !strcmp(owner_key, "root"))
     return 0;
-  if (strncmp(owner_key, "dyn_m", 5) || strlen(owner_key) != 21)
+  char key[4200];
+  int n = snprintf(key, sizeof(key), "%s_x", owner_key);
+  size_t prefix = n > 0 && (size_t)n < sizeof(key) ? dyn_module_prefix_length(key, (size_t)n) : 0;
+  if (!prefix)
     return UINT64_MAX;
-  uint64_t value = 0;
-  for (unsigned i = 5; i < 21; ++i) {
-    unsigned char c = (unsigned char)owner_key[i];
-    unsigned digit = c >= '0' && c <= '9'   ? c - '0'
-                     : c >= 'a' && c <= 'f' ? c - 'a' + 10
-                     : c >= 'A' && c <= 'F' ? c - 'A' + 10
-                                            : 16;
-    if (digit == 16)
-      return UINT64_MAX;
-    value = value * 16 + digit;
-  }
-  return value;
+  char path[2048];
+  dyn_module_prefix_path(key, prefix, path, sizeof(path));
+  return dyn_module_owner_value(path);
 }
 #include "ast_compact_declarations.inc"
 

@@ -18,14 +18,15 @@ DYN = str(Path(os.environ.get('DYN', ROOT / 'build' /
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--cross', action='store_true', help='cross-link all four native targets; do not execute')
 options = parser.parse_args()
-SOURCE = r'''use net "std/net"
+SOURCE = r'''use "std/net/socket"
 use dns "std/net/dns"
 use mem "heap/mem"
 use random "std/crypto/random"
+use time "std/time"
 fn require(value: bool, message: []const u8) { if !value { #panic(message) } }
 // NXDOMAIN is NotFound.
-fn not_found(arena: *mem.Arena, server: *const net.Ipv4Address) bool {
-  _ = dns.resolve_ipv4(arena, "missing.test", server, 4000) catch err {
+fn not_found(arena: *mem.Arena, server: *const socket.Ipv4Address) bool {
+  _ = dns.resolve_ipv4(arena, "missing.test", server, 4 * time.Second) catch err {
     case err {
       .NotFound => { return true }
       _ => { return false }
@@ -43,17 +44,17 @@ fn main() {
     require(bytes[0] == 42,"random prefix clobbered")
     for i in size+1..515 { require(bytes[i] == 42,"random suffix clobbered") }
   }
-  server := net.ipv4(127,0,0,1,PORT)
+  server := socket.ipv4(127,0,0,1,PORT)
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
-  result := dns.resolve_ipv4(arena,"a.test",&server,4000) catch { #panic("A response") }
+  result := dns.resolve_ipv4(arena,"a.test",&server,4 * time.Second) catch { #panic("A response") }
   require(result.len == 1,"A response")
   require(result[0].a == 1 && result[0].b == 2 && result[0].c == 3 && result[0].d == 4,"A value / nonce filtering")
-  result6 := dns.resolve_ipv6(arena,"aaaa.test",&server,4000) catch { #panic("AAAA response") }
+  result6 := dns.resolve_ipv6(arena,"aaaa.test",&server,4 * time.Second) catch { #panic("AAAA response") }
   require(result6.len == 1,"AAAA response")
   for i in 0..16 { require(result6[0].bytes[i] == #cast(u8, i),"AAAA value") }
   require(not_found(arena, &server),"NXDOMAIN response")
-  result = dns.resolve_ipv4(arena,"large.test",&server,4000) catch { #panic("UDP truncation TCP fallback") }
+  result = dns.resolve_ipv4(arena,"large.test",&server,4 * time.Second) catch { #panic("UDP truncation TCP fallback") }
   require(result.len == 1,"UDP truncation TCP fallback")
   require(result[0].a == 9 && result[0].b == 8 && result[0].c == 7 && result[0].d == 6,"TCP response value")
 }

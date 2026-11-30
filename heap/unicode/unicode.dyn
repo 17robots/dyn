@@ -2,6 +2,7 @@ use parse "core/parse"
 use mem "heap/mem"
 use utf8 "core/unicode/utf8"
 use bytes "core/bytes"
+use "core/slice"
 pub const UnicodeVersion: []const u8 = "17.0.0"
 // error: true for invalid input, false for output that did not fit.
 struct Result { written: usize, error: bool, ok: bool }
@@ -25,36 +26,36 @@ fn properties(codepoint: u32) u32 {
 }
 pub fn category(codepoint: u32) Category {
   value := properties(codepoint) & 31
-  if value == 1 { return Category.Lu }
-  if value == 2 { return Category.Ll }
-  if value == 3 { return Category.Lt }
-  if value == 4 { return Category.Lm }
-  if value == 5 { return Category.Lo }
-  if value == 6 { return Category.Mn }
-  if value == 7 { return Category.Mc }
-  if value == 8 { return Category.Me }
-  if value == 9 { return Category.Nd }
-  if value == 10 { return Category.Nl }
-  if value == 11 { return Category.No }
-  if value == 12 { return Category.Pc }
-  if value == 13 { return Category.Pd }
-  if value == 14 { return Category.Ps }
-  if value == 15 { return Category.Pe }
-  if value == 16 { return Category.Pi }
-  if value == 17 { return Category.Pf }
-  if value == 18 { return Category.Po }
-  if value == 19 { return Category.Sm }
-  if value == 20 { return Category.Sc }
-  if value == 21 { return Category.Sk }
-  if value == 22 { return Category.So }
-  if value == 23 { return Category.Zs }
-  if value == 24 { return Category.Zl }
-  if value == 25 { return Category.Zp }
-  if value == 26 { return Category.Cc }
-  if value == 27 { return Category.Cf }
-  if value == 28 { return Category.Cs }
-  if value == 29 { return Category.Co }
-  return Category.Cn
+  if value == 1 { return .Lu }
+  if value == 2 { return .Ll }
+  if value == 3 { return .Lt }
+  if value == 4 { return .Lm }
+  if value == 5 { return .Lo }
+  if value == 6 { return .Mn }
+  if value == 7 { return .Mc }
+  if value == 8 { return .Me }
+  if value == 9 { return .Nd }
+  if value == 10 { return .Nl }
+  if value == 11 { return .No }
+  if value == 12 { return .Pc }
+  if value == 13 { return .Pd }
+  if value == 14 { return .Ps }
+  if value == 15 { return .Pe }
+  if value == 16 { return .Pi }
+  if value == 17 { return .Pf }
+  if value == 18 { return .Po }
+  if value == 19 { return .Sm }
+  if value == 20 { return .Sc }
+  if value == 21 { return .Sk }
+  if value == 22 { return .So }
+  if value == 23 { return .Zs }
+  if value == 24 { return .Zl }
+  if value == 25 { return .Zp }
+  if value == 26 { return .Cc }
+  if value == 27 { return .Cf }
+  if value == 28 { return .Cs }
+  if value == 29 { return .Co }
+  return .Cn
 }
 pub fn combining_class(codepoint: u32) u32 {
   return (properties(codepoint) >> 5) & 255
@@ -145,7 +146,7 @@ fn normalize_into(destination: []u8, source: []const u8, form: Form, work: []u32
   values := work[..capacity]
   temporary := work[capacity..]
   table := Canonical[..]
-  if form == Form.NFKD || form == Form.NFKC {
+  if form == .NFKD || form == .NFKC {
     table = Compatibility[..]
   }
   at: usize = 0
@@ -211,7 +212,7 @@ fn normalize_into(destination: []u8, source: []const u8, form: Form, work: []u32
     }
     start = end
   }
-  if form == Form.NFC || form == Form.NFKC {
+  if form == .NFC || form == .NFKC {
     read: usize = 0
     used: usize = 0
     starter: usize = 0
@@ -257,7 +258,7 @@ fn normalize_into(destination: []u8, source: []const u8, form: Form, work: []u32
 // Invalid UTF-8 fails with Invalid at its offset.
 pub fn case_fold(arena: *mem.Arena, source: []const u8) []u8!parse.ParseErr {
   invalid := utf8.valid_prefix(source)
-  if invalid != source.len { fail parse.ParseErr.Invalid(invalid) }
+  if invalid != source.len { fail .Invalid(invalid) }
   room := mem.arena_room(arena)
   capacity := 2 * source.len + 16
   if capacity > room {
@@ -272,7 +273,7 @@ pub fn case_fold(arena: *mem.Arena, source: []const u8) []u8!parse.ParseErr {
       return space[..result.written]
     }
     mem.arena_rewind(arena, mark)
-    if result.error { fail parse.ParseErr.Invalid(result.written) }
+    if result.error { fail .Invalid(result.written) }
     if capacity == room {
       #panic("arena exhausted: the output does not fit")
     }
@@ -289,7 +290,7 @@ pub fn case_fold(arena: *mem.Arena, source: []const u8) []u8!parse.ParseErr {
 pub fn normalize(arena: *mem.Arena, source: []const u8, form: Form) []u8!parse.ParseErr {
   empty: []u8
   invalid := utf8.valid_prefix(source)
-  if invalid != source.len { fail parse.ParseErr.Invalid(invalid) }
+  if invalid != source.len { fail .Invalid(invalid) }
   // Each output byte needs eight work bytes beside it, plus alignment.
   room := mem.arena_room(arena)
   if room != #max(usize) {
@@ -316,13 +317,13 @@ pub fn normalize(arena: *mem.Arena, source: []const u8, form: Form) []u8!parse.P
     // Decomposition and reordering initialize their slots before reading them.
     result := normalize_into(space, source, form, work)
     if result.ok {
-      _ = mem.move(allocation[..result.written], space[..result.written])
+      _ = slice.move(allocation[..result.written], space[..result.written])
       mem.arena_rewind(arena, mark + result.written)
       if result.written == 0 { return empty }
       return allocation[..result.written]
     }
     mem.arena_rewind(arena, mark)
-    if result.error { fail parse.ParseErr.Invalid(result.written) }
+    if result.error { fail .Invalid(result.written) }
     if capacity == room {
       #panic("arena exhausted: the output does not fit")
     }

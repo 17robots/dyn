@@ -37,7 +37,7 @@ cppflags = flags('CPPFLAGS')
 sources = sorted(COMPILER.glob('src/*.c'))
 headers = sorted(COMPILER.glob('src/*.h')) + sorted(COMPILER.glob('src/*.inc'))
 parser_sources = [COMPILER/'src/parser.c', COMPILER/'src/snapshot.c']
-frontend = [COMPILER/'src'/name for name in ('frontend.c', 'ast.c', 'sema.c', 'sema_globals.c', 'source.c', 'source_tree.c', 'diagnostic.c', 'target.c')] + parser_sources
+frontend = [COMPILER/'src'/name for name in ('frontend.c', 'ast.c', 'asm.c', 'sema.c', 'sema_globals.c', 'source.c', 'source_tree.c', 'diagnostic.c', 'target.c')] + parser_sources
 artifacts = {}
 requires = {}
 def add(name, inputs, command, needs=()):
@@ -99,7 +99,13 @@ NATIVE_STARTUPS = [
     'dynrt_nucleo_h753zi_start.o', 'dynrt_nucleo_h753zi_release.o',
     'dynrt_aarch64_start.o', 'dynrt_aarch64_release.o', 'dynrt_aarch64_shared.o',
     'dynrt_windows_start.o', 'dynrt_windows_shared.o', 'dynrt_windows_arm64_start.o', 'dynrt_windows_arm64_shared.o',
-    'dynrt_macos_start.o', 'dynrt_macos_shared.o', 'dynrt_macos_x64_start.o', 'dynrt_macos_x64_shared.o']
+    'dynrt_macos_start.o', 'dynrt_macos_shared.o', 'dynrt_macos_x64_start.o', 'dynrt_macos_x64_shared.o',
+    'dynrt_riscv64_none_sbi_start.o', 'dynrt_riscv64_none_sbi_release.o']
+# Runtime "none" (a board's runtime = "none"): hooks instead of a start file.
+BARE_HOOKS = [f'dynrt_{base}_hooks{suffix}.o' for base in ('riscv64_none', 'riscv64_none_sbi', 'riscv32_none',
+              'riscv32_none_soft', 'thumbv7em_none', 'thumbv7em_none_soft') for suffix in ('', '_release')]
+BARE_HOOKS += ['dynrt_x86_64_none_hooks.o', 'dynrt_x86_64_none_hooks_release.o']
+NATIVE_STARTUPS += BARE_HOOKS
 for name in NATIVE_STARTUPS:
     add(name, [COMPILER/'tools/native-runtime.py', *sorted(COMPILER.glob('runtime/*.S'))],
         [sys.executable, COMPILER/'tools/native-runtime.py', '--output', BUILD/name])
@@ -111,6 +117,7 @@ NATIVE_SUPPORT = {
     'dynrt_thumbv7em_none_soft_support.o': 'thumbv7em-none-soft',
     'dynrt_thumbv7em_none_support.o': 'thumbv7em-none',
     'dynrt_nucleo_h753zi_support.o': 'thumbv7em-none-nucleo-h753zi',
+    'dynrt_x86_64_none_support.o': 'x86_64-none',
     'dynrt_aarch64_support.o': 'aarch64-linux', 'dynrt_aarch64_support_pic.o': 'aarch64-linux',
     'dynrt_windows_support.o': 'x86_64-windows', 'dynrt_windows_arm64_support.o': 'aarch64-windows', 'dynrt_macos_support.o': 'aarch64-macos', 'dynrt_macos_x64_support.o': 'x86_64-macos'}
 for name, target in NATIVE_SUPPORT.items():
@@ -184,12 +191,14 @@ add('parser-snapshot-test', [COMPILER/'tests/parser-snapshot.c', *parser_sources
 add('dyn-per-file', [*sources, *headers, *native_sources, *native_inputs],
     [*cc, *cppflags, *cflags, f'-I{COMPILER}/src', *sources, *native_sources, '-pthread', '-o', BUILD/'dyn-per-file'])
 
+add('asm-tool', [COMPILER/'tests/asm-tool.c', COMPILER/'src/asm.c', *headers],
+    [*cc, *cflags, f'-I{COMPILER}/src', COMPILER/'tests/asm-tool.c', COMPILER/'src/asm.c', '-o', BUILD/'asm-tool'])
 add('build-plan-test', [COMPILER/'tests/build-plan.c', COMPILER/'src/build.c', *headers],
     [*cc, *cppflags, *cflags, f'-I{COMPILER}/src', COMPILER/'tests/build-plan.c', COMPILER/'src/build.c', '-pthread', '-Wl,--wrap=waitpid', '-o', BUILD/'build-plan-test'])
 add('interface-test', [COMPILER/'tests/interface-cache.c', *[COMPILER/'src'/n for n in ('interface.c', 'source.c', 'source_tree.c', 'diagnostic.c', 'target.c')], *headers],
     [*cc, *cppflags, *cflags, f'-I{COMPILER}/src', COMPILER/'tests/interface-cache.c', *[COMPILER/'src'/n for n in ('interface.c', 'source.c', 'source_tree.c', 'diagnostic.c', 'target.c')], *parser_sources, '-o', BUILD/'interface-test'])
 
-ALL = ['dynrt_wasi_start.o', 'dynrt_wasi_support.o', 'dynrt_wasm.o', 'dyn', 'dynrt_start.o', 'dynrt_release.o', 'dynrt_support.o', 'dynrt_support_pic.o', 'dynrt_aarch64_support_pic.o', 'dynrt_shared.o', 'dynrt_aarch64_shared.o', 'dynrt_aarch64_start.o', 'dynrt_aarch64_release.o', 'dynrt_aarch64_support.o', 'dynrt_windows_start.o', 'dynrt_windows_support.o', 'dynrt_macos_start.o', 'dynrt_macos_support.o', 'dynrt_windows_shared.o', 'dynrt_macos_shared.o']
+ALL = ['asm-tool', 'dynrt_wasi_start.o', 'dynrt_wasi_support.o', 'dynrt_wasm.o', 'dyn', 'dynrt_start.o', 'dynrt_release.o', 'dynrt_support.o', 'dynrt_support_pic.o', 'dynrt_aarch64_support_pic.o', 'dynrt_shared.o', 'dynrt_aarch64_shared.o', 'dynrt_aarch64_start.o', 'dynrt_aarch64_release.o', 'dynrt_aarch64_support.o', 'dynrt_windows_start.o', 'dynrt_windows_support.o', 'dynrt_macos_start.o', 'dynrt_macos_support.o', 'dynrt_windows_shared.o', 'dynrt_macos_shared.o']
 
 
 ALL += ['dynrt_windows_arm64_start.o', 'dynrt_windows_arm64_shared.o', 'dynrt_windows_arm64_support.o', 'dynrt_macos_x64_start.o', 'dynrt_macos_x64_shared.o', 'dynrt_macos_x64_support.o']
@@ -201,6 +210,7 @@ ALL += ['dynrt_riscv64_none_start.o', 'dynrt_riscv64_none_release.o', 'dynrt_ris
         'dynrt_nucleo_h753zi_support.o', 'dynrt_thumbv7em_none_support.o']
 ALL += ['dynrt_riscv32_none_soft_start.o', 'dynrt_riscv32_none_soft_release.o', 'dynrt_riscv32_none_soft_support.o']
 ALL += ['dynrt_thumbv7em_none_soft_start.o', 'dynrt_thumbv7em_none_soft_release.o', 'dynrt_thumbv7em_none_soft_support.o']
+ALL += ['dynrt_riscv64_none_sbi_start.o', 'dynrt_riscv64_none_sbi_release.o', *BARE_HOOKS, 'dynrt_x86_64_none_support.o']
 HOST = ['dyn-release', *WASM_RUNTIME, *NATIVE_STARTUPS, *NATIVE_SUPPORT]
 if sys.platform == 'win32':
     for name, (inputs, command) in artifacts.items():

@@ -52,37 +52,33 @@ fn protocol(session: rawptr) []const u8 {
 }
 
 fn transport_io(attempt: provider.Attempt) evented.TransportIo {
-  if attempt.want == provider.Want.Read { return evented.TransportIo{ status: evented.TransportStatus.WouldRead } }
-  if attempt.want == provider.Want.Write { return evented.TransportIo{ status: evented.TransportStatus.WouldWrite } }
+  if attempt.want == .Read { return evented.TransportIo{ status: .WouldRead } }
+  if attempt.want == .Write { return evented.TransportIo{ status: .WouldWrite } }
   return evented.TransportIo{ count: attempt.count }
 }
 
-fn failed_io() evented.TransportIo {
-  return evented.TransportIo{ status: evented.TransportStatus.Failed }
-}
-
 fn open(data: rawptr, descriptor: isize) rawptr {
-  connection := provider.server_connection_create(data, #cast(i32, descriptor)) catch { return nil }
+  connection := provider.server_connection_alloc(data, #cast(i32, descriptor)) catch { return nil }
   return connection
 }
 
-fn handshake(session: rawptr) evented.TransportIo {
-  wanted := provider.server_handshake(session) catch { return failed_io() }
+fn handshake(session: rawptr) evented.TransportIo!io.IoErr {
+  wanted := try provider.server_handshake(session)
   return transport_io(provider.Attempt{ want: wanted })
 }
 
-fn read(session: rawptr, destination: []u8) evented.TransportIo {
-  attempt := provider.read(session, destination) catch { return failed_io() }
+fn read(session: rawptr, destination: []u8) evented.TransportIo!io.IoErr {
+  attempt := try provider.read(session, destination)
   result := transport_io(attempt)
   // A successful zero-byte read is the peer's close_notify.
-  if result.status == evented.TransportStatus.Ok && result.count == 0 && destination.len > 0 {
-    return evented.TransportIo{ status: evented.TransportStatus.End }
+  if result.status == .Ok && result.count == 0 && destination.len > 0 {
+    return evented.TransportIo{ status: .End }
   }
   return result
 }
 
-fn write(session: rawptr, source: []const u8) evented.TransportIo {
-  attempt := provider.write(session, source) catch { return failed_io() }
+fn write(session: rawptr, source: []const u8) evented.TransportIo!io.IoErr {
+  attempt := try provider.write(session, source)
   return transport_io(attempt)
 }
 
@@ -90,7 +86,7 @@ fn write(session: rawptr, source: []const u8) evented.TransportIo {
 // the session.
 fn close(session: rawptr) {
   connection := session
-  _ = provider.shutdown(connection) catch provider.Want.Nothing
+  _ = provider.shutdown(connection) catch .Nothing
   provider.connection_release(&connection)
 }
 
@@ -140,18 +136,16 @@ fn quic_accept_stream(connection: rawptr) evented.QuicStream {
 }
 
 fn quic_io(attempt: openssl.QuicAttempt) evented.QuicIo {
-  if attempt.blocked { return evented.QuicIo{ count: attempt.count, status: evented.QuicStatus.WouldBlock } }
-  if attempt.ended { return evented.QuicIo{ status: evented.QuicStatus.End } }
+  if attempt.blocked { return evented.QuicIo{ count: attempt.count, status: .WouldBlock } }
+  if attempt.ended { return evented.QuicIo{ status: .End } }
   return evented.QuicIo{ count: attempt.count }
 }
 
 // A failure from the provider, including a peer reset, ends the stream.
-fn quic_read(stream: rawptr, destination: []u8) evented.QuicIo {
-  attempt := openssl.quic_read(stream, destination) catch { return evented.QuicIo{ status: evented.QuicStatus.Failed } }
-  return quic_io(attempt)
+fn quic_read(stream: rawptr, destination: []u8) evented.QuicIo!io.IoErr {
+  return quic_io(try openssl.quic_read(stream, destination))
 }
 
-fn quic_write(stream: rawptr, source: []const u8, conclude: bool) evented.QuicIo {
-  attempt := openssl.quic_write(stream, source, conclude) catch { return evented.QuicIo{ status: evented.QuicStatus.Failed } }
-  return quic_io(attempt)
+fn quic_write(stream: rawptr, source: []const u8, conclude: bool) evented.QuicIo!io.IoErr {
+  return quic_io(try openssl.quic_write(stream, source, conclude))
 }

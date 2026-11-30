@@ -2,6 +2,7 @@
 use box "heap/ui/box"
 use math "core/math"
 use utf8 "core/unicode/utf8"
+use "core/slice"
 
 // Text, editing keys, wheel, clipboard, cursors, DPI and event waiting.
 // Typed text uses an X input method when one is available, so dead keys and
@@ -239,7 +240,7 @@ fn compose_snapshot(desktop: *Desktop) {
     composition.text_length = 0
   }
   if desktop.owner != nil {
-    value := ordered.Event{ kind: ordered.Kind.Composition, text_length: composition.text_length,
+    value := ordered.Event{ kind: .Composition, text_length: composition.text_length,
       x: caret_bytes, y: caret_bytes }
     if composition.active != 0 {
       value.width = 1
@@ -695,7 +696,7 @@ fn clipboard_deliver(window: *Window) {
 
 pub fn paste_status(window: *const Window) !io.IoErr {
   if window.desktop.paste_pending { fail .InvalidInput }
-  if window.desktop.paste_kind != Problem.None { fail problem_err(window.desktop.paste_kind) }
+  if window.desktop.paste_kind != .None { fail problem_err(window.desktop.paste_kind) }
 }
 
 fn clipboard_finish(window: *Window, deferred: bool) {
@@ -720,7 +721,7 @@ fn clipboard_finish(window: *Window, deferred: bool) {
     desktop.incoming_arena = nil
     desktop.received = clipboard_bytes(desktop.received_arena)
     desktop.received_length = desktop.received.len
-    desktop.paste_kind = Problem.None
+    desktop.paste_kind = .None
     if deferred { desktop.paste_ready = true } else { desktop.paste = true }
     clipboard_deliver(window)
   } else {
@@ -734,7 +735,7 @@ fn clipboard_fail(desktop: *Desktop) {
     desktop_loss(desktop)
   }
   desktop.incoming_failed = true
-  desktop.paste_kind = Problem.InvalidInput
+  desktop.paste_kind = .InvalidInput
 }
 
 // Asynchronous, including empty replies. The previous completed snapshot stays
@@ -756,7 +757,7 @@ fn clipboard_request(window: *Window, emit_ordered: bool) {
   }
   desktop.paste_ordered = emit_ordered
   desktop.incoming_failed = false
-  desktop.paste_kind = Problem.InvalidInput
+  desktop.paste_kind = .InvalidInput
   desktop.incoming = false
   mem.arena_release(desktop.incoming_arena)
   desktop.incoming_arena = nil
@@ -764,7 +765,7 @@ fn clipboard_request(window: *Window, emit_ordered: bool) {
   desktop.owns = desktop.paste_owner == window.handle
   if desktop.owns {
     desktop.incoming_arena = clipboard_arena(desktop.owned_length)
-    _ = mem.copy(mem.push_bytes(desktop.incoming_arena, desktop.owned_length), desktop.owned[..desktop.owned_length])
+    _ = slice.copy(mem.push_bytes(desktop.incoming_arena, desktop.owned_length), desktop.owned[..desktop.owned_length])
     clipboard_finish(window, true)
     return
   }
@@ -779,7 +780,7 @@ fn clipboard_request(window: *Window, emit_ordered: bool) {
   desktop.paste_pending = true
   if !clipboard_guard_end(window.display) {
     clipboard_fail(desktop)
-    desktop.paste_kind = Problem.System
+    desktop.paste_kind = .System
     clipboard_finish(window, true)
   }
   _ = flush(window.display)
@@ -795,7 +796,7 @@ fn clipboard_read(window: *Window, incremental: bool) {
   status := get_property(window.display, window.handle, desktop.property_atom, 0, #cast(isize, clipboard_limit / 4 + 1), 1, 0, &actual_kind, &actual_format, &count, &after, &data)
   if status != 0 {
     clipboard_fail(desktop)
-    desktop.paste_kind = Problem.System
+    desktop.paste_kind = .System
     clipboard_finish(window, false)
     return
   }
@@ -804,7 +805,7 @@ fn clipboard_read(window: *Window, incremental: bool) {
     if actual_format != 32 || count != 1 || data == nil || #cast(*usize, data).* > clipboard_limit || after != 0 {
       clipboard_fail(desktop)
       if actual_format == 32 && count == 1 && data != nil && #cast(*usize, data).* > clipboard_limit {
-        desktop.paste_kind = Problem.Capacity
+        desktop.paste_kind = .Capacity
       }
     }
     if data != nil {
@@ -817,14 +818,14 @@ fn clipboard_read(window: *Window, incremental: bool) {
   if actual_kind != desktop.utf8_atom || actual_format != 8 || after != 0 || count > clipboard_limit - clipboard_incoming_used(desktop) || (count != 0 && data == nil) {
     clipboard_fail(desktop)
     if count > clipboard_limit - clipboard_incoming_used(desktop) || after != 0 {
-      desktop.paste_kind = Problem.Capacity
+      desktop.paste_kind = .Capacity
     }
   }
   if !desktop.incoming_failed && count != 0 {
     if desktop.incoming_arena == nil {
       desktop.incoming_arena = mem.arena_from_source(mem.pages(clipboard_limit + mem.ArenaHeader))
     }
-    _ = mem.copy(mem.push_bytes(desktop.incoming_arena, count), #slice(data, count))
+    _ = slice.copy(mem.push_bytes(desktop.incoming_arena, count), #slice(data, count))
   }
   if data != nil {
     _ = free(data)
@@ -895,7 +896,7 @@ fn desktop_selection(window: *Window, event: *Event) {
     destroyed := #cast(*Configure, event)
     if desktop.paste_pending && destroyed.window == desktop.paste_owner {
       clipboard_fail(desktop)
-      desktop.paste_kind = Problem.System
+      desktop.paste_kind = .System
       clipboard_finish(window, false)
     }
     for i in 0..clipboard_transfers {
@@ -938,7 +939,7 @@ fn desktop_selection(window: *Window, event: *Event) {
             if transfer.requestor == 0 {
               transfer.arena = clipboard_arena(desktop.owned_length)
               transfer.bytes = mem.push_bytes(transfer.arena, desktop.owned_length)
-              _ = mem.copy(transfer.bytes, desktop.owned[..desktop.owned_length])
+              _ = slice.copy(transfer.bytes, desktop.owned[..desktop.owned_length])
               transfer.requestor = request.requestor
               transfer.property = property
               // Event selection is per connection. This window belongs to the
@@ -968,7 +969,7 @@ fn desktop_selection(window: *Window, event: *Event) {
     }
     if notify.property == 0 {
       clipboard_fail(desktop)
-      desktop.paste_kind = Problem.Unsupported
+      desktop.paste_kind = .Unsupported
       clipboard_finish(window, false)
       return
     }
@@ -988,12 +989,12 @@ pub fn try_set_clipboard(window: *Window, text: []const u8) !io.IoErr {
   }
   arena := clipboard_arena(text.len)
   owned := mem.push_bytes(arena, text.len)
-  _ = mem.copy(owned, text)
+  _ = slice.copy(owned, text)
   desktop := &window.desktop
   _ = set_owner(window.display, desktop.clipboard_atom, window.handle, 0)
   if get_owner(window.display, desktop.clipboard_atom) != window.handle {
     mem.arena_release(arena)
-    fail io.IoErr.Library(#cast(isize, 0))
+    fail .Library(#cast(isize, 0))
   }
   mem.arena_release(desktop.owned_arena)
   desktop.owned_arena = nil
@@ -1101,27 +1102,27 @@ fn clipboard_bytes(arena: *const mem.Arena) []u8 {
 // What stopped a step, inside this module; None when nothing did.
 enum Problem { None, InvalidInput, NotFound, Capacity, Unsupported, System, PermissionDenied, Interrupted, AlreadyExists, WouldBlock }
 fn problem_err(problem: Problem) io.IoErr {
-  if problem == Problem.NotFound { return io.IoErr.NotFound }
-  if problem == Problem.Capacity { return io.IoErr.Capacity }
-  if problem == Problem.Unsupported { return io.IoErr.Unsupported }
-  if problem == Problem.System { return io.IoErr.System(0) }
-  if problem == Problem.PermissionDenied { return io.IoErr.PermissionDenied }
-  if problem == Problem.Interrupted { return io.IoErr.Interrupted }
-  if problem == Problem.AlreadyExists { return io.IoErr.AlreadyExists }
-  if problem == Problem.WouldBlock { return io.IoErr.WouldBlock }
-  return io.IoErr.InvalidInput
+  if problem == .NotFound { return .NotFound }
+  if problem == .Capacity { return .Capacity }
+  if problem == .Unsupported { return .Unsupported }
+  if problem == .System { return .System(0) }
+  if problem == .PermissionDenied { return .PermissionDenied }
+  if problem == .Interrupted { return .Interrupted }
+  if problem == .AlreadyExists { return .AlreadyExists }
+  if problem == .WouldBlock { return .WouldBlock }
+  return .InvalidInput
 }
 fn problem_of(err: io.IoErr) Problem {
   case err {
-    .NotFound => { return Problem.NotFound }
-    .Capacity => { return Problem.Capacity }
-    .Unsupported => { return Problem.Unsupported }
-    .PermissionDenied => { return Problem.PermissionDenied }
-    .Interrupted => { return Problem.Interrupted }
-    .AlreadyExists => { return Problem.AlreadyExists }
-    .WouldBlock => { return Problem.WouldBlock }
-    .System(_) => { return Problem.System }
-    .Library(_) => { return Problem.System }
-    _ => { return Problem.InvalidInput }
+    .NotFound => { return .NotFound }
+    .Capacity => { return .Capacity }
+    .Unsupported => { return .Unsupported }
+    .PermissionDenied => { return .PermissionDenied }
+    .Interrupted => { return .Interrupted }
+    .AlreadyExists => { return .AlreadyExists }
+    .WouldBlock => { return .WouldBlock }
+    .System(_) => { return .System }
+    .Library(_) => { return .System }
+    _ => { return .InvalidInput }
   }
 }

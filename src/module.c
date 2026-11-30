@@ -678,7 +678,14 @@ static size_t use_insert_offset(const DynSource *s) {
     uint32_t use = tree->nodes[d].kind == SRC_DECLARATION ? tree->nodes[d].first : UINT32_MAX;
     if (use != UINT32_MAX && tree->nodes[use].kind == SRC_USE) at = tree->nodes[use].end;
   }
-  if (!at) return 0;
+  if (!at) {
+    /* No use yet: after a leading #target line, which stays first. */
+    if (s->length > 7 && !memcmp(s->text, "#target", 7)) {
+      while (at < s->length && s->text[at] != '\n') ++at;
+      return at < s->length ? at + 1 : at;
+    }
+    return 0;
+  }
   while (at < s->length && s->text[at] != '\n') ++at;
   return at < s->length ? at + 1 : at;
 }
@@ -739,6 +746,11 @@ static void moved_member_report(Resolver *r, uint32_t start, uint32_t end, const
     snprintf(message, capacity, "'%s.%s' moved to %s: write %s.%s%s%s", qualifier, member, api->to_module, name,
              api->to_member, hint[0] ? "; " : "", hint);
   size_t qualifier_length = strlen(qualifier), member_length = strlen(member);
+  /* A struct literal's span runs on past the name: fix only qualifier.member. */
+  if (end <= s->length && start + qualifier_length + 1 + member_length <= end &&
+      !memcmp(s->text + start, qualifier, qualifier_length) && s->text[start + qualifier_length] == '.' &&
+      !memcmp(s->text + start + qualifier_length + 1, member, member_length))
+    end = start + (uint32_t)(qualifier_length + 1 + member_length);
   bool span = end <= s->length && end - start > qualifier_length + member_length &&
               !memcmp(s->text + start, qualifier, qualifier_length) &&
               !memcmp(s->text + end - member_length, member, member_length);
@@ -764,6 +776,102 @@ static const RemovedApi *removed_member(const char *directory, const char *membe
 static const RemovedApi *foreign_member(const char *directory, const char *member) {
   return api_entry(foreign_names, sizeof(foreign_names) / sizeof(foreign_names[0]), directory, member);
 }
+/* The reference validate_member_at checks, when it is a callee: the tree
+   and the EXP_FIELD node, so a pattern_apis row can rewrite the call. */
+static _Thread_local const ExpSnapshotTree *pattern_tree;
+static _Thread_local uint32_t pattern_field = UINT32_MAX;
+/* The pattern_apis row for member of the module in directory, or false.
+   Test rows: pattern|MODULE|MEMBER|ARGUMENTS|PATTERN|HINT. Fields may point
+   into storage. */
+static bool pattern_member(const char *directory, const char *member, PatternApi *out, char *storage,
+                           size_t capacity) {
+  for (size_t i = 0; i < sizeof(pattern_apis) / sizeof(pattern_apis[0]); ++i) {
+    const PatternApi *api = &pattern_apis[i];
+    if (api->module && !strcmp(api->member, member) && api_module_matches(directory, api->module)) {
+      *out = *api;
+      return true;
+    }
+  }
+  char *fields[6];
+  for (const char *at = getenv("DYN_TEST_MOVES"); at && *at;) {
+    at = test_moves_next(at, "pattern", 6, storage, capacity, fields);
+    if (fields[0] && !strcmp(fields[2], member) && api_module_matches(directory, fields[1])) {
+      *out = (PatternApi){fields[1], fields[2], (unsigned)strtoul(fields[3], NULL, 10), fields[4],
+                          fields[5][0] ? fields[5] : NULL};
+      return true;
+    }
+  }
+  return false;
+}
+/* Appends bytes to out at *used; false when they do not fit. */
+static bool pattern_append(char *out, size_t capacity, size_t *used, const char *bytes, size_t length) {
+  if (*used + length >= capacity) return false;
+  memcpy(out + *used, bytes, length);
+  *used += length;
+  out[*used] = 0;
+  return true;
+}
+/* The fix for a call of a pattern_apis member: the whole call replaced by
+   the expanded template. Nothing when the reference is not the callee of a
+   call with the arguments the template takes. */
+static void pattern_fix(const DynSource *s, uint32_t at, const PatternApi *api) {
+  const ExpSnapshotTree *tree = pattern_tree;
+  if (!tree || pattern_field == UINT32_MAX || !api->pattern) return;
+  const ExpNode *nodes = tree->nodes;
+  uint32_t callee = pattern_field, type_argument = UINT32_MAX, parent = nodes[callee].parent;
+  if (parent != UINT32_MAX && nodes[parent].kind == EXP_GENERIC_TYPE && nodes[parent].first == callee) {
+    type_argument = nodes[callee].next;
+    if (type_argument == UINT32_MAX || nodes[type_argument].next != UINT32_MAX) return;
+    callee = parent;
+    parent = nodes[parent].parent;
+  }
+  if (parent == UINT32_MAX || nodes[parent].kind != EXP_CALL || nodes[parent].first != callee) return;
+  uint32_t arguments[9];
+  unsigned count = 0;
+  for (uint32_t argument = nodes[callee].next; argument != UINT32_MAX; argument = nodes[argument].next) {
+    if (count == 9) return;
+    arguments[count++] = argument;
+  }
+  if (count != api->arguments) return;
+  char out[256];
+  size_t used = 0;
+  out[0] = 0;
+  for (const char *c = api->pattern; *c; ++c) {
+    bool strip = c[0] == '$' && c[1] == '&' && c[2] >= '1' && c[2] <= '9';
+    bool group = c[0] == '$' && c[1] == '(' && c[2] >= '1' && c[2] <= '9' && c[3] == ')';
+    uint32_t node = UINT32_MAX;
+    if (c[0] == '$' && c[1] == 'Q') {
+      node = nodes[pattern_field].first;
+      if (node == UINT32_MAX) return;
+    } else if (c[0] == '$' && c[1] == 'T') {
+      if (type_argument == UINT32_MAX) return;
+      node = type_argument;
+    } else if (c[0] == '$' && (strip || group || (c[1] >= '1' && c[1] <= '9'))) {
+      unsigned index = (unsigned)(c[strip || group ? 2 : 1] - '1');
+      if (index >= count) return;
+      node = arguments[index];
+    }
+    if (node == UINT32_MAX) {
+      if (!pattern_append(out, sizeof(out), &used, c, 1)) return;
+      continue;
+    }
+    const char *text = s->text + nodes[node].start;
+    size_t length = nodes[node].end - nodes[node].start;
+    if (strip) {
+      if (!length || text[0] != '&') return;
+      ++text;
+      --length;
+    }
+    /* $(1): an operand of an operator in the template keeps its meaning. */
+    bool wrap = group && (nodes[node].kind == EXP_BINARY || nodes[node].kind == EXP_TRY || nodes[node].kind == EXP_CATCH);
+    if ((wrap && !pattern_append(out, sizeof(out), &used, "(", 1)) ||
+        !pattern_append(out, sizeof(out), &used, text, length) ||
+        (wrap && !pattern_append(out, sizeof(out), &used, ")", 1)))
+      return;
+    c += group ? 3 : strip ? 2 : 1;
+  }
+  dyn_diagnostic_fix(s, at, nodes[parent].start, nodes[parent].end, out, true);
+}
 static void fix_member(const DynSource *s, uint32_t start, uint32_t end, const char *member, const char *name,
                        bool certain) {
   size_t length = strlen(member);
@@ -778,6 +886,7 @@ static int validate_member_at(Resolver *r, uint32_t start, uint32_t end, const D
     bool pub = false;
     char message[8192], module[4096], storage[2048];
     MovedApi moved;
+    PatternApi pattern;
     if (gone_target_path(targets[found])) {
       /* The module is gone and its `use` says so; a member says more only
          when the tables know where it went. */
@@ -795,20 +904,28 @@ static int validate_member_at(Resolver *r, uint32_t start, uint32_t end, const D
     if (decl_named(r, targets[found], member, &pub) && pub)
       return 0;
     if (dyn_module_target_gap(&s->context, targets[found], module, sizeof(module))) {
-      /* One error per unavailable module; its other members fail the same way. */
+      /* One error per unavailable module; its other members fail the same way.
+         The quiet pass (another diagnostic sink) keeps its own record, so the
+         reporting pass after it still reports. */
       static _Thread_local char reported[4096];
       static _Thread_local const char *reported_text;
-      if (reported_text == s->text && !strcmp(reported, module))
+      static _Thread_local DynDiagnosticSink reported_sink;
+      if (reported_text == s->text && reported_sink == s->context.diagnostic && !strcmp(reported, module))
         return 1;
       reported_text = s->text;
+      reported_sink = s->context.diagnostic;
       snprintf(reported, sizeof(reported), "%s", module);
-      snprintf(message, sizeof(message),
-               "module '%s' has no source file for target %s; '%s.%s' is unavailable there",
-               module, dyn_context_target(&s->context)->name, qualifier, member);
+      if (!dyn_module_target_message(&s->context, targets[found], message, sizeof(message)))
+        snprintf(message, sizeof(message), "%s is not available for target %s", module,
+                 dyn_context_target(&s->context)->name);
     } else if (decl_named(r, targets[found], member, &pub))
       snprintf(message, sizeof(message), "'%s.%s' is not pub; only pub declarations can be used from another module",
                qualifier, member);
-    else if (removed_member(targets[found], member)) {
+    else if (pattern_member(targets[found], member, &pattern, storage, sizeof(storage))) {
+      snprintf(message, sizeof(message), "'%s.%s' was removed: %s", qualifier, member,
+               pattern.hint ? pattern.hint : "the call changed shape");
+      pattern_fix(s, start, &pattern);
+    } else if (removed_member(targets[found], member)) {
       const RemovedApi *api = removed_member(targets[found], member);
       snprintf(message, sizeof(message), "'%s.%s' was removed: %s", qualifier, member, api->hint);
       if (api->rename) fix_member(s, start, end, member, api->rename, true);

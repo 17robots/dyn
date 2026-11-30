@@ -132,22 +132,18 @@ static void declaration(Dump *d, const char *value, uint64_t module,
   }
   if (!value) { d->valid = false; return; }
   size_t n = strlen(value);
-  bool generated = n >= 22 && !memcmp(value,"dyn_m",5) && value[21] == '_';
-  for (size_t i = 5; generated && i < 21; ++i)
-    if (!((value[i] >= '0' && value[i] <= '9') ||
-          (value[i] >= 'a' && value[i] <= 'f') ||
-          (value[i] >= 'A' && value[i] <= 'F'))) generated = false;
+  size_t generated = dyn_module_prefix_length(value,n);
   if (generated) {
     char prefix[64];
     int k = snprintf(prefix,sizeof(prefix),"module.%zu.",ordinal);
-    number(d,(size_t)k+n-22); text(d,":");
+    number(d,(size_t)k+n-generated); text(d,":");
     if (d->out) {
       static const char digits[]="0123456789abcdef";
       for (size_t i=0;i<(size_t)k;++i) {
         unsigned c=(unsigned char)prefix[i];
         fputc(digits[c>>4],d->out); fputc(digits[c&15],d->out);
       }
-      for (size_t i=22;i<n;++i) {
+      for (size_t i=generated;i<n;++i) {
         unsigned c=(unsigned char)value[i];
         fputc(digits[c>>4],d->out); fputc(digits[c&15],d->out);
       }
@@ -178,7 +174,7 @@ static void expression(Dump *d, const DynIrExpr *e) {
     K(LEN,"len"); K(ENUM,"enum"); K(GLOBAL,"global"); K(FUNCTION,"function");
     K(INDIRECT_CALL,"indirect_call"); K(SIZE,"size"); K(ALIGN,"align");
     K(TYPEOF,"typeof"); K(CAST,"cast"); K(BITCAST,"bitcast");
-    K(SYSCALL,"syscall"); K(TYPE,"type"); K(OFFSET,"offset");
+    K(TYPE,"type"); K(OFFSET,"offset"); K(ASM,"asm"); K(ASM_RESULT,"asm_result");
     /* Error lowering replaces these with new nodes and leaves the originals
        in the table, unreferenced (generic templates keep theirs too). */
     K(TRY,"source"); K(CATCH,"source"); K(TAKE,"source");
@@ -196,6 +192,8 @@ static void expression(Dump *d, const DynIrExpr *e) {
     case DYN_EXPR_NAME: LOCAL("local",e->integer); break;
     case DYN_EXPR_GLOBAL: ref(d,"global","global",e->integer,p->global_count,false); break;
     case DYN_EXPR_FUNCTION: ref(d,"function","function",e->integer,p->function_count,false); break;
+    case DYN_EXPR_ASM: ref(d,"string","string",e->integer,p->string_count,false); ITEMS(e); break;
+    case DYN_EXPR_ASM_RESULT: raw(d,"index",e->integer); break;
     case DYN_EXPR_CALL:
       ref(d,"function","function",e->integer,p->function_count,false); ITEMS(e); break;
     case DYN_EXPR_INDIRECT_CALL:
@@ -211,7 +209,7 @@ static void expression(Dump *d, const DynIrExpr *e) {
       break;
     case DYN_EXPR_ENUM:
       ref(d,"variant","variant",e->integer,p->variant_count,false); ITEMS(e); break;
-    case DYN_EXPR_ARRAY: case DYN_EXPR_SYSCALL: ITEMS(e); break;
+    case DYN_EXPR_ARRAY: ITEMS(e); break;
     case DYN_EXPR_FIELD:
       EX("base",e->left); num(d,"field",e->integer);
       if(e->left<p->expression_count) {
@@ -363,7 +361,7 @@ static void walk(Dump *d,const DynTarget *t) {
   SECTION(functions,function_count) {
     const DynIrFunction *f=&p->functions[i]; row(d,"function",i);
     declaration(d,f->name,f->module_owner,f->instance,i);
-    if(f->foreign) name(d,"link_name",f->link_name,true);
+    if(f->foreign||f->exported) name(d,"link_name",f->link_name,true);
     type(d,"return_type",f->return_type);
     range(d,"params","param",f->param_start,f->param_count,p->param_count);
     BODY("body",f->body_start,f->body_count);

@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "lsp_internal.h"
+#include "builtins.inc"
 
 static void lsp_identifier_edits(const ExpSnapshotTree *tree, const LspDocument *document,
                                  const char *word, size_t word_length,
@@ -80,50 +81,14 @@ const char *lsp_builtin_hover(const char *text, size_t line, size_t character) {
     --a;
   while (b < end && (isalnum((unsigned char)*b) || *b == '_'))
     ++b;
-  struct {
-    const char *name, *hover;
-  } builtins[] = {
-      {"#cast", "#cast(type, value) -> type\nExplicitly converts compatible "
-                "numeric, integer, or pointer values."},
-      {"#bitcast", "#bitcast(type, value) -> type\nReinterprets equal-sized "
-                   "compatible scalar bits without numeric conversion."},
-      {"#reverse", "for item in #reverse(range_or_collection)\nVisits a range, "
-                   "array, or slice from its last value to its first."},
-      {"#wrapping", "#wrapping(expression)\nInteger arithmetic inside wraps, even under "
-                    "--check-overflow; for hashes, rotations and other code that means to wrap."},
-      {"#step", "for i in #step(first..last, step)\nVisits every step-th value of a "
-                "range from its first; #reverse(#step(...)) goes from the last."},
-      {"#sizeof", "#sizeof(type_or_value) -> usize\nReturns the compile-time "
-                  "size in bytes."},
-      {"#alignof", "#alignof(type_or_value) -> usize\nReturns the compile-time "
-                   "alignment in bytes."},
-      {"#max", "#max(integer_type) -> integer_type\nReturns the largest value of "
-               "the type, for this target's usize and isize."},
-      {"#min", "#min(integer_type) -> integer_type\nReturns the smallest value of "
-               "the type, for this target's usize and isize."},
-      {"#typeof", "#typeof(type_or_value) -> TypeInfo\nReturns reflection "
-                  "metadata for a type or value."},
-      {"#sqrt", "#sqrt(x: f64) -> f64\nCorrectly rounded square root: one instruction "
-                "where the target has it."},
-      {"#floor", "#floor(x: f64) -> f64\nRounds toward negative infinity."},
-      {"#ceil", "#ceil(x: f64) -> f64\nRounds toward positive infinity."},
-      {"#trunc", "#trunc(x: f64) -> f64\nRounds toward zero."},
-      {"#round", "#round(x: f64) -> f64\nRounds to the nearest integer, halves away from zero."},
-      {"#fma", "#fma(x, y, z) -> T\nx * y + z with one rounding, for f32 or f64."},
-      {"#syscall",
-       "#syscall(number, arguments...) -> isize\nPerforms a target system call "
-       "with at most six integer or pointer arguments."},
-      {"#panic", "#panic(message: []const u8) -> never\nRuns active defers, "
-                 "prints a stack trace, and terminates execution."},
-      {"#target", "#target(condition)\nIncludes a source file only when its "
-                  "structured target condition matches."},
-      {"#link", "#link(\"library\")\nDeclares a native library required when "
-                "this source file is included."},
-  };
+  /* The signature, a newline and what it does (builtins.inc). */
+  static char hover[512];
   size_t n = (size_t)(b - a);
-  for (size_t i = 0; i < sizeof(builtins) / sizeof(builtins[0]); ++i)
-    if (strlen(builtins[i].name) == n && !memcmp(a, builtins[i].name, n))
-      return builtins[i].hover;
+  for (size_t i = 0; i < sizeof(dyn_builtins) / sizeof(dyn_builtins[0]); ++i)
+    if (strlen(dyn_builtins[i].name) == n && !memcmp(a, dyn_builtins[i].name, n)) {
+      snprintf(hover, sizeof(hover), "%s\n%s", dyn_builtins[i].signature, dyn_builtins[i].doc);
+      return hover;
+    }
   return NULL;
 }
 
@@ -1364,45 +1329,16 @@ void lsp_call_hierarchy(long id, LspDocument *documents, size_t count,
 
 void lsp_type_format(LspSemantic *semantic, DynType type, char *out,
                      size_t capacity) {
-  char raw[512];
-  dyn_type_format(&semantic->ast, type, &semantic->source, raw, sizeof(raw));
-  static const char spelled[] = "[]const u8";
-  size_t spelled_length = sizeof(spelled) - 1;
-  size_t at = 0;
   if (!capacity)
     return;
-  for (const char *c = raw; *c && at + 1 < capacity;) {
-    if (!strncmp(c, spelled, spelled_length) &&
-        !isalnum((unsigned char)c[spelled_length]) && c[spelled_length] != '_') {
-      if (at + 3 >= capacity)
-        break;
-      memcpy(out + at, "str", 3);
-      at += 3;
-      c += spelled_length;
-      continue;
-    }
-    out[at++] = *c++;
-  }
-  out[at] = 0;
+  dyn_type_format(&semantic->ast, type, &semantic->source, out, capacity);
 }
 
 static void lsp_unmangle_name(const char *text, size_t length,
                               const char **out_text, size_t *out_length) {
-  if (length > 22 && !memcmp(text, "dyn_m", 5) && text[21] == '_') {
-    bool hex = true;
-    for (size_t i = 5; i < 21; ++i)
-      if (!isxdigit((unsigned char)text[i])) {
-        hex = false;
-        break;
-      }
-    if (hex) {
-      *out_text = text + 22;
-      *out_length = length - 22;
-      return;
-    }
-  }
-  *out_text = text;
-  *out_length = length;
+  size_t prefix = dyn_module_prefix_length(text, length);
+  *out_text = text + prefix;
+  *out_length = length - prefix;
 }
 
 static void lsp_function_hover(LspSemantic *semantic, uint32_t index, char *out,
@@ -1433,8 +1369,11 @@ static void lsp_function_hover(LspSemantic *semantic, uint32_t index, char *out,
   const char *fn_name = semantic->source.text + fn->name.start_byte;
   size_t fn_name_len = fn->name.end_byte - fn->name.start_byte;
   lsp_unmangle_name(fn_name, fn_name_len, &fn_name, &fn_name_len);
-  APPEND("%s%sfn %.*s(", fn->is_public ? "pub " : "",
-         fn->foreign ? "extern " : "", (int)fn_name_len, fn_name);
+  int symbol_len = fn->exported ? (int)(fn->link_name.end_byte - fn->link_name.start_byte) : 0;
+  APPEND("%s%sfn %.*s%s%.*s%s(", fn->is_public ? "pub " : "",
+         fn->foreign ? "extern " : fn->exported ? "export " : "", (int)fn_name_len, fn_name,
+         fn->exported ? " \"" : "", symbol_len, semantic->source.text + fn->link_name.start_byte,
+         fn->exported ? "\"" : "");
   for (uint32_t i = 0; i < fn->param_count; ++i) {
     DynAstParam *p = &a->params[fn->param_start + i];
     char type[128];
@@ -2017,4 +1956,19 @@ void lsp_import_hover_text(const char *path, size_t line, char *out,
   }
   exp_snapshot_release(tree);
   free(text);
+  /* A module with platform files names the targets it serves. */
+  const char *slash = strrchr(path, '/');
+  if (!slash || (size_t)(slash - path) >= 4096)
+    return;
+  char directory[4096], targets[1100];
+  memcpy(directory, path, (size_t)(slash - path));
+  directory[slash - path] = 0;
+  DynSources sources = {0};
+  if (dyn_sources_load_quiet(NULL, directory, &sources))
+    return;
+  dyn_module_targets(&sources, targets, sizeof(targets));
+  dyn_sources_free(&sources);
+  size_t used = strlen(out);
+  if (!strncmp(targets, "for ", 4) && used < capacity)
+    snprintf(out + used, capacity - used, "%s// targets: %s", used ? "\n" : "", targets + 4);
 }

@@ -3,5 +3,5 @@ use "std/os/macos/sys"
 
 // readlink(path, storage); path ends in a zero byte.
 fn read_link(path: []const u8, storage: []u8) isize {
-  return #syscall(sys.Readlink, &path[0], &storage[0], storage.len)
+  return sys.syscall3(sys.Readlink, &path[0], &storage[0], storage.len)
 }

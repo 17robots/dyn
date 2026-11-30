@@ -3,6 +3,7 @@ use mem "heap/mem"
 use utf8 "core/unicode/utf8"
 use unicode "heap/unicode"
 use math "core/math"
+use "core/slice"
 
 pub enum Align { Left, Center, Right }
 pub struct Font { data: rawptr, advance: fn(rawptr, u32) f64, kerning: fn(rawptr, u32, u32) f64, line_height: i32 }
@@ -24,7 +25,7 @@ fn step(cluster: Cluster, x: f64) f64 {
   if cluster.soft { return 0.0 }
   if cluster.tab {
     if cluster.advance <= 0.0 { return 0.0 }
-    return (math.floor64(x / cluster.advance) + 1.0) * cluster.advance - x
+    return (math.floor(x / cluster.advance) + 1.0) * cluster.advance - x
   }
   return cluster.advance
 }
@@ -40,8 +41,8 @@ pub fn build(arena: *mem.Arena, source: []const u8, font: Font, requested: Optio
     options.tab_columns = 4
   }
   if font.advance == nil || font.line_height <= 0 || options.width < 0 || options.tab_columns == 0 || options.tab_columns > 256 ||
-    (options.alignment != Align.Left && options.alignment != Align.Center && options.alignment != Align.Right) {
-    fail parse.ParseErr.Invalid(0)
+    (options.alignment != .Left && options.alignment != .Center && options.alignment != .Right) {
+    fail .Invalid(0)
   }
   mark := mem.arena_mark(arena)
   success := false
@@ -52,10 +53,10 @@ pub fn build(arena: *mem.Arena, source: []const u8, font: Font, requested: Optio
   }
   text: []const u8
   if !options.no_normalize {
-    text = try unicode.normalize(arena, source, unicode.Form.NFC)
+    text = try unicode.normalize(arena, source, .NFC)
   } else {
     copied := mem.push_array<u8>(arena, source.len)
-    _ = mem.copy(copied, source)
+    _ = slice.copy(copied, source)
     text = copied
   }
   breaks := try unicode.line_breaks(arena, text)
@@ -82,7 +83,7 @@ pub fn build(arena: *mem.Arena, source: []const u8, font: Font, requested: Optio
     }
     if cluster.tab {
       width := font.advance(font.data, 32)
-      if !valid_metric(width) || width < 0.0 { fail parse.ParseErr.Invalid(start) }
+      if !valid_metric(width) || width < 0.0 { fail .Invalid(start) }
       cluster.advance = width * #cast(f64, options.tab_columns)
     } else if !cluster.hard && first != 0x200b {
       at := start
@@ -95,13 +96,13 @@ pub fn build(arena: *mem.Arena, source: []const u8, font: Font, requested: Optio
           cp = 45
         }
         advance := font.advance(font.data, cp)
-        if !valid_metric(advance) || advance < 0.0 { fail parse.ParseErr.Invalid(at) }
+        if !valid_metric(advance) || advance < 0.0 { fail .Invalid(at) }
         combining := unicode.combining_class(cp) != 0
         adjustment: f64 = 0.0
         if has_previous && !combining {
           adjustment = kern(font, previous, cp)
         }
-        if !valid_metric(adjustment) { fail parse.ParseErr.Invalid(at) }
+        if !valid_metric(adjustment) { fail .Invalid(at) }
         cluster.advance += adjustment
         work[used] = Glyph{ codepoint: cp, start: cluster.start, end: cluster.end, x: cluster.advance }
         if !combining {
@@ -144,7 +145,7 @@ pub fn build(arena: *mem.Arena, source: []const u8, font: Font, requested: Optio
       if has_previous && cluster.count > 0 && !cluster.soft {
         adjustment = kern(font, previous, cluster.first_cp)
       }
-      if !valid_metric(adjustment) { fail parse.ParseErr.Invalid(cluster.start) }
+      if !valid_metric(adjustment) { fail .Invalid(cluster.start) }
       next_width := width + adjustment + step(cluster, width + adjustment)
       if !options.no_wrap && options.width > 0 && next_width > options.width && cursor > begin {
         if candidate > begin {
@@ -170,7 +171,7 @@ pub fn build(arena: *mem.Arena, source: []const u8, font: Font, requested: Optio
           if has_previous {
             soft_adjustment = kern(font, previous, cluster.first_cp)
           }
-          if !valid_metric(soft_adjustment) { fail parse.ParseErr.Invalid(cluster.start) }
+          if !valid_metric(soft_adjustment) { fail .Invalid(cluster.start) }
           break_width += cluster.advance + soft_adjustment
         }
         if options.width == 0 || break_width <= options.width {
@@ -198,7 +199,7 @@ pub fn build(arena: *mem.Arena, source: []const u8, font: Font, requested: Optio
       if has_previous && cluster.count > 0 {
         adjustment = kern(font, previous, cluster.first_cp)
       }
-      if !valid_metric(adjustment) { fail parse.ParseErr.Invalid(cluster.start) }
+      if !valid_metric(adjustment) { fail .Invalid(cluster.start) }
       x += adjustment
       for j in 0..cluster.count {
         glyph := work[cluster.first + j]
@@ -218,10 +219,10 @@ pub fn build(arena: *mem.Arena, source: []const u8, font: Font, requested: Optio
     }
     shift: f64 = 0.0
     if options.width > 0 && x < options.width {
-      if options.alignment == Align.Center {
+      if options.alignment == .Center {
         shift = (options.width - x) * 0.5
       }
-      if options.alignment == Align.Right {
+      if options.alignment == .Right {
         shift = options.width - x
       }
     }

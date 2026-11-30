@@ -1,6 +1,7 @@
 use bytes "core/bytes"
 use mem "heap/mem"
 use parse "core/parse"
+use "core/slice"
 
 // How a file path is written: Posix ("/home/a.txt") or Windows ("C:\a.txt",
 // "\\server\share\a.txt"). The conversions take it as a parameter, so a
@@ -13,7 +14,7 @@ fn letter(byte: u8) bool {
   return (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z')
 }
 fn slash(byte: u8, style: PathStyle) bool {
-  return byte == '/' || (style == PathStyle.Windows && byte == '\\')
+  return byte == '/' || (style == .Windows && byte == '\\')
 }
 // Appends source to destination at *at, percent-encoding every byte but
 // unreserved ones; separators become '/'.
@@ -44,17 +45,17 @@ fn escape(destination: []u8, at: *usize, source: []const u8, style: PathStyle) {
 // drive); nothing is pushed.
 pub fn file_uri_from_path(arena: *mem.Arena, path: []const u8, style: PathStyle) []u8!parse.ParseErr {
   for byte, index in path {
-    if byte == 0 { fail parse.ParseErr.Invalid(index) }
+    if byte == 0 { fail .Invalid(index) }
   }
   rest := path
   host := path[..0]
   drive := false
-  if style == PathStyle.Posix {
-    if path.len == 0 || path[0] != '/' { fail parse.ParseErr.Invalid(0) }
+  if style == .Posix {
+    if path.len == 0 || path[0] != '/' { fail .Invalid(0) }
   } else {
     unc := false
     if rest.len >= 8 && rest[0] == '\\' && rest[1] == '\\' && rest[2] == '?' && rest[3] == '\\' &&
-      bytes.ascii_to_lower(rest[4]) == 'u' && bytes.ascii_to_lower(rest[5]) == 'n' && bytes.ascii_to_lower(rest[6]) == 'c' && rest[7] == '\\' {
+      bytes.ascii_lower(rest[4]) == 'u' && bytes.ascii_lower(rest[5]) == 'n' && bytes.ascii_lower(rest[6]) == 'c' && rest[7] == '\\' {
       // "\\?\UNC\server\share" is "\\server\share".
       rest = rest[8..]
       unc = true
@@ -73,13 +74,13 @@ pub fn file_uri_from_path(arena: *mem.Arena, path: []const u8, style: PathStyle)
         end += 1
       }
       host = rest[start..end]
-      if host.len == 0 { fail parse.ParseErr.Invalid(0) }
+      if host.len == 0 { fail .Invalid(0) }
       rest = rest[end..]
       if rest.len == 0 {
         rest = "/"
       }
     } else {
-      fail parse.ParseErr.Invalid(0)
+      fail .Invalid(0)
     }
   }
   mark := mem.arena_mark(arena)
@@ -110,7 +111,7 @@ fn unescape(destination: []u8, used: *usize, source: []const u8, offset: usize) 
   nul := bytes.find(source, "%00")
   decoded := percent_decode_to(destination[used.*..], source[..nul], false) catch err { fail parse.shifted(err, offset) }
   used.* += decoded.len
-  if nul < source.len { fail parse.ParseErr.Invalid(offset + nul) }
+  if nul < source.len { fail .Invalid(offset + nul) }
 }
 
 // The path a file URI names, in arena: the inverse of file_uri_from_path.
@@ -124,8 +125,8 @@ fn unescape(destination: []u8, used: *usize, source: []const u8, offset: usize) 
 // under Posix, or a path with no drive and no host under Windows. Nothing is
 // pushed on failure.
 pub fn path_from_file_uri(arena: *mem.Arena, uri: []const u8, style: PathStyle) []u8!parse.ParseErr {
-  if uri.len < 5 || bytes.ascii_to_lower(uri[0]) != 'f' || bytes.ascii_to_lower(uri[1]) != 'i' || bytes.ascii_to_lower(uri[2]) != 'l' || bytes.ascii_to_lower(uri[3]) != 'e' || uri[4] != ':' {
-    fail parse.ParseErr.Invalid(0)
+  if uri.len < 5 || bytes.ascii_lower(uri[0]) != 'f' || bytes.ascii_lower(uri[1]) != 'i' || bytes.ascii_lower(uri[2]) != 'l' || bytes.ascii_lower(uri[3]) != 'e' || uri[4] != ':' {
+    fail .Invalid(0)
   }
   at: usize = 5
   host_start := at
@@ -134,21 +135,21 @@ pub fn path_from_file_uri(arena: *mem.Arena, uri: []const u8, style: PathStyle) 
     host_start = at + 2
     host_end = host_start
     for host_end < uri.len && uri[host_end] != '/' && uri[host_end] != '?' && uri[host_end] != '#' {
-      if uri[host_end] == '@' || uri[host_end] == ':' { fail parse.ParseErr.Invalid(host_end) }
+      if uri[host_end] == '@' || uri[host_end] == ':' { fail .Invalid(host_end) }
       host_end += 1
     }
     at = host_end
   }
   for index in at..uri.len {
-    if uri[index] == '?' || uri[index] == '#' { fail parse.ParseErr.Invalid(index) }
+    if uri[index] == '?' || uri[index] == '#' { fail .Invalid(index) }
   }
-  if at == uri.len || uri[at] != '/' { fail parse.ParseErr.Invalid(at) }
+  if at == uri.len || uri[at] != '/' { fail .Invalid(at) }
   host := uri[host_start..host_end]
-  if host.len == 9 && bytes.ascii_to_lower(host[0]) == 'l' && bytes.ascii_to_lower(host[1]) == 'o' && bytes.ascii_to_lower(host[2]) == 'c' && bytes.ascii_to_lower(host[3]) == 'a' &&
-    bytes.ascii_to_lower(host[4]) == 'l' && bytes.ascii_to_lower(host[5]) == 'h' && bytes.ascii_to_lower(host[6]) == 'o' && bytes.ascii_to_lower(host[7]) == 's' && bytes.ascii_to_lower(host[8]) == 't' {
+  if host.len == 9 && bytes.ascii_lower(host[0]) == 'l' && bytes.ascii_lower(host[1]) == 'o' && bytes.ascii_lower(host[2]) == 'c' && bytes.ascii_lower(host[3]) == 'a' &&
+    bytes.ascii_lower(host[4]) == 'l' && bytes.ascii_lower(host[5]) == 'h' && bytes.ascii_lower(host[6]) == 'o' && bytes.ascii_lower(host[7]) == 's' && bytes.ascii_lower(host[8]) == 't' {
     host = host[..0]
   }
-  if host.len > 0 && style == PathStyle.Posix { fail parse.ParseErr.Unsupported(host_start) }
+  if host.len > 0 && style == .Posix { fail .Unsupported(host_start) }
   mark := mem.arena_mark(arena)
   space := mem.push_bytes(arena, 2 + host.len + uri.len - at)
   used: usize = 0
@@ -166,15 +167,15 @@ pub fn path_from_file_uri(arena: *mem.Arena, uri: []const u8, style: PathStyle) 
     mem.arena_rewind(arena, mark)
     fail err
   }
-  if style == PathStyle.Windows {
+  if style == .Windows {
     if host.len == 0 {
       // "/C:/a" is "C:\a"; "/C:" is "C:\".
       decoded := space[..used]
       if used < 3 || !letter(decoded[1]) || decoded[2] != ':' || (used > 3 && decoded[3] != '/' && decoded[3] != '\\') {
         mem.arena_rewind(arena, mark)
-        fail parse.ParseErr.Unsupported(at)
+        fail .Unsupported(at)
       }
-      _ = mem.move(space[..used - 1], space[1..used])
+      _ = slice.move(space[..used - 1], space[1..used])
       used -= 1
       if used == 2 {
         space[2] = '/'

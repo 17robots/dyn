@@ -83,7 +83,6 @@ typedef enum {
   DYN_EXPR_TYPEOF,
   DYN_EXPR_CAST,
   DYN_EXPR_BITCAST,
-  DYN_EXPR_SYSCALL,
   /* A type passed as a call argument; type holds the type. */
   DYN_EXPR_TYPE,
   /* #offsetof: integer holds the struct type, item_start/item_count the field name's byte span. Sema folds it to an integer. */
@@ -96,7 +95,16 @@ typedef enum {
   DYN_EXPR_TRY,
   DYN_EXPR_CATCH,
   /* Phase 4 #take(&x): moves value out and resets source in place before IR. */
-  DYN_EXPR_TAKE
+  DYN_EXPR_TAKE,
+  /* #asm: integer the template string (lines joined by newlines), items the
+     operands in {} order, type void. Sema checks it against the target's
+     instruction table (src/asm.h). Every #asm is an effect: it is never
+     removed, duplicated or reordered against another #asm, a volatile
+     access or a call. */
+  DYN_EXPR_ASM,
+  /* Operand integer's value after the #asm just before it: the right side of
+     the assignment that writes each output operand. */
+  DYN_EXPR_ASM_RESULT
 } DynExprKind;
 static inline bool dyn_type_is_param(DynType t) {
   return t >= DYN_TYPE_PARAM_BASE && t < DYN_TYPE_PARAM_BASE + DYN_MAX_TYPE_PARAMS;
@@ -268,6 +276,14 @@ typedef struct {
   uint32_t param_start, param_count, body_start, body_count, local_start,
       local_count;
   bool is_main, foreign, variadic, is_public, interface_only;
+  /* export fn: emitted under link_name, always kept, C-boundary types only. */
+  bool exported;
+  /* The body is only #asm statements: no prologue, frame or stack check;
+     asm_ends when its last instruction ends control flow, asm_kept when
+     it is never inlined: it ends control flow, has a result, moves the
+     stack pointer or names registers in its text, which then may be its
+     arguments' (sema). */
+  bool asm_only, asm_ends, asm_kept;
   /* A generic is a template: never checked or emitted. An instance is an ordinary function whose body is lowered on first use. */
   bool is_generic, is_instance, body_pending;
   uint32_t generic, instance;
@@ -318,13 +334,11 @@ typedef struct {
   bool for_index : 1;
   /* `{ ... }` as a statement: an if on literal true that ends when its body does. */
   bool bare_block : 1;
-  /* for i in #step(range, n): step holds n until sema rewrites the loop. */
-  bool for_step : 1;
   /* A for loop that some break leaves; sema sets it. */
   bool for_broken : 1;
   DynType declared_type;
   DynSpan span, name, label, control_label, index_name;
-  DynExprId expression, target, step;
+  DynExprId expression, target;
   uint32_t local_id;
   uint32_t body_start, body_count, else_start, else_count, loop_depth, loop_id,
       target_loop_id, case_arm_start, case_arm_count;
@@ -496,6 +510,8 @@ static inline bool dyn_type_is_distinct(DynType t) {
   return t >= DYN_TYPE_DISTINCT_BASE && t < DYN_TYPE_PARAM_BASE;
 }
 void dyn_type_format(DynAstProgram *, DynType, const DynSource *, char *, size_t);
+/* The same, with module types keeping their dyn_m<hex>_ names (symbols). */
+void dyn_type_format_qualified(DynAstProgram *, DynType, const DynSource *, char *, size_t);
 
 
 /* The constant an expanded literal use names: a global or a local index. */

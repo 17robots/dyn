@@ -327,7 +327,7 @@ static bool fn_type_start(Parser *p) {
 static bool optional_type_start(Parser *p) {
   if (p->token.newline) return false;
   if (fn_type_start(p)) return true;
-  static const char *const declarations[] = {"fn", "pub", "use", "const", "type", "struct", "enum", "extern"};
+  static const char *const declarations[] = {"fn", "pub", "use", "const", "type", "struct", "enum", "extern", "export"};
   for (size_t i = 0; i < sizeof(declarations) / sizeof(*declarations); ++i)
     if (is(p, declarations[i])) return false;
   if (src_distinct(p) || src_packed(p)) return false;
@@ -692,23 +692,48 @@ static uint32_t parse(Parser *p, int minimum) {
     left = node(p, kind, token.start, end, child, (Token){0});
     /* #typeof(T).kind: reflection reads fields directly. */
     if (kind == EXP_TYPEOF) primary = true;
-  } else if (is(p, "#load") || is(p, "#syscall")) {
-    bool load = is(p, "#load"); lex(p); expect(p, "(");
+  } else if (is(p, "#syscall")) {
+    fail(p, token.start, "#syscall was removed: call sys.syscall0 to sys.syscall6 from std/os/linux/sys (or std/os/macos/sys), as in sys.syscall3(sys.Write, descriptor, &bytes[0], bytes.len)");
+    return NONE;
+  } else if (is(p, "#load")) {
+    lex(p); expect(p, "(");
     bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
     ++p->bracket_depth;
-    uint32_t first = NONE, last = NONE;
-    if (load) {
-      Token literal = p->token;
-      if (literal.kind != STRING) fail(p, literal.start, "expected string literal");
-      else { lex(p); first = node(p, EXP_STRING, literal.start, literal.end, NONE, (Token){0}); }
-    } else while (!is(p, ")") && !p->tree->error) {
-      append(p, &first, &last, expression(p, 0));
-      if (!take(p, ",")) break;
-    }
+    uint32_t first = NONE;
+    Token literal = p->token;
+    if (literal.kind != STRING) fail(p, literal.start, "expected string literal");
+    else { lex(p); first = node(p, EXP_STRING, literal.start, literal.end, NONE, (Token){0}); }
     --p->bracket_depth;
     p->no_struct_literal = prev_no_struct;
     uint32_t end = p->token.end; expect(p, ")");
-    left = node(p, load ? EXP_LOAD : EXP_SYSCALL, token.start, end, first, (Token){0});
+    left = node(p, EXP_LOAD, token.start, end, first, (Token){0});
+  } else if (is(p, "#asm")) {
+    lex(p); expect(p, "(");
+    bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
+    ++p->bracket_depth;
+    uint32_t first = NONE, last = NONE;
+    if (is(p, "{")) {
+      /* #asm({ "line" "line" }, ...): one string per line, no separators. */
+      Token open = p->token; lex(p);
+      uint32_t lines = NONE, last_line = NONE;
+      while (p->token.kind == STRING && !p->tree->error) {
+        Token literal = p->token; lex(p);
+        append(p, &lines, &last_line, node(p, EXP_STRING, literal.start, literal.end, NONE, (Token){0}));
+      }
+      if (lines == NONE) { fail(p, p->token.start, "#asm({ ... }) holds one string per line"); return NONE; }
+      uint32_t close = p->token.end; expect(p, "}");
+      append(p, &first, &last, node(p, EXP_ARRAY, open.start, close, lines, (Token){0}));
+    } else {
+      Token literal = p->token;
+      if (literal.kind != STRING) { fail(p, literal.start, "#asm takes a string, or { \"line\" \"line\" }, then its operands"); return NONE; }
+      lex(p);
+      append(p, &first, &last, node(p, EXP_STRING, literal.start, literal.end, NONE, (Token){0}));
+    }
+    while (take(p, ",") && !is(p, ")") && !p->tree->error) append(p, &first, &last, expression(p, 0));
+    --p->bracket_depth;
+    p->no_struct_literal = prev_no_struct;
+    uint32_t end = p->token.end; expect(p, ")");
+    left = node(p, EXP_ASM, token.start, end, first, (Token){0});
   } else if (is(p, "#offset")) {
     fail(p, token.start, "#offset was removed: index a pointer range with #slice(pointer, count)[i]");
     return NONE;
@@ -724,6 +749,35 @@ static uint32_t parse(Parser *p, int minimum) {
     uint32_t end = p->token.end; expect(p, ")");
     if (child != NONE && !p->tree->error) p->tree->nodes[child].next = count;
     left = mark(p, node(p, EXP_POINTER_OP, token.start, end, child, (Token){0}), flags);
+    primary = true;
+  } else if (is(p, "#volatile_load") || is(p, "#volatile_store")) {
+    /* #volatile_load(T, address) and #volatile_store(T, address, value) are
+       the prelude's generic dyn_builtin_volatile_load<T>(address) and
+       dyn_builtin_volatile_store<T>(address, value): calls with an explicit
+       type, so a store's value is typed by T. */
+    bool store = is(p, "#volatile_store");
+    lex(p); expect(p, "(");
+    bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
+    ++p->bracket_depth;
+    uint32_t callee = node(p, EXP_NAME, token.start, token.end, NONE, (Token){0});
+    uint32_t width = type(p);
+    expect(p, ",");
+    uint32_t address = expression(p, 0);
+    uint32_t value = NONE;
+    if (store) {
+      expect(p, ",");
+      value = expression(p, 0);
+    }
+    --p->bracket_depth;
+    p->no_struct_literal = prev_no_struct;
+    uint32_t end = p->token.end; expect(p, ")");
+    if (p->tree->error || callee == NONE || width == NONE || address == NONE || (store && value == NONE)) return NONE;
+    p->tree->nodes[address].next = value;
+    p->tree->nodes[callee].next = width;
+    uint32_t generic = mark(p, node(p, EXP_GENERIC_TYPE, token.start, p->tree->nodes[width].end, callee, (Token){0}), EXP_PRIMARY);
+    if (generic == NONE) return NONE;
+    p->tree->nodes[generic].next = address;
+    left = mark(p, node(p, EXP_CALL, token.start, end, generic, (Token){0}), EXP_PRIMARY);
     primary = true;
   } else if (is(p, "#sqrt") || is(p, "#floor") || is(p, "#ceil") || is(p, "#trunc") || is(p, "#round") ||
              is(p, "#fma")) {
@@ -929,4 +983,5 @@ bool exp_parse(const char *source, size_t length, ExpTree *tree) {
 void exp_free(ExpTree *tree) { free(tree->nodes); free(tree->errors); memset(tree, 0, sizeof(*tree)); }
 
 /* Full-source parsing shares the bounded lexer and expression parser. */
+#include "builtins.inc"
 #include "parser_source.inc"

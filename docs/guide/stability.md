@@ -4,6 +4,12 @@ Dyn is pre-1.0. Source and standard-library compatibility may change, but change
 in release notes and accompanied by migrations for shipped examples and tests. Core syntax should
 be frozen during a release cycle; experimental APIs must not be presented as stable.
 
+An experimental std or vendor API is marked in its source: its doc comment starts with
+`Experimental:`, so `dyn docs` and the [std index](std-index.md) show the word first. Such an
+API is outside the freeze and may change in any release, with a changelog entry. Today that is
+HTTP/3 in `std/net/http/evented` (`http3`, `Quic`); the experimental compact JSON reader,
+`heap/encoding/json/read`, was removed before the freeze.
+
 ## Language freeze
 
 The language is frozen as of the 2026-11-13 standardization
@@ -79,6 +85,14 @@ error that names the replacement, and `dyn fix` migrates what is mechanical:
 | Member moved to another module, same arguments | `src/removed_api.inc` `moved_apis`: `{"std/old", "member", "std/new", "name", true, NULL}` | `'old.member' moved to std/new: write new.name` | Rewrites `old.member` to `new.name` and adds `use "std/new"` when the file lacks it; a hint only if that name already means something else in the file |
 | Member moved, arguments differ | `{..., false, "how the call changes"}` | `'old.member' moved to std/new as new.name: how the call changes` | Nothing |
 | Member renamed in its module, or removed | `removed_apis` (`rename` for a same-argument rename) | `'old.member' was removed: hint` | Applies the rename |
+| Call changed shape (a builtin, another member or a field read replaces it) | `pattern_apis`: `{"core/math", "wrapping_add", 2, "#wrapping($(1) + $(2))", hint}`; `$1`..`$9` are the arguments, `$(1)` one in parentheses when it is an operation, `$T` the type argument, `$&1` an argument without its `&` | `'math.wrapping_add' was removed: hint` | Rewrites the call when it has that many arguments |
+| Struct field or enum variant renamed | `src/renamed_members.inc`: `{"heap/text/mdesk", "Kind", "Nil", "Missing", true}` (`false` for a field) | `variant 'Nil' of Kind was renamed 'Missing'` | Writes the new name, in reads, struct literals, `Enum.V` and `.V` |
+| A call stops failing or returning a value | none: the type says so | `'catch' requires a fallible expression`; `_ = f()` of a void call still compiles | Deletes the `try`, the `catch` clause or the `_ = ` |
+
+`dyn fix` also writes `Enum.Variant` as `.Variant` wherever exactly that enum
+is expected (rule 5), so a program keeps one spelling. `check` never reports
+it, since both spellings are valid, and `dyn fix` migrates `*_test.dyn` files
+with the rest of the module.
 
 The change that moves a module adds its rows, records the move in the
 changelog with the old and new paths, and runs `dyn fix` over the repository's

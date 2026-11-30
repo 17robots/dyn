@@ -18,8 +18,8 @@ struct Task {
 // A task's line in the save file: "[ ] text" or "[x] text".
 fn marker(state: State) []const u8 {
   case state {
-    State.Open => { return "[ ] " }
-    State.Done => { return "[x] " }
+    .Open => { return "[ ] " }
+    .Done => { return "[x] " }
   }
 }
 
@@ -31,7 +31,7 @@ fn parse_task(line: []const u8) Task!parse.ParseErr {
   case line[..4] {
     "[ ] " => {}
     "[x] " => {
-      task.state = State.Done
+      task.state = .Done
     }
     _ => {
       fail .Invalid(0)

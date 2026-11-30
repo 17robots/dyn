@@ -1,12 +1,12 @@
 #target(kernel: linux)
 
 use io "heap/io"
-use "std/sync"
 use "std/os/linux/sys"
 use os "std/os/linux"
+use atomic "core/sync/atomic"
 
 // stack is the mapping spawn_with_size made for the thread, or empty.
-pub struct Thread { tid: sync.AtomicU32, stack: []u8 }
+pub struct Thread { tid: atomic.AtomicU32, stack: []u8 }
 extern fn race_sync "dyn_race_sync"()
 
 extern fn spawn_raw "dyn_thread_spawn"(
@@ -14,7 +14,7 @@ extern fn spawn_raw "dyn_thread_spawn"(
   size: usize,
   entry: fn(rawptr) isize,
   context: rawptr,
-  tid: *sync.AtomicU32,
+  tid: *atomic.AtomicU32,
 ) isize
 
 // Ownership: returns a stable node in the caller arena. Do not move its storage
@@ -71,30 +71,30 @@ fn spawn_with_size_untyped(arena: *mem.Arena, size: usize, entry: fn(rawptr) isi
 // Thread safety: never join concurrently through copied Thread descriptors.
 pub fn join(thread: *Thread) !io.IoErr {
   for true {
-    tid := sync.load_u32(&thread.tid)
+    tid := atomic.load_u32(&thread.tid, atomic.SeqCst)
     if tid == 0 {
       race_sync()
       os.stack_unmap(thread.stack)
       thread.stack = thread.stack[..0]
       return
     }
-    result := #syscall(sys.Futex, &thread.tid, 0, tid, 0, 0, 0)
+    result := sys.syscall6(sys.Futex, &thread.tid, 0, tid, 0, 0, 0)
     if result < 0 && result != -4 && result != -11 { fail io.linux_err(result) }
   }
 }
 
 pub fn id(thread: *const Thread) u32 {
-  return sync.load_u32(&thread.tid)
+  return atomic.load_u32(&thread.tid, atomic.SeqCst)
 }
 pub fn yield_now() {
-  _ = #syscall(sys.SchedYield)
+  _ = sys.syscall0(sys.SchedYield)
 }
 
 // CPUs this process may run on (its affinity mask), at least 1. Use it to size
 // worker pools; it can change while the process runs.
 pub fn cpu_count() usize {
   mask: [128]u8
-  written := #syscall(sys.SchedGetaffinity, 0, mask.len, &mask[0])
+  written := sys.syscall3(sys.SchedGetaffinity, 0, mask.len, &mask[0])
   if written <= 0 { return 1 }
   count: usize = 0
   for byte in mask[..#cast(usize, written)] {

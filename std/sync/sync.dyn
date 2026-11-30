@@ -1,28 +1,29 @@
 #target(pointer_bits: 64)
 use io "heap/io"
 use time "std/time"
+use atomic "core/sync/atomic"
 
-pub struct Mutex { state: AtomicU32 }
+pub struct Mutex { state: atomic.AtomicU32 }
 
 pub fn mutex() Mutex {
-  return Mutex{ state: atomic_u32(0) }
+  return Mutex{ state: atomic.atomic_u32(0) }
 }
 
 fn wait_mutex_try_lock(value: *Mutex) bool {
-  return compare_exchange_u32(&value.state, 0, 1)
+  return atomic.compare_exchange_u32(&value.state, 0, 1, atomic.SeqCst)
 }
 
 fn wait_mutex_lock(value: *Mutex) {
   if wait_mutex_try_lock(value) { return }
   for true {
-    previous := exchange_u32(&value.state, 2)
+    previous := atomic.exchange_u32(&value.state, 2, atomic.SeqCst)
     if previous == 0 { return }
     _ = native_wait(&value.state, 2)
   }
 }
 
 fn wait_mutex_unlock(value: *Mutex) {
-  previous := exchange_u32(&value.state, 0)
+  previous := atomic.exchange_u32(&value.state, 0, atomic.SeqCst)
   if previous == 0 {
     #panic("unlock of unlocked mutex")
   }
@@ -63,17 +64,17 @@ pub fn unlock(value: *Mutex) {
   if UnfairLock { unfair_unlock(&value.state.value) } else { wait_mutex_unlock(value) }
 }
 
-pub struct Condition { sequence: AtomicU32 }
-pub struct Semaphore { count: AtomicU32 }
-pub struct Once { state: AtomicU32 }
+pub struct Condition { sequence: atomic.AtomicU32 }
+pub struct Semaphore { count: atomic.AtomicU32 }
+pub struct Once { state: atomic.AtomicU32 }
 
 pub fn condition() Condition {
-  return Condition{ sequence: atomic_u32(0) }
+  return Condition{ sequence: atomic.atomic_u32(0) }
 }
 
 // Mutex must be held on entry. Spurious wakeups are allowed: always wait in a predicate loop.
 pub fn condition_wait(value: *Condition, lock_value: *Mutex) {
-  sequence := load_u32(&value.sequence)
+  sequence := atomic.load_u32(&value.sequence, atomic.SeqCst)
   unlock(lock_value)
   result := native_wait(&value.sequence, sequence)
   for native_wait_interrupted(result) {
@@ -91,21 +92,21 @@ pub enum Wait { Signaled, TimedOut }
 // reacquisition and scheduling may finish after the timeout has elapsed.
 pub fn condition_wait_timeout(value: *Condition, lock_value: *Mutex, timeout: i64) Wait!io.IoErr {
   if timeout < 0 { fail .InvalidInput }
-  if timeout == 0 { return Wait.TimedOut }
+  if timeout == 0 { return .TimedOut }
   deadline := time.deadline_after(timeout)
-  sequence := load_u32(&value.sequence)
+  sequence := atomic.load_u32(&value.sequence, atomic.SeqCst)
   unlock(lock_value)
   result := Wait.TimedOut
   for {
-    if load_u32(&value.sequence) != sequence {
-      result = Wait.Signaled
+    if atomic.load_u32(&value.sequence, atomic.SeqCst) != sequence {
+      result = .Signaled
       break
     }
     remaining := time.deadline_remaining(&deadline)
     if remaining == 0 { break }
     code := native_wait_timeout(&value.sequence, sequence, remaining)
     if code == 0 {
-      result = Wait.Signaled
+      result = .Signaled
       break
     }
     // Timeouts are checked against the same deadline, including finite native
@@ -120,22 +121,22 @@ pub fn condition_wait_timeout(value: *Condition, lock_value: *Mutex, timeout: i6
 }
 
 pub fn condition_signal(value: *Condition) {
-  _ = fetch_add_u32(&value.sequence, 1)
+  _ = atomic.fetch_add_u32(&value.sequence, 1, atomic.SeqCst)
   native_wake(&value.sequence, false)
 }
 pub fn condition_broadcast(value: *Condition) {
-  _ = fetch_add_u32(&value.sequence, 1)
+  _ = atomic.fetch_add_u32(&value.sequence, 1, atomic.SeqCst)
   native_wake(&value.sequence, true)
 }
 
 pub fn semaphore(count: u32) Semaphore {
-  return Semaphore{ count: atomic_u32(count) }
+  return Semaphore{ count: atomic.atomic_u32(count) }
 }
 pub fn semaphore_try_wait(value: *Semaphore) bool {
-  current := load_u32(&value.count)
+  current := atomic.load_u32(&value.count, atomic.SeqCst)
   for current > 0 {
-    if compare_exchange_u32(&value.count, current, current - 1) { return true }
-    current = load_u32(&value.count)
+    if atomic.compare_exchange_u32(&value.count, current, current - 1, atomic.SeqCst) { return true }
+    current = atomic.load_u32(&value.count, atomic.SeqCst)
   }
   return false
 }
@@ -145,23 +146,23 @@ pub fn semaphore_wait(value: *Semaphore) {
   }
 }
 pub fn semaphore_post(value: *Semaphore) {
-  _ = fetch_add_u32(&value.count, 1)
+  _ = atomic.fetch_add_u32(&value.count, 1, atomic.SeqCst)
   native_wake(&value.count, false)
 }
 
 pub fn once() Once {
-  return Once{ state: atomic_u32(0) }
+  return Once{ state: atomic.atomic_u32(0) }
 }
 // Returns true exactly once. Winner calls initializer then `once_complete`.
 pub fn once_begin(value: *Once) bool {
-  if compare_exchange_u32(&value.state, 0, 1) { return true }
-  for load_u32(&value.state) != 2 {
+  if atomic.compare_exchange_u32(&value.state, 0, 1, atomic.SeqCst) { return true }
+  for atomic.load_u32(&value.state, atomic.SeqCst) != 2 {
     _ = native_wait(&value.state, 1)
   }
   return false
 }
 pub fn once_complete(value: *Once) {
-  if exchange_u32(&value.state, 2) != 1 {
+  if atomic.exchange_u32(&value.state, 2, atomic.SeqCst) != 1 {
     #panic("once_complete without once_begin")
   }
   native_wake(&value.state, true)

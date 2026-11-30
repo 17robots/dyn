@@ -78,10 +78,10 @@ fn ordered_modifiers(state: u32) u32 {
 }
 fn ordered_keyboard(window: *Window, event: *Event) {
   native := #cast(*KeyEvent, event)
-  value := ordered.Event{ kind: ordered.Kind.KeyUp, key: ordered_key(keysym(event, 0)), scancode: native.keycode, modifiers: ordered_modifiers(native.state) }
+  value := ordered.Event{ kind: .KeyUp, key: ordered_key(keysym(event, 0)), scancode: native.keycode, modifiers: ordered_modifiers(native.state) }
   code := #cast(usize, native.keycode)
   if event.kind == 2 {
-    value.kind = ordered.Kind.KeyDown
+    value.kind = .KeyDown
     if code < 256 {
       value.repeated = window.ordered_pressed[code]
       window.ordered_pressed[code] = 1
@@ -102,7 +102,7 @@ fn ordered_text(window: *Window, text: []const u8) {
       }
     }
     if count == 0 { return }
-    value := ordered.Event{ kind: ordered.Kind.Text, text_length: #cast(u32, count) }
+    value := ordered.Event{ kind: .Text, text_length: #cast(u32, count) }
     for i in 0..count {
       value.text[i] = text[at + i]
     }
@@ -117,12 +117,12 @@ pub fn next_event(window: *Window, output: *OrderedEvent) bool {
 pub fn wake(window: *const Window) !io.IoErr {
   if window.display == nil || !window.wake_active { fail .InvalidInput }
   one: u64 = 1
-  if event_write(window.wake_descriptor, &one, 8) != 8 { fail io.IoErr.System(#cast(isize, 0)) }
+  if event_write(window.wake_descriptor, &one, 8) != 8 { fail .System(#cast(isize, 0)) }
 }
 fn ordered_wakes(window: *Window) {
   value: u64 = 0
   if window.wake_active && event_read(window.wake_descriptor, &value, 8) == 8 {
-    ordered_push(window, ordered.Event{ kind: ordered.Kind.Wake })
+    ordered_push(window, ordered.Event{ kind: .Wake })
   }
 }
 
@@ -144,7 +144,7 @@ fn ordered_clipboard(window: *Window, text: []const u8) {
       }
       return
     }
-    value := ordered.Event{ kind: ordered.Kind.Clipboard, text_length: #cast(u32, count),
+    value := ordered.Event{ kind: .Clipboard, text_length: #cast(u32, count),
       x: #cast(i32, at), width: #cast(i32, text.len) }
     if at + count == text.len {
       value.button = 1

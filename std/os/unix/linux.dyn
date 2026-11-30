@@ -13,27 +13,27 @@ fn native_err(code: isize) io.IoErr {
 
 // fork, as clone with only SIGCHLD: the one spelling every architecture has.
 fn native_fork() isize {
-  return #syscall(sys.Clone, 17, 0, 0, 0, 0)
+  return sys.syscall5(sys.Clone, 17, 0, 0, 0, 0)
 }
 
 // A close-on-exec pipe with both ends at 3 or above, even when the parent
 // closed its standard streams.
 fn native_report_pipe(channel: *[2]isize) isize {
   descriptors: [2]i32
-  value := #syscall(sys.Pipe2, &descriptors[0], CloseOnExec)
+  value := sys.syscall2(sys.Pipe2, &descriptors[0], CloseOnExec)
   if value < 0 { return value }
-  reader := #syscall(sys.Fcntl, descriptors[0], DuplicateCloseOnExec, 3)
-  writer := #syscall(sys.Fcntl, descriptors[1], DuplicateCloseOnExec, 3)
-  _ = #syscall(sys.Close, descriptors[0])
-  _ = #syscall(sys.Close, descriptors[1])
+  reader := sys.syscall3(sys.Fcntl, descriptors[0], DuplicateCloseOnExec, 3)
+  writer := sys.syscall3(sys.Fcntl, descriptors[1], DuplicateCloseOnExec, 3)
+  _ = sys.syscall1(sys.Close, descriptors[0])
+  _ = sys.syscall1(sys.Close, descriptors[1])
   if reader < 0 || writer < 0 {
     failure := reader
     if reader >= 0 {
-      _ = #syscall(sys.Close, reader)
+      _ = sys.syscall1(sys.Close, reader)
       failure = writer
     }
     if writer >= 0 {
-      _ = #syscall(sys.Close, writer)
+      _ = sys.syscall1(sys.Close, writer)
     }
     return failure
   }
@@ -43,31 +43,31 @@ fn native_report_pipe(channel: *[2]isize) isize {
 }
 
 fn native_duplicate_above(descriptor: isize, lowest: isize) isize {
-  return #syscall(sys.Fcntl, descriptor, DuplicateCloseOnExec, lowest)
+  return sys.syscall3(sys.Fcntl, descriptor, DuplicateCloseOnExec, lowest)
 }
 
 fn native_duplicate_to(descriptor: isize, target: isize) isize {
-  value := #syscall(sys.Dup2, descriptor, target, 0)
+  value := sys.syscall3(sys.Dup2, descriptor, target, 0)
   for value == -4 {
-    value = #syscall(sys.Dup2, descriptor, target, 0)
+    value = sys.syscall3(sys.Dup2, descriptor, target, 0)
   }
   return value
 }
 
 fn native_close(descriptor: isize) isize {
-  return #syscall(sys.Close, descriptor)
+  return sys.syscall1(sys.Close, descriptor)
 }
 
 fn native_read(descriptor: isize, destination: *u8, count: usize) isize {
-  return #syscall(sys.Read, descriptor, destination, count)
+  return sys.syscall3(sys.Read, descriptor, destination, count)
 }
 
 fn native_write(descriptor: isize, source: *const u8, count: usize) isize {
-  return #syscall(sys.Write, descriptor, source, count)
+  return sys.syscall3(sys.Write, descriptor, source, count)
 }
 
 fn native_kill(target: isize, signal: isize) isize {
-  return #syscall(sys.Kill, target, signal)
+  return sys.syscall2(sys.Kill, target, signal)
 }
 
 // The pid when the child ended, 0 when nonblocking finds it running.
@@ -76,27 +76,27 @@ fn native_wait(child: isize, status: *i32, nonblocking: bool) isize {
   if nonblocking {
     options = 1
   }
-  return #syscall(sys.Wait4, child, status, options, 0)
+  return sys.syscall4(sys.Wait4, child, status, options, 0)
 }
 
 fn native_execve(path: *const u8, argv: *CString, environment: *CString) isize {
-  return #syscall(sys.Execve, path, argv, environment)
+  return sys.syscall3(sys.Execve, path, argv, environment)
 }
 
 fn native_chdir(directory: *const u8) isize {
-  return #syscall(sys.Chdir, directory)
+  return sys.syscall1(sys.Chdir, directory)
 }
 
 fn native_setsid() isize {
-  return #syscall(sys.Setsid)
+  return sys.syscall0(sys.Setsid)
 }
 
 fn native_setpgid() isize {
-  return #syscall(sys.Setpgid, 0, 0)
+  return sys.syscall2(sys.Setpgid, 0, 0)
 }
 
 fn native_control_terminal(descriptor: isize) isize {
-  return #syscall(sys.Ioctl, descriptor, SetControllingTerminal, 0)
+  return sys.syscall3(sys.Ioctl, descriptor, SetControllingTerminal, 0)
 }
 
 // Clears the signal mask and, with dispositions, sets every catchable signal
@@ -104,18 +104,18 @@ fn native_control_terminal(descriptor: isize) isize {
 // and the mask would carry over.
 fn native_reset_signals(dispositions: bool) isize {
   empty: u64 = 0
-  value := #syscall(sys.RtSigprocmask, 2, &empty, 0, 8)
+  value := sys.syscall4(sys.RtSigprocmask, 2, &empty, 0, 8)
   if value < 0 || !dispositions { return value }
   action: [4]u64
   for number in 1..65 {
     if number != 9 && number != SignalStop {
-      _ = #syscall(sys.RtSigaction, number, &action[0], 0, 8)
+      _ = sys.syscall4(sys.RtSigaction, number, &action[0], 0, 8)
     }
   }
   return 0
 }
 
 fn native_exit(code: isize) {
-  _ = #syscall(sys.ExitGroup, code)
+  _ = sys.syscall1(sys.ExitGroup, code)
   #panic("exit returned")
 }

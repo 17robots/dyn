@@ -5,6 +5,7 @@
 use io "heap/io"
 use fs "std/fs"
 use os "std/os/macos"
+use "core/slice"
 extern fn native_pipe "pipe"(descriptors: *i32) i32
 // Darwin arm64 passes variadic arguments on the stack, not as fixed parameters.
 extern fn native_fcntl "fcntl"(descriptor: i32, command: i32, ...) i32
@@ -63,7 +64,7 @@ fn arguments_native(arena: *mem.Arena) [][]const u8!io.IoErr {
     source := vector[at]
     size := argument_length(source)
     destination := mem.push_bytes(arena, size)
-    _ = mem.copy(destination, #slice(source, size))
+    _ = slice.copy(destination, #slice(source, size))
     result[at] = destination
     at += 1
   }

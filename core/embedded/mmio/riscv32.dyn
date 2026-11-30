@@ -1,0 +1,47 @@
+#target(arch: riscv32)
+// fence i,ir after a device load and fence w,o before a device store, as
+// Linux readl/writel do on RISC-V.
+
+pub fn load_u8(address: usize) u8 {
+  value := #volatile_load(u8, address)
+  #asm("fence i, ir")
+  return value
+}
+
+pub fn load_u16(address: usize) u16 {
+  value := #volatile_load(u16, address)
+  #asm("fence i, ir")
+  return value
+}
+
+pub fn load_u32(address: usize) u32 {
+  value := #volatile_load(u32, address)
+  #asm("fence i, ir")
+  return value
+}
+
+pub fn load_u64(address: usize) u64 {
+  value := #volatile_load(u64, address)
+  #asm("fence i, ir")
+  return value
+}
+
+pub fn store_u8(address: usize, value: u8) {
+  #asm("fence w, o")
+  #volatile_store(u8, address, value)
+}
+
+pub fn store_u16(address: usize, value: u16) {
+  #asm("fence w, o")
+  #volatile_store(u16, address, value)
+}
+
+pub fn store_u32(address: usize, value: u32) {
+  #asm("fence w, o")
+  #volatile_store(u32, address, value)
+}
+
+pub fn store_u64(address: usize, value: u64) {
+  #asm("fence w, o")
+  #volatile_store(u64, address, value)
+}

@@ -21,8 +21,10 @@ pub struct Limiter {
 const SetSize: usize = 8
 
 // A limiter over storage (a multiple of 8 buckets; extra are unused):
-// burst requests at once, refilled at rate per period_milliseconds.
-pub fn limiter(storage: []Bucket, burst: u32, rate: u32, period_milliseconds: i64) Limiter {
+// burst requests at once, refilled at rate per period (nanoseconds, such as
+// time.Second).
+pub fn limiter(storage: []Bucket, burst: u32, rate: u32, period: i64) Limiter {
+  period_milliseconds := period / clock.Millisecond
   count := storage.len / SetSize * SetSize
   for i in 0..count {
     storage[i] = Bucket{}
@@ -34,11 +36,12 @@ pub fn limiter(storage: []Bucket, burst: u32, rate: u32, period_milliseconds: i6
 // Spends one token for key: true when allowed. A limiter without buckets or
 // with a zero period allows everything.
 pub fn allow(limiter: *Limiter, key: u64) bool {
-  return allow_at(limiter, key, clock.monotonic_milliseconds())
+  return allow_at(limiter, key, clock.monotonic())
 }
 
-// allow with an explicit monotonic time in milliseconds, for tests.
-pub fn allow_at(limiter: *Limiter, key: u64, now: i64) bool {
+// allow with an explicit monotonic time in nanoseconds, for tests.
+pub fn allow_at(limiter: *Limiter, key: u64, at: i64) bool {
+  now := at / clock.Millisecond
   if limiter.buckets.len == 0 || limiter.period_milliseconds <= 0 { return true }
   mixed := #wrapping(key * 0x9e3779b97f4a7c15)
   set := #cast(usize, (mixed >> 32) % (limiter.buckets.len / SetSize)) * SetSize

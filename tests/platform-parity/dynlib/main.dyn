@@ -11,7 +11,7 @@ fn open_fails(path: []const u8) bool {
   return false
 }
 
-pub fn main() {
+fn main() {
   check(open_fails("missing-library-xyz"))
   library := dl.open(library_path, dl.Now) catch { #panic("open") }
   found := dl.symbol(library, symbol_name) catch { #panic("symbol") }
@@ -19,6 +19,6 @@ pub fn main() {
   absent := dl.symbol(library, "no_such_symbol_xyz") catch nil
   check(absent == nil)
   handle := library
-  dl.close(&handle) catch { #panic("close") }
+  dl.close(&handle)
   check(handle == nil)
 }

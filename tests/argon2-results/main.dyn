@@ -11,7 +11,7 @@ use "core/parse"
 use "std/process"
 
 fn number(text: []const u8) u32 {
-  return #cast(u32, parse.u64_decimal(text) catch 0)
+  return #cast(u32, parse.value<u64>(text) catch 0)
 }
 
 fn main() {
@@ -36,7 +36,8 @@ fn main() {
   }
   if bytes.equal(arguments[1], "blake2b") {
     digest: [64]u8
-    state := blake2b.init(number(arguments[2]), arguments[3])
+    state: blake2b.State
+    blake2b.init(&state, number(arguments[2]), arguments[3])
     text := arguments[4]
     // Fed in uneven pieces to cross block boundaries.
     at: usize = 0

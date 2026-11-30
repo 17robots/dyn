@@ -167,13 +167,13 @@ for target, bits, machine, low, high, variable, program, board in TARGETS:
         (work / 'syscall/main.dyn').write_text('fn main() {\n  _ = #syscall(1, 0)\n}\n')
         rejected = subprocess.run([DYN, 'check', str(work / 'syscall'), '--target', target],
                                   capture_output=True, text=True, timeout=60)
-        assert rejected.returncode != 0 and '#syscall requires an operating system' in rejected.stderr, rejected
+        assert rejected.returncode != 0 and '#syscall was removed' in rejected.stderr, rejected
         (work / 'files').mkdir()
         (work / 'files/main.dyn').write_text('use "std/fs"\n\nfn main() {\n}\n')
         missing = subprocess.run([DYN, 'check', str(work / 'files'), '--target', target],
                                  capture_output=True, text=True, timeout=60)
         assert missing.returncode != 0, missing
-        assert missing.stderr.count(f"module 'std/fs' has no source file for target {target}") == 1, missing.stderr
+        assert missing.stderr.count(f'std/fs is for x86_64-linux, aarch64-linux, riscv64-linux, x86_64-macos, aarch64-macos, aarch64-windows, x86_64-windows; this build targets {target}') == 1, missing.stderr
         if not qemu:
             print(f'PASS {target} images (SKIP running: {program} not found)')
             continue
@@ -187,11 +187,12 @@ for target, bits, machine, low, high, variable, program, board in TARGETS:
                 assert output == expected, (target, output)
             else:
                 assert ran.returncode == 101, (target, ran.returncode, output)
-                assert output.startswith('before\ncleanup ran\nruntime check failed (index.ok) in pick'), output
+                # A failed check runs no defers (rules.md, rule 22).
+                assert output.startswith('before\nruntime check failed (index.ok) in pick'), output
                 # Debug builds name the statement and report the index and the length.
                 assert release or 'main.dyn:4: index 5, length 3\n' in output, (target, output)
                 assert ('stack trace:' in output) != release, output
         ran_targets.append(target)
 if ran_targets:
     print(f'PASS {", ".join(ran_targets)} on QEMU: console output, arenas, 64-bit arithmetic, '
-          'panic cleanup and exit status (debug/release)')
+          'panics without defers, exit status (debug/release)')

@@ -1,0 +1,27 @@
+use "heap/io"
+use "core/sync/atomic"
+
+// test_counter and test_ticks live in trap.S, whose machine timer handler
+// adds 0x1_0000_0001 to the counter (both words, with a carry) every few
+// hundred instructions while main adds 1 through the runtime's routine.
+extern counter "test_counter": atomic.AtomicU64
+extern ticks "test_ticks": u32
+extern fn start_timer "test_start_timer"()
+extern fn stop_timer "test_stop_timer"()
+
+const Rounds: u64 = 100000
+const Start: u64 = 0xfffff000
+
+fn main() {
+  atomic.store_u64(&counter, Start, atomic.SeqCst)
+  start_timer()
+  round: u64 = 0
+  for round < Rounds {
+    _ = atomic.fetch_add_u64(&counter, 1, atomic.Relaxed)
+    round += 1
+  }
+  stop_timer()
+  interrupts := #cast(u64, ticks)
+  expected := Start + Rounds + interrupts * 0x100000001
+  io.println("ticks {} exact {}", interrupts > 100, atomic.load_u64(&counter, atomic.SeqCst) == expected)
+}

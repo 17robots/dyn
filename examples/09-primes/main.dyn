@@ -14,8 +14,8 @@ use "core/math"
 use "heap/mem"
 use "core/parse"
 use "std/process"
-use "std/sync"
 use "std/thread"
+use "core/sync/atomic"
 
 const MaxWorkers: usize = 64
 const BlockSize: u64 = 10000
@@ -23,7 +23,7 @@ const BlockSize: u64 = 10000
 // What every worker shares. Atomic operations make each fetch_add one
 // indivisible step, so no two workers ever get the same block.
 struct Shared {
-  next_block: sync.AtomicU64,
+  next_block: atomic.AtomicU64,
   limit: u64,
 }
 
@@ -52,7 +52,7 @@ fn is_prime(n: u64) bool {
 fn work(w: *Worker) isize {
   limit := w.shared.limit
   for {
-    block := sync.fetch_add_u64(&w.shared.next_block, 1)
+    block := atomic.fetch_add_u64(&w.shared.next_block, 1, atomic.Relaxed)
     start := block * BlockSize
     if start >= limit { break }
     end := math.min(start + BlockSize, limit)
@@ -69,7 +69,7 @@ fn work(w: *Worker) isize {
 
 fn argument(args: [][]const u8, index: usize, fallback: u64) u64 {
   if index >= args.len { return fallback }
-  value := parse.u64_decimal(args[index]) catch {
+  value := parse.value<u64>(args[index]) catch {
     io.eprintln("primes: {} is not a number", args[index])
     return fallback
   }

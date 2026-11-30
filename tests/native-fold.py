@@ -31,7 +31,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-native-fold-') as temporary:
         # conditional branches and 11 multiplies; now the window's constant
         # indexes need no checks and the multiply-add one multiply.
         start = text.index('"main":')
-        ops = [m.group(1) for m in re.finditer(r'// \+0x[0-9a-f]+: (\w+)', text[start:text.find('\n"', start + 1)])]
+        # Instructions print as themselves, or as a comment over .byte lines.
+        ops = [m.group(1) for m in re.finditer(r'(?m)^(?:  // \+0x[0-9a-f]+: |  (?![./]))(\w+)', text[start:text.find('\n"', start + 1)])]
         branches = sum(op.startswith('j') and op != 'jmp' for op in ops)
         # Zeroing a local over 256 bytes is a store loop (dec r10d; jne):
         # a back-edge, not a check.

@@ -1,0 +1,180 @@
+#target(arch: thumbv7em)
+// ARMv7-M: ldrex/strex loops for read-modify-writes, with dmb sy before
+// a releasing operation and after an acquiring one (and on both sides of
+// a SeqCst load or store). A case on the ordering folds once a release
+// build inlines the call.
+//
+// ARMv7-M has no 64-bit exclusive access: a 64-bit cell masks interrupts
+// (PRIMASK) around a two-word access, which is atomic on a single core.
+
+fn before(order: Ordering) {
+  case order.kind {
+    0, 1 => {}
+    _ => { #asm("dmb sy") }
+  }
+}
+
+fn after(order: Ordering) {
+  case order.kind {
+    0, 2 => {}
+    _ => { #asm("dmb sy") }
+  }
+}
+
+pub fn load_u32(cell: *const AtomicU32, order: Ordering) u32 {
+  value: u32 = 0
+  // Release and AcqRel do not apply to a load: they mean SeqCst.
+  case order.kind {
+    0, 1 => {}
+    _ => { #asm("dmb sy") }
+  }
+  #asm("ldr {}, [{}]", value, cell)
+  case order.kind {
+    0 => {}
+    _ => { #asm("dmb sy") }
+  }
+  return value
+}
+
+pub fn store_u32(cell: *AtomicU32, desired: u32, order: Ordering) {
+  // Acquire and AcqRel do not apply to a store: they mean SeqCst.
+  case order.kind {
+    0 => {}
+    _ => { #asm("dmb sy") }
+  }
+  #asm("str {}, [{}]", desired, cell)
+  case order.kind {
+    0, 2 => {}
+    _ => { #asm("dmb sy") }
+  }
+}
+
+pub fn exchange_u32(cell: *AtomicU32, desired: u32, order: Ordering) u32 {
+  old: u32 = 0
+  status: u32 = 0
+  before(order)
+  #asm({
+    "1: ldrex {}, [{}]"
+    "strex {}, {}, [{}]"
+    "cmp {}, #0"
+    "bne 1b"
+  }, old, cell, status, desired, cell, status)
+  after(order)
+  return old
+}
+
+pub fn compare_exchange_u32(cell: *AtomicU32, expected: u32, desired: u32, order: Ordering) bool {
+  old: u32 = 0
+  status: u32 = 0
+  before(order)
+  #asm({
+    "1: ldrex {}, [{}]"
+    "cmp {}, {}"
+    "bne 2f"
+    "strex {}, {}, [{}]"
+    "cmp {}, #0"
+    "bne 1b"
+    "2: clrex"
+  }, old, cell, old, expected, status, desired, cell, status)
+  after(order)
+  return old == expected
+}
+
+pub fn fetch_add_u32(cell: *AtomicU32, amount: u32, order: Ordering) u32 {
+  old: u32 = 0
+  sum: u32 = 0
+  status: u32 = 0
+  before(order)
+  #asm({
+    "1: ldrex {}, [{}]"
+    "add {}, {}, {}"
+    "strex {}, {}, [{}]"
+    "cmp {}, #0"
+    "bne 1b"
+  }, old, cell, sum, old, amount, status, sum, cell, status)
+  after(order)
+  return old
+}
+
+// The 64-bit operations are functions of their own, called like the
+// routines they replace: a 64-bit cell's address in r0, a value in r2:r3
+// (compare-exchange: expected r2:r3, desired on the stack), the result in
+// r0 or r0:r1. r12 holds PRIMASK as found on entry.
+
+pub fn load_u64(cell: *const AtomicU64, order: Ordering) u64 {
+  #asm({
+    "mrs r12, primask"
+    "cpsid i"
+    "ldr r1, [r0, #4]"
+    "ldr r0, [r0]"
+    "msr primask, r12"
+    "bx lr"
+  })
+}
+
+pub fn store_u64(cell: *AtomicU64, desired: u64, order: Ordering) {
+  #asm({
+    "mrs r12, primask"
+    "cpsid i"
+    "str r2, [r0]"
+    "str r3, [r0, #4]"
+    "msr primask, r12"
+    "bx lr"
+  })
+}
+
+pub fn exchange_u64(cell: *AtomicU64, desired: u64, order: Ordering) u64 {
+  #asm({
+    "mrs r12, primask"
+    "cpsid i"
+    "mov r1, r0"
+    "ldr r0, [r1]"
+    "str r2, [r1]"
+    "ldr r2, [r1, #4]"
+    "str r3, [r1, #4]"
+    "mov r1, r2"
+    "msr primask, r12"
+    "bx lr"
+  })
+}
+
+pub fn fetch_add_u64(cell: *AtomicU64, amount: u64, order: Ordering) u64 {
+  #asm({
+    "push {r4, r5, r6, lr}"
+    "mrs r12, primask"
+    "cpsid i"
+    "ldr r4, [r0]"
+    "ldr r5, [r0, #4]"
+    "adds r6, r4, r2"
+    "str r6, [r0]"
+    "adc r6, r5, r3"
+    "str r6, [r0, #4]"
+    "msr primask, r12"
+    "mov r0, r4"
+    "mov r1, r5"
+    "pop {r4, r5, r6, pc}"
+  })
+}
+
+pub fn compare_exchange_u64(cell: *AtomicU64, expected: u64, desired: u64, order: Ordering) bool {
+  #asm({
+    "push {r4, r5, r6, lr}"
+    "mrs r12, primask"
+    "cpsid i"
+    "ldr r4, [r0]"
+    "ldr r5, [r0, #4]"
+    "cmp r4, r2"
+    "bne 1f"
+    "cmp r5, r3"
+    "bne 1f"
+    "ldr r6, [sp, #16]"
+    "str r6, [r0]"
+    "ldr r6, [sp, #20]"
+    "str r6, [r0, #4]"
+    "mov r0, #1"
+    "b 2f"
+    "1: mov r0, #0"
+    "2: msr primask, r12"
+    "pop {r4, r5, r6, pc}"
+  })
+}

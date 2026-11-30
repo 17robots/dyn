@@ -24,12 +24,30 @@ fn check(ok: bool, message: []const u8) {
   }
 }
 struct Parsed { root: *const json.Value, failed: bool }
+fn too_large_at<T>(input: []const u8) usize {
+  _ = numbers.value<T>(input) catch err {
+    case err {
+      .TooLarge(at) => { return at }
+      _ => { return 999 }
+    }
+  }
+  return 999
+}
+fn invalid_at<T>(input: []const u8) usize {
+  _ = numbers.value<T>(input) catch err {
+    case err {
+      .Invalid(at) => { return at }
+      _ => { return 999 }
+    }
+  }
+  return 999
+}
 fn date_fails(input: []const u8) bool {
   _ = time.parse_iso8601(input) catch { return true }
   return false
 }
 fn parse(arena: *mem.Arena, source: []const u8) Parsed {
-  root := json.parse(arena, source) catch { return Parsed{ root: &json.nil_value, failed: true } }
+  root := json.parse(arena, source) catch { return Parsed{ root: &json.Nil, failed: true } }
   return Parsed{ root: root }
 }
 // The failure of a read that must fail: 1 NotFound, 2 InvalidInput, 3 other.
@@ -64,16 +82,17 @@ fn i32_of(object: *const json.Value, key: []const u8) i32 {
 }
 fn main() {
   arena := mem.arena_alloc(0)
-  check(numbers.parse<u16>("8080") == 8080, "u16")
-  check(numbers.parse<u8>("256") == 0 && !numbers.valid<u8>("256"), "u8 overflow")
-  check(numbers.parse<i8>("-128") == -128 && numbers.parse<i8>("-129") == 0, "i8 range")
-  check(numbers.parse<i64>("-9223372036854775808") == -9223372036854775807 - 1, "i64 minimum")
-  check(numbers.parse<u64>("+7") == 7 && numbers.parse<u64>("-7") == 0, "signs")
-  check(numbers.parse<f64>("1.5e2") == 150.0 && numbers.parse<f32>("0.5") == 0.5, "floats")
-  check(numbers.parse<bool>("true") && !numbers.parse<bool>("nope") && !numbers.valid<bool>("nope"), "bool")
-  check(numbers.parse<u32>("80o") == 0 && !numbers.valid<u32>("80o") && numbers.valid<u32>("80"), "garbage")
-  check(numbers.parse_base<u32>("ff", 16) == 255 && numbers.parse_base<u8>("777", 8) == 0, "bases")
-  check(numbers.parse<isize>("-5") == -5 && numbers.parse<usize>("5") == 5, "pointer-sized")
+  check((numbers.value<u16>("8080") catch 0) == 8080, "u16")
+  check(too_large_at<u8>("256") == 0, "u8 overflow")
+  check((numbers.value<i8>("-128") catch 0) == -128 && too_large_at<i8>("-129") == 1, "i8 range")
+  check((numbers.value<i64>("-9223372036854775808") catch 0) == -9223372036854775807 - 1, "i64 minimum")
+  check((numbers.value<u64>("+7") catch 0) == 7 && too_large_at<u64>("-7") == 1, "signs")
+  check((numbers.value<f64>("1.5e2") catch 0.0) == 150.0 && (numbers.value<f32>("0.5") catch 0.0) == 0.5, "floats")
+  check((numbers.value<bool>("true") catch false) && invalid_at<bool>("nope") == 0, "bool")
+  check(invalid_at<u32>("80o") == 2 && (numbers.value<u32>("80") catch 0) == 80, "garbage")
+  check((numbers.value_base<u32>("ff", 16) catch 0) == 255 && too_large_at<u8>("777") == 0, "bases")
+  check(too_large_at<u64>("18446744073709551616") == 19, "u64 overflow offset")
+  check((numbers.value<isize>("-5") catch 0) == -5 && (numbers.value<usize>("5") catch 0) == 5, "pointer-sized")
   name := "config.json"
   dot := bytes.find(name, ".")
   check(dot == 6 && bytes.equal(name[..dot], "config"), "find")
@@ -84,7 +103,7 @@ fn main() {
   parts := bytes.splitter("a,,b", ",")
   count: usize = 0
   for {
-    _ = bytes.split_next(&parts)
+    _ = bytes.next_split(&parts)
     if parts.ended {
       break
     }
@@ -106,14 +125,14 @@ fn main() {
   alive := json.get<bool>(doc.root, "alive") catch { #panic("json bool") }
   check(bytes.equal(name_text, "boss") && alive, "json text")
   tags := json.get<*const json.Value>(doc.root, "tags") catch { #panic("json tags") }
-  tag := json.as<u8>(json.array_get(tags, 1)) catch { #panic("json as") }
-  check(json.array_length(tags) == 2 && tag == 2, "json nested")
+  tag := json.as<u8>(json.at(tags, 1)) catch { #panic("json as") }
+  check(json.count(tags) == 2 && tag == 2, "json nested")
   check(get_i32_err(doc.root, "nope") == 1, "json missing member")
   check(get_text_err(doc.root, "hp") == 2, "json wrong kind")
   check(get_i32_err(doc.root, "x") == 2, "json not whole")
   // object_get chains through misses without failing.
   nothing := json.object_get(json.object_get(doc.root, "a"), "b")
-  check(nothing == &json.nil_value && json.is_missing(nothing) && get_i32_err(nothing, "b") == 1, "json chained miss")
+  check(nothing == &json.Nil && json.is_missing(nothing) && get_i32_err(nothing, "b") == 1, "json chained miss")
   broken := parse(arena, "{\"x\": ")
   check(broken.failed && get_i32_err(broken.root, "x") == 1, "json failed root")
   port := ini.find("[server]\nport = 80\n", "server", "port") catch { #panic("ini find") }
@@ -146,8 +165,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-typed-reads-') as temporary:
     source.write_text(UNSIGNED)
     result = subprocess.run([DYN, 'check', str(project), '--no-cache'], capture_output=True, text=True, timeout=30)
     assert result.returncode == 1 and 'an unsigned value is never negative' in result.stderr, result.stderr
-    source.write_text('use numbers "core/parse"\nstruct P { x: i32 }\nfn main() {\n  _ = numbers.parse<P>("1")\n}\n')
+    source.write_text('use numbers "core/parse"\nstruct P { x: i32 }\nfn main() {\n  _ = numbers.value<P>("1") catch { return }\n}\n')
     subprocess.run([DYN, 'build', str(project), '--no-cache', '--quiet', '--output', str(output)], check=True, timeout=90)
     result = subprocess.run([str(output)], capture_output=True, text=True, timeout=10)
     assert result.returncode != 0 and 'parse: unsupported type' in result.stderr, result.stderr
-print('PASS typed reads: parse.parse/valid, json.get, length on a miss, result-returning scanners and decoders (debug/release)')
+print('PASS typed reads: parse.value, json.get, length on a miss, result-returning scanners and decoders (debug/release)')

@@ -5,6 +5,7 @@ use utf8 "core/unicode/utf8"
 use unicode "heap/unicode"
 use hb "vendor/harfbuzz"
 use bidi "vendor/fribidi"
+use "core/slice"
 
 // HarfBuzz fonts use 26.6 pixel positions. data identifies the caller's raster
 // owner; select receives a complete extended grapheme, never a partial mark.
@@ -69,7 +70,7 @@ fn shape(arena: *mem.Arena, api: *const hb.Api, text: []const u8, clusters: []Cl
   soft := show_soft && context_text.len >= 2 && context_text[context_text.len - 2] == 194 && context_text[context_text.len - 1] == 173
   if soft {
     visible := mem.push_bytes(arena, context_text.len - 1)
-    _ = mem.copy(visible[..visible.len - 1], context_text[..context_text.len - 2])
+    _ = slice.copy(visible[..visible.len - 1], context_text[..context_text.len - 2])
     visible[visible.len - 1] = 45
     context_text = visible
   }
@@ -109,7 +110,7 @@ fn shape(arena: *mem.Arena, api: *const hb.Api, text: []const u8, clusters: []Cl
       shaped := hb.shape_run(arena, api, run.face.font, context_text, hb.Options{direction: direction, script: run.script, cluster_level: hb.MonotoneGraphemes, flags: flags, item_offset: #cast(u32, item_offset), has_item_length: true, item_length: #cast(i32, item_length)}, features[..]) catch err { return Span{ kind: problem_of(err) } }
       run.glyphs = shaped
       for g in shaped {
-        if g.cluster < item_offset { return Span{ kind: Problem.InvalidInput } }
+        if g.cluster < item_offset { return Span{ kind: .InvalidInput } }
       }
       for g in 0..shaped.len {
         shaped[g].cluster -= #cast(u32, item_offset)
@@ -120,7 +121,7 @@ fn shape(arena: *mem.Arena, api: *const hb.Api, text: []const u8, clusters: []Cl
       for i < run.glyphs.len {
         source := run.start + run.glyphs[i].cluster
         if source < run.start || source >= run.end || !utf8.decode(text, source).valid {
-          return Span{ kind: Problem.InvalidInput }
+          return Span{ kind: .InvalidInput }
         }
         next := i + 1
         advance: f64 = 0.0
@@ -137,7 +138,7 @@ fn shape(arena: *mem.Arena, api: *const hb.Api, text: []const u8, clusters: []Cl
           end = run.start + run.glyphs[next].cluster
         }
         if end <= source || end > run.end || advance < 0.0 || !finite(advance) || unit_count >= units.len {
-          return Span{ kind: Problem.InvalidInput }
+          return Span{ kind: .InvalidInput }
         }
         c := cluster_index(clusters, source)
         if c == clusters.len || clusters[c].start > source {
@@ -190,7 +191,7 @@ fn shape(arena: *mem.Arena, api: *const hb.Api, text: []const u8, clusters: []Cl
   return Span{ runs: runs[..used], units: units[..unit_count] }
 }
 fn advance(unit: Unit, x, tab: f64) f64 {
-  if unit.tab { return (math.floor64(x / tab) + 1.0) * tab - x }
+  if unit.tab { return (math.floor(x / tab) + 1.0) * tab - x }
   return unit.advance
 }
 fn cluster_index(clusters: []Cluster, offset: usize) usize {
@@ -220,7 +221,7 @@ fn emit(output: *Output, api: *const hb.Api, bidi_api: *const bidi.Api, text: []
   last_scalar := scalar_index(paragraph, end)
   reordered := bidi.reorder(work, bidi_api, paragraph, first_scalar, last_scalar) catch err { return problem_of(err) }
   span := shape(work, api, text, clusters, first, last, reordered.levels, first_scalar, end < text.len)
-  if span.kind != Problem.None { return span.kind }
+  if span.kind != .None { return span.kind }
   order := mem.push_array<usize>(work, span.runs.len)
   seen := mem.push_array<u8>(work, span.runs.len)
   count: usize = 0
@@ -244,7 +245,7 @@ fn emit(output: *Output, api: *const hb.Api, bidi_api: *const bidi.Api, text: []
   for ordered in order[..count] {
     run := span.runs[ordered]
     if run.tab {
-      width := (math.floor64(x / tab) + 1.0) * tab - x
+      width := (math.floor(x / tab) + 1.0) * tab - x
       append(output, Glyph{font: run.face.data, start: base + run.start, end: base + run.end, x: x, y: y, advance: width, rtl: (run.level & 1) != 0, hidden: true})
       x += width
       continue
@@ -289,7 +290,7 @@ fn emit(output: *Output, api: *const hb.Api, bidi_api: *const bidi.Api, text: []
     }
   }
   line_append(output, Line{start: base + start, end: base + end, glyph_start: glyph_start, glyph_count: output.glyph_count - glyph_start, width: x, y: y, rtl: paragraph.base == bidi.RightToLeft})
-  return Problem.None
+  return .None
 }
 fn paragraph(output: *Output, api: *const hb.Api, bidi_api: *const bidi.Api, text: []const u8, base: usize, font: Font, options: Options) Problem {
   work := mem.arena_alloc(0)
@@ -303,10 +304,10 @@ fn paragraph(output: *Output, api: *const hb.Api, bidi_api: *const bidi.Api, tex
   unicode_api := api.unicode_get_default()
   for iterator.offset < text.len {
     start := iterator.offset
-    grapheme := unicode.next_grapheme(&iterator) catch { return Problem.InvalidInput }
-    if iterator.ended { return Problem.InvalidInput }
+    grapheme := unicode.next_grapheme(&iterator) catch { return .InvalidInput }
+    if iterator.ended { return .InvalidInput }
     face := font.select(font.data, grapheme)
-    if face.font == nil { return Problem.NotFound }
+    if face.font == nil { return .NotFound }
     script: u32 = 0
     at := start
     for at < iterator.offset {
@@ -346,12 +347,12 @@ fn paragraph(output: *Output, api: *const hb.Api, bidi_api: *const bidi.Api, tex
   if options.no_wrap || options.width == 0 || text.len == 0 {
     return emit(output, api, bidi_api, text, &resolved, clusters, 0, text.len, base, font, tab)
   }
-  breaks := unicode.line_breaks(work, text) catch { return Problem.InvalidInput }
+  breaks := unicode.line_breaks(work, text) catch { return .InvalidInput }
   spans := mem.arena_alloc(0)
   defer mem.arena_release(spans)
   adjusted: [0]i8
   measured := shape(spans, api, text, clusters, 0, used, adjusted[..], 0, false)
-  if measured.kind != Problem.None { return measured.kind }
+  if measured.kind != .None { return measured.kind }
   breaks_index: usize = 0
   for u in 0..measured.units.len {
     for breaks_index < breaks.len && breaks[breaks_index].offset < measured.units[u].end {
@@ -392,7 +393,7 @@ fn paragraph(output: *Output, api: *const hb.Api, bidi_api: *const bidi.Api, tex
       mem.arena_reset(candidate)
       temporary := Output{arena: candidate, line_count: output.line_count}
       kind := emit(&temporary, api, bidi_api, text, &resolved, clusters, measured.units[u].start, measured.units[end - 1].end, base, font, tab)
-      if kind != Problem.None {
+      if kind != .None {
         mem.arena_release(candidate)
         return kind
       }
@@ -414,7 +415,7 @@ fn paragraph(output: *Output, api: *const hb.Api, bidi_api: *const bidi.Api, tex
     mem.arena_release(candidate)
     u = end
   }
-  return Problem.None
+  return .None
 }
 fn separator(cp: u32) bool {
   return cp == 10 || cp == 13 || cp == 11 || cp == 12 || cp == 28 || cp == 29 || cp == 30 || cp == 133 || cp == 8232 || cp == 8233
@@ -454,7 +455,7 @@ pub fn build(arena: *mem.Arena, source: []const u8, font: Font, api: *const hb.A
     decoded := utf8.decode(source, at)
     if separator(decoded.codepoint) {
       kind := paragraph(&output, api, bidi_api, source[begin..at], begin, font, options)
-      if kind != Problem.None { fail problem_err(kind) }
+      if kind != .None { fail problem_err(kind) }
       at += decoded.width
       if decoded.codepoint == 13 && at < source.len && source[at] == 10 {
         at += 1
@@ -465,9 +466,9 @@ pub fn build(arena: *mem.Arena, source: []const u8, font: Font, api: *const hb.A
     }
   }
   kind := paragraph(&output, api, bidi_api, source[begin..], begin, font, options)
-  if kind != Problem.None { fail problem_err(kind) }
+  if kind != .None { fail problem_err(kind) }
   text := mem.push_bytes(arena, source.len)
-  _ = mem.copy(text, source)
+  _ = slice.copy(text, source)
   glyphs := mem.push_array<Glyph>(arena, output.glyph_count)
   lines := mem.push_array<Line>(arena, output.line_count)
   node := output.first
@@ -562,7 +563,7 @@ pub fn at_point(layout: *const Layout, x, y: f64) Hit!io.IoErr {
   if layout == nil || layout.lines.len == 0 || !finite(x) || !finite(y) { fail .InvalidInput }
   line_index: usize = 0
   if y > 0.0 {
-    line_index = #cast(usize, math.floor64(y / layout.line_height))
+    line_index = #cast(usize, math.floor(y / layout.line_height))
   }
   if line_index >= layout.lines.len { return cluster_in(layout, layout.text.len) }
   line := layout.lines[line_index]
@@ -708,27 +709,27 @@ pub fn selection(arena: *mem.Arena, layout: *const Layout, start, end: usize) []
 // What stopped a step, inside this module; None when nothing did.
 enum Problem { None, InvalidInput, NotFound, Capacity, Unsupported, System, PermissionDenied, Interrupted, AlreadyExists, WouldBlock }
 fn problem_err(problem: Problem) io.IoErr {
-  if problem == Problem.NotFound { return io.IoErr.NotFound }
-  if problem == Problem.Capacity { return io.IoErr.Capacity }
-  if problem == Problem.Unsupported { return io.IoErr.Unsupported }
-  if problem == Problem.System { return io.IoErr.System(0) }
-  if problem == Problem.PermissionDenied { return io.IoErr.PermissionDenied }
-  if problem == Problem.Interrupted { return io.IoErr.Interrupted }
-  if problem == Problem.AlreadyExists { return io.IoErr.AlreadyExists }
-  if problem == Problem.WouldBlock { return io.IoErr.WouldBlock }
-  return io.IoErr.InvalidInput
+  if problem == .NotFound { return .NotFound }
+  if problem == .Capacity { return .Capacity }
+  if problem == .Unsupported { return .Unsupported }
+  if problem == .System { return .System(0) }
+  if problem == .PermissionDenied { return .PermissionDenied }
+  if problem == .Interrupted { return .Interrupted }
+  if problem == .AlreadyExists { return .AlreadyExists }
+  if problem == .WouldBlock { return .WouldBlock }
+  return .InvalidInput
 }
 fn problem_of(err: io.IoErr) Problem {
   case err {
-    .NotFound => { return Problem.NotFound }
-    .Capacity => { return Problem.Capacity }
-    .Unsupported => { return Problem.Unsupported }
-    .PermissionDenied => { return Problem.PermissionDenied }
-    .Interrupted => { return Problem.Interrupted }
-    .AlreadyExists => { return Problem.AlreadyExists }
-    .WouldBlock => { return Problem.WouldBlock }
-    .System(_) => { return Problem.System }
-    .Library(_) => { return Problem.System }
-    _ => { return Problem.InvalidInput }
+    .NotFound => { return .NotFound }
+    .Capacity => { return .Capacity }
+    .Unsupported => { return .Unsupported }
+    .PermissionDenied => { return .PermissionDenied }
+    .Interrupted => { return .Interrupted }
+    .AlreadyExists => { return .AlreadyExists }
+    .WouldBlock => { return .WouldBlock }
+    .System(_) => { return .System }
+    .Library(_) => { return .System }
+    _ => { return .InvalidInput }
   }
 }

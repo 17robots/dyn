@@ -17,14 +17,14 @@ pub const FixedWatchCapacity: usize = 0
 // stable owner and close it before its storage is released or reused.
 // ended is set by a next call that returns no event: none is pending now,
 // and a later call may return one.
-pub struct Watcher { descriptor: isize, active: bool, storage: []u8, used: usize, offset: usize, rescan_required: bool, failed: bool, error: io.IoErr, ended: bool }
+pub struct Watcher { descriptor: isize, active: bool, storage: []u8, used: usize, offset: usize, rescan_required: bool, failed: bool, failure: io.IoErr, ended: bool }
 
 // Watches are non-recursive. Register each directory explicitly. Names borrow
 // storage until next refill. An overflow invalidates all cached workspace state.
 // storage holds event records: at least 272 bytes.
 pub fn open(storage: []u8) Watcher!io.IoErr {
   if storage.len < 272 { fail io.linux_err(-28) }
-  descriptor := #syscall(sys.InotifyInit1, 526336)
+  descriptor := sys.syscall1(sys.InotifyInit1, 526336)
   if descriptor < 0 { fail io.linux_err(descriptor) }
   return Watcher{ descriptor: descriptor, active: true, storage: storage }
 }
@@ -33,18 +33,18 @@ pub fn add(state: *Watcher, path: []const u8, mask: u32) i32!io.IoErr {
   if path.len == 0 || !state.active { fail io.linux_err(-22) }
   storage: [4096 + mem.ArenaBufferOverhead]u8
   name := c.string_into(storage[..], path) catch { fail io.linux_err(-36) }
-  value := #syscall(sys.InotifyAddWatch, state.descriptor, name, mask)
+  value := sys.syscall3(sys.InotifyAddWatch, state.descriptor, name, mask)
   if value < 0 { fail io.linux_err(value) }
   return #cast(i32, value)
 }
 pub fn remove(state: *Watcher, watch: i32) !io.IoErr {
   if !state.active { fail io.linux_err(-9) }
-  value := #syscall(sys.InotifyRmWatch, state.descriptor, watch)
+  value := sys.syscall2(sys.InotifyRmWatch, state.descriptor, watch)
   if value < 0 { fail io.linux_err(value) }
 }
 pub fn close(state: *Watcher) {
   if !state.active { return }
-  _ = #syscall(sys.Close, state.descriptor)
+  _ = sys.syscall1(sys.Close, state.descriptor)
   state.descriptor = 0
   state.active = false
   state.used = 0
@@ -57,7 +57,7 @@ fn load(bytes: []const u8, at: usize) u32 {
 // Empty and rescan events remain protocol states.
 fn next_failed(state: *Watcher, error: io.IoErr) Event!io.IoErr {
   state.failed = true
-  state.error = error
+  state.failure = error
   state.ended = true
   fail error
 }
@@ -69,7 +69,7 @@ pub fn next(state: *Watcher) Event!io.IoErr {
   state.ended = false
   if state.failed {
     state.ended = true
-    fail state.error
+    fail state.failure
   }
   if state.used > state.storage.len || state.offset > state.used { return try next_failed(state, io.linux_err(-74)) }
   if state.offset == state.used {

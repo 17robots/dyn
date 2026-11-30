@@ -71,7 +71,8 @@ typedef struct {
   uint32_t local_id;
 } DynIrParam;
 typedef struct {
-  char *name, *link_name;
+  /* symbol: the object-file name, as for functions. */
+  char *name, *link_name, *symbol;
   DynSpan span;
   DynType type;
   DynExprId initializer;
@@ -124,15 +125,28 @@ typedef enum {
   DYN_MATH_INTRINSIC_TRUNC,
   DYN_MATH_INTRINSIC_ROUND,
   DYN_MATH_INTRINSIC_COPYSIGN,
-  DYN_MATH_INTRINSIC_FMA
+  DYN_MATH_INTRINSIC_FMA,
+  /* #volatile_load / #volatile_store: one access of the integer width, never
+     removed, merged, duplicated or moved across other volatile accesses and calls. */
+  DYN_MATH_INTRINSIC_VOLATILE_LOAD,
+  DYN_MATH_INTRINSIC_VOLATILE_STORE
 } DynMathIntrinsic;
 /* Private derived identity; never serialized in the public IR dump. */
 typedef struct {
-  /* debug_name is set for instances only: "min(u32)" for debuggers. */
-  char *name, *link_name, *debug_name;
+  /* symbol is the object-file name: link_name for an extern or export fn,
+     else the module path form, heap.io.println, with an instance's type
+     arguments appended, math.min.u32 (dyn_symbol_readable). */
+  char *name, *link_name, *symbol;
   DynType return_type;
   uint32_t param_start, param_count, body_start, body_count, local_start, local_count, variadic_local_id, source_line, source_offset;
   bool is_main, foreign, variadic, is_public, generic, instance;
+  /* export fn: defined under link_name with global binding; a reachability root. */
+  bool exported;
+  /* A --link object references its symbol: kept, global binding. */
+  bool linked;
+  /* The body is only #asm (see DynAstFn): emitted with no prologue, frame
+     or stack check; never inlined when asm_kept. */
+  bool asm_only, asm_ends, asm_kept;
   uint64_t module_owner;
   DynType variadic_type;
   DynMathIntrinsic math_intrinsic;

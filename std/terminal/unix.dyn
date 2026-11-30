@@ -7,20 +7,20 @@ extern fn swap_panic_hook "dyn_swap_panic_hook"(hook: fn(*const u8, u64)) fn(*co
 // The terminal settings of descriptor; fails when it is not a terminal.
 pub fn read_state(descriptor: isize) State!io.IoErr {
   result: State
-  code := #syscall(sys.Ioctl, descriptor, GetState, &result.bytes[0])
+  code := sys.syscall3(sys.Ioctl, descriptor, GetState, &result.bytes[0])
   if code < 0 { fail native_err(code) }
   return result
 }
 
 pub fn restore(descriptor: isize, saved: *const State) !io.IoErr {
   if saved == nil { fail .InvalidInput }
-  code := #syscall(sys.Ioctl, descriptor, SetState, &saved.bytes[0])
+  code := sys.syscall3(sys.Ioctl, descriptor, SetState, &saved.bytes[0])
   if code < 0 { fail native_err(code) }
 }
 
 pub fn size(descriptor: isize) Size!io.IoErr {
   bytes: [8]u8
-  code := #syscall(sys.Ioctl, descriptor, GetSize, &bytes[0])
+  code := sys.syscall3(sys.Ioctl, descriptor, GetSize, &bytes[0])
   if code < 0 { fail native_err(code) }
   rows := #cast(usize, bytes[0]) + #cast(usize, bytes[1]) * 256
   columns := #cast(usize, bytes[2]) + #cast(usize, bytes[3]) * 256
@@ -33,7 +33,7 @@ fn make_virtual(_descriptor: isize, _state: *State) bool {
 }
 
 fn write_some(descriptor: isize, bytes: []const u8) usize!io.IoErr {
-  count := #syscall(sys.Write, descriptor, &bytes[0], bytes.len)
+  count := sys.syscall3(sys.Write, descriptor, &bytes[0], bytes.len)
   if count < 0 { fail native_err(count) }
   return #cast(usize, count)
 }

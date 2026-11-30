@@ -13,7 +13,7 @@ class Contracts(unittest.TestCase):
     def test_public_entry_survives_dependency_interface_compilation(self):
         with tempfile.TemporaryDirectory(prefix='dyn-public-main-') as directory:
             root = Path(directory)
-            (root / 'main.dyn').write_text('use "heap/io"\npub fn main() { _ = io.Reader{} }\n')
+            (root / 'main.dyn').write_text('use "heap/io"\nfn main() { _ = io.Reader{} }\n')
             result = subprocess.run([DYN, 'build', directory, '--quiet', '--no-cache',
                                      '--output', str(root / 'program')], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -25,9 +25,9 @@ class Contracts(unittest.TestCase):
             (root / 'kinds').mkdir()
             (root / 'kinds/main.dyn').write_text('enum Internal { WantRead } pub type ErrorKind = Internal\n')
             (root / 'main.dyn').write_text(
-                'use reflection "core/reflect"\nuse tls "./kinds"\n'
+                'use tls "./kinds"\n'
                 'fn main() {\nkind := tls.ErrorKind.WantRead\n'
-                'if kind != tls.ErrorKind.WantRead || reflection.category(#typeof(u8)) != reflection.Kind.Integer '
+                'if kind != tls.ErrorKind.WantRead || #typeof(u8).kind != .Integer '
                 '{ #panic("alias and reflection") } }\n')
             for options in ([], ['--release']):
                 result = subprocess.run([DYN, 'build', directory, '--quiet', '--no-cache',
@@ -324,8 +324,8 @@ class Contracts(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='dyn-target-family-') as directory:
             root = Path(directory)
             (root / 'main.dyn').write_text('fn main() { if platform_name().len == 0 { #panic("family") } }\n')
-            (root / 'unix.dyn').write_text('#target(family: unix)\nfn platform_name() str { return "unix" }\n')
-            (root / 'windows.dyn').write_text('#target(family: windows)\nfn platform_name() str { return "windows" }\n')
+            (root / 'unix.dyn').write_text('#target(family: unix)\nfn platform_name() []const u8 { return "unix" }\n')
+            (root / 'windows.dyn').write_text('#target(family: windows)\nfn platform_name() []const u8 { return "windows" }\n')
             for target in ['x86_64-linux', 'x86_64-macos', 'aarch64-macos', 'x86_64-windows', 'aarch64-windows']:
                 with self.subTest(target=target):
                     result = subprocess.run([DYN, 'check', directory, '--quiet', '--target', target], capture_output=True, text=True)

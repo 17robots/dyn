@@ -40,7 +40,7 @@ pub fn record_error(operation: []const u8) !io.IoErr {
   _ = operation
   message := c.bytes_from_string(native_error(), recorded_error.len) catch ""
   recorded_length = slice.copy<u8>(recorded_error[..], message)
-  fail io.IoErr.Library(0)
+  fail .Library(0)
 }
 // Fails as record_error when the SDL call returned false.
 fn checked(operation: []const u8, ok: bool) !io.IoErr {

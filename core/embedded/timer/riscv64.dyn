@@ -1,0 +1,21 @@
+#target(arch: riscv64, kernel: none)
+use arch "core/arch/riscv64"
+use sbi "core/arch/riscv64/sbi"
+// A supervisor-mode kernel cannot reach the CLINT's mtime and mtimecmp
+// (MachineTimer): it reads the time CSR and asks the SBI firmware for the
+// next timer interrupt (sie.STIE enables it; scause is 5 | the interrupt
+// bit). Machine-mode code keeps using clint().
+
+// The time CSR: the platform's timer, 10 MHz on QEMU virt.
+pub fn supervisor_now() u64 {
+  return #cast(u64, arch.read_time())
+}
+
+// A timer interrupt at ticks (supervisor_now's clock); clears the pending one.
+pub fn supervisor_deadline(ticks: u64) !sbi.SbiErr {
+  sbi.set_timer(ticks) catch err { fail err }
+}
+
+pub fn supervisor_disarm() !sbi.SbiErr {
+  sbi.set_timer(0xffffffffffffffff) catch err { fail err }
+}

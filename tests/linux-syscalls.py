@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""#syscall maps every x86-64 Linux call to the aarch64 and riscv64 call of the
-same name, as tools/linux-syscalls.tsv (the kernel's tables) records, and a
-call a target lacks is an error that names its replacement. The std/os/linux/sys
-names run on each Linux target: natively on x86-64, under qemu-user elsewhere
-when it is installed."""
+"""std/os/linux/sys numbers each call as its architecture does: the generated
+numbers_<arch>.dyn files match tools/linux-syscalls.tsv (the kernel's
+tables), every constant has the reference number on x86_64, aarch64 and
+riscv64 (Dup2 and EpollWait are dup3 and epoll_pwait off x86_64), a call an
+architecture lacks is a compile error there, and sys.syscall0 to
+sys.syscall6 run the calls: natively on x86-64, under qemu-user elsewhere
+when it is installed. #syscall itself is gone and says what replaces it."""
 import os
 from pathlib import Path
 import platform
@@ -30,63 +32,61 @@ fn main() {
   third: [2]u8 = [99, 0]
   name: [4]u8 = [100, 121, 110, 0]
   data: [4]u8 = [1, 2, 3, 4]
-  file := #syscall(sys.Openat, -100, &first[0], 65, 384)
+  file := sys.syscall4(sys.Openat, -100, &first[0], 65, 384)
   require(file >= 0, "openat")
-  require(#syscall(sys.Fchmod, file, 420) == 0, "fchmod")
-  require(#syscall(sys.Write, file, &data[0], 4) == 4, "write")
-  require(#syscall(sys.Close, file) == 0, "close")
-  require(#syscall(sys.Renameat2, -100, &first[0], -100, &second[0], 0) == 0, "renameat2")
-  require(#syscall(sys.Fchmodat, -100, &second[0], 384, 0) == 0, "fchmodat")
-  require(#syscall(sys.Faccessat, -100, &second[0], 4) == 0, "faccessat")
-  source := #syscall(sys.Openat, -100, &second[0], 0, 0)
-  copy := #syscall(sys.Openat, -100, &third[0], 66, 384)
+  require(sys.syscall2(sys.Fchmod, file, 420) == 0, "fchmod")
+  require(sys.syscall3(sys.Write, file, &data[0], 4) == 4, "write")
+  require(sys.syscall1(sys.Close, file) == 0, "close")
+  require(sys.syscall5(sys.Renameat2, -100, &first[0], -100, &second[0], 0) == 0, "renameat2")
+  require(sys.syscall4(sys.Fchmodat, -100, &second[0], 384, 0) == 0, "fchmodat")
+  require(sys.syscall3(sys.Faccessat, -100, &second[0], 4) == 0, "faccessat")
+  source := sys.syscall4(sys.Openat, -100, &second[0], 0, 0)
+  copy := sys.syscall4(sys.Openat, -100, &third[0], 66, 384)
   require(source >= 0 && copy >= 0, "open copy ends")
-  require(#syscall(sys.CopyFileRange, source, 0, copy, 0, 4, 0) == 4, "copy_file_range")
+  require(sys.syscall6(sys.CopyFileRange, source, 0, copy, 0, 4, 0) == 4, "copy_file_range")
   data[3] = 0
-  require(#syscall(sys.Pread64, copy, &data[0], 4, 0) == 4 && data[3] == 4, "pread64")
-  require(#syscall(sys.Unlinkat, -100, &second[0], 0) == 0, "unlinkat")
-  require(#syscall(sys.Unlinkat, -100, &third[0], 0) == 0, "unlinkat")
-  memory := #syscall(sys.MemfdCreate, &name[0], 0)
+  require(sys.syscall4(sys.Pread64, copy, &data[0], 4, 0) == 4 && data[3] == 4, "pread64")
+  require(sys.syscall3(sys.Unlinkat, -100, &second[0], 0) == 0, "unlinkat")
+  require(sys.syscall3(sys.Unlinkat, -100, &third[0], 0) == 0, "unlinkat")
+  memory := sys.syscall2(sys.MemfdCreate, &name[0], 0)
   require(memory >= 0, "memfd_create")
-  require(#syscall(sys.Ftruncate, memory, 4096) == 0, "ftruncate")
-  require(#syscall(sys.Fdatasync, memory) == 0, "fdatasync")
-  _ = #syscall(sys.Close, memory)
-  pidfd := #syscall(sys.PidfdOpen, #syscall(sys.Getpid), 0)
+  require(sys.syscall2(sys.Ftruncate, memory, 4096) == 0, "ftruncate")
+  require(sys.syscall1(sys.Fdatasync, memory) == 0, "fdatasync")
+  _ = sys.syscall1(sys.Close, memory)
+  pidfd := sys.syscall2(sys.PidfdOpen, sys.syscall0(sys.Getpid), 0)
   // qemu-user and old kernels may lack pidfds; a number the kernel rejects is ENOSYS.
   if pidfd != -38 {
     require(pidfd >= 0, "pidfd_open")
-    require(#syscall(sys.PidfdSendSignal, pidfd, 0, 0, 0) == 0, "pidfd_send_signal")
-    _ = #syscall(sys.Close, pidfd)
+    require(sys.syscall4(sys.PidfdSendSignal, pidfd, 0, 0, 0) == 0, "pidfd_send_signal")
+    _ = sys.syscall1(sys.Close, pidfd)
   }
-  require(#syscall(sys.Dup2, source, copy) == copy, "dup2")
-  _ = #syscall(sys.Close, source)
-  _ = #syscall(sys.Close, copy)
-  require(#syscall(sys.Getuid) >= 0 && #syscall(sys.Geteuid) >= 0, "getuid")
+  require(sys.syscall3(sys.Dup2, source, copy, 0) == copy, "dup2")
+  _ = sys.syscall1(sys.Close, source)
+  _ = sys.syscall1(sys.Close, copy)
+  require(sys.syscall0(sys.Getuid) >= 0 && sys.syscall0(sys.Geteuid) >= 0, "getuid")
 }
 '''
 
 
 def reference():
-    rows = []
+    rows = {}
     for line in (ROOT / 'tools/linux-syscalls.tsv').read_text().splitlines():
         if line.startswith('#'):
             continue
         name, x86, *native = line.split('\t')
-        rows.append((name, int(x86), dict(zip(ARCHES, (None if n == '-' else int(n) for n in native)))))
+        rows[name] = {'x86_64': int(x86), **dict(zip(ARCHES, (None if n == '-' else int(n) for n in native)))}
     return rows
 
 
-def ir_syscalls(text):
-    """(number, marker) for each #syscall(number, marker) in the IR dump."""
-    bits, items, calls = {}, {}, []
-    for line in text.splitlines():
-        if match := re.match(r'expression (\d+) kind=int .*bits=([0-9a-f]+)', line):
-            bits[int(match.group(1))] = int(match.group(2), 16)
-        elif match := re.match(r'expression \d+ kind=syscall .*items=item:(\d+)\+2', line):
-            calls.append(int(match.group(1)))
-        elif match := re.match(r'item (\d+) expression=expression:(\d+)', line):
-            items[int(match.group(1))] = int(match.group(2))
-    return [(bits[items[start]], bits[items[start + 1]]) for start in calls]
+def constants(arch):
+    """Constant name -> number in numbers_<arch>.dyn, and names it leaves out."""
+    found, missing = {}, []
+    for line in (ROOT / f'std/os/linux/sys/numbers_{arch}.dyn').read_text().splitlines():
+        if match := re.match(r'pub const (\w+): u64 = (\d+)', line):
+            found[match.group(1)] = int(match.group(2))
+        elif match := re.match(r'// (\w+): (\w+) is not on', line):
+            missing.append((match.group(1), match.group(2)))
+    return found, missing
 
 
 def write(project, body):
@@ -97,51 +97,38 @@ def write(project, body):
 def main():
     status = subprocess.run([sys.executable, str(ROOT / 'tools/linux-syscalls.py'), '--check'])
     if status.returncode:
-        raise SystemExit('src/linux_syscalls.inc does not match tools/linux-syscalls.tsv')
+        raise SystemExit('std/os/linux/sys/numbers_*.dyn do not match tools/linux-syscalls.tsv')
     rows = reference()
-    by_name = {name: native for name, _, native in rows}
-    assert by_name['renameat2'] == {'aarch64': 276, 'riscv64': 276}
-    assert by_name['renameat'] == {'aarch64': 38, 'riscv64': None}
+    assert rows['renameat2'] == {'x86_64': 316, 'aarch64': 276, 'riscv64': 276}
+    assert rows['renameat']['riscv64'] is None
+    # Each constant is the reference number of its call on its architecture.
+    x86, _ = constants('x86_64')
+    by_x86 = {numbers['x86_64']: name for name, numbers in rows.items()}
+    for arch in ('x86_64',) + ARCHES:
+        found, missing = constants(arch)
+        for constant, number in x86.items():
+            name = by_x86[x86[constant]]
+            want = rows[ALIASES.get(name, name) if arch != 'x86_64' else name][arch]
+            if want is None:
+                assert constant not in found and (constant, name) in missing, (arch, constant)
+            else:
+                assert found.get(constant) == want, (arch, constant, found.get(constant), want)
+        print(f'PASS linux syscalls numbers_{arch}.dyn: {len(found)} calls, {len(missing)} absent')
     env = dict(os.environ, DYN_SDK=str(ROOT))
     with tempfile.TemporaryDirectory(prefix='dyn-linux-syscalls-') as temporary:
         root = Path(temporary)
-        for arch in ARCHES:
-            target = f'{arch}-linux'
-            expected = {}
-            for name, x86, native in rows:
-                number = native[arch] if name not in ALIASES else by_name[ALIASES[name]][arch]
-                if number is not None:
-                    expected[x86] = number
-            # Every mapped call translates to the reference number.
-            mapped = root / f'mapped-{arch}'
-            write(mapped, 'fn main() {\n' + ''.join(
-                f'  _ = #syscall({x86}, {x86})\n' for x86 in expected) + '}\n')
-            result = subprocess.run([DYN, 'build', str(mapped), '--emit-ir', '--target', target],
-                                    env=env, capture_output=True, text=True, timeout=120)
-            if result.returncode:
-                raise SystemExit(result.stdout + result.stderr)
-            found = {marker: number for number, marker in ir_syscalls(result.stdout)}
-            if found != expected:
-                wrong = {x86: (found.get(x86), number) for x86, number in expected.items()
-                         if found.get(x86) != number}
-                raise SystemExit(f'{target}: (got, want) by x86-64 number: {wrong}')
-            # Every call the target lacks is an error naming the call and its replacement.
-            missing = [(name, x86) for name, x86, _ in rows if x86 not in expected]
-            unmapped = root / f'unmapped-{arch}'
-            write(unmapped, 'fn main() {\n' + ''.join(
-                f'  _ = #syscall({x86})\n' for _, x86 in missing) + '  _ = #syscall(999)\n}\n')
-            result = subprocess.run([DYN, 'check', '--target', target, str(unmapped)], env=env,
-                                    capture_output=True, text=True, timeout=120)
-            output = result.stdout + result.stderr
-            assert result.returncode, output
-            errors = re.findall(r'error: syscall (\d+) \((\w+)\) does not exist on ' + target +
-                                r'; (.+)', output)
-            assert [(name, x86) for x86, name, _ in errors] == [(n, str(x)) for n, x in missing], output
-            assert all(hint and 'no portable replacement' not in hint for _, _, hint in errors), output
-            assert 'syscall 999 is not an x86-64 Linux syscall number' in output, output
-            assert ('(renameat) does not exist' in output) == (arch == 'riscv64'), output
-            print(f'PASS linux syscalls {target}: {len(expected)} mapped, {len(missing)} '
-                  'rejected with a replacement')
+        # A call the architecture lacks does not exist there.
+        lacking = root / 'lacking'
+        write(lacking, 'use sys "std/os/linux/sys"\n\nfn main() {\n  _ = sys.syscall3(sys.Poll, 0, 0, 0)\n}\n')
+        for target, fails in (('x86_64-linux', False), ('aarch64-linux', True), ('riscv64-linux', True)):
+            result = subprocess.run([DYN, 'check', '--target', target, str(lacking)], env=env, capture_output=True,
+                                    text=True, timeout=120)
+            assert (result.returncode != 0) == fails and (not fails or 'Poll' in result.stderr), (target, result)
+        # #syscall is an error that names its replacement.
+        removed = root / 'removed'
+        write(removed, 'fn main() {\n  _ = #syscall(39)\n}\n')
+        result = subprocess.run([DYN, 'check', str(removed)], env=env, capture_output=True, text=True, timeout=60)
+        assert result.returncode and '#syscall was removed: call sys.syscall0 to sys.syscall6' in result.stderr, result
         # The std names type-check on every Linux target and run where possible.
         program = root / 'program'
         write(program, PROGRAM)
@@ -157,12 +144,13 @@ def main():
             if platform.system() != 'Linux' or runner is None:
                 print(f'PASS linux syscalls std names check on {target} (not run)')
                 continue
-            output = root / f'probe-{target}'
-            subprocess.run([DYN, 'build', str(program), '--quiet', '--release', '--target', target,
-                            '--output', str(output)], env=env, check=True, timeout=120)
-            work = root / f'work-{target}'
-            work.mkdir()
-            subprocess.run([*runner, str(output)], cwd=work, check=True, timeout=30)
+            for mode in ([], ['--release']):
+                output = root / f'probe-{target}{len(mode)}'
+                subprocess.run([DYN, 'build', str(program), '--quiet', *mode, '--target', target,
+                                '--output', str(output)], env=env, check=True, timeout=120)
+                work = root / f'work-{target}{len(mode)}'
+                work.mkdir()
+                subprocess.run([*runner, str(output)], cwd=work, check=True, timeout=30)
             print(f'PASS linux syscalls std names run on {target}')
 
 

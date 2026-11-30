@@ -6,24 +6,25 @@ use "core/bytes"
 use "heap/fmt"
 use "heap/io"
 use "heap/mem"
-use "std/net"
 use "std/net/http"
 use "std/net/http/evented"
 use "std/sync"
 use "std/time"
+use "core/sync/atomic"
+use "core/slice"
+use "std/net/socket"
 
 const WorkerCount: usize = 4
 const NoteCapacity: usize = 64 * mem.KiB
 
-// Application state, shared by every worker through Request.context.
+// Application state, shared by every worker.
 struct App {
-  router: http.Routes<App>,
-  routes: [4]http.TypedRoute<App>,
+  router: http.Router<App>,
   notes: [NoteCapacity]u8,
   notes_used: usize,
   notes_count: usize,
   notes_lock: sync.Mutex,
-  quit: sync.AtomicU32,
+  quit: atomic.AtomicU32,
 }
 
 fn text(response: *http.Response, code: u16, body: []const u8) !io.IoErr {
@@ -39,7 +40,7 @@ fn handle_list(response: *http.Response, request: *const http.Request, state: *A
   copy: [NoteCapacity]u8
   sync.lock(&state.notes_lock)
   used := state.notes_used
-  _ = mem.copy(copy[..used], state.notes[..used])
+  _ = slice.copy(copy[..used], state.notes[..used])
   sync.unlock(&state.notes_lock)
   try text(response, http.StatusOk, copy[..used])
 }
@@ -55,7 +56,7 @@ fn handle_add(response: *http.Response, request: *const http.Request, state: *Ap
   count: usize
   if stored {
     used := state.notes_used
-    _ = mem.copy(state.notes[used..used + body.len], body)
+    _ = slice.copy(state.notes[used..used + body.len], body)
     state.notes[used + body.len] = '\n'
     state.notes_used += body.len + 1
     state.notes_count += 1
@@ -68,15 +69,26 @@ fn handle_add(response: *http.Response, request: *const http.Request, state: *Ap
   }
   digits: [21 + mem.ArenaBufferOverhead]u8
   scratch := mem.arena_from_buffer(digits[..])
-  number := fmt.u64_decimal(scratch, #cast(u64, count))
+  number := fmt.format_u64(scratch, #cast(u64, count))
   payload := #slice(#cast(*u8, &number[0]), number.len + 1)
   payload[number.len] = '\n'
   try text(response, http.StatusOk, payload)
 }
 
 fn handle_quit(response: *http.Response, request: *const http.Request, state: *App) !io.IoErr {
-  sync.store_u32(&state.quit, 1)
+  atomic.store_u32(&state.quit, 1, atomic.SeqCst)
   try http.respond(response, "bye\n", http.ResponseOptions{ content_type: "text/plain; charset=utf-8", close_connection: true })
+}
+
+routes: [4]http.Route<App> = [
+  http.get("/health", handle_health),
+  http.get("/notes", handle_list),
+  http.post("/notes", handle_add),
+  http.post("/quit", handle_quit),
+]
+
+fn route(response: *http.Response, request: *const http.Request, state: *App) !io.IoErr {
+  try http.dispatch(&state.router, response, request)
 }
 
 fn main() {
@@ -85,18 +97,14 @@ fn main() {
   defer mem.arena_release(arena)
   state := mem.push<App>(arena)
   // Setup and shutdown failures end the program.
-  state.router = http.typed_routes(state.routes[..], state)
-  http.add(&state.router, "GET", "/health", handle_health) catch { #panic("add route") }
-  http.add(&state.router, "GET", "/notes", handle_list) catch { #panic("add route") }
-  http.add(&state.router, "POST", "/notes", handle_add) catch { #panic("add route") }
-  http.add(&state.router, "POST", "/quit", handle_quit) catch { #panic("add route") }
-  binding := http.bind_routes(&state.router)
+  state.router = http.router(routes[..], state)
+  if state.router.failed { #panic("bad route") }
 
   workers := mem.push_array<evented.Worker>(arena, WorkerCount)
-  evented.start_shared(arena, workers, net.ipv4(127, 0, 0, 1, 0), 64, config, binding.handler, binding.context) catch { #panic("start server") }
+  evented.start_shared(arena, workers, socket.ipv4(127, 0, 0, 1, 0), 64, config, route, state) catch { #panic("start server") }
   io.println("port {}", evented.local_port(workers))
 
-  for sync.load_u32(&state.quit) == 0 {
+  for atomic.load_u32(&state.quit, atomic.SeqCst) == 0 {
     time.sleep(10 * time.Millisecond)
   }
   evented.stop(workers)

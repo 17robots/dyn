@@ -1,6 +1,7 @@
 use "heap/io"
 use "heap/mem"
 use "std/process"
+use "core/slice"
 
 // Every copy below is the loop mem.copy runs: `for i in 0..n { d[i] = s[i] }`.
 fn copy_bytes(destination: []u8, source: []const u8, n: usize) {
@@ -36,7 +37,7 @@ fn main() {
     for i in 0..scratch.len {
       scratch[i] = 0
     }
-    _ = mem.copy(scratch[5..5 + n], buffer[n..2 * n])
+    _ = slice.copy(scratch[5..5 + n], buffer[n..2 * n])
     copy_bytes(scratch[120..], buffer[3..], n)
     total = total * 7 + checksum(scratch[..])
   }

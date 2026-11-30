@@ -13,8 +13,11 @@ typedef enum {
   EXP_TYPE, EXP_TYPE_ARGUMENT, EXP_PRIMITIVE, EXP_TYPE_PARAMETER,
   EXP_FIELD_TYPE, EXP_POINTER_TYPE, EXP_ARRAY_TYPE, EXP_FN_TYPE,
   EXP_CAST, EXP_SIZE, EXP_ALIGN, EXP_OFFSET, EXP_TYPEOF, EXP_LOAD,
-  EXP_SYSCALL, EXP_STRUCT, EXP_MEMBER, EXP_ARRAY, EXP_GENERIC_TYPE,
-  EXP_DOT_NAME, EXP_UNION_TYPE, EXP_FALLIBLE_TYPE, EXP_TRY, EXP_CATCH, EXP_TAKE
+  EXP_STRUCT, EXP_MEMBER, EXP_ARRAY, EXP_GENERIC_TYPE,
+  EXP_DOT_NAME, EXP_UNION_TYPE, EXP_FALLIBLE_TYPE, EXP_TRY, EXP_CATCH, EXP_TAKE,
+  /* #asm(template, operands...): the template is a string, or an EXP_ARRAY of
+     the strings of #asm({ "line" "line" }, ...). */
+  EXP_ASM
 } ExpKind;
 typedef enum {
   SRC_FILE = 1000, SRC_DECLARATION, SRC_TARGET, SRC_TARGET_CONDITION, SRC_LINK,
@@ -25,8 +28,6 @@ typedef enum {
   SRC_CASE, SRC_CASE_ARM, SRC_CASE_PATTERN, SRC_TYPE_PATTERN, SRC_FOR,
   SRC_FOR_CONDITION, SRC_DEFER, SRC_ASSIGNMENT, SRC_ASSERT, SRC_PANIC,
   SRC_RANGE, SRC_QUALIFIER, SRC_REVERSE,
-  /* #step(range, n): child 0 is the range, its next the step. */
-  SRC_STEP,
   /* Recovering parses replace a failed statement or declaration with this leaf. */
   SRC_ERROR,
   SRC_FAIL,
@@ -41,7 +42,8 @@ typedef enum {
   EXP_INSTANCE = 2048, /* f<T>: names a generic instance */
   EXP_WRAPPING = 8192, /* #wrapping(expr): a group whose arithmetic wraps */
   EXP_INDEXED = 4096, /* for x, i in xs: the condition holds an index name */
-  EXP_NOCOPY = 16384 /* nocopy struct: values cannot be implicitly copied */
+  EXP_NOCOPY = 16384, /* nocopy struct: values cannot be implicitly copied */
+  EXP_EXPORT = 32768 /* export fn: the body is emitted under its link-name string */
 } ExpFlag;
 typedef enum {
   EXP_ROLE_NONE, EXP_ROLE_NAME, EXP_ROLE_LINK_NAME, EXP_ROLE_PATH,

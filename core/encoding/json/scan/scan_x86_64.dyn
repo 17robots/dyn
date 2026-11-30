@@ -1,4 +1,4 @@
-#target(arch: x86_64)
+#target(arch: x86_64, float: hard)
 
 extern fn native_text_prefix "dyn_json_text_prefix"(data: *const u8, length: usize) usize
 

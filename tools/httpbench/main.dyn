@@ -12,17 +12,18 @@ use "std/net"
 use "std/net/http"
 use "core/parse"
 use "std/process"
-use "std/sync"
 use "std/thread"
 use "std/time"
+use "core/sync/atomic"
+use "std/net/socket"
 
 const BucketCount: usize = 1024 + 54 * 64
 const ReceiveSize: usize = 64 * 1024
 
 struct Shared {
-  address: net.Ipv4Address,
+  address: socket.Ipv4Address,
   request: []const u8,
-  stopping: sync.AtomicU32,
+  stopping: atomic.AtomicU32,
 }
 
 struct Client {
@@ -86,16 +87,16 @@ fn too_large(storage: []u8, used: usize) bool {
 
 fn client_main(client: *Client) isize {
   storage: [ReceiveSize]u8
-  connection := net.tcp_connect_ipv4(&client.shared.address) catch {
+  connection := net.connect_tcp_ipv4(&client.shared.address) catch {
     client.errors += 1
     return 0
   }
-  net.no_delay(connection.descriptor, true) catch {
+  socket.no_delay(connection.descriptor, true) catch {
     net.connection_close(&connection)
     client.errors += 1
     return 0
   }
-  for sync.load_u32(&client.shared.stopping) == 0 {
+  for atomic.load_u32(&client.shared.stopping, atomic.SeqCst) == 0 {
     started := now_micros()
     if !exchange(&connection, client.shared.request, storage[..]) {
       client.errors += 1
@@ -110,7 +111,7 @@ fn client_main(client: *Client) isize {
 
 // Zero for a missing or malformed number; callers reject zero.
 fn argument_u64(arguments: [][]const u8, index: usize) u64 {
-  return parse.u64_decimal(arguments[index]) catch 0
+  return parse.value<u64>(arguments[index]) catch 0
 }
 
 fn percentile(buckets: []const u64, total: u64, fraction_thousandths: u64) u64 {
@@ -147,7 +148,7 @@ fn main() i32 {
       for end < values[5].len && values[5][end] != '.' {
         end += 1
       }
-      part := parse.u64_decimal(values[5][at..end]) catch 256
+      part := parse.value<u64>(values[5][at..end]) catch 256
       if part > 255 {
         io.eprintln("httpbench: bad IPv4 address")
         return 2
@@ -166,7 +167,7 @@ fn main() i32 {
     return 2
   }
   shared := mem.push<Shared>(arena)
-  shared.address = net.ipv4(octets[0], octets[1], octets[2], octets[3], #cast(u16, port))
+  shared.address = socket.ipv4(octets[0], octets[1], octets[2], octets[3], #cast(u16, port))
   shared.request = fmt.bytes(&request)
   count := #cast(usize, connections)
   clients := mem.push_array<Client>(arena, count)
@@ -175,14 +176,14 @@ fn main() i32 {
     clients[i].shared = shared
     clients[i].thread = thread.spawn_with_size(arena, ReceiveSize + 128 * 1024, client_main, &clients[i]) catch {
       io.eprintln("httpbench: cannot start client threads")
-      sync.store_u32(&shared.stopping, 1)
+      atomic.store_u32(&shared.stopping, 1, atomic.SeqCst)
       break
     }
     started += 1
   }
   begin := now_micros()
   time.sleep(#cast(i64, seconds) * time.Second)
-  sync.store_u32(&shared.stopping, 1)
+  atomic.store_u32(&shared.stopping, 1, atomic.SeqCst)
   elapsed := now_micros() - begin
   buckets := mem.push_array<u64>(arena, BucketCount)
   requests: u64 = 0

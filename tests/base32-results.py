@@ -59,11 +59,12 @@ source+='}\n'
 # Input in the arena's free space is a caller bug: decode panics.
 OVERLAP='''use codec "heap/encoding/base32"
 use mem "heap/mem"
+use "core/slice"
 fn main() {
   backing:[8 + mem.ArenaBufferOverhead]u8
   arena:=mem.arena_from_buffer(backing[..])
   payload:=arena.data[mem.ArenaHeader..]
-  _=mem.copy(payload,"MZXW6YTB")
+  _=slice.copy(payload,"MZXW6YTB")
   _=codec.decode(arena,payload[..8]) catch { return }
 }
 '''

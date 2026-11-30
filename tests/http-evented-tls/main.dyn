@@ -5,20 +5,21 @@ use "core/bytes"
 use "heap/fmt"
 use "heap/io"
 use "heap/mem"
-use "std/net"
 use "std/net/http"
 use "std/net/http/evented"
 use https "std/net/http/evented/tls"
 use "std/net/tls"
 use "std/process"
 use "std/thread/posix"
-use "std/sync"
 use "std/time"
+use atomic "core/sync/atomic"
+use "core/slice"
+use "std/net/socket"
 
 const BigSize: usize = 200 * mem.KiB
 
 struct App {
-  quit: sync.AtomicU32,
+  quit: atomic.AtomicU32,
   big: []u8,
 }
 
@@ -48,7 +49,7 @@ fn handle(response: *http.Response, request: *const http.Request, app: *App) !io
     invalid := false
     http.respond_buffered(response, 1, http.ResponseOptions{ headers: bad_headers[..] }) catch { invalid = true }
     if !invalid { #panic("invalid header succeeded") }
-    _ = mem.copy(body, app.big)
+    _ = slice.copy(body, app.big)
     length := BigSize
     if bytes.equal(request.path, "/buffered-empty") { length = 0 }
     try http.respond_buffered(response, length, http.ResponseOptions{ content_type: "text/plain" })
@@ -70,7 +71,7 @@ fn handle(response: *http.Response, request: *const http.Request, app: *App) !io
     return
   }
   if bytes.equal(request.path, "/quit") {
-    sync.store_u32(&app.quit, 1)
+    atomic.store_u32(&app.quit, 1, atomic.SeqCst)
     try http.respond(response, "bye\n", http.ResponseOptions{ content_type: "text/plain", close_connection: true })
     return
   }
@@ -85,7 +86,7 @@ fn main() i32 {
     io.eprintln("usage: main CERT.pem KEY.pem [h2]")
     return 2
   }
-  context := tls.server_config_create(arena, arguments[1], arguments[2]) catch {
+  context := tls.server_config_alloc(arena, arguments[1], arguments[2]) catch {
     io.eprintln("cannot load certificate and key")
     return 1
   }
@@ -94,8 +95,6 @@ fn main() i32 {
   for i in 0..BigSize {
     app.big[i] = #cast(u8, 'a' + i % 26)
   }
-  typed := http.Typed<App>{ state: app, handler: handle }
-  binding := http.bind(&typed)
   transport := https.transport(context)
   config := evented.default_config()
   config.connections_per_worker = 16
@@ -103,7 +102,7 @@ fn main() i32 {
   config.send_size = 4 * mem.KiB
   config.overflow_send_size = 256 * mem.KiB
   config.overflow_send_count = 1
-  config.idle_timeout_milliseconds = 500
+  config.idle_timeout = 500 * time.Millisecond
   config.transport = &transport
   h3 := arguments.len == 4 && bytes.equal(arguments[3], "h3")
   quic_stack := evented.Quic{}
@@ -130,8 +129,8 @@ fn main() i32 {
   }
   // Without a libc-thread spawner, start refuses the OpenSSL transport.
   refused := false
-  evented.start_shared(arena, mem.push_array<evented.Worker>(arena, 1), net.ipv4(127, 0, 0, 1, 0), 1,
-    config, binding.handler, binding.context) catch err {
+  evented.start_shared(arena, mem.push_array<evented.Worker>(arena, 1), socket.ipv4(127, 0, 0, 1, 0), 1,
+    config, handle, app) catch err {
     case err {
       .InvalidInput => { refused = true }
       _ => {}
@@ -144,12 +143,12 @@ fn main() i32 {
   spawner := posix.spawner()
   config.spawner = &spawner
   workers := mem.push_array<evented.Worker>(arena, 2)
-  evented.start_shared(arena, workers, net.ipv4(127, 0, 0, 1, 0), 128, config, binding.handler, binding.context) catch {
+  evented.start_shared(arena, workers, socket.ipv4(127, 0, 0, 1, 0), 128, config, handle, app) catch {
     io.eprintln("cannot start workers")
     return 1
   }
   io.println("port {}", evented.local_port(workers))
-  for sync.load_u32(&app.quit) == 0 {
+  for atomic.load_u32(&app.quit, atomic.SeqCst) == 0 {
     time.sleep(10 * time.Millisecond)
   }
   evented.stop(workers)

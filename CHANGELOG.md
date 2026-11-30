@@ -12,6 +12,636 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## Unreleased
+
+One breaking release: the bare-metal and OS-development work, then the
+pre-freeze cleanup. [docs/migrations/prefreeze-cleanup.md](docs/migrations/prefreeze-cleanup.md)
+covers both: run `dyn fix` on each source directory, once per target and
+until it applies 0 fixes. `#syscall` sites, `std/sync` atomic operations
+(which now name an ordering) and `mem.clear` are migrated by hand.
+
+### Bare metal and OS development
+
+- Fix: on the Thumb targets the stack check at a function's entry added a
+  frame size too large for one immediate through `r10`, before the
+  prologue saved it, so a C caller that kept a value in `r10` (which the
+  ABI says a callee preserves) lost it across a call to a Dyn function with
+  a frame over 4 KiB. The check now uses only `r12`.
+- Editors: the language server's builtin completion and hover read one
+  table, `src/builtins.inc`: completion no longer offers the removed
+  `#instance` and `#offset` and now offers `#offsetof`, `#load` and
+  `#assert`, and every builtin has a hover.
+- Docs: rule 29 in the rules guide lists `#asm` with the other builtins
+  (and no longer `#syscall`); the language guide's list is the same set.
+- `core/arch/riscv64/sbi`'s error enum is `SbiErr`, after the `<Noun>Err`
+  rule. Code written against earlier builds of this release that says
+  `SbiError` gets an error saying so, and `dyn fix --target riscv64-none`
+  renames it.
+- The tree emitter (debug builds on the 32-bit targets, `DYN_NO_SSA=1`)
+  stores an `#asm` output that is a local straight into it, and loads a
+  register-wide local input straight into its register, instead of copying
+  both through frame words and the stack: riscv64 `compare_exchange_u32`
+  is 583 instructions there instead of 705, `fetch_add_u32` 278 instead of
+  330.
+- `#asm` takes a `const` built from `#sizeof`, `#offsetof`, arithmetic and
+  `#cast` as an immediate, negative ones included (`const Down: isize =
+  -#cast(isize, #sizeof(TrapFrame))`), also in a function whose body is
+  only `#asm`. The riscv64 trap entry moves `sp` by such consts instead of
+  a literal 288. Fix: a global `const` initialized with `#offsetof` crashed
+  the compiler.
+- Fix: a debug build whose entry is a board's `export fn` (x86_64-none
+  under Limine or UEFI) printed a panic's message but no stack trace when
+  the entry was compiled by the SSA emitter: only `main` started the trace
+  table there. The entry now starts it as `main` does.
+- `--board NAME` picks a shipped board by name (`--board
+  qemu-virt-riscv64-sbi`, `--board uefi-x86_64`): every `boards/*.dcf` is
+  embedded in the compiler. A value with a `/` or the `.dcf` suffix is still
+  a file; an unknown name lists the boards.
+- Board files: `image.format = "efi"` (x86_64-none) builds a PE32+ EFI
+  application that UEFI firmware relocates and enters at the program's
+  `export fn` entry through a calling-convention stub the linker adds;
+  `boards/uefi-x86_64.dcf` is such a board. New `core/arch/x86_64/uefi`:
+  the firmware console, the memory map's largest free range (for
+  `mem.set_region`) and reset, over `#asm` Microsoft x64 call thunks.
+- Board files: `image.format = "linux"` (riscv64-none) builds a raw Linux
+  RISC-V Image for U-Boot's `booti` and OpenSBI: a 64-byte Image header
+  whose first instruction jumps to the entry, then the image's bytes. The
+  ELF is written beside it as `OUTPUT.elf`.
+- Board files: `heap { boot = true }` takes arena memory found at boot
+  instead of a link-time range, so the board needs no RAM size. On RISC-V
+  it is the largest free RAM range of the firmware's devicetree (the image,
+  stack, blob and reserved memory excluded); elsewhere the program gives it
+  with the new `mem.set_region(start, end)` (bare metal only), which any
+  program may call before its first arena. `core/embedded/fdt` adds
+  `largest_free`. A board without a heap now has an empty one at the
+  image's end instead of at address 0, which supervisor-mode RISC-V images
+  above 0x80000000 could not reach (a link error before).
+- New `core/embedded/fdt`: a flattened devicetree reader (`read`/`open`,
+  `find` by path, `find_compatible`, `walk`, properties, `reg` with the
+  parent's cells, `is_compatible`, `memory`, `/memreserve/` and
+  `/reserved-memory` entries). It allocates nothing; RISC-V kernels pass it
+  the runtime's `dyn_boot_dtb`.
+- (breaking) `#syscall` is gone. System calls are library code:
+  `sys.syscall0(number)` to `sys.syscall6(number, a, ..., f)` in
+  `std/os/linux/sys` and `std/os/macos/sys` take integers or pointers, make
+  the call with `#asm` (`syscall`, `svc`, `ecall`) and return the kernel's
+  `isize`, a negative errno on failure. Rewrite `#syscall(sys.Write, fd, p,
+  n)` as `sys.syscall3(sys.Write, fd, p, n)`, the digit being the number of
+  arguments; the compiler's error says so. The Linux constants now carry each
+  architecture's own number (`numbers_<arch>.dyn`, generated from the
+  kernel's tables), so the compiler's x86-64-to-other number translation is
+  gone too; `sys.Dup2` and `sys.EpollWait` are `dup3` and `epoll_pwait` off
+  x86_64 and need their extra argument, 0, passed. Bare system call numbers
+  are the architecture's own. A literal argument for a non-generic parameter
+  of a generic function now takes that parameter's type, so
+  `sys.syscall1(39, 0)` needs no cast.
+- `--linker-script FILE` is read by Dyn's own linker instead of handing the
+  link to `ld.lld`: `ENTRY`, `MEMORY`, `SECTIONS` with output addresses,
+  `AT`, `ALIGN`, `> region`/`AT> region`, input patterns, `KEEP`,
+  `/DISCARD/`, assignments, `PROVIDE` and `.`, with orphans placed as
+  ld.lld places them. Constructs outside the subset are errors with the
+  script's line. The board's symbols, stack and heap still apply where the
+  script does not define them, so a script may leave out
+  `__dyn_stack_top`. `DYN_LINKER=external` still uses `ld.lld -T`.
+- `--link file.S` (or `.s`) assembles the file with the built-in assembler
+  that `#asm` uses and links the object, on every target with an assembler
+  (x86_64 in Intel syntax, AArch64, RISC-V, Thumb), so no external
+  assembler is needed. Labels, GNU local labels, `.text`/`.data`/`.bss`/
+  `.section`, `.globl`, `.align`/`.p2align`/`.balign`, `.byte` to `.quad`,
+  `.ascii`/`.asciz`, `.zero`/`.space`/`.fill`, `.incbin` (relative to the
+  file), `.equ`/`.set` (folded into instruction operands) and label
+  differences are supported; there is no C preprocessor and no macros, and
+  both are errors. Errors give the `.S` file's line. See "Assembly files"
+  in the bare-metal guide.
+- `export fn local "symbol"(params) Result { body }` defines a Dyn function
+  under an exact, global linker symbol, the mirror of `extern fn`: assembly,
+  C, a trap vector or a loader can call it by name. It is always emitted,
+  even when nothing calls it or every call is inlined, and takes only C
+  boundary types (no slices, `str`, `any`, arrays, `!E`, variadics or
+  generics). Duplicate exports, an export that an `extern` also declares,
+  `dyn_` symbols, `main`/`_start` and symbols containing `.` (Dyn's own
+  function names) are errors. `export` is a declaration keyword like
+  `extern`; prefix exported symbols in libraries (`dcf_parse`).
+- Release builds inline calls in a `for condition { ... }` loop's condition
+  like calls in any statement: a small function the condition calls, such as
+  an MMIO read in a poll loop, is expanded on every iteration instead of
+  staying a call. `continue` still evaluates the condition next. No source
+  change.
+- `#volatile_load(T, address)` and `#volatile_store(T, address, value)` perform
+  exactly one access of an integer width (1, 2, 4 or 8 bytes) that no
+  optimization removes, merges, duplicates or reorders against other volatile
+  accesses and calls. The 64-bit targets emit one instruction in place. The
+  type comes first in both, so a literal store value is typed by it:
+  `#volatile_store(u32, address, 1)`.
+- `core/embedded/mmio` is plain Dyn on the volatile builtins, which release
+  builds inline at every call: `mmio.load_u32` costs 2 instructions on x86_64 and 5 on riscv64, down from 18 and 30. On RISC-V it
+  now adds the Linux `readl`/`writel` fences (`fence i,ir` after a load,
+  `fence w,o` before a store). The runtime's `dyn_mmio_*` functions are gone.
+- Readable symbols: a module's functions and globals are named by the path
+  the program imports the module by, `heap.io.println`, `core.math.min`,
+  `drivers.uart.init` for the project module `./drivers/uart`, instead of
+  `dyn_m<hash>_println`; the main module keeps plain names; a generic
+  instance appends its type arguments (`core.math.min.u32`,
+  `heap.list.push.([]const u8)`). Stack traces, failed-check messages,
+  debuggers and `nm` show these names. They depend on import paths only,
+  never on directories, so the same program builds to the same symbols, and
+  the same release object bytes, from any checkout or install location.
+  Assembly calls a Dyn function by its name (`call "drivers.uart.init"`),
+  and a function that a `--link` object references is kept and made global
+  even when it is not `pub` and Dyn code never calls it.
+- `--emit-object --no-link --output kernel.o` writes `kernel.o`, not
+  `kernel.o.o`; an output name without `.o`/`.obj` still gets `.o`. An
+  output that names a directory (by default the source directory's name)
+  is reported before compiling instead of failing at "rename output".
+- On every target (ELF, Mach-O and COFF), a mutable global with a
+  constant initializer, such as `small: u64 = 0x1234` or a struct literal,
+  starts in the data section (`.data`, `__DATA,__data`) with its value,
+  instead of being zero until `main` runs initializer code. A boot loader
+  that scans the image (Limine requests) now sees the values, and there is
+  less start-up code.
+- Bare-metal stack checks (RISC-V and Thumb) compare `sp` with the word
+  `dyn_stack_limit` instead of a constant built into the compiler
+  (`0x87F01000` on RISC-V, `0x20301000`/`0x20001000` on Thumb), so a stack
+  can be anywhere and a kernel can move the limit on a context switch. The
+  program defines the word weakly with the board's old default; a start
+  file may define it. New `core/embedded/stack` (`bottom`, `set_bottom`,
+  `Headroom`) on riscv64-none, riscv32-none and thumbv7em-none; using it on
+  another target is a compile error. The check is two instructions shorter
+  on RISC-V and two longer (a load and an add) on Thumb.
+- Print templates take `{x}`: the next argument, an integer, in lowercase
+  hexadecimal at its width with no prefix (`io.println("0x{x}", address)`;
+  `-1` as `i8` is `ff`). A non-integer prints `{?}` and the print fails
+  with `InvalidInput`, as a missing argument does. `fmt.write_hex` writes
+  one value. `dyn vet` counts `{x}` with `{}`.
+- `--no-float` builds code that never touches an FP or SIMD register, for
+  kernels that keep the FPU off. A float value anywhere the program reaches
+  is an error naming it; copies and zero fills use integer registers; no
+  loop is vectorized; and `#target(float: none)` selects scalar versions of
+  the x86_64 SSE routines. Only what `main`, `export fn` and initializers
+  reach is kept, even with `--emit-object`.
+- Docs: `projects/kernel-eval-v4` (beside the compiler checkout) is the
+  evaluation kernels built with Dyn alone: the riscv64 kernel's `.incbin`
+  file goes through `--link file.S` instead of clang, and a `kernel.ld`
+  variant lays it out from a linker script. Its boards name no RAM size:
+  the riscv64 kernel reads RAM and the UART from the devicetree and also
+  builds as a Linux Image; the x86_64 one reserves no heap. The bare-metal
+  guide points at it.
+- Docs: the bare-metal guide has a "Writing a kernel" section: `export fn`
+  entry points, boot data in `.data`, and the x86_64 guarantee that
+  generated code never uses a red zone (now tested).
+- (breaking) Atomics have one module, `core/sync/atomic`: `AtomicU32`/`AtomicU64`
+  (`atomic_u32`/`atomic_u64` make one) with load, store, exchange,
+  compare-exchange and fetch-add, each taking a required ordering, one of
+  the constants `atomic.Relaxed`, `atomic.Acquire`, `atomic.Release`,
+  `atomic.AcqRel` and `atomic.SeqCst`, and a `SpinLock`.
+  It works on every target, bare metal and wasm included. `std/sync`'s
+  atomics are gone: `sync.load_u32(&cell)` becomes
+  `atomic.load_u32(&cell, atomic.SeqCst)` (SeqCst is what they
+  did), and the compiler says so; `dyn fix` rewrites the types and
+  constructors. Each operation is `#asm` in the module's file for each
+  architecture: x86_64 `mov`/`xchg`/`lock xadd`/`lock cmpxchg`, AArch64
+  `ldar`/`stlr` and `ldxr`/`stxr` loops, RISC-V `amo*`, `lr`/`sc` and
+  fences, Thumb `ldrex`/`strex` with `dmb`. A `case` on the ordering folds
+  once a release build inlines the call, so the instructions are the
+  ordering's; a debug build tests it at run time. A SeqCst load on x86_64 is
+  one `mov`; a Relaxed RISC-V add is one `amoadd`. 64-bit cells on RISC-V32
+  and Thumb, which have no 64-bit atomic instructions, use the module's own
+  functions that mask interrupts around a two-word access; wasm is plain
+  loads and stores. The operations are ordinary functions: their address
+  can be taken.
+  New `core/embedded/pages`: a page pool over one region (`pool`, `take`,
+  `give`, `available`, `zero_page`).
+- `#typeof` on an `any` now also finds the element type of a boxed slice or
+  pointer field. A reflective reader filling a `[]Route` field can reach
+  `Route`'s `TypeInfo`; before, it got an empty `Invalid` one.
+- Fix: on `riscv32-none` the 64-bit atomics (`core/sync/atomic` `_u64`
+  operations, which RV32 cannot do in one instruction) were not atomic
+  against interrupt handlers. They now clear `mstatus.MIE` for the access
+  and restore it, as the Thumb ones mask `PRIMASK`. Still one core only. `tests/rv32-atomic-irq.py` checks it with a
+  timer interrupt updating the same cell.
+- Fix: `--no-float` debug builds for riscv64 still stored `fa0`-`fa7` in
+  every tree-emitted prologue (module initialization, for one), which traps
+  with the FPU off. `tests/no-float.py` missed it because `llvm-objdump`
+  prints those instructions as `<unknown>` without the extension list; it
+  now names the extensions and rejects unknown instructions.
+- `dyn build --board FILE.dcf`: a board file (DCF, checked against the
+  shipped `boards/board.schema.dcf`, errors at `file:line:column` with the
+  key path) gives a bare-metal image's target, memory regions, image
+  address, stack (`check = "global"` or `"off"`), arena heap and output
+  sections for named globals (`globals = ["requests_start",
+  "./mm.root_table"]`, kept even when unused). The built-in linker lays the
+  image out from it and defines `__dyn_stack_top`, `__dyn_heap_start`,
+  `__dyn_region_<name>_start` and the rest, so no linker script is needed;
+  `--linker-script FILE` links with `ld.lld -T` instead. Without `--board`
+  each target uses its built-in board, the same text as `boards/qemu-virt-
+  riscv64.dcf`, `qemu-virt-riscv32.dcf` or `qemu-mps2-an500.dcf`: the same
+  layout as before, now with a size check that the image fits below the
+  stack. The start runtimes read the stack and arena bounds from those
+  symbols. `#target(privilege: ...)` is new (`user`, `machine`,
+  `supervisor`). The DCF C SDK is vendored in `vendor/dcf`.
+- `runtime = "none"` (or `--runtime none`): no Dyn start code; the image
+  starts at the board's `entry`, assembly or an `export fn` (which then
+  initializes the globals itself, so `main` is optional), and the console,
+  exit and panic go through `export fn`s named `dyn_hook_console_write`,
+  `dyn_hook_exit` and `dyn_hook_panic`, each with a weak default.
+  `privilege = "supervisor"` selects a riscv64 runtime on `sstatus`/`stvec`
+  for kernels under OpenSBI (`boards/qemu-virt-riscv64-sbi.dcf`, entered at
+  `0x80200000`). The RISC-V start runtimes keep the boot hart id and
+  devicetree address in `dyn_boot_hart` and `dyn_boot_dtb`.
+- New `core/arch/riscv64` and `core/arch/x86_64`: CPU instructions as
+  functions of one `#asm` block each, which release builds inline to the
+  instruction: riscv64 CSR read/write/set/clear/swap for the supervisor and
+  machine CSRs, `rdtime`, `sfence.vma`, `fence`, `fence.i`, `wfi`,
+  `ebreak`, `ecall`; x86_64 port I/O, control registers, MSRs,
+  `lgdt`/`lidt`/`ltr`, `cli`/`sti`/`hlt`, `invlpg`, `rdtsc`, `cpuid`,
+  `pause`, `swapgs`; and `switch_stack` on both.
+- New target `x86_64-none`: ring 0 with no operating system, no FP or SIMD
+  registers (`float = "none"`), always with a board (`runtime = "none"`).
+  Its runtime has the hooks and panic machinery with no `syscall` and no
+  SSE; prologues check the stack against `dyn_stack_limit` (four
+  instructions), and `core/embedded/stack` covers it. `boards/limine-x86_64.dcf`
+  is an example board for a Limine kernel; `tests/limine` boots one with no
+  assembly and no linker script. Board sections take `position = "before"`
+  to precede the image (Limine reads requests only there). An `export fn`
+  entry starts on the loader's stack, so the stack limit word then starts at
+  0 until the program sets it. `fmod`/`fmodf` moved to a float-only file of
+  the runtime support.
+- Trap entry in `core/arch`, as asm-only functions: riscv64 `arch.trap_entry()` saves
+  every integer register in an `arch.TrapFrame` and calls `export fn ...
+  "dyn_hook_trap"(frame)`, restoring the frame and returning with
+  `sret`/`mret` (`sscratch` holds the kernel stack while U-mode runs;
+  `arch.trap_return(frame)` enters a user task); `arch.hart_entry()` starts
+  a second hart in `"dyn_hook_hart_start"(hart)`; x86_64
+  `arch.isr_table[vector]` stubs save an `arch.InterruptFrame` and call
+  `"dyn_hook_interrupt"(frame)`, returning with `iretq`. The stubs call the
+  program's hook through an `extern fn`, which a runtime hook's `export fn`
+  may share. New
+  `core/arch/riscv64/sbi`: timer, legacy and debug console, HSM
+  (`hart_start`, `hart_stop`, `hart_status`), system reset, probing, with
+  `SbiErr` failures. `core/embedded/timer` gains `supervisor_now`,
+  `supervisor_deadline` and `supervisor_disarm` (time CSR and SBI timer)
+  for S-mode kernels.
+- Using a module whose files are all for other targets reports, once, the
+  module, the targets it serves and the build's target: `core/arch/x86_64
+  is for x86_64-none; this build targets riscv64-none` (it was "module ...
+  has no source file for target ..."). `dyn docs` prints a `Targets:` line
+  (`"targets"` in `--json`) for such modules and the editor hover on one of
+  their members shows them. Fix: when the import was checked in the
+  parallel pass, this error was not printed at all and the build failed
+  silently.
+- The compiler has a built-in assembler: a text parser over an instruction
+  table for x86_64 (Intel syntax), AArch64, RV64, RV32 and Thumb-2 on the
+  backends' encoders. Each entry records its operand forms, what it reads
+  and writes (operands and fixed registers, such as `cpuid` writing
+  eax-edx), operand widths, its memory effect and whether it ends control
+  flow; GNU local labels (`1:`, `1b`, `1f`) work. It covers the integer
+  instructions the backends emit, the SSE2 scalar subset, atomics, fences,
+  exclusive/acquire-release accesses and the privileged instructions
+  kernels need (CSRs, `sret`/`mret`, `sfence.vma`, port I/O, control
+  registers, MSRs, `lgdt`/`lidt`, `iretq`, `mrs`/`msr`, `cpsid`). An
+  unknown instruction, or one of another architecture (`mov rax, rbx` for
+  riscv64), is an error naming it. `tests/assembler.py` checks every table
+  entry against llvm-mc byte for byte, and that each encoding disassembles
+  and assembles back to itself. `--emit-asm` now prints these instructions
+  (x86_64 in `.intel_syntax noprefix`) instead of `.byte` lines wherever
+  the table decodes them exactly.
+- The compiler no longer knows `core/sync/atomic`, `core/arch` or the mmio
+  fences by name: they are `#asm` in the library, and the in-place lowering
+  of `dyn_atomic_*`, `dyn_io_fence_*` and `dyn_insn_*` externs is gone, with
+  the runtime's 64-bit atomic routines (RISC-V32, Thumb), the riscv64 trap
+  entry, trap return and hart entry, and the x86_64 interrupt stubs. What
+  made that cost nothing: a `case` on an integer runs only the matching arm
+  in both code generators when its subject is a constant after inlining,
+  including a field of a constant struct (`atomic.Acquire.kind`); the
+  inliner sizes such a `case` by its largest arm; and `#asm` chooses its
+  operand registers after the function is simplified, so a value stays in
+  the register it is in. Release builds of the atomics probes
+  (`tests/atomics.py`) are 6 to 13 instructions per operation on x86_64
+  (20 to 27 before), 7 to 17 on AArch64 (27 to 35) and 12 to 31 on riscv64
+  (38 to 48), counting prologue and epilogue.
+- `#asm("text {}", operands...)` and `#asm({ "line" "line" }, operands...)`
+  run instructions in place on x86_64 (Intel syntax), AArch64, RISC-V and
+  Thumb, in debug and release, in both code generators. Each `{}` takes the
+  next operand; the instruction table supplies which operands are read or
+  written, required registers (`in al, dx`), clobbers (`cpuid`), widths and
+  memory effects, and the compiler chooses the remaining registers. Outputs
+  are variables or fields; constants become immediates; function names work
+  with `call {}`. Every `#asm` is volatile and ordered against other `#asm`,
+  volatile accesses and calls, and is a memory barrier only when some
+  instruction touches memory or is a system instruction (CSRs, interrupt
+  masking, control registers, port I/O, fences, traps). Functions with `#asm` inline normally:
+  a wrapper around `csrr` is one instruction where it is called. A function
+  whose body is only `#asm` has no prologue, frame or stack check (trap and
+  boot stubs). Its text may read its parameters from their argument
+  registers; it is never inlined when it does (names a register), ends
+  control flow, has a result or moves the stack pointer. Errors name an unknown instruction, one of another architecture,
+  width mismatches (`amoadd.w needs a 32-bit value; old is u64`), operand
+  count mismatches, non-place outputs, stack pointer changes and jumps out
+  of the block. Not available on WebAssembly.
+
+### Pre-freeze cleanup
+
+This reopens the 2026-11-13 language freeze once, by explicit decision, so the
+language and std freeze with one spelling for each thing.
+
+- `dyn fix` has three new kinds of row: renamed struct fields and enum
+  variants, and calls whose shape changed, which it rewrites from a template
+  (`math.wrapping_add(a, b)` becomes `#wrapping(a + b)`). It also deletes a
+  `try` or `catch` on a call that can no longer fail, migrates `*_test.dyn`
+  files and a moved type in a struct literal (`net.Address{}`), and puts a
+  new `use` after a file's leading `#target` line.
+- `dyn fix` writes `Enum.Variant` as `.Variant` wherever exactly that enum is
+  expected (rule 5), and `_ = f()` of a call that returns nothing as `f()`,
+  so code keeps one spelling. Both spellings still compile.
+- (breaking) The `str` alias is removed: text is written `[]const u8`. `str`
+  stays a reserved word, and each use is an error whose fix `dyn fix`
+  applies. Hovers in the language server show `[]const u8` too.
+- (breaking) `pub fn main` is an error: `main` is the entry, never an
+  export. `dyn fix` deletes the `pub`.
+- (breaking) A `use` imports one module. `use io "heap/io", "heap/mem"` is an
+  error, and `dyn fix` puts each import on its own line.
+- (breaking) `#sqrt`, `#floor`, `#ceil`, `#trunc` and `#round` take `f32` or
+  `f64` and return the same type, like `#fma`, so `f32` code needs no casts.
+  They used to take only `f64`: an `f32` argument widened and the result was
+  `f64`. An integer argument is now an error at the call (it used to widen to
+  `f64`); write `#cast(f64, n)`. `f32` uses the software routine on every
+  target for now.
+- (breaking) `TypeInfo`, the reflection ABI, is frozen in its final shape. It
+  gains `signed` (so a reflective decoder no longer guesses from the name,
+  which broke on `distinct type Meters = i32`) and `underlying_id` for a
+  `distinct` type. `member_count` and `parameter_count` are gone (use
+  `fields.len`, `variants.len` and `arguments.len`), and `result_id` is gone:
+  a function's result is its `element_id`. `TypeKind` gains `Rawptr` and
+  `Any`, which used to report `Invalid`, so an exhaustive `case` on a kind
+  needs two more arms.
+- (breaking) The ten vector names `u8x16`, `i8x16`, `u16x8`, `i16x8`,
+  `u32x4`, `i32x4`, `u64x2`, `i64x2`, `f32x4` and `f64x2` are reserved for
+  future 128-bit vector types and cannot be names, so adding the types later
+  breaks nothing. No program in the repository used them. `core/simd` stays
+  the portable vector library.
+- `union` is documented once, as a reserved word that declares nothing. The
+  pointer-free `union` approved on 2026-11-03 was cut before it shipped.
+- (breaking) One `copy` and `move`: `core/slice`'s, which now panic when the
+  destination is shorter than the source instead of copying a prefix (copy a
+  prefix with `slice.copy(destination, source[..n])`). `mem.copy`,
+  `mem.move` and `mem.swap` moved to `core/slice` with the same arguments, and
+  `dyn fix` rewrites them; `mem.clear` is removed (use `#init(pointer)`, or
+  `slice.zero(items)`). `core/slice`'s parameters are named `destination` and
+  `source`.
+- (breaking) `core/math` has one spelling per float function: the generic
+  `math.sin(x)` and the rest. The `f64` twins (`sqrt64`, `floor64`, …,
+  `atan2_64`, `pow64`) are private; `dyn fix` rewrites `math.floor64(x)` to
+  `math.floor(x)`. The float functions take `f32` or `f64` only: an integer
+  argument, which used to widen, is an error at the call.
+- (breaking) `math.wrapping_add`, `wrapping_sub` and `wrapping_mul` are
+  removed: `#wrapping(a + b)` says the same. `math.max_value<T>()` and
+  `min_value<T>()` are removed: `#max(T)` and `#min(T)` are constants that
+  also work in array lengths. `dyn fix` rewrites each call, keeping an
+  operand that is an operation in parentheses. `math.is_signed` stays.
+- (breaking) Constants are PascalCase, as style.md says: `math.Pi`, `Tau`,
+  `E`, `Ln2`, `Ln10`, `Sqrt2`, `Epsilon64`, `Epsilon32`, `edit.ContextLimit`
+  and `ui.DefaultStyle`. `math.Pi` and the other irrational constants are
+  untyped, like a float literal, so `x: f32 = math.Pi` needs no cast.
+- (breaking) One nil-stub vocabulary. The stub is `Nil` in each module
+  (`json.Nil`, `toml.Nil`, `xml.Nil`, `mdesk.Nil`, was `nil_value` or
+  `nil_node`), the predicate is `is_missing` (`xml.is_nil` and `mdesk.is_nil`
+  are renamed), and the zero kind is `Missing` everywhere (`mdesk.Kind.Nil` is
+  `Missing`). `mdesk.empty()` is removed: write `&mdesk.Nil`. `dyn fix` does
+  all of it.
+- (breaking) `heap/encoding/json/read`, the experimental compact read-only
+  JSON DOM, is removed so the freeze does not freeze an experiment; use
+  `heap/encoding/json`. `json.array_get` is removed (`json.at`, which `dyn fix`
+  writes), and `json.array_length` and `json.length` become `json.count`,
+  which counts an array's elements or an object's members and is 0 for any
+  other value: a string's byte length is `value.text.len`. `dyn fix` renames
+  `array_length`; each `length` call needs a look.
+- (breaking) `core/parse` has one failure model. `parse.value<T>(text)` and
+  `parse.value_base<T>(text, base)` return `T!parse.ParseErr` for any integer
+  type, `f32`, `f64` and `bool`: `Invalid(offset)` at the first bad byte,
+  `TooLarge(offset)` when the digits are fine but the value does not fit.
+  `parse.parse`, `parse_base` and `valid` (zero on bad input, then check) and
+  `u64_decimal` / `i64_decimal` are removed. `dyn fix` rewrites
+  `parse.u64_decimal(t)` to `parse.value<u64>(t)` and `parse.parse<T>(t)` to
+  `(parse.value<T>(t) catch 0)`; a `valid` check is rewritten by hand.
+- (breaking) Every codec has one shape: `compress(arena, source, level)`,
+  `compress_to(destination, source, level, ...)`, `compress_bound(size)`,
+  `decompress(arena, source)`, `decoder` and `decoder_reader`, and `resume`
+  for incremental input. Corrupt input fails with `parse.ParseErr` and levels
+  are `i32` in every codec. In `heap/compress/deflate`: `deflate` is
+  `compress_to`, `deflate_bound` is `compress_bound`, `inflate` is
+  `decompress`, and `compress(arena, ...)` is new; the step struct `Result` is
+  `Progress { written, consumed, ended, full }` (`done` was `ended`), and
+  `resume` returns `Progress!parse.ParseErr` instead of a raw `error: isize`
+  on the state, which now has `failed` and `full`. gzip lives in
+  `heap/compress/gzip` only: `deflate.gunzip` is `gzip.decompress`,
+  `deflate.resume_gzip` and `GzipState` are `gzip.resume` and `gzip.State`,
+  `gzip.write` is `gzip.compress_to`, and the `gzip.Result`, `Decoder`,
+  `Inflated` and `Encoder` aliases are gone (name the `deflate` types). The
+  RFC 1952 header parser, `deflate.GzipHeader` and `gzip_header_step`, is
+  public because both modules use it. `dyn fix` applies the renames and moves.
+- (breaking) `std/compress/zstd` moved into `vendor/zstd`, so std no longer
+  depends on a vendor package for compression (`std/net/tls` stays the one
+  std-to-vendor edge). The binding's caller-buffer `compress` and
+  `decompress` are `compress_to` and `decompress_to` and return the bytes
+  written; `decompress` and `decompress_to` fail with `parse.ParseErr`.
+  `vendor/lz4`'s are `compress_to` and `decompress_to` the same way. `dyn fix`
+  rewrites the `use` path; calls on the old caller-buffer forms are fixed by
+  hand.
+- (breaking) The web API is data first. A route table is a module-level
+  array, `routes: [N]http.Route<App> = [http.get("/", index), ...]` (with
+  `http.post`, `put`, `patch`, `delete` and `route` for any other method), and
+  `http.router(routes[..], app)` checks it once: a bad pattern sets
+  `router.failed`, `failure` and `failed_route` instead of failing one `add`
+  at a time. `http.dispatch(&router, response, request)` runs it, and
+  `evented.serve_router(arena, workers, address, config, &router)` serves it,
+  refusing a bad table before it listens. `evented.serve`, `start` and
+  `start_shared` take a typed `handler` and its `state: *T` instead of an
+  `http.Handler` and a `rawptr`; `evented.state<T>(request)` gives the state to
+  an untyped hook such as a `large_bodies` handler. `http.form_value` and
+  `query_value` are `http.form` and `http.query` (`dyn fix` renames them), and
+  `http.form_or` and `query_or` take a fallback for a missing value while a
+  malformed one still fails. Removed: `http.Typed`, `Binding`, `bind`,
+  `bind_routes`, `typed_routes`, `TypedRoute` (`Route`), `Routes` (`Router`),
+  `add`, `serve_routes` (`dispatch`), `query_has` (`query_or`), and the
+  public `form_field` and `match_path`.
+- (breaking) One convention per name pattern; `dyn fix` renames every one.
+  Lifecycle verbs: `fiber.create`/`create_isolated`/`destroy` are
+  `alloc`/`alloc_isolated`/`release`, `heap.free`/`free_array` are
+  `release`/`release_array`, the TLS `*_create` functions are `*_alloc` and
+  `peer_certificate_owned` is `peer_certificate_alloc`, and `http.make_asset`
+  is `push_asset`. Counts: `ring.length` is `ring.count`, `sync.channel_len`
+  is `channel_count`, the `encoded_size` of cbor, msgpack and protobuf is
+  `encoded_len`, `binary.uleb128_size` is `uleb128_len` and
+  `hpack.huffman_length` is `huffman_len`. Iterator steps are `next_<thing>`:
+  `bytes.next_split`, `path.next_component`, `fs.next_entry`,
+  `json.next_token`. Errors: `sync.ChanErr` is `ChannelErr`, and
+  `sync.recv`/`try_recv` are `receive`/`try_receive`. Verb first, type last:
+  `fmt.u64_decimal`, `i64_decimal`, `f64_decimal`, `u64_base` and
+  `f64_shortest` are `fmt.format_u64`, `format_i64`, `format_f64`,
+  `format_u64_base` and `format_f64_shortest`.
+- (breaking) Cleanup cannot fail, so it works in a `defer`: `sqlite.close`
+  (now `sqlite3_close_v2`, which waits for the last statement) and
+  `dynlib.close` return nothing. `dyn fix` deletes the `try` or `catch`.
+- (breaking) `json.add` and `json.add_member` panic on a program bug (a
+  child that already has a parent, a cycle, too much depth, a parent that is
+  not a container) and return nothing; `dyn fix` drops a `_ = `, and an `if
+  !json.add(...)` check is deleted by hand.
+- (breaking) `core/reflect`'s `Kind` and `category` are removed: read
+  `#typeof(value).kind`, the builtin `TypeKind`.
+- (breaking) Hashes live in `core/hash`, named by algorithm, seed first:
+  `hash.hash64` is `fnv1a64`, `wyhash(source, seed)` is `wyhash(seed,
+  source)` (swap the arguments by hand), and SipHash-1-3, `hash_bytes(seed,
+  key)` in `heap/container/hash`, is `core/hash`'s `siphash13(seed, source)`.
+  The intrusive chained table `heap/container/hash` is `heap/container/chain`,
+  so `use "core/hash"` and the table no longer both bind `hash`.
+  `map.text_equal` is `bytes.equal`. `dyn fix` rewrites the paths and names
+  where the names are free.
+- (breaking) `bufio.read_until(&reader, destination, delimiter)` follows the
+  iterator rule like `read_line`: it returns the record as `[]u8!io.IoErr`,
+  sets `reader.ended` at the end of the input, and fails with `Capacity` when
+  destination fills (the next call continues the record). `ReadStatus` and
+  `ReadResult` are removed.
+- (breaking) Public durations are `i64` nanoseconds, written
+  `50 * time.Millisecond`: `socket.poll`, `socket.wait`,
+  `socket.receive_timeout`, `socket.send_timeout`, `event.wait`,
+  `http.limiter`'s period (and `http.allow_at`'s time), `session.start`'s
+  length, `dns.resolve_ipv4` and `resolve_ipv6`, `pty.readable`, and
+  `process.CaptureOptions.timeout` (was `timeout_milliseconds`) all took
+  milliseconds or seconds. The evented `Config` fields are
+  `idle_timeout`, `write_timeout` and `evict_idle_after` (were
+  `idle_timeout_milliseconds`, `write_timeout_milliseconds` and
+  `evict_idle_milliseconds`). `time.monotonic()` reads the monotonic clock
+  in nanoseconds (was `monotonic_milliseconds`), and
+  `time.deadline_remaining_milliseconds` is removed: write
+  `socket.poll_milliseconds(time.deadline_remaining(&deadline))`. The OS
+  layer converts, rounding up; `socket.poll_milliseconds` is the one
+  conversion, for code that calls a poll-style API itself. The compiler
+  cannot tell a millisecond count from a nanosecond one: review each call.
+- (breaking) A non-blocking `try_*` call reports "not now" as a value, never
+  as a failure. `sync.ChannelErr` keeps only `Closed`; `sync.try_send(c,
+  value)` returns `bool!ChannelErr` (false when full), and
+  `sync.try_receive(c, &value)` returns `bool!ChannelErr` (false when empty)
+  and writes the value into its second argument. By hand.
+- (breaking) Every builder's `finish` returns bare `T!`, like `fmt.finish`
+  and `html.finish`: `json.finish` is `[]const u8!` (it was
+  `[]const u8!io.IoErr` with `Capacity` and `InvalidInput`), so a handler
+  returning `!io.IoErr` writes `json.finish(&out) catch { fail .Capacity }`.
+  `poly1305.finish` returns `[16]u8` and panics on a state that is not keyed,
+  which is a bug. By hand.
+- (breaking) `ended` is the one end-of-input flag. `http.ChunkStep.done` is
+  `ended`; `csv.Scanner.finished` and `StreamScanner.finished`, which said
+  the last field was returned, are `final_returned`; `http.Parts.done` is
+  `closing_seen`. `dyn fix` renames them. `WebSocketFrame.complete` (one
+  frame is whole) and the `der.finished()` and scanner `finished()`
+  predicates (no input left) stay.
+- (breaking) A sticky failure is always `failed: bool` plus `failure: E`.
+  The `error` field of `cbor.Reader`, `msgpack.Reader`, `protobuf.Reader` and
+  `watch.Watcher` is `failure` (`dyn fix`). `ini.Scanner`, `der.Cursor` and
+  `unicode.Graphemes` keep their failure as `failure: parse.ParseErr`, whose
+  payload holds the offset: `error_offset`, `error_line` and `too_large` are
+  removed. After an INI failure `scanner.line` is the malformed line
+  (`dyn fix` writes `error_line` as `line`); read the offset with
+  `parse.offset(state.failure)`.
+- (breaking) Status enums no longer carry failures. `http.frame_request`,
+  `frame_request_decoding` and `frame_request_head` return
+  `FrameResult!parse.ParseErr`: `FrameStatus` is `{Incomplete, Ready}`, a
+  malformed request fails with `Invalid` at its offset (`FrameResult.offset`
+  is gone), and one that can never fit with `TooLarge`. An evented
+  `Transport`'s `handshake`, `read` and `write` return
+  `TransportIo!io.IoErr` (`TransportStatus` loses `Failed`), and the
+  experimental `Quic` hooks return `QuicIo!io.IoErr` (`QuicStatus` loses
+  `Failed`). By hand: a `catch` where code tested `.Invalid`, `.Capacity` or
+  `.Failed`.
+- (breaking) Core decoders fail instead of returning `valid: bool`:
+  `binary.uleb128_decode` returns `Decode!` (`Decode` is `{value,
+  consumed}`; bare `!` because `core/parse` builds on it),
+  `hpack.read_integer` and `read_string` return `Integer!parse.ParseErr` and
+  `Text!parse.ParseErr`, `hpack.huffman_decode` returns the bytes written as
+  `usize!parse.ParseErr` (`Decoded` is gone), `qpack.decode_prefix` returns
+  the bytes it took as `usize!parse.ParseErr` (`Prefix` is gone),
+  `font.table` returns `Table!parse.ParseErr` (a missing table is empty with
+  offset 0; `ok` is gone), and `regex.Program` loses `valid` and `error`,
+  since `compile` already fails. `utf8.decode` and `utf16.decode` keep
+  `valid`: invalid text decodes to U+FFFD. Each call needs a `catch` or
+  `try` by hand.
+- std imports its own modules under their own names, so `dyn docs` and the
+  std index print `io.IoErr`, `mem.Arena` and `bytes`, never `stream.IoErr`,
+  `memory.Arena` or `byte_ops`. Nothing changes for callers.
+- (breaking) The ASCII case helpers say what they take: `bytes.ascii_lower(byte)
+  u8` and `ascii_upper(byte) u8` (were `ascii_to_lower` and
+  `ascii_to_upper`, which `dyn fix` renames), and
+  `bytes.ascii_lower_in_place(text)` lowers a slice (was `ascii_lower(text)`,
+  renamed by hand because the old name now takes a byte).
+- (breaking) `x509.Reason` is `x509.CertErr`, an error with no `None`
+  variant. `x509.validate` returns `Validation!CertErr`: a trusted chain
+  gives `Validation{ anchor }`, and a rejected one fails with the reason, so
+  `valid`, `reason` and `index` are gone. `dyn fix` renames the enum; a check
+  of `result.valid` or `result.reason` becomes a `catch` by hand.
+- (breaking) A constructor that fills caller storage is `init(&value, ...)`
+  everywhere, and `init` never returns the value: `ring.init(&ring,
+  backing)` (was `ring := ring.init(backing)`), `blake2b.init(&state,
+  length, key)` and `poly1305.init(&state, key) !`. `heap/container/map` has
+  two inits instead of four: `init(&m, arena)` and `init_with(&m, arena,
+  seed, hash_key, equal_key)`. `map.default_hash` and `default_equal` are
+  public for a seeded map with the usual hashing, and `map.DefaultSeed` is
+  the seed `init` uses. `dyn fix` rewrites `init_seeded` and
+  `init_seeded_with`; the old four-argument `init_with` gains
+  `map.DefaultSeed` by hand, and so do the ring, blake2b and poly1305 calls.
+- (breaking) `core/crypto/sha2` is split into `core/crypto/sha256` and
+  `core/crypto/sha512`, each with `State`, `init(&state)`, `update`, `finish`
+  and `sum`, like `blake2b`: `sha2.Sha256` is `sha256.State`, `sum256` is
+  `sha256.sum`, `compress256` is `sha256.compress`, and `Sha512`,
+  `init512`, `update512`, `finish512` and `sum512` are `sha512.State`,
+  `init`, `update`, `finish` and `sum`. `dyn fix` rewrites each use and
+  import, except in a file that already declares `sha256` (such as `hmac`,
+  whose `hmac.sha256` keeps its name).
+- (breaking) Smaller overlaps: `heap/html/template` is removed, since it only
+  re-exported `heap/text/template`'s `Template`, `Field` and `parse`; its
+  `render` is `template.render_html`, and `dyn fix` rewrites the uses.
+  `evented.respond_compressed` is `respond_gzip`, so it no longer shares a
+  name with `http.respond_compressed`, which takes the encoder and level
+  (`dyn fix`). std.md says why `std/profile` and `core/observe`, and
+  `std/thread` and `std/thread/posix`, both exist.
+- (breaking) Socket descriptors live in `std/net/socket`, and `std/net` keeps
+  the stream `Listener` and `Connection`, so `net.connect_unix` (a descriptor
+  call) and `net.unix_connect` (a typed one) no longer sit side by side.
+  `socket.open` (was `net.socket`), `bind*`, `connect*`, `listen`, `accept*`,
+  `send*`, `receive*`, the `try_*` forms, `shutdown`, `poll`, `wait`, the
+  options, multicast, `pending_error` (was `socket_error`), the constants and
+  the address types and constructors (`socket.ipv4`, `ipv6`, `unix`,
+  `Address`, `Ip`, `address_ip`, `ip_text`) moved; the addresses went down
+  with the descriptors because `std/net` builds on `std/net/socket` and
+  imports cannot cycle. The typed calls are verb first: `net.listen_tcp_ipv4`,
+  `listen_tcp_ipv4_shared`, `connect_tcp_ipv4`, the `ipv6` pair,
+  `listen_unix` and `connect_unix` (were `tcp_listen_ipv4`, …, `unix_listen`
+  and `unix_connect`). `net.ipv4_address` is removed (`socket.ipv4`). `dyn
+  fix` applies every move and rename, adding `use "std/net/socket"`; a raw
+  `net.connect_unix(descriptor, address)` becomes `socket.connect_unix` by
+  hand, and so does a file whose local variable is named `socket`.
+- (breaking) One fixed-storage byte writer, `fmt.Buffer`: sticky, it rolls
+  back a write that does not fit and fails once at `fmt.finish`.
+  `io.buffer_writer(&buffer)` passes one where an `io.Writer` is expected (a
+  write that does not fit fails with `Capacity`); `io.BufferWriter` and its
+  `buffer_writer_bytes`, `buffer_writer_reset` and `buffer_writer_adapter` are
+  removed (`fmt.bytes`, `fmt.clear`, `io.buffer_writer`, which `dyn fix`
+  writes), and `io.buffer_writer(storage)` becomes `fmt.buffer(storage)` by
+  hand. `heap/bytes/builder` only grows in an arena: `append_grow` is
+  `append(arena, &b, bytes)`, the fixed `append(&b, bytes) !` is removed, and
+  `from_buffer(storage)` is `builder.Builder{ storage: storage }` (`dyn fix`
+  for both renames).
+- (breaking) `#step` is removed: nothing outside its own tests used it. Write
+  a condition loop, `i := first` then `for i < last { ...; i += step }`.
+- The parser recognizes the expression builtins from the same table,
+  `src/builtins.inc`, that the language server reads (`#step` and
+  `#syscall` are gone from it), and the language server's snippets indent
+  with two spaces instead of a tab.
+- Fix: `#init(p)` in a program of 2048 or more functions, where bodies are
+  checked in parallel, failed with "failed to lower typed Dyn IR" for a
+  struct without field defaults, and made the native backend reject the
+  function for any other type.
+- Tests: `tests/arena-sparse` prints "sparse" instead of a resident size
+  that moved with the binary's layout.
+
 ## 0.1.0-preview.50
 
 - (breaking) `io.IoErr` has a new variant, `Library(code)`, for a native

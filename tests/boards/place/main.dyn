@@ -1,0 +1,15 @@
+use "heap/io"
+use "./drivers"
+
+const Limit: u32 = 3
+marker: [4]u64 = [0x1111, 0x2222, 0x3333, 0x4444]
+table: [512]u64
+unused: u64 = 7
+far: u32
+
+fn main() {
+  table[3] = 9
+  far = Limit
+  drivers.poke()
+  io.println("marker {x} table {} buffer {} far {}", marker[1], table[3], drivers.count(), far)
+}

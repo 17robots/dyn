@@ -3,6 +3,7 @@ use csv "heap/encoding/csv"
 use xml "heap/encoding/xml"
 use ini "heap/encoding/ini"
 use io "heap/io"
+use fmt "heap/fmt"
 use bytes "core/bytes"
 use json "heap/encoding/json"
 use mem "heap/mem"
@@ -154,10 +155,10 @@ fn json_document(source: []const u8, expected: bool) {
 }
 fn json_stream_check(value: *const json.Value, document: []const u8, expected: bool, prefix: []const u8) {
   storage: [128]u8
-  output := io.buffer_writer(storage[..])
+  output := fmt.buffer(storage[..])
   code: u8 = 0
-  json.write(io.buffer_writer_adapter(&output), value) catch err { code = io_code(err) }
-  written := io.buffer_writer_bytes(&output)
+  json.write(io.buffer_writer(&output), value) catch err { code = io_code(err) }
+  written := fmt.bytes(&output)
   if expected {
     if code != 0 || !bytes.equal(written, document) {
       #panic("JSON streaming UTF8 roundtrip")
@@ -172,10 +173,10 @@ fn json_bytes(value: []const u8, expected: bool) {
   quoted: [64]u8
   quoted[0] = '"'
   for i in 0..value.len {
-    quoted[i+1] = value[i]
+    quoted[i + 1] = value[i]
   }
-  quoted[value.len+1] = '"'
-  length := value.len+2
+  quoted[value.len + 1] = '"'
+  length := value.len + 2
   json_document(quoted[..length], expected)
   arena_storage: [512]u8
   arena := mem.arena_from_buffer(arena_storage[..])
@@ -187,28 +188,29 @@ fn json_bytes(value: []const u8, expected: bool) {
   object: [80]u8
   object[0] = '{'
   for i in 0..length {
-    object[i+1] = quoted[i]
+    object[i + 1] = quoted[i]
   }
   tail := ":null}"
   for i in 0..tail.len {
-    object[length+1+i] = tail[i]
+    object[length + 1 + i] = tail[i]
   }
-  json_document(object[..length+1+tail.len], expected)
+  json_document(object[..length + 1 + tail.len], expected)
   object_value := json.push_object(arena)
   child := json.push_null(arena)
-  if object_value == nil || child == nil || !json.add_member(object_value, value, child) {
+  if object_value == nil || child == nil {
     #panic("JSON test member allocation")
   }
-  json_stream_check(object_value, object[..length+1+tail.len], expected, "{")
+  json.add_member(object_value, value, child)
+  json_stream_check(object_value, object[..length + 1 + tail.len], expected, "{")
   head := "{\"k\":"
   for i in 0..head.len {
     object[i] = head[i]
   }
   for i in 0..length {
-    object[head.len+i] = quoted[i]
+    object[head.len + i] = quoted[i]
   }
-  object[head.len+length] = '}'
-  json_document(object[..head.len+length+1], expected)
+  object[head.len + length] = '}'
+  json_document(object[..head.len + length + 1], expected)
   storage: [64 + mem.ArenaBufferOverhead]u8
   output := mem.arena_from_buffer(storage[..])
   written := json.write_string(output, value)
@@ -251,11 +253,11 @@ fn recorded_errors() {
       break
     }
     if scan.ended { break }
-    if item.kind == ini.Kind.Pair {
+    if item.kind == .Pair {
       keys += 1
     }
   }
-  if keys != 1 || !ini_failed || scan.error_line != 2 {
+  if keys != 1 || !ini_failed || scan.line != 2 {
     #panic("INI stops at the first error")
   }
   fields := csv.scanner("a,b\"c,d")

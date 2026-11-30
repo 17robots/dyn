@@ -11,8 +11,8 @@ use "std/io"
 use "std/net"
 use "std/net/http"
 use "std/net/http/concurrent"
-use "std/sync"
 use "std/time"
+use "core/sync/atomic"
 
 const Maximum: u64 = 9007199254740991
 const Services: [16][]const u8 = ["svc00", "svc01", "svc02", "svc03", "svc04", "svc05", "svc06", "svc07", "svc08", "svc09", "svc10", "svc11", "svc12", "svc13", "svc14", "svc15"]
@@ -257,14 +257,14 @@ fn search(directory: []const u8) {
   member(arena, root, "matching_files", result.matching_files)
   print_json(json.encode(arena, root))
 }
-struct App { quit: sync.AtomicU32 }
+struct App { quit: atomic.AtomicU32 }
 fn handle(response: *http.Response, request: *const http.Request) http.Result {
   if strings.equal(request.method, "GET") && strings.equal(request.target, "/health") {
     return http.respond(response, "ok\n", http.ResponseOptions{ content_type: "text/plain", close_connection: true })
   }
   if strings.equal(request.method, "POST") && strings.equal(request.target, "/quit") {
     result := http.respond(response, "bye\n", http.ResponseOptions{ close_connection: true })
-    sync.store_u32(&#cast(*App, request.context).quit, 1)
+    atomic.store_u32(&#cast(*App, request.context).quit, 1, atomic.SeqCst)
     return result
   }
   if !strings.equal(request.method, "POST") || !strings.equal(request.target, "/summarize") {
@@ -314,7 +314,7 @@ fn serve() {
   _ = io.write_all(io.stdout(), "port ")
   _ = io.write_all(io.stdout(), fmt.u64_decimal(arena, port))
   _ = io.write_all(io.stdout(), "\n")
-  for sync.load_u32(&state.quit) == 0 {
+  for atomic.load_u32(&state.quit, atomic.SeqCst) == 0 {
     _ = time.sleep(time.Millisecond)
   }
   concurrent.stop(workers)

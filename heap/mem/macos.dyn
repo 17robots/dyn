@@ -3,12 +3,12 @@ use "std/os/macos/sys"
 // Address space each arena block reserves by default. Only touched pages cost memory.
 const DefaultBlock: usize = 64 * GiB
 fn mapping_allocate(size: usize) Mapping {
-  address := #syscall(sys.Mmap, 0, size, 3, 4098, -1, 0)
+  address := sys.syscall6(sys.Mmap, 0, size, 3, 4098, -1, 0)
   if address < 0 { return Mapping{ error: address } }
   return Mapping{ bytes: #slice(#cast(*u8, address), size), committed: size, ok: true, zeroed: true }
 }
 fn mapping_release(bytes: []u8) isize {
-  return #syscall(sys.Munmap, &bytes[0], bytes.len)
+  return sys.syscall2(sys.Munmap, &bytes[0], bytes.len)
 }
 // The whole mapping is committed at creation.
 fn mapping_commit(bytes: []u8, from: usize, to: usize) bool {
@@ -34,18 +34,18 @@ fn mapping_protect(bytes: []u8, from: usize, to: usize, accessible: bool) bool {
     limit := base + bytes.len
     if pend > limit { pend = limit }
     if pend <= pstart { return true }
-    return #syscall(sys.Mprotect, pstart, pend - pstart, 3) == 0
+    return sys.syscall3(sys.Mprotect, pstart, pend - pstart, 3) == 0
   }
   pstart := (start + mask) & ~mask
   pend := (end + mask) & ~mask
   limit := base + bytes.len
   if pend > limit { pend = limit }
   if pend <= pstart { return true }
-  return #syscall(sys.Mprotect, pstart, pend - pstart, 0) == 0
+  return sys.syscall3(sys.Mprotect, pstart, pend - pstart, 0) == 0
 }
 
 fn mapping_thread_id() u64 {
-  return #cast(u64, #syscall(sys.ThreadSelfid))
+  return #cast(u64, sys.syscall0(sys.ThreadSelfid))
 }
 
 fn mapping_check_lifetimes() bool {

@@ -47,23 +47,23 @@ fn crash_signal(number: i32, information: rawptr, context: rawptr) {
     return
   }
   standard := Action{}
-  _ = #syscall(sys.RtSigaction, number, &standard, 0, 8)
+  _ = sys.syscall4(sys.RtSigaction, number, &standard, 0, 8)
   // SIG_UNBLOCK, in case the signal was blocked when it was forced.
   bit: u64 = #cast(u64, 1) << (index - 1)
-  _ = #syscall(sys.RtSigprocmask, 1, &bit, 0, 8)
-  _ = #syscall(sys.Kill, #syscall(sys.Getpid), number)
-  _ = #syscall(sys.ExitGroup, 128 + number)
+  _ = sys.syscall4(sys.RtSigprocmask, 1, &bit, 0, 8)
+  _ = sys.syscall2(sys.Kill, sys.syscall0(sys.Getpid), number)
+  _ = sys.syscall1(sys.ExitGroup, 128 + number)
 }
 
 fn crash_install() {
   handler := #cast(usize, #cast(rawptr, crash_signal))
   for number in crash_signals {
     previous: Action
-    if #syscall(sys.RtSigaction, number, 0, &previous, 8) < 0 { continue }
+    if sys.syscall4(sys.RtSigaction, number, 0, &previous, 8) < 0 { continue }
     if previous.handler == handler_ignore || previous.handler == handler { continue }
     crash_previous[number] = previous
     action := crash_action(handler, &previous)
-    if #syscall(sys.RtSigaction, number, &action, 0, 8) == 0 {
+    if sys.syscall4(sys.RtSigaction, number, &action, 0, 8) == 0 {
       crash_installed |= #cast(u64, 1) << (number - 1)
     }
   }
@@ -76,9 +76,9 @@ fn crash_uninstall() {
     if (crash_installed & bit) == 0 { continue }
     crash_installed &= ~bit
     current: Action
-    if #syscall(sys.RtSigaction, number, 0, &current, 8) < 0 { continue }
+    if sys.syscall4(sys.RtSigaction, number, 0, &current, 8) < 0 { continue }
     if current.handler == handler {
-      _ = #syscall(sys.RtSigaction, number, &crash_previous[number], 0, 8)
+      _ = sys.syscall4(sys.RtSigaction, number, &crash_previous[number], 0, 8)
     }
   }
 }

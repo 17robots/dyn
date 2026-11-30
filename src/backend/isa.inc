@@ -254,22 +254,65 @@ static void isa_call_symbol(BackendContext *ctx, unsigned symbol) {
 /* Check before any stack store. Only caller-saved scratch is changed on the
    success path; argument registers and synthesized comparison flags survive. */
 static void bare_stack_check(BackendContext *ctx, uint32_t bytes) {
-  if (!ctx->bare_stack_limit || !bytes) return;
-  uint64_t threshold = (uint64_t)ctx->bare_stack_limit + bytes;
-  if (threshold > UINT32_MAX) { ctx->text.failed = true; return; }
+  if (!ctx->bare_stack_checks || !bytes) return;
+  /* The limit is the word dyn_stack_limit: the program's own global when it
+     names one (core/embedded/stack), else the weak default the object
+     defines, which a start file may replace. */
+  unsigned symbol;
+  if (ctx->stack_limit_global && ctx->global_symbols[ctx->stack_limit_global - 1])
+    symbol = ctx->global_symbols[ctx->stack_limit_global - 1];
+  else {
+    if (!ctx->runtime_index[RUNTIME_STACK_LIMIT])
+      ctx->runtime_index[RUNTIME_STACK_LIMIT] = (unsigned)(ctx->runtime_base + ctx->runtime_count++);
+    symbol = ctx->runtime_index[RUNTIME_STACK_LIMIT];
+  }
   if (ctx->t32) {
-    t32_li(ctx,T32_T2,(uint32_t)threshold);
+    /* r12 <- dyn_stack_limit + bytes; cmp sp, r12. Only r12: the check
+       runs before the prologue saves anything, so a callee-saved register
+       such as r10 must not be touched. A large size is added in pieces, each
+       an 8-bit value at a shift (a modified immediate), the low 12 bits
+       last. */
+    t32_symbol(ctx,T32_T2,symbol,0);
+    t32_mem(ctx,T32_LDR,T32_T2,T32_T2,0);
+    uint32_t rest = bytes;
+    while (rest > 4095) {
+      unsigned top = 31 - (unsigned)__builtin_clz(rest), shift = top >= 7 ? top - 7 : 0;
+      uint32_t piece = rest & (UINT32_C(0xff) << shift);
+      t32_dpi(ctx,T32_ADD,false,T32_T2,T32_T2,(unsigned)t32_modimm(piece));
+      rest -= piece;
+    }
+    if (rest) t32_add_imm(ctx,T32_T2,T32_T2,rest);
     t32_dp(ctx,T32_SUB,true,15,T32_SP,T32_T2,0,0);
     size_t enough = t32_skip(ctx,T32_HS);
     runtime_call(ctx,RUNTIME_STACK_OVERFLOW);
     t16(ctx,0xDE00); /* UDF if a fatal handler unexpectedly returns. */
     t32_land(ctx,enough);
-  } else {
-    rv_imm(ctx,6,threshold);
-    rv_b(ctx,2,6,7,16); /* bgeu sp,t1 past call and trap */
-    runtime_call(ctx,RUNTIME_STACK_OVERFLOW);
-    word(ctx,0x00100073); /* ebreak */
+    return;
   }
+  if (!ctx->rv64 && !ctx->rv32 && !ctx->a64) {
+    /* x86_64-none, in the prologue only (no flags are live there):
+       mov r11, [rip + dyn_stack_limit]; add r11, bytes; cmp rsp, r11; jae ok. */
+    CODE(0x4c, 0x8b, 0x1d); relocate(ctx, symbol, R_X86_64_PC32, -4); word(ctx, 0);
+    CODE(0x49, 0x81, 0xc3); word(ctx, bytes);
+    CODE(0x4c, 0x39, 0xdc);
+    CODE(0x73, 0x00);
+    size_t skip = ctx->text.n;
+    runtime_call(ctx, RUNTIME_STACK_OVERFLOW);
+    CODE(0x0f, 0x0b); /* ud2 if the handler returns */
+    if (ctx->text.n - skip > 127) { ctx->text.failed = true; return; }
+    ctx->text.data[skip - 1] = (unsigned char)(ctx->text.n - skip);
+    return;
+  }
+  /* t1 <- dyn_stack_limit + bytes: auipc and a load through the anchor. */
+  if (ctx->rv_anchor_count >= MAX_NODES) { ctx->text.failed = true; return; }
+  unsigned anchor = ctx->rv_anchor_count++; ctx->rv_anchors[anchor] = (uint32_t)ctx->text.n;
+  relocate(ctx, symbol, 23, 0); word(ctx, 6 << 7 | 0x17);            /* auipc t1, %pcrel_hi */
+  relocate(ctx, 0x80000000u | anchor, 24, 0); rv_i(ctx, 3, 6, 6, 0, ctx->rv32 ? 2 : 3); /* lw/ld t1, %pcrel_lo(t1) */
+  if (bytes < 2048) rv_i(ctx, 0x13, 6, 6, bytes, 0);
+  else { rv_imm(ctx, 7, bytes); rv_r(ctx, 0x33, 6, 6, 7, 0, 0); }
+  rv_b(ctx,2,6,7,16); /* bgeu sp,t1 past call and trap */
+  runtime_call(ctx,RUNTIME_STACK_OVERFLOW);
+  word(ctx,0x00100073); /* ebreak */
 }
 /* reg <- address of .rodata + offset. */
 /* reg <- address of a local symbol plus offset, PC-relative with no GOT. */
@@ -674,20 +717,6 @@ static void isa_store_descriptor(BackendContext *ctx, DynType type) {
   CODE(0x49,0x89,0x03,0x49,0x89,0x53,8);
 }
 /* dyn_syscall6(a, b, c, d, e, f, number): seven pushed values, first pushed first. */
-static void isa_syscall(BackendContext *ctx) {
-  if (ctx->rv32 || ctx->t32) { ctx->text.failed = true; return; }
-  if (ctx->rv64) { for(unsigned i=0;i<7;++i)rv_memory(ctx,false,10+i,2,16*(6-i),3,false);runtime_call(ctx,9);ctx->stack_slots-=7;rv_address(ctx,2,2,112); return; }
-  if (ctx->a64) {
-    for (unsigned i = 0; i < 7; ++i) a64_sp_offset(ctx, A64_LDR, i, 16 * (6 - i));
-    runtime_call(ctx, 9); isa_drop(ctx, 7);
-    return;
-  }
-  const unsigned char regs[]={0xbc,0xb4,0x94,0x8c,0x84,0x8c};
-  for (unsigned i=0;i<6;++i) { byte(ctx,i<4?0x48:0x4c); CODE(0x8b); byte(ctx,regs[i]); byte(ctx,0x24); word(ctx,8*(6-i)); }
-  unsigned reserved=(1+((ctx->stack_slots+1)&1))*8;
-  CODE(0x48,0x8b,0x04,0x24,0x48,0x81,0xec); word(ctx,reserved); CODE(0x48,0x89,0x04,0x24);
-  runtime_call(ctx,9); CODE(0x48,0x81,0xc4); word(ctx,reserved+56); ctx->stack_slots-=7;
-}
 static void isa_int_to_float(BackendContext *ctx, bool f32, bool unsigned64) {
   if (ctx->t32) { t32_int_to_float(ctx, f32, unsigned64); return; }
   if (ctx->rv32) { r32_int_to_float(ctx, f32, unsigned64); return; }
@@ -968,7 +997,7 @@ static void isa_return(BackendContext *ctx) {
 }
 /* Function prologue with a frame of ctx->frame_bytes below FP. */
 static void isa_enter(BackendContext *ctx) {
-  if (ctx->bare_stack_limit) {
+  if (ctx->bare_stack_checks) {
     bare_stack_check(ctx,ctx->frame_bytes + (ctx->t32 ? T32_PUSHED + 64 + 128 : ctx->rv32 ? 16 + R32_SAVED + 128 : 16 + 128));
     if (ctx->dwarf && !backend_dwarf_prologue(ctx->dwarf,ctx->text.n)) ctx->text.failed=true;
   }

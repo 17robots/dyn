@@ -11,9 +11,9 @@ pub fn open_stream(response: *http.Response, options: http.ResponseOptions, topi
   if connection != nil && connection.h2 != nil {
     return try connection.worker.config.http2.open_stream(connection, response, options, topic)
   }
-  if connection == nil || connection.mode != Mode.Http || response.started || response.finished || response.head_only { fail .InvalidInput }
+  if connection == nil || connection.mode != .Http || response.started || response.finished || response.head_only { fail .InvalidInput }
   _ = try http.respond_stream(response, options)
-  connection.mode = Mode.Stream
+  connection.mode = .Stream
   connection.topic = topic
   connection.worker.on_deliver = deliver
   return peer_of(connection.worker, connection.index)
@@ -29,7 +29,7 @@ pub fn open_stream(response: *http.Response, options: http.ResponseOptions, topi
 pub fn upgrade(response: *http.Response, request: *const http.Request, topic: u64) Peer!io.IoErr {
   connection := connection_of(response)
   if connection != nil && connection.h2 != nil { return try connection.worker.config.http2.upgrade(connection, response, topic) }
-  if connection == nil || connection.mode != Mode.Http || response.started || response.finished { fail .InvalidInput }
+  if connection == nil || connection.mode != .Http || response.started || response.finished { fail .InvalidInput }
   if !bytes.equal(request.method, "GET") { fail .InvalidInput }
   key := try websocket.validate_upgrade_request(request.raw[..request.header_length])
   accept_storage: [64]u8
@@ -43,7 +43,7 @@ pub fn upgrade(response: *http.Response, request: *const http.Request, topic: u6
   if !push_bytes(connection, fmt.bytes(&head)) { fail .Capacity }
   response.started = true
   response.finished = true
-  connection.mode = Mode.WebSocket
+  connection.mode = .WebSocket
   connection.topic = topic
   connection.frames = websocket.message_state(true)
   connection.on_frames = websocket_frames
@@ -73,7 +73,7 @@ fn frames_live(source: FrameSource) bool {
   connection := &source.worker.connections[source.index]
   if !source.h2 { return !connection.close_after && !connection.failed }
   stream := &connection.h2.streams[source.stream]
-  return stream.phase == Phase.WebSocket && !stream.close_sent
+  return stream.phase == .WebSocket && !stream.close_sent
 }
 
 fn frames_send(source: FrameSource, opcode: u8, payload: []const u8) bool {
@@ -120,7 +120,7 @@ fn receive_frames(source: FrameSource, buffer: []u8, used: *usize, state: *webso
         if worker.config.on_message != nil {
           kind := MessageKind.Text
           if received.opcode == 2 {
-            kind = MessageKind.Binary
+            kind = .Binary
           }
           message := Message{ peer: frames_peer(source), kind: kind, payload: received.payload, context: worker.config.message_context }
           worker.config.on_message(&message)

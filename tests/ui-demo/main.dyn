@@ -76,7 +76,7 @@ fn main() {
     mem.arena_release(output)
     mem.arena_release(frame)
   }
-  context := ui.Context{ style: ui.default_style }
+  context := ui.Context{ style: ui.DefaultStyle }
   viewport := ui.Rect{ width: 480, height: 240 }
   count: i32 = 2
   grid := true

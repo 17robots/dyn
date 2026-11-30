@@ -2,9 +2,12 @@
 // uses #typeof or a math builtin. tools/gen-prelude.py embeds this file in
 // src/prelude.inc; no module may declare these names.
 
-enum TypeKind { Invalid, Void, Bool, Integer, Float, Pointer, Array, Slice, Struct, Enum, Function }
+// signed: an integer type that is signed. element_id: a pointer's pointee,
+// an array's or slice's element, a function's result (0 for void).
+// underlying_id: the type a distinct type is made from, 0 for any other.
+enum TypeKind { Invalid, Void, Bool, Integer, Float, Pointer, Array, Slice, Struct, Enum, Function, Rawptr, Any }
 struct TypeMember { name: []const u8, type_id: u64, value: u64 }
-struct TypeInfo { id: u64, kind: TypeKind, name: []const u8, size: usize, alignment: usize, element_id: u64, length: usize, member_count: usize, parameter_count: usize, result_id: u64, fields: []const TypeMember, variants: []const TypeMember, arguments: []const TypeMember }
+struct TypeInfo { id: u64, kind: TypeKind, name: []const u8, size: usize, alignment: usize, signed: bool, element_id: u64, underlying_id: u64, length: usize, fields: []const TypeMember, variants: []const TypeMember, arguments: []const TypeMember }
 
 // The TypeInfo of every type the program boxes into any, and of the types
 // inside them, sorted by id. The compiler fills it in after checking the
@@ -30,7 +33,7 @@ fn dyn_builtin_type_of(dyn_builtin_value: any) TypeInfo {
 // generator emits it instead of the call; these bodies run everywhere else.
 // Arithmetic assumes round-to-nearest, ties-to-even.
 
-fn dyn_builtin_trunc(dyn_builtin_x: f64) f64 {
+fn dyn_builtin_kernel_trunc(dyn_builtin_x: f64) f64 {
   dyn_builtin_bits := #bitcast(u64, dyn_builtin_x)
   dyn_builtin_exponent := #cast(i64, (dyn_builtin_bits >> 52) & 0x7ff) - 1023
   if dyn_builtin_exponent >= 52 { return dyn_builtin_x }
@@ -39,21 +42,21 @@ fn dyn_builtin_trunc(dyn_builtin_x: f64) f64 {
   return #bitcast(f64, dyn_builtin_bits & ~dyn_builtin_mask)
 }
 
-fn dyn_builtin_floor(dyn_builtin_x: f64) f64 {
-  dyn_builtin_t := dyn_builtin_trunc(dyn_builtin_x)
+fn dyn_builtin_kernel_floor(dyn_builtin_x: f64) f64 {
+  dyn_builtin_t := dyn_builtin_kernel_trunc(dyn_builtin_x)
   if dyn_builtin_t > dyn_builtin_x { return dyn_builtin_t - 1.0 }
   return dyn_builtin_t
 }
 
-fn dyn_builtin_ceil(dyn_builtin_x: f64) f64 {
-  dyn_builtin_t := dyn_builtin_trunc(dyn_builtin_x)
+fn dyn_builtin_kernel_ceil(dyn_builtin_x: f64) f64 {
+  dyn_builtin_t := dyn_builtin_kernel_trunc(dyn_builtin_x)
   if dyn_builtin_t < dyn_builtin_x { return dyn_builtin_t + 1.0 }
   return dyn_builtin_t
 }
 
 // Rounds half away from zero.
-fn dyn_builtin_round(dyn_builtin_x: f64) f64 {
-  dyn_builtin_t := dyn_builtin_trunc(dyn_builtin_x)
+fn dyn_builtin_kernel_round(dyn_builtin_x: f64) f64 {
+  dyn_builtin_t := dyn_builtin_kernel_trunc(dyn_builtin_x)
   dyn_builtin_difference := dyn_builtin_x - dyn_builtin_t
   if dyn_builtin_difference >= 0.5 { return dyn_builtin_t + 1.0 }
   if dyn_builtin_difference <= -0.5 { return dyn_builtin_t - 1.0 }
@@ -61,7 +64,7 @@ fn dyn_builtin_round(dyn_builtin_x: f64) f64 {
 }
 
 // Bit-by-bit square root, adapted from fdlibm e_sqrt; nearest-even rounding.
-fn dyn_builtin_sqrt(dyn_builtin_x: f64) f64 {
+fn dyn_builtin_kernel_sqrt(dyn_builtin_x: f64) f64 {
   dyn_builtin_sign: u32 = 0x80000000
   dyn_builtin_ix0 := #cast(u32, #bitcast(u64, dyn_builtin_x) >> 32)
   dyn_builtin_ix1 := #cast(u32, #bitcast(u64, dyn_builtin_x))
@@ -143,8 +146,62 @@ fn dyn_builtin_sqrt(dyn_builtin_x: f64) f64 {
   return #bitcast(f64, (#cast(u64, dyn_builtin_result_high) << 32) | #cast(u64, dyn_builtin_result_low))
 }
 
+// The builtins take f32 or f64 and return the same type. The f64 kernels
+// above are exact for f32 too: floor, ceil, trunc and round of a widened
+// f32 are f32 values, and sqrt rounds once more without changing the result
+// (53 >= 2 * 24 + 2 bits).
+fn dyn_builtin_sqrt<T>(dyn_builtin_x: T) T {
+  case T {
+    f32, f64 => { return #cast(T, dyn_builtin_kernel_sqrt(#cast(f64, dyn_builtin_x))) }
+    _ => { #assert(false, "#sqrt takes f32 or f64") }
+  }
+}
+
+fn dyn_builtin_floor<T>(dyn_builtin_x: T) T {
+  case T {
+    f32, f64 => { return #cast(T, dyn_builtin_kernel_floor(#cast(f64, dyn_builtin_x))) }
+    _ => { #assert(false, "#floor takes f32 or f64") }
+  }
+}
+
+fn dyn_builtin_ceil<T>(dyn_builtin_x: T) T {
+  case T {
+    f32, f64 => { return #cast(T, dyn_builtin_kernel_ceil(#cast(f64, dyn_builtin_x))) }
+    _ => { #assert(false, "#ceil takes f32 or f64") }
+  }
+}
+
+fn dyn_builtin_trunc<T>(dyn_builtin_x: T) T {
+  case T {
+    f32, f64 => { return #cast(T, dyn_builtin_kernel_trunc(#cast(f64, dyn_builtin_x))) }
+    _ => { #assert(false, "#trunc takes f32 or f64") }
+  }
+}
+
+fn dyn_builtin_round<T>(dyn_builtin_x: T) T {
+  case T {
+    f32, f64 => { return #cast(T, dyn_builtin_kernel_round(#cast(f64, dyn_builtin_x))) }
+    _ => { #assert(false, "#round takes f32 or f64") }
+  }
+}
+
+// #volatile_load(T, address) and #volatile_store(T, address, value): exactly one
+// access of T's width. The code generator emits the access in place where it
+// can; elsewhere these bodies run as opaque calls the optimizer never inlines.
+fn dyn_builtin_volatile_load<T>(dyn_builtin_address: usize) T {
+  return (#cast(*T, dyn_builtin_address)).*
+}
+
+fn dyn_builtin_volatile_store<T>(dyn_builtin_address: usize, dyn_builtin_value: T) {
+  (#cast(*T, dyn_builtin_address)).* = dyn_builtin_value
+}
+
 // x * y + z with one rounding, to f32 or f64.
 fn dyn_builtin_fma<T>(dyn_builtin_x, dyn_builtin_y, dyn_builtin_z: T) T {
+  case T {
+    f32, f64 => {}
+    _ => { #assert(false, "#fma takes f32 or f64") }
+  }
   if #sizeof(T) == 4 {
     return #cast(T, dyn_builtin_fused(#cast(f64, dyn_builtin_x), #cast(f64, dyn_builtin_y), #cast(f64, dyn_builtin_z), 24, -149))
   }

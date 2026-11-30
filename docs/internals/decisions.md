@@ -82,3 +82,25 @@ ordinary Dyn code: the compiler never treats code differently by its name or pat
   unsigned comparison compares values correctly; `x % n` narrows; generic inference
   uses the ordinary conversion rules. Pointer `<` stays.
 - 2026-11-16: not added: a variable in the `for` header, `#bitfield`. Deferred: `#soa`.
+- 2026-11-29: the pre-freeze cleanup reopens the 2026-11-13 freeze once
+  ([migration](../migrations/prefreeze-cleanup.md)); the freeze resumes after it.
+  - `.Variant` stays (rule 5, approved 2026-11-26). `dyn fix` writes `Enum.V` as
+    `.V` wherever exactly that enum is expected, so code has one spelling.
+  - `#offsetof` stays: an `#asm` operand needs a field offset by name as a
+    constant, which `TypeMember.value` (by index) cannot give. This reverses the
+    2026-11-16 removal. Labeled `break`/`continue`, `#load` and `#max`/`#min`
+    stay as well; the 2026-11-16 list of removals is void for them.
+  - `#step` is removed (it was added 2026-11-16 and had no real use).
+  - A range of two literals counts in `usize` (rule 8), so `for i in 0..3 { xs[i] }`
+    indexes without a cast.
+  - `union` is a reserved word only; the pointer-free union of 2026-11-03 was cut.
+  - `catch` blocks do not yield a value. Optional lookups get `X_or(..., fallback)`
+    library functions (`http.form_or`) instead of a value-yielding catch.
+  - Removed: the `str` alias, `pub fn main`, several modules in one `use`.
+  - Reserved: the ten 128-bit vector names `u8x16` … `f64x2`, so vector types can
+    come later without breaking code. No vector types before the freeze.
+  - `TypeInfo` gains `signed` and `underlying_id` and loses `member_count`,
+    `parameter_count` and `result_id`; `TypeKind` gains `Rawptr` and `Any`.
+  - DCF has no unit literals. Key names carry units (`stack_bytes`,
+    `timeout_ms`); `bytes` and `duration` schema types may come later; typed
+    literals in the syntax, never.

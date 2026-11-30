@@ -71,12 +71,8 @@ pub fn paddle_center(game: *const Game) i32 {
 }
 
 fn clamp(value: i32, low: i32, high: i32) i32 {
-  if value < low {
-    return low
-  }
-  if value > high {
-    return high
-  }
+  if value < low { return low }
+  if value > high { return high }
   return value
 }
 
@@ -88,9 +84,7 @@ fn hit_brick(game: *Game) bool {
     return false
   }
   index := #cast(usize, (y - BrickTop) / BrickHeight * Columns + x / BrickWidth)
-  if !game.bricks[index] {
-    return false
-  }
+  if !game.bricks[index] { return false }
   game.bricks[index] = false
   game.remaining -= 1
   game.score += 1
@@ -98,18 +92,16 @@ fn hit_brick(game: *Game) bool {
 }
 
 pub fn step(game: *Game, input: Input) {
-  if over(game) {
-    return
-  }
+  if over(game) { return }
   game.frame += 1
   case input {
-    Input.Left => {
+    .Left => {
       game.paddle -= PaddleSpeed
     }
-    Input.Right => {
+    .Right => {
       game.paddle += PaddleSpeed
     }
-    Input.None => {
+    .None => {
     }
   }
   game.paddle = clamp(game.paddle, 0, Width - PaddleWidth)

@@ -14,6 +14,16 @@ import struct
 ROOT = Path(__file__).resolve().parents[1]
 
 
+# RISC-V CSR numbers the runtime sources name (privileged spec, table 2.2).
+CSRS = {
+    'sstatus': 0x100, 'sie': 0x104, 'stvec': 0x105, 'sscratch': 0x140, 'sepc': 0x141,
+    'scause': 0x142, 'stval': 0x143, 'sip': 0x144, 'satp': 0x180,
+    'mstatus': 0x300, 'misa': 0x301, 'medeleg': 0x302, 'mideleg': 0x303, 'mie': 0x304,
+    'mtvec': 0x305, 'mscratch': 0x340, 'mepc': 0x341, 'mcause': 0x342, 'mtval': 0x343,
+    'mip': 0x344, 'mhartid': 0xf14, 'cycle': 0xc00, 'time': 0xc01, 'instret': 0xc02,
+}
+
+
 def pack(fmt, *args):
     return struct.pack('<' + fmt, *args)
 
@@ -76,11 +86,17 @@ class Assembler:
             offset = len(self.current.data)
         self.current.relocs.append((offset, name, kind, addend))
 
-    def preprocess(self, path, defines):
+    def preprocess(self, path, defines, macros=None):
+        # #define NAME text replaces NAME as a whole word in later lines.
+        macros = {} if macros is None else macros
         active = [True]
         result = []
         for line in path.read_text().splitlines():
             text = line.strip()
+            match = re.match(r'#define\s+(\w+)\s+(.*)', text)
+            if match and active[-1]:
+                macros[match[1]] = match[2].split('//', 1)[0].strip()
+                continue
             match = re.match(r'#(ifdef|ifndef)\s+(\w+)', text)
             if match:
                 yes = match[2] in defines
@@ -92,9 +108,12 @@ class Assembler:
             elif active[-1]:
                 match = re.match(r'#include "(.*?)"', text)
                 if match:
-                    result.extend(self.preprocess(path.parent / match[1], defines))
+                    result.extend(self.preprocess(path.parent / match[1], defines, macros))
                 elif not text.startswith('#'):
-                    result.append(line.split('//', 1)[0].strip())
+                    code = line.split('//', 1)[0].strip()
+                    for name, value in macros.items():
+                        code = re.sub(r'\b' + name + r'\b', value, code)
+                    result.append(code)
         if len(active) != 1:
             raise ValueError('unclosed preprocessor conditional')
         return result
@@ -220,6 +239,8 @@ class Assembler:
                 self.globals.add(name)
                 self.emit(bytes(int(size)))
                 self.current = old
+            elif op in ('.zero', '.space'):
+                self.emit(bytes(int(arg, 0)))
             elif op == '.p2align':
                 self.pad(1 << int(arg))
             elif op in ('.ascii', '.asciz'):
@@ -327,7 +348,9 @@ class Assembler:
         args = self.operands(tail[0]) if tail else []
         if line in ('rep movsb', 'rep stosb'):
             self.emit(b'\xf3\xa4' if line == 'rep movsb' else b'\xf3\xaa'); return
-        fixed = {'syscall': b'\x0f\x05', 'ud2': b'\x0f\x0b', 'ret': b'\xc3', 'retq': b'\xc3', 'cpuid': b'\x0f\xa2'}
+        fixed = {'syscall': b'\x0f\x05', 'ud2': b'\x0f\x0b', 'ret': b'\xc3', 'retq': b'\xc3', 'cpuid': b'\x0f\xa2',
+                 'cli': b'\xfa', 'sti': b'\xfb', 'hlt': b'\xf4', 'iretq': b'\x48\xcf', 'pushfq': b'\x9c',
+                 'popfq': b'\x9d', 'swapgs': b'\x0f\x01\xf8', 'pause': b'\xf3\x90', 'cld': b'\xfc'}
         if op in fixed:
             self.emit(fixed[op]); return
         suffix = op[-1] if op[-1] in 'qlb' else ''
@@ -346,6 +369,9 @@ class Assembler:
             self.branch(args[0], 'x32'); self.word(0); return
         if op == 'loop':
             self.emit(b'\xe2'); self.branch(args[0], 'x8'); self.emit(b'\0'); return
+        if base == 'push' and args[0].startswith('$'):
+            value = int(args[0][1:], 0)
+            self.emit(bytes([0x6a, value & 0xff]) if -128 <= value < 128 else b'\x68' + pack('i', value)); return
         if base in ('push', 'pop'):
             r, _ = self.reg(args[0])
             self.emit((b'\x41' if r >= 8 else b'') + bytes([(0x50 if base == 'push' else 0x58) + (r & 7)])); return
@@ -637,11 +663,28 @@ class Assembler:
             else:i(reg,base,n,f3,7 if op in ('fld','flw') else 3)
             return
         if op=='ecall':self.word(0x73);return
-        if op in ('csrw','csrs','csrr'):
-            csr={'mstatus':0x300,'mtvec':0x305,'mcause':0x342,'mepc':0x341,'mtval':0x343}[a[1] if op=='csrr' else a[0]]
-            if op=='csrr':self.word(0x73|r(a[0])<<7|2<<12|csr<<20)
-            else:self.word(0x73|(1 if op=='csrw' else 2)<<12|r(a[1])<<15|csr<<20)
-            return
+        # Zicsr: csrrw/csrrs/csrrc (funct3 1-3) and their immediate forms
+        # (5-7), plus the pseudo-instructions that write x0 or read only.
+        if op.startswith('csr'):
+            def csr(name):
+                return CSRS[name] if name in CSRS else int(name,0)
+            full={'csrrw':1,'csrrs':2,'csrrc':3,'csrrwi':5,'csrrsi':6,'csrrci':7}
+            short={'csrw':1,'csrs':2,'csrc':3,'csrwi':5,'csrsi':6,'csrci':7}
+            if op in full:
+                f3=full[op];rd=r(a[0]);number=csr(a[1]);source=int(a[2],0) if f3>4 else r(a[2])
+            elif op in short:
+                f3=short[op];rd=0;number=csr(a[0]);source=int(a[1],0) if f3>4 else r(a[1])
+            elif op=='csrr':
+                f3=2;rd=r(a[0]);number=csr(a[1]);source=0
+            else:
+                raise ValueError('unsupported RISC-V instruction '+line)
+            if not 0<=source<32:raise ValueError('CSR immediate out of range')
+            self.word(0x73|rd<<7|f3<<12|source<<15|number<<20);return
+        if op=='sret':self.word(0x10200073);return
+        if op=='mret':self.word(0x30200073);return
+        if op=='sfence.vma':
+            rs1=r(a[0]) if a else 0;rs2=r(a[1]) if len(a)>1 else 0
+            self.word(0x12000073|rs1<<15|rs2<<20);return
         if op=='wfi':self.word(0x10500073);return
         if op=='ebreak':self.word(0x100073);return
         if op=='fence':self.word(0x0330000f);return
@@ -1182,9 +1225,18 @@ def main():
              'dynrt_thumbv7em_none_soft_start.o', 'dynrt_thumbv7em_none_soft_release.o',
              'dynrt_thumbv7em_none_start.o', 'dynrt_thumbv7em_none_release.o',
              'dynrt_nucleo_h753zi_start.o', 'dynrt_nucleo_h753zi_release.o'}
+    # Bare-metal variants: _sbi is the riscv64 supervisor runtime, _hooks
+    # runtime "none" (see runtime/none_riscv64_start.S).
+    for base in ('riscv64_none', 'riscv64_none_sbi', 'riscv32_none', 'riscv32_none_soft', 'thumbv7em_none',
+                 'thumbv7em_none_soft'):
+        valid |= {f'dynrt_{base}_hooks.o', f'dynrt_{base}_hooks_release.o'}
+    valid |= {'dynrt_riscv64_none_sbi_start.o', 'dynrt_riscv64_none_sbi_release.o',
+              'dynrt_x86_64_none_hooks.o', 'dynrt_x86_64_none_hooks_release.o'}
     if name not in valid:
         parser.error('unknown startup runtime output: ' + name)
-    if 'nucleo_h753zi' in name:
+    if 'x86_64_none' in name:
+        target, source = 'x86_64-none', 'none_x86_64_start.S'
+    elif 'nucleo_h753zi' in name:
         target, source = 'thumbv7em-none', 'none_thumbv7em_start.S'
     elif 'thumbv7em_none_soft' in name:
         target, source = 'thumbv7em-none-soft', 'none_thumbv7em_start.S'
@@ -1215,13 +1267,17 @@ def main():
         defines.update({'__ELF__', 'DYN_SOFT_FLOAT'})
     if 'nucleo_h753zi' in name:
         defines.add('DYN_NUCLEO_H753ZI')
+    if '_hooks' in name:
+        defines.add('DYN_RUNTIME_NONE')
+    if '_sbi' in name:
+        defines.add('DYN_SUPERVISOR')
     if 'release' in name or ('shared' in name and target != 'x86_64-linux'):
         defines.add('DYN_RELEASE')
     if 'shared' in name:
         defines.add('DYN_SHARED')
     assembler = Assembler(target).assemble(ROOT / 'runtime' / source, defines)
     assembler.assemble(ROOT / 'runtime' / ('native_memory_thumb.S' if assembler.thumb else 'native_memory_riscv64.S' if assembler.rv64 else 'native_memory_aarch64.S' if assembler.a64 else 'native_memory_x86_64.S'), defines | ({'DYN_WINDOWS'} if assembler.coff else set()) | ({'DYN_MACOS'} if assembler.macho else set()))
-    if not (assembler.thumb or assembler.rv64 or assembler.a64):
+    if not (assembler.thumb or assembler.rv64 or assembler.a64 or target == 'x86_64-none'):
         assembler.assemble(ROOT / 'runtime/native_sha256_x86_64.S', defines | ({'DYN_WINDOWS'} if assembler.coff else set()) |
                            ({'DYN_MACOS'} if assembler.macho else set()))
         assembler.assemble(ROOT / 'runtime/native_bytes_x86_64.S', defines | ({'DYN_WINDOWS'} if assembler.coff else set()) |

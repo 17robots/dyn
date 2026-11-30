@@ -165,19 +165,19 @@ pub fn render(surface: *Surface, commands: *const ui.Command, font: Font) ! {
   if surface.width == 0 || surface.height == 0 { return }
   viewport := ui.Rect{ width: surface.width, height: surface.height }
   command := commands
-  for command.kind != ui.Kind.None {
+  for command.kind != .None {
     clip := ui.intersect(viewport, ui.intersect(command.clip, command.bounds))
     if clip.width > 0 && clip.height > 0 {
-      if command.kind == ui.Kind.Rectangle {
+      if command.kind == .Rectangle {
         if command.radius > 0 {
           rounded(surface, clip, command.bounds, command.radius, command.color)
         } else {
           rectangle(surface, clip, command.color)
         }
-      } else if command.kind == ui.Kind.Glyph {
+      } else if command.kind == .Glyph {
         drawn := draw_glyph(surface, clip, command.color, font, command.codepoint, command.glyph_x, command.glyph_y)
         if !drawn.ok { fail }
-      } else if command.kind == ui.Kind.Text {
+      } else if command.kind == .Text {
         if !text(surface, command, clip, font) { fail }
       }
     }

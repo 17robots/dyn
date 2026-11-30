@@ -14,6 +14,7 @@
 use bytes "core/bytes"
 use hash "core/hash"
 use mem "heap/mem"
+use "core/slice"
 
 pub enum HunkKind { Insert, Delete, Change }
 
@@ -66,7 +67,7 @@ fn split(scratch: *mem.Arena, text: []const u8) Side {
     if end > text.len {
       end = text.len
     }
-    table[index] = Line{ hash: hash.wyhash(text[start..end], 0), end: end }
+    table[index] = Line{ hash: hash.wyhash(0, text[start..end]), end: end }
     start = end
   }
   return Side{ text: text, lines: table }
@@ -137,7 +138,7 @@ pub fn lines(arena: *mem.Arena, scratch: *mem.Arena, old: []const u8, new: []con
     return result
   }
   result.hunks = mem.push_array<Hunk>(arena, found.len)
-  _ = mem.copy(result.hunks, found)
+  _ = slice.copy(result.hunks, found)
   mem.arena_rewind(scratch, mark)
   return result
 }

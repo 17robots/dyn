@@ -23,17 +23,21 @@ void dyn_cli_help(const char *command) {
       "  help     show help\n  version  show version\n\n"
       "Build options:\n  --output <path>  --debug  --release  --debug-info\n"
       "  --emit-object  --emit-asm  --emit-ir  --no-link  --shared\n"
-      "  --target <x86_64-linux|aarch64-linux|riscv64-linux|riscv64-none|riscv32-none|riscv32-none-soft|thumbv7em-none|thumbv7em-none-soft|thumbv7em-none-nucleo-h753zi|x86_64-macos|aarch64-macos|x86_64-windows|aarch64-windows|wasm32-browser|wasm32-wasi>\n"
+      "  --target <x86_64-linux|aarch64-linux|riscv64-linux|riscv64-none|riscv32-none|x86_64-none|riscv32-none-soft|thumbv7em-none|thumbv7em-none-soft|thumbv7em-none-nucleo-h753zi|x86_64-macos|aarch64-macos|x86_64-windows|aarch64-windows|wasm32-browser|wasm32-wasi>\n"
       "  --jobs <1..256>  --max-work <positive frontend work units>\n"
       "  --cpu <generic|native>  --opt-level <1|2|3>  --opt-remarks\n"
       "  --check-overflow  (panic when + - * << or negation in the program's own code overflows)\n"
       "  --check-lifetimes  (enable hardened arena PROT_NONE, poison, and thread-affinity checks)\n"
       "  --race  (instrument shared memory reads/writes for dynamic data-race detection)\n"
+      "  --no-float  (reject float code; generated code uses no FP or SIMD registers)\n"
       "  --filter <substring>  (filter tests/benchmarks/fuzz targets by name)\n"
       "  --iterations <count>  (iteration count for dyn bench / dyn fuzz)\n"
       "  --sample-profile <text profile>  (release builds only)\n"
       "  --backend <auto|native>  independent code generator\n"
-      "  --link <object-archive-or-so>  (repeatable explicit FFI input)\n"
+      "  --link <object-archive-so-or-.S>  (repeatable explicit FFI input; .S/.s files use the built-in assembler)\n"
+      "  --board <file.dcf|name>  (bare metal: memory layout, runtime and section placement; a name picks a shipped board)\n"
+      "  --runtime <dyn|none>  (bare metal: Dyn's start runtime, or none and the board's entry)\n"
+      "  --linker-script <file>  (bare metal: lay the image out with this GNU linker script)\n"
       "Global options:\n  --quiet  --verbose  --timings  --no-cache  "
       "\n"
       "  --diagnostics json  --check (fmt only)  --json (docs only)");
@@ -47,13 +51,24 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
   o->command = argv[1];
   for (int i = 2; i < argc; ++i) {
     const char *a = argv[i];
-    if (strcmp(a, "--output") == 0 || strcmp(a, "--target") == 0 || strcmp(a, "--link") == 0 || strcmp(a, "--diagnostics") == 0 || strcmp(a, "--jobs") == 0 || strcmp(a, "--max-work") == 0 || strcmp(a, "--cpu") == 0 || strcmp(a, "--opt-level") == 0 || strcmp(a, "--sample-profile") == 0 || strcmp(a, "--backend") == 0 || strcmp(a, "--filter") == 0 || strcmp(a, "--iterations") == 0) {
+    if (strcmp(a, "--output") == 0 || strcmp(a, "--target") == 0 || strcmp(a, "--link") == 0 || strcmp(a, "--diagnostics") == 0 || strcmp(a, "--jobs") == 0 || strcmp(a, "--max-work") == 0 || strcmp(a, "--cpu") == 0 || strcmp(a, "--opt-level") == 0 || strcmp(a, "--sample-profile") == 0 || strcmp(a, "--backend") == 0 || strcmp(a, "--filter") == 0 || strcmp(a, "--iterations") == 0 || strcmp(a, "--board") == 0 || strcmp(a, "--runtime") == 0 || strcmp(a, "--linker-script") == 0) {
       if (++i >= argc) {
         fprintf(stderr, "error: %s requires a value\n", a);
         return 2;
       }
       if (strcmp(a, "--output") == 0) o->output = argv[i];
-      else if (strcmp(a, "--target") == 0) o->target = argv[i];
+      else if (strcmp(a, "--target") == 0) {
+        o->target = argv[i];
+        o->target_set = true;
+      } else if (strcmp(a, "--board") == 0) o->board_path = argv[i];
+      else if (strcmp(a, "--linker-script") == 0) o->linker_script = argv[i];
+      else if (strcmp(a, "--runtime") == 0) {
+        if (strcmp(argv[i], "dyn") && strcmp(argv[i], "none")) {
+          fprintf(stderr, "error: --runtime takes dyn or none\n");
+          return 2;
+        }
+        o->runtime_mode = argv[i];
+      }
       else if (strcmp(a, "--filter") == 0) o->filter = argv[i];
       else if (strcmp(a, "--iterations") == 0) {
         char *end = NULL;
@@ -120,6 +135,8 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
     } else if (strcmp(a, "--no-check-overflow") == 0) {
       o->overflow_set = true;
       o->no_check_overflow = true;
+    } else if (strcmp(a, "--no-float") == 0) {
+      o->optimization.no_float = true;
     } else if (strcmp(a, "--check-lifetimes") == 0) {
       o->optimization.check_lifetimes = true;
     } else if (strcmp(a, "--race") == 0) {

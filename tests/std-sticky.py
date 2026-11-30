@@ -76,7 +76,7 @@ fn main() {
   offset := scan.offset
   // The scanner stays failed: the next call fails the same way and reads nothing.
   again := ini_failed(&scan)
-  if !first || !again || !first_ended || !scan.ended || scan.error_line != 1 || scan.offset != offset { #panic("ini sticky failure") }
+  if !first || !again || !first_ended || !scan.ended || scan.line != 1 || scan.offset != offset { #panic("ini sticky failure") }
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-std-sticky-') as directory:

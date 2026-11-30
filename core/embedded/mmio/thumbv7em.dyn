@@ -1,0 +1,34 @@
+#target(arch: thumbv7em)
+// No instruction orders device accesses with memory here; see mmio.dyn.
+
+pub fn load_u8(address: usize) u8 {
+  return #volatile_load(u8, address)
+}
+
+pub fn load_u16(address: usize) u16 {
+  return #volatile_load(u16, address)
+}
+
+pub fn load_u32(address: usize) u32 {
+  return #volatile_load(u32, address)
+}
+
+pub fn load_u64(address: usize) u64 {
+  return #volatile_load(u64, address)
+}
+
+pub fn store_u8(address: usize, value: u8) {
+  #volatile_store(u8, address, value)
+}
+
+pub fn store_u16(address: usize, value: u16) {
+  #volatile_store(u16, address, value)
+}
+
+pub fn store_u32(address: usize, value: u32) {
+  #volatile_store(u32, address, value)
+}
+
+pub fn store_u64(address: usize, value: u64) {
+  #volatile_store(u64, address, value)
+}

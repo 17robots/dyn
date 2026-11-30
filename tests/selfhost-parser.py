@@ -33,6 +33,9 @@ with tempfile.TemporaryDirectory(prefix='dyn-selfhost-parser-') as temporary:
         'nested-types.dyn': b'x: ' + b'*' * 1100 + b'u8\n',
         'long-chain.dyn': b'fn f() { x := 1' + b' + 1' * 20000 + b' }\n',
         'nul.dyn': b'fn f() {}\n\x00',
+        'export.dyn': b'export fn f "sym"(a: u32) u32 {\n  return a\n}\nexport := 1\nexport fn g<T> "x"() {}\n',
+        'volatile.dyn': b'fn f() {\n  x := #volatile_load(u32, 0x10) & 1\n  #volatile_store(u32, 0x10, x)\n}\n',
+        'asm.dyn': b'fn f(p: *u32) {\n  x: u32 = 0\n  #asm("csrr {}, sstatus", x)\n  #asm({\n    "lr.w {}, ({})"\n    "sc.w {}, {}, ({})"\n  }, x, p, x, x, p)\n  defer #asm("nop")\n  #asm({ }, x)\n  #asm(5)\n}\n',
     }
     random.seed(17)
     for index in range(600):

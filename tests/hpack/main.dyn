@@ -9,6 +9,7 @@ use "heap/io"
 use "heap/mem"
 use "core/net/http/hpack"
 use "core/net/http/qpack"
+use "core/slice"
 
 const Vectors: []const u8 = #load("vectors.txt")
 
@@ -26,21 +27,19 @@ fn decode_all(decoder: *hpack.Decoder, block: []const u8, output: []u8) []const 
       output[used] = '|'
       used += 1
     }
-    used += mem.copy(output[used..], field.name)
+    used += slice.copy(output[used..], field.name)
     output[used] = '='
     used += 1
-    used += mem.copy(output[used..], field.value)
+    used += slice.copy(output[used..], field.value)
   }
   return output[..used]
 }
 
 // A QPACK section decoded as name=value|...; "error" on failure.
 fn qpack_all(section: []const u8, output: []u8) []const u8 {
-  prefix := qpack.decode_prefix(section)
-  if !prefix.valid { return "error" }
+  at := qpack.decode_prefix(section) catch { return "error" }
   scratch: [1024]u8
   used: usize = 0
-  at := prefix.consumed
   for at < section.len {
     field := qpack.decode_field(section[at..], scratch[..]) catch { return "error" }
     at += field.consumed
@@ -48,10 +47,10 @@ fn qpack_all(section: []const u8, output: []u8) []const u8 {
       output[used] = '|'
       used += 1
     }
-    used += mem.copy(output[used..], field.name)
+    used += slice.copy(output[used..], field.name)
     output[used] = '='
     used += 1
-    used += mem.copy(output[used..], field.value)
+    used += slice.copy(output[used..], field.value)
   }
   return output[..used]
 }
@@ -66,7 +65,7 @@ fn main() {
   encoded: usize = 0
   lines := bytes.splitter(Vectors, "\n")
   for {
-    piece := bytes.split_next(&lines)
+    piece := bytes.next_split(&lines)
     if lines.ended { break }
     if piece.len == 0 { continue }
     tab := bytes.find_byte(piece, '\t')
@@ -84,7 +83,7 @@ fn main() {
     length: usize = 0
     fields := bytes.splitter(want, "|")
     for {
-      item := bytes.split_next(&fields)
+      item := bytes.next_split(&fields)
       if fields.ended { break }
       equals := bytes.find_byte(item, '=')
       written := hpack.encode_field(wire[length..], item[..equals], item[equals + 1..])
@@ -109,7 +108,7 @@ fn main() {
     section_length := qpack.encode_prefix(section[..])
     items := bytes.splitter(want, "|")
     for {
-      item := bytes.split_next(&items)
+      item := bytes.next_split(&items)
       if items.ended { break }
       equals := bytes.find_byte(item, '=')
       section_length += qpack.encode_field(section[section_length..], item[..equals], item[equals + 1..])

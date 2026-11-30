@@ -9,6 +9,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = r'''use net "std/net"
+use "std/net/socket"
 use io "heap/io"
 fn check(ok: bool) {
   if !ok { #panic("network extras") }
@@ -19,13 +20,13 @@ fn invalid(err: io.IoErr) bool {
     _ => { return false }
   }
 }
-fn listen_rejected(address: *const net.UnixAddress) bool {
-  listener := net.unix_listen(address, 1) catch err { return invalid(err) }
+fn listen_rejected(address: *const socket.UnixAddress) bool {
+  listener := net.listen_unix(address, 1) catch err { return invalid(err) }
   net.listener_close(&listener)
   return false
 }
 fn ready(descriptor: isize, milliseconds: i32) bool {
-  events := net.wait(descriptor, net.PollReadable, milliseconds) catch { return false }
+  events := socket.wait(descriptor, socket.PollReadable, milliseconds) catch { return false }
   return events != 0
 }
 fn exchange(listener: *net.Listener, connection: *net.Connection) {
@@ -40,57 +41,57 @@ fn exchange(listener: *net.Listener, connection: *net.Connection) {
   net.listener_close(listener)
 }
 fn main() {
-  check(net.unix("").length == 0 && net.unix("bad\x00path").length == 0)
+  check(socket.unix("").length == 0 && socket.unix("bad\x00path").length == 0)
   oversized: [108]u8
-  check(net.unix(oversized[..]).length == 0)
-  empty := net.unix("")
+  check(socket.unix(oversized[..]).length == 0)
+  empty := socket.unix("")
   check(listen_rejected(&empty))
   empty.length = 111
   bind := false
-  net.bind_unix(-1, &empty) catch err { bind = invalid(err) }
+  socket.bind_unix(-1, &empty) catch err { bind = invalid(err) }
   check(bind)
   connect := false
-  net.connect_unix(-1, &empty) catch err { connect = invalid(err) }
+  socket.connect_unix(-1, &empty) catch err { connect = invalid(err) }
   check(connect)
-  path := net.unix("dyn-net-extras.sock")
-  listener := net.unix_listen(&path, 4) catch { #panic("net.unix_listen") }
-  connection := net.unix_connect(&path) catch { #panic("net.unix_connect") }
+  path := socket.unix("dyn-net-extras.sock")
+  listener := net.listen_unix(&path, 4) catch { #panic("net.listen_unix") }
+  connection := net.connect_unix(&path) catch { #panic("net.connect_unix") }
   exchange(&listener, &connection)
   loopback: [16]u8
   loopback[15] = 1
-  address := net.ipv6(loopback, 0, 0)
-  listener = net.tcp_listen_ipv6(&address, 4) catch { #panic("net.tcp_listen_ipv6") }
-  local := net.Address{}
-  net.local_address(listener.descriptor, &local) catch { #panic("net.local_address") }
+  address := socket.ipv6(loopback, 0, 0)
+  listener = net.listen_tcp_ipv6(&address, 4) catch { #panic("net.listen_tcp_ipv6") }
+  local := socket.Address{}
+  socket.local_address(listener.descriptor, &local) catch { #panic("socket.local_address") }
   check(local.length == 28)
   port := (#cast(u16, local.bytes[2]) << 8) | #cast(u16, local.bytes[3])
-  address = net.ipv6(loopback, port, 0)
-  connection = net.tcp_connect_ipv6(&address) catch { #panic("net.tcp_connect_ipv6") }
+  address = socket.ipv6(loopback, port, 0)
+  connection = net.connect_tcp_ipv6(&address) catch { #panic("net.connect_tcp_ipv6") }
   exchange(&listener, &connection)
-  descriptor := net.socket(net.AddressFamilyIpv4, net.SocketDatagram, 0) catch { #panic("net.socket") }
-  bound := net.ipv4(0, 0, 0, 0, 0)
-  net.bind_ipv4(descriptor, &bound) catch { #panic("net.bind_ipv4") }
-  net.local_address(descriptor, &local) catch { #panic("net.local_address") }
+  descriptor := socket.open(socket.AddressFamilyIpv4, socket.SocketDatagram, 0) catch { #panic("socket.open") }
+  bound := socket.ipv4(0, 0, 0, 0, 0)
+  socket.bind_ipv4(descriptor, &bound) catch { #panic("socket.bind_ipv4") }
+  socket.local_address(descriptor, &local) catch { #panic("socket.local_address") }
   port = (#cast(u16, local.bytes[2]) << 8) | #cast(u16, local.bytes[3])
   group: [4]u8 = [239, 255, 42, 17]
   interface: [4]u8 = [127, 0, 0, 1]
   bad: [4]u8 = [127, 0, 0, 1]
   not_group := false
-  net.multicast_join_ipv4(descriptor, bad, interface) catch err { not_group = invalid(err) }
+  socket.multicast_join_ipv4(descriptor, bad, interface) catch err { not_group = invalid(err) }
   check(not_group)
-  net.multicast_join_ipv4(descriptor, group, interface) catch { #panic("net.multicast_join_ipv4") }
-  net.multicast_interface_ipv4(descriptor, interface) catch { #panic("net.multicast_interface_ipv4") }
-  net.multicast_ttl_ipv4(descriptor, 1) catch { #panic("net.multicast_ttl_ipv4") }
-  net.multicast_loop_ipv4(descriptor, true) catch { #panic("net.multicast_loop_ipv4") }
-  destination := net.ipv4(239, 255, 42, 17, port)
-  _ = net.send_to(descriptor, "group", 0, destination.bytes[..]) catch { #panic("net.send_to") }
+  socket.multicast_join_ipv4(descriptor, group, interface) catch { #panic("socket.multicast_join_ipv4") }
+  socket.multicast_interface_ipv4(descriptor, interface) catch { #panic("socket.multicast_interface_ipv4") }
+  socket.multicast_ttl_ipv4(descriptor, 1) catch { #panic("socket.multicast_ttl_ipv4") }
+  socket.multicast_loop_ipv4(descriptor, true) catch { #panic("socket.multicast_loop_ipv4") }
+  destination := socket.ipv4(239, 255, 42, 17, port)
+  _ = socket.send_to(descriptor, "group", 0, destination.bytes[..]) catch { #panic("socket.send_to") }
   check(ready(descriptor, 2000))
   data: [8]u8
-  received := net.receive(descriptor, data[..], 0) catch { #panic("net.receive") }
+  received := socket.receive(descriptor, data[..], 0) catch { #panic("socket.receive") }
   check(received == 5 && data[0] == 103 && data[4] == 112)
-  net.multicast_leave_ipv4(descriptor, group, interface) catch { #panic("net.multicast_leave_ipv4") }
-  net.multicast_loop_ipv4(descriptor, false) catch { #panic("net.multicast_loop_ipv4") }
-  net.close(descriptor)
+  socket.multicast_leave_ipv4(descriptor, group, interface) catch { #panic("socket.multicast_leave_ipv4") }
+  socket.multicast_loop_ipv4(descriptor, false) catch { #panic("socket.multicast_loop_ipv4") }
+  socket.close(descriptor)
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-net-extras-') as directory:

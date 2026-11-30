@@ -1,7 +1,7 @@
 #ifndef DYN_H
 #define DYN_H
 
-#define DYN_FRONTEND_VERSION "10"
+#define DYN_FRONTEND_VERSION "11"
 #define DYN_FRONTEND_STAMP "dyn-c-frontend-" DYN_FRONTEND_VERSION
 
 #include <stdbool.h>
@@ -9,11 +9,17 @@
 #include <stdint.h>
 #include <time.h>
 #include "host.h"
+#include "dyn_symbols.h"
 
 /* Single honest target seam. Keep target-specific policy out of CLI/backend. */
 typedef struct {
   const char *name, *triple, *dynamic_linker, *arch, *kernel, *abi, *libc, *endian, *pointer_bits;
   bool executable_link;
+  /* --no-float builds use a copy with this set: #target(float: none). */
+  bool no_float;
+  /* A board with privilege = "supervisor" uses a copy with this set:
+     #target(privilege: supervisor). */
+  bool supervisor;
 } DynTarget;
 
 unsigned dyn_target_pointer_bytes(const DynTarget *target);
@@ -21,10 +27,6 @@ const DynTarget *dyn_target_find(const char *name);
 /* The supported targets in table order; NULL past the end. */
 const DynTarget *dyn_target_at(size_t index);
 const char *dyn_target_property(const DynTarget *target, const char *key);
-bool dyn_target_syscall_number(const DynTarget *target, uint64_t source, uint64_t *native);
-/* The x86-64 Linux call name for a portable #syscall number, and the call to
-   use on a target that lacks it (NULL when every Linux target has it). */
-bool dyn_target_syscall_name(uint64_t source, const char **name, const char **replacement);
 typedef struct DynSyntaxCacheEntry DynSyntaxCacheEntry;
 /* Zero limits select the defaults, sized so a whole project's sources stay
    cached between edits: least-recently-used eviction of a project larger
@@ -64,10 +66,21 @@ typedef struct {
   bool check_lifetimes;
   /* --race: instruments shared memory reads/writes for dynamic data-race detection. */
   bool race;
+  /* --no-float: the program and the library code it reaches use no float
+     type, and generated code uses no FP or SIMD registers. */
+  bool no_float;
   unsigned level; /* Zero preserves the default O2 release policy. */
+  /* Bare metal: the --board file or the target's built-in board (board.h),
+     with --runtime applied. NULL on hosted targets. */
+  const struct DynBoardTag *board;
+  const char *linker_script; /* --linker-script: link with ld.lld -T instead. */
   const char *sample_profile;
   uint64_t profile_hash; /* Computed once per command, shared by module workers. */
   char *cpu, *features; /* Command-owned LLVM strings; contexts borrow these. */
+  /* Symbols the explicit --link objects reference: Dyn functions with one
+     of these symbols are kept and global. Command-owned. */
+  char **linked_symbols;
+  size_t linked_symbol_count;
 } DynOptimization;
 /* `dyn vet` reports a cast as implicit only when every target agrees: a
    type alias such as c.long can make a cast redundant on one target only.
@@ -103,6 +116,9 @@ typedef struct {
   bool strict_syntax;
   /* When true (e.g. `dyn test`, `dyn bench`, `dyn fuzz`), include `*_test.dyn` files. */
   bool include_tests;
+  /* `dyn fix`: also report the rewrites that keep one spelling, such as
+     Enum.Variant where .Variant is enough. check never reports them. */
+  bool fix_pass;
 } DynContext;
 static inline bool dyn_work_step(const DynContext *context, uint64_t units) {
   DynWork *w = context ? context->work : NULL;
@@ -141,6 +157,9 @@ typedef struct {
   size_t run_argument_count;
   const char *link_inputs[64];
   size_t link_input_count;
+  bool target_set; /* --target was given. */
+  /* --board FILE.dcf, --runtime dyn|none, --linker-script FILE. */
+  const char *board_path, *runtime_mode, *linker_script;
   size_t explicit_link_input_count; /* --link inputs; #link discoveries follow them. */
 } DynOptions;
 typedef struct {
@@ -235,6 +254,13 @@ int dyn_sources_merge(const DynSources *sources, const char *module_name, DynSou
 bool dyn_source_target_gap(const DynSource *source, size_t byte, char *message, size_t capacity);
 /* Whether the module in directory has platform files but none for the target. */
 bool dyn_module_target_gap(const DynContext *context, const char *directory, char *name, size_t capacity);
+/* The error for such a module: "core/arch/x86_64 is for x86_64 targets
+   (x86_64-linux, ...); this build targets riscv64-none". */
+bool dyn_module_target_message(const DynContext *context, const char *directory, char *message, size_t capacity);
+bool dyn_source_target_message(const DynSource *source, size_t byte, char *message, size_t capacity);
+/* The targets a module's platform files serve ("for x86_64 targets (...)"),
+   or empty when it has none; returns the length. */
+size_t dyn_module_targets(const DynSources *sources, char *out, size_t capacity);
 /* Prepare caches a tree; tree returns an independently owned tree reference.
    Discard syntax before mutating source text. */
 bool dyn_source_prepare(DynSource *);
@@ -309,6 +335,10 @@ bool dyn_path_in_library(const char *path);
 /* The import path (core/bytes) of a canonical path inside the SDK's
    core, heap, std or vendor trees, pointing into path, or NULL. */
 const char *dyn_library_import_path(const char *path);
+/* Module-owned names are "dyn_m" + hex(import path) + "_" + name in the
+   rewritten source (see module_rewrite.c). The import path of the module in
+   dir: "heap/io", or "./lib" for a project module. */
+bool dyn_module_symbol_path(const char *dir, const char *project_root, char *out, size_t capacity);
 bool dyn_cache_hit(const DynSources *sources, const DynOptions *options, const char *compiler_path, const char *output);
 uint64_t dyn_cache_file_hash(const char *compiler_path);
 bool dyn_cache_directory(char *path, size_t capacity);

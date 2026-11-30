@@ -22,7 +22,7 @@ fn moving(block: usize, bounded: bool) {
   defer mem.arena_release(arena)
   state: builder.Builder
   builder.reserve(arena, &state, 8)
-  builder.append(&state, "abcdefgh") catch { #panic("append") }
+  builder.append(arena, &state, "abcdefgh")
   old := state.storage
   first := arena.current
   for i in mem.ArenaHeader + 8..first.data.len { first.data[i] = 85 }
@@ -35,7 +35,7 @@ fn moving(block: usize, bounded: bool) {
   for i in 0..56 { state.storage[8+i] = #cast(u8, i) }
   state.length = 64
   before := state.storage
-  builder.append_grow(arena, &state, before)
+  builder.append(arena, &state, before)
   require(state.length == 128 && &state.storage[0] != &before[0])
   require(bytes.equal(state.storage[..64], before) && bytes.equal(state.storage[64..128], before))
   require(bytes.equal(old, "abcdefgh"))
@@ -54,7 +54,7 @@ fn current_block() {
   state: builder.Builder
   builder.reserve(arena, &state, 64)
   require(arena.current.previous == arena)
-  builder.append(&state, "seed") catch { #panic("append") }
+  builder.append(arena, &state, "seed")
   previous := &state.storage[0]
   mark := mem.arena_mark(arena)
   builder.reserve(arena, &state, 80)
@@ -68,22 +68,12 @@ fn current_block() {
   for value in guard { require(value == 91) }
   require(bytes.equal(builder.bytes(&state), "seed"))
 }
-fn failures() {
-  backing: [4]u8 = [1, 2, 3, 4]
-  state := builder.from_buffer(backing[..])
-  builder.append(&state, "abc") catch { #panic("append") }
-  full := false
-  builder.append(&state, "XY") catch { full = true }
-  require(full)
-  require(state.length == 3 && bytes.equal(builder.bytes(&state), "abc") && backing[3] == 4)
-}
 fn main() {
   for size in [160, 176, 192] {
     moving(#cast(usize, size), false)
     moving(#cast(usize, size), true)
   }
   current_block()
-  failures()
 }
 '''
 PANICS = {

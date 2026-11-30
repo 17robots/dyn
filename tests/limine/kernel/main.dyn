@@ -1,0 +1,94 @@
+#target(arch: x86_64, kernel: none)
+// A Limine kernel with no assembly and no linker script (tests/limine.py):
+// boards/limine-x86_64.dcf lays it out, places the requests and enters kmain.
+use "heap/io"
+use "heap/mem"
+use arch "core/arch/x86_64"
+use stack "core/embedded/stack"
+
+const Com1: u16 = 0x3f8
+// QEMU's isa-debug-exit (iobase 0xf4) exits with (status << 1) | 1.
+const DebugExit: u16 = 0xf4
+
+// An interrupt gate: the handler's address split in three, the code segment,
+// and type 0x8e (present, ring 0, 64-bit interrupt gate).
+struct Gate {
+  offset_low: u16,
+  selector: u16,
+  ist: u8,
+  kind: u8,
+  offset_middle: u16,
+  offset_high: u32,
+  zero: u32,
+}
+
+#assert(#sizeof(Gate) == 16)
+
+idt: [256]Gate
+interrupts: u64
+last_vector: u64
+same_segment: bool
+
+// core/arch/x86_64's stubs call this with every register saved.
+export fn interrupt "dyn_hook_interrupt"(frame: *arch.InterruptFrame) {
+  interrupts += 1
+  last_vector = frame.vector
+  same_segment = frame.cs == #cast(u64, arch.read_cs())
+}
+
+fn install_idt() {
+  selector := arch.read_cs()
+  for vector in 0..idt.len {
+    handler := arch.isr_table[vector]
+    idt[vector] = Gate{ offset_low: #cast(u16, handler & 0xffff), selector: selector, ist: 0, kind: 0x8e,
+      offset_middle: #cast(u16, (handler >> 16) & 0xffff), offset_high: #cast(u32, handler >> 32),
+      zero: 0 }
+  }
+  pointer := arch.DescriptorPointer{ limit: #cast(u16, #sizeof(Gate) * idt.len - 1), base: #cast(u64, &idt[0]) }
+  arch.lidt(&pointer)
+}
+
+extern stack_bottom "__dyn_stack_bottom": u8
+extern stack_top "__dyn_stack_top": u8
+
+export fn console "dyn_hook_console_write"(data: *const u8, size: usize) {
+  bytes := #slice(data, size)
+  for i in 0..bytes.len {
+    for (arch.inb(Com1 + 5) & 0x20) == 0 {
+      arch.pause()
+    }
+    arch.outb(Com1, bytes[i])
+  }
+}
+
+export fn exit "dyn_hook_exit"(status: i32) {
+  arch.outl(DebugExit, #cast(u32, status))
+  for true {
+    arch.cli()
+    arch.hlt()
+  }
+}
+
+// The entry runs on Limine's stack, so the stack limit starts unset; on the
+// board's stack, kernel_main sets it.
+export fn entry "kmain"() {
+  arch.switch_stack(#cast(usize, &stack_top), kernel_main)
+}
+
+fn kernel_main() {
+  stack.set_bottom(#cast(usize, &stack_bottom))
+  io.println("limine revision {} hhdm {} memmap {}", base_revision[2] == 0, hhdm_request.response != nil,
+    memmap_request.response != nil)
+  result := arch.cpuid(0, 0)
+  io.println("cpuid leaves {} cr0 pe {} long {}", result.eax > 0, (arch.read_cr0() & 1) == 1,
+    (arch.rdmsr(0xc0000080) & 0x400) != 0)
+  arena := mem.arena_alloc(64 * 1024)
+  bytes := mem.push_bytes(arena, 16)
+  bytes[0] = 7
+  io.println("arena {} cs {x}", bytes[0], arch.read_cs())
+  install_idt()
+  arch.int3()
+  arch.int3()
+  io.println("interrupts {} vector {} segment {}", interrupts, last_vector, same_segment)
+  exit(0)
+}

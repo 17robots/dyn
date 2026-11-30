@@ -1,12 +1,13 @@
 use parse "core/parse"
-use memory "heap/mem"
-use stream "heap/io"
+use "heap/mem"
+use "heap/io"
 use "core/bytes"
 use "core/encoding/json/scan"
+use "core/slice"
 
 struct Cursor { source: []const u8, at: usize, failed: bool }
 
-// A value's kind. Missing comes first, so a zeroed Value (the nil_value stub
+// A value's kind. Missing comes first, so a zeroed Value (the Nil stub
 // lookups return on a miss) is Missing; it is not a JSON null.
 pub enum Kind { Missing, Null, Bool, Number, String, Array, Object }
 
@@ -34,7 +35,7 @@ pub struct Value {
 // Returned for every miss: a missing key, an index past the end, a lookup on
 // the wrong kind, and the root of a failed parse. Read-only; reading it gives
 // an empty value of kind Kind.Missing.
-pub const nil_value: Value = Value{}
+pub const Nil: Value = Value{}
 
 // root is the stub when parsing fails, so lookups work before ok is checked.
 
@@ -42,54 +43,54 @@ pub fn tokenizer(source: []const u8) Tokenizer {
   return Tokenizer{ source: source, offset: 0 }
 }
 
-pub fn token_next(state: *Tokenizer) Token {
+pub fn next_token(state: *Tokenizer) Token {
   cursor := Cursor{ source: state.source, at: state.offset }
   skip(&cursor)
   start := cursor.at
   if start == state.source.len {
     state.offset = start
-    return Token{ kind: TokenKind.End, text: state.source[start..start], offset: start }
+    return Token{ kind: .End, text: state.source[start..start], offset: start }
   }
   byte := state.source[start]
   kind := TokenKind.Invalid
   if byte == '{' {
-    kind = TokenKind.ObjectBegin
+    kind = .ObjectBegin
     cursor.at += 1
   } else if byte == '}' {
-    kind = TokenKind.ObjectEnd
+    kind = .ObjectEnd
     cursor.at += 1
   } else if byte == '[' {
-    kind = TokenKind.ArrayBegin
+    kind = .ArrayBegin
     cursor.at += 1
   } else if byte == ']' {
-    kind = TokenKind.ArrayEnd
+    kind = .ArrayEnd
     cursor.at += 1
   } else if byte == ':' {
-    kind = TokenKind.Colon
+    kind = .Colon
     cursor.at += 1
   } else if byte == ',' {
-    kind = TokenKind.Comma
+    kind = .Comma
     cursor.at += 1
   } else if byte == '"' && string(&cursor) {
-    kind = TokenKind.String
+    kind = .String
   } else if byte == 'n' && literal(&cursor, "null") {
-    kind = TokenKind.Null
+    kind = .Null
   } else if byte == 't' && literal(&cursor, "true") {
-    kind = TokenKind.Bool
+    kind = .Bool
   } else if byte == 'f' && literal(&cursor, "false") {
-    kind = TokenKind.Bool
+    kind = .Bool
   } else if number(&cursor) {
-    kind = TokenKind.Number
+    kind = .Number
   }
-  if kind == TokenKind.Invalid {
+  if kind == .Invalid {
     cursor.at = start + 1
   }
   state.offset = cursor.at
   return Token{ kind: kind, text: state.source[start..cursor.at], offset: start }
 }
 
-fn node(arena: *memory.Arena, kind: Kind) *Value {
-  result := memory.push<Value>(arena)
+fn node(arena: *mem.Arena, kind: Kind) *Value {
+  result := mem.push<Value>(arena)
   result.kind = kind
   return result
 }
@@ -125,7 +126,7 @@ fn string(cursor: *Cursor) bool {
 fn number(cursor: *Cursor) bool {
   scanned := scan.number(cursor.source, cursor.at)
   cursor.at = scanned.end
-  return scanned.form != scan.Form.Invalid
+  return scanned.form != .Invalid
 }
 
 const MaximumDepth: usize = 256
@@ -195,7 +196,7 @@ pub fn valid(source: []const u8) bool {
 
 // Decodes the string at the cursor into arena. A malformed string leaves
 // the cursor at the start of its text and sets failed.
-fn decoded_string(arena: *memory.Arena, cursor: *Cursor) []const u8 {
+fn decoded_string(arena: *mem.Arena, cursor: *Cursor) []const u8 {
   source := cursor.source
   if cursor.at >= source.len || source[cursor.at] != '"' { return failed_string(cursor) }
   cursor.at += 1
@@ -207,19 +208,19 @@ fn decoded_string(arena: *memory.Arena, cursor: *Cursor) []const u8 {
     cursor.at = end + 1
     return source[start..end]
   }
-  mark := memory.arena_mark(arena)
-  output := memory.push_bytes(arena, end - start)
+  mark := mem.arena_mark(arena)
+  output := mem.push_bytes(arena, end - start)
   if body.escape == end {
-    _ = memory.copy(output, source[start..end])
+    _ = slice.copy(output, source[start..end])
     cursor.at = end + 1
     return output
   }
   decoded := scan.unescape(output, source[start..end]) catch {
-    memory.arena_rewind(arena, mark)
+    mem.arena_rewind(arena, mark)
     return failed_string(cursor)
   }
   cursor.at = end + 1
-  memory.arena_rewind(arena, mark + decoded)
+  mem.arena_rewind(arena, mark + decoded)
   return output[..decoded]
 }
 
@@ -228,13 +229,13 @@ fn failed_string(cursor: *Cursor) []const u8 {
   return cursor.source[..0]
 }
 
-fn parse_node(arena: *memory.Arena, cursor: *Cursor, depth: usize) *Value {
+fn parse_node(arena: *mem.Arena, cursor: *Cursor, depth: usize) *Value {
   skip(cursor)
   if cursor.at >= cursor.source.len { return nil }
   byte := cursor.source[cursor.at]
   if byte == 'n' {
     if !literal(cursor, "null") { return nil }
-    return node(arena, Kind.Null)
+    return node(arena, .Null)
   }
   if byte == 't' || byte == 'f' {
     truth := byte == 't'
@@ -243,14 +244,14 @@ fn parse_node(arena: *memory.Arena, cursor: *Cursor, depth: usize) *Value {
     } else {
       if !literal(cursor, "false") { return nil }
     }
-    bool_node := node(arena, Kind.Bool)
+    bool_node := node(arena, .Bool)
     bool_node.boolean = truth
     return bool_node
   }
   if byte == '"' {
     content := decoded_string(arena, cursor)
     if cursor.failed { return nil }
-    string_node := node(arena, Kind.String)
+    string_node := node(arena, .String)
     string_node.text = content
     return string_node
   }
@@ -258,9 +259,9 @@ fn parse_node(arena: *memory.Arena, cursor: *Cursor, depth: usize) *Value {
     if depth >= MaximumDepth { return nil }
     object := byte == '{'
     cursor.at += 1
-    container := node(arena, Kind.Array)
+    container := node(arena, .Array)
     if object {
-      container.kind = Kind.Object
+      container.kind = .Object
     }
     skip(cursor)
     closing: u8 = ']'
@@ -297,7 +298,7 @@ fn parse_node(arena: *memory.Arena, cursor: *Cursor, depth: usize) *Value {
   }
   start := cursor.at
   if !number(cursor) { return nil }
-  number_node := node(arena, Kind.Number)
+  number_node := node(arena, .Number)
   number_node.text = cursor.source[start..cursor.at]
   return number_node
 }
@@ -306,51 +307,51 @@ fn parse_node(arena: *memory.Arena, cursor: *Cursor, depth: usize) *Value {
 // Source must outlive uses of number text; all nodes expire when arena storage resets.
 // Malformed input fails with Invalid at the offending byte and rewinds
 // this call's allocations. A full fixed arena panics.
-pub fn parse(arena: *memory.Arena, source: []const u8) *const Value!parse.ParseErr {
-  mark := memory.arena_mark(arena)
+pub fn parse(arena: *mem.Arena, source: []const u8) *const Value!parse.ParseErr {
+  mark := mem.arena_mark(arena)
   cursor := Cursor{ source: source, at: 0 }
   root := parse_node(arena, &cursor, 0)
   skip(&cursor)
   if root == nil || cursor.at != source.len {
-    memory.arena_rewind(arena, mark)
-    fail parse.ParseErr.Invalid(cursor.at)
+    mem.arena_rewind(arena, mark)
+    fail .Invalid(cursor.at)
   }
   return root
 }
 
-pub fn push_null(arena: *memory.Arena) *Value {
-  return node(arena, Kind.Null)
+pub fn push_null(arena: *mem.Arena) *Value {
+  return node(arena, .Null)
 }
-pub fn push_bool(arena: *memory.Arena, value: bool) *Value {
-  result := node(arena, Kind.Bool)
+pub fn push_bool(arena: *mem.Arena, value: bool) *Value {
+  result := node(arena, .Bool)
   result.boolean = value
   return result
 }
 // Retains text as a borrowed view; caller keeps it alive.
-pub fn push_number(arena: *memory.Arena, content: []const u8) *Value {
+pub fn push_number(arena: *mem.Arena, content: []const u8) *Value {
   cursor := Cursor{ source: content, at: 0 }
   if !number(&cursor) || cursor.at != content.len { return nil }
-  result := node(arena, Kind.Number)
+  result := node(arena, .Number)
   result.text = content
   return result
 }
 // Retains text as a borrowed view; caller keeps it alive.
-pub fn push_string(arena: *memory.Arena, content: []const u8) *Value {
-  result := node(arena, Kind.String)
+pub fn push_string(arena: *mem.Arena, content: []const u8) *Value {
+  result := node(arena, .String)
   result.text = content
   return result
 }
-pub fn push_array(arena: *memory.Arena) *Value {
-  return node(arena, Kind.Array)
+pub fn push_array(arena: *mem.Arena) *Value {
+  return node(arena, .Array)
 }
-pub fn push_object(arena: *memory.Arena) *Value {
-  return node(arena, Kind.Object)
+pub fn push_object(arena: *mem.Arena) *Value {
+  return node(arena, .Object)
 }
 // A node has one parent. Reject duplicate attachment, reparenting and cycles
 // before touching links or borrowed keys; no allocation or arena rewind occurs.
 fn can_append(parent: *Value, child: *Value) bool {
   if parent == nil || child == nil || child.parent != nil || child.next != nil { return false }
-  if parent.kind != Kind.Array && parent.kind != Kind.Object { return false }
+  if parent.kind != .Array && parent.kind != .Object { return false }
   ancestor := parent
   depth: usize = 0
   for ancestor != nil {
@@ -360,27 +361,29 @@ fn can_append(parent: *Value, child: *Value) bool {
   }
   return true
 }
-pub fn add(parent: *Value, child: *Value) bool {
-  if !can_append(parent, child) { return false }
+// Appends child to an array or object. A child that already has a parent, a
+// cycle, a tree deeper than MaximumDepth or a parent that is not a container
+// is a program bug and panics.
+pub fn add(parent: *Value, child: *Value) {
+  if !can_append(parent, child) { #panic("json.add: child has a parent, makes a cycle or is too deep, or parent is no container") }
   append(parent, child)
-  return true
 }
-pub fn add_member(parent: *Value, key: []const u8, child: *Value) bool {
-  if !can_append(parent, child) || parent.kind != Kind.Object { return false }
+// Appends child to an object under key, by the rules of add.
+pub fn add_member(parent: *Value, key: []const u8, child: *Value) {
+  if !can_append(parent, child) || parent.kind != .Object { #panic("json.add_member: parent is no object, or child cannot be added") }
   child.key = key
   append(parent, child)
-  return true
 }
 
-// The member named key, or &nil_value.
+// The member named key, or &Nil.
 pub fn object_get(object: *const Value, key: []const u8) *const Value {
-  if object == nil || object.kind != Kind.Object { return &nil_value }
+  if object == nil || object.kind != .Object { return &Nil }
   child := object.first
   for child != nil {
     if bytes.equal(child.key, key) { return child }
     child = child.next
   }
-  return &nil_value
+  return &Nil
 }
 
 // Reads member key of object as T: an integer type, f32, f64, bool,
@@ -388,16 +391,16 @@ pub fn object_get(object: *const Value, key: []const u8) *const Value {
 // null member fails with NotFound; a member of another kind, or a number that
 // does not fit T or is not whole for an integer T, with InvalidInput. Read an
 // optional member with catch and a default. Another T panics.
-pub fn get<T>(object: *const Value, key: []const u8) T!stream.IoErr {
+pub fn get<T>(object: *const Value, key: []const u8) T!io.IoErr {
   return try read<T>(object_get(object, key))
 }
 
 // Reads value itself as T, by the same rules as get.
-pub fn as<T>(value: *const Value) T!stream.IoErr {
+pub fn as<T>(value: *const Value) T!io.IoErr {
   return try read<T>(value)
 }
 
-fn read<T>(value: *const Value) T!stream.IoErr {
+fn read<T>(value: *const Value) T!io.IoErr {
   result: T
   if value == nil || value.kind == Kind.Missing || value.kind == Kind.Null { fail .NotFound }
   problem := read_into(value, &result)
@@ -420,11 +423,11 @@ fn put_text(storage: []u8, used: usize, text: []const u8) usize {
 fn read_into(value: *const Value, target: any) []const u8 {
   case target {
     *[]const u8(p) => {
-      if value.kind != Kind.String { return "is not a string" }
+      if value.kind != .String { return "is not a string" }
       p.* = value.text
     }
     *bool(p) => {
-      if value.kind != Kind.Bool { return "is not true or false" }
+      if value.kind != .Bool { return "is not true or false" }
       p.* = value.boolean
     }
     **const Value(p) => {
@@ -450,26 +453,9 @@ fn read_into(value: *const Value, target: any) []const u8 {
 }
 
 fn read_number<T>(value: *const Value, target: *T) []const u8 {
-  if value.kind != Kind.Number { return "is not a number" }
-  if !parse.valid<T>(value.text) { return "does not fit the type, or is not a whole number" }
-  target.* = parse.parse<T>(value.text)
+  if value.kind != .Number { return "is not a number" }
+  target.* = parse.value<T>(value.text) catch { return "does not fit the type, or is not a whole number" }
   return ""
-}
-
-pub fn array_length(array: *const Value) usize {
-  if array == nil || array.kind != Kind.Array { return 0 }
-  count: usize = 0
-  child := array.first
-  for child != nil {
-    count += 1
-    child = child.next
-  }
-  return count
-}
-
-// Element number index, or &nil_value. Forwards to at.
-pub fn array_get(array: *const Value, index: usize) *const Value {
-  return at(array, index)
 }
 
 // value's kind; Missing for nil.
@@ -478,26 +464,25 @@ pub fn kind(value: *const Value) Kind {
   return value.kind
 }
 
-// The element count of an array, the member count of an object, the byte
-// length of a string's text, and 0 for any other value. Containers count
-// their children, so this is linear in their size.
-pub fn length(value: *const Value) usize {
+// The element count of an array or the member count of an object, and 0 for
+// any other value (a string's byte length is value.text.len). Linear in the
+// count.
+pub fn count(value: *const Value) usize {
   if value == nil { return 0 }
-  if value.kind == Kind.String { return value.text.len }
-  if value.kind != Kind.Array && value.kind != Kind.Object { return 0 }
-  count: usize = 0
+  if value.kind != .Array && value.kind != .Object { return 0 }
+  items: usize = 0
   child := value.first
   for child != nil {
-    count += 1
+    items += 1
     child = child.next
   }
-  return count
+  return items
 }
 
-// Element number index of an array, or &nil_value. Linear in index; walk
+// Element number index of an array, or &Nil. Linear in index; walk
 // value.first and next to visit every element.
 pub fn at(array: *const Value, index: usize) *const Value {
-  if array == nil || array.kind != Kind.Array { return &nil_value }
+  if array == nil || array.kind != .Array { return &Nil }
   child := array.first
   position: usize = 0
   for child != nil {
@@ -505,36 +490,36 @@ pub fn at(array: *const Value, index: usize) *const Value {
     position += 1
     child = child.next
   }
-  return &nil_value
+  return &Nil
 }
 
 pub fn is_missing(value: *const Value) bool {
-  return value == nil || value.kind == Kind.Missing
+  return value == nil || value.kind == .Missing
 }
 pub fn is_null(value: *const Value) bool {
-  return value != nil && value.kind == Kind.Null
+  return value != nil && value.kind == .Null
 }
 pub fn is_bool(value: *const Value) bool {
-  return value != nil && value.kind == Kind.Bool
+  return value != nil && value.kind == .Bool
 }
 pub fn is_number(value: *const Value) bool {
-  return value != nil && value.kind == Kind.Number
+  return value != nil && value.kind == .Number
 }
 pub fn is_string(value: *const Value) bool {
-  return value != nil && value.kind == Kind.String
+  return value != nil && value.kind == .String
 }
 pub fn is_array(value: *const Value) bool {
-  return value != nil && value.kind == Kind.Array
+  return value != nil && value.kind == .Array
 }
 pub fn is_object(value: *const Value) bool {
-  return value != nil && value.kind == Kind.Object
+  return value != nil && value.kind == .Object
 }
 
 // Writes value as compact JSON. Invalid UTF-8 text, a missing value or
 // nesting past MaximumDepth fails with InvalidInput; the sink's own failures
 // pass through. Output goes to destination in pieces as it is made, so a
 // failure can follow a partial write.
-pub fn write(destination: stream.Writer, value: *const Value) !stream.IoErr {
+pub fn write(destination: io.Writer, value: *const Value) !io.IoErr {
   storage: [1024]u8
   target := draining(storage[..], destination, 0)
   write_tree(&target, value, 0)
@@ -544,16 +529,16 @@ pub fn write(destination: stream.Writer, value: *const Value) !stream.IoErr {
 // One pass counts the output and a second writes it into exactly that much
 // arena. Empty output, with nothing pushed, means the value cannot be encoded
 // (invalid UTF-8, a missing value or nesting past MaximumDepth).
-fn encode_arena(arena: *memory.Arena, value: *const Value, indent: usize, string: []const u8, quote: bool) []u8 {
+fn encode_arena(arena: *mem.Arena, value: *const Value, indent: usize, string: []const u8, quote: bool) []u8 {
   empty: []u8
   scratch: [512]u8
-  sink: stream.Writer
+  sink: io.Writer
   counter := draining(scratch[..], sink, indent)
   if quote { text(&counter, string) } else { write_tree(&counter, value, 0) }
   drain_finish(&counter) catch { return empty }
   size := counter.flushed
   if size == 0 { return empty }
-  output := memory.push_bytes(arena, size)
+  output := mem.push_bytes(arena, size)
   target := writer(output)
   target.indent = indent
   if quote { text(&target, string) } else { write_tree(&target, value, 0) }
@@ -563,16 +548,16 @@ fn encode_arena(arena: *memory.Arena, value: *const Value, indent: usize, string
 }
 
 // source as a quoted JSON string, in arena. Empty when source is not UTF-8.
-pub fn write_string(arena: *memory.Arena, source: []const u8) []u8 {
-  return encode_arena(arena, &nil_value, 0, source, true)
+pub fn write_string(arena: *mem.Arena, source: []const u8) []u8 {
+  return encode_arena(arena, &Nil, 0, source, true)
 }
 
 // value as compact JSON, in arena.
-pub fn encode(arena: *memory.Arena, value: *const Value) []u8 {
+pub fn encode(arena: *mem.Arena, value: *const Value) []u8 {
   return encode_arena(arena, value, 0, "", false)
 }
 
 // value as JSON indented by indent spaces per level, in arena.
-pub fn encode_pretty(arena: *memory.Arena, value: *const Value, indent: usize) []u8 {
+pub fn encode_pretty(arena: *mem.Arena, value: *const Value, indent: usize) []u8 {
   return encode_arena(arena, value, indent, "", false)
 }

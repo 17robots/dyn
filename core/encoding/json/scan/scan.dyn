@@ -1,4 +1,4 @@
-// The JSON lexer shared by heap/encoding/json and heap/encoding/json/read:
+// The JSON lexer of heap/encoding/json:
 // whitespace, literals, number syntax, string bodies and their escapes. Each
 // parser keeps its own storage; nothing here allocates. Offsets are byte
 // offsets into source. x86-64 finds the end of plain string text with an

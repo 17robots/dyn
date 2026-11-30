@@ -1,0 +1,75 @@
+#target(kernel: linux, arch: aarch64)
+// The system call instruction: the number in x8, arguments in x0-x5;
+// svc #0 returns in x0. Each function's parameters arrive in x0-x6
+// (number in x0), so it moves them down one register.
+
+fn raw0(number: u64) isize {
+  #asm({
+    "mov x8, x0"
+    "svc #0"
+    "ret"
+  })
+}
+fn raw1(number: u64, a: usize) isize {
+  #asm({
+    "mov x8, x0"
+    "mov x0, x1"
+    "svc #0"
+    "ret"
+  })
+}
+fn raw2(number: u64, a: usize, b: usize) isize {
+  #asm({
+    "mov x8, x0"
+    "mov x0, x1"
+    "mov x1, x2"
+    "svc #0"
+    "ret"
+  })
+}
+fn raw3(number: u64, a: usize, b: usize, c: usize) isize {
+  #asm({
+    "mov x8, x0"
+    "mov x0, x1"
+    "mov x1, x2"
+    "mov x2, x3"
+    "svc #0"
+    "ret"
+  })
+}
+fn raw4(number: u64, a: usize, b: usize, c: usize, d: usize) isize {
+  #asm({
+    "mov x8, x0"
+    "mov x0, x1"
+    "mov x1, x2"
+    "mov x2, x3"
+    "mov x3, x4"
+    "svc #0"
+    "ret"
+  })
+}
+fn raw5(number: u64, a: usize, b: usize, c: usize, d: usize, e: usize) isize {
+  #asm({
+    "mov x8, x0"
+    "mov x0, x1"
+    "mov x1, x2"
+    "mov x2, x3"
+    "mov x3, x4"
+    "mov x4, x5"
+    "svc #0"
+    "ret"
+  })
+}
+fn raw6(number: u64, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) isize {
+  #asm({
+    "mov x8, x0"
+    "mov x0, x1"
+    "mov x1, x2"
+    "mov x2, x3"
+    "mov x3, x4"
+    "mov x4, x5"
+    "mov x5, x6"
+    "svc #0"
+    "ret"
+  })
+}

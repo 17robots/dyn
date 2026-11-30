@@ -55,11 +55,14 @@ with tempfile.TemporaryDirectory(prefix='dyn-http-serve-') as temporary:
 # listener across workers. Both targets build; the Windows one runs under wine.
 PORTABLE = '''use "heap/io"
 use "heap/mem"
-use "std/net"
+use "std/net/socket"
 use "std/net/http"
 use "std/net/http/evented"
 
-fn hello(response: *http.Response, request: *const http.Request) !io.IoErr {
+struct Site {}
+site: Site
+
+fn hello(response: *http.Response, request: *const http.Request, state: *Site) !io.IoErr {
   try http.text(response, 200, "hello\\n")
 }
 
@@ -69,7 +72,7 @@ fn main() i32 {
   arena := mem.arena_alloc(evented.storage_size(config, 2) + mem.MiB)
   defer mem.arena_release(arena)
   workers: [2]evented.Worker
-  evented.serve(arena, workers[..], net.ipv4(127, 0, 0, 1, 18098), config, hello, nil) catch { return 1 }
+  evented.serve(arena, workers[..], socket.ipv4(127, 0, 0, 1, 18098), config, hello, &site) catch { return 1 }
   return 0
 }
 '''

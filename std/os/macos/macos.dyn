@@ -30,38 +30,39 @@ pub fn file_open(path: []const u8, write_access: bool, create: bool) isize!io.Io
   if create {
     flags = flags | 512
   }
-  return try checked(#syscall(sys.Open, name, flags, 420))
+  return try checked(sys.syscall3(sys.Open, name, flags, 420))
 }
 pub fn file_close(handle: isize) !io.IoErr {
-  _ = try checked(#syscall(sys.Close, handle))
+  _ = try checked(sys.syscall1(sys.Close, handle))
 }
 pub fn thread_yield() {
   _ = native_yield()
 }
 // A socket, or the negative system error code.
 pub fn socket_open(family: i32, kind: i32, protocol: i32) isize {
-  return #syscall(sys.Socket, family, kind, protocol)
+  return sys.syscall3(sys.Socket, family, kind, protocol)
 }
 pub fn socket_close(socket: usize) bool {
-  return #syscall(sys.Close, socket) == 0
+  return sys.syscall1(sys.Close, socket) == 0
 }
 pub fn socket_connect(socket: usize, address: []const u8) bool {
   if address.len == 0 { return false }
-  return #syscall(sys.Connect, socket, &address[0], address.len) == 0
+  return sys.syscall3(sys.Connect, socket, &address[0], address.len) == 0
 }
 pub fn event_poll(items: []PollDescriptor, milliseconds: i32) isize {
   if items.len == 0 { return 0 }
-  return #syscall(sys.Poll, &items[0], items.len, milliseconds)
+  return sys.syscall3(sys.Poll, &items[0], items.len, milliseconds)
 }
 
 // The calling thread's errno: the reason the last failed libSystem call
-// gave. #syscall reports a failure as this code negated instead.
+// gave. sys.syscall0 to sys.syscall6 report a failure as this code negated
+// instead.
 pub fn errno() i32 {
   return native_errno().*
 }
 
 pub fn process_id() isize {
-  return #syscall(sys.Getpid)
+  return sys.syscall0(sys.Getpid)
 }
 
 // Reads the process environment through getenv, copying the value into

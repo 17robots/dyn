@@ -101,10 +101,6 @@ fn upgrade_response_err(response: []const u8) io.IoErr {
   ws.validate_upgrade_response(response, "") catch err { return err }
   #panic("upgrade response unexpectedly accepted")
 }
-fn add_err(router: *http.Routes<Trace>, pattern: []const u8, handler: fn(*http.Response, *const http.Request, *Trace) !io.IoErr) io.IoErr {
-  http.add(router, "GET", pattern, handler) catch err { return err }
-  #panic("route unexpectedly added")
-}
 fn socket_receive_err(socket: *ws.WebSocketConnection) io.IoErr {
   _ = ws.connection_receive(socket) catch err { return err }
   #panic("connection_receive unexpectedly succeeded")
@@ -163,13 +159,12 @@ fn main() {
   if !invalid(upgrade_response_err("HTTP/1.1 200 OK\r\n\r\n")) { #panic("upgrade metadata") }
   ws.validate_upgrade_response("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n", "dGhlIHNhbXBsZSBub25jZQ==") catch { #panic("upgrade success metadata") }
 
-  routes: [1]http.TypedRoute<Trace>
   route_state := Trace{}
-  router := http.typed_routes(routes[..], &route_state)
-  if !invalid(add_err(&router, "/", nil)) || router.count != 0 { #panic("invalid route result") }
-  http.add(&router, "GET", "/", typed_handler) catch { #panic("add route") }
-  if router.count != 1 { #panic("route success result") }
-  if !capacity(add_err(&router, "/other", typed_handler)) || router.count != 1 { #panic("route capacity result") }
+  bad: [2]http.Route<Trace> = [http.get("/", typed_handler), http.get("other", typed_handler)]
+  router := http.router(bad[..], &route_state)
+  if !router.failed || !invalid(router.failure) || router.failed_route != 1 { #panic("invalid route result") }
+  good: [1]http.Route<Trace> = [http.get("/", typed_handler)]
+  if http.router(good[..], &route_state).failed { #panic("route success result") }
 
   for code in [0, -73] {
     trace := Trace{ native: #cast(isize, code) }

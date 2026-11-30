@@ -1,5 +1,6 @@
 #include "native_asm.h"
 #include "native_decode.h"
+#include "asm.h"
 #include "backend/output.h"
 #include <inttypes.h>
 #include <stdarg.h>
@@ -587,6 +588,8 @@ static bool emit(Assembly *a) {
   print(t, "// Dyn independent assembly. Exact instruction encodings; symbolic "
            "relocations.\n");
   if (a->machine == 243) print(t,".option norelax\n.option norvc\n.attribute arch, \"rv64imafd\"\n");
+  /* Instructions print in Intel syntax (the built-in assembler's). */
+  if (a->machine == 62) print(t, ".intel_syntax noprefix\n");
   if (a->format == MACHO)
     print(t, ".build_version macos, 15, 0\n");
   for (size_t i = 0; i < a->symbol_count; ++i) {
@@ -722,13 +725,40 @@ static bool emit(Assembly *a) {
       if (a->format == MACHO && a->machine == 62 && s->data && ri<s->count &&
           s->relocs[ri].type==2 && s->relocs[ri].at==at+1 && at+5<=s->size &&
           (s->data[at]==0xe8 || s->data[at]==0xe9) && !(li<nl&&labels[li].at<at+5)) {
-        Reloc *r=&s->relocs[ri++];print(t,"  %s ",s->data[at]==0xe8?"callq":"jmp");
+        Reloc *r=&s->relocs[ri++];print(t,"  %s ",s->data[at]==0xe8?"call":"jmp");
         if(!symbol(a,r->symbol)) {ok=false;break;}
         if(r->addend)print(t," %c 0x%" PRIx64,r->addend<0?'-':'+',r->addend<0?UINT64_C(0)-(uint64_t)r->addend:(uint64_t)r->addend);
         print(t,"\n");at+=5;instruction_end=at;continue;
       }
       if (decoding && s->data && at >= instruction_end) {
         char instruction[512];
+        /* The built-in assembler's table first: an instruction it decodes
+           and encodes back to the same bytes prints as itself. */
+        AsmArch arch = a->machine == 62 ? ASM_X86_64 : a->machine == 183 ? ASM_AARCH64 :
+                       a->machine == 243 ? ASM_RISCV64 : ASM_ARCH_COUNT;
+        size_t table_length = arch == ASM_ARCH_COUNT ? 0 :
+            asm_disassemble(arch, s->data + at, (size_t)(s->size - at), at, instruction, sizeof instruction);
+        if (table_length && !(li < nl && labels[li].at < at + table_length)) {
+          while (decoded_reloc < s->count && s->relocs[decoded_reloc].at +
+                 (s->relocs[decoded_reloc].width ? s->relocs[decoded_reloc].width : 8) <= at)
+            ++decoded_reloc;
+          bool relocated = decoded_reloc < s->count && s->relocs[decoded_reloc].at < at + table_length;
+          const char *lines[1] = {instruction};
+          AsmBlock block = {0};
+          AsmOutput again = {0};
+          char error[128];
+          bool same = !relocated && asm_parse(arch, lines, NULL, 1, NULL, 0, &block) &&
+                      asm_encode(&block, NULL, &again, error, sizeof error) && again.count == table_length &&
+                      !again.fixup_count && !memcmp(again.bytes, s->data + at, table_length);
+          asm_block_free(&block);
+          asm_output_free(&again);
+          if (same) {
+            print(t, "  %s\n", instruction);
+            at += table_length;
+            instruction_end = at;
+            continue;
+          }
+        }
         size_t length = a->machine == 62
           ? nd_x64(s->data + at, (size_t)(s->size-at), instruction, sizeof instruction)
           : a->machine == 183

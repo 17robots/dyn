@@ -3,7 +3,7 @@ pub struct Element { tag: u8, content: []const u8, encoded: []const u8, construc
 // After a failure the cursor stays failed: next fails the same way again.
 // start is where the last value next returned begins. ended turns true when
 // next returns no value, at the end of the input or after a failure.
-pub struct Cursor { source: []const u8, offset: usize, failed: bool, too_large: bool, error_offset: usize, start: usize, ended: bool }
+pub struct Cursor { source: []const u8, offset: usize, failed: bool, failure: parse.ParseErr, start: usize, ended: bool }
 
 pub fn cursor(source: []const u8) Cursor {
   return Cursor{ source: source }
@@ -16,16 +16,20 @@ fn ended(state: *Cursor, offset: usize) Element {
 // Ends the cursor for good and returns its failure.
 fn failed(state: *Cursor, too_large: bool, offset: usize) parse.ParseErr {
   state.failed = true
-  state.too_large = too_large
-  state.error_offset = offset
+  state.failure = .Invalid(offset)
+  if too_large {
+    state.failure = .TooLarge(offset)
+  }
   _ = ended(state, offset)
-  if too_large { return parse.ParseErr.TooLarge(offset) }
-  return parse.ParseErr.Invalid(offset)
+  return state.failure
 }
 // Malformed input fails with Invalid, a length past usize with TooLarge,
 // both at the offending byte.
 pub fn next(state: *Cursor) Element!parse.ParseErr {
-  if state.failed { fail failed(state, state.too_large, state.error_offset) }
+  if state.failed {
+    _ = ended(state, parse.offset(state.failure))
+    fail state.failure
+  }
   start := state.offset
   if start == state.source.len { return ended(state, start) }
   if start > state.source.len || state.source.len - start < 2 { fail failed(state, false, start) }

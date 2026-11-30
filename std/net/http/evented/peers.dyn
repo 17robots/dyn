@@ -1,3 +1,4 @@
+use "core/slice"
 #target(pointer_bits: 64)
 // Peers: reaching open streams and WebSockets from any thread through each
 // worker's inbox, and the queued bytes that answer them.
@@ -29,7 +30,7 @@ fn post(worker: *Worker, item: Post, payload: []const u8) !io.IoErr {
   entry := item
   entry.offset = inbox.byte_count[half]
   entry.length = payload.len
-  _ = mem.copy(inbox.bytes[half][entry.offset..entry.offset + entry.length], payload)
+  _ = slice.copy(inbox.bytes[half][entry.offset..entry.offset + entry.length], payload)
   inbox.byte_count[half] += payload.len
   inbox.posts[half][inbox.post_count[half]] = entry
   inbox.post_count[half] += 1
@@ -44,7 +45,7 @@ fn post(worker: *Worker, item: Post, payload: []const u8) !io.IoErr {
 pub fn send(workers: []Worker, peer: Peer, payload: []const u8, binary: bool) !io.IoErr {
   // Not a peer of these workers.
   if !live_peer(workers, peer) { fail .InvalidInput }
-  try post(&workers[peer.worker], Post{ kind: PostKind.Send, binary: binary, index: peer.index, generation: peer.generation,
+  try post(&workers[peer.worker], Post{ kind: .Send, binary: binary, index: peer.index, generation: peer.generation,
     stream: peer.stream }, payload)
 }
 
@@ -52,14 +53,14 @@ pub fn send(workers: []Worker, peer: Peer, payload: []const u8, binary: bool) !i
 // worker. Stops at the first worker whose inbox is full.
 pub fn publish(workers: []Worker, topic: u64, payload: []const u8, binary: bool) !io.IoErr {
   for *worker in workers {
-    try post(worker, Post{ kind: PostKind.Publish, binary: binary, topic: topic }, payload)
+    try post(worker, Post{ kind: .Publish, binary: binary, topic: topic }, payload)
   }
 }
 
 // Ends a stream (final chunk) or WebSocket (close frame 1000), then closes it.
 pub fn close_peer(workers: []Worker, peer: Peer) !io.IoErr {
   if !live_peer(workers, peer) { fail .InvalidInput }
-  try post(&workers[peer.worker], Post{ kind: PostKind.Close, index: peer.index, generation: peer.generation,
+  try post(&workers[peer.worker], Post{ kind: .Close, index: peer.index, generation: peer.generation,
     stream: peer.stream }, "")
 }
 
@@ -70,7 +71,7 @@ fn push_bytes(connection: *Connection, source: []const u8) bool {
     _ = grow_output(connection)
   }
   if source.len > connection.output.len - connection.queued { return false }
-  _ = mem.copy(connection.output[connection.queued..connection.queued + source.len], source)
+  _ = slice.copy(connection.output[connection.queued..connection.queued + source.len], source)
   connection.queued += source.len
   return true
 }
@@ -102,15 +103,15 @@ fn push_chunk(connection: *Connection, payload: []const u8) bool {
 fn deliver(worker: *Worker, index: usize, item: Post, payload: []const u8) {
   connection := &worker.connections[index]
   ok := true
-  if item.kind == PostKind.Close {
-    if connection.mode == Mode.WebSocket {
+  if item.kind == .Close {
+    if connection.mode == .WebSocket {
       ok = !connection.close_sent && push_frame(connection, 8, "\x03\xe8")
       connection.close_sent = true
     } else {
       ok = push_bytes(connection, "0\r\n\r\n")
     }
     connection.close_after = true
-  } else if connection.mode == Mode.WebSocket {
+  } else if connection.mode == .WebSocket {
     opcode: u8 = 1
     if item.binary {
       opcode = 2
@@ -144,8 +145,8 @@ fn settle(worker: *Worker, index: usize) {
 }
 
 fn pushable(connection: *const Connection) bool {
-  return connection.active && (connection.mode == Mode.Stream || connection.mode == Mode.WebSocket ||
-      (connection.mode == Mode.Http2 && connection.h2 != nil))
+  return connection.active && (connection.mode == .Stream || connection.mode == .WebSocket ||
+      (connection.mode == .Http2 && connection.h2 != nil))
 }
 
 fn read_inbox(worker: *Worker) {
@@ -167,10 +168,10 @@ fn read_inbox(worker: *Worker) {
   for i in 0..inbox.post_count[half] {
     item := inbox.posts[half][i]
     payload := inbox.bytes[half][item.offset..item.offset + item.length]
-    if item.kind == PostKind.Publish {
+    if item.kind == .Publish {
       for c in 0..worker.slots_used {
         connection := &worker.connections[c]
-        if pushable(connection) && connection.mode == Mode.Http2 && !connection.close_after {
+        if pushable(connection) && connection.mode == .Http2 && !connection.close_after {
           worker.config.http2.deliver(worker, connection, item, payload)
         } else if pushable(connection) && connection.topic == item.topic && !connection.close_after {
           worker.on_deliver(worker, c, item, payload)
@@ -182,7 +183,7 @@ fn read_inbox(worker: *Worker) {
     index := #cast(usize, item.index)
     connection := &worker.connections[index]
     if pushable(connection) && connection.generation == item.generation && !connection.close_after {
-      if connection.mode == Mode.Http2 {
+      if connection.mode == .Http2 {
         worker.config.http2.deliver(worker, connection, item, payload)
       } else {
         worker.on_deliver(worker, index, item, payload)

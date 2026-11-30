@@ -1,41 +1,101 @@
 use mem "heap/mem"
 use deflate "heap/compress/deflate"
-use stream "heap/io"
+use binary "core/encoding/binary"
+use io "heap/io"
 use hash "core/hash"
 use parse "core/parse"
 
-pub type Result = deflate.Result
-pub type Decoder = deflate.Decoder
+// gzip (RFC 1952): DEFLATE with a member header and a CRC-32 trailer. The
+// shape is every codec's: compress, compress_to, compress_bound, decompress,
+// decoder and decoder_reader, and resume for incremental input.
 
-pub type Inflated = deflate.Inflated
-
-// One member, into arena; consumed identifies the next member or trailing data.
-pub fn decompress(arena: *mem.Arena, source: []const u8) Inflated!parse.ParseErr {
-  return try deflate.gunzip(arena, source)
+// One member, into arena; consumed identifies the next member or trailing
+// data. Malformed input fails with Invalid at the byte where decoding stopped.
+pub fn decompress(arena: *mem.Arena, source: []const u8) deflate.Inflated!parse.ParseErr {
+  room := mem.arena_room(arena)
+  capacity := 4 * source.len + 1024
+  if capacity > room {
+    capacity = room
+  }
+  for capacity <= #max(usize) / 4 {
+    mark := mem.arena_mark(arena)
+    space := mem.push_bytes(arena, capacity)
+    member := State{}
+    progress := resume(&member, space, source) catch err {
+      mem.arena_rewind(arena, mark)
+      fail err
+    }
+    if progress.ended {
+      mem.arena_rewind(arena, mark + progress.written)
+      return deflate.Inflated{ value: space[..progress.written], consumed: progress.consumed }
+    }
+    mem.arena_rewind(arena, mark)
+    if !progress.full { fail .Invalid(progress.consumed) }
+    if capacity == room {
+      #panic("arena exhausted: the output does not fit")
+    }
+    capacity = capacity * 2
+    if capacity > room {
+      capacity = room
+    }
+  }
+  #panic("output size overflows")
 }
+
+// A single member decoded from a growing prefix of input, as for
+// deflate.InflateState.
+pub struct State { engine: deflate.InflateState, stage: u8, at: usize, flags: u8 }
+
+// Decodes the member in input, which grows from call to call, into
+// destination. ended is set once the member and its trailer are whole.
+// A malformed header, body or trailer fails with Invalid.
+pub fn resume(state: *State, destination: []u8, input: []const u8) deflate.Progress!parse.ParseErr {
+  if state.stage < 5 {
+    // The header is read again from the start of input until it is whole.
+    header := deflate.GzipHeader{}
+    at := deflate.gzip_header_step(&header, input)
+    if header.invalid { fail .Invalid(at) }
+    if header.phase < 6 { return deflate.Progress{} }
+    state.flags = header.flags
+    state.at = at
+    state.stage = 5
+  }
+  body := deflate.resume(&state.engine, destination, input[state.at..]) catch err { fail parse.shifted(err, state.at) }
+  trailer := state.at + body.consumed
+  if !body.ended || input.len - trailer < 8 {
+    return deflate.Progress{ written: body.written, consumed: trailer, full: body.full }
+  }
+  if state.stage != 6 {
+    if binary.load_u32_le(input[trailer..]) != hash.crc32(destination[..body.written]) ||
+      binary.load_u32_le(input[trailer + 4..]) != #cast(u32, body.written) {
+      fail .Invalid(trailer)
+    }
+    state.stage = 6
+  }
+  return deflate.Progress{ written: body.written, consumed: trailer + 8, ended: true }
+}
+
 // Reads concatenated members through EOF, verifying every header/trailer.
 // Buffers borrow caller storage. 1024 input + 33026 history bytes suffice.
 // Returned output remains provisional until the reader reaches the end.
-pub fn decoder(input: stream.Reader, compressed_bytes: []u8, history: []u8) Decoder {
+pub fn decoder(input: io.Reader, compressed_bytes: []u8, history: []u8) deflate.Decoder {
   state := deflate.decoder(input, compressed_bytes, history)
   state.gzip = true
   return state
 }
-pub fn decoder_reader(state: *Decoder) stream.Reader {
+pub fn decoder_reader(state: *deflate.Decoder) io.Reader {
   return deflate.decoder_reader(state)
 }
 
-pub type Encoder = deflate.Encoder
-
-// Destination bytes that always hold write's output for size bytes.
+// Destination bytes that always hold compress_to's output for size bytes.
 pub fn compress_bound(size: usize) usize {
-  return deflate.deflate_bound(size) + 18
+  return deflate.compress_bound(size) + 18
 }
 
-// One gzip member (RFC 1952) holding source, compressed at level (1-9, see
+// One gzip member holding source, compressed at level (1-9, see
 // heap/compress/deflate) into destination; the bytes written. Fails when
 // destination is shorter than needed; compress_bound always suffices.
-pub fn write(destination: []u8, source: []const u8, level: u8, encoder: *Encoder) []u8! {
+pub fn compress_to(destination: []u8, source: []const u8, level: i32, encoder: *deflate.Encoder) []u8! {
   if destination.len < 18 { fail }
   header: [10]u8 = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255]
   if level >= 9 {
@@ -46,7 +106,7 @@ pub fn write(destination: []u8, source: []const u8, level: u8, encoder: *Encoder
   for i in 0..10 {
     destination[i] = header[i]
   }
-  body := try deflate.deflate(destination[10..destination.len - 8], source, level, encoder)
+  body := try deflate.compress_to(destination[10..destination.len - 8], source, level, encoder)
   at := 10 + body.len
   crc := hash.crc32(source)
   size := #cast(u32, source.len)
@@ -57,14 +117,14 @@ pub fn write(destination: []u8, source: []const u8, level: u8, encoder: *Encoder
   return destination[..at + 8]
 }
 
-// write with output in arena. The encoder workspace is taken from
+// compress_to with the output in arena. The encoder workspace is taken from
 // arena and given back; only the output stays. It cannot fail: the output
 // is sized by compress_bound.
-pub fn compress(arena: *mem.Arena, source: []const u8, level: u8) []u8 {
+pub fn compress(arena: *mem.Arena, source: []const u8, level: i32) []u8 {
   output := mem.push_bytes(arena, compress_bound(source.len))
   mark := mem.arena_mark(arena)
-  encoder := mem.push<Encoder>(arena)
-  encoded := write(output, source, level, encoder) catch { #panic("gzip.compress: output sized by compress_bound") }
+  encoder := mem.push<deflate.Encoder>(arena)
+  encoded := compress_to(output, source, level, encoder) catch { #panic("gzip.compress: output sized by compress_bound") }
   mem.arena_rewind(arena, mark)
   return encoded
 }

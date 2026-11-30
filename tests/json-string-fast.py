@@ -74,9 +74,9 @@ struct Parsed { root: *const json.Value, offset: usize, code: u8 }
 fn parse(arena: *mem.Arena, source: []const u8) Parsed {
   root := json.parse(arena, source) catch err {
     case err {
-      .Invalid(at) => { return Parsed{ root: &json.nil_value, offset: at, code: 1 } }
-      .TooLarge(at) => { return Parsed{ root: &json.nil_value, offset: at, code: 2 } }
-      .Unsupported(at) => { return Parsed{ root: &json.nil_value, offset: at, code: 2 } }
+      .Invalid(at) => { return Parsed{ root: &json.Nil, offset: at, code: 1 } }
+      .TooLarge(at) => { return Parsed{ root: &json.Nil, offset: at, code: 2 } }
+      .Unsupported(at) => { return Parsed{ root: &json.Nil, offset: at, code: 2 } }
     }
   }
   return Parsed{ root: root }

@@ -1,5 +1,6 @@
-use memory "heap/mem"
+use "heap/mem"
 use io "heap/io"
+use "core/slice"
 // Files and directories. Every call that can fail returns T!io.IoErr.
 //
 // A file handle is a plain value: copy it freely, and close it once. Closing
@@ -131,7 +132,7 @@ pub fn write(file: *File, source: []const u8) !io.IoErr {
     if native_interrupted(value) { continue }
     if value < 0 { fail native_err(value) }
     // No progress: EIO.
-    if value == 0 { fail io.IoErr.System(-5) }
+    if value == 0 { fail .System(-5) }
     written += #cast(usize, value)
   }
 }
@@ -200,7 +201,7 @@ pub fn unmap(mapping: *[]const u8) {
 }
 
 // Reads one complete file into arena storage, bounded by maximum.
-pub fn read_all(arena: *memory.Arena, path: []const u8, maximum: usize) []u8!io.IoErr {
+pub fn read_all(arena: *mem.Arena, path: []const u8, maximum: usize) []u8!io.IoErr {
   file := try open(path)
   defer close(&file)
   return try read_contents(arena, &file, maximum)
@@ -208,10 +209,10 @@ pub fn read_all(arena: *memory.Arena, path: []const u8, maximum: usize) []u8!io.
 // Reads the rest of file into arena storage, bounded by maximum. On a
 // failure, including a file larger than maximum (Capacity), the arena is as
 // it was. Panics when the arena is exhausted.
-pub fn read_contents(arena: *memory.Arena, file: *File, maximum: usize) []u8!io.IoErr {
+pub fn read_contents(arena: *mem.Arena, file: *File, maximum: usize) []u8!io.IoErr {
   try usable(file)
-  mark := memory.arena_mark(arena)
-  errdefer memory.arena_rewind(arena, mark)
+  mark := mem.arena_mark(arena)
+  errdefer mem.arena_rewind(arena, mark)
   output: []u8
   output_mark := mark
   total: usize = 0
@@ -250,17 +251,17 @@ pub fn read_contents(arena: *memory.Arena, file: *File, maximum: usize) []u8!io.
       }
       // A buffer arena or a limit caps the guess, so a file that fits is
       // read even when the guess would not fit.
-      room := memory.arena_room(arena)
+      room := mem.arena_room(arena)
       if wanted > room {
         wanted = room
       }
       if wanted <= total {
         #panic("arena exhausted: the file does not fit")
       }
-      next := memory.push_bytes(arena, wanted)
-      _ = memory.copy(next, output[..total])
+      next := mem.push_bytes(arena, wanted)
+      _ = slice.copy(next, output[..total])
       output = next
-      output_mark = memory.arena_mark(arena) - wanted
+      output_mark = mem.arena_mark(arena) - wanted
       output[total] = probe[0]
       total += 1
       continue
@@ -270,7 +271,7 @@ pub fn read_contents(arena: *memory.Arena, file: *File, maximum: usize) []u8!io.
     if part == 0 { break }
   }
   if output.len != 0 {
-    memory.arena_rewind(arena, output_mark + total)
+    mem.arena_rewind(arena, output_mark + total)
   }
   return output[..total]
 }
@@ -361,10 +362,10 @@ pub fn remove_directory(path: []const u8) !io.IoErr {
 
 // An open directory, from open_directory. path borrows the text it was
 // opened with, storage is the caller's entry storage, and ended is set when
-// directory_next finds no more entries. state belongs to the platform.
+// next_entry finds no more entries. state belongs to the platform.
 pub struct Directory { path: []const u8, ended: bool, storage: []u8, state: DirectoryState }
 
-// Opens the directory path for listing with directory_next. storage holds
+// Opens the directory path for listing with next_entry. storage holds
 // entry names and must outlive the directory; 4096 bytes is plenty.
 pub fn open_directory(path: []const u8, storage: []u8) Directory!io.IoErr {
   directory: Directory
@@ -376,7 +377,7 @@ pub fn open_directory(path: []const u8, storage: []u8) Directory!io.IoErr {
 // directory.ended and returns an entry with an empty name. A name is the
 // system's bytes: on Linux and macOS not always UTF-8; on Windows WTF-8,
 // UTF-8 except that an unpaired surrogate keeps its three-byte form.
-pub fn directory_next(directory: *Directory) DirectoryEntry!io.IoErr {
+pub fn next_entry(directory: *Directory) DirectoryEntry!io.IoErr {
   entry: DirectoryEntry
   try check(native_directory_next(directory, &entry))
   if entry.name.len == 0 {
@@ -391,28 +392,28 @@ pub fn close_directory(directory: *Directory) {
 }
 // The names in directory path, copied into arena, without "." and "..".
 // Entries are in the system's order. On a failure the arena is as it was.
-pub fn list(arena: *memory.Arena, path: []const u8) []DirectoryEntry!io.IoErr {
+pub fn list(arena: *mem.Arena, path: []const u8) []DirectoryEntry!io.IoErr {
   storage: [4096]u8
   directory := try open_directory(path, storage[..])
   defer close_directory(&directory)
-  mark := memory.arena_mark(arena)
-  errdefer memory.arena_rewind(arena, mark)
+  mark := mem.arena_mark(arena)
+  errdefer mem.arena_rewind(arena, mark)
   capacity: usize = 16
-  entries := memory.push_array<DirectoryEntry>(arena, capacity)
+  entries := mem.push_array<DirectoryEntry>(arena, capacity)
   count: usize = 0
   for {
-    entry := try directory_next(&directory)
+    entry := try next_entry(&directory)
     if directory.ended { break }
     if count == capacity {
-      grown := memory.push_array<DirectoryEntry>(arena, capacity * 2)
+      grown := mem.push_array<DirectoryEntry>(arena, capacity * 2)
       for i in 0..count {
         grown[i] = entries[i]
       }
       entries = grown
       capacity *= 2
     }
-    name := memory.push_bytes(arena, entry.name.len)
-    _ = memory.copy(name, entry.name)
+    name := mem.push_bytes(arena, entry.name.len)
+    _ = slice.copy(name, entry.name)
     entries[count] = DirectoryEntry{ name: name, kind: entry.kind }
     count += 1
   }
@@ -605,13 +606,13 @@ pub fn symbolic_link(target: []const u8, link: []const u8) !io.IoErr {
 
 // The target of the symbolic link at path, in arena. On Windows a junction's
 // target reads as a link's does, as an extended path (\\?\C:\...).
-pub fn read_link(arena: *memory.Arena, path: []const u8) []u8!io.IoErr {
-  mark := memory.arena_mark(arena)
-  errdefer memory.arena_rewind(arena, mark)
-  destination := memory.push_bytes(arena, 4096)
+pub fn read_link(arena: *mem.Arena, path: []const u8) []u8!io.IoErr {
+  mark := mem.arena_mark(arena)
+  errdefer mem.arena_rewind(arena, mark)
+  destination := mem.push_bytes(arena, 4096)
   count := native_read_link(path, destination)
   try check(count)
-  memory.arena_rewind(arena, mark + #cast(usize, count))
+  mem.arena_rewind(arena, mark + #cast(usize, count))
   return destination[..#cast(usize, count)]
 }
 
@@ -705,11 +706,11 @@ pub enum AppDirectory { Home, Config, Cache, Data, Runtime }
 
 // The per-user directory of kind, in arena. A directory whose variable is
 // unset or empty, or one the platform does not have, fails with NotFound.
-pub fn app_directory(arena: *memory.Arena, kind: AppDirectory) []u8!io.IoErr {
-  mark := memory.arena_mark(arena)
-  errdefer memory.arena_rewind(arena, mark)
-  value := try native_app_directory(kind, memory.push_bytes(arena, 4096))
-  memory.arena_rewind(arena, mark + value.len)
+pub fn app_directory(arena: *mem.Arena, kind: AppDirectory) []u8!io.IoErr {
+  mark := mem.arena_mark(arena)
+  errdefer mem.arena_rewind(arena, mark)
+  value := try native_app_directory(kind, mem.push_bytes(arena, 4096))
+  mem.arena_rewind(arena, mark + value.len)
   return value
 }
 

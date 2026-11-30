@@ -19,7 +19,7 @@ enum Opt {
 }
 
 enum FsErr {
-  NotFound(str),
+  NotFound([]const u8),
   PermissionDenied,
   Io(i32),
 }
@@ -38,14 +38,14 @@ type AppErr = FsErr | ParseErr
 type FullErr = AppErr | NetErr
 type ReorderedErr = ParseErr | FsErr
 
-fn read_mock(mode: i32) str!FsErr {
+fn read_mock(mode: i32) []const u8!FsErr {
   if mode == 1 { fail FsErr.NotFound("missing.txt") }
   if mode == 2 { fail .PermissionDenied }
   if mode == 3 { fail FsErr.Io(42) }
   return "123"
 }
 
-fn parse_mock(s: str, fail_mode: i32) i32!ParseErr {
+fn parse_mock(s: []const u8, fail_mode: i32) i32!ParseErr {
   if s.len == 0 { fail .Empty }
   if fail_mode == 1 { fail ParseErr.BadFormat(9) }
   return 123
@@ -307,7 +307,7 @@ enum Opt {
 }
 
 enum FsErr {
-  NotFound(str),
+  NotFound([]const u8),
   PermissionDenied,
   Io(i32),
 }
@@ -326,14 +326,14 @@ type AppErr = FsErr | ParseErr
 type FullErr = AppErr | NetErr
 type ReorderedErr = ParseErr | FsErr
 
-fn read_mock(mode: i32) str!FsErr {
+fn read_mock(mode: i32) []const u8!FsErr {
   if mode == 1 { fail FsErr.NotFound("missing.txt") }
   if mode == 2 { fail .PermissionDenied }
   if mode == 3 { fail FsErr.Io(42) }
   return "123"
 }
 
-fn parse_mock(s: str, fail_mode: i32) i32!ParseErr {
+fn parse_mock(s: []const u8, fail_mode: i32) i32!ParseErr {
   if s.len == 0 { fail .Empty }
   if fail_mode == 1 { fail ParseErr.BadFormat(9) }
   return 123
@@ -590,16 +590,16 @@ use parse "core/parse"
 use fs "std/fs"
 use io "heap/io"
 
-fn read_and_parse(arena: *mem.Arena, path: str) i64!(io.IoErr | parse.ParseErr) {
+fn read_and_parse(arena: *mem.Arena, path: []const u8) i64!(io.IoErr | parse.ParseErr) {
   raw := try fs.read_all(arena, path, 4096)
-  return try parse.i64_decimal(raw)
+  return try parse.value<i64>(raw)
 }
 
 fn main() {
   arena := mem.arena_alloc(mem.MiB)
   defer mem.arena_release(arena)
-  if (parse.u64_decimal("42") catch 0) != 42 { #panic("parse_u64") }
-  if (parse.i64_decimal("-123") catch 0) != -123 { #panic("parse_i64") }
+  if (parse.value<u64>("42") catch 0) != 42 { #panic("parse_u64") }
+  if (parse.value<i64>("-123") catch 0) != -123 { #panic("parse_i64") }
   _ = read_and_parse(arena, "/nonexistent-dyn-phase3-file") catch err {
     case err {
       io.IoErr.NotFound => { return }

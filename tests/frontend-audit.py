@@ -109,13 +109,25 @@ fn main() {}
     check(project(root, 'load-missing', '''const A: []const u8 = #load("missing.bin")
 fn main() {}
 '''), '#load cannot read file')
-    run(project(root, 'use-list', '''use memory "heap/mem", "core/bytes",
+    check(project(root, 'use-list', '''use memory "heap/mem", "core/bytes",
   m "core/math"
 fn main() {
   if memory.KiB != 1024 || !bytes.equal("a", "a") || m.min(2, 3) != 2 { #panic("imports") }
 }
-'''))
-    check(project(root, 'use-list-duplicate', '''use a "heap/mem", a "heap/strings"
+'''), 'one module per use: write each import on its own line')
+    check(project(root, 'step-removed', '''fn main() {
+  for i in #step(0..10, 2) { _ = i }
+}
+'''), '#step was removed: write a condition loop')
+    check(project(root, 'pub-main', '''pub fn main() {}
+'''), 'main is never pub: write fn main()')
+    check(project(root, 'vector-name', '''fn main() {
+  u32x4 := 1
+  _ = u32x4
+}
+'''), "'u32x4' is reserved for a vector type")
+    check(project(root, 'use-list-duplicate', '''use a "heap/mem"
+use a "heap/strings"
 fn main() {}
 '''), "duplicate import alias 'a'")
     run(project(root, 'assert-pass', '''#assert(#sizeof(Header) == 12 && #alignof(Header) == 1, "packed header")

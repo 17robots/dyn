@@ -186,7 +186,7 @@ def frontend_negatives(work, target):
         ('overlap', 'case x { 0..3=>{return 10} 2,3=>{return 20} _=>{return 30} }',
          'duplicate or overlapping case pattern'),
         ('nonexhaustive', 'case x { 1=>{return 71} 9=>{return 79} }',
-         'case is not exhaustive'),
+         'an integer or text case needs a _ arm'),
     ]:
         (project/'main.dyn').write_text('pub fn rejected(x:i64) i64 { '+source+' }\nfn main() {}\n')
         for mode in ('ssa', 'tree'):
@@ -210,7 +210,7 @@ def guests(work, compiler, target, flags, board, qemu, adapter, audit):
     fixtures = [
         ('success', 'n:=oracle()\nif n!=0 { io.println("BAD {}",n)\n#panic("oracle") }\nio.print("CASES OK\\n")', (0, b'CASES OK\n', b'')),
         ('invalid', '_=exhaustive(badtag())', (101, b'runtime check failed (enum.tag.ok) in exhaustive\n', b'')),
-        ('protected', '_=protected(badtag())', (101, b'CLEAN\nruntime check failed (enum.tag.ok) in protected\n', b'')),
+        ('protected', '_=protected(badtag())', (101, b'runtime check failed (enum.tag.ok) in protected\n', b'')),  # no defers run (rule 22)
     ]
     if adapter:
         fixtures.append(('rawtrap', '_=terminal(#cast(i64,cpacr()))', (102, b'unexpected trap', b'')))

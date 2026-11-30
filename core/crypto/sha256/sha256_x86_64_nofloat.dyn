@@ -1,0 +1,7 @@
+#target(arch: x86_64, float: none)
+
+// --no-float: the SHA instructions use vector registers; sha256.dyn computes
+// every block.
+fn hardware_blocks(state: *[8]u32, data: []const u8) bool {
+  return false
+}

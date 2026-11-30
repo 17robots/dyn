@@ -104,15 +104,15 @@ fn main() {
   nodes := mem.push_array<Node>(arena, 4)
   nodes[3].value = 7
   node.value = 9
-  mem.clear(node)
+  #init(node)
   one := mem.push<i64>(arena)
   many := mem.push_array<u16>(arena, 3)
   bytes := mem.push_bytes(arena, 8)
   slice.fill(bytes, 5)
   io.println_to(out, "{} {} {} {} {}", node.value, nodes[3].value, one.*, many[2], bytes[7]) catch {}
   xs: [4]i32 = [1, 2, 3, 4]
-  _ = mem.move(xs[1..], xs[..3])
-  mem.swap(&xs[0], &xs[3])
+  _ = slice.move(xs[1..], xs[..3])
+  slice.swap(&xs[0], &xs[3])
   slice.zero(nodes)
   io.println_to(out, "{} {} {} {}", xs[0], xs[3], slice.equal(xs[1..3], xs[2..4]), nodes[3].value) catch {}
   x: u32 = 7
@@ -250,6 +250,6 @@ with tempfile.TemporaryDirectory(prefix='dyn-generics-') as temporary:
         assert checked.returncode != 0 and message in checked.stderr, (message, checked.stderr)
     (std/'main.dyn').write_text('use "core/math"\nfn main() {\n  _ = math.narrow<u8>(300)\n}\n')
     result = run('run', str(std))
-    assert result.returncode != 0 and 'narrow(u8, i32)' in result.stderr, result.stderr
+    assert result.returncode != 0 and 'at core.math.narrow.u8.i32 (' in result.stderr, result.stderr
 
 print('PASS generics: inference, type arguments, cross-module instances, diagnostics, cache, std helpers')

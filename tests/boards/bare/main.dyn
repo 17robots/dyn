@@ -1,0 +1,47 @@
+// Runtime "none" on QEMU virt: start.S sets the stack and calls main, which
+// initializes the globals; the console, exit and panic hooks are this
+// program's.
+use "core/embedded/mmio"
+use "heap/io"
+
+counter: u32 = 5
+total: u64 = compute()
+extern panic_mode "test_panic": u64
+
+fn compute() u64 {
+  return 37
+}
+
+export fn console "dyn_hook_console_write"(data: *const u8, size: usize) {
+  bytes := #slice(data, size)
+  for i in 0..bytes.len {
+    for (mmio.load_u8(0x10000005) & 0x20) == 0 {
+    }
+    mmio.store_u8(0x10000000, bytes[i])
+  }
+}
+
+// The SiFive test device ends QEMU: 0x5555 passes, (status << 16) | 0x3333 fails.
+export fn exit "dyn_hook_exit"(status: i32) {
+  code: u32 = 0x5555
+  if status != 0 {
+    code = (#cast(u32, status) << 16) | 0x3333
+  }
+  mmio.store_u32(0x100000, code)
+}
+
+export fn panic_hook "dyn_hook_panic"(message: *const u8, size: usize) {
+  console(message, size)
+  io.println(" (kernel panic hook)")
+  exit(7)
+}
+
+fn main() {
+  io.println("entry {} {}", counter, total + 5)
+  if panic_mode != 0 {
+    values := [1, 2, 3]
+    index := #cast(usize, panic_mode) + 4
+    io.println("{}", values[index])
+  }
+  exit(0)
+}

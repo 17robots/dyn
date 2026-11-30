@@ -1,0 +1,415 @@
+#target(arch: x86_64, kernel: none)
+// Interrupt and exception entry: a 16-byte stub per vector, in eight
+// groups of 32 (an #asm block takes at most 32 operands). A stub pushes 0
+// for a vector the CPU gives no error code, then the vector, and jumps to
+// isr_common, which saves every integer register so the stack holds an
+// InterruptFrame (rax lowest), calls dyn_hook_interrupt(frame) with the
+// stack 16-byte aligned, restores the frame (which the hook may have
+// rewritten), drops the vector and error code and returns with iretq. No
+// FP or SSE state is saved: x86_64-none code uses none.
+
+extern fn interrupt_hook "dyn_hook_interrupt"(frame: *InterruptFrame)
+
+fn isr_common() {
+  #asm({
+    "push r15"
+    "push r14"
+    "push r13"
+    "push r12"
+    "push r11"
+    "push r10"
+    "push r9"
+    "push r8"
+    "push rbp"
+    "push rdi"
+    "push rsi"
+    "push rdx"
+    "push rcx"
+    "push rbx"
+    "push rax"
+    "mov rdi, rsp"
+    "cld"
+    "call {}"
+    "pop rax"
+    "pop rbx"
+    "pop rcx"
+    "pop rdx"
+    "pop rsi"
+    "pop rdi"
+    "pop rbp"
+    "pop r8"
+    "pop r9"
+    "pop r10"
+    "pop r11"
+    "pop r12"
+    "pop r13"
+    "pop r14"
+    "pop r15"
+    "add rsp, 16"
+    "iretq"
+  }, interrupt_hook)
+}
+
+fn isr_group_0() {
+  #asm({
+    "push 0; push 0; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 1; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 2; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 3; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 4; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 5; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 6; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 7; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 8; jmp {}; nop; nop; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 9; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 10; jmp {}; nop; nop; nop; nop; nop; nop; nop; nop; nop"
+    "push 11; jmp {}; nop; nop; nop; nop; nop; nop; nop; nop; nop"
+    "push 12; jmp {}; nop; nop; nop; nop; nop; nop; nop; nop; nop"
+    "push 13; jmp {}; nop; nop; nop; nop; nop; nop; nop; nop; nop"
+    "push 14; jmp {}; nop; nop; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 15; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 16; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 17; jmp {}; nop; nop; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 18; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 19; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 20; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 21; jmp {}; nop; nop; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 22; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 23; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 24; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 25; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 26; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 27; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 28; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 29; jmp {}; nop; nop; nop; nop; nop; nop; nop; nop; nop"
+    "push 30; jmp {}; nop; nop; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 31; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+  }, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common)
+}
+
+fn isr_group_1() {
+  #asm({
+    "push 0; push 32; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 33; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 34; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 35; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 36; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 37; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 38; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 39; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 40; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 41; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 42; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 43; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 44; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 45; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 46; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 47; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 48; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 49; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 50; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 51; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 52; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 53; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 54; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 55; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 56; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 57; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 58; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 59; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 60; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 61; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 62; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 63; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+  }, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common)
+}
+
+fn isr_group_2() {
+  #asm({
+    "push 0; push 64; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 65; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 66; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 67; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 68; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 69; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 70; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 71; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 72; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 73; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 74; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 75; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 76; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 77; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 78; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 79; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 80; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 81; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 82; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 83; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 84; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 85; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 86; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 87; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 88; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 89; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 90; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 91; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 92; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 93; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 94; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 95; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+  }, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common)
+}
+
+fn isr_group_3() {
+  #asm({
+    "push 0; push 96; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 97; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 98; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 99; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 100; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 101; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 102; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 103; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 104; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 105; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 106; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 107; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 108; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 109; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 110; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 111; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 112; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 113; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 114; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 115; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 116; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 117; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 118; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 119; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 120; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 121; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 122; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 123; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 124; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 125; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 126; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+    "push 0; push 127; jmp {}; nop; nop; nop; nop; nop; nop; nop"
+  }, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common)
+}
+
+fn isr_group_4() {
+  #asm({
+    "push 0; push 128; jmp {}; nop; nop; nop; nop"
+    "push 0; push 129; jmp {}; nop; nop; nop; nop"
+    "push 0; push 130; jmp {}; nop; nop; nop; nop"
+    "push 0; push 131; jmp {}; nop; nop; nop; nop"
+    "push 0; push 132; jmp {}; nop; nop; nop; nop"
+    "push 0; push 133; jmp {}; nop; nop; nop; nop"
+    "push 0; push 134; jmp {}; nop; nop; nop; nop"
+    "push 0; push 135; jmp {}; nop; nop; nop; nop"
+    "push 0; push 136; jmp {}; nop; nop; nop; nop"
+    "push 0; push 137; jmp {}; nop; nop; nop; nop"
+    "push 0; push 138; jmp {}; nop; nop; nop; nop"
+    "push 0; push 139; jmp {}; nop; nop; nop; nop"
+    "push 0; push 140; jmp {}; nop; nop; nop; nop"
+    "push 0; push 141; jmp {}; nop; nop; nop; nop"
+    "push 0; push 142; jmp {}; nop; nop; nop; nop"
+    "push 0; push 143; jmp {}; nop; nop; nop; nop"
+    "push 0; push 144; jmp {}; nop; nop; nop; nop"
+    "push 0; push 145; jmp {}; nop; nop; nop; nop"
+    "push 0; push 146; jmp {}; nop; nop; nop; nop"
+    "push 0; push 147; jmp {}; nop; nop; nop; nop"
+    "push 0; push 148; jmp {}; nop; nop; nop; nop"
+    "push 0; push 149; jmp {}; nop; nop; nop; nop"
+    "push 0; push 150; jmp {}; nop; nop; nop; nop"
+    "push 0; push 151; jmp {}; nop; nop; nop; nop"
+    "push 0; push 152; jmp {}; nop; nop; nop; nop"
+    "push 0; push 153; jmp {}; nop; nop; nop; nop"
+    "push 0; push 154; jmp {}; nop; nop; nop; nop"
+    "push 0; push 155; jmp {}; nop; nop; nop; nop"
+    "push 0; push 156; jmp {}; nop; nop; nop; nop"
+    "push 0; push 157; jmp {}; nop; nop; nop; nop"
+    "push 0; push 158; jmp {}; nop; nop; nop; nop"
+    "push 0; push 159; jmp {}; nop; nop; nop; nop"
+  }, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common)
+}
+
+fn isr_group_5() {
+  #asm({
+    "push 0; push 160; jmp {}; nop; nop; nop; nop"
+    "push 0; push 161; jmp {}; nop; nop; nop; nop"
+    "push 0; push 162; jmp {}; nop; nop; nop; nop"
+    "push 0; push 163; jmp {}; nop; nop; nop; nop"
+    "push 0; push 164; jmp {}; nop; nop; nop; nop"
+    "push 0; push 165; jmp {}; nop; nop; nop; nop"
+    "push 0; push 166; jmp {}; nop; nop; nop; nop"
+    "push 0; push 167; jmp {}; nop; nop; nop; nop"
+    "push 0; push 168; jmp {}; nop; nop; nop; nop"
+    "push 0; push 169; jmp {}; nop; nop; nop; nop"
+    "push 0; push 170; jmp {}; nop; nop; nop; nop"
+    "push 0; push 171; jmp {}; nop; nop; nop; nop"
+    "push 0; push 172; jmp {}; nop; nop; nop; nop"
+    "push 0; push 173; jmp {}; nop; nop; nop; nop"
+    "push 0; push 174; jmp {}; nop; nop; nop; nop"
+    "push 0; push 175; jmp {}; nop; nop; nop; nop"
+    "push 0; push 176; jmp {}; nop; nop; nop; nop"
+    "push 0; push 177; jmp {}; nop; nop; nop; nop"
+    "push 0; push 178; jmp {}; nop; nop; nop; nop"
+    "push 0; push 179; jmp {}; nop; nop; nop; nop"
+    "push 0; push 180; jmp {}; nop; nop; nop; nop"
+    "push 0; push 181; jmp {}; nop; nop; nop; nop"
+    "push 0; push 182; jmp {}; nop; nop; nop; nop"
+    "push 0; push 183; jmp {}; nop; nop; nop; nop"
+    "push 0; push 184; jmp {}; nop; nop; nop; nop"
+    "push 0; push 185; jmp {}; nop; nop; nop; nop"
+    "push 0; push 186; jmp {}; nop; nop; nop; nop"
+    "push 0; push 187; jmp {}; nop; nop; nop; nop"
+    "push 0; push 188; jmp {}; nop; nop; nop; nop"
+    "push 0; push 189; jmp {}; nop; nop; nop; nop"
+    "push 0; push 190; jmp {}; nop; nop; nop; nop"
+    "push 0; push 191; jmp {}; nop; nop; nop; nop"
+  }, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common)
+}
+
+fn isr_group_6() {
+  #asm({
+    "push 0; push 192; jmp {}; nop; nop; nop; nop"
+    "push 0; push 193; jmp {}; nop; nop; nop; nop"
+    "push 0; push 194; jmp {}; nop; nop; nop; nop"
+    "push 0; push 195; jmp {}; nop; nop; nop; nop"
+    "push 0; push 196; jmp {}; nop; nop; nop; nop"
+    "push 0; push 197; jmp {}; nop; nop; nop; nop"
+    "push 0; push 198; jmp {}; nop; nop; nop; nop"
+    "push 0; push 199; jmp {}; nop; nop; nop; nop"
+    "push 0; push 200; jmp {}; nop; nop; nop; nop"
+    "push 0; push 201; jmp {}; nop; nop; nop; nop"
+    "push 0; push 202; jmp {}; nop; nop; nop; nop"
+    "push 0; push 203; jmp {}; nop; nop; nop; nop"
+    "push 0; push 204; jmp {}; nop; nop; nop; nop"
+    "push 0; push 205; jmp {}; nop; nop; nop; nop"
+    "push 0; push 206; jmp {}; nop; nop; nop; nop"
+    "push 0; push 207; jmp {}; nop; nop; nop; nop"
+    "push 0; push 208; jmp {}; nop; nop; nop; nop"
+    "push 0; push 209; jmp {}; nop; nop; nop; nop"
+    "push 0; push 210; jmp {}; nop; nop; nop; nop"
+    "push 0; push 211; jmp {}; nop; nop; nop; nop"
+    "push 0; push 212; jmp {}; nop; nop; nop; nop"
+    "push 0; push 213; jmp {}; nop; nop; nop; nop"
+    "push 0; push 214; jmp {}; nop; nop; nop; nop"
+    "push 0; push 215; jmp {}; nop; nop; nop; nop"
+    "push 0; push 216; jmp {}; nop; nop; nop; nop"
+    "push 0; push 217; jmp {}; nop; nop; nop; nop"
+    "push 0; push 218; jmp {}; nop; nop; nop; nop"
+    "push 0; push 219; jmp {}; nop; nop; nop; nop"
+    "push 0; push 220; jmp {}; nop; nop; nop; nop"
+    "push 0; push 221; jmp {}; nop; nop; nop; nop"
+    "push 0; push 222; jmp {}; nop; nop; nop; nop"
+    "push 0; push 223; jmp {}; nop; nop; nop; nop"
+  }, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common)
+}
+
+fn isr_group_7() {
+  #asm({
+    "push 0; push 224; jmp {}; nop; nop; nop; nop"
+    "push 0; push 225; jmp {}; nop; nop; nop; nop"
+    "push 0; push 226; jmp {}; nop; nop; nop; nop"
+    "push 0; push 227; jmp {}; nop; nop; nop; nop"
+    "push 0; push 228; jmp {}; nop; nop; nop; nop"
+    "push 0; push 229; jmp {}; nop; nop; nop; nop"
+    "push 0; push 230; jmp {}; nop; nop; nop; nop"
+    "push 0; push 231; jmp {}; nop; nop; nop; nop"
+    "push 0; push 232; jmp {}; nop; nop; nop; nop"
+    "push 0; push 233; jmp {}; nop; nop; nop; nop"
+    "push 0; push 234; jmp {}; nop; nop; nop; nop"
+    "push 0; push 235; jmp {}; nop; nop; nop; nop"
+    "push 0; push 236; jmp {}; nop; nop; nop; nop"
+    "push 0; push 237; jmp {}; nop; nop; nop; nop"
+    "push 0; push 238; jmp {}; nop; nop; nop; nop"
+    "push 0; push 239; jmp {}; nop; nop; nop; nop"
+    "push 0; push 240; jmp {}; nop; nop; nop; nop"
+    "push 0; push 241; jmp {}; nop; nop; nop; nop"
+    "push 0; push 242; jmp {}; nop; nop; nop; nop"
+    "push 0; push 243; jmp {}; nop; nop; nop; nop"
+    "push 0; push 244; jmp {}; nop; nop; nop; nop"
+    "push 0; push 245; jmp {}; nop; nop; nop; nop"
+    "push 0; push 246; jmp {}; nop; nop; nop; nop"
+    "push 0; push 247; jmp {}; nop; nop; nop; nop"
+    "push 0; push 248; jmp {}; nop; nop; nop; nop"
+    "push 0; push 249; jmp {}; nop; nop; nop; nop"
+    "push 0; push 250; jmp {}; nop; nop; nop; nop"
+    "push 0; push 251; jmp {}; nop; nop; nop; nop"
+    "push 0; push 252; jmp {}; nop; nop; nop; nop"
+    "push 0; push 253; jmp {}; nop; nop; nop; nop"
+    "push 0; push 254; jmp {}; nop; nop; nop; nop"
+    "push 0; push 255; jmp {}; nop; nop; nop; nop"
+  }, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common, isr_common)
+}
+
+// isr_table[vector] is the address of that vector's stub, for an IDT gate.
+pub isr_table: [256]u64 = [
+  #cast(u64, isr_group_0) + 0, #cast(u64, isr_group_0) + 16, #cast(u64, isr_group_0) + 32, #cast(u64, isr_group_0) + 48,
+  #cast(u64, isr_group_0) + 64, #cast(u64, isr_group_0) + 80, #cast(u64, isr_group_0) + 96, #cast(u64, isr_group_0) + 112,
+  #cast(u64, isr_group_0) + 128, #cast(u64, isr_group_0) + 144, #cast(u64, isr_group_0) + 160, #cast(u64, isr_group_0) + 176,
+  #cast(u64, isr_group_0) + 192, #cast(u64, isr_group_0) + 208, #cast(u64, isr_group_0) + 224, #cast(u64, isr_group_0) + 240,
+  #cast(u64, isr_group_0) + 256, #cast(u64, isr_group_0) + 272, #cast(u64, isr_group_0) + 288, #cast(u64, isr_group_0) + 304,
+  #cast(u64, isr_group_0) + 320, #cast(u64, isr_group_0) + 336, #cast(u64, isr_group_0) + 352, #cast(u64, isr_group_0) + 368,
+  #cast(u64, isr_group_0) + 384, #cast(u64, isr_group_0) + 400, #cast(u64, isr_group_0) + 416, #cast(u64, isr_group_0) + 432,
+  #cast(u64, isr_group_0) + 448, #cast(u64, isr_group_0) + 464, #cast(u64, isr_group_0) + 480, #cast(u64, isr_group_0) + 496,
+  #cast(u64, isr_group_1) + 0, #cast(u64, isr_group_1) + 16, #cast(u64, isr_group_1) + 32, #cast(u64, isr_group_1) + 48,
+  #cast(u64, isr_group_1) + 64, #cast(u64, isr_group_1) + 80, #cast(u64, isr_group_1) + 96, #cast(u64, isr_group_1) + 112,
+  #cast(u64, isr_group_1) + 128, #cast(u64, isr_group_1) + 144, #cast(u64, isr_group_1) + 160, #cast(u64, isr_group_1) + 176,
+  #cast(u64, isr_group_1) + 192, #cast(u64, isr_group_1) + 208, #cast(u64, isr_group_1) + 224, #cast(u64, isr_group_1) + 240,
+  #cast(u64, isr_group_1) + 256, #cast(u64, isr_group_1) + 272, #cast(u64, isr_group_1) + 288, #cast(u64, isr_group_1) + 304,
+  #cast(u64, isr_group_1) + 320, #cast(u64, isr_group_1) + 336, #cast(u64, isr_group_1) + 352, #cast(u64, isr_group_1) + 368,
+  #cast(u64, isr_group_1) + 384, #cast(u64, isr_group_1) + 400, #cast(u64, isr_group_1) + 416, #cast(u64, isr_group_1) + 432,
+  #cast(u64, isr_group_1) + 448, #cast(u64, isr_group_1) + 464, #cast(u64, isr_group_1) + 480, #cast(u64, isr_group_1) + 496,
+  #cast(u64, isr_group_2) + 0, #cast(u64, isr_group_2) + 16, #cast(u64, isr_group_2) + 32, #cast(u64, isr_group_2) + 48,
+  #cast(u64, isr_group_2) + 64, #cast(u64, isr_group_2) + 80, #cast(u64, isr_group_2) + 96, #cast(u64, isr_group_2) + 112,
+  #cast(u64, isr_group_2) + 128, #cast(u64, isr_group_2) + 144, #cast(u64, isr_group_2) + 160, #cast(u64, isr_group_2) + 176,
+  #cast(u64, isr_group_2) + 192, #cast(u64, isr_group_2) + 208, #cast(u64, isr_group_2) + 224, #cast(u64, isr_group_2) + 240,
+  #cast(u64, isr_group_2) + 256, #cast(u64, isr_group_2) + 272, #cast(u64, isr_group_2) + 288, #cast(u64, isr_group_2) + 304,
+  #cast(u64, isr_group_2) + 320, #cast(u64, isr_group_2) + 336, #cast(u64, isr_group_2) + 352, #cast(u64, isr_group_2) + 368,
+  #cast(u64, isr_group_2) + 384, #cast(u64, isr_group_2) + 400, #cast(u64, isr_group_2) + 416, #cast(u64, isr_group_2) + 432,
+  #cast(u64, isr_group_2) + 448, #cast(u64, isr_group_2) + 464, #cast(u64, isr_group_2) + 480, #cast(u64, isr_group_2) + 496,
+  #cast(u64, isr_group_3) + 0, #cast(u64, isr_group_3) + 16, #cast(u64, isr_group_3) + 32, #cast(u64, isr_group_3) + 48,
+  #cast(u64, isr_group_3) + 64, #cast(u64, isr_group_3) + 80, #cast(u64, isr_group_3) + 96, #cast(u64, isr_group_3) + 112,
+  #cast(u64, isr_group_3) + 128, #cast(u64, isr_group_3) + 144, #cast(u64, isr_group_3) + 160, #cast(u64, isr_group_3) + 176,
+  #cast(u64, isr_group_3) + 192, #cast(u64, isr_group_3) + 208, #cast(u64, isr_group_3) + 224, #cast(u64, isr_group_3) + 240,
+  #cast(u64, isr_group_3) + 256, #cast(u64, isr_group_3) + 272, #cast(u64, isr_group_3) + 288, #cast(u64, isr_group_3) + 304,
+  #cast(u64, isr_group_3) + 320, #cast(u64, isr_group_3) + 336, #cast(u64, isr_group_3) + 352, #cast(u64, isr_group_3) + 368,
+  #cast(u64, isr_group_3) + 384, #cast(u64, isr_group_3) + 400, #cast(u64, isr_group_3) + 416, #cast(u64, isr_group_3) + 432,
+  #cast(u64, isr_group_3) + 448, #cast(u64, isr_group_3) + 464, #cast(u64, isr_group_3) + 480, #cast(u64, isr_group_3) + 496,
+  #cast(u64, isr_group_4) + 0, #cast(u64, isr_group_4) + 16, #cast(u64, isr_group_4) + 32, #cast(u64, isr_group_4) + 48,
+  #cast(u64, isr_group_4) + 64, #cast(u64, isr_group_4) + 80, #cast(u64, isr_group_4) + 96, #cast(u64, isr_group_4) + 112,
+  #cast(u64, isr_group_4) + 128, #cast(u64, isr_group_4) + 144, #cast(u64, isr_group_4) + 160, #cast(u64, isr_group_4) + 176,
+  #cast(u64, isr_group_4) + 192, #cast(u64, isr_group_4) + 208, #cast(u64, isr_group_4) + 224, #cast(u64, isr_group_4) + 240,
+  #cast(u64, isr_group_4) + 256, #cast(u64, isr_group_4) + 272, #cast(u64, isr_group_4) + 288, #cast(u64, isr_group_4) + 304,
+  #cast(u64, isr_group_4) + 320, #cast(u64, isr_group_4) + 336, #cast(u64, isr_group_4) + 352, #cast(u64, isr_group_4) + 368,
+  #cast(u64, isr_group_4) + 384, #cast(u64, isr_group_4) + 400, #cast(u64, isr_group_4) + 416, #cast(u64, isr_group_4) + 432,
+  #cast(u64, isr_group_4) + 448, #cast(u64, isr_group_4) + 464, #cast(u64, isr_group_4) + 480, #cast(u64, isr_group_4) + 496,
+  #cast(u64, isr_group_5) + 0, #cast(u64, isr_group_5) + 16, #cast(u64, isr_group_5) + 32, #cast(u64, isr_group_5) + 48,
+  #cast(u64, isr_group_5) + 64, #cast(u64, isr_group_5) + 80, #cast(u64, isr_group_5) + 96, #cast(u64, isr_group_5) + 112,
+  #cast(u64, isr_group_5) + 128, #cast(u64, isr_group_5) + 144, #cast(u64, isr_group_5) + 160, #cast(u64, isr_group_5) + 176,
+  #cast(u64, isr_group_5) + 192, #cast(u64, isr_group_5) + 208, #cast(u64, isr_group_5) + 224, #cast(u64, isr_group_5) + 240,
+  #cast(u64, isr_group_5) + 256, #cast(u64, isr_group_5) + 272, #cast(u64, isr_group_5) + 288, #cast(u64, isr_group_5) + 304,
+  #cast(u64, isr_group_5) + 320, #cast(u64, isr_group_5) + 336, #cast(u64, isr_group_5) + 352, #cast(u64, isr_group_5) + 368,
+  #cast(u64, isr_group_5) + 384, #cast(u64, isr_group_5) + 400, #cast(u64, isr_group_5) + 416, #cast(u64, isr_group_5) + 432,
+  #cast(u64, isr_group_5) + 448, #cast(u64, isr_group_5) + 464, #cast(u64, isr_group_5) + 480, #cast(u64, isr_group_5) + 496,
+  #cast(u64, isr_group_6) + 0, #cast(u64, isr_group_6) + 16, #cast(u64, isr_group_6) + 32, #cast(u64, isr_group_6) + 48,
+  #cast(u64, isr_group_6) + 64, #cast(u64, isr_group_6) + 80, #cast(u64, isr_group_6) + 96, #cast(u64, isr_group_6) + 112,
+  #cast(u64, isr_group_6) + 128, #cast(u64, isr_group_6) + 144, #cast(u64, isr_group_6) + 160, #cast(u64, isr_group_6) + 176,
+  #cast(u64, isr_group_6) + 192, #cast(u64, isr_group_6) + 208, #cast(u64, isr_group_6) + 224, #cast(u64, isr_group_6) + 240,
+  #cast(u64, isr_group_6) + 256, #cast(u64, isr_group_6) + 272, #cast(u64, isr_group_6) + 288, #cast(u64, isr_group_6) + 304,
+  #cast(u64, isr_group_6) + 320, #cast(u64, isr_group_6) + 336, #cast(u64, isr_group_6) + 352, #cast(u64, isr_group_6) + 368,
+  #cast(u64, isr_group_6) + 384, #cast(u64, isr_group_6) + 400, #cast(u64, isr_group_6) + 416, #cast(u64, isr_group_6) + 432,
+  #cast(u64, isr_group_6) + 448, #cast(u64, isr_group_6) + 464, #cast(u64, isr_group_6) + 480, #cast(u64, isr_group_6) + 496,
+  #cast(u64, isr_group_7) + 0, #cast(u64, isr_group_7) + 16, #cast(u64, isr_group_7) + 32, #cast(u64, isr_group_7) + 48,
+  #cast(u64, isr_group_7) + 64, #cast(u64, isr_group_7) + 80, #cast(u64, isr_group_7) + 96, #cast(u64, isr_group_7) + 112,
+  #cast(u64, isr_group_7) + 128, #cast(u64, isr_group_7) + 144, #cast(u64, isr_group_7) + 160, #cast(u64, isr_group_7) + 176,
+  #cast(u64, isr_group_7) + 192, #cast(u64, isr_group_7) + 208, #cast(u64, isr_group_7) + 224, #cast(u64, isr_group_7) + 240,
+  #cast(u64, isr_group_7) + 256, #cast(u64, isr_group_7) + 272, #cast(u64, isr_group_7) + 288, #cast(u64, isr_group_7) + 304,
+  #cast(u64, isr_group_7) + 320, #cast(u64, isr_group_7) + 336, #cast(u64, isr_group_7) + 352, #cast(u64, isr_group_7) + 368,
+  #cast(u64, isr_group_7) + 384, #cast(u64, isr_group_7) + 400, #cast(u64, isr_group_7) + 416, #cast(u64, isr_group_7) + 432,
+  #cast(u64, isr_group_7) + 448, #cast(u64, isr_group_7) + 464, #cast(u64, isr_group_7) + 480, #cast(u64, isr_group_7) + 496
+]

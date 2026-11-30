@@ -47,7 +47,7 @@ pub fn execute(state: State, source: []const u8) !io.IoErr {
     // Lua leaves its message on the stack, for the caller to read.
     if code == 3 { fail .InvalidInput }
     if code == 4 { fail .Capacity }
-    fail io.IoErr.Library(code)
+    fail .Library(code)
   }
 }
 // What a Library code from execute means: Lua's status name.

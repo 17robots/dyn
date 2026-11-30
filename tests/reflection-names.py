@@ -31,4 +31,15 @@ for owner, declaration in (('main.dyn', 'struct TypeInfo { label: []const u8 }')
 run = check({'main.dyn': 'use "heap/io"\n\nstruct P { x: i64, y: i32 }\n\nfn main() {\n  info := #typeof(P)\n'
              '  io.println("{} {} {}", info.size, info.fields.len, info.kind == TypeKind.Struct)\n}\n'})
 assert run.returncode == 0 and run.stdout.endswith('16 2 true\n'), run
-print('PASS reflection names: TypeInfo/TypeMember/TypeKind reserved in every module; #typeof uses the builtin types')
+
+# The run-time table behind #typeof(any) holds the element types of boxed
+# slices and pointers, so a reflective reader can reach a []Route's Route.
+run = check({'main.dyn': 'use "heap/io"\nuse "core/reflect"\n\nstruct Route { path: []const u8 }\n'
+             'struct Box { value: i32 }\nstruct Settings { routes: []Route, boxed: *Box }\n\n'
+             'fn element(type_id: u64) []const u8 {\n  view: any\n  reflect.point(&view, type_id, 0)\n'
+             '  inner: any\n  reflect.point(&inner, #typeof(view).element_id, 0)\n  return #typeof(inner).name\n}\n\n'
+             'fn main() {\n  settings := Settings{}\n  boxed: any = settings\n  _ = boxed\n'
+             '  info := #typeof(Settings)\n  io.println("{} {}", element(info.fields[0].type_id), element(info.fields[1].type_id))\n}\n'})
+assert run.returncode == 0 and run.stdout.endswith('Route Box\n'), run
+print('PASS reflection names: TypeInfo/TypeMember/TypeKind reserved in every module; #typeof uses the builtin types; '
+      'any table holds slice and pointer elements')

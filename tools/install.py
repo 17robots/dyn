@@ -37,7 +37,7 @@ else:
     shutil.copy2(COMPILER/'runtime/libSystem.tbd', prefix/'lib/dyn/libSystem.tbd')
     shutil.copy2(COMPILER/'LICENSE', prefix/'share/dyn/LICENSE')
     shutil.copy2(COMPILER/'THIRD_PARTY_NOTICES.md', prefix/'share/dyn/THIRD_PARTY_NOTICES.md')
-    for library in ('core', 'heap', 'std', 'vendor'):
+    for library in ('core', 'heap', 'std', 'vendor', 'boards'):
         shutil.copytree(COMPILER/library, prefix/'share/dyn'/library, dirs_exist_ok=True)
     (prefix/'share/gdb').mkdir(parents=True, exist_ok=True)
     shutil.copy2(COMPILER/'tools/debugger/dyn_gdb.py', prefix/'share/gdb/dyn.py')

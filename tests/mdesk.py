@@ -62,7 +62,7 @@ fn main() {
   expect(bytes.equal(mdesk.child(mdesk.child(mdesk.child(nested, "a"), "b"), "c").string, "c"), "a: b: c")
 
   missing := mdesk.child(mdesk.child_at(mdesk.child(root, "Nope"), 4), "deeper")
-  expect(mdesk.is_nil(missing) && missing == mdesk.empty(), "nil chain")
+  expect(mdesk.is_missing(missing) && missing == &mdesk.Nil, "nil chain")
   expect(missing.string.len == 0 && mdesk.child_count(missing) == 0 && !mdesk.has_tag(missing, "x"), "nil reads")
   expect(mdesk.line_of(source, types.offset) == 3, "line_of")
 

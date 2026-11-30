@@ -25,6 +25,7 @@ arena := mem.arena_from_buffer(storage[..])
     subprocess.run([str(DYN),'build',str(child),'--output',str(executable),'--jobs','1'], check=True, timeout=30)
     parent = root/'parent'; parent.mkdir()
     source = r"""use "std/process"
+use "std/time"
 use "std/fs"
 use "heap/mem"
 use "core/bytes"
@@ -41,7 +42,7 @@ fn is_kind(err: io.IoErr, invalid: bool) bool {
   }
 }
 fn capture(arena: *mem.Arena, command: []const u8, arguments: [][]const u8, configuration: process.Options) process.Captured!io.IoErr {
-  return try process.capture(arena, command, arguments, configuration, process.CaptureOptions{timeout_milliseconds: 2000})
+  return try process.capture(arena, command, arguments, configuration, process.CaptureOptions{timeout: 2000 * time.Millisecond})
 }
 // Whether spawning fails, and with InvalidInput when invalid is true.
 fn spawn_fails(arena: *mem.Arena, command: []const u8, arguments: [][]const u8, configuration: process.Options, invalid: bool) bool {

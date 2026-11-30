@@ -126,14 +126,14 @@ int dyn_query_sources(const DynSources *sources, const char *main_path) {
   printf("],\"calls\":["); comma = false;
   for (size_t i = 0; i < a.expression_count; ++i) {
     DynAstExpr *e = &a.expressions[i];
-    if (e->kind != DYN_EXPR_CALL && e->kind != DYN_EXPR_INDIRECT_CALL && e->kind != DYN_EXPR_SYSCALL) continue;
+    if (e->kind != DYN_EXPR_CALL && e->kind != DYN_EXPR_INDIRECT_CALL) continue;
     if (comma) { putchar(','); } comma = true;
     int owner = query_owner(&a,e->span);
     printf("{\"caller_id\":"); if (owner < 0) printf("null"); else printf("\"function:%d\"",owner);
     printf(",\"callee_id\":");
     if (e->kind == DYN_EXPR_CALL) printf("\"function:%llu\"",(unsigned long long)e->integer); else printf("null");
     printf(",\"kind\":\"%s\",\"effects\":\"%s\",",
-      e->kind == DYN_EXPR_CALL ? "direct" : e->kind == DYN_EXPR_SYSCALL ? "syscall" : "indirect",
+      e->kind == DYN_EXPR_CALL ? "direct" : "indirect",
       e->kind == DYN_EXPR_CALL && !a.functions[e->integer].foreign ? "inspect-callee" : "unknown");
     query_location(&merged,e->span); putchar('}');
   }

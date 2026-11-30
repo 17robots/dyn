@@ -66,9 +66,9 @@ c2:=m.rng2f32_center(r2)
 if c2.x!=tiny || c2.y!= -twice { #panic("rectangle subnormal center") }
 zero:m.Rng1i64
 if !m.rng1i64_empty(zero) || m.rng1i64_contains(zero,0) { #panic("zero") }
-wide:=m.Rng1i64{min:m.min_value<i64>(),max:m.max_value<i64>()}
+wide:=m.Rng1i64{min:#min(i64),max:#max(i64)}
 if m.rng1i64_center(wide)!=-1 { #panic("wide midpoint") }
-unsigned:=m.Rng1u64{min:0,max:m.max_value<u64>()}
+unsigned:=m.Rng1u64{min:0,max:#max(u64)}
 if m.rng1u64_center(unsigned)!=unsigned_midpoint { #panic("unsigned midpoint") }
 ''']
 for suffix, vector in [('f32', 'Vec2'), ('i32', 'Vec2i')]:

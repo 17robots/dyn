@@ -159,7 +159,7 @@ a chunk list (`heap/container/chunk`).
   if spark == &nil_particle {
     spark = mem.push<Particle>(arena)
   } else {
-    mem.clear(spark)
+    #init(spark)
   }
   spark.life = 30
   list.free_push(&state.first_free, spark)

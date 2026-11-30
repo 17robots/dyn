@@ -76,6 +76,7 @@ typedef enum { USE_OTHER, USE_GOT, USE_CALL, USE_WORD, USE_ADDRESS, USE_ABSOLUTE
 #define SHF_EXCLUDE 0x80000000u
 
 typedef struct LinkObject LinkObject;
+typedef struct LinkScript LinkScript;
 typedef struct {
   uint32_t from, to; /* Symbol indexes. */
   uint64_t weight;
@@ -164,6 +165,10 @@ typedef struct {
   uint64_t align, size, address, file_offset, flags, entry_size;
   uint32_t type, header_index, info;
   int link; /* Output whose section index goes in sh_link, or -1. */
+  /* A board's output section (DynLinkPlacement): allocated, in its own
+     segment, at region_start's next free address (zero: after the image). */
+  bool placed, before;
+  uint64_t region_start, region_end;
 } LinkOutput;
 typedef struct {
   const char *output_path;
@@ -217,7 +222,22 @@ typedef struct {
   size_t dynamic_entries;
   char **local_scripts;
   size_t local_script_count, local_script_capacity;
+  const DynLinkOptions *options;
+  /* Memory the board reserves in the image after .bss: the stack, then the
+     heap. reserve_start is the first one's address (where _end points). */
+  LinkSection reserve[2];
+  uint64_t reserve_start, image_top;
+  LinkScript *script; /* --linker-script: the layout is the script's (link_script.inc). */
+  LinkSection image_header; /* DynLinkOptions.image_path: the Linux Image header. */
+  uint8_t image_header_bytes[64];
+  /* DynLinkOptions.efi: the firmware's entry stub and the addresses of the
+     image's absolute 64-bit addresses, for the PE base relocations. */
+  LinkSection efi_stub;
+  uint8_t efi_stub_bytes[32];
+  uint64_t *efi_fixups;
+  size_t efi_fixup_count, efi_fixup_capacity;
 } Linker;
+static bool script_kept(const Linker *linker, const LinkSection *section);
 
 static bool fail(Linker *linker, const char *format, const char *a, const char *b) {
   if (!linker->error[0])
@@ -1146,6 +1166,13 @@ static bool exported(const Linker *linker, const LinkSymbol *symbol) {
   if (symbol->visibility != STV_DEFAULT && symbol->visibility != STV_PROTECTED) return false;
   return linker->shared_output || (linker->dynamic && symbol->library_reference);
 }
+/* The board placement an input section of this name goes to, or -1. */
+static int placement_of(const Linker *linker, const char *name) {
+  const DynLinkOptions *o = linker->options;
+  for (size_t i = 0; o && i < o->placement_count; ++i)
+    if (!strcmp(o->placements[i].name, name)) return (int)i;
+  return -1;
+}
 static bool collect_garbage(Linker *linker, const char *entry) {
   LinkSection **stack = NULL;
   size_t count = 0, capacity = 0;
@@ -1164,7 +1191,8 @@ static bool collect_garbage(Linker *linker, const char *entry) {
     for (size_t i = 1; ok && i < object->section_count; ++i) {
       LinkSection *section = &object->sections[i];
       int kind = classify(section);
-      if (kind == OUT_INIT_ARRAY || kind == OUT_FINI_ARRAY || section->flags & SHF_RETAIN)
+      if (kind == OUT_INIT_ARRAY || kind == OUT_FINI_ARRAY || section->flags & SHF_RETAIN ||
+          (kind >= 0 && placement_of(linker, section->name) >= 0) || (linker->script && script_kept(linker, section)))
         ok = mark(linker, &stack, &count, &capacity, section);
     }
   }
@@ -1277,6 +1305,15 @@ static bool assign_outputs(Linker *linker) {
                     (k == OUT_TDATA || k == OUT_TBSS ? SHF_TLS : 0);
   }
   linker->outputs[OUT_DYNSYM].info = 1;
+  const DynLinkOptions *options = linker->options;
+  for (size_t i = 0; options && i < options->placement_count; ++i) {
+    const DynLinkPlacement *placement = &options->placements[i];
+    if (!grow((void **)&linker->extra, &linker->extra_capacity, linker->extra_count, sizeof(*linker->extra)))
+      return fail(linker, "out of memory%s%s", "", "");
+    linker->extra[linker->extra_count++] = (LinkOutput){.name = (char *)placement->name, .type = SHT_NOBITS,
+      .flags = SHF_ALLOC, .align = placement->align > 1 ? placement->align : 1, .placed = true,
+      .before = placement->before, .region_start = placement->region_start, .region_end = placement->region_end};
+  }
   for (size_t o = 0; o < linker->object_count; ++o) {
     LinkObject *object = linker->objects[o];
     for (size_t i = 1; i < object->section_count; ++i) {
@@ -1288,6 +1325,15 @@ static bool assign_outputs(Linker *linker) {
         linker->has_tls = true;
       }
       int kind = classify(section);
+      int placed = kind >= 0 ? placement_of(linker, section->name) : -1;
+      if (placed >= 0) {
+        LinkOutput *output = &linker->extra[placed];
+        if (section->type != SHT_NOBITS) output->type = SHT_PROGBITS;
+        output->flags |= section->flags & (SHF_WRITE | SHF_EXEC);
+        section->output = OUT_ALLOC_COUNT + placed;
+        if (!add_to_output(linker, output, section)) return false;
+        continue;
+      }
       if (kind >= 0) {
         section->output = kind;
         if (!add_to_output(linker, &linker->outputs[kind], section)) return false;
@@ -1306,6 +1352,44 @@ static bool assign_outputs(Linker *linker) {
   }
   for (size_t i = 0; i < linker->common_count; ++i)
     if (!add_to_output(linker, &linker->outputs[OUT_BSS], linker->commons[i])) return false;
+  /* A bare-metal RISC-V image starts executing at its first byte (QEMU
+     -bios none, a board's reset vector): the input section holding the
+     entry symbol goes first. On Arm the vector table is first instead. */
+  const char *entry = options ? options->entry : NULL;
+  LinkSymbol *start = entry && linker->bare && linker->machine == MACHINE_RISCV ? symbol_find(linker, entry) : NULL;
+  LinkOutput *text = &linker->outputs[OUT_TEXT];
+  for (size_t i = 1; start && start->defined && i < text->count; ++i)
+    if (text->sections[i] == start->section) {
+      LinkSection *first = text->sections[i];
+      memmove(text->sections + 1, text->sections, i * sizeof(*text->sections));
+      text->sections[0] = first;
+      break;
+    }
+  /* An EFI application's entry stub ends the code. */
+  if (options && options->efi) {
+    linker->efi_stub = (LinkSection){.name = ".text", .size = 24, .align = 16, .type = SHT_PROGBITS,
+                                      .flags = SHF_ALLOC | SHF_EXEC, .live = true, .output = OUT_TEXT,
+                                      .data = linker->efi_stub_bytes};
+    if (!add_to_output(linker, text, &linker->efi_stub)) return false;
+  }
+  /* A Linux Image header goes ahead of everything, entry included. */
+  if (options && options->image_path && !options->efi) {
+    linker->image_header = (LinkSection){.name = ".text", .size = 64, .align = 8, .type = SHT_PROGBITS,
+                                          .flags = SHF_ALLOC | SHF_EXEC, .live = true, .output = OUT_TEXT,
+                                          .data = linker->image_header_bytes};
+    if (!add_to_output(linker, text, &linker->image_header)) return false;
+    memmove(text->sections + 1, text->sections, (text->count - 1) * sizeof(*text->sections));
+    text->sections[0] = &linker->image_header;
+  }
+  /* The board's stack and heap reserved in the image follow .bss. */
+  uint64_t sizes[2] = {options ? options->stack_reserve : 0, options ? options->heap_reserve : 0};
+  for (int r = 0; r < 2; ++r) {
+    if (!sizes[r]) continue;
+    linker->reserve[r] = (LinkSection){.name = r ? ".dyn_heap" : ".dyn_stack", .size = sizes[r], .type = SHT_NOBITS,
+                                       .align = r ? 4096 : 16, .flags = SHF_ALLOC | SHF_WRITE, .live = true,
+                                       .output = OUT_BSS};
+    if (!add_to_output(linker, &linker->outputs[OUT_BSS], &linker->reserve[r])) return false;
+  }
   return true;
 }
 
@@ -1606,6 +1690,23 @@ static size_t layout(Linker *linker, Segment *segments, uint64_t header_size) {
   static const int orders[2][3] = {{0, 1, 2}, {1, 0, 2}};
   uint64_t offset = header_size, end = linker->base, page = linker->page;
   size_t count = 0;
+  /* A board's sections placed before the image start at the base; the
+     image's own segments follow on the next page. */
+  uint64_t base = linker->base;
+  for (size_t e = 0; linker->bare && e < linker->extra_count; ++e) {
+    LinkOutput *output = &linker->extra[e];
+    if (!output->placed || !output->before || !output->count) continue;
+    uint64_t align = output->align > page ? output->align : page;
+    offset = align_up(offset, align);
+    uint64_t address = align_up(base, output->align), start = offset;
+    place(output, &offset, address - start, true);
+    uint32_t flags = 4 | (output->flags & SHF_WRITE ? 2 : 0) | (output->flags & SHF_EXEC ? 1 : 0);
+    segments[count++] = (Segment){start, address, output->type == SHT_NOBITS ? 0 : offset - start,
+                                  output->size, address, flags};
+    base = align_up(address + output->size, page);
+  }
+  end = base;
+  size_t first = count;
   for (int i = 0; i < 3; ++i) {
     int g = orders[linker->bare][i];
     bool any = g == 0 && !linker->bare;
@@ -1615,9 +1716,13 @@ static size_t layout(Linker *linker, Segment *segments, uint64_t header_size) {
     if (!any) continue;
     uint64_t start = g ? offset : 0;
     uint64_t address = g ? align_up(end, page) + (offset & (page - 1)) : linker->base;
-    if (linker->bare && !count) {
+    if (linker->bare && count == first) {
       offset = start = align_up(offset, page);
-      address = linker->base;
+      address = base;
+    } else if (linker->bare && linker->efi_stub.size) {
+      /* PE sections start on pages, in the file as in memory. */
+      offset = start = align_up(offset, page);
+      address = align_up(end, page);
     } else if (linker->bare) {
       start = offset;
       address = align_up(end, page) + (offset & (page - 1));
@@ -1654,7 +1759,31 @@ static size_t layout(Linker *linker, Segment *segments, uint64_t header_size) {
     segments[count++] = (Segment){start, address, file_end - start, memory_end - start, load_address, flags[g]};
     end = address + (memory_end - start);
   }
-  for (size_t e = 0; e < linker->extra_count; ++e) place(&linker->extra[e], &offset, 0, false);
+  /* Board placements, each its own segment: in the image's region after
+     everything above, or at the next free address of another region. */
+  uint64_t image_top = end;
+  for (size_t e = 0; e < linker->extra_count; ++e) {
+    LinkOutput *output = &linker->extra[e];
+    if (!output->placed || output->before || !output->count) continue;
+    uint64_t align = output->align > page ? output->align : page;
+    uint64_t cursor = output->region_start ? output->region_start : image_top;
+    for (size_t k = 0; k < e; ++k)
+      if (linker->extra[k].placed && !linker->extra[k].before && linker->extra[k].count &&
+          linker->extra[k].region_start == output->region_start &&
+          linker->extra[k].address + linker->extra[k].size > cursor)
+        cursor = linker->extra[k].address + linker->extra[k].size;
+    offset = align_up(offset, align);
+    uint64_t address = align_up(cursor, align), start = offset;
+    place(output, &offset, address - start, true);
+    uint64_t memory_end = output->address + output->size;
+    uint32_t flags = 4 | (output->flags & SHF_WRITE ? 2 : 0) | (output->flags & SHF_EXEC ? 1 : 0);
+    segments[count++] = (Segment){start, address, output->type == SHT_NOBITS ? 0 : offset - start,
+                                  memory_end - address, address, flags};
+    if (!output->region_start && memory_end > image_top) image_top = memory_end;
+  }
+  linker->image_top = image_top;
+  for (size_t e = 0; e < linker->extra_count; ++e)
+    if (!linker->extra[e].placed) place(&linker->extra[e], &offset, 0, false);
   return count;
 }
 
@@ -1678,8 +1807,9 @@ static void define_linker_symbols(Linker *linker, Segment *segments, size_t segm
     {"_etext", text->address + text->size}, {"etext", text->address + text->size},
     {"__data_start", last->address}, {"__data_load", last->load_address},
     {"__bss_start", bss->address}, {"_edata", last->address + last->file_size},
-    {"edata", last->address + last->file_size}, {"_end", last->address + last->memory_size},
-    {"end", last->address + last->memory_size},
+    {"edata", last->address + last->file_size},
+    {"_end", linker->reserve_start ? linker->reserve_start : last->address + last->memory_size},
+    {"end", linker->reserve_start ? linker->reserve_start : last->address + last->memory_size},
   };
   for (size_t i = 0; i < sizeof(defined) / sizeof(*defined); ++i) {
     LinkSymbol *symbol = symbol_find(linker, defined[i].name);
@@ -1689,6 +1819,56 @@ static void define_linker_symbols(Linker *linker, Segment *segments, size_t segm
   }
 }
 
+/* The board's symbols: values it gives, and the stack and heap the link
+   placed, unless an input defines them. They are in the symbol table even
+   when nothing refers to them, for debuggers and checks. */
+static void define_absolute(Linker *linker, const char *name, uint64_t value) {
+  LinkSymbol *symbol = symbol_intern(linker, name);
+  if (!symbol || symbol->defined) return;
+  symbol->binding = STB_GLOBAL;
+  symbol->defined = symbol->absolute = true;
+  symbol->value = value;
+}
+static bool define_board_symbols(Linker *linker) {
+  const DynLinkOptions *o = linker->options;
+  if (!o) return true;
+  for (size_t i = 0; i < o->value_count; ++i) define_absolute(linker, o->values[i].name, o->values[i].value);
+  /* 1 when the board's heap is found at boot (heap.boot), set by a value. */
+  define_absolute(linker, "__dyn_heap_boot", 0);
+  /* The image's last byte, placed sections and reservations included: the
+     start of the memory a boot-time heap may use. */
+  define_absolute(linker, "__dyn_image_end", align_up(linker->image_top, 16));
+  if (o->stack_reserve) {
+    uint64_t bottom = linker->reserve[0].address;
+    define_absolute(linker, "__dyn_stack_bottom", bottom);
+    define_absolute(linker, "__dyn_stack_top", bottom + o->stack_reserve);
+    define_absolute(linker, "__dyn_stack_limit", bottom + 4096);
+  }
+  if (o->heap_empty) {
+    define_absolute(linker, "__dyn_heap_start", align_up(linker->image_top, 16));
+    define_absolute(linker, "__dyn_heap_end", align_up(linker->image_top, 16));
+  } else if (o->heap_reserve) {
+    define_absolute(linker, "__dyn_heap_start", linker->reserve[1].address);
+    define_absolute(linker, "__dyn_heap_end", linker->reserve[1].address + o->heap_reserve);
+  } else if (o->heap_after_image) {
+    uint64_t start = align_up(linker->image_top, 4096), end = o->heap_limit;
+    if (start > end) return fail(linker, "the image leaves no room for the board's heap%s%s", "", "");
+    if (o->heap_max && end - start > o->heap_max) end = start + o->heap_max;
+    define_absolute(linker, "__dyn_heap_start", start);
+    define_absolute(linker, "__dyn_heap_end", end);
+  }
+  return true;
+}
+
+/* An EFI application moves: each 64-bit address of the image itself is a
+   PE base relocation. Addresses outside it (absolute values) stay. */
+static bool efi_fixup(Linker *linker, uint64_t place, uint64_t value) {
+  if (value < linker->base || value > linker->image_top) return true;
+  if (!grow((void **)&linker->efi_fixups, &linker->efi_fixup_capacity, linker->efi_fixup_count, sizeof(uint64_t)))
+    return fail(linker, "out of memory%s%s", "", "");
+  linker->efi_fixups[linker->efi_fixup_count++] = place;
+  return true;
+}
 /* AArch64 instruction fields. */
 static bool fits_signed(int64_t value, int bits) {
   return value >= -((int64_t)1 << (bits - 1)) && value < ((int64_t)1 << (bits - 1));
@@ -1993,9 +2173,19 @@ static bool relocate(Linker *linker, LinkSection *section, uint8_t *out) {
       result = value - start - size + addend;
       width = rela->type == R_X86_64_TPOFF64 ? 64 : 32; break;
     }
-    case R_X86_64_64: result = value + addend; width = 64; break;
-    case R_X86_64_32: result = value + addend; width = 32; is_signed = false; break;
-    case R_X86_64_32S: result = value + addend; width = 32; break;
+    case R_X86_64_64:
+      result = value + addend;
+      width = 64;
+      if (linker->efi_stub.size && !debug && !efi_fixup(linker, place, result)) return false;
+      break;
+    case R_X86_64_32: case R_X86_64_32S:
+      result = value + addend;
+      width = 32;
+      is_signed = rela->type == R_X86_64_32S;
+      if (linker->efi_stub.size && !debug && result >= linker->base && result <= linker->image_top)
+        return fail(linker, "an EFI application is relocated: '%s' takes a 32-bit absolute address of %s", object->path,
+                    symbol ? symbol->name : "the image");
+      break;
     case R_X86_64_PLT32:
       if (symbol && symbol->plt) value = plt_address + (uint64_t)(symbol->plt - 1) * 16;
       result = value + addend - place;
@@ -2067,11 +2257,16 @@ static bool symbol_entry(Linker *linker, Bytes *symbols, Bytes *names, const Lin
   write64(entry + 16, symbol->size);
   return bytes_append(names, symbol->name, strlen(symbol->name) + 1) && bytes_append(symbols, entry, 24);
 }
+/* Set by dyn_link_elf for the link in progress; links run one at a time. */
+static const Linker *listing_linker;
+static bool placed_output(const LinkSection *section) {
+  return listing_linker && listing_linker->extra[section->output - OUT_ALLOC_COUNT].placed;
+}
 static bool listed(const LinkSymbol *symbol) {
   if (!symbol->defined || !symbol->name[0]) return false;
   if (symbol->type != STT_FUNC && symbol->type != STT_OBJECT && symbol->type != STT_NOTYPE && symbol->type != STT_TLS) return false;
   if (symbol->section && (!symbol->section->live || symbol->section->output < 0 ||
-                          symbol->section->output >= OUT_ALLOC_COUNT))
+                          (symbol->section->output >= OUT_ALLOC_COUNT && !placed_output(symbol->section))))
     return false;
   return symbol->name[0] != '.';
 }
@@ -2329,15 +2524,254 @@ static void fill_dynamic(Linker *linker) {
   DYNAMIC_ENTRY(DT_NULL, 0);
 #undef DYNAMIC_ENTRY
 }
+#include "link_script.inc"
+
+/* An input section's bytes in the image, relocated; the GOT is filled. */
+static bool write_section(Linker *linker, uint8_t *at, LinkSection *section) {
+  if (section == &linker->got) {
+    for (size_t g = 0; g < linker->got_count; ++g)
+      if (!preemptible(linker, linker->got_symbols[g])) {
+        write64(at + g * 8, symbol_address(linker->got_symbols[g]));
+        if (linker->efi_stub.size && !efi_fixup(linker, section->address + g * 8, symbol_address(linker->got_symbols[g])))
+          return false;
+      }
+    if (linker->lazy_plt) {
+      write64(at + linker->got_count * 8, linker->outputs[OUT_DYNAMIC].address);
+      for (size_t g = 0; g < linker->plt_count; ++g)
+        write64(at + (linker->got_count + 3 + g) * 8, plt_address + g * 16 + 6);
+    }
+    return true;
+  }
+  if (section->data) memcpy(at, section->data, section->size);
+  return section->object ? relocate(linker, section, at) : true;
+}
+static bool write_image(Linker *linker, const char *entry_name, const Segment *segments, size_t segment_count,
+                        size_t phdr_count, uint64_t header_size);
+/* The firmware enters an EFI application with the Microsoft x64
+   convention (image handle in rcx, system table in rdx; rdi and rsi
+   preserved); the stub calls entry with the System V one. */
+static bool efi_stub(Linker *linker, const char *entry_name) {
+  LinkSymbol *entry = entry_name ? symbol_find(linker, entry_name) : NULL;
+  if (!entry || !entry->defined) return fail(linker, "the EFI application has no entry symbol%s%s", "", "");
+  static const uint8_t code[24] = {0x57, 0x56, 0x48, 0x83, 0xec, 0x08, 0x48, 0x89, 0xcf, 0x48, 0x89, 0xd6, 0xe8, 0, 0, 0, 0,
+                                   0x48, 0x83, 0xc4, 0x08, 0x5e, 0x5f, 0xc3};
+  memcpy(linker->efi_stub_bytes, code, sizeof(code));
+  int64_t relative = (int64_t)(symbol_address(entry) - (linker->efi_stub.address + 17));
+  if (relative != (int32_t)relative) return fail(linker, "the EFI entry is out of reach of its stub%s%s", "", "");
+  write32(linker->efi_stub_bytes + 13, (uint32_t)relative);
+  return true;
+}
+static int compare_fixups(const void *a, const void *b) {
+  uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+  return x < y ? -1 : x > y;
+}
+/* The image as a PE32+ EFI application: one section per load segment and
+   .reloc with a DIR64 entry for each absolute address of the image. */
+static bool write_efi_image(Linker *linker, const uint8_t *image, const Segment *segments, size_t count) {
+  enum { FileAlign = 512, SectionAlign = 4096 };
+  uint64_t base = linker->base - SectionAlign;
+  qsort(linker->efi_fixups, linker->efi_fixup_count, sizeof(uint64_t), compare_fixups);
+  /* .reloc: a block per page, entries of 16 bits, padded to 4 bytes. */
+  Bytes reloc = {0};
+  bool ok = true;
+  for (size_t i = 0; ok && i < linker->efi_fixup_count;) {
+    uint64_t page = linker->efi_fixups[i] & ~UINT64_C(4095);
+    size_t j = i;
+    while (j < linker->efi_fixup_count && (linker->efi_fixups[j] & ~UINT64_C(4095)) == page) ++j;
+    size_t entries = j - i + ((j - i) & 1);
+    uint8_t head[8];
+    write32(head, (uint32_t)(page - base));
+    write32(head + 4, (uint32_t)(8 + 2 * entries));
+    ok = bytes_append(&reloc, head, 8);
+    for (size_t k = i; ok && k < j; ++k) {
+      uint8_t entry[2];
+      write16(entry, (uint16_t)(0xa000 | (linker->efi_fixups[k] & 4095)));
+      ok = bytes_append(&reloc, entry, 2);
+    }
+    if (ok && ((j - i) & 1)) ok = bytes_append(&reloc, "\0\0", 2);
+    i = j;
+  }
+  if (!ok) return fail(linker, "out of memory%s%s", "", "");
+  size_t sections = count + (reloc.size ? 1 : 0);
+  if (sections > 16) {
+    free(reloc.data);
+    return fail(linker, "an EFI application takes at most 15 segments%s%s", "", "");
+  }
+  uint64_t headers = align_up(64 + 4 + 20 + 240 + 40 * sections, FileAlign);
+  /* File layout: headers, each segment's bytes, .reloc. */
+  uint64_t raw[17] = {0}, raw_size[17] = {0}, at = headers, end = 0;
+  for (size_t i = 0; i < count; ++i) {
+    if (segments[i].address < base + SectionAlign || (segments[i].address & (SectionAlign - 1))) {
+      free(reloc.data);
+      return fail(linker, "an EFI application's segments start on pages after its headers%s%s", "", "");
+    }
+    raw[i] = at;
+    raw_size[i] = align_up(segments[i].file_size, FileAlign);
+    at += raw_size[i];
+    if (segments[i].address + segments[i].memory_size > end) end = segments[i].address + segments[i].memory_size;
+  }
+  uint64_t reloc_address = align_up(end, SectionAlign);
+  if (reloc.size) {
+    raw[count] = at;
+    raw_size[count] = align_up(reloc.size, FileAlign);
+    at += raw_size[count];
+    end = reloc_address + reloc.size;
+  }
+  uint8_t *pe = calloc(1, (size_t)at);
+  if (!pe) {
+    free(reloc.data);
+    return fail(linker, "out of memory%s%s", "", "");
+  }
+  uint64_t code = 0, data = 0, bss = 0;
+  for (size_t i = 0; i < count; ++i) {
+    memcpy(pe + raw[i], image + segments[i].offset, (size_t)segments[i].file_size);
+    if (segments[i].flags & 1) code += raw_size[i];
+    else data += raw_size[i];
+    bss += segments[i].memory_size - segments[i].file_size;
+  }
+  if (reloc.size) memcpy(pe + raw[count], reloc.data, reloc.size);
+  pe[0] = 'M';
+  pe[1] = 'Z';
+  write32(pe + 0x3c, 64);
+  memcpy(pe + 64, "PE\0\0", 4);
+  uint8_t *coff = pe + 68;
+  write16(coff, 0x8664);
+  write16(coff + 2, (uint16_t)sections);
+  write16(coff + 16, 240);
+  write16(coff + 18, 0x0022); /* executable, large address aware */
+  uint8_t *opt = coff + 20;
+  write16(opt, 0x20b);
+  write32(opt + 4, (uint32_t)code);
+  write32(opt + 8, (uint32_t)data);
+  write32(opt + 12, (uint32_t)bss);
+  write32(opt + 16, (uint32_t)(linker->efi_stub.address - base));
+  write32(opt + 20, (uint32_t)(segments[0].address - base));
+  write64(opt + 24, base);
+  write32(opt + 32, SectionAlign);
+  write32(opt + 36, FileAlign);
+  write16(opt + 48, 1); /* subsystem version */
+  write32(opt + 56, (uint32_t)align_up(end - base, SectionAlign));
+  write32(opt + 60, (uint32_t)headers);
+  write16(opt + 68, 10); /* IMAGE_SUBSYSTEM_EFI_APPLICATION */
+  write16(opt + 70, 0x0160); /* dynamic base, NX compatible, high entropy VA */
+  write64(opt + 72, 0x100000);
+  write64(opt + 80, 0x10000);
+  write64(opt + 88, 0x100000);
+  write64(opt + 96, 0x1000);
+  write32(opt + 108, 16);
+  if (reloc.size) {
+    write32(opt + 112 + 5 * 8, (uint32_t)(reloc_address - base));
+    write32(opt + 112 + 5 * 8 + 4, (uint32_t)reloc.size);
+  }
+  uint8_t *section = opt + 240;
+  for (size_t i = 0; i < sections; ++i, section += 40) {
+    bool relocs = i == count;
+    uint32_t flags = relocs ? 0x42000040u
+                     : (segments[i].flags & 1) ? 0x60000020u
+                     : !segments[i].file_size ? 0xc0000080u
+                     : (segments[i].flags & 2) ? 0xc0000040u : 0x40000040u;
+    const char *name = relocs ? ".reloc" : (segments[i].flags & 1) ? ".text" : !segments[i].file_size ? ".bss"
+                       : (segments[i].flags & 2) ? ".data" : ".rdata";
+    memcpy(section, name, strlen(name));
+    write32(section + 8, (uint32_t)(relocs ? reloc.size : segments[i].memory_size));
+    write32(section + 12, (uint32_t)((relocs ? reloc_address : segments[i].address) - base));
+    write32(section + 16, (uint32_t)raw_size[i]);
+    write32(section + 20, raw_size[i] ? (uint32_t)raw[i] : 0);
+    write32(section + 36, flags);
+  }
+  free(reloc.data);
+  FILE *file = fopen(linker->options->image_path, "wb");
+  ok = file && fwrite(pe, 1, (size_t)at, file) == (size_t)at;
+  if (file && fclose(file)) ok = false;
+  free(pe);
+  return ok ? true : fail(linker, "cannot write '%s'%s", linker->options->image_path, "");
+}
+/* The Linux RISC-V Image header (Documentation/arch/riscv/boot-image-header.rst):
+   code0 jumps to the entry, text_offset is the offset from the 1 GiB
+   boundary below, image_size the memory the image needs. */
+static bool linux_image_header(Linker *linker, const char *entry_name) {
+  LinkSymbol *entry = entry_name ? symbol_find(linker, entry_name) : NULL;
+  if (!entry || !entry->defined) return fail(linker, "the Linux Image has no entry symbol%s%s", "", "");
+  uint64_t base = linker->image_header.address, target = symbol_address(entry);
+  int64_t offset = (int64_t)(target - base);
+  if (offset <= 0 || offset >= (1 << 20) || (offset & 1))
+    return fail(linker, "the Linux Image's entry is not within 1 MiB after its header%s%s", "", "");
+  uint32_t u = (uint32_t)offset;
+  uint32_t jump = 0x6f | ((u >> 12) & 255) << 12 | ((u >> 11) & 1) << 20 | ((u >> 1) & 1023) << 21 | ((u >> 20) & 1) << 31;
+  uint8_t *h = linker->image_header_bytes;
+  memset(h, 0, 64);
+  write32(h, jump);
+  write64(h + 8, base & ((UINT64_C(1) << 30) - 1));
+  write64(h + 16, align_up(linker->image_top, 16) - base);
+  write32(h + 32, 2); /* header version 0.2 */
+  memcpy(h + 48, "RISCV\0\0\0", 8);
+  memcpy(h + 56, "RSC\x05", 4);
+  return true;
+}
+/* The file bytes of every segment from the header on, as the Image. */
+static bool write_linux_image(Linker *linker, const uint8_t *image, const Segment *segments, size_t count) {
+  uint64_t base = linker->image_header.address, end = base;
+  for (size_t i = 0; i < count; ++i) {
+    if (!segments[i].file_size) continue;
+    if (segments[i].load_address != segments[i].address || segments[i].address < base)
+      return fail(linker, "a Linux Image needs every segment after its header, loaded where it runs%s%s", "", "");
+    if (segments[i].address + segments[i].file_size > end) end = segments[i].address + segments[i].file_size;
+  }
+  uint8_t *raw = calloc(1, (size_t)(end - base) + 1);
+  if (!raw) return fail(linker, "out of memory%s%s", "", "");
+  for (size_t i = 0; i < count; ++i)
+    if (segments[i].file_size)
+      memcpy(raw + (segments[i].address - base), image + segments[i].offset, (size_t)segments[i].file_size);
+  FILE *file = fopen(linker->options->image_path, "wb");
+  bool ok = file && fwrite(raw, 1, (size_t)(end - base), file) == (size_t)(end - base);
+  if (file && fclose(file)) ok = false;
+  free(raw);
+  return ok ? true : fail(linker, "cannot write '%s'%s", linker->options->image_path, "");
+}
 static bool write_output(Linker *linker, const char *entry_name) {
-  Segment segments[3];
+  size_t placed = 0;
+  for (size_t e = 0; e < linker->extra_count; ++e) placed += linker->extra[e].placed && linker->extra[e].count;
+  Segment segments[3 + 64];
+  if (placed > 64) return fail(linker, "more than 64 placed sections%s%s", "", "");
   /* Loads and the stack note; dynamic output adds PT_DYNAMIC, and
-     executables PT_PHDR and PT_INTERP. */
-  const size_t phdr_count = (linker->dynamic ? (linker->shared_output ? 5 : 7) : 4) + (linker->has_tls ? 1 : 0) +
-                            (relro(linker) ? 1 : 0);
+     executables PT_PHDR and PT_INTERP. A board's placed sections get a load
+     segment each; the fixed four count three loads. */
+  size_t script_loads = 0;
+  for (size_t e = 0; linker->script && e < linker->extra_count; ++e)
+    script_loads += linker->extra[e].placed && linker->extra[e].count;
+  if (script_loads > 64) return fail(linker, "more than 64 output sections%s%s", "", "");
+  const size_t phdr_count = linker->script ? script_loads + 1
+                            : (linker->dynamic ? (linker->shared_output ? 5 : 7) : 4) + (linker->has_tls ? 1 : 0) +
+                                  (relro(linker) ? 1 : 0) + placed;
   uint64_t header_size = 64 + 56 * phdr_count;
+  if (linker->script) {
+    size_t segment_count = script_layout(linker, segments, header_size);
+    if (!segment_count) return false;
+    if (linker->reserve[0].size || linker->reserve[1].size)
+      linker->reserve_start = linker->reserve[0].size ? linker->reserve[0].address : linker->reserve[1].address;
+    script_linker_symbols(linker);
+    if (!define_board_symbols(linker)) return false;
+    return write_image(linker, entry_name, segments, segment_count, phdr_count, header_size);
+  }
   size_t segment_count = layout(linker, segments, header_size);
-  for (size_t i = 0; i < segment_count; ++i) {
+  /* Segments: placed before the image, the image's own, placed after. */
+  size_t before = 0;
+  for (size_t e = 0; e < linker->extra_count; ++e) before += linker->extra[e].placed && linker->extra[e].before && linker->extra[e].count;
+  size_t image_segments = segment_count - placed;
+  if (linker->reserve[0].size || linker->reserve[1].size)
+    linker->reserve_start = linker->reserve[0].size ? linker->reserve[0].address : linker->reserve[1].address;
+  for (size_t pass = 0, s = 0; pass < 2; ++pass) {
+    if (pass) s = before + image_segments;
+    for (size_t e = 0; e < linker->extra_count; ++e) {
+      const LinkOutput *output = &linker->extra[e];
+      if (!output->placed || !output->count || output->before != !pass) continue;
+      const Segment *segment = &segments[s++];
+      uint64_t limit = output->region_start ? output->region_end : linker->image_end;
+      if (limit && (segment->address > limit || segment->memory_size > limit - segment->address))
+        return fail(linker, "placed section %s does not fit its region%s", output->name, "");
+    }
+  }
+  for (size_t i = before; i < before + image_segments; ++i) {
     const Segment *s = &segments[i];
     uint64_t limit = linker->data_base && (s->flags & 2) ? linker->data_end : linker->image_end;
     if (limit && (s->address > limit || s->memory_size > limit - s->address))
@@ -2346,7 +2780,15 @@ static bool write_output(Linker *linker, const char *entry_name) {
       return fail(linker, "bare-metal initialized data exceeds ROM%s%s", "", "");
   }
   plt_address = linker->outputs[OUT_PLT].address + (linker->lazy_plt ? 16 : 0);
-  define_linker_symbols(linker, segments, segment_count);
+  define_linker_symbols(linker, segments + before, image_segments);
+  if (!define_board_symbols(linker)) return false;
+  return write_image(linker, entry_name, segments, segment_count, phdr_count, header_size);
+}
+/* Section headers, contents and program headers of the laid-out image. */
+static bool write_image(Linker *linker, const char *entry_name, const Segment *segments, size_t segment_count,
+                        size_t phdr_count, uint64_t header_size) {
+  if (linker->image_header.size && !linux_image_header(linker, entry_name)) return false;
+  if (linker->efi_stub.size && !efi_stub(linker, entry_name)) return false;
   /* Section headers: null, allocated outputs, extras, .symtab, .strtab, .shstrtab. */
   Bytes shstrtab = {0}, symtab = {0}, strtab = {0};
   uint32_t header_count = 1;
@@ -2384,7 +2826,7 @@ static bool write_output(Linker *linker, const char *entry_name) {
         linker->outputs[k].file_offset + linker->outputs[k].size > end)
       end = linker->outputs[k].file_offset + linker->outputs[k].size;
   for (size_t e = 0; e < linker->extra_count; ++e)
-    if (linker->extra[e].file_offset + linker->extra[e].size > end)
+    if (linker->extra[e].type != SHT_NOBITS && linker->extra[e].file_offset + linker->extra[e].size > end)
       end = linker->extra[e].file_offset + linker->extra[e].size;
   uint64_t symtab_offset = align_up(end, 8);
   uint64_t strtab_offset = symtab_offset + symtab.size;
@@ -2403,31 +2845,17 @@ static bool write_output(Linker *linker, const char *entry_name) {
     if (output->type == SHT_NOBITS) continue;
     /* Gaps between functions trap, as with lld. */
     if (k == OUT_TEXT) memset(image + output->file_offset, linker->machine == MACHINE_AARCH64 ? 0xd4 : 0xcc, output->size);
-    for (size_t i = 0; ok && i < output->count; ++i) {
-      LinkSection *section = output->sections[i];
-      uint8_t *at = image + output->file_offset + section->offset;
-      if (section == &linker->got) {
-        for (size_t g = 0; g < linker->got_count; ++g)
-          if (!preemptible(linker, linker->got_symbols[g])) write64(at + g * 8, symbol_address(linker->got_symbols[g]));
-        if (linker->lazy_plt) {
-          write64(at + linker->got_count * 8, linker->outputs[OUT_DYNAMIC].address);
-          for (size_t g = 0; g < linker->plt_count; ++g)
-            write64(at + (linker->got_count + 3 + g) * 8, plt_address + g * 16 + 6);
-        }
-        continue;
-      }
-      if (section->data) memcpy(at, section->data, section->size);
-      if (section->object) ok = relocate(linker, section, at);
-    }
+    for (size_t i = 0; ok && i < output->count; ++i)
+      ok = write_section(linker, image + output->file_offset + output->sections[i]->offset, output->sections[i]);
   }
   for (size_t e = 0; ok && e < linker->extra_count; ++e) {
     LinkOutput *output = &linker->extra[e];
-    for (size_t i = 0; ok && i < output->count; ++i) {
-      LinkSection *section = output->sections[i];
-      uint8_t *at = image + output->file_offset + section->offset;
-      if (section->data) memcpy(at, section->data, section->size);
-      ok = relocate(linker, section, at);
-    }
+    if (output->type == SHT_NOBITS) continue;
+    /* A script's code output: gaps trap, as in .text. */
+    if (linker->script && output->placed && (output->flags & SHF_EXEC))
+      memset(image + output->file_offset, linker->machine == MACHINE_AARCH64 ? 0xd4 : 0xcc, output->size);
+    for (size_t i = 0; ok && i < output->count; ++i)
+      ok = write_section(linker, image + output->file_offset + output->sections[i]->offset, output->sections[i]);
   }
   LinkSymbol *entry = entry_name ? symbol_find(linker, entry_name) : NULL;
   if (ok) {
@@ -2497,7 +2925,11 @@ static bool write_output(Linker *linker, const char *entry_name) {
     for (size_t e = 0; e < linker->extra_count; ++e) {
       LinkOutput *output = &linker->extra[e];
       write32(h, extra_names[e]);
-      write32(h + 4, SHT_PROGBITS);
+      write32(h + 4, output->placed ? output->type : SHT_PROGBITS);
+      if (output->placed) {
+        write64(h + 8, output->flags);
+        write64(h + 16, output->address);
+      }
       write64(h + 24, output->file_offset);
       write64(h + 32, output->size);
       write64(h + 48, output->align);
@@ -2516,6 +2948,8 @@ static bool write_output(Linker *linker, const char *entry_name) {
     write64(h + 24, shstrtab_offset); write64(h + 32, shstrtab.size); write64(h + 48, 1);
   }
   free(extra_names); free(shstrtab.data); free(symtab.data); free(strtab.data);
+  if (ok && linker->image_header.size) ok = write_linux_image(linker, image, segments, segment_count);
+  if (ok && linker->efi_stub.size) ok = write_efi_image(linker, image, segments, segment_count);
   if (ok && linker->class32) {
     uint8_t *narrow = NULL; size_t narrow_size = 0;
     if (linker->dynamic || !dyn_elf_narrow(image, file_size, &narrow, &narrow_size))
@@ -2536,6 +2970,8 @@ static bool write_output(Linker *linker, const char *entry_name) {
 }
 
 static void linker_free(Linker *linker) {
+  free(linker->efi_fixups);
+  script_free(linker->script);
   for (size_t o = 0; o < linker->object_count; ++o) {
     LinkObject *object = linker->objects[o];
     for (size_t i = 0; i < object->section_count; ++i) {
@@ -2639,8 +3075,10 @@ int dyn_link_elf(const char *const *inputs, size_t input_count, const char *outp
                    .data_base = options->data_base, .image_end = options->image_end, .data_end = options->data_end,
                    .interpreter = options->interpreter ? options->interpreter : "/lib64/ld-linux-x86-64.so.2",
                    .base = options->shared ? 0 : options->base || options->bare ? options->base : IMAGE_BASE,
-                   .bare = !options->shared && (options->base || options->bare)};
+                   .bare = !options->shared && (options->base || options->bare), .options = options};
   const char *entry = options->shared ? NULL : options->entry;
+  /* An EFI application's headers take the first page of its address space. */
+  if (options->efi) linker.base += 4096;
   bool ok = true;
   for (size_t i = 0; ok && i < input_count; ++i) {
     const char *input = inputs[i];
@@ -2656,13 +3094,21 @@ int dyn_link_elf(const char *const *inputs, size_t input_count, const char *outp
   for (size_t i = 0; ok && i < linker.local_script_count; ++i)
     ok = local_version_text(&linker, "embedded VERSION", linker.local_scripts[i], strlen(linker.local_scripts[i]));
   linker.dynamic = linker.shared_output || linker.shared_count;
+  listing_linker = &linker;
+  if (ok && options->script) {
+    ok = script_load(&linker, options->script);
+    if (ok && linker.script->entry && entry && strcmp(linker.script->entry, entry))
+      ok = fail(&linker, "the linker script's ENTRY(%s) is not the board's entry %s", linker.script->entry, entry);
+    if (ok && linker.script->entry && !entry) entry = linker.script->entry;
+  }
   ok = ok && collect_garbage(&linker, entry) &&
-       assign_outputs(&linker) && plan_dynamic(&linker) && (!options->layout || order_text(&linker, options->layout)) &&
-       write_output(&linker, entry);
+       assign_outputs(&linker) && plan_dynamic(&linker) && (!linker.script || script_assign(&linker)) &&
+       (linker.script || !options->layout || order_text(&linker, options->layout)) && write_output(&linker, entry);
   if (!ok) {
     fprintf(stderr, "error: link: %s\n", linker.error[0] ? linker.error : "out of memory");
     remove(output);
   }
+  listing_linker = NULL;
   linker_free(&linker);
   return ok ? 0 : 2;
 }

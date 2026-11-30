@@ -9,8 +9,9 @@ search for a word finds the function that does it.
 ## Conventions
 
 - **No hidden allocation.** A function that needs memory takes a `*mem.Arena`
-  or a caller slice. Arena pushes panic when exhausted; caller-slice functions report `Capacity` with the exact
-  size `required`. See [memory](memory.md) and
+  or a caller slice. Arena pushes panic when exhausted; a caller slice that is
+  too short fails with `io.IoErr.Capacity`, and the function's comment says
+  how large it must be. See [memory](memory.md) and
   [buffer contracts](buffer-contracts.md).
 - **Borrowing is the default.** Returned slices borrow the input, the caller's
   buffer or the arena, as each function's comment says. Reader-backed scanners
@@ -32,14 +33,17 @@ search for a word finds the function that does it.
   cipher fails with a bare `!`. Builders into fixed storage keep their first
   overflow and fail once at `finish`. Scanners and readers that fail stay
   failed.
-  Predicates return `bool`, and end of input is an ordinary result. A
-  migrated lookup fails with `NotFound` when the value is missing, so an
-  optional value reads as `http.request_header(request, "x-tag") catch ""`.
+  Predicates return `bool`, and end of input is an ordinary result
+  (`state.ended`). A lookup fails with `NotFound` when the value is missing;
+  where a missing value is normal, an `X_or(..., fallback)` form returns the
+  fallback and still fails on malformed input (`http.form_or`,
+  `process.environment_or`).
 - **One place for byte search.** `core/bytes` owns `equal`, `find`,
   `find_byte`, `find_last`, `find_last_byte`, `contains`, `starts_with` and
   `ends_with`, and the allocation-free text helpers: `trim`, `strip_prefix`,
   ASCII classes and case, `equal_ascii_fold`. `core/parse` owns number parsing
-  (`parse`, `valid`, `parse_base`). `heap/strings` holds text work that
+  (`parse.value<T>(text)` and `parse.value_base<T>(text, base)`, both
+  `T!parse.ParseErr`). `heap/strings` holds text work that
   allocates (split, join, format, replace), and `core/text/scanner` reads
   lines and fields. Every `find*` returns `text.len` on a miss,
   always a safe slice bound: `text[..bytes.find(text, ",")]` is the text up to
@@ -50,8 +54,9 @@ search for a word finds the function that does it.
   acquire and give back an OS resource. `init(&x, ...)` fills storage the
   caller already has. A conversion names its result first, then its source:
   `X_from_Y`.
-- **Callbacks are typed.** A function that calls back takes `fn(*$C, ...)` and
-  the matching `context: *$C`, so the callback receives its own type. Only
+- **Callbacks are typed.** A function `f<C>` that calls back takes
+  `fn(*C, ...)` and the matching `context: *C`, so the callback receives its
+  own type. Only
   stored, type-erased seams (`io.Reader`, `io.Writer`, `thread.Spawner`) and
   C ABI boundaries keep `rawptr`.
 - **Panics are for bugs.** Broken invariants, out-of-bounds access and
@@ -69,9 +74,14 @@ import path names its layer: `use "core/bytes"`, `use "heap/fmt"`,
 - **core**: no operating system and no memory source. Bytes, UTF-8, hashing,
   crypto primitives, intrusive containers, `core/parse`, `core/math`.
 - **heap**: arenas from `heap/mem`, plus everything built on them: formatting,
-  strings, parsers and codecs, images, `heap/io` streams.
+  strings, parsers and codecs, images, `heap/io` streams. heap is not OS-free:
+  `heap/io` and `heap/mem` hold the hosted back ends for printing and pages
+  (Linux, macOS, Windows, WASI, the browser, and bare metal), each file
+  selected by `#target`.
 - **std**: needs an operating system: files, sockets, processes, threads,
-  clocks, and the raw system bindings in `std/os`.
+  clocks, and the raw system bindings in `std/os`. std depends on one vendor
+  package, `vendor/openssl` for `std/net/tls`; every other native binding
+  lives in `vendor/` with its Dyn facade (`vendor/zstd`).
 
 Core and heap build for every target, bare metal included, and import only
 their own layer or lower. A group such as bytes or image can span layers:
@@ -99,7 +109,7 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `core/text/fuzzy` | Allocation-free fuzzy scoring with match positions, word-prefix and case-insensitive substring matching, for pickers and palettes |
 | `heap/text/diff` | Exact line diffs as insert, delete and change hunks: Myers within a caller's edit bound, memory from arenas |
 | `heap/text/regex` | Thompson-NFA regular expressions compiled into an arena; reusable workspace |
-| `heap/html`, `heap/text/template`, `heap/html/template` | HTML text escaping into bounded buffers; text templates, and HTML templates that escape text and quoted attributes |
+| `heap/html`, `heap/text/template` | HTML text escaping into bounded buffers; text templates, rendered as text or (`render_html`) escaping text and quoted attributes |
 | `core/container/list` | Intrusive stacks, queues, doubly linked lists, trees and free lists |
 | `heap/container/hash` | Intrusive chained hash tables and seeded SipHash-1-3 |
 | `heap/container/chunk` | Chunk lists that grow on a shared arena without copying |
@@ -119,7 +129,6 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | --- | --- |
 | `heap/encoding/json` | Validation, arena-backed mutable DOM parsing, queries and writing; a Writer into caller storage |
 | `core/encoding/jsonrpc` | Content-Length message framing (LSP and DAP base protocol): headers, and an incremental decoder with header and body limits |
-| `heap/encoding/json/read` | [Experimental compact read-only DOM](json-read.md), with arena-owned values and text |
 | `heap/encoding/csv` | RFC 4180 field scanner, stream scanners (read-ahead, or a record at a time in caller storage) and writer |
 | `heap/encoding/ini` | INI scanner and one-pass `parse` into an arena table |
 | `heap/encoding/toml` | TOML 1.0 arena-owned tree, queries and normalized writing |
@@ -149,6 +158,7 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `std/process/signal` | Interrupt, terminate and hangup signals as queued events, read with `poll` or `wait` |
 | `std/process/signal` | Interrupt, terminate, hangup, window-change, suspend and continue signals as queued events, read with `poll` or `wait`; `stop_job` for job control |
 | `std/thread`, `std/sync` | Arena-backed thread handles, scopes that join every thread; portable synchronization and bounded channels |
+| `std/thread/posix` | Threads from libc's pthreads, for threads that call into C libraries: std/thread's raw Linux kernel threads have no libc thread state. `posix.spawner()` hands them to a server or pool |
 | `std/thread/pool` | Fixed worker pool over a bounded arena queue with typed `submit`, and wait groups |
 | `std/fiber` | Linux stackful fibers: `resume`/`yield_now`, guarded stacks, isolated fibers whose panics stop only the fiber |
 | `std/sync/cache` | Per-worker copies of shared data: writers call `changed`, each worker rebuilds when `stale` says so |
@@ -176,13 +186,14 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `heap/image/pnm` | Plain/binary PPM and PGM decoding and binary encoding |
 | `heap/encoding/protobuf`, `msgpack`, `cbor` | Borrowed streaming tokens and arena-owned wire encoders |
 | `std/event` | Portable level-triggered readiness queues: epoll, kqueue and WSAPoll |
-| `std/net` | IPv4, IPv6 and Unix streams, IPv4 UDP multicast and polling; readiness queues are `std/event` |
+| `std/net` | Stream `Listener` and `Connection` values over TCP (IPv4, IPv6) and Unix sockets |
+| `std/net/socket` | Socket descriptors, addresses, options, UDP, IPv4 multicast and polling; readiness queues are `std/event` |
 | `std/net/dns` | DNS queries into caller storage |
 | `std/net/http`, `http/evented`, `http/session` | HTTP/1 client, protocol core, typed router, cookies, static assets, pages, multipart, SSE and rate limits; the event-loop server (epoll/kqueue) with thread-pool jobs, streams, WebSockets, HTTP/2 and HTTP/3; and cookie sessions with a per-worker cache. See [web apps](web-apps.md) |
 | `std/net/websocket` | RFC 6455 handshake and frame codec |
 | `heap/net/url` | URL parsing and component encoding |
 | `std/net/tls` | Verified TLS client and server through OpenSSL; link it explicitly |
-| `core/crypto/sha2`, `blake2b`, `hmac`, `kdf`, `password` | SHA-256 and SHA-512, BLAKE2b, HMAC-SHA-256 with prepared keys, HKDF, PBKDF2 and Argon2id |
+| `core/crypto/sha256`, `sha512`, `blake2b`, `hmac`, `kdf`, `password` | SHA-256 and SHA-512, BLAKE2b, HMAC-SHA-256 with prepared keys, HKDF, PBKDF2 and Argon2id |
 | `heap/crypto/aead`, `chacha20` | AES-256-GCM and ChaCha20-Poly1305 into an arena, chosen by `aead.Cipher`; the ChaCha20 stream cipher |
 | `core/crypto/aesgcm`, `chacha20poly1305`, `poly1305` | Native caller-storage AEAD and one-time authentication |
 | `core/crypto/x25519`, `ed25519`, `p256` | Native X25519, Ed25519 and deterministic ECDSA P-256 |
@@ -195,8 +206,8 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | Package | Purpose |
 | --- | --- |
 | `std/testing` | Expectations, benchmarks, temporary paths, property checks with shrinking, mutation fuzzing and structured fuzz input |
-| `std/profile` | Monotonic spans recorded into caller storage |
-| `core/observe` | Optional allocation-free event log for file capabilities and application code |
+| `std/profile` | Monotonic spans recorded into caller storage: how long named work took |
+| `core/observe` | Optional allocation-free event log for file capabilities and application code: what happened to which resource, with no clock, so it works in core |
 | `heap/log` | Logging to an explicit writer |
 | `core/reflect` | Categories over `#typeof` metadata |
 
@@ -251,13 +262,13 @@ with host libm are not a global accuracy proof. Direct calls to trusted SDK math
 
 ### Multicast and local streams
 
-`net.tcp_listen_ipv6` and `tcp_connect_ipv6` use the same owned `Listener`
-and `Connection` handles as IPv4. `unix_listen` and `unix_connect` accept
-`net.unix(path)`; empty, oversized and embedded-NUL paths are invalid. The
+`net.listen_tcp_ipv6` and `connect_tcp_ipv6` use the same owned `Listener`
+and `Connection` handles as IPv4. `listen_unix` and `connect_unix` accept
+`socket.unix(path)`; empty, oversized and embedded-NUL paths are invalid. The
 caller removes the filesystem socket path after closing its listener. Windows
 requires OS support for AF_UNIX.
 
-For IPv4 UDP multicast, call `multicast_join_ipv4` with network-order group
+For IPv4 UDP multicast, call `socket.multicast_join_ipv4` with network-order group
 and interface octets; an all-zero interface selects the system default.
 `multicast_interface_ipv4` selects the outgoing interface, `multicast_ttl_ipv4`
 sets its TTL, and `multicast_leave_ipv4` drops membership. The loop option
@@ -301,16 +312,16 @@ try thread.scope_spawn(&scope, 65536, work, &job)
 ```
 
 `sync.channel<T>(arena, capacity)` makes a bounded queue whose storage all
-comes from the arena. `send` waits while it is full and `recv` while it is
-empty; `try_send` and `try_recv` fail with `.Full` or `.Empty` instead.
-After `close` (which may be called more than once), `send` fails with
-`.Closed` at once, and `recv` returns the values still queued before it fails
-with `.Closed`. A nil channel panics.
+comes from the arena. `send` waits while it is full and `receive` while it is
+empty; `try_send(c, value)` and `try_receive(c, &value)` never wait and return
+`false` instead. After `close` (which may be called more than once), `send`
+and `try_send` fail with `.Closed` at once, and `receive` returns the values
+still queued before it fails with `.Closed`, the one `sync.ChannelErr`. A nil channel panics.
 
 `pool.submit(pool, work, &context)` queues `work(context)` with `work` a
 `fn(*C)`; it returns false when the queue is full or the pool is stopping.
 
-`std/fiber` runs functions on stacks of their own. `fiber.create(arena,
+`std/fiber` runs functions on stacks of their own. `fiber.alloc(arena,
 size, work, &context)` makes a suspended fiber; `fiber.resume` runs it until
 it calls `fiber.yield_now`, finishes or panics, and returns its state.
 Fibers run only inside `resume`, on the resuming thread. A fiber made with
@@ -339,10 +350,15 @@ x86-64 or NEON on ARM64. Other operations and targets retain scalar code;
 float lanes do not currently promise hardware SIMD. These values are not native
 vector ABI types and must not be passed to C functions expecting vector types.
 
+`core/simd` is the one spelling of vectors. The lowercase names `u8x16` …
+`f64x2` are reserved for built-in vector types that may come later; if they do,
+`U32x4` becomes an alias of `u32x4` and the `u32x4_*` functions stay, so code
+written against `core/simd` keeps building.
+
 ### Immediate-mode UI
 
 `heap/ui` is a portable UI core with no window system or native library dependency.
-Construct `ui.Context{ style: ui.default_style }` once, then call `begin`, submit widgets, and call `end`
+Construct `ui.Context{ style: ui.DefaultStyle }` once, then call `begin`, submit widgets, and call `end`
 for each frame. The application supplies integer rectangle bounds and stable,
 nonzero widget IDs; IDs must be unique within a frame. `button`, `checkbox` and
 `slider` return responses containing activation, focus, hover, capture and change
@@ -579,6 +595,8 @@ ASCII/A-labels, one complete leftmost wildcard label, and no CN fallback. IP
 references use `options.ip`, not numeric DNS names. Issuer/subject names match
 exact DER; normalized directory-name comparison is not implemented. Chain depth
 is limited to 16. Exact terminal-anchor matches also permit direct leaf pins.
+A trusted chain returns `x509.Validation{ anchor }`, the index of the anchor that
+matched; a rejected one fails with `x509.CertErr`, which `inspect` uses too.
 
 This is a restricted explicit-path validator, not complete browser PKIX policy:
 RSA/other curves, name/policy constraints and unsupported critical extensions

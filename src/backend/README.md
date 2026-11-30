@@ -62,7 +62,9 @@ copy loops, `for i in 0..n { d[i] = s[i] }` as `mem.copy` has them, become
 one forward copy on x86-64 when `n` fits both slices. Dense
 `case` statements become jump tables. On x86-64 System V, a recursive
 function whose first pure unsigned guard returns an argument can bypass frame
-setup on that path. Small leaf
+setup on that path. Calls in a
+`for condition` loop's condition expand like any statement's (`src/native_opt.c`
+treats the loop as `for { if condition {} else { break } ... }`). Small leaf
 functions inside loops are inlined under a separate size budget at O2; their
 arguments are captured once, and constant subtrees are shared. Runtime checks
 retain their originating callee through inlining, including tree fallback and
@@ -71,6 +73,18 @@ moves. A value spilled for its whole interval gets a register through a loop
 that uses it when one is free there; a phi of the loop's header, such as a
 counter that later calls push out of registers, is carried in it and stored
 to its slot at each exit. Emission runs twice so the second pass can use short branches.
+
+`#asm` (`src/asm.c` parses and encodes) is `SO_ASM` in SSA: its list holds
+the input values, `aux` indexes `Ssa.asm_blocks` (operand registers,
+clobbers, memory effect) and each output is an `SO_ASM_OUT` right after it.
+The builder picks registers from a caller-saved pool; `ssa_asm_assign`
+chooses again once the function is simplified, so an input stays in the
+register it is already in (a parameter's) and a returned output takes the
+result register. A cloned `SO_ASM` (unswitching, self-inlining) copies its
+list and its record. The tree emitter pushes the inputs, places the block
+with the values in abstract registers and stores the outputs to their
+frame words. `core/sync/atomic`, `core/arch` and the RISC-V mmio fences are
+`#asm` in the library; no code generator knows them by name.
 
 RISC-V32 always uses the tree emitter. Each model register is a pair of
 32-bit registers (low words where RV64 keeps the value, high words in s2-s9),
@@ -132,9 +146,13 @@ zero, so their DWARF needs no relocations; macOS builds keep the object beside
 the output (`<output>.dynnative.o`), where the executable's debug map finds it.
 Windows objects carry DWARF in COFF sections (GDB and LLDB read it; Visual
 Studio and WinDbg need CodeView, which is not written), plus `.pdata`/`.xdata`
-unwind tables describing the fixed prologue. Global initializers run from
-`main` on every target; only ELF also lists them in `.init_array`. Mutable
-globals are zero-fill storage.
+unwind tables describing the fixed prologue. In every object format, a
+mutable global whose initializer is constant (literals, constant aggregates,
+addresses of functions and globals, string literals) starts in the data
+section (ELF and COFF `.data`, Mach-O `__DATA,__data`) with its bytes and
+relocations, as a C compiler places it, so a loader or the CPU sees the
+value before any code runs. Other initializers run from `main` on every
+target (only ELF also lists them in `.init_array`) into zero-fill storage.
 
 ## Calling conventions
 

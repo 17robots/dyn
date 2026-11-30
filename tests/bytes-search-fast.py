@@ -7,7 +7,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn')).resolve())
-SOURCE = r'''use bytes "core/bytes"
+SOURCE = r'''use sys "std/os/linux/sys"
+use bytes "core/bytes"
 fn expect(ok: bool) { if !ok { #panic("byte search differential") } }
 fn scalar(h: []const u8, n: []const u8) usize {
   if n.len==0 { return 0 }
@@ -74,9 +75,9 @@ fn main() {
   needle_storage[38]='b'
   for size in 1..129 { for nsize in 0..41 { verify(backing[..size],needle_storage[..nsize]) } }
   // Linux maps three pages, leaving both surrounding pages inaccessible.
-  mapped:=#syscall(9,0,12288,0,34,-1,0)
+  mapped:=sys.syscall6(9, 0, 12288, 0, 34, -1, 0)
   expect(mapped>0)
-  expect(#syscall(10,mapped+4096,4096,3)==0)
+  expect(sys.syscall3(10, mapped+4096, 4096, 3)==0)
   page:=#slice(#cast(*u8,mapped+4096), 4096)
   for i in 0..4096 { page[i]=0 }
   for size in 0..129 {
@@ -99,7 +100,7 @@ fn main() {
       right[size-1]=0
     }
   }
-  expect(#syscall(11,mapped,12288)==0)
+  expect(sys.syscall2(11, mapped, 12288)==0)
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-bytes-search-') as directory:

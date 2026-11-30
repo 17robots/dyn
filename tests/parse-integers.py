@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""parse.u64_decimal and parse.i64_decimal: limits, overflow, syntax offsets."""
+"""parse.value<u64> and parse.value<i64>: limits, overflow, syntax offsets."""
 import os
 from pathlib import Path
 import subprocess

@@ -73,7 +73,7 @@ fn main() i32 {
   hold a value: `enum Shape { Dot, Circle(f64) }`. Write `Shape.Circle(1.5)`,
   or `.Circle(1.5)` where the enum type is already known. Conversions that
   can lose information need `#cast(T, value)`.
-- `str` is `[]const u8`: bytes and a length. `[N]T` is an array, `[]T` a
+- Text is `[]const u8`: bytes and a length. `[N]T` is an array, `[]T` a
   slice (`xs.len`), `*T` a pointer (`p.*` reads it; fields auto-deref).
   Raw strings use backticks.
 - `for` is the only loop: `for cond`, `for {}`, `for i in 0..n`,
@@ -109,7 +109,7 @@ fn main() i32 {
    payloads, such as `parse.ParseErr`, have no text form: `case` on them.
 
 Iterators return their value and set `ended` on their state at the end:
-`entry := try fs.directory_next(&directory)`, then
+`entry := try fs.next_entry(&directory)`, then
 `if directory.ended { break }`. Cleanup cannot fail (`fs.close(&file)`,
 `mem.arena_release(arena)`).
 
@@ -148,7 +148,7 @@ heap module is an error that names the new one.
 | `heap/strings` | `format`, `split`, `join`, `trim`, `clone`, `parse` |
 | `core/bytes` | `equal`, `find`, `contains`, `starts_with`, `ends_with`, `count_occurrences` |
 | `heap/path` | `join`, `basename`, `extension` |
-| `heap/container/array`, `map`, `ring` | `Array<T>` and `Map<K, V>` with `init(&value, arena)`; `ring.init(storage)` |
+| `heap/container/array`, `map`, `ring` | `Array<T>` and `Map<K, V>` with `init(&value, arena)`; `ring.init(&ring, storage)` |
 | `std/thread`, `std/sync` | `scope`/`scope_spawn`/`scope_join`, `channel<T>`, mutexes |
 
 ## Not X, write Y
@@ -173,4 +173,5 @@ From Go, Rust, Zig and C:
 | `malloc`, `Box::new`, `allocator.create` | `mem.push<T>(arena)` |
 | `Vec<T>`, `ArrayList(T)`, `append` | `items: array.Array<T>`, `array.init(&items, arena)`, `array.push` (`heap/container/array`) |
 | `fmt.Printf("%d", n)`, `println!("{}", n)` | `io.println("{}", n)` |
+| `printf("%#lx", n)`, `println!("{:#x}", n)` | `io.println("0x{x}", n)` |
 | `import "fmt"`, `@import("std")` | `use "heap/fmt"` |

@@ -106,14 +106,14 @@ fn http_parse_head(input: []const u8, response: bool) Parsed {
       if has_transfer && has_length { return parsed_failure(cursor) }
       framing := Framing.None
       if chunked {
-        framing = Framing.Chunked
+        framing = .Chunked
       } else if has_length {
-        framing = Framing.Length
+        framing = .Length
       } else if response {
-        framing = Framing.Close
+        framing = .Close
       }
       if response && (code < 200 || code == 204 || code == 304) {
-        framing = Framing.None
+        framing = .None
       }
       return Parsed{ head: HttpHead{ code: code, header_length: cursor + 2, content_length: content_length, keep_alive: keep_alive && !close_requested, chunked: chunked, framing: framing } }
     }
@@ -178,7 +178,7 @@ fn http_parse_head(input: []const u8, response: bool) Parsed {
 
 fn parse_head(input: []const u8, response: bool) HttpHead!parse.ParseErr {
   parsed := http_parse_head(input, response)
-  if parsed.failed { fail parse.ParseErr.Invalid(parsed.offset) }
+  if parsed.failed { fail .Invalid(parsed.offset) }
   return parsed.head
 }
 // Parses a complete response or request head. A malformed head fails with
@@ -235,7 +235,7 @@ fn field_in(head: []const u8, name: []const u8) HttpHeader {
 
 fn hex(value: u8) i16 {
   if value >= '0' && value <= '9' { return (value - '0') }
-  lower := bytes.ascii_to_lower(value)
+  lower := bytes.ascii_lower(value)
   if lower >= 'a' && lower <= 'f' { return (lower - 'a' + 10) }
   return -1
 }
@@ -248,14 +248,14 @@ fn chunk_progress(state: *ChunkProgress, input: []const u8) ScanResult {
   for {
     if state.phase == 1 {
       if state.size > input.len - state.cursor {
-        return ScanResult{ offset: input.len, scan: Scan.More }
+        return ScanResult{ offset: input.len, scan: .More }
       }
       end := state.cursor + state.size
-      if input.len - end < 2 { return ScanResult{ offset: input.len, scan: Scan.More } }
-      if input[end] != '\r' { return ScanResult{ offset: end, scan: Scan.Invalid } }
-      if input[end + 1] != '\n' { return ScanResult{ offset: end + 1, scan: Scan.Invalid } }
+      if input.len - end < 2 { return ScanResult{ offset: input.len, scan: .More } }
+      if input[end] != '\r' { return ScanResult{ offset: end, scan: .Invalid } }
+      if input[end + 1] != '\n' { return ScanResult{ offset: end + 1, scan: .Invalid } }
       if state.size > #max(usize) - state.count {
-        return ScanResult{ offset: state.line_scan, scan: Scan.Capacity }
+        return ScanResult{ offset: state.line_scan, scan: .Capacity }
       }
       state.count += state.size
       state.cursor = end + 2
@@ -271,25 +271,23 @@ fn chunk_progress(state: *ChunkProgress, input: []const u8) ScanResult {
         if !state.extension && byte != ';' {
           value := hex(byte)
           if value < 0 || state.size > (#max(usize) - #cast(usize, value)) / 16 {
-            return ScanResult{ offset: state.line_scan, scan: Scan.Invalid }
+            return ScanResult{ offset: state.line_scan, scan: .Invalid }
           }
           state.size = state.size * 16 + #cast(usize, value)
           state.digits = true
         } else {
           if !state.digits || byte < 32 || byte == 127 {
-            return ScanResult{ offset: state.line_scan, scan: Scan.Invalid }
+            return ScanResult{ offset: state.line_scan, scan: .Invalid }
           }
           state.extension = true
         }
         state.line_scan += 1
       }
-      if state.line_scan == input.len { return ScanResult{ offset: input.len, scan: Scan.More } }
-      if !state.digits { return ScanResult{ offset: state.line_scan, scan: Scan.Invalid } }
-      if state.line_scan + 1 >= input.len {
-        return ScanResult{ offset: input.len, scan: Scan.More }
-      }
+      if state.line_scan == input.len { return ScanResult{ offset: input.len, scan: .More } }
+      if !state.digits { return ScanResult{ offset: state.line_scan, scan: .Invalid } }
+      if state.line_scan + 1 >= input.len { return ScanResult{ offset: input.len, scan: .More } }
       if input[state.line_scan + 1] != '\n' {
-        return ScanResult{ offset: state.line_scan + 1, scan: Scan.Invalid }
+        return ScanResult{ offset: state.line_scan + 1, scan: .Invalid }
       }
       state.cursor = state.line_scan + 2
       state.line_scan = state.cursor
@@ -301,9 +299,7 @@ fn chunk_progress(state: *ChunkProgress, input: []const u8) ScanResult {
       for state.line_scan + 1 < input.len && !(input[state.line_scan] == '\r' && input[state.line_scan + 1] == '\n') {
         state.line_scan += 1
       }
-      if state.line_scan + 1 >= input.len {
-        return ScanResult{ offset: input.len, scan: Scan.More }
-      }
+      if state.line_scan + 1 >= input.len { return ScanResult{ offset: input.len, scan: .More } }
       end := state.line_scan
       if end == state.cursor { return ScanResult{ count: state.count, consumed: end + 2 } }
       colon := state.cursor
@@ -311,22 +307,22 @@ fn chunk_progress(state: *ChunkProgress, input: []const u8) ScanResult {
         colon += 1
       }
       if colon == state.cursor || colon == end || input[colon] != ':' {
-        return ScanResult{ offset: colon, scan: Scan.Invalid }
+        return ScanResult{ offset: colon, scan: .Invalid }
       }
       for value_at in colon + 1..end {
         byte := input[value_at]
         if (byte < 32 && byte != '\t') || byte == 127 {
-          return ScanResult{ offset: value_at, scan: Scan.Invalid }
+          return ScanResult{ offset: value_at, scan: .Invalid }
         }
       }
       if bytes.equal_ascii_fold(input[state.cursor..colon], "Content-Length") || bytes.equal_ascii_fold(input[state.cursor..colon], "Transfer-Encoding") {
-        return ScanResult{ offset: state.cursor, scan: Scan.Invalid }
+        return ScanResult{ offset: state.cursor, scan: .Invalid }
       }
       state.cursor = end + 2
       state.line_scan = state.cursor
     }
   }
-  return ScanResult{ scan: Scan.Invalid }
+  return ScanResult{ scan: .Invalid }
 }
 
 // Retain the last three bytes so a header terminator may cross reads.
@@ -350,22 +346,22 @@ fn scan_chunked(input: []const u8, destination: []u8, write: bool) ScanResult {
     for cursor < input.len && input[cursor] != '\r' && input[cursor] != ';' {
       value := hex(input[cursor])
       if value < 0 || size > (#max(usize) - #cast(usize, value)) / 16 {
-        return ScanResult{ offset: cursor, scan: Scan.Invalid }
+        return ScanResult{ offset: cursor, scan: .Invalid }
       }
       size = size * 16 + #cast(usize, value)
       cursor += 1
       digits += 1
     }
-    if cursor == input.len { return ScanResult{ offset: input.len, scan: Scan.More } }
-    if digits == 0 { return ScanResult{ offset: cursor, scan: Scan.Invalid } }
+    if cursor == input.len { return ScanResult{ offset: input.len, scan: .More } }
+    if digits == 0 { return ScanResult{ offset: cursor, scan: .Invalid } }
     for cursor < input.len && input[cursor] != '\r' {
       if input[cursor] < 32 || input[cursor] == 127 {
-        return ScanResult{ offset: cursor, scan: Scan.Invalid }
+        return ScanResult{ offset: cursor, scan: .Invalid }
       }
       cursor += 1
     }
-    if cursor + 1 >= input.len { return ScanResult{ offset: input.len, scan: Scan.More } }
-    if input[cursor + 1] != '\n' { return ScanResult{ offset: cursor + 1, scan: Scan.Invalid } }
+    if cursor + 1 >= input.len { return ScanResult{ offset: input.len, scan: .More } }
+    if input[cursor + 1] != '\n' { return ScanResult{ offset: cursor + 1, scan: .Invalid } }
     cursor += 2
     if size == 0 {
       for {
@@ -373,45 +369,43 @@ fn scan_chunked(input: []const u8, destination: []u8, write: bool) ScanResult {
         for end + 1 < input.len && !(input[end] == '\r' && input[end + 1] == '\n') {
           end += 1
         }
-        if end + 1 >= input.len { return ScanResult{ offset: input.len, scan: Scan.More } }
+        if end + 1 >= input.len { return ScanResult{ offset: input.len, scan: .More } }
         if end == cursor { return ScanResult{ count: output, consumed: end + 2 } }
         colon := cursor
         for colon < end && token_byte(input[colon]) {
           colon += 1
         }
         if colon == cursor || colon == end || input[colon] != ':' {
-          return ScanResult{ offset: colon, scan: Scan.Invalid }
+          return ScanResult{ offset: colon, scan: .Invalid }
         }
         for value_at in colon + 1..end {
           byte := input[value_at]
           if (byte < 32 && byte != '\t') || byte == 127 {
-            return ScanResult{ offset: value_at, scan: Scan.Invalid }
+            return ScanResult{ offset: value_at, scan: .Invalid }
           }
         }
         if bytes.equal_ascii_fold(input[cursor..colon], "Content-Length") || bytes.equal_ascii_fold(input[cursor..colon], "Transfer-Encoding") {
-          return ScanResult{ offset: cursor, scan: Scan.Invalid }
+          return ScanResult{ offset: cursor, scan: .Invalid }
         }
         cursor = end + 2
       }
     }
-    if size > input.len - cursor { return ScanResult{ offset: input.len, scan: Scan.More } }
-    if size > #max(usize) - output { return ScanResult{ offset: cursor, scan: Scan.Capacity } }
+    if size > input.len - cursor { return ScanResult{ offset: input.len, scan: .More } }
+    if size > #max(usize) - output { return ScanResult{ offset: cursor, scan: .Capacity } }
     if write {
-      if size > destination.len - output {
-        return ScanResult{ offset: cursor, scan: Scan.Capacity }
-      }
+      if size > destination.len - output { return ScanResult{ offset: cursor, scan: .Capacity } }
       for i in 0..size {
         destination[output + i] = input[cursor + i]
       }
     }
     cursor += size
     output += size
-    if cursor + 1 >= input.len { return ScanResult{ offset: input.len, scan: Scan.More } }
-    if input[cursor] != '\r' { return ScanResult{ offset: cursor, scan: Scan.Invalid } }
-    if input[cursor + 1] != '\n' { return ScanResult{ offset: cursor + 1, scan: Scan.Invalid } }
+    if cursor + 1 >= input.len { return ScanResult{ offset: input.len, scan: .More } }
+    if input[cursor] != '\r' { return ScanResult{ offset: cursor, scan: .Invalid } }
+    if input[cursor + 1] != '\n' { return ScanResult{ offset: cursor + 1, scan: .Invalid } }
     cursor += 2
   }
-  return ScanResult{ scan: Scan.Invalid }
+  return ScanResult{ scan: .Invalid }
 }
 // Incremental chunked body decoding (RFC 9112 7.1) for bodies read in pieces,
 // such as uploads larger than any buffer. Framing is checked byte by byte as
@@ -432,25 +426,25 @@ pub struct ChunkReader {
 enum ChunkPhase { Size, Extension, SizeEnd, Data, DataCr, DataLf, TrailerStart, TrailerName, TrailerValue, TrailerLf, EndLf, Done, Failed }
 
 // consumed bytes of input were used; data, when not empty, is the next piece
-// of the body (it lies inside input[..consumed]). done once the final chunk
+// of the body (it lies inside input[..consumed]). ended once the final chunk
 // and trailers have been read: input[consumed..] then belongs to the next
 // message. Malformed framing fails with Invalid at its offset in input; a
 // reader that already failed fails again at 0.
-pub struct ChunkStep { consumed: usize, data: []const u8, done: bool }
+pub struct ChunkStep { consumed: usize, data: []const u8, ended: bool }
 
 pub fn chunk_reader() ChunkReader {
-  return ChunkReader{ phase: ChunkPhase.Size }
+  return ChunkReader{ phase: .Size }
 }
 
 // Reads framing from input until it reaches data, the end of the body or the
 // end of input. Call again with input[consumed..] until consumed is zero or
-// done is set.
+// ended is set.
 pub fn chunk_step(reader: *ChunkReader, input: []const u8) ChunkStep!parse.ParseErr {
   at: usize = 0
   for at < input.len {
     byte := input[at]
     case reader.phase {
-      ChunkPhase.Size => {
+      .Size => {
         value := hex(byte)
         if value >= 0 {
           if reader.size > (#max(usize) - #cast(usize, value)) / 16 {
@@ -461,29 +455,29 @@ pub fn chunk_step(reader: *ChunkReader, input: []const u8) ChunkStep!parse.Parse
         } else if reader.name_length == 0 {
           fail chunk_failed(reader, at)
         } else if byte == ';' {
-          reader.phase = ChunkPhase.Extension
+          reader.phase = .Extension
         } else if byte == '\r' {
-          reader.phase = ChunkPhase.SizeEnd
+          reader.phase = .SizeEnd
         } else {
           fail chunk_failed(reader, at)
         }
       }
-      ChunkPhase.Extension => {
+      .Extension => {
         if byte == '\r' {
-          reader.phase = ChunkPhase.SizeEnd
+          reader.phase = .SizeEnd
         } else if byte < 32 || byte == 127 { fail chunk_failed(reader, at) }
       }
-      ChunkPhase.SizeEnd => {
+      .SizeEnd => {
         if byte != '\n' { fail chunk_failed(reader, at) }
         reader.name_length = 0
         if reader.size == 0 {
-          reader.phase = ChunkPhase.TrailerStart
+          reader.phase = .TrailerStart
         } else {
           if reader.size > #max(usize) - reader.total { fail chunk_failed(reader, at) }
-          reader.phase = ChunkPhase.Data
+          reader.phase = .Data
         }
       }
-      ChunkPhase.Data => {
+      .Data => {
         count := input.len - at
         if count > reader.size {
           count = reader.size
@@ -491,78 +485,78 @@ pub fn chunk_step(reader: *ChunkReader, input: []const u8) ChunkStep!parse.Parse
         reader.size -= count
         reader.total += count
         if reader.size == 0 {
-          reader.phase = ChunkPhase.DataCr
+          reader.phase = .DataCr
         }
         return ChunkStep{ consumed: at + count, data: input[at..at + count] }
       }
-      ChunkPhase.DataCr => {
+      .DataCr => {
         if byte != '\r' { fail chunk_failed(reader, at) }
-        reader.phase = ChunkPhase.DataLf
+        reader.phase = .DataLf
       }
-      ChunkPhase.DataLf => {
+      .DataLf => {
         if byte != '\n' { fail chunk_failed(reader, at) }
-        reader.phase = ChunkPhase.Size
+        reader.phase = .Size
       }
-      ChunkPhase.TrailerStart => {
+      .TrailerStart => {
         if byte == '\r' {
-          reader.phase = ChunkPhase.EndLf
+          reader.phase = .EndLf
         } else if token_byte(byte) {
           reader.name_length = 0
           reader.maybe_length = true
           reader.maybe_encoding = true
           trailer_name_byte(reader, byte)
-          reader.phase = ChunkPhase.TrailerName
+          reader.phase = .TrailerName
         } else {
           fail chunk_failed(reader, at)
         }
       }
-      ChunkPhase.TrailerName => {
+      .TrailerName => {
         if byte == ':' {
           if (reader.maybe_length && reader.name_length == 14) || (reader.maybe_encoding && reader.name_length == 17) {
             fail chunk_failed(reader, at)
           }
-          reader.phase = ChunkPhase.TrailerValue
+          reader.phase = .TrailerValue
         } else if token_byte(byte) {
           trailer_name_byte(reader, byte)
         } else {
           fail chunk_failed(reader, at)
         }
       }
-      ChunkPhase.TrailerValue => {
+      .TrailerValue => {
         if byte == '\r' {
-          reader.phase = ChunkPhase.TrailerLf
+          reader.phase = .TrailerLf
         } else if (byte < 32 && byte != '\t') || byte == 127 { fail chunk_failed(reader, at) }
       }
-      ChunkPhase.TrailerLf => {
+      .TrailerLf => {
         if byte != '\n' { fail chunk_failed(reader, at) }
-        reader.phase = ChunkPhase.TrailerStart
+        reader.phase = .TrailerStart
       }
-      ChunkPhase.EndLf => {
+      .EndLf => {
         if byte != '\n' { fail chunk_failed(reader, at) }
-        reader.phase = ChunkPhase.Done
-        return ChunkStep{ consumed: at + 1, done: true }
+        reader.phase = .Done
+        return ChunkStep{ consumed: at + 1, ended: true }
       }
-      ChunkPhase.Done => {
-        return ChunkStep{ consumed: at, done: true }
+      .Done => {
+        return ChunkStep{ consumed: at, ended: true }
       }
-      ChunkPhase.Failed => { fail parse.ParseErr.Invalid(0) }
+      .Failed => { fail .Invalid(0) }
     }
     at += 1
   }
-  if reader.phase == ChunkPhase.Data && reader.size == 0 {
-    reader.phase = ChunkPhase.DataCr
+  if reader.phase == .Data && reader.size == 0 {
+    reader.phase = .DataCr
   }
-  return ChunkStep{ consumed: at, done: reader.phase == ChunkPhase.Done }
+  return ChunkStep{ consumed: at, ended: reader.phase == .Done }
 }
 
 // Malformed chunk framing at at; the reader stays failed.
 fn chunk_failed(reader: *ChunkReader, at: usize) parse.ParseErr {
-  reader.phase = ChunkPhase.Failed
-  return parse.ParseErr.Invalid(at)
+  reader.phase = .Failed
+  return .Invalid(at)
 }
 
 fn trailer_name_byte(reader: *ChunkReader, byte: u8) {
-  lower := bytes.ascii_to_lower(byte)
+  lower := bytes.ascii_lower(byte)
   length := "content-length"
   encoding := "transfer-encoding"
   if reader.name_length >= length.len || length[reader.name_length] != lower {
@@ -586,7 +580,7 @@ fn validate_borrow(arena: *mem.Arena, input: []const u8) {
 pub fn decode_chunked(arena: *mem.Arena, input: []const u8) Chunked!parse.ParseErr {
   validate_borrow(arena, input)
   scanned := scan_chunked(input, arena.data[..0], false)
-  if scanned.scan != Scan.Done { fail parse.ParseErr.Invalid(scanned.offset) }
+  if scanned.scan != .Done { fail .Invalid(scanned.offset) }
   destination := mem.push_bytes(arena, scanned.count)
   _ = scan_chunked(input[..scanned.consumed], destination, true)
   return Chunked{ value: destination, consumed: scanned.consumed }
@@ -599,24 +593,22 @@ pub struct Chunked { value: []u8, consumed: usize }
 pub fn parse_url(input: []const u8) Url!parse.ParseErr {
   value := try urls.parse(input)
   secure := bytes.equal_ascii_fold(value.scheme, "https")
-  if !secure && !bytes.equal_ascii_fold(value.scheme, "http") { fail parse.ParseErr.Invalid(0) }
+  if !secure && !bytes.equal_ascii_fold(value.scheme, "http") { fail .Invalid(0) }
   authority_at := value.scheme.len + 3
   authority := value.authority
   if authority.len == 0 || bytes.find_byte(authority, '@') < authority.len {
-    fail parse.ParseErr.Invalid(authority_at + bytes.find_byte(authority, '@'))
+    fail .Invalid(authority_at + bytes.find_byte(authority, '@'))
   }
   host_end := authority.len
   port_start := authority.len
   host_start: usize = 0
   if authority[0] == '[' {
     bracket := bytes.find_byte(authority, ']')
-    if bracket <= 1 || bracket == authority.len {
-      fail parse.ParseErr.Invalid(authority_at + bracket)
-    }
+    if bracket <= 1 || bracket == authority.len { fail .Invalid(authority_at + bracket) }
     host_start = 1
     host_end = bracket
     if host_end + 1 < authority.len {
-      if authority[host_end + 1] != ':' { fail parse.ParseErr.Invalid(authority_at + host_end + 1) }
+      if authority[host_end + 1] != ':' { fail .Invalid(authority_at + host_end + 1) }
       port_start = host_end + 2
     }
   } else {
@@ -626,21 +618,17 @@ pub fn parse_url(input: []const u8) Url!parse.ParseErr {
       port_start = host_end + 1
     }
   }
-  if host_end == host_start { fail parse.ParseErr.Invalid(authority_at + host_start) }
+  if host_end == host_start { fail .Invalid(authority_at + host_start) }
   port: u16 = 80
   if secure {
     port = 443
   }
   if port_start < authority.len {
     number := parse_decimal(authority, port_start, authority.len)
-    if !number.ok { fail parse.ParseErr.Invalid(authority_at + number.offset) }
-    if number.value == 0 || number.value > 65535 {
-      fail parse.ParseErr.Invalid(authority_at + port_start)
-    }
+    if !number.ok { fail .Invalid(authority_at + number.offset) }
+    if number.value == 0 || number.value > 65535 { fail .Invalid(authority_at + port_start) }
     port = #cast(u16, number.value)
-  } else if authority[authority.len - 1] == ':' {
-    fail parse.ParseErr.Invalid(authority_at + authority.len)
-  }
+  } else if authority[authority.len - 1] == ':' { fail .Invalid(authority_at + authority.len) }
   target: []const u8 = "/"
   // Borrow the original suffix to retain query bytes; fragments are never sent.
   path_at := value.scheme.len + 3 + authority.len

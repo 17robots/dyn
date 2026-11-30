@@ -1,5 +1,6 @@
 use mem "heap/mem"
 use image "core/image"
+use "core/slice"
 
 pub type Color = image.Rgba
 pub struct Rect { x: i32, y: i32, width: i32, height: i32 }
@@ -24,7 +25,7 @@ pub struct Style {
   disabled: Color,
   padding: i32,
 }
-pub const default_style: Style = Style{
+pub const DefaultStyle: Style = Style{
   background: Color{ r: 48, g: 52, b: 60, a: 255 },
   hover: Color{ r: 64, g: 76, b: 92, a: 255 },
   held: Color{ r: 38, g: 105, b: 165, a: 255 },
@@ -171,7 +172,7 @@ pub fn pop_clip(context: *Context, previous: Rect) {
 fn emit(context: *Context, kind: Kind, bounds: Rect, tint: Color, text: []const u8) *Command {
   frame(context)
   visible := intersect(bounds, context.clip)
-  if visible.width == 0 || visible.height == 0 || tint.a == 0 || (kind == Kind.Text && text.len == 0) {
+  if visible.width == 0 || visible.height == 0 || tint.a == 0 || (kind == .Text && text.len == 0) {
     return nil
   }
   command := mem.push<Command>(context.arena)
@@ -179,9 +180,9 @@ fn emit(context: *Context, kind: Kind, bounds: Rect, tint: Color, text: []const 
   command.bounds = bounds
   command.clip = context.clip
   command.color = tint
-  if kind == Kind.Text {
+  if kind == .Text {
     copied := mem.push_array<u8>(context.arena, text.len)
-    _ = mem.copy(copied, text)
+    _ = slice.copy(copied, text)
     command.text = copied
   }
   if context.last == nil { context.first = command } else { context.last.next = command }
@@ -189,13 +190,13 @@ fn emit(context: *Context, kind: Kind, bounds: Rect, tint: Color, text: []const 
   return command
 }
 pub fn rectangle(context: *Context, bounds: Rect, tint: Color) {
-  _ = emit(context, Kind.Rectangle, bounds, tint, "")
+  _ = emit(context, .Rectangle, bounds, tint, "")
 }
 
 // A rectangle with corners rounded by radius pixels, clamped to half the
 // shorter side.
 pub fn rounded_rectangle(context: *Context, bounds: Rect, radius: i32, tint: Color) {
-  command := emit(context, Kind.Rectangle, bounds, tint, "")
+  command := emit(context, .Rectangle, bounds, tint, "")
   if command != nil {
     shortest := bounds.width
     if bounds.height < shortest {
@@ -212,7 +213,7 @@ pub fn rounded_rectangle(context: *Context, bounds: Rect, radius: i32, tint: Col
   }
 }
 pub fn label(context: *Context, bounds: Rect, text: []const u8, tint: Color) {
-  _ = emit(context, Kind.Text, bounds, tint, text)
+  _ = emit(context, .Text, bounds, tint, text)
 }
 fn interact(context: *Context, id: u64, bounds: Rect, enabled: bool) Response {
   frame(context)
@@ -364,7 +365,7 @@ pub fn slider(context: *Context, id: u64, bounds: Rect, value: *i32, low, high: 
 // Bounds provide a text-region clip and may differ from the glyph's ink bounds.
 pub fn glyph(context: *Context, bounds: Rect, codepoint: u32, x, y: i64, tint: Color) {
   previous := context.last
-  _ = emit(context, Kind.Glyph, bounds, tint, "")
+  _ = emit(context, .Glyph, bounds, tint, "")
   if context.last != previous {
     context.last.codepoint = codepoint
     context.last.glyph_x = x

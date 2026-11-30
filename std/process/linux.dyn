@@ -5,14 +5,14 @@ use fs "std/fs"
 use "std/os/linux/sys"
 fn pipe_open_native(options: PipeOptions) Pipe!io.IoErr {
   descriptors: [2]i32
-  result := #syscall(sys.Pipe2, &descriptors[0], 524288)
+  result := sys.syscall2(sys.Pipe2, &descriptors[0], 524288)
   if result < 0 { fail io.linux_err(result) }
   chosen: [2]bool = [options.nonblocking_input, options.nonblocking_output]
   for index in 0..2 {
     if chosen[index] {
-      flags := #syscall(sys.Fcntl, descriptors[index], 3, 0)
+      flags := sys.syscall3(sys.Fcntl, descriptors[index], 3, 0)
       if flags >= 0 {
-        flags = #syscall(sys.Fcntl, descriptors[index], 4, flags | 2048)
+        flags = sys.syscall3(sys.Fcntl, descriptors[index], 4, flags | 2048)
       }
       if flags < 0 {
         close_native(descriptors[0])
@@ -30,22 +30,22 @@ fn pipe_open_native(options: PipeOptions) Pipe!io.IoErr {
 fn pipe_write_native(handle: isize, source: []const u8) usize!io.IoErr {
   mask: u64 = 4096
   previous: u64 = 0
-  blocked := #syscall(sys.RtSigprocmask, 0, &mask, &previous, 8)
+  blocked := sys.syscall4(sys.RtSigprocmask, 0, &mask, &previous, 8)
   if blocked < 0 { fail io.linux_err(blocked) }
-  value := #syscall(sys.Write, handle, &source[0], source.len)
+  value := sys.syscall3(sys.Write, handle, &source[0], source.len)
   for value == -4 {
-    value = #syscall(sys.Write, handle, &source[0], source.len)
+    value = sys.syscall3(sys.Write, handle, &source[0], source.len)
   }
   if (previous & mask) == 0 {
     if value == -32 {
-      taken := #syscall(sys.Signalfd4, -1, &mask, 8, 526336)
+      taken := sys.syscall4(sys.Signalfd4, -1, &mask, 8, 526336)
       if taken >= 0 {
         information: [128]u8
-        _ = #syscall(sys.Read, taken, &information[0], information.len)
-        _ = #syscall(sys.Close, taken)
+        _ = sys.syscall3(sys.Read, taken, &information[0], information.len)
+        _ = sys.syscall1(sys.Close, taken)
       }
     }
-    _ = #syscall(sys.RtSigprocmask, 2, &previous, 0, 8)
+    _ = sys.syscall4(sys.RtSigprocmask, 2, &previous, 0, 8)
   }
   if value < 0 { fail io.linux_err(value) }
   return #cast(usize, value)
@@ -54,7 +54,7 @@ fn pipe_write_native(handle: isize, source: []const u8) usize!io.IoErr {
 // NUL in memory. statx, not open: opening a FIFO would block.
 fn executable_native(path: []const u8) bool {
   information: [256]u8
-  if #syscall(sys.Statx, -100, &path[0], 0, 2, &information[0]) < 0 { return false }
+  if sys.syscall5(sys.Statx, -100, &path[0], 0, 2, &information[0]) < 0 { return false }
   mode := #cast(u16, information[28]) | (#cast(u16, information[29]) << 8)
   return (mode & 0o170000) == 0o100000 && (mode & 0o111) != 0
 }

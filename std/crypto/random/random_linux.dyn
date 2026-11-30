@@ -4,7 +4,7 @@ use "std/os/linux/sys"
 fn native_fill(destination: []u8) ! {
   total: usize = 0
   for total < destination.len {
-    got := #syscall(sys.Getrandom, &destination[total], destination.len - total, 0)
+    got := sys.syscall3(sys.Getrandom, &destination[total], destination.len - total, 0)
     if got == -4 { } else if got <= 0 {
       fail
     } else { total += #cast(usize, got) }

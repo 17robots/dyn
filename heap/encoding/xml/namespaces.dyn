@@ -14,7 +14,7 @@ pub fn namespaces(bindings: []NamespaceBinding, frames: []NamespaceFrame, storag
 }
 // Namespace failures carry no offset: a malformed or unbound name fails with
 // InvalidInput, full caller storage with Capacity.
-fn qualified(name: []const u8) ExpandedName!stream.IoErr {
+fn qualified(name: []const u8) ExpandedName!io.IoErr {
   colon := name.len
   i: usize = 0
   if name.len == 0 || name_end(name, 0) != name.len { fail .InvalidInput }
@@ -33,7 +33,7 @@ fn qualified(name: []const u8) ExpandedName!stream.IoErr {
 }
 // The expanded name of an element or attribute name in the current scope.
 // Malformed or unbound names fail with InvalidInput.
-pub fn namespace_resolve(state: *const Namespaces, name: []const u8, attribute: bool) ExpandedName!stream.IoErr {
+pub fn namespace_resolve(state: *const Namespaces, name: []const u8, attribute: bool) ExpandedName!io.IoErr {
   result := try qualified(name)
   if bytes.equal(result.prefix, "xmlns") || (attribute && bytes.equal(name, "xmlns")) {
     result.uri = XmlnsNamespace
@@ -125,8 +125,8 @@ fn namespace_uri(state: *Namespaces, source: []const u8) []const u8 {
   }
   return state.storage[start..state.used]
 }
-fn namespace_enter_impl(state: *Namespaces, event: Event) ExpandedName!stream.IoErr {
-  if event.kind != Kind.Start || !valid_attributes(event) { fail .InvalidInput }
+fn namespace_enter_impl(state: *Namespaces, event: Event) ExpandedName!io.IoErr {
+  if event.kind != .Start || !valid_attributes(event) { fail .InvalidInput }
   if state.depth == state.frames.len || event.name.len > state.storage.len - state.used {
     fail .Capacity
   }
@@ -182,7 +182,7 @@ fn namespace_enter_impl(state: *Namespaces, event: Event) ExpandedName!stream.Io
 // attributes. Failed enter restores scope counters; unused storage may change.
 // Expanded element slices last until scope exit.
 // An event that lies in the namespace storage fails with InvalidInput.
-pub fn namespace_enter(state: *Namespaces, event: Event) ExpandedName!stream.IoErr {
+pub fn namespace_enter(state: *Namespaces, event: Event) ExpandedName!io.IoErr {
   if bytes.overlaps(state.storage, event.name) || bytes.overlaps(state.storage, event.attributes) { fail .InvalidInput }
   count := state.count
   used := state.used
@@ -197,7 +197,7 @@ pub fn namespace_enter(state: *Namespaces, event: Event) ExpandedName!stream.IoE
 }
 // Leaves element name; an end tag that does not match the open element fails
 // with InvalidInput.
-pub fn namespace_leave(state: *Namespaces, name: []const u8) !stream.IoErr {
+pub fn namespace_leave(state: *Namespaces, name: []const u8) !io.IoErr {
   if state.depth == 0 || !bytes.equal(state.frames[state.depth - 1].name, name) { fail .InvalidInput }
   frame := state.frames[state.depth - 1]
   state.depth -= 1

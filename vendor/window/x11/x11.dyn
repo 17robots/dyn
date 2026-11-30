@@ -68,7 +68,7 @@ pub fn open(window: *Window, title: []const u8, width, height: i32) !io.IoErr {
   storage: [4096]u8
   name := try c.string_into(storage[..], title)
   display := display_open(nil)
-  if display == nil { fail io.IoErr.Library(#cast(isize, 0)) }
+  if display == nil { fail .Library(#cast(isize, 0)) }
   window.* = Window{display: display, width: width, height: height}
   context_error_display = display
   context_error_seen = false
@@ -86,14 +86,14 @@ pub fn open(window: *Window, title: []const u8, width, height: i32) !io.IoErr {
       _ = free(configs)
     }
     close(window)
-    fail io.IoErr.Library(#cast(isize, 0))
+    fail .Library(#cast(isize, 0))
   }
   chosen := configs.*
   info := visual(display, chosen)
   if info == nil {
     _ = free(configs)
     close(window)
-    fail io.IoErr.Library(#cast(isize, 0))
+    fail .Library(#cast(isize, 0))
   }
   window.colormap = create_colormap(display, root(display, info.screen), info.visual, 0)
   attrs := Attributes{colormap: window.colormap, event_mask: 1 | 2 | 4 | 8 | 64 | 32768 | 131072 | 2097152 | 4194304}
@@ -113,7 +113,7 @@ pub fn open(window: *Window, title: []const u8, width, height: i32) !io.IoErr {
   }
   if window.handle == 0 || window.context == nil || context_error_seen || current_failed {
     close(window)
-    fail io.IoErr.Library(#cast(isize, 0))
+    fail .Library(#cast(isize, 0))
   }
   atom_name: [17]u8 = ['W', 'M', '_', 'D', 'E', 'L', 'E', 'T', 'E', '_', 'W', 'I', 'N', 'D', 'O', 'W', 0]
   window.close_atom = intern_atom(display, &atom_name[0], 0)
@@ -125,20 +125,18 @@ pub fn open(window: *Window, title: []const u8, width, height: i32) !io.IoErr {
   desktop_open(window)
   if !ordered_open(window) {
     close(window)
-    fail io.IoErr.Library(#cast(isize, 0))
+    fail .Library(#cast(isize, 0))
   }
   _ = flush(display)
   _ = sync(display, 0)
   if context_error_seen {
     close(window)
-    fail io.IoErr.Library(#cast(isize, 0))
+    fail .Library(#cast(isize, 0))
   }
 }
 pub fn make_current(window: *Window) !io.IoErr {
   if window.display == nil || window.context == nil || window.handle == 0 { fail .InvalidInput }
-  if current(window.display, window.handle, window.context) == 0 {
-    fail io.IoErr.Library(#cast(isize, 0))
-  }
+  if current(window.display, window.handle, window.context) == 0 { fail .Library(#cast(isize, 0)) }
 }
 pub fn swap(window: *Window) !io.IoErr {
   if window.display == nil || window.context == nil { fail .InvalidInput }
@@ -173,17 +171,17 @@ pub fn poll(window: *Window) !io.IoErr {
       window.input.x = pointer.x
       window.input.y = pointer.y
       desktop_pointer(window, event.kind, pointer.button)
-      value := ordered.Event{ kind: ordered.Kind.PointerMove, x: pointer.x, y: pointer.y, modifiers: ordered_modifiers(pointer.state) }
+      value := ordered.Event{ kind: .PointerMove, x: pointer.x, y: pointer.y, modifiers: ordered_modifiers(pointer.state) }
       if event.kind == 4 || event.kind == 5 {
-        value.kind = ordered.Kind.PointerDown
+        value.kind = .PointerDown
         if event.kind == 5 {
-          value.kind = ordered.Kind.PointerUp
+          value.kind = .PointerUp
         }
         value.button = pointer.button
       }
       if pointer.button >= 4 && pointer.button <= 7 && event.kind != 6 {
         if event.kind == 4 {
-          value.kind = ordered.Kind.Wheel
+          value.kind = .Wheel
           if pointer.button == 4 {
             value.scroll_y = -48.0 * window.desktop.scale
           }
@@ -211,22 +209,22 @@ pub fn poll(window: *Window) !io.IoErr {
         }
       }
     } else if event.kind == 9 {
-      ordered_push(window, ordered.Event{kind: ordered.Kind.FocusGained})
+      ordered_push(window, ordered.Event{kind: .FocusGained})
     } else if event.kind == 10 {
       window.ordered_pressed = []
-      ordered_push(window, ordered.Event{kind: ordered.Kind.FocusLost})
+      ordered_push(window, ordered.Event{kind: .FocusLost})
       window.input.released = window.input.released || window.input.down
       window.input.down = false
     } else if event.kind == 22 {
       resized := #cast(*Configure, &event)
       window.width = resized.width
       window.height = resized.height
-      ordered_push(window, ordered.Event{kind: ordered.Kind.Resize, width: resized.width, height: resized.height})
+      ordered_push(window, ordered.Event{kind: .Resize, width: resized.width, height: resized.height})
     } else if event.kind == 33 {
       message := #cast(*Client, &event)
       if message.message == window.protocol_atom && message.format == 32 && #cast(usize, message.data[0]) == window.close_atom {
         window.close_requested = true
-        ordered_push(window, ordered.Event{kind: ordered.Kind.Close})
+        ordered_push(window, ordered.Event{kind: .Close})
       }
     } else {
       desktop_selection(window, &event)

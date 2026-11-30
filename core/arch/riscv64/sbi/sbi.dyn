@@ -1,0 +1,123 @@
+#target(arch: riscv64, kernel: none)
+// Calls from a supervisor-mode kernel to the SBI firmware (OpenSBI): the
+// timer, the console, hart state management and system reset. Each call is
+// one arch.ecall (a0-a5 the arguments, a6 the function, a7 the
+// extension); a failure is the firmware's error code as an SbiErr.
+// Addresses passed to the firmware are physical.
+
+use arch "core/arch/riscv64"
+
+// a0 is the error code, a1 the value.
+struct SbiReturn {
+  error: isize,
+  value: usize,
+}
+
+fn ecall(a0: usize, a1: usize, a2: usize, a3: usize, a4: usize, a5: usize, function: usize,
+  extension: usize) SbiReturn {
+  result := arch.ecall(a0, a1, a2, a3, a4, a5, function, extension)
+  return SbiReturn{ error: #cast(isize, result.a0), value: result.a1 }
+}
+
+// The SBI 2.0 error codes, -1 to -13; Unknown for any other.
+pub enum SbiErr {
+  Failed,
+  NotSupported,
+  InvalidParam,
+  Denied,
+  InvalidAddress,
+  AlreadyAvailable,
+  AlreadyStarted,
+  AlreadyStopped,
+  NoSharedMemory,
+  InvalidState,
+  BadRange,
+  Timeout,
+  Io,
+  Unknown,
+}
+
+const Base: usize = 0x10
+const Timer: usize = 0x54494d45
+const Hsm: usize = 0x48534d
+const Reset: usize = 0x53525354
+const DebugConsole: usize = 0x4442434e
+
+fn error(code: isize) SbiErr {
+  if code < -13 || code > -1 { return .Unknown }
+  errors := [SbiErr.Failed, .NotSupported, .InvalidParam, .Denied,
+    .InvalidAddress, .AlreadyAvailable, .AlreadyStarted, .AlreadyStopped,
+    .NoSharedMemory, .InvalidState, .BadRange, .Timeout, .Io]
+  return errors[#cast(usize, -1 - code)]
+}
+
+fn call(extension: usize, function: usize, a0: usize, a1: usize, a2: usize) usize!SbiErr {
+  result := ecall(a0, a1, a2, 0, 0, 0, function, extension)
+  if result.error != 0 { fail error(result.error) }
+  return result.value
+}
+
+// The SBI specification version: major << 24 | minor.
+pub fn spec_version() usize {
+  return ecall(0, 0, 0, 0, 0, 0, 0, Base).value
+}
+
+// Whether the firmware implements extension (an EID such as 0x54494d45).
+pub fn probe_extension(extension: usize) bool {
+  return ecall(extension, 0, 0, 0, 0, 0, 3, Base).value != 0
+}
+
+// Programs the next timer interrupt at time (the time CSR's clock) and
+// clears the pending one; all ones disarms it.
+pub fn set_timer(time: u64) !SbiErr {
+  _ = call(Timer, 0, #cast(usize, time), 0, 0) catch err { fail err }
+}
+
+// The legacy console (extensions 0x01 and 0x02): a byte out, and a byte in
+// or -1 when none is waiting.
+pub fn console_putchar(byte: u8) {
+  _ = ecall(#cast(usize, byte), 0, 0, 0, 0, 0, 0, 1)
+}
+
+pub fn console_getchar() isize {
+  return ecall(0, 0, 0, 0, 0, 0, 0, 2).error
+}
+
+// The debug console (DBCN): writes bytes at a physical address, returning
+// how many were written.
+pub fn debug_console_write(address: usize, length: usize) usize!SbiErr {
+  return call(DebugConsole, 0, length, address, 0) catch err { fail err }
+}
+
+pub fn debug_console_write_byte(byte: u8) !SbiErr {
+  _ = call(DebugConsole, 2, #cast(usize, byte), 0, 0) catch err { fail err }
+}
+
+// Hart state management: start hart at start (a physical address, entered
+// in S-mode with a0 = hart and a1 = opaque), stop the calling hart, and a
+// hart's state.
+pub fn hart_start(hart: usize, start: usize, opaque: usize) !SbiErr {
+  _ = call(Hsm, 0, hart, start, opaque) catch err { fail err }
+}
+
+pub fn hart_stop() !SbiErr {
+  _ = call(Hsm, 1, 0, 0, 0) catch err { fail err }
+}
+
+pub enum HartState { Started, Stopped, StartPending, StopPending, Suspended, SuspendPending, ResumePending }
+
+pub fn hart_status(hart: usize) HartState!SbiErr {
+  state := call(Hsm, 2, hart, 0, 0) catch err { fail err }
+  states := [HartState.Started, .Stopped, .StartPending, .StopPending,
+    .Suspended, .SuspendPending, .ResumePending]
+  if state >= states.len { fail .Unknown }
+  return states[state]
+}
+
+pub enum ResetType { Shutdown, ColdReboot, WarmReboot }
+pub enum ResetReason { None, SystemFailure }
+
+// Shuts down or reboots; returns only with the firmware's error.
+pub fn system_reset(kind: ResetType, reason: ResetReason) !SbiErr {
+  _ = call(Reset, 0, #cast(usize, kind), #cast(usize, reason), 0) catch err { fail err }
+}

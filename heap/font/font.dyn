@@ -12,17 +12,17 @@ pub struct Face {
   kern: []const u8,
 }
 pub struct Bitmap { pixels: []u8, width: usize, height: usize, x_offset: i32, y_offset: i32, advance: i32 }
-// An SFNT table: its bytes and where they start in the font. A missing
-// table has ok false and offset 0; one that lies outside the font has ok
-// false, and offset is where its directory entry gives those bounds.
-pub struct Table { value: []const u8, offset: usize, ok: bool }
+// An SFNT table: its bytes and where they start in the font. A missing table
+// is empty, with offset 0 (where no table can start).
+pub struct Table { value: []const u8, offset: usize }
 fn fits(bytes: []const u8, at, length: usize) bool {
   return at <= bytes.len && length <= bytes.len - at
 }
 // The table of SFNT font data tagged tag, its four ASCII bytes read
 // big-endian: 0x6e616d65 is "name". Data too short for its table directory
-// has no tables. Borrows data.
-pub fn table(data: []const u8, tag: u32) Table {
+// has no tables. A table that lies outside the font fails with Invalid at its
+// directory entry's bounds. Borrows data.
+pub fn table(data: []const u8, tag: u32) Table!parse.ParseErr {
   if data.len < 12 { return Table{} }
   count := #cast(usize, binary.load_u16_be(data[4..]))
   if count > (data.len - 12) / 16 { return Table{} }
@@ -32,40 +32,40 @@ pub fn table(data: []const u8, tag: u32) Table {
       offset := #cast(usize, binary.load_u32_be(data[at + 8..]))
       length := #cast(usize, binary.load_u32_be(data[at + 12..]))
       if fits(data, offset, length) {
-        return Table{ value: data[offset..offset + length], offset: offset, ok: true }
+        return Table{ value: data[offset..offset + length], offset: offset }
       }
-      return Table{ offset: at + 8 }
+      fail .Invalid(at + 8)
     }
   }
   return Table{}
 }
 pub fn open(data: []const u8) Face!parse.ParseErr {
-  if data.len < 12 { fail parse.ParseErr.Invalid(0) }
+  if data.len < 12 { fail .Invalid(0) }
   signature := binary.load_u32_be(data)
   if signature != 65536 {
     if signature == 0x4f54544f || signature == 0x74746366 || signature == 0x74727565 || signature == 0x74797031 {
-      fail parse.ParseErr.Unsupported(0)
+      fail .Unsupported(0)
     }
-    fail parse.ParseErr.Invalid(0)
+    fail .Invalid(0)
   }
-  if #cast(usize, binary.load_u16_be(data[4..])) > (data.len - 12) / 16 { fail parse.ParseErr.Invalid(4) }
-  head := table(data, 0x68656164)
-  maxp := table(data, 0x6d617870)
-  hhea := table(data, 0x68686561)
-  hmtx := table(data, 0x686d7478)
-  loca := table(data, 0x6c6f6361)
-  glyf := table(data, 0x676c7966)
-  cmap := table(data, 0x636d6170)
-  if !head.ok || !maxp.ok || !hhea.ok || !hmtx.ok || !loca.ok || !glyf.ok || !cmap.ok ||
-    head.value.len < 54 || maxp.value.len < 6 || hhea.value.len < 36 || cmap.value.len < 4 {
-    fail parse.ParseErr.Invalid(0)
+  if #cast(usize, binary.load_u16_be(data[4..])) > (data.len - 12) / 16 { fail .Invalid(4) }
+  head := table(data, 0x68656164) catch { fail .Invalid(0) }
+  maxp := table(data, 0x6d617870) catch { fail .Invalid(0) }
+  hhea := table(data, 0x68686561) catch { fail .Invalid(0) }
+  hmtx := table(data, 0x686d7478) catch { fail .Invalid(0) }
+  loca := table(data, 0x6c6f6361) catch { fail .Invalid(0) }
+  glyf := table(data, 0x676c7966) catch { fail .Invalid(0) }
+  cmap := table(data, 0x636d6170) catch { fail .Invalid(0) }
+  if head.offset == 0 || maxp.offset == 0 || hhea.offset == 0 || hmtx.offset == 0 || loca.offset == 0 ||
+    glyf.offset == 0 || cmap.offset == 0 || head.value.len < 54 || maxp.value.len < 6 || hhea.value.len < 36 || cmap.value.len < 4 {
+    fail .Invalid(0)
   }
   units := binary.load_u16_be(head.value[18..])
   format := #cast(i16, binary.load_u16_be(head.value[50..]))
   glyphs := binary.load_u16_be(maxp.value[4..])
   metrics := binary.load_u16_be(hhea.value[34..])
   if units < 16 || units > 16384 || glyphs == 0 || metrics == 0 || metrics > glyphs || (format != 0 && format != 1) {
-    fail parse.ParseErr.Invalid(0)
+    fail .Invalid(0)
   }
   stride: usize = 2
   if format == 1 {
@@ -73,7 +73,7 @@ pub fn open(data: []const u8) Face!parse.ParseErr {
   }
   if (#cast(usize, glyphs) + 1) > loca.value.len / stride ||
     #cast(usize, metrics) * 4 + (#cast(usize, glyphs) - #cast(usize, metrics)) * 2 > hmtx.value.len {
-    fail parse.ParseErr.Invalid(0)
+    fail .Invalid(0)
   }
   face := Face{ data: data, glyf: glyf.value, loca: loca.value, hmtx: hmtx.value,
     units_per_em: units, glyphs: glyphs, metrics: metrics, long_loca: format == 1,
@@ -81,13 +81,11 @@ pub fn open(data: []const u8) Face!parse.ParseErr {
   previous: usize = 0
   for i in 0..#cast(usize, glyphs) + 1 {
     current := location(&face, i)
-    if current < previous || current > face.glyf.len {
-      fail parse.ParseErr.Invalid(loca.offset + i * stride)
-    }
+    if current < previous || current > face.glyf.len { fail .Invalid(loca.offset + i * stride) }
     previous = current
   }
   count := #cast(usize, binary.load_u16_be(cmap.value[2..]))
-  if count > (cmap.value.len - 4) / 8 { fail parse.ParseErr.Invalid(cmap.offset + 2) }
+  if count > (cmap.value.len - 4) / 8 { fail .Invalid(cmap.offset + 2) }
   selected: []const u8
   best: u16 = 0
   for i in 0..count {
@@ -96,12 +94,10 @@ pub fn open(data: []const u8) Face!parse.ParseErr {
     encoding := binary.load_u16_be(cmap.value[at + 2..])
     if platform != 0 && !(platform == 3 && (encoding == 1 || encoding == 10)) { continue }
     offset := #cast(usize, binary.load_u32_be(cmap.value[at + 4..]))
-    if !fits(cmap.value, offset, 2) { fail parse.ParseErr.Invalid(cmap.offset + at + 4) }
+    if !fits(cmap.value, offset, 2) { fail .Invalid(cmap.offset + at + 4) }
     sub := cmap.value[offset..]
     kind := binary.load_u16_be(sub)
-    if (kind == 4 || kind == 12) && sub.len < 16 {
-      fail parse.ParseErr.Invalid(cmap.offset + offset)
-    }
+    if (kind == 4 || kind == 12) && sub.len < 16 { fail .Invalid(cmap.offset + offset) }
     length: usize = 0
     if kind == 4 && sub.len >= 16 {
       length = binary.load_u16_be(sub[2..])
@@ -110,36 +106,36 @@ pub fn open(data: []const u8) Face!parse.ParseErr {
     } else {
       continue
     }
-    if length < 16 || length > sub.len { fail parse.ParseErr.Invalid(cmap.offset + offset) }
+    if length < 16 || length > sub.len { fail .Invalid(cmap.offset + offset) }
     sub = sub[..length]
     if kind == 4 {
       segments := #cast(usize, binary.load_u16_be(sub[6..])) / 2
       if segments == 0 || (binary.load_u16_be(sub[6..]) & 1) != 0 || segments > (length - 16) / 8 {
-        fail parse.ParseErr.Invalid(0)
+        fail .Invalid(0)
       }
       prior: u16 = 0
       for j in 0..segments {
         end := binary.load_u16_be(sub[14 + j * 2..])
         start := binary.load_u16_be(sub[16 + segments * 2 + j * 2..])
-        if start > end || (j != 0 && start <= prior) { fail parse.ParseErr.Invalid(0) }
+        if start > end || (j != 0 && start <= prior) { fail .Invalid(0) }
         range_at := 16 + segments * 6 + j * 2
         range := #cast(usize, binary.load_u16_be(sub[range_at..]))
         if range != 0 && ((range & 1) != 0 || range > length - range_at || !fits(sub, range_at + range, (#cast(usize, end) - #cast(usize, start)) * 2 + 2)) {
-          fail parse.ParseErr.Invalid(0)
+          fail .Invalid(0)
         }
         prior = end
       }
-      if prior != 65535 { fail parse.ParseErr.Invalid(0) }
+      if prior != 65535 { fail .Invalid(0) }
     } else {
       groups := #cast(usize, binary.load_u32_be(sub[12..]))
-      if groups > (length - 16) / 12 { fail parse.ParseErr.Invalid(0) }
+      if groups > (length - 16) / 12 { fail .Invalid(0) }
       prior: u32 = 0
       for j in 0..groups {
         start := binary.load_u32_be(sub[16 + j * 12..])
         end := binary.load_u32_be(sub[20 + j * 12..])
         base := binary.load_u32_be(sub[24 + j * 12..])
         if start > end || end > 1114111 || (j != 0 && start <= prior) || base >= glyphs || end - start >= glyphs - base {
-          fail parse.ParseErr.Invalid(0)
+          fail .Invalid(0)
         }
         prior = end
       }
@@ -149,12 +145,11 @@ pub fn open(data: []const u8) Face!parse.ParseErr {
       best = kind
     }
   }
-  if best == 0 { fail parse.ParseErr.Unsupported(0) }
-  kern := table(data, 0x6b65726e)
-  if !kern.ok && kern.offset != 0 { fail parse.ParseErr.Invalid(kern.offset) }
-  if kern.ok {
+  if best == 0 { fail .Unsupported(0) }
+  kern := try table(data, 0x6b65726e)
+  if kern.offset != 0 {
     checked := validate_kern(kern.value, glyphs)
-    if !checked.ok { fail parse.ParseErr.Invalid(kern.offset + checked.offset) }
+    if !checked.ok { fail .Invalid(kern.offset + checked.offset) }
     if kern.value.len >= 4 && binary.load_u16_be(kern.value) == 0 {
       face.kern = kern.value
     }
@@ -229,38 +224,34 @@ fn edge(edges: []Edge, used: *usize, a, b: Point) {
 // Output belongs to arena; temporary outline storage is rewound on completion.
 pub fn raster(arena: *mem.Arena, face: *const Face, index: u16, pixels_per_em: usize) Bitmap!parse.ParseErr {
   if index >= face.glyphs || face.units_per_em == 0 || pixels_per_em == 0 || pixels_per_em > 256 {
-    fail parse.ParseErr.Invalid(0)
+    fail .Invalid(0)
   }
   scale := #cast(f64, pixels_per_em) / #cast(f64, face.units_per_em)
-  advance := #cast(i32, math.floor64(metric_advance(face, index).x * scale + 0.5))
+  advance := #cast(i32, math.floor(metric_advance(face, index).x * scale + 0.5))
   start := location(face, index)
   end := location(face, #cast(usize, index) + 1)
   bitmap := Bitmap{ advance: advance }
   if start == end { return bitmap }
   data := face.glyf[start..end]
-  if data.len < 10 { fail parse.ParseErr.Invalid(0) }
+  if data.len < 10 { fail .Invalid(0) }
   contours := #cast(i16, binary.load_u16_be(data))
   if contours == 0 { return bitmap }
-  if contours > 0 && !fits(data, 10, #cast(usize, contours) * 2 + 2) {
-    fail parse.ParseErr.Invalid(0)
-  }
+  if contours > 0 && !fits(data, 10, #cast(usize, contours) * 2 + 2) { fail .Invalid(0) }
   x0 := #cast(i16, binary.load_u16_be(data[2..]))
   y0 := #cast(i16, binary.load_u16_be(data[4..]))
   x1 := #cast(i16, binary.load_u16_be(data[6..]))
   y1 := #cast(i16, binary.load_u16_be(data[8..]))
-  if x0 > x1 || y0 > y1 { fail parse.ParseErr.Invalid(0) }
+  if x0 > x1 || y0 > y1 { fail .Invalid(0) }
   metric_base := metric_origin(face, index, x0)
-  left := math.floor64((x0 - metric_base.x) * scale)
-  top := math.floor64(0.0 - y1 * scale)
+  left := math.floor((x0 - metric_base.x) * scale)
+  top := math.floor(0.0 - y1 * scale)
   bitmap.x_offset = #cast(i32, left)
   bitmap.y_offset = #cast(i32, top)
-  bitmap.width = #cast(usize, math.ceil64((x1 - metric_base.x) * scale) - left)
-  bitmap.height = #cast(usize, math.ceil64(0.0 - y0 * scale) - top)
+  bitmap.width = #cast(usize, math.ceil((x1 - metric_base.x) * scale) - left)
+  bitmap.height = #cast(usize, math.ceil(0.0 - y0 * scale) - top)
   width := #cast(usize, bitmap.width)
   height := #cast(usize, bitmap.height)
-  if width > 4096 || height > 4096 || (width != 0 && height > 1048576 / width) {
-    fail parse.ParseErr.TooLarge(0)
-  }
+  if width > 4096 || height > 4096 || (width != 0 && height > 1048576 / width) { fail .TooLarge(0) }
   mark := mem.arena_mark(arena)
   success := false
   defer {
@@ -280,12 +271,12 @@ pub fn raster(arena: *mem.Arena, face: *const Face, index: u16, pixels_per_em: u
   budget := OutlineBudget{ points: 8192, nodes: 256 }
   outline := read_outline(arena, face, index, 0, &budget)
   if !outline.ok {
-    if outline.kind == Problem.TooLarge { fail parse.ParseErr.TooLarge(0) }
-    if outline.kind == Problem.Unsupported { fail parse.ParseErr.Unsupported(0) }
-    fail parse.ParseErr.Invalid(0)
+    if outline.kind == .TooLarge { fail .TooLarge(0) }
+    if outline.kind == .Unsupported { fail .Unsupported(0) }
+    fail .Invalid(0)
   }
-  if outline.advance.x < 0.0 || outline.advance.y != 0.0 { fail parse.ParseErr.Unsupported(0) }
-  bitmap.advance = #cast(i32, math.floor64(outline.advance.x * scale + 0.5))
+  if outline.advance.x < 0.0 || outline.advance.y != 0.0 { fail .Unsupported(0) }
+  bitmap.advance = #cast(i32, math.floor(outline.advance.x * scale + 0.5))
   points := outline.points
   ends := outline.ends
   count := points.len
@@ -294,28 +285,24 @@ pub fn raster(arena: *mem.Arena, face: *const Face, index: u16, pixels_per_em: u
     // all scratch; rewinding here would invalidate the later scratch mark.
     return Bitmap{ advance: bitmap.advance }
   }
-  left = math.floor64((x0 - outline.origin.x) * scale)
-  top = math.floor64((outline.origin.y - y1) * scale)
+  left = math.floor((x0 - outline.origin.x) * scale)
+  top = math.floor((outline.origin.y - y1) * scale)
   bitmap.x_offset = #cast(i32, left)
   bitmap.y_offset = #cast(i32, top)
-  bitmap.width = #cast(usize, math.ceil64((x1 - outline.origin.x) * scale) - left)
-  bitmap.height = #cast(usize, math.ceil64((outline.origin.y - y0) * scale) - top)
+  bitmap.width = #cast(usize, math.ceil((x1 - outline.origin.x) * scale) - left)
+  bitmap.height = #cast(usize, math.ceil((outline.origin.y - y0) * scale) - top)
   width = #cast(usize, bitmap.width)
   height = #cast(usize, bitmap.height)
-  if width > 4096 || height > 4096 || (width != 0 && height > 1048576 / width) {
-    fail parse.ParseErr.TooLarge(0)
-  }
+  if width > 4096 || height > 4096 || (width != 0 && height > 1048576 / width) { fail .TooLarge(0) }
   bitmap.pixels = bitmap.pixels[..width * height]
   for *point in points {
-    if point.x < x0 || point.x > x1 || point.y < y0 || point.y > y1 {
-      fail parse.ParseErr.Invalid(0)
-    }
+    if point.x < x0 || point.x > x1 || point.y < y0 || point.y > y1 { fail .Invalid(0) }
     point.x = (point.x - outline.origin.x) * scale - left
     point.y = (outline.origin.y - point.y) * scale - top
   }
   // Each off-curve point produces at most 128 flattened edges; on-curve
   // segments need one. Bound this temporary expansion explicitly.
-  if count > 8192 { fail parse.ParseErr.TooLarge(0) }
+  if count > 8192 { fail .TooLarge(0) }
   edges := mem.push_array<Edge>(arena, count * 129 + ends.len)
   used: usize = 0
   first: usize = 0
@@ -350,7 +337,7 @@ pub fn raster(arena: *mem.Arena, face: *const Face, index: u16, pixels_per_em: u
         cursor += 1
       }
       curvature := math.abs(current.x - 2.0 * point.x + destination.x) + math.abs(current.y - 2.0 * point.y + destination.y)
-      steps := #cast(usize, math.ceil64(math.sqrt64(curvature) * 2.0))
+      steps := #cast(usize, math.ceil(math.sqrt(curvature) * 2.0))
       if steps < 1 {
         steps = 1
       }
@@ -370,7 +357,7 @@ pub fn raster(arena: *mem.Arena, face: *const Face, index: u16, pixels_per_em: u
     edge(edges, &used, current, origin)
     first = last + 1
   }
-  if used != 0 && width * height > 16777216 / used { fail parse.ParseErr.TooLarge(0) }
+  if used != 0 && width * height > 16777216 / used { fail .TooLarge(0) }
   for y in 0..height {
     for x in 0..width {
       hits: u32 = 0
@@ -407,16 +394,16 @@ pub struct Atlas { pixels: []u8, width: usize, height: usize, line_height: i32, 
 // Entire output belongs to arena. A failure rewinds all allocations from this call.
 pub fn atlas(arena: *mem.Arena, face: *const Face, codepoints: []const u32, pixels_per_em: u16, width, height: usize) Atlas!parse.ParseErr {
   if width == 0 || height == 0 || width > 4096 || height > 4096 || face.units_per_em == 0 || pixels_per_em == 0 || pixels_per_em > 256 || codepoints.len > 65536 {
-    fail parse.ParseErr.Invalid(0)
+    fail .Invalid(0)
   }
   for i in 0..codepoints.len {
     cp := codepoints[i]
     if cp > 1114111 || (cp >= 55296 && cp <= 57343) || (i != 0 && cp <= codepoints[i - 1]) {
-      fail parse.ParseErr.Invalid(0)
+      fail .Invalid(0)
     }
   }
   line := #cast(i32, face.ascent) - #cast(i32, face.descent) + #cast(i32, face.line_gap)
-  if line <= 0 { fail parse.ParseErr.Invalid(0) }
+  if line <= 0 { fail .Invalid(0) }
   scale := #cast(f64, pixels_per_em) / #cast(f64, face.units_per_em)
   mark := mem.arena_mark(arena)
   success := false
@@ -425,7 +412,7 @@ pub fn atlas(arena: *mem.Arena, face: *const Face, codepoints: []const u32, pixe
       mem.arena_rewind(arena, mark)
     }
   }
-  value := Atlas{ width: width, height: height, line_height: #cast(i32, math.ceil64(line * scale)),
+  value := Atlas{ width: width, height: height, line_height: #cast(i32, math.ceil(line * scale)),
     pixels: mem.push_array<u8>(arena, width * height),
     glyphs: mem.push_array<AtlasGlyph>(arena, codepoints.len + 1) }
   scratch := mem.arena_mark(arena)
@@ -440,7 +427,7 @@ pub fn atlas(arena: *mem.Arena, face: *const Face, codepoints: []const u32, pixe
       index = glyph_index(face, cp)
     }
     glyph := try raster(arena, face, index, pixels_per_em)
-    if glyph.width > width || glyph.height > height { fail parse.ParseErr.TooLarge(0) }
+    if glyph.width > width || glyph.height > height { fail .TooLarge(0) }
     place_x: usize = 0
     place_y: usize = 0
     if glyph.width > 0 && glyph.height > 0 {
@@ -449,7 +436,7 @@ pub fn atlas(arena: *mem.Arena, face: *const Face, codepoints: []const u32, pixe
         y += row
         row = 0
       }
-      if y > height - glyph.height { fail parse.ParseErr.TooLarge(0) }
+      if y > height - glyph.height { fail .TooLarge(0) }
       place_x = x
       place_y = y
     }
@@ -459,7 +446,7 @@ pub fn atlas(arena: *mem.Arena, face: *const Face, codepoints: []const u32, pixe
       }
     }
     value.glyphs[i] = AtlasGlyph{ codepoint: cp, x: place_x, y: place_y, width: glyph.width, height: glyph.height,
-      x_offset: glyph.x_offset, y_offset: glyph.y_offset + #cast(i32, math.ceil64(face.ascent * scale)), advance: glyph.advance }
+      x_offset: glyph.x_offset, y_offset: glyph.y_offset + #cast(i32, math.ceil(face.ascent * scale)), advance: glyph.advance }
     if glyph.width > 0 && glyph.height > 0 {
       x += glyph.width + 1
       if glyph.height + 1 > row {

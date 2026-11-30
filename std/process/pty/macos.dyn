@@ -19,15 +19,15 @@ fn native_err(code: isize) io.IoErr {
 
 // The master, granted, unlocked, nonblocking and close-on-exec.
 fn native_open_master() isize {
-  path: str = "/dev/ptmx\0"
-  master := #syscall(sys.Open, &path[0], MasterFlags, 0)
+  path: []const u8 = "/dev/ptmx\0"
+  master := sys.syscall3(sys.Open, &path[0], MasterFlags, 0)
   if master < 0 { return master }
-  value := #syscall(sys.Ioctl, master, Grant, 0)
+  value := sys.syscall3(sys.Ioctl, master, Grant, 0)
   if value >= 0 {
-    value = #syscall(sys.Ioctl, master, Unlock, 0)
+    value = sys.syscall3(sys.Ioctl, master, Unlock, 0)
   }
   if value < 0 {
-    _ = #syscall(sys.Close, master)
+    _ = sys.syscall1(sys.Close, master)
     return value
   }
   return master
@@ -36,25 +36,25 @@ fn native_open_master() isize {
 // The terminal side, close-on-exec and not yet anyone's controlling terminal.
 fn native_open_peer(master: isize) isize {
   name: [128]u8
-  value := #syscall(sys.Ioctl, master, GetName, &name[0])
+  value := sys.syscall3(sys.Ioctl, master, GetName, &name[0])
   if value < 0 { return value }
   name[127] = 0
-  return #syscall(sys.Open, &name[0], PeerFlags, 0)
+  return sys.syscall3(sys.Open, &name[0], PeerFlags, 0)
 }
 
 fn native_set_size(descriptor: isize, window: *WindowSize) isize {
-  return #syscall(sys.Ioctl, descriptor, SetSize, window)
+  return sys.syscall3(sys.Ioctl, descriptor, SetSize, window)
 }
 
 fn native_read(descriptor: isize, destination: *u8, count: usize) isize {
-  return #syscall(sys.Read, descriptor, destination, count)
+  return sys.syscall3(sys.Read, descriptor, destination, count)
 }
 
 fn native_write(descriptor: isize, source: *const u8, count: usize) isize {
-  return #syscall(sys.Write, descriptor, source, count)
+  return sys.syscall3(sys.Write, descriptor, source, count)
 }
 
 // Negative milliseconds wait without limit.
 fn native_poll(entry: *PollDescriptor, milliseconds: i32) isize {
-  return #syscall(sys.Poll, entry, 1, milliseconds)
+  return sys.syscall3(sys.Poll, entry, 1, milliseconds)
 }

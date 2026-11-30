@@ -64,8 +64,9 @@ CASES = [
     ('sliced', 'sliced("!slice?",#cast(usize,opaque()),6)', b'slice\n'),
     ('nul', 'nul()', b'a\0b\n'),
     ('ordered', 'ordered()', b'EVAL\nordered\n'),
-    ('protected', 'protected()', b'EVAL\nCLEAN\nordered\n'),
-    ('caller', 'caller()', b'OUTER\ncalled\n'),
+    # A panic runs no defers (rules.md, rule 22): CLEAN and OUTER never print.
+    ('protected', 'protected()', b'EVAL\nordered\n'),
+    ('caller', 'caller()', b'called\n'),
 ]
 NAMES = [name for name, _, _ in CASES]
 FALLBACK = []

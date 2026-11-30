@@ -1,4 +1,4 @@
-use format "heap/fmt"
+use "heap/fmt"
 // Byte streams. A Reader or Writer is a data pointer and one function that
 // fails with an IoErr. Adapters borrow their state and never own or close it.
 //
@@ -63,7 +63,7 @@ pub fn read(reader: Reader, destination: []u8) usize!IoErr {
   if reader.read == nil { fail .InvalidInput }
   count := try reader.read(reader.data, destination)
   // A reader that claims more than it was given is broken: EIO.
-  if count > destination.len { fail IoErr.System(-5) }
+  if count > destination.len { fail .System(-5) }
   return count
 }
 
@@ -91,7 +91,7 @@ pub fn write(writer: Writer, source: []const u8) !IoErr {
   for total < source.len {
     count := try writer.write(writer.data, source[total..])
     // No progress, or more than it was given: EIO.
-    if count == 0 || count > source.len - total { fail IoErr.System(-5) }
+    if count == 0 || count > source.len - total { fail .System(-5) }
     total += count
   }
 }
@@ -107,12 +107,12 @@ fn print_value(writer: Writer, value: any) !IoErr {
     _ => {
       // Numbers fit 64 bytes; a struct may need the larger buffer.
       small: [64]u8
-      rendered := format.buffer(small[..])
-      format.write_value(&rendered, value)
+      rendered := fmt.buffer(small[..])
+      fmt.write_value(&rendered, value)
       if rendered.broken {
         large: [1024]u8
-        rendered = format.buffer(large[..])
-        format.write_value(&rendered, value)
+        rendered = fmt.buffer(large[..])
+        fmt.write_value(&rendered, value)
       }
       // Nothing written means the value has no text form.
       if rendered.broken || rendered.length == 0 {
@@ -125,7 +125,8 @@ fn print_value(writer: Writer, value: any) !IoErr {
 }
 
 // print_arguments is the non-variadic entry point used by forwarding wrappers.
-// The format language is intentionally small: {} inserts a value; {{ and }}
+// The format language is intentionally small: {} inserts a value, {x} an
+// integer in lowercase hexadecimal (no prefix: write "0x{x}"); {{ and }}
 // write literal braces. dyn vet checks a literal template's {} count. A
 // template made at run time that does not match its arguments still prints:
 // a {} with no argument prints {?}, a lone brace prints as itself, and each
@@ -136,13 +137,25 @@ pub fn print_arguments(writer: Writer, template: []const u8, arguments: []const 
   mismatch := false
   at: usize = 0
   for at < template.len {
-    piece := format.template_piece(template, at)
+    piece := fmt.template_piece(template, at)
     at = piece.end
-    if piece.kind != format.PieceKind.Hole {
-      mismatch = mismatch || piece.kind == format.PieceKind.Stray
+    if piece.kind != .Hole && piece.kind != .Hex {
+      mismatch = mismatch || piece.kind == .Stray
       try write(writer, piece.text)
     } else if argument_index < arguments.len {
-      try print_value(writer, arguments[argument_index])
+      if piece.kind == .Hex {
+        small: [24]u8
+        rendered := fmt.buffer(small[..])
+        fmt.write_hex(&rendered, arguments[argument_index])
+        if rendered.broken {
+          mismatch = true
+          try write(writer, "{?}")
+        } else {
+          try write(writer, rendered.data[..rendered.length])
+        }
+      } else {
+        try print_value(writer, arguments[argument_index])
+      }
       argument_index += 1
     } else {
       mismatch = true
@@ -245,40 +258,16 @@ pub fn cursor_reader(state: *Cursor) Reader {
   return Reader{ data: state, read: cursor_read }
 }
 
-pub struct BufferWriter {
-  data: []u8,
-  length: usize,
-}
-
-pub fn buffer_writer(storage: []u8) BufferWriter {
-  return BufferWriter{ data: storage, length: 0 }
-}
-
-pub fn buffer_writer_bytes(state: *const BufferWriter) []const u8 {
-  return state.data[..state.length]
-}
-
-pub fn buffer_writer_reset(state: *BufferWriter) {
-  state.length = 0
-}
-
-// Takes what fits; fails with Capacity only when nothing fits.
-fn buffer_write(data: rawptr, source: []const u8) usize!IoErr {
-  state := #cast(*BufferWriter, data)
-  if state.length > state.data.len { fail .InvalidInput }
-  remaining := state.data.len - state.length
-  take := source.len
-  if remaining < take {
-    take = remaining
-  }
-  for i in 0..take {
-    state.data[state.length + i] = source[i]
-  }
-  if take == 0 && source.len != 0 { fail .Capacity }
-  state.length += take
-  return take
-}
-
-pub fn buffer_writer_adapter(state: *BufferWriter) Writer {
+// A Writer into a fmt.Buffer, the one fixed-storage byte writer. A write that
+// does not fit fails with Capacity and stops the buffer, as fmt.write does:
+// fmt.finish then fails too.
+pub fn buffer_writer(state: *fmt.Buffer) Writer {
   return Writer{ data: state, write: buffer_write }
+}
+
+fn buffer_write(data: rawptr, source: []const u8) usize!IoErr {
+  state := #cast(*fmt.Buffer, data)
+  fmt.write(state, source)
+  if fmt.overflowed(state) { fail .Capacity }
+  return source.len
 }

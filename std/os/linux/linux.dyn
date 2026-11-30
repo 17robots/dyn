@@ -1,8 +1,9 @@
 #target(kernel: linux)
 
-use memory "heap/mem"
+use "heap/mem"
 use "std/os/linux/sys"
 use "heap/io"
+use "core/slice"
 
 // value, or its failure when it is a negative system result.
 fn check(value: isize) isize!io.IoErr {
@@ -17,7 +18,7 @@ fn no_arguments() [][]const u8 {
 
 // Linux exposes argv as NUL-separated bytes through procfs. Returned slices live
 // in the caller arena. Limits are explicit and intentionally modest for tools.
-pub fn process_arguments(arena: *memory.Arena) [][]const u8 {
+pub fn process_arguments(arena: *mem.Arena) [][]const u8 {
   temporary: [16385]u8
   path: [19]u8
   source: []const u8 = "/proc/self/cmdline"
@@ -26,10 +27,10 @@ pub fn process_arguments(arena: *memory.Arena) [][]const u8 {
     path[i] = source[i]
     i += 1
   }
-  descriptor := #syscall(sys.Openat, -100, &path[0], 0, 0)
+  descriptor := sys.syscall4(sys.Openat, -100, &path[0], 0, 0)
   if descriptor < 0 { return no_arguments() }
-  value := #syscall(sys.Read, descriptor, &temporary[0], temporary.len)
-  _ = #syscall(sys.Close, descriptor)
+  value := sys.syscall3(sys.Read, descriptor, &temporary[0], temporary.len)
+  _ = sys.syscall1(sys.Close, descriptor)
   if value < 0 || #cast(usize, value) == temporary.len { return no_arguments() }
   used := #cast(usize, value)
   count: usize = 0
@@ -44,9 +45,9 @@ pub fn process_arguments(arena: *memory.Arena) [][]const u8 {
     count += 1
   }
 
-  bytes := memory.push_bytes(arena, used)
-  _ = memory.copy(bytes, temporary[..used])
-  arguments := memory.push_array<[]const u8>(arena, count)
+  bytes := mem.push_bytes(arena, used)
+  _ = slice.copy(bytes, temporary[..used])
+  arguments := mem.push_array<[]const u8>(arena, count)
   start: usize = 0
   at: usize = 0
   i = 0
@@ -65,16 +66,16 @@ pub fn process_arguments(arena: *memory.Arena) [][]const u8 {
 }
 
 pub fn process_id() isize {
-  return #syscall(sys.Getpid)
+  return sys.syscall0(sys.Getpid)
 }
 pub fn parent_process_id() isize {
-  return #syscall(sys.Getppid)
+  return sys.syscall0(sys.Getppid)
 }
 pub fn thread_id() isize {
-  return #syscall(sys.Gettid)
+  return sys.syscall0(sys.Gettid)
 }
 pub fn yield_thread() {
-  _ = #syscall(sys.SchedYield)
+  _ = sys.syscall0(sys.SchedYield)
 }
 
 pub struct Pipe { input: isize, output: isize }
@@ -82,25 +83,25 @@ struct CStringPointer { value: *u8 }
 
 pub fn pipe() Pipe!io.IoErr {
   descriptors: [2]i32
-  _ = try check(#syscall(sys.Pipe2, &descriptors[0], 0))
+  _ = try check(sys.syscall2(sys.Pipe2, &descriptors[0], 0))
   return Pipe{ input: descriptors[0], output: descriptors[1] }
 }
 pub fn duplicate_to(descriptor: isize, target: isize) isize!io.IoErr {
-  if descriptor == target { return try check(#syscall(sys.Fcntl, descriptor, 1, 0)) }
-  value := #syscall(sys.Dup2, descriptor, target, 0)
+  if descriptor == target { return try check(sys.syscall3(sys.Fcntl, descriptor, 1, 0)) }
+  value := sys.syscall3(sys.Dup2, descriptor, target, 0)
   for value == -4 {
-    value = #syscall(sys.Dup2, descriptor, target, 0)
+    value = sys.syscall3(sys.Dup2, descriptor, target, 0)
   }
   return try check(value)
 }
 // fork: 0 in the child, the child's id in the parent. clone with only
 // SIGCHLD is the one spelling every architecture has.
 pub fn fork_process() isize!io.IoErr {
-  return try check(#syscall(sys.Clone, 17, 0, 0, 0, 0))
+  return try check(sys.syscall5(sys.Clone, 17, 0, 0, 0, 0))
 }
 
-fn terminate(arena: *memory.Arena, text: []const u8) *u8 {
-  bytes := memory.push_bytes(arena, text.len + 1)
+fn terminate(arena: *mem.Arena, text: []const u8) *u8 {
+  bytes := mem.push_bytes(arena, text.len + 1)
   for i in 0..text.len {
     bytes[i] = text[i]
   }
@@ -108,9 +109,9 @@ fn terminate(arena: *memory.Arena, text: []const u8) *u8 {
   return &bytes[0]
 }
 
-pub fn execute(arena: *memory.Arena, path: []const u8, arguments: [][]const u8) isize {
-  mark := memory.arena_mark(arena)
-  defer memory.arena_rewind(arena, mark)
+pub fn execute(arena: *mem.Arena, path: []const u8, arguments: [][]const u8) isize {
+  mark := mem.arena_mark(arena)
+  defer mem.arena_rewind(arena, mark)
   if path.len == 0 { return -22 }
   for byte in path {
     if byte == 0 { return -22 }
@@ -123,19 +124,19 @@ pub fn execute(arena: *memory.Arena, path: []const u8, arguments: [][]const u8) 
   path_raw := terminate(arena, path)
   if path_raw == nil { return -28 }
   length := arguments.len
-  pointers := memory.push_array<CStringPointer>(arena, length + 1)
+  pointers := mem.push_array<CStringPointer>(arena, length + 1)
   for i in 0..length {
     pointers[i] = CStringPointer{ value: terminate(arena, arguments[i]) }
     if pointers[i].value == nil { return -28 }
   }
   pointers[length] = CStringPointer{ value: nil }
-  value := #syscall(sys.Execve, path_raw, &pointers[0], &pointers[length])
+  value := sys.syscall3(sys.Execve, path_raw, &pointers[0], &pointers[length])
   return value
 }
 
 // Ends the whole process: exit_group, so other threads end with it.
 pub fn exit_process(status: u8) {
-  _ = #syscall(sys.ExitGroup, status)
+  _ = sys.syscall1(sys.ExitGroup, status)
   #panic("exit syscall returned")
 }
 
@@ -149,8 +150,8 @@ pub fn environment_get(name: []const u8, destination: []u8) []u8!io.IoErr {
     if name_byte == 0 || name_byte == '=' { fail .InvalidInput }
   }
   path := "/proc/self/environ\0"
-  descriptor := try check(#syscall(sys.Openat, -100, &path[0], 0, 0))
-  defer _ = #syscall(sys.Close, descriptor)
+  descriptor := try check(sys.syscall4(sys.Openat, -100, &path[0], 0, 0))
+  defer _ = sys.syscall1(sys.Close, descriptor)
   scratch: [4096]u8
   position: usize = 0
   used: usize = 0
@@ -158,7 +159,7 @@ pub fn environment_get(name: []const u8, destination: []u8) []u8!io.IoErr {
   in_value := false
   selected := false
   for {
-    count := #syscall(sys.Read, descriptor, &scratch[0], scratch.len)
+    count := sys.syscall3(sys.Read, descriptor, &scratch[0], scratch.len)
     if count == -4 { continue }
     _ = try check(count)
     if count == 0 {
@@ -197,7 +198,7 @@ pub fn environment_get(name: []const u8, destination: []u8) []u8!io.IoErr {
 // The working directory, in destination.
 pub fn current_directory(destination: []u8) []u8!io.IoErr {
   if destination.len == 0 { fail io.linux_err(-34) }
-  count := try check(#syscall(sys.Getcwd, &destination[0], destination.len))
+  count := try check(sys.syscall2(sys.Getcwd, &destination[0], destination.len))
   if count == 0 { fail io.linux_err(-5) }
   return destination[..#cast(usize, count) - 1]
 }
@@ -205,7 +206,7 @@ pub fn current_directory(destination: []u8) []u8!io.IoErr {
 struct SignalDisposition { handler: usize, flags: usize, restorer: usize, mask: u64 }
 fn signal_disposition(signal: usize, handler: usize) !io.IoErr {
   action := SignalDisposition{ handler: handler }
-  _ = try check(#syscall(sys.RtSigaction, signal, &action, 0, 8))
+  _ = try check(sys.syscall4(sys.RtSigaction, signal, &action, 0, 8))
 }
 pub fn signal_ignore(signal: usize) !io.IoErr {
   try signal_disposition(signal, 1)
@@ -221,14 +222,14 @@ pub fn signal_default(signal: usize) !io.IoErr {
 pub fn block_quit_signals() u64 {
   mask: u64 = 0x4003
   previous: u64 = 0
-  _ = #syscall(sys.RtSigprocmask, 0, &mask, &previous, 8)
+  _ = sys.syscall4(sys.RtSigprocmask, 0, &mask, &previous, 8)
   return previous
 }
 
 // Puts back the calling thread's mask from block_quit_signals.
 pub fn restore_signals(previous: u64) {
   saved := previous
-  _ = #syscall(sys.RtSigprocmask, 2, &saved, 0, 8)
+  _ = sys.syscall4(sys.RtSigprocmask, 2, &saved, 0, 8)
 }
 
 // The inaccessible bytes below every stack from stack_map. 64 KiB covers
@@ -246,15 +247,15 @@ pub struct Stack { bytes: []u8, code: isize }
 // mapping. size must leave room for the guard and rounding below #max(usize).
 pub fn stack_map(size: usize) Stack {
   total := StackGuard + (size + 4095) / 4096 * 4096
-  address := #syscall(sys.Mmap, 0, total, 3, 16418, -1, 0)
+  address := sys.syscall6(sys.Mmap, 0, total, 3, 16418, -1, 0)
   if address < 0 { return Stack{ code: address } }
   base := #cast(*u8, address)
-  _ = #syscall(sys.Mprotect, base, StackGuard, 0)
+  _ = sys.syscall3(sys.Mprotect, base, StackGuard, 0)
   return Stack{ bytes: #slice(base, total) }
 }
 
 // Releases a mapping from stack_map. An empty one does nothing.
 pub fn stack_unmap(bytes: []u8) {
   if bytes.len == 0 { return }
-  _ = #syscall(sys.Munmap, &bytes[0], bytes.len)
+  _ = sys.syscall2(sys.Munmap, &bytes[0], bytes.len)
 }

@@ -20,6 +20,14 @@ source, or `share/dyn/heap/unicode/LICENSE-UNICODE.txt` in the SDK archive.
   [TweetNaCl](https://tweetnacl.cr.yp.to/) field/Ed25519 algorithms; source references
   the 2014-04-27 implementation. X25519 uses the same field arithmetic.
 
+## Vendored source compiled into the compiler
+
+- `vendor/dcf/dcf.h` is the DCF C SDK from
+  [17robots/dcf](https://github.com/17robots/dcf) (revision
+  `5ad9ab097f73a9e886f25a4006bd084029d451e4`, DCF 0.1.0), Copyright (c) 2026
+  Matthew Dray, under the MIT License (`vendor/dcf/LICENSE`). The compiler
+  reads board files with it. `vendor/dcf/README.md` records the revision.
+
 ## Bundled host dependencies
 
 Current independent SDK builds do not bundle LLVM or LLD. The compiler does not

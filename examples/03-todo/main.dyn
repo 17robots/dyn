@@ -35,7 +35,7 @@ fn show(tasks: []const Task) {
 // Task numbers start at 1 on the command line and at 0 in the array.
 // parse.u64_decimal fails instead of guessing at bad text.
 fn task_index(text: []const u8, count: usize) usize {
-  number := parse.u64_decimal(text) catch 0
+  number := parse.value<u64>(text) catch 0
   if number == 0 || number > count {
     return count       // the miss value: one past the end, as find does
   }
@@ -95,7 +95,7 @@ fn main() i32 {
       index := chosen(args, tasks.items.len)
       if index == tasks.items.len { return 1 }
       task := &tasks.items[index]     // a pointer into the array
-      task.state = State.Done
+      task.state = .Done
       io.println("done {}. {}", index + 1, task.text)
       changed = true
     }
@@ -109,7 +109,7 @@ fn main() i32 {
     "clear" => {
       kept: usize = 0
       for task in tasks.items {
-        if task.state == State.Open {
+        if task.state == .Open {
           tasks.items[kept] = task
           kept += 1
         }

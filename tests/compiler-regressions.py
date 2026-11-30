@@ -232,7 +232,7 @@ fn main() {
 use "core/parse"
 fn main() {{
   total: u64 = 0
-  _ = parse.u64_decimal("bad") catch {{
+  _ = parse.value<u64>("bad") catch {{
 {body}
     io.println("{{}}", total)
     return

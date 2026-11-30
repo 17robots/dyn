@@ -15,7 +15,8 @@ use hpack "core/net/http/hpack"
 use html "heap/html"
 use io "heap/io"
 use mem "heap/mem"
-use net "std/net"
+use "core/slice"
+use "std/net/socket"
 use parse "core/parse"
 use url "heap/net/url"
 use websocket "std/net/websocket"
@@ -49,12 +50,22 @@ struct Capture { data: [256]u8, used: usize, fail_after: usize }
 fn capture_write(data: rawptr, source: []const u8) usize!io.IoErr {
   capture := #cast(*Capture, data)
   if capture.used + source.len > capture.fail_after { fail .Capacity }
-  _ = mem.copy(capture.data[capture.used..], source)
+  _ = slice.copy(capture.data[capture.used..], source)
   capture.used += source.len
   return source.len
 }
 
-pub fn main() {
+fn integer_fails(block: []const u8, prefix: u8) bool {
+  _ = hpack.read_integer(block, prefix) catch { return true }
+  return false
+}
+
+fn string_fails(block: []const u8, prefix: u8, destination: []u8) bool {
+  _ = hpack.read_string(block, prefix, destination) catch { return true }
+  return false
+}
+
+fn main() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
   storage: [64]u8
@@ -63,20 +74,20 @@ pub fn main() {
   for prefix in 3..9 {
     for value in values {
       length := hpack.write_integer(storage[..], 0xe0 & ~#cast(u8, (1 << prefix) - 1) & 0xff, #cast(u8, prefix), value)
-      read := hpack.read_integer(storage[..length], #cast(u8, prefix))
-      check(length > 0 && read.valid && read.value == value && read.consumed == length, "integer round trip")
+      read := hpack.read_integer(storage[..length], #cast(u8, prefix)) catch { #panic("integer round trip") }
+      check(length > 0 && read.value == value && read.consumed == length, "integer round trip")
     }
   }
   check(hpack.write_integer(storage[..1], 0, 5, 1000) == 0, "integer that does not fit")
-  check(!hpack.read_integer(storage[..0], 5).valid, "empty integer")
+  check(integer_fails(storage[..0], 5), "empty integer")
   // Strings: Huffman when shorter, names folded, the prefix moving the flag.
   decoded: [64]u8
   for prefix in [3, 5, 7] {
     length := hpack.write_string(storage[..], 0, #cast(u8, prefix), "Content-Type", true)
-    text := hpack.read_string(storage[..length], #cast(u8, prefix), decoded[..])
-    check(text.valid && text.consumed == length && bytes.equal(decoded[..text.length], "content-type"), "string round trip")
+    text := hpack.read_string(storage[..length], #cast(u8, prefix), decoded[..]) catch { #panic("string round trip") }
+    check(text.consumed == length && bytes.equal(decoded[..text.length], "content-type"), "string round trip")
   }
-  check(!hpack.read_string(storage[..1], 7, decoded[..]).valid, "truncated string")
+  check(string_fails(storage[..1], 7, decoded[..]), "truncated string")
 
   // A frame head is the start of the whole frame, for each length form.
   lengths: [5]usize = [0, 125, 126, 65535, 65536]
@@ -122,12 +133,12 @@ pub fn main() {
 }
 '''
 
-EVENT = r'''use net "std/net"
+EVENT = r'''use "std/net/socket"
 use event "std/event"
 use io "heap/io"
-pub fn main() {
+fn main() {
   if event.Readable != 1 || event.Writable != 4 || event.Error != 8 || event.Hangup != 16 { io.println("FAIL event bits") }
-  if event.Readable != #cast(u32, net.PollReadable) || event.Hangup != #cast(u32, net.PollHangup) { io.println("FAIL poll bits") }
+  if event.Readable != #cast(u32, socket.PollReadable) || event.Hangup != #cast(u32, socket.PollHangup) { io.println("FAIL poll bits") }
   io.println("ok")
 }
 '''

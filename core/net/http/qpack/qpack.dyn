@@ -13,8 +13,6 @@ pub const StaticCount: usize = 99
 // One decoded field line; name and value point into scratch.
 pub struct Field { name: []const u8, value: []const u8, consumed: usize }
 
-pub struct Prefix { consumed: usize, valid: bool }
-
 fn static_name(index: usize) []const u8 {
   start := #cast(usize, StaticNameStart[index])
   return StaticText[start..start + StaticNameLength[index]]
@@ -28,8 +26,8 @@ fn static_value(index: usize) []const u8 {
 // Malformed or truncated input fails with Invalid, a field larger than
 // scratch with TooLarge, at the offending offset in the block.
 fn failed(too_large: bool, offset: usize) parse.ParseErr {
-  if too_large { return parse.ParseErr.TooLarge(offset) }
-  return parse.ParseErr.Invalid(offset)
+  if too_large { return .TooLarge(offset) }
+  return .Invalid(offset)
 }
 
 fn copy_into(destination: []u8, source: []const u8) bool {
@@ -40,14 +38,14 @@ fn copy_into(destination: []u8, source: []const u8) bool {
   return true
 }
 
-// Reads the field section prefix (RFC 9204 4.5.1). Without a dynamic table
-// the Required Insert Count must be zero; the base is then unused.
-pub fn decode_prefix(section: []const u8) Prefix {
-  count := hpack.read_integer(section, 8)
-  if !count.valid || count.value != 0 { return Prefix{} }
-  base := hpack.read_integer(section[count.consumed..], 7)
-  if !base.valid { return Prefix{} }
-  return Prefix{ consumed: count.consumed + base.consumed, valid: true }
+// Reads the field section prefix (RFC 9204 4.5.1): the bytes it takes.
+// Without a dynamic table the Required Insert Count must be zero; the base
+// is then unused. Other input fails with Invalid.
+pub fn decode_prefix(section: []const u8) usize!parse.ParseErr {
+  count := try hpack.read_integer(section, 8)
+  if count.value != 0 { fail .Invalid(0) }
+  base := hpack.read_integer(section[count.consumed..], 7) catch err { fail parse.shifted(err, count.consumed) }
+  return count.consumed + base.consumed
 }
 
 // Decodes the field line at the start of section into scratch. A reference
@@ -57,8 +55,8 @@ pub fn decode_field(section: []const u8, scratch: []u8) Field!parse.ParseErr {
   first := section[0]
   if (first & 0x80) != 0 {
     // Indexed field line; T (0x40) selects the static table.
-    index := hpack.read_integer(section, 6)
-    if (first & 0x40) == 0 || !index.valid || index.value >= StaticCount { fail failed(false, 0) }
+    index := hpack.read_integer(section, 6) catch { fail failed(false, 0) }
+    if (first & 0x40) == 0 || index.value >= StaticCount { fail failed(false, 0) }
     name := static_name(index.value)
     value := static_value(index.value)
     if !copy_into(scratch, name) || !copy_into(scratch[name.len..], value) { fail failed(true, 0) }
@@ -66,21 +64,22 @@ pub fn decode_field(section: []const u8, scratch: []u8) Field!parse.ParseErr {
   }
   if (first & 0xc0) == 0x40 {
     // Literal with a name reference; T (0x10) selects the static table.
-    index := hpack.read_integer(section, 4)
-    if (first & 0x10) == 0 || !index.valid || index.value >= StaticCount { fail failed(false, 0) }
+    index := hpack.read_integer(section, 4) catch { fail failed(false, 0) }
+    if (first & 0x10) == 0 || index.value >= StaticCount { fail failed(false, 0) }
     name := static_name(index.value)
     if !copy_into(scratch, name) { fail failed(true, 0) }
-    value := hpack.read_string(section[index.consumed..], 7, scratch[name.len..])
-    if !value.valid { fail failed(false, index.consumed) }
+    value := hpack.read_string(section[index.consumed..], 7, scratch[name.len..]) catch err {
+      fail parse.shifted(err, index.consumed)
+    }
     return Field{ name: scratch[..name.len], value: scratch[name.len..name.len + value.length],
       consumed: index.consumed + value.consumed }
   }
   if (first & 0xe0) == 0x20 {
     // Literal with a literal name: H at 0x08, a 3-bit length.
-    name := hpack.read_string(section, 3, scratch)
-    if !name.valid { fail failed(false, 0) }
-    value := hpack.read_string(section[name.consumed..], 7, scratch[name.length..])
-    if !value.valid { fail failed(false, name.consumed) }
+    name := try hpack.read_string(section, 3, scratch)
+    value := hpack.read_string(section[name.consumed..], 7, scratch[name.length..]) catch err {
+      fail parse.shifted(err, name.consumed)
+    }
     return Field{ name: scratch[..name.length], value: scratch[name.length..name.length + value.length],
       consumed: name.consumed + value.consumed }
   }

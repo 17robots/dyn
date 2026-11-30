@@ -245,7 +245,7 @@ the end of the input is not a failure. Cleanup cannot fail (`fs.close`,
 
 ```dyn
 pub fn unpack(arena: *mem.Arena, data: []const u8, limit: usize) []const u8!parse.ParseErr {
-  inflated := try deflate.inflate(arena, data)
+  inflated := try deflate.decompress(arena, data)
   if inflated.value.len > limit {
     fail .TooLarge(limit)
   }
@@ -259,12 +259,20 @@ Other outcomes are values, not failures:
   returns an empty stub, and every byte `find*` returns `text.len` on a
   miss. Lookups into input (JSON, INI, HTTP) fail with `NotFound` instead.
 - **The end of an iterator** is `ended` on its state, set by the call that
-  found nothing left. A step with several normal outcomes says so in an
+  found nothing left; it is the one end-of-input flag. A field that says one
+  unit is whole, such as `websocket.WebSocketFrame.complete`, is not about
+  the end of the input. A step with several normal outcomes says so in an
   enum, such as `Want.Read`/`Want.Write` for a nonblocking socket.
 - **Yes-or-no questions** return `bool`: `is_*`, `has_*`, `valid`, `verify`,
   `try_lock`.
+- **"Not now" from a non-blocking `try_*` call** is an ordinary value, never
+  a failure: `sync.try_send` and `try_receive` return `false`, and
+  `socket.try_send` and `try_receive` an `Attempt` with `blocked` set.
 - **Math does not fail:** degenerate input (a singular matrix, a zero axis)
   gives the zero value.
+- **Invalid UTF-8 or UTF-16 is data:** `utf8.decode` and `utf16.decode`
+  return U+FFFD with `valid` false, so text keeps flowing. This is the one
+  decode result that carries `valid`; every other decoder fails.
 - **A broken invariant** is `#panic`. There is no recovery.
 
 A scanner loop passes a failure up with `try` and stops at `ended`:

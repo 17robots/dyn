@@ -10,7 +10,7 @@ To produce into fixed storage, wrap it in an arena:
 ```dyn
 storage: [64 + mem.ArenaBufferOverhead]u8
 arena := mem.arena_from_buffer(storage[..])
-text := fmt.u64_decimal(arena, 42)
+text := fmt.format_u64(arena, 42)
 ```
 
 Running out of arena panics, like every arena push. Producers that cannot know
@@ -30,7 +30,7 @@ written. Their arena functions push exactly that size.
 
 Caller storage remains at fixed-size, streaming, and raw ABI boundaries:
 
-- Fixed-size results: hashes and keys (`sha2.finish`, `hmac.sha256`,
+- Fixed-size results: hashes and keys (`sha256.finish`, `hmac.sha256`,
   `x25519`), `binary.store_*`, `utf8.encode`, socket addresses.
 - Raw C ABI scratch: `c.string_into` validates and writes a NUL-terminated
   string into borrowed caller storage without allocation. Vendor adapters use
@@ -47,13 +47,13 @@ is reported as `ok` false; size never is.
 | Producer | Result |
 | --- | --- |
 | `strings.clone`, `join`, `split`, `replace`, `format` | Slice in arena; `split` elements borrow the source |
-| `fmt.u64_decimal`, `i64_decimal`, `f64_decimal`, `u64_base` | Text in arena |
+| `fmt.format_u64`, `i64_decimal`, `f64_decimal`, `u64_base` | Text in arena |
 | Hex/Base32/Base64 `encode`, `decode` | Bytes in arena; `decode` fails with `Invalid` at the offending byte |
 | JSON `encode`, `encode_pretty`, `write_string` | Text in arena; empty when the value is not encodable |
 | `path.join`, `clean`, `safe_join`, `relative`, `url.percent_encode`, `percent_decode`, `file_uri_from_path`, `path_from_file_uri` | Text in arena |
 | `diff.lines` | Hunks in arena; temporary work in a scratch arena, rewound |
 | `c.string_from_bytes` | NUL-terminated copy in arena; embedded NUL is invalid input |
-| `deflate.inflate`, `gunzip`, `gzip.decompress`, `zstd.compress`, `decompress`, `zip.extract` | Bytes in arena |
+| `deflate.decompress`, `gzip.decompress`, `zstd.compress`, `decompress`, `zip.extract` | Bytes in arena |
 | `png`, `qoi` `encode`, `decode` | Bytes or pixels in arena |
 | Unicode `case_fold`, `normalize` | Text in arena; `ok` false for invalid UTF-8 |
 | HTTP and WebSocket writers, DNS queries, `time.format_iso8601`, `debug.hexdump`, `flags.usage` | Bytes in arena |

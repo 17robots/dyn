@@ -71,6 +71,7 @@ use process "std/process"
 use time "std/time"
 use event "std/event"
 use mem "heap/mem"
+use "core/slice"
 use io "heap/io"
 use bytes "core/bytes"
 
@@ -82,7 +83,7 @@ struct Output { storage: [8192]u8, used: usize, raw: [1024]u8, state: u8 }
 fn take(terminal: *pty.Terminal, output: *Output) usize!io.IoErr {
   count := try pty.read(terminal, output.raw[..])
   if output.used > 6144 {
-    _ = mem.copy(output.storage[..1024], output.storage[output.used - 1024..output.used])
+    _ = slice.copy(output.storage[..1024], output.storage[output.used - 1024..output.used])
     output.used = 1024
   }
   for byte in output.raw[..count] {
@@ -137,7 +138,7 @@ fn expect(terminal: *pty.Terminal, output: *Output, needle: []const u8) {
 fn arrives(terminal: *pty.Terminal, output: *Output, needle: []const u8, rounds: usize) bool {
   for round in 0..rounds {
     if bytes.contains(output.storage[..output.used], needle) { return true }
-    ready := pty.readable(terminal, 50) catch { #panic("readable") }
+    ready := pty.readable(terminal, 50 * time.Millisecond) catch { #panic("readable") }
     if ready {
       count := take(terminal, output) catch err {
         case err {
@@ -189,7 +190,7 @@ fn type_line(terminal: *pty.Terminal, text: []const u8) {
 // Drains what is left so the child never blocks on a full terminal.
 fn drain(terminal: *pty.Terminal, output: *Output) {
   for round in 0..100 {
-    ready := pty.readable(terminal, 20) catch { return }
+    ready := pty.readable(terminal, 20 * time.Millisecond) catch { return }
     if !ready { return }
     count := take(terminal, output) catch { return }
     if count == 0 { return }
@@ -240,7 +241,7 @@ fn shell(arena: *mem.Arena, directory: []const u8) {
     count := pty.read(terminal, ended[..]) catch err {
       case err {
         .WouldBlock => {
-          _ = pty.readable(terminal, 10) catch { #panic("readable after exit") }
+          _ = pty.readable(terminal, 10 * time.Millisecond) catch { #panic("readable after exit") }
           continue
         }
         _ => { #panic("read after exit") }
@@ -376,14 +377,15 @@ const DESCRIPTOR_DIRECTORY: []const u8 = "/proc/self/fd"
 // wait4(-1, WNOHANG) fails with ECHILD once every child is reaped.
 fn no_children() bool {
   status: i32 = 0
-  return #syscall(sys.Wait4, -1, &status, 1, 0) == -10
+  return sys.syscall4(sys.Wait4, -1, &status, 1, 0) == -10
 }
 '''
 MACOS = r'''#target(kernel: darwin)
+use "std/os/macos/sys"
 const DESCRIPTOR_DIRECTORY: []const u8 = "/dev/fd"
 fn no_children() bool {
   status: i32 = 0
-  return #syscall(7, -1, &status, 1, 0) == -10
+  return sys.syscall4(sys.Wait4, -1, &status, 1, 0) == -10
 }
 '''
 WINDOWS = r'''#target(kernel: windows)

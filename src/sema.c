@@ -1,4 +1,5 @@
 #include "sema.h"
+#include "asm.h"
 #include <ctype.h>
 #include <limits.h>
 #include <stdarg.h>
@@ -34,7 +35,18 @@ typedef struct {
   struct SemaHoist { DynExprId call, init; uint32_t local, stmt, local_stmt; } *hoists;
   size_t hoist_count, hoist_capacity;
   uint32_t defer_depth;
+  /* Checking a case pattern on an error union, which names its enum. */
+  bool union_pattern;
   bool allow_fallible;
+  /* The #asm just checked: which operands its instructions write (bit k),
+     whether it passed, and for the asm-only function rule whether it
+     writes the stack pointer and where. */
+  uint32_t asm_written;
+  bool asm_ok, asm_writes_sp, asm_ends_flow;
+  DynSpan asm_sp_span;
+  /* Per function: an #asm wrote sp (an error unless the body is only #asm). */
+  bool function_writes_sp;
+  DynSpan function_sp_span;
 } Sema;
 #define SEMA_HOIST_PENDING UINT32_MAX
 #define SEMA_HOIST_DROPPED (UINT32_MAX - 1)
@@ -62,6 +74,8 @@ static _Thread_local SemaReport sema_report;
    abandons the function there; the driver checks it again in order. */
 typedef struct SemaWork SemaWork;
 static _Thread_local SemaWork *sema_work;
+/* dyn_type_format_qualified: struct and enum names keep their module prefix. */
+static _Thread_local bool type_names_qualified;
 static void sema_work_abort(void);
 /* A worker records each type it creates, in order: kind 0 pointer, 1 array, 2 slice, 3 function. */
 static void sema_work_created(unsigned kind, uint32_t index);
@@ -74,9 +88,9 @@ static bool target_gap_reported(DynSpan span, const DynSource *s) {
   if (!dyn_source_target_gap(s, span.start_byte, name, sizeof(name))) return false;
   if (!strcmp(sema_report.gap_module, name)) return true;
   memcpy(sema_report.gap_module, name, strlen(name) + 1);
-  char message[4200];
-  snprintf(message, sizeof(message), "module '%s' has no source file for target %s; it is unavailable there",
-           name, dyn_context_target(&s->context)->name);
+  char message[5300];
+  if (!dyn_source_target_message(s, span.start_byte, message, sizeof(message)))
+    snprintf(message, sizeof(message), "%s is not available for target %s", name, dyn_context_target(&s->context)->name);
   dyn_diagnostic_source("error", s, span.start_byte, span.end_byte, message);
   return true;
 }
@@ -577,9 +591,8 @@ static bool shadows_module_global(Sema *sema, DynAstProgram *a, DynSpan name,
     return false;
   DynSpan owner = a->functions[sema->current_function].name;
   const char *prefix = s->text + owner.start_byte;
-  const size_t prefix_length = 22;
-  if (owner.end_byte - owner.start_byte <= prefix_length ||
-      memcmp(prefix, "dyn_m", 5) || prefix[21] != '_')
+  const size_t prefix_length = dyn_module_prefix_length(prefix, owner.end_byte - owner.start_byte);
+  if (!prefix_length)
     return false;
   const char *text = s->text + name.start_byte;
   size_t length = name.end_byte - name.start_byte;
@@ -685,6 +698,154 @@ static uint32_t sema_find_field(DynAstProgram *a, uint32_t sid, DynSpan name,
   return dyn_name_index_find(&st->field_names,
       st->field_count ? &a->fields[st->field_start].name : NULL,
       sizeof(*a->fields), st->field_count, name, s, false, &a->allocation_failed);
+}
+/* The offset of the first word keyword at bracket depth zero in span, or
+   SIZE_MAX. Strings and characters are skipped. */
+static size_t top_level_word(const DynSource *s, DynSpan span, const char *keyword) {
+  size_t length = strlen(keyword);
+  int depth = 0;
+  for (size_t i = span.start_byte; i < span.end_byte; ++i) {
+    char c = s->text[i];
+    if (c == '"' || c == '\'') {
+      for (++i; i < span.end_byte && s->text[i] != c; ++i)
+        if (s->text[i] == '\\') ++i;
+      continue;
+    }
+    if (c == '(' || c == '[' || c == '{') ++depth;
+    if (c == ')' || c == ']' || c == '}') --depth;
+    bool before = i == span.start_byte || !(isalnum((unsigned char)s->text[i - 1]) || s->text[i - 1] == '_');
+    bool after = i + length >= span.end_byte ||
+                 !(isalnum((unsigned char)s->text[i + length]) || s->text[i + length] == '_');
+    if (!depth && before && after && i + length <= span.end_byte && !memcmp(s->text + i, keyword, length))
+      return i;
+  }
+  return SIZE_MAX;
+}
+/* The fix for `try` or `catch` on a call that cannot fail, as after a
+   library made cleanup infallible: delete the `try `, or the catch clause
+   with the spaces before it. */
+static void infallible_handler_fix(const DynSource *s, DynSpan span, bool is_try) {
+  if (is_try) {
+    size_t end = span.start_byte + 3;
+    if (span.end_byte < end || memcmp(s->text + span.start_byte, "try", 3)) return;
+    while (end < span.end_byte && (s->text[end] == ' ' || s->text[end] == '\t')) ++end;
+    dyn_diagnostic_fix(s, span.start_byte, span.start_byte, end, "", true);
+    return;
+  }
+  size_t at = top_level_word(s, span, "catch");
+  if (at == SIZE_MAX) return;
+  while (at > span.start_byte && (s->text[at - 1] == ' ' || s->text[at - 1] == '\t')) --at;
+  dyn_diagnostic_fix(s, span.start_byte, at, span.end_byte, "", true);
+}
+/* `dyn fix` writes Enum.Variant as .Variant where exactly that enum is
+   expected (rule 5), so the program has one spelling. qualifier is the
+   expression naming the enum and variant the variant's name. */
+static void shorthand_fix(DynAstProgram *a, DynExprId qualifier, DynSpan variant, const DynSource *s) {
+  DynExprId first = qualifier;
+  while (first != DYN_NO_EXPR && a->expressions[first].kind == DYN_EXPR_FIELD &&
+         a->expressions[first].left != DYN_NO_EXPR)
+    first = a->expressions[first].left;
+  if (first == DYN_NO_EXPR) return;
+  size_t start = a->expressions[first].span.start_byte, length = 0;
+  while (variant.start_byte + length < variant.end_byte &&
+         (isalnum((unsigned char)s->text[variant.start_byte + length]) || s->text[variant.start_byte + length] == '_'))
+    ++length;
+  if (!length || length > 120 || start >= variant.start_byte || s->text[variant.start_byte - 1] != '.') return;
+  /* Only a plain dotted name: no generic arguments or calls in between. */
+  for (size_t i = start; i < variant.start_byte; ++i) {
+    char c = s->text[i];
+    if (!(isalnum((unsigned char)c) || c == '_' || c == '.')) return;
+  }
+  char replacement[128];
+  snprintf(replacement, sizeof(replacement), ".%.*s", (int)length, s->text + variant.start_byte);
+  dyn_diagnostic_fix(s, start, start, variant.start_byte + length, replacement, true);
+  dyn_diagnostic_source("note", s, start, variant.start_byte + length, "write .Variant where the enum is expected");
+}
+#include "renamed_members.inc"
+/* Whether the directory of file ends with the module path module. */
+static bool file_in_module(const char *file, const char *module) {
+  const char *slash = strrchr(file, '/');
+  size_t length = slash ? (size_t)(slash - file) : 0, want = strlen(module);
+  return length >= want && !memcmp(file + length - want, module, want) &&
+         (length == want || file[length - want - 1] == '/');
+}
+static bool renamed_row_matches(const char *module, const char *type, const char *old, const char *file,
+                                const char *type_name, const char *member, size_t member_length) {
+  return !strcmp(type, type_name) && strlen(old) == member_length && !memcmp(old, member, member_length) &&
+         file_in_module(file, module);
+}
+/* The new name of a renamed field or variant of type_name declared in
+   file, or NULL. The text lives until the thread's next call. */
+static const char *renamed_member(const char *file, const char *type_name, const char *member, size_t member_length,
+                                  bool variant) {
+  for (size_t i = 0; i < sizeof(renamed_members) / sizeof(renamed_members[0]); ++i) {
+    const RenamedMember *row = &renamed_members[i];
+    if (row->module && row->variant == variant &&
+        renamed_row_matches(row->module, row->type, row->old, file, type_name, member, member_length))
+      return row->renamed;
+  }
+  static _Thread_local char storage[1024];
+  const char *kind = variant ? "variant|" : "field|";
+  for (const char *at = getenv("DYN_TEST_MOVES"); at && *at;) {
+    const char *end = strchr(at, '\n');
+    size_t length = end ? (size_t)(end - at) : strlen(at);
+    if (length < sizeof(storage) && !strncmp(at, kind, strlen(kind))) {
+      memcpy(storage, at, length);
+      storage[length] = 0;
+      char *fields[5] = {storage};
+      size_t count = 1;
+      for (char *bar = strchr(storage, '|'); bar && count < 5; bar = strchr(bar + 1, '|')) {
+        *bar = 0;
+        fields[count++] = bar + 1;
+      }
+      if (count == 5 && renamed_row_matches(fields[1], fields[2], fields[3], file, type_name, member, member_length))
+        return fields[4];
+    }
+    at = end ? end + 1 : at + length;
+  }
+  return NULL;
+}
+/* The name a struct or enum was declared with: a generic instance's
+   template's. */
+static DynSpan struct_declaration_name(DynAstProgram *a, uint32_t sid) {
+  const DynAstStruct *st = &a->structs[sid];
+  return st->template_of && st->template_of - 1 < a->struct_count ? a->structs[st->template_of - 1].name : st->name;
+}
+static DynSpan enum_declaration_name(DynAstProgram *a, uint32_t eid) {
+  const DynAstEnum *en = &a->enums[eid];
+  return en->template_of && en->template_of - 1 < a->enum_count ? a->enums[en->template_of - 1].name : en->name;
+}
+/* The new name of the member named by span of the struct or enum declared
+   at declaration, when a library renamed it (renamed_members.inc); then the
+   message says so and `dyn fix` writes the new name. */
+static bool renamed_member_error(DynSpan declaration, DynSpan member, const DynSource *s, unsigned *errors,
+                                 bool variant, const char *what) {
+  const char *path, *text;
+  size_t length, at;
+  dyn_source_position(s, declaration.start_byte, &path, &text, &length, &at);
+  const char *name = s->text + declaration.start_byte;
+  size_t name_length = declaration.end_byte - declaration.start_byte;
+  size_t prefix = dyn_module_prefix_length(name, name_length);
+  name += prefix;
+  name_length -= prefix;
+  char type[256];
+  if (!path || name_length >= sizeof(type)) return false;
+  memcpy(type, name, name_length);
+  type[name_length] = 0;
+  /* A name may end the span with the member, as in .Variant. */
+  size_t member_length = 0;
+  while (member.start_byte + member_length < member.end_byte &&
+         (isalnum((unsigned char)s->text[member.start_byte + member_length]) ||
+          s->text[member.start_byte + member_length] == '_'))
+    ++member_length;
+  const char *renamed = renamed_member(path, type, s->text + member.start_byte, member_length, variant);
+  if (!renamed) return false;
+  char message[512];
+  snprintf(message, sizeof(message), "%s '%.*s' of %s was renamed '%s'", what, (int)member_length,
+           s->text + member.start_byte, type, renamed);
+  dyn_diagnostic_fix(s, member.start_byte, member.start_byte, member.start_byte + member_length, renamed, true);
+  error_span(member, s, errors, message);
+  return true;
 }
 /* Vet reports user code only: std implements these operations on purpose. */
 /* Vet reports only the user's own code, never std or vendored modules. */
@@ -1287,10 +1448,34 @@ static ConstantInt constant_int_at(DynAstProgram *a, DynExprId id, unsigned foll
     return (ConstantInt){0};
   if (follow && e->kind == DYN_EXPR_CONVERT)
     return constant_int_at(a, e->left, follow - 1);
+  /* #cast to an integer type keeps a constant that fits it, so a const
+     such as -#cast(isize, #sizeof(Frame)) stays one (an #asm immediate). */
+  if (follow && e->kind == DYN_EXPR_CAST && e->left != DYN_NO_EXPR) {
+    int64_t low, high;
+    switch (e->type) {
+    case DYN_TYPE_I8: low = INT8_MIN; high = INT8_MAX; break;
+    case DYN_TYPE_U8: low = 0; high = UINT8_MAX; break;
+    case DYN_TYPE_I16: low = INT16_MIN; high = INT16_MAX; break;
+    case DYN_TYPE_U16: low = 0; high = UINT16_MAX; break;
+    case DYN_TYPE_I32: low = INT32_MIN; high = INT32_MAX; break;
+    case DYN_TYPE_U32: low = 0; high = UINT32_MAX; break;
+    case DYN_TYPE_I64: case DYN_TYPE_ISIZE: low = INT64_MIN; high = INT64_MAX; break;
+    case DYN_TYPE_U64: case DYN_TYPE_USIZE: low = 0; high = INT64_MAX; break;
+    default: return (ConstantInt){0};
+    }
+    ConstantInt x = constant_int_at(a, e->left, follow - 1);
+    if (!x.valid || x.value < low || x.value > high) return (ConstantInt){0};
+    return x;
+  }
   if (follow && e->kind == DYN_EXPR_GLOBAL && e->integer < a->global_count &&
       a->globals[e->integer].is_const)
     return constant_int_at(a, a->globals[e->integer].initializer, follow - 1);
   if (e->kind == DYN_EXPR_INT || e->kind == DYN_EXPR_CHAR) {
+    /* A folded negative constant of a signed type is its two's complement. */
+    bool is_signed = e->type == DYN_TYPE_I8 || e->type == DYN_TYPE_I16 || e->type == DYN_TYPE_I32 ||
+                     e->type == DYN_TYPE_I64 || e->type == DYN_TYPE_ISIZE;
+    if (e->integer > INT64_MAX && is_signed && e->kind == DYN_EXPR_INT)
+      return (ConstantInt){.valid = true, .value = (int64_t)e->integer};
     if (e->integer > INT64_MAX)
       return (ConstantInt){.overflow = true};
     return (ConstantInt){.valid = true, .value = (int64_t)e->integer};
@@ -1543,9 +1728,7 @@ static void type_name_params(DynAstProgram *a, DynType t, const DynSource *s,
                     ? a->structs[a->structs[t - DYN_TYPE_STRUCT_BASE].template_of ? a->structs[t - DYN_TYPE_STRUCT_BASE].template_of - 1 : t - DYN_TYPE_STRUCT_BASE].name
                     : a->enums[a->enums[t - DYN_TYPE_ENUM_BASE].template_of ? a->enums[t - DYN_TYPE_ENUM_BASE].template_of - 1 : t - DYN_TYPE_ENUM_BASE].name;
     size_t begin = p.start_byte, length = p.end_byte - p.start_byte;
-    if (length > 22 && !memcmp(s->text + begin, "dyn_m", 5) &&
-        s->text[begin + 21] == '_')
-      begin += 22;
+    if (!type_names_qualified) begin += dyn_module_prefix_length(s->text + begin, length);
     size_t n = p.end_byte - begin;
     if (n >= cap)
       n = cap - 1;
@@ -1650,6 +1833,10 @@ static unsigned reflection_kind(Sema *sema, DynType t) {
     return 9;
   if (dyn_type_is_function(t))
     return 10;
+  if (t == DYN_TYPE_RAWPTR)
+    return 11;
+  if (t == DYN_TYPE_ANY)
+    return 12;
   return 0;
 }
 static void display_type_name(DynAstProgram *a, DynType t, const DynSource *s,
@@ -1674,6 +1861,11 @@ static void display_type_name(DynAstProgram *a, DynType t, const DynSource *s,
 void dyn_type_format(DynAstProgram *a, DynType t, const DynSource *s, char *out,
                      size_t capacity) {
   display_type_name(a, t, s, out, capacity);
+}
+void dyn_type_format_qualified(DynAstProgram *a, DynType t, const DynSource *s, char *out, size_t capacity) {
+  type_names_qualified = true;
+  display_type_name(a, t, s, out, capacity);
+  type_names_qualified = false;
 }
 #define type_name_into display_type_name
 static DynExprId reflection_expr(DynAstProgram *a, DynExprKind kind,
@@ -1778,9 +1970,12 @@ static void vet_format_template(const DynAstProgram *a, const DynAstFn *callee, 
     braces = true;
     unsigned char next = i + 1 < text->length ? text->data[i + 1] : 0;
     if (c == '{' && next == '}') ++holes;
-    else if (next != c) {
+    else if (c == '{' && next == 'x' && i + 2 < text->length && text->data[i + 2] == '}') {
+      ++holes;
+      ++i;
+    } else if (next != c) {
       sema_vet_note(s, a->expressions[template].span, false,
-                    c == '{' ? "format template: only {} inserts a value; write {{ for a literal brace"
+                    c == '{' ? "format template: only {} and {x} insert a value; write {{ for a literal brace"
                              : "format template: write }} for a literal brace");
       return;
     }
@@ -2107,9 +2302,11 @@ static DynType check_generic_call(Sema *sema, DynAstProgram *a, DynExprId id,
         DynType expected = DYN_TYPE_INFER;
         if (pass == 1) {
           DynType known = sema_work ? (sema_work_abort(), DYN_TYPE_ERROR) : dyn_ast_substitute(a, p.pattern, args);
+          /* A literal takes the parameter's type once every type parameter
+             the parameter names is bound (a concrete parameter names none). */
           bool bound = true;
           for (uint32_t k = 0; k < g.type_param_count; ++k)
-            bound &= args[k] != DYN_TYPE_INFER;
+            if (args[k] == DYN_TYPE_INFER && pattern_mentions(a, p.pattern, DYN_TYPE_PARAM_BASE + k, 0)) bound = false;
           if (bound) expected = known;
         }
         values[i] = check_expr(sema, a, arg, s, errors, expected);
@@ -2181,6 +2378,24 @@ static DynType check_generic_call(Sema *sema, DynAstProgram *a, DynExprId id,
       }
     if (failed)
       return a->expressions[id].type = DYN_TYPE_ERROR;
+  }
+  /* #volatile_load(T, address) and #volatile_store(T, address, value): T is
+     a plain integer of 1, 2, 4 or 8 bytes. */
+  DynSpan generic_name = a->functions[g.function].name;
+  if (dyn_reflection_prelude_span(generic_name, s) &&
+      (span_is(generic_name, s, "dyn_builtin_volatile_load") ||
+       span_is(generic_name, s, "dyn_builtin_volatile_store"))) {
+    bool load = span_is(generic_name, s, "dyn_builtin_volatile_load");
+    DynType width = args[0];
+    if (!(width == DYN_TYPE_U8 || width == DYN_TYPE_I8 || width == DYN_TYPE_U16 || width == DYN_TYPE_I16 ||
+          width == DYN_TYPE_U32 || width == DYN_TYPE_I32 || width == DYN_TYPE_U64 || width == DYN_TYPE_I64 ||
+          width == DYN_TYPE_USIZE || width == DYN_TYPE_ISIZE)) {
+      char name[384];
+      display_type_name(a, width, s, name, sizeof(name));
+      error_format(call, s, errors, "%s needs an integer type of 1, 2, 4 or 8 bytes, not %s",
+                   load ? "#volatile_load" : "#volatile_store", name);
+      return a->expressions[id].type = DYN_TYPE_ERROR;
+    }
   }
   uint32_t depth = 0;
   if (sema->current_function != UINT32_MAX &&
@@ -2333,11 +2548,13 @@ static bool struct_has_defaults(DynAstProgram *a, DynType type, unsigned depth) 
   return false;
 }
 /* T{}: a fresh value that the literal check fills with defaults. */
+/* T{} with no items. Its item_start is 0, not the end of the items: a
+   parallel sema worker's merge moves only an index inside the worker's own
+   items, so an end index would point past the merged program's items. */
 static DynExprId fresh_struct(DynAstProgram *a, DynType type, DynSpan span) {
   if (!sema_reserve_expr(a)) return DYN_NO_EXPR;
   a->expressions[a->expression_count] = (DynAstExpr){.kind = DYN_EXPR_STRUCT, .type = type,
-      .span = span, .left = DYN_NO_EXPR, .right = DYN_NO_EXPR,
-      .item_start = (uint32_t)a->item_count};
+      .span = span, .left = DYN_NO_EXPR, .right = DYN_NO_EXPR, .item_start = 0};
   return (DynExprId)a->expression_count++;
 }
 static DynType expand_untyped(Sema *sema, DynAstProgram *a, DynExprId id, DynExprId value,
@@ -2398,17 +2615,16 @@ static DynExprId reflection_info(Sema *sema, DynAstProgram *a, DynType operand, 
   DynAstStruct *st = &a->structs[info];
   DynAstEnum *en = &a->enums[kind_enum];
   bool abi =
-      st->field_count == 13 && a->structs[member].field_count == 3 &&
-      en->variant_count >= 11 &&
+      st->field_count == 12 && a->structs[member].field_count == 3 &&
+      en->variant_count >= 13 &&
       a->fields[st->field_start].type == DYN_TYPE_U64 &&
       a->fields[st->field_start + 1].type == DYN_TYPE_ENUM_BASE + kind_enum &&
       a->fields[st->field_start + 3].type == DYN_TYPE_USIZE &&
       a->fields[st->field_start + 4].type == DYN_TYPE_USIZE &&
-      a->fields[st->field_start + 5].type == DYN_TYPE_U64 &&
-      a->fields[st->field_start + 6].type == DYN_TYPE_USIZE &&
-      a->fields[st->field_start + 7].type == DYN_TYPE_USIZE &&
-      a->fields[st->field_start + 8].type == DYN_TYPE_USIZE &&
-      a->fields[st->field_start + 9].type == DYN_TYPE_U64;
+      a->fields[st->field_start + 5].type == DYN_TYPE_BOOL &&
+      a->fields[st->field_start + 6].type == DYN_TYPE_U64 &&
+      a->fields[st->field_start + 7].type == DYN_TYPE_U64 &&
+      a->fields[st->field_start + 8].type == DYN_TYPE_USIZE;
   if (!abi) {
     error_span(span, s, errors, "compiler TypeInfo ABI mismatch");
     return DYN_NO_EXPR;
@@ -2416,7 +2632,7 @@ static DynExprId reflection_info(Sema *sema, DynAstProgram *a, DynType operand, 
   char name[512];
   type_name_into(a, operand, s, name, sizeof(name));
   size_t length = strlen(name);
-  if (!reserve_reflection_string(a) || !reserve_reflection_items(a, 13)) {
+  if (!reserve_reflection_string(a) || !reserve_reflection_items(a, 12)) {
     error_out_of_memory(span, s, errors);
     return DYN_NO_EXPR;
   }
@@ -2430,8 +2646,8 @@ static DynExprId reflection_info(Sema *sema, DynAstProgram *a, DynType operand, 
   uint32_t string = (uint32_t)a->string_count;
   a->strings[a->string_count++] = (DynAstString){bytes, length};
   uint32_t start = (uint32_t)a->item_count;
-  a->item_count += 13;
-  DynExprId values[13];
+  a->item_count += 12;
+  DynExprId values[12];
   values[0] =
       reflection_expr(a, DYN_EXPR_INT, DYN_TYPE_U64, reflection_type_id(a, operand));
   unsigned k = reflection_kind(sema, operand);
@@ -2449,8 +2665,10 @@ static DynExprId reflection_info(Sema *sema, DynAstProgram *a, DynType operand, 
                    : sema_type_layout(sema, a, operand, true);
   values[3] = reflection_expr(a, DYN_EXPR_INT, DYN_TYPE_USIZE, size);
   values[4] = reflection_expr(a, DYN_EXPR_INT, DYN_TYPE_USIZE, alignment);
-  DynType element = DYN_TYPE_VOID, result = DYN_TYPE_VOID;
-  uint64_t array_length = 0, members = 0, parameters = 0;
+  DynType element = DYN_TYPE_VOID, underlying = DYN_TYPE_VOID;
+  uint64_t array_length = 0;
+  if (dyn_type_is_distinct(operand) && operand - DYN_TYPE_DISTINCT_BASE < a->alias_count)
+    underlying = a->aliases[operand - DYN_TYPE_DISTINCT_BASE].target;
   if (dyn_type_is_pointer(operand))
     element = pointer_info(a, operand)->pointee;
   else if (dyn_type_is_array(operand)) {
@@ -2458,39 +2676,33 @@ static DynExprId reflection_info(Sema *sema, DynAstProgram *a, DynType operand, 
     array_length = array_info(a, operand)->length;
   } else if (dyn_type_is_slice(operand))
     element = slice_info(a, operand)->element;
-  else if (dyn_type_is_struct(operand))
-    members = a->structs[operand - DYN_TYPE_STRUCT_BASE].field_count;
-  else if (dyn_type_is_enum(operand))
-    members = a->enums[operand - DYN_TYPE_ENUM_BASE].variant_count;
-  else if (dyn_type_is_function(operand)) {
-    DynAstFnType *fn = fn_type_info(a, operand);
-    parameters = fn->param_count;
-    result = fn->return_type;
-  }
+  else if (dyn_type_is_function(operand))
+    element = fn_type_info(a, operand)->return_type;
   uint64_t element_id = element == DYN_TYPE_VOID ? 0 : reflection_type_id(a, element),
-           result_id = result == DYN_TYPE_VOID ? 0 : reflection_type_id(a, result);
-  values[5] = reflection_expr(a, DYN_EXPR_INT, DYN_TYPE_U64, element_id);
-  values[6] = reflection_expr(a, DYN_EXPR_INT, DYN_TYPE_USIZE, array_length);
-  values[7] = reflection_expr(a, DYN_EXPR_INT, DYN_TYPE_USIZE, members);
-  values[8] = reflection_expr(a, DYN_EXPR_INT, DYN_TYPE_USIZE, parameters);
-  values[9] = reflection_expr(a, DYN_EXPR_INT, DYN_TYPE_U64, result_id);
+           underlying_id = underlying == DYN_TYPE_VOID ? 0 : reflection_type_id(a, underlying);
+  DynExprId sign = reflection_expr(a, DYN_EXPR_BOOL, DYN_TYPE_BOOL, 0);
+  if (sign != DYN_NO_EXPR) a->expressions[sign].boolean = signed_int(sema, operand);
+  values[5] = sign;
+  values[6] = reflection_expr(a, DYN_EXPR_INT, DYN_TYPE_U64, element_id);
+  values[7] = reflection_expr(a, DYN_EXPR_INT, DYN_TYPE_U64, underlying_id);
+  values[8] = reflection_expr(a, DYN_EXPR_INT, DYN_TYPE_USIZE, array_length);
   DynType member_type = DYN_TYPE_STRUCT_BASE + member;
   DynType member_slice = sema_intern_slice(a, member_type, true);
+  values[9] = reflection_expr(a, DYN_EXPR_NIL, member_slice, 0);
   values[10] = reflection_expr(a, DYN_EXPR_NIL, member_slice, 0);
   values[11] = reflection_expr(a, DYN_EXPR_NIL, member_slice, 0);
-  values[12] = reflection_expr(a, DYN_EXPR_NIL, member_slice, 0);
   if (dyn_type_is_struct(operand)) {
     DynAstStruct *subject = &a->structs[operand - DYN_TYPE_STRUCT_BASE];
     DynSpan *names = calloc(subject->field_count, sizeof(*names));
     DynType *types = calloc(subject->field_count, sizeof(*types));
     if (subject->field_count && (!names || !types))
-      values[10] = DYN_NO_EXPR;
+      values[9] = DYN_NO_EXPR;
     for (uint32_t i = 0; i < subject->field_count && names && types; ++i) {
       names[i] = a->fields[subject->field_start + i].name;
       types[i] = a->fields[subject->field_start + i].type;
     }
     if (names && types)
-      values[10] = reflection_members(a, s, member_type, member_slice, names,
+      values[9] = reflection_members(a, s, member_type, member_slice, names,
                                       types, subject->field_count, NULL, NULL,
                                       &a->fields[subject->field_start]);
     free(names);
@@ -2500,13 +2712,13 @@ static DynExprId reflection_info(Sema *sema, DynAstProgram *a, DynType operand, 
     DynSpan *names = calloc(subject->variant_count, sizeof(*names));
     DynType *types = calloc(subject->variant_count, sizeof(*types));
     if (subject->variant_count && (!names || !types))
-      values[11] = DYN_NO_EXPR;
+      values[10] = DYN_NO_EXPR;
     for (uint32_t i = 0; i < subject->variant_count && names && types; ++i) {
       names[i] = a->variants[subject->variant_start + i].name;
       types[i] = a->variants[subject->variant_start + i].payload_type;
     }
     if (names && types)
-      values[11] = reflection_members(a, s, member_type, member_slice, names,
+      values[10] = reflection_members(a, s, member_type, member_slice, names,
                                       types, subject->variant_count, NULL,
                                       &a->variants[subject->variant_start], NULL);
     free(names);
@@ -2516,19 +2728,19 @@ static DynExprId reflection_info(Sema *sema, DynAstProgram *a, DynType operand, 
     DynSpan *names = calloc(signature->param_count, sizeof(*names));
     DynType *types = calloc(signature->param_count, sizeof(*types));
     if (signature->param_count && (!names || !types))
-      values[12] = DYN_NO_EXPR;
+      values[11] = DYN_NO_EXPR;
     for (uint32_t i = 0; i < signature->param_count && names && types; ++i) {
       types[i] = a->fn_type_params[signature->param_start + i];
       if (reflected_fn != UINT32_MAX)
         names[i] = a->params[a->functions[reflected_fn].param_start + i].name;
     }
     if (names && types)
-      values[12] = reflection_members(a, s, member_type, member_slice, names,
+      values[11] = reflection_members(a, s, member_type, member_slice, names,
                                       types, signature->param_count, NULL, NULL, NULL);
     free(names);
     free(types);
   }
-  for (uint32_t i = 0; i < 13; ++i) {
+  for (uint32_t i = 0; i < 12; ++i) {
     if (values[i] == DYN_NO_EXPR) {
       error_out_of_memory(span, s, errors);
       return DYN_NO_EXPR;
@@ -2538,7 +2750,7 @@ static DynExprId reflection_info(Sema *sema, DynAstProgram *a, DynType operand, 
   }
   DynExprId built = sema_push_expr(a, (DynAstExpr){.kind = DYN_EXPR_STRUCT, .boolean_reflection = true,
       .type = DYN_TYPE_STRUCT_BASE + info, .integer = info, .left = DYN_NO_EXPR, .right = DYN_NO_EXPR,
-      .item_start = start, .item_count = 13, .span = span});
+      .item_start = start, .item_count = 12, .span = span});
   if (built == DYN_NO_EXPR) error_out_of_memory(span, s, errors);
   return built;
 }
@@ -2585,7 +2797,9 @@ static void sema_fill_type_table(Sema *sema, DynAstProgram *a, const DynSource *
       if (item < a->expression_count) ok = type_table_add(a, &types, &count, &capacity, a->expressions[item].type);
     }
   }
-  /* The types inside: struct fields, array elements, enum payloads. */
+  /* The types inside: struct fields, array, slice and pointer elements,
+     enum payloads. A reader that fills a struct through reflection, such as
+     a decoder of a []Route field, needs each element's TypeInfo. */
   for (size_t i = 0; i < count && ok; ++i) {
     DynType type = types[i];
     if (dyn_type_is_distinct(type) && type - DYN_TYPE_DISTINCT_BASE < a->alias_count)
@@ -2596,6 +2810,10 @@ static void sema_fill_type_table(Sema *sema, DynAstProgram *a, const DynSource *
         ok = type_table_add(a, &types, &count, &capacity, a->fields[st->field_start + f].type);
     } else if (dyn_type_is_array(type))
       ok = type_table_add(a, &types, &count, &capacity, array_info(a, type)->element);
+    else if (slice_info(a, type))
+      ok = type_table_add(a, &types, &count, &capacity, slice_info(a, type)->element);
+    else if (pointer_info(a, type))
+      ok = type_table_add(a, &types, &count, &capacity, pointer_info(a, type)->pointee);
     else if (dyn_type_is_enum(type)) {
       const DynAstEnum *en = &a->enums[type - DYN_TYPE_ENUM_BASE];
       for (uint32_t v = 0; v < en->variant_count && ok; ++v)
@@ -2775,6 +2993,192 @@ static void check_nocopy_value(DynAstProgram *a, DynExprId id, const DynSource *
                name);
 }
 
+/* A function whose body is only #asm statements, with no outputs, gets no
+   prologue, frame or stack check. Its operands can only be its parameters
+   (in their ABI registers), constants and function names; only it may
+   change the stack pointer. */
+static bool asm_statement(const DynAstProgram *a, const DynAstStmt *st, const DynAstExpr **asm_expr) {
+  if (st->kind != DYN_STMT_IF || !st->bare_block || !st->body_count) return false;
+  const DynAstStmt *first = &a->statements[a->children[st->body_start]];
+  if (first->kind != DYN_STMT_EXPR || first->expression == DYN_NO_EXPR ||
+      a->expressions[first->expression].kind != DYN_EXPR_ASM)
+    return false;
+  for (uint32_t k = 1; k < st->body_count; ++k) {
+    const DynAstStmt *other = &a->statements[a->children[st->body_start + k]];
+    if (other->kind != DYN_STMT_IF || other->body_count) return false; /* an output */
+  }
+  *asm_expr = &a->expressions[first->expression];
+  return true;
+}
+static void sema_asm_only(Sema *sema, DynAstProgram *a, uint32_t f, const DynSource *s, unsigned *errors) {
+  DynAstFn *fn = &a->functions[f];
+  bool only = fn->body_count > 0;
+  const DynAstExpr *last = NULL;
+  for (uint32_t i = 0; i < fn->body_count && only; ++i)
+    only = asm_statement(a, &a->statements[a->children[fn->body_start + i]], &last);
+  fn->asm_only = only;
+  fn->asm_ends = only && last && last->boolean;
+  fn->asm_kept = only && (fn->asm_ends || fn->return_type != DYN_TYPE_VOID);
+  for (uint32_t i = 0; i < fn->body_count && only && !fn->asm_kept; ++i) {
+    const DynAstExpr *block = NULL;
+    asm_statement(a, &a->statements[a->children[fn->body_start + i]], &block);
+    fn->asm_kept = block && block->instance != 0;
+  }
+  if (!only) {
+    if (sema->function_writes_sp)
+      error_span(sema->function_sp_span, s, errors,
+                 "#asm changes the stack pointer; only a function whose body is only #asm may");
+    return;
+  }
+  for (uint32_t i = 0; i < fn->body_count; ++i) {
+    const DynAstExpr *e = NULL;
+    asm_statement(a, &a->statements[a->children[fn->body_start + i]], &e);
+    for (uint32_t k = 0; k < e->item_count; ++k) {
+      const DynAstExpr *x = &a->expressions[a->items[e->item_start + k].expression];
+      bool parameter = x->kind == DYN_EXPR_NAME && x->integer >= fn->local_start &&
+                       x->integer < (uint64_t)fn->local_start + fn->param_count;
+      ConstantInt c = constant_int_at(a, a->items[e->item_start + k].expression, 8);
+      if (!parameter && x->kind != DYN_EXPR_FUNCTION && !(c.valid && !c.overflow))
+        error_span(x->span, s, errors,
+                   "in a function whose body is only #asm, operands are its parameters, constants and function names");
+    }
+  }
+}
+/* #asm: the operands, then the template against the target's table. */
+static unsigned asm_operand_width(Sema *sema, DynAstProgram *a, DynType t) {
+  t = underlying_type(a, t);
+  switch (t) {
+  case DYN_TYPE_BOOL: case DYN_TYPE_I8: case DYN_TYPE_U8: return 8;
+  case DYN_TYPE_I16: case DYN_TYPE_U16: return 16;
+  case DYN_TYPE_I32: case DYN_TYPE_U32: return 32;
+  case DYN_TYPE_I64: case DYN_TYPE_U64: return 64;
+  case DYN_TYPE_ISIZE: case DYN_TYPE_USIZE: case DYN_TYPE_RAWPTR: return sema->pointer_bytes * 8;
+  default: break;
+  }
+  if (dyn_type_is_pointer(t) || dyn_type_is_function(t)) return sema->pointer_bytes * 8;
+  return 0;
+}
+static bool asm_place(const DynAstProgram *a, DynExprId id) {
+  const DynAstExpr *e = &a->expressions[id];
+  return e->kind == DYN_EXPR_NAME || e->kind == DYN_EXPR_FIELD ||
+         (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_DEREF);
+}
+static DynType sema_check_asm(Sema *sema, DynAstProgram *a, DynExprId id, const DynSource *s, unsigned *errors) {
+  DynAstExpr *e = &a->expressions[id];
+  sema->asm_ok = false;
+  sema->asm_written = 0;
+  sema->asm_writes_sp = sema->asm_ends_flow = false;
+  const DynTarget *target = dyn_context_target(&s->context);
+  AsmArch arch = asm_arch_for(target->arch);
+  for (uint32_t i = 0; i < e->item_count; ++i)
+    check_expr(sema, a, a->items[e->item_start + i].expression, s, errors, DYN_TYPE_INFER);
+  e = &a->expressions[id];
+  if (arch == ASM_ARCH_COUNT) {
+    error_format(e->span, s, errors, "#asm has no assembler for %s; use Dyn code there", target->name);
+    return e->type = DYN_TYPE_ERROR;
+  }
+  if (e->item_count > 32) {
+    error_span(e->span, s, errors, "#asm takes at most 32 operands");
+    return e->type = DYN_TYPE_ERROR;
+  }
+  AsmHoleInfo infos[32];
+  memset(infos, 0, sizeof(infos));
+  for (uint32_t i = 0; i < e->item_count; ++i) {
+    DynExprId item = a->items[e->item_start + i].expression;
+    DynAstExpr *x = &a->expressions[item];
+    if (x->type == DYN_TYPE_ERROR) return e->type = DYN_TYPE_ERROR;
+    if (x->kind == DYN_EXPR_FUNCTION) {
+      infos[i].kind = ASM_HOLE_FUNCTION;
+      continue;
+    }
+    ConstantInt c = constant_int_at(a, item, 8);
+    if (c.valid && !c.overflow && integer(sema, x->type)) {
+      /* The code generators read the value sema found: the operand
+         becomes its literal. */
+      if (x->kind != DYN_EXPR_INT) {
+        x->kind = DYN_EXPR_INT;
+        x->integer = (uint64_t)c.value;
+        x->left = x->right = DYN_NO_EXPR;
+        x->item_count = 0;
+      }
+      infos[i].kind = ASM_HOLE_CONSTANT;
+      infos[i].value = c.value;
+      infos[i].width = (uint8_t)asm_operand_width(sema, a, x->type);
+      continue;
+    }
+    unsigned width = asm_operand_width(sema, a, x->type);
+    if (!width) {
+      char name[256];
+      display_type_name(a, x->type, s, name, sizeof(name));
+      error_format(x->span, s, errors, "#asm operands are integers, bools, pointers or function names; this one is %s",
+                   name);
+      return e->type = DYN_TYPE_ERROR;
+    }
+    infos[i].kind = ASM_HOLE_VALUE;
+    infos[i].width = (uint8_t)width;
+    infos[i].assignable = asm_place(a, item);
+  }
+  const DynAstString *text = &a->strings[e->integer];
+  const char *lines[256];
+  size_t lengths[256], line_count = 0;
+  size_t begin = 0;
+  for (size_t i = 0; i <= text->length && line_count < 256; ++i)
+    if (i == text->length || text->data[i] == '\n') {
+      lines[line_count] = (const char *)text->data + begin;
+      lengths[line_count++] = i - begin;
+      begin = i + 1;
+    }
+  AsmBlock block;
+  if (!asm_parse(arch, lines, lengths, line_count, infos, e->item_count, &block)) {
+    if (block.error_hole >= 0 && (uint32_t)block.error_hole < e->item_count) {
+      /* A width mismatch names the operand and its type. */
+      const DynAstExpr *x = &a->expressions[a->items[e->item_start + block.error_hole].expression];
+      char name[256];
+      display_type_name(a, x->type, s, name, sizeof(name));
+      error_format(x->span, s, errors, "%s needs a %u-bit value; %.*s is %s", block.error_mnemonic,
+                   (unsigned)block.error_width, (int)(x->span.end_byte - x->span.start_byte), s->text + x->span.start_byte,
+                   name);
+    } else if (block.error_line && line_count > 1)
+      error_format(e->span, s, errors, "#asm line %u: %s", block.error_line, block.error);
+    else error_format(e->span, s, errors, "#asm: %s", block.error);
+    asm_block_free(&block);
+    return e->type = DYN_TYPE_ERROR;
+  }
+  bool ok = true;
+  for (uint32_t i = 0; i < e->item_count; ++i) {
+    const AsmHoleUse *use = &block.holes[i];
+    DynAstExpr *x = &a->expressions[a->items[e->item_start + i].expression];
+    if (!(use->access & ASM_ACCESS_WRITE)) continue;
+    if (infos[i].kind != ASM_HOLE_VALUE || !infos[i].assignable) {
+      error_format(x->span, s, errors, "#asm writes operand %u; give a variable or a field, not %.*s", i + 1,
+                   (int)(x->span.end_byte - x->span.start_byte), s->text + x->span.start_byte);
+      ok = false;
+      continue;
+    }
+    sema->asm_written |= UINT32_C(1) << i;
+  }
+  /* Registers the text names itself (not x0): an asm-only function that
+     does may rely on where its arguments arrive, so it is never inlined. */
+  bool named = false;
+  for (size_t k = 0; k < block.count && !named; ++k)
+    for (size_t o = 0; block.instructions[k].entry && o < block.instructions[k].count && !named; ++o) {
+      const AsmOperand *op = &block.instructions[k].operands[o];
+      named = (op->kind == ASM_OPERAND_REG && op->cls == ASM_CLASS_GPR && !(op->reg == 0 && (arch == ASM_RISCV64 || arch == ASM_RISCV32))) ||
+              (op->kind == ASM_OPERAND_MEM && op->reg >= 0 && op->hole < 0);
+    }
+  sema->asm_writes_sp = block.writes_sp;
+  sema->asm_ends_flow = block.ends_flow;
+  e->boolean = block.ends_flow;
+  e->instance = (uint32_t)block.writes_sp | (uint32_t)named << 1;
+  sema->asm_sp_span = e->span;
+  if (block.writes_sp && !sema->function_writes_sp) {
+    sema->function_writes_sp = true;
+    sema->function_sp_span = e->span;
+  }
+  asm_block_free(&block);
+  sema->asm_ok = ok;
+  return e->type = ok ? DYN_TYPE_VOID : DYN_TYPE_ERROR;
+}
 static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
                                const DynSource *s, unsigned *errors,
                                DynType expected) {
@@ -2809,6 +3213,7 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
     DynType op_t = check_expr_allow_fallible(sema, a, a->expressions[id].left, s, errors, DYN_TYPE_INFER, true);
     if (op_t == DYN_TYPE_ERROR) return a->expressions[id].type = DYN_TYPE_ERROR;
     if (!type_is_fallible(a, op_t)) {
+      infallible_handler_fix(s, span, true);
       error_span(span, s, errors, "'try' requires a fallible expression");
       return a->expressions[id].type = DYN_TYPE_ERROR;
     }
@@ -2830,6 +3235,7 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
     DynType op_t = check_expr_allow_fallible(sema, a, a->expressions[id].left, s, errors, DYN_TYPE_INFER, true);
     if (op_t == DYN_TYPE_ERROR) return a->expressions[id].type = DYN_TYPE_ERROR;
     if (!type_is_fallible(a, op_t)) {
+      infallible_handler_fix(s, span, false);
       error_span(span, s, errors, "'catch' requires a fallible expression");
       return a->expressions[id].type = DYN_TYPE_ERROR;
     }
@@ -2900,9 +3306,14 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
     }
     uint32_t eid = qualified_enum,
              variant = sema_find_variant(a, eid, a->expressions[id].span, s);
+    if (s->context.fix_pass && !shorthand_enum && !sema->union_pattern && variant != UINT32_MAX &&
+        expected == DYN_TYPE_ENUM_BASE + eid)
+      shorthand_fix(a, a->expressions[id].left, a->expressions[id].span, s);
     a->expressions[id].left = DYN_NO_EXPR;
     if (variant == UINT32_MAX) {
-      error_span(a->expressions[id].span, s, errors, "unknown enum variant");
+      if (!renamed_member_error(enum_declaration_name(a, eid), a->expressions[id].span, s, errors, true,
+                                "variant"))
+        error_span(a->expressions[id].span, s, errors, "unknown enum variant");
       /* An unknown .Variant keeps the enum it was checked against, so the
          language server can list the variants it could have named. */
       if (shorthand_enum)
@@ -3496,56 +3907,11 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
     }
     return a->expressions[id].type = target;
   }
-  if (a->expressions[id].kind == DYN_EXPR_SYSCALL) {
-    if (a->expressions[id].item_count < 1 || a->expressions[id].item_count > 7)
-      error_span(a->expressions[id].span, s, errors,
-                 "#syscall requires syscall number and at most six arguments");
-    for (uint32_t i = 0; i < a->expressions[id].item_count; ++i) {
-      DynType t = check_expr(sema, a, a->items[a->expressions[id].item_start + i].expression, s,
-                             errors, DYN_TYPE_INFER);
-      if (!integer(sema, t) && !dyn_type_is_pointer(t))
-        error_span(a->expressions[a->items[a->expressions[id].item_start + i].expression].span,
-                   s, errors, "#syscall arguments require integer or pointer");
-    }
-    if (!strcmp(dyn_context_target(&s->context)->kernel, "none"))
-      error_span(a->expressions[id].span, s, errors,
-                 "#syscall requires an operating system; bare-metal targets have none");
-    if (a->expressions[id].item_count &&
-        !strcmp(dyn_context_target(&s->context)->kernel, "linux") &&
-        strcmp(dyn_context_target(&s->context)->arch, "x86_64")) {
-      DynExprId number_id = a->items[a->expressions[id].item_start].expression;
-      DynAstExpr *number = &a->expressions[number_id];
-      uint64_t native = 0;
-      /* A named constant, such as sys.Openat, folds to its number. */
-      ConstantUInt named = constant_uint_at(a, number_id, 8);
-      if (number->kind != DYN_EXPR_INT && named.valid && !named.overflow) {
-        number->kind = DYN_EXPR_INT;
-        number->integer = named.value;
-        number->left = number->right = DYN_NO_EXPR;
-      }
-      if (number->kind != DYN_EXPR_INT)
-        error_span(number->span, s, errors,
-                   "non-x86 Linux #syscall number must be a constant portable Linux "
-                   "syscall ID");
-      else if (!dyn_target_syscall_number(dyn_context_target(&s->context),
-                                          number->integer, &native)) {
-        const char *name = NULL, *replacement = NULL;
-        if (!dyn_target_syscall_name(number->integer, &name, &replacement))
-          error_format(number->span, s, errors,
-                       "syscall %llu is not an x86-64 Linux syscall number; #syscall takes "
-                       "x86-64 numbers and maps them to %s",
-                       (unsigned long long)number->integer,
-                       dyn_context_target(&s->context)->name);
-        else
-          error_format(number->span, s, errors, "syscall %llu (%s) does not exist on %s; %s",
-                       (unsigned long long)number->integer, name,
-                       dyn_context_target(&s->context)->name,
-                       replacement ? replacement : "it has no portable replacement");
-      } else
-        number->integer = native;
-    }
-    return a->expressions[id].type = DYN_TYPE_ISIZE;
+  if (a->expressions[id].kind == DYN_EXPR_ASM_RESULT) {
+    /* The assignment that writes an #asm output: the place's type. */
+    return a->expressions[id].type = expected == DYN_TYPE_INFER ? DYN_TYPE_ERROR : expected;
   }
+  if (a->expressions[id].kind == DYN_EXPR_ASM) return sema_check_asm(sema, a, id, s, errors);
   if (a->expressions[id].kind == DYN_EXPR_CONVERT)
     return a->expressions[id].type;
   if (a->expressions[id].kind == DYN_EXPR_NIL) {
@@ -3614,7 +3980,9 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
       uint32_t item_index = a->expressions[id].item_start + i;
       uint32_t field = sema_find_field(a, sid, a->items[item_index].name, s);
       if (field == UINT32_MAX) {
-        error_span(a->items[item_index].name, s, errors, "unknown struct field");
+        if (!renamed_member_error(struct_declaration_name(a, sid), a->items[item_index].name, s, errors, false,
+                                  "field"))
+          error_span(a->items[item_index].name, s, errors, "unknown struct field");
         continue;
       }
       a->items[item_index].field_index = field;
@@ -3672,6 +4040,8 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
     if (field == UINT32_MAX) {
       char type_text[400], message[512];
       DynSpan name = a->expressions[id].span;
+      if (renamed_member_error(struct_declaration_name(a, sid), name, s, errors, false, "field"))
+        return a->expressions[id].type = DYN_TYPE_ERROR;
       type_name_into(a, base, s, type_text, sizeof(type_text));
       snprintf(message, sizeof(message), "%s has no field '%.*s'", type_text,
                (int)(name.end_byte - name.start_byte), s->text + name.start_byte);
@@ -4361,7 +4731,9 @@ static bool sema_case_v2(Sema *sema, DynAstProgram *a, DynAstStmt *st,
             error_span(p->span, s, errors, "enum is not a member of this error union");
             continue;
           }
+          sema->union_pattern = true;
           DynType t = check_expr(sema, a, p->first, s, errors, member_t);
+          sema->union_pattern = false;
           DynAstExpr *pe = &a->expressions[p->first];
           if (t != member_t || pe->kind != DYN_EXPR_ENUM) {
             error_span(p->span, s, errors, "case enum pattern type mismatch");
@@ -4670,171 +5042,6 @@ static bool returns_local_borrow(Sema *sema, DynAstProgram *a, DynExprId id) {
 
 #include "lifetime.h"
 
-/* Expression builders for loop rewrites: typed nodes that wrap and are not
-   checked again. */
-static DynExprId step_name(DynAstProgram *a, uint32_t local, DynType type, DynSpan span) {
-  return sema_push_expr(a, (DynAstExpr){.kind = DYN_EXPR_NAME, .type = type, .span = span,
-                                        .left = DYN_NO_EXPR, .right = DYN_NO_EXPR, .integer = local});
-}
-static DynExprId step_op(DynAstProgram *a, DynOperator op, DynType type, DynExprId left, DynExprId right,
-                         DynSpan span) {
-  if (left == DYN_NO_EXPR || (right == DYN_NO_EXPR && op != DYN_OP_BIT_NOT)) return DYN_NO_EXPR;
-  return sema_push_expr(a, (DynAstExpr){.kind = right == DYN_NO_EXPR ? DYN_EXPR_UNARY : DYN_EXPR_BINARY,
-                                        .op = op, .type = type, .left = left, .right = right, .span = span,
-                                        .wrap = true});
-}
-static DynExprId step_cast(DynAstProgram *a, DynExprId value, DynType type, DynSpan span) {
-  if (value == DYN_NO_EXPR) return DYN_NO_EXPR;
-  return sema_push_expr(a, (DynAstExpr){.kind = DYN_EXPR_CAST, .type = type, .integer = type,
-                                        .left = value, .right = DYN_NO_EXPR, .span = span});
-}
-static DynExprId step_constant(DynAstProgram *a, DynType type, uint64_t value, DynSpan span) {
-  return sema_push_expr(a, (DynAstExpr){.kind = DYN_EXPR_INT, .type = type, .integer = value,
-                                        .left = DYN_NO_EXPR, .right = DYN_NO_EXPR, .span = span});
-}
-/* 1 when x - y borrows (x < y as unsigned), 0 otherwise, without a branch:
-   ((~x & y) | (~(x ^ y) & (x - y))) >> (width - 1). */
-static DynExprId step_borrow(DynAstProgram *a, DynType u, unsigned width, DynExprId x1, DynExprId y1,
-                             DynExprId x2, DynExprId y2, DynExprId x3, DynExprId y3, DynSpan span) {
-  DynExprId low = step_op(a, DYN_OP_BIT_AND, u, step_op(a, DYN_OP_BIT_NOT, u, x1, DYN_NO_EXPR, span), y1, span);
-  DynExprId same = step_op(a, DYN_OP_BIT_NOT, u, step_op(a, DYN_OP_BIT_XOR, u, x2, y2, span), DYN_NO_EXPR, span);
-  DynExprId high = step_op(a, DYN_OP_BIT_AND, u, same, step_op(a, DYN_OP_SUB, u, x3, y3, span), span);
-  return step_op(a, DYN_OP_SHR, u, step_op(a, DYN_OP_BIT_OR, u, low, high, span),
-                 step_constant(a, u, width - 1, span), span);
-}
-static DynType unsigned_of(Sema *sema, DynType t) {
-  switch (underlying_type(sema->program, t)) {
-  case DYN_TYPE_I8: return DYN_TYPE_U8;
-  case DYN_TYPE_I16: return DYN_TYPE_U16;
-  case DYN_TYPE_I32: return DYN_TYPE_U32;
-  case DYN_TYPE_I64: return DYN_TYPE_U64;
-  case DYN_TYPE_ISIZE: return DYN_TYPE_USIZE;
-  default: return underlying_type(sema->program, t);
-  }
-}
-static bool step_hoist(Sema *sema, uint32_t local, DynExprId init, uint32_t stmt, DynSpan span,
-                       const DynSource *s, unsigned *errors) {
-  if (sema->hoist_count == sema->hoist_capacity) {
-    size_t c = sema->hoist_capacity ? sema->hoist_capacity * 2 : 8;
-    struct SemaHoist *grown = realloc(sema->hoists, c * sizeof(*grown));
-    if (!grown) { error_out_of_memory(span, s, errors); return false; }
-    sema->hoists = grown;
-    sema->hoist_capacity = c;
-  }
-  sema->hoists[sema->hoist_count++] = (struct SemaHoist){.call = DYN_NO_EXPR, .init = init, .local = local,
-                                                          .stmt = stmt, .local_stmt = UINT32_MAX};
-  return true;
-}
-static uint32_t step_local(Sema *sema, DynAstProgram *a, DynType type, DynSpan name, unsigned depth) {
-  if (!reserve_local(a)) return UINT32_MAX;
-  uint32_t id = (uint32_t)a->local_count;
-  a->locals[a->local_count++] = (DynAstLocal){.name = name, .type = type, .used = true, .depth = depth,
-                                              .owner_function = sema->current_function};
-  return id;
-}
-/* for i in #step(first..last, n) { body } runs as
-     lo := first; hi := last; step := n            (once, in order)
-     for k in start..=end { i := T(U(lo) + k * U(step)); body }
-   where U is T's unsigned type, end = (U(hi) - U(lo) - 1) / U(step) for
-   `..` and (U(hi) - U(lo)) / U(step) for `..=`, and start is 1 with end 0
-   when the range is empty, chosen by a branch-free borrow test. #reverse
-   walks k down. Every operator wraps and none can overflow, so the counter
-   never passes the type's limit. Returns the binding's local in *binding,
-   and leaves st a plain inclusive range over k. */
-static bool sema_step_rewrite(Sema *sema, DynAstProgram *a, DynAstStmt *st, DynType type, const DynSource *s,
-                              unsigned *errors, uint32_t *binding) {
-  SEMA_SERIAL_ONLY(return false);
-  DynSpan span = st->span;
-  if (dyn_type_is_distinct(type)) {
-    error_span(span, s, errors, "#step needs a plain integer range");
-    return false;
-  }
-  DynType step_type = check_expr(sema, a, st->step, s, errors, type);
-  if (step_type == DYN_TYPE_ERROR) return false;
-  if (step_type != type) {
-    char want[128], message[256];
-    type_name_into(a, type, s, want, sizeof(want));
-    snprintf(message, sizeof(message), "#step's step must have the range's type %s", want);
-    error_span(a->expressions[st->step].span, s, errors, message);
-    return false;
-  }
-  ConstantInt constant = constant_int(a, st->step);
-  ConstantUInt constant_unsigned = constant_uint(a, st->step);
-  if ((signed_int(sema, type) && constant.valid && constant.value <= 0) ||
-      (!signed_int(sema, type) && constant_unsigned.valid && constant_unsigned.value == 0)) {
-    error_span(a->expressions[st->step].span, s, errors, "#step needs a positive step");
-    return false;
-  }
-  DynType u = unsigned_of(sema, type);
-  unsigned width = bits(sema, u);
-  uint32_t stmt = (uint32_t)(st - a->statements);
-  unsigned depth = sema->block_depth;
-  uint32_t lo = step_local(sema, a, type, (DynSpan){0}, depth), hi = step_local(sema, a, type, (DynSpan){0}, depth),
-           step = step_local(sema, a, type, (DynSpan){0}, depth);
-  if (lo == UINT32_MAX || hi == UINT32_MAX || step == UINT32_MAX ||
-      !step_hoist(sema, lo, st->target, stmt, span, s, errors) ||
-      !step_hoist(sema, hi, st->expression, stmt, span, s, errors) ||
-      !step_hoist(sema, step, st->step, stmt, span, s, errors)) {
-    error_out_of_memory(span, s, errors);
-    return false;
-  }
-#define STEP_U(local) step_cast(a, step_name(a, local, type, span), u, span)
-  /* Order-preserving unsigned views for the borrow test: flipping the sign
-     bit maps a signed range onto the unsigned one in order. */
-  uint64_t flip = signed_int(sema, type) ? UINT64_C(1) << (width - 1) : 0;
-#define STEP_ORDER(local) step_op(a, DYN_OP_BIT_XOR, u, STEP_U(local), step_constant(a, u, flip, span), span)
-  DynExprId borrow, distance;
-  if (st->for_inclusive) {
-    /* Empty when hi < lo: hi - lo borrows. */
-    borrow = step_borrow(a, u, width, STEP_ORDER(hi), STEP_ORDER(lo), STEP_ORDER(hi), STEP_ORDER(lo),
-                         STEP_ORDER(hi), STEP_ORDER(lo), span);
-    distance = step_op(a, DYN_OP_SUB, u, STEP_U(hi), STEP_U(lo), span);
-  } else {
-    /* Empty unless lo < hi: lo - hi borrows. */
-    DynExprId below = step_borrow(a, u, width, STEP_ORDER(lo), STEP_ORDER(hi), STEP_ORDER(lo), STEP_ORDER(hi),
-                                  STEP_ORDER(lo), STEP_ORDER(hi), span);
-    borrow = step_op(a, DYN_OP_BIT_XOR, u, below, step_constant(a, u, 1, span), span);
-    distance = step_op(a, DYN_OP_SUB, u, step_op(a, DYN_OP_SUB, u, STEP_U(hi), STEP_U(lo), span),
-                       step_constant(a, u, 1, span), span);
-  }
-  /* mask is all ones for a non-empty range and zero for an empty one. */
-  DynExprId mask = step_op(a, DYN_OP_SUB, u, borrow, step_constant(a, u, 1, span), span);
-  DynExprId end = step_op(a, DYN_OP_BIT_AND, u, step_op(a, DYN_OP_DIV, u, distance, STEP_U(step), span), mask, span);
-  /* start: 1 when empty (borrow 1), 0 otherwise; the borrow expression is
-     rebuilt so each node has one parent. */
-  DynExprId start = st->for_inclusive
-                        ? step_borrow(a, u, width, STEP_ORDER(hi), STEP_ORDER(lo), STEP_ORDER(hi), STEP_ORDER(lo),
-                                      STEP_ORDER(hi), STEP_ORDER(lo), span)
-                        : step_op(a, DYN_OP_BIT_XOR, u,
-                                  step_borrow(a, u, width, STEP_ORDER(lo), STEP_ORDER(hi), STEP_ORDER(lo),
-                                              STEP_ORDER(hi), STEP_ORDER(lo), STEP_ORDER(hi), span),
-                                  step_constant(a, u, 1, span), span);
-  uint32_t counter = step_local(sema, a, u, (DynSpan){0}, depth + 1);
-  uint32_t value = step_local(sema, a, type, st->name, depth + 1);
-  DynExprId scaled = counter == UINT32_MAX ? DYN_NO_EXPR
-                                           : step_op(a, DYN_OP_MUL, u, step_name(a, counter, u, span), STEP_U(step), span);
-  DynExprId bound = step_cast(a, step_op(a, DYN_OP_ADD, u, STEP_U(lo), scaled, span), type, span);
-#undef STEP_U
-#undef STEP_ORDER
-  if (start == DYN_NO_EXPR || end == DYN_NO_EXPR || bound == DYN_NO_EXPR || value == UINT32_MAX) {
-    error_out_of_memory(span, s, errors);
-    return false;
-  }
-  a->locals[value].active = true;
-  a->locals[value].loop_variable = true;
-  a->locals[value].used = false;
-  /* The binding is declared at the top of the body, before its first statement. */
-  if (st->body_count && !step_hoist(sema, value, bound, a->children[st->body_start], span, s, errors))
-    return false;
-  st->target = start;
-  st->expression = end;
-  st->for_inclusive = true;
-  st->for_step = false;
-  st->declared_type = u;
-  st->local_id = counter;
-  *binding = value;
-  return true;
-}
 static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
                               const DynSource *s, unsigned *errors);
 static bool sema_stmt(Sema *sema, DynAstProgram *a, DynAstStmt *st,
@@ -4975,7 +5182,14 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
         bool quoted = m.end_byte > m.start_byte + 1;
         snprintf(message, sizeof(message), "#assert failed%s%.*s", quoted ? ": " : "",
                  quoted ? (int)(m.end_byte - m.start_byte - 2) : 0, quoted ? s->text + m.start_byte + 1 : "");
-        error_span(st->span, s, errors, message);
+        /* The prelude's checks (#sqrt of an integer) belong at the call. */
+        if (sema_report.has_origin && dyn_reflection_prelude_span(st->span, s)) {
+          bool origin = sema_report.has_origin;
+          sema_report.has_origin = false;
+          error_span(sema_report.origin, s, errors, quoted ? message + strlen("#assert failed: ") : message);
+          sema_report.has_origin = origin;
+        } else
+          error_span(st->span, s, errors, message);
         sema_report.assert_failed = true;
       }
     }
@@ -5085,10 +5299,9 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
     return sema_stmt(sema, a, st, s, errors);
   }
   if (st->kind == DYN_STMT_EXPR) {
-    DynExprKind original = a->expressions[st->expression].kind;
     DynType value =
         check_expr(sema, a, st->expression, s, errors, DYN_TYPE_INFER);
-    if (original != DYN_EXPR_SYSCALL && value != DYN_TYPE_VOID &&
+    if (value != DYN_TYPE_VOID &&
         value != DYN_TYPE_ERROR)
       error_span(st->span, s, errors,
                  "discard non-void call result with '_ = call()'");
@@ -5288,20 +5501,6 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
       if (st->for_pointer) {
         error_span(st->span, s, errors,
                    "range for-in binds values; remove the pointer binding");
-        return false;
-      }
-      if (st->for_step) {
-        if (local_name_conflict(sema, a, st->name, s, true)) {
-          error_span(st->name, s, errors, local_name_conflict(sema, a, st->name, s, true));
-          return false;
-        }
-        uint32_t binding;
-        if (!sema_step_rewrite(sema, a, st, type, s, errors, &binding)) return false;
-        bool pushed = push_loop(sema, st, s, errors);
-        (void)sema_block(sema, a, st->body_start, st->body_count, s, errors, true);
-        if (pushed)
-          pop_loop(sema);
-        a->locals[binding].active = false;
         return false;
       }
       if (local_name_conflict(sema, a, st->name, s, true)) {
@@ -5539,7 +5738,15 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
     return false;
   }
   if (discard_name(st->name, s)) {
-    (void)check_expr(sema, a, st->expression, s, errors, DYN_TYPE_INFER);
+    DynType discarded = check_expr(sema, a, st->expression, s, errors, DYN_TYPE_INFER);
+    if (discarded == DYN_TYPE_VOID && s->context.fix_pass) {
+      /* `dyn fix`: `_ = f()` of a call that returns nothing is `f()`. */
+      size_t end = st->name.end_byte;
+      while (end < st->span.end_byte && (s->text[end] == ' ' || s->text[end] == '=')) ++end;
+      dyn_diagnostic_fix(s, st->name.start_byte, st->name.start_byte, end, "", true);
+      dyn_diagnostic_source("note", s, st->name.start_byte, st->name.end_byte,
+                            "'_ =' discards nothing: the call returns no value");
+    }
     return false;
   }
   uint32_t local = find_local(sema, a, st->name, s),
@@ -5614,6 +5821,21 @@ static bool sema_block(Sema *sema, DynAstProgram *a, uint32_t start,
   if (scoped) ++sema->block_depth;
   for (uint32_t i = 0; i < count; ++i) {
     DynAstStmt *st = &a->statements[a->children[start + i]];
+    /* The assignment of an #asm operand after it: kept when the
+       instructions write the operand, an empty block otherwise. */
+    if (st->kind == DYN_STMT_ASSIGN && st->expression != DYN_NO_EXPR &&
+        a->expressions[st->expression].kind == DYN_EXPR_ASM_RESULT) {
+      uint64_t operand = a->expressions[st->expression].integer;
+      if (!sema->asm_ok || operand >= 32 || !(sema->asm_written & (UINT32_C(1) << operand))) {
+        a->expressions[st->expression] = (DynAstExpr){.kind = DYN_EXPR_BOOL, .type = DYN_TYPE_BOOL, .boolean = true,
+                                                      .span = st->span, .left = DYN_NO_EXPR, .right = DYN_NO_EXPR};
+        st->kind = DYN_STMT_IF;
+        st->bare_block = true;
+        st->target = DYN_NO_EXPR;
+        st->body_count = st->else_count = 0;
+        continue;
+      }
+    }
     if (terminated) {
       error_span(st->span, s, errors, "unreachable statement");
       continue;
@@ -5701,7 +5923,8 @@ static uint32_t *global_type_order(Sema *sema, DynAstProgram *a,
         }
         stack[count++] = (GlobalTypeFrame){e->left, 0};
         stack[count++] = (GlobalTypeFrame){e->right, 0};
-        for (uint32_t i = 0; i < e->item_count; ++i)
+        /* #offsetof keeps its field's span where other kinds keep items. */
+        for (uint32_t i = 0; e->kind != DYN_EXPR_OFFSET && i < e->item_count; ++i)
           stack[count++] = (GlobalTypeFrame){a->items[e->item_start + i].expression, 0};
       }
     }
@@ -5737,9 +5960,7 @@ static void instance_trace(DynAstProgram *a, const DynSource *s, uint32_t instan
     char message[512];
     size_t at = 0;
     DynSpan name = a->functions[g.function].name;
-    if (name.end_byte - name.start_byte > 22 && !memcmp(s->text + name.start_byte, "dyn_m", 5) &&
-        s->text[name.start_byte + 21] == '_')
-      name.start_byte += 22;
+    name.start_byte += (uint32_t)dyn_module_prefix_length(s->text + name.start_byte, name.end_byte - name.start_byte);
     at += (size_t)snprintf(message, sizeof(message), "in instance %.*s(",
                            (int)(name.end_byte - name.start_byte), s->text + name.start_byte);
     for (uint32_t k = 0; k < g.type_param_count && at < sizeof(message); ++k) {
@@ -5946,6 +6167,70 @@ static void sema_late_finish(SemaLate *late, unsigned *errors) {
   free(late->checks);
   free(late);
 }
+/* export fn: a C-boundary signature under a symbol no other export, extern
+   or runtime name in the build uses. A clash shows both declarations. */
+static bool export_symbol_is(DynSpan name, const DynSource *s, const char *word) {
+  size_t n = strlen(word);
+  return name.end_byte - name.start_byte == n && !memcmp(s->text + name.start_byte, word, n);
+}
+static void sema_check_export(DynAstProgram *a, const DynSource *s, unsigned *errors, uint32_t f) {
+  DynAstFn *fn = &a->functions[f];
+  DynSpan symbol = fn->link_name;
+  if (fn->is_main)
+    error_span(fn->name, s, errors, "main cannot be exported: it is the program entry");
+  if (fn->variadic)
+    error_span(fn->name, s, errors, "export fn cannot be variadic");
+  if (!foreign_symbol_valid(symbol, s)) {
+    error_span(symbol, s, errors, "export symbol must be a non-empty linker symbol");
+    return;
+  }
+  /* The bare-metal runtime's hooks (docs/guide/bare-metal.md, "Runtime
+     none") are the one kind of dyn_ symbol a program defines. */
+  static const char *const hooks[] = {"dyn_hook_console_write", "dyn_hook_exit", "dyn_hook_panic", "dyn_hook_trap",
+                                      "dyn_hook_interrupt", "dyn_hook_hart_start"};
+  bool hook = false;
+  for (size_t i = 0; i < sizeof(hooks) / sizeof(*hooks); ++i) hook |= export_symbol_is(symbol, s, hooks[i]);
+  if (!hook && symbol.end_byte - symbol.start_byte >= 9 && !memcmp(s->text + symbol.start_byte, "dyn_hook_", 9))
+    error_span(symbol, s, errors,
+               "unknown runtime hook; the hooks are dyn_hook_console_write, dyn_hook_exit, dyn_hook_panic, "
+               "dyn_hook_trap, dyn_hook_interrupt and dyn_hook_hart_start");
+  else if (!hook && symbol.end_byte - symbol.start_byte >= 4 && !memcmp(s->text + symbol.start_byte, "dyn_", 4))
+    error_span(symbol, s, errors, "export symbols starting with dyn_ are reserved for the Dyn runtime");
+  else if (export_symbol_is(symbol, s, "main") || export_symbol_is(symbol, s, "_start"))
+    error_span(symbol, s, errors, "export symbol is reserved for the program entry; pick another name");
+  if (memchr(s->text + symbol.start_byte, '.', symbol.end_byte - symbol.start_byte))
+    error_span(symbol, s, errors, "export symbols cannot contain '.': dotted names are Dyn's own function symbols");
+  bool boundary = !dyn_type_is_array(underlying_type(a, fn->return_type)) &&
+                  sema_c_abi_type(a, fn->return_type, 0);
+  if (!boundary)
+    error_span(fn->name, s, errors,
+               "export fn result needs a C boundary type: no slices, str, any, arrays or failure results");
+  for (uint32_t i = 0; i < fn->param_count; ++i) {
+    DynAstParam *p = &a->params[fn->param_start + i];
+    if (dyn_type_is_array(underlying_type(a, p->type)) || !sema_c_abi_type(a, p->type, 0))
+      error_span(p->name, s, errors,
+                 "export fn parameter needs a C boundary type: no slices, str, any or arrays; pass a pointer and a length");
+  }
+  for (uint32_t other = 0; other < a->function_count; ++other) {
+    DynAstFn *o = &a->functions[other];
+    if (other == f || (!o->foreign && !o->exported) || !dyn_span_text_equal(symbol, o->link_name, s)) continue;
+    if (o->exported && other > f) continue;
+    /* A runtime hook is called through an extern fn: core/arch's trap and
+       interrupt stubs call the one the program exports. */
+    if (o->foreign && hook) continue;
+    error_span(symbol, s, errors, o->foreign ? "export symbol is also declared by an extern fn in this build"
+                                             : "export symbol is already exported in this build");
+    note_span(o->link_name, s, o->foreign ? "the extern fn is declared here" : "first exported here");
+    break;
+  }
+  for (uint32_t g = 0; g < a->global_count; ++g) {
+    DynAstGlobal *o = &a->globals[g];
+    if (!o->foreign || !dyn_span_text_equal(symbol, o->link_name, s)) continue;
+    error_span(symbol, s, errors, "export symbol is also declared as extern data in this build");
+    note_span(o->link_name, s, "the extern data is declared here");
+    break;
+  }
+}
 /* Checks function f's signature rules and body: one turn of
    sema_program's loop. A continue in the body ends the turn. */
 #include "sema_errors.inc"
@@ -5999,6 +6284,7 @@ static void sema_check_function(Sema *sema, DynAstProgram *a, const DynSource *s
       }
       continue;
     }
+    if (fn->exported) sema_check_export(a, s, errors, f);
     /* A cached/imported interface deliberately has no implementation body.
        Its signature was checked while loading declarations; its owner checks
        the body in a separate frontend job. */
@@ -6068,8 +6354,10 @@ static void sema_check_function(Sema *sema, DynAstProgram *a, const DynSource *s
     }
     sema->hoist_count = 0;
     sema->defer_depth = 0;
+    sema->function_writes_sp = false;
     bool terminated =
         sema_block(sema, a, fn->body_start, fn->body_count, s, errors, false);
+    sema_asm_only(sema, a, f, s, errors);
     sema_report.has_origin = false;
     fn = &a->functions[f];
     if (sema->hoist_count && !sema_work) sema_place_hoists(sema, a, fn, s, errors);
@@ -6081,7 +6369,7 @@ static void sema_check_function(Sema *sema, DynAstProgram *a, const DynSource *s
     bool void_return = fn->return_type == DYN_TYPE_VOID ||
                        (type_is_fallible(a, fn->return_type) &&
                         a->enums[fn->return_type - DYN_TYPE_ENUM_BASE].ok_type == DYN_TYPE_VOID);
-    if (!void_return && !terminated)
+    if (!void_return && !terminated && !fn->asm_only)
       error_span(fn->name, s, errors,
                  "non-void function may exit without return");
     for (uint32_t i = fn->local_start; i < a->local_count; ++i)
@@ -6277,10 +6565,9 @@ static void vet_copied_handles(const DynAstProgram *a, const DynSource *s) {
         const DynAstFn *callee = &a->functions[passed[x].function];
         const char *callee_name = s->text + callee->name.start_byte;
         size_t callee_length = callee->name.end_byte - callee->name.start_byte;
-        if (callee_length > 22 && !memcmp(callee_name, "dyn_m", 5) && callee_name[21] == '_') {
-          callee_name += 22;
-          callee_length -= 22;
-        }
+        size_t callee_prefix = dyn_module_prefix_length(callee_name, callee_length);
+        callee_name += callee_prefix;
+        callee_length -= callee_prefix;
         char message[320];
         snprintf(message, sizeof(message),
                  "'%.*s' is a copy of '%.*s', and both are passed to %.*s; what it releases is released twice",
@@ -6538,10 +6825,8 @@ bool dyn_sema_base(DynAstProgram *a, const DynSource *s, unsigned *errors) {
     vet_unread_state(a, s);
     for (size_t i = 0; i < a->expression_count; ++i) {
       const DynAstExpr *e = &a->expressions[i];
-      if (e->kind == DYN_EXPR_SYSCALL)
-        sema_vet_note(s, e->span, true, "unsafe: #syscall");
-      else if (e->kind == DYN_EXPR_BINARY && e->op == DYN_OP_MUL &&
-               e->left != DYN_NO_EXPR && e->right != DYN_NO_EXPR) {
+      if (e->kind == DYN_EXPR_BINARY && e->op == DYN_OP_MUL &&
+          e->left != DYN_NO_EXPR && e->right != DYN_NO_EXPR) {
         const DynAstExpr *l = &a->expressions[e->left], *r = &a->expressions[e->right];
         bool left_size = l->span.end_byte - l->span.start_byte > 7 && !memcmp(s->text + l->span.start_byte, "#sizeof", 7);
         bool right_size = r->span.end_byte - r->span.start_byte > 7 && !memcmp(s->text + r->span.start_byte, "#sizeof", 7);

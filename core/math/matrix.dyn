@@ -229,7 +229,7 @@ pub fn quat_normalize(q: Quat) Quat {
   y := #cast(f64, q.y)
   z := #cast(f64, q.z)
   w := #cast(f64, q.w)
-  length := sqrt64(x * x + y * y + z * z + w * w)
+  length := sqrt_f64(x * x + y * y + z * z + w * w)
   if length == 0.0 || !is_finite(length) { return Quat{} }
   return Quat{ x: #cast(f32, x / length), y: #cast(f32, y / length), z: #cast(f32, z / length), w: #cast(f32, w / length) }
 }
@@ -237,7 +237,7 @@ pub fn quat_from_rotation_vector(v: Vec3) Quat {
   x := #cast(f64, v.x)
   y := #cast(f64, v.y)
   z := #cast(f64, v.z)
-  angle := sqrt64(x * x + y * y + z * z)
+  angle := sqrt_f64(x * x + y * y + z * z)
   if !is_finite(angle) { return Quat{} }
   if angle == 0.0 { return quat_identity() }
   factor := sin(angle * 0.5) / angle
@@ -253,7 +253,7 @@ pub fn quat_to_rotation_vector(q: Quat) Vec3 {
   x := #cast(f64, n.x)
   y := #cast(f64, n.y)
   z := #cast(f64, n.z)
-  length := sqrt64(x * x + y * y + z * z)
+  length := sqrt_f64(x * x + y * y + z * z)
   if length == 0.0 { return Vec3{} }
   factor := 2.0 * atan2(length, #cast(f64, n.w)) / length
   return Vec3{ x: #cast(f32, x * factor), y: #cast(f32, y * factor), z: #cast(f32, z * factor) }
@@ -276,7 +276,7 @@ pub fn mat4_rotate(axis: Vec3, angle: f32) Mat4 {
   x := #cast(f64, axis.x)
   y := #cast(f64, axis.y)
   z := #cast(f64, axis.z)
-  length := sqrt64(x * x + y * y + z * z)
+  length := sqrt_f64(x * x + y * y + z * z)
   if length == 0.0 || !is_finite(length) || !is_finite(angle) { return Mat4{} }
   factor := sin(#cast(f64, angle) * 0.5) / length
   // A nonzero axis and a finite angle give a nonzero quaternion.
@@ -303,7 +303,7 @@ pub fn mat4_look_at(eye, target, up: Vec3) Mat4 {
   x := #cast(f64, target.x) - #cast(f64, eye.x)
   y := #cast(f64, target.y) - #cast(f64, eye.y)
   z := #cast(f64, target.z) - #cast(f64, eye.z)
-  length := sqrt64(x * x + y * y + z * z)
+  length := sqrt_f64(x * x + y * y + z * z)
   if length == 0.0 || !is_finite(length) { return Mat4{} }
   f := Vec3{ x: #cast(f32, x / length), y: #cast(f32, y / length), z: #cast(f32, z / length) }
   up_unit := matrix_unit(up)
@@ -320,7 +320,7 @@ pub fn mat4_look_at(eye, target, up: Vec3) Mat4 {
   return value
 }
 pub fn mat4_perspective(fov_y, aspect, near, far: f32) Mat4 {
-  if !is_finite(fov_y) || !is_finite(aspect) || !is_finite(near) || !is_finite(far) || fov_y <= 0.0 || fov_y >= pi || aspect <= 0.0 || near <= 0.0 || far <= near {
+  if !is_finite(fov_y) || !is_finite(aspect) || !is_finite(near) || !is_finite(far) || fov_y <= 0.0 || fov_y >= Pi || aspect <= 0.0 || near <= 0.0 || far <= near {
     return Mat4{}
   }
   n := #cast(f64, near)

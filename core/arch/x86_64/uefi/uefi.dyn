@@ -1,0 +1,173 @@
+#target(arch: x86_64, kernel: none)
+// Calls from an EFI application (a board with image.format = "efi") to the
+// UEFI firmware: the console, the memory map and system reset. The image
+// is entered at its efi_main export with the image handle and the system
+// table, as System says; firmware functions take the Microsoft x64 calling
+// convention, which call2 to call5 bridge (#asm: arguments into rcx, rdx,
+// r8 and r9, 32 bytes of shadow space, the fifth on the stack). Addresses
+// are physical: UEFI maps memory one to one until ExitBootServices.
+//
+//   export fn entry "efi_main"(image: usize, table: usize) usize {
+//     firmware := uefi.system(image, table)
+//     _ = uefi.print(&firmware, "hello from UEFI\r\n")
+//     return 0
+//   }
+
+// What efi_main receives.
+pub struct System {
+  image: usize,
+  table: usize,
+}
+
+pub fn system(image: usize, table: usize) System {
+  return System{ image: image, table: table }
+}
+
+// EFI_STATUS values: 0 is success; errors have the top bit set.
+pub const Success: usize = 0
+pub const BufferTooSmall: usize = 0x8000000000000005
+
+// EFI_SYSTEM_TABLE, EFI_BOOT_SERVICES and EFI_RUNTIME_SERVICES offsets.
+const ConOut: usize = 64
+const RuntimeServices: usize = 88
+const BootServices: usize = 96
+const OutputString: usize = 8
+const GetMemoryMap: usize = 56
+const ResetSystem: usize = 104
+// EFI_MEMORY_TYPE EfiConventionalMemory: free memory.
+const ConventionalMemory: u32 = 7
+
+fn word(address: usize) usize {
+  return #cast(*const usize, address).*
+}
+
+// function(a, b) with the firmware's convention. The parameters arrive in
+// rdi, rsi and rdx; rsp is 8 past a 16-byte boundary, so one push aligns it.
+fn call2(function: usize, a: usize, b: usize) usize {
+  #asm({
+    "push rbp"
+    "mov rbp, rsp"
+    "sub rsp, 32"
+    "mov rax, rdi"
+    "mov rcx, rsi"
+    "call rax"
+    "leave"
+    "ret"
+  })
+}
+fn call4(function: usize, a: usize, b: usize, c: usize, d: usize) usize {
+  #asm({
+    "push rbp"
+    "mov rbp, rsp"
+    "sub rsp, 32"
+    "mov rax, rdi"
+    "mov r9, r8"
+    "mov r8, rcx"
+    "mov rcx, rsi"
+    "call rax"
+    "leave"
+    "ret"
+  })
+}
+fn call5(function: usize, a: usize, b: usize, c: usize, d: usize, e: usize) usize {
+  #asm({
+    "push rbp"
+    "mov rbp, rsp"
+    "sub rsp, 48"
+    "mov qword ptr [rsp + 32], r9"
+    "mov rax, rdi"
+    "mov r9, r8"
+    "mov r8, rcx"
+    "mov rcx, rsi"
+    "call rax"
+    "leave"
+    "ret"
+  })
+}
+
+// Writes text to the firmware console (ConOut), as UCS-2: each byte below
+// 0x80 as itself, every other UTF-8 sequence as U+FFFD. Returns the
+// firmware's status.
+pub fn print(firmware: *const System, text: []const u8) usize {
+  out := word(firmware.table + ConOut)
+  output := word(out + OutputString)
+  buffer: [129]u16
+  used: usize = 0
+  status: usize = Success
+  for byte in text {
+    if byte < 0x80 {
+      buffer[used] = byte
+      used += 1
+    } else if byte >= 0xc0 {
+      buffer[used] = 0xfffd
+      used += 1
+    }
+    if used == buffer.len - 1 {
+      buffer[used] = 0
+      status = call2(output, out, #cast(usize, &buffer[0]))
+      used = 0
+    }
+  }
+  if used > 0 {
+    buffer[used] = 0
+    status = call2(output, out, #cast(usize, &buffer[0]))
+  }
+  return status
+}
+
+// A range of physical memory.
+pub struct Range {
+  start: usize,
+  end: usize,
+}
+
+// Storage for the memory map: GetMemoryMap fills it.
+map_storage: [16384]u8
+
+// The largest free (EfiConventionalMemory) range of the firmware's memory
+// map, or an empty range when the firmware does not give the map. The
+// memory stays the firmware's until the program calls ExitBootServices, so
+// a heap there (mem.set_region) must not be used after the firmware frees
+// or reuses it; UEFI never hands conventional memory out again unasked.
+pub fn largest_free(firmware: *const System) Range {
+  services := word(firmware.table + BootServices)
+  size := map_storage.len
+  key: usize = 0
+  descriptor_size: usize = 0
+  version: u32 = 0
+  status := call5(word(services + GetMemoryMap), #cast(usize, &size), #cast(usize, &map_storage[0]), #cast(usize, &key),
+    #cast(usize, &descriptor_size), #cast(usize, &version))
+  best := Range{ start: 0, end: 0 }
+  if status != Success || descriptor_size < 40 { return best }
+  at: usize = 0
+  for at + descriptor_size <= size {
+    entry := #cast(usize, &map_storage[at])
+    kind := #cast(*const u32, entry).*
+    start := #cast(*const usize, entry + 8).*
+    pages := #cast(*const usize, entry + 24).*
+    if kind == ConventionalMemory && pages * 4096 > best.end - best.start {
+      best = Range{ start: start, end: start + pages * 4096 }
+    }
+    at += descriptor_size
+  }
+  return best
+}
+
+// EFI_RESET_TYPE.
+pub enum ResetKind {
+  Cold,
+  Warm,
+  Shutdown,
+}
+
+// ResetSystem: does not return.
+pub fn reset(firmware: *const System, kind: ResetKind, status: usize) {
+  services := word(firmware.table + RuntimeServices)
+  code: usize = 0
+  case kind {
+    .Cold => { code = 0 }
+    .Warm => { code = 1 }
+    .Shutdown => { code = 2 }
+  }
+  _ = call4(word(services + ResetSystem), code, status, 0, 0)
+}

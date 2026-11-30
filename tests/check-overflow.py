@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Integer arithmetic wraps in every build. --check-overflow opts in, in debug
 and release: + - * << and negation then panic on overflow in every module,
-std included; #wrapping(...) and math.wrapping_* never check, and std's
+std included; #wrapping(...) never checks, and std's
 hashes (the map below) wrap inside #wrapping."""
 import os
 from pathlib import Path
@@ -32,7 +32,7 @@ fn main() {
   map.insert(&m, 18446744073709551615, 7)
   io.println("std {}", map.get(&m, 18446744073709551615).*)
   high: u32 = 0x80000000
-  io.println("wrapping {} {}", math.wrapping_mul(high, 2), #wrapping(high * 2 + 1))
+  io.println("wrapping {} {}", #wrapping(high * 2), #wrapping(high * 2 + 1))
   mode := program.args.len
   if mode == 2 {
     small: u8 = 200

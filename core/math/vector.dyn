@@ -1,7 +1,7 @@
 // Concrete vectors. Fields and arithmetic are f32 except length/normalize.
 // No fused operations or clamping. mul is componentwise, scale takes a scalar,
 // dot sums f32 products left to right, lerp is a + (b - a) * t.
-// length/normalize square and sum widened f64 components, then use sqrt64.
+// length/normalize square and sum widened f64 components, then use sqrt_f64.
 // Every finite f32 square fits in f64 without overflow or underflow. length
 // rounds the magnitude to f32 (possibly infinity); normalize divides in f64
 // before rounding components to f32, giving approximately unit length for
@@ -38,7 +38,7 @@ pub fn vec2_dot(a, b: Vec2) f32 {
 fn vec2_magnitude(a: Vec2) f64 {
   x := #cast(f64, a.x)
   y := #cast(f64, a.y)
-  return sqrt64(x * x + y * y)
+  return sqrt_f64(x * x + y * y)
 }
 pub fn vec2_length(a: Vec2) f32 {
   return #cast(f32, vec2_magnitude(a))
@@ -79,7 +79,7 @@ fn vec3_magnitude(a: Vec3) f64 {
   x := #cast(f64, a.x)
   y := #cast(f64, a.y)
   z := #cast(f64, a.z)
-  return sqrt64(x * x + y * y + z * z)
+  return sqrt_f64(x * x + y * y + z * z)
 }
 pub fn vec3_length(a: Vec3) f32 {
   return #cast(f32, vec3_magnitude(a))
@@ -124,7 +124,7 @@ fn vec4_magnitude(a: Vec4) f64 {
   y := #cast(f64, a.y)
   z := #cast(f64, a.z)
   w := #cast(f64, a.w)
-  return sqrt64(x * x + y * y + z * z + w * w)
+  return sqrt_f64(x * x + y * y + z * z + w * w)
 }
 pub fn vec4_length(a: Vec4) f32 {
   return #cast(f32, vec4_magnitude(a))

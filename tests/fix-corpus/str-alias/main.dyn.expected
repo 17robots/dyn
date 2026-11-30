@@ -1,0 +1,22 @@
+use "heap/io"
+
+struct Named {
+  name: []const u8,
+  tags: [][]const u8,
+}
+
+fn greet(name: []const u8) []const u8 {
+  return name
+}
+
+fn size<T>(value: T) usize {
+  case T {
+    []const u8, []u8 => { return value.len }
+    _ => { return 0 }
+  }
+}
+
+fn main() {
+  named := Named{ name: greet("dyn") }
+  io.println("{} {}", named.name, size(named.name))
+}

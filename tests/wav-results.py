@@ -14,6 +14,7 @@ DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 source=r'''use wav "heap/audio/wav"
 use io "heap/io"
 use mem "heap/mem"
+use "core/slice"
 use fs "std/fs"
 fn check(ok: bool) { if !ok { #panic("WAV contract") } }
 fn encode_invalid(arena: *mem.Arena, audio: *const wav.Audio) bool {
@@ -68,7 +69,7 @@ fn main() {
   for i in 0..5 { check(decoded.samples[i] == expected[i]) }
   // Every individual header/data mutation must return or decode, never trap.
   work := mem.push_array<u8>(arena, reference.len)
-  _ = mem.copy(work,reference)
+  _ = slice.copy(work,reference)
   for at in 0..work.len {
     for bit in 0..8 {
       saved := work[at]

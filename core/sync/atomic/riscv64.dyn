@@ -1,0 +1,224 @@
+#target(arch: riscv64)
+// RISC-V A: amoswap/amoadd with .aq/.rl/.aqrl from the ordering, lr/sc
+// loops for compare-exchange, and the fences of the standard mapping
+// (unprivileged spec, table A.6) around loads and stores. A case on the
+// ordering folds once a release build inlines the call.
+
+pub fn load_u32(cell: *const AtomicU32, order: Ordering) u32 {
+  value: u32 = 0
+  case order.kind {
+    0 => { #asm("lwu {}, 0({})", value, cell) }
+    1 => {
+      #asm({
+        "lwu {}, 0({})"
+        "fence r, rw"
+      }, value, cell)
+    }
+    _ => {
+      #asm({
+        "fence rw, rw"
+        "lwu {}, 0({})"
+        "fence r, rw"
+      }, value, cell)
+    }
+  }
+  return value
+}
+
+pub fn store_u32(cell: *AtomicU32, desired: u32, order: Ordering) {
+  case order.kind {
+    0 => { #asm("sw {}, 0({})", desired, cell) }
+    _ => {
+      #asm({
+        "fence rw, w"
+        "sw {}, 0({})"
+      }, desired, cell)
+    }
+  }
+}
+
+pub fn exchange_u32(cell: *AtomicU32, desired: u32, order: Ordering) u32 {
+  old: u32 = 0
+  case order.kind {
+    0 => { #asm("amoswap.w {}, {}, ({})", old, desired, cell) }
+    1 => { #asm("amoswap.w.aq {}, {}, ({})", old, desired, cell) }
+    2 => { #asm("amoswap.w.rl {}, {}, ({})", old, desired, cell) }
+    _ => { #asm("amoswap.w.aqrl {}, {}, ({})", old, desired, cell) }
+  }
+  return old
+}
+
+pub fn compare_exchange_u32(cell: *AtomicU32, expected: u32, desired: u32, order: Ordering) bool {
+  old: u32 = 0
+  status: u32 = 0
+  // lr.w sign-extends what it loads: compare with expected sign-extended.
+  wanted: usize = 0
+  #asm("sext.w {}, {}", wanted, expected)
+  case order.kind {
+    0 => {
+      #asm({
+        "1: lr.w {}, ({})"
+        "bne {}, {}, 2f"
+        "sc.w {}, {}, ({})"
+        "bnez {}, 1b"
+        "2:"
+      }, old, cell, old, wanted, status, desired, cell, status)
+    }
+    1 => {
+      #asm({
+        "1: lr.w.aq {}, ({})"
+        "bne {}, {}, 2f"
+        "sc.w {}, {}, ({})"
+        "bnez {}, 1b"
+        "2:"
+      }, old, cell, old, wanted, status, desired, cell, status)
+    }
+    2 => {
+      #asm({
+        "1: lr.w {}, ({})"
+        "bne {}, {}, 2f"
+        "sc.w.rl {}, {}, ({})"
+        "bnez {}, 1b"
+        "2:"
+      }, old, cell, old, wanted, status, desired, cell, status)
+    }
+    3 => {
+      #asm({
+        "1: lr.w.aq {}, ({})"
+        "bne {}, {}, 2f"
+        "sc.w.rl {}, {}, ({})"
+        "bnez {}, 1b"
+        "2:"
+      }, old, cell, old, wanted, status, desired, cell, status)
+    }
+    _ => {
+      #asm({
+        "1: lr.w.aqrl {}, ({})"
+        "bne {}, {}, 2f"
+        "sc.w.rl {}, {}, ({})"
+        "bnez {}, 1b"
+        "2:"
+      }, old, cell, old, wanted, status, desired, cell, status)
+    }
+  }
+  return #cast(u32, old) == expected
+}
+
+pub fn fetch_add_u32(cell: *AtomicU32, amount: u32, order: Ordering) u32 {
+  old: u32 = 0
+  case order.kind {
+    0 => { #asm("amoadd.w {}, {}, ({})", old, amount, cell) }
+    1 => { #asm("amoadd.w.aq {}, {}, ({})", old, amount, cell) }
+    2 => { #asm("amoadd.w.rl {}, {}, ({})", old, amount, cell) }
+    _ => { #asm("amoadd.w.aqrl {}, {}, ({})", old, amount, cell) }
+  }
+  return old
+}
+
+pub fn load_u64(cell: *const AtomicU64, order: Ordering) u64 {
+  value: u64 = 0
+  case order.kind {
+    0 => { #asm("ld {}, 0({})", value, cell) }
+    1 => {
+      #asm({
+        "ld {}, 0({})"
+        "fence r, rw"
+      }, value, cell)
+    }
+    _ => {
+      #asm({
+        "fence rw, rw"
+        "ld {}, 0({})"
+        "fence r, rw"
+      }, value, cell)
+    }
+  }
+  return value
+}
+
+pub fn store_u64(cell: *AtomicU64, desired: u64, order: Ordering) {
+  case order.kind {
+    0 => { #asm("sd {}, 0({})", desired, cell) }
+    _ => {
+      #asm({
+        "fence rw, w"
+        "sd {}, 0({})"
+      }, desired, cell)
+    }
+  }
+}
+
+pub fn exchange_u64(cell: *AtomicU64, desired: u64, order: Ordering) u64 {
+  old: u64 = 0
+  case order.kind {
+    0 => { #asm("amoswap.d {}, {}, ({})", old, desired, cell) }
+    1 => { #asm("amoswap.d.aq {}, {}, ({})", old, desired, cell) }
+    2 => { #asm("amoswap.d.rl {}, {}, ({})", old, desired, cell) }
+    _ => { #asm("amoswap.d.aqrl {}, {}, ({})", old, desired, cell) }
+  }
+  return old
+}
+
+pub fn compare_exchange_u64(cell: *AtomicU64, expected: u64, desired: u64, order: Ordering) bool {
+  old: u64 = 0
+  status: u64 = 0
+  case order.kind {
+    0 => {
+      #asm({
+        "1: lr.d {}, ({})"
+        "bne {}, {}, 2f"
+        "sc.d {}, {}, ({})"
+        "bnez {}, 1b"
+        "2:"
+      }, old, cell, old, expected, status, desired, cell, status)
+    }
+    1 => {
+      #asm({
+        "1: lr.d.aq {}, ({})"
+        "bne {}, {}, 2f"
+        "sc.d {}, {}, ({})"
+        "bnez {}, 1b"
+        "2:"
+      }, old, cell, old, expected, status, desired, cell, status)
+    }
+    2 => {
+      #asm({
+        "1: lr.d {}, ({})"
+        "bne {}, {}, 2f"
+        "sc.d.rl {}, {}, ({})"
+        "bnez {}, 1b"
+        "2:"
+      }, old, cell, old, expected, status, desired, cell, status)
+    }
+    3 => {
+      #asm({
+        "1: lr.d.aq {}, ({})"
+        "bne {}, {}, 2f"
+        "sc.d.rl {}, {}, ({})"
+        "bnez {}, 1b"
+        "2:"
+      }, old, cell, old, expected, status, desired, cell, status)
+    }
+    _ => {
+      #asm({
+        "1: lr.d.aqrl {}, ({})"
+        "bne {}, {}, 2f"
+        "sc.d.rl {}, {}, ({})"
+        "bnez {}, 1b"
+        "2:"
+      }, old, cell, old, expected, status, desired, cell, status)
+    }
+  }
+  return old == expected
+}
+
+pub fn fetch_add_u64(cell: *AtomicU64, amount: u64, order: Ordering) u64 {
+  old: u64 = 0
+  case order.kind {
+    0 => { #asm("amoadd.d {}, {}, ({})", old, amount, cell) }
+    1 => { #asm("amoadd.d.aq {}, {}, ({})", old, amount, cell) }
+    2 => { #asm("amoadd.d.rl {}, {}, ({})", old, amount, cell) }
+    _ => { #asm("amoadd.d.aqrl {}, {}, ({})", old, amount, cell) }
+  }
+  return old
+}

@@ -559,8 +559,21 @@ static bool compact_add_function_signatures(const DynSource *s,
                        ? ns
                        : (DynSpan){compact_span(link_name).start_byte + 1,
                                    compact_span(link_name).end_byte - 1};
+    fn.exported = compact_flag(d, EXP_EXPORT);
     fn.is_main = !foreign && ns.end_byte - ns.start_byte == 4 &&
                  !memcmp(s->text + ns.start_byte, "main", 4);
+    if (fn.is_main && is_public) {
+      /* main is the program's entry, never an export: one spelling. */
+      size_t at = compact_span(d).start_byte, from = at;
+      while (from && (s->text[from - 1] == ' ' || s->text[from - 1] == '\t')) --from;
+      if (from >= 3 && !memcmp(s->text + from - 3, "pub", 3)) {
+        from -= 3;
+        dyn_diagnostic_fix(s, from, from, at, "", true);
+        dyn_diagnostic_source("error", s, from, at, "main is never pub: write fn main()");
+        ++*errors;
+      } else
+        compact_report(d, s, errors, "main is never pub: write fn main()");
+    }
     for (CompactNode c = compact_child(d, 0); !compact_null(c); c = compact_next(c)) {
       if (!(compact_kind(c) != SRC_FN_PARAM)) {
         CompactNode tq = {0};
@@ -837,7 +850,7 @@ static bool body_merge(DynAstProgram *a, BodyRun *r, const BodyBase *b) {
     if (e.kind == DYN_EXPR_CATCH && e.boolean) e.item_start = BODY_SHIFT(e.item_start, bc, dc);
     else if (e.kind != DYN_EXPR_OFFSET) e.item_start = BODY_SHIFT(e.item_start, bi, di);
     if (e.kind == DYN_EXPR_SLICE) e.integer = BODY_SHIFT((uint32_t)e.integer, be, de);
-    else if (e.kind == DYN_EXPR_STRING) e.integer = (uint32_t)e.integer + dstr;
+    else if (e.kind == DYN_EXPR_STRING || e.kind == DYN_EXPR_ASM) e.integer = (uint32_t)e.integer + dstr;
     else if (e.kind == DYN_EXPR_CAST || e.kind == DYN_EXPR_BITCAST || e.kind == DYN_EXPR_OFFSET ||
              ((e.kind == DYN_EXPR_SIZE || e.kind == DYN_EXPR_ALIGN || e.kind == DYN_EXPR_TYPEOF ||
                e.kind == DYN_EXPR_LIMIT) && e.boolean))
@@ -853,7 +866,6 @@ static bool body_merge(DynAstProgram *a, BodyRun *r, const BodyBase *b) {
     DynAstStmt st = w->statements[b->statements + k];
     st.expression = BODY_SHIFT(st.expression, be, de);
     st.target = BODY_SHIFT(st.target, be, de);
-    if (st.for_step) st.step = BODY_SHIFT(st.step, be, de);
     st.declared_type = body_type(&m, st.declared_type);
     st.body_start = BODY_SHIFT(st.body_start, bc, dc);
     st.else_start = BODY_SHIFT(st.else_start, bc, dc);
@@ -1137,7 +1149,7 @@ static bool *lazy_reachable(const DynSource *s, DynAstProgram *a, DynNameIndex *
     uint32_t id = find_function(index, a, compact_span(compact_field(d, EXP_ROLE_NAME)), s);
     if (id == UINT32_MAX) continue;
     body[id] = span;
-    if (!lazy_text_in_library(s, span) && !reachable[id]) {
+    if ((!lazy_text_in_library(s, span) || compact_flag(d, EXP_EXPORT)) && !reachable[id]) {
       reachable[id] = true;
       queue[count++] = id;
     }

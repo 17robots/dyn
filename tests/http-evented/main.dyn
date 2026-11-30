@@ -8,20 +8,31 @@ use "heap/html"
 use "heap/io"
 use "heap/mem"
 use "std/net"
+use "std/os/linux/sys"
 use "std/net/http"
 use "std/net/http/evented"
 use "std/process"
-use "std/sync"
 use "std/time"
+use "core/sync/atomic"
+use "core/slice"
+use "std/net/socket"
 
 const WorkerCount: usize = 2
 const BigSize: usize = 200 * mem.KiB
 
 struct App {
-  quit: sync.AtomicU32,
+  quit: atomic.AtomicU32,
   big: []u8,
-  router: http.Routes<App>,
-  route_storage: [4]http.TypedRoute<App>,
+  router: http.Router<App>,
+}
+
+routes: [2]http.Route<App> = [
+  http.get("/users/:id/posts/:post", user_post),
+  http.post("/users", user_create),
+]
+
+fn route(response: *http.Response, request: *const http.Request, state: *App) !io.IoErr {
+  try http.dispatch(&state.router, response, request)
 }
 
 // Test-only plain transport limits kernel buffering so a slow client keeps an
@@ -29,22 +40,22 @@ struct App {
 fn limited_open(data: rawptr, descriptor: isize) rawptr {
   _ = data
   size: i32 = 4096
-  if #syscall(54, descriptor, 1, 7, &size, 4) < 0 { return nil }
+  if sys.syscall5(54, descriptor, 1, 7, &size, 4) < 0 { return nil }
   return #cast(rawptr, descriptor)
 }
-fn limited_handshake(session: rawptr) evented.TransportIo {
+fn limited_handshake(session: rawptr) evented.TransportIo!io.IoErr {
   _ = session
   return evented.TransportIo{}
 }
-fn limited_read(session: rawptr, output: []u8) evented.TransportIo {
-  result := net.try_receive(#cast(isize, session), output, 0) catch { return evented.TransportIo{ status: evented.TransportStatus.Failed } }
-  if result.blocked { return evented.TransportIo{ status: evented.TransportStatus.WouldRead } }
-  if result.count == 0 { return evented.TransportIo{ status: evented.TransportStatus.End } }
+fn limited_read(session: rawptr, output: []u8) evented.TransportIo!io.IoErr {
+  result := try socket.try_receive(#cast(isize, session), output, 0)
+  if result.blocked { return evented.TransportIo{ status: .WouldRead } }
+  if result.count == 0 { return evented.TransportIo{ status: .End } }
   return evented.TransportIo{ count: result.count }
 }
-fn limited_write(session: rawptr, source: []const u8) evented.TransportIo {
-  result := net.try_send(#cast(isize, session), source, 0) catch { return evented.TransportIo{ status: evented.TransportStatus.Failed } }
-  if result.blocked { return evented.TransportIo{ status: evented.TransportStatus.WouldWrite } }
+fn limited_write(session: rawptr, source: []const u8) evented.TransportIo!io.IoErr {
+  result := try socket.try_send(#cast(isize, session), source, 0)
+  if result.blocked { return evented.TransportIo{ status: .WouldWrite } }
   return evented.TransportIo{ count: result.count }
 }
 fn limited_close(session: rawptr) { _ = session }
@@ -108,7 +119,7 @@ fn handle(response: *http.Response, request: *const http.Request, app: *App) !io
     invalid := false
     http.respond_buffered(response, 1, http.ResponseOptions{ headers: bad_headers[..] }) catch { invalid = true }
     if !invalid { #panic("invalid header succeeded") }
-    _ = mem.copy(body, app.big)
+    _ = slice.copy(body, app.big)
     length := BigSize
     if bytes.equal(request.path, "/buffered-empty") { length = 0 }
     good_headers: [1]http.Header = [http.Header{ name: "X-Buffered", value: "yes" }]
@@ -143,7 +154,7 @@ fn handle(response: *http.Response, request: *const http.Request, app: *App) !io
     // ?q= decoded, escaped into HTML, echoed with a request header as a response header.
     storage: [256]u8
     // No q is an empty search; bad percent-encoding is a bad request.
-    q := http.query_value(request, "q", storage[..]) catch err {
+    q := http.query(request, "q", storage[..]) catch err {
       case err {
         .NotFound => {
           try answer_query(response, request, storage[..0])
@@ -160,7 +171,7 @@ fn handle(response: *http.Response, request: *const http.Request, app: *App) !io
   }
   if bytes.equal(request.path, "/form") {
     storage: [64]u8
-    name := http.form_value(request, "name", storage[..]) catch err {
+    name := http.form(request, "name", storage[..]) catch err {
       case err {
         .NotFound => { try text(response, http.StatusBadRequest, "missing\n") }
         _ => { try text(response, http.StatusBadRequest, "bad form\n") }
@@ -189,17 +200,18 @@ fn handle(response: *http.Response, request: *const http.Request, app: *App) !io
   if bytes.equal(request.path, "/cookies") {
     cookies: [2]http.Cookie = [
       http.Cookie{ name: "theme", value: "dark", path: "/" },
-      http.Cookie{ name: "sid", value: "abc", http_only: true, same_site: http.SameSite.Lax },
+      http.Cookie{ name: "sid", value: "abc", http_only: true, same_site: .Lax },
     ]
     body: []const u8 = "plain\n"
-    if http.query_has(request, "debug") {
+    flag: [8]u8
+    if !bytes.equal(http.query_or(request, "debug", flag[..], "absent") catch "", "absent") {
       body = "debug\n"
     }
     try http.respond(response, body, http.ResponseOptions{ content_type: "text/plain", cookies: cookies[..] })
     return
   }
   if bytes.equal(request.target, "/quit") {
-    sync.store_u32(&app.quit, 1)
+    atomic.store_u32(&app.quit, 1, atomic.SeqCst)
     try http.respond(response, "bye\n", http.ResponseOptions{ content_type: "text/plain", close_connection: true })
     return
   }
@@ -221,16 +233,14 @@ fn main() {
   for i in 0..BigSize {
     state.big[i] = #cast(u8, 'a' + i % 26)
   }
-  state.router = http.typed_routes(state.route_storage[..], state)
+  state.router = http.router(routes[..], state)
   state.router.fallback = handle
-  http.add(&state.router, "GET", "/users/:id/posts/:post", user_post) catch { #panic("add route") }
-  http.add(&state.router, "POST", "/users", user_create) catch { #panic("add route") }
-  binding := http.bind_routes(&state.router)
+  if state.router.failed { #panic("bad route") }
   config := evented.default_config()
   config.connections_per_worker = 16
   config.receive_size = 4 * mem.KiB
   config.send_size = 4 * mem.KiB
-  config.idle_timeout_milliseconds = 500
+  config.idle_timeout = 500 * time.Millisecond
   config.on_too_large = too_large
   arguments := process.arguments(arena) catch { #panic("cannot read arguments") }
   shared := arguments.len > 1 && bytes.equal(arguments[1], "shared")
@@ -240,21 +250,21 @@ fn main() {
   if pooled {
     config.overflow_send_size = 256 * mem.KiB
     config.overflow_send_count = 1
-    config.idle_timeout_milliseconds = 30000
+    config.idle_timeout = 30 * time.Second
     config.transport = &transport
     worker_count = 1
   }
   workers := mem.push_array<evented.Worker>(arena, worker_count)
   listener := net.Listener{}
   if shared {
-    evented.start_shared(arena, workers, net.ipv4(127, 0, 0, 1, 0), 128, config, binding.handler, binding.context) catch { #panic("start server") }
+    evented.start_shared(arena, workers, socket.ipv4(127, 0, 0, 1, 0), 128, config, route, state) catch { #panic("start server") }
   } else {
-    address := net.ipv4(127, 0, 0, 1, 0)
-    listener = net.tcp_listen_ipv4(&address, 128) catch { #panic("listen") }
-    evented.start(arena, workers, &listener, config, binding.handler, binding.context) catch { #panic("start server") }
+    address := socket.ipv4(127, 0, 0, 1, 0)
+    listener = net.listen_tcp_ipv4(&address, 128) catch { #panic("listen") }
+    evented.start(arena, workers, &listener, config, route, state) catch { #panic("start server") }
   }
   io.println("port {}", evented.local_port(workers))
-  for sync.load_u32(&state.quit) == 0 {
+  for atomic.load_u32(&state.quit, atomic.SeqCst) == 0 {
     time.sleep(10 * time.Millisecond)
   }
   evented.stop(workers)

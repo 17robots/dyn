@@ -1,7 +1,7 @@
 use io "heap/io"
 use "std/os/macos/sys"
-use sync "std/sync"
 use os "std/os/macos"
+use atomic "core/sync/atomic"
 #target(kernel: darwin)
 
 // Watched signals are ignored and read from a kqueue with EVFILT_SIGNAL, which
@@ -20,12 +20,12 @@ extern fn native_kill "kill"(process: i32, number: i32) i32
 
 // Watches that include Suspend, and SIGTSTPs that stop_job sent while one
 // existed: kqueue records those too, and platform_next drops them.
-suspend_watches: sync.AtomicU32
-stops_sent: sync.AtomicU32
+suspend_watches: atomic.AtomicU32
+stops_sent: atomic.AtomicU32
 
 fn set_action(number: u64, handler: usize) isize {
   action := Action{ handler: handler }
-  return #syscall(sys.Sigaction, number, &action, 0)
+  return sys.syscall3(sys.Sigaction, number, &action, 0)
 }
 
 fn numbers(set: Set, storage: []u64) usize {
@@ -60,16 +60,16 @@ fn numbers(set: Set, storage: []u64) usize {
 fn platform_watch(set: Set) Watch!io.IoErr {
   chosen: [6]u64
   count := numbers(set, chosen[..])
-  queue := #syscall(sys.Kqueue)
+  queue := sys.syscall0(sys.Kqueue)
   if queue < 0 { fail io.darwin_err(queue) }
   changes: [6]Event
   for i in 0..count {
     // EVFILT_SIGNAL is -6; EV_ADD is 1.
     changes[i] = Event{ ident: chosen[i], filter: -6, flags: 1 }
   }
-  code := #syscall(sys.Kevent, queue, &changes[0], count, 0, 0, 0)
+  code := sys.syscall6(sys.Kevent, queue, &changes[0], count, 0, 0, 0)
   if code < 0 {
-    _ = #syscall(sys.Close, queue)
+    _ = sys.syscall1(sys.Close, queue)
     fail io.darwin_err(code)
   }
   for i in 0..count {
@@ -77,7 +77,7 @@ fn platform_watch(set: Set) Watch!io.IoErr {
     _ = set_action(chosen[i], 1)
   }
   if set.suspend {
-    _ = sync.fetch_add_u32(&suspend_watches, 1)
+    _ = atomic.fetch_add_u32(&suspend_watches, 1, atomic.SeqCst)
   }
   return Watch{ handle: queue, set: set, active: true }
 }
@@ -85,9 +85,9 @@ fn platform_watch(set: Set) Watch!io.IoErr {
 // Takes one SIGTSTP that stop_job sent, if any is outstanding.
 fn take_stop() bool {
   for true {
-    sent := sync.load_u32(&stops_sent)
+    sent := atomic.load_u32(&stops_sent, atomic.SeqCst)
     if sent == 0 { return false }
-    if sync.compare_exchange_u32(&stops_sent, sent, sent - 1) { return true }
+    if atomic.compare_exchange_u32(&stops_sent, sent, sent - 1, atomic.SeqCst) { return true }
   }
   return false
 }
@@ -98,9 +98,9 @@ fn platform_next(state: *Watch, block: bool) Kind!io.IoErr {
   for true {
     code: isize = 0
     if block {
-      code = #syscall(sys.Kevent, state.handle, 0, 0, &event, 1, 0)
+      code = sys.syscall6(sys.Kevent, state.handle, 0, 0, &event, 1, 0)
     } else {
-      code = #syscall(sys.Kevent, state.handle, 0, 0, &event, 1, &zero)
+      code = sys.syscall6(sys.Kevent, state.handle, 0, 0, &event, 1, &zero)
     }
     if code == 1 {
       kind := Kind.None
@@ -140,9 +140,9 @@ fn platform_close(state: *Watch) bool {
   for i in 0..count {
     _ = set_action(chosen[i], 0)
   }
-  code := #syscall(sys.Close, state.handle)
+  code := sys.syscall1(sys.Close, state.handle)
   if state.set.suspend {
-    _ = sync.fetch_add_u32(&suspend_watches, 4294967295)
+    _ = atomic.fetch_add_u32(&suspend_watches, 4294967295, atomic.SeqCst)
   }
   return code >= 0
 }
@@ -161,9 +161,9 @@ fn platform_stop() !io.IoErr {
     standard := Disposition{}
     if native_sigaction(18, &standard, nil) != 0 { fail last_errno() }
   }
-  counted := sync.load_u32(&suspend_watches) != 0
+  counted := atomic.load_u32(&suspend_watches, atomic.SeqCst) != 0
   if counted {
-    _ = sync.fetch_add_u32(&stops_sent, 1)
+    _ = atomic.fetch_add_u32(&stops_sent, 1, atomic.SeqCst)
   }
   sent := native_kill(0, 18)
   failure: i32 = 0

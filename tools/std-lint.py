@@ -172,7 +172,7 @@ def check(path):
                 if any(p[:2] in (['destination', ':'], ['storage', ':']) for p in names[base]):
                     problems.append((number, f'{name}: size companion of {base}; size the output inside it'))
         if any(p[:3] in (['output', ':', '*'], ['out', ':', '*']) for p in parameters):
-            problems.append((number, f'{name}: out parameter; return a {{value, ok}} result'))
+            problems.append((number, f'{name}: out parameter; return the value, as T!E when it can fail'))
         if name.startswith('find') and result == ['isize']:
             problems.append((number, f'{name}: returns isize; return usize and the length on a miss'))
     return problems
