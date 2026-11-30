@@ -71,6 +71,19 @@ servers so they pick up the new `dyn`.
   Dyn over the Vulkan loader. See the vendor guide's "Compute".
 
 
+### Performance
+
+Release code only; no language or library change. Cycles are `perf stat`
+user cycles, the minimum of five runs, on the lang-compare programs
+(`projects/lang-compare`).
+
+- `try f()`, `f() catch` and a `case` on a call's result read the tag and
+  payload from the temporary the call stored its result registers in. They
+  used to copy it first with word-wide loads, which cannot forward from the
+  call's narrow stores: about 18 cycles a site. A `try` on a call that is not
+  inlined now costs 5 cycles against 23, and the DCF reader runs 16-18%
+  fewer cycles.
+
 ## 0.1.0-preview.51
 
 One breaking release: the bare-metal and OS-development work, then the

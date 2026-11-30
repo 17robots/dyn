@@ -48,7 +48,9 @@ range prover that removes bounds and overflow checks it can prove, division
 by constants through multiplication, and loop-invariant code motion. Small
 structs in frame memory that never escape (literals, call results, by-value
 parameters) are forwarded: loads take the stored values, copies out of them
-become plain stores, and stores nothing reads are removed. Constants stored in
+become plain stores, and stores nothing reads are removed. A `case` on a call's result, which `try` and `catch` lower to, reads the
+tag and payload from the temporary the call stored its result registers in,
+without a second copy. Constants stored in
 one block reach loads in the blocks it dominates. The prover also removes
 null and alignment checks on addresses of globals and frame memory. Loop
 nests whose inner loop carries a floating accumulator, such as matrix

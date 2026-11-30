@@ -3255,8 +3255,16 @@ static void ssa_case(Ssa *s, const DynIrStmt *st, unsigned depth) {
       uint32_t size, alignment;
       if (!layout(ir, type, &size, &alignment, 0)) { SSA_GIVE_UP(s); return; }
       int32_t value = ssa_expr(s, st->expression, NULL, 0);
-      data = ssa_temporary(s, type);
-      ssa_copy_aggregate(s, data, value, size, alignment);
+      /* A call's result already sits in a fresh temporary that nothing
+         else names, as `try f()` and `f() catch` lower: read the tag and
+         payload from it. Copying it again would reload the narrow result
+         stores with wider loads, which defeats store forwarding. */
+      DynExprKind kind = ir->expressions[st->expression].kind;
+      if (kind == DYN_EXPR_CALL || kind == DYN_EXPR_INDIRECT_CALL) data = value;
+      else {
+        data = ssa_temporary(s, type);
+        ssa_copy_aggregate(s, data, value, size, alignment);
+      }
     }
     subject = ssa_normalize(s, ssa_load(s, data, -1, 1, 0, ssa_memory_type(ir, type)), storage_type(ir, type));
   } else subject = ssa_expr(s, st->expression, any ? &data : NULL, 0);
