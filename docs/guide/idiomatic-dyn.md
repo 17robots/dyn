@@ -259,7 +259,9 @@ Other outcomes are values, not failures:
   returns an empty stub, and every byte `find*` returns `text.len` on a
   miss. Lookups into input (JSON, INI, HTTP) fail with `NotFound` instead.
 - **The end of an iterator** is `ended` on its state, set by the call that
-  found nothing left. A step with several normal outcomes says so in an
+  found nothing left; it is the one end-of-input flag. A field that says one
+  unit is whole, such as `websocket.WebSocketFrame.complete`, is not about
+  the end of the input. A step with several normal outcomes says so in an
   enum, such as `Want.Read`/`Want.Write` for a nonblocking socket.
 - **Yes-or-no questions** return `bool`: `is_*`, `has_*`, `valid`, `verify`,
   `try_lock`.

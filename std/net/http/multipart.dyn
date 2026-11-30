@@ -19,7 +19,8 @@ pub struct Parts {
   delimiter: [74]u8,
   delimiter_length: usize,
   rest: []const u8,
-  done: bool,
+  // The closing delimiter was read; the next call sets ended.
+  closing_seen: bool,
   failed: bool,
   // Set by a next_part call that returns no part: after the closing
   // delimiter, or after a failure.
@@ -125,11 +126,11 @@ fn parts_ended(reader: *Parts) Part {
 pub fn next_part(reader: *Parts) Part!io.IoErr {
   // An earlier part was malformed.
   if reader.failed { fail parts_failed(reader) }
-  if reader.done { return parts_ended(reader) }
+  if reader.closing_seen { return parts_ended(reader) }
   rest := reader.rest
   // After a delimiter: "--" closes, otherwise optional padding and CRLF.
   if bytes.starts_with(rest, "--") {
-    reader.done = true
+    reader.closing_seen = true
     return parts_ended(reader)
   }
   line_end := bytes.find(rest, "\r\n")

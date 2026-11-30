@@ -426,11 +426,11 @@ pub struct ChunkReader {
 enum ChunkPhase { Size, Extension, SizeEnd, Data, DataCr, DataLf, TrailerStart, TrailerName, TrailerValue, TrailerLf, EndLf, Done, Failed }
 
 // consumed bytes of input were used; data, when not empty, is the next piece
-// of the body (it lies inside input[..consumed]). done once the final chunk
+// of the body (it lies inside input[..consumed]). ended once the final chunk
 // and trailers have been read: input[consumed..] then belongs to the next
 // message. Malformed framing fails with Invalid at its offset in input; a
 // reader that already failed fails again at 0.
-pub struct ChunkStep { consumed: usize, data: []const u8, done: bool }
+pub struct ChunkStep { consumed: usize, data: []const u8, ended: bool }
 
 pub fn chunk_reader() ChunkReader {
   return ChunkReader{ phase: .Size }
@@ -438,7 +438,7 @@ pub fn chunk_reader() ChunkReader {
 
 // Reads framing from input until it reaches data, the end of the body or the
 // end of input. Call again with input[consumed..] until consumed is zero or
-// done is set.
+// ended is set.
 pub fn chunk_step(reader: *ChunkReader, input: []const u8) ChunkStep!parse.ParseErr {
   at: usize = 0
   for at < input.len {
@@ -534,10 +534,10 @@ pub fn chunk_step(reader: *ChunkReader, input: []const u8) ChunkStep!parse.Parse
       .EndLf => {
         if byte != '\n' { fail chunk_failed(reader, at) }
         reader.phase = .Done
-        return ChunkStep{ consumed: at + 1, done: true }
+        return ChunkStep{ consumed: at + 1, ended: true }
       }
       .Done => {
-        return ChunkStep{ consumed: at, done: true }
+        return ChunkStep{ consumed: at, ended: true }
       }
       .Failed => { fail .Invalid(0) }
     }
@@ -546,7 +546,7 @@ pub fn chunk_step(reader: *ChunkReader, input: []const u8) ChunkStep!parse.Parse
   if reader.phase == .Data && reader.size == 0 {
     reader.phase = .DataCr
   }
-  return ChunkStep{ consumed: at, done: reader.phase == .Done }
+  return ChunkStep{ consumed: at, ended: reader.phase == .Done }
 }
 
 // Malformed chunk framing at at; the reader stays failed.

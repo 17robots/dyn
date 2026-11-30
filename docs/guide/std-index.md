@@ -1311,8 +1311,8 @@ needs an operating system.
 
 ## heap/encoding/csv
 
-- `struct Scanner { source: []const u8, offset: usize, finished: bool, ended: bool }`
-- `struct StreamScanner { input: io.Reader, lookahead: u8, has_lookahead: bool, record_ended: bool, input_done: bool, finished: bool, ended: bool, pending: [512]u8, pending_at: usize, pending_used: usize, }`: pending holds bytes read ahead from input and not scanned yet, so the stream is read a block at a time.
+- `struct Scanner { source: []const u8, offset: usize, final_returned: bool, ended: bool }`: final_returned is set once the input's last field has been returned;
+- `struct StreamScanner { input: io.Reader, lookahead: u8, has_lookahead: bool, record_ended: bool, input_done: bool, final_returned: bool, ended: bool, pending: [512]u8, pending_at: usize, pending_used: usize, }`: pending holds bytes read ahead from input and not scanned yet, so the stream is read a block at a time.
 - `struct BufferedScanner { input: io.Reader, storage: []u8, // storage[consumed..used] is read and not returned yet; scanned bytes of it // were searched for the end of the record, with quoted inside a quote. used: usize, consumed: usize, scanned: usize, quoted: bool, // The current record and where it starts in storage; in_record while it // has fields left. record: Scanner, record_start: usize, in_record: bool, input_done: bool, records: usize, failed: bool, ended: bool, }`: Reads a stream a record at a time into caller storage and scans its fields there, like the byte scanner;
 - `struct Field { text: []u8, end_record: bool, end_input: bool }`
 - `struct Writer { sink: io.Writer, fields: usize }`
@@ -2267,7 +2267,7 @@ needs an operating system.
 - `fn allow_at(limiter: *Limiter, key: u64, at: i64) bool`: allow with an explicit monotonic time in nanoseconds, for tests.
 - `fn ip_key(ip: []const u8, purpose: u64) u64`: A key for ip bytes (IPv4 or IPv6) and a purpose: FNV-1a over both, so one limiter table can hold several limits.
 - `struct Part { // From Content-Disposition: the field name, and the file name when the // part is a file. Quotes are removed; backslash escapes are kept as sent. name: []const u8, filename: []const u8, has_filename: bool, // Empty means text/plain. content_type: []const u8, body: []const u8, }`
-- `struct Parts { delimiter: [74]u8, delimiter_length: usize, rest: []const u8, done: bool, failed: bool, // Set by a next_part call that returns no part: after the closing // delimiter, or after a failure. ended: bool, }`
+- `struct Parts { delimiter: [74]u8, delimiter_length: usize, rest: []const u8, // The closing delimiter was read; the next call sets ended. closing_seen: bool, failed: bool, // Set by a next_part call that returns no part: after the closing // delimiter, or after a failure. ended: bool, }`
 - `fn multipart(request: *const Request) Parts!io.IoErr`: Starts reading a multipart/form-data body.
 - `fn next_part(reader: *Parts) Part!io.IoErr`
 - `fn text(response: *Response, code: u16, body: []const u8) !io.IoErr`: A plain-text body with status code.
@@ -2303,7 +2303,7 @@ needs an operating system.
 - `fn parse_request(input: []const u8) HttpHead!parse.ParseErr`
 - `fn header(input: []const u8, name: []const u8) []const u8!io.IoErr`: The value of the first header field called name, matched without case, in a complete head.
 - `struct ChunkReader { phase: ChunkPhase, size: usize, // Decoded bytes so far. total: usize, // A trailer field name being read: its length and whether it can still be // Content-Length or Transfer-Encoding, which trailers must not carry. name_length: usize, maybe_length: bool, maybe_encoding: bool, }`: Incremental chunked body decoding (RFC 9112 7.1) for bodies read in pieces, such as uploads larger than any buffer.
-- `struct ChunkStep { consumed: usize, data: []const u8, done: bool }`: consumed bytes of input were used;
+- `struct ChunkStep { consumed: usize, data: []const u8, ended: bool }`: consumed bytes of input were used;
 - `fn chunk_reader() ChunkReader`
 - `fn chunk_step(reader: *ChunkReader, input: []const u8) ChunkStep!parse.ParseErr`: Reads framing from input until it reaches data, the end of the body or the end of input.
 - `fn decode_chunked(arena: *mem.Arena, input: []const u8) Chunked!parse.ParseErr`: Validate the complete wire before allocating or writing decoded payload.

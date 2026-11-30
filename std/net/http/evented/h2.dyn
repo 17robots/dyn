@@ -1376,14 +1376,14 @@ fn h2_output(worker: *Worker, connection: *Connection, stream_index: usize, sour
       continue
     }
     step := http.chunk_step(&stream.output_chunks, rest) catch { return false }
-    if step.done {
+    if step.ended {
       stream.output = .Done
     }
-    if (step.data.len > 0 || step.done) && !send_data(worker, connection, stream_index, step.data, step.done, blocking) {
+    if (step.data.len > 0 || step.ended) && !send_data(worker, connection, stream_index, step.data, step.ended, blocking) {
       return false
     }
     rest = rest[step.consumed..]
-    if step.done { return true }
+    if step.ended { return true }
   }
   return true
 }

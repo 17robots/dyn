@@ -6,11 +6,13 @@
 // input or after a failure; that field's text is empty.
 use "heap/io"
 use parse "core/parse"
-pub struct Scanner { source: []const u8, offset: usize, finished: bool, ended: bool }
+// final_returned is set once the input's last field has been returned; the
+// next call then sets ended.
+pub struct Scanner { source: []const u8, offset: usize, final_returned: bool, ended: bool }
 // pending holds bytes read ahead from input and not scanned yet, so the
 // stream is read a block at a time.
 pub struct StreamScanner {
-  input: io.Reader, lookahead: u8, has_lookahead: bool, record_ended: bool, input_done: bool, finished: bool, ended: bool,
+  input: io.Reader, lookahead: u8, has_lookahead: bool, record_ended: bool, input_done: bool, final_returned: bool, ended: bool,
   pending: [512]u8, pending_at: usize, pending_used: usize,
 }
 // Reads a stream a record at a time into caller storage and scans its fields
@@ -69,14 +71,14 @@ fn stream_fail(state: *StreamScanner, err: io.IoErr) io.IoErr {
 }
 
 fn stream_end(state: *StreamScanner) {
-  state.finished = true
+  state.final_returned = true
   state.ended = true
 }
 
 // Reads one field from an arbitrarily chunked input stream, copying it into
 // destination. The stream is read ahead a block at a time, up to its end.
 pub fn next_stream(state: *StreamScanner, destination: []u8) Field!io.IoErr {
-  if state.finished {
+  if state.final_returned {
     stream_end(state)
     return Field{}
   }
@@ -86,7 +88,7 @@ pub fn next_stream(state: *StreamScanner, destination: []u8) Field!io.IoErr {
       stream_end(state)
       return Field{}
     }
-    state.finished = true
+    state.final_returned = true
     return Field{ text: destination[..0], end_record: true, end_input: true }
   }
   quoted := first.value == '"'
@@ -145,9 +147,9 @@ pub fn next_stream(state: *StreamScanner, destination: []u8) Field!io.IoErr {
   }
   state.record_ended = delimiter != ','
   if input_ended {
-    state.finished = true
+    state.final_returned = true
   }
-  return Field{ text: destination[..used], end_record: end_record, end_input: state.finished }
+  return Field{ text: destination[..used], end_record: end_record, end_input: state.final_returned }
 }
 
 pub fn writer(destination_writer: io.Writer) Writer {
@@ -184,14 +186,14 @@ pub fn write_field(state: *Writer, value: []const u8, end_record: bool) !io.IoEr
 
 // Ends the scanner and returns the failure at its offset.
 fn fail_at(state: *Scanner, too_large: bool) parse.ParseErr {
-  state.finished = true
+  state.final_returned = true
   state.ended = true
   if too_large { return .TooLarge(state.offset) }
   return .Invalid(state.offset)
 }
 
 pub fn next(state: *Scanner, destination: []u8) Field!parse.ParseErr {
-  if state.finished {
+  if state.final_returned {
     state.ended = true
     return Field{ text: destination[..0] }
   }
@@ -237,7 +239,7 @@ pub fn next(state: *Scanner, destination: []u8) Field!parse.ParseErr {
   }
   end_record := false
   if at == state.source.len {
-    state.finished = true
+    state.final_returned = true
     end_record = true
   } else if state.source[at] == ',' {
     at += 1
@@ -252,11 +254,11 @@ pub fn next(state: *Scanner, destination: []u8) Field!parse.ParseErr {
       at += 1
     }
     if at == state.source.len {
-      state.finished = true
+      state.final_returned = true
     }
   }
   state.offset = at
-  return Field{ text: destination[..output_at], end_record: end_record, end_input: state.finished }
+  return Field{ text: destination[..output_at], end_record: end_record, end_input: state.final_returned }
 }
 
 // A scanner that reads input a whole record at a time into storage and
@@ -356,7 +358,7 @@ pub fn next_buffered(state: *BufferedScanner) Field!io.IoErr {
   // The field is unescaped over its own bytes, which have been read by then.
   destination := state.storage[state.record_start + record.offset..state.record_start + record.source.len]
   field := next(record, destination) catch { fail buffered_fail(state, .InvalidInput) }
-  if record.finished {
+  if record.final_returned {
     state.in_record = false
     field.end_record = true
   }

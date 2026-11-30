@@ -512,6 +512,12 @@ each source directory.
   tell a millisecond count from a nanosecond one: review each call. The
   evented `Config.*_milliseconds` fields and `time.monotonic_milliseconds`
   stay for now.
+- (breaking) `ended` is the one end-of-input flag. `http.ChunkStep.done` is
+  `ended`; `csv.Scanner.finished` and `StreamScanner.finished`, which said
+  the last field was returned, are `final_returned`; `http.Parts.done` is
+  `closing_seen`. `dyn fix` renames them. `WebSocketFrame.complete` (one
+  frame is whole) and the `der.finished()` and scanner `finished()`
+  predicates (no input left) stay.
 - (breaking) A sticky failure is always `failed: bool` plus `failure: E`.
   The `error` field of `cbor.Reader`, `msgpack.Reader`, `protobuf.Reader` and
   `watch.Watcher` is `failure` (`dyn fix`). `ini.Scanner`, `der.Cursor` and

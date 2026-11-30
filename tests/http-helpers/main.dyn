@@ -41,7 +41,7 @@ fn chunk_pieces(message: []const u8) {
       length += 1
     }
     at += step.consumed
-    if step.done {
+    if step.ended {
       state = "done"
       break
     }

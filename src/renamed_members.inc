@@ -22,4 +22,9 @@ static const RenamedMember renamed_members[] = {
   {"heap/encoding/protobuf", "Reader", "error", "failure", false},
   {"std/fs/watch", "Watcher", "error", "failure", false},
   {"heap/encoding/ini", "Scanner", "error_line", "line", false},
+  /* ended is the one end-of-input flag */
+  {"std/net/http", "ChunkStep", "done", "ended", false},
+  {"std/net/http", "Parts", "done", "closing_seen", false},
+  {"heap/encoding/csv", "Scanner", "finished", "final_returned", false},
+  {"heap/encoding/csv", "StreamScanner", "finished", "final_returned", false},
 };

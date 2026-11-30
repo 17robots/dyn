@@ -107,7 +107,7 @@ fn body_feed(worker: *Worker, index: usize) bool {
       }
       piece = step.data
       at += step.consumed
-      ended = step.done
+      ended = step.ended
       if step.consumed == 0 { break }
     } else {
       count := end - at

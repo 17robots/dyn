@@ -171,3 +171,6 @@ person.
   for INI (`dyn fix`). `state.error_offset` → `parse.offset(state.failure)`,
   and `state.too_large` → `case state.failure { .TooLarge(_) => ... }`
   (by hand).
+- End of input: `step.done` of `http.chunk_step` → `step.ended`,
+  `csv` scanners' `finished` → `final_returned`, `http.Parts.done` →
+  `closing_seen` (`dyn fix`).
