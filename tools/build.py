@@ -292,6 +292,10 @@ def main():
             import fcntl
             fcntl.flock(lock, fcntl.LOCK_EX)
         write_changed(BUILD/'libSystem.tbd', (COMPILER/'runtime/libSystem.tbd').read_text())
+        # Android import stubs (dyn-elf-stub text) for #link("android"), #link("log").
+        (BUILD/'android').mkdir(exist_ok=True)
+        for stub in sorted((COMPILER/'runtime/android').glob('lib*.so')):
+            write_changed(BUILD/'android'/stub.name, stub.read_text())
         targets = dict.fromkeys(n for t in args.targets for n in (ALL if t == 'all' else HOST if t == 'host' else [t]))
         build_all(targets, max(1, args.jobs))
 

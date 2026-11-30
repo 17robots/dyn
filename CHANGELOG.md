@@ -114,6 +114,15 @@ aarch64 and riscv64 in debug and release (see the constant-time guide).
   `android`, `linux`, and the kernel name elsewhere. iOS code can now be
   told apart from macOS code; files for `kernel: darwin` still serve both.
   `dyn vet` checks iOS separately from macOS.
+- Android: executables and libraries carry `.note.android.ident` (API
+  level 21) in a `PT_NOTE`, as NDK output does.
+- Android: `std/os/android/activity` for NativeActivity apps
+  (`ANativeActivity_onCreate`, the activity callbacks, windows, input
+  queues, the looper and logcat). Its `#link("android")` and `#link("log")`
+  resolve to import stubs that ship with Dyn, so no NDK is needed; an
+  Android link never picks up a host library.
+- The built-in ELF linker reads import stubs (`dyn-elf-stub 1` text files
+  naming a soname and its functions) in place of shared libraries.
 
 ## 0.1.0-preview.52
 

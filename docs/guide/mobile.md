@@ -60,11 +60,52 @@ buffers the caller gives, so it allocates nothing. `Env` is valid on its
 thread for the one call; `Object` references are local references, valid
 until the method returns.
 
-A `NativeActivity` needs `ANativeActivity_onCreate` and the
-`libandroid.so` and `liblog.so` functions it calls; Dyn cannot link
-against those without the NDK's stub libraries, so the JNI entry is the
-supported way in. Dyn's runtime in a library uses raw system calls; a panic
-ends the whole app process, as an uncaught native crash would.
+Every Android executable and library carries `.note.android.ident` (a
+`PT_NOTE` with owner `Android`, type 1 and API level 21, Android 5.0, the
+first with 64-bit ABIs), the note the NDK's startup objects add and tools
+read to tell Android binaries apart.
+
+A whole app can be native: an activity that is
+`android.app.NativeActivity`, with `android.app.lib_name` naming the
+library, loads it and calls its `ANativeActivity_onCreate` on the app's
+main thread. `std/os/android/activity` has the activity, its callbacks,
+the window buffer and the `libandroid.so` and `liblog.so` functions a
+NativeActivity calls (windows, input queues, the looper, logcat):
+
+```dyn
+use activity "std/os/android/activity"
+
+export fn create "ANativeActivity_onCreate"(a: *activity.Activity, saved: rawptr, size: usize) {
+  a.callbacks.on_native_window_created = draw
+  a.callbacks.on_input_queue_created = attach
+}
+
+fn draw(a: *activity.Activity, window: rawptr) {
+  _ = activity.set_buffers_geometry(window, 0, 0, activity.FormatRgba8888)
+  buffer: activity.WindowBuffer
+  if activity.lock(window, &buffer, nil) != 0 { return }
+  pixels := #slice(#cast(*u32, buffer.bits), #cast(usize, buffer.height * buffer.stride))
+  for *pixel in pixels {
+    pixel.* = 0xff808000
+  }
+  _ = activity.unlock_and_post(window)
+}
+```
+
+The callbacks all run on the main thread, so the app needs no thread of
+its own: it draws in the window callbacks and attaches its input queue to
+the main thread's looper (`attach_looper` with `looper_for_thread()`),
+whose callback reads the events. `tests/android/activity` is a complete
+one. The module's `#link("android")` and `#link("log")` link against
+import stubs that come with Dyn (`lib/dyn/android/libandroid.so` and
+`liblog.so`, text files that list each library's functions), so no NDK is
+needed: the library's `DT_NEEDED` names both and the device's libraries
+provide the code. For another system library, point `DYN_LIBRARY_PATH` at
+the NDK's stub libraries (`sysroot/usr/lib/aarch64-linux-android/21`); a
+host's own libraries are never used for an Android link.
+
+Dyn's runtime in a library uses raw system calls; a panic ends the whole
+app process, as an uncaught native crash would.
 
 ## iOS
 
@@ -98,15 +139,21 @@ only. On Android, `#target(os: android)` is the same as `libc: bionic`.
 - Android command-line programs run here: x86_64 natively, aarch64 under
   `qemu-aarch64` (user mode). Both are static, so no bionic is needed.
 - The JNI library's dynamic section, symbols, relocations and segments
-  are checked in the file. `tests/android/loader`, a small ELF loader in
+  are checked in the file, and every Android output's
+  `.note.android.ident`. `tests/android/loader`, a small ELF loader in
   Dyn, maps the library, applies its relocations and calls `JNI_OnLoad`
   and both methods with a fake `JNIEnv`, on x86_64 and on aarch64 under
   `qemu-aarch64`; with a JDK the x86_64 library also runs in a real JVM
   (`System.load`), whose JNI is the interface ART implements.
+- The NativeActivity library's `DT_NEEDED` and relocations are checked, and
+  the loader calls its `ANativeActivity_onCreate` and callbacks against
+  fake `libandroid.so` and `liblog.so` functions (a 3x2 window, one touch),
+  on x86_64 and on aarch64 under `qemu-aarch64`.
 - iOS: the Mach-O header, `LC_BUILD_VERSION`, `LC_MAIN`, dyld, libSystem,
   the code signature and the dylib's `LC_ID_DYLIB` are checked in the
   files.
 
 Not verified: an Android device or emulator (no adb, no NDK), Android's
-own dynamic loader and ART, an iOS device or simulator, and Apple's dyld
+own dynamic loader and ART, a NativeActivity in a real app (an APK needs
+the SDK's packaging and signing tools, which Dyn does not provide), an iOS device or simulator, and Apple's dyld
 and code-signing checks.

@@ -71,6 +71,15 @@ static char *find_native_link(const DynContext *context, const char *name) {
       at = *end ? end + 1 : end;
     }
   }
+  /* Android system libraries come from Dyn's import stubs: a host has no
+     bionic libraries to link against, and the NDK is not needed. */
+  if (!strcmp(dyn_context_target(context)->libc, "bionic")) {
+    char stub[4096], file[160];
+    if (snprintf(file, sizeof(file), "android/lib%s.so", name) < (int)sizeof(file) &&
+        dyn_host_runtime_file(file, stub, sizeof(stub)))
+      return strdup(stub);
+    return NULL;
+  }
   /* Prefer our supported libSystem ABI metadata; fall back to the target SDK. */
   if (!strcmp(dyn_context_target(context)->kernel, "darwin") && !strcmp(name, "System")) {
     char stub[4096];

@@ -514,6 +514,7 @@ int dyn_link_executable_objects(const DynContext *context,
       return 2;
     }
     options.script = script;
+    if (!strcmp(dyn_context_target(context)->libc, "bionic")) options.android_api = DYN_ANDROID_API;
     /* A Linux Image: the raw Image is the output, the ELF goes beside it. */
     char image_temporary[4096 + 8], elf_output[4096 + 8];
     if (board && (board->linux_image || board->efi_image) && script) {
@@ -862,7 +863,10 @@ int dyn_link_shared(const DynContext *context, const char *object_path,
       /* Android's loader wants a DT_SONAME: the library's file name. */
       const char *file = strrchr(output_path, '/');
       DynLinkOptions options = {.shared = true};
-      if (!strcmp(dyn_context_target(context)->libc, "bionic")) options.soname = file ? file + 1 : output_path;
+      if (!strcmp(dyn_context_target(context)->libc, "bionic")) {
+        options.soname = file ? file + 1 : output_path;
+        options.android_api = DYN_ANDROID_API;
+      }
       int status = dyn_link_elf(inputs, input_count, temporary, &options);
       free(inputs);
       if (status)

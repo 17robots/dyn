@@ -34,6 +34,9 @@ typedef struct {
   const char *entry; /* Executable entry symbol. */
   const char *interpreter; /* Dynamic loader, for executables using shared libraries. */
   const char *soname; /* A shared library's DT_SONAME (Android needs one); none when NULL. */
+  /* Android: a .note.android.ident note (and PT_NOTE) naming this API
+     level, as the NDK's crtbegin objects add; none when zero. */
+  uint32_t android_api;
   DynLinkLayout layout; /* Orders code by a call-graph profile; may be NULL. */
   uint64_t base; /* Executable load address; zero selects the default. */
   uint64_t data_base; /* Optional bare-metal RAM base; initialized bytes live after ROM. */

@@ -2771,6 +2771,52 @@ needs an operating system.
 - `fn connection_close(state: *WebSocketConnection, payload: []const u8, mask: u32) !io.IoErr`
 - `fn connection_receive(state: *WebSocketConnection) WebSocketEvent!io.IoErr`: The next message or control frame.
 
+## std/os/android/activity
+
+- `struct Activity { callbacks: *Callbacks, vm: rawptr, env: rawptr, clazz: rawptr, internal_data_path: *const u8, external_data_path: *const u8, sdk_version: i32, instance: rawptr, asset_manager: rawptr, obb_path: *const u8, }`
+- `struct Callbacks { on_start: fn(*Activity), on_resume: fn(*Activity), on_save_instance_state: fn(*Activity, *usize) rawptr, on_pause: fn(*Activity), on_stop: fn(*Activity), on_destroy: fn(*Activity), on_window_focus_changed: fn(*Activity, i32), on_native_window_created: fn(*Activity, rawptr), on_native_window_resized: fn(*Activity, rawptr), on_native_window_redraw_needed: fn(*Activity, rawptr), on_native_window_destroyed: fn(*Activity, rawptr), on_input_queue_created: fn(*Activity, rawptr), on_input_queue_destroyed: fn(*Activity, rawptr), on_content_rect_changed: fn(*Activity, *const Rect), on_configuration_changed: fn(*Activity), on_low_memory: fn(*Activity), }`: ANativeActivityCallbacks: the system calls each one that is not nil.
+- `struct Rect { left: i32, top: i32, right: i32, bottom: i32, }`
+- `struct WindowBuffer { width: i32, height: i32, stride: i32, format: i32, bits: rawptr, reserved: [6]u32, }`: ANativeWindow_Buffer: what lock fills in.
+- `const FormatRgba8888: i32 = 1`: Window formats (WINDOW_FORMAT_*).
+- `const FormatRgbx8888: i32 = 2`
+- `const FormatRgb565: i32 = 4`
+- `const EventKey: i32 = 1`: Input event types and actions.
+- `const EventMotion: i32 = 2`
+- `const MotionDown: i32 = 0`
+- `const MotionUp: i32 = 1`
+- `const MotionMove: i32 = 2`
+- `const MotionActionMask: i32 = 0xff`
+- `const KeyDown: i32 = 0`
+- `const KeyUp: i32 = 1`
+- `const KeyBack: i32 = 4`
+- `const LooperInput: i32 = 1`: Looper events (ALOOPER_EVENT_*).
+- `const LogDebug: i32 = 3`: Log priorities (android_LogPriority).
+- `const LogInfo: i32 = 4`
+- `const LogWarn: i32 = 5`
+- `const LogError: i32 = 6`
+- `extern fn finish "ANativeActivity_finish"(activity: *Activity)`
+- `extern fn set_window_flags "ANativeActivity_setWindowFlags"(activity: *Activity, add: u32, remove: u32)`
+- `extern fn window_width "ANativeWindow_getWidth"(window: rawptr) i32`
+- `extern fn window_height "ANativeWindow_getHeight"(window: rawptr) i32`
+- `extern fn window_format "ANativeWindow_getFormat"(window: rawptr) i32`
+- `extern fn set_buffers_geometry "ANativeWindow_setBuffersGeometry"(window: rawptr, width: i32, height: i32, format: i32) i32`
+- `extern fn lock "ANativeWindow_lock"(window: rawptr, buffer: *WindowBuffer, dirty: *Rect) i32`: Locks the window's next buffer for drawing;
+- `extern fn unlock_and_post "ANativeWindow_unlockAndPost"(window: rawptr) i32`: Posts the locked buffer to the screen.
+- `extern fn looper_for_thread "ALooper_forThread"() rawptr`
+- `extern fn attach_looper "AInputQueue_attachLooper"(queue: rawptr, looper: rawptr, ident: i32, callback: fn(i32, i32, rawptr) i32, data: rawptr)`: callback(fd, events, data) runs on the looper's thread when the queue has events;
+- `extern fn detach_looper "AInputQueue_detachLooper"(queue: rawptr)`
+- `extern fn next_event "AInputQueue_getEvent"(queue: rawptr, event: *rawptr) i32`: The next event in *event;
+- `extern fn pre_dispatch "AInputQueue_preDispatchEvent"(queue: rawptr, event: rawptr) i32`: Nonzero when the IME took the event: skip it, without finish_event.
+- `extern fn finish_event "AInputQueue_finishEvent"(queue: rawptr, event: rawptr, handled: i32)`
+- `extern fn event_type "AInputEvent_getType"(event: rawptr) i32`
+- `extern fn key_action "AKeyEvent_getAction"(event: rawptr) i32`
+- `extern fn key_code "AKeyEvent_getKeyCode"(event: rawptr) i32`
+- `extern fn motion_action "AMotionEvent_getAction"(event: rawptr) i32`
+- `extern fn pointer_count "AMotionEvent_getPointerCount"(event: rawptr) usize`
+- `extern fn motion_x "AMotionEvent_getX"(event: rawptr, pointer: usize) f32`
+- `extern fn motion_y "AMotionEvent_getY"(event: rawptr, pointer: usize) f32`
+- `fn log(priority: i32, tag: []const u8, text: []const u8)`: Writes text to logcat under tag, each cut at 255 and 1023 bytes.
+
 ## std/os/android/jni
 
 - `struct Env { pointer: rawptr, }`

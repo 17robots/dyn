@@ -1,0 +1,9 @@
+dyn-elf-stub 1
+# Import stub for Android's liblog.so: logcat output. Linking against it
+# adds DT_NEEDED liblog.so. See docs/guide/mobile.md.
+soname liblog.so
+__android_log_write
+__android_log_buf_write
+__android_log_print
+__android_log_vprint
+__android_log_assert

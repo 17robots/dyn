@@ -1,0 +1,78 @@
+// tests/mobile.py: a NativeActivity library. It fills the window with one
+// color, logs a touch and finishes the activity on it, all from the
+// callbacks on the main thread.
+use activity "std/os/android/activity"
+use fmt "heap/fmt"
+
+queue: rawptr
+owner: *activity.Activity
+
+export fn create "ANativeActivity_onCreate"(a: *activity.Activity, saved: rawptr, size: usize) {
+  owner = a
+  a.callbacks.on_start = started
+  a.callbacks.on_native_window_created = window_created
+  a.callbacks.on_native_window_redraw_needed = window_created
+  a.callbacks.on_input_queue_created = queue_created
+  a.callbacks.on_input_queue_destroyed = queue_destroyed
+  a.callbacks.on_destroy = destroyed
+  line_storage: [128]u8
+  line := fmt.buffer(line_storage[..])
+  fmt.print(&line, "created on SDK {}", a.sdk_version)
+  activity.log(activity.LogInfo, "dyn", fmt.bytes(&line))
+}
+
+fn started(a: *activity.Activity) {
+  activity.log(activity.LogInfo, "dyn", "started")
+}
+
+// Fills the window with opaque teal, row by row through the stride.
+fn window_created(a: *activity.Activity, window: rawptr) {
+  _ = activity.set_buffers_geometry(window, 0, 0, activity.FormatRgba8888)
+  buffer: activity.WindowBuffer
+  if activity.lock(window, &buffer, nil) != 0 {
+    activity.log(activity.LogError, "dyn", "lock failed")
+    return
+  }
+  rows := #cast(usize, buffer.height)
+  stride := #cast(usize, buffer.stride)
+  width := #cast(usize, buffer.width)
+  pixels := #slice(#cast(*u32, buffer.bits), rows * stride)
+  for y in 0..rows {
+    for x in 0..width {
+      pixels[y * stride + x] = 0xff808000
+    }
+  }
+  _ = activity.unlock_and_post(window)
+}
+
+fn queue_created(a: *activity.Activity, created: rawptr) {
+  queue = created
+  activity.attach_looper(created, activity.looper_for_thread(), 1, input_ready, nil)
+}
+
+fn queue_destroyed(a: *activity.Activity, destroyed: rawptr) {
+  activity.detach_looper(destroyed)
+  queue = nil
+}
+
+fn input_ready(fd: i32, events: i32, data: rawptr) i32 {
+  event: rawptr
+  for activity.next_event(queue, &event) >= 0 {
+    if activity.pre_dispatch(queue, event) != 0 { continue }
+    handled: i32 = 0
+    if activity.event_type(event) == activity.EventMotion && (activity.motion_action(event) & activity.MotionActionMask) == activity.MotionDown {
+      line_storage: [128]u8
+      line := fmt.buffer(line_storage[..])
+      fmt.print(&line, "touch {} {}", #cast(i32, activity.motion_x(event, 0)), #cast(i32, activity.motion_y(event, 0)))
+      activity.log(activity.LogInfo, "dyn", fmt.bytes(&line))
+      activity.finish(owner)
+      handled = 1
+    }
+    activity.finish_event(queue, event, handled)
+  }
+  return 1
+}
+
+fn destroyed(a: *activity.Activity) {
+  activity.log(activity.LogInfo, "dyn", "destroyed")
+}

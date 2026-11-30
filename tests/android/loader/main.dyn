@@ -4,13 +4,19 @@ use fs "std/fs"
 use process "std/process"
 use sys "std/os/linux/sys"
 
-// tests/android.py: loads a Dyn JNI library the way Android's loader
+// tests/mobile.py: loads a Dyn JNI library the way Android's loader
 // would, without bionic (none is installed here): maps its PT_LOAD
 // segments, applies its RELA relocations (RELATIVE, GLOB_DAT, JUMP_SLOT,
 // ABS64 against its own symbols), finds JNI_OnLoad and the native methods
 // through DT_HASH, and calls them with a JNIEnv whose function table has
 // the five slots the library uses. Runs as a static Linux program: natively
 // for x86_64, under qemu-aarch64 for aarch64.
+//
+// With a second argument "activity" it loads a NativeActivity library
+// instead: the libandroid.so and liblog.so functions it imports resolve to
+// fakes here (a 3x2 window with stride 4, one touch event, logcat to
+// standard output), and the loader calls ANativeActivity_onCreate and the
+// callbacks it set, as the framework does on the main thread.
 
 struct Mapping {
   base: usize,
@@ -102,10 +108,36 @@ fn map(image: []const u8) Mapping {
   return result_mapping
 }
 
+struct Import {
+  name: []const u8,
+  address: usize,
+}
+
+imports: [24]Import
+import_count: usize
+
+fn provide(name: []const u8, address: usize) {
+  imports[import_count] = Import{ name: name, address: address }
+  import_count += 1
+}
+
+fn same_name(at: usize, name: []const u8) bool {
+  for byte, k in name {
+    if #cast(*const u8, at + k).* != byte { return false }
+  }
+  return #cast(*const u8, at + name.len).* == 0
+}
+
+// A symbol the library defines, or an import the loader provides.
 fn symbol_value(mapping: *const Mapping, index: usize) usize {
   entry := mapping.symbols + index * 24
-  if u16_at(entry + 6) == 0 { fail_with("an undefined symbol: the library needs another library") }
-  return mapping.base + u64_at(entry + 8)
+  if u16_at(entry + 6) != 0 { return mapping.base + u64_at(entry + 8) }
+  at := mapping.strings + u32_at(entry)
+  for i in 0..import_count {
+    if same_name(at, imports[i].name) { return imports[i].address }
+  }
+  fail_with("an undefined symbol: the library needs another library")
+  return 0
 }
 
 fn relocate(mapping: *const Mapping, table: usize, size: usize) {
@@ -182,12 +214,180 @@ fn utf_region(env: rawptr, value: rawptr, start: i32, length: i32, buffer: *u8) 
 functions: [236]usize
 env_pointer: usize
 
+// ANativeActivity and its callbacks (android/native_activity.h).
+struct Activity {
+  callbacks: *Callbacks,
+  vm: rawptr,
+  env: rawptr,
+  clazz: rawptr,
+  internal_data_path: *const u8,
+  external_data_path: *const u8,
+  sdk_version: i32,
+  instance: rawptr,
+  asset_manager: rawptr,
+  obb_path: *const u8,
+}
+
+struct Callbacks {
+  slots: [16]usize,
+}
+
+// ANativeWindow_Buffer.
+struct WindowBuffer {
+  width: i32,
+  height: i32,
+  stride: i32,
+  format: i32,
+  bits: rawptr,
+  reserved: [6]u32,
+}
+
+pixels: [8]u32
+window_format: i32
+posted: usize
+finished: usize
+looper_callback: fn(i32, i32, rawptr) i32
+looper_data: rawptr
+events_left: usize
+event_handled: i32
+fake_window: u64
+fake_queue: u64
+fake_event: u64
+fake_looper: u64
+
+fn c_text(at: *const u8) []const u8 {
+  size: usize = 0
+  for #cast(*const u8, #cast(usize, at) + size).* != 0 {
+    size += 1
+  }
+  return #slice(at, size)
+}
+
+fn fake_log(priority: i32, tag: *const u8, text: *const u8) i32 {
+  io.println("log {} {}: {}", priority, c_text(tag), c_text(text))
+  return 1
+}
+
+fn fake_geometry(window: rawptr, width: i32, height: i32, format: i32) i32 {
+  if window != #cast(rawptr, &fake_window) { fail_with("geometry of another window") }
+  window_format = format
+  return 0
+}
+
+fn fake_lock(window: rawptr, buffer: *WindowBuffer, dirty: rawptr) i32 {
+  if window != #cast(rawptr, &fake_window) { fail_with("lock of another window") }
+  buffer.width = 3
+  buffer.height = 2
+  buffer.stride = 4
+  buffer.format = window_format
+  buffer.bits = #cast(rawptr, &pixels[0])
+  return 0
+}
+
+fn fake_post(window: rawptr) i32 {
+  posted += 1
+  return 0
+}
+
+fn fake_looper_for_thread() rawptr {
+  return #cast(rawptr, &fake_looper)
+}
+
+fn fake_attach(queue: rawptr, looper: rawptr, ident: i32, callback: fn(i32, i32, rawptr) i32, data: rawptr) {
+  if queue != #cast(rawptr, &fake_queue) || looper != #cast(rawptr, &fake_looper) { fail_with("attach of another queue") }
+  looper_callback = callback
+  looper_data = data
+}
+
+fn fake_detach(queue: rawptr) {
+  looper_callback = nil
+}
+
+fn fake_next(queue: rawptr, event: *rawptr) i32 {
+  if events_left == 0 { return -1 }
+  events_left -= 1
+  event.* = #cast(rawptr, &fake_event)
+  return 0
+}
+
+fn fake_pre_dispatch(queue: rawptr, event: rawptr) i32 {
+  return 0
+}
+
+fn fake_finish_event(queue: rawptr, event: rawptr, handled: i32) {
+  event_handled = handled
+}
+
+fn fake_event_type(event: rawptr) i32 {
+  return 2
+}
+
+fn fake_motion_action(event: rawptr) i32 {
+  return 0
+}
+
+fn fake_x(event: rawptr, pointer: usize) f32 {
+  return 12.5
+}
+
+fn fake_y(event: rawptr, pointer: usize) f32 {
+  return 34.0
+}
+
+fn fake_finish(activity: rawptr) {
+  finished += 1
+}
+
+fn run_activity(mapping: *const Mapping) {
+  create := #cast(fn(*Activity, rawptr, usize), find(mapping, "ANativeActivity_onCreate"))
+  callbacks := Callbacks{}
+  activity := Activity{ callbacks: &callbacks, sdk_version: 33 }
+  create(&activity, nil, 0)
+  // onStart, onNativeWindowCreated, onInputQueueCreated, onDestroy.
+  if callbacks.slots[0] == 0 || callbacks.slots[7] == 0 || callbacks.slots[11] == 0 || callbacks.slots[5] == 0 {
+    fail_with("a callback is missing")
+  }
+  start := #cast(fn(*Activity), callbacks.slots[0])
+  start(&activity)
+  window_created := #cast(fn(*Activity, rawptr), callbacks.slots[7])
+  window_created(&activity, #cast(rawptr, &fake_window))
+  io.println("window format {} posted {} pixels {x} {x} {x} {x} {x}", window_format, posted, pixels[0], pixels[2], pixels[3], pixels[4], pixels[6])
+  queue_created := #cast(fn(*Activity, rawptr), callbacks.slots[11])
+  queue_created(&activity, #cast(rawptr, &fake_queue))
+  if looper_callback == nil { fail_with("the queue was not attached") }
+  events_left = 1
+  stay := looper_callback(-1, 1, looper_data)
+  io.println("looper {} handled {} finished {}", stay, event_handled, finished)
+  destroy := #cast(fn(*Activity), callbacks.slots[5])
+  destroy(&activity)
+}
+
 fn main() {
   arena := mem.arena_alloc(4 << 20)
   defer mem.arena_release(arena)
   arguments := process.arguments(arena) catch { #panic("arguments") }
   image := fs.read_all(arena, arguments[1], 4 << 20) catch {
     fail_with("cannot read the library")
+    return
+  }
+  if arguments.len > 2 {
+    provide("__android_log_write", #cast(usize, fake_log))
+    provide("ANativeWindow_setBuffersGeometry", #cast(usize, fake_geometry))
+    provide("ANativeWindow_lock", #cast(usize, fake_lock))
+    provide("ANativeWindow_unlockAndPost", #cast(usize, fake_post))
+    provide("ALooper_forThread", #cast(usize, fake_looper_for_thread))
+    provide("AInputQueue_attachLooper", #cast(usize, fake_attach))
+    provide("AInputQueue_detachLooper", #cast(usize, fake_detach))
+    provide("AInputQueue_getEvent", #cast(usize, fake_next))
+    provide("AInputQueue_preDispatchEvent", #cast(usize, fake_pre_dispatch))
+    provide("AInputQueue_finishEvent", #cast(usize, fake_finish_event))
+    provide("AInputEvent_getType", #cast(usize, fake_event_type))
+    provide("AMotionEvent_getAction", #cast(usize, fake_motion_action))
+    provide("AMotionEvent_getX", #cast(usize, fake_x))
+    provide("AMotionEvent_getY", #cast(usize, fake_y))
+    provide("ANativeActivity_finish", #cast(usize, fake_finish))
+    activity_mapping := map(image)
+    run_activity(&activity_mapping)
     return
   }
   mapping := map(image)

@@ -17,7 +17,7 @@
 enum {
   ELF_REL = 1, ELF_EXEC = 2, ELF_DYN = 3,
   MACHINE_ARM = 40, MACHINE_X86_64 = 62, MACHINE_AARCH64 = 183, MACHINE_RISCV = 243,
-  SHT_PROGBITS = 1, SHT_SYMTAB = 2, SHT_STRTAB = 3, SHT_RELA = 4, SHT_NOBITS = 8,
+  SHT_PROGBITS = 1, SHT_SYMTAB = 2, SHT_STRTAB = 3, SHT_RELA = 4, SHT_NOTE = 7, SHT_NOBITS = 8,
   SHT_REL = 9, SHT_INIT_ARRAY = 14, SHT_FINI_ARRAY = 15, SHT_PREINIT_ARRAY = 16,
   SHT_GROUP = 17, SHT_SYMTAB_SHNDX = 18, SHT_X86_64_UNWIND = 0x70000001,
   SHT_CALL_GRAPH_PROFILE = 0x6fff4c09, SHT_HASH = 5, SHT_DYNAMIC = 6, SHT_DYNSYM = 11,
@@ -29,7 +29,7 @@ enum {
   STT_NOTYPE = 0, STT_OBJECT = 1, STT_FUNC = 2, STT_SECTION = 3, STT_FILE = 4, STT_TLS = 6,
   STT_GNU_IFUNC = 10,
   STV_DEFAULT = 0, STV_HIDDEN = 2, STV_PROTECTED = 3,
-  PT_TLS = 7, PT_LOAD = 1, PT_DYNAMIC = 2, PT_INTERP = 3, PT_PHDR = 6, PT_GNU_STACK = 0x6474e551, PT_GNU_RELRO = 0x6474e552,
+  PT_TLS = 7, PT_LOAD = 1, PT_DYNAMIC = 2, PT_INTERP = 3, PT_NOTE = 4, PT_PHDR = 6, PT_GNU_STACK = 0x6474e551, PT_GNU_RELRO = 0x6474e552,
   DT_PLTGOT = 3, DT_PLTRELSZ = 2, DT_PLTREL = 20, DT_JMPREL = 23,
   DT_NULL = 0, DT_NEEDED = 1, DT_HASH = 4, DT_STRTAB = 5, DT_SYMTAB = 6, DT_RELA = 7, DT_RELASZ = 8,
   DT_RELAENT = 9, DT_STRSZ = 10, DT_SYMENT = 11, DT_SONAME = 14, DT_RUNPATH = 29, DT_DEBUG = 21, DT_INIT_ARRAY = 25,
@@ -88,7 +88,7 @@ typedef struct {
 } LinkRela;
 /* Allocated outputs in address order: read-only, code, then writable. */
 typedef enum {
-  OUT_INTERP, OUT_HASH, OUT_DYNSYM, OUT_DYNSTR, OUT_VERSYM, OUT_VERNEED, OUT_RELA_DYN, OUT_RELA_PLT,
+  OUT_INTERP, OUT_NOTE, OUT_HASH, OUT_DYNSYM, OUT_DYNSTR, OUT_VERSYM, OUT_VERNEED, OUT_RELA_DYN, OUT_RELA_PLT,
   OUT_RODATA, OUT_EH_FRAME, OUT_TEXT, OUT_PLT, OUT_DYNAMIC, OUT_INIT_ARRAY, OUT_FINI_ARRAY,
   OUT_DATA_REL_RO, OUT_DATA, OUT_GOT, OUT_TDATA, OUT_TBSS, OUT_BSS, OUT_ALLOC_COUNT
 } OutputKind;
@@ -941,10 +941,56 @@ static bool script_file(void *context, const char *word, size_t length, bool as_
   return load_input(load->linker, path, as_needed, load->depth + 1);
 }
 static bool load_archive(Linker *linker, const char *path, const uint8_t *data, size_t size);
+/* An import stub: a text file that stands for a shared library the link
+   cannot read, as the NDK's stub libraries stand for Android's. Its first
+   line is "dyn-elf-stub 1", then "soname NAME", then one function the
+   library defines per line; '#' starts a comment. Linking against it
+   records DT_NEEDED NAME and imports the functions it uses, unversioned. */
+static const char elf_stub_magic[] = "dyn-elf-stub 1\n";
+static bool load_stub(Linker *linker, const char *path, const uint8_t *data, size_t size, bool as_needed) {
+  LinkShared *library = calloc(1, sizeof(*library));
+  if (!library || !grow((void **)&linker->shareds, &linker->shared_capacity, linker->shared_count, sizeof(*linker->shareds))) {
+    free(library);
+    return fail(linker, "out of memory%s%s", "", "");
+  }
+  linker->shareds[linker->shared_count++] = library;
+  library->path = path;
+  library->as_needed = as_needed;
+  size_t at = sizeof(elf_stub_magic) - 1;
+  while (at < size) {
+    size_t end = at;
+    while (end < size && data[end] != '\n') ++end;
+    size_t start = at, stop = end;
+    at = end + 1;
+    while (start < stop && isspace(data[start])) ++start;
+    while (stop > start && isspace(data[stop - 1])) --stop;
+    if (start == stop || data[start] == '#') continue;
+    const char *line = (const char *)data + start;
+    size_t length = stop - start;
+    if (length > 7 && !memcmp(line, "soname ", 7)) {
+      library->soname = keep_string(linker, line + 7, length - 7);
+      if (!library->soname) return fail(linker, "out of memory%s%s", "", "");
+      continue;
+    }
+    for (size_t k = 0; k < length; ++k)
+      if (!(isalnum((unsigned char)line[k]) || line[k] == '_' || line[k] == '.' || line[k] == '$'))
+        return fail(linker, "'%s': a stub line is 'soname NAME' or one symbol name%s", path, "");
+    char *name = keep_string(linker, line, length);
+    LinkSymbol *symbol = name ? symbol_intern(linker, name) : NULL;
+    if (!symbol) return fail(linker, "out of memory%s%s", "", "");
+    if (symbol->shared) continue;
+    symbol->shared = library;
+    symbol->shared_type = STT_FUNC;
+  }
+  if (!library->soname) return fail(linker, "'%s': a stub needs a soname line%s", path, "");
+  return true;
+}
 static bool load_input(Linker *linker, const char *path, bool as_needed, int depth) {
   size_t size = 0;
   uint8_t *data = read_file(linker, path, &size);
   if (!data) return false;
+  if (size >= sizeof(elf_stub_magic) - 1 && !memcmp(data, elf_stub_magic, sizeof(elf_stub_magic) - 1))
+    return load_stub(linker, path, data, size, as_needed);
   if (size >= 8 && !memcmp(data, "!<arch>\n", 8)) return load_archive(linker, path, data, size);
   if (size >= 18 && !memcmp(data, "\x7f" "ELF", 4)) {
     if (read16(data + 16) == ELF_DYN) return load_shared(linker, path, data, size, as_needed);
@@ -1275,6 +1321,7 @@ static bool assign_outputs(Linker *linker) {
     int link;
   } kinds[OUT_ALLOC_COUNT] = {
     [OUT_INTERP] = {".interp", SHT_PROGBITS, 0, -1},
+    [OUT_NOTE] = {".note.android.ident", SHT_NOTE, 0, -1},
     [OUT_HASH] = {".hash", SHT_HASH, 4, OUT_DYNSYM},
     [OUT_DYNSYM] = {".dynsym", SHT_DYNSYM, 24, OUT_DYNSTR},
     [OUT_DYNSTR] = {".dynstr", SHT_STRTAB, 0, -1},
@@ -2767,7 +2814,7 @@ static bool write_output(Linker *linker, const char *entry_name) {
   if (script_loads > 64) return fail(linker, "more than 64 output sections%s%s", "", "");
   const size_t phdr_count = linker->script ? script_loads + 1
                             : (linker->dynamic ? (linker->shared_output ? 5 : 7) : 4) + (linker->has_tls ? 1 : 0) +
-                                  (relro(linker) ? 1 : 0) + placed;
+                                  (relro(linker) ? 1 : 0) + (linker->outputs[OUT_NOTE].count ? 1 : 0) + placed;
   uint64_t header_size = 64 + 56 * phdr_count;
   if (linker->script) {
     size_t segment_count = script_layout(linker, segments, header_size);
@@ -2922,6 +2969,10 @@ static bool write_image(Linker *linker, const char *entry_name, const Segment *s
       const LinkOutput *data = &linker->outputs[OUT_TDATA], *bss = &linker->outputs[OUT_TBSS];
       PROGRAM_HEADER(PT_TLS, 4, data->file_offset, data->address, data->size,
                      bss->address + bss->size - data->address, data->align);
+    }
+    if (linker->outputs[OUT_NOTE].count) {
+      const LinkOutput *note = &linker->outputs[OUT_NOTE];
+      PROGRAM_HEADER(PT_NOTE, 4, note->file_offset, note->address, note->size, note->size, 4);
     }
     if (relro(linker))
       PROGRAM_HEADER(PT_GNU_RELRO, 4, linker->relro_offset, linker->relro_address, linker->relro_size,
@@ -3095,6 +3146,18 @@ static bool local_version_script(Linker *linker, const char *path) {
   return data && local_version_text(linker, path, (const char *)data, size);
 }
 
+/* Android's ABI note, as the NDK's crtbegin writes it: name "Android",
+   type 1 (NT_ANDROID_TYPE_IDENT), and the API level the output targets. */
+static bool android_note(Linker *linker, uint32_t api) {
+  if (!synthetic(linker, OUT_NOTE, 24, 4)) return false;
+  uint8_t *note = linker->synthetic[OUT_NOTE].owned;
+  write32(note, 8);
+  write32(note + 4, 4);
+  write32(note + 8, 1);
+  memcpy(note + 12, "Android", 8);
+  write32(note + 20, api);
+  return true;
+}
 int dyn_link_elf(const char *const *inputs, size_t input_count, const char *output, const DynLinkOptions *options) {
   Linker linker = {.output_path = output, .shared_output = options->shared,
                    .data_base = options->data_base, .image_end = options->image_end, .data_end = options->data_end,
@@ -3128,7 +3191,8 @@ int dyn_link_elf(const char *const *inputs, size_t input_count, const char *outp
     if (ok && linker.script->entry && !entry) entry = linker.script->entry;
   }
   ok = ok && collect_garbage(&linker, entry) &&
-       assign_outputs(&linker) && plan_dynamic(&linker) && (!linker.script || script_assign(&linker)) &&
+       assign_outputs(&linker) && (!options->android_api || android_note(&linker, options->android_api)) &&
+       plan_dynamic(&linker) && (!linker.script || script_assign(&linker)) &&
        (linker.script || !options->layout || order_text(&linker, options->layout)) && write_output(&linker, entry);
   if (!ok) {
     fprintf(stderr, "error: link: %s\n", linker.error[0] ? linker.error : "out of memory");
