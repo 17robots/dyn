@@ -2001,7 +2001,7 @@ needs an operating system.
 - `fn add(queue: *Queue, descriptor: isize, events: u32, token: u64) !io.IoErr`: events must be Readable and/or Writable on a valid descriptor, else InvalidInput.
 - `fn modify(queue: *Queue, descriptor: isize, events: u32, token: u64) !io.IoErr`: A descriptor not in the queue fails with NotFound.
 - `fn remove(queue: *Queue, descriptor: isize) !io.IoErr`: A descriptor not in the queue fails with NotFound.
-- `fn wait(arena: *mem.Arena, queue: *Queue, timeout_milliseconds: i32) []Event!io.IoErr`: Level-triggered readiness.
+- `fn wait(arena: *mem.Arena, queue: *Queue, timeout: i64) []Event!io.IoErr`: Level-triggered readiness.
 - `fn close(queue: *Queue)`
 - `struct Waker { descriptor: isize, active: bool }`: Wakes a queue's owner from another thread.
 - `fn waker_open() Waker!io.IoErr`
@@ -2229,11 +2229,12 @@ needs an operating system.
 - `fn reuse_port(descriptor: isize, enabled: bool) !io.IoErr`: SO_REUSEPORT with kernel load balancing.
 - `fn socket_error(descriptor: isize) !io.IoErr`: Completes a nonblocking connect: the connect's failure, read from SO_ERROR.
 - `fn nonblocking(descriptor: isize, enabled: bool) !io.IoErr`
-- `fn receive_timeout(descriptor: isize, milliseconds: usize) !io.IoErr`
-- `fn send_timeout(descriptor: isize, milliseconds: usize) !io.IoErr`
+- `fn receive_timeout(descriptor: isize, timeout: i64) !io.IoErr`: A blocking socket's receive or send waits at most timeout nanoseconds (rounded up to whole milliseconds);
+- `fn send_timeout(descriptor: isize, timeout: i64) !io.IoErr`
+- `fn poll_milliseconds(timeout: i64) i32`: A nanosecond timeout as a poll-style millisecond one: -1 for negative (forever), 0 for 0, otherwise rounded up and at most 2147483647.
 - `fn would_block(err: io.IoErr) bool`: Whether err is a socket timeout or a nonblocking socket that was not ready, rather than a broken connection.
-- `fn poll(descriptors: []PollDescriptor, timeout_milliseconds: i32) usize!io.IoErr`: Waits for readiness on descriptors;
-- `fn wait(descriptor: isize, events: i16, timeout_milliseconds: i32) i16!io.IoErr`: Waits for events on one descriptor: the events that happened, 0 on timeout.
+- `fn poll(descriptors: []PollDescriptor, timeout: i64) usize!io.IoErr`: Waits for readiness on descriptors at most timeout nanoseconds;
+- `fn wait(descriptor: isize, events: i16, timeout: i64) i16!io.IoErr`: Waits at most timeout nanoseconds for events on one descriptor: the events that happened, 0 on timeout.
 - `fn poll_has(item: *const PollDescriptor, events: i16) bool`
 - `struct Ip { bytes: [16]u8, length: usize, port: u16 }`: The IP of an IPv4 or IPv6 socket address: 4 or 16 bytes in network order, and the port.
 - `fn address_ip(address: *const Address) Ip`
@@ -2343,9 +2344,9 @@ needs an operating system.
 - `fn serve_stream(input: io.Reader, output: io.Writer, storage: []u8, handler: Handler, context: rawptr) !io.IoErr`: Serves HTTP/1.1 on one stream until the client closes or a request fails, one request at a time on the calling thread.
 - `struct Bucket { key: u64, tokens: i64, updated: i64, used: bool }`: Token buckets keyed by a 64-bit client key (see ip_key), for rate limits such as "5 logins per minute per address".
 - `struct Limiter { lock: sync.Mutex, buckets: []Bucket, // Tokens are counted in thousandths. burst: i64, rate: i64, period_milliseconds: i64, }`
-- `fn limiter(storage: []Bucket, burst: u32, rate: u32, period_milliseconds: i64) Limiter`: A limiter over storage (a multiple of 8 buckets;
+- `fn limiter(storage: []Bucket, burst: u32, rate: u32, period: i64) Limiter`: A limiter over storage (a multiple of 8 buckets;
 - `fn allow(limiter: *Limiter, key: u64) bool`: Spends one token for key: true when allowed.
-- `fn allow_at(limiter: *Limiter, key: u64, now: i64) bool`: allow with an explicit monotonic time in milliseconds, for tests.
+- `fn allow_at(limiter: *Limiter, key: u64, at: i64) bool`: allow with an explicit monotonic time in nanoseconds, for tests.
 - `fn ip_key(ip: []const u8, purpose: u64) u64`: A key for ip bytes (IPv4 or IPv6) and a purpose: FNV-1a over both, so one limiter table can hold several limits.
 - `struct Part { // From Content-Disposition: the field name, and the file name when the // part is a file. Quotes are removed; backslash escapes are kept as sent. name: []const u8, filename: []const u8, has_filename: bool, // Empty means text/plain. content_type: []const u8, body: []const u8, }`
 - `struct Parts { delimiter: [74]u8, delimiter_length: usize, rest: []const u8, done: bool, failed: bool, // Set by a next_part call that returns no part: after the closing // delimiter, or after a failure. ended: bool, }`
@@ -2459,7 +2460,7 @@ needs an operating system.
 - `fn token(request: *const http.Request) []const u8`: The request's session token, or empty when it has none of the right form.
 - `fn cached(cache: *Cache, shared: *Shared, token: []const u8, now: i64) Session!io.IoErr`: The session for token from the cache: a store answer for it that is unexpired at now and not forgotten since.
 - `fn remember(cache: *Cache, token: []const u8, user: i64, csrf: []const u8, data: []const u8, expires: i64) Session!io.IoErr`: Caches what the store returned for token and returns it as a Session.
-- `fn start(arena: *mem.Arena, seconds: i64) New!io.IoErr`: A fresh token and CSRF secret in arena, and the cookie that carries the token for a session of seconds (HttpOnly, SameSite=Lax, Path=/) ...
+- `fn start(arena: *mem.Arena, duration: i64) New!io.IoErr`: A fresh token and CSRF secret in arena, and the cookie that carries the token for a session that lasts duration nanoseconds (HttpOnly ...
 - `fn forget(shared: *Shared) http.Cookie`: After the app deleted a session from its store: every worker's cache forgets what it holds.
 - `fn csrf_ok(session: *const Session, presented: []const u8) bool`: Whether presented (a form field or header) is the session's CSRF secret, compared in constant time.
 

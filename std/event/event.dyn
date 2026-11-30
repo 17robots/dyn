@@ -155,12 +155,14 @@ pub fn remove(queue: *Queue, descriptor: isize) !io.IoErr {
   queue.free_count += 1
 }
 // Level-triggered readiness. Use nonblocking descriptors; readiness can become
-// stale before I/O. timeout < 0 waits indefinitely, zero polls. Each call's
+// stale before I/O. timeout is in nanoseconds: < 0 waits indefinitely, zero
+// polls. Each call's
 // output and temporary arrays belong to arena; use a separate scratch arena
 // from the queue's storage. No callbacks or hidden threads run here. An
 // interrupted wait continues with the time left; at the end of it the result
 // is empty.
-pub fn wait(arena: *mem.Arena, queue: *Queue, timeout_milliseconds: i32) []Event!io.IoErr {
+pub fn wait(arena: *mem.Arena, queue: *Queue, timeout: i64) []Event!io.IoErr {
+  timeout_milliseconds := net.poll_milliseconds(timeout)
   empty: []Event
   try usable(queue)
   deadline := clock.Deadline{}

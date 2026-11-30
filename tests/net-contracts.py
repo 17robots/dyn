@@ -93,7 +93,7 @@ fn main() {
   net.nonblocking(descriptor, true) catch { #panic("net.nonblocking") }
   sent := net.send_to(descriptor, "", 0, bound.bytes[..bound.length]) catch { #panic("net.send_to") }
   if sent != 0 { #panic("send empty") }
-  ready := net.wait(descriptor, net.PollReadable, 1000) catch { #panic("net.wait") }
+  ready := net.wait(descriptor, net.PollReadable, 1000000000) catch { #panic("net.wait") }
   if ready == 0 { #panic("empty datagram dropped") }
   // An empty datagram still validates the destination and socket.
   if !send_fails(-1, bound.bytes[..bound.length]) { #panic("invalid socket accepted") }
@@ -105,7 +105,7 @@ fn main() {
   if received != 0 || length != 16 { #panic("receive empty") }
   sent = net.send_to(descriptor, "x", 0, bound.bytes[..bound.length]) catch { #panic("net.send_to") }
   if sent != 1 { #panic("send byte") }
-  ready = net.wait(descriptor, net.PollReadable, 1000) catch { #panic("net.wait") }
+  ready = net.wait(descriptor, net.PollReadable, 1000000000) catch { #panic("net.wait") }
   if ready == 0 { #panic("byte datagram dropped") }
   received = net.receive_from(descriptor, buffer[..], 0, peer[..], &length) catch { #panic("net.receive_from") }
   if received != 1 || buffer[0] != 'x' { #panic("receive byte") }
@@ -174,7 +174,7 @@ extern fn start "net_audit_start"(readiness: i32) i32
 extern fn stop "net_audit_stop"() i32
 // The number of events, and the first one's token.
 fn queue_wait(arena: *mem.Arena, queue: *event.Queue, timeout: i32, token: *u64) usize {
-  ready := event.wait(arena, queue, timeout) catch { #panic("event.wait") }
+  ready := event.wait(arena, queue, #cast(i64, timeout) * 1000000) catch { #panic("event.wait") }
   if ready.len > 0 {
     token.* = ready[0].token
   }
@@ -250,7 +250,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-net-contracts-') as temporary, Exit
     subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-std=c11', '-O2', '-shared', '-fPIC',
                     str(helper), '-o', str(library)], check=True, timeout=30)
     for kind, operation, verify in (
-        ('poll', 'net.poll(items[..], TIMEOUT) catch { #panic("net.poll") }',
+        ('poll', 'net.poll(items[..], #cast(i64, TIMEOUT) * 1000000) catch { #panic("net.poll") }',
          'if !net.poll_has(&items[0], net.PollReadable) { #panic("poll readiness") }'),
         ('event', 'queue_wait(arena, &queue, TIMEOUT, &token)',
          'if token != 42 { #panic("event readiness") }'),

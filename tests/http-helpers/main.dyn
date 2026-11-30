@@ -5,6 +5,7 @@ use "heap/io"
 use "std/net"
 use "std/net/http"
 use "core/parse"
+use "std/time"
 
 // The JSON a writer finished, or "" when it failed.
 fn finished(w: *const json.Writer) []const u8 {
@@ -158,14 +159,14 @@ fn main() {
   json.integer(&wrong, 1)
   io.println("{}", finish_failed(&wrong))
   buckets: [16]http.Bucket
-  limit := http.limiter(buckets[..], 3, 1, 1000)
+  limit := http.limiter(buckets[..], 3, 1, time.Second)
   allowed: usize = 0
   for i in 0..10 {
     if http.allow_at(&limit, 7, 0) {
       allowed += 1
     }
   }
-  io.println("limit {} {} {} {}", allowed, http.allow_at(&limit, 7, 500), http.allow_at(&limit, 7, 1000), http.allow_at(&limit, 8, 1000))
+  io.println("limit {} {} {} {}", allowed, http.allow_at(&limit, 7, 500 * time.Millisecond), http.allow_at(&limit, 7, 1000 * time.Millisecond), http.allow_at(&limit, 8, 1000))
   six := net.Ip{ length: 16 }
   six.bytes[0] = 0x20
   six.bytes[1] = 0x01

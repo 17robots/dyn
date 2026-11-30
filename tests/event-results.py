@@ -39,7 +39,7 @@ fn wait_err(scratch: *mem.Arena, queue: *event.Queue) io.IoErr {
   #panic("event.wait unexpectedly succeeded")
 }
 fn wait(scratch: *mem.Arena, queue: *event.Queue, timeout: i32) []event.Event {
-  return event.wait(scratch, queue, timeout) catch { #panic("event.wait") }
+  return event.wait(scratch, queue, #cast(i64, timeout) * 1000000) catch { #panic("event.wait") }
 }
 fn main() {
   arena := mem.arena_alloc(0)

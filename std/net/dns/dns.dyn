@@ -307,11 +307,10 @@ struct Packet { length: usize, identifier: u16 }
 
 // Waits until descriptor is ready for events, within the deadline.
 fn ready(descriptor: isize, events: i16, deadline: *const time.Deadline, finite: bool) !io.IoErr {
-  timeout: i32 = -1
+  timeout: i64 = -1
   if finite {
-    remaining := time.deadline_remaining(deadline)
-    if remaining == 0 { fail .Interrupted }
-    timeout = #cast(i32, ((remaining + time.Millisecond - 1) / time.Millisecond))
+    timeout = time.deadline_remaining(deadline)
+    if timeout == 0 { fail .Interrupted }
   }
   if try net.wait(descriptor, events, timeout) == 0 { fail .Interrupted }
 }

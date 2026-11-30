@@ -113,7 +113,7 @@ fn current(cache: *sessions.Cache, shared: *sessions.Shared, request: *const htt
 }
 ```
 
-`sessions.start(arena, seconds)` makes a token, a CSRF secret and the
+`sessions.start(arena, duration)` (nanoseconds, such as `time.Hour`) makes a token, a CSRF secret and the
 cookie (`sid`, HttpOnly, SameSite=Lax) for a new session to store: pass
 `started.cookie` in `ResponseOptions.cookies` or to `http.redirect`. After
 deleting one from the store, `sessions.forget(&shared)` empties every worker's

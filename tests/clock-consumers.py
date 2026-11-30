@@ -41,13 +41,13 @@ fn main() {
   _ = testing.benchmark_elapsed(&benchmark)
   require(testing.benchmark_nanoseconds_each(&empty_benchmark) == 0)
   descriptors: [0]net.PollDescriptor
-  polled := net.poll(descriptors[..], 10) catch { #panic("net.poll") }
+  polled := net.poll(descriptors[..], 10000000) catch { #panic("net.poll") }
   require(polled == 0)
   queue_arena := mem.arena_alloc(0)
   defer mem.arena_release(queue_arena)
   queue := event.open(queue_arena, 1) catch { #panic("event.open") }
   defer event.close(&queue)
-  waited := event.wait(queue_arena, &queue, 10) catch { #panic("event.wait") }
+  waited := event.wait(queue_arena, &queue, 10000000) catch { #panic("event.wait") }
   require(waited.len == 0)
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)

@@ -1547,7 +1547,7 @@ fn wait_window(worker: *Worker, connection: *Connection, stream_index: usize) bo
       if received.status == .WouldWrite {
         wanted = net.PollWritable
       }
-      ready := net.wait(connection.descriptor, wanted, connection.write_timeout) catch { return false }
+      ready := net.wait(connection.descriptor, wanted, connection.write_timeout * clock.Millisecond) catch { return false }
       if ready == 0 { return false }
       continue
     }

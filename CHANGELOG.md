@@ -502,6 +502,15 @@ each source directory.
   sets `reader.ended` at the end of the input, and fails with `Capacity` when
   destination fills (the next call continues the record). `ReadStatus` and
   `ReadResult` are removed.
+- (breaking) Public durations are `i64` nanoseconds, written
+  `50 * time.Millisecond`: `net.poll`, `net.wait`, `net.receive_timeout`,
+  `net.send_timeout`, `event.wait`, `http.limiter`'s period (and
+  `http.allow_at`'s time) and `session.start`'s length all took milliseconds
+  or seconds. The OS layer converts, rounding up; `net.poll_milliseconds`
+  converts for code that calls a poll-style API itself. The compiler cannot
+  tell a millisecond count from a nanosecond one: review each call. The
+  evented `Config.*_milliseconds` fields and `time.monotonic_milliseconds`
+  stay for now.
 - The parser recognizes the expression builtins from the same table,
   `src/builtins.inc`, that the language server reads (`#step` and
   `#syscall` are gone from it), and the language server's snippets indent

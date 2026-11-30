@@ -104,3 +104,7 @@ person.
 - `bufio.read_until` returns `[]u8`: replace `result.status == .End` with
   `reader.ended`, `.More` with a `Capacity` failure, and
   `destination[..result.transferred]` with the returned slice (by hand).
+- Durations: `net.poll(items, 100)` → `net.poll(items, 100 * time.Millisecond)`,
+  and the same for `net.wait`, `net.receive_timeout`, `net.send_timeout`,
+  `event.wait`, `http.limiter(..., period)` and `session.start(arena,
+  duration)` (seconds → `n * time.Second`). By hand: the types still match.

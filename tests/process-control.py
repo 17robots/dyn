@@ -238,7 +238,7 @@ fn pipes(arena: *mem.Arena) {
     quiet := event.wait(arena, &queue, 0) catch { #panic("event wait") }
     check(quiet.len == 0, "empty pipe not readable")
     check(write_some(both.output, "x").count == 1, "write one")
-    ready := event.wait(arena, &queue, 5000) catch { #panic("event wait") }
+    ready := event.wait(arena, &queue, 5000000000) catch { #panic("event wait") }
     check(ready.len == 1 && ready[0].token == 7 && (ready[0].events & event.Readable) != 0, "readable event")
     got := read_some(both.input, buffer[..])
     check(got.count == 1 && buffer[0] == 120, "read the byte")

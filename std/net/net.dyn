@@ -462,11 +462,30 @@ pub fn socket_error(descriptor: isize) !io.IoErr {
 pub fn nonblocking(descriptor: isize, enabled: bool) !io.IoErr {
   _ = try check(native_nonblocking(descriptor, enabled))
 }
-pub fn receive_timeout(descriptor: isize, milliseconds: usize) !io.IoErr {
-  _ = try check(native_timeout(descriptor, milliseconds, false))
+// A blocking socket's receive or send waits at most timeout nanoseconds
+// (rounded up to whole milliseconds); zero waits forever. A negative timeout
+// fails with InvalidInput.
+pub fn receive_timeout(descriptor: isize, timeout: i64) !io.IoErr {
+  if timeout < 0 { fail .InvalidInput }
+  _ = try check(native_timeout(descriptor, #cast(usize, (timeout + clock.Millisecond - 1) / clock.Millisecond), false))
 }
-pub fn send_timeout(descriptor: isize, milliseconds: usize) !io.IoErr {
-  _ = try check(native_timeout(descriptor, milliseconds, true))
+pub fn send_timeout(descriptor: isize, timeout: i64) !io.IoErr {
+  if timeout < 0 { fail .InvalidInput }
+  _ = try check(native_timeout(descriptor, #cast(usize, (timeout + clock.Millisecond - 1) / clock.Millisecond), true))
+}
+
+// A nanosecond timeout as a poll-style millisecond one: -1 for negative
+// (forever), 0 for 0, otherwise rounded up and at most 2147483647.
+pub fn poll_milliseconds(timeout: i64) i32 {
+  if timeout < 0 { return -1 }
+  milliseconds := (timeout / clock.Millisecond) + (if_rest(timeout))
+  if milliseconds > 2147483647 { return 2147483647 }
+  return #cast(i32, milliseconds)
+}
+
+fn if_rest(timeout: i64) i64 {
+  if timeout % clock.Millisecond != 0 { return 1 }
+  return 0
 }
 
 // Whether err is a socket timeout or a nonblocking socket that was not
@@ -479,9 +498,10 @@ pub fn would_block(err: io.IoErr) bool {
   }
 }
 
-// Waits for readiness on descriptors; the number ready, 0 on timeout. A
-// negative timeout waits indefinitely, zero polls.
-pub fn poll(descriptors: []PollDescriptor, timeout_milliseconds: i32) usize!io.IoErr {
+// Waits for readiness on descriptors at most timeout nanoseconds; the number
+// ready, 0 on timeout. A negative timeout waits indefinitely, zero polls.
+pub fn poll(descriptors: []PollDescriptor, timeout: i64) usize!io.IoErr {
+  timeout_milliseconds := poll_milliseconds(timeout)
   deadline := clock.Deadline{}
   if timeout_milliseconds > 0 {
     deadline = clock.deadline_after(timeout_milliseconds * clock.Millisecond)
@@ -503,10 +523,11 @@ pub fn poll(descriptors: []PollDescriptor, timeout_milliseconds: i32) usize!io.I
   return #cast(usize, try check(value))
 }
 
-// Waits for events on one descriptor: the events that happened, 0 on timeout.
-pub fn wait(descriptor: isize, events: i16, timeout_milliseconds: i32) i16!io.IoErr {
+// Waits at most timeout nanoseconds for events on one descriptor: the events
+// that happened, 0 on timeout. A negative timeout waits indefinitely.
+pub fn wait(descriptor: isize, events: i16, timeout: i64) i16!io.IoErr {
   item := PollDescriptor{ descriptor: #cast(Descriptor, descriptor), events: events, returned: 0 }
-  if try poll(#slice(&item, 1), timeout_milliseconds) == 0 { return 0 }
+  if try poll(#slice(&item, 1), timeout) == 0 { return 0 }
   return item.returned
 }
 

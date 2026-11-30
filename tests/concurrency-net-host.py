@@ -66,15 +66,15 @@ fn main() {
   atomic.store_u32(&shared.ready, 1, atomic.SeqCst)
   address = net.ipv4(127, 0, 0, 1, port)
   connection := net.tcp_connect_ipv4(&address) catch { #panic("net.tcp_connect_ipv4") }
-  net.send_timeout(connection.descriptor, 2000) catch { #panic("net.send_timeout") }
-  net.receive_timeout(connection.descriptor, 2000) catch { #panic("net.receive_timeout") }
+  net.send_timeout(connection.descriptor, 2000000000) catch { #panic("net.send_timeout") }
+  net.receive_timeout(connection.descriptor, 2000000000) catch { #panic("net.receive_timeout") }
   net.socket_error(connection.descriptor) catch { #panic("net.socket_error") }
   peer := net.Address{}
   net.peer_address(connection.descriptor, &peer) catch { #panic("net.peer_address") }
   if peer.bytes[2] != local.bytes[2] || peer.bytes[3] != local.bytes[3] { #panic("peer address") }
   _ = net.connection_write(&connection, "ping") catch { #panic("net.connection_write") }
   item := net.PollDescriptor{ descriptor: #cast(net.Descriptor, connection.descriptor), events: net.PollReadable | net.PollError | net.PollHangup }
-  if (net.poll(#slice(&item, 1), 2000) catch 0) != 1 || !net.poll_has(&item, net.PollReadable) || item.events != 25 { #panic("poll") }
+  if (net.poll(#slice(&item, 1), 2000000000) catch 0) != 1 || !net.poll_has(&item, net.PollReadable) || item.events != 25 { #panic("poll") }
   buffer: [4]u8
   at: usize = 0
   for at < 4 {
@@ -97,7 +97,7 @@ fn main() {
   length: u32 = 0
   if !receive_would_block(udp, buffer[..], peer.bytes[..], &length) { #panic("would block") }
   _ = net.send_to(udp, buffer[..0], 0, local.bytes[..local.length]) catch { #panic("net.send_to") }
-  if (net.wait(udp, net.PollReadable, 2000) catch 0) == 0 { #panic("udp readiness") }
+  if (net.wait(udp, net.PollReadable, 2000000000) catch 0) == 0 { #panic("udp readiness") }
   packet := net.receive_from(udp, buffer[..], 0, peer.bytes[..], &length) catch { #panic("net.receive_from") }
   if packet != 0 || length != 16 { #panic("empty datagram delivery") }
   net.nonblocking(udp, false) catch { #panic("net.nonblocking") }

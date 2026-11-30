@@ -673,7 +673,7 @@ fn flush_blocking(connection: *Connection) bool {
     if connection.flush_wants_read {
       wanted = net.PollReadable
     }
-    ready := net.wait(connection.descriptor, wanted, connection.write_timeout) catch { return false }
+    ready := net.wait(connection.descriptor, wanted, connection.write_timeout * clock.Millisecond) catch { return false }
     if ready == 0 { return false }
   }
   return true
@@ -1329,7 +1329,7 @@ fn worker_main(worker: *Worker) isize {
       // QUIC timers (acknowledgements, loss recovery) run in this loop.
       timeout = #cast(i32, worker.quic_timer)
     }
-    waited := event.wait(worker.scratch, &worker.queue, timeout) catch err {
+    waited := event.wait(worker.scratch, &worker.queue, #cast(i64, timeout) * clock.Millisecond) catch err {
       worker.stop_failed = true
       worker.stop_error = err
       break
@@ -1410,7 +1410,7 @@ fn worker_main(worker: *Worker) isize {
 // An invalid Config, or a worker still running, fails with InvalidInput.
 // One wait while jobs finish; failures are ignored, the loop retries.
 fn wait_quietly(worker: *Worker) {
-  _ = event.wait(worker.scratch, &worker.queue, 100) catch { return }
+  _ = event.wait(worker.scratch, &worker.queue, 100 * clock.Millisecond) catch { return }
 }
 
 fn valid_start(workers: []Worker, config: Config, handler: http.Handler) !io.IoErr {

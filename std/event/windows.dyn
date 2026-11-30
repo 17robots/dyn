@@ -29,7 +29,7 @@ fn native_wait(arena: *mem.Arena, queue: *Queue, timeout: i32) []Event!io.IoErr 
       at += 1
     }
   }
-  ready := try net.poll(native, timeout)
+  ready := try net.poll(native, #cast(i64, timeout) * clock.Millisecond)
   events := mem.push_array<Event>(arena, ready)
   at = 0
   for i in 0..count {
