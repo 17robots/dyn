@@ -199,4 +199,15 @@ with tempfile.TemporaryDirectory(prefix='dyn-fix-rows-') as temporary:
     checked = run('check', str(directory))
     assert "error: 'math.old_wrap' was removed: use #wrapping(a + b)" in checked.stderr, checked.stderr
     assert ' fix:' not in checked.stderr, checked.stderr
+    # A moved type in a struct literal moves too, and a file with no use yet
+    # gets its use after a leading #target line.
+    main.write_text('use "std/net"\n\nfn main() {\n  a := net.Address{}\n  _ = a\n  _ = helper()\n}\n')
+    helper = directory / 'helper.dyn'
+    helper.write_text('#target(pointer_bits: 64)\nfn helper() i16 {\n  return net.PollReadable\n}\n')
+    fixed = run('fix', str(directory))
+    assert fixed.returncode == 0, fixed.stdout + fixed.stderr
+    assert '  a := socket.Address{}\n' in main.read_text(), main.read_text()
+    assert helper.read_text().startswith('#target(pointer_bits: 64)\nuse "std/net/socket"\nfn helper'), helper.read_text()
+    assert run('check', str(directory)).returncode == 0
+    helper.unlink()
 print('PASS fix rows')

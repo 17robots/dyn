@@ -1985,10 +1985,10 @@ needs an operating system.
 
 ## std/event
 
-- `const Readable: u32 = #cast(u32, net.PollReadable)`: The readiness bits are net's poll bits: one set for poll and every queue backend.
-- `const Writable: u32 = #cast(u32, net.PollWritable)`
-- `const Error: u32 = #cast(u32, net.PollError)`
-- `const Hangup: u32 = #cast(u32, net.PollHangup)`
+- `const Readable: u32 = #cast(u32, socket.PollReadable)`: The readiness bits are net's poll bits: one set for poll and every queue backend.
+- `const Writable: u32 = #cast(u32, socket.PollWritable)`
+- `const Error: u32 = #cast(u32, socket.PollError)`
+- `const Hangup: u32 = #cast(u32, socket.PollHangup)`
 - `struct Event { descriptor: isize, token: u64, events: u32 }`
 - `struct Queue { handle: isize, active: bool, entries: []Entry, failed: bool, free: []u32, free_count: usize, table: []u32, used_slots: usize, batch: usize, // Where the system writes up to batch ready events: made once by open, so // a wait neither allocates nor zeroes it. Empty where the platform builds // its list per wait. native: []u64, }`: One owner, one thread.
 - `fn open(arena: *mem.Arena, capacity: usize) Queue!io.IoErr`: A capacity outside 1 to 2147483647 fails with InvalidInput.
@@ -2148,57 +2148,17 @@ needs an operating system.
 
 ## std/net
 
-- `const AddressFamilyIpv6: usize = 10`
-- `fn receive_packet(descriptor: isize, bytes: []u8) usize!io.IoErr`: A value greater than capacity means the datagram was truncated.
-- `const AddressFamilyIpv6: usize = 30`
-- `const AddressFamilyIpv4: usize = 2`
-- `const AddressFamilyUnix: usize = 1`
-- `const SocketStream: usize = 1`
-- `const SocketDatagram: usize = 2`
-- `const PollReadable: i16 = 1`
-- `const PollWritable: i16 = 4`
-- `const PollError: i16 = 8`
-- `const PollHangup: i16 = 16`
-- `const ShutdownRead: usize = 0`
-- `const ShutdownWrite: usize = 1`
-- `const ShutdownBoth: usize = 2`
-- `struct Ipv4Address { bytes: [16]u8 }`
-- `struct Ipv6Address { bytes: [28]u8 }`
-- `struct UnixAddress { bytes: [110]u8, length: usize }`
-- `struct Address { bytes: [128]u8, length: usize }`: Large enough for every supported sockaddr.
 - `struct Connection { descriptor: isize, active: bool }`: `active` makes zeroed storage a closed handle;
 - `struct Listener { descriptor: isize, active: bool }`
 - `fn connection_from_descriptor(descriptor: isize) Connection`: Wraps an open socket descriptor;
 - `fn listener_from_descriptor(descriptor: isize) Listener`
-- `fn socket(family: usize, kind: usize, protocol: usize) isize!io.IoErr`: A new socket descriptor.
-- `fn close(descriptor: isize)`: Closes descriptor.
-- `fn listen(descriptor: isize, backlog: usize) !io.IoErr`
-- `fn shutdown(descriptor: isize, how: usize) !io.IoErr`
-- `fn ipv4_address(destination: []u8, a: u8, b: u8, c: u8, d: u8, port: u16) []u8`
-- `fn ipv4(a: u8, b: u8, c: u8, d: u8, port: u16) Ipv4Address`
-- `fn ipv6(bytes: [16]u8, port: u16, scope: u32) Ipv6Address`
-- `fn unix(path: []const u8) UnixAddress`: Native sockaddr_un.
-- `fn connect_ipv4(descriptor: isize, address: *const Ipv4Address) !io.IoErr`
-- `fn bind_ipv4(descriptor: isize, address: *const Ipv4Address) !io.IoErr`
-- `fn connect_ipv6(descriptor: isize, address: *const Ipv6Address) !io.IoErr`
-- `fn bind_ipv6(descriptor: isize, address: *const Ipv6Address) !io.IoErr`
-- `fn connect_unix(descriptor: isize, address: *const UnixAddress) !io.IoErr`
-- `fn bind_unix(descriptor: isize, address: *const UnixAddress) !io.IoErr`
-- `fn connect(descriptor: isize, address: []const u8) !io.IoErr`: An empty address fails with InvalidInput.
-- `fn bind(descriptor: isize, address: []const u8) !io.IoErr`
-- `fn accept(descriptor: isize) isize!io.IoErr`: Accepts one connection: its descriptor.
-- `fn tcp_listen_ipv4(address: *const Ipv4Address, backlog: usize) Listener!io.IoErr`
-- `fn tcp_listen_ipv4_shared(address: *const Ipv4Address, backlog: usize) Listener!io.IoErr`: Like tcp_listen_ipv4 with SO_REUSEPORT set before bind.
-- `fn tcp_connect_ipv4(address: *const Ipv4Address) Connection!io.IoErr`
-- `fn tcp_listen_ipv6(address: *const Ipv6Address, backlog: usize) Listener!io.IoErr`
-- `fn tcp_connect_ipv6(address: *const Ipv6Address) Connection!io.IoErr`
-- `fn unix_listen(address: *const UnixAddress, backlog: usize) Listener!io.IoErr`: The caller removes the filesystem socket path after closing the listener.
-- `fn unix_connect(address: *const UnixAddress) Connection!io.IoErr`
-- `fn multicast_join_ipv4(descriptor: isize, group: [4]u8, interface: [4]u8) !io.IoErr`: IPv4 multicast membership uses network-order octets for both addresses.
-- `fn multicast_leave_ipv4(descriptor: isize, group: [4]u8, interface: [4]u8) !io.IoErr`
-- `fn multicast_interface_ipv4(descriptor: isize, interface: [4]u8) !io.IoErr`
-- `fn multicast_ttl_ipv4(descriptor: isize, ttl: u8) !io.IoErr`
-- `fn multicast_loop_ipv4(descriptor: isize, enabled: bool) !io.IoErr`: POSIX controls outgoing loopback;
+- `fn listen_tcp_ipv4(address: *const socket.Ipv4Address, backlog: usize) Listener!io.IoErr`
+- `fn listen_tcp_ipv4_shared(address: *const socket.Ipv4Address, backlog: usize) Listener!io.IoErr`: Like listen_tcp_ipv4 with SO_REUSEPORT set before bind.
+- `fn connect_tcp_ipv4(address: *const socket.Ipv4Address) Connection!io.IoErr`
+- `fn listen_tcp_ipv6(address: *const socket.Ipv6Address, backlog: usize) Listener!io.IoErr`
+- `fn connect_tcp_ipv6(address: *const socket.Ipv6Address) Connection!io.IoErr`
+- `fn listen_unix(address: *const socket.UnixAddress, backlog: usize) Listener!io.IoErr`: The caller removes the filesystem socket path after closing the listener.
+- `fn connect_unix(address: *const socket.UnixAddress) Connection!io.IoErr`
 - `fn listener_accept(listener: *Listener) Connection!io.IoErr`
 - `fn listener_close(listener: *Listener)`
 - `fn connection_close(connection: *Connection)`
@@ -2206,38 +2166,6 @@ needs an operating system.
 - `fn connection_write(connection: *Connection, source: []const u8) !io.IoErr`: Writes all of source.
 - `fn connection_reader(connection: *Connection) io.Reader`
 - `fn connection_writer(connection: *Connection) io.Writer`
-- `fn accept_address(descriptor: isize, address: *Address, nonblocking: bool) isize!io.IoErr`: Accepts one connection and records its peer address.
-- `fn try_accept_address(descriptor: isize, address: *Address, nonblocking: bool) Accepted!io.IoErr`: Like accept_address on a nonblocking listener, where no pending connection is no failure: -1 with blocked true.
-- `struct Accepted { descriptor: isize, blocked: bool }`
-- `fn local_address(descriptor: isize, address: *Address) !io.IoErr`
-- `fn peer_address(descriptor: isize, address: *Address) !io.IoErr`
-- `fn send(descriptor: isize, bytes: []const u8, flags: usize) usize!io.IoErr`: Sends what the socket takes now, up to all of bytes;
-- `fn receive(descriptor: isize, bytes: []u8, flags: usize) usize!io.IoErr`: Receives what is available, up to bytes;
-- `struct Attempt { count: usize, blocked: bool }`: For nonblocking sockets, where a socket that is not ready is no failure: count is 0 and blocked is true.
-- `fn try_send(descriptor: isize, bytes: []const u8, flags: usize) Attempt!io.IoErr`
-- `fn try_receive(descriptor: isize, bytes: []u8, flags: usize) Attempt!io.IoErr`
-- `fn send_to(descriptor: isize, bytes: []const u8, flags: usize, address: []const u8) usize!io.IoErr`: Sends one datagram to address;
-- `fn receive_from(descriptor: isize, bytes: []u8, flags: usize, address: []u8, address_length: *u32) usize!io.IoErr`: Receives one datagram and its sender's address;
-- `fn reuse_address(descriptor: isize, enabled: bool) !io.IoErr`
-- `fn no_delay(descriptor: isize, enabled: bool) !io.IoErr`: TCP_NODELAY: send small segments at once instead of waiting for the peer's ACK.
-- `fn reuse_port(descriptor: isize, enabled: bool) !io.IoErr`: SO_REUSEPORT with kernel load balancing.
-- `fn socket_error(descriptor: isize) !io.IoErr`: Completes a nonblocking connect: the connect's failure, read from SO_ERROR.
-- `fn nonblocking(descriptor: isize, enabled: bool) !io.IoErr`
-- `fn receive_timeout(descriptor: isize, timeout: i64) !io.IoErr`: A blocking socket's receive or send waits at most timeout nanoseconds (rounded up to whole milliseconds);
-- `fn send_timeout(descriptor: isize, timeout: i64) !io.IoErr`
-- `fn poll_milliseconds(timeout: i64) i32`: A nanosecond timeout as a poll-style millisecond one: -1 for negative (forever), 0 for 0, otherwise rounded up and at most 2147483647.
-- `fn would_block(err: io.IoErr) bool`: Whether err is a socket timeout or a nonblocking socket that was not ready, rather than a broken connection.
-- `fn poll(descriptors: []PollDescriptor, timeout: i64) usize!io.IoErr`: Waits for readiness on descriptors at most timeout nanoseconds;
-- `fn wait(descriptor: isize, events: i16, timeout: i64) i16!io.IoErr`: Waits at most timeout nanoseconds for events on one descriptor: the events that happened, 0 on timeout.
-- `fn poll_has(item: *const PollDescriptor, events: i16) bool`
-- `struct Ip { bytes: [16]u8, length: usize, port: u16 }`: The IP of an IPv4 or IPv6 socket address: 4 or 16 bytes in network order, and the port.
-- `fn address_ip(address: *const Address) Ip`
-- `fn ip_text(destination: []u8, ip: Ip) []u8`: The IP as text: dotted IPv4, or IPv6 in RFC 5952 form (lowercase, the longest run of zero groups as ::).
-- `type Descriptor = i32`: A socket descriptor as poll takes it.
-- `struct PollDescriptor { descriptor: Descriptor, events: i16, returned: i16 }`
-- `const AddressFamilyIpv6: usize = 23`
-- `type Descriptor = isize`
-- `struct PollDescriptor { descriptor: Descriptor, events: i16, returned: i16, saved_events: i16 }`
 
 ## std/net/dns
 
@@ -2247,8 +2175,8 @@ needs an operating system.
 - `fn query_ipv6(arena: *mem.Arena, name: []const u8, identifier: u16) []u8!io.IoErr`: An AAAA query for name, in arena, by the rules of query_ipv4.
 - `fn parse_ipv4(arena: *mem.Arena, packet: []const u8, identifier: u16, name: []const u8) []Ipv4!io.IoErr`: Complete arena-owned answers, invalidated by rewind/reset/release.
 - `fn parse_ipv6(arena: *mem.Arena, packet: []const u8, identifier: u16, name: []const u8) []Ipv6!io.IoErr`
-- `fn resolve_ipv4(arena: *mem.Arena, name: []const u8, server: *const net.Ipv4Address, timeout_milliseconds: i32) []Ipv4!io.IoErr`: The server transport address is IPv4;
-- `fn resolve_ipv6(arena: *mem.Arena, name: []const u8, server: *const net.Ipv4Address, timeout_milliseconds: i32) []Ipv6!io.IoErr`
+- `fn resolve_ipv4(arena: *mem.Arena, name: []const u8, server: *const socket.Ipv4Address, timeout_milliseconds: i32) []Ipv4!io.IoErr`: The server transport address is IPv4;
+- `fn resolve_ipv6(arena: *mem.Arena, name: []const u8, server: *const socket.Ipv4Address, timeout_milliseconds: i32) []Ipv6!io.IoErr`
 
 ## std/net/http
 
@@ -2405,16 +2333,16 @@ needs an operating system.
 - `struct Worker { thread: *threading.Thread, // Handle from Config.spawner, instead of thread. native: rawptr, listener: *net.Listener, // Set by start_shared: this worker's own SO_REUSEPORT listener. own_listener: net.Listener, handler: http.Handler, context: rawptr, config: Config, connections: []Connection, free: []usize, free_count: usize, // Connections whose requests finish after this pass's events (later). later: []usize, later_count: usize, later_done: usize, // One past the highest slot ever taken. Free slots are reused last in, // first out, so scans over connections stop here, not at the capacity. slots_used: usize, send_pool: SendPool, upload_pool: SendPool, queue: event.Queue, // False while every slot is busy: the level-triggered listener would // otherwise wake the loop continuously. listening: bool, scratch: *mem.Arena, // Set by run and later on first use, and by open_stream: the loop reaches // job and stream code only through these, so a server that never defers or // streams does not link it. on_deferred: fn(*Worker, usize) bool, on_job_done: fn(*Worker, usize), on_later: fn(*Worker), on_deliver: fn(*Worker, usize, Post, []const u8), // Where response heads are composed: 8 KiB, reused by every response this // worker writes, so none zeroes a buffer of its own. head_staging: []u8, // Every slot's input and output buffers, receive_size and send_size each. slot_input: []u8, slot_output: []u8, // Job storage, job_stride bytes per slot. A slot's job arena is made on // its first job, so idle slots leave their pages untouched. job_bytes: []u8, job_stride: usize, // Why the loop stopped, reported by join. stop_failed: bool, stop_error: io.IoErr, // Set by invoke when the handler call just made failed; handled clears it. request_failed: bool, request_error: io.IoErr, stopping: atomic.AtomicU32, // Counters are written by the worker only; read them after join. accepted: u64, requests: u64, rejected: u64, // Connections closed to make room, and connections refused with 503. evicted: u64, refused: u64, id: u32, waker: event.Waker, inbox: Inbox, // Jobs submitted and not yet finished; only the worker changes it. jobs_running: usize, // Connections in regular slots, at most connections_per_worker, and // clients parked in reserve slots. serving: usize, parked: usize, // All workers started together, and whether this one has no regular slot // free: on a shared listener, a full worker leaves accepting to the others. group: []Worker, full: atomic.AtomicU32, // Current IMF-fixdate for Date headers, refreshed once per loop pass. date: [http.DateLength]u8, date_second: i64, // Workspace for respond_compressed; nil when Config.compress_level is zero. encoder: *deflate.Encoder, // The request arena; nil when Config.request_arena_size is zero. request_arena: *mem.Arena, h2: H2Pool, // HTTP/3: the UDP socket, QUIC listener, milliseconds to its next timer, // the QUIC connections' slots, and the Alt-Svc value for TCP responses. udp: isize, quic_listener: rawptr, quic_timer: i64, h3_connections: []usize, h3_count: usize, alt_svc: [48]u8, alt_svc_length: usize, }`
 - `fn state<T>(request: *const http.Request) *T`: The state a typed start or serve bound, from a request: for the untyped hooks, such as a large_bodies handler, that receive only the ...
 - `fn start<T>(arena: *mem.Arena, workers: []Worker, listener: *net.Listener, config: Config, handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) !io.IoErr`: Starts one event loop per worker, all accepting from listener (made nonblocking here).
-- `fn start_shared<T>(arena: *mem.Arena, workers: []Worker, address: net.Ipv4Address, backlog: usize, config: Config, handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) !io.IoErr`: Like start, but every worker owns a listener on address with SO_REUSEPORT, so the kernel spreads new connections across workers instead of ...
+- `fn start_shared<T>(arena: *mem.Arena, workers: []Worker, address: socket.Ipv4Address, backlog: usize, config: Config, handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) !io.IoErr`: Like start, but every worker owns a listener on address with SO_REUSEPORT, so the kernel spreads new connections across workers instead of ...
 - `fn local_port(workers: []Worker) u16`: Local port of the first worker's listener, or 0.
 - `fn stop(workers: []Worker)`: Asks every worker to finish its current loop pass (at most about 100 ms).
 - `fn join(workers: []Worker) !io.IoErr`: Always joins every worker.
-- `fn client_ip(response: *http.Response) net.Ip`: The client's IP and port for an evented response;
+- `fn client_ip(response: *http.Response) socket.Ip`: The client's IP and port for an evented response;
 - `fn respond_compressed(response: *http.Response, request: *const http.Request, body: []const u8, options: http.ResponseOptions) !io.IoErr`: http.respond_compressed with the worker's encoder at Config.compress_level: body is gzipped when the client accepts it and that helps.
 - `fn arena(response: *http.Response) *mem.Arena`: Scratch for the current handler, in the worker's request arena: allocate from it and never free.
 - `fn worker_index(response: *http.Response) usize`: Which of the started workers runs this handler, from 0: an index into per-worker state, such as one database connection each, which then ...
-- `fn serve<T>(arena: *mem.Arena, workers: []Worker, address: net.Ipv4Address, config: Config, handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) !io.IoErr`: Runs the server until SIGINT or SIGTERM: watches the signals first (before any thread starts, as std/process/signal requires), starts ...
-- `fn serve_router<T>(arena: *mem.Arena, workers: []Worker, address: net.Ipv4Address, config: Config, table: *http.Router<T>) !io.IoErr`: serve with a route table.
+- `fn serve<T>(arena: *mem.Arena, workers: []Worker, address: socket.Ipv4Address, config: Config, handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) !io.IoErr`: Runs the server until SIGINT or SIGTERM: watches the signals first (before any thread starts, as std/process/signal requires), starts ...
+- `fn serve_router<T>(arena: *mem.Arena, workers: []Worker, address: socket.Ipv4Address, config: Config, table: *http.Router<T>) !io.IoErr`: serve with a route table.
 - `const Http2Streams: usize = 100`
 - `struct Http2 { storage_size: fn(Config) usize, valid: fn(Config) bool, start: fn(*mem.Arena, *Worker), serve: fn(*Worker, usize) bool, begin: fn(*Worker, usize) bool, close_all: fn(*Worker, *Connection), release: fn(*Worker, *Connection), job_done: fn(*Worker, usize), deliver: fn(*Worker, *Connection, Post, []const u8), job: fn(*Connection) *mem.Arena, run: fn(*Connection, rawptr, fn(rawptr), fn(*http.Response, *const http.Request, rawptr) !io.IoErr) !io.IoErr, receive_body: fn(*Connection, *http.Response, rawptr, fn(rawptr, []const u8) bool, fn(*http.Response, *const http.Request, rawptr, BodyEnd) !io.IoErr) !io.IoErr, open_stream: fn(*Connection, *http.Response, http.ResponseOptions, u64) Peer!io.IoErr, upgrade: fn(*Connection, *http.Response, u64) Peer!io.IoErr, }`: HTTP/2 for Config.http2: the calls the server makes into this file.
 - `fn http2() Http2`: HTTP/2 for Config.http2: prior-knowledge cleartext clients and TLS clients whose ALPN chose "h2".
@@ -2457,6 +2385,81 @@ needs an operating system.
 - `fn start(arena: *mem.Arena, duration: i64) New!io.IoErr`: A fresh token and CSRF secret in arena, and the cookie that carries the token for a session that lasts duration nanoseconds (HttpOnly ...
 - `fn forget(shared: *Shared) http.Cookie`: After the app deleted a session from its store: every worker's cache forgets what it holds.
 - `fn csrf_ok(session: *const Session, presented: []const u8) bool`: Whether presented (a form field or header) is the session's CSRF secret, compared in constant time.
+
+## std/net/socket
+
+- `const AddressFamilyIpv6: usize = 10`
+- `fn receive_packet(descriptor: isize, bytes: []u8) usize!io.IoErr`: A value greater than capacity means the datagram was truncated.
+- `const AddressFamilyIpv6: usize = 30`
+- `const AddressFamilyIpv4: usize = 2`
+- `const AddressFamilyUnix: usize = 1`
+- `const SocketStream: usize = 1`
+- `const SocketDatagram: usize = 2`
+- `const PollReadable: i16 = 1`
+- `const PollWritable: i16 = 4`
+- `const PollError: i16 = 8`
+- `const PollHangup: i16 = 16`
+- `const ShutdownRead: usize = 0`
+- `const ShutdownWrite: usize = 1`
+- `const ShutdownBoth: usize = 2`
+- `struct Ipv4Address { bytes: [16]u8 }`
+- `struct Ipv6Address { bytes: [28]u8 }`
+- `struct UnixAddress { bytes: [110]u8, length: usize }`
+- `struct Address { bytes: [128]u8, length: usize }`: Large enough for every supported sockaddr.
+- `fn open(family: usize, kind: usize, protocol: usize) isize!io.IoErr`: A new socket descriptor.
+- `fn close(descriptor: isize)`: Closes descriptor.
+- `fn listen(descriptor: isize, backlog: usize) !io.IoErr`
+- `fn shutdown(descriptor: isize, how: usize) !io.IoErr`
+- `fn ipv4(a: u8, b: u8, c: u8, d: u8, port: u16) Ipv4Address`
+- `fn ipv6(bytes: [16]u8, port: u16, scope: u32) Ipv6Address`
+- `fn unix(path: []const u8) UnixAddress`: Native sockaddr_un.
+- `fn connect_ipv4(descriptor: isize, address: *const Ipv4Address) !io.IoErr`
+- `fn bind_ipv4(descriptor: isize, address: *const Ipv4Address) !io.IoErr`
+- `fn connect_ipv6(descriptor: isize, address: *const Ipv6Address) !io.IoErr`
+- `fn bind_ipv6(descriptor: isize, address: *const Ipv6Address) !io.IoErr`
+- `fn unix_bytes(address: *const UnixAddress) []const u8!io.IoErr`: An empty or oversized Unix address fails with InvalidInput: the bytes a bind or connect passes.
+- `fn connect_unix(descriptor: isize, address: *const UnixAddress) !io.IoErr`
+- `fn bind_unix(descriptor: isize, address: *const UnixAddress) !io.IoErr`
+- `fn connect(descriptor: isize, address: []const u8) !io.IoErr`: An empty address fails with InvalidInput.
+- `fn bind(descriptor: isize, address: []const u8) !io.IoErr`
+- `fn accept(descriptor: isize) isize!io.IoErr`: Accepts one connection: its descriptor.
+- `fn multicast_join_ipv4(descriptor: isize, group: [4]u8, interface: [4]u8) !io.IoErr`: IPv4 multicast membership uses network-order octets for both addresses.
+- `fn multicast_leave_ipv4(descriptor: isize, group: [4]u8, interface: [4]u8) !io.IoErr`
+- `fn multicast_interface_ipv4(descriptor: isize, interface: [4]u8) !io.IoErr`
+- `fn multicast_ttl_ipv4(descriptor: isize, ttl: u8) !io.IoErr`
+- `fn multicast_loop_ipv4(descriptor: isize, enabled: bool) !io.IoErr`: POSIX controls outgoing loopback;
+- `fn accept_address(descriptor: isize, address: *Address, nonblocking: bool) isize!io.IoErr`: Accepts one connection and records its peer address.
+- `fn try_accept_address(descriptor: isize, address: *Address, nonblocking: bool) Accepted!io.IoErr`: Like accept_address on a nonblocking listener, where no pending connection is no failure: -1 with blocked true.
+- `struct Accepted { descriptor: isize, blocked: bool }`
+- `fn local_address(descriptor: isize, address: *Address) !io.IoErr`
+- `fn peer_address(descriptor: isize, address: *Address) !io.IoErr`
+- `fn send(descriptor: isize, bytes: []const u8, flags: usize) usize!io.IoErr`: Sends what the socket takes now, up to all of bytes;
+- `fn receive(descriptor: isize, bytes: []u8, flags: usize) usize!io.IoErr`: Receives what is available, up to bytes;
+- `struct Attempt { count: usize, blocked: bool }`: For nonblocking sockets, where a socket that is not ready is no failure: count is 0 and blocked is true.
+- `fn try_send(descriptor: isize, bytes: []const u8, flags: usize) Attempt!io.IoErr`
+- `fn try_receive(descriptor: isize, bytes: []u8, flags: usize) Attempt!io.IoErr`
+- `fn send_to(descriptor: isize, bytes: []const u8, flags: usize, address: []const u8) usize!io.IoErr`: Sends one datagram to address;
+- `fn receive_from(descriptor: isize, bytes: []u8, flags: usize, address: []u8, address_length: *u32) usize!io.IoErr`: Receives one datagram and its sender's address;
+- `fn reuse_address(descriptor: isize, enabled: bool) !io.IoErr`
+- `fn no_delay(descriptor: isize, enabled: bool) !io.IoErr`: TCP_NODELAY: send small segments at once instead of waiting for the peer's ACK.
+- `fn reuse_port(descriptor: isize, enabled: bool) !io.IoErr`: SO_REUSEPORT with kernel load balancing.
+- `fn pending_error(descriptor: isize) !io.IoErr`: Completes a nonblocking connect: the connect's failure, read from SO_ERROR.
+- `fn nonblocking(descriptor: isize, enabled: bool) !io.IoErr`
+- `fn receive_timeout(descriptor: isize, timeout: i64) !io.IoErr`: A blocking socket's receive or send waits at most timeout nanoseconds (rounded up to whole milliseconds);
+- `fn send_timeout(descriptor: isize, timeout: i64) !io.IoErr`
+- `fn poll_milliseconds(timeout: i64) i32`: A nanosecond timeout as a poll-style millisecond one: -1 for negative (forever), 0 for 0, otherwise rounded up and at most 2147483647.
+- `fn would_block(err: io.IoErr) bool`: Whether err is a socket timeout or a nonblocking socket that was not ready, rather than a broken connection.
+- `fn poll(descriptors: []PollDescriptor, timeout: i64) usize!io.IoErr`: Waits for readiness on descriptors at most timeout nanoseconds;
+- `fn wait(descriptor: isize, events: i16, timeout: i64) i16!io.IoErr`: Waits at most timeout nanoseconds for events on one descriptor: the events that happened, 0 on timeout.
+- `fn poll_has(item: *const PollDescriptor, events: i16) bool`
+- `struct Ip { bytes: [16]u8, length: usize, port: u16 }`: The IP of an IPv4 or IPv6 socket address: 4 or 16 bytes in network order, and the port.
+- `fn address_ip(address: *const Address) Ip`
+- `fn ip_text(destination: []u8, ip: Ip) []u8`: The IP as text: dotted IPv4, or IPv6 in RFC 5952 form (lowercase, the longest run of zero groups as ::).
+- `type Descriptor = i32`: A socket descriptor as poll takes it.
+- `struct PollDescriptor { descriptor: Descriptor, events: i16, returned: i16 }`
+- `const AddressFamilyIpv6: usize = 23`
+- `type Descriptor = isize`
+- `struct PollDescriptor { descriptor: Descriptor, events: i16, returned: i16, saved_events: i16 }`
 
 ## std/net/tls
 

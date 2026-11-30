@@ -19,6 +19,7 @@ CASES = {
     'unopened-connection': '''use sys "std/os/linux/sys"
 use io "heap/io"
 use "std/net"
+use "std/net/socket"
 fn main() {
   connection := net.Connection{}
   net.connection_close(&connection)
@@ -28,6 +29,7 @@ fn main() {
     'unopened-listener': '''use sys "std/os/linux/sys"
 use io "heap/io"
 use "std/net"
+use "std/net/socket"
 fn main() {
   listener := net.Listener{}
   net.listener_close(&listener)
@@ -36,11 +38,12 @@ fn main() {
 ''',
     'failed-connection': '''use sys "std/os/linux/sys"
 use "std/net"
+use "std/net/socket"
 fn check_failed() {
   if sys.syscall3(72, 0, 1, 0) < 0 { #panic("failed connection closed stdin") }
 }
-fn connect_fails(address: *const net.Ipv4Address) bool {
-  connection := net.tcp_connect_ipv4(address) catch { return true }
+fn connect_fails(address: *const socket.Ipv4Address) bool {
+  connection := net.connect_tcp_ipv4(address) catch { return true }
   net.connection_close(&connection)
   return false
 }
@@ -50,7 +53,7 @@ fn accept_fails(listener: *net.Listener) bool {
   return false
 }
 fn main() {
-  address := net.ipv4(127, 0, 0, 1, 1)
+  address := socket.ipv4(127, 0, 0, 1, 1)
   address.bytes[0] = 255
   if !connect_fails(&address) { #panic("connection unexpectedly succeeded") }
   check_failed()
@@ -66,34 +69,36 @@ fn main() {
 ''',
     'failed-listener': '''use sys "std/os/linux/sys"
 use "std/net"
-fn listen_fails(address: *const net.Ipv4Address) bool {
-  listener := net.tcp_listen_ipv4(address, 1) catch { return true }
+use "std/net/socket"
+fn listen_fails(address: *const socket.Ipv4Address) bool {
+  listener := net.listen_tcp_ipv4(address, 1) catch { return true }
   net.listener_close(&listener)
   return false
 }
 fn main() {
-  address := net.ipv4(127, 0, 0, 1, 1)
+  address := socket.ipv4(127, 0, 0, 1, 1)
   address.bytes[0] = 255
   if !listen_fails(&address) { #panic("listener unexpectedly succeeded") }
   if sys.syscall3(72, 0, 1, 0) < 0 { #panic("failed listener closed stdin") }
 }
 ''',
     'empty-datagram': '''use "std/net"
+use "std/net/socket"
 fn send_fails(descriptor: isize, address: []const u8) bool {
-  _ = net.send_to(descriptor, "", 0, address) catch { return true }
+  _ = socket.send_to(descriptor, "", 0, address) catch { return true }
   return false
 }
 fn main() {
-  descriptor := net.socket(net.AddressFamilyIpv4, net.SocketDatagram, 0) catch { #panic("net.socket") }
-  defer { net.close(descriptor) }
-  address := net.ipv4(127, 0, 0, 1, 0)
-  net.bind_ipv4(descriptor, &address) catch { #panic("net.bind_ipv4") }
-  bound := net.Address{}
-  net.local_address(descriptor, &bound) catch { #panic("net.local_address") }
-  net.nonblocking(descriptor, true) catch { #panic("net.nonblocking") }
-  sent := net.send_to(descriptor, "", 0, bound.bytes[..bound.length]) catch { #panic("net.send_to") }
+  descriptor := socket.open(socket.AddressFamilyIpv4, socket.SocketDatagram, 0) catch { #panic("socket.open") }
+  defer { socket.close(descriptor) }
+  address := socket.ipv4(127, 0, 0, 1, 0)
+  socket.bind_ipv4(descriptor, &address) catch { #panic("socket.bind_ipv4") }
+  bound := socket.Address{}
+  socket.local_address(descriptor, &bound) catch { #panic("socket.local_address") }
+  socket.nonblocking(descriptor, true) catch { #panic("socket.nonblocking") }
+  sent := socket.send_to(descriptor, "", 0, bound.bytes[..bound.length]) catch { #panic("socket.send_to") }
   if sent != 0 { #panic("send empty") }
-  ready := net.wait(descriptor, net.PollReadable, 1000000000) catch { #panic("net.wait") }
+  ready := socket.wait(descriptor, socket.PollReadable, 1000000000) catch { #panic("socket.wait") }
   if ready == 0 { #panic("empty datagram dropped") }
   // An empty datagram still validates the destination and socket.
   if !send_fails(-1, bound.bytes[..bound.length]) { #panic("invalid socket accepted") }
@@ -101,32 +106,33 @@ fn main() {
   buffer: [1]u8
   peer: [128]u8
   length: u32 = 0
-  received := net.receive_from(descriptor, buffer[..], 0, peer[..], &length) catch { #panic("net.receive_from") }
+  received := socket.receive_from(descriptor, buffer[..], 0, peer[..], &length) catch { #panic("socket.receive_from") }
   if received != 0 || length != 16 { #panic("receive empty") }
-  sent = net.send_to(descriptor, "x", 0, bound.bytes[..bound.length]) catch { #panic("net.send_to") }
+  sent = socket.send_to(descriptor, "x", 0, bound.bytes[..bound.length]) catch { #panic("socket.send_to") }
   if sent != 1 { #panic("send byte") }
-  ready = net.wait(descriptor, net.PollReadable, 1000000000) catch { #panic("net.wait") }
+  ready = socket.wait(descriptor, socket.PollReadable, 1000000000) catch { #panic("socket.wait") }
   if ready == 0 { #panic("byte datagram dropped") }
-  received = net.receive_from(descriptor, buffer[..], 0, peer[..], &length) catch { #panic("net.receive_from") }
+  received = socket.receive_from(descriptor, buffer[..], 0, peer[..], &length) catch { #panic("socket.receive_from") }
   if received != 1 || buffer[0] != 'x' { #panic("receive byte") }
 }
 ''',
 }
 
 for operation, expression in {
-    'send': '_ = net.send(SOCKET_FD, "x", 0) catch err { return err }',
+    'send': '_ = socket.send(SOCKET_FD, "x", 0) catch err { return err }',
     'connection-write': 'net.connection_write(connection, "x") catch err { return err }',
-    'send-to': '_ = net.send_to(SOCKET_FD, "x", 0, address.bytes[..]) catch err { return err }',
+    'send-to': '_ = socket.send_to(SOCKET_FD, "x", 0, address.bytes[..]) catch err { return err }',
 }.items():
     CASES['disconnected-' + operation] = '''use "heap/io"
 use "std/net"
-fn attempt(connection: *net.Connection, address: *const net.Ipv4Address) io.IoErr {
+use "std/net/socket"
+fn attempt(connection: *net.Connection, address: *const socket.Ipv4Address) io.IoErr {
   EXPRESSION
   #panic("write to a disconnected peer succeeded")
 }
 fn main() {
   connection := net.connection_from_descriptor(SOCKET_FD)
-  address := net.ipv4(127, 0, 0, 1, 1)
+  address := socket.ipv4(127, 0, 0, 1, 1)
   case attempt(&connection, &address) {
     .System(code) => { if code != -32 { #panic("expected EPIPE") } }
     _ => { #panic("expected EPIPE") }
@@ -167,6 +173,7 @@ int net_audit_stop(void) {
 }
 """
 WAIT_SOURCE = r'''use "std/net"
+use "std/net/socket"
 use "std/event"
 use "heap/mem"
 use "std/time"
@@ -188,7 +195,7 @@ fn main() {
   queue := event.open(arena, 1) catch { #panic("event.open") }
   defer event.close(&queue)
   event.add(&queue, #cast(isize, descriptor), event.Readable, 42) catch { #panic("event.add") }
-  items: [1]net.PollDescriptor = [net.PollDescriptor{ descriptor: descriptor, events: net.PollReadable }]
+  items: [1]socket.PollDescriptor = [socket.PollDescriptor{ descriptor: descriptor, events: socket.PollReadable }]
   token: u64 = 0
   before := time.monotonic_now()
   outcome := OPERATION
@@ -250,8 +257,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-net-contracts-') as temporary, Exit
     subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-std=c11', '-O2', '-shared', '-fPIC',
                     str(helper), '-o', str(library)], check=True, timeout=30)
     for kind, operation, verify in (
-        ('poll', 'net.poll(items[..], #cast(i64, TIMEOUT) * 1000000) catch { #panic("net.poll") }',
-         'if !net.poll_has(&items[0], net.PollReadable) { #panic("poll readiness") }'),
+        ('poll', 'socket.poll(items[..], #cast(i64, TIMEOUT) * 1000000) catch { #panic("socket.poll") }',
+         'if !socket.poll_has(&items[0], socket.PollReadable) { #panic("poll readiness") }'),
         ('event', 'queue_wait(arena, &queue, TIMEOUT, &token)',
          'if token != 42 { #panic("event readiness") }'),
     ):

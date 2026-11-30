@@ -15,6 +15,7 @@ use "std/process"
 use "std/time"
 use "core/sync/atomic"
 use "core/slice"
+use "std/net/socket"
 
 const WorkerCount: usize = 2
 const BigSize: usize = 200 * mem.KiB
@@ -47,13 +48,13 @@ fn limited_handshake(session: rawptr) evented.TransportIo {
   return evented.TransportIo{}
 }
 fn limited_read(session: rawptr, output: []u8) evented.TransportIo {
-  result := net.try_receive(#cast(isize, session), output, 0) catch { return evented.TransportIo{ status: .Failed } }
+  result := socket.try_receive(#cast(isize, session), output, 0) catch { return evented.TransportIo{ status: .Failed } }
   if result.blocked { return evented.TransportIo{ status: .WouldRead } }
   if result.count == 0 { return evented.TransportIo{ status: .End } }
   return evented.TransportIo{ count: result.count }
 }
 fn limited_write(session: rawptr, source: []const u8) evented.TransportIo {
-  result := net.try_send(#cast(isize, session), source, 0) catch { return evented.TransportIo{ status: .Failed } }
+  result := socket.try_send(#cast(isize, session), source, 0) catch { return evented.TransportIo{ status: .Failed } }
   if result.blocked { return evented.TransportIo{ status: .WouldWrite } }
   return evented.TransportIo{ count: result.count }
 }
@@ -256,10 +257,10 @@ fn main() {
   workers := mem.push_array<evented.Worker>(arena, worker_count)
   listener := net.Listener{}
   if shared {
-    evented.start_shared(arena, workers, net.ipv4(127, 0, 0, 1, 0), 128, config, route, state) catch { #panic("start server") }
+    evented.start_shared(arena, workers, socket.ipv4(127, 0, 0, 1, 0), 128, config, route, state) catch { #panic("start server") }
   } else {
-    address := net.ipv4(127, 0, 0, 1, 0)
-    listener = net.tcp_listen_ipv4(&address, 128) catch { #panic("listen") }
+    address := socket.ipv4(127, 0, 0, 1, 0)
+    listener = net.listen_tcp_ipv4(&address, 128) catch { #panic("listen") }
     evented.start(arena, workers, &listener, config, route, state) catch { #panic("start server") }
   }
   io.println("port {}", evented.local_port(workers))

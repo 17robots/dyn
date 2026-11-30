@@ -18,13 +18,13 @@ DYN = str(Path(os.environ.get('DYN', ROOT / 'build' /
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--cross', action='store_true', help='cross-link all four native targets; do not execute')
 options = parser.parse_args()
-SOURCE = r'''use net "std/net"
+SOURCE = r'''use "std/net/socket"
 use dns "std/net/dns"
 use mem "heap/mem"
 use random "std/crypto/random"
 fn require(value: bool, message: []const u8) { if !value { #panic(message) } }
 // NXDOMAIN is NotFound.
-fn not_found(arena: *mem.Arena, server: *const net.Ipv4Address) bool {
+fn not_found(arena: *mem.Arena, server: *const socket.Ipv4Address) bool {
   _ = dns.resolve_ipv4(arena, "missing.test", server, 4000) catch err {
     case err {
       .NotFound => { return true }
@@ -43,7 +43,7 @@ fn main() {
     require(bytes[0] == 42,"random prefix clobbered")
     for i in size+1..515 { require(bytes[i] == 42,"random suffix clobbered") }
   }
-  server := net.ipv4(127,0,0,1,PORT)
+  server := socket.ipv4(127,0,0,1,PORT)
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
   result := dns.resolve_ipv4(arena,"a.test",&server,4000) catch { #panic("A response") }

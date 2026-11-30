@@ -678,7 +678,14 @@ static size_t use_insert_offset(const DynSource *s) {
     uint32_t use = tree->nodes[d].kind == SRC_DECLARATION ? tree->nodes[d].first : UINT32_MAX;
     if (use != UINT32_MAX && tree->nodes[use].kind == SRC_USE) at = tree->nodes[use].end;
   }
-  if (!at) return 0;
+  if (!at) {
+    /* No use yet: after a leading #target line, which stays first. */
+    if (s->length > 7 && !memcmp(s->text, "#target", 7)) {
+      while (at < s->length && s->text[at] != '\n') ++at;
+      return at < s->length ? at + 1 : at;
+    }
+    return 0;
+  }
   while (at < s->length && s->text[at] != '\n') ++at;
   return at < s->length ? at + 1 : at;
 }
@@ -739,6 +746,11 @@ static void moved_member_report(Resolver *r, uint32_t start, uint32_t end, const
     snprintf(message, capacity, "'%s.%s' moved to %s: write %s.%s%s%s", qualifier, member, api->to_module, name,
              api->to_member, hint[0] ? "; " : "", hint);
   size_t qualifier_length = strlen(qualifier), member_length = strlen(member);
+  /* A struct literal's span runs on past the name: fix only qualifier.member. */
+  if (end <= s->length && start + qualifier_length + 1 + member_length <= end &&
+      !memcmp(s->text + start, qualifier, qualifier_length) && s->text[start + qualifier_length] == '.' &&
+      !memcmp(s->text + start + qualifier_length + 1, member, member_length))
+    end = start + (uint32_t)(qualifier_length + 1 + member_length);
   bool span = end <= s->length && end - start > qualifier_length + member_length &&
               !memcmp(s->text + start, qualifier, qualifier_length) &&
               !memcmp(s->text + end - member_length, member, member_length);

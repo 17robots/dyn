@@ -6,13 +6,13 @@ use "core/bytes"
 use "heap/fmt"
 use "heap/io"
 use "heap/mem"
-use "std/net"
 use "std/net/http"
 use "std/net/http/evented"
 use "std/sync"
 use "std/time"
 use "core/sync/atomic"
 use "core/slice"
+use "std/net/socket"
 
 const WorkerCount: usize = 4
 const NoteCapacity: usize = 64 * mem.KiB
@@ -101,7 +101,7 @@ fn main() {
   if state.router.failed { #panic("bad route") }
 
   workers := mem.push_array<evented.Worker>(arena, WorkerCount)
-  evented.start_shared(arena, workers, net.ipv4(127, 0, 0, 1, 0), 64, config, route, state) catch { #panic("start server") }
+  evented.start_shared(arena, workers, socket.ipv4(127, 0, 0, 1, 0), 64, config, route, state) catch { #panic("start server") }
   io.println("port {}", evented.local_port(workers))
 
   for atomic.load_u32(&state.quit, atomic.SeqCst) == 0 {

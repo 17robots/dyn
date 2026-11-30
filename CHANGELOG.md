@@ -349,8 +349,9 @@ each source directory.
 - `dyn fix` has three new kinds of row: renamed struct fields and enum
   variants, and calls whose shape changed, which it rewrites from a template
   (`math.wrapping_add(a, b)` becomes `#wrapping(a + b)`). It also deletes a
-  `try` or `catch` on a call that can no longer fail, and it migrates
-  `*_test.dyn` files.
+  `try` or `catch` on a call that can no longer fail, migrates `*_test.dyn`
+  files and a moved type in a struct literal (`net.Address{}`), and puts a
+  new `use` after a file's leading `#target` line.
 - `dyn fix` writes `Enum.Variant` as `.Variant` wherever exactly that enum is
   expected (rule 5), and `_ = f()` of a call that returns nothing as `f()`,
   so code keeps one spelling. Both spellings still compile.
@@ -503,14 +504,30 @@ each source directory.
   destination fills (the next call continues the record). `ReadStatus` and
   `ReadResult` are removed.
 - (breaking) Public durations are `i64` nanoseconds, written
-  `50 * time.Millisecond`: `net.poll`, `net.wait`, `net.receive_timeout`,
-  `net.send_timeout`, `event.wait`, `http.limiter`'s period (and
+  `50 * time.Millisecond`: `socket.poll`, `socket.wait`,
+  `socket.receive_timeout`, `socket.send_timeout`, `event.wait`, `http.limiter`'s period (and
   `http.allow_at`'s time) and `session.start`'s length all took milliseconds
-  or seconds. The OS layer converts, rounding up; `net.poll_milliseconds`
+  or seconds. The OS layer converts, rounding up; `socket.poll_milliseconds`
   converts for code that calls a poll-style API itself. The compiler cannot
   tell a millisecond count from a nanosecond one: review each call. The
   evented `Config.*_milliseconds` fields and `time.monotonic_milliseconds`
   stay for now.
+- (breaking) Socket descriptors live in `std/net/socket`, and `std/net` keeps
+  the stream `Listener` and `Connection`, so `net.connect_unix` (a descriptor
+  call) and `net.unix_connect` (a typed one) no longer sit side by side.
+  `socket.open` (was `net.socket`), `bind*`, `connect*`, `listen`, `accept*`,
+  `send*`, `receive*`, the `try_*` forms, `shutdown`, `poll`, `wait`, the
+  options, multicast, `pending_error` (was `socket_error`), the constants and
+  the address types and constructors (`socket.ipv4`, `ipv6`, `unix`,
+  `Address`, `Ip`, `address_ip`, `ip_text`) moved; the addresses went down
+  with the descriptors because `std/net` builds on `std/net/socket` and
+  imports cannot cycle. The typed calls are verb first: `net.listen_tcp_ipv4`,
+  `listen_tcp_ipv4_shared`, `connect_tcp_ipv4`, the `ipv6` pair,
+  `listen_unix` and `connect_unix` (were `tcp_listen_ipv4`, …, `unix_listen`
+  and `unix_connect`). `net.ipv4_address` is removed (`socket.ipv4`). `dyn
+  fix` applies every move and rename, adding `use "std/net/socket"`; a raw
+  `net.connect_unix(descriptor, address)` becomes `socket.connect_unix` by
+  hand, and so does a file whose local variable is named `socket`.
 - (breaking) One fixed-storage byte writer, `fmt.Buffer`: sticky, it rolls
   back a write that does not fit and fails once at `fmt.finish`.
   `io.buffer_writer(&buffer)` passes one where an `io.Writer` is expected (a

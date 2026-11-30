@@ -15,10 +15,10 @@ use bytes "core/bytes"
 use event "std/event"
 use io "heap/io"
 use mem "heap/mem"
-use net "std/net"
 use http "std/net/http"
 use qpack "core/net/http/qpack"
 use "core/slice"
+use "std/net/socket"
 
 pub enum QuicStatus { Ok, WouldBlock, End, Failed }
 pub struct QuicIo { count: usize, status: QuicStatus }
@@ -173,24 +173,24 @@ fn h3_start(arena: *mem.Arena, worker: *Worker) !io.IoErr {
   config := worker.config
   worker.h2.read = mem.push_bytes(arena, MaxFrame + 1024)
   worker.h3_connections = mem.push_array<usize>(arena, config.http2_connections)
-  address := net.Address{}
-  try net.local_address(worker.listener.descriptor, &address)
+  address := socket.Address{}
+  try socket.local_address(worker.listener.descriptor, &address)
   family := #cast(usize, address.bytes[0]) | (#cast(usize, address.bytes[1]) << 8)
-  descriptor := try net.socket(family, net.SocketDatagram, 0)
+  descriptor := try socket.open(family, socket.SocketDatagram, 0)
   // Best effort: a second server on the port is the only one that needs them.
-  net.reuse_address(descriptor, true) catch {}
-  net.reuse_port(descriptor, true) catch {}
-  net.nonblocking(descriptor, true) catch err {
-    net.close(descriptor)
+  socket.reuse_address(descriptor, true) catch {}
+  socket.reuse_port(descriptor, true) catch {}
+  socket.nonblocking(descriptor, true) catch err {
+    socket.close(descriptor)
     fail err
   }
-  net.bind(descriptor, address.bytes[..address.length]) catch err {
-    net.close(descriptor)
+  socket.bind(descriptor, address.bytes[..address.length]) catch err {
+    socket.close(descriptor)
     fail err
   }
   listener := config.quic.listen(config.quic.data, descriptor)
   if listener == nil {
-    net.close(descriptor)
+    socket.close(descriptor)
     fail .System(0)
   }
   worker.udp = descriptor
@@ -207,7 +207,7 @@ fn h3_stop(worker: *Worker) {
   event.remove(&worker.queue, worker.udp) catch {}
   worker.config.quic.close_listener(worker.quic_listener)
   worker.quic_listener = nil
-  net.close(worker.udp)
+  socket.close(worker.udp)
 }
 
 // The Alt-Svc value for TCP responses, or empty.
@@ -734,5 +734,5 @@ fn h3_send_data(worker: *Worker, connection: *Connection, stream_index: usize, d
 
 // Waits for a datagram; a failure only ends the wait.
 fn wait_udp(worker: *Worker, milliseconds: i32) {
-  _ = net.wait(worker.udp, net.PollReadable, milliseconds) catch { return }
+  _ = socket.wait(worker.udp, socket.PollReadable, milliseconds) catch { return }
 }

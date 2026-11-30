@@ -1,6 +1,7 @@
 #target(kernel: linux)
 use "std/os/linux/sys"
 use binary "core/encoding/binary"
+use "std/net/socket"
 // epoll. One struct epoll_event follows the kernel UAPI layout: the 64-bit
 // data field is at EventDataOffset, which linux_<arch>.dyn sets (12 bytes on
 // x86_64, 16 on aarch64 and riscv64). The data field holds the entry index.
@@ -15,7 +16,7 @@ fn native_open() isize!io.IoErr {
   return value
 }
 fn native_close(handle: isize) {
-  net.close(handle)
+  socket.close(handle)
 }
 fn native_control(queue: *Queue, index: usize, entry: Entry) !io.IoErr {
   old := queue.entries[index]

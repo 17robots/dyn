@@ -13,7 +13,7 @@ DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = '''use "core/bytes"
 use "heap/io"
 use "heap/mem"
-use "std/net"
+use "std/net/socket"
 use "std/net/http"
 use "std/net/http/evented"
 
@@ -54,7 +54,7 @@ fn main() {
   arena := mem.arena_alloc(64 * mem.MiB)
   defer mem.arena_release(arena)
   workers: [1]evented.Worker
-  evented.serve_router(arena, workers[..], net.ipv4(127, 0, 0, 1, 0), evented.default_config(), &broken) catch err {
+  evented.serve_router(arena, workers[..], socket.ipv4(127, 0, 0, 1, 0), evented.default_config(), &broken) catch err {
     case err {
       .InvalidInput => {}
       _ => { #panic("serve_router failure") }

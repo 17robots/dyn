@@ -104,8 +104,8 @@ person.
 - `bufio.read_until` returns `[]u8`: replace `result.status == .End` with
   `reader.ended`, `.More` with a `Capacity` failure, and
   `destination[..result.transferred]` with the returned slice (by hand).
-- Durations: `net.poll(items, 100)` → `net.poll(items, 100 * time.Millisecond)`,
-  and the same for `net.wait`, `net.receive_timeout`, `net.send_timeout`,
+- Durations: `socket.poll(items, 100)` → `socket.poll(items, 100 * time.Millisecond)`,
+  and the same for `socket.wait`, `socket.receive_timeout`, `socket.send_timeout`,
   `event.wait`, `http.limiter(..., period)` and `session.start(arena,
   duration)` (seconds → `n * time.Second`). By hand: the types still match.
 - Fixed-storage writing is `fmt.Buffer`. `io.buffer_writer(storage)` →
@@ -117,3 +117,14 @@ person.
   `builder.append(arena, &b, x)` and `builder.from_buffer(s)` →
   `builder.Builder{ storage: s }` (`dyn fix`); a fixed
   `builder.append(&b, x) catch ...` becomes a `fmt.Buffer` by hand.
+- Sockets: `net.socket` → `socket.open`, `net.socket_error` →
+  `socket.pending_error`, and every other descriptor call, constant and
+  address (`net.ipv4`, `net.Address`, `net.poll`, `net.close`, …) →
+  `socket.<same name>` in `std/net/socket` (`dyn fix`, which adds the
+  `use`). `net.tcp_listen_ipv4` → `net.listen_tcp_ipv4`, `tcp_connect_ipv4`
+  → `connect_tcp_ipv4` (and the `ipv6` and `_shared` forms), `unix_listen`
+  → `listen_unix`, `unix_connect` → `connect_unix` (`dyn fix`). By hand: a
+  raw `net.connect_unix(descriptor, &address)` → `socket.connect_unix`, a
+  file with a local named `socket` (rename the local, then run `dyn fix`
+  again), `net.ipv4_address` → `socket.ipv4`, and a `use "std/net"` left
+  with no `net.` use.

@@ -6,12 +6,12 @@ use "std/process"
 use "heap/mem"
 use "heap/fmt"
 use "heap/io"
-use "std/net"
 use "std/net/http"
 use "std/net/http/evented"
 use "std/time"
 use "core/parse"
 use "core/sync/atomic"
+use "std/net/socket"
 
 const Maximum: u64 = 9007199254740991
 const Services: [16][]const u8 = ["svc00", "svc01", "svc02", "svc03", "svc04", "svc05", "svc06", "svc07", "svc08", "svc09", "svc10", "svc11", "svc12", "svc13", "svc14", "svc15"]
@@ -20,7 +20,7 @@ struct Search { files: u64, bytes: u64, lines: u64, matching_lines: u64, matchin
 struct Number { value: u64, ok: bool }
 fn numeric(root: *const json.Value, key: []const u8) Number {
   node := json.object_get(root, key)
-  if node.kind != json.Kind.Number { return Number{} }
+  if node.kind != .Number { return Number{} }
   // Integer fields normally use the integer reader. Fraction/exponent spellings
   // retain the same binary64 validation semantics as the other DOM ports.
   value := json.as<f64>(node) catch { return Number{} }
@@ -34,9 +34,9 @@ fn fraction(value: f64) Number {
   return Number{ value: integer, ok: #cast(f64, integer) == value }
 }
 fn add_record(summary: *Summary, root: *const json.Value) bool {
-  if root.kind != json.Kind.Object { return false }
+  if root.kind != .Object { return false }
   service := json.object_get(root, "service")
-  if service.kind != json.Kind.String { return false }
+  if service.kind != .String { return false }
   index: usize = 16
   for i in 0..16 {
     if bytes.equal(service.text, Services[i]) {
@@ -196,7 +196,7 @@ fn handle(response: *http.Response, request: *const http.Request, app: *App) !io
     try http.respond(response, "invalid\n", http.ResponseOptions{ status: 400, close_connection: true })
     return
   }
-  if root.kind != json.Kind.Array {
+  if root.kind != .Array {
     try http.respond(response, "invalid\n", http.ResponseOptions{ status: 400, close_connection: true })
     return
   }
@@ -221,7 +221,7 @@ fn serve() {
   defer mem.arena_release(arena)
   state := mem.push<App>(arena)
   workers := mem.push_array<evented.Worker>(arena, 4)
-  evented.start_shared(arena, workers, net.ipv4(127, 0, 0, 1, 0), 128, config, handle, state) catch { #panic("start server") }
+  evented.start_shared(arena, workers, socket.ipv4(127, 0, 0, 1, 0), 128, config, handle, state) catch { #panic("start server") }
   io.println("port {}", evented.local_port(workers))
   for atomic.load_u32(&state.quit, atomic.SeqCst) == 0 {
     time.sleep(time.Millisecond)

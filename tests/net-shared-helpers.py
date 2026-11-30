@@ -16,7 +16,7 @@ use html "heap/html"
 use io "heap/io"
 use mem "heap/mem"
 use "core/slice"
-use net "std/net"
+use "std/net/socket"
 use parse "core/parse"
 use url "heap/net/url"
 use websocket "std/net/websocket"
@@ -123,12 +123,12 @@ fn main() {
 }
 '''
 
-EVENT = r'''use net "std/net"
+EVENT = r'''use "std/net/socket"
 use event "std/event"
 use io "heap/io"
 fn main() {
   if event.Readable != 1 || event.Writable != 4 || event.Error != 8 || event.Hangup != 16 { io.println("FAIL event bits") }
-  if event.Readable != #cast(u32, net.PollReadable) || event.Hangup != #cast(u32, net.PollHangup) { io.println("FAIL poll bits") }
+  if event.Readable != #cast(u32, socket.PollReadable) || event.Hangup != #cast(u32, socket.PollHangup) { io.println("FAIL poll bits") }
   io.println("ok")
 }
 '''

@@ -1,4 +1,5 @@
 #target(kernel: windows)
+use "std/net/socket"
 // Readiness uses WSAPoll. IOCP reports completion of submitted operations and
 // cannot replace readiness without a separate operation/buffer lifetime API.
 fn native_open() isize!io.IoErr {
@@ -18,18 +19,18 @@ fn native_wait(arena: *mem.Arena, queue: *Queue, timeout: i32) []Event!io.IoErr 
       count += 1
     }
   }
-  native := mem.push_array<net.PollDescriptor>(arena, count)
+  native := mem.push_array<socket.PollDescriptor>(arena, count)
   indices := mem.push_array<usize>(arena, count)
   at: usize = 0
   for i in 0..queue.entries.len {
     entry := queue.entries[i]
     if entry.active {
-      native[at] = net.PollDescriptor{ descriptor: entry.descriptor, events: #cast(i16, entry.events) }
+      native[at] = socket.PollDescriptor{ descriptor: entry.descriptor, events: #cast(i16, entry.events) }
       indices[at] = i
       at += 1
     }
   }
-  ready := try net.poll(native, #cast(i64, timeout) * clock.Millisecond)
+  ready := try socket.poll(native, #cast(i64, timeout) * clock.Millisecond)
   events := mem.push_array<Event>(arena, ready)
   at = 0
   for i in 0..count {

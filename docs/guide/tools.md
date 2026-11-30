@@ -98,7 +98,7 @@ one an operator would make, as in `#cast(u64, count) * size` for a `u64` size.
 Casts that set a type stay: `wide := #cast(u64, n)`, an operand beside a
 literal (`#cast(u64, n) * 2`), and casts on both operands. A cast is reported
 only when every target agrees, so `#cast(i32, descriptor)` stays when
-`net.Descriptor` is `isize` on Windows.
+`socket.Descriptor` is `isize` on Windows.
 It also checks failure handling by shape:
 - A struct local declared without a value and only ever passed by pointer is
   never read, so what the calls record in it is lost. An example is a state

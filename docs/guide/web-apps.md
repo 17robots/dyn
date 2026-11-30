@@ -20,7 +20,7 @@ once by `http.router`.
 ```dyn
 use "heap/io"
 use "heap/mem"
-use "std/net"
+use "std/net/socket"
 use "std/net/http"
 use "std/net/http/evented"
 
@@ -43,7 +43,7 @@ fn run(app: *App, workers: []evented.Worker) !io.IoErr {
   defer mem.arena_release(arena)
   // Serves until SIGINT or SIGTERM, then stops and joins the workers. A bad
   // route (a pattern that is not a path) fails here, before anything listens.
-  try evented.serve_router(arena, workers, net.ipv4(127, 0, 0, 1, 8080), config, &router)
+  try evented.serve_router(arena, workers, socket.ipv4(127, 0, 0, 1, 8080), config, &router)
 }
 ```
 

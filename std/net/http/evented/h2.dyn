@@ -23,7 +23,6 @@ use bytes "core/bytes"
 use event "std/event"
 use io "heap/io"
 use mem "heap/mem"
-use net "std/net"
 use http "std/net/http"
 use hpack "core/net/http/hpack"
 use qpack "core/net/http/qpack"
@@ -31,6 +30,7 @@ use websocket "std/net/websocket"
 use sync "std/sync"
 use tasks "std/thread/pool"
 use "core/slice"
+use "std/net/socket"
 
 const Preface: []const u8 = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
 const FrameHead: usize = 9
@@ -1543,11 +1543,11 @@ fn wait_window(worker: *Worker, connection: *Connection, stream_index: usize) bo
     }
     received := connection_read(connection, connection.input[connection.used..])
     if received.status == .WouldRead || received.status == .WouldWrite {
-      wanted := net.PollReadable
+      wanted := socket.PollReadable
       if received.status == .WouldWrite {
-        wanted = net.PollWritable
+        wanted = socket.PollWritable
       }
-      ready := net.wait(connection.descriptor, wanted, connection.write_timeout * clock.Millisecond) catch { return false }
+      ready := socket.wait(connection.descriptor, wanted, connection.write_timeout * clock.Millisecond) catch { return false }
       if ready == 0 { return false }
       continue
     }

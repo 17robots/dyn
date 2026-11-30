@@ -55,6 +55,7 @@ use clock "std/time"
 use atomic "core/sync/atomic"
 use "core/slice"
 use "heap/compress/deflate"
+use "std/net/socket"
 
 pub struct Config {
   // Connections each worker can hold open at once. Further accepts wait in
@@ -364,7 +365,7 @@ struct Connection {
   // Closed while its job ran: the slot is freed when the job reports back.
   zombie: bool,
   // The client's address, from accept.
-  remote: net.Address,
+  remote: socket.Address,
   // A reserve slot answering 503, or holding a client until a regular slot
   // frees (Overflow.Wait); neither counts in Worker.serving.
   refusal: bool,
@@ -493,7 +494,7 @@ fn log_start(worker: *const Worker) i64 {
   return now.seconds * 1000000 + now.nanoseconds / 1000
 }
 
-fn log_request(worker: *const Worker, remote: *const net.Address, request: *const http.Request,
+fn log_request(worker: *const Worker, remote: *const socket.Address, request: *const http.Request,
   response: *const http.Response, started: i64) {
   if started == 0 { return }
   elapsed := log_start(worker) - started
@@ -509,7 +510,7 @@ fn log_request(worker: *const Worker, remote: *const net.Address, request: *cons
   micros_text := fmt.buffer(micros[..])
   fmt.write_i64(&micros_text, elapsed)
   fields: [5]log.Field = [
-    log.Field{ name: "client", value: net.ip_text(address[..], net.address_ip(remote)) },
+    log.Field{ name: "client", value: socket.ip_text(address[..], socket.address_ip(remote)) },
     log.Field{ name: "method", value: request.method },
     log.Field{ name: "path", value: request.path },
     log.Field{ name: "status", value: fmt.bytes(&status_text) },
@@ -576,7 +577,7 @@ fn connection_read(connection: *Connection, destination: []u8) TransportIo {
     return connection.transport.read(connection.session, destination)
   }
   worker := connection.worker
-  received := net.try_receive(connection.descriptor, destination, 0) catch { return TransportIo{ status: .Failed } }
+  received := socket.try_receive(connection.descriptor, destination, 0) catch { return TransportIo{ status: .Failed } }
   if received.blocked { return TransportIo{ status: .WouldRead } }
   if received.count == 0 { return TransportIo{ status: .End } }
   return TransportIo{ count: received.count }
@@ -585,7 +586,7 @@ fn connection_read(connection: *Connection, destination: []u8) TransportIo {
 fn connection_write(connection: *Connection, source: []const u8) TransportIo {
   if connection.transport != nil { return connection.transport.write(connection.session, source) }
   worker := connection.worker
-  sent := net.try_send(connection.descriptor, source, 0) catch { return TransportIo{ status: .Failed } }
+  sent := socket.try_send(connection.descriptor, source, 0) catch { return TransportIo{ status: .Failed } }
   if sent.blocked { return TransportIo{ status: .WouldWrite } }
   return TransportIo{ count: sent.count }
 }
@@ -669,11 +670,11 @@ fn flush_blocking(connection: *Connection) bool {
   for connection.queued > 0 {
     if !flush(connection) { return false }
     if connection.queued == 0 { return true }
-    wanted := net.PollWritable
+    wanted := socket.PollWritable
     if connection.flush_wants_read {
-      wanted = net.PollReadable
+      wanted = socket.PollReadable
     }
-    ready := net.wait(connection.descriptor, wanted, connection.write_timeout * clock.Millisecond) catch { return false }
+    ready := socket.wait(connection.descriptor, wanted, connection.write_timeout * clock.Millisecond) catch { return false }
     if ready == 0 { return false }
   }
   return true
@@ -794,7 +795,7 @@ fn close_connection(worker: *Worker, index: usize) {
     connection.transport.close(connection.session)
   }
   if connection.descriptor >= 0 {
-    net.close(connection.descriptor)
+    socket.close(connection.descriptor)
   }
   release_output(connection)
   connection.failed = true
@@ -1038,12 +1039,12 @@ fn finish(worker: *Worker, index: usize) {
   }
   connection.draining = true
   connection.used = 0
-  net.shutdown(connection.descriptor, net.ShutdownWrite) catch { close_connection(worker, index) }
+  socket.shutdown(connection.descriptor, socket.ShutdownWrite) catch { close_connection(worker, index) }
 }
 
 fn drain(worker: *Worker, index: usize) {
   connection := &worker.connections[index]
-  received := net.try_receive(connection.descriptor, connection.input, 0) catch {
+  received := socket.try_receive(connection.descriptor, connection.input, 0) catch {
     close_connection(worker, index)
     return
   }
@@ -1246,13 +1247,13 @@ fn on_accept(worker: *Worker) {
       stop_listening(worker)
       return
     }
-    remote := net.Address{}
+    remote := socket.Address{}
     // Blocked: another worker won the race. Failures (EMFILE, ECONNABORTED)
     // are per-connection; keep serving.
-    accepted := net.try_accept_address(worker.listener.descriptor, &remote, true) catch { return }
+    accepted := socket.try_accept_address(worker.listener.descriptor, &remote, true) catch { return }
     if accepted.blocked { return }
     descriptor := accepted.descriptor
-    net.no_delay(descriptor, true) catch {}
+    socket.no_delay(descriptor, true) catch {}
     worker.accepted += 1
     // Only now, with a client waiting, make room for it.
     regular := worker.serving < worker.config.connections_per_worker || evict_idle(worker, clock.monotonic_milliseconds())
@@ -1262,7 +1263,7 @@ fn on_accept(worker: *Worker) {
     refusal := !regular && worker.config.overflow == .Reject
     if refusal && worker.config.transport != nil {
       // A TLS client cannot read a reply before its handshake: just close.
-      net.close(descriptor)
+      socket.close(descriptor)
       worker.refused += 1
       continue
     }
@@ -1511,7 +1512,7 @@ fn start_worker(outer: *mem.Arena, worker: *Worker) !io.IoErr {
   if config.request_arena_size > 0 {
     worker.request_arena = mem.arena_from_buffer(mem.push_bytes(arena, config.request_arena_size + mem.ArenaBufferOverhead))
   }
-  try net.nonblocking(worker.listener.descriptor, true)
+  try socket.nonblocking(worker.listener.descriptor, true)
   worker.queue = try event.open(arena, count + 2)
   errdefer event.close(&worker.queue)
   worker.listening = true
@@ -1607,13 +1608,13 @@ fn start_raw(arena: *mem.Arena, workers: []Worker, listener: *net.Listener, conf
 // of them. Port 0 picks one free port shared by all; read it back with
 // local_port. join closes the listeners. Linux only: elsewhere it fails with
 // Unsupported; use start there, or serve, which does.
-pub fn start_shared<T>(arena: *mem.Arena, workers: []Worker, address: net.Ipv4Address, backlog: usize,
+pub fn start_shared<T>(arena: *mem.Arena, workers: []Worker, address: socket.Ipv4Address, backlog: usize,
   config: Config, handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) !io.IoErr {
   if handler == nil { fail .InvalidInput }
   try start_shared_raw(arena, workers, address, backlog, config, bound_dispatch<T>, bind(arena, handler, state))
 }
 
-fn start_shared_raw(arena: *mem.Arena, workers: []Worker, address: net.Ipv4Address, backlog: usize,
+fn start_shared_raw(arena: *mem.Arena, workers: []Worker, address: socket.Ipv4Address, backlog: usize,
   config: Config, handler: http.Handler, context: rawptr) !io.IoErr {
   try valid_start(workers, config, handler)
   for i in 0..workers.len {
@@ -1621,16 +1622,16 @@ fn start_shared_raw(arena: *mem.Arena, workers: []Worker, address: net.Ipv4Addre
   }
   for i in 0..workers.len {
     worker := &workers[i]
-    worker.own_listener = net.tcp_listen_ipv4_shared(&address, backlog) catch err {
+    worker.own_listener = net.listen_tcp_ipv4_shared(&address, backlog) catch err {
       _ = abandon(workers, i)
       fail err
     }
     worker.listener = &worker.own_listener
     if i == 0 {
       // Pin a kernel-chosen port so later listeners join the same group.
-      bound := net.Address{}
+      bound := socket.Address{}
       named := true
-      net.local_address(worker.own_listener.descriptor, &bound) catch { named = false }
+      socket.local_address(worker.own_listener.descriptor, &bound) catch { named = false }
       if named {
         address.bytes[2] = bound.bytes[2]
         address.bytes[3] = bound.bytes[3]
@@ -1648,8 +1649,8 @@ fn start_shared_raw(arena: *mem.Arena, workers: []Worker, address: net.Ipv4Addre
 // Local port of the first worker's listener, or 0.
 pub fn local_port(workers: []Worker) u16 {
   if workers.len == 0 || workers[0].listener == nil { return 0 }
-  bound := net.Address{}
-  net.local_address(workers[0].listener.descriptor, &bound) catch { return 0 }
+  bound := socket.Address{}
+  socket.local_address(workers[0].listener.descriptor, &bound) catch { return 0 }
   return #cast(u16, bound.bytes[2]) * 256 + #cast(u16, bound.bytes[3])
 }
 
@@ -1705,10 +1706,10 @@ pub fn join(workers: []Worker) !io.IoErr {
 // The client's IP and port for an evented response; empty bytes otherwise.
 // Behind a proxy this is the proxy: read X-Forwarded-For only from proxies
 // you trust.
-pub fn client_ip(response: *http.Response) net.Ip {
+pub fn client_ip(response: *http.Response) socket.Ip {
   connection := connection_of(response)
-  if connection == nil { return net.Ip{} }
-  return net.address_ip(&connection.remote)
+  if connection == nil { return socket.Ip{} }
+  return socket.address_ip(&connection.remote)
 }
 
 // http.respond_compressed with the worker's encoder at Config.compress_level:
@@ -1750,7 +1751,7 @@ pub fn worker_index(response: *http.Response) usize {
 // Where the kernel cannot balance SO_REUSEPORT listeners (macOS, Windows),
 // the workers share one listener through start instead.
 // arena must hold storage_size(config, workers.len).
-pub fn serve<T>(arena: *mem.Arena, workers: []Worker, address: net.Ipv4Address, config: Config,
+pub fn serve<T>(arena: *mem.Arena, workers: []Worker, address: socket.Ipv4Address, config: Config,
   handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) !io.IoErr {
   if handler == nil { fail .InvalidInput }
   try serve_raw(arena, workers, address, config, bound_dispatch<T>, bind(arena, handler, state))
@@ -1758,13 +1759,13 @@ pub fn serve<T>(arena: *mem.Arena, workers: []Worker, address: net.Ipv4Address, 
 
 // serve with a route table. A router that recorded a bad route fails with
 // its failure before anything listens.
-pub fn serve_router<T>(arena: *mem.Arena, workers: []Worker, address: net.Ipv4Address, config: Config,
+pub fn serve_router<T>(arena: *mem.Arena, workers: []Worker, address: socket.Ipv4Address, config: Config,
   table: *http.Router<T>) !io.IoErr {
   if table.failed { fail table.failure }
   try serve(arena, workers, address, config, route_dispatch<T>, table)
 }
 
-fn serve_raw(arena: *mem.Arena, workers: []Worker, address: net.Ipv4Address, config: Config, handler: http.Handler,
+fn serve_raw(arena: *mem.Arena, workers: []Worker, address: socket.Ipv4Address, config: Config, handler: http.Handler,
   context: rawptr) !io.IoErr {
   signals := try signal.watch(signal.Set{ interrupt: true, terminate: true })
   defer signal.close(&signals)
@@ -1782,12 +1783,12 @@ fn serve_raw(arena: *mem.Arena, workers: []Worker, address: net.Ipv4Address, con
 
 // start_shared, or one shared listener through start where the system
 // cannot balance SO_REUSEPORT listeners.
-fn serve_start(arena: *mem.Arena, workers: []Worker, address: net.Ipv4Address, listener: *net.Listener, config: Config,
+fn serve_start(arena: *mem.Arena, workers: []Worker, address: socket.Ipv4Address, listener: *net.Listener, config: Config,
   handler: http.Handler, context: rawptr) !io.IoErr {
   start_shared_raw(arena, workers, address, 1024, config, handler, context) catch err {
     case err {
       .Unsupported => {
-        listener.* = try net.tcp_listen_ipv4(&address, 1024)
+        listener.* = try net.listen_tcp_ipv4(&address, 1024)
         try start_raw(arena, workers, listener, config, handler, context)
         return
       }

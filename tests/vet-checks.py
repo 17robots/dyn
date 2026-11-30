@@ -63,16 +63,16 @@ fn main() {
     found = sorted(int(line.split(':')[1]) for line in operands.stderr.splitlines() if 'cast is implicit here' in line)
     assert found == [2, 5, 8], operands.stderr
     # A cast through a per-target alias is reported only when no target
-    # needs it: c.char is u8 on AArch64 Linux, net.Descriptor is isize on
+    # needs it: c.char is u8 on AArch64 Linux, socket.Descriptor is isize on
     # Windows, c.long is i32 or i64 and widens to i64 everywhere.
     (root/'main.dyn').write_text('''use c "heap/c"
-use net "std/net"
+use "std/net/socket"
 fn narrow(value: i8) i8 { return value }
 fn descriptor(value: i32) i32 { return value }
 fn wide(value: i64) i64 { return value }
 fn main() {
   ch: c.char = 5
-  d: net.Descriptor = 3
+  d: socket.Descriptor = 3
   n: c.long = 4
   _ = narrow(#cast(i8, ch))
   _ = descriptor(#cast(i32, d))

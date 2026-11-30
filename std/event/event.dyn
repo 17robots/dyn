@@ -1,16 +1,16 @@
 #target(pointer_bits: 64)
 use mem "heap/mem"
 use io "heap/io"
-use net "std/net"
 use clock "std/time"
+use "std/net/socket"
 
 // The readiness bits are net's poll bits: one set for poll and every queue
 // backend. add and modify take Readable and Writable; wait may also report
 // Error and Hangup.
-pub const Readable: u32 = #cast(u32, net.PollReadable)
-pub const Writable: u32 = #cast(u32, net.PollWritable)
-pub const Error: u32 = #cast(u32, net.PollError)
-pub const Hangup: u32 = #cast(u32, net.PollHangup)
+pub const Readable: u32 = #cast(u32, socket.PollReadable)
+pub const Writable: u32 = #cast(u32, socket.PollWritable)
+pub const Error: u32 = #cast(u32, socket.PollError)
+pub const Hangup: u32 = #cast(u32, socket.PollHangup)
 const Interest: u32 = Readable | Writable
 const Reported: u32 = Readable | Writable | Error | Hangup
 pub struct Event { descriptor: isize, token: u64, events: u32 }
@@ -124,7 +124,7 @@ fn control(queue: *Queue, index: usize, entry: Entry) !io.IoErr {
 // a full queue with Capacity.
 pub fn add(queue: *Queue, descriptor: isize, events: u32, token: u64) !io.IoErr {
   try usable(queue)
-  if descriptor < 0 || #cast(net.Descriptor, descriptor) != descriptor || events == 0 || (events & ~Interest) != 0 { fail .InvalidInput }
+  if descriptor < 0 || #cast(socket.Descriptor, descriptor) != descriptor || events == 0 || (events & ~Interest) != 0 { fail .InvalidInput }
   if find(queue, descriptor) != queue.entries.len { fail .AlreadyExists }
   if queue.free_count == 0 { fail .Capacity }
   index := #cast(usize, queue.free[queue.free_count - 1])
@@ -162,7 +162,7 @@ pub fn remove(queue: *Queue, descriptor: isize) !io.IoErr {
 // interrupted wait continues with the time left; at the end of it the result
 // is empty.
 pub fn wait(arena: *mem.Arena, queue: *Queue, timeout: i64) []Event!io.IoErr {
-  timeout_milliseconds := net.poll_milliseconds(timeout)
+  timeout_milliseconds := socket.poll_milliseconds(timeout)
   empty: []Event
   try usable(queue)
   deadline := clock.Deadline{}
@@ -202,14 +202,14 @@ pub fn close(queue: *Queue) {
 pub struct Waker { descriptor: isize, active: bool }
 
 pub fn waker_open() Waker!io.IoErr {
-  descriptor := try net.socket(net.AddressFamilyIpv4, net.SocketDatagram, 0)
-  errdefer net.close(descriptor)
-  local := net.ipv4(127, 0, 0, 1, 0)
-  try net.bind_ipv4(descriptor, &local)
-  address := net.Address{}
-  try net.local_address(descriptor, &address)
-  try net.connect(descriptor, address.bytes[..address.length])
-  try net.nonblocking(descriptor, true)
+  descriptor := try socket.open(socket.AddressFamilyIpv4, socket.SocketDatagram, 0)
+  errdefer socket.close(descriptor)
+  local := socket.ipv4(127, 0, 0, 1, 0)
+  try socket.bind_ipv4(descriptor, &local)
+  address := socket.Address{}
+  try socket.local_address(descriptor, &address)
+  try socket.connect(descriptor, address.bytes[..address.length])
+  try socket.nonblocking(descriptor, true)
   return Waker{ descriptor: descriptor, active: true }
 }
 
@@ -217,7 +217,7 @@ pub fn waker_open() Waker!io.IoErr {
 pub fn wake(waker: *const Waker) {
   if !waker.active { return }
   signal: [1]u8 = [1]
-  _ = net.try_send(waker.descriptor, signal[..], 0) catch { return }
+  _ = socket.try_send(waker.descriptor, signal[..], 0) catch { return }
 }
 
 // Discards pending wakes. Call on the owner's thread before reading posts.
@@ -225,13 +225,13 @@ pub fn waker_drain(waker: *const Waker) {
   if !waker.active { return }
   storage: [64]u8
   for i in 0..1024 {
-    received := net.try_receive(waker.descriptor, storage[..], 0) catch { return }
+    received := socket.try_receive(waker.descriptor, storage[..], 0) catch { return }
     if received.count == 0 { return }
   }
 }
 
 pub fn waker_close(waker: *Waker) {
   if !waker.active { return }
-  net.close(waker.descriptor)
+  socket.close(waker.descriptor)
   waker.* = Waker{}
 }

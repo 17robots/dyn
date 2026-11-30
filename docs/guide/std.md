@@ -185,7 +185,8 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `heap/image/pnm` | Plain/binary PPM and PGM decoding and binary encoding |
 | `heap/encoding/protobuf`, `msgpack`, `cbor` | Borrowed streaming tokens and arena-owned wire encoders |
 | `std/event` | Portable level-triggered readiness queues: epoll, kqueue and WSAPoll |
-| `std/net` | IPv4, IPv6 and Unix streams, IPv4 UDP multicast and polling; readiness queues are `std/event` |
+| `std/net` | Stream `Listener` and `Connection` values over TCP (IPv4, IPv6) and Unix sockets |
+| `std/net/socket` | Socket descriptors, addresses, options, UDP, IPv4 multicast and polling; readiness queues are `std/event` |
 | `std/net/dns` | DNS queries into caller storage |
 | `std/net/http`, `http/evented`, `http/session` | HTTP/1 client, protocol core, typed router, cookies, static assets, pages, multipart, SSE and rate limits; the event-loop server (epoll/kqueue) with thread-pool jobs, streams, WebSockets, HTTP/2 and HTTP/3; and cookie sessions with a per-worker cache. See [web apps](web-apps.md) |
 | `std/net/websocket` | RFC 6455 handshake and frame codec |
@@ -260,13 +261,13 @@ with host libm are not a global accuracy proof. Direct calls to trusted SDK math
 
 ### Multicast and local streams
 
-`net.tcp_listen_ipv6` and `tcp_connect_ipv6` use the same owned `Listener`
-and `Connection` handles as IPv4. `unix_listen` and `unix_connect` accept
-`net.unix(path)`; empty, oversized and embedded-NUL paths are invalid. The
+`net.listen_tcp_ipv6` and `connect_tcp_ipv6` use the same owned `Listener`
+and `Connection` handles as IPv4. `listen_unix` and `connect_unix` accept
+`socket.unix(path)`; empty, oversized and embedded-NUL paths are invalid. The
 caller removes the filesystem socket path after closing its listener. Windows
 requires OS support for AF_UNIX.
 
-For IPv4 UDP multicast, call `multicast_join_ipv4` with network-order group
+For IPv4 UDP multicast, call `socket.multicast_join_ipv4` with network-order group
 and interface octets; an all-zero interface selects the system default.
 `multicast_interface_ipv4` selects the outgoing interface, `multicast_ttl_ipv4`
 sets its TTL, and `multicast_leave_ipv4` drops membership. The loop option
