@@ -1753,6 +1753,10 @@ needs an operating system.
 - `fn markup(destination: *Writer, value: Trusted)`
 - `fn text(destination: *Writer, value: []const u8)`: Escaped text.
 - `fn print(destination: *Writer, template: []const u8, values: ...any)`: Writes template with each {} replaced by the next value: Trusted template as it is, and anything else as fmt writes it, escaped: text ...
+- `const TemplatePieces: usize = 32`: The most pieces a Template holds: a piece is the text before a {}, or before the second brace of {{ or }}.
+- `struct Template { text: []const u8, pieces: [TemplatePieces]Piece, count: usize }`: A template read once by template(), for render(): its text, cut at each {} and at each doubled brace.
+- `fn template(text: []const u8) Template`: Reads template as print does.
+- `fn render(destination: *Writer, template: *const Template, values: ...any)`: Writes template as print would write its text with these values.
 - `fn number(destination: *Writer, value: u64)`
 - `fn signed(destination: *Writer, value: i64)`
 - `fn output(source: *const Writer) Trusted`: The page so far, as markup for another Writer or for a response body.

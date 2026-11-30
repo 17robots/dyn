@@ -248,6 +248,39 @@ fn greet(response: *http.Response, storage: []u8, name: []const u8) !io.IoErr {
 }
 ```
 
+`html.print` reads its template on every call. A template written many
+times, such as a table row, can be read once: `html.template(text)` cuts it
+at each `{}` into an `html.Template` (at most `html.TemplatePieces` pieces;
+more panics, since templates are program text), and `html.render(&out,
+&rows, values...)` writes it with the same rules as `print`. Nothing is cached
+behind the program's back: the program keeps the `Template` where it keeps
+its other state, such as a global set in `main` or its `App` struct, and the
+template text must outlive it.
+
+```dyn
+use "heap/html"
+use "heap/io"
+
+struct Task { id: i64, title: []const u8 }
+
+rows: html.Template
+
+fn list(out: *html.Writer, tasks: []const Task) {
+  for task in tasks {
+    html.render(out, &rows, task.id, task.title)
+  }
+}
+
+fn main() {
+  rows = html.template("<li data-id=\"{}\">{}</li>")
+  storage: [256]u8
+  out := html.writer(storage[..])
+  tasks: [2]Task = [Task{ id: 1, title: "Milk & eggs" }, Task{ id: 2, title: "<script>" }]
+  list(&out, tasks[..])
+  io.println("{}", html.output(&out).bytes)
+}
+```
+
 `http.page_writer` renders into the send buffer when it is free, so the page
 goes out without a copy, and `http.page` sends it as HTML, not cached, with
 `Content-Security-Policy: default-src 'self'` and `nosniff`. A page too large
