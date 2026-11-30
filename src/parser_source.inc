@@ -307,6 +307,13 @@ static bool src_is_fail_stmt(Parser *p) {
     return false;
   return true;
 }
+/* An expression builtin from src/builtins.inc. */
+static bool src_expression_builtin(Parser *p) {
+  if (p->length <= p->token.start || p->text[p->token.start] != '#') return false;
+  for (size_t i = 0; i < sizeof(dyn_builtins) / sizeof(*dyn_builtins); ++i)
+    if (dyn_builtins[i].kind == DYN_BUILTIN_EXPRESSION && is(p, dyn_builtins[i].name)) return true;
+  return false;
+}
 static bool src_expression_start(Parser *p) {
   if (is(p, "return") || is(p, "break") || is(p, "continue") ||
       is(p, "const") || is(p, "if") || is(p, "case") || is(p, "for") ||
@@ -314,12 +321,9 @@ static bool src_expression_start(Parser *p) {
       src_is_fail_stmt(p)) return false;
   return is(p, "try") || p->token.kind == NAME || p->token.kind == NUMBER || p->token.kind == STRING ||
       p->token.kind == CHARACTER || is(p, "(") || is(p, "[") || is(p, ".") ||
-      is(p, "-") || is(p, "&") || is(p, "!") || is(p, "~") ||
-      is(p, "#cast") || is(p, "#bitcast") || is(p, "#wrapping") || is(p, "#sizeof") ||
-      is(p, "#alignof") || is(p, "#offsetof") || is(p, "#typeof") || is(p, "#max") || is(p, "#min") ||
-      is(p, "#len") || is(p, "#init") || is(p, "#take") || is(p, "#instance") || is(p, "#slice") || is(p, "#offset") || is(p, "#load") || is(p, "#syscall") || is(p, "#asm") ||
-      is(p, "#sqrt") || is(p, "#floor") || is(p, "#ceil") || is(p, "#trunc") || is(p, "#round") || is(p, "#fma") ||
-      is(p, "#volatile_load") || is(p, "#volatile_store");
+      is(p, "-") || is(p, "&") || is(p, "!") || is(p, "~") || src_expression_builtin(p) ||
+      /* Removed builtins still start an expression, so the parser names their replacement. */
+      is(p, "#len") || is(p, "#instance") || is(p, "#offset") || is(p, "#syscall");
 }
 static uint32_t src_assert(Parser *p);
 static uint32_t src_panic(Parser *p) {

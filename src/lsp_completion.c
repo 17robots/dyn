@@ -639,17 +639,17 @@ void lsp_completion(long id, LspDocument *documents, size_t count,
                             "struct", "enum", "use",      "defer", "errdefer",
                             "catch"};
     const char *snippets[] = {
-        "fn ${1:name}(${2}) {\\n\\t$0\\n}",
-        "fn main() {\\n\\t$0\\n}",
-        "if ${1:condition} {\\n\\t$0\\n}",
-        "for ${1:item} in ${2:items} {\\n\\t$0\\n}",
-        "case ${1:value} {\\n\\t${2:_ => { $0 }}\\n}",
-        "struct ${1:Name} {\\n\\t${2:field}: ${3:type},\\n}",
-        "enum ${1:Name} {\\n\\t${2:Value},\\n}",
+        "fn ${1:name}(${2}) {\\n  $0\\n}",
+        "fn main() {\\n  $0\\n}",
+        "if ${1:condition} {\\n  $0\\n}",
+        "for ${1:item} in ${2:items} {\\n  $0\\n}",
+        "case ${1:value} {\\n  ${2:_ => { $0 }}\\n}",
+        "struct ${1:Name} {\\n  ${2:field}: ${3:type},\\n}",
+        "enum ${1:Name} {\\n  ${2:Value},\\n}",
         "use \\\"${1:std/package}\\\"$0",
-        "defer {\\n\\t$0\\n}",
-        "errdefer {\\n\\t$0\\n}",
-        "catch ${1:err} {\\n\\t$0\\n}"};
+        "defer {\\n  $0\\n}",
+        "errdefer {\\n  $0\\n}",
+        "catch ${1:err} {\\n  $0\\n}"};
     for (size_t i = 0; i < sizeof(labels) / sizeof(labels[0]); ++i)
       if (!lsp_completion_has_label(body, at, labels[i], strlen(labels[i])))
         at += (size_t)lsp_bounded_printf(
