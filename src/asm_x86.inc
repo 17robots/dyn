@@ -418,6 +418,9 @@ static bool x86_match(const AsmEntry *e, AsmInstruction *in, const AsmHoleInfo *
       if (!x86_gpr_ok(op, width, infos, count, uses, access, -1)) return false;
       break;
     case 'A': case 'C': case 'D': {
+      /* add/test/... rax, imm are shorter encodings of the r/m forms, not
+         a need for rax: a {} takes the r/m form. */
+      if (e->format == X_AI && op->kind == ASM_OPERAND_HOLE) return false;
       int16_t fixed = p == 'A' ? 0 : p == 'C' ? 1 : 2;
       unsigned w = p == 'A' ? width : p == 'C' ? 8 : 16;
       if (!x86_gpr_ok(op, w, infos, count, uses, access, fixed)) return false;

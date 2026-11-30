@@ -321,7 +321,7 @@ static bool t32_match(const AsmEntry *e, AsmInstruction *in, const AsmHoleInfo *
         bool addw = e->format == T_ALU3 || e->format == T_ADDSP || e->format == T_ADDW;
         if (e->format == T_ADDW && value >= 4096) return false;
         if (t32_modified(value) < 0 && !(addw && value < 4096) && !(e->format == T_MOVS && value < 256) &&
-            !(e->format == T_CMP && value < 256) && !(e->format == T_DPI && e->extra == 2 && value < 65536))
+            !(e->format == T_CMP && value < 256) && !(e->format == T_DPI && e->extra == 2 && in->count == 2 && value < 65536))
           return false;
       }
       break;

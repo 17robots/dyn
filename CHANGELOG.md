@@ -80,6 +80,16 @@ transparent huge pages set to `always`.
   `multiply_add` no longer adds in memory on Windows, and curve25519's field
   products use the same `mul` blocks as the other x86-64 targets instead of
   the four-product portable path.
+- Thumb `orr rd, rn, #imm` takes only immediates Thumb-2 can encode. The
+  16-bit `movw` allowance for `mov rd, #imm` applied to `orr` as well,
+  which shares its operation number, so `orr` with 0x1234 (an `#asm`
+  constant or a .S literal) was encoded as another instruction; such a
+  constant now goes into a register, and a .S literal is an error.
+- x86-64 `#asm` never puts a `{}` in the short `op rax, imm32` encodings
+  (`add`, `sub`, `and`, `or`, `xor`, `cmp`, `test` and the rest): those are
+  shorter forms of the r/m ones, not a need for rax. `add {}, 1000` moved
+  its operand into rax, and with the same variable in another `{}` of the
+  block the two `{}` were different registers.
 
 ## 0.1.0-preview.53
 
