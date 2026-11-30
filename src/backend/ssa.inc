@@ -996,6 +996,20 @@ static void asm_operands(BackendContext *ctx, const DynIrProgram *ir, const DynI
     }
   }
 }
+/* Two #asm operands that name the same place (a variable, a global, or the
+   same field or dereference of one) share one register, as a variable
+   listed twice does. */
+static bool asm_same_place(const DynIrProgram *ir, const DynIrExpr *x, const DynIrExpr *y, unsigned depth) {
+  if (depth > 8 || x->kind != y->kind || x->integer != y->integer) return false;
+  if (x->kind == DYN_EXPR_NAME || x->kind == DYN_EXPR_GLOBAL) return true;
+  bool through = x->kind == DYN_EXPR_FIELD || (x->kind == DYN_EXPR_UNARY && x->op == DYN_OP_DEREF && y->op == DYN_OP_DEREF);
+  if (!through || x->left >= ir->expression_count || y->left >= ir->expression_count) return false;
+  return asm_same_place(ir, &ir->expressions[x->left], &ir->expressions[y->left], depth + 1);
+}
+static bool asm_same_operand(const DynIrProgram *ir, const DynIrExpr *e, uint32_t i, uint32_t j) {
+  return asm_same_place(ir, &ir->expressions[ir->items[e->item_start + i].expression],
+                        &ir->expressions[ir->items[e->item_start + j].expression], 0);
+}
 /* Registers an #asm operand may take, in order: caller-saved and allocatable. */
 static size_t asm_pool(const BackendContext *ctx, uint8_t *pool) {
   static const uint8_t x86[] = {X_RAX, X_RCX, X_RDX, X_RSI, X_RDI, X_R8, X_R9};
@@ -1069,15 +1083,13 @@ static int32_t ssa_asm(Ssa *s, const DynIrExpr *e, unsigned depth) {
   for (uint32_t i = 0; i < e->item_count; ++i) {
     read_value[i] = -1;
     if (block.holes[i].as != ASM_OPERAND_REG || !(block.holes[i].access & ASM_ACCESS_READ)) continue;
-    /* A variable an earlier operand only writes is read after that write:
-       its old value is not an input. */
-    const DynIrExpr *x = &ir->expressions[ir->items[e->item_start + i].expression];
+    /* A variable an earlier instruction only writes is read after that
+       write: its old value is not an input. One instruction reads its
+       operands before it writes them (`adds {}, {}, {}` with x, x, y). */
     bool overwritten = false;
-    for (uint32_t j = 0; j < i && !overwritten; ++j) {
-      const DynIrExpr *y = &ir->expressions[ir->items[e->item_start + j].expression];
-      overwritten = x->kind == DYN_EXPR_NAME && y->kind == DYN_EXPR_NAME && x->integer == y->integer &&
-                    block.holes[j].access == ASM_ACCESS_WRITE;
-    }
+    for (uint32_t j = 0; j < i && !overwritten; ++j)
+      overwritten = block.holes[j].access == ASM_ACCESS_WRITE && asm_write_precedes(&block, j, i) &&
+                    asm_same_operand(ir, e, i, j);
     if (overwritten) continue;
     read_value[i] = info->infos[i].kind == ASM_HOLE_CONSTANT
         ? ssa_const(s, (uint64_t)info->values[i].imm, SC_INT)
@@ -1103,13 +1115,10 @@ static int32_t ssa_asm(Ssa *s, const DynIrExpr *e, unsigned depth) {
     if (pass == 0 && !(block.holes[i].access & ASM_ACCESS_READ)) continue;
     if (block.holes[i].fixed >= 0) { reg[i] = block.holes[i].fixed; continue; }
     /* The same variable listed twice shares one register. */
-    const DynIrExpr *x = &ir->expressions[ir->items[e->item_start + i].expression];
-    for (uint32_t j = 0; j < e->item_count && reg[i] < 0; ++j) {
-      const DynIrExpr *y = &ir->expressions[ir->items[e->item_start + j].expression];
-      if (reg[j] >= 0 && block.holes[j].fixed < 0 && x->kind == DYN_EXPR_NAME && y->kind == DYN_EXPR_NAME &&
-          x->integer == y->integer)
+    for (uint32_t j = 0; j < e->item_count && reg[i] < 0; ++j)
+      if (reg[j] >= 0 && block.holes[j].fixed < 0 && info->infos[i].kind == ASM_HOLE_VALUE &&
+          info->infos[j].kind == ASM_HOLE_VALUE && asm_same_operand(ir, e, i, j))
         reg[i] = reg[j];
-    }
     while (reg[i] < 0 && next < pool_count) {
       if (!(taken >> pool[next] & 1)) {
         reg[i] = pool[next];

@@ -637,8 +637,8 @@ built on them, such as `core/embedded/mmio`'s, at every call, a loop condition i
 `#asm("text", operands...)` runs instructions of the build target in place;
 `#asm({ "line" "line" }, operands...)` writes a block one line per string.
 Each `{}` takes the next operand, as in print templates; the number of `{}`
-must equal the number of operands, and a variable used twice is listed
-twice (it gets the same register both times). x86_64 uses Intel syntax.
+must equal the number of operands, and a variable or field used twice is
+listed twice (it gets the same register both times). x86_64 uses Intel syntax.
 
 ```dyn
 value: u64 = 0

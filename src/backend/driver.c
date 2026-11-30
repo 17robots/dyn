@@ -3122,13 +3122,10 @@ static bool tree_asm(BackendContext *ctx, const DynIrProgram *ir, const DynIrFun
       if (abstract[i] < 0) { asm_block_free(&block); return false; }
       continue;
     }
-    const DynIrExpr *x = &ir->expressions[ir->items[e->item_start + i].expression];
-    for (uint32_t j = 0; j < i && abstract[i] < 0; ++j) {
-      const DynIrExpr *y = &ir->expressions[ir->items[e->item_start + j].expression];
-      if (abstract[j] >= 0 && block.holes[j].fixed < 0 && x->kind == DYN_EXPR_NAME && y->kind == DYN_EXPR_NAME &&
-          x->integer == y->integer)
+    for (uint32_t j = 0; j < i && abstract[i] < 0; ++j)
+      if (abstract[j] >= 0 && block.holes[j].fixed < 0 && infos[i].kind == ASM_HOLE_VALUE &&
+          infos[j].kind == ASM_HOLE_VALUE && asm_same_operand(ir, e, i, j))
         abstract[i] = abstract[j];
-    }
     for (unsigned k = 0; k < pool_count && abstract[i] < 0; ++k) {
       unsigned r = ctx->t32 ? t32_pool[k] : k;
       int hw = tree_register(ctx, r);
@@ -3146,17 +3143,20 @@ static bool tree_asm(BackendContext *ctx, const DynIrProgram *ir, const DynIrFun
   /* Inputs: evaluate and push in order, pop in reverse; register-wide
      locals load last, straight into their registers. */
   uint32_t pushed[32], push_count = 0, loads[32], load_offsets[32], load_count = 0;
+  bool input[32] = {0};
   for (uint32_t i = 0; i < e->item_count; ++i) {
     if (abstract[i] < 0 || !(block.holes[i].access & ASM_ACCESS_READ) || infos[i].kind == ASM_HOLE_CONSTANT) continue;
     const DynIrExpr *x = &ir->expressions[ir->items[e->item_start + i].expression];
+    /* A read an earlier instruction's write of the same place reaches
+       needs no input; one instruction reads before it writes. */
     bool overwritten = false, repeated = false;
     for (uint32_t j = 0; j < i; ++j) {
-      const DynIrExpr *y = &ir->expressions[ir->items[e->item_start + j].expression];
-      bool same = x->kind == DYN_EXPR_NAME && y->kind == DYN_EXPR_NAME && x->integer == y->integer;
-      if (same && block.holes[j].access == ASM_ACCESS_WRITE) overwritten = true;
-      if (same && abstract[j] == abstract[i] && (block.holes[j].access & ASM_ACCESS_READ)) repeated = true;
+      bool same = abstract[j] == abstract[i] && asm_same_operand(ir, e, i, j);
+      if (same && block.holes[j].access == ASM_ACCESS_WRITE && asm_write_precedes(&block, j, i)) overwritten = true;
+      if (same && input[j]) repeated = true;
     }
     if (overwritten || repeated) continue;
+    input[i] = true;
     /* A register-wide local loads straight into its register below. */
     uint32_t offset = 0;
     if (x->kind == DYN_EXPR_NAME && x->integer >= f->local_start && x->integer - f->local_start < f->local_count &&

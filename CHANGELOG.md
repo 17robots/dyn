@@ -44,6 +44,15 @@ transparent huge pages set to `always`.
   on every backend. Past 512 bytes (17 members) they were built on the
   stack of the function that evaluated `#typeof`, so a `TypeInfo` returned
   from that function read a dead frame in debug and Wasm builds.
+- `#asm` that reads and writes the same place in one instruction, such as
+  `adds {}, {}, {}` with `x, x, b`, reads the old value again. A read after
+  a write-only `{}` of the same variable counted as reading that write even
+  inside the one instruction, so the old value was never moved in: a
+  release AArch64 build added `b` to whatever the register held. Only a
+  write in an earlier instruction, with no label between, makes the old
+  value dead. A field or dereference listed twice now shares one register
+  as a variable does, so an update split over two instructions
+  accumulates instead of keeping only the last.
 
 ## 0.1.0-preview.53
 

@@ -98,6 +98,7 @@ typedef struct {
   uint8_t width;        /* register width the instruction uses */
   int16_t fixed;        /* the register the instruction requires, -1 any */
   uint8_t cls;
+  uint32_t instruction; /* index in AsmBlock.instructions of the one it is in */
 } AsmHoleUse;
 
 typedef struct {
@@ -152,6 +153,11 @@ bool asm_parse(AsmArch arch, const char *const *lines, const size_t *lengths, si
    inside the block. Appends to out. */
 bool asm_encode(const AsmBlock *block, const AsmHoleValue *values, AsmOutput *out, char *error, size_t capacity);
 void asm_block_free(AsmBlock *block);
+/* Whether every path to the read of hole `read` passes the write of hole
+   `write` first: `write` is in an earlier instruction and no label lies
+   between them. A read in the same instruction as the write sees the old
+   value (`add {}, {}, {}` with x, x, y reads x before writing it). */
+bool asm_write_precedes(const AsmBlock *block, size_t write, size_t read);
 void asm_output_free(AsmOutput *out);
 /* A register's name for the given width (x86: rax/eax/ax/al), or NULL. */
 const char *asm_register_name(AsmArch arch, int reg, unsigned width);

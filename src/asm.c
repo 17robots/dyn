@@ -356,6 +356,7 @@ static bool parse_piece(AsmBlock *b, const ArchOps *o, const char *piece, size_t
     break;
   }
   if (!n) return true;
+  int first_hole = *next_hole;
   size_t m = 0;
   while (m < n && !isspace((unsigned char)piece[m])) ++m;
   char mnemonic[32];
@@ -477,6 +478,15 @@ static bool parse_piece(AsmBlock *b, const ArchOps *o, const char *piece, size_t
   if (in.entry->flow == ASM_FLOW_CALL) b->has_call = true;
   if (in.entry->sets_sp) b->writes_sp = true;
   if (!add_instruction(b, &in)) return fail(b, line, "out of memory");
+  for (int h = first_hole; h < *next_hole; ++h) b->holes[h].instruction = (uint32_t)(b->count - 1);
+  return true;
+}
+bool asm_write_precedes(const AsmBlock *b, size_t write, size_t read) {
+  if (write >= b->hole_count || read >= b->hole_count) return false;
+  uint32_t from = b->holes[write].instruction, to = b->holes[read].instruction;
+  if (from >= to || to >= b->count) return false;
+  for (uint32_t i = from + 1; i < to; ++i)
+    if (!b->instructions[i].entry && b->instructions[i].operands[0].kind == ASM_OPERAND_LABEL) return false;
   return true;
 }
 /* Strips // comments and the architecture's comment character outside
