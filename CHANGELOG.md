@@ -110,6 +110,10 @@ aarch64 and riscv64 in debug and release (see the constant-time guide).
   release program ends with `STATUS_STACK_OVERFLOW`. Before, the process
   ended silently. The debug fault handler now also takes stack overflows
   on threads.
+- `#target(os: ...)`: `macos`, `ios` (devices and the simulator),
+  `android`, `linux`, and the kernel name elsewhere. iOS code can now be
+  told apart from macOS code; files for `kernel: darwin` still serve both.
+  `dyn vet` checks iOS separately from macOS.
 
 ## 0.1.0-preview.52
 

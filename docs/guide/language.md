@@ -695,7 +695,9 @@ arguments go into their argument registers, and only the registers the
 block writes are clobbered. Debug stack traces skip these frames.
 
 `#target(key: value)` at the top of a file keeps that file only for matching targets. The keys
-are `arch`, `kernel` (`linux`, `darwin`, `windows`, `wasi`, `none`, `browser`), `family` (`unix`
+are `arch`, `kernel` (`linux`, `darwin`, `windows`, `wasi`, `none`, `browser`), `os` (the kernel
+name, except that Darwin is `macos` or `ios`, for iOS devices and the simulator, and Linux with
+bionic is `android`; code macOS and iOS share stays `kernel: darwin`), `family` (`unix`
 on Linux and macOS, so one file can hold POSIX code both share; the kernel name everywhere else),
 `abi`, `libc`, `endian`, `pointer_bits`, `float` (`hard`; `soft` on the soft-float targets; `none` in
 a `--no-float` build, for code that must not touch FP or SIMD registers), `privilege` (`user` on

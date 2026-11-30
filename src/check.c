@@ -73,7 +73,7 @@ static void vet_confirm(const DynContext *base, const DynTarget *target, const c
 /* Targets that #target cannot tell apart (a board layout such as the
    NUCLEO-H753ZI) check identically, so one of them is enough. */
 static bool vet_same_target(const DynTarget *a, const DynTarget *b) {
-  static const char *const keys[] = {"arch", "kernel", "abi", "libc", "endian", "pointer_bits"};
+  static const char *const keys[] = {"arch", "kernel", "os", "abi", "libc", "endian", "pointer_bits"};
   for (size_t i = 0; i < sizeof(keys) / sizeof(*keys); ++i)
     if (strcmp(dyn_target_property(a, keys[i]), dyn_target_property(b, keys[i]))) return false;
   return true;

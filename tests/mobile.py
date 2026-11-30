@@ -21,7 +21,9 @@ iOS (aarch64-ios, aarch64-ios-simulator):
 5. Executables are arm64 MH_EXECUTE with MH_PIE, LC_BUILD_VERSION platform
    iOS (2) or the simulator (7) with minos 13.0, dyld, libSystem, LC_MAIN
    and an ad-hoc code signature; dylibs are MH_DYLIB named @rpath/FILE.
-   aarch64-macos output still says macOS."""
+   aarch64-macos output still says macOS.
+6. #target(os: ...) tells iOS (device and simulator) from macOS and Android
+   from Linux; files for kernel: darwin serve both macOS and iOS."""
 import os
 from pathlib import Path
 import shutil
@@ -187,8 +189,29 @@ with tempfile.TemporaryDirectory(prefix='dyn-mobile-') as directory:
                    f'@rpath/{library.name}', f'{label}: MH_DYLIB @rpath/{library.name}')
             expect(struct.unpack_from('<I', command(lib, 0x32)[0], 8)[0] == platform, f'{label}: dylib platform')
 
+    # #target(os: ...): one file per operating system, one for all of Darwin.
+    oses = work / 'oses'
+    oses.mkdir()
+    (oses / 'main.dyn').write_text('use io "heap/io"\n\nfn main() {\n  io.println("{} {}", OsName, Family)\n}\n')
+    for name in ('ios', 'macos', 'android', 'linux'):
+        (oses / f'{name}.dyn').write_text(f'#target(os: {name})\nconst OsName: []const u8 = "dyn-os-{name}"\n')
+    (oses / 'darwin.dyn').write_text('#target(kernel: darwin)\nconst Family: []const u8 = "dyn-darwin"\n')
+    (oses / 'other.dyn').write_text('#target(kernel: linux)\nconst Family: []const u8 = "dyn-linux"\n')
+    for target, name, family in (('aarch64-ios', 'ios', 'darwin'), ('aarch64-ios-simulator', 'ios', 'darwin'),
+                                 ('aarch64-macos', 'macos', 'darwin'), ('x86_64-macos', 'macos', 'darwin'),
+                                 ('x86_64-android', 'android', 'linux'), ('aarch64-android', 'android', 'linux'),
+                                 ('x86_64-linux', 'linux', 'linux')):
+        exe = work / f'os-{target}'
+        run(DYN, 'build', oses, '--target', target, '--output', exe)
+        data = exe.read_bytes()
+        found = [n for n in ('ios', 'macos', 'android', 'linux') if f'dyn-os-{n}'.encode() in data]
+        expect(found == [name] and f'dyn-{family}'.encode() in data, f'{target}: #target(os) chose {found}')
+        if target in ('x86_64-android', 'x86_64-linux'):
+            out = run(exe).stdout
+            expect(out == f'dyn-os-{name} dyn-{family}\n', f'{target}: os run {out!r}')
+
 if failures:
     sys.exit(1)
 print('PASS mobile: Android executables and JNI libraries (x86_64 run here' +
       (', aarch64 under qemu-aarch64' if QEMU else '') + (', a real JVM' if JAVA and JAVAC else '') +
-      '), iOS and simulator Mach-O load commands, structure only (no NDK, device or Apple SDK)')
+      '), iOS and simulator Mach-O load commands, structure only (no NDK, device or Apple SDK), #target(os)')

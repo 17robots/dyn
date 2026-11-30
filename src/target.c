@@ -99,6 +99,16 @@ const char *dyn_target_property(const DynTarget *target, const char *key) {
     return strcmp(target->kernel, "none") ? "user"
            : target->supervisor || !strcmp(target->arch, "x86_64") || !strcmp(target->arch, "aarch64") ? "supervisor"
                                                                                                          : "machine";
+  /* The operating system: the kernel's name, except that Darwin is macos or
+     ios (devices and the simulator) and Linux with bionic is android. Code
+     shared by macOS and iOS stays kernel: darwin. */
+  if (!strcmp(key, "os")) {
+    if (!strcmp(target->kernel, "darwin"))
+      return strstr(target->name, "-ios") ? "ios" : "macos";
+    if (!strcmp(target->kernel, "linux") && !strcmp(target->libc, "bionic"))
+      return "android";
+    return target->kernel;
+  }
   /* Standard input, output and error: every target but the browser. */
   if (!strcmp(key, "streams"))
     return strcmp(target->kernel, "browser") ? "yes" : "no";

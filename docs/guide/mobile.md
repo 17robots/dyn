@@ -85,9 +85,11 @@ dyn build core --target aarch64-ios --shared --output libcore.dylib
 A device runs only code signed with a real identity: sign the dylib (or
 the app that embeds it) with `codesign` or Xcode. An app's UI is UIKit or
 SwiftUI in Swift or Objective-C, which calls the dylib's `export fn`s
-through a C header; Dyn has no Objective-C runtime binding. iOS code
-cannot tell itself apart from macOS code with `#target`: both are
-`kernel: darwin`, `libc: system`.
+through a C header; Dyn has no Objective-C runtime binding. Both are
+`kernel: darwin`, `libc: system`, so the standard library's Darwin files
+serve iOS as they serve macOS; `#target(os: ios)` selects a file for iOS
+only (devices and the simulator) and `#target(os: macos)` one for macOS
+only. On Android, `#target(os: android)` is the same as `libc: bionic`.
 
 ## Evidence
 
