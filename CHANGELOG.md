@@ -27,6 +27,13 @@ seccomp filter forbids `openat2`).
 
 ### Performance
 
+- A `case` on a call that returns an integer, bool or enum without
+  payloads, as `case kind(value)` with `kind` testing for nil first,
+  expands the call when its arms bind nothing, and the jump table on the
+  result threads past the phi: the nil path goes straight to `.Missing`,
+  so every other arm is reached only past the nil test and alignment check
+  of the field read, and its own checks of `value` fold away. DCF's
+  `stream_value` checks its value once instead of once per arm.
 - Unsigned 64-bit division by a constant whose magic number needs 65
   bits takes the shorter form when one exists: `x / 100` shifts `x` right
   by two first and is `shr`, `mul`, `shr` (as gcc emits it) instead of a

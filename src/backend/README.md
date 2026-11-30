@@ -80,7 +80,11 @@ than overflow checks, keeps the sum in an accumulator and jumps back to its
 start instead of making the last call. Element
 copy loops, `for i in 0..n { d[i] = s[i] }` as `mem.copy` has them, become
 one forward copy on x86-64 when `n` fits both slices. Dense
-`case` statements become jump tables. On x86-64 System V, a recursive
+`case` statements become jump tables; a jump table on a phi of its own
+block sends each predecessor whose incoming value is a constant straight
+to the arm it selects (`ssa_thread_switch`, before the optimization rounds),
+so `case kind(value)` with `kind` testing for nil reaches every arm but
+`.Missing` past that test. On x86-64 System V, a recursive
 function whose first pure unsigned guard returns an argument can bypass frame
 setup on that path. Calls in a
 `for condition` loop's condition expand like any statement's (`src/native_opt.c`

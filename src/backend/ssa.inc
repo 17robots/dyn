@@ -5017,6 +5017,90 @@ static bool ssa_can_bypass_block(Ssa *s, uint32_t b, uint32_t to) {
   ssa_rewind(s, mark);
   return ok;
 }
+/* A jump table on a phi of its own block, as `case kind(value)` has once
+   `kind` expands to `if value == nil { .Missing } else { value.kind }`:
+   each predecessor whose incoming value is a constant goes straight to the
+   arm that constant selects. The other arms then have only the predecessors
+   that read the field, so the nil test and the alignment check before that
+   read dominate them and their own checks of `value` fold away. The block
+   may hold only phis and constants, and the arm may use nothing else of it
+   (ssa_can_bypass_block); its phis take the value the bypassed edge brought. */
+static bool ssa_thread_switch(Ssa *s, uint32_t b) {
+  SsaBlock *block = &s->blocks[b];
+  if (!block->reachable || block->kind != SB_SWITCH || block->preds.count < 2) return false;
+  int32_t phi_id = ssa_resolve(s, block->control);
+  if (phi_id < 0 || s->values[phi_id].dead || s->values[phi_id].op != SO_PHI || s->values[phi_id].block != b ||
+      s->values[phi_id].count != block->preds.count)
+    return false;
+  for (uint32_t k = 0; k < block->values.count; ++k) {
+    SsaValue *v = &s->values[block->values.items[k]];
+    if (!v->dead && v->op != SO_PHI && v->op != SO_CONST) return false;
+  }
+  uint64_t minimum_bits = 0;
+  if (!ssa_is_const(s, ssa_resolve(s, block->control2), &minimum_bits)) return false;
+  bool changed = false;
+  for (uint32_t j = block->preds.count; j-- > 0 && !s->failed;) {
+    block = &s->blocks[b];
+    if (block->preds.count <= 1) break;
+    uint32_t from = block->preds.items[j];
+    if (from == b) continue;
+    SsaBlock *pred = &s->blocks[from];
+    unsigned edge;
+    if (pred->kind == SB_PLAIN && pred->succ[0] == b) edge = 0;
+    else if (pred->kind == SB_IF && pred->succ[0] != pred->succ[1] && (pred->succ[0] == b || pred->succ[1] == b))
+      edge = pred->succ[0] == b ? 0 : 1;
+    else continue;
+    uint64_t value;
+    if (!ssa_is_const(s, ssa_resolve(s, (int32_t)s->lists[s->values[phi_id].list + j]), &value)) continue;
+    uint64_t slot = value - minimum_bits;
+    uint32_t entries = s->lists[block->table + 1];
+    uint32_t to = slot < entries ? s->lists[block->table + 3 + slot] : s->lists[block->table + 2];
+    if (to == b || to == from || to >= s->block_count) continue;
+    SsaBlock *tb = &s->blocks[to];
+    uint32_t via = UINT32_MAX;
+    bool already = false;
+    for (uint32_t p = 0; p < tb->preds.count; ++p) {
+      if (tb->preds.items[p] == b && via == UINT32_MAX) via = p;
+      if (tb->preds.items[p] == from) already = true;
+    }
+    if (via == UINT32_MAX || already || !ssa_can_bypass_block(s, b, to)) continue;
+    /* The arm's phis take what the edge from b carried: a phi of b gives
+       its incoming value from `from`; a value of b, other than a phi, cannot
+       be carried. */
+    bool carried = true;
+    for (uint32_t k = 0; k < tb->values.count && carried; ++k) {
+      SsaValue *tp = &s->values[tb->values.items[k]];
+      if (tp->op != SO_PHI) break;
+      if (tp->dead) continue;
+      int32_t in = ssa_resolve(s, (int32_t)s->lists[tp->list + via]);
+      if (tp->count >= 255 || (in >= 0 && s->values[in].block == b && s->values[in].op != SO_PHI && !s->values[in].dead))
+        carried = false;
+    }
+    if (!carried) continue;
+    for (uint32_t k = 0; k < s->blocks[to].values.count && !s->failed; ++k) {
+      SsaValue *tp = &s->values[s->blocks[to].values.items[k]];
+      if (tp->op != SO_PHI) break;
+      if (tp->dead) continue;
+      int32_t items[256];
+      for (uint32_t p = 0; p < tp->count; ++p) items[p] = (int32_t)s->lists[tp->list + p];
+      int32_t in = ssa_resolve(s, items[via]);
+      if (in >= 0 && s->values[in].block == b && s->values[in].op == SO_PHI && !s->values[in].dead)
+        in = ssa_resolve(s, (int32_t)s->lists[s->values[in].list + j]);
+      items[tp->count] = in;
+      uint32_t list = ssa_list(s, items, tp->count + 1);
+      if (s->failed) return changed;
+      tp = &s->values[s->blocks[to].values.items[k]];
+      tp->list = list; tp->count++;
+    }
+    ssa_push(s, &s->blocks[to].preds, from);
+    if (s->failed) return changed;
+    s->blocks[from].succ[edge] = to;
+    ssa_drop_pred_edge(s, b, j);
+    changed = true;
+  }
+  if (changed && s->blocks[b].preds.count == 1) ssa_collapse_single_phis(s, b);
+  return changed;
+}
 /* Thread and specialize branches on constant-set phis (e.g. state machines and
    unrolled short loops whose count comes from a multi-way if/else chain). */
 static bool ssa_thread_const_phis(Ssa *s) {
@@ -5357,6 +5441,9 @@ static bool ssa_thread_const_phis(Ssa *s) {
         ssa_collapse_single_phis(s, b);
         changed = true;
       }
+    }
+    for (uint32_t i = 0; i < n && !s->failed; ++i) {
+      if (ssa_thread_switch(s, order[i])) changed = true;
     }
     if (!changed) break;
     ssa_resolve_all(s);
@@ -15123,6 +15210,19 @@ static void ssa_prepare(SsaPrepared *p, BackendContext *ctx, const DynSource *so
     ssa_addressing(s, order, n);
     ssa_dce(s, order, n);
     goto allocate;
+  }
+  /* Jump tables on a phi with constant arms thread before the rounds, so
+     CSE and the prover see the arms with the paths that reach them. */
+  bool switches = false;
+  for (uint32_t i = 0; i < s->block_count && !switches; ++i) switches = s->blocks[i].kind == SB_SWITCH;
+  if (switches && ssa_pass_on("thread_switches")) {
+    order = ssa_order(s, &n);
+    if (!order || s->failed) goto done;
+    bool threaded = false;
+    for (uint32_t i = 0; i < n && !s->failed; ++i) {
+      if (s->blocks[order[i]].kind == SB_SWITCH && ssa_thread_switch(s, order[i])) threaded = true;
+    }
+    if (threaded) ssa_resolve_all(s);
   }
   unsigned quiet = 0;
   for (unsigned step = 0; step < SSA_PASSES * SSA_ROUNDS && quiet < SSA_PASSES && !s->failed; ++step) {

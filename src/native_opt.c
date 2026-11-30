@@ -2186,8 +2186,29 @@ static void inline_dispatch_return(Inline *b, const InlineScope *scope, const Dy
    its expression first. A case on a call expands only to dispatch (see
    above). A compound assignment to a local no pointer reaches reads the
    same value whether the call runs before or after that read. */
+/* A case on a call whose result is an integer, bool or enum without
+   payloads (`case kind(value)`) expands its call like a local's
+   initializer: the arms only compare the value, so they bind nothing that
+   could refer to the call's temporary. */
+static bool inline_case_scalar(const Inline *b, const DynIrStmt *s) {
+  const DynIrProgram *ir = b->in;
+  if (s->kind != DYN_STMT_CASE || s->expression >= ir->expression_count ||
+      (uint64_t)s->case_arm_start + s->case_arm_count > ir->case_arm_count)
+    return false;
+  const DynIrExpr *subject = &ir->expressions[s->expression];
+  if (subject->kind != DYN_EXPR_CALL) return false;
+  DynType type = subject->type;
+  if (dyn_type_is_enum(type)) {
+    if (type - DYN_TYPE_ENUM_BASE >= ir->enum_count || ir->enums[type - DYN_TYPE_ENUM_BASE].has_payload) return false;
+  } else if (type >= DYN_TYPE_STRUCT_BASE || type == DYN_TYPE_VOID) {
+    return false;
+  }
+  for (uint32_t i = 0; i < s->case_arm_count; ++i)
+    if (ir->case_arms[s->case_arm_start + i].local_id != UINT32_MAX) return false;
+  return true;
+}
 static bool inline_eligible(const Inline *b, const DynIrStmt *s) {
-  if (s->kind == DYN_STMT_CASE) return inline_dispatch_shape(b, s, NULL);
+  if (s->kind == DYN_STMT_CASE) return inline_dispatch_shape(b, s, NULL) || inline_case_scalar(b, s);
   return s->kind == DYN_STMT_LOCAL || s->kind == DYN_STMT_RETURN ||
          s->kind == DYN_STMT_EXPR || s->kind == DYN_STMT_IF ||
          (s->kind == DYN_STMT_ASSIGN && s->assignment_op == DYN_OP_NONE &&
@@ -2639,7 +2660,7 @@ static void inline_one(Inline *b, const InlineScope *scope, DynIrStmt s, InlineL
   }
   {
     DynExprId value = DYN_NO_EXPR;
-    bool eligible = s.kind != DYN_STMT_CASE && inline_eligible(b, &s);
+    bool eligible = s.kind == DYN_STMT_CASE ? inline_case_scalar(b, &s) : inline_eligible(b, &s);
     uint32_t shared = 0;
     if (s.kind == DYN_STMT_CASE && scope->expand && inline_dispatch_shape(b, &s, &shared)) {
       uint32_t select = UINT32_MAX;
