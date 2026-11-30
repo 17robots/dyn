@@ -144,6 +144,12 @@ static bool board_read(const char *path, const dcf_value *root, DynBoard *b) {
     if (strncmp(b->target, "thumbv7em", 9))
       return board_error(path, data->line, data->column, "image.data_region: only thumbv7em targets copy data from ROM");
   }
+  const dcf_value *format = dcf_get(image, "format");
+  b->linux_image = is(format, "linux");
+  if (b->linux_image && strcmp(b->target, "riscv64-none"))
+    return board_error(path, format->line, format->column, "image.format: a Linux Image is for riscv64-none");
+  if (b->linux_image && b->data_region >= 0)
+    return board_error(path, format->line, format->column, "image.format: a Linux Image keeps its data in the image");
   const dcf_value *stack = dcf_get(root, "stack");
   b->stack_size = dcf_uint64(dcf_get(stack, "size"));
   b->stack_check = is(dcf_get(stack, "check"), "global");

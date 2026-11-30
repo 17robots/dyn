@@ -51,6 +51,9 @@ typedef struct {
   uint64_t stack_reserve, heap_reserve;
   bool heap_after_image;
   bool heap_empty; /* __dyn_heap_start = __dyn_heap_end = the image's end. */
+  /* RISC-V: the image starts with a Linux Image header, and image_path gets
+     the raw Image (the file bytes from the header on) besides the ELF. */
+  const char *image_path;
   uint64_t heap_limit, heap_max;
   /* Bare metal: a GNU linker script (the subset in link_script.inc) lays
      the image out instead of the fixed order; the board's symbols, stack

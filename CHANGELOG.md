@@ -14,6 +14,10 @@ servers so they pick up the new `dyn`.
 
 ## Unreleased
 
+- Board files: `image.format = "linux"` (riscv64-none) builds a raw Linux
+  RISC-V Image for U-Boot's `booti` and OpenSBI: a 64-byte Image header
+  whose first instruction jumps to the entry, then the image's bytes. The
+  ELF is written beside it as `OUTPUT.elf`.
 - Board files: `heap { boot = true }` takes arena memory found at boot
   instead of a link-time range, so the board needs no RAM size. On RISC-V
   it is the largest free RAM range of the firmware's devicetree (the image,

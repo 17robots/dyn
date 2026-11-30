@@ -38,6 +38,7 @@ typedef struct DynBoardTag {
   size_t region_count;
   int image_region, data_region; /* data_region is -1 without a separate one. */
   uint64_t image_address;
+  bool linux_image; /* image.format = "linux": a raw Linux RISC-V Image. */
   int stack_region; /* -1: reserved in the image's .bss. */
   uint64_t stack_size;
   bool has_heap;

@@ -228,6 +228,8 @@ typedef struct {
   LinkSection reserve[2];
   uint64_t reserve_start, image_top;
   LinkScript *script; /* --linker-script: the layout is the script's (link_script.inc). */
+  LinkSection image_header; /* DynLinkOptions.image_path: the Linux Image header. */
+  uint8_t image_header_bytes[64];
 } Linker;
 static bool script_kept(const Linker *linker, const LinkSection *section);
 
@@ -1357,6 +1359,15 @@ static bool assign_outputs(Linker *linker) {
       text->sections[0] = first;
       break;
     }
+  /* A Linux Image header goes ahead of everything, entry included. */
+  if (options && options->image_path) {
+    linker->image_header = (LinkSection){.name = ".text", .size = 64, .align = 8, .type = SHT_PROGBITS,
+                                          .flags = SHF_ALLOC | SHF_EXEC, .live = true, .output = OUT_TEXT,
+                                          .data = linker->image_header_bytes};
+    if (!add_to_output(linker, text, &linker->image_header)) return false;
+    memmove(text->sections + 1, text->sections, (text->count - 1) * sizeof(*text->sections));
+    text->sections[0] = &linker->image_header;
+  }
   /* The board's stack and heap reserved in the image follow .bss. */
   uint64_t sizes[2] = {options ? options->stack_reserve : 0, options ? options->heap_reserve : 0};
   for (int r = 0; r < 2; ++r) {
@@ -2496,6 +2507,48 @@ static bool write_section(Linker *linker, uint8_t *at, LinkSection *section) {
 }
 static bool write_image(Linker *linker, const char *entry_name, const Segment *segments, size_t segment_count,
                         size_t phdr_count, uint64_t header_size);
+/* The Linux RISC-V Image header (Documentation/arch/riscv/boot-image-header.rst):
+   code0 jumps to the entry, text_offset is the offset from the 1 GiB
+   boundary below, image_size the memory the image needs. */
+static bool linux_image_header(Linker *linker, const char *entry_name) {
+  LinkSymbol *entry = entry_name ? symbol_find(linker, entry_name) : NULL;
+  if (!entry || !entry->defined) return fail(linker, "the Linux Image has no entry symbol%s%s", "", "");
+  uint64_t base = linker->image_header.address, target = symbol_address(entry);
+  int64_t offset = (int64_t)(target - base);
+  if (offset <= 0 || offset >= (1 << 20) || (offset & 1))
+    return fail(linker, "the Linux Image's entry is not within 1 MiB after its header%s%s", "", "");
+  uint32_t u = (uint32_t)offset;
+  uint32_t jump = 0x6f | ((u >> 12) & 255) << 12 | ((u >> 11) & 1) << 20 | ((u >> 1) & 1023) << 21 | ((u >> 20) & 1) << 31;
+  uint8_t *h = linker->image_header_bytes;
+  memset(h, 0, 64);
+  write32(h, jump);
+  write64(h + 8, base & ((UINT64_C(1) << 30) - 1));
+  write64(h + 16, align_up(linker->image_top, 16) - base);
+  write32(h + 32, 2); /* header version 0.2 */
+  memcpy(h + 48, "RISCV\0\0\0", 8);
+  memcpy(h + 56, "RSC\x05", 4);
+  return true;
+}
+/* The file bytes of every segment from the header on, as the Image. */
+static bool write_linux_image(Linker *linker, const uint8_t *image, const Segment *segments, size_t count) {
+  uint64_t base = linker->image_header.address, end = base;
+  for (size_t i = 0; i < count; ++i) {
+    if (!segments[i].file_size) continue;
+    if (segments[i].load_address != segments[i].address || segments[i].address < base)
+      return fail(linker, "a Linux Image needs every segment after its header, loaded where it runs%s%s", "", "");
+    if (segments[i].address + segments[i].file_size > end) end = segments[i].address + segments[i].file_size;
+  }
+  uint8_t *raw = calloc(1, (size_t)(end - base) + 1);
+  if (!raw) return fail(linker, "out of memory%s%s", "", "");
+  for (size_t i = 0; i < count; ++i)
+    if (segments[i].file_size)
+      memcpy(raw + (segments[i].address - base), image + segments[i].offset, (size_t)segments[i].file_size);
+  FILE *file = fopen(linker->options->image_path, "wb");
+  bool ok = file && fwrite(raw, 1, (size_t)(end - base), file) == (size_t)(end - base);
+  if (file && fclose(file)) ok = false;
+  free(raw);
+  return ok ? true : fail(linker, "cannot write '%s'%s", linker->options->image_path, "");
+}
 static bool write_output(Linker *linker, const char *entry_name) {
   size_t placed = 0;
   for (size_t e = 0; e < linker->extra_count; ++e) placed += linker->extra[e].placed && linker->extra[e].count;
@@ -2555,6 +2608,7 @@ static bool write_output(Linker *linker, const char *entry_name) {
 /* Section headers, contents and program headers of the laid-out image. */
 static bool write_image(Linker *linker, const char *entry_name, const Segment *segments, size_t segment_count,
                         size_t phdr_count, uint64_t header_size) {
+  if (linker->image_header.size && !linux_image_header(linker, entry_name)) return false;
   /* Section headers: null, allocated outputs, extras, .symtab, .strtab, .shstrtab. */
   Bytes shstrtab = {0}, symtab = {0}, strtab = {0};
   uint32_t header_count = 1;
@@ -2714,6 +2768,7 @@ static bool write_image(Linker *linker, const char *entry_name, const Segment *s
     write64(h + 24, shstrtab_offset); write64(h + 32, shstrtab.size); write64(h + 48, 1);
   }
   free(extra_names); free(shstrtab.data); free(symtab.data); free(strtab.data);
+  if (ok && linker->image_header.size) ok = write_linux_image(linker, image, segments, segment_count);
   if (ok && linker->class32) {
     uint8_t *narrow = NULL; size_t narrow_size = 0;
     if (linker->dynamic || !dyn_elf_narrow(image, file_size, &narrow, &narrow_size))

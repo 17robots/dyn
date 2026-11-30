@@ -312,6 +312,18 @@ Both RISC-V start runtimes keep the hart id and the devicetree address the
 firmware or QEMU passes in `a0` and `a1`, as the words `dyn_boot_hart` and
 `dyn_boot_dtb` (`extern boot_dtb "dyn_boot_dtb": usize`).
 
+`image { region = "ram", format = "linux" }` makes a `riscv64-none` build a
+Linux RISC-V Image, the format U-Boot's `booti` and OpenSBI load: `--output
+Image` writes the raw bytes from the image address on, the first 64 of them
+the Image header, and the ELF beside it as `Image.elf` for debuggers. The
+header's first instruction jumps to the entry (the start runtime's `_start`
+or the board's `entry`), `text_offset` is the image address's offset from the
+1 GiB boundary below it (0x200000 for an image at 0x80200000, where both
+load it when RAM starts at 0x80000000) and `image_size` covers `.bss`. The
+image is not relocatable, so the loader must put it at its address. `qemu-system-riscv64 -machine virt -bios default -kernel Image` boots it.
+A linker script cannot be combined with the format, and
+`tests/linux-image.py` checks the header and an OpenSBI boot.
+
 ## x86_64-none
 
 `--target x86_64-none` is 64-bit ring 0 with no operating system. It has

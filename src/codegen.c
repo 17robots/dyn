@@ -504,11 +504,24 @@ int dyn_link_executable_objects(const DynContext *context,
       return 2;
     }
     options.script = script;
+    /* A Linux Image: the raw Image is the output, the ELF goes beside it. */
+    char image_temporary[4096 + 8], elf_output[4096 + 8];
+    if (board && board->linux_image && script) {
+      fprintf(stderr, "%s: error: a Linux Image's layout is the board's; it takes no --linker-script\n", board->path);
+      free(inputs);
+      return 2;
+    }
+    if (board && board->linux_image) {
+      snprintf(image_temporary, sizeof(image_temporary), "%s.image", temporary);
+      snprintf(elf_output, sizeof(elf_output), "%s.elf", output_path);
+      options.image_path = image_temporary;
+    }
     int status = dyn_link_elf(inputs, input_count, temporary, &options);
     free(inputs);
     if (status)
       return 2;
-    if (rename(temporary, output_path)) {
+    if (rename(temporary, options.image_path ? elf_output : output_path) ||
+        (options.image_path && rename(image_temporary, output_path))) {
       perror("error: rename output");
       return 2;
     }
