@@ -74,9 +74,11 @@ seccomp filter forbids `openat2`).
 - Cache keys and source fingerprints (the compiler binary, every source
   text, link inputs, runtime objects, `#load` files, module ABI digests and
   the editor's text hashes) hash eight bytes at a time over four lanes
-  instead of one byte at a time: a build whose outputs are cached (DNA,
-  debug) finishes in 25 ms instead of 40. Existing cache entries are not
-  reused once, as their keys change.
+  instead of one byte at a time, and a source without `#load` is no longer
+  read token by token for its `#load` calls, four times per build: a build
+  whose outputs are cached (DNA, debug) finishes in 21 ms instead of 40,
+  and one after editing a file in 153 ms instead of 231. Existing cache
+  entries are not reused once, as their keys change.
 
 ### Memory
 

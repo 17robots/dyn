@@ -72,6 +72,13 @@ static inline size_t dyn_load_trivia(const char *text, size_t length, size_t at)
 static inline bool dyn_load_scan(const char *source_path, const char *text, size_t length,
                                  bool (*visit)(const char *path, void *context), void *context) {
   static const char marker[] = "#load";
+  /* Most files call no #load: find the marker anywhere before reading the
+     text token by token. */
+  const char *probe = text, *end = text + length;
+  while ((probe = memchr(probe, '#', (size_t)(end - probe))) &&
+         ((size_t)(end - probe) < sizeof(marker) - 1 || memcmp(probe, marker, sizeof(marker) - 1)))
+    ++probe;
+  if (!probe) return true;
   for (size_t i = 0; i + sizeof(marker) - 1 <= length; ++i) {
     size_t token = dyn_load_trivia(text, length, i);
     if (token != i) {
