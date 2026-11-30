@@ -12,7 +12,17 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
-## Unreleased
+## 0.1.0-preview.53
+
+No language changes. A faster backend (small `T!E` calls fold to branches,
+partial inlining, in-place system calls, `f32` instructions), constant-time
+crypto that runs thousands of times faster, read-once HTML templates, a UEFI
+start runtime, relocatable arm64 Linux Images, Android NativeActivity apps
+without the NDK, `#target(os: ...)`, `dyn fix --all-targets`, and the Dyn Book
+on GitHub Pages. Three changes can need edits: the `uefi-x86_64` board now uses
+the Dyn start runtime (programs with their own `efi_main` copy the board with
+`runtime = "none"`), `core/crypto/curve25519`'s `Field.limbs` is `[5]u64`, and
+`--no-float` on a Wasm target is an error instead of being ignored.
 
 ### Performance
 
