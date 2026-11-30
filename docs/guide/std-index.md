@@ -1143,9 +1143,7 @@ needs an operating system.
 - `struct Reader { source: io.Reader, storage: []u8, start: usize, end: usize, // The source reported its end. input_done: bool, pending: [2]u8, pending_count: usize, // Set by a read_line call that returns no line: at the end of the input, // or after a failure. ended: bool, // read_line is dropping the rest of a line too long for storage. skipping: bool, }`: Reads source a buffer at a time.
 - `fn reader(source: io.Reader, storage: []u8) Reader`
 - `fn reader_adapter(state: *Reader) io.Reader`
-- `enum ReadStatus { Complete, End, More }`: How a record read ended: at its delimiter (Complete), at the end of the input (End, possibly with a final unterminated fragment), or ...
-- `struct ReadResult { transferred: usize, status: ReadStatus, }`
-- `fn read_until(state: *Reader, destination: []u8, delimiter: u8) ReadResult!io.IoErr`: Reads up to delimiter, which is consumed and left out.
+- `fn read_until(state: *Reader, destination: []u8, delimiter: u8) []u8!io.IoErr`: The next record up to delimiter, which is consumed and left out, copied into destination;
 - `fn read_line(state: *Reader) []const u8!io.IoErr`: The next line, without its LF or CRLF;
 
 ## heap/bytes/builder

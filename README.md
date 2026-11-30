@@ -198,7 +198,8 @@ No hidden heap ownership is transferred to the caller.
 
 Migration: replace raw `File{ descriptor: ... }` construction with an explicit
 adopt or borrow operation. Use `read_until` for byte-exact delimiters into a
-buffer you pass; it reports `bufio.ReadStatus.More` when that buffer fills.
+buffer you pass; it fails with `Capacity` when that buffer fills, and sets
+`reader.ended` at the end of the input.
 
 ## Library qualification
 

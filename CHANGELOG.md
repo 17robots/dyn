@@ -497,6 +497,11 @@ each source directory.
   so `use "core/hash"` and the table no longer both bind `hash`.
   `map.text_equal` is `bytes.equal`. `dyn fix` rewrites the paths and names
   where the names are free.
+- (breaking) `bufio.read_until(&reader, destination, delimiter)` follows the
+  iterator rule like `read_line`: it returns the record as `[]u8!io.IoErr`,
+  sets `reader.ended` at the end of the input, and fails with `Capacity` when
+  destination fills (the next call continues the record). `ReadStatus` and
+  `ReadResult` are removed.
 - The parser recognizes the expression builtins from the same table,
   `src/builtins.inc`, that the language server reads (`#step` and
   `#syscall` are gone from it), and the language server's snippets indent

@@ -101,3 +101,6 @@ person.
   `use chain "heap/container/chain"` with `use hash "core/hash"`, and
   `hash.hash_bytes(seed, key)` → `hash.siphash13(seed, key)`;
   `map.text_equal` → `bytes.equal`.
+- `bufio.read_until` returns `[]u8`: replace `result.status == .End` with
+  `reader.ended`, `.More` with a `Capacity` failure, and
+  `destination[..result.transferred]` with the returned slice (by hand).

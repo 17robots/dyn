@@ -137,7 +137,7 @@ fn main() {
   raw_cursor := io.cursor("a\r\nx")
   raw_input := bufio.reader(io.cursor_reader(&raw_cursor), error_storage[..1])
   raw_line := bufio.read_until(&raw_input, contents[..], 10) catch { #panic("stdlib assertion 125") }
-  require(raw_line.status == bufio.ReadStatus.Complete && bytes.equal(contents[..raw_line.transferred], "a\r"), "stdlib assertion 125")
+  require(!raw_input.ended && bytes.equal(raw_line, "a\r"), "stdlib assertion 125")
   require(fails_with(environment_kind(arena, ""), 4), "stdlib assertion 126")
   invalid_child := process.Child{}
   require(fails_with(wait_kind(&invalid_child), 4), "stdlib assertion 128")

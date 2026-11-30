@@ -62,6 +62,8 @@ static const RemovedApi removed_apis[] = {
   {"core/reflect", "Kind", NULL, "read #typeof(value).kind, the builtin TypeKind"},
   {"core/reflect", "category", NULL, "read #typeof(value).kind, the builtin TypeKind"},
   {"core/hash", "hash64", "fnv1a64", "it is FNV-1a: hash.fnv1a64(source)"},
+  {"heap/bufio", "ReadStatus", NULL, "bufio.read_until returns the record; it sets reader.ended at the end and fails with Capacity when destination fills"},
+  {"heap/bufio", "ReadResult", NULL, "bufio.read_until returns the record as []u8"},
   /* std/net/http: a route table is data */
   {"std/net/http", "form_value", "form", "use http.form(request, name, destination), or http.form_or with a fallback"},
   {"std/net/http", "query_value", "query", "use http.query(request, name, destination), or http.query_or with a fallback"},
