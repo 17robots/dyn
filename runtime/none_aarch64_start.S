@@ -23,6 +23,35 @@
 _start:
     // x0: the devicetree on a Linux Image boot, 0 from an ELF.
     mov x19, x0
+    // A Linux Image runs wherever the loader put it (2 MiB-aligned plus
+    // text_offset): add the distance from its link address to each 64-bit
+    // address of the image the linker listed. The table follows the file
+    // bytes, where .bss goes, so this comes before anything else: it uses
+    // no stack and no memory but the table and the words it fixes, with
+    // the MMU off. __dyn_image_relocations is the table's offset from the
+    // image's start, 0 in an ELF (which runs where it was linked).
+    adrp x1, __executable_start
+    add x1, x1, :lo12:__executable_start
+    adrp x2, .Limage_relocations
+    ldr x2, [x2, :lo12:.Limage_relocations]
+    cbz x2, .Lrelocated
+    add x2, x1, x2
+    ldr x3, [x2]
+    sub x3, x1, x3
+    cbz x3, .Lrelocated
+    ldr x4, [x2, #8]
+    add x2, x2, #16
+.Lrelocate:
+    cbz x4, .Lrelocated
+    ldr w5, [x2]
+    add x5, x1, x5
+    ldr x6, [x5]
+    add x6, x6, x3
+    str x6, [x5]
+    add x2, x2, #4
+    sub x4, x4, #1
+    b .Lrelocate
+.Lrelocated:
     bl dyn_aarch64_cpu_prepare
     adrp x1, __dyn_stack_top
     add x1, x1, :lo12:__dyn_stack_top
@@ -505,6 +534,9 @@ dyn_aarch64_trap_target: .quad dyn_aarch64_trap_fatal
 dyn_boot_hart: .quad 0
 .global dyn_boot_dtb
 dyn_boot_dtb: .quad 0
+// The offset of a Linux Image's relocation table (see _start), an absolute
+// value the linker defines: not an address, so never relocated itself.
+.Limage_relocations: .quad __dyn_image_relocations
 .bss
 .p2align 12
 dyn_aarch64_boot_table: .zero 4096

@@ -58,6 +58,9 @@ typedef struct {
   /* RISC-V: the image starts with a Linux Image header, and image_path gets
      the raw Image (the file bytes from the header on) besides the ELF. */
   const char *image_path;
+  /* AArch64: the Image relocates itself (the start runtime applies a table
+     of the image's 64-bit addresses), so the loader may put it anywhere. */
+  bool image_relocatable;
   /* x86-64: image_path gets a PE32+ EFI application instead, with base
      relocations for the image's absolute addresses and an entry stub from
      the firmware's calling convention to entry's. */

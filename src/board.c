@@ -192,6 +192,20 @@ static bool board_read(const char *path, const dcf_value *root, DynBoard *b) {
     } else if (!b->heap_size)
       return board_error(path, heap->line, heap->column, "heap: give a region or a size");
   }
+  /* An arm64 Image relocates itself, so what it uses moves with it: the
+     stack and heap are reserved in the image or found at boot. */
+  if (b->linux_image && !b->runtime_none && !strcmp(b->target, "aarch64-none")) {
+    if (b->stack_region >= 0) {
+      const dcf_value *v = dcf_get(stack, "region");
+      return board_error(path, v->line, v->column,
+                         "stack.region: a Linux Image runs where the loader puts it; reserve its stack in the image (no region)");
+    }
+    if (b->heap_region >= 0) {
+      const dcf_value *v = dcf_get(heap, "region");
+      return board_error(path, v->line, v->column,
+                         "heap.region: a Linux Image runs where the loader puts it; use heap { boot = true } or a size");
+    }
+  }
   const dcf_value *sections = dcf_get(root, "sections");
   b->section_count = dcf_length(sections);
   b->sections = b->section_count ? calloc(b->section_count, sizeof(*b->sections)) : NULL;

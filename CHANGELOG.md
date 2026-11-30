@@ -138,6 +138,13 @@ aarch64 and riscv64 in debug and release (see the constant-time guide).
   `uefi-x86_64` board now uses this runtime; a program with its own
   `efi_main` and hooks uses a copy with `runtime = "none"` and
   `entry = "efi_main"`.
+- `aarch64-none` Linux arm64 Images are position-independent: the linker
+  appends a table of the image's 64-bit addresses and the start runtime
+  applies it before anything else, so a loader may put the Image at any
+  2 MiB-aligned base plus `text_offset` (the header's placement flag now
+  says so). Such a board reserves its stack in the image and takes its heap
+  from the devicetree or a size; a `stack.region` or `heap.region` is an
+  error. Runtime `"none"` Images are unchanged (not relocatable).
 
 ## 0.1.0-preview.52
 

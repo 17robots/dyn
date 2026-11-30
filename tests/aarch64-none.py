@@ -12,8 +12,12 @@
    and the devicetree QEMU puts at the start of RAM (dyn_boot_dtb).
 3. image.format = "linux" writes an arm64 Linux Image: code0 a b to the
    entry, text_offset the offset from the 1 GiB boundary, image_size, flags
-   (little-endian, 4 KiB pages) and the "ARM\\x64" magic; QEMU boots it with
-   the devicetree in x0, and heap.boot takes the devicetree's free RAM.
+   (little-endian, 4 KiB pages, placement anywhere) and the "ARM\\x64" magic,
+   then the relocation table (link base, count, offsets of every 64-bit
+   address of the image). QEMU boots it with the devicetree in x0, heap.boot
+   takes the devicetree's free RAM, and the same Image with text_offset
+   moved 128 MiB up boots there: _start relocates its addresses (pointers
+   in data, strings, the trace table). A stack in a RAM region is an error.
 4. Runtime "none": the image enters at the program's export fn and the
    console goes through dyn_hook_console_write.
 5. core/arch/aarch64 (tests/core-arch/aarch64): the trap entry (brk resumed,
@@ -133,11 +137,18 @@ fn main() {
     'boot': '''use "heap/io"
 use mem "heap/mem"
 extern boot_dtb "dyn_boot_dtb": usize
+struct Named {
+  name: []const u8,
+  count: u64,
+}
+// Addresses in data, which a moved Image relocates.
+table: [2]Named = [Named{ name: "first", count: 1 }, Named{ name: "second", count: 2 }]
 fn main() {
   a := mem.arena_alloc(1 << 20)
   xs := mem.push_array<u8>(a, 1000)
   xs[999] = 1
   io.println("dtb 0x{x} arena 0x{x}", boot_dtb, #cast(usize, &xs[0]))
+  io.println("data 0x{x} {} {} {}", #cast(usize, &table[0]), table[0].name, table[1].name, table[1].count)
 }
 ''',
     'hooks': '''use "heap/io"
@@ -241,15 +252,40 @@ heap { boot = true }
         text_offset, image_size, flags = struct.unpack_from('<QQQ', data, 8)
         machine, entry, segments = elf(f'{image}.elf')
         expect(code0 >> 26 == 5 and 0x40200000 + (code0 & 0x3ffffff) * 4 == entry, f'code0 0x{code0:08x}, entry 0x{entry:x}')
-        expect(text_offset == 0x200000 and flags == 2 and data[56:60] == b'ARM\x64', f'header {data[:64].hex()}')
+        expect(text_offset == 0x200000 and flags == 10 and data[56:60] == b'ARM\x64', f'header {data[:64].hex()}')
         top = max(s[0] + s[2] for s in segments)
-        expect(image_size == (top - 0x40200000 + 4095) // 4096 * 4096, f'image_size 0x{image_size:x}, top 0x{top:x}')
-        expect(len(data) == max(s[0] + s[1] for s in segments) - 0x40200000, f'Image is {len(data)} bytes')
+        file_end = max(s[0] + s[1] for s in segments) - 0x40200000
+        table = (file_end + 7) // 8 * 8
+        link_base, count = struct.unpack_from('<QQ', data, table)
+        expect(link_base == 0x40200000 and count > 0 and len(data) == table + 16 + 4 * count,
+               f'relocation table at 0x{table:x}: base 0x{link_base:x} count {count}, Image {len(data)} bytes')
+        expect(image_size == (max(top - 0x40200000, len(data)) + 4095) // 4096 * 4096,
+               f'image_size 0x{image_size:x}, top 0x{top:x}')
+        for k in range(count):
+            at, = struct.unpack_from('<I', data, table + 16 + 4 * k)
+            value, = struct.unpack_from('<Q', data, at)
+            expect(0x40200000 <= value <= 0x40200000 + image_size, f'relocation at 0x{at:x}: 0x{value:x}')
         if QEMU:
             status, out = boot(image)
-            words = out.split()
+            lines = out.splitlines()
+            words = lines[0].split() if lines else []
             ok = status == 0 and len(words) == 4 and words[0] == 'dtb' and int(words[1], 16) >= 0x40600000
-            expect(ok and int(words[3], 16) >= 0x40600000, f'Image boot: {status} {out!r}')
+            expect(ok and int(words[3], 16) >= 0x40600000 and lines[1].endswith(' first second 2'),
+                   f'Image boot: {status} {out!r}')
+            # The loader puts the Image at RAM + text_offset: 128 MiB higher
+            # than it was linked, in 256 MiB of RAM.
+            moved = work / f'Image{len(mode)}.moved'
+            moved.write_bytes(data[:8] + struct.pack('<Q', 0x8200000) + data[16:])
+            result = run('timeout', '30', QEMU, '-machine', 'virt', '-cpu', 'cortex-a72', '-m', '256M', '-nographic',
+                         '-nic', 'none', '-semihosting-config', 'enable=on,target=native', '-kernel', moved)
+            lines = result.stdout.replace('\r', '').splitlines()
+            data_words = lines[1].split() if len(lines) > 1 else []
+            expect(result.returncode == 0 and len(data_words) == 5 and int(data_words[1], 16) >= 0x48200000 and
+                   data_words[2:] == ['first', 'second', '2'], f'moved Image boot: {result.returncode} {lines!r}')
+    regioned = work / 'regioned.dcf'
+    regioned.write_text(board.read_text().replace('stack { size = 0x10000 }', 'stack { region = "ram", size = 0x10000 }'))
+    result = run(DYN, 'build', work / 'boot', '--board', regioned, '--output', work / 'x')
+    expect(result.returncode != 0 and 'reserve its stack in the image' in result.stderr + result.stdout, result.stderr)
     result = run(DYN, 'build', work / 'boot', '--board', board, '--linker-script', board, '--output', work / 'x')
     expect(result.returncode != 0 and 'takes no --linker-script' in result.stderr + result.stdout, result.stderr)
 

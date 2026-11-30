@@ -424,13 +424,29 @@ table (`dyn_aarch64_vectors`, 2 KiB aligned) `core/arch/aarch64` installs.
 Linux arm64 Image (Documentation/arch/arm64/booting.rst), which QEMU's
 `-kernel` and U-Boot's `booti` load: `code0` is a `b` to the entry,
 `text_offset` the image address's offset from the 1 GiB boundary below it
-(0x200000 at `0x40200000`, where both load it when RAM starts at
-`0x40000000`), `image_size` covers `.bss`, the flags say little-endian and
-4 KiB pages, and the magic is `ARM\x64`. The loader passes the devicetree
-in `x0`, so `heap { boot = true }` finds the RAM (`fdt.largest_free`, as on
-RISC-V). The image is not relocatable. `tests/aarch64-none.py` checks the
-board, the exits, EL2 entry, the Image header and boot, runtime none and
-`core/arch/aarch64`, under QEMU when installed.
+(0x200000 at `0x40200000`), `image_size` covers `.bss` and the reserves,
+the flags say little-endian, 4 KiB pages and placement anywhere in RAM,
+and the magic is `ARM\x64`. The loader passes the devicetree in `x0`, so
+`heap { boot = true }` finds the RAM (`fdt.largest_free`, as on RISC-V).
+
+The Image is position-independent, as the boot protocol lets a loader put
+it at any 2 MiB-aligned base plus `text_offset`: code reaches the image
+PC-relatively, and the linker appends a table of every 64-bit address of
+the image the link wrote (pointers in data, literal pools, the GOT, the
+trace table) after the file bytes. The start runtime's first act, before
+it touches the stack or `.bss` (where the table lies in memory), is to add
+the distance from the link address to each. An absolute address of the
+image built another way (`movz`/`movk`, a 32-bit word) is a link error. So
+that what the image uses moves with it, its board reserves the stack in
+the image (`stack` with no region) and takes the heap from the devicetree
+or a size (no `heap.region`). Under runtime `"none"` nothing would apply
+a table, so that Image has none and is not relocatable: its flags ask for
+placement near the start of RAM, and the loader must put it at its link
+address.
+`tests/aarch64-none.py` checks the board, the exits, EL2 entry, the Image
+header, its relocation table and boot, the same Image loaded 128 MiB above
+its link address, runtime none and `core/arch/aarch64`, under QEMU when
+installed.
 
 ## UEFI
 
