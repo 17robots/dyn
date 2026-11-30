@@ -110,6 +110,12 @@ user cycles, the minimum of five runs, on the lang-compare programs
   and a block copy (the arena header `mem.arena_from_buffer` writes). The
   DCF reader runs 8-9% fewer cycles, the unmodified lang-compare parser
   17%.
+- More bounds checks are proven away: a counter counting down from an index
+  already checked (`at := used + width; line[at] = ' '; for at > used {
+  at -= 1; line[at] = ... }`), and indexing a slice taken as
+  `whole[b..b + n]` below `n`, since `(b + n) - b` now folds to `n` for any
+  `n`. `for at >= used`, where `at` can wrap, keeps its check. The
+  lang-compare parser runs 2-3% fewer instructions.
 
 ## 0.1.0-preview.51
 

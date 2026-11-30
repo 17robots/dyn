@@ -5427,6 +5427,11 @@ static bool ssa_fold(Ssa *s, const uint32_t *order, uint32_t n) {
           r = c; constant = true;
         } else if (sum && sum->op == SO_ADD && sum->cls == SC_INT && v->b >= 0 && sum->b == v->b && ssa_is_const(s, sum->a, &c)) {
           r = c; constant = true;
+        } else if (sum && sum->op == SO_ADD && sum->cls == SC_INT && v->b >= 0 && sum->a == v->b && sum->b >= 0) {
+          /* Wrapping arithmetic: (b + x) - b is x, and (x + b) - b is x. */
+          replacement = sum->b;
+        } else if (sum && sum->op == SO_ADD && sum->cls == SC_INT && v->b >= 0 && sum->b == v->b && sum->a >= 0) {
+          replacement = sum->a;
         }
         break;
       }
@@ -6751,6 +6756,33 @@ static bool ssa_established_nonzero(Ssa *s, uint32_t block, uint32_t before, int
   }
   return false;
 }
+/* Whether x >= 1 holds at position `before` of block: a check or a branch
+   fact says x != 0, x >u y or y <u x for some y. */
+static bool ssa_established_positive(Ssa *s, uint32_t block, uint32_t before, int32_t x) {
+  uint32_t at = block, limit = before;
+  for (unsigned depth = 0; depth < 32 && at < s->block_count; ++depth) {
+    SsaBlock *here = &s->blocks[at];
+    for (uint32_t k = 0; k < limit && k < here->values.count; ++k) {
+      SsaValue *v = &s->values[here->values.items[k]];
+      uint64_t z;
+      if (v->op == SO_CHECK && ((v->a == x && (v->cond == CC_A || (v->cond == CC_NE && ssa_is_const(s, v->b, &z) && !z))) ||
+                                (v->b == x && (v->cond == CC_B || (v->cond == CC_NE && ssa_is_const(s, v->a, &z) && !z)))))
+        return true;
+    }
+    int32_t compare; bool holds; uint32_t next;
+    if (ssa_fact(s, at, &compare, &holds, &next)) {
+      SsaValue *c = &s->values[compare];
+      Cond fact = holds ? (Cond)c->cond : ssa_negate((Cond)c->cond);
+      uint64_t z;
+      if ((c->a == x && (fact == CC_A || (fact == CC_NE && ssa_is_const(s, c->b, &z) && !z))) ||
+          (c->b == x && (fact == CC_B || (fact == CC_NE && ssa_is_const(s, c->a, &z) && !z))))
+        return true;
+    }
+    if (next == UINT32_MAX || next == at || next >= s->block_count) return false;
+    at = next; limit = UINT32_MAX;
+  }
+  return false;
+}
 /* Whether a check that passed before position `before` of block, or a
    branch fact on the way there, establishes a <cond> b. */
 static bool ssa_established(Ssa *s, uint32_t block, uint32_t before, int32_t a, int32_t b, Cond cond) {
@@ -6912,6 +6944,43 @@ static bool ssa_phi_arm_below(Ssa *s, uint32_t pred, int32_t val, int32_t bound,
   if (ssa_unsigned_bound_fact(s, pred, val, bound)) return true;
   if (ssa_established(s, pred, UINT32_MAX, val, bound, CC_B)) return true;
   return false;
+}
+/* A counter counting down, `for at > used { at -= 1; line[at] = ... }`:
+   a = x - 1 is below bound when x >= 1 holds here and x is a loop phi each
+   of whose arms is either at most bound where it enters (a value checked
+   against bound before the loop) or a itself on a back edge through this
+   block. Every value x takes is then at most bound (a is x - 1 of an x of
+   at least 1), so a is below it. bound must come from outside the loop. */
+static bool ssa_down_count_below(Ssa *s, uint32_t block, uint32_t before, int32_t a, int32_t bound) {
+  if (a < 0 || bound < 0 || !s->dom_enter) return false;
+  SsaValue *step = &s->values[a];
+  uint64_t one;
+  if (step->op != SO_SUB || step->a < 0 || !ssa_is_const(s, step->b, &one) || one != 1) return false;
+  int32_t x = step->a;
+  SsaValue *phi = &s->values[x];
+  if (phi->op != SO_PHI || !phi->count) return false;
+  uint32_t h = phi->block, bb = s->values[bound].block;
+  if (h >= s->block_count || bb >= s->block_count || bb == h || !ssa_dominates(s, bb, h)) return false;
+  SsaBlock *header = &s->blocks[h];
+  if (phi->count != header->preds.count || !ssa_established_positive(s, block, before, x)) return false;
+  bool base = false;
+  for (uint32_t p = 0; p < phi->count; ++p) {
+    int32_t arm = ssa_resolve(s, (int32_t)s->lists[phi->list + p]);
+    uint32_t pred = header->preds.items[p];
+    if (pred >= s->block_count || arm < 0) return false;
+    if (arm == a) {
+      if (!ssa_dominates(s, block, pred)) return false;
+      continue;
+    }
+    uint64_t lo, hi, blo, bhi;
+    ssa_range(s, arm, pred, &lo, &hi, 0);
+    ssa_range(s, bound, pred, &blo, &bhi, 0);
+    if (hi > blo && !ssa_established(s, pred, UINT32_MAX, arm, bound, CC_B) &&
+        !ssa_established(s, pred, UINT32_MAX, arm, bound, CC_BE))
+      return false;
+    base = true;
+  }
+  return base;
 }
 static bool ssa_phi_bounded(Ssa *s, int32_t id, int32_t bound) {
   if (id < 0 || bound < 0 || !s->dom_enter) return false;
@@ -7156,6 +7225,7 @@ static bool ssa_prove(Ssa *s, const uint32_t *order, uint32_t n) {
                    ssa_established(s, b, kept, v->a, v->b, CC_B) || ssa_shrinks(s, b, v->a, v->b, 0) ||
                    ssa_established_step_above(s, b, kept, v->a, v->b, ahi) ||
                    ssa_phi_bounded(s, v->a, v->b) ||
+                   ssa_down_count_below(s, b, kept, v->a, v->b) ||
                    ssa_below_via_phi_le(s, b, v->a, v->b) ||
                    ssa_phi_step_le_sibling(s, b, kept, v->a, v->b);
           /* Exact equivalence for all uint64 x, cap: (x & (cap - 1)) <u cap

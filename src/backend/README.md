@@ -44,7 +44,9 @@ built into SSA form while walking the IR (Braun et al.), then optimized:
 constant folding, dominator-based CSE that also removes repeated checks, a
 local load reuse pass that shares identical typed reads within one block until
 a store, call, copy, or other memory effect invalidates them, a
-range prover that removes bounds and overflow checks it can prove, division
+range prover that removes bounds and overflow checks it can prove (including
+a counter counting down from an index already checked, `for at > used { at
+-= 1; line[at] = ... }`, and `whole[b..b + n]`, whose length folds to `n`), division
 by constants through multiplication, and loop-invariant code motion. Small
 structs in frame memory that never escape (literals, call results, by-value
 parameters) are forwarded: loads take the stored values, copies out of them
