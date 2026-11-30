@@ -150,8 +150,12 @@ for target, bits, machine, low, high, variable, program, board in TARGETS:
         work = Path(temporary)
         (work / 'panic').mkdir()
         (work / 'panic/main.dyn').write_text(PANIC)
+        # An empty main has no IR expressions; debug builds still hand it the
+        # trace header (this failed to link: "relocation to '?' out of range").
+        (work / 'empty').mkdir()
+        (work / 'empty/main.dyn').write_text('fn main() {}\n')
         images = []
-        for name, source in (('hello', ROOT / 'tests/bare-metal'), ('panic', work / 'panic')):
+        for name, source in (('hello', ROOT / 'tests/bare-metal'), ('panic', work / 'panic'), ('empty', work / 'empty')):
             for release in (False, True):
                 image = work / f'{name}-{"release" if release else "debug"}'
                 subprocess.run([DYN, 'build', str(source), '--target', target, '--no-cache', '--quiet',
@@ -185,6 +189,8 @@ for target, bits, machine, low, high, variable, program, board in TARGETS:
                 expected = (f'hello from bare metal\nsum 1498500\nposition 75\nscratch 7\nmmio\n'
                             f'wide 2576981270\nusize {bits}\n')
                 assert output == expected, (target, output)
+            elif name == 'empty':
+                assert ran.returncode == 0 and output == '', (target, ran.returncode, output)
             else:
                 assert ran.returncode == 101, (target, ran.returncode, output)
                 # A failed check runs no defers (rules.md, rule 22).

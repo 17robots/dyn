@@ -3624,8 +3624,9 @@ static bool constant_value(BackendContext *ctx,const DynIrProgram *ir,DynType ty
    large one cost a stack frame and a store per element at every use. */
 enum { LITERAL_NESTED = 1, LITERAL_SLICED = 2 };
 static bool constant_literals(BackendContext *ctx, const DynIrProgram *ir) {
-  if (!ir->expression_count) return true;
-  unsigned char *nested = calloc(ir->expression_count, 1);
+  /* No early return for a program without expressions (an empty main): the
+     debug trace header below still needs its symbol. */
+  unsigned char *nested = calloc(ir->expression_count ? ir->expression_count : 1, 1);
   if (!nested) return false;
   for (size_t id = 0; id < ir->expression_count; ++id) {
     const DynIrExpr *e = &ir->expressions[id];

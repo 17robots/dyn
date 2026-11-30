@@ -140,6 +140,12 @@ transparent huge pages set to `always`.
 
 ### Fixes
 
+- A debug build of a program whose `main` is empty (`fn main() {}`)
+  links on RISC-V: `riscv64-none`, `riscv32-none` and `riscv64-linux`
+  failed with "relocation to '?' out of range". With no expression in the
+  program the stack trace header was never laid out, so the address main
+  hands to `dyn_trace_start` named no symbol; x86-64 and AArch64 linked it
+  as a null pointer.
 - The `fields`, `variants` and `arguments` of `#typeof(T)` are static data
   on every backend. Past 512 bytes (17 members) they were built on the
   stack of the function that evaluated `#typeof`, so a `TypeInfo` returned
