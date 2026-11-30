@@ -111,6 +111,20 @@ use word accesses, with byte prefixes and tails; copies preserve overlap
 semantics. Both 32-bit targets emit DWARF with target-sized addresses and
 frame rules, including the biased Thumb frame pointer.
 
+`--profile-generate` (see `src/profile.h`) numbers the points of every
+emitted function (its entry, each `if` arm, loop body and `case` arm) in a
+preorder walk of the IR before inlining, which it skips. SSA code adds one
+to the point's word in the zero-fill symbol `__dyn_profile_counters`
+(`ssa_profile_count`) and runs loops without the pattern lowerings, so
+every body counts. `main` calls `dyn_profile_write`
+(`runtime/support/profile.dyn`) as it returns, with a header in the
+constants that points at the counters, the profile's text with a 0x01 byte
+for each count, and the file's path. With `--profile-use`, `src/native_opt.c`
+reads the counts for the same walk: they set the inliner's budgets and site
+weights, and mark statements and case arms that never ran
+(`DynIrStmt.profile_hint`, `DynIrCaseArm.profile_cold`), whose blocks
+`ssa_mark_cold` makes cold along with everything they dominate.
+
 Debug stack traces cost nothing per call. Every target keeps a frame-pointer
 chain, and debug objects carry a table in their constants: function ranges,
 pc-to-line rows and `function (path:` labels, with the target's frame layout

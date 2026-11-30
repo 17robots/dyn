@@ -993,7 +993,7 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
         a->case_arms[i].pattern_start,  a->case_arms[i].pattern_count,
         a->case_arms[i].body_start,     a->case_arms[i].body_count,
         a->case_arms[i].local_id,       a->case_arms[i].wildcard,
-        a->case_arms[i].pointer_binding};
+        a->case_arms[i].pointer_binding, false};
   for (size_t i = 0; i < ir->statement_count; ++i)
     if (ir->statements[i].kind == DYN_STMT_CASE) {
       DynIrStmt *st = &ir->statements[i];

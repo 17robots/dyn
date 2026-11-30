@@ -76,6 +76,14 @@ typedef struct {
   const char *linker_script; /* --linker-script: link with ld.lld -T instead. */
   const char *sample_profile;
   uint64_t profile_hash; /* Computed once per command, shared by module workers. */
+  /* --profile-generate: the program counts how often each branch arm, loop
+     body, case arm and function runs, and writes the counts to this file
+     when main returns (src/native_opt.c, runtime/support/profile.dyn). */
+  const char *profile_generate;
+  /* --profile-use: counts an instrumented build of the same program wrote;
+     they steer inlining and block layout. */
+  const char *profile_use;
+  uint64_t profile_use_hash;
   char *cpu, *features; /* Command-owned LLVM strings; contexts borrow these. */
   /* Symbols the explicit --link objects reference: Dyn functions with one
      of these symbols are kept and global. Command-owned. */

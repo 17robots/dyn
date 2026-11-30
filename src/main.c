@@ -996,6 +996,39 @@ static int execute_command(DynOptions *options, const char *compiler) {
     fprintf(stderr, "error: --sample-profile requires build/run\n");
     return 2;
   }
+  if ((options->optimization.profile_generate || options->optimization.profile_use) && (!native || !options->release)) {
+    fprintf(stderr, "error: --profile-generate and --profile-use require build/run --release\n");
+    return 2;
+  }
+  if (options->optimization.profile_generate && options->optimization.profile_use) {
+    fprintf(stderr, "error: --profile-generate and --profile-use build different programs; pass one\n");
+    return 2;
+  }
+  if (options->optimization.profile_generate && (options->runtime_support || options->shared ||
+      (strcmp(options->target, "x86_64-linux") && strcmp(options->target, "aarch64-linux") &&
+       strcmp(options->target, "riscv64-linux")))) {
+    fprintf(stderr, "error: --profile-generate builds Linux executables (x86_64, aarch64 or riscv64)\n");
+    return 2;
+  }
+  if (options->optimization.profile_generate && options->optimization.profile_generate[0] != '/') {
+    /* The program writes the profile wherever it runs: keep the path the
+       build was given. */
+    char directory[4096];
+    const char *relative = options->optimization.profile_generate;
+    size_t size = strlen(relative) + sizeof(directory) + 2;
+    char *absolute = getcwd(directory, sizeof(directory)) ? malloc(size) : NULL;
+    if (!absolute) {
+      fprintf(stderr, "error: cannot resolve --profile-generate %s\n", relative); return 2;
+    }
+    snprintf(absolute, size, "%s/%s", directory, relative);
+    options->optimization.profile_generate = absolute;
+  }
+  if (options->optimization.profile_use) {
+    options->optimization.profile_use_hash = dyn_cache_file_hash(options->optimization.profile_use);
+    if (!options->optimization.profile_use_hash) {
+      fprintf(stderr, "error: cannot read profile %s\n", options->optimization.profile_use); return 2;
+    }
+  }
   if (options->optimization.sample_profile) {
     options->optimization.profile_hash = dyn_cache_file_hash(options->optimization.sample_profile);
     if (!options->optimization.profile_hash) {

@@ -279,6 +279,12 @@ static uint64_t optimization_key(uint64_t hash, const DynOptions *options) {
   bool has_profile = o->sample_profile != NULL;
   hash = hash_bytes(hash, &has_profile, sizeof(has_profile));
   if (has_profile) hash = hash_bytes(hash, &o->profile_hash, sizeof(o->profile_hash));
+  /* An instrumented program embeds its profile's path. */
+  const char *generate = o->profile_generate ? o->profile_generate : "";
+  hash = hash_bytes(hash, generate, strlen(generate) + 1);
+  bool use = o->profile_use != NULL;
+  hash = hash_bytes(hash, &use, sizeof(use));
+  if (use) hash = hash_bytes(hash, &o->profile_use_hash, sizeof(o->profile_use_hash));
   return hash;
 }
 

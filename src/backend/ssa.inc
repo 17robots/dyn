@@ -138,6 +138,7 @@ typedef struct {
   uint8_t kind;
   bool sealed, reachable;
   bool cold;           /* every path from here ends in a failure exit */
+  bool profile_cold;   /* --profile-use: never ran in training */
   int32_t control;     /* SB_IF: condition; SB_RETURN: value or -1 */
   int32_t control2;    /* SB_RETURN: second word of a descriptor result */
   int32_t control3, control4; /* SB_RETURN: third and fourth result parts (AArch64 HFAs) */
@@ -631,6 +632,16 @@ static int32_t ssa_frame(Ssa *s, uint32_t offset) {
 }
 static int32_t ssa_symbol(Ssa *s, unsigned symbol, int kind, int64_t offset) {
   return ssa_emit(s, SO_SYMBOL, SC_INT, -1, -1, (int32_t)offset, symbol, kind);
+}
+/* --profile-generate: counter (1-based; 0 counts nothing) += 1. */
+static void ssa_profile_count(Ssa *s, uint32_t counter) {
+  if (!counter || s->current == UINT32_MAX || s->failed) return;
+  int32_t address = ssa_symbol(s, s->ctx->profile_symbol, SYM_LOCAL, 8 * (int64_t)(counter - 1));
+  int32_t value = ssa_load(s, address, -1, 1, 0, SSA_MEM(64, 0, 0));
+  ssa_store(s, address, -1, 1, 0, SSA_MEM(64, 0, 0), ssa_emit(s, SO_ADD, SC_INT, value, ssa_const(s, 1, SC_INT), -1, 0, 0));
+}
+static uint32_t ssa_profile_point(const Ssa *s, const DynIrStmt *st) {
+  return s->ctx->profile_point ? s->ctx->profile_point[st - s->ir->statements] : 0;
 }
 static bool ssa_local_index(Ssa *s, uint64_t id, uint32_t *local) {
   if (id < s->f->local_start || id - s->f->local_start >= s->f->local_count) { SSA_GIVE_UP(s); return false; }
@@ -2252,6 +2263,11 @@ static void ssa_return_value(Ssa *s, int32_t value, int32_t second) {
   const DynIrProgram *ir = s->ir;
   DynType type = s->f->return_type;
   if (s->current == UINT32_MAX) return;
+  /* An instrumented main writes the profile as it returns. */
+  if (s->f->is_main && s->ctx->profile_generate) {
+    ssa_emit(s, SO_CALL, SC_NONE, -1, -1, -1, RUNTIME_PROFILE_WRITE, 1);
+    s->calls = true;
+  }
   /* fn main() exits 0; fn main() i32 exits with its result. */
   if (s->f->is_main && (type != DYN_TYPE_I32 || value < 0)) { ssa_return(s, ssa_const(s, 0, SC_INT), -1); return; }
   if (type == DYN_TYPE_VOID || value_type(ir, type)) {
@@ -3131,6 +3147,8 @@ static bool ssa_pattern_range(Ssa *s, const DynIrPattern *p, DynType type, bool 
 /* An arm's binding and statements, then the jump past the case. */
 static void ssa_case_body(Ssa *s, const DynIrCaseArm *arm, int32_t pointer, uint32_t done, unsigned depth) {
   const DynIrProgram *ir = s->ir;
+  if (s->ctx->profile_arm) ssa_profile_count(s, s->ctx->profile_arm[arm - ir->case_arms]);
+  if (arm->profile_cold && s->current != UINT32_MAX) s->blocks[s->current].profile_cold = true;
   if (arm->local_id != UINT32_MAX) {
     uint32_t binding;
     if (!arm->pattern_count || !ssa_local_index(s, arm->local_id, &binding)) { SSA_GIVE_UP(s); return; }
@@ -3510,10 +3528,16 @@ static void ssa_statement_value(Ssa *s, const DynIrStmt *st, unsigned depth) {
     if (s->failed) return;
     ssa_condition(s, st->expression, yes, no, 0);
     ssa_seal(s, yes); ssa_seal(s, no);
+    /* --profile-use: an arm that never ran in training is cold. */
+    s->blocks[yes].profile_cold = st->profile_hint == DYN_PROFILE_BODY_COLD;
+    s->blocks[no].profile_cold = st->profile_hint == DYN_PROFILE_ELSE_COLD;
+    uint32_t point = ssa_profile_point(s, st);
     s->current = yes;
+    ssa_profile_count(s, point);
     ssa_statements(s, st->body_start, st->body_count, depth + 1);
     ssa_jump(s, join);
     s->current = no;
+    ssa_profile_count(s, point ? point + 1 : 0);
     ssa_statements(s, st->else_start, st->else_count, depth + 1);
     ssa_jump(s, join);
     ssa_seal(s, join);
@@ -3521,19 +3545,23 @@ static void ssa_statement_value(Ssa *s, const DynIrStmt *st, unsigned depth) {
     return;
   }
   case DYN_STMT_FOR: {
-    if (ssa_byte_fill(s, st)) return;
-    if (ssa_slice_zero_fill(s, st)) return;
-    if (ssa_byte_count(s, st)) return;
-    if (ssa_vector(s, st)) return;
-    if (ssa_sum(s, st, depth)) return;
-    if (ssa_axpy(s, st, depth)) return;
-    if (ssa_copy_loop(s, st, depth)) return;
-    if (ssa_short_loop(s, st, depth)) return;
+    /* An instrumented loop runs as written, so its body counts. */
+    bool patterns = !s->ctx->profile_generate;
+    if (patterns && ssa_byte_fill(s, st)) return;
+    if (patterns && ssa_slice_zero_fill(s, st)) return;
+    if (patterns && ssa_byte_count(s, st)) return;
+    if (patterns && ssa_vector(s, st)) return;
+    if (patterns && ssa_sum(s, st, depth)) return;
+    if (patterns && ssa_axpy(s, st, depth)) return;
+    if (patterns && ssa_copy_loop(s, st, depth)) return;
+    if (patterns && ssa_short_loop(s, st, depth)) return;
+    uint32_t point = ssa_profile_point(s, st);
     uint32_t counter = s->variable_count + s->hidden_variables++;
     ++s->loop_depth;
     uint32_t header = ssa_block(s), body = ssa_block(s), latch = ssa_block(s), exit = ssa_block(s);
     --s->loop_depth;
     if (s->failed) return;
+    s->blocks[body].profile_cold = st->profile_hint == DYN_PROFILE_BODY_COLD;
     s->blocks[exit].loop_depth = s->loop_depth;
     if (st->for_range) {
       if (st->for_pointer) break;
@@ -3562,6 +3590,7 @@ static void ssa_statement_value(Ssa *s, const DynIrStmt *st, unsigned depth) {
       ssa_branch(s, ssa_compare(s, at, stop, exit_when), exit, body);
       ssa_seal(s, body);
       s->current = body;
+      ssa_profile_count(s, point);
       int32_t value = at;
       if (st->for_reverse && !inclusive) value = ssa_emit(s, SO_ADD, SC_INT, at, ssa_const(s, UINT64_MAX, SC_INT), -1, 0, 0);
       ssa_set_local(s, binding, value, -1);
@@ -3617,6 +3646,7 @@ static void ssa_statement_value(Ssa *s, const DynIrStmt *st, unsigned depth) {
       else ssa_branch(s, ssa_compare(s, at, length, CC_AE), exit, body);
       ssa_seal(s, body);
       s->current = body;
+      ssa_profile_count(s, point);
       int32_t index = st->for_reverse ? ssa_emit(s, SO_ADD, SC_INT, at, ssa_const(s, UINT64_MAX, SC_INT), -1, 0, 0) : at;
       int32_t address = ssa_element(s, data, index, size);
       if (st->for_index) ssa_set_local(s, index_binding, index, -1);
@@ -3654,6 +3684,7 @@ static void ssa_statement_value(Ssa *s, const DynIrStmt *st, unsigned depth) {
       else ssa_jump(s, body);
       ssa_seal(s, body);
       s->current = body;
+      ssa_profile_count(s, point);
       ssa_loop_body(s, st, latch, exit, depth);
       ssa_seal(s, latch);
       s->current = s->blocks[latch].preds.count ? latch : UINT32_MAX;
@@ -3946,6 +3977,7 @@ static void ssa_build(Ssa *s) {
     (void)call;
     s->calls = true;
   }
+  if (ctx->profile_entry) ssa_profile_count(s, ctx->profile_entry[f - ir->functions]);
   /* Self tail calls: the body starts in a block of its own, sealed once
      every jump back into it is known. */
   if (!ctx->debug_mode && !ctx->dwarf && !ctx->rv32 && !ctx->t32 && f->body_count && !f->is_main) {
@@ -9536,6 +9568,14 @@ static void ssa_loop_depths(Ssa *s, const uint32_t *order, uint32_t n) {
    block never is. */
 static void ssa_mark_cold(Ssa *s, const uint32_t *order, uint32_t n) {
   for (uint32_t i = 0; i < n; ++i) s->blocks[order[i]].cold = false;
+  /* With a profile, so is a block that never ran in training, and every
+     block it dominates: order is a reverse postorder, so a block's
+     dominator comes before it. */
+  for (uint32_t i = 1; i < n; ++i) {
+    SsaBlock *block = &s->blocks[order[i]];
+    uint32_t idom = block->idom;
+    block->cold = block->profile_cold || (idom < s->block_count && idom != order[0] && s->blocks[idom].cold);
+  }
   for (bool changed = true; changed;) {
     changed = false;
     for (uint32_t i = n; i-- > 1;) {
@@ -12156,6 +12196,7 @@ static void ssa_call_emit(SsaEmit *e, SsaBlock *block, uint32_t *k) {
   else if (v->aux2 == 2) CODE(0xff, 0xd0); /* call rax */
   else if (v->aux2 == 1) {
     if (v->aux == 1) trace_start_argument(ctx);
+    if (v->aux == RUNTIME_PROFILE_WRITE) profile_write_argument(ctx);
     runtime_call(ctx, (unsigned)v->aux);
   }
   else if (ctx->win64) { byte(ctx, 0xe8); relocate(ctx, (unsigned)v->aux, R_X86_64_PLT32, -4); word(ctx, 0); } /* home area is in the frame */
@@ -14367,6 +14408,12 @@ allocate:
   }
   ssa_fuse(s, order, n);
   ssa_loop_depths(s, order, n);
+  /* Split edges have no dominators yet; profile coldness follows them. */
+  for (uint32_t i = 0; i < n; ++i)
+    if (s->blocks[order[i]].profile_cold) {
+      ssa_dominators(s, order, n);
+      break;
+    }
   ssa_mark_cold(s, order, n);
   p->optimize_ms += backend_timing(&source->context, &phase);
   p->alloc.order = order; p->alloc.n = n;

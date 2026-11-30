@@ -33,6 +33,8 @@ void dyn_cli_help(const char *command) {
       "  --filter <substring>  (filter tests/benchmarks/fuzz targets by name)\n"
       "  --iterations <count>  (iteration count for dyn bench / dyn fuzz)\n"
       "  --sample-profile <text profile>  (release builds only)\n"
+      "  --profile-generate <file>  (release: the program writes its branch and call counts to file when main returns)\n"
+      "  --profile-use <file>  (release: inline and lay out code by the counts --profile-generate wrote)\n"
       "  --backend <auto|native>  independent code generator\n"
       "  --link <object-archive-so-or-.S>  (repeatable explicit FFI input; .S/.s files use the built-in assembler)\n"
       "  --board <file.dcf|name>  (bare metal: memory layout, runtime and section placement; a name picks a shipped board)\n"
@@ -51,7 +53,7 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
   o->command = argv[1];
   for (int i = 2; i < argc; ++i) {
     const char *a = argv[i];
-    if (strcmp(a, "--output") == 0 || strcmp(a, "--target") == 0 || strcmp(a, "--link") == 0 || strcmp(a, "--diagnostics") == 0 || strcmp(a, "--jobs") == 0 || strcmp(a, "--max-work") == 0 || strcmp(a, "--cpu") == 0 || strcmp(a, "--opt-level") == 0 || strcmp(a, "--sample-profile") == 0 || strcmp(a, "--backend") == 0 || strcmp(a, "--filter") == 0 || strcmp(a, "--iterations") == 0 || strcmp(a, "--board") == 0 || strcmp(a, "--runtime") == 0 || strcmp(a, "--linker-script") == 0) {
+    if (strcmp(a, "--output") == 0 || strcmp(a, "--target") == 0 || strcmp(a, "--link") == 0 || strcmp(a, "--diagnostics") == 0 || strcmp(a, "--jobs") == 0 || strcmp(a, "--max-work") == 0 || strcmp(a, "--cpu") == 0 || strcmp(a, "--opt-level") == 0 || strcmp(a, "--sample-profile") == 0 || strcmp(a, "--profile-generate") == 0 || strcmp(a, "--profile-use") == 0 || strcmp(a, "--backend") == 0 || strcmp(a, "--filter") == 0 || strcmp(a, "--iterations") == 0 || strcmp(a, "--board") == 0 || strcmp(a, "--runtime") == 0 || strcmp(a, "--linker-script") == 0) {
       if (++i >= argc) {
         fprintf(stderr, "error: %s requires a value\n", a);
         return 2;
@@ -100,6 +102,10 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
         }
       } else if (strcmp(a, "--sample-profile") == 0) {
         o->optimization.sample_profile = argv[i];
+      } else if (strcmp(a, "--profile-generate") == 0) {
+        o->optimization.profile_generate = argv[i];
+      } else if (strcmp(a, "--profile-use") == 0) {
+        o->optimization.profile_use = argv[i];
       }
       else if (strcmp(a, "--diagnostics") == 0) {
         if (strcmp(argv[i], "json")) {
@@ -201,7 +207,8 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
   if (o->emit_ir && (strcmp(o->command, "build") || o->emit_object || o->emit_asm ||
       o->no_link || o->runtime_support || o->link_input_count || o->release ||
       o->debug_info_set || o->optimization.level || o->optimization.native_cpu ||
-      o->optimization.sample_profile || o->optimization.remarks || o->backend != DYN_BACKEND_AUTO)) {
+      o->optimization.sample_profile || o->optimization.profile_generate || o->optimization.profile_use ||
+      o->optimization.remarks || o->backend != DYN_BACKEND_AUTO)) {
     fprintf(stderr, "error: --emit-ir requires build without code-generation, link or optimization options\n");
     return 2;
   }

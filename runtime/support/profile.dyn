@@ -1,0 +1,132 @@
+#target(kernel: linux)
+// --profile-generate: an instrumented program's main calls dyn_profile_write
+// as it returns, with the header the compiler wrote (profile_header_write in
+// src/backend/driver.c): six words, {counters, counter count, layout,
+// layout bytes, path, path bytes}. The layout is the profile's text with a
+// 0x01 byte where the next counter's decimal value goes, in counter order;
+// the path ends in a NUL byte. When the file already holds a profile of the
+// same program (the same layout), its counts are added first, so training
+// runs accumulate; anything else there is replaced. A write that fails
+// leaves the file short, which --profile-use rejects.
+const profile_buffer_bytes: usize = 4096
+fn profile_word(at: usize) usize {
+  return #cast(*const usize, at).*
+}
+struct ProfileOut {
+  descriptor: i64,
+  used: usize,
+  failed: bool,
+  bytes: [4096]u8,
+}
+fn profile_flush(out: *ProfileOut) {
+  offset: usize = 0
+  for offset < out.used && !out.failed {
+    written := syscall_raw(write_number(), out.descriptor, #cast(i64, #cast(usize, &out.bytes[offset])), #cast(i64, out.used - offset), 0, 0, 0)
+    if written <= 0 {
+      out.failed = true
+    } else {
+      offset += #cast(usize, written)
+    }
+  }
+  out.used = 0
+}
+fn profile_byte(out: *ProfileOut, byte: u8) {
+  if out.used == profile_buffer_bytes {
+    profile_flush(out)
+  }
+  out.bytes[out.used] = byte
+  out.used += 1
+}
+fn profile_number(out: *ProfileOut, value: u64) {
+  digits: [20]u8
+  count: usize = 0
+  rest := value
+  for {
+    digits[count] = #cast(u8, rest % 10) + '0'
+    count += 1
+    rest /= 10
+    if rest == 0 { break }
+  }
+  for count > 0 {
+    count -= 1
+    profile_byte(out, digits[count])
+  }
+}
+// The decimal number at text[at..], its end in *at; false without digits.
+fn profile_parse(text: []const u8, at: *usize, value: *u64) bool {
+  start := at.*
+  total: u64 = 0
+  for at.* < text.len && text[at.*] >= '0' && text[at.*] <= '9' {
+    total = #wrapping(total * 10 + #cast(u64, text[at.*] - '0'))
+    at.* += 1
+  }
+  value.* = total
+  return at.* > start
+}
+// Whether old follows layout, a number at each 0x01; with add, adds them.
+fn profile_follow(old: []const u8, layout: []const u8, counters: usize, count: usize, add: bool) bool {
+  at: usize = 0
+  next: usize = 0
+  for byte in layout {
+    if byte != 1 {
+      if at >= old.len || old[at] != byte { return false }
+      at += 1
+    } else {
+      value: u64 = 0
+      if next >= count || !profile_parse(old, &at, &value) { return false }
+      if add {
+        slot := #cast(*u64, counters + 8 * next)
+        slot.* = #wrapping(slot.* + value)
+      }
+      next += 1
+    }
+  }
+  return at == old.len
+}
+// Adds the counts of an existing profile of this program at path.
+fn profile_merge(counters: usize, count: usize, layout: []const u8, path: usize) {
+  // openat(AT_FDCWD, path, O_RDONLY | O_CLOEXEC)
+  descriptor := syscall_raw(openat_number(), -100, #cast(i64, path), 0x80000, 0, 0, 0)
+  if descriptor < 0 { return }
+  capacity := layout.len + 21 * count + 1
+  base := runtime_pages(#cast(u64, capacity))
+  if base == 0 {
+    _ = syscall_raw(close_number(), descriptor, 0, 0, 0, 0, 0)
+    return
+  }
+  bytes := #slice(#cast(*u8, #cast(usize, base)), capacity)
+  used: usize = 0
+  for used < capacity {
+    got := syscall_raw(read_number(), descriptor, #cast(i64, #cast(usize, &bytes[used])), #cast(i64, capacity - used), 0, 0, 0)
+    if got <= 0 { break }
+    used += #cast(usize, got)
+  }
+  _ = syscall_raw(close_number(), descriptor, 0, 0, 0, 0, 0)
+  old := bytes[..used]
+  if used < capacity && profile_follow(old, layout, counters, count, false) {
+    _ = profile_follow(old, layout, counters, count, true)
+  }
+}
+pub fn dyn_profile_write(header: usize) {
+  counters := profile_word(header)
+  count := profile_word(header + #sizeof(usize))
+  layout := #slice(#cast(*const u8, profile_word(header + 2 * #sizeof(usize))), profile_word(header + 3 * #sizeof(usize)))
+  path := profile_word(header + 4 * #sizeof(usize))
+  profile_merge(counters, count, layout, path)
+  // openat(AT_FDCWD, path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644)
+  descriptor := syscall_raw(openat_number(), -100, #cast(i64, path), 0x80241, 0x1a4, 0, 0)
+  if descriptor < 0 { return }
+  out: ProfileOut
+  out.descriptor = descriptor
+  next: usize = 0
+  for byte in layout {
+    if byte != 1 {
+      profile_byte(&out, byte)
+    } else if next < count {
+      profile_number(&out, #cast(*const u64, counters + 8 * next).*)
+      next += 1
+    }
+  }
+  profile_flush(&out)
+  _ = syscall_raw(close_number(), descriptor, 0, 0, 0, 0, 0)
+}

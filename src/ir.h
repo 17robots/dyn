@@ -161,7 +161,12 @@ typedef struct {
   uint8_t assignment_op;
   /* for_index: the loop also sets local_id + 1 to the element index. */
   bool defer_block : 1, for_pointer : 1, for_range : 1, for_inclusive : 1, for_reverse : 1, for_index : 1;
+  /* --profile-use (src/native_opt.c profile_hints): DYN_PROFILE_BODY_COLD
+     when an if's body or a for's body never ran in training while the
+     statement did, DYN_PROFILE_ELSE_COLD when an if's else never did. */
+  uint8_t profile_hint;
 } DynIrStmt;
+enum { DYN_PROFILE_BODY_COLD = 1, DYN_PROFILE_ELSE_COLD = 2 };
 _Static_assert(sizeof(DynIrStmt) <= 64, "DynIrStmt grew past one cache line");
 _Static_assert(DYN_OP_SHR <= UINT8_MAX, "DynOperator no longer fits DynIrStmt.assignment_op");
 typedef struct {
@@ -177,6 +182,8 @@ typedef struct {
 typedef struct {
   uint32_t pattern_start, pattern_count, body_start, body_count, local_id;
   bool wildcard, pointer_binding;
+  /* --profile-use: the arm never ran in training while the case did. */
+  bool profile_cold;
 } DynIrCaseArm;
 typedef struct DynIrProgram {
   DynIrExpr *expressions;

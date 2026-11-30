@@ -90,6 +90,16 @@ user cycles, the minimum of five runs, on the lang-compare programs
   The branch on the short circuit's result is threaded back into the tests
   that set it. The DCF reader runs another 13-17% fewer cycles, the
   unmodified lang-compare parser 6%.
+- Profile-guided builds: `--profile-generate FILE` builds an instrumented
+  Linux release program that counts function calls, `if` arms, loop bodies
+  and `case` arms and writes them to FILE when `main` returns (runs add
+  up); `--profile-use FILE` then gives hot functions eight times the
+  inlining budget and cold ones none, ranks call sites by their counts, and
+  moves code that never ran out of the hot path. The lang-compare parser
+  runs 19% fewer cycles than plain `--release`, DCF `check` 5%. See
+  [the toolchain guide](docs/guide/independent-toolchain.md#profile-guided-builds).
+  Linux programs carry 112 more bytes of read-only data from the runtime's
+  profile writer.
 
 ## 0.1.0-preview.51
 

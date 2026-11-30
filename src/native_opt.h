@@ -5,6 +5,8 @@ typedef struct {
   DynIrProgram ir;
   size_t folded, propagated, branches, calls, inlined;
   bool owns_expansion;
+  /* --profile-use: the case arms, copied to hold their hints. */
+  DynIrCaseArm *owned_arms;
 } DynNativeOptimization;
 /* The result owns transformed node arrays and borrows names/types.
    Input remains immutable, so concurrent module emission is safe. */
