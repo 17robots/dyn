@@ -14,6 +14,12 @@ servers so they pick up the new `dyn`.
 
 ## Unreleased
 
+- The tree emitter (debug builds on the 32-bit targets, `DYN_NO_SSA=1`)
+  stores an `#asm` output that is a local straight into it, and loads a
+  register-wide local input straight into its register, instead of copying
+  both through frame words and the stack: riscv64 `compare_exchange_u32`
+  is 583 instructions there instead of 705, `fetch_add_u32` 278 instead of
+  330.
 - `#asm` takes a `const` built from `#sizeof`, `#offsetof`, arithmetic and
   `#cast` as an immediate, negative ones included (`const Down: isize =
   -#cast(isize, #sizeof(TrapFrame))`), also in a function whose body is

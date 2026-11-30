@@ -128,8 +128,11 @@ typedef struct {
   unsigned initializer_symbol, initializer_flag_symbol, first_global, dll_entry_symbol;
   bool shared;
   unsigned runtime_index[RUNTIME_COUNT], stack_slots, frame_bytes, local_words;
-  /* Tree emitter: the frame words of the last #asm's outputs, or 0. */
-  uint32_t asm_results;
+  /* Tree emitter: the frame words of the last #asm's outputs, or 0. An
+     output stored straight into its local is in asm_direct, with the
+     local in asm_direct_local, and its assignment emits nothing. */
+  uint32_t asm_results, asm_direct;
+  uint32_t asm_direct_local[32];
   /* Bare-metal stack checks (RISC-V and Thumb) read the limit from
      dyn_stack_limit, a word the program defines weakly in .data with
      bare_stack_limit as its value (a runtime or kernel may define it
@@ -2641,6 +2644,16 @@ static bool block_statements_value(BackendContext *ctx, const DynIrProgram *ir, 
       if (test->kind == DYN_EXPR_BOOL) reachable = reachable && (test->boolean ? then_falls : else_falls);
       else reachable = reachable && (then_falls || else_falls);
     } else if (s->kind == DYN_STMT_LOCAL || s->kind == DYN_STMT_ASSIGN) {
+      /* An #asm output already in its local (tree_asm stored it there). */
+      if (s->kind == DYN_STMT_ASSIGN && s->assignment_op == DYN_OP_NONE && s->expression < ir->expression_count &&
+          ir->expressions[s->expression].kind == DYN_EXPR_ASM_RESULT && ir->expressions[s->expression].integer < 32 &&
+          (ctx->asm_direct >> ir->expressions[s->expression].integer & 1)) {
+        uint64_t operand = ir->expressions[s->expression].integer, local = UINT64_MAX;
+        if (s->target == DYN_NO_EXPR) local = s->local_id;
+        else if (s->target < ir->expression_count && ir->expressions[s->target].kind == DYN_EXPR_NAME)
+          local = ir->expressions[s->target].integer;
+        if (local == ctx->asm_direct_local[operand]) continue;
+      }
       if (s->kind == DYN_STMT_ASSIGN && s->local_id == UINT32_MAX && s->target == DYN_NO_EXPR) {
         if (!expression(ctx, ir, f, s->expression, 0)) return false;
         continue;
@@ -3022,8 +3035,9 @@ static bool tree_asm(BackendContext *ctx, const DynIrProgram *ir, const DynIrFun
       return false;
     }
   }
-  /* Inputs: evaluate and push in order, pop in reverse. */
-  uint32_t pushed[32], push_count = 0;
+  /* Inputs: evaluate and push in order, pop in reverse; register-wide
+     locals load last, straight into their registers. */
+  uint32_t pushed[32], push_count = 0, loads[32], load_offsets[32], load_count = 0;
   for (uint32_t i = 0; i < e->item_count; ++i) {
     if (abstract[i] < 0 || !(block.holes[i].access & ASM_ACCESS_READ) || infos[i].kind == ASM_HOLE_CONSTANT) continue;
     const DynIrExpr *x = &ir->expressions[ir->items[e->item_start + i].expression];
@@ -3035,11 +3049,22 @@ static bool tree_asm(BackendContext *ctx, const DynIrProgram *ir, const DynIrFun
       if (same && abstract[j] == abstract[i] && (block.holes[j].access & ASM_ACCESS_READ)) repeated = true;
     }
     if (overwritten || repeated) continue;
+    /* A register-wide local loads straight into its register below. */
+    uint32_t offset = 0;
+    if (x->kind == DYN_EXPR_NAME && x->integer >= f->local_start && x->integer - f->local_start < f->local_count &&
+        !ctx->local_alias[x->integer - f->local_start] && scalar(ir, x->type) && !payload_enum(ir, x->type) &&
+        memory_bits(storage_type(ir, x->type)) == (ctx->rv32 || ctx->t32 ? 32u : 64u) &&
+        local_slot(ctx, f, x->integer, &offset)) {
+      loads[load_count] = i;
+      load_offsets[load_count++] = offset;
+      continue;
+    }
     if (!expression(ctx, ir, f, ir->items[e->item_start + i].expression, depth + 1)) { asm_block_free(&block); return false; }
     isa_push(ctx, R_A);
     pushed[push_count++] = i;
   }
   for (uint32_t k = push_count; k-- > 0;) isa_pop(ctx, (Reg)abstract[pushed[k]]);
+  for (uint32_t k = 0; k < load_count; ++k) isa_load(ctx, (Reg)abstract[loads[k]], load_offsets[k]);
   for (uint32_t i = 0; i < e->item_count; ++i) {
     if (abstract[i] >= 0) {
       values[i].as = ASM_OPERAND_REG;
@@ -3053,8 +3078,39 @@ static bool tree_asm(BackendContext *ctx, const DynIrProgram *ir, const DynIrFun
   for (int r = 0; r < 32; ++r) if (saved >> r & 1 && !asm_save(ctx, r, false)) { asm_block_free(&block); return false; }
   bool ok = asm_place(ctx, ir, id, infos, values, symbols);
   for (int r = 32; r-- > 0;) if (ok && saved >> r & 1 && !asm_save(ctx, r, true)) ok = false;
-  for (uint32_t i = 0; ok && i < e->item_count; ++i)
-    if (abstract[i] >= 0 && (block.holes[i].access & ASM_ACCESS_WRITE)) isa_store(ctx, (Reg)abstract[i], base + 8 * i);
+  /* An output that is a local goes straight to it: a register-wide value
+     as it is, a narrower one normalized in A when it is there; the rest
+     through the frame words its assignment reads. */
+  ctx->asm_direct = 0;
+  unsigned register_bits = ctx->rv32 || ctx->t32 ? 32 : 64;
+  for (uint32_t i = 0; ok && i < e->item_count; ++i) {
+    if (abstract[i] < 0 || !(block.holes[i].access & ASM_ACCESS_WRITE)) continue;
+    const DynIrExpr *x = &ir->expressions[ir->items[e->item_start + i].expression];
+    uint32_t offset = 0;
+    bool local = x->kind == DYN_EXPR_NAME && x->integer >= f->local_start && x->integer - f->local_start < f->local_count &&
+                 !ctx->local_alias[x->integer - f->local_start] && scalar(ir, x->type) &&
+                 !payload_enum(ir, x->type) && local_slot(ctx, f, x->integer, &offset);
+    unsigned bits = local ? memory_bits(storage_type(ir, x->type)) : 0;
+    /* The same variable listed twice is one register: one store serves both. */
+    bool repeated = false;
+    for (uint32_t j = 0; j < i; ++j)
+      if (abstract[j] == abstract[i] && (block.holes[j].access & ASM_ACCESS_WRITE)) {
+        repeated = true;
+        if ((ctx->asm_direct >> j & 1) && local && ctx->asm_direct_local[j] == (uint32_t)x->integer) {
+          ctx->asm_direct |= UINT32_C(1) << i;
+          ctx->asm_direct_local[i] = (uint32_t)x->integer;
+        }
+      }
+    if (ctx->asm_direct >> i & 1) continue;
+    if (local && !repeated && (bits == register_bits || (abstract[i] == R_A && bits < register_bits))) {
+      if (bits < register_bits) normalize(ctx, x->type);
+      isa_store(ctx, (Reg)abstract[i], offset);
+      ctx->asm_direct |= UINT32_C(1) << i;
+      ctx->asm_direct_local[i] = (uint32_t)x->integer;
+      continue;
+    }
+    isa_store(ctx, (Reg)abstract[i], base + 8 * i);
+  }
   ctx->asm_results = base;
   asm_block_free(&block);
   return ok && !ctx->text.failed;
