@@ -130,6 +130,9 @@ user cycles, the minimum of five runs, on the lang-compare programs
   instead of moving to new storage and leaving the old in the arena: an
   array alone on its arena uses half the memory (a million `u64`s in 8 MiB
   instead of 16).
+- A leaf function whose only calls are its failed checks (bounds, nil,
+  alignment) no longer sets up a frame: the failure paths do it before they
+  report. The lang-compare parser runs 3-4% fewer cycles.
 
 ## 0.1.0-preview.51
 

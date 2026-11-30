@@ -13997,8 +13997,11 @@ static bool ssa_emit_function(SsaEmit *e, const uint32_t *order, uint32_t n) {
     for (uint32_t vk = 0; vk < block->values.count && leaf_plain; ++vk) {
       SsaValue *v = &s->values[block->values.items[vk]];
       if (v->dead) continue;
-      if (v->op == SO_CHECK || v->op == SO_PANIC || v->op == SO_TRAP || v->op == SO_CALL ||
-          v->op == SO_FRAME || v->op == SO_VLOOP || (v->op == SO_PARAM && v->aux >= SSA_STACK))
+      /* A check fails through a path that sets the frame up itself (see the
+         failure paths below), so a leaf with checks needs none either. */
+      if (v->op == SO_PANIC || v->op == SO_TRAP || v->op == SO_CALL ||
+          v->op == SO_FRAME || v->op == SO_VLOOP || (v->op == SO_PARAM && v->aux >= SSA_STACK) ||
+          (v->op == SO_CHECK && !ssa_pass_on("frameless_checks")))
         leaf_plain = false;
     }
   }
@@ -14391,6 +14394,10 @@ static bool ssa_emit_function(SsaEmit *e, const uint32_t *order, uint32_t n) {
          debugger and stack traces. */
       if (pos) { e->last_pos = 0; ssa_debug_position(e, pos); }
       size_t length, at = ssa_check_name(e, origin, pos, &length);
+      /* A function without a frame makes one here, so the call finds the
+         stack aligned and the frame chain whole. */
+      if (e->omit_fp && ctx->a64) { a64_word(ctx, 0xa9bf7bfdu); a64_word(ctx, 0x910003fdu); } /* stp x29, x30, [sp, #-16]!; mov x29, sp */
+      else if (e->omit_fp) CODE(0x55, 0x48, 0x89, 0xe5); /* push rbp; mov rbp, rsp */
       if (e->stub_uses[i].values) ssa_report_values(e, e->stub_uses[i].index, e->stub_uses[i].limit);
       isa_string_arguments(ctx, at, (size_t)kind << 24 | (e->stub_uses[i].values ? 0x800000u : 0) | length);
       runtime_call(ctx, RUNTIME_CHECK_FAILED);

@@ -171,7 +171,10 @@ are 16 bytes so SP stays aligned. In release builds, integer locals that never
 escape and do not live across deferred cleanup move to callee-saved registers.
 
 Runtime-check failures share one failure path per check kind and originating
-function; later checks with the same origin branch to it. Paths that run pending defers and then panic, keep
+function; later checks with the same origin branch to it. In release code a
+leaf function whose only calls are those failure paths (no calls, no stack
+use) has no frame setup: each failure path sets the frame up itself before
+calling `dyn_check_failed`. Paths that run pending defers and then panic, keep
 unwinding or return share one cleanup ladder per defer stack.
 
 Code generation records symbols and relocations in ELF form. `coff.inc` and

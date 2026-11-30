@@ -109,8 +109,12 @@ def index_checks(listing, name):
     stubs = set()
     for at, line in enumerate(lines):
         if re.search(r'mov\s+\$0x7[0-9a-f]{6},%esi', line):
-            # The failure path starts at the lea before this mov.
-            stubs.add(lines[at - 1].split(':')[0].strip())
+            # The failure path starts at the lea before this mov, or at the
+            # frame setup before that in a function without a frame.
+            start = at - 1
+            while start > 0 and re.search(r'push\s+%rbp$|mov\s+%rsp,%rbp$', lines[start - 1]):
+                start -= 1
+            stubs.add(lines[start].split(':')[0].strip())
     return sum(1 for line in lines for stub in stubs if re.search(rf'\bj\w+\s+{stub}\b', line))
 
 
