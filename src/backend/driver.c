@@ -243,6 +243,12 @@ typedef struct {
      empty. Emission shards (ssa_shard_new) copy every field above this
      line and leave these zeroed, so they cost nothing until touched. ---- */
   unsigned *symbol_remap; /* 2 * symbol_capacity + RUNTIME_COUNT */
+  /* Windows unwind data per function: text start, prologue bytes, frame
+     bytes, saved home registers; symbol_capacity of them. Here, beside the
+     fields a shard copies, so that setting them touches no page of the
+     arrays below: one written word there can fault in a 2 MiB huge page. */
+  uint32_t (*unwind_frames)[4];
+  uint32_t (*arm_epilogues)[2]; /* frame index, text offset; 8 * symbol_capacity */
   uint32_t local_offsets[MAX_LOCALS];
   signed char allocator_registers[MAX_LOCALS];
   bool local_alias[MAX_LOCALS];
@@ -265,10 +271,6 @@ typedef struct {
   size_t local_scope_begin[MAX_LOCALS], local_scope_end[MAX_LOCALS];
   uint32_t scope_stack[MAX_LOCALS];
   uint32_t rv_anchors[MAX_NODES];
-  /* Windows unwind data per function: text start, prologue bytes, frame
-     bytes, saved home registers; symbol_capacity of them. */
-  uint32_t (*unwind_frames)[4];
-  uint32_t (*arm_epilogues)[2]; /* frame index, text offset; 8 * symbol_capacity */
   uint32_t ladder_pool[16384];
 } BackendContext;
 enum { LADDER_PANIC, LADDER_UNWIND, LADDER_RETURN };
