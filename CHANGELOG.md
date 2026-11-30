@@ -194,6 +194,19 @@ transparent huge pages set to `always`.
   operands next to `mov rax`/`mul`/`rdx` failed with "more register
   operands than free registers".
 
+### Tools
+
+- Board files, `dyn.dcf` and `dyn.lock` are read with DCF 0.2
+  (`vendor/dcf/dcf.h`). Existing files read the same. Words need no quotes
+  (`target = riscv64-none`, `image { region = ram }`, `rev = v1.2.0`; URLs
+  and text with spaces still do), and dotted keys set table members
+  (`image.region = ram`). `boards/board.schema.dcf`,
+  `docs/guide/dyn.schema.dcf` and `docs/guide/dyn.lock.schema.dcf` (what
+  `dyn get --schema` and `--lock-schema` print) are now DCF 0.2 type lines,
+  `memory: [{ name: string required ... }] required min 1`; the shipped
+  boards and the guides use bare words. A schema of your own in the 0.1 rule
+  form converts with the DCF tool's `dcf migrate-schema`.
+
 ## 0.1.0-preview.53
 
 No language changes. A faster backend (small `T!E` calls fold to branches,

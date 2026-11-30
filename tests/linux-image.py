@@ -169,7 +169,7 @@ with tempfile.TemporaryDirectory() as directory:
     # Not riscv64-none, or a linker script: errors.
     rv32 = work / 'rv32.dcf'
     rv32.write_text((ROOT / 'boards/qemu-virt-riscv32.dcf').read_text().replace(
-        'image { region = "ram" }', 'image { region = "ram", format = "linux" }'))
+        'image { region = ram }', 'image { region = ram, format = linux }'))
     result = run(DYN, 'build', HELLO, '--board', rv32, '--quiet', '--output', work / 'rv32')
     expect(result.returncode != 0 and 'image.format: a Linux Image is for riscv64-none' in result.stderr,
            result.stderr)

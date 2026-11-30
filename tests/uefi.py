@@ -441,7 +441,7 @@ with tempfile.TemporaryDirectory() as directory:
         print('uefi: no qemu-system-aarch64 or AArch64 EDK2; checked the aarch64 images only')
     rv = work / 'rv.dcf'
     rv.write_text((ROOT / 'boards/qemu-virt-riscv64.dcf').read_text().replace(
-        'image { region = "ram" }', 'image { region = "ram", format = "efi" }'))
+        'image { region = ram }', 'image { region = ram, format = efi }'))
     result = subprocess.run([DYN, 'build', app, '--board', rv, '--quiet', '--output', work / 'x'],
                             capture_output=True, text=True, timeout=60)
     expect(result.returncode != 0 and 'an EFI application is for x86_64-none or aarch64-none' in result.stderr,

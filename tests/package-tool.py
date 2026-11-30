@@ -182,7 +182,7 @@ def main():
         for text, message in (('dependencies {\n  x { git = "a", archive = "b" }\n}\n', 'not both'),
                               ('dependencies {\n  x { rev = "v1" }\n}\n', 'needs git or archive'),
                               ('dependencies {\n  Bad { git = "a" }\n}\n', 'lowercase'),
-                              ('dependencies {\n  x { git = a }\n}\n', 'dyn.dcf:2'),
+                              ('dependencies {\n  x { git = https://example.invalid/x }\n}\n', 'dyn.dcf:2:13'),
                               ('dependencies {\n  x { git = "a", branch = "b" }\n}\n', 'branch')):
             manifest.write_text(text)
             failed = dyn('get', status=1)

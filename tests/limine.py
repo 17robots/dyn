@@ -90,7 +90,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-limine-') as temporary:
                  check=False)
     assert result.returncode and '--no-float' in result.stdout, result.stdout
     board = work / 'hard.dcf'
-    board.write_text(BOARD.read_text().replace('float = "none"\n', ''))
+    board.write_text(BOARD.read_text().replace('float = none\n', ''))
     result = run(DYN, 'build', KERNEL, '--board', board, '--quiet', '--no-cache', '--output', work / 'h.elf',
                  check=False)
     assert result.returncode and 'x86_64-none builds without floating point' in result.stdout, result.stdout

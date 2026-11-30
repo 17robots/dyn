@@ -1,17 +1,13 @@
 // The schema of dyn.lock, which dyn get writes.
-version { type = "int", required = true, min = 1, max = 1 }
-packages {
-  type = "map"
-  value {
-    type = "table"
-    fields {
-      git { type = "string" }
-      rev { type = "string" }
-      archive { type = "string" }
-      sha256 { type = "string" }
-      dir { type = "string" }
-      commit { type = "string", doc = "With git: the commit rev named when the lock was written." }
-      hash { type = "string", required = true, doc = "sha256: and the hash of the package's files (see dyn get)." }
-    }
-  }
+version: int required min 1 max 1
+packages: map {
+  git: string
+  rev: string
+  archive: string
+  sha256: string
+  dir: string
+  /// With git: the commit rev named when the lock was written.
+  commit: string
+  /// sha256: and the hash of the package's files (see dyn get).
+  hash: string required
 }

@@ -292,7 +292,7 @@ heap { boot = true }
     # 4. Runtime none: the program's export fn entry and console hook.
     hooks = work / 'hooks.dcf'
     hooks.write_text((ROOT / 'boards/qemu-virt-aarch64.dcf').read_text().replace(
-        'target = "aarch64-none"', 'target = "aarch64-none"\nruntime = "none"\nentry = "kmain"'))
+        'target = aarch64-none', 'target = aarch64-none\nruntime = none\nentry = kmain'))
     for mode in ([], ['--release']):
         image = work / f'hooks{len(mode)}.elf'
         run(DYN, 'build', work / 'hooks', '--board', hooks, '--quiet', '--output', image, *mode, check=True)

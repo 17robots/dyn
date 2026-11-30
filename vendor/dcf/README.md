@@ -1,16 +1,18 @@
 # DCF C SDK
 
-`dcf.h` is the single-file DCF 0.1 reader and schema checker from
+`dcf.h` is the single-file DCF 0.2 reader and schema checker from
 [17robots/dcf](https://github.com/17robots/dcf), used unmodified. The compiler
 reads board files (`dyn build --board FILE.dcf`, see
 `docs/guide/bare-metal.md`) with it and checks them against
-`boards/board.schema.dcf` with `dcf_resolve`.
+`boards/board.schema.dcf` with `dcf_resolve`; `dyn get` reads `dyn.dcf` and
+`dyn.lock` with it against `docs/guide/dyn.schema.dcf` and
+`docs/guide/dyn.lock.schema.dcf` (see `docs/guide/packages.md`).
 
 | | |
 | --- | --- |
 | Upstream | https://github.com/17robots/dcf |
-| Revision | `5ad9ab097f73a9e886f25a4006bd084029d451e4` |
-| Version | 0.1.0 (`DCF_VERSION`) |
+| Revision | `306337faf09525a7d0c8c2f1fc606ad53a097df3` |
+| Version | 0.2.0 (`DCF_VERSION`) |
 | File | `c/dcf.h` |
 | License | MIT (`LICENSE`, also at the end of `dcf.h`) |
 
