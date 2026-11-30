@@ -174,3 +174,7 @@ person.
 - End of input: `step.done` of `http.chunk_step` → `step.ended`,
   `csv` scanners' `finished` → `final_returned`, `http.Parts.done` →
   `closing_seen` (`dyn fix`).
+- `try json.finish(&out)` in a function failing with `io.IoErr` →
+  `json.finish(&out) catch { fail .Capacity }`; a `case` on its error is
+  gone. `poly.finish(&state) catch ...` and `try poly.finish(&state)` →
+  `poly.finish(&state)` (by hand).

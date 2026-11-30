@@ -6,8 +6,8 @@ use utf8 "core/unicode/utf8"
 // are automatic: write a key before each object member, then its value.
 // Failures are sticky: after a write that does not fit, invalid UTF-8, a key
 // outside an object, a value without its key, nesting past MaxDepth or a
-// number JSON cannot hold, later writes do nothing. finish reports it once at
-// the end: Capacity for a write that did not fit, InvalidInput for the rest.
+// number JSON cannot hold, later writes do nothing. finish fails once at the
+// end. A Writer with a sink reports the sink's failure as io.IoErr.
 // The Value encoders (encode, encode_pretty, write, write_string) write
 // through a Writer too, so every JSON output escapes text the same way.
 pub const MaxDepth: usize = 256
@@ -57,11 +57,10 @@ fn rejected(target: *Writer, message: []const u8) {
   target.invalid = true
 }
 
-// The JSON written. Fails with Capacity when a write did not fit, and with
-// InvalidInput after misuse or while a container or member is still open.
-pub fn finish(target: *const Writer) []const u8!io.IoErr {
-  if target.invalid || target.depth != 0 || target.keyed { fail .InvalidInput }
-  if target.buffer.broken { fail .Capacity }
+// The JSON written. Fails, like every builder's finish, when a write did not
+// fit, after misuse, or while a container or member is still open.
+pub fn finish(target: *const Writer) []const u8! {
+  if target.invalid || target.depth != 0 || target.keyed || target.buffer.broken { fail }
   return fmt.bytes(&target.buffer)
 }
 

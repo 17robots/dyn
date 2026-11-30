@@ -31,7 +31,7 @@ fn mac(ciphertext: []const u8, aad: []const u8, key: []const u8, nonce: []const 
   binary.store_u64_le(lengths[..8], aad.len)
   binary.store_u64_le(lengths[8..], ciphertext.len)
   poly.update(&state, lengths[..])
-  return try poly.finish(&state)
+  return poly.finish(&state)
 }
 pub fn seal(output: []u8, tag: []u8, input: []const u8, aad: []const u8, key: []const u8, nonce: []const u8) ! {
   if !valid(true, output, tag, input, aad, key, nonce) { fail }

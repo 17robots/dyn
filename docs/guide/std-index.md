@@ -410,7 +410,7 @@ needs an operating system.
 - `struct State { r: [5]u64, h: [5]u64, pad: [4]u32, buffer: [16]u8, used: usize, keyed: bool }`: RFC 8439 section 2.5.
 - `fn init(state: *State, key: []const u8) !`: A key that is not 32 bytes fails with InvalidInput.
 - `fn update(state: *State, input: []const u8)`: Adds input.
-- `fn finish(state: *State) [16]u8!`: The 16-byte tag.
+- `fn finish(state: *State) [16]u8`: The 16-byte tag.
 - `fn authenticate(message: []const u8, key: []const u8) [16]u8!`
 - `fn equal(left: []const u8, right: []const u8) bool`: Fixed 16-byte comparison;
 
@@ -1385,7 +1385,7 @@ needs an operating system.
 - `const MaxDepth: usize = 256`: JSON output into bounded caller storage, without a Value tree.
 - `struct Writer { buffer: fmt.Buffer, // The innermost open container: whether it is an object, and whether it // holds a member yet. object: bool, member: bool, // Whether each container around it is an object: bit level % 64 of word // level / 64 for the one at depth level. Those containers all hold a // member already, the one the inner container is. objects: [MaxDepth / 64]u64, depth: usize, // An object member's key was written and its value is due. keyed: bool, // Misuse or a value JSON cannot hold stopped the writer. invalid: bool, // Spaces per nesting level. Zero, the default, writes compact JSON; set it // after writer() to start each member and element on its own line, // indented, with ": " after each key. indent: usize, // For the Value encoders: when drains is set, a full buffer is handed to // sink (when it has a write function) and emptied, so output is not // bounded by storage; flushed counts the bytes handed over, and // sink_failed and sink_error keep the sink's first failure. drains: bool, sink: io.Writer, flushed: usize, sink_failed: bool, sink_error: io.IoErr, }`
 - `fn writer(storage: []u8) Writer`
-- `fn finish(target: *const Writer) []const u8!io.IoErr`: The JSON written.
+- `fn finish(target: *const Writer) []const u8!`: The JSON written.
 - `fn object_begin(target: *Writer)`
 - `fn object_end(target: *Writer)`
 - `fn array_begin(target: *Writer)`

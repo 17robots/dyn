@@ -512,6 +512,12 @@ each source directory.
   tell a millisecond count from a nanosecond one: review each call. The
   evented `Config.*_milliseconds` fields and `time.monotonic_milliseconds`
   stay for now.
+- (breaking) Every builder's `finish` returns bare `T!`, like `fmt.finish`
+  and `html.finish`: `json.finish` is `[]const u8!` (it was
+  `[]const u8!io.IoErr` with `Capacity` and `InvalidInput`), so a handler
+  returning `!io.IoErr` writes `json.finish(&out) catch { fail .Capacity }`.
+  `poly1305.finish` returns `[16]u8` and panics on a state that is not keyed,
+  which is a bug. By hand.
 - (breaking) `ended` is the one end-of-input flag. `http.ChunkStep.done` is
   `ended`; `csv.Scanner.finished` and `StreamScanner.finished`, which said
   the last field was returned, are `final_returned`; `http.Parts.done` is

@@ -76,10 +76,10 @@ pub fn update(state: *State, input: []const u8) {
   }
 }
 // The 16-byte tag. finish consumes the state: finishing a state that is not
-// keyed (never initialized, or finished already) fails with InvalidState.
-pub fn finish(state: *State) [16]u8! {
+// keyed (never initialized, or finished already) is a bug and panics.
+pub fn finish(state: *State) [16]u8 {
   tag: [16]u8
-  if !state.keyed { fail }
+  if !state.keyed { #panic("poly1305.finish: the state is not keyed") }
   if state.used != 0 {
     state.buffer[state.used] = 1
     for i in state.used + 1..16 {
@@ -122,7 +122,7 @@ pub fn authenticate(message: []const u8, key: []const u8) [16]u8! {
   state: State
   try init(&state, key)
   update(&state, message)
-  return try finish(&state)
+  return finish(&state)
 }
 // Fixed 16-byte comparison; length is public.
 pub fn equal(left: []const u8, right: []const u8) bool {

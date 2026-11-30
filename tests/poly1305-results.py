@@ -11,10 +11,6 @@ DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 import random
 SOURCE=r'''use poly "core/crypto/poly1305"
 fn check(ok: bool) { if !ok { #panic("Poly1305 contract") } }
-fn finish_fails(state: *poly.State) bool {
- _ = poly.finish(state) catch { return true }
- return false
-}
 fn init_fails(key: []const u8) bool {
  state: poly.State
  poly.init(&state, key) catch { return true }
@@ -39,16 +35,17 @@ fn vector(key: []const u8, message: []const u8, expected: []const u8) {
   poly.update(&byte_state,"")
   poly.update(&byte_state,message[i..i+1])
  }
- bytewise := poly.finish(&byte_state) catch { #panic("unexpected failure") }
+ bytewise := poly.finish(&byte_state)
  check(poly.equal(bytewise[..],expected))
  for split in 0..message.len+1 {
   state: poly.State
   poly.init(&state, key) catch { #panic("unexpected failure") }
   poly.update(&state,message[..split])
   poly.update(&state,message[split..])
-  streamed := poly.finish(&state) catch { #panic("unexpected failure") }
+  streamed := poly.finish(&state)
   check(poly.equal(streamed[..],expected))
-  check(finish_fails(&state))
+  // finish consumes the state.
+  check(!state.keyed)
  }
 }
 fn main() {

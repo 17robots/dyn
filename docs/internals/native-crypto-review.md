@@ -251,7 +251,7 @@ pub fn aes_seal(o: []u8,t: []u8,m: []const u8,a: []const u8,k: []const u8,n: []c
 pub fn aes_open(o: []u8,m: []const u8,t: []const u8,a: []const u8,k: []const u8,n: []const u8) ! { try aes.open(o,m,t,a,k,n) }
 pub fn chacha_block(o: []u8,k: []const u8,n: []const u8,c: u32) ! { try chacha.block(o,k,n,c) }
 pub fn chacha_xor(o: []u8,m: []const u8,k: []const u8,n: []const u8,c: u32) ! { try chacha.xor(o,m,k,n,c) }
-pub fn poly_finish(state: *poly.State) [16]u8! { return try poly.finish(state) }
+pub fn poly_finish(state: *poly.State) [16]u8 { return poly.finish(state) }
 pub fn poly_equal(a: []const u8,b: []const u8) bool { return poly.equal(a,b) }
 pub fn field_swap(a: *field.Field,b: *field.Field,bit: i64) { field.select(a,b,bit) }
 pub fn field_mul(a: field.Field,b: field.Field) field.Field { return field.multiply(a,b) }
