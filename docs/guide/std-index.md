@@ -443,12 +443,12 @@ needs an operating system.
 - `fn fingerprint_sha256(destination: []u8, certificate: Certificate) []u8`: The SHA-256 of the whole DER certificate into 32 bytes of destination, or an empty slice when destination is shorter.
 - `enum Algorithm { Unsupported, Ed25519, P256 }`: Strict, allocation-free ordered-path profile of RFC5280/RFC8410/RFC9525.
 - `enum Purpose { Any, Server, Client }`
-- `enum Reason { None, Malformed, UnsupportedAlgorithm, UnsupportedExtension, Expired, NotYetValid, Untrusted, Issuer, Signature, Constraints, Hostname, TooDeep }`
+- `enum CertErr { Malformed, UnsupportedAlgorithm, UnsupportedExtension, Expired, NotYetValid, Untrusted, Issuer, Signature, Constraints, Hostname, TooDeep }`: Why a certificate or chain is rejected.
 - `struct View { envelope: Certificate, issuer: []const u8, subject: []const u8, public_key: []const u8, key_algorithm: Algorithm, signature_algorithm: Algorithm, not_before: i64, not_after: i64, ca: bool, basic_constraints: bool, basic_critical: bool, has_path_length: bool, path_length: i64, has_usage: bool, usage: u16, has_extended_usage: bool, server: bool, client: bool, san: []const u8, san_critical: bool, }`
 - `struct Options { now: i64, hostname: []const u8, ip: []const u8, purpose: Purpose }`
-- `struct Validation { reason: Reason, index: usize, anchor: usize, valid: bool }`: The verdict on a chain: valid, or the reason it is not and the index of the certificate at fault.
-- `fn inspect(encoded: []const u8) View!Reason`: All returned slices borrow the original DER, including the envelope.
-- `fn validate(chain: []const []const u8, anchors: []const []const u8, options: Options) Validation`: Exact anchor DER matching permits a directly pinned end certificate.
+- `struct Validation { anchor: usize }`: A trusted chain: anchor is the index in anchors of the anchor that matched or signed the chain's last certificate.
+- `fn inspect(encoded: []const u8) View!CertErr`: All returned slices borrow the original DER, including the envelope.
+- `fn validate(chain: []const []const u8, anchors: []const []const u8, options: Options) Validation!CertErr`: Exact anchor DER matching permits a directly pinned end certificate.
 
 ## core/embedded/fdt
 

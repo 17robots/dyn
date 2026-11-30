@@ -595,6 +595,8 @@ ASCII/A-labels, one complete leftmost wildcard label, and no CN fallback. IP
 references use `options.ip`, not numeric DNS names. Issuer/subject names match
 exact DER; normalized directory-name comparison is not implemented. Chain depth
 is limited to 16. Exact terminal-anchor matches also permit direct leaf pins.
+A trusted chain returns `x509.Validation{ anchor }`, the index of the anchor that
+matched; a rejected one fails with `x509.CertErr`, which `inspect` uses too.
 
 This is a restricted explicit-path validator, not complete browser PKIX policy:
 RSA/other curves, name/policy constraints and unsupported critical extensions

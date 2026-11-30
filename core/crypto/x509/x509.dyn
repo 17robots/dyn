@@ -11,7 +11,8 @@ use utf8 "core/unicode/utf8"
 // Issuer names match exact DER, not directory-name normalization. No CN fallback.
 pub enum Algorithm { Unsupported, Ed25519, P256 }
 pub enum Purpose { Any, Server, Client }
-pub enum Reason { None, Malformed, UnsupportedAlgorithm, UnsupportedExtension, Expired, NotYetValid, Untrusted, Issuer, Signature, Constraints, Hostname, TooDeep }
+// Why a certificate or chain is rejected.
+pub enum CertErr { Malformed, UnsupportedAlgorithm, UnsupportedExtension, Expired, NotYetValid, Untrusted, Issuer, Signature, Constraints, Hostname, TooDeep }
 pub struct View {
   envelope: Certificate, issuer: []const u8, subject: []const u8,
   public_key: []const u8, key_algorithm: Algorithm, signature_algorithm: Algorithm,
@@ -20,21 +21,14 @@ pub struct View {
   has_extended_usage: bool, server: bool, client: bool, san: []const u8,
   san_critical: bool,
 }
-struct Inspected { value: View, reason: Reason }
 pub struct Options { now: i64, hostname: []const u8, ip: []const u8, purpose: Purpose }
-// The verdict on a chain: valid, or the reason it is not and the index of the
-// certificate at fault.
-pub struct Validation { reason: Reason, index: usize, anchor: usize, valid: bool }
+// A trusted chain: anchor is the index in anchors of the anchor that matched
+// or signed the chain's last certificate.
+pub struct Validation { anchor: usize }
 const EdOid: []const u8 = "\x2b\x65\x70"
 const EcOid: []const u8 = "\x2a\x86\x48\xce\x3d\x02\x01"
 const CurveOid: []const u8 = "\x2a\x86\x48\xce\x3d\x03\x01\x07"
 const EcdsaOid: []const u8 = "\x2a\x86\x48\xce\x3d\x04\x03\x02"
-fn failed(reason: Reason) Inspected {
-  return Inspected{ reason: reason }
-}
-fn validation(reason: Reason, index: usize) Validation {
-  return Validation{ reason: reason, index: index }
-}
 // An element and whether there was one, so each check below can test the
 // element it read.
 struct Item { value: der.Element, found: bool }
@@ -308,26 +302,26 @@ fn extended(source: []const u8, view: *View) bool {
   view.has_extended_usage = true
   return true
 }
-fn san(source: []const u8) Reason {
+fn san(source: []const u8) !CertErr {
   item := one(source, 48)
-  if !item.found || item.value.content.len == 0 { return .Malformed }
+  if !item.found || item.value.content.len == 0 { fail .Malformed }
   cursor := der.enter(item.value)
   for !der.finished(&cursor) {
     value := next(&cursor)
-    if !value.found { return .Malformed }
+    if !value.found { fail .Malformed }
     tag := value.value.tag
-    if tag == 160 || tag == 163 || tag == 165 { return .UnsupportedExtension }
+    if tag == 160 || tag == 163 || tag == 165 { fail .UnsupportedExtension }
     if tag == 164 {
       directory := one(value.value.content, 48)
-      if !directory.found || !name(directory.value) { return .Malformed }
+      if !directory.found || !name(directory.value) { fail .Malformed }
     }
     if tag != 160 && tag != 129 && tag != 130 && tag != 163 && tag != 164 && tag != 165 && tag != 134 && tag != 135 && tag != 136 {
-      return .Malformed
+      fail .Malformed
     }
     if tag == 129 || tag == 130 || tag == 134 {
-      if value.value.content.len == 0 { return .Malformed }
+      if value.value.content.len == 0 { fail .Malformed }
       for byte in value.value.content {
-        if byte == 0 || byte >= 128 { return .Malformed }
+        if byte == 0 || byte >= 128 { fail .Malformed }
       }
     }
     if tag == 130 {
@@ -335,81 +329,73 @@ fn san(source: []const u8) Reason {
       if dns.len > 2 && dns[0] == '*' && dns[1] == '.' {
         dns = dns[2..]
       }
-      if !dns_name(dns) { return .Malformed }
+      if !dns_name(dns) { fail .Malformed }
     }
     if tag == 135 && value.value.content.len != 4 && value.value.content.len != 16 {
-      return .Malformed
+      fail .Malformed
     }
-    if tag == 136 && !oid(value.value.content) { return .Malformed }
+    if tag == 136 && !oid(value.value.content) { fail .Malformed }
   }
-  return .None
 }
-fn extensions(element: der.Element, view: *View) Reason {
+fn extensions(element: der.Element, view: *View) !CertErr {
   list := one(element.content, 48)
-  if !list.found || list.value.content.len == 0 { return .Malformed }
+  if !list.found || list.value.content.len == 0 { fail .Malformed }
   cursor := der.enter(list.value)
   seen: [64][]const u8
   count: usize = 0
   for !der.finished(&cursor) {
     entry := next(&cursor)
-    if !entry.found || entry.value.tag != 48 || count == seen.len { return .Malformed }
+    if !entry.found || entry.value.tag != 48 || count == seen.len { fail .Malformed }
     fields := der.enter(entry.value)
     name := next(&fields)
     value := next(&fields)
     if !name.found || name.value.tag != 6 || !oid(name.value.content) || !value.found {
-      return .Malformed
+      fail .Malformed
     }
     for i in 0..count {
-      if bytes.equal(seen[i], name.value.content) { return .Malformed }
+      if bytes.equal(seen[i], name.value.content) { fail .Malformed }
     }
     seen[count] = name.value.content
     count += 1
     critical := false
     if value.value.tag == 1 {
-      if value.value.content.len != 1 || value.value.content[0] != 255 { return .Malformed }
+      if value.value.content.len != 1 || value.value.content[0] != 255 { fail .Malformed }
       critical = true
       value = next(&fields)
     }
-    if !value.found || value.value.tag != 4 || !der.finished(&fields) { return .Malformed }
+    if !value.found || value.value.tag != 4 || !der.finished(&fields) { fail .Malformed }
     ext := name.value.content
     if bytes.equal(ext, "\x55\x1d\x13") {
-      if !basic(value.value.content, critical, view) { return .Malformed }
+      if !basic(value.value.content, critical, view) { fail .Malformed }
     } else if bytes.equal(ext, "\x55\x1d\x0f") {
-      if !usage(value.value.content, view) { return .Malformed }
+      if !usage(value.value.content, view) { fail .Malformed }
     } else if bytes.equal(ext, "\x55\x1d\x25") {
-      if !extended(value.value.content, view) { return .Malformed }
+      if !extended(value.value.content, view) { fail .Malformed }
     } else if bytes.equal(ext, "\x55\x1d\x11") {
-      san_reason := san(value.value.content)
-      if san_reason != .None { return san_reason }
+      try san(value.value.content)
       view.san = value.value.content
       view.san_critical = critical
     } else if bytes.equal(ext, "\x55\x1d\x1e") || bytes.equal(ext, "\x55\x1d\x24") || bytes.equal(ext, "\x55\x1d\x36") || critical {
-      return .UnsupportedExtension
+      fail .UnsupportedExtension
     }
   }
-  return .None
 }
 // All returned slices borrow the original DER, including the envelope. A
-// certificate it cannot read fails with its Reason: UnsupportedAlgorithm,
+// certificate it cannot read fails with UnsupportedAlgorithm,
 // UnsupportedExtension (a critical one), or Malformed for any other defect.
-pub fn inspect(encoded: []const u8) View!Reason {
-  inspected := examine(encoded)
-  if inspected.reason != .None { fail inspected.reason }
-  return inspected.value
-}
-fn examine(encoded: []const u8) Inspected {
-  envelope := parse(encoded) catch { return failed(.Malformed) }
+pub fn inspect(encoded: []const u8) View!CertErr {
+  envelope := parse(encoded) catch { fail .Malformed }
   view := View{envelope: envelope}
   outer := one(view.envelope.tbs, 48)
-  if !outer.found { return failed(.Malformed) }
+  if !outer.found { fail .Malformed }
   cursor := der.enter(outer.value)
   serial := next(&cursor)
   version: i64 = 0
   if serial.found && serial.value.tag == 160 {
     item := one(serial.value.content, 2)
-    if !item.found { return failed(.Malformed) }
+    if !item.found { fail .Malformed }
     version = small(item.value.content)
-    if version < 1 || version > 2 { return failed(.Malformed) }
+    if version < 1 || version > 2 { fail .Malformed }
     serial = next(&cursor)
   }
   algorithm := next(&cursor)
@@ -418,53 +404,48 @@ fn examine(encoded: []const u8) Inspected {
   subject := next(&cursor)
   key := next(&cursor)
   if !serial.found || serial.value.tag != 2 || !positive(serial.value.content) || serial.value.content.len > 20 || small(serial.value.content) == 0 || !algorithm.found || algorithm.value.tag != 48 || !issuer.found || !name(issuer.value) || issuer.value.content.len == 0 || !validity.found || validity.value.tag != 48 || !subject.found || !name(subject.value) || !key.found || !public_key(key.value, &view) {
-    return failed(.Malformed)
+    fail .Malformed
   }
-  if !bytes.equal(algorithm.value.encoded, view.envelope.signature_algorithm) {
-    return failed(.Malformed)
-  }
+  if !bytes.equal(algorithm.value.encoded, view.envelope.signature_algorithm) { fail .Malformed }
   view.signature_algorithm = signature_algorithm(algorithm.value.encoded)
   if view.signature_algorithm == .Unsupported || view.key_algorithm == .Unsupported {
-    return failed(.UnsupportedAlgorithm)
+    fail .UnsupportedAlgorithm
   }
   view.issuer = issuer.value.encoded
   view.subject = subject.value.encoded
   dates := der.enter(validity.value)
   first := next(&dates)
   last := next(&dates)
-  if !first.found || !last.found || !der.finished(&dates) { return failed(.Malformed) }
+  if !first.found || !last.found || !der.finished(&dates) { fail .Malformed }
   before := date(first.value)
   after := date(last.value)
-  if !before.ok || !after.ok || before.seconds > after.seconds { return failed(.Malformed) }
+  if !before.ok || !after.ok || before.seconds > after.seconds { fail .Malformed }
   view.not_before = before.seconds
   view.not_after = after.seconds
   previous: u8 = 128
   for !der.finished(&cursor) {
     optional := next(&cursor)
-    if !optional.found || optional.value.tag <= previous { return failed(.Malformed) }
+    if !optional.found || optional.value.tag <= previous { fail .Malformed }
     previous = optional.value.tag
     if optional.value.tag == 129 || optional.value.tag == 130 {
       if version == 0 || optional.value.content.len == 0 || optional.value.content[0] > 7 {
-        return failed(.Malformed)
+        fail .Malformed
       }
       content := optional.value.content
-      if content.len == 1 && content[0] != 0 { return failed(.Malformed) }
+      if content.len == 1 && content[0] != 0 { fail .Malformed }
       if content.len > 1 && (content[content.len - 1] & #cast(u8, (#cast(u16, 1) << #cast(u16, content[0])) - 1)) != 0 {
-        return failed(.Malformed)
+        fail .Malformed
       }
     } else if optional.value.tag == 163 {
-      if version != 2 { return failed(.Malformed) }
-      reason := extensions(optional.value, &view)
-      if reason != .None { return failed(reason) }
+      if version != 2 { fail .Malformed }
+      try extensions(optional.value, &view)
     } else {
-      return failed(.Malformed)
+      fail .Malformed
     }
   }
-  if subject.value.content.len == 0 && (view.san.len == 0 || !view.san_critical) {
-    return failed(.Malformed)
-  }
-  if view.has_usage && (view.usage & 0x0400) != 0 && !view.ca { return failed(.Malformed) }
-  return Inspected{ value: view }
+  if subject.value.content.len == 0 && (view.san.len == 0 || !view.san_critical) { fail .Malformed }
+  if view.has_usage && (view.usage & 0x0400) != 0 && !view.ca { fail .Malformed }
+  return view
 }
 fn dns_name(source: []const u8) bool {
   if source.len == 0 || source.len > 253 { return false }
@@ -570,18 +551,16 @@ fn constraints(view: *const View, purpose: Purpose, ca: bool, below: usize) bool
 // the final certificate must be signed by a supplied CA anchor. Intermediates are
 // explicit, never downloaded or reordered. Time checks are inclusive; an anchor
 // included in chain is time-checked too. External anchors are caller trust policy.
-pub fn validate(chain: []const []const u8, anchors: []const []const u8, options: Options) Validation {
+pub fn validate(chain: []const []const u8, anchors: []const []const u8, options: Options) Validation!CertErr {
   if chain.len == 0 || (options.hostname.len != 0 && options.ip.len != 0) || (options.ip.len != 0 && options.ip.len != 4 && options.ip.len != 16) || #cast(u32, options.purpose) > #cast(u32, Purpose.Client) {
-    return validation(.Malformed, 0)
+    fail .Malformed
   }
-  if chain.len > 16 { return validation(.TooDeep, 0) }
+  if chain.len > 16 { fail .TooDeep }
   views: [16]View
   for i in 0..chain.len {
-    parsed := examine(chain[i])
-    if parsed.reason != .None { return validation(parsed.reason, i) }
-    views[i] = parsed.value
-    if options.now < views[i].not_before { return validation(.NotYetValid, i) }
-    if options.now > views[i].not_after { return validation(.Expired, i) }
+    views[i] = try inspect(chain[i])
+    if options.now < views[i].not_before { fail .NotYetValid }
+    if options.now > views[i].not_after { fail .Expired }
     below: usize = 0
     // RFC5280 pathLen counts non-self-issued CA certificates below this issuer.
     for j in 1..i {
@@ -589,21 +568,19 @@ pub fn validate(chain: []const []const u8, anchors: []const []const u8, options:
         below += 1
       }
     }
-    if !constraints(&views[i], options.purpose, i != 0, below) {
-      return validation(.Constraints, i)
-    }
+    if !constraints(&views[i], options.purpose, i != 0, below) { fail .Constraints }
   }
   if options.purpose != .Any && views[0].has_usage && (views[0].usage & 0x8000) == 0 {
-    return validation(.Constraints, 0)
+    fail .Constraints
   }
-  if !identity(&views[0], options) { return validation(.Hostname, 0) }
+  if !identity(&views[0], options) { fail .Hostname }
   for i in 1..chain.len {
-    if !bytes.equal(views[i - 1].issuer, views[i].subject) { return validation(.Issuer, i - 1) }
-    if !signed(&views[i - 1], &views[i]) { return validation(.Signature, i - 1) }
+    if !bytes.equal(views[i - 1].issuer, views[i].subject) { fail .Issuer }
+    if !signed(&views[i - 1], &views[i]) { fail .Signature }
   }
   last := chain.len - 1
   for i in 0..anchors.len {
-    if bytes.equal(chain[last], anchors[i]) { return Validation{ anchor: i, valid: true } }
+    if bytes.equal(chain[last], anchors[i]) { return Validation{ anchor: i } }
   }
   below: usize = 0
   for j in 1..chain.len {
@@ -612,11 +589,11 @@ pub fn validate(chain: []const []const u8, anchors: []const []const u8, options:
     }
   }
   for i in 0..anchors.len {
-    anchor := examine(anchors[i])
-    if anchor.reason != .None || !bytes.equal(views[last].issuer, anchor.value.subject) || !constraints(&anchor.value, options.purpose, true, below) {
+    anchor := inspect(anchors[i]) catch { continue }
+    if !bytes.equal(views[last].issuer, anchor.subject) || !constraints(&anchor, options.purpose, true, below) {
       continue
     }
-    if signed(&views[last], &anchor.value) { return Validation{ anchor: i, valid: true } }
+    if signed(&views[last], &anchor) { return Validation{ anchor: i } }
   }
-  return validation(.Untrusted, last)
+  fail .Untrusted
 }

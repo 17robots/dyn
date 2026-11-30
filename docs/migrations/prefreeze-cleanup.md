@@ -144,3 +144,8 @@ person.
   seed, map.default_hash, map.default_equal)` and `map.init_seeded_with` →
   `map.init_with` (`dyn fix`); `map.init_with(&m, arena, hash, equal)` →
   `map.init_with(&m, arena, map.DefaultSeed, hash, equal)` (by hand).
+- `x509.Reason` → `x509.CertErr` (`dyn fix`). By hand: `result :=
+  x509.validate(...)` then `if !result.valid { ... result.reason ... }` →
+  `trusted := x509.validate(...) catch err { ... err ... }`, and drop
+  comparisons with `.None`. A failure no longer says which certificate
+  (`index`) was at fault.

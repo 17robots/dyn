@@ -2618,6 +2618,8 @@ static const char *const guide_page_6[] = {
     "references use `options.ip`, not numeric DNS names. Issuer/subject names match\n",
     "exact DER; normalized directory-name comparison is not implemented. Chain depth\n",
     "is limited to 16. Exact terminal-anchor matches also permit direct leaf pins.\n",
+    "A trusted chain returns `x509.Validation{ anchor }`, the index of the anchor that\n",
+    "matched; a rejected one fails with `x509.CertErr`, which `inspect` uses too.\n",
     "\n",
     "This is a restricted explicit-path validator, not complete browser PKIX policy:\n",
     "RSA/other curves, name/policy constraints and unsupported critical extensions\n",

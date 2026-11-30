@@ -65,6 +65,7 @@ static const RemovedApi removed_apis[] = {
   {"heap/bufio", "ReadStatus", NULL, "bufio.read_until returns the record; it sets reader.ended at the end and fails with Capacity when destination fills"},
   {"heap/bufio", "ReadResult", NULL, "bufio.read_until returns the record as []u8"},
   {"heap/container/map", "init_seeded_with", "init_with", "map.init_with takes the seed after the arena"},
+  {"core/crypto/x509", "Reason", "CertErr", "the error is x509.CertErr; validate fails with it"},
   /* std/net: verb first; the descriptor level is std/net/socket */
   {"std/net", "tcp_listen_ipv4", "listen_tcp_ipv4", "use net.listen_tcp_ipv4"},
   {"std/net", "tcp_listen_ipv4_shared", "listen_tcp_ipv4_shared", "use net.listen_tcp_ipv4_shared"},

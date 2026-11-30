@@ -512,6 +512,11 @@ each source directory.
   tell a millisecond count from a nanosecond one: review each call. The
   evented `Config.*_milliseconds` fields and `time.monotonic_milliseconds`
   stay for now.
+- (breaking) `x509.Reason` is `x509.CertErr`, an error with no `None`
+  variant. `x509.validate` returns `Validation!CertErr`: a trusted chain
+  gives `Validation{ anchor }`, and a rejected one fails with the reason, so
+  `valid`, `reason` and `index` are gone. `dyn fix` renames the enum; a check
+  of `result.valid` or `result.reason` becomes a `catch` by hand.
 - (breaking) A constructor that fills caller storage is `init(&value, ...)`
   everywhere, and `init` never returns the value: `ring.init(&ring,
   backing)` (was `ring := ring.init(backing)`), `blake2b.init(&state,
