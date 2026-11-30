@@ -57,13 +57,15 @@ highlighting) together. `grammar.lock.json` pins only the grammar that
 | --- | --- |
 | Compiler host | Linux x86-64; macOS and Windows hosts are built and tested in CI |
 | Linux x86-64 output | Primary target |
-| Linux AArch64, macOS AArch64, Windows x86-64 output | Tested on native runners every release |
-| `riscv64-linux`, `x86_64-macos`, `aarch64-windows` output | Experimental; cross-compiled, not natively qualified |
-| `wasm32-browser`, `wasm32-wasi` | Experimental |
-| `riscv64-none` (bare metal, QEMU virt board) | Experimental; run under `qemu-system-riscv64` when installed, as an ELF and as a relocatable Linux RISC-V Image (also linked away from where OpenSBI loads it). See [bare metal](../guide/bare-metal.md) |
-| `riscv32-none` (bare metal, QEMU virt board, RV32GC) | Experimental; run under `qemu-system-riscv32` when installed. `tools/backend/bare-differential.py` compares the value corpus with x86-64 Linux |
-| `thumbv7em-none` (bare metal, QEMU mps2-an500 board, Cortex-M7) | Experimental; run under `qemu-system-arm` when installed. `tools/backend/bare-differential.py --target thumbv7em-none` compares the value corpus with x86-64 Linux |
-| `aarch64-none` (bare metal, QEMU virt board, EL1; UEFI applications) | Experimental; run under `qemu-system-aarch64` when installed, as an ELF, as a relocatable Linux arm64 Image (also loaded away from its link address) and as an EFI application under EDK2's `QEMU_EFI.fd`. See [bare metal](../guide/bare-metal.md#aarch64-none) |
+| Linux AArch64, macOS AArch64, Windows x86-64 output | Run on native CI runners (`native-targets.yml`): runtime, panic and C ABI probes and the value corpus compared with x86-64 Linux; on every pull request (macOS AArch64 on `main`) and every release |
+| `aarch64-windows`, `x86_64-macos` output | Experimental; the same probes run on native CI runners (Windows ARM64 on every pull request, Intel macOS on `main` and releases), plus SSA release builds on Windows ARM64. Fibers on Windows ARM64 run here only in a unit harness under `qemu-aarch64` (`tests/windows-arm64-fibers.py`) |
+| `riscv64-linux` output | Experimental; runs under `qemu-riscv64` in the suite and in a CI job, not on hardware |
+| `wasm32-browser`, `wasm32-wasi` | Experimental; run under Node (and the browser app checks under Firefox when installed) |
+| `riscv64-none` (bare metal, QEMU virt board; machine mode, or supervisor mode under OpenSBI) | Experimental; run under `qemu-system-riscv64` when installed, as an ELF and as a position-independent Linux RISC-V Image that the start runtime relocates (also loaded away from its link address). See [bare metal](../guide/bare-metal.md) |
+| `riscv32-none`, `riscv32-none-soft` (bare metal, QEMU virt board, RV32GC; soft float RV32IMAC) | Experimental; run under `qemu-system-riscv32` when installed. `tools/backend/bare-differential.py` compares the value corpus with x86-64 Linux |
+| `thumbv7em-none`, `thumbv7em-none-soft` (bare metal, QEMU mps2-an500 board, Cortex-M7) | Experimental; run under `qemu-system-arm` when installed. `tools/backend/bare-differential.py --target thumbv7em-none` compares the value corpus with x86-64 Linux |
+| `thumbv7em-none-nucleo-h753zi` (NUCLEO-H753ZI flash profile) | Experimental; the flash and RAM layout and vectors are checked, and startup runs under Unicorn when the module is installed; not run on the board |
+| `aarch64-none` (bare metal, QEMU virt board, EL1; UEFI applications) | Experimental; run under `qemu-system-aarch64` when found (`tests/qemu_find.py`), as an ELF, as a relocatable Linux arm64 Image (also loaded away from its link address) and as an EFI application under EDK2's firmware. See [bare metal](../guide/bare-metal.md#aarch64-none) |
 | `x86_64-none` (UEFI applications; kernels with runtime `"none"`, such as Limine's) | Experimental; EFI applications on the UEFI start runtime and with runtime `"none"` run under QEMU with OVMF when installed; `tests/limine` boots under Limine when installed |
 | `aarch64-android`, `x86_64-android` | Experimental; executables run here (aarch64 under `qemu-aarch64`); JNI and NativeActivity libraries run in a test loader with fake system libraries, not on a device. See [mobile](../guide/mobile.md) |
 | `aarch64-ios`, `aarch64-ios-simulator`, `x86_64-ios-simulator` | Experimental; the Mach-O files are checked, not run on a device or simulator |
