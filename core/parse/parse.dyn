@@ -1,32 +1,6 @@
-// Number parsing shared by the parsers and decoders, and ParseErr, the
-// failure every parser and decoder reports. parse, valid and parse_base, for
-// any integer type, f32, f64 and bool, are in number.dyn.
-
-// Whole text as a decimal u64: one or more ASCII digits, nothing else.
-// Invalid at the first bad byte (0 for empty text); TooLarge past the u64
-// range.
-pub fn u64_decimal(text: []const u8) u64!ParseErr {
-  if text.len == 0 { fail .Invalid(0) }
-  scanned := digits(text, 10)
-  if scanned.overflow { fail .TooLarge(scanned.stop) }
-  if scanned.stop != text.len { fail .Invalid(scanned.stop) }
-  return scanned.value
-}
-
-// Whole text as a decimal i64 with an optional leading '-'.
-pub fn i64_decimal(text: []const u8) i64!ParseErr {
-  if text.len == 0 { fail .Invalid(0) }
-  negative := text[0] == '-'
-  start: usize = 0
-  if negative { start = 1 }
-  magnitude := u64_decimal(text[start..]) catch err { fail shifted(err, start) }
-  if negative {
-    if magnitude > 9223372036854775808 { fail .TooLarge(start) }
-    return #cast(i64, #wrapping(0 - magnitude))
-  }
-  if magnitude > 9223372036854775807 { fail .TooLarge(start) }
-  return #cast(i64, magnitude)
-}
+// ParseErr, the failure every parser and decoder reports, and number parsing:
+// value and value_base, for any integer type, f32, f64 and bool, are in
+// number.dyn.
 
 // Why input could not be parsed, with the byte offset from the start of the
 // input where it went wrong: Invalid for malformed input, TooLarge for a value

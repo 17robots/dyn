@@ -17,13 +17,13 @@ fn parse_cents(text: []const u8) Cents!parse.ParseErr {
     digits = text[1..]
   }
   dot := bytes.find_byte(digits, '.')       // #len(digits) when absent
-  whole := try parse.u64_decimal(digits[..dot])
+  whole := try parse.value<u64>(digits[..dot])
   fraction: u64 = 0
   if dot < digits.len {
     decimals := digits[dot + 1..]
     // An amount has at most two decimals.
     if decimals.len > 2 { fail .Invalid(dot + 1) }
-    fraction = try parse.u64_decimal(decimals)
+    fraction = try parse.value<u64>(decimals)
     if decimals.len == 1 {
       fraction *= 10
     }

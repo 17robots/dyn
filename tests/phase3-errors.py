@@ -592,14 +592,14 @@ use io "heap/io"
 
 fn read_and_parse(arena: *mem.Arena, path: []const u8) i64!(io.IoErr | parse.ParseErr) {
   raw := try fs.read_all(arena, path, 4096)
-  return try parse.i64_decimal(raw)
+  return try parse.value<i64>(raw)
 }
 
 fn main() {
   arena := mem.arena_alloc(mem.MiB)
   defer mem.arena_release(arena)
-  if (parse.u64_decimal("42") catch 0) != 42 { #panic("parse_u64") }
-  if (parse.i64_decimal("-123") catch 0) != -123 { #panic("parse_i64") }
+  if (parse.value<u64>("42") catch 0) != 42 { #panic("parse_u64") }
+  if (parse.value<i64>("-123") catch 0) != -123 { #panic("parse_i64") }
   _ = read_and_parse(arena, "/nonexistent-dyn-phase3-file") catch err {
     case err {
       io.IoErr.NotFound => { return }

@@ -1,32 +1,40 @@
-// Parsing text into numbers and bools without allocating: parse, valid and
-// parse_base for any integer type, f32, f64 and bool.
+// Parsing text into numbers and bools without allocating: value and
+// value_base for any integer type, f32, f64 and bool.
 use bytes "core/bytes"
 
 fn digit_byte(byte: u8) bool {
   return byte >= '0' && byte <= '9'
 }
 
-// Parses text as T: an integer type, f32, f64 or bool ("true" or "false").
-// Integers accept an optional sign; floats use decimal syntax. Returns zero
-// when text is not a valid T or does not fit. Use valid first when bad input
-// must be reported. Another T panics.
-pub fn parse<T>(text: []const u8) T {
+// Parses the whole text as T: an integer type, f32, f64 or bool ("true" or
+// "false"). Integers accept an optional sign; floats use decimal syntax.
+// Fails with Invalid at the first byte that cannot belong to a T, or
+// TooLarge when the digits are well formed but the value does not fit T.
+// Another T panics.
+pub fn value<T>(text: []const u8) T!ParseErr {
   result: T
-  _ = parse_into(text, 10, &result)
+  if !parse_into(text, 10, &result) { fail failure(text, 10) }
   return result
 }
 
-// Like parse for integer types, in base 2 through 36.
-pub fn parse_base<T>(text: []const u8, base: u8) T {
+// Like value for integer types, in base 2 through 36. Another base fails
+// with Invalid(0).
+pub fn value_base<T>(text: []const u8, base: u8) T!ParseErr {
   result: T
-  _ = parse_into(text, base, &result)
+  if !parse_into(text, base, &result) { fail failure(text, base) }
   return result
 }
 
-// Whether text parses as T, by the same rules as parse.
-pub fn valid<T>(text: []const u8) bool {
-  result: T
-  return parse_into(text, 10, &result)
+// Why text did not parse: TooLarge when it is a sign and digits (only the
+// range was wrong), Invalid at the first other byte.
+fn failure(text: []const u8, base: u8) ParseErr {
+  if base < 2 || base > 36 { return .Invalid(0) }
+  start: usize = 0
+  if text.len > 0 && (text[0] == '-' || text[0] == '+') { start = 1 }
+  scanned := digits(text[start..], base)
+  if scanned.overflow { return .TooLarge(start + scanned.stop) }
+  if scanned.stop > 0 && start + scanned.stop == text.len { return .TooLarge(start) }
+  return .Invalid(start + scanned.stop)
 }
 
 fn signed_into(text: []const u8, base: u8, minimum: i64, maximum: i64, output: *i64) bool {

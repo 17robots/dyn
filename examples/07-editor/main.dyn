@@ -72,7 +72,7 @@ fn arguments(rest: []const u8, wants_line: bool, wants_text: bool) Arguments {
   result := Arguments{ text: rest, valid: true }
   if wants_line {
     space := bytes.find_byte(rest, ' ')
-    number := parse.u64_decimal(rest[..space]) catch 0
+    number := parse.value<u64>(rest[..space]) catch 0
     if number == 0 { return Arguments{} }
     result.line = #cast(usize, number)
     result.text = ""

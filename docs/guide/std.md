@@ -42,7 +42,8 @@ search for a word finds the function that does it.
   `find_byte`, `find_last`, `find_last_byte`, `contains`, `starts_with` and
   `ends_with`, and the allocation-free text helpers: `trim`, `strip_prefix`,
   ASCII classes and case, `equal_ascii_fold`. `core/parse` owns number parsing
-  (`parse`, `valid`, `parse_base`). `heap/strings` holds text work that
+  (`parse.value<T>(text)` and `parse.value_base<T>(text, base)`, both
+  `T!parse.ParseErr`). `heap/strings` holds text work that
   allocates (split, join, format, replace), and `core/text/scanner` reads
   lines and fields. Every `find*` returns `text.len` on a miss,
   always a safe slice bound: `text[..bytes.find(text, ",")]` is the text up to

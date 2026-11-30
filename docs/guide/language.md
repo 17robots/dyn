@@ -468,7 +468,7 @@ one way to fail, such as a cipher given a bad key:
 
 ```dyn
 fn port(text: []const u8) u16!parse.ParseErr {
-  value := try parse.u64_decimal(text)
+  value := try parse.value<u64>(text)
   if value > 65535 { fail .TooLarge(0) }
   return #cast(u16, value)
 }

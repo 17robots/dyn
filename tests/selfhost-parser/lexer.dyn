@@ -91,11 +91,11 @@ fn fail(p: *Parser, offset: u32, message: []const u8) {
   p.tree.failed = true
   p.tree.error = message
   p.tree.error_offset = offset
-  p.tree.error_kind = ErrorKind.Syntax
+  p.tree.error_kind = .Syntax
   if bytes.equal(message, "out of memory") {
-    p.tree.error_kind = ErrorKind.Allocation
+    p.tree.error_kind = .Allocation
   } else if bytes.equal(message, "tree too large") || bytes.contains(message, "limit exceeded") {
-    p.tree.error_kind = ErrorKind.Limit
+    p.tree.error_kind = .Limit
   }
 }
 
@@ -225,7 +225,7 @@ fn single_operator(c: u8) bool {
 
 fn lex(p: *Parser) {
   if !charge(p, 1, p.offset) {
-    p.token = Token{ start: p.offset, end: p.offset, kind: TokenKind.End }
+    p.token = Token{ start: p.offset, end: p.offset, kind: .End }
     return
   }
   i := p.offset
@@ -273,13 +273,13 @@ fn lex(p: *Parser) {
   start := i
   kind := TokenKind.Punct
   if i == p.length {
-    kind = TokenKind.End
+    kind = .End
   } else if alpha(byte_at(p, i)) {
-    kind = TokenKind.Name
+    kind = .Name
     i += 1
     if !skip_word(p, &i) { return }
   } else if digit(byte_at(p, i)) || (byte_at(p, i) == '.' && i + 1 < p.length && digit(byte_at(p, i + 1))) {
-    kind = TokenKind.Number
+    kind = .Number
     if at(p, i, "0x") || at(p, i, "0b") || at(p, i, "0o") {
       base := byte_at(p, i + 1)
       i += 2
@@ -322,7 +322,7 @@ fn lex(p: *Parser) {
     }
   } else if byte_at(p, i) == '`' {
     i += 1
-    kind = TokenKind.Text
+    kind = .Text
     for i < p.length && byte_at(p, i) != '`' {
       if !scan_byte(p, i) { return }
       c := byte_at(p, i)
@@ -354,9 +354,9 @@ fn lex(p: *Parser) {
   } else if byte_at(p, i) == '"' || byte_at(p, i) == '\'' {
     quote := byte_at(p, i)
     i += 1
-    kind = TokenKind.Character
+    kind = .Character
     if quote == '"' {
-      kind = TokenKind.Text
+      kind = .Text
     }
     characters: u32
     for i < p.length && byte_at(p, i) != quote && byte_at(p, i) != '\n' {
@@ -397,7 +397,7 @@ fn lex(p: *Parser) {
     } else {
       i += 1
     }
-    if kind == TokenKind.Character && characters != 1 {
+    if kind == .Character && characters != 1 {
       fail(p, start, "character literal requires one character")
     }
   } else {
@@ -424,7 +424,7 @@ fn lex(p: *Parser) {
           i += 1
         }
       } else if c == 0 || !single_operator(c) {
-        kind = TokenKind.Bad
+        kind = .Bad
         fail(p, start, "unexpected character")
       }
     }
@@ -444,7 +444,7 @@ fn take_gt(p: *Parser) bool {
     lex(p)
     return true
   }
-  if p.token.kind == TokenKind.Punct && p.token.start < p.length &&
+  if p.token.kind == .Punct && p.token.start < p.length &&
     p.text[p.token.start] == '>' && p.token.end - p.token.start > 1 {
     p.token.start += 1
     p.token.newline = false

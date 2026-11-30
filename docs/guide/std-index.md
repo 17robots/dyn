@@ -851,12 +851,9 @@ needs an operating system.
 
 ## core/parse
 
-- `fn parse<T>(text: []const u8) T`: Parses text as T: an integer type, f32, f64 or bool ("true" or "false").
-- `fn parse_base<T>(text: []const u8, base: u8) T`: Like parse for integer types, in base 2 through 36.
-- `fn valid<T>(text: []const u8) bool`: Whether text parses as T, by the same rules as parse.
+- `fn value<T>(text: []const u8) T!ParseErr`: Parses the whole text as T: an integer type, f32, f64 or bool ("true" or "false").
+- `fn value_base<T>(text: []const u8, base: u8) T!ParseErr`: Like value for integer types, in base 2 through 36.
 - `fn digit_value(byte: u8) u8`: The value of byte as a digit of a base up to 36: '0'-'9' are 0-9, and 'a'-'z' and 'A'-'Z' are 10-35.
-- `fn u64_decimal(text: []const u8) u64!ParseErr`: Whole text as a decimal u64: one or more ASCII digits, nothing else.
-- `fn i64_decimal(text: []const u8) i64!ParseErr`: Whole text as a decimal i64 with an optional leading '-'.
 - `enum ParseErr { Invalid(usize), TooLarge(usize), Unsupported(usize), }`: Why input could not be parsed, with the byte offset from the start of the input where it went wrong: Invalid for malformed input, TooLarge ...
 - `fn offset(err: ParseErr) usize`: The offset where err happened.
 - `fn shifted(err: ParseErr, start: usize) ParseErr`: err moved by start bytes, for a parser that worked on a part of its input.

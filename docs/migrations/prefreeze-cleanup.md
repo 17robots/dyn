@@ -55,3 +55,8 @@ person.
   `json.array_get` → `json.at`, `json.array_length` → `json.count` (`dyn fix`);
   `json.length(v)` → `json.count(v)` for arrays and objects, `v.text.len` for
   a string (by hand).
+- `parse.u64_decimal(t)` / `i64_decimal(t)` → `parse.value<u64>(t)` /
+  `value<i64>(t)`; `parse.parse<T>(t)` → `(parse.value<T>(t) catch 0)`;
+  `parse.parse_base<T>(t, b)` → `(parse.value_base<T>(t, b) catch 0)`
+  (`dyn fix`). Replace `if parse.valid<T>(t) { x := parse.parse<T>(t) }` with
+  one `parse.value<T>(t)` and a `catch` (by hand).

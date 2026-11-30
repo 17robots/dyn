@@ -132,9 +132,9 @@ fn parse_buffers(
       text_value := values[option_index].text
       valid := true
       if definition.kind == .Integer {
-        valid = numbers.valid<i64>(text_value)
+        valid = parses<i64>(text_value)
       } else if definition.kind == .Float {
-        valid = numbers.valid<f64>(text_value)
+        valid = parses<f64>(text_value)
       } else if definition.kind == .Choice {
         valid = false
         for choice_value in definition.choices {
@@ -250,4 +250,10 @@ fn render_arena(arena: *memory.Arena, program: []const u8, options: []const Opti
   output := memory.push_bytes(arena, measured.required)
   _ = render_checked(output, program, options, is_usage)
   return output
+}
+
+// Whether text is a T.
+fn parses<T>(text: []const u8) bool {
+  _ = numbers.value<T>(text) catch { return false }
+  return true
 }

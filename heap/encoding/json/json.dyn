@@ -452,8 +452,7 @@ fn read_into(value: *const Value, target: any) []const u8 {
 
 fn read_number<T>(value: *const Value, target: *T) []const u8 {
   if value.kind != .Number { return "is not a number" }
-  if !parse.valid<T>(value.text) { return "does not fit the type, or is not a whole number" }
-  target.* = parse.parse<T>(value.text)
+  target.* = parse.value<T>(value.text) catch { return "does not fit the type, or is not a whole number" }
   return ""
 }
 

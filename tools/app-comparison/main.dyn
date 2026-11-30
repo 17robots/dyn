@@ -23,11 +23,12 @@ fn numeric(root: *const json.Value, key: []const u8) Number {
   if node.kind != json.Kind.Number { return Number{} }
   // Integer fields normally use the integer reader. Fraction/exponent spellings
   // retain the same binary64 validation semantics as the other DOM ports.
-  if parse.valid<u64>(node.text) {
-    integer := json.as<u64>(node) catch { return Number{} }
-    return Number{ value: integer, ok: integer <= Maximum }
-  }
   value := json.as<f64>(node) catch { return Number{} }
+  whole := parse.value<u64>(node.text) catch { return fraction(value) }
+  return Number{ value: whole, ok: whole <= Maximum }
+}
+
+fn fraction(value: f64) Number {
   if !(value >= 0.0 && value <= 9007199254740991.0) { return Number{} }
   integer := #cast(u64, value)
   return Number{ value: integer, ok: #cast(f64, integer) == value }

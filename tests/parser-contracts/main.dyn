@@ -251,7 +251,7 @@ fn recorded_errors() {
       break
     }
     if scan.ended { break }
-    if item.kind == ini.Kind.Pair {
+    if item.kind == .Pair {
       keys += 1
     }
   }

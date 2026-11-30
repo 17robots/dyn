@@ -31,6 +31,7 @@ static const RemovedApi removed_apis[] = {
   {"heap/encoding/json", "array_get", "at", "use json.at(array, index)"},
   {"heap/encoding/json", "array_length", "count", "use json.count(array), which also counts an object's members"},
   {"heap/encoding/json", "length", NULL, "use json.count(value) for an array's elements or an object's members, and value.text.len for a string's bytes"},
+  {"core/parse", "valid", NULL, "call parse.value<T>(text) and handle its ParseErr; it parses once"},
   /* core/math: one generic spelling of each float function */
   {"core/math", "copysign64", "copysign", "use math.copysign(x) with an f64 argument"},
   {"core/math", "trunc64", "trunc", "use math.trunc(x) with an f64 argument"},
@@ -421,6 +422,11 @@ static const PatternApi pattern_apis[] = {
   {"core/math", "max_value", 0, "#max($T)", "write #max(T)"},
   {"core/math", "min_value", 0, "#min($T)", "write #min(T)"},
   {"heap/encoding/mdesk", "empty", 0, "&$Q.Nil", "the stub is &mdesk.Nil"},
+  /* core/parse: one failure model, T!ParseErr */
+  {"core/parse", "u64_decimal", 1, "$Q.value<u64>($1)", "use parse.value<u64>(text)"},
+  {"core/parse", "i64_decimal", 1, "$Q.value<i64>($1)", "use parse.value<i64>(text)"},
+  {"core/parse", "parse", 1, "($Q.value<$T>($1) catch 0)", "use parse.value<T>(text), which fails on bad text; catch 0 keeps the old zero"},
+  {"core/parse", "parse_base", 2, "($Q.value_base<$T>($1, $2) catch 0)", "use parse.value_base<T>(text, base), which fails on bad text"},
 };
 
 /* Names other languages use for std functions, and the Dyn function to use

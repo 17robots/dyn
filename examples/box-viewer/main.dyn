@@ -158,7 +158,7 @@ fn main() {
   i: usize = 1
   for i < arguments.len {
     if bytes.equal(arguments[i], "--frames") && i + 1 < arguments.len {
-      frames = parse.parse<usize>(arguments[i + 1])
+      frames = (parse.value<usize>(arguments[i + 1]) catch 0)
       i += 2
     } else if bytes.equal(arguments[i], "--screenshot") && i + 1 < arguments.len {
       screenshot = arguments[i + 1]

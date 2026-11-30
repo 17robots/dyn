@@ -163,10 +163,10 @@ fn main() {
   slice.zero(numbers[..3])
   expect(numbers[0] == 0 && numbers[2] == 0 && numbers[3] == 3, "zero")
   expect(parse.digit_value('7') == 7 && parse.digit_value('f') == 15 && parse.digit_value('Z') == 35 && parse.digit_value('-') == 255, "digit_value")
-  expect((parse.u64_decimal("18446744073709551616") catch err { parse.offset(err) == 19 ? 1 : 0 }) == 1, "u64 offset")
+  expect((parse.value<u64>("18446744073709551616") catch err { parse.offset(err) == 19 ? 1 : 0 }) == 1, "u64 offset")
 }
 '''
-SOURCE = SOURCE.replace('(parse.u64_decimal("18446744073709551616") catch err { parse.offset(err) == 19 ? 1 : 0 }) == 1', 'u64_offset() == 19')
+SOURCE = SOURCE.replace('(parse.value<u64>("18446744073709551616") catch err { parse.offset(err) == 19 ? 1 : 0 }) == 1', 'u64_offset() == 19')
 SOURCE += '''fn too_large(err: parse.ParseErr) usize {
   case err {
     .TooLarge(at) => { return at }
@@ -184,7 +184,7 @@ fn cbor_failure(state: *cbor.Reader) parse.ParseErr {
   return parse.ParseErr.Unsupported(999)
 }
 fn u64_offset() usize {
-  _ = parse.u64_decimal("18446744073709551616") catch err { return parse.offset(err) }
+  _ = parse.value<u64>("18446744073709551616") catch err { return parse.offset(err) }
   return 0
 }
 '''

@@ -47,7 +47,7 @@ fn src_end(p: *const Parser, id: u32, fallback: u32) u32 {
 }
 
 fn src_peek(p: *Parser) Token {
-  if p.tree.failed { return Token{ start: p.offset, end: p.offset, kind: TokenKind.End } }
+  if p.tree.failed { return Token{ start: p.offset, end: p.offset, kind: .End } }
   probe := p.*
   scratch := Tree{}
   probe.tree = &scratch
@@ -225,7 +225,7 @@ fn src_for(p: *Parser) u32 {
   start := p.token.start
   first := None
   last := None
-  if p.token.kind == TokenKind.Name && !token_is(p, "for") {
+  if p.token.kind == .Name && !token_is(p, "for") {
     chain(p, &first, &last, parse_name(p))
     expect(p, ":")
   }
@@ -243,13 +243,13 @@ fn src_for(p: *Parser) u32 {
     }
     flags: u16
     binding := None
-    if p.token.kind == TokenKind.Name {
+    if p.token.kind == .Name {
       binding = parse_name(p)
     }
     bound_type := None
     index := None
     if binding != None && take(p, ",") {
-      if p.token.kind != TokenKind.Name {
+      if p.token.kind != .Name {
         fail(p, p.token.start, "expected the index name after ','")
         return None
       }
@@ -383,7 +383,7 @@ fn src_case(p: *Parser) u32 {
         }
         expect(p, ")")
         chain(p, &arm_first, &arm_last, add_node(p, SrcTypePattern, begin, src_end(p, pattern_last, begin), pattern_first))
-      } else if p.token.kind == TokenKind.Name {
+      } else if p.token.kind == .Name {
         fail(p, p.token.start, "case bindings use parentheses: write `Type(name) =>`, not `Type name =>`")
         break
       } else {
@@ -420,7 +420,7 @@ fn src_case(p: *Parser) u32 {
           chain(p, &arm_first, &arm_last, binding)
         }
       }
-      if p.token.kind == TokenKind.Name {
+      if p.token.kind == .Name {
         fail(p, p.token.start, "case bindings use parentheses: write `Variant(name) =>`, not `Variant name =>`")
         break
       }
@@ -451,7 +451,7 @@ fn src_expression_start(p: *Parser) bool {
     if token_is(p, keyword) { return false }
   }
   kind := p.token.kind
-  if kind == TokenKind.Name || kind == TokenKind.Number || kind == TokenKind.Text || kind == TokenKind.Character {
+  if kind == .Name || kind == .Number || kind == .Text || kind == .Character {
     return true
   }
   starts: [33][]const u8 = ["(", "[", ".", "-", "&", "!", "~", "#cast", "#bitcast", "#wrapping", "#sizeof", "#alignof", "#offsetof", "#typeof", "#max", "#min", "#len", "#init", "#take", "#instance", "#slice", "#offset", "#load", "#syscall", "#asm", "#sqrt", "#floor", "#ceil", "#trunc", "#round", "#fma", "#volatile_load", "#volatile_store"]
@@ -490,7 +490,7 @@ fn src_deferrable(kind: u16) bool {
 fn src_is_fail_stmt(p: *Parser) bool {
   if !token_is(p, "fail") { return false }
   next := src_peek(p)
-  if next.kind == TokenKind.End || next.newline { return true }
+  if next.kind == .End || next.newline { return true }
   if next.start == p.token.end && (at(p, next.start, ".") || at(p, next.start, "(")) { return false }
   if #cast(usize, next.end - next.start) == 1 && (at(p, next.start, ":") || at(p, next.start, "=")) { return false }
   if #cast(usize, next.end - next.start) == 2 && at(p, next.start, ":=") { return false }
@@ -528,7 +528,7 @@ fn src_statement_body(p: *Parser) u32 {
     end := p.token.end
     lex(p)
     child := None
-    if !p.token.newline && !token_is(p, "}") && p.token.kind != TokenKind.End && src_expression_start(p) {
+    if !p.token.newline && !token_is(p, "}") && p.token.kind != .End && src_expression_start(p) {
       child = expression(p, 0)
     }
     return add_node(p, SrcFail, start, src_end(p, child, end), child)
@@ -546,7 +546,7 @@ fn src_statement_body(p: *Parser) u32 {
         fail(p, p.token.start, "loop labels do not use a colon: write `break label` or `continue label`")
         return None
       }
-      if p.token.kind == TokenKind.Name && !token_is(p, "true") && !token_is(p, "false") && !token_is(p, "nil") {
+      if p.token.kind == .Name && !token_is(p, "true") && !token_is(p, "false") && !token_is(p, "nil") {
         child = parse_name(p)
         end = src_end(p, child, end)
       }
@@ -557,12 +557,12 @@ fn src_statement_body(p: *Parser) u32 {
     end := p.token.end
     lex(p)
     child := None
-    if !p.token.newline && !token_is(p, "}") && p.token.kind != TokenKind.End && src_expression_start(p) {
+    if !p.token.newline && !token_is(p, "}") && p.token.kind != .End && src_expression_start(p) {
       child = expression(p, 0)
     }
     return add_node(p, SrcReturn, start, src_end(p, child, end), child)
   }
-  if p.token.kind == TokenKind.Name && !token_is(p, "true") && !token_is(p, "false") && !token_is(p, "nil") && (src_next_is(p, ":") || src_next_is(p, ":=")) {
+  if p.token.kind == .Name && !token_is(p, "true") && !token_is(p, "false") && !token_is(p, "nil") && (src_next_is(p, ":") || src_next_is(p, ":=")) {
     probe := p.*
     scratch := Tree{}
     probe.tree = &scratch
@@ -618,9 +618,9 @@ fn src_typed_array_literal(p: *Parser) bool {
   for at > 0 && (p.text[at - 1] == ' ' || p.text[at - 1] == '\t') {
     at -= 1
   }
-  if at == 0 || p.text[at - 1] != ']' || p.token.kind != TokenKind.Name { return false }
+  if at == 0 || p.text[at - 1] != ']' || p.token.kind != .Name { return false }
   next := src_peek(p)
-  return next.kind != TokenKind.End && #cast(usize, next.start) < p.text.len && p.text[next.start] == '{'
+  return next.kind != .End && #cast(usize, next.start) < p.text.len && p.text[next.start] == '{'
 }
 
 fn src_block(p: *Parser) u32 {
@@ -628,9 +628,9 @@ fn src_block(p: *Parser) u32 {
   first := None
   last := None
   expect(p, "{")
-  for !token_is(p, "}") && !p.tree.failed && p.token.kind != TokenKind.End {
+  for !token_is(p, "}") && !p.tree.failed && p.token.kind != .End {
     chain(p, &first, &last, src_statement(p))
-    if !p.tree.failed && !token_is(p, "}") && p.token.kind != TokenKind.End && !src_line_start(p, p.token.start) {
+    if !p.tree.failed && !token_is(p, "}") && p.token.kind != .End && !src_line_start(p, p.token.start) {
       if src_typed_array_literal(p) {
         fail(p, p.token.start, "write an array literal as [a, b, c] and give the type to the name: values: [3]i32 = [1, 2, 3]")
       } else {
@@ -707,12 +707,12 @@ fn src_function(p: *Parser, external: bool, exported: bool) u32 {
   if !external && !exported {
     src_type_parameters(p, &first, &last)
   }
-  if exported && p.token.kind != TokenKind.Text {
+  if exported && p.token.kind != .Text {
     fail(p, p.token.start, "export fn needs its linker symbol, as in export fn handle \"kernel_trap\"(...)")
     return None
   }
-  if (external || exported) && p.token.kind == TokenKind.Text {
-    chain(p, &first, &last, src_literal(p, TokenKind.Text, ExpString))
+  if (external || exported) && p.token.kind == .Text {
+    chain(p, &first, &last, src_literal(p, .Text, ExpString))
   }
   expect(p, "(")
   p.bracket_depth += 1
@@ -753,13 +753,13 @@ fn src_function(p: *Parser, external: bool, exported: bool) u32 {
 fn src_type_parameters(p: *Parser, first: *u32, last: *u32) {
   if !take(p, "<") { return }
   p.bracket_depth += 1
-  for !token_is(p, ">") && !(p.token.kind == TokenKind.Punct && p.token.start < p.length && p.text[p.token.start] == '>') && !p.tree.failed {
+  for !token_is(p, ">") && !(p.token.kind == .Punct && p.token.start < p.length && p.text[p.token.start] == '>') && !p.tree.failed {
     token := p.token
     if at(p, token.start, "$") {
       fail(p, token.start, "write `<T>`, not `<$T>`")
       break
     }
-    if token.kind != TokenKind.Name {
+    if token.kind != .Name {
       fail(p, token.start, "expected a type parameter name, as in `List<T>`")
       break
     }
@@ -831,7 +831,7 @@ fn src_enum(p: *Parser) u32 {
   last := None
   expect(p, "enum")
   if take(p, "(") {
-    if !primitive(p) && p.token.kind != TokenKind.Name {
+    if !primitive(p) && p.token.kind != .Name {
       fail(p, p.token.start, "invalid enum tag type")
     }
     chain(p, &first, &last, type_body(p))
@@ -890,11 +890,11 @@ fn src_use(p: *Parser) u32 {
     begin := p.token.start
     item_first := None
     item_last := None
-    if p.token.kind == TokenKind.Name {
+    if p.token.kind == .Name {
       chain(p, &item_first, &item_last, parse_name(p))
     }
-    chain(p, &item_first, &item_last, src_literal(p, TokenKind.Text, ExpString))
-    if !p.tree.failed && p.token.kind == TokenKind.Name && !p.token.newline && !src_declaration_keyword(p) {
+    chain(p, &item_first, &item_last, src_literal(p, .Text, ExpString))
+    if !p.tree.failed && p.token.kind == .Name && !p.token.newline && !src_declaration_keyword(p) {
       fail(p, p.token.start, "import alias comes before the path: write `use alias \"path\"`")
       return None
     }
@@ -912,7 +912,7 @@ fn src_assert(p: *Parser) u32 {
   expect(p, "(")
   chain(p, &first, &last, expression(p, 0))
   if take(p, ",") {
-    chain(p, &first, &last, src_literal(p, TokenKind.Text, ExpString))
+    chain(p, &first, &last, src_literal(p, .Text, ExpString))
   }
   end := p.token.end
   expect(p, ")")
@@ -933,8 +933,8 @@ fn src_directive(p: *Parser) u32 {
       condition_last := None
       chain(p, &condition_first, &condition_last, parse_name(p))
       expect(p, ":")
-      if p.token.kind == TokenKind.Number {
-        chain(p, &condition_first, &condition_last, src_literal(p, TokenKind.Number, ExpNumber))
+      if p.token.kind == .Number {
+        chain(p, &condition_first, &condition_last, src_literal(p, .Number, ExpNumber))
       } else {
         chain(p, &condition_first, &condition_last, parse_name(p))
       }
@@ -942,7 +942,7 @@ fn src_directive(p: *Parser) u32 {
       if !take(p, ",") || p.tree.failed { break }
     }
   } else {
-    chain(p, &first, &last, src_literal(p, TokenKind.Text, ExpString))
+    chain(p, &first, &last, src_literal(p, .Text, ExpString))
   }
   end := p.token.end
   expect(p, ")")
@@ -971,8 +971,8 @@ fn src_declaration(p: *Parser) u32 {
       last := None
       lex(p)
       chain(p, &first, &last, parse_name(p))
-      if p.token.kind == TokenKind.Text {
-        chain(p, &first, &last, src_literal(p, TokenKind.Text, ExpString))
+      if p.token.kind == .Text {
+        chain(p, &first, &last, src_literal(p, .Text, ExpString))
       }
       chain(p, &first, &last, src_qualifier(p))
       child = add_node(p, SrcExternVariable, begin, src_end(p, last, begin), first)
@@ -990,9 +990,9 @@ fn src_declaration(p: *Parser) u32 {
   } else if !public && token_is(p, "#assert") {
     child = src_assert(p)
   } else if !public && (token_is(p, "import") || token_is(p, "package")) &&
-    (src_peek(p).kind == TokenKind.Name || src_peek(p).kind == TokenKind.Text) {
+    (src_peek(p).kind == .Name || src_peek(p).kind == .Text) {
     fail(p, p.token.start, "Dyn imports a module with use, as in use \"heap/io\"")
-  } else if p.token.kind == TokenKind.Name && src_peek(p).kind == TokenKind.End {
+  } else if p.token.kind == .Name && src_peek(p).kind == .End {
     // A dangling declaration name is the offending token, not the empty
     // position after its trailing newline. Editors need a visible range.
     fail(p, p.token.start, "incomplete or invalid syntax")
@@ -1038,7 +1038,7 @@ fn parse_source(source: []const u8, tree: *Tree, arena: *mem.Arena) u32 {
   if source.len >= 0xFFFFFFFF {
     tree.failed = true
     tree.error = "invalid source or source too large"
-    tree.error_kind = ErrorKind.Limit
+    tree.error_kind = .Limit
     return None
   }
   length := #cast(u32, source.len)
@@ -1054,7 +1054,7 @@ fn parse_source(source: []const u8, tree: *Tree, arena: *mem.Arena) u32 {
   lex(&p)
   first := None
   last := None
-  for p.token.kind != TokenKind.End && !tree.failed {
+  for p.token.kind != .End && !tree.failed {
     offset := p.token.start
     chain(&p, &first, &last, src_declaration(&p))
     if !tree.failed && p.token.start == offset {

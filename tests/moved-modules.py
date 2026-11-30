@@ -209,7 +209,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-moved-modules-') as temporary:
         'use "heap/io"\nuse "heap/strings"\nuse text "heap/unicode"\nuse "core/text/scanner"\nuse "core/parse"\n'
         'use "core/bytes"\n\nfn main() {\n'
         '  lines := scanner.scanner("a\\nb")\n  first := scanner.next_line(&lines)\n'
-        '  n := parse.parse<i32>(bytes.trim(" 7 "))\n'
+        '  n := (parse.value<i32>(bytes.trim(" 7 ")) catch 0)\n'
         '  io.println("{} {} {}", first, n, text.UnicodeVersion)\n}\n'), (text_rows / 'main.dyn').read_text()
     # A removed member names what to write instead and is left alone.
     removed_member = project(temporary, 'removed_member', 'use "core/bytes"\n\nfn main() {\n  _ = bytes.cursor("x")\n}\n')

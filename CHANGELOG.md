@@ -416,6 +416,14 @@ each source directory.
   which counts an array's elements or an object's members and is 0 for any
   other value: a string's byte length is `value.text.len`. `dyn fix` renames
   `array_length`; each `length` call needs a look.
+- (breaking) `core/parse` has one failure model. `parse.value<T>(text)` and
+  `parse.value_base<T>(text, base)` return `T!parse.ParseErr` for any integer
+  type, `f32`, `f64` and `bool`: `Invalid(offset)` at the first bad byte,
+  `TooLarge(offset)` when the digits are fine but the value does not fit.
+  `parse.parse`, `parse_base` and `valid` (zero on bad input, then check) and
+  `u64_decimal` / `i64_decimal` are removed. `dyn fix` rewrites
+  `parse.u64_decimal(t)` to `parse.value<u64>(t)` and `parse.parse<T>(t)` to
+  `(parse.value<T>(t) catch 0)`; a `valid` check is rewritten by hand.
 - The parser recognizes the expression builtins from the same table,
   `src/builtins.inc`, that the language server reads (`#step` and
   `#syscall` are gone from it), and the language server's snippets indent

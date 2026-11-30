@@ -141,7 +141,7 @@ fn optional_type_start(p: *Parser) bool {
   for candidate in declarations {
     if token_is(p, candidate) { return false }
   }
-  return p.token.kind == TokenKind.Name || token_is(p, "*") || token_is(p, "[") || at(p, p.token.start, "$")
+  return p.token.kind == .Name || token_is(p, "*") || token_is(p, "[") || at(p, p.token.start, "$")
 }
 
 fn chain(p: *Parser, first: *u32, last: *u32, child: u32) {
@@ -156,7 +156,7 @@ fn chain(p: *Parser, first: *u32, last: *u32, child: u32) {
 
 fn parse_name(p: *Parser) u32 {
   token := p.token
-  if token.kind != TokenKind.Name {
+  if token.kind != .Name {
     fail(p, token.start, "expected identifier")
     return None
   }
@@ -185,7 +185,7 @@ fn type_body(p: *Parser) u32 {
     p.bracket_depth += 1
     for !token_is(p, ")") && !p.tree.failed {
       // Parameter names are documentation only.
-      if p.token.kind == TokenKind.Name && src_next_is(p, ":") {
+      if p.token.kind == .Name && src_next_is(p, ":") {
         lex(p)
         lex(p)
       }
@@ -241,7 +241,7 @@ fn type_body(p: *Parser) u32 {
   } else if at(p, token.start, "$") {
     fail(p, token.start, "$T generics were removed: declare type parameters with <T>, as in fn f<T>(x: T)")
     return None
-  } else if token.kind == TokenKind.Name {
+  } else if token.kind == .Name {
     kind = ExpFieldType
     chain(p, &first, &last, parse_name(p))
     for take(p, ".") && !p.tree.failed {
@@ -256,7 +256,7 @@ fn type_body(p: *Parser) u32 {
       last = None
       chain(p, &first, &last, path)
       p.bracket_depth += 1
-      for !token_is(p, ">") && !(p.token.kind == TokenKind.Punct && p.token.start < p.length && p.text[p.token.start] == '>') && !p.tree.failed {
+      for !token_is(p, ">") && !(p.token.kind == .Punct && p.token.start < p.length && p.text[p.token.start] == '>') && !p.tree.failed {
         chain(p, &first, &last, parse_type(p))
         if !take(p, ",") { break }
       }
@@ -349,7 +349,7 @@ fn parse_return_type(p: *Parser, stop_at_brace: bool) u32 {
 
 // Ambiguous array literals and names are resolved at the enclosing delimiter.
 fn resource_error(p: *const Parser) bool {
-  return p.tree.error_kind == ErrorKind.Allocation || p.tree.error_kind == ErrorKind.Limit
+  return p.tree.error_kind == .Allocation || p.tree.error_kind == .Limit
 }
 
 // Rewinds a failed speculation: lexer state, node count and error.
@@ -358,7 +358,7 @@ fn restore(p: *Parser, saved: *const Parser, count: usize) {
   p.tree.count = count
   p.tree.failed = false
   p.tree.error = ""
-  p.tree.error_kind = ErrorKind.Ok
+  p.tree.error_kind = .Ok
   p.tree.error_offset = 0
 }
 
@@ -436,7 +436,7 @@ fn aggregate(p: *Parser) u32 {
       scratch := Tree{}
       probe.tree = &scratch
       lex(&probe)
-      for take(&probe, ".") && probe.token.kind == TokenKind.Name {
+      for take(&probe, ".") && probe.token.kind == .Name {
         lex(&probe)
       }
       if token_is(&probe, "<") {
@@ -507,13 +507,13 @@ fn struct_start(p: *Parser) bool {
   if token_is(p, ".") { return src_next_is(p, "{") }
   if p.no_struct_literal { return false }
   if token_is(p, "true") || token_is(p, "false") || token_is(p, "nil") { return false }
-  if p.token.kind != TokenKind.Name { return false }
+  if p.token.kind != .Name { return false }
   probe := p.*
   scratch := Tree{}
   probe.tree = &scratch
   lex(&probe)
   for take(&probe, ".") && !scratch.failed {
-    if probe.token.kind != TokenKind.Name { return false }
+    if probe.token.kind != .Name { return false }
     lex(&probe)
   }
   // Box<i32>{...}: type arguments in angle brackets, then the brace.
@@ -655,7 +655,7 @@ fn parse_operand(p: *Parser, minimum: i32) u32 {
     p.bracket_depth += 1
     first := None
     literal := p.token
-    if literal.kind != TokenKind.Text {
+    if literal.kind != .Text {
       fail(p, literal.start, "expected string literal")
     } else {
       lex(p)
@@ -680,7 +680,7 @@ fn parse_operand(p: *Parser, minimum: i32) u32 {
       lex(p)
       lines := None
       last_line := None
-      for p.token.kind == TokenKind.Text && !p.tree.failed {
+      for p.token.kind == .Text && !p.tree.failed {
         literal := p.token
         lex(p)
         chain(p, &lines, &last_line, add_node(p, ExpString, literal.start, literal.end, None))
@@ -694,7 +694,7 @@ fn parse_operand(p: *Parser, minimum: i32) u32 {
       chain(p, &first, &last, add_node(p, ExpArray, open.start, close, lines))
     } else {
       literal := p.token
-      if literal.kind != TokenKind.Text {
+      if literal.kind != .Text {
         fail(p, literal.start, "#asm takes a string, or { \"line\" \"line\" }, then its operands")
         return None
       }
@@ -805,17 +805,17 @@ fn parse_operand(p: *Parser, minimum: i32) u32 {
     primary = true
   } else {
     kind := ExpName
-    if token.kind == TokenKind.Number {
+    if token.kind == .Number {
       kind = ExpNumber
-    } else if token.kind == TokenKind.Text {
+    } else if token.kind == .Text {
       kind = ExpString
-    } else if token.kind == TokenKind.Character {
+    } else if token.kind == .Character {
       kind = ExpChar
-    } else if token.kind == TokenKind.Name && (token_is(p, "true") || token_is(p, "false")) {
+    } else if token.kind == .Name && (token_is(p, "true") || token_is(p, "false")) {
       kind = ExpBool
-    } else if token.kind == TokenKind.Name && token_is(p, "nil") {
+    } else if token.kind == .Name && token_is(p, "nil") {
       kind = ExpNil
-    } else if token.kind == TokenKind.Name {
+    } else if token.kind == .Name {
       if token_is(p, "distinct") || token_is(p, "packed") || token_is(p, "union") {
         fail(p, token.start, "reserved keyword cannot be a name")
         return None
@@ -848,7 +848,7 @@ fn expression_tail(p: *Parser, operand: u32, primary_operand: bool, minimum: i32
       left = mark(p, add_node(p, ExpDeref, start, token.end, left), FlagPrimary)
       primary = true
     } else if (primary || p.tree.nodes[left].kind == ExpString || p.tree.nodes[left].kind == ExpArray) && take(p, ".") {
-      if p.token.kind != TokenKind.Name {
+      if p.token.kind != .Name {
         fail(p, p.token.start, "expected field name")
         break
       }
@@ -867,7 +867,7 @@ fn expression_tail(p: *Parser, operand: u32, primary_operand: bool, minimum: i32
       p.bracket_depth += 1
       last := left
       parsed := false
-      for !token_is(p, ">") && !(p.token.kind == TokenKind.Punct && p.token.start < p.length && p.text[p.token.start] == '>') && !p.tree.failed {
+      for !token_is(p, ">") && !(p.token.kind == .Punct && p.token.start < p.length && p.text[p.token.start] == '>') && !p.tree.failed {
         arg := parse_type(p)
         if arg == None { break }
         p.tree.nodes[last].next = arg
@@ -882,7 +882,7 @@ fn expression_tail(p: *Parser, operand: u32, primary_operand: bool, minimum: i32
         (token_is(p, "(") && p.token.start == gt_end) ||
         token_is(p, ".") || token_is(p, ",") || token_is(p, ")") || token_is(p, "]") || token_is(p, "}") ||
         token_is(p, "=>") || token_is(p, "==") || token_is(p, "!=") ||
-        p.token.newline || p.token.kind == TokenKind.End)
+        p.token.newline || p.token.kind == .End)
       if follow {
         left = mark(p, add_node(p, ExpGenericType, start, gt_end, left), FlagPrimary)
         primary = true
@@ -966,7 +966,7 @@ fn expression_tail(p: *Parser, operand: u32, primary_operand: bool, minimum: i32
         p.tree.nodes[left].next = blk
         left = add_node(p, ExpCatch, start, node_end(p, blk), left)
         primary = false
-      } else if p.token.kind == TokenKind.Name && src_next_is(p, "{") {
+      } else if p.token.kind == .Name && src_next_is(p, "{") {
         ename := parse_name(p)
         blk := src_block(p)
         if ename == None || blk == None { break }

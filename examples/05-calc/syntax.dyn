@@ -132,10 +132,12 @@ fn advance(p: *Parser) {
       p.offset += 1
     }
     digits := p.text[start..p.offset]
-    if !parse.valid<f64>(digits) {
+    number := parse.value<f64>(digits) catch {
       _ = reject(p, .NotANumber(start))
+      p.current = Lexeme{ token: .Number(0.0), offset: start }
+      return
     }
-    p.current = Lexeme{ token: .Number(parse.parse<f64>(digits)), offset: start }
+    p.current = Lexeme{ token: .Number(number), offset: start }
     return
   }
   if is_name_byte(first) {
