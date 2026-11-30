@@ -424,22 +424,27 @@ static bool parse_piece(AsmBlock *b, const ArchOps *o, const char *piece, size_t
     op->direction = direction;
     converted = true;
   }
-  /* A constant in a register takes the form of its own type's width first
-     (`mul {}` with a u64 constant is the 64-bit mul, not the first form in
-     the table, `mul r8`); any width when no such form exists. */
-  AsmHoleInfo exact[32];
+  /* A constant is an immediate where the instruction has such a form
+     (`mov rax, {}` is one instruction, not a register loaded and moved);
+     else it goes into a register of its own type's width (`mul {}` with a
+     u64 constant is the 64-bit mul, not the first form in the table,
+     `mul r8`); else into any register the instruction takes. */
+  AsmHoleInfo modes[2][32];
   bool constants = false;
   for (size_t h = 0; h < hole_count && h < 32; ++h) {
-    exact[h] = infos[h];
-    if (infos[h].kind == ASM_HOLE_CONSTANT && infos[h].width) exact[h].exact = constants = true;
+    modes[0][h] = modes[1][h] = infos[h];
+    if (infos[h].kind != ASM_HOLE_CONSTANT) continue;
+    modes[0][h].constant = ASM_CONSTANT_IMMEDIATE;
+    modes[1][h].constant = infos[h].width ? ASM_CONSTANT_EXACT : 0;
+    constants = true;
   }
-  for (int attempt = constants ? 0 : 1; attempt < 4 && !in.entry; ++attempt) {
-    if (attempt & 2) {
+  for (int attempt = constants ? 0 : 2; attempt < 6 && !in.entry; ++attempt) {
+    if (attempt == 3) {
       if (!converted) break;
       in = original;
     }
-    if ((attempt & 1) == 0 && !constants) continue;
-    const AsmHoleInfo *tried = attempt & 1 ? infos : exact;
+    if (attempt % 3 < 2 && !constants) continue;
+    const AsmHoleInfo *tried = attempt % 3 == 2 ? infos : modes[attempt % 3];
     for (size_t e = 0; e < o->table_size && !in.entry; ++e) {
       if (strcmp(o->table[e].mnemonic, mnemonic)) continue;
       for (size_t h = 0; h < hole_count; ++h) {

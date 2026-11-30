@@ -331,8 +331,9 @@ static bool hole_as_register(const AsmHoleInfo *infos, size_t count, int16_t hol
                              AsmHoleUse *uses, uint8_t access) {
   if (hole < 0 || (size_t)hole >= count) return false;
   const AsmHoleInfo *info = &infos[hole];
-  if (info->kind == ASM_HOLE_FUNCTION) return false;
-  if (width && info->width && (info->kind == ASM_HOLE_VALUE || info->exact) && info->width != width) return false;
+  if (info->kind == ASM_HOLE_FUNCTION || info->constant == ASM_CONSTANT_IMMEDIATE) return false;
+  if (width && info->width && (info->kind == ASM_HOLE_VALUE || info->constant == ASM_CONSTANT_EXACT) && info->width != width)
+    return false;
   uses[hole].as = ASM_OPERAND_REG;
   uses[hole].access |= access;
   uses[hole].cls = cls;

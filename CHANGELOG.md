@@ -93,6 +93,9 @@ transparent huge pages set to `always`.
 - A global variable can be an `#asm` output, as a local or a field can:
   `#asm("mov {}, {}", total, x)` with a global `total` was rejected with
   "give a variable or a field, not total".
+- A constant `#asm` operand is an immediate wherever the instruction has an
+  immediate form, before it is tried in a register: `mov rax, {}` with a
+  constant was a load into a register of the block's pool and a move.
 
 ## 0.1.0-preview.53
 

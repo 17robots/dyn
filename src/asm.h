@@ -89,8 +89,9 @@ typedef struct {
   uint8_t width;        /* bits of the Dyn value: 8, 16, 32 or 64 */
   int64_t value;        /* CONSTANT */
   bool assignable;      /* the operand is a place an output can go to */
-  bool exact;           /* CONSTANT: only a register of its width (asm_parse's first try) */
+  uint8_t constant;     /* CONSTANT: how asm_parse's first tries may place it */
 } AsmHoleInfo;
+enum { ASM_CONSTANT_ANY, ASM_CONSTANT_EXACT /* a register of its width */, ASM_CONSTANT_IMMEDIATE };
 
 /* The facts #asm needs about a hole after matching. */
 typedef struct {
