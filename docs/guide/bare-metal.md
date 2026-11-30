@@ -493,6 +493,7 @@ A program that is its own entry uses a copy of the board with `runtime =
 
 ```dyn
 use uefi "core/arch/x86_64/uefi"
+use "heap/mem"
 
 export fn entry "efi_main"(image: usize, table: usize) usize {
   firmware := uefi.system(image, table)

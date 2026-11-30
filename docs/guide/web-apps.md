@@ -213,20 +213,20 @@ use "heap/encoding/json"
 
 struct Post { id: i64, author: []const u8, body: []const u8 }
 
-fn posts_json(storage: []u8, posts: []const Post) []const u8 {
+fn posts_json(storage: []u8, posts: []const Post) []const u8! {
   out := json.writer(storage)
   json.object_begin(&out)
   json.key(&out, "posts")
   json.array_of(&out, posts)
   json.object_end(&out)
-  return json.output(&out)
+  return try json.finish(&out)
 }
 ```
 
 Fields may be integers, floats, bool or text; a nested struct fails the
 writer, so write it with `json.key` and its own `object_of`. For one-off
 objects, `json.field` writes a key and a scalar value. The writer places
-commas itself, and failure is sticky: `json.output` is empty when anything
+commas itself, and failure is sticky: `json.finish` fails when anything
 failed (storage too small, invalid UTF-8, a value without its key, or a
 container left open).
 
