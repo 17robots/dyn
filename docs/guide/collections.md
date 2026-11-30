@@ -98,8 +98,10 @@ fn main() {
   adds a slice, `pop` removes the last element as a `{value, ok}` result, and
   `clear` empties the array.
 - `get` returns nil past the end.
-- A full array moves to storage twice the size, so element pointers and copies
-  of `items` go stale at the next push. The old storage stays in the arena.
+- A full array grows to twice the size, so element pointers and copies of
+  `items` go stale at the next push. Storage that is the arena's newest push
+  grows in place when its block has room; otherwise the array moves and the
+  old storage stays in the arena.
 
 ## Chunk lists
 

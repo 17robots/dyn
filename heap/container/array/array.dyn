@@ -9,11 +9,12 @@
 //   }
 //
 // items is an ordinary slice: index it, walk it, pass it on. get returns nil
-// past the end. Arrays share arenas freely. When one is full it moves to
-// storage twice the size, so element pointers and copies of items go stale
-// at the next push, and the old storage stays in the arena. For items that
-// must never move, give a slice its own arena and use mem.append, or use a
-// chunk list.
+// past the end. Arrays share arenas freely. When one is full it grows to
+// twice the size: in place when its storage is the arena's newest push and
+// the block has room, otherwise by moving to new storage, which leaves the
+// old storage in the arena. Either way, element pointers and copies of items
+// go stale at the next push. For items that must never move, give a slice
+// its own arena and use mem.append, or use a chunk list.
 
 use mem "heap/mem"
 use "core/slice"
@@ -49,7 +50,18 @@ pub fn push_ref<T>(a: *Array<T>, value: T) *T {
   return &a.storage[count]
 }
 
-// Room for at least need elements, doubling.
+// Whether storage ends at the arena's cursor with room for extra more
+// elements in the same block, so push_array continues it.
+fn at_cursor<T>(arena: *const mem.Arena, storage: []const T, extra: usize) bool {
+  if storage.len == 0 || #sizeof(T) == 0 { return false }
+  block := arena.current
+  cursor := #cast(usize, &block.data[0]) + block.offset
+  end := #cast(usize, &storage[0]) + storage.len * #sizeof(T)
+  return end == cursor && (block.data.len - block.offset) / #sizeof(T) >= extra
+}
+
+// Room for at least need elements, doubling. Storage that is the arena's
+// newest push grows in place, with no copy.
 fn grow<T>(a: *Array<T>, need: usize) {
   if a.arena == nil {
     #panic("call array.init before array.push")
@@ -60,6 +72,15 @@ fn grow<T>(a: *Array<T>, need: usize) {
   }
   if capacity < need {
     capacity = need
+  }
+  extra := capacity - a.storage.len
+  if at_cursor(a.arena, a.storage, extra) {
+    more := mem.push_array<T>(a.arena, extra)
+    if #cast(usize, &more[0]) == #cast(usize, &a.storage[0]) + a.storage.len * #sizeof(T) {
+      a.storage = #slice(&a.storage[0], capacity)
+      a.items = a.storage[..a.items.len]
+      return
+    }
   }
   fresh := mem.push_array<T>(a.arena, capacity)
   _ = slice.copy(fresh, a.items)

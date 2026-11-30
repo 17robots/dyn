@@ -125,6 +125,11 @@ user cycles, the minimum of five runs, on the lang-compare programs
   and a bool computed as `a || b` or `a && b` whose right side cannot trap,
   call or read memory has no branch: `alpha(c)`, three ranges or-ed, is
   straight-line code. DCF runs 1% fewer instructions.
+- `heap/container/array` grows in place when its storage is the arena's
+  newest push and the block has room, as `heap/bytes/builder` already did,
+  instead of moving to new storage and leaving the old in the arena: an
+  array alone on its arena uses half the memory (a million `u64`s in 8 MiB
+  instead of 16).
 
 ## 0.1.0-preview.51
 

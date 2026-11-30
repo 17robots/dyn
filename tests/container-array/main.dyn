@@ -49,4 +49,15 @@ fn main() {
   check(other.items.len == 0 && array.pop(&other) == 0)
   array.push(&other, 42)
   check(other.items[0] == 42)
+
+  /* Alone on its arena, an array grows in place: 1,048,576 slots in
+     8 MiB, not the 16 MiB its moves would leave behind. */
+  alone := mem.arena_alloc(0)
+  numbers: array.Array<u64>
+  array.init(&numbers, alone)
+  for i in 0..1000000 {
+    array.push(&numbers, #cast(u64, i) * 3)
+  }
+  check(numbers.items.len == 1000000 && numbers.items[999999] == 2999997 && numbers.items[12345] == 37035)
+  check(mem.arena_used(alone) < 9 * mem.MiB)
 }
