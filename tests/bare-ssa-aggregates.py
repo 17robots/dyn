@@ -211,8 +211,8 @@ def main():
                 if link and target == 'riscv32-none' and mode == 'ssa':
                     # QEMU RV32 may emulate misaligned stores; inspect the actual
                     # forwarding function rather than relying on guest success.
-                    dump = subprocess.run([*OBJDUMP, '-d', str(image)], check=True,
-                                          capture_output=True, text=True, timeout=60).stdout
+                    dump = b.resolve_riscv_calls(subprocess.run([*OBJDUMP, '-d', str(image)], check=True,
+                                          capture_output=True, text=True, timeout=60).stdout, image)
                     match = re.search(r'<zeroforward>:\n(.*?)(?=\n[0-9a-f]+ <|\Z)', dump, re.S)
                     assert match, dump
                     stores = re.findall(r'\b(s[bhw])\s+[^\n]+', match[1])
