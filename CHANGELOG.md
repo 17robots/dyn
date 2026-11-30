@@ -46,6 +46,14 @@ user cycles, the minimum of several interleaved runs.
   `ecall` instruction. A block that reads the stack (`sys.syscall6`'s
   sixth argument), takes `{}` operands or ends control flow earlier stays
   a call.
+- `#sqrt` of an `f32` is one instruction on x86-64 (`sqrtss`), AArch64
+  (`fsqrt`) and RISC-V64 (`fsqrt.s`) instead of the software routine, and
+  `#floor`, `#ceil` and `#trunc` of an `f32` are `roundss` where the CPU has
+  SSE4.1 (`--cpu native`) and `frintm`, `frintp` and `frintz` on AArch64,
+  with `#round` `frinta`; f64 already did this. Results are the routine's,
+  bit for bit (a loop summing `#sqrt` of an `f32`: 617 cycles an
+  iteration before, 4.6 now). The 32-bit targets keep the routine for
+  `f32`.
 
 ## 0.1.0-preview.52
 

@@ -617,9 +617,9 @@ collections, and ordinary algorithms belong in libraries.
 `#sqrt(x)`, `#floor(x)`, `#ceil(x)`, `#trunc(x)` and `#round(x)` take `f32` or `f64` and return
 the same type; `#round` rounds halves away from zero. `#fma(x, y, z)` computes `x * y + z` with
 one rounding, in `f32` or `f64`. An integer argument is an error. Each is one instruction where
-the target has it for `f64` (`sqrt` everywhere with an FPU; the
+the target has it (`sqrt` everywhere with an FPU, for `f32` on the 64-bit targets; the
 rounding operations on AArch64, and on x86-64 with SSE4.1; `fma` on AArch64, RISC-V and x86-64
-with FMA3) and a correctly rounded software routine elsewhere. The software comes with the
+with FMA3) and a correctly rounded software routine elsewhere, with the same results. The software comes with the
 compiler, so these need no import; `core/math` wraps them for generic code.
 
 `#volatile_load(T, address)` reads a `T` at `address: usize` and

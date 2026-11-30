@@ -12970,7 +12970,8 @@ static void ssa_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
       x86_reg_op(ctx, v->cls == SC_F32 ? 0xf3 : 0xf2, false, OP2(0x0f, 0x51),
                  d - X_XMM0, ssa_get(e, v->a, SSA_XS1) - X_XMM0, false);
     else if (v->aux == DYN_MATH_INTRINSIC_FLOOR || v->aux == DYN_MATH_INTRINSIC_CEIL || v->aux == DYN_MATH_INTRINSIC_TRUNC) {
-      x86_reg_op(ctx, 0x66, false, OP3(0x0f,0x3a,0x0b), d - X_XMM0, ssa_get(e, v->a, SSA_XS1) - X_XMM0, false);
+      x86_reg_op(ctx, 0x66, false, OP3(0x0f,0x3a,v->cls == SC_F32 ? 0x0a : 0x0b), d - X_XMM0,
+                 ssa_get(e, v->a, SSA_XS1) - X_XMM0, false);
       byte(ctx,v->aux == DYN_MATH_INTRINSIC_FLOOR ? 9 : v->aux == DYN_MATH_INTRINSIC_CEIL ? 10 : 11);
     } else { ctx->text.failed = true; return; }
     ssa_put(e, v, d);
