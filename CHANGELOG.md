@@ -12,6 +12,22 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## Unreleased
+
+### Performance
+
+Release code only; no language or library change. Cycles are `perf stat`
+user cycles, the minimum of several interleaved runs.
+
+- `try f()` and `f() catch ...` on a small `T!E` or `!E` function inline,
+  including across modules, and fold to a branch: each `return` and `fail`
+  in the inlined body runs the `case` arm it selects right there, binding
+  the arm's value, so no error union is stored and read back. A
+  `pool.get` in a loop costs 2.7 cycles a lookup instead of 6.0 (a raw
+  index is 1.4). An arm that several `fail`s select and that is too large
+  to copy runs once after the inlined body. A helper that only fails, such
+  as one that records an error and returns it, stays a call.
+
 ## 0.1.0-preview.52
 
 No language changes; the syntax stays as frozen in preview 51. New targets

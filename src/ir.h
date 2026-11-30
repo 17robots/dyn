@@ -63,6 +63,8 @@ typedef struct {
   uint64_t size, alignment, payload_size, payload_alignment;
   bool has_payload;
   bool is_public;
+  /* Private derived: a `T!E` result, variant 0 the value and 1 the error. */
+  bool fallible;
   uint64_t module_owner;
 } DynIrEnum;
 typedef struct {

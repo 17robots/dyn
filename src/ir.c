@@ -845,6 +845,7 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
                     .payload_alignment = a->enums[i].payload_alignment,
                     .has_payload = a->enums[i].has_payload,
                     .is_public = a->enums[i].is_public,
+                    .fallible = a->enums[i].is_fallible,
                     .module_owner = a->enums[i].module_owner};
   }
   for (size_t i = 0; i < a->variant_count; ++i) {
