@@ -451,9 +451,7 @@ fn src_expression_start(p: *Parser) bool {
     if token_is(p, keyword) { return false }
   }
   kind := p.token.kind
-  if kind == .Name || kind == .Number || kind == .Text || kind == .Character {
-    return true
-  }
+  if kind == .Name || kind == .Number || kind == .Text || kind == .Character { return true }
   starts: [33][]const u8 = ["(", "[", ".", "-", "&", "!", "~", "#cast", "#bitcast", "#wrapping", "#sizeof", "#alignof", "#offsetof", "#typeof", "#max", "#min", "#len", "#init", "#take", "#instance", "#slice", "#offset", "#load", "#syscall", "#asm", "#sqrt", "#floor", "#ceil", "#trunc", "#round", "#fma", "#volatile_load", "#volatile_store"]
   for candidate in starts {
     if token_is(p, candidate) { return true }
@@ -572,9 +570,7 @@ fn src_statement_body(p: *Parser) u32 {
       propagate_error(p, &scratch)
       return None
     }
-    if colon && token_is(&probe, "for") {
-      return src_for(p)
-    }
+    if colon && token_is(&probe, "for") { return src_for(p) }
     return src_variable(p)
   }
   value := expression(p, 0)
@@ -744,9 +740,7 @@ fn src_function(p: *Parser, external: bool, exported: bool) u32 {
     kind = SrcExternFn
   }
   function := add_node(p, kind, start, end, first)
-  if exported {
-    return mark(p, function, FlagExport)
-  }
+  if exported { return mark(p, function, FlagExport) }
   return function
 }
 

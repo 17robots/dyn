@@ -20,9 +20,7 @@ fn framing(context: rawptr, input: []const u8) bool {
   whole := http.frame_request(input, capacity)
   if whole.status == .Ready {
     request := whole.request
-    if whole.consumed == 0 || whole.consumed > input.len || request.method.len == 0 {
-      return false
-    }
+    if whole.consumed == 0 || whole.consumed > input.len || request.method.len == 0 { return false }
     if request.body.len != whole.consumed - request.header_length { return false }
     if request.path.len + request.query.len > request.target.len { return false }
     for cut in 0..whole.consumed {

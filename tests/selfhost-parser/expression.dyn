@@ -880,9 +880,9 @@ fn expression_tail(p: *Parser, operand: u32, primary_operand: bool, minimum: i32
       closed := parsed && !p.tree.failed && take_gt(p)
       follow := closed && (
         (token_is(p, "(") && p.token.start == gt_end) ||
-        token_is(p, ".") || token_is(p, ",") || token_is(p, ")") || token_is(p, "]") || token_is(p, "}") ||
-        token_is(p, "=>") || token_is(p, "==") || token_is(p, "!=") ||
-        p.token.newline || p.token.kind == .End)
+          token_is(p, ".") || token_is(p, ",") || token_is(p, ")") || token_is(p, "]") || token_is(p, "}") ||
+          token_is(p, "=>") || token_is(p, "==") || token_is(p, "!=") ||
+          p.token.newline || p.token.kind == .End)
       if follow {
         left = mark(p, add_node(p, ExpGenericType, start, gt_end, left), FlagPrimary)
         primary = true
