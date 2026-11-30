@@ -30,6 +30,35 @@
 #ifndef DYN_RUNTIME_NONE
 .global _start
 _start:
+    // A Linux Image runs wherever the loader put it (a 2 MiB-aligned
+    // address): add the distance from its link address to each 64-bit
+    // address of the image the linker listed. The table follows the file
+    // bytes, where .bss goes, so this comes first, using only t0-t5 (a0
+    // and a1 hold the hart and the devicetree) and the words it fixes.
+    // __dyn_image_relocations is the table's offset from the image's
+    // start, 0 in an ELF (which runs where it was linked). The fixes are
+    // data stores only, so no fence.i.
+    la t0, __executable_start
+    la t1, .Limage_relocations
+    ld t1, 0(t1)
+    beq t1, zero, .Lrelocated
+    add t1, t0, t1
+    ld t2, 0(t1)
+    sub t2, t0, t2
+    beq t2, zero, .Lrelocated
+    ld t3, 8(t1)
+    addi t1, t1, 16
+.Lrelocate:
+    beq t3, zero, .Lrelocated
+    lwu t4, 0(t1)
+    add t4, t0, t4
+    ld t5, 0(t4)
+    add t5, t5, t2
+    sd t5, 0(t4)
+    addi t1, t1, 4
+    addi t3, t3, -1
+    beq zero, zero, .Lrelocate
+.Lrelocated:
     la sp, __dyn_stack_top
     la t0, dyn_boot_hart
     sd a0, 0(t0)
@@ -256,10 +285,26 @@ dyn_irq_vector:
     ret
 
 #ifndef DYN_RUNTIME_NONE
+.data
+.p2align 3
+// The offset of a Linux Image's relocation table (see _start), an absolute
+// value the linker defines: not an address, so never relocated itself.
+// Weak, so an external linker (which defines no such symbol) gives 0.
+.weak __dyn_image_relocations
+.Limage_relocations: .quad __dyn_image_relocations
 .bss
 .p2align 3
 .global dyn_boot_hart
 dyn_boot_hart: .zero 8
 .global dyn_boot_dtb
+dyn_boot_dtb: .zero 8
+#else
+// Runtime "none": no firmware hand-off is kept, so heap.boot finds no
+// devicetree unless the program defines these itself (weak here).
+.bss
+.p2align 3
+.weak dyn_boot_hart
+dyn_boot_hart: .zero 8
+.weak dyn_boot_dtb
 dyn_boot_dtb: .zero 8
 #endif

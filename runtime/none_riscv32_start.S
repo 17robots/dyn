@@ -523,4 +523,13 @@ dyn_irq_vector:
 dyn_boot_hart: .zero 4
 .global dyn_boot_dtb
 dyn_boot_dtb: .zero 4
+#else
+// Runtime "none": no firmware hand-off is kept, so heap.boot finds no
+// devicetree unless the program defines these itself (weak here).
+.bss
+.p2align 2
+.weak dyn_boot_hart
+dyn_boot_hart: .zero 4
+.weak dyn_boot_dtb
+dyn_boot_dtb: .zero 4
 #endif

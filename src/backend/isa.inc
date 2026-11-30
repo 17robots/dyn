@@ -844,7 +844,8 @@ static bool isa_math_supported(BackendContext *ctx, DynMathIntrinsic kind, DynTy
   if (kind == DYN_MATH_INTRINSIC_FMA) return ctx->a64 || ctx->rv32 || ctx->rv64 || ctx->t32 || ctx->fma;
   if (ctx->sse41 && (kind == DYN_MATH_INTRINSIC_FLOOR || kind == DYN_MATH_INTRINSIC_CEIL || kind == DYN_MATH_INTRINSIC_TRUNC))
     return true;
-  return ctx->a64 &&
+  /* RISC-V64: fcvt.l.d with a static rounding mode (rv_round). */
+  return (ctx->a64 || ctx->rv64) &&
          (kind == DYN_MATH_INTRINSIC_FLOOR || kind == DYN_MATH_INTRINSIC_CEIL ||
           kind == DYN_MATH_INTRINSIC_TRUNC || kind == DYN_MATH_INTRINSIC_ROUND);
 }
@@ -902,6 +903,7 @@ static void isa_math(BackendContext *ctx, DynMathIntrinsic kind, DynType type) {
   else if (f32 && ctx->a64) a64_word(ctx, 0x1e270000); /* fmov s0, w0 */
   else isa_a_to_float(ctx);
   if (ctx->t32) t32w(ctx, 0xeeb1, 0x0bc0);
+  else if (ctx->rv64 && kind != DYN_MATH_INTRINSIC_SQRT) rv_round(ctx, f32, rv_round_mode(kind), 10, 10, 11, 12, 6);
   else if (ctx->rv32 || ctx->rv64) rv_r(ctx, 0x53, 10, 10, 0, 7, f32 ? 0x2c : 0x2d);
   else if (ctx->a64) {
     uint32_t op=0x1e61c000;

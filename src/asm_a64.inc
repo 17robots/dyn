@@ -20,6 +20,8 @@ enum {
 };
 #define A64(m, p, a, fmt, op, mem, flow, w) {m, p, a, fmt, op, 0, mem, flow, 0, 0, w, false}
 #define A64X(m, p, a, fmt, op, ex, mem, flow, w) {m, p, a, fmt, op, ex, mem, flow, 0, 0, w, false}
+/* An entry that also writes fixed registers (a bit per register). */
+#define A64F(m, p, a, fmt, op, mem, flow, w, wr) {m, p, a, fmt, op, 0, mem, flow, 0, wr, w, false}
 /* A pair of entries, 64-bit then 32-bit (sf = bit 31). */
 #define A64W(m, p64, p32, a, fmt, op, mem, flow) A64(m, p64, a, fmt, (op) | 0x80000000u, mem, flow, 64), \
   A64(m, p32, a, fmt, op, mem, flow, 32)
@@ -176,9 +178,11 @@ static const AsmEntry a64_table[] = {
   A64("mrs", "XS", "w-", A_MRS, 0xd5300000u, 0, 0, 64),
   A64("msr", "SX", "-r", A_MSR, 0xd5100000u, 0, 0, 64),
   A64("msr", "Fk", "--", A_MSRI, 0xd500401fu, 0, 0, 0),
-  A64("svc", "k", "-", A_EXC, 0xd4000001u, ASM_MEMORY_READ_WRITE, 0, 0),
-  A64("hvc", "k", "-", A_EXC, 0xd4000002u, ASM_MEMORY_READ_WRITE, 0, 0),
-  A64("smc", "k", "-", A_EXC, 0xd4000003u, ASM_MEMORY_READ_WRITE, 0, 0),
+  /* A system call's results come back in x0 (and x1 on macOS), a firmware
+     call's (SMCCC 1.1) in x0-x3. */
+  A64F("svc", "k", "-", A_EXC, 0xd4000001u, ASM_MEMORY_READ_WRITE, 0, 0, 0x3u),
+  A64F("hvc", "k", "-", A_EXC, 0xd4000002u, ASM_MEMORY_READ_WRITE, 0, 0, 0xfu),
+  A64F("smc", "k", "-", A_EXC, 0xd4000003u, ASM_MEMORY_READ_WRITE, 0, 0, 0xfu),
   A64("brk", "k", "-", A_EXC, 0xd4200000u, 0, 0, 0),
   A64("eret", "", "", A_FIXED, 0xd69f03e0u, 0, ASM_FLOW_END, 0),
   A64("nop", "", "", A_FIXED, 0xd503201fu, 0, 0, 0),

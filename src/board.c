@@ -144,8 +144,9 @@ static bool board_read(const char *path, const dcf_value *root, DynBoard *b) {
   const dcf_value *format = dcf_get(image, "format");
   b->linux_image = is(format, "linux");
   b->efi_image = is(format, "efi");
-  if (b->efi_image && strcmp(b->target, "x86_64-none"))
-    return board_error(path, format->line, format->column, "image.format: an EFI application is for x86_64-none");
+  if (b->efi_image && strcmp(b->target, "x86_64-none") && strcmp(b->target, "aarch64-none"))
+    return board_error(path, format->line, format->column,
+                       "image.format: an EFI application is for x86_64-none or aarch64-none");
   /* x86_64-none's only start runtime is UEFI's. */
   if (!b->runtime_none && !strcmp(b->target, "x86_64-none") && !b->efi_image)
     return board_error(path, target->line, target->column,
@@ -192,9 +193,9 @@ static bool board_read(const char *path, const dcf_value *root, DynBoard *b) {
     } else if (!b->heap_size)
       return board_error(path, heap->line, heap->column, "heap: give a region or a size");
   }
-  /* An arm64 Image relocates itself, so what it uses moves with it: the
+  /* A Linux Image relocates itself, so what it uses moves with it: the
      stack and heap are reserved in the image or found at boot. */
-  if (b->linux_image && !b->runtime_none && !strcmp(b->target, "aarch64-none")) {
+  if (b->linux_image && !b->runtime_none) {
     if (b->stack_region >= 0) {
       const dcf_value *v = dcf_get(stack, "region");
       return board_error(path, v->line, v->column,

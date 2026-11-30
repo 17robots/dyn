@@ -1,12 +1,14 @@
-#target(kernel: none, arch: x86_64)
 // The firmware calls of the UEFI start runtime (runtime/none_x86_64_start.S
-// built with DYN_UEFI, a board with image.format = "efi" and runtime "dyn"):
-// the watchdog, the heap, the console and the exit. The start runtime
-// stores the image handle and the system table here before anything else
-// runs. Other x86_64-none programs link none of it. Firmware functions take
-// the Microsoft x64 convention, which uefi_call4 and uefi_call5 bridge.
-pub dyn_uefi_image: usize
-pub dyn_uefi_table: usize
+// or none_aarch64_start.S built with DYN_UEFI, a board with image.format =
+// "efi" and runtime "dyn"): the watchdog, the heap, the console and the
+// exit. Built apart from runtime/support (dynrt_<arch>_uefi_support.o) and
+// linked only into such images, so other bare-metal programs carry none of
+// it. The start runtime keeps the image handle and the system table in the
+// words below before anything else runs (they are 0 in other runtimes).
+// uefi_call4 and uefi_call5 (uefi-x64.dyn, uefi-arm64.dyn) call a firmware
+// function with the architecture's UEFI convention.
+extern dyn_uefi_image "dyn_uefi_image": usize
+extern dyn_uefi_table "dyn_uefi_table": usize
 // The heap's pages (AllocatePages), freed again at exit.
 uefi_heap_start: usize
 uefi_heap_pages: usize
@@ -31,39 +33,6 @@ const uefi_firmware_share: usize = 8 * 1024 * 1024
 
 fn uefi_word(address: usize) usize {
   return #cast(*const usize, address).*
-}
-
-// function(a, b, c, d) with the firmware's convention: the parameters
-// arrive in rdi, rsi, rdx, rcx and r8; rsp is 8 past a 16-byte boundary,
-// so one push aligns it, then 32 bytes of shadow space.
-fn uefi_call4(function: usize, a: usize, b: usize, c: usize, d: usize) usize {
-  #asm({
-    "push rbp"
-    "mov rbp, rsp"
-    "sub rsp, 32"
-    "mov rax, rdi"
-    "mov r9, r8"
-    "mov r8, rcx"
-    "mov rcx, rsi"
-    "call rax"
-    "leave"
-    "ret"
-  })
-}
-fn uefi_call5(function: usize, a: usize, b: usize, c: usize, d: usize, e: usize) usize {
-  #asm({
-    "push rbp"
-    "mov rbp, rsp"
-    "sub rsp, 48"
-    "mov qword ptr [rsp + 32], r9"
-    "mov rax, rdi"
-    "mov r9, r8"
-    "mov r8, rcx"
-    "mov rcx, rsi"
-    "call rax"
-    "leave"
-    "ret"
-  })
 }
 
 // Before main: turns off the watchdog the firmware arms for a boot option

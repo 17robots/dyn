@@ -27,9 +27,10 @@ source, or `share/dyn/heap/unicode/LICENSE-UNICODE.txt` in the SDK archive.
 
 - `vendor/dcf/dcf.h` is the DCF C SDK from
   [17robots/dcf](https://github.com/17robots/dcf) (revision
-  `5ad9ab097f73a9e886f25a4006bd084029d451e4`, DCF 0.1.0), Copyright (c) 2026
+  `306337faf09525a7d0c8c2f1fc606ad53a097df3`, DCF 0.2.0), Copyright (c) 2026
   Matthew Dray, under the MIT License (`vendor/dcf/LICENSE`). The compiler
-  reads board files with it. `vendor/dcf/README.md` records the revision.
+  reads board files and `dyn get`'s manifest and lock with it.
+  `vendor/dcf/README.md` records the revision.
 
 ## Bundled host dependencies
 

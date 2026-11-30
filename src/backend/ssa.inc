@@ -996,14 +996,63 @@ static void asm_operands(BackendContext *ctx, const DynIrProgram *ir, const DynI
     }
   }
 }
-/* Registers an #asm operand may take, in order: caller-saved and allocatable. */
+/* Two #asm operands that name the same place (a variable, a global, or the
+   same field or dereference of one) share one register, as a variable
+   listed twice does. */
+static bool asm_same_place(const DynIrProgram *ir, const DynIrExpr *x, const DynIrExpr *y, unsigned depth) {
+  if (depth > 8 || x->kind != y->kind || x->integer != y->integer) return false;
+  if (x->kind == DYN_EXPR_NAME || x->kind == DYN_EXPR_GLOBAL) return true;
+  bool through = x->kind == DYN_EXPR_FIELD || (x->kind == DYN_EXPR_UNARY && x->op == DYN_OP_DEREF && y->op == DYN_OP_DEREF);
+  if (!through || x->left >= ir->expression_count || y->left >= ir->expression_count) return false;
+  return asm_same_place(ir, &ir->expressions[x->left], &ir->expressions[y->left], depth + 1);
+}
+static bool asm_same_operand(const DynIrProgram *ir, const DynIrExpr *e, uint32_t i, uint32_t j) {
+  return asm_same_place(ir, &ir->expressions[ir->items[e->item_start + i].expression],
+                        &ir->expressions[ir->items[e->item_start + j].expression], 0);
+}
+/* The register hole i must take: its instruction's fixed one, or for a
+   place another hole names in a fixed register (x86 `in al, dx`), that
+   register, so every {} of the place is the same register; -1 for free. */
+static int asm_hole_register(const DynIrProgram *ir, const DynIrExpr *e, const AsmBlock *block,
+                             const AsmHoleInfo *infos, uint32_t i) {
+  if (block->holes[i].fixed >= 0 || infos[i].kind != ASM_HOLE_VALUE) return block->holes[i].fixed;
+  for (uint32_t j = 0; j < e->item_count; ++j)
+    if (block->holes[j].as == ASM_OPERAND_REG && block->holes[j].fixed >= 0 && infos[j].kind == ASM_HOLE_VALUE &&
+        asm_same_operand(ir, e, i, j))
+      return block->holes[j].fixed;
+  return -1;
+}
+/* Whether hole i brings its place's value into the block: the first
+   register hole of the place (holes of one place share a register; one
+   that names a different fixed register is a place of its own) when that
+   value is used (asm_old_value_needed). */
+static bool asm_input_hole(const DynIrProgram *ir, const DynIrExpr *e, const AsmBlock *block, const AsmHoleInfo *infos,
+                           uint32_t i) {
+  if (block->holes[i].as != ASM_OPERAND_REG) return false;
+  uint32_t holes = UINT32_C(1) << i;
+  int fixed = asm_hole_register(ir, e, block, infos, i);
+  if (infos[i].kind == ASM_HOLE_VALUE)
+    for (uint32_t j = 0; j < e->item_count; ++j) {
+      if (j == i || block->holes[j].as != ASM_OPERAND_REG || infos[j].kind != ASM_HOLE_VALUE ||
+          !asm_same_operand(ir, e, i, j) || asm_hole_register(ir, e, block, infos, j) != fixed)
+        continue;
+      if (j < i) return false;
+      holes |= UINT32_C(1) << j;
+    }
+  return asm_old_value_needed(block, holes);
+}
+/* Registers an #asm operand may take, in order: the allocatable
+   caller-saved ones, then the callee-saved ones the allocator also uses,
+   which the prologue saves only when a block takes one (ssa_allocate's
+   used_callee; Windows x64 has four, kept in the caller's home area).
+   Windows on Arm saves none, so it has only the first. */
 static size_t asm_pool(const BackendContext *ctx, uint8_t *pool) {
-  static const uint8_t x86[] = {X_RAX, X_RCX, X_RDX, X_RSI, X_RDI, X_R8, X_R9};
-  static const uint8_t win64[] = {X_RAX, X_RCX, X_RDX, X_R8, X_R9};
-  static const uint8_t a64[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13};
-  static const uint8_t rv[] = {10, 11, 12, 13, 14, 15, 16, 17};
+  static const uint8_t x86[] = {X_RAX, X_RCX, X_RDX, X_RSI, X_RDI, X_R8, X_R9, X_RBX, X_R12, X_R13, X_R14, X_R15};
+  static const uint8_t win64[] = {X_RAX, X_RCX, X_RDX, X_R8, X_R9, X_RSI, X_RDI, X_RBX, X_R12};
+  static const uint8_t a64[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28};
+  static const uint8_t rv[] = {10, 11, 12, 13, 14, 15, 16, 17, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27};
   const uint8_t *from = ctx->a64 ? a64 : ctx->rv64 ? rv : ctx->win64 ? win64 : x86;
-  size_t n = ctx->a64 ? sizeof(a64) : ctx->rv64 ? sizeof(rv) : ctx->win64 ? sizeof(win64) : sizeof(x86);
+  size_t n = ctx->a64 ? (ctx->winarm64 ? 14 : sizeof(a64)) : ctx->rv64 ? sizeof(rv) : ctx->win64 ? sizeof(win64) : sizeof(x86);
   memcpy(pool, from, n);
   return n;
 }
@@ -1050,7 +1099,7 @@ static int32_t ssa_asm(Ssa *s, const DynIrExpr *e, unsigned depth) {
     SSA_GIVE_UP(s);
     return 0;
   }
-  uint64_t written;
+  uint64_t written = 0;
   uint64_t taken = asm_named_registers(&block, &written);
   /* Never the stack, frame or link registers (or gp/tp on RISC-V). */
   taken |= ctx->rv64 ? (UINT64_C(1) << 0 | UINT64_C(1) << 1 | UINT64_C(1) << 2 | UINT64_C(1) << 3 | UINT64_C(1) << 4 |
@@ -1060,7 +1109,7 @@ static int32_t ssa_asm(Ssa *s, const DynIrExpr *e, unsigned depth) {
   for (uint32_t i = 0; i < e->item_count; ++i)
     if (block.holes[i].fixed >= 0) taken |= UINT64_C(1) << block.holes[i].fixed;
   uint64_t taken0 = taken;
-  uint8_t pool[16];
+  uint8_t pool[32];
   size_t pool_count = asm_pool(ctx, pool), next = 0;
   int16_t reg[32];
   /* Read operands are evaluated first, so a parameter can keep the register
@@ -1068,25 +1117,20 @@ static int32_t ssa_asm(Ssa *s, const DynIrExpr *e, unsigned depth) {
   int32_t read_value[32];
   for (uint32_t i = 0; i < e->item_count; ++i) {
     read_value[i] = -1;
-    if (block.holes[i].as != ASM_OPERAND_REG || !(block.holes[i].access & ASM_ACCESS_READ)) continue;
-    /* A variable an earlier operand only writes is read after that write:
-       its old value is not an input. */
-    const DynIrExpr *x = &ir->expressions[ir->items[e->item_start + i].expression];
-    bool overwritten = false;
-    for (uint32_t j = 0; j < i && !overwritten; ++j) {
-      const DynIrExpr *y = &ir->expressions[ir->items[e->item_start + j].expression];
-      overwritten = x->kind == DYN_EXPR_NAME && y->kind == DYN_EXPR_NAME && x->integer == y->integer &&
-                    block.holes[j].access == ASM_ACCESS_WRITE;
-    }
-    if (overwritten) continue;
+    if (!asm_input_hole(ir, e, &block, info->infos, i)) continue;
     read_value[i] = info->infos[i].kind == ASM_HOLE_CONSTANT
         ? ssa_const(s, (uint64_t)info->values[i].imm, SC_INT)
         : ssa_expr(s, ir->items[e->item_start + i].expression, NULL, depth + 1);
     if (s->failed || s->unsupported) { asm_block_free(&block); return 0; }
   }
-  for (uint32_t i = 0; i < e->item_count; ++i) reg[i] = -1;
+  /* Fixed registers first, and the holes of a place one of them names. */
+  uint64_t fixed_registers = 0;
   for (uint32_t i = 0; i < e->item_count; ++i) {
-    if (block.holes[i].as != ASM_OPERAND_REG || block.holes[i].fixed >= 0 || read_value[i] < 0) continue;
+    reg[i] = block.holes[i].as == ASM_OPERAND_REG ? (int16_t)asm_hole_register(ir, e, &block, info->infos, i) : -1;
+    if (reg[i] >= 0) fixed_registers |= UINT64_C(1) << reg[i];
+  }
+  for (uint32_t i = 0; i < e->item_count; ++i) {
+    if (block.holes[i].as != ASM_OPERAND_REG || reg[i] >= 0 || read_value[i] < 0) continue;
     const SsaValue *p = &s->values[read_value[i]];
     if (p->op != SO_PARAM) continue;
     int arrives = ssa_location_register(ctx, (int)p->aux);
@@ -1101,15 +1145,11 @@ static int32_t ssa_asm(Ssa *s, const DynIrExpr *e, unsigned depth) {
   for (uint32_t i = 0; i < e->item_count; ++i) {
     if (reg[i] >= 0 || block.holes[i].as != ASM_OPERAND_REG) continue;
     if (pass == 0 && !(block.holes[i].access & ASM_ACCESS_READ)) continue;
-    if (block.holes[i].fixed >= 0) { reg[i] = block.holes[i].fixed; continue; }
     /* The same variable listed twice shares one register. */
-    const DynIrExpr *x = &ir->expressions[ir->items[e->item_start + i].expression];
-    for (uint32_t j = 0; j < e->item_count && reg[i] < 0; ++j) {
-      const DynIrExpr *y = &ir->expressions[ir->items[e->item_start + j].expression];
-      if (reg[j] >= 0 && block.holes[j].fixed < 0 && x->kind == DYN_EXPR_NAME && y->kind == DYN_EXPR_NAME &&
-          x->integer == y->integer)
+    for (uint32_t j = 0; j < e->item_count && reg[i] < 0; ++j)
+      if (reg[j] >= 0 && block.holes[j].fixed < 0 && info->infos[i].kind == ASM_HOLE_VALUE &&
+          info->infos[j].kind == ASM_HOLE_VALUE && asm_same_operand(ir, e, i, j))
         reg[i] = reg[j];
-    }
     while (reg[i] < 0 && next < pool_count) {
       if (!(taken >> pool[next] & 1)) {
         reg[i] = pool[next];
@@ -1137,10 +1177,10 @@ static int32_t ssa_asm(Ssa *s, const DynIrExpr *e, unsigned depth) {
     }
     info->values[i].as = ASM_OPERAND_REG;
     claimed |= UINT64_C(1) << reg[i];
-    if (block.holes[i].fixed < 0)
+    if (!(fixed_registers >> reg[i] & 1))
       for (uint32_t j = 0; j <= i && info->leader[i] < 0; ++j)
         if (reg[j] == reg[i]) info->leader[i] = (int8_t)j;
-    if (!(block.holes[i].access & ASM_ACCESS_READ) || read_value[i] < 0) continue;
+    if (read_value[i] < 0) continue;
     bool shared = false;
     for (uint32_t j = 0; j < input_count; ++j)
       if (info->input_reg[j] == reg[i]) { shared = true; info->input[i] = (int8_t)j; }
@@ -1220,7 +1260,7 @@ static uint32_t ssa_asm_callee(const Ssa *s, const DynIrFunction *f, const DynIr
   if (end - at != 3 || memcmp(lines[n - 1] + at, "ret", 3)) return UINT32_MAX;
   AsmBlock block;
   bool ok = asm_parse(asm_target_arch(ctx), lines, lengths, n - 1, NULL, 0, &block);
-  uint64_t written;
+  uint64_t written = 0;
   uint64_t named = ok ? asm_named_registers(&block, &written) : 0;
   int sp = asm_stack_pointer((AsmArch)asm_target_arch(ctx));
   ok = ok && !block.ends_flow && !block.writes_sp && !block.jumps_out && !block.has_call && sp >= 0 && !(named >> sp & 1);
@@ -1248,7 +1288,7 @@ static int32_t ssa_asm_call(Ssa *s, const DynIrExpr *call, const DynIrFunction *
     SSA_GIVE_UP(s);
     return 0;
   }
-  uint64_t written;
+  uint64_t written = 0;
   (void)asm_named_registers(&block, &written);
   bool memory = true;
   asm_block_free(&block);
@@ -4064,7 +4104,8 @@ static void ssa32_parameters(Ssa *s);
 /* DYN_TREE_FUNCTIONS=a,b keeps the named functions on the tree emitter, so
    tests can check calls between the two emitters in both directions. */
 static bool ssa_tree_only(const DynIrFunction *f) {
-  const char *list = getenv("DYN_TREE_FUNCTIONS");
+  static _Atomic(const char *) env_slot = dyn_env_unread;
+  const char *list = dyn_env_once(&env_slot, "DYN_TREE_FUNCTIONS");
   if (!list || !*list || !f->name) return false;
   size_t n = strlen(f->name);
   for (const char *p = list;;) {
@@ -5952,7 +5993,10 @@ static bool ssa_quiet_since_idom(Ssa *s, uint32_t block, uint32_t *work, uint32_
    An exact full-width store also supplies subsequent loads until a barrier.
    Every store/call/copy is a barrier, including stores through const aliases,
    except that consecutive stores through one base and index at disjoint
-   constant offsets cannot overwrite each other, so each still supplies loads.
+   constant offsets cannot overwrite each other, so each still supplies loads,
+   and a store leaves the loads of the chain through the same base and index
+   whose bytes it cannot reach (`state.at += 1` keeps `state.source`): the
+   addresses differ by constants, whatever the types.
    Both carry into a block whose only predecessor is the previous one.
    Checks may fail, but cannot change memory on the path that continues here.
    A join, such as a loop exit, also reuses the loads of blocks that
@@ -5983,8 +6027,18 @@ static bool ssa_reuse_loads(Ssa *s, const uint32_t *order, uint32_t n) {
      looking, so then a hit must also dominate. */
   uint64_t epoch = 0, top = 0;
   bool dominated = false;
-  enum { STORE_RUN = 8 };
+  enum { STORE_RUN = 8, LIVE_LOADS = 32 };
   int32_t stores[STORE_RUN]; uint32_t store_count = 0;
+  /* Loads of this chain of blocks in the table, which a store at other
+     bytes of the same base and index keeps. */
+  int32_t live[LIVE_LOADS]; uint32_t live_count = 0;
+  /* By block: its live loads at its end, for a join that takes over its
+     immediate dominator's memory. They dominate the join. */
+  uint32_t saved_capacity = 2 * loads + 64, saved_count = 0;
+  int32_t *saved = ssa_temp(s, (size_t)saved_capacity * sizeof(int32_t));
+  uint32_t *saved_at = ssa_temp_zero(s, (size_t)s->block_count * sizeof(uint32_t));
+  uint8_t *saved_n = ssa_temp_zero(s, (size_t)s->block_count);
+  if (!saved || !saved_at || !saved_n) { ssa_out_of_memory(s); return false; }
 
   for (uint32_t i = 0; i < n; ++i) {
     SsaBlock *block = &s->blocks[order[i]];
@@ -5994,12 +6048,14 @@ static bool ssa_reuse_loads(Ssa *s, const uint32_t *order, uint32_t n) {
     bool continues = previous && block->preds.count == 1 && block->preds.items[0] == order[i - 1] &&
                      (previous->kind == SB_PLAIN || previous->kind == SB_IF);
     if (!continues) {
-      store_count = 0;
+      store_count = live_count = 0;
       uint32_t idom = block->idom;
       if (block->preds.count > 1 && idom < s->block_count && end_epoch[idom] &&
           ssa_quiet_since_idom(s, order[i], work, seen, i + 1)) {
         epoch = end_epoch[idom];
         dominated = true;
+        live_count = saved_n[idom];
+        memcpy(live, &saved[saved_at[idom]], live_count * sizeof(int32_t));
       } else {
         epoch = ++top;
         dominated = false;
@@ -6050,15 +6106,33 @@ static bool ssa_reuse_loads(Ssa *s, const uint32_t *order, uint32_t n) {
           continue;
         }
         table[slot] = (LoadEntry){epoch, (int32_t)id, order[i]};
+        if (live_count < LIVE_LOADS) live[live_count++] = (int32_t)id;
       } else if (ssa_value_writes(v)) {
         epoch = ++top;
         dominated = false;
-        if (v->op != SO_STORE) store_count = 0;
+        if (v->op != SO_STORE) store_count = live_count = 0;
         else {
+          /* Carry the loads this store cannot overwrite into its epoch. */
+          SsaPlace place = ssa_place(s, v);
+          uint64_t bytes = ((uint64_t)v->aux2 & 0xff) / 8;
+          uint32_t carried = 0;
+          for (uint32_t r = 0; r < live_count; ++r) {
+            SsaValue *load = &s->values[live[r]];
+            SsaPlace at = ssa_place(s, load);
+            uint64_t load_bytes = ((uint64_t)load->aux2 & 0xff) / 8;
+            if (load->dead || load->op != SO_LOAD || at.base != place.base || at.index != place.index ||
+                at.scale != place.scale || !bytes || !load_bytes ||
+                !(place.displacement + (int64_t)bytes <= at.displacement ||
+                  at.displacement + (int64_t)load_bytes <= place.displacement))
+              continue;
+            uint32_t slot = (uint32_t)ssa_key(load) & (capacity - 1);
+            while (table[slot].epoch == epoch) slot = (slot + 1) & (capacity - 1);
+            table[slot] = (LoadEntry){epoch, live[r], load->block};
+            live[carried++] = live[r];
+          }
+          live_count = carried;
           /* Join the run only when no earlier store in it can overlap. */
           bool disjoint = store_count < STORE_RUN;
-          uint64_t bytes = ((uint64_t)v->aux2 & 0xff) / 8;
-          SsaPlace place = ssa_place(s, v);
           for (uint32_t r = 0; r < store_count && disjoint; ++r) {
             SsaValue *other = &s->values[stores[r]];
             SsaPlace at = ssa_place(s, other);
@@ -6075,6 +6149,12 @@ static bool ssa_reuse_loads(Ssa *s, const uint32_t *order, uint32_t n) {
     }
     block->values.count = kept;
     end_epoch[order[i]] = epoch;
+    if (live_count && saved_count + live_count <= saved_capacity) {
+      saved_at[order[i]] = saved_count;
+      saved_n[order[i]] = (uint8_t)live_count;
+      memcpy(&saved[saved_count], live, live_count * sizeof(int32_t));
+      saved_count += live_count;
+    }
   }
   if (reused && s->ctx->optimization_remarks)
     fprintf(stderr, "remark: %s: %u repeated loads reused within basic blocks\n", s->f->name, reused);
@@ -10277,7 +10357,7 @@ static void ssa_asm_assign(SsaAlloc *a) {
       struct SsaAsm *info = &s->asm_blocks[v->aux];
       const DynIrExpr *x = &s->ir->expressions[info->expression];
       uint32_t holes = x->item_count;
-      uint8_t pool[16];
+      uint8_t pool[32];
       size_t pool_count = asm_pool(s->ctx, pool);
       uint64_t taken = info->taken;
       int16_t chosen[32];
@@ -10970,7 +11050,8 @@ static void ssa_local_splits(SsaAlloc *a) {
   BackendContext *ctx = s->ctx;
   if (ctx->rv32 || ctx->t32 || ctx->debug_mode) return;
   /* DYN_NO_SPLIT=1 turns local splitting off, for tests comparing both. */
-  const char *off = getenv("DYN_NO_SPLIT");
+  static _Atomic(const char *) env_slot = dyn_env_unread;
+  const char *off = dyn_env_once(&env_slot, "DYN_NO_SPLIT");
   if (off && *off && strcmp(off, "0")) return;
   /* Occupied spans per register, by start, with the largest end so far. */
   uint32_t counts[64] = {0}, at[64] = {0};
@@ -12437,7 +12518,9 @@ static void ssa_sum_emit(SsaEmit *e, SsaValue *v) {
   ssa_put(e, v, X_RCX);
 }
 /* SO_COPYN: c bytes from b to a with the result of a forward byte loop,
-   overlap included. rep movsb from 32 bytes. Below that, disjoint ranges
+   overlap included. Disjoint ranges of 32 to 1023 bytes move 16 bytes at a
+   time; larger or overlapping ones, and every one under --no-float, use
+   rep movsb from 32 bytes. Below that, disjoint ranges
    copy 8 or 4 bytes at a time, the last move overlapping the one before;
    overlapping ranges go one byte at a time. RAX and R11 carry the data. */
 static void ssa_copy_bytes(SsaEmit *e, SsaValue *v) {
@@ -12475,7 +12558,35 @@ static void ssa_copy_bytes(SsaEmit *e, SsaValue *v) {
   CODE(0x0f, 0x85); word(ctx, (uint32_t)((int64_t)bytes - (int64_t)(ctx->text.n + 4)));
   byte(ctx, 0xe9); size_t done_tail = ctx->text.n; word(ctx, 0);
   patch_word(ctx, large, (uint32_t)(ctx->text.n - large - 4));
+  size_t done_vector = SIZE_MAX;
+  if (!ctx->no_float) {
+    /* 32 to 1023 disjoint bytes: the last 32 first, then 32 at a time from
+       the start with unaligned 16-byte moves. rep movsb costs a fixed 20 to
+       30 cycles to start, which dominated short string writes. */
+    unsigned x = SSA_XS1 - X_XMM0;
+    CODE(0x48, 0x81, 0xf9); word(ctx, 1024); CODE(0x0f, 0x83); size_t huge = ctx->text.n; word(ctx, 0); /* cmp rcx, 1024; jae */
+    CODE(0x48, 0x89, 0xf8, 0x48, 0x29, 0xf0, 0x48, 0x39, 0xc8, 0x0f, 0x82);            /* rax = rdi - rsi; cmp rax, rcx; jb */
+    size_t overlap3 = ctx->text.n; word(ctx, 0);
+    CODE(0x48, 0x89, 0xf0, 0x48, 0x29, 0xf8, 0x48, 0x39, 0xc8, 0x0f, 0x82);            /* rax = rsi - rdi; cmp rax, rcx; jb */
+    size_t overlap4 = ctx->text.n; word(ctx, 0);
+    for (int32_t at = -32; at < 0; at += 16) {
+      x86_mem_op(ctx, 0xf3, false, OP2(0x0f, 0x6f), x, (SsaMemory){X_RSI, X_RCX, 1, at}, false); /* movdqu */
+      x86_mem_op(ctx, 0xf3, false, OP2(0x0f, 0x7f), x, (SsaMemory){X_RDI, X_RCX, 1, at}, false);
+    }
+    size_t vector = ctx->text.n;
+    for (int32_t at = 0; at < 32; at += 16) {
+      x86_mem_op(ctx, 0xf3, false, OP2(0x0f, 0x6f), x, (SsaMemory){X_RSI, -1, 1, at}, false);
+      x86_mem_op(ctx, 0xf3, false, OP2(0x0f, 0x7f), x, (SsaMemory){X_RDI, -1, 1, at}, false);
+    }
+    CODE(0x48, 0x83, 0xc6, 0x20, 0x48, 0x83, 0xc7, 0x20, 0x48, 0x83, 0xe9, 0x20);     /* rsi += 32; rdi += 32; rcx -= 32 */
+    CODE(0x48, 0x83, 0xf9, 0x20, 0x0f, 0x87); word(ctx, (uint32_t)((int64_t)vector - (int64_t)(ctx->text.n + 4))); /* cmp 32; ja */
+    byte(ctx, 0xe9); done_vector = ctx->text.n; word(ctx, 0);
+    patch_word(ctx, huge, (uint32_t)(ctx->text.n - huge - 4));
+    patch_word(ctx, overlap3, (uint32_t)(ctx->text.n - overlap3 - 4));
+    patch_word(ctx, overlap4, (uint32_t)(ctx->text.n - overlap4 - 4));
+  }
   CODE(0xf3, 0xa4);                                                                    /* rep movsb */
+  if (done_vector != SIZE_MAX) patch_word(ctx, done_vector, (uint32_t)(ctx->text.n - done_vector - 4));
   patch_word(ctx, done_words, (uint32_t)(ctx->text.n - done_words - 4));
   patch_word(ctx, done_halves, (uint32_t)(ctx->text.n - done_halves - 4));
   patch_word(ctx, done_bytes, (uint32_t)(ctx->text.n - done_bytes - 4));
@@ -12888,11 +12999,12 @@ static void ssa_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
     return;
   }
   case SO_MULH: {
+    /* A register operand serves as it is (a loop keeps a division's magic
+       constant in one); only rax, which takes a, needs a copy. */
     unsigned rb = ssa_get(e, v->b, X_R11);
-    if (rb != X_R11) x86_mov(ctx, X_R11, rb);
+    if (rb == X_RAX) { x86_mov(ctx, X_R11, rb); rb = X_R11; }
     x86_mov(ctx, X_RAX, ssa_get(e, v->a, X_RAX));
-    if (v->aux2) CODE(0x49, 0xf7, 0xeb); /* imul r11: rdx:rax */
-    else CODE(0x49, 0xf7, 0xe3); /* mul r11 */
+    x86_reg_op(ctx, -1, true, OP1(0xf7), v->aux2 ? 5 : 4, rb, false); /* imul or mul: rdx:rax */
     ssa_put(e, v, X_RDX);
     return;
   }
@@ -14745,7 +14857,8 @@ static bool ssa_enabled(BackendContext *ctx, const DynSource *source) {
      32-bit lowering has no line rows yet. */
   if ((ctx->debug_mode || ctx->dwarf) && (ctx->rv32 || ctx->t32)) return false;
   if (policy && policy->level == 1) return false;
-  const char *disabled = getenv("DYN_NO_SSA");
+  static _Atomic(const char *) env_slot = dyn_env_unread;
+  const char *disabled = dyn_env_once(&env_slot, "DYN_NO_SSA");
   return !disabled || !*disabled || !strcmp(disabled, "0");
 }
 /* SSA work before emission: construction, optimization and register

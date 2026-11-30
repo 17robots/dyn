@@ -6,11 +6,11 @@
 // goes to the firmware console and the exit returns to the firmware. A
 // program with its own efi_main uses a copy with runtime = "none" and
 // entry = "efi_main", and its own console and exit hooks.
-target = "x86_64-none"
-float = "none"
+target = x86_64-none
+float = none
 memory = [
-  { name = "image", origin = 0x400000, length = 0x4000000 }
+  { name = image, origin = 0x400000, length = 0x4000000 }
 ]
-image { region = "image", format = "efi" }
+image { region = image, format = efi }
 stack { size = 0x100000 }
 heap { boot = true }

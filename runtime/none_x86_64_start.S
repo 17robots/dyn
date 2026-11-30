@@ -151,3 +151,21 @@ dyn_hook_interrupt:
     mov $102, %edi
     call dyn_exit
 .Linterrupt_unexpected: .ascii "unexpected interrupt\n"
+
+// The image handle and system table the UEFI start runtime keeps for
+// runtime/uefi and core/arch/x86_64/uefi's firmware(). Weak and 0 under
+// runtime "none", where an efi_main program has them as parameters.
+.data
+.p2align 3
+#ifdef DYN_UEFI
+.global dyn_uefi_image
+#else
+.weak dyn_uefi_image
+#endif
+dyn_uefi_image: .quad 0
+#ifdef DYN_UEFI
+.global dyn_uefi_table
+#else
+.weak dyn_uefi_table
+#endif
+dyn_uefi_table: .quad 0

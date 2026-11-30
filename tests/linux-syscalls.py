@@ -2,7 +2,7 @@
 """std/os/linux/sys numbers each call as its architecture does: the generated
 numbers_<arch>.dyn files match tools/linux-syscalls.tsv (the kernel's
 tables), every constant has the reference number on x86_64, aarch64 and
-riscv64 (Dup2 and EpollWait are dup3 and epoll_pwait off x86_64), a call an
+riscv64 (Dup2 and EpollWait are dup3 and epoll_pwait everywhere), a call an
 architecture lacks is a compile error there, and sys.syscall0 to
 sys.syscall6 run the calls: natively on x86-64, under qemu-user elsewhere
 when it is installed. #syscall itself is gone and says what replaces it."""
@@ -108,7 +108,7 @@ def main():
         found, missing = constants(arch)
         for constant, number in x86.items():
             name = by_x86[x86[constant]]
-            want = rows[ALIASES.get(name, name) if arch != 'x86_64' else name][arch]
+            want = rows[ALIASES.get(name, name)][arch]
             if want is None:
                 assert constant not in found and (constant, name) in missing, (arch, constant)
             else:

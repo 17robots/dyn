@@ -151,11 +151,11 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `heap/io` | `Reader`/`Writer` callbacks, standard streams and `print`/`println` |
 | `heap/bufio` | Buffered readers and writers over caller storage |
 | `std/fs` | Files, directories, metadata, links, permissions, private files, atomic writes, clones, locks and read-only mappings |
-| `std/fs/capability` | File access limited to a directory descriptor |
+| `std/fs/capability` | File access limited to a directory descriptor (Linux, not Android) |
 | `std/fs/watch` | File watching: inotify, kqueue or ReadDirectoryChangesW |
 | `heap/path` | Lexical slash-separated paths |
-| `std/process` | Spawn, capture, process trees, nonblocking pipes, PATH lookup, shell and Windows quoting, environment and arguments |
-| `std/process/pty` | Pseudo-terminals: a child on a terminal this program reads, types into and resizes; POSIX ptys and Windows ConPTY |
+| `std/process` | Spawn, capture, process trees, nonblocking pipes, PATH lookup, shell and Windows quoting, environment and arguments (no spawning on iOS) |
+| `std/process/pty` | Pseudo-terminals: a child on a terminal this program reads, types into and resizes; POSIX ptys and Windows ConPTY (not iOS) |
 | `std/process/signal` | Interrupt, terminate and hangup signals as queued events, read with `poll` or `wait` |
 | `std/process/signal` | Interrupt, terminate, hangup, window-change, suspend and continue signals as queued events, read with `poll` or `wait`; `stop_job` for job control |
 | `std/thread`, `std/sync` | Arena-backed thread handles, scopes that join every thread; portable synchronization and bounded channels |
@@ -332,7 +332,7 @@ text. The panic does not run the fiber's defers. One thread at a time uses
 fibers.
 
 Fibers work the same on Linux (x86-64, AArch64, RISC-V), macOS (x86-64,
-AArch64) and Windows (x86-64). Each stack is its own mapping with
+AArch64) and Windows (x86-64, AArch64). Each stack is its own mapping with
 `fiber.StackGuard` (64 KiB) below it, so an overflow faults instead of
 writing over other memory, and a debug build then prints `memory fault` and
 a trace and exits with 101. On Linux and macOS the guard is no access and
@@ -343,9 +343,9 @@ the stack overflow exception is raised with a stack to report on (a release
 build ends with `STATUS_STACK_OVERFLOW`, as a thread does). On Windows the
 stack is committed up front, which counts against the commit limit but
 takes memory only where touched. A switch saves the platform's callee-saved
-registers: on Windows also `xmm6` to `xmm15`, the thread's stack bounds and
-its guaranteed stack bytes, which Windows reads when it handles an
-exception. A resume and a yield cost
+registers: on Windows also `xmm6` to `xmm15` (x86-64) or `d8` to `d15`
+(AArch64), and the thread's stack bounds and guaranteed stack bytes in the
+TEB, which Windows reads when it handles an exception. A resume and a yield cost
 6.6 ns each on x86-64 Linux and 8.7 ns on x86-64 Windows (under Wine, which
 runs the code natively). The macOS switch is the same machine code as the
 Linux one for each architecture; it is checked by comparing the two, not

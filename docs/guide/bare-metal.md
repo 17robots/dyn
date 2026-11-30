@@ -108,18 +108,19 @@ and the ELF headers are not loaded.
 
 A board file says where an image runs. It is a [DCF](https://github.com/17robots/dcf)
 file, checked against [`boards/board.schema.dcf`](../../boards/board.schema.dcf), which documents
-every key with its default:
+every key with its default. Names such as `riscv64-none` and `ram` are bare
+words; only text with spaces or other punctuation needs quotes:
 
 ```dcf
 // QEMU virt, RV64GC, machine mode, 128 MiB of RAM.
-target = "riscv64-none"
-privilege = "machine"
+target = riscv64-none
+privilege = machine
 memory = [
-  { name = "ram", origin = 0x80000000, length = 0x8000000 }
+  { name = ram, origin = 0x80000000, length = 0x8000000 }
 ]
-image { region = "ram" }
-stack { region = "ram", size = 0x100000 }
-heap { region = "ram" }
+image { region = ram }
+stack { region = ram, size = 0x100000 }
+heap { region = ram }
 ```
 
 ```sh
@@ -130,17 +131,19 @@ dyn build app --board qemu-virt-riscv64-sbi --output app.elf
 `--board NAME`, a word without `/` and without the `.dcf` suffix, picks a
 shipped board, embedded in the compiler: `qemu-virt-riscv64`,
 `qemu-virt-riscv64-sbi`, `qemu-virt-riscv32`, `qemu-mps2-an500`,
-`qemu-virt-aarch64`, `limine-x86_64` and `uefi-x86_64`. Anything else is a file.
+`qemu-virt-aarch64`, `limine-x86_64`, `uefi-x86_64` and `uefi-aarch64`. Anything else
+is a file.
 
 A board gives the target (and `--target`, if also given, must agree), the
 memory regions, where the image is linked (`image.region`, `image.address`),
-the stack, the arena heap, the runtime (`runtime`, `privilege`), `float =
-"none"` for a `--no-float` build, and output sections for named globals. A
-mistake is reported at the board's line and column with the key path:
+the stack, the arena heap, the runtime (`runtime`, `privilege`),
+`float = none` for a `--no-float` build, and output sections for named
+globals. A mistake is reported at the board's line and column with the key
+path:
 
 ```text
-app.dcf:4:50: error: stack.check: expected one of "global", "off"
-app.dcf:3:18: error: image.region: no memory region is named "rom"
+app.dcf:8:48: error: stack.check: expected one of "global", "off"
+app.dcf:7:18: error: image.region: no memory region is named "rom"
 ```
 
 Every bare-metal build has a board. Without `--board`, a target uses its
@@ -163,7 +166,7 @@ script is needed:
 - **Stack.** `stack.region` gives the stack the top `stack.size` bytes of that
   region. Without a region the stack is reserved in the image after `.bss`
   (zeroed by the loader, as `.bss` is), for a loader that maps only the image.
-  `stack.check = "global"` (the default) is the one `dyn_stack_limit` word
+  `stack.check = global` (the default) is the one `dyn_stack_limit` word
   described under [What the runtime provides](#what-the-runtime-provides):
   it starts at the stack's bottom plus 4 KiB, a constant when the stack is in
   a region and the linker symbol `__dyn_stack_limit` when it is reserved in
@@ -197,8 +200,8 @@ its own segment:
 
 ```dcf
 sections = [
-  { name = ".limine_requests", globals = ["requests_start", "base_revision", "requests_end"] }
-  { name = ".page_tables", align = 4096, globals = ["./mm.root_table"] }
+  { name = .limine_requests, globals = [requests_start, base_revision, requests_end] }
+  { name = .page_tables, align = 4096, globals = [./mm.root_table] }
 ]
 ```
 
@@ -267,7 +270,7 @@ same.
 
 ## Runtime none
 
-`runtime = "none"` in the board, or `--runtime none`, links no Dyn start
+`runtime = none` in the board, or `--runtime none`, links no Dyn start
 code: the image starts at the board's `entry`, which the program provides.
 The ABI pieces of the runtime stay (memory copies, the panic and trace
 machinery, the 64-bit helpers of the 32-bit targets, `core/embedded`'s
@@ -294,7 +297,7 @@ The entry is either assembly or an `export fn`:
   board's stack with `arch.switch_stack(__dyn_stack_top, next)` and call
   `stack.set_bottom(__dyn_stack_bottom)` there.
 - An assembly entry sets `sp` (to `__dyn_stack_top`, say), clears `.bss` if
-  the loader does not, enables the FPU unless the build is `float = "none"`,
+  the loader does not, enables the FPU unless the build is `float = none`,
   and calls `main`, which runs initialization. A program whose entry is
   neither `main` nor an `export fn` but whose globals need initialization at
   run time is an error, since nothing would initialize them.
@@ -305,7 +308,7 @@ none`). On Thumb the program's vector table must be at the image's start.
 A stack overflow resets `sp` to `__dyn_stack_top` before it calls the
 console hook.
 
-The runtimes for `privilege = "supervisor"` (riscv64 only) use `sstatus`
+The runtimes for `privilege = supervisor` (riscv64 only) use `sstatus`
 and `stvec` instead of `mstatus` and `mtvec`, and `core/embedded/interrupt`
 masks `sstatus.SIE`. Under OpenSBI the image is entered at `0x80200000` in
 S-mode (`boards/qemu-virt-riscv64-sbi.dcf`):
@@ -319,24 +322,39 @@ Both RISC-V start runtimes keep the hart id and the devicetree address the
 firmware or QEMU passes in `a0` and `a1`, as the words `dyn_boot_hart` and
 `dyn_boot_dtb` (`extern boot_dtb "dyn_boot_dtb": usize`).
 
-`image { region = "ram", format = "linux" }` makes a `riscv64-none` build a
+`image { region = ram, format = linux }` makes a `riscv64-none` build a
 Linux RISC-V Image, the format U-Boot's `booti` and OpenSBI load: `--output
 Image` writes the raw bytes from the image address on, the first 64 of them
 the Image header, and the ELF beside it as `Image.elf` for debuggers. The
 header's first instruction jumps to the entry (the start runtime's `_start`
 or the board's `entry`), `text_offset` is the image address's offset from the
 1 GiB boundary below it (0x200000 for an image at 0x80200000, where both
-load it when RAM starts at 0x80000000) and `image_size` covers `.bss`. The
-image is not relocatable, so the loader must put it at its address. `qemu-system-riscv64 -machine virt -bios default -kernel Image` boots it.
+load it when RAM starts at 0x80000000) and `image_size` covers `.bss` and
+the relocation table. `qemu-system-riscv64 -machine virt -bios default
+-kernel Image` boots it.
+
+The Image is position-independent, as loaders put it at the first 2 MiB
+boundary after the firmware whatever its link address: code reaches the
+image PC-relatively (`auipc`), and the linker appends a table of every
+64-bit address of the image the link wrote (pointers in data, the GOT, the
+trace table) after the file bytes, as for arm64 below. The start runtime
+applies it first, before it touches the stack or `.bss`, keeping `a0` and
+`a1`. An absolute address of the image built with `lui` or a 32-bit word
+is a link error. Its board reserves the stack in the image (`stack` with
+no region) and takes the heap from the devicetree or a size (no
+`heap.region`). Under runtime `"none"` nothing applies a table, so that
+Image has none and the loader must put it at its link address.
 A linker script cannot be combined with the format, and
-`tests/linux-image.py` checks the header and an OpenSBI boot.
+`tests/linux-image.py` checks the header, the relocation table and OpenSBI
+boots of Images linked at, 128 MiB above and 1 GiB below where OpenSBI puts
+them.
 
 ## x86_64-none
 
 `--target x86_64-none` is 64-bit ring 0 with no operating system. It has
 no built-in board, and its only Dyn start runtime is UEFI's (see
-[UEFI](#uefi)): give a board with `float = "none"` and either an EFI image
-or `runtime = "none"` (the target never uses FP or SIMD registers,
+[UEFI](#uefi)): give a board with `float = none` and either an EFI image
+or `runtime = none` (the target never uses FP or SIMD registers,
 so its runtime and the code it links save none and a kernel can leave SSE
 off). Its runtime objects are the hooks, the panic and trace machinery and
 `rep movsb`/`rep stosb` memory routines, with no `syscall` and no SSE
@@ -348,7 +366,7 @@ on the `dyn_stack_limit` word, and `core/arch/x86_64` and
 [Limine](https://limine-bootloader.org): Limine itself is not part of Dyn.
 The kernel links at `0xffffffff80000000`, enters at `export fn entry
 "kmain"()` on Limine's stack, and its request globals go to
-`.limine_requests` at the image's start (`position = "before"`, where Limine
+`.limine_requests` at the image's start (`position = before`, where Limine
 looks for them). `tests/limine` is such a kernel with no assembly and no
 linker script; `tests/limine.py` boots it:
 
@@ -413,14 +431,14 @@ table needs 2 KiB alignment), `timer` (the generic timer: `generic_now`,
 `generic_frequency`, `generic_deadline`, `generic_disarm`) and
 `uart.pl011(base)` work on it.
 
-Runtime `"none"` has no `_start`: the image enters at the board's `entry`
+Runtime `none` has no `_start`: the image enters at the board's `entry`
 with the MMU off, and the console, exit and panic are the hooks. QEMU gives
 an ELF entry no stack, so the entry is an `#asm`-only `export fn` that sets
 `sp`, or assembly. A program in runtime none turns the MMU on itself before
 it relies on unaligned accesses or atomics. Both runtimes have the vector
 table (`dyn_aarch64_vectors`, 2 KiB aligned) `core/arch/aarch64` installs.
 
-`image { region = "ram", format = "linux" }` makes an `aarch64-none` build a
+`image { region = ram, format = linux }` makes an `aarch64-none` build a
 Linux arm64 Image (Documentation/arch/arm64/booting.rst), which QEMU's
 `-kernel` and U-Boot's `booti` load: `code0` is a `b` to the entry,
 `text_offset` the image address's offset from the 1 GiB boundary below it
@@ -439,7 +457,7 @@ the distance from the link address to each. An absolute address of the
 image built another way (`movz`/`movk`, a 32-bit word) is a link error. So
 that what the image uses moves with it, its board reserves the stack in
 the image (`stack` with no region) and takes the heap from the devicetree
-or a size (no `heap.region`). Under runtime `"none"` nothing would apply
+or a size (no `heap.region`). Under runtime `none` nothing would apply
 a table, so that Image has none and is not relocatable: its flags ask for
 placement near the start of RAM, and the loader must put it at its link
 address.
@@ -450,7 +468,7 @@ installed.
 
 ## UEFI
 
-`image { region = "image", format = "efi" }` on an `x86_64-none` board makes
+`image { region = image, format = efi }` on an `x86_64-none` board makes
 the output a PE32+ EFI application (`--output BOOTX64.EFI`; the ELF is
 written beside it). The firmware loads it anywhere and applies its base
 relocations, one for each 64-bit address of the image the link writes (a
@@ -488,8 +506,8 @@ its low bits after a panic (101) or a stack overflow (104), which the boot
 manager or the shell reports. The program runs before `ExitBootServices`;
 it may call the firmware itself through `core/arch/x86_64/uefi`.
 
-A program that is its own entry uses a copy of the board with `runtime =
-"none"` and `entry = "efi_main"`; the entry is an `export fn`:
+A program that is its own entry uses a copy of the board with
+`runtime = none` and `entry = efi_main`; the entry is an `export fn`:
 
 ```dyn
 use uefi "core/arch/x86_64/uefi"
@@ -511,10 +529,39 @@ largest `EfiConventionalMemory` range of the memory map, for
 `mem.set_region`), `reset` and `firmware`. Its `call2` to `call5` are
 `#asm` functions that put the arguments in `rcx`, `rdx`, `r8`, `r9` and the
 stack with 32 bytes of shadow space. The image cannot be laid out by a
-linker script. `tests/uefi.py` checks the headers, the stub and every
-relocation, and boots images linked far above RAM, which OVMF must
-relocate, under QEMU with OVMF: the start runtime's console, heap, exit
-status, panic and stack overflow, and an `efi_main` program.
+linker script.
+
+### AArch64
+
+The same on an `aarch64-none` board makes a PE32+ EFI application for ARM64
+(machine `0xaa64`, `--output BOOTAA64.EFI`), the format of EDK2's
+ArmVirtQemu (AAVMF), servers' and boards' UEFI. AArch64 firmware calls with
+AAPCS64, Dyn's own convention, so the linker's entry stub is one branch to
+the entry; base relocations are the image's 64-bit addresses, and an
+absolute address of the image built with `movz`/`movk` or a 32-bit word is
+an error. `boards/uefi-aarch64.dcf` (`--board uefi-aarch64`) runs `main`
+on the UEFI start runtime, which does what the x86-64 one does (image
+handle and system table, its own 1 MiB stack, the watchdog off, the heap
+from boot services, the console on `ConOut`, `Exit` with the status) and
+leaves the firmware's MMU, caches, FPU and exception vectors as they are:
+a fault is the firmware's to report. `heap { boot = true }` takes the boot
+services' pages when there is no devicetree. `core/arch/aarch64/uefi` is
+`core/arch/x86_64/uefi`'s interface (`firmware`, `system`, `print`,
+`largest_free`, `reset`) with direct calls; an `efi_main` program uses a
+copy of the board with `runtime = "none"` and `entry = "efi_main"`.
+
+```sh
+dyn build app --board uefi-aarch64 --output disk/EFI/BOOT/BOOTAA64.EFI
+qemu-system-aarch64 -machine virt -cpu cortex-a72 -m 512M -nographic \
+  -bios QEMU_EFI.fd -drive if=none,format=raw,file=fat:rw:disk,id=disk \
+  -device virtio-blk-device,drive=disk
+```
+
+`tests/uefi.py` checks the headers, the stub and every relocation on both
+architectures, and boots images linked far above RAM, which the firmware
+must relocate, under QEMU with OVMF and with EDK2's AArch64 `QEMU_EFI.fd`:
+the start runtime's console, heap, `firmware()`, exit status, panic and
+stack overflow, and an `efi_main` program.
 
 ## Memory
 
@@ -729,7 +776,7 @@ passes in machine and supervisor mode.
 ## Writing a kernel
 
 A kernel builds with a board file: the built-in linker places the image,
-the stack and the arena memory, `runtime = "none"` lets the kernel supply
+the stack and the arena memory, `runtime = none` lets the kernel supply
 its own entry and console, and `sections` places boot-protocol data. A
 kernel with unusual layout needs passes `--linker-script` (Dyn's linker
 reads the script), or builds its object with `--emit-object --no-link`

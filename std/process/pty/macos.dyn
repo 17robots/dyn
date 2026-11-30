@@ -1,4 +1,4 @@
-#target(kernel: darwin)
+#target(kernel: darwin, processes: yes)
 #link("System")
 use io "heap/io"
 use "std/os/macos/sys"

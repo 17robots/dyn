@@ -1,0 +1,34 @@
+#target(kernel: none, arch: x86_64)
+// function(a, b, c, d) with the firmware's convention, Microsoft x64:
+// the parameters arrive in rdi, rsi, rdx, rcx and r8; rsp is 8 past a
+// 16-byte boundary, so one push aligns it, then 32 bytes of shadow space.
+fn uefi_call4(function: usize, a: usize, b: usize, c: usize, d: usize) usize {
+  #asm({
+    "push rbp"
+    "mov rbp, rsp"
+    "sub rsp, 32"
+    "mov rax, rdi"
+    "mov r9, r8"
+    "mov r8, rcx"
+    "mov rcx, rsi"
+    "call rax"
+    "leave"
+    "ret"
+  })
+}
+fn uefi_call5(function: usize, a: usize, b: usize, c: usize, d: usize, e: usize) usize {
+  #asm({
+    "push rbp"
+    "mov rbp, rsp"
+    "sub rsp, 48"
+    "mov qword ptr [rsp + 32], r9"
+    "mov rax, rdi"
+    "mov r9, r8"
+    "mov r8, rcx"
+    "mov rcx, rsi"
+    "call rax"
+    "leave"
+    "ret"
+  })
+}
+

@@ -12,6 +12,201 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## Unreleased
+
+### Performance
+
+- `sys.syscall0` now also runs in place in release builds on AArch64 and
+  RISC-V64, since the instruction tables record what `svc` and `ecall` write.
+- `#floor`, `#ceil`, `#trunc` and `#round` of an `f64` or `f32` on RISC-V64
+  are a few instructions instead of the software routine: below 2^52 in
+  magnitude, `fcvt.l.d` with the matching static rounding mode and back,
+  keeping the sign (so `#ceil(-0.3)` is `-0.0`); above it, infinities and
+  NaN, the value itself. Results are the routine's, bit for bit. RISC-V32
+  keeps the routine.
+- Inlining charges a caller's budget for what an expansion adds less half
+  the call it replaces, and a small function with no loop and no call
+  (`if at >= text.len { return 0 } return text[at]`) inlines without
+  charge. DCF's number reader no longer calls five of its eleven bounds
+  tested reads. The lang-compare parser runs 2-4% fewer cycles at O2 and
+  O3, the DCF reader 1-3%; DNA's release `.text` grows 2%.
+- A copy loop (`slice.copy`, `fmt.write`, `for i in 0..n { d[i] = s[i] }`)
+  of 32 to 1023 bytes between ranges that do not overlap moves 16 bytes at
+  a time on x86-64 instead of starting `rep movsb`, which costs 20 to 30
+  cycles to start: writing 32- to 192-byte pieces with `fmt.write` takes a
+  third of the time. Overlapping and larger copies, and `--no-float`
+  builds, keep `rep movsb`.
+- A load is reused after a store through the same base and index to bytes
+  it cannot overlap: after `node.count += 1`, `node.value` is not read
+  again. The addresses differ by constants, so this holds whatever the
+  types are.
+- Compiling a project in which any file uses reflection no longer hashes
+  every source's text once per module to key the module caches; the text
+  is hashed once. DNA's release build takes 20% less CPU time than with
+  preview 52.
+- `fmt.write_u64` and `fmt.write_i64` (and the JSON writer's numbers,
+  which use them) count digits by comparison instead of dividing, produce
+  two digits per division, and write straight into the buffer instead of
+  copying from a temporary: mixed integers format in two thirds of the
+  time. `fmt.i64_decimal_into` writes nothing when the sign and digits do
+  not all fit.
+
+### Memory
+
+Peak RSS is `ru_maxrss` from `wait4`, measured on x86-64 Linux with
+transparent huge pages set to `always`.
+
+- The compiler no longer spends memory and time on errors that a parallel
+  semantic worker throws away. A worker cannot instantiate generics, so a
+  body that calls `mem.push<T>` or `push_array<T>` goes back to be checked
+  serially, and the errors that follow from giving up were each located in
+  the source (a scan from the start of the file) and probed their module
+  directory, loading and parsing it again. A 2 MB module of 4000 functions
+  with arena pushes checked in 2.3 s and 202 MiB, now 0.31 s and 83 MiB;
+  `dyn check` of the DNA editor peaks at 74 MiB instead of 95, a debug
+  build at 87 MiB instead of 96. `tests/compile-budget-generics.py` keeps
+  the budget.
+- Reflection on a large enum or struct costs no code per use: its member
+  list is read-only data (see Fixes) instead of a stack frame filled with a
+  store per member. `enums.count<E>` of the DNA editor's 115-variant
+  `Command` was 8,110 bytes of code and is now 18; `enums.index_of<E>`
+  shrank from 8,190 to 94.
+- Equal constant literals share one copy of read-only data, relocations
+  included: each `#typeof(T)` of the same type, and every repeat of the
+  same struct or array literal. The DNA editor's data shrinks by 6 KB.
+
+### Targets and runtime
+
+- Windows on ARM64: `std/fiber` builds and switches. The switch saves
+  `x19`-`x30`, `d8`-`d15` and, through the TEB in `x18`, the stack bounds
+  and guaranteed stack bytes, like the x86-64 one, so a fiber's stack
+  overflow reports the same way. Checked by building and inspecting the
+  code; not run, as no ARM64 Windows or Wine is at hand.
+- New target `x86_64-ios-simulator`, the iOS simulator on Intel Macs: the
+  x86_64 macOS code and runtime in a Mach-O for the simulator platform.
+  Checked in the files only.
+- iOS: starting processes is a build error. The new target property
+  `processes` is `yes` on Linux, Android, macOS and Windows and `no` on
+  iOS, WASI, the browser and bare metal; `std/process`'s spawning half
+  (`spawn`, `capture`, `wait`, `Child`, `Options`, ...), `std/process/pty`
+  and `std/os/unix`'s `spawn` are `#target(processes: yes)`, so an iOS
+  binary no longer imports `fork`. The environment, the arguments and
+  pipes still work there.
+- Using a `pub` declaration that only a module's files for other targets
+  declare now reports `'process.spawn' is for x86_64-linux, ...; this build
+  targets aarch64-ios`, once per module, instead of "has no pub member"
+  (`io.println` in the browser, too). Errors inside a module with no file
+  for the target all report that module, once.
+- Android: every system call the runtime and std make is inside bionic's
+  app seccomp filter, which kills an app at any other. On x86_64,
+  `sys.Dup2` and `sys.EpollWait` are now `dup3` and `epoll_pwait` (as on
+  aarch64 and riscv64 and as bionic calls them); the filter allowed neither
+  `dup2` nor `epoll_wait`, which std's child processes and `std/event` used.
+  `std/fs/capability` (`openat2`, outside the filter) is now for Linux
+  only, not Android. `tools/android-seccomp.tsv` lists the filter's calls
+  from AOSP; `tests/android-seccomp.py` checks std against it and runs an
+  x86_64 Android program under such a filter.
+- AArch64 UEFI: `image.format = "efi"` on an `aarch64-none` board makes a
+  PE32+ EFI application for ARM64, and the new `uefi-aarch64` board runs
+  `main` on a UEFI start runtime like x86-64's (the firmware console, the
+  boot-services heap, `Exit` with the status, its own stack with stack
+  checks), leaving the firmware's MMU, caches, FPU and vectors. The entry
+  stub is one branch (the firmware calls with AAPCS64); base relocations
+  cover the image's 64-bit addresses. New `core/arch/aarch64/uefi`
+  (`firmware`, `system`, `print`, `largest_free`, `reset`); `heap.boot`
+  takes the boot-services pages when there is no devicetree. The UEFI
+  runtime's firmware calls (`runtime/uefi`, shared by both architectures)
+  are now their own object, linked only into EFI images on that runtime:
+  every other `x86_64-none` program carried them and their 16 KiB memory
+  map buffer.
+- `riscv64-none` Linux RISC-V Images are position-independent the same
+  way: the linker appends the table of the image's 64-bit addresses, the
+  start runtime applies it first, and a loader may put the Image at any
+  2 MiB boundary (OpenSBI and QEMU put it after the firmware whatever its
+  link address). **Changed:** such a board reserves its stack in the image
+  and takes its heap from the devicetree or a size; a `stack.region` or
+  `heap.region` is now an error, as on arm64.
+
+### Fixes
+
+- The `fields`, `variants` and `arguments` of `#typeof(T)` are static data
+  on every backend. Past 512 bytes (17 members) they were built on the
+  stack of the function that evaluated `#typeof`, so a `TypeInfo` returned
+  from that function read a dead frame in debug and Wasm builds.
+- `#asm` that reads and writes the same place in one instruction, such as
+  `adds {}, {}, {}` with `x, x, b`, reads the old value again. A read after
+  a write-only `{}` of the same variable counted as reading that write even
+  inside the one instruction, so the old value was never moved in: a
+  release AArch64 build added `b` to whatever the register held. Only a
+  write in an earlier instruction, with no label between, makes the old
+  value dead. A field or dereference listed twice now shares one register
+  as a variable does, so an update split over two instructions
+  accumulates instead of keeping only the last.
+- A constant `#asm` operand in a register takes the instruction form of its
+  type's width. x86-64 `mul {}` with a constant used to pick the first form
+  in the table, `mul r8`, so `mov rax, {}` then `mul {}` with a `u64`
+  constant multiplied only the low bytes; it is now the 64-bit `mul` (an
+  untyped literal is an `i32`, so the 32-bit one). A constant whose width
+  the instruction has no form for still takes any.
+- The instruction tables record the registers system call instructions
+  write without naming them: x86-64 `syscall` writes rax (and rdx, for
+  macOS) besides rcx and r11, `int` rax, AArch64 `svc` x0 and x1, `hvc` and
+  `smc` x0-x3, RISC-V `ecall` a0 and a1, Thumb `svc` r0. A value could
+  live in x0 or a0 across an `#asm` block that named only the number
+  register (`mov x8, #172` then `svc #0`) and come back as the kernel's
+  result. With the result register known, `sys.syscall0` also runs in
+  place on AArch64 and RISC-V64 in release builds.
+- Release builds for Windows x64 give `#asm` operands nine registers instead
+  of five: rax, rcx, rdx, r8 and r9, then the callee-saved rsi, rdi, rbx and
+  r12, which the prologue saves when a block uses them. A block that names
+  rax and rdx and had four operands, such as a 128-bit multiply-add, failed
+  with "more register operands than free registers". core/crypto's
+  `multiply_add` no longer adds in memory on Windows, and curve25519's field
+  products use the same `mul` blocks as the other x86-64 targets instead of
+  the four-product portable path.
+- Thumb `orr rd, rn, #imm` takes only immediates Thumb-2 can encode. The
+  16-bit `movw` allowance for `mov rd, #imm` applied to `orr` as well,
+  which shares its operation number, so `orr` with 0x1234 (an `#asm`
+  constant or a .S literal) was encoded as another instruction; such a
+  constant now goes into a register, and a .S literal is an error.
+- x86-64 `#asm` never puts a `{}` in the short `op rax, imm32` encodings
+  (`add`, `sub`, `and`, `or`, `xor`, `cmp`, `test` and the rest): those are
+  shorter forms of the r/m ones, not a need for rax. `add {}, 1000` moved
+  its operand into rax, and with the same variable in another `{}` of the
+  block the two `{}` were different registers.
+- A global variable can be an `#asm` output, as a local or a field can:
+  `#asm("mov {}, {}", total, x)` with a global `total` was rejected with
+  "give a variable or a field, not total".
+- A constant `#asm` operand is an immediate wherever the instruction has an
+  immediate form, before it is tried in a register: `mov rax, {}` with a
+  constant was a load into a register of the block's pool and a move.
+- `#asm` brings in a variable's value wherever the block may leave it as it
+  was. A write that a branch in the block can skip (`beqz {}, 1f`,
+  `addi {}, {}, 1`, `1:` into another variable) stored whatever the
+  register held into the variable; now the variable keeps its value on that
+  path. A read after a label that a jump reaches before the write is an
+  input too. And a variable that one `{}` names in a fixed register (x86
+  `in al, dx`) is in that register in all of its `{}`, not also in another.
+- Release builds give `#asm` operands the callee-saved registers the
+  register allocator uses after the caller-saved ones (x86-64 rbx and
+  r12-r15, AArch64 x19-x28 except on Windows, RISC-V64 s1-s11), and the
+  prologue saves one only when a block takes it. A block with five or six
+  operands next to `mov rax`/`mul`/`rdx` failed with "more register
+  operands than free registers".
+
+### Tools
+
+- Board files, `dyn.dcf` and `dyn.lock` are read with DCF 0.2
+  (`vendor/dcf/dcf.h`). Existing files read the same. Words need no quotes
+  (`target = riscv64-none`, `image { region = ram }`, `rev = v1.2.0`; URLs
+  and text with spaces still do), and dotted keys set table members
+  (`image.region = ram`). `boards/board.schema.dcf`,
+  `docs/guide/dyn.schema.dcf` and `docs/guide/dyn.lock.schema.dcf` (what
+  `dyn get --schema` and `--lock-schema` print) are now DCF 0.2 type lines,
+  `memory: [{ name: string required ... }] required min 1`; the shipped
+  boards and the guides use bare words. A schema of your own in the 0.1 rule
+  form converts with the DCF tool's `dcf migrate-schema`.
+
 ## 0.1.0-preview.53
 
 No language changes. A faster backend (small `T!E` calls fold to branches,

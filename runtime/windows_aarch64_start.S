@@ -20,6 +20,65 @@ dyn_panic:
     mov x0, #101
     b ExitProcess
 
+// void dyn_fiber_switch(usize *save, usize load): saves the ARM64 Windows
+// callee-saved registers (x19-x30, d8-d15) and the thread's stack bounds in
+// the TEB (x18; StackBase +0x8, StackLimit +0x10, DeallocationStack
+// +0x1478, GuaranteedStackBytes +0x1748, the x64 TEB's offsets) on the
+// current stack, stores its pointer in *save, and loads the same from the
+// stack at load. Windows checks the bounds when it dispatches an exception
+// or grows a stack past its guard page, and keeps the guaranteed bytes free
+// for the stack overflow handler, so each fiber carries its own.
+// std/fiber/windows_arm64.dyn builds a new fiber's first frame: the switch
+// returns into dyn_fiber_boot with x19 = entry and x20 = argument.
+.global dyn_fiber_switch
+dyn_fiber_switch:
+    sub sp, sp, #192
+    stp x19, x20, [sp, #0]
+    stp x21, x22, [sp, #16]
+    stp x23, x24, [sp, #32]
+    stp x25, x26, [sp, #48]
+    stp x27, x28, [sp, #64]
+    stp x29, x30, [sp, #80]
+    stp d8, d9, [sp, #96]
+    stp d10, d11, [sp, #112]
+    stp d12, d13, [sp, #128]
+    stp d14, d15, [sp, #144]
+    ldr x2, [x18, #8]
+    ldr x3, [x18, #16]
+    stp x2, x3, [sp, #160]
+    ldr x2, [x18, #5240]
+    ldr w3, [x18, #5960]
+    stp x2, x3, [sp, #176]
+    mov x2, sp
+    str x2, [x0]
+    mov sp, x1
+    ldp x19, x20, [sp, #0]
+    ldp x21, x22, [sp, #16]
+    ldp x23, x24, [sp, #32]
+    ldp x25, x26, [sp, #48]
+    ldp x27, x28, [sp, #64]
+    ldp x29, x30, [sp, #80]
+    ldp d8, d9, [sp, #96]
+    ldp d10, d11, [sp, #112]
+    ldp d12, d13, [sp, #128]
+    ldp d14, d15, [sp, #144]
+    ldp x2, x3, [sp, #160]
+    str x2, [x18, #8]
+    str x3, [x18, #16]
+    ldp x2, x3, [sp, #176]
+    str x2, [x18, #5240]
+    str w3, [x18, #5960]
+    add sp, sp, #192
+    ret
+
+// The first code on a fiber stack: fiber_main(x20). fiber_main never
+// returns.
+.global dyn_fiber_boot
+dyn_fiber_boot:
+    mov x0, x20
+    blr x19
+    brk #0xf000
+
 .global dyn_win_thread_spawn
 dyn_win_thread_spawn:
     mov x5, x3

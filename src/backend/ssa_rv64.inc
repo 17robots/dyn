@@ -350,6 +350,9 @@ static void rvs_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
               (v->cls == SC_F32 ? 0u : 1u) << 25 | rc << 27);
     } else if (v->aux == DYN_MATH_INTRINSIC_SQRT)
       rv_r(ctx, 0x53, rvs_f(d), ra, 0, 7, v->cls == SC_F32 ? 0x2c : 0x2d);
+    else if (v->aux == DYN_MATH_INTRINSIC_FLOOR || v->aux == DYN_MATH_INTRINSIC_CEIL ||
+             v->aux == DYN_MATH_INTRINSIC_TRUNC || v->aux == DYN_MATH_INTRINSIC_ROUND)
+      rv_round(ctx, v->cls == SC_F32, rv_round_mode((DynMathIntrinsic)v->aux), rvs_f(d), ra, R_F2, R_F3, R_S1);
     else { ctx->text.failed = true; return; }
     rvs_put(e, v, d);
     return;

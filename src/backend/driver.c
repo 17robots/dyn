@@ -3106,7 +3106,7 @@ static bool tree_asm(BackendContext *ctx, const DynIrProgram *ir, const DynIrFun
     asm_block_free(&block);
     return false;
   }
-  uint64_t written;
+  uint64_t written = 0;
   uint64_t taken = asm_named_registers(&block, &written);
   for (uint32_t i = 0; i < e->item_count; ++i)
     if (block.holes[i].fixed >= 0) taken |= UINT64_C(1) << block.holes[i].fixed;
@@ -3116,19 +3116,17 @@ static bool tree_asm(BackendContext *ctx, const DynIrProgram *ir, const DynIrFun
   for (uint32_t i = 0; i < e->item_count; ++i) {
     abstract[i] = -1;
     if (block.holes[i].as != ASM_OPERAND_REG) continue;
-    if (block.holes[i].fixed >= 0) {
+    int fixed = asm_hole_register(ir, e, &block, infos, i);
+    if (fixed >= 0) {
       for (unsigned r = 0; r < 8 && abstract[i] < 0; ++r)
-        if (tree_register(ctx, r) == block.holes[i].fixed) abstract[i] = (int)r;
+        if (tree_register(ctx, r) == fixed) abstract[i] = (int)r;
       if (abstract[i] < 0) { asm_block_free(&block); return false; }
       continue;
     }
-    const DynIrExpr *x = &ir->expressions[ir->items[e->item_start + i].expression];
-    for (uint32_t j = 0; j < i && abstract[i] < 0; ++j) {
-      const DynIrExpr *y = &ir->expressions[ir->items[e->item_start + j].expression];
-      if (abstract[j] >= 0 && block.holes[j].fixed < 0 && x->kind == DYN_EXPR_NAME && y->kind == DYN_EXPR_NAME &&
-          x->integer == y->integer)
+    for (uint32_t j = 0; j < i && abstract[i] < 0; ++j)
+      if (abstract[j] >= 0 && block.holes[j].fixed < 0 && infos[i].kind == ASM_HOLE_VALUE &&
+          infos[j].kind == ASM_HOLE_VALUE && asm_same_operand(ir, e, i, j))
         abstract[i] = abstract[j];
-    }
     for (unsigned k = 0; k < pool_count && abstract[i] < 0; ++k) {
       unsigned r = ctx->t32 ? t32_pool[k] : k;
       int hw = tree_register(ctx, r);
@@ -3147,16 +3145,9 @@ static bool tree_asm(BackendContext *ctx, const DynIrProgram *ir, const DynIrFun
      locals load last, straight into their registers. */
   uint32_t pushed[32], push_count = 0, loads[32], load_offsets[32], load_count = 0;
   for (uint32_t i = 0; i < e->item_count; ++i) {
-    if (abstract[i] < 0 || !(block.holes[i].access & ASM_ACCESS_READ) || infos[i].kind == ASM_HOLE_CONSTANT) continue;
+    /* One input per place, when its value is used (asm_input_hole). */
+    if (abstract[i] < 0 || infos[i].kind == ASM_HOLE_CONSTANT || !asm_input_hole(ir, e, &block, infos, i)) continue;
     const DynIrExpr *x = &ir->expressions[ir->items[e->item_start + i].expression];
-    bool overwritten = false, repeated = false;
-    for (uint32_t j = 0; j < i; ++j) {
-      const DynIrExpr *y = &ir->expressions[ir->items[e->item_start + j].expression];
-      bool same = x->kind == DYN_EXPR_NAME && y->kind == DYN_EXPR_NAME && x->integer == y->integer;
-      if (same && block.holes[j].access == ASM_ACCESS_WRITE) overwritten = true;
-      if (same && abstract[j] == abstract[i] && (block.holes[j].access & ASM_ACCESS_READ)) repeated = true;
-    }
-    if (overwritten || repeated) continue;
     /* A register-wide local loads straight into its register below. */
     uint32_t offset = 0;
     if (x->kind == DYN_EXPR_NAME && x->integer >= f->local_start && x->integer - f->local_start < f->local_count &&
@@ -3627,30 +3618,45 @@ static bool constant_value(BackendContext *ctx,const DynIrProgram *ir,DynType ty
 }
 /* Lays out every outermost struct or array literal of 16 to 512 bytes whose
    fields are all constant and mostly nonzero, so code copies or reads it
-   instead of building it field by field. */
+   instead of building it field by field. An array literal that a read-only
+   slice takes, such as the fields and variants of #typeof(T), is laid out
+   whatever its size: the slice must outlive the expression, and building a
+   large one cost a stack frame and a store per element at every use. */
+enum { LITERAL_NESTED = 1, LITERAL_SLICED = 2 };
 static bool constant_literals(BackendContext *ctx, const DynIrProgram *ir) {
   if (!ir->expression_count) return true;
-  bool *nested = calloc(ir->expression_count, 1);
+  unsigned char *nested = calloc(ir->expression_count, 1);
   if (!nested) return false;
   for (size_t id = 0; id < ir->expression_count; ++id) {
     const DynIrExpr *e = &ir->expressions[id];
+    if (e->kind == DYN_EXPR_SLICE && e->left < ir->expression_count &&
+        ir->expressions[e->left].kind == DYN_EXPR_ARRAY && dyn_type_is_slice(e->type) &&
+        e->type - DYN_TYPE_SLICE_BASE < ir->slice_count && ir->slices[e->type - DYN_TYPE_SLICE_BASE].is_const)
+      nested[e->left] |= LITERAL_SLICED;
     if ((e->kind != DYN_EXPR_STRUCT && e->kind != DYN_EXPR_ARRAY) ||
         (uint64_t)e->item_start + e->item_count > ir->item_count) continue;
     for (uint32_t i = 0; i < e->item_count; ++i) {
       DynExprId item = ir->items[e->item_start + i].expression;
-      if (item < ir->expression_count) nested[item] = true;
+      if (item < ir->expression_count) nested[item] |= LITERAL_NESTED;
     }
   }
   bool any = false;
+  /* Equal images, relocations included, share one copy: each #typeof(T) of
+     the same type, and every repeat of the same literal, builds the same
+     bytes. Open addressing over the images kept so far. */
+  struct LiteralImage { uint64_t hash; uint32_t at, size, relocation, relocations; } *images = NULL;
+  size_t image_count = 0, image_capacity = 0;
   for (size_t id = 0; id < ir->expression_count; ++id) {
     const DynIrExpr *e = &ir->expressions[id];
     uint32_t size, alignment;
+    bool sliced = nested[id] == LITERAL_SLICED;
     if ((ctx->expression_live && !ctx->expression_live[id]) ||
-        (e->kind != DYN_EXPR_STRUCT && e->kind != DYN_EXPR_ARRAY) || nested[id] || !aggregate(ir, e->type) ||
-        !layout(ir, e->type, &size, &alignment, 0) || size < 16 || size > 512 || alignment > 8) continue;
+        (e->kind != DYN_EXPR_STRUCT && e->kind != DYN_EXPR_ARRAY) || (nested[id] & LITERAL_NESTED) ||
+        !aggregate(ir, e->type) || !layout(ir, e->type, &size, &alignment, 0) ||
+        (!sliced && (size < 16 || size > 512)) || alignment > 8) continue;
     size_t previous = ctx->constants_data.n, at = align8(previous), rodata = ctx->rodata.n;
     size_t relocations = ctx->constant_relocation_count;
-    if (at > LIMIT || size > LIMIT - at || !reserve(&ctx->constants_data, at + size)) { free(nested); return false; }
+    if (at > LIMIT || size > LIMIT - at || !reserve(&ctx->constants_data, at + size)) { free(nested); free(images); return false; }
     memset(ctx->constants_data.data + previous, 0, at + size - previous);
     ctx->constants_data.n = at + size;
     bool dense = false;
@@ -3665,14 +3671,61 @@ static bool constant_literals(BackendContext *ctx, const DynIrProgram *ir) {
           nonzero = ctx->constant_relocations[r].r_offset / 8 == (at / 8) + w;
         used += nonzero;
       }
-      dense = 2 * used >= words;
-      if (dense) { ctx->literal_offsets[id] = (uint32_t)at + 1; any = true; }
+      dense = sliced || 2 * used >= words;
+    }
+    if (dense) {
+      uint32_t relocation_count = (uint32_t)(ctx->constant_relocation_count - relocations);
+      uint64_t hash = bytes_hash((const char *)ctx->constants_data.data + at, size) ^ (uint64_t)relocation_count * 0x9e3779b97f4a7c15ull;
+      for (size_t r = relocations; r < ctx->constant_relocation_count; ++r) {
+        const Elf64_Rela *rela = &ctx->constant_relocations[r];
+        hash = (hash ^ (rela->r_offset - at) ^ ((uint64_t)rela->r_info << 17) ^ (uint64_t)rela->r_addend) * 0x100000001b3ull;
+      }
+      if (2 * (image_count + 1) > image_capacity) {
+        size_t capacity = image_capacity ? 2 * image_capacity : 256;
+        struct LiteralImage *grown = calloc(capacity, sizeof(*grown));
+        if (!grown) { free(nested); free(images); return false; }
+        for (size_t i = 0; i < image_capacity; ++i) {
+          if (!images[i].size) continue;
+          size_t j = images[i].hash & (capacity - 1);
+          while (grown[j].size) j = (j + 1) & (capacity - 1);
+          grown[j] = images[i];
+        }
+        free(images); images = grown; image_capacity = capacity;
+      }
+      size_t j = hash & (image_capacity - 1);
+      uint32_t shared = UINT32_MAX;
+      for (; images[j].size; j = (j + 1) & (image_capacity - 1)) {
+        const struct LiteralImage *image = &images[j];
+        if (image->hash != hash || image->size != size || image->relocations != relocation_count ||
+            memcmp(ctx->constants_data.data + image->at, ctx->constants_data.data + at, size)) continue;
+        bool same = true;
+        for (uint32_t r = 0; same && r < relocation_count; ++r) {
+          const Elf64_Rela *mine = &ctx->constant_relocations[relocations + r];
+          const Elf64_Rela *theirs = &ctx->constant_relocations[image->relocation + r];
+          same = mine->r_offset - at == theirs->r_offset - image->at && mine->r_info == theirs->r_info &&
+                 mine->r_addend == theirs->r_addend;
+        }
+        if (same) { shared = image->at; break; }
+      }
+      if (shared != UINT32_MAX) {
+        ctx->literal_offsets[id] = shared + 1;
+        dense = false;
+      } else {
+        /* A zero size marks a free slot: empty images are not shared. */
+        if (size) {
+          images[j] = (struct LiteralImage){hash, (uint32_t)at, size, (uint32_t)relocations, relocation_count};
+          ++image_count;
+        }
+        ctx->literal_offsets[id] = (uint32_t)at + 1;
+      }
+      any = true;
     }
     if (!dense) {
       ctx->constants_data.n = previous; ctx->rodata.n = rodata; ctx->constant_relocation_count = relocations;
     }
   }
   free(nested);
+  free(images);
   if (ctx->trace_table) {
     /* The trace header {text start, table}: two pointers relocated once the
        table is written after the last function. */

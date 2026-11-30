@@ -356,6 +356,7 @@ static bool parse_piece(AsmBlock *b, const ArchOps *o, const char *piece, size_t
     break;
   }
   if (!n) return true;
+  int first_hole = *next_hole;
   size_t m = 0;
   while (m < n && !isspace((unsigned char)piece[m])) ++m;
   char mnemonic[32];
@@ -423,11 +424,27 @@ static bool parse_piece(AsmBlock *b, const ArchOps *o, const char *piece, size_t
     op->direction = direction;
     converted = true;
   }
-  for (int attempt = 0; attempt < 2 && !in.entry; ++attempt) {
-    if (attempt) {
+  /* A constant is an immediate where the instruction has such a form
+     (`mov rax, {}` is one instruction, not a register loaded and moved);
+     else it goes into a register of its own type's width (`mul {}` with a
+     u64 constant is the 64-bit mul, not the first form in the table,
+     `mul r8`); else into any register the instruction takes. */
+  AsmHoleInfo modes[2][32];
+  bool constants = false;
+  for (size_t h = 0; h < hole_count && h < 32; ++h) {
+    modes[0][h] = modes[1][h] = infos[h];
+    if (infos[h].kind != ASM_HOLE_CONSTANT) continue;
+    modes[0][h].constant = ASM_CONSTANT_IMMEDIATE;
+    modes[1][h].constant = infos[h].width ? ASM_CONSTANT_EXACT : 0;
+    constants = true;
+  }
+  for (int attempt = constants ? 0 : 2; attempt < 6 && !in.entry; ++attempt) {
+    if (attempt == 3) {
       if (!converted) break;
       in = original;
     }
+    if (attempt % 3 < 2 && !constants) continue;
+    const AsmHoleInfo *tried = attempt % 3 == 2 ? infos : modes[attempt % 3];
     for (size_t e = 0; e < o->table_size && !in.entry; ++e) {
       if (strcmp(o->table[e].mnemonic, mnemonic)) continue;
       for (size_t h = 0; h < hole_count; ++h) {
@@ -435,7 +452,7 @@ static bool parse_piece(AsmBlock *b, const ArchOps *o, const char *piece, size_t
         uses[h].fixed = -1;
       }
       AsmInstruction trial = in;
-      if (o->match(&o->table[e], &trial, infos, hole_count, uses)) {
+      if (o->match(&o->table[e], &trial, tried, hole_count, uses)) {
         in = trial;
         in.entry = &o->table[e];
         for (size_t h = 0; h < hole_count; ++h) merge_use(&b->holes[h], &uses[h]);
@@ -477,7 +494,63 @@ static bool parse_piece(AsmBlock *b, const ArchOps *o, const char *piece, size_t
   if (in.entry->flow == ASM_FLOW_CALL) b->has_call = true;
   if (in.entry->sets_sp) b->writes_sp = true;
   if (!add_instruction(b, &in)) return fail(b, line, "out of memory");
+  for (int h = first_hole; h < *next_hole; ++h) b->holes[h].instruction = (uint32_t)(b->count - 1);
   return true;
+}
+bool asm_old_value_needed(const AsmBlock *b, uint32_t holes) {
+  bool writes = false;
+  for (size_t h = 0; h < b->hole_count && h < 32; ++h)
+    if (holes >> h & 1 && b->holes[h].access & ASM_ACCESS_WRITE) writes = true;
+  /* Walk the instructions from the first; index count is the block's end. */
+  size_t n = b->count;
+  uint32_t *stack = malloc((n + 1) * 2 * sizeof(*stack));
+  bool *seen = calloc(n + 1, 1);
+  if (!stack || !seen) {
+    free(stack);
+    free(seen);
+    return true;
+  }
+  size_t top = 0;
+  bool found = false;
+  stack[top++] = 0;
+  seen[0] = true;
+  while (top && !found) {
+    uint32_t at = stack[--top];
+    if (at == n) {
+      found = writes;
+      continue;
+    }
+    bool reads = false, written = false;
+    for (size_t h = 0; h < b->hole_count && h < 32; ++h) {
+      if (!(holes >> h & 1) || b->holes[h].instruction != at) continue;
+      if (b->holes[h].access & ASM_ACCESS_READ) reads = true;
+      if (b->holes[h].access & ASM_ACCESS_WRITE) written = true;
+    }
+    /* An instruction reads its operands before it writes them. */
+    if (reads) {
+      found = true;
+      break;
+    }
+    if (written) continue;
+    const AsmInstruction *in = &b->instructions[at];
+    uint8_t flow = in->entry ? in->entry->flow : ASM_FLOW_NEXT;
+    uint32_t next[7];
+    size_t count = 0;
+    if (flow != ASM_FLOW_END && flow != ASM_FLOW_JUMP) next[count++] = at + 1;
+    if (flow == ASM_FLOW_BRANCH || flow == ASM_FLOW_JUMP)
+      for (size_t k = 0; k < in->count; ++k) {
+        int64_t target = in->operands[k].kind == ASM_OPERAND_LABEL ? label_target(b, at, &in->operands[k]) : -1;
+        if (target >= 0) next[count++] = (uint32_t)target;
+      }
+    for (size_t k = 0; k < count; ++k)
+      if (next[k] <= n && !seen[next[k]]) {
+        seen[next[k]] = true;
+        stack[top++] = next[k];
+      }
+  }
+  free(stack);
+  free(seen);
+  return found;
 }
 /* Strips // comments and the architecture's comment character outside
    quotes; returns the remaining length. */

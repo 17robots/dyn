@@ -2,7 +2,8 @@
 """Element copy loops, as in mem.copy, become one copy in x86-64 release
 builds: every length from 0 to 100, overlap either way, wider elements, and a
 short destination that must still fail at its first missing index give the
-results of the ordinary loop."""
+results of the ordinary loop; so do longer copies on both sides of 1024
+bytes, where the 16-byte moves give way to rep movsb, overlapping or not."""
 import os
 from pathlib import Path
 import platform
@@ -11,7 +12,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-EXPECTED = '14394786373240357554\n'
+EXPECTED = '1847185742993146425\n'
 with tempfile.TemporaryDirectory(prefix='dyn-element-copy-') as temporary:
     for name, flags in (('debug', ['--debug', '--no-check-overflow']), ('release', ['--release']), ('o3', ['--release', '--opt-level', '3'])):
         program = Path(temporary) / name

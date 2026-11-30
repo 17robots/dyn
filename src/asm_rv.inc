@@ -77,7 +77,8 @@ static const AsmEntry rv_table[] = {
   RVE("fence", "", "", RV_FIXED, 0x0ff0000f, 0, ASM_MEMORY_READ_WRITE, 0, 0),
   RVE("fence.tso", "", "", RV_FIXED, 0x8330000f, 0, ASM_MEMORY_READ_WRITE, 0, 0),
   RVE("fence.i", "", "", RV_FIXED, 0x0000100f, 0, ASM_MEMORY_READ_WRITE, 0, 0),
-  RVE("ecall", "", "", RV_FIXED, 0x00000073, 0, ASM_MEMORY_READ_WRITE, 0, 0),
+  /* The result comes back in a0 (a0:a1 for SBI calls). */
+  {"ecall", "", "", RV_FIXED, 0x00000073, 0, ASM_MEMORY_READ_WRITE, 0, 0, 0xc00u, 0, false},
   RVE("ebreak", "", "", RV_FIXED, 0x00100073, 0, 0, 0, 0),
   /* M */
   RVR("mul", 1, 0, 0x33, 0), RVR("mulh", 1, 1, 0x33, 0), RVR("mulhsu", 1, 2, 0x33, 0), RVR("mulhu", 1, 3, 0x33, 0),
@@ -330,8 +331,9 @@ static bool hole_as_register(const AsmHoleInfo *infos, size_t count, int16_t hol
                              AsmHoleUse *uses, uint8_t access) {
   if (hole < 0 || (size_t)hole >= count) return false;
   const AsmHoleInfo *info = &infos[hole];
-  if (info->kind == ASM_HOLE_FUNCTION) return false;
-  if (width && info->width && info->kind == ASM_HOLE_VALUE && info->width != width) return false;
+  if (info->kind == ASM_HOLE_FUNCTION || info->constant == ASM_CONSTANT_IMMEDIATE) return false;
+  if (width && info->width && (info->kind == ASM_HOLE_VALUE || info->constant == ASM_CONSTANT_EXACT) && info->width != width)
+    return false;
   uses[hole].as = ASM_OPERAND_REG;
   uses[hole].access |= access;
   uses[hole].cls = cls;

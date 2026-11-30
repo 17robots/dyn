@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """std/fiber beyond Linux: the fiber program builds for Windows and macOS on
-x86_64 and aarch64, runs under Wine when it is installed, and the macOS
+x86_64 and aarch64, runs under Wine when it is installed (x86_64), and the macOS
 switch and boot routines are the Linux ones byte for byte, with no
 relocations, so the code the Linux runs exercise is the code a Mac runs.
 A stack overflow inside a fiber reports as on a thread: a debug program
 prints `memory fault: stack overflow` and the trace and exits with 101 (on
 Linux natively and on Windows under Wine), and a Windows release program
-ends with STATUS_STACK_OVERFLOW instead of vanishing."""
+ends with STATUS_STACK_OVERFLOW instead of vanishing. The aarch64 Windows
+switch saves the same TEB fields through x18 and its first frame matches;
+it is build-checked only, as Wine here runs no ARM64 code."""
 import os
 from pathlib import Path
 import re
@@ -73,14 +75,14 @@ def relocations(obj):
 
 with tempfile.TemporaryDirectory(prefix='dyn-fiber-platforms-') as scratch:
     work = Path(scratch)
-    for target in ('x86_64-windows', 'x86_64-macos', 'aarch64-macos'):
+    for target in ('x86_64-windows', 'aarch64-windows', 'x86_64-macos', 'aarch64-macos'):
         for mode in ([], ['--release']):
             output = work / f'fiber-{target}{"-release" if mode else ""}{".exe" if "windows" in target else ""}'
             subprocess.run([DYN, 'build', str(ROOT / 'tests/phase5-fiber'), '--target', target, '--no-cache',
                             '--quiet', '--output', str(output), *mode], check=True, timeout=300, env=env)
             binary = output.read_bytes()
             assert b'dyn_fiber_switch' in binary or 'windows' in target or mode, target
-            if 'windows' in target and shutil.which('wine'):
+            if target == 'x86_64-windows' and shutil.which('wine'):
                 ran = subprocess.run([shutil.which('wine'), str(output)], capture_output=True, text=True,
                                      timeout=300, env=env, cwd=work)
                 assert ran.returncode == 0 and 'fiber ok' in ran.stdout, (target, mode, ran.stdout, ran.stderr)
@@ -97,6 +99,9 @@ with tempfile.TemporaryDirectory(prefix='dyn-fiber-platforms-') as scratch:
     assert 'fiber returned' not in ran.stdout, ran.stdout
     print('PASS fiber stack overflow reports on Linux (debug)', flush=True)
     for mode in ([], ['--release']):
+        arm = work / f'overflow-arm64{"-release" if mode else ""}.exe'
+        subprocess.run([DYN, 'build', str(overflow), '--target', 'aarch64-windows', '--no-cache', '--quiet', '--output',
+                        str(arm), *mode], check=True, timeout=300, env=env)
         output = work / f'overflow{"-release" if mode else ""}.exe'
         subprocess.run([DYN, 'build', str(overflow), '--target', 'x86_64-windows', '--no-cache', '--quiet', '--output',
                         str(output), *mode], check=True, timeout=300, env=env)
@@ -129,7 +134,18 @@ with tempfile.TemporaryDirectory(prefix='dyn-fiber-platforms-') as scratch:
         switch = routine(BUILD / 'dynrt_windows_start.o', 'dyn_fiber_switch')
         assert b'\x48\x81\xec\xc8\x00\x00\x00' in switch and switch.count(b'\x65\x48') == 6, switch.hex()
         assert switch.count(b'\x04\x25\x48\x17\x00\x00') == 2, switch.hex()
-        print('PASS fiber switch on macOS is the Linux code byte for byte (x86_64, aarch64)')
+        # ARM64 Windows: 192 bytes (std/fiber/windows_arm64.dyn), the TEB
+        # through x18: StackBase, StackLimit, DeallocationStack loaded and
+        # stored as words, GuaranteedStackBytes as a 32-bit word.
+        arm = routine(BUILD / 'dynrt_windows_arm64_start.o', 'dyn_fiber_switch')
+        words = [int.from_bytes(arm[i:i + 4], 'little') for i in range(0, len(arm), 4)]
+        assert words[0] == 0xd10303ff and words[-2] == 0x910303ff and words[-1] == 0xd65f03c0, arm.hex()
+        for load, store in ((0xf9400642, 0xf9000642), (0xf9400a43, 0xf9000a43), (0xf94a3e42, 0xf90a3e42),
+                            (0xb9574a43, 0xb9174a43)):
+            assert words.count(load) == 1 and words.count(store) == 1, (hex(load), arm.hex())
+        boot = routine(BUILD / 'dynrt_windows_arm64_start.o', 'dyn_fiber_boot')
+        assert boot[:8] == bytes.fromhex('e00314aa60023fd6'), boot.hex()
+        print('PASS fiber switch on macOS is the Linux code byte for byte (x86_64, aarch64); Windows frames')
     else:
         print('SKIP macOS switch comparison: llvm-objdump is not installed')
 print('PASS fiber platforms: Windows and macOS builds, Wine runs, macOS switch matches Linux')

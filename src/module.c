@@ -911,6 +911,32 @@ static void fix_member(const DynSource *s, uint32_t start, uint32_t end, const c
   if (end - start < length || end > s->length || memcmp(s->text + end - length, member, length)) return;
   dyn_diagnostic_fix(s, start, end - length, end, name, certain);
 }
+/* One error per unavailable module or member set (key) in a source; its
+   other uses fail the same way. The quiet pass (another diagnostic sink)
+   keeps its own record, so the reporting pass after it still reports.
+   True when key was reported already. */
+static bool gap_reported(const DynSource *s, const char *key) {
+  static _Thread_local char reported[4200];
+  static _Thread_local const char *reported_text;
+  static _Thread_local DynDiagnosticSink reported_sink;
+  if (reported_text == s->text && reported_sink == s->context.diagnostic && !strcmp(reported, key)) return true;
+  reported_text = s->text;
+  reported_sink = s->context.diagnostic;
+  snprintf(reported, sizeof(reported), "%s", key);
+  return false;
+}
+/* An error inside a module that has no file for the target (an ungated
+   file of it naming what only those files have) is that module's: report
+   it once, as sema does for errors there. True when start lies in one. */
+static bool source_gap_report(const DynSource *s, uint32_t start, uint32_t end) {
+  char module[4096], message[5300];
+  if (!dyn_source_target_gap(s, start, module, sizeof(module))) return false;
+  if (gap_reported(s, module)) return true;
+  if (!dyn_source_target_message(s, start, message, sizeof(message)))
+    snprintf(message, sizeof(message), "%s is not available for target %s", module, dyn_context_target(&s->context)->name);
+  dyn_diagnostic_source("error", s, start, end, message);
+  return true;
+}
 static int validate_member_at(Resolver *r, uint32_t start, uint32_t end, const DynSource *s,
                            const char *directory, char **aliases, char **targets, size_t count,
                            const DynScopeIndex *locals, const char *qualifier, const char *member) {
@@ -936,24 +962,22 @@ static int validate_member_at(Resolver *r, uint32_t start, uint32_t end, const D
     }
     if (decl_named(r, targets[found], member, &pub) && pub)
       return 0;
+    if (source_gap_report(s, start, end)) return 1;
     if (dyn_module_target_gap(&s->context, targets[found], module, sizeof(module))) {
-      /* One error per unavailable module; its other members fail the same way.
-         The quiet pass (another diagnostic sink) keeps its own record, so the
-         reporting pass after it still reports. */
-      static _Thread_local char reported[4096];
-      static _Thread_local const char *reported_text;
-      static _Thread_local DynDiagnosticSink reported_sink;
-      if (reported_text == s->text && reported_sink == s->context.diagnostic && !strcmp(reported, module))
-        return 1;
-      reported_text = s->text;
-      reported_sink = s->context.diagnostic;
-      snprintf(reported, sizeof(reported), "%s", module);
+      if (gap_reported(s, module)) return 1;
       if (!dyn_module_target_message(&s->context, targets[found], message, sizeof(message)))
         snprintf(message, sizeof(message), "%s is not available for target %s", module,
                  dyn_context_target(&s->context)->name);
     } else if (decl_named(r, targets[found], member, &pub))
       snprintf(message, sizeof(message), "'%s.%s' is not pub; only pub declarations can be used from another module",
                qualifier, member);
+    else if (dyn_module_member_gap(&s->context, targets[found], qualifier, member, message, sizeof(message))) {
+      /* Declared only in the module's files for other targets: the first
+         such member a source uses stands for the rest. */
+      char key[4200];
+      snprintf(key, sizeof(key), "members of %s", targets[found]);
+      if (gap_reported(s, key)) return 1;
+    }
     else if (pattern_member(targets[found], member, &pattern, storage, sizeof(storage))) {
       snprintf(message, sizeof(message), "'%s.%s' was removed: %s", qualifier, member,
                pattern.hint ? pattern.hint : "the call changed shape");

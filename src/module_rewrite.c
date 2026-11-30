@@ -811,6 +811,16 @@ static bool capture_dependencies(DynSources *sources, Module *modules, size_t co
     reflection |= source->needs_reflection || source->compact_reflection;
     if (!compact_rewrite_abi(source, compact, module)) { free(selected); return false; }
   }
+  /* Reflection can expose types introduced while lowering implementations.
+     Keep that uncommon case conservative, including enabling/disabling it:
+     every key then covers every source's text. That digest is the same for
+     each module, so it is taken once, not once per module. */
+  uint64_t everything = UINT64_C(1469598103934665603);
+  if (reflection)
+    for (size_t j = 0; j < sources->count; ++j) {
+      everything = rewrite_hash(everything, &sources->items[j].length, sizeof(sources->items[j].length));
+      everything = rewrite_hash(everything, sources->items[j].text, sources->items[j].length);
+    }
   /* Modules reachable through aliases, walked from a stack. */
   size_t *stack = malloc((count ? count : 1) * sizeof(*stack));
   if (!stack) { free(selected); return false; }
@@ -839,11 +849,7 @@ static bool capture_dependencies(DynSources *sources, Module *modules, size_t co
     hash = rewrite_hash(hash, &reflection, sizeof(reflection));
     for (size_t j = 0; j < count; ++j) if (selected[j])
       hash = rewrite_hash(hash, &modules[j].abi, sizeof(modules[j].abi));
-    /* Reflection can expose types introduced while lowering implementations.
-       Keep that uncommon case conservative, including enabling/disabling it. */
-    if (reflection)
-      for (size_t j = 0; j < sources->count; ++j)
-        hash = rewrite_hash(hash, sources->items[j].text, sources->items[j].length);
+    if (reflection) hash = rewrite_hash(hash, &everything, sizeof(everything));
     for (size_t j = 0; j < sources->count; ++j) if (selected[owners[j]])
       source->dependency_sources[source->dependency_count++] = j;
     source->dependency_hash = hash ? hash : 1;

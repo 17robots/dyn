@@ -637,8 +637,8 @@ built on them, such as `core/embedded/mmio`'s, at every call, a loop condition i
 `#asm("text", operands...)` runs instructions of the build target in place;
 `#asm({ "line" "line" }, operands...)` writes a block one line per string.
 Each `{}` takes the next operand, as in print templates; the number of `{}`
-must equal the number of operands, and a variable used twice is listed
-twice (it gets the same register both times). x86_64 uses Intel syntax.
+must equal the number of operands, and a variable or field used twice is
+listed twice (it gets the same register both times). x86_64 uses Intel syntax.
 
 ```dyn
 value: u64 = 0
@@ -656,15 +656,19 @@ Operands are variables, struct fields, constants (an immediate where the
 instruction takes one, such as `#offsetof(Frame, epc)`, or a `const` built
 from `#sizeof`, `#offsetof`, arithmetic and `#cast`, as in `const Down: isize =
 -#cast(isize, #sizeof(Frame))`) and function names
-(for `call {}`); an operand the instructions only read can be any expression,
+(for `call {}`). A constant where the instruction takes a register goes into
+one and picks the instruction's form by its type, as a variable does: x86
+`mul {}` with a `u64` constant is the 64-bit `mul`, with a literal (an `i32`)
+the 32-bit one. An operand the instructions only read can be any expression,
 one they write must be a variable or a field. The compiler's instruction
 table says which operands are read and written, the registers an instruction
 requires (x86 `in al, dx` takes its value and port there; `cpuid` writes
-eax-edx), what it clobbers, the width (`amoadd.w` needs a 32-bit value) and
-whether it touches memory: the compiler picks the other registers, moves
-values into the required ones, keeps nothing it needs in a register the block
-writes, and treats memory as read and written unless no instruction touches
-it. System instructions count as touching memory (CSRs, `cli`/`sti`,
+eax-edx; `syscall`, `svc` and `ecall` write the result registers), what it
+clobbers, the width (`amoadd.w` needs a 32-bit value) and whether it touches
+memory: the compiler picks the other registers, moves values into the
+required ones, keeps nothing it needs in a register the block writes, keeps a
+variable's value where a branch in the block skips its write, and treats
+memory as read and written unless no instruction touches it. System instructions count as touching memory (CSRs, `cli`/`sti`,
 `cpsid`, control registers, port I/O, fences, `ecall`), so a critical section
 between two of them keeps its loads and stores inside. Every `#asm` stays where it is written: it is never removed, duplicated,
 or moved across another `#asm`, a volatile access or a call. Functions that
@@ -702,8 +706,11 @@ on Linux and macOS, so one file can hold POSIX code both share; the kernel name 
 `abi`, `libc`, `endian`, `pointer_bits`, `float` (`hard`; `soft` on the soft-float targets; `none` in
 a `--no-float` build, for code that must not touch FP or SIMD registers), `privilege` (`user` on
 hosted targets; on bare metal `machine`, or `supervisor` with a supervisor board and on
-`x86_64-none`) and `streams` (`yes` on every target with standard input, output and error, which
-is every target but the browser).
+`x86_64-none`), `streams` (`yes` on every target with standard input, output and error, which
+is every target but the browser) and `processes` (`yes` where a program can start other processes:
+Linux, Android, macOS and Windows; `no` on iOS, WASI, the browser and bare metal). Using a `pub`
+declaration that only a module's files for other targets have is an error naming those targets,
+such as `'process.spawn' is for x86_64-linux, ...; this build targets aarch64-ios`.
 
 Conversions require exactly two arguments, with the type first. The value may be
 any expression and is evaluated exactly once. The closing parenthesis delimits

@@ -1,0 +1,117 @@
+// tests/android-seccomp.py runs this under bionic's app seccomp filter: it
+// makes the system calls an app's Dyn code makes, and prints "ok" only when
+// every one returned (a call outside the filter kills it with SIGSYS).
+use io "heap/io"
+use mem "heap/mem"
+use "core/bytes"
+use atomic "core/sync/atomic"
+use process "std/process"
+use fs "std/fs"
+use time "std/time"
+use thread "std/thread"
+use event "std/event"
+use net "std/net"
+use socket "std/net/socket"
+use random "std/crypto/random"
+use fiber "std/fiber"
+
+struct Shared { listener: net.Listener, count: atomic.AtomicU64 }
+
+fn serve(shared: *Shared) isize {
+  connection := net.listener_accept(&shared.listener) catch { #panic("accept") }
+  buffer: [4]u8
+  at: usize = 0
+  for at < 4 {
+    part := net.connection_read(&connection, buffer[at..]) catch { #panic("server read") }
+    if part == 0 { #panic("server end") }
+    at += part
+  }
+  net.connection_write(&connection, "pong") catch { #panic("server write") }
+  net.connection_close(&connection)
+  _ = atomic.fetch_add_u64(&shared.count, 1, atomic.SeqCst)
+  return 0
+}
+
+struct Counter { value: u64 }
+
+fn count(counter: *Counter) {
+  counter.value += 1
+  fiber.yield_now()
+  counter.value += 1
+}
+
+fn main() {
+  program := process.start()
+  arena := program.arena
+  if program.args.len > 1 && bytes.equal(program.args[1], "child") {
+    io.println("child {}", process.environment_or(arena, "DYN_SECCOMP", "unset"))
+    return
+  }
+  // Files and directories.
+  fs.make_directory("work") catch { #panic("mkdir") }
+  fs.write_all("work/a.txt", "hello") catch { #panic("write_all") }
+  fs.rename("work/a.txt", "work/b.txt") catch { #panic("rename") }
+  text := fs.read_all(arena, "work/b.txt", 100) catch { #panic("read_all") }
+  info := fs.metadata("work/b.txt") catch { #panic("metadata") }
+  if !bytes.equal(text, "hello") || !fs.is_file(info) { #panic("file contents") }
+  storage := mem.push_bytes(arena, 4096)
+  directory := fs.open_directory("work", storage) catch { #panic("open_directory") }
+  entries: usize = 0
+  for {
+    entry := fs.next_entry(&directory) catch { #panic("next_entry") }
+    if directory.ended { break }
+    if bytes.equal(entry.name, "b.txt") { entries += 1 }
+  }
+  fs.close_directory(&directory)
+  fs.remove("work/b.txt") catch { #panic("remove") }
+  fs.remove_directory("work") catch { #panic("rmdir") }
+  // Clocks, sleep, random bytes.
+  start := time.monotonic()
+  time.sleep(time.Millisecond)
+  if time.monotonic() <= start { #panic("clock") }
+  noise: [16]u8
+  random.fill(noise[..]) catch { #panic("random") }
+  // A pipe through an event queue.
+  queue := event.open(arena, 4) catch { #panic("event.open") }
+  pipe := process.open_pipe(process.PipeOptions{}) catch { #panic("pipe") }
+  event.add(&queue, pipe.input, event.Readable, 7) catch { #panic("event.add") }
+  _ = process.write_pipe(pipe.output, "x") catch { #panic("write_pipe") }
+  ready := event.wait(arena, &queue, 1000000000) catch { #panic("event.wait") }
+  if ready.len != 1 || ready[0].token != 7 { #panic("readiness") }
+  event.close(&queue)
+  process.close_pipe(pipe.input)
+  process.close_pipe(pipe.output)
+  // TCP on loopback, served by a thread.
+  address := socket.ipv4(127, 0, 0, 1, 0)
+  shared := Shared{ listener: net.listen_tcp_ipv4(&address, 4) catch { #panic("listen") } }
+  local := socket.Address{}
+  socket.local_address(shared.listener.descriptor, &local) catch { #panic("local_address") }
+  port := (#cast(u16, local.bytes[2]) << 8) | #cast(u16, local.bytes[3])
+  server := thread.spawn_with_size(arena, 1 << 18, serve, &shared) catch { #panic("thread") }
+  address = socket.ipv4(127, 0, 0, 1, port)
+  connection := net.connect_tcp_ipv4(&address) catch { #panic("connect") }
+  net.connection_write(&connection, "ping") catch { #panic("client write") }
+  reply: [4]u8
+  got: usize = 0
+  for got < 4 {
+    part := net.connection_read(&connection, reply[got..]) catch { #panic("client read") }
+    if part == 0 { #panic("client end") }
+    got += part
+  }
+  net.connection_close(&connection)
+  thread.join(server) catch { #panic("join") }
+  net.listener_close(&shared.listener)
+  if !bytes.equal(reply[..], "pong") || atomic.load_u64(&shared.count, atomic.SeqCst) != 1 { #panic("tcp") }
+  // A fiber on its own guarded stack.
+  counter := Counter{}
+  f := fiber.alloc(arena, 65536, count, &counter) catch { #panic("fiber") }
+  for fiber.resume(f) == .Suspended {}
+  fiber.release(f)
+  // A child process: this program again.
+  argv: [2][]const u8 = [program.args[0], "child"]
+  environment: [1][]const u8 = ["DYN_SECCOMP=1"]
+  captured := process.capture(arena, program.args[0], argv[..], process.Options{ environment: environment[..] },
+    process.CaptureOptions{}) catch { #panic("capture") }
+  if !bytes.equal(captured.output, "child 1\n") || captured.exit.code != 0 { #panic("child") }
+  io.println("ok {} {} {}", entries, counter.value, captured.exit.code)
+}

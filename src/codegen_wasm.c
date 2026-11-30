@@ -189,6 +189,9 @@ typedef struct {
   WRs relocs, bodyrelocs;
   unsigned param_count, base, frame, depth;
   unsigned *localoffset, *localalias, *captured;
+  /* By expression: the data symbol of an array literal that a read-only
+     slice takes (see static_literals), or UINT32_MAX. */
+  unsigned *static_literal;
   uint32_t *defers;
   size_t ndefer;
   WLoop *loops;
@@ -1091,6 +1094,8 @@ static unsigned expr(WG *g, DynExprId id) {
     return save(g, 0x7f);
   case DYN_EXPR_STRUCT:
   case DYN_EXPR_ARRAY: {
+    if (g->static_literal && g->static_literal[id] != UINT32_MAX)
+      return symaddr(g, g->static_literal[id]);
     p = slot(g, wsize(g, e->type), wa(g, e->type));
     zero(g, p, wsize(g, e->type));
     size_t element_temps = g->temp_cursor;
@@ -1600,6 +1605,51 @@ static unsigned datasym(WG *g, const char *name, unsigned size, unsigned align,
       wb(&g->data, 0);
   return symbol(g, name, 1, flags, 0, off, size);
 }
+/* Whether expression id is built from constants only. */
+static bool static_value(const DynIrProgram *ir, DynExprId id, unsigned depth) {
+  if (id >= ir->expression_count || depth > 64)
+    return false;
+  const DynIrExpr *e = &ir->expressions[id];
+  switch (e->kind) {
+  case DYN_EXPR_INT: case DYN_EXPR_FLOAT: case DYN_EXPR_BOOL: case DYN_EXPR_CHAR:
+  case DYN_EXPR_STRING: case DYN_EXPR_NIL:
+    return true;
+  case DYN_EXPR_ENUM: case DYN_EXPR_STRUCT: case DYN_EXPR_ARRAY:
+    if ((uint64_t)e->item_start + e->item_count > ir->item_count)
+      return false;
+    for (uint32_t i = 0; i < e->item_count; i++)
+      if (!static_value(ir, ir->items[e->item_start + i].expression, depth + 1))
+        return false;
+    return true;
+  default:
+    return false;
+  }
+}
+/* An array literal of constants that a read-only slice takes, such as the
+   fields and variants of #typeof(T), lives in linear memory filled once by
+   the initializer, as the native backends keep it in read-only data: the
+   slice outlives the frame that evaluates it. */
+static void static_literals(WG *g) {
+  const DynIrProgram *ir = g->ir;
+  g->static_literal = malloc((ir->expression_count ? ir->expression_count : 1) * sizeof(unsigned));
+  if (!g->static_literal)
+    allocation_failure();
+  for (size_t i = 0; i < ir->expression_count; i++)
+    g->static_literal[i] = UINT32_MAX;
+  for (size_t i = 0; i < ir->expression_count; i++) {
+    const DynIrExpr *e = &ir->expressions[i];
+    if (e->kind != DYN_EXPR_SLICE || e->left >= ir->expression_count || !dyn_type_is_slice(e->type) ||
+        e->type - DYN_TYPE_SLICE_BASE >= ir->slice_count || !ir->slices[e->type - DYN_TYPE_SLICE_BASE].is_const)
+      continue;
+    const DynIrExpr *array = &ir->expressions[e->left];
+    if (array->kind != DYN_EXPR_ARRAY || g->static_literal[e->left] != UINT32_MAX ||
+        !static_value(ir, e->left, 0))
+      continue;
+    char name[64];
+    snprintf(name, sizeof(name), ".dyn.literal.%u", (unsigned)e->left);
+    g->static_literal[e->left] = datasym(g, name, wsize(g, array->type), wa(g, array->type), NULL, 2);
+  }
+}
 static void exportfn(WG *g, const char *name, unsigned index) {
   wstr(&g->exports, name);
   wb(&g->exports, 0);
@@ -1803,6 +1853,7 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
     g.string_symbol[i] = datasym(&g, name, (unsigned)ir->strings[i].length, 1,
                                  ir->strings[i].data, 2);
   }
+  static_literals(&g);
   wu(&g.code, defined + 1);
   for (size_t i = 0; i < nf; i++) {
     const DynIrFunction *f = &ir->functions[i];
@@ -1850,6 +1901,16 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
   op(&g, 0x45);
   begin(&g, 4, 0x40);
   store(&g, guardp, constant(&g, 1, 0x7f), DYN_TYPE_U32);
+  /* Static literals first: a global's initializer may slice one. */
+  for (size_t i = 0; i < ir->expression_count; i++) {
+    unsigned data = g.static_literal[i];
+    if (data == UINT32_MAX)
+      continue;
+    g.static_literal[i] = UINT32_MAX;
+    unsigned v = expr(&g, (DynExprId)i);
+    store(&g, symaddr(&g, data), v, ir->expressions[i].type);
+    g.static_literal[i] = data;
+  }
   for (size_t j = 0; j < ir->global_init_count; j++) {
     unsigned i = ir->global_init_order[j];
     DynIrGlobal *x = &ir->globals[i];
@@ -1972,6 +2033,7 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
   free(g.localoffset);
   free(g.localalias);
   free(g.captured);
+  free(g.static_literal);
   free(g.defers);
   free(g.loops);
   free(g.types.p);

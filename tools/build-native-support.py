@@ -11,11 +11,13 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--compiler', required=True, type=Path)
 parser.add_argument('--target', required=True)
 parser.add_argument('--output', required=True, type=Path)
+# runtime/support, or runtime/uefi for the UEFI start runtime's object.
+parser.add_argument('--source', default=ROOT/'runtime/support', type=Path)
 args = parser.parse_args()
 args.output.parent.mkdir(parents=True, exist_ok=True)
 with tempfile.TemporaryDirectory(prefix='dyn-support-', dir=args.output.parent) as directory:
     output = Path(directory)/'support'
-    subprocess.run([str(args.compiler.resolve()), 'build', str(ROOT/'runtime/support'),
+    subprocess.run([str(args.compiler.resolve()), 'build', str(args.source),
                     '--backend', 'native', '--release', '--shared', '--emit-object',
                     '--no-link', '--runtime-support', '--target', args.target,
                     '--output', str(output), '--quiet'], check=True)

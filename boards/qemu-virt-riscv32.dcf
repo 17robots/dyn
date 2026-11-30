@@ -2,11 +2,11 @@
 //   qemu-system-riscv32 -machine virt -bios none -nographic -kernel app.elf
 // This is what --target riscv32-none and riscv32-none-soft use when no
 // --board is given (set target to "riscv32-none-soft" for that ABI).
-target = "riscv32-none"
-privilege = "machine"
+target = riscv32-none
+privilege = machine
 memory = [
-  { name = "ram", origin = 0x80000000, length = 0x8000000 }
+  { name = ram, origin = 0x80000000, length = 0x8000000 }
 ]
-image { region = "ram" }
-stack { region = "ram", size = 0x100000 }
-heap { region = "ram" }
+image { region = ram }
+stack { region = ram, size = 0x100000 }
+heap { region = ram }

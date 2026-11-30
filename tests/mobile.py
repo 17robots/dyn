@@ -25,13 +25,18 @@ Android (aarch64-android, x86_64-android):
    callbacks against fake libandroid/liblog functions (x86_64 natively,
    aarch64 under qemu-aarch64).
 
-iOS (aarch64-ios, aarch64-ios-simulator):
-7. Executables are arm64 MH_EXECUTE with MH_PIE, LC_BUILD_VERSION platform
+iOS (aarch64-ios, aarch64-ios-simulator, x86_64-ios-simulator):
+7. Executables are arm64 (x86_64 for the Intel simulator) MH_EXECUTE with MH_PIE, LC_BUILD_VERSION platform
    iOS (2) or the simulator (7) with minos 13.0, dyld, libSystem, LC_MAIN
    and an ad-hoc code signature; dylibs are MH_DYLIB named @rpath/FILE.
    aarch64-macos output still says macOS.
 8. #target(os: ...) tells iOS (device and simulator) from macOS and Android
-   from Linux; files for kernel: darwin serve both macOS and iOS."""
+   from Linux; files for kernel: darwin serve both macOS and iOS.
+9. iOS has no processes (#target(processes: yes) is false): a program using
+   process.spawn, std/process/pty or std/os/unix spawn fails to build with
+   one error naming the targets that have them, while the environment,
+   the arguments and pipes build, and the binary imports no fork (macOS
+   still does, and spawns there build)."""
 import os
 from pathlib import Path
 import shutil
@@ -222,14 +227,16 @@ with tempfile.TemporaryDirectory(prefix='dyn-mobile-') as directory:
     del ENV['DYN_LIBRARY_PATH']
 
     # iOS.
-    for target, platform in (('aarch64-ios', 2), ('aarch64-ios-simulator', 7), ('aarch64-macos', 1)):
+    for target, platform in (('aarch64-ios', 2), ('aarch64-ios-simulator', 7), ('x86_64-ios-simulator', 7),
+                             ('aarch64-macos', 1)):
         for mode in ([], ['--release']):
             label = f'{target}{" release" if mode else ""}'
             exe = work / f'{target}{len(mode)}'
             run(DYN, 'build', android / 'cli', '--target', target, '--output', exe, *mode)
             image = macho(exe)
-            expect(image['magic'] == 0xfeedfacf and image['cpu'] == 0x0100000c and image['filetype'] == 2,
-                   f'{label}: arm64 MH_EXECUTE')
+            cpu = 0x01000007 if target.startswith('x86_64') else 0x0100000c
+            expect(image['magic'] == 0xfeedfacf and image['cpu'] == cpu and image['filetype'] == 2,
+                   f'{label}: {"x86_64" if cpu == 0x01000007 else "arm64"} MH_EXECUTE')
             expect(image['flags'] & 0x200000, f'{label}: MH_PIE')
             build = command(image, 0x32)
             expect(build and struct.unpack_from('<III', build[0], 8) ==
@@ -258,6 +265,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-mobile-') as directory:
     (oses / 'darwin.dyn').write_text('#target(kernel: darwin)\nconst Family: []const u8 = "dyn-darwin"\n')
     (oses / 'other.dyn').write_text('#target(kernel: linux)\nconst Family: []const u8 = "dyn-linux"\n')
     for target, name, family in (('aarch64-ios', 'ios', 'darwin'), ('aarch64-ios-simulator', 'ios', 'darwin'),
+                                 ('x86_64-ios-simulator', 'ios', 'darwin'),
                                  ('aarch64-macos', 'macos', 'darwin'), ('x86_64-macos', 'macos', 'darwin'),
                                  ('x86_64-android', 'android', 'linux'), ('aarch64-android', 'android', 'linux'),
                                  ('x86_64-linux', 'linux', 'linux')):
@@ -270,8 +278,46 @@ with tempfile.TemporaryDirectory(prefix='dyn-mobile-') as directory:
             out = run(exe).stdout
             expect(out == f'dyn-os-{name} dyn-{family}\n', f'{target}: os run {out!r}')
 
+    # 9. No processes on iOS.
+    programs = {
+        'env': 'use io "heap/io"\nuse process "std/process"\n\nfn main() {\n'
+               '  program := process.start()\n  home := process.environment_or(program.arena, "HOME", "?")\n'
+               '  pipe := process.open_pipe(process.PipeOptions{}) catch { return }\n'
+               '  process.close_pipe(pipe.input)\n  process.close_pipe(pipe.output)\n'
+               '  io.println("{} {}", program.args.len, home)\n}\n',
+        'spawn': 'use process "std/process"\n\nfn main() {\n  program := process.start()\n'
+                 '  argv: [1][]const u8 = ["/bin/true"]\n'
+                 '  child := process.spawn(program.arena, "/bin/true", argv[..], process.Options{}) catch { return }\n'
+                 '  _ = process.wait(child, false) catch { return }\n}\n',
+        'pty': 'use pty "std/process/pty"\nuse process "std/process"\n\nfn main() {\n'
+               '  program := process.start()\n  argv: [1][]const u8 = ["/bin/sh"]\n'
+               '  t := pty.spawn(program.arena, "/bin/sh", argv[..], pty.Options{}) catch { return }\n'
+               '  pty.close(t)\n}\n',
+        'unix': 'use mem "heap/mem"\nuse unix "std/os/unix"\n\nfn main() {\n  arena := mem.arena_alloc(0)\n'
+                '  argv: [1][]const u8 = ["/bin/true"]\n'
+                '  _ = unix.spawn(arena, "/bin/true", argv[..], argv[..0], unix.StartOptions{}) catch { return }\n}\n',
+    }
+    for name, text in programs.items():
+        (work / f'proc-{name}').mkdir()
+        (work / f'proc-{name}' / 'main.dyn').write_text(text)
+    errors = {'spawn': "'process.spawn' is for ", 'pty': 'std/process/pty is for ', 'unix': "'unix.spawn' is for "}
+    for target in ('aarch64-ios', 'aarch64-ios-simulator', 'x86_64-ios-simulator'):
+        for mode in ([], ['--release']):
+            exe = work / f'proc-env-{target}{len(mode)}'
+            run(DYN, 'build', work / 'proc-env', '--target', target, '--output', exe, *mode)
+            expect(b'_fork\x00' not in exe.read_bytes(), f'{target}: the environment program imports fork')
+        for name, message in errors.items():
+            result = run(DYN, 'build', work / f'proc-{name}', '--target', target, '--output', work / 'x', check=False)
+            text = result.stderr + result.stdout
+            expect(result.returncode != 0 and text.count(' error: ') == 1 and message in text and
+                   'aarch64-macos' in text and f'this build targets {target}' in text, f'{target} {name}: {text!r}')
+    for name in ('env', 'spawn', 'pty', 'unix'):
+        exe = work / f'proc-{name}-macos'
+        run(DYN, 'build', work / f'proc-{name}', '--target', 'aarch64-macos', '--output', exe)
+        expect(name == 'env' or b'_fork\x00' in exe.read_bytes(), f'aarch64-macos {name}: no fork import')
+
 if failures:
     sys.exit(1)
 print('PASS mobile: Android executables and JNI libraries (x86_64 run here' +
       (', aarch64 under qemu-aarch64' if QEMU else '') + (', a real JVM' if JAVA and JAVAC else '') +
-      ', NativeActivity against libandroid stubs), iOS and simulator Mach-O load commands, structure only (no NDK, device or Apple SDK), #target(os)')
+      ', NativeActivity against libandroid stubs), iOS and simulator Mach-O load commands, structure only (no NDK, device or Apple SDK), #target(os), no processes on iOS')

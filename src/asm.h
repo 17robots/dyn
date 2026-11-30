@@ -89,7 +89,9 @@ typedef struct {
   uint8_t width;        /* bits of the Dyn value: 8, 16, 32 or 64 */
   int64_t value;        /* CONSTANT */
   bool assignable;      /* the operand is a place an output can go to */
+  uint8_t constant;     /* CONSTANT: how asm_parse's first tries may place it */
 } AsmHoleInfo;
+enum { ASM_CONSTANT_ANY, ASM_CONSTANT_EXACT /* a register of its width */, ASM_CONSTANT_IMMEDIATE };
 
 /* The facts #asm needs about a hole after matching. */
 typedef struct {
@@ -98,6 +100,7 @@ typedef struct {
   uint8_t width;        /* register width the instruction uses */
   int16_t fixed;        /* the register the instruction requires, -1 any */
   uint8_t cls;
+  uint32_t instruction; /* index in AsmBlock.instructions of the one it is in */
 } AsmHoleUse;
 
 typedef struct {
@@ -152,6 +155,13 @@ bool asm_parse(AsmArch arch, const char *const *lines, const size_t *lengths, si
    inside the block. Appends to out. */
 bool asm_encode(const AsmBlock *block, const AsmHoleValue *values, AsmOutput *out, char *error, size_t capacity);
 void asm_block_free(AsmBlock *block);
+/* Whether the value a place holds before the block is used, given the holes
+   (bit h for hole h) that name it: some path from the block's start reaches
+   a read of it, or the block's end when the block writes it, without
+   passing an instruction that writes it. An instruction reads its operands
+   before it writes them (`add {}, {}, {}` with x, x, y reads x), and a
+   write a branch can skip leaves the old value as the result. */
+bool asm_old_value_needed(const AsmBlock *block, uint32_t holes);
 void asm_output_free(AsmOutput *out);
 /* A register's name for the given width (x86: rax/eax/ax/al), or NULL. */
 const char *asm_register_name(AsmArch arch, int reg, unsigned width);

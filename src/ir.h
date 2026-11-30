@@ -1,5 +1,6 @@
 #ifndef DYN_IR_H
 #define DYN_IR_H
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include "dyn_ast.h"
@@ -106,8 +107,20 @@ typedef struct {
 /* DYN_SKIP=hoist,inline names optional optimization passes to leave out,
    to find the one behind a release build that differs from debug
    (tools/bisect-passes.py). */
+/* A debugging variable read once per process: the backend asks per pass and
+   per function, and getenv walks the whole environment every time. The
+   compiler sets only PATH, for programs it runs, never these. */
+static const char dyn_env_unread[1];
+static inline const char *dyn_env_once(_Atomic(const char *) *slot, const char *name) {
+  const char *value = atomic_load_explicit(slot, memory_order_acquire);
+  if (value != dyn_env_unread) return value;
+  value = getenv(name);
+  atomic_store_explicit(slot, value, memory_order_release);
+  return value;
+}
 static inline bool dyn_optimization_pass_on(const char *name) {
-  const char *skip = getenv("DYN_SKIP");
+  static _Atomic(const char *) env_slot = dyn_env_unread;
+  const char *skip = dyn_env_once(&env_slot, "DYN_SKIP");
   if (!skip || !*skip) return true;
   size_t n = strlen(name);
   for (const char *p = skip; *p;) {

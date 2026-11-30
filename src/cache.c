@@ -196,7 +196,7 @@ static uint64_t hash_runtime(uint64_t hash, const DynOptions *options,
   } else if (!strcmp(options->target, "aarch64-macos") || !strcmp(options->target, "aarch64-ios") ||
              !strcmp(options->target, "aarch64-ios-simulator")) {
     start = "dynrt_macos_start.o"; support = "dynrt_macos_support.o";
-  } else if (!strcmp(options->target, "x86_64-macos")) {
+  } else if (!strcmp(options->target, "x86_64-macos") || !strcmp(options->target, "x86_64-ios-simulator")) {
     start = "dynrt_macos_x64_start.o"; support = "dynrt_macos_x64_support.o";
   } else if (!strcmp(options->target, "aarch64-windows")) {
     start = "dynrt_windows_arm64_start.o"; support = "dynrt_windows_arm64_support.o";

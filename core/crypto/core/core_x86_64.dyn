@@ -1,4 +1,4 @@
-#target(arch: x86_64, abi: sysv)
+#target(arch: x86_64)
 
 // sum + a * b, modulo 2^128, with no branch and no secret address.
 // mul leaves the 128-bit product of rax and its operand in rdx:rax; add and

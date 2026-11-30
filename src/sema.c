@@ -106,6 +106,9 @@ static bool span_in_library(const DynSource *s, DynSpan span) {
 static void error_span(DynSpan span, const DynSource *s, unsigned *e,
                        const char *m) {
   ++*e;
+  /* A parallel worker's error only sends the function back to be checked
+     serially, which reports it; locating it here would scan the source. */
+  if (sema_work) return;
   if (sema_report.assert_failed) return;
   if (target_gap_reported(span, s)) return;
   if (sema_report.has_origin && span_in_library(s, span)) {
@@ -3061,6 +3064,7 @@ static unsigned asm_operand_width(Sema *sema, DynAstProgram *a, DynType t) {
 static bool asm_place(const DynAstProgram *a, DynExprId id) {
   const DynAstExpr *e = &a->expressions[id];
   return e->kind == DYN_EXPR_NAME || e->kind == DYN_EXPR_FIELD ||
+         (e->kind == DYN_EXPR_GLOBAL && e->integer < a->global_count && !a->globals[e->integer].is_const) ||
          (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_DEREF);
 }
 static DynType sema_check_asm(Sema *sema, DynAstProgram *a, DynExprId id, const DynSource *s, unsigned *errors) {

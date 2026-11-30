@@ -4,7 +4,7 @@ in release builds (SSA).
 
 The arguments go into the registers the parameters arrive in, the result
 comes from the ABI result register, and only the registers the block
-writes are clobbered. std/os/linux/sys's raw1..raw5 system call stubs
+writes are clobbered. std/os/linux/sys's raw0..raw5 system call stubs
 expand to their moves and the `syscall`, `svc` or `ecall`; a stub that
 reads the stack (raw6's seventh argument, `third_on_stack` here) stays a
 call.
@@ -14,7 +14,7 @@ Checked:
   write rcx, rdx and r8-r11 matches the tree emitter (DYN_NO_SSA=1) and a
   debug build; main calls neither `mix`, `raw0` nor `raw3` and runs
   `syscall` itself; `third_on_stack` is still called;
-- aarch64 and riscv64 under qemu-user, when installed: raw3 expands
+- aarch64 and riscv64 under qemu-user, when installed: raw0 and raw3 expand
   (`svc` / `ecall` in main) and the program still writes and exits right."""
 import os
 from pathlib import Path
@@ -152,7 +152,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-asm-call-inline-') as temporary:
         if disassembler:
             body = main_body(subprocess.run([disassembler, '-d', str(output)], capture_output=True, text=True, check=True).stdout)
             assert re.search(r'\b' + instruction + r'\b', body), body
-            assert 'raw3' not in body, body
+            assert 'raw3' not in body and 'raw0' not in body, body
         if shutil.which(emulator):
             run = subprocess.run([emulator, str(output)], capture_output=True, text=True, timeout=60)
             assert run.stdout == 'hi\n' and run.returncode in (0, 1), (target, run.returncode, run.stdout, run.stderr)

@@ -1,0 +1,32 @@
+use "heap/io"
+
+fn show(x: f64) u64 {
+  if x != x { return 0xFFFFFFFFFF }
+  return #bitcast(u64, x)
+}
+
+fn main() {
+  values: [26]u64 = [0x0000000000000000, 0x8000000000000000, 0x3fe0000000000000, 0xbfe0000000000000, 0x3ff8000000000000,
+    0xbff8000000000000, 0x4004000000000000, 0xc004000000000000, 0x3fdfffffffffffff, 0xbfdfffffffffffff,
+    0x4330000000000000, 0xc330000000000000, 0x432fffffffffffff, 0xc32fffffffffffff, 0x4320000000000001, 0x7fefffffffffffff,
+    0x7ff0000000000000, 0xfff0000000000000, 0x7ff8000000000000, 0x0000000000000001, 0x8000000000000001,
+    0x3ff0000000000001, 0x400921fb54442d18, 0xc00921fb54442d18, 0x43e0000000000000, 0xc3e0000000000001]
+  for bits in values {
+    x := #bitcast(f64, bits)
+    io.println("{} {} {} {} {}", bits, show(#floor(x)), show(#ceil(x)), show(#trunc(x)), show(#round(x)))
+  }
+  hash: u64 = 0
+  seed: u64 = 12345
+  for i in 0..400000 {
+    seed = #wrapping(seed * 6364136223846793005 + 1442695040888963407)
+    // Mostly moderate exponents, where rounding does something.
+    bits := seed
+    if (i & 1) == 0 { bits = (seed & 0x800fffffffffffff) | ((0x3f0 + (seed >> 52) % 0x50) << 52) }
+    x := #bitcast(f64, bits)
+    hash = #wrapping(hash * 31 + show(#floor(x)) + show(#ceil(x)) * 3 + show(#trunc(x)) * 5 + show(#round(x)) * 7)
+    y := #bitcast(f32, #cast(u32, seed >> 32))
+    if (i & 1) == 0 { y = #cast(f32, x) }
+    hash = #wrapping(hash * 31 + show(#cast(f64, #floor(y))) + show(#cast(f64, #ceil(y))) * 3 + show(#cast(f64, #trunc(y))) * 5 + show(#cast(f64, #round(y))) * 7)
+  }
+  io.println("{}", hash)
+}

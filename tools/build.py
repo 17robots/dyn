@@ -108,7 +108,8 @@ BARE_HOOKS = [f'dynrt_{base}_hooks{suffix}.o' for base in ('aarch64_none', 'risc
 BARE_HOOKS += ['dynrt_x86_64_none_hooks.o', 'dynrt_x86_64_none_hooks_release.o']
 NATIVE_STARTUPS += BARE_HOOKS
 # The UEFI start runtime: x86_64-none with an EFI image and runtime "dyn".
-NATIVE_STARTUPS += ['dynrt_x86_64_uefi_start.o', 'dynrt_x86_64_uefi_release.o']
+NATIVE_STARTUPS += ['dynrt_x86_64_uefi_start.o', 'dynrt_x86_64_uefi_release.o',
+                    'dynrt_aarch64_uefi_start.o', 'dynrt_aarch64_uefi_release.o']
 for name in NATIVE_STARTUPS:
     add(name, [COMPILER/'tools/native-runtime.py', *sorted(COMPILER.glob('runtime/*.S'))],
         [sys.executable, COMPILER/'tools/native-runtime.py', '--output', BUILD/name])
@@ -129,6 +130,13 @@ for name, target in NATIVE_SUPPORT.items():
     add(name, [COMPILER/'tools/build-native-support.py', *sorted(COMPILER.glob('runtime/support/*.dyn')), compiler],
         [sys.executable, COMPILER/'tools/build-native-support.py', '--compiler', compiler,
          '--target', target, '--output', BUILD/name], needs=['dyn-release'])
+# The UEFI start runtime's firmware calls, linked only into EFI images on it.
+UEFI_SUPPORT = {'dynrt_x86_64_uefi_support.o': 'x86_64-none', 'dynrt_aarch64_uefi_support.o': 'aarch64-none'}
+for name, target in UEFI_SUPPORT.items():
+    compiler = BUILD/('dyn-release.exe' if sys.platform == 'win32' else 'dyn-release')
+    add(name, [COMPILER/'tools/build-native-support.py', *sorted(COMPILER.glob('runtime/uefi/*.dyn')), compiler],
+        [sys.executable, COMPILER/'tools/build-native-support.py', '--compiler', compiler, '--source',
+         COMPILER/'runtime/uefi', '--target', target, '--output', BUILD/name], needs=['dyn-release'])
 
 add('dyn-sanitize', [*sources, *headers, *native_sources, *native_inputs],
     [*cc, *cppflags, *cflags, '-O1', '-fno-omit-frame-pointer', '-fsanitize=address,undefined', f'-I{COMPILER}/src', *sources, *native_sources, '-pthread', '-o', f'{BUILD}/dyn-sanitize'])
@@ -216,8 +224,8 @@ ALL += ['dynrt_riscv32_none_soft_start.o', 'dynrt_riscv32_none_soft_release.o', 
 ALL += ['dynrt_thumbv7em_none_soft_start.o', 'dynrt_thumbv7em_none_soft_release.o', 'dynrt_thumbv7em_none_soft_support.o']
 ALL += ['dynrt_riscv64_none_sbi_start.o', 'dynrt_riscv64_none_sbi_release.o', *BARE_HOOKS, 'dynrt_x86_64_none_support.o',
         'dynrt_x86_64_uefi_start.o', 'dynrt_x86_64_uefi_release.o',
-        'dynrt_aarch64_none_start.o', 'dynrt_aarch64_none_release.o', 'dynrt_aarch64_none_support.o']
-HOST = ['dyn-release', *WASM_RUNTIME, *NATIVE_STARTUPS, *NATIVE_SUPPORT]
+        'dynrt_aarch64_uefi_start.o', 'dynrt_aarch64_uefi_release.o', *UEFI_SUPPORT, 'dynrt_aarch64_none_start.o', 'dynrt_aarch64_none_release.o', 'dynrt_aarch64_none_support.o']
+HOST = ['dyn-release', *WASM_RUNTIME, *NATIVE_STARTUPS, *NATIVE_SUPPORT, *UEFI_SUPPORT]
 if sys.platform == 'win32':
     for name, (inputs, command) in artifacts.items():
         if name.startswith('dyn') and not name.endswith('.o'):

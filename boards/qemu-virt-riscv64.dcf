@@ -1,11 +1,11 @@
 // QEMU virt, RV64GC, machine mode, one hart, the default 128 MiB of RAM:
 //   qemu-system-riscv64 -machine virt -bios none -nographic -kernel app.elf
 // This is what --target riscv64-none uses when no --board is given.
-target = "riscv64-none"
-privilege = "machine"
+target = riscv64-none
+privilege = machine
 memory = [
-  { name = "ram", origin = 0x80000000, length = 0x8000000 }
+  { name = ram, origin = 0x80000000, length = 0x8000000 }
 ]
-image { region = "ram" }
-stack { region = "ram", size = 0x100000 }
-heap { region = "ram" }
+image { region = ram }
+stack { region = ram, size = 0x100000 }
+heap { region = ram }

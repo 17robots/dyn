@@ -1060,7 +1060,7 @@ static int execute_command(DynOptions *options, const char *compiler) {
     return 2;
   }
   if (!context.target) {
-    fprintf(stderr, "error: target '%s' is not implemented; supported targets: " "x86_64-linux, aarch64-linux, riscv64-linux, aarch64-none, riscv64-none, riscv32-none, riscv32-none-soft, thumbv7em-none, thumbv7em-none-soft, thumbv7em-none-nucleo-h753zi, aarch64-android, x86_64-android, aarch64-ios, aarch64-ios-simulator, x86_64-macos, aarch64-macos, x86_64-windows, aarch64-windows, wasm32-browser, wasm32-wasi\n", options->target);
+    fprintf(stderr, "error: target '%s' is not implemented; supported targets: " "x86_64-linux, aarch64-linux, riscv64-linux, aarch64-none, riscv64-none, riscv32-none, riscv32-none-soft, thumbv7em-none, thumbv7em-none-soft, thumbv7em-none-nucleo-h753zi, aarch64-android, x86_64-android, aarch64-ios, aarch64-ios-simulator, x86_64-ios-simulator, x86_64-macos, aarch64-macos, x86_64-windows, aarch64-windows, wasm32-browser, wasm32-wasi\n", options->target);
     return 2;
   }
   if (!options->emit_ir && !strcmp(context.target->kernel, "none") && (run || (options->shared && !options->no_link))) {
