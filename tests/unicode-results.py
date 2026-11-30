@@ -142,7 +142,7 @@ fn sticky(input: []const u8, off: usize, start: usize) {
  for repeat in 0..3 {
   r := next_grapheme(&g)
   require(r.failure.kind != Kind.Ok && r.value.len == 0 && r.failure.kind == Kind.InvalidInput && r.offset == off, "sticky error diagnostics")
-  require(g.offset == start && g.failed && g.error_offset == off, "sticky iterator state")
+  require(g.offset == start && g.failed && parse.offset(g.failure) == off, "sticky iterator state")
  }
 }
 fn main() {

@@ -11,7 +11,7 @@ pub struct Field { number: u32, wire: Wire, value: u64, bytes: []const u8 }
 // again.
 // start is where the last value next returned begins. ended turns true when
 // next returns no value, at the end of the input or after a failure.
-pub struct Reader { source: []const u8, offset: usize, failed: bool, error: parse.ParseErr, groups: [64]u32, depth: usize, start: usize, ended: bool }
+pub struct Reader { source: []const u8, offset: usize, failed: bool, failure: parse.ParseErr, groups: [64]u32, depth: usize, start: usize, ended: bool }
 pub fn reader(source: []const u8) Reader {
   return Reader{ source: source }
 }
@@ -23,14 +23,14 @@ fn ended(state: *Reader, offset: usize) Field {
 // Ends the reader for good and returns its failure, err.
 fn failed(state: *Reader, err: parse.ParseErr) parse.ParseErr {
   state.failed = true
-  state.error = err
+  state.failure = err
   _ = ended(state, parse.offset(err))
   return err
 }
 // The next field. Malformed input fails with Invalid at its offset, groups
 // nested past 64 levels with TooLarge.
 pub fn next(state: *Reader) Field!parse.ParseErr {
-  if state.failed { fail failed(state, state.error) }
+  if state.failed { fail failed(state, state.failure) }
   if state.offset == state.source.len {
     if state.depth != 0 { fail failed(state, .Invalid(state.offset)) }
     return ended(state, state.offset)

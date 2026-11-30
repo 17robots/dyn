@@ -356,7 +356,7 @@ needs an operating system.
 ## core/crypto/der
 
 - `struct Element { tag: u8, content: []const u8, encoded: []const u8, constructed: bool }`
-- `struct Cursor { source: []const u8, offset: usize, failed: bool, too_large: bool, error_offset: usize, start: usize, ended: bool }`: After a failure the cursor stays failed: next fails the same way again.
+- `struct Cursor { source: []const u8, offset: usize, failed: bool, failure: parse.ParseErr, start: usize, ended: bool }`: After a failure the cursor stays failed: next fails the same way again.
 - `fn cursor(source: []const u8) Cursor`
 - `fn next(state: *Cursor) Element!parse.ParseErr`: Malformed input fails with Invalid, a length past usize with TooLarge, both at the offending byte.
 - `fn enter(element: Element) Cursor`
@@ -1302,7 +1302,7 @@ needs an operating system.
 - `enum Kind { Unsigned, Negative, Bytes, Text, Array, Map, Tag, Bool, Null, Undefined, Simple, Float, End }`: RFC 8949: https://www.rfc-editor.org/rfc/rfc8949.html Borrowed preorder tokens, with End only for indefinite containers/strings.
 - `struct Token { kind: Kind, value: u64, bytes: []const u8, real: f64, boolean: bool, indefinite: bool }`
 - `struct Frame { kind: Kind, remaining: u64, indefinite: bool, odd: bool }`
-- `struct Reader { source: []const u8, offset: usize, frames: [64]Frame, depth: usize, failed: bool, error: parse.ParseErr, start: usize, ended: bool }`: After a failure the reader stays failed, with the failure in error: next fails the same way again.
+- `struct Reader { source: []const u8, offset: usize, frames: [64]Frame, depth: usize, failed: bool, failure: parse.ParseErr, start: usize, ended: bool }`: After a failure the reader stays failed, with the failure in error: next fails the same way again.
 - `fn reader(source: []const u8) Reader`
 - `fn next(state: *Reader) Token!parse.ParseErr`: The next token.
 - `fn encoded_len(tokens: []const Token) usize!parse.ParseErr`: The encoded size of tokens, after checking their structure.
@@ -1339,7 +1339,7 @@ needs an operating system.
 
 - `enum Kind { Section, Pair }`: Allocation-free INI scanner.
 - `struct Entry { section: []const u8, key: []const u8, value: []const u8, kind: Kind, line: usize }`
-- `struct Scanner { source: []const u8, offset: usize, line: usize, section: []const u8, failed: bool, error_offset: usize, error_line: usize, ended: bool }`: line counts the lines read so far, so a zero Scanner{ source: text } is ready to use.
+- `struct Scanner { source: []const u8, offset: usize, line: usize, section: []const u8, failed: bool, failure: parse.ParseErr, ended: bool }`: line counts the lines read so far, so a zero Scanner{ source: text } is ready to use.
 - `fn scanner(source: []const u8) Scanner`
 - `fn next(state: *Scanner) Entry!parse.ParseErr`
 - `fn find(source: []const u8, section: []const u8, key: []const u8) []const u8!io.IoErr`: The value of key in section, borrowing source.
@@ -1421,7 +1421,7 @@ needs an operating system.
 
 - `enum Kind { Nil, Bool, Unsigned, Signed, Float, Text, Bytes, Array, Map, Extension }`: MessagePack specification: https://github.com/msgpack/msgpack/blob/master/spec.md Flattened preorder tokens.
 - `struct Token { kind: Kind, value: u64, integer: i64, real: f64, boolean: bool, bytes: []const u8, extension: i8 }`
-- `struct Reader { source: []const u8, offset: usize, remaining: [64]u64, depth: usize, failed: bool, error: parse.ParseErr, start: usize, ended: bool }`: After a failure the reader stays failed, with the failure in error: next fails the same way again.
+- `struct Reader { source: []const u8, offset: usize, remaining: [64]u64, depth: usize, failed: bool, failure: parse.ParseErr, start: usize, ended: bool }`: After a failure the reader stays failed, with the failure in error: next fails the same way again.
 - `fn reader(source: []const u8) Reader`
 - `fn next(state: *Reader) Token!parse.ParseErr`: The next token.
 - `fn encoded_len(tokens: []const Token) usize!parse.ParseErr`: The encoded size of tokens, which must be a complete preorder sequence.
@@ -1432,7 +1432,7 @@ needs an operating system.
 
 - `enum Wire { Varint, Fixed64, Bytes, StartGroup, EndGroup, Fixed32 }`
 - `struct Field { number: u32, wire: Wire, value: u64, bytes: []const u8 }`
-- `struct Reader { source: []const u8, offset: usize, failed: bool, error: parse.ParseErr, groups: [64]u32, depth: usize, start: usize, ended: bool }`: Input and field bytes are borrowed.
+- `struct Reader { source: []const u8, offset: usize, failed: bool, failure: parse.ParseErr, groups: [64]u32, depth: usize, start: usize, ended: bool }`: Input and field bytes are borrowed.
 - `fn reader(source: []const u8) Reader`
 - `fn next(state: *Reader) Field!parse.ParseErr`: The next field.
 - `fn zigzag(value: i64) u64`
@@ -1947,7 +1947,7 @@ needs an operating system.
 
 ## heap/unicode
 
-- `struct Graphemes { source: []const u8, offset: usize, failed: bool, error_offset: usize, ended: bool }`: source and returned values borrow caller storage;
+- `struct Graphemes { source: []const u8, offset: usize, failed: bool, failure: parse.ParseErr, ended: bool }`: source and returned values borrow caller storage;
 - `fn graphemes(source: []const u8) Graphemes`
 - `fn next_grapheme(state: *Graphemes) []const u8!parse.ParseErr`: Extended grapheme clusters, UAX #29 Unicode 17 default rules.
 - `struct LineBreak { offset: usize, mandatory: bool }`
@@ -2108,7 +2108,7 @@ needs an operating system.
 - `const HasMoveCookies: bool = true`
 - `const HasDirectoryFlag: bool = true`
 - `const FixedWatchCapacity: usize = 0`: Zero means no fixed userspace slot limit;
-- `struct Watcher { descriptor: isize, active: bool, storage: []u8, used: usize, offset: usize, rescan_required: bool, failed: bool, error: io.IoErr, ended: bool }`: Zero is a closed watcher: active is false.
+- `struct Watcher { descriptor: isize, active: bool, storage: []u8, used: usize, offset: usize, rescan_required: bool, failed: bool, failure: io.IoErr, ended: bool }`: Zero is a closed watcher: active is false.
 - `fn open(storage: []u8) Watcher!io.IoErr`: Watches are non-recursive.
 - `fn add(state: *Watcher, path: []const u8, mask: u32) i32!io.IoErr`: Watches path;
 - `fn remove(state: *Watcher, watch: i32) !io.IoErr`
@@ -2119,7 +2119,7 @@ needs an operating system.
 - `const HasCloseWrite: bool = false`
 - `const HasMoveCookies: bool = false`
 - `const FixedWatchCapacity: usize = 16`
-- `struct Watcher { state: *State, storage: []u8, arena: *mem.Arena, rescan_required: bool, failed: bool, error: io.IoErr, ended: bool }`: Owns one bounded allocation: at most 16 streams and 63 queued names (1023 bytes).
+- `struct Watcher { state: *State, storage: []u8, arena: *mem.Arena, rescan_required: bool, failed: bool, failure: io.IoErr, ended: bool }`: Owns one bounded allocation: at most 16 streams and 63 queued names (1023 bytes).
 - `fn add(watcher: *Watcher, path: []const u8, mask: u32) i32!io.IoErr`: Watches path;
 - `fn remove(watcher: *Watcher, id: i32) !io.IoErr`
 - `fn close(watcher: *Watcher)`
@@ -2140,7 +2140,7 @@ needs an operating system.
 - `struct Event { watch: i32, mask: u32, cookie: u32, name: []const u8, rescan: bool }`: One change.
 - `const SupportedEvents: u32 = 966`
 - `const HasDirectoryFlag: bool = false`
-- `struct Watcher { native: *Native, owner: *mem.Arena, storage: []u8, rescan_required: bool, failed: bool, error: io.IoErr, ended: bool }`: Noncopyable owner.
+- `struct Watcher { native: *Native, owner: *mem.Arena, storage: []u8, rescan_required: bool, failed: bool, failure: io.IoErr, ended: bool }`: Noncopyable owner.
 
 ## std/net
 

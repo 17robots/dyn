@@ -257,7 +257,7 @@ fn recorded_errors() {
       keys += 1
     }
   }
-  if keys != 1 || !ini_failed || scan.error_line != 2 {
+  if keys != 1 || !ini_failed || scan.line != 2 {
     #panic("INI stops at the first error")
   }
   fields := csv.scanner("a,b\"c,d")

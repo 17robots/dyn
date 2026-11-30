@@ -18,7 +18,7 @@ struct Native { slots: [16]Slot, next_id: i32, cursor: usize }
 // close-write, directory flags, or deletion/movement of the watched directory.
 // ended is set by a next call that returns no event: none is pending now,
 // and a later call may return one.
-pub struct Watcher { native: *Native, owner: *mem.Arena, storage: []u8, rescan_required: bool, failed: bool, error: io.IoErr, ended: bool }
+pub struct Watcher { native: *Native, owner: *mem.Arena, storage: []u8, rescan_required: bool, failed: bool, failure: io.IoErr, ended: bool }
 extern fn native_open "dyn_watch_open"(name: *const u16, access: u32, share: u32, security: rawptr, creation: u32, flags: u32, template: rawptr) rawptr
 extern fn create_event "dyn_watch_create_event"(security: rawptr, manual: i32, initial: i32, name: rawptr) rawptr
 extern fn reset_event "dyn_watch_reset_event"(event: rawptr) i32
@@ -148,9 +148,9 @@ fn rescan(state: *Watcher, id: i32) Event {
 // Empty and rescan events remain protocol states.
 fn next_failed(state: *Watcher, code: isize) Event!io.IoErr {
   state.failed = true
-  state.error = io.windows_err(code)
+  state.failure = io.windows_err(code)
   state.ended = true
-  fail state.error
+  fail state.failure
 }
 fn idle(state: *Watcher) Event {
   state.ended = true
@@ -160,14 +160,14 @@ pub fn next(state: *Watcher) Event!io.IoErr {
   state.ended = false
   if state.failed {
     state.ended = true
-    fail state.error
+    fail state.failure
   }
   if state.native == nil {
     // The watcher is closed.
     state.failed = true
-    state.error = io.IoErr.InvalidInput
+    state.failure = io.IoErr.InvalidInput
     state.ended = true
-    fail state.error
+    fail state.failure
   }
   for checked in 0..16 {
     index := state.native.cursor

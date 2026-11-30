@@ -512,6 +512,14 @@ each source directory.
   tell a millisecond count from a nanosecond one: review each call. The
   evented `Config.*_milliseconds` fields and `time.monotonic_milliseconds`
   stay for now.
+- (breaking) A sticky failure is always `failed: bool` plus `failure: E`.
+  The `error` field of `cbor.Reader`, `msgpack.Reader`, `protobuf.Reader` and
+  `watch.Watcher` is `failure` (`dyn fix`). `ini.Scanner`, `der.Cursor` and
+  `unicode.Graphemes` keep their failure as `failure: parse.ParseErr`, whose
+  payload holds the offset: `error_offset`, `error_line` and `too_large` are
+  removed. After an INI failure `scanner.line` is the malformed line
+  (`dyn fix` writes `error_line` as `line`); read the offset with
+  `parse.offset(state.failure)`.
 - (breaking) Status enums no longer carry failures. `http.frame_request`,
   `frame_request_decoding` and `frame_request_head` return
   `FrameResult!parse.ParseErr`: `FrameStatus` is `{Incomplete, Ready}`, a

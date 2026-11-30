@@ -17,7 +17,7 @@ pub const FixedWatchCapacity: usize = 0
 // stable owner and close it before its storage is released or reused.
 // ended is set by a next call that returns no event: none is pending now,
 // and a later call may return one.
-pub struct Watcher { descriptor: isize, active: bool, storage: []u8, used: usize, offset: usize, rescan_required: bool, failed: bool, error: io.IoErr, ended: bool }
+pub struct Watcher { descriptor: isize, active: bool, storage: []u8, used: usize, offset: usize, rescan_required: bool, failed: bool, failure: io.IoErr, ended: bool }
 
 // Watches are non-recursive. Register each directory explicitly. Names borrow
 // storage until next refill. An overflow invalidates all cached workspace state.
@@ -57,7 +57,7 @@ fn load(bytes: []const u8, at: usize) u32 {
 // Empty and rescan events remain protocol states.
 fn next_failed(state: *Watcher, error: io.IoErr) Event!io.IoErr {
   state.failed = true
-  state.error = error
+  state.failure = error
   state.ended = true
   fail error
 }
@@ -69,7 +69,7 @@ pub fn next(state: *Watcher) Event!io.IoErr {
   state.ended = false
   if state.failed {
     state.ended = true
-    fail state.error
+    fail state.failure
   }
   if state.used > state.storage.len || state.offset > state.used { return try next_failed(state, io.linux_err(-74)) }
   if state.offset == state.used {

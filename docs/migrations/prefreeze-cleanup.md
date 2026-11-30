@@ -166,3 +166,8 @@ person.
   `.Incomplete` stay. A custom evented `Transport` returns
   `TransportIo!io.IoErr` and fails instead of returning `.Failed`; the same
   for `Quic.read`/`write` and `QuicIo` (by hand).
+- Sticky failures: `reader.error` → `reader.failure` for cbor, msgpack,
+  protobuf and `watch.Watcher`, and `scanner.error_line` → `scanner.line`
+  for INI (`dyn fix`). `state.error_offset` → `parse.offset(state.failure)`,
+  and `state.too_large` → `case state.failure { .TooLarge(_) => ... }`
+  (by hand).

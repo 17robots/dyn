@@ -148,13 +148,13 @@ fn main() {
   for i in 0..deep_cbor.len { deep_cbor[i] = 0x82 }
   cbor_reader := cbor.reader(deep_cbor[..])
   for !cbor_reader.ended { _ = cbor.next(&cbor_reader) catch cbor.Token{} }
-  expect(cbor_reader.failed && too_large(cbor_reader.error) == 64 && too_large(cbor_failure(&cbor_reader)) == 64, "cbor reader error")
+  expect(cbor_reader.failed && too_large(cbor_reader.failure) == 64 && too_large(cbor_failure(&cbor_reader)) == 64, "cbor reader error")
   pack_reader := msgpack.reader("\\xc1")
   _ = msgpack.next(&pack_reader) catch msgpack.Token{}
-  expect(pack_reader.failed && invalid(pack_reader.error) == 0, "msgpack reader error")
+  expect(pack_reader.failed && invalid(pack_reader.failure) == 0, "msgpack reader error")
   wire_reader := protobuf.reader("\\x08")
   _ = protobuf.next(&wire_reader) catch protobuf.Field{}
-  expect(wire_reader.failed && invalid(wire_reader.error) == 1, "protobuf reader error")
+  expect(wire_reader.failed && invalid(wire_reader.failure) == 1, "protobuf reader error")
   expect(utf8.valid_prefix("abc\\xc3\\xa9d") == 6 && utf8.valid_prefix("ab\\xffc") == 2 && utf8.valid_prefix("x\\xe2\\x82") == 1, "valid_prefix")
   expect(utf8.boundary("a\\xc3\\xa9", 1) && !utf8.boundary("a\\xc3\\xa9", 2) && utf8.boundary("a\\xc3\\xa9", 3) && !utf8.boundary("a", 2), "boundary")
   numbers: [6]u32 = [1, 2, 3, 4, 5, 6]

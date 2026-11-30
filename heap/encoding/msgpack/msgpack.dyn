@@ -12,7 +12,7 @@ pub struct Token { kind: Kind, value: u64, integer: i64, real: f64, boolean: boo
 // fails the same way again.
 // start is where the last value next returned begins. ended turns true when
 // next returns no value, at the end of the input or after a failure.
-pub struct Reader { source: []const u8, offset: usize, remaining: [64]u64, depth: usize, failed: bool, error: parse.ParseErr, start: usize, ended: bool }
+pub struct Reader { source: []const u8, offset: usize, remaining: [64]u64, depth: usize, failed: bool, failure: parse.ParseErr, start: usize, ended: bool }
 pub fn reader(source: []const u8) Reader {
   return Reader{ source: source }
 }
@@ -24,7 +24,7 @@ fn ended(state: *Reader, offset: usize) Token {
 // Ends the reader for good and returns its failure, err.
 fn failed(state: *Reader, err: parse.ParseErr) parse.ParseErr {
   state.failed = true
-  state.error = err
+  state.failure = err
   _ = ended(state, parse.offset(err))
   return err
 }
@@ -65,7 +65,7 @@ fn complete(state: *Reader) bool {
 // The next token. Malformed input fails with Invalid at its offset, nesting
 // past 64 levels or a count past the platform's with TooLarge.
 pub fn next(state: *Reader) Token!parse.ParseErr {
-  if state.failed { fail failed(state, state.error) }
+  if state.failed { fail failed(state, state.failure) }
   start := state.offset
   if start == state.source.len {
     if !complete(state) { fail failed(state, .Invalid(start)) }
