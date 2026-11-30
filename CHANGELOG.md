@@ -12,16 +12,31 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
-## Unreleased
+## 0.1.0-preview.51
 
 One breaking release: the bare-metal and OS-development work, then the
 pre-freeze cleanup. [docs/migrations/prefreeze-cleanup.md](docs/migrations/prefreeze-cleanup.md)
 covers both: run `dyn fix` on each source directory, once per target and
-until it applies 0 fixes. `#syscall` sites, `std/sync` atomic operations
-(which now name an ordering) and `mem.clear` are migrated by hand.
+until it applies 0 fixes. `#syscall` sites are migrated by hand; `dyn fix`
+rewrites `std/sync` atomic operations to `core/sync/atomic` with
+`atomic.SeqCst` (what they did) and `mem.clear(p)` to `#init(p)`.
 
 ### Bare metal and OS development
 
+- Docs: the Dyn Book, `docs/book`: thirteen chapters built on the examples,
+  a web service on the route table and a kernel from
+  `projects/kernel-eval-v4`, written in the page format of `examples/08-site`
+  (which now has fenced code blocks) and built by it
+  (`python3 docs/book/build.py`). `tests/book.py` builds every sample in
+  debug and release, bare-metal ones for their target or board. A GitHub
+  Pages workflow, `docs/book/pages.yml`, is kept out of `.github/workflows`
+  until Pages is turned on.
+- Fix: release builds could keep a value in a register an `#asm` block
+  writes. The SSA backend picks an operand's register a second time just
+  before allocation (preferring the one a parameter arrives in), but the
+  allocator still used the first choice's clobbers, so on x86_64 a SeqCst
+  `atomic.store_u64` (an `xchg`) after a `sys.syscall6` overwrote the
+  syscall's result in `rsi`. `tests/asm-assigned-clobbers.py` checks it.
 - Fix: on the Thumb targets the stack check at a function's entry added a
   frame size too large for one immediate through `r10`, before the
   prologue saved it, so a C caller that kept a value in `r10` (which the
@@ -197,8 +212,8 @@ until it applies 0 fixes. `#syscall` sites, `std/sync` atomic operations
   It works on every target, bare metal and wasm included. `std/sync`'s
   atomics are gone: `sync.load_u32(&cell)` becomes
   `atomic.load_u32(&cell, atomic.SeqCst)` (SeqCst is what they
-  did), and the compiler says so; `dyn fix` rewrites the types and
-  constructors. Each operation is `#asm` in the module's file for each
+  did), and the compiler says so; `dyn fix` rewrites the types,
+  constructors and operations, adding `use "core/sync/atomic"`. Each operation is `#asm` in the module's file for each
   architecture: x86_64 `mov`/`xchg`/`lock xadd`/`lock cmpxchg`, AArch64
   `ldar`/`stlr` and `ldxr`/`stxr` loops, RISC-V `amo*`, `lr`/`sc` and
   fences, Thumb `ldrex`/`strex` with `dmb`. A `case` on the ordering folds
@@ -385,8 +400,8 @@ language and std freeze with one spelling for each thing.
   destination is shorter than the source instead of copying a prefix (copy a
   prefix with `slice.copy(destination, source[..n])`). `mem.copy`,
   `mem.move` and `mem.swap` moved to `core/slice` with the same arguments, and
-  `dyn fix` rewrites them; `mem.clear` is removed (use `#init(pointer)`, or
-  `slice.zero(items)`). `core/slice`'s parameters are named `destination` and
+  `dyn fix` rewrites them; `mem.clear` is removed (use `#init(pointer)`, which
+  `dyn fix` writes, or `slice.zero(items)`). `core/slice`'s parameters are named `destination` and
   `source`.
 - (breaking) `core/math` has one spelling per float function: the generic
   `math.sin(x)` and the rest. The `f64` twins (`sqrt64`, `floor64`, …,

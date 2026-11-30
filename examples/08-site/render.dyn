@@ -2,7 +2,8 @@
 //
 // The page format is plain text: the first line is the title, a line that
 // starts with "# " is a heading, lines that start with "- " are a list, and
-// other lines are paragraphs separated by blank lines.
+// other lines are paragraphs separated by blank lines. A line that starts
+// with ``` opens a code block, kept exactly as written until the next ```.
 
 use "core/bytes"
 use "heap/html"
@@ -12,6 +13,7 @@ enum Block {
   Nothing,
   Paragraph,
   List,
+  Code,
 }
 
 // html.Writer escapes text and only takes markup marked as trusted, so text
@@ -27,6 +29,7 @@ fn close_block(w: *html.Writer, block: Block) {
     .Nothing => {}
     .Paragraph => { open_tag(w, "</p>\n") }
     .List => { open_tag(w, "</ul>\n") }
+    .Code => { open_tag(w, "</code></pre>\n") }
   }
 }
 
@@ -55,9 +58,24 @@ fn render_page(w: *html.Writer, text: []const u8) {
   open_tag(w, "<p><a href=\"index.html\">All pages</a></p>\n")
   block := Block.Nothing
   for {
-    line := bytes.trim(scanner.next_line(&scan))
+    raw := scanner.next_line(&scan)
     if scan.ended { break }
-    if line.len == 0 {
+    line := bytes.trim(raw)
+    if block == .Code {
+      // Inside a code block every line is text, indentation included.
+      if bytes.starts_with(line, "```") {
+        close_block(w, block)
+        block = .Nothing
+      } else {
+        html.text(w, raw)
+        open_tag(w, "\n")
+      }
+    } else if bytes.starts_with(line, "```") {
+      // What follows the fence on its line (```dyn) names the language.
+      close_block(w, block)
+      open_tag(w, "<pre><code>")
+      block = .Code
+    } else if line.len == 0 {
       close_block(w, block)
       block = .Nothing
     } else if bytes.starts_with(line, "# ") {

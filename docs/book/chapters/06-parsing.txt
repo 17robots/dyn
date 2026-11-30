@@ -1,0 +1,55 @@
+Chapter 06: Tagged enums and parsing
+
+Built on examples/05-calc, a calculator with variables.
+
+# The ideas
+- a tagged enum's variants each carry one value, such as Number(f64)
+- case binds the payload: .Number(n) => { ... }
+- a tree of expressions lives in an arena, linked by pointers
+- recursive descent: one function per level of precedence
+- a parser's failure names where it stopped
+
+```dyn
+use "heap/io"
+use "heap/mem"
+
+struct Pair {
+  left: *Expr,
+  right: *Expr,
+}
+
+enum Expr {
+  Number(i64),
+  Add(Pair),
+  Negate(*Expr),
+}
+
+fn number(arena: *mem.Arena, value: i64) *Expr {
+  e := mem.push<Expr>(arena)
+  e.* = .Number(value)
+  return e
+}
+
+fn eval(e: *const Expr) i64 {
+  case e.* {
+    .Number(value) => { return value }
+    .Add(pair) => { return eval(pair.left) + eval(pair.right) }
+    .Negate(inner) => { return -eval(inner) }
+  }
+}
+
+fn main() {
+  arena := mem.arena_alloc(4 * mem.KiB)
+  defer mem.arena_release(arena)
+  sum := mem.push<Expr>(arena)
+  sum.* = .Add(Pair{ left: number(arena, 40), right: number(arena, 2) })
+  io.println("40 + 2 = {}", eval(sum))
+}
+```
+
+# Read the code
+examples/05-calc splits the work in two: syntax.dyn turns text into tokens and tokens into an Expr tree, and eval.dyn walks the tree with the variables in a map.Map. A SyntaxErr carries the offset where parsing stopped, so the error points at the text.
+
+# Try it
+- Add the % operator at the same level as * and /.
+- Add a function call, such as max(a, b).

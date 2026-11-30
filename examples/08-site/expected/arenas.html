@@ -12,4 +12,9 @@ Freeing is just as cheap: move the offset back.</p>
 <li>one function call</li>
 </ul>
 <p>Pick the arena by how long the data lives, not by its type.</p>
+<h2>Giving it back</h2>
+<pre><code>mark := mem.arena_mark(scratch)
+defer mem.arena_rewind(scratch, mark)
+</code></pre>
+<p>Everything pushed after the mark goes when the function returns.</p>
 </body></html>

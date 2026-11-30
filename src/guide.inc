@@ -1459,7 +1459,7 @@ static const char *const guide_page_3[] = {
     "| Explicit enum values | Supported for enums without payloads |\n",
     "| `.Variant` where one enum type is expected | Supported |\n",
     "| `.{ ... }` without the struct type | Removed; write `Type{ ... }` |\n",
-    "| Several imports in one `use`, comma-separated | Supported, each alias before its path |\n",
+    "| Several imports in one `use`, comma-separated | Removed; one module per `use` (`dyn fix` splits them) |\n",
     "| Import alias after the path, `use \"std/fs\" fs` | Removed; write `use fs \"std/fs\"` |\n",
     "| `Variant: T` payloads, `Variant name =>` bindings | Removed; write `Variant(T)` and `Variant(name) =>` |\n",
     "| `$T`, `T: type`, `Box(T)` generics, `#instance` | Removed; write `<T>` |\n",

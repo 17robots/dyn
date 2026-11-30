@@ -1,0 +1,52 @@
+Chapter 02: Values, structs and loops
+
+Built on examples/01-life, Conway's Game of Life on a board whose edges wrap.
+
+# The ideas
+- const values built from literals take the type each use needs
+- a struct groups values; a fixed array is a value, so assigning one copies it
+- a declaration without a value starts at zero
+- for value, index in a collection; the index is a usize
+- a *T parameter lets a function change the caller's value; a T parameter gets a copy
+- #panic is for broken invariants, the bugs; it stops the program
+
+```dyn
+use "heap/io"
+
+const Size := 4
+
+struct Grid {
+  cells: [Size][Size]bool,
+}
+
+fn fill_diagonal(grid: *Grid) {
+  for i in 0..Size {
+    grid.cells[i][i] = true
+  }
+}
+
+fn count(grid: Grid) u32 {
+  total: u32 = 0
+  for row in grid.cells {
+    for alive in row {
+      if alive {
+        total += 1
+      }
+    }
+  }
+  return total
+}
+
+fn main() {
+  grid: Grid
+  fill_diagonal(&grid)
+  io.println("{} cells alive", count(grid))
+}
+```
+
+# Read the code
+examples/01-life/main.dyn computes each generation as a new Board value. Notice how neighbours adds the board size before subtracting one, so an index never goes below zero: a debug build stops on overflow.
+
+# Try it
+- Make the board 40 by 20 and start from a random pattern.
+- Count generations until the population stops changing.

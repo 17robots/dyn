@@ -1,0 +1,74 @@
+Chapter 12: An operating system kernel
+
+Built on projects/kernel-eval-v4, two small kernels made with nothing but Dyn: one for riscv64 under OpenSBI, one for x86_64 under Limine.
+
+# The ideas
+- a bare-metal target such as riscv64-none has no operating system; a board file (DCF) says where memory, the image and the stack are
+- #volatile_load and #volatile_store make exactly one device access that no optimization removes, merges or reorders
+- #asm runs instructions of the build target in place; each {} takes the next operand
+- export fn name "symbol" gives a Dyn function an exact linker symbol, for a trap vector, a boot loader or assembly
+- core/arch has the CPU's instructions as functions, core/embedded the devicetree, MMIO and page pools
+
+# Hello from machine mode
+The built-in board for riscv64-none is QEMU's virt machine in machine mode, with its UART at 0x10000000. This program writes to it directly:
+
+```dyn target=riscv64-none
+const Uart: usize = 0x10000000
+
+fn put(byte: u8) {
+  #volatile_store(u8, Uart, byte)
+}
+
+fn main() {
+  for byte in "hello from bare metal\n" {
+    put(byte)
+  }
+}
+```
+
+Build it with dyn build hello --target riscv64-none --output hello.elf and run it with qemu-system-riscv64 -machine virt -nographic -bios none -kernel hello.elf.
+
+# Traps, CSRs and assembly
+Under OpenSBI the kernel runs in supervisor mode (--board qemu-virt-riscv64-sbi). core/arch/riscv64's trap entry saves every register and calls the export fn named dyn_hook_trap. This kernel takes two breakpoints and steps over each:
+
+```dyn board=qemu-virt-riscv64-sbi
+use "heap/io"
+use arch "core/arch/riscv64"
+
+breakpoints: u64
+
+export fn trap "dyn_hook_trap"(frame: *arch.TrapFrame) {
+  if frame.cause != 3 {
+    #panic("unexpected trap")
+  }
+  breakpoints += 1
+  // A compressed ebreak is 2 bytes, a full one 4.
+  low := #volatile_load(u16, frame.epc)
+  if (low & 3) == 3 {
+    frame.epc += 4
+  } else {
+    frame.epc += 2
+  }
+}
+
+fn wait() {
+  #asm("wfi")
+}
+
+fn main() {
+  arch.write_stvec(arch.trap_entry())
+  arch.ebreak()
+  arch.ebreak()
+  io.println("{} breakpoints", breakpoints)
+  for {
+    wait()
+  }
+}
+```
+
+# Read the code
+kernel-eval-v4/riscv64 reads the RAM and the UART from the devicetree (core/embedded/fdt), runs Sv39 page tables, a timer, two harts and a user program built separately and embedded with .incbin through --link asm/user_blob.S. kernel-eval-v4/x86_64 boots from Limine with an export fn entry and its requests in .data. run-all.sh builds and boots both in debug and release.
+
+# Try it
+- Print the timer's tick count from the trap handler every second.
+- Read the UART's line status register before each write, as a real driver must.

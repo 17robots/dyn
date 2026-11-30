@@ -10,7 +10,6 @@ typedef struct RemovedApi {
 } RemovedApi;
 static const RemovedApi removed_apis[] = {
   /* The pre-freeze cleanup */
-  {"heap/mem", "clear", NULL, "use #init(pointer) for a fresh value, or slice.zero(items) to zero a slice"},
   /* PascalCase constants and one nil-stub vocabulary */
   {"core/math", "pi", "Pi", "constants are PascalCase: math.Pi"},
   {"core/math", "tau", "Tau", "constants are PascalCase: math.Tau"},
@@ -494,16 +493,6 @@ static const MovedApi moved_apis[] = {
   {"std/sync", "AtomicU64", "core/sync/atomic", "AtomicU64", true, NULL},
   {"std/sync", "atomic_u32", "core/sync/atomic", "atomic_u32", true, NULL},
   {"std/sync", "atomic_u64", "core/sync/atomic", "atomic_u64", true, NULL},
-  {"std/sync", "load_u32", "core/sync/atomic", "load_u32", false, "atomic.load_u32(cell, atomic.SeqCst): name the ordering (SeqCst is what std/sync did)"},
-  {"std/sync", "load_u64", "core/sync/atomic", "load_u64", false, "atomic.load_u64(cell, atomic.SeqCst): name the ordering (SeqCst is what std/sync did)"},
-  {"std/sync", "store_u32", "core/sync/atomic", "store_u32", false, "atomic.store_u32(cell, value, atomic.SeqCst): name the ordering (SeqCst is what std/sync did)"},
-  {"std/sync", "store_u64", "core/sync/atomic", "store_u64", false, "atomic.store_u64(cell, value, atomic.SeqCst): name the ordering (SeqCst is what std/sync did)"},
-  {"std/sync", "exchange_u32", "core/sync/atomic", "exchange_u32", false, "atomic.exchange_u32(cell, value, atomic.SeqCst): name the ordering (SeqCst is what std/sync did)"},
-  {"std/sync", "exchange_u64", "core/sync/atomic", "exchange_u64", false, "atomic.exchange_u64(cell, value, atomic.SeqCst): name the ordering (SeqCst is what std/sync did)"},
-  {"std/sync", "fetch_add_u32", "core/sync/atomic", "fetch_add_u32", false, "atomic.fetch_add_u32(cell, amount, atomic.SeqCst): name the ordering (SeqCst is what std/sync did)"},
-  {"std/sync", "fetch_add_u64", "core/sync/atomic", "fetch_add_u64", false, "atomic.fetch_add_u64(cell, amount, atomic.SeqCst): name the ordering (SeqCst is what std/sync did)"},
-  {"std/sync", "compare_exchange_u32", "core/sync/atomic", "compare_exchange_u32", false, "atomic.compare_exchange_u32(cell, expected, desired, atomic.SeqCst): name the ordering (SeqCst is what std/sync did)"},
-  {"std/sync", "compare_exchange_u64", "core/sync/atomic", "compare_exchange_u64", false, "atomic.compare_exchange_u64(cell, expected, desired, atomic.SeqCst): name the ordering (SeqCst is what std/sync did)"},
   {"std/testing", "Random", "core/rand", "State", false, "core/rand is a different generator: the values change"},
   {"std/testing", "random", "core/rand", "seeded", false, "rand.seeded(seed); the values differ from testing's"},
   {"std/testing", "random_next", "core/rand", "next_u64", false, "rand.next_u64(&state) on a rand.State"},
@@ -584,8 +573,8 @@ static const MovedApi moved_apis[] = {
    template. $1 to $9 are the call's arguments as written, $(1) the same in
    parentheses when it is an operation (for an operand of an operator in the
    template), $T the first type argument, $Q the module's name as the call
-   writes it, and $&1 an argument with a leading & dropped (for a field read
-   that replaces a pointer-taking call). `dyn fix` applies the rewrite when
+   writes it, $M to_module's name in the file, and $&1 an argument with a
+   leading & dropped (for a field read that replaces a pointer-taking call). `dyn fix` applies the rewrite when
    the call has exactly arguments arguments (and one type argument when the
    template names $T); otherwise check reports the hint alone. The member
    must no longer exist. The first row is a placeholder. */
@@ -593,23 +582,40 @@ typedef struct PatternApi {
   const char *module, *member;
   unsigned arguments;
   const char *pattern, *hint;
+  /* When set, $M in pattern is this module's name in the file (its alias,
+     or the basename), and the fix adds `use "to_module"` when the file does
+     not import it yet. */
+  const char *to_module;
 } PatternApi;
 static const PatternApi pattern_apis[] = {
-  {NULL, NULL, 0, NULL, NULL},
+  {NULL, NULL, 0, NULL, NULL, NULL},
   /* core/math: the builtins say it */
-  {"core/math", "wrapping_add", 2, "#wrapping($(1) + $(2))", "write #wrapping(a + b)"},
-  {"core/math", "wrapping_sub", 2, "#wrapping($(1) - $(2))", "write #wrapping(a - b)"},
-  {"core/math", "wrapping_mul", 2, "#wrapping($(1) * $(2))", "write #wrapping(a * b)"},
-  {"core/math", "max_value", 0, "#max($T)", "write #max(T)"},
-  {"core/math", "min_value", 0, "#min($T)", "write #min(T)"},
-  {"heap/encoding/mdesk", "empty", 0, "&$Q.Nil", "the stub is &mdesk.Nil"},
-  {"heap/bytes/builder", "from_buffer", 1, "$Q.Builder{ storage: $1 }", "start from builder.Builder{ storage: bytes }; builder.append(arena, &b, bytes) grows it"},
-  {"heap/container/map", "init_seeded", 3, "$Q.init_with($1, $2, $3, $Q.default_hash, $Q.default_equal)", "pass the seed to map.init_with(&m, arena, seed, map.default_hash, map.default_equal)"},
+  {"core/math", "wrapping_add", 2, "#wrapping($(1) + $(2))", "write #wrapping(a + b)", NULL},
+  {"core/math", "wrapping_sub", 2, "#wrapping($(1) - $(2))", "write #wrapping(a - b)", NULL},
+  {"core/math", "wrapping_mul", 2, "#wrapping($(1) * $(2))", "write #wrapping(a * b)", NULL},
+  {"core/math", "max_value", 0, "#max($T)", "write #max(T)", NULL},
+  {"core/math", "min_value", 0, "#min($T)", "write #min(T)", NULL},
+  {"heap/encoding/mdesk", "empty", 0, "&$Q.Nil", "the stub is &mdesk.Nil", NULL},
+  {"heap/bytes/builder", "from_buffer", 1, "$Q.Builder{ storage: $1 }", "start from builder.Builder{ storage: bytes }; builder.append(arena, &b, bytes) grows it", NULL},
+  {"heap/container/map", "init_seeded", 3, "$Q.init_with($1, $2, $3, $Q.default_hash, $Q.default_equal)", "pass the seed to map.init_with(&m, arena, seed, map.default_hash, map.default_equal)", NULL},
   /* core/parse: one failure model, T!ParseErr */
-  {"core/parse", "u64_decimal", 1, "$Q.value<u64>($1)", "use parse.value<u64>(text)"},
-  {"core/parse", "i64_decimal", 1, "$Q.value<i64>($1)", "use parse.value<i64>(text)"},
-  {"core/parse", "parse", 1, "($Q.value<$T>($1) catch 0)", "use parse.value<T>(text), which fails on bad text; catch 0 keeps the old zero"},
-  {"core/parse", "parse_base", 2, "($Q.value_base<$T>($1, $2) catch 0)", "use parse.value_base<T>(text, base), which fails on bad text"},
+  {"core/parse", "u64_decimal", 1, "$Q.value<u64>($1)", "use parse.value<u64>(text)", NULL},
+  {"core/parse", "i64_decimal", 1, "$Q.value<i64>($1)", "use parse.value<i64>(text)", NULL},
+  {"core/parse", "parse", 1, "($Q.value<$T>($1) catch 0)", "use parse.value<T>(text), which fails on bad text; catch 0 keeps the old zero", NULL},
+  {"core/parse", "parse_base", 2, "($Q.value_base<$T>($1, $2) catch 0)", "use parse.value_base<T>(text, base), which fails on bad text", NULL},
+  /* heap/mem: #init zeroes the value behind a pointer */
+  {"heap/mem", "clear", 1, "#init($1)", "write #init(pointer) for a fresh value, or slice.zero(items) to zero a slice", NULL},
+  /* std/sync atomics: core/sync/atomic, each operation naming an ordering (SeqCst is what std/sync did) */
+  {"std/sync", "load_u32", 1, "$M.load_u32($1, $M.SeqCst)", "moved to core/sync/atomic: write atomic.load_u32(cell, atomic.SeqCst), naming the ordering (SeqCst is what std/sync did)", "core/sync/atomic"},
+  {"std/sync", "store_u32", 2, "$M.store_u32($1, $2, $M.SeqCst)", "moved to core/sync/atomic: write atomic.store_u32(cell, value, atomic.SeqCst), naming the ordering (SeqCst is what std/sync did)", "core/sync/atomic"},
+  {"std/sync", "exchange_u32", 2, "$M.exchange_u32($1, $2, $M.SeqCst)", "moved to core/sync/atomic: write atomic.exchange_u32(cell, value, atomic.SeqCst), naming the ordering (SeqCst is what std/sync did)", "core/sync/atomic"},
+  {"std/sync", "fetch_add_u32", 2, "$M.fetch_add_u32($1, $2, $M.SeqCst)", "moved to core/sync/atomic: write atomic.fetch_add_u32(cell, amount, atomic.SeqCst), naming the ordering (SeqCst is what std/sync did)", "core/sync/atomic"},
+  {"std/sync", "compare_exchange_u32", 3, "$M.compare_exchange_u32($1, $2, $3, $M.SeqCst)", "moved to core/sync/atomic: write atomic.compare_exchange_u32(cell, expected, desired, atomic.SeqCst), naming the ordering (SeqCst is what std/sync did)", "core/sync/atomic"},
+  {"std/sync", "load_u64", 1, "$M.load_u64($1, $M.SeqCst)", "moved to core/sync/atomic: write atomic.load_u64(cell, atomic.SeqCst), naming the ordering (SeqCst is what std/sync did)", "core/sync/atomic"},
+  {"std/sync", "store_u64", 2, "$M.store_u64($1, $2, $M.SeqCst)", "moved to core/sync/atomic: write atomic.store_u64(cell, value, atomic.SeqCst), naming the ordering (SeqCst is what std/sync did)", "core/sync/atomic"},
+  {"std/sync", "exchange_u64", 2, "$M.exchange_u64($1, $2, $M.SeqCst)", "moved to core/sync/atomic: write atomic.exchange_u64(cell, value, atomic.SeqCst), naming the ordering (SeqCst is what std/sync did)", "core/sync/atomic"},
+  {"std/sync", "fetch_add_u64", 2, "$M.fetch_add_u64($1, $2, $M.SeqCst)", "moved to core/sync/atomic: write atomic.fetch_add_u64(cell, amount, atomic.SeqCst), naming the ordering (SeqCst is what std/sync did)", "core/sync/atomic"},
+  {"std/sync", "compare_exchange_u64", 3, "$M.compare_exchange_u64($1, $2, $3, $M.SeqCst)", "moved to core/sync/atomic: write atomic.compare_exchange_u64(cell, expected, desired, atomic.SeqCst), naming the ordering (SeqCst is what std/sync did)", "core/sync/atomic"},
 };
 
 /* Names other languages use for std functions, and the Dyn function to use

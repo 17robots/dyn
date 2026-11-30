@@ -1,0 +1,39 @@
+Chapter 05: Arenas and lifetimes
+
+Built on examples/04-journal, an interactive note keeper with undo.
+
+# The ideas
+- an arena hands out memory by moving one offset; releasing it frees everything at once
+- choose the arena by how long the data lives: the program, one command, one call
+- arena_mark and arena_rewind give back everything pushed since the mark, which is undo
+- nothing allocates behind your back: a function that needs memory takes an arena
+
+```dyn
+use "heap/io"
+use "heap/mem"
+use "heap/strings"
+
+fn main() {
+  keep := mem.arena_alloc(64 * mem.KiB)
+  defer mem.arena_release(keep)
+  scratch := mem.arena_alloc(64 * mem.KiB)
+  defer mem.arena_release(scratch)
+  notes: [3][]const u8
+  for i in 0..3 {
+    mark := mem.arena_mark(scratch)
+    draft := strings.format(scratch, "note {}", i + 1)
+    notes[i] = strings.clone(keep, draft)
+    mem.arena_rewind(scratch, mark)
+  }
+  io.println("{}, {}, {}", notes[0], notes[1], notes[2])
+}
+```
+
+Each draft lives in scratch only until it is copied into keep; the rewind hands its bytes back, so the loop uses the same scratch memory every time.
+
+# Read the code
+examples/04-journal reads commands with bufio, keeps notes in a permanent arena and builds each command's output in a frame arena that it resets after the command.
+
+# Try it
+- Add a redo command next to undo.
+- Print how many bytes each arena uses after every command.

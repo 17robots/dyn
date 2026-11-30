@@ -1,0 +1,49 @@
+Chapter 13: Tools and migrations
+
+The compiler is the whole toolchain: building, testing, formatting, docs, the language server and the migrations between releases.
+
+# The ideas
+- dyn test runs every test_ function, including those in *_test.dyn files
+- dyn vet reports suspicious code that compiles, such as a result never checked
+- dyn fmt has one layout; dyn fmt --check fails when a file needs it
+- dyn fix applies the fixes dyn check reports: renamed APIs, moved modules, changed call shapes
+- dyn build --target names any supported target: x86_64-linux, aarch64-macos, x86_64-windows, wasm32-wasi, riscv64-none and more
+- dyn lsp is the language server every editor in dyn-editors starts
+
+```dyn test
+use "core/bytes"
+
+fn reverse(text: []u8) {
+  if text.len < 2 { return }
+  i: usize = 0
+  j := text.len - 1
+  for i < j {
+    swap := text[i]
+    text[i] = text[j]
+    text[j] = swap
+    i += 1
+    j -= 1
+  }
+}
+
+fn test_reverse() {
+  word: [3]u8 = ['d', 'y', 'n']
+  reverse(word[..])
+  if !bytes.equal(word[..], "nyd") {
+    #panic("reverse")
+  }
+}
+
+fn main() {}
+```
+
+Run it with dyn test DIR.
+
+# Migrating to a new release
+A release that renames or moves an API says so in its changelog and teaches dyn fix the rewrite. Run dyn fix on every source directory, once for each target its files are for (--target aarch64-macos, --target x86_64-windows), and again until it applies 0 fixes: an error in one file can hold back the fixes of another. Then read what dyn check still reports; docs/migrations explains the parts that need a person, such as choosing an atomic ordering weaker than SeqCst.
+
+# Where to go next
+- docs/guide/idiomatic-dyn.md: how to write clear, correct Dyn
+- docs/guide/language.md: the exact rules
+- docs/guide/std.md and dyn docs MODULE: the standard library
+- docs/guide/bare-metal.md: targets, boards and kernels

@@ -1,0 +1,65 @@
+Chapter 11: A web service
+
+A new project for this book, 10-web: a small notes service on std/net/http/evented and its route table.
+
+# The ideas
+- the route table is data: a module-level array of http.Route<App>, made with http.get, http.post and friends
+- http.router checks the table once; a bad pattern fails before anything listens
+- a handler takes the response, the request and your state, and returns !io.IoErr
+- :name segments are read with http.param; a failed handler gets a 500 from the server
+- evented.serve_router runs one event loop per worker until SIGINT or SIGTERM
+- each worker resets a request arena before every request: evented.arena(response) is scratch for one page
+
+```dyn
+use "heap/io"
+use "heap/mem"
+use "heap/strings"
+use "std/net/http"
+use "std/net/http/evented"
+use "std/net/socket"
+
+struct App {
+  notes: [8][]const u8,
+  count: usize,
+}
+
+fn index(response: *http.Response, request: *const http.Request, app: *App) !io.IoErr {
+  scratch := evented.arena(response)
+  page := strings.format(scratch, "{} notes\n", app.count)
+  try http.text(response, 200, page)
+}
+
+fn note(response: *http.Response, request: *const http.Request, app: *App) !io.IoErr {
+  id := try http.param(request, "id")
+  try http.text(response, 200, id)
+}
+
+routes: [2]http.Route<App> = [
+  http.get("/", index),
+  http.get("/notes/:id", note),
+]
+
+fn main() i32 {
+  app := App{}
+  router := http.router(routes[..], &app)
+  config := evented.default_config()
+  workers: [2]evented.Worker
+  arena := mem.arena_alloc(evented.storage_size(config, workers.len) + mem.MiB)
+  defer mem.arena_release(arena)
+  io.println("listening on http://127.0.0.1:8080")
+  evented.serve_router(arena, workers[..], socket.ipv4(127, 0, 0, 1, 8080), config, &router) catch err {
+    io.eprintln("notes: {}", err)
+    return 1
+  }
+  return 0
+}
+```
+
+One worker's handlers run one at a time, so state that only one worker touches needs no lock; state all workers share, as App is here, wants atomics or a lock as soon as handlers write it.
+
+# Going further
+docs/guide/web-apps.md covers sessions and CSRF, passwords, JSON, static files, slow work on a pool, live updates, limits and shutdown. projects/webapp-eval builds Chirp, a small social site, with all of them.
+
+# Try it
+- Add a POST /notes route that reads a form field with http.form and appends it.
+- Answer /notes/:id with 404 when the id is out of range.

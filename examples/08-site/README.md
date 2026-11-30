@@ -9,6 +9,9 @@ dyn run examples/08-site -- examples/08-site/pages build/site
 
 A page is plain text. The first line is the title, `# ` starts a heading,
 `- ` a list item, and other lines are paragraphs separated by blank lines.
+A line that starts with three backticks opens a code block, kept exactly as
+written (indentation too) until the next such line. [The Dyn Book](../../docs/book/README.md)
+is written in this format and built by this program.
 [expected/](expected/) holds the HTML the sample pages produce.
 
 ## What it teaches
@@ -33,6 +36,9 @@ A page is plain text. The first line is the title, `# ` starts a heading,
 - **Sizing for the worst case.** Escaping turns one byte into at most six
   (`&quot;`), so a buffer of six times the input, plus room for tags, always
   fits, and a failed write would be a bug, a `#panic`.
+- **A state machine over lines.** `render_page` keeps one `Block`: nothing
+  open, a paragraph, a list or a code block. A code block reads the line
+  before trimming it, so indentation survives, and only another fence ends it.
 - **Making a directory that may exist.** `fs.make_directory` succeeds when
   the directory is already there; `fs.make_directory_exclusive` would fail.
 

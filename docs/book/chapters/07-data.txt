@@ -1,0 +1,71 @@
+Chapter 07: Data, maps and sorting
+
+Built on examples/06-ledger, an expense report from a CSV file.
+
+# The ideas
+- distinct type Cents = i64 keeps money from mixing with plain numbers
+- heap/encoding/csv reads records field by field
+- map.Map<K, V> totals values by key; map.get returns nil for a missing key
+- functions are values: sort.sort_by takes the comparison as an argument
+
+```dyn
+use "core/sort"
+use "heap/container/map"
+use "heap/io"
+use "heap/mem"
+
+distinct type Cents = i64
+
+struct Row {
+  name: []const u8,
+  total: Cents,
+}
+
+// Crossing into a distinct type takes an explicit cast.
+fn cents(amount: i64) Cents {
+  return #cast(Cents, amount)
+}
+
+fn larger(a: Row, b: Row) bool {
+  return a.total > b.total
+}
+
+fn main() {
+  arena := mem.arena_alloc(64 * mem.KiB)
+  defer mem.arena_release(arena)
+  totals: map.Map<[]const u8, Cents>
+  map.init(&totals, arena)
+  spent: [4]Row = [
+    Row{ name: "food", total: cents(1250) },
+    Row{ name: "rent", total: cents(90000) },
+    Row{ name: "food", total: cents(800) },
+    Row{ name: "books", total: cents(2400) },
+  ]
+  for row in spent {
+    found := map.get(&totals, row.name)
+    if found == nil {
+      map.insert(&totals, row.name, row.total)
+    } else {
+      found.* += row.total
+    }
+  }
+  rows: [3]Row
+  count: usize = 0
+  walk := map.walk(&totals)
+  for map.next(&walk) {
+    rows[count] = Row{ name: walk.entry.key, total: walk.entry.value }
+    count += 1
+  }
+  sort.sort_by(rows[..count], larger)
+  for row in rows[..count] {
+    io.println("{} {}", row.name, #cast(i64, row.total))
+  }
+}
+```
+
+# Read the code
+examples/06-ledger parses money without floating point, totals by category and by month, and prints aligned tables. A key from the CSV points into a buffer that the next field overwrites, so a new key is copied into the arena before it goes into the map.
+
+# Try it
+- Add an average column.
+- Report the largest single expense in each category.

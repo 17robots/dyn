@@ -765,7 +765,7 @@ is not a supported-feature claim:
 | Explicit enum values | Supported for enums without payloads |
 | `.Variant` where one enum type is expected | Supported |
 | `.{ ... }` without the struct type | Removed; write `Type{ ... }` |
-| Several imports in one `use`, comma-separated | Supported, each alias before its path |
+| Several imports in one `use`, comma-separated | Removed; one module per `use` (`dyn fix` splits them) |
 | Import alias after the path, `use "std/fs" fs` | Removed; write `use fs "std/fs"` |
 | `Variant: T` payloads, `Variant name =>` bindings | Removed; write `Variant(T)` and `Variant(name) =>` |
 | `$T`, `T: type`, `Box(T)` generics, `#instance` | Removed; write `<T>` |
