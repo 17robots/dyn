@@ -204,6 +204,9 @@ typedef struct {
     int8_t leader[32], input[32];
     uint64_t taken, written;
     bool call;
+    /* Lines of the template to encode, or 0 for all: an asm-only callee
+       expanded in place (ssa_asm_call) leaves out its final `ret`. */
+    uint16_t lines;
   } *asm_blocks;
   uint32_t asm_count, asm_capacity;
   int32_t asm_results[32];
@@ -1183,6 +1186,100 @@ static int32_t ssa_asm(Ssa *s, const DynIrExpr *e, unsigned depth) {
   asm_block_free(&block);
   return v;
 }
+/* A call of a function whose body is only #asm ending in `ret`, such as
+   std/os/linux/sys's raw0..raw5 system call stubs, runs the block in place:
+   the arguments go into the registers the parameters arrive in, the result
+   comes from the ABI result register and the block clobbers what its
+   instructions write, not every caller-saved register. The text may name
+   those registers, since they hold what they would at the call. It must not
+   touch the stack pointer (raw6 reads its seventh argument from the stack),
+   end control flow before its `ret` or take operands. A call of one also
+   stops memory forwarding, as #asm that touches memory does. */
+static int asm_parameter_register(const BackendContext *ctx, uint32_t index);
+static uint32_t ssa_asm_callee(const Ssa *s, const DynIrFunction *f, const DynIrExpr *call) {
+  const DynIrProgram *ir = s->ir;
+  BackendContext *ctx = s->ctx;
+  if (!f->asm_only || !f->asm_ends || f->variadic || f->body_count != 1 || ctx->debug_mode || ctx->rv32 || ctx->t32 ||
+      call->item_count != f->param_count || (uint64_t)f->param_start + f->param_count > ir->param_count ||
+      f->body_start >= ir->child_count || ir->children[f->body_start] >= ir->statement_count)
+    return UINT32_MAX;
+  if (f->return_type != DYN_TYPE_VOID && !asm_value_width(f->return_type)) return UINT32_MAX;
+  for (uint32_t i = 0; i < f->param_count; ++i)
+    if (asm_parameter_register(ctx, i) < 0 || !asm_value_width(ir->params[f->param_start + i].type)) return UINT32_MAX;
+  const DynIrStmt *st = &ir->statements[ir->children[f->body_start]];
+  if (st->kind != DYN_STMT_EXPR || st->expression >= ir->expression_count) return UINT32_MAX;
+  const DynIrExpr *e = &ir->expressions[st->expression];
+  if (e->kind != DYN_EXPR_ASM || e->item_count || e->integer >= ir->string_count) return UINT32_MAX;
+  const char *lines[256];
+  size_t lengths[256];
+  size_t n = asm_lines(&ir->strings[e->integer], lines, lengths, 256);
+  while (n && strspn(lines[n - 1], " \t") == lengths[n - 1]) --n;
+  if (n < 2 || n >= 256) return UINT32_MAX;
+  size_t at = strspn(lines[n - 1], " \t"), end = lengths[n - 1];
+  while (end > at && (lines[n - 1][end - 1] == ' ' || lines[n - 1][end - 1] == '\t')) --end;
+  if (end - at != 3 || memcmp(lines[n - 1] + at, "ret", 3)) return UINT32_MAX;
+  AsmBlock block;
+  bool ok = asm_parse(asm_target_arch(ctx), lines, lengths, n - 1, NULL, 0, &block);
+  uint64_t written;
+  uint64_t named = ok ? asm_named_registers(&block, &written) : 0;
+  int sp = asm_stack_pointer((AsmArch)asm_target_arch(ctx));
+  ok = ok && !block.ends_flow && !block.writes_sp && !block.jumps_out && !block.has_call && sp >= 0 && !(named >> sp & 1);
+  /* A result is what the text leaves in the result register. */
+  int result = ctx->a64 ? 0 : ctx->rv64 ? 10 : X_RAX;
+  ok = ok && (f->return_type == DYN_TYPE_VOID || (written >> result & 1));
+  asm_block_free(&block);
+  return ok ? (uint32_t)n - 1 : UINT32_MAX;
+}
+static int32_t ssa_asm_call(Ssa *s, const DynIrExpr *call, const DynIrFunction *f, uint32_t lines, unsigned depth) {
+  BackendContext *ctx = s->ctx;
+  const DynIrProgram *ir = s->ir;
+  const DynIrExpr *e = &ir->expressions[ir->statements[ir->children[f->body_start]].expression];
+  int32_t inputs[32];
+  for (uint32_t i = 0; i < call->item_count; ++i) {
+    inputs[i] = ssa_expr(s, ir->items[call->item_start + i].expression, NULL, depth + 1);
+    if (s->failed || s->unsupported) return 0;
+  }
+  const char *text[256];
+  size_t lengths[256];
+  size_t n = asm_lines(&ir->strings[e->integer], text, lengths, 256);
+  AsmBlock block;
+  if (!asm_parse(asm_target_arch(ctx), text, lengths, n < lines ? n : lines, NULL, 0, &block)) {
+    asm_block_free(&block);
+    SSA_GIVE_UP(s);
+    return 0;
+  }
+  uint64_t written;
+  (void)asm_named_registers(&block, &written);
+  bool memory = true;
+  asm_block_free(&block);
+  s->asm_blocks = ssa_grow(s, s->asm_blocks, &s->asm_capacity, s->asm_count + 1, sizeof(*s->asm_blocks));
+  if (s->failed) return 0;
+  uint32_t index = s->asm_count++;
+  struct SsaAsm *info = &s->asm_blocks[index];
+  memset(info, 0, sizeof(*info));
+  info->expression = (DynExprId)(e - ir->expressions);
+  info->lines = (uint16_t)lines;
+  /* The inputs' registers count as written: moving the arguments in
+     replaces whatever they held. */
+  for (uint32_t i = 0; i < call->item_count; ++i) {
+    info->input_reg[i] = (uint8_t)asm_parameter_register(ctx, i);
+    written |= UINT64_C(1) << info->input_reg[i];
+  }
+  info->written = written;
+  info->clobbers = written;
+  info->memory = memory;
+  int32_t v = ssa_emit(s, SO_ASM, SC_NONE, -1, -1, -1, index, 0);
+  if (s->failed) return 0;
+  s->values[v].list = ssa_list(s, inputs, call->item_count);
+  s->values[v].count = call->item_count;
+  if (f->return_type == DYN_TYPE_VOID) return 0;
+  int result = ctx->a64 ? 0 : ctx->rv64 ? 10 : X_RAX;
+  int32_t out = ssa_emit(s, SO_ASM_OUT, SC_INT, v, -1, -1, result, 0);
+  unsigned bits = asm_value_width(f->return_type);
+  bool sign = integer_type(f->return_type) && signed_scalar(f->return_type);
+  if (bits < 64 && !(bits == 32 && !sign && !ctx->rv64)) out = ssa_emit(s, SO_EXT, SC_INT, out, -1, -1, bits, sign);
+  return out;
+}
 /* A descriptor slice of an array, pointer or descriptor. */
 static int32_t ssa_slice(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned depth) {
   const DynIrProgram *ir = s->ir;
@@ -1984,6 +2081,10 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
       return ssa_emit(s, SO_BITS, ssa_class(result), bits, -1, -1, 0, 0);
     }
     return ssa_emit(s, SO_MATH, ssa_class(result), operands[0], operands[1], operands[2], kind, 0);
+  }
+  if (callee && callee->asm_kept) {
+    uint32_t lines = ssa_asm_callee(s, callee, e);
+    if (lines != UINT32_MAX) return ssa_asm_call(s, e, callee, lines, depth);
   }
   /* #volatile_load(T, address) / #volatile_store(address, value): the
      prelude body's nil and alignment checks, then one access in place. The
@@ -10979,8 +11080,12 @@ static void ssa_local_splits(SsaAlloc *a) {
            nor from the x87 stack. */
         bool result = v->op == SO_RESULT && v->a >= 0 && !s->values[v->a].cond && v->aux < X_X87 &&
                       s->values[v->a].start >= region_start;
+        /* So does an #asm output at its block, which writes it in place
+           (ssa_asm_emit) before the output's own position comes. */
+        if (v->op == SO_ASM_OUT && v->a >= 0 && s->values[v->a].start >= region_start) result = true;
         bool defined = may_define && v->start >= region_start && v->start < from && v->op != SO_PHI &&
-                       (v->op != SO_RESULT || result) && v->op != SO_PARAM && v->op != SO_CALL && !v->fused;
+                       ((v->op != SO_RESULT && v->op != SO_ASM_OUT) || result) && v->op != SO_PARAM &&
+                       v->op != SO_CALL && !v->fused;
         if (defined && ssa_call_between(a, result ? s->values[v->a].start + 1 : v->start, from)) defined = false;
         if (defined) from = result ? s->values[v->a].start : v->start;
         else if (n < 2 || to == from) continue;
@@ -11771,11 +11876,12 @@ static size_t asm_lines(const DynIrString *text, const char **lines, size_t *len
 /* Encodes an #asm block at the current text position with the given hole
    values; fixups become relocations against the hole's function symbol. */
 static bool asm_place(BackendContext *ctx, const DynIrProgram *ir, DynExprId expression, const AsmHoleInfo *infos,
-                      const AsmHoleValue *values, const uint32_t *symbols) {
+                      const AsmHoleValue *values, const uint32_t *symbols, size_t limit) {
   const DynIrExpr *x = &ir->expressions[expression];
   const char *lines[256];
   size_t lengths[256];
   size_t n = asm_lines(&ir->strings[x->integer], lines, lengths, 256);
+  if (limit && limit < n) n = limit;
   AsmBlock block;
   AsmOutput out = {0};
   char error[256];
@@ -11823,7 +11929,7 @@ static void ssa_asm_emit(SsaEmit *e, SsaValue *v) {
     ++n;
   }
   ssa_parallel(e, moves, n);
-  if (!asm_place(ctx, s->ir, info->expression, info->infos, info->values, info->symbols)) {
+  if (!asm_place(ctx, s->ir, info->expression, info->infos, info->values, info->symbols, info->lines)) {
     ctx->text.failed = true;
     return;
   }

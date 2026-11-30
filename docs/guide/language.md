@@ -688,7 +688,11 @@ A result of such a function is what the text leaves in the ABI result
 register. It is never inlined when it ends control flow, has a result,
 moves the stack pointer or names a register in its text; one that uses
 only `{}` operands, such as `fn wfi() { #asm("wfi") }`, inlines like any
-function. Debug stack traces skip these frames.
+function. Release builds on x86-64, AArch64 and RISC-V64 still run a call
+of one in place when its block ends in `ret`, takes no `{}` operands and
+leaves the stack pointer alone (std/os/linux/sys's system call stubs): the
+arguments go into their argument registers, and only the registers the
+block writes are clobbered. Debug stack traces skip these frames.
 
 `#target(key: value)` at the top of a file keeps that file only for matching targets. The keys
 are `arch`, `kernel` (`linux`, `darwin`, `windows`, `wasi`, `none`, `browser`), `family` (`unix`

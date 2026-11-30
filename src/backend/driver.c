@@ -3183,7 +3183,7 @@ static bool tree_asm(BackendContext *ctx, const DynIrProgram *ir, const DynIrFun
   if (block.has_call && ctx->holding) { asm_block_free(&block); return false; }
   uint64_t saved = written & asm_callee_saved(ctx);
   for (int r = 0; r < 32; ++r) if (saved >> r & 1 && !asm_save(ctx, r, false)) { asm_block_free(&block); return false; }
-  bool ok = asm_place(ctx, ir, id, infos, values, symbols);
+  bool ok = asm_place(ctx, ir, id, infos, values, symbols, 0);
   for (int r = 32; r-- > 0;) if (ok && saved >> r & 1 && !asm_save(ctx, r, true)) ok = false;
   /* An output that is a local goes straight to it: a register-wide value
      as it is, a narrower one normalized in A when it is there; the rest
@@ -3354,7 +3354,7 @@ static bool asm_only_function(BackendContext *ctx, const DynIrProgram *ir, const
       values[k].reg = (int16_t)to[k];
     }
     asm_block_free(&block);
-    if (!asm_place(ctx, ir, first->expression, infos, values, symbols)) return false;
+    if (!asm_place(ctx, ir, first->expression, infos, values, symbols, 0)) return false;
   }
   if (!f->asm_ends) {
     if (ctx->t32) { byte(ctx, 0x70); byte(ctx, 0x47); } /* bx lr */

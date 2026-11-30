@@ -112,7 +112,11 @@ register it is already in (a parameter's) and a returned output takes the
 result register. A cloned `SO_ASM` (unswitching, self-inlining) copies its
 list and its record. The tree emitter pushes the inputs, places the block
 with the values in abstract registers and stores the outputs to their
-frame words. `core/sync/atomic`, `core/arch` and the RISC-V mmio fences are
+frame words. A call of an asm-only function whose block ends in `ret` (the system call
+stubs) becomes such an `SO_ASM` too (`ssa_asm_call`): its inputs are fixed
+to the argument registers, its output is the result register, and the
+encoder leaves out the `ret` (`SsaAsm.lines`). `core/sync/atomic`,
+`core/arch` and the RISC-V mmio fences are
 `#asm` in the library; no code generator knows them by name.
 
 RISC-V32 always uses the tree emitter. Each model register is a pair of

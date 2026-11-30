@@ -37,6 +37,15 @@ user cycles, the minimum of several interleaved runs.
   and `return G && R` with a calling `R` (a length test before a compare)
   becomes `G && f(...)`. The unmodified lang-compare parser runs 20%
   fewer cycles (16% fewer instructions), the DCF reader 2%.
+- A call of a function whose body is only `#asm` ending in `ret` runs the
+  block in place in release builds on x86-64, AArch64 and RISC-V64: the
+  arguments go into the registers the parameters arrive in, the result
+  comes from the result register, and only the registers the block writes
+  are clobbered, not every caller-saved one. `sys.syscall1` to
+  `sys.syscall5` now cost their register moves and the `syscall`, `svc` or
+  `ecall` instruction. A block that reads the stack (`sys.syscall6`'s
+  sixth argument), takes `{}` operands or ends control flow earlier stays
+  a call.
 
 ## 0.1.0-preview.52
 
