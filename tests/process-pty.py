@@ -376,14 +376,15 @@ const DESCRIPTOR_DIRECTORY: []const u8 = "/proc/self/fd"
 // wait4(-1, WNOHANG) fails with ECHILD once every child is reaped.
 fn no_children() bool {
   status: i32 = 0
-  return #syscall(sys.Wait4, -1, &status, 1, 0) == -10
+  return sys.syscall4(sys.Wait4, -1, &status, 1, 0) == -10
 }
 '''
 MACOS = r'''#target(kernel: darwin)
+use "std/os/macos/sys"
 const DESCRIPTOR_DIRECTORY: []const u8 = "/dev/fd"
 fn no_children() bool {
   status: i32 = 0
-  return #syscall(7, -1, &status, 1, 0) == -10
+  return sys.syscall4(sys.Wait4, -1, &status, 1, 0) == -10
 }
 '''
 WINDOWS = r'''#target(kernel: windows)

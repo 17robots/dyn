@@ -82,9 +82,11 @@ s=(root/'std/fs/watch/macos.dyn').read_text().replace('#target(kernel: darwin)',
 # std/os/macos is darwin-only: errno becomes a mock.
 s=s.replace('use os "std/os/macos"\n','').replace('os.errno()','native_errno().*')
 s+='extern fn native_errno "__error"() *i32\n'
-# std/os/macos/sys is darwin-only: inline the numbers it names.
+# std/os/macos/sys is darwin-only: inline the numbers it names, and make the
+# calls with Linux's sys.syscallN, as the mock always has.
 numbers=dict(re.findall(r'pub const (\w+): u64 = (\d+)',(root/'std/os/macos/sys/sys.dyn').read_text()))
-s=re.sub(r'sys\.(\w+)',lambda m:numbers[m[1]],s.replace('use "std/os/macos/sys"\n',''))
+s=re.sub(r'sys\.(\w+)',lambda m:'sys.'+m[1] if m[1].startswith('syscall') else numbers[m[1]],
+         s.replace('use "std/os/macos/sys"\n','use sys "std/os/linux/sys"\n'))
 def mac(m):
  line=m[0]; name=re.search(r'fn (\w+)',line)[1]; sig=re.sub(r' "[^"]+"','',line.removeprefix('extern '))
  body=''

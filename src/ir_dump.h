@@ -70,7 +70,8 @@
  * int/char: bits; float: bits (double representation copied with memcpy);
  * bool: value(bool); string: string; name: local; global: global;
  * function: function; call: function items; indirect_call: signature callee items;
- * struct: struct items; enum: variant items; array/syscall: items;
+ * struct: struct items; enum: variant items; array: items; asm: string items;
+ * asm_result: index (decimal: the output of the #asm before it);
  * field: base field(decimal relative field index); slice: base start stop;
  * binary: op left right wrap; unary: op operand wrap [signed_literal(bool)
  * if op=neg]; index: base index;

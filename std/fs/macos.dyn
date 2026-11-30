@@ -19,7 +19,7 @@ fn native_open(path: []const u8, mode: u8) isize {
   } else if mode == 4 {
     flags = flags | 513 // O_WRONLY | O_CREAT
   }
-  return #syscall(sys.Open, name, flags, 420)
+  return sys.syscall3(sys.Open, name, flags, 420)
 }
 fn native_err(code: isize) io.IoErr {
   return io.darwin_err(code)

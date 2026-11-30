@@ -16,25 +16,28 @@ if sys.platform != 'linux':
     raise SystemExit(0)
 
 CASES = {
-    'unopened-connection': '''use io "heap/io"
+    'unopened-connection': '''use sys "std/os/linux/sys"
+use io "heap/io"
 use "std/net"
 fn main() {
   connection := net.Connection{}
   net.connection_close(&connection)
-  if #syscall(72, 0, 1, 0) < 0 { #panic("closed stdin") }
+  if sys.syscall3(72, 0, 1, 0) < 0 { #panic("closed stdin") }
 }
 ''',
-    'unopened-listener': '''use io "heap/io"
+    'unopened-listener': '''use sys "std/os/linux/sys"
+use io "heap/io"
 use "std/net"
 fn main() {
   listener := net.Listener{}
   net.listener_close(&listener)
-  if #syscall(72, 0, 1, 0) < 0 { #panic("closed stdin") }
+  if sys.syscall3(72, 0, 1, 0) < 0 { #panic("closed stdin") }
 }
 ''',
-    'failed-connection': '''use "std/net"
+    'failed-connection': '''use sys "std/os/linux/sys"
+use "std/net"
 fn check_failed() {
-  if #syscall(72, 0, 1, 0) < 0 { #panic("failed connection closed stdin") }
+  if sys.syscall3(72, 0, 1, 0) < 0 { #panic("failed connection closed stdin") }
 }
 fn connect_fails(address: *const net.Ipv4Address) bool {
   connection := net.tcp_connect_ipv4(address) catch { return true }
@@ -61,7 +64,8 @@ fn main() {
   check_failed()
 }
 ''',
-    'failed-listener': '''use "std/net"
+    'failed-listener': '''use sys "std/os/linux/sys"
+use "std/net"
 fn listen_fails(address: *const net.Ipv4Address) bool {
   listener := net.tcp_listen_ipv4(address, 1) catch { return true }
   net.listener_close(&listener)
@@ -71,7 +75,7 @@ fn main() {
   address := net.ipv4(127, 0, 0, 1, 1)
   address.bytes[0] = 255
   if !listen_fails(&address) { #panic("listener unexpectedly succeeded") }
-  if #syscall(72, 0, 1, 0) < 0 { #panic("failed listener closed stdin") }
+  if sys.syscall3(72, 0, 1, 0) < 0 { #panic("failed listener closed stdin") }
 }
 ''',
     'empty-datagram': '''use "std/net"

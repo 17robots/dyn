@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
-"""Maintains the Linux #syscall translation table.
+"""Generates the Linux system call numbers of std/os/linux/sys.
 
-Dyn's portable Linux syscall numbers are the x86-64 ones. The compiler maps
-each to the AArch64 and RISC-V 64 number of the call with the same name, using
-src/linux_syscalls.inc. That file is generated from tools/linux-syscalls.tsv,
-the reference table of kernel numbers, plus the policy below: the two aliases
-and the replacement named in the error for a call a target lacks.
+Each Linux architecture numbers its calls differently. tools/linux-syscalls.tsv
+is the reference table of kernel numbers; EXPORTS below are the calls std
+names, as Dyn constants (sys.Read). This writes one file per architecture,
+std/os/linux/sys/numbers_<arch>.dyn, with each constant's number there. A call
+an architecture lacks has no constant in its file, only a comment naming the
+replacement, so using it is a compile error on that architecture. Two calls
+are aliases: on aarch64 and riscv64 Dup2 is dup3 and EpollWait epoll_pwait,
+which take one more argument that must be 0.
 
-  tools/linux-syscalls.py                 regenerate src/linux_syscalls.inc
-  tools/linux-syscalls.py --check         exit 1 when it is out of date
+  tools/linux-syscalls.py                 regenerate the numbers files
+  tools/linux-syscalls.py --check         exit 1 when one is out of date
   tools/linux-syscalls.py --kernel X86 GENERIC VERSION
       rebuild the reference from a kernel tree's tables: X86 is
       arch/x86/entry/syscalls/syscall_64.tbl (or the installed
@@ -21,7 +24,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 REFERENCE = ROOT / 'tools/linux-syscalls.tsv'
-OUTPUT = ROOT / 'src/linux_syscalls.inc'
+OUTPUT = ROOT / 'std/os/linux/sys'
 ARCHES = ('aarch64', 'riscv64')
 
 # The scripts/syscall.tbl ABIs each 64-bit target selects
@@ -32,8 +35,8 @@ GENERIC_ABIS = {
 }
 
 # x86-64 calls the generic table replaces with a superset taking one more
-# trailing argument that is zero, or NULL, for the old behaviour. #syscall
-# passes zero in every register a call leaves out, so these translate.
+# trailing argument that is zero, or NULL, for the old behaviour: callers
+# pass that argument (0) on every architecture.
 ALIASES = {
     'dup2': 'dup3',  # flags 0; dup3 fails with EINVAL when both descriptors match
     'epoll_wait': 'epoll_pwait',  # NULL signal mask
@@ -151,43 +154,194 @@ def read_reference():
     return version, rows
 
 
+EXPORTS = [
+    ('Read', 'read', ''),
+    ('Write', 'write', ''),
+    ('Close', 'close', ''),
+    ('Fstat', 'fstat', 'struct stat differs between x86-64 and the generic layout'),
+    ('Poll', 'poll', 'x86-64 only: use Ppoll elsewhere'),
+    ('Lseek', 'lseek', ''),
+    ('Mmap', 'mmap', ''),
+    ('Mprotect', 'mprotect', ''),
+    ('Munmap', 'munmap', ''),
+    ('RtSigaction', 'rt_sigaction', ''),
+    ('RtSigprocmask', 'rt_sigprocmask', ''),
+    ('RtSigreturn', 'rt_sigreturn', ''),
+    ('Ioctl', 'ioctl', ''),
+    ('Pread64', 'pread64', ''),
+    ('Pwrite64', 'pwrite64', ''),
+    ('Readv', 'readv', ''),
+    ('Writev', 'writev', ''),
+    ('SchedYield', 'sched_yield', ''),
+    ('Mremap', 'mremap', ''),
+    ('Msync', 'msync', ''),
+    ('Madvise', 'madvise', ''),
+    ('Dup2', 'dup2', 'dup3 with flags 0 elsewhere'),
+    ('Nanosleep', 'nanosleep', ''),
+    ('Getpid', 'getpid', ''),
+    ('Sendfile', 'sendfile', ''),
+    ('Socket', 'socket', ''),
+    ('Connect', 'connect', ''),
+    ('Accept', 'accept', ''),
+    ('Sendto', 'sendto', ''),
+    ('Recvfrom', 'recvfrom', ''),
+    ('Sendmsg', 'sendmsg', ''),
+    ('Recvmsg', 'recvmsg', ''),
+    ('Shutdown', 'shutdown', ''),
+    ('Bind', 'bind', ''),
+    ('Listen', 'listen', ''),
+    ('Getsockname', 'getsockname', ''),
+    ('Getpeername', 'getpeername', ''),
+    ('Socketpair', 'socketpair', ''),
+    ('Setsockopt', 'setsockopt', ''),
+    ('Getsockopt', 'getsockopt', ''),
+    ('Clone', 'clone', 'aarch64 and riscv64 take tls before child_tid'),
+    ('Fork', 'fork', 'x86-64 only: use Clone elsewhere'),
+    ('Execve', 'execve', ''),
+    ('Exit', 'exit', ''),
+    ('Wait4', 'wait4', ''),
+    ('Kill', 'kill', ''),
+    ('Uname', 'uname', ''),
+    ('Fcntl', 'fcntl', ''),
+    ('Flock', 'flock', ''),
+    ('Fsync', 'fsync', ''),
+    ('Fdatasync', 'fdatasync', ''),
+    ('Truncate', 'truncate', ''),
+    ('Ftruncate', 'ftruncate', ''),
+    ('Getcwd', 'getcwd', ''),
+    ('Chdir', 'chdir', ''),
+    ('Setpgid', 'setpgid', ''),
+    ('Fchmod', 'fchmod', ''),
+    ('Fchdir', 'fchdir', ''),
+    ('Fchown', 'fchown', ''),
+    ('Umask', 'umask', ''),
+    ('Getrusage', 'getrusage', ''),
+    ('Sysinfo', 'sysinfo', ''),
+    ('Getuid', 'getuid', ''),
+    ('Getgid', 'getgid', ''),
+    ('Geteuid', 'geteuid', ''),
+    ('Getegid', 'getegid', ''),
+    ('Getppid', 'getppid', ''),
+    ('Setsid', 'setsid', ''),
+    ('Getpgid', 'getpgid', ''),
+    ('Getsid', 'getsid', ''),
+    ('Sigaltstack', 'sigaltstack', ''),
+    ('Statfs', 'statfs', ''),
+    ('Fstatfs', 'fstatfs', ''),
+    ('Getpriority', 'getpriority', ''),
+    ('Setpriority', 'setpriority', ''),
+    ('Prctl', 'prctl', ''),
+    ('Sync', 'sync', ''),
+    ('Gettid', 'gettid', ''),
+    ('Futex', 'futex', ''),
+    ('SchedSetaffinity', 'sched_setaffinity', ''),
+    ('SchedGetaffinity', 'sched_getaffinity', ''),
+    ('Getdents64', 'getdents64', ''),
+    ('ClockGettime', 'clock_gettime', ''),
+    ('ClockGetres', 'clock_getres', ''),
+    ('ClockNanosleep', 'clock_nanosleep', ''),
+    ('ExitGroup', 'exit_group', ''),
+    ('EpollWait', 'epoll_wait', 'epoll_pwait with no signal mask elsewhere'),
+    ('EpollCtl', 'epoll_ctl', ''),
+    ('Tgkill', 'tgkill', ''),
+    ('Waitid', 'waitid', ''),
+    ('InotifyAddWatch', 'inotify_add_watch', ''),
+    ('InotifyRmWatch', 'inotify_rm_watch', ''),
+    ('Openat', 'openat', ''),
+    ('Mkdirat', 'mkdirat', ''),
+    ('Fchownat', 'fchownat', ''),
+    ('Newfstatat', 'newfstatat', 'struct stat differs between x86-64 and the generic layout'),
+    ('Unlinkat', 'unlinkat', ''),
+    ('Renameat', 'renameat', 'not on riscv64: use Renameat2'),
+    ('Linkat', 'linkat', ''),
+    ('Symlinkat', 'symlinkat', ''),
+    ('Readlinkat', 'readlinkat', ''),
+    ('Faccessat', 'faccessat', ''),
+    ('Fchmodat', 'fchmodat', ''),
+    ('Pselect6', 'pselect6', ''),
+    ('Ppoll', 'ppoll', ''),
+    ('SetRobustList', 'set_robust_list', ''),
+    ('Utimensat', 'utimensat', ''),
+    ('EpollPwait', 'epoll_pwait', ''),
+    ('TimerfdCreate', 'timerfd_create', ''),
+    ('Fallocate', 'fallocate', ''),
+    ('TimerfdSettime', 'timerfd_settime', ''),
+    ('Accept4', 'accept4', ''),
+    ('Signalfd4', 'signalfd4', ''),
+    ('Eventfd2', 'eventfd2', ''),
+    ('EpollCreate1', 'epoll_create1', ''),
+    ('Dup3', 'dup3', ''),
+    ('Pipe2', 'pipe2', ''),
+    ('InotifyInit1', 'inotify_init1', ''),
+    ('Renameat2', 'renameat2', ''),
+    ('Prlimit64', 'prlimit64', ''),
+    ('Syncfs', 'syncfs', ''),
+    ('Getrandom', 'getrandom', ''),
+    ('CopyFileRange', 'copy_file_range', ''),
+    ('MemfdCreate', 'memfd_create', ''),
+    ('Preadv2', 'preadv2', ''),
+    ('Pwritev2', 'pwritev2', ''),
+    ('Statx', 'statx', ''),
+    ('PidfdSendSignal', 'pidfd_send_signal', ''),
+    ('IoUringSetup', 'io_uring_setup', ''),
+    ('IoUringEnter', 'io_uring_enter', ''),
+    ('IoUringRegister', 'io_uring_register', ''),
+    ('PidfdOpen', 'pidfd_open', ''),
+    ('Clone3', 'clone3', ''),
+    ('CloseRange', 'close_range', ''),
+    ('Openat2', 'openat2', ''),
+    ('Faccessat2', 'faccessat2', ''),
+    ('EpollPwait2', 'epoll_pwait2', ''),
+    ('Fchmodat2', 'fchmodat2', ''),
+]
+
+
 def generate():
+    """file name -> text of each architecture's numbers file."""
     version, rows = read_reference()
-    by_name = {name: native for name, _, native in rows}
-    missing = 'NONE'
-    lines = [f'/* Generated by tools/linux-syscalls.py from tools/linux-syscalls.tsv (Linux {version}); */',
-             '/* edit those. One row per x86-64 call: its number, the aarch64 and riscv64 */',
-             '/* numbers (NONE: the target lacks it), its name, and what to use instead. */']
+    by_name = {name: (x86, native) for name, x86, native in rows}
     problems = []
-    # The compiler binary-searches the rows by x86-64 number.
-    for name, x86, native in sorted(rows, key=lambda row: row[1]):
-        target = ALIASES.get(name)
-        if target:
-            native = by_name[target]
-        numbers = [missing if n is None else n for n in native]
-        replacement = REPLACEMENTS.get(name)
-        if missing in numbers and replacement is None:
-            problems.append(name)
-        if missing not in numbers:
-            replacement = None
-        note = f'"{replacement}"' if replacement else 'NULL'
-        lines.append(f'{{{x86}, {numbers[0]}, {numbers[1]}, "{name}", {note}}},')
+    files = {}
+    for index, arch in enumerate(('x86_64',) + ARCHES):
+        lines = [f'#target(kernel: linux, arch: {arch})',
+                 f'// Generated by tools/linux-syscalls.py from tools/linux-syscalls.tsv (Linux {version});',
+                 '// edit those. The system call numbers std names, as this architecture',
+                 '// numbers them; sys.syscall0 to sys.syscall6 take them.']
+        for constant, name, note in EXPORTS:
+            if name not in by_name:
+                problems.append(name)
+                continue
+            target = ALIASES.get(name) if arch != 'x86_64' else None
+            x86, native = by_name[target or name]
+            number = x86 if arch == 'x86_64' else native[index - 1]
+            if number is None:
+                replacement = REPLACEMENTS.get(name)
+                if replacement is None:
+                    problems.append(name)
+                lines.append(f'// {constant}: {name} is not on {arch}; {replacement}')
+                continue
+            comment = f' // {target}: pass 0 for its last argument' if target else (f' // {note}' if note else '')
+            lines.append(f'pub const {constant}: u64 = {number}{comment}')
+        files[f'numbers_{arch}.dyn'] = '\n'.join(lines) + '\n'
     if problems:
-        raise SystemExit('tools/linux-syscalls.py: add a REPLACEMENTS entry for: ' + ', '.join(problems))
-    return '\n'.join(lines) + '\n'
+        raise SystemExit('tools/linux-syscalls.py: unknown calls or missing REPLACEMENTS entries: ' + ', '.join(problems))
+    return files
 
 
 arguments = sys.argv[1:]
 if arguments[:1] == ['--kernel'] and len(arguments) == 4:
     write_reference(*arguments[1:])
     arguments = []
-text = generate()
+files = generate()
 if arguments == ['--check']:
-    if not OUTPUT.exists() or OUTPUT.read_text() != text:
-        print('src/linux_syscalls.inc is out of date: run tools/linux-syscalls.py')
+    stale = [name for name, text in files.items()
+             if not (OUTPUT / name).exists() or (OUTPUT / name).read_text() != text]
+    if stale:
+        print('out of date: ' + ', '.join(f'std/os/linux/sys/{name}' for name in stale) + ': run tools/linux-syscalls.py')
         raise SystemExit(1)
-    print('PASS linux syscalls: src/linux_syscalls.inc matches tools/linux-syscalls.tsv')
+    print('PASS linux syscalls: std/os/linux/sys/numbers_*.dyn match tools/linux-syscalls.tsv')
 elif not arguments:
-    OUTPUT.write_text(text)
+    for name, text in files.items():
+        (OUTPUT / name).write_text(text)
 else:
     raise SystemExit(__doc__)

@@ -2124,9 +2124,11 @@ static DynType check_generic_call(Sema *sema, DynAstProgram *a, DynExprId id,
         DynType expected = DYN_TYPE_INFER;
         if (pass == 1) {
           DynType known = sema_work ? (sema_work_abort(), DYN_TYPE_ERROR) : dyn_ast_substitute(a, p.pattern, args);
+          /* A literal takes the parameter's type once every type parameter
+             the parameter names is bound (a concrete parameter names none). */
           bool bound = true;
           for (uint32_t k = 0; k < g.type_param_count; ++k)
-            bound &= args[k] != DYN_TYPE_INFER;
+            if (args[k] == DYN_TYPE_INFER && pattern_mentions(a, p.pattern, DYN_TYPE_PARAM_BASE + k, 0)) bound = false;
           if (bound) expected = known;
         }
         values[i] = check_expr(sema, a, arg, s, errors, expected);
@@ -3728,56 +3730,6 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
     return a->expressions[id].type = expected == DYN_TYPE_INFER ? DYN_TYPE_ERROR : expected;
   }
   if (a->expressions[id].kind == DYN_EXPR_ASM) return sema_check_asm(sema, a, id, s, errors);
-  if (a->expressions[id].kind == DYN_EXPR_SYSCALL) {
-    if (a->expressions[id].item_count < 1 || a->expressions[id].item_count > 7)
-      error_span(a->expressions[id].span, s, errors,
-                 "#syscall requires syscall number and at most six arguments");
-    for (uint32_t i = 0; i < a->expressions[id].item_count; ++i) {
-      DynType t = check_expr(sema, a, a->items[a->expressions[id].item_start + i].expression, s,
-                             errors, DYN_TYPE_INFER);
-      if (!integer(sema, t) && !dyn_type_is_pointer(t))
-        error_span(a->expressions[a->items[a->expressions[id].item_start + i].expression].span,
-                   s, errors, "#syscall arguments require integer or pointer");
-    }
-    if (!strcmp(dyn_context_target(&s->context)->kernel, "none"))
-      error_span(a->expressions[id].span, s, errors,
-                 "#syscall requires an operating system; bare-metal targets have none");
-    if (a->expressions[id].item_count &&
-        !strcmp(dyn_context_target(&s->context)->kernel, "linux") &&
-        strcmp(dyn_context_target(&s->context)->arch, "x86_64")) {
-      DynExprId number_id = a->items[a->expressions[id].item_start].expression;
-      DynAstExpr *number = &a->expressions[number_id];
-      uint64_t native = 0;
-      /* A named constant, such as sys.Openat, folds to its number. */
-      ConstantUInt named = constant_uint_at(a, number_id, 8);
-      if (number->kind != DYN_EXPR_INT && named.valid && !named.overflow) {
-        number->kind = DYN_EXPR_INT;
-        number->integer = named.value;
-        number->left = number->right = DYN_NO_EXPR;
-      }
-      if (number->kind != DYN_EXPR_INT)
-        error_span(number->span, s, errors,
-                   "non-x86 Linux #syscall number must be a constant portable Linux "
-                   "syscall ID");
-      else if (!dyn_target_syscall_number(dyn_context_target(&s->context),
-                                          number->integer, &native)) {
-        const char *name = NULL, *replacement = NULL;
-        if (!dyn_target_syscall_name(number->integer, &name, &replacement))
-          error_format(number->span, s, errors,
-                       "syscall %llu is not an x86-64 Linux syscall number; #syscall takes "
-                       "x86-64 numbers and maps them to %s",
-                       (unsigned long long)number->integer,
-                       dyn_context_target(&s->context)->name);
-        else
-          error_format(number->span, s, errors, "syscall %llu (%s) does not exist on %s; %s",
-                       (unsigned long long)number->integer, name,
-                       dyn_context_target(&s->context)->name,
-                       replacement ? replacement : "it has no portable replacement");
-      } else
-        number->integer = native;
-    }
-    return a->expressions[id].type = DYN_TYPE_ISIZE;
-  }
   if (a->expressions[id].kind == DYN_EXPR_CONVERT)
     return a->expressions[id].type;
   if (a->expressions[id].kind == DYN_EXPR_NIL) {
@@ -5317,10 +5269,9 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
     return sema_stmt(sema, a, st, s, errors);
   }
   if (st->kind == DYN_STMT_EXPR) {
-    DynExprKind original = a->expressions[st->expression].kind;
     DynType value =
         check_expr(sema, a, st->expression, s, errors, DYN_TYPE_INFER);
-    if (original != DYN_EXPR_SYSCALL && value != DYN_TYPE_VOID &&
+    if (value != DYN_TYPE_VOID &&
         value != DYN_TYPE_ERROR)
       error_span(st->span, s, errors,
                  "discard non-void call result with '_ = call()'");
@@ -6849,10 +6800,8 @@ bool dyn_sema_base(DynAstProgram *a, const DynSource *s, unsigned *errors) {
     vet_unread_state(a, s);
     for (size_t i = 0; i < a->expression_count; ++i) {
       const DynAstExpr *e = &a->expressions[i];
-      if (e->kind == DYN_EXPR_SYSCALL)
-        sema_vet_note(s, e->span, true, "unsafe: #syscall");
-      else if (e->kind == DYN_EXPR_BINARY && e->op == DYN_OP_MUL &&
-               e->left != DYN_NO_EXPR && e->right != DYN_NO_EXPR) {
+      if (e->kind == DYN_EXPR_BINARY && e->op == DYN_OP_MUL &&
+          e->left != DYN_NO_EXPR && e->right != DYN_NO_EXPR) {
         const DynAstExpr *l = &a->expressions[e->left], *r = &a->expressions[e->right];
         bool left_size = l->span.end_byte - l->span.start_byte > 7 && !memcmp(s->text + l->span.start_byte, "#sizeof", 7);
         bool right_size = r->span.end_byte - r->span.start_byte > 7 && !memcmp(s->text + r->span.start_byte, "#sizeof", 7);

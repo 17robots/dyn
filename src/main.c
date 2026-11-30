@@ -1030,15 +1030,6 @@ static int execute_command(DynOptions *options, const char *compiler) {
   }
   dyn_sources_free(&sources);
   sources = project_sources;
-  /* Windows has no numeric syscall ABI. Darwin's target runtime deliberately exposes its stable BSD syscall shim, so target-gated Darwin adapters may use native Darwin numbers. */
-  if (!strcmp(context.target->kernel, "windows") || !strcmp(context.target->arch, "wasm32")) {
-    for (size_t i = 0; i < sources.count; ++i)
-      if (dyn_source_target_enabled(&sources.items[i]) != 0 && strstr(sources.items[i].text, "#syscall(")) {
-        fprintf(stderr, "error: target '%s' does not provide target-mapped " "#syscall numbers: %s\n", context.target->name, sources.items[i].path);
-        dyn_sources_free(&sources);
-        return 1;
-      }
-  }
   if (options->timings) fprintf(stderr, "timing load %.3f ms\n", elapsed_ms(phase));
   char *main_path = dyn_path_join(options->input, harness_cmd ? "__dyn_harness.dyn" : (single_file_name ? single_file_name : "main.dyn"));
   if (options->emit_ir) {

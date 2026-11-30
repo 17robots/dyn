@@ -1,0 +1,78 @@
+#target(kernel: linux, arch: x86_64)
+// The system call instruction: the number in rax, arguments in rdi, rsi,
+// rdx, r10, r8 and r9; syscall clobbers rcx and r11 and returns in rax.
+// Each function's parameters arrive in the C argument registers (number in
+// rdi), so it moves them over, one register down, and returns the result.
+
+fn raw0(number: u64) isize {
+  #asm({
+    "mov rax, rdi"
+    "syscall"
+    "ret"
+  })
+}
+fn raw1(number: u64, a: usize) isize {
+  #asm({
+    "mov rax, rdi"
+    "mov rdi, rsi"
+    "syscall"
+    "ret"
+  })
+}
+fn raw2(number: u64, a: usize, b: usize) isize {
+  #asm({
+    "mov rax, rdi"
+    "mov rdi, rsi"
+    "mov rsi, rdx"
+    "syscall"
+    "ret"
+  })
+}
+fn raw3(number: u64, a: usize, b: usize, c: usize) isize {
+  #asm({
+    "mov rax, rdi"
+    "mov rdi, rsi"
+    "mov rsi, rdx"
+    "mov rdx, rcx"
+    "syscall"
+    "ret"
+  })
+}
+fn raw4(number: u64, a: usize, b: usize, c: usize, d: usize) isize {
+  #asm({
+    "mov rax, rdi"
+    "mov rdi, rsi"
+    "mov rsi, rdx"
+    "mov rdx, rcx"
+    "mov r10, r8"
+    "syscall"
+    "ret"
+  })
+}
+fn raw5(number: u64, a: usize, b: usize, c: usize, d: usize, e: usize) isize {
+  #asm({
+    "mov rax, rdi"
+    "mov rdi, rsi"
+    "mov rsi, rdx"
+    "mov rdx, rcx"
+    "mov r10, r8"
+    "mov r8, r9"
+    "syscall"
+    "ret"
+  })
+}
+// The sixth argument is the seventh parameter, on the stack above the
+// return address.
+fn raw6(number: u64, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) isize {
+  #asm({
+    "mov rax, rdi"
+    "mov rdi, rsi"
+    "mov rsi, rdx"
+    "mov rdx, rcx"
+    "mov r10, r8"
+    "mov r8, r9"
+    "mov r9, qword ptr [rsp + 8]"
+    "syscall"
+    "ret"
+  })
+}

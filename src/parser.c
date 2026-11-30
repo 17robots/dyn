@@ -692,23 +692,21 @@ static uint32_t parse(Parser *p, int minimum) {
     left = node(p, kind, token.start, end, child, (Token){0});
     /* #typeof(T).kind: reflection reads fields directly. */
     if (kind == EXP_TYPEOF) primary = true;
-  } else if (is(p, "#load") || is(p, "#syscall")) {
-    bool load = is(p, "#load"); lex(p); expect(p, "(");
+  } else if (is(p, "#syscall")) {
+    fail(p, token.start, "#syscall was removed: call sys.syscall0 to sys.syscall6 from std/os/linux/sys (or std/os/macos/sys), as in sys.syscall3(sys.Write, descriptor, &bytes[0], bytes.len)");
+    return NONE;
+  } else if (is(p, "#load")) {
+    lex(p); expect(p, "(");
     bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
     ++p->bracket_depth;
-    uint32_t first = NONE, last = NONE;
-    if (load) {
-      Token literal = p->token;
-      if (literal.kind != STRING) fail(p, literal.start, "expected string literal");
-      else { lex(p); first = node(p, EXP_STRING, literal.start, literal.end, NONE, (Token){0}); }
-    } else while (!is(p, ")") && !p->tree->error) {
-      append(p, &first, &last, expression(p, 0));
-      if (!take(p, ",")) break;
-    }
+    uint32_t first = NONE;
+    Token literal = p->token;
+    if (literal.kind != STRING) fail(p, literal.start, "expected string literal");
+    else { lex(p); first = node(p, EXP_STRING, literal.start, literal.end, NONE, (Token){0}); }
     --p->bracket_depth;
     p->no_struct_literal = prev_no_struct;
     uint32_t end = p->token.end; expect(p, ")");
-    left = node(p, load ? EXP_LOAD : EXP_SYSCALL, token.start, end, first, (Token){0});
+    left = node(p, EXP_LOAD, token.start, end, first, (Token){0});
   } else if (is(p, "#asm")) {
     lex(p); expect(p, "(");
     bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;

@@ -23,9 +23,9 @@ fn native_directory_next(directory: *Directory, entry: *DirectoryEntry) isize {
   if !is_open(&state.file) || directory.storage.len < 24 { return -9 }
   for {
     if state.offset >= state.used {
-      value := #syscall(sys.Getdents64, state.file.descriptor, &directory.storage[0], directory.storage.len)
+      value := sys.syscall3(sys.Getdents64, state.file.descriptor, &directory.storage[0], directory.storage.len)
       for value == -4 {
-        value = #syscall(sys.Getdents64, state.file.descriptor, &directory.storage[0], directory.storage.len)
+        value = sys.syscall3(sys.Getdents64, state.file.descriptor, &directory.storage[0], directory.storage.len)
       }
       if value < 0 { return value }
       if value == 0 { return 0 }
@@ -62,7 +62,7 @@ fn native_directory_next(directory: *Directory, entry: *DirectoryEntry) isize {
 // Missing STATX_TYPE, STATX_INO or STATX_SIZE fails; missing times read 0.
 fn statx_metadata(directory: isize, path: *const u8, flags: usize, info: *Metadata) isize {
   raw: [32]u64
-  result := #syscall(sys.Statx, directory, path, flags, 2047, &raw[0])
+  result := sys.syscall5(sys.Statx, directory, path, flags, 2047, &raw[0])
   if result < 0 { return result }
   if (raw[0] & 769) != 769 { return -95 }
   info.* = Metadata{ size: raw[5], inode: raw[4], device: raw[17], mode: #cast(u16, (raw[3] >> 32)) }
@@ -103,19 +103,19 @@ fn native_remove(path: []const u8) isize {
   storage: [4096 + mem.ArenaBufferOverhead]u8
   raw := terminated(path, storage[..])
   if raw == nil { return -36 }
-  return #syscall(sys.Unlinkat, -100, raw, 0)
+  return sys.syscall3(sys.Unlinkat, -100, raw, 0)
 }
 fn native_remove_directory(path: []const u8) isize {
   storage: [4096 + mem.ArenaBufferOverhead]u8
   raw := terminated(path, storage[..])
   if raw == nil { return -36 }
-  return #syscall(sys.Unlinkat, -100, raw, 512)
+  return sys.syscall3(sys.Unlinkat, -100, raw, 512)
 }
 fn native_make_directory(path: []const u8, mode: usize) isize {
   storage: [4096 + mem.ArenaBufferOverhead]u8
   raw := terminated(path, storage[..])
   if raw == nil { return -36 }
-  return #syscall(sys.Mkdirat, -100, raw, mode)
+  return sys.syscall3(sys.Mkdirat, -100, raw, mode)
 }
 fn native_rename(old_path: []const u8, new_path: []const u8) isize {
   old_storage: [4096 + mem.ArenaBufferOverhead]u8
@@ -124,7 +124,7 @@ fn native_rename(old_path: []const u8, new_path: []const u8) isize {
   new_raw := terminated(new_path, new_storage[..])
   if old_raw == nil || new_raw == nil { return -36 }
   // renameat2 with no flags: riscv64 has no renameat.
-  return #syscall(sys.Renameat2, -100, old_raw, -100, new_raw, 0)
+  return sys.syscall5(sys.Renameat2, -100, old_raw, -100, new_raw, 0)
 }
 // renameat2 RENAME_NOREPLACE where the architecture and file system have
 // it; otherwise a hard link and an unlink, which fail for directories.
@@ -137,13 +137,13 @@ fn native_rename_exclusive(old_path: []const u8, new_path: []const u8) isize {
   code := rename_no_replace(old_raw, new_raw)
   // ENOSYS, or EINVAL from a file system without the flag.
   if code != -38 && code != -22 { return code }
-  linked := #syscall(sys.Linkat, -100, old_raw, -100, new_raw, 0)
+  linked := sys.syscall5(sys.Linkat, -100, old_raw, -100, new_raw, 0)
   // EPERM: a directory, or a file system without hard links.
   if linked == -1 { return -95 }
   if linked < 0 { return linked }
-  removed := #syscall(sys.Unlinkat, -100, old_raw, 0)
+  removed := sys.syscall3(sys.Unlinkat, -100, old_raw, 0)
   if removed < 0 {
-    _ = #syscall(sys.Unlinkat, -100, new_raw, 0)
+    _ = sys.syscall3(sys.Unlinkat, -100, new_raw, 0)
   }
   return removed
 }
@@ -196,7 +196,7 @@ fn native_copy_range(source: *File, offset: u64, destination: *File, length: u64
 fn native_clone(source: *const File, path: []const u8, mode: usize, cloned: *bool) isize {
   created := open_flags(path, 193, mode)
   if created < 0 { return created }
-  shared := #syscall(sys.Ioctl, created, 1074041865, source.descriptor)
+  shared := sys.syscall3(sys.Ioctl, created, 1074041865, source.descriptor)
   if shared == 0 {
     cloned.* = true
     return created
@@ -214,18 +214,18 @@ fn native_symbolic_link(target: []const u8, link: []const u8) isize {
   target_raw := terminated(target, target_storage[..])
   link_raw := terminated(link, link_storage[..])
   if target_raw == nil || link_raw == nil { return -36 }
-  return #syscall(sys.Symlinkat, target_raw, -100, link_raw)
+  return sys.syscall3(sys.Symlinkat, target_raw, -100, link_raw)
 }
 fn native_read_link(path: []const u8, destination: []u8) isize {
   storage: [4096 + mem.ArenaBufferOverhead]u8
   raw := terminated(path, storage[..])
   if raw == nil { return -36 }
-  return #syscall(sys.Readlinkat, -100, raw, &destination[0], destination.len)
+  return sys.syscall4(sys.Readlinkat, -100, raw, &destination[0], destination.len)
 }
 fn native_sync_directory(path: []const u8) isize {
   opened := open_flags(path, directory_flag, 0)
   if opened < 0 { return opened }
-  code := #syscall(sys.Fsync, opened)
+  code := sys.syscall1(sys.Fsync, opened)
   _ = native_close(opened)
   return code
 }
@@ -233,7 +233,7 @@ fn native_truncate(path: []const u8, length: u64) isize {
   storage: [4096 + mem.ArenaBufferOverhead]u8
   name := terminated(path, storage[..])
   if name == nil { return -36 }
-  return #syscall(sys.Truncate, name, length)
+  return sys.syscall2(sys.Truncate, name, length)
 }
 
 fn native_environment(variable: []const u8, destination: []u8) []u8!io.IoErr {
@@ -269,30 +269,30 @@ fn native_unlink_at(parent: isize, name: []const u8, flags: usize) isize {
   storage: [4096]u8
   raw := terminated(name, storage[..])
   if raw == nil { return -36 }
-  return #syscall(sys.Unlinkat, parent, raw, flags)
+  return sys.syscall3(sys.Unlinkat, parent, raw, flags)
 }
 // O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC. Never descends through symlinks.
 fn native_open_directory_at(parent: isize, name: []const u8) isize {
   storage: [4096]u8
   raw := terminated(name, storage[..])
   if raw == nil { return -36 }
-  return #syscall(sys.Openat, parent, raw, directory_flag | no_follow_flag | 524288, 0)
+  return sys.syscall4(sys.Openat, parent, raw, directory_flag | no_follow_flag | 524288, 0)
 }
 
 // renameat2, fchmod, faccessat and copy_file_range: the compiler maps each to
 // the target's own number on x86-64, AArch64 and RISC-V.
 // renameat2 with RENAME_NOREPLACE.
 fn rename_no_replace(old_path: *const u8, new_path: *const u8) isize {
-  return #syscall(sys.Renameat2, -100, old_path, -100, new_path, 1)
+  return sys.syscall5(sys.Renameat2, -100, old_path, -100, new_path, 1)
 }
 fn change_mode(handle: isize, mode: usize) isize {
-  return #syscall(sys.Fchmod, handle, mode)
+  return sys.syscall2(sys.Fchmod, handle, mode)
 }
 // faccessat(AT_FDCWD, path, X_OK) with the real user and group, as access.
 fn access_execute(path: *const u8, _info: Metadata) bool {
-  return #syscall(sys.Faccessat, -100, path, 1) == 0
+  return sys.syscall3(sys.Faccessat, -100, path, 1) == 0
 }
 // The source offset advances in offset; the destination position moves.
 fn copy_file_range(source: isize, offset: *i64, destination: isize, length: usize) isize {
-  return #syscall(sys.CopyFileRange, source, offset, destination, 0, length, 0)
+  return sys.syscall6(sys.CopyFileRange, source, offset, destination, 0, length, 0)
 }

@@ -38,7 +38,8 @@ fn main() {
  require(again == first)
 }
 '''
-LINUX = '''use watch "std/fs/watch"
+LINUX = '''use sys "std/os/linux/sys"
+use watch "std/fs/watch"
 use io "heap/io"
 fn require(ok: bool) { if !ok { #panic("watch read after failure") } }
 // The system code for System, 1 for InvalidInput, 2 for anything else.
@@ -62,18 +63,18 @@ fn main() {
  first := next_failure(&state)
  require(first == 1)
  descriptors: [2]i32
- require(#syscall(293, &descriptors[0], 2048) == 0)
- defer { _ = #syscall(3, descriptors[0])
- _ = #syscall(3, descriptors[1]) }
+ require(sys.syscall2(293, &descriptors[0], 2048) == 0)
+ defer { _ = sys.syscall1(3, descriptors[0])
+ _ = sys.syscall1(3, descriptors[1]) }
  byte: [1]u8 = [91]
- require(#syscall(1, descriptors[1], &byte[0], 1) == 1)
+ require(sys.syscall3(1, descriptors[1], &byte[0], 1) == 1)
  state.descriptor = #cast(isize, descriptors[0])
  for i in 0..3 {
   result := next_failure(&state)
   require(result == first && state.used == 0)
  }
  byte[0] = 0
- require(#syscall(0, descriptors[0], &byte[0], 1) == 1 && byte[0] == 91)
+ require(sys.syscall3(0, descriptors[0], &byte[0], 1) == 1 && byte[0] == 91)
  state = watch.Watcher{storage: backing[..], used: 273}
  malformed := next_failure(&state)
  require(malformed == -74)

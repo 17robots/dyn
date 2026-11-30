@@ -174,7 +174,7 @@ static void expression(Dump *d, const DynIrExpr *e) {
     K(LEN,"len"); K(ENUM,"enum"); K(GLOBAL,"global"); K(FUNCTION,"function");
     K(INDIRECT_CALL,"indirect_call"); K(SIZE,"size"); K(ALIGN,"align");
     K(TYPEOF,"typeof"); K(CAST,"cast"); K(BITCAST,"bitcast");
-    K(SYSCALL,"syscall"); K(TYPE,"type"); K(OFFSET,"offset");
+    K(TYPE,"type"); K(OFFSET,"offset"); K(ASM,"asm"); K(ASM_RESULT,"asm_result");
     /* Error lowering replaces these with new nodes and leaves the originals
        in the table, unreferenced (generic templates keep theirs too). */
     K(TRY,"source"); K(CATCH,"source"); K(TAKE,"source");
@@ -192,6 +192,8 @@ static void expression(Dump *d, const DynIrExpr *e) {
     case DYN_EXPR_NAME: LOCAL("local",e->integer); break;
     case DYN_EXPR_GLOBAL: ref(d,"global","global",e->integer,p->global_count,false); break;
     case DYN_EXPR_FUNCTION: ref(d,"function","function",e->integer,p->function_count,false); break;
+    case DYN_EXPR_ASM: ref(d,"string","string",e->integer,p->string_count,false); ITEMS(e); break;
+    case DYN_EXPR_ASM_RESULT: raw(d,"index",e->integer); break;
     case DYN_EXPR_CALL:
       ref(d,"function","function",e->integer,p->function_count,false); ITEMS(e); break;
     case DYN_EXPR_INDIRECT_CALL:
@@ -207,7 +209,7 @@ static void expression(Dump *d, const DynIrExpr *e) {
       break;
     case DYN_EXPR_ENUM:
       ref(d,"variant","variant",e->integer,p->variant_count,false); ITEMS(e); break;
-    case DYN_EXPR_ARRAY: case DYN_EXPR_SYSCALL: ITEMS(e); break;
+    case DYN_EXPR_ARRAY: ITEMS(e); break;
     case DYN_EXPR_FIELD:
       EX("base",e->left); num(d,"field",e->integer);
       if(e->left<p->expression_count) {

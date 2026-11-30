@@ -16,9 +16,9 @@ pub fn stderr() Writer {
 
 fn stdin_stream(_data: rawptr, destination: []u8) usize!IoErr {
   if destination.len == 0 { return 0 }
-  value := #syscall(sys.Read, 0, &destination[0], destination.len)
+  value := sys.syscall3(sys.Read, 0, &destination[0], destination.len)
   for value == -4 {
-    value = #syscall(sys.Read, 0, &destination[0], destination.len)
+    value = sys.syscall3(sys.Read, 0, &destination[0], destination.len)
   }
   if value < 0 { fail native_err(value) }
   return #cast(usize, value)
@@ -28,7 +28,7 @@ fn stdin_stream(_data: rawptr, destination: []u8) usize!IoErr {
 fn write_descriptor(descriptor: isize, source: []const u8) usize!IoErr {
   written: usize = 0
   for written < source.len {
-    value := #syscall(sys.Write, descriptor, &source[written], source.len - written)
+    value := sys.syscall3(sys.Write, descriptor, &source[written], source.len - written)
     if value == -4 { } else if value <= 0 {
       if value == 0 {
         value = -5

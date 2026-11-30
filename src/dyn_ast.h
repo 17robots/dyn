@@ -83,7 +83,6 @@ typedef enum {
   DYN_EXPR_TYPEOF,
   DYN_EXPR_CAST,
   DYN_EXPR_BITCAST,
-  DYN_EXPR_SYSCALL,
   /* A type passed as a call argument; type holds the type. */
   DYN_EXPR_TYPE,
   /* #offsetof: integer holds the struct type, item_start/item_count the field name's byte span. Sema folds it to an integer. */

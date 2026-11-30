@@ -610,7 +610,7 @@ collections, and ordinary algorithms belong in libraries.
 - Representation and pointers: `#slice` and `#init`.
 - Ownership: `#take(&value)` moves a `nocopy` value out and leaves `value` fresh.
 - Validation and termination: compile-time `#assert` and runtime `#panic`.
-- Build input and OS boundary: `#load` and `#syscall`.
+- Build input: `#load`.
 - Iteration: `#reverse` and `#step`, valid only in a `for` iterable.
 - Floating-point operations the hardware has: `#sqrt`, `#floor`, `#ceil`, `#trunc`, `#round` and `#fma`.
 - Device registers: `#volatile_load(T, address)` and `#volatile_store(T, address, value)`.
@@ -715,13 +715,12 @@ value operands. `#cast(T, value)` performs explicit numeric conversion
 or compatible pointer conversion; explicit integer-pointer casts serve OS ABI boundaries. Narrowing follows destination representation. `#bitcast(T, value)`
 requires numbers of equal size; it never takes pointers.
 `#max(T)` and `#min(T)` are the largest and smallest values of integer type `T`, as constants of
-type `T`; `#max(usize)` is the target's. `#syscall(number, args...)` returns `isize` and accepts at
-most six integer/pointer arguments. A Linux number is the x86-64 one: on aarch64 and riscv64 the
-compiler substitutes the number of the call with the same name, and a call the target lacks, such
-as `open`, is a compile error that names the replacement (`openat`). Only the number changes;
-arguments and structures keep each architecture's layout. It does not depend on `std`. The number
-may be a named constant: `std/os/linux/sys` and `std/os/macos/sys` name the calls std makes and
-other common ones, as in `#syscall(sys.Getpid)`.
+type `T`; `#max(usize)` is the target's. System calls are library code, not a builtin:
+`sys.syscall0(number)` to `sys.syscall6(number, a, b, c, d, e, f)` from `std/os/linux/sys` and
+`std/os/macos/sys` take integers or pointers, make the call with `#asm` and return the kernel's
+`isize` (a negative errno on failure, on macOS too). The modules name each call with the number
+of the build's architecture (`sys.Openat` is 257 on x86_64 and 56 on aarch64), and a call an
+architecture lacks has no constant there, so using it is a compile error on that architecture.
 `#offsetof(Type, field)` is a field's byte offset as a `usize` constant.
 `#init(pointer)` is a statement that sets `*T` to a fresh `T`, as a declaration without an
 initializer would: zero, then field defaults. It works for every type. `#take(&value)` returns

@@ -28,7 +28,7 @@ fn read_family(bytes: []const u8) usize {
 // closed and the failure returned.
 fn close_on_exec(descriptor: isize) isize {
   if descriptor < 0 { return descriptor }
-  set := #syscall(sys.Fcntl, descriptor, 2, 1)
+  set := sys.syscall3(sys.Fcntl, descriptor, 2, 1)
   if set < 0 {
     _ = native_close(descriptor)
     return set
@@ -36,17 +36,17 @@ fn close_on_exec(descriptor: isize) isize {
   return descriptor
 }
 fn native_socket(family: usize, kind: usize, protocol: usize) isize {
-  return close_on_exec(#syscall(sys.Socket, family, kind, protocol))
+  return close_on_exec(sys.syscall3(sys.Socket, family, kind, protocol))
 }
 fn native_accept(descriptor: isize, address: *u8, length: *u32, nonblocking: bool) isize {
-  return accepted_nonblocking(close_on_exec(#syscall(sys.Accept, descriptor, address, length)), nonblocking)
+  return accepted_nonblocking(close_on_exec(sys.syscall3(sys.Accept, descriptor, address, length)), nonblocking)
 }
 fn poll_native(descriptors: []PollDescriptor, milliseconds: i32) isize {
   data: *PollDescriptor = nil
   if descriptors.len > 0 {
     data = &descriptors[0]
   }
-  return #syscall(sys.Poll, data, descriptors.len, milliseconds)
+  return sys.syscall3(sys.Poll, data, descriptors.len, milliseconds)
 }
 
 struct MessageVector { data: *u8, length: usize }
@@ -59,9 +59,9 @@ pub fn receive_packet(descriptor: isize, bytes: []u8) usize!io.IoErr {
   }
   vector := MessageVector{ data: data, length: bytes.len }
   header := MessageHeader{ vectors: &vector, count: 1 }
-  value := #syscall(sys.Recvmsg, descriptor, &header, 0)
+  value := sys.syscall3(sys.Recvmsg, descriptor, &header, 0)
   for value == -4 {
-    value = #syscall(sys.Recvmsg, descriptor, &header, 0)
+    value = sys.syscall3(sys.Recvmsg, descriptor, &header, 0)
   }
   _ = try check(value)
   if (header.flags & 16) != 0 { return bytes.len + 1 }

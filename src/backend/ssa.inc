@@ -1349,27 +1349,6 @@ static int32_t ssa_expr_value(Ssa *s, DynExprId id, int32_t *second, unsigned de
   case DYN_EXPR_ASM_RESULT:
     if (e->integer >= 32 || s->asm_results[e->integer] < 0) { SSA_GIVE_UP(s); return 0; }
     return s->asm_results[e->integer];
-  case DYN_EXPR_SYSCALL: {
-    if (s->ctx->win64 || s->ctx->winarm64) break;
-    /* dyn_syscall6: six register arguments and the seventh on the stack. */
-    if (e->item_count > 7 || (uint64_t)e->item_start + e->item_count > ir->item_count) break;
-    int32_t items[21];
-    for (unsigned i = 0; i < 7; ++i) {
-      int32_t v;
-      if (i < e->item_count) {
-        DynExprId argument = ir->items[e->item_start + i].expression;
-        if (argument >= ir->expression_count || !scalar(ir, ir->expressions[argument].type)) { SSA_GIVE_UP(s); return 0; }
-        v = ssa_expr(s, argument, NULL, depth + 1);
-      } else v = ssa_const(s, 0, SC_INT);
-      items[3 * i] = v; items[3 * i + 1] = i < 6 || s->ctx->a64 || s->ctx->rv64 ? (int32_t)i : SSA_STACK; items[3 * i + 2] = 0;
-    }
-    int32_t call = ssa_emit(s, SO_CALL, SC_NONE, -1, -1, -1, 9, 1);
-    if (s->failed) return 0;
-    s->values[call].list = ssa_list(s, items, 21); s->values[call].count = 7;
-    if (s->outgoing < 8 && !s->ctx->a64 && !s->ctx->rv64) s->outgoing = 8;
-    s->calls = true;
-    return ssa_emit(s, SO_RESULT, SC_INT, call, -1, -1, 0, 0);
-  }
   case DYN_EXPR_STRUCT: case DYN_EXPR_ARRAY: {
     if (s->ctx->literal_offsets[id])
       return ssa_symbol(s, s->ctx->literals_symbol, SYM_LOCAL, s->ctx->literal_offsets[id] - 1);
@@ -2469,7 +2448,7 @@ static void ssa_assign(Ssa *s, const DynIrStmt *st) {
 static bool ssa_expression_calls(const DynIrProgram *ir, DynExprId id, unsigned depth) {
   if (id == DYN_NO_EXPR || id >= ir->expression_count || depth > MAX_DEPTH) return id != DYN_NO_EXPR;
   const DynIrExpr *e = &ir->expressions[id];
-  if (e->kind == DYN_EXPR_CALL || e->kind == DYN_EXPR_INDIRECT_CALL || e->kind == DYN_EXPR_SYSCALL) return true;
+  if (e->kind == DYN_EXPR_CALL || e->kind == DYN_EXPR_INDIRECT_CALL) return true;
   if (e->kind == DYN_EXPR_INT || e->kind == DYN_EXPR_BOOL || e->kind == DYN_EXPR_CHAR || e->kind == DYN_EXPR_FLOAT ||
       e->kind == DYN_EXPR_NAME || e->kind == DYN_EXPR_GLOBAL || e->kind == DYN_EXPR_STRING || e->kind == DYN_EXPR_NIL ||
       e->kind == DYN_EXPR_FUNCTION) return false;

@@ -29,18 +29,17 @@ const ExpAlign: u16 = 26
 const ExpOffset: u16 = 27
 const ExpTypeof: u16 = 28
 const ExpLoad: u16 = 29
-const ExpSyscall: u16 = 30
-const ExpStruct: u16 = 31
-const ExpMember: u16 = 32
-const ExpArray: u16 = 33
-const ExpGenericType: u16 = 34
-const ExpDotName: u16 = 35
-const ExpUnionType: u16 = 36
-const ExpFallibleType: u16 = 37
-const ExpTry: u16 = 38
-const ExpCatch: u16 = 39
-const ExpTake: u16 = 40
-const ExpAsm: u16 = 41
+const ExpStruct: u16 = 30
+const ExpMember: u16 = 31
+const ExpArray: u16 = 32
+const ExpGenericType: u16 = 33
+const ExpDotName: u16 = 34
+const ExpUnionType: u16 = 35
+const ExpFallibleType: u16 = 36
+const ExpTry: u16 = 37
+const ExpCatch: u16 = 38
+const ExpTake: u16 = 39
+const ExpAsm: u16 = 40
 
 const FlagConst: u16 = 1
 const FlagPublic: u16 = 2
@@ -645,38 +644,28 @@ fn parse_operand(p: *Parser, minimum: i32) u32 {
     if kind == ExpTypeof {
       primary = true
     }
-  } else if token_is(p, "#load") || token_is(p, "#syscall") {
-    load := token_is(p, "#load")
+  } else if token_is(p, "#syscall") {
+    fail(p, token.start, "#syscall was removed: call sys.syscall0 to sys.syscall6 from std/os/linux/sys (or std/os/macos/sys), as in sys.syscall3(sys.Write, descriptor, &bytes[0], bytes.len)")
+    return None
+  } else if token_is(p, "#load") {
     lex(p)
     expect(p, "(")
     prev_no_struct := p.no_struct_literal
     p.no_struct_literal = false
     p.bracket_depth += 1
     first := None
-    last := None
-    if load {
-      literal := p.token
-      if literal.kind != TokenKind.Text {
-        fail(p, literal.start, "expected string literal")
-      } else {
-        lex(p)
-        first = add_node(p, ExpString, literal.start, literal.end, None)
-      }
+    literal := p.token
+    if literal.kind != TokenKind.Text {
+      fail(p, literal.start, "expected string literal")
     } else {
-      for !token_is(p, ")") && !p.tree.failed {
-        chain(p, &first, &last, expression(p, 0))
-        if !take(p, ",") { break }
-      }
+      lex(p)
+      first = add_node(p, ExpString, literal.start, literal.end, None)
     }
     p.bracket_depth -= 1
     p.no_struct_literal = prev_no_struct
     end := p.token.end
     expect(p, ")")
-    kind := ExpSyscall
-    if load {
-      kind = ExpLoad
-    }
-    left = add_node(p, kind, token.start, end, first)
+    left = add_node(p, ExpLoad, token.start, end, first)
   } else if token_is(p, "#asm") {
     lex(p)
     expect(p, "(")

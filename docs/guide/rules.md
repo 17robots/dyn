@@ -86,7 +86,7 @@ behavior (std, vendor) is not language and is documented with each module.
     Std, core and heap are ordinary Dyn code that anyone could write.
 29. **Builtins start with `#`** and exist only for what the compiler must provide: `#cast`,
     `#bitcast`, `#wrapping`, `#sizeof`, `#alignof`, `#offsetof`, `#typeof`, `#slice`, `#init`,
-    `#take`, `#assert`, `#panic`, `#syscall`, `#reverse`, `#step`, `#max`, `#min`, `#load`,
+    `#take`, `#assert`, `#panic`, `#reverse`, `#step`, `#max`, `#min`, `#load`,
     `#sqrt`, `#floor`, `#ceil`, `#trunc`, `#round`, `#fma` where hardware has the
     instruction, and `#volatile_load`, `#volatile_store` for device registers. File directives: `#target` and `#link`.
 30. **Debug and release run valid programs the same way.** Debug adds information for debuggers;

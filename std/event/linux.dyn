@@ -10,7 +10,7 @@ const ControlRemove: usize = 2
 const ControlModify: usize = 3
 
 fn native_open() isize!io.IoErr {
-  value := #syscall(sys.EpollCreate1, 524288)
+  value := sys.syscall1(sys.EpollCreate1, 524288)
   if value < 0 { fail io.linux_err(value) }
   return value
 }
@@ -31,7 +31,7 @@ fn native_control(queue: *Queue, index: usize, entry: Entry) !io.IoErr {
   value := NativeEvent{}
   binary.store_u32_le(value.bytes[..4], entry.events)
   binary.store_u64_le(value.bytes[EventDataOffset..EventDataOffset + 8], index)
-  code := #syscall(sys.EpollCtl, queue.handle, operation, descriptor, &value)
+  code := sys.syscall4(sys.EpollCtl, queue.handle, operation, descriptor, &value)
   if code < 0 { fail io.linux_err(code) }
 }
 const NativeEventSize: usize = #sizeof(NativeEvent)
@@ -39,7 +39,8 @@ const NativeEventSize: usize = #sizeof(NativeEvent)
 // An interrupted epoll_wait fails with Interrupted; wait resumes it.
 fn native_wait(arena: *mem.Arena, queue: *Queue, timeout: i32) []Event!io.IoErr {
   native := #slice(#cast(*NativeEvent, &queue.native[0]), queue.batch)
-  code := #syscall(sys.EpollWait, queue.handle, &native[0], native.len, timeout)
+  // epoll_pwait on aarch64 and riscv64: no signal mask.
+  code := sys.syscall5(sys.EpollWait, queue.handle, &native[0], native.len, timeout, 0)
   if code < 0 { fail io.linux_err(code) }
   events := mem.push_array<Event>(arena, #cast(usize, code))
   for i in 0..events.len {

@@ -619,8 +619,8 @@ UTF-8, hashing, crypto primitives, containers, `heap/mem`, `heap/io`,
 `core/embedded/mmio`, `heap/fmt`, strings, parsers, codecs and images. The test suite
 checks each of them for riscv64-none, riscv32-none and thumbv7em-none. The
 std layer needs an operating system (`std/fs`, `std/net`, `std/process`,
-`std/thread`, `std/time`) and does not compile for these targets. `#syscall`
-is rejected.
+`std/thread`, `std/time`) and does not compile for these targets, and neither
+do the system calls of `std/os/linux/sys`.
 
 ## Limits
 

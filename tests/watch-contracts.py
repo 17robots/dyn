@@ -18,7 +18,8 @@ def bounded_descriptors():
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     resource.setrlimit(resource.RLIMIT_NOFILE, (64 if soft == resource.RLIM_INFINITY else min(64, soft), hard))
 
-SOURCE = r'''use watch "std/fs/watch"
+SOURCE = r'''use sys "std/os/linux/sys"
+use watch "std/fs/watch"
 use fs "std/fs"
 use io "heap/io"
 use bytes "core/bytes"
@@ -107,7 +108,7 @@ fn exhausted_open() {
   failed: bool = false
   for count < 128 {
     opened := watch.open(storage[..]) catch {
-      require(#syscall(72,0,1,0) >= 0, "syscall failure closed stdin")
+      require(sys.syscall3(72, 0, 1, 0) >= 0, "syscall failure closed stdin")
       failed = true
       break
     }
@@ -122,14 +123,14 @@ fn main() {
   require(!unopened.active, "default watcher is open")
   watch.close(&unopened)
   watch.close(&unopened)
-  require(#syscall(72,0,1,0) >= 0, "unopened close clobbered stdin")
+  require(sys.syscall3(72, 0, 1, 0) >= 0, "unopened close clobbered stdin")
   require(add_fails(&unopened,"."), "add unopened")
   require(remove_fails(&unopened,0), "remove unopened")
   require(next(&unopened).failed, "read unopened")
   storage: [272]u8
   for length in 0..272 {
     require(open_fails_capacity(storage[..length]), "short backing")
-    require(#syscall(72,0,1,0) >= 0, "failed open closed stdin")
+    require(sys.syscall3(72, 0, 1, 0) >= 0, "failed open closed stdin")
   }
   state := watch.open(storage[..]) catch { #panic("open watcher") }
   defer { watch.close(&state) }
@@ -159,7 +160,7 @@ fn main() {
   _ = event(&state)
   descriptor := state.descriptor
   watch.close(&state)
-  require(#syscall(72,descriptor,1,0) == -9, "descriptor leaked")
+  require(sys.syscall3(72, descriptor, 1, 0) == -9, "descriptor leaked")
   watch.close(&state)
   require(next(&state).failed, "read closed watcher")
   records()

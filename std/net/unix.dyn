@@ -9,44 +9,44 @@ fn native_interrupted(code: isize) bool {
   return code == -4
 }
 fn native_close(descriptor: isize) isize {
-  return #syscall(sys.Close, descriptor)
+  return sys.syscall1(sys.Close, descriptor)
 }
 fn native_listen(descriptor: isize, backlog: usize) isize {
-  return #syscall(sys.Listen, descriptor, backlog)
+  return sys.syscall2(sys.Listen, descriptor, backlog)
 }
 fn native_shutdown(descriptor: isize, how: usize) isize {
-  return #syscall(sys.Shutdown, descriptor, how)
+  return sys.syscall2(sys.Shutdown, descriptor, how)
 }
 fn native_connect(descriptor: isize, address: *const u8, length: usize) isize {
-  return #syscall(sys.Connect, descriptor, address, length)
+  return sys.syscall3(sys.Connect, descriptor, address, length)
 }
 fn native_bind(descriptor: isize, address: *const u8, length: usize) isize {
-  return #syscall(sys.Bind, descriptor, address, length)
+  return sys.syscall3(sys.Bind, descriptor, address, length)
 }
 fn native_local(descriptor: isize, address: *u8, length: *u32) isize {
-  return #syscall(sys.Getsockname, descriptor, address, length)
+  return sys.syscall3(sys.Getsockname, descriptor, address, length)
 }
 fn native_peer(descriptor: isize, address: *u8, length: *u32) isize {
-  return #syscall(sys.Getpeername, descriptor, address, length)
+  return sys.syscall3(sys.Getpeername, descriptor, address, length)
 }
 fn native_send(descriptor: isize, data: *const u8, length: usize, flags: usize, address: *const u8, address_length: usize) isize {
-  return #syscall(sys.Sendto, descriptor, data, length, flags, address, address_length)
+  return sys.syscall6(sys.Sendto, descriptor, data, length, flags, address, address_length)
 }
 fn native_receive(descriptor: isize, data: *u8, length: usize, flags: usize, address: *u8, address_length: *u32) isize {
-  return #syscall(sys.Recvfrom, descriptor, data, length, flags, address, address_length)
+  return sys.syscall6(sys.Recvfrom, descriptor, data, length, flags, address, address_length)
 }
 fn native_set_option(descriptor: isize, level: usize, option: usize, data: rawptr, length: usize) isize {
-  return #syscall(sys.Setsockopt, descriptor, level, option, #cast(usize, data), length)
+  return sys.syscall5(sys.Setsockopt, descriptor, level, option, #cast(usize, data), length)
 }
 fn native_get_option(descriptor: isize, level: usize, option: usize, data: rawptr, length: *u32) isize {
-  return #syscall(sys.Getsockopt, descriptor, level, option, #cast(usize, data), length)
+  return sys.syscall5(sys.Getsockopt, descriptor, level, option, #cast(usize, data), length)
 }
 // F_GETFL and F_SETFL with the kernel's O_NONBLOCK.
 fn native_nonblocking(descriptor: isize, enabled: bool) isize {
-  flags := #syscall(sys.Fcntl, descriptor, 3, 0)
+  flags := sys.syscall3(sys.Fcntl, descriptor, 3, 0)
   if flags < 0 { return flags }
   if enabled { flags = flags | NonblockingFlag } else { flags = flags & ~NonblockingFlag }
-  return #syscall(sys.Fcntl, descriptor, 4, flags)
+  return sys.syscall3(sys.Fcntl, descriptor, 4, flags)
 }
 struct TimeValue { seconds: isize, microseconds: isize }
 fn native_timeout(descriptor: isize, milliseconds: usize, sending: bool) isize {

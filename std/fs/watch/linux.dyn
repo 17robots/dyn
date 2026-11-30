@@ -24,7 +24,7 @@ pub struct Watcher { descriptor: isize, active: bool, storage: []u8, used: usize
 // storage holds event records: at least 272 bytes.
 pub fn open(storage: []u8) Watcher!io.IoErr {
   if storage.len < 272 { fail io.linux_err(-28) }
-  descriptor := #syscall(sys.InotifyInit1, 526336)
+  descriptor := sys.syscall1(sys.InotifyInit1, 526336)
   if descriptor < 0 { fail io.linux_err(descriptor) }
   return Watcher{ descriptor: descriptor, active: true, storage: storage }
 }
@@ -33,18 +33,18 @@ pub fn add(state: *Watcher, path: []const u8, mask: u32) i32!io.IoErr {
   if path.len == 0 || !state.active { fail io.linux_err(-22) }
   storage: [4096 + mem.ArenaBufferOverhead]u8
   name := c.string_into(storage[..], path) catch { fail io.linux_err(-36) }
-  value := #syscall(sys.InotifyAddWatch, state.descriptor, name, mask)
+  value := sys.syscall3(sys.InotifyAddWatch, state.descriptor, name, mask)
   if value < 0 { fail io.linux_err(value) }
   return #cast(i32, value)
 }
 pub fn remove(state: *Watcher, watch: i32) !io.IoErr {
   if !state.active { fail io.linux_err(-9) }
-  value := #syscall(sys.InotifyRmWatch, state.descriptor, watch)
+  value := sys.syscall2(sys.InotifyRmWatch, state.descriptor, watch)
   if value < 0 { fail io.linux_err(value) }
 }
 pub fn close(state: *Watcher) {
   if !state.active { return }
-  _ = #syscall(sys.Close, state.descriptor)
+  _ = sys.syscall1(sys.Close, state.descriptor)
   state.descriptor = 0
   state.active = false
   state.used = 0

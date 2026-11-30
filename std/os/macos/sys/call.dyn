@@ -1,0 +1,34 @@
+#target(kernel: darwin)
+// Darwin system calls: syscall0 to syscall6 make the call numbered in
+// sys.dyn (the BSD class is added here) and return its result, or the
+// error as a negative errno, as on Linux:
+//
+//   written := sys.syscall3(sys.Write, descriptor, &bytes[0], bytes.len)
+//
+// Each argument is an integer or a pointer, passed as one register. The
+// instruction is #asm in call_<arch>.dyn: syscall on x86_64, svc #0x80 on
+// aarch64; Darwin sets the carry flag on failure with errno in the result
+// register, which the functions negate.
+
+pub fn syscall0(number: u64) isize {
+  return raw0(number)
+}
+pub fn syscall1<A>(number: u64, a: A) isize {
+  return raw1(number, #cast(usize, a))
+}
+pub fn syscall2<A, B>(number: u64, a: A, b: B) isize {
+  return raw2(number, #cast(usize, a), #cast(usize, b))
+}
+pub fn syscall3<A, B, C>(number: u64, a: A, b: B, c: C) isize {
+  return raw3(number, #cast(usize, a), #cast(usize, b), #cast(usize, c))
+}
+pub fn syscall4<A, B, C, D>(number: u64, a: A, b: B, c: C, d: D) isize {
+  return raw4(number, #cast(usize, a), #cast(usize, b), #cast(usize, c), #cast(usize, d))
+}
+pub fn syscall5<A, B, C, D, E>(number: u64, a: A, b: B, c: C, d: D, e: E) isize {
+  return raw5(number, #cast(usize, a), #cast(usize, b), #cast(usize, c), #cast(usize, d), #cast(usize, e))
+}
+pub fn syscall6<A, B, C, D, E, F>(number: u64, a: A, b: B, c: C, d: D, e: E, f: F) isize {
+  return raw6(number, #cast(usize, a), #cast(usize, b), #cast(usize, c), #cast(usize, d), #cast(usize, e),
+    #cast(usize, f))
+}

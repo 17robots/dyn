@@ -364,7 +364,7 @@ static uint32_t src_statement_body(Parser *p) {
       unsigned kind = p->tree->nodes[child].kind;
       if (kind != SRC_BLOCK && kind != EXP_CALL && kind != EXP_CATCH && kind != SRC_ASSIGNMENT &&
           kind != SRC_IF && kind != SRC_CASE && kind != SRC_FOR &&
-          kind != SRC_PANIC && kind != EXP_SYSCALL && kind != EXP_ASM)
+          kind != SRC_PANIC && kind != EXP_ASM)
         fail(p, start, "invalid deferred statement");
     }
     return src_node(p, is_errdefer ? SRC_ERRDEFER : SRC_DEFER, start, src_end(p, child, start), child);
@@ -420,8 +420,7 @@ static uint32_t src_statement_body(Parser *p) {
     p->tree->nodes[value].next = right;
     return node(p, (ExpKind)SRC_ASSIGNMENT, start, p->tree->nodes[right].end, value, operator);
   }
-  if (p->tree->nodes[value].kind != EXP_CALL && p->tree->nodes[value].kind != EXP_SYSCALL &&
-      p->tree->nodes[value].kind != EXP_ASM &&
+  if (p->tree->nodes[value].kind != EXP_CALL && p->tree->nodes[value].kind != EXP_ASM &&
       p->tree->nodes[value].kind != EXP_TRY && p->tree->nodes[value].kind != EXP_CATCH &&
       !(p->tree->nodes[value].kind == EXP_LEN && at(p, start, "#init"))) {
     fail(p, start, "expression is not a statement"); return NONE;

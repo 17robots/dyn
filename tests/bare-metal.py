@@ -167,7 +167,7 @@ for target, bits, machine, low, high, variable, program, board in TARGETS:
         (work / 'syscall/main.dyn').write_text('fn main() {\n  _ = #syscall(1, 0)\n}\n')
         rejected = subprocess.run([DYN, 'check', str(work / 'syscall'), '--target', target],
                                   capture_output=True, text=True, timeout=60)
-        assert rejected.returncode != 0 and '#syscall requires an operating system' in rejected.stderr, rejected
+        assert rejected.returncode != 0 and '#syscall was removed' in rejected.stderr, rejected
         (work / 'files').mkdir()
         (work / 'files/main.dyn').write_text('use "std/fs"\n\nfn main() {\n}\n')
         missing = subprocess.run([DYN, 'check', str(work / 'files'), '--target', target],

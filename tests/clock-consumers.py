@@ -8,7 +8,8 @@ import subprocess
 import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
-SOURCE = '''use time "std/time"
+SOURCE = '''use sys "std/os/linux/sys"
+use time "std/time"
 use profile "std/profile"
 use testing "std/testing"
 use net "std/net"
@@ -31,8 +32,8 @@ fn main() {
   trace := profile.trace(events[..])
   filters: [4]Filter = [Filter{code:32,k:0}, Filter{code:21,jf:1,k:228}, Filter{code:6,k:327681}, Filter{code:6,k:2147418112}]
   program := Program{length:4,filter:&filters[0]}
-  require(#syscall(157,38,1,0,0,0)==0)
-  require(#syscall(317,1,0,&program)==0)
+  require(sys.syscall5(157, 38, 1, 0, 0, 0)==0)
+  require(sys.syscall3(317, 1, 0, &program)==0)
   // The clock now reads zero. Its consumers keep working: nothing fails.
   profile.finish(&trace, span)
   profile.finish(&trace, profile.Span{})
@@ -56,7 +57,7 @@ fn main() {
   captured := process.capture(arena, "/bin/sh", arguments[..], process.Options{}, process.CaptureOptions{timeout_milliseconds:1000}) catch { #panic("capture") }
   require(captured.exit.finished && captured.exit.code == 0)
   wait_status: i32 = 0
-  require(#syscall(61,-1,&wait_status,1,0) == -10)
+  require(sys.syscall4(61, -1, &wait_status, 1, 0) == -10)
 }
 '''
 

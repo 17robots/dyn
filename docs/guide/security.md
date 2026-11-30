@@ -20,7 +20,7 @@ Trust boundaries:
   application supplies synchronization or partitions ownership.
 
 Release checklist: run `just test` and `just release-check`, review
-new `rawptr`/`#syscall`/foreign declarations, fuzz changed parsers, and test every affected native
+new `rawptr`, `sys.syscall*` and foreign declarations, fuzz changed parsers, and test every affected native
 target. Security-sensitive APIs document borrowing, ownership, capacity, provider errors, and any
 data-dependent behavior. Dyn is pre-1.0 and has not received an independent security audit.
 

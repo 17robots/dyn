@@ -78,7 +78,7 @@ pub fn join(thread: *Thread) !io.IoErr {
       thread.stack = thread.stack[..0]
       return
     }
-    result := #syscall(sys.Futex, &thread.tid, 0, tid, 0, 0, 0)
+    result := sys.syscall6(sys.Futex, &thread.tid, 0, tid, 0, 0, 0)
     if result < 0 && result != -4 && result != -11 { fail io.linux_err(result) }
   }
 }
@@ -87,14 +87,14 @@ pub fn id(thread: *const Thread) u32 {
   return atomic.load_u32(&thread.tid, atomic.SeqCst)
 }
 pub fn yield_now() {
-  _ = #syscall(sys.SchedYield)
+  _ = sys.syscall0(sys.SchedYield)
 }
 
 // CPUs this process may run on (its affinity mask), at least 1. Use it to size
 // worker pools; it can change while the process runs.
 pub fn cpu_count() usize {
   mask: [128]u8
-  written := #syscall(sys.SchedGetaffinity, 0, mask.len, &mask[0])
+  written := sys.syscall3(sys.SchedGetaffinity, 0, mask.len, &mask[0])
   if written <= 0 { return 1 }
   count: usize = 0
   for byte in mask[..#cast(usize, written)] {

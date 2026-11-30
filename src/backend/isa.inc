@@ -707,20 +707,6 @@ static void isa_store_descriptor(BackendContext *ctx, DynType type) {
   CODE(0x49,0x89,0x03,0x49,0x89,0x53,8);
 }
 /* dyn_syscall6(a, b, c, d, e, f, number): seven pushed values, first pushed first. */
-static void isa_syscall(BackendContext *ctx) {
-  if (ctx->rv32 || ctx->t32) { ctx->text.failed = true; return; }
-  if (ctx->rv64) { for(unsigned i=0;i<7;++i)rv_memory(ctx,false,10+i,2,16*(6-i),3,false);runtime_call(ctx,9);ctx->stack_slots-=7;rv_address(ctx,2,2,112); return; }
-  if (ctx->a64) {
-    for (unsigned i = 0; i < 7; ++i) a64_sp_offset(ctx, A64_LDR, i, 16 * (6 - i));
-    runtime_call(ctx, 9); isa_drop(ctx, 7);
-    return;
-  }
-  const unsigned char regs[]={0xbc,0xb4,0x94,0x8c,0x84,0x8c};
-  for (unsigned i=0;i<6;++i) { byte(ctx,i<4?0x48:0x4c); CODE(0x8b); byte(ctx,regs[i]); byte(ctx,0x24); word(ctx,8*(6-i)); }
-  unsigned reserved=(1+((ctx->stack_slots+1)&1))*8;
-  CODE(0x48,0x8b,0x04,0x24,0x48,0x81,0xec); word(ctx,reserved); CODE(0x48,0x89,0x04,0x24);
-  runtime_call(ctx,9); CODE(0x48,0x81,0xc4); word(ctx,reserved+56); ctx->stack_slots-=7;
-}
 static void isa_int_to_float(BackendContext *ctx, bool f32, bool unsigned64) {
   if (ctx->t32) { t32_int_to_float(ctx, f32, unsigned64); return; }
   if (ctx->rv32) { r32_int_to_float(ctx, f32, unsigned64); return; }

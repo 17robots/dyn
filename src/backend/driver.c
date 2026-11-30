@@ -1869,19 +1869,6 @@ static bool expression_value(BackendContext *ctx, const DynIrProgram *ir, const 
     normalize(ctx, e->type);
     return true;
   }
-  if (e->kind==DYN_EXPR_SYSCALL) {
-    if (ctx->win64 || ctx->winarm64) return false; /* no Windows system call runtime */
-    if (e->item_count>7 || (uint64_t)e->item_start+e->item_count>ir->item_count) return false;
-    for (unsigned i=0;i<7;++i) {
-      if (i<e->item_count) {
-        DynExprId id=ir->items[e->item_start+i].expression;
-        if (id>=ir->expression_count || !scalar(ir,ir->expressions[id].type) || !expression(ctx,ir,f,id,depth+1)) return false;
-      } else isa_zero(ctx, R_A);
-      isa_push(ctx, R_A);
-    }
-    isa_syscall(ctx);
-    return !ctx->text.failed && !ctx->relocation_failed;
-  }
   if (e->kind==DYN_EXPR_ENUM) {
     if (!dyn_type_is_enum(e->type) || e->type-DYN_TYPE_ENUM_BASE>=ir->enum_count || e->integer>=ir->variant_count) return false;
     const DynIrEnum *en=&ir->enums[e->type-DYN_TYPE_ENUM_BASE];
@@ -2383,7 +2370,7 @@ static bool expression_scratch(BackendContext *ctx, const DynIrProgram *ir,DynEx
       *slots+=(unsigned)needed; ctx->pack_offsets[id]=0u-8*(ctx->local_words+*slots);
     }
   }
-  if (e->kind==DYN_EXPR_SYSCALL || e->kind==DYN_EXPR_ENUM || e->kind==DYN_EXPR_ARRAY || e->kind==DYN_EXPR_STRUCT || e->kind==DYN_EXPR_CALL || e->kind==DYN_EXPR_INDIRECT_CALL) {
+  if (e->kind==DYN_EXPR_ENUM || e->kind==DYN_EXPR_ARRAY || e->kind==DYN_EXPR_STRUCT || e->kind==DYN_EXPR_CALL || e->kind==DYN_EXPR_INDIRECT_CALL) {
     if ((uint64_t)e->item_start+e->item_count>ir->item_count) return false;
     for (uint32_t i=0;i<e->item_count;++i) if (!expression_scratch(ctx, ir,ir->items[e->item_start+i].expression,depth+1,slots)) return false;
     if (e->kind==DYN_EXPR_CALL || e->kind==DYN_EXPR_INDIRECT_CALL)

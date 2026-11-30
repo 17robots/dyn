@@ -1,0 +1,75 @@
+#target(kernel: linux, arch: riscv64)
+// The system call instruction: the number in a7, arguments in a0-a5;
+// ecall returns in a0. Each function's parameters arrive in a0-a6
+// (number in a0), so it moves them down one register.
+
+fn raw0(number: u64) isize {
+  #asm({
+    "mv a7, a0"
+    "ecall"
+    "ret"
+  })
+}
+fn raw1(number: u64, a: usize) isize {
+  #asm({
+    "mv a7, a0"
+    "mv a0, a1"
+    "ecall"
+    "ret"
+  })
+}
+fn raw2(number: u64, a: usize, b: usize) isize {
+  #asm({
+    "mv a7, a0"
+    "mv a0, a1"
+    "mv a1, a2"
+    "ecall"
+    "ret"
+  })
+}
+fn raw3(number: u64, a: usize, b: usize, c: usize) isize {
+  #asm({
+    "mv a7, a0"
+    "mv a0, a1"
+    "mv a1, a2"
+    "mv a2, a3"
+    "ecall"
+    "ret"
+  })
+}
+fn raw4(number: u64, a: usize, b: usize, c: usize, d: usize) isize {
+  #asm({
+    "mv a7, a0"
+    "mv a0, a1"
+    "mv a1, a2"
+    "mv a2, a3"
+    "mv a3, a4"
+    "ecall"
+    "ret"
+  })
+}
+fn raw5(number: u64, a: usize, b: usize, c: usize, d: usize, e: usize) isize {
+  #asm({
+    "mv a7, a0"
+    "mv a0, a1"
+    "mv a1, a2"
+    "mv a2, a3"
+    "mv a3, a4"
+    "mv a4, a5"
+    "ecall"
+    "ret"
+  })
+}
+fn raw6(number: u64, a: usize, b: usize, c: usize, d: usize, e: usize, f: usize) isize {
+  #asm({
+    "mv a7, a0"
+    "mv a0, a1"
+    "mv a1, a2"
+    "mv a2, a3"
+    "mv a3, a4"
+    "mv a4, a5"
+    "mv a5, a6"
+    "ecall"
+    "ret"
+  })
+}

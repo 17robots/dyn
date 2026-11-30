@@ -24,13 +24,13 @@ fn read_family(bytes: []const u8) usize {
 }
 // SOCK_CLOEXEC: sockets, like files, do not leak into spawned programs.
 fn native_socket(family: usize, kind: usize, protocol: usize) isize {
-  return #syscall(sys.Socket, family, kind | 524288, protocol)
+  return sys.syscall3(sys.Socket, family, kind | 524288, protocol)
 }
 // One accept4 sets SOCK_CLOEXEC, and SOCK_NONBLOCK when asked.
 fn native_accept(descriptor: isize, address: *u8, length: *u32, nonblocking: bool) isize {
   flags: usize = 524288
   if nonblocking { flags = flags | 2048 }
-  return #syscall(sys.Accept4, descriptor, address, length, flags)
+  return sys.syscall4(sys.Accept4, descriptor, address, length, flags)
 }
 // ppoll on every architecture: aarch64 and riscv64 have no poll.
 struct PollTimeout { seconds: isize, nanoseconds: isize }
@@ -46,7 +46,7 @@ fn poll_native(descriptors: []PollDescriptor, timeout_milliseconds: i32) isize {
     timeout.nanoseconds = #cast(isize, (timeout_milliseconds % 1000)) * 1000000
     timeout_pointer = &timeout
   }
-  return #syscall(sys.Ppoll, descriptor_pointer, descriptors.len, timeout_pointer, 0, 8)
+  return sys.syscall5(sys.Ppoll, descriptor_pointer, descriptors.len, timeout_pointer, 0, 8)
 }
 
 // A value greater than capacity means the datagram was truncated.

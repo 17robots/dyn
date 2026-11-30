@@ -117,9 +117,6 @@ const char *lsp_builtin_hover(const char *text, size_t line, size_t character) {
       {"#asm", "#asm(\"text {}\", operands...) or #asm({ \"line\" \"line\" }, operands...)\nInstructions of the "
                "build target; each {} takes the next operand. Registers, widths, clobbers and memory effects come "
                "from the instruction table; never removed or reordered."},
-      {"#syscall",
-       "#syscall(number, arguments...) -> isize\nPerforms a target system call "
-       "with at most six integer or pointer arguments."},
       {"#panic", "#panic(message: []const u8) -> never\nRuns active defers, "
                  "prints a stack trace, and terminates execution."},
       {"#target", "#target(condition)\nIncludes a source file only when its "

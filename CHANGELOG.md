@@ -14,6 +14,20 @@ servers so they pick up the new `dyn`.
 
 ## Unreleased
 
+- (breaking) `#syscall` is gone. System calls are library code:
+  `sys.syscall0(number)` to `sys.syscall6(number, a, ..., f)` in
+  `std/os/linux/sys` and `std/os/macos/sys` take integers or pointers, make
+  the call with `#asm` (`syscall`, `svc`, `ecall`) and return the kernel's
+  `isize`, a negative errno on failure. Rewrite `#syscall(sys.Write, fd, p,
+  n)` as `sys.syscall3(sys.Write, fd, p, n)`, the digit being the number of
+  arguments; the compiler's error says so. The Linux constants now carry each
+  architecture's own number (`numbers_<arch>.dyn`, generated from the
+  kernel's tables), so the compiler's x86-64-to-other number translation is
+  gone too; `sys.Dup2` and `sys.EpollWait` are `dup3` and `epoll_pwait` off
+  x86_64 and need their extra argument, 0, passed. Bare system call numbers
+  are the architecture's own. A literal argument for a non-generic parameter
+  of a generic function now takes that parameter's type, so
+  `sys.syscall1(39, 0)` needs no cast.
 - `--linker-script FILE` is read by Dyn's own linker instead of handing the
   link to `ld.lld`: `ENTRY`, `MEMORY`, `SECTIONS` with output addresses,
   `AT`, `ALIGN`, `> region`/`AT> region`, input patterns, `KEEP`,

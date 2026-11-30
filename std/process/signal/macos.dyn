@@ -25,7 +25,7 @@ stops_sent: atomic.AtomicU32
 
 fn set_action(number: u64, handler: usize) isize {
   action := Action{ handler: handler }
-  return #syscall(sys.Sigaction, number, &action, 0)
+  return sys.syscall3(sys.Sigaction, number, &action, 0)
 }
 
 fn numbers(set: Set, storage: []u64) usize {
@@ -60,16 +60,16 @@ fn numbers(set: Set, storage: []u64) usize {
 fn platform_watch(set: Set) Watch!io.IoErr {
   chosen: [6]u64
   count := numbers(set, chosen[..])
-  queue := #syscall(sys.Kqueue)
+  queue := sys.syscall0(sys.Kqueue)
   if queue < 0 { fail io.darwin_err(queue) }
   changes: [6]Event
   for i in 0..count {
     // EVFILT_SIGNAL is -6; EV_ADD is 1.
     changes[i] = Event{ ident: chosen[i], filter: -6, flags: 1 }
   }
-  code := #syscall(sys.Kevent, queue, &changes[0], count, 0, 0, 0)
+  code := sys.syscall6(sys.Kevent, queue, &changes[0], count, 0, 0, 0)
   if code < 0 {
-    _ = #syscall(sys.Close, queue)
+    _ = sys.syscall1(sys.Close, queue)
     fail io.darwin_err(code)
   }
   for i in 0..count {
@@ -98,9 +98,9 @@ fn platform_next(state: *Watch, block: bool) Kind!io.IoErr {
   for true {
     code: isize = 0
     if block {
-      code = #syscall(sys.Kevent, state.handle, 0, 0, &event, 1, 0)
+      code = sys.syscall6(sys.Kevent, state.handle, 0, 0, &event, 1, 0)
     } else {
-      code = #syscall(sys.Kevent, state.handle, 0, 0, &event, 1, &zero)
+      code = sys.syscall6(sys.Kevent, state.handle, 0, 0, &event, 1, &zero)
     }
     if code == 1 {
       kind := Kind.None
@@ -140,7 +140,7 @@ fn platform_close(state: *Watch) bool {
   for i in 0..count {
     _ = set_action(chosen[i], 0)
   }
-  code := #syscall(sys.Close, state.handle)
+  code := sys.syscall1(sys.Close, state.handle)
   if state.set.suspend {
     _ = atomic.fetch_add_u32(&suspend_watches, 4294967295, atomic.SeqCst)
   }

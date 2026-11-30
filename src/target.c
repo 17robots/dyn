@@ -87,60 +87,6 @@ const char *dyn_target_property(const DynTarget *target, const char *key) {
   return NULL;
 }
 
-/* Dyn's portable Linux syscall numbers are the x86-64 ones. Each maps to the
-   target's call of the same name; a call the target lacks stays an error that
-   names its replacement. Two calls map to a superset whose extra trailing
-   argument is zero: dup2 to dup3 and epoll_wait to epoll_pwait. Number
-   translation does not change argument order or structure layout: clone takes
-   tls before child_tid on aarch64 and riscv64, and struct stat, struct
-   epoll_event and riscv64's struct sigaction differ from x86-64's. */
-enum { NONE = 0xFFFF };
-static const struct {
-  uint16_t portable, aarch64, riscv64;
-  const char *name, *replacement;
-} linux_syscalls[] = {
-#include "linux_syscalls.inc"
-};
-
-static size_t linux_syscall_row(uint64_t source) {
-  size_t low = 0, high = sizeof(linux_syscalls) / sizeof(linux_syscalls[0]);
-  while (low < high) {
-    size_t middle = low + (high - low) / 2;
-    if (linux_syscalls[middle].portable < source) low = middle + 1;
-    else high = middle;
-  }
-  return low < sizeof(linux_syscalls) / sizeof(linux_syscalls[0]) &&
-                 linux_syscalls[low].portable == source
-             ? low
-             : SIZE_MAX;
-}
-
-bool dyn_target_syscall_number(const DynTarget *target, uint64_t source,
-                               uint64_t *native) {
-  if (strcmp(target->kernel, "linux"))
-    return false;
-  if (!strcmp(target->arch, "x86_64")) {
-    *native = source;
-    return true;
-  }
-  size_t row = linux_syscall_row(source);
-  if (row == SIZE_MAX) return false;
-  uint16_t number = !strcmp(target->arch, "aarch64")   ? linux_syscalls[row].aarch64
-                    : !strcmp(target->arch, "riscv64") ? linux_syscalls[row].riscv64
-                                                       : NONE;
-  if (number == NONE) return false;
-  *native = number;
-  return true;
-}
-
-bool dyn_target_syscall_name(uint64_t source, const char **name, const char **replacement) {
-  size_t row = linux_syscall_row(source);
-  if (row == SIZE_MAX) return false;
-  *name = linux_syscalls[row].name;
-  *replacement = linux_syscalls[row].replacement;
-  return true;
-}
-
 unsigned dyn_target_pointer_bytes(const DynTarget *target) {
   return !strcmp(target->pointer_bits, "32") ? 4 : 8;
 }

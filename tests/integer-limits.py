@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""#max(T) and #min(T) are constants of T on every target, and #syscall takes
-a named constant from std/os/linux/sys on targets that map numbers."""
+"""#max(T) and #min(T) are constants of T on every target, and
+sys.syscall0 makes a system call numbered by std/os/linux/sys on each Linux
+architecture."""
 import os
 from pathlib import Path
 import shutil

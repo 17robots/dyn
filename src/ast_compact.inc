@@ -676,22 +676,6 @@ static DynExprId compact_expr_node(CompactNode node, const DynSource *s, DynAstP
       DynExprId expression = compact_expr(arg, s, a, errors);
       a->items[e.item_start + item_index++] = (DynAstItem){.expression = expression, .field_index = UINT32_MAX};
     }
-  } else if (!(k != EXP_SYSCALL)) {
-    e.kind = DYN_EXPR_SYSCALL;
-    e.type = DYN_TYPE_INFER;
-    e.item_start = (uint32_t)a->item_count;
-    e.item_count = compact_count(node);
-    if (!reserve_items(a, e.item_count)) {
-      compact_diagnostic(node, s, errors, "out of memory");
-      return DYN_NO_EXPR;
-    }
-    a->item_count += e.item_count;
-    uint32_t item_index = 0;
-    for (CompactNode arg = compact_first(node); !compact_null(arg); arg = compact_next(arg)) {
-      DynExprId expression = compact_expr(arg, s, a, errors);
-      a->items[e.item_start + item_index++] =
-          (DynAstItem){.expression = expression, .field_index = UINT32_MAX};
-    }
   } else if (!(k != EXP_PREFIX)) {
     e.kind = DYN_EXPR_UNARY;
     e.op = compact_operator(node, s);
@@ -1185,9 +1169,6 @@ static uint32_t compact_stmt(CompactNode n, const DynSource *s, DynAstProgram *a
       a->children[a->child_count++] = ids[i];
     }
     st.body_count = count;
-  } else if (!(k != EXP_SYSCALL)) {
-    st.kind = DYN_STMT_EXPR;
-    st.expression = compact_expr(n, s, a, errors);
   } else if (!(k != EXP_CALL) || k == EXP_LEN || k == EXP_TRY || k == EXP_CATCH) {
     /* A call, try/catch expression, or #init(pointer), which the parser admits as a statement. */
     st.kind = DYN_STMT_EXPR;

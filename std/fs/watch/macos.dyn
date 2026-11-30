@@ -239,9 +239,9 @@ pub fn add(watcher: *Watcher, path: []const u8, mask: u32) i32!io.IoErr {
   rooted_path := c.bytes_from_string(&canonical[0], 1024) catch { fail io.darwin_err(-22) }
   if !utf8.valid(rooted_path) { fail io.darwin_err(-22) }
   // FSEvents watches trees; this adapter promises only direct directory children.
-  directory := #syscall(sys.Open, &canonical[0], 17858560, 0) // O_CLOEXEC|O_DIRECTORY|O_EVTONLY
+  directory := sys.syscall3(sys.Open, &canonical[0], 17858560, 0) // O_CLOEXEC|O_DIRECTORY|O_EVTONLY
   if directory < 0 { fail io.darwin_err(directory) }
-  _ = #syscall(sys.Close, directory)
+  _ = sys.syscall1(sys.Close, directory)
   index: usize = 16
   for i in 0..16 {
     if state.slots[i].stream == nil && index == 16 {

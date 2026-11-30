@@ -14,7 +14,7 @@ fn native_open_directory(path: []const u8, storage: []u8, directory: *Directory)
   name := terminated(path, space[..])
   if name == nil { return -63 }
   // O_RDONLY | O_DIRECTORY | O_CLOEXEC.
-  descriptor := #syscall(sys.Open, name, 17825792, 0)
+  descriptor := sys.syscall3(sys.Open, name, 17825792, 0)
   if descriptor < 0 { return descriptor }
   directory.* = Directory{ storage: storage, state: DirectoryState{ file: owned_file(descriptor) } }
   return 0
@@ -26,9 +26,9 @@ fn native_directory_next(directory: *Directory, entry: *DirectoryEntry) isize {
   if !is_open(&state.file) { return -9 }
   for true {
     if state.offset >= state.used {
-      value := #syscall(sys.Getdirentries64, state.file.descriptor, &directory.storage[0], directory.storage.len, &state.base)
+      value := sys.syscall4(sys.Getdirentries64, state.file.descriptor, &directory.storage[0], directory.storage.len, &state.base)
       for value == -4 {
-        value = #syscall(sys.Getdirentries64, state.file.descriptor, &directory.storage[0], directory.storage.len, &state.base)
+        value = sys.syscall4(sys.Getdirentries64, state.file.descriptor, &directory.storage[0], directory.storage.len, &state.base)
       }
       if value < 0 { return value }
       if value == 0 { return 0 }
@@ -80,7 +80,7 @@ fn path_metadata(number: u64, path: []const u8, info: *Metadata) isize {
   name := terminated(path, space[..])
   if name == nil { return -63 }
   raw: [144]u8
-  value := #syscall(number, name, &raw[0])
+  value := sys.syscall2(number, name, &raw[0])
   if value < 0 { return value }
   info.* = stat_metadata(&raw)
   return 0
@@ -95,7 +95,7 @@ fn native_link_metadata(path: []const u8, info: *Metadata) isize {
 fn native_file_metadata(file: *const File, info: *Metadata) isize {
   if !is_open(file) { return -9 }
   raw: [144]u8
-  value := #syscall(sys.Fstat64, file.descriptor, &raw[0])
+  value := sys.syscall2(sys.Fstat64, file.descriptor, &raw[0])
   if value < 0 { return value }
   info.* = stat_metadata(&raw)
   return 0
@@ -105,7 +105,7 @@ fn path_call(number: u64, path: []const u8, argument: usize) isize {
   space: [4096]u8
   name := terminated(path, space[..])
   if name == nil { return -63 }
-  return #syscall(number, name, argument)
+  return sys.syscall2(number, name, argument)
 }
 
 fn native_remove(path: []const u8) isize {
@@ -126,7 +126,7 @@ fn native_rename(old_path: []const u8, new_path: []const u8) isize {
   old_name := terminated(old_path, old_space[..])
   new_name := terminated(new_path, new_space[..])
   if old_name == nil || new_name == nil { return -63 }
-  return #syscall(sys.Rename, old_name, new_name)
+  return sys.syscall2(sys.Rename, old_name, new_name)
 }
 // renameatx_np with RENAME_EXCL; a file system without it (ENOTSUP) gets a
 // hard link and an unlink, which fail for directories.
@@ -136,14 +136,14 @@ fn native_rename_exclusive(old_path: []const u8, new_path: []const u8) isize {
   old_name := terminated(old_path, old_space[..])
   new_name := terminated(new_path, new_space[..])
   if old_name == nil || new_name == nil { return -63 }
-  code := #syscall(sys.RenameatxNp, -2, old_name, -2, new_name, 4)
+  code := sys.syscall5(sys.RenameatxNp, -2, old_name, -2, new_name, 4)
   if code != -45 { return code }
-  linked := #syscall(sys.Link, old_name, new_name)
+  linked := sys.syscall2(sys.Link, old_name, new_name)
   if linked == -1 { return -45 }
   if linked < 0 { return linked }
-  removed := #syscall(sys.Unlink, old_name)
+  removed := sys.syscall1(sys.Unlink, old_name)
   if removed < 0 {
-    _ = #syscall(sys.Unlink, new_name)
+    _ = sys.syscall1(sys.Unlink, new_name)
   }
   return removed
 }
@@ -152,7 +152,7 @@ fn open_path(path: []const u8, flags: usize, mode: usize) isize {
   space: [4096]u8
   name := terminated(path, space[..])
   if name == nil { return -22 }
-  return #syscall(sys.Open, name, flags | 16777216, mode)
+  return sys.syscall3(sys.Open, name, flags | 16777216, mode)
 }
 fn native_open_no_follow(path: []const u8) isize {
   // O_RDONLY | O_NOFOLLOW; ELOOP (62) means path is a symbolic link.
@@ -169,7 +169,7 @@ fn native_create_private(path: []const u8, executable: bool) isize {
   return open_path(path, 2561, mode)
 }
 fn native_set_permissions(file: *const File, mode: usize) isize {
-  return #syscall(sys.Fchmod, file.descriptor, mode)
+  return sys.syscall2(sys.Fchmod, file.descriptor, mode)
 }
 // access(path, X_OK), with the real user and group.
 fn native_executable(path: []const u8, _info: Metadata) bool {
@@ -189,12 +189,12 @@ fn native_clone(source: *const File, path: []const u8, mode: usize, cloned: *boo
     space: [4096]u8
     name := terminated(path, space[..])
     if name == nil { return -63 }
-    shared := #syscall(sys.Fclonefileat, source.descriptor, -2, name, 3)
+    shared := sys.syscall4(sys.Fclonefileat, source.descriptor, -2, name, 3)
     if shared == 0 {
       // O_WRONLY | O_NOFOLLOW | O_CLOEXEC: refuse a name replaced meanwhile.
-      opened := #syscall(sys.Open, name, 16777473, 0)
+      opened := sys.syscall3(sys.Open, name, 16777473, 0)
       if opened < 0 {
-        _ = #syscall(sys.Unlink, name)
+        _ = sys.syscall1(sys.Unlink, name)
         return opened
       }
       cloned.* = true
@@ -211,19 +211,19 @@ fn native_symbolic_link(target: []const u8, link: []const u8) isize {
   target_name := terminated(target, target_space[..])
   link_name := terminated(link, link_space[..])
   if target_name == nil || link_name == nil { return -63 }
-  return #syscall(sys.Symlink, target_name, link_name)
+  return sys.syscall2(sys.Symlink, target_name, link_name)
 }
 fn native_read_link(path: []const u8, destination: []u8) isize {
   space: [4096]u8
   name := terminated(path, space[..])
   if name == nil { return -63 }
-  return #syscall(sys.Readlink, name, &destination[0], destination.len)
+  return sys.syscall3(sys.Readlink, name, &destination[0], destination.len)
 }
 fn native_sync_directory(path: []const u8) isize {
   // O_RDONLY | O_DIRECTORY.
   opened := open_path(path, 1048576, 0)
   if opened < 0 { return opened }
-  code := #syscall(sys.Fsync, opened)
+  code := sys.syscall1(sys.Fsync, opened)
   _ = native_close(opened)
   return code
 }
@@ -260,12 +260,12 @@ fn native_unlink_at(parent: isize, name: []const u8, flags: usize) isize {
   space: [4096]u8
   raw := terminated(name, space[..])
   if raw == nil { return -63 }
-  return #syscall(sys.Unlinkat, parent, raw, flags)
+  return sys.syscall3(sys.Unlinkat, parent, raw, flags)
 }
 // O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC.
 fn native_open_directory_at(parent: isize, name: []const u8) isize {
   space: [4096]u8
   raw := terminated(name, space[..])
   if raw == nil { return -63 }
-  return #syscall(sys.Openat, parent, raw, 17826048, 0)
+  return sys.syscall4(sys.Openat, parent, raw, 17826048, 0)
 }
