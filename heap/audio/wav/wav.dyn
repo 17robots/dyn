@@ -248,7 +248,7 @@ pub fn encode(arena: *mem.Arena, audio: *const Audio, encoding: Encoding) []u8!i
       if value > 1.0 {
         value = 1.0
       }
-      sample := #cast(i64, math.floor64(value * maximum + 0.5))
+      sample := #cast(i64, math.floor(value * maximum + 0.5))
       if sample >= #cast(i64, maximum) {
         sample = #cast(i64, maximum) - 1
       }

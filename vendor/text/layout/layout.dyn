@@ -191,7 +191,7 @@ fn shape(arena: *mem.Arena, api: *const hb.Api, text: []const u8, clusters: []Cl
   return Span{ runs: runs[..used], units: units[..unit_count] }
 }
 fn advance(unit: Unit, x, tab: f64) f64 {
-  if unit.tab { return (math.floor64(x / tab) + 1.0) * tab - x }
+  if unit.tab { return (math.floor(x / tab) + 1.0) * tab - x }
   return unit.advance
 }
 fn cluster_index(clusters: []Cluster, offset: usize) usize {
@@ -245,7 +245,7 @@ fn emit(output: *Output, api: *const hb.Api, bidi_api: *const bidi.Api, text: []
   for ordered in order[..count] {
     run := span.runs[ordered]
     if run.tab {
-      width := (math.floor64(x / tab) + 1.0) * tab - x
+      width := (math.floor(x / tab) + 1.0) * tab - x
       append(output, Glyph{font: run.face.data, start: base + run.start, end: base + run.end, x: x, y: y, advance: width, rtl: (run.level & 1) != 0, hidden: true})
       x += width
       continue
@@ -563,7 +563,7 @@ pub fn at_point(layout: *const Layout, x, y: f64) Hit!io.IoErr {
   if layout == nil || layout.lines.len == 0 || !finite(x) || !finite(y) { fail .InvalidInput }
   line_index: usize = 0
   if y > 0.0 {
-    line_index = #cast(usize, math.floor64(y / layout.line_height))
+    line_index = #cast(usize, math.floor(y / layout.line_height))
   }
   if line_index >= layout.lines.len { return cluster_in(layout, layout.text.len) }
   line := layout.lines[line_index]

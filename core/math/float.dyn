@@ -43,73 +43,93 @@ pub fn is_finite<T>(x: T) bool {
 }
 
 pub fn sqrt<T>(x: T) T {
-  return #cast(T, sqrt64(#cast(f64, x)))
+  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+  return #cast(T, sqrt_f64(#cast(f64, x)))
 }
 pub fn floor<T>(x: T) T {
-  return #cast(T, floor64(#cast(f64, x)))
+  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+  return #cast(T, floor_f64(#cast(f64, x)))
 }
 pub fn ceil<T>(x: T) T {
-  return #cast(T, ceil64(#cast(f64, x)))
+  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+  return #cast(T, ceil_f64(#cast(f64, x)))
 }
 pub fn trunc<T>(x: T) T {
-  return #cast(T, trunc64(#cast(f64, x)))
+  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+  return #cast(T, trunc_f64(#cast(f64, x)))
 }
 // Rounds half away from zero.
 pub fn round<T>(x: T) T {
-  return #cast(T, round64(#cast(f64, x)))
+  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+  return #cast(T, round_f64(#cast(f64, x)))
 }
 // x's magnitude with sign's sign.
 pub fn copysign<T>(x, sign: T) T {
-  return #cast(T, copysign64(#cast(f64, x), #cast(f64, sign)))
+  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+  return #cast(T, copysign_f64(#cast(f64, x), #cast(f64, sign)))
 }
 // x * y + z with one rounding.
 pub fn fma<T>(x, y, z: T) T {
   return #fma(x, y, z)
 }
 pub fn sin<T>(x: T) T {
-  return #cast(T, sin64(#cast(f64, x)))
+  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+  return #cast(T, sin_f64(#cast(f64, x)))
 }
 pub fn cos<T>(x: T) T {
-  return #cast(T, cos64(#cast(f64, x)))
+  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+  return #cast(T, cos_f64(#cast(f64, x)))
 }
 pub fn tan<T>(x: T) T {
-  return #cast(T, tan64(#cast(f64, x)))
+  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+  return #cast(T, tan_f64(#cast(f64, x)))
 }
 pub fn asin<T>(x: T) T {
-  return #cast(T, asin64(#cast(f64, x)))
+  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+  return #cast(T, asin_f64(#cast(f64, x)))
 }
 pub fn acos<T>(x: T) T {
-  return #cast(T, acos64(#cast(f64, x)))
+  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+  return #cast(T, acos_f64(#cast(f64, x)))
 }
 pub fn atan<T>(x: T) T {
-  return #cast(T, atan64(#cast(f64, x)))
+  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+  return #cast(T, atan_f64(#cast(f64, x)))
 }
 pub fn atan2<T>(y, x: T) T {
-  return #cast(T, atan2_64(#cast(f64, y), #cast(f64, x)))
+  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+  return #cast(T, atan2_f64(#cast(f64, y), #cast(f64, x)))
 }
 pub fn exp<T>(x: T) T {
-  return #cast(T, exp64(#cast(f64, x)))
+  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+  return #cast(T, exp_f64(#cast(f64, x)))
 }
 pub fn exp2<T>(x: T) T {
-  return #cast(T, exp2_64(#cast(f64, x)))
+  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+  return #cast(T, exp2_f64(#cast(f64, x)))
 }
 pub fn log<T>(x: T) T {
-  return #cast(T, log64(#cast(f64, x)))
+  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+  return #cast(T, log_f64(#cast(f64, x)))
 }
 pub fn log2<T>(x: T) T {
-  return #cast(T, log2_64(#cast(f64, x)))
+  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+  return #cast(T, log2_f64(#cast(f64, x)))
 }
 pub fn log10<T>(x: T) T {
-  return #cast(T, log10_64(#cast(f64, x)))
+  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+  return #cast(T, log10_f64(#cast(f64, x)))
 }
 pub fn pow<T>(x, y: T) T {
+  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
   if signaling_nan(x) || signaling_nan(y) { return #cast(T, nan()) }
-  return #cast(T, pow64(#cast(f64, x), #cast(f64, y)))
+  return #cast(T, pow_f64(#cast(f64, x), #cast(f64, y)))
 }
 // sqrt(x * x + y * y) without intermediate overflow.
 pub fn hypot<T>(x, y: T) T {
+  #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
   if signaling_nan(x) || signaling_nan(y) { return #cast(T, nan()) }
-  return #cast(T, hypot64(#cast(f64, x), #cast(f64, y)))
+  return #cast(T, hypot_f64(#cast(f64, x), #cast(f64, y)))
 }
 // a + (b - a) * t.
 pub fn lerp<T>(a, b, t: T) T {
@@ -191,7 +211,7 @@ fn scale(x: f64, n_value: i32) f64 {
   return y * power2(n)
 }
 
-pub fn copysign64(x, sign: f64) f64 {
+fn copysign_f64(x, sign: f64) f64 {
   magnitude := #bitcast(u64, x) & bits_7fffffffffffffff
   sign_bit := #bitcast(u64, sign) & bits_8000000000000000
   return #bitcast(f64, magnitude | sign_bit)
@@ -199,27 +219,27 @@ pub fn copysign64(x, sign: f64) f64 {
 
 // #trunc, #floor, #ceil, #round, #sqrt and #fma are compiler builtins: one
 // instruction where the target has it, a software routine elsewhere.
-pub fn trunc64(x: f64) f64 {
+fn trunc_f64(x: f64) f64 {
   return #trunc(x)
 }
-pub fn floor64(x: f64) f64 {
+fn floor_f64(x: f64) f64 {
   return #floor(x)
 }
-pub fn ceil64(x: f64) f64 {
+fn ceil_f64(x: f64) f64 {
   return #ceil(x)
 }
 // Rounds half away from zero.
-pub fn round64(x: f64) f64 {
+fn round_f64(x: f64) f64 {
   return #round(x)
 }
 
 // Correctly rounded.
-pub fn sqrt64(x: f64) f64 {
+fn sqrt_f64(x: f64) f64 {
   return #sqrt(x)
 }
 
 // x * y + z with one rounding.
-pub fn fma64(x, y, z: f64) f64 {
+fn fma_f64(x, y, z: f64) f64 {
   return #fma(x, y, z)
 }
 
@@ -236,7 +256,7 @@ fn split_float(x: f64) Split {
 
 // fdlibm-style kernels below. Constants are the published fdlibm values.
 
-pub fn exp64(x: f64) f64 {
+fn exp_f64(x: f64) f64 {
   if is_nan(x) { return x }
   if x > 709.782712893383973096 { return inf() }
   if x < -745.13321910194110842 { return 0.0 }
@@ -248,7 +268,7 @@ pub fn exp64(x: f64) f64 {
     absolute = -absolute
   }
   if absolute < 3.7252902984e-09 { return 1.0 + x }
-  k := round64(x * inverse_ln2)
+  k := round_f64(x * inverse_ln2)
   high_part := x - k * ln2_high
   low_part := k * ln2_low
   r := high_part - low_part
@@ -258,13 +278,13 @@ pub fn exp64(x: f64) f64 {
   return scale(y, #cast(i32, k))
 }
 
-pub fn exp2_64(x: f64) f64 {
+fn exp2_f64(x: f64) f64 {
   if is_nan(x) { return x }
   if x >= 1024.0 { return inf() }
   if x < -1075.0 { return 0.0 }
-  k := round64(x)
+  k := round_f64(x)
   f := x - k
-  return scale(exp64(f * ln2), #cast(i32, k))
+  return scale(exp_f64(f * ln2), #cast(i32, k))
 }
 
 // log of m in [sqrt(2)/2, sqrt(2)) through s = f / (2 + f) (fdlibm e_log).
@@ -306,7 +326,7 @@ fn log_special_value(x: f64) f64 {
   return nan()
 }
 
-pub fn log64(x: f64) f64 {
+fn log_f64(x: f64) f64 {
   if log_special(x) { return log_special_value(x) }
   reduced := reduce_log(x)
   dk := #cast(f64, reduced.k)
@@ -331,7 +351,7 @@ fn log_parts(x: f64) Split2 {
   return Split2{ high: hi, low: lo, k: reduced.k }
 }
 
-pub fn log2_64(x: f64) f64 {
+fn log2_f64(x: f64) f64 {
   if log_special(x) { return log_special_value(x) }
   parts := log_parts(x)
   inverse_high: f64 = 1.44269504072144627571e+00
@@ -343,7 +363,7 @@ pub fn log2_64(x: f64) f64 {
   return value_low + w
 }
 
-pub fn log10_64(x: f64) f64 {
+fn log10_f64(x: f64) f64 {
   if log_special(x) { return log_special_value(x) }
   reduced := reduce_log(x)
   logarithm := logarithm_dd(reduced.f)
@@ -353,7 +373,7 @@ pub fn log10_64(x: f64) f64 {
   return result.hi + result.lo
 }
 
-pub fn hypot64(x_value, y_value: f64) f64 {
+fn hypot_f64(x_value, y_value: f64) f64 {
   if signaling_nan(x_value) || signaling_nan(y_value) { return nan() }
   x := x_value
   y := y_value
@@ -385,7 +405,7 @@ pub fn hypot64(x_value, y_value: f64) f64 {
   y_low := y - y_high
   square_high := x_high * x_high + y_high * y_high
   square_low := (x + x_high) * x_low + (y + y_high) * y_low
-  return scale(sqrt64(square_high + square_low), exponent)
+  return scale(sqrt_f64(square_high + square_low), exponent)
 }
 
 // Trigonometry. Arguments are reduced modulo pi/2 into y0 + y1.
@@ -623,7 +643,7 @@ fn small_angle(x: f64) bool {
   return (high(x) & 0x7fffffff) <= 0x3fe921fb
 }
 
-pub fn sin64(x: f64) f64 {
+fn sin_f64(x: f64) f64 {
   if x == 0.0 { return x }
   if !is_finite(x) { return nan() }
   if small_angle(x) { return kernel_sin(x, 0.0, false) }
@@ -634,7 +654,7 @@ pub fn sin64(x: f64) f64 {
   return -kernel_cos(reduced.y0, reduced.y1)
 }
 
-pub fn cos64(x: f64) f64 {
+fn cos_f64(x: f64) f64 {
   if !is_finite(x) { return nan() }
   if small_angle(x) { return kernel_cos(x, 0.0) }
   reduced := reduce_pi2(x)
@@ -644,7 +664,7 @@ pub fn cos64(x: f64) f64 {
   return kernel_sin(reduced.y0, reduced.y1, true)
 }
 
-pub fn tan64(x: f64) f64 {
+fn tan_f64(x: f64) f64 {
   if x == 0.0 { return x }
   if !is_finite(x) { return nan() }
   if small_angle(x) { return kernel_tan(x, 0.0, false) }
@@ -652,7 +672,7 @@ pub fn tan64(x: f64) f64 {
   return kernel_tan(reduced.y0, reduced.y1, (reduced.n & 1) != 0)
 }
 
-pub fn atan64(x_value: f64) f64 {
+fn atan_f64(x_value: f64) f64 {
   x := x_value
   hx := high(x)
   negative := (hx >> 31) != 0
@@ -698,10 +718,10 @@ pub fn atan64(x_value: f64) f64 {
   return result
 }
 
-pub fn atan2_64(y, x: f64) f64 {
+fn atan2_f64(y, x: f64) f64 {
   pi_low: f64 = 1.2246467991473531772e-16
   if is_nan(x) || is_nan(y) { return x + y }
-  if x == 1.0 { return atan64(y) }
+  if x == 1.0 { return atan_f64(y) }
   y_negative := (high(y) >> 31) != 0
   x_negative := (high(x) >> 31) != 0
   m: i32 = 0
@@ -738,8 +758,8 @@ pub fn atan2_64(y, x: f64) f64 {
   if x_negative && iy + (64 << 20) < ix {
     z = 0.0
   } else {
-    ratio := copysign64(y / x, 1.0)
-    z = atan64(ratio)
+    ratio := copysign_f64(y / x, 1.0)
+    z = atan_f64(ratio)
   }
   if m == 0 { return z }
   if m == 1 { return -z }
@@ -753,7 +773,7 @@ fn asin_ratio(z: f64) f64 {
   return p / q
 }
 
-pub fn asin64(x: f64) f64 {
+fn asin_f64(x: f64) f64 {
   pio2_high: f64 = 1.57079632679489655800e+00
   pio2_low: f64 = 6.12323399573676603587e-17
   hx := high(x)
@@ -772,7 +792,7 @@ pub fn asin64(x: f64) f64 {
     absolute = -x
   }
   z := (1.0 - absolute) * 0.5
-  s := sqrt64(z)
+  s := sqrt_f64(z)
   r := asin_ratio(z)
   result: f64 = 0.0
   if ix >= 0x3fef3333 {
@@ -786,7 +806,7 @@ pub fn asin64(x: f64) f64 {
   return result
 }
 
-pub fn acos64(x: f64) f64 {
+fn acos_f64(x: f64) f64 {
   pio2_high: f64 = 1.57079632679489655800e+00
   pio2_low: f64 = 6.12323399573676603587e-17
   hx := high(x)
@@ -805,12 +825,12 @@ pub fn acos64(x: f64) f64 {
   }
   if negative {
     z := (1.0 + x) * 0.5
-    s := sqrt64(z)
+    s := sqrt_f64(z)
     w := asin_ratio(z) * s - pio2_low
     return 2.0 * (pio2_high - (s + w))
   }
   z := (1.0 - x) * 0.5
-  s := sqrt64(z)
+  s := sqrt_f64(z)
   f := with_low(s, 0)
   c := (z - f * f) / (s + f)
   w := asin_ratio(z) * s + c
@@ -818,11 +838,11 @@ pub fn acos64(x: f64) f64 {
 }
 
 // x^y, using a compensated logarithm/product for finite positive magnitudes.
-pub fn pow64(x, y: f64) f64 {
+fn pow_f64(x, y: f64) f64 {
   if signaling_nan(x) || signaling_nan(y) { return nan() }
   if y == 0.0 || x == 1.0 { return 1.0 }
   if is_nan(x) || is_nan(y) { return x + y }
-  y_integer := trunc64(y) == y
+  y_integer := trunc_f64(y) == y
   y_odd := y_integer && is_odd(y)
   if x == 0.0 {
     negative_zero := (high(x) >> 31) != 0
@@ -843,7 +863,7 @@ pub fn pow64(x, y: f64) f64 {
     return 0.0
   }
   if is_inf(x) {
-    if x < 0.0 { return pow64(-0.0, -y) }
+    if x < 0.0 { return pow_f64(-0.0, -y) }
     if y < 0.0 { return 0.0 }
     return inf()
   }
@@ -875,7 +895,7 @@ fn two_product_error(a, b, product: f64) f64 {
 
 fn is_odd(y: f64) bool {
   half := y * 0.5
-  return trunc64(half) != half
+  return trunc_f64(half) != half
 }
 
 // Double-double operations use the portable fused integer implementation.
@@ -890,13 +910,13 @@ fn dd_add(a, b: DoubleDouble) DoubleDouble {
 }
 fn dd_mul(a, b: DoubleDouble) DoubleDouble {
   h := a.hi * b.hi
-  l := fma64(a.hi, b.hi, -h) + a.hi * b.lo + a.lo * b.hi
+  l := fma_f64(a.hi, b.hi, -h) + a.hi * b.lo + a.lo * b.hi
   r := h + l
   return DoubleDouble{ hi: r, lo: (h - r) + l }
 }
 fn dd_div_integer(a: DoubleDouble, n: f64) DoubleDouble {
   h := a.hi / n
-  l := (fma64(-h, n, a.hi) + a.lo) / n
+  l := (fma_f64(-h, n, a.hi) + a.lo) / n
   r := h + l
   return DoubleDouble{ hi: r, lo: (h - r) + l }
 }
@@ -908,7 +928,7 @@ fn logarithm_dd(f: f64) DoubleDouble {
   d: f64 = 2.0 + f
   dl: f64 = (2.0 - d) + f
   h := f / d
-  l := (fma64(-h, d, f) - h * dl) / d
+  l := (fma_f64(-h, d, f) - h * dl) / d
   term := DoubleDouble{ hi: h, lo: l }
   square := dd_mul(term, term)
   sum := term
@@ -942,10 +962,10 @@ fn pow_positive(base, y: f64) f64 {
     if product.lo > 0.0 { return #bitcast(f64, #cast(u64, 1)) }
     return 0.0
   }
-  n := round64(sum)
+  n := round_f64(sum)
   fraction := dd_add(product, DoubleDouble{ hi: -n, lo: 0.0 })
   argument := dd_mul(fraction, DoubleDouble{ hi: ln2, lo: 2.319046813846299558e-17 })
-  result := exp64(argument.hi)
-  result = fma64(result, argument.lo, result)
+  result := exp_f64(argument.hi)
+  result = fma_f64(result, argument.lo, result)
   return scale(result, #cast(i32, n))
 }

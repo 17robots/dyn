@@ -11,6 +11,28 @@ typedef struct RemovedApi {
 static const RemovedApi removed_apis[] = {
   /* The pre-freeze cleanup */
   {"heap/mem", "clear", NULL, "use #init(pointer) for a fresh value, or slice.zero(items) to zero a slice"},
+  /* core/math: one generic spelling of each float function */
+  {"core/math", "copysign64", "copysign", "use math.copysign(x) with an f64 argument"},
+  {"core/math", "trunc64", "trunc", "use math.trunc(x) with an f64 argument"},
+  {"core/math", "floor64", "floor", "use math.floor(x) with an f64 argument"},
+  {"core/math", "ceil64", "ceil", "use math.ceil(x) with an f64 argument"},
+  {"core/math", "round64", "round", "use math.round(x) with an f64 argument"},
+  {"core/math", "sqrt64", "sqrt", "use math.sqrt(x) with an f64 argument"},
+  {"core/math", "fma64", "fma", "use math.fma(x) with an f64 argument"},
+  {"core/math", "exp64", "exp", "use math.exp(x) with an f64 argument"},
+  {"core/math", "exp2_64", "exp2", "use math.exp2(x) with an f64 argument"},
+  {"core/math", "log64", "log", "use math.log(x) with an f64 argument"},
+  {"core/math", "log2_64", "log2", "use math.log2(x) with an f64 argument"},
+  {"core/math", "log10_64", "log10", "use math.log10(x) with an f64 argument"},
+  {"core/math", "hypot64", "hypot", "use math.hypot(x) with an f64 argument"},
+  {"core/math", "sin64", "sin", "use math.sin(x) with an f64 argument"},
+  {"core/math", "cos64", "cos", "use math.cos(x) with an f64 argument"},
+  {"core/math", "tan64", "tan", "use math.tan(x) with an f64 argument"},
+  {"core/math", "atan64", "atan", "use math.atan(x) with an f64 argument"},
+  {"core/math", "atan2_64", "atan2", "use math.atan2(x) with an f64 argument"},
+  {"core/math", "asin64", "asin", "use math.asin(x) with an f64 argument"},
+  {"core/math", "acos64", "acos", "use math.acos(x) with an f64 argument"},
+  {"core/math", "pow64", "pow", "use math.pow(x) with an f64 argument"},
   /* heap/mem: the lean arena core */
   {"heap/mem", "push_bytes_uninit", "push_bytes", "use mem.push_bytes(arena, count)"},
   {"heap/mem", "arena_remaining", "arena_room", "use mem.arena_room(arena), the largest push that cannot run out"},

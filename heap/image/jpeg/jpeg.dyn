@@ -74,7 +74,7 @@ fn clamp(value: i32) u8 {
 fn sample_value(value: f64) u8 {
   if value <= 0.0 { return 0 }
   if value >= 255.0 { return 255 }
-  return #cast(u8, math.floor64(value + 0.5))
+  return #cast(u8, math.floor(value + 0.5))
 }
 fn block(decoder: *Decoder, bits: *Bits, component: *Component, bx, by: usize) bool {
   coefficients: [64]f64
@@ -369,7 +369,7 @@ pub fn decode(arena: *mem.Arena, source: []const u8) image.Image!parse.ParseErr 
       if u == 0 {
         factor = 0.7071067811865475244
       }
-      decoder.basis[x * 8 + u] = factor * math.cos64(#cast(f64, ((2 * x + 1) * u)) * 3.14159265358979323846 / 16.0)
+      decoder.basis[x * 8 + u] = factor * math.cos(#cast(f64, ((2 * x + 1) * u)) * 3.14159265358979323846 / 16.0)
     }
   }
   mark := mem.arena_mark(arena)

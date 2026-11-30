@@ -228,7 +228,7 @@ pub fn raster(arena: *mem.Arena, face: *const Face, index: u16, pixels_per_em: u
     fail .Invalid(0)
   }
   scale := #cast(f64, pixels_per_em) / #cast(f64, face.units_per_em)
-  advance := #cast(i32, math.floor64(metric_advance(face, index).x * scale + 0.5))
+  advance := #cast(i32, math.floor(metric_advance(face, index).x * scale + 0.5))
   start := location(face, index)
   end := location(face, #cast(usize, index) + 1)
   bitmap := Bitmap{ advance: advance }
@@ -244,12 +244,12 @@ pub fn raster(arena: *mem.Arena, face: *const Face, index: u16, pixels_per_em: u
   y1 := #cast(i16, binary.load_u16_be(data[8..]))
   if x0 > x1 || y0 > y1 { fail .Invalid(0) }
   metric_base := metric_origin(face, index, x0)
-  left := math.floor64((x0 - metric_base.x) * scale)
-  top := math.floor64(0.0 - y1 * scale)
+  left := math.floor((x0 - metric_base.x) * scale)
+  top := math.floor(0.0 - y1 * scale)
   bitmap.x_offset = #cast(i32, left)
   bitmap.y_offset = #cast(i32, top)
-  bitmap.width = #cast(usize, math.ceil64((x1 - metric_base.x) * scale) - left)
-  bitmap.height = #cast(usize, math.ceil64(0.0 - y0 * scale) - top)
+  bitmap.width = #cast(usize, math.ceil((x1 - metric_base.x) * scale) - left)
+  bitmap.height = #cast(usize, math.ceil(0.0 - y0 * scale) - top)
   width := #cast(usize, bitmap.width)
   height := #cast(usize, bitmap.height)
   if width > 4096 || height > 4096 || (width != 0 && height > 1048576 / width) { fail .TooLarge(0) }
@@ -277,7 +277,7 @@ pub fn raster(arena: *mem.Arena, face: *const Face, index: u16, pixels_per_em: u
     fail .Invalid(0)
   }
   if outline.advance.x < 0.0 || outline.advance.y != 0.0 { fail .Unsupported(0) }
-  bitmap.advance = #cast(i32, math.floor64(outline.advance.x * scale + 0.5))
+  bitmap.advance = #cast(i32, math.floor(outline.advance.x * scale + 0.5))
   points := outline.points
   ends := outline.ends
   count := points.len
@@ -286,12 +286,12 @@ pub fn raster(arena: *mem.Arena, face: *const Face, index: u16, pixels_per_em: u
     // all scratch; rewinding here would invalidate the later scratch mark.
     return Bitmap{ advance: bitmap.advance }
   }
-  left = math.floor64((x0 - outline.origin.x) * scale)
-  top = math.floor64((outline.origin.y - y1) * scale)
+  left = math.floor((x0 - outline.origin.x) * scale)
+  top = math.floor((outline.origin.y - y1) * scale)
   bitmap.x_offset = #cast(i32, left)
   bitmap.y_offset = #cast(i32, top)
-  bitmap.width = #cast(usize, math.ceil64((x1 - outline.origin.x) * scale) - left)
-  bitmap.height = #cast(usize, math.ceil64((outline.origin.y - y0) * scale) - top)
+  bitmap.width = #cast(usize, math.ceil((x1 - outline.origin.x) * scale) - left)
+  bitmap.height = #cast(usize, math.ceil((outline.origin.y - y0) * scale) - top)
   width = #cast(usize, bitmap.width)
   height = #cast(usize, bitmap.height)
   if width > 4096 || height > 4096 || (width != 0 && height > 1048576 / width) { fail .TooLarge(0) }
@@ -338,7 +338,7 @@ pub fn raster(arena: *mem.Arena, face: *const Face, index: u16, pixels_per_em: u
         cursor += 1
       }
       curvature := math.abs(current.x - 2.0 * point.x + destination.x) + math.abs(current.y - 2.0 * point.y + destination.y)
-      steps := #cast(usize, math.ceil64(math.sqrt64(curvature) * 2.0))
+      steps := #cast(usize, math.ceil(math.sqrt(curvature) * 2.0))
       if steps < 1 {
         steps = 1
       }
@@ -413,7 +413,7 @@ pub fn atlas(arena: *mem.Arena, face: *const Face, codepoints: []const u32, pixe
       mem.arena_rewind(arena, mark)
     }
   }
-  value := Atlas{ width: width, height: height, line_height: #cast(i32, math.ceil64(line * scale)),
+  value := Atlas{ width: width, height: height, line_height: #cast(i32, math.ceil(line * scale)),
     pixels: mem.push_array<u8>(arena, width * height),
     glyphs: mem.push_array<AtlasGlyph>(arena, codepoints.len + 1) }
   scratch := mem.arena_mark(arena)
@@ -447,7 +447,7 @@ pub fn atlas(arena: *mem.Arena, face: *const Face, codepoints: []const u32, pixe
       }
     }
     value.glyphs[i] = AtlasGlyph{ codepoint: cp, x: place_x, y: place_y, width: glyph.width, height: glyph.height,
-      x_offset: glyph.x_offset, y_offset: glyph.y_offset + #cast(i32, math.ceil64(face.ascent * scale)), advance: glyph.advance }
+      x_offset: glyph.x_offset, y_offset: glyph.y_offset + #cast(i32, math.ceil(face.ascent * scale)), advance: glyph.advance }
     if glyph.width > 0 && glyph.height > 0 {
       x += glyph.width + 1
       if glyph.height + 1 > row {

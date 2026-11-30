@@ -389,6 +389,11 @@ each source directory.
   `dyn fix` rewrites them; `mem.clear` is removed (use `#init(pointer)`, or
   `slice.zero(items)`). `core/slice`'s parameters are named `destination` and
   `source`.
+- (breaking) `core/math` has one spelling per float function: the generic
+  `math.sin(x)` and the rest. The `f64` twins (`sqrt64`, `floor64`, …,
+  `atan2_64`, `pow64`) are private; `dyn fix` rewrites `math.floor64(x)` to
+  `math.floor(x)`. The float functions take `f32` or `f64` only: an integer
+  argument, which used to widen, is an error at the call.
 - The parser recognizes the expression builtins from the same table,
   `src/builtins.inc`, that the language server reads (`#step` and
   `#syscall` are gone from it), and the language server's snippets indent

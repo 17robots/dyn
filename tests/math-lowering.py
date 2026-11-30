@@ -61,7 +61,7 @@ for name in ('floor','ceil','trunc','round'):
         checks.append(f'if {condition} {{ #panic("{name} bits") }}')
 checks.append('trace=0\nif fused64(mark(1),mark(2),mark(3))!=5.0 || trace!=123 { #panic("fused argument order") }')
 params=','.join(f'p{i}:f64' for i in range(30))
-terms=[f'm.fma64(p{i},p{i+1},p{i+2})' for i in range(27,-1,-3)]+[f'p{i}' for i in range(30)]
+terms=[f'm.fma(p{i},p{i+1},p{i+2})' for i in range(27,-1,-3)]+[f'p{i}' for i in range(30)]
 pressure='pub fn pressure('+params+') f64 { return '+'+'.join(terms)+' }\n'
 values=list(range(1,31))
 expected=sum(values[i]*values[i+1]+values[i+2] for i in range(27,-1,-3))+sum(values)
@@ -76,18 +76,18 @@ fn mark(x:i32) f64 { trace=trace*10+x
 return #cast(f64,x) }
 fn tick() f64 { calls+=1
 return 9.0 }
-pub fn square(x:f64) f64 { return m.sqrt64(x) }
-pub fn signed(x,y:f64) f64 { return m.copysign64(x,y) }
-pub fn fused64(x,y,z:f64) f64 { return m.fma64(x,y,z) }
+pub fn square(x:f64) f64 { return m.sqrt(x) }
+pub fn signed(x,y:f64) f64 { return m.copysign(x,y) }
+pub fn fused64(x,y,z:f64) f64 { return m.fma(x,y,z) }
 pub fn fused32(x,y,z:f32) f32 { return m.fma(x,y,z) }
-'''+''.join(f'pub fn rounded_{name}(x:f64)f64 {{ return m.{name}64(x) }}\n' for name in ('floor','ceil','trunc','round'))+pressure+'fn main() {\n'+ '\n'.join(checks)+'\n}\n'
+'''+''.join(f'pub fn rounded_{name}(x:f64)f64 {{ return m.{name}(x) }}\n' for name in ('floor','ceil','trunc','round'))+pressure+'fn main() {\n'+ '\n'.join(checks)+'\n}\n'
 WASM='''use m "core/math"
-pub fn square(x:f64) f64 { return m.sqrt64(x) }
-pub fn floor(x:f64) f64 { return m.floor64(x) }
-pub fn ceil(x:f64) f64 { return m.ceil64(x) }
-pub fn trunc(x:f64) f64 { return m.trunc64(x) }
-pub fn sign(x:f64,y:f64) f64 { return m.copysign64(x,y) }
-pub fn round(x:f64) f64 { return m.round64(x) }
+pub fn square(x:f64) f64 { return m.sqrt(x) }
+pub fn floor(x:f64) f64 { return m.floor(x) }
+pub fn ceil(x:f64) f64 { return m.ceil(x) }
+pub fn trunc(x:f64) f64 { return m.trunc(x) }
+pub fn sign(x:f64,y:f64) f64 { return m.copysign(x,y) }
+pub fn round(x:f64) f64 { return m.round(x) }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-math-lowering-') as directory:
     work=Path(directory); project=work/'project';project.mkdir()

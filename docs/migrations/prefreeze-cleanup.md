@@ -38,3 +38,6 @@ person.
   `slice.swap` (`dyn fix`). `core/slice`'s `copy` and `move` now panic on a
   short destination: a call that relied on copying only what fits must slice
   its source. `mem.clear(p)` → `#init(p)`, or `slice.zero(items)`.
+- `math.sqrt64(x)` and the other `*64` / `*_64` float functions →
+  `math.sqrt(x)` (`dyn fix`). An integer argument to a `core/math` float
+  function is an error; write `#cast(f64, n)`.

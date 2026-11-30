@@ -25,7 +25,7 @@ fn step(cluster: Cluster, x: f64) f64 {
   if cluster.soft { return 0.0 }
   if cluster.tab {
     if cluster.advance <= 0.0 { return 0.0 }
-    return (math.floor64(x / cluster.advance) + 1.0) * cluster.advance - x
+    return (math.floor(x / cluster.advance) + 1.0) * cluster.advance - x
   }
   return cluster.advance
 }
