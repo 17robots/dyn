@@ -24,7 +24,7 @@ fn append(destination: []u8, at: *usize, source: []const u8) bool {
 // Restores the entry arena mark and returns the failure at offset.
 fn malformed(arena: *mem.Arena, mark: usize, offset: usize) parse.ParseErr {
   mem.arena_rewind(arena, mark)
-  return parse.ParseErr.Invalid(offset)
+  return .Invalid(offset)
 }
 // Decodes the first PEM block. Malformed text fails with Invalid at the
 // offending line and restores the entry arena mark.

@@ -45,7 +45,7 @@ pub fn font_owned(api: *const Api, bytes: []const u8, face_index: u32) rawptr!io
     if blob != nil {
       api.blob_destroy(blob)
     }
-    fail io.IoErr.Library(0)
+    fail .Library(0)
   }
   face := api.face_create(blob, face_index)
   api.blob_destroy(blob)
@@ -53,7 +53,7 @@ pub fn font_owned(api: *const Api, bytes: []const u8, face_index: u32) rawptr!io
     if face != nil {
       api.face_destroy(face)
     }
-    fail io.IoErr.Library(0)
+    fail .Library(0)
   }
   if api.face_glyph_count(face) == 0 {
     api.face_destroy(face)
@@ -65,7 +65,7 @@ pub fn font_owned(api: *const Api, bytes: []const u8, face_index: u32) rawptr!io
     if font != nil {
       api.font_destroy(font)
     }
-    fail io.IoErr.Library(0)
+    fail .Library(0)
   }
   api.ot_font_set_funcs(font)
   return font
@@ -99,7 +99,7 @@ pub fn shape_run(arena: *mem.Arena, api: *const Api, font: rawptr, text: []const
   }
   if #cast(usize, item_length) > text.len - #cast(usize, options.item_offset) { fail .InvalidInput }
   buffer := api.buffer_create()
-  if buffer == nil { fail io.IoErr.Library(0) }
+  if buffer == nil { fail .Library(0) }
   defer {
     api.buffer_destroy(buffer)
   }
@@ -125,13 +125,13 @@ pub fn shape_run(arena: *mem.Arena, api: *const Api, font: rawptr, text: []const
     feature_pointer = &features[0]
   }
   api.shape(font, buffer, feature_pointer, #cast(u32, features.len))
-  if api.buffer_allocation_successful(buffer) == 0 { fail io.IoErr.Library(0) }
+  if api.buffer_allocation_successful(buffer) == 0 { fail .Library(0) }
   count: u32 = 0
   positions_count: u32 = 0
   infos := api.glyph_infos(buffer, &count)
   positions := api.glyph_positions(buffer, &positions_count)
   if count != positions_count || (count != 0 && (infos == nil || positions == nil)) {
-    fail io.IoErr.Library(0)
+    fail .Library(0)
   }
   if #cast(u64, count) > #cast(u64, #max(usize) / #sizeof(Glyph)) { fail .Capacity }
   glyphs := mem.push_array<Glyph>(arena, #cast(usize, count))

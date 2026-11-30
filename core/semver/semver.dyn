@@ -94,7 +94,7 @@ pub fn parse(text: []const u8) Version!parse.ParseErr {
     version.prerelease = text[prerelease_start..at]
     failure: usize = 0
     if !valid_identifiers(version.prerelease, true, &failure) {
-      fail parse.ParseErr.Invalid(prerelease_start + failure)
+      fail .Invalid(prerelease_start + failure)
     }
   }
   if at < text.len && text[at] == '+' {
@@ -103,9 +103,7 @@ pub fn parse(text: []const u8) Version!parse.ParseErr {
     at = text.len
     version.build = text[build_start..at]
     failure: usize = 0
-    if !valid_identifiers(version.build, false, &failure) {
-      fail parse.ParseErr.Invalid(build_start + failure)
-    }
+    if !valid_identifiers(version.build, false, &failure) { fail .Invalid(build_start + failure) }
   }
   if at != text.len { fail failed(overflow, at) }
   return version
@@ -177,8 +175,8 @@ fn compare_prerelease(a: []const u8, b: []const u8) i32 {
 }
 
 fn failed(overflow: bool, offset: usize) parse.ParseErr {
-  if overflow { return parse.ParseErr.TooLarge(offset) }
-  return parse.ParseErr.Invalid(offset)
+  if overflow { return .TooLarge(offset) }
+  return .Invalid(offset)
 }
 
 // Build metadata does not affect precedence.

@@ -81,8 +81,8 @@ pub fn decode_begin(decoder: *Decoder) {
 // Malformed or truncated input fails with Invalid, a field larger than
 // scratch with TooLarge, at the offending offset in the block.
 fn failed(too_large: bool, offset: usize) parse.ParseErr {
-  if too_large { return parse.ParseErr.TooLarge(offset) }
-  return parse.ParseErr.Invalid(offset)
+  if too_large { return .TooLarge(offset) }
+  return .Invalid(offset)
 }
 
 // An integer with an N-bit prefix as read: consumed bytes of the block, and

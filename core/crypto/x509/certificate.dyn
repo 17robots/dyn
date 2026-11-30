@@ -13,7 +13,7 @@ pub struct Certificate { encoded: []const u8, tbs: []const u8, signature_algorit
 fn envelope_element(cursor: *der.Cursor, base: usize, tag: u8) der.Element!parse.ParseErr {
   start := cursor.offset
   next := der.next(cursor) catch err { fail parse.shifted(err, base) }
-  if cursor.ended || next.tag != tag { fail parse.ParseErr.Invalid(base + start) }
+  if cursor.ended || next.tag != tag { fail .Invalid(base + start) }
   return next
 }
 // Malformed DER fails with Invalid (TooLarge for an impossible length) at the
@@ -21,18 +21,18 @@ fn envelope_element(cursor: *der.Cursor, base: usize, tag: u8) der.Element!parse
 pub fn parse(encoded: []const u8) Certificate!parse.ParseErr {
   outer_cursor := der.cursor(encoded)
   outer := try envelope_element(&outer_cursor, 0, 48)
-  if !der.finished(&outer_cursor) { fail parse.ParseErr.Invalid(outer_cursor.offset) }
+  if !der.finished(&outer_cursor) { fail .Invalid(outer_cursor.offset) }
   header := outer.encoded.len - outer.content.len
   children := der.enter(outer)
   tbs := try envelope_element(&children, header, 48)
   algorithm := try envelope_element(&children, header, 48)
   start := children.offset
   signature := try envelope_element(&children, header, 3)
-  if signature.content.len < 1 { fail parse.ParseErr.Invalid(header + start) }
+  if signature.content.len < 1 { fail .Invalid(header + start) }
   if signature.content[0] != 0 {
-    fail parse.ParseErr.Invalid(header + start + signature.encoded.len - signature.content.len)
+    fail .Invalid(header + start + signature.encoded.len - signature.content.len)
   }
-  if !der.finished(&children) { fail parse.ParseErr.Invalid(header + children.offset) }
+  if !der.finished(&children) { fail .Invalid(header + children.offset) }
   return Certificate{
     encoded: encoded, tbs: tbs.encoded, signature_algorithm: algorithm.encoded,
     signature_bits: signature.content[1..],

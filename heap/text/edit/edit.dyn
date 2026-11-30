@@ -32,7 +32,7 @@ pub enum EditErr { InvalidInput, Capacity, Stale }
 pub fn validate(context: *const Context) !EditErr {
   if context.text.len > context_limit { fail .Capacity }
   if context.token == 0 || !utf8.valid(context.text) || !utf8.boundary(context.text, context.cursor) || !utf8.boundary(context.text, context.anchor) ||
-    (context.cause != Cause.Other && context.cause != Cause.InputMethod) {
+    (context.cause != .Other && context.cause != .InputMethod) {
     fail .InvalidInput
   }
 }
@@ -44,7 +44,7 @@ pub fn snapshot(tracker: *Tracker, owner: u64, text: []const u8, cursor, anchor:
     invalidate(tracker)
     fail .Capacity
   }
-  if !utf8.valid(text) || !utf8.boundary(text, cursor) || !utf8.boundary(text, anchor) || (cause != Cause.Other && cause != Cause.InputMethod) {
+  if !utf8.valid(text) || !utf8.boundary(text, cursor) || !utf8.boundary(text, anchor) || (cause != .Other && cause != .InputMethod) {
     invalidate(tracker)
     fail .InvalidInput
   }

@@ -49,7 +49,7 @@ fn decimal(cursor: *Cursor) u32 {
 }
 pub fn decode(arena: *mem.Arena, source: []const u8) Decoded!parse.ParseErr {
   if source.len < 3 || source[0] != 'P' || (source[1] != '2' && source[1] != '3' && source[1] != '5' && source[1] != '6') || !whitespace(source[2]) {
-    fail parse.ParseErr.Invalid(0)
+    fail .Invalid(0)
   }
   cursor := Cursor{ source: source, at: 2 }
   width := decimal(&cursor)
@@ -63,14 +63,14 @@ pub fn decode(arena: *mem.Arena, source: []const u8) Decoded!parse.ParseErr {
     }
   }
   if cursor.failed || width == 0 || height == 0 || maxval == 0 || maxval > 65535 || cursor.at == source.len || !whitespace(source[cursor.at]) {
-    fail parse.ParseErr.Invalid(cursor.at)
+    fail .Invalid(cursor.at)
   }
   channels: usize = 1
   if source[1] == '3' || source[1] == '6' {
     channels = 3
   }
   if #cast(u64, width) * #cast(u64, height) > #cast(u64, #max(usize) / channels) {
-    fail parse.ParseErr.TooLarge(cursor.at)
+    fail .TooLarge(cursor.at)
   }
   count := #cast(usize, width) * #cast(usize, height) * channels
   plain := source[1] == '2' || source[1] == '3'
@@ -83,7 +83,7 @@ pub fn decode(arena: *mem.Arena, source: []const u8) Decoded!parse.ParseErr {
   // before allocating
   // malformed input never causes dimension-sized storage.
   if (!plain && count > (source.len - cursor.at) / stride) || (plain && count > source.len - cursor.at) {
-    fail parse.ParseErr.Invalid(cursor.at)
+    fail .Invalid(cursor.at)
   }
   mark := mem.arena_mark(arena)
   pixels := mem.push_array<u8>(arena, count)
@@ -101,7 +101,7 @@ pub fn decode(arena: *mem.Arena, source: []const u8) Decoded!parse.ParseErr {
     }
     if cursor.failed || value > maxval {
       mem.arena_rewind(arena, mark)
-      fail parse.ParseErr.Invalid(cursor.at)
+      fail .Invalid(cursor.at)
     }
     pixels[i] = #cast(u8, (value * 255 + maxval / 2) / maxval)
   }

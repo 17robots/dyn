@@ -165,7 +165,7 @@ fn read_two(input: []const u8, at: usize) u8 {
 // fails with Invalid(0).
 pub fn parse_iso8601(input: []const u8) DateTime!parse.ParseErr {
   value: DateTime
-  if !parse_iso8601_into(input, &value) { fail parse.ParseErr.Invalid(0) }
+  if !parse_iso8601_into(input, &value) { fail .Invalid(0) }
   return value
 }
 

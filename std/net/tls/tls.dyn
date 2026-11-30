@@ -125,7 +125,7 @@ pub fn connection_release(connection: *Connection) {
 // report as WouldBlock.
 fn reader_read(data: rawptr, destination: []u8) usize!io.IoErr {
   result := try read(#cast(*Connection, data).*, destination)
-  if result.want != Want.Nothing { fail .WouldBlock }
+  if result.want != .Nothing { fail .WouldBlock }
   return result.count
 }
 
@@ -135,8 +135,8 @@ fn writer_write(data: rawptr, source: []const u8) usize!io.IoErr {
   total: usize = 0
   for total < source.len {
     result := try write(connection.*, source[total..])
-    if result.want != Want.Nothing { fail .WouldBlock }
-    if result.count == 0 { fail io.IoErr.System(0) }
+    if result.want != .Nothing { fail .WouldBlock }
+    if result.count == 0 { fail .System(0) }
     total += result.count
   }
   return total

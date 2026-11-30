@@ -284,7 +284,7 @@ pub fn connection_write(connection: *Connection, source: []const u8) !io.IoErr {
   total: usize = 0
   for total < source.len {
     sent := try send(connection.descriptor, source[total..], 0)
-    if sent == 0 { fail io.IoErr.System(-32) }
+    if sent == 0 { fail .System(-32) }
     total += sent
   }
 }

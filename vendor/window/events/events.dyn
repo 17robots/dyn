@@ -83,14 +83,14 @@ pub fn text(event: *const Event) []const u8 {
 }
 // Returns the producer's translated key snapshot, or zero when unavailable.
 pub fn character(event: *const Event) u32 {
-  if event.kind != Kind.KeyDown && event.kind != Kind.KeyUp { return 0 }
+  if event.kind != .KeyDown && event.kind != .KeyUp { return 0 }
   value := event.height
   if value <= 0 || value > 1114111 || (value >= 55296 && value <= 57343) { return 0 }
   return #cast(u32, value)
 }
 // Extracts an owned preedit snapshot; other kinds produce an inactive value.
 pub fn composition(event: *const Event) Composition {
-  if event.kind != Kind.Composition { return Composition{} }
+  if event.kind != .Composition { return Composition{} }
   value := Composition{ text: event.text, text_length: event.text_length,
     cursor_begin: event.x, cursor_end: event.y }
   if event.width != 0 {
@@ -117,7 +117,7 @@ pub fn next(queue: *Queue, output: *Event) bool {
     return true
   }
   if queue.dropped != 0 {
-    output.* = Event{ kind: Kind.Overflow, dropped: queue.dropped }
+    output.* = Event{ kind: .Overflow, dropped: queue.dropped }
     queue.dropped = 0
     return true
   }
@@ -149,11 +149,11 @@ fn edit_reset(buffer: *EditBuffer) {
 // A ready value borrows buffer until its next Edit chunk. Other event kinds
 // are ignored unless they interrupt a partial transaction. Overflow clears it.
 pub fn collect_edit(buffer: *EditBuffer, event: *const Event) EditResult!io.IoErr {
-  if event.kind == Kind.Overflow {
+  if event.kind == .Overflow {
     edit_reset(buffer)
     fail .Capacity
   }
-  if event.kind != Kind.Edit {
+  if event.kind != .Edit {
     if buffer.active {
       edit_reset(buffer)
       fail .InvalidInput

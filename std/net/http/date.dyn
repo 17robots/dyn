@@ -65,7 +65,7 @@ fn two_digits(text: []const u8, at: usize) i64 {
 // RFC 850 and asctime forms fail with Invalid.
 pub fn parse_date(text: []const u8) i64!parse.ParseErr {
   if text.len != DateLength || text[3] != ',' || text[4] != ' ' || text[7] != ' ' || text[11] != ' ' ||
-    text[16] != ' ' || text[19] != ':' || text[22] != ':' || !bytes.equal(text[25..], " GMT") { fail parse.ParseErr.Invalid(0) }
+    text[16] != ' ' || text[19] != ':' || text[22] != ':' || !bytes.equal(text[25..], " GMT") { fail .Invalid(0) }
   month: usize = 12
   for i in 0..12 {
     if bytes.equal(text[8..11], MonthNames[i * 3..i * 3 + 3]) {
@@ -79,9 +79,9 @@ pub fn parse_date(text: []const u8) i64!parse.ParseErr {
   minute := two_digits(text, 20)
   second := two_digits(text, 23)
   if month == 12 || day < 1 || day > 31 || century < 0 || year_low < 0 || hour < 0 || hour > 23 || minute < 0 ||
-    minute > 59 || second < 0 || second > 60 { fail parse.ParseErr.Invalid(5) }
+    minute > 59 || second < 0 || second > 60 { fail .Invalid(5) }
   year := century * 100 + year_low
-  if year < 1 { fail parse.ParseErr.Invalid(12) }
+  if year < 1 { fail .Invalid(12) }
   days := clock.days_from_civil(#cast(i32, year), #cast(u8, month + 1), #cast(u8, day))
   return days * 86400 + hour * 3600 + minute * 60 + second
 }

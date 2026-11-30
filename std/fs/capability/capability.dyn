@@ -31,13 +31,13 @@ pub fn read(directory: *const Directory, path: []const u8, destination: []u8) us
   if descriptor < 0 {
     if directory.events != nil {
       observe.record(directory.events,
-        observe.Event{kind: observe.Kind.Denied, resource: directory.resource, source: "std/fs/capability"})
+        observe.Event{kind: .Denied, resource: directory.resource, source: "std/fs/capability"})
     }
     fail io.linux_err(descriptor)
   }
   if directory.events != nil {
     observe.record(directory.events,
-      observe.Event{kind: observe.Kind.ResourceOpened, resource: directory.resource, source: "std/fs/capability"})
+      observe.Event{kind: .ResourceOpened, resource: directory.resource, source: "std/fs/capability"})
   }
   value: isize = 0
   if destination.len != 0 {
@@ -46,7 +46,7 @@ pub fn read(directory: *const Directory, path: []const u8, destination: []u8) us
   closed := sys.syscall1(sys.Close, descriptor)
   if directory.events != nil {
     observe.record(directory.events,
-      observe.Event{kind: observe.Kind.ResourceClosed, resource: directory.resource, source: "std/fs/capability"})
+      observe.Event{kind: .ResourceClosed, resource: directory.resource, source: "std/fs/capability"})
   }
   if value < 0 { fail io.linux_err(value) }
   if closed < 0 { fail io.linux_err(closed) }

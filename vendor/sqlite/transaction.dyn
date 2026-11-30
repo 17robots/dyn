@@ -45,9 +45,9 @@ fn transaction_command(operation: []const u8, database: Database, command: *cons
 }
 pub fn begin(database: Database, mode: TransactionMode) !io.IoErr {
   command := "BEGIN DEFERRED\0"
-  if mode == TransactionMode.Immediate {
+  if mode == .Immediate {
     command = "BEGIN IMMEDIATE\0"
-  } else if mode == TransactionMode.Exclusive {
+  } else if mode == .Exclusive {
     command = "BEGIN EXCLUSIVE\0"
   }
   try transaction_command("begin", database, &command[0])

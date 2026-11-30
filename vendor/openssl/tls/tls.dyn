@@ -33,15 +33,15 @@ const ErrorWantWrite: i32 = 3
 // OpenSSL's pending error as a Library failure with its code; error_string
 // gives OpenSSL's text for the code.
 fn provider_failed() io.IoErr {
-  return io.IoErr.Library(#bitcast(isize, #cast(usize, provider_error())))
+  return .Library(#bitcast(isize, #cast(usize, provider_error())))
 }
 
 // The result of an SSL_* call that returned status: a want when the socket
 // is not ready, else a failure.
 fn stalled(connection: Connection, result: i32) Want!io.IoErr {
   code := ssl_error(connection, result)
-  if code == ErrorWantRead { return Want.Read }
-  if code == ErrorWantWrite { return Want.Write }
+  if code == ErrorWantRead { return .Read }
+  if code == ErrorWantWrite { return .Write }
   fail provider_failed()
 }
 
@@ -250,7 +250,7 @@ pub fn handshake(connection: Connection) Want!io.IoErr {
   verified := ssl_verify_result(connection)
   if verified != 0 { fail .PermissionDenied }
   if connected != 1 { return try stalled(connection, connected) }
-  return Want.Nothing
+  return .Nothing
 }
 
 pub fn server_handshake(connection: Connection) Want!io.IoErr {
@@ -258,7 +258,7 @@ pub fn server_handshake(connection: Connection) Want!io.IoErr {
   provider_clear_error()
   accepted := ssl_accept(connection)
   if accepted != 1 { return try stalled(connection, accepted) }
-  return Want.Nothing
+  return .Nothing
 }
 
 // Reads what is available; count 0 with no want is the end of the stream
@@ -294,8 +294,8 @@ pub fn shutdown(connection: Connection) Want!io.IoErr {
   if connection == nil { fail .InvalidInput }
   provider_clear_error()
   result := ssl_shutdown(connection)
-  if result == 1 { return Want.Nothing }
-  if result == 0 { return Want.Read }
+  if result == 1 { return .Nothing }
+  if result == 0 { return .Read }
   return try stalled(connection, result)
 }
 

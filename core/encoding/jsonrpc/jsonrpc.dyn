@@ -92,12 +92,10 @@ pub fn decode(decoder: *Decoder, buffered: []const u8) Frame!parse.ParseErr {
   if decoder.header_length == 0 {
     end := header_end(decoder, buffered)
     if end == 0 {
-      if buffered.len >= decoder.max_header {
-        fail stop(decoder, parse.ParseErr.TooLarge(decoder.max_header))
-      }
+      if buffered.len >= decoder.max_header { fail stop(decoder, .TooLarge(decoder.max_header)) }
       return Frame{}
     }
-    if end > decoder.max_header { fail stop(decoder, parse.ParseErr.TooLarge(decoder.max_header)) }
+    if end > decoder.max_header { fail stop(decoder, .TooLarge(decoder.max_header)) }
     body := content_length(decoder, buffered[..end]) catch err { fail stop(decoder, err) }
     decoder.header_length = end
     decoder.body_length = body
@@ -149,15 +147,15 @@ fn content_length(decoder: *const Decoder, header_text: []const u8) usize!parse.
     for header_text[end] != '\r' && header_text[end] != '\n' {
       end += 1
     }
-    if header_text[end] != '\r' || header_text[end + 1] != '\n' { fail parse.ParseErr.Invalid(end) }
+    if header_text[end] != '\r' || header_text[end + 1] != '\n' { fail .Invalid(end) }
     colon := at
     for colon < end && header_text[colon] != ':' {
-      if header_text[colon] == ' ' || header_text[colon] == '\t' { fail parse.ParseErr.Invalid(colon) }
+      if header_text[colon] == ' ' || header_text[colon] == '\t' { fail .Invalid(colon) }
       colon += 1
     }
-    if colon == end || colon == at { fail parse.ParseErr.Invalid(colon) }
+    if colon == end || colon == at { fail .Invalid(colon) }
     if bytes.equal_ascii_fold(header_text[at..colon], name) {
-      if found { fail parse.ParseErr.Invalid(at) }
+      if found { fail .Invalid(at) }
       found = true
       first := colon + 1
       for first < end && (header_text[first] == ' ' || header_text[first] == '\t') {
@@ -167,18 +165,18 @@ fn content_length(decoder: *const Decoder, header_text: []const u8) usize!parse.
       for last > first && (header_text[last - 1] == ' ' || header_text[last - 1] == '\t') {
         last -= 1
       }
-      if first == last { fail parse.ParseErr.Invalid(first) }
+      if first == last { fail .Invalid(first) }
       for digit_at in first..last {
         byte := header_text[digit_at]
-        if byte < '0' || byte > '9' { fail parse.ParseErr.Invalid(digit_at) }
+        if byte < '0' || byte > '9' { fail .Invalid(digit_at) }
         digit: usize = byte - '0'
-        if length > (#max(usize) - digit) / 10 { fail parse.ParseErr.TooLarge(digit_at) }
+        if length > (#max(usize) - digit) / 10 { fail .TooLarge(digit_at) }
         length = length * 10 + digit
-        if length > decoder.max_body { fail parse.ParseErr.TooLarge(digit_at) }
+        if length > decoder.max_body { fail .TooLarge(digit_at) }
       }
     }
     at = end + 2
   }
-  if !found { fail parse.ParseErr.Invalid(0) }
+  if !found { fail .Invalid(0) }
   return length
 }

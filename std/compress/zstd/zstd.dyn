@@ -72,7 +72,7 @@ pub fn decoder(input: stream.Reader, compressed_bytes: []u8, workspace: []u8, wi
   state.context = context
   if compressed_bytes.len == 0 {
     state.failed = true
-    state.failure = stream.IoErr.Capacity
+    state.failure = .Capacity
   }
   return state
 }
@@ -105,7 +105,7 @@ fn decoder_read(data: rawptr, destination: []u8) usize!stream.IoErr {
     if decoded.written != 0 { return decoded.written }
     if state.offset < state.used {
       // The decoder made no progress.
-      if decoded.consumed == 0 { fail decoder_failed(state, stream.IoErr.System(0)) }
+      if decoded.consumed == 0 { fail decoder_failed(state, .System(0)) }
       continue
     }
     if state.source_ended {
@@ -114,7 +114,7 @@ fn decoder_read(data: rawptr, destination: []u8) usize!stream.IoErr {
         return 0
       }
       // The input ends inside a frame.
-      fail decoder_failed(state, stream.IoErr.InvalidInput)
+      fail decoder_failed(state, .InvalidInput)
     }
     count := stream.read(state.source_reader, state.compressed_storage) catch err {
       fail decoder_failed(state, err)

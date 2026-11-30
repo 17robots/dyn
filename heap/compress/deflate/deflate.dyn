@@ -746,7 +746,7 @@ fn grow_until_done(arena: *mem.Arena, input: []const u8, gzip: bool) Inflated!pa
       return Inflated{ value: space[..result.written], consumed: result.consumed }
     }
     mem.arena_rewind(arena, mark)
-    if !full { fail parse.ParseErr.Invalid(result.consumed) }
+    if !full { fail .Invalid(result.consumed) }
     if capacity == room {
       #panic("arena exhausted: the output does not fit")
     }

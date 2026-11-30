@@ -66,8 +66,8 @@ extern fn zstd_error_code "ZSTD_getErrorCode"(code: usize) i32
 // gives the library's name for a code.
 fn provider_failed(code: usize) io.IoErr {
   number := zstd_error_code(code)
-  if number == 70 || number == 64 { return io.IoErr.Capacity }
-  return io.IoErr.InvalidInput
+  if number == 70 || number == 64 { return .Capacity }
+  return .InvalidInput
 }
 // Provider error codes are not byte counts. Failed output must be discarded.
 fn checked(code: usize) usize!io.IoErr {

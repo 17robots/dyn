@@ -19,7 +19,7 @@ struct Build { arena: *mem.Arena, limits: Limits, count: usize, coverage_bytes: 
 pub fn open(renderer: *Renderer, limits: Limits) !io.IoErr {
   if renderer.handle != nil { fail .InvalidInput }
   handle := native_open()
-  if handle == nil { fail io.IoErr.Library(#cast(isize, 0)) }
+  if handle == nil { fail .Library(#cast(isize, 0)) }
   chosen := limits
   if chosen.draws == 0 {
     chosen.draws = 65536
@@ -38,7 +38,7 @@ pub fn close(renderer: *Renderer) {
 fn append(build: *Build, bounds: ui.Rect, tint: ui.Color, glyph: *const software.Glyph, source_x, source_y: usize) {
   if bounds.width <= 0 || bounds.height <= 0 || tint.a == 0 { return }
   if build.count >= build.limits.draws {
-    build.kind = Problem.Capacity
+    build.kind = .Capacity
     return
   }
   pixels: []u8
@@ -46,7 +46,7 @@ fn append(build: *Build, bounds: ui.Rect, tint: ui.Color, glyph: *const software
     width := #cast(usize, bounds.width)
     height := #cast(usize, bounds.height)
     if width > (build.limits.coverage_bytes - build.coverage_bytes) / height {
-      build.kind = Problem.Capacity
+      build.kind = .Capacity
       return
     }
     count := width * height
@@ -66,7 +66,7 @@ fn append(build: *Build, bounds: ui.Rect, tint: ui.Color, glyph: *const software
 }
 fn glyph(build: *Build, clip: ui.Rect, tint: ui.Color, font: software.Font, codepoint: u32, x, y: i64) i64 {
   if font.glyph == nil || font.line_height <= 0 {
-    build.kind = Problem.InvalidInput
+    build.kind = .InvalidInput
     return 0
   }
   if x < #cast(i64, clip.x) - 4294967296 || x > #cast(i64, clip.x) + #cast(i64, clip.width) + 4294967296 || y < #cast(i64, clip.y) - 4294967296 || y > #cast(i64, clip.y) + #cast(i64, clip.height) + 4294967296 {
@@ -74,16 +74,16 @@ fn glyph(build: *Build, clip: ui.Rect, tint: ui.Color, font: software.Font, code
   }
   bitmap := font.glyph(font.data, codepoint)
   if bitmap.width < 0 || bitmap.height < 0 || bitmap.advance < 0 {
-    build.kind = Problem.InvalidInput
+    build.kind = .InvalidInput
     return 0
   }
   if bitmap.width == 0 || bitmap.height == 0 { return bitmap.advance }
   if bitmap.stride < #cast(usize, bitmap.width) || #cast(usize, bitmap.width) > bitmap.pixels.len {
-    build.kind = Problem.InvalidInput
+    build.kind = .InvalidInput
     return 0
   }
   if #cast(usize, bitmap.height - 1) > (bitmap.pixels.len - #cast(usize, bitmap.width)) / bitmap.stride {
-    build.kind = Problem.InvalidInput
+    build.kind = .InvalidInput
     return 0
   }
   left := x + bitmap.x_offset
@@ -124,14 +124,14 @@ pub fn render(renderer: *Renderer, scratch: *mem.Arena, surface: *software.Surfa
   build := Build{arena: scratch, limits: renderer.limits}
   viewport := ui.Rect{width: surface.width, height: surface.height}
   command := commands
-  for command != nil && command.kind != ui.Kind.None {
+  for command != nil && command.kind != .None {
     clip := ui.intersect(viewport, ui.intersect(command.clip, command.bounds))
     if clip.width > 0 && clip.height > 0 && command.color.a != 0 {
-      if command.kind == ui.Kind.Rectangle {
+      if command.kind == .Rectangle {
         append(&build, clip, command.color, nil, 0, 0)
-      } else if command.kind == ui.Kind.Glyph {
+      } else if command.kind == .Glyph {
         _ = glyph(&build, clip, command.color, font, command.codepoint, command.glyph_x, command.glyph_y)
-      } else if command.kind == ui.Kind.Text {
+      } else if command.kind == .Text {
         if font.glyph == nil || font.line_height <= 0 { fail .InvalidInput }
         x := #cast(i64, command.bounds.x)
         y := #cast(i64, command.bounds.y)
@@ -152,13 +152,13 @@ pub fn render(renderer: *Renderer, scratch: *mem.Arena, surface: *software.Surfa
           } else if codepoint != 13 && x < #cast(i64, command.bounds.x) + #cast(i64, command.bounds.width) + 2147483648 {
             x += glyph(&build, clip, command.color, font, codepoint, x, y)
           }
-          if build.kind != Problem.None { fail problem_err(build.kind) }
+          if build.kind != .None { fail problem_err(build.kind) }
         }
       } else {
         fail .InvalidInput
       }
     }
-    if build.kind != Problem.None { fail problem_err(build.kind) }
+    if build.kind != .None { fail problem_err(build.kind) }
     command = command.next
   }
   if build.count == 0 { return }
@@ -206,7 +206,7 @@ pub fn render(renderer: *Renderer, scratch: *mem.Arena, surface: *software.Surfa
   }
   code := native_render(renderer.handle, &words[0], #cast(u32, words.len), &output[0], #cast(u32, surface.width), #cast(u32, surface.height))
   if code == 2 { fail .Capacity }
-  if code != 1 { fail io.IoErr.Library(#cast(isize, 0)) }
+  if code != 1 { fail .Library(#cast(isize, 0)) }
   if surface.stride != width * 4 {
     for row in 0..height {
       _ = mem.copy(surface.pixels[row * surface.stride..row * surface.stride + width * 4], output[row * width * 4..(row + 1) * width * 4])
@@ -217,6 +217,6 @@ pub fn render(renderer: *Renderer, scratch: *mem.Arena, surface: *software.Surfa
 // What stopped a frame build; None when nothing did.
 enum Problem { None, InvalidInput, Capacity }
 fn problem_err(problem: Problem) io.IoErr {
-  if problem == Problem.Capacity { return io.IoErr.Capacity }
-  return io.IoErr.InvalidInput
+  if problem == .Capacity { return .Capacity }
+  return .InvalidInput
 }

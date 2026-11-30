@@ -188,7 +188,7 @@ fn h3_start(arena: *mem.Arena, worker: *Worker) !io.IoErr {
   listener := config.quic.listen(config.quic.data, descriptor)
   if listener == nil {
     net.close(descriptor)
-    fail io.IoErr.System(0)
+    fail .System(0)
   }
   worker.udp = descriptor
   worker.quic_listener = listener
@@ -248,7 +248,7 @@ fn h3_accept(worker: *Worker, handle: rawptr) {
   connection := &worker.connections[index]
   connection.descriptor = -1
   connection.active = true
-  connection.mode = Mode.Http2
+  connection.mode = .Http2
   connection.last_active = clock.monotonic_milliseconds()
   connection.write_timeout = worker.config.write_timeout_milliseconds
   connection.remote.length = quic.peer(handle, connection.remote.bytes[..])
@@ -293,7 +293,7 @@ fn h3_control(worker: *Worker, connection: *Connection) {
     if h2.control == nil { return }
   }
   written := quic.write(h2.control, h2.control_bytes[h2.control_sent..h2.control_length], false)
-  if written.status == QuicStatus.Failed {
+  if written.status == .Failed {
     h3_fail(connection, H3InternalError)
     return
   }
@@ -330,7 +330,7 @@ fn h3_service(worker: *Worker, index: usize) bool {
   for i in 0..Http2Streams {
     if !connection.active || connection.close_after { break }
     stream := &h2.streams[i]
-    if stream.handle != nil && !stream.ended && (stream.phase == Phase.Receiving || stream.phase == Phase.Large) {
+    if stream.handle != nil && !stream.ended && (stream.phase == .Receiving || stream.phase == .Large) {
       h3_read_stream(worker, index, i)
     }
   }
@@ -346,8 +346,8 @@ fn h3_read_uni(worker: *Worker, connection: *Connection) bool {
     for {
       chunk: [512]u8
       read := quic.read(h2.uni[i], chunk[..])
-      if read.status == QuicStatus.WouldBlock { break }
-      if read.status != QuicStatus.Ok {
+      if read.status == .WouldBlock { break }
+      if read.status != .Ok {
         if h2.uni_type[i] == StreamControl {
           h2.close_code = H3ClosedCriticalStream
           return false
@@ -372,7 +372,7 @@ fn h3_open_request(worker: *Worker, index: usize, accepted: QuicStream) {
   free := Http2Streams
   if !h2.goaway {
     for i in 0..Http2Streams {
-      if h2.streams[i].phase == Phase.Free {
+      if h2.streams[i].phase == .Free {
         free = i
         break
       }
@@ -393,7 +393,7 @@ fn h3_open_request(worker: *Worker, index: usize, accepted: QuicStream) {
     h2.last_stream = id
   }
   stream := &h2.streams[free]
-  stream.* = Stream{ id: id, phase: Phase.Receiving, send_window: MaxWindow, slot: slot, storage: worker.h2.slots[slot - 1].bytes,
+  stream.* = Stream{ id: id, phase: .Receiving, send_window: MaxWindow, slot: slot, storage: worker.h2.slots[slot - 1].bytes,
     declared: -1, handle: accepted.handle }
   h2.stream_count += 1
 }
@@ -405,19 +405,19 @@ fn h3_read_stream(worker: *Worker, index: usize, stream_index: usize) {
   buffer := worker.h2.read
   for connection.active && !connection.close_after {
     stream := &connection.h2.streams[stream_index]
-    if stream.handle == nil || stream.ended || (stream.phase != Phase.Receiving && stream.phase != Phase.Large) {
+    if stream.handle == nil || stream.ended || (stream.phase != .Receiving && stream.phase != .Large) {
       return
     }
     read := quic.read(stream.handle, buffer)
-    if read.status == QuicStatus.WouldBlock { return }
-    if read.status == QuicStatus.End {
+    if read.status == .WouldBlock { return }
+    if read.status == .End {
       h3_finished(worker, index, stream_index)
       return
     }
-    if read.status != QuicStatus.Ok {
+    if read.status != .Ok {
       stream.reset = true
-      if stream.phase == Phase.Large {
-        large_end(worker, connection, stream_index, BodyEnd.Closed)
+      if stream.phase == .Large {
+        large_end(worker, connection, stream_index, .Closed)
       } else {
         close_stream(worker, connection, stream_index)
       }
@@ -435,7 +435,7 @@ fn h3_frames(worker: *Worker, index: usize, stream_index: usize, input: []const 
   at: usize = 0
   for at < input.len {
     stream := &connection.h2.streams[stream_index]
-    if stream.phase != Phase.Receiving && stream.phase != Phase.Large { return }
+    if stream.phase != .Receiving && stream.phase != .Large { return }
     if !stream.in_frame {
       room := stream.frame_head.len - stream.frame_head_used
       count := input.len - at
@@ -490,7 +490,7 @@ fn h3_frames(worker: *Worker, index: usize, stream_index: usize, input: []const 
       h3_body(worker, index, stream_index, piece)
     }
     stream = &connection.h2.streams[stream_index]
-    if end && (stream.phase == Phase.Receiving || stream.phase == Phase.Large) && !h3_frame_end(worker, index, stream_index) {
+    if end && (stream.phase == .Receiving || stream.phase == .Large) && !h3_frame_end(worker, index, stream_index) {
       return
     }
   }
@@ -583,15 +583,15 @@ fn h3_body(worker: *Worker, index: usize, stream_index: usize, data: []const u8)
   connection := &worker.connections[index]
   h2 := connection.h2
   stream := &h2.streams[stream_index]
-  if stream.phase == Phase.Receiving && stream.head_length + stream.body_length + data.len > stream.storage.len {
+  if stream.phase == .Receiving && stream.head_length + stream.body_length + data.len > stream.storage.len {
     grow_stream(worker, index, stream_index, stream.body_length + data.len)
     stream = &h2.streams[stream_index]
-    if stream.phase != Phase.Receiving && stream.phase != Phase.Large { return }
+    if stream.phase != .Receiving && stream.phase != .Large { return }
   }
-  if stream.phase == Phase.Large {
+  if stream.phase == .Large {
     slot := &worker.h2.slots[stream.slot - 1]
     if data.len > 0 && !slot.body_chunk(slot.body_data, data) {
-      large_end(worker, connection, stream_index, BodyEnd.Stopped)
+      large_end(worker, connection, stream_index, .Stopped)
     }
     return
   }
@@ -674,9 +674,9 @@ fn h3_write(worker: *Worker, connection: *Connection, stream_index: usize, sourc
       written = quic.write(handle, source[at..at], true)
     }
     at += written.count
-    if written.status == QuicStatus.Failed { return false }
-    if written.status == QuicStatus.Ok && last { return true }
-    if written.status == QuicStatus.WouldBlock {
+    if written.status == .Failed { return false }
+    if written.status == .Ok && last { return true }
+    if written.status == .WouldBlock {
       if !blocking || clock.monotonic_milliseconds() - started > connection.write_timeout { return false }
       // Let QUIC send and take acknowledgements, then wait for packets.
       timer := quic.handle_events(worker.quic_listener)

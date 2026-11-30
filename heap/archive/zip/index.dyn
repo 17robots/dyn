@@ -6,7 +6,7 @@ use bytes "core/bytes"
 struct Central { entry: Entry, next: usize, error: stream.IoErr, ok: bool }
 fn central_entry(source: []const u8, at: usize, limit: usize, data_limit: usize) Central {
   if data_limit > limit || at < data_limit || at > limit || limit > source.len || limit - at < 46 || binary.load_u32_le(source[at..]) != 33639248 {
-    return Central{ error: stream.IoErr.InvalidInput }
+    return Central{ error: .InvalidInput }
   }
   flags := binary.load_u16_le(source[at + 8..])
   method := binary.load_u16_le(source[at + 10..])
@@ -14,36 +14,36 @@ fn central_entry(source: []const u8, at: usize, limit: usize, data_limit: usize)
   size := #cast(usize, binary.load_u32_le(source[at + 24..]))
   local := #cast(usize, binary.load_u32_le(source[at + 42..]))
   if (flags & 8257) != 0 || compressed == 4294967295 || size == 4294967295 || local == 4294967295 || binary.load_u16_le(source[at + 34..]) != 0 {
-    return Central{ error: stream.IoErr.Unsupported }
+    return Central{ error: .Unsupported }
   }
   name_length := #cast(usize, binary.load_u16_le(source[at + 28..]))
   tail := name_length + binary.load_u16_le(source[at + 30..]) + binary.load_u16_le(source[at + 32..])
-  if tail > limit - at - 46 { return Central{ error: stream.IoErr.InvalidInput } }
+  if tail > limit - at - 46 { return Central{ error: .InvalidInput } }
   name := source[at + 46..at + 46 + name_length]
   if local > data_limit || data_limit - local < 30 || binary.load_u32_le(source[local..]) != 67324752 {
-    return Central{ error: stream.IoErr.InvalidInput }
+    return Central{ error: .InvalidInput }
   }
   local_name := #cast(usize, binary.load_u16_le(source[local + 26..]))
   extra := #cast(usize, binary.load_u16_le(source[local + 28..]))
-  if local_name + extra > data_limit - local - 30 { return Central{ error: stream.IoErr.InvalidInput } }
+  if local_name + extra > data_limit - local - 30 { return Central{ error: .InvalidInput } }
   if flags != binary.load_u16_le(source[local + 6..]) || method != binary.load_u16_le(source[local + 8..]) || !bytes.equal(name, source[local + 30..local + 30 + local_name]) {
-    return Central{ error: stream.IoErr.InvalidInput }
+    return Central{ error: .InvalidInput }
   }
   payload := local + 30 + local_name + extra
-  if compressed > data_limit - payload { return Central{ error: stream.IoErr.InvalidInput } }
+  if compressed > data_limit - payload { return Central{ error: .InvalidInput } }
   checksum := binary.load_u32_le(source[at + 16..])
   if (flags & 8) == 0 {
     if checksum != binary.load_u32_le(source[local + 14..]) || compressed != binary.load_u32_le(source[local + 18..]) || size != binary.load_u32_le(source[local + 22..]) {
-      return Central{ error: stream.IoErr.InvalidInput }
+      return Central{ error: .InvalidInput }
     }
   } else {
     descriptor := payload + compressed
-    if data_limit - descriptor < 12 { return Central{ error: stream.IoErr.InvalidInput } }
+    if data_limit - descriptor < 12 { return Central{ error: .InvalidInput } }
     // A CRC may itself equal the optional signature: try the unsigned form first.
     unsigned := binary.load_u32_le(source[descriptor..]) == checksum && binary.load_u32_le(source[descriptor + 4..]) == compressed && binary.load_u32_le(source[descriptor + 8..]) == size
     if !unsigned {
       if data_limit - descriptor < 16 || binary.load_u32_le(source[descriptor..]) != 134695760 || binary.load_u32_le(source[descriptor + 4..]) != checksum || binary.load_u32_le(source[descriptor + 8..]) != compressed || binary.load_u32_le(source[descriptor + 12..]) != size {
-        return Central{ error: stream.IoErr.InvalidInput }
+        return Central{ error: .InvalidInput }
       }
     }
   }

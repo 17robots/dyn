@@ -335,7 +335,7 @@ pub fn text_field(state: *State, label: []const u8, storage: []u8, edit: *Edit) 
     if edit.selecting {
       anchor = edit.anchor
     }
-    published := take_snapshot(&state.text_tracker, box.key, storage[..edit.length], edit.cursor, anchor, text_edits.Cause.Other)
+    published := take_snapshot(&state.text_tracker, box.key, storage[..edit.length], edit.cursor, anchor, .Other)
     before := published.context
     if state.input.correction != nil {
       replacement := state.input.correction
@@ -351,7 +351,7 @@ pub fn text_field(state: *State, label: []const u8, storage: []u8, edit: *Edit) 
         result.correction_error = published.error
       } else if invalid {
         result.correction_failed = true
-        result.correction_error = text_edits.EditErr.InvalidInput
+        result.correction_error = .InvalidInput
       } else {
         buffer := text_edits.Buffer{ storage: storage, length: edit.length, cursor: edit.cursor, anchor: anchor, token: before.token }
         applied := true
@@ -556,7 +556,7 @@ pub fn text_field(state: *State, label: []const u8, storage: []u8, edit: *Edit) 
     state.text_input_anchor = caret
     cause := text_edits.Cause.Other
     if correction_applied {
-      cause = text_edits.Cause.InputMethod
+      cause = .InputMethod
     }
     anchor := edit.cursor
     if edit.selecting {

@@ -15,7 +15,7 @@ fn audio_failed(operation: []const u8, code: i32) !io.IoErr {
   _ = operation
   if code == -2 { fail .InvalidInput }
   if code == -4 { fail .Capacity }
-  fail io.IoErr.Library(#cast(isize, code))
+  fail .Library(#cast(isize, code))
 }
 // A decoder in arena; nil on failure. Undecodable bytes fail with Library.
 pub fn decoder_create(arena: *mem.Arena, bytes: []const u8) rawptr!io.IoErr {

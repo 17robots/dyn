@@ -126,7 +126,7 @@ fn namespace_uri(state: *Namespaces, source: []const u8) []const u8 {
   return state.storage[start..state.used]
 }
 fn namespace_enter_impl(state: *Namespaces, event: Event) ExpandedName!stream.IoErr {
-  if event.kind != Kind.Start || !valid_attributes(event) { fail .InvalidInput }
+  if event.kind != .Start || !valid_attributes(event) { fail .InvalidInput }
   if state.depth == state.frames.len || event.name.len > state.storage.len - state.used {
     fail .Capacity
   }

@@ -36,7 +36,7 @@ pub fn receive_body<J>(response: *http.Response, data: *J, chunk: fn(*J, []const
 // Config.large_body answers it or starts receive_body.
 fn body_begin(worker: *Worker, index: usize, head: http.FrameResult) bool {
   connection := &worker.connections[index]
-  connection.mode = Mode.Body
+  connection.mode = .Body
   connection.body_head = head.consumed
   connection.body_left = head.body_length
   connection.body_chunked = head.chunked
@@ -48,14 +48,14 @@ fn body_begin(worker: *Worker, index: usize, head: http.FrameResult) bool {
   response.head_only = bytes.equal(request.method, "HEAD")
   worker.requests += 1
   invoke(worker, worker.config.large_body.handler, &response, &request)
-  _ = handled(worker, &request, &response, !connection.body_started && connection.mode != Mode.Deferred)
+  _ = handled(worker, &request, &response, !connection.body_started && connection.mode != .Deferred)
   if connection.body_started {
     if !body_feed(worker, index) { return false }
     return !connection.active || settle_body(worker, index)
   }
   // Answered from the head alone: close after the reply, draining the unread
   // body so the client sees it.
-  connection.mode = Mode.Http
+  connection.mode = .Http
   connection.body_head = 0
   connection.close_after = true
   connection.rejected = true
@@ -100,7 +100,7 @@ fn body_feed(worker: *Worker, index: usize) bool {
     piece: []const u8 = connection.input[at..at]
     if connection.body_chunked {
       step := http.chunk_step(&connection.body_reader, connection.input[at..end]) catch {
-        outcome = BodyEnd.Invalid
+        outcome = .Invalid
         ended = true
         break
       }
@@ -119,7 +119,7 @@ fn body_feed(worker: *Worker, index: usize) bool {
       ended = connection.body_left == 0
     }
     if piece.len > 0 && !connection.body_chunk(connection.body_data, piece) {
-      outcome = BodyEnd.Stopped
+      outcome = .Stopped
       ended = true
     }
   }
@@ -144,7 +144,7 @@ fn body_end(worker: *Worker, index: usize, outcome: BodyEnd) bool {
   done := connection.body_finish
   connection.body_started = false
   connection.continue_sent = false
-  if outcome == BodyEnd.Closed {
+  if outcome == .Closed {
     done(&response, &request, data, outcome) catch err {
       worker.request_failed = true
       worker.request_error = err
@@ -152,21 +152,21 @@ fn body_end(worker: *Worker, index: usize, outcome: BodyEnd) bool {
     _ = handled(worker, &request, &response, false)
     return false
   }
-  connection.mode = Mode.Http
+  connection.mode = .Http
   done(&response, &request, data, outcome) catch err {
     worker.request_failed = true
     worker.request_error = err
   }
-  done_failed := handled(worker, &request, &response, connection.mode == Mode.Http)
+  done_failed := handled(worker, &request, &response, connection.mode == .Http)
   head := connection.body_head
   connection.body_head = 0
-  if connection.mode == Mode.Deferred {
+  if connection.mode == .Deferred {
     // finish called run: the head stays in input until that job answers.
     connection.job_request = request
     connection.job_consumed = head
     return flush_and_wait(worker, index)
   }
-  if outcome != BodyEnd.Complete {
+  if outcome != .Complete {
     connection.rejected = true
     connection.close_after = true
   }

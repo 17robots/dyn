@@ -70,19 +70,19 @@ fn read_number(state: *ReadParser) bool {
   start := state.cursor.at
   scanned := scan.number(source, start)
   state.cursor.at = scanned.end
-  if scanned.form == scan.Form.Invalid { return false }
+  if scanned.form == .Invalid { return false }
   at := scanned.end
-  exact := scanned.form == scan.Form.Integer
+  exact := scanned.form == .Integer
   integer := scanned.magnitude
   negative := scanned.negative
   if exact && !negative {
-    index := read_append(state, Kind.Number, integer)
+    index := read_append(state, .Number, integer)
     state.values[index].tag |= ReadUnsigned
     return true
   }
   if exact && negative && integer != 0 && integer <= 9223372036854775808 {
     magnitude := #wrapping(0 - integer)
-    index := read_append(state, Kind.Number, magnitude)
+    index := read_append(state, .Number, magnitude)
     state.values[index].tag |= ReadSigned
     return true
   }
@@ -92,7 +92,7 @@ fn read_number(state: *ReadParser) bool {
     state.cursor.too_large = true
     return false
   }
-  index := read_append(state, Kind.Number, #bitcast(u64, value))
+  index := read_append(state, .Number, #bitcast(u64, value))
   state.values[index].tag |= ReadFloat
   return true
 }
@@ -106,7 +106,7 @@ fn read_string_value(state: *ReadParser) bool {
   if value.len != 0 {
     pointer = #cast(usize, &value[0])
   }
-  index := read_append(state, Kind.String, pointer)
+  index := read_append(state, .String, pointer)
   state.values[index].tag |= #cast(u64, value.len) << 8
   return true
 }
@@ -118,7 +118,7 @@ fn read_value(state: *ReadParser, depth: usize) bool {
   if byte == '"' { return read_string_value(state) }
   if byte == 'n' {
     if !literal(&state.cursor, "null") { return false }
-    _ = read_append(state, Kind.Null, 0)
+    _ = read_append(state, .Null, 0)
     return true
   }
   if byte == 't' || byte == 'f' {
@@ -132,7 +132,7 @@ fn read_value(state: *ReadParser, depth: usize) bool {
     if truth {
       bits = 1
     }
-    _ = read_append(state, Kind.Bool, bits)
+    _ = read_append(state, .Bool, bits)
     return true
   }
   if byte != '[' && byte != '{' { return read_number(state) }
@@ -141,7 +141,7 @@ fn read_value(state: *ReadParser, depth: usize) bool {
   kind := Kind.Array
   close: u8 = ']'
   if object {
-    kind = Kind.Object
+    kind = .Object
     close = '}'
   }
   index := read_append(state, kind, 0)
@@ -192,14 +192,12 @@ fn read_value(state: *ReadParser, depth: usize) bool {
 // offset is the parser cursor; a bad string may report its content start.
 pub fn parse(arena: *memory.Arena, source: []const u8) *const Value!parse.ParseErr {
   mark := memory.arena_mark(arena)
-  if source.len == 0 { fail parse.ParseErr.Invalid(0) }
+  if source.len == 0 { fail .Invalid(0) }
   maximum := #max(usize)
   // Incomplete containers can consume one node per input byte before failure.
   // The smaller complete-document estimate is only an initial capacity hint.
   limit := source.len
-  if limit > maximum / 16 || #cast(u64, source.len) > 0x00ffffffffffffff {
-    fail parse.ParseErr.TooLarge(0)
-  }
+  if limit > maximum / 16 || #cast(u64, source.len) > 0x00ffffffffffffff { fail .TooLarge(0) }
   if memory.arena_overlaps_unallocated(arena, source) {
     #panic("json.parse: input overlaps arena output")
   }
@@ -222,8 +220,8 @@ pub fn parse(arena: *memory.Arena, source: []const u8) *const Value!parse.ParseE
     offset := state.cursor.at
     memory.arena_rewind(arena, mark)
     // Trailing data after a complete value is malformed, not too large.
-    if !ok && state.cursor.too_large { fail parse.ParseErr.TooLarge(offset) }
-    fail parse.ParseErr.Invalid(offset)
+    if !ok && state.cursor.too_large { fail .TooLarge(offset) }
+    fail .Invalid(offset)
   }
   unused := (state.values.len - state.used) * 16
   memory.arena_rewind(arena, memory.arena_mark(arena) - unused)
@@ -234,7 +232,7 @@ pub fn parse(arena: *memory.Arena, source: []const u8) *const Value!parse.ParseE
 fn tagged(value: *const Value, wanted: Kind) bool {
   return value != nil && (value.tag & 255) == #cast(u64, wanted)
 }
-read_kinds: [7]Kind = [Kind.Missing, Kind.Null, Kind.Bool, Kind.Number, Kind.String, Kind.Array, Kind.Object]
+read_kinds: [7]Kind = [.Missing, .Null, .Bool, .Number, .String, .Array, .Object]
 pub fn kind(value: *const Value) Kind {
   if value == nil || (value.tag & 255) >= 7 { return .Missing }
   return read_kinds[value.tag & 255]
@@ -369,8 +367,8 @@ pub struct Entry { value: *const Value, key: []const u8 }
 // Iteration is linear; repeated at(array, index) traversal can be quadratic.
 pub fn iterator(container: *const Value) Iterator {
   value_kind := kind(container)
-  if value_kind != Kind.Array && value_kind != Kind.Object { return Iterator{} }
-  return Iterator{ cursor: #cast(*const Value, #cast(usize, container) + 16), remaining: length(container), object: value_kind == Kind.Object }
+  if value_kind != .Array && value_kind != .Object { return Iterator{} }
+  return Iterator{ cursor: #cast(*const Value, #cast(usize, container) + 16), remaining: length(container), object: value_kind == .Object }
 }
 pub fn next(state: *Iterator) Entry {
   if state == nil { return Entry{ value: &nil_value } }

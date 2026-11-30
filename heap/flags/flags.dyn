@@ -34,10 +34,10 @@ pub fn message(err: ArgsErr) []const u8 {
 }
 
 pub fn bool_option(name: []const u8, short: u8) Option {
-  return Option{ name: name, short: short, kind: Kind.Bool }
+  return Option{ name: name, short: short, kind: .Bool }
 }
 pub fn string_option(name: []const u8, short: u8) Option {
-  return Option{ name: name, short: short, kind: Kind.String }
+  return Option{ name: name, short: short, kind: .String }
 }
 
 fn long_index(options: []const Option, name: []const u8) usize {
@@ -82,14 +82,14 @@ fn parse_buffers(
         }
       }
       long_option := long_index(options, text[2..name_end])
-      if long_option == options.len { fail ArgsErr.UnknownOption(argument) }
+      if long_option == options.len { fail .UnknownOption(argument) }
       inline := name_end < text.len
-      if options[long_option].kind == Kind.Bool {
-        if inline { fail ArgsErr.UnexpectedValue(argument) }
+      if options[long_option].kind == .Bool {
+        if inline { fail .UnexpectedValue(argument) }
       } else if inline {
         values[long_option].text = text[name_end + 1..]
       } else {
-        if argument + 1 == arguments.len { fail ArgsErr.MissingValue(argument) }
+        if argument + 1 == arguments.len { fail .MissingValue(argument) }
         argument += 1
         values[long_option].text = arguments[argument]
       }
@@ -98,13 +98,13 @@ fn parse_buffers(
       short_at: usize = 1
       for short_at < text.len {
         short_option := short_index(options, text[short_at])
-        if short_option == options.len { fail ArgsErr.UnknownOption(argument) }
+        if short_option == options.len { fail .UnknownOption(argument) }
         values[short_option].occurrences += 1
-        if options[short_option].kind != Kind.Bool {
+        if options[short_option].kind != .Bool {
           if short_at + 1 < text.len {
             values[short_option].text = text[short_at + 1..]
           } else {
-            if argument + 1 == arguments.len { fail ArgsErr.MissingValue(argument) }
+            if argument + 1 == arguments.len { fail .MissingValue(argument) }
             argument += 1
             values[short_option].text = arguments[argument]
           }
@@ -114,7 +114,7 @@ fn parse_buffers(
         }
       }
     } else {
-      if positional_length == positional_storage.len { fail ArgsErr.TooManyValues(argument) }
+      if positional_length == positional_storage.len { fail .TooManyValues(argument) }
       positional_storage[positional_length] = text
       positional_length += 1
     }
@@ -124,17 +124,17 @@ fn parse_buffers(
   for option_index < options.len {
     definition := options[option_index]
     if values[option_index].occurrences == 0 {
-      if definition.required { fail ArgsErr.MissingRequired(option_index) }
+      if definition.required { fail .MissingRequired(option_index) }
       values[option_index].text = definition.default_value
     }
     if values[option_index].occurrences > 0 || definition.default_value.len > 0 {
       text_value := values[option_index].text
       valid := true
-      if definition.kind == Kind.Integer {
+      if definition.kind == .Integer {
         valid = numbers.valid<i64>(text_value)
-      } else if definition.kind == Kind.Float {
+      } else if definition.kind == .Float {
         valid = numbers.valid<f64>(text_value)
-      } else if definition.kind == Kind.Choice {
+      } else if definition.kind == .Choice {
         valid = false
         for choice_value in definition.choices {
           if bytes.equal(text_value, choice_value) {
@@ -142,7 +142,7 @@ fn parse_buffers(
           }
         }
       }
-      if !valid { fail ArgsErr.InvalidValue(option_index) }
+      if !valid { fail .InvalidValue(option_index) }
     }
     option_index += 1
   }
@@ -191,7 +191,7 @@ fn render(destination: []u8, program: []const u8, options: []const Option, is_us
     if !render_piece(destination, &at, prefix, write) || !render_piece(destination, &at, option.name, write) {
       return TextResult{ failed: true }
     }
-    if is_usage && option.kind != Kind.Bool {
+    if is_usage && option.kind != .Bool {
       if !render_piece(destination, &at, " VALUE", write) { return TextResult{ failed: true } }
     }
     if !render_piece(destination, &at, "\n", write) { return TextResult{ failed: true } }
@@ -223,16 +223,16 @@ pub fn usage(arena: *memory.Arena, program: []const u8, options: []const Option)
 }
 
 pub fn required_string_option(name: []const u8, short: u8) Option {
-  return Option{ name: name, short: short, kind: Kind.String, required: true }
+  return Option{ name: name, short: short, kind: .String, required: true }
 }
 pub fn integer_option(name: []const u8, short: u8) Option {
-  return Option{ name: name, short: short, kind: Kind.Integer }
+  return Option{ name: name, short: short, kind: .Integer }
 }
 pub fn float_option(name: []const u8, short: u8) Option {
-  return Option{ name: name, short: short, kind: Kind.Float }
+  return Option{ name: name, short: short, kind: .Float }
 }
 pub fn choice_option(name: []const u8, short: u8, choices: [][]const u8) Option {
-  return Option{ name: name, short: short, kind: Kind.Choice, choices: choices }
+  return Option{ name: name, short: short, kind: .Choice, choices: choices }
 }
 // One long-option candidate per line. Empty option lists succeed with empty text.
 // Shell completion words for options, in arena.

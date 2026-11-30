@@ -172,7 +172,7 @@ fn starts(source: []const u8, at: usize, expected: []const u8) bool {
 fn fail_at(state: *Scanner, at: usize) parse.ParseErr {
   state.failed = true
   _ = scan_ended(state)
-  return parse.ParseErr.Invalid(at)
+  return .Invalid(at)
 }
 fn scan_ended(state: *Scanner) Event {
   state.ended = true
@@ -276,7 +276,7 @@ pub fn next(state: *Scanner) Event!parse.ParseErr {
       text_end += 1
     }
     state.offset = text_end
-    return Event{ kind: Kind.Text, text: state.source[start..text_end] }
+    return Event{ kind: .Text, text: state.source[start..text_end] }
   }
   if starts(state.source, start, "<![CDATA[") {
     cdata_end := start + 9
@@ -285,7 +285,7 @@ pub fn next(state: *Scanner) Event!parse.ParseErr {
     }
     if cdata_end + 3 > state.source.len { fail fail_at(state, start) }
     state.offset = cdata_end + 3
-    return Event{ kind: Kind.Cdata, text: state.source[start + 9..cdata_end] }
+    return Event{ kind: .Cdata, text: state.source[start + 9..cdata_end] }
   }
   if starts(state.source, start, "<!--") {
     comment_end := start + 4
@@ -294,7 +294,7 @@ pub fn next(state: *Scanner) Event!parse.ParseErr {
     }
     if comment_end + 3 > state.source.len { fail fail_at(state, start) }
     state.offset = comment_end + 3
-    return Event{ kind: Kind.Comment, text: state.source[start + 4..comment_end] }
+    return Event{ kind: .Comment, text: state.source[start + 4..comment_end] }
   }
   processing := starts(state.source, start, "<?")
   closing := starts(state.source, start, "</")
@@ -312,7 +312,7 @@ pub fn next(state: *Scanner) Event!parse.ParseErr {
     }
     if at >= state.source.len || state.source[at] != '>' { fail fail_at(state, at) }
     state.offset = at + 1
-    return Event{ kind: Kind.End, name: name }
+    return Event{ kind: .End, name: name }
   }
   attributes_start := at
   quote: u8 = 0
@@ -347,7 +347,7 @@ pub fn next(state: *Scanner) Event!parse.ParseErr {
   }
   event_kind := Kind.Start
   if processing {
-    event_kind = Kind.Processing
+    event_kind = .Processing
   }
   return Event{ kind: event_kind, name: name, attributes: state.source[attributes_start..attributes_end], self_closing: self_closing }
 }
@@ -359,7 +359,7 @@ pub fn attributes(event: Event) AttributeScanner {
 fn attribute_error(state: *AttributeScanner) parse.ParseErr {
   state.failed = true
   _ = attribute_ended(state)
-  return parse.ParseErr.Invalid(state.offset)
+  return .Invalid(state.offset)
 }
 fn attribute_ended(state: *AttributeScanner) Attribute {
   state.ended = true
@@ -426,12 +426,12 @@ pub fn valid(source: []const u8, stack: [][]const u8) bool {
   for {
     item := next(&state) catch { return false }
     if state.ended { return depth == 0 && roots == 1 }
-    if item.kind == Kind.Text && !valid_text(item.text, false) { return false }
-    if item.kind == Kind.Cdata || item.kind == Kind.Comment {
+    if item.kind == .Text && !valid_text(item.text, false) { return false }
+    if item.kind == .Cdata || item.kind == .Comment {
       if !valid_characters(item.text) { return false }
-      if item.kind == Kind.Cdata && depth == 0 { return false }
+      if item.kind == .Cdata && depth == 0 { return false }
     }
-    if item.kind == Kind.Comment {
+    if item.kind == .Comment {
       i: usize = 0
       for i < item.text.len {
         if i + 1 < item.text.len && item.text[i] == '-' && item.text[i + 1] == '-' { return false }
@@ -439,7 +439,7 @@ pub fn valid(source: []const u8, stack: [][]const u8) bool {
       }
       if item.text.len > 0 && item.text[item.text.len - 1] == '-' { return false }
     }
-    if item.kind == Kind.Start {
+    if item.kind == .Start {
       if !valid_attributes(item) { return false }
       if depth == 0 {
         roots += 1
@@ -449,10 +449,10 @@ pub fn valid(source: []const u8, stack: [][]const u8) bool {
         stack[depth] = item.name
         depth += 1
       }
-    } else if item.kind == Kind.End {
+    } else if item.kind == .End {
       if depth == 0 || !bytes.equal(stack[depth - 1], item.name) { return false }
       depth -= 1
-    } else if item.kind == Kind.Text && depth == 0 {
+    } else if item.kind == .Text && depth == 0 {
       for byte in item.text {
         if !whitespace(byte) { return false }
       }

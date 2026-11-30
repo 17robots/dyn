@@ -65,7 +65,7 @@ pub fn create_isolated<C>(arena: *mem.Arena, stack_size: usize, work: fn(*C), co
 fn create_untyped(arena: *mem.Arena, stack_size: usize, work: fn(rawptr), context: rawptr, isolated: bool) *Fiber!FiberErr {
   if stack_size < 4096 || work == nil || stack_size > #max(usize) - os.StackGuard - 4096 { fail .InvalidInput }
   stack := os.stack_map(stack_size)
-  if stack.code < 0 { fail FiberErr.System(stack.code) }
+  if stack.code < 0 { fail .System(stack.code) }
   f := mem.push<Fiber>(arena)
   f.mapping = stack.bytes
   f.work = work
@@ -79,7 +79,7 @@ fn create_untyped(arena: *mem.Arena, stack_size: usize, work: fn(rawptr), contex
 // switches back to its resumer for the last time.
 fn fiber_main(f: *Fiber) {
   f.work(f.context)
-  f.state = State.Done
+  f.state = .Done
   running = f.previous
   switch_stack(&f.sp, f.caller)
   #panic("a finished fiber was resumed")
@@ -95,7 +95,7 @@ pub fn resume(f: *Fiber) State {
     .Running => { #panic("fiber.resume of a running fiber") }
     .Suspended => {}
   }
-  f.state = State.Running
+  f.state = .Running
   f.previous = running
   running = f
   previous_hook: fn(*const u8, u64)
@@ -114,7 +114,7 @@ pub fn resume(f: *Fiber) State {
 pub fn yield_now() {
   f := running
   if f == nil { #panic("fiber.yield_now outside a fiber") }
-  f.state = State.Suspended
+  f.state = .Suspended
   running = f.previous
   switch_stack(&f.sp, f.caller)
 }
@@ -135,11 +135,11 @@ pub fn panic_message(f: *const Fiber) []const u8 {
 // does nothing.
 pub fn destroy(f: *Fiber) {
   if f == nil { return }
-  if f.state == State.Running { #panic("fiber.destroy of a running fiber") }
+  if f.state == .Running { #panic("fiber.destroy of a running fiber") }
   if f.mapping.len == 0 { return }
   os.stack_unmap(f.mapping)
   f.mapping = f.mapping[..0]
-  if f.state == State.Suspended { f.state = State.Done }
+  if f.state == .Suspended { f.state = .Done }
 }
 
 // Runs work(context) on a new isolated fiber until it finishes, resuming it
@@ -157,7 +157,7 @@ pub fn run_isolated<C>(arena: *mem.Arena, stack_size: usize, work: fn(*C), conte
 fn fiber_panicked(message: *const u8, length: u64) {
   f := running
   for f != nil && !f.isolated {
-    f.state = State.Panicked
+    f.state = .Panicked
     f = f.previous
   }
   if f == nil { return }
@@ -168,7 +168,7 @@ fn fiber_panicked(message: *const u8, length: u64) {
     f.message[i] = #slice(message, count)[i]
   }
   f.message_length = count
-  f.state = State.Panicked
+  f.state = .Panicked
   running = f.previous
   abandoned: usize = 0
   switch_stack(&abandoned, f.caller)

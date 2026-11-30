@@ -30,7 +30,7 @@ pub struct Parts {
 fn parts_failed(reader: *Parts) io.IoErr {
   reader.failed = true
   reader.ended = true
-  return io.IoErr.InvalidInput
+  return .InvalidInput
 }
 
 // The boundary parameter of a multipart Content-Type, unquoted.

@@ -11,14 +11,14 @@ extern fn sqlite_error_text "sqlite3_errstr"(code: i32) c.string
 // Library with SQLite's extended code, which constraint and error_text read.
 fn sqlite_err(code: i32) io.IoErr {
   primary := code & 255
-  if code == InvalidArgument { return io.IoErr.InvalidInput }
-  if code == Capacity || code == Overflow { return io.IoErr.Capacity }
-  if primary == 7 || primary == 13 || primary == 18 { return io.IoErr.Capacity }
-  if primary == 3 || primary == 8 || primary == 23 { return io.IoErr.PermissionDenied }
-  if primary == 5 || primary == 6 { return io.IoErr.WouldBlock }
-  if primary == 14 { return io.IoErr.NotFound }
-  if primary == 20 || primary == 21 || primary == 25 { return io.IoErr.InvalidInput }
-  return io.IoErr.Library(#cast(isize, code))
+  if code == InvalidArgument { return .InvalidInput }
+  if code == Capacity || code == Overflow { return .Capacity }
+  if primary == 7 || primary == 13 || primary == 18 { return .Capacity }
+  if primary == 3 || primary == 8 || primary == 23 { return .PermissionDenied }
+  if primary == 5 || primary == 6 { return .WouldBlock }
+  if primary == 14 { return .NotFound }
+  if primary == 20 || primary == 21 || primary == 25 { return .InvalidInput }
+  return .Library(#cast(isize, code))
 }
 fn checked(code: i32) !io.IoErr {
   if code != 0 { fail sqlite_err(code) }

@@ -28,8 +28,8 @@ fn static_value(index: usize) []const u8 {
 // Malformed or truncated input fails with Invalid, a field larger than
 // scratch with TooLarge, at the offending offset in the block.
 fn failed(too_large: bool, offset: usize) parse.ParseErr {
-  if too_large { return parse.ParseErr.TooLarge(offset) }
-  return parse.ParseErr.Invalid(offset)
+  if too_large { return .TooLarge(offset) }
+  return .Invalid(offset)
 }
 
 fn copy_into(destination: []u8, source: []const u8) bool {

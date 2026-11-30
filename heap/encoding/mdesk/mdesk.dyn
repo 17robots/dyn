@@ -59,11 +59,11 @@ pub fn parse(arena: *mem.Arena, source: []const u8) *Node!parse.ParseErr {
   mark := mem.arena_mark(arena)
   parser := Parser{ arena: arena, source: source }
   root := mem.push<Node>(arena)
-  root.kind = Kind.Root
+  root.kind = .Root
   parse_children(&parser, root, 0)
   if parser.failed {
     mem.arena_rewind(arena, mark)
-    fail parse.ParseErr.Invalid(parser.error_offset)
+    fail .Invalid(parser.error_offset)
   }
   return root
 }
@@ -74,7 +74,7 @@ pub fn empty() *Node {
 }
 
 pub fn is_nil(node: *const Node) bool {
-  return node == nil || node.kind == Kind.Nil
+  return node == nil || node.kind == .Nil
 }
 
 // First child labeled name, or the nil node.
@@ -224,7 +224,7 @@ fn read_string(parser: *Parser, node: *Node, quote: u8) {
       closed = parser.at + 2 < source.len && byte == quote && source[parser.at + 1] == quote && source[parser.at + 2] == quote
     }
     if closed {
-      node.label = Label.String
+      node.label = .String
       node.string = source[body..parser.at]
       parser.at += width
       return
@@ -242,19 +242,19 @@ fn read_label(parser: *Parser, node: *Node) {
     for parser.at < source.len && (letter(source[parser.at]) || digit(source[parser.at])) {
       parser.at += 1
     }
-    node.label = Label.Identifier
+    node.label = .Identifier
     node.string = source[start..parser.at]
   } else if digit(byte) {
     for parser.at < source.len && (letter(source[parser.at]) || digit(source[parser.at]) || source[parser.at] == '.') {
       parser.at += 1
     }
-    node.label = Label.Number
+    node.label = .Number
     node.string = source[start..parser.at]
   } else if byte == '"' || byte == '\'' || byte == '`' {
     read_string(parser, node, byte)
   } else {
     parser.at += 1
-    node.label = Label.Symbol
+    node.label = .Symbol
     node.string = source[start..parser.at]
   }
 }
@@ -315,7 +315,7 @@ fn parse_group(parser: *Parser, node: *Node) {
 fn parse_node(parser: *Parser) *Node {
   source := parser.source
   node := mem.push<Node>(parser.arena)
-  node.kind = Kind.Main
+  node.kind = .Main
   node.offset = parser.at
   for parser.at < source.len && source[parser.at] == '@' {
     tag_offset := parser.at
@@ -325,7 +325,7 @@ fn parse_node(parser: *Parser) *Node {
       return node
     }
     tag_node := mem.push<Node>(parser.arena)
-    tag_node.kind = Kind.Tag
+    tag_node.kind = .Tag
     tag_node.offset = tag_offset
     read_label(parser, tag_node)
     if parser.at < source.len && source[parser.at] == '(' {

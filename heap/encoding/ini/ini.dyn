@@ -44,7 +44,7 @@ fn record(state: *Scanner, line: usize, offset: usize) parse.ParseErr {
     state.error_line = line
   }
   state.ended = true
-  return parse.ParseErr.Invalid(state.error_offset)
+  return .Invalid(state.error_offset)
 }
 
 pub fn next(state: *Scanner) Entry!parse.ParseErr {
@@ -74,7 +74,7 @@ pub fn next(state: *Scanner) Entry!parse.ParseErr {
         fail record(state, line_number, start)
       } else {
         state.section = section_name
-        return Entry{ section: section_name, kind: Kind.Section, line: line_number }
+        return Entry{ section: section_name, kind: .Section, line: line_number }
       }
     } else {
       separator := line.len
@@ -95,7 +95,7 @@ pub fn next(state: *Scanner) Entry!parse.ParseErr {
         fail record(state, line_number, start)
       } else {
         pair_value := trim(line[separator + 1..])
-        return Entry{ section: state.section, key: key_name, value: pair_value, kind: Kind.Pair, line: line_number }
+        return Entry{ section: state.section, key: key_name, value: pair_value, kind: .Pair, line: line_number }
       }
     }
   }
@@ -110,7 +110,7 @@ pub fn find(source: []const u8, section: []const u8, key: []const u8) []const u8
   for {
     item := next(&state) catch { fail .InvalidInput }
     if state.ended { break }
-    if item.kind == Kind.Pair && byte_ops.equal(item.section, section) && byte_ops.equal(item.key, key) {
+    if item.kind == .Pair && byte_ops.equal(item.section, section) && byte_ops.equal(item.key, key) {
       return item.value
     }
   }

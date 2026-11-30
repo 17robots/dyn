@@ -19,8 +19,8 @@ fn failed(state: *Cursor, too_large: bool, offset: usize) parse.ParseErr {
   state.too_large = too_large
   state.error_offset = offset
   _ = ended(state, offset)
-  if too_large { return parse.ParseErr.TooLarge(offset) }
-  return parse.ParseErr.Invalid(offset)
+  if too_large { return .TooLarge(offset) }
+  return .Invalid(offset)
 }
 // Malformed input fails with Invalid, a length past usize with TooLarge,
 // both at the offending byte.

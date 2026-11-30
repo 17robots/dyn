@@ -9,7 +9,7 @@ struct Sink { destination: []u8, used: usize, full: bool }
 // Call once before starting worker threads; cleanup only after all transfers end.
 pub fn init() !io.IoErr {
   code := native_init(#cast(c.long, 3))
-  if code != 0 { fail io.IoErr.Library(code) }
+  if code != 0 { fail .Library(code) }
 }
 // curl's text for a code from a Library failure.
 pub fn error_text(code: isize) []const u8 {
@@ -81,7 +81,7 @@ pub fn get_into(url: []const u8, url_buffer: []u8, destination: []u8, timeout_ms
     if code == 28 { fail .Interrupted }
     if code == 6 { fail .NotFound }
     if code == 1 || code == 3 { fail .InvalidInput }
-    fail io.IoErr.Library(code)
+    fail .Library(code)
   }
   return Response{ written: sink.used, http_status: http_status }
 }

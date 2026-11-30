@@ -63,7 +63,7 @@ pub fn read(reader: Reader, destination: []u8) usize!IoErr {
   if reader.read == nil { fail .InvalidInput }
   count := try reader.read(reader.data, destination)
   // A reader that claims more than it was given is broken: EIO.
-  if count > destination.len { fail IoErr.System(-5) }
+  if count > destination.len { fail .System(-5) }
   return count
 }
 
@@ -91,7 +91,7 @@ pub fn write(writer: Writer, source: []const u8) !IoErr {
   for total < source.len {
     count := try writer.write(writer.data, source[total..])
     // No progress, or more than it was given: EIO.
-    if count == 0 || count > source.len - total { fail IoErr.System(-5) }
+    if count == 0 || count > source.len - total { fail .System(-5) }
     total += count
   }
 }
@@ -139,11 +139,11 @@ pub fn print_arguments(writer: Writer, template: []const u8, arguments: []const 
   for at < template.len {
     piece := format.template_piece(template, at)
     at = piece.end
-    if piece.kind != format.PieceKind.Hole && piece.kind != format.PieceKind.Hex {
-      mismatch = mismatch || piece.kind == format.PieceKind.Stray
+    if piece.kind != .Hole && piece.kind != .Hex {
+      mismatch = mismatch || piece.kind == .Stray
       try write(writer, piece.text)
     } else if argument_index < arguments.len {
-      if piece.kind == format.PieceKind.Hex {
+      if piece.kind == .Hex {
         small: [24]u8
         rendered := format.buffer(small[..])
         format.write_hex(&rendered, arguments[argument_index])

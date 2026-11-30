@@ -75,18 +75,18 @@ pub fn open(font: *Font, api: Api, bytes: []const u8, index: u32, pixels: u32) !
   }
   library: rawptr
   error := api.init(&library)
-  if error != 0 { fail io.IoErr.Library(#cast(isize, error)) }
+  if error != 0 { fail .Library(#cast(isize, error)) }
   face: rawptr
   error = api.new_memory_face(library, &bytes[0], #cast(Long, bytes.len), #cast(Long, index), &face)
   if error != 0 {
     _ = api.done(library)
-    fail io.IoErr.Library(#cast(isize, error))
+    fail .Library(#cast(isize, error))
   }
   error = api.set_pixel_sizes(face, 0, pixels)
   if error != 0 {
     _ = api.done_face(face)
     _ = api.done(library)
-    fail io.IoErr.Library(#cast(isize, error))
+    fail .Library(#cast(isize, error))
   }
   font.* = Font{api: api, library: library, face: face, bytes: bytes}
 }
@@ -114,24 +114,24 @@ fn adapter_failed(adapter: *Adapter, err: io.IoErr) software.Glyph {
 }
 fn glyph(data: rawptr, codepoint: u32) software.Glyph {
   adapter := #cast(*Adapter, data)
-  if adapter.font == nil || adapter.font.face == nil { return adapter_failed(adapter, io.IoErr.InvalidInput) }
+  if adapter.font == nil || adapter.font.face == nil { return adapter_failed(adapter, .InvalidInput) }
   index := codepoint
   if !adapter.glyph_ids {
     index = adapter.font.api.char_index(adapter.font.face, #cast(ULong, codepoint))
   }
   error := adapter.font.api.load_glyph(adapter.font.face, index, LoadRender)
-  if error != 0 { return adapter_failed(adapter, io.IoErr.Library(#cast(isize, error))) }
+  if error != 0 { return adapter_failed(adapter, .Library(#cast(isize, error))) }
   value := bitmap(adapter.font.face) catch err { return adapter_failed(adapter, err) }
   advance := value.advance_x / 64
   offset := #cast(i64, adapter.baseline) - #cast(i64, value.top)
   if advance < 0 || advance > 2147483647 || offset < -2147483648 || offset > 2147483647 {
-    return adapter_failed(adapter, io.IoErr.Capacity)
+    return adapter_failed(adapter, .Capacity)
   }
   return software.Glyph{pixels: value.pixels, width: value.width, height: value.height, stride: value.stride, x_offset: value.left, y_offset: #cast(i32, offset), advance: #cast(i32, advance)}
 }
 pub fn renderer(adapter: *Adapter) software.Font {
   if adapter.font == nil || adapter.font.face == nil || adapter.line_height <= 0 {
-    _ = adapter_failed(adapter, io.IoErr.InvalidInput)
+    _ = adapter_failed(adapter, .InvalidInput)
     return software.Font{}
   }
   return software.Font{data: adapter, glyph: glyph, line_height: adapter.line_height}

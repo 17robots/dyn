@@ -6,13 +6,13 @@ pub enum Cipher { Aes256Gcm, Chacha20Poly1305 }
 pub struct Sealed { ciphertext: []u8, tag: []u8 }
 
 fn valid(kind: Cipher, count: usize, additional: []const u8, key: []const u8, nonce: []const u8) bool {
-  if kind != Cipher.Aes256Gcm && kind != Cipher.Chacha20Poly1305 { return false }
+  if kind != .Aes256Gcm && kind != .Chacha20Poly1305 { return false }
   if key.len != 32 || nonce.len == 0 || nonce.len > 2147483647 || count > 2147483647 || additional.len > 2147483647 {
     return false
   }
   // Preserve the established GCM nonce and payload limits; ChaCha fixes IV12.
-  if kind == Cipher.Aes256Gcm && nonce.len > 128 { return false }
-  if kind == Cipher.Chacha20Poly1305 && nonce.len != 12 { return false }
+  if kind == .Aes256Gcm && nonce.len > 128 { return false }
+  if kind == .Chacha20Poly1305 && nonce.len != 12 { return false }
   return true
 }
 // Reject unused backing before allocations can overwrite borrowed inputs.
@@ -38,7 +38,7 @@ pub fn seal(arena: *mem.Arena, kind: Cipher, plaintext: []const u8, additional: 
   ciphertext := output[..count]
   tag := output[count..]
   sealed := true
-  if kind == Cipher.Chacha20Poly1305 {
+  if kind == .Chacha20Poly1305 {
     native.seal(ciphertext, tag, plaintext, additional, key, nonce) catch { sealed = false }
   } else {
     aes.seal(ciphertext, tag, plaintext, additional, key, nonce) catch { sealed = false }
@@ -62,7 +62,7 @@ pub fn open(arena: *mem.Arena, kind: Cipher, ciphertext: []const u8, tag: []cons
   mark := mem.arena_mark(arena)
   plaintext := mem.push_bytes(arena, count)
   opened := true
-  if kind == Cipher.Chacha20Poly1305 {
+  if kind == .Chacha20Poly1305 {
     native.open(plaintext, ciphertext, tag, additional, key, nonce) catch { opened = false }
   } else {
     aes.open(plaintext, ciphertext, tag, additional, key, nonce) catch { opened = false }

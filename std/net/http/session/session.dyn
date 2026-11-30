@@ -81,11 +81,11 @@ pub fn remember(cache: *Cache, token: []const u8, user: i64, csrf: []const u8, d
 pub fn start(arena: *mem.Arena, seconds: i64) New!io.IoErr {
   // Hex takes two characters a byte.
   raw: [TokenLength / 2]u8
-  random.fill(raw[..]) catch { fail io.IoErr.System(0) }
+  random.fill(raw[..]) catch { fail .System(0) }
   token := hex.encode(arena, raw[..])
-  random.fill(raw[..CsrfLength / 2]) catch { fail io.IoErr.System(0) }
+  random.fill(raw[..CsrfLength / 2]) catch { fail .System(0) }
   csrf := hex.encode(arena, raw[..CsrfLength / 2])
-  cookie := http.Cookie{ name: CookieName, value: token, path: "/", max_age: seconds, http_only: true, same_site: http.SameSite.Lax }
+  cookie := http.Cookie{ name: CookieName, value: token, path: "/", max_age: seconds, http_only: true, same_site: .Lax }
   return New{ token: token, csrf: csrf, cookie: cookie }
 }
 
@@ -93,7 +93,7 @@ pub fn start(arena: *mem.Arena, seconds: i64) New!io.IoErr {
 // forgets what it holds. Returns the cookie that clears the session cookie.
 pub fn forget(shared: *Shared) http.Cookie {
   versions.changed(&shared.sessions)
-  return http.Cookie{ name: CookieName, path: "/", max_age: -1, http_only: true, same_site: http.SameSite.Lax }
+  return http.Cookie{ name: CookieName, path: "/", max_age: -1, http_only: true, same_site: .Lax }
 }
 
 // Whether presented (a form field or header) is the session's CSRF secret,

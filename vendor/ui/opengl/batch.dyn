@@ -37,7 +37,7 @@ const batch_fragment: []const u8 = "#version 330 core\nin vec2 uv; in vec4 tint;
 
 pub fn open_batch(batch: *Batch, api: gl.Api) !io.IoErr {
   if batch.program != 0 { fail .InvalidInput }
-  if !healthy(&api) { fail io.IoErr.Library(#cast(isize, 0)) }
+  if !healthy(&api) { fail .Library(#cast(isize, 0)) }
   vertex := shader(&api, gl.VertexShader, batch_vertex)
   fragment := shader(&api, gl.FragmentShader, batch_fragment)
   if vertex == 0 || fragment == 0 {
@@ -47,7 +47,7 @@ pub fn open_batch(batch: *Batch, api: gl.Api) !io.IoErr {
     if fragment != 0 {
       api.delete_shader(fragment)
     }
-    fail io.IoErr.Library(#cast(isize, 0))
+    fail .Library(#cast(isize, 0))
   }
   batch.api = api
   batch.program = api.create_program()
@@ -60,7 +60,7 @@ pub fn open_batch(batch: *Batch, api: gl.Api) !io.IoErr {
   api.get_program_iv(batch.program, gl.LinkStatus, &valid)
   if valid == 0 {
     close_batch(batch)
-    fail io.IoErr.Library(#cast(isize, 0))
+    fail .Library(#cast(isize, 0))
   }
   viewport_name := "viewport\x00"
   batch.viewport = api.get_uniform_location(batch.program, &viewport_name[0])
@@ -84,7 +84,7 @@ pub fn open_batch(batch: *Batch, api: gl.Api) !io.IoErr {
   api.tex_image_2d(gl.Texture2d, 0, #cast(i32, gl.R8), atlas_size, atlas_size, 0, gl.Red, gl.UnsignedByte, nil)
   if batch.vao == 0 || batch.buffer == 0 || batch.atlas == 0 || !healthy(&api) {
     close_batch(batch)
-    fail io.IoErr.Library(#cast(isize, 0))
+    fail .Library(#cast(isize, 0))
   }
   reset_atlas(batch)
 }
@@ -236,7 +236,7 @@ pub fn render_batch(batch: *Batch, commands: *const ui.Command, width, height: i
   }
   if width == 0 || height == 0 { return }
   api := &batch.api
-  if !healthy(api) { fail io.IoErr.Library(#cast(isize, 0)) }
+  if !healthy(api) { fail .Library(#cast(isize, 0)) }
   api.viewport(0, 0, width, height)
   api.use_program(batch.program)
   api.bind_vertex_array(batch.vao)
@@ -266,7 +266,7 @@ pub fn render_batch(batch: *Batch, commands: *const ui.Command, width, height: i
   stream := Stream{ data: vertices }
   current := ui.Rect{ width: -1 }
   command := commands
-  for command != nil && command.kind != ui.Kind.None {
+  for command != nil && command.kind != .None {
     // The scissor is the command's clip; the bounds limit each quad on the
     // CPU, so commands under one clip share a draw call.
     scissor := ui.intersect(command.clip, ui.Rect{ width: width, height: height })
@@ -277,7 +277,7 @@ pub fn render_batch(batch: *Batch, commands: *const ui.Command, width, height: i
         api.scissor(scissor.x, height - scissor.y - scissor.height, scissor.width, scissor.height)
         current = scissor
       }
-      if command.kind == ui.Kind.Rectangle {
+      if command.kind == .Rectangle {
         if stream.count + 6 > stream.data.len / vertex_floats {
           flush(batch, &stream)
         }
@@ -288,7 +288,7 @@ pub fn render_batch(batch: *Batch, commands: *const ui.Command, width, height: i
         y1 := #cast(f32, #cast(i64, b.y) + #cast(i64, b.height))
         shape: [4]f32 = [(x0 + x1) / 2.0, (y0 + y1) / 2.0, (x1 - x0) / 2.0, (y1 - y0) / 2.0]
         push_quad(&stream, x0, y0, x1, y1, 0.0, 0.0, 0.0, 0.0, command.color, shape, #cast(f32, command.radius), 0.0)
-      } else if command.kind == ui.Kind.Glyph {
+      } else if command.kind == .Glyph {
         drawn := batch_glyph(batch, &stream, font, command.codepoint, command.glyph_x, command.glyph_y, command.color, clip)
         if drawn.full {
           flush(batch, &stream)
@@ -297,7 +297,7 @@ pub fn render_batch(batch: *Batch, commands: *const ui.Command, width, height: i
         }
         if drawn.full { fail .Capacity }
         if drawn.failed { fail .InvalidInput }
-      } else if command.kind == ui.Kind.Text {
+      } else if command.kind == .Text {
         x := #cast(i64, command.bounds.x)
         y := #cast(i64, command.bounds.y)
         offset: usize = 0
@@ -330,5 +330,5 @@ pub fn render_batch(batch: *Batch, commands: *const ui.Command, width, height: i
     command = command.next
   }
   flush(batch, &stream)
-  if !healthy(api) { fail io.IoErr.Library(#cast(isize, 0)) }
+  if !healthy(api) { fail .Library(#cast(isize, 0)) }
 }

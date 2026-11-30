@@ -158,22 +158,22 @@ fn unread(state: *Reader, byte: u8) {
 }
 
 fn read_record(state: *Reader, destination: []u8, delimiter: u8) ReadResult!io.IoErr {
-  if destination.len == 0 { return ReadResult{ status: ReadStatus.More } }
+  if destination.len == 0 { return ReadResult{ status: .More } }
   total: usize = 0
   byte: [1]u8
   for {
     if try io.read(reader_adapter(state), byte[..]) == 0 {
-      return ReadResult{ transferred: total, status: ReadStatus.End }
+      return ReadResult{ transferred: total, status: .End }
     }
-    if byte[0] == delimiter { return ReadResult{ transferred: total, status: ReadStatus.Complete } }
+    if byte[0] == delimiter { return ReadResult{ transferred: total, status: .Complete } }
     if total == destination.len {
       unread(state, byte[0])
-      return ReadResult{ transferred: total, status: ReadStatus.More }
+      return ReadResult{ transferred: total, status: .More }
     }
     destination[total] = byte[0]
     total += 1
   }
-  return ReadResult{ transferred: total, status: ReadStatus.End }
+  return ReadResult{ transferred: total, status: .End }
 }
 
 // Reads up to delimiter, which is consumed and left out. More means continue
@@ -255,7 +255,7 @@ fn line_ended(state: *Reader) []const u8 {
 fn line_too_long(state: *Reader) io.IoErr {
   state.start = state.end
   state.skipping = true
-  return io.IoErr.Capacity
+  return .Capacity
 }
 
 // Moves the buffered bytes to the front of storage.

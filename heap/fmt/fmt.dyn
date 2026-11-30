@@ -512,10 +512,10 @@ pub fn print_arguments(state: *Buffer, template: []const u8, arguments: []const 
   for ok && at < template.len {
     piece := template_piece(template, at)
     at = piece.end
-    if piece.kind != PieceKind.Hole && piece.kind != PieceKind.Hex {
+    if piece.kind != .Hole && piece.kind != .Hex {
       ok = put(state, piece.text)
     } else if next_argument < arguments.len {
-      if piece.kind == PieceKind.Hex {
+      if piece.kind == .Hex {
         ok = put_hex_value(state, arguments[next_argument])
       } else {
         ok = put_value(state, arguments[next_argument])
@@ -575,7 +575,7 @@ pub fn template_piece(template: []const u8, at: usize) Piece {
 fn put_reflected(state: *Buffer, value: any) bool {
   info := #typeof(value)
   at := reflect.address(value)
-  if info.kind == TypeKind.Struct {
+  if info.kind == .Struct {
     if !put(state, info.name) || !put(state, "{") { return false }
     for i in 0..info.fields.len {
       member := info.fields[i]
@@ -587,7 +587,7 @@ fn put_reflected(state: *Buffer, value: any) bool {
     }
     return put(state, "}")
   }
-  if info.kind != TypeKind.Enum { return false }
+  if info.kind != .Enum { return false }
   tag: u64 = 0
   if info.size == 1 {
     tag = #cast(*const u8, at).*

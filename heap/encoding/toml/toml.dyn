@@ -36,7 +36,7 @@ fn find(parent: *Value, key: []const u8) *Value {
   return nil
 }
 pub fn member(parent: *const Value, key: []const u8) *const Value {
-  if parent == nil || parent.kind != Kind.Table { return &nil_value }
+  if parent == nil || parent.kind != .Table { return &nil_value }
   value := parent.first
   for value != nil {
     if bytes.equal(value.key, key) { return value }
@@ -45,7 +45,7 @@ pub fn member(parent: *const Value, key: []const u8) *const Value {
   return &nil_value
 }
 pub fn index(parent: *const Value, at: usize) *const Value {
-  if parent == nil || parent.kind != Kind.Array { return &nil_value }
+  if parent == nil || parent.kind != .Array { return &nil_value }
   value := parent.first
   count: usize = 0
   for value != nil {
@@ -311,8 +311,8 @@ fn datetime(source: []const u8) bool {
   return offset_hour >= 0 && offset_hour <= 23 && offset_minute >= 0 && offset_minute <= 59
 }
 fn scalar_kind(source: []const u8) Kind {
-  if bytes.equal(source, "true") || bytes.equal(source, "false") { return Kind.Bool }
-  if datetime(source) { return Kind.DateTime }
+  if bytes.equal(source, "true") || bytes.equal(source, "false") { return .Bool }
+  if datetime(source) { return .DateTime }
   at: usize = 0
   negative := false
   signed := false
@@ -321,7 +321,7 @@ fn scalar_kind(source: []const u8) Kind {
     negative = source[0] == 45
     at += 1
   }
-  if bytes.equal(source[at..], "inf") || bytes.equal(source[at..], "nan") { return Kind.Float }
+  if bytes.equal(source[at..], "inf") || bytes.equal(source[at..], "nan") { return .Float }
   base: i32 = 10
   if source.len - at >= 2 && source[at] == 48 {
     prefix := source[at + 1]
@@ -333,18 +333,18 @@ fn scalar_kind(source: []const u8) Kind {
       base = 2
     }
     if base != 10 {
-      if signed { return Kind.Missing }
+      if signed { return .Missing }
       at += 2
     }
   }
   start := at
-  if !digits(source, &at, base) { return Kind.Missing }
-  if base == 10 && at - start > 1 && source[start] == 48 { return Kind.Missing }
+  if !digits(source, &at, base) { return .Missing }
+  if base == 10 && at - start > 1 && source[start] == 48 { return .Missing }
   floating := false
   if base == 10 && at < source.len && source[at] == 46 {
     floating = true
     at += 1
-    if !digits(source, &at, 10) { return Kind.Missing }
+    if !digits(source, &at, 10) { return .Missing }
   }
   if base == 10 && at < source.len && (source[at] == 101 || source[at] == 69) {
     floating = true
@@ -352,10 +352,10 @@ fn scalar_kind(source: []const u8) Kind {
     if at < source.len && (source[at] == 43 || source[at] == 45) {
       at += 1
     }
-    if !digits(source, &at, 10) { return Kind.Missing }
+    if !digits(source, &at, 10) { return .Missing }
   }
-  if at != source.len { return Kind.Missing }
-  if floating { return Kind.Float }
+  if at != source.len { return .Missing }
+  if floating { return .Float }
   maximum: u64 = 9223372036854775807
   if negative {
     maximum += 1
@@ -364,10 +364,10 @@ fn scalar_kind(source: []const u8) Kind {
   for i in start..source.len {
     if source[i] == 95 { continue }
     digit := #cast(u64, hex(source[i]))
-    if number > (maximum - digit) / #cast(u64, base) { return Kind.Missing }
+    if number > (maximum - digit) / #cast(u64, base) { return .Missing }
     number = number * #cast(u64, base) + digit
   }
-  return Kind.Integer
+  return .Integer
 }
 fn value(parser: *Parser) *Value {
   if parser.depth >= 64 {
@@ -380,13 +380,13 @@ fn value(parser: *Parser) *Value {
   }
   c := peek(parser)
   if c == 34 || c == 39 {
-    result := node(parser, Kind.String)
+    result := node(parser, .String)
     result.text = quoted(parser, false)
     return result
   }
   if c == 91 {
     parser.at += 1
-    result := node(parser, Kind.Array)
+    result := node(parser, .Array)
     spaces(parser)
     for peek(parser) != 93 && !parser.failed {
       child := value(parser)
@@ -410,7 +410,7 @@ fn value(parser: *Parser) *Value {
   }
   if c == 123 {
     parser.at += 1
-    result := node(parser, Kind.Table)
+    result := node(parser, .Table)
     horizontal(parser)
     for peek(parser) != 125 && !parser.failed {
       assign(parser, result)
@@ -456,7 +456,7 @@ fn value(parser: *Parser) *Value {
   }
   token := parser.source[start..parser.at]
   kind := scalar_kind(token)
-  if kind == Kind.Missing {
+  if kind == .Missing {
     parser.failed = true
     return nil
   }
@@ -474,12 +474,12 @@ fn assign(parser: *Parser, table: *Value) {
     if peek(parser) == 46 {
       child := find(parent, key)
       if child == nil {
-        child = node(parser, Kind.Table)
+        child = node(parser, .Table)
         child.key = key
         child.defined = true
         link(parent, child)
       }
-      if child.kind != Kind.Table || child.sealed || child.header_defined {
+      if child.kind != .Table || child.sealed || child.header_defined {
         parser.failed = true
         return
       }
@@ -515,29 +515,29 @@ fn header(parser: *Parser, root: *Value) *Value {
     final := peek(parser) != 46
     if final && table_array {
       if child == nil {
-        child = node(parser, Kind.Array)
+        child = node(parser, .Array)
         child.table_array = true
         child.key = key
         link(parent, child)
       }
-      if child.kind != Kind.Array || !child.table_array {
+      if child.kind != .Array || !child.table_array {
         parser.failed = true
         return root
       }
-      element := node(parser, Kind.Table)
+      element := node(parser, .Table)
       element.defined = true
       link(child, element)
       parent = element
     } else {
       if child == nil {
-        child = node(parser, Kind.Table)
+        child = node(parser, .Table)
         child.key = key
         link(parent, child)
       }
-      if !final && child.kind == Kind.Array && child.table_array {
+      if !final && child.kind == .Array && child.table_array {
         child = child.last
       }
-      if child.kind != Kind.Table || child.sealed || (final && child.defined) {
+      if child.kind != .Table || child.sealed || (final && child.defined) {
         parser.failed = true
         return root
       }
@@ -581,10 +581,10 @@ fn bounded(value: *const Value, depth: usize) bool {
 // Malformed input fails with Invalid at the offending byte; text that is
 // not UTF-8 with Invalid(0).
 pub fn parse(arena: *mem.Arena, source: []const u8) *const Value!parse.ParseErr {
-  if !utf8.valid(source) { fail parse.ParseErr.Invalid(0) }
+  if !utf8.valid(source) { fail .Invalid(0) }
   mark := mem.arena_mark(arena)
   parser := Parser{ arena: arena, source: source }
-  root := node(&parser, Kind.Table)
+  root := node(&parser, .Table)
   current := root
   spaces(&parser)
   for parser.at < source.len && !parser.failed {
@@ -601,7 +601,7 @@ pub fn parse(arena: *mem.Arena, source: []const u8) *const Value!parse.ParseErr 
   }
   if parser.failed {
     mem.arena_rewind(arena, mark)
-    fail parse.ParseErr.Invalid(parser.at)
+    fail .Invalid(parser.at)
   }
   return root
 }
@@ -630,7 +630,7 @@ fn valid_children(current: *const Value) bool {
     fast = fast.next.next
     if slow == fast { return false }
   }
-  if current.kind == Kind.Table {
+  if current.kind == .Table {
     child := current.first
     for child != nil {
       if !utf8.valid(child.key) { return false }
@@ -646,21 +646,21 @@ fn valid_children(current: *const Value) bool {
 }
 fn emit(output: *array.Array<u8>, current: *const Value, depth: usize) bool {
   if current == nil || depth >= 64 { return false }
-  if current.kind == Kind.String {
+  if current.kind == .String {
     if !utf8.valid(current.text) { return false }
     emit_string(output, current.text)
-  } else if current.kind == Kind.Array || current.kind == Kind.Table {
+  } else if current.kind == .Array || current.kind == .Table {
     if !valid_children(current) { return false }
     opening: u8 = 91
     closing: u8 = 93
-    if current.kind == Kind.Table {
+    if current.kind == .Table {
       opening = 123
       closing = 125
     }
     array.push(output, opening)
     child := current.first
     for child != nil {
-      if current.kind == Kind.Table {
+      if current.kind == .Table {
         emit_string(output, child.key)
         array.push_all(output, " = ")
       }
@@ -671,14 +671,14 @@ fn emit(output: *array.Array<u8>, current: *const Value, depth: usize) bool {
       }
     }
     array.push(output, closing)
-  } else if current.kind == Kind.Bool {
+  } else if current.kind == .Bool {
     if current.boolean {
       array.push_all(output, "true")
     } else {
       array.push_all(output, "false")
     }
   } else {
-    if current.kind == Kind.Missing || scalar_kind(current.text) != current.kind { return false }
+    if current.kind == .Missing || scalar_kind(current.text) != current.kind { return false }
     array.push_all(output, current.text)
   }
   return true
@@ -688,7 +688,7 @@ fn emit(output: *array.Array<u8>, current: *const Value, depth: usize) bool {
 // Output borrows arena
 // A tree that is not a valid TOML document fails with InvalidInput and rewinds.
 pub fn encode(arena: *mem.Arena, root: *const Value) []u8!io.IoErr {
-  if root == nil || root.kind != Kind.Table || !valid_children(root) { fail .InvalidInput }
+  if root == nil || root.kind != .Table || !valid_children(root) { fail .InvalidInput }
   mark := mem.arena_mark(arena)
   output: array.Array<u8>
   array.init(&output, arena)

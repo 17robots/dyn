@@ -131,7 +131,7 @@ pub fn write(file: *File, source: []const u8) !io.IoErr {
     if native_interrupted(value) { continue }
     if value < 0 { fail native_err(value) }
     // No progress: EIO.
-    if value == 0 { fail io.IoErr.System(-5) }
+    if value == 0 { fail .System(-5) }
     written += #cast(usize, value)
   }
 }

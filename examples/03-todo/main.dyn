@@ -95,7 +95,7 @@ fn main() i32 {
       index := chosen(args, tasks.items.len)
       if index == tasks.items.len { return 1 }
       task := &tasks.items[index]     // a pointer into the array
-      task.state = State.Done
+      task.state = .Done
       io.println("done {}. {}", index + 1, task.text)
       changed = true
     }
@@ -109,7 +109,7 @@ fn main() i32 {
     "clear" => {
       kept: usize = 0
       for task in tasks.items {
-        if task.state == State.Open {
+        if task.state == .Open {
           tasks.items[kept] = task
           kept += 1
         }

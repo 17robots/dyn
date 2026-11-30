@@ -107,7 +107,7 @@ fn reject(p: *Parser, err: SyntaxErr) *Expr {
     p.failed = true
     p.failure = err
   }
-  return node(p, Expr.Invalid)
+  return node(p, .Invalid)
 }
 
 fn node(p: *Parser, value: Expr) *Expr {
@@ -133,26 +133,26 @@ fn advance(p: *Parser) {
     }
     digits := p.text[start..p.offset]
     if !parse.valid<f64>(digits) {
-      _ = reject(p, SyntaxErr.NotANumber(start))
+      _ = reject(p, .NotANumber(start))
     }
-    p.current = Lexeme{ token: Token.Number(parse.parse<f64>(digits)), offset: start }
+    p.current = Lexeme{ token: .Number(parse.parse<f64>(digits)), offset: start }
     return
   }
   if is_name_byte(first) {
     for p.offset < p.text.len && is_name_byte(p.text[p.offset]) {
       p.offset += 1
     }
-    p.current = Lexeme{ token: Token.Name(p.text[start..p.offset]), offset: start }
+    p.current = Lexeme{ token: .Name(p.text[start..p.offset]), offset: start }
     return
   }
   p.offset += 1
-  p.current = Lexeme{ token: Token.Symbol(first), offset: start }
+  p.current = Lexeme{ token: .Symbol(first), offset: start }
 }
 
 // Whether the current token is the symbol wanted.
 fn at_symbol(p: *const Parser, wanted: u8) bool {
   case p.current.token {
-    Token.Symbol(symbol) => { return symbol == wanted }
+    .Symbol(symbol) => { return symbol == wanted }
     _ => { return false }
   }
 }
@@ -166,38 +166,38 @@ fn expect_symbol(p: *Parser, wanted: u8, err: SyntaxErr) {
 }
 
 fn atom(p: *Parser) *Expr {
-  if p.failed { return node(p, Expr.Invalid) }
+  if p.failed { return node(p, .Invalid) }
   at := p.current
   case at.token {
-    Token.End => {
-      return reject(p, SyntaxErr.ExpectedValue(at.offset))
+    .End => {
+      return reject(p, .ExpectedValue(at.offset))
     }
-    Token.Number(value) => {
+    .Number(value) => {
       advance(p)
-      return node(p, Expr.Number(value))
+      return node(p, .Number(value))
     }
-    Token.Name(name) => {
+    .Name(name) => {
       advance(p)
       if !at_symbol(p, '(') {
-        return node(p, Expr.Variable(Reference{ name: name, offset: at.offset }))
+        return node(p, .Variable(Reference{ name: name, offset: at.offset }))
       }
       advance(p)
       argument := sum(p)
-      expect_symbol(p, ')', SyntaxErr.ExpectedClose(p.current.offset))
-      return node(p, Expr.Call(FunctionCall{ name: name, argument: argument, offset: at.offset }))
+      expect_symbol(p, ')', .ExpectedClose(p.current.offset))
+      return node(p, .Call(FunctionCall{ name: name, argument: argument, offset: at.offset }))
     }
-    Token.Symbol(symbol) => {
-      if symbol != '(' { return reject(p, SyntaxErr.ExpectedValue(at.offset)) }
+    .Symbol(symbol) => {
+      if symbol != '(' { return reject(p, .ExpectedValue(at.offset)) }
       advance(p)
       inside := sum(p)
-      expect_symbol(p, ')', SyntaxErr.ExpectedClose(p.current.offset))
+      expect_symbol(p, ')', .ExpectedClose(p.current.offset))
       return inside
     }
   }
 }
 
 fn binary(p: *Parser, operator: u8, left: *Expr, right: *Expr, offset: usize) *Expr {
-  return node(p, Expr.Binary(Operation{ operator: operator, left: left, right: right, offset: offset }))
+  return node(p, .Binary(Operation{ operator: operator, left: left, right: right, offset: offset }))
 }
 
 // Exponents group to the right: 2^3^2 is 2^(3^2).
@@ -212,7 +212,7 @@ fn power(p: *Parser) *Expr {
 fn unary(p: *Parser) *Expr {
   if at_symbol(p, '-') {
     advance(p)
-    return node(p, Expr.Negate(unary(p)))
+    return node(p, .Negate(unary(p)))
   }
   return power(p)
 }
@@ -251,28 +251,28 @@ fn parse_line(arena: *mem.Arena, text: []const u8) Statement!SyntaxErr {
   advance(&p)
   statement: Statement
   case p.current.token {
-    Token.Name(name) => {
+    .Name(name) => {
       if bytes.equal(name, "let") {
         advance(&p)
         case p.current.token {
-          Token.Name(target) => {
+          .Name(target) => {
             statement.name = target
             advance(&p)
           }
           _ => {
-            _ = reject(&p, SyntaxErr.ExpectedName(p.current.offset))
+            _ = reject(&p, .ExpectedName(p.current.offset))
           }
         }
-        expect_symbol(&p, '=', SyntaxErr.ExpectedEquals(p.current.offset))
+        expect_symbol(&p, '=', .ExpectedEquals(p.current.offset))
       }
     }
     _ => {}
   }
   statement.value = sum(&p)
   case p.current.token {
-    Token.End => {}
+    .End => {}
     _ => {
-      _ = reject(&p, SyntaxErr.UnexpectedText(p.current.offset))
+      _ = reject(&p, .UnexpectedText(p.current.offset))
     }
   }
   if p.failed { fail p.failure }

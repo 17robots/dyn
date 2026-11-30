@@ -21,10 +21,10 @@ struct Value {
 
 fn problem_text(problem: Problem) []const u8 {
   case problem {
-    Problem.None => { return "" }
-    Problem.UnknownName => { return "unknown name" }
-    Problem.UnknownFunction => { return "unknown function" }
-    Problem.DivideByZero => { return "division by zero" }
+    .None => { return "" }
+    .UnknownName => { return "unknown name" }
+    .UnknownFunction => { return "unknown function" }
+    .DivideByZero => { return "division by zero" }
   }
 }
 
@@ -37,7 +37,7 @@ fn call(function: FunctionCall, argument: f64) Value {
     "sqrt" => { return Value{ number: math.sqrt(argument) } }
     "abs" => { return Value{ number: math.abs(argument) } }
     "floor" => { return Value{ number: math.floor(argument) } }
-    _ => { return failure(Problem.UnknownFunction, function.offset) }
+    _ => { return failure(.UnknownFunction, function.offset) }
   }
 }
 
@@ -48,7 +48,7 @@ fn apply(operator: Operation, left: f64, right: f64) Value {
     '*' => { return Value{ number: left * right } }
     '^' => { return Value{ number: math.pow(left, right) } }
     '/', '%' => {
-      if right == 0.0 { return failure(Problem.DivideByZero, operator.offset) }
+      if right == 0.0 { return failure(.DivideByZero, operator.offset) }
       if operator.operator == '/' { return Value{ number: left / right } }
       return Value{ number: left % right }
     }
@@ -62,32 +62,32 @@ fn apply(operator: Operation, left: f64, right: f64) Value {
 // case that does not handle it stops compiling.
 fn evaluate(e: *const Expr, names: *const map.Map<[]const u8, f64>) Value {
   case e.* {
-    Expr.Invalid => {
+    .Invalid => {
       #panic("a tree with a parse failure is never evaluated")
     }
-    Expr.Number(n) => {
+    .Number(n) => {
       return Value{ number: n }
     }
-    Expr.Variable(v) => {
+    .Variable(v) => {
       found := map.get(names, v.name)     // nil when absent
-      if found == nil { return failure(Problem.UnknownName, v.offset) }
+      if found == nil { return failure(.UnknownName, v.offset) }
       return Value{ number: found.* }
     }
-    Expr.Negate(inner) => {
+    .Negate(inner) => {
       value := evaluate(inner, names)
       value.number = -value.number
       return value
     }
-    Expr.Binary(b) => {
+    .Binary(b) => {
       left := evaluate(b.left, names)
-      if left.problem != Problem.None { return left }
+      if left.problem != .None { return left }
       right := evaluate(b.right, names)
-      if right.problem != Problem.None { return right }
+      if right.problem != .None { return right }
       return apply(b, left.number, right.number)
     }
-    Expr.Call(c) => {
+    .Call(c) => {
       argument := evaluate(c.argument, names)
-      if argument.problem != Problem.None { return argument }
+      if argument.problem != .None { return argument }
       return call(c, argument.number)
     }
   }

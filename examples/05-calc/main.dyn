@@ -55,7 +55,7 @@ fn main() {
       continue
     }
     value := evaluate(statement.value, &names)
-    if value.problem != Problem.None {
+    if value.problem != .None {
       point_at(value.offset, problem_text(value.problem))
     } else if statement.name.len > 0 {
       // The name points into the reader's storage. Copy it before keeping it.

@@ -142,7 +142,7 @@ pub fn next(state: *ArchiveReader) Entry!parse.ParseErr {
 }
 fn malformed(state: *ArchiveReader, offset: usize) parse.ParseErr {
   _ = archive_ended(state)
-  return parse.ParseErr.Invalid(offset)
+  return .Invalid(offset)
 }
 fn archive_ended(state: *ArchiveReader) Entry {
   state.ended = true

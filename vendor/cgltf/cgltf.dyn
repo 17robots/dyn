@@ -21,7 +21,7 @@ fn cgltf_failed(operation: []const u8, code: i32) !io.IoErr {
   // cgltf_result: 6 file_not_found, 7 io_error, 8 out_of_memory, 9 legacy_gltf.
   _ = operation
   if code == 6 { fail .NotFound }
-  if code == 7 { fail io.IoErr.Library(#cast(isize, code)) }
+  if code == 7 { fail .Library(#cast(isize, code)) }
   if code == 8 { fail .Capacity }
   if code == 9 { fail .Unsupported }
   fail .InvalidInput

@@ -42,13 +42,13 @@ fn platform_watch(set: Set) Watch!io.IoErr {
 }
 
 fn kind_of(number: u32) Kind {
-  if number == 1 { return Kind.Hangup }
-  if number == 2 { return Kind.Interrupt }
-  if number == 15 { return Kind.Terminate }
-  if number == 18 { return Kind.Continue }
-  if number == 20 { return Kind.Suspend }
-  if number == 28 { return Kind.WindowChange }
-  return Kind.None
+  if number == 1 { return .Hangup }
+  if number == 2 { return .Interrupt }
+  if number == 15 { return .Terminate }
+  if number == 18 { return .Continue }
+  if number == 20 { return .Suspend }
+  if number == 28 { return .WindowChange }
+  return .None
 }
 
 fn platform_next(state: *Watch, block: bool) Kind!io.IoErr {
@@ -60,7 +60,7 @@ fn platform_next(state: *Watch, block: bool) Kind!io.IoErr {
       return kind_of(number)
     }
     if count == -11 {
-      if !block { return Kind.None }
+      if !block { return .None }
       // Wait for readability: ppoll on one descriptor with no timeout.
       entry: [8]u8
       descriptor := #cast(u32, state.handle)
@@ -76,7 +76,7 @@ fn platform_next(state: *Watch, block: bool) Kind!io.IoErr {
       fail io.linux_err(count)
     }
   }
-  return Kind.None
+  return .None
 }
 
 fn platform_close(state: *Watch) bool {

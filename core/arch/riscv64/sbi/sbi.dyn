@@ -44,10 +44,10 @@ const Reset: usize = 0x53525354
 const DebugConsole: usize = 0x4442434e
 
 fn error(code: isize) SbiErr {
-  if code < -13 || code > -1 { return SbiErr.Unknown }
-  errors := [SbiErr.Failed, SbiErr.NotSupported, SbiErr.InvalidParam, SbiErr.Denied,
-    SbiErr.InvalidAddress, SbiErr.AlreadyAvailable, SbiErr.AlreadyStarted, SbiErr.AlreadyStopped,
-    SbiErr.NoSharedMemory, SbiErr.InvalidState, SbiErr.BadRange, SbiErr.Timeout, SbiErr.Io]
+  if code < -13 || code > -1 { return .Unknown }
+  errors := [SbiErr.Failed, .NotSupported, .InvalidParam, .Denied,
+    .InvalidAddress, .AlreadyAvailable, .AlreadyStarted, .AlreadyStopped,
+    .NoSharedMemory, .InvalidState, .BadRange, .Timeout, .Io]
   return errors[#cast(usize, -1 - code)]
 }
 
@@ -108,9 +108,9 @@ pub enum HartState { Started, Stopped, StartPending, StopPending, Suspended, Sus
 
 pub fn hart_status(hart: usize) HartState!SbiErr {
   state := call(Hsm, 2, hart, 0, 0) catch err { fail err }
-  states := [HartState.Started, HartState.Stopped, HartState.StartPending, HartState.StopPending,
-    HartState.Suspended, HartState.SuspendPending, HartState.ResumePending]
-  if state >= states.len { fail SbiErr.Unknown }
+  states := [HartState.Started, .Stopped, .StartPending, .StopPending,
+    .Suspended, .SuspendPending, .ResumePending]
+  if state >= states.len { fail .Unknown }
   return states[state]
 }
 

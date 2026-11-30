@@ -333,11 +333,11 @@ pub struct Key { kind: KeyKind, codepoint: u32, consumed: usize }
 // Recognizes UTF-8 text and common CSI cursor keys. Incomplete sequences consume
 // nothing. A standalone ESC is returned immediately; callers choose any timeout.
 pub fn key_decode(bytes: []const u8) Key {
-  if bytes.len == 0 { return Key{ kind: KeyKind.Incomplete } }
+  if bytes.len == 0 { return Key{ kind: .Incomplete } }
   if bytes[0] != 27 {
     decoded := utf8.decode(bytes, 0)
     if decoded.valid {
-      return Key{ kind: KeyKind.Text, codepoint: decoded.codepoint, consumed: decoded.width }
+      return Key{ kind: .Text, codepoint: decoded.codepoint, consumed: decoded.width }
     }
     width: usize = 1
     if bytes[0] >= 194 && bytes[0] <= 223 {
@@ -347,39 +347,39 @@ pub fn key_decode(bytes: []const u8) Key {
     } else if bytes[0] >= 240 && bytes[0] <= 244 {
       width = 4
     }
-    if bytes.len < width { return Key{ kind: KeyKind.Incomplete } }
-    return Key{ kind: KeyKind.Unknown, consumed: 1 }
+    if bytes.len < width { return Key{ kind: .Incomplete } }
+    return Key{ kind: .Unknown, consumed: 1 }
   }
-  if bytes.len == 1 || bytes[1] != '[' { return Key{ kind: KeyKind.Escape, consumed: 1 } }
-  if bytes.len < 3 { return Key{ kind: KeyKind.Incomplete } }
+  if bytes.len == 1 || bytes[1] != '[' { return Key{ kind: .Escape, consumed: 1 } }
+  if bytes.len < 3 { return Key{ kind: .Incomplete } }
   kind := KeyKind.Unknown
   if bytes[2] == 'A' {
-    kind = KeyKind.Up
+    kind = .Up
   } else if bytes[2] == 'B' {
-    kind = KeyKind.Down
+    kind = .Down
   } else if bytes[2] == 'C' {
-    kind = KeyKind.Right
+    kind = .Right
   } else if bytes[2] == 'D' {
-    kind = KeyKind.Left
+    kind = .Left
   } else if bytes[2] == 'H' {
-    kind = KeyKind.Home
+    kind = .Home
   } else if bytes[2] == 'F' {
-    kind = KeyKind.End
+    kind = .End
   }
-  if kind != KeyKind.Unknown { return Key{ kind: kind, consumed: 3 } }
+  if kind != .Unknown { return Key{ kind: kind, consumed: 3 } }
   for end in 2..bytes.len {
     if bytes[end] >= 64 && bytes[end] <= 126 {
       if end == 3 && bytes[end] == '~' {
         if bytes[2] == '1' {
-          kind = KeyKind.Home
+          kind = .Home
         } else if bytes[2] == '3' {
-          kind = KeyKind.Delete
+          kind = .Delete
         } else if bytes[2] == '4' {
-          kind = KeyKind.End
+          kind = .End
         }
       }
       return Key{ kind: kind, consumed: end + 1 }
     }
   }
-  return Key{ kind: KeyKind.Incomplete }
+  return Key{ kind: .Incomplete }
 }

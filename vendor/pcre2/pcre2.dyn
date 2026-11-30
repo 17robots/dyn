@@ -22,7 +22,7 @@ pub fn compile_owned(pattern: []const u8, options: u32) Pattern!parse.ParseErr {
   code: i32 = 0
   offset: usize = 0
   value := native_compile(pointer, pattern.len, options, &code, &offset, nil)
-  if value == nil { fail parse.ParseErr.Invalid(offset) }
+  if value == nil { fail .Invalid(offset) }
   return value
 }
 pub fn pattern_destroy_owned(pattern: Pattern) {
@@ -52,7 +52,7 @@ pub fn match(pattern: Pattern, data: MatchData, subject: []const u8, start: usiz
     pointer = &subject[0]
   }
   code := native_match(pattern, pointer, subject.len, start, 0, data, nil)
-  if code < 0 && code != NoMatch { fail io.IoErr.Library(code) }
+  if code < 0 && code != NoMatch { fail .Library(code) }
   return code >= 0
 }
 // Where group index matched (0 is the whole match). NotFound for a group that

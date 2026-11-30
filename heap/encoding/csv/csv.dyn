@@ -121,18 +121,18 @@ pub fn next_stream(state: *StreamScanner, destination: []u8) Field!stream.IoErr 
         }
       }
     } else if byte == '"' {
-      fail stream_fail(state, stream.IoErr.InvalidInput)
+      fail stream_fail(state, .InvalidInput)
     } else if byte == ',' || byte == '\r' || byte == '\n' {
       delimiter = byte
       break
     }
-    if used == destination.len { fail stream_fail(state, stream.IoErr.Capacity) }
+    if used == destination.len { fail stream_fail(state, .Capacity) }
     destination[used] = byte
     used += 1
   }
-  if !closed { fail stream_fail(state, stream.IoErr.InvalidInput) }
+  if !closed { fail stream_fail(state, .InvalidInput) }
   if quoted && !input_ended && delimiter != ',' && delimiter != '\r' && delimiter != '\n' {
-    fail stream_fail(state, stream.IoErr.InvalidInput)
+    fail stream_fail(state, .InvalidInput)
   }
   end_record := input_ended || delimiter == '\r' || delimiter == '\n'
   if delimiter == '\r' {
@@ -186,8 +186,8 @@ pub fn write_field(state: *Writer, value: []const u8, end_record: bool) !stream.
 fn fail_at(state: *Scanner, too_large: bool) parse.ParseErr {
   state.finished = true
   state.ended = true
-  if too_large { return parse.ParseErr.TooLarge(state.offset) }
-  return parse.ParseErr.Invalid(state.offset)
+  if too_large { return .TooLarge(state.offset) }
+  return .Invalid(state.offset)
 }
 
 pub fn next(state: *Scanner, destination: []u8) Field!parse.ParseErr {

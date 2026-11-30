@@ -177,7 +177,7 @@ pub fn decoded_len(source: []const u8) usize!parse.ParseErr {
   empty: [0]u8
   offset: usize = 0
   measured := decode_pass(empty[..], source, false, &offset)
-  if measured.failed { fail parse.ParseErr.Invalid(offset) }
+  if measured.failed { fail .Invalid(offset) }
   return measured.required
 }
 

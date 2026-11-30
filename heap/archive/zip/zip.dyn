@@ -33,7 +33,7 @@ pub struct StreamReader {
 pub fn stream_reader(input: stream.Reader, header_storage: []u8, name_storage: []u8,
   payload_storage: []u8) StreamReader {
   if bytes.overlaps(header_storage, name_storage) || bytes.overlaps(header_storage, payload_storage) || bytes.overlaps(name_storage, payload_storage) {
-    return StreamReader{ failed: true, failure: stream.IoErr.InvalidInput }
+    return StreamReader{ failed: true, failure: .InvalidInput }
   }
   return StreamReader{ source_reader: input, header_storage: header_storage,
     name_storage: name_storage, payload_storage: payload_storage }
@@ -77,7 +77,7 @@ fn stream_read(state: *StreamReader, destination: []u8) usize {
     if count == 0 { return total }
     if count > #max(usize) - state.offset {
       state.failed = true
-      state.failure = stream.IoErr.Capacity
+      state.failure = .Capacity
       return total
     }
     state.offset += count
@@ -90,7 +90,7 @@ fn stream_exact(state: *StreamReader, destination: []u8) bool {
   if state.failed { return false }
   if count != destination.len {
     state.failed = true
-    state.failure = stream.IoErr.InvalidInput
+    state.failure = .InvalidInput
     return false
   }
   return true
@@ -113,16 +113,16 @@ fn stream_discard(state: *StreamReader, amount: usize) bool {
 // storage. Malformed input fails with InvalidInput, an entry larger than the
 // storage with Capacity, encryption or data descriptors with Unsupported.
 pub fn next_stream(state: *StreamReader) Entry!stream.IoErr {
-  if state.failed { fail stream_failed(state, stream.IoErr.InvalidInput) }
+  if state.failed { fail stream_failed(state, .InvalidInput) }
   if state.ended { return stream_ended(state) }
-  if state.header_storage.len < 30 { fail stream_failed(state, stream.IoErr.Capacity) }
+  if state.header_storage.len < 30 { fail stream_failed(state, .Capacity) }
   first := stream_read(state, state.header_storage[..4])
-  if state.failed { fail stream_failed(state, stream.IoErr.InvalidInput) }
+  if state.failed { fail stream_failed(state, .InvalidInput) }
   if first == 0 {
     state.ended = true
     return Entry{}
   }
-  if first != 4 { fail stream_failed(state, stream.IoErr.InvalidInput) }
+  if first != 4 { fail stream_failed(state, .InvalidInput) }
   signature := binary.load_u32_le(state.header_storage)
   if signature == 33639248 {
     state.ended = true
@@ -130,33 +130,33 @@ pub fn next_stream(state: *StreamReader) Entry!stream.IoErr {
   }
   if signature == 101010256 {
     if !stream_exact(state, state.header_storage[4..22]) {
-      fail stream_failed(state, stream.IoErr.InvalidInput)
+      fail stream_failed(state, .InvalidInput)
     }
     end_record(state.header_storage[..22]) catch err { fail stream_failed(state, err) }
     if !stream_discard(state, binary.load_u16_le(state.header_storage[20..])) {
-      fail stream_failed(state, stream.IoErr.InvalidInput)
+      fail stream_failed(state, .InvalidInput)
     }
     state.ended = true
     return Entry{}
   }
   if signature != 67324752 || !stream_exact(state, state.header_storage[4..30]) {
-    fail stream_failed(state, stream.IoErr.InvalidInput)
+    fail stream_failed(state, .InvalidInput)
   }
   header := state.header_storage[..30]
   flags := binary.load_u16_le(header[6..])
   method := binary.load_u16_le(header[8..])
   checksum := binary.load_u32_le(header[14..])
-  if (flags & 1) != 0 || (flags & 8) != 0 { fail stream_failed(state, stream.IoErr.Unsupported) }
+  if (flags & 1) != 0 || (flags & 8) != 0 { fail stream_failed(state, .Unsupported) }
   compressed_size := #cast(usize, binary.load_u32_le(header[18..]))
   uncompressed_size := #cast(usize, binary.load_u32_le(header[22..]))
   name_length := #cast(usize, binary.load_u16_le(header[26..]))
   extra_length := #cast(usize, binary.load_u16_le(header[28..]))
   if name_length > state.name_storage.len || compressed_size > state.payload_storage.len {
-    fail stream_failed(state, stream.IoErr.Capacity)
+    fail stream_failed(state, .Capacity)
   }
   if !stream_exact(state, state.name_storage[..name_length]) || !stream_discard(state, extra_length) ||
     !stream_exact(state, state.payload_storage[..compressed_size]) {
-    fail stream_failed(state, stream.IoErr.InvalidInput)
+    fail stream_failed(state, .InvalidInput)
   }
   name := state.name_storage[..name_length]
   return Entry{ name: name, payload: state.payload_storage[..compressed_size], method: method,
@@ -179,8 +179,8 @@ pub fn open(source: []const u8) ArchiveReader {
 // Reads the next entry of an archive in memory, with the same failures as
 // next_stream.
 pub fn next(state: *ArchiveReader) Entry!stream.IoErr {
-  if state.failed { fail archive_failed(state, stream.IoErr.InvalidInput) }
-  if state.source.len > (#max(usize) >> 1) { fail archive_failed(state, stream.IoErr.Capacity) }
+  if state.failed { fail archive_failed(state, .InvalidInput) }
+  if state.source.len > (#max(usize) >> 1) { fail archive_failed(state, .Capacity) }
   if state.indexed { return try next_indexed(state) }
   if state.offset == state.source.len { return archive_ended(state) }
   if state.offset <= state.source.len && state.source.len - state.offset >= 4 && binary.load_u32_le(state.source[state.offset..]) == 33639248 {
@@ -191,32 +191,28 @@ pub fn next(state: *ArchiveReader) Entry!stream.IoErr {
     remaining := state.source[start..]
     end_record(remaining) catch err { fail archive_failed(state, err) }
     if #cast(usize, binary.load_u16_le(remaining[20..])) > remaining.len - 22 {
-      fail archive_failed(state, stream.IoErr.InvalidInput)
+      fail archive_failed(state, .InvalidInput)
     }
     state.offset = start + 22 + binary.load_u16_le(remaining[20..])
     return archive_ended(state)
   }
   if start > state.source.len || state.source.len - start < 30 || binary.load_u32_le(state.source[start..]) != 67324752 {
-    fail archive_failed(state, stream.IoErr.InvalidInput)
+    fail archive_failed(state, .InvalidInput)
   }
   flags := binary.load_u16_le(state.source[start + 6..])
   method := binary.load_u16_le(state.source[start + 8..])
-  if (flags & 1) != 0 || (flags & 8) != 0 { fail archive_failed(state, stream.IoErr.Unsupported) }
+  if (flags & 1) != 0 || (flags & 8) != 0 { fail archive_failed(state, .Unsupported) }
   compressed_size := #cast(usize, binary.load_u32_le(state.source[start + 18..]))
   uncompressed_size := #cast(usize, binary.load_u32_le(state.source[start + 22..]))
   name_length := #cast(usize, binary.load_u16_le(state.source[start + 26..]))
   extra_length := #cast(usize, binary.load_u16_le(state.source[start + 28..]))
   data_start := start + 30
-  if name_length > state.source.len - data_start {
-    fail archive_failed(state, stream.IoErr.InvalidInput)
-  }
+  if name_length > state.source.len - data_start { fail archive_failed(state, .InvalidInput) }
   payload_start := data_start + name_length
-  if extra_length > state.source.len - payload_start {
-    fail archive_failed(state, stream.IoErr.InvalidInput)
-  }
+  if extra_length > state.source.len - payload_start { fail archive_failed(state, .InvalidInput) }
   payload_start += extra_length
   if compressed_size > state.source.len - payload_start {
-    fail archive_failed(state, stream.IoErr.InvalidInput)
+    fail archive_failed(state, .InvalidInput)
   }
   payload_end := payload_start + compressed_size
   name := state.source[data_start..data_start + name_length]

@@ -216,7 +216,7 @@ fn parse(packet: []const u8, identifier: u16, name: []const u8, addresses: []Ipv
     code := flags & 15
     // NXDOMAIN.
     if code == 3 { fail .NotFound }
-    fail io.IoErr.System(0 - #cast(isize, code))
+    fail .System(0 - #cast(isize, code))
   }
   questions := #cast(usize, load_u16(packet, 4))
   answers := #cast(usize, load_u16(packet, 6))
@@ -372,7 +372,7 @@ fn exchange(name: []const u8, server: *const net.Ipv4Address, packet: []u8,
   }
   entropy: [2]u8
   // No system randomness: System(0).
-  random.fill(entropy[..]) catch { fail io.IoErr.System(0) }
+  random.fill(entropy[..]) catch { fail .System(0) }
   identifier := load_u16(entropy[..], 0)
   request := query(packet, name, identifier, kind)
   if request.len == 0 { fail .InvalidInput }
@@ -384,7 +384,7 @@ fn exchange(name: []const u8, server: *const net.Ipv4Address, packet: []u8,
   try net.connect_ipv4(descriptor, server)
   sent := try net.send(descriptor, request, 0)
   // The query was cut short: EIO.
-  if sent != request.len { fail io.IoErr.System(-5) }
+  if sent != request.len { fail .System(-5) }
   for {
     try ready(descriptor, net.PollReadable, &deadline, finite)
     length := net.receive_packet(descriptor, packet) catch err {

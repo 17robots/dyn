@@ -29,7 +29,7 @@ pub fn parse(arena: *memory.Arena, source: []const u8) Template!parse.ParseErr {
       for end + 1 < source.len && !(source[end] == '}' && source[end + 1] == '}') {
         end += 1
       }
-      if end + 1 >= source.len || !valid_name(byte_ops.trim(source[cursor + 2..end])) { fail parse.ParseErr.Invalid(cursor) }
+      if end + 1 >= source.len || !valid_name(byte_ops.trim(source[cursor + 2..end])) { fail .Invalid(cursor) }
       cursor = end + 2
     } else {
       cursor += 1

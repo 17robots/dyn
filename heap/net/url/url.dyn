@@ -25,12 +25,12 @@ pub fn parse(text: []const u8) URL!parse.ParseErr {
   }
   if colon >= 0 {
     // An empty scheme.
-    if colon == 0 { fail parse.ParseErr.Invalid(0) }
+    if colon == 0 { fail .Invalid(0) }
     i: usize = 0
     for i < #cast(usize, colon) {
       byte := text[i]
       alpha := (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z')
-      if !alpha && (i == 0 || !((byte >= '0' && byte <= '9') || byte == '+' || byte == '-' || byte == '.')) { fail parse.ParseErr.Invalid(i) }
+      if !alpha && (i == 0 || !((byte >= '0' && byte <= '9') || byte == '+' || byte == '-' || byte == '.')) { fail .Invalid(i) }
       i += 1
     }
     result.scheme = text[..#cast(usize, colon)]
@@ -115,13 +115,13 @@ pub fn percent_decode_to(destination: []u8, source: []const u8, plus_as_space: b
   at: usize = 0
   i: usize = 0
   for i < source.len {
-    if at == destination.len { fail parse.ParseErr.TooLarge(i) }
+    if at == destination.len { fail .TooLarge(i) }
     byte := source[i]
     if byte == '%' {
-      if source.len - i < 3 { fail parse.ParseErr.Invalid(i) }
+      if source.len - i < 3 { fail .Invalid(i) }
       high := hex_value(source[i + 1])
       low := hex_value(source[i + 2])
-      if high < 0 || low < 0 { fail parse.ParseErr.Invalid(i) }
+      if high < 0 || low < 0 { fail .Invalid(i) }
       byte = #cast(u8, high * 16 + low)
       i += 3
     } else {

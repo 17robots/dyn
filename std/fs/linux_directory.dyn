@@ -247,10 +247,10 @@ fn native_app_directory(kind: AppDirectory, destination: []u8) []u8!io.IoErr {
   }
   variable: []const u8 = "XDG_CONFIG_HOME"
   suffix: []const u8 = "/.config"
-  if kind == AppDirectory.Cache {
+  if kind == .Cache {
     variable = "XDG_CACHE_HOME"
     suffix = "/.cache"
-  } else if kind == AppDirectory.Data {
+  } else if kind == .Data {
     variable = "XDG_DATA_HOME"
     suffix = "/.local/share"
   }

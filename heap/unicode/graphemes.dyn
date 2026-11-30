@@ -9,7 +9,7 @@ fn invalid(state: *Graphemes, offset: usize) parse.ParseErr {
   state.failed = true
   state.error_offset = offset
   state.ended = true
-  return parse.ParseErr.Invalid(offset)
+  return .Invalid(offset)
 }
 pub fn graphemes(source: []const u8) Graphemes {
   return Graphemes{ source: source }

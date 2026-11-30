@@ -100,14 +100,14 @@ fn run(editor: *Editor, line: []const u8) {
     "add" => {
       a := arguments(rest, false, true)
       if a.valid {
-        perform(editor, Edit.Insert(LineText{ index: count, text: strings.clone(editor.text, a.text) }))
+        perform(editor, .Insert(LineText{ index: count, text: strings.clone(editor.text, a.text) }))
         return
       }
     }
     "insert" => {
       a := arguments(rest, true, true)
       if a.valid && a.line <= count + 1 {
-        perform(editor, Edit.Insert(LineText{ index: a.line - 1, text: strings.clone(editor.text, a.text) }))
+        perform(editor, .Insert(LineText{ index: a.line - 1, text: strings.clone(editor.text, a.text) }))
         return
       }
     }
@@ -115,7 +115,7 @@ fn run(editor: *Editor, line: []const u8) {
       a := arguments(rest, true, false)
       if a.valid && a.line <= count {
         index := a.line - 1
-        perform(editor, Edit.Delete(LineText{ index: index, text: editor.lines.items[index] }))
+        perform(editor, .Delete(LineText{ index: index, text: editor.lines.items[index] }))
         return
       }
     }
@@ -124,7 +124,7 @@ fn run(editor: *Editor, line: []const u8) {
       if a.valid && a.line <= count {
         index := a.line - 1
         change := LineChange{ index: index, before: editor.lines.items[index], after: strings.clone(editor.text, a.text) }
-        perform(editor, Edit.Change(change))
+        perform(editor, .Change(change))
         return
       }
     }

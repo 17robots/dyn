@@ -48,18 +48,18 @@ pub fn prepare(database: Database, sql: []const u8) Prepared!io.IoErr {
 // not re-execute SQL. reset is required before reuse.
 pub fn step(statement: *Statement) State!io.IoErr {
   if statement == nil || statement.handle == nil { fail .InvalidInput }
-  if statement.state == State.Done { return State.Done }
-  if statement.state != State.Failed {
+  if statement.state == .Done { return .Done }
+  if statement.state != .Failed {
     statement.code = sqlite_step(statement.handle)
     if statement.code == 100 {
-      statement.state = State.Row
+      statement.state = .Row
     } else if statement.code == 101 {
-      statement.state = State.Done
+      statement.state = .Done
     } else {
-      statement.state = State.Failed
+      statement.state = .Failed
     }
   }
-  if statement.state == State.Failed { fail sqlite_err(statement.code) }
+  if statement.state == .Failed { fail sqlite_err(statement.code) }
   return statement.state
 }
 
@@ -68,7 +68,7 @@ pub fn step(statement: *Statement) State!io.IoErr {
 pub fn reset(statement: *Statement) !io.IoErr {
   if statement == nil || statement.handle == nil { fail .InvalidInput }
   code := sqlite_reset(statement.handle)
-  statement.state = State.Ready
+  statement.state = .Ready
   statement.code = 0
   try checked(code)
 }
@@ -86,7 +86,7 @@ pub fn finalize(statement: *Statement) {
 }
 
 fn can_bind(statement: *const Statement) bool {
-  return statement != nil && statement.handle != nil && statement.state == State.Ready
+  return statement != nil && statement.handle != nil && statement.state == .Ready
 }
 // Binding needs a prepared statement that is Ready (fresh or reset);
 // otherwise it fails with InvalidInput.
@@ -192,7 +192,7 @@ fn bind_list(statement: *Statement, values: []const any) !io.IoErr {
 pub fn done(statement: *Statement) {
   if statement == nil || statement.handle == nil { return }
   _ = sqlite_reset(statement.handle)
-  statement.state = State.Ready
+  statement.state = .Ready
   statement.code = 0
   _ = sqlite_clear_bindings(statement.handle)
 }
@@ -213,16 +213,16 @@ fn native_index(index: usize) i32 {
 // borrow SQLite storage until step/reset/finalize; clone them into an arena to retain.
 // Off a row or out of range fails with InvalidInput.
 pub fn column(statement: *const Statement, index: usize) Column!io.IoErr {
-  if statement == nil || statement.handle == nil || statement.state != State.Row || index >= statement.columns {
+  if statement == nil || statement.handle == nil || statement.state != .Row || index >= statement.columns {
     fail .InvalidInput
   }
   kind := sqlite_column_type(statement.handle, native_index(index))
-  if kind == 5 { return Column{ kind: ColumnKind.Null } }
+  if kind == 5 { return Column{ kind: .Null } }
   if kind == 1 {
-    return Column{ kind: ColumnKind.Integer, integer: sqlite_column_integer(statement.handle, native_index(index)) }
+    return Column{ kind: .Integer, integer: sqlite_column_integer(statement.handle, native_index(index)) }
   }
   if kind == 2 {
-    return Column{ kind: ColumnKind.Float, real: sqlite_column_float(statement.handle, native_index(index)) }
+    return Column{ kind: .Float, real: sqlite_column_float(statement.handle, native_index(index)) }
   }
   pointer: *const u8 = nil
   result_kind := ColumnKind.Text
@@ -230,7 +230,7 @@ pub fn column(statement: *const Statement, index: usize) Column!io.IoErr {
     pointer = sqlite_column_text(statement.handle, native_index(index))
   } else if kind == 4 {
     pointer = sqlite_column_blob(statement.handle, native_index(index))
-    result_kind = ColumnKind.Blob
+    result_kind = .Blob
   } else {
     fail .InvalidInput
   }

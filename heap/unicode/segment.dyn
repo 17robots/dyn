@@ -144,7 +144,7 @@ fn mid_num_q(class: u8) bool {
 pub fn word_breaks(arena: *mem.Arena, text: []const u8) []usize!parse.ParseErr {
   empty: []usize
   invalid := utf8.valid_prefix(text)
-  if invalid != text.len { fail parse.ParseErr.Invalid(invalid) }
+  if invalid != text.len { fail .Invalid(invalid) }
   count := utf8.codepoint_count(text)
   n := count
   if n == 0 { return empty }
@@ -396,7 +396,7 @@ fn line_decision(units: []Unit, values: []u32, u: usize) u8 {
 pub fn line_breaks(arena: *mem.Arena, text: []const u8) []LineBreak!parse.ParseErr {
   empty: []LineBreak
   invalid := utf8.valid_prefix(text)
-  if invalid != text.len { fail parse.ParseErr.Invalid(invalid) }
+  if invalid != text.len { fail .Invalid(invalid) }
   count := utf8.codepoint_count(text)
   n := count
   if n == 0 { return empty }

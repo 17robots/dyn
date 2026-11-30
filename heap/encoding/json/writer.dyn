@@ -467,19 +467,19 @@ fn write_member(target: *Writer, at: usize, type_id: u64) {
 // text, so it takes no nesting level.
 fn write_tree(target: *Writer, value: *const Value, depth: usize) {
   if failed(target) { return }
-  if value == nil || value.kind == Kind.Missing || depth > MaximumDepth {
+  if value == nil || value.kind == .Missing || depth > MaximumDepth {
     rejected(target, "a missing value, or nesting past MaximumDepth")
     return
   }
-  if value.kind == Kind.Null {
+  if value.kind == .Null {
     null(target)
-  } else if value.kind == Kind.Bool {
+  } else if value.kind == .Bool {
     boolean(target, value.boolean)
-  } else if value.kind == Kind.Number {
+  } else if value.kind == .Number {
     raw(target, value.text)
-  } else if value.kind == Kind.String {
+  } else if value.kind == .String {
     text(target, value.text)
-  } else if value.kind == Kind.Array {
+  } else if value.kind == .Array {
     if value.first == nil {
       raw(target, "[]")
       return

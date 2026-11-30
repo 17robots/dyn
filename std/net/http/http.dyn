@@ -242,12 +242,12 @@ pub struct FrameResult { status: FrameStatus, request: Request, consumed: usize,
 pub fn frame_request(input: []const u8, capacity: usize) FrameResult {
   scan: usize = 0
   if !head_complete(input, &scan) {
-    if input.len >= capacity { return FrameResult{ status: FrameStatus.Capacity } }
-    return FrameResult{ status: FrameStatus.Incomplete }
+    if input.len >= capacity { return FrameResult{ status: .Capacity } }
+    return FrameResult{ status: .Incomplete }
   }
   parsed := http_parse_head(input, false)
-  if parsed.failed { return FrameResult{ status: FrameStatus.Invalid, offset: parsed.offset } }
-  if parsed.head.chunked { return FrameResult{ status: FrameStatus.Invalid } }
+  if parsed.failed { return FrameResult{ status: .Invalid, offset: parsed.offset } }
+  if parsed.head.chunked { return FrameResult{ status: .Invalid } }
   return frame_parsed(input, capacity, parsed.head)
 }
 
@@ -255,17 +255,17 @@ pub fn frame_request(input: []const u8, capacity: usize) FrameResult {
 // parsed, so callers that parsed it already do not parse it twice.
 fn frame_parsed(input: []const u8, capacity: usize, head: HttpHead) FrameResult {
   if head.header_length > capacity || head.content_length > capacity - head.header_length {
-    return FrameResult{ status: FrameStatus.Capacity }
+    return FrameResult{ status: .Capacity }
   }
   total := head.header_length + head.content_length
   if input.len < total {
     expect := field(input, head, "Expect")
-    return FrameResult{ status: FrameStatus.Incomplete, total: total,
+    return FrameResult{ status: .Incomplete, total: total,
       expect_continue: expect.found && bytes.equal_ascii_fold(trim_ows(expect.value), "100-continue") }
   }
   request := request_parts(input, head)
-  if request.method.len == 0 { return FrameResult{ status: FrameStatus.Invalid } }
-  return FrameResult{ status: FrameStatus.Ready, request: request, consumed: total }
+  if request.method.len == 0 { return FrameResult{ status: .Invalid } }
+  return FrameResult{ status: .Ready, request: request, consumed: total }
 }
 
 // Like frame_request, and also takes Transfer-Encoding: chunked bodies. Once
@@ -275,33 +275,33 @@ fn frame_parsed(input: []const u8, capacity: usize, head: HttpHead) FrameResult 
 pub fn frame_request_decoding(input: []u8, capacity: usize) FrameResult {
   scan: usize = 0
   if !head_complete(input, &scan) {
-    if input.len >= capacity { return FrameResult{ status: FrameStatus.Capacity } }
-    return FrameResult{ status: FrameStatus.Incomplete }
+    if input.len >= capacity { return FrameResult{ status: .Capacity } }
+    return FrameResult{ status: .Incomplete }
   }
   parsed := http_parse_head(input, false)
-  if parsed.failed { return FrameResult{ status: FrameStatus.Invalid, offset: parsed.offset } }
+  if parsed.failed { return FrameResult{ status: .Invalid, offset: parsed.offset } }
   if !parsed.head.chunked { return frame_parsed(input, capacity, parsed.head) }
   head := parsed.head
-  if head.header_length > capacity { return FrameResult{ status: FrameStatus.Capacity } }
+  if head.header_length > capacity { return FrameResult{ status: .Capacity } }
   empty: [0]u8
   probe := scan_chunked(input[head.header_length..], empty[..], false)
-  if probe.scan == Scan.More {
-    if input.len >= capacity { return FrameResult{ status: FrameStatus.Capacity } }
+  if probe.scan == .More {
+    if input.len >= capacity { return FrameResult{ status: .Capacity } }
     expect := field(input, head, "Expect")
-    return FrameResult{ status: FrameStatus.Incomplete, total: input.len + 1,
+    return FrameResult{ status: .Incomplete, total: input.len + 1,
       expect_continue: expect.found && bytes.equal_ascii_fold(trim_ows(expect.value), "100-continue") }
   }
-  if probe.scan != Scan.Done {
-    return FrameResult{ status: FrameStatus.Invalid, offset: head.header_length + probe.offset }
+  if probe.scan != .Done {
+    return FrameResult{ status: .Invalid, offset: head.header_length + probe.offset }
   }
   body := input[head.header_length..]
   decoded := scan_chunked(body, body, true)
-  if decoded.scan != Scan.Done { return FrameResult{ status: FrameStatus.Invalid } }
+  if decoded.scan != .Done { return FrameResult{ status: .Invalid } }
   framed := head
   framed.content_length = decoded.count
   request := request_parts(input, framed)
-  if request.method.len == 0 { return FrameResult{ status: FrameStatus.Invalid } }
-  return FrameResult{ status: FrameStatus.Ready, request: request, consumed: head.header_length + probe.consumed }
+  if request.method.len == 0 { return FrameResult{ status: .Invalid } }
+  return FrameResult{ status: .Ready, request: request, consumed: head.header_length + probe.consumed }
 }
 
 // Frames only a request's head, for bodies read separately (see ChunkReader).
@@ -311,19 +311,19 @@ pub fn frame_request_decoding(input: []u8, capacity: usize) FrameResult {
 pub fn frame_request_head(input: []const u8, capacity: usize) FrameResult {
   scan: usize = 0
   if !head_complete(input, &scan) {
-    if input.len >= capacity { return FrameResult{ status: FrameStatus.Capacity } }
-    return FrameResult{ status: FrameStatus.Incomplete }
+    if input.len >= capacity { return FrameResult{ status: .Capacity } }
+    return FrameResult{ status: .Incomplete }
   }
   parsed := http_parse_head(input, false)
-  if parsed.failed { return FrameResult{ status: FrameStatus.Invalid, offset: parsed.offset } }
+  if parsed.failed { return FrameResult{ status: .Invalid, offset: parsed.offset } }
   head := parsed.head
-  if head.header_length > capacity { return FrameResult{ status: FrameStatus.Capacity } }
+  if head.header_length > capacity { return FrameResult{ status: .Capacity } }
   framed := head
   framed.content_length = 0
   request := request_parts(input, framed)
-  if request.method.len == 0 { return FrameResult{ status: FrameStatus.Invalid } }
+  if request.method.len == 0 { return FrameResult{ status: .Invalid } }
   expect := field(input, head, "Expect")
-  return FrameResult{ status: FrameStatus.Ready, request: request, consumed: head.header_length,
+  return FrameResult{ status: .Ready, request: request, consumed: head.header_length,
     expect_continue: expect.found && bytes.equal_ascii_fold(trim_ows(expect.value), "100-continue"),
     body_length: head.content_length, chunked: head.chunked }
 }
@@ -342,7 +342,7 @@ pub fn receive(state: *Server) Received!io.IoErr {
   // An earlier receive failed, or the server is not set up.
   if state.failed { fail .InvalidInput }
   if state.used > state.storage.len || state.consumed > state.used || state.input.read == nil || state.output.write == nil {
-    fail receive_failed(state, io.IoErr.InvalidInput)
+    fail receive_failed(state, .InvalidInput)
   }
   shift_consumed(state)
   head := HttpHead{}
@@ -354,14 +354,14 @@ pub fn receive(state: *Server) Received!io.IoErr {
       head = parsed.head
       head_checked = true
       // More bytes cannot repair a complete head that does not parse.
-      if parsed.failed { fail receive_failed(state, io.IoErr.InvalidInput) }
+      if parsed.failed { fail receive_failed(state, .InvalidInput) }
     }
     if head_checked && head.chunked {
       // Decoded in place once the whole body is here.
       framed := frame_request_decoding(state.storage[..state.used], state.storage.len)
-      if framed.status == FrameStatus.Invalid { fail receive_failed(state, io.IoErr.InvalidInput) }
-      if framed.status == FrameStatus.Capacity { fail receive_failed(state, io.IoErr.Capacity) }
-      if framed.status == FrameStatus.Ready {
+      if framed.status == .Invalid { fail receive_failed(state, .InvalidInput) }
+      if framed.status == .Capacity { fail receive_failed(state, .Capacity) }
+      if framed.status == .Ready {
         request := framed.request
         request.context = state.context
         state.consumed = framed.consumed
@@ -369,13 +369,13 @@ pub fn receive(state: *Server) Received!io.IoErr {
       }
     } else if head_checked {
       if head.content_length > state.storage.len - head.header_length {
-        fail receive_failed(state, io.IoErr.Capacity)
+        fail receive_failed(state, .Capacity)
       }
       total := head.header_length + head.content_length
       if state.used >= total {
         request := request_parts(state.storage[..state.used], head)
         request.context = state.context
-        if request.method.len == 0 { fail receive_failed(state, io.IoErr.InvalidInput) }
+        if request.method.len == 0 { fail receive_failed(state, .InvalidInput) }
         state.consumed = total
         return Received{ request: request, response: Response{ output: state.output, head_only: bytes.equal(request.method, "HEAD") } }
       }
@@ -383,9 +383,9 @@ pub fn receive(state: *Server) Received!io.IoErr {
     // End is a transport state until all buffered requests have been consumed.
     if state.ended {
       if state.used == 0 { return Received{ ended: true } }
-      fail receive_failed(state, io.IoErr.InvalidInput)
+      fail receive_failed(state, .InvalidInput)
     }
-    if state.used == state.storage.len { fail receive_failed(state, io.IoErr.Capacity) }
+    if state.used == state.storage.len { fail receive_failed(state, .Capacity) }
     count := io.read(state.input, state.storage[state.used..]) catch err { fail receive_failed(state, err) }
     state.used += count
     if count == 0 {
@@ -508,7 +508,7 @@ enum HeadMode { Stage, Direct }
 // fit; Direct writes each piece to the response.
 struct HeadWriter { mode: HeadMode, staging: fmt.Buffer, response: *Response }
 fn head_emit(writer: *HeadWriter, piece: []const u8) !io.IoErr {
-  if writer.mode == HeadMode.Direct {
+  if writer.mode == .Direct {
     try response_output(writer.response, piece)
   } else {
     fmt.write(&writer.staging, piece)
@@ -620,7 +620,7 @@ fn response_send(response: *Response, options: ResponseOptions, code: u16, reaso
   staging: []u8) !io.IoErr {
   // One pass: the head goes straight into staging, and overflow says when it
   // did not fit (then it is written out directly, or refused when buffered).
-  stage := HeadWriter{ mode: HeadMode.Stage, staging: fmt.buffer(staging), response: response }
+  stage := HeadWriter{ mode: .Stage, staging: fmt.buffer(staging), response: response }
   try head_write(&stage, options, code, reason, content_type, body_length, chunked && !buffered, date)
   head_length := stage.staging.length
   overflow := fmt.overflowed(&stage.staging)
@@ -657,7 +657,7 @@ fn response_send(response: *Response, options: ResponseOptions, code: u16, reaso
     try response_output(response, staging[..head_length])
   } else {
     response.started = true
-    direct := HeadWriter{ mode: HeadMode.Direct, response: response }
+    direct := HeadWriter{ mode: .Direct, response: response }
     try head_write(&direct, options, code, reason, content_type, body_length, chunked, date)
   }
   try response_output(response, payload)

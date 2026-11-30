@@ -92,21 +92,21 @@ pub enum Wait { Signaled, TimedOut }
 // reacquisition and scheduling may finish after the timeout has elapsed.
 pub fn condition_wait_timeout(value: *Condition, lock_value: *Mutex, timeout: i64) Wait!io.IoErr {
   if timeout < 0 { fail .InvalidInput }
-  if timeout == 0 { return Wait.TimedOut }
+  if timeout == 0 { return .TimedOut }
   deadline := time.deadline_after(timeout)
   sequence := atomic.load_u32(&value.sequence, atomic.SeqCst)
   unlock(lock_value)
   result := Wait.TimedOut
   for {
     if atomic.load_u32(&value.sequence, atomic.SeqCst) != sequence {
-      result = Wait.Signaled
+      result = .Signaled
       break
     }
     remaining := time.deadline_remaining(&deadline)
     if remaining == 0 { break }
     code := native_wait_timeout(&value.sequence, sequence, remaining)
     if code == 0 {
-      result = Wait.Signaled
+      result = .Signaled
       break
     }
     // Timeouts are checked against the same deadline, including finite native

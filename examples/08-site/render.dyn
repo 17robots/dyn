@@ -24,9 +24,9 @@ fn open_tag(w: *html.Writer, tag: []const u8) {
 
 fn close_block(w: *html.Writer, block: Block) {
   case block {
-    Block.Nothing => {}
-    Block.Paragraph => { open_tag(w, "</p>\n") }
-    Block.List => { open_tag(w, "</ul>\n") }
+    .Nothing => {}
+    .Paragraph => { open_tag(w, "</p>\n") }
+    .List => { open_tag(w, "</ul>\n") }
   }
 }
 
@@ -59,30 +59,30 @@ fn render_page(w: *html.Writer, text: []const u8) {
     if scan.ended { break }
     if line.len == 0 {
       close_block(w, block)
-      block = Block.Nothing
+      block = .Nothing
     } else if bytes.starts_with(line, "# ") {
       close_block(w, block)
-      block = Block.Nothing
+      block = .Nothing
       open_tag(w, "<h2>")
       html.text(w, line[2..])
       open_tag(w, "</h2>\n")
     } else if bytes.starts_with(line, "- ") {
-      if block != Block.List {
+      if block != .List {
         close_block(w, block)
         open_tag(w, "<ul>\n")
-        block = Block.List
+        block = .List
       }
       open_tag(w, "<li>")
       html.text(w, line[2..])
       open_tag(w, "</li>\n")
     } else {
-      if block == Block.Nothing {
+      if block == .Nothing {
         open_tag(w, "<p>")
-        block = Block.Paragraph
-      } else if block == Block.List {
+        block = .Paragraph
+      } else if block == .List {
         close_block(w, block)
         open_tag(w, "<p>")
-        block = Block.Paragraph
+        block = .Paragraph
       } else {
         open_tag(w, "\n")
       }

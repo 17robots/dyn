@@ -16,7 +16,7 @@ pub struct Node {
 pub const nil_node: Node = Node{}
 
 pub fn is_nil(node: *const Node) bool {
-  return node == nil || node.kind == NodeKind.Missing
+  return node == nil || node.kind == .Missing
 }
 pub fn next_sibling(node: *const Node) *const Node {
   if is_nil(node) || node.next == nil { return &nil_node }
@@ -26,7 +26,7 @@ pub fn child(node: *const Node, name: []const u8) *const Node {
   if is_nil(node) { return &nil_node }
   item: *const Node = node.first
   for !is_nil(item) {
-    if item.kind == NodeKind.Element && bytes.equal(item.name, name) { return item }
+    if item.kind == .Element && bytes.equal(item.name, name) { return item }
     item = next_sibling(item)
   }
   return &nil_node
@@ -45,7 +45,7 @@ pub fn at(node: *const Node, index: usize) *const Node {
 // Rewinds this parse and returns its failure at offset.
 fn tree_failure(arena: *tree_memory.Arena, mark: usize, offset: usize) parse.ParseErr {
   tree_memory.arena_rewind(arena, mark)
-  return parse.ParseErr.Invalid(offset)
+  return .Invalid(offset)
 }
 fn tree_append(arena: *tree_memory.Arena, parent: *Node, kind: NodeKind, event: Event) *Node {
   node := tree_memory.push<Node>(arena)
@@ -70,7 +70,7 @@ pub fn parse(arena: *tree_memory.Arena, source: []const u8) *const Node!parse.Pa
     position += decoded.width
   }
   document := tree_memory.push<Node>(arena)
-  document.* = Node{ kind: NodeKind.Document }
+  document.* = Node{ kind: .Document }
   parent := document
   roots: usize = 0
   scan := scanner(source)
@@ -85,43 +85,43 @@ pub fn parse(arena: *tree_memory.Arena, source: []const u8) *const Node!parse.Pa
       if roots != 1 { fail tree_failure(arena, mark, source.len) }
       return document
     }
-    if event.kind == Kind.End {
+    if event.kind == .End {
       if parent == document || !bytes.equal(parent.name, event.name) {
         fail tree_failure(arena, mark, start)
       }
       parent = parent.parent
-    } else if event.kind == Kind.Start {
+    } else if event.kind == .Start {
       if !valid_attributes(event) { fail tree_failure(arena, mark, start) }
       if parent == document {
         if roots != 0 { fail tree_failure(arena, mark, start) }
         roots += 1
       }
-      node := tree_append(arena, parent, NodeKind.Element, event)
+      node := tree_append(arena, parent, .Element, event)
       if !event.self_closing {
         parent = node
       }
     } else {
       kind := NodeKind.Missing
-      if event.kind == Kind.Text {
+      if event.kind == .Text {
         if !valid_text(event.text, false) { fail tree_failure(arena, mark, start) }
         if parent == document {
           for byte in event.text {
             if !whitespace(byte) { fail tree_failure(arena, mark, start) }
           }
         }
-        kind = NodeKind.Text
-      } else if event.kind == Kind.Comment {
+        kind = .Text
+      } else if event.kind == .Comment {
         for i in 0..event.text.len {
           if event.text[i] == '-' && (i + 1 == event.text.len || event.text[i + 1] == '-') {
             fail tree_failure(arena, mark, start)
           }
         }
-        kind = NodeKind.Comment
-      } else if event.kind == Kind.Cdata {
+        kind = .Comment
+      } else if event.kind == .Cdata {
         if parent == document { fail tree_failure(arena, mark, start) }
-        kind = NodeKind.Cdata
-      } else if event.kind == Kind.Processing {
-        kind = NodeKind.Processing
+        kind = .Cdata
+      } else if event.kind == .Processing {
+        kind = .Processing
         event.text = source[start + 2 + event.name.len..scan.offset - 2]
       } else {
         fail tree_failure(arena, mark, start)

@@ -31,45 +31,45 @@ fn failed(state: *Reader, err: parse.ParseErr) parse.ParseErr {
 pub fn next(state: *Reader) Field!parse.ParseErr {
   if state.failed { fail failed(state, state.error) }
   if state.offset == state.source.len {
-    if state.depth != 0 { fail failed(state, parse.ParseErr.Invalid(state.offset)) }
+    if state.depth != 0 { fail failed(state, .Invalid(state.offset)) }
     return ended(state, state.offset)
   }
   start := state.offset
   key := binary.uleb128_decode(state.source[start..])
   if !key.valid || (key.value >> 3) == 0 || (key.value >> 3) > 536870911 || (key.value & 7) > 5 {
-    fail failed(state, parse.ParseErr.Invalid(start))
+    fail failed(state, .Invalid(start))
   }
   at := start + key.consumed
   wire := #cast(u8, key.value & 7)
   field := Field{ number: #cast(u32, key.value >> 3), wire: enums.from_int<Wire>(#cast(u64, wire)) }
-  if field.wire == Wire.Varint {
+  if field.wire == .Varint {
     value := binary.uleb128_decode(state.source[at..])
-    if !value.valid { fail failed(state, parse.ParseErr.Invalid(at)) }
+    if !value.valid { fail failed(state, .Invalid(at)) }
     field.value = value.value
     at += value.consumed
-  } else if field.wire == Wire.Fixed64 {
-    if state.source.len - at < 8 { fail failed(state, parse.ParseErr.Invalid(at)) }
+  } else if field.wire == .Fixed64 {
+    if state.source.len - at < 8 { fail failed(state, .Invalid(at)) }
     field.value = binary.load_u64_le(state.source[at..at + 8])
     at += 8
-  } else if field.wire == Wire.Fixed32 {
-    if state.source.len - at < 4 { fail failed(state, parse.ParseErr.Invalid(at)) }
+  } else if field.wire == .Fixed32 {
+    if state.source.len - at < 4 { fail failed(state, .Invalid(at)) }
     field.value = binary.load_u32_le(state.source[at..at + 4])
     at += 4
-  } else if field.wire == Wire.Bytes {
+  } else if field.wire == .Bytes {
     length := binary.uleb128_decode(state.source[at..])
-    if !length.valid { fail failed(state, parse.ParseErr.Invalid(at)) }
+    if !length.valid { fail failed(state, .Invalid(at)) }
     at += length.consumed
-    if length.value > (state.source.len - at) { fail failed(state, parse.ParseErr.Invalid(at)) }
+    if length.value > (state.source.len - at) { fail failed(state, .Invalid(at)) }
     count := #cast(usize, length.value)
     field.bytes = state.source[at..at + count]
     at += count
-  } else if field.wire == Wire.StartGroup {
-    if state.depth == state.groups.len { fail failed(state, parse.ParseErr.TooLarge(start)) }
+  } else if field.wire == .StartGroup {
+    if state.depth == state.groups.len { fail failed(state, .TooLarge(start)) }
     state.groups[state.depth] = field.number
     state.depth += 1
   } else {
     if state.depth == 0 || state.groups[state.depth - 1] != field.number {
-      fail failed(state, parse.ParseErr.Invalid(start))
+      fail failed(state, .Invalid(start))
     }
     state.depth -= 1
   }
@@ -94,33 +94,33 @@ pub fn encoded_size(fields: []const Field) usize!parse.ParseErr {
   depth: usize = 0
   for i in 0..fields.len {
     field := fields[i]
-    if field.number == 0 || field.number > 536870911 { fail parse.ParseErr.Invalid(i) }
+    if field.number == 0 || field.number > 536870911 { fail .Invalid(i) }
     extra := binary.uleb128_size(key(field))
-    if field.wire == Wire.Varint {
+    if field.wire == .Varint {
       extra += binary.uleb128_size(field.value)
-    } else if field.wire == Wire.Fixed32 {
-      if field.value > 0xffffffff { fail parse.ParseErr.Invalid(i) }
+    } else if field.wire == .Fixed32 {
+      if field.value > 0xffffffff { fail .Invalid(i) }
       extra += 4
-    } else if field.wire == Wire.Fixed64 {
+    } else if field.wire == .Fixed64 {
       extra += 8
-    } else if field.wire == Wire.Bytes {
+    } else if field.wire == .Bytes {
       length_size := binary.uleb128_size(field.bytes.len)
-      if field.bytes.len > #max(usize) - extra - length_size { fail parse.ParseErr.TooLarge(i) }
+      if field.bytes.len > #max(usize) - extra - length_size { fail .TooLarge(i) }
       extra += length_size + field.bytes.len
-    } else if field.wire == Wire.StartGroup {
-      if depth == groups.len { fail parse.ParseErr.TooLarge(i) }
+    } else if field.wire == .StartGroup {
+      if depth == groups.len { fail .TooLarge(i) }
       groups[depth] = field.number
       depth += 1
-    } else if field.wire == Wire.EndGroup {
-      if depth == 0 || groups[depth - 1] != field.number { fail parse.ParseErr.Invalid(i) }
+    } else if field.wire == .EndGroup {
+      if depth == 0 || groups[depth - 1] != field.number { fail .Invalid(i) }
       depth -= 1
     } else {
-      fail parse.ParseErr.Invalid(i)
+      fail .Invalid(i)
     }
-    if extra > #max(usize) - size { fail parse.ParseErr.TooLarge(i) }
+    if extra > #max(usize) - size { fail .TooLarge(i) }
     size += extra
   }
-  if depth != 0 { fail parse.ParseErr.Invalid(fields.len) }
+  if depth != 0 { fail .Invalid(fields.len) }
   return size
 }
 
@@ -129,15 +129,15 @@ fn write_fields(output: []u8, fields: []const Field) {
   at: usize = 0
   for field in fields {
     at += binary.uleb128_encode(output[at..], key(field)).len
-    if field.wire == Wire.Varint {
+    if field.wire == .Varint {
       at += binary.uleb128_encode(output[at..], field.value).len
-    } else if field.wire == Wire.Fixed32 {
+    } else if field.wire == .Fixed32 {
       binary.store_u32_le(output[at..at + 4], #cast(u32, field.value))
       at += 4
-    } else if field.wire == Wire.Fixed64 {
+    } else if field.wire == .Fixed64 {
       binary.store_u64_le(output[at..at + 8], field.value)
       at += 8
-    } else if field.wire == Wire.Bytes {
+    } else if field.wire == .Bytes {
       at += binary.uleb128_encode(output[at..], field.bytes.len).len
       _ = mem.copy(output[at..at + field.bytes.len], field.bytes)
       at += field.bytes.len

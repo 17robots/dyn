@@ -372,9 +372,9 @@ pub fn parse(arena: *mem.Arena, text: []const u8, base: u32) Int!parse.ParseErr 
     negative = text[at] == '-'
     at += 1
   }
-  if at == text.len { fail parse.ParseErr.Invalid(at) }
+  if at == text.len { fail .Invalid(at) }
   for i in at..text.len {
-    if digit_value(text[i]) >= base { fail parse.ParseErr.Invalid(i) }
+    if digit_value(text[i]) >= base { fail .Invalid(i) }
   }
   // Each digit needs at most log2(36) < 6 bits.
   limbs := mem.push_array<u32>(arena, (text.len - at) * 6 / 32 + 1)

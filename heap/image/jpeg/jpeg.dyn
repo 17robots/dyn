@@ -22,7 +22,7 @@ struct Decoder {
 struct Bits { source: []const u8, at: usize, buffer: u32, count: u8, failed: bool }
 const Zigzag: [64]usize = [0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63]
 fn invalid(decoder: *Decoder) bool {
-  decoder.kind = Problem.Invalid
+  decoder.kind = .Invalid
   return false
 }
 fn take(bits: *Bits, count: u8) u32 {
@@ -144,7 +144,7 @@ fn quantization(decoder: *Decoder, payload: []const u8) bool {
     descriptor := payload[at]
     at += 1
     if (descriptor >> 4) != 0 {
-      decoder.kind = Problem.Unsupported
+      decoder.kind = .Unsupported
       return false
     }
     id := #cast(usize, descriptor & 15)
@@ -198,23 +198,23 @@ fn huffman(decoder: *Decoder, payload: []const u8) bool {
 fn frame(_arena: *mem.Arena, decoder: *Decoder, payload: []const u8) bool {
   if decoder.count != 0 || payload.len < 6 { return invalid(decoder) }
   if payload[0] != 8 {
-    decoder.kind = Problem.Unsupported
+    decoder.kind = .Unsupported
     return false
   }
   decoder.height = binary.load_u16_be(payload[1..])
   decoder.width = binary.load_u16_be(payload[3..])
   count := #cast(usize, payload[5])
   if decoder.width == 0 || decoder.height == 0 {
-    decoder.kind = Problem.Unsupported
+    decoder.kind = .Unsupported
     return false
   }
   if count != 1 && count != 3 {
-    decoder.kind = Problem.Unsupported
+    decoder.kind = .Unsupported
     return false
   }
   if payload.len != 6 + count * 3 { return invalid(decoder) }
   if #cast(u64, decoder.width) * #cast(u64, decoder.height) > 16777216 {
-    decoder.kind = Problem.TooLarge
+    decoder.kind = .TooLarge
     return false
   }
   blocks: usize = 0
@@ -250,7 +250,7 @@ fn allocate_planes(arena: *mem.Arena, decoder: *Decoder) bool {
     component.rows = rows * component.v * 8
     size := #cast(u64, component.stride) * #cast(u64, component.rows)
     if size > 67108864 - total {
-      decoder.kind = Problem.TooLarge
+      decoder.kind = .TooLarge
       return false
     }
     total += size
@@ -269,7 +269,7 @@ fn scan(decoder: *Decoder, payload: []const u8) bool {
     return invalid(decoder)
   }
   if payload[1 + count * 2] != 0 || payload[2 + count * 2] != 63 || payload[3 + count * 2] != 0 {
-    decoder.kind = Problem.Unsupported
+    decoder.kind = .Unsupported
     return false
   }
   selected: [3]usize
@@ -361,7 +361,7 @@ fn channel(decoder: *const Decoder, index: usize, x, y: usize) i32 {
 // Inputs must not borrow unused backing of the output arena.
 // Invalid/unsupported input restores the arena mark. Allocation exhaustion panics.
 pub fn decode(arena: *mem.Arena, source: []const u8) image.Image!parse.ParseErr {
-  if source.len < 4 || source[0] != 255 || source[1] != 216 { fail parse.ParseErr.Invalid(0) }
+  if source.len < 4 || source[0] != 255 || source[1] != 216 { fail .Invalid(0) }
   decoder := Decoder{ source: source, at: 2 }
   for x in 0..8 {
     for u in 0..8 {
@@ -380,19 +380,19 @@ pub fn decode(arena: *mem.Arena, source: []const u8) image.Image!parse.ParseErr 
   }
   pixels: []u8
   for decoder.at < source.len {
-    if source[decoder.at] != 255 { fail parse.ParseErr.Invalid(decoder.at) }
+    if source[decoder.at] != 255 { fail .Invalid(decoder.at) }
     for decoder.at < source.len && source[decoder.at] == 255 {
       decoder.at += 1
     }
-    if decoder.at == source.len { fail parse.ParseErr.Invalid(decoder.at) }
+    if decoder.at == source.len { fail .Invalid(decoder.at) }
     marker := source[decoder.at]
     decoder.at += 1
     if marker == 217 {
-      if decoder.count == 0 { fail parse.ParseErr.Invalid(decoder.at) }
+      if decoder.count == 0 { fail .Invalid(decoder.at) }
       for i in 0..decoder.count {
-        if !decoder.components[i].decoded { fail parse.ParseErr.Invalid(decoder.at) }
+        if !decoder.components[i].decoded { fail .Invalid(decoder.at) }
       }
-      if decoder.has_adobe && decoder.adobe > 1 { fail parse.ParseErr.Unsupported(decoder.at) }
+      if decoder.has_adobe && decoder.adobe > 1 { fail .Unsupported(decoder.at) }
       direct := decoder.has_adobe && decoder.adobe == 0
       indices: [3]usize = [0, 1, 2]
       if decoder.count == 3 {
@@ -451,11 +451,11 @@ pub fn decode(arena: *mem.Arena, source: []const u8) image.Image!parse.ParseErr 
       return image.Image{ info: image.Info{ width: decoder.width, height: decoder.height, channels: 4 }, pixels: pixels }
     }
     if marker == 0 || marker == 216 || marker == 1 || (marker >= 208 && marker <= 215) {
-      fail parse.ParseErr.Invalid(decoder.at - 1)
+      fail .Invalid(decoder.at - 1)
     }
-    if source.len - decoder.at < 2 { fail parse.ParseErr.Invalid(decoder.at) }
+    if source.len - decoder.at < 2 { fail .Invalid(decoder.at) }
     length := #cast(usize, binary.load_u16_be(source[decoder.at..]))
-    if length < 2 || length > source.len - decoder.at { fail parse.ParseErr.Invalid(decoder.at) }
+    if length < 2 || length > source.len - decoder.at { fail .Invalid(decoder.at) }
     payload := source[decoder.at + 2..decoder.at + length]
     decoder.at += length
     ok := true
@@ -478,17 +478,17 @@ pub fn decode(arena: *mem.Arena, source: []const u8) image.Image!parse.ParseErr 
       decoder.has_adobe = true
       decoder.adobe = payload[11]
     } else if marker >= 193 && marker <= 207 && marker != 196 && marker != 200 && marker != 204 {
-      decoder.kind = Problem.Unsupported
+      decoder.kind = .Unsupported
       ok = false
     } else if marker == 204 || marker == 220 {
-      decoder.kind = Problem.Unsupported
+      decoder.kind = .Unsupported
       ok = false
     }
     if !ok {
-      if decoder.kind == Problem.Unsupported { fail parse.ParseErr.Unsupported(decoder.at) }
-      if decoder.kind == Problem.TooLarge { fail parse.ParseErr.TooLarge(decoder.at) }
-      fail parse.ParseErr.Invalid(decoder.at)
+      if decoder.kind == .Unsupported { fail .Unsupported(decoder.at) }
+      if decoder.kind == .TooLarge { fail .TooLarge(decoder.at) }
+      fail .Invalid(decoder.at)
     }
   }
-  fail parse.ParseErr.Invalid(decoder.at)
+  fail .Invalid(decoder.at)
 }

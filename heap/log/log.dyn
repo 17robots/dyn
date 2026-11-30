@@ -11,9 +11,9 @@ fn enabled(level, minimum: Level) bool {
   return #cast(u32, level) >= #cast(u32, minimum)
 }
 fn name(level: Level) []const u8 {
-  if level == Level.Debug { return "debug" }
-  if level == Level.Info { return "info" }
-  if level == Level.Warning { return "warning" }
+  if level == .Debug { return "debug" }
+  if level == .Info { return "info" }
+  if level == .Warning { return "warning" }
   return "error"
 }
 // Writes one line, "level: message name=value ...", when level is at least

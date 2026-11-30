@@ -73,9 +73,7 @@ pub fn clipboard(window: *const Window) []const u8 {
 
 pub type Surrounding = surrounding_edit.Context
 pub fn set_surrounding_text(window: *Window, context: Surrounding) !io.IoErr {
-  if context.cause != surrounding_edit.Cause.Other && context.cause != surrounding_edit.Cause.InputMethod {
-    fail .InvalidInput
-  }
+  if context.cause != .Other && context.cause != .InputMethod { fail .InvalidInput }
   try x11.set_surrounding_text(window, context.text, context.cursor, context.anchor, context.token)
 }
 
