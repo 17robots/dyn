@@ -184,6 +184,12 @@ class Assembler:
                 struct.pack_into('<I',data,offset,insn)
             elif kind == 'x32':
                 data[offset:offset + 4] = pack('i', target - offset - 4)
+            elif kind == 'adr':
+                value = target - offset
+                if not -(1 << 20) <= value < (1 << 20):
+                    raise ValueError('adr displacement overflow')
+                instruction, = struct.unpack_from('<I', data, offset)
+                struct.pack_into('<I', data, offset, instruction | (value & 3) << 29 | ((value >> 2) & 0x7ffff) << 5)
             elif kind in ('t32b', 't32bl') or kind[0] == 't32bc':
                 Thumb.patch(data, offset, target - offset - 4, kind)
             else:
@@ -465,21 +471,94 @@ class Assembler:
             return 31
         return int(text[1:])
 
+    # System registers the bare-metal runtime reads and writes: op0, op1,
+    # CRn, CRm, op2.
+    A64_SYSREGS = {'currentel': (3, 0, 4, 2, 2), 'daif': (3, 3, 4, 2, 1), 'mpidr_el1': (3, 0, 0, 0, 5),
+                   'id_aa64mmfr0_el1': (3, 0, 0, 7, 0), 'vbar_el1': (3, 0, 12, 0, 0), 'cpacr_el1': (3, 0, 1, 0, 2),
+                   'sctlr_el1': (3, 0, 1, 0, 0), 'tcr_el1': (3, 0, 2, 0, 2), 'ttbr0_el1': (3, 0, 2, 0, 0),
+                   'mair_el1': (3, 0, 10, 2, 0), 'hcr_el2': (3, 4, 1, 1, 0), 'cnthctl_el2': (3, 4, 14, 1, 0),
+                   'cntvoff_el2': (3, 4, 14, 0, 3), 'spsr_el2': (3, 4, 4, 0, 0), 'elr_el2': (3, 4, 4, 0, 1)}
+    A64_FIXED = {'ret': 0xd65f03c0, 'clrex': 0xd5033f5f, 'eret': 0xd69f03e0, 'isb': 0xd5033fdf, 'wfi': 0xd503207f,
+                 'wfe': 0xd503205f, 'nop': 0xd503201f, 'dsb ish': 0xd5033b9f, 'dsb sy': 0xd5033f9f,
+                 'tlbi vmalle1': 0xd508871f}
+
+    @staticmethod
+    def bitmask(value, width):
+        """The N:immr:imms encoding of an AArch64 logical immediate, or None."""
+        value &= (1 << width) - 1
+        if value in (0, (1 << width) - 1):
+            return None
+        size = width
+        while size > 2:
+            half = size // 2
+            if (value & ((1 << half) - 1)) != (value >> half) & ((1 << half) - 1):
+                break
+            value &= (1 << half) - 1
+            size = half
+            if size == 2:
+                break
+        mask = (1 << size) - 1
+        element = value & mask
+        for rotation in range(size):
+            rotated = ((element >> rotation) | (element << (size - rotation))) & mask
+            ones = bin(rotated).count('1')
+            if rotated == (1 << ones) - 1:
+                immr = (size - rotation) % size
+                n = 1 if size == 64 else 0
+                imms = ((~(size * 2 - 1)) & 0x3f) | (ones - 1)
+                return n << 12 | immr << 6 | imms
+        return None
+
     def arm(self, line):
         op, *tail = line.split(None, 1)
         a = self.operands(tail[0]) if tail else []
         r = self.ar
         number = lambda s: int(s.lstrip('#'), 0)
-        if op == 'ret': self.word(0xd65f03c0); return
-        if op == 'clrex': self.word(0xd5033f5f); return
-        if op in ('svc', 'brk'):
-            self.word((0xd4000001 if op == 'svc' else 0xd4200000) | (number(a[0]) << 5)); return
+        if line in self.A64_FIXED: self.word(self.A64_FIXED[line]); return
+        if op in ('svc', 'brk', 'hvc', 'smc', 'hlt'):
+            base = {'svc': 0xd4000001, 'hvc': 0xd4000002, 'smc': 0xd4000003, 'brk': 0xd4200000, 'hlt': 0xd4400000}[op]
+            self.word(base | (number(a[0]) << 5)); return
+        if op in ('mrs', 'msr') and a[0 if op == 'msr' else 1] in ('daifset', 'daifclr') and op == 'msr':
+            self.word(0xd50340df | (1 << 5 if a[0] == 'daifclr' else 0) | (number(a[1]) << 8)); return
+        if op in ('mrs', 'msr'):
+            name, reg = (a[1], a[0]) if op == 'mrs' else (a[0], a[1])
+            op0, op1, crn, crm, op2 = self.A64_SYSREGS[name]
+            self.word((0xd5200000 if op == 'mrs' else 0xd5000000) | op0 << 19 | op1 << 16 | crn << 12 | crm << 8 |
+                      op2 << 5 | r(reg)); return
+        if op == 'adr':
+            self.branch(a[1], 'adr'); self.word(0x10000000 | r(a[0])); return
+        if op in ('tbz', 'tbnz'):
+            bit = number(a[1])
+            self.branch(a[2], (14, 5))
+            self.word((0x37000000 if op == 'tbnz' else 0x36000000) | (bit >> 5) << 31 | (bit & 31) << 19 | r(a[0])); return
+        if op in ('lsl', 'lsr') and a[2].startswith('#'):
+            wide_shift = a[0].startswith('x')
+            size = 64 if wide_shift else 32
+            amount = number(a[2])
+            base = 0xd3400000 if wide_shift else 0x53000000
+            if op == 'lsl':
+                immr, imms = (-amount) % size, size - 1 - amount
+            else:
+                immr, imms = amount, size - 1
+            self.word(base | immr << 16 | imms << 10 | r(a[1]) << 5 | r(a[0])); return
+        if op in ('and', 'orr', 'bic') and a[2].startswith('#') and not (op == 'and' and a[2] in ('#255', '#-16')):
+            wide_logic = a[0].startswith('x')
+            width = 64 if wide_logic else 32
+            value = number(a[2])
+            if op == 'bic':
+                value = ~value
+            encoded = self.bitmask(value, width)
+            if encoded is None:
+                raise ValueError('not a logical immediate: ' + line)
+            base = {'and': 0x12000000, 'orr': 0x32000000, 'bic': 0x12000000}[op] | (0x80000000 if wide_logic else 0)
+            self.word(base | encoded << 10 | r(a[1]) << 5 | r(a[0])); return
         if op in ('b', 'bl'):
             self.relocation(a[0], 'jump26' if op == 'b' else 'call26')
             self.word(0x14000000 if op == 'b' else 0x94000000); return
         if op == 'blr': self.word(0xd63f0000 | (r(a[0]) << 5)); return
         if op.startswith('b.'):
-            condition = {'eq': 0, 'ne': 1, 'cs': 2, 'cc': 3, 'ls': 9}[op[2:]]
+            condition = {'eq': 0, 'ne': 1, 'cs': 2, 'hs': 2, 'cc': 3, 'lo': 3, 'mi': 4, 'pl': 5, 'hi': 8, 'ls': 9,
+                         'ge': 10, 'lt': 11, 'gt': 12, 'le': 13}[op[2:]]
             self.branch(a[0], (19, 5)); self.word(0x54000000 | condition); return
         if op in ('br','blr'):
             self.word((0xd61f0000 if op == 'br' else 0xd63f0000) | r(a[0]) << 5); return
@@ -493,7 +572,11 @@ class Assembler:
         sf = 0x80000000 if wide else 0
         if op == 'mov':
             if a[1].startswith('#'):
-                self.word(sf | 0x52800000 | (number(a[1]) << 5) | r(a[0]))
+                value = number(a[1]) & ((1 << (64 if wide else 32)) - 1)
+                shift = next((k for k in range(0, 64 if wide else 32, 16) if value & ~(0xffff << k) == 0), None)
+                if shift is None:
+                    raise ValueError('mov needs movz/movk pieces: ' + line)
+                self.word(sf | 0x52800000 | (shift // 16) << 21 | ((value >> shift) << 5) | r(a[0]))
             elif 'sp' in a:
                 self.word(sf | 0x11000000 | (r(a[1]) << 5) | r(a[0]))
             else:
@@ -550,7 +633,9 @@ class Assembler:
             if disp.startswith(':got_lo12:'):
                 self.relocation(disp[10:], 'gotlo12'); value = 0
             elif disp.startswith(':lo12:'):
-                self.relocation(disp[6:], 'loadlo12'); value = 0
+                # COFF has one scaled kind (the instruction gives the size).
+                kind = 'loadlo12' if self.coff else 'ldst8' if op in ('strb', 'ldrb') else 'ldst64' if wide else 'ldst32'
+                self.relocation(disp[6:], kind); value = 0
             else:
                 value = number(disp)
             size = 1 if byte else 8 if wide else 4
@@ -771,7 +856,7 @@ class Assembler:
         for section in sections:
             if not section.relocs: continue
             data = bytearray()
-            kinds = {'abs64': 1, 'pc32': 2, 'call': 4, 'got': 9} if not self.a64 else {'abs64': 257, 'call26': 283, 'jump26': 282, 'page': 275, 'lo12': 277, 'gotpage': 311, 'gotlo12': 312}
+            kinds = {'abs64': 1, 'pc32': 2, 'call': 4, 'got': 9} if not self.a64 else {'abs64': 257, 'call26': 283, 'jump26': 282, 'page': 275, 'lo12': 277, 'gotpage': 311, 'gotlo12': 312, 'ldst8': 278, 'ldst32': 285, 'ldst64': 286}
             if self.rv64: kinds = {'abs64':2,'rvcall':19,'rvgot':20,'rvhi':23,'rvlo':24}
             for offset, name, kind, addend in section.relocs:
                 data.extend(pack('QQq', offset, (symids[name] << 32) | kinds[kind], addend))
@@ -1227,15 +1312,18 @@ def main():
              'dynrt_nucleo_h753zi_start.o', 'dynrt_nucleo_h753zi_release.o'}
     # Bare-metal variants: _sbi is the riscv64 supervisor runtime, _hooks
     # runtime "none" (see runtime/none_riscv64_start.S).
-    for base in ('riscv64_none', 'riscv64_none_sbi', 'riscv32_none', 'riscv32_none_soft', 'thumbv7em_none',
-                 'thumbv7em_none_soft'):
+    for base in ('aarch64_none', 'riscv64_none', 'riscv64_none_sbi', 'riscv32_none', 'riscv32_none_soft',
+                 'thumbv7em_none', 'thumbv7em_none_soft'):
         valid |= {f'dynrt_{base}_hooks.o', f'dynrt_{base}_hooks_release.o'}
+    valid |= {'dynrt_aarch64_none_start.o', 'dynrt_aarch64_none_release.o'}
     valid |= {'dynrt_riscv64_none_sbi_start.o', 'dynrt_riscv64_none_sbi_release.o',
               'dynrt_x86_64_none_hooks.o', 'dynrt_x86_64_none_hooks_release.o'}
     if name not in valid:
         parser.error('unknown startup runtime output: ' + name)
     if 'x86_64_none' in name:
         target, source = 'x86_64-none', 'none_x86_64_start.S'
+    elif 'aarch64_none' in name:
+        target, source = 'aarch64-none', 'none_aarch64_start.S'
     elif 'nucleo_h753zi' in name:
         target, source = 'thumbv7em-none', 'none_thumbv7em_start.S'
     elif 'thumbv7em_none_soft' in name:

@@ -73,7 +73,7 @@ static bool names(const char *path, const dcf_value *list, DynBoardName **out, s
 }
 static bool target_known(const char *target) {
   static const char *const known[] = {"riscv64-none", "riscv32-none", "riscv32-none-soft", "thumbv7em-none",
-                                      "thumbv7em-none-soft", "x86_64-none"};
+                                      "thumbv7em-none-soft", "x86_64-none", "aarch64-none"};
   for (size_t i = 0; i < sizeof(known) / sizeof(*known); ++i)
     if (!strcmp(target, known[i])) return true;
   return false;
@@ -149,8 +149,8 @@ static bool board_read(const char *path, const dcf_value *root, DynBoard *b) {
   b->efi_image = is(format, "efi");
   if (b->efi_image && strcmp(b->target, "x86_64-none"))
     return board_error(path, format->line, format->column, "image.format: an EFI application is for x86_64-none");
-  if (b->linux_image && strcmp(b->target, "riscv64-none"))
-    return board_error(path, format->line, format->column, "image.format: a Linux Image is for riscv64-none");
+  if (b->linux_image && strcmp(b->target, "riscv64-none") && strcmp(b->target, "aarch64-none"))
+    return board_error(path, format->line, format->column, "image.format: a Linux Image is for riscv64-none or aarch64-none");
   if (b->linux_image && b->data_region >= 0)
     return board_error(path, format->line, format->column, "image.format: a Linux Image keeps its data in the image");
   const dcf_value *stack = dcf_get(root, "stack");
@@ -328,6 +328,7 @@ bool dyn_board_load(const char *path, DynBoard *board) {
 }
 const char *dyn_board_default_name(const char *target) {
   if (!strcmp(target, "riscv64-none")) return "qemu-virt-riscv64";
+  if (!strcmp(target, "aarch64-none")) return "qemu-virt-aarch64";
   if (!strcmp(target, "riscv32-none") || !strcmp(target, "riscv32-none-soft")) return "qemu-virt-riscv32";
   if (!strcmp(target, "thumbv7em-none") || !strcmp(target, "thumbv7em-none-soft")) return "qemu-mps2-an500";
   return NULL;

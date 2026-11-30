@@ -289,6 +289,27 @@ static void bare_stack_check(BackendContext *ctx, uint32_t bytes) {
     t32_land(ctx,enough);
     return;
   }
+  if (ctx->a64) {
+    /* aarch64-none: x16 <- dyn_stack_limit + bytes; cmp sp, x16. x16 and
+       x17 are the intra-procedure-call scratch registers, free here. */
+    relocate(ctx, symbol, R_AARCH64_ADR_PREL_PG_HI21, 0); a64_word(ctx, 0x90000000u | A64_SCRATCH);
+    relocate(ctx, symbol, R_AARCH64_ADD_ABS_LO12_NC, 0); a64_word(ctx, 0x91000000u | A64_SCRATCH << 5 | A64_SCRATCH);
+    a64_word(ctx, 0xf9400000u | A64_SCRATCH << 5 | A64_SCRATCH); /* ldr x16, [x16] */
+    if (bytes < 4096) a64_word(ctx, 0x91000000u | bytes << 10 | A64_SCRATCH << 5 | A64_SCRATCH);
+    else {
+      a64_immediate(ctx, A64_SCRATCH2, bytes);
+      a64_word(ctx, 0x8b000000u | A64_SCRATCH2 << 16 | A64_SCRATCH << 5 | A64_SCRATCH); /* add x16, x16, x17 */
+    }
+    a64_word(ctx, 0xeb2063ffu | A64_SCRATCH << 16); /* cmp sp, x16 */
+    size_t skip = ctx->text.n;
+    a64_word(ctx, 0x54000002u); /* b.hs past the call and the trap */
+    runtime_call(ctx, RUNTIME_STACK_OVERFLOW);
+    a64_word(ctx, 0xd4200000u); /* brk #0 if the handler returns */
+    uint32_t distance = (uint32_t)((ctx->text.n - skip) / 4);
+    uint32_t branch = 0x54000002u | distance << 5;
+    for (unsigned k = 0; k < 4; ++k) ctx->text.data[skip + k] = (unsigned char)(branch >> (8 * k));
+    return;
+  }
   if (!ctx->rv64 && !ctx->rv32 && !ctx->a64) {
     /* x86_64-none, in the prologue only (no flags are live there):
        mov r11, [rip + dyn_stack_limit]; add r11, bytes; cmp rsp, r11; jae ok. */

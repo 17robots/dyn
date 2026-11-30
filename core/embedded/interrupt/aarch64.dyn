@@ -1,0 +1,3 @@
+#target(arch: aarch64, kernel: none)
+// VBAR_EL1 needs a 2 KiB-aligned table (core/arch/aarch64.vectors()).
+const VectorAlignment: usize = 2048

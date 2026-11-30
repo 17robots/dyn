@@ -11,12 +11,12 @@
      p     [Xn|sp, #offset]! (pre-index)  I  post-index immediate after M
      r     [Xn|sp, Xm{, lsl #s}]          a  label or symbol (adr/adrp)
      S     system register                D  barrier option     F  PSTATE field
-     T     test bit number */
+     T     test bit number                Y  a tlbi, ic, dc or at operation (a64_sysops) */
 enum {
   A_ADDI, A_ADDR, A_LOGR, A_LOGI, A_MOVW, A_DP2, A_DP3, A_MUL, A_MULH, A_BFM, A_SHIFTI, A_EXTEND, A_CSEL, A_CSET,
   A_B, A_BCOND, A_CBZ, A_TBZ, A_BR, A_RET0, A_LDST, A_LDSTREG, A_LDSTPRE, A_LDSTPOST, A_LDP, A_LDPPRE, A_LDPPOST,
   A_EXCL_LOAD, A_EXCL_STORE, A_ACQ, A_BARRIER, A_ISB, A_MRS, A_MSR, A_MSRI, A_FIXED, A_EXC, A_ADR, A_MOVR,
-  A_MOVSP, A_CMPI, A_CMPR, A_TSTR, A_NEG, A_MVN, A_MOVI, A_TSTI
+  A_MOVSP, A_CMPI, A_CMPR, A_TSTR, A_NEG, A_MVN, A_MOVI, A_TSTI, A_SYS
 };
 #define A64(m, p, a, fmt, op, mem, flow, w) {m, p, a, fmt, op, 0, mem, flow, 0, 0, w, false}
 #define A64X(m, p, a, fmt, op, ex, mem, flow, w) {m, p, a, fmt, op, ex, mem, flow, 0, 0, w, false}
@@ -166,6 +166,13 @@ static const AsmEntry a64_table[] = {
   A64("dsb", "D", "-", A_BARRIER, 0xd503309fu, ASM_MEMORY_READ_WRITE, 0, 0),
   A64("isb", "", "", A_FIXED, 0xd5033fdfu, ASM_MEMORY_READ_WRITE, 0, 0),
   A64("isb", "D", "-", A_BARRIER, 0xd50330dfu, ASM_MEMORY_READ_WRITE, 0, 0),
+  /* SYS aliases: TLB and cache maintenance, address translation */
+  A64("tlbi", "Y", "-", A_SYS, 0xd5080000u, ASM_MEMORY_READ_WRITE, 0, 0),
+  A64("tlbi", "YX", "-r", A_SYS, 0xd5080000u, ASM_MEMORY_READ_WRITE, 0, 64),
+  A64("ic", "Y", "-", A_SYS, 0xd5080000u, ASM_MEMORY_READ_WRITE, 0, 0),
+  A64("ic", "YX", "-r", A_SYS, 0xd5080000u, ASM_MEMORY_READ_WRITE, 0, 64),
+  A64("dc", "YX", "-r", A_SYS, 0xd5080000u, ASM_MEMORY_READ_WRITE, 0, 64),
+  A64("at", "YX", "-r", A_SYS, 0xd5080000u, ASM_MEMORY_READ_WRITE, 0, 64),
   A64("mrs", "XS", "w-", A_MRS, 0xd5300000u, 0, 0, 64),
   A64("msr", "SX", "-r", A_MSR, 0xd5100000u, 0, 0, 64),
   A64("msr", "Fk", "--", A_MSRI, 0xd500401fu, 0, 0, 0),
@@ -203,6 +210,9 @@ static const struct { const char *name; unsigned op0, op1, crn, crm, op2; } a64_
   {"vbar_el2", 3, 4, 12, 0, 0}, {"esr_el2", 3, 4, 5, 2, 0}, {"far_el2", 3, 4, 6, 0, 0}, {"cnthctl_el2", 3, 4, 14, 1, 0},
   {"elr_el3", 3, 6, 4, 0, 1}, {"spsr_el3", 3, 6, 4, 0, 0}, {"scr_el3", 3, 6, 1, 1, 0}, {"vbar_el3", 3, 6, 12, 0, 0},
   {"mdscr_el2", 2, 0, 0, 2, 2},
+  {"pmcr_el0", 3, 3, 9, 12, 0}, {"pmcntenset_el0", 3, 3, 9, 12, 1}, {"pmccntr_el0", 3, 3, 9, 13, 0},
+  {"pmevtyper0_el0", 3, 3, 14, 12, 0}, {"pmevcntr0_el0", 3, 3, 14, 8, 0}, {"pmuserenr_el0", 3, 3, 9, 14, 0},
+  {"cntvoff_el2", 3, 4, 14, 0, 3},
 };
 /* Read-only: mrs only. */
 static bool a64_sysreg_read_only(int64_t packed) {
@@ -216,6 +226,28 @@ static bool a64_sysreg_read_only(int64_t packed) {
       if (!strcmp(names[k], a64_sysregs[i].name)) return true;
   }
   return false;
+}
+/* The SYS operations tlbi, ic, dc and at take: op1, CRn, CRm, op2, and
+   whether the operation names a register (an address, a page or an ASID). */
+static const struct { const char *mnemonic, *name; unsigned op1, crn, crm, op2; bool reg; } a64_sysops[] = {
+  {"tlbi", "vmalle1", 0, 8, 7, 0, false}, {"tlbi", "vmalle1is", 0, 8, 3, 0, false},
+  {"tlbi", "vae1", 0, 8, 7, 1, true}, {"tlbi", "vae1is", 0, 8, 3, 1, true},
+  {"tlbi", "aside1", 0, 8, 7, 2, true}, {"tlbi", "aside1is", 0, 8, 3, 2, true},
+  {"tlbi", "vaae1", 0, 8, 7, 3, true}, {"tlbi", "vaae1is", 0, 8, 3, 3, true},
+  {"tlbi", "vale1", 0, 8, 7, 5, true}, {"tlbi", "vale1is", 0, 8, 3, 5, true},
+  {"tlbi", "vaale1", 0, 8, 7, 7, true}, {"tlbi", "vaale1is", 0, 8, 3, 7, true},
+  {"ic", "iallu", 0, 7, 5, 0, false}, {"ic", "ialluis", 0, 7, 1, 0, false}, {"ic", "ivau", 3, 7, 5, 1, true},
+  {"dc", "ivac", 0, 7, 6, 1, true}, {"dc", "isw", 0, 7, 6, 2, true}, {"dc", "csw", 0, 7, 10, 2, true},
+  {"dc", "cisw", 0, 7, 14, 2, true}, {"dc", "zva", 3, 7, 4, 1, true}, {"dc", "cvac", 3, 7, 10, 1, true},
+  {"dc", "cvau", 3, 7, 11, 1, true}, {"dc", "civac", 3, 7, 14, 1, true},
+  {"at", "s1e1r", 0, 7, 8, 0, true}, {"at", "s1e1w", 0, 7, 8, 1, true}, {"at", "s1e0r", 0, 7, 8, 2, true},
+  {"at", "s1e0w", 0, 7, 8, 3, true},
+};
+static int a64_sysop(const char *mnemonic, const char *name, bool reg) {
+  for (size_t i = 0; i < sizeof(a64_sysops) / sizeof(*a64_sysops); ++i)
+    if (!strcmp(a64_sysops[i].mnemonic, mnemonic) && !strcmp(a64_sysops[i].name, name) && a64_sysops[i].reg == reg)
+      return (int)i;
+  return -1;
 }
 static const struct { const char *name; unsigned value; } a64_barriers[] = {
   {"sy", 15}, {"st", 14}, {"ld", 13}, {"ish", 11}, {"ishst", 10}, {"ishld", 9}, {"nsh", 7}, {"nshst", 6},
@@ -486,6 +518,13 @@ static bool a64_match(const AsmEntry *e, AsmInstruction *in, const AsmHoleInfo *
     case 'F':
       if (op->kind == ASM_OPERAND_SPECIAL && op->index >= 0) break;
       return false;
+    case 'Y': {
+      char name[32];
+      if (op->kind != ASM_OPERAND_SPECIAL && !(op->kind == ASM_OPERAND_SYMBOL && !op->addend)) return false;
+      lower_word(op->symbol, strlen(op->symbol), name, sizeof(name));
+      if (a64_sysop(e->mnemonic, name, e->pattern[1] == 'X') < 0) return false;
+      break;
+    }
     case 'm': case 'M': case 'p': case 'r': {
       if (op->kind != ASM_OPERAND_MEM) return false;
       bool reg_index = op->index >= 0;
@@ -701,6 +740,18 @@ static bool a64_encode(const AsmInstruction *in, const AsmHoleValue *v, int64_t 
     w |= ((s >> 14) & 1) << 19 | (s & 0x3fff) << 5 | a64_reg(&o[1], v);
     break;
   }
+  case A_SYS: {
+    char name[32];
+    lower_word(o[0].symbol, strlen(o[0].symbol), name, sizeof(name));
+    int k = a64_sysop(e->mnemonic, name, e->pattern[1] == 'X');
+    if (k < 0) {
+      snprintf(error, capacity, "line %u: unknown %s operation %s", in->line, e->mnemonic, name);
+      return false;
+    }
+    w |= a64_sysops[k].op1 << 16 | a64_sysops[k].crn << 12 | a64_sysops[k].crm << 8 | a64_sysops[k].op2 << 5 |
+         (a64_sysops[k].reg ? a64_reg(&o[1], v) : 31);
+    break;
+  }
   case A_MSRI: {
     unsigned field = (unsigned)o[0].index;
     w |= (field >> 3) << 16 | ((unsigned)a64_imm(&o[1], v) & 15) << 8 | (field & 7) << 5;
@@ -756,6 +807,7 @@ static uint32_t a64_mask(const AsmEntry *e) {
   case A_EXCL_STORE: return 0xffe0fc00;
   case A_BARRIER: return 0xfffff0ff;
   case A_MRS: case A_MSR: return 0xfff00000;
+  case A_SYS: return 0xfff80000;
   case A_EXC: return 0xffe0001f;
   case A_ADR: return 0x9f000000;
   case A_LDP: case A_LDPPRE: case A_LDPPOST: return 0xffc00000;
@@ -909,6 +961,20 @@ static size_t a64_disassemble(const unsigned char *bytes, size_t size, uint64_t 
     case A_EXC:
       snprintf(text, capacity, "%s #0x%x", m, (w >> 5) & 0xffff);
       return 4;
+    case A_SYS: {
+      unsigned op1 = (w >> 16) & 7, crn = (w >> 12) & 15, crm = (w >> 8) & 15, op2 = (w >> 5) & 7;
+      bool reg = e->pattern[1] == 'X';
+      for (size_t k = 0; k < sizeof(a64_sysops) / sizeof(*a64_sysops); ++k) {
+        if (strcmp(a64_sysops[k].mnemonic, m) || a64_sysops[k].reg != reg || a64_sysops[k].op1 != op1 ||
+            a64_sysops[k].crn != crn || a64_sysops[k].crm != crm || a64_sysops[k].op2 != op2)
+          continue;
+        if (!reg && rd != 31) break;
+        if (reg) snprintf(text, capacity, "%s %s, %s", m, a64_sysops[k].name, R(rd, 64));
+        else snprintf(text, capacity, "%s %s", m, a64_sysops[k].name);
+        return 4;
+      }
+      continue;
+    }
     case A_MSRI: {
       unsigned op1 = (w >> 16) & 7, op2 = (w >> 5) & 7;
       for (size_t k = 0; k < sizeof(a64_pstate) / sizeof(*a64_pstate); ++k)

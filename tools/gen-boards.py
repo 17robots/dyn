@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / 'src/boards.inc'
 # The boards bare-metal targets use when no --board is given.
-DEFAULTS = ['qemu-virt-riscv64', 'qemu-virt-riscv32', 'qemu-mps2-an500']
+DEFAULTS = ['qemu-virt-aarch64', 'qemu-virt-riscv64', 'qemu-virt-riscv32', 'qemu-mps2-an500']
 
 
 # One string per line (ISO C limits a literal's length), ended by NULL.

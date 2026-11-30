@@ -100,9 +100,10 @@ NATIVE_STARTUPS = [
     'dynrt_aarch64_start.o', 'dynrt_aarch64_release.o', 'dynrt_aarch64_shared.o',
     'dynrt_windows_start.o', 'dynrt_windows_shared.o', 'dynrt_windows_arm64_start.o', 'dynrt_windows_arm64_shared.o',
     'dynrt_macos_start.o', 'dynrt_macos_shared.o', 'dynrt_macos_x64_start.o', 'dynrt_macos_x64_shared.o',
-    'dynrt_riscv64_none_sbi_start.o', 'dynrt_riscv64_none_sbi_release.o']
+    'dynrt_riscv64_none_sbi_start.o', 'dynrt_riscv64_none_sbi_release.o',
+    'dynrt_aarch64_none_start.o', 'dynrt_aarch64_none_release.o']
 # Runtime "none" (a board's runtime = "none"): hooks instead of a start file.
-BARE_HOOKS = [f'dynrt_{base}_hooks{suffix}.o' for base in ('riscv64_none', 'riscv64_none_sbi', 'riscv32_none',
+BARE_HOOKS = [f'dynrt_{base}_hooks{suffix}.o' for base in ('aarch64_none', 'riscv64_none', 'riscv64_none_sbi', 'riscv32_none',
               'riscv32_none_soft', 'thumbv7em_none', 'thumbv7em_none_soft') for suffix in ('', '_release')]
 BARE_HOOKS += ['dynrt_x86_64_none_hooks.o', 'dynrt_x86_64_none_hooks_release.o']
 NATIVE_STARTUPS += BARE_HOOKS
@@ -118,6 +119,7 @@ NATIVE_SUPPORT = {
     'dynrt_thumbv7em_none_support.o': 'thumbv7em-none',
     'dynrt_nucleo_h753zi_support.o': 'thumbv7em-none-nucleo-h753zi',
     'dynrt_x86_64_none_support.o': 'x86_64-none',
+    'dynrt_aarch64_none_support.o': 'aarch64-none',
     'dynrt_aarch64_support.o': 'aarch64-linux', 'dynrt_aarch64_support_pic.o': 'aarch64-linux',
     'dynrt_windows_support.o': 'x86_64-windows', 'dynrt_windows_arm64_support.o': 'aarch64-windows', 'dynrt_macos_support.o': 'aarch64-macos', 'dynrt_macos_x64_support.o': 'x86_64-macos'}
 for name, target in NATIVE_SUPPORT.items():
@@ -210,7 +212,8 @@ ALL += ['dynrt_riscv64_none_start.o', 'dynrt_riscv64_none_release.o', 'dynrt_ris
         'dynrt_nucleo_h753zi_support.o', 'dynrt_thumbv7em_none_support.o']
 ALL += ['dynrt_riscv32_none_soft_start.o', 'dynrt_riscv32_none_soft_release.o', 'dynrt_riscv32_none_soft_support.o']
 ALL += ['dynrt_thumbv7em_none_soft_start.o', 'dynrt_thumbv7em_none_soft_release.o', 'dynrt_thumbv7em_none_soft_support.o']
-ALL += ['dynrt_riscv64_none_sbi_start.o', 'dynrt_riscv64_none_sbi_release.o', *BARE_HOOKS, 'dynrt_x86_64_none_support.o']
+ALL += ['dynrt_riscv64_none_sbi_start.o', 'dynrt_riscv64_none_sbi_release.o', *BARE_HOOKS, 'dynrt_x86_64_none_support.o',
+        'dynrt_aarch64_none_start.o', 'dynrt_aarch64_none_release.o', 'dynrt_aarch64_none_support.o']
 HOST = ['dyn-release', *WASM_RUNTIME, *NATIVE_STARTUPS, *NATIVE_SUPPORT]
 if sys.platform == 'win32':
     for name, (inputs, command) in artifacts.items():

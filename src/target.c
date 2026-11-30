@@ -17,6 +17,9 @@ static const DynTarget targets[] = {
        board file gives the layout and hooks), no FP or SIMD registers. */
     {"x86_64-none", "x86_64-unknown-none-elf", NULL, "x86_64", "none", "sysv",
      "none", "little", "64", true, false, false},
+    /* Bare metal, AArch64 EL1: the QEMU virt board, no operating system. */
+    {"aarch64-none", "aarch64-unknown-none-elf", NULL, "aarch64", "none", "sysv",
+     "none", "little", "64", true, false, false},
     /* Bare metal: the QEMU virt board, machine mode, no operating system. */
     {"riscv64-none", "riscv64-unknown-none-elf", NULL, "riscv64", "none", "lp64d",
      "none", "little", "64", true, false, false},
@@ -77,10 +80,11 @@ const char *dyn_target_property(const DynTarget *target, const char *key) {
     return !strcmp(target->kernel, "linux") || !strcmp(target->kernel, "darwin") ? "unix" : target->kernel;
   /* The CPU mode code runs in: user on hosted targets; bare-metal RISC-V
      and Thumb machine (M-mode, handler/thread mode) unless the board says
-     supervisor; x86_64-none ring 0, which is supervisor. */
+     supervisor; x86_64-none ring 0 and aarch64-none EL1, both supervisor. */
   if (!strcmp(key, "privilege"))
     return strcmp(target->kernel, "none") ? "user"
-           : target->supervisor || !strcmp(target->arch, "x86_64") ? "supervisor" : "machine";
+           : target->supervisor || !strcmp(target->arch, "x86_64") || !strcmp(target->arch, "aarch64") ? "supervisor"
+                                                                                                         : "machine";
   /* Standard input, output and error: every target but the browser. */
   if (!strcmp(key, "streams"))
     return strcmp(target->kernel, "browser") ? "yes" : "no";

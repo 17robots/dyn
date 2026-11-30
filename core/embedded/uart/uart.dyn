@@ -22,6 +22,12 @@ pub fn cmsdk(base: usize) Uart {
   return Uart{ data: base, status: base + 4, ready_mask: 1, ready_when_set: false, width: RegisterWidth.Word }
 }
 
+// Arm PL011 registers, as on QEMU virt for AArch64 (0x09000000). The flag
+// register's TXFF bit (5) set means the transmit FIFO is full.
+pub fn pl011(base: usize) Uart {
+  return Uart{ data: base, status: base + 0x18, ready_mask: 0x20, ready_when_set: false, width: RegisterWidth.Word }
+}
+
 pub fn ready(uart: *const Uart) bool {
   status: u32 = 0
   if uart.width == RegisterWidth.Byte {

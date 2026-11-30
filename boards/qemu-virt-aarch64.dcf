@@ -1,0 +1,13 @@
+// QEMU virt, AArch64, EL1, one core, the default 128 MiB of RAM:
+//   qemu-system-aarch64 -machine virt -cpu cortex-a72 -nographic \
+//     -semihosting-config enable=on,target=native -kernel app.elf
+// The image starts 2 MiB into RAM, which leaves QEMU room for the
+// devicetree it puts at the start of RAM (dyn_boot_dtb). This is what
+// --target aarch64-none uses when no --board is given.
+target = "aarch64-none"
+memory = [
+  { name = "ram", origin = 0x40000000, length = 0x8000000 }
+]
+image { region = "ram", address = 0x40200000 }
+stack { region = "ram", size = 0x100000 }
+heap { region = "ram" }

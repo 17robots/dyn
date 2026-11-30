@@ -242,6 +242,12 @@ A64_X = ['x0', 'x9', 'x30', 'xzr']
 A64_W = ['w0', 'w9', 'w30', 'wzr']
 
 
+# Operations of tlbi, ic, dc and at, without and with a register.
+A64_SYSOPS = {('tlbi', False): ['vmalle1', 'vmalle1is', 'vmalle1'], ('tlbi', True): ['vae1is', 'vaae1', 'aside1is'],
+              ('ic', False): ['iallu', 'ialluis', 'iallu'], ('ic', True): ['ivau', 'ivau', 'ivau'],
+              ('dc', True): ['civac', 'zva', 'cvac'], ('at', True): ['s1e1r', 's1e0w', 's1e1w']}
+
+
 def a64_samples(mnemonic, pattern, extra, width):
     variants = []
     for n in range(3):
@@ -291,6 +297,8 @@ def a64_samples(mnemonic, pattern, extra, width):
                 ops.append(['sy', 'ish', 'ishld'][n])
             elif p == 'F':
                 ops.append(['daifset', 'daifclr', 'spsel'][n])
+            elif p == 'Y':
+                ops.append(A64_SYSOPS[mnemonic, 'X' in pattern][n])
             elif p == 'b':
                 ops.append('1b')
             elif p in 'Ba':

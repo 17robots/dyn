@@ -6,6 +6,159 @@ Every public declaration in the standard library, grouped by module. Generated b
 module's path is its layer: core and heap build on every target, bare metal included; std
 needs an operating system.
 
+## core/arch/aarch64
+
+- `fn read_sctlr_el1() usize`
+- `fn write_sctlr_el1(value: usize)`
+- `fn read_tcr_el1() usize`
+- `fn write_tcr_el1(value: usize)`
+- `fn read_ttbr0_el1() usize`
+- `fn write_ttbr0_el1(value: usize)`
+- `fn read_ttbr1_el1() usize`
+- `fn write_ttbr1_el1(value: usize)`
+- `fn read_mair_el1() usize`
+- `fn write_mair_el1(value: usize)`
+- `fn read_vbar_el1() usize`
+- `fn write_vbar_el1(value: usize)`
+- `fn read_esr_el1() usize`
+- `fn write_esr_el1(value: usize)`
+- `fn read_far_el1() usize`
+- `fn write_far_el1(value: usize)`
+- `fn read_elr_el1() usize`
+- `fn write_elr_el1(value: usize)`
+- `fn read_spsr_el1() usize`
+- `fn write_spsr_el1(value: usize)`
+- `fn read_sp_el0() usize`
+- `fn write_sp_el0(value: usize)`
+- `fn read_cpacr_el1() usize`
+- `fn write_cpacr_el1(value: usize)`
+- `fn read_tpidr_el1() usize`
+- `fn write_tpidr_el1(value: usize)`
+- `fn read_tpidr_el0() usize`
+- `fn write_tpidr_el0(value: usize)`
+- `fn read_tpidrro_el0() usize`
+- `fn write_tpidrro_el0(value: usize)`
+- `fn read_contextidr_el1() usize`
+- `fn write_contextidr_el1(value: usize)`
+- `fn read_par_el1() usize`
+- `fn write_par_el1(value: usize)`
+- `fn read_daif() usize`
+- `fn write_daif(value: usize)`
+- `fn read_cntkctl_el1() usize`
+- `fn write_cntkctl_el1(value: usize)`
+- `fn read_cntp_ctl_el0() usize`
+- `fn write_cntp_ctl_el0(value: usize)`
+- `fn read_cntp_cval_el0() usize`
+- `fn write_cntp_cval_el0(value: usize)`
+- `fn read_cntp_tval_el0() usize`
+- `fn write_cntp_tval_el0(value: usize)`
+- `fn read_cntv_ctl_el0() usize`
+- `fn write_cntv_ctl_el0(value: usize)`
+- `fn read_cntv_cval_el0() usize`
+- `fn write_cntv_cval_el0(value: usize)`
+- `fn read_cntv_tval_el0() usize`
+- `fn write_cntv_tval_el0(value: usize)`
+- `fn read_cntfrq_el0() usize`
+- `fn read_cntpct_el0() usize`
+- `fn read_cntvct_el0() usize`
+- `fn read_mpidr_el1() usize`
+- `fn read_midr_el1() usize`
+- `fn read_currentel() usize`
+- `fn read_id_aa64mmfr0_el1() usize`
+- `fn read_id_aa64pfr0_el1() usize`
+- `fn read_pmcr_el0() usize`: The performance monitors: PMCR_EL0 (bit 0 enables the counters), PMCNTENSET_EL0 (bit 31 the cycle counter, bit n event counter n), the ...
+- `fn write_pmcr_el0(value: usize)`
+- `fn read_pmcntenset_el0() usize`
+- `fn write_pmcntenset_el0(value: usize)`
+- `fn read_pmccntr_el0() usize`
+- `fn write_pmccntr_el0(value: usize)`
+- `fn read_pmevtyper0_el0() usize`
+- `fn write_pmevtyper0_el0(value: usize)`
+- `fn read_pmevcntr0_el0() usize`
+- `fn write_pmevcntr0_el0(value: usize)`
+- `fn read_pmuserenr_el0() usize`
+- `fn write_pmuserenr_el0(value: usize)`
+- `fn unmask_irq()`: The IRQ and FIQ masks (DAIF.I and F): unmask_irq lets interrupts in, mask_irq keeps them out.
+- `fn mask_irq()`
+- `fn dsb_sy()`: Barriers: dsb waits for earlier memory accesses (and TLB and cache maintenance) to finish, sy for the whole system, ish for the inner ...
+- `fn dsb_ish()`
+- `fn dsb_ishst()`
+- `fn dmb_ish()`
+- `fn isb()`
+- `fn tlbi_vmalle1()`: TLB maintenance: every EL1 translation of this core, of every core (inner shareable), or one page (the address's page number, any ASID).
+- `fn tlbi_vmalle1is()`
+- `fn tlbi_vaae1is(address: usize)`
+- `fn at_s1e1r(address: usize)`: Translates address as an EL1 read (at s1e1r) or an EL0 read (s1e0r) would, with the current tables;
+- `fn at_s1e0r(address: usize)`
+- `fn ic_iallu()`: Invalidates the instruction cache to the point of unification, after writing code.
+- `fn wfi()`
+- `fn wfe()`
+- `fn sev()`
+- `fn brk()`: brk #0: a breakpoint exception (class 0x3c);
+- `struct CallResult { x0: usize, x1: usize, }`: svc, hvc and smc with x0-x7 as given;
+- `fn svc(x0: usize, x1: usize, x2: usize, x3: usize, x4: usize, x5: usize, x6: usize, x7: usize) CallResult`: Functions of their own: the arguments arrive in x0-x7, and x0:x1 are their result.
+- `fn hvc(x0: usize, x1: usize, x2: usize, x3: usize, x4: usize, x5: usize, x6: usize, x7: usize) CallResult`
+- `fn smc(x0: usize, x1: usize, x2: usize, x3: usize, x4: usize, x5: usize, x6: usize, x7: usize) CallResult`
+- `const SctlrMmu: usize = 0x1`: SCTLR_EL1 bits: the MMU, alignment checks, the data and instruction caches.
+- `const SctlrAlignment: usize = 0x2`
+- `const SctlrDataCache: usize = 0x4`
+- `const SctlrStackAlignment: usize = 0x8`
+- `const SctlrInstructionCache: usize = 0x1000`
+- `const CpacrFp: usize = 0x300000`: CPACR_EL1.FPEN: FP and SIMD at EL0 and EL1 without traps.
+- `const SpsrEl0: usize = 0x0`: SPSR_EL1 values for eret: EL0 (user) or EL1 with SP_EL1, with the D, A, I and F masks;
+- `const SpsrEl1: usize = 0x5`
+- `const SpsrMaskAll: usize = 0x3c0`
+- `const SpsrIrq: usize = 0x80`
+- `const ClassUnknown: usize = 0x00`: ESR_EL1's exception class (esr >> 26).
+- `const ClassSvc: usize = 0x15`
+- `const ClassInstructionAbortLower: usize = 0x20`
+- `const ClassInstructionAbort: usize = 0x21`
+- `const ClassDataAbortLower: usize = 0x24`
+- `const ClassDataAbort: usize = 0x25`
+- `const ClassBreakpoint: usize = 0x3c`
+- `fn switch_stack(top: usize, next: fn())`: Moves to the stack whose top is top (16-byte aligned) and calls next there, which must not return (brk follows): a second core's start, or ...
+- `struct TrapFrame { regs: [31]usize, // The vector table entry: 0-3 the current EL on SP_EL0, 4-7 the current // EL on SP_EL1, 8-11 a lower EL in AArch64, 12-15 in AArch32; within // each, synchronous, IRQ, FIQ and SError. kind: usize, elr: usize, spsr: usize, esr: usize, far: usize, sp_el0: usize, reserved: usize, }`: Trap entry (trap.dyn): install_traps() points the runtime's vector table (VBAR_EL1 needs a 2 KiB-aligned table, dyn_aarch64_vectors in the ...
+- `const KindSynchronous: usize = 0`
+- `const KindIrq: usize = 1`
+- `const KindFiq: usize = 2`
+- `const KindSError: usize = 3`
+- `fn trap_kind(frame: *const TrapFrame) usize`: What the trap is (KindSynchronous to KindSError), and whether it came from a lower EL (EL0).
+- `fn trap_from_lower(frame: *const TrapFrame) bool`
+- `fn trap_class(frame: *const TrapFrame) usize`: The exception class of a synchronous trap (ClassSvc, ClassBreakpoint ...).
+- `fn vectors() usize`: The runtime's vector table, for VBAR_EL1.
+- `fn trap_entry() usize`: The trap entry's address: what the vector table's entries jump to.
+- `fn install_traps()`: Sends every trap on this core to trap_entry: VBAR_EL1 at vectors().
+- `fn cpu_entry() usize`: A second core's start address for PSCI CPU_ON (psci.cpu_on), with the core's stack top as the context word: it leaves EL2 if entered there ...
+- `fn trap_return(frame: *TrapFrame)`: Restores frame, which must sit right below a kernel stack's top (frame + #sizeof(TrapFrame) is the top), and returns from the trap: after a ...
+
+## core/arch/aarch64/gic
+
+- `struct Gic { distributor: usize, cpu: usize, }`
+- `const TimerPhysical: u32 = 30`: The EL1 physical timer's interrupt (PPI 14) and the virtual timer's (PPI 11).
+- `const TimerVirtual: u32 = 27`
+- `const Spurious: u32 = 1023`: What acknowledge returns when no interrupt is pending.
+- `fn qemu_virt() Gic`
+- `fn init(gic: *const Gic)`: Turns the distributor on (every interrupt still disabled until enable) and this core's interface, which then signals every priority.
+- `fn cpu_init(gic: *const Gic)`: A second core's CPU interface: priority mask open, signalling on.
+- `fn enable(gic: *const Gic, id: u32)`
+- `fn disable(gic: *const Gic, id: u32)`
+- `fn set_priority(gic: *const Gic, id: u32, priority: u8)`: 0 is the highest priority, 0xff the lowest.
+- `fn set_targets(gic: *const Gic, id: u32, cores: u8)`: The cores (bit n: CPU interface n) a shared interrupt goes to.
+- `fn acknowledge(gic: *const Gic) u32`: Takes the highest-priority pending interrupt: its ID, or Spurious.
+- `fn end(gic: *const Gic, id: u32)`
+
+## core/arch/aarch64/psci
+
+- `enum Conduit { Hvc, Smc, }`
+- `enum PsciErr { NotSupported, InvalidParameters, Denied, AlreadyOn, OnPending, InternalFailure, NotPresent, Disabled, InvalidAddress, Unknown, }`: The PSCI 1.1 error codes, -1 to -9;
+- `fn conduit(method: []const u8) Conduit`: The conduit a devicetree /psci node's method property names ("hvc" or "smc";
+- `fn version(via: Conduit) usize`: The PSCI version: major << 16 | minor.
+- `fn cpu_on(via: Conduit, target: usize, entry: usize, context: usize) !PsciErr`: Starts the core whose MPIDR affinity is target at entry (physical) with context in x0, MMU off: arch.cpu_entry() with the core's stack top.
+- `fn cpu_off(via: Conduit) PsciErr`: Stops the calling core;
+- `fn affinity_info(via: Conduit, target: usize) usize!PsciErr`: 0 when the core is on, 1 off, 2 on pending.
+- `fn system_off(via: Conduit)`: Powers the system off;
+- `fn system_reset(via: Conduit)`
+
 ## core/arch/riscv64
 
 - `fn read_sstatus() usize`
@@ -514,6 +667,10 @@ needs an operating system.
 
 ## core/embedded/timer
 
+- `fn generic_frequency() u64`
+- `fn generic_now() u64`: The count, ordered after earlier instructions (an isb first).
+- `fn generic_deadline(ticks: u64)`: An interrupt at ticks (generic_now's clock);
+- `fn generic_disarm()`
 - `fn supervisor_now() u64`: The time CSR: the platform's timer, 10 MHz on QEMU virt.
 - `fn supervisor_deadline(ticks: u64) !sbi.SbiErr`: A timer interrupt at ticks (supervisor_now's clock);
 - `fn supervisor_disarm() !sbi.SbiErr`
@@ -535,6 +692,7 @@ needs an operating system.
 - `struct Uart { data: usize, status: usize, ready_mask: u32, ready_when_set: bool, width: RegisterWidth, }`: The caller configures and initializes the hardware before transmitting.
 - `fn ns16550(base: usize) Uart`: Byte-wide NS16550 registers, as on the QEMU virt board.
 - `fn cmsdk(base: usize) Uart`: CMSDK UART registers, as on QEMU mps2-an500.
+- `fn pl011(base: usize) Uart`: Arm PL011 registers, as on QEMU virt for AArch64 (0x09000000).
 - `fn ready(uart: *const Uart) bool`
 - `fn write_byte(uart: *const Uart, byte: u8)`: Polls indefinitely, matching the board console's blocking transmit contract.
 - `fn write(uart: *const Uart, text: []const u8)`

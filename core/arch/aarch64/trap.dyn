@@ -1,0 +1,94 @@
+#target(arch: aarch64, kernel: none)
+// Trap entry and return; see TrapFrame in aarch64.dyn, whose size the
+// runtime's vector entries take off sp before they jump here.
+
+extern fn trap_hook "dyn_hook_trap"(frame: *TrapFrame)
+extern fn cpu_prepare "dyn_aarch64_cpu_prepare"()
+extern fn cpu_mmu "dyn_aarch64_cpu_mmu"()
+extern fn cpu_hook "dyn_hook_hart_start"(cpu: usize)
+
+// The vector entry left sp at the frame, x16 and x17 in it and the entry's
+// index in x17.
+fn trap_entry_code() {
+  #asm({
+    "stp x0, x1, [sp, #0]"
+    "stp x2, x3, [sp, #16]"
+    "stp x4, x5, [sp, #32]"
+    "stp x6, x7, [sp, #48]"
+    "stp x8, x9, [sp, #64]"
+    "stp x10, x11, [sp, #80]"
+    "stp x12, x13, [sp, #96]"
+    "stp x14, x15, [sp, #112]"
+    "stp x18, x19, [sp, #144]"
+    "stp x20, x21, [sp, #160]"
+    "stp x22, x23, [sp, #176]"
+    "stp x24, x25, [sp, #192]"
+    "stp x26, x27, [sp, #208]"
+    "stp x28, x29, [sp, #224]"
+    "stp x30, x17, [sp, #240]"
+    "mrs x0, elr_el1"
+    "mrs x1, spsr_el1"
+    "stp x0, x1, [sp, #256]"
+    "mrs x0, esr_el1"
+    "mrs x1, far_el1"
+    "stp x0, x1, [sp, #272]"
+    "mrs x0, sp_el0"
+    "str x0, [sp, #288]"
+    "mov x29, xzr"
+    "mov x0, sp"
+    "bl {}"
+    "mov x0, sp"
+    "b {}"
+  }, trap_hook, trap_return)
+}
+
+// Restores frame, which must sit right below a kernel stack's top (frame +
+// #sizeof(TrapFrame) is the top), and returns from the trap: after a trap,
+// and the first entry to a user task (elr the entry point, spsr SpsrEl0,
+// sp_el0 its stack). Never returns.
+pub fn trap_return(frame: *TrapFrame) {
+  #asm({
+    "mov sp, x0"
+    "ldp x0, x1, [sp, #256]"
+    "msr elr_el1, x0"
+    "msr spsr_el1, x1"
+    "ldr x0, [sp, #288]"
+    "msr sp_el0, x0"
+    "ldp x0, x1, [sp, #0]"
+    "ldp x2, x3, [sp, #16]"
+    "ldp x4, x5, [sp, #32]"
+    "ldp x6, x7, [sp, #48]"
+    "ldp x8, x9, [sp, #64]"
+    "ldp x10, x11, [sp, #80]"
+    "ldp x12, x13, [sp, #96]"
+    "ldp x14, x15, [sp, #112]"
+    "ldp x16, x17, [sp, #128]"
+    "ldp x18, x19, [sp, #144]"
+    "ldp x20, x21, [sp, #160]"
+    "ldp x22, x23, [sp, #176]"
+    "ldp x24, x25, [sp, #192]"
+    "ldp x26, x27, [sp, #208]"
+    "ldp x28, x29, [sp, #224]"
+    "ldr x30, [sp, #240]"
+    "add sp, sp, #304"
+    "eret"
+  })
+}
+
+// PSCI CPU_ON enters here with the context word (the stack top) in x0 and
+// the MMU off. The runtime's preparation uses x9-x11 and no stack (it may
+// leave EL2 with an eret), so the stack is set after it.
+fn cpu_entry_code() {
+  #asm({
+    "mov x19, x0"
+    "bl {}"
+    "mov sp, x19"
+    "bl {}"
+    "mov x29, xzr"
+    "mrs x0, mpidr_el1"
+    "and x0, x0, #0xffffff"
+    "bl {}"
+    "1: wfi"
+    "b 1b"
+  }, cpu_prepare, cpu_mmu, cpu_hook)
+}

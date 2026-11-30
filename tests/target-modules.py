@@ -57,7 +57,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-target-modules-') as directory:
     stack.mkdir()
     (stack / 'main.dyn').write_text('use "core/embedded/stack"\n\nfn main() {\n  _ = stack.bottom()\n}\n')
     built = run(DYN, 'build', stack, '--target', 'x86_64-linux', '--quiet', '--no-cache', '--output', work / 'out', check=False)
-    assert built.returncode and 'core/embedded/stack is for x86_64-none, riscv64-none, riscv32-none' in built.stdout + built.stderr, built
+    assert built.returncode and 'core/embedded/stack is for x86_64-none, aarch64-none, riscv64-none, riscv32-none' in built.stdout + built.stderr, built
     assert 'this build targets x86_64-linux' in built.stdout + built.stderr, built
     docs = run(DYN, 'docs', 'core/arch/x86_64').stdout
     assert docs.startswith('# x86_64\n\nTargets: x86_64-none\n'), docs[:200]

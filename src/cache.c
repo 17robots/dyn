@@ -199,6 +199,9 @@ static uint64_t hash_runtime(uint64_t hash, const DynOptions *options,
     start = "dynrt_macos_x64_start.o"; support = "dynrt_macos_x64_support.o";
   } else if (!strcmp(options->target, "aarch64-windows")) {
     start = "dynrt_windows_arm64_start.o"; support = "dynrt_windows_arm64_support.o";
+  } else if (!strcmp(options->target, "aarch64-none")) {
+    start = options->release ? "dynrt_aarch64_none_release.o" : "dynrt_aarch64_none_start.o";
+    support = "dynrt_aarch64_none_support.o";
   } else if (!strcmp(options->target, "riscv64-none")) {
     start = options->release ? "dynrt_riscv64_none_release.o" : "dynrt_riscv64_none_start.o";
     support = "dynrt_riscv64_none_support.o";

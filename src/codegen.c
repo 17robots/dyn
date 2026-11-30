@@ -423,7 +423,8 @@ int dyn_link_executable_objects(const DynContext *context,
       : !strcmp(dyn_context_target(context)->kernel, "none")
           ? (!strcmp(dyn_context_target(context)->arch, "riscv32") ? "dynrt_riscv32_none_support.o"
              : !strcmp(dyn_context_target(context)->arch, "thumbv7em") ? "dynrt_thumbv7em_none_support.o"
-             : !strcmp(dyn_context_target(context)->arch, "x86_64") ? "dynrt_x86_64_none_support.o" : "dynrt_riscv64_none_support.o")
+             : !strcmp(dyn_context_target(context)->arch, "x86_64") ? "dynrt_x86_64_none_support.o"
+             : !strcmp(dyn_context_target(context)->arch, "aarch64") ? "dynrt_aarch64_none_support.o" : "dynrt_riscv64_none_support.o")
       : !strcmp(dyn_context_target(context)->arch, "aarch64")
           ? "dynrt_aarch64_support.o"
           : !strcmp(dyn_context_target(context)->arch, "riscv64") ? "dynrt_riscv64_support.o" : "dynrt_support.o";

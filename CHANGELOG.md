@@ -12,6 +12,31 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## Unreleased
+
+### Targets and libraries
+
+- New target `aarch64-none`: AArch64 at EL1 with no operating system, on
+  the built-in board `qemu-virt-aarch64` (QEMU `virt`, RAM at
+  `0x40000000`, the image 2 MiB in). The start runtime leaves EL2 when
+  entered there, installs its vector table, enables the FP unit, keeps the
+  devicetree (`x0`, or the one QEMU puts at the start of RAM) in
+  `dyn_boot_dtb`, turns on the MMU with an identity map (devices below
+  1 GiB, RAM normal and cached) and calls `main`; output is the PL011,
+  exit semihosting with PSCI `SYSTEM_OFF` as the fallback. Prologues check
+  `dyn_stack_limit` through `x16`. Runtime `"none"`, `heap.boot`,
+  `core/embedded/stack`, `interrupt`, `timer` (the generic timer) and
+  `uart.pl011` work on it, and `image.format = "linux"` writes an arm64
+  Linux Image. See the bare-metal guide's "aarch64-none".
+- New `core/arch/aarch64`: EL1 system registers, barriers, TLB and cache
+  maintenance, `svc`/`hvc`/`smc`, `switch_stack`, the trap entry
+  (`install_traps`, `TrapFrame`, `dyn_hook_trap`, `trap_return` for EL0
+  tasks) and `cpu_entry` for a second core, on `#asm`;
+  `core/arch/aarch64/psci` (version, `cpu_on`, `cpu_off`,
+  `affinity_info`, `system_off`, `system_reset`) and
+  `core/arch/aarch64/gic` (GICv2 basics). The built-in assembler has the
+  AArch64 `tlbi`, `ic`, `dc` and `at` operations, checked against llvm-mc.
+
 ## 0.1.0-preview.51
 
 One breaking release: the bare-metal and OS-development work, then the
