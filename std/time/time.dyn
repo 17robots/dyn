@@ -59,11 +59,11 @@ pub fn monotonic_now() Instant {
 pub fn realtime_now() Instant {
   return native_clock(false)
 }
-// The monotonic clock in whole milliseconds, for timestamps that are only
-// compared or subtracted.
-pub fn monotonic_milliseconds() i64 {
+// The monotonic clock in nanoseconds, for timestamps that are only compared
+// or subtracted, like the durations they give.
+pub fn monotonic() i64 {
   now := native_clock(true)
-  return now.seconds * 1000 + now.nanoseconds / Millisecond
+  return now.seconds * Second + now.nanoseconds
 }
 // Sleeps at least duration nanoseconds; zero or negative returns at once.
 // A target that cannot sleep (the browser, WASI) returns at once.
@@ -100,18 +100,6 @@ pub fn deadline_remaining(deadline: *const Deadline) i64 {
     return 0
   }
   return elapsed(now, deadline.at)
-}
-// Milliseconds left before deadline, rounded up so a wait given them cannot
-// end before it, and at most 2147483647; 0 once it has passed. For resuming
-// a poll-style wait (an i32 millisecond timeout) after an interruption.
-pub fn deadline_remaining_milliseconds(deadline: *const Deadline) i32 {
-  remaining := deadline_remaining(deadline)
-  milliseconds := remaining / Millisecond
-  if remaining % Millisecond != 0 {
-    milliseconds += 1
-  }
-  if milliseconds > 2147483647 { return 2147483647 }
-  return #cast(i32, milliseconds)
 }
 
 fn leap_year(year: i32) bool {

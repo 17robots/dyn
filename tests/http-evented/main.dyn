@@ -240,7 +240,7 @@ fn main() {
   config.connections_per_worker = 16
   config.receive_size = 4 * mem.KiB
   config.send_size = 4 * mem.KiB
-  config.idle_timeout_milliseconds = 500
+  config.idle_timeout = 500 * time.Millisecond
   config.on_too_large = too_large
   arguments := process.arguments(arena) catch { #panic("cannot read arguments") }
   shared := arguments.len > 1 && bytes.equal(arguments[1], "shared")
@@ -250,7 +250,7 @@ fn main() {
   if pooled {
     config.overflow_send_size = 256 * mem.KiB
     config.overflow_send_count = 1
-    config.idle_timeout_milliseconds = 30000
+    config.idle_timeout = 30 * time.Second
     config.transport = &transport
     worker_count = 1
   }

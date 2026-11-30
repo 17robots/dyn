@@ -384,7 +384,7 @@ pub fn poll(descriptors: []PollDescriptor, timeout: i64) usize!io.IoErr {
   value := poll_native(descriptors, remaining)
   for native_interrupted(value) {
     if timeout_milliseconds > 0 {
-      remaining = clock.deadline_remaining_milliseconds(&deadline)
+      remaining = poll_milliseconds(clock.deadline_remaining(&deadline))
       if remaining == 0 {
         for i in 0..descriptors.len {
           descriptors[i].returned = 0

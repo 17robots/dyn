@@ -68,6 +68,8 @@ static const RemovedApi removed_apis[] = {
   {"core/crypto/x509", "Reason", "CertErr", "the error is x509.CertErr; validate fails with it"},
   {"core/bytes", "ascii_to_lower", "ascii_lower", "use bytes.ascii_lower(byte); bytes.ascii_lower_in_place(text) lowers a slice"},
   {"core/bytes", "ascii_to_upper", "ascii_upper", "use bytes.ascii_upper(byte)"},
+  {"std/time", "monotonic_milliseconds", NULL, "time.monotonic() reads the clock in nanoseconds; divide by time.Millisecond for milliseconds"},
+  {"std/time", "deadline_remaining_milliseconds", NULL, "use socket.poll_milliseconds(time.deadline_remaining(&deadline))"},
   /* std/net: verb first; the descriptor level is std/net/socket */
   {"std/net", "tcp_listen_ipv4", "listen_tcp_ipv4", "use net.listen_tcp_ipv4"},
   {"std/net", "tcp_listen_ipv4_shared", "listen_tcp_ipv4_shared", "use net.listen_tcp_ipv4_shared"},

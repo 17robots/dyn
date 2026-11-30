@@ -106,8 +106,16 @@ person.
   `destination[..result.transferred]` with the returned slice (by hand).
 - Durations: `socket.poll(items, 100)` → `socket.poll(items, 100 * time.Millisecond)`,
   and the same for `socket.wait`, `socket.receive_timeout`, `socket.send_timeout`,
-  `event.wait`, `http.limiter(..., period)` and `session.start(arena,
-  duration)` (seconds → `n * time.Second`). By hand: the types still match.
+  `event.wait`, `http.limiter(..., period)`, `session.start(arena,
+  duration)` (seconds → `n * time.Second`), `dns.resolve_ipv4`/`ipv6`,
+  `pty.readable` and `process.CaptureOptions{ timeout: ... }` (was
+  `timeout_milliseconds`). Evented `config.idle_timeout_milliseconds = 500`
+  → `config.idle_timeout = 500 * time.Millisecond`, and the same for
+  `write_timeout` and `evict_idle_after` (was `evict_idle_milliseconds`).
+  `time.monotonic_milliseconds()` → `time.monotonic() / time.Millisecond`
+  or, better, nanoseconds throughout; `time.deadline_remaining_milliseconds(&d)`
+  → `socket.poll_milliseconds(time.deadline_remaining(&d))`. By hand: the
+  types still match.
 - Fixed-storage writing is `fmt.Buffer`. `io.buffer_writer(storage)` →
   `fmt.buffer(storage)` (by hand), then `io.buffer_writer_adapter(&b)` →
   `io.buffer_writer(&b)`, `io.buffer_writer_bytes` → `fmt.bytes`,

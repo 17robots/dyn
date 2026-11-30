@@ -36,7 +36,7 @@ pub fn limiter(storage: []Bucket, burst: u32, rate: u32, period: i64) Limiter {
 // Spends one token for key: true when allowed. A limiter without buckets or
 // with a zero period allows everything.
 pub fn allow(limiter: *Limiter, key: u64) bool {
-  return allow_at(limiter, key, clock.monotonic_milliseconds() * clock.Millisecond)
+  return allow_at(limiter, key, clock.monotonic())
 }
 
 // allow with an explicit monotonic time in nanoseconds, for tests.

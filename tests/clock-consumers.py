@@ -21,7 +21,7 @@ struct Filter { code: u16, jt: u8, jf: u8, k: u32 }
 struct Program { length: u16, filter: *Filter }
 fn require(ok: bool) { if !ok { #panic("clock consumer contract") } }
 fn resolve_fails(arena: *mem.Arena, server: *const socket.Ipv4Address) bool {
-  _ = dns.resolve_ipv4(arena, "example.test", server, 10) catch { return true }
+  _ = dns.resolve_ipv4(arena, "example.test", server, 10 * time.Millisecond) catch { return true }
   return false
 }
 fn main() {
@@ -54,7 +54,7 @@ fn main() {
   server := socket.ipv4(127,0,0,1,53)
   require(resolve_fails(arena, &server) && mem.arena_mark(arena) == mem.ArenaHeader)
   arguments: [3][]const u8 = ["sh", "-c", "exit 0"]
-  captured := process.capture(arena, "/bin/sh", arguments[..], process.Options{}, process.CaptureOptions{timeout_milliseconds:1000}) catch { #panic("capture") }
+  captured := process.capture(arena, "/bin/sh", arguments[..], process.Options{}, process.CaptureOptions{timeout:1000 * time.Millisecond}) catch { #panic("capture") }
   require(captured.exit.finished && captured.exit.code == 0)
   wait_status: i32 = 0
   require(sys.syscall4(61, -1, &wait_status, 1, 0) == -10)

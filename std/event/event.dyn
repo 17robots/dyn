@@ -179,7 +179,7 @@ pub fn wait(arena: *mem.Arena, queue: *Queue, timeout: i64) []Event!io.IoErr {
       }
       mem.arena_rewind(arena, mark)
       if timeout_milliseconds > 0 {
-        remaining = clock.deadline_remaining_milliseconds(&deadline)
+        remaining = socket.poll_milliseconds(clock.deadline_remaining(&deadline))
         if remaining == 0 { return empty }
       }
       continue

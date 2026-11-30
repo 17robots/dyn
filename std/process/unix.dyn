@@ -84,7 +84,7 @@ fn read_native(handle: isize, destination: []u8) Read!io.IoErr {
   return Read{ count: count, ended: file.ended }
 }
 fn milliseconds_native() u64 {
-  return #cast(u64, time.monotonic_milliseconds())
+  return #cast(u64, time.monotonic() / time.Millisecond)
 }
 fn sleep_native() {
   time.sleep(time.Millisecond)

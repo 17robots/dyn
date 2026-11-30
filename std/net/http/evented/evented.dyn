@@ -23,7 +23,7 @@
 // - A response larger than its send buffer leases an overflow block when
 //   available. When the pool is exhausted or the block is too small, it is
 //   flushed synchronously: the
-//   worker waits (up to write_timeout_milliseconds) for the socket to drain.
+//   worker waits (up to write_timeout) for the socket to drain.
 // - A request larger than the receive buffer borrows an upload block; one
 //   larger than that goes to the handler set with Config.large_body =
 //   large_bodies(handler), which reads it in pieces with receive_body, or
@@ -75,10 +75,11 @@ pub struct Config {
   // receive_size.
   upload_size: usize,
   upload_count: usize,
-  // Closes connections with no complete request activity for this long. Zero disables.
-  idle_timeout_milliseconds: i64,
+  // Closes connections with no complete request activity for this long, in
+  // nanoseconds. Zero disables.
+  idle_timeout: i64,
   // Longest a worker waits on one client during a synchronous large flush.
-  write_timeout_milliseconds: i32,
+  write_timeout: i64,
   stack_size: usize,
   // nil for plain TCP. Must stay alive and unchanged until join returns.
   transport: *const Transport,
@@ -90,8 +91,8 @@ pub struct Config {
   // idle keep-alive connection can be evicted.
   overflow: Overflow,
   // A new client may close a keep-alive connection idle at least this long
-  // when every slot is busy. Negative never evicts.
-  evict_idle_milliseconds: i64,
+  // when every slot is busy, in nanoseconds. Negative never evicts.
+  evict_idle_after: i64,
   // Thread pool for run. nil: run fails with Unsupported. Work that calls C
   // libraries needs a pool started on threads with libc state. Must stay alive
   // until join returns.
@@ -242,11 +243,11 @@ pub fn default_config() Config {
     connections_per_worker: 1024,
     receive_size: 16 * mem.KiB,
     send_size: 16 * mem.KiB,
-    idle_timeout_milliseconds: 30000,
-    write_timeout_milliseconds: 5000,
+    idle_timeout: 30 * clock.Second,
+    write_timeout: 5 * clock.Second,
     stack_size: 512 * mem.KiB,
     overflow: .Wait,
-    evict_idle_milliseconds: 1000,
+    evict_idle_after: 1 * clock.Second,
     job_size: 1 * mem.KiB,
     http2_connections: 256,
     http2_slots: 64,
@@ -339,7 +340,7 @@ struct Connection {
   rejected: bool,
   failed: bool,
   last_active: i64,
-  write_timeout: i32,
+  write_timeout: i64,
   transport: *const Transport,
   session: rawptr,
   handshaking: bool,
@@ -672,7 +673,7 @@ fn flush_blocking(connection: *Connection) bool {
     if connection.flush_wants_read {
       wanted = socket.PollReadable
     }
-    ready := socket.wait(connection.descriptor, wanted, connection.write_timeout * clock.Millisecond) catch { return false }
+    ready := socket.wait(connection.descriptor, wanted, connection.write_timeout) catch { return false }
     if ready == 0 { return false }
   }
   return true
@@ -1089,7 +1090,7 @@ fn on_readable(worker: *Worker, index: usize) {
       return
     }
     connection.used += received.count
-    connection.last_active = clock.monotonic_milliseconds()
+    connection.last_active = clock.monotonic()
     if !serve_buffered(worker, index) {
       close_connection(worker, index)
       return
@@ -1113,7 +1114,7 @@ fn on_writable(worker: *Worker, index: usize) {
     }
     return
   }
-  connection.last_active = clock.monotonic_milliseconds()
+  connection.last_active = clock.monotonic()
   connection.writing = false
   if !set_interest(worker, index, event.Readable) {
     close_connection(worker, index)
@@ -1152,7 +1153,7 @@ fn on_handshake(worker: *Worker, index: usize) {
     return
   }
   connection.handshaking = false
-  connection.last_active = clock.monotonic_milliseconds()
+  connection.last_active = clock.monotonic()
   if has_http2(worker.config) && connection.transport.protocol != nil &&
     bytes.equal(connection.transport.protocol(connection.session), "h2") {
     connection.fresh = false
@@ -1163,12 +1164,12 @@ fn on_handshake(worker: *Worker, index: usize) {
 }
 
 // Closes the longest idle keep-alive connection, idle at least
-// Config.evict_idle_milliseconds: between requests, nothing buffered or
+// Config.evict_idle_after: between requests, nothing buffered or
 // queued, plain HTTP. Closing an idle connection is allowed (RFC 9112 9.5);
 // clients retry. The threshold keeps a client that sends requests back to back
 // from losing its connection between two of them.
 fn evict_idle(worker: *Worker, now: i64) bool {
-  limit := worker.config.evict_idle_milliseconds
+  limit := worker.config.evict_idle_after
   if limit < 0 { return false }
   oldest: usize = worker.connections.len
   for i in 0..worker.slots_used {
@@ -1206,7 +1207,7 @@ fn other_has_room(worker: *const Worker) bool {
 // Starts serving a placed connection: reads, or a TLS handshake first.
 fn begin(worker: *Worker, index: usize) {
   connection := &worker.connections[index]
-  connection.last_active = clock.monotonic_milliseconds()
+  connection.last_active = clock.monotonic()
   connection.fresh = true
   if !set_interest(worker, index, event.Readable) {
     close_connection(worker, index)
@@ -1262,7 +1263,7 @@ fn on_accept(worker: *Worker) {
     socket.no_delay(descriptor, true) catch {}
     worker.accepted += 1
     // Only now, with a client waiting, make room for it.
-    regular := worker.serving < worker.config.connections_per_worker || evict_idle(worker, clock.monotonic_milliseconds())
+    regular := worker.serving < worker.config.connections_per_worker || evict_idle(worker, clock.monotonic())
     if !regular {
       atomic.store_u32(&worker.full, 1, atomic.SeqCst)
     }
@@ -1278,8 +1279,8 @@ fn on_accept(worker: *Worker) {
     connection.descriptor = descriptor
     connection.active = true
     connection.remote = remote
-    connection.last_active = clock.monotonic_milliseconds()
-    connection.write_timeout = worker.config.write_timeout_milliseconds
+    connection.last_active = clock.monotonic()
+    connection.write_timeout = worker.config.write_timeout
     connection.interest = 0
     if regular {
       worker.serving += 1
@@ -1304,7 +1305,7 @@ fn on_accept(worker: *Worker) {
 }
 
 fn sweep_idle(worker: *Worker, now: i64) {
-  limit := worker.config.idle_timeout_milliseconds
+  limit := worker.config.idle_timeout
   for i in 0..worker.slots_used {
     connection := &worker.connections[i]
     // Streams and WebSockets stay open until a side closes them; parked
@@ -1327,7 +1328,7 @@ fn refresh_date(worker: *Worker) {
 }
 
 fn worker_main(worker: *Worker) isize {
-  last_sweep := clock.monotonic_milliseconds()
+  last_sweep := clock.monotonic()
   refresh_date(worker)
   for atomic.load_u32(&worker.stopping, atomic.SeqCst) == 0 {
     mark := mem.arena_mark(worker.scratch)
@@ -1375,13 +1376,13 @@ fn worker_main(worker: *Worker) isize {
     }
     // Parked clients take slots from connections that have since gone idle.
     if worker.parked > 0 {
-      now := clock.monotonic_milliseconds()
+      now := clock.monotonic()
       for worker.parked > 0 && evict_idle(worker, now) {
       }
     }
-    if worker.config.idle_timeout_milliseconds > 0 {
-      now := clock.monotonic_milliseconds()
-      if now - last_sweep >= 1000 {
+    if worker.config.idle_timeout > 0 {
+      now := clock.monotonic()
+      if now - last_sweep >= clock.Second {
         sweep_idle(worker, now)
         last_sweep = now
       }

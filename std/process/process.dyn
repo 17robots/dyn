@@ -2,6 +2,7 @@ use mem "heap/mem"
 use io "heap/io"
 use builder "heap/bytes/builder"
 use fs "std/fs"
+use time "std/time"
 
 // Handles are native descriptors/HANDLE values. -1 inherits that standard stream.
 // Arguments include argv[0]. Environment is explicit NAME=value entries; empty
@@ -249,9 +250,10 @@ pub fn environment(arena: *mem.Arena, name: []const u8) []u8!io.IoErr {
   #panic("output size overflows")
 }
 
-// Zero limits are unlimited. A zero or negative timeout is infinite; no_wait
-// stops at the first check instead.
-pub struct CaptureOptions { timeout_milliseconds: i64, no_wait: bool, output_limit: usize, error_limit: usize }
+// Zero limits are unlimited. timeout is nanoseconds, checked to the
+// millisecond; zero or negative is infinite. no_wait stops at the first check
+// instead.
+pub struct CaptureOptions { timeout: i64, no_wait: bool, output_limit: usize, error_limit: usize }
 
 // Drains both streams fairly into growing arena slices, valid until caller
 // rewind/reset/release. Exhaustion panics and deferred cleanup reaps the child.
@@ -299,10 +301,11 @@ pub fn capture(arena: *mem.Arena, path: []const u8, arguments: [][]const u8,
   close_native(stdout.output)
   close_native(stderr.output)
   defer close(child)
-  has_deadline := policy.no_wait || policy.timeout_milliseconds > 0
+  has_deadline := policy.no_wait || policy.timeout > 0
   wait_limit: u64 = 0
   if !policy.no_wait && has_deadline {
-    wait_limit = #cast(u64, policy.timeout_milliseconds)
+    // Rounded up, so the capture never stops before timeout.
+    wait_limit = #cast(u64, (policy.timeout - 1) / time.Millisecond + 1)
   }
   started := milliseconds_native()
   output := builder.Builder{}

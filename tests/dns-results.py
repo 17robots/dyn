@@ -119,7 +119,7 @@ fn query6(arena: *mem.Arena, status: *Status, name: []const u8, id: u16) []u8 {
   }
   return result
 }
-fn resolve4(arena: *mem.Arena, status: *Status, name: []const u8, server: *const socket.Ipv4Address, timeout: i32) []dns.Ipv4 {
+fn resolve4(arena: *mem.Arena, status: *Status, name: []const u8, server: *const socket.Ipv4Address, timeout: i64) []dns.Ipv4 {
   empty: []dns.Ipv4
   result := dns.resolve_ipv4(arena, name, server, timeout) catch err {
     record(status, err)
@@ -127,7 +127,7 @@ fn resolve4(arena: *mem.Arena, status: *Status, name: []const u8, server: *const
   }
   return result
 }
-fn resolve6(arena: *mem.Arena, status: *Status, name: []const u8, server: *const socket.Ipv4Address, timeout: i32) []dns.Ipv6 {
+fn resolve6(arena: *mem.Arena, status: *Status, name: []const u8, server: *const socket.Ipv4Address, timeout: i64) []dns.Ipv6 {
   empty: []dns.Ipv6
   result := dns.resolve_ipv6(arena, name, server, timeout) catch err {
     record(status, err)

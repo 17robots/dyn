@@ -252,8 +252,8 @@ fn h3_accept(worker: *Worker, handle: rawptr) {
   connection.descriptor = -1
   connection.active = true
   connection.mode = .Http2
-  connection.last_active = clock.monotonic_milliseconds()
-  connection.write_timeout = worker.config.write_timeout_milliseconds
+  connection.last_active = clock.monotonic()
+  connection.write_timeout = worker.config.write_timeout
   connection.remote.length = quic.peer(handle, connection.remote.bytes[..])
   worker.serving += 1
   worker.accepted += 1
@@ -314,7 +314,7 @@ fn h3_service(worker: *Worker, index: usize) bool {
   for {
     accepted := quic.accept_stream(h2.handle)
     if accepted.handle == nil { break }
-    connection.last_active = clock.monotonic_milliseconds()
+    connection.last_active = clock.monotonic()
     if accepted.unidirectional {
       if h2.uni_count == UniStreams {
         quic.reset(accepted.handle, H3StreamCreationError)
@@ -431,7 +431,7 @@ fn h3_read_stream(worker: *Worker, index: usize, stream_index: usize) {
       h3_finished(worker, index, stream_index)
       return
     }
-    connection.last_active = clock.monotonic_milliseconds()
+    connection.last_active = clock.monotonic()
     h3_frames(worker, index, stream_index, buffer[..read.count])
   }
 }
@@ -663,7 +663,7 @@ fn h3_close(worker: *Worker, connection: *Connection) {
 // ---------------------------------------------------------------- writing
 
 // Writes bytes to a request stream. blocking waits (up to
-// write_timeout_milliseconds) for QUIC flow control; otherwise all of bytes
+// write_timeout) for QUIC flow control; otherwise all of bytes
 // must fit now, or nothing is written.
 fn h3_write(worker: *Worker, connection: *Connection, stream_index: usize, source: []const u8, conclude: bool, blocking: bool) bool {
   quic := worker.config.quic
@@ -672,7 +672,7 @@ fn h3_write(worker: *Worker, connection: *Connection, stream_index: usize, sourc
   if handle == nil || stream.reset { return true }
   if !blocking && quic.writable(handle) < source.len { return false }
   at: usize = 0
-  started := clock.monotonic_milliseconds()
+  started := clock.monotonic()
   for at < source.len || conclude {
     last := conclude && at == source.len
     written := quic.write(handle, source[at..], false) catch { return false }
@@ -682,7 +682,7 @@ fn h3_write(worker: *Worker, connection: *Connection, stream_index: usize, sourc
     at += written.count
     if written.status == .Ok && last { return true }
     if written.status == .WouldBlock {
-      if !blocking || clock.monotonic_milliseconds() - started > connection.write_timeout { return false }
+      if !blocking || clock.monotonic() - started > connection.write_timeout { return false }
       // Let QUIC send and take acknowledgements, then wait for packets.
       timer := quic.handle_events(worker.quic_listener)
       wait := 10
@@ -736,5 +736,5 @@ fn h3_send_data(worker: *Worker, connection: *Connection, stream_index: usize, d
 
 // Waits for a datagram; a failure only ends the wait.
 fn wait_udp(worker: *Worker, milliseconds: i32) {
-  _ = socket.wait(worker.udp, socket.PollReadable, milliseconds) catch { return }
+  _ = socket.wait(worker.udp, socket.PollReadable, #cast(i64, milliseconds) * clock.Millisecond) catch { return }
 }

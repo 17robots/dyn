@@ -102,7 +102,7 @@ fn main() i32 {
   config.send_size = 4 * mem.KiB
   config.overflow_send_size = 256 * mem.KiB
   config.overflow_send_count = 1
-  config.idle_timeout_milliseconds = 500
+  config.idle_timeout = 500 * time.Millisecond
   config.transport = &transport
   h3 := arguments.len == 4 && bytes.equal(arguments[3], "h3")
   quic_stack := evented.Quic{}

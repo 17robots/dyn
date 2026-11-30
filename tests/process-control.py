@@ -194,7 +194,7 @@ fn capture_tree(arena: *mem.Arena) {
   feed := process.open_pipe(process.PipeOptions{ nonblocking_output: true }) catch { #panic("pipe") }
   argv: [2][]const u8 = [Helper, "parent"]
   options := process.Options{ input: process.redirect(feed.input), group: true }
-  result := process.capture(arena, Helper, argv[..], options, process.CaptureOptions{ timeout_milliseconds: 1500 }) catch { #panic("capture") }
+  result := process.capture(arena, Helper, argv[..], options, process.CaptureOptions{ timeout: 1500 * time.Millisecond }) catch { #panic("capture") }
   check(result.timed_out, "the grandchild keeps output open")
   process.close_pipe(feed.input)
   started := now_ms()
@@ -339,7 +339,7 @@ fn quoting(arena: *mem.Arena) {
     used := slice.copy(script, "printf '<%s>' ")
     used += slice.copy(script[used..], quoted)
     shell: [3][]const u8 = ["/bin/sh", "-c", script[..used]]
-    result := process.capture(arena, "/bin/sh", shell[..], process.Options{}, process.CaptureOptions{ timeout_milliseconds: 10000 }) catch { #panic("sh capture") }
+    result := process.capture(arena, "/bin/sh", shell[..], process.Options{}, process.CaptureOptions{ timeout: 10000 * time.Millisecond }) catch { #panic("sh capture") }
     at: usize = 0
     for word in tricky {
       check(at < result.output.len && result.output[at] == 60, "open")
@@ -357,7 +357,7 @@ fn quoting(arena: *mem.Arena) {
   for index in 0..tricky.len {
     echo[index + 2] = tricky[index]
   }
-  echoed := process.capture(arena, Helper, echo[..], process.Options{}, process.CaptureOptions{ timeout_milliseconds: 10000 }) catch { #panic("echo capture") }
+  echoed := process.capture(arena, Helper, echo[..], process.Options{}, process.CaptureOptions{ timeout: 10000 * time.Millisecond }) catch { #panic("echo capture") }
   offset: usize = 0
   for expected in tricky {
     check(offset + expected.len < echoed.output.len, "echo length")

@@ -415,7 +415,7 @@ fn main() {
   config.pool = jobs
   config.on_message = on_message
   config.message_context = &app
-  config.idle_timeout_milliseconds = 60000
+  config.idle_timeout = 60 * time.Second
   config.overflow = .Reject
   config.on_busy = busy
   arguments := process.arguments(arena) catch { #panic("cannot read arguments") }
@@ -437,7 +437,7 @@ fn main() {
     config.http2_connections = 8
     config.http2_slots = 16
   }
-  config.evict_idle_milliseconds = 200
+  config.evict_idle_after = 200 * time.Millisecond
   config.compress_level = 6
   config.large_body = evented.large_bodies(large_body)
   storage := mem.arena_from_source(mem.within(arena, evented.storage_size(config, WorkerCount) + mem.MiB))

@@ -505,13 +505,20 @@ each source directory.
   `ReadResult` are removed.
 - (breaking) Public durations are `i64` nanoseconds, written
   `50 * time.Millisecond`: `socket.poll`, `socket.wait`,
-  `socket.receive_timeout`, `socket.send_timeout`, `event.wait`, `http.limiter`'s period (and
-  `http.allow_at`'s time) and `session.start`'s length all took milliseconds
-  or seconds. The OS layer converts, rounding up; `socket.poll_milliseconds`
-  converts for code that calls a poll-style API itself. The compiler cannot
-  tell a millisecond count from a nanosecond one: review each call. The
-  evented `Config.*_milliseconds` fields and `time.monotonic_milliseconds`
-  stay for now.
+  `socket.receive_timeout`, `socket.send_timeout`, `event.wait`,
+  `http.limiter`'s period (and `http.allow_at`'s time), `session.start`'s
+  length, `dns.resolve_ipv4` and `resolve_ipv6`, `pty.readable`, and
+  `process.CaptureOptions.timeout` (was `timeout_milliseconds`) all took
+  milliseconds or seconds. The evented `Config` fields are
+  `idle_timeout`, `write_timeout` and `evict_idle_after` (were
+  `idle_timeout_milliseconds`, `write_timeout_milliseconds` and
+  `evict_idle_milliseconds`). `time.monotonic()` reads the monotonic clock
+  in nanoseconds (was `monotonic_milliseconds`), and
+  `time.deadline_remaining_milliseconds` is removed: write
+  `socket.poll_milliseconds(time.deadline_remaining(&deadline))`. The OS
+  layer converts, rounding up; `socket.poll_milliseconds` is the one
+  conversion, for code that calls a poll-style API itself. The compiler
+  cannot tell a millisecond count from a nanosecond one: review each call.
 - (breaking) A non-blocking `try_*` call reports "not now" as a value, never
   as a failure. `sync.ChannelErr` keeps only `Closed`; `sync.try_send(c,
   value)` returns `bool!ChannelErr` (false when full), and

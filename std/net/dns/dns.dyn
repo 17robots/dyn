@@ -286,20 +286,21 @@ fn parse(packet: []const u8, identifier: u16, name: []const u8, addresses: []Ipv
 }
 
 // The server transport address is IPv4; IPv6 refers to AAAA result records.
-// One deadline covers UDP, TCP connect, framing, and every partial transfer.
-// Running out of time fails with Interrupted.
+// One deadline, timeout nanoseconds from now (negative waits forever),
+// covers UDP, TCP connect, framing, and every partial transfer. Running out
+// of time fails with Interrupted.
 pub fn resolve_ipv4(arena: *mem.Arena, name: []const u8, server: *const socket.Ipv4Address,
-  timeout_milliseconds: i32) []Ipv4!io.IoErr {
+  timeout: i64) []Ipv4!io.IoErr {
   if conflicts(arena, name) { fail .InvalidInput }
   packet: [65535]u8
-  received := try exchange(name, server, packet[..], timeout_milliseconds, 1)
+  received := try exchange(name, server, packet[..], timeout, 1)
   return try parse_ipv4(arena, packet[..received.length], received.identifier, name)
 }
 pub fn resolve_ipv6(arena: *mem.Arena, name: []const u8, server: *const socket.Ipv4Address,
-  timeout_milliseconds: i32) []Ipv6!io.IoErr {
+  timeout: i64) []Ipv6!io.IoErr {
   if conflicts(arena, name) { fail .InvalidInput }
   packet: [65535]u8
-  received := try exchange(name, server, packet[..], timeout_milliseconds, 28)
+  received := try exchange(name, server, packet[..], timeout, 28)
   return try parse_ipv6(arena, packet[..received.length], received.identifier, name)
 }
 
@@ -364,11 +365,11 @@ fn tcp(name: []const u8, server: *const socket.Ipv4Address, packet: []u8,
   return Packet{ length: length, identifier: identifier }
 }
 fn exchange(name: []const u8, server: *const socket.Ipv4Address, packet: []u8,
-  timeout_milliseconds: i32, kind: u16) Packet!io.IoErr {
-  finite := timeout_milliseconds >= 0
+  timeout: i64, kind: u16) Packet!io.IoErr {
+  finite := timeout >= 0
   deadline := time.Deadline{}
   if finite {
-    deadline = time.deadline_after(timeout_milliseconds * time.Millisecond)
+    deadline = time.deadline_after(timeout)
   }
   entropy: [2]u8
   // No system randomness: System(0).

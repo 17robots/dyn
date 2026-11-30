@@ -16,7 +16,7 @@
 //
 // Costs to know:
 // - A response larger than the client's flow-control window waits for its
-//   WINDOW_UPDATE inside the handler (up to write_timeout_milliseconds), as an
+//   WINDOW_UPDATE inside the handler (up to write_timeout), as an
 //   HTTP/1.1 response waits for the socket. Browsers grant megabytes.
 // - Frames are processed in order; a header block must fit receive_size.
 use bytes "core/bytes"
@@ -1527,10 +1527,10 @@ fn send_data(worker: *Worker, connection: *Connection, stream_index: usize, data
 
 // Inside a handler, with a window exhausted: sends what is queued and reads
 // frames until a WINDOW_UPDATE opens it, handling control frames in place and
-// keeping the rest for later. Waits up to write_timeout_milliseconds.
+// keeping the rest for later. Waits up to write_timeout.
 fn wait_window(worker: *Worker, connection: *Connection, stream_index: usize) bool {
   h2 := connection.h2
-  started := clock.monotonic_milliseconds()
+  started := clock.monotonic()
   // Updates may already be buffered behind the frame being answered.
   if !control_scan(worker, connection) { return false }
   for {
@@ -1538,7 +1538,7 @@ fn wait_window(worker: *Worker, connection: *Connection, stream_index: usize) bo
     stream := &h2.streams[stream_index]
     if stream.reset || stream.phase == .Free { return true }
     if stream.send_window > 0 && h2.send_window > 0 { return true }
-    if clock.monotonic_milliseconds() - started > connection.write_timeout || connection.used == connection.input.len {
+    if clock.monotonic() - started > connection.write_timeout || connection.used == connection.input.len {
       return false
     }
     received := connection_read(connection, connection.input[connection.used..]) catch { return false }
@@ -1547,13 +1547,13 @@ fn wait_window(worker: *Worker, connection: *Connection, stream_index: usize) bo
       if received.status == .WouldWrite {
         wanted = socket.PollWritable
       }
-      ready := socket.wait(connection.descriptor, wanted, connection.write_timeout * clock.Millisecond) catch { return false }
+      ready := socket.wait(connection.descriptor, wanted, connection.write_timeout) catch { return false }
       if ready == 0 { return false }
       continue
     }
     if received.status != .Ok || received.count == 0 { return false }
     connection.used += received.count
-    connection.last_active = clock.monotonic_milliseconds()
+    connection.last_active = clock.monotonic()
     if !control_scan(worker, connection) { return false }
   }
   return false

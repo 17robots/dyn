@@ -357,7 +357,7 @@ blocking the worker.
 ## Limits
 
 When every slot of a worker is busy, a new client first evicts the longest
-idle keep-alive connection idle at least `Config.evict_idle_milliseconds`.
+idle keep-alive connection idle at least `Config.evict_idle_after`.
 Otherwise `Overflow.Wait` holds it in a reserve slot until a regular one
 frees, and `Overflow.Reject` answers 503 with `Retry-After`. Requests larger
 than the receive buffer get 413.
@@ -493,7 +493,7 @@ slots) add about 7.5 MiB per worker; `evented.storage_size` counts it.
 
 Flow control is honored both ways. A response larger than the client's
 window waits inside the handler for `WINDOW_UPDATE` (up to
-`write_timeout_milliseconds`), as an HTTP/1.1 response waits for the socket;
+`write_timeout`), as an HTTP/1.1 response waits for the socket;
 browsers grant megabytes. Pushes to an `open_stream` stream never wait: one
 whose window is closed is reset. Headers are HPACK-compressed
 (`core/net/http/hpack`); the server sends no dynamic-table entries, only

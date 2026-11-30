@@ -138,7 +138,7 @@ fn expect(terminal: *pty.Terminal, output: *Output, needle: []const u8) {
 fn arrives(terminal: *pty.Terminal, output: *Output, needle: []const u8, rounds: usize) bool {
   for round in 0..rounds {
     if bytes.contains(output.storage[..output.used], needle) { return true }
-    ready := pty.readable(terminal, 50) catch { #panic("readable") }
+    ready := pty.readable(terminal, 50 * time.Millisecond) catch { #panic("readable") }
     if ready {
       count := take(terminal, output) catch err {
         case err {
@@ -190,7 +190,7 @@ fn type_line(terminal: *pty.Terminal, text: []const u8) {
 // Drains what is left so the child never blocks on a full terminal.
 fn drain(terminal: *pty.Terminal, output: *Output) {
   for round in 0..100 {
-    ready := pty.readable(terminal, 20) catch { return }
+    ready := pty.readable(terminal, 20 * time.Millisecond) catch { return }
     if !ready { return }
     count := take(terminal, output) catch { return }
     if count == 0 { return }
@@ -241,7 +241,7 @@ fn shell(arena: *mem.Arena, directory: []const u8) {
     count := pty.read(terminal, ended[..]) catch err {
       case err {
         .WouldBlock => {
-          _ = pty.readable(terminal, 10) catch { #panic("readable after exit") }
+          _ = pty.readable(terminal, 10 * time.Millisecond) catch { #panic("readable after exit") }
           continue
         }
         _ => { #panic("read after exit") }

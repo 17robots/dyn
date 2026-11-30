@@ -22,10 +22,11 @@ SOURCE = r'''use "std/net/socket"
 use dns "std/net/dns"
 use mem "heap/mem"
 use random "std/crypto/random"
+use time "std/time"
 fn require(value: bool, message: []const u8) { if !value { #panic(message) } }
 // NXDOMAIN is NotFound.
 fn not_found(arena: *mem.Arena, server: *const socket.Ipv4Address) bool {
-  _ = dns.resolve_ipv4(arena, "missing.test", server, 4000) catch err {
+  _ = dns.resolve_ipv4(arena, "missing.test", server, 4 * time.Second) catch err {
     case err {
       .NotFound => { return true }
       _ => { return false }
@@ -46,14 +47,14 @@ fn main() {
   server := socket.ipv4(127,0,0,1,PORT)
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
-  result := dns.resolve_ipv4(arena,"a.test",&server,4000) catch { #panic("A response") }
+  result := dns.resolve_ipv4(arena,"a.test",&server,4 * time.Second) catch { #panic("A response") }
   require(result.len == 1,"A response")
   require(result[0].a == 1 && result[0].b == 2 && result[0].c == 3 && result[0].d == 4,"A value / nonce filtering")
-  result6 := dns.resolve_ipv6(arena,"aaaa.test",&server,4000) catch { #panic("AAAA response") }
+  result6 := dns.resolve_ipv6(arena,"aaaa.test",&server,4 * time.Second) catch { #panic("AAAA response") }
   require(result6.len == 1,"AAAA response")
   for i in 0..16 { require(result6[0].bytes[i] == #cast(u8, i),"AAAA value") }
   require(not_found(arena, &server),"NXDOMAIN response")
-  result = dns.resolve_ipv4(arena,"large.test",&server,4000) catch { #panic("UDP truncation TCP fallback") }
+  result = dns.resolve_ipv4(arena,"large.test",&server,4 * time.Second) catch { #panic("UDP truncation TCP fallback") }
   require(result.len == 1,"UDP truncation TCP fallback")
   require(result[0].a == 9 && result[0].b == 8 && result[0].c == 7 && result[0].d == 6,"TCP response value")
 }
