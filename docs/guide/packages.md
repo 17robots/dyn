@@ -12,14 +12,24 @@ script). It is [DCF](https://github.com/17robots/dcf):
 
 ```dcf
 dependencies {
-  dynjson { git = "https://github.com/someone/dynjson", rev = "v1.2.0" }
-  tables { git = "../tables" }
+  dynjson { git = "https://github.com/someone/dynjson", rev = v1.2.0 }
+  tables { git = ../tables }
   shout {
     archive = "https://example.com/shout-1.0.tar.gz"
     sha256 = "9bbbc2473c33a7ebaaead80f0b54f09f7dd2bb589f089ac6f282a86e8c32da4f"
   }
-  icons { git = "https://github.com/someone/assets", rev = "main", dir = "dyn/icons" }
+  icons { git = "https://github.com/someone/assets", rev = main, dir = dyn/icons }
 }
+```
+
+Words such as `main`, `v1.2.0` and `../tables` need no quotes. URLs do (they
+hold `//`), and so does a hash that starts with a digit. The same
+dependencies can be written with dotted keys, one line each:
+
+```dcf
+dependencies.tables.git = ../tables
+dependencies.dynjson.git = "https://github.com/someone/dynjson"
+dependencies.dynjson.rev = v1.2.0
 ```
 
 Each member names a dependency: lowercase letters, digits and `_`. It has one
@@ -34,7 +44,16 @@ source:
 - `dir` takes one subdirectory of the repository or archive as the package.
 
 [`dyn.schema.dcf`](dyn.schema.dcf) is the schema `dyn get` checks the manifest
-with; `dyn get --schema` prints it.
+with; `dyn get --schema` prints it. Like every DCF schema it is a list of type
+lines, `key: type`, with `///` lines that document each key:
+
+```dcf
+dependencies: map {
+  /// A git repository: a URL or a path. Give git or archive, not both.
+  git: string
+  ...
+}
+```
 
 ## The lock: dyn.lock
 
