@@ -1,0 +1,54 @@
+#target(arch: wasm32)
+// WebAssembly runs one thread here: plain loads and stores are atomic.
+
+pub fn load_u32(cell: *const AtomicU32, order: Ordering) u32 {
+  return cell.value
+}
+
+pub fn store_u32(cell: *AtomicU32, desired: u32, order: Ordering) {
+  cell.value = desired
+}
+
+pub fn exchange_u32(cell: *AtomicU32, desired: u32, order: Ordering) u32 {
+  old := cell.value
+  cell.value = desired
+  return old
+}
+
+pub fn compare_exchange_u32(cell: *AtomicU32, expected: u32, desired: u32, order: Ordering) bool {
+  if cell.value != expected { return false }
+  cell.value = desired
+  return true
+}
+
+pub fn fetch_add_u32(cell: *AtomicU32, amount: u32, order: Ordering) u32 {
+  old := cell.value
+  cell.value = #wrapping(old + amount)
+  return old
+}
+
+pub fn load_u64(cell: *const AtomicU64, order: Ordering) u64 {
+  return cell.value
+}
+
+pub fn store_u64(cell: *AtomicU64, desired: u64, order: Ordering) {
+  cell.value = desired
+}
+
+pub fn exchange_u64(cell: *AtomicU64, desired: u64, order: Ordering) u64 {
+  old := cell.value
+  cell.value = desired
+  return old
+}
+
+pub fn compare_exchange_u64(cell: *AtomicU64, expected: u64, desired: u64, order: Ordering) bool {
+  if cell.value != expected { return false }
+  cell.value = desired
+  return true
+}
+
+pub fn fetch_add_u64(cell: *AtomicU64, amount: u64, order: Ordering) u64 {
+  old := cell.value
+  cell.value = #wrapping(old + amount)
+  return old
+}

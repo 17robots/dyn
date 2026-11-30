@@ -1,32 +1,103 @@
 #target(arch: x86_64, kernel: none)
 // x86-64 privileged and special instructions for ring-0 code (x86_64-none).
-// Each function is the instruction itself: the compiler emits it where the
-// call is, with the arguments in their usual registers and no call or
-// runtime routine, in debug and release builds alike. Taking one's address
-// is a compile error; wrap it in a function for that.
+// Each function is one #asm block, so a release build's call costs the
+// instruction itself plus the moves into the registers it requires.
 
-// Port I/O: in and out with the port in dx.
-pub extern fn inb "dyn_insn_x86_64_inb"(port: u16) u8
-pub extern fn inw "dyn_insn_x86_64_inw"(port: u16) u16
-pub extern fn inl "dyn_insn_x86_64_inl"(port: u16) u32
-pub extern fn outb "dyn_insn_x86_64_outb"(port: u16, value: u8)
-pub extern fn outw "dyn_insn_x86_64_outw"(port: u16, value: u16)
-pub extern fn outl "dyn_insn_x86_64_outl"(port: u16, value: u32)
+// Port I/O: in and out with the port in dx and the value in al, ax or eax.
+pub fn inb(port: u16) u8 {
+  value: u8 = 0
+  #asm("in {}, {}", value, port)
+  return value
+}
+
+pub fn inw(port: u16) u16 {
+  value: u16 = 0
+  #asm("in {}, {}", value, port)
+  return value
+}
+
+pub fn inl(port: u16) u32 {
+  value: u32 = 0
+  #asm("in {}, {}", value, port)
+  return value
+}
+
+pub fn outb(port: u16, value: u8) {
+  #asm("out {}, {}", port, value)
+}
+
+pub fn outw(port: u16, value: u16) {
+  #asm("out {}, {}", port, value)
+}
+
+pub fn outl(port: u16, value: u32) {
+  #asm("out {}, {}", port, value)
+}
 
 // Control registers.
-pub extern fn read_cr0 "dyn_insn_x86_64_read_cr0"() u64
-pub extern fn read_cr2 "dyn_insn_x86_64_read_cr2"() u64
-pub extern fn read_cr3 "dyn_insn_x86_64_read_cr3"() u64
-pub extern fn read_cr4 "dyn_insn_x86_64_read_cr4"() u64
-pub extern fn write_cr0 "dyn_insn_x86_64_write_cr0"(value: u64)
-pub extern fn write_cr2 "dyn_insn_x86_64_write_cr2"(value: u64)
+pub fn read_cr0() u64 {
+  value: u64 = 0
+  #asm("mov {}, cr0", value)
+  return value
+}
+
+pub fn read_cr2() u64 {
+  value: u64 = 0
+  #asm("mov {}, cr2", value)
+  return value
+}
+
+pub fn read_cr3() u64 {
+  value: u64 = 0
+  #asm("mov {}, cr3", value)
+  return value
+}
+
+pub fn read_cr4() u64 {
+  value: u64 = 0
+  #asm("mov {}, cr4", value)
+  return value
+}
+
+pub fn write_cr0(value: u64) {
+  #asm("mov cr0, {}", value)
+}
+
+pub fn write_cr2(value: u64) {
+  #asm("mov cr2, {}", value)
+}
+
 // Loads a page-table root; flushes non-global TLB entries.
-pub extern fn write_cr3 "dyn_insn_x86_64_write_cr3"(value: u64)
-pub extern fn write_cr4 "dyn_insn_x86_64_write_cr4"(value: u64)
+pub fn write_cr3(value: u64) {
+  #asm("mov cr3, {}", value)
+}
+
+pub fn write_cr4(value: u64) {
+  #asm("mov cr4, {}", value)
+}
 
 // Model-specific registers: edx:eax as one u64.
-pub extern fn rdmsr "dyn_insn_x86_64_rdmsr"(msr: u32) u64
-pub extern fn wrmsr "dyn_insn_x86_64_wrmsr"(msr: u32, value: u64)
+pub fn rdmsr(msr: u32) u64 {
+  value: u64 = 0
+  #asm({
+    "mov ecx, {}"
+    "rdmsr"
+    "shl rdx, 32"
+    "or rax, rdx"
+    "mov {}, rax"
+  }, msr, value)
+  return value
+}
+
+pub fn wrmsr(msr: u32, value: u64) {
+  #asm({
+    "mov ecx, {}"
+    "mov rax, {}"
+    "mov rdx, rax"
+    "shr rdx, 32"
+    "wrmsr"
+  }, msr, value)
+}
 
 // The operand of lgdt and lidt: the table's size in bytes minus one, and
 // its address.
@@ -35,20 +106,52 @@ pub packed struct DescriptorPointer {
   base: u64,
 }
 
-pub extern fn lgdt "dyn_insn_x86_64_lgdt"(pointer: *const DescriptorPointer)
-pub extern fn lidt "dyn_insn_x86_64_lidt"(pointer: *const DescriptorPointer)
+pub fn lgdt(pointer: *const DescriptorPointer) {
+  #asm("lgdt [{}]", pointer)
+}
+
+pub fn lidt(pointer: *const DescriptorPointer) {
+  #asm("lidt [{}]", pointer)
+}
+
 // Loads the task register with a TSS selector.
-pub extern fn ltr "dyn_insn_x86_64_ltr"(selector: u16)
+pub fn ltr(selector: u16) {
+  #asm("ltr {}", selector)
+}
 
 // Interrupts and waiting.
-pub extern fn cli "dyn_insn_x86_64_cli"()
-pub extern fn sti "dyn_insn_x86_64_sti"()
-pub extern fn hlt "dyn_insn_x86_64_hlt"()
+pub fn cli() {
+  #asm("cli")
+}
+
+pub fn sti() {
+  #asm("sti")
+}
+
+pub fn hlt() {
+  #asm("hlt")
+}
+
 // sti; hlt: an interrupt that arrives between them still wakes the hlt.
-pub extern fn sti_hlt "dyn_insn_x86_64_sti_hlt"()
-pub extern fn pause "dyn_insn_x86_64_pause"()
-// RFLAGS (pushfq; pop).
-pub extern fn flags "dyn_insn_x86_64_flags"() u64
+pub fn sti_hlt() {
+  #asm({
+    "sti"
+    "hlt"
+  })
+}
+
+pub fn pause() {
+  #asm("pause")
+}
+
+// RFLAGS (pushfq; pop), a function of its own: the push moves the stack.
+pub fn flags() u64 {
+  #asm({
+    "pushfq"
+    "pop rax"
+    "ret"
+  })
+}
 
 pub const FlagInterrupts: u64 = 0x200
 
@@ -57,13 +160,36 @@ pub fn interrupts_enabled() bool {
 }
 
 // Invalidates the TLB entry for the page holding address.
-pub extern fn invlpg "dyn_insn_x86_64_invlpg"(address: usize)
-pub extern fn rdtsc "dyn_insn_x86_64_rdtsc"() u64
-pub extern fn swapgs "dyn_insn_x86_64_swapgs"()
+pub fn invlpg(address: usize) {
+  #asm("invlpg [{}]", address)
+}
+
+pub fn rdtsc() u64 {
+  value: u64 = 0
+  #asm({
+    "rdtsc"
+    "shl rdx, 32"
+    "or rax, rdx"
+    "mov {}, rax"
+  }, value)
+  return value
+}
+
+pub fn swapgs() {
+  #asm("swapgs")
+}
+
 // The current code segment selector.
-pub extern fn read_cs "dyn_insn_x86_64_read_cs"() u16
+pub fn read_cs() u16 {
+  value: u16 = 0
+  #asm("mov {}, cs", value)
+  return value
+}
+
 // A breakpoint exception (vector 3).
-pub extern fn int3 "dyn_insn_x86_64_int3"()
+pub fn int3() {
+  #asm("int3")
+}
 
 pub struct CpuidResult {
   eax: u32,
@@ -72,11 +198,18 @@ pub struct CpuidResult {
   edx: u32,
 }
 
-extern fn cpuid_into "dyn_insn_x86_64_cpuid"(leaf: u32, subleaf: u32, result: *CpuidResult)
-
 pub fn cpuid(leaf: u32, subleaf: u32) CpuidResult {
   result: CpuidResult
-  cpuid_into(leaf, subleaf, &result)
+  at := &result
+  #asm({
+    "mov eax, {}"
+    "mov ecx, {}"
+    "cpuid"
+    "mov dword ptr [{}], eax"
+    "mov dword ptr [{} + 4], ebx"
+    "mov dword ptr [{} + 8], ecx"
+    "mov dword ptr [{} + 12], edx"
+  }, leaf, subleaf, at, at, at, at)
   return result
 }
 
@@ -88,12 +221,19 @@ pub fn cpuid(leaf: u32, subleaf: u32) CpuidResult {
 // the loader's stack for the board's (__dyn_stack_top). Then set the stack
 // limit (core/embedded/stack.set_bottom), which starts unset for an export
 // fn entry.
-pub extern fn switch_stack "dyn_insn_x86_64_switch_stack"(top: usize, next: fn())
+pub fn switch_stack(top: usize, next: fn()) {
+  #asm({
+    "mov rsp, rdi"
+    "xor ebp, ebp"
+    "call rsi"
+    "ud2"
+  })
+}
 
-// Interrupt and exception entry (dyn_x86_64_isr_table in the x86_64-none
-// runtime): isr_table[vector] is the address of that vector's stub, for an
-// IDT gate. A stub saves every integer register in an InterruptFrame, with a
-// zero error code for vectors that push none, and calls the program's
+// Interrupt and exception entry (isr.dyn): isr_table[vector] is the
+// address of that vector's stub, for an IDT gate. A stub saves every
+// integer register in an InterruptFrame, with a zero error code for vectors
+// that push none, and calls the program's
 //   export fn isr "dyn_hook_interrupt"(frame: *arch.InterruptFrame)
 // then restores the frame (the hook may rewrite it) and returns with iretq.
 // No FP or SSE state is saved. Without a hook, an interrupt is fatal (status
@@ -127,4 +267,3 @@ pub struct InterruptFrame {
 #assert(#offsetof(InterruptFrame, rip) == 136)
 #assert(#sizeof(InterruptFrame) == 176)
 
-pub extern isr_table "dyn_x86_64_isr_table": [256]u64

@@ -689,278 +689,6 @@ static void store_memory(BackendContext *ctx, DynType type) {
   type=storage_type(ctx->active_ir,type);
   isa_store_value(ctx, memory_bits(type));
 }
-/* core/embedded/mmio's RISC-V ordering helpers become their fence in place,
-   so a program that supplies its own runtime (a kernel's start file) does
-   not need to define them. The runtime still defines both for indirect use. */
-static uint32_t io_fence_word(const BackendContext *ctx, const DynIrFunction *callee) {
-  if (!(ctx->rv64 || ctx->rv32) || !callee->foreign || callee->param_count || callee->variadic ||
-      callee->return_type != DYN_TYPE_VOID || !callee->link_name) return 0;
-  if (!strcmp(callee->link_name, "dyn_io_fence_read")) return 0x08a0000fu;  /* fence i,ir */
-  if (!strcmp(callee->link_name, "dyn_io_fence_write")) return 0x0140000fu; /* fence w,o */
-  return 0;
-}
-/* core/sync/atomic's operations are the runtime's dyn_atomic_<op>_u32/_u64
-   functions, whose last parameter is the ordering's kind. Every code generator emits
-   them in place instead of calling: the ordering must then be a constant
-   where the operation is emitted, and any other value gets the strongest
-   form (SeqCst). Taking their address is a compile error (sema). */
-static bool order_acquires(unsigned order) { return order == DYN_ORDER_ACQUIRE || order == DYN_ORDER_ACQ_REL || order == DYN_ORDER_SEQ_CST; }
-static bool order_releases(unsigned order) { return order == DYN_ORDER_RELEASE || order == DYN_ORDER_ACQ_REL || order == DYN_ORDER_SEQ_CST; }
-/* RISC-V fences of the standard atomics mapping (unprivileged spec, table A.6). */
-enum { RV_FENCE_RW_RW = 0x0330000fu, RV_FENCE_R_RW = 0x0230000fu, RV_FENCE_RW_W = 0x0310000fu };
-/* RISC-V A: amo<op>/lr/sc (funct5) with aq/rl from the ordering. */
-static void rv_atomic(BackendContext *c, unsigned funct5, bool wide, unsigned order, unsigned rd, unsigned rs1, unsigned rs2) {
-  bool aq = order_acquires(order), rl = order_releases(order);
-  if (funct5 == 2) rl = order == DYN_ORDER_SEQ_CST; /* lr: .aqrl only for SeqCst */
-  if (funct5 == 3) aq = false;                  /* sc */
-  word(c, funct5 << 27 | (unsigned)aq << 26 | (unsigned)rl << 25 | rs2 << 20 | rs1 << 15 | (wide ? 3u : 2u) << 12 | rd << 7 | 0x2f);
-}
-/* RISC-V atomics in place, from address register a, operand b, expected x
-   (compare-exchange; desired is b) into rd, with t0/t1 temporaries. wide
-   selects .d. Loads and stores take the fences of the standard mapping.
-   Compare-exchange sign-extends a 32-bit expected value as lr.w does. */
-static void rv_atomic_inline(BackendContext *c, DynAtomicOp op, bool wide, unsigned order, unsigned rd, unsigned a,
-                             unsigned b, unsigned x, unsigned t0, unsigned t1) {
-  unsigned f3 = wide ? 3 : 2;
-  switch (op) {
-  case DYN_ATOMIC_LOAD:
-    if (order == DYN_ORDER_SEQ_CST) word(c, RV_FENCE_RW_RW);
-    rv_i(c, 3, rd, a, 0, wide || c->rv32 ? f3 : 6); /* ld / lw / lwu */
-    if (order != DYN_ORDER_RELAXED) word(c, RV_FENCE_R_RW);
-    return;
-  case DYN_ATOMIC_STORE:
-    if (order != DYN_ORDER_RELAXED) word(c, RV_FENCE_RW_W);
-    word(c, 0x23 | f3 << 12 | a << 15 | b << 20);
-    return;
-  case DYN_ATOMIC_EXCHANGE: case DYN_ATOMIC_FETCH_ADD:
-    rv_atomic(c, op == DYN_ATOMIC_EXCHANGE ? 1 : 0, wide, order, t0, a, b);
-    rv_move(c, rd, t0);
-    return;
-  case DYN_ATOMIC_COMPARE_EXCHANGE: {
-    /* 1: lr t0, (a); bne t0, x', 3f; sc t1, b, (a); bnez t1, 1b; li rd, 1; j 4f; 3: li rd, 0; 4: */
-    size_t loop = c->text.n;
-    rv_atomic(c, 2, wide, order, t0, a, 0);
-    unsigned expected = x;
-    if (!wide && !c->rv32) { rv_i(c, 0x1b, t1, x, 0, 0); expected = t1; } /* sext.w */
-    rv_b(c, t0, expected, 1, 20);
-    rv_atomic(c, 3, wide, order, t1, a, b);
-    rv_b(c, t1, 0, 1, (int)((int64_t)loop - (int64_t)c->text.n));
-    rv_i(c, 0x13, rd, 0, 1, 0);
-    rv_b(c, 0, 0, 0, 8);
-    rv_i(c, 0x13, rd, 0, 0, 0);
-    return;
-  }
-  default: c->text.failed = true;
-  }
-}
-/* AArch64 exclusive pairs and acquire/release accesses, as the runtime had
-   them: ldar/stlr for ordered loads and stores, ld[a]xr/st[l]xr loops. */
-static uint32_t a64_exclusive(bool load, bool wide, bool ordered, unsigned status, unsigned rt, unsigned rn) {
-  uint32_t base = load ? 0x885f7c00u : 0x88007c00u;
-  return base | (uint32_t)wide << 30 | (uint32_t)ordered << 15 | (load ? 0 : status << 16) | rn << 5 | rt;
-}
-static void a64_atomic_inline(BackendContext *c, DynAtomicOp op, bool wide, unsigned order, unsigned rd, unsigned a,
-                              unsigned b, unsigned x, unsigned t0, unsigned t1) {
-  uint32_t sf = wide ? 0x80000000u : 0;
-  bool acquire = order_acquires(order), release = order_releases(order);
-  switch (op) {
-  case DYN_ATOMIC_LOAD:
-    if (order == DYN_ORDER_RELAXED) a64_word(c, (wide ? 0xf9400000u : 0xb9400000u) | a << 5 | rd); /* ldr */
-    else a64_word(c, (wide ? 0xc8dffc00u : 0x88dffc00u) | a << 5 | rd);                        /* ldar */
-    return;
-  case DYN_ATOMIC_STORE:
-    if (order == DYN_ORDER_RELAXED) a64_word(c, (wide ? 0xf9000000u : 0xb9000000u) | a << 5 | b);  /* str */
-    else a64_word(c, (wide ? 0xc89ffc00u : 0x889ffc00u) | a << 5 | b);                         /* stlr */
-    return;
-  case DYN_ATOMIC_EXCHANGE:
-    /* 1: ldxr t0, [a]; stxr w t1, b, [a]; cbnz w t1, 1b; mov rd, t0 */
-    a64_word(c, a64_exclusive(true, wide, acquire, 0, t0, a));
-    a64_word(c, a64_exclusive(false, wide, release, t1, b, a));
-    a64_word(c, 0x35000000u | (uint32_t)(-2 & 0x7ffff) << 5 | t1);
-    a64_word(c, 0x2a0003e0u | sf | t0 << 16 | rd);
-    return;
-  case DYN_ATOMIC_FETCH_ADD:
-    /* 1: ldxr t0, [a]; add t0, t0, b; stxr w t1, t0, [a]; cbnz w t1, 1b; sub rd, t0, b */
-    a64_word(c, a64_exclusive(true, wide, acquire, 0, t0, a));
-    a64_word(c, 0x0b000000u | sf | b << 16 | t0 << 5 | t0);
-    a64_word(c, a64_exclusive(false, wide, release, t1, t0, a));
-    a64_word(c, 0x35000000u | (uint32_t)(-3 & 0x7ffff) << 5 | t1);
-    a64_word(c, 0x4b000000u | sf | b << 16 | t0 << 5 | rd);
-    return;
-  case DYN_ATOMIC_COMPARE_EXCHANGE:
-    /* 1: ldxr t0, [a]; cmp t0, x; b.ne 2f; stxr w t0, b, [a]; cbnz w t0, 1b;
-       2: clrex; cset rd, eq. The status reuses t0: the compare is done. */
-    a64_word(c, a64_exclusive(true, wide, acquire, 0, t0, a));
-    a64_word(c, 0x6b00001fu | sf | x << 16 | t0 << 5);
-    a64_word(c, 0x54000001u | 3u << 5);
-    a64_word(c, a64_exclusive(false, wide, release, t0, b, a));
-    a64_word(c, 0x35000000u | (uint32_t)(-4 & 0x7ffff) << 5 | t0);
-    a64_word(c, 0xd503305fu);
-    a64_word(c, 0x1a9f17e0u | rd);
-    return;
-  default: c->text.failed = true;
-  }
-  (void)t1;
-}
-/* x86-64: plain moves for loads and non-SeqCst stores (x86-TSO), xchg for a
-   SeqCst store and exchange, lock xadd, lock cmpxchg (expected in eax). The
-   ABI registers: a address, b operand or desired; eax result. */
-static void x86_atomic_rex(BackendContext *c, bool wide, unsigned reg, unsigned rm) {
-  if (wide || reg >= 8 || rm >= 8) byte(c, 0x40 | (unsigned)wide << 3 | (reg >> 3) << 2 | (rm >> 3));
-}
-static void x86_atomic_mem(BackendContext *c, int prefix, bool wide, unsigned op1, int op2, unsigned reg, unsigned base) {
-  if (prefix >= 0) byte(c, (unsigned)prefix);
-  x86_atomic_rex(c, wide, reg, base);
-  byte(c, op1);
-  if (op2 >= 0) byte(c, (unsigned)op2);
-  if ((base & 7) == 4) { byte(c, 0x04 | (reg & 7) << 3); byte(c, 0x24); }        /* [rsp/r12] */
-  else if ((base & 7) == 5) { byte(c, 0x45 | (reg & 7) << 3); byte(c, 0); }      /* [rbp/r13 + 0] */
-  else byte(c, (reg & 7) << 3 | (base & 7));
-}
-/* The tree emitter's call site, with the arguments in their ABI registers:
-   the instructions in place of the call, leaving the result where the
-   routine would. False when the target has no in-place form (64-bit cells
-   on RISC-V32 and Thumb keep the runtime routine). */
-static bool atomic_tree_body(BackendContext *c, DynAtomicCall atomic, unsigned order) {
-  bool wide = atomic.bits == 64;
-  DynAtomicOp op = atomic.op;
-  if ((c->rv32 || c->t32) && wide) return false;
-  if (c->rv64 || c->rv32) {
-    if (op == DYN_ATOMIC_COMPARE_EXCHANGE) rv_atomic_inline(c, op, wide, order, 10, 10, 12, 11, 5, 6);
-    else rv_atomic_inline(c, op, wide, order, 10, 10, 11, 11, 5, 6);
-    return !c->text.failed;
-  }
-  if (c->a64) {
-    if (op == DYN_ATOMIC_COMPARE_EXCHANGE) a64_atomic_inline(c, op, wide, order, 0, 0, 2, 1, 16, 17);
-    else a64_atomic_inline(c, op, wide, order, 0, 0, 1, 1, 16, 17);
-    return !c->text.failed;
-  }
-  if (c->t32) {
-    /* ARMv7-M: dmb around ldrex/strex loops (r3, r12 temporaries). */
-    bool acquire = order_acquires(order), release = order_releases(order);
-    if (release || (op == DYN_ATOMIC_LOAD && order == DYN_ORDER_SEQ_CST)) t32w(c, 0xF3BF, 0x8F5F); /* dmb sy */
-    if (op == DYN_ATOMIC_LOAD) t32w(c, 0xF8D0, 0x0000);                                      /* ldr.w r0, [r0] */
-    else if (op == DYN_ATOMIC_STORE) t32w(c, 0xF8C0, 0x1000);                                /* str.w r1, [r0] */
-    else if (op == DYN_ATOMIC_EXCHANGE || op == DYN_ATOMIC_FETCH_ADD) {
-      size_t loop = c->text.n;
-      t32w(c, 0xE850, 0x2F00);                                                           /* ldrex r2, [r0] */
-      if (op == DYN_ATOMIC_FETCH_ADD) { t32w(c, 0xEB02, 0x0C01); t32w(c, 0xE840, 0xC300); }  /* add.w r12, r2, r1; strex r3, r12, [r0] */
-      else t32w(c, 0xE840, 0x1300);                                                      /* strex r3, r1, [r0] */
-      t32w(c, 0xF1B3, 0x0F00);                                                           /* cmp.w r3, #0 */
-      t32_back(c, loop, T32_NE);
-      t16(c, 0x4610);                                                                    /* mov r0, r2 */
-    } else {
-      size_t loop = c->text.n;
-      t32w(c, 0xE850, 0x3F00);                                                           /* ldrex r3, [r0] */
-      t32w(c, 0xEBB3, 0x0F01);                                                           /* cmp.w r3, r1 */
-      size_t fail = t32_skip(c, T32_NE);
-      t32w(c, 0xE840, 0x2C00);                                                           /* strex r12, r2, [r0] */
-      t32w(c, 0xF1BC, 0x0F00);                                                           /* cmp.w r12, #0 */
-      t32_back(c, loop, T32_NE);
-      t32w(c, 0xF04F, 0x0001);                                                           /* mov.w r0, #1 */
-      size_t done = t32_jump(c);
-      t32_land(c, fail);
-      t32w(c, 0xF3BF, 0x8F2F);                                                           /* clrex */
-      t32w(c, 0xF04F, 0x0000);                                                           /* mov.w r0, #0 */
-      t32_land(c, done);
-    }
-    if (acquire || (op == DYN_ATOMIC_STORE && order == DYN_ORDER_SEQ_CST)) t32w(c, 0xF3BF, 0x8F5F);
-    return !c->text.failed;
-  }
-  /* x86-64: System V rdi, rsi, rdx; Microsoft x64 rcx, rdx, r8. */
-  unsigned a = c->win64 ? 1 : 7, b = c->win64 ? 2 : 6, d = c->win64 ? 8 : 2;
-  switch (op) {
-  case DYN_ATOMIC_LOAD: x86_atomic_mem(c, -1, wide, 0x8b, -1, 0, a); break;                      /* mov eax, [a] */
-  case DYN_ATOMIC_STORE:
-    x86_atomic_mem(c, -1, wide, order == DYN_ORDER_SEQ_CST ? 0x87 : 0x89, -1, b, a);            /* xchg/mov [a], b */
-    break;
-  case DYN_ATOMIC_EXCHANGE:
-    x86_atomic_rex(c, wide, b, 0); byte(c, 0x89); byte(c, 0xc0 | (b & 7) << 3);             /* mov eax, b */
-    x86_atomic_mem(c, -1, wide, 0x87, -1, 0, a);                                            /* xchg [a], eax */
-    break;
-  case DYN_ATOMIC_FETCH_ADD:
-    x86_atomic_rex(c, wide, b, 0); byte(c, 0x89); byte(c, 0xc0 | (b & 7) << 3);             /* mov eax, b */
-    x86_atomic_mem(c, 0xf0, wide, 0x0f, 0xc1, 0, a);                                        /* lock xadd [a], eax */
-    break;
-  case DYN_ATOMIC_COMPARE_EXCHANGE:
-    x86_atomic_rex(c, wide, b, 0); byte(c, 0x89); byte(c, 0xc0 | (b & 7) << 3);             /* mov eax, expected */
-    x86_atomic_mem(c, 0xf0, wide, 0x0f, 0xb1, d, a);                                        /* lock cmpxchg [a], desired */
-    byte(c, 0x0f); byte(c, 0x94); byte(c, 0xc0);                                            /* sete al */
-    byte(c, 0x0f); byte(c, 0xb6); byte(c, 0xc0);                                            /* movzx eax, al */
-    break;
-  default: c->text.failed = true;
-  }
-  return !c->text.failed;
-}
-/* core/arch's instructions (dyn_insn_*), for this target: "riscv64" or
-   "x86_64" (System V argument registers), else NULL. */
-static const char *insn_arch(const BackendContext *c) {
-  if (c->rv64) return "riscv64";
-  if (!c->a64 && !c->rv32 && !c->t32 && !c->win64 && !c->winarm64) return "x86_64";
-  return NULL;
-}
-/* An instruction in place of the call, the arguments in their C ABI
-   registers (a0.. / rdi, rsi, rdx) and the result left in a0 / rax, as the
-   callee would. Only registers a call may change are changed. */
-static bool insn_body(BackendContext *ctx, DynInsn insn) {
-  if (ctx->rv64) {
-    const unsigned a0 = 10, a1 = 11;
-    switch (insn.kind) {
-    case DYN_INSN_RV_CSR_READ: word(ctx, 0x73u | a0 << 7 | 2u << 12 | insn.number << 20); return true;      /* csrr a0, csr */
-    case DYN_INSN_RV_CSR_WRITE: word(ctx, 0x73u | 1u << 12 | a0 << 15 | insn.number << 20); return true;    /* csrw csr, a0 */
-    case DYN_INSN_RV_CSR_SET: word(ctx, 0x73u | 2u << 12 | a0 << 15 | insn.number << 20); return true;      /* csrs csr, a0 */
-    case DYN_INSN_RV_CSR_CLEAR: word(ctx, 0x73u | 3u << 12 | a0 << 15 | insn.number << 20); return true;    /* csrc csr, a0 */
-    case DYN_INSN_RV_CSR_SWAP: word(ctx, 0x73u | a0 << 7 | 1u << 12 | a0 << 15 | insn.number << 20); return true; /* csrrw a0, csr, a0 */
-    case DYN_INSN_RV_SFENCE_VMA: word(ctx, 0x12000073u); return true;
-    case DYN_INSN_RV_SFENCE_VMA_ADDRESS: word(ctx, 0x12000073u | a0 << 15); return true;
-    case DYN_INSN_RV_SFENCE_VMA_ASID: word(ctx, 0x12000073u | a0 << 20); return true;
-    case DYN_INSN_RV_SFENCE_VMA_BOTH: word(ctx, 0x12000073u | a0 << 15 | a1 << 20); return true;
-    case DYN_INSN_RV_FENCE: word(ctx, 0x0ff0000fu); return true;   /* fence iorw, iorw */
-    case DYN_INSN_RV_FENCE_I: word(ctx, 0x0000100fu); return true;
-    case DYN_INSN_RV_WFI: word(ctx, 0x10500073u); return true;
-    case DYN_INSN_RV_ECALL: word(ctx, 0x00000073u); return true;   /* SBI: a0-a5, a6 FID, a7 EID; a0 error, a1 value */
-    case DYN_INSN_RV_EBREAK: word(ctx, 0x00100073u); return true;
-    case DYN_INSN_RV_SWITCH_STACK:
-      /* mv sp, a0; li s0, 0; jalr a1; ebreak: next never returns. */
-      word(ctx, 0x00050113u); word(ctx, 0x00000413u); word(ctx, 0x000580e7u); word(ctx, 0x00100073u);
-      return true;
-    default: return false;
-    }
-  }
-  switch (insn.kind) {
-  case DYN_INSN_X86_IN8: CODE(0x89, 0xfa, 0xec, 0x0f, 0xb6, 0xc0); return true;         /* mov edx, edi; in al, dx; movzx eax, al */
-  case DYN_INSN_X86_IN16: CODE(0x89, 0xfa, 0x66, 0xed, 0x0f, 0xb7, 0xc0); return true;  /* in ax, dx; movzx eax, ax */
-  case DYN_INSN_X86_IN32: CODE(0x89, 0xfa, 0xed); return true;                          /* in eax, dx */
-  case DYN_INSN_X86_OUT8: CODE(0x89, 0xfa, 0x89, 0xf0, 0xee); return true;              /* mov edx, edi; mov eax, esi; out dx, al */
-  case DYN_INSN_X86_OUT16: CODE(0x89, 0xfa, 0x89, 0xf0, 0x66, 0xef); return true;
-  case DYN_INSN_X86_OUT32: CODE(0x89, 0xfa, 0x89, 0xf0, 0xef); return true;
-  case DYN_INSN_X86_READ_CR: CODE(0x0f, 0x20, 0xc0 | insn.number << 3); return true;   /* mov rax, crN */
-  case DYN_INSN_X86_WRITE_CR: CODE(0x0f, 0x22, 0xc7 | insn.number << 3); return true;  /* mov crN, rdi */
-  case DYN_INSN_X86_RDMSR: CODE(0x89, 0xf9, 0x0f, 0x32, 0x48, 0xc1, 0xe2, 0x20, 0x48, 0x09, 0xd0); return true; /* mov ecx, edi; rdmsr; shl rdx, 32; or rax, rdx */
-  case DYN_INSN_X86_WRMSR: CODE(0x89, 0xf9, 0x89, 0xf0, 0x48, 0x89, 0xf2, 0x48, 0xc1, 0xea, 0x20, 0x0f, 0x30); return true; /* ecx, eax, rdx >> 32; wrmsr */
-  case DYN_INSN_X86_LGDT: CODE(0x0f, 0x01, 0x17); return true;     /* lgdt [rdi] */
-  case DYN_INSN_X86_LIDT: CODE(0x0f, 0x01, 0x1f); return true;     /* lidt [rdi] */
-  case DYN_INSN_X86_LTR: CODE(0x0f, 0x00, 0xdf); return true;      /* ltr di */
-  case DYN_INSN_X86_CLI: CODE(0xfa); return true;
-  case DYN_INSN_X86_STI: CODE(0xfb); return true;
-  case DYN_INSN_X86_HLT: CODE(0xf4); return true;
-  case DYN_INSN_X86_STI_HLT: CODE(0xfb, 0xf4); return true;        /* the interrupt shadow: no interrupt between them */
-  case DYN_INSN_X86_INVLPG: CODE(0x0f, 0x01, 0x3f); return true;   /* invlpg [rdi] */
-  case DYN_INSN_X86_RDTSC: CODE(0x0f, 0x31, 0x48, 0xc1, 0xe2, 0x20, 0x48, 0x09, 0xd0); return true;
-  case DYN_INSN_X86_CPUID:
-    /* cpuid(leaf, subleaf, out *[4]u32): rbx is callee-saved, kept in r9. */
-    CODE(0x49, 0x89, 0xd0, 0x49, 0x89, 0xd9, 0x89, 0xf8, 0x89, 0xf1, 0x0f, 0xa2);
-    CODE(0x41, 0x89, 0x00, 0x41, 0x89, 0x58, 0x04, 0x41, 0x89, 0x48, 0x08, 0x41, 0x89, 0x50, 0x0c, 0x4c, 0x89, 0xcb);
-    return true;
-  case DYN_INSN_X86_PAUSE: CODE(0xf3, 0x90); return true;
-  case DYN_INSN_X86_SWAPGS: CODE(0x0f, 0x01, 0xf8); return true;
-  case DYN_INSN_X86_FLAGS: CODE(0x9c, 0x58); return true;          /* pushfq; pop rax */
-  case DYN_INSN_X86_READ_CS: CODE(0x8c, 0xc8, 0x0f, 0xb7, 0xc0); return true; /* mov eax, cs; movzx eax, ax */
-  case DYN_INSN_X86_INT3: CODE(0xcc); return true;
-  case DYN_INSN_X86_SWITCH_STACK: CODE(0x48, 0x89, 0xfc, 0x31, 0xed, 0xff, 0xd6, 0x0f, 0x0b); return true; /* mov rsp, rdi; xor ebp, ebp; call rsi; ud2 */
-  default: return false;
-  }
-}
 /* The object-file symbol: the link name of an extern or export fn, else
    the module path form, heap.io.println (ir.h DynIrFunction.symbol). */
 static const char *function_name(const DynIrFunction *f) {
@@ -1862,6 +1590,12 @@ static bool call_free(const DynIrProgram *ir, DynExprId id, unsigned depth) {
 /* Value bits of a compile-time scalar: literals (normalized to their type),
    folded integer trees, and in optimized builds const globals initialized by
    such a value. */
+/* A module the runtime support object imports (core/sync/atomic) is weak
+   there: a program that imports the same module defines the same symbols,
+   and its copy wins. Imported symbols are the dotted ones. */
+static bool imported_into_runtime(const DynSource *source, const char *name) {
+  return source->context.runtime_support && strchr(name, '.');
+}
 static bool constant_bits(BackendContext *ctx, const DynIrProgram *ir, const DynIrExpr *e, uint64_t *bits,
                           unsigned depth) {
   if (depth > 8) return false;
@@ -1951,8 +1685,6 @@ static bool call_with(BackendContext *ctx, const DynIrProgram *ir, const DynIrFu
         (!callee->variadic && callee->param_count != e->item_count) || callee->param_count>e->item_count ||
         !abi_supported(ir,callee->return_type)) return false;
     packed=callee->variadic&&!callee->foreign; variadic=callee->variadic&&!packed; fixed=callee->param_count;
-    uint32_t fence=io_fence_word(ctx,callee);
-    if (fence && !e->item_count) { word(ctx,fence); return !ctx->text.failed; }
     /* Preflight the complete trusted signature before evaluating any operand.
        Snapshot in source order: nested argument calls may destroy A/C/D. */
     unsigned math_arity=callee->math_intrinsic == DYN_MATH_INTRINSIC_FMA ? 3 :
@@ -2077,19 +1809,7 @@ static bool call_with(BackendContext *ctx, const DynIrProgram *ir, const DynIrFu
   if (sret) isa_result_pointer(ctx, ctx->temporary_offsets[e-ir->expressions]);
   if (variadic && !ctx->a64 && !ctx->rv64 && !ctx->rv32 && !ctx->t32 && !ctx->win64) { byte(ctx,0xb8); word(ctx,fp); } /* SysV vector register count in AL. */
   if (indirect) isa_call_stack(ctx, reserved+argument_count*slot);
-  else {
-    /* core/sync/atomic's operations and core/arch's instructions run in
-       place of the call. */
-    DynInsn insn=dyn_insn_call(ir,callee,insn_arch(ctx));
-    DynAtomicCall atomic=dyn_atomic_call(ir,callee);
-    uint64_t order=0;
-    bool known=atomic.op!=DYN_ATOMIC_NONE && e->item_count &&
-               ir->items[e->item_start+e->item_count-1].expression<ir->expression_count &&
-               constant_bits(ctx,ir,&ir->expressions[ir->items[e->item_start+e->item_count-1].expression],&order,0);
-    if (insn.kind!=DYN_INSN_NONE) { if (!insn_body(ctx,insn)) ctx->text.failed=true; }
-    else if (atomic.op==DYN_ATOMIC_NONE || !atomic_tree_body(ctx,atomic,dyn_atomic_order(atomic.op,known,order)))
-      isa_call_symbol(ctx, ctx->function_symbols[e->integer]);
-  }
+  else isa_call_symbol(ctx, ctx->function_symbols[e->integer]);
   isa_release(ctx, (pushed + indirect) * slot + reserved);
   ctx->stack_slots -= pushed + indirect;
   if (ctx->rv32) rv32_call_result(ctx, e->type);
@@ -3007,6 +2727,31 @@ static bool block_statements_value(BackendContext *ctx, const DynIrProgram *ir, 
         const DynIrEnum *en=&ir->enums[type-DYN_TYPE_ENUM_BASE];
         uint32_t tag_size=(memory_bits(en->tag_type)+7)/8,a=(uint32_t)en->payload_alignment;
         payload_offset=(tag_size+a-1)&~(a-1);
+      }
+      /* A constant integer subject (an atomic ordering after inlining) runs
+         only its arm. */
+      uint64_t known;
+      if (!payload && !any && !dyn_type_is_enum(type) && constant_bits(ctx,ir,&ir->expressions[s->expression],&known,0)) {
+        bool sign_known=signed_scalar(storage_type(ir,type));
+        const DynIrCaseArm *chosen=NULL;
+        for (uint32_t i=0;i<s->case_arm_count && !chosen;++i) {
+          const DynIrCaseArm *a=&ir->case_arms[s->case_arm_start+i];
+          if ((uint64_t)a->pattern_start+a->pattern_count > ir->pattern_count || a->local_id!=UINT32_MAX) return false;
+          for (uint32_t j=0;j<a->pattern_count && !chosen;++j) {
+            const DynIrPattern *p=&ir->patterns[a->pattern_start+j];
+            if (p->is_enum || p->is_type) return false;
+            bool in=sign_known ? (int64_t)p->first<=(int64_t)known && (int64_t)known<=(int64_t)p->last
+                               : p->first<=known && known<=p->last;
+            if (in) chosen=a;
+          }
+          if (!chosen && a->wildcard) chosen=a;
+        }
+        if (chosen) {
+          bool arm_falls;
+          if (!block(ctx,ir,f,chosen->body_start,chosen->body_count,depth+1,&arm_falls)) return false;
+          reachable &= arm_falls;
+          continue;
+        }
       }
       if (reference) { if (!payload || !address(ctx,ir,f,s->expression,0)) return false; }
       else if (!expression(ctx,ir,f,s->expression,0)) return false;
@@ -4122,13 +3867,6 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     if (ir->functions[i].exported && ir->functions[i].link_name && !strcmp(ir->functions[i].link_name, entry_board->entry))
       ctx->entry_function = i;
   if (!reachable_functions(ctx, source, ir)) { dyn_location_free(&locations); return false; }
-  /* Runtime functions emitted in place get no symbol: nothing calls them. */
-  for (size_t i=0;i<ir->function_count;++i) {
-    DynAtomicCall atomic=dyn_atomic_call(ir,&ir->functions[i]);
-    if ((atomic.op!=DYN_ATOMIC_NONE && !((ctx->rv32||ctx->t32) && atomic.bits==64)) || io_fence_word(ctx,&ir->functions[i]) ||
-        dyn_insn_call(ir,&ir->functions[i],insn_arch(ctx)).kind!=DYN_INSN_NONE)
-      ctx->function_live[i]=false;
-  }
   if (ctx->no_float && !no_float_check(ctx, source, ir)) { dyn_location_free(&locations); return false; }
   unsigned mapping_symbol=ctx->dwarf?7:2;
   unsigned section_symbols=mapping_symbol+(ctx->t32?1:0);
@@ -4306,7 +4044,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
       ctx->globals_data.n=at+size;
     }
     symbols[ctx->global_symbols[i]]=(Elf64_Sym){.st_name=(Elf64_Word)names,
-      .st_info=ELF64_ST_INFO(g->foreign||g->is_public?STB_GLOBAL:STB_LOCAL,STT_OBJECT),.st_shndx=g->foreign?SHN_UNDEF:placed?(Elf64_Half)(ctx->dwarf?23+2*(placed-1):15+2*(placed-1)):ctx->global_data[i]?13:ctx->global_static[i]?11:8,.st_value=at,.st_size=size};
+      .st_info=ELF64_ST_INFO(g->foreign||g->is_public?(imported_into_runtime(source,name)?STB_WEAK:STB_GLOBAL):STB_LOCAL,STT_OBJECT),.st_shndx=g->foreign?SHN_UNDEF:placed?(Elf64_Half)(ctx->dwarf?23+2*(placed-1):15+2*(placed-1)):ctx->global_data[i]?13:ctx->global_static[i]?11:8,.st_value=at,.st_size=size};
     if (limit_word && !source->context.runtime_support) {
       uint32_t offset;
       if (!stack_limit_word(ctx,&offset)) goto done;
@@ -4358,7 +4096,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     if (ctx->dwarf && !f->foreign && !f->asm_only &&
         (!dwarf_variables(ctx, ir, f) || !backend_dwarf_end(ctx->dwarf,ctx->text.n))) goto done;
     symbols[ctx->function_symbols[i]] = (Elf64_Sym){.st_name = (Elf64_Word)names,
-      .st_info = ELF64_ST_INFO(f->foreign||f->is_public||f->is_main||f->exported||f->linked?STB_GLOBAL:STB_LOCAL, STT_FUNC), .st_shndx = f->foreign ? SHN_UNDEF : 1,
+      .st_info = ELF64_ST_INFO(f->foreign||f->is_public||f->is_main||f->exported||f->linked?(imported_into_runtime(source,name)&&!f->foreign?STB_WEAK:STB_GLOBAL):STB_LOCAL, STT_FUNC), .st_shndx = f->foreign ? SHN_UNDEF : 1,
       .st_value = f->foreign ? 0 : begin, .st_size = ctx->text.n - begin};
     if (source->context.runtime_support && !f->foreign)
       symbols[ctx->function_symbols[i]].st_other = 2; /* STV_HIDDEN */

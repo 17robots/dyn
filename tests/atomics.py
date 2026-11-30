@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""core/sync/atomic is emitted in place on every native target.
+"""core/sync/atomic is #asm in each architecture's file.
 
 Disassembly of each operation (debug and release, every native target and
-object format) shows no call to a dyn_atomic_* routine, except 64-bit cells
-on RISC-V32 and Thumb, which keep the start runtime's routines. In release
-builds the instructions follow the ordering named at the call. A
-multithreaded counter, a compare-exchange loop and a spin lock stay exact on
-the host and under QEMU user mode; wasm runs single-threaded. Taking the
-address of an in-place runtime function is an error."""
+object format) shows no runtime routine (dyn_atomic_*); 64-bit cells on
+RISC-V32 and Thumb call the module's own interrupt-masking functions. In
+release builds a case on the ordering folds after inlining, so the
+instructions follow the ordering named at the call. A multithreaded counter,
+a compare-exchange loop and a spin lock stay exact on the host and under QEMU
+user mode; wasm runs single-threaded. An operation is an ordinary function:
+its address can be taken."""
 import os
 from pathlib import Path
 import re
@@ -221,10 +222,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-atomics-') as temporary:
                 # core/sync/atomic's own functions), and the object declares none.
                 symbols = run('llvm-objdump', '-t', f'{obj}.o').stdout
                 references = sorted(set(re.findall(r'dyn_atomic_\w+', '\n'.join(sum(found.values(), [])) + symbols)))
-                if arch in ('riscv32', 'thumb'):
-                    assert references and all(name.endswith('_u64') for name in references), (label, references)
-                else:
-                    assert not references, (label, references)
+                assert not references, (label, references)
                 if mode:
                     for name, patterns in EXPECT.get(arch, {}).items():
                         text = '\n'.join(found[name])
@@ -261,13 +259,19 @@ with tempfile.TemporaryDirectory(prefix='dyn-atomics-') as temporary:
             printed = run('node', '--no-warnings', '-e', runner, wasm).stdout
             assert printed == SINGLE_EXPECTED, (mode, printed)
 
-    errors = work / 'errors'
-    errors.mkdir()
-    for declaration, symbol in (('extern fn raw "dyn_atomic_load_u32"(cell: *const u32, order: u32) u32',
-                                 'dyn_atomic_load_u32'),
-                                ('extern fn raw "dyn_io_fence_read"()', 'dyn_io_fence_read')):
-        (errors / 'main.dyn').write_text(f'{declaration}\n\nfn main() {{\n  f := raw\n  _ = f\n}}\n')
-        result = run(DYN, 'build', errors, '--quiet', '--no-cache', '--output', errors / 'out', check=False)
-        message = f'{symbol} is lowered to an instruction; wrap it in a function to take its address'
-        assert result.returncode and message in result.stdout, result.stdout
-print('PASS core/sync/atomic in place on 10 native targets (debug/release, SSA/tree), threads exact, wasm, errors')
+    address = work / 'address'
+    address.mkdir()
+    (address / 'main.dyn').write_text('''use "heap/io"
+use atomic "core/sync/atomic"
+
+fn main() {
+  load := atomic.load_u32
+  cell := atomic.atomic_u32(7)
+  io.println("{}", load(&cell, atomic.Acquire))
+}
+''')
+    for mode in ([], ['--release']):
+        exe = work / f'address{len(mode)}'
+        run(DYN, 'build', address, '--quiet', '--no-cache', '--output', exe, *mode)
+        assert run(exe).stdout == '7\n', mode
+print('PASS core/sync/atomic #asm on 10 native targets (debug/release, SSA/tree), threads exact, wasm, address')

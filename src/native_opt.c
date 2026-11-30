@@ -734,6 +734,30 @@ static DynExprId inline_expr(Inline *b, const InlineScope *scope, DynExprId id,
     e.integer = inline_expr(b, scope, (DynExprId)e.integer, depth + 1);
   e.left = inline_expr(b, scope, e.left, depth + 1);
   e.right = inline_expr(b, scope, e.right, depth + 1);
+  /* A field of a constant struct (atomic.Acquire.kind, after the inliner
+     gave the ordering parameter its constant) is the field's literal, so a
+     case on it folds. */
+  if (e.kind == DYN_EXPR_FIELD && e.left < b->out.expression_count) {
+    const DynIrExpr *record = &b->out.expressions[e.left];
+    for (unsigned hops = 0; record && record->kind == DYN_EXPR_GLOBAL && hops < 8; ++hops) {
+      const DynIrGlobal *g = record->integer < b->in->global_count ? &b->in->globals[record->integer] : NULL;
+      record = g && g->is_const && !g->foreign && g->type == record->type && g->initializer < b->in->expression_count
+                   ? &b->in->expressions[g->initializer] : NULL;
+    }
+    if (record && record->kind == DYN_EXPR_STRUCT && (uint64_t)record->item_start + record->item_count <= b->in->item_count)
+      for (uint32_t i = 0; i < record->item_count; ++i) {
+        const DynIrItem *item = &b->in->items[record->item_start + i];
+        if (item->field_index != e.integer || item->expression >= b->in->expression_count) continue;
+        DynIrExpr literal = b->in->expressions[item->expression];
+        if ((literal.kind != DYN_EXPR_INT && literal.kind != DYN_EXPR_BOOL) || literal.type != e.type) break;
+        literal.span = e.span;
+        literal.check_origin = e.check_origin;
+        uint32_t folded;
+        INLINE_APPEND(b, expression, expressions_cap, literal, folded);
+        ++b->constants;
+        return folded;
+      }
+  }
   if ((uint64_t)e.item_start + e.item_count > b->in->item_count) {
     b->failed = true;
     return DYN_NO_EXPR;
@@ -825,10 +849,24 @@ static unsigned inline_cost(const DynIrProgram *ir, uint32_t start,
             inline_cost(ir, s->else_start, s->else_count, depth + 1, discount);
     if ((uint64_t)s->case_arm_start + s->case_arm_count > ir->case_arm_count)
       return 257;
+    /* A case on an integer variable or its field (an atomic ordering's
+       kind) counts its largest arm: given a constant, it folds to that one
+       arm. */
+    const DynIrExpr *subject = s->kind == DYN_STMT_CASE && s->expression < ir->expression_count
+                                   ? &ir->expressions[s->expression] : NULL;
+    if (subject && subject->kind == DYN_EXPR_FIELD && subject->left < ir->expression_count)
+      subject = &ir->expressions[subject->left];
+    bool fold = subject && subject->kind == DYN_EXPR_NAME && s->expression < ir->expression_count &&
+                ir->expressions[s->expression].type < DYN_TYPE_STRUCT_BASE &&
+                !dyn_type_is_enum(ir->expressions[s->expression].type);
+    unsigned largest = 0;
     for (uint32_t j = 0; j < s->case_arm_count && cost <= 256; ++j) {
       const DynIrCaseArm *arm = &ir->case_arms[s->case_arm_start + j];
-      cost += 1 + inline_cost(ir, arm->body_start, arm->body_count, depth + 1, discount);
+      unsigned arm_cost = 1 + inline_cost(ir, arm->body_start, arm->body_count, depth + 1, discount);
+      if (!fold) cost += arm_cost;
+      else if (arm_cost > largest) largest = arm_cost;
     }
+    cost += largest;
   }
   return cost;
 }
@@ -2102,6 +2140,12 @@ static bool inline_program_within(DynNativeOptimization *o, bool leaf_only, bool
       }
       root = s->target;
     } else if ((s->kind == DYN_STMT_FOR && s->for_pointer) || s->kind == DYN_STMT_CASE) {
+      /* An enum case may bind its payload by reference; a case on an
+         integer, bool or text only reads its subject. */
+      if (s->kind == DYN_STMT_CASE && s->expression < b.in->expression_count &&
+          !dyn_type_is_enum(b.in->expressions[s->expression].type) &&
+          !dyn_type_is_struct(b.in->expressions[s->expression].type))
+        continue;
       root = s->expression;
     } else {
       continue;

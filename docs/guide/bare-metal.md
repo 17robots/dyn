@@ -336,12 +336,10 @@ runtime call) and 2 on x86_64 (18); `mmio.store_u32` 2 (28) and 1 (16).
 ## CPU instructions
 
 `core/arch/riscv64` and `core/arch/x86_64` give privileged and special
-instructions as ordinary-looking functions. Each one is an `extern fn` on a
-`dyn_insn_<arch>_<name>` symbol that the code generator emits in place, in
-debug and release builds alike: the arguments go to their C registers and
-the instruction follows, with no call and no runtime routine, so a kernel
-with its own start file needs nothing from Dyn's runtime for them. Taking
-one's address is a compile error; wrap it in a function for that.
+instructions as functions. Each one is a single `#asm` block (see the
+language guide), so release builds inline it to the instruction itself and
+a kernel with its own start file needs nothing from Dyn's runtime for them.
+They are ordinary functions: their address can be taken.
 
 ```dyn
 use arch "core/arch/riscv64"
@@ -360,27 +358,30 @@ fn enable_timer() {
   functions, and `read_` only for `time`, `cycle`, `instret` and `mhartid`.
   A CSR number is part of the instruction, which is why each has its own
   functions. Then `sfence_vma` (all, `_address`, `_asid`,
-  `_address_asid`), `fence`, `fence_i`, `wfi`, `ebreak` and
+  `_address_asid`), `fence`, `fence_i`, `wfi`, `ebreak`, `ecall` and
   `switch_stack(top, next)`, plus constants for the status, interrupt,
-  cause and `satp` fields.
+  cause and `satp` fields. `ecall` and `switch_stack` are asm-only
+  functions: their arguments are already in the registers the instruction
+  reads, so they are calls.
 - **x86_64**: `inb`/`inw`/`inl`, `outb`/`outw`/`outl`, `read_cr0`-`read_cr4`
   and `write_cr0`-`write_cr4`, `rdmsr`/`wrmsr`, `lgdt`/`lidt` (with
   `DescriptorPointer`), `ltr`, `cli`, `sti`, `hlt`, `sti_hlt`, `pause`,
   `flags`/`interrupts_enabled`, `invlpg`, `rdtsc`, `cpuid`, `swapgs`,
   `read_cs`, `int3` and `switch_stack(top, next)`.
 
-In release builds `arch.read_time()` is `rdtime a0` and a move into the
-register that keeps the value (9 instructions through a `.S` helper before);
-a CSR write is the instruction after its operand is in `a0`. The modules
-exist only for their architecture on bare metal: using one elsewhere is a
-compile error. `tests/core-arch.py` disassembles a program that calls every
-function and checks that each instruction is there and nothing is called.
+In release builds `arch.read_time()` is one `rdtime` into the register that
+keeps the value; a CSR write is the instruction after its operand is in any
+register. The modules exist only for their architecture on bare metal: using
+one elsewhere is a compile error. `tests/core-arch.py` disassembles a
+program that calls every function and checks that each instruction is
+there, and that a wrapper inlines to its instruction.
 
 ## Traps, harts and SBI
 
-The runtime has trap entry code a kernel can point the CPU at instead of
-writing its own (it is linked only when used; a kernel with its own entry
-just doesn't use it):
+`core/arch` has trap entry code a kernel can point the CPU at instead of
+writing its own, as asm-only functions (`trap_supervisor.dyn` and
+`trap_machine.dyn` for riscv64, `isr.dyn` for x86_64; they are linked only
+when used, and a kernel with its own entry just doesn't use them):
 
 - **riscv64**: `arch.write_stvec(arch.trap_entry())` (or `mtvec` in a
   machine-mode runtime). The entry saves `x1`-`x31` in an `arch.TrapFrame`
@@ -395,8 +396,8 @@ just doesn't use it):
   starts a hart on `stack_top` in `export fn f "dyn_hook_hart_start"(hart:
   usize)`. One stack limit word serves every hart: carve the hart's stack
   from the board's stack region, above the limit, or move the limit first.
-- **x86_64**: `arch.isr_table[vector]` is the address of a stub for each of
-  the 256 vectors, for the IDT. A stub pushes a zero error code where the CPU
+- **x86_64**: `arch.isr_table[vector]` is the address of a 16-byte stub for
+  each of the 256 vectors, for the IDT. A stub pushes a zero error code where the CPU
   pushes none, saves every integer register in an `arch.InterruptFrame`
   (176 bytes, the layout `projects/kernel-eval` used) and calls `export fn f
   "dyn_hook_interrupt"(frame: *arch.InterruptFrame)` on a 16-byte aligned
@@ -406,7 +407,7 @@ No FP or SIMD state is saved: build such kernels with `--no-float`. Without
 the hook a trap or interrupt is fatal (status 102). `tests/limine` installs
 an IDT from `isr_table`.
 
-`core/arch/riscv64/sbi` calls the SBI firmware with one in-place `ecall`:
+`core/arch/riscv64/sbi` calls the SBI firmware with `arch.ecall`:
 `spec_version`, `probe_extension`, `set_timer`, the legacy
 `console_putchar`/`console_getchar`, the debug console's
 `debug_console_write` and `debug_console_write_byte`, `hart_start`,
@@ -461,14 +462,15 @@ its own script, or pass `--linker-script`. What the compiler guarantees:
   stack limit when switching stacks.
 - **Several harts and page frames.** `core/sync/atomic` has atomics with an
   explicit ordering (`atomic.Acquire`, `atomic.SeqCst`, ...) and a `SpinLock`; `core/embedded/pages` hands out
-  fixed-size pages from one region. Every atomic operation is emitted in
-  place (RISC-V `amo*`, `lr`/`sc` and the fences of the standard mapping;
-  Thumb `ldrex`/`strex` and `dmb`), so a kernel with its own start file needs
-  no runtime routine for them. The ordering picks the instructions when it is
-  a constant at the call, as it is after release builds inline the module's
-  functions; otherwise the operation is SeqCst. 64-bit cells on RISC-V32 and
-  Thumb, which have no 64-bit atomic instructions, call the start runtime's
-  routines. Each one turns interrupts off for its two-word access and then
+  fixed-size pages from one region. Every atomic operation is `#asm` in the
+  module's file for the architecture (RISC-V `amo*`, `lr`/`sc` and the fences
+  of the standard mapping; Thumb `ldrex`/`strex` and `dmb`), so a kernel with
+  its own start file needs no runtime routine for them. A `case` on the
+  ordering picks the instructions; it folds when the ordering is a constant
+  at the call, as it is after release builds inline the module's functions.
+  64-bit cells on RISC-V32 and Thumb, which have no 64-bit atomic
+  instructions, use the module's own functions. Each one turns interrupts
+  off for its two-word access and then
   restores the previous state (Thumb `PRIMASK`, RISC-V32 `mstatus.MIE`), so
   an interrupt handler that uses the same cell never sees or causes a torn
   or lost update. They are atomic on one core only: cores that share a

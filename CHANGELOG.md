@@ -92,26 +92,26 @@ servers so they pick up the new `dyn`.
   atomics are gone: `sync.load_u32(&cell)` becomes
   `atomic.load_u32(&cell, atomic.SeqCst)` (SeqCst is what they
   did), and the compiler says so; `dyn fix` rewrites the types and
-  constructors. Each operation is now emitted in place, with no call: x86_64
-  `mov`/`xchg`/`lock xadd`/`lock cmpxchg`, AArch64 `ldar`/`stlr` and
-  `ldxr`/`stxr` loops, RISC-V `amo*`, `lr`/`sc` and fences, Thumb
-  `ldrex`/`strex` with `dmb`, choosing the instructions by the ordering when
-  it is a constant at the call (release builds inline it there) and using
-  SeqCst otherwise. A load that is SeqCst on x86_64 is one `mov`; a Relaxed
-  RISC-V add is one `amoadd`. Taking the address of a runtime function
-  emitted in place (`dyn_atomic_*`, `dyn_io_fence_*`) is an error: wrap it
-  in a function. The start runtimes keep only the 64-bit routines for
-  RISC-V32 and Thumb, which have no 64-bit atomic instructions.
+  constructors. Each operation is `#asm` in the module's file for each
+  architecture: x86_64 `mov`/`xchg`/`lock xadd`/`lock cmpxchg`, AArch64
+  `ldar`/`stlr` and `ldxr`/`stxr` loops, RISC-V `amo*`, `lr`/`sc` and
+  fences, Thumb `ldrex`/`strex` with `dmb`. A `case` on the ordering folds
+  once a release build inlines the call, so the instructions are the
+  ordering's; a debug build tests it at run time. A SeqCst load on x86_64 is
+  one `mov`; a Relaxed RISC-V add is one `amoadd`. 64-bit cells on RISC-V32
+  and Thumb, which have no 64-bit atomic instructions, use the module's own
+  functions that mask interrupts around a two-word access; wasm is plain
+  loads and stores. The operations are ordinary functions: their address
+  can be taken.
   New `core/embedded/pages`: a page pool over one region (`pool`, `take`,
   `give`, `available`, `zero_page`).
 - `#typeof` on an `any` now also finds the element type of a boxed slice or
   pointer field. A reflective reader filling a `[]Route` field can reach
   `Route`'s `TypeInfo`; before, it got an empty `Invalid` one.
-- Fix: on `riscv32-none` the runtime's 64-bit atomic routines
-  (`core/sync/atomic` `_u64` operations, which RV32 cannot do in one
-  instruction) were not atomic against interrupt handlers. They now clear
-  `mstatus.MIE` for the access and restore it, as the Thumb routines mask
-  `PRIMASK`. Still one core only. `tests/rv32-atomic-irq.py` checks it with a
+- Fix: on `riscv32-none` the 64-bit atomics (`core/sync/atomic` `_u64`
+  operations, which RV32 cannot do in one instruction) were not atomic
+  against interrupt handlers. They now clear `mstatus.MIE` for the access
+  and restore it, as the Thumb ones mask `PRIMASK`. Still one core only. `tests/rv32-atomic-irq.py` checks it with a
   timer interrupt updating the same cell.
 - Fix: `--no-float` debug builds for riscv64 still stored `fa0`-`fa7` in
   every tree-emitted prologue (module initialization, for one), which traps
@@ -143,13 +143,12 @@ servers so they pick up the new `dyn`.
   `0x80200000`). The RISC-V start runtimes keep the boot hart id and
   devicetree address in `dyn_boot_hart` and `dyn_boot_dtb`.
 - New `core/arch/riscv64` and `core/arch/x86_64`: CPU instructions as
-  functions the compiler emits in place, in debug and release, with no call
-  (`dyn_insn_*` symbols, like the atomics): riscv64 CSR read/write/set/
-  clear/swap for the supervisor and machine CSRs, `rdtime`, `sfence.vma`,
-  `fence`, `fence.i`, `wfi`, `ebreak`; x86_64 port I/O, control registers,
-  MSRs, `lgdt`/`lidt`/`ltr`, `cli`/`sti`/`hlt`, `invlpg`, `rdtsc`, `cpuid`,
-  `pause`, `swapgs`; and `switch_stack` on both. Taking their address is an
-  error.
+  functions of one `#asm` block each, which release builds inline to the
+  instruction: riscv64 CSR read/write/set/clear/swap for the supervisor and
+  machine CSRs, `rdtime`, `sfence.vma`, `fence`, `fence.i`, `wfi`,
+  `ebreak`, `ecall`; x86_64 port I/O, control registers, MSRs,
+  `lgdt`/`lidt`/`ltr`, `cli`/`sti`/`hlt`, `invlpg`, `rdtsc`, `cpuid`,
+  `pause`, `swapgs`; and `switch_stack` on both.
 - New target `x86_64-none`: ring 0 with no operating system, no FP or SIMD
   registers (`float = "none"`), always with a board (`runtime = "none"`).
   Its runtime has the hooks and panic machinery with no `syscall` and no
@@ -161,14 +160,16 @@ servers so they pick up the new `dyn`.
   entry starts on the loader's stack, so the stack limit word then starts at
   0 until the program sets it. `fmod`/`fmodf` moved to a float-only file of
   the runtime support.
-- Trap entry in the bare-metal runtimes: riscv64 `arch.trap_entry()` saves
+- Trap entry in `core/arch`, as asm-only functions: riscv64 `arch.trap_entry()` saves
   every integer register in an `arch.TrapFrame` and calls `export fn ...
   "dyn_hook_trap"(frame)`, restoring the frame and returning with
   `sret`/`mret` (`sscratch` holds the kernel stack while U-mode runs;
   `arch.trap_return(frame)` enters a user task); `arch.hart_entry()` starts
   a second hart in `"dyn_hook_hart_start"(hart)`; x86_64
   `arch.isr_table[vector]` stubs save an `arch.InterruptFrame` and call
-  `"dyn_hook_interrupt"(frame)`, returning with `iretq`. New
+  `"dyn_hook_interrupt"(frame)`, returning with `iretq`. The stubs call the
+  program's hook through an `extern fn`, which a runtime hook's `export fn`
+  may share. New
   `core/arch/riscv64/sbi`: timer, legacy and debug console, HSM
   (`hart_start`, `hart_stop`, `hart_status`), system reset, probing, with
   `SbiError` failures. `core/embedded/timer` gains `supervisor_now`,
@@ -198,6 +199,20 @@ servers so they pick up the new `dyn`.
   and assembles back to itself. `--emit-asm` now prints these instructions
   (x86_64 in `.intel_syntax noprefix`) instead of `.byte` lines wherever
   the table decodes them exactly.
+- The compiler no longer knows `core/sync/atomic`, `core/arch` or the mmio
+  fences by name: they are `#asm` in the library, and the in-place lowering
+  of `dyn_atomic_*`, `dyn_io_fence_*` and `dyn_insn_*` externs is gone, with
+  the runtime's 64-bit atomic routines (RISC-V32, Thumb), the riscv64 trap
+  entry, trap return and hart entry, and the x86_64 interrupt stubs. What
+  made that cost nothing: a `case` on an integer runs only the matching arm
+  in both code generators when its subject is a constant after inlining,
+  including a field of a constant struct (`atomic.Acquire.kind`); the
+  inliner sizes such a `case` by its largest arm; and `#asm` chooses its
+  operand registers after the function is simplified, so a value stays in
+  the register it is in. Release builds of the atomics probes
+  (`tests/atomics.py`) are 6 to 13 instructions per operation on x86_64
+  (20 to 27 before), 7 to 17 on AArch64 (27 to 35) and 12 to 31 on riscv64
+  (38 to 48), counting prologue and epilogue.
 - `#asm("text {}", operands...)` and `#asm({ "line" "line" }, operands...)`
   run instructions in place on x86_64 (Intel syntax), AArch64, RISC-V and
   Thumb, in debug and release, in both code generators. Each `{}` takes the

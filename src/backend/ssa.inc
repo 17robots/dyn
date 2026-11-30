@@ -76,11 +76,6 @@ typedef enum {
      aux2's memory type at address a (store: of c). A memory effect that no
      pass removes, merges, fuses, hoists or moves across another effect. */
   SO_VLOAD, SO_VSTORE,
-  SO_FENCE,      /* RISC-V64: the fence instruction word aux; orders like a call */
-  /* core/sync/atomic in place: aux the DynAtomicOp | ordering << 4, aux2 the bits;
-     a address, b operand (compare-exchange: desired), c expected. Orders like
-     a call; on x86-64 compare-exchange clobbers rax. */
-  SO_ATOMIC,
   /* #asm: list the input values, in registers the builder chose (Ssa.asm
      aux); every output is an SO_ASM_OUT right after it (a the SO_ASM, aux
      the output's register), all written by SO_ASM's emission. Ordered like a
@@ -417,7 +412,7 @@ static int32_t ssa_value(Ssa *s, uint32_t block, SsaOp op, uint8_t cls, int32_t 
   v->effect = op == SO_CHECK || op == SO_CHECK_SHL || op == SO_ADDO || op == SO_SUBO || op == SO_MULO ||
               op == SO_LOAD || op == SO_STORE || op == SO_CALL || op == SO_COPYMEM || op == SO_ZEROMEM || op == SO_FILLMEM || op == SO_BYTE_COUNT || op == SO_SUM || op == SO_AXPY || op == SO_COPYN || op == SO_VLOOP ||
               op == SO_PANIC || op == SO_DIV || op == SO_REM || op == SO_RESULT || op == SO_PARAM || op == SO_VECTOR || op == SO_TRAP ||
-              op == SO_VLOAD || op == SO_VSTORE || op == SO_FENCE || op == SO_ATOMIC || op == SO_ASM || op == SO_ASM_OUT;
+              op == SO_VLOAD || op == SO_VSTORE || op == SO_ASM || op == SO_ASM_OUT;
   return (int32_t)s->value_count++;
 }
 /* Appends a value to the current block. */
@@ -1914,36 +1909,6 @@ static int32_t ssa_callee_slice_len_param(const DynIrProgram *ir, const DynIrFun
     if (final & (1u << i)) return (int32_t)i;
   return -1;
 }
-/* core/sync/atomic in place (see atomic_call): loads and the stores that need
-   no exchange are volatile accesses, with RISC-V's fences around them; the
-   rest is one SO_ATOMIC. */
-static int32_t ssa_atomic(Ssa *s, const DynIrExpr *e, DynAtomicCall atomic, unsigned depth) {
-  const DynIrProgram *ir = s->ir;
-  BackendContext *ctx = s->ctx;
-  DynAtomicOp op = atomic.op;
-  int32_t address = ssa_expr(s, ir->items[e->item_start].expression, NULL, depth + 1);
-  int32_t operand = op != DYN_ATOMIC_LOAD ? ssa_expr(s, ir->items[e->item_start + 1].expression, NULL, depth + 1) : -1;
-  int32_t desired = op == DYN_ATOMIC_COMPARE_EXCHANGE ? ssa_expr(s, ir->items[e->item_start + 2].expression, NULL, depth + 1) : -1;
-  int32_t ordering = ssa_expr(s, ir->items[e->item_start + e->item_count - 1].expression, NULL, depth + 1);
-  uint64_t value = 0;
-  bool known = ssa_is_const(s, ordering, &value);
-  unsigned order = dyn_atomic_order(op, known, value);
-  int64_t memory = SSA_MEM(atomic.bits, 0, 0);
-  if (op == DYN_ATOMIC_LOAD && (!ctx->a64 || order == DYN_ORDER_RELAXED)) {
-    if (ctx->rv64 && order == DYN_ORDER_SEQ_CST) ssa_emit(s, SO_FENCE, SC_NONE, -1, -1, -1, RV_FENCE_RW_RW, 0);
-    int32_t loaded = ssa_emit(s, SO_VLOAD, SC_INT, address, -1, -1, 0, memory);
-    if (ctx->rv64 && order != DYN_ORDER_RELAXED) ssa_emit(s, SO_FENCE, SC_NONE, -1, -1, -1, RV_FENCE_R_RW, 0);
-    return loaded;
-  }
-  if (op == DYN_ATOMIC_STORE && (ctx->rv64 || order == DYN_ORDER_RELAXED || (!ctx->a64 && order == DYN_ORDER_RELEASE))) {
-    if (ctx->rv64 && order != DYN_ORDER_RELAXED) ssa_emit(s, SO_FENCE, SC_NONE, -1, -1, -1, RV_FENCE_RW_W, 0);
-    ssa_emit(s, SO_VSTORE, SC_NONE, address, -1, operand, 0, memory);
-    return 0;
-  }
-  /* Compare-exchange: b desired, c expected. */
-  int32_t b = op == DYN_ATOMIC_COMPARE_EXCHANGE ? desired : operand, c = op == DYN_ATOMIC_COMPARE_EXCHANGE ? operand : -1;
-  return ssa_emit(s, SO_ATOMIC, op == DYN_ATOMIC_STORE ? SC_NONE : SC_INT, address, b, c, op | order << 4, atomic.bits);
-}
 static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned depth, int32_t destination) {
   const DynIrProgram *ir = s->ir;
   BackendContext *ctx = s->ctx;
@@ -1956,7 +1921,6 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
   if (ilp32 && !ssa_call_plan(s,e,&plan)) { SSA_GIVE_UP(s); return 0; }
   bool sret = ilp32 ? plan.sret : abi_memory(ctx, ir, result);
   const DynIrFunction *callee = NULL;
-  DynInsn insn = {DYN_INSN_NONE, 0, 0, false};
   unsigned fixed;
   bool packed = false;
   DynType pack_type = DYN_TYPE_VOID;
@@ -1971,22 +1935,7 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
   } else {
     if (e->integer >= ir->function_count) { SSA_GIVE_UP(s); return 0; }
     callee = &ir->functions[e->integer];
-    /* Runtime functions emitted in place have no symbol. */
-    DynAtomicCall atomic = dyn_atomic_call(ir, callee);
-    if (atomic.op != DYN_ATOMIC_NONE && callee->param_count == e->item_count) {
-      /* The 32-bit targets emit these in the tree emitter. */
-      if (ilp32) { SSA_GIVE_UP(s); return 0; }
-      return ssa_atomic(s, e, atomic, depth);
-    }
-    if (ctx->rv64 && !e->item_count && io_fence_word(ctx, callee)) {
-      ssa_emit(s, SO_FENCE, SC_NONE, -1, -1, -1, io_fence_word(ctx, callee), 0);
-      return 0;
-    }
-    /* core/arch's instructions: a call whose emitter puts the instruction
-       where the call would be (SO_CALL aux2 3, aux the DynInsn packed). */
-    insn = dyn_insn_call(ir, callee, insn_arch(ctx));
-    if (insn.kind != DYN_INSN_NONE && callee->param_count != e->item_count) { SSA_GIVE_UP(s); return 0; }
-    if (callee->generic || callee->is_main || (!ctx->function_symbols[e->integer] && insn.kind == DYN_INSN_NONE) ||
+    if (callee->generic || callee->is_main || !ctx->function_symbols[e->integer] ||
         (!callee->variadic && callee->param_count != e->item_count) || callee->param_count > e->item_count) { SSA_GIVE_UP(s); return 0; }
     fixed = callee->param_count;
     packed = callee->variadic && !callee->foreign;
@@ -2166,9 +2115,7 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
      An indirect call's target arrives in RAX too: the emitter moves it to
      R11 and sets AL from al_count. */
   else if (c_variadic && !ctx->a64 && !ctx->rv64 && !ctx->win64) ssa_argument(s, &list, ssa_const(s, fp, SC_INT), SSA_TARGET, 0);
-  int32_t call = insn.kind != DYN_INSN_NONE
-                     ? ssa_emit(s, SO_CALL, SC_NONE, -1, -1, -1, (int64_t)insn.kind | (int64_t)insn.number << 8, 3)
-                     : ssa_emit(s, SO_CALL, SC_NONE, -1, -1, -1, indirect ? 0 : ctx->function_symbols[e->integer], indirect ? 2 : 0);
+  int32_t call = ssa_emit(s, SO_CALL, SC_NONE, -1, -1, -1, indirect ? 0 : ctx->function_symbols[e->integer], indirect ? 2 : 0);
   if (!s->failed && indirect && c_variadic && !ctx->a64 && !ctx->rv64 && !ctx->win64) s->values[call].al_count = (uint8_t)(fp + 1);
   if (!s->failed) {
     s->values[call].list = ssa_list(s, list.items, list.count);
@@ -3337,6 +3284,32 @@ static void ssa_case(Ssa *s, const DynIrStmt *st, unsigned depth) {
   bool sign = signed_scalar(storage_type(ir, type));
   uint32_t done = ssa_block(s);
   if (s->failed) return;
+  /* A constant subject (an atomic ordering after inlining) runs only its
+     arm: no table and no compares. */
+  uint64_t known;
+  if (!payload && !any && ssa_is_const(s, subject, &known)) {
+    for (uint32_t i = 0; i < st->case_arm_count; ++i) {
+      const DynIrCaseArm *arm = &ir->case_arms[st->case_arm_start + i];
+      if ((uint64_t)arm->pattern_start + arm->pattern_count > ir->pattern_count) { SSA_GIVE_UP(s); return; }
+      bool match = arm->wildcard;
+      for (uint32_t j = 0; j < arm->pattern_count && !match; ++j) {
+        uint64_t first, last;
+        if (!ssa_pattern_range(s, &ir->patterns[arm->pattern_start + j], type, any, &first, &last)) { SSA_GIVE_UP(s); return; }
+        match = sign ? (int64_t)first <= (int64_t)known && (int64_t)known <= (int64_t)last
+                     : first <= known && known <= last;
+      }
+      if (!match) continue;
+      uint32_t body = ssa_block(s);
+      if (s->failed) return;
+      ssa_jump(s, body);
+      ssa_seal(s, body);
+      s->current = body;
+      ssa_case_body(s, arm, data, done, depth);
+      ssa_seal(s, done);
+      s->current = s->blocks[done].preds.count ? done : UINT32_MAX;
+      return;
+    }
+  }
   if (ssa_case_table(s, st, type, any, subject, payload ? ssa_add_offset(s, data, payload_offset) : data, done, depth)) return;
   for (uint32_t i = 0; i < st->case_arm_count && !s->unsupported && s->current != UINT32_MAX; ++i) {
     if (any && s->ctx->case_arm_live && !s->ctx->case_arm_live[st->case_arm_start + i]) continue;
@@ -7218,7 +7191,7 @@ static bool ssa_coalesce_checks(Ssa *s, const uint32_t *order, uint32_t n) {
         SsaValue *u = &s->values[block->values.items[q]];
         if (u->dead) continue;
         if (u->op == SO_STORE || u->op == SO_CALL || u->op == SO_PANIC || u->op == SO_TRAP || u->op == SO_VLOOP ||
-            u->op == SO_VLOAD || u->op == SO_VSTORE || u->op == SO_FENCE || u->op == SO_ATOMIC ||
+            u->op == SO_VLOAD || u->op == SO_VSTORE ||
             (u->op == SO_ASM && s->asm_blocks[u->aux].memory)) break;
         if (u->op == SO_CHECK) {
           if (u->cond != CC_B || u->aux != GUARD_INDEX || u->b != len || u->check_origin != origin || u->a < 0) break;
@@ -9110,7 +9083,7 @@ static bool ssa_hoist(Ssa *s, const uint32_t *order, uint32_t n) {
         SsaValue *hv = &s->values[hid];
         if (!hstop && !hv->dead) {
           if (hv->op == SO_CALL || hv->op == SO_PANIC || hv->op == SO_TRAP || hv->op == SO_VLOOP ||
-              hv->op == SO_VLOAD || hv->op == SO_VSTORE || hv->op == SO_FENCE || hv->op == SO_ATOMIC ||
+              hv->op == SO_VLOAD || hv->op == SO_VSTORE ||
               (hv->op == SO_ASM && s->asm_blocks[hv->aux].memory)) hstop = true;
           else if (hv->op == SO_STORE && !ssa_is_frame_addr(s, hv->a, 0)) hstop = true;
           else if (hv->op == SO_CHECK) {
@@ -9185,7 +9158,7 @@ static bool ssa_hoist(Ssa *s, const uint32_t *order, uint32_t n) {
               SsaValue *bv = &s->values[bid];
               if (bv->dead) continue;
               if (bv->op == SO_CALL || bv->op == SO_PANIC || bv->op == SO_TRAP || bv->op == SO_VLOOP ||
-                  bv->op == SO_VLOAD || bv->op == SO_VSTORE || bv->op == SO_FENCE || bv->op == SO_ATOMIC ||
+                  bv->op == SO_VLOAD || bv->op == SO_VSTORE ||
                   (bv->op == SO_ASM && s->asm_blocks[bv->aux].memory)) { stop_scan = true; break; }
               if (bv->op == SO_STORE && !ssa_is_frame_addr(s, bv->a, 0)) { stop_scan = true; break; }
               if (bv->op == SO_CHECK) {
@@ -9492,7 +9465,6 @@ static uint64_t ssa_clobbers(Ssa *s, const SsaValue *v) {
   case SO_CALL: case SO_PANIC:
     return s->ctx->a64 ? A64_CALLER_SAVED : s->ctx->rv64 ? RV_CALLER_SAVED : s->ctx->win64 ? WIN64_CALLER_SAVED : SSA_CALLER_SAVED;
   case SO_DIV: case SO_REM: case SO_MULH: return UINT64_C(1) << X_RAX | UINT64_C(1) << X_RDX;
-  case SO_ATOMIC: return (v->aux & 15) == DYN_ATOMIC_COMPARE_EXCHANGE ? UINT64_C(1) << X_RAX : 0;
   case SO_MULO: return v->aux2 ? 0 : UINT64_C(1) << X_RAX | UINT64_C(1) << X_RDX;
   case SO_SHL: case SO_SHR: case SO_SAR: {
     uint64_t c;
@@ -11374,9 +11346,6 @@ static void ssa_zero_memory(SsaEmit *e, SsaValue *v) {
   CODE(0x31, 0xc0, 0xb9); word(ctx, size); CODE(0xfc, 0xf3, 0xaa);
   if (ctx->win64) CODE(0x5f);
 }
-/* SO_ATOMIC on x86-64: xchg for a SeqCst store and exchange, lock xadd,
-   and lock cmpxchg with the expected value in rax (SO_ATOMIC clobbers it).
-   r10 and r11 are the emitter's scratch registers. */
 /* #asm: the inputs into the registers the builder chose (one parallel
    move), the instructions from the built-in assembler, then every output
    from its register to where the allocator keeps it. */
@@ -11482,29 +11451,6 @@ static void ssa_asm_emit(SsaEmit *e, SsaValue *v) {
     ++n;
   }
   ssa_parallel(e, moves, n);
-}
-static void ssa_atomic_emit(SsaEmit *e, SsaValue *v) {
-  BackendContext *ctx = e->ctx;
-  DynAtomicOp op = (DynAtomicOp)(v->aux & 15);
-  bool wide = v->aux2 == 64;
-  x86_mov(ctx, X_R11, ssa_get(e, v->b, X_R11));
-  SsaMemory m = ssa_address_of(e, v->a, -1, 1, 0, X_R10, X_R10);
-  if (op == DYN_ATOMIC_COMPARE_EXCHANGE) {
-    if (m.base == X_RAX) { x86_mov(ctx, X_R10, X_RAX); m.base = X_R10; }
-    x86_mov(ctx, X_RAX, ssa_get(e, v->c, X_RAX));
-    x86_mem_op(ctx, 0xf0, wide, OP2(0x0f, 0xb1), X_R11, m, false);    /* lock cmpxchg [a], r11 */
-    x86_reg_op(ctx, -1, false, OP2(0x0f, 0x94), 0, X_R11, true);       /* sete r11b */
-    unsigned d = ssa_target(e, v);
-    x86_reg_op(ctx, -1, false, OP2(0x0f, 0xb6), d, X_R11, true);       /* movzx d, r11b */
-    ssa_put(e, v, d);
-    return;
-  }
-  if (op == DYN_ATOMIC_FETCH_ADD) x86_mem_op(ctx, 0xf0, wide, OP2(0x0f, 0xc1), X_R11, m, false); /* lock xadd [a], r11 */
-  else x86_mem_op(ctx, -1, wide, OP1(0x87), X_R11, m, false);                                /* xchg [a], r11 */
-  if (op == DYN_ATOMIC_STORE) return;
-  unsigned d = ssa_target(e, v);
-  x86_mov(ctx, d, X_R11);
-  ssa_put(e, v, d);
 }
 static void ssa_fill_memory(SsaEmit *e, SsaValue *v) {
   BackendContext *ctx = e->ctx;
@@ -12189,10 +12135,6 @@ static void ssa_call_emit(SsaEmit *e, SsaBlock *block, uint32_t *k) {
     if (v->aux == 1) trace_start_argument(ctx);
     runtime_call(ctx, (unsigned)v->aux);
   }
-  else if (v->aux2 == 3) {
-    DynInsn insn = {(DynInsnKind)(v->aux & 255), (unsigned)(v->aux >> 8), 0, false};
-    if (!insn_body(ctx, insn)) ctx->text.failed = true;
-  }
   else if (ctx->win64) { byte(ctx, 0xe8); relocate(ctx, (unsigned)v->aux, R_X86_64_PLT32, -4); word(ctx, 0); } /* home area is in the frame */
   else isa_call_symbol(ctx, (unsigned)v->aux);
   e->call_end = ctx->text.n;
@@ -12698,7 +12640,6 @@ static void ssa_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
   case SO_COPYMEM: ssa_copy_memory(e, v); return;
   case SO_ZEROMEM: ssa_zero_memory(e, v); return;
   case SO_FILLMEM: ssa_fill_memory(e, v); return;
-  case SO_ATOMIC: ssa_atomic_emit(e, v); return;
   case SO_ASM: ssa_asm_emit(e, v); return;
   case SO_ASM_OUT: return;
   case SO_BYTE_COUNT: ssa_byte_count_emit(e, v); return;

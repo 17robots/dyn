@@ -1,9 +1,7 @@
 #target(arch: riscv64, kernel: none)
 // RISC-V privileged and special instructions for bare-metal code. Each
-// function is the instruction itself: the compiler emits it where the call
-// is, with the arguments in a0/a1 and the result in a0, and no call or
-// runtime routine, in debug and release builds alike. Taking one's address
-// is a compile error; wrap it in a function for that.
+// function is one #asm block, so a release build's call costs the
+// instruction itself.
 //
 // A CSR number is part of the instruction, so each CSR has its own
 // functions: read_<csr> (csrr), write_<csr> (csrw), set_<csr> (csrs: the
@@ -11,170 +9,637 @@
 // and returns the old value). Supervisor CSRs need S-mode or higher, machine
 // CSRs M-mode. time, cycle, instret and mhartid are read-only.
 
-pub extern fn read_sstatus "dyn_insn_riscv64_csr_read_sstatus"() usize
-pub extern fn write_sstatus "dyn_insn_riscv64_csr_write_sstatus"(value: usize)
-pub extern fn set_sstatus "dyn_insn_riscv64_csr_set_sstatus"(mask: usize)
-pub extern fn clear_sstatus "dyn_insn_riscv64_csr_clear_sstatus"(mask: usize)
-pub extern fn swap_sstatus "dyn_insn_riscv64_csr_swap_sstatus"(value: usize) usize
+pub fn read_sstatus() usize {
+  value: usize = 0
+  #asm("csrr {}, sstatus", value)
+  return value
+}
 
-pub extern fn read_sie "dyn_insn_riscv64_csr_read_sie"() usize
-pub extern fn write_sie "dyn_insn_riscv64_csr_write_sie"(value: usize)
-pub extern fn set_sie "dyn_insn_riscv64_csr_set_sie"(mask: usize)
-pub extern fn clear_sie "dyn_insn_riscv64_csr_clear_sie"(mask: usize)
-pub extern fn swap_sie "dyn_insn_riscv64_csr_swap_sie"(value: usize) usize
+pub fn write_sstatus(value: usize) {
+  #asm("csrw sstatus, {}", value)
+}
 
-pub extern fn read_stvec "dyn_insn_riscv64_csr_read_stvec"() usize
-pub extern fn write_stvec "dyn_insn_riscv64_csr_write_stvec"(value: usize)
-pub extern fn set_stvec "dyn_insn_riscv64_csr_set_stvec"(mask: usize)
-pub extern fn clear_stvec "dyn_insn_riscv64_csr_clear_stvec"(mask: usize)
-pub extern fn swap_stvec "dyn_insn_riscv64_csr_swap_stvec"(value: usize) usize
+pub fn set_sstatus(mask: usize) {
+  #asm("csrs sstatus, {}", mask)
+}
 
-pub extern fn read_scounteren "dyn_insn_riscv64_csr_read_scounteren"() usize
-pub extern fn write_scounteren "dyn_insn_riscv64_csr_write_scounteren"(value: usize)
-pub extern fn set_scounteren "dyn_insn_riscv64_csr_set_scounteren"(mask: usize)
-pub extern fn clear_scounteren "dyn_insn_riscv64_csr_clear_scounteren"(mask: usize)
-pub extern fn swap_scounteren "dyn_insn_riscv64_csr_swap_scounteren"(value: usize) usize
+pub fn clear_sstatus(mask: usize) {
+  #asm("csrc sstatus, {}", mask)
+}
 
-pub extern fn read_sscratch "dyn_insn_riscv64_csr_read_sscratch"() usize
-pub extern fn write_sscratch "dyn_insn_riscv64_csr_write_sscratch"(value: usize)
-pub extern fn set_sscratch "dyn_insn_riscv64_csr_set_sscratch"(mask: usize)
-pub extern fn clear_sscratch "dyn_insn_riscv64_csr_clear_sscratch"(mask: usize)
-pub extern fn swap_sscratch "dyn_insn_riscv64_csr_swap_sscratch"(value: usize) usize
+pub fn swap_sstatus(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, sstatus, {}", old, value)
+  return old
+}
 
-pub extern fn read_sepc "dyn_insn_riscv64_csr_read_sepc"() usize
-pub extern fn write_sepc "dyn_insn_riscv64_csr_write_sepc"(value: usize)
-pub extern fn set_sepc "dyn_insn_riscv64_csr_set_sepc"(mask: usize)
-pub extern fn clear_sepc "dyn_insn_riscv64_csr_clear_sepc"(mask: usize)
-pub extern fn swap_sepc "dyn_insn_riscv64_csr_swap_sepc"(value: usize) usize
+pub fn read_sie() usize {
+  value: usize = 0
+  #asm("csrr {}, sie", value)
+  return value
+}
 
-pub extern fn read_scause "dyn_insn_riscv64_csr_read_scause"() usize
-pub extern fn write_scause "dyn_insn_riscv64_csr_write_scause"(value: usize)
-pub extern fn set_scause "dyn_insn_riscv64_csr_set_scause"(mask: usize)
-pub extern fn clear_scause "dyn_insn_riscv64_csr_clear_scause"(mask: usize)
-pub extern fn swap_scause "dyn_insn_riscv64_csr_swap_scause"(value: usize) usize
+pub fn write_sie(value: usize) {
+  #asm("csrw sie, {}", value)
+}
 
-pub extern fn read_stval "dyn_insn_riscv64_csr_read_stval"() usize
-pub extern fn write_stval "dyn_insn_riscv64_csr_write_stval"(value: usize)
-pub extern fn set_stval "dyn_insn_riscv64_csr_set_stval"(mask: usize)
-pub extern fn clear_stval "dyn_insn_riscv64_csr_clear_stval"(mask: usize)
-pub extern fn swap_stval "dyn_insn_riscv64_csr_swap_stval"(value: usize) usize
+pub fn set_sie(mask: usize) {
+  #asm("csrs sie, {}", mask)
+}
 
-pub extern fn read_sip "dyn_insn_riscv64_csr_read_sip"() usize
-pub extern fn write_sip "dyn_insn_riscv64_csr_write_sip"(value: usize)
-pub extern fn set_sip "dyn_insn_riscv64_csr_set_sip"(mask: usize)
-pub extern fn clear_sip "dyn_insn_riscv64_csr_clear_sip"(mask: usize)
-pub extern fn swap_sip "dyn_insn_riscv64_csr_swap_sip"(value: usize) usize
+pub fn clear_sie(mask: usize) {
+  #asm("csrc sie, {}", mask)
+}
 
-pub extern fn read_satp "dyn_insn_riscv64_csr_read_satp"() usize
-pub extern fn write_satp "dyn_insn_riscv64_csr_write_satp"(value: usize)
-pub extern fn set_satp "dyn_insn_riscv64_csr_set_satp"(mask: usize)
-pub extern fn clear_satp "dyn_insn_riscv64_csr_clear_satp"(mask: usize)
-pub extern fn swap_satp "dyn_insn_riscv64_csr_swap_satp"(value: usize) usize
+pub fn swap_sie(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, sie, {}", old, value)
+  return old
+}
 
-pub extern fn read_mstatus "dyn_insn_riscv64_csr_read_mstatus"() usize
-pub extern fn write_mstatus "dyn_insn_riscv64_csr_write_mstatus"(value: usize)
-pub extern fn set_mstatus "dyn_insn_riscv64_csr_set_mstatus"(mask: usize)
-pub extern fn clear_mstatus "dyn_insn_riscv64_csr_clear_mstatus"(mask: usize)
-pub extern fn swap_mstatus "dyn_insn_riscv64_csr_swap_mstatus"(value: usize) usize
+pub fn read_stvec() usize {
+  value: usize = 0
+  #asm("csrr {}, stvec", value)
+  return value
+}
 
-pub extern fn read_misa "dyn_insn_riscv64_csr_read_misa"() usize
-pub extern fn write_misa "dyn_insn_riscv64_csr_write_misa"(value: usize)
-pub extern fn set_misa "dyn_insn_riscv64_csr_set_misa"(mask: usize)
-pub extern fn clear_misa "dyn_insn_riscv64_csr_clear_misa"(mask: usize)
-pub extern fn swap_misa "dyn_insn_riscv64_csr_swap_misa"(value: usize) usize
+pub fn write_stvec(value: usize) {
+  #asm("csrw stvec, {}", value)
+}
 
-pub extern fn read_medeleg "dyn_insn_riscv64_csr_read_medeleg"() usize
-pub extern fn write_medeleg "dyn_insn_riscv64_csr_write_medeleg"(value: usize)
-pub extern fn set_medeleg "dyn_insn_riscv64_csr_set_medeleg"(mask: usize)
-pub extern fn clear_medeleg "dyn_insn_riscv64_csr_clear_medeleg"(mask: usize)
-pub extern fn swap_medeleg "dyn_insn_riscv64_csr_swap_medeleg"(value: usize) usize
+pub fn set_stvec(mask: usize) {
+  #asm("csrs stvec, {}", mask)
+}
 
-pub extern fn read_mideleg "dyn_insn_riscv64_csr_read_mideleg"() usize
-pub extern fn write_mideleg "dyn_insn_riscv64_csr_write_mideleg"(value: usize)
-pub extern fn set_mideleg "dyn_insn_riscv64_csr_set_mideleg"(mask: usize)
-pub extern fn clear_mideleg "dyn_insn_riscv64_csr_clear_mideleg"(mask: usize)
-pub extern fn swap_mideleg "dyn_insn_riscv64_csr_swap_mideleg"(value: usize) usize
+pub fn clear_stvec(mask: usize) {
+  #asm("csrc stvec, {}", mask)
+}
 
-pub extern fn read_mie "dyn_insn_riscv64_csr_read_mie"() usize
-pub extern fn write_mie "dyn_insn_riscv64_csr_write_mie"(value: usize)
-pub extern fn set_mie "dyn_insn_riscv64_csr_set_mie"(mask: usize)
-pub extern fn clear_mie "dyn_insn_riscv64_csr_clear_mie"(mask: usize)
-pub extern fn swap_mie "dyn_insn_riscv64_csr_swap_mie"(value: usize) usize
+pub fn swap_stvec(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, stvec, {}", old, value)
+  return old
+}
 
-pub extern fn read_mtvec "dyn_insn_riscv64_csr_read_mtvec"() usize
-pub extern fn write_mtvec "dyn_insn_riscv64_csr_write_mtvec"(value: usize)
-pub extern fn set_mtvec "dyn_insn_riscv64_csr_set_mtvec"(mask: usize)
-pub extern fn clear_mtvec "dyn_insn_riscv64_csr_clear_mtvec"(mask: usize)
-pub extern fn swap_mtvec "dyn_insn_riscv64_csr_swap_mtvec"(value: usize) usize
+pub fn read_scounteren() usize {
+  value: usize = 0
+  #asm("csrr {}, scounteren", value)
+  return value
+}
 
-pub extern fn read_mcounteren "dyn_insn_riscv64_csr_read_mcounteren"() usize
-pub extern fn write_mcounteren "dyn_insn_riscv64_csr_write_mcounteren"(value: usize)
-pub extern fn set_mcounteren "dyn_insn_riscv64_csr_set_mcounteren"(mask: usize)
-pub extern fn clear_mcounteren "dyn_insn_riscv64_csr_clear_mcounteren"(mask: usize)
-pub extern fn swap_mcounteren "dyn_insn_riscv64_csr_swap_mcounteren"(value: usize) usize
+pub fn write_scounteren(value: usize) {
+  #asm("csrw scounteren, {}", value)
+}
 
-pub extern fn read_mscratch "dyn_insn_riscv64_csr_read_mscratch"() usize
-pub extern fn write_mscratch "dyn_insn_riscv64_csr_write_mscratch"(value: usize)
-pub extern fn set_mscratch "dyn_insn_riscv64_csr_set_mscratch"(mask: usize)
-pub extern fn clear_mscratch "dyn_insn_riscv64_csr_clear_mscratch"(mask: usize)
-pub extern fn swap_mscratch "dyn_insn_riscv64_csr_swap_mscratch"(value: usize) usize
+pub fn set_scounteren(mask: usize) {
+  #asm("csrs scounteren, {}", mask)
+}
 
-pub extern fn read_mepc "dyn_insn_riscv64_csr_read_mepc"() usize
-pub extern fn write_mepc "dyn_insn_riscv64_csr_write_mepc"(value: usize)
-pub extern fn set_mepc "dyn_insn_riscv64_csr_set_mepc"(mask: usize)
-pub extern fn clear_mepc "dyn_insn_riscv64_csr_clear_mepc"(mask: usize)
-pub extern fn swap_mepc "dyn_insn_riscv64_csr_swap_mepc"(value: usize) usize
+pub fn clear_scounteren(mask: usize) {
+  #asm("csrc scounteren, {}", mask)
+}
 
-pub extern fn read_mcause "dyn_insn_riscv64_csr_read_mcause"() usize
-pub extern fn write_mcause "dyn_insn_riscv64_csr_write_mcause"(value: usize)
-pub extern fn set_mcause "dyn_insn_riscv64_csr_set_mcause"(mask: usize)
-pub extern fn clear_mcause "dyn_insn_riscv64_csr_clear_mcause"(mask: usize)
-pub extern fn swap_mcause "dyn_insn_riscv64_csr_swap_mcause"(value: usize) usize
+pub fn swap_scounteren(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, scounteren, {}", old, value)
+  return old
+}
 
-pub extern fn read_mtval "dyn_insn_riscv64_csr_read_mtval"() usize
-pub extern fn write_mtval "dyn_insn_riscv64_csr_write_mtval"(value: usize)
-pub extern fn set_mtval "dyn_insn_riscv64_csr_set_mtval"(mask: usize)
-pub extern fn clear_mtval "dyn_insn_riscv64_csr_clear_mtval"(mask: usize)
-pub extern fn swap_mtval "dyn_insn_riscv64_csr_swap_mtval"(value: usize) usize
+pub fn read_sscratch() usize {
+  value: usize = 0
+  #asm("csrr {}, sscratch", value)
+  return value
+}
 
-pub extern fn read_mip "dyn_insn_riscv64_csr_read_mip"() usize
-pub extern fn write_mip "dyn_insn_riscv64_csr_write_mip"(value: usize)
-pub extern fn set_mip "dyn_insn_riscv64_csr_set_mip"(mask: usize)
-pub extern fn clear_mip "dyn_insn_riscv64_csr_clear_mip"(mask: usize)
-pub extern fn swap_mip "dyn_insn_riscv64_csr_swap_mip"(value: usize) usize
+pub fn write_sscratch(value: usize) {
+  #asm("csrw sscratch, {}", value)
+}
 
-pub extern fn read_pmpcfg0 "dyn_insn_riscv64_csr_read_pmpcfg0"() usize
-pub extern fn write_pmpcfg0 "dyn_insn_riscv64_csr_write_pmpcfg0"(value: usize)
-pub extern fn set_pmpcfg0 "dyn_insn_riscv64_csr_set_pmpcfg0"(mask: usize)
-pub extern fn clear_pmpcfg0 "dyn_insn_riscv64_csr_clear_pmpcfg0"(mask: usize)
-pub extern fn swap_pmpcfg0 "dyn_insn_riscv64_csr_swap_pmpcfg0"(value: usize) usize
+pub fn set_sscratch(mask: usize) {
+  #asm("csrs sscratch, {}", mask)
+}
 
-pub extern fn read_pmpaddr0 "dyn_insn_riscv64_csr_read_pmpaddr0"() usize
-pub extern fn write_pmpaddr0 "dyn_insn_riscv64_csr_write_pmpaddr0"(value: usize)
-pub extern fn set_pmpaddr0 "dyn_insn_riscv64_csr_set_pmpaddr0"(mask: usize)
-pub extern fn clear_pmpaddr0 "dyn_insn_riscv64_csr_clear_pmpaddr0"(mask: usize)
-pub extern fn swap_pmpaddr0 "dyn_insn_riscv64_csr_swap_pmpaddr0"(value: usize) usize
+pub fn clear_sscratch(mask: usize) {
+  #asm("csrc sscratch, {}", mask)
+}
 
-pub extern fn read_cycle "dyn_insn_riscv64_csr_read_cycle"() usize
+pub fn swap_sscratch(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, sscratch, {}", old, value)
+  return old
+}
 
-pub extern fn read_time "dyn_insn_riscv64_csr_read_time"() usize
+pub fn read_sepc() usize {
+  value: usize = 0
+  #asm("csrr {}, sepc", value)
+  return value
+}
 
-pub extern fn read_instret "dyn_insn_riscv64_csr_read_instret"() usize
+pub fn write_sepc(value: usize) {
+  #asm("csrw sepc, {}", value)
+}
 
-pub extern fn read_mhartid "dyn_insn_riscv64_csr_read_mhartid"() usize
+pub fn set_sepc(mask: usize) {
+  #asm("csrs sepc, {}", mask)
+}
+
+pub fn clear_sepc(mask: usize) {
+  #asm("csrc sepc, {}", mask)
+}
+
+pub fn swap_sepc(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, sepc, {}", old, value)
+  return old
+}
+
+pub fn read_scause() usize {
+  value: usize = 0
+  #asm("csrr {}, scause", value)
+  return value
+}
+
+pub fn write_scause(value: usize) {
+  #asm("csrw scause, {}", value)
+}
+
+pub fn set_scause(mask: usize) {
+  #asm("csrs scause, {}", mask)
+}
+
+pub fn clear_scause(mask: usize) {
+  #asm("csrc scause, {}", mask)
+}
+
+pub fn swap_scause(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, scause, {}", old, value)
+  return old
+}
+
+pub fn read_stval() usize {
+  value: usize = 0
+  #asm("csrr {}, stval", value)
+  return value
+}
+
+pub fn write_stval(value: usize) {
+  #asm("csrw stval, {}", value)
+}
+
+pub fn set_stval(mask: usize) {
+  #asm("csrs stval, {}", mask)
+}
+
+pub fn clear_stval(mask: usize) {
+  #asm("csrc stval, {}", mask)
+}
+
+pub fn swap_stval(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, stval, {}", old, value)
+  return old
+}
+
+pub fn read_sip() usize {
+  value: usize = 0
+  #asm("csrr {}, sip", value)
+  return value
+}
+
+pub fn write_sip(value: usize) {
+  #asm("csrw sip, {}", value)
+}
+
+pub fn set_sip(mask: usize) {
+  #asm("csrs sip, {}", mask)
+}
+
+pub fn clear_sip(mask: usize) {
+  #asm("csrc sip, {}", mask)
+}
+
+pub fn swap_sip(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, sip, {}", old, value)
+  return old
+}
+
+pub fn read_satp() usize {
+  value: usize = 0
+  #asm("csrr {}, satp", value)
+  return value
+}
+
+pub fn write_satp(value: usize) {
+  #asm("csrw satp, {}", value)
+}
+
+pub fn set_satp(mask: usize) {
+  #asm("csrs satp, {}", mask)
+}
+
+pub fn clear_satp(mask: usize) {
+  #asm("csrc satp, {}", mask)
+}
+
+pub fn swap_satp(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, satp, {}", old, value)
+  return old
+}
+
+pub fn read_mstatus() usize {
+  value: usize = 0
+  #asm("csrr {}, mstatus", value)
+  return value
+}
+
+pub fn write_mstatus(value: usize) {
+  #asm("csrw mstatus, {}", value)
+}
+
+pub fn set_mstatus(mask: usize) {
+  #asm("csrs mstatus, {}", mask)
+}
+
+pub fn clear_mstatus(mask: usize) {
+  #asm("csrc mstatus, {}", mask)
+}
+
+pub fn swap_mstatus(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, mstatus, {}", old, value)
+  return old
+}
+
+pub fn read_misa() usize {
+  value: usize = 0
+  #asm("csrr {}, misa", value)
+  return value
+}
+
+pub fn write_misa(value: usize) {
+  #asm("csrw misa, {}", value)
+}
+
+pub fn set_misa(mask: usize) {
+  #asm("csrs misa, {}", mask)
+}
+
+pub fn clear_misa(mask: usize) {
+  #asm("csrc misa, {}", mask)
+}
+
+pub fn swap_misa(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, misa, {}", old, value)
+  return old
+}
+
+pub fn read_medeleg() usize {
+  value: usize = 0
+  #asm("csrr {}, medeleg", value)
+  return value
+}
+
+pub fn write_medeleg(value: usize) {
+  #asm("csrw medeleg, {}", value)
+}
+
+pub fn set_medeleg(mask: usize) {
+  #asm("csrs medeleg, {}", mask)
+}
+
+pub fn clear_medeleg(mask: usize) {
+  #asm("csrc medeleg, {}", mask)
+}
+
+pub fn swap_medeleg(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, medeleg, {}", old, value)
+  return old
+}
+
+pub fn read_mideleg() usize {
+  value: usize = 0
+  #asm("csrr {}, mideleg", value)
+  return value
+}
+
+pub fn write_mideleg(value: usize) {
+  #asm("csrw mideleg, {}", value)
+}
+
+pub fn set_mideleg(mask: usize) {
+  #asm("csrs mideleg, {}", mask)
+}
+
+pub fn clear_mideleg(mask: usize) {
+  #asm("csrc mideleg, {}", mask)
+}
+
+pub fn swap_mideleg(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, mideleg, {}", old, value)
+  return old
+}
+
+pub fn read_mie() usize {
+  value: usize = 0
+  #asm("csrr {}, mie", value)
+  return value
+}
+
+pub fn write_mie(value: usize) {
+  #asm("csrw mie, {}", value)
+}
+
+pub fn set_mie(mask: usize) {
+  #asm("csrs mie, {}", mask)
+}
+
+pub fn clear_mie(mask: usize) {
+  #asm("csrc mie, {}", mask)
+}
+
+pub fn swap_mie(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, mie, {}", old, value)
+  return old
+}
+
+pub fn read_mtvec() usize {
+  value: usize = 0
+  #asm("csrr {}, mtvec", value)
+  return value
+}
+
+pub fn write_mtvec(value: usize) {
+  #asm("csrw mtvec, {}", value)
+}
+
+pub fn set_mtvec(mask: usize) {
+  #asm("csrs mtvec, {}", mask)
+}
+
+pub fn clear_mtvec(mask: usize) {
+  #asm("csrc mtvec, {}", mask)
+}
+
+pub fn swap_mtvec(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, mtvec, {}", old, value)
+  return old
+}
+
+pub fn read_mcounteren() usize {
+  value: usize = 0
+  #asm("csrr {}, mcounteren", value)
+  return value
+}
+
+pub fn write_mcounteren(value: usize) {
+  #asm("csrw mcounteren, {}", value)
+}
+
+pub fn set_mcounteren(mask: usize) {
+  #asm("csrs mcounteren, {}", mask)
+}
+
+pub fn clear_mcounteren(mask: usize) {
+  #asm("csrc mcounteren, {}", mask)
+}
+
+pub fn swap_mcounteren(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, mcounteren, {}", old, value)
+  return old
+}
+
+pub fn read_mscratch() usize {
+  value: usize = 0
+  #asm("csrr {}, mscratch", value)
+  return value
+}
+
+pub fn write_mscratch(value: usize) {
+  #asm("csrw mscratch, {}", value)
+}
+
+pub fn set_mscratch(mask: usize) {
+  #asm("csrs mscratch, {}", mask)
+}
+
+pub fn clear_mscratch(mask: usize) {
+  #asm("csrc mscratch, {}", mask)
+}
+
+pub fn swap_mscratch(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, mscratch, {}", old, value)
+  return old
+}
+
+pub fn read_mepc() usize {
+  value: usize = 0
+  #asm("csrr {}, mepc", value)
+  return value
+}
+
+pub fn write_mepc(value: usize) {
+  #asm("csrw mepc, {}", value)
+}
+
+pub fn set_mepc(mask: usize) {
+  #asm("csrs mepc, {}", mask)
+}
+
+pub fn clear_mepc(mask: usize) {
+  #asm("csrc mepc, {}", mask)
+}
+
+pub fn swap_mepc(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, mepc, {}", old, value)
+  return old
+}
+
+pub fn read_mcause() usize {
+  value: usize = 0
+  #asm("csrr {}, mcause", value)
+  return value
+}
+
+pub fn write_mcause(value: usize) {
+  #asm("csrw mcause, {}", value)
+}
+
+pub fn set_mcause(mask: usize) {
+  #asm("csrs mcause, {}", mask)
+}
+
+pub fn clear_mcause(mask: usize) {
+  #asm("csrc mcause, {}", mask)
+}
+
+pub fn swap_mcause(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, mcause, {}", old, value)
+  return old
+}
+
+pub fn read_mtval() usize {
+  value: usize = 0
+  #asm("csrr {}, mtval", value)
+  return value
+}
+
+pub fn write_mtval(value: usize) {
+  #asm("csrw mtval, {}", value)
+}
+
+pub fn set_mtval(mask: usize) {
+  #asm("csrs mtval, {}", mask)
+}
+
+pub fn clear_mtval(mask: usize) {
+  #asm("csrc mtval, {}", mask)
+}
+
+pub fn swap_mtval(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, mtval, {}", old, value)
+  return old
+}
+
+pub fn read_mip() usize {
+  value: usize = 0
+  #asm("csrr {}, mip", value)
+  return value
+}
+
+pub fn write_mip(value: usize) {
+  #asm("csrw mip, {}", value)
+}
+
+pub fn set_mip(mask: usize) {
+  #asm("csrs mip, {}", mask)
+}
+
+pub fn clear_mip(mask: usize) {
+  #asm("csrc mip, {}", mask)
+}
+
+pub fn swap_mip(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, mip, {}", old, value)
+  return old
+}
+
+pub fn read_pmpcfg0() usize {
+  value: usize = 0
+  #asm("csrr {}, pmpcfg0", value)
+  return value
+}
+
+pub fn write_pmpcfg0(value: usize) {
+  #asm("csrw pmpcfg0, {}", value)
+}
+
+pub fn set_pmpcfg0(mask: usize) {
+  #asm("csrs pmpcfg0, {}", mask)
+}
+
+pub fn clear_pmpcfg0(mask: usize) {
+  #asm("csrc pmpcfg0, {}", mask)
+}
+
+pub fn swap_pmpcfg0(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, pmpcfg0, {}", old, value)
+  return old
+}
+
+pub fn read_pmpaddr0() usize {
+  value: usize = 0
+  #asm("csrr {}, pmpaddr0", value)
+  return value
+}
+
+pub fn write_pmpaddr0(value: usize) {
+  #asm("csrw pmpaddr0, {}", value)
+}
+
+pub fn set_pmpaddr0(mask: usize) {
+  #asm("csrs pmpaddr0, {}", mask)
+}
+
+pub fn clear_pmpaddr0(mask: usize) {
+  #asm("csrc pmpaddr0, {}", mask)
+}
+
+pub fn swap_pmpaddr0(value: usize) usize {
+  old: usize = 0
+  #asm("csrrw {}, pmpaddr0, {}", old, value)
+  return old
+}
+
+pub fn read_cycle() usize {
+  value: usize = 0
+  #asm("csrr {}, cycle", value)
+  return value
+}
+
+pub fn read_time() usize {
+  value: usize = 0
+  #asm("csrr {}, time", value)
+  return value
+}
+
+pub fn read_instret() usize {
+  value: usize = 0
+  #asm("csrr {}, instret", value)
+  return value
+}
+
+pub fn read_mhartid() usize {
+  value: usize = 0
+  #asm("csrr {}, mhartid", value)
+  return value
+}
 
 // Address translation fences: everything, one page, one address space
 // (ASID), or one page of one address space.
-pub extern fn sfence_vma "dyn_insn_riscv64_sfence_vma"()
-pub extern fn sfence_vma_address "dyn_insn_riscv64_sfence_vma_address"(address: usize)
-pub extern fn sfence_vma_asid "dyn_insn_riscv64_sfence_vma_asid"(asid: usize)
-pub extern fn sfence_vma_address_asid "dyn_insn_riscv64_sfence_vma_address_asid"(address: usize, asid: usize)
+pub fn sfence_vma() {
+  #asm("sfence.vma")
+}
+
+pub fn sfence_vma_address(address: usize) {
+  #asm("sfence.vma {}", address)
+}
+
+pub fn sfence_vma_asid(asid: usize) {
+  #asm("sfence.vma zero, {}", asid)
+}
+
+pub fn sfence_vma_address_asid(address: usize, asid: usize) {
+  #asm("sfence.vma {}, {}", address, asid)
+}
 // fence iorw, iorw: orders every earlier memory and device access before
 // every later one.
-pub extern fn fence "dyn_insn_riscv64_fence"()
+pub fn fence() {
+  #asm("fence iorw, iorw")
+}
+
 // Makes earlier stores visible to instruction fetch on this hart.
-pub extern fn fence_i "dyn_insn_riscv64_fence_i"()
-pub extern fn wfi "dyn_insn_riscv64_wfi"()
+pub fn fence_i() {
+  #asm("fence.i")
+}
+
+pub fn wfi() {
+  #asm("wfi")
+}
 
 // ecall with a0-a7 as given; a0 and a1 after it. An S-mode kernel's SBI
 // calls (core/arch/riscv64/sbi) and a U-mode program's system calls.
@@ -183,9 +648,18 @@ pub struct EcallResult {
   a1: usize,
 }
 
-pub extern fn ecall "dyn_insn_riscv64_ecall"(a0: usize, a1: usize, a2: usize, a3: usize, a4: usize, a5: usize,
-  a6: usize, a7: usize) EcallResult
-pub extern fn ebreak "dyn_insn_riscv64_ebreak"()
+// A function of its own: the arguments arrive in a0-a7, and a0:a1 are
+// its result.
+pub fn ecall(a0: usize, a1: usize, a2: usize, a3: usize, a4: usize, a5: usize, a6: usize, a7: usize) EcallResult {
+  #asm({
+    "ecall"
+    "ret"
+  })
+}
+
+pub fn ebreak() {
+  #asm("ebreak")
+}
 
 // sstatus and mstatus bits.
 pub const StatusSie: usize = 0x2
@@ -221,9 +695,16 @@ pub fn satp_value(root_address: usize, asid: usize) usize {
 // there, which must not return (ebreak follows): a second hart's start, or
 // a kernel leaving its boot stack. Set the stack limit for the new stack
 // (core/embedded/stack.set_bottom) when stack checks are on.
-pub extern fn switch_stack "dyn_insn_riscv64_switch_stack"(top: usize, next: fn())
+pub fn switch_stack(top: usize, next: fn()) {
+  #asm({
+    "mv sp, a0"
+    "li s0, 0"
+    "jalr a1"
+    "ebreak"
+  })
+}
 
-// Trap entry (dyn_riscv64_trap_entry in the runtime, for every riscv64
+// Trap entry (trap_supervisor.dyn and trap_machine.dyn, for every riscv64
 // board and runtime "none"): point stvec (S-mode) or mtvec (M-mode) at
 // trap_entry(). It saves every integer register in a TrapFrame on the
 // kernel stack and calls the program's
@@ -250,18 +731,10 @@ pub const RegisterSp: usize = 2
 pub const RegisterA0: usize = 10
 pub const RegisterA7: usize = 17
 
-extern fn trap_entry_code "dyn_riscv64_trap_entry"()
-extern fn hart_entry_code "dyn_riscv64_hart_entry"()
-
 // The trap entry's address, for stvec/mtvec in direct mode.
 pub fn trap_entry() usize {
   return #cast(usize, trap_entry_code)
 }
-
-// Restores frame, which must sit right below a kernel stack's top (frame +
-// #sizeof(TrapFrame) is the top), and returns from the trap: the first
-// entry to a user task. Never returns.
-pub extern fn trap_return "dyn_riscv64_trap_return"(frame: *TrapFrame)
 
 // A second hart's start address for SBI hart_start, with the hart's stack
 // top as the opaque word: it calls the program's

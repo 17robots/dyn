@@ -11,7 +11,6 @@
 #include <stdatomic.h>
 #include <unistd.h>
 #endif
-static bool lowered_in_place(DynSpan name, const DynSource *s);
 
 typedef struct {
   uint32_t *buckets, *next;
@@ -3452,15 +3451,6 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
                    "type has no supported C ABI; use C-compatible storage or a pointer adapter");
         return a->expressions[id].type = DYN_TYPE_ERROR;
       }
-      if (a->functions[fn].foreign && lowered_in_place(a->functions[fn].link_name, s)) {
-        char message[256];
-        DynSpan link = a->functions[fn].link_name;
-        snprintf(message, sizeof(message),
-                 "%.*s is lowered to an instruction; wrap it in a function to take its address",
-                 (int)(link.end_byte - link.start_byte), s->text + link.start_byte);
-        error_span(a->expressions[id].span, s, errors, message);
-        return a->expressions[id].type = DYN_TYPE_ERROR;
-      }
       a->expressions[id].kind = DYN_EXPR_FUNCTION;
       a->expressions[id].integer = fn;
       return a->expressions[id].type = reported_type(function_pointer_type(a, fn), a->expressions[id].span, s, errors);
@@ -5888,19 +5878,6 @@ static bool sema_block(Sema *sema, DynAstProgram *a, uint32_t start,
   }
   return terminated || endless;
 }
-/* Runtime functions every code generator emits as instructions in place
-   (core/sync/atomic's dyn_atomic_*, core/embedded/mmio's dyn_io_fence_*,
-   core/arch's dyn_insn_*):
-   they have no address to take. */
-static bool lowered_in_place(DynSpan name, const DynSource *s) {
-  static const char *const prefixes[] = {"dyn_atomic_", "dyn_io_fence_", "dyn_insn_"};
-  size_t length = name.end_byte > name.start_byte ? name.end_byte - name.start_byte : 0;
-  for (size_t i = 0; i < sizeof(prefixes) / sizeof(*prefixes); ++i) {
-    size_t n = strlen(prefixes[i]);
-    if (length > n && !strncmp(s->text + name.start_byte, prefixes[i], n)) return true;
-  }
-  return false;
-}
 static bool foreign_symbol_valid(DynSpan name, const DynSource *s) {
   if (name.end_byte <= name.start_byte)
     return false;
@@ -6262,6 +6239,9 @@ static void sema_check_export(DynAstProgram *a, const DynSource *s, unsigned *er
     DynAstFn *o = &a->functions[other];
     if (other == f || (!o->foreign && !o->exported) || !dyn_span_text_equal(symbol, o->link_name, s)) continue;
     if (o->exported && other > f) continue;
+    /* A runtime hook is called through an extern fn: core/arch's trap and
+       interrupt stubs call the one the program exports. */
+    if (o->foreign && hook) continue;
     error_span(symbol, s, errors, o->foreign ? "export symbol is also declared by an extern fn in this build"
                                              : "export symbol is already exported in this build");
     note_span(o->link_name, s, o->foreign ? "the extern fn is declared here" : "first exported here");

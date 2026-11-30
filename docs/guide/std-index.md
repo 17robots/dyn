@@ -8,140 +8,140 @@ needs an operating system.
 
 ## core/arch/riscv64
 
-- `extern fn read_sstatus "dyn_insn_riscv64_csr_read_sstatus"() usize`
-- `extern fn write_sstatus "dyn_insn_riscv64_csr_write_sstatus"(value: usize)`
-- `extern fn set_sstatus "dyn_insn_riscv64_csr_set_sstatus"(mask: usize)`
-- `extern fn clear_sstatus "dyn_insn_riscv64_csr_clear_sstatus"(mask: usize)`
-- `extern fn swap_sstatus "dyn_insn_riscv64_csr_swap_sstatus"(value: usize) usize`
-- `extern fn read_sie "dyn_insn_riscv64_csr_read_sie"() usize`
-- `extern fn write_sie "dyn_insn_riscv64_csr_write_sie"(value: usize)`
-- `extern fn set_sie "dyn_insn_riscv64_csr_set_sie"(mask: usize)`
-- `extern fn clear_sie "dyn_insn_riscv64_csr_clear_sie"(mask: usize)`
-- `extern fn swap_sie "dyn_insn_riscv64_csr_swap_sie"(value: usize) usize`
-- `extern fn read_stvec "dyn_insn_riscv64_csr_read_stvec"() usize`
-- `extern fn write_stvec "dyn_insn_riscv64_csr_write_stvec"(value: usize)`
-- `extern fn set_stvec "dyn_insn_riscv64_csr_set_stvec"(mask: usize)`
-- `extern fn clear_stvec "dyn_insn_riscv64_csr_clear_stvec"(mask: usize)`
-- `extern fn swap_stvec "dyn_insn_riscv64_csr_swap_stvec"(value: usize) usize`
-- `extern fn read_scounteren "dyn_insn_riscv64_csr_read_scounteren"() usize`
-- `extern fn write_scounteren "dyn_insn_riscv64_csr_write_scounteren"(value: usize)`
-- `extern fn set_scounteren "dyn_insn_riscv64_csr_set_scounteren"(mask: usize)`
-- `extern fn clear_scounteren "dyn_insn_riscv64_csr_clear_scounteren"(mask: usize)`
-- `extern fn swap_scounteren "dyn_insn_riscv64_csr_swap_scounteren"(value: usize) usize`
-- `extern fn read_sscratch "dyn_insn_riscv64_csr_read_sscratch"() usize`
-- `extern fn write_sscratch "dyn_insn_riscv64_csr_write_sscratch"(value: usize)`
-- `extern fn set_sscratch "dyn_insn_riscv64_csr_set_sscratch"(mask: usize)`
-- `extern fn clear_sscratch "dyn_insn_riscv64_csr_clear_sscratch"(mask: usize)`
-- `extern fn swap_sscratch "dyn_insn_riscv64_csr_swap_sscratch"(value: usize) usize`
-- `extern fn read_sepc "dyn_insn_riscv64_csr_read_sepc"() usize`
-- `extern fn write_sepc "dyn_insn_riscv64_csr_write_sepc"(value: usize)`
-- `extern fn set_sepc "dyn_insn_riscv64_csr_set_sepc"(mask: usize)`
-- `extern fn clear_sepc "dyn_insn_riscv64_csr_clear_sepc"(mask: usize)`
-- `extern fn swap_sepc "dyn_insn_riscv64_csr_swap_sepc"(value: usize) usize`
-- `extern fn read_scause "dyn_insn_riscv64_csr_read_scause"() usize`
-- `extern fn write_scause "dyn_insn_riscv64_csr_write_scause"(value: usize)`
-- `extern fn set_scause "dyn_insn_riscv64_csr_set_scause"(mask: usize)`
-- `extern fn clear_scause "dyn_insn_riscv64_csr_clear_scause"(mask: usize)`
-- `extern fn swap_scause "dyn_insn_riscv64_csr_swap_scause"(value: usize) usize`
-- `extern fn read_stval "dyn_insn_riscv64_csr_read_stval"() usize`
-- `extern fn write_stval "dyn_insn_riscv64_csr_write_stval"(value: usize)`
-- `extern fn set_stval "dyn_insn_riscv64_csr_set_stval"(mask: usize)`
-- `extern fn clear_stval "dyn_insn_riscv64_csr_clear_stval"(mask: usize)`
-- `extern fn swap_stval "dyn_insn_riscv64_csr_swap_stval"(value: usize) usize`
-- `extern fn read_sip "dyn_insn_riscv64_csr_read_sip"() usize`
-- `extern fn write_sip "dyn_insn_riscv64_csr_write_sip"(value: usize)`
-- `extern fn set_sip "dyn_insn_riscv64_csr_set_sip"(mask: usize)`
-- `extern fn clear_sip "dyn_insn_riscv64_csr_clear_sip"(mask: usize)`
-- `extern fn swap_sip "dyn_insn_riscv64_csr_swap_sip"(value: usize) usize`
-- `extern fn read_satp "dyn_insn_riscv64_csr_read_satp"() usize`
-- `extern fn write_satp "dyn_insn_riscv64_csr_write_satp"(value: usize)`
-- `extern fn set_satp "dyn_insn_riscv64_csr_set_satp"(mask: usize)`
-- `extern fn clear_satp "dyn_insn_riscv64_csr_clear_satp"(mask: usize)`
-- `extern fn swap_satp "dyn_insn_riscv64_csr_swap_satp"(value: usize) usize`
-- `extern fn read_mstatus "dyn_insn_riscv64_csr_read_mstatus"() usize`
-- `extern fn write_mstatus "dyn_insn_riscv64_csr_write_mstatus"(value: usize)`
-- `extern fn set_mstatus "dyn_insn_riscv64_csr_set_mstatus"(mask: usize)`
-- `extern fn clear_mstatus "dyn_insn_riscv64_csr_clear_mstatus"(mask: usize)`
-- `extern fn swap_mstatus "dyn_insn_riscv64_csr_swap_mstatus"(value: usize) usize`
-- `extern fn read_misa "dyn_insn_riscv64_csr_read_misa"() usize`
-- `extern fn write_misa "dyn_insn_riscv64_csr_write_misa"(value: usize)`
-- `extern fn set_misa "dyn_insn_riscv64_csr_set_misa"(mask: usize)`
-- `extern fn clear_misa "dyn_insn_riscv64_csr_clear_misa"(mask: usize)`
-- `extern fn swap_misa "dyn_insn_riscv64_csr_swap_misa"(value: usize) usize`
-- `extern fn read_medeleg "dyn_insn_riscv64_csr_read_medeleg"() usize`
-- `extern fn write_medeleg "dyn_insn_riscv64_csr_write_medeleg"(value: usize)`
-- `extern fn set_medeleg "dyn_insn_riscv64_csr_set_medeleg"(mask: usize)`
-- `extern fn clear_medeleg "dyn_insn_riscv64_csr_clear_medeleg"(mask: usize)`
-- `extern fn swap_medeleg "dyn_insn_riscv64_csr_swap_medeleg"(value: usize) usize`
-- `extern fn read_mideleg "dyn_insn_riscv64_csr_read_mideleg"() usize`
-- `extern fn write_mideleg "dyn_insn_riscv64_csr_write_mideleg"(value: usize)`
-- `extern fn set_mideleg "dyn_insn_riscv64_csr_set_mideleg"(mask: usize)`
-- `extern fn clear_mideleg "dyn_insn_riscv64_csr_clear_mideleg"(mask: usize)`
-- `extern fn swap_mideleg "dyn_insn_riscv64_csr_swap_mideleg"(value: usize) usize`
-- `extern fn read_mie "dyn_insn_riscv64_csr_read_mie"() usize`
-- `extern fn write_mie "dyn_insn_riscv64_csr_write_mie"(value: usize)`
-- `extern fn set_mie "dyn_insn_riscv64_csr_set_mie"(mask: usize)`
-- `extern fn clear_mie "dyn_insn_riscv64_csr_clear_mie"(mask: usize)`
-- `extern fn swap_mie "dyn_insn_riscv64_csr_swap_mie"(value: usize) usize`
-- `extern fn read_mtvec "dyn_insn_riscv64_csr_read_mtvec"() usize`
-- `extern fn write_mtvec "dyn_insn_riscv64_csr_write_mtvec"(value: usize)`
-- `extern fn set_mtvec "dyn_insn_riscv64_csr_set_mtvec"(mask: usize)`
-- `extern fn clear_mtvec "dyn_insn_riscv64_csr_clear_mtvec"(mask: usize)`
-- `extern fn swap_mtvec "dyn_insn_riscv64_csr_swap_mtvec"(value: usize) usize`
-- `extern fn read_mcounteren "dyn_insn_riscv64_csr_read_mcounteren"() usize`
-- `extern fn write_mcounteren "dyn_insn_riscv64_csr_write_mcounteren"(value: usize)`
-- `extern fn set_mcounteren "dyn_insn_riscv64_csr_set_mcounteren"(mask: usize)`
-- `extern fn clear_mcounteren "dyn_insn_riscv64_csr_clear_mcounteren"(mask: usize)`
-- `extern fn swap_mcounteren "dyn_insn_riscv64_csr_swap_mcounteren"(value: usize) usize`
-- `extern fn read_mscratch "dyn_insn_riscv64_csr_read_mscratch"() usize`
-- `extern fn write_mscratch "dyn_insn_riscv64_csr_write_mscratch"(value: usize)`
-- `extern fn set_mscratch "dyn_insn_riscv64_csr_set_mscratch"(mask: usize)`
-- `extern fn clear_mscratch "dyn_insn_riscv64_csr_clear_mscratch"(mask: usize)`
-- `extern fn swap_mscratch "dyn_insn_riscv64_csr_swap_mscratch"(value: usize) usize`
-- `extern fn read_mepc "dyn_insn_riscv64_csr_read_mepc"() usize`
-- `extern fn write_mepc "dyn_insn_riscv64_csr_write_mepc"(value: usize)`
-- `extern fn set_mepc "dyn_insn_riscv64_csr_set_mepc"(mask: usize)`
-- `extern fn clear_mepc "dyn_insn_riscv64_csr_clear_mepc"(mask: usize)`
-- `extern fn swap_mepc "dyn_insn_riscv64_csr_swap_mepc"(value: usize) usize`
-- `extern fn read_mcause "dyn_insn_riscv64_csr_read_mcause"() usize`
-- `extern fn write_mcause "dyn_insn_riscv64_csr_write_mcause"(value: usize)`
-- `extern fn set_mcause "dyn_insn_riscv64_csr_set_mcause"(mask: usize)`
-- `extern fn clear_mcause "dyn_insn_riscv64_csr_clear_mcause"(mask: usize)`
-- `extern fn swap_mcause "dyn_insn_riscv64_csr_swap_mcause"(value: usize) usize`
-- `extern fn read_mtval "dyn_insn_riscv64_csr_read_mtval"() usize`
-- `extern fn write_mtval "dyn_insn_riscv64_csr_write_mtval"(value: usize)`
-- `extern fn set_mtval "dyn_insn_riscv64_csr_set_mtval"(mask: usize)`
-- `extern fn clear_mtval "dyn_insn_riscv64_csr_clear_mtval"(mask: usize)`
-- `extern fn swap_mtval "dyn_insn_riscv64_csr_swap_mtval"(value: usize) usize`
-- `extern fn read_mip "dyn_insn_riscv64_csr_read_mip"() usize`
-- `extern fn write_mip "dyn_insn_riscv64_csr_write_mip"(value: usize)`
-- `extern fn set_mip "dyn_insn_riscv64_csr_set_mip"(mask: usize)`
-- `extern fn clear_mip "dyn_insn_riscv64_csr_clear_mip"(mask: usize)`
-- `extern fn swap_mip "dyn_insn_riscv64_csr_swap_mip"(value: usize) usize`
-- `extern fn read_pmpcfg0 "dyn_insn_riscv64_csr_read_pmpcfg0"() usize`
-- `extern fn write_pmpcfg0 "dyn_insn_riscv64_csr_write_pmpcfg0"(value: usize)`
-- `extern fn set_pmpcfg0 "dyn_insn_riscv64_csr_set_pmpcfg0"(mask: usize)`
-- `extern fn clear_pmpcfg0 "dyn_insn_riscv64_csr_clear_pmpcfg0"(mask: usize)`
-- `extern fn swap_pmpcfg0 "dyn_insn_riscv64_csr_swap_pmpcfg0"(value: usize) usize`
-- `extern fn read_pmpaddr0 "dyn_insn_riscv64_csr_read_pmpaddr0"() usize`
-- `extern fn write_pmpaddr0 "dyn_insn_riscv64_csr_write_pmpaddr0"(value: usize)`
-- `extern fn set_pmpaddr0 "dyn_insn_riscv64_csr_set_pmpaddr0"(mask: usize)`
-- `extern fn clear_pmpaddr0 "dyn_insn_riscv64_csr_clear_pmpaddr0"(mask: usize)`
-- `extern fn swap_pmpaddr0 "dyn_insn_riscv64_csr_swap_pmpaddr0"(value: usize) usize`
-- `extern fn read_cycle "dyn_insn_riscv64_csr_read_cycle"() usize`
-- `extern fn read_time "dyn_insn_riscv64_csr_read_time"() usize`
-- `extern fn read_instret "dyn_insn_riscv64_csr_read_instret"() usize`
-- `extern fn read_mhartid "dyn_insn_riscv64_csr_read_mhartid"() usize`
-- `extern fn sfence_vma "dyn_insn_riscv64_sfence_vma"()`: Address translation fences: everything, one page, one address space (ASID), or one page of one address space.
-- `extern fn sfence_vma_address "dyn_insn_riscv64_sfence_vma_address"(address: usize)`
-- `extern fn sfence_vma_asid "dyn_insn_riscv64_sfence_vma_asid"(asid: usize)`
-- `extern fn sfence_vma_address_asid "dyn_insn_riscv64_sfence_vma_address_asid"(address: usize, asid: usize)`
-- `extern fn fence "dyn_insn_riscv64_fence"()`: fence iorw, iorw: orders every earlier memory and device access before every later one.
-- `extern fn fence_i "dyn_insn_riscv64_fence_i"()`: Makes earlier stores visible to instruction fetch on this hart.
-- `extern fn wfi "dyn_insn_riscv64_wfi"()`
+- `fn read_sstatus() usize`
+- `fn write_sstatus(value: usize)`
+- `fn set_sstatus(mask: usize)`
+- `fn clear_sstatus(mask: usize)`
+- `fn swap_sstatus(value: usize) usize`
+- `fn read_sie() usize`
+- `fn write_sie(value: usize)`
+- `fn set_sie(mask: usize)`
+- `fn clear_sie(mask: usize)`
+- `fn swap_sie(value: usize) usize`
+- `fn read_stvec() usize`
+- `fn write_stvec(value: usize)`
+- `fn set_stvec(mask: usize)`
+- `fn clear_stvec(mask: usize)`
+- `fn swap_stvec(value: usize) usize`
+- `fn read_scounteren() usize`
+- `fn write_scounteren(value: usize)`
+- `fn set_scounteren(mask: usize)`
+- `fn clear_scounteren(mask: usize)`
+- `fn swap_scounteren(value: usize) usize`
+- `fn read_sscratch() usize`
+- `fn write_sscratch(value: usize)`
+- `fn set_sscratch(mask: usize)`
+- `fn clear_sscratch(mask: usize)`
+- `fn swap_sscratch(value: usize) usize`
+- `fn read_sepc() usize`
+- `fn write_sepc(value: usize)`
+- `fn set_sepc(mask: usize)`
+- `fn clear_sepc(mask: usize)`
+- `fn swap_sepc(value: usize) usize`
+- `fn read_scause() usize`
+- `fn write_scause(value: usize)`
+- `fn set_scause(mask: usize)`
+- `fn clear_scause(mask: usize)`
+- `fn swap_scause(value: usize) usize`
+- `fn read_stval() usize`
+- `fn write_stval(value: usize)`
+- `fn set_stval(mask: usize)`
+- `fn clear_stval(mask: usize)`
+- `fn swap_stval(value: usize) usize`
+- `fn read_sip() usize`
+- `fn write_sip(value: usize)`
+- `fn set_sip(mask: usize)`
+- `fn clear_sip(mask: usize)`
+- `fn swap_sip(value: usize) usize`
+- `fn read_satp() usize`
+- `fn write_satp(value: usize)`
+- `fn set_satp(mask: usize)`
+- `fn clear_satp(mask: usize)`
+- `fn swap_satp(value: usize) usize`
+- `fn read_mstatus() usize`
+- `fn write_mstatus(value: usize)`
+- `fn set_mstatus(mask: usize)`
+- `fn clear_mstatus(mask: usize)`
+- `fn swap_mstatus(value: usize) usize`
+- `fn read_misa() usize`
+- `fn write_misa(value: usize)`
+- `fn set_misa(mask: usize)`
+- `fn clear_misa(mask: usize)`
+- `fn swap_misa(value: usize) usize`
+- `fn read_medeleg() usize`
+- `fn write_medeleg(value: usize)`
+- `fn set_medeleg(mask: usize)`
+- `fn clear_medeleg(mask: usize)`
+- `fn swap_medeleg(value: usize) usize`
+- `fn read_mideleg() usize`
+- `fn write_mideleg(value: usize)`
+- `fn set_mideleg(mask: usize)`
+- `fn clear_mideleg(mask: usize)`
+- `fn swap_mideleg(value: usize) usize`
+- `fn read_mie() usize`
+- `fn write_mie(value: usize)`
+- `fn set_mie(mask: usize)`
+- `fn clear_mie(mask: usize)`
+- `fn swap_mie(value: usize) usize`
+- `fn read_mtvec() usize`
+- `fn write_mtvec(value: usize)`
+- `fn set_mtvec(mask: usize)`
+- `fn clear_mtvec(mask: usize)`
+- `fn swap_mtvec(value: usize) usize`
+- `fn read_mcounteren() usize`
+- `fn write_mcounteren(value: usize)`
+- `fn set_mcounteren(mask: usize)`
+- `fn clear_mcounteren(mask: usize)`
+- `fn swap_mcounteren(value: usize) usize`
+- `fn read_mscratch() usize`
+- `fn write_mscratch(value: usize)`
+- `fn set_mscratch(mask: usize)`
+- `fn clear_mscratch(mask: usize)`
+- `fn swap_mscratch(value: usize) usize`
+- `fn read_mepc() usize`
+- `fn write_mepc(value: usize)`
+- `fn set_mepc(mask: usize)`
+- `fn clear_mepc(mask: usize)`
+- `fn swap_mepc(value: usize) usize`
+- `fn read_mcause() usize`
+- `fn write_mcause(value: usize)`
+- `fn set_mcause(mask: usize)`
+- `fn clear_mcause(mask: usize)`
+- `fn swap_mcause(value: usize) usize`
+- `fn read_mtval() usize`
+- `fn write_mtval(value: usize)`
+- `fn set_mtval(mask: usize)`
+- `fn clear_mtval(mask: usize)`
+- `fn swap_mtval(value: usize) usize`
+- `fn read_mip() usize`
+- `fn write_mip(value: usize)`
+- `fn set_mip(mask: usize)`
+- `fn clear_mip(mask: usize)`
+- `fn swap_mip(value: usize) usize`
+- `fn read_pmpcfg0() usize`
+- `fn write_pmpcfg0(value: usize)`
+- `fn set_pmpcfg0(mask: usize)`
+- `fn clear_pmpcfg0(mask: usize)`
+- `fn swap_pmpcfg0(value: usize) usize`
+- `fn read_pmpaddr0() usize`
+- `fn write_pmpaddr0(value: usize)`
+- `fn set_pmpaddr0(mask: usize)`
+- `fn clear_pmpaddr0(mask: usize)`
+- `fn swap_pmpaddr0(value: usize) usize`
+- `fn read_cycle() usize`
+- `fn read_time() usize`
+- `fn read_instret() usize`
+- `fn read_mhartid() usize`
+- `fn sfence_vma()`: Address translation fences: everything, one page, one address space (ASID), or one page of one address space.
+- `fn sfence_vma_address(address: usize)`
+- `fn sfence_vma_asid(asid: usize)`
+- `fn sfence_vma_address_asid(address: usize, asid: usize)`
+- `fn fence()`: fence iorw, iorw: orders every earlier memory and device access before every later one.
+- `fn fence_i()`: Makes earlier stores visible to instruction fetch on this hart.
+- `fn wfi()`
 - `struct EcallResult { a0: usize, a1: usize, }`: ecall with a0-a7 as given;
-- `extern fn ecall "dyn_insn_riscv64_ecall"(a0: usize, a1: usize, a2: usize, a3: usize, a4: usize, a5: usize, a6: usize, a7: usize) EcallResult`
-- `extern fn ebreak "dyn_insn_riscv64_ebreak"()`
+- `fn ecall(a0: usize, a1: usize, a2: usize, a3: usize, a4: usize, a5: usize, a6: usize, a7: usize) EcallResult`: A function of its own: the arguments arrive in a0-a7, and a0:a1 are its result.
+- `fn ebreak()`
 - `const StatusSie: usize = 0x2`: sstatus and mstatus bits.
 - `const StatusMie: usize = 0x8`
 - `const StatusSpie: usize = 0x20`
@@ -161,14 +161,14 @@ needs an operating system.
 - `const SatpSv39: usize = 0x8000000000000000`: satp: the Sv39 mode field, the ASID shift and the root page number.
 - `const SatpAsidShift: usize = 44`
 - `fn satp_value(root_address: usize, asid: usize) usize`
-- `extern fn switch_stack "dyn_insn_riscv64_switch_stack"(top: usize, next: fn())`: Moves to the stack whose top is top (16-byte aligned) and calls next there, which must not return (ebreak follows): a second hart's start ...
-- `struct TrapFrame { regs: [32]usize, epc: usize, status: usize, cause: usize, tval: usize, }`: Trap entry (dyn_riscv64_trap_entry in the runtime, for every riscv64 board and runtime "none"): point stvec (S-mode) or mtvec (M-mode) at ...
+- `fn switch_stack(top: usize, next: fn())`: Moves to the stack whose top is top (16-byte aligned) and calls next there, which must not return (ebreak follows): a second hart's start ...
+- `struct TrapFrame { regs: [32]usize, epc: usize, status: usize, cause: usize, tval: usize, }`: Trap entry (trap_supervisor.dyn and trap_machine.dyn, for every riscv64 board and runtime "none"): point stvec (S-mode) or mtvec (M-mode) ...
 - `const RegisterSp: usize = 2`
 - `const RegisterA0: usize = 10`
 - `const RegisterA7: usize = 17`
 - `fn trap_entry() usize`: The trap entry's address, for stvec/mtvec in direct mode.
-- `extern fn trap_return "dyn_riscv64_trap_return"(frame: *TrapFrame)`: Restores frame, which must sit right below a kernel stack's top (frame + #sizeof(TrapFrame) is the top), and returns from the trap: the ...
 - `fn hart_entry() usize`: A second hart's start address for SBI hart_start, with the hart's stack top as the opaque word: it calls the program's export fn secondary ...
+- `fn trap_return(frame: *TrapFrame)`: Restores frame, which must sit right below a kernel stack's top (frame + #sizeof(TrapFrame) is the top), and returns from the trap: after a ...
 
 ## core/arch/riscv64/sbi
 
@@ -190,44 +190,44 @@ needs an operating system.
 
 ## core/arch/x86_64
 
-- `extern fn inb "dyn_insn_x86_64_inb"(port: u16) u8`: Port I/O: in and out with the port in dx.
-- `extern fn inw "dyn_insn_x86_64_inw"(port: u16) u16`
-- `extern fn inl "dyn_insn_x86_64_inl"(port: u16) u32`
-- `extern fn outb "dyn_insn_x86_64_outb"(port: u16, value: u8)`
-- `extern fn outw "dyn_insn_x86_64_outw"(port: u16, value: u16)`
-- `extern fn outl "dyn_insn_x86_64_outl"(port: u16, value: u32)`
-- `extern fn read_cr0 "dyn_insn_x86_64_read_cr0"() u64`: Control registers.
-- `extern fn read_cr2 "dyn_insn_x86_64_read_cr2"() u64`
-- `extern fn read_cr3 "dyn_insn_x86_64_read_cr3"() u64`
-- `extern fn read_cr4 "dyn_insn_x86_64_read_cr4"() u64`
-- `extern fn write_cr0 "dyn_insn_x86_64_write_cr0"(value: u64)`
-- `extern fn write_cr2 "dyn_insn_x86_64_write_cr2"(value: u64)`
-- `extern fn write_cr3 "dyn_insn_x86_64_write_cr3"(value: u64)`: Loads a page-table root;
-- `extern fn write_cr4 "dyn_insn_x86_64_write_cr4"(value: u64)`
-- `extern fn rdmsr "dyn_insn_x86_64_rdmsr"(msr: u32) u64`: Model-specific registers: edx:eax as one u64.
-- `extern fn wrmsr "dyn_insn_x86_64_wrmsr"(msr: u32, value: u64)`
+- `isr_table: [256]u64 = [ #cast(u64, isr_group_0) + 0, #cast(u64, isr_group_0) + 16, #cast(u64, isr_group_0) + 32, #cast(u64, isr_group_0) + 48, #cast(u64, isr_group_0) + 64, #cast(u64, isr_group_0) + 80, #cast(u64, isr_group_0) + 96, #cast(u64, isr_group_0) + 112, #cast(u64, isr_group_0) + 128, #cast(u64, isr_group_0) + 144, #cast(u64, isr_group_0) + 160, #cast(u64, isr_group_0) + 176, #cast(u64, isr_group_0) + 192, #cast(u64, isr_group_0) + 208, #cast(u64, isr_group_0) + 224, #cast(u64, isr_group_0) + 240, #cast(u64, isr_group_0) + 256, #cast(u64, isr_group_0) + 272, #cast(u64, isr_group_0) + 288, #cast(u64, isr_group_0) + 304, #cast(u64, isr_group_0) + 320, #cast(u64, isr_group_0) + 336, #cast(u64, isr_group_0) + 352, #cast(u64, isr_group_0) + 368, #cast(u64, isr_group_0) + 384, #cast(u64, isr_group_0) + 400, #cast(u64, isr_group_0) + 416, #cast(u64, isr_group_0) + 432, #cast(u64, isr_group_0) + 448, #cast(u64, isr_group_0) + 464, #cast(u64, isr_group_0) + 480, #cast(u64, isr_group_0) + 496, #cast(u64, isr_group_1) + 0, #cast(u64, isr_group_1) + 16, #cast(u64, isr_group_1) + 32, #cast(u64, isr_group_1) + 48, #cast(u64, isr_group_1) + 64, #cast(u64, isr_group_1) + 80, #cast(u64, isr_group_1) + 96, #cast(u64, isr_group_1) + 112, #cast(u64, isr_group_1) + 128, #cast(u64, isr_group_1) + 144, #cast(u64, isr_group_1) + 160, #cast(u64, isr_group_1) + 176, #cast(u64, isr_group_1) + 192, #cast(u64, isr_group_1) + 208, #cast(u64, isr_group_1) + 224, #cast(u64, isr_group_1) + 240, #cast(u64, isr_group_1) + 256, #cast(u64, isr_group_1) + 272, #cast(u64, isr_group_1) + 288, #cast(u64, isr_group_1) + 304, #cast(u64, isr_group_1) + 320, #cast(u64, isr_group_1) + 336, #cast(u64, isr_group_1) + 352, #cast(u64, isr_group_1) + 368, #cast(u64, isr_group_1) + 384, #cast(u64, isr_group_1) + 400, #cast(u64, isr_group_1) + 416, #cast(u64, isr_group_1) + 432, #cast(u64, isr_group_1) + 448, #cast(u64, isr_group_1) + 464, #cast(u64, isr_group_1) + 480, #cast(u64, isr_group_1) + 496, #cast(u64, isr_group_2) + 0, #cast(u64, isr_group_2) + 16, #cast(u64, isr_group_2) + 32, #cast(u64, isr_group_2) + 48, #cast(u64, isr_group_2) + 64, #cast(u64, isr_group_2) + 80, #cast(u64, isr_group_2) + 96, #cast(u64, isr_group_2) + 112, #cast(u64, isr_group_2) + 128, #cast(u64, isr_group_2) + 144, #cast(u64, isr_group_2) + 160, #cast(u64, isr_group_2) + 176, #cast(u64, isr_group_2) + 192, #cast(u64, isr_group_2) + 208, #cast(u64, isr_group_2) + 224, #cast(u64, isr_group_2) + 240, #cast(u64, isr_group_2) + 256, #cast(u64, isr_group_2) + 272, #cast(u64, isr_group_2) + 288, #cast(u64, isr_group_2) + 304, #cast(u64, isr_group_2) + 320, #cast(u64, isr_group_2) + 336, #cast(u64, isr_group_2) + 352, #cast(u64, isr_group_2) + 368, #cast(u64, isr_group_2) + 384, #cast(u64, isr_group_2) + 400, #cast(u64, isr_group_2) + 416, #cast(u64, isr_group_2) + 432, #cast(u64, isr_group_2) + 448, #cast(u64, isr_group_2) + 464, #cast(u64, isr_group_2) + 480, #cast(u64, isr_group_2) + 496, #cast(u64, isr_group_3) + 0, #cast(u64, isr_group_3) + 16, #cast(u64, isr_group_3) + 32, #cast(u64, isr_group_3) + 48, #cast(u64, isr_group_3) + 64, #cast(u64, isr_group_3) + 80, #cast(u64, isr_group_3) + 96, #cast(u64, isr_group_3) + 112, #cast(u64, isr_group_3) + 128, #cast(u64, isr_group_3) + 144, #cast(u64, isr_group_3) + 160, #cast(u64, isr_group_3) + 176, #cast(u64, isr_group_3) + 192, #cast(u64, isr_group_3) + 208, #cast(u64, isr_group_3) + 224, #cast(u64, isr_group_3) + 240, #cast(u64, isr_group_3) + 256, #cast(u64, isr_group_3) + 272, #cast(u64, isr_group_3) + 288, #cast(u64, isr_group_3) + 304, #cast(u64, isr_group_3) + 320, #cast(u64, isr_group_3) + 336, #cast(u64, isr_group_3) + 352, #cast(u64, isr_group_3) + 368, #cast(u64, isr_group_3) + 384, #cast(u64, isr_group_3) + 400, #cast(u64, isr_group_3) + 416, #cast(u64, isr_group_3) + 432, #cast(u64, isr_group_3) + 448, #cast(u64, isr_group_3) + 464, #cast(u64, isr_group_3) + 480, #cast(u64, isr_group_3) + 496, #cast(u64, isr_group_4) + 0, #cast(u64, isr_group_4) + 16, #cast(u64, isr_group_4) + 32, #cast(u64, isr_group_4) + 48, #cast(u64, isr_group_4) + 64, #cast(u64, isr_group_4) + 80, #cast(u64, isr_group_4) + 96, #cast(u64, isr_group_4) + 112, #cast(u64, isr_group_4) + 128, #cast(u64, isr_group_4) + 144, #cast(u64, isr_group_4) + 160, #cast(u64, isr_group_4) + 176, #cast(u64, isr_group_4) + 192, #cast(u64, isr_group_4) + 208, #cast(u64, isr_group_4) + 224, #cast(u64, isr_group_4) + 240, #cast(u64, isr_group_4) + 256, #cast(u64, isr_group_4) + 272, #cast(u64, isr_group_4) + 288, #cast(u64, isr_group_4) + 304, #cast(u64, isr_group_4) + 320, #cast(u64, isr_group_4) + 336, #cast(u64, isr_group_4) + 352, #cast(u64, isr_group_4) + 368, #cast(u64, isr_group_4) + 384, #cast(u64, isr_group_4) + 400, #cast(u64, isr_group_4) + 416, #cast(u64, isr_group_4) + 432, #cast(u64, isr_group_4) + 448, #cast(u64, isr_group_4) + 464, #cast(u64, isr_group_4) + 480, #cast(u64, isr_group_4) + 496, #cast(u64, isr_group_5) + 0, #cast(u64, isr_group_5) + 16, #cast(u64, isr_group_5) + 32, #cast(u64, isr_group_5) + 48, #cast(u64, isr_group_5) + 64, #cast(u64, isr_group_5) + 80, #cast(u64, isr_group_5) + 96, #cast(u64, isr_group_5) + 112, #cast(u64, isr_group_5) + 128, #cast(u64, isr_group_5) + 144, #cast(u64, isr_group_5) + 160, #cast(u64, isr_group_5) + 176, #cast(u64, isr_group_5) + 192, #cast(u64, isr_group_5) + 208, #cast(u64, isr_group_5) + 224, #cast(u64, isr_group_5) + 240, #cast(u64, isr_group_5) + 256, #cast(u64, isr_group_5) + 272, #cast(u64, isr_group_5) + 288, #cast(u64, isr_group_5) + 304, #cast(u64, isr_group_5) + 320, #cast(u64, isr_group_5) + 336, #cast(u64, isr_group_5) + 352, #cast(u64, isr_group_5) + 368, #cast(u64, isr_group_5) + 384, #cast(u64, isr_group_5) + 400, #cast(u64, isr_group_5) + 416, #cast(u64, isr_group_5) + 432, #cast(u64, isr_group_5) + 448, #cast(u64, isr_group_5) + 464, #cast(u64, isr_group_5) + 480, #cast(u64, isr_group_5) + 496, #cast(u64, isr_group_6) + 0, #cast(u64, isr_group_6) + 16, #cast(u64, isr_group_6) + 32, #cast(u64, isr_group_6) + 48, #cast(u64, isr_group_6) + 64, #cast(u64, isr_group_6) + 80, #cast(u64, isr_group_6) + 96, #cast(u64, isr_group_6) + 112, #cast(u64, isr_group_6) + 128, #cast(u64, isr_group_6) + 144, #cast(u64, isr_group_6) + 160, #cast(u64, isr_group_6) + 176, #cast(u64, isr_group_6) + 192, #cast(u64, isr_group_6) + 208, #cast(u64, isr_group_6) + 224, #cast(u64, isr_group_6) + 240, #cast(u64, isr_group_6) + 256, #cast(u64, isr_group_6) + 272, #cast(u64, isr_group_6) + 288, #cast(u64, isr_group_6) + 304, #cast(u64, isr_group_6) + 320, #cast(u64, isr_group_6) + 336, #cast(u64, isr_group_6) + 352, #cast(u64, isr_group_6) + 368, #cast(u64, isr_group_6) + 384, #cast(u64, isr_group_6) + 400, #cast(u64, isr_group_6) + 416, #cast(u64, isr_group_6) + 432, #cast(u64, isr_group_6) + 448, #cast(u64, isr_group_6) + 464, #cast(u64, isr_group_6) + 480, #cast(u64, isr_group_6) + 496, #cast(u64, isr_group_7) + 0, #cast(u64, isr_group_7) + 16, #cast(u64, isr_group_7) + 32, #cast(u64, isr_group_7) + 48, #cast(u64, isr_group_7) + 64, #cast(u64, isr_group_7) + 80, #cast(u64, isr_group_7) + 96, #cast(u64, isr_group_7) + 112, #cast(u64, isr_group_7) + 128, #cast(u64, isr_group_7) + 144, #cast(u64, isr_group_7) + 160, #cast(u64, isr_group_7) + 176, #cast(u64, isr_group_7) + 192, #cast(u64, isr_group_7) + 208, #cast(u64, isr_group_7) + 224, #cast(u64, isr_group_7) + 240, #cast(u64, isr_group_7) + 256, #cast(u64, isr_group_7) + 272, #cast(u64, isr_group_7) + 288, #cast(u64, isr_group_7) + 304, #cast(u64, isr_group_7) + 320, #cast(u64, isr_group_7) + 336, #cast(u64, isr_group_7) + 352, #cast(u64, isr_group_7) + 368, #cast(u64, isr_group_7) + 384, #cast(u64, isr_group_7) + 400, #cast(u64, isr_group_7) + 416, #cast(u64, isr_group_7) + 432, #cast(u64, isr_group_7) + 448, #cast(u64, isr_group_7) + 464, #cast(u64, isr_group_7) + 480, #cast(u64, isr_group_7) + 496 ]`: isr_table[vector] is the address of that vector's stub, for an IDT gate.
+- `fn inb(port: u16) u8`: Port I/O: in and out with the port in dx and the value in al, ax or eax.
+- `fn inw(port: u16) u16`
+- `fn inl(port: u16) u32`
+- `fn outb(port: u16, value: u8)`
+- `fn outw(port: u16, value: u16)`
+- `fn outl(port: u16, value: u32)`
+- `fn read_cr0() u64`: Control registers.
+- `fn read_cr2() u64`
+- `fn read_cr3() u64`
+- `fn read_cr4() u64`
+- `fn write_cr0(value: u64)`
+- `fn write_cr2(value: u64)`
+- `fn write_cr3(value: u64)`: Loads a page-table root;
+- `fn write_cr4(value: u64)`
+- `fn rdmsr(msr: u32) u64`: Model-specific registers: edx:eax as one u64.
+- `fn wrmsr(msr: u32, value: u64)`
 - `packed struct DescriptorPointer { limit: u16, base: u64, }`: The operand of lgdt and lidt: the table's size in bytes minus one, and its address.
-- `extern fn lgdt "dyn_insn_x86_64_lgdt"(pointer: *const DescriptorPointer)`
-- `extern fn lidt "dyn_insn_x86_64_lidt"(pointer: *const DescriptorPointer)`
-- `extern fn ltr "dyn_insn_x86_64_ltr"(selector: u16)`: Loads the task register with a TSS selector.
-- `extern fn cli "dyn_insn_x86_64_cli"()`: Interrupts and waiting.
-- `extern fn sti "dyn_insn_x86_64_sti"()`
-- `extern fn hlt "dyn_insn_x86_64_hlt"()`
-- `extern fn sti_hlt "dyn_insn_x86_64_sti_hlt"()`: sti;
-- `extern fn pause "dyn_insn_x86_64_pause"()`
-- `extern fn flags "dyn_insn_x86_64_flags"() u64`: RFLAGS (pushfq;
+- `fn lgdt(pointer: *const DescriptorPointer)`
+- `fn lidt(pointer: *const DescriptorPointer)`
+- `fn ltr(selector: u16)`: Loads the task register with a TSS selector.
+- `fn cli()`: Interrupts and waiting.
+- `fn sti()`
+- `fn hlt()`
+- `fn sti_hlt()`: sti;
+- `fn pause()`
+- `fn flags() u64`: RFLAGS (pushfq;
 - `const FlagInterrupts: u64 = 0x200`
 - `fn interrupts_enabled() bool`
-- `extern fn invlpg "dyn_insn_x86_64_invlpg"(address: usize)`: Invalidates the TLB entry for the page holding address.
-- `extern fn rdtsc "dyn_insn_x86_64_rdtsc"() u64`
-- `extern fn swapgs "dyn_insn_x86_64_swapgs"()`
-- `extern fn read_cs "dyn_insn_x86_64_read_cs"() u16`: The current code segment selector.
-- `extern fn int3 "dyn_insn_x86_64_int3"()`: A breakpoint exception (vector 3).
+- `fn invlpg(address: usize)`: Invalidates the TLB entry for the page holding address.
+- `fn rdtsc() u64`
+- `fn swapgs()`
+- `fn read_cs() u16`: The current code segment selector.
+- `fn int3()`: A breakpoint exception (vector 3).
 - `struct CpuidResult { eax: u32, ebx: u32, ecx: u32, edx: u32, }`
 - `fn cpuid(leaf: u32, subleaf: u32) CpuidResult`
-- `extern fn switch_stack "dyn_insn_x86_64_switch_stack"(top: usize, next: fn())`: Moves to the stack whose top is top (16-byte aligned) and calls next there, which must not return (ud2 follows): a runtime "none" entry ...
-- `struct InterruptFrame { rax: u64, rbx: u64, rcx: u64, rdx: u64, rsi: u64, rdi: u64, rbp: u64, r8: u64, r9: u64, r10: u64, r11: u64, r12: u64, r13: u64, r14: u64, r15: u64, vector: u64, error: u64, rip: u64, cs: u64, rflags: u64, rsp: u64, ss: u64, }`: Interrupt and exception entry (dyn_x86_64_isr_table in the x86_64-none runtime): isr_table[vector] is the address of that vector's stub ...
-- `extern isr_table "dyn_x86_64_isr_table": [256]u64`
+- `fn switch_stack(top: usize, next: fn())`: Moves to the stack whose top is top (16-byte aligned) and calls next there, which must not return (ud2 follows): a runtime "none" entry ...
+- `struct InterruptFrame { rax: u64, rbx: u64, rcx: u64, rdx: u64, rsi: u64, rdi: u64, rbp: u64, r8: u64, r9: u64, r10: u64, r11: u64, r12: u64, r13: u64, r14: u64, r15: u64, vector: u64, error: u64, rip: u64, cs: u64, rflags: u64, rsp: u64, ss: u64, }`: Interrupt and exception entry (isr.dyn): isr_table[vector] is the address of that vector's stub, for an IDT gate.
 
 ## core/bytes
 
@@ -1008,6 +1008,16 @@ needs an operating system.
 
 ## core/sync/atomic
 
+- `fn load_u32(cell: *const AtomicU32, order: Ordering) u32`
+- `fn store_u32(cell: *AtomicU32, desired: u32, order: Ordering)`
+- `fn exchange_u32(cell: *AtomicU32, desired: u32, order: Ordering) u32`
+- `fn compare_exchange_u32(cell: *AtomicU32, expected: u32, desired: u32, order: Ordering) bool`
+- `fn fetch_add_u32(cell: *AtomicU32, amount: u32, order: Ordering) u32`
+- `fn load_u64(cell: *const AtomicU64, order: Ordering) u64`
+- `fn store_u64(cell: *AtomicU64, desired: u64, order: Ordering)`
+- `fn exchange_u64(cell: *AtomicU64, desired: u64, order: Ordering) u64`
+- `fn compare_exchange_u64(cell: *AtomicU64, expected: u64, desired: u64, order: Ordering) bool`
+- `fn fetch_add_u64(cell: *AtomicU64, amount: u64, order: Ordering) u64`
 - `struct Ordering { kind: u32 }`: A memory ordering.
 - `const Relaxed := Ordering{ kind: 0 }`: No ordering beyond the operation's own atomicity.
 - `const Acquire := Ordering{ kind: 1 }`: Later reads and writes stay after this load.
@@ -1018,16 +1028,6 @@ needs an operating system.
 - `struct AtomicU64 { value: u64 }`
 - `fn atomic_u32(value: u32) AtomicU32`: A cell holding value, for a struct literal or a global's initializer.
 - `fn atomic_u64(value: u64) AtomicU64`
-- `fn load_u32(cell: *const AtomicU32, order: Ordering) u32`
-- `fn store_u32(cell: *AtomicU32, desired: u32, order: Ordering)`
-- `fn exchange_u32(cell: *AtomicU32, desired: u32, order: Ordering) u32`: The previous value.
-- `fn compare_exchange_u32(cell: *AtomicU32, expected: u32, desired: u32, order: Ordering) bool`: Stores desired when the cell holds expected;
-- `fn fetch_add_u32(cell: *AtomicU32, amount: u32, order: Ordering) u32`: Adds amount, wrapping;
-- `fn load_u64(cell: *const AtomicU64, order: Ordering) u64`
-- `fn store_u64(cell: *AtomicU64, desired: u64, order: Ordering)`
-- `fn exchange_u64(cell: *AtomicU64, desired: u64, order: Ordering) u64`: The previous value.
-- `fn compare_exchange_u64(cell: *AtomicU64, expected: u64, desired: u64, order: Ordering) bool`: Stores desired when the cell holds expected;
-- `fn fetch_add_u64(cell: *AtomicU64, amount: u64, order: Ordering) u64`: Adds amount, wrapping;
 - `struct SpinLock { held: AtomicU32 }`: A test-and-set lock for short critical sections between harts or CPUs.
 - `fn try_lock(lock: *SpinLock) bool`
 - `fn lock(lock: *SpinLock)`

@@ -74,16 +74,17 @@ that uses it when one is free there; a phi of the loop's header, such as a
 counter that later calls push out of registers, is carried in it and stored
 to its slot at each exit. Emission runs twice so the second pass can use short branches.
 
-`core/sync/atomic`'s operations, the runtime's `dyn_atomic_*` functions
-(`dyn_atomic_call` in `src/ir.c`), are emitted in place by every code
-generator: SSA lowers loads and the stores that need no exchange to
-`SO_VLOAD`/`SO_VSTORE` with RISC-V fences, and the rest to `SO_ATOMIC`
-(x86-64 `xchg`/`lock xadd`/`lock cmpxchg`, AArch64 `ldar`/`stlr` and
-exclusive loops, RISC-V `amo*` and `lr`/`sc`); the tree emitter puts the
-same instructions where the call would be, with the arguments in their
-registers. The ordering argument picks the instructions when it is a
-constant there, else SeqCst. Such functions get no symbol, except the 64-bit
-routines RISC-V32 and Thumb still call.
+`#asm` (`src/asm.c` parses and encodes) is `SO_ASM` in SSA: its list holds
+the input values, `aux` indexes `Ssa.asm_blocks` (operand registers,
+clobbers, memory effect) and each output is an `SO_ASM_OUT` right after it.
+The builder picks registers from a caller-saved pool; `ssa_asm_assign`
+chooses again once the function is simplified, so an input stays in the
+register it is already in (a parameter's) and a returned output takes the
+result register. A cloned `SO_ASM` (unswitching, self-inlining) copies its
+list and its record. The tree emitter pushes the inputs, places the block
+with the values in abstract registers and stores the outputs to their
+frame words. `core/sync/atomic`, `core/arch` and the RISC-V mmio fences are
+`#asm` in the library; no code generator knows them by name.
 
 RISC-V32 always uses the tree emitter. Each model register is a pair of
 32-bit registers (low words where RV64 keeps the value, high words in s2-s9),

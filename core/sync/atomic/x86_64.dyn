@@ -1,0 +1,80 @@
+#target(arch: x86_64)
+// x86-64 (TSO): loads and non-SeqCst stores are plain moves, a SeqCst store
+// is xchg, read-modify-writes are xchg, lock xadd and lock cmpxchg, which
+// order everything.
+
+pub fn load_u32(cell: *const AtomicU32, order: Ordering) u32 {
+  value: u32 = 0
+  #asm("mov {}, dword ptr [{}]", value, cell)
+  return value
+}
+
+pub fn store_u32(cell: *AtomicU32, desired: u32, order: Ordering) {
+  case order.kind {
+    0, 2 => { #asm("mov dword ptr [{}], {}", cell, desired) }
+    _ => {
+      swap := desired
+      #asm("xchg dword ptr [{}], {}", cell, swap)
+    }
+  }
+}
+
+pub fn exchange_u32(cell: *AtomicU32, desired: u32, order: Ordering) u32 {
+  old := desired
+  #asm("xchg dword ptr [{}], {}", cell, old)
+  return old
+}
+
+pub fn compare_exchange_u32(cell: *AtomicU32, expected: u32, desired: u32, order: Ordering) bool {
+  stored := false
+  #asm({
+    "mov eax, {}"
+    "lock cmpxchg dword ptr [{}], {}"
+    "sete {}"
+  }, expected, cell, desired, stored)
+  return stored
+}
+
+pub fn fetch_add_u32(cell: *AtomicU32, amount: u32, order: Ordering) u32 {
+  old := amount
+  #asm("lock xadd dword ptr [{}], {}", cell, old)
+  return old
+}
+
+pub fn load_u64(cell: *const AtomicU64, order: Ordering) u64 {
+  value: u64 = 0
+  #asm("mov {}, qword ptr [{}]", value, cell)
+  return value
+}
+
+pub fn store_u64(cell: *AtomicU64, desired: u64, order: Ordering) {
+  case order.kind {
+    0, 2 => { #asm("mov qword ptr [{}], {}", cell, desired) }
+    _ => {
+      swap := desired
+      #asm("xchg qword ptr [{}], {}", cell, swap)
+    }
+  }
+}
+
+pub fn exchange_u64(cell: *AtomicU64, desired: u64, order: Ordering) u64 {
+  old := desired
+  #asm("xchg qword ptr [{}], {}", cell, old)
+  return old
+}
+
+pub fn compare_exchange_u64(cell: *AtomicU64, expected: u64, desired: u64, order: Ordering) bool {
+  stored := false
+  #asm({
+    "mov rax, {}"
+    "lock cmpxchg qword ptr [{}], {}"
+    "sete {}"
+  }, expected, cell, desired, stored)
+  return stored
+}
+
+pub fn fetch_add_u64(cell: *AtomicU64, amount: u64, order: Ordering) u64 {
+  old := amount
+  #asm("lock xadd qword ptr [{}], {}", cell, old)
+  return old
+}

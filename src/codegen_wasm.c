@@ -971,37 +971,6 @@ static unsigned call(WG *g, const DynIrExpr *e) {
       return save(g, 0x7c);
     }
   }
-  /* core/sync/atomic: wasm32 here has one thread and no shared memory, so
-     each operation is plain loads and stores in place, in program order. */
-  DynAtomicCall atomic = f ? dyn_atomic_call(g->ir, f) : (DynAtomicCall){DYN_ATOMIC_NONE, 0};
-  if (atomic.op != DYN_ATOMIC_NONE) {
-    DynType cell = atomic.bits == 64 ? DYN_TYPE_U64 : DYN_TYPE_U32;
-    unsigned vt = atomic.bits == 64 ? 0x7e : 0x7f, result = 0;
-    if (atomic.op == DYN_ATOMIC_STORE) store(g, args[0], args[1], cell);
-    else {
-      unsigned old = load(g, args[0], cell);
-      result = old;
-      if (atomic.op == DYN_ATOMIC_EXCHANGE) store(g, args[0], args[1], cell);
-      else if (atomic.op == DYN_ATOMIC_FETCH_ADD) {
-        get(g, old);
-        get(g, args[1]);
-        op(g, vt == 0x7e ? 0x7c : 0x6a); /* add */
-        store(g, args[0], save(g, vt), cell);
-      } else if (atomic.op == DYN_ATOMIC_COMPARE_EXCHANGE) {
-        get(g, old);
-        get(g, args[1]);
-        op(g, vt == 0x7e ? 0x51 : 0x46); /* eq */
-        result = save(g, 0x7f);
-        get(g, result);
-        op(g, 0x04);
-        op(g, 0x40); /* if */
-        store(g, args[0], args[2], cell);
-        op(g, 0x0b); /* end */
-      }
-    }
-    free(args);
-    return result;
-  }
   if (f && f->variadic && f->foreign) {
     fprintf(stderr,
             "error: independent Wasm C variadic calls are unsupported\n");
@@ -1714,11 +1683,9 @@ static void finishbody(WG *g) {
 
 /* Inlining rebuilds only live bodies and their local/child tables. Dead
    function metadata still refers to the original tables and must not be emitted. */
-/* core/sync/atomic's operations are emitted in place, never imported. */
 static bool wasm_function_live(const DynIrProgram *ir, size_t i) {
   return (!ir->live.functions || ir->live.functions[i]) &&
-         !(ir->functions[i].generic && !ir->functions[i].instance) &&
-         dyn_atomic_call(ir, &ir->functions[i]).op == DYN_ATOMIC_NONE;
+         !(ir->functions[i].generic && !ir->functions[i].instance);
 }
 
 static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,

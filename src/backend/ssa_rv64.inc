@@ -437,22 +437,6 @@ static void rvs_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
     return;
   }
   case SO_TRAP: isa_trap(ctx); return;
-  case SO_FENCE: word(ctx, (uint32_t)v->aux); return;
-  case SO_ATOMIC: {
-    /* x29 address, x31 operand, x30 expected, t0/t1 temporaries. A 32-bit
-       amo result is sign-extended; u32 values are kept zero-extended. */
-    unsigned a = rvs_get(e, v->a, R_S3), b = rvs_get(e, v->b, R_S2);
-    unsigned x = v->c >= 0 ? rvs_get(e, v->c, R_S1) : 0;
-    DynAtomicOp op = (DynAtomicOp)(v->aux & 15);
-    d = rvs_target(v);
-    rv_atomic_inline(ctx, op, v->aux2 == 64, (unsigned)(v->aux >> 4 & 15), d, a, b, x, 5, 6);
-    if (v->aux2 != 64 && (op == DYN_ATOMIC_EXCHANGE || op == DYN_ATOMIC_FETCH_ADD)) {
-      rv_i(ctx, 0x13, d, d, 32, 1);           /* slli d, d, 32 */
-      rv_i(ctx, 0x13, d, d, 32, 5);           /* srli d, d, 32 */
-    }
-    rvs_put(e, v, d);
-    return;
-  }
   case SO_COPYMEM: rvs_copy_memory(e, v); return;
   case SO_ZEROMEM: rvs_zero_memory(e, v); return;
   case SO_ASM: ssa_asm_emit(e, v); return;

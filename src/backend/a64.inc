@@ -44,6 +44,11 @@ static void a64_frame_raw(BackendContext *ctx, int kind, unsigned rt, uint32_t r
     a64_word(ctx, (kind == A64_LDR ? 0xf8400000u : 0xf8000000u) | ((uint32_t)offset & 0x1ff) << 12 | A64_FP << 5 | rt);
     return;
   }
+  if (offset < 0 && -offset < 4096) {
+    a64_word(ctx, 0xd10003a0u | (uint32_t)(-offset) << 10 | A64_SCRATCH);                          /* sub x16, x29, #-offset */
+    a64_word(ctx, (kind == A64_LDR ? 0xf9400000u : 0xf9000000u) | A64_SCRATCH << 5 | rt);           /* ldr/str rt, [x16] */
+    return;
+  }
   a64_immediate(ctx, A64_SCRATCH, (uint64_t)offset);
   a64_word(ctx, (kind == A64_LDR ? 0xf8606800u : 0xf8206800u) | A64_SCRATCH << 16 | A64_FP << 5 | rt);
 }

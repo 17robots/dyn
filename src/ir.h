@@ -232,48 +232,6 @@ typedef struct DynIrProgram {
      locals, which then are not separate allocations. */
   char *names;
 } DynIrProgram;
-/* core/sync/atomic's operations are the runtime's dyn_atomic_<op>_u32/_u64
-   functions, whose last parameter is the Ordering. Every code generator emits
-   them in place instead of calling: the ordering must then be a constant
-   where the operation is emitted, and any other value gets the strongest
-   form (SeqCst). Taking their address is a compile error (sema). */
-typedef enum {
-  DYN_ATOMIC_NONE, DYN_ATOMIC_LOAD, DYN_ATOMIC_STORE, DYN_ATOMIC_EXCHANGE, DYN_ATOMIC_FETCH_ADD,
-  DYN_ATOMIC_COMPARE_EXCHANGE
-} DynAtomicOp;
-/* core/sync/atomic's Ordering, in declaration order. */
-enum { DYN_ORDER_RELAXED, DYN_ORDER_ACQUIRE, DYN_ORDER_RELEASE, DYN_ORDER_ACQ_REL, DYN_ORDER_SEQ_CST };
-typedef struct { DynAtomicOp op; unsigned bits; } DynAtomicCall;
-/* The operation callee is, when its link name and signature are one of them. */
-DynAtomicCall dyn_atomic_call(const DynIrProgram *ir, const DynIrFunction *callee);
-/* The ordering an operation gets (see the definition). */
-unsigned dyn_atomic_order(DynAtomicOp op, bool known, uint64_t value);
-/* core/arch's CPU instructions are extern fns named dyn_insn_<arch>_<name>,
-   which every native code generator emits in place, with the arguments in
-   their C ABI registers and the result where a call would leave it: no
-   runtime symbol exists. Taking their address is a compile error (sema). */
-typedef enum {
-  DYN_INSN_NONE,
-  DYN_INSN_RV_CSR_READ, DYN_INSN_RV_CSR_WRITE, DYN_INSN_RV_CSR_SET, DYN_INSN_RV_CSR_CLEAR, DYN_INSN_RV_CSR_SWAP,
-  DYN_INSN_RV_SFENCE_VMA, DYN_INSN_RV_SFENCE_VMA_ADDRESS, DYN_INSN_RV_SFENCE_VMA_ASID, DYN_INSN_RV_SFENCE_VMA_BOTH,
-  DYN_INSN_RV_FENCE, DYN_INSN_RV_FENCE_I, DYN_INSN_RV_WFI, DYN_INSN_RV_ECALL, DYN_INSN_RV_EBREAK, DYN_INSN_RV_SWITCH_STACK,
-  DYN_INSN_X86_IN8, DYN_INSN_X86_IN16, DYN_INSN_X86_IN32, DYN_INSN_X86_OUT8, DYN_INSN_X86_OUT16, DYN_INSN_X86_OUT32,
-  DYN_INSN_X86_READ_CR, DYN_INSN_X86_WRITE_CR, DYN_INSN_X86_RDMSR, DYN_INSN_X86_WRMSR, DYN_INSN_X86_LGDT,
-  DYN_INSN_X86_LIDT, DYN_INSN_X86_LTR, DYN_INSN_X86_CLI, DYN_INSN_X86_STI, DYN_INSN_X86_HLT, DYN_INSN_X86_STI_HLT,
-  DYN_INSN_X86_INVLPG, DYN_INSN_X86_RDTSC, DYN_INSN_X86_CPUID, DYN_INSN_X86_PAUSE, DYN_INSN_X86_SWAPGS,
-  DYN_INSN_X86_FLAGS, DYN_INSN_X86_READ_CS, DYN_INSN_X86_INT3, DYN_INSN_X86_SWITCH_STACK
-} DynInsnKind;
-/* kind, the CSR or control register number, and the C signature's shape. */
-typedef struct {
-  DynInsnKind kind;
-  unsigned number, arguments;
-  bool result;
-} DynInsn;
-/* The instruction an extern fn's link name names on arch ("riscv64",
-   "x86_64"), or DYN_INSN_NONE. */
-DynInsn dyn_insn_named(const char *link_name, const char *arch);
-/* The same for a callee, when its declaration also has that shape. */
-DynInsn dyn_insn_call(const DynIrProgram *ir, const DynIrFunction *callee, const char *arch);
 bool dyn_ir_lower(const DynAstProgram *ast, const DynSource *source, DynIrProgram *ir);
 /* Checked structural lowering before optional range-proof optimization. */
 bool dyn_ir_lower_structural(const DynAstProgram *ast, const DynSource *source, DynIrProgram *ir);

@@ -1,4 +1,5 @@
 // Freestanding runtime compiled by Dyn's independent backend.
+use atomic "core/sync/atomic"
 // No std imports, allocations, defer, or tracing may be introduced here.
 // A thread's slot: trace holds the frames of its panic (see trace_walk).
 struct UnwindSlot {
@@ -21,19 +22,14 @@ fn unwind_remember(tid: u64, index: usize) {
     atomic_store(&unwind_hints[#cast(usize, tid % unwind_hint_count)], (tid << 6) | index)
   }
 }
-// core/sync/atomic's operations, which the code generators emit in place;
-// the last argument is the ordering's kind, 4 for SeqCst.
-extern fn atomic_load_ordered "dyn_atomic_load_u64"(p: *const u64, order: u32) u64
-extern fn atomic_store_ordered "dyn_atomic_store_u64"(p: *u64, value: u64, order: u32)
-extern fn atomic_claim_ordered "dyn_atomic_compare_exchange_u64"(p: *u64, expected: u64, desired: u64, order: u32) bool
 fn atomic_load(p: *const u64) u64 {
-  return atomic_load_ordered(p, 4)
+  return atomic.load_u64(#cast(*const atomic.AtomicU64, p), atomic.SeqCst)
 }
 fn atomic_store(p: *u64, value: u64) {
-  atomic_store_ordered(p, value, 4)
+  atomic.store_u64(#cast(*atomic.AtomicU64, p), value, atomic.SeqCst)
 }
 fn atomic_claim(p: *u64, expected: u64, desired: u64) bool {
-  return atomic_claim_ordered(p, expected, desired, 4)
+  return atomic.compare_exchange_u64(#cast(*atomic.AtomicU64, p), expected, desired, atomic.SeqCst)
 }
 extern fn panic_raw "dyn_panic"(message: *const u8, length: u64)
 

@@ -1,50 +1,47 @@
 #target(arch: riscv64)
 // fence i,ir after a device load and fence w,o before a device store, as
-// Linux readl/writel do on RISC-V. The code generator emits each fence in
-// place; the runtime also defines both helpers.
-extern fn after_load "dyn_io_fence_read"()
-extern fn before_store "dyn_io_fence_write"()
+// Linux readl/writel do on RISC-V.
 
 pub fn load_u8(address: usize) u8 {
   value := #volatile_load(u8, address)
-  after_load()
+  #asm("fence i, ir")
   return value
 }
 
 pub fn load_u16(address: usize) u16 {
   value := #volatile_load(u16, address)
-  after_load()
+  #asm("fence i, ir")
   return value
 }
 
 pub fn load_u32(address: usize) u32 {
   value := #volatile_load(u32, address)
-  after_load()
+  #asm("fence i, ir")
   return value
 }
 
 pub fn load_u64(address: usize) u64 {
   value := #volatile_load(u64, address)
-  after_load()
+  #asm("fence i, ir")
   return value
 }
 
 pub fn store_u8(address: usize, value: u8) {
-  before_store()
+  #asm("fence w, o")
   #volatile_store(u8, address, value)
 }
 
 pub fn store_u16(address: usize, value: u16) {
-  before_store()
+  #asm("fence w, o")
   #volatile_store(u16, address, value)
 }
 
 pub fn store_u32(address: usize, value: u32) {
-  before_store()
+  #asm("fence w, o")
   #volatile_store(u32, address, value)
 }
 
 pub fn store_u64(address: usize, value: u64) {
-  before_store()
+  #asm("fence w, o")
   #volatile_store(u64, address, value)
 }
