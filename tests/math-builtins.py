@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""#sqrt, #floor, #ceil, #trunc, #round and #fma need no import, emit the
-instruction where the target has it, and run the compiler's software
-elsewhere; the prelude's names are reserved."""
+"""#sqrt, #floor, #ceil, #trunc, #round and #fma need no import, take f32 or
+f64 and return that type, emit the instruction where the target has it, and
+run the compiler's software elsewhere; the prelude's names are reserved."""
 import os
 from pathlib import Path
 import platform
@@ -18,9 +18,11 @@ fn main() {
   b: f32 = 1.5
   io.println("{} {} {} {} {}", #sqrt(a), #floor(-2.5), #ceil(2.1), #trunc(-2.7), #round(2.5))
   io.println("{} {} {}", #fma(a, 3.0, 1.0), #fma(b, b, b), #round(-0.5))
+  root: f32 = #sqrt(b)
+  io.println("{} {} {} {}", root, #floor(b), #ceil(b), #round(-b))
 }
 '''
-EXPECTED = '1.414214 -3 3 -2 3\n7 3.75 -1\n'
+EXPECTED = '1.414214 -3 3 -2 3\n7 3.75 -1\n1.224745 1 2 -2\n'
 with tempfile.TemporaryDirectory(prefix='dyn-math-builtins-') as temporary:
     work = Path(temporary)
     (work / 'ok').mkdir()
@@ -43,6 +45,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-math-builtins-') as temporary:
         assert 'sqrtsd' in main and 'call' in main and 'dyn_builtin_floor' in main, main
     for index, (text, message) in enumerate((
             ('fn main() {\n  _ = #sqrt\n}\n', "expected '(' after a math builtin"),
+            ('fn main() {\n  x: i32 = 4\n  _ = #sqrt(x)\n}\n', 'main.dyn:3:7: error: #sqrt takes f32 or f64'),
             ('fn dyn_builtin_sqrt(x: f64) f64 {\n  return x\n}\n\nfn main() {\n}\n', 'belong to the compiler'),
             ('struct DynBuiltinThing { x: i32 }\n\nfn main() {\n}\n', 'belong to the compiler'))):
         bad = work / f'bad{index}'

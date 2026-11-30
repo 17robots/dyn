@@ -361,6 +361,12 @@ each source directory.
   export. `dyn fix` deletes the `pub`.
 - (breaking) A `use` imports one module. `use io "heap/io", "heap/mem"` is an
   error, and `dyn fix` puts each import on its own line.
+- (breaking) `#sqrt`, `#floor`, `#ceil`, `#trunc` and `#round` take `f32` or
+  `f64` and return the same type, like `#fma`, so `f32` code needs no casts.
+  They used to take only `f64`: an `f32` argument widened and the result was
+  `f64`. An integer argument is now an error at the call (it used to widen to
+  `f64`); write `#cast(f64, n)`. `f32` uses the software routine on every
+  target for now.
 - (breaking) `#step` is removed: nothing outside its own tests used it. Write
   a condition loop, `i := first` then `for i < last { ...; i += step }`.
 

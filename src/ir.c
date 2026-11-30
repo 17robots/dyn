@@ -42,9 +42,8 @@ static DynMathIntrinsic math_identity(const DynSource *source, const DynIrProgra
   };
   for (size_t i = 0; i < sizeof(builtins) / sizeof(*builtins); ++i) {
     if (end - offset != strlen(builtins[i].name) || memcmp(original + offset, builtins[i].name, end - offset)) continue;
-    /* fma is generic over f32 and f64; the others take f64. */
-    bool generic = builtins[i].kind == DYN_MATH_INTRINSIC_FMA;
-    if (fn->instance != generic || (!generic && fn->return_type != DYN_TYPE_F64)) break;
+    /* Each is generic over f32 and f64. */
+    if (!fn->instance) break;
     uint32_t count = builtins[i].count;
     if (fn->param_count != count || fn->param_start > ir->param_count || count > ir->param_count - fn->param_start) break;
     for (uint32_t j = 0; j < count; ++j)

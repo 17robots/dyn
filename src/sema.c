@@ -5181,7 +5181,14 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
         bool quoted = m.end_byte > m.start_byte + 1;
         snprintf(message, sizeof(message), "#assert failed%s%.*s", quoted ? ": " : "",
                  quoted ? (int)(m.end_byte - m.start_byte - 2) : 0, quoted ? s->text + m.start_byte + 1 : "");
-        error_span(st->span, s, errors, message);
+        /* The prelude's checks (#sqrt of an integer) belong at the call. */
+        if (sema_report.has_origin && dyn_reflection_prelude_span(st->span, s)) {
+          bool origin = sema_report.has_origin;
+          sema_report.has_origin = false;
+          error_span(sema_report.origin, s, errors, quoted ? message + strlen("#assert failed: ") : message);
+          sema_report.has_origin = origin;
+        } else
+          error_span(st->span, s, errors, message);
         sema_report.assert_failed = true;
       }
     }

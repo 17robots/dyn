@@ -614,9 +614,10 @@ collections, and ordinary algorithms belong in libraries.
 
 `#sizeof(T)` and `#alignof(T)` are the short forms of `#typeof(T).size` and `#typeof(T).alignment`.
 
-`#sqrt(x)`, `#floor(x)`, `#ceil(x)`, `#trunc(x)` and `#round(x)` take and return `f64`; `#round`
-rounds halves away from zero. `#fma(x, y, z)` computes `x * y + z` with one rounding, in `f32` or
-`f64`. Each is one instruction where the target has it (`sqrt` everywhere with an FPU; the
+`#sqrt(x)`, `#floor(x)`, `#ceil(x)`, `#trunc(x)` and `#round(x)` take `f32` or `f64` and return
+the same type; `#round` rounds halves away from zero. `#fma(x, y, z)` computes `x * y + z` with
+one rounding, in `f32` or `f64`. An integer argument is an error. Each is one instruction where
+the target has it for `f64` (`sqrt` everywhere with an FPU; the
 rounding operations on AArch64, and on x86-64 with SSE4.1; `fma` on AArch64, RISC-V and x86-64
 with FMA3) and a correctly rounded software routine elsewhere. The software comes with the
 compiler, so these need no import; `core/math` wraps them for generic code.
