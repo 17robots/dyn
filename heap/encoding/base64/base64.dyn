@@ -1,6 +1,7 @@
 use mem "heap/mem"
 use parse "core/parse"
 use bytes "core/bytes"
+use binary "core/encoding/binary"
 // Standard base64 (RFC 4648, section 4) with '=' padding. Decoding is
 // strict: padding is required, and unused bits must be zero.
 //
@@ -12,9 +13,10 @@ use bytes "core/bytes"
 //
 // Encoding and decoding do not branch on, or index memory with, the bytes
 // they convert, since base64 carries keys (PEM private keys): each digit is
-// computed with masks instead of a table or a chain of comparisons. Only
-// the lengths, the padding and whether the input is valid show in timing.
-// tests/crypto-ct.py checks the emitted code.
+// computed with masks instead of a table or a chain of comparisons.
+// Decoding takes eight characters at a time as one 64-bit word, all eight
+// digits at once. Only the lengths, the padding and whether the input is
+// valid show in timing. tests/crypto-ct.py checks the emitted code.
 
 // All ones when low <= value <= high, else zero, without a branch: both
 // differences are negative exactly then.
@@ -112,7 +114,9 @@ fn decoded_extent(source: []const u8, output: *usize) bool {
   return true
 }
 
-fn decode_pass(destination: []u8, source: []const u8, write: bool, offset: *usize) Result {
+// One group at a time, for the last group, which may hold padding, and for
+// finding where invalid input goes wrong.
+fn scalar_pass(destination: []u8, source: []const u8, write: bool, offset: *usize) Result {
   offset.* = source.len
   required: usize = 0
   if !decoded_extent(source, &required) || (write && required > destination.len) {
@@ -191,6 +195,99 @@ fn decode_pass(destination: []u8, source: []const u8, write: bool, offset: *usiz
     input += 4
   }
   return Result{ required: output }
+}
+
+const Ones: u64 = 0x0101010101010101
+const Highs: u64 = 0x8080808080808080
+
+// 0x80 in each byte of word from low to high, zero in the others, for bytes
+// below 128: adding 128 - low sets a byte's top bit from low up, and adding
+// 127 - high from just past high up, with no carry between bytes.
+fn between(word: u64, low: u64, high: u64) u64 {
+  return (word + (128 - low) * Ones) & ~(word + (127 - high) * Ones) & Highs
+}
+
+// The eight characters of word as 6-bit values, one per byte, and 0x80 in
+// each byte that is not a base64 character: each range adds its offset to
+// the bytes it covers, with masks and no branch.
+struct Values { values: u64, invalid: u64 }
+
+fn values(word: u64) Values {
+  upper := between(word, 65, 90)
+  lower := between(word, 97, 122)
+  digit := between(word, 48, 57)
+  plus := between(word, 43, 43)
+  slash := between(word, 47, 47)
+  // c - 65, c - 71, c + 4, 62 and 63, modulo 256; the ranges are disjoint.
+  delta := (upper >> 7) * 191 + (lower >> 7) * 185 + (digit >> 7) * 4 + (plus >> 7) * 19 + (slash >> 7) * 16
+  sum := ((word & ~Highs) + (delta & ~Highs)) ^ ((word ^ delta) & Highs)
+  valid := upper | lower | digit | plus | slash
+  return Values{ values: sum, invalid: (~valid | word) & Highs }
+}
+
+// Eight 6-bit values, first character in the low byte, as two 24-bit groups:
+// the first in bits 0 to 23, the second in bits 32 to 55.
+fn pack(values: u64) u64 {
+  pairs := ((values & 0x003f003f003f003f) << 6) | ((values >> 8) & 0x003f003f003f003f)
+  return ((pairs & 0x00000fff00000fff) << 12) | ((pairs >> 16) & 0x00000fff00000fff)
+}
+
+fn decode_pass(destination: []u8, source: []const u8, write: bool, offset: *usize) Result {
+  offset.* = source.len
+  required: usize = 0
+  if !decoded_extent(source, &required) || (write && required > destination.len) {
+    return Result{ failed: true }
+  }
+  if source.len == 0 { return Result{} }
+  // Every group but the last, eight characters at a time; they hold no
+  // padding. Invalid bytes are collected and checked once, after the loop.
+  body := source.len - 4
+  input: usize = 0
+  output: usize = 0
+  invalid: u64 = 0
+  for body - input >= 8 {
+    decoded := values(binary.load_u64_le(source[input..input + 8]))
+    invalid |= decoded.invalid
+    if write {
+      groups := pack(decoded.values)
+      destination[output] = #cast(u8, groups >> 16)
+      destination[output + 1] = #cast(u8, groups >> 8)
+      destination[output + 2] = #cast(u8, groups)
+      destination[output + 3] = #cast(u8, groups >> 48)
+      destination[output + 4] = #cast(u8, groups >> 40)
+      destination[output + 5] = #cast(u8, groups >> 32)
+    }
+    input += 8
+    output += 6
+  }
+  if input < body {
+    // One group of four is left: the upper half reads as AAAA, which is valid.
+    decoded := values(#cast(u64, binary.load_u32_le(source[input..input + 4])) | 0x4141414100000000)
+    invalid |= decoded.invalid
+    if write {
+      groups := pack(decoded.values)
+      destination[output] = #cast(u8, groups >> 16)
+      destination[output + 1] = #cast(u8, groups >> 8)
+      destination[output + 2] = #cast(u8, groups)
+    }
+    input += 4
+    output += 3
+  }
+  if invalid != 0 {
+    // Where the input goes wrong is public once it is invalid.
+    empty: [0]u8
+    return scalar_pass(empty[..], source, false, offset)
+  }
+  rest := destination
+  if write {
+    rest = destination[output..]
+  }
+  last := scalar_pass(rest, source[body..], write, offset)
+  if last.failed {
+    offset.* += body
+    return last
+  }
+  return Result{ required: output + last.required }
 }
 
 

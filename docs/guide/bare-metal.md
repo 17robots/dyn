@@ -334,8 +334,9 @@ A linker script cannot be combined with the format, and
 ## x86_64-none
 
 `--target x86_64-none` is 64-bit ring 0 with no operating system. It has
-no Dyn start runtime and no built-in board: give a board with `runtime =
-"none"` and `float = "none"` (the target never uses FP or SIMD registers,
+no built-in board, and its only Dyn start runtime is UEFI's (see
+[UEFI](#uefi)): give a board with `float = "none"` and either an EFI image
+or `runtime = "none"` (the target never uses FP or SIMD registers,
 so its runtime and the code it links save none and a kernel can leave SSE
 off). Its runtime objects are the hooks, the panic and trace machinery and
 `rep movsb`/`rep stosb` memory routines, with no `syscall` and no SSE
@@ -423,27 +424,76 @@ table (`dyn_aarch64_vectors`, 2 KiB aligned) `core/arch/aarch64` installs.
 Linux arm64 Image (Documentation/arch/arm64/booting.rst), which QEMU's
 `-kernel` and U-Boot's `booti` load: `code0` is a `b` to the entry,
 `text_offset` the image address's offset from the 1 GiB boundary below it
-(0x200000 at `0x40200000`, where both load it when RAM starts at
-`0x40000000`), `image_size` covers `.bss`, the flags say little-endian and
-4 KiB pages, and the magic is `ARM\x64`. The loader passes the devicetree
-in `x0`, so `heap { boot = true }` finds the RAM (`fdt.largest_free`, as on
-RISC-V). The image is not relocatable. `tests/aarch64-none.py` checks the
-board, the exits, EL2 entry, the Image header and boot, runtime none and
-`core/arch/aarch64`, under QEMU when installed.
+(0x200000 at `0x40200000`), `image_size` covers `.bss` and the reserves,
+the flags say little-endian, 4 KiB pages and placement anywhere in RAM,
+and the magic is `ARM\x64`. The loader passes the devicetree in `x0`, so
+`heap { boot = true }` finds the RAM (`fdt.largest_free`, as on RISC-V).
+
+The Image is position-independent, as the boot protocol lets a loader put
+it at any 2 MiB-aligned base plus `text_offset`: code reaches the image
+PC-relatively, and the linker appends a table of every 64-bit address of
+the image the link wrote (pointers in data, literal pools, the GOT, the
+trace table) after the file bytes. The start runtime's first act, before
+it touches the stack or `.bss` (where the table lies in memory), is to add
+the distance from the link address to each. An absolute address of the
+image built another way (`movz`/`movk`, a 32-bit word) is a link error. So
+that what the image uses moves with it, its board reserves the stack in
+the image (`stack` with no region) and takes the heap from the devicetree
+or a size (no `heap.region`). Under runtime `"none"` nothing would apply
+a table, so that Image has none and is not relocatable: its flags ask for
+placement near the start of RAM, and the loader must put it at its link
+address.
+`tests/aarch64-none.py` checks the board, the exits, EL2 entry, the Image
+header, its relocation table and boot, the same Image loaded 128 MiB above
+its link address, runtime none and `core/arch/aarch64`, under QEMU when
+installed.
 
 ## UEFI
 
 `image { region = "image", format = "efi" }` on an `x86_64-none` board makes
 the output a PE32+ EFI application (`--output BOOTX64.EFI`; the ELF is
-written beside it). `boards/uefi-x86_64.dcf` is such a board. The firmware
-loads it anywhere and applies its base relocations, one for each 64-bit
-address of the image the link writes (a 32-bit absolute address of the
-image is an error), and enters it through a stub the linker adds: the
-firmware's Microsoft x64 convention to Dyn's, with `rdi` and `rsi` kept for
-the firmware. The program's entry is an `export fn`:
+written beside it). The firmware loads it anywhere and applies its base
+relocations, one for each 64-bit address of the image the link writes (a
+32-bit absolute address of the image is an error), and enters it through a
+stub the linker adds: the firmware's Microsoft x64 convention to Dyn's, with
+`rdi` and `rsi` kept for the firmware.
+
+`boards/uefi-x86_64.dcf` (`--board uefi-x86_64`) runs an ordinary program
+with `main` on Dyn's UEFI start runtime:
+
+```sh
+dyn build app --board uefi-x86_64 --output disk/EFI/BOOT/BOOTX64.EFI
+qemu-system-x86_64 -machine q35 -m 256M -nographic \
+  -drive if=pflash,format=raw,readonly=on,file=OVMF_CODE.4m.fd \
+  -drive if=pflash,format=raw,file=OVMF_VARS.4m.fd -drive format=raw,file=fat:rw:disk
+```
+
+The runtime (`_start`, which the stub calls with the image handle and the
+system table):
+
+- keeps the image handle and the system table, which
+  `core/arch/x86_64/uefi`'s `uefi.firmware()` returns;
+- moves to the board's stack (1 MiB reserved in the image), so the stack
+  limit word starts at its bottom and an overflow prints `stack overflow`;
+- turns off the five-minute watchdog the firmware arms for a boot option;
+- with `heap { boot = true }`, takes the arena heap from boot services: the
+  largest free range of the memory map, less 8 MiB (or half of a range under
+  16 MiB) left to the firmware, allocated as `EfiLoaderData`;
+- calls `main`. Standard output and error go to the firmware console
+  (`ConOut`, as UCS-2, with a carriage return before each line feed).
+
+The exit frees the heap and returns to the firmware with `Exit`:
+`EFI_SUCCESS` when `main` returns, an error status with the exit status in
+its low bits after a panic (101) or a stack overflow (104), which the boot
+manager or the shell reports. The program runs before `ExitBootServices`;
+it may call the firmware itself through `core/arch/x86_64/uefi`.
+
+A program that is its own entry uses a copy of the board with `runtime =
+"none"` and `entry = "efi_main"`; the entry is an `export fn`:
 
 ```dyn
 use uefi "core/arch/x86_64/uefi"
+use "heap/mem"
 
 export fn entry "efi_main"(image: usize, table: usize) usize {
   firmware := uefi.system(image, table)
@@ -455,14 +505,16 @@ export fn entry "efi_main"(image: usize, table: usize) usize {
 ```
 
 It runs on the firmware's stack, so the stack limit word starts at 0 (no
-check). `core/arch/x86_64/uefi` calls the firmware: `print` (UCS-2 on
-`ConOut`), `largest_free` (the largest `EfiConventionalMemory` range of the
-memory map, for `mem.set_region`) and `reset`. Its `call2` to `call5` are
+check), and the console and exit are its hooks. `core/arch/x86_64/uefi`
+calls the firmware: `print` (UCS-2 on `ConOut`), `largest_free` (the
+largest `EfiConventionalMemory` range of the memory map, for
+`mem.set_region`), `reset` and `firmware`. Its `call2` to `call5` are
 `#asm` functions that put the arguments in `rcx`, `rdx`, `r8`, `r9` and the
 stack with 32 bytes of shadow space. The image cannot be laid out by a
 linker script. `tests/uefi.py` checks the headers, the stub and every
-relocation, and boots an image linked far above RAM, which OVMF must
-relocate, under QEMU with OVMF.
+relocation, and boots images linked far above RAM, which OVMF must
+relocate, under QEMU with OVMF: the start runtime's console, heap, exit
+status, panic and stack overflow, and an `efi_main` program.
 
 ## Memory
 
@@ -811,13 +863,22 @@ value in the code the program reaches, its own or a library's, is an error
 that names the use. Reachability is the executable's: only what `main`,
 `export fn` and initializers reach counts, even for `--emit-object`, and a
 `case` arm on `any` for a float type that is never boxed is dropped, so
-`io.println("{}", count)` is fine. Generated code then uses no FP or SIMD
+`io.println("{}", count)` is fine, and so is printing an enum: reflection
+can only produce a type that some TypeInfo names (a boxed type, a
+`#typeof(T)` type, or a field, element or payload type inside one), so a
+struct with an `f64` field brings the float formatting back, and an enum
+does not. Generated code then uses no FP or SIMD
 register on any target: zero fills and copies use integer stores or
 `rep stosb`, nothing is vectorized, and `#target(float: none)` files replace
-the SSE search and SHA routines on x86_64. The runtime objects the stock
-x86_64 Linux build links still use SSE in a few routines (`fmod`, the
-failed-check report); a kernel supplies its own. `tests/no-float.py` scans
-every instruction on x86_64, aarch64 and riscv64.
+the SSE search and SHA routines on x86_64. On `thumbv7em-none` the integer
+register model keeps its high words in a frame bank instead of VFP
+registers, as `thumbv7em-none-soft` does. The runtime objects the stock
+builds link still use FP in a few routines (`fmod` and the failed-check
+report on x86_64 Linux, VFP enable and conversions on Thumb); a kernel
+supplies its own. Wasm has no FP register state, so `--no-float` is an
+error there. `tests/no-float.py` scans every instruction on x86_64, aarch64
+and riscv64, and `tests/no-float-print.py` scans the objects and symbols of
+a program that prints enums, integers and text on twelve native targets.
 
 ## Library support
 

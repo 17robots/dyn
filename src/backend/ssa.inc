@@ -204,6 +204,9 @@ typedef struct {
     int8_t leader[32], input[32];
     uint64_t taken, written;
     bool call;
+    /* Lines of the template to encode, or 0 for all: an asm-only callee
+       expanded in place (ssa_asm_call) leaves out its final `ret`. */
+    uint16_t lines;
   } *asm_blocks;
   uint32_t asm_count, asm_capacity;
   int32_t asm_results[32];
@@ -1183,6 +1186,100 @@ static int32_t ssa_asm(Ssa *s, const DynIrExpr *e, unsigned depth) {
   asm_block_free(&block);
   return v;
 }
+/* A call of a function whose body is only #asm ending in `ret`, such as
+   std/os/linux/sys's raw0..raw5 system call stubs, runs the block in place:
+   the arguments go into the registers the parameters arrive in, the result
+   comes from the ABI result register and the block clobbers what its
+   instructions write, not every caller-saved register. The text may name
+   those registers, since they hold what they would at the call. It must not
+   touch the stack pointer (raw6 reads its seventh argument from the stack),
+   end control flow before its `ret` or take operands. A call of one also
+   stops memory forwarding, as #asm that touches memory does. */
+static int asm_parameter_register(const BackendContext *ctx, uint32_t index);
+static uint32_t ssa_asm_callee(const Ssa *s, const DynIrFunction *f, const DynIrExpr *call) {
+  const DynIrProgram *ir = s->ir;
+  BackendContext *ctx = s->ctx;
+  if (!f->asm_only || !f->asm_ends || f->variadic || f->body_count != 1 || ctx->debug_mode || ctx->rv32 || ctx->t32 ||
+      call->item_count != f->param_count || (uint64_t)f->param_start + f->param_count > ir->param_count ||
+      f->body_start >= ir->child_count || ir->children[f->body_start] >= ir->statement_count)
+    return UINT32_MAX;
+  if (f->return_type != DYN_TYPE_VOID && !asm_value_width(f->return_type)) return UINT32_MAX;
+  for (uint32_t i = 0; i < f->param_count; ++i)
+    if (asm_parameter_register(ctx, i) < 0 || !asm_value_width(ir->params[f->param_start + i].type)) return UINT32_MAX;
+  const DynIrStmt *st = &ir->statements[ir->children[f->body_start]];
+  if (st->kind != DYN_STMT_EXPR || st->expression >= ir->expression_count) return UINT32_MAX;
+  const DynIrExpr *e = &ir->expressions[st->expression];
+  if (e->kind != DYN_EXPR_ASM || e->item_count || e->integer >= ir->string_count) return UINT32_MAX;
+  const char *lines[256];
+  size_t lengths[256];
+  size_t n = asm_lines(&ir->strings[e->integer], lines, lengths, 256);
+  while (n && strspn(lines[n - 1], " \t") == lengths[n - 1]) --n;
+  if (n < 2 || n >= 256) return UINT32_MAX;
+  size_t at = strspn(lines[n - 1], " \t"), end = lengths[n - 1];
+  while (end > at && (lines[n - 1][end - 1] == ' ' || lines[n - 1][end - 1] == '\t')) --end;
+  if (end - at != 3 || memcmp(lines[n - 1] + at, "ret", 3)) return UINT32_MAX;
+  AsmBlock block;
+  bool ok = asm_parse(asm_target_arch(ctx), lines, lengths, n - 1, NULL, 0, &block);
+  uint64_t written;
+  uint64_t named = ok ? asm_named_registers(&block, &written) : 0;
+  int sp = asm_stack_pointer((AsmArch)asm_target_arch(ctx));
+  ok = ok && !block.ends_flow && !block.writes_sp && !block.jumps_out && !block.has_call && sp >= 0 && !(named >> sp & 1);
+  /* A result is what the text leaves in the result register. */
+  int result = ctx->a64 ? 0 : ctx->rv64 ? 10 : X_RAX;
+  ok = ok && (f->return_type == DYN_TYPE_VOID || (written >> result & 1));
+  asm_block_free(&block);
+  return ok ? (uint32_t)n - 1 : UINT32_MAX;
+}
+static int32_t ssa_asm_call(Ssa *s, const DynIrExpr *call, const DynIrFunction *f, uint32_t lines, unsigned depth) {
+  BackendContext *ctx = s->ctx;
+  const DynIrProgram *ir = s->ir;
+  const DynIrExpr *e = &ir->expressions[ir->statements[ir->children[f->body_start]].expression];
+  int32_t inputs[32];
+  for (uint32_t i = 0; i < call->item_count; ++i) {
+    inputs[i] = ssa_expr(s, ir->items[call->item_start + i].expression, NULL, depth + 1);
+    if (s->failed || s->unsupported) return 0;
+  }
+  const char *text[256];
+  size_t lengths[256];
+  size_t n = asm_lines(&ir->strings[e->integer], text, lengths, 256);
+  AsmBlock block;
+  if (!asm_parse(asm_target_arch(ctx), text, lengths, n < lines ? n : lines, NULL, 0, &block)) {
+    asm_block_free(&block);
+    SSA_GIVE_UP(s);
+    return 0;
+  }
+  uint64_t written;
+  (void)asm_named_registers(&block, &written);
+  bool memory = true;
+  asm_block_free(&block);
+  s->asm_blocks = ssa_grow(s, s->asm_blocks, &s->asm_capacity, s->asm_count + 1, sizeof(*s->asm_blocks));
+  if (s->failed) return 0;
+  uint32_t index = s->asm_count++;
+  struct SsaAsm *info = &s->asm_blocks[index];
+  memset(info, 0, sizeof(*info));
+  info->expression = (DynExprId)(e - ir->expressions);
+  info->lines = (uint16_t)lines;
+  /* The inputs' registers count as written: moving the arguments in
+     replaces whatever they held. */
+  for (uint32_t i = 0; i < call->item_count; ++i) {
+    info->input_reg[i] = (uint8_t)asm_parameter_register(ctx, i);
+    written |= UINT64_C(1) << info->input_reg[i];
+  }
+  info->written = written;
+  info->clobbers = written;
+  info->memory = memory;
+  int32_t v = ssa_emit(s, SO_ASM, SC_NONE, -1, -1, -1, index, 0);
+  if (s->failed) return 0;
+  s->values[v].list = ssa_list(s, inputs, call->item_count);
+  s->values[v].count = call->item_count;
+  if (f->return_type == DYN_TYPE_VOID) return 0;
+  int result = ctx->a64 ? 0 : ctx->rv64 ? 10 : X_RAX;
+  int32_t out = ssa_emit(s, SO_ASM_OUT, SC_INT, v, -1, -1, result, 0);
+  unsigned bits = asm_value_width(f->return_type);
+  bool sign = integer_type(f->return_type) && signed_scalar(f->return_type);
+  if (bits < 64 && !(bits == 32 && !sign && !ctx->rv64)) out = ssa_emit(s, SO_EXT, SC_INT, out, -1, -1, bits, sign);
+  return out;
+}
 /* A descriptor slice of an array, pointer or descriptor. */
 static int32_t ssa_slice(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned depth) {
   const DynIrProgram *ir = s->ir;
@@ -1984,6 +2081,10 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
       return ssa_emit(s, SO_BITS, ssa_class(result), bits, -1, -1, 0, 0);
     }
     return ssa_emit(s, SO_MATH, ssa_class(result), operands[0], operands[1], operands[2], kind, 0);
+  }
+  if (callee && callee->asm_kept) {
+    uint32_t lines = ssa_asm_callee(s, callee, e);
+    if (lines != UINT32_MAX) return ssa_asm_call(s, e, callee, lines, depth);
   }
   /* #volatile_load(T, address) / #volatile_store(address, value): the
      prelude body's nil and alignment checks, then one access in place. The
@@ -9851,7 +9952,10 @@ static uint64_t ssa_clobbers(Ssa *s, const SsaValue *v) {
     return ssa_is_const(s, v->b, &c) || s->ctx->bmi2 ? 0 : UINT64_C(1) << X_RCX;
   }
   case SO_COPYMEM: return v->aux > 64 ? (UINT64_C(1) << X_RCX | UINT64_C(1) << X_RSI | UINT64_C(1) << X_RDI) : UINT64_C(1) << X_RCX;
-  case SO_ZEROMEM: return v->aux > 4096 ? (UINT64_C(1) << X_RAX | UINT64_C(1) << X_RCX | UINT64_C(1) << X_RDI) : 0;
+  /* rep stosb (ssa_zero_memory): over 4096 bytes, or over 256 with
+     --no-float, which has no 16-byte store loop. */
+  case SO_ZEROMEM:
+    return v->aux > 4096 || (v->aux > 256 && s->ctx->no_float) ? (UINT64_C(1) << X_RAX | UINT64_C(1) << X_RCX | UINT64_C(1) << X_RDI) : 0;
   case SO_FILLMEM: return UINT64_C(1) << X_RAX | UINT64_C(1) << X_RCX | UINT64_C(1) << X_RDI;
   case SO_SUM:
   case SO_AXPY:
@@ -10979,8 +11083,12 @@ static void ssa_local_splits(SsaAlloc *a) {
            nor from the x87 stack. */
         bool result = v->op == SO_RESULT && v->a >= 0 && !s->values[v->a].cond && v->aux < X_X87 &&
                       s->values[v->a].start >= region_start;
+        /* So does an #asm output at its block, which writes it in place
+           (ssa_asm_emit) before the output's own position comes. */
+        if (v->op == SO_ASM_OUT && v->a >= 0 && s->values[v->a].start >= region_start) result = true;
         bool defined = may_define && v->start >= region_start && v->start < from && v->op != SO_PHI &&
-                       (v->op != SO_RESULT || result) && v->op != SO_PARAM && v->op != SO_CALL && !v->fused;
+                       ((v->op != SO_RESULT && v->op != SO_ASM_OUT) || result) && v->op != SO_PARAM &&
+                       v->op != SO_CALL && !v->fused;
         if (defined && ssa_call_between(a, result ? s->values[v->a].start + 1 : v->start, from)) defined = false;
         if (defined) from = result ? s->values[v->a].start : v->start;
         else if (n < 2 || to == from) continue;
@@ -11513,7 +11621,17 @@ static void ssa_fail_when(SsaEmit *e, int failure, unsigned kind) {
    the constant had to move to the right). */
 static Cond ssa_compare_values(SsaEmit *e, int32_t a, int32_t b, Cond cond) {
   Ssa *s = e->s; BackendContext *ctx = e->ctx;
-  int32_t imm;
+  int32_t imm = 0;
+  /* `x & mask` against zero (ssa_fuse): test x, mask. */
+  if (s->values[b].op == SO_AND && s->values[b].fused) { int32_t t = a; a = b; b = t; cond = ssa_swap(cond); }
+  if (s->values[a].op == SO_AND && s->values[a].fused) {
+    SsaValue *m = &s->values[a];
+    int32_t x = m->a;
+    if (!ssa_imm32(s, m->b, &imm)) { x = m->b; ssa_imm32(s, m->a, &imm); }
+    x86_reg_op(ctx, -1, false, OP1(0xf7), 0, ssa_get(e, x, X_R11), false);
+    word(ctx, (uint32_t)imm);
+    return cond;
+  }
   if (s->values[b].op == SO_LOAD && s->values[b].fused) { int32_t t = a; a = b; b = t; cond = ssa_swap(cond); }
   if (s->values[a].op == SO_LOAD && s->values[a].fused) {
     SsaValue *la = &s->values[a], *vb = &s->values[b];
@@ -11771,11 +11889,12 @@ static size_t asm_lines(const DynIrString *text, const char **lines, size_t *len
 /* Encodes an #asm block at the current text position with the given hole
    values; fixups become relocations against the hole's function symbol. */
 static bool asm_place(BackendContext *ctx, const DynIrProgram *ir, DynExprId expression, const AsmHoleInfo *infos,
-                      const AsmHoleValue *values, const uint32_t *symbols) {
+                      const AsmHoleValue *values, const uint32_t *symbols, size_t limit) {
   const DynIrExpr *x = &ir->expressions[expression];
   const char *lines[256];
   size_t lengths[256];
   size_t n = asm_lines(&ir->strings[x->integer], lines, lengths, 256);
+  if (limit && limit < n) n = limit;
   AsmBlock block;
   AsmOutput out = {0};
   char error[256];
@@ -11823,7 +11942,7 @@ static void ssa_asm_emit(SsaEmit *e, SsaValue *v) {
     ++n;
   }
   ssa_parallel(e, moves, n);
-  if (!asm_place(ctx, s->ir, info->expression, info->infos, info->values, info->symbols)) {
+  if (!asm_place(ctx, s->ir, info->expression, info->infos, info->values, info->symbols, info->lines)) {
     ctx->text.failed = true;
     return;
   }
@@ -12557,6 +12676,8 @@ static void ssa_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
   e->check_origin = v->check_origin;
   e->check_pos = v->pos;
   if (v->dead && v->op != SO_CALL) return;
+  /* An and fused into its test (ssa_fuse) is emitted there. */
+  if (v->op == SO_AND && v->fused) return;
   unsigned d;
   int32_t imm, imm32_scratch = 0;
   switch (v->op) {
@@ -12696,8 +12817,19 @@ static void ssa_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
        not hold a compare operand. */
       SsaValue *vb = &s->values[base];
       bool base_in_d = vb->reg >= 0 && (unsigned)vb->reg == d;
-      bool cmp_uses_d = (s->values[c->a].reg >= 0 && (unsigned)s->values[c->a].reg == d) ||
-                        (s->values[c->b].reg >= 0 && (unsigned)s->values[c->b].reg == d);
+      bool cmp_uses_d = false;
+      for (unsigned side = 0; side < 2; ++side) {
+        int32_t operand = side ? c->b : c->a;
+        if (operand < 0) continue;
+        const SsaValue *o = &s->values[operand];
+        cmp_uses_d = cmp_uses_d || (o->reg >= 0 && (unsigned)o->reg == d);
+        /* An and fused into the compare reads its operands there. */
+        if (o->op == SO_AND && o->fused)
+          for (unsigned k = 0; k < 2; ++k) {
+            int32_t x = k ? o->b : o->a;
+            cmp_uses_d = cmp_uses_d || (x >= 0 && s->values[x].reg >= 0 && (unsigned)s->values[x].reg == d);
+          }
+      }
       /* When d already holds base, no move precedes CMP; safe if c is only used
          once or if live flags already hold c (cmov preserves RFLAGS). */
       if (c->fused && c->op == SO_CMP && other_ok && v->reg >= 0 &&
@@ -12864,7 +12996,8 @@ static void ssa_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
       x86_reg_op(ctx, v->cls == SC_F32 ? 0xf3 : 0xf2, false, OP2(0x0f, 0x51),
                  d - X_XMM0, ssa_get(e, v->a, SSA_XS1) - X_XMM0, false);
     else if (v->aux == DYN_MATH_INTRINSIC_FLOOR || v->aux == DYN_MATH_INTRINSIC_CEIL || v->aux == DYN_MATH_INTRINSIC_TRUNC) {
-      x86_reg_op(ctx, 0x66, false, OP3(0x0f,0x3a,0x0b), d - X_XMM0, ssa_get(e, v->a, SSA_XS1) - X_XMM0, false);
+      x86_reg_op(ctx, 0x66, false, OP3(0x0f,0x3a,v->cls == SC_F32 ? 0x0a : 0x0b), d - X_XMM0,
+                 ssa_get(e, v->a, SSA_XS1) - X_XMM0, false);
       byte(ctx,v->aux == DYN_MATH_INTRINSIC_FLOOR ? 9 : v->aux == DYN_MATH_INTRINSIC_CEIL ? 10 : 11);
     } else { ctx->text.failed = true; return; }
     ssa_put(e, v, d);
@@ -13132,6 +13265,101 @@ static bool *ssa_fits32_all(Ssa *s, const uint32_t *order, uint32_t n) {
     }
   }
   return fits;
+}
+/* An extension whose every use reads only bits it leaves alone is its
+   operand: in `line[at] = #cast(u8, rest - q * 10) + '0'` the byte store
+   reads 8 bits, so neither the cast's zero extension nor the u8 addition's
+   is needed. Demand flows backward from the uses: a store of w bits or an
+   extension from w bits reads the low w; addition, subtraction,
+   multiplication, bitwise operations, left shifts (their first operand),
+   copies and phis read the low n bits of their operands for the low n bits
+   of their result; everything else, and anything a branch, return or
+   32-bit operation (ssa_narrow32) reads, takes all 64. */
+/* Whether v's low n result bits depend only on its operands' low n bits
+   (for a left shift, its first operand's). */
+static bool ssa_low_bits_only(const SsaValue *v) {
+  if (v->cls != SC_INT || v->w32) return false;
+  switch (v->op) {
+  case SO_ADD: case SO_SUB: case SO_MUL: case SO_AND: case SO_OR: case SO_XOR: case SO_NOT: case SO_NEG:
+  case SO_COPY: case SO_PHI: return true;
+  case SO_SHL: return !v->rotate;
+  default: return false;
+  }
+}
+static bool ssa_drop_extensions(Ssa *s, const uint32_t *order, uint32_t n) {
+  if (!ssa_pass_on("drop_extensions")) return false;
+  /* Only where an extension can be dropped: a narrow store or an
+     extension reading one, directly or through low-bit operations. */
+  bool any = false;
+  for (uint32_t i = 0; i < n && !any; ++i) {
+    SsaBlock *block = &s->blocks[order[i]];
+    for (uint32_t k = 0; k < block->values.count && !any; ++k) {
+      SsaValue *v = &s->values[block->values.items[k]];
+      int32_t x = v->dead ? -1 : v->op == SO_STORE && (v->aux2 & 0xff) < 64 && !(v->aux2 >> 9 & 1) ? v->c
+                : v->op == SO_EXT && v->aux < 64 ? v->a : -1;
+      if (x < 0) continue;
+      const SsaValue *w = &s->values[x];
+      any = w->op == SO_EXT || (ssa_low_bits_only(w) && w->op != SO_PHI &&
+                                ((w->a >= 0 && s->values[w->a].op == SO_EXT) || (w->b >= 0 && s->values[w->b].op == SO_EXT)));
+    }
+  }
+  if (!any) return false;
+  /* need: bits some use reads. One pass gives every use whose demand is
+     its own (a store, an extension, all 64); a work list carries demand
+     through the operations that pass low bits on. */
+  size_t count = (size_t)s->value_count + 1;
+  uint8_t *need = ssa_temp_zero(s, count);
+  bool *queued = ssa_temp_zero(s, count * sizeof(bool));
+  uint32_t *work = ssa_temp(s, count * sizeof(uint32_t));
+  if (!need || !queued || !work) { ssa_out_of_memory(s); return false; }
+  uint32_t top = 0;
+#define SSA_DEMAND(operand, bits) do { int32_t o_ = (operand); unsigned b_ = (bits); \
+    if (o_ >= 0 && need[o_] < b_) { need[o_] = (uint8_t)b_; \
+      if (!queued[o_] && ssa_low_bits_only(&s->values[o_])) { queued[o_] = true; work[top++] = (uint32_t)o_; } } } while (0)
+  for (uint32_t i = 0; i < n; ++i) {
+    SsaBlock *block = &s->blocks[order[i]];
+    int32_t controls[4] = {block->control, block->control2, block->control3, block->control4};
+    for (unsigned c = 0; c < 4; ++c) SSA_DEMAND(controls[c], 64);
+    for (uint32_t k = 0; k < block->values.count; ++k) {
+      uint32_t id = block->values.items[k];
+      SsaValue *v = &s->values[id];
+      if (v->dead || ssa_low_bits_only(v)) continue;
+      uint32_t operands = ssa_operands(s, id, ssa_slots, SSA_MAX_OPERANDS);
+      for (uint32_t j = 0; j < operands; ++j) {
+        unsigned demand = 64;
+        if (v->op == SO_STORE && ssa_slots[j] == &v->c && !(v->aux2 >> 9 & 1)) demand = (unsigned)(v->aux2 & 0xff);
+        else if (v->op == SO_EXT) demand = (unsigned)v->aux;
+        SSA_DEMAND(*ssa_slots[j], demand > 64 ? 64 : demand);
+      }
+    }
+  }
+  while (top) {
+    uint32_t id = work[--top];
+    queued[id] = false;
+    SsaValue *v = &s->values[id];
+    uint32_t operands = ssa_operands(s, id, ssa_slots, SSA_MAX_OPERANDS);
+    for (uint32_t j = 0; j < operands; ++j)
+      SSA_DEMAND(*ssa_slots[j], v->op == SO_SHL && ssa_slots[j] != &v->a ? 64u : need[id]);
+  }
+#undef SSA_DEMAND
+  bool changed = false;
+  for (uint32_t i = 0; i < n; ++i) {
+    SsaBlock *block = &s->blocks[order[i]];
+    for (uint32_t k = 0; k < block->values.count; ++k) {
+      uint32_t id = block->values.items[k];
+      SsaValue *v = &s->values[id];
+      if (v->dead || v->op != SO_EXT || v->a < 0 || v->aux >= 64 || need[id] > v->aux || v->cls != SC_INT ||
+          s->values[v->a].cls != SC_INT)
+        continue;
+      /* The operand takes over the extension's uses; no dce pass needed. */
+      SsaValue *x = &s->values[v->a];
+      x->uses += v->uses ? v->uses - 1 : 0;
+      ssa_replace(s, id, v->a);
+      changed = true;
+    }
+  }
+  if (changed) ssa_resolve_all(s);
+  return changed;
 }
 static void ssa_narrow32(Ssa *s, const uint32_t *order, uint32_t n) {
   bool changed = false;
@@ -13568,6 +13796,37 @@ static void ssa_fuse(Ssa *s, const uint32_t *order, uint32_t n) {
       memmove(&block->values.items[k], &block->values.items[k + 1], (block->values.count - k - 1) * sizeof(uint32_t));
       block->values.items[block->values.count - 1] = (uint32_t)block->control;
       break;
+    }
+  }
+  /* x86-64: `(x & mask) == 0` or `!= 0`, as alignment checks and flag
+     tests are, is one `test x, mask` when nothing else reads the and. */
+  if (!s->ctx->a64 && !s->ctx->rv64 && !s->ctx->rv32 && !s->ctx->t32 && ssa_pass_on("and_test")) {
+    for (uint32_t i = 0; i < n; ++i) {
+      SsaBlock *block = &s->blocks[order[i]];
+      for (uint32_t k = 1; k < block->values.count; ++k) {
+        SsaValue *c = &s->values[block->values.items[k]];
+        if (c->dead || (c->op != SO_CHECK && c->op != SO_CMP) || (c->cond != CC_E && c->cond != CC_NE) ||
+            c->a < 0 || c->b < 0)
+          continue;
+        uint64_t zero;
+        int32_t and_id = ssa_is_const(s, c->b, &zero) && !zero ? c->a : ssa_is_const(s, c->a, &zero) && !zero ? c->b : -1;
+        if (and_id < 0) continue;
+        SsaValue *m = &s->values[and_id];
+        int32_t imm;
+        if (m->op != SO_AND || m->dead || m->fused || m->uses != 1 || m->block != order[i] || m->cls != SC_INT ||
+            m->a < 0 || m->b < 0 || m->w32)
+          continue;
+        bool right = ssa_imm32(s, m->b, &imm) && imm >= 0, left = !right && ssa_imm32(s, m->a, &imm) && imm >= 0;
+        if (!right && !left) continue;
+        uint32_t at = UINT32_MAX;
+        for (uint32_t q = 0; q < k; ++q)
+          if (block->values.items[q] == (uint32_t)and_id) at = q;
+        if (at == UINT32_MAX) continue;
+        /* Right before its user, so its operand's interval reaches the test. */
+        memmove(&block->values.items[at], &block->values.items[at + 1], (k - 1 - at) * sizeof(uint32_t));
+        block->values.items[k - 1] = (uint32_t)and_id;
+        m->fused = true;
+      }
     }
   }
   /* x86-64: fold a single-use 64-bit or u32 load directly into a branch-fused
@@ -14743,6 +15002,7 @@ allocate:
     if (ssa_pass_on("rotate64")) ssa_rotate64(s, order, n);
     if (ssa_pass_on("late_lea")) ssa_late_lea(s, order, n);
   }
+  ssa_drop_extensions(s, order, n);
   ssa_fuse(s, order, n);
   ssa_loop_depths(s, order, n);
   /* Split edges have no dominators yet; profile coldness follows them. */

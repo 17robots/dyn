@@ -12,6 +12,171 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## Unreleased
+
+### Performance
+
+The backend changes affect release code only. Cycles are `perf stat` user
+cycles, the minimum of several interleaved runs.
+
+- `try f()` and `f() catch ...` on a small `T!E` or `!E` function inline,
+  including across modules, and fold to a branch: each `return` and `fail`
+  in the inlined body runs the `case` arm it selects right there, binding
+  the arm's value, so no error union is stored and read back. A
+  `pool.get` in a loop costs 2.7 cycles a lookup instead of 6.0 (a raw
+  index is 1.4). An arm that several `fail`s select and that is too large
+  to copy runs once after the inlined body. A helper that only fails, such
+  as one that records an error and returns it, stays a call.
+- Inlining spends its budget where calls cost something. A callee no larger
+  than its call (`fn byte_at(p, i) u8 { return p.text[i] }`) inlines
+  without charging the caller's budget, so a lexer's dozens of one-line
+  reads no longer use it up. A function that
+  first tests for its slow path inlines only the test and the fast path:
+  `if G { S } T` with a large, calling `S` (a writer's put that drains
+  when full, a growable array's push) becomes `if G { f(...) } else { T }`,
+  and `return G && R` with a calling `R` (a length test before a compare)
+  becomes `G && f(...)`. The unmodified lang-compare parser runs 20%
+  fewer cycles (16% fewer instructions), the DCF reader 2%.
+- A call of a function whose body is only `#asm` ending in `ret` runs the
+  block in place in release builds on x86-64, AArch64 and RISC-V64: the
+  arguments go into the registers the parameters arrive in, the result
+  comes from the result register, and only the registers the block writes
+  are clobbered, not every caller-saved one. `sys.syscall1` to
+  `sys.syscall5` now cost their register moves and the `syscall`, `svc` or
+  `ecall` instruction. A block that reads the stack (`sys.syscall6`'s
+  sixth argument), takes `{}` operands or ends control flow earlier stays
+  a call.
+- `#sqrt` of an `f32` is one instruction on x86-64 (`sqrtss`), AArch64
+  (`fsqrt`) and RISC-V64 (`fsqrt.s`) instead of the software routine, and
+  `#floor`, `#ceil` and `#trunc` of an `f32` are `roundss` where the CPU has
+  SSE4.1 (`--cpu native`) and `frintm`, `frintp` and `frintz` on AArch64,
+  with `#round` `frinta`; f64 already did this. Results are the routine's,
+  bit for bit (a loop summing `#sqrt` of an `f32`: 617 cycles an
+  iteration before, 4.6 now). The 32-bit targets keep the routine for
+  `f32`.
+- A zero or sign extension whose uses only read the bits it leaves alone is
+  not emitted: `out[at] = #cast(u8, rest - quotient * 10) + '0'` stores a
+  byte, so neither the cast's extension nor the u8 addition's is needed.
+  On x86-64, `(x & mask) == 0` or `!= 0` with a 32-bit mask, which every
+  pointer alignment check and most flag tests are, is one `test` instead
+  of a copy, an `and` and a `test`. 2-7% fewer instructions on the
+  lang-compare programs, 2-4% fewer cycles at `--opt-level 3`; DNA's
+  release `.text` shrinks 0.7%.
+
+Library changes, measured on a Ryzen 9 9950X, release builds. Everything
+that handles secrets stays constant time: `tests/crypto-ct.py` traces every primitive on x86_64,
+aarch64 and riscv64 in debug and release (see the constant-time guide).
+
+- `core/crypto/aesgcm` is about 5,000 times faster. With AES-NI and
+  PCLMULQDQ (x86_64) or AES and PMULL (aarch64 Linux, macOS, iOS, bare
+  metal), routines in the runtime seal 16 KiB at 3 to 3.8 GB/s and 64 bytes in
+  about 200 ns, against 0.75 MB/s before; the runtime asks the CPU once. Other
+  CPUs and targets, Windows on Arm and `--no-float` builds use bitsliced
+  AES and multiply-based GHASH (after BearSSL): 130 MB/s.
+- X25519 takes 30 µs instead of 646, Ed25519 signing 83 µs instead of 2.1
+  ms and verification 125 µs instead of 3.3 ms. `core/crypto/curve25519`
+  now holds five 51-bit limbs (`Field.limbs` is `[5]u64`) and multiplies
+  with 128-bit products, written with `#asm` on x86_64, aarch64 and
+  riscv64; it gains pointer forms (`multiply_to`, `square_to`, `add_to`,
+  `sub_to`, `multiply_small_to`, `negate_to`, `assign`) that avoid copying
+  values. `core/crypto/core` gains `Wide`, `multiply_add`, `multiply_wide`,
+  `add_wide` and `shift_right` for 128-bit arithmetic.
+- `core/crypto/p256` signs a hash in 0.12 ms instead of 90 ms and verifies
+  in 0.5 ms instead of 170 ms: Montgomery arithmetic over 32-bit limbs,
+  complete projective formulas, a fixed comb for the generator and 4-bit
+  windows for other points, every table read in full.
+- `heap/encoding/base64` decodes eight characters at a time with mask
+  arithmetic: 680 MB/s instead of 151, still without a branch or an address
+  that depends on the data.
+- `html.print` finds the braces of its template eight bytes at a time, and
+  `html.template` reads a template once into an `html.Template` that
+  `html.render` writes with the same rules; the program keeps the template,
+  nothing is cached for it. HTML escaping takes eight bytes at a time
+  throughout, about 1.5 times as fast on text with few entities. The
+  `projects/htmx-tasks` list (100 rows) serves 81k requests/s instead of
+  60k with `print`, 102k with templates.
+- `json.text` checks UTF-8 and finds the bytes to escape in one pass and
+  writes text that needs no escape in one step: a 50-object list writes in
+  5.1 µs instead of 6.5.
+
+### Targets and runtime
+
+- Windows: a stack overflow inside a `std/fiber` fiber reports as on a
+  thread. A fiber stack now has a guard page and reserve below it, laid
+  out as below a thread's stack, and the switch carries the thread's
+  guaranteed stack bytes (32 KiB while a fiber runs), so Windows raises
+  `STATUS_STACK_OVERFLOW` with room left: a debug program prints
+  `memory fault: stack overflow` and the trace and exits with 101, a
+  release program ends with `STATUS_STACK_OVERFLOW`. Before, the process
+  ended silently. The debug fault handler now also takes stack overflows
+  on threads.
+- `#target(os: ...)`: `macos`, `ios` (devices and the simulator),
+  `android`, `linux`, and the kernel name elsewhere. iOS code can now be
+  told apart from macOS code; files for `kernel: darwin` still serve both.
+  `dyn vet` checks iOS separately from macOS.
+- Android: executables and libraries carry `.note.android.ident` (API
+  level 21) in a `PT_NOTE`, as NDK output does.
+- Android: `std/os/android/activity` for NativeActivity apps
+  (`ANativeActivity_onCreate`, the activity callbacks, windows, input
+  queues, the looper and logcat). Its `#link("android")` and `#link("log")`
+  resolve to import stubs that ship with Dyn, so no NDK is needed; an
+  Android link never picks up a host library.
+- The built-in ELF linker reads import stubs (`dyn-elf-stub 1` text files
+  naming a soname and its functions) in place of shared libraries.
+- Fixed an x86-64 miscompile under `--no-float` (every `x86_64-none`
+  build): zeroing a local of 257 to 4096 bytes used `rep stosb` without
+  telling the register allocator that it takes `rdi`, `rcx` and `rax`, so
+  a value kept there (a parameter, say) was lost.
+- New UEFI start runtime for `x86_64-none` EFI applications: an ordinary
+  program with `main` builds with `--board uefi-x86_64`. The runtime keeps
+  the image handle and system table (`uefi.firmware()` in
+  `core/arch/x86_64/uefi`), runs on a 1 MiB stack of its own with stack
+  checks, turns off the firmware watchdog, takes the arena heap from boot
+  services (`heap { boot = true }`), prints to the firmware console and
+  returns to the firmware with `Exit` (an error status carrying 101 after a
+  panic, 104 after a stack overflow). **Changed:** the shipped
+  `uefi-x86_64` board now uses this runtime; a program with its own
+  `efi_main` and hooks uses a copy with `runtime = "none"` and
+  `entry = "efi_main"`.
+- `aarch64-none` Linux arm64 Images are position-independent: the linker
+  appends a table of the image's 64-bit addresses and the start runtime
+  applies it before anything else, so a loader may put the Image at any
+  2 MiB-aligned base plus `text_offset` (the header's placement flag now
+  says so). Such a board reserves its stack in the image and takes its heap
+  from the devicetree or a size; a `stack.region` or `heap.region` is an
+  error. Runtime `"none"` Images are unchanged (not relocatable).
+
+### Fixes
+
+- `--no-float` programs that print an enum build again on every native
+  target. Printing an enum goes through reflection, and reflection used to
+  keep every `case` arm on `any` alive, so heap/fmt's float formatting was
+  pulled in and rejected. A reflected `any` now holds only a type some
+  TypeInfo names: a boxed type, a `#typeof(T)` type, or a type inside one.
+  `riscv32-none` no longer saves `fa0`-`fa7` in `--no-float` prologues,
+  and `thumbv7em-none` keeps its integer register model out of the VFP
+  registers under `--no-float`. Release builds for riscv32 and Thumb no
+  longer read a float result after `main`'s call to the global initializer.
+  `--no-float` on a Wasm target is now an error instead of being ignored.
+
+### Tools
+
+- `dyn fix --targets a,b,...` and `dyn fix --all-targets` fix the files
+  every named target keeps in one run: plain `dyn fix` checks only the host
+  target, so `#target(kernel: windows)` or macOS files needed a run per
+  target. `dyn check` takes the same options and reports each target after
+  a `check TARGET` line, ending with `N of M targets ok`.
+- `dyn test`, `dyn bench` and `dyn fuzz` warn about a `test_`, `bench_` or
+  `fuzz_` function they cannot call (parameters, a result, type
+  parameters) instead of skipping it silently, which made a misdeclared
+  test look like a passing one. The tools guide documents the three
+  commands.
+- The Dyn Book has a GitHub Pages workflow, `.github/workflows/book.yml`
+  (it was parked as `docs/book/pages.yml`): pushes to `main` that touch the
+  book or `examples/08-site`, and manual runs, build the compiler, check
+  every sample with `tests/book.py`, build the site and deploy it. Pages
+  has to be set to deploy from GitHub Actions before it publishes.
+
 ## 0.1.0-preview.52
 
 No language changes; the syntax stays as frozen in preview 51. New targets

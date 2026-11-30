@@ -9,75 +9,41 @@ use "core/encoding/binary"
 use fmt "heap/fmt"
 use io "heap/io"
 
-// Each byte's escaped form as a little-endian word, and its length: the
-// byte itself for ordinary bytes, an entity for & < > " '.
-const EscapeWords: [256]u64 = [
-  0x0, 0x1, 0x2, 0x3, 0x4, 0x5, 0x6, 0x7,
-  0x8, 0x9, 0xa, 0xb, 0xc, 0xd, 0xe, 0xf,
-  0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
-  0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
-  0x20, 0x21, 0x3b746f757126, 0x23, 0x24, 0x25, 0x3b706d6126, 0x3b39332326,
-  0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f,
-  0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37,
-  0x38, 0x39, 0x3a, 0x3b, 0x3b746c26, 0x3d, 0x3b746726, 0x3f,
-  0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47,
-  0x48, 0x49, 0x4a, 0x4b, 0x4c, 0x4d, 0x4e, 0x4f,
-  0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57,
-  0x58, 0x59, 0x5a, 0x5b, 0x5c, 0x5d, 0x5e, 0x5f,
-  0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67,
-  0x68, 0x69, 0x6a, 0x6b, 0x6c, 0x6d, 0x6e, 0x6f,
-  0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77,
-  0x78, 0x79, 0x7a, 0x7b, 0x7c, 0x7d, 0x7e, 0x7f,
-  0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87,
-  0x88, 0x89, 0x8a, 0x8b, 0x8c, 0x8d, 0x8e, 0x8f,
-  0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97,
-  0x98, 0x99, 0x9a, 0x9b, 0x9c, 0x9d, 0x9e, 0x9f,
-  0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7,
-  0xa8, 0xa9, 0xaa, 0xab, 0xac, 0xad, 0xae, 0xaf,
-  0xb0, 0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7,
-  0xb8, 0xb9, 0xba, 0xbb, 0xbc, 0xbd, 0xbe, 0xbf,
-  0xc0, 0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7,
-  0xc8, 0xc9, 0xca, 0xcb, 0xcc, 0xcd, 0xce, 0xcf,
-  0xd0, 0xd1, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7,
-  0xd8, 0xd9, 0xda, 0xdb, 0xdc, 0xdd, 0xde, 0xdf,
-  0xe0, 0xe1, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7,
-  0xe8, 0xe9, 0xea, 0xeb, 0xec, 0xed, 0xee, 0xef,
-  0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7,
-  0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe, 0xff,
-]
-const EscapeLengths: [256]u8 = [
-  1, 1, 1, 1, 1, 1, 1, 1,
-  1, 1, 1, 1, 1, 1, 1, 1,
-  1, 1, 1, 1, 1, 1, 1, 1,
-  1, 1, 1, 1, 1, 1, 1, 1,
-  1, 1, 6, 1, 1, 1, 5, 5,
-  1, 1, 1, 1, 1, 1, 1, 1,
-  1, 1, 1, 1, 1, 1, 1, 1,
-  1, 1, 1, 1, 4, 1, 4, 1,
-  1, 1, 1, 1, 1, 1, 1, 1,
-  1, 1, 1, 1, 1, 1, 1, 1,
-  1, 1, 1, 1, 1, 1, 1, 1,
-  1, 1, 1, 1, 1, 1, 1, 1,
-  1, 1, 1, 1, 1, 1, 1, 1,
-  1, 1, 1, 1, 1, 1, 1, 1,
-  1, 1, 1, 1, 1, 1, 1, 1,
-  1, 1, 1, 1, 1, 1, 1, 1,
-  1, 1, 1, 1, 1, 1, 1, 1,
-  1, 1, 1, 1, 1, 1, 1, 1,
-  1, 1, 1, 1, 1, 1, 1, 1,
-  1, 1, 1, 1, 1, 1, 1, 1,
-  1, 1, 1, 1, 1, 1, 1, 1,
-  1, 1, 1, 1, 1, 1, 1, 1,
-  1, 1, 1, 1, 1, 1, 1, 1,
-  1, 1, 1, 1, 1, 1, 1, 1,
-  1, 1, 1, 1, 1, 1, 1, 1,
-  1, 1, 1, 1, 1, 1, 1, 1,
-  1, 1, 1, 1, 1, 1, 1, 1,
-  1, 1, 1, 1, 1, 1, 1, 1,
-  1, 1, 1, 1, 1, 1, 1, 1,
-  1, 1, 1, 1, 1, 1, 1, 1,
-  1, 1, 1, 1, 1, 1, 1, 1,
-  1, 1, 1, 1, 1, 1, 1, 1,
+// Each byte's escaped form as a little-endian word, with its length in the
+// top byte: the byte itself for ordinary bytes, an entity for & < > " '.
+const Escapes: [256]u64 = [
+  0x100000000000000, 0x100000000000001, 0x100000000000002, 0x100000000000003, 0x100000000000004, 0x100000000000005, 0x100000000000006, 0x100000000000007,
+  0x100000000000008, 0x100000000000009, 0x10000000000000a, 0x10000000000000b, 0x10000000000000c, 0x10000000000000d, 0x10000000000000e, 0x10000000000000f,
+  0x100000000000010, 0x100000000000011, 0x100000000000012, 0x100000000000013, 0x100000000000014, 0x100000000000015, 0x100000000000016, 0x100000000000017,
+  0x100000000000018, 0x100000000000019, 0x10000000000001a, 0x10000000000001b, 0x10000000000001c, 0x10000000000001d, 0x10000000000001e, 0x10000000000001f,
+  0x100000000000020, 0x100000000000021, 0x6003b746f757126, 0x100000000000023, 0x100000000000024, 0x100000000000025, 0x500003b706d6126, 0x500003b39332326,
+  0x100000000000028, 0x100000000000029, 0x10000000000002a, 0x10000000000002b, 0x10000000000002c, 0x10000000000002d, 0x10000000000002e, 0x10000000000002f,
+  0x100000000000030, 0x100000000000031, 0x100000000000032, 0x100000000000033, 0x100000000000034, 0x100000000000035, 0x100000000000036, 0x100000000000037,
+  0x100000000000038, 0x100000000000039, 0x10000000000003a, 0x10000000000003b, 0x40000003b746c26, 0x10000000000003d, 0x40000003b746726, 0x10000000000003f,
+  0x100000000000040, 0x100000000000041, 0x100000000000042, 0x100000000000043, 0x100000000000044, 0x100000000000045, 0x100000000000046, 0x100000000000047,
+  0x100000000000048, 0x100000000000049, 0x10000000000004a, 0x10000000000004b, 0x10000000000004c, 0x10000000000004d, 0x10000000000004e, 0x10000000000004f,
+  0x100000000000050, 0x100000000000051, 0x100000000000052, 0x100000000000053, 0x100000000000054, 0x100000000000055, 0x100000000000056, 0x100000000000057,
+  0x100000000000058, 0x100000000000059, 0x10000000000005a, 0x10000000000005b, 0x10000000000005c, 0x10000000000005d, 0x10000000000005e, 0x10000000000005f,
+  0x100000000000060, 0x100000000000061, 0x100000000000062, 0x100000000000063, 0x100000000000064, 0x100000000000065, 0x100000000000066, 0x100000000000067,
+  0x100000000000068, 0x100000000000069, 0x10000000000006a, 0x10000000000006b, 0x10000000000006c, 0x10000000000006d, 0x10000000000006e, 0x10000000000006f,
+  0x100000000000070, 0x100000000000071, 0x100000000000072, 0x100000000000073, 0x100000000000074, 0x100000000000075, 0x100000000000076, 0x100000000000077,
+  0x100000000000078, 0x100000000000079, 0x10000000000007a, 0x10000000000007b, 0x10000000000007c, 0x10000000000007d, 0x10000000000007e, 0x10000000000007f,
+  0x100000000000080, 0x100000000000081, 0x100000000000082, 0x100000000000083, 0x100000000000084, 0x100000000000085, 0x100000000000086, 0x100000000000087,
+  0x100000000000088, 0x100000000000089, 0x10000000000008a, 0x10000000000008b, 0x10000000000008c, 0x10000000000008d, 0x10000000000008e, 0x10000000000008f,
+  0x100000000000090, 0x100000000000091, 0x100000000000092, 0x100000000000093, 0x100000000000094, 0x100000000000095, 0x100000000000096, 0x100000000000097,
+  0x100000000000098, 0x100000000000099, 0x10000000000009a, 0x10000000000009b, 0x10000000000009c, 0x10000000000009d, 0x10000000000009e, 0x10000000000009f,
+  0x1000000000000a0, 0x1000000000000a1, 0x1000000000000a2, 0x1000000000000a3, 0x1000000000000a4, 0x1000000000000a5, 0x1000000000000a6, 0x1000000000000a7,
+  0x1000000000000a8, 0x1000000000000a9, 0x1000000000000aa, 0x1000000000000ab, 0x1000000000000ac, 0x1000000000000ad, 0x1000000000000ae, 0x1000000000000af,
+  0x1000000000000b0, 0x1000000000000b1, 0x1000000000000b2, 0x1000000000000b3, 0x1000000000000b4, 0x1000000000000b5, 0x1000000000000b6, 0x1000000000000b7,
+  0x1000000000000b8, 0x1000000000000b9, 0x1000000000000ba, 0x1000000000000bb, 0x1000000000000bc, 0x1000000000000bd, 0x1000000000000be, 0x1000000000000bf,
+  0x1000000000000c0, 0x1000000000000c1, 0x1000000000000c2, 0x1000000000000c3, 0x1000000000000c4, 0x1000000000000c5, 0x1000000000000c6, 0x1000000000000c7,
+  0x1000000000000c8, 0x1000000000000c9, 0x1000000000000ca, 0x1000000000000cb, 0x1000000000000cc, 0x1000000000000cd, 0x1000000000000ce, 0x1000000000000cf,
+  0x1000000000000d0, 0x1000000000000d1, 0x1000000000000d2, 0x1000000000000d3, 0x1000000000000d4, 0x1000000000000d5, 0x1000000000000d6, 0x1000000000000d7,
+  0x1000000000000d8, 0x1000000000000d9, 0x1000000000000da, 0x1000000000000db, 0x1000000000000dc, 0x1000000000000dd, 0x1000000000000de, 0x1000000000000df,
+  0x1000000000000e0, 0x1000000000000e1, 0x1000000000000e2, 0x1000000000000e3, 0x1000000000000e4, 0x1000000000000e5, 0x1000000000000e6, 0x1000000000000e7,
+  0x1000000000000e8, 0x1000000000000e9, 0x1000000000000ea, 0x1000000000000eb, 0x1000000000000ec, 0x1000000000000ed, 0x1000000000000ee, 0x1000000000000ef,
+  0x1000000000000f0, 0x1000000000000f1, 0x1000000000000f2, 0x1000000000000f3, 0x1000000000000f4, 0x1000000000000f5, 0x1000000000000f6, 0x1000000000000f7,
+  0x1000000000000f8, 0x1000000000000f9, 0x1000000000000fa, 0x1000000000000fb, 0x1000000000000fc, 0x1000000000000fd, 0x1000000000000fe, 0x1000000000000ff,
 ]
 
 // Markup the program vouches for: literals and output of other Writers.
@@ -110,49 +76,28 @@ pub fn text(destination: *Writer, value: []const u8) {
 // structs. {{ and }} write one brace, as in fmt.print; a missing value
 // writes {?}. The template is what the program wrote, such as a literal;
 // never pass request data as the template.
+//
+// print reads the template on every call, eight bytes at a time between
+// braces. A template written many times, such as a table row, can be read
+// once with template() and written with render().
 pub fn print(destination: *Writer, template: []const u8, values: ...any) {
   next: usize = 0
   start: usize = 0
   at: usize = 0
   for at < template.len {
+    at += brace_free(template[at..])
+    if at == template.len { break }
     byte := template[at]
-    if byte != '{' && byte != '}' {
-      at += 1
-      continue
-    }
     fmt.write(&destination.buffer, template[start..at])
     following: u8 = 0
     if at + 1 < template.len {
       following = template[at + 1]
     }
     if byte == '{' && following == '}' {
-      if next >= values.len {
+      if next < values.len {
+        write_value(destination, values[next])
+      } else {
         fmt.write(&destination.buffer, "{?}")
-        next += 1
-        at += 2
-        start = at
-        continue
-      }
-      case values[next] {
-        []const u8(value) => { text(destination, value) }
-        []u8(value) => { text(destination, value) }
-        Trusted(value) => { fmt.write(&destination.buffer, value.bytes) }
-        // Digits and true/false never need escaping.
-        i64(value) => { fmt.write_i64(&destination.buffer, value) }
-        i32(value) => { fmt.write_i64(&destination.buffer, value) }
-        isize(value) => { fmt.write_i64(&destination.buffer, value) }
-        u64(value) => { fmt.write_u64(&destination.buffer, value) }
-        u32(value) => { fmt.write_u64(&destination.buffer, value) }
-        usize(value) => { fmt.write_u64(&destination.buffer, value) }
-        bool(value) => { fmt.write_bool(&destination.buffer, value) }
-        _ => {
-          storage: [256]u8
-          rendered := fmt.buffer(storage[..])
-          fmt.print_arguments(&rendered, "{}", values[next..next + 1])
-          // A value too long to render stops this writer too.
-          if fmt.overflowed(&rendered) { destination.buffer.broken = true }
-          text(destination, fmt.bytes(&rendered))
-        }
       }
       next += 1
       at += 2
@@ -165,6 +110,118 @@ pub fn print(destination: *Writer, template: []const u8, values: ...any) {
     start = at
   }
   fmt.write(&destination.buffer, template[start..])
+}
+
+// One value of print or render.
+fn write_value(destination: *Writer, value: any) {
+  case value {
+    []const u8(text) => { write_escaped(&destination.buffer, text) }
+    []u8(text) => { write_escaped(&destination.buffer, text) }
+    Trusted(markup) => { fmt.write(&destination.buffer, markup.bytes) }
+    // Digits and true/false never need escaping.
+    i64(number) => { fmt.write_i64(&destination.buffer, number) }
+    i32(number) => { fmt.write_i64(&destination.buffer, number) }
+    isize(number) => { fmt.write_i64(&destination.buffer, number) }
+    u64(number) => { fmt.write_u64(&destination.buffer, number) }
+    u32(number) => { fmt.write_u64(&destination.buffer, number) }
+    usize(number) => { fmt.write_u64(&destination.buffer, number) }
+    bool(flag) => { fmt.write_bool(&destination.buffer, flag) }
+    _ => {
+      storage: [256]u8
+      rendered := fmt.buffer(storage[..])
+      boxed: [1]any = [value]
+      fmt.print_arguments(&rendered, "{}", boxed[..])
+      // A value too long to render stops this writer too.
+      if fmt.overflowed(&rendered) { destination.buffer.broken = true }
+      write_escaped(&destination.buffer, fmt.bytes(&rendered))
+    }
+  }
+}
+
+// How many bytes start text before its first brace, eight at a time.
+fn brace_free(text: []const u8) usize {
+  at: usize = 0
+  for text.len - at >= 8 {
+    word := binary.load_u64_le(text[at..at + 8])
+    if (zero_byte(word ^ 0x7b7b7b7b7b7b7b7b) | zero_byte(word ^ 0x7d7d7d7d7d7d7d7d)) != 0 { break }
+    at += 8
+  }
+  for at < text.len {
+    if text[at] == '{' || text[at] == '}' { break }
+    at += 1
+  }
+  return at
+}
+
+// The most pieces a Template holds: a piece is the text before a {}, or
+// before the second brace of {{ or }}.
+pub const TemplatePieces: usize = 32
+
+// A literal stretch of a template, then a value when hole is set.
+struct Piece { start: u32, end: u32, hole: bool }
+
+// A template read once by template(), for render(): its text, cut at each
+// {} and at each doubled brace. It refers to the text, which must outlive it,
+// and holds nothing else: a program keeps it where it keeps other
+// per-program state (a global, or its App struct).
+pub struct Template { text: []const u8, pieces: [TemplatePieces]Piece, count: usize }
+
+// Reads template as print does. Panics when it needs more than
+// TemplatePieces pieces or is longer than 4 GiB: templates are program text.
+pub fn template(text: []const u8) Template {
+  if text.len > #cast(usize, #max(u32)) { #panic("html.template: template longer than 4 GiB") }
+  result := Template{ text: text }
+  start: usize = 0
+  at: usize = 0
+  for at < text.len {
+    at += brace_free(text[at..])
+    if at == text.len { break }
+    byte := text[at]
+    following: u8 = 0
+    if at + 1 < text.len {
+      following = text[at + 1]
+    }
+    if byte == '{' && following == '}' {
+      add_piece(&result, start, at, true)
+      at += 2
+      start = at
+    } else if following == byte {
+      // {{ or }}: the text through the first brace, then skip the second.
+      add_piece(&result, start, at + 1, false)
+      at += 2
+      start = at
+    } else {
+      // A lone brace stays in the text.
+      at += 1
+    }
+  }
+  if start < text.len || result.count == 0 {
+    add_piece(&result, start, text.len, false)
+  }
+  return result
+}
+
+fn add_piece(target: *Template, start: usize, end: usize, hole: bool) {
+  if target.count == TemplatePieces { #panic("html.template: more than TemplatePieces pieces") }
+  target.pieces[target.count] = Piece{ start: #cast(u32, start), end: #cast(u32, end), hole: hole }
+  target.count += 1
+}
+
+// Writes template as print would write its text with these values.
+pub fn render(destination: *Writer, template: *const Template, values: ...any) {
+  next: usize = 0
+  for i in 0..template.count {
+    piece := template.pieces[i]
+    fmt.write(&destination.buffer, template.text[piece.start..piece.end])
+    if piece.hole {
+      if next < values.len {
+        write_value(destination, values[next])
+      } else {
+        fmt.write(&destination.buffer, "{?}")
+      }
+      next += 1
+    }
+  }
 }
 
 pub fn number(destination: *Writer, value: u64) {
@@ -223,8 +280,7 @@ fn clean_prefix(text: []const u8) usize {
 }
 
 pub fn write_escaped(buffer: *fmt.Buffer, text: []const u8) {
-  // Keep ordinary text on its existing one-copy path. Only escaped text
-  // needs the per-entity optimization below.
+  // Keep ordinary text on its existing one-copy path.
   first := clean_prefix(text)
   if first == text.len {
     fmt.write(buffer, text)
@@ -253,36 +309,7 @@ pub fn write_escaped(buffer: *fmt.Buffer, text: []const u8) {
       state_disjoint = input_address - state_address >= #sizeof(fmt.Buffer)
     }
     if disjoint && state_disjoint {
-      source_prefix := text[..first]
-      destination_prefix := destination[..first]
-      for i in 0..first { destination_prefix[i] = source_prefix[i] }
-      // Without branches: each byte stores its entity (or itself) as one
-      // 8-byte word and advances by the entity's length. A word's spare
-      // bytes are overwritten by the next, so words go only where all eight
-      // land inside the output; the last few bytes are written exactly, and
-      // the storage past the output stays untouched.
-      total := first
-      for byte in text[first..] {
-        total += EscapeLengths[byte]
-      }
-      used := first
-      at := first
-      for at < text.len && used + 8 <= total {
-        byte := text[at]
-        binary.store_u64_le(destination[used..used + 8], EscapeWords[byte])
-        used += EscapeLengths[byte]
-        at += 1
-      }
-      for at < text.len {
-        word := EscapeWords[text[at]]
-        length := EscapeLengths[text[at]]
-        for k in 0..length {
-          destination[used + k] = #cast(u8, word >> (8 * k))
-        }
-        used += length
-        at += 1
-      }
-      buffer.length += used
+      buffer.length += escape_into(destination, text, first)
       return
     }
   }
@@ -296,6 +323,86 @@ pub fn write_escaped(buffer: *fmt.Buffer, text: []const u8) {
     start = i + 1
   }
   fmt.write(buffer, text[start..])
+}
+
+// Writes text escaped at the start of destination, which holds six bytes
+// per byte of text and does not overlap it; the length written. The first
+// clean bytes of text need no escaping.
+//
+// Eight bytes at a time: a block without a special byte is copied with one
+// store; in a block with one, each byte stores its entity (or itself) as one
+// 8-byte word and advances by the entity's length, without a branch. A
+// word's spare bytes are overwritten by the next, so words go only while at
+// least 16 bytes of text are left: the output still grows past where they
+// land. The storage past the output stays untouched. The stores take an exact 8-byte view, so the backend makes each
+// one instruction.
+fn escape_into(destination: []u8, text: []const u8, clean: usize) usize {
+  for i in 0..clean {
+    destination[i] = text[i]
+  }
+  used := clean
+  at := clean
+  for text.len - at >= 16 {
+    block := text[at..at + 8]
+    word := binary.load_u64_le(block)
+    if special_bytes(word) == 0 {
+      copy := destination[used..used + 8]
+      copy[0] = #cast(u8, word)
+      copy[1] = #cast(u8, word >> 8)
+      copy[2] = #cast(u8, word >> 16)
+      copy[3] = #cast(u8, word >> 24)
+      copy[4] = #cast(u8, word >> 32)
+      copy[5] = #cast(u8, word >> 40)
+      copy[6] = #cast(u8, word >> 48)
+      copy[7] = #cast(u8, word >> 56)
+      used += 8
+    } else {
+      for byte in block {
+        escaped := Escapes[byte]
+        entity := destination[used..used + 8]
+        entity[0] = #cast(u8, escaped)
+        entity[1] = #cast(u8, escaped >> 8)
+        entity[2] = #cast(u8, escaped >> 16)
+        entity[3] = #cast(u8, escaped >> 24)
+        entity[4] = #cast(u8, escaped >> 32)
+        entity[5] = #cast(u8, escaped >> 40)
+        entity[6] = #cast(u8, escaped >> 48)
+        entity[7] = #cast(u8, escaped >> 56)
+        used += #cast(usize, escaped >> 56)
+      }
+    }
+    at += 8
+  }
+  // The last bytes: words while all eight land inside the output, whose
+  // length is counted first, then the rest exactly.
+  total := used
+  for byte in text[at..] {
+    total += #cast(usize, Escapes[byte] >> 56)
+  }
+  for at < text.len && used + 8 <= total {
+    escaped := Escapes[text[at]]
+    entity := destination[used..used + 8]
+    entity[0] = #cast(u8, escaped)
+    entity[1] = #cast(u8, escaped >> 8)
+    entity[2] = #cast(u8, escaped >> 16)
+    entity[3] = #cast(u8, escaped >> 24)
+    entity[4] = #cast(u8, escaped >> 32)
+    entity[5] = #cast(u8, escaped >> 40)
+    entity[6] = #cast(u8, escaped >> 48)
+    entity[7] = #cast(u8, escaped >> 56)
+    used += #cast(usize, escaped >> 56)
+    at += 1
+  }
+  for at < text.len {
+    escaped := Escapes[text[at]]
+    length := #cast(usize, escaped >> 56)
+    for k in 0..length {
+      destination[used + k] = #cast(u8, escaped >> #cast(u64, 8 * k))
+    }
+    used += length
+    at += 1
+  }
+  return used
 }
 
 // Writes text to destination with & < > " ' replaced by entities, as

@@ -122,7 +122,10 @@ def run(work):
             assert result.returncode==0,result.stderr
             (work/(output.name+'.build.log')).write_bytes(result.stderr)
             if mode=='ssa':
-                assert b'remark: zero64: SSA code generation,' in result.stderr,result.stderr
+                # zero64 compiles with SSA on its own, or inlined into main
+                # when main's budget lets every call of it expand.
+                assert b'remark: zero64: SSA code generation,' in result.stderr or (
+                    b'zero64: tree emitter' not in result.stderr and b'remark: main: SSA code generation,' in result.stderr),result.stderr
             result=subprocess.run([*runner,str(output)],capture_output=True,timeout=15)
             assert result.returncode==0 and result.stdout.replace(b'\r\n',b'\n')==b'ZERO COPY PASS\n',(target,mode,result.returncode,result.stdout,result.stderr)
             if target=='host' and mode=='ssa' and guard:

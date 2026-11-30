@@ -2,6 +2,47 @@ use field "core/crypto/curve25519"
 // RFC 7748. Caller storage
 // destination must have at least 32 bytes. Inputs are
 // copied before writing, permitting in-place use. All-zero shared secrets fail.
+
+// The Montgomery ladder over the bits of scalar from 254 down to 0, with the
+// swaps done by masks: x2 / z2 of scalar times the point whose x-coordinate
+// is u.
+fn ladder(scalar: *const [32]u8, u: field.Field) field.Field {
+  x1 := u
+  x2 := field.number(1)
+  z2 := field.number(0)
+  x3 := u
+  z3 := field.number(1)
+  e: field.Field
+  f: field.Field
+  for step in 0..255 {
+    i := 254 - step
+    bit := #cast(i64, (scalar.*[i / 8] >> #cast(u8, i & 7)) & 1)
+    field.select(&x2, &x3, bit)
+    field.select(&z2, &z3, bit)
+    field.add_to(&e, &x2, &z2)
+    field.sub_to(&x2, &x2, &z2)
+    field.add_to(&z2, &x3, &z3)
+    field.sub_to(&x3, &x3, &z3)
+    field.square_to(&z3, &e)
+    field.square_to(&f, &x2)
+    field.multiply_to(&x2, &z2, &x2)
+    field.multiply_to(&z2, &x3, &e)
+    field.add_to(&e, &x2, &z2)
+    field.sub_to(&x2, &x2, &z2)
+    field.square_to(&x3, &x2)
+    field.sub_to(&z2, &z3, &f)
+    field.multiply_small_to(&x2, &z2, 121665)
+    field.add_to(&x2, &x2, &z3)
+    field.multiply_to(&z2, &z2, &x2)
+    field.multiply_to(&x2, &z3, &f)
+    field.multiply_to(&z3, &x3, &x1)
+    field.square_to(&x3, &e)
+    field.select(&x2, &x3, bit)
+    field.select(&z2, &z3, bit)
+  }
+  return field.multiply(x2, field.inverse(z2))
+}
+
 // The shared secret of private_key and peer. Bad sizes, or a peer key that
 // gives an all-zero secret (a low-order point), fail with InvalidInput.
 pub fn shared(destination: []u8, private_key: []const u8, peer: []const u8) ! {
@@ -12,46 +53,14 @@ pub fn shared(destination: []u8, private_key: []const u8, peer: []const u8) ! {
   }
   scalar[0] &= 248
   scalar[31] = (scalar[31] & 127) | 64
-  x := field.decode(peer)
-  a := field.number(1)
-  b := x
-  c := field.number(0)
-  d := field.number(1)
-  constant := field.number(121665)
-  for step in 0..255 {
-    i := 254 - step
-    bit := #cast(i64, (scalar[i / 8] >> #cast(u8, i & 7)) & 1)
-    field.select(&a, &b, bit)
-    field.select(&c, &d, bit)
-    e := field.add(a, c)
-    a = field.sub(a, c)
-    c = field.add(b, d)
-    b = field.sub(b, d)
-    d = field.square(e)
-    f := field.square(a)
-    a = field.multiply(c, a)
-    c = field.multiply(b, e)
-    e = field.add(a, c)
-    a = field.sub(a, c)
-    b = field.square(a)
-    c = field.sub(d, f)
-    a = field.multiply(c, constant)
-    a = field.add(a, d)
-    c = field.multiply(c, a)
-    a = field.multiply(d, f)
-    d = field.multiply(b, x)
-    b = field.square(e)
-    field.select(&a, &b, bit)
-    field.select(&c, &d, bit)
-  }
-  a = field.multiply(a, field.inverse(c))
-  field.encode(destination[..32], a)
+  field.encode(destination[..32], ladder(&scalar, field.decode(peer)))
   nonzero: u32
   for i in 0..32 {
     nonzero |= destination[i]
   }
   if nonzero == 0 { fail }
 }
+
 pub fn public_key(destination: []u8, private_key: []const u8) ! {
   base: [32]u8
   base[0] = 9

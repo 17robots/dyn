@@ -1,16 +1,16 @@
 // An EFI application for x86_64 UEFI firmware (OVMF, a PC's): a PE32+ image
-// the firmware loads and relocates anywhere, entered at the program's
-// export fn entry "efi_main"(image: usize, table: usize) usize on the
-// firmware's stack. core/arch/x86_64/uefi calls the firmware; the console
-// and exit hooks are the program's. Arenas take memory from mem.set_region,
-// say with uefi.largest_free.
+// the firmware loads and relocates anywhere. Dyn's UEFI start runtime keeps
+// the image handle and system table (core/arch/x86_64/uefi's
+// uefi.firmware()), moves to the stack below, turns off the firmware's
+// watchdog, takes the arena heap from boot services and runs main; output
+// goes to the firmware console and the exit returns to the firmware. A
+// program with its own efi_main uses a copy with runtime = "none" and
+// entry = "efi_main", and its own console and exit hooks.
 target = "x86_64-none"
-runtime = "none"
 float = "none"
-entry = "efi_main"
 memory = [
   { name = "image", origin = 0x400000, length = 0x4000000 }
 ]
 image { region = "image", format = "efi" }
-stack { size = 0x10000 }
+stack { size = 0x100000 }
 heap { boot = true }

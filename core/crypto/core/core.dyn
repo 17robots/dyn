@@ -36,3 +36,46 @@ pub fn aead_valid(sealing: bool, output: []const u8, tag: []const u8, input: []c
   }
   return true
 }
+
+// A 128-bit unsigned value as two 64-bit halves, for the wide products of
+// field arithmetic such as core/crypto/curve25519's.
+pub struct Wide { low: u64, high: u64 }
+
+// multiply_add(sum, a, b) is sum + a * b, modulo 2^128, without branches or
+// secret addresses: a multiply instruction where the target has a 64-bit high
+// multiply (core_x86_64.dyn, core_aarch64.dyn, core_riscv64.dyn), four 32-bit
+// products elsewhere (core_32bit.dyn).
+
+// a * b as 128 bits.
+pub fn multiply_wide(a: u64, b: u64) Wide {
+  return multiply_add(Wide{}, a, b)
+}
+
+// a + b, modulo 2^128.
+pub fn add_wide(a: Wide, b: Wide) Wide {
+  low := #wrapping(a.low + b.low)
+  carry := ((a.low & b.low) | ((a.low | b.low) & ~low)) >> 63
+  return Wide{ low: low, high: #wrapping(a.high + b.high + carry) }
+}
+
+// The low 64 bits of value >> shift, for shift from 1 to 63.
+pub fn shift_right(value: Wide, shift: u64) u64 {
+  return (value.low >> shift) | #wrapping(value.high << (64 - shift))
+}
+
+// sum + a * b from 32-bit halves, for targets without a 64-bit high multiply.
+fn portable_multiply_add(sum: Wide, a: u64, b: u64) Wide {
+  a0 := a & 0xffffffff
+  a1 := a >> 32
+  b0 := b & 0xffffffff
+  b1 := b >> 32
+  p00 := a0 * b0
+  p01 := a0 * b1
+  p10 := a1 * b0
+  p11 := a1 * b1
+  // The middle column holds three 32-bit values, so it fits in 64 bits.
+  middle := (p00 >> 32) + (p01 & 0xffffffff) + (p10 & 0xffffffff)
+  low := (middle << 32) | (p00 & 0xffffffff)
+  high := p11 + (p01 >> 32) + (p10 >> 32) + (middle >> 32)
+  return add_wide(sum, Wide{ low: low, high: high })
+}

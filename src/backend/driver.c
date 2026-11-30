@@ -202,7 +202,8 @@ typedef struct {
   bool rv32; /* RV32 pairs each 64-bit model register (rv32.inc) */
   bool t32; /* Thumb-2 (ARMv7E-M) with the same 32-bit model (t32.inc) */
   unsigned rv_anchor_count;
-  bool soft_float; /* Explicit software FP target; independent of variadic ABI. */
+  bool soft_float; /* Explicit software FP target or Thumb --no-float; independent of variadic ABI. */
+  bool soft_float_abi; /* The target's software FP calling convention (the ELF float ABI flag). */
   bool a64; /* AArch64 encodings, relocations and ABI instead of x86-64 */
   bool winarm64; /* Windows AArch64 calling convention and COFF objects. */
   bool win64; /* x86-64 Windows: Microsoft x64 calling convention and COFF objects */
@@ -3183,7 +3184,7 @@ static bool tree_asm(BackendContext *ctx, const DynIrProgram *ir, const DynIrFun
   if (block.has_call && ctx->holding) { asm_block_free(&block); return false; }
   uint64_t saved = written & asm_callee_saved(ctx);
   for (int r = 0; r < 32; ++r) if (saved >> r & 1 && !asm_save(ctx, r, false)) { asm_block_free(&block); return false; }
-  bool ok = asm_place(ctx, ir, id, infos, values, symbols);
+  bool ok = asm_place(ctx, ir, id, infos, values, symbols, 0);
   for (int r = 32; r-- > 0;) if (ok && saved >> r & 1 && !asm_save(ctx, r, true)) ok = false;
   /* An output that is a local goes straight to it: a register-wide value
      as it is, a narrower one normalized in A when it is there; the rest
@@ -3354,7 +3355,7 @@ static bool asm_only_function(BackendContext *ctx, const DynIrProgram *ir, const
       values[k].reg = (int16_t)to[k];
     }
     asm_block_free(&block);
-    if (!asm_place(ctx, ir, first->expression, infos, values, symbols)) return false;
+    if (!asm_place(ctx, ir, first->expression, infos, values, symbols, 0)) return false;
   }
   if (!f->asm_ends) {
     if (ctx->t32) { byte(ctx, 0x70); byte(ctx, 0x47); } /* bx lr */
@@ -4409,7 +4410,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     .e_flags=ctx->t32 ? 0x05000400 /* EABI 5, hard float */ : ctx->rv64 || ctx->rv32?4:0, .e_version = EV_CURRENT,
     .e_ehsize = sizeof(h), .e_shentsize = sizeof(Elf64_Shdr), .e_shnum = shnum,
     .e_shstrndx = 6};
-  if (ctx->t32 && ctx->soft_float) h.e_flags = (h.e_flags & ~0x400u) | 0x200u; /* ARM soft-float PCS; retain EABI version. */
+  if (ctx->t32 && ctx->soft_float_abi) h.e_flags = (h.e_flags & ~0x400u) | 0x200u; /* ARM soft-float PCS; retain EABI version. */
   if (ctx->rv32 && ctx->soft_float) h.e_flags &= ~6u; /* Clear only EF_RISCV_FLOAT_ABI. */
   Elf64_Shdr *sh = calloc(shnum, sizeof(*sh));
   if (!sh) { free(shstr); goto done; }
@@ -4626,6 +4627,12 @@ static bool object_target_mode(const DynSource *source, const DynIrProgram *ir,
     }
   }
   ctx->no_float = source->context.optimization && source->context.optimization->no_float;
+  /* --no-float on Thumb: the integer model's high words and comparison
+     slots move from VFP registers to the soft target's frame bank. Code
+     without floats calls the same way under both PCS variants, so the
+     object keeps its target's float ABI flag. */
+  ctx->soft_float_abi = ctx->soft_float;
+  if (ctx->t32 && ctx->no_float) ctx->soft_float = true;
   ctx->stack_limit_global = 0;
   for (size_t i = 0; ctx->bare_stack_limit && i < ir->global_count; ++i)
     if (ir->globals[i].foreign && ir->globals[i].link_name && !strcmp(ir->globals[i].link_name, "dyn_stack_limit"))

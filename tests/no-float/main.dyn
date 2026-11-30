@@ -2,6 +2,7 @@ use "heap/io"
 use "heap/mem"
 use "heap/container/array"
 use "core/bytes"
+use gcm "core/crypto/aesgcm"
 
 struct Big {
   a: [24]u64,
@@ -62,5 +63,11 @@ fn main() {
   items: array.Array<Big>
   array.init(&items, arena)
   array.push(&items, other)
-  io.println("{} {} {} {}", sum(values[..]), count_spaces("a b c"), bytes.find_byte("hello", 'l'), array.get(&items, 0).a[3])
+  // Portable AES-GCM: no AES or carry-less multiply instructions.
+  key: [32]u8
+  nonce: [12]u8
+  sealed: [16]u8
+  tag: [16]u8
+  gcm.seal(sealed[..], tag[..], zeroed[..16], "", key[..], nonce[..]) catch {}
+  io.println("{} {} {} {} {}", sum(values[..]), count_spaces("a b c"), bytes.find_byte("hello", 'l'), array.get(&items, 0).a[3], tag[0])
 }

@@ -34,6 +34,9 @@ typedef struct {
   const char *entry; /* Executable entry symbol. */
   const char *interpreter; /* Dynamic loader, for executables using shared libraries. */
   const char *soname; /* A shared library's DT_SONAME (Android needs one); none when NULL. */
+  /* Android: a .note.android.ident note (and PT_NOTE) naming this API
+     level, as the NDK's crtbegin objects add; none when zero. */
+  uint32_t android_api;
   DynLinkLayout layout; /* Orders code by a call-graph profile; may be NULL. */
   uint64_t base; /* Executable load address; zero selects the default. */
   uint64_t data_base; /* Optional bare-metal RAM base; initialized bytes live after ROM. */
@@ -55,6 +58,9 @@ typedef struct {
   /* RISC-V: the image starts with a Linux Image header, and image_path gets
      the raw Image (the file bytes from the header on) besides the ELF. */
   const char *image_path;
+  /* AArch64: the Image relocates itself (the start runtime applies a table
+     of the image's 64-bit addresses), so the loader may put it anywhere. */
+  bool image_relocatable;
   /* x86-64: image_path gets a PE32+ EFI application instead, with base
      relocations for the image's absolute addresses and an entry stub from
      the firmware's calling convention to entry's. */

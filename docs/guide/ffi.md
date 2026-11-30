@@ -16,6 +16,11 @@ Packages declare native dependencies directly in Dyn source with `#link("SDL3")`
 package automatically locates and links the declared native library. Put `#link` in a target-gated
 source file when dependencies differ by platform. `DYN_LIBRARY_PATH` adds colon-separated search
 directories; an explicit matching `--link` input overrides discovery.
+On Linux and Android the built-in linker also takes an import stub in place of a shared library it
+cannot read: a text file `libNAME.so` whose first line is `dyn-elf-stub 1`, then `soname NAME`, then
+one function name per line (`#` starts a comment). The output's `DT_NEEDED` names the soname and the
+functions it calls are imported unversioned. Android links use the stubs that come with Dyn
+(`libandroid.so`, `liblog.so`) and never a host library.
 An explicit `.so` input enables the x86-64 Linux dynamic loader. No library search, implicit libc,
 automatic ownership conversion is performed. `dyn-bind` (`tools/dyn-bind.py` in a source checkout)
 is a conservative header-text translator (not a complete C preprocessor or Clang AST frontend) generating declarations for representable scalar,

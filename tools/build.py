@@ -107,6 +107,8 @@ BARE_HOOKS = [f'dynrt_{base}_hooks{suffix}.o' for base in ('aarch64_none', 'risc
               'riscv32_none_soft', 'thumbv7em_none', 'thumbv7em_none_soft') for suffix in ('', '_release')]
 BARE_HOOKS += ['dynrt_x86_64_none_hooks.o', 'dynrt_x86_64_none_hooks_release.o']
 NATIVE_STARTUPS += BARE_HOOKS
+# The UEFI start runtime: x86_64-none with an EFI image and runtime "dyn".
+NATIVE_STARTUPS += ['dynrt_x86_64_uefi_start.o', 'dynrt_x86_64_uefi_release.o']
 for name in NATIVE_STARTUPS:
     add(name, [COMPILER/'tools/native-runtime.py', *sorted(COMPILER.glob('runtime/*.S'))],
         [sys.executable, COMPILER/'tools/native-runtime.py', '--output', BUILD/name])
@@ -213,6 +215,7 @@ ALL += ['dynrt_riscv64_none_start.o', 'dynrt_riscv64_none_release.o', 'dynrt_ris
 ALL += ['dynrt_riscv32_none_soft_start.o', 'dynrt_riscv32_none_soft_release.o', 'dynrt_riscv32_none_soft_support.o']
 ALL += ['dynrt_thumbv7em_none_soft_start.o', 'dynrt_thumbv7em_none_soft_release.o', 'dynrt_thumbv7em_none_soft_support.o']
 ALL += ['dynrt_riscv64_none_sbi_start.o', 'dynrt_riscv64_none_sbi_release.o', *BARE_HOOKS, 'dynrt_x86_64_none_support.o',
+        'dynrt_x86_64_uefi_start.o', 'dynrt_x86_64_uefi_release.o',
         'dynrt_aarch64_none_start.o', 'dynrt_aarch64_none_release.o', 'dynrt_aarch64_none_support.o']
 HOST = ['dyn-release', *WASM_RUNTIME, *NATIVE_STARTUPS, *NATIVE_SUPPORT]
 if sys.platform == 'win32':
@@ -292,6 +295,10 @@ def main():
             import fcntl
             fcntl.flock(lock, fcntl.LOCK_EX)
         write_changed(BUILD/'libSystem.tbd', (COMPILER/'runtime/libSystem.tbd').read_text())
+        # Android import stubs (dyn-elf-stub text) for #link("android"), #link("log").
+        (BUILD/'android').mkdir(exist_ok=True)
+        for stub in sorted((COMPILER/'runtime/android').glob('lib*.so')):
+            write_changed(BUILD/'android'/stub.name, stub.read_text())
         targets = dict.fromkeys(n for t in args.targets for n in (ALL if t == 'all' else HOST if t == 'host' else [t]))
         build_all(targets, max(1, args.jobs))
 

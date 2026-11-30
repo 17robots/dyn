@@ -213,20 +213,20 @@ use "heap/encoding/json"
 
 struct Post { id: i64, author: []const u8, body: []const u8 }
 
-fn posts_json(storage: []u8, posts: []const Post) []const u8 {
+fn posts_json(storage: []u8, posts: []const Post) []const u8! {
   out := json.writer(storage)
   json.object_begin(&out)
   json.key(&out, "posts")
   json.array_of(&out, posts)
   json.object_end(&out)
-  return json.output(&out)
+  return try json.finish(&out)
 }
 ```
 
 Fields may be integers, floats, bool or text; a nested struct fails the
 writer, so write it with `json.key` and its own `object_of`. For one-off
 objects, `json.field` writes a key and a scalar value. The writer places
-commas itself, and failure is sticky: `json.output` is empty when anything
+commas itself, and failure is sticky: `json.finish` fails when anything
 failed (storage too small, invalid UTF-8, a value without its key, or a
 container left open).
 
@@ -245,6 +245,39 @@ fn greet(response: *http.Response, storage: []u8, name: []const u8) !io.IoErr {
   out := http.page_writer(response, storage)
   html.print(&out, "<!doctype html><title>Hi</title><p>Hello, <b>{}</b>!</p>", name)
   try http.page(response, 200, &out)
+}
+```
+
+`html.print` reads its template on every call. A template written many
+times, such as a table row, can be read once: `html.template(text)` cuts it
+at each `{}` into an `html.Template` (at most `html.TemplatePieces` pieces;
+more panics, since templates are program text), and `html.render(&out,
+&rows, values...)` writes it with the same rules as `print`. Nothing is cached
+behind the program's back: the program keeps the `Template` where it keeps
+its other state, such as a global set in `main` or its `App` struct, and the
+template text must outlive it.
+
+```dyn
+use "heap/html"
+use "heap/io"
+
+struct Task { id: i64, title: []const u8 }
+
+rows: html.Template
+
+fn list(out: *html.Writer, tasks: []const Task) {
+  for task in tasks {
+    html.render(out, &rows, task.id, task.title)
+  }
+}
+
+fn main() {
+  rows = html.template("<li data-id=\"{}\">{}</li>")
+  storage: [256]u8
+  out := html.writer(storage[..])
+  tasks: [2]Task = [Task{ id: 1, title: "Milk & eggs" }, Task{ id: 2, title: "<script>" }]
+  list(&out, tasks[..])
+  io.println("{}", html.output(&out).bytes)
 }
 ```
 

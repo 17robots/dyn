@@ -26,6 +26,7 @@ void dyn_cli_help(const char *command) {
       "Build options:\n  --output <path>  --debug  --release  --debug-info\n"
       "  --emit-object  --emit-asm  --emit-ir  --no-link  --shared\n"
       "  --target <x86_64-linux|aarch64-linux|riscv64-linux|aarch64-none|riscv64-none|riscv32-none|x86_64-none|riscv32-none-soft|thumbv7em-none|thumbv7em-none-soft|thumbv7em-none-nucleo-h753zi|aarch64-android|x86_64-android|aarch64-ios|aarch64-ios-simulator|x86_64-macos|aarch64-macos|x86_64-windows|aarch64-windows|wasm32-browser|wasm32-wasi>\n"
+      "  --targets <a,b,...>  --all-targets  (check and fix: once per target, so every target's #target files are seen)\n"
       "  --jobs <1..256>  --max-work <positive frontend work units>\n"
       "  --cpu <generic|native>  --opt-level <1|2|3>  --opt-remarks\n"
       "  --check-overflow  (panic when + - * << or negation in the program's own code overflows)\n"
@@ -88,7 +89,7 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
       o->run_argument_count = (size_t)(argc - i);
       break;
     }
-    if (strcmp(a, "--output") == 0 || strcmp(a, "--target") == 0 || strcmp(a, "--link") == 0 || strcmp(a, "--diagnostics") == 0 || strcmp(a, "--jobs") == 0 || strcmp(a, "--max-work") == 0 || strcmp(a, "--cpu") == 0 || strcmp(a, "--opt-level") == 0 || strcmp(a, "--sample-profile") == 0 || strcmp(a, "--profile-generate") == 0 || strcmp(a, "--profile-use") == 0 || strcmp(a, "--backend") == 0 || strcmp(a, "--filter") == 0 || strcmp(a, "--iterations") == 0 || strcmp(a, "--board") == 0 || strcmp(a, "--runtime") == 0 || strcmp(a, "--linker-script") == 0) {
+    if (strcmp(a, "--output") == 0 || strcmp(a, "--target") == 0 || strcmp(a, "--targets") == 0 || strcmp(a, "--link") == 0 || strcmp(a, "--diagnostics") == 0 || strcmp(a, "--jobs") == 0 || strcmp(a, "--max-work") == 0 || strcmp(a, "--cpu") == 0 || strcmp(a, "--opt-level") == 0 || strcmp(a, "--sample-profile") == 0 || strcmp(a, "--profile-generate") == 0 || strcmp(a, "--profile-use") == 0 || strcmp(a, "--backend") == 0 || strcmp(a, "--filter") == 0 || strcmp(a, "--iterations") == 0 || strcmp(a, "--board") == 0 || strcmp(a, "--runtime") == 0 || strcmp(a, "--linker-script") == 0) {
       if (++i >= argc) {
         fprintf(stderr, "error: %s requires a value\n", a);
         return 2;
@@ -97,7 +98,7 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
       else if (strcmp(a, "--target") == 0) {
         o->target = argv[i];
         o->target_set = true;
-      } else if (strcmp(a, "--board") == 0) o->board_path = argv[i];
+      } else if (strcmp(a, "--targets") == 0) o->targets = argv[i]; else if (strcmp(a, "--board") == 0) o->board_path = argv[i];
       else if (strcmp(a, "--linker-script") == 0) o->linker_script = argv[i];
       else if (strcmp(a, "--runtime") == 0) {
         if (strcmp(argv[i], "dyn") && strcmp(argv[i], "none")) {
@@ -176,6 +177,8 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
     } else if (strcmp(a, "--no-check-overflow") == 0) {
       o->overflow_set = true;
       o->no_check_overflow = true;
+    } else if (strcmp(a, "--all-targets") == 0) {
+      o->all_targets = true;
     } else if (strcmp(a, "--no-float") == 0) {
       o->optimization.no_float = true;
     } else if (strcmp(a, "--check-lifetimes") == 0) {
@@ -255,6 +258,16 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
   if (o->docs_json && strcmp(o->command, "docs")) {
     fprintf(stderr, "error: --json is only supported by docs\n");
     return 2;
+  }
+  if (o->targets || o->all_targets) {
+    if (strcmp(o->command, "check") && strcmp(o->command, "fix")) {
+      fprintf(stderr, "error: --targets and --all-targets are for check and fix\n");
+      return 2;
+    }
+    if ((o->targets && o->all_targets) || o->target_set || o->board_path) {
+      fprintf(stderr, "error: give one of --target, --targets, --all-targets or --board\n");
+      return 2;
+    }
   }
   return 0;
 }

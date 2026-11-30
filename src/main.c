@@ -71,6 +71,15 @@ static char *find_native_link(const DynContext *context, const char *name) {
       at = *end ? end + 1 : end;
     }
   }
+  /* Android system libraries come from Dyn's import stubs: a host has no
+     bionic libraries to link against, and the NDK is not needed. */
+  if (!strcmp(dyn_context_target(context)->libc, "bionic")) {
+    char stub[4096], file[160];
+    if (snprintf(file, sizeof(file), "android/lib%s.so", name) < (int)sizeof(file) &&
+        dyn_host_runtime_file(file, stub, sizeof(stub)))
+      return strdup(stub);
+    return NULL;
+  }
   /* Prefer our supported libSystem ABI metadata; fall back to the target SDK. */
   if (!strcmp(dyn_context_target(context)->kernel, "darwin") && !strcmp(name, "System")) {
     char stub[4096];
@@ -431,6 +440,61 @@ static size_t fix_file(const FixEdit *edits, size_t count) {
   free(text);
   return applied;
 }
+/* The targets of --targets a,b,... or --all-targets, in table order for
+   --all-targets. Returns how many were stored, or SIZE_MAX after reporting
+   an unknown name. */
+enum { FIX_TARGETS_MAX = 64 };
+static size_t selected_targets(const DynOptions *options, const char **names) {
+  size_t count = 0;
+  if (options->all_targets) {
+    for (const DynTarget *target; count < FIX_TARGETS_MAX && (target = dyn_target_at(count));) names[count++] = target->name;
+    return count;
+  }
+  for (const char *at = options->targets; *at && count < FIX_TARGETS_MAX;) {
+    const char *end = strchr(at, ',');
+    size_t length = end ? (size_t)(end - at) : strlen(at);
+    const DynTarget *found = NULL;
+    for (size_t i = 0; dyn_target_at(i) && !found; ++i)
+      if (strlen(dyn_target_at(i)->name) == length && !strncmp(dyn_target_at(i)->name, at, length)) found = dyn_target_at(i);
+    if (!found) {
+      fprintf(stderr, "error: unknown target '%.*s' in --targets\n", (int)length, at);
+      return SIZE_MAX;
+    }
+    names[count++] = found->name;
+    at += length + (end != NULL);
+  }
+  return count;
+}
+/* `dyn check --targets`/`--all-targets`: one check per target, each with
+   its own #target files. Diagnostics follow a `check TARGET` line; the
+   last line counts the targets that passed. */
+static int check_targets(const DynOptions *options, const char *compiler) {
+  const char *names[FIX_TARGETS_MAX];
+  size_t count = selected_targets(options, names);
+  if (count == SIZE_MAX) return 2;
+  size_t failed = 0;
+  int status = 0;
+  for (size_t i = 0; i < count; ++i) {
+    DynOptions one = *options;
+    one.command = "check";
+    one.target = names[i];
+    one.target_set = true;
+    one.targets = NULL;
+    one.all_targets = false;
+    one.quiet = true;
+    if (!options->quiet) {
+      printf("check %s\n", names[i]);
+      fflush(stdout);
+    }
+    int result = execute_command(&one, compiler);
+    if (result) {
+      ++failed;
+      if (result > status) status = result;
+    }
+  }
+  if (!options->quiet) printf("%zu of %zu targets ok\n", count - failed, count);
+  return status;
+}
 static int fix_command(DynOptions *options, const char *compiler) {
   if (!options->input || !dyn_path_is_directory(options->input)) {
     fprintf(stderr, "error: fix requires a module directory\n");
@@ -438,15 +502,31 @@ static int fix_command(DynOptions *options, const char *compiler) {
   }
   char *root = realpath(options->input, NULL);
   if (!root) { fprintf(stderr, "error: cannot resolve %s\n", options->input); return 2; }
+  /* --targets/--all-targets: every pass checks each target, so files kept
+     only for another target (#target(os: windows)) are fixed too. */
+  const char *names[FIX_TARGETS_MAX];
+  size_t target_count = 1;
+  if (options->targets || options->all_targets) {
+    target_count = selected_targets(options, names);
+    if (target_count == SIZE_MAX) { free(root); return 2; }
+  }
   size_t total = 0;
   for (unsigned pass = 0; pass < 16; ++pass) {
     FixEdits edits = {.root = root};
-    DynOptions check = *options;
-    check.command = "check";
-    check.fix_pass = true;
-    check.no_cache = true;
     dyn_diagnostic_fix_sink(fix_collect, &edits);
-    (void)execute_command(&check, compiler);
+    for (size_t t = 0; t < target_count && !edits.failed; ++t) {
+      DynOptions check = *options;
+      check.command = "check";
+      check.fix_pass = true;
+      check.no_cache = true;
+      if (options->targets || options->all_targets) {
+        check.target = names[t];
+        check.target_set = true;
+        check.targets = NULL;
+        check.all_targets = false;
+      }
+      (void)execute_command(&check, compiler);
+    }
     dyn_diagnostic_fix_sink(NULL, NULL);
     size_t applied = 0;
     if (!edits.failed && edits.count) {
@@ -468,6 +548,7 @@ static int fix_command(DynOptions *options, const char *compiler) {
   free(root);
   if (!options->quiet) printf("%zu fixes applied\n", total);
   /* What is left needs a person: report it as check would. */
+  if (options->targets || options->all_targets) return check_targets(options, compiler);
   DynOptions check = *options;
   check.command = "check";
   return execute_command(&check, compiler);
@@ -541,10 +622,18 @@ static bool harness_discover_and_append(const DynContext *context, DynSources *s
             has_nonvoid_ret = true;
         }
       }
-      if (is_generic || has_nonvoid_ret) continue;
-      if ((is_test || is_bench) && param_count != 0) continue;
-      if (is_fuzz && param_count != 1) continue;
-      if ((is_bench || is_fuzz) && is_fallible) continue;
+      /* A prefixed function the harness cannot call is not run: say so, or
+         a misdeclared test would look like a passing one. */
+      const char *shape = is_test ? "fn test_NAME() or fn test_NAME() !E" :
+                          is_bench ? "fn bench_NAME()" : "fn fuzz_NAME(input: []const u8)";
+      if (is_generic || has_nonvoid_ret || ((is_test || is_bench) && param_count != 0) ||
+          (is_fuzz && param_count != 1) || ((is_bench || is_fuzz) && is_fallible)) {
+        char message[512];
+        snprintf(message, sizeof(message), "dyn %s does not run '%.*s': it runs %s", options->command, (int)nlen,
+                 src->text + ns, shape);
+        dyn_diagnostic_source("warning", src, ns, ne, message);
+        continue;
+      }
       char fname[256];
       memcpy(fname, src->text + ns, nlen);
       fname[nlen] = 0;
@@ -776,8 +865,8 @@ static int select_board(DynOptions *options, DynBoard *board) {
       dyn_board_free(board);
       return 2;
     }
-    if (!board->runtime_none && !strcmp(board->target, "x86_64-none")) {
-      fprintf(stderr, "error: x86_64-none has no Dyn start runtime: use --runtime none\n");
+    if (!board->runtime_none && !strcmp(board->target, "x86_64-none") && !board->efi_image) {
+      fprintf(stderr, "error: x86_64-none's Dyn start runtime is UEFI's (image.format = \"efi\"): use --runtime none\n");
       dyn_board_free(board);
       return 2;
     }
@@ -876,6 +965,13 @@ static int execute_command(DynOptions *options, const char *compiler) {
   const DynTarget *selected_target = dyn_target_find(options->target);
   int assembled = assemble_link_inputs(options, selected_target);
   if (assembled) return assembled;
+  /* Wasm has no FP register state to keep untouched: there --no-float
+     would be accepted and mean nothing. */
+  if (selected_target && options->optimization.no_float && !strcmp(selected_target->arch, "wasm32")) {
+    fprintf(stderr, "error: --no-float applies to native targets; %s has no FP register state to avoid\n",
+            selected_target->name);
+    return 2;
+  }
   if (selected_target && (options->optimization.no_float || (options->optimization.board && board.supervisor))) {
     no_float_target = *selected_target;
     no_float_target.no_float = options->optimization.no_float;
@@ -1424,7 +1520,8 @@ int main(int argc, char **argv) {
     executable[executable_length] = 0;
     compiler = executable;
   }
-  int result = is_command(&o, "fix") ? fix_command(&o, compiler) : execute_command(&o, compiler);
+  int result = is_command(&o, "fix") ? fix_command(&o, compiler) :
+               (o.targets || o.all_targets) ? check_targets(&o, compiler) : execute_command(&o, compiler);
   {
     free(o.optimization.cpu);
     free(o.optimization.features);

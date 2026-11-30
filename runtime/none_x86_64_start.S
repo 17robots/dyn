@@ -1,9 +1,43 @@
 // Bare-metal x86-64 runtime for x86_64-none: ring 0, no operating system.
-// There is no start runtime (a board's runtime is always "none"): the image
-// starts at the board's entry, and the console, exit and panic go through
-// the dyn_hook_* symbols, weak defaults here (docs/guide/bare-metal.md,
-// "Runtime none"). Nothing here touches FP or SSE registers.
+// Runtime "none" (dynrt_x86_64_none_hooks*.o): the image starts at the
+// board's entry, and the console, exit and panic go through the dyn_hook_*
+// symbols, weak defaults here (docs/guide/bare-metal.md, "Runtime none").
+// With DYN_UEFI (dynrt_x86_64_uefi_*.o, a board with image.format = "efi"
+// and runtime "dyn") it is the UEFI start runtime: _start, the console on
+// the firmware's ConOut and the exit through boot services, with the
+// firmware calls in runtime/support/uefi.dyn. Nothing here touches FP or
+// SSE registers.
 .text
+#ifdef DYN_UEFI
+// _start(image, table): the linker's EFI entry stub calls it with the
+// firmware's image handle and system table in rdi and rsi. It keeps both,
+// moves to the board's stack (reserved in the image, so the stack limit
+// word starts at its bottom), turns the watchdog off and, with heap.boot,
+// takes the heap from boot services, then runs main and exits with 0.
+.global _start
+_start:
+    mov %rdi, dyn_uefi_image(%rip)
+    mov %rsi, dyn_uefi_table(%rip)
+    mov .Lstack_top(%rip), %rsp
+    mov .Lheap_boot(%rip), %rdi
+    call dyn_uefi_setup
+    call main
+    xor %edi, %edi
+    call dyn_exit
+.global dyn_console_write
+dyn_console_write:
+    jmp dyn_uefi_console_write
+// dyn_exit(status): frees the heap and returns to the firmware (Exit). If
+// that fails, halts with interrupts off.
+.global dyn_exit
+dyn_exit:
+    sub $8, %rsp
+    call dyn_uefi_exit
+.Lhalt:
+    cli
+    hlt
+    jmp .Lhalt
+#else
 .global dyn_console_write
 dyn_console_write:
     jmp dyn_hook_console_write
@@ -23,6 +57,7 @@ dyn_exit:
 .weak dyn_hook_exit
 dyn_hook_exit:
     jmp .Lhalt
+#endif
 // dyn_hook_panic(message, size): the default writes the message and, in
 // debug builds, the stack trace to the console, then exits with 101.
 .weak dyn_hook_panic
@@ -70,13 +105,30 @@ dyn_stack_overflow:
     call dyn_exit
 // Arena backing: [dyn_memory_start(), dyn_memory_end()), the board's heap.
 // The bounds are absolute: a heap in another region may be out of reach of
-// a 32-bit PC-relative displacement.
+// a 32-bit PC-relative displacement. With heap.boot, heap/mem asks these
+// for the memory found at boot: under UEFI the pages boot services gave
+// (runtime/support/uefi.dyn), elsewhere none (the program calls
+// mem.set_region).
 .global dyn_memory_start
 dyn_memory_start:
+#ifdef DYN_UEFI
+    mov .Lheap_boot(%rip), %rax
+    cmp $1, %rax
+    jne .Lheap_fixed_start
+    jmp dyn_uefi_heap_start
+.Lheap_fixed_start:
+#endif
     mov .Lheap_start(%rip), %rax
     ret
 .global dyn_memory_end
 dyn_memory_end:
+#ifdef DYN_UEFI
+    mov .Lheap_boot(%rip), %rax
+    cmp $1, %rax
+    jne .Lheap_fixed_end
+    jmp dyn_uefi_heap_end
+.Lheap_fixed_end:
+#endif
     mov .Lheap_end(%rip), %rax
     ret
 .section .rodata
@@ -84,6 +136,7 @@ dyn_memory_end:
 .Lheap_start: .quad __dyn_heap_start
 .Lheap_end: .quad __dyn_heap_end
 .Lstack_top: .quad __dyn_stack_top
+.Lheap_boot: .quad __dyn_heap_boot
 .Lnewline: .byte 10
 .Lstack_overflow: .ascii "stack overflow\n"
 

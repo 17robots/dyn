@@ -420,7 +420,10 @@ static void ssa32_get(Ssa *s, int32_t id, Reg reg) { isa_load(s->ctx, reg, ssa32
 static void ssa32_capture(Ssa *s, SsaValue *call) {
   BackendContext *ctx = s->ctx;
   const DynIrExpr *e = call->aux2 == 1 ? NULL : ssa32_call_expression(s, call);
-  DynType type = e ? e->type : call->aux == 8 ? DYN_TYPE_F32 : DYN_TYPE_F64;
+  /* A float helper (aux2 1) returns its operand type. The only other call
+     without a source expression is main's call to the global initializer,
+     which returns nothing. */
+  DynType type = e ? e->type : call->aux2 != 1 ? DYN_TYPE_VOID : call->aux == 8 ? DYN_TYPE_F32 : DYN_TYPE_F64;
   SsaCallPlan plan = {0};
   if (e && !ssa_call_plan(s,e,&plan)) { ctx->text.failed = true; return; }
   bool base = ctx->t32 && plan.variadic;

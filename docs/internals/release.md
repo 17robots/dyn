@@ -63,6 +63,10 @@ highlighting) together. `grammar.lock.json` pins only the grammar that
 | `riscv64-none` (bare metal, QEMU virt board) | Experimental; run under `qemu-system-riscv64` when installed. See [bare metal](../guide/bare-metal.md) |
 | `riscv32-none` (bare metal, QEMU virt board, RV32GC) | Experimental; run under `qemu-system-riscv32` when installed. `tools/backend/bare-differential.py` compares the value corpus with x86-64 Linux |
 | `thumbv7em-none` (bare metal, QEMU mps2-an500 board, Cortex-M7) | Experimental; run under `qemu-system-arm` when installed. `tools/backend/bare-differential.py --target thumbv7em-none` compares the value corpus with x86-64 Linux |
+| `aarch64-none` (bare metal, QEMU virt board, EL1) | Experimental; run under `qemu-system-aarch64` when installed, as an ELF and as a relocatable Linux arm64 Image (also loaded away from its link address). See [bare metal](../guide/bare-metal.md#aarch64-none) |
+| `x86_64-none` (UEFI applications; kernels with runtime `"none"`, such as Limine's) | Experimental; EFI applications on the UEFI start runtime and with runtime `"none"` run under QEMU with OVMF when installed; `tests/limine` boots under Limine when installed |
+| `aarch64-android`, `x86_64-android` | Experimental; executables run here (aarch64 under `qemu-aarch64`); JNI and NativeActivity libraries run in a test loader with fake system libraries, not on a device. See [mobile](../guide/mobile.md) |
+| `aarch64-ios`, `aarch64-ios-simulator` | Experimental; the Mach-O files are checked, not run on a device or simulator |
 | Vendor packages | Optional; qualified on Linux x86-64 |
 | Crypto and TLS | Known-answer and malformed-input tests; no independent audit |
 

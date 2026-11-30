@@ -21,6 +21,9 @@ typedef struct {
      #target(privilege: supervisor). */
   bool supervisor;
 } DynTarget;
+/* The Android API level Dyn's Android output declares in its
+   .note.android.ident: 21 (Android 5.0), the first with 64-bit ABIs. */
+#define DYN_ANDROID_API 21
 
 unsigned dyn_target_pointer_bytes(const DynTarget *target);
 const DynTarget *dyn_target_find(const char *name);
@@ -166,6 +169,10 @@ typedef struct {
   const char *link_inputs[64];
   size_t link_input_count;
   bool target_set; /* --target was given. */
+  /* check and fix: --targets a,b,... runs once per named target, and
+     --all-targets once per supported target. */
+  const char *targets;
+  bool all_targets;
   /* --board FILE.dcf, --runtime dyn|none, --linker-script FILE. */
   const char *board_path, *runtime_mode, *linker_script;
   size_t explicit_link_input_count; /* --link inputs; #link discoveries follow them. */

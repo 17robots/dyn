@@ -1,0 +1,13 @@
+#target(pointer_bits: 32)
+
+// 32-bit targets use core.multiply_add's 32-bit products.
+
+// r = a * b.
+pub fn multiply_to(r: *Field, a: *const Field, b: *const Field) {
+  multiply_portable(r, a, b)
+}
+
+// r = a * a.
+pub fn square_to(r: *Field, a: *const Field) {
+  square_portable(r, a)
+}

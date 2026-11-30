@@ -1,0 +1,14 @@
+#target(arch: riscv32)
+
+// No AES instructions are used on riscv32; aesgcm.dyn computes every block.
+fn accelerated() bool {
+  return false
+}
+fn accelerated_expand(source: []const u8, keys: *[240]u8) {
+}
+fn accelerated_ctr(keys: *const [240]u8, counter: *[16]u8, output: []u8, input: []const u8) {
+}
+fn accelerated_powers(h: *const [16]u8, powers: *[64]u8) {
+}
+fn accelerated_ghash(digest: *[16]u8, powers: *const [64]u8, source: []const u8) {
+}

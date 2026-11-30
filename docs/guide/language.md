@@ -617,9 +617,9 @@ collections, and ordinary algorithms belong in libraries.
 `#sqrt(x)`, `#floor(x)`, `#ceil(x)`, `#trunc(x)` and `#round(x)` take `f32` or `f64` and return
 the same type; `#round` rounds halves away from zero. `#fma(x, y, z)` computes `x * y + z` with
 one rounding, in `f32` or `f64`. An integer argument is an error. Each is one instruction where
-the target has it for `f64` (`sqrt` everywhere with an FPU; the
+the target has it (`sqrt` everywhere with an FPU, for `f32` on the 64-bit targets; the
 rounding operations on AArch64, and on x86-64 with SSE4.1; `fma` on AArch64, RISC-V and x86-64
-with FMA3) and a correctly rounded software routine elsewhere. The software comes with the
+with FMA3) and a correctly rounded software routine elsewhere, with the same results. The software comes with the
 compiler, so these need no import; `core/math` wraps them for generic code.
 
 `#volatile_load(T, address)` reads a `T` at `address: usize` and
@@ -688,10 +688,16 @@ A result of such a function is what the text leaves in the ABI result
 register. It is never inlined when it ends control flow, has a result,
 moves the stack pointer or names a register in its text; one that uses
 only `{}` operands, such as `fn wfi() { #asm("wfi") }`, inlines like any
-function. Debug stack traces skip these frames.
+function. Release builds on x86-64, AArch64 and RISC-V64 still run a call
+of one in place when its block ends in `ret`, takes no `{}` operands and
+leaves the stack pointer alone (std/os/linux/sys's system call stubs): the
+arguments go into their argument registers, and only the registers the
+block writes are clobbered. Debug stack traces skip these frames.
 
 `#target(key: value)` at the top of a file keeps that file only for matching targets. The keys
-are `arch`, `kernel` (`linux`, `darwin`, `windows`, `wasi`, `none`, `browser`), `family` (`unix`
+are `arch`, `kernel` (`linux`, `darwin`, `windows`, `wasi`, `none`, `browser`), `os` (the kernel
+name, except that Darwin is `macos` or `ios`, for iOS devices and the simulator, and Linux with
+bionic is `android`; code macOS and iOS share stays `kernel: darwin`), `family` (`unix`
 on Linux and macOS, so one file can hold POSIX code both share; the kernel name everywhere else),
 `abi`, `libc`, `endian`, `pointer_bits`, `float` (`hard`; `soft` on the soft-float targets; `none` in
 a `--no-float` build, for code that must not touch FP or SIMD registers), `privilege` (`user` on

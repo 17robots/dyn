@@ -1,0 +1,166 @@
+#target(arch: riscv64)
+
+// Each product: mul and mulhu give its low and high words; add and sltu add
+// the low word to the column's with its carry, and two adds the high words.
+// The sums go to p and q first: an #asm instruction does not read a variable
+// it also writes.
+// r = a * b.
+pub fn multiply_to(r: *Field, a: *const Field, b: *const Field) {
+  a0 := a.limbs[0]
+  a1 := a.limbs[1]
+  a2 := a.limbs[2]
+  a3 := a.limbs[3]
+  a4 := a.limbs[4]
+  b0 := b.limbs[0]
+  b1 := b.limbs[1]
+  b2 := b.limbs[2]
+  b3 := b.limbs[3]
+  b4 := b.limbs[4]
+  b1n := b1 * 19
+  b2n := b2 * 19
+  b3n := b3 * 19
+  b4n := b4 * 19
+  p: u64 = 0
+  q: u64 = 0
+  c: u64 = 0
+  l0: u64 = 0
+  h0: u64 = 0
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" }, l0, a0, b0, h0, a0, b0)
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" "add {}, {}, {}" "sltu {}, {}, {}" "add {}, {}, {}" "add {}, {}, {}" }, p, a1, b4n, q, a1, b4n, p, l0, p, c, p, l0, q, q, c, q, h0, q)
+  l0 = p
+  h0 = q
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" "add {}, {}, {}" "sltu {}, {}, {}" "add {}, {}, {}" "add {}, {}, {}" }, p, a2, b3n, q, a2, b3n, p, l0, p, c, p, l0, q, q, c, q, h0, q)
+  l0 = p
+  h0 = q
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" "add {}, {}, {}" "sltu {}, {}, {}" "add {}, {}, {}" "add {}, {}, {}" }, p, a3, b2n, q, a3, b2n, p, l0, p, c, p, l0, q, q, c, q, h0, q)
+  l0 = p
+  h0 = q
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" "add {}, {}, {}" "sltu {}, {}, {}" "add {}, {}, {}" "add {}, {}, {}" }, p, a4, b1n, q, a4, b1n, p, l0, p, c, p, l0, q, q, c, q, h0, q)
+  l0 = p
+  h0 = q
+  l1: u64 = 0
+  h1: u64 = 0
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" }, l1, a0, b1, h1, a0, b1)
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" "add {}, {}, {}" "sltu {}, {}, {}" "add {}, {}, {}" "add {}, {}, {}" }, p, a1, b0, q, a1, b0, p, l1, p, c, p, l1, q, q, c, q, h1, q)
+  l1 = p
+  h1 = q
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" "add {}, {}, {}" "sltu {}, {}, {}" "add {}, {}, {}" "add {}, {}, {}" }, p, a2, b4n, q, a2, b4n, p, l1, p, c, p, l1, q, q, c, q, h1, q)
+  l1 = p
+  h1 = q
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" "add {}, {}, {}" "sltu {}, {}, {}" "add {}, {}, {}" "add {}, {}, {}" }, p, a3, b3n, q, a3, b3n, p, l1, p, c, p, l1, q, q, c, q, h1, q)
+  l1 = p
+  h1 = q
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" "add {}, {}, {}" "sltu {}, {}, {}" "add {}, {}, {}" "add {}, {}, {}" }, p, a4, b2n, q, a4, b2n, p, l1, p, c, p, l1, q, q, c, q, h1, q)
+  l1 = p
+  h1 = q
+  l2: u64 = 0
+  h2: u64 = 0
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" }, l2, a0, b2, h2, a0, b2)
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" "add {}, {}, {}" "sltu {}, {}, {}" "add {}, {}, {}" "add {}, {}, {}" }, p, a1, b1, q, a1, b1, p, l2, p, c, p, l2, q, q, c, q, h2, q)
+  l2 = p
+  h2 = q
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" "add {}, {}, {}" "sltu {}, {}, {}" "add {}, {}, {}" "add {}, {}, {}" }, p, a2, b0, q, a2, b0, p, l2, p, c, p, l2, q, q, c, q, h2, q)
+  l2 = p
+  h2 = q
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" "add {}, {}, {}" "sltu {}, {}, {}" "add {}, {}, {}" "add {}, {}, {}" }, p, a3, b4n, q, a3, b4n, p, l2, p, c, p, l2, q, q, c, q, h2, q)
+  l2 = p
+  h2 = q
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" "add {}, {}, {}" "sltu {}, {}, {}" "add {}, {}, {}" "add {}, {}, {}" }, p, a4, b3n, q, a4, b3n, p, l2, p, c, p, l2, q, q, c, q, h2, q)
+  l2 = p
+  h2 = q
+  l3: u64 = 0
+  h3: u64 = 0
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" }, l3, a0, b3, h3, a0, b3)
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" "add {}, {}, {}" "sltu {}, {}, {}" "add {}, {}, {}" "add {}, {}, {}" }, p, a1, b2, q, a1, b2, p, l3, p, c, p, l3, q, q, c, q, h3, q)
+  l3 = p
+  h3 = q
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" "add {}, {}, {}" "sltu {}, {}, {}" "add {}, {}, {}" "add {}, {}, {}" }, p, a2, b1, q, a2, b1, p, l3, p, c, p, l3, q, q, c, q, h3, q)
+  l3 = p
+  h3 = q
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" "add {}, {}, {}" "sltu {}, {}, {}" "add {}, {}, {}" "add {}, {}, {}" }, p, a3, b0, q, a3, b0, p, l3, p, c, p, l3, q, q, c, q, h3, q)
+  l3 = p
+  h3 = q
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" "add {}, {}, {}" "sltu {}, {}, {}" "add {}, {}, {}" "add {}, {}, {}" }, p, a4, b4n, q, a4, b4n, p, l3, p, c, p, l3, q, q, c, q, h3, q)
+  l3 = p
+  h3 = q
+  l4: u64 = 0
+  h4: u64 = 0
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" }, l4, a0, b4, h4, a0, b4)
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" "add {}, {}, {}" "sltu {}, {}, {}" "add {}, {}, {}" "add {}, {}, {}" }, p, a1, b3, q, a1, b3, p, l4, p, c, p, l4, q, q, c, q, h4, q)
+  l4 = p
+  h4 = q
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" "add {}, {}, {}" "sltu {}, {}, {}" "add {}, {}, {}" "add {}, {}, {}" }, p, a2, b2, q, a2, b2, p, l4, p, c, p, l4, q, q, c, q, h4, q)
+  l4 = p
+  h4 = q
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" "add {}, {}, {}" "sltu {}, {}, {}" "add {}, {}, {}" "add {}, {}, {}" }, p, a3, b1, q, a3, b1, p, l4, p, c, p, l4, q, q, c, q, h4, q)
+  l4 = p
+  h4 = q
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" "add {}, {}, {}" "sltu {}, {}, {}" "add {}, {}, {}" "add {}, {}, {}" }, p, a4, b0, q, a4, b0, p, l4, p, c, p, l4, q, q, c, q, h4, q)
+  l4 = p
+  h4 = q
+  reduce_columns(r, l0, h0, l1, h1, l2, h2, l3, h3, l4, h4)
+}
+
+// r = a * a.
+pub fn square_to(r: *Field, a: *const Field) {
+  a0 := a.limbs[0]
+  a1 := a.limbs[1]
+  a2 := a.limbs[2]
+  a3 := a.limbs[3]
+  a4 := a.limbs[4]
+  d0 := a0 * 2
+  d1 := a1 * 2
+  d2 := a2 * 2
+  d3 := a3 * 2
+  a3n := a3 * 19
+  a4n := a4 * 19
+  p: u64 = 0
+  q: u64 = 0
+  c: u64 = 0
+  l0: u64 = 0
+  h0: u64 = 0
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" }, l0, a0, a0, h0, a0, a0)
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" "add {}, {}, {}" "sltu {}, {}, {}" "add {}, {}, {}" "add {}, {}, {}" }, p, d1, a4n, q, d1, a4n, p, l0, p, c, p, l0, q, q, c, q, h0, q)
+  l0 = p
+  h0 = q
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" "add {}, {}, {}" "sltu {}, {}, {}" "add {}, {}, {}" "add {}, {}, {}" }, p, d2, a3n, q, d2, a3n, p, l0, p, c, p, l0, q, q, c, q, h0, q)
+  l0 = p
+  h0 = q
+  l1: u64 = 0
+  h1: u64 = 0
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" }, l1, d0, a1, h1, d0, a1)
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" "add {}, {}, {}" "sltu {}, {}, {}" "add {}, {}, {}" "add {}, {}, {}" }, p, d2, a4n, q, d2, a4n, p, l1, p, c, p, l1, q, q, c, q, h1, q)
+  l1 = p
+  h1 = q
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" "add {}, {}, {}" "sltu {}, {}, {}" "add {}, {}, {}" "add {}, {}, {}" }, p, a3, a3n, q, a3, a3n, p, l1, p, c, p, l1, q, q, c, q, h1, q)
+  l1 = p
+  h1 = q
+  l2: u64 = 0
+  h2: u64 = 0
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" }, l2, d0, a2, h2, d0, a2)
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" "add {}, {}, {}" "sltu {}, {}, {}" "add {}, {}, {}" "add {}, {}, {}" }, p, a1, a1, q, a1, a1, p, l2, p, c, p, l2, q, q, c, q, h2, q)
+  l2 = p
+  h2 = q
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" "add {}, {}, {}" "sltu {}, {}, {}" "add {}, {}, {}" "add {}, {}, {}" }, p, d3, a4n, q, d3, a4n, p, l2, p, c, p, l2, q, q, c, q, h2, q)
+  l2 = p
+  h2 = q
+  l3: u64 = 0
+  h3: u64 = 0
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" }, l3, d0, a3, h3, d0, a3)
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" "add {}, {}, {}" "sltu {}, {}, {}" "add {}, {}, {}" "add {}, {}, {}" }, p, d1, a2, q, d1, a2, p, l3, p, c, p, l3, q, q, c, q, h3, q)
+  l3 = p
+  h3 = q
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" "add {}, {}, {}" "sltu {}, {}, {}" "add {}, {}, {}" "add {}, {}, {}" }, p, a4, a4n, q, a4, a4n, p, l3, p, c, p, l3, q, q, c, q, h3, q)
+  l3 = p
+  h3 = q
+  l4: u64 = 0
+  h4: u64 = 0
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" }, l4, d0, a4, h4, d0, a4)
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" "add {}, {}, {}" "sltu {}, {}, {}" "add {}, {}, {}" "add {}, {}, {}" }, p, d1, a3, q, d1, a3, p, l4, p, c, p, l4, q, q, c, q, h4, q)
+  l4 = p
+  h4 = q
+  #asm({ "mul {}, {}, {}" "mulhu {}, {}, {}" "add {}, {}, {}" "sltu {}, {}, {}" "add {}, {}, {}" "add {}, {}, {}" }, p, a2, a2, q, a2, a2, p, l4, p, c, p, l4, q, q, c, q, h4, q)
+  l4 = p
+  h4 = q
+  reduce_columns(r, l0, h0, l1, h1, l2, h2, l3, h3, l4, h4)
+}

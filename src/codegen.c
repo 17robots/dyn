@@ -416,6 +416,9 @@ int dyn_link_executable_objects(const DynContext *context,
     snprintf(bare_runtime, sizeof(bare_runtime), "%s%s.o", base,
              board->runtime_none ? (release ? "_hooks_release" : "_hooks") : (release ? "_release" : "_start"));
     runtime_name = bare_runtime;
+    /* x86_64-none's start runtime is UEFI's: an EFI image with runtime "dyn". */
+    if (board->efi_image && !board->runtime_none)
+      runtime_name = release ? "dynrt_x86_64_uefi_release.o" : "dynrt_x86_64_uefi_start.o";
   }
   if (snprintf(runtime, sizeof(runtime), "%s/%s", executable, runtime_name) >=
       (int)sizeof(runtime))
@@ -514,6 +517,7 @@ int dyn_link_executable_objects(const DynContext *context,
       return 2;
     }
     options.script = script;
+    if (!strcmp(dyn_context_target(context)->libc, "bionic")) options.android_api = DYN_ANDROID_API;
     /* A Linux Image: the raw Image is the output, the ELF goes beside it. */
     char image_temporary[4096 + 8], elf_output[4096 + 8];
     if (board && (board->linux_image || board->efi_image) && script) {
@@ -524,6 +528,7 @@ int dyn_link_executable_objects(const DynContext *context,
     }
     if (board && (board->linux_image || board->efi_image)) {
       options.efi = board->efi_image;
+      options.image_relocatable = board->linux_image && !board->runtime_none && !strcmp(board->target, "aarch64-none");
       snprintf(image_temporary, sizeof(image_temporary), "%s.image", temporary);
       snprintf(elf_output, sizeof(elf_output), "%s.elf", output_path);
       options.image_path = image_temporary;
@@ -862,7 +867,10 @@ int dyn_link_shared(const DynContext *context, const char *object_path,
       /* Android's loader wants a DT_SONAME: the library's file name. */
       const char *file = strrchr(output_path, '/');
       DynLinkOptions options = {.shared = true};
-      if (!strcmp(dyn_context_target(context)->libc, "bionic")) options.soname = file ? file + 1 : output_path;
+      if (!strcmp(dyn_context_target(context)->libc, "bionic")) {
+        options.soname = file ? file + 1 : output_path;
+        options.android_api = DYN_ANDROID_API;
+      }
       int status = dyn_link_elf(inputs, input_count, temporary, &options);
       free(inputs);
       if (status)

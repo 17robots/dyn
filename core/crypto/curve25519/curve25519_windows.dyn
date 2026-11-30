@@ -1,0 +1,14 @@
+#target(arch: x86_64, abi: win64)
+
+// An #asm product needs four free registers, and the Windows x64 #asm pool
+// has three once rax and rdx are taken, so Windows uses core.multiply_add.
+
+// r = a * b.
+pub fn multiply_to(r: *Field, a: *const Field, b: *const Field) {
+  multiply_portable(r, a, b)
+}
+
+// r = a * a.
+pub fn square_to(r: *Field, a: *const Field) {
+  square_portable(r, a)
+}

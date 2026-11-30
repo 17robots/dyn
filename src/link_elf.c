@@ -17,7 +17,7 @@
 enum {
   ELF_REL = 1, ELF_EXEC = 2, ELF_DYN = 3,
   MACHINE_ARM = 40, MACHINE_X86_64 = 62, MACHINE_AARCH64 = 183, MACHINE_RISCV = 243,
-  SHT_PROGBITS = 1, SHT_SYMTAB = 2, SHT_STRTAB = 3, SHT_RELA = 4, SHT_NOBITS = 8,
+  SHT_PROGBITS = 1, SHT_SYMTAB = 2, SHT_STRTAB = 3, SHT_RELA = 4, SHT_NOTE = 7, SHT_NOBITS = 8,
   SHT_REL = 9, SHT_INIT_ARRAY = 14, SHT_FINI_ARRAY = 15, SHT_PREINIT_ARRAY = 16,
   SHT_GROUP = 17, SHT_SYMTAB_SHNDX = 18, SHT_X86_64_UNWIND = 0x70000001,
   SHT_CALL_GRAPH_PROFILE = 0x6fff4c09, SHT_HASH = 5, SHT_DYNAMIC = 6, SHT_DYNSYM = 11,
@@ -29,7 +29,7 @@ enum {
   STT_NOTYPE = 0, STT_OBJECT = 1, STT_FUNC = 2, STT_SECTION = 3, STT_FILE = 4, STT_TLS = 6,
   STT_GNU_IFUNC = 10,
   STV_DEFAULT = 0, STV_HIDDEN = 2, STV_PROTECTED = 3,
-  PT_TLS = 7, PT_LOAD = 1, PT_DYNAMIC = 2, PT_INTERP = 3, PT_PHDR = 6, PT_GNU_STACK = 0x6474e551, PT_GNU_RELRO = 0x6474e552,
+  PT_TLS = 7, PT_LOAD = 1, PT_DYNAMIC = 2, PT_INTERP = 3, PT_NOTE = 4, PT_PHDR = 6, PT_GNU_STACK = 0x6474e551, PT_GNU_RELRO = 0x6474e552,
   DT_PLTGOT = 3, DT_PLTRELSZ = 2, DT_PLTREL = 20, DT_JMPREL = 23,
   DT_NULL = 0, DT_NEEDED = 1, DT_HASH = 4, DT_STRTAB = 5, DT_SYMTAB = 6, DT_RELA = 7, DT_RELASZ = 8,
   DT_RELAENT = 9, DT_STRSZ = 10, DT_SYMENT = 11, DT_SONAME = 14, DT_RUNPATH = 29, DT_DEBUG = 21, DT_INIT_ARRAY = 25,
@@ -88,7 +88,7 @@ typedef struct {
 } LinkRela;
 /* Allocated outputs in address order: read-only, code, then writable. */
 typedef enum {
-  OUT_INTERP, OUT_HASH, OUT_DYNSYM, OUT_DYNSTR, OUT_VERSYM, OUT_VERNEED, OUT_RELA_DYN, OUT_RELA_PLT,
+  OUT_INTERP, OUT_NOTE, OUT_HASH, OUT_DYNSYM, OUT_DYNSTR, OUT_VERSYM, OUT_VERNEED, OUT_RELA_DYN, OUT_RELA_PLT,
   OUT_RODATA, OUT_EH_FRAME, OUT_TEXT, OUT_PLT, OUT_DYNAMIC, OUT_INIT_ARRAY, OUT_FINI_ARRAY,
   OUT_DATA_REL_RO, OUT_DATA, OUT_GOT, OUT_TDATA, OUT_TBSS, OUT_BSS, OUT_ALLOC_COUNT
 } OutputKind;
@@ -236,8 +236,13 @@ typedef struct {
      image's absolute 64-bit addresses, for the PE base relocations. */
   LinkSection efi_stub;
   uint8_t efi_stub_bytes[32];
+  /* The places of 64-bit addresses of the image: an EFI application's base
+     relocations, or an arm64 Linux Image's table for the start runtime to
+     relocate itself by (relocatable_image). */
   uint64_t *efi_fixups;
   size_t efi_fixup_count, efi_fixup_capacity;
+  bool relocatable_image;
+  uint64_t relocation_table; /* An arm64 Image: the table's address. */
 } Linker;
 static bool script_kept(const Linker *linker, const LinkSection *section);
 
@@ -941,10 +946,56 @@ static bool script_file(void *context, const char *word, size_t length, bool as_
   return load_input(load->linker, path, as_needed, load->depth + 1);
 }
 static bool load_archive(Linker *linker, const char *path, const uint8_t *data, size_t size);
+/* An import stub: a text file that stands for a shared library the link
+   cannot read, as the NDK's stub libraries stand for Android's. Its first
+   line is "dyn-elf-stub 1", then "soname NAME", then one function the
+   library defines per line; '#' starts a comment. Linking against it
+   records DT_NEEDED NAME and imports the functions it uses, unversioned. */
+static const char elf_stub_magic[] = "dyn-elf-stub 1\n";
+static bool load_stub(Linker *linker, const char *path, const uint8_t *data, size_t size, bool as_needed) {
+  LinkShared *library = calloc(1, sizeof(*library));
+  if (!library || !grow((void **)&linker->shareds, &linker->shared_capacity, linker->shared_count, sizeof(*linker->shareds))) {
+    free(library);
+    return fail(linker, "out of memory%s%s", "", "");
+  }
+  linker->shareds[linker->shared_count++] = library;
+  library->path = path;
+  library->as_needed = as_needed;
+  size_t at = sizeof(elf_stub_magic) - 1;
+  while (at < size) {
+    size_t end = at;
+    while (end < size && data[end] != '\n') ++end;
+    size_t start = at, stop = end;
+    at = end + 1;
+    while (start < stop && isspace(data[start])) ++start;
+    while (stop > start && isspace(data[stop - 1])) --stop;
+    if (start == stop || data[start] == '#') continue;
+    const char *line = (const char *)data + start;
+    size_t length = stop - start;
+    if (length > 7 && !memcmp(line, "soname ", 7)) {
+      library->soname = keep_string(linker, line + 7, length - 7);
+      if (!library->soname) return fail(linker, "out of memory%s%s", "", "");
+      continue;
+    }
+    for (size_t k = 0; k < length; ++k)
+      if (!(isalnum((unsigned char)line[k]) || line[k] == '_' || line[k] == '.' || line[k] == '$'))
+        return fail(linker, "'%s': a stub line is 'soname NAME' or one symbol name%s", path, "");
+    char *name = keep_string(linker, line, length);
+    LinkSymbol *symbol = name ? symbol_intern(linker, name) : NULL;
+    if (!symbol) return fail(linker, "out of memory%s%s", "", "");
+    if (symbol->shared) continue;
+    symbol->shared = library;
+    symbol->shared_type = STT_FUNC;
+  }
+  if (!library->soname) return fail(linker, "'%s': a stub needs a soname line%s", path, "");
+  return true;
+}
 static bool load_input(Linker *linker, const char *path, bool as_needed, int depth) {
   size_t size = 0;
   uint8_t *data = read_file(linker, path, &size);
   if (!data) return false;
+  if (size >= sizeof(elf_stub_magic) - 1 && !memcmp(data, elf_stub_magic, sizeof(elf_stub_magic) - 1))
+    return load_stub(linker, path, data, size, as_needed);
   if (size >= 8 && !memcmp(data, "!<arch>\n", 8)) return load_archive(linker, path, data, size);
   if (size >= 18 && !memcmp(data, "\x7f" "ELF", 4)) {
     if (read16(data + 16) == ELF_DYN) return load_shared(linker, path, data, size, as_needed);
@@ -1275,6 +1326,7 @@ static bool assign_outputs(Linker *linker) {
     int link;
   } kinds[OUT_ALLOC_COUNT] = {
     [OUT_INTERP] = {".interp", SHT_PROGBITS, 0, -1},
+    [OUT_NOTE] = {".note.android.ident", SHT_NOTE, 0, -1},
     [OUT_HASH] = {".hash", SHT_HASH, 4, OUT_DYNSYM},
     [OUT_DYNSYM] = {".dynsym", SHT_DYNSYM, 24, OUT_DYNSTR},
     [OUT_DYNSTR] = {".dynstr", SHT_STRTAB, 0, -1},
@@ -1383,6 +1435,7 @@ static bool assign_outputs(Linker *linker) {
     if (!add_to_output(linker, text, &linker->image_header)) return false;
     memmove(text->sections + 1, text->sections, (text->count - 1) * sizeof(*text->sections));
     text->sections[0] = &linker->image_header;
+    linker->relocatable_image = options->image_relocatable && linker->machine == MACHINE_AARCH64;
   }
   /* The board's stack and heap reserved in the image follow .bss. */
   uint64_t sizes[2] = {options ? options->stack_reserve : 0, options ? options->heap_reserve : 0};
@@ -1937,9 +1990,15 @@ static bool relocate_aarch64(Linker *linker, LinkSection *section, LinkRela *rel
     return fail(linker, "relocation outside its section in '%s'%s", section->object->path, "");
   switch (rela->type) {
   case 0: case R_AARCH64_NONE: return true;
-  case R_AARCH64_ABS64: write64(at, target); return true;
+  case R_AARCH64_ABS64:
+    if (linker->relocatable_image && !debug && !efi_fixup(linker, place, target)) return false;
+    write64(at, target);
+    return true;
   case R_AARCH64_PREL64: write64(at, (uint64_t)relative); return true;
   case R_AARCH64_ABS32:
+    if (linker->relocatable_image && !debug && target >= linker->base && target <= linker->image_top)
+      return fail(linker, "a Linux Image relocates itself: '%s' takes a 32-bit absolute address of %s",
+                  section->object->path, symbol ? symbol->name : "the image");
     ok = fits_signed((int64_t)target, 32) || target <= UINT32_MAX;
     write32(at, (uint32_t)target);
     break;
@@ -1983,6 +2042,9 @@ static bool relocate_aarch64(Linker *linker, LinkSection *section, LinkRela *rel
   case R_AARCH64_LD64_GOT_LO12_NC: set_bits(at, 0xfff, 10, (got & 0xfff) >> 3); break;
   default:
     if (rela->type >= R_AARCH64_MOVW_UABS_G0 && rela->type <= R_AARCH64_MOVW_UABS_G3) {
+      if (linker->relocatable_image && !debug && target >= linker->base && target <= linker->image_top)
+        return fail(linker, "a Linux Image relocates itself: '%s' builds an absolute address of %s with movz/movk",
+                    section->object->path, symbol ? symbol->name : "the image");
       set_bits(at, 0xffff, 5, target >> (16 * ((rela->type - R_AARCH64_MOVW_UABS_G0) / 2)));
       break;
     }
@@ -2540,7 +2602,8 @@ static bool write_section(Linker *linker, uint8_t *at, LinkSection *section) {
     for (size_t g = 0; g < linker->got_count; ++g)
       if (!preemptible(linker, linker->got_symbols[g])) {
         write64(at + g * 8, symbol_address(linker->got_symbols[g]));
-        if (linker->efi_stub.size && !efi_fixup(linker, section->address + g * 8, symbol_address(linker->got_symbols[g])))
+        if ((linker->efi_stub.size || linker->relocatable_image) &&
+            !efi_fixup(linker, section->address + g * 8, symbol_address(linker->got_symbols[g])))
           return false;
       }
     if (linker->lazy_plt) {
@@ -2716,7 +2779,10 @@ static bool linux_image_header(Linker *linker, const char *entry_name) {
     write32(h, 0x14000000u | (uint32_t)(offset >> 2));
     write64(h + 8, base & ((UINT64_C(1) << 30) - 1));
     write64(h + 16, align_up(linker->image_top, 4096) - base);
-    write64(h + 24, 2); /* bit 0 little-endian, bits 1-2 4 KiB pages, bit 3 placement near the start of RAM */
+    /* Bit 0 little-endian, bits 1-2 4 KiB pages, bit 3 placement anywhere
+       in RAM when _start relocates the image to where the loader put it,
+       else as near the start of RAM as the link address says. */
+    write64(h + 24, 2 | (linker->relocatable_image ? 8 : 0));
     memcpy(h + 56, "ARM\x64", 4);
     return true;
   }
@@ -2742,11 +2808,31 @@ static bool write_linux_image(Linker *linker, const uint8_t *image, const Segmen
       return fail(linker, "a Linux Image needs every segment after its header, loaded where it runs%s%s", "", "");
     if (segments[i].address + segments[i].file_size > end) end = segments[i].address + segments[i].file_size;
   }
+  /* arm64: the relocation table, {link base, count, u32 offsets from the
+     base}, for _start to add the load offset to each 64-bit address. */
+  uint64_t table_size = linker->relocatable_image ? 16 + 4 * (uint64_t)linker->efi_fixup_count : 0;
+  if (linker->relocatable_image) {
+    if (linker->relocation_table < end) return fail(linker, "the Linux Image's relocation table overlaps it%s%s", "", "");
+    end = linker->relocation_table + table_size;
+  }
   uint8_t *raw = calloc(1, (size_t)(end - base) + 1);
   if (!raw) return fail(linker, "out of memory%s%s", "", "");
   for (size_t i = 0; i < count; ++i)
     if (segments[i].file_size)
       memcpy(raw + (segments[i].address - base), image + segments[i].offset, (size_t)segments[i].file_size);
+  if (linker->relocatable_image) {
+    uint8_t *table = raw + (linker->relocation_table - base);
+    write64(table, base);
+    write64(table + 8, linker->efi_fixup_count);
+    for (size_t i = 0; i < linker->efi_fixup_count; ++i) {
+      if (linker->efi_fixups[i] < base || linker->efi_fixups[i] - base > UINT32_MAX)
+        return free(raw), fail(linker, "a Linux Image address is outside it%s%s", "", "");
+      write32(table + 16 + 4 * i, (uint32_t)(linker->efi_fixups[i] - base));
+    }
+    /* image_size covers the table, should it reach past .bss. */
+    uint64_t size = align_up(end > linker->image_top ? end : linker->image_top, 4096) - base;
+    if (size > read64(raw + 16)) write64(raw + 16, size);
+  }
   FILE *file = fopen(linker->options->image_path, "wb");
   bool ok = file && fwrite(raw, 1, (size_t)(end - base), file) == (size_t)(end - base);
   if (file && fclose(file)) ok = false;
@@ -2767,7 +2853,7 @@ static bool write_output(Linker *linker, const char *entry_name) {
   if (script_loads > 64) return fail(linker, "more than 64 output sections%s%s", "", "");
   const size_t phdr_count = linker->script ? script_loads + 1
                             : (linker->dynamic ? (linker->shared_output ? 5 : 7) : 4) + (linker->has_tls ? 1 : 0) +
-                                  (relro(linker) ? 1 : 0) + placed;
+                                  (relro(linker) ? 1 : 0) + (linker->outputs[OUT_NOTE].count ? 1 : 0) + placed;
   uint64_t header_size = 64 + 56 * phdr_count;
   if (linker->script) {
     size_t segment_count = script_layout(linker, segments, header_size);
@@ -2806,6 +2892,20 @@ static bool write_output(Linker *linker, const char *entry_name) {
   }
   plt_address = linker->outputs[OUT_PLT].address + (linker->lazy_plt ? 16 : 0);
   define_linker_symbols(linker, segments + before, image_segments);
+  /* An arm64 Linux Image's relocation table follows its file bytes (in
+     memory .bss and the reserves take later, after the start runtime
+     applied it); __dyn_image_relocations is its offset from the image's
+     start, 0 in every other image. */
+  if (linker->relocatable_image) {
+    uint64_t file_end = linker->base;
+    for (size_t i = before; i < before + image_segments; ++i)
+      if (segments[i].file_size && segments[i].address + segments[i].file_size > file_end)
+        file_end = segments[i].address + segments[i].file_size;
+    linker->relocation_table = align_up(file_end, 8);
+  }
+  if (linker->machine == MACHINE_AARCH64)
+    define_absolute(linker, "__dyn_image_relocations",
+                    linker->relocatable_image ? linker->relocation_table - linker->base : 0);
   if (!define_board_symbols(linker)) return false;
   return write_image(linker, entry_name, segments, segment_count, phdr_count, header_size);
 }
@@ -2922,6 +3022,10 @@ static bool write_image(Linker *linker, const char *entry_name, const Segment *s
       const LinkOutput *data = &linker->outputs[OUT_TDATA], *bss = &linker->outputs[OUT_TBSS];
       PROGRAM_HEADER(PT_TLS, 4, data->file_offset, data->address, data->size,
                      bss->address + bss->size - data->address, data->align);
+    }
+    if (linker->outputs[OUT_NOTE].count) {
+      const LinkOutput *note = &linker->outputs[OUT_NOTE];
+      PROGRAM_HEADER(PT_NOTE, 4, note->file_offset, note->address, note->size, note->size, 4);
     }
     if (relro(linker))
       PROGRAM_HEADER(PT_GNU_RELRO, 4, linker->relro_offset, linker->relro_address, linker->relro_size,
@@ -3095,6 +3199,18 @@ static bool local_version_script(Linker *linker, const char *path) {
   return data && local_version_text(linker, path, (const char *)data, size);
 }
 
+/* Android's ABI note, as the NDK's crtbegin writes it: name "Android",
+   type 1 (NT_ANDROID_TYPE_IDENT), and the API level the output targets. */
+static bool android_note(Linker *linker, uint32_t api) {
+  if (!synthetic(linker, OUT_NOTE, 24, 4)) return false;
+  uint8_t *note = linker->synthetic[OUT_NOTE].owned;
+  write32(note, 8);
+  write32(note + 4, 4);
+  write32(note + 8, 1);
+  memcpy(note + 12, "Android", 8);
+  write32(note + 20, api);
+  return true;
+}
 int dyn_link_elf(const char *const *inputs, size_t input_count, const char *output, const DynLinkOptions *options) {
   Linker linker = {.output_path = output, .shared_output = options->shared,
                    .data_base = options->data_base, .image_end = options->image_end, .data_end = options->data_end,
@@ -3128,7 +3244,8 @@ int dyn_link_elf(const char *const *inputs, size_t input_count, const char *outp
     if (ok && linker.script->entry && !entry) entry = linker.script->entry;
   }
   ok = ok && collect_garbage(&linker, entry) &&
-       assign_outputs(&linker) && plan_dynamic(&linker) && (!linker.script || script_assign(&linker)) &&
+       assign_outputs(&linker) && (!options->android_api || android_note(&linker, options->android_api)) &&
+       plan_dynamic(&linker) && (!linker.script || script_assign(&linker)) &&
        (linker.script || !options->layout || order_text(&linker, options->layout)) && write_output(&linker, entry);
   if (!ok) {
     fprintf(stderr, "error: link: %s\n", linker.error[0] ? linker.error : "out of memory");

@@ -8,17 +8,95 @@ typedef struct {
   bool called_foreign; /* foreign functions are live only when called (Wasm imports) */
   uint32_t *queue;
   size_t count;
-  DynType any_types[256];
+  DynType any_types[1024];
   size_t any_type_count;
   uint32_t any_cases[128];
   size_t any_case_count;
   bool any_all, any_zero;
+  /* any_reflect: live code rewrites an any's bytes, as reflect.point does.
+     Such an any holds a type a TypeInfo names: a boxed type, a type that
+     live code describes with #typeof(T) (reflected), or a type inside one
+     of them (a field, element, pointee, payload, argument or result). */
+  bool any_reflect;
+  DynType reflected[256];
+  size_t reflected_count;
+  /* TypeInfo's struct type and the dyn_builtin_types table, whose entries
+     describe boxed types; reading the table does not reflect a type. */
+  DynType type_info;
+  uint64_t type_table;
+  bool in_type_table;
 } Reachability;
+static bool reachable_any_add(Reachability *p, DynType type) {
+  for (size_t i = 0; i < p->any_type_count; ++i)
+    if (p->any_types[i] == type) return false;
+  if (p->any_type_count < sizeof(p->any_types) / sizeof(p->any_types[0])) p->any_types[p->any_type_count++] = type;
+  else p->any_all = true;
+  return !p->any_all;
+}
+static void reachable_any_closure(Reachability *p, DynType type, unsigned depth);
+/* The types inside type that a TypeInfo names. */
+static void reachable_any_inside(Reachability *p, DynType type, unsigned depth) {
+  const DynIrProgram *ir = p->ir;
+  if (dyn_type_is_struct(type) && type - DYN_TYPE_STRUCT_BASE < ir->struct_count) {
+    const DynIrStruct *st = &ir->structs[type - DYN_TYPE_STRUCT_BASE];
+    if ((uint64_t)st->field_start + st->field_count > ir->field_count) p->any_all = true;
+    for (uint32_t i = 0; i < st->field_count && !p->any_all; ++i)
+      reachable_any_closure(p, ir->fields[st->field_start + i].type, depth + 1);
+  } else if (dyn_type_is_enum(type) && type - DYN_TYPE_ENUM_BASE < ir->enum_count) {
+    const DynIrEnum *en = &ir->enums[type - DYN_TYPE_ENUM_BASE];
+    if ((uint64_t)en->variant_start + en->variant_count > ir->variant_count) p->any_all = true;
+    for (uint32_t i = 0; i < en->variant_count && !p->any_all; ++i)
+      reachable_any_closure(p, ir->variants[en->variant_start + i].payload_type, depth + 1);
+  } else if (dyn_type_is_pointer(type) && type - DYN_TYPE_POINTER_BASE < ir->pointer_count) {
+    reachable_any_closure(p, ir->pointers[type - DYN_TYPE_POINTER_BASE].pointee, depth + 1);
+  } else if (dyn_type_is_array(type) && type - DYN_TYPE_ARRAY_BASE < ir->array_count) {
+    reachable_any_closure(p, ir->arrays[type - DYN_TYPE_ARRAY_BASE].element, depth + 1);
+  } else if (dyn_type_is_slice(type) && type - DYN_TYPE_SLICE_BASE < ir->slice_count) {
+    reachable_any_closure(p, ir->slices[type - DYN_TYPE_SLICE_BASE].element, depth + 1);
+  } else if (dyn_type_is_function(type) && type - DYN_TYPE_FN_BASE < ir->fn_type_count) {
+    const DynIrFnType *fn = &ir->fn_types[type - DYN_TYPE_FN_BASE];
+    reachable_any_closure(p, fn->return_type, depth + 1);
+    if ((uint64_t)fn->param_start + fn->param_count > ir->fn_type_param_count) p->any_all = true;
+    for (uint32_t i = 0; i < fn->param_count && !p->any_all; ++i)
+      reachable_any_closure(p, ir->fn_type_params[fn->param_start + i], depth + 1);
+  } else if (type >= DYN_TYPE_STRUCT_BASE) {
+    /* A type whose inside this cannot see. */
+    p->any_all = true;
+  }
+}
+/* type and, under any_reflect, every type inside it. */
+static void reachable_any_closure(Reachability *p, DynType type, unsigned depth) {
+  if (p->any_all || type == DYN_TYPE_ANY || type == DYN_TYPE_VOID) return;
+  if (depth > 64) {
+    p->any_all = true;
+    return;
+  }
+  if (reachable_any_add(p, type) && p->any_reflect) reachable_any_inside(p, type, depth);
+}
 static void reachable_any_type(Reachability *p, DynType type) {
   if (!p->case_arms || p->any_all || type == DYN_TYPE_ANY) return;
-  for (size_t i = 0; i < p->any_type_count; ++i)
-    if (p->any_types[i] == type) return;
-  if (p->any_type_count < 256) p->any_types[p->any_type_count++] = type;
+  reachable_any_closure(p, type, 0);
+}
+/* Live code rewrites an any's bytes: from now on every boxed or reflected
+   type, and every type inside one, may reach a case on any. */
+static void reachable_any_rewritten(Reachability *p) {
+  if (!p->case_arms || p->any_all || p->any_reflect) return;
+  p->any_reflect = true;
+  for (size_t i = 0, boxed = p->any_type_count; i < boxed && !p->any_all; ++i)
+    reachable_any_inside(p, p->any_types[i], 0);
+  for (size_t i = 0; i < p->reflected_count && !p->any_all; ++i)
+    reachable_any_closure(p, p->reflected[i], 0);
+}
+/* A #typeof(T) result in live code names T. */
+static void reachable_reflected(Reachability *p, DynType type) {
+  if (!p->case_arms || p->any_all) return;
+  if (p->any_reflect) {
+    reachable_any_closure(p, type, 0);
+    return;
+  }
+  for (size_t i = 0; i < p->reflected_count; ++i)
+    if (p->reflected[i] == type) return;
+  if (p->reflected_count < sizeof(p->reflected) / sizeof(p->reflected[0])) p->reflected[p->reflected_count++] = type;
   else p->any_all = true;
 }
 static bool reachable_any_seen(const Reachability *p, DynType type) {
@@ -85,7 +163,11 @@ static bool reachable_global(Reachability *p, uint64_t id, unsigned depth) {
   const DynIrGlobal *g = &p->ir->globals[id];
   if (p->case_arms && g->initializer == DYN_NO_EXPR && reachable_type_has_any(p->ir, g->type, 0))
     p->any_zero = true;
-  return reachable_expression(p, g->initializer, depth + 1);
+  bool outer = p->in_type_table;
+  p->in_type_table = outer || id == p->type_table;
+  bool ok = reachable_expression(p, g->initializer, depth + 1);
+  p->in_type_table = outer;
+  return ok;
 }
 /* Whether evaluating an initializer may do anything besides produce its
    value: call, panic (division, a shift's count check, an index or a
@@ -150,7 +232,14 @@ static bool reachable_expression(Reachability *p, DynExprId id, unsigned depth) 
                (reachable_type_refs_any(p->ir, e->type, 0) ||
                 (e->left < p->ir->expression_count &&
                  reachable_type_refs_any(p->ir, p->ir->expressions[e->left].type, 0)))) {
-      p->any_all = true;
+      reachable_any_rewritten(p);
+    } else if (e->kind == DYN_EXPR_STRUCT && e->type == p->type_info && !p->in_type_table && e->item_count &&
+               e->item_start < p->ir->item_count) {
+      DynExprId id_item = p->ir->items[e->item_start].expression;
+      if (id_item < p->ir->expression_count && p->ir->expressions[id_item].kind == DYN_EXPR_INT)
+        reachable_reflected(p, (DynType)p->ir->expressions[id_item].integer);
+      else
+        reachable_any_rewritten(p);
     } else if (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_DEREF && e->type == DYN_TYPE_ANY) {
       p->any_all = true;
     }
@@ -199,6 +288,16 @@ static bool reachable_collect(Reachability *p, bool public_roots, bool all_roots
   bool ok = p->expressions && p->statements && p->queue;
   const DynIrProgram *ir = p->ir;
   if (public_roots || all_roots) p->any_all = true;
+  p->type_info = DYN_TYPE_VOID;
+  p->type_table = UINT64_MAX;
+  for (size_t i = 0; i < ir->global_count; ++i) {
+    const DynIrGlobal *g = &ir->globals[i];
+    if (g->name && !strcmp(g->name, "dyn_builtin_types") && dyn_type_is_array(g->type) &&
+        g->type - DYN_TYPE_ARRAY_BASE < ir->array_count) {
+      p->type_table = i;
+      p->type_info = ir->arrays[g->type - DYN_TYPE_ARRAY_BASE].element;
+    }
+  }
   for (size_t i = 0; ok && i < ir->function_count; ++i) {
     const DynIrFunction *f = &ir->functions[i];
     if (f->is_main || f->exported || f->linked || (public_roots && f->is_public) || (f->foreign && !p->called_foreign) ||
@@ -210,7 +309,11 @@ static bool reachable_collect(Reachability *p, bool public_roots, bool all_roots
      the rest stay only when live code names them. */
   for (size_t i = 0; ok && i < ir->global_count; ++i) {
     const DynIrGlobal *g = &ir->globals[i];
-    if (!p->globals) ok = reachable_expression(p, g->initializer, 0);
+    if (!p->globals) {
+      p->in_type_table = i == p->type_table;
+      ok = reachable_expression(p, g->initializer, 0);
+      p->in_type_table = false;
+    }
     else if (all_roots || (public_roots && g->is_public) || g->foreign || (p->kept_globals && p->kept_globals[i]) ||
              initializer_effects(ir, g->initializer, 0))
       ok = reachable_global(p, i, 0);

@@ -4,12 +4,15 @@
 
 | Command | Does |
 | --- | --- |
-| `dyn check DIR` | Parse and type-check a module; libraries need no `main` |
-| `dyn fix DIR` | Apply every certain fix `check` reports to the module's own files, repeat until none is left, then check |
+| `dyn check DIR` | Parse and type-check a module; libraries need no `main`. `--targets a,b` or `--all-targets` checks once per target |
+| `dyn fix DIR` | Apply every certain fix `check` reports to the module's own files, repeat until none is left, then check; `--targets a,b` or `--all-targets` fixes every target's files |
 | `dyn vet DIR` | Check, then report suspicious but valid code; exits 1 on findings |
 | `dyn build DIR` | Build an executable (`--debug` default, or `--release`) |
 | `dyn run DIR` | Build and run; `dyn run DIR a b` passes `a b` to the program and returns its exit code. The program is cached: see [scripts](#scripts) |
 | `dyn FILE.dyn ARGS` | Run a script: the same as `dyn run FILE.dyn ARGS`, for a `#!/usr/bin/env dyn` line |
+| `dyn test DIR` | Run every `test_` function, `*_test.dyn` files included; see [tests, benchmarks and fuzzing](#tests-benchmarks-and-fuzzing) |
+| `dyn bench DIR` | Time every `bench_` function in a release build |
+| `dyn fuzz DIR` | Call every `fuzz_` function with generated inputs |
 | `dyn fmt DIR` | Format every file in the module: one statement per line, `} else {` on one line, two-space indentation, a space after commas, one on each side of a binary operator, assignment and `:=`, one after a declared name's colon (`name: type`, `field: value`), and a guard (`if` whose block is one return, break or continue, no else) on one line when it fits in 100 columns; `--check` only reports |
 | `dyn docs DIR` | Print public declarations and their contracts; `--json` for tools |
 | `dyn guide` | Print the guide built into this compiler: `--brief` for one page, or a topic such as `rules` |
@@ -66,6 +69,28 @@ before. A one-file hello world: 0.3 ms kept, 15 ms on the first run.
 `--diagnostics json` for machine-readable errors, `--timings`, `--no-cache`
 and `--link PATH` to add a native object or library.
 
+## Tests, benchmarks and fuzzing
+
+`dyn test`, `dyn bench` and `dyn fuzz` find functions by name in the module
+and its `*_test.dyn` files, build one program that calls them in file order,
+and run it. `--filter TEXT` keeps the functions whose names contain `TEXT`.
+
+- `fn test_NAME()` passes when it returns and `fn test_NAME() !E` passes
+  unless it fails. A panic ends the run, so the tests after it do not run.
+  The last line is `test result: ok. N passed; 0 failed`, and the command
+  fails when any test failed.
+- `fn bench_NAME()` runs in a release build: ten calls to warm up, then
+  eleven timed samples of `--iterations` calls (1000 by default). It prints
+  the median and the slowest sample in nanoseconds per call.
+- `fn fuzz_NAME(input: []const u8)` gets `--iterations` inputs (1000 by
+  default): empty, `[0]`, `[255]`, then up to 63 pseudo-random bytes from a
+  fixed seed, so a run repeats exactly. A panic is the failure.
+
+A function with one of these prefixes but another shape (parameters a test
+does not take, a result, type parameters) is not run, and the command warns
+with its location. A module with no matching function prints
+`no matching test functions found` and succeeds.
+
 ## Fixes
 
 Some errors come with a fix. In text output it follows the snippet:
@@ -116,6 +141,16 @@ or `_ = ` on a call that no longer fails or returns is deleted. `dyn fix`
 also writes `Enum.Variant` as `.Variant` where exactly that enum is
 expected, and it fixes the module's `*_test.dyn` files too. See
 [stability](stability.md#moving-std-modules).
+
+`check` and `fix` see the files the target keeps: a file that starts with
+`#target(kernel: windows)` is checked, and fixed, only for a Windows target.
+`dyn fix app --targets x86_64-linux,aarch64-macos,x86_64-windows` checks each
+named target in every pass, so all three kernels' files are migrated in one
+run; `--all-targets` takes every target the compiler supports. Then
+`check` reports each target after a `check TARGET` line and ends with how
+many passed (`2 of 3 targets ok`); it fails when any target fails. A
+program that is not meant for a target (bare metal, the browser) fails
+there, which is why `--targets` names the ones that matter.
 
 In an editor, `dyn lsp` publishes each fix in the diagnostic's `data.fix`
 (`range`, `newText`, `certain`, and `also` with its own `range` and

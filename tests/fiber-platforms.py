@@ -2,7 +2,11 @@
 """std/fiber beyond Linux: the fiber program builds for Windows and macOS on
 x86_64 and aarch64, runs under Wine when it is installed, and the macOS
 switch and boot routines are the Linux ones byte for byte, with no
-relocations, so the code the Linux runs exercise is the code a Mac runs."""
+relocations, so the code the Linux runs exercise is the code a Mac runs.
+A stack overflow inside a fiber reports as on a thread: a debug program
+prints `memory fault: stack overflow` and the trace and exits with 101 (on
+Linux natively and on Windows under Wine), and a Windows release program
+ends with STATUS_STACK_OVERFLOW instead of vanishing."""
 import os
 from pathlib import Path
 import re
@@ -16,6 +20,35 @@ DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 BUILD = Path(os.environ.get('BUILD', ROOT / 'build')).resolve()
 OBJDUMP = shutil.which('llvm-objdump')
 env = dict(os.environ, DYN_SDK=str(ROOT), WINEDEBUG='-all', WINEDLLOVERRIDES='winemenubuilder.exe=d;winedbg.exe=d')
+
+# Overflows its fiber's stack; written to a scratch directory, since its
+# debug and release builds end differently (tests/release-parity.py).
+OVERFLOW = '''use io "heap/io"
+use mem "heap/mem"
+use fiber "std/fiber"
+
+// Recurses until the fiber's stack runs out.
+fn deep(depth: u64) u64 {
+  buffer: [512]u8
+  buffer[depth % 512] = 1
+  return deep(depth + 1) + buffer[3]
+}
+
+struct Job { value: u64 }
+
+fn work(job: *Job) {
+  job.value = deep(0)
+}
+
+fn main() {
+  arena := mem.arena_alloc(1 << 20)
+  io.println("fiber start")
+  job := Job{}
+  f := fiber.alloc(arena, 1 << 20, work, &job) catch { return }
+  _ = fiber.resume(f)
+  io.println("fiber returned {}", job.value)
+}
+'''
 
 
 def routine(obj, name):
@@ -52,6 +85,33 @@ with tempfile.TemporaryDirectory(prefix='dyn-fiber-platforms-') as scratch:
                                      timeout=300, env=env, cwd=work)
                 assert ran.returncode == 0 and 'fiber ok' in ran.stdout, (target, mode, ran.stdout, ran.stderr)
                 print(f'PASS fiber program under Wine: {target} {"release" if mode else "debug"}', flush=True)
+    # Overflow inside a fiber. Linux debug runs here; Windows under Wine.
+    overflow = work / 'fiber-overflow'
+    overflow.mkdir()
+    (overflow / 'main.dyn').write_text(OVERFLOW)
+    native = work / 'overflow-linux'
+    subprocess.run([DYN, 'build', str(overflow), '--no-cache', '--quiet', '--output', str(native)], check=True,
+                   timeout=300, env=env)
+    ran = subprocess.run([str(native)], capture_output=True, text=True, timeout=120, env=env)
+    assert ran.returncode == 101 and 'memory fault' in ran.stderr and 'at deep' in ran.stderr, (ran.returncode, ran.stderr[-2000:])
+    assert 'fiber returned' not in ran.stdout, ran.stdout
+    print('PASS fiber stack overflow reports on Linux (debug)', flush=True)
+    for mode in ([], ['--release']):
+        output = work / f'overflow{"-release" if mode else ""}.exe'
+        subprocess.run([DYN, 'build', str(overflow), '--target', 'x86_64-windows', '--no-cache', '--quiet', '--output',
+                        str(output), *mode], check=True, timeout=300, env=env)
+        if not shutil.which('wine'):
+            continue
+        ran = subprocess.run([shutil.which('wine'), str(output)], capture_output=True, text=True, timeout=300, env=env,
+                             cwd=work)
+        assert 'fiber start' in ran.stdout and 'fiber returned' not in ran.stdout, (mode, ran.stdout, ran.stderr[-2000:])
+        if mode:
+            # STATUS_STACK_OVERFLOW (0xC00000FD); Wine passes its low byte.
+            assert ran.returncode == 0xFD, (ran.returncode, ran.stderr[-2000:])
+        else:
+            assert ran.returncode == 101, (ran.returncode, ran.stderr[-2000:])
+            assert 'memory fault: stack overflow' in ran.stderr and 'at deep (' in ran.stderr, ran.stderr[-2000:]
+        print(f'PASS fiber stack overflow under Wine: {"release" if mode else "debug"}', flush=True)
     if shutil.which('wine') is None:
         print('SKIP fiber program under Wine: wine is not installed')
     if OBJDUMP:
@@ -64,10 +124,11 @@ with tempfile.TemporaryDirectory(prefix='dyn-fiber-platforms-') as scratch:
             listed = relocations(BUILD / macos)
             assert 'fiber' not in listed, listed
         # Windows: the frame std/fiber/windows_x64.dyn builds matches what
-        # the switch pops: 184 bytes of xmm and stack bounds, eight
-        # registers, then the return address.
+        # the switch pops: 200 bytes of xmm, stack bounds and the guaranteed
+        # stack bytes, eight registers, then the return address.
         switch = routine(BUILD / 'dynrt_windows_start.o', 'dyn_fiber_switch')
-        assert b'\x48\x81\xec\xb8\x00\x00\x00' in switch and switch.count(b'\x65\x48') == 6, switch.hex()
+        assert b'\x48\x81\xec\xc8\x00\x00\x00' in switch and switch.count(b'\x65\x48') == 6, switch.hex()
+        assert switch.count(b'\x04\x25\x48\x17\x00\x00') == 2, switch.hex()
         print('PASS fiber switch on macOS is the Linux code byte for byte (x86_64, aarch64)')
     else:
         print('SKIP macOS switch comparison: llvm-objdump is not installed')

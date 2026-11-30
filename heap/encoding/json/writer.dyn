@@ -88,14 +88,18 @@ fn reserve(target: *Writer, count: usize) {
 }
 
 fn put(target: *Writer, value: []const u8) {
-  if target.drains && target.sink.write == nil {
+  if !target.drains {
+    fmt.write(&target.buffer, value)
+    return
+  }
+  if target.sink.write == nil {
     // Only counting: nothing needs the bytes.
     if !failed(target) {
       target.flushed += value.len
     }
     return
   }
-  if target.drains && fmt.remaining(&target.buffer) < value.len {
+  if fmt.remaining(&target.buffer) < value.len {
     drain(target)
     if value.len > target.buffer.data.len && !failed(target) {
       // Larger than the whole buffer: straight to the sink.
@@ -115,7 +119,11 @@ fn put(target: *Writer, value: []const u8) {
 }
 
 fn put_byte(target: *Writer, value: u8) {
-  if target.drains && target.sink.write == nil {
+  if !target.drains {
+    fmt.write_byte(&target.buffer, value)
+    return
+  }
+  if target.sink.write == nil {
     if !failed(target) {
       target.flushed += 1
     }
@@ -239,39 +247,81 @@ fn zero_byte(word: u64) u64 {
   return #wrapping(word - 0x0101010101010101) & ~word & 0x8080808080808080
 }
 
-// How many bytes start text before the first that needs escaping (below
-// 0x20, '"' or '\\'), eight at a time.
-fn clean_prefix(text: []const u8) usize {
+// How many bytes start text before the first that needs a look: a byte
+// below 0x20, '"', '\\', or the first byte of a UTF-8 sequence other than
+// ASCII. Eight at a time.
+fn plain_prefix(text: []const u8) usize {
   at: usize = 0
   for text.len - at >= 8 {
     word := binary.load_u64_le(text[at..at + 8])
     below := #wrapping(word - 0x2020202020202020) & ~word & 0x8080808080808080
-    if (below | zero_byte(word ^ 0x2222222222222222) | zero_byte(word ^ 0x5c5c5c5c5c5c5c5c)) != 0 { break }
+    if (below | zero_byte(word ^ 0x2222222222222222) | zero_byte(word ^ 0x5c5c5c5c5c5c5c5c) |
+        (word & 0x8080808080808080)) != 0 {
+      break
+    }
     at += 8
   }
   for at < text.len {
     byte := text[at]
-    if byte < 0x20 || byte == '"' || byte == '\\' { break }
+    if byte < 0x20 || byte == '"' || byte == '\\' || byte >= 0x80 { break }
     at += 1
   }
   return at
 }
 
 // value as a JSON string. '"', '\\' and the controls with a short escape
-// (\b, \f, \n, \r, \t) use it; other bytes below 0x20 are \u00XX.
+// (\b, \f, \n, \r, \t) use it; other bytes below 0x20 are \u00XX. Text that
+// is not UTF-8 stops the writer. One pass checks the UTF-8 and finds the
+// bytes to escape; when invalid UTF-8 follows the first escape, the string
+// is taken back out of the buffer (bytes a draining writer already handed
+// to its sink stay sent).
 fn quoted(target: *Writer, value: []const u8) {
-  if !utf8.valid(value) {
-    rejected(target, "text is not valid UTF-8")
-    return
-  }
-  digits := "0123456789abcdef"
-  put_byte(target, '"')
-  start: usize = 0
+  // Most text needs no escape: find out in the same pass that checks the
+  // UTF-8, and then write it with its quotes in one step.
   i: usize = 0
   for i < value.len {
-    i += clean_prefix(value[i..])
+    i += plain_prefix(value[i..])
+    if i == value.len || value[i] < 0x80 { break }
+    decoded := utf8.decode(value, i)
+    if !decoded.valid {
+      rejected(target, "text is not valid UTF-8")
+      return
+    }
+    i += decoded.width
+  }
+  if i == value.len && !target.drains && !failed(target) && value.len + 2 <= fmt.remaining(&target.buffer) {
+    destination := target.buffer.data[target.buffer.length..target.buffer.length + value.len + 2]
+    destination[0] = '"'
+    text := destination[1..value.len + 1]
+    for k in 0..value.len {
+      text[k] = value[k]
+    }
+    destination[value.len + 1] = '"'
+    target.buffer.length += value.len + 2
+    return
+  }
+  mark := target.buffer.length
+  flushed := target.flushed
+  digits := "0123456789abcdef"
+  put_byte(target, '"')
+  put(target, value[..i])
+  start := i
+  for i < value.len {
+    i += plain_prefix(value[i..])
     if i == value.len { break }
     byte := value[i]
+    if byte >= 0x80 {
+      decoded := utf8.decode(value, i)
+      if !decoded.valid {
+        if target.flushed == flushed && !failed(target) {
+          target.buffer.length = mark
+        }
+        rejected(target, "text is not valid UTF-8")
+        return
+      }
+      i += decoded.width
+      continue
+    }
     i += 1
     put(target, value[start..i - 1])
     start = i

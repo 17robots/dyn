@@ -86,12 +86,22 @@ treats the loop as `for { if condition {} else { break } ... }`). A call on the 
 or `||` expands too: the inliner rebuilds `L && R` as `t := L; if t { t = R }`
 on a new bool local (`inline_value`), and `ssa_thread_conditions` sends each
 edge whose branch already tested `t`, or a lone empty block on one, straight
-to the side the final test on `t` would take. Small leaf
+to the side the final test on `t` would take. A `case` on a call that
+expands, as `try` and `catch` lower, dispatches (`inline_dispatch_shape`):
+each return of the inlined body is an enum literal, so it binds the arm it
+selects and runs it in place, and no tagged union reaches the code
+generator. A callee no larger than its call costs the caller no inlining
+budget (`inline_growth`), and a function that tests for
+its slow path first expands only the test and its fast path, calling
+itself on the slow one (`inline_partial`). Small leaf
 functions inside loops are inlined under a separate size budget at O2; their
 arguments are captured once, and constant subtrees are shared. Runtime checks
 retain their originating callee through inlining, including tree fallback and
 cleanup. Linear-scan register allocation runs over all values, with clobber-aware live intervals and hints that coalesce
-moves. A value spilled for its whole interval gets a register through a loop
+moves. Before allocation, an extension whose uses read only the bits it
+keeps is dropped (`ssa_drop_extensions`), and on x86-64 an `and` with a
+32-bit mask tested against zero becomes one `test` (`ssa_fuse`). A value
+spilled for its whole interval gets a register through a loop
 that uses it when one is free there; a phi of the loop's header, such as a
 counter that later calls push out of registers, is carried in it and stored
 to its slot at each exit. Emission runs twice so the second pass can use short branches.
@@ -105,7 +115,11 @@ register it is already in (a parameter's) and a returned output takes the
 result register. A cloned `SO_ASM` (unswitching, self-inlining) copies its
 list and its record. The tree emitter pushes the inputs, places the block
 with the values in abstract registers and stores the outputs to their
-frame words. `core/sync/atomic`, `core/arch` and the RISC-V mmio fences are
+frame words. A call of an asm-only function whose block ends in `ret` (the system call
+stubs) becomes such an `SO_ASM` too (`ssa_asm_call`): its inputs are fixed
+to the argument registers, its output is the result register, and the
+encoder leaves out the `ret` (`SsaAsm.lines`). `core/sync/atomic`,
+`core/arch` and the RISC-V mmio fences are
 `#asm` in the library; no code generator knows them by name.
 
 RISC-V32 always uses the tree emitter. Each model register is a pair of

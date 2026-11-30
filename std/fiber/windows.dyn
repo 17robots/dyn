@@ -3,21 +3,30 @@ extern fn fiber_virtual_alloc "dyn_win_virtual_alloc"(address: rawptr, size: usi
 extern fn fiber_virtual_free "dyn_win_virtual_free"(address: rawptr, size: usize, operation: u32) i32
 extern fn fiber_last_error "dyn_win_arena_last_error"() u32
 
-// Bytes below every stack that stay reserved and never committed, so any
-// access faults.
+// Bytes below every stack that hold its guard page and the reserve Windows
+// grows the stack into, as below a thread's stack.
 pub const StackGuard: usize = 65536
 
+// Bytes at the bottom of the reserve that Windows keeps free while a fiber
+// runs (its GuaranteedStackBytes), so the stack overflow exception has a
+// stack to be handled on.
+const StackGuarantee: u32 = 32768
+
 // Reserves the guard and size bytes rounded up to 64 KiB (MEM_RESERVE),
-// then commits the stack above the guard (MEM_COMMIT, read/write). The
-// commit counts against the system's commit limit; pages take memory only
-// once touched.
+// commits the stack above the guard (MEM_COMMIT, read/write) and one guard
+// page below it (PAGE_GUARD), the layout of a thread's stack. An overflow
+// hits the guard page; Windows moves the guard down through the reserve
+// and raises the stack overflow exception when StackGuarantee bytes are
+// left, which the fault handler of a debug program reports. The commit
+// counts against the system's commit limit; pages take memory only once
+// touched.
 fn stack_map(size: usize) Stack {
   rounded := (size + 65535) / 65536 * 65536
   total := StackGuard + rounded
   base := fiber_virtual_alloc(nil, total, 8192, 4)
   if base == nil { return Stack{ code: -#cast(isize, fiber_last_error()) } }
   bytes := #slice(#cast(*u8, base), total)
-  if fiber_virtual_alloc(&bytes[StackGuard], rounded, 4096, 4) == nil {
+  if fiber_virtual_alloc(&bytes[StackGuard], rounded, 4096, 4) == nil || fiber_virtual_alloc(&bytes[StackGuard - 4096], 4096, 4096, 0x104) == nil {
     code := -#cast(isize, fiber_last_error())
     _ = fiber_virtual_free(base, 0, 32768)
     return Stack{ code: code }

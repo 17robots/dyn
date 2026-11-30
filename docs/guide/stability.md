@@ -92,7 +92,9 @@ error that names the replacement, and `dyn fix` migrates what is mechanical:
 `dyn fix` also writes `Enum.Variant` as `.Variant` wherever exactly that enum
 is expected (rule 5), so a program keeps one spelling. `check` never reports
 it, since both spellings are valid, and `dyn fix` migrates `*_test.dyn` files
-with the rest of the module.
+with the rest of the module. `dyn fix --targets LIST` or `--all-targets`
+migrates the files other targets keep (`#target(kernel: windows)`) in the
+same run.
 
 The change that moves a module adds its rows, records the move in the
 changelog with the old and new paths, and runs `dyn fix` over the repository's

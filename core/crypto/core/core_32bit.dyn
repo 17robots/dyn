@@ -1,0 +1,7 @@
+#target(pointer_bits: 32)
+
+// sum + a * b, modulo 2^128, with no branch and no secret address.
+// 32-bit targets: four 32-bit products.
+pub fn multiply_add(sum: Wide, a: u64, b: u64) Wide {
+  return portable_multiply_add(sum, a, b)
+}

@@ -1,0 +1,12 @@
+#target(arch: riscv64)
+
+// sum + a * b, modulo 2^128, with no branch and no secret address.
+pub fn multiply_add(sum: Wide, a: u64, b: u64) Wide {
+  product_low: u64 = 0
+  product_high: u64 = 0
+  #asm({
+    "mul {}, {}, {}"
+    "mulhu {}, {}, {}"
+  }, product_low, a, b, product_high, a, b)
+  return add_wide(sum, Wide{ low: product_low, high: product_high })
+}

@@ -93,7 +93,9 @@ purpose. The flag works in debug and release builds.
 
 On Linux, macOS and Windows, a debug program that touches an invalid address prints `memory fault`
 and its stack trace, then exits with status 101. On Linux and macOS it runs on a separate signal stack,
-so it reports stack overflows too. Release programs install no handler.
+so it reports stack overflows too. On Windows a stack overflow, on a thread or in a `std/fiber`
+fiber, prints `memory fault: stack overflow`: Windows raises it while the stack still has room for the
+report. Release programs install no handler.
 
 ## Stale arena memory
 

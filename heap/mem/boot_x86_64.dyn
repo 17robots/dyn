@@ -1,6 +1,8 @@
 #target(kernel: none, arch: x86_64)
-// heap.boot here: no memory until the program calls set_region with what
-// its loader reports (a Limine or UEFI memory map).
+// heap.boot here: the memory the start runtime found at boot, through
+// dyn_memory_start and dyn_memory_end. The UEFI start runtime takes pages
+// from boot services; under runtime "none" there is none until the program
+// calls set_region with what its loader reports (a Limine memory map).
 fn boot_region() BootRegion {
-  return BootRegion{ start: 0, end: 0 }
+  return BootRegion{ start: memory_start(), end: memory_end() }
 }

@@ -836,14 +836,15 @@ static void isa_float_result(BackendContext *ctx, bool f32) {
    (including double-precision VFMA); soft COPYSIGN uses only core integers. */
 static bool isa_math_supported(BackendContext *ctx, DynMathIntrinsic kind, DynType type) {
   if (kind == DYN_MATH_INTRINSIC_COPYSIGN) return type == DYN_TYPE_F64;
-  if (ctx->soft_float) return false;
-  if (kind == DYN_MATH_INTRINSIC_SQRT) return type == DYN_TYPE_F64;
-  if (kind == DYN_MATH_INTRINSIC_FMA)
-    return (type == DYN_TYPE_F32 || type == DYN_TYPE_F64) &&
-           (ctx->a64 || ctx->rv32 || ctx->rv64 || ctx->t32 || ctx->fma);
-  if (ctx->sse41 && type == DYN_TYPE_F64 &&
-      (kind == DYN_MATH_INTRINSIC_FLOOR || kind == DYN_MATH_INTRINSIC_CEIL || kind == DYN_MATH_INTRINSIC_TRUNC)) return true;
-  return ctx->a64 && type == DYN_TYPE_F64 &&
+  if (ctx->soft_float || (type != DYN_TYPE_F32 && type != DYN_TYPE_F64)) return false;
+  /* f32 forms on the 64-bit targets: sqrtss, roundss, fsqrt and frint* on
+     s registers, fsqrt.s. The 32-bit targets keep f32 in software. */
+  bool f32_ok = type == DYN_TYPE_F64 || !(ctx->rv32 || ctx->t32);
+  if (kind == DYN_MATH_INTRINSIC_SQRT) return f32_ok;
+  if (kind == DYN_MATH_INTRINSIC_FMA) return ctx->a64 || ctx->rv32 || ctx->rv64 || ctx->t32 || ctx->fma;
+  if (ctx->sse41 && (kind == DYN_MATH_INTRINSIC_FLOOR || kind == DYN_MATH_INTRINSIC_CEIL || kind == DYN_MATH_INTRINSIC_TRUNC))
+    return true;
+  return ctx->a64 &&
          (kind == DYN_MATH_INTRINSIC_FLOOR || kind == DYN_MATH_INTRINSIC_CEIL ||
           kind == DYN_MATH_INTRINSIC_TRUNC || kind == DYN_MATH_INTRINSIC_ROUND);
 }
@@ -895,22 +896,26 @@ static void isa_math(BackendContext *ctx, DynMathIntrinsic kind, DynType type) {
     isa_float_result(ctx,f32);
     return;
   }
-  isa_a_to_float(ctx);
+  /* An f32 (64-bit targets only) moves in as single precision: RISC-V
+     NaN-boxes it; x86-64 and AArch64 use the low lanes. */
+  if (f32 && ctx->rv64) rv_fp_bits(ctx,true,true,10,10);
+  else if (f32 && ctx->a64) a64_word(ctx, 0x1e270000); /* fmov s0, w0 */
+  else isa_a_to_float(ctx);
   if (ctx->t32) t32w(ctx, 0xeeb1, 0x0bc0);
-  else if (ctx->rv32 || ctx->rv64) rv_r(ctx, 0x53, 10, 10, 0, 7, 0x2d);
+  else if (ctx->rv32 || ctx->rv64) rv_r(ctx, 0x53, 10, 10, 0, 7, f32 ? 0x2c : 0x2d);
   else if (ctx->a64) {
     uint32_t op=0x1e61c000;
     if (kind == DYN_MATH_INTRINSIC_FLOOR) op=0x1e654000;
     else if (kind == DYN_MATH_INTRINSIC_CEIL) op=0x1e64c000;
     else if (kind == DYN_MATH_INTRINSIC_TRUNC) op=0x1e65c000;
     else if (kind == DYN_MATH_INTRINSIC_ROUND) op=0x1e664000; /* ties away */
-    a64_word(ctx,op);
-  } else if (kind == DYN_MATH_INTRINSIC_SQRT) CODE(0xf2,0x0f,0x51,0xc0);
+    a64_word(ctx,op & ~(f32 ? 0x400000u : 0));
+  } else if (kind == DYN_MATH_INTRINSIC_SQRT) { byte(ctx,f32?0xf3:0xf2); CODE(0x0f,0x51,0xc0); }
   else {
-    CODE(0x66,0x0f,0x3a,0x0b,0xc0);
+    CODE(0x66,0x0f,0x3a); byte(ctx,f32?0x0a:0x0b); byte(ctx,0xc0);
     byte(ctx,kind == DYN_MATH_INTRINSIC_FLOOR ? 9 : kind == DYN_MATH_INTRINSIC_CEIL ? 10 : 11);
   }
-  isa_float_result(ctx, false);
+  isa_float_result(ctx, f32);
 }
 /* A <- 0/1 for an IEEE comparison; any NaN is unordered (only != holds). */
 static void isa_float_compare(BackendContext *ctx, bool f32, unsigned op) {

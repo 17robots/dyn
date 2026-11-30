@@ -386,6 +386,7 @@ needs an operating system.
 
 - `struct System { image: usize, table: usize, }`: What efi_main receives.
 - `fn system(image: usize, table: usize) System`
+- `fn firmware() System`: The image handle and system table Dyn's UEFI start runtime kept (a board with runtime "dyn", such as uefi-x86_64);
 - `const Success: usize = 0`: EFI_STATUS values: 0 is success;
 - `const BufferTooSmall: usize = 0x8000000000000005`
 - `fn print(firmware: *const System, text: []const u8) usize`: Writes text to the firmware console (ConOut), as UCS-2: each byte below 0x80 as itself, every other UTF-8 sequence as U+FFFD.
@@ -489,22 +490,35 @@ needs an operating system.
 
 - `fn equal_constant_time(left: []const u8, right: []const u8) bool`: Whether left and right hold the same bytes, in time that depends only on their lengths.
 - `fn aead_valid(sealing: bool, output: []const u8, tag: []const u8, input: []const u8, aad: []const u8, key: []const u8, nonce: []const u8, nonce_min: usize, nonce_max: usize, input_max: u64, aad_max: u64) bool`: The argument checks of a caller-storage AEAD seal or open: a 32-byte key, a nonce of nonce_min to nonce_max bytes, at most input_max ...
+- `struct Wide { low: u64, high: u64 }`: A 128-bit unsigned value as two 64-bit halves, for the wide products of field arithmetic such as core/crypto/curve25519's.
+- `fn multiply_wide(a: u64, b: u64) Wide`: a * b as 128 bits.
+- `fn add_wide(a: Wide, b: Wide) Wide`: a + b, modulo 2^128.
+- `fn shift_right(value: Wide, shift: u64) u64`: The low 64 bits of value >> shift, for shift from 1 to 63.
+- `fn multiply_add(sum: Wide, a: u64, b: u64) Wide`: sum + a * b, modulo 2^128, with no branch and no secret address.
 
 ## core/crypto/curve25519
 
-- `struct Field { limbs: [16]i64 }`: Fixed-limb arithmetic adapted from public-domain TweetNaCl: https://tweetnacl.cr.yp.to/20140427/tweetnacl.c Arithmetic modulo 2^255-19.
-- `fn number(value: i64) Field`
+- `struct Field { limbs: [5]u64 }`: A value modulo p in five limbs of 51 bits;
+- `fn number(value: i64) Field`: A small constant: 0 <= value < 2^51.
+- `fn add_to(r: *Field, a: *const Field, b: *const Field)`: r = a + b.
+- `fn sub_to(r: *Field, a: *const Field, b: *const Field)`: r = a - b, computed as a + 4p - b so no limb goes below zero.
+- `fn multiply_small_to(r: *Field, a: *const Field, value: u64)`: r = a times a constant below 2^32, such as X25519's 121665.
+- `fn select(a: *Field, b: *Field, bit: i64)`: Swaps a and b when bit is 1 and leaves them when it is 0, by masks.
+- `fn assign(r: *Field, a: *const Field, bit: u64)`: Sets r to a when bit is 1 and leaves it when bit is 0, by masks.
+- `fn negate_to(r: *Field, a: *const Field)`: r = -a.
 - `fn add(a: Field, b: Field) Field`
 - `fn sub(a: Field, b: Field) Field`
-- `fn select(a: *Field, b: *Field, bit: i64)`
 - `fn multiply(a: Field, b: Field) Field`
 - `fn square(a: Field) Field`
-- `fn decode(input: []const u8) Field`
-- `fn encode(output: []u8, value: Field)`
-- `fn inverse(value: Field) Field`
-- `fn power2523(value: Field) Field`
+- `fn multiply_small(a: Field, value: u64) Field`
+- `fn decode(input: []const u8) Field`: The value of 32 little-endian bytes.
+- `fn encode(output: []u8, value: Field)`: The value below p as 32 little-endian bytes.
+- `fn inverse(value: Field) Field`: value^(p - 2) = value^(2^255 - 21): the inverse, or 0 for 0.
+- `fn power2523(value: Field) Field`: value^(2^252 - 3), for square roots.
 - `fn equal(a: Field, b: Field) bool`
-- `fn parity(a: Field) i64`
+- `fn parity(a: Field) i64`: The low bit of the value below p.
+- `fn multiply_to(r: *Field, a: *const Field, b: *const Field)`: r = a * b.
+- `fn square_to(r: *Field, a: *const Field)`: r = a * a.
 
 ## core/crypto/der
 
@@ -586,7 +600,7 @@ needs an operating system.
 
 ## core/crypto/x25519
 
-- `fn shared(destination: []u8, private_key: []const u8, peer: []const u8) !`: RFC 7748.
+- `fn shared(destination: []u8, private_key: []const u8, peer: []const u8) !`: The shared secret of private_key and peer.
 - `fn public_key(destination: []u8, private_key: []const u8) !`
 
 ## core/crypto/x509
@@ -1740,6 +1754,10 @@ needs an operating system.
 - `fn markup(destination: *Writer, value: Trusted)`
 - `fn text(destination: *Writer, value: []const u8)`: Escaped text.
 - `fn print(destination: *Writer, template: []const u8, values: ...any)`: Writes template with each {} replaced by the next value: Trusted template as it is, and anything else as fmt writes it, escaped: text ...
+- `const TemplatePieces: usize = 32`: The most pieces a Template holds: a piece is the text before a {}, or before the second brace of {{ or }}.
+- `struct Template { text: []const u8, pieces: [TemplatePieces]Piece, count: usize }`: A template read once by template(), for render(): its text, cut at each {} and at each doubled brace.
+- `fn template(text: []const u8) Template`: Reads template as print does.
+- `fn render(destination: *Writer, template: *const Template, values: ...any)`: Writes template as print would write its text with these values.
 - `fn number(destination: *Writer, value: u64)`
 - `fn signed(destination: *Writer, value: i64)`
 - `fn output(source: *const Writer) Trusted`: The page so far, as markup for another Writer or for a response body.
@@ -2753,6 +2771,52 @@ needs an operating system.
 - `fn connection_pong(state: *WebSocketConnection, payload: []const u8, mask: u32) !io.IoErr`
 - `fn connection_close(state: *WebSocketConnection, payload: []const u8, mask: u32) !io.IoErr`
 - `fn connection_receive(state: *WebSocketConnection) WebSocketEvent!io.IoErr`: The next message or control frame.
+
+## std/os/android/activity
+
+- `struct Activity { callbacks: *Callbacks, vm: rawptr, env: rawptr, clazz: rawptr, internal_data_path: *const u8, external_data_path: *const u8, sdk_version: i32, instance: rawptr, asset_manager: rawptr, obb_path: *const u8, }`
+- `struct Callbacks { on_start: fn(*Activity), on_resume: fn(*Activity), on_save_instance_state: fn(*Activity, *usize) rawptr, on_pause: fn(*Activity), on_stop: fn(*Activity), on_destroy: fn(*Activity), on_window_focus_changed: fn(*Activity, i32), on_native_window_created: fn(*Activity, rawptr), on_native_window_resized: fn(*Activity, rawptr), on_native_window_redraw_needed: fn(*Activity, rawptr), on_native_window_destroyed: fn(*Activity, rawptr), on_input_queue_created: fn(*Activity, rawptr), on_input_queue_destroyed: fn(*Activity, rawptr), on_content_rect_changed: fn(*Activity, *const Rect), on_configuration_changed: fn(*Activity), on_low_memory: fn(*Activity), }`: ANativeActivityCallbacks: the system calls each one that is not nil.
+- `struct Rect { left: i32, top: i32, right: i32, bottom: i32, }`
+- `struct WindowBuffer { width: i32, height: i32, stride: i32, format: i32, bits: rawptr, reserved: [6]u32, }`: ANativeWindow_Buffer: what lock fills in.
+- `const FormatRgba8888: i32 = 1`: Window formats (WINDOW_FORMAT_*).
+- `const FormatRgbx8888: i32 = 2`
+- `const FormatRgb565: i32 = 4`
+- `const EventKey: i32 = 1`: Input event types and actions.
+- `const EventMotion: i32 = 2`
+- `const MotionDown: i32 = 0`
+- `const MotionUp: i32 = 1`
+- `const MotionMove: i32 = 2`
+- `const MotionActionMask: i32 = 0xff`
+- `const KeyDown: i32 = 0`
+- `const KeyUp: i32 = 1`
+- `const KeyBack: i32 = 4`
+- `const LooperInput: i32 = 1`: Looper events (ALOOPER_EVENT_*).
+- `const LogDebug: i32 = 3`: Log priorities (android_LogPriority).
+- `const LogInfo: i32 = 4`
+- `const LogWarn: i32 = 5`
+- `const LogError: i32 = 6`
+- `extern fn finish "ANativeActivity_finish"(activity: *Activity)`
+- `extern fn set_window_flags "ANativeActivity_setWindowFlags"(activity: *Activity, add: u32, remove: u32)`
+- `extern fn window_width "ANativeWindow_getWidth"(window: rawptr) i32`
+- `extern fn window_height "ANativeWindow_getHeight"(window: rawptr) i32`
+- `extern fn window_format "ANativeWindow_getFormat"(window: rawptr) i32`
+- `extern fn set_buffers_geometry "ANativeWindow_setBuffersGeometry"(window: rawptr, width: i32, height: i32, format: i32) i32`
+- `extern fn lock "ANativeWindow_lock"(window: rawptr, buffer: *WindowBuffer, dirty: *Rect) i32`: Locks the window's next buffer for drawing;
+- `extern fn unlock_and_post "ANativeWindow_unlockAndPost"(window: rawptr) i32`: Posts the locked buffer to the screen.
+- `extern fn looper_for_thread "ALooper_forThread"() rawptr`
+- `extern fn attach_looper "AInputQueue_attachLooper"(queue: rawptr, looper: rawptr, ident: i32, callback: fn(i32, i32, rawptr) i32, data: rawptr)`: callback(fd, events, data) runs on the looper's thread when the queue has events;
+- `extern fn detach_looper "AInputQueue_detachLooper"(queue: rawptr)`
+- `extern fn next_event "AInputQueue_getEvent"(queue: rawptr, event: *rawptr) i32`: The next event in *event;
+- `extern fn pre_dispatch "AInputQueue_preDispatchEvent"(queue: rawptr, event: rawptr) i32`: Nonzero when the IME took the event: skip it, without finish_event.
+- `extern fn finish_event "AInputQueue_finishEvent"(queue: rawptr, event: rawptr, handled: i32)`
+- `extern fn event_type "AInputEvent_getType"(event: rawptr) i32`
+- `extern fn key_action "AKeyEvent_getAction"(event: rawptr) i32`
+- `extern fn key_code "AKeyEvent_getKeyCode"(event: rawptr) i32`
+- `extern fn motion_action "AMotionEvent_getAction"(event: rawptr) i32`
+- `extern fn pointer_count "AMotionEvent_getPointerCount"(event: rawptr) usize`
+- `extern fn motion_x "AMotionEvent_getX"(event: rawptr, pointer: usize) f32`
+- `extern fn motion_y "AMotionEvent_getY"(event: rawptr, pointer: usize) f32`
+- `fn log(priority: i32, tag: []const u8, text: []const u8)`: Writes text to logcat under tag, each cut at 255 and 1023 bytes.
 
 ## std/os/android/jni
 

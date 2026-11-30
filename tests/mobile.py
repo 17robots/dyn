@@ -16,12 +16,22 @@ Android (aarch64-android, x86_64-android):
    natively, aarch64 under qemu-aarch64. With a JDK, the x86_64 library also
    runs in a real JVM (System.load), whose JNI is the one ART implements.
 4. std/os/android/jni is #target(libc: bionic): an error on aarch64-linux.
+5. Executables and libraries carry .note.android.ident (PT_NOTE, owner
+   "Android", type 1, API level 21), as the NDK's crtbegin objects add.
+6. tests/android/activity, a NativeActivity library on
+   std/os/android/activity, links against Dyn's libandroid.so and liblog.so
+   import stubs: DT_NEEDED names both, its imports are JUMP_SLOT
+   relocations, and the loader runs ANativeActivity_onCreate and the
+   callbacks against fake libandroid/liblog functions (x86_64 natively,
+   aarch64 under qemu-aarch64).
 
 iOS (aarch64-ios, aarch64-ios-simulator):
-5. Executables are arm64 MH_EXECUTE with MH_PIE, LC_BUILD_VERSION platform
+7. Executables are arm64 MH_EXECUTE with MH_PIE, LC_BUILD_VERSION platform
    iOS (2) or the simulator (7) with minos 13.0, dyld, libSystem, LC_MAIN
    and an ad-hoc code signature; dylibs are MH_DYLIB named @rpath/FILE.
-   aarch64-macos output still says macOS."""
+   aarch64-macos output still says macOS.
+8. #target(os: ...) tells iOS (device and simulator) from macOS and Android
+   from Linux; files for kernel: darwin serve both macOS and iOS."""
 import os
 from pathlib import Path
 import shutil
@@ -86,8 +96,22 @@ def elf(path):
             if seg[0] == 1 and seg[3] <= table < seg[3] + seg[5]:
                 at = table - seg[3] + seg[2] + offset
                 return data[at:data.index(b'\0', at)].decode()
+    notes = []
+    for seg in segments:
+        if seg[0] == 4:
+            at, end = seg[2], seg[2] + seg[5]
+            while at + 12 <= end:
+                namesz, descsz, kind_ = struct.unpack_from('<III', data, at)
+                name = data[at + 12:at + 12 + namesz].rstrip(b'\0').decode()
+                desc_at = at + 12 + (namesz + 3) // 4 * 4
+                notes.append((name, kind_, data[desc_at:desc_at + descsz]))
+                at = desc_at + (descsz + 3) // 4 * 4
     return dict(kind=kind, machine=machine, segments=segments, dynamic=dynamic, relocations=relocations,
-                symbols=symbols, string=string)
+                symbols=symbols, string=string, notes=notes)
+
+
+def android_note(image, label):
+    expect(('Android', 1, struct.pack('<I', 21)) in image['notes'], f'{label}: .note.android.ident {image["notes"]}')
 
 
 def macho(path):
@@ -124,6 +148,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-mobile-') as directory:
             expect(not any(s[0] == 3 for s in image['segments']), f'{label}: no PT_INTERP')
             if arch == 'aarch64':
                 expect(all(s[7] >= 0x4000 for s in image['segments'] if s[0] == 1), f'{label}: 16 KiB alignment')
+            android_note(image, label)
             runner = [] if arch == 'x86_64' else [QEMU] if QEMU else None
             if runner is not None:
                 out = run(*runner, cli, 'one', 'two').stdout
@@ -141,12 +166,28 @@ with tempfile.TemporaryDirectory(prefix='dyn-mobile-') as directory:
             expect(set(lib['relocations']) <= relocation_types, f'{label}: relocations {set(lib["relocations"])}')
             for name in ('JNI_OnLoad', 'Java_dyn_example_Native_add', 'Java_dyn_example_Native_greet'):
                 expect(name in lib['symbols'], f'{label}: exports {name}')
+            android_note(lib, f'{label} library')
+            # NativeActivity: imports from the libandroid and liblog stubs.
+            app = work / f'libdynactivity-{arch}{len(mode)}.so'
+            run(DYN, 'build', android / 'activity', '--target', target, '--shared', '--output', app, *mode)
+            act = elf(app)
+            needed = sorted(act['string'](n) for n in act['dynamic'].get(1, []))
+            expect(needed == ['libandroid.so', 'liblog.so'], f'{label}: activity DT_NEEDED {needed}')
+            expect(22 not in act['dynamic'] and set(act['relocations']) <= relocation_types,
+                   f'{label}: activity relocations {set(act["relocations"])}')
+            expect('ANativeActivity_onCreate' in act['symbols'], f'{label}: exports ANativeActivity_onCreate')
+            android_note(act, f'{label} activity')
             loader = work / f'loader-{arch}{len(mode)}'
             run(DYN, 'build', android / 'loader', '--target', f'{arch}-linux', '--output', loader, *mode)
             if runner is not None:
                 out = run(*runner, loader, library).stdout
                 expect(out == 'JNI_OnLoad 0x10006\nadd 42\ngreet hello Android from Dyn (JNI 10006)\n',
                        f'{label}: loader {out!r}')
+                out = run(*runner, loader, app, 'activity').stdout
+                expect(out == 'log 4 dyn: created on SDK 33\nlog 4 dyn: started\n'
+                       'window format 1 posted 1 pixels ff808000 ff808000 0 ff808000 ff808000\n'
+                       'log 4 dyn: touch 12 34\nlooper 1 handled 1 finished 1\nlog 4 dyn: destroyed\n',
+                       f'{label}: activity loader {out!r}')
             if arch == 'x86_64' and JAVA and JAVAC:
                 classes = work / 'classes'
                 run(JAVAC, '-d', classes, android / 'Native.java')
@@ -158,6 +199,27 @@ with tempfile.TemporaryDirectory(prefix='dyn-mobile-') as directory:
     (work / 'linux' / 'main.dyn').write_text('use jni "std/os/android/jni"\n\nfn main() {\n  _ = jni.Version16\n}\n')
     result = run(DYN, 'build', work / 'linux', '--target', 'aarch64-linux', '--output', work / 'x', check=False)
     expect(result.returncode and 'is for' in result.stdout + result.stderr, f'jni on aarch64-linux: {result.stderr}')
+    (work / 'linux' / 'main.dyn').write_text('use activity "std/os/android/activity"\n\nfn main() {\n  _ = activity.EventKey\n}\n')
+    result = run(DYN, 'build', work / 'linux', '--target', 'aarch64-linux', '--output', work / 'x', check=False)
+    expect(result.returncode and 'is for' in result.stdout + result.stderr, f'activity on aarch64-linux: {result.stderr}')
+    # Plain Linux output has no Android note.
+    plain = work / 'plain'
+    run(DYN, 'build', android / 'cli', '--target', 'x86_64-linux', '--output', plain)
+    expect(not elf(plain)['notes'], 'x86_64-linux: no Android note')
+    # An import stub stands for any library the link cannot read.
+    stubs = work / 'stubs'
+    stubs.mkdir()
+    (stubs / 'libdemo.so').write_text('dyn-elf-stub 1\n# demo\nsoname libdemo.so.2\ndemo_call\n')
+    (work / 'stubbed').mkdir()
+    (work / 'stubbed' / 'main.dyn').write_text('#link("demo")\nextern fn demo "demo_call"() i32\n\nfn main() {\n  _ = demo()\n}\n')
+    ENV['DYN_LIBRARY_PATH'] = str(stubs)
+    run(DYN, 'build', work / 'stubbed', '--target', 'x86_64-linux', '--output', work / 'stubbed.out')
+    stubbed = elf(work / 'stubbed.out')
+    expect([stubbed['string'](n) for n in stubbed['dynamic'].get(1, [])] == ['libdemo.so.2'], 'stub: DT_NEEDED')
+    (stubs / 'libdemo.so').write_text('dyn-elf-stub 1\ndemo_call\n')
+    result = run(DYN, 'build', work / 'stubbed', '--target', 'x86_64-linux', '--output', work / 'stubbed.out', check=False)
+    expect(result.returncode and 'a stub needs a soname line' in result.stderr, f'stub without soname: {result.stderr}')
+    del ENV['DYN_LIBRARY_PATH']
 
     # iOS.
     for target, platform in (('aarch64-ios', 2), ('aarch64-ios-simulator', 7), ('aarch64-macos', 1)):
@@ -187,8 +249,29 @@ with tempfile.TemporaryDirectory(prefix='dyn-mobile-') as directory:
                    f'@rpath/{library.name}', f'{label}: MH_DYLIB @rpath/{library.name}')
             expect(struct.unpack_from('<I', command(lib, 0x32)[0], 8)[0] == platform, f'{label}: dylib platform')
 
+    # #target(os: ...): one file per operating system, one for all of Darwin.
+    oses = work / 'oses'
+    oses.mkdir()
+    (oses / 'main.dyn').write_text('use io "heap/io"\n\nfn main() {\n  io.println("{} {}", OsName, Family)\n}\n')
+    for name in ('ios', 'macos', 'android', 'linux'):
+        (oses / f'{name}.dyn').write_text(f'#target(os: {name})\nconst OsName: []const u8 = "dyn-os-{name}"\n')
+    (oses / 'darwin.dyn').write_text('#target(kernel: darwin)\nconst Family: []const u8 = "dyn-darwin"\n')
+    (oses / 'other.dyn').write_text('#target(kernel: linux)\nconst Family: []const u8 = "dyn-linux"\n')
+    for target, name, family in (('aarch64-ios', 'ios', 'darwin'), ('aarch64-ios-simulator', 'ios', 'darwin'),
+                                 ('aarch64-macos', 'macos', 'darwin'), ('x86_64-macos', 'macos', 'darwin'),
+                                 ('x86_64-android', 'android', 'linux'), ('aarch64-android', 'android', 'linux'),
+                                 ('x86_64-linux', 'linux', 'linux')):
+        exe = work / f'os-{target}'
+        run(DYN, 'build', oses, '--target', target, '--output', exe)
+        data = exe.read_bytes()
+        found = [n for n in ('ios', 'macos', 'android', 'linux') if f'dyn-os-{n}'.encode() in data]
+        expect(found == [name] and f'dyn-{family}'.encode() in data, f'{target}: #target(os) chose {found}')
+        if target in ('x86_64-android', 'x86_64-linux'):
+            out = run(exe).stdout
+            expect(out == f'dyn-os-{name} dyn-{family}\n', f'{target}: os run {out!r}')
+
 if failures:
     sys.exit(1)
 print('PASS mobile: Android executables and JNI libraries (x86_64 run here' +
       (', aarch64 under qemu-aarch64' if QEMU else '') + (', a real JVM' if JAVA and JAVAC else '') +
-      '), iOS and simulator Mach-O load commands, structure only (no NDK, device or Apple SDK)')
+      ', NativeActivity against libandroid stubs), iOS and simulator Mach-O load commands, structure only (no NDK, device or Apple SDK), #target(os)')

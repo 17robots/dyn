@@ -35,6 +35,9 @@ else:
             shutil.copyfile(BUILD/name, destination)
             destination.chmod(0o644)
     shutil.copy2(COMPILER/'runtime/libSystem.tbd', prefix/'lib/dyn/libSystem.tbd')
+    (prefix/'lib/dyn/android').mkdir(parents=True, exist_ok=True)
+    for stub in sorted((COMPILER/'runtime/android').glob('lib*.so')):
+        shutil.copy2(stub, prefix/'lib/dyn/android'/stub.name)
     shutil.copy2(COMPILER/'LICENSE', prefix/'share/dyn/LICENSE')
     shutil.copy2(COMPILER/'THIRD_PARTY_NOTICES.md', prefix/'share/dyn/THIRD_PARTY_NOTICES.md')
     for library in ('core', 'heap', 'std', 'vendor', 'boards'):

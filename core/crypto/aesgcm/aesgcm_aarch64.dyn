@@ -1,0 +1,31 @@
+#target(arch: aarch64, float: hard)
+
+// The AES and PMULL instructions, in the runtime
+// (runtime/native_aes_aarch64.S). The runtime reads ID_AA64ISAR0_EL1 once
+// on Linux and bare metal and answers yes on Apple systems; on Windows, and
+// without the instructions, aesgcm.dyn computes every block.
+extern fn aesgcm_cpu "dyn_aesgcm_cpu"() bool
+extern fn aes256_expand "dyn_aes256_expand"(key: *const u8, keys: *u8)
+extern fn aes256_ctr32 "dyn_aes256_ctr32"(keys: *const u8, counter: *u8, output: *u8, input: *const u8, blocks: usize)
+extern fn ghash_powers "dyn_ghash_powers"(h: *const u8, powers: *u8)
+extern fn ghash_clmul "dyn_ghash_clmul"(digest: *u8, powers: *const u8, data: *const u8, blocks: usize)
+
+fn accelerated() bool {
+  return aesgcm_cpu()
+}
+// The 15 round keys of a 32-byte key.
+fn accelerated_expand(source: []const u8, keys: *[240]u8) {
+  aes256_expand(&source[0], &keys.*[0])
+}
+// Whole blocks of input in counter mode; counter moves past them.
+fn accelerated_ctr(keys: *const [240]u8, counter: *[16]u8, output: []u8, input: []const u8) {
+  aes256_ctr32(&keys.*[0], &counter.*[0], &output[0], &input[0], input.len / 16)
+}
+// H, H^2, H^3 and H^4 for accelerated_ghash.
+fn accelerated_powers(h: *const [16]u8, powers: *[64]u8) {
+  ghash_powers(&h.*[0], &powers.*[0])
+}
+// GHASH of whole blocks.
+fn accelerated_ghash(digest: *[16]u8, powers: *const [64]u8, source: []const u8) {
+  ghash_clmul(&digest.*[0], &powers.*[0], &source[0], source.len / 16)
+}

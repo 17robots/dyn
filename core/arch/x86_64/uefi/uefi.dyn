@@ -1,8 +1,9 @@
 #target(arch: x86_64, kernel: none)
 // Calls from an EFI application (a board with image.format = "efi") to the
-// UEFI firmware: the console, the memory map and system reset. The image
-// is entered at its efi_main export with the image handle and the system
-// table, as System says; firmware functions take the Microsoft x64 calling
+// UEFI firmware: the console, the memory map and system reset. Under Dyn's
+// UEFI start runtime, firmware() gives the image handle and the system
+// table; under runtime "none" the image is entered at its efi_main export
+// with both, as System says; firmware functions take the Microsoft x64 calling
 // convention, which call2 to call5 bridge (#asm: arguments into rcx, rdx,
 // r8 and r9, 32 bytes of shadow space, the fifth on the stack). Addresses
 // are physical: UEFI maps memory one to one until ExitBootServices.
@@ -21,6 +22,15 @@ pub struct System {
 
 pub fn system(image: usize, table: usize) System {
   return System{ image: image, table: table }
+}
+
+extern runtime_image "dyn_uefi_image": usize
+extern runtime_table "dyn_uefi_table": usize
+
+// The image handle and system table Dyn's UEFI start runtime kept (a board
+// with runtime "dyn", such as uefi-x86_64); both 0 under runtime "none".
+pub fn firmware() System {
+  return System{ image: runtime_image, table: runtime_table }
 }
 
 // EFI_STATUS values: 0 is success; errors have the top bit set.

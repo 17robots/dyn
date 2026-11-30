@@ -43,8 +43,9 @@ Write each sample as a whole `main.dyn`.
 
 ## Publishing
 
-[pages.yml](pages.yml) is a GitHub Pages workflow that checks the samples,
-builds the site and deploys it. It is not enabled: it sits here, not in
-`.github/workflows`. Turning Pages on is the repository owner's decision; to
-do it, set Settings > Pages > Source to GitHub Actions and copy the file to
-`.github/workflows/book.yml`.
+[.github/workflows/book.yml](../../.github/workflows/book.yml) publishes the
+book to GitHub Pages on every push to `main` that touches `docs/book/` or
+`examples/08-site/`, and when run by hand. It builds the compiler from the
+same commit, runs `tests/book.py`, builds the site and deploys it. Pages
+must be set to deploy from GitHub Actions (Settings > Pages > Source);
+until then the deploy job fails and nothing is published.

@@ -93,5 +93,18 @@ with tempfile.TemporaryDirectory(prefix='dyn-book-') as temporary:
         positions = [index.index(f'{path.stem}.html') for path in CHAPTERS]
         assert positions == sorted(positions), 'index is not in chapter order'
         assert '<pre><code>' in (site / '01-start.html').read_text()
+# The Pages workflow: main pushes and manual runs only; it checks the samples
+# with this commit's compiler, builds the site where the upload reads it, and
+# deploys with the Pages actions.
+workflow = (ROOT / '.github/workflows/book.yml').read_text()
+assert not (ROOT / 'docs/book/pages.yml').exists(), 'the Pages workflow lives in .github/workflows/book.yml'
+trigger = workflow[workflow.index('\non:\n') + 1:workflow.index('\npermissions:')]
+assert re.findall(r'^  (\w+):', trigger, re.M) == ['push', 'workflow_dispatch'], trigger
+assert re.search(r'^    branches: \[main\]$', trigger, re.M) and 'pull_request' not in trigger, trigger
+for step in ('python3 tools/build.py all dyn-release', 'python3 tests/book.py', 'python3 docs/book/build.py build/book',
+             'actions/upload-pages-artifact@', 'path: build/book', 'actions/deploy-pages@', 'pages: write',
+             'id-token: write', 'name: github-pages'):
+    assert step in workflow, f'.github/workflows/book.yml: no {step!r}'
 assert not failures, '\n'.join(failures)
-print(f'PASS book: {count} samples in {len(CHAPTERS)} chapters build (debug and release), the site builds')
+print(f'PASS book: {count} samples in {len(CHAPTERS)} chapters build (debug and release), the site builds; '
+      'the Pages workflow publishes it')
