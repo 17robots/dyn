@@ -235,7 +235,7 @@ fn field_in(head: []const u8, name: []const u8) HttpHeader {
 
 fn hex(value: u8) i16 {
   if value >= '0' && value <= '9' { return (value - '0') }
-  lower := bytes.ascii_to_lower(value)
+  lower := bytes.ascii_lower(value)
   if lower >= 'a' && lower <= 'f' { return (lower - 'a' + 10) }
   return -1
 }
@@ -556,7 +556,7 @@ fn chunk_failed(reader: *ChunkReader, at: usize) parse.ParseErr {
 }
 
 fn trailer_name_byte(reader: *ChunkReader, byte: u8) {
-  lower := bytes.ascii_to_lower(byte)
+  lower := bytes.ascii_lower(byte)
   length := "content-length"
   encoding := "transfer-encoding"
   if reader.name_length >= length.len || length[reader.name_length] != lower {

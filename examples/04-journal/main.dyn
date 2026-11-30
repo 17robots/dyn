@@ -71,7 +71,7 @@ fn undo(journal: *Journal) {
 fn lower(frame: *mem.Arena, text: []const u8) []const u8 {
   copy := strings.clone(frame, text)
   for *byte in copy {
-    byte.* = bytes.ascii_to_lower(byte.*)
+    byte.* = bytes.ascii_lower(byte.*)
   }
   return copy
 }

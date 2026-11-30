@@ -380,7 +380,7 @@ pub fn write_string(destination: []u8, flags: u8, prefix: u8, text: []const u8, 
   source := text
   if lowercase && text.len <= folded.len {
     for i in 0..text.len {
-      folded[i] = bytes.ascii_to_lower(text[i])
+      folded[i] = bytes.ascii_lower(text[i])
     }
     source = folded[..text.len]
   }

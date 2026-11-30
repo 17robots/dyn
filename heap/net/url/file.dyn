@@ -55,7 +55,7 @@ pub fn file_uri_from_path(arena: *mem.Arena, path: []const u8, style: PathStyle)
   } else {
     unc := false
     if rest.len >= 8 && rest[0] == '\\' && rest[1] == '\\' && rest[2] == '?' && rest[3] == '\\' &&
-      bytes.ascii_to_lower(rest[4]) == 'u' && bytes.ascii_to_lower(rest[5]) == 'n' && bytes.ascii_to_lower(rest[6]) == 'c' && rest[7] == '\\' {
+      bytes.ascii_lower(rest[4]) == 'u' && bytes.ascii_lower(rest[5]) == 'n' && bytes.ascii_lower(rest[6]) == 'c' && rest[7] == '\\' {
       // "\\?\UNC\server\share" is "\\server\share".
       rest = rest[8..]
       unc = true
@@ -125,7 +125,7 @@ fn unescape(destination: []u8, used: *usize, source: []const u8, offset: usize) 
 // under Posix, or a path with no drive and no host under Windows. Nothing is
 // pushed on failure.
 pub fn path_from_file_uri(arena: *mem.Arena, uri: []const u8, style: PathStyle) []u8!parse.ParseErr {
-  if uri.len < 5 || bytes.ascii_to_lower(uri[0]) != 'f' || bytes.ascii_to_lower(uri[1]) != 'i' || bytes.ascii_to_lower(uri[2]) != 'l' || bytes.ascii_to_lower(uri[3]) != 'e' || uri[4] != ':' {
+  if uri.len < 5 || bytes.ascii_lower(uri[0]) != 'f' || bytes.ascii_lower(uri[1]) != 'i' || bytes.ascii_lower(uri[2]) != 'l' || bytes.ascii_lower(uri[3]) != 'e' || uri[4] != ':' {
     fail .Invalid(0)
   }
   at: usize = 5
@@ -145,8 +145,8 @@ pub fn path_from_file_uri(arena: *mem.Arena, uri: []const u8, style: PathStyle) 
   }
   if at == uri.len || uri[at] != '/' { fail .Invalid(at) }
   host := uri[host_start..host_end]
-  if host.len == 9 && bytes.ascii_to_lower(host[0]) == 'l' && bytes.ascii_to_lower(host[1]) == 'o' && bytes.ascii_to_lower(host[2]) == 'c' && bytes.ascii_to_lower(host[3]) == 'a' &&
-    bytes.ascii_to_lower(host[4]) == 'l' && bytes.ascii_to_lower(host[5]) == 'h' && bytes.ascii_to_lower(host[6]) == 'o' && bytes.ascii_to_lower(host[7]) == 's' && bytes.ascii_to_lower(host[8]) == 't' {
+  if host.len == 9 && bytes.ascii_lower(host[0]) == 'l' && bytes.ascii_lower(host[1]) == 'o' && bytes.ascii_lower(host[2]) == 'c' && bytes.ascii_lower(host[3]) == 'a' &&
+    bytes.ascii_lower(host[4]) == 'l' && bytes.ascii_lower(host[5]) == 'h' && bytes.ascii_lower(host[6]) == 'o' && bytes.ascii_lower(host[7]) == 's' && bytes.ascii_lower(host[8]) == 't' {
     host = host[..0]
   }
   if host.len > 0 && style == .Posix { fail .Unsupported(host_start) }

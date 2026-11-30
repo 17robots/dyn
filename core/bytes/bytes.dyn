@@ -259,19 +259,19 @@ pub fn ascii_is_alpha(byte: u8) bool {
 pub fn ascii_is_whitespace(byte: u8) bool {
   return byte == ' ' || byte == 9 || byte == 10 || byte == 13
 }
-pub fn ascii_to_lower(byte: u8) u8 {
+pub fn ascii_lower(byte: u8) u8 {
   if byte >= 'A' && byte <= 'Z' { return byte + ('a' - 'A') }
   return byte
 }
-pub fn ascii_to_upper(byte: u8) u8 {
+pub fn ascii_upper(byte: u8) u8 {
   if byte >= 'a' && byte <= 'z' { return byte - ('a' - 'A') }
   return byte
 }
 
 // Lowers the ASCII letters of text in place.
-pub fn ascii_lower(text: []u8) {
+pub fn ascii_lower_in_place(text: []u8) {
   for *byte in text {
-    byte.* = ascii_to_lower(byte.*)
+    byte.* = ascii_lower(byte.*)
   }
 }
 
@@ -280,7 +280,7 @@ pub fn ascii_lower(text: []u8) {
 pub fn equal_ascii_fold(left: []const u8, right: []const u8) bool {
   if left.len != right.len { return false }
   for i in 0..left.len {
-    if left[i] != right[i] && ascii_to_lower(left[i]) != ascii_to_lower(right[i]) { return false }
+    if left[i] != right[i] && ascii_lower(left[i]) != ascii_lower(right[i]) { return false }
   }
   return true
 }

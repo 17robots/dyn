@@ -149,3 +149,7 @@ person.
   `trusted := x509.validate(...) catch err { ... err ... }`, and drop
   comparisons with `.None`. A failure no longer says which certificate
   (`index`) was at fault.
+- ASCII case: first rename each in-place `bytes.ascii_lower(text)` to
+  `bytes.ascii_lower_in_place(text)` by hand, then `dyn fix` renames
+  `bytes.ascii_to_lower(b)` → `bytes.ascii_lower(b)` and `ascii_to_upper` →
+  `ascii_upper`.

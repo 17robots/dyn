@@ -512,6 +512,11 @@ each source directory.
   tell a millisecond count from a nanosecond one: review each call. The
   evented `Config.*_milliseconds` fields and `time.monotonic_milliseconds`
   stay for now.
+- (breaking) The ASCII case helpers say what they take: `bytes.ascii_lower(byte)
+  u8` and `ascii_upper(byte) u8` (were `ascii_to_lower` and
+  `ascii_to_upper`, which `dyn fix` renames), and
+  `bytes.ascii_lower_in_place(text)` lowers a slice (was `ascii_lower(text)`,
+  renamed by hand because the old name now takes a byte).
 - (breaking) `x509.Reason` is `x509.CertErr`, an error with no `None`
   variant. `x509.validate` returns `Validation!CertErr`: a trusted chain
   gives `Validation{ anchor }`, and a rejected one fails with the reason, so

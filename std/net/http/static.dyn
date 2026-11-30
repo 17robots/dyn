@@ -223,7 +223,7 @@ pub fn accepts_encoding(request: *const Request, coding: []const u8) bool {
     allowed := true
     if semicolon < item.len {
       parameters := trim_ows(item[semicolon + 1..])
-      if parameters.len >= 3 && bytes.ascii_to_lower(parameters[0]) == 'q' && parameters[1] == '=' {
+      if parameters.len >= 3 && bytes.ascii_lower(parameters[0]) == 'q' && parameters[1] == '=' {
         value := parameters[2..]
         allowed = false
         for byte in value {

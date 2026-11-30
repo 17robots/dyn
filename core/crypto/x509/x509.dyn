@@ -141,7 +141,7 @@ fn name(encoded: der.Element) bool {
         if !utf8.valid(data) { return false }
       } else if tag == 19 {
         for byte in data {
-          c := bytes.ascii_to_lower(byte)
+          c := bytes.ascii_lower(byte)
           valid := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
           for extra in " '()+,-./:=?" {
             if byte == extra {
@@ -452,7 +452,7 @@ fn dns_name(source: []const u8) bool {
   length: usize = 0
   previous: u8 = 0
   for byte in source {
-    c := bytes.ascii_to_lower(byte)
+    c := bytes.ascii_lower(byte)
     if c == '.' {
       if length == 0 || previous == '-' { return false }
       length = 0

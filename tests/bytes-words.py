@@ -99,7 +99,7 @@ fn main() {
   expect(!bytes.equal_ascii_fold("a[", "A{"), "fold punct")
   expect(!bytes.equal_ascii_fold("abc", "abcd"), "fold len")
   t: [5]u8 = ['A', 'b', 'Z', '1', 200]
-  bytes.ascii_lower(t[..])
+  bytes.ascii_lower_in_place(t[..])
   expect(t[0] == 'a' && t[1] == 'b' && t[2] == 'z' && t[3] == '1' && t[4] == 200, "lower")
   expect(bytes.equal(bytes.trim(" \t x y \r\n"), "x y"), "trim")
   expect(bytes.equal(bytes.trim("   "), ""), "trim empty")

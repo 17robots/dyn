@@ -260,9 +260,9 @@ needs an operating system.
 - `fn ascii_is_digit(byte: u8) bool`
 - `fn ascii_is_alpha(byte: u8) bool`
 - `fn ascii_is_whitespace(byte: u8) bool`: Space, tab, line feed or carriage return.
-- `fn ascii_to_lower(byte: u8) u8`
-- `fn ascii_to_upper(byte: u8) u8`
-- `fn ascii_lower(text: []u8)`: Lowers the ASCII letters of text in place.
+- `fn ascii_lower(byte: u8) u8`
+- `fn ascii_upper(byte: u8) u8`
+- `fn ascii_lower_in_place(text: []u8)`: Lowers the ASCII letters of text in place.
 - `fn equal_ascii_fold(left: []const u8, right: []const u8) bool`: Whether left and right are equal when ASCII letters are compared without case;
 - `fn trim(text: []const u8) []const u8`: text without leading and trailing ASCII whitespace.
 - `fn trim_left(text: []const u8) []const u8`
