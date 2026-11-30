@@ -35,7 +35,7 @@ web service and a kernel; examples/08-site builds it as a site.
 
 - [Tools](guide/tools.md): the `dyn` command, queries, sandbox and benchmarks
 - [Debugging](guide/debugging.md)
-- [Security](guide/security.md)
+- [Security](guide/security.md) and [constant-time crypto](guide/constant-time.md)
 - [Stability](guide/stability.md): what may change between releases
 - [Changelog](../CHANGELOG.md) and [migration guides](migrations/)
 

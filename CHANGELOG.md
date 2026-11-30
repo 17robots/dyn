@@ -170,6 +170,16 @@ Additions only; nothing here changes existing code.
   thread's stack bounds in the TEB. `fiber.StackGuard` names the guard
   size on every platform. A panic message said `fiber.destroy`; it says
   `fiber.release`.
+- Fix: `heap/encoding/base64` decoded through comparisons that branch on
+  each character and encoded through an alphabet table indexed by the
+  data, so a PEM private key leaked to branch and cache timing as it was
+  loaded or written. Both directions now compute each digit with masks
+  (encoding 550 MiB/s instead of 1,700 on x86_64, decoding 144 instead of
+  260). Found by the new constant-time test, `tests/crypto-ct.py`: a QEMU
+  plugin compares the instructions and memory addresses of each primitive
+  across secrets on x86_64, aarch64 and riscv64, and a dudect timing test
+  runs natively. Every crypto primitive in `core/crypto` passes both; the
+  results are in the new constant-time guide.
 
 ## 0.1.0-preview.51
 

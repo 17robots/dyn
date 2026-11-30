@@ -1,0 +1,247 @@
+// Constant-time harness for core/crypto and heap/encoding/base64. `trace K`
+// runs every primitive on K
+// secrets, each between two getpid system calls that carry a marker, so a
+// tracer (tests/ct-trace.c under qemu) can compare the instructions run and
+// the addresses touched for each secret. `time NAME N` takes N dudect
+// samples of one primitive: a class bit, then the nanoseconds the call took
+// with that class's secret, class 0 fixed (operands equal) and class 1
+// random.
+use "heap/io"
+use process "std/process"
+use time "std/time"
+use sys "std/os/linux/sys"
+use core "core/crypto/core"
+use chacha "core/crypto/chacha20"
+use poly "core/crypto/poly1305"
+use aead "core/crypto/chacha20poly1305"
+use gcm "core/crypto/aesgcm"
+use x25519 "core/crypto/x25519"
+use ed "core/crypto/ed25519"
+use p256 "core/crypto/p256"
+use hmac "core/crypto/hmac"
+use parse "core/parse"
+use base64 "heap/encoding/base64"
+
+// Every buffer is a global, so each call sees the same addresses.
+secret: [64]u8
+other: [64]u8
+public_input: [256]u8
+output: [256]u8
+tag: [16]u8
+// The base64 text of secret[..48], for base64-decode: a PEM key's body.
+encoded: [64]u8
+result: u64
+same: bool
+rng: u64 = 88172645463325252
+
+// The last, leaky-equal, is a control that must fail both checks: an
+// equality that stops at the first difference.
+const Names: [17][]const u8 = ["equal", "chacha20", "poly1305", "poly1305-equal", "chachapoly-seal", "chachapoly-open", "aesgcm-seal", "aesgcm-open", "x25519", "ed25519-sign", "p256-sign", "hmac-sha256", "x25519-public", "ed25519-public", "base64-encode", "base64-decode", "leaky-equal"]
+
+fn next() u64 {
+  rng ^= rng << 13
+  rng ^= rng >> 7
+  rng ^= rng << 17
+  return rng
+}
+
+fn fill(bytes: []u8) {
+  for i in 0..bytes.len {
+    bytes[i] = next() & 255
+  }
+}
+
+fn marker(value: u64) {
+  _ = sys.syscall1(sys.Getpid, value)
+}
+
+// The secret for case k: a fixed pattern, all zero bits, all one bits, then
+// random. Equality-style primitives get a second operand that matches the
+// first or differs at the first or the last byte.
+fn prepare(name: usize, k: usize) {
+  for i in 0..64 {
+    secret[i] = (i * 37 + 11) & 255
+  }
+  if k == 1 {
+    for i in 0..64 {
+      secret[i] = 0
+    }
+  } else if k == 2 {
+    for i in 0..64 {
+      secret[i] = 255
+    }
+  } else if k > 2 {
+    fill(secret[..])
+  }
+  // Scalars that the curve code rejects stay valid: P-256 needs 0 < d < n.
+  if name == 10 {
+    secret[0] = secret[0] & 127
+    secret[31] = secret[31] | 1
+  }
+  for i in 0..64 {
+    other[i] = secret[i]
+  }
+  if k % 3 == 1 {
+    other[0] ^= 1
+  } else if k % 3 == 2 {
+    other[31] ^= 128
+  }
+  for i in 0..public_input.len {
+    public_input[i] = (i * 13 + 5) & 255
+  }
+  if name == 15 {
+    _ = base64.encode_to(encoded[..], secret[..48])
+  }
+  // An open always fails, at a byte the case picks.
+  if name == 5 || name == 7 {
+    for i in 0..16 {
+      tag[i] = 0
+    }
+    tag[(k * 5) % 16] = 1
+  }
+}
+
+fn run(name: usize) {
+  nonce := public_input[200..212]
+  case name {
+    0 => {
+      same = core.equal_constant_time(secret[..32], other[..32])
+    }
+    1 => {
+      chacha.xor(output[..64], public_input[..64], secret[..32], nonce, 1) catch {}
+    }
+    2 => {
+      t := poly.authenticate(public_input[..100], secret[..32]) catch { return }
+      result = t[0]
+    }
+    3 => {
+      same = poly.equal(secret[..16], other[..16])
+    }
+    4 => {
+      aead.seal(output[..64], tag[..], public_input[..64], public_input[64..80], secret[..32], nonce) catch {}
+    }
+    5 => {
+      aead.open(output[..64], public_input[..64], tag[..], public_input[64..80], secret[..32], nonce) catch { result = 1 }
+    }
+    6 => {
+      gcm.seal(output[..32], tag[..], public_input[..32], public_input[64..80], secret[..32], nonce) catch {}
+    }
+    7 => {
+      gcm.open(output[..32], public_input[..32], tag[..], public_input[64..80], secret[..32], nonce) catch { result = 1 }
+    }
+    8 => {
+      x25519.shared(output[..32], secret[..32], public_input[..32]) catch { result = 1 }
+    }
+    9 => {
+      ed.sign(output[..64], public_input[..48], secret[..32]) catch {}
+    }
+    10 => {
+      p256.sign_hash(output[..64], public_input[..32], secret[..32]) catch { result = 1 }
+    }
+    11 => {
+      _ = hmac.sha256(output[..32], secret[..32], public_input[..100])
+    }
+    12 => {
+      x25519.public_key(output[..32], secret[..32]) catch { result = 1 }
+    }
+    13 => {
+      ed.public_key(output[..32], secret[..32]) catch {}
+    }
+    14 => {
+      _ = base64.encode_to(output[..64], secret[..48])
+    }
+    15 => {
+      _ = base64.decode_to(output[..48], encoded[..]) catch { return }
+    }
+    16 => {
+      same = leaky_equal(secret[..32], other[..32])
+    }
+    _ => {
+      #panic("unknown primitive")
+    }
+  }
+}
+
+fn leaky_equal(left: []const u8, right: []const u8) bool {
+  for i in 0..left.len {
+    if left[i] != right[i] { return false }
+  }
+  return true
+}
+
+fn find(name: []const u8) usize {
+  for candidate, i in Names {
+    if candidate.len == name.len && core.equal_constant_time(candidate, name) { return i }
+  }
+  #panic("unknown primitive name")
+}
+
+fn main() {
+  program := process.start()
+  mode := program.args[1]
+  if mode[0] == 't' && mode.len == 5 {
+    // trace K [fast | NAME]: every primitive, all but the slow P-256
+    // signature, or one.
+    count := parse.value<usize>(program.args[2]) catch 4
+    only := Names.len
+    skip_slow := false
+    if program.args.len > 3 {
+      skip_slow = core.equal_constant_time(program.args[3], "fast")
+      if !skip_slow { only = find(program.args[3]) }
+    }
+    for name in 0..Names.len {
+      if (skip_slow && name == 10) || (only != Names.len && name != only) { continue }
+      // A first call outside the windows: SHA-256 picks its hardware path
+      // with cpuid once, on the first call.
+      prepare(name, 0)
+      run(name)
+      for k in 0..count {
+        prepare(name, k)
+        marker(0xC7000000 + #cast(u64, name))
+        run(name)
+        marker(0xC7E00000 + #cast(u64, name))
+      }
+    }
+    return
+  }
+  // time NAME SAMPLES REPEATS
+  name := find(program.args[2])
+  samples := parse.value<usize>(program.args[3]) catch 1000
+  repeats := parse.value<usize>(program.args[4]) catch 1
+  classes := mem_classes(samples)
+  if samples > times.len { #panic("too many samples") }
+  fixed: [64]u8
+  prepare(name, 0)
+  for i in 0..64 {
+    fixed[i] = secret[i]
+  }
+  for s in 0..samples {
+    // Class 1: a random secret; an equality's operands then differ at the
+    // first byte and an open's wrong tag byte moves.
+    prepare(name, 4)
+    if classes[s] == 0 {
+      for i in 0..64 {
+        secret[i] = fixed[i]
+        other[i] = fixed[i]
+      }
+    }
+    start := time.monotonic()
+    for r in 0..repeats {
+      run(name)
+    }
+    times[s] = time.monotonic() - start
+  }
+  for s in 0..samples {
+    io.println("{} {}", classes[s], times[s])
+  }
+}
+
+storage_classes: [65536]u8
+times: [65536]i64
+
+fn mem_classes(samples: usize) []u8 {
+  for i in 0..samples {
+    storage_classes[i] = next() & 1
+  }
+  return storage_classes[..samples]
+}

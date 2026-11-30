@@ -22,7 +22,7 @@ ONLY={name.strip() for name in os.environ.get('DYN_TEST_ONLY','').split(',') if 
 SERIAL_PREFIXES=('window-','vulkan-','ui-','native-ui','scale-benchmark','performance-','compile-budget',
                  'inlining-hot-budget','inlining-expressions','ssa-byte-count','kernels',
                  'bare-ssa-cases','bare-ssa-panic','no-llvm','vendor-','release-bundle','release-cache',
-                 'benchmark','optimization-benchmark')
+                 'benchmark','optimization-benchmark','crypto-ct')
 queue=[]
 def run(*command, timeout=300):
     queue.append(([str(c) for c in command], timeout))
@@ -195,6 +195,7 @@ run(sys.executable, ROOT/'tests/pool.py')
 run(sys.executable, ROOT/'tests/arena-stale-use.py', timeout=900)
 run(sys.executable, ROOT/'tests/script-mode.py')
 run(sys.executable, ROOT/'tests/fiber-platforms.py', timeout=600)
+run(sys.executable, ROOT/'tests/crypto-ct.py', timeout=1200)
 run(sys.executable, ROOT/'tests/sort-algorithms.py')
 run(sys.executable, ROOT/'tests/sort-by.py')
 run(sys.executable, ROOT/'tests/typed-reads.py')
