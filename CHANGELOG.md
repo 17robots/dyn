@@ -116,6 +116,10 @@ user cycles, the minimum of five runs, on the lang-compare programs
   `whole[b..b + n]` below `n`, since `(b + n) - b` now folds to `n` for any
   `n`. `for at >= used`, where `at` can wrap, keeps its check. The
   lang-compare parser runs 2-3% fewer instructions.
+- Division and remainder of a value below 2^32 (a `u32`, or a loop that
+  keeps dividing one, as a digit loop does) by a constant use a 32-bit
+  magic number: one `imul` and a shift instead of a 128-bit `mul` and its
+  fixed registers.
 
 ## 0.1.0-preview.51
 

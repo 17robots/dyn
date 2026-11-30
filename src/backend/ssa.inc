@@ -183,6 +183,9 @@ typedef struct {
   unsigned vectorized, reason;
   const DynIrStmt *scalar_loop; /* versioned loop now lowering its scalar path */
   bool calls;
+  /* ssa_divisions: quotients of dividends below 2^32 (ssa_fits32_walk). */
+  int32_t narrow_quotients[16];
+  unsigned narrow_quotient_count;
   uint32_t check_origin;
   /* #asm blocks of this function (SO_ASM aux), and the output value of each
      operand of the last one (DYN_EXPR_ASM_RESULT). */
@@ -7539,10 +7542,59 @@ static void ssa_division_pair(Ssa *s, uint32_t b, uint32_t *k, uint32_t id,
 /* Division by a constant becomes shifts or a multiply by its reciprocal
    (Granlund and Montgomery, as libdivide computes it). The checks before it
    already ran; the result is bit-identical to the hardware division. */
+/* For every x < 2^32, x / d == (x * m) >> (32 + shift) with m < 2^32, so
+   the product fits in 64 bits. m = ceil(2^(32 + shift) / d); its error
+   e = m * d - 2^(32 + shift) keeps the quotient exact while e * (2^32 - 1)
+   < 2^(32 + shift). The smallest such shift is used. */
+static bool ssa_magic32(uint64_t d, uint64_t *m, unsigned *shift) {
+  if (d < 2 || d >= (UINT64_C(1) << 32)) return false;
+  /* 2^63 at most: every step fits in 64 bits (error < d < 2^32). */
+  for (unsigned sh = 0; sh < 32; ++sh) {
+    uint64_t power = UINT64_C(1) << (32 + sh);
+    uint64_t magic = (power + d - 1) / d;
+    if (magic >= (UINT64_C(1) << 32)) return false;
+    uint64_t error = magic * d - power;
+    if (error * UINT64_C(0xFFFFFFFF) < power) { *m = magic; *shift = sh; return true; }
+  }
+  return false;
+}
+/* Whether x is below 2^32 where block runs: by its range, or because it
+   only shrinks a value that is (a copy, an unsigned division by a constant,
+   a right shift, a mask). A loop phi is, by induction, when each arm is
+   while the phi itself is assumed to be (`rest = rest / 10`). */
+static bool ssa_fits32_walk(Ssa *s, int32_t x, uint32_t block, int32_t assumed, unsigned depth) {
+  if (x < 0 || depth > 8) return false;
+  if (x == assumed) return true;
+  for (unsigned i = 0; i < s->narrow_quotient_count; ++i) if (s->narrow_quotients[i] == x) return true;
+  uint64_t lo, hi;
+  ssa_range(s, x, block, &lo, &hi, 0);
+  if (hi <= 0xFFFFFFFFu) return true;
+  SsaValue *v = &s->values[x];
+  uint64_t c;
+  switch (v->op) {
+  case SO_COPY: return ssa_fits32_walk(s, v->a, block, assumed, depth + 1);
+  case SO_DIV: return !v->aux2 && ssa_is_const(s, v->b, &c) && c >= 1 && ssa_fits32_walk(s, v->a, block, assumed, depth + 1);
+  case SO_SHR: return (ssa_is_const(s, v->b, &c) && c >= 32 && c < 64) || ssa_fits32_walk(s, v->a, block, assumed, depth + 1);
+  case SO_AND: return ssa_fits32_walk(s, v->a, block, assumed, depth + 1) || ssa_fits32_walk(s, v->b, block, assumed, depth + 1);
+  case SO_EXT: return !v->aux2 && v->aux <= 32;
+  case SO_LOAD: return !(v->aux2 >> 8 & 1) && !(v->aux2 >> 9 & 1) && (v->aux2 & 0xff) <= 32;
+  case SO_PHI:
+    if (assumed >= 0 || !v->count) return false;
+    for (uint32_t p = 0; p < v->count; ++p)
+      if (!ssa_fits32_walk(s, ssa_resolve(s, (int32_t)s->lists[v->list + p]), block, x, depth + 1)) return false;
+    return true;
+  default: return false;
+  }
+}
+static bool ssa_fits32_known(Ssa *s, int32_t x, uint32_t block, const int32_t *known, unsigned count) {
+  for (unsigned i = 0; i < count; ++i) if (known[i] == x) return true;
+  return ssa_fits32_walk(s, x, block, -1, 0);
+}
 static void ssa_divisions(Ssa *s, const uint32_t *order, uint32_t n) {
   /* Pair targets use the ISA's division helpers; reciprocal reduction would
      introduce SO_MULH, which their slot emitter does not implement. */
   if (s->ctx->rv32 || s->ctx->t32) return;
+  s->narrow_quotient_count = 0;
   uint32_t recent[64]; bool initialized = false; unsigned pair_budget = 32;
   for (uint32_t i = 0; i < n; ++i) {
     uint32_t b = order[i];
@@ -7559,6 +7611,9 @@ static void ssa_divisions(Ssa *s, const uint32_t *order, uint32_t n) {
       if (d == 0) continue;
       bool sign = v->aux2 != 0, rem = v->op == SO_REM;
       int32_t x = v->a, q;
+      uint64_t magic;
+      unsigned magic_shift;
+      bool fits = !sign && ssa_fits32_known(s, x, b, s->narrow_quotients, s->narrow_quotient_count);
       if (sign && (int64_t)d <= 1) continue; /* negative divisors keep IDIV */
       if (!sign && d == 1) { ssa_replace(s, id, rem ? ssa_insert(s, b, &k, SO_CONST, -1, -1, 0, 0) : x); continue; }
       unsigned log = 63 - (unsigned)__builtin_clzll(d);
@@ -7574,6 +7629,12 @@ static void ssa_divisions(Ssa *s, const uint32_t *order, uint32_t n) {
         int32_t bias = ssa_insert(s, b, &k, SO_SHR, sh63, ssa_insert(s, b, &k, SO_CONST, -1, -1, 64 - log, 0), 0, 0);
         int32_t biased = ssa_insert(s, b, &k, SO_ADD, x, bias, 0, 0);
         q = ssa_insert(s, b, &k, SO_SAR, biased, ssa_insert(s, b, &k, SO_CONST, -1, -1, log, 0), 0, 0);
+      } else if (fits && d < (UINT64_C(1) << 32) && ssa_magic32(d, &magic, &magic_shift)) {
+        /* A dividend below 2^32 (a u32 value, as a digit loop's) takes a
+           32-bit magic number: x * m fits in 64 bits, so one IMUL and a
+           shift replace MUL's 128-bit product and its fixed registers. */
+        int32_t product = ssa_insert(s, b, &k, SO_MUL, x, ssa_insert(s, b, &k, SO_CONST, -1, -1, (int64_t)magic, 0), 0, 0);
+        q = ssa_insert(s, b, &k, SO_SHR, product, ssa_insert(s, b, &k, SO_CONST, -1, -1, 32 + magic_shift, 0), 0, 0);
       } else if (!sign) {
         uint64_t r, m = ssa_divide_wide(UINT64_C(1) << log, d, &r), e = d - r;
         bool add = e >= (UINT64_C(1) << log);
@@ -7600,6 +7661,10 @@ static void ssa_divisions(Ssa *s, const uint32_t *order, uint32_t n) {
         int32_t product = ssa_insert(s, b, &k, SO_MUL, q, ssa_insert(s, b, &k, SO_CONST, -1, -1, (int64_t)d, 0), 0, 0);
         q = ssa_insert(s, b, &k, SO_SUB, x, product, 0, 0);
       }
+      /* A quotient or remainder of a dividend below 2^32 is below it too,
+         however it was computed: later divisions of it (a phi of it) can
+         use the 32-bit form. */
+      if (fits && s->narrow_quotient_count < 16) s->narrow_quotients[s->narrow_quotient_count++] = q;
       ssa_replace(s, id, q);
     }
   }

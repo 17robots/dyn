@@ -47,7 +47,9 @@ a store, call, copy, or other memory effect invalidates them, a
 range prover that removes bounds and overflow checks it can prove (including
 a counter counting down from an index already checked, `for at > used { at
 -= 1; line[at] = ... }`, and `whole[b..b + n]`, whose length folds to `n`), division
-by constants through multiplication, and loop-invariant code motion. Small
+by constants through multiplication (a dividend below 2^32 takes a 32-bit
+magic number, `ssa_magic32`: one `imul` and a shift), and loop-invariant
+code motion. Small
 structs in frame memory that never escape (literals, call results, by-value
 parameters) are forwarded: loads take the stored values, copies out of them
 become plain stores, and stores nothing reads are removed. A `case` on a call's result, which `try` and `catch` lower to, reads the
