@@ -59,7 +59,7 @@ pub fn init_with<K, V>(m: *Map<K, V>, arena: *mem.Arena, hash_key: fn(u64, K) u6
 // for text, bools, and integers; enums and pointers fall back to tag/address bits.
 fn default_hash<K>(seed: u64, key: K) u64 {
   case K {
-    str, []u8 => { return text_hash(seed, key) }
+    []const u8, []u8 => { return text_hash(seed, key) }
     bool => {
       if key { return integer_hash(seed, 1) }
       return integer_hash(seed, 0)
@@ -83,7 +83,7 @@ fn default_hash<K>(seed: u64, key: K) u64 {
 
 fn default_equal<K>(left: K, right: K) bool {
   case K {
-    str, []u8 => { return text_equal(left, right) }
+    []const u8, []u8 => { return text_equal(left, right) }
     bool, u8, u16, u32, u64, usize, i8, i16, i32, i64, isize => { return left == right }
     _ => {
       if #sizeof(K) == 8 { return #cast(*const u64, &left).* == #cast(*const u64, &right).* }

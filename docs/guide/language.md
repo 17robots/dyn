@@ -205,8 +205,8 @@ and bytes read from files, sockets, or the OS arrive unchecked. Text APIs that r
 say so and validate; check external input with `utf8.valid` from `core/unicode/utf8` before
 treating it as text. `const` prevents writes through this view only: another `[]u8` alias of the
 same memory can still change the bytes. Character literals are untyped integer constants holding a Unicode scalar value:
-they take any expected integer type the value fits, and default to `u32`. `str` is a built-in
-alias for `[]const u8`, so `names: []str` and `fn greet(name: str)` read well.
+they take any expected integer type the value fits, and default to `u32`. Text is always written
+`[]const u8`; the old `str` alias is a reserved word and an error (`dyn fix` rewrites it).
 
 A backtick string, `` `C:\temp\n` ``, is raw: no escape is processed and it may span lines, so
 `` `a\nb` `` is four bytes and a multi-line template keeps its newlines.
@@ -471,7 +471,7 @@ A function that can fail says so in its result type. `T!E` returns a `T` or fail
 one way to fail, such as a cipher given a bad key:
 
 ```dyn
-fn port(text: str) u16!parse.ParseErr {
+fn port(text: []const u8) u16!parse.ParseErr {
   value := try parse.u64_decimal(text)
   if value > 65535 { fail .TooLarge(0) }
   return #cast(u16, value)

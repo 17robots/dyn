@@ -19,7 +19,7 @@ fn native_err(code: isize) io.IoErr {
 
 // The master, unlocked, nonblocking and close-on-exec.
 fn native_open_master() isize {
-  path: str = "/dev/ptmx\0"
+  path: []const u8 = "/dev/ptmx\0"
   master := sys.syscall4(sys.Openat, AtWorkingDirectory, &path[0], MasterFlags, 0)
   if master < 0 { return master }
   unlocked: i32 = 0
@@ -41,7 +41,7 @@ fn native_open_peer(master: isize) isize {
   value := sys.syscall3(sys.Ioctl, master, GetNumber, &number)
   if value < 0 { return value }
   path: [32]u8
-  prefix: str = "/dev/pts/"
+  prefix: []const u8 = "/dev/pts/"
   for at in 0..prefix.len {
     path[at] = prefix[at]
   }

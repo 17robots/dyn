@@ -1329,26 +1329,9 @@ void lsp_call_hierarchy(long id, LspDocument *documents, size_t count,
 
 void lsp_type_format(LspSemantic *semantic, DynType type, char *out,
                      size_t capacity) {
-  char raw[512];
-  dyn_type_format(&semantic->ast, type, &semantic->source, raw, sizeof(raw));
-  static const char spelled[] = "[]const u8";
-  size_t spelled_length = sizeof(spelled) - 1;
-  size_t at = 0;
   if (!capacity)
     return;
-  for (const char *c = raw; *c && at + 1 < capacity;) {
-    if (!strncmp(c, spelled, spelled_length) &&
-        !isalnum((unsigned char)c[spelled_length]) && c[spelled_length] != '_') {
-      if (at + 3 >= capacity)
-        break;
-      memcpy(out + at, "str", 3);
-      at += 3;
-      c += spelled_length;
-      continue;
-    }
-    out[at++] = *c++;
-  }
-  out[at] = 0;
+  dyn_type_format(&semantic->ast, type, &semantic->source, out, capacity);
 }
 
 static void lsp_unmangle_name(const char *text, size_t length,

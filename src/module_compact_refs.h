@@ -26,6 +26,13 @@ static int validate_compact_ref(Resolver *r, const DynSource *s, const ExpSnapsh
                                 uint32_t id, const char *directory, char **aliases,
                                 char **targets, size_t count, const DynScopeIndex *locals) {
   const ExpNode *nodes = tree->nodes, *node = &nodes[id];
+  if (node->kind == EXP_PRIMITIVE && node->end - node->start == 3 && !memcmp(s->text + node->start, "str", 3)) {
+    /* The str alias is gone; the word stays reserved so it cannot mean
+       anything else. */
+    dyn_diagnostic_fix(s, node->start, node->start, node->end, "[]const u8", true);
+    dyn_diagnostic_source("error", s, node->start, node->end, "'str' was removed: write []const u8");
+    return 1;
+  }
   uint32_t first = node->first;
   if (first == UINT32_MAX) return 0;
   int errors = 0;

@@ -3,7 +3,7 @@ use mem "heap/mem"
 use fiber "std/fiber"
 use "core/slice"
 
-fn check(ok: bool, what: str) {
+fn check(ok: bool, what: []const u8) {
   if !ok { #panic(what) }
 }
 

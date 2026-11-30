@@ -109,7 +109,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-export-') as temporary:
         ('export count := 3\n', ['export declares a function']),
         ('export fn h "h"(items: []u8) {\n}\n', ['export fn parameter needs a C boundary type']),
         ('export fn h "h"(value: any) {\n}\n', ['export fn parameter needs a C boundary type']),
-        ('export fn i "i"() str {\n  return "x"\n}\n', ['export fn result needs a C boundary type']),
+        ('export fn i "i"() []const u8 {\n  return "x"\n}\n', ['export fn result needs a C boundary type']),
         ('enum Bad {\n  Broken\n}\n\nexport fn j "j"() u32!Bad {\n  return 1\n}\n',
          ['export fn result needs a C boundary type']),
         ('export fn k<T> "k"(value: T) {\n}\n', ['export fn cannot be generic']),

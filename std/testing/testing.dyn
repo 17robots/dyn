@@ -15,7 +15,7 @@ pub fn expect_false(condition: bool, message: []const u8) {
 // compares by content; other values with ==.
 pub fn expect_equal<T>(left, right: T, message: []const u8) {
   case T {
-    str, []u8 => {
+    []const u8, []u8 => {
       if !bytes.equal(left, right) { #panic(message) }
     }
     _ => {

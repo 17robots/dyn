@@ -354,6 +354,9 @@ each source directory.
 - `dyn fix` writes `Enum.Variant` as `.Variant` wherever exactly that enum is
   expected (rule 5), and `_ = f()` of a call that returns nothing as `f()`,
   so code keeps one spelling. Both spellings still compile.
+- (breaking) The `str` alias is removed: text is written `[]const u8`. `str`
+  stays a reserved word, and each use is an error whose fix `dyn fix`
+  applies. Hovers in the language server show `[]const u8` too.
 
 ## 0.1.0-preview.50
 

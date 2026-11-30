@@ -611,7 +611,7 @@ void lsp_completion(long id, LspDocument *documents, size_t count,
     const char *words[] = {"pub",      "type",     "const", "else",
                            "return",   "true",     "false", "nil",
                            "try",      "catch",    "fail",  "errdefer",
-                           "nocopy",   "str",      "break", "continue"};
+                           "nocopy",   "break",    "continue"};
     for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); ++i)
       at += (size_t)lsp_bounded_printf(
           body + at, capacity - at,

@@ -324,8 +324,8 @@ class Contracts(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='dyn-target-family-') as directory:
             root = Path(directory)
             (root / 'main.dyn').write_text('fn main() { if platform_name().len == 0 { #panic("family") } }\n')
-            (root / 'unix.dyn').write_text('#target(family: unix)\nfn platform_name() str { return "unix" }\n')
-            (root / 'windows.dyn').write_text('#target(family: windows)\nfn platform_name() str { return "windows" }\n')
+            (root / 'unix.dyn').write_text('#target(family: unix)\nfn platform_name() []const u8 { return "unix" }\n')
+            (root / 'windows.dyn').write_text('#target(family: windows)\nfn platform_name() []const u8 { return "windows" }\n')
             for target in ['x86_64-linux', 'x86_64-macos', 'aarch64-macos', 'x86_64-windows', 'aarch64-windows']:
                 with self.subTest(target=target):
                     result = subprocess.run([DYN, 'check', directory, '--quiet', '--target', target], capture_output=True, text=True)

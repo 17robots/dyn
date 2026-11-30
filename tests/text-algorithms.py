@@ -107,10 +107,10 @@ use utf8 "core/unicode/utf8"
 use "core/bytes"
 use "heap/io"
 use "core/panic"
-const Texts: [COUNT]str = [
+const Texts: [COUNT][]const u8 = [
   TEXTS
 ]
-const Queries: [COUNT]str = [
+const Queries: [COUNT][]const u8 = [
   QUERIES
 ]
 fn main() {
@@ -200,15 +200,15 @@ DIFF = r'''use diff "heap/text/diff"
 use "heap/io"
 use "heap/mem"
 use "core/panic"
-const Olds: [COUNT]str = [
+const Olds: [COUNT][]const u8 = [
   OLDS
 ]
-const News: [COUNT]str = [
+const News: [COUNT][]const u8 = [
   NEWS
 ]
 const Bounds: [COUNT]usize = [BOUNDS]
 storage: [1048576]u8
-fn kind_name(kind: diff.HunkKind) str {
+fn kind_name(kind: diff.HunkKind) []const u8 {
   case kind {
     .Insert => { return "insert" }
     .Delete => { return "delete" }
@@ -285,10 +285,10 @@ assert inexact > 10, inexact
 
 POSITION = r'''use position "core/text/position"
 use "core/panic"
-fn offset(text: str, line: usize, column: usize, unit: position.Unit) usize {
+fn offset(text: []const u8, line: usize, column: usize, unit: position.Unit) usize {
   return position.offset_from_position(text, position.Position{ line: line, column: column }, unit) catch 9999
 }
-fn at(text: str, value: usize, unit: position.Unit, line: usize, column: usize) bool {
+fn at(text: []const u8, value: usize, unit: position.Unit, line: usize, column: usize) bool {
   found := position.position_from_offset(text, value, unit)
   return found.line == line && found.column == column
 }
@@ -339,18 +339,18 @@ JSONRPC = r'''use jsonrpc "core/encoding/jsonrpc"
 use parse "core/parse"
 use "core/bytes"
 use "core/panic"
-fn failure(decoder: *jsonrpc.Decoder, input: str) parse.ParseErr {
+fn failure(decoder: *jsonrpc.Decoder, input: []const u8) parse.ParseErr {
   _ = jsonrpc.decode(decoder, input) catch err { return err }
   #panic("decode should fail")
 }
-fn invalid(input: str) usize {
+fn invalid(input: []const u8) usize {
   decoder := jsonrpc.Decoder{}
   case failure(&decoder, input) {
     .Invalid(offset) => { return offset }
     _ => { #panic("expected Invalid") }
   }
 }
-fn too_large(decoder: *jsonrpc.Decoder, input: str) bool {
+fn too_large(decoder: *jsonrpc.Decoder, input: []const u8) bool {
   case failure(decoder, input) {
     .TooLarge(_) => { return true }
     _ => { return false }
@@ -425,13 +425,13 @@ use "core/bytes"
 use "heap/mem"
 use "core/panic"
 arena: *mem.Arena
-fn uri(path: str, style: url.PathStyle) str {
+fn uri(path: []const u8, style: url.PathStyle) []const u8 {
   return url.file_uri_from_path(arena, path, style) catch { return "!" }
 }
-fn path(text: str, style: url.PathStyle) str {
+fn path(text: []const u8, style: url.PathStyle) []const u8 {
   return url.path_from_file_uri(arena, text, style) catch { return "!" }
 }
-fn path_failure(text: str, style: url.PathStyle) parse.ParseErr {
+fn path_failure(text: []const u8, style: url.PathStyle) parse.ParseErr {
   mark := mem.arena_used(arena)
   _ = url.path_from_file_uri(arena, text, style) catch err {
     panic.assert(mem.arena_used(arena) == mark, "nothing pushed on failure")

@@ -19,7 +19,7 @@ fn native_err(code: isize) io.IoErr {
 
 // The master, granted, unlocked, nonblocking and close-on-exec.
 fn native_open_master() isize {
-  path: str = "/dev/ptmx\0"
+  path: []const u8 = "/dev/ptmx\0"
   master := sys.syscall3(sys.Open, &path[0], MasterFlags, 0)
   if master < 0 { return master }
   value := sys.syscall3(sys.Ioctl, master, Grant, 0)

@@ -461,7 +461,7 @@ class Contracts(unittest.TestCase):
         comp_res = next(r['result'] for r in responses if r.get('id') == 11)
         items = comp_res['items'] if isinstance(comp_res, dict) else comp_res
         labels = {item['label'] for item in items}
-        for kw in ('try', 'catch', 'fail', 'errdefer', 'nocopy', 'str', '#take', '#slice'):
+        for kw in ('try', 'catch', 'fail', 'errdefer', 'nocopy', '#take', '#slice'):
             self.assertIn(kw, labels)
 
     def test_enum_shorthand_completion_follows_checked_context(self):
@@ -497,8 +497,8 @@ class Contracts(unittest.TestCase):
     def test_fill_fields_spells_struct_literals_and_hover_spells_str(self):
         self.file('types/module.dyn', 'pub struct Inner { n: i32 }\npub struct Record { inner: Inner, flag: bool }\n')
         text = ('use t "./types"\nstruct Local { x: i32 }\n'
-                'struct Outer { local: Local, record: t.Record, name: str }\n'
-                'fn greet(name: str, parts: [][]const u8) str { return name }\n'
+                'struct Outer { local: Local, record: t.Record, name: []const u8 }\n'
+                'fn greet(name: []const u8, parts: [][]const u8) []const u8 { return name }\n'
                 'fn main() {\n value := Outer{\n }\n _ = value\n _ = greet\n}\n')
         path = self.file('main.dyn', text)
         point = {'line': 6, 'character': 1}
@@ -517,7 +517,7 @@ class Contracts(unittest.TestCase):
         result = subprocess.run([DYN, 'check', str(self.root), '--quiet'], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         hover = next(r['result'] for r in responses if r.get('id') == 3)
-        self.assertIn('fn greet(name: str, parts: []str) str', hover['contents']['value'])
+        self.assertIn('fn greet(name: []const u8, parts: [][]const u8) []const u8', hover['contents']['value'])
 
     def test_default_utf16_positions_and_edits(self):
         text = 'fn main() { /* 😀 */ missing() }\n'

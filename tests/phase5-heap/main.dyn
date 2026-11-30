@@ -2,7 +2,7 @@ use io "heap/io"
 use mem "heap/mem"
 use heap "heap/mem/heap"
 
-fn check(ok: bool, what: str) {
+fn check(ok: bool, what: []const u8) {
   if !ok { #panic(what) }
 }
 

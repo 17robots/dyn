@@ -5,7 +5,7 @@ use thread "std/thread"
 use pool "std/thread/pool"
 use atomic "core/sync/atomic"
 
-fn check(ok: bool, what: str) {
+fn check(ok: bool, what: []const u8) {
   if !ok { #panic(what) }
 }
 

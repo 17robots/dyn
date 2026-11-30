@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end tests for Phase 2: <T> generics, compile-time case T, str,
+"""End-to-end tests for Phase 2: <T> generics, compile-time case T, text,
 core/slice, and the std/container value types."""
 import os
 from pathlib import Path
@@ -43,7 +43,7 @@ fn narrow_to<T, U>(x: U) T {
 
 fn hash_tag<K>(key: K) u64 {
   case K {
-    str, []u8 => { return #cast(u64, key.len) + 100 }
+    []const u8, []u8 => { return #cast(u64, key.len) + 100 }
     bool => {
       if key { return 201 }
       return 200
@@ -72,9 +72,9 @@ fn main() {
   if narrow_to<u8>(65) != 65 { #panic("partial explicit type args") }
 
   // 2. Generic struct & enum literals + nested >> closing
-  p := Pair<str, u32>{ first: "dyn", second: 42 }
-  if p.first.len != 3 || p.second != 42 { #panic("Pair<str, u32>") }
-  nested := Pair<str, Pair<u8, u16>>{ first: "ok", second: Pair<u8, u16>{ first: 7, second: 9 } }
+  p := Pair<[]const u8, u32>{ first: "dyn", second: 42 }
+  if p.first.len != 3 || p.second != 42 { #panic("Pair<[]const u8, u32>") }
+  nested := Pair<[]const u8, Pair<u8, u16>>{ first: "ok", second: Pair<u8, u16>{ first: 7, second: 9 } }
   if nested.second.first != 7 || nested.second.second != 9 { #panic("nested >>") }
   s := Slot<i32>.Full(123)
   case s {
@@ -90,7 +90,7 @@ fn main() {
   if apply_u32(double_it<u32>, 11) != 22 { #panic("pass f<T>") }
 
   // 4. Compile-time case T (non-taken arms including #assert(false) are skipped)
-  name: str = "hello"
+  name: []const u8 = "hello"
   if hash_tag(name) != 105 { #panic("case T str") }
   if hash_tag(true) != 201 { #panic("case T bool") }
   if hash_tag<u32>(5) != 305 { #panic("case T u32") }
@@ -122,7 +122,7 @@ fn main() {
   array.push(&nums, 20)
   if nums.items.len != 2 || nums.items[1] != 20 { #panic("array") }
 
-  counts: map.Map<str, u32>
+  counts: map.Map<[]const u8, u32>
   map.init(&counts, arena)
   map.upsert(&counts, "alpha", 0).* += 3
   map.upsert(&counts, "beta", 0).* += 7
@@ -191,4 +191,4 @@ with tempfile.TemporaryDirectory(prefix='dyn-phase2-') as tmp:
         assert res.returncode != 0, f'{tag}: expected failure, got success'
         assert expected in res.stderr, f'{tag}: expected {expected!r} in:\n{res.stderr}'
 
-print('PASS Phase 2 generics, compile-time case T, str, core/slice, generic containers')
+print('PASS Phase 2 generics, compile-time case T, text, core/slice, generic containers')

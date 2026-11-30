@@ -17,3 +17,8 @@ person.
 - `dyn fix` writes `Enum.Variant` as `.Variant` wherever exactly that enum is
   expected, and `_ = f()` of a call that returns nothing as `f()`. Both
   spellings compile; the fix keeps code to one.
+
+## Language
+
+- `str` is removed. `dyn fix` writes `[]const u8` in its place, in types,
+  generic arguments and compile-time `case` patterns.
