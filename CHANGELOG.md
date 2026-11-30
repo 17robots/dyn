@@ -100,7 +100,13 @@ transparent huge pages set to `always`.
   STATUS_STACK_OVERFLOW in release.
 - New target `x86_64-ios-simulator`, the iOS simulator on Intel Macs: the
   x86_64 macOS code and runtime in a Mach-O for the simulator platform.
-  Checked in the files only.
+  Checked in the files only: `tests/ios-simulator-macho.py` reads every
+  load command (only kinds a simulator executable may carry, one
+  `LC_BUILD_VERSION` with platform 7, minimum 13.0, SDK no older), the
+  segments' placement and protections, and the bound imports, which must
+  be in `runtime/libSystem.tbd` and in the MacOSX SDK's libSystem export
+  list that Zig bundles. The simulator SDK's own list is not available
+  offline, so that last check stands in for it.
 - iOS: starting processes is a build error. The new target property
   `processes` is `yes` on Linux, Android, macOS and Windows and `no` on
   iOS, WASI, the browser and bare metal; `std/process`'s spawning half
