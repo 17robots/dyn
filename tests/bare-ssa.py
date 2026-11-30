@@ -163,6 +163,45 @@ def arm_addends(path):
     namespace['explicit_arm_addends'](path)
 
 
+def resolve_riscv_calls(dump, image):
+    """The llvm-objdump listing with each RISC-V auipc/jalr call named by
+    its real target. llvm-objdump 19 does not pair the two instructions and
+    names the jalr target from its offset alone (a wrong symbol); later
+    releases print the real one, which this leaves as it is."""
+    data = Path(image).read_bytes()
+    mask = (1 << (64 if data[4] == 2 else 32)) - 1
+    symbols = []
+    for line in subprocess.run([os.environ.get('LLVM_NM', 'llvm-nm'), '-n', '--defined-only', str(image)],
+                               check=True, capture_output=True, text=True, timeout=60).stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 3 and parts[1] in 'tTwW':
+            symbols.append((int(parts[0], 16), parts[2]))
+    def name(target):
+        below = [(at, label) for at, label in symbols if at <= target]
+        if not below:
+            return None
+        at, label = max(below)
+        return f'<{label}>' if at == target else f'<{label}+{target - at:#x}>'
+    lines, high = [], None
+    for line in dump.splitlines():
+        fields = line.split('\t')
+        address = re.match(r'^\s*([0-9a-f]+):', line)
+        if address and len(fields) >= 3:
+            at, op, operands = int(address[1], 16), fields[1].strip(), fields[2]
+            low = re.match(r'(-?(?:0x[0-9a-f]+|\d+))\((\w+)\)', operands) if op == 'jalr' else None
+            if low and high and high[0] + 4 == at and high[1] == low[2]:
+                label = name((high[0] + high[2] + int(low[1], 0)) & mask)
+                if label:
+                    line = re.sub(r'\s*<[^>]*>$', '', line) + ' ' + label
+            upper = re.match(r'(\w+), (0x[0-9a-f]+|\d+)$', operands) if op == 'auipc' else None
+            high = None
+            if upper:
+                value = int(upper[2], 0)
+                high = (at, upper[1], (value - (1 << 20) if value >> 19 else value) << 12)
+        lines.append(line)
+    return '\n'.join(lines) + ('\n' if dump.endswith('\n') else '')
+
+
 def check_remarks(log, mode):
     remarks = {}
     for name, message in re.findall(r'^remark: (\w+): (.*)$', log, re.MULTILINE):
