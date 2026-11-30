@@ -5,9 +5,16 @@ second spellings, duplicate APIs and mixed result shapes, so each thing is
 written one way when the freeze starts. The audit behind it is
 `projects/prefreeze-audit/AUDIT.md` in the workspace.
 
-Run `dyn fix` on every source directory, then work through what `dyn check`
-still reports. Each section below says what `dyn fix` does and what needs a
-person.
+The same release carries the bare-metal and OS-development work; its
+breaking changes are in "System calls, atomics and bare metal" below.
+
+Make the edits marked "by hand" that stop a file from parsing first
+(`#syscall`), then run `dyn fix` on every source directory, once for each
+target its files are for (`--target aarch64-macos`, `--target
+x86_64-windows`, `--target riscv64-none`), and again until it applies 0
+fixes: an error in one file can hold back the fixes of another. Then work
+through what `dyn check` still reports. Each section below says what `dyn
+fix` does and what needs a person.
 
 ## Tooling
 
@@ -17,6 +24,35 @@ person.
 - `dyn fix` writes `Enum.Variant` as `.Variant` wherever exactly that enum is
   expected, and `_ = f()` of a call that returns nothing as `f()`. Both
   spellings compile; the fix keeps code to one.
+
+## System calls, atomics and bare metal
+
+- `#syscall` is removed (by hand; the error says what to write). Call
+  `sys.syscall0(number)` to `sys.syscall6(number, a, ..., f)` from
+  `std/os/linux/sys` or `std/os/macos/sys`, the digit being the number of
+  arguments: `#syscall(sys.Write, fd, p, n)` → `sys.syscall3(sys.Write, fd,
+  p, n)`. A file that wrote bare numbers needs `use sys
+  "std/os/linux/sys"`, and the numbers are now the architecture's own, not
+  x86-64's translated: write the named constant (`39` → `sys.Getpid`, `79`
+  → `sys.Getcwd`, `9` → `sys.Mmap`) so the call is right on aarch64 and
+  riscv64 too. `sys.Dup2` and `sys.EpollWait` are `dup3` and `epoll_pwait`
+  off x86_64 and take one more argument, 0; aarch64 and riscv64 have no
+  `chmod` or `mkdir`, so use `sys.Fchmodat` and `sys.Mkdirat` with -100
+  (the working directory) first.
+- `std/sync`'s atomics moved to `core/sync/atomic`. `sync.AtomicU32`,
+  `AtomicU64`, `atomic_u32` and `atomic_u64` → `atomic.*` (`dyn fix`). Each
+  operation takes an ordering, so it is by hand: `sync.load_u32(&cell)` →
+  `atomic.load_u32(&cell, atomic.SeqCst)`, and the same for `store`,
+  `exchange`, `compare_exchange` and `fetch_add`, `_u32` and `_u64`, with
+  `use atomic "core/sync/atomic"`. SeqCst is what `std/sync` did; a weaker
+  ordering is a decision to make per call.
+- `core/arch/riscv64/sbi`'s `SbiError` → `SbiErr` (`dyn fix --target
+  riscv64-none`).
+- Readable symbols: a module's functions are named by import path in the
+  object file (`heap.io.println`, `drivers.uart.init`), not `dyn_m<hash>_`.
+  Assembly or a linker script that named a Dyn function by its old symbol
+  names it this way (by hand); an `export fn` keeps the exact symbol it
+  gives.
 
 ## Language
 

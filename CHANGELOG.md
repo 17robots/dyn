@@ -15,9 +15,10 @@ servers so they pick up the new `dyn`.
 ## Unreleased
 
 One breaking release: the bare-metal and OS-development work, then the
-pre-freeze cleanup. Run `dyn fix` on each source directory; it applies the
-renames of both parts. `#syscall` sites are migrated by hand (see
-"`#syscall` is gone" below).
+pre-freeze cleanup. [docs/migrations/prefreeze-cleanup.md](docs/migrations/prefreeze-cleanup.md)
+covers both: run `dyn fix` on each source directory, once per target and
+until it applies 0 fixes. `#syscall` sites, `std/sync` atomic operations
+(which now name an ordering) and `mem.clear` are migrated by hand.
 
 ### Bare metal and OS development
 
@@ -340,11 +341,8 @@ renames of both parts. `#syscall` sites are migrated by hand (see
 
 ### Pre-freeze cleanup
 
-Breaking: the pre-freeze cleanup
-([docs/migrations/prefreeze-cleanup.md](docs/migrations/prefreeze-cleanup.md)).
 This reopens the 2026-11-13 language freeze once, by explicit decision, so the
-language and std freeze with one spelling for each thing. Run `dyn fix` on
-each source directory.
+language and std freeze with one spelling for each thing.
 
 - `dyn fix` has three new kinds of row: renamed struct fields and enum
   variants, and calls whose shape changed, which it rewrites from a template
@@ -631,12 +629,18 @@ each source directory.
   `append(arena, &b, bytes)`, the fixed `append(&b, bytes) !` is removed, and
   `from_buffer(storage)` is `builder.Builder{ storage: storage }` (`dyn fix`
   for both renames).
+- (breaking) `#step` is removed: nothing outside its own tests used it. Write
+  a condition loop, `i := first` then `for i < last { ...; i += step }`.
 - The parser recognizes the expression builtins from the same table,
   `src/builtins.inc`, that the language server reads (`#step` and
   `#syscall` are gone from it), and the language server's snippets indent
   with two spaces instead of a tab.
-- (breaking) `#step` is removed: nothing outside its own tests used it. Write
-  a condition loop, `i := first` then `for i < last { ...; i += step }`.
+- Fix: `#init(p)` in a program of 2048 or more functions, where bodies are
+  checked in parallel, failed with "failed to lower typed Dyn IR" for a
+  struct without field defaults, and made the native backend reject the
+  function for any other type.
+- Tests: `tests/arena-sparse` prints "sparse" instead of a resident size
+  that moved with the binary's layout.
 
 ## 0.1.0-preview.50
 
