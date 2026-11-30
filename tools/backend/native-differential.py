@@ -416,8 +416,7 @@ fn main() {{
   arena := mem.arena_from_buffer(backing[..])
   arguments := process.arguments(arena) catch {{ #panic("case index required") }}
   if arguments.len < 2 {{ #panic("case index required") }}
-  _ = numbers.value<u64>(arguments[1]) catch {{ #panic("bad case index") }}
-  index := numbers.parse<u64>(arguments[1])
+  index := numbers.value<u64>(arguments[1]) catch {{ #panic("bad case index") }}
   case index / 128 {{
 {arms}
     _ => {{ #panic("unknown case") }}
