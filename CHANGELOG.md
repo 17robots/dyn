@@ -14,6 +14,10 @@ servers so they pick up the new `dyn`.
 
 ## Unreleased
 
+- Editors: the language server's builtin completion and hover read one
+  table, `src/builtins.inc`: completion no longer offers the removed
+  `#instance` and `#offset` and now offers `#offsetof`, `#load` and
+  `#assert`, and every builtin has a hover.
 - Docs: rule 29 in the rules guide lists `#asm` with the other builtins
   (and no longer `#syscall`); the language guide's list is the same set.
 - `core/arch/riscv64/sbi`'s error enum is `SbiErr`, after the `<Noun>Err`

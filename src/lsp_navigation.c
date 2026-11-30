@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "lsp_internal.h"
+#include "builtins.inc"
 
 static void lsp_identifier_edits(const ExpSnapshotTree *tree, const LspDocument *document,
                                  const char *word, size_t word_length,
@@ -80,54 +81,14 @@ const char *lsp_builtin_hover(const char *text, size_t line, size_t character) {
     --a;
   while (b < end && (isalnum((unsigned char)*b) || *b == '_'))
     ++b;
-  struct {
-    const char *name, *hover;
-  } builtins[] = {
-      {"#cast", "#cast(type, value) -> type\nExplicitly converts compatible "
-                "numeric, integer, or pointer values."},
-      {"#bitcast", "#bitcast(type, value) -> type\nReinterprets equal-sized "
-                   "compatible scalar bits without numeric conversion."},
-      {"#reverse", "for item in #reverse(range_or_collection)\nVisits a range, "
-                   "array, or slice from its last value to its first."},
-      {"#wrapping", "#wrapping(expression)\nInteger arithmetic inside wraps, even under "
-                    "--check-overflow; for hashes, rotations and other code that means to wrap."},
-      {"#step", "for i in #step(first..last, step)\nVisits every step-th value of a "
-                "range from its first; #reverse(#step(...)) goes from the last."},
-      {"#sizeof", "#sizeof(type_or_value) -> usize\nReturns the compile-time "
-                  "size in bytes."},
-      {"#alignof", "#alignof(type_or_value) -> usize\nReturns the compile-time "
-                   "alignment in bytes."},
-      {"#max", "#max(integer_type) -> integer_type\nReturns the largest value of "
-               "the type, for this target's usize and isize."},
-      {"#min", "#min(integer_type) -> integer_type\nReturns the smallest value of "
-               "the type, for this target's usize and isize."},
-      {"#typeof", "#typeof(type_or_value) -> TypeInfo\nReturns reflection "
-                  "metadata for a type or value."},
-      {"#sqrt", "#sqrt(x: f64) -> f64\nCorrectly rounded square root: one instruction "
-                "where the target has it."},
-      {"#floor", "#floor(x: f64) -> f64\nRounds toward negative infinity."},
-      {"#ceil", "#ceil(x: f64) -> f64\nRounds toward positive infinity."},
-      {"#trunc", "#trunc(x: f64) -> f64\nRounds toward zero."},
-      {"#round", "#round(x: f64) -> f64\nRounds to the nearest integer, halves away from zero."},
-      {"#fma", "#fma(x, y, z) -> T\nx * y + z with one rounding, for f32 or f64."},
-      {"#volatile_load", "#volatile_load(T, address: usize) -> T\nExactly one access of an integer T "
-                         "(1, 2, 4 or 8 bytes), never removed, merged or reordered."},
-      {"#volatile_store", "#volatile_store(T, address: usize, value: T)\nExactly one store of an integer T "
-                          "(1, 2, 4 or 8 bytes), never removed, merged or reordered."},
-      {"#asm", "#asm(\"text {}\", operands...) or #asm({ \"line\" \"line\" }, operands...)\nInstructions of the "
-               "build target; each {} takes the next operand. Registers, widths, clobbers and memory effects come "
-               "from the instruction table; never removed or reordered."},
-      {"#panic", "#panic(message: []const u8) -> never\nRuns active defers, "
-                 "prints a stack trace, and terminates execution."},
-      {"#target", "#target(condition)\nIncludes a source file only when its "
-                  "structured target condition matches."},
-      {"#link", "#link(\"library\")\nDeclares a native library required when "
-                "this source file is included."},
-  };
+  /* The signature, a newline and what it does (builtins.inc). */
+  static char hover[512];
   size_t n = (size_t)(b - a);
-  for (size_t i = 0; i < sizeof(builtins) / sizeof(builtins[0]); ++i)
-    if (strlen(builtins[i].name) == n && !memcmp(a, builtins[i].name, n))
-      return builtins[i].hover;
+  for (size_t i = 0; i < sizeof(dyn_builtins) / sizeof(dyn_builtins[0]); ++i)
+    if (strlen(dyn_builtins[i].name) == n && !memcmp(a, dyn_builtins[i].name, n)) {
+      snprintf(hover, sizeof(hover), "%s\n%s", dyn_builtins[i].signature, dyn_builtins[i].doc);
+      return hover;
+    }
   return NULL;
 }
 
