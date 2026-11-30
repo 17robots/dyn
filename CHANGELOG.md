@@ -79,6 +79,10 @@ seccomp filter forbids `openat2`).
   whose outputs are cached (DNA, debug) finishes in 21 ms instead of 40,
   and one after editing a file in 153 ms instead of 231. Existing cache
   entries are not reused once, as their keys change.
+- Finding the library functions a program can reach, so `dyn check` and
+  builds skip checking the rest, scans every body once on up to eight
+  threads and then walks the results, instead of scanning reachable bodies
+  one after another on one thread: about 5 ms less per DNA check or build.
 
 ### Memory
 
