@@ -66,7 +66,7 @@ highlighting) together. `grammar.lock.json` pins only the grammar that
 | `aarch64-none` (bare metal, QEMU virt board, EL1; UEFI applications) | Experimental; run under `qemu-system-aarch64` when installed, as an ELF, as a relocatable Linux arm64 Image (also loaded away from its link address) and as an EFI application under EDK2's `QEMU_EFI.fd`. See [bare metal](../guide/bare-metal.md#aarch64-none) |
 | `x86_64-none` (UEFI applications; kernels with runtime `"none"`, such as Limine's) | Experimental; EFI applications on the UEFI start runtime and with runtime `"none"` run under QEMU with OVMF when installed; `tests/limine` boots under Limine when installed |
 | `aarch64-android`, `x86_64-android` | Experimental; executables run here (aarch64 under `qemu-aarch64`); JNI and NativeActivity libraries run in a test loader with fake system libraries, not on a device. See [mobile](../guide/mobile.md) |
-| `aarch64-ios`, `aarch64-ios-simulator` | Experimental; the Mach-O files are checked, not run on a device or simulator |
+| `aarch64-ios`, `aarch64-ios-simulator`, `x86_64-ios-simulator` | Experimental; the Mach-O files are checked, not run on a device or simulator |
 | Vendor packages | Optional; qualified on Linux x86-64 |
 | Crypto and TLS | Known-answer and malformed-input tests; no independent audit |
 

@@ -45,11 +45,14 @@ static const DynTarget targets[] = {
      "bionic", "little", "64", true, false, false},
     {"x86_64-android", "x86_64-linux-android", "/system/bin/linker64", "x86_64", "linux", "sysv",
      "bionic", "little", "64", true, false, false},
-    /* iOS devices and the simulator on Apple silicon: Darwin and libSystem,
+    /* iOS devices and the simulators: Darwin and libSystem,
        as on macOS, in a Mach-O whose LC_BUILD_VERSION names the platform. */
     {"aarch64-ios", "arm64-apple-ios", NULL, "aarch64", "darwin", "aapcs",
      "system", "little", "64", true, false, false},
     {"aarch64-ios-simulator", "arm64-apple-ios-simulator", NULL, "aarch64", "darwin", "aapcs",
+     "system", "little", "64", true, false, false},
+    /* The iOS simulator on Intel Macs: the x86_64 macOS code and runtime. */
+    {"x86_64-ios-simulator", "x86_64-apple-ios-simulator", NULL, "x86_64", "darwin", "sysv",
      "system", "little", "64", true, false, false},
     {"x86_64-macos", "x86_64-apple-macosx", NULL, "x86_64", "darwin", "sysv",
      "system", "little", "64", true, false, false},

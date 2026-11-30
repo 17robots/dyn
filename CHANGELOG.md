@@ -50,6 +50,9 @@ transparent huge pages set to `always`.
   and guaranteed stack bytes, like the x86-64 one, so a fiber's stack
   overflow reports the same way. Checked by building and inspecting the
   code; not run, as no ARM64 Windows or Wine is at hand.
+- New target `x86_64-ios-simulator`, the iOS simulator on Intel Macs: the
+  x86_64 macOS code and runtime in a Mach-O for the simulator platform.
+  Checked in the files only.
 - iOS: starting processes is a build error. The new target property
   `processes` is `yes` on Linux, Android, macOS and Windows and `no` on
   iOS, WASI, the browser and bare metal; `std/process`'s spawning half

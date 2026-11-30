@@ -120,8 +120,9 @@ queue, a fiber and a child process under such a filter.
 
 ## iOS
 
-`--target aarch64-ios` (devices) and `--target aarch64-ios-simulator` (the
-simulator on Apple silicon) are the macOS target's code and runtime,
+`--target aarch64-ios` (devices), `--target aarch64-ios-simulator` (the
+simulator on Apple silicon) and `--target x86_64-ios-simulator` (the
+simulator on Intel Macs) are the macOS targets' code and runtime,
 linked against libSystem as on macOS, in a Mach-O whose `LC_BUILD_VERSION`
 says iOS (platform 2) or the iOS simulator (7), minimum iOS 13.0.
 Executables are position-independent with `LC_MAIN`, dyld and an ad-hoc

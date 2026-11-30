@@ -25,8 +25,8 @@ Android (aarch64-android, x86_64-android):
    callbacks against fake libandroid/liblog functions (x86_64 natively,
    aarch64 under qemu-aarch64).
 
-iOS (aarch64-ios, aarch64-ios-simulator):
-7. Executables are arm64 MH_EXECUTE with MH_PIE, LC_BUILD_VERSION platform
+iOS (aarch64-ios, aarch64-ios-simulator, x86_64-ios-simulator):
+7. Executables are arm64 (x86_64 for the Intel simulator) MH_EXECUTE with MH_PIE, LC_BUILD_VERSION platform
    iOS (2) or the simulator (7) with minos 13.0, dyld, libSystem, LC_MAIN
    and an ad-hoc code signature; dylibs are MH_DYLIB named @rpath/FILE.
    aarch64-macos output still says macOS.
@@ -227,14 +227,16 @@ with tempfile.TemporaryDirectory(prefix='dyn-mobile-') as directory:
     del ENV['DYN_LIBRARY_PATH']
 
     # iOS.
-    for target, platform in (('aarch64-ios', 2), ('aarch64-ios-simulator', 7), ('aarch64-macos', 1)):
+    for target, platform in (('aarch64-ios', 2), ('aarch64-ios-simulator', 7), ('x86_64-ios-simulator', 7),
+                             ('aarch64-macos', 1)):
         for mode in ([], ['--release']):
             label = f'{target}{" release" if mode else ""}'
             exe = work / f'{target}{len(mode)}'
             run(DYN, 'build', android / 'cli', '--target', target, '--output', exe, *mode)
             image = macho(exe)
-            expect(image['magic'] == 0xfeedfacf and image['cpu'] == 0x0100000c and image['filetype'] == 2,
-                   f'{label}: arm64 MH_EXECUTE')
+            cpu = 0x01000007 if target.startswith('x86_64') else 0x0100000c
+            expect(image['magic'] == 0xfeedfacf and image['cpu'] == cpu and image['filetype'] == 2,
+                   f'{label}: {"x86_64" if cpu == 0x01000007 else "arm64"} MH_EXECUTE')
             expect(image['flags'] & 0x200000, f'{label}: MH_PIE')
             build = command(image, 0x32)
             expect(build and struct.unpack_from('<III', build[0], 8) ==
@@ -263,6 +265,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-mobile-') as directory:
     (oses / 'darwin.dyn').write_text('#target(kernel: darwin)\nconst Family: []const u8 = "dyn-darwin"\n')
     (oses / 'other.dyn').write_text('#target(kernel: linux)\nconst Family: []const u8 = "dyn-linux"\n')
     for target, name, family in (('aarch64-ios', 'ios', 'darwin'), ('aarch64-ios-simulator', 'ios', 'darwin'),
+                                 ('x86_64-ios-simulator', 'ios', 'darwin'),
                                  ('aarch64-macos', 'macos', 'darwin'), ('x86_64-macos', 'macos', 'darwin'),
                                  ('x86_64-android', 'android', 'linux'), ('aarch64-android', 'android', 'linux'),
                                  ('x86_64-linux', 'linux', 'linux')):
@@ -298,7 +301,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-mobile-') as directory:
         (work / f'proc-{name}').mkdir()
         (work / f'proc-{name}' / 'main.dyn').write_text(text)
     errors = {'spawn': "'process.spawn' is for ", 'pty': 'std/process/pty is for ', 'unix': "'unix.spawn' is for "}
-    for target in ('aarch64-ios', 'aarch64-ios-simulator'):
+    for target in ('aarch64-ios', 'aarch64-ios-simulator', 'x86_64-ios-simulator'):
         for mode in ([], ['--release']):
             exe = work / f'proc-env-{target}{len(mode)}'
             run(DYN, 'build', work / 'proc-env', '--target', target, '--output', exe, *mode)
