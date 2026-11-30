@@ -139,7 +139,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-core-arch-') as temporary:
             out = run('timeout', '30', 'qemu-system-riscv64', '-machine', 'virt', '-smp', '2', '-bios', 'default',
                       '-nographic', '-kernel', image).stdout.replace('\r', '')
             out = out[out.index('sbi '):] if 'sbi ' in out else out
-            assert out == ('sbi 3000000 timer true hsm true\nok\nhart 1 started\ntick 1\n'
+            assert out == ('sbi 3000000 timer true hsm true\nok\nother hart started true\ntick 1\n'
                            'hart 5: invalid param true\n'), (mode, out)
     # The trap entry (core/arch/riscv64/trap_supervisor.dyn): every register
     # in the frame, in the documented order.

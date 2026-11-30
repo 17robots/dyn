@@ -8,14 +8,16 @@ use sbi "core/arch/riscv64/sbi"
 use "core/sync/atomic"
 use timer "core/embedded/timer"
 
-// One stack-limit word serves every hart: hart 1's stack is the lower half
+// One stack-limit word serves every hart: the second hart's stack is the lower half
 // of the board's stack region, above the limit.
 extern stack_bottom "__dyn_stack_bottom": u8
+// OpenSBI boots whichever hart wins its lottery, so the other one is started.
+extern boot_hart "dyn_boot_hart": usize
 started: atomic.AtomicU32
 ticks: atomic.AtomicU32
 
 export fn secondary "dyn_hook_hart_start"(hart: usize) {
-  atomic.store_u32(&started, #cast(u32, hart), atomic.Release)
+  atomic.store_u32(&started, #cast(u32, hart + 1), atomic.Release)
   _ = sbi.hart_stop() catch err { return }
 }
 
@@ -36,13 +38,14 @@ fn main() {
   sbi.console_putchar('k')
   sbi.console_putchar('\n')
   top := #cast(usize, &stack_bottom) + 512 * 1024
-  sbi.hart_start(1, arch.hart_entry(), top) catch err {
+  other := 1 - boot_hart
+  sbi.hart_start(other, arch.hart_entry(), top) catch err {
     io.println("hart_start failed")
     return
   }
   for atomic.load_u32(&started, atomic.Acquire) == 0 {
   }
-  io.println("hart {} started", atomic.load_u32(&started, atomic.Acquire))
+  io.println("other hart started {}", atomic.load_u32(&started, atomic.Acquire) == #cast(u32, other + 1))
   arch.write_stvec(arch.trap_entry())
   arch.set_sie(arch.InterruptSupervisorTimer)
   arch.set_sstatus(arch.StatusSie)
