@@ -10,7 +10,8 @@ void dyn_cli_help(const char *command) {
       "Dyn compiler\n\nUsage: dyn <command> [options] <directory>\n\n"
       "Commands:\n  check    parse and validate module\n  fix      apply the fixes check reports, then check\n"
       "  vet      check module and report suspicious code\n  build    build "
-      "executable module\n  run      build and run executable module\n"
+      "executable module\n  run      build and run executable module, kept in the cache for the next run\n"
+      "  FILE.dyn run a script: dyn FILE.dyn ARGS, or a #!/usr/bin/env dyn line\n"
       "  test     discover and run test_* functions (including *_test.dyn)\n"
       "  bench    discover and run bench_* benchmarks in release mode\n"
       "  fuzz     discover and run fuzz_* targets with mutation inputs\n"
@@ -45,14 +46,47 @@ void dyn_cli_help(const char *command) {
       "  --diagnostics json  --check (fmt only)  --json (docs only)");
 }
 
+/* A first argument that is no command but a .dyn file, or a file that
+   starts with #!: the script form of run. */
+static bool dyn_cli_script(const char *word) {
+  static const char *commands[] = {"check", "fix", "vet", "build", "run", "test", "bench", "fuzz", "fmt",
+                                   "docs", "guide", "query", "lsp", "cache", "help", "version", "get"};
+  for (size_t i = 0; i < sizeof(commands) / sizeof(*commands); ++i)
+    if (!strcmp(word, commands[i])) return false;
+  if (word[0] == '-') return false;
+  size_t length = strlen(word);
+  FILE *file = fopen(word, "rb");
+  if (!file) return false;
+  char start[2] = {0};
+  bool shebang = fread(start, 1, 2, file) == 2 && start[0] == '#' && start[1] == '!';
+  fclose(file);
+  return shebang || (length > 4 && !strcmp(word + length - 4, ".dyn"));
+}
+
 int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
   memset(o, 0, sizeof(*o));
   o->debug_info = true;
   o->target = DYN_HOST_TARGET;
   if (argc < 2) return 2;
   o->command = argv[1];
+  /* `dyn script.dyn ARGS`, which a `#!/usr/bin/env dyn` line runs: every
+     word after the script is the program's. */
+  if (dyn_cli_script(argv[1])) {
+    o->command = "run";
+    o->input = argv[1];
+    o->run_arguments = argv + 2;
+    o->run_argument_count = (size_t)(argc - 2);
+    return 0;
+  }
   for (int i = 2; i < argc; ++i) {
     const char *a = argv[i];
+    /* After a run's input, the first word that is not an option starts
+       the program's arguments. */
+    if (o->input && a[0] != '-' && !strcmp(o->command, "run")) {
+      o->run_arguments = argv + i;
+      o->run_argument_count = (size_t)(argc - i);
+      break;
+    }
     if (strcmp(a, "--output") == 0 || strcmp(a, "--target") == 0 || strcmp(a, "--link") == 0 || strcmp(a, "--diagnostics") == 0 || strcmp(a, "--jobs") == 0 || strcmp(a, "--max-work") == 0 || strcmp(a, "--cpu") == 0 || strcmp(a, "--opt-level") == 0 || strcmp(a, "--sample-profile") == 0 || strcmp(a, "--profile-generate") == 0 || strcmp(a, "--profile-use") == 0 || strcmp(a, "--backend") == 0 || strcmp(a, "--filter") == 0 || strcmp(a, "--iterations") == 0 || strcmp(a, "--board") == 0 || strcmp(a, "--runtime") == 0 || strcmp(a, "--linker-script") == 0) {
       if (++i >= argc) {
         fprintf(stderr, "error: %s requires a value\n", a);
@@ -190,6 +224,9 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
     else if (strcmp(a, "--shared") == 0)
       o->shared = true;
     else if (strcmp(a, "--") == 0 && !strcmp(o->command, "run")) {
+      /* `dyn run --release -- script.dyn ARGS`: the word after -- is the
+         input when none came before. */
+      if (!o->input && i + 1 < argc) o->input = argv[++i];
       o->run_arguments = argv + i + 1;
       o->run_argument_count = (size_t)(argc - i - 1);
       break;

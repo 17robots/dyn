@@ -284,6 +284,30 @@ static void silent_diagnostic(const char *severity, const char *path, unsigned l
   (void)severity; (void)path; (void)line; (void)column; (void)end_line; (void)end_column; (void)message; (void)data;
 }
 static int execute_command(DynOptions *options, const char *compiler);
+/* The script a single-file run names, for its stamp; NULL for a directory. */
+static char single_file_path[4200];
+static const char *run_input_path(const DynOptions *options) {
+  if (!single_file_name) return NULL;
+  snprintf(single_file_path, sizeof(single_file_path), "%s/%s", options->input, single_file_name);
+  return single_file_path;
+}
+/* Runs a cached program in place of the compiler, so its exit status and
+   signals are the command's own. */
+static int run_executable(const char *program, const DynOptions *options) {
+  char **arguments = calloc(options->run_argument_count + 2, sizeof(char *));
+  if (!arguments) return 2;
+  arguments[0] = (char *)program;
+  for (size_t k = 0; k < options->run_argument_count; ++k) arguments[k + 1] = options->run_arguments[k];
+  fflush(stdout);
+#ifdef _WIN32
+  int result = dyn_host_spawn(arguments);
+#else
+  execv(program, arguments);
+  int result = dyn_host_spawn(arguments);
+#endif
+  free(arguments);
+  return result;
+}
 
 /* `dyn fix`: the certain fixes `dyn check` reports, collected and applied. */
 typedef struct FixEdit {
@@ -1040,6 +1064,28 @@ static int execute_command(DynOptions *options, const char *compiler) {
     options->no_cache = true;
     options->jobs = 1; /* Keep optimization diagnostics ordered. */
   }
+  /* Script mode: a run whose files are unchanged since the last one
+     executes the program it built then, without loading a source. */
+  char run_directory[4096] = {0};
+  char run_program[4200] = {0};
+  bool run_cached = false;
+  if (run && !harness_cmd && !options->no_cache && strcmp(context.target->arch, "wasm32") && !options->shared) {
+    char run_input[4096];
+    int n = single_file_name ? snprintf(run_input, sizeof(run_input), "%s/%s", options->input, single_file_name)
+                             : snprintf(run_input, sizeof(run_input), "%s", options->input);
+    run_cached = n > 0 && (size_t)n < sizeof(run_input) &&
+                 dyn_run_cache_directory(options, compiler, run_input, run_directory, sizeof(run_directory));
+#ifdef _WIN32
+    if (run_cached) snprintf(run_program, sizeof(run_program), "%s/program.exe", run_directory);
+#else
+    if (run_cached) snprintf(run_program, sizeof(run_program), "%s/program", run_directory);
+#endif
+    if (run_cached && !access(run_program, X_OK) && dyn_run_stamp_valid(run_directory)) {
+      if (options->verbose) fprintf(stderr, "cached %s\n", run_program);
+      if (options->timings) fprintf(stderr, "timing cached run %.3f ms\n", elapsed_ms(phase));
+      return run_executable(run_program, options);
+    }
+  }
   DynSources sources;
   int result = dyn_sources_load(&context, options->input, &sources);
   if (result) return result;
@@ -1118,7 +1164,8 @@ static int execute_command(DynOptions *options, const char *compiler) {
   if (!temporary_root) temporary_root = getenv("TEMP");
 #endif
   if (!temporary_root) temporary_root = "/tmp";
-  if (snprintf(run_output, sizeof(run_output), "%s/dyn-run-XXXXXX", temporary_root) >= (int)sizeof(run_output)) {
+  if (snprintf(run_output, sizeof(run_output), run_cached ? "%s/program-XXXXXX" : "%s/dyn-run-XXXXXX",
+               run_cached ? run_directory : temporary_root) >= (int)sizeof(run_output)) {
     dyn_sources_free(&sources);
     free(main_path);
     free(base);
@@ -1267,7 +1314,21 @@ static int execute_command(DynOptions *options, const char *compiler) {
       }
     }
   }
-  if (!result && !options->quiet) printf("built %s\n", options->no_link ? object : output);
+  /* A run prints only what the program prints. */
+  if (!result && !options->quiet && (!run || options->verbose))
+    fprintf(run ? stderr : stdout, "built %s\n", options->no_link ? object : output);
+  /* Keep the program for the next run, with the stamp that says when it
+     is still current. A stamp that cannot be written only costs a build. */
+  if (!result && run && run_cached) {
+    if (!rename(output, run_program)) {
+      if (!dyn_run_stamp_write(run_directory, &sources, options, compiler, run_input_path(options))) {
+        char stamp[4200];
+        snprintf(stamp, sizeof(stamp), "%s/stamp", run_directory);
+        remove(stamp);
+      }
+      output = run_program;
+    } else run_cached = false;
+  }
   if (!result && run) {
     char **arguments = calloc(options->run_argument_count + 2, sizeof(char *));
     if (!arguments) result = 2;
@@ -1278,8 +1339,8 @@ static int execute_command(DynOptions *options, const char *compiler) {
       result = dyn_host_spawn(arguments);
       free(arguments);
     }
-    remove(output);
-  }
+    if (!run_cached) remove(output);
+  } else if (run && run_cached) remove(output);
   dyn_sources_free(&sources);
   free(main_path);
   free(base);

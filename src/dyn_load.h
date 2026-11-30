@@ -1,5 +1,6 @@
 #ifndef DYN_LOAD_H
 #define DYN_LOAD_H
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -64,10 +65,11 @@ static inline size_t dyn_load_trivia(const char *text, size_t length, size_t at)
   }
 }
 
-/* Folds loaded-file contents into source keys. Failure must remain zero so
-   unavailable dependencies cannot accidentally produce reusable artifacts. */
-static inline uint64_t dyn_load_hash(uint64_t hash, const char *source_path, const char *text, size_t length) {
-  if (!hash) return 0;
+/* Calls visit with the path of every file text's #load calls read, in
+   order. Returns false when a call cannot be read exactly or visit does,
+   so an incomplete dependency list never passes for a complete one. */
+static inline bool dyn_load_scan(const char *source_path, const char *text, size_t length,
+                                 bool (*visit)(const char *path, void *context), void *context) {
   static const char marker[] = "#load";
   for (size_t i = 0; i + sizeof(marker) - 1 <= length; ++i) {
     size_t token = dyn_load_trivia(text, length, i);
@@ -85,26 +87,38 @@ static inline uint64_t dyn_load_hash(uint64_t hash, const char *source_path, con
     }
     if (length - i < sizeof(marker) - 1 || memcmp(text + i, marker, sizeof(marker) - 1)) continue;
     size_t at = dyn_load_trivia(text, length, i + sizeof(marker) - 1);
-    if (at >= length || text[at] != '(') return 0;
+    if (at >= length || text[at] != '(') return false;
     at = dyn_load_trivia(text, length, at + 1);
-    if (at >= length || text[at] != '"') return 0;
+    if (at >= length || text[at] != '"') return false;
     size_t start = ++at;
     while (at < length && text[at] != '"' && text[at] != '\n') {
-      if (text[at] == '\\') return 0;
+      if (text[at] == '\\') return false;
       ++at;
     }
-    if (at >= length || text[at] != '"') return 0;
+    if (at >= length || text[at] != '"') return false;
     char *path = dyn_load_path(source_path, text + start, at - start);
-    size_t size = 0;
-    unsigned char *data = path ? dyn_load_read(path, &size) : NULL;
+    bool ok = path && visit(path, context);
     free(path);
-    if (!data) return 0;
-    for (size_t j = 0; j < size; ++j)
-      hash = (hash ^ data[j]) * UINT64_C(1099511628211);
-    hash = (hash ^ size) * UINT64_C(1099511628211);
-    free(data);
+    if (!ok) return false;
     i = at;
   }
-  return hash;
+  return true;
+}
+static inline bool dyn_load_hash_file(const char *path, void *context) {
+  uint64_t *hash = (uint64_t *)context;
+  size_t size = 0;
+  unsigned char *data = dyn_load_read(path, &size);
+  if (!data) return false;
+  for (size_t j = 0; j < size; ++j)
+    *hash = (*hash ^ data[j]) * UINT64_C(1099511628211);
+  *hash = (*hash ^ size) * UINT64_C(1099511628211);
+  free(data);
+  return true;
+}
+/* Folds loaded-file contents into source keys. Failure must remain zero so
+   unavailable dependencies cannot accidentally produce reusable artifacts. */
+static inline uint64_t dyn_load_hash(uint64_t hash, const char *source_path, const char *text, size_t length) {
+  if (!hash) return 0;
+  return dyn_load_scan(source_path, text, length, dyn_load_hash_file, &hash) ? hash : 0;
 }
 #endif

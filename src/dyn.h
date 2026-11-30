@@ -356,6 +356,13 @@ int dyn_cache_command(const char *action);
 void dyn_cache_store(const DynSources *sources, const DynOptions *options, const char *compiler_path, const char *output);
 bool dyn_object_cache_restore(const DynSources *sources, const DynOptions *options, const char *compiler_path, const char *output, const char *object);
 void dyn_object_cache_store(const DynSources *sources, const DynOptions *options, const char *compiler_path, const char *output, const char *object);
+/* dyn run's program cache: the directory for this input and these options,
+   a stamp of every file the build read, and whether none changed since. */
+bool dyn_run_cache_directory(const DynOptions *options, const char *compiler_path, const char *input,
+                             char *directory, size_t capacity);
+bool dyn_run_stamp_write(const char *directory, const DynSources *sources, const DynOptions *options,
+                         const char *compiler_path, const char *single_file);
+bool dyn_run_stamp_valid(const char *directory);
 bool dyn_module_cache_restore(const DynSources *, size_t first, size_t count, unsigned chunk, unsigned chunks, uint64_t interface_hash, const DynOptions *, const char *compiler_path, const char *cache_root, const char *object);
 void dyn_module_cache_store(const DynSources *, size_t first, size_t count, unsigned chunk, unsigned chunks, uint64_t interface_hash, const DynOptions *, const char *compiler_path, const char *cache_root, const char *object);
 void dyn_diagnostic(const DynContext *, const char *, const char *, unsigned, unsigned, unsigned, unsigned, const char *);

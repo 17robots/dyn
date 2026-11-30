@@ -155,6 +155,15 @@ Additions only; nothing here changes existing code.
   instead of reading the next arena's memory at the same address, and on
   Windows it decommits rewound pages as Linux and macOS protect them.
   Without the flag nothing changes. Documented in the debugging guide.
+- Script mode: `dyn run` keeps the program it built in the cache with a
+  stamp of every file the build read, and the next run executes it
+  without loading a source when none changed (0.4 ms instead of 34 ms for
+  a script importing json, fs, http and process). `dyn FILE.dyn ARGS` runs
+  a script, so `#!/usr/bin/env dyn` works as a first line; the words after
+  a run's input go to the program without `--`, and `--` may come before
+  the input. `dyn run` no longer prints `built ...` on standard output
+  (`--verbose` prints it on standard error). See "Scripts" in the tools
+  guide.
 
 ## 0.1.0-preview.51
 

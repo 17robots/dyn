@@ -8,17 +8,58 @@
 | `dyn fix DIR` | Apply every certain fix `check` reports to the module's own files, repeat until none is left, then check |
 | `dyn vet DIR` | Check, then report suspicious but valid code; exits 1 on findings |
 | `dyn build DIR` | Build an executable (`--debug` default, or `--release`) |
-| `dyn run DIR` | Build and run; `dyn run DIR -- a b` passes `a b` to the program and returns its exit code |
+| `dyn run DIR` | Build and run; `dyn run DIR a b` passes `a b` to the program and returns its exit code. The program is cached: see [scripts](#scripts) |
+| `dyn FILE.dyn ARGS` | Run a script: the same as `dyn run FILE.dyn ARGS`, for a `#!/usr/bin/env dyn` line |
 | `dyn fmt DIR` | Format every file in the module: one statement per line, `} else {` on one line, two-space indentation, a space after commas, one on each side of a binary operator, assignment and `:=`, one after a declared name's colon (`name: type`, `field: value`), and a guard (`if` whose block is one return, break or continue, no else) on one line when it fits in 100 columns; `--check` only reports |
 | `dyn docs DIR` | Print public declarations and their contracts; `--json` for tools |
 | `dyn guide` | Print the guide built into this compiler: `--brief` for one page, or a topic such as `rules` |
 | `dyn query DIR` | Export a semantic program index as JSON |
 | `dyn lsp` | Run the language server on stdio |
+| `dyn cache` | Inspect or clean the shared compilation cache |
 
 `check`, `build`, `run` and `fmt` also take a single file: `dyn run hello.dyn` builds a
 module of that one file, which needs `fn main()` like a `main.dyn`. `dyn build hello.dyn`
 writes `./hello`.
-| `dyn cache` | Inspect or clean the shared compilation cache |
+
+## Scripts
+
+A single `.dyn` file runs like a script. Start it with `#!/usr/bin/env dyn`, make it
+executable, and run it by name:
+
+```text
+$ cat count.dyn
+#!/usr/bin/env dyn
+use "heap/io"
+use process "std/process"
+
+fn main() {
+  program := process.start()
+  io.println("{} arguments", program.args.len - 1)
+}
+$ chmod +x count.dyn
+$ ./count.dyn a b
+2 arguments
+```
+
+`dyn count.dyn a b` and `dyn run count.dyn a b` do the same. Every word after the script
+goes to the program; for `dyn run`, options come before the script (`dyn run --release
+count.dyn a`), or `--` ends them (`#!/usr/bin/env -S dyn run --release --`). The exit status
+is the program's, and `dyn run` prints nothing of its own unless `--verbose`.
+
+The first run builds the program and keeps it in the cache with a stamp: the size,
+modification time and contents hash of every file the build read (the script, each imported
+module's files, files read with `#load`, the compiler and its runtime objects) and the time of
+each module directory, which changes when a file is added or removed. A later run stats those
+files and, when none changed, executes the kept program without loading a source. A file whose
+time is within two seconds of the stamp is compared by contents, since a coarse clock may not
+show the edit. The key is the script's absolute path, the compiler, `DYN_SDK`, the target and
+the build options, so `--release` and debug programs are kept side by side. `--no-cache`
+builds into a temporary file and keeps nothing; `dyn cache clean` removes kept programs.
+
+On x86_64 Linux, a script that imports `heap/encoding/json`, `std/fs`, `std/net/http` and
+`std/process` (157 files) starts in 0.4 ms once kept, against 57 ms for the first run with an
+empty cache and 34 ms for a build that reuses cached objects, which is what every run did
+before. A one-file hello world: 0.3 ms kept, 15 ms on the first run.
 
 `dyn help` lists every option. Useful ones: `--target` to cross-compile,
 `--diagnostics json` for machine-readable errors, `--timings`, `--no-cache`

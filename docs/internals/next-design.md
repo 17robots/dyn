@@ -208,7 +208,7 @@ All `case` bindings use `Pattern(name)` or `Pattern(*name)`:
 - **Opt-in stackful fibers (`std/fiber` over `std/event`):**
   - ~20-line per-arch context switch, virtual-reserved stacks with guard pages, zero `async`/`await` coloring, zero bytes linked when unused. Enables high-concurrency servers with straight-line `try conn.read(buf)` code.
 - **Single-file scripting:**
-  - `dyn run script.dyn` directly on a single file (no directory required) + shebang support (`#!/usr/bin/env dyn run`).
+  - `dyn run script.dyn` directly on a single file (no directory required) + shebang support (`#!/usr/bin/env dyn`).
 - **Built-in `dyn test`, `dyn bench`, and `dyn fuzz`:**
   - `*_test.dyn` files excluded from normal builds and run by `dyn test` (`--filter`, `--race`, `--check-lifetimes`), `dyn bench` (warmup + median/p95/arena stats), and `dyn fuzz` (coverage-guided mutation using 1-instruction SSA basic-block edge counters).
 - **SSA backend performance:**
