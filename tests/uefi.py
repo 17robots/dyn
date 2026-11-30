@@ -25,12 +25,14 @@ release. Another target is an error.
 aarch64-none (the shipped uefi-aarch64 board): the same programs build as
 PE32+ for ARM64 (machine 0xaa64) whose entry is one branch to _start (the
 firmware calls with AAPCS64), with DIR64 base relocations; under
-qemu-system-aarch64 with EDK2's QEMU_EFI.fd (QEMU_AARCH64 and AAVMF name
-others) the runtime programs print, take the boot-services heap, read
-uefi.firmware() through core/arch/aarch64/uefi and return EFI_SUCCESS,
-101 after a panic or 104 after a stack overflow, debug and release, linked
-far above RAM; an efi_main program under runtime "none" prints through
-uefi.print and returns."""
+qemu-system-aarch64 with EDK2's firmware (found as tests/qemu_find.py
+describes: QEMU_AARCH64 and AAVMF, PATH, QEMU's firmware descriptors, the
+usual install paths; skipped when either is missing) the runtime programs
+print, take the boot-services heap, read uefi.firmware() through
+core/arch/aarch64/uefi and return EFI_SUCCESS, 101 after a panic or 104
+after a stack overflow, debug and release, linked far above RAM; an
+efi_main program under runtime "none" prints through uefi.print and
+returns."""
 import os
 from pathlib import Path
 import re
@@ -41,14 +43,15 @@ import subprocess
 import sys
 import tempfile
 import time
+from qemu_find import aarch64_flash, find_aarch64_firmware, find_qemu
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = Path(os.environ.get('BUILD', ROOT / 'build')).resolve()
 DYN = BUILD / 'dyn'
-QEMU_AARCH64 = os.environ.get('QEMU_AARCH64') or shutil.which('qemu-system-aarch64')
-AAVMF = [Path(p) for p in (os.environ.get('AAVMF', ''), '/usr/share/edk2/aarch64/QEMU_EFI.fd',
-                           '/usr/share/qemu-efi-aarch64/QEMU_EFI.fd', '/usr/share/AAVMF/AAVMF_CODE.fd',
-                           '/usr/share/edk2-armvirt/aarch64/QEMU_EFI.fd') if p]
+# qemu-system-aarch64 and EDK2 from QEMU_AARCH64 and AAVMF, PATH, QEMU's
+# firmware descriptors or the usual install paths (tests/qemu_find.py).
+QEMU_AARCH64 = find_qemu('aarch64')
+AAVMF = find_aarch64_firmware(QEMU_AARCH64)
 OVMF = [Path(p) for p in ('/usr/share/edk2/x64/OVMF_CODE.4m.fd', '/usr/share/OVMF/OVMF_CODE.fd',
                           '/usr/share/edk2-ovmf/x64/OVMF_CODE.fd', '/usr/share/ovmf/OVMF.fd')]
 failures = []
@@ -176,16 +179,9 @@ def boot_until_done(qemu, code, variables, disk, command=None):
 def aarch64_boot(firmware, disk, work, label):
     """Boots disk on QEMU's virt board under EDK2 for AArch64: QEMU_EFI.fd as
     -bios, or a 64 MiB AAVMF_CODE.fd as flash with a copy of its variables."""
-    command = [QEMU_AARCH64, '-machine', 'virt', '-cpu', 'cortex-a72', '-m', '512M', '-nographic', '-no-reboot',
+    command = [*QEMU_AARCH64, '-machine', 'virt', '-cpu', 'cortex-a72', '-m', '512M', '-nographic', '-no-reboot',
                '-net', 'none', '-drive', f'if=none,format=raw,file=fat:rw:{disk},id=disk',
-               '-device', 'virtio-blk-device,drive=disk']
-    if firmware.stat().st_size == 64 * 1024 * 1024:
-        variables = work / f'aavmf-vars-{label}.fd'
-        shutil.copy(firmware.with_name(firmware.name.replace('CODE', 'VARS')), variables)
-        command += ['-drive', f'if=pflash,format=raw,readonly=on,file={firmware}',
-                    '-drive', f'if=pflash,format=raw,file={variables}']
-    else:
-        command += ['-bios', str(firmware)]
+               '-device', 'virtio-blk-device,drive=disk', *aarch64_flash(firmware, work, label)]
     return boot_until_done(None, None, None, None, command)
 
 
@@ -368,7 +364,7 @@ with tempfile.TemporaryDirectory() as directory:
                     expect(status == 104 and 'stack overflow\n' in text, f'{label}: {text[-600:]!r}')
                 print(f'uefi: {label}: status {status}', flush=True)
     # AArch64: the shipped uefi-aarch64 board, and the image far above RAM.
-    firmware = next((p for p in AAVMF if p.exists()), None)
+    firmware = AAVMF
     arm_high = work / 'arm-high.dcf'
     arm_high.write_text((ROOT / 'boards/uefi-aarch64.dcf').read_text().replace('origin = 0x400000',
                                                                              'origin = 0x7f0000000000'))
@@ -438,7 +434,8 @@ with tempfile.TemporaryDirectory() as directory:
                     expect(status == 0 and 'dyn efi_main on aarch64\narena byte 9\n' in text, f'{label}: {text[-600:]!r}')
                 print(f'uefi: {label}: status {status}', flush=True)
     if not (firmware and QEMU_AARCH64):
-        print('uefi: no qemu-system-aarch64 or AArch64 EDK2; checked the aarch64 images only')
+        print('uefi: SKIP aarch64 boot: ' + ('no qemu-system-aarch64 (set QEMU_AARCH64)' if not QEMU_AARCH64 else
+                                             'no AArch64 EDK2 firmware (set AAVMF)') + '; checked the images only')
     rv = work / 'rv.dcf'
     rv.write_text((ROOT / 'boards/qemu-virt-riscv64.dcf').read_text().replace(
         'image { region = ram }', 'image { region = ram, format = efi }'))
