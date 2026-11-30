@@ -245,7 +245,7 @@ the end of the input is not a failure. Cleanup cannot fail (`fs.close`,
 
 ```dyn
 pub fn unpack(arena: *mem.Arena, data: []const u8, limit: usize) []const u8!parse.ParseErr {
-  inflated := try deflate.inflate(arena, data)
+  inflated := try deflate.decompress(arena, data)
   if inflated.value.len > limit {
     fail .TooLarge(limit)
   }

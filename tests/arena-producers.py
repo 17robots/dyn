@@ -38,7 +38,7 @@ fn decode_fails(arena: *mem.Arena, text: []const u8) bool {{
   return false
 }}
 fn inflate_fails(arena: *mem.Arena, data: []const u8) bool {{
-  _ = deflate.inflate(arena, data) catch {{ return true }}
+  _ = deflate.decompress(arena, data) catch {{ return true }}
   return false
 }}
 fn main() {{
@@ -59,7 +59,7 @@ fn main() {{
   _ = json.add_member(doc, "name", json.push_string(arena, "boss"))
   check(bytes.equal(json.encode(arena, doc), "{{\\"name\\":\\"boss\\"}}"), "json encode")
   mark := mem.arena_used(arena)
-  big := deflate.inflate(arena, {literal(DEFLATED)}) catch {{ #panic("inflate") }}
+  big := deflate.decompress(arena, {literal(DEFLATED)}) catch {{ #panic("inflate") }}
   check(big.value.len == {len(PAYLOAD)} && big.value[{len(PAYLOAD) - 1}] == {PAYLOAD[-1]}, "inflate grows")
   check(mem.arena_used(arena) == mark + {len(PAYLOAD)}, "retries leave only the output")
   member := gzip.decompress(arena, {literal(GZIPPED)}) catch {{ #panic("gunzip") }}

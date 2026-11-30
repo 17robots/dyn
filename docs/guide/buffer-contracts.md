@@ -53,7 +53,7 @@ is reported as `ok` false; size never is.
 | `path.join`, `clean`, `safe_join`, `relative`, `url.percent_encode`, `percent_decode`, `file_uri_from_path`, `path_from_file_uri` | Text in arena |
 | `diff.lines` | Hunks in arena; temporary work in a scratch arena, rewound |
 | `c.string_from_bytes` | NUL-terminated copy in arena; embedded NUL is invalid input |
-| `deflate.inflate`, `gunzip`, `gzip.decompress`, `zstd.compress`, `decompress`, `zip.extract` | Bytes in arena |
+| `deflate.decompress`, `gzip.decompress`, `zstd.compress`, `decompress`, `zip.extract` | Bytes in arena |
 | `png`, `qoi` `encode`, `decode` | Bytes or pixels in arena |
 | Unicode `case_fold`, `normalize` | Text in arena; `ok` false for invalid UTF-8 |
 | HTTP and WebSocket writers, DNS queries, `time.format_iso8601`, `debug.hexdump`, `flags.usage` | Bytes in arena |

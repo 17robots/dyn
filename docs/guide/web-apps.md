@@ -268,7 +268,7 @@ content type compresses, the body has at least `http.CompressMinimum` (1 KiB)
 bytes, the client accepts gzip and the result is smaller, and sends `Vary:
 Accept-Encoding`. Each worker keeps one encoder (about 300 KiB). Outside the
 evented server, `http.respond_compressed` takes the encoder and level, and
-`gzip.write` compresses into caller storage.
+`gzip.compress_to` compresses into caller storage.
 
 ## Forms and uploads
 

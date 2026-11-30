@@ -424,6 +424,30 @@ each source directory.
   `u64_decimal` / `i64_decimal` are removed. `dyn fix` rewrites
   `parse.u64_decimal(t)` to `parse.value<u64>(t)` and `parse.parse<T>(t)` to
   `(parse.value<T>(t) catch 0)`; a `valid` check is rewritten by hand.
+- (breaking) Every codec has one shape: `compress(arena, source, level)`,
+  `compress_to(destination, source, level, ...)`, `compress_bound(size)`,
+  `decompress(arena, source)`, `decoder` and `decoder_reader`, and `resume`
+  for incremental input. Corrupt input fails with `parse.ParseErr` and levels
+  are `i32` in every codec. In `heap/compress/deflate`: `deflate` is
+  `compress_to`, `deflate_bound` is `compress_bound`, `inflate` is
+  `decompress`, and `compress(arena, ...)` is new; the step struct `Result` is
+  `Progress { written, consumed, ended, full }` (`done` was `ended`), and
+  `resume` returns `Progress!parse.ParseErr` instead of a raw `error: isize`
+  on the state, which now has `failed` and `full`. gzip lives in
+  `heap/compress/gzip` only: `deflate.gunzip` is `gzip.decompress`,
+  `deflate.resume_gzip` and `GzipState` are `gzip.resume` and `gzip.State`,
+  `gzip.write` is `gzip.compress_to`, and the `gzip.Result`, `Decoder`,
+  `Inflated` and `Encoder` aliases are gone (name the `deflate` types). The
+  RFC 1952 header parser, `deflate.GzipHeader` and `gzip_header_step`, is
+  public because both modules use it. `dyn fix` applies the renames and moves.
+- (breaking) `std/compress/zstd` moved into `vendor/zstd`, so std no longer
+  depends on a vendor package for compression (`std/net/tls` stays the one
+  std-to-vendor edge). The binding's caller-buffer `compress` and
+  `decompress` are `compress_to` and `decompress_to` and return the bytes
+  written; `decompress` and `decompress_to` fail with `parse.ParseErr`.
+  `vendor/lz4`'s are `compress_to` and `decompress_to` the same way. `dyn fix`
+  rewrites the `use` path; calls on the old caller-buffer forms are fixed by
+  hand.
 - The parser recognizes the expression builtins from the same table,
   `src/builtins.inc`, that the language server reads (`#step` and
   `#syscall` are gone from it), and the language server's snippets indent

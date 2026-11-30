@@ -67,32 +67,31 @@ fn fixture(encoded_path: []const u8, expected_path: []const u8, wrapped: bool, c
     if chunk != 1 { check(encoded, expected, wrapped, corrupt, chunk, 1024, 65536) }
   }
   if !wrapped && !corrupt {
-    inflated := deflate.inflate(owned, encoded) catch { #panic("one-shot inflate") }
+    inflated := deflate.decompress(owned, encoded) catch { #panic("one-shot inflate") }
     require(inflated.value.len == expected.len, "one-shot inflate")
     for i in 0..inflated.value.len { require(inflated.value[i] == expected[i], "one-shot output") }
     destination := memory.push_bytes(owned, expected.len)
-    result: deflate.Result
+    result: deflate.Progress
     progressive := deflate.InflateState{}
     prefix: usize = 0
     for prefix < encoded.len {
       prefix += 1024
       if prefix > encoded.len { prefix = encoded.len }
-      result = deflate.resume(&progressive, destination, encoded[..prefix])
-      require(progressive.error == 0, "linear resume error")
+      result = deflate.resume(&progressive, destination, encoded[..prefix]) catch { #panic("linear resume error") }
     }
-    require(result.done && result.written == expected.len, "linear resume completion")
+    require(result.ended && result.written == expected.len, "linear resume completion")
     for i in 0..destination.len { require(destination[i] == expected[i], "linear resume output") }
     tiny: [1]u8
     capacity := deflate.InflateState{}
-    result = deflate.resume(&capacity, tiny[..], encoded)
-    require(!result.done && capacity.error == -28, "linear output capacity")
+    result = deflate.resume(&capacity, tiny[..], encoded) catch { #panic("linear output capacity") }
+    require(!result.ended && result.full && capacity.full, "linear output capacity")
   }
   if wrapped {
     // One member at a time through the one-shot decoder.
     at: usize = 0
     total: usize = 0
     for at < encoded.len {
-      member := deflate.gunzip(owned, encoded[at..]) catch {
+      member := gzip.decompress(owned, encoded[at..]) catch {
         require(corrupt, "one-shot gunzip")
         memory.arena_release(owned)
         return

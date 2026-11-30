@@ -1,13 +1,15 @@
-use provider "vendor/zstd"
-use stream "heap/io"
-use memory "heap/mem"
-// A frame's decompressed size, when the frame header records it.
-pub struct FrameSize { size: u64, known: bool }
+use io "heap/io"
+use mem "heap/mem"
+use parse "core/parse"
+
+// The arena and stream facade over the libzstd binding in zstd.dyn: the
+// shape every codec has (compress, compress_to, compress_bound, decompress,
+// decompress_to, decoder and decoder_reader).
 // A failed decoder stays failed: later reads report the same failure.
 pub struct Decoder {
-  source_reader: stream.Reader,
+  source_reader: io.Reader,
   compressed_storage: []u8,
-  context: provider.StreamContext,
+  context: StreamContext,
   used: usize,
   offset: usize,
   source_ended: bool,
@@ -15,44 +17,35 @@ pub struct Decoder {
   saw_frame: bool,
   finished: bool,
   failed: bool,
-  failure: stream.IoErr,
-}
-pub fn version() u32 {
-  return provider.version()
-}
-pub fn compress_bound(source_size: usize) usize {
-  return provider.compress_bound(source_size)
+  failure: io.IoErr,
 }
 // Compresses source into arena at level.
-pub fn compress(arena: *memory.Arena, source: []const u8, level: i32) []u8!stream.IoErr {
-  mark := memory.arena_mark(arena)
+pub fn compress(arena: *mem.Arena, source: []const u8, level: i32) []u8!io.IoErr {
+  mark := mem.arena_mark(arena)
   capacity := compress_bound(source.len)
-  allocation := memory.push_bytes(arena, capacity)
-  written := provider.compress(allocation, source, level) catch err {
-    memory.arena_rewind(arena, mark)
+  allocation := mem.push_bytes(arena, capacity)
+  written := compress_to(allocation, source, level) catch err {
+    mem.arena_rewind(arena, mark)
     fail err
   }
-  return allocation[..written]
+  mem.arena_rewind(arena, mark + written.len)
+  return written
 }
 // One frame whose header records its size, into arena. A frame without a
 // recorded size fails with Unsupported: use the streaming decoder. A frame
-// larger than memory fails with Capacity, malformed data with InvalidInput.
-pub fn decompress(arena: *memory.Arena, source: []const u8) []u8!stream.IoErr {
-  mark := memory.arena_mark(arena)
-  size := try frame_size(source)
-  if !size.known { fail .Unsupported }
-  if size.size > #max(usize) { fail .Capacity }
+// larger than memory fails with TooLarge, malformed data with Invalid.
+pub fn decompress(arena: *mem.Arena, source: []const u8) []u8!parse.ParseErr {
+  mark := mem.arena_mark(arena)
+  size := frame_size(source) catch { fail .Invalid(0) }
+  if !size.known { fail .Unsupported(0) }
+  if size.size > #max(usize) { fail .TooLarge(0) }
   capacity := #cast(usize, size.size)
-  allocation := memory.push_bytes(arena, capacity)
-  written := provider.decompress(allocation, source) catch err {
-    memory.arena_rewind(arena, mark)
+  allocation := mem.push_bytes(arena, capacity)
+  written := decompress_to(allocation, source) catch err {
+    mem.arena_rewind(arena, mark)
     fail err
   }
-  return allocation[..written]
-}
-pub fn frame_size(source: []const u8) FrameSize!stream.IoErr {
-  size := try provider.frame_size(source)
-  return FrameSize{ size: size.size, known: size.known }
+  return written
 }
 
 // Workspace and input storage must remain alive and disjoint from output.
@@ -60,11 +53,11 @@ pub fn frame_size(source: []const u8) FrameSize!stream.IoErr {
 // allocation. Too small a workspace or no compressed storage fails the
 // first read with Capacity.
 pub fn decoder_workspace_size(window_log: u32) usize {
-  return provider.stream_workspace_size(window_log)
+  return stream_workspace_size(window_log)
 }
-pub fn decoder(input: stream.Reader, compressed_bytes: []u8, workspace: []u8, window_log: u32) Decoder {
+pub fn decoder(input: io.Reader, compressed_bytes: []u8, workspace: []u8, window_log: u32) Decoder {
   state := Decoder{ source_reader: input, compressed_storage: compressed_bytes }
-  context := provider.stream_context(workspace, window_log) catch err {
+  context := stream_context(workspace, window_log) catch err {
     state.failed = true
     state.failure = err
     return state
@@ -77,12 +70,12 @@ pub fn decoder(input: stream.Reader, compressed_bytes: []u8, workspace: []u8, wi
   return state
 }
 // Stops the decoder for good and returns err for the caller to fail with.
-fn decoder_failed(state: *Decoder, err: stream.IoErr) stream.IoErr {
+fn decoder_failed(state: *Decoder, err: io.IoErr) io.IoErr {
   state.failed = true
   state.failure = err
   return err
 }
-fn decoder_read(data: rawptr, destination: []u8) usize!stream.IoErr {
+fn decoder_read(data: rawptr, destination: []u8) usize!io.IoErr {
   state := #cast(*Decoder, data)
   if state.failed { fail state.failure }
   if state.offset > state.used || state.used > state.compressed_storage.len {
@@ -92,7 +85,7 @@ fn decoder_read(data: rawptr, destination: []u8) usize!stream.IoErr {
   for {
     // First flush provider output, even with no new input. Reading the next chunk
     // before doing so would stall a caller while output is already available.
-    decoded := provider.stream_decode(&state.context, destination, state.compressed_storage[state.offset..state.used]) catch err {
+    decoded := stream_decode(&state.context, destination, state.compressed_storage[state.offset..state.used]) catch err {
       fail decoder_failed(state, err)
     }
     state.offset += decoded.consumed
@@ -116,7 +109,7 @@ fn decoder_read(data: rawptr, destination: []u8) usize!stream.IoErr {
       // The input ends inside a frame.
       fail decoder_failed(state, .InvalidInput)
     }
-    count := stream.read(state.source_reader, state.compressed_storage) catch err {
+    count := io.read(state.source_reader, state.compressed_storage) catch err {
       fail decoder_failed(state, err)
     }
     state.offset = 0
@@ -127,6 +120,6 @@ fn decoder_read(data: rawptr, destination: []u8) usize!stream.IoErr {
   }
   return 0
 }
-pub fn decoder_reader(state: *Decoder) stream.Reader {
-  return stream.Reader{ data: state, read: decoder_read }
+pub fn decoder_reader(state: *Decoder) io.Reader {
+  return io.Reader{ data: state, read: decoder_read }
 }

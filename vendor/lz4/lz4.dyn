@@ -1,4 +1,5 @@
 use io "heap/io"
+use parse "core/parse"
 #link("lz4")
 // Raw LZ4 blocks, not the framed format. Caller supplies the decompressed bound.
 // Buffers must not overlap. Failure may modify destination; discard its contents.
@@ -8,8 +9,9 @@ pub fn compress_bound(size: usize) usize {
   if size > MaxInput { return 0 }
   return #cast(usize, native_bound(#cast(i32, size)))
 }
-// The compressed size; a destination too small fails with Capacity.
-pub fn compress(destination: []u8, source: []const u8) usize!io.IoErr {
+// source compressed into destination; the bytes written. A destination too
+// small fails with Capacity; compress_bound always suffices.
+pub fn compress_to(destination: []u8, source: []const u8) []u8!io.IoErr {
   if source.len > MaxInput || destination.len == 0 || destination.len > 2147483647 {
     fail .InvalidInput
   }
@@ -20,22 +22,20 @@ pub fn compress(destination: []u8, source: []const u8) usize!io.IoErr {
   }
   code := native_compress(input, &destination[0], #cast(i32, source.len), #cast(i32, destination.len))
   if code <= 0 { fail .Capacity }
-  return #cast(usize, code)
+  return destination[..#cast(usize, code)]
 }
-// The decompressed size; malformed input, or output past destination, fails
-// with InvalidInput.
-pub fn decompress(destination: []u8, source: []const u8) usize!io.IoErr {
-  if source.len == 0 || source.len > 2147483647 || destination.len > 2147483647 {
-    fail .InvalidInput
-  }
+// The block decompressed into destination; the bytes written. Malformed
+// input, or output past destination, fails with Invalid.
+pub fn decompress_to(destination: []u8, source: []const u8) []u8!parse.ParseErr {
+  if source.len == 0 || source.len > 2147483647 || destination.len > 2147483647 { fail .Invalid(0) }
   empty: [1]u8
   output := &empty[0]
   if destination.len != 0 {
     output = &destination[0]
   }
   code := native_decompress(&source[0], output, #cast(i32, source.len), #cast(i32, destination.len))
-  if code < 0 { fail .InvalidInput }
-  return #cast(usize, code)
+  if code < 0 { fail .Invalid(0) }
+  return destination[..#cast(usize, code)]
 }
 extern fn native_bound "LZ4_compressBound"(size: i32) i32
 extern fn native_compress "LZ4_compress_default"(source: *const u8, destination: *u8, size: i32, capacity: i32) i32

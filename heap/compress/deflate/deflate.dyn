@@ -4,9 +4,9 @@ use stream "heap/io"
 use hashing "core/hash"
 use binary "core/encoding/binary"
 
-// done is false while the codec needs more input or output space; state.error
-// tells those cases from malformed input.
-pub struct Result { written: usize, consumed: usize, done: bool }
+// One step of an incremental codec. ended is set once the stream is whole;
+// until then the codec needs more input, or, when full is set, more room.
+pub struct Progress { written: usize, consumed: usize, ended: bool, full: bool }
 // Both buffers and this state must remain alive and disjoint while reading.
 // 1024 input bytes and 33026 history bytes suffice regardless of stream length.
 // Smaller buffers work for streams whose headers/history fit; capacity is explicit.
@@ -19,9 +19,9 @@ pub struct Decoder {
   offset: usize,
   source_ended: bool,
   finished: bool,
-  error: isize,
-  // The source's own failure, after error -5.
-  source_err: stream.IoErr,
+  // The first failure; every later read fails with it.
+  failed: bool,
+  failure: stream.IoErr,
   gzip: bool,
   phase: u8,
   flags: u8,
@@ -37,6 +37,13 @@ pub fn decoder(input: stream.Reader, compressed_bytes: []u8, history: []u8) Deco
     output_storage: history, header_crc: 4294967295, checksum: 4294967295 }
 }
 
+// Records the decoder's first failure.
+fn stop(state: *Decoder, err: stream.IoErr) {
+  if state.failed { return }
+  state.failed = true
+  state.failure = err
+}
+
 // Drop input already committed by the bit engine, retaining its partial byte.
 fn refill(state: *Decoder) bool {
   consumed := state.engine.reader.at
@@ -48,13 +55,12 @@ fn refill(state: *Decoder) bool {
   state.engine.reader.at = 0
   if state.source_ended { return false }
   if remaining == state.compressed_storage.len {
-    state.error = -28
+    stop(state, .Capacity)
     return false
   }
   count := stream.read(state.source_reader, state.compressed_storage[remaining..]) catch err {
-    // The source's own failure is kept; -5 stops the decoder.
-    state.source_err = err
-    state.error = -5
+    // The source's own failure is kept and stops the decoder.
+    stop(state, err)
     return false
   }
   state.compressed_used += count
@@ -66,9 +72,7 @@ fn refill(state: *Decoder) bool {
 fn require_bytes(state: *Decoder, amount: usize) bool {
   for state.compressed_used - state.engine.reader.at < amount {
     if !refill(state) {
-      if state.error == 0 {
-        state.error = -74
-      }
+      stop(state, .InvalidInput)
       return false
     }
   }
@@ -77,11 +81,12 @@ fn require_bytes(state: *Decoder, amount: usize) bool {
 // A gzip member header (RFC 1952) read in pieces: each step takes what it can
 // of the bytes it is given and keeps its place, so a name or extra field may
 // be longer than any one buffer. crc covers the header bytes read so far.
-struct GzipHeader { phase: u8, flags: u8, extra: usize, crc: u32, invalid: bool }
+// The streaming decoder here and heap/compress/gzip share it.
+pub struct GzipHeader { phase: u8, flags: u8, extra: usize, crc: u32, invalid: bool }
 
 // Reads header bytes from input; the count used. phase reaches 6 when the
 // header is complete, and invalid is set when it is malformed.
-fn gzip_header_step(header: *GzipHeader, input: []const u8) usize {
+pub fn gzip_header_step(header: *GzipHeader, input: []const u8) usize {
   at: usize = 0
   // The header CRC covers every byte before its own field.
   covered: usize = 0
@@ -148,28 +153,28 @@ fn gzip_header_step(header: *GzipHeader, input: []const u8) usize {
 // The decoder keeps the CRC inverted, as it starts at 4294967295.
 fn gzip_header(state: *Decoder) bool {
   if state.phase == 0 && state.members > 0 && state.engine.reader.at == state.compressed_used {
-    if !refill(state) && state.error == 0 && state.source_ended {
+    if !refill(state) && !state.failed && state.source_ended {
       state.finished = true
       return false
     }
   }
   header := GzipHeader{ phase: state.phase, flags: state.flags, extra: state.extra, crc: state.header_crc ^ 4294967295 }
-  for state.error == 0 {
+  for !state.failed {
     at := state.engine.reader.at
     state.engine.reader.at = at + gzip_header_step(&header, state.compressed_storage[at..state.compressed_used])
     if header.invalid {
-      state.error = -74
+      stop(state, .InvalidInput)
     } else if header.phase == 6 {
       break
-    } else if !refill(state) && state.error == 0 {
-      state.error = -74
+    } else if !refill(state) && !state.failed {
+      stop(state, .InvalidInput)
     }
   }
   state.phase = header.phase
   state.flags = header.flags
   state.extra = header.extra
   state.header_crc = header.crc ^ 4294967295
-  return state.error == 0
+  return !state.failed
 }
 // A read of the decoded bytes. Malformed input fails with InvalidInput, too
 // little storage for a header or the history with Capacity. A failure of the
@@ -177,7 +182,7 @@ fn gzip_header(state: *Decoder) bool {
 fn decoder_read(data: rawptr, destination: []u8) usize!stream.IoErr {
   state := #cast(*Decoder, data)
   if destination.len == 0 { return 0 }
-  for state.offset == state.engine.written && !state.finished && state.error == 0 {
+  for state.offset == state.engine.written && !state.finished && !state.failed {
     if state.gzip && state.phase < 6 {
       if !gzip_header(state) { break }
     }
@@ -190,7 +195,7 @@ fn decoder_read(data: rawptr, destination: []u8) usize!stream.IoErr {
       at := state.engine.reader.at
       bytes := state.compressed_storage[..state.compressed_used]
       if binary.load_u32_le(bytes[at..]) != (state.checksum ^ 4294967295) || binary.load_u32_le(bytes[at + 4..]) != state.member_size {
-        state.error = -74
+        stop(state, .InvalidInput)
         break
       }
       state.engine = InflateState{ reader: Bits{ at: at + 8 } }
@@ -207,8 +212,8 @@ fn decoder_read(data: rawptr, destination: []u8) usize!stream.IoErr {
     // needed when the caller supplies only the minimum history buffer.
     before := state.engine.written
     result := resume_impl(&state.engine, state.output_storage, state.compressed_storage[..state.compressed_used], true)
-    if state.engine.error != 0 {
-      state.error = state.engine.error
+    if state.engine.failed || state.engine.full {
+      stop(state, if_full(state.engine.full))
       break
     }
     if state.gzip && result.written > before {
@@ -227,21 +232,17 @@ fn decoder_read(data: rawptr, destination: []u8) usize!stream.IoErr {
       state.member_size = ((#cast(u64, state.member_size) + #cast(u64, (result.written - before))) & 4294967295)
     }
     if result.written > before { break }
-    if result.done { continue }
+    if result.ended { continue }
     if state.engine.output_full {
-      state.error = -28
+      stop(state, .Capacity)
       break
     }
     if !refill(state) {
-      if state.error == 0 {
-        state.error = -74
-      }
+      stop(state, .InvalidInput)
       break
     }
   }
-  if state.error == -5 { fail state.source_err }
-  if state.error == -28 { fail .Capacity }
-  if state.error != 0 { fail .InvalidInput }
+  if state.failed { fail state.failure }
   remaining := state.engine.written - state.offset
   amount := remaining
   if amount > destination.len {
@@ -253,13 +254,17 @@ fn decoder_read(data: rawptr, destination: []u8) usize!stream.IoErr {
   state.offset += amount
   return amount
 }
+fn if_full(full: bool) stream.IoErr {
+  if full { return .Capacity }
+  return .InvalidInput
+}
 pub fn decoder_reader(state: *Decoder) stream.Reader {
   return stream.Reader{ data: state, read: decoder_read }
 }
 
 // Emits byte-aligned stored DEFLATE blocks. Call with final=false for each
 // intermediate chunk and final=true for the last; concatenate caller buffers.
-pub fn deflate_stored_chunk(destination: []u8, input: []const u8, final: bool) Result {
+pub fn deflate_stored_chunk(destination: []u8, input: []const u8, final: bool) Progress {
   read: usize = 0
   written: usize = 0
   overhead: usize = 5
@@ -270,7 +275,7 @@ pub fn deflate_stored_chunk(destination: []u8, input: []const u8, final: bool) R
       amount = maximum
     }
     if destination.len - written < amount + overhead {
-      return Result{ written: written, consumed: read }
+      return Progress{ written: written, consumed: read }
     }
     last := final && read + amount == input.len
     destination[written] = 0
@@ -290,9 +295,9 @@ pub fn deflate_stored_chunk(destination: []u8, input: []const u8, final: bool) R
     }
     written += amount + overhead
     read += amount
-    if input.len == 0 { return Result{ written: written, consumed: 0, done: true } }
+    if input.len == 0 { return Progress{ written: written, consumed: 0, ended: true } }
   }
-  return Result{ written: written, consumed: read, done: true }
+  return Progress{ written: written, consumed: read, ended: true }
 }
 
 struct Bits { input: []const u8, at: usize, value: u32, count: usize, short_input: bool }
@@ -429,7 +434,10 @@ const DistanceExtra: [30]u8 = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7
 // unchanged and grow monotonically until completion; no allocation occurs here.
 pub struct InflateState {
   reader: Bits, literal: Huffman, distance: Huffman,
-  stage: u8, final: u32, stored: usize, written: usize, error: isize, output_full: bool,
+  stage: u8, final: u32, stored: usize, written: usize, output_full: bool,
+  // failed: the input is malformed. full: a whole-buffer resume ran out of
+  // destination; give it a larger one.
+  failed: bool, full: bool,
 }
 fn tables(reader: *Bits, kind: u32, literal: *Huffman, distance: *Huffman) bool {
   literal_lengths: [288]u8
@@ -545,12 +553,18 @@ fn tables(reader: *Bits, kind: u32, literal: *Huffman, distance: *Huffman) bool 
 }
 fn need_input(state: *InflateState, before: Bits) {
   if !state.reader.short_input {
-    state.error = -74
+    state.failed = true
   }
   state.reader = before
 }
-pub fn resume(state: *InflateState, destination: []u8, input: []const u8) Result {
-  return resume_impl(state, destination, input, false)
+// Decodes input, a prefix of one DEFLATE stream that grows from call to call,
+// into destination, which keeps what earlier calls wrote. ended is set once
+// the stream is whole; full when destination ran out. Malformed input fails
+// with Invalid at the byte where decoding stopped.
+pub fn resume(state: *InflateState, destination: []u8, input: []const u8) Progress!parse.ParseErr {
+  progress := resume_impl(state, destination, input, false)
+  if state.failed { fail .Invalid(progress.consumed) }
+  return progress
 }
 // Streaming output uses logical offsets into a circular history. Prefix-based
 // resume/inflate keep their original linear indexing and capacity semantics.
@@ -558,17 +572,17 @@ fn output_index(at: usize, capacity: usize, circular: bool) usize {
   if circular { return at % capacity }
   return at
 }
-fn resume_impl(state: *InflateState, destination: []u8, input: []const u8, partial: bool) Result {
+fn resume_impl(state: *InflateState, destination: []u8, input: []const u8, partial: bool) Progress {
   state.output_full = false
   if state.reader.at > input.len || (!partial && state.written > destination.len) {
-    state.error = -22
+    state.failed = true
   }
   state.reader.input = input
   output_begin: usize = 0
   if partial {
     output_begin = state.written
   }
-  for state.stage != 3 && state.error == 0 {
+  for state.stage != 3 && !state.failed && !state.full {
     before := state.reader
     state.reader.short_input = false
     if state.stage == 0 {
@@ -579,7 +593,7 @@ fn resume_impl(state: *InflateState, destination: []u8, input: []const u8, parti
         break
       }
       if kind == 3 {
-        state.error = -74
+        state.failed = true
         break
       }
       if kind == 0 {
@@ -593,7 +607,7 @@ fn resume_impl(state: *InflateState, destination: []u8, input: []const u8, parti
           break
         }
         if (stored_length ^ 65535) != inverse {
-          state.error = -74
+          state.failed = true
           break
         }
         state.stored = stored_length
@@ -619,7 +633,7 @@ fn resume_impl(state: *InflateState, destination: []u8, input: []const u8, parti
         state.reader = before
         state.output_full = true
         if !partial {
-          state.error = -28
+          state.full = true
         }
         break
       }
@@ -638,7 +652,7 @@ fn resume_impl(state: *InflateState, destination: []u8, input: []const u8, parti
           state.reader = before
           state.output_full = true
           if !partial {
-            state.error = -28
+            state.full = true
           }
           break
         }
@@ -652,7 +666,7 @@ fn resume_impl(state: *InflateState, destination: []u8, input: []const u8, parti
         }
       } else {
         if symbol > 285 {
-          state.error = -74
+          state.failed = true
           break
         }
         index := (#cast(usize, symbol)) - 257
@@ -668,7 +682,7 @@ fn resume_impl(state: *InflateState, destination: []u8, input: []const u8, parti
           break
         }
         if distance_symbol >= 30 {
-          state.error = -74
+          state.failed = true
           break
         }
         distance_index := #cast(usize, distance_symbol)
@@ -678,18 +692,18 @@ fn resume_impl(state: *InflateState, destination: []u8, input: []const u8, parti
         }
         back := (#cast(usize, DistanceBase[distance_index])) + (#cast(usize, extra))
         if back == 0 || back > state.written {
-          state.error = -74
+          state.failed = true
           break
         }
         if partial && back > destination.len {
-          state.error = -28
+          state.full = true
           break
         }
         if length > destination.len - (state.written - output_begin) {
           state.reader = before
           state.output_full = true
           if !partial {
-            state.error = -28
+            state.full = true
           }
           break
         }
@@ -700,7 +714,7 @@ fn resume_impl(state: *InflateState, destination: []u8, input: []const u8, parti
       }
     }
   }
-  return Result{ written: state.written, consumed: state.reader.at, done: state.stage == 3 && state.error == 0 }
+  return Progress{ written: state.written, consumed: state.reader.at, ended: state.stage == 3 && !state.failed && !state.full, full: state.full }
 }
 // Output in arena and the input bytes used. Malformed input fails with
 // InvalidInput, nothing pushed.
@@ -708,20 +722,7 @@ pub struct Inflated { value: []u8, consumed: usize }
 
 // RFC 1951 stored, fixed-Huffman, and dynamic-Huffman DEFLATE, into arena.
 // Malformed input fails with Invalid at the byte where decoding stopped.
-pub fn inflate(arena: *mem.Arena, input: []const u8) Inflated!parse.ParseErr {
-  return try grow_until_done(arena, input, false)
-}
-
-// One RFC 1952 gzip member, into arena. consumed identifies any following
-// member or trailing data.
-pub fn gunzip(arena: *mem.Arena, input: []const u8) Inflated!parse.ParseErr {
-  return try grow_until_done(arena, input, true)
-}
-
-// The output size is unknown, so decode into a block from arena and retry with
-// a doubled block when it fills up. Each retry rewinds, so nothing is wasted.
-// Panics when the arena is exhausted.
-fn grow_until_done(arena: *mem.Arena, input: []const u8, gzip: bool) Inflated!parse.ParseErr {
+pub fn decompress(arena: *mem.Arena, input: []const u8) Inflated!parse.ParseErr {
   room := mem.arena_room(arena)
   capacity := 4 * input.len + 1024
   if capacity > room {
@@ -730,23 +731,14 @@ fn grow_until_done(arena: *mem.Arena, input: []const u8, gzip: bool) Inflated!pa
   for capacity <= #max(usize) / 4 {
     mark := mem.arena_mark(arena)
     space := mem.push_bytes(arena, capacity)
-    result: Result
-    full := false
-    if gzip {
-      member := GzipState{}
-      result = resume_gzip(&member, space, input)
-      full = member.engine.error == -28 || member.error == -28
-    } else {
-      engine := InflateState{}
-      result = resume(&engine, space, input)
-      full = engine.error == -28
-    }
-    if result.done {
-      mem.arena_rewind(arena, mark + result.written)
-      return Inflated{ value: space[..result.written], consumed: result.consumed }
+    engine := InflateState{}
+    progress := resume_impl(&engine, space, input, false)
+    if progress.ended {
+      mem.arena_rewind(arena, mark + progress.written)
+      return Inflated{ value: space[..progress.written], consumed: progress.consumed }
     }
     mem.arena_rewind(arena, mark)
-    if !full { fail .Invalid(result.consumed) }
+    if !engine.full { fail .Invalid(progress.consumed) }
     if capacity == room {
       #panic("arena exhausted: the output does not fit")
     }
@@ -756,41 +748,4 @@ fn grow_until_done(arena: *mem.Arena, input: []const u8, gzip: bool) Inflated!pa
     }
   }
   #panic("output size overflows")
-}
-
-// A single gzip member. Prefixes remain borrowed, as for InflateState.
-pub struct GzipState { engine: InflateState, stage: u8, at: usize, flags: u8, error: isize }
-pub fn resume_gzip(state: *GzipState, destination: []u8, input: []const u8) Result {
-  if state.stage < 5 && state.error == 0 {
-    // The header is read again from the start of input until it is whole.
-    header := GzipHeader{}
-    at := gzip_header_step(&header, input)
-    if header.invalid {
-      state.error = -74
-    } else if header.phase < 6 {
-      return Result{}
-    } else {
-      state.flags = header.flags
-      state.at = at
-      state.stage = 5
-    }
-  }
-  if state.error != 0 { return Result{} }
-  body := resume(&state.engine, destination, input[state.at..])
-  if state.engine.error != 0 {
-    state.error = state.engine.error
-  }
-  trailer := state.at + body.consumed
-  if !body.done || input.len - trailer < 8 {
-    return Result{ written: body.written, consumed: trailer }
-  }
-  if state.stage != 6 {
-    if binary.load_u32_le(input[trailer..]) != hashing.crc32(destination[..body.written]) ||
-      binary.load_u32_le(input[trailer + 4..]) != #cast(u32, body.written) {
-      state.error = -74
-      return Result{ written: body.written, consumed: trailer }
-    }
-    state.stage = 6
-  }
-  return Result{ written: body.written, consumed: trailer + 8, done: true }
 }

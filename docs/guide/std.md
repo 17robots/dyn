@@ -79,7 +79,9 @@ import path names its layer: `use "core/bytes"`, `use "heap/fmt"`,
   (Linux, macOS, Windows, WASI, the browser, and bare metal), each file
   selected by `#target`.
 - **std**: needs an operating system: files, sockets, processes, threads,
-  clocks, and the raw system bindings in `std/os`.
+  clocks, and the raw system bindings in `std/os`. std depends on one vendor
+  package, `vendor/openssl` for `std/net/tls`; every other native binding
+  lives in `vendor/` with its Dyn facade (`vendor/zstd`).
 
 Core and heap build for every target, bare metal included, and import only
 their own layer or lower. A group such as bytes or image can span layers:

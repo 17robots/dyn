@@ -175,8 +175,10 @@ fn decode_into(info: image.Info, pixels: []u8, compressed: []u8, scanlines: []u8
     fail .Invalid(0)
   }
   inflater := deflate.InflateState{}
-  inflated := deflate.resume(&inflater, scanlines[..scanline_size], compressed[2..compressed_used - 4])
-  if !inflated.done || inflated.written != scanline_size ||
+  inflated := deflate.resume(&inflater, scanlines[..scanline_size], compressed[2..compressed_used - 4]) catch {
+    fail .Invalid(0)
+  }
+  if !inflated.ended || inflated.written != scanline_size ||
     hashing.adler32(scanlines[..scanline_size]) != binary.load_u32_be(compressed[compressed_used - 4..]) {
     fail .Invalid(0)
   }
@@ -229,7 +231,7 @@ const Overhead: usize = 63
 // deflate.deflate_bound of the filtered rows; scanlines holds those rows and
 // zeros is a row of zero bytes. The rows are compressed at level (1-9), or
 // without an encoder stored unfiltered and uncompressed.
-fn encode_into(destination: []u8, scanlines: []u8, zeros: []const u8, encoder: *deflate.Encoder, level: u8,
+fn encode_into(destination: []u8, scanlines: []u8, zeros: []const u8, encoder: *deflate.Encoder, level: i32,
   pixels: []const u8, width: usize, height: usize, channels: u8) []u8!io.IoErr {
   row_size := #cast(usize, width) * #cast(usize, channels)
   scanline_size := (row_size + 1) * height
@@ -281,12 +283,12 @@ fn encode_into(destination: []u8, scanlines: []u8, zeros: []const u8, encoder: *
     } else if level >= 2 {
       destination[at + 9] = 0x5e
     }
-    stream := deflate.deflate(room, scanlines[..scanline_size], level, encoder) catch { fail .Capacity }
+    stream := deflate.compress_to(room, scanlines[..scanline_size], level, encoder) catch { fail .Capacity }
     written = stream.len
   } else {
     destination[at + 9] = 0x01
     stored := deflate.deflate_stored_chunk(room, scanlines[..scanline_size], true)
-    if !stored.done { fail .Capacity }
+    if !stored.ended { fail .Capacity }
     written = stored.written
   }
   zlib_size := written + 6
@@ -332,7 +334,7 @@ pub fn encode(arena: *mem.Arena, pixels: []const u8, width: usize, height: usize
 // encode at a deflate level: 1 is fastest, 9 smallest, and 0 stores the rows
 // uncompressed, needing no workspace. Levels past 9 are 9.
 pub fn encode_level(arena: *mem.Arena, pixels: []const u8, width: usize, height: usize, channels: u8,
-  level: u8) []u8!io.IoErr {
+  level: i32) []u8!io.IoErr {
   if width == 0 || height == 0 || channels < 1 || channels > 4 { fail .InvalidInput }
   size := image.pixel_bytes(width, height, channels)
   limit := #max(usize)
@@ -342,7 +344,7 @@ pub fn encode_level(arena: *mem.Arena, pixels: []const u8, width: usize, height:
   // deflate_bound(scan) without overflow.
   slack := 5 * (scan / 16383 + 2) + 64
   if scan > limit - slack - Overhead { fail .Capacity }
-  output := deflate.deflate_bound(scan) + Overhead
+  output := deflate.compress_bound(scan) + Overhead
   if scan > limit - output { fail .Capacity }
   mark := mem.arena_mark(arena)
   destination := mem.push_bytes(arena, output)

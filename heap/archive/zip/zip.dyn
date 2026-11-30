@@ -255,8 +255,10 @@ fn extract_into(destination: []u8, archive_entry: Entry) []u8!stream.IoErr {
     written = archive_entry.uncompressed_size
   } else if archive_entry.method == 8 {
     inflater := deflate.InflateState{}
-    result := deflate.resume(&inflater, destination[..archive_entry.uncompressed_size], archive_entry.payload)
-    if !result.done || result.written != archive_entry.uncompressed_size || result.consumed != archive_entry.compressed_size {
+    result := deflate.resume(&inflater, destination[..archive_entry.uncompressed_size], archive_entry.payload) catch {
+      fail .InvalidInput
+    }
+    if !result.ended || result.written != archive_entry.uncompressed_size || result.consumed != archive_entry.compressed_size {
       fail .InvalidInput
     }
     written = result.written

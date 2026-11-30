@@ -15,4 +15,5 @@ typedef struct RenamedMember {
 static const RenamedMember renamed_members[] = {
   {NULL, NULL, NULL, NULL, false},
   {"heap/encoding/mdesk", "Kind", "Nil", "Missing", true},
+  {"heap/compress/deflate", "Progress", "done", "ended", false},
 };

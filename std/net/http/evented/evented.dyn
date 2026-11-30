@@ -54,6 +54,7 @@ use tasks "std/thread/pool"
 use clock "std/time"
 use atomic "core/sync/atomic"
 use "core/slice"
+use "heap/compress/deflate"
 
 pub struct Config {
   // Connections each worker can hold open at once. Further accepts wait in
@@ -149,7 +150,7 @@ pub struct Config {
   slow_handler_microseconds: u64,
   // gzip level (1-9) for respond_compressed; each worker keeps one encoder
   // workspace (about 300 KiB). Zero sends bodies uncompressed.
-  compress_level: u8,
+  compress_level: i32,
 }
 
 // Wait holds the client in a reserve slot until a regular one frees, then in
@@ -271,7 +272,7 @@ fn worker_storage(config: Config) usize {
   per_worker += slots * (config.job_size + mem.ArenaBufferOverhead + 2 * #sizeof(usize))
   per_worker += 2 * (config.inbox_messages * #sizeof(Post) + config.inbox_bytes) + 64
   if config.compress_level > 0 {
-    per_worker += #sizeof(gzip.Encoder) + #alignof(gzip.Encoder)
+    per_worker += #sizeof(deflate.Encoder) + #alignof(deflate.Encoder)
   }
   if has_http2(config) {
     per_worker += config.http2.storage_size(config)
@@ -466,7 +467,7 @@ pub struct Worker {
   date: [http.DateLength]u8,
   date_second: i64,
   // Workspace for respond_compressed; nil when Config.compress_level is zero.
-  encoder: *gzip.Encoder,
+  encoder: *deflate.Encoder,
   // The request arena; nil when Config.request_arena_size is zero.
   request_arena: *mem.Arena,
   h2: H2Pool,
@@ -1418,7 +1419,7 @@ fn valid_start(workers: []Worker, config: Config, handler: http.Handler) !io.IoE
     (config.overflow_send_count == 0) != (config.overflow_send_size == 0) ||
     (config.overflow_send_count > 0 && config.overflow_send_size <= config.send_size) ||
     (config.upload_count == 0) != (config.upload_size == 0) || (config.upload_count > 0 && config.upload_size <= config.receive_size) ||
-    config.compress_level > 9 || (has_http2(config) && !config.http2.valid(config)) ||
+    config.compress_level < 0 || config.compress_level > 9 || (has_http2(config) && !config.http2.valid(config)) ||
     (has_http3(config) && !config.http3.valid(config)) ||
     (config.transport != nil && config.transport.needs_native_threads && config.spawner == nil) ||
     workers.len > 0xffffffff || config.connections_per_worker > 0xffffffff { fail .InvalidInput }
@@ -1502,7 +1503,7 @@ fn start_worker(outer: *mem.Arena, worker: *Worker) !io.IoErr {
   worker.scratch = mem.arena_from_buffer(mem.push_bytes(arena, scratch_size(config)))
   worker.head_staging = mem.push_bytes(arena, 8 * mem.KiB)
   if config.compress_level > 0 {
-    worker.encoder = mem.push<gzip.Encoder>(arena)
+    worker.encoder = mem.push<deflate.Encoder>(arena)
   }
   if has_http2(config) {
     config.http2.start(arena, worker)

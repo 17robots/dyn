@@ -28,6 +28,14 @@ static const RemovedApi removed_apis[] = {
   {"heap/encoding/mdesk", "is_nil", "is_missing", "use mdesk.is_missing(node)"},
   {"heap/text/edit", "context_limit", "ContextLimit", "constants are PascalCase: edit.ContextLimit"},
   {"heap/ui", "default_style", "DefaultStyle", "constants are PascalCase: ui.DefaultStyle"},
+  /* One codec shape: compress, compress_to, compress_bound, decompress */
+  {"heap/compress/deflate", "deflate", "compress_to", "use deflate.compress_to(destination, source, level, encoder)"},
+  {"heap/compress/deflate", "deflate_bound", "compress_bound", "use deflate.compress_bound(size)"},
+  {"heap/compress/deflate", "inflate", "decompress", "use deflate.decompress(arena, source)"},
+  {"heap/compress/deflate", "Result", "Progress", "an incremental step is deflate.Progress; done is ended"},
+  {"heap/compress/gzip", "write", "compress_to", "use gzip.compress_to(destination, source, level, encoder)"},
+  {"vendor/lz4", "compress", "compress_to", "use lz4.compress_to(destination, source), which returns the bytes written"},
+  {"vendor/lz4", "decompress", "decompress_to", "use lz4.decompress_to(destination, source), which returns the bytes written"},
   {"heap/encoding/json", "array_get", "at", "use json.at(array, index)"},
   {"heap/encoding/json", "array_length", "count", "use json.count(array), which also counts an object's members"},
   {"heap/encoding/json", "length", NULL, "use json.count(value) for an array's elements or an object's members, and value.text.len for a string's bytes"},
@@ -191,9 +199,9 @@ static const RemovedApi removed_apis[] = {
 
   /* media: std cleanup phase B */
   {"heap/compress/deflate", "deflate_fixed_chunk", NULL,
-   "use deflate.deflate(destination, source, level, encoder), which picks stored, fixed or dynamic Huffman per block"},
+   "use deflate.compress_to(destination, source, level, encoder), which picks stored, fixed or dynamic Huffman per block"},
   {"heap/compress/deflate", "deflate_dynamic_chunk", NULL,
-   "use deflate.deflate(destination, source, level, encoder), which picks stored, fixed or dynamic Huffman per block"},
+   "use deflate.compress_to(destination, source, level, encoder), which picks stored, fixed or dynamic Huffman per block"},
   {"core/hash", "checksum32", NULL, "add the bytes in a loop, or check data with hash.crc32 or hash.adler32"},
 
 };
@@ -212,6 +220,14 @@ typedef struct MovedApi {
   const char *hint;
 } MovedApi;
 static const MovedApi moved_apis[] = {
+  /* gzip lives in heap/compress/gzip */
+  {"heap/compress/deflate", "gunzip", "heap/compress/gzip", "decompress", true, NULL},
+  {"heap/compress/deflate", "resume_gzip", "heap/compress/gzip", "resume", true, "it takes a *gzip.State and fails with parse.ParseErr"},
+  {"heap/compress/deflate", "GzipState", "heap/compress/gzip", "State", true, NULL},
+  {"heap/compress/gzip", "Result", "heap/compress/deflate", "Progress", true, NULL},
+  {"heap/compress/gzip", "Decoder", "heap/compress/deflate", "Decoder", true, NULL},
+  {"heap/compress/gzip", "Inflated", "heap/compress/deflate", "Inflated", true, NULL},
+  {"heap/compress/gzip", "Encoder", "heap/compress/deflate", "Encoder", true, NULL},
   /* The pre-freeze cleanup: one copy and move, which panic on a short
      destination. */
   {"heap/mem", "copy", "core/slice", "copy", true, NULL},
@@ -394,8 +410,6 @@ static const MovedApi moved_apis[] = {
   {"heap/image/tga", "Info", "core/image", "Info", true, NULL},
   {"heap/image/qoi", "Image", "core/image", "Image", true,
    "decode reports 4 channels and no srgb; qoi.inspect(source) reads the header's channels and srgb"},
-  {"std/compress/zstd", "error_name", "vendor/zstd", "error_name", true,
-   "std/compress/zstd fails with io.IoErr and never hands out a raw code"},
 
 };
 

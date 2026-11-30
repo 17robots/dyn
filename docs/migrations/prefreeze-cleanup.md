@@ -60,3 +60,15 @@ person.
   `parse.parse_base<T>(t, b)` → `(parse.value_base<T>(t, b) catch 0)`
   (`dyn fix`). Replace `if parse.valid<T>(t) { x := parse.parse<T>(t) }` with
   one `parse.value<T>(t)` and a `catch` (by hand).
+- Codecs: `deflate.deflate` → `compress_to`, `deflate_bound` →
+  `compress_bound`, `inflate` → `decompress`, `deflate.gunzip` →
+  `gzip.decompress`, `resume_gzip`/`GzipState` → `gzip.resume`/`gzip.State`,
+  `gzip.write` → `gzip.compress_to`, `deflate.Result` → `Progress` with
+  `done` → `ended` (`dyn fix`). `deflate.resume` and `gzip.resume` now fail
+  with `parse.ParseErr` instead of setting `state.error`: add `catch` or
+  `try`, and read `progress.full` for "give me more room". Levels are `i32`.
+- `use "std/compress/zstd"` → `use zstd "vendor/zstd"` (`dyn fix`);
+  `zstd.decompress` fails with `parse.ParseErr`. The binding's
+  `zstd.compress(destination, ...)`/`decompress(destination, ...)` and
+  `lz4.compress`/`decompress` are `compress_to`/`decompress_to`, returning
+  the written slice (by hand for zstd, `dyn fix` for lz4).

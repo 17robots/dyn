@@ -1,3 +1,5 @@
+use mem "heap/mem"
+
 // DEFLATE encoder (RFC 1951): LZ77 over hash chains with lazy matching, then
 // for each block the smallest of stored, fixed-Huffman and dynamic-Huffman
 // coding, with length-limited Huffman codes built from the block's symbol
@@ -5,9 +7,9 @@
 // zlib at the same level. All memory is the caller's: an Encoder workspace
 // (about 330 KiB) and the destination.
 
-pub const MinLevel: u8 = 1
-pub const MaxLevel: u8 = 9
-pub const DefaultLevel: u8 = 6
+pub const MinLevel: i32 = 1
+pub const MaxLevel: i32 = 9
+pub const DefaultLevel: i32 = 6
 
 const WindowSize: usize = 32768
 const WindowMask: usize = 32767
@@ -70,7 +72,7 @@ fn level_parameters(level: u8) Level {
 
 // Bytes enough for any input of size bytes at any level: stored blocks of
 // at most 65535 bytes, five bytes of header each, plus one block's slack.
-pub fn deflate_bound(size: usize) usize {
+pub fn compress_bound(size: usize) usize {
   return size + 5 * (size / 16383 + 2) + 64
 }
 
@@ -611,8 +613,8 @@ fn add_match(encoder: *Encoder, length: usize, distance: usize) {
 
 // Raw DEFLATE stream of source into destination at level (1-9; others
 // clamp); the bytes written. Fails when destination is too small;
-// deflate_bound always suffices.
-pub fn deflate(destination: []u8, source: []const u8, level: u8, encoder: *Encoder) []u8! {
+// compress_bound always suffices.
+pub fn compress_to(destination: []u8, source: []const u8, level: i32, encoder: *Encoder) []u8! {
   clamped := level
   if clamped < MinLevel {
     clamped = MinLevel
@@ -620,7 +622,7 @@ pub fn deflate(destination: []u8, source: []const u8, level: u8, encoder: *Encod
   if clamped > MaxLevel {
     clamped = MaxLevel
   }
-  parameters := level_parameters(clamped)
+  parameters := level_parameters(#cast(u8, clamped))
   hash_bits: u32 = 10
   for hash_bits < 15 && (#cast(usize, 1) << hash_bits) < source.len {
     hash_bits += 1
@@ -717,4 +719,16 @@ pub fn deflate(destination: []u8, source: []const u8, level: u8, encoder: *Encod
   align_bits(&bits)
   if !bits.ok { fail }
   return destination[..bits.written]
+}
+
+// compress_to with the output in arena. The encoder workspace is taken from
+// arena and given back; only the output stays. It cannot fail: the output
+// is sized by compress_bound.
+pub fn compress(arena: *mem.Arena, source: []const u8, level: i32) []u8 {
+  output := mem.push_bytes(arena, compress_bound(source.len))
+  mark := mem.arena_mark(arena)
+  encoder := mem.push<Encoder>(arena)
+  encoded := compress_to(output, source, level, encoder) catch { #panic("deflate.compress: output sized by compress_bound") }
+  mem.arena_rewind(arena, mark)
+  return encoded
 }

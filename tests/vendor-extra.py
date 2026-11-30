@@ -241,22 +241,22 @@ use io "heap/io"
 use "core/bytes"
 fn rejected(compress: bool, destination: []u8, source: []const u8) bool {
   if compress {
-    _ = lz4.compress(destination, source) catch { return true }
+    _ = lz4.compress_to(destination, source) catch { return true }
     return false
   }
-  _ = lz4.decompress(destination, source) catch { return true }
+  _ = lz4.decompress_to(destination, source) catch { return true }
   return false
 }
 fn main() {
   compressed: [128]u8
   output: [128]u8
   source := "caller buffers caller buffers caller buffers"
-  written := lz4.compress(compressed[..], source) catch { #panic("unexpected failure") }
-  decoded := lz4.decompress(output[..], compressed[..written]) catch { #panic("unexpected failure") }
-  if !bytes.equal(output[..decoded], source) {
+  written := lz4.compress_to(compressed[..], source) catch { #panic("unexpected failure") }
+  decoded := lz4.decompress_to(output[..], written) catch { #panic("unexpected failure") }
+  if !bytes.equal(decoded, source) {
     #panic("LZ4 roundtrip")
   }
-  if !rejected(false, output[..1], compressed[..written]) {
+  if !rejected(false, output[..1], written) {
     #panic("short output accepted")
   }
   if !rejected(true, compressed[..0], source) {
@@ -266,8 +266,8 @@ fn main() {
   if !rejected(false, output[..], invalid[..]) {
     #panic("invalid block accepted")
   }
-  empty := lz4.compress(compressed[..], "") catch { #panic("unexpected failure") }
-  if (lz4.decompress(output[..0], compressed[..empty]) catch 1) != 0 {
+  empty := lz4.compress_to(compressed[..], "") catch { #panic("unexpected failure") }
+  if (lz4.decompress_to(output[..0], empty) catch 1) != 0 {
     #panic("empty block")
   }
   if lz4.compress_bound(lz4.MaxInput + 1) != 0 {
