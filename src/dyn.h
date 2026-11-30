@@ -169,6 +169,10 @@ typedef struct {
   const char *link_inputs[64];
   size_t link_input_count;
   bool target_set; /* --target was given. */
+  /* check and fix: --targets a,b,... runs once per named target, and
+     --all-targets once per supported target. */
+  const char *targets;
+  bool all_targets;
   /* --board FILE.dcf, --runtime dyn|none, --linker-script FILE. */
   const char *board_path, *runtime_mode, *linker_script;
   size_t explicit_link_input_count; /* --link inputs; #link discoveries follow them. */

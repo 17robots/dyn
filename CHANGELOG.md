@@ -161,6 +161,11 @@ aarch64 and riscv64 in debug and release (see the constant-time guide).
 
 ### Tools
 
+- `dyn fix --targets a,b,...` and `dyn fix --all-targets` fix the files
+  every named target keeps in one run: plain `dyn fix` checks only the host
+  target, so `#target(kernel: windows)` or macOS files needed a run per
+  target. `dyn check` takes the same options and reports each target after
+  a `check TARGET` line, ending with `N of M targets ok`.
 - The Dyn Book has a GitHub Pages workflow, `.github/workflows/book.yml`
   (it was parked as `docs/book/pages.yml`): pushes to `main` that touch the
   book or `examples/08-site`, and manual runs, build the compiler, check

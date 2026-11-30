@@ -4,8 +4,8 @@
 
 | Command | Does |
 | --- | --- |
-| `dyn check DIR` | Parse and type-check a module; libraries need no `main` |
-| `dyn fix DIR` | Apply every certain fix `check` reports to the module's own files, repeat until none is left, then check |
+| `dyn check DIR` | Parse and type-check a module; libraries need no `main`. `--targets a,b` or `--all-targets` checks once per target |
+| `dyn fix DIR` | Apply every certain fix `check` reports to the module's own files, repeat until none is left, then check; `--targets a,b` or `--all-targets` fixes every target's files |
 | `dyn vet DIR` | Check, then report suspicious but valid code; exits 1 on findings |
 | `dyn build DIR` | Build an executable (`--debug` default, or `--release`) |
 | `dyn run DIR` | Build and run; `dyn run DIR a b` passes `a b` to the program and returns its exit code. The program is cached: see [scripts](#scripts) |
@@ -116,6 +116,16 @@ or `_ = ` on a call that no longer fails or returns is deleted. `dyn fix`
 also writes `Enum.Variant` as `.Variant` where exactly that enum is
 expected, and it fixes the module's `*_test.dyn` files too. See
 [stability](stability.md#moving-std-modules).
+
+`check` and `fix` see the files the target keeps: a file that starts with
+`#target(kernel: windows)` is checked, and fixed, only for a Windows target.
+`dyn fix app --targets x86_64-linux,aarch64-macos,x86_64-windows` checks each
+named target in every pass, so all three kernels' files are migrated in one
+run; `--all-targets` takes every target the compiler supports. Then
+`check` reports each target after a `check TARGET` line and ends with how
+many passed (`2 of 3 targets ok`); it fails when any target fails. A
+program that is not meant for a target (bare metal, the browser) fails
+there, which is why `--targets` names the ones that matter.
 
 In an editor, `dyn lsp` publishes each fix in the diagnostic's `data.fix`
 (`range`, `newText`, `certain`, and `also` with its own `range` and
