@@ -1,128 +1,347 @@
-// Fixed-limb arithmetic adapted from public-domain TweetNaCl:
-// https://tweetnacl.cr.yp.to/20140427/tweetnacl.c
-// Arithmetic modulo 2^255-19. Sixteen signed radix-2^16 limbs. All secret
-// operations have fixed schedules and addresses
-// machine qualification is separate.
-pub struct Field { limbs: [16]i64 }
+// Arithmetic modulo p = 2^255 - 19 in five unsigned radix-2^51 limbs:
+// limbs[0] + limbs[1] 2^51 + limbs[2] 2^102 + limbs[3] 2^153 + limbs[4] 2^204.
+// No branch and no memory address depends on a value.
+//
+// Products are 128 bits wide. multiply_to and square_to are in the file for
+// the build target: one multiply instruction per product, written with #asm,
+// on x86_64 (System V), aarch64 and riscv64; core.multiply_add's four 32-bit
+// products on Windows x86_64 and 32-bit targets (curve25519_portable.dyn).
+//
+// Every operation returns limbs below 2^52 and takes limbs below 2^52, so
+// any chain of them stays in range: a product's columns stay below 2^111,
+// each passes less than 2^60 to the next, and the top one less than 2^56
+// (times 19) to the bottom. encode gives the unique value below p.
+//
+// The _to forms write their result through a pointer, which may be one of
+// the operands; the forms that return a Field are the same operations.
+use binary "core/encoding/binary"
+use core "core/crypto/core"
+
+// A value modulo p in five limbs of 51 bits; see the bounds above.
+pub struct Field { limbs: [5]u64 }
+
+const Mask: u64 = 0x7ffffffffffff
+
+// A small constant: 0 <= value < 2^51.
 pub fn number(value: i64) Field {
   result: Field
-  result.limbs[0] = value
+  result.limbs[0] = #cast(u64, value)
   return result
 }
+
+// Stores limbs below 2^63 as limbs below 2^52: each passes its bits above 51
+// to the next, the top one times 19 (2^255 = 19 modulo p) to limbs[0].
+fn carry_to(r: *Field, l0: u64, l1: u64, l2: u64, l3: u64, l4: u64) {
+  m1 := l1 + (l0 >> 51)
+  m2 := l2 + (m1 >> 51)
+  m3 := l3 + (m2 >> 51)
+  m4 := l4 + (m3 >> 51)
+  r.limbs[0] = (l0 & Mask) + (m4 >> 51) * 19
+  r.limbs[1] = m1 & Mask
+  r.limbs[2] = m2 & Mask
+  r.limbs[3] = m3 & Mask
+  r.limbs[4] = m4 & Mask
+}
+
+// Five 128-bit product columns, low and high halves, as a Field: each keeps
+// its low 51 bits and passes the rest to the next, then one carry pass.
+fn reduce_columns(r: *Field, l0: u64, h0: u64, l1: u64, h1: u64, l2: u64, h2: u64, l3: u64, h3: u64, l4: u64, h4: u64) {
+  s0 := (l0 >> 51) | #wrapping(h0 << 13)
+  s1 := (l1 >> 51) | #wrapping(h1 << 13)
+  s2 := (l2 >> 51) | #wrapping(h2 << 13)
+  s3 := (l3 >> 51) | #wrapping(h3 << 13)
+  s4 := (l4 >> 51) | #wrapping(h4 << 13)
+  carry_to(r, (l0 & Mask) + s4 * 19, (l1 & Mask) + s0, (l2 & Mask) + s1, (l3 & Mask) + s2, (l4 & Mask) + s3)
+}
+
+// r = a + b.
+pub fn add_to(r: *Field, a: *const Field, b: *const Field) {
+  carry_to(r, a.limbs[0] + b.limbs[0], a.limbs[1] + b.limbs[1], a.limbs[2] + b.limbs[2], a.limbs[3] + b.limbs[3],
+    a.limbs[4] + b.limbs[4])
+}
+
+// r = a - b, computed as a + 4p - b so no limb goes below zero.
+pub fn sub_to(r: *Field, a: *const Field, b: *const Field) {
+  carry_to(r, a.limbs[0] + 0x1fffffffffffb4 - b.limbs[0], a.limbs[1] + 0x1ffffffffffffc - b.limbs[1],
+    a.limbs[2] + 0x1ffffffffffffc - b.limbs[2], a.limbs[3] + 0x1ffffffffffffc - b.limbs[3],
+    a.limbs[4] + 0x1ffffffffffffc - b.limbs[4])
+}
+
+// r = a times a constant below 2^32, such as X25519's 121665.
+pub fn multiply_small_to(r: *Field, a: *const Field, value: u64) {
+  t0 := core.multiply_wide(a.limbs[0], value)
+  t1 := core.multiply_wide(a.limbs[1], value)
+  t2 := core.multiply_wide(a.limbs[2], value)
+  t3 := core.multiply_wide(a.limbs[3], value)
+  t4 := core.multiply_wide(a.limbs[4], value)
+  reduce_columns(r, t0.low, t0.high, t1.low, t1.high, t2.low, t2.high, t3.low, t3.high, t4.low, t4.high)
+}
+
+// The products with core.multiply_add, for the targets without #asm ones.
+fn multiply_portable(r: *Field, a: *const Field, b: *const Field) {
+  a0 := a.limbs[0]
+  a1 := a.limbs[1]
+  a2 := a.limbs[2]
+  a3 := a.limbs[3]
+  a4 := a.limbs[4]
+  b0 := b.limbs[0]
+  b1 := b.limbs[1]
+  b2 := b.limbs[2]
+  b3 := b.limbs[3]
+  b4 := b.limbs[4]
+  b1n := b1 * 19
+  b2n := b2 * 19
+  b3n := b3 * 19
+  b4n := b4 * 19
+  t0 := core.multiply_wide(a0, b0)
+  t0 = core.multiply_add(t0, a1, b4n)
+  t0 = core.multiply_add(t0, a2, b3n)
+  t0 = core.multiply_add(t0, a3, b2n)
+  t0 = core.multiply_add(t0, a4, b1n)
+  t1 := core.multiply_wide(a0, b1)
+  t1 = core.multiply_add(t1, a1, b0)
+  t1 = core.multiply_add(t1, a2, b4n)
+  t1 = core.multiply_add(t1, a3, b3n)
+  t1 = core.multiply_add(t1, a4, b2n)
+  t2 := core.multiply_wide(a0, b2)
+  t2 = core.multiply_add(t2, a1, b1)
+  t2 = core.multiply_add(t2, a2, b0)
+  t2 = core.multiply_add(t2, a3, b4n)
+  t2 = core.multiply_add(t2, a4, b3n)
+  t3 := core.multiply_wide(a0, b3)
+  t3 = core.multiply_add(t3, a1, b2)
+  t3 = core.multiply_add(t3, a2, b1)
+  t3 = core.multiply_add(t3, a3, b0)
+  t3 = core.multiply_add(t3, a4, b4n)
+  t4 := core.multiply_wide(a0, b4)
+  t4 = core.multiply_add(t4, a1, b3)
+  t4 = core.multiply_add(t4, a2, b2)
+  t4 = core.multiply_add(t4, a3, b1)
+  t4 = core.multiply_add(t4, a4, b0)
+  reduce_columns(r, t0.low, t0.high, t1.low, t1.high, t2.low, t2.high, t3.low, t3.high, t4.low, t4.high)
+}
+
+fn square_portable(r: *Field, a: *const Field) {
+  a0 := a.limbs[0]
+  a1 := a.limbs[1]
+  a2 := a.limbs[2]
+  a3 := a.limbs[3]
+  a4 := a.limbs[4]
+  d0 := a0 * 2
+  d1 := a1 * 2
+  d2 := a2 * 2
+  d3 := a3 * 2
+  a3n := a3 * 19
+  a4n := a4 * 19
+  t0 := core.multiply_wide(a0, a0)
+  t0 = core.multiply_add(t0, d1, a4n)
+  t0 = core.multiply_add(t0, d2, a3n)
+  t1 := core.multiply_wide(d0, a1)
+  t1 = core.multiply_add(t1, d2, a4n)
+  t1 = core.multiply_add(t1, a3, a3n)
+  t2 := core.multiply_wide(d0, a2)
+  t2 = core.multiply_add(t2, a1, a1)
+  t2 = core.multiply_add(t2, d3, a4n)
+  t3 := core.multiply_wide(d0, a3)
+  t3 = core.multiply_add(t3, d1, a2)
+  t3 = core.multiply_add(t3, a4, a4n)
+  t4 := core.multiply_wide(d0, a4)
+  t4 = core.multiply_add(t4, d1, a3)
+  t4 = core.multiply_add(t4, a2, a2)
+  reduce_columns(r, t0.low, t0.high, t1.low, t1.high, t2.low, t2.high, t3.low, t3.high, t4.low, t4.high)
+}
+
+// Swaps a and b when bit is 1 and leaves them when it is 0, by masks.
+pub fn select(a: *Field, b: *Field, bit: i64) {
+  mask := #wrapping(0 - #cast(u64, bit))
+  c0 := mask & (a.limbs[0] ^ b.limbs[0])
+  c1 := mask & (a.limbs[1] ^ b.limbs[1])
+  c2 := mask & (a.limbs[2] ^ b.limbs[2])
+  c3 := mask & (a.limbs[3] ^ b.limbs[3])
+  c4 := mask & (a.limbs[4] ^ b.limbs[4])
+  a.limbs[0] ^= c0
+  a.limbs[1] ^= c1
+  a.limbs[2] ^= c2
+  a.limbs[3] ^= c3
+  a.limbs[4] ^= c4
+  b.limbs[0] ^= c0
+  b.limbs[1] ^= c1
+  b.limbs[2] ^= c2
+  b.limbs[3] ^= c3
+  b.limbs[4] ^= c4
+}
+
+// Sets r to a when bit is 1 and leaves it when bit is 0, by masks.
+pub fn assign(r: *Field, a: *const Field, bit: u64) {
+  mask := #wrapping(0 - bit)
+  r.limbs[0] ^= mask & (r.limbs[0] ^ a.limbs[0])
+  r.limbs[1] ^= mask & (r.limbs[1] ^ a.limbs[1])
+  r.limbs[2] ^= mask & (r.limbs[2] ^ a.limbs[2])
+  r.limbs[3] ^= mask & (r.limbs[3] ^ a.limbs[3])
+  r.limbs[4] ^= mask & (r.limbs[4] ^ a.limbs[4])
+}
+
+// r = -a.
+pub fn negate_to(r: *Field, a: *const Field) {
+  zero: Field
+  sub_to(r, &zero, a)
+}
+
 pub fn add(a: Field, b: Field) Field {
   result: Field
-  for i in 0..16 {
-    result.limbs[i] = a.limbs[i] + b.limbs[i]
-  }
+  add_to(&result, &a, &b)
   return result
 }
+
 pub fn sub(a: Field, b: Field) Field {
   result: Field
-  for i in 0..16 {
-    result.limbs[i] = a.limbs[i] - b.limbs[i]
-  }
+  sub_to(&result, &a, &b)
   return result
 }
-fn carry(a: *Field) {
-  for i in 0..16 {
-    a.limbs[i] += 65536
-    c := a.limbs[i] >> 16
-    a.limbs[i] -= c * 65536
-    if i < 15 { a.limbs[i + 1] += c - 1 } else { a.limbs[0] += 38 * (c - 1) }
-  }
-}
-pub fn select(a: *Field, b: *Field, bit: i64) {
-  mask := -bit
-  for i in 0..16 {
-    change := mask & (a.limbs[i] ^ b.limbs[i])
-    a.limbs[i] ^= change
-    b.limbs[i] ^= change
-  }
-}
+
 pub fn multiply(a: Field, b: Field) Field {
-  t: [31]i64
-  for i in 0..16 {
-    for j in 0..16 {
-      t[i + j] += a.limbs[i] * b.limbs[j]
-    }
-  }
-  for i in 0..15 {
-    t[i] += 38 * t[i + 16]
-  }
   result: Field
-  for i in 0..16 {
-    result.limbs[i] = t[i]
-  }
-  carry(&result)
-  carry(&result)
+  multiply_to(&result, &a, &b)
   return result
 }
+
 pub fn square(a: Field) Field {
-  return multiply(a, a)
-}
-pub fn decode(input: []const u8) Field {
   result: Field
-  for i in 0..16 {
-    result.limbs[i] = #cast(i64, input[2 * i]) + #cast(i64, input[2 * i + 1]) * 256
-  }
-  result.limbs[15] &= 32767
+  square_to(&result, &a)
   return result
 }
+
+pub fn multiply_small(a: Field, value: u64) Field {
+  result: Field
+  multiply_small_to(&result, &a, value)
+  return result
+}
+
+// a squared count times, in place.
+fn square_times(a: *Field, count: usize) {
+  for i in 0..count {
+    square_to(a, a)
+  }
+}
+
+// The value of 32 little-endian bytes. The top bit is ignored, and values
+// from p to 2^255 - 1 are taken modulo p.
+pub fn decode(input: []const u8) Field {
+  w0 := binary.load_u64_le(input[..8])
+  w1 := binary.load_u64_le(input[8..16])
+  w2 := binary.load_u64_le(input[16..24])
+  w3 := binary.load_u64_le(input[24..32])
+  result: Field
+  result.limbs[0] = w0 & Mask
+  result.limbs[1] = ((w0 >> 51) | #wrapping(w1 << 13)) & Mask
+  result.limbs[2] = ((w1 >> 38) | #wrapping(w2 << 26)) & Mask
+  result.limbs[3] = ((w2 >> 25) | #wrapping(w3 << 39)) & Mask
+  result.limbs[4] = (w3 >> 12) & Mask
+  return result
+}
+
+// The value below p as 32 little-endian bytes.
 pub fn encode(output: []u8, value: Field) {
-  t := value
-  carry(&t)
-  carry(&t)
-  carry(&t)
-  for pass in 0..2 {
-    m: Field
-    m.limbs[0] = t.limbs[0] - 65517
-    for i in 1..15 {
-      m.limbs[i] = t.limbs[i] - 65535 - ((m.limbs[i - 1] >> 16) & 1)
-      m.limbs[i - 1] &= 65535
-    }
-    m.limbs[15] = t.limbs[15] - 32767 - ((m.limbs[14] >> 16) & 1)
-    bit := (m.limbs[15] >> 16) & 1
-    m.limbs[14] &= 65535
-    select(&t, &m, 1 - bit)
-  }
-  for i in 0..16 {
-    output[2 * i] = t.limbs[i] & 255
-    output[2 * i + 1] = (t.limbs[i] >> 8) & 255
-  }
+  t: Field
+  carry_to(&t, value.limbs[0], value.limbs[1], value.limbs[2], value.limbs[3], value.limbs[4])
+  carry_to(&t, t.limbs[0], t.limbs[1], t.limbs[2], t.limbs[3], t.limbs[4])
+  // t is below 2p. q is 1 when t >= p: the carry out of t + 19.
+  q := (t.limbs[0] + 19) >> 51
+  q = (t.limbs[1] + q) >> 51
+  q = (t.limbs[2] + q) >> 51
+  q = (t.limbs[3] + q) >> 51
+  q = (t.limbs[4] + q) >> 51
+  // t - q p = t + 19 q - q 2^255: the last mask drops the 2^255.
+  l0 := t.limbs[0] + 19 * q
+  l1 := t.limbs[1] + (l0 >> 51)
+  l2 := t.limbs[2] + (l1 >> 51)
+  l3 := t.limbs[3] + (l2 >> 51)
+  l4 := (t.limbs[4] + (l3 >> 51)) & Mask
+  l0 &= Mask
+  l1 &= Mask
+  l2 &= Mask
+  l3 &= Mask
+  binary.store_u64_le(output[..8], l0 | #wrapping(l1 << 51))
+  binary.store_u64_le(output[8..16], (l1 >> 13) | #wrapping(l2 << 38))
+  binary.store_u64_le(output[16..24], (l2 >> 26) | #wrapping(l3 << 25))
+  binary.store_u64_le(output[24..32], (l3 >> 39) | #wrapping(l4 << 12))
 }
+
+// z^(2^250 - 1) into high and z^11 into eleven: the shared start of inverse
+// and power2523.
+fn chain(z: *const Field, high: *Field, eleven: *Field) {
+  z2: Field
+  t: Field
+  z9: Field
+  z2_5: Field
+  z2_10: Field
+  z2_20: Field
+  z2_50: Field
+  z2_100: Field
+  square_to(&z2, z)
+  square_to(&t, &z2)
+  square_to(&t, &t)
+  multiply_to(&z9, &t, z)
+  multiply_to(eleven, &z9, &z2)
+  square_to(&t, eleven)
+  multiply_to(&z2_5, &t, &z9)
+  t = z2_5
+  square_times(&t, 5)
+  multiply_to(&z2_10, &t, &z2_5)
+  t = z2_10
+  square_times(&t, 10)
+  multiply_to(&z2_20, &t, &z2_10)
+  t = z2_20
+  square_times(&t, 20)
+  multiply_to(&t, &t, &z2_20)
+  square_times(&t, 10)
+  multiply_to(&z2_50, &t, &z2_10)
+  t = z2_50
+  square_times(&t, 50)
+  multiply_to(&z2_100, &t, &z2_50)
+  t = z2_100
+  square_times(&t, 100)
+  multiply_to(&t, &t, &z2_100)
+  square_times(&t, 50)
+  multiply_to(high, &t, &z2_50)
+}
+
+// value^(p - 2) = value^(2^255 - 21): the inverse, or 0 for 0. A fixed
+// chain of 254 squarings and 11 multiplications.
 pub fn inverse(value: Field) Field {
-  result := value
-  for step in 0..254 {
-    exponent := 253 - step
-    result = square(result)
-    if exponent != 2 && exponent != 4 {
-      result = multiply(result, value)
-    }
-  }
+  high: Field
+  eleven: Field
+  chain(&value, &high, &eleven)
+  square_times(&high, 5)
+  result: Field
+  multiply_to(&result, &high, &eleven)
   return result
 }
+
+// value^(2^252 - 3), for square roots.
 pub fn power2523(value: Field) Field {
-  result := value
-  for step in 0..251 {
-    exponent := 250 - step
-    result = square(result)
-    if exponent != 1 {
-      result = multiply(result, value)
-    }
-  }
+  high: Field
+  eleven: Field
+  chain(&value, &high, &eleven)
+  square_times(&high, 2)
+  result: Field
+  multiply_to(&result, &high, &value)
   return result
 }
+
 pub fn equal(a: Field, b: Field) bool {
   left: [32]u8
   right: [32]u8
   encode(left[..], a)
   encode(right[..], b)
-  difference: u32
+  difference: u8 = 0
   for i in 0..32 {
     difference |= left[i] ^ right[i]
   }
   return difference == 0
 }
+
+// The low bit of the value below p.
 pub fn parity(a: Field) i64 {
   encoded: [32]u8
   encode(encoded[..], a)

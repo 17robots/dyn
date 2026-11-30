@@ -489,22 +489,35 @@ needs an operating system.
 
 - `fn equal_constant_time(left: []const u8, right: []const u8) bool`: Whether left and right hold the same bytes, in time that depends only on their lengths.
 - `fn aead_valid(sealing: bool, output: []const u8, tag: []const u8, input: []const u8, aad: []const u8, key: []const u8, nonce: []const u8, nonce_min: usize, nonce_max: usize, input_max: u64, aad_max: u64) bool`: The argument checks of a caller-storage AEAD seal or open: a 32-byte key, a nonce of nonce_min to nonce_max bytes, at most input_max ...
+- `struct Wide { low: u64, high: u64 }`: A 128-bit unsigned value as two 64-bit halves, for the wide products of field arithmetic such as core/crypto/curve25519's.
+- `fn multiply_wide(a: u64, b: u64) Wide`: a * b as 128 bits.
+- `fn add_wide(a: Wide, b: Wide) Wide`: a + b, modulo 2^128.
+- `fn shift_right(value: Wide, shift: u64) u64`: The low 64 bits of value >> shift, for shift from 1 to 63.
+- `fn multiply_add(sum: Wide, a: u64, b: u64) Wide`: sum + a * b, modulo 2^128, with no branch and no secret address.
 
 ## core/crypto/curve25519
 
-- `struct Field { limbs: [16]i64 }`: Fixed-limb arithmetic adapted from public-domain TweetNaCl: https://tweetnacl.cr.yp.to/20140427/tweetnacl.c Arithmetic modulo 2^255-19.
-- `fn number(value: i64) Field`
+- `struct Field { limbs: [5]u64 }`: A value modulo p in five limbs of 51 bits;
+- `fn number(value: i64) Field`: A small constant: 0 <= value < 2^51.
+- `fn add_to(r: *Field, a: *const Field, b: *const Field)`: r = a + b.
+- `fn sub_to(r: *Field, a: *const Field, b: *const Field)`: r = a - b, computed as a + 4p - b so no limb goes below zero.
+- `fn multiply_small_to(r: *Field, a: *const Field, value: u64)`: r = a times a constant below 2^32, such as X25519's 121665.
+- `fn select(a: *Field, b: *Field, bit: i64)`: Swaps a and b when bit is 1 and leaves them when it is 0, by masks.
+- `fn assign(r: *Field, a: *const Field, bit: u64)`: Sets r to a when bit is 1 and leaves it when bit is 0, by masks.
+- `fn negate_to(r: *Field, a: *const Field)`: r = -a.
 - `fn add(a: Field, b: Field) Field`
 - `fn sub(a: Field, b: Field) Field`
-- `fn select(a: *Field, b: *Field, bit: i64)`
 - `fn multiply(a: Field, b: Field) Field`
 - `fn square(a: Field) Field`
-- `fn decode(input: []const u8) Field`
-- `fn encode(output: []u8, value: Field)`
-- `fn inverse(value: Field) Field`
-- `fn power2523(value: Field) Field`
+- `fn multiply_small(a: Field, value: u64) Field`
+- `fn decode(input: []const u8) Field`: The value of 32 little-endian bytes.
+- `fn encode(output: []u8, value: Field)`: The value below p as 32 little-endian bytes.
+- `fn inverse(value: Field) Field`: value^(p - 2) = value^(2^255 - 21): the inverse, or 0 for 0.
+- `fn power2523(value: Field) Field`: value^(2^252 - 3), for square roots.
 - `fn equal(a: Field, b: Field) bool`
-- `fn parity(a: Field) i64`
+- `fn parity(a: Field) i64`: The low bit of the value below p.
+- `fn multiply_to(r: *Field, a: *const Field, b: *const Field)`: r = a * b.
+- `fn square_to(r: *Field, a: *const Field)`: r = a * a.
 
 ## core/crypto/der
 
@@ -586,7 +599,7 @@ needs an operating system.
 
 ## core/crypto/x25519
 
-- `fn shared(destination: []u8, private_key: []const u8, peer: []const u8) !`: RFC 7748.
+- `fn shared(destination: []u8, private_key: []const u8, peer: []const u8) !`: The shared secret of private_key and peer.
 - `fn public_key(destination: []u8, private_key: []const u8) !`
 
 ## core/crypto/x509

@@ -1,51 +1,120 @@
-// RFC 8032 Ed25519. Fixed-schedule field/scalar arithmetic adapted from the
-// public-domain TweetNaCl (https://tweetnacl.cr.yp.to/20140427/tweetnacl.c).
-// Verification handles only public values. Machine constant-time qualification
-// of private operations remains target/compiler specific.
+// RFC 8032 Ed25519. Scalar reduction and point decoding are adapted from the
+// public-domain TweetNaCl (https://tweetnacl.cr.yp.to/20140427/tweetnacl.c);
+// the field is core/crypto/curve25519's. Scalar multiplication uses 4-bit
+// windows over a table read whole with masks, so neither a branch nor an
+// address depends on the scalar. Verification handles only public values.
 use f "core/crypto/curve25519"
 use bytes "core/bytes"
 use "core/crypto/sha512"
 struct Point { x: f.Field, y: f.Field, z: f.Field, t: f.Field }
-const D: f.Field = f.Field{limbs: [0x78a3, 0x1359, 0x4dca, 0x75eb, 0xd8ab, 0x4141, 0x0a4d, 0x0070, 0xe898, 0x7779, 0x4079, 0x8cc7, 0xfe73, 0x2b6f, 0x6cee, 0x5203]}
-const D2: f.Field = f.Field{limbs: [0xf159, 0x26b2, 0x9b94, 0xebd6, 0xb156, 0x8283, 0x149a, 0x00e0, 0xd130, 0xeef3, 0x80f2, 0x198e, 0xfce7, 0x56df, 0xd9dc, 0x2406]}
-const X: f.Field = f.Field{limbs: [0xd51a, 0x8f25, 0x2d60, 0xc956, 0xa7b2, 0x9525, 0xc760, 0x692c, 0xdc5c, 0xfdd6, 0xe231, 0xc0a4, 0x53fe, 0xcd6e, 0x36d3, 0x2169]}
-const Y: f.Field = f.Field{limbs: [0x6658, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666, 0x6666]}
-const I: f.Field = f.Field{limbs: [0xa0b0, 0x4a0e, 0x1b27, 0xc4ee, 0xe478, 0xad2f, 0x1806, 0x2f43, 0xd7a7, 0x3dfb, 0x0099, 0x2b4d, 0xdf0b, 0x4fc1, 0x2480, 0x2b83]}
+const D: f.Field = f.Field{limbs: [0x34dca135978a3, 0x1a8283b156ebd, 0x5e7a26001c029, 0x739c663a03cbb, 0x52036cee2b6ff]}
+const D2: f.Field = f.Field{limbs: [0x69b9426b2f159, 0x35050762add7a, 0x3cf44c0038052, 0x6738cc7407977, 0x2406d9dc56dff]}
+const X: f.Field = f.Field{limbs: [0x62d608f25d51a, 0x412a4b4f6592a, 0x75b7171a4b31d, 0x1ff60527118fe, 0x216936d3cd6e5]}
+const Y: f.Field = f.Field{limbs: [0x6666666666658, 0x4cccccccccccc, 0x1999999999999, 0x3333333333333, 0x6666666666666]}
+const I: f.Field = f.Field{limbs: [0x61b274a0ea0b0, 0xd5a5fc8f189d, 0x7ef5e9cbd0c60, 0x78595a6804c9e, 0x2b8324804fc1d]}
 const L: [32]i64 = [0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10]
-fn add(p: Point, q: Point) Point {
-  a := f.multiply(f.sub(p.y, p.x), f.sub(q.y, q.x))
-  b := f.multiply(f.add(p.x, p.y), f.add(q.x, q.y))
-  c := f.multiply(f.multiply(p.t, q.t), D2)
-  d := f.multiply(p.z, q.z)
-  twice := f.add(d, d)
-  e := f.sub(b, a)
-  ff := f.sub(twice, c)
-  g := f.add(twice, c)
-  h := f.add(b, a)
-  return Point{x: f.multiply(e, ff), y: f.multiply(h, g), z: f.multiply(g, ff), t: f.multiply(e, h)}
+// p + q in extended coordinates (add-2008-hwcd-3 with k = 2d). Complete:
+// right for doubling and the identity too. r may be p or q.
+fn add_to(r: *Point, p: *const Point, q: *const Point) {
+  a: f.Field
+  b: f.Field
+  c: f.Field
+  d: f.Field
+  t: f.Field
+  f.sub_to(&a, &p.y, &p.x)
+  f.sub_to(&t, &q.y, &q.x)
+  f.multiply_to(&a, &a, &t)
+  f.add_to(&b, &p.y, &p.x)
+  f.add_to(&t, &q.y, &q.x)
+  f.multiply_to(&b, &b, &t)
+  f.multiply_to(&c, &p.t, &q.t)
+  f.multiply_to(&c, &c, &D2)
+  f.multiply_to(&d, &p.z, &q.z)
+  f.add_to(&d, &d, &d)
+  e: f.Field
+  g: f.Field
+  h: f.Field
+  f.sub_to(&e, &b, &a)
+  f.sub_to(&t, &d, &c)
+  f.add_to(&g, &d, &c)
+  f.add_to(&h, &b, &a)
+  f.multiply_to(&r.x, &e, &t)
+  f.multiply_to(&r.y, &h, &g)
+  f.multiply_to(&r.z, &g, &t)
+  f.multiply_to(&r.t, &e, &h)
 }
-fn swap(p: *Point, q: *Point, bit: i64) {
-  f.select(&p.x, &q.x, bit)
-  f.select(&p.y, &q.y, bit)
-  f.select(&p.z, &q.z, bit)
-  f.select(&p.t, &q.t, bit)
+
+// 2p (dbl-2008-hwcd with a = -1). r may be p.
+fn double_to(r: *Point, p: *const Point) {
+  a: f.Field
+  b: f.Field
+  c: f.Field
+  e: f.Field
+  f.square_to(&a, &p.x)
+  f.square_to(&b, &p.y)
+  f.square_to(&c, &p.z)
+  f.add_to(&c, &c, &c)
+  f.add_to(&e, &p.x, &p.y)
+  f.square_to(&e, &e)
+  f.sub_to(&e, &e, &a)
+  f.sub_to(&e, &e, &b)
+  g: f.Field
+  h: f.Field
+  ff: f.Field
+  f.sub_to(&g, &b, &a)
+  f.sub_to(&ff, &g, &c)
+  f.add_to(&h, &a, &b)
+  f.negate_to(&h, &h)
+  f.multiply_to(&r.x, &e, &ff)
+  f.multiply_to(&r.y, &g, &h)
+  f.multiply_to(&r.t, &e, &h)
+  f.multiply_to(&r.z, &ff, &g)
 }
+
+fn identity() Point {
+  return Point{y: f.number(1), z: f.number(1)}
+}
+
+// key (32 little-endian bytes) times point, four bits at a time from the
+// top: a table of 0 to 15 times point, read whole for each window with masks
+// so the address does not depend on the key, then four doublings and an add
+// per window.
 fn scalar(point: Point, key: []const u8) Point {
-  p := Point{y: f.number(1), z: f.number(1)}
-  q := point
-  for step in 0..256 {
-    i := 255 - step
-    bit := #cast(i64, (key[i / 8] >> #cast(u8, i & 7)) & 1)
-    swap(&p, &q, bit)
-    q = add(q, p)
-    p = add(p, p)
-    swap(&p, &q, bit)
+  table: [16]Point
+  table[0] = identity()
+  table[1] = point
+  for i in 2..16 {
+    add_to(&table[i], &table[i - 1], &point)
   }
-  return p
+  result := identity()
+  chosen: Point
+  for step in 0..64 {
+    window := 63 - step
+    if step != 0 {
+      double_to(&result, &result)
+      double_to(&result, &result)
+      double_to(&result, &result)
+      double_to(&result, &result)
+    }
+    digit := #cast(u64, (key[window / 2] >> #cast(u8, (window % 2) * 4)) & 15)
+    chosen = identity()
+    for i in 0..16 {
+      difference := #cast(u64, i) ^ digit
+      bit := 1 - ((difference | #wrapping(0 - difference)) >> 63)
+      f.assign(&chosen.x, &table[i].x, bit)
+      f.assign(&chosen.y, &table[i].y, bit)
+      f.assign(&chosen.z, &table[i].z, bit)
+      f.assign(&chosen.t, &table[i].t, bit)
+    }
+    add_to(&result, &result, &chosen)
+  }
+  return result
 }
+
 fn base(key: []const u8) Point {
   return scalar(Point{x: X, y: Y, z: f.number(1), t: f.multiply(X, Y)}, key)
 }
+
 fn encode(output: []u8, point: Point) {
   inverse := f.inverse(point.z)
   x := f.multiply(point.x, inverse)
@@ -207,7 +276,9 @@ pub fn verify(signature: []const u8, message: []const u8, key: []const u8) bool 
   h: [64]u8
   if sha512.finish(&state, h[..]).len != 64 { return false }
   reduce(h[..])
-  point := add(scalar(decoded.point, h[..32]), base(signature[32..]))
+  point := scalar(decoded.point, h[..32])
+  sum := base(signature[32..])
+  add_to(&point, &point, &sum)
   encode(encoded[..], point)
   return bytes.equal(encoded[..], signature[..32])
 }

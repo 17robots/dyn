@@ -1,0 +1,16 @@
+#target(arch: x86_64, abi: sysv)
+
+// sum + a * b, modulo 2^128, with no branch and no secret address.
+// mul leaves the 128-bit product of rax and its operand in rdx:rax; add and
+// adc fold it into sum.
+pub fn multiply_add(sum: Wide, a: u64, b: u64) Wide {
+  low := sum.low
+  high := sum.high
+  #asm({
+    "mov rax, {}"
+    "mul {}"
+    "add {}, rax"
+    "adc {}, rdx"
+  }, a, b, low, high)
+  return Wide{ low: low, high: high }
+}

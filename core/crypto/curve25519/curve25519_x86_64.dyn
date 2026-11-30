@@ -1,0 +1,99 @@
+#target(arch: x86_64, abi: sysv)
+
+// Each product: mul leaves rax times its operand in rdx:rax; the first of a
+// column stores it, and add and adc fold the others into the column's low
+// and high words.
+// r = a * b.
+pub fn multiply_to(r: *Field, a: *const Field, b: *const Field) {
+  a0 := a.limbs[0]
+  a1 := a.limbs[1]
+  a2 := a.limbs[2]
+  a3 := a.limbs[3]
+  a4 := a.limbs[4]
+  b0 := b.limbs[0]
+  b1 := b.limbs[1]
+  b2 := b.limbs[2]
+  b3 := b.limbs[3]
+  b4 := b.limbs[4]
+  b1n := b1 * 19
+  b2n := b2 * 19
+  b3n := b3 * 19
+  b4n := b4 * 19
+  l0: u64 = 0
+  h0: u64 = 0
+  #asm({ "mov rax, {}" "mul {}" "mov {}, rax" "mov {}, rdx" }, a0, b0, l0, h0)
+  #asm({ "mov rax, {}" "mul {}" "add {}, rax" "adc {}, rdx" }, a1, b4n, l0, h0)
+  #asm({ "mov rax, {}" "mul {}" "add {}, rax" "adc {}, rdx" }, a2, b3n, l0, h0)
+  #asm({ "mov rax, {}" "mul {}" "add {}, rax" "adc {}, rdx" }, a3, b2n, l0, h0)
+  #asm({ "mov rax, {}" "mul {}" "add {}, rax" "adc {}, rdx" }, a4, b1n, l0, h0)
+  l1: u64 = 0
+  h1: u64 = 0
+  #asm({ "mov rax, {}" "mul {}" "mov {}, rax" "mov {}, rdx" }, a0, b1, l1, h1)
+  #asm({ "mov rax, {}" "mul {}" "add {}, rax" "adc {}, rdx" }, a1, b0, l1, h1)
+  #asm({ "mov rax, {}" "mul {}" "add {}, rax" "adc {}, rdx" }, a2, b4n, l1, h1)
+  #asm({ "mov rax, {}" "mul {}" "add {}, rax" "adc {}, rdx" }, a3, b3n, l1, h1)
+  #asm({ "mov rax, {}" "mul {}" "add {}, rax" "adc {}, rdx" }, a4, b2n, l1, h1)
+  l2: u64 = 0
+  h2: u64 = 0
+  #asm({ "mov rax, {}" "mul {}" "mov {}, rax" "mov {}, rdx" }, a0, b2, l2, h2)
+  #asm({ "mov rax, {}" "mul {}" "add {}, rax" "adc {}, rdx" }, a1, b1, l2, h2)
+  #asm({ "mov rax, {}" "mul {}" "add {}, rax" "adc {}, rdx" }, a2, b0, l2, h2)
+  #asm({ "mov rax, {}" "mul {}" "add {}, rax" "adc {}, rdx" }, a3, b4n, l2, h2)
+  #asm({ "mov rax, {}" "mul {}" "add {}, rax" "adc {}, rdx" }, a4, b3n, l2, h2)
+  l3: u64 = 0
+  h3: u64 = 0
+  #asm({ "mov rax, {}" "mul {}" "mov {}, rax" "mov {}, rdx" }, a0, b3, l3, h3)
+  #asm({ "mov rax, {}" "mul {}" "add {}, rax" "adc {}, rdx" }, a1, b2, l3, h3)
+  #asm({ "mov rax, {}" "mul {}" "add {}, rax" "adc {}, rdx" }, a2, b1, l3, h3)
+  #asm({ "mov rax, {}" "mul {}" "add {}, rax" "adc {}, rdx" }, a3, b0, l3, h3)
+  #asm({ "mov rax, {}" "mul {}" "add {}, rax" "adc {}, rdx" }, a4, b4n, l3, h3)
+  l4: u64 = 0
+  h4: u64 = 0
+  #asm({ "mov rax, {}" "mul {}" "mov {}, rax" "mov {}, rdx" }, a0, b4, l4, h4)
+  #asm({ "mov rax, {}" "mul {}" "add {}, rax" "adc {}, rdx" }, a1, b3, l4, h4)
+  #asm({ "mov rax, {}" "mul {}" "add {}, rax" "adc {}, rdx" }, a2, b2, l4, h4)
+  #asm({ "mov rax, {}" "mul {}" "add {}, rax" "adc {}, rdx" }, a3, b1, l4, h4)
+  #asm({ "mov rax, {}" "mul {}" "add {}, rax" "adc {}, rdx" }, a4, b0, l4, h4)
+  reduce_columns(r, l0, h0, l1, h1, l2, h2, l3, h3, l4, h4)
+}
+
+// r = a * a.
+pub fn square_to(r: *Field, a: *const Field) {
+  a0 := a.limbs[0]
+  a1 := a.limbs[1]
+  a2 := a.limbs[2]
+  a3 := a.limbs[3]
+  a4 := a.limbs[4]
+  d0 := a0 * 2
+  d1 := a1 * 2
+  d2 := a2 * 2
+  d3 := a3 * 2
+  a3n := a3 * 19
+  a4n := a4 * 19
+  l0: u64 = 0
+  h0: u64 = 0
+  #asm({ "mov rax, {}" "mul {}" "mov {}, rax" "mov {}, rdx" }, a0, a0, l0, h0)
+  #asm({ "mov rax, {}" "mul {}" "add {}, rax" "adc {}, rdx" }, d1, a4n, l0, h0)
+  #asm({ "mov rax, {}" "mul {}" "add {}, rax" "adc {}, rdx" }, d2, a3n, l0, h0)
+  l1: u64 = 0
+  h1: u64 = 0
+  #asm({ "mov rax, {}" "mul {}" "mov {}, rax" "mov {}, rdx" }, d0, a1, l1, h1)
+  #asm({ "mov rax, {}" "mul {}" "add {}, rax" "adc {}, rdx" }, d2, a4n, l1, h1)
+  #asm({ "mov rax, {}" "mul {}" "add {}, rax" "adc {}, rdx" }, a3, a3n, l1, h1)
+  l2: u64 = 0
+  h2: u64 = 0
+  #asm({ "mov rax, {}" "mul {}" "mov {}, rax" "mov {}, rdx" }, d0, a2, l2, h2)
+  #asm({ "mov rax, {}" "mul {}" "add {}, rax" "adc {}, rdx" }, a1, a1, l2, h2)
+  #asm({ "mov rax, {}" "mul {}" "add {}, rax" "adc {}, rdx" }, d3, a4n, l2, h2)
+  l3: u64 = 0
+  h3: u64 = 0
+  #asm({ "mov rax, {}" "mul {}" "mov {}, rax" "mov {}, rdx" }, d0, a3, l3, h3)
+  #asm({ "mov rax, {}" "mul {}" "add {}, rax" "adc {}, rdx" }, d1, a2, l3, h3)
+  #asm({ "mov rax, {}" "mul {}" "add {}, rax" "adc {}, rdx" }, a4, a4n, l3, h3)
+  l4: u64 = 0
+  h4: u64 = 0
+  #asm({ "mov rax, {}" "mul {}" "mov {}, rax" "mov {}, rdx" }, d0, a4, l4, h4)
+  #asm({ "mov rax, {}" "mul {}" "add {}, rax" "adc {}, rdx" }, d1, a3, l4, h4)
+  #asm({ "mov rax, {}" "mul {}" "add {}, rax" "adc {}, rdx" }, a2, a2, l4, h4)
+  reduce_columns(r, l0, h0, l1, h1, l2, h2, l3, h3, l4, h4)
+}

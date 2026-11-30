@@ -19,9 +19,9 @@ source, or `share/dyn/heap/unicode/LICENSE-UNICODE.txt` in the SDK archive.
 - `hash.wyhash` in `core/hash` ports wyhash final version 4.3 by Wang Yi,
   released into the public domain under The Unlicense.
 
-- `core/crypto/curve25519` and `core/crypto/ed25519` adapt the public-domain
-  [TweetNaCl](https://tweetnacl.cr.yp.to/) field/Ed25519 algorithms; source references
-  the 2014-04-27 implementation. X25519 uses the same field arithmetic.
+- `core/crypto/ed25519` adapts the scalar reduction and point decoding of the
+  public-domain [TweetNaCl](https://tweetnacl.cr.yp.to/); source references the
+  2014-04-27 implementation.
 
 ## Vendored source compiled into the compiler
 
