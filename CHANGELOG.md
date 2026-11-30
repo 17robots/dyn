@@ -103,6 +103,12 @@ transparent huge pages set to `always`.
   path. A read after a label that a jump reaches before the write is an
   input too. And a variable that one `{}` names in a fixed register (x86
   `in al, dx`) is in that register in all of its `{}`, not also in another.
+- Release builds give `#asm` operands the callee-saved registers the
+  register allocator uses after the caller-saved ones (x86-64 rbx and
+  r12-r15, AArch64 x19-x28 except on Windows, RISC-V64 s1-s11), and the
+  prologue saves one only when a block takes it. A block with five or six
+  operands next to `mov rax`/`mul`/`rdx` failed with "more register
+  operands than free registers".
 
 ## 0.1.0-preview.53
 

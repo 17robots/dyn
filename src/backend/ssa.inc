@@ -1041,17 +1041,18 @@ static bool asm_input_hole(const DynIrProgram *ir, const DynIrExpr *e, const Asm
     }
   return asm_old_value_needed(block, holes);
 }
-/* Registers an #asm operand may take, in order: caller-saved and allocatable.
-   Windows x64 has five such; the callee-saved rsi, rdi, rbx and r12 follow,
-   the ones the allocator also uses, which the prologue then saves in the
-   caller's home area (ssa_allocate's used_callee). */
+/* Registers an #asm operand may take, in order: the allocatable
+   caller-saved ones, then the callee-saved ones the allocator also uses,
+   which the prologue saves only when a block takes one (ssa_allocate's
+   used_callee; Windows x64 has four, kept in the caller's home area).
+   Windows on Arm saves none, so it has only the first. */
 static size_t asm_pool(const BackendContext *ctx, uint8_t *pool) {
-  static const uint8_t x86[] = {X_RAX, X_RCX, X_RDX, X_RSI, X_RDI, X_R8, X_R9};
+  static const uint8_t x86[] = {X_RAX, X_RCX, X_RDX, X_RSI, X_RDI, X_R8, X_R9, X_RBX, X_R12, X_R13, X_R14, X_R15};
   static const uint8_t win64[] = {X_RAX, X_RCX, X_RDX, X_R8, X_R9, X_RSI, X_RDI, X_RBX, X_R12};
-  static const uint8_t a64[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13};
-  static const uint8_t rv[] = {10, 11, 12, 13, 14, 15, 16, 17};
+  static const uint8_t a64[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28};
+  static const uint8_t rv[] = {10, 11, 12, 13, 14, 15, 16, 17, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27};
   const uint8_t *from = ctx->a64 ? a64 : ctx->rv64 ? rv : ctx->win64 ? win64 : x86;
-  size_t n = ctx->a64 ? sizeof(a64) : ctx->rv64 ? sizeof(rv) : ctx->win64 ? sizeof(win64) : sizeof(x86);
+  size_t n = ctx->a64 ? (ctx->winarm64 ? 14 : sizeof(a64)) : ctx->rv64 ? sizeof(rv) : ctx->win64 ? sizeof(win64) : sizeof(x86);
   memcpy(pool, from, n);
   return n;
 }
@@ -1108,7 +1109,7 @@ static int32_t ssa_asm(Ssa *s, const DynIrExpr *e, unsigned depth) {
   for (uint32_t i = 0; i < e->item_count; ++i)
     if (block.holes[i].fixed >= 0) taken |= UINT64_C(1) << block.holes[i].fixed;
   uint64_t taken0 = taken;
-  uint8_t pool[16];
+  uint8_t pool[32];
   size_t pool_count = asm_pool(ctx, pool), next = 0;
   int16_t reg[32];
   /* Read operands are evaluated first, so a parameter can keep the register
@@ -10316,7 +10317,7 @@ static void ssa_asm_assign(SsaAlloc *a) {
       struct SsaAsm *info = &s->asm_blocks[v->aux];
       const DynIrExpr *x = &s->ir->expressions[info->expression];
       uint32_t holes = x->item_count;
-      uint8_t pool[16];
+      uint8_t pool[32];
       size_t pool_count = asm_pool(s->ctx, pool);
       uint64_t taken = info->taken;
       int16_t chosen[32];
