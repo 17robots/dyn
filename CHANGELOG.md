@@ -394,6 +394,11 @@ each source directory.
   `atan2_64`, `pow64`) are private; `dyn fix` rewrites `math.floor64(x)` to
   `math.floor(x)`. The float functions take `f32` or `f64` only: an integer
   argument, which used to widen, is an error at the call.
+- (breaking) `math.wrapping_add`, `wrapping_sub` and `wrapping_mul` are
+  removed: `#wrapping(a + b)` says the same. `math.max_value<T>()` and
+  `min_value<T>()` are removed: `#max(T)` and `#min(T)` are constants that
+  also work in array lengths. `dyn fix` rewrites each call, keeping an
+  operand that is an operation in parentheses. `math.is_signed` stays.
 - The parser recognizes the expression builtins from the same table,
   `src/builtins.inc`, that the language server reads (`#step` and
   `#syscall` are gone from it), and the language server's snippets indent

@@ -103,13 +103,13 @@ pub fn step(game: *Game, input: Input) {
   }
   game.frame += 1
   case input {
-    Input.Left => {
+    .Left => {
       game.paddle -= PaddleSpeed
     }
-    Input.Right => {
+    .Right => {
       game.paddle += PaddleSpeed
     }
-    Input.None => {
+    .None => {
     }
   }
   game.paddle = clamp(game.paddle, 0, Width - PaddleWidth)

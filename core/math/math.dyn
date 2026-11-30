@@ -56,16 +56,6 @@ pub fn is_signed<T>() bool {
   zero: T = 0
   return #wrapping(zero - 1) < zero
 }
-pub fn max_value<T>() T {
-  if is_signed<T>() { return #cast(T, (#cast(u64, 1) << #cast(u64, #sizeof(T) * 8 - 1)) - 1) }
-  zero: T = 0
-  return #wrapping(zero - 1)
-}
-pub fn min_value<T>() T {
-  if is_signed<T>() { return -max_value<T>() - 1 }
-  return 0
-}
-
 // The value's bits as an unsigned 64-bit number, without sign extension.
 fn bits_of<T>(value: T) u64 {
   width := #cast(u64, #sizeof(T) * 8)
@@ -178,7 +168,7 @@ fn gcd_magnitude(a_value, b_value: u64) u64 {
 // The nonnegative gcd; panics if it does not fit in T.
 pub fn gcd<T>(a, b: T) T {
   result := gcd_magnitude(magnitude(a), magnitude(b))
-  if result > #cast(u64, max_value<T>()) {
+  if result > #cast(u64, #max(T)) {
     #panic("gcd overflows")
   }
   return #cast(T, result)
@@ -189,7 +179,7 @@ pub fn lcm<T>(a, b: T) T {
   right := magnitude(b)
   if left == 0 || right == 0 { return 0 }
   reduced := left / gcd_magnitude(left, right)
-  if reduced > #cast(u64, max_value<T>()) / right {
+  if reduced > #cast(u64, #max(T)) / right {
     #panic("lcm overflows")
   }
   return #cast(T, reduced * right)
@@ -230,50 +220,39 @@ pub fn sub_overflows<T>(a, b: T) bool {
 pub fn mul_overflows<T>(a, b: T) bool {
   if a == 0 || b == 0 { return false }
   if is_signed<T>() {
-    minimum := min_value<T>()
+    minimum := #min(T)
     if (a == #cast(T, -1) && b == minimum) || (b == #cast(T, -1) && a == minimum) { return true }
   }
   result := #wrapping(a * b)
   return result / a != b
 }
-// Arithmetic that wraps on overflow, even under --check-overflow, for code
-// that means to wrap, such as hashes. #wrapping(a * b) does the same inline.
-pub fn wrapping_add<T>(a, b: T) T {
-  return #wrapping(a + b)
-}
-pub fn wrapping_sub<T>(a, b: T) T {
-  return #wrapping(a - b)
-}
-pub fn wrapping_mul<T>(a, b: T) T {
-  return #wrapping(a * b)
-}
 // Arithmetic that stops at T's limits instead of overflowing.
 pub fn saturating_add<T>(a, b: T) T {
   zero: T = 0
   if !add_overflows(a, b) { return a + b }
-  if is_signed<T>() && a < zero { return min_value<T>() }
-  return max_value<T>()
+  if is_signed<T>() && a < zero { return #min(T) }
+  return #max(T)
 }
 pub fn saturating_sub<T>(a, b: T) T {
   zero: T = 0
   if !sub_overflows(a, b) { return a - b }
-  if is_signed<T>() && b < zero { return max_value<T>() }
-  return min_value<T>()
+  if is_signed<T>() && b < zero { return #max(T) }
+  return #min(T)
 }
 pub fn saturating_mul<T>(a, b: T) T {
   zero: T = 0
   if !mul_overflows(a, b) { return a * b }
-  if is_signed<T>() && (a < zero) != (b < zero) { return min_value<T>() }
-  return max_value<T>()
+  if is_signed<T>() && (a < zero) != (b < zero) { return #min(T) }
+  return #max(T)
 }
 
 // Division that treats a zero divisor as a value: returns 0. The signed
 // minimum divided by -1 also returns 0. Use these where zero is valid input.
 pub fn div_or_zero<T>(a, b: T) T {
-  if b == 0 || (is_signed<T>() && a == min_value<T>() && b == #cast(T, -1)) { return 0 }
+  if b == 0 || (is_signed<T>() && a == #min(T) && b == #cast(T, -1)) { return 0 }
   return a / b
 }
 pub fn rem_or_zero<T>(a, b: T) T {
-  if b == 0 || (is_signed<T>() && a == min_value<T>() && b == #cast(T, -1)) { return 0 }
+  if b == 0 || (is_signed<T>() && a == #min(T) && b == #cast(T, -1)) { return 0 }
   return a % b
 }

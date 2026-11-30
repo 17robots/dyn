@@ -49,8 +49,8 @@ def generate(t, w, signed, path):
         for a,b in pairs:
             checks = []
             add('math.is_signed<T>()', signed)
-            add('math.min_value<T>()', lo)
-            add('math.max_value<T>()', hi)
+            add('#min(T)', lo)
+            add('#max(T)', hi)
             for op, symbol, result in [('add','+',a+b), ('sub','-',a-b), ('mul','*',a*b)]:
                 overflow = not lo <= result <= hi
                 add(f'math.{op}_overflows(a, b)', overflow)

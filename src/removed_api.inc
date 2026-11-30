@@ -379,9 +379,10 @@ static const MovedApi moved_apis[] = {
 };
 
 /* Calls that changed shape: a call of module.member is rewritten from a
-   template. $1 to $9 are the call's arguments as written, $T its first type
-   argument, and $&1 an argument with a leading & dropped (for a field read
-   that replaces a pointer-taking call). `dyn fix` applies the rewrite when
+   template. $1 to $9 are the call's arguments as written, $(1) the same in
+   parentheses when it is an operation (for an operand of an operator in the
+   template), $T the first type argument, and $&1 an argument with a leading
+   & dropped (for a field read that replaces a pointer-taking call). `dyn fix` applies the rewrite when
    the call has exactly arguments arguments (and one type argument when the
    template names $T); otherwise check reports the hint alone. The member
    must no longer exist. The first row is a placeholder. */
@@ -392,6 +393,12 @@ typedef struct PatternApi {
 } PatternApi;
 static const PatternApi pattern_apis[] = {
   {NULL, NULL, 0, NULL, NULL},
+  /* core/math: the builtins say it */
+  {"core/math", "wrapping_add", 2, "#wrapping($(1) + $(2))", "write #wrapping(a + b)"},
+  {"core/math", "wrapping_sub", 2, "#wrapping($(1) - $(2))", "write #wrapping(a - b)"},
+  {"core/math", "wrapping_mul", 2, "#wrapping($(1) * $(2))", "write #wrapping(a * b)"},
+  {"core/math", "max_value", 0, "#max($T)", "write #max(T)"},
+  {"core/math", "min_value", 0, "#min($T)", "write #min(T)"},
 };
 
 /* Names other languages use for std functions, and the Dyn function to use

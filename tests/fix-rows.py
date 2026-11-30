@@ -186,6 +186,14 @@ with tempfile.TemporaryDirectory(prefix='dyn-fix-rows-') as temporary:
     assert main.read_text() == union.replace('fail io.IoErr.NotFound', 'fail .NotFound') or main.read_text() == union, main.read_text()
     assert '      io.IoErr.NotFound => {' in main.read_text(), main.read_text()
 
+    # The shipped rows: an operand that is itself an operation keeps its
+    # parentheses, so the meaning stays.
+    main.write_text('use "core/math"\n\nfn main() {\n  a: u32 = 3\n  b := math.wrapping_mul(a, a + 1)\n'
+                    '  c := math.max_value<u8>()\n  _ = b\n  _ = c\n}\n')
+    fixed = run('fix', str(directory))
+    assert fixed.returncode == 0, fixed.stdout + fixed.stderr
+    assert '  b := #wrapping(a * (a + 1))\n  c := #max(u8)\n' in main.read_text(), main.read_text()
+
     # A pattern row applies only to a call with the arguments it names.
     main.write_text('use "core/math"\n\nfn main() {\n  _ = math.old_wrap(1)\n}\n')
     checked = run('check', str(directory))

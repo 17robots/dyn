@@ -41,3 +41,6 @@ person.
 - `math.sqrt64(x)` and the other `*64` / `*_64` float functions →
   `math.sqrt(x)` (`dyn fix`). An integer argument to a `core/math` float
   function is an error; write `#cast(f64, n)`.
+- `math.wrapping_add(a, b)` → `#wrapping(a + b)` (and `sub`, `mul`);
+  `math.max_value<T>()` → `#max(T)`, `math.min_value<T>()` → `#min(T)`
+  (`dyn fix`).

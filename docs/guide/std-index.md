@@ -654,8 +654,6 @@ needs an operating system.
 - `fn sign<T>(value: T) T`: -1, 0 or 1 for signed integers;
 - `fn narrow<T, U>(value: U) T`: Converts value to T and panics if it does not fit;
 - `fn is_signed<T>() bool`: Integer type facts.
-- `fn max_value<T>() T`
-- `fn min_value<T>() T`
 - `fn count_ones<T>(value: T) u32`
 - `fn leading_zeros<T>(value: T) u32`: Zero bits above the highest set bit, within T's width.
 - `fn trailing_zeros<T>(value: T) u32`: Zero bits below the lowest set bit;
@@ -672,9 +670,6 @@ needs an operating system.
 - `fn add_overflows<T>(a, b: T) bool`: Whether a + b, a - b or a * b leaves T's range.
 - `fn sub_overflows<T>(a, b: T) bool`
 - `fn mul_overflows<T>(a, b: T) bool`
-- `fn wrapping_add<T>(a, b: T) T`: Arithmetic that wraps on overflow, even under --check-overflow, for code that means to wrap, such as hashes.
-- `fn wrapping_sub<T>(a, b: T) T`
-- `fn wrapping_mul<T>(a, b: T) T`
 - `fn saturating_add<T>(a, b: T) T`: Arithmetic that stops at T's limits instead of overflowing.
 - `fn saturating_sub<T>(a, b: T) T`
 - `fn saturating_mul<T>(a, b: T) T`

@@ -56,7 +56,7 @@ fn numbers() {
   io.println("numbers: {} {} {} {}", wide, narrow, ratio, bits != 0)
   // Debug builds stop with overflow.ok when + - * << or negation overflows;
   // release builds wrap. Code that means to wrap, like a hash, says so with
-  // math.wrapping_add, wrapping_sub or wrapping_mul. Division by zero always
+  // #wrapping(a + b). Division by zero always
   // panics. Floats are IEEE-754. Float to integer casts saturate, and NaN
   // becomes 0, on every target.
   io.println("saturate: {}", #cast(u8, 1000.0))

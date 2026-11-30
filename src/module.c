@@ -826,12 +826,13 @@ static void pattern_fix(const DynSource *s, uint32_t at, const PatternApi *api) 
   out[0] = 0;
   for (const char *c = api->pattern; *c; ++c) {
     bool strip = c[0] == '$' && c[1] == '&' && c[2] >= '1' && c[2] <= '9';
+    bool group = c[0] == '$' && c[1] == '(' && c[2] >= '1' && c[2] <= '9' && c[3] == ')';
     uint32_t node = UINT32_MAX;
     if (c[0] == '$' && c[1] == 'T') {
       if (type_argument == UINT32_MAX) return;
       node = type_argument;
-    } else if (c[0] == '$' && (strip || (c[1] >= '1' && c[1] <= '9'))) {
-      unsigned index = (unsigned)(c[strip ? 2 : 1] - '1');
+    } else if (c[0] == '$' && (strip || group || (c[1] >= '1' && c[1] <= '9'))) {
+      unsigned index = (unsigned)(c[strip || group ? 2 : 1] - '1');
       if (index >= count) return;
       node = arguments[index];
     }
@@ -846,8 +847,13 @@ static void pattern_fix(const DynSource *s, uint32_t at, const PatternApi *api) 
       ++text;
       --length;
     }
-    if (!pattern_append(out, sizeof(out), &used, text, length)) return;
-    c += strip ? 2 : 1;
+    /* $(1): an operand of an operator in the template keeps its meaning. */
+    bool wrap = group && (nodes[node].kind == EXP_BINARY || nodes[node].kind == EXP_TRY || nodes[node].kind == EXP_CATCH);
+    if ((wrap && !pattern_append(out, sizeof(out), &used, "(", 1)) ||
+        !pattern_append(out, sizeof(out), &used, text, length) ||
+        (wrap && !pattern_append(out, sizeof(out), &used, ")", 1)))
+      return;
+    c += group ? 3 : strip ? 2 : 1;
   }
   dyn_diagnostic_fix(s, at, nodes[parent].start, nodes[parent].end, out, true);
 }

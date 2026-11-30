@@ -516,8 +516,7 @@ makes `+`, `-`, `*`, `<<`, unary negation and their compound assignments panic w
 `overflow.ok` instead of wrapping, in every module, std and vendor included. Write
 `#wrapping(expr)` where code means to wrap, such as a hash or a rotation: its integer arithmetic
 wraps even in a checked build, and it compiles to the same instructions as without it. Calls
-inside it keep their own rules. `math.wrapping_add`, `wrapping_sub` and `wrapping_mul` do the same
-as functions. The checks find overflow bugs; they do not change
+inside it keep their own rules. The checks find overflow bugs; they do not change
 the meaning of a correct program.
 
 Untyped integer constants are evaluated exactly for the implemented constant-expression operators,
