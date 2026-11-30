@@ -9813,6 +9813,11 @@ static void ssa_asm_assign(SsaAlloc *a) {
         if (output[h] >= 0) s->values[output[h]].aux = chosen[h];
       if (info->call) clobbers |= ssa_caller_saved(s->ctx);
       info->clobbers = clobbers;
+      /* ssa_intervals recorded the builder's registers; the allocator must
+         see the ones chosen here, or a value may live in a register this
+         block now writes (a parameter's arrival register, say). */
+      for (uint32_t c = 0; c < a->clobber_count; ++c)
+        if (a->clobbers[c].value == block->values.items[k]) a->clobbers[c].mask = clobbers;
     }
   }
 }

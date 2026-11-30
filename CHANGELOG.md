@@ -23,6 +23,12 @@ rewrites `std/sync` atomic operations to `core/sync/atomic` with
 
 ### Bare metal and OS development
 
+- Fix: release builds could keep a value in a register an `#asm` block
+  writes. The SSA backend picks an operand's register a second time just
+  before allocation (preferring the one a parameter arrives in), but the
+  allocator still used the first choice's clobbers, so on x86_64 a SeqCst
+  `atomic.store_u64` (an `xchg`) after a `sys.syscall6` overwrote the
+  syscall's result in `rsi`. `tests/asm-assigned-clobbers.py` checks it.
 - Fix: on the Thumb targets the stack check at a function's entry added a
   frame size too large for one immediate through `r10`, before the
   prologue saved it, so a C caller that kept a value in `r10` (which the
