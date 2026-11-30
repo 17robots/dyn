@@ -211,8 +211,13 @@ A backtick string, `` `C:\temp\n` ``, is raw: no escape is processed and it may 
 `` `a\nb` `` is four bytes and a multi-line template keeps its newlines.
 
 `distinct`, `packed`, `union`, `nocopy` and `type` are reserved keywords and cannot be names.
-`union` declares nothing; the one union Dyn has is a union of error enums, written `A | B`
-(see [errors](#errors)).
+`union` is only reserved: it declares nothing, and Dyn has no union types. To share storage
+between shapes, use a payload enum; to reinterpret a number's bits, `#bitcast`; to match a C
+union's layout, a field of the largest member's size and alignment, such as `[4]u32` for a
+16-byte, 4-aligned union. (The error-enum union `A | B` is written with `|`, not the keyword;
+see [errors](#errors).) The vector names `u8x16`, `i8x16`, `u16x8`, `i16x8`, `u32x4`, `i32x4`,
+`u64x2`, `i64x2`, `f32x4` and `f64x2` are reserved for 128-bit vector types and cannot be
+names; today `core/simd` provides the vectors as library code.
 
 `type` creates module-level transparent aliases; aliases may be forward-referenced and
 alias cycles fail. There are no local aliases; declare them at module scope.
@@ -228,7 +233,7 @@ value: `buffer: [64]u8 = []` is an error because the `= []` adds nothing. A fiel
 that struct's own fresh value. `#init(pointer)` makes `*pointer` a fresh `T`, zero and then the
 defaults, which is how `mem.push` and custom allocators make fresh values from uninitialized
 memory; for a fixed-size `T` it compiles to stores in place. Zeroed bulk memory (`mem.push_array`, fixed arrays, `[]` initializers) stays zero: write
-a loop when its elements need defaults. Unions have no defaults.
+a loop when its elements need defaults.
 
 Implicit numeric conversion is allowed only when destination represents every source-type
 value exactly. Constants adapt when their specific value fits, and a literal that does not fit
@@ -292,10 +297,6 @@ over to every struct, array or enum that contains one. Pass `&file` to borrow it
 moves the value out and leaves `file` fresh, as a declaration without an initializer would, so the
 old name can no longer close the same handle. A function may still return a `nocopy` value it made.
 `mem.Arena`, `heap.Heap` (`heap/mem/heap`), `sync.Channel<T>`, `thread.Scope` and `fiber.Fiber` are `nocopy`.
-
-Dyn has no general union types. Reinterpret a number's bits with `#bitcast`, and store one of
-several shapes in a payload enum. To match a C union's layout, declare a field of the largest member's
-size and alignment, such as `[4]u32` for a 16-byte, 4-aligned union.
 
 Functions may accept and return primitive or struct values. Arguments evaluate left-to-right and
 must match declared parameter count/types, subject to normal lossless conversions. Non-void

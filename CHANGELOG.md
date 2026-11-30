@@ -375,6 +375,13 @@ each source directory.
   a function's result is its `element_id`. `TypeKind` gains `Rawptr` and
   `Any`, which used to report `Invalid`, so an exhaustive `case` on a kind
   needs two more arms.
+- (breaking) The ten vector names `u8x16`, `i8x16`, `u16x8`, `i16x8`,
+  `u32x4`, `i32x4`, `u64x2`, `i64x2`, `f32x4` and `f64x2` are reserved for
+  future 128-bit vector types and cannot be names, so adding the types later
+  breaks nothing. No program in the repository used them. `core/simd` stays
+  the portable vector library.
+- `union` is documented once, as a reserved word that declares nothing. The
+  pointer-free `union` approved on 2026-11-03 was cut before it shipped.
 - (breaking) `#step` is removed: nothing outside its own tests used it. Write
   a condition loop, `i := first` then `for i < last { ...; i += step }`.
 

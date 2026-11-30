@@ -22,6 +22,15 @@ static bool compact_ref_value_type(const ExpSnapshotTree *tree, uint32_t id) {
   return parent != UINT32_MAX && (tree->nodes[parent].kind == EXP_TYPEOF ||
     tree->nodes[parent].kind == EXP_SIZE || tree->nodes[parent].kind == EXP_ALIGN);
 }
+/* Names reserved for 128-bit vector types, so they can be added without
+   breaking a program that used one as an ordinary name. */
+static bool compact_reserved_vector_name(const char *text, size_t length) {
+  static const char *const names[] = {"u8x16", "i8x16", "u16x8", "i16x8", "u32x4",
+                                      "i32x4", "u64x2", "i64x2", "f32x4", "f64x2"};
+  for (size_t i = 0; i < sizeof(names) / sizeof(*names); ++i)
+    if (length == strlen(names[i]) && !memcmp(text, names[i], length)) return true;
+  return false;
+}
 static int validate_compact_ref(Resolver *r, const DynSource *s, const ExpSnapshotTree *tree,
                                 uint32_t id, const char *directory, char **aliases,
                                 char **targets, size_t count, const DynScopeIndex *locals) {
@@ -31,6 +40,13 @@ static int validate_compact_ref(Resolver *r, const DynSource *s, const ExpSnapsh
        anything else. */
     dyn_diagnostic_fix(s, node->start, node->start, node->end, "[]const u8", true);
     dyn_diagnostic_source("error", s, node->start, node->end, "'str' was removed: write []const u8");
+    return 1;
+  }
+  if (node->kind == EXP_NAME && compact_reserved_vector_name(s->text + node->start, node->end - node->start)) {
+    char message[160];
+    snprintf(message, sizeof(message), "'%.*s' is reserved for a vector type; choose another name",
+             (int)(node->end - node->start), s->text + node->start);
+    dyn_diagnostic_source("error", s, node->start, node->end, message);
     return 1;
   }
   uint32_t first = node->first;

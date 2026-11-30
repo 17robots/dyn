@@ -121,6 +121,11 @@ fn main() {
 '''), '#step was removed: write a condition loop')
     check(project(root, 'pub-main', '''pub fn main() {}
 '''), 'main is never pub: write fn main()')
+    check(project(root, 'vector-name', '''fn main() {
+  u32x4 := 1
+  _ = u32x4
+}
+'''), "'u32x4' is reserved for a vector type")
     check(project(root, 'use-list-duplicate', '''use a "heap/mem"
 use a "heap/strings"
 fn main() {}

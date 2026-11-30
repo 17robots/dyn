@@ -339,6 +339,11 @@ x86-64 or NEON on ARM64. Other operations and targets retain scalar code;
 float lanes do not currently promise hardware SIMD. These values are not native
 vector ABI types and must not be passed to C functions expecting vector types.
 
+`core/simd` is the one spelling of vectors. The lowercase names `u8x16` …
+`f64x2` are reserved for built-in vector types that may come later; if they do,
+`U32x4` becomes an alias of `u32x4` and the `u32x4_*` functions stay, so code
+written against `core/simd` keeps building.
+
 ### Immediate-mode UI
 
 `heap/ui` is a portable UI core with no window system or native library dependency.
