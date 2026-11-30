@@ -106,6 +106,9 @@ static bool span_in_library(const DynSource *s, DynSpan span) {
 static void error_span(DynSpan span, const DynSource *s, unsigned *e,
                        const char *m) {
   ++*e;
+  /* A parallel worker's error only sends the function back to be checked
+     serially, which reports it; locating it here would scan the source. */
+  if (sema_work) return;
   if (sema_report.assert_failed) return;
   if (target_gap_reported(span, s)) return;
   if (sema_report.has_origin && span_in_library(s, span)) {

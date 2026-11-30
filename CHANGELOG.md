@@ -12,6 +12,24 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## Unreleased
+
+### Memory
+
+Peak RSS is `ru_maxrss` from `wait4`, measured on x86-64 Linux with
+transparent huge pages set to `always`.
+
+- The compiler no longer spends memory and time on errors that a parallel
+  semantic worker throws away. A worker cannot instantiate generics, so a
+  body that calls `mem.push<T>` or `push_array<T>` goes back to be checked
+  serially, and the errors that follow from giving up were each located in
+  the source (a scan from the start of the file) and probed their module
+  directory, loading and parsing it again. A 2 MB module of 4000 functions
+  with arena pushes checked in 2.3 s and 202 MiB, now 0.31 s and 83 MiB;
+  `dyn check` of the DNA editor peaks at 74 MiB instead of 95, a debug
+  build at 87 MiB instead of 96. `tests/compile-budget-generics.py` keeps
+  the budget.
+
 ## 0.1.0-preview.53
 
 No language changes. A faster backend (small `T!E` calls fold to branches,

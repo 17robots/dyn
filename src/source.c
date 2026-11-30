@@ -384,9 +384,10 @@ static int source_target_scan_for(const char *text, const DynTarget *target) {
    callers report it once per module. name receives the module, shortened to
    its import path for standard modules. Cached per thread: errors cluster. */
 bool dyn_source_target_gap(const DynSource *s, size_t byte, char *name, size_t capacity) {
-  const char *path = NULL;
-  unsigned line = 0, column = 0;
-  dyn_source_location(s, byte, &path, &line, &column);
+  /* Only the path: dyn_source_location would also count lines up to byte. */
+  const char *path = NULL, *text = NULL;
+  size_t length = 0, offset = 0;
+  dyn_source_position(s, byte, &path, &text, &length, &offset);
   const char *slash = path ? strrchr(path, '/') : NULL;
   if (!slash || (size_t)(slash - path) >= 4096) return false;
   char directory[4096];
@@ -472,9 +473,9 @@ bool dyn_module_target_message(const DynContext *context, const char *directory,
   return n > 0 && (size_t)n < capacity;
 }
 bool dyn_source_target_message(const DynSource *s, size_t byte, char *message, size_t capacity) {
-  const char *path = NULL;
-  unsigned line = 0, column = 0;
-  dyn_source_location(s, byte, &path, &line, &column);
+  const char *path = NULL, *text = NULL;
+  size_t length = 0, offset = 0;
+  dyn_source_position(s, byte, &path, &text, &length, &offset);
   const char *slash = path ? strrchr(path, '/') : NULL;
   if (!slash || (size_t)(slash - path) >= 4096) return false;
   char directory[4096];
