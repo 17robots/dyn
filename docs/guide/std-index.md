@@ -1149,12 +1149,10 @@ needs an operating system.
 ## heap/bytes/builder
 
 - `struct Builder { storage: []u8, length: usize }`: Byte and UTF-8 string construction share this byte-oriented builder.
-- `fn from_buffer(storage: []u8) Builder`
 - `fn bytes(state: *const Builder) []const u8`: Ownership: returned view borrows builder storage;
 - `fn clear(state: *Builder)`: Empties the builder.
 - `fn reserve(arena: *memory.Arena, state: *Builder, capacity: usize)`: Exact capacity reservation.
-- `fn append(state: *Builder, source: []const u8) !`: Bounded append supports overlap/self-append.
-- `fn append_grow(arena: *memory.Arena, state: *Builder, source: []const u8)`: Geometric growth.
+- `fn append(arena: *memory.Arena, state: *Builder, source: []const u8)`: Appends source, growing geometrically.
 
 ## heap/c
 
@@ -1648,11 +1646,7 @@ needs an operating system.
 - `struct Cursor { data: []const u8, offset: usize, }`
 - `fn cursor(data: []const u8) Cursor`
 - `fn cursor_reader(state: *Cursor) Reader`
-- `struct BufferWriter { data: []u8, length: usize, }`
-- `fn buffer_writer(storage: []u8) BufferWriter`
-- `fn buffer_writer_bytes(state: *const BufferWriter) []const u8`
-- `fn buffer_writer_reset(state: *BufferWriter)`
-- `fn buffer_writer_adapter(state: *BufferWriter) Writer`
+- `fn buffer_writer(state: *format.Buffer) Writer`: A Writer into a fmt.Buffer, the one fixed-storage byte writer.
 - `fn stdin() Reader`
 - `fn stdout() Writer`
 - `fn stderr() Writer`

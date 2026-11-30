@@ -258,40 +258,16 @@ pub fn cursor_reader(state: *Cursor) Reader {
   return Reader{ data: state, read: cursor_read }
 }
 
-pub struct BufferWriter {
-  data: []u8,
-  length: usize,
-}
-
-pub fn buffer_writer(storage: []u8) BufferWriter {
-  return BufferWriter{ data: storage, length: 0 }
-}
-
-pub fn buffer_writer_bytes(state: *const BufferWriter) []const u8 {
-  return state.data[..state.length]
-}
-
-pub fn buffer_writer_reset(state: *BufferWriter) {
-  state.length = 0
-}
-
-// Takes what fits; fails with Capacity only when nothing fits.
-fn buffer_write(data: rawptr, source: []const u8) usize!IoErr {
-  state := #cast(*BufferWriter, data)
-  if state.length > state.data.len { fail .InvalidInput }
-  remaining := state.data.len - state.length
-  take := source.len
-  if remaining < take {
-    take = remaining
-  }
-  for i in 0..take {
-    state.data[state.length + i] = source[i]
-  }
-  if take == 0 && source.len != 0 { fail .Capacity }
-  state.length += take
-  return take
-}
-
-pub fn buffer_writer_adapter(state: *BufferWriter) Writer {
+// A Writer into a fmt.Buffer, the one fixed-storage byte writer. A write that
+// does not fit fails with Capacity and stops the buffer, as fmt.write does:
+// fmt.finish then fails too.
+pub fn buffer_writer(state: *format.Buffer) Writer {
   return Writer{ data: state, write: buffer_write }
+}
+
+fn buffer_write(data: rawptr, source: []const u8) usize!IoErr {
+  state := #cast(*format.Buffer, data)
+  format.write(state, source)
+  if format.overflowed(state) { fail .Capacity }
+  return source.len
 }

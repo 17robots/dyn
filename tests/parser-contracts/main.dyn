@@ -3,6 +3,7 @@ use csv "heap/encoding/csv"
 use xml "heap/encoding/xml"
 use ini "heap/encoding/ini"
 use io "heap/io"
+use fmt "heap/fmt"
 use bytes "core/bytes"
 use json "heap/encoding/json"
 use mem "heap/mem"
@@ -154,10 +155,10 @@ fn json_document(source: []const u8, expected: bool) {
 }
 fn json_stream_check(value: *const json.Value, document: []const u8, expected: bool, prefix: []const u8) {
   storage: [128]u8
-  output := io.buffer_writer(storage[..])
+  output := fmt.buffer(storage[..])
   code: u8 = 0
-  json.write(io.buffer_writer_adapter(&output), value) catch err { code = io_code(err) }
-  written := io.buffer_writer_bytes(&output)
+  json.write(io.buffer_writer(&output), value) catch err { code = io_code(err) }
+  written := fmt.bytes(&output)
   if expected {
     if code != 0 || !bytes.equal(written, document) {
       #panic("JSON streaming UTF8 roundtrip")

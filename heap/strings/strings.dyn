@@ -1,6 +1,7 @@
 use memory "heap/mem"
 use byte_ops "core/bytes"
 use io "heap/io"
+use "heap/fmt"
 use "core/slice"
 
 // UTF-8 strings are immutable byte slices. Operations work on bytes unless named otherwise.
@@ -165,8 +166,8 @@ pub fn format_arguments(arena: *memory.Arena, template: []const u8, arguments: [
   // Neither writer can fail: one counts, the other has exactly that room.
   io.print_arguments(io.Writer{ data: &size, write: count_write }, template, arguments) catch { #panic("strings.format: count") }
   output := memory.push_bytes(arena, size)
-  buffer := io.buffer_writer(output)
-  io.print_arguments(io.buffer_writer_adapter(&buffer), template, arguments) catch { #panic("strings.format: write") }
+  buffer := fmt.buffer(output)
+  io.print_arguments(io.buffer_writer(&buffer), template, arguments) catch { #panic("strings.format: write") }
   return output
 }
 

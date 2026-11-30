@@ -511,6 +511,17 @@ each source directory.
   tell a millisecond count from a nanosecond one: review each call. The
   evented `Config.*_milliseconds` fields and `time.monotonic_milliseconds`
   stay for now.
+- (breaking) One fixed-storage byte writer, `fmt.Buffer`: sticky, it rolls
+  back a write that does not fit and fails once at `fmt.finish`.
+  `io.buffer_writer(&buffer)` passes one where an `io.Writer` is expected (a
+  write that does not fit fails with `Capacity`); `io.BufferWriter` and its
+  `buffer_writer_bytes`, `buffer_writer_reset` and `buffer_writer_adapter` are
+  removed (`fmt.bytes`, `fmt.clear`, `io.buffer_writer`, which `dyn fix`
+  writes), and `io.buffer_writer(storage)` becomes `fmt.buffer(storage)` by
+  hand. `heap/bytes/builder` only grows in an arena: `append_grow` is
+  `append(arena, &b, bytes)`, the fixed `append(&b, bytes) !` is removed, and
+  `from_buffer(storage)` is `builder.Builder{ storage: storage }` (`dyn fix`
+  for both renames).
 - The parser recognizes the expression builtins from the same table,
   `src/builtins.inc`, that the language server reads (`#step` and
   `#syscall` are gone from it), and the language server's snippets indent

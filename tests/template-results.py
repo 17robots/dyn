@@ -10,6 +10,7 @@ DYN = Path(os.environ.get('DYN', ROOT / 'build' / ('dyn-release.exe' if os.name 
 SOURCE = r'''use text "heap/text/template"
 use html "heap/html/template"
 use io "heap/io"
+use fmt "heap/fmt"
 use mem "heap/mem"
 use bytes "core/bytes"
 use parse "core/parse"
@@ -94,9 +95,9 @@ fn main() {
     source[0] = '?'
     check(parsed.value.source[0] == '<') // parse owns an arena copy.
     output: [128]u8
-    buffer := io.buffer_writer(output[..])
-    check(render_ok(mode, io.buffer_writer_adapter(&buffer), &parsed.value, fields[..]))
-    if mode == 0 { check(bytes.equal(io.buffer_writer_bytes(&buffer), "<b><&>\"'!!")) } else { check(bytes.equal(io.buffer_writer_bytes(&buffer), "<b>&lt;&amp;&gt;&quot;&#39;!!")) }
+    buffer := fmt.buffer(output[..])
+    check(render_ok(mode, io.buffer_writer(&buffer), &parsed.value, fields[..]))
+    if mode == 0 { check(bytes.equal(fmt.bytes(&buffer), "<b><&>\"'!!")) } else { check(bytes.equal(fmt.bytes(&buffer), "<b>&lt;&amp;&gt;&quot;&#39;!!")) }
     sink := Sink{}
     failing := io.Writer{ data: &sink, write: refuse }
     rendered := render_err(mode, failing, &parsed.value, fields[..])

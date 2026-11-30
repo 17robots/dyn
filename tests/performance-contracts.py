@@ -87,12 +87,12 @@ fn main() {''']
   t.expect(prepare_fails("ab", table[..]) && table[0] == 99, "prepare failure atomic")
   backing: [8192]u8
   arena := mem.arena_from_buffer(backing[..])
-  built := builder.from_buffer(backing[..0])
-  for i in 0..1000 { builder.append_grow(arena, &built, "x") }
+  built := builder.Builder{ storage: backing[..0] }
+  for i in 0..1000 { builder.append(arena, &built, "x") }
   t.expect(built.length == 1000, "builder growth")
   t.expect(mem.arena_used(arena) == 1024, "last allocation extends without retained old buffers")
   view := builder.bytes(&built)
-  builder.append_grow(arena, &built, view)
+  builder.append(arena, &built, view)
   t.expect(built.length == 2000 && mem.arena_used(arena) == 2048, "self append in place")
   _ = mem.push<u8>(arena)
   previous := &built.storage[0]

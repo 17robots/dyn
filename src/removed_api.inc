@@ -64,6 +64,9 @@ static const RemovedApi removed_apis[] = {
   {"core/hash", "hash64", "fnv1a64", "it is FNV-1a: hash.fnv1a64(source)"},
   {"heap/bufio", "ReadStatus", NULL, "bufio.read_until returns the record; it sets reader.ended at the end and fails with Capacity when destination fills"},
   {"heap/bufio", "ReadResult", NULL, "bufio.read_until returns the record as []u8"},
+  /* One fixed-storage byte writer: fmt.Buffer */
+  {"heap/io", "buffer_writer_adapter", "buffer_writer", "make the buffer with fmt.buffer(storage) and pass io.buffer_writer(&buffer)"},
+  {"heap/bytes/builder", "append_grow", "append", "builder.append(arena, &b, bytes) grows in the arena"},
   /* std/net/http: a route table is data */
   {"std/net/http", "form_value", "form", "use http.form(request, name, destination), or http.form_or with a fallback"},
   {"std/net/http", "query_value", "query", "use http.query(request, name, destination), or http.query_or with a fallback"},
@@ -288,6 +291,10 @@ static const MovedApi moved_apis[] = {
   {"heap/mem", "copy", "core/slice", "copy", true, NULL},
   {"heap/mem", "move", "core/slice", "move", true, NULL},
   {"heap/mem", "swap", "core/slice", "swap", true, NULL},
+  /* One fixed-storage byte writer: fmt.Buffer */
+  {"heap/io", "BufferWriter", "heap/fmt", "Buffer", true, "make it with fmt.buffer(storage) and pass io.buffer_writer(&buffer)"},
+  {"heap/io", "buffer_writer_bytes", "heap/fmt", "bytes", true, NULL},
+  {"heap/io", "buffer_writer_reset", "heap/fmt", "clear", true, NULL},
   /* heap/strings: byte searches live in core/bytes */
   {"heap/strings", "equal", "core/bytes", "equal", true, NULL},
   {"heap/strings", "compare", "core/bytes", "compare", true, NULL},
@@ -298,7 +305,7 @@ static const MovedApi moved_apis[] = {
   {"heap/strings", "ends_with", "core/bytes", "ends_with", true, NULL},
   /* core/bytes */
   {"core/bytes", "Builder", "heap/bytes/builder", "Builder", false,
-   "make one with builder.from_buffer(storage) and grow it with builder.append_grow(arena, &b, bytes)"},
+   "start from builder.Builder{} and grow it with builder.append(arena, &b, bytes)"},
   /* heap/mem: growable arrays live in heap/container/array */
   {"heap/mem", "append", "heap/container/array", "push", false, "array.init(&items, arena), then array.push(&items, value)"},
   {"heap/mem", "append_many", "heap/container/array", "push_all", false, "array.push_all(&items, values)"},
@@ -491,6 +498,7 @@ static const PatternApi pattern_apis[] = {
   {"core/math", "max_value", 0, "#max($T)", "write #max(T)"},
   {"core/math", "min_value", 0, "#min($T)", "write #min(T)"},
   {"heap/encoding/mdesk", "empty", 0, "&$Q.Nil", "the stub is &mdesk.Nil"},
+  {"heap/bytes/builder", "from_buffer", 1, "$Q.Builder{ storage: $1 }", "start from builder.Builder{ storage: bytes }; builder.append(arena, &b, bytes) grows it"},
   /* core/parse: one failure model, T!ParseErr */
   {"core/parse", "u64_decimal", 1, "$Q.value<u64>($1)", "use parse.value<u64>(text)"},
   {"core/parse", "i64_decimal", 1, "$Q.value<i64>($1)", "use parse.value<i64>(text)"},

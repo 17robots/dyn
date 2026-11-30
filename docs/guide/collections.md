@@ -2,19 +2,20 @@
 
 | Need | Use | Moves items | Allocates on add |
 | --- | --- | --- | --- |
-| Bytes or text | `heap/bytes/builder` | Yes, when it grows | Only `append_grow` |
+| Bytes or text | `heap/bytes/builder` | Yes, when it grows | Yes |
 | Everyday growing list | `array.Array<T>` (`heap/container/array`) | Yes, when it grows | Yes |
 | Long list with stable items | Chunk list | Never | One chunk at a time |
 | Links through your own nodes | Intrusive list or tree | Never | No |
 | Lookup by key | `heap/container/map` | Yes, when it grows | Yes |
-| Lookup through your own nodes | `heap/container/hash` | Never | No, only the slots |
+| Lookup through your own nodes | `heap/container/chain` | Never | No, only the slots |
 | Reusable slots behind stale checks | Generation handles | Never | No |
 
 ## Byte/string builder
 
 `heap/bytes/builder` is a byte-oriented builder usable for UTF-8 strings without imposing
-text validation. `Builder{}` starts empty; `from_buffer(storage)` starts with borrowed
-stack or arena storage. It never stores an allocator or obtains heap memory implicitly.
+text validation. `Builder{}` starts empty; `Builder{ storage: bytes }` uses borrowed stack
+or arena storage first. It never stores an allocator or obtains heap memory implicitly.
+For fixed storage that must never grow, write into a `fmt.Buffer` instead.
 
 ```dyn
 use "heap/bytes/builder"
@@ -24,17 +25,16 @@ fn main() {
   storage: [256]u8
   arena := mem.arena_from_buffer(storage[..])
   text := builder.Builder{}
-  builder.append_grow(arena, &text, "hello")
+  builder.append(arena, &text, "hello")
   _ = builder.bytes(&text)
 }
 ```
 
-- `append(status, &builder, bytes)` is bounded and allocation-free, and fails with
-  `Capacity` when the storage is full. `reserve` reserves exact capacity from an arena;
-  `append_grow` grows geometrically. Both panic when the arena runs out, like any arena
-  push; they cannot fail otherwise.
+- `append(arena, &builder, bytes)` grows geometrically; `reserve` reserves exact capacity
+  from an arena. Both panic when the arena runs out, like any arena push; they cannot
+  fail otherwise.
 - Appending bytes borrowed from the same builder is supported, including during growth.
-- A failed append preserves length, bytes and storage. `clear` retains capacity.
+- `clear` retains capacity.
 - Reacquire byte views after mutation. Old arena buffers remain allocated; growth cannot
   reclaim them without invalidating other arena allocations. Reset/release the owning arena
   only after all builder uses and borrowed views have ended.

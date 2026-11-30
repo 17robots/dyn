@@ -108,3 +108,12 @@ person.
   and the same for `net.wait`, `net.receive_timeout`, `net.send_timeout`,
   `event.wait`, `http.limiter(..., period)` and `session.start(arena,
   duration)` (seconds → `n * time.Second`). By hand: the types still match.
+- Fixed-storage writing is `fmt.Buffer`. `io.buffer_writer(storage)` →
+  `fmt.buffer(storage)` (by hand), then `io.buffer_writer_adapter(&b)` →
+  `io.buffer_writer(&b)`, `io.buffer_writer_bytes` → `fmt.bytes`,
+  `io.buffer_writer_reset` → `fmt.clear` and `io.BufferWriter` →
+  `fmt.Buffer` (`dyn fix`). A write that does not fit now writes nothing
+  instead of a prefix. `builder.append_grow(arena, &b, x)` →
+  `builder.append(arena, &b, x)` and `builder.from_buffer(s)` →
+  `builder.Builder{ storage: s }` (`dyn fix`); a fixed
+  `builder.append(&b, x) catch ...` becomes a `fmt.Buffer` by hand.
