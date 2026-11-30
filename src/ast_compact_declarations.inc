@@ -562,6 +562,18 @@ static bool compact_add_function_signatures(const DynSource *s,
     fn.exported = compact_flag(d, EXP_EXPORT);
     fn.is_main = !foreign && ns.end_byte - ns.start_byte == 4 &&
                  !memcmp(s->text + ns.start_byte, "main", 4);
+    if (fn.is_main && is_public) {
+      /* main is the program's entry, never an export: one spelling. */
+      size_t at = compact_span(d).start_byte, from = at;
+      while (from && (s->text[from - 1] == ' ' || s->text[from - 1] == '\t')) --from;
+      if (from >= 3 && !memcmp(s->text + from - 3, "pub", 3)) {
+        from -= 3;
+        dyn_diagnostic_fix(s, from, from, at, "", true);
+        dyn_diagnostic_source("error", s, from, at, "main is never pub: write fn main()");
+        ++*errors;
+      } else
+        compact_report(d, s, errors, "main is never pub: write fn main()");
+    }
     for (CompactNode c = compact_child(d, 0); !compact_null(c); c = compact_next(c)) {
       if (!(compact_kind(c) != SRC_FN_PARAM)) {
         CompactNode tq = {0};
@@ -854,7 +866,6 @@ static bool body_merge(DynAstProgram *a, BodyRun *r, const BodyBase *b) {
     DynAstStmt st = w->statements[b->statements + k];
     st.expression = BODY_SHIFT(st.expression, be, de);
     st.target = BODY_SHIFT(st.target, be, de);
-    if (st.for_step) st.step = BODY_SHIFT(st.step, be, de);
     st.declared_type = body_type(&m, st.declared_type);
     st.body_start = BODY_SHIFT(st.body_start, bc, dc);
     st.else_start = BODY_SHIFT(st.else_start, bc, dc);

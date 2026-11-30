@@ -54,7 +54,7 @@ fn capture_write(data: rawptr, source: []const u8) usize!io.IoErr {
   return source.len
 }
 
-pub fn main() {
+fn main() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
   storage: [64]u8
@@ -125,7 +125,7 @@ pub fn main() {
 EVENT = r'''use net "std/net"
 use event "std/event"
 use io "heap/io"
-pub fn main() {
+fn main() {
   if event.Readable != 1 || event.Writable != 4 || event.Error != 8 || event.Hangup != 16 { io.println("FAIL event bits") }
   if event.Readable != #cast(u32, net.PollReadable) || event.Hangup != #cast(u32, net.PollHangup) { io.println("FAIL poll bits") }
   io.println("ok")

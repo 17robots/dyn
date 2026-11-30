@@ -136,21 +136,10 @@ static uint32_t src_if(Parser *p) {
   }
   return src_node(p, SRC_IF, start, src_end(p, last, start), first);
 }
-/* #step(first..last, n) */
-static uint32_t src_step(Parser *p) {
-  uint32_t start = p->token.start; lex(p); expect(p, "(");
-  bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
-  ++p->bracket_depth;
-  uint32_t range = src_range(p, false);
-  expect(p, ",");
-  uint32_t step = expression(p, 0);
-  --p->bracket_depth;
-  p->no_struct_literal = prev_no_struct;
-  uint32_t end = p->token.end;
-  expect(p, ")");
-  if (range == NONE || step == NONE || p->tree->error) return NONE;
-  p->tree->nodes[range].next = step;
-  return src_node(p, SRC_STEP, start, end, range);
+/* #step was removed: a condition loop says the same. */
+static uint32_t src_step_removed(Parser *p) {
+  fail(p, p->token.start, "#step was removed: write a condition loop, `i := first` then `for i < last { ...; i += step }`");
+  return NONE;
 }
 static uint32_t src_for(Parser *p) {
   uint32_t start = p->token.start, first = NONE, last = NONE;
@@ -186,12 +175,13 @@ static uint32_t src_for(Parser *p) {
         uint32_t reverse_start = p->token.start; lex(p); expect(p, "(");
         bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
         ++p->bracket_depth;
-        uint32_t value = is(p, "#step") ? src_step(p) : src_range(p, false);
+        if (is(p, "#step")) return src_step_removed(p);
+        uint32_t value = src_range(p, false);
         --p->bracket_depth;
         p->no_struct_literal = prev_no_struct;
         uint32_t end = p->token.end; expect(p, ")");
         append(p, &cf, &cl, src_node(p, SRC_REVERSE, reverse_start, end, value));
-      } else if (is(p, "#step")) append(p, &cf, &cl, src_step(p));
+      } else if (is(p, "#step")) return src_step_removed(p);
       else append(p, &cf, &cl, src_range(p, true));
     } else {
       if (!src_restore(p, saved, count)) return NONE;

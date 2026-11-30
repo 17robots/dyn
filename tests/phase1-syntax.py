@@ -10,7 +10,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 
-PROGRAM = '''use out "heap/io", bytes "core/bytes"
+PROGRAM = '''use out "heap/io"
+use bytes "core/bytes"
 
 enum Color { Red, Green, Blue }
 

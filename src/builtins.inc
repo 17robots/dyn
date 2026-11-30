@@ -33,8 +33,6 @@ static const DynBuiltin dyn_builtins[] = {
    "Prints the message and a stack trace, runs the panic handler and ends the program."},
   {"#reverse", "for item in #reverse(range_or_collection)", "#reverse(${1:range_or_collection})",
    "Visits a range, array, or slice from its last value to its first."},
-  {"#step", "for i in #step(first..last, step)", "#step(${1:first..last}, ${2:step})",
-   "Visits every step-th value of a range from its first; #reverse(#step(...)) goes from the last."},
   {"#max", "#max(integer_type) -> integer_type", "#max(${1:integer_type})",
    "Returns the largest value of the type, for this target's usize and isize."},
   {"#min", "#min(integer_type) -> integer_type", "#min(${1:integer_type})",

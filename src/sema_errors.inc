@@ -253,7 +253,6 @@ static bool el_block_scan(const DynAstProgram *a, uint32_t start, uint32_t count
       needs = true;
     if (el_expr_scan(a, st->expression, has_errdefer, depth + 1)) needs = true;
     if (el_expr_scan(a, st->target, has_errdefer, depth + 1)) needs = true;
-    if (st->for_step && el_expr_scan(a, st->step, has_errdefer, depth + 1)) needs = true;
     if (el_block_scan(a, st->body_start, st->body_count, has_errdefer, depth + 1)) needs = true;
     if (el_block_scan(a, st->else_start, st->else_count, has_errdefer, depth + 1)) needs = true;
     if (st->kind == DYN_STMT_CASE) {
@@ -1037,10 +1036,6 @@ static void el_lower_stmt(ErrLower *el, uint32_t stmt_id, ErrStmtBuf *out, uint3
         DynExprId e = el_lower_expr(el, st.expression, out, loop_depth);
         a->statements[stmt_id].expression = e;
       }
-      if (st.for_step && st.step != DYN_NO_EXPR) {
-        DynExprId s = el_lower_expr(el, st.step, out, loop_depth);
-        a->statements[stmt_id].step = s;
-      }
       uint32_t bs = st.body_start, bc = st.body_count;
       el_lower_block(el, &bs, &bc, loop_depth + 1);
       a->statements[stmt_id].body_start = bs;
@@ -1257,8 +1252,6 @@ static void el_shift_block_locals(DynAstProgram *a, uint32_t start, uint32_t cou
       st->local_id = st->local_id - old_start + new_start;
     el_shift_expr_locals(a, st->expression, old_start, old_count, new_start, depth + 1);
     el_shift_expr_locals(a, st->target, old_start, old_count, new_start, depth + 1);
-    if (st->for_step)
-      el_shift_expr_locals(a, st->step, old_start, old_count, new_start, depth + 1);
     el_shift_block_locals(a, st->body_start, st->body_count, old_start, old_count, new_start, depth + 1);
     el_shift_block_locals(a, st->else_start, st->else_count, old_start, old_count, new_start, depth + 1);
     if (st->kind == DYN_STMT_CASE) {

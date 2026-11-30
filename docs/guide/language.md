@@ -7,7 +7,7 @@ Dyn well, read [idiomatic Dyn](idiomatic-dyn.md) first.
 
 A directory is one module; its immediate `.dyn` files share one namespace. Files are
 sorted canonically for deterministic processing. `dyn build DIR` requires `DIR/main.dyn`
-containing `fn main()` (optional `pub`). `fn main() i32` returns the process exit code; plain
+containing `fn main()`, which is never `pub`. `fn main() i32` returns the process exit code; plain
 `fn main()` exits 0. `main` takes no parameters, so nothing runs before its first line; for the
 arguments and an arena that lives for the whole program, call `process.start()` yourself.
 `dyn check` also accepts library modules.
@@ -31,9 +31,8 @@ Compiler resource contract currently limits one source file to 64 MiB, one modul
 files, one merged module to 256 MiB, and syntax nesting to 1024 levels. Exceeding a limit is a diagnostic, not an allocation
 failure or compiler crash.
 
-`use "std/terminal"` binds `terminal`; `use raw_io "heap/io"` binds `raw_io`; `use io "heap/io",
-files "std/fs", "heap/mem"` imports several modules in one `use`. An alias always comes before its
-path; `as` is invalid. Relative
+`use "std/terminal"` binds `terminal`; `use raw_io "heap/io"` binds `raw_io`. Each `use` imports
+one module, on its own line. An alias always comes before its path; `as` is invalid. Relative
 imports use `./` or `../` but cannot escape project root. Other paths resolve from project
 root; `std/` and `vendor/` resolve only inside the SDK. Third-party libraries
 are copied into the project (see [style](style.md#third-party-code)) and must use
@@ -270,12 +269,8 @@ bindings are rejected. Inclusive ranges may end at the type's maximum without ov
 2, 1, 0 and `#reverse(1..=3)` gives 3, 2, 1. A descending range stays empty with or without
 `#reverse`. `for value in #reverse(values)` and `for *value in #reverse(values)` visit array or
 slice elements from last to first. `#reverse` is valid only as a `for` iterable and never wraps an
-unsigned bound. `for i in #step(first..last, n)` visits `first`, `first + n`, and so on while the value
-is in the range: `#step(0..10, 3)` gives 0, 3, 6, 9 and `#step(0..=10, 5)` gives 0, 5, 10. The step
-has the range's type and must be positive; a constant zero or negative step is an error, and a
-zero step at run time divides by zero. Bounds and step evaluate once, in order, and the counter
-never passes the type's limit, so `#step(250..=255, 2)` on a `u8` stops at 254. `continue` moves
-to the next value. `#reverse(#step(0..10, 3))` visits the same values from the last: 9, 6, 3, 0.
+unsigned bound. A loop that steps by more than one is a condition loop: `i := first`, then
+`for i < last { ...; i += step }`.
 `break` and `continue` act on the innermost loop. A label before a loop lets them name an outer
 one: `outer: for row in rows { for cell in row { if cell == 0 { continue outer } } }`. Transfers run
 defers for every exited scope.
@@ -611,7 +606,7 @@ collections, and ordinary algorithms belong in libraries.
 - Ownership: `#take(&value)` moves a `nocopy` value out and leaves `value` fresh.
 - Validation and termination: compile-time `#assert` and runtime `#panic`.
 - Build input: `#load`.
-- Iteration: `#reverse` and `#step`, valid only in a `for` iterable.
+- Iteration: `#reverse`, valid only in a `for` iterable.
 - Floating-point operations the hardware has: `#sqrt`, `#floor`, `#ceil`, `#trunc`, `#round` and `#fma`.
 - Device registers: `#volatile_load(T, address)` and `#volatile_store(T, address, value)`.
 - Instructions: `#asm`, below.

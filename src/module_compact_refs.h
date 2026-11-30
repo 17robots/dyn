@@ -35,6 +35,21 @@ static int validate_compact_ref(Resolver *r, const DynSource *s, const ExpSnapsh
   }
   uint32_t first = node->first;
   if (first == UINT32_MAX) return 0;
+  if (node->kind == SRC_USE && nodes[first].next != UINT32_MAX) {
+    /* One import per `use`: the fix gives each its own line. */
+    char replacement[256];
+    size_t used = 0;
+    bool fits = true;
+    for (uint32_t item = first; item != UINT32_MAX && fits; item = nodes[item].next) {
+      int wrote = snprintf(replacement + used, sizeof(replacement) - used, "%suse %.*s", used ? "\n" : "",
+                           (int)(nodes[item].end - nodes[item].start), s->text + nodes[item].start);
+      fits = wrote > 0 && (size_t)wrote < sizeof(replacement) - used;
+      if (fits) used += (size_t)wrote;
+    }
+    if (fits) dyn_diagnostic_fix(s, node->start, node->start, node->end, replacement, true);
+    dyn_diagnostic_source("error", s, node->start, node->end, "one module per use: write each import on its own line");
+    return 1;
+  }
   int errors = 0;
   if (node->kind == EXP_FIELD) {
     if (nodes[first].kind == EXP_FIELD) return 0;

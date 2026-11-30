@@ -283,7 +283,6 @@ static void life_scan_block(Life *l, uint32_t start, uint32_t count, unsigned de
     DynAstStmt *st = &a->statements[a->children[start + i]];
     life_scan_expr(l, st->expression, depth + 1);
     life_scan_expr(l, st->target, depth + 1);
-    if (st->for_step) life_scan_expr(l, st->step, depth + 1);
     if (st->kind == DYN_STMT_FOR && st->for_pointer && st->target != DYN_NO_EXPR)
       life_mark_base_addr_taken(l, st->target, 0);
     life_scan_block(l, st->body_start, st->body_count, depth + 1);
@@ -495,7 +494,6 @@ static bool life_block(Life *l, uint32_t start, uint32_t count, unsigned depth) 
     if (st->kind == DYN_STMT_FOR) {
       LifeValue target_val = life_expr(l, st->target, 0);
       (void)life_expr(l, st->expression, 0);
-      if (st->for_step) (void)life_expr(l, st->step, 0);
       if (st->for_pointer && st->local_id != UINT32_MAX) {
         LifeValue *lp = life_local(l, st->local_id);
         bool arr_local = st->target != DYN_NO_EXPR &&

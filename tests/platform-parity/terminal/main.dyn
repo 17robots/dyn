@@ -21,7 +21,7 @@ fn restore_invalid() bool {
   return false
 }
 
-pub fn main() {
+fn main() {
   zero: terminal.State
   check(zero.bytes[0] == 0)
   check(!terminal.is_attached(-1))

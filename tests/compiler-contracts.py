@@ -13,7 +13,7 @@ class Contracts(unittest.TestCase):
     def test_public_entry_survives_dependency_interface_compilation(self):
         with tempfile.TemporaryDirectory(prefix='dyn-public-main-') as directory:
             root = Path(directory)
-            (root / 'main.dyn').write_text('use "heap/io"\npub fn main() { _ = io.Reader{} }\n')
+            (root / 'main.dyn').write_text('use "heap/io"\nfn main() { _ = io.Reader{} }\n')
             result = subprocess.run([DYN, 'build', directory, '--quiet', '--no-cache',
                                      '--output', str(root / 'program')], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)

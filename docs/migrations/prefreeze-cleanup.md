@@ -22,3 +22,8 @@ person.
 
 - `str` is removed. `dyn fix` writes `[]const u8` in its place, in types,
   generic arguments and compile-time `case` patterns.
+- `pub fn main` is an error; `dyn fix` deletes the `pub`.
+- A `use` imports one module; `dyn fix` splits `use a "x", "y"` into one line
+  per import.
+- `#step(first..last, n)` is removed. Rewrite each loop by hand as
+  `i := first` then `for i < last { ...; i += n }` (`<=` for `..=`).

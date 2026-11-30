@@ -334,13 +334,11 @@ typedef struct {
   bool for_index : 1;
   /* `{ ... }` as a statement: an if on literal true that ends when its body does. */
   bool bare_block : 1;
-  /* for i in #step(range, n): step holds n until sema rewrites the loop. */
-  bool for_step : 1;
   /* A for loop that some break leaves; sema sets it. */
   bool for_broken : 1;
   DynType declared_type;
   DynSpan span, name, label, control_label, index_name;
-  DynExprId expression, target, step;
+  DynExprId expression, target;
   uint32_t local_id;
   uint32_t body_start, body_count, else_start, else_count, loop_depth, loop_id,
       target_loop_id, case_arm_start, case_arm_count;

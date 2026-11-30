@@ -357,6 +357,12 @@ each source directory.
 - (breaking) The `str` alias is removed: text is written `[]const u8`. `str`
   stays a reserved word, and each use is an error whose fix `dyn fix`
   applies. Hovers in the language server show `[]const u8` too.
+- (breaking) `pub fn main` is an error: `main` is the entry, never an
+  export. `dyn fix` deletes the `pub`.
+- (breaking) A `use` imports one module. `use io "heap/io", "heap/mem"` is an
+  error, and `dyn fix` puts each import on its own line.
+- (breaking) `#step` is removed: nothing outside its own tests used it. Write
+  a condition loop, `i := first` then `for i < last { ...; i += step }`.
 
 ## 0.1.0-preview.50
 

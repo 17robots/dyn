@@ -52,8 +52,9 @@ behavior (std, vendor) is not language and is documented with each module.
 ## Control flow
 
 17. **`if` and `for` conditions are `bool`.** There is no truthiness.
-18. **`for` has four forms:** condition, infinite, range (`a..b`, `a..=b`, with `#reverse` and
-    `#step`), and over an array or slice (`for value in values`, `for *value`, `for value, i`).
+18. **`for` has four forms:** condition, infinite, range (`a..b`, `a..=b`, `#reverse(a..b)`), and
+    over an array or slice (`for value in values`, `for *value`, `for value, i`). A range steps by
+    one; any other step is a condition loop.
 19. **`break` and `continue` act on the innermost loop, or on the loop their label names**
     (`break outer`). A `for` with no condition and no `break` leaves only by `return` or a panic,
     so no `return` needs to follow it.
@@ -86,7 +87,7 @@ behavior (std, vendor) is not language and is documented with each module.
     Std, core and heap are ordinary Dyn code that anyone could write.
 29. **Builtins start with `#`** and exist only for what the compiler must provide: `#cast`,
     `#bitcast`, `#wrapping`, `#sizeof`, `#alignof`, `#offsetof`, `#typeof`, `#slice`, `#init`,
-    `#take`, `#assert`, `#panic`, `#reverse`, `#step`, `#max`, `#min`, `#load`,
+    `#take`, `#assert`, `#panic`, `#reverse`, `#max`, `#min`, `#load`,
     `#sqrt`, `#floor`, `#ceil`, `#trunc`, `#round`, `#fma` where hardware has the
     instruction, `#volatile_load`, `#volatile_store` for device registers, and `#asm` for
     instructions. File directives: `#target` and `#link`.
