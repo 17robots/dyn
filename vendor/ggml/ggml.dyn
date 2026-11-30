@@ -1,0 +1,197 @@
+use io "heap/io"
+use c "heap/c"
+#link("ggml")
+#link("ggml-base")
+#link("ggml-cpu")
+// Tensor inference on the CPU with ggml (github.com/ggml-org/ggml, pinned
+// in providers.json; `just vendor-libs ggml` builds it): models from GGUF
+// files, tensor contexts, the operations a small network needs, and graph
+// computation. This binding is a focused subset; ggml's own ggml.h is the
+// whole API.
+//
+// ggml owns every context and its tensors; a Tensor borrows its context
+// and is valid until that context is freed. A Model owns the GGUF
+// metadata and the context its weights live in. Names cross as
+// NUL-terminated copies in the caller's buffer, as in vendor/vulkan. A
+// failed call fails with NotFound (no such tensor or key), InvalidInput (a
+// name too long for the buffer, a key of another type), Capacity (no
+// context memory) or Library(status), ggml's negative status.
+
+struct InitParams {
+  memory: usize,
+  buffer: rawptr,
+  no_alloc: bool,
+}
+
+struct GgufParams {
+  no_alloc: bool,
+  context: *rawptr,
+}
+
+extern fn native_init "ggml_init"(params: InitParams) rawptr
+extern fn native_free "ggml_free"(context: rawptr)
+extern fn native_cpu_init "ggml_cpu_init"()
+extern fn native_new_1d "ggml_new_tensor_1d"(context: rawptr, kind: i32, ne0: i64) rawptr
+extern fn native_new_2d "ggml_new_tensor_2d"(context: rawptr, kind: i32, ne0: i64, ne1: i64) rawptr
+extern fn native_mul_mat "ggml_mul_mat"(context: rawptr, a: rawptr, b: rawptr) rawptr
+extern fn native_add "ggml_add"(context: rawptr, a: rawptr, b: rawptr) rawptr
+extern fn native_relu "ggml_relu"(context: rawptr, a: rawptr) rawptr
+extern fn native_soft_max "ggml_soft_max"(context: rawptr, a: rawptr) rawptr
+extern fn native_new_graph "ggml_new_graph"(context: rawptr) rawptr
+extern fn native_build "ggml_build_forward_expand"(graph: rawptr, tensor: rawptr)
+extern fn native_compute "ggml_graph_compute_with_ctx"(context: rawptr, graph: rawptr, threads: i32) i32
+extern fn native_get_tensor "ggml_get_tensor"(context: rawptr, name: *const u8) rawptr
+extern fn native_data "ggml_get_data_f32"(tensor: rawptr) *f32
+extern fn native_elements "ggml_nelements"(tensor: rawptr) i64
+extern fn native_gguf_open "gguf_init_from_file"(path: *const u8, params: GgufParams) rawptr
+extern fn native_gguf_free "gguf_free"(gguf: rawptr)
+extern fn native_gguf_find "gguf_find_key"(gguf: rawptr, key: *const u8) i64
+extern fn native_gguf_type "gguf_get_kv_type"(gguf: rawptr, key: i64) i32
+extern fn native_gguf_u32 "gguf_get_val_u32"(gguf: rawptr, key: i64) u32
+extern fn native_gguf_text "gguf_get_val_str"(gguf: rawptr, key: i64) *const u8
+extern fn native_gguf_tensors "gguf_get_n_tensors"(gguf: rawptr) i64
+
+// GGML_TYPE_F32, and the GGUF value types read here.
+const TypeF32: i32 = 0
+const GgufU32: i32 = 4
+const GgufString: i32 = 8
+
+// A ggml context: tensors and graphs live in its memory.
+pub struct Context {
+  handle: rawptr,
+}
+
+pub struct Tensor {
+  handle: rawptr,
+}
+
+pub struct Graph {
+  handle: rawptr,
+}
+
+// A GGUF model: its metadata and the context holding its tensors.
+pub struct Model {
+  gguf: rawptr,
+  weights: Context,
+}
+
+// A context of memory bytes, which ggml allocates; tensors take their data
+// and metadata from it, and graphs their nodes.
+pub fn init(memory: usize) Context!io.IoErr {
+  native_cpu_init()
+  handle := native_init(InitParams{ memory: memory })
+  if handle == nil { fail .Capacity }
+  return Context{ handle: handle }
+}
+
+pub fn free(context: Context) {
+  if context.handle != nil {
+    native_free(context.handle)
+  }
+}
+
+fn tensor(handle: rawptr) Tensor!io.IoErr {
+  if handle == nil { fail .Capacity }
+  return Tensor{ handle: handle }
+}
+
+// f32 tensors of ne0 elements, or ne1 rows of ne0 (ne0 is the contiguous
+// dimension). Their values are whatever the context's memory held.
+pub fn vector(context: Context, ne0: usize) Tensor!io.IoErr {
+  return try tensor(native_new_1d(context.handle, TypeF32, #cast(i64, ne0)))
+}
+
+pub fn matrix(context: Context, ne0: usize, ne1: usize) Tensor!io.IoErr {
+  return try tensor(native_new_2d(context.handle, TypeF32, #cast(i64, ne0), #cast(i64, ne1)))
+}
+
+// ggml_mul_mat: a (k columns, m rows) times b (k, n) is (m, n): each output
+// element is a row of a dotted with a row of b.
+pub fn mul_mat(context: Context, a: Tensor, b: Tensor) Tensor!io.IoErr {
+  return try tensor(native_mul_mat(context.handle, a.handle, b.handle))
+}
+
+pub fn add(context: Context, a: Tensor, b: Tensor) Tensor!io.IoErr {
+  return try tensor(native_add(context.handle, a.handle, b.handle))
+}
+
+pub fn relu(context: Context, a: Tensor) Tensor!io.IoErr {
+  return try tensor(native_relu(context.handle, a.handle))
+}
+
+// Softmax along ne0.
+pub fn soft_max(context: Context, a: Tensor) Tensor!io.IoErr {
+  return try tensor(native_soft_max(context.handle, a.handle))
+}
+
+// The tensor's f32 values, in the context's memory.
+pub fn data(tensor: Tensor) []f32 {
+  return #slice(native_data(tensor.handle), #cast(usize, native_elements(tensor.handle)))
+}
+
+// A graph that computes output from the tensors it depends on.
+pub fn graph(context: Context, output: Tensor) Graph!io.IoErr {
+  handle := native_new_graph(context.handle)
+  if handle == nil { fail .Capacity }
+  native_build(handle, output.handle)
+  return Graph{ handle: handle }
+}
+
+// Runs the graph on threads CPU threads; its outputs' data then holds the
+// results.
+pub fn compute(context: Context, graph: Graph, threads: u32) !io.IoErr {
+  status := native_compute(context.handle, graph.handle, #cast(i32, threads))
+  if status != 0 { fail .Library(#cast(isize, status)) }
+}
+
+// Reads a GGUF file and its tensors' data into a new context. path_buffer
+// receives a NUL-terminated copy of path. A file ggml cannot read fails
+// with NotFound.
+pub fn load(path: []const u8, path_buffer: []u8) Model!io.IoErr {
+  name := try c.string_into(path_buffer, path)
+  weights: rawptr = nil
+  gguf := native_gguf_open(name, GgufParams{ no_alloc: false, context: &weights })
+  if gguf == nil { fail .NotFound }
+  return Model{ gguf: gguf, weights: Context{ handle: weights } }
+}
+
+pub fn close(model: *Model) {
+  if model.gguf != nil {
+    native_gguf_free(model.gguf)
+  }
+  free(model.weights)
+  model.* = Model{}
+}
+
+// The model's tensor called name. name_buffer receives the NUL-terminated
+// copy.
+pub fn weight(model: *const Model, name: []const u8, name_buffer: []u8) Tensor!io.IoErr {
+  encoded := try c.string_into(name_buffer, name)
+  handle := native_get_tensor(model.weights.handle, encoded)
+  if handle == nil { fail .NotFound }
+  return Tensor{ handle: handle }
+}
+
+// How many tensors the file has.
+pub fn tensor_count(model: *const Model) usize {
+  return #cast(usize, native_gguf_tensors(model.gguf))
+}
+
+fn key(model: *const Model, name: []const u8, name_buffer: []u8, kind: i32) i64!io.IoErr {
+  encoded := try c.string_into(name_buffer, name)
+  found := native_gguf_find(model.gguf, encoded)
+  if found < 0 { fail .NotFound }
+  if native_gguf_type(model.gguf, found) != kind { fail .InvalidInput }
+  return found
+}
+
+// A u32 metadata value.
+pub fn metadata_u32(model: *const Model, name: []const u8, name_buffer: []u8) u32!io.IoErr {
+  return native_gguf_u32(model.gguf, try key(model, name, name_buffer, GgufU32))
+}
+
+// A string metadata value, borrowed from the model.
+pub fn metadata_text(model: *const Model, name: []const u8, name_buffer: []u8) []const u8!io.IoErr {
+  value := native_gguf_text(model.gguf, try key(model, name, name_buffer, GgufString))
+  return try c.bytes_from_string(value, 65536)
+}

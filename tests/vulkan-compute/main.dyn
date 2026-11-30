@@ -1,0 +1,48 @@
+use "heap/io"
+use compute "vendor/vulkan/compute"
+
+// tests/vulkan-compute.py: c[i] = a[i] * b[i] + i on the GPU (or lavapipe)
+// through vendor/vulkan/compute, then read back and checked.
+
+const Count: usize = 4096
+
+fn main() {
+  gpu: compute.Gpu
+  compute.open(&gpu) catch err {
+    io.println("no vulkan device: {}", io.text(err))
+    return
+  }
+  defer compute.close(&gpu)
+  io.println("device {} type {}", compute.name(&gpu), compute.device_type(&gpu))
+  size := #cast(u64, Count * 4)
+  a := compute.buffer(&gpu, size) catch { #panic("buffer a") }
+  b := compute.buffer(&gpu, size) catch { #panic("buffer b") }
+  c := compute.buffer(&gpu, size) catch { #panic("buffer c") }
+  for *x, i in compute.floats(&a) {
+    x.* = #cast(f32, i) * 0.5
+  }
+  for *x in compute.floats(&b) {
+    x.* = 4.0
+  }
+  for *x in compute.floats(&c) {
+    x.* = -1.0
+  }
+  buffers := [a, b, c]
+  kernel := compute.kernel(&gpu, shader[..], buffers[..]) catch err {
+    #panic("kernel")
+  }
+  compute.dispatch(&gpu, &kernel, #cast(u32, Count / 64), 1, 1) catch { #panic("dispatch") }
+  wrong: usize = 0
+  for x, i in compute.floats(&c) {
+    expected := #cast(f32, i) * 0.5 * 4.0 + #cast(f32, i)
+    if x != expected {
+      wrong += 1
+    }
+  }
+  results := compute.floats(&c)
+  io.println("dispatched {} invocations: c[1] {} c[4095] {}, {} wrong", Count, results[1], results[4095], wrong)
+  compute.destroy_kernel(&gpu, &kernel)
+  compute.destroy_buffer(&gpu, &a)
+  compute.destroy_buffer(&gpu, &b)
+  compute.destroy_buffer(&gpu, &c)
+}

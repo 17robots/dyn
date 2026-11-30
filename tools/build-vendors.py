@@ -36,8 +36,10 @@ for name in packages:
  if current!=pin['revision']:
   run(['git','-C',str(source),'fetch','--depth','1','origin',pin['revision']]);run(['git','-C',str(source),'checkout','--detach',pin['revision']])
  if subprocess.check_output(['git','-C',str(source),'status','--porcelain','--untracked-files=no'],text=True):raise RuntimeError('Modified provider source cannot be qualified as a pristine pin: '+str(source))
- if name in ('box2d','enet','sdl3-mixer'):
+ if name in ('box2d','enet','sdl3-mixer','ggml'):
   options={'box2d':['-DBOX2D_SAMPLES=OFF','-DBOX2D_UNIT_TESTS=OFF','-DBOX2D_BENCHMARKS=OFF'],
+   # CPU only, portable (no -march=native), no OpenMP runtime dependency.
+   'ggml':['-DGGML_BUILD_TESTS=OFF','-DGGML_BUILD_EXAMPLES=OFF','-DGGML_NATIVE=OFF','-DGGML_OPENMP=OFF'],
    'enet':['-DCMAKE_POLICY_VERSION_MINIMUM=3.5'],
    'sdl3-mixer':['-DSDLMIXER_VENDORED=OFF','-DSDLMIXER_EXAMPLES=OFF','-DSDLMIXER_TESTS=OFF',*[f'-DSDLMIXER_{codec}=OFF' for codec in ('FLAC','GME','MOD','MP3','MIDI','OPUS','VORBIS_STB','VORBIS_VORBISFILE','VORBIS_TREMOR','WAVPACK')]]}[name]
   run(['cmake','-S',str(source),'-B',str(build),'-DCMAKE_BUILD_TYPE=Release','-DCMAKE_INSTALL_PREFIX='+str(prefix),'-DCMAKE_INSTALL_LIBDIR=lib','-DCMAKE_POSITION_INDEPENDENT_CODE=ON','-DBUILD_SHARED_LIBS=ON',*options])

@@ -1,0 +1,84 @@
+use "heap/io"
+use mem "heap/mem"
+use process "std/process"
+use ggml "vendor/ggml"
+
+// tests/vendor-ggml.py: loads the tiny GGUF model the test writes (a 4-8-3
+// perceptron: relu after the first layer, softmax after the second) and
+// runs one input through ggml's CPU graph. With a second argument it
+// reports the binding's failures instead.
+
+// A missing tensor, a missing key, a key of another type.
+fn report_tensor(model: *ggml.Model) {
+  names: [128]u8
+  missing := ggml.weight(model, "w9", names[..]) catch err {
+    io.println("missing tensor: {}", io.text(err))
+    return
+  }
+  _ = missing
+}
+
+fn report_key(model: *ggml.Model) {
+  names: [128]u8
+  absent := ggml.metadata_u32(model, "dyn.missing", names[..]) catch err {
+    io.println("missing key: {}", io.text(err))
+    return
+  }
+  _ = absent
+}
+
+fn report_type(model: *ggml.Model) {
+  names: [128]u8
+  wrong := ggml.metadata_u32(model, "general.name", names[..]) catch err {
+    io.println("wrong type: {}", io.text(err))
+    return
+  }
+  _ = wrong
+}
+
+fn main() {
+  arena := mem.arena_alloc(1 << 16)
+  defer mem.arena_release(arena)
+  names: [128]u8
+  arguments := process.arguments(arena) catch { #panic("arguments") }
+  if arguments.len < 2 {
+    io.println("usage: ggml-inference model.gguf [--errors]")
+    return
+  }
+  model := ggml.load(arguments[1], names[..]) catch err {
+    io.println("load failed: {}", io.text(err))
+    return
+  }
+  defer ggml.close(&model)
+  if arguments.len > 2 {
+    report_tensor(&model)
+    report_key(&model)
+    report_type(&model)
+    return
+  }
+  title := ggml.metadata_text(&model, "general.name", names[..]) catch { #panic("general.name") }
+  inputs := ggml.metadata_u32(&model, "dyn.inputs", names[..]) catch { #panic("dyn.inputs") }
+  io.println("model {} with {} tensors, {} inputs", title, ggml.tensor_count(&model), inputs)
+  w1 := ggml.weight(&model, "w1", names[..]) catch { #panic("w1") }
+  b1 := ggml.weight(&model, "b1", names[..]) catch { #panic("b1") }
+  w2 := ggml.weight(&model, "w2", names[..]) catch { #panic("w2") }
+  b2 := ggml.weight(&model, "b2", names[..]) catch { #panic("b2") }
+  context := ggml.init(16 << 20) catch { #panic("context") }
+  defer ggml.free(context)
+  x := ggml.vector(context, #cast(usize, inputs)) catch { #panic("x") }
+  values := [0.5, -1.0, 2.0, 0.25]
+  for *v, i in ggml.data(x) {
+    v.* = #cast(f32, values[i])
+  }
+  first := ggml.mul_mat(context, w1, x) catch { #panic("mul_mat") }
+  shifted := ggml.add(context, first, b1) catch { #panic("add") }
+  hidden := ggml.relu(context, shifted) catch { #panic("relu") }
+  second := ggml.mul_mat(context, w2, hidden) catch { #panic("mul_mat") }
+  logits := ggml.add(context, second, b2) catch { #panic("add") }
+  output := ggml.soft_max(context, logits) catch { #panic("soft_max") }
+  graph := ggml.graph(context, output) catch { #panic("graph") }
+  ggml.compute(context, graph, 2) catch { #panic("compute") }
+  for p, i in ggml.data(output) {
+    io.println("p{} {}", i, p)
+  }
+}

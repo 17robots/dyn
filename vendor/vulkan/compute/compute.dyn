@@ -1,0 +1,596 @@
+use io "heap/io"
+#link("vulkan")
+// Vulkan compute on the system loader (libvulkan): an instance and the
+// first device with a compute queue, host-visible storage buffers mapped
+// for the program, and kernels (a compute pipeline from SPIR-V words with
+// one storage buffer per binding) dispatched and waited for. Vulkan 1.0
+// core only, through the functions the loader exports; the structures are
+// the C layouts (each size pinned with #assert and checked against the
+// installed headers by tests/vulkan-compute.py).
+//
+// The driver owns every object; Dyn owns only the descriptors here. Destroy
+// kernels and buffers before closing the Gpu. A Vulkan error fails with
+// Library(code), the negative VkResult; a device without a compute queue
+// or host-visible memory with NotFound. No allocator callbacks, layers or
+// extensions are installed.
+
+// VkResult and the enum values used here (vulkan_core.h).
+const Success: i32 = 0
+const QueueCompute: u32 = 0x2
+const BufferUsageStorage: u32 = 0x20
+const MemoryHostVisible: u32 = 0x2
+const MemoryHostCoherent: u32 = 0x4
+const DescriptorStorageBuffer: u32 = 7
+const StageCompute: u32 = 0x20
+const BindPointCompute: u32 = 1
+const OneTimeSubmit: u32 = 0x1
+const WholeSize: u64 = 0xffffffffffffffff
+const Api10: u32 = 0x400000
+
+struct ApplicationInfo {
+  kind: u32,
+  next: rawptr,
+  name: *const u8,
+  version: u32,
+  engine: *const u8,
+  engine_version: u32,
+  api_version: u32,
+}
+
+struct InstanceInfo {
+  kind: u32,
+  next: rawptr,
+  flags: u32,
+  application: *const ApplicationInfo,
+  layer_count: u32,
+  layers: rawptr,
+  extension_count: u32,
+  extensions: rawptr,
+}
+
+struct QueueFamily {
+  flags: u32,
+  count: u32,
+  timestamp_bits: u32,
+  granularity: [3]u32,
+}
+
+struct MemoryType {
+  flags: u32,
+  heap: u32,
+}
+
+struct MemoryHeap {
+  size: u64,
+  flags: u32,
+}
+
+struct MemoryProperties {
+  type_count: u32,
+  types: [32]MemoryType,
+  heap_count: u32,
+  heaps: [16]MemoryHeap,
+}
+
+struct QueueInfo {
+  kind: u32,
+  next: rawptr,
+  flags: u32,
+  family: u32,
+  count: u32,
+  priorities: *const f32,
+}
+
+struct DeviceInfo {
+  kind: u32,
+  next: rawptr,
+  flags: u32,
+  queue_count: u32,
+  queues: *const QueueInfo,
+  layer_count: u32,
+  layers: rawptr,
+  extension_count: u32,
+  extensions: rawptr,
+  features: rawptr,
+}
+
+struct BufferInfo {
+  kind: u32,
+  next: rawptr,
+  flags: u32,
+  size: u64,
+  usage: u32,
+  sharing: u32,
+  family_count: u32,
+  families: rawptr,
+}
+
+struct MemoryRequirements {
+  size: u64,
+  alignment: u64,
+  type_bits: u32,
+}
+
+struct AllocateInfo {
+  kind: u32,
+  next: rawptr,
+  size: u64,
+  type_index: u32,
+}
+
+struct ShaderInfo {
+  kind: u32,
+  next: rawptr,
+  flags: u32,
+  size: usize,
+  code: *const u32,
+}
+
+struct LayoutBinding {
+  binding: u32,
+  descriptor: u32,
+  count: u32,
+  stages: u32,
+  samplers: rawptr,
+}
+
+struct SetLayoutInfo {
+  kind: u32,
+  next: rawptr,
+  flags: u32,
+  count: u32,
+  bindings: *const LayoutBinding,
+}
+
+struct PipelineLayoutInfo {
+  kind: u32,
+  next: rawptr,
+  flags: u32,
+  set_count: u32,
+  sets: *const u64,
+  range_count: u32,
+  ranges: rawptr,
+}
+
+struct StageInfo {
+  kind: u32,
+  next: rawptr,
+  flags: u32,
+  stage: u32,
+  module: u64,
+  entry: *const u8,
+  specialization: rawptr,
+}
+
+struct ComputeInfo {
+  kind: u32,
+  next: rawptr,
+  flags: u32,
+  stage: StageInfo,
+  layout: u64,
+  base: u64,
+  base_index: i32,
+}
+
+struct PoolSize {
+  descriptor: u32,
+  count: u32,
+}
+
+struct PoolInfo {
+  kind: u32,
+  next: rawptr,
+  flags: u32,
+  max_sets: u32,
+  size_count: u32,
+  sizes: *const PoolSize,
+}
+
+struct SetAllocateInfo {
+  kind: u32,
+  next: rawptr,
+  pool: u64,
+  count: u32,
+  layouts: *const u64,
+}
+
+struct DescriptorBuffer {
+  buffer: u64,
+  offset: u64,
+  range: u64,
+}
+
+struct WriteSet {
+  kind: u32,
+  next: rawptr,
+  set: u64,
+  binding: u32,
+  element: u32,
+  count: u32,
+  descriptor: u32,
+  images: rawptr,
+  buffers: *const DescriptorBuffer,
+  views: rawptr,
+}
+
+struct CommandPoolInfo {
+  kind: u32,
+  next: rawptr,
+  flags: u32,
+  family: u32,
+}
+
+struct CommandAllocateInfo {
+  kind: u32,
+  next: rawptr,
+  pool: u64,
+  level: u32,
+  count: u32,
+}
+
+struct BeginInfo {
+  kind: u32,
+  next: rawptr,
+  flags: u32,
+  inheritance: rawptr,
+}
+
+struct SubmitInfo {
+  kind: u32,
+  next: rawptr,
+  wait_count: u32,
+  waits: rawptr,
+  wait_stages: rawptr,
+  command_count: u32,
+  commands: *const rawptr,
+  signal_count: u32,
+  signals: rawptr,
+}
+
+#assert(#sizeof(ApplicationInfo) == 48)
+#assert(#sizeof(InstanceInfo) == 64)
+#assert(#sizeof(QueueFamily) == 24)
+#assert(#sizeof(MemoryProperties) == 520)
+#assert(#sizeof(QueueInfo) == 40)
+#assert(#sizeof(DeviceInfo) == 72)
+#assert(#sizeof(BufferInfo) == 56)
+#assert(#sizeof(MemoryRequirements) == 24)
+#assert(#sizeof(AllocateInfo) == 32)
+#assert(#sizeof(ShaderInfo) == 40)
+#assert(#sizeof(LayoutBinding) == 24)
+#assert(#sizeof(SetLayoutInfo) == 32)
+#assert(#sizeof(PipelineLayoutInfo) == 48)
+#assert(#sizeof(StageInfo) == 48)
+#assert(#sizeof(ComputeInfo) == 96)
+#assert(#sizeof(PoolInfo) == 40)
+#assert(#sizeof(SetAllocateInfo) == 40)
+#assert(#sizeof(DescriptorBuffer) == 24)
+#assert(#sizeof(WriteSet) == 64)
+#assert(#sizeof(CommandPoolInfo) == 24)
+#assert(#sizeof(CommandAllocateInfo) == 32)
+#assert(#sizeof(BeginInfo) == 32)
+#assert(#sizeof(SubmitInfo) == 72)
+
+extern fn create_instance "vkCreateInstance"(info: *const InstanceInfo, allocator: rawptr, instance: *rawptr) i32
+extern fn destroy_instance "vkDestroyInstance"(instance: rawptr, allocator: rawptr)
+extern fn enumerate_devices "vkEnumeratePhysicalDevices"(instance: rawptr, count: *u32, devices: *rawptr) i32
+extern fn device_properties "vkGetPhysicalDeviceProperties"(device: rawptr, properties: *u8)
+extern fn queue_families "vkGetPhysicalDeviceQueueFamilyProperties"(device: rawptr, count: *u32, families: *QueueFamily)
+extern fn memory_properties "vkGetPhysicalDeviceMemoryProperties"(device: rawptr, properties: *MemoryProperties)
+extern fn create_device "vkCreateDevice"(physical: rawptr, info: *const DeviceInfo, allocator: rawptr, device: *rawptr) i32
+extern fn destroy_device "vkDestroyDevice"(device: rawptr, allocator: rawptr)
+extern fn device_queue "vkGetDeviceQueue"(device: rawptr, family: u32, index: u32, queue: *rawptr)
+extern fn create_buffer "vkCreateBuffer"(device: rawptr, info: *const BufferInfo, allocator: rawptr, buffer: *u64) i32
+extern fn destroy_buffer_native "vkDestroyBuffer"(device: rawptr, buffer: u64, allocator: rawptr)
+extern fn buffer_requirements "vkGetBufferMemoryRequirements"(device: rawptr, buffer: u64, requirements: *MemoryRequirements)
+extern fn allocate_memory "vkAllocateMemory"(device: rawptr, info: *const AllocateInfo, allocator: rawptr, memory: *u64) i32
+extern fn free_memory "vkFreeMemory"(device: rawptr, memory: u64, allocator: rawptr)
+extern fn bind_memory "vkBindBufferMemory"(device: rawptr, buffer: u64, memory: u64, offset: u64) i32
+extern fn map_memory "vkMapMemory"(device: rawptr, memory: u64, offset: u64, size: u64, flags: u32, data: *rawptr) i32
+extern fn unmap_memory "vkUnmapMemory"(device: rawptr, memory: u64)
+extern fn create_shader "vkCreateShaderModule"(device: rawptr, info: *const ShaderInfo, allocator: rawptr, module: *u64) i32
+extern fn destroy_shader "vkDestroyShaderModule"(device: rawptr, module: u64, allocator: rawptr)
+extern fn create_set_layout "vkCreateDescriptorSetLayout"(device: rawptr, info: *const SetLayoutInfo, allocator: rawptr,
+  layout: *u64) i32
+extern fn destroy_set_layout "vkDestroyDescriptorSetLayout"(device: rawptr, layout: u64, allocator: rawptr)
+extern fn create_pipeline_layout "vkCreatePipelineLayout"(device: rawptr, info: *const PipelineLayoutInfo,
+  allocator: rawptr, layout: *u64) i32
+extern fn destroy_pipeline_layout "vkDestroyPipelineLayout"(device: rawptr, layout: u64, allocator: rawptr)
+extern fn create_compute "vkCreateComputePipelines"(device: rawptr, cache: u64, count: u32, info: *const ComputeInfo,
+  allocator: rawptr, pipeline: *u64) i32
+extern fn destroy_pipeline "vkDestroyPipeline"(device: rawptr, pipeline: u64, allocator: rawptr)
+extern fn create_pool "vkCreateDescriptorPool"(device: rawptr, info: *const PoolInfo, allocator: rawptr, pool: *u64) i32
+extern fn destroy_pool "vkDestroyDescriptorPool"(device: rawptr, pool: u64, allocator: rawptr)
+extern fn allocate_sets "vkAllocateDescriptorSets"(device: rawptr, info: *const SetAllocateInfo, sets: *u64) i32
+extern fn update_sets "vkUpdateDescriptorSets"(device: rawptr, write_count: u32, writes: *const WriteSet, copy_count: u32,
+  copies: rawptr)
+extern fn create_command_pool "vkCreateCommandPool"(device: rawptr, info: *const CommandPoolInfo, allocator: rawptr,
+  pool: *u64) i32
+extern fn destroy_command_pool "vkDestroyCommandPool"(device: rawptr, pool: u64, allocator: rawptr)
+extern fn allocate_commands "vkAllocateCommandBuffers"(device: rawptr, info: *const CommandAllocateInfo,
+  commands: *rawptr) i32
+extern fn free_commands "vkFreeCommandBuffers"(device: rawptr, pool: u64, count: u32, commands: *const rawptr)
+extern fn begin_commands "vkBeginCommandBuffer"(commands: rawptr, info: *const BeginInfo) i32
+extern fn end_commands "vkEndCommandBuffer"(commands: rawptr) i32
+extern fn bind_pipeline "vkCmdBindPipeline"(commands: rawptr, point: u32, pipeline: u64)
+extern fn bind_sets "vkCmdBindDescriptorSets"(commands: rawptr, point: u32, layout: u64, first: u32, count: u32,
+  sets: *const u64, dynamic_count: u32, dynamic: rawptr)
+extern fn dispatch_native "vkCmdDispatch"(commands: rawptr, x: u32, y: u32, z: u32)
+extern fn queue_submit "vkQueueSubmit"(queue: rawptr, count: u32, info: *const SubmitInfo, fence: u64) i32
+extern fn queue_wait "vkQueueWaitIdle"(queue: rawptr) i32
+
+// An instance, the first physical device with a compute queue, a logical
+// device with one queue of that family, and a command pool for it.
+pub struct Gpu {
+  instance: rawptr,
+  physical: rawptr,
+  device: rawptr,
+  queue: rawptr,
+  family: u32,
+  commands: u64,
+  memory: MemoryProperties,
+  // VkPhysicalDeviceProperties: deviceType at 16, deviceName at 20.
+  properties: [824]u8,
+}
+
+// A storage buffer in host-visible, coherent memory, mapped while it lives.
+pub struct Buffer {
+  buffer: u64,
+  memory: u64,
+  size: u64,
+  mapped: rawptr,
+}
+
+// A compute pipeline with one storage buffer descriptor per binding, in
+// one descriptor set.
+pub struct Kernel {
+  module: u64,
+  set_layout: u64,
+  layout: u64,
+  pipeline: u64,
+  pool: u64,
+  set: u64,
+}
+
+// The most storage buffers a kernel binds.
+pub const MaxBindings: usize = 8
+
+fn check(code: i32) !io.IoErr {
+  if code != Success { fail .Library(#cast(isize, code)) }
+}
+
+// Opens the first device with a compute queue. On failure everything made
+// so far is destroyed.
+pub fn open(gpu: *Gpu) !io.IoErr {
+  gpu.* = Gpu{}
+  label := "dyn\0"
+  application := ApplicationInfo{ name: &label[0], engine: &label[0], api_version: Api10 }
+  info := InstanceInfo{ kind: 1, application: &application }
+  try check(create_instance(&info, nil, &gpu.instance))
+  count: u32 = 8
+  devices: [8]rawptr
+  code := enumerate_devices(gpu.instance, &count, &devices[0])
+  if code < 0 {
+    close(gpu)
+    fail .Library(#cast(isize, code))
+  }
+  found := false
+  for i in 0..count {
+    if found { break }
+    families: [16]QueueFamily
+    family_count: u32 = 16
+    queue_families(devices[i], &family_count, &families[0])
+    for k in 0..family_count {
+      if (families[k].flags & QueueCompute) != 0 {
+        gpu.physical = devices[i]
+        gpu.family = #cast(u32, k)
+        found = true
+        break
+      }
+    }
+  }
+  if !found {
+    close(gpu)
+    fail .NotFound
+  }
+  device_properties(gpu.physical, &gpu.properties[0])
+  memory_properties(gpu.physical, &gpu.memory)
+  priority: f32 = 1.0
+  queue := QueueInfo{ kind: 2, family: gpu.family, count: 1, priorities: &priority }
+  device := DeviceInfo{ kind: 3, queue_count: 1, queues: &queue }
+  code = create_device(gpu.physical, &device, nil, &gpu.device)
+  if code != Success {
+    close(gpu)
+    fail .Library(#cast(isize, code))
+  }
+  device_queue(gpu.device, gpu.family, 0, &gpu.queue)
+  pool := CommandPoolInfo{ kind: 39, family: gpu.family }
+  code = create_command_pool(gpu.device, &pool, nil, &gpu.commands)
+  if code != Success {
+    close(gpu)
+    fail .Library(#cast(isize, code))
+  }
+}
+
+// The device's name (VkPhysicalDeviceProperties.deviceName).
+pub fn name(gpu: *const Gpu) []const u8 {
+  size: usize = 0
+  for size < 256 && gpu.properties[20 + size] != 0 {
+    size += 1
+  }
+  return gpu.properties[20..20 + size]
+}
+
+// VkPhysicalDeviceType: 1 integrated, 2 discrete, 3 virtual, 4 CPU (such as
+// lavapipe), 0 other.
+pub fn device_type(gpu: *const Gpu) u32 {
+  return #cast(*const u32, &gpu.properties[16]).*
+}
+
+pub fn close(gpu: *Gpu) {
+  if gpu.device != nil {
+    if gpu.commands != 0 {
+      destroy_command_pool(gpu.device, gpu.commands, nil)
+    }
+    destroy_device(gpu.device, nil)
+  }
+  if gpu.instance != nil {
+    destroy_instance(gpu.instance, nil)
+  }
+  gpu.* = Gpu{}
+}
+
+// A size-byte storage buffer, mapped; its bytes are zero only if the
+// driver made them so.
+pub fn buffer(gpu: *Gpu, size: u64) Buffer!io.IoErr {
+  result := Buffer{ size: size }
+  info := BufferInfo{ kind: 12, size: size, usage: BufferUsageStorage }
+  try check(create_buffer(gpu.device, &info, nil, &result.buffer))
+  needs := MemoryRequirements{}
+  buffer_requirements(gpu.device, result.buffer, &needs)
+  wanted := MemoryHostVisible | MemoryHostCoherent
+  index: u32 = 0xffffffff
+  for k in 0..gpu.memory.type_count {
+    if (needs.type_bits & (#cast(u32, 1) << #cast(u32, k))) != 0 && (gpu.memory.types[k].flags & wanted) == wanted {
+      index = #cast(u32, k)
+      break
+    }
+  }
+  if index == 0xffffffff {
+    destroy_buffer_native(gpu.device, result.buffer, nil)
+    fail .NotFound
+  }
+  allocate := AllocateInfo{ kind: 5, size: needs.size, type_index: index }
+  code := allocate_memory(gpu.device, &allocate, nil, &result.memory)
+  if code == Success {
+    code = bind_memory(gpu.device, result.buffer, result.memory, 0)
+  }
+  if code == Success {
+    code = map_memory(gpu.device, result.memory, 0, WholeSize, 0, &result.mapped)
+  }
+  if code != Success {
+    destroy_buffer(gpu, &result)
+    fail .Library(#cast(isize, code))
+  }
+  return result
+}
+
+// The mapped memory: what the program writes before a dispatch the kernel
+// reads, and what the kernel wrote is here after it.
+pub fn bytes(buffer: *const Buffer) []u8 {
+  return #slice(#cast(*u8, buffer.mapped), #cast(usize, buffer.size))
+}
+
+pub fn words(buffer: *const Buffer) []u32 {
+  return #slice(#cast(*u32, buffer.mapped), #cast(usize, buffer.size / 4))
+}
+
+pub fn floats(buffer: *const Buffer) []f32 {
+  return #slice(#cast(*f32, buffer.mapped), #cast(usize, buffer.size / 4))
+}
+
+pub fn destroy_buffer(gpu: *Gpu, buffer: *Buffer) {
+  if buffer.mapped != nil {
+    unmap_memory(gpu.device, buffer.memory)
+  }
+  if buffer.buffer != 0 {
+    destroy_buffer_native(gpu.device, buffer.buffer, nil)
+  }
+  if buffer.memory != 0 {
+    free_memory(gpu.device, buffer.memory, nil)
+  }
+  buffer.* = Buffer{}
+}
+
+// A compute pipeline from SPIR-V words whose entry point is "main", with
+// buffers[n] at binding n of set 0.
+pub fn kernel(gpu: *Gpu, spirv: []const u32, buffers: []const Buffer) Kernel!io.IoErr {
+  if spirv.len == 0 || buffers.len == 0 || buffers.len > MaxBindings { fail .InvalidInput }
+  result := Kernel{}
+  shader := ShaderInfo{ kind: 16, size: spirv.len * 4, code: &spirv[0] }
+  try check(create_shader(gpu.device, &shader, nil, &result.module))
+  bindings: [8]LayoutBinding
+  for i in 0..buffers.len {
+    bindings[i] = LayoutBinding{ binding: #cast(u32, i), descriptor: DescriptorStorageBuffer, count: 1,
+      stages: StageCompute }
+  }
+  count := #cast(u32, buffers.len)
+  set_info := SetLayoutInfo{ kind: 32, count: count, bindings: &bindings[0] }
+  code := create_set_layout(gpu.device, &set_info, nil, &result.set_layout)
+  if code == Success {
+    layout_info := PipelineLayoutInfo{ kind: 30, set_count: 1, sets: &result.set_layout }
+    code = create_pipeline_layout(gpu.device, &layout_info, nil, &result.layout)
+  }
+  if code == Success {
+    entry := "main\0"
+    stage := StageInfo{ kind: 18, stage: StageCompute, module: result.module, entry: &entry[0] }
+    compute := ComputeInfo{ kind: 29, stage: stage, layout: result.layout, base_index: -1 }
+    code = create_compute(gpu.device, 0, 1, &compute, nil, &result.pipeline)
+  }
+  if code == Success {
+    size := PoolSize{ descriptor: DescriptorStorageBuffer, count: count }
+    pool := PoolInfo{ kind: 33, max_sets: 1, size_count: 1, sizes: &size }
+    code = create_pool(gpu.device, &pool, nil, &result.pool)
+  }
+  if code == Success {
+    allocate := SetAllocateInfo{ kind: 34, pool: result.pool, count: 1, layouts: &result.set_layout }
+    code = allocate_sets(gpu.device, &allocate, &result.set)
+  }
+  if code != Success {
+    destroy_kernel(gpu, &result)
+    fail .Library(#cast(isize, code))
+  }
+  infos: [8]DescriptorBuffer
+  writes: [8]WriteSet
+  for i in 0..buffers.len {
+    infos[i] = DescriptorBuffer{ buffer: buffers[i].buffer, range: WholeSize }
+    writes[i] = WriteSet{ kind: 35, set: result.set, binding: #cast(u32, i), count: 1,
+      descriptor: DescriptorStorageBuffer, buffers: &infos[i] }
+  }
+  update_sets(gpu.device, count, &writes[0], 0, nil)
+  return result
+}
+
+// Records x * y * z workgroups of the kernel into a one-time command
+// buffer, submits it and waits for the queue to finish.
+pub fn dispatch(gpu: *Gpu, kernel: *const Kernel, x: u32, y: u32, z: u32) !io.IoErr {
+  commands: rawptr = nil
+  allocate := CommandAllocateInfo{ kind: 40, pool: gpu.commands, count: 1 }
+  try check(allocate_commands(gpu.device, &allocate, &commands))
+  begin := BeginInfo{ kind: 42, flags: OneTimeSubmit }
+  code := begin_commands(commands, &begin)
+  if code == Success {
+    bind_pipeline(commands, BindPointCompute, kernel.pipeline)
+    bind_sets(commands, BindPointCompute, kernel.layout, 0, 1, &kernel.set, 0, nil)
+    dispatch_native(commands, x, y, z)
+    code = end_commands(commands)
+  }
+  if code == Success {
+    submit := SubmitInfo{ kind: 4, command_count: 1, commands: &commands }
+    code = queue_submit(gpu.queue, 1, &submit, 0)
+  }
+  if code == Success {
+    code = queue_wait(gpu.queue)
+  }
+  free_commands(gpu.device, gpu.commands, 1, &commands)
+  try check(code)
+}
+
+pub fn destroy_kernel(gpu: *Gpu, kernel: *Kernel) {
+  if kernel.pool != 0 {
+    destroy_pool(gpu.device, kernel.pool, nil)
+  }
+  if kernel.pipeline != 0 {
+    destroy_pipeline(gpu.device, kernel.pipeline, nil)
+  }
+  if kernel.layout != 0 {
+    destroy_pipeline_layout(gpu.device, kernel.layout, nil)
+  }
+  if kernel.set_layout != 0 {
+    destroy_set_layout(gpu.device, kernel.set_layout, nil)
+  }
+  if kernel.module != 0 {
+    destroy_shader(gpu.device, kernel.module, nil)
+  }
+  kernel.* = Kernel{}
+}

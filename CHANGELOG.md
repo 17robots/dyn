@@ -61,6 +61,15 @@ servers so they pick up the new `dyn`.
   minimum iOS 13.0; dylibs are named `@rpath/FILE`. See the new mobile
   guide for what runs here and what is checked only in the files.
 
+### Compute: ggml and Vulkan
+
+- New `vendor/ggml`: CPU inference with ggml (pinned v1.1.1, an optional
+  provider `just vendor-libs` builds): GGUF models and metadata, tensors,
+  `mul_mat`, `add`, `relu`, `soft_max` and graph computation.
+- New `vendor/vulkan/compute`: a device with a compute queue, mapped
+  storage buffers, kernels from SPIR-V and dispatch with readback, in pure
+  Dyn over the Vulkan loader. See the vendor guide's "Compute".
+
 
 ## 0.1.0-preview.51
 
