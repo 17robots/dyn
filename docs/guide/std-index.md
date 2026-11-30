@@ -3013,7 +3013,7 @@ needs an operating system.
 - `const Mremap: u64 = 25`
 - `const Msync: u64 = 26`
 - `const Madvise: u64 = 28`
-- `const Dup2: u64 = 33`
+- `const Dup2: u64 = 292`
 - `const Nanosleep: u64 = 35`
 - `const Getpid: u64 = 39`
 - `const Sendfile: u64 = 40`
@@ -3078,7 +3078,7 @@ needs an operating system.
 - `const ClockGetres: u64 = 229`
 - `const ClockNanosleep: u64 = 230`
 - `const ExitGroup: u64 = 231`
-- `const EpollWait: u64 = 232`
+- `const EpollWait: u64 = 281`
 - `const EpollCtl: u64 = 233`
 - `const Tgkill: u64 = 234`
 - `const Waitid: u64 = 247`

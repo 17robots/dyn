@@ -40,7 +40,7 @@ const NativeEventSize: usize = #sizeof(NativeEvent)
 // An interrupted epoll_wait fails with Interrupted; wait resumes it.
 fn native_wait(arena: *mem.Arena, queue: *Queue, timeout: i32) []Event!io.IoErr {
   native := #slice(#cast(*NativeEvent, &queue.native[0]), queue.batch)
-  // epoll_pwait on aarch64 and riscv64: no signal mask.
+  // epoll_pwait (sys.EpollWait on every architecture): no signal mask.
   code := sys.syscall5(sys.EpollWait, queue.handle, &native[0], native.len, timeout, 0)
   if code < 0 { fail io.linux_err(code) }
   events := mem.push_array<Event>(arena, #cast(usize, code))

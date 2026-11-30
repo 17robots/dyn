@@ -62,6 +62,15 @@ transparent huge pages set to `always`.
   targets aarch64-ios`, once per module, instead of "has no pub member"
   (`io.println` in the browser, too). Errors inside a module with no file
   for the target all report that module, once.
+- Android: every system call the runtime and std make is inside bionic's
+  app seccomp filter, which kills an app at any other. On x86_64,
+  `sys.Dup2` and `sys.EpollWait` are now `dup3` and `epoll_pwait` (as on
+  aarch64 and riscv64 and as bionic calls them); the filter allowed neither
+  `dup2` nor `epoll_wait`, which std's child processes and `std/event` used.
+  `std/fs/capability` (`openat2`, outside the filter) is now for Linux
+  only, not Android. `tools/android-seccomp.tsv` lists the filter's calls
+  from AOSP; `tests/android-seccomp.py` checks std against it and runs an
+  x86_64 Android program under such a filter.
 - `riscv64-none` Linux RISC-V Images are position-independent the same
   way: the linker appends the table of the image's 64-bit addresses, the
   start runtime applies it first, and a loader may put the Image at any

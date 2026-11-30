@@ -7,8 +7,9 @@ names, as Dyn constants (sys.Read). This writes one file per architecture,
 std/os/linux/sys/numbers_<arch>.dyn, with each constant's number there. A call
 an architecture lacks has no constant in its file, only a comment naming the
 replacement, so using it is a compile error on that architecture. Two calls
-are aliases: on aarch64 and riscv64 Dup2 is dup3 and EpollWait epoll_pwait,
-which take one more argument that must be 0.
+are aliases: on every architecture Dup2 is dup3 and EpollWait epoll_pwait,
+which take one more argument that must be 0 (aarch64 and riscv64 have only
+those, and Android's app seccomp filter allows only those on x86_64).
 
   tools/linux-syscalls.py                 regenerate the numbers files
   tools/linux-syscalls.py --check         exit 1 when one is out of date
@@ -36,7 +37,9 @@ GENERIC_ABIS = {
 
 # x86-64 calls the generic table replaces with a superset taking one more
 # trailing argument that is zero, or NULL, for the old behaviour: callers
-# pass that argument (0) on every architecture.
+# pass that argument (0) on every architecture, and x86_64 uses the
+# superset too, since bionic's app seccomp filter (tests/android-seccomp.py)
+# kills a process that makes the old call.
 ALIASES = {
     'dup2': 'dup3',  # flags 0; dup3 fails with EINVAL when both descriptors match
     'epoll_wait': 'epoll_pwait',  # NULL signal mask
@@ -176,7 +179,7 @@ EXPORTS = [
     ('Mremap', 'mremap', ''),
     ('Msync', 'msync', ''),
     ('Madvise', 'madvise', ''),
-    ('Dup2', 'dup2', 'dup3 with flags 0 elsewhere'),
+    ('Dup2', 'dup2', ''),
     ('Nanosleep', 'nanosleep', ''),
     ('Getpid', 'getpid', ''),
     ('Sendfile', 'sendfile', ''),
@@ -241,7 +244,7 @@ EXPORTS = [
     ('ClockGetres', 'clock_getres', ''),
     ('ClockNanosleep', 'clock_nanosleep', ''),
     ('ExitGroup', 'exit_group', ''),
-    ('EpollWait', 'epoll_wait', 'epoll_pwait with no signal mask elsewhere'),
+    ('EpollWait', 'epoll_wait', ''),
     ('EpollCtl', 'epoll_ctl', ''),
     ('Tgkill', 'tgkill', ''),
     ('Waitid', 'waitid', ''),
@@ -311,7 +314,7 @@ def generate():
             if name not in by_name:
                 problems.append(name)
                 continue
-            target = ALIASES.get(name) if arch != 'x86_64' else None
+            target = ALIASES.get(name)
             x86, native = by_name[target or name]
             number = x86 if arch == 'x86_64' else native[index - 1]
             if number is None:

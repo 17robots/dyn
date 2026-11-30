@@ -107,6 +107,17 @@ host's own libraries are never used for an Android link.
 Dyn's runtime in a library uses raw system calls; a panic ends the whole
 app process, as an uncaught native crash would.
 
+Every app process runs under bionic's app seccomp filter, which kills the
+process (`SIGSYS`) at a system call outside it. The runtime and the
+standard library make only calls inside it on both architectures: on
+x86_64 too, `dup2` and `epoll_wait` are made as `dup3` and `epoll_pwait`,
+as bionic makes them. `std/fs/capability` needs `openat2`, which the filter
+does not allow, so it is not for Android. `tools/android-seccomp.tsv`
+lists the filter's calls (from AOSP's bionic), and
+`tests/android-seccomp.py` checks every call the runtime and std can make
+against it and runs a program that uses files, sockets, threads, an event
+queue, a fiber and a child process under such a filter.
+
 ## iOS
 
 `--target aarch64-ios` (devices) and `--target aarch64-ios-simulator` (the
@@ -156,6 +167,10 @@ imports no `fork`. The environment, the arguments (`process.start`,
   the loader calls its `ANativeActivity_onCreate` and callbacks against
   fake `libandroid.so` and `liblog.so` functions (a 3x2 window, one touch),
   on x86_64 and on aarch64 under `qemu-aarch64`.
+- Every system call the runtime and std make on Android is inside bionic's
+  app seccomp filter (listed per architecture), and an x86_64 program
+  using files, sockets, threads, `std/event`, a fiber and a child process
+  runs under a seccomp filter built from it (`tests/android-seccomp.py`).
 - iOS: the Mach-O header, `LC_BUILD_VERSION`, `LC_MAIN`, dyld, libSystem,
   the code signature and the dylib's `LC_ID_DYLIB` are checked in the
   files.

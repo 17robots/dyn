@@ -1,4 +1,6 @@
-#target(kernel: linux)
+#target(os: linux)
+// Not Android: openat2, which this needs, is outside bionic's app seccomp
+// filter (tests/android-seccomp.py), and there is no secure fallback.
 
 use observe "core/observe"
 use io "heap/io"

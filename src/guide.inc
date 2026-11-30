@@ -2258,7 +2258,7 @@ static const char *const guide_page_6[] = {
     "| `heap/io` | `Reader`/`Writer` callbacks, standard streams and `print`/`println` |\n",
     "| `heap/bufio` | Buffered readers and writers over caller storage |\n",
     "| `std/fs` | Files, directories, metadata, links, permissions, private files, atomic writes, clones, locks and read-only mappings |\n",
-    "| `std/fs/capability` | File access limited to a directory descriptor |\n",
+    "| `std/fs/capability` | File access limited to a directory descriptor (Linux, not Android) |\n",
     "| `std/fs/watch` | File watching: inotify, kqueue or ReadDirectoryChangesW |\n",
     "| `heap/path` | Lexical slash-separated paths |\n",
     "| `std/process` | Spawn, capture, process trees, nonblocking pipes, PATH lookup, shell and Windows quoting, environment and arguments (no spawning on iOS) |\n",
