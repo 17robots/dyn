@@ -332,7 +332,7 @@ text. The panic does not run the fiber's defers. One thread at a time uses
 fibers.
 
 Fibers work the same on Linux (x86-64, AArch64, RISC-V), macOS (x86-64,
-AArch64) and Windows (x86-64). Each stack is its own mapping with
+AArch64) and Windows (x86-64, AArch64). Each stack is its own mapping with
 `fiber.StackGuard` (64 KiB) below it, so an overflow faults instead of
 writing over other memory, and a debug build then prints `memory fault` and
 a trace and exits with 101. On Linux and macOS the guard is no access and
@@ -343,9 +343,9 @@ the stack overflow exception is raised with a stack to report on (a release
 build ends with `STATUS_STACK_OVERFLOW`, as a thread does). On Windows the
 stack is committed up front, which counts against the commit limit but
 takes memory only where touched. A switch saves the platform's callee-saved
-registers: on Windows also `xmm6` to `xmm15`, the thread's stack bounds and
-its guaranteed stack bytes, which Windows reads when it handles an
-exception. A resume and a yield cost
+registers: on Windows also `xmm6` to `xmm15` (x86-64) or `d8` to `d15`
+(AArch64), and the thread's stack bounds and guaranteed stack bytes in the
+TEB, which Windows reads when it handles an exception. A resume and a yield cost
 6.6 ns each on x86-64 Linux and 8.7 ns on x86-64 Windows (under Wine, which
 runs the code natively). The macOS switch is the same machine code as the
 Linux one for each architecture; it is checked by comparing the two, not

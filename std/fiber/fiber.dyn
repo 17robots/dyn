@@ -11,7 +11,7 @@
 //   }
 //
 // Linux (x86_64, aarch64, riscv64), macOS (x86_64, aarch64) and Windows
-// (x86_64) behave the same. Each stack is its own mapping with StackGuard
+// (x86_64, aarch64) behave the same. Each stack is its own mapping with StackGuard
 // bytes below it, so an overflow faults instead of writing into other
 // memory (no access on Linux and macOS; on Windows a guard page and reserve,
 // as below a thread's stack, so the overflow is reported), and pages cost

@@ -45,6 +45,11 @@ transparent huge pages set to `always`.
 
 ### Targets and runtime
 
+- Windows on ARM64: `std/fiber` builds and switches. The switch saves
+  `x19`-`x30`, `d8`-`d15` and, through the TEB in `x18`, the stack bounds
+  and guaranteed stack bytes, like the x86-64 one, so a fiber's stack
+  overflow reports the same way. Checked by building and inspecting the
+  code; not run, as no ARM64 Windows or Wine is at hand.
 - `riscv64-none` Linux RISC-V Images are position-independent the same
   way: the linker appends the table of the image's 64-bit addresses, the
   start runtime applies it first, and a loader may put the Image at any
