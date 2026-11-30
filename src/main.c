@@ -622,10 +622,18 @@ static bool harness_discover_and_append(const DynContext *context, DynSources *s
             has_nonvoid_ret = true;
         }
       }
-      if (is_generic || has_nonvoid_ret) continue;
-      if ((is_test || is_bench) && param_count != 0) continue;
-      if (is_fuzz && param_count != 1) continue;
-      if ((is_bench || is_fuzz) && is_fallible) continue;
+      /* A prefixed function the harness cannot call is not run: say so, or
+         a misdeclared test would look like a passing one. */
+      const char *shape = is_test ? "fn test_NAME() or fn test_NAME() !E" :
+                          is_bench ? "fn bench_NAME()" : "fn fuzz_NAME(input: []const u8)";
+      if (is_generic || has_nonvoid_ret || ((is_test || is_bench) && param_count != 0) ||
+          (is_fuzz && param_count != 1) || ((is_bench || is_fuzz) && is_fallible)) {
+        char message[512];
+        snprintf(message, sizeof(message), "dyn %s does not run '%.*s': it runs %s", options->command, (int)nlen,
+                 src->text + ns, shape);
+        dyn_diagnostic_source("warning", src, ns, ne, message);
+        continue;
+      }
       char fname[256];
       memcpy(fname, src->text + ns, nlen);
       fname[nlen] = 0;

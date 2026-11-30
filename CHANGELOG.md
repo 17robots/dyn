@@ -166,6 +166,11 @@ aarch64 and riscv64 in debug and release (see the constant-time guide).
   target, so `#target(kernel: windows)` or macOS files needed a run per
   target. `dyn check` takes the same options and reports each target after
   a `check TARGET` line, ending with `N of M targets ok`.
+- `dyn test`, `dyn bench` and `dyn fuzz` warn about a `test_`, `bench_` or
+  `fuzz_` function they cannot call (parameters, a result, type
+  parameters) instead of skipping it silently, which made a misdeclared
+  test look like a passing one. The tools guide documents the three
+  commands.
 - The Dyn Book has a GitHub Pages workflow, `.github/workflows/book.yml`
   (it was parked as `docs/book/pages.yml`): pushes to `main` that touch the
   book or `examples/08-site`, and manual runs, build the compiler, check
