@@ -110,12 +110,13 @@ SECTIONS
   } > ram
   .boot_data : { KEEP(*(.boot_data)) } > ram
   .notes : { KEEP(*(.keep_me)) } > ram AT> rom
-  /* ld.lld reserves a GOT header entry; Dyn's linker does not. */
-  .got : { *(.got .got.*) } > ram
   __bss_start = .;
   .bss : { *(.bss .bss.*) *(COMMON) } > ram
   _end = .;
   marker_end = _end + 0x10;
+  /* ld.lld reserves a GOT header entry; Dyn's linker does not. Last, so
+     the eight bytes cannot move an aligned section after it. */
+  .got : { *(.got .got.*) } > ram
   __dyn_heap_start = ALIGN(4096);
   __dyn_heap_end = ORIGIN(ram) + LENGTH(ram) - 0x100000;
   PROVIDE(__dyn_stack_top = ORIGIN(ram) + LENGTH(ram));

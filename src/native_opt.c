@@ -589,6 +589,9 @@ typedef struct {
      literals and integer casts free in loop-free callees, for the checks
      that keep large callees calls (see inline_expression_cost). */
   unsigned *costs, *sizes;
+  /* Per function: size at most INLINE_FLAT_SIZE, no loop and no call
+     anywhere in the body (inline_growth). */
+  bool *flat;
   /* Per function: how a partial expansion keeps part of it a call
      (InlinePartial), with costs and sizes then counting only what expands. */
   uint8_t *partial;
@@ -2252,7 +2255,7 @@ static bool inline_reserve_hot(Inline *b, uint32_t start, uint32_t count,
    the expansion containing it is chosen, until the caller's budget is
    spent. A rarely run call can then no longer take the budget a hot one
    needs merely because it comes first. */
-enum { INLINE_PLAN_NODES = 2048, INLINE_PLAN_VISITS = 65536 };
+enum { INLINE_PLAN_NODES = 2048, INLINE_PLAN_VISITS = 65536, INLINE_FLAT_SIZE = 16 };
 static void inline_plan_add(Inline *b, uint32_t parent, DynExprId site, uint32_t function, double weight) {
   if (b->plan_count >= INLINE_PLAN_NODES) return;
   if (!inline_grow(b, (void **)&b->plan, &b->plan_capacity, b->plan_count + 1, sizeof(*b->plan))) return;
@@ -2356,21 +2359,30 @@ static double inline_profile_scale(const Inline *b, uint32_t function, double we
   if (!b->profile || b->profile->entries[function] == UINT64_MAX || !b->profile->entries[function]) return -1;
   return weight / (double)b->profile->entries[function];
 }
-/* The growth an expansion of function charges to the caller's budget: a
-   callee no larger than the call it replaces costs nothing. (Charging the
-   only call of a function nothing either moved it into its caller, which
-   cost tests that read the callee's own code and gained nothing measured
-   on lang-compare.) */
+/* The growth an expansion of function charges to the caller's budget: what
+   it adds, its records and parameter bindings, less half of the call it
+   replaces (the call's own records, as inline_expression_cost counts them;
+   half, because the call's argument moves stay as bindings). A callee no
+   larger than its call, or a small one with no loop and no call (a bounds
+   tested read, `if at >= len { return 0 } return text[at]`), costs nothing:
+   once inlined, its tests and loads merge with the caller's. Charging the
+   full callee left five of the eleven such reads in DCF's number calls.
+   (Charging the only call of a function nothing moved it into its caller,
+   which cost tests that read the callee's own code and gained nothing
+   measured on lang-compare.) */
 static unsigned inline_growth(const Inline *b, uint32_t function) {
   const DynIrFunction *f = &b->in->functions[function];
-  bool small = b->sizes[function] <= 8 && f->local_count <= 8 && !dyn_type_is_struct(f->return_type) &&
-               !dyn_type_is_array(f->return_type) && (uint64_t)f->local_start + f->local_count <= b->in->local_count;
+  bool small = (b->sizes[function] <= 8 || b->flat[function]) && f->local_count <= 8 &&
+               !dyn_type_is_struct(f->return_type) && !dyn_type_is_array(f->return_type) &&
+               (uint64_t)f->local_start + f->local_count <= b->in->local_count;
   /* A struct or array copy is more than a call, however few records. */
   for (uint32_t i = 0; small && i < f->local_count; ++i) {
     DynType type = b->in->locals[f->local_start + i].type;
     small = !dyn_type_is_struct(type) && !dyn_type_is_array(type);
   }
-  return small ? 0 : b->costs[function] + f->param_count + 2;
+  if (small) return 0;
+  unsigned added = b->costs[function] + f->param_count + 2, saved = (8 + 2 * f->param_count) / 2;
+  return added > saved + 4 ? added - saved : 4;
 }
 static void inline_plan(Inline *b, uint32_t caller) {
   const DynIrFunction *root = &b->in->functions[caller];
@@ -2883,17 +2895,18 @@ static bool inline_program_profiled(DynNativeOptimization *o, bool leaf_only, bo
   b.costs = calloc(o->ir.function_count ? o->ir.function_count : 1, sizeof(*b.costs));
   b.partial = calloc(o->ir.function_count ? o->ir.function_count : 1, sizeof(*b.partial));
   b.sizes = calloc(o->ir.function_count ? o->ir.function_count : 1, sizeof(*b.sizes));
-  if (!b.active || !b.costs || !b.sizes) {
-    free(b.active); free(b.costs); free(b.sizes);
+  b.flat = calloc(o->ir.function_count ? o->ir.function_count : 1, sizeof(*b.flat));
+  if (!b.active || !b.costs || !b.sizes || !b.flat) {
+    free(b.active); free(b.costs); free(b.sizes); free(b.flat);
     return false;
   }
   for (size_t i = 0; i < b.in->function_count; ++i) {
     const DynIrFunction *f = &b.in->functions[i];
     if (f->foreign || f->generic || (b.in->live.functions && !b.in->live.functions[i])) continue;
     b.costs[i] = inline_cost(b.in, f->body_start, f->body_count, 0, false);
-    b.sizes[i] = inline_has_loop(b.in, f->body_start, f->body_count, 0)
-                     ? b.costs[i]
-                     : inline_cost(b.in, f->body_start, f->body_count, 0, true);
+    bool loops = inline_has_loop(b.in, f->body_start, f->body_count, 0);
+    b.sizes[i] = loops ? b.costs[i] : inline_cost(b.in, f->body_start, f->body_count, 0, true);
+    b.flat[i] = !loops && b.sizes[i] <= INLINE_FLAT_SIZE && !inline_block_calls(b.in, f->body_start, f->body_count, 0);
     if (b.partial && !leaf_only) inline_partial_shape(&b, (uint32_t)i);
   }
   /* Reserve the bounded 512-cost-unit O3 allowance (24 at O2) independently
@@ -3129,6 +3142,7 @@ static bool inline_program_profiled(DynNativeOptimization *o, bool leaf_only, bo
   free(b.active);
   free(b.costs);
   free(b.sizes);
+  free(b.flat);
   free(b.partial);
   free(b.loop_low);
   free(b.loop_span);

@@ -69,13 +69,13 @@ static void run(unsigned cold, unsigned dead, bool hot_first, bool leaf_only) {
   assert(inline_program_profiled(&o, leaf_only,false,512, NULL));
   assert(o.owns_expansion);
   /* leaf costs 2+2=4, but a body no larger than its call charges no
-     growth (inline_growth); middle costs 9+2=11 with its nested leaf free.
-     O3 fits 46 chains (506), O2 fits six leaves (24), where only leaves
-     expand and growth is not waived.
+     growth (inline_growth); middle costs 9+2=11, less half its call (4),
+     with its nested leaf free. O3 fits 73 chains (511), O2 fits six leaves
+     (24), where only leaves expand and growth is not waived.
      In particular, chain 18 was blocked by the former 256-unit budget;
      preceding cold callers cannot starve this later helper. */
-  unsigned chains = leaf_only ? 6 : 46;
-  assert(o.inlined == (leaf_only ? 6 : 1 + (cold+1)*92));
+  unsigned chains = leaf_only ? 6 : 73;
+  assert(o.inlined == (leaf_only ? 6 : 1 + (cold+1)*146));
   DynIrFunction *f = &o.ir.functions[hot];
   DynIrStmt *loop = &o.ir.statements[o.ir.children[f->body_start]];
   assert(loop->kind == DYN_STMT_FOR);
@@ -86,8 +86,10 @@ static void run(unsigned cold, unsigned dead, bool hot_first, bool leaf_only) {
         o.ir.expressions[s->expression].kind == DYN_EXPR_CALL) ++residual;
   }
   assert(residual == 80-chains);
-  /* Physical statement growth stays linear even for the wide stress graph. */
-  assert(o.ir.statement_count <= 83 + 512*(cold+3));
+  /* Physical statement growth stays linear even for the wide stress graph:
+     within half again the budget per caller, since an expansion is charged
+     net of half the call it replaces (about 650 statements at 512). */
+  assert(o.ir.statement_count <= 83 + 768*(cold+3));
   /* Include original retained prefixes, declarations and a conservative
      unexpanded traversal (these input bodies intentionally share IDs). */
   assert(records(&o.ir) <= 86 + n + (cold+3)*(166 + 3*8*(leaf_only ? 24 : 512)));

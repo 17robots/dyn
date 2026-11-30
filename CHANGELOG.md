@@ -18,6 +18,12 @@ servers so they pick up the new `dyn`.
 
 - `sys.syscall0` now also runs in place in release builds on AArch64 and
   RISC-V64, since the instruction tables record what `svc` and `ecall` write.
+- Inlining charges a caller's budget for what an expansion adds less half
+  the call it replaces, and a small function with no loop and no call
+  (`if at >= text.len { return 0 } return text[at]`) inlines without
+  charge. DCF's number reader no longer calls five of its eleven bounds
+  tested reads. The lang-compare parser runs 2-4% fewer cycles at O2 and
+  O3, the DCF reader 1-3%; DNA's release `.text` grows 2%.
 - Compiling a project in which any file uses reflection no longer hashes
   every source's text once per module to key the module caches; the text
   is hashed once. DNA's release build takes 20% less CPU time than with
