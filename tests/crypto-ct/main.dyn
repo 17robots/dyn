@@ -19,7 +19,6 @@ use x25519 "core/crypto/x25519"
 use ed "core/crypto/ed25519"
 use p256 "core/crypto/p256"
 use hmac "core/crypto/hmac"
-use parse "core/parse"
 use base64 "heap/encoding/base64"
 
 // Every buffer is a global, so each call sees the same addresses.
@@ -169,6 +168,18 @@ fn leaky_equal(left: []const u8, right: []const u8) bool {
   return true
 }
 
+// A decimal argument. core/parse is not used: its float tables keep the
+// program from building with --no-float, as the aarch64 trace of portable
+// AES-GCM does.
+fn number(text: []const u8) usize {
+  value: usize = 0
+  for digit in text {
+    if digit < '0' || digit > '9' { #panic("not a decimal number") }
+    value = value * 10 + (digit - '0')
+  }
+  return value
+}
+
 fn find(name: []const u8) usize {
   for candidate, i in Names {
     if candidate.len == name.len && core.equal_constant_time(candidate, name) { return i }
@@ -182,7 +193,7 @@ fn main() {
   if mode[0] == 't' && mode.len == 5 {
     // trace K [fast | NAME]: every primitive, all but the slow P-256
     // signature, or one.
-    count := parse.value<usize>(program.args[2]) catch 4
+    count := number(program.args[2])
     only := Names.len
     skip_slow := false
     if program.args.len > 3 {
@@ -206,8 +217,8 @@ fn main() {
   }
   // time NAME SAMPLES REPEATS
   name := find(program.args[2])
-  samples := parse.value<usize>(program.args[3]) catch 1000
-  repeats := parse.value<usize>(program.args[4]) catch 1
+  samples := number(program.args[3])
+  repeats := number(program.args[4])
   classes := mem_classes(samples)
   if samples > times.len { #panic("too many samples") }
   fixed_secret: [64]u8

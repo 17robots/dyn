@@ -3,7 +3,7 @@
 no FP or SIMD instruction.
 
 tests/no-float (arrays, struct copies, zero fills, byte searches, vectorizable
-loops, heap/io printing) builds for x86_64 and aarch64 Linux and riscv64 bare
+loops, heap/io printing, AES-GCM) builds for x86_64 and aarch64 Linux and riscv64 bare
 metal in debug, release and -O3; every instruction of every object is scanned
 for x87/SSE, AArch64 V/Q/D/S and RISC-V F registers, and no SIMD runtime
 routine is referenced. The same program without the flag does use SSE, so
@@ -17,7 +17,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 ENV = dict(os.environ, DYN_SDK=os.environ.get('DYN_SDK', str(ROOT)))
-SIMD_ROUTINES = ('dyn_find_byte', 'dyn_sha256_blocks', 'dyn_json_text_prefix')
+SIMD_ROUTINES = ('dyn_find_byte', 'dyn_sha256_blocks', 'dyn_json_text_prefix', 'dyn_aesgcm_cpu', 'dyn_aes256_expand',
+                 'dyn_aes256_ctr32', 'dyn_ghash_powers', 'dyn_ghash_clmul')
 
 
 def run(*command, check=True):
@@ -73,7 +74,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-no-float-') as temporary:
     for flags in ([], ['--no-float']):
         exe = work / f'host{len(flags)}'
         run(DYN, 'build', program, '--quiet', '--no-cache', '--output', exe, *flags)
-        assert run(exe).stdout == '2016 2 2 9\n'
+        assert run(exe).stdout == '2016 2 2 9 208\n'
     floats = work / 'floats'
     floats.mkdir()
     (floats / 'main.dyn').write_text('use "heap/io"\n\nfn half(x: f64) f64 {\n  return x / 2.0\n}\n\n'

@@ -8,7 +8,9 @@ primitive runs on six secrets (a pattern, all zero bits, all one bits,
 random), and equalities and failed opens on operands that differ in
 different places. Every secret must give the same trace: no branch and no
 memory address depends on it. x86_64 always, aarch64 and riscv64 when
-qemu-user runs them.
+qemu-user runs them. AES-GCM and SHA-256 have an instruction path and a
+portable path, and both are traced: x86_64 also runs on a CPU without
+AES-NI or SHA (qemu64), aarch64 also as a --no-float build.
 
 Statistical: dudect's fixed-against-random Welch t-test on native timings
 (x86_64 Linux). |t| above 10 in three measurements fails; dudect calls 4.5
@@ -42,6 +44,14 @@ TIMING = {'equal': (20000, 100), 'poly1305-equal': (20000, 100), 'leaky-equal': 
           'p256-sign': (100, 1)}
 TARGETS = {'x86_64-linux': ('qemu-x86_64', 39), 'aarch64-linux': ('qemu-aarch64', 172),
            'riscv64-linux': ('qemu-riscv64', 172)}
+# AES-GCM and SHA-256 take the CPU's instructions when it has them, as
+# qemu-user's default CPU does, and portable code otherwise. The portable
+# code is traced too: on x86_64 with a CPU without AES-NI and SHA (qemu64),
+# and on aarch64, where every qemu CPU has AES, in a --no-float build, which
+# uses no vector instructions.
+VARIANTS = {'x86_64-linux': [('', [], []), (', no AES-NI or SHA (-cpu qemu64)', ['-cpu', 'qemu64'], [])],
+            'aarch64-linux': [('', [], []), (', --no-float (portable AES-GCM)', [], ['--no-float'])],
+            'riscv64-linux': [('', [], [])]}
 
 
 def plugin(work):
@@ -55,9 +65,9 @@ def plugin(work):
     return library
 
 
-def traces(emulator, getpid, library, program, work, *arguments):
+def traces(emulator, getpid, library, program, work, *arguments, cpu=()):
     out = work / 'trace.txt'
-    subprocess.run([emulator, '-plugin', f'{library},getpid={getpid},out={out}', str(program), 'trace',
+    subprocess.run([emulator, *cpu, '-plugin', f'{library},getpid={getpid},out={out}', str(program), 'trace',
                     *arguments], check=True, timeout=1800, capture_output=True)
     groups = {}
     for line in out.read_text().splitlines():
@@ -97,15 +107,15 @@ with tempfile.TemporaryDirectory(prefix='dyn-crypto-ct-') as scratch:
         if library is None or not shutil.which(emulator):
             print(f'SKIP constant-time traces on {target}: no {emulator}')
             continue
-        for mode in (['--release'], []):
+        for (variant, cpu, flags), mode in [(v, m) for v in VARIANTS[target] for m in (['--release'], [])]:
             program = work / f'ct-{target}{mode[0] if mode else "-debug"}'
             subprocess.run([DYN, 'build', str(ROOT / 'tests/crypto-ct'), '--target', target, '--no-cache', '--quiet',
-                            '--output', str(program), *mode], check=True, timeout=300)
-            groups = traces(emulator, getpid, library, program, work, '6', 'fast')
+                            '--output', str(program), *mode, *flags], check=True, timeout=300)
+            groups = traces(emulator, getpid, library, program, work, '6', 'fast', cpu=cpu)
             # The P-256 signature runs two billion instructions: release
             # x86_64 always, the rest with DYN_CT_FULL.
-            if mode and (target == 'x86_64-linux' or FULL):
-                groups.update(traces(emulator, getpid, library, program, work, '2', 'p256-sign'))
+            if mode and not variant and (target == 'x86_64-linux' or FULL):
+                groups.update(traces(emulator, getpid, library, program, work, '2', 'p256-sign', cpu=cpu))
             leaks = []
             for index, name in enumerate(NAMES):
                 seen = set(groups.get(index, []))
@@ -116,9 +126,9 @@ with tempfile.TemporaryDirectory(prefix='dyn-crypto-ct-') as scratch:
                         leaks.append(f'{name}: {sorted(seen)}')
                 elif not (index == NAMES.index('p256-sign')):
                     leaks.append(f'{name}: no trace')
-            assert not leaks, f'{target} {"release" if mode else "debug"}: secret-dependent traces:\n' + '\n'.join(leaks)
+            assert not leaks, f'{target} {"release" if mode else "debug"}{variant}: secret-dependent traces:\n' + '\n'.join(leaks)
             checked = sum(1 for index in groups if index != CONTROL)
-            print(f'PASS constant-time traces: {target} {"release" if mode else "debug"}, {checked} primitives, '
+            print(f'PASS constant-time traces: {target} {"release" if mode else "debug"}{variant}, {checked} primitives, '
                   'same instructions and addresses for every secret', flush=True)
 
     if platform.machine() in ('x86_64', 'AMD64') and platform.system() == 'Linux':

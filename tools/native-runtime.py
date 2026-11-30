@@ -160,7 +160,8 @@ class Assembler:
                 candidates = [j for j in labels[m[1]] if j > i] if m[2] == 'f' else [j for j in labels[m[1]] if j <= i]
                 j = min(candidates) if m[2] == 'f' else max(candidates)
                 return f'.Lnumeric_{m[1]}_{j}'
-            line = re.sub(r'\b(\d+)([fb])\b', numeric, line)
+            # Not vector arrangements such as v1.16b.
+            line = re.sub(r'(?<![.\w])(\d+)([fb])\b', numeric, line)
             try:
                 self.line(line)
             except Exception as error:
@@ -410,7 +411,20 @@ class Assembler:
                'pblendw': (b'\x66', b'\x0f\x3a\x0e', True), 'sha256rnds2': (b'', b'\x0f\x38\xcb', False),
                'sha256msg1': (b'', b'\x0f\x38\xcc', False), 'sha256msg2': (b'', b'\x0f\x38\xcd', False),
                'pcmpeqb': (b'\x66', b'\x0f\x74', False), 'pmovmskb': (b'\x66', b'\x0f\xd7', False),
-               'por': (b'\x66', b'\x0f\xeb', False), 'pcmpgtb': (b'\x66', b'\x0f\x64', False)}
+               'por': (b'\x66', b'\x0f\xeb', False), 'pcmpgtb': (b'\x66', b'\x0f\x64', False),
+               # AES-GCM (native_aes_x86_64.S).
+               'pxor': (b'\x66', b'\x0f\xef', False), 'aesenc': (b'\x66', b'\x0f\x38\xdc', False),
+               'aesenclast': (b'\x66', b'\x0f\x38\xdd', False), 'pclmulqdq': (b'\x66', b'\x0f\x3a\x44', True),
+               'aeskeygenassist': (b'\x66', b'\x0f\x3a\xdf', True)}
+        # Shifts by an immediate: op $imm, %xmm; the ModRM reg field is the
+        # operation.
+        shifts = {'psrld': (b'\x0f\x72', 2), 'pslld': (b'\x0f\x72', 6), 'psrlq': (b'\x0f\x73', 2),
+                  'psllq': (b'\x0f\x73', 6), 'psrldq': (b'\x0f\x73', 3), 'pslldq': (b'\x0f\x73', 7)}
+        if op in shifts and args[0].startswith('$'):
+            opcode, extension = shifts[op]
+            self.modrm(opcode, extension, args[1], 32, b'\x66')
+            self.emit(bytes([int(args[0][1:], 0)]))
+            return
         if op in sse:
             prefix, opcode, immediate = sse[op]
             value = int(args.pop(0)[1:], 0) if immediate else None
@@ -477,10 +491,50 @@ class Assembler:
                    'id_aa64mmfr0_el1': (3, 0, 0, 7, 0), 'vbar_el1': (3, 0, 12, 0, 0), 'cpacr_el1': (3, 0, 1, 0, 2),
                    'sctlr_el1': (3, 0, 1, 0, 0), 'tcr_el1': (3, 0, 2, 0, 2), 'ttbr0_el1': (3, 0, 2, 0, 0),
                    'mair_el1': (3, 0, 10, 2, 0), 'hcr_el2': (3, 4, 1, 1, 0), 'cnthctl_el2': (3, 4, 14, 1, 0),
-                   'cntvoff_el2': (3, 4, 14, 0, 3), 'spsr_el2': (3, 4, 4, 0, 0), 'elr_el2': (3, 4, 4, 0, 1)}
+                   'cntvoff_el2': (3, 4, 14, 0, 3), 'spsr_el2': (3, 4, 4, 0, 0), 'elr_el2': (3, 4, 4, 0, 1),
+                   'id_aa64isar0_el1': (3, 0, 0, 6, 0)}
     A64_FIXED = {'ret': 0xd65f03c0, 'clrex': 0xd5033f5f, 'eret': 0xd69f03e0, 'isb': 0xd5033fdf, 'wfi': 0xd503207f,
                  'wfe': 0xd503205f, 'nop': 0xd503201f, 'dsb ish': 0xd5033b9f, 'dsb sy': 0xd5033f9f,
                  'tlbi vmalle1': 0xd508871f}
+
+    def neon(self, op, a):
+        # The vector forms native_aes_aarch64.S uses: whole 128-bit registers.
+        def v(text):
+            return int(re.match(r'[{]?[vq](\d+)', text.strip())[1])
+        def lane(text):
+            return int(re.search(r'\[(\d+)\]', text)[1])
+        number = lambda s: int(s.strip().lstrip('#'), 0)
+        three = {'eor': 0x6E201C00, 'pmull': 0x0EE0E000, 'pmull2': 0x4EE0E000, 'tbl': 0x4E000000}
+        two = {'aese': 0x4E284800, 'aesmc': 0x4E286800, 'rev32': 0x6E200800, 'rbit': 0x6E605800}
+        if op in three:
+            self.word(three[op] | v(a[2]) << 16 | v(a[1]) << 5 | v(a[0])); return
+        if op in two:
+            self.word(two[op] | v(a[1]) << 5 | v(a[0])); return
+        if op == 'add' and a[0].endswith('.4s'):
+            self.word(0x4EA08400 | v(a[2]) << 16 | v(a[1]) << 5 | v(a[0])); return
+        if op == 'ext':
+            self.word(0x6E000000 | v(a[2]) << 16 | number(a[3]) << 11 | v(a[1]) << 5 | v(a[0])); return
+        if op == 'movi' and a[0].endswith('.2d') and number(a[1]) == 0:
+            self.word(0x6F00E400 | v(a[0])); return
+        if op == 'dup' and a[0].endswith('.4s'):
+            if a[1].startswith('w'):
+                self.word(0x4E040C00 | self.ar(a[1]) << 5 | v(a[0])); return
+            self.word(0x4E000400 | (lane(a[1]) << 3 | 4) << 16 | v(a[1]) << 5 | v(a[0])); return
+        if op == 'mov' and a[0].endswith('.16b'):
+            self.word(0x4EA01C00 | v(a[1]) << 16 | v(a[1]) << 5 | v(a[0])); return
+        if op in ('mov', 'ins') and '[' in a[0]:
+            size = (lane(a[0]) << 3 | 4) if '.s[' in a[0] else (lane(a[0]) << 4 | 8)
+            self.word(0x4E001C00 | size << 16 | self.ar(a[1]) << 5 | v(a[0])); return
+        if op in ('ldr', 'str') and a[0].startswith('q'):
+            mem = a[1].strip('[]').split(',')
+            offset = number(mem[1]) if len(mem) > 1 else 0
+            if offset % 16 or not 0 <= offset < 65536:
+                raise ValueError('q register offset')
+            self.word((0x3DC00000 if op == 'ldr' else 0x3D800000) | (offset // 16) << 10 |
+                      self.ar(mem[0].strip()) << 5 | v(a[0])); return
+        if op in ('ld1', 'st1') and len(a) == 3 and number(a[2]) == 16 and a[0].endswith('.16b}'):
+            self.word((0x4CDF7000 if op == 'ld1' else 0x4C9F7000) | self.ar(a[1].strip('[]')) << 5 | v(a[0])); return
+        raise ValueError('unsupported AArch64 vector instruction ' + op + ' ' + ', '.join(a))
 
     @staticmethod
     def bitmask(value, width):
@@ -515,6 +569,8 @@ class Assembler:
         r = self.ar
         number = lambda s: int(s.lstrip('#'), 0)
         if line in self.A64_FIXED: self.word(self.A64_FIXED[line]); return
+        if a and re.match(r'[{]?[vq]\d', a[0]):
+            self.neon(op, a); return
         if op in ('svc', 'brk', 'hvc', 'smc', 'hlt'):
             base = {'svc': 0xd4000001, 'hvc': 0xd4000002, 'smc': 0xd4000003, 'brk': 0xd4200000, 'hlt': 0xd4400000}[op]
             self.word(base | (number(a[0]) << 5)); return
@@ -1365,10 +1421,15 @@ def main():
         defines.add('DYN_SHARED')
     assembler = Assembler(target).assemble(ROOT / 'runtime' / source, defines)
     assembler.assemble(ROOT / 'runtime' / ('native_memory_thumb.S' if assembler.thumb else 'native_memory_riscv64.S' if assembler.rv64 else 'native_memory_aarch64.S' if assembler.a64 else 'native_memory_x86_64.S'), defines | ({'DYN_WINDOWS'} if assembler.coff else set()) | ({'DYN_MACOS'} if assembler.macho else set()))
+    if assembler.a64:
+        assembler.assemble(ROOT / 'runtime/native_aes_aarch64.S', defines | ({'DYN_WINDOWS'} if assembler.coff else set()) |
+                           ({'DYN_MACOS'} if assembler.macho else set()))
     if not (assembler.thumb or assembler.rv64 or assembler.a64 or target == 'x86_64-none'):
         assembler.assemble(ROOT / 'runtime/native_sha256_x86_64.S', defines | ({'DYN_WINDOWS'} if assembler.coff else set()) |
                            ({'DYN_MACOS'} if assembler.macho else set()))
         assembler.assemble(ROOT / 'runtime/native_bytes_x86_64.S', defines | ({'DYN_WINDOWS'} if assembler.coff else set()) |
+                           ({'DYN_MACOS'} if assembler.macho else set()))
+        assembler.assemble(ROOT / 'runtime/native_aes_x86_64.S', defines | ({'DYN_WINDOWS'} if assembler.coff else set()) |
                            ({'DYN_MACOS'} if assembler.macho else set()))
     if assembler.coff and not assembler.a64:
         assembler.assemble(ROOT / 'runtime/native_windows_imports.S')

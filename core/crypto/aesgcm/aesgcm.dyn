@@ -1,129 +1,538 @@
 use binary "core/encoding/binary"
 use core "core/crypto/core"
-// Portable AES-256-GCM. FIPS197 / SP800-38D. Table-free S-box inversion and
-// fixed-iteration GHASH avoid secret indexes/branches. This favors portability
-// over throughput. Compiler/platform constant-time qualification is separate.
-// Key32; nonce1..128; tag16. Caller must never reuse a nonce/key pair.
-struct Key { bytes: [240]u8 }
+// AES-256-GCM: FIPS 197 and SP 800-38D. Key 32 bytes, nonce 1 to 128 bytes,
+// tag 16 bytes. Callers must never reuse a nonce with the same key.
+//
+// No branch and no memory address depends on the key, the data or the tag.
+// The portable path is bitsliced AES, four blocks per pass (the S-box is the
+// Boyar-Peralta circuit, laid out as in BearSSL's aes_ct64), and GHASH by
+// integer multiplication with the carries masked off (BearSSL's
+// ghash_ctmul64). Where the CPU has AES and carry-less multiplication
+// instructions, the file for the build target uses them instead, through
+// the runtime: AES-NI and PCLMULQDQ on x86_64, AES and PMULL on aarch64
+// (aesgcm_x86_64.dyn, aesgcm_aarch64.dyn). The runtime asks the CPU once; the
+// choice depends only on the CPU. tests/crypto-ct.py traces both paths.
+
+// Four blocks in bitsliced form: bit k of each byte of the four blocks lives
+// in qk, BearSSL's layout.
+struct Sliced { q0: u64, q1: u64, q2: u64, q3: u64, q4: u64, q5: u64, q6: u64, q7: u64 }
+// The 15 round keys as the AES-256 key schedule's 60 words, little-endian.
+struct Schedule { words: [60]u32 }
+// The round keys in bitsliced form, each repeated for the four blocks.
+struct Key { rounds: [15]Sliced }
 struct Block { high: u64, low: u64 }
-fn multiply(left: u8, right: u8) u8 {
-  a := left
-  b := right
-  result: u8 = 0
+// GHASH's H in the forms the portable multiplication uses.
+struct Hash { h0: u64, h1: u64, h2: u64, h0r: u64, h1r: u64, h2r: u64 }
+
+fn substitute(s: *Sliced) {
+  x0 := s.q7
+  x1 := s.q6
+  x2 := s.q5
+  x3 := s.q4
+  x4 := s.q3
+  x5 := s.q2
+  x6 := s.q1
+  x7 := s.q0
+  y14 := x3 ^ x5
+  y13 := x0 ^ x6
+  y9 := x0 ^ x3
+  y8 := x0 ^ x5
+  t0 := x1 ^ x2
+  y1 := t0 ^ x7
+  y4 := y1 ^ x3
+  y12 := y13 ^ y14
+  y2 := y1 ^ x0
+  y5 := y1 ^ x6
+  y3 := y5 ^ y8
+  t1 := x4 ^ y12
+  y15 := t1 ^ x5
+  y20 := t1 ^ x1
+  y6 := y15 ^ x7
+  y10 := y15 ^ t0
+  y11 := y20 ^ y9
+  y7 := x7 ^ y11
+  y17 := y10 ^ y11
+  y19 := y10 ^ y8
+  y16 := t0 ^ y11
+  y21 := y13 ^ y16
+  y18 := x0 ^ y16
+  t2 := y12 & y15
+  t3 := y3 & y6
+  t4 := t3 ^ t2
+  t5 := y4 & x7
+  t6 := t5 ^ t2
+  t7 := y13 & y16
+  t8 := y5 & y1
+  t9 := t8 ^ t7
+  t10 := y2 & y7
+  t11 := t10 ^ t7
+  t12 := y9 & y11
+  t13 := y14 & y17
+  t14 := t13 ^ t12
+  t15 := y8 & y10
+  t16 := t15 ^ t12
+  t17 := t4 ^ t14
+  t18 := t6 ^ t16
+  t19 := t9 ^ t14
+  t20 := t11 ^ t16
+  t21 := t17 ^ y20
+  t22 := t18 ^ y19
+  t23 := t19 ^ y21
+  t24 := t20 ^ y18
+  t25 := t21 ^ t22
+  t26 := t21 & t23
+  t27 := t24 ^ t26
+  t28 := t25 & t27
+  t29 := t28 ^ t22
+  t30 := t23 ^ t24
+  t31 := t22 ^ t26
+  t32 := t31 & t30
+  t33 := t32 ^ t24
+  t34 := t23 ^ t33
+  t35 := t27 ^ t33
+  t36 := t24 & t35
+  t37 := t36 ^ t34
+  t38 := t27 ^ t36
+  t39 := t29 & t38
+  t40 := t25 ^ t39
+  t41 := t40 ^ t37
+  t42 := t29 ^ t33
+  t43 := t29 ^ t40
+  t44 := t33 ^ t37
+  t45 := t42 ^ t41
+  z0 := t44 & y15
+  z1 := t37 & y6
+  z2 := t33 & x7
+  z3 := t43 & y16
+  z4 := t40 & y1
+  z5 := t29 & y7
+  z6 := t42 & y11
+  z7 := t45 & y17
+  z8 := t41 & y10
+  z9 := t44 & y12
+  z10 := t37 & y3
+  z11 := t33 & y4
+  z12 := t43 & y13
+  z13 := t40 & y5
+  z14 := t29 & y2
+  z15 := t42 & y9
+  z16 := t45 & y14
+  z17 := t41 & y8
+  t46 := z15 ^ z16
+  t47 := z10 ^ z11
+  t48 := z5 ^ z13
+  t49 := z9 ^ z10
+  t50 := z2 ^ z12
+  t51 := z2 ^ z5
+  t52 := z7 ^ z8
+  t53 := z0 ^ z3
+  t54 := z6 ^ z7
+  t55 := z16 ^ z17
+  t56 := z12 ^ t48
+  t57 := t50 ^ t53
+  t58 := z4 ^ t46
+  t59 := z3 ^ t54
+  t60 := t46 ^ t57
+  t61 := z14 ^ t57
+  t62 := t52 ^ t58
+  t63 := t49 ^ t58
+  t64 := z4 ^ t59
+  t65 := t61 ^ t62
+  t66 := z1 ^ t63
+  s0 := t59 ^ t63
+  s6 := t56 ^ ~t62
+  s7 := t48 ^ ~t60
+  t67 := t64 ^ t65
+  s3 := t53 ^ t66
+  s4 := t51 ^ t66
+  s5 := t47 ^ t65
+  s1 := t64 ^ ~s3
+  s2 := t55 ^ ~t67
+  s.q7 = s0
+  s.q6 = s1
+  s.q5 = s2
+  s.q4 = s3
+  s.q3 = s4
+  s.q2 = s5
+  s.q1 = s6
+  s.q0 = s7
+}
+fn ortho(s: *Sliced) {
+  a01 := s.q0
+  b01 := s.q1
+  s.q0 = (a01 & 0x5555555555555555) | ((b01 & 0x5555555555555555) << 1)
+  s.q1 = ((a01 & 0xaaaaaaaaaaaaaaaa) >> 1) | (b01 & 0xaaaaaaaaaaaaaaaa)
+  a23 := s.q2
+  b23 := s.q3
+  s.q2 = (a23 & 0x5555555555555555) | ((b23 & 0x5555555555555555) << 1)
+  s.q3 = ((a23 & 0xaaaaaaaaaaaaaaaa) >> 1) | (b23 & 0xaaaaaaaaaaaaaaaa)
+  a45 := s.q4
+  b45 := s.q5
+  s.q4 = (a45 & 0x5555555555555555) | ((b45 & 0x5555555555555555) << 1)
+  s.q5 = ((a45 & 0xaaaaaaaaaaaaaaaa) >> 1) | (b45 & 0xaaaaaaaaaaaaaaaa)
+  a67 := s.q6
+  b67 := s.q7
+  s.q6 = (a67 & 0x5555555555555555) | ((b67 & 0x5555555555555555) << 1)
+  s.q7 = ((a67 & 0xaaaaaaaaaaaaaaaa) >> 1) | (b67 & 0xaaaaaaaaaaaaaaaa)
+  a02 := s.q0
+  b02 := s.q2
+  s.q0 = (a02 & 0x3333333333333333) | ((b02 & 0x3333333333333333) << 2)
+  s.q2 = ((a02 & 0xcccccccccccccccc) >> 2) | (b02 & 0xcccccccccccccccc)
+  a13 := s.q1
+  b13 := s.q3
+  s.q1 = (a13 & 0x3333333333333333) | ((b13 & 0x3333333333333333) << 2)
+  s.q3 = ((a13 & 0xcccccccccccccccc) >> 2) | (b13 & 0xcccccccccccccccc)
+  a46 := s.q4
+  b46 := s.q6
+  s.q4 = (a46 & 0x3333333333333333) | ((b46 & 0x3333333333333333) << 2)
+  s.q6 = ((a46 & 0xcccccccccccccccc) >> 2) | (b46 & 0xcccccccccccccccc)
+  a57 := s.q5
+  b57 := s.q7
+  s.q5 = (a57 & 0x3333333333333333) | ((b57 & 0x3333333333333333) << 2)
+  s.q7 = ((a57 & 0xcccccccccccccccc) >> 2) | (b57 & 0xcccccccccccccccc)
+  a04 := s.q0
+  b04 := s.q4
+  s.q0 = (a04 & 0x0f0f0f0f0f0f0f0f) | ((b04 & 0x0f0f0f0f0f0f0f0f) << 4)
+  s.q4 = ((a04 & 0xf0f0f0f0f0f0f0f0) >> 4) | (b04 & 0xf0f0f0f0f0f0f0f0)
+  a15 := s.q1
+  b15 := s.q5
+  s.q1 = (a15 & 0x0f0f0f0f0f0f0f0f) | ((b15 & 0x0f0f0f0f0f0f0f0f) << 4)
+  s.q5 = ((a15 & 0xf0f0f0f0f0f0f0f0) >> 4) | (b15 & 0xf0f0f0f0f0f0f0f0)
+  a26 := s.q2
+  b26 := s.q6
+  s.q2 = (a26 & 0x0f0f0f0f0f0f0f0f) | ((b26 & 0x0f0f0f0f0f0f0f0f) << 4)
+  s.q6 = ((a26 & 0xf0f0f0f0f0f0f0f0) >> 4) | (b26 & 0xf0f0f0f0f0f0f0f0)
+  a37 := s.q3
+  b37 := s.q7
+  s.q3 = (a37 & 0x0f0f0f0f0f0f0f0f) | ((b37 & 0x0f0f0f0f0f0f0f0f) << 4)
+  s.q7 = ((a37 & 0xf0f0f0f0f0f0f0f0) >> 4) | (b37 & 0xf0f0f0f0f0f0f0f0)
+}
+fn add_key(s: *Sliced, key: *const Sliced) {
+  s.q0 ^= key.q0
+  s.q1 ^= key.q1
+  s.q2 ^= key.q2
+  s.q3 ^= key.q3
+  s.q4 ^= key.q4
+  s.q5 ^= key.q5
+  s.q6 ^= key.q6
+  s.q7 ^= key.q7
+}
+// ShiftRows on every bit plane: each 16-bit row of a plane rotates by its
+// row number of 4-bit columns.
+fn shift_rows(s: *Sliced) {
+  x0 := s.q0
+  x1 := s.q1
+  x2 := s.q2
+  x3 := s.q3
+  x4 := s.q4
+  x5 := s.q5
+  x6 := s.q6
+  x7 := s.q7
+  s.q0 = (x0 & 0x000000000000ffff) | ((x0 & 0x00000000fff00000) >> 4) | ((x0 & 0x00000000000f0000) << 12) |
+    ((x0 & 0x0000ff0000000000) >> 8) | ((x0 & 0x000000ff00000000) << 8) | ((x0 & 0xf000000000000000) >> 12) |
+    ((x0 & 0x0fff000000000000) << 4)
+  s.q1 = (x1 & 0x000000000000ffff) | ((x1 & 0x00000000fff00000) >> 4) | ((x1 & 0x00000000000f0000) << 12) |
+    ((x1 & 0x0000ff0000000000) >> 8) | ((x1 & 0x000000ff00000000) << 8) | ((x1 & 0xf000000000000000) >> 12) |
+    ((x1 & 0x0fff000000000000) << 4)
+  s.q2 = (x2 & 0x000000000000ffff) | ((x2 & 0x00000000fff00000) >> 4) | ((x2 & 0x00000000000f0000) << 12) |
+    ((x2 & 0x0000ff0000000000) >> 8) | ((x2 & 0x000000ff00000000) << 8) | ((x2 & 0xf000000000000000) >> 12) |
+    ((x2 & 0x0fff000000000000) << 4)
+  s.q3 = (x3 & 0x000000000000ffff) | ((x3 & 0x00000000fff00000) >> 4) | ((x3 & 0x00000000000f0000) << 12) |
+    ((x3 & 0x0000ff0000000000) >> 8) | ((x3 & 0x000000ff00000000) << 8) | ((x3 & 0xf000000000000000) >> 12) |
+    ((x3 & 0x0fff000000000000) << 4)
+  s.q4 = (x4 & 0x000000000000ffff) | ((x4 & 0x00000000fff00000) >> 4) | ((x4 & 0x00000000000f0000) << 12) |
+    ((x4 & 0x0000ff0000000000) >> 8) | ((x4 & 0x000000ff00000000) << 8) | ((x4 & 0xf000000000000000) >> 12) |
+    ((x4 & 0x0fff000000000000) << 4)
+  s.q5 = (x5 & 0x000000000000ffff) | ((x5 & 0x00000000fff00000) >> 4) | ((x5 & 0x00000000000f0000) << 12) |
+    ((x5 & 0x0000ff0000000000) >> 8) | ((x5 & 0x000000ff00000000) << 8) | ((x5 & 0xf000000000000000) >> 12) |
+    ((x5 & 0x0fff000000000000) << 4)
+  s.q6 = (x6 & 0x000000000000ffff) | ((x6 & 0x00000000fff00000) >> 4) | ((x6 & 0x00000000000f0000) << 12) |
+    ((x6 & 0x0000ff0000000000) >> 8) | ((x6 & 0x000000ff00000000) << 8) | ((x6 & 0xf000000000000000) >> 12) |
+    ((x6 & 0x0fff000000000000) << 4)
+  s.q7 = (x7 & 0x000000000000ffff) | ((x7 & 0x00000000fff00000) >> 4) | ((x7 & 0x00000000000f0000) << 12) |
+    ((x7 & 0x0000ff0000000000) >> 8) | ((x7 & 0x000000ff00000000) << 8) | ((x7 & 0xf000000000000000) >> 12) |
+    ((x7 & 0x0fff000000000000) << 4)
+}
+// ShiftRows, then MixColumns.
+fn shift_mix(s: *Sliced) {
+  x0 := s.q0
+  x1 := s.q1
+  x2 := s.q2
+  x3 := s.q3
+  x4 := s.q4
+  x5 := s.q5
+  x6 := s.q6
+  x7 := s.q7
+  q0 := (x0 & 0x000000000000ffff) | ((x0 & 0x00000000fff00000) >> 4) | ((x0 & 0x00000000000f0000) << 12) |
+    ((x0 & 0x0000ff0000000000) >> 8) | ((x0 & 0x000000ff00000000) << 8) | ((x0 & 0xf000000000000000) >> 12) |
+    ((x0 & 0x0fff000000000000) << 4)
+  q1 := (x1 & 0x000000000000ffff) | ((x1 & 0x00000000fff00000) >> 4) | ((x1 & 0x00000000000f0000) << 12) |
+    ((x1 & 0x0000ff0000000000) >> 8) | ((x1 & 0x000000ff00000000) << 8) | ((x1 & 0xf000000000000000) >> 12) |
+    ((x1 & 0x0fff000000000000) << 4)
+  q2 := (x2 & 0x000000000000ffff) | ((x2 & 0x00000000fff00000) >> 4) | ((x2 & 0x00000000000f0000) << 12) |
+    ((x2 & 0x0000ff0000000000) >> 8) | ((x2 & 0x000000ff00000000) << 8) | ((x2 & 0xf000000000000000) >> 12) |
+    ((x2 & 0x0fff000000000000) << 4)
+  q3 := (x3 & 0x000000000000ffff) | ((x3 & 0x00000000fff00000) >> 4) | ((x3 & 0x00000000000f0000) << 12) |
+    ((x3 & 0x0000ff0000000000) >> 8) | ((x3 & 0x000000ff00000000) << 8) | ((x3 & 0xf000000000000000) >> 12) |
+    ((x3 & 0x0fff000000000000) << 4)
+  q4 := (x4 & 0x000000000000ffff) | ((x4 & 0x00000000fff00000) >> 4) | ((x4 & 0x00000000000f0000) << 12) |
+    ((x4 & 0x0000ff0000000000) >> 8) | ((x4 & 0x000000ff00000000) << 8) | ((x4 & 0xf000000000000000) >> 12) |
+    ((x4 & 0x0fff000000000000) << 4)
+  q5 := (x5 & 0x000000000000ffff) | ((x5 & 0x00000000fff00000) >> 4) | ((x5 & 0x00000000000f0000) << 12) |
+    ((x5 & 0x0000ff0000000000) >> 8) | ((x5 & 0x000000ff00000000) << 8) | ((x5 & 0xf000000000000000) >> 12) |
+    ((x5 & 0x0fff000000000000) << 4)
+  q6 := (x6 & 0x000000000000ffff) | ((x6 & 0x00000000fff00000) >> 4) | ((x6 & 0x00000000000f0000) << 12) |
+    ((x6 & 0x0000ff0000000000) >> 8) | ((x6 & 0x000000ff00000000) << 8) | ((x6 & 0xf000000000000000) >> 12) |
+    ((x6 & 0x0fff000000000000) << 4)
+  q7 := (x7 & 0x000000000000ffff) | ((x7 & 0x00000000fff00000) >> 4) | ((x7 & 0x00000000000f0000) << 12) |
+    ((x7 & 0x0000ff0000000000) >> 8) | ((x7 & 0x000000ff00000000) << 8) | ((x7 & 0xf000000000000000) >> 12) |
+    ((x7 & 0x0fff000000000000) << 4)
+  r0 := rotate16(q0)
+  r1 := rotate16(q1)
+  r2 := rotate16(q2)
+  r3 := rotate16(q3)
+  r4 := rotate16(q4)
+  r5 := rotate16(q5)
+  r6 := rotate16(q6)
+  r7 := rotate16(q7)
+  s.q0 = q7 ^ r7 ^ r0 ^ rotate32(q0 ^ r0)
+  s.q1 = q0 ^ r0 ^ q7 ^ r7 ^ r1 ^ rotate32(q1 ^ r1)
+  s.q2 = q1 ^ r1 ^ r2 ^ rotate32(q2 ^ r2)
+  s.q3 = q2 ^ r2 ^ q7 ^ r7 ^ r3 ^ rotate32(q3 ^ r3)
+  s.q4 = q3 ^ r3 ^ q7 ^ r7 ^ r4 ^ rotate32(q4 ^ r4)
+  s.q5 = q4 ^ r4 ^ r5 ^ rotate32(q5 ^ r5)
+  s.q6 = q5 ^ r5 ^ r6 ^ rotate32(q6 ^ r6)
+  s.q7 = q6 ^ r6 ^ r7 ^ rotate32(q7 ^ r7)
+}
+fn rotate16(x: u64) u64 {
+  return (x >> 16) | #wrapping(x << 48)
+}
+fn rotate32(x: u64) u64 {
+  return (x >> 32) | #wrapping(x << 32)
+}
+// Encrypts the four blocks in s, which are in the input layout (see load).
+fn encrypt(key: *const Key, s: *Sliced) {
+  ortho(s)
+  add_key(s, &key.rounds[0])
+  for round in 1..14 {
+    substitute(s)
+    shift_mix(s)
+    add_key(s, &key.rounds[round])
+  }
+  substitute(s)
+  shift_rows(s)
+  add_key(s, &key.rounds[14])
+  ortho(s)
+}
+// A block's four little-endian words go to two state words, half a byte
+// apart: spread puts a word's bytes 16 bits apart.
+fn spread(x: u32) u64 {
+  y := #cast(u64, x)
+  y = (y | #wrapping(y << 16)) & 0x0000ffff0000ffff
+  return (y | #wrapping(y << 8)) & 0x00ff00ff00ff00ff
+}
+// The inverse of spread, in the low 32 bits.
+fn compact(x: u64) u64 {
+  y := x & 0x00ff00ff00ff00ff
+  y = (y | (y >> 8)) & 0x0000ffff0000ffff
+  return (y | (y >> 16)) & 0xffffffff
+}
+fn pair_low(w0: u32, w2: u32) u64 {
+  return spread(w0) | #wrapping(spread(w2) << 8)
+}
+// The first and second eight bytes of a block, little-endian, from its two
+// state words.
+fn first_half(low: u64, high: u64) u64 {
+  return compact(low) | #wrapping(compact(high) << 32)
+}
+fn second_half(low: u64, high: u64) u64 {
+  return compact(low >> 8) | #wrapping(compact(high >> 8) << 32)
+}
+fn swap32(x: u32) u32 {
+  return (x >> 24) | ((x >> 8) & 0xff00) | (#wrapping(x << 8) & 0xff0000) | #wrapping(x << 24)
+}
+// SubWord of the key schedule: bit k of each of the four bytes goes to qk
+// (the other bits of qk are don't-cares the S-box keeps apart).
+fn sub_word(x: u32) u32 {
+  w := #cast(u64, x)
+  s := Sliced{
+    q0: w & 0x01010101, q1: (w >> 1) & 0x01010101, q2: (w >> 2) & 0x01010101, q3: (w >> 3) & 0x01010101,
+    q4: (w >> 4) & 0x01010101, q5: (w >> 5) & 0x01010101, q6: (w >> 6) & 0x01010101, q7: (w >> 7) & 0x01010101
+  }
+  substitute(&s)
+  return #cast(u32, (s.q0 & 0x01010101) | ((s.q1 & 0x01010101) << 1) | ((s.q2 & 0x01010101) << 2) |
+      ((s.q3 & 0x01010101) << 3) | ((s.q4 & 0x01010101) << 4) | ((s.q5 & 0x01010101) << 5) |
+      ((s.q6 & 0x01010101) << 6) | ((s.q7 & 0x01010101) << 7))
+}
+fn schedule(source: []const u8) Schedule {
+  result: Schedule
   for i in 0..8 {
-    result ^= a & #wrapping(0 - (b & 1))
-    a = #wrapping(a << 1) ^ (0x1b & #wrapping(0 - (a >> 7)))
-    b >>= 1
+    result.words[i] = binary.load_u32_le(source[i * 4..i * 4 + 4])
+  }
+  rcon: u32 = 1
+  for i in 8..60 {
+    temp := result.words[i - 1]
+    if i % 8 == 0 {
+      temp = sub_word((temp >> 8) | #wrapping(temp << 24)) ^ rcon
+      rcon <<= 1
+    } else if i % 8 == 4 {
+      temp = sub_word(temp)
+    }
+    result.words[i] = result.words[i - 8] ^ temp
   }
   return result
 }
-fn rotate(value: u8, amount: u32) u8 {
-  return #wrapping(value << amount) | (value >> (8 - amount))
+// Each bit of x's lowest bit per nibble, repeated over the nibble: 15x, as no
+// nibble carries.
+fn nibbles(x: u64) u64 {
+  return #wrapping(x * 15)
 }
-fn substitute(value: u8) u8 {
-  // x^254 in GF(2^8), including 0 -> 0. Fixed addition chain.
-  x2 := multiply(value, value)
-  x4 := multiply(x2, x2)
-  x8 := multiply(x4, x4)
-  x16 := multiply(x8, x8)
-  x32 := multiply(x16, x16)
-  x64 := multiply(x32, x32)
-  x128 := multiply(x64, x64)
-  inv := multiply(multiply(multiply(x2, x4), multiply(x8, x16)), multiply(multiply(x32, x64), x128))
-  return inv ^ rotate(inv, 1) ^ rotate(inv, 2) ^ rotate(inv, 3) ^ rotate(inv, 4) ^ 0x63
-}
-fn expand(source: []const u8) Key {
-  key := Key{}
-  for i in 0..32 {
-    key.bytes[i] = source[i]
-  }
-  rcon: u8 = 1
-  for word in 8..60 {
-    temp: [4]u8
-    for j in 0..4 {
-      temp[j] = key.bytes[(word - 1) * 4 + j]
-    }
-    if word % 8 == 0 {
-      first := temp[0]
-      temp[0] = substitute(temp[1]) ^ rcon
-      temp[1] = substitute(temp[2])
-      temp[2] = substitute(temp[3])
-      temp[3] = substitute(first)
-      rcon = multiply(rcon, 2)
-    } else if word % 8 == 4 {
-      for j in 0..4 {
-        temp[j] = substitute(temp[j])
-      }
-    }
-    for j in 0..4 {
-      key.bytes[word * 4 + j] = key.bytes[(word - 8) * 4 + j] ^ temp[j]
+fn slice_key(source: *const Schedule) Key {
+  key: Key
+  for r in 0..15 {
+    low := pair_low(source.words[r * 4], source.words[r * 4 + 2])
+    high := pair_low(source.words[r * 4 + 1], source.words[r * 4 + 3])
+    s := Sliced{ q0: low, q1: low, q2: low, q3: low, q4: high, q5: high, q6: high, q7: high }
+    ortho(&s)
+    a := (s.q0 & 0x1111111111111111) | (s.q1 & 0x2222222222222222) | (s.q2 & 0x4444444444444444) |
+      (s.q3 & 0x8888888888888888)
+    b := (s.q4 & 0x1111111111111111) | (s.q5 & 0x2222222222222222) | (s.q6 & 0x4444444444444444) |
+      (s.q7 & 0x8888888888888888)
+    key.rounds[r] = Sliced{
+      q0: nibbles(a & 0x1111111111111111), q1: nibbles((a >> 1) & 0x1111111111111111),
+      q2: nibbles((a >> 2) & 0x1111111111111111), q3: nibbles((a >> 3) & 0x1111111111111111),
+      q4: nibbles(b & 0x1111111111111111), q5: nibbles((b >> 1) & 0x1111111111111111),
+      q6: nibbles((b >> 2) & 0x1111111111111111), q7: nibbles((b >> 3) & 0x1111111111111111)
     }
   }
   return key
 }
-fn encrypt(key: *const Key, input: Block) Block {
-  state: [16]u8
-  binary.store_u64_be(state[..8], input.high)
-  binary.store_u64_be(state[8..], input.low)
-  for i in 0..16 {
-    state[i] ^= key.bytes[i]
-  }
-  for round in 1..15 {
-    shifted: [16]u8
-    for column in 0..4 {
-      for row in 0..4 {
-        shifted[column * 4 + row] = substitute(state[((column + row) % 4) * 4 + row])
-      }
-    }
-    state = shifted
-    if round != 14 {
-      for column in 0..4 {
-        at := column * 4
-        a := shifted[at]
-        b := shifted[at + 1]
-        c := shifted[at + 2]
-        d := shifted[at + 3]
-        all := a ^ b ^ c ^ d
-        state[at] = a ^ all ^ multiply(a ^ b, 2)
-        state[at + 1] = b ^ all ^ multiply(b ^ c, 2)
-        state[at + 2] = c ^ all ^ multiply(c ^ d, 2)
-        state[at + 3] = d ^ all ^ multiply(d ^ a, 2)
-      }
-    }
-    for i in 0..16 {
-      state[i] ^= key.bytes[round * 16 + i]
-    }
-  }
-  return Block{ high: binary.load_u64_be(state[..8]), low: binary.load_u64_be(state[8..]) }
+// Loads four counter blocks: j0's first 12 bytes, then the big-endian
+// counters first to first + 3.
+fn counters(s: *Sliced, j0: Block, first: u32) {
+  low := pair_low(swap32(j0.high >> 32), swap32(j0.low >> 32))
+  w1 := spread(swap32(#cast(u32, j0.high)))
+  s.q0 = low
+  s.q1 = low
+  s.q2 = low
+  s.q3 = low
+  s.q4 = w1 | #wrapping(spread(swap32(first)) << 8)
+  s.q5 = w1 | #wrapping(spread(swap32(#wrapping(first + 1))) << 8)
+  s.q6 = w1 | #wrapping(spread(swap32(#wrapping(first + 2))) << 8)
+  s.q7 = w1 | #wrapping(spread(swap32(#wrapping(first + 3))) << 8)
 }
-fn xor(left: Block, right: Block) Block {
-  return Block{ high: left.high ^ right.high, low: left.low ^ right.low }
+// Block i of four encrypted blocks: its state words are q{i} and q{i + 4}.
+fn block_of(low: u64, high: u64) Block {
+  return Block{ high: swap64(first_half(low, high)), low: swap64(second_half(low, high)) }
 }
-fn product(left: Block, right: Block) Block {
-  z := Block{}
-  v := right
-  for i in 0..128 {
-    bit: u64 = 0
-    if i < 64 {
-      bit = (left.high >> #cast(u64, 63 - i)) & 1
+fn swap64(x: u64) u64 {
+  return (#cast(u64, swap32(#cast(u32, x))) << 32) | #cast(u64, swap32(x >> 32))
+}
+fn xor_block(output: []u8, input: []const u8, at: usize, low: u64, high: u64) {
+  binary.store_u64_le(output[at..at + 8], binary.load_u64_le(input[at..at + 8]) ^ first_half(low, high))
+  binary.store_u64_le(output[at + 8..at + 16], binary.load_u64_le(input[at + 8..at + 16]) ^ second_half(low, high))
+}
+fn store_block(output: []u8, low: u64, high: u64) {
+  binary.store_u64_le(output[..8], first_half(low, high))
+  binary.store_u64_le(output[8..16], second_half(low, high))
+}
+// Counter mode from counter j0 + 1, as GCM encrypts the payload.
+fn transform(key: *const Key, j0: Block, output: []u8, input: []const u8) {
+  counter := #wrapping(#cast(u32, j0.low) + 1)
+  at: usize = 0
+  for at < input.len {
+    s: Sliced
+    counters(&s, j0, counter)
+    encrypt(key, &s)
+    counter = #wrapping(counter + 4)
+    if input.len - at >= 64 {
+      xor_block(output, input, at, s.q0, s.q4)
+      xor_block(output, input, at + 16, s.q1, s.q5)
+      xor_block(output, input, at + 32, s.q2, s.q6)
+      xor_block(output, input, at + 48, s.q3, s.q7)
+      at += 64
     } else {
-      bit = (left.low >> #cast(u64, 127 - i)) & 1
+      stream: [64]u8
+      store_block(stream[..16], s.q0, s.q4)
+      store_block(stream[16..32], s.q1, s.q5)
+      store_block(stream[32..48], s.q2, s.q6)
+      store_block(stream[48..], s.q3, s.q7)
+      for i in 0..input.len - at {
+        output[at + i] = input[at + i] ^ stream[i]
+      }
+      at = input.len
     }
-    mask := #wrapping(0 - bit)
-    z.high ^= v.high & mask
-    z.low ^= v.low & mask
-    reduction := #wrapping(0xe100000000000000 & (0 - (v.low & 1)))
-    v.low = #wrapping((v.low >> 1) | (v.high << 63))
-    v.high = (v.high >> 1) ^ reduction
   }
-  return z
 }
-fn hash(state: Block, h: Block, source: []const u8) Block {
+// Carry-less multiplication of the low 64 bits: each operand split into
+// every fourth bit, so the integer products' carries land in bits the masks
+// drop.
+fn multiply(x: u64, y: u64) u64 {
+  x0 := x & 0x1111111111111111
+  x1 := x & 0x2222222222222222
+  x2 := x & 0x4444444444444444
+  x3 := x & 0x8888888888888888
+  y0 := y & 0x1111111111111111
+  y1 := y & 0x2222222222222222
+  y2 := y & 0x4444444444444444
+  y3 := y & 0x8888888888888888
+  z0 := #wrapping(x0 * y0) ^ #wrapping(x1 * y3) ^ #wrapping(x2 * y2) ^ #wrapping(x3 * y1)
+  z1 := #wrapping(x0 * y1) ^ #wrapping(x1 * y0) ^ #wrapping(x2 * y3) ^ #wrapping(x3 * y2)
+  z2 := #wrapping(x0 * y2) ^ #wrapping(x1 * y1) ^ #wrapping(x2 * y0) ^ #wrapping(x3 * y3)
+  z3 := #wrapping(x0 * y3) ^ #wrapping(x1 * y2) ^ #wrapping(x2 * y1) ^ #wrapping(x3 * y0)
+  return (z0 & 0x1111111111111111) | (z1 & 0x2222222222222222) | (z2 & 0x4444444444444444) |
+    (z3 & 0x8888888888888888)
+}
+fn reverse(value: u64) u64 {
+  x := value
+  x = #wrapping((x & 0x5555555555555555) << 1) | ((x >> 1) & 0x5555555555555555)
+  x = #wrapping((x & 0x3333333333333333) << 2) | ((x >> 2) & 0x3333333333333333)
+  x = #wrapping((x & 0x0f0f0f0f0f0f0f0f) << 4) | ((x >> 4) & 0x0f0f0f0f0f0f0f0f)
+  x = #wrapping((x & 0x00ff00ff00ff00ff) << 8) | ((x >> 8) & 0x00ff00ff00ff00ff)
+  x = #wrapping((x & 0x0000ffff0000ffff) << 16) | ((x >> 16) & 0x0000ffff0000ffff)
+  return #wrapping(x << 32) | (x >> 32)
+}
+fn hash_key(h: Block) Hash {
+  h0r := reverse(h.low)
+  h1r := reverse(h.high)
+  return Hash{ h0: h.low, h1: h.high, h2: h.low ^ h.high, h0r: h0r, h1r: h1r, h2r: h0r ^ h1r }
+}
+// (y ^ part) * H in GF(2^128).
+fn product(y: Block, high: u64, low: u64, h: *const Hash) Block {
+  y1 := y.high ^ high
+  y0 := y.low ^ low
+  y0r := reverse(y0)
+  y1r := reverse(y1)
+  z0 := multiply(y0, h.h0)
+  z1 := multiply(y1, h.h1)
+  z2 := multiply(y0 ^ y1, h.h2)
+  z0h := multiply(y0r, h.h0r)
+  z1h := multiply(y1r, h.h1r)
+  z2h := multiply(y0r ^ y1r, h.h2r)
+  z2 ^= z0 ^ z1
+  z2h ^= z0h ^ z1h
+  z0h = reverse(z0h) >> 1
+  z1h = reverse(z1h) >> 1
+  z2h = reverse(z2h) >> 1
+  v0 := z0
+  v1 := z0h ^ z2
+  v2 := z1 ^ z2h
+  v3 := z1h
+  v3 = #wrapping(v3 << 1) | (v2 >> 63)
+  v2 = #wrapping(v2 << 1) | (v1 >> 63)
+  v1 = #wrapping(v1 << 1) | (v0 >> 63)
+  v0 = #wrapping(v0 << 1)
+  v2 ^= v0 ^ (v0 >> 1) ^ (v0 >> 2) ^ (v0 >> 7)
+  v1 ^= #wrapping(v0 << 63) ^ #wrapping(v0 << 62) ^ #wrapping(v0 << 57)
+  v3 ^= v1 ^ (v1 >> 1) ^ (v1 >> 2) ^ (v1 >> 7)
+  v2 ^= #wrapping(v1 << 63) ^ #wrapping(v1 << 62) ^ #wrapping(v1 << 57)
+  return Block{ high: v3, low: v2 }
+}
+fn hash(state: Block, h: *const Hash, source: []const u8) Block {
   result := state
   at: usize = 0
   for source.len - at >= 16 {
-    part := Block{ high: binary.load_u64_be(source[at..at + 8]), low: binary.load_u64_be(source[at + 8..at + 16]) }
-    result = product(xor(result, part), h)
+    result = product(result, binary.load_u64_be(source[at..at + 8]), binary.load_u64_be(source[at + 8..at + 16]), h)
     at += 16
   }
   if at < source.len {
@@ -131,69 +540,155 @@ fn hash(state: Block, h: Block, source: []const u8) Block {
     for i in 0..source.len - at {
       buffer[i] = source[at + i]
     }
-    part := Block{ high: binary.load_u64_be(buffer[..8]), low: binary.load_u64_be(buffer[8..]) }
-    result = product(xor(result, part), h)
+    result = product(result, binary.load_u64_be(buffer[..8]), binary.load_u64_be(buffer[8..]), h)
   }
   return result
 }
-fn initial(h: Block, nonce: []const u8) Block {
+// The counter block J0 for nonce, the tag mask E(J0) and the hash key.
+struct Setup { key: Key, h: Hash, j0: Block, mask: Block }
+fn setup(source_key: []const u8, nonce: []const u8) Setup {
+  words := schedule(source_key)
+  result := Setup{ key: slice_key(&words) }
+  // H = E(0) and, for a 12-byte nonce, E(J0) in the same pass.
+  s: Sliced
   if nonce.len == 12 {
-    return Block{ high: binary.load_u64_be(nonce[..8]), low: (#cast(u64, binary.load_u32_be(nonce[8..])) << 32) | 1 }
+    result.j0 = Block{ high: binary.load_u64_be(nonce[..8]), low: (#cast(u64, binary.load_u32_be(nonce[8..])) << 32) | 1 }
+    counters(&s, result.j0, 0)
+    s.q0 = 0
+    s.q4 = 0
   }
-  result := hash(Block{}, h, nonce)
-  return product(xor(result, Block{ low: #cast(u64, nonce.len) * 8 }), h)
-}
-fn tag(key: *const Key, h: Block, j0: Block, cipher: []const u8, aad: []const u8) Block {
-  result := hash(hash(Block{}, h, aad), h, cipher)
-  result = product(xor(result, Block{ high: #cast(u64, aad.len) * 8, low: #cast(u64, cipher.len) * 8 }), h)
-  return xor(result, encrypt(key, j0))
-}
-fn transform(key: *const Key, j0: Block, output: []u8, input: []const u8) {
-  counter := j0
-  at: usize = 0
-  for at < input.len {
-    low := #cast(u32, counter.low) + 1
-    counter.low = (counter.low & 0xffffffff00000000) | low
-    stream := encrypt(key, counter)
-    buffer: [16]u8
-    binary.store_u64_be(buffer[..8], stream.high)
-    binary.store_u64_be(buffer[8..], stream.low)
-    take := input.len - at
-    if take > 16 {
-      take = 16
-    }
-    for i in 0..take {
-      output[at + i] = input[at + i] ^ buffer[i]
-    }
-    at += take
+  encrypt(&result.key, &s)
+  result.h = hash_key(block_of(s.q0, s.q4))
+  if nonce.len == 12 {
+    result.mask = block_of(s.q1, s.q5)
+    return result
   }
+  j0 := hash(Block{}, &result.h, nonce)
+  result.j0 = product(j0, 0, #cast(u64, nonce.len) * 8, &result.h)
+  counters(&s, result.j0, #cast(u32, result.j0.low))
+  encrypt(&result.key, &s)
+  result.mask = block_of(s.q0, s.q4)
+  return result
+}
+fn tag(setup: *const Setup, cipher: []const u8, aad: []const u8) Block {
+  result := hash(hash(Block{}, &setup.h, aad), &setup.h, cipher)
+  result = product(result, #cast(u64, aad.len) * 8, #cast(u64, cipher.len) * 8, &setup.h)
+  return Block{ high: result.high ^ setup.mask.high, low: result.low ^ setup.mask.low }
 }
 // GCM's limits: at most 2^39 - 256 payload bits and 2^64 - 1 additional bits.
 fn valid(sealing: bool, output: []const u8, tag: []const u8, input: []const u8, aad: []const u8, key: []const u8, nonce: []const u8) bool {
   return core.aead_valid(sealing, output, tag, input, aad, key, nonce, 1, 128, 68719476704, 0x1fffffffffffffff)
+}
+fn store_tag(output: []u8, value: Block) {
+  binary.store_u64_be(output[..8], value.high)
+  binary.store_u64_be(output[8..16], value.low)
 }
 // Exact in-place payload operation is allowed. Other output overlaps are
 // rejected before writing. Bad sizes or overlaps fail with InvalidInput, and so
 // does a tag that does not authenticate; failure preserves output.
 pub fn seal(output: []u8, authentication: []u8, input: []const u8, aad: []const u8, source_key: []const u8, nonce: []const u8) ! {
   if !valid(true, output, authentication, input, aad, source_key, nonce) { fail }
-  key := expand(source_key)
-  h := encrypt(&key, Block{})
-  j0 := initial(h, nonce)
-  transform(&key, j0, output, input)
-  value := tag(&key, h, j0, output, aad)
-  binary.store_u64_be(authentication[..8], value.high)
-  binary.store_u64_be(authentication[8..], value.low)
+  if accelerated() {
+    state := prepare(source_key, nonce)
+    accelerated_transform(&state, output, input)
+    value := accelerated_tag(&state, output, aad)
+    for i in 0..16 {
+      authentication[i] = value[i]
+    }
+    return
+  }
+  state := setup(source_key, nonce)
+  transform(&state.key, state.j0, output, input)
+  store_tag(authentication, tag(&state, output, aad))
 }
 pub fn open(output: []u8, input: []const u8, authentication: []const u8, aad: []const u8, source_key: []const u8, nonce: []const u8) ! {
   if !valid(false, output, authentication, input, aad, source_key, nonce) { fail }
-  key := expand(source_key)
-  h := encrypt(&key, Block{})
-  j0 := initial(h, nonce)
-  value := tag(&key, h, j0, input, aad)
+  if accelerated() {
+    state := prepare(source_key, nonce)
+    value := accelerated_tag(&state, input, aad)
+    if !core.equal_constant_time(value[..], authentication) { fail }
+    accelerated_transform(&state, output, input)
+    return
+  }
+  state := setup(source_key, nonce)
   expected: [16]u8
-  binary.store_u64_be(expected[..8], value.high)
-  binary.store_u64_be(expected[8..], value.low)
+  store_tag(expected[..], tag(&state, input, aad))
   if !core.equal_constant_time(expected[..], authentication) { fail }
-  transform(&key, j0, output, input)
+  transform(&state.key, state.j0, output, input)
+}
+
+// The AES and carry-less multiplication instructions, through the build
+// target's primitives: accelerated() says whether the CPU has them,
+// accelerated_expand makes the round keys, accelerated_ctr encrypts whole
+// blocks in counter mode, accelerated_powers prepares H to H^4 and
+// accelerated_ghash hashes whole blocks.
+struct Accelerated { keys: [240]u8, powers: [64]u8, j0: [16]u8, mask: [16]u8 }
+fn prepare(source_key: []const u8, nonce: []const u8) Accelerated {
+  state: Accelerated
+  accelerated_expand(source_key, &state.keys)
+  zero: [16]u8
+  h: [16]u8
+  counter: [16]u8
+  accelerated_ctr(&state.keys, &counter, h[..], zero[..])
+  accelerated_powers(&h, &state.powers)
+  if nonce.len == 12 {
+    for i in 0..12 {
+      state.j0[i] = nonce[i]
+    }
+    state.j0[15] = 1
+  } else {
+    ghash(&state.j0, &state.powers, nonce)
+    lengths: [16]u8
+    binary.store_u64_be(lengths[8..], #cast(u64, nonce.len) * 8)
+    accelerated_ghash(&state.j0, &state.powers, lengths[..])
+  }
+  counter = state.j0
+  accelerated_ctr(&state.keys, &counter, state.mask[..], zero[..])
+  return state
+}
+// GHASH of source, zero-padded to whole blocks.
+fn ghash(digest: *[16]u8, powers: *const [64]u8, source: []const u8) {
+  whole := source.len - source.len % 16
+  if whole > 0 {
+    accelerated_ghash(digest, powers, source[..whole])
+  }
+  if whole < source.len {
+    buffer: [16]u8
+    for i in 0..source.len - whole {
+      buffer[i] = source[whole + i]
+    }
+    accelerated_ghash(digest, powers, buffer[..])
+  }
+}
+fn accelerated_transform(state: *const Accelerated, output: []u8, input: []const u8) {
+  counter := state.j0
+  next := #wrapping(binary.load_u32_be(counter[12..]) + 1)
+  binary.store_u32_be(counter[12..], next)
+  whole := input.len - input.len % 16
+  if whole > 0 {
+    accelerated_ctr(&state.keys, &counter, output[..whole], input[..whole])
+  }
+  if whole < input.len {
+    buffer: [16]u8
+    for i in 0..input.len - whole {
+      buffer[i] = input[whole + i]
+    }
+    accelerated_ctr(&state.keys, &counter, buffer[..], buffer[..])
+    for i in 0..input.len - whole {
+      output[whole + i] = buffer[i]
+    }
+  }
+}
+fn accelerated_tag(state: *const Accelerated, cipher: []const u8, aad: []const u8) [16]u8 {
+  digest: [16]u8
+  ghash(&digest, &state.powers, aad)
+  ghash(&digest, &state.powers, cipher)
+  lengths: [16]u8
+  binary.store_u64_be(lengths[..8], #cast(u64, aad.len) * 8)
+  binary.store_u64_be(lengths[8..], #cast(u64, cipher.len) * 8)
+  accelerated_ghash(&digest, &state.powers, lengths[..])
+  for i in 0..16 {
+    digest[i] ^= state.mask[i]
+  }
+  return digest
 }
