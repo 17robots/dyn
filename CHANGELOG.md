@@ -29,6 +29,18 @@ transparent huge pages set to `always`.
   `dyn check` of the DNA editor peaks at 74 MiB instead of 95, a debug
   build at 87 MiB instead of 96. `tests/compile-budget-generics.py` keeps
   the budget.
+- Reflection on a large enum or struct costs no code per use: its member
+  list is read-only data (see Fixes) instead of a stack frame filled with a
+  store per member. `enums.count<E>` of the DNA editor's 115-variant
+  `Command` was 8,110 bytes of code and is now 18; `enums.index_of<E>`
+  shrank from 8,190 to 94.
+
+### Fixes
+
+- The `fields`, `variants` and `arguments` of `#typeof(T)` are static data
+  on every backend. Past 512 bytes (17 members) they were built on the
+  stack of the function that evaluated `#typeof`, so a `TypeInfo` returned
+  from that function read a dead frame in debug and Wasm builds.
 
 ## 0.1.0-preview.53
 

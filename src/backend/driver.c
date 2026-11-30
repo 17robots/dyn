@@ -3627,27 +3627,37 @@ static bool constant_value(BackendContext *ctx,const DynIrProgram *ir,DynType ty
 }
 /* Lays out every outermost struct or array literal of 16 to 512 bytes whose
    fields are all constant and mostly nonzero, so code copies or reads it
-   instead of building it field by field. */
+   instead of building it field by field. An array literal that a read-only
+   slice takes, such as the fields and variants of #typeof(T), is laid out
+   whatever its size: the slice must outlive the expression, and building a
+   large one cost a stack frame and a store per element at every use. */
+enum { LITERAL_NESTED = 1, LITERAL_SLICED = 2 };
 static bool constant_literals(BackendContext *ctx, const DynIrProgram *ir) {
   if (!ir->expression_count) return true;
-  bool *nested = calloc(ir->expression_count, 1);
+  unsigned char *nested = calloc(ir->expression_count, 1);
   if (!nested) return false;
   for (size_t id = 0; id < ir->expression_count; ++id) {
     const DynIrExpr *e = &ir->expressions[id];
+    if (e->kind == DYN_EXPR_SLICE && e->left < ir->expression_count &&
+        ir->expressions[e->left].kind == DYN_EXPR_ARRAY && dyn_type_is_slice(e->type) &&
+        e->type - DYN_TYPE_SLICE_BASE < ir->slice_count && ir->slices[e->type - DYN_TYPE_SLICE_BASE].is_const)
+      nested[e->left] |= LITERAL_SLICED;
     if ((e->kind != DYN_EXPR_STRUCT && e->kind != DYN_EXPR_ARRAY) ||
         (uint64_t)e->item_start + e->item_count > ir->item_count) continue;
     for (uint32_t i = 0; i < e->item_count; ++i) {
       DynExprId item = ir->items[e->item_start + i].expression;
-      if (item < ir->expression_count) nested[item] = true;
+      if (item < ir->expression_count) nested[item] |= LITERAL_NESTED;
     }
   }
   bool any = false;
   for (size_t id = 0; id < ir->expression_count; ++id) {
     const DynIrExpr *e = &ir->expressions[id];
     uint32_t size, alignment;
+    bool sliced = nested[id] == LITERAL_SLICED;
     if ((ctx->expression_live && !ctx->expression_live[id]) ||
-        (e->kind != DYN_EXPR_STRUCT && e->kind != DYN_EXPR_ARRAY) || nested[id] || !aggregate(ir, e->type) ||
-        !layout(ir, e->type, &size, &alignment, 0) || size < 16 || size > 512 || alignment > 8) continue;
+        (e->kind != DYN_EXPR_STRUCT && e->kind != DYN_EXPR_ARRAY) || (nested[id] & LITERAL_NESTED) ||
+        !aggregate(ir, e->type) || !layout(ir, e->type, &size, &alignment, 0) ||
+        (!sliced && (size < 16 || size > 512)) || alignment > 8) continue;
     size_t previous = ctx->constants_data.n, at = align8(previous), rodata = ctx->rodata.n;
     size_t relocations = ctx->constant_relocation_count;
     if (at > LIMIT || size > LIMIT - at || !reserve(&ctx->constants_data, at + size)) { free(nested); return false; }
@@ -3665,9 +3675,9 @@ static bool constant_literals(BackendContext *ctx, const DynIrProgram *ir) {
           nonzero = ctx->constant_relocations[r].r_offset / 8 == (at / 8) + w;
         used += nonzero;
       }
-      dense = 2 * used >= words;
-      if (dense) { ctx->literal_offsets[id] = (uint32_t)at + 1; any = true; }
+      dense = sliced || 2 * used >= words;
     }
+    if (dense) { ctx->literal_offsets[id] = (uint32_t)at + 1; any = true; }
     if (!dense) {
       ctx->constants_data.n = previous; ctx->rodata.n = rodata; ctx->constant_relocation_count = relocations;
     }
