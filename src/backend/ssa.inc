@@ -1064,7 +1064,7 @@ static int32_t ssa_asm(Ssa *s, const DynIrExpr *e, unsigned depth) {
     SSA_GIVE_UP(s);
     return 0;
   }
-  uint64_t written;
+  uint64_t written = 0;
   uint64_t taken = asm_named_registers(&block, &written);
   /* Never the stack, frame or link registers (or gp/tp on RISC-V). */
   taken |= ctx->rv64 ? (UINT64_C(1) << 0 | UINT64_C(1) << 1 | UINT64_C(1) << 2 | UINT64_C(1) << 3 | UINT64_C(1) << 4 |
@@ -1229,7 +1229,7 @@ static uint32_t ssa_asm_callee(const Ssa *s, const DynIrFunction *f, const DynIr
   if (end - at != 3 || memcmp(lines[n - 1] + at, "ret", 3)) return UINT32_MAX;
   AsmBlock block;
   bool ok = asm_parse(asm_target_arch(ctx), lines, lengths, n - 1, NULL, 0, &block);
-  uint64_t written;
+  uint64_t written = 0;
   uint64_t named = ok ? asm_named_registers(&block, &written) : 0;
   int sp = asm_stack_pointer((AsmArch)asm_target_arch(ctx));
   ok = ok && !block.ends_flow && !block.writes_sp && !block.jumps_out && !block.has_call && sp >= 0 && !(named >> sp & 1);
@@ -1257,7 +1257,7 @@ static int32_t ssa_asm_call(Ssa *s, const DynIrExpr *call, const DynIrFunction *
     SSA_GIVE_UP(s);
     return 0;
   }
-  uint64_t written;
+  uint64_t written = 0;
   (void)asm_named_registers(&block, &written);
   bool memory = true;
   asm_block_free(&block);

@@ -106,7 +106,8 @@ static const AsmEntry t32_table[] = {
   TE("cbz", "lb", "r-", T_CBZ, 0xb100, 0, 0, 0, ASM_FLOW_BRANCH), TE("cbnz", "lb", "r-", T_CBZ, 0xb900, 0, 0, 0, ASM_FLOW_BRANCH),
   TE("push", "L", "r", T_PUSH, 0xb400, 0xe92d0000u, 0, ASM_MEMORY_WRITE, 0),
   TE("pop", "L", "w", T_PUSH, 0xbc00, 0xe8bd0000u, 0, ASM_MEMORY_READ, 0),
-  TE("svc", "k", "-", T_SVC, 0xdf00, 0, 0, ASM_MEMORY_READ_WRITE, 0),
+  /* A handler's result comes back in r0. */
+  {"svc", "k", "-", T_SVC, 0xdf00, 0, ASM_MEMORY_READ_WRITE, 0, 0, 0x1u, 0, false},
   TE("bkpt", "k", "-", T_SVC, 0xbe00, 0, 0, 0, 0),
   TE("nop", "", "", T_FIXED16, 0xbf00, 0, 0, 0, 0), TE("yield", "", "", T_FIXED16, 0xbf10, 0, 0, 0, 0),
   TE("wfe", "", "", T_FIXED16, 0xbf20, 0, 0, 0, 0), TE("wfi", "", "", T_FIXED16, 0xbf30, 0, 0, 0, 0),

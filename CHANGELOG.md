@@ -14,6 +14,11 @@ servers so they pick up the new `dyn`.
 
 ## Unreleased
 
+### Performance
+
+- `sys.syscall0` now also runs in place in release builds on AArch64 and
+  RISC-V64, since the instruction tables record what `svc` and `ecall` write.
+
 ### Memory
 
 Peak RSS is `ru_maxrss` from `wait4`, measured on x86-64 Linux with
@@ -59,6 +64,14 @@ transparent huge pages set to `always`.
   constant multiplied only the low bytes; it is now the 64-bit `mul` (an
   untyped literal is an `i32`, so the 32-bit one). A constant whose width
   the instruction has no form for still takes any.
+- The instruction tables record the registers system call instructions
+  write without naming them: x86-64 `syscall` writes rax (and rdx, for
+  macOS) besides rcx and r11, `int` rax, AArch64 `svc` x0 and x1, `hvc` and
+  `smc` x0-x3, RISC-V `ecall` a0 and a1, Thumb `svc` r0. A value could
+  live in x0 or a0 across an `#asm` block that named only the number
+  register (`mov x8, #172` then `svc #0`) and come back as the kernel's
+  result. With the result register known, `sys.syscall0` also runs in
+  place on AArch64 and RISC-V64 in release builds.
 
 ## 0.1.0-preview.53
 

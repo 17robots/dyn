@@ -3106,7 +3106,7 @@ static bool tree_asm(BackendContext *ctx, const DynIrProgram *ir, const DynIrFun
     asm_block_free(&block);
     return false;
   }
-  uint64_t written;
+  uint64_t written = 0;
   uint64_t taken = asm_named_registers(&block, &written);
   for (uint32_t i = 0; i < e->item_count; ++i)
     if (block.holes[i].fixed >= 0) taken |= UINT64_C(1) << block.holes[i].fixed;

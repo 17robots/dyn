@@ -1357,7 +1357,7 @@ static const char *const guide_page_3[] = {
     "one they write must be a variable or a field. The compiler's instruction\n",
     "table says which operands are read and written, the registers an instruction\n",
     "requires (x86 `in al, dx` takes its value and port there; `cpuid` writes\n",
-    "eax-edx), what it clobbers, the width (`amoadd.w` needs a 32-bit value) and\n",
+    "eax-edx; `syscall`, `svc` and `ecall` write the result registers), what it clobbers, the width (`amoadd.w` needs a 32-bit value) and\n",
     "whether it touches memory: the compiler picks the other registers, moves\n",
     "values into the required ones, keeps nothing it needs in a register the block\n",
     "writes, and treats memory as read and written unless no instruction touches\n",
