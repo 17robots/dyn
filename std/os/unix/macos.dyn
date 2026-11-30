@@ -5,8 +5,8 @@ use os "std/os/macos"
 use "std/os/macos/sys"
 
 // Every call is a raw XNU system call returning a negative errno, except
-// fork, which returns twice and so comes from libSystem, and pipe.
-extern fn native_libc_fork "fork"() i32
+// fork (macos_fork.dyn), which returns twice and so comes from libSystem,
+// and pipe.
 extern fn native_libc_pipe "pipe"(descriptors: *i32) i32
 
 const DuplicateCloseOnExec: usize = 67
@@ -19,12 +19,6 @@ fn native_err(code: isize) io.IoErr {
 
 fn libc_failure() isize {
   return 0 - #cast(isize, os.errno())
-}
-
-fn native_fork() isize {
-  child := native_libc_fork()
-  if child < 0 { return libc_failure() }
-  return child
 }
 
 // A close-on-exec pipe: macOS has no pipe2, so both ends are copied to

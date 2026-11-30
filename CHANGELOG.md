@@ -50,6 +50,18 @@ transparent huge pages set to `always`.
   and guaranteed stack bytes, like the x86-64 one, so a fiber's stack
   overflow reports the same way. Checked by building and inspecting the
   code; not run, as no ARM64 Windows or Wine is at hand.
+- iOS: starting processes is a build error. The new target property
+  `processes` is `yes` on Linux, Android, macOS and Windows and `no` on
+  iOS, WASI, the browser and bare metal; `std/process`'s spawning half
+  (`spawn`, `capture`, `wait`, `Child`, `Options`, ...), `std/process/pty`
+  and `std/os/unix`'s `spawn` are `#target(processes: yes)`, so an iOS
+  binary no longer imports `fork`. The environment, the arguments and
+  pipes still work there.
+- Using a `pub` declaration that only a module's files for other targets
+  declare now reports `'process.spawn' is for x86_64-linux, ...; this build
+  targets aarch64-ios`, once per module, instead of "has no pub member"
+  (`io.println` in the browser, too). Errors inside a module with no file
+  for the target all report that module, once.
 - `riscv64-none` Linux RISC-V Images are position-independent the same
   way: the linker appends the table of the image's 64-bit addresses, the
   start runtime applies it first, and a loader may put the Image at any

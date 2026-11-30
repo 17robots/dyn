@@ -15,6 +15,7 @@ use time "std/time"
 // every signal at its default action, so job control, Ctrl-C and SIGWINCH work.
 // Windows uses a pseudoconsole (ConPTY, Windows 10 1809 or later) and puts
 // the child in a job object, so terminate and close end its descendants too.
+// iOS has no processes to put on a terminal, so this module is not for it.
 //
 // Ownership: the Terminal lives in the arena given to spawn; pass the pointer
 // around rather than copying it. It owns its descriptors and child until

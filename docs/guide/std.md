@@ -154,8 +154,8 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `std/fs/capability` | File access limited to a directory descriptor |
 | `std/fs/watch` | File watching: inotify, kqueue or ReadDirectoryChangesW |
 | `heap/path` | Lexical slash-separated paths |
-| `std/process` | Spawn, capture, process trees, nonblocking pipes, PATH lookup, shell and Windows quoting, environment and arguments |
-| `std/process/pty` | Pseudo-terminals: a child on a terminal this program reads, types into and resizes; POSIX ptys and Windows ConPTY |
+| `std/process` | Spawn, capture, process trees, nonblocking pipes, PATH lookup, shell and Windows quoting, environment and arguments (no spawning on iOS) |
+| `std/process/pty` | Pseudo-terminals: a child on a terminal this program reads, types into and resizes; POSIX ptys and Windows ConPTY (not iOS) |
 | `std/process/signal` | Interrupt, terminate and hangup signals as queued events, read with `poll` or `wait` |
 | `std/process/signal` | Interrupt, terminate, hangup, window-change, suspend and continue signals as queued events, read with `poll` or `wait`; `stop_job` for job control |
 | `std/thread`, `std/sync` | Arena-backed thread handles, scopes that join every thread; portable synchronization and bounded channels |

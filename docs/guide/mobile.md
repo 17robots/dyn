@@ -132,6 +132,13 @@ serve iOS as they serve macOS; `#target(os: ios)` selects a file for iOS
 only (devices and the simulator) and `#target(os: macos)` one for macOS
 only. On Android, `#target(os: android)` is the same as `libc: bionic`.
 
+An iOS app's sandbox starts no processes, so iOS has `processes: no`:
+`process.spawn`, `capture`, `wait` and the other child-process parts of
+`std/process`, `std/process/pty` and `std/os/unix`'s `spawn` are build
+errors there, naming the targets that have them, and an iOS binary
+imports no `fork`. The environment, the arguments (`process.start`,
+`process.environment`) and pipes work as on macOS.
+
 ## Evidence
 
 `tests/mobile.py` builds every target in debug and release:

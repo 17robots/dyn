@@ -105,7 +105,9 @@ static int validate_compact_ref(Resolver *r, const DynSource *s, const ExpSnapsh
           !(value && dyn_scope_local_at(locals,node->start,name)) && imported_decl(r,targets,count,name)) {
         char message[512];
         snprintf(message,sizeof(message),"imported type '%s' must be module-qualified",name);
-        dyn_diagnostic_source("error",s,node->start,node->end,message); ++errors;
+        if (!source_gap_report(s,node->start,node->end))
+          dyn_diagnostic_source("error",s,node->start,node->end,message);
+        ++errors;
       }
       dyn_name_text_free(&name_text);
     }
@@ -121,7 +123,9 @@ static int validate_compact_ref(Resolver *r, const DynSource *s, const ExpSnapsh
       char message[512];
       snprintf(message,sizeof(message),"imported %s '%s' must be module-qualified",
                node->kind == EXP_GENERIC_TYPE ? "symbol" : "function", name);
-      dyn_diagnostic_source("error",s,nodes[callee].start,nodes[callee].end,message); ++errors;
+      if (!source_gap_report(s,nodes[callee].start,nodes[callee].end))
+        dyn_diagnostic_source("error",s,nodes[callee].start,nodes[callee].end,message);
+      ++errors;
     }
     dyn_name_text_free(&name_text);
   }

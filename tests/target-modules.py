@@ -67,4 +67,23 @@ with tempfile.TemporaryDirectory(prefix='dyn-target-modules-') as directory:
     assert 'targets' not in json.loads(run(DYN, 'docs', '--json', 'core/bytes').stdout)
     hover = lsp(work, main, source, 3, 10)
     assert 'targets: x86_64-none' in hover, hover
-print('PASS target-only modules: one error naming the targets, dyn docs and hover list them')
+    # Members only a module's files for other targets declare: heap/io's
+    # print functions (streams: yes) in the browser, std/process's spawn
+    # (processes: yes) on iOS. One error per module names the member, the
+    # targets and the build's target, not "no pub member".
+    for name, text, target, expected in (
+            ('browser', 'use io "heap/io"\n\nexport fn go "go"() {\n  io.println("x")\n  io.eprintln("y")\n}\n',
+             'wasm32-browser', "'io.println' is for wasm32-wasi, x86_64-linux, "),
+            ('ios', 'use process "std/process"\n\nfn main() {\n  program := process.start()\n'
+             '  argv: [1][]const u8 = ["true"]\n'
+             '  c := process.spawn(program.arena, "true", argv[..], process.Options{}) catch { return }\n'
+             '  process.close(c)\n}\n', 'aarch64-ios', "'process.spawn' is for x86_64-linux, ")):
+        (work / name).mkdir()
+        (work / name / 'main.dyn').write_text(text)
+        built = run(DYN, 'build', work / name, '--target', target, '--quiet', '--no-cache', '--output', work / 'out',
+                    check=False)
+        output = built.stdout + built.stderr
+        assert built.returncode and output.count(' error: ') == 1 and expected in output, output
+        assert f'this build targets {target}' in output and 'no pub member' not in output, output
+print('PASS target-only modules: one error naming the targets, dyn docs and hover list them; members of other '
+      'targets\' files')

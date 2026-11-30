@@ -706,8 +706,11 @@ on Linux and macOS, so one file can hold POSIX code both share; the kernel name 
 `abi`, `libc`, `endian`, `pointer_bits`, `float` (`hard`; `soft` on the soft-float targets; `none` in
 a `--no-float` build, for code that must not touch FP or SIMD registers), `privilege` (`user` on
 hosted targets; on bare metal `machine`, or `supervisor` with a supervisor board and on
-`x86_64-none`) and `streams` (`yes` on every target with standard input, output and error, which
-is every target but the browser).
+`x86_64-none`), `streams` (`yes` on every target with standard input, output and error, which
+is every target but the browser) and `processes` (`yes` where a program can start other processes:
+Linux, Android, macOS and Windows; `no` on iOS, WASI, the browser and bare metal). Using a `pub`
+declaration that only a module's files for other targets have is an error naming those targets,
+such as `'process.spawn' is for x86_64-linux, ...; this build targets aarch64-ios`.
 
 Conversions require exactly two arguments, with the type first. The value may be
 any expression and is evaluated exactly once. The closing parenthesis delimits

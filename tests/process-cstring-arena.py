@@ -9,10 +9,12 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 unix = (ROOT / 'std/os/unix/unix.dyn').read_text()
+spawn = (ROOT / 'std/os/unix/spawn.dyn').read_text()
 # Compile the production conversion/setup bodies, replacing only OS entry points.
 adapter = ('use mem "heap/mem"\nuse c "heap/c"\nuse bytes "core/bytes"\n'
            'use io "heap/io"\n'
-           + unix[unix.index('pub struct StartOptions'):unix.index('// Waits for a child that is ending anyway')])
+           + unix[unix.index('struct CString'):unix.index('// Waits for process to end')]
+           + spawn[spawn.index('pub struct StartOptions'):spawn.index('// Waits for a child that is ending anyway')])
 MOCKS = '''
 fn native_err(code: isize) io.IoErr { return io.linux_err(code) }
 fn native_duplicate_above(descriptor: isize, lowest: isize) isize { return descriptor + 10 }

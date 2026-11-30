@@ -276,6 +276,11 @@ bool dyn_source_target_message(const DynSource *source, size_t byte, char *messa
 /* The targets a module's platform files serve ("for x86_64 targets (...)"),
    or empty when it has none; returns the length. */
 size_t dyn_module_targets(const DynSources *sources, char *out, size_t capacity);
+/* A pub member only the module's files for other targets declare:
+   "'process.spawn' is for x86_64-linux, ...; this build targets
+   aarch64-ios". False when no such file declares it. */
+bool dyn_module_member_gap(const DynContext *context, const char *directory, const char *qualifier, const char *member,
+                           char *message, size_t capacity);
 /* Prepare caches a tree; tree returns an independently owned tree reference.
    Discard syntax before mutating source text. */
 bool dyn_source_prepare(DynSource *);

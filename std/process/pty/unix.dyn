@@ -1,4 +1,4 @@
-#target(family: unix)
+#target(family: unix, processes: yes)
 use mem "heap/mem"
 use io "heap/io"
 use time "std/time"

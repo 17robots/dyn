@@ -109,6 +109,14 @@ const char *dyn_target_property(const DynTarget *target, const char *key) {
       return "android";
     return target->kernel;
   }
+  /* Starting other processes (std/process spawn, std/os/unix): every
+     hosted target but iOS, whose app sandbox has none, and the
+     browser and WASI. */
+  if (!strcmp(key, "processes"))
+    return !strcmp(target->kernel, "linux") || !strcmp(target->kernel, "windows") ||
+                   (!strcmp(target->kernel, "darwin") && !strstr(target->name, "-ios"))
+               ? "yes"
+               : "no";
   /* Standard input, output and error: every target but the browser. */
   if (!strcmp(key, "streams"))
     return strcmp(target->kernel, "browser") ? "yes" : "no";
