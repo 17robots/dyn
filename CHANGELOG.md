@@ -27,6 +27,13 @@ seccomp filter forbids `openat2`).
 
 ### Performance
 
+- Unsigned 64-bit division by a constant whose magic number needs 65
+  bits takes the shorter form when one exists: `x / 100` shifts `x` right
+  by two first and is `shr`, `mul`, `shr` (as gcc emits it) instead of a
+  multiply followed by an add, halve and shift, and a dividend of known
+  smaller width (`v & 0xFFFFFFFFFFFF`) gets a magic number for its width.
+  `x % 100` shares the sequence. Divisors such as 7 keep the add-and-halve
+  form.
 - `sys.syscall0` now also runs in place in release builds on AArch64 and
   RISC-V64, since the instruction tables record what `svc` and `ecall` write.
 - `#floor`, `#ceil`, `#trunc` and `#round` of an `f64` or `f32` on RISC-V64

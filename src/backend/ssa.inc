@@ -7897,6 +7897,48 @@ static bool ssa_fits32_walk(Ssa *s, int32_t x, uint32_t block, int32_t assumed, 
   default: return false;
   }
 }
+/* For every x below 2^bits, x / d == mulhi(x, m) >> shift with m < 2^64:
+   m = ceil(2^(64 + shift) / d) and its error e = m * d - 2^(64 + shift)
+   keep the quotient exact while e * (2^bits - 1) < 2^(64 + shift). The
+   smallest such shift is used; none exists when m would need 65 bits. */
+static bool ssa_magic64(uint64_t d, unsigned bits, uint64_t *m, unsigned *shift) {
+  if (d < 2 || !(d & (d - 1)) || bits < 1 || bits > 64) return false;
+  unsigned log = 63 - (unsigned)__builtin_clzll(d);
+  for (unsigned sh = 0; sh <= log; ++sh) {
+    uint64_t r, q = ssa_divide_wide(UINT64_C(1) << sh, d, &r);
+    uint64_t error = d - r; /* d is not a power of two, so r != 0 */
+    if (q == UINT64_MAX) return false;
+    /* error * (2^bits - 1) < 2^(64 + sh): the high word of the 128-bit
+       product, by 32-bit halves, is below 2^sh. */
+    uint64_t limit = bits == 64 ? UINT64_MAX : (UINT64_C(1) << bits) - 1;
+    uint64_t a0 = error & 0xFFFFFFFFu, a1 = error >> 32, b0 = limit & 0xFFFFFFFFu, b1 = limit >> 32;
+    uint64_t middle = (a0 * b0 >> 32) + (a1 * b0 & 0xFFFFFFFFu) + (a0 * b1 & 0xFFFFFFFFu);
+    uint64_t hi = a1 * b1 + (a1 * b0 >> 32) + (a0 * b1 >> 32) + (middle >> 32);
+    if (hi < (UINT64_C(1) << sh)) { *m = q + 1; *shift = sh; return true; }
+  }
+  return false;
+}
+/* x / d, unsigned, as mulhi(x >> z, m) >> shift, the form compilers use:
+   the magic number fits 64 bits for the dividend's known width or, for an
+   even divisor, after its trailing zero bits leave the dividend
+   (x / 100 == (x >> 2) / 25). Divisors that need neither keep the
+   add-and-halve sequence. */
+static bool ssa_magic_unsigned(Ssa *s, uint32_t b, uint32_t *k, int32_t x, uint64_t d, int32_t *q) {
+  uint64_t lo = 0, hi = UINT64_MAX;
+  ssa_range(s, x, b, &lo, &hi, 0);
+  unsigned bits = hi ? 64 - (unsigned)__builtin_clzll(hi) : 1;
+  unsigned zeros = (unsigned)__builtin_ctzll(d);
+  uint64_t m = 0;
+  unsigned shift = 0;
+  int32_t dividend = x;
+  if (!ssa_magic64(d, bits, &m, &shift)) {
+    if (!zeros || bits <= zeros || !ssa_magic64(d >> zeros, bits - zeros, &m, &shift)) return false;
+    dividend = ssa_insert(s, b, k, SO_SHR, x, ssa_insert(s, b, k, SO_CONST, -1, -1, zeros, 0), 0, 0);
+  }
+  int32_t t = ssa_insert(s, b, k, SO_MULH, dividend, ssa_insert(s, b, k, SO_CONST, -1, -1, (int64_t)m, 0), 0, 0);
+  *q = shift ? ssa_insert(s, b, k, SO_SHR, t, ssa_insert(s, b, k, SO_CONST, -1, -1, shift, 0), 0, 0) : t;
+  return true;
+}
 static bool ssa_fits32_known(Ssa *s, int32_t x, uint32_t block, const int32_t *known, unsigned count) {
   for (unsigned i = 0; i < count; ++i) if (known[i] == x) return true;
   return ssa_fits32_walk(s, x, block, -1, 0);
@@ -7946,6 +7988,8 @@ static void ssa_divisions(Ssa *s, const uint32_t *order, uint32_t n) {
            shift replace MUL's 128-bit product and its fixed registers. */
         int32_t product = ssa_insert(s, b, &k, SO_MUL, x, ssa_insert(s, b, &k, SO_CONST, -1, -1, (int64_t)magic, 0), 0, 0);
         q = ssa_insert(s, b, &k, SO_SHR, product, ssa_insert(s, b, &k, SO_CONST, -1, -1, 32 + magic_shift, 0), 0, 0);
+      } else if (!sign && ssa_magic_unsigned(s, b, &k, x, d, &q)) {
+        /* mulhi and a shift, after a shift for an even divisor */
       } else if (!sign) {
         uint64_t r, m = ssa_divide_wide(UINT64_C(1) << log, d, &r), e = d - r;
         bool add = e >= (UINT64_C(1) << log);

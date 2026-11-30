@@ -48,7 +48,9 @@ range prover that removes bounds and overflow checks it can prove (including
 a counter counting down from an index already checked, `for at > used { at
 -= 1; line[at] = ... }`, and `whole[b..b + n]`, whose length folds to `n`), division
 by constants through multiplication (a dividend below 2^32 takes a 32-bit
-magic number, `ssa_magic32`: one `imul` and a shift), and loop-invariant
+magic number, `ssa_magic32`: one `imul` and a shift; an even divisor
+whose 64-bit magic number needs 65 bits shifts the dividend first,
+`x / 100` as `mulhi(x >> 2, m) >> 2`, `ssa_magic_unsigned`), and loop-invariant
 code motion. A range test on one local with constant ends,
 `c >= 'a' && c <= 'z'`, is one unsigned compare, `c - 'a' <=u 25`
 (`ssa_range_test`), and in a value `a || b` or `a && b` whose right side
