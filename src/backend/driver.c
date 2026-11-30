@@ -1699,6 +1699,13 @@ static bool call_free(const DynIrProgram *ir, DynExprId id, unsigned depth) {
 static bool imported_into_runtime(const DynSource *source, const char *name) {
   return source->context.runtime_support && strchr(name, '.');
 }
+/* Apple's ld does not drop a weak copy that shares a section with strong
+   symbols (Dyn's Mach-O objects have no subsections), so a program that
+   imports the same module fails with duplicate symbols. On Darwin the
+   support object keeps its own private copy instead. */
+static unsigned char runtime_import_binding(const DynSource *source) {
+  return strcmp(dyn_context_target(&source->context)->kernel, "darwin") ? STB_WEAK : STB_LOCAL;
+}
 static bool constant_bits(BackendContext *ctx, const DynIrProgram *ir, const DynIrExpr *e, uint64_t *bits,
                           unsigned depth) {
   if (depth > 8) return false;
@@ -4202,7 +4209,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
       ctx->globals_data.n=at+size;
     }
     symbols[ctx->global_symbols[i]]=(Elf64_Sym){.st_name=(Elf64_Word)names,
-      .st_info=ELF64_ST_INFO(g->foreign||g->is_public?(imported_into_runtime(source,name)?STB_WEAK:STB_GLOBAL):STB_LOCAL,STT_OBJECT),.st_shndx=g->foreign?SHN_UNDEF:placed?(Elf64_Half)(ctx->dwarf?23+2*(placed-1):15+2*(placed-1)):ctx->global_data[i]?13:ctx->global_static[i]?11:8,.st_value=at,.st_size=size};
+      .st_info=ELF64_ST_INFO(g->foreign||g->is_public?(imported_into_runtime(source,name)?runtime_import_binding(source):STB_GLOBAL):STB_LOCAL,STT_OBJECT),.st_shndx=g->foreign?SHN_UNDEF:placed?(Elf64_Half)(ctx->dwarf?23+2*(placed-1):15+2*(placed-1)):ctx->global_data[i]?13:ctx->global_static[i]?11:8,.st_value=at,.st_size=size};
     if (limit_word && !source->context.runtime_support) {
       uint32_t offset;
       if (!stack_limit_word(ctx,&offset)) goto done;
@@ -4262,7 +4269,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     if (ctx->dwarf && !f->foreign && !f->asm_only &&
         (!dwarf_variables(ctx, ir, f) || !backend_dwarf_end(ctx->dwarf,ctx->text.n))) goto done;
     symbols[ctx->function_symbols[i]] = (Elf64_Sym){.st_name = (Elf64_Word)names,
-      .st_info = ELF64_ST_INFO(f->foreign||f->is_public||f->is_main||f->exported||f->linked?(imported_into_runtime(source,name)&&!f->foreign?STB_WEAK:STB_GLOBAL):STB_LOCAL, STT_FUNC), .st_shndx = f->foreign ? SHN_UNDEF : 1,
+      .st_info = ELF64_ST_INFO(f->foreign||f->is_public||f->is_main||f->exported||f->linked?(imported_into_runtime(source,name)&&!f->foreign?runtime_import_binding(source):STB_GLOBAL):STB_LOCAL, STT_FUNC), .st_shndx = f->foreign ? SHN_UNDEF : 1,
       .st_value = f->foreign ? 0 : begin, .st_size = ctx->text.n - begin};
     if (source->context.runtime_support && !f->foreign)
       symbols[ctx->function_symbols[i]].st_other = 2; /* STV_HIDDEN */

@@ -190,6 +190,16 @@ Additions only; nothing here changes existing code.
   no install scripts, no network use beyond git and curl. See the packages
   guide; `docs/guide/dyn.schema.dcf` is the manifest's schema.
 
+### Fixes
+
+- macOS: a program that imports `core/sync/atomic` and links with the system
+  linker (`DYN_LINKER=external`) no longer fails with duplicate
+  `core.sync.atomic` symbols. In preview 51, the runtime support object's copy
+  of that module was weak, but Apple's ld does not drop a weak copy that
+  shares a section with strong symbols. The macOS support objects now keep the
+  modules they import private. Linux and Windows are unchanged, and the copy
+  there stays weak.
+
 ## 0.1.0-preview.51
 
 One breaking release: the bare-metal and OS-development work, then the
