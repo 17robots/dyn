@@ -1544,13 +1544,50 @@ fn abandon(workers: []Worker, started: usize) usize {
   return started
 }
 
+// The handler and state a typed start binds, in the arena: the one place a
+// request's context becomes *T again.
+struct Bound<T> {
+  state: *T,
+  handler: fn(*http.Response, *const http.Request, *T) !io.IoErr,
+}
+
+fn bound_dispatch<T>(response: *http.Response, request: *const http.Request) !io.IoErr {
+  bound := #cast(*Bound<T>, request.context)
+  try bound.handler(response, request, bound.state)
+}
+
+fn bind<T>(arena: *mem.Arena, handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) *Bound<T> {
+  bound := mem.push<Bound<T>>(arena)
+  bound.state = state
+  bound.handler = handler
+  return bound
+}
+
+// The state a typed start or serve bound, from a request: for the untyped
+// hooks, such as a large_bodies handler, that receive only the request. T
+// must be the state's type.
+pub fn state<T>(request: *const http.Request) *T {
+  return #cast(*Bound<T>, request.context).state
+}
+
+fn route_dispatch<T>(response: *http.Response, request: *const http.Request, table: *http.Router<T>) !io.IoErr {
+  try http.dispatch(table, response, request)
+}
+
 // Starts one event loop per worker, all accepting from listener (made
-// nonblocking here). arena must hold storage_size(config, workers.len) and
-// stay alive, unrewound, until join returns. Workers must be zeroed or joined.
-// Every Request carries context; workers share it, so synchronize mutable state.
-// After a failure the workers that started before it are stopped again. A
-// listener that is not open fails with InvalidInput.
-pub fn start(arena: *mem.Arena, workers: []Worker, listener: *net.Listener, config: Config,
+// nonblocking here). Each request runs handler with state; workers share
+// state, so synchronize what changes. arena must hold storage_size(config,
+// workers.len) and stay alive, unrewound, until join returns. Workers must
+// be zeroed or joined. After a failure the workers that started before it
+// are stopped again. A listener that is not open, or a nil handler, fails
+// with InvalidInput.
+pub fn start<T>(arena: *mem.Arena, workers: []Worker, listener: *net.Listener, config: Config,
+  handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) !io.IoErr {
+  if handler == nil { fail .InvalidInput }
+  try start_raw(arena, workers, listener, config, bound_dispatch<T>, bind(arena, handler, state))
+}
+
+fn start_raw(arena: *mem.Arena, workers: []Worker, listener: *net.Listener, config: Config,
   handler: http.Handler, context: rawptr) !io.IoErr {
   try valid_start(workers, config, handler)
   if listener == nil || !listener.active { fail .InvalidInput }
@@ -1570,7 +1607,13 @@ pub fn start(arena: *mem.Arena, workers: []Worker, listener: *net.Listener, conf
 // of them. Port 0 picks one free port shared by all; read it back with
 // local_port. join closes the listeners. Linux only: elsewhere it fails with
 // Unsupported; use start there, or serve, which does.
-pub fn start_shared(arena: *mem.Arena, workers: []Worker, address: net.Ipv4Address, backlog: usize,
+pub fn start_shared<T>(arena: *mem.Arena, workers: []Worker, address: net.Ipv4Address, backlog: usize,
+  config: Config, handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) !io.IoErr {
+  if handler == nil { fail .InvalidInput }
+  try start_shared_raw(arena, workers, address, backlog, config, bound_dispatch<T>, bind(arena, handler, state))
+}
+
+fn start_shared_raw(arena: *mem.Arena, workers: []Worker, address: net.Ipv4Address, backlog: usize,
   config: Config, handler: http.Handler, context: rawptr) !io.IoErr {
   try valid_start(workers, config, handler)
   for i in 0..workers.len {
@@ -1707,7 +1750,21 @@ pub fn worker_index(response: *http.Response) usize {
 // Where the kernel cannot balance SO_REUSEPORT listeners (macOS, Windows),
 // the workers share one listener through start instead.
 // arena must hold storage_size(config, workers.len).
-pub fn serve(arena: *mem.Arena, workers: []Worker, address: net.Ipv4Address, config: Config, handler: http.Handler,
+pub fn serve<T>(arena: *mem.Arena, workers: []Worker, address: net.Ipv4Address, config: Config,
+  handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) !io.IoErr {
+  if handler == nil { fail .InvalidInput }
+  try serve_raw(arena, workers, address, config, bound_dispatch<T>, bind(arena, handler, state))
+}
+
+// serve with a route table. A router that recorded a bad route fails with
+// its failure before anything listens.
+pub fn serve_router<T>(arena: *mem.Arena, workers: []Worker, address: net.Ipv4Address, config: Config,
+  table: *http.Router<T>) !io.IoErr {
+  if table.failed { fail table.failure }
+  try serve(arena, workers, address, config, route_dispatch<T>, table)
+}
+
+fn serve_raw(arena: *mem.Arena, workers: []Worker, address: net.Ipv4Address, config: Config, handler: http.Handler,
   context: rawptr) !io.IoErr {
   signals := try signal.watch(signal.Set{ interrupt: true, terminate: true })
   defer signal.close(&signals)
@@ -1727,11 +1784,11 @@ pub fn serve(arena: *mem.Arena, workers: []Worker, address: net.Ipv4Address, con
 // cannot balance SO_REUSEPORT listeners.
 fn serve_start(arena: *mem.Arena, workers: []Worker, address: net.Ipv4Address, listener: *net.Listener, config: Config,
   handler: http.Handler, context: rawptr) !io.IoErr {
-  start_shared(arena, workers, address, 1024, config, handler, context) catch err {
+  start_shared_raw(arena, workers, address, 1024, config, handler, context) catch err {
     case err {
       .Unsupported => {
         listener.* = try net.tcp_listen_ipv4(&address, 1024)
-        try start(arena, workers, listener, config, handler, context)
+        try start_raw(arena, workers, listener, config, handler, context)
         return
       }
       _ => { fail err }

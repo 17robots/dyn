@@ -180,14 +180,14 @@ fn search(directory: []const u8) {
   print_json(json.encode(arena, root))
 }
 struct App { quit: atomic.AtomicU32 }
-fn handle(response: *http.Response, request: *const http.Request) !io.IoErr {
+fn handle(response: *http.Response, request: *const http.Request, app: *App) !io.IoErr {
   if bytes.equal(request.method, "GET") && bytes.equal(request.target, "/health") {
     try http.respond(response, "ok\n", http.ResponseOptions{ content_type: "text/plain", close_connection: true })
     return
   }
   if bytes.equal(request.method, "POST") && bytes.equal(request.target, "/quit") {
     try http.respond(response, "bye\n", http.ResponseOptions{ close_connection: true })
-    atomic.store_u32(&#cast(*App, request.context).quit, 1, atomic.SeqCst)
+    atomic.store_u32(&app.quit, 1, atomic.SeqCst)
     return
   }
   if !bytes.equal(request.method, "POST") || !bytes.equal(request.target, "/summarize") {

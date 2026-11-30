@@ -72,3 +72,14 @@ person.
   `zstd.compress(destination, ...)`/`decompress(destination, ...)` and
   `lz4.compress`/`decompress` are `compress_to`/`decompress_to`, returning
   the written slice (by hand for zstd, `dyn fix` for lz4).
+- Web: replace `app.router = http.typed_routes(storage, app)` and the
+  `try http.add(...)` lines with a module-level
+  `routes: [N]http.Route<App> = [http.get("/", index), ...]` and
+  `router := http.router(routes[..], app)`; serve it with
+  `evented.serve_router(arena, workers, address, config, &router)`, or call
+  `http.dispatch(&router, response, request)` from a handler of your own.
+  `evented.serve/start/start_shared(..., binding.handler, binding.context)`
+  become `(..., handler, state)`. `http.form_value` → `http.form`,
+  `query_value` → `query` (`dyn fix`); an optional value is
+  `http.form_or(request, name, storage, "")`. By hand: the table, the serve
+  call, and `query_has`.

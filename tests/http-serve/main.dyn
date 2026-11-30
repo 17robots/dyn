@@ -14,6 +14,13 @@ use "std/thread/pool"
 use "std/thread/posix"
 use "std/time"
 
+struct Site {}
+site: Site
+
+fn page(response: *http.Response, request: *const http.Request, state: *Site) !io.IoErr {
+  try hello(response, request)
+}
+
 fn hello(response: *http.Response, request: *const http.Request) !io.IoErr {
   if bytes.equal(request.path, "/slow") { time.sleep(20 * time.Millisecond) }
   try http.text(response, 200, "hello\n")
@@ -32,7 +39,7 @@ fn main() i32 {
   libc := pool.start_spawned(arena, 2, 16, 64 * mem.KiB, &spawner) catch { return 1 }
   workers: [2]evented.Worker
   // Port 18097: the test connects there.
-  evented.serve(arena, workers[..], net.ipv4(127, 0, 0, 1, 18097), config, hello, nil) catch { return 1 }
+  evented.serve(arena, workers[..], net.ipv4(127, 0, 0, 1, 18097), config, page, &site) catch { return 1 }
   pool.stop(raw) catch { return 1 }
   pool.stop(libc) catch { return 1 }
   io.println("stopped {}", workers.len)

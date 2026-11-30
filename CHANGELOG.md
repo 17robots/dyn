@@ -448,6 +448,23 @@ each source directory.
   `vendor/lz4`'s are `compress_to` and `decompress_to` the same way. `dyn fix`
   rewrites the `use` path; calls on the old caller-buffer forms are fixed by
   hand.
+- (breaking) The web API is data first. A route table is a module-level
+  array, `routes: [N]http.Route<App> = [http.get("/", index), ...]` (with
+  `http.post`, `put`, `patch`, `delete` and `route` for any other method), and
+  `http.router(routes[..], app)` checks it once: a bad pattern sets
+  `router.failed`, `failure` and `failed_route` instead of failing one `add`
+  at a time. `http.dispatch(&router, response, request)` runs it, and
+  `evented.serve_router(arena, workers, address, config, &router)` serves it,
+  refusing a bad table before it listens. `evented.serve`, `start` and
+  `start_shared` take a typed `handler` and its `state: *T` instead of an
+  `http.Handler` and a `rawptr`; `evented.state<T>(request)` gives the state to
+  an untyped hook such as a `large_bodies` handler. `http.form_value` and
+  `query_value` are `http.form` and `http.query` (`dyn fix` renames them), and
+  `http.form_or` and `query_or` take a fallback for a missing value while a
+  malformed one still fails. Removed: `http.Typed`, `Binding`, `bind`,
+  `bind_routes`, `typed_routes`, `TypedRoute` (`Route`), `Routes` (`Router`),
+  `add`, `serve_routes` (`dispatch`), `query_has` (`query_or`), and the
+  public `form_field` and `match_path`.
 - The parser recognizes the expression builtins from the same table,
   `src/builtins.inc`, that the language server reads (`#step` and
   `#syscall` are gone from it), and the language server's snippets indent

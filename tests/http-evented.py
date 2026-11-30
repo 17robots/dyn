@@ -89,7 +89,7 @@ def exercise(port, pooled=False):
     injected = raw(port, b'GET /query?q=a%0D%0ASet-Cookie:+x HTTP/1.1\r\nConnection: close\r\n\r\n')
     assert injected.startswith(b'HTTP/1.1 400') and b'bad header' in injected, injected
 
-    # Typed routes: path parameters, 405 with Allow, fallback.
+    # A route table: path parameters, 405 with Allow, fallback.
     client = http.client.HTTPConnection('127.0.0.1', port, timeout=10)
     client.request('GET', '/users/7/posts/%3Cb%3E?x=1')
     reply = client.getresponse()
@@ -165,7 +165,7 @@ def exercise(port, pooled=False):
     # A second response is refused ("already responded"); the first stands.
     reply = raw(port, b'GET /twice HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n')
     assert reply.count(b'HTTP/1.1 200 OK') == 1 and reply.endswith(b'once\n'), reply
-    # ResponseOptions.cookies and query_has.
+    # ResponseOptions.cookies and query_or.
     reply = raw(port, b'GET /cookies?debug HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n')
     assert b'\r\nSet-Cookie: theme=dark; Path=/\r\n' in reply and b'\r\nSet-Cookie: sid=abc; HttpOnly; SameSite=Lax\r\n' in reply, reply
     assert reply.endswith(b'debug\n'), reply

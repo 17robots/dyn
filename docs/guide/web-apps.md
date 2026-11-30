@@ -11,8 +11,11 @@ shutdown. Each section names the std pieces and the costs they carry. The
 keep-alive connections. All memory is fixed at start from one arena:
 `evented.storage_size(config, workers)` says how much. Each worker's share is
 one block marked `mem.advise_sparse`: buffers cost memory only when used,
-even where the kernel would otherwise back them with 2 MiB huge pages. Handlers have the
-ordinary `http.Handler` shape and run on the worker that owns the connection.
+even where the kernel would otherwise back them with 2 MiB huge pages. A handler
+takes the response, the request and the application state,
+`fn(*http.Response, *const http.Request, *App) !io.IoErr`, and runs on the worker that owns
+the connection. The route table is data: a module-level array of `http.Route` values, checked
+once by `http.router`.
 
 ```dyn
 use "heap/io"
@@ -22,36 +25,35 @@ use "std/net/http"
 use "std/net/http/evented"
 
 struct App {
-  router: http.Routes<App>,
-  routes: [16]http.TypedRoute<App>,
+  visits: u64,
 }
 
 fn health(response: *http.Response, request: *const http.Request, app: *App) !io.IoErr {
   try http.text(response, 200, "ok\n")
 }
 
-fn handle(response: *http.Response, request: *const http.Request, app: *App) !io.IoErr {
-  try http.serve_routes(&app.router, response, request)
-}
+routes: [1]http.Route<App> = [
+  http.get("/health", health),
+]
 
 fn run(app: *App, workers: []evented.Worker) !io.IoErr {
-  app.router = http.typed_routes(app.routes[..], app)
-  try http.add(&app.router, "GET", "/health", health)
-  typed := http.Typed<App>{ state: app, handler: handle }
-  binding := http.bind(&typed)
+  router := http.router(routes[..], app)
   config := evented.default_config()
   arena := mem.arena_alloc(evented.storage_size(config, workers.len) + mem.MiB)
   defer mem.arena_release(arena)
-  // Serves until SIGINT or SIGTERM, then stops and joins the workers.
-  try evented.serve(arena, workers, net.ipv4(127, 0, 0, 1, 8080), config, binding.handler, binding.context)
+  // Serves until SIGINT or SIGTERM, then stops and joins the workers. A bad
+  // route (a pattern that is not a path) fails here, before anything listens.
+  try evented.serve_router(arena, workers, net.ipv4(127, 0, 0, 1, 8080), config, &router)
 }
 ```
 
 `http.text`, `http.json` and `http.redirect` are the usual replies: plain
 text, JSON with `Cache-Control: no-store`, and a 303 that can set cookies.
 `http.respond` takes any status, type, headers and cookies
-(`ResponseOptions.cookies`, a list of `http.Cookie`). `http.query_has(request,
-"debug")` says whether the query names a parameter, with or without a value.
+(`ResponseOptions.cookies`, a list of `http.Cookie`). `http.query(request, "q", storage)`
+decodes a query parameter and fails with `NotFound` when it is absent; `http.query_or(request,
+"q", storage, "")` returns the fallback instead, and still fails when the value is malformed or
+too long. `http.form` and `http.form_or` do the same for an urlencoded body.
 
 A handler that fails before it responds gets a `500 internal server error`
 from the server, and the failure goes to `Config.access_log`; the connection
@@ -70,7 +72,11 @@ each worker its own state, such as a database connection, and it needs no
 lock, because a worker's handlers run one at a time.
 
 Routes match exact paths with `:name` segments (`/posts/:id`, read with
-`http.param`). A path that matches with another method gets 405 with `Allow`.
+`http.param`); `http.get`, `post`, `put`, `patch` and `delete` make them, and `http.route` takes
+any other method. A path that matches with another method gets 405 with `Allow`; no match runs
+`router.fallback`, or answers 404. A handler that does work around routing, such as counting
+requests, calls `http.dispatch(&router, response, request)` itself and is served with
+`evented.serve(..., handler, state)`; `evented.start` and `start_shared` take the same pair.
 A `GET` route also answers `HEAD`: the response sends its head, with the
 `Content-Length` the body would have, and drops the body.
 
@@ -272,7 +278,7 @@ evented server, `http.respond_compressed` takes the encoder and level, and
 
 ## Forms and uploads
 
-`http.form_value` decodes urlencoded fields. `http.multipart` and
+`http.form` and `http.form_or` decode urlencoded fields. `http.multipart` and
 `http.next_part` walk a `multipart/form-data` body; parts borrow it. A request
 larger than `Config.receive_size` borrows one of `Config.upload_count` blocks
 of `Config.upload_size` bytes until it is handled (503 when none is free, 413

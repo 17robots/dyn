@@ -95,8 +95,6 @@ fn main() i32 {
   for i in 0..BigSize {
     app.big[i] = #cast(u8, 'a' + i % 26)
   }
-  typed := http.Typed<App>{ state: app, handler: handle }
-  binding := http.bind(&typed)
   transport := https.transport(context)
   config := evented.default_config()
   config.connections_per_worker = 16
@@ -132,7 +130,7 @@ fn main() i32 {
   // Without a libc-thread spawner, start refuses the OpenSSL transport.
   refused := false
   evented.start_shared(arena, mem.push_array<evented.Worker>(arena, 1), net.ipv4(127, 0, 0, 1, 0), 1,
-    config, binding.handler, binding.context) catch err {
+    config, handle, app) catch err {
     case err {
       .InvalidInput => { refused = true }
       _ => {}
@@ -145,7 +143,7 @@ fn main() i32 {
   spawner := posix.spawner()
   config.spawner = &spawner
   workers := mem.push_array<evented.Worker>(arena, 2)
-  evented.start_shared(arena, workers, net.ipv4(127, 0, 0, 1, 0), 128, config, binding.handler, binding.context) catch {
+  evented.start_shared(arena, workers, net.ipv4(127, 0, 0, 1, 0), 128, config, handle, app) catch {
     io.eprintln("cannot start workers")
     return 1
   }

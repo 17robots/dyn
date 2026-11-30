@@ -17,10 +17,9 @@ use "core/slice"
 const WorkerCount: usize = 4
 const NoteCapacity: usize = 64 * mem.KiB
 
-// Application state, shared by every worker through Request.context.
+// Application state, shared by every worker.
 struct App {
-  router: http.Routes<App>,
-  routes: [4]http.TypedRoute<App>,
+  router: http.Router<App>,
   notes: [NoteCapacity]u8,
   notes_used: usize,
   notes_count: usize,
@@ -81,21 +80,28 @@ fn handle_quit(response: *http.Response, request: *const http.Request, state: *A
   try http.respond(response, "bye\n", http.ResponseOptions{ content_type: "text/plain; charset=utf-8", close_connection: true })
 }
 
+routes: [4]http.Route<App> = [
+  http.get("/health", handle_health),
+  http.get("/notes", handle_list),
+  http.post("/notes", handle_add),
+  http.post("/quit", handle_quit),
+]
+
+fn route(response: *http.Response, request: *const http.Request, state: *App) !io.IoErr {
+  try http.dispatch(&state.router, response, request)
+}
+
 fn main() {
   config := evented.default_config()
   arena := mem.arena_alloc(evented.storage_size(config, WorkerCount) + mem.MiB)
   defer mem.arena_release(arena)
   state := mem.push<App>(arena)
   // Setup and shutdown failures end the program.
-  state.router = http.typed_routes(state.routes[..], state)
-  http.add(&state.router, "GET", "/health", handle_health) catch { #panic("add route") }
-  http.add(&state.router, "GET", "/notes", handle_list) catch { #panic("add route") }
-  http.add(&state.router, "POST", "/notes", handle_add) catch { #panic("add route") }
-  http.add(&state.router, "POST", "/quit", handle_quit) catch { #panic("add route") }
-  binding := http.bind_routes(&state.router)
+  state.router = http.router(routes[..], state)
+  if state.router.failed { #panic("bad route") }
 
   workers := mem.push_array<evented.Worker>(arena, WorkerCount)
-  evented.start_shared(arena, workers, net.ipv4(127, 0, 0, 1, 0), 64, config, binding.handler, binding.context) catch { #panic("start server") }
+  evented.start_shared(arena, workers, net.ipv4(127, 0, 0, 1, 0), 64, config, route, state) catch { #panic("start server") }
   io.println("port {}", evented.local_port(workers))
 
   for atomic.load_u32(&state.quit, atomic.SeqCst) == 0 {

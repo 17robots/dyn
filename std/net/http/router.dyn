@@ -1,78 +1,90 @@
-// Routes: method and path patterns with :name segments, typed handlers.
+// Route tables: method and path patterns with :name segments, typed handlers.
 
 // A GET route also answers HEAD; the response then sends its head only.
 fn method_matches(route: []const u8, method: []const u8) bool {
   return bytes.equal(route, method) || (bytes.equal(route, "GET") && bytes.equal(method, "HEAD"))
 }
 
-// Typed application state. A server stores one Handler and one rawptr; bind
-// pairs them so the cast back to *T lives here, matched by construction, and
-// handlers receive *T directly. The Typed value must stay alive and unmoved
-// while any server uses the Binding.
-pub struct Typed<T> {
-  state: *T,
-  handler: fn(*Response, *const Request, *T) !io.IoErr,
-}
-
-pub struct Binding { handler: Handler, context: rawptr }
-
-fn typed_dispatch<T>(response: *Response, request: *const Request) !io.IoErr {
-  typed := #cast(*Typed<T>, request.context)
-  try typed.handler(response, request, typed.state)
-}
-
-pub fn bind<T>(typed: *Typed<T>) Binding {
-  return Binding{ handler: typed_dispatch<T>, context: typed }
-}
-
-// Typed router. Patterns are exact paths with optional :name segments, each
-// matching one nonempty path segment: "/users/:id/posts/:post". At most
-// MaxParams per pattern. A path that matches with another method gets 405
-// with an Allow header; no match runs fallback, or 404 when fallback is nil.
-pub struct TypedRoute<T> {
+// A route table is data: a module-level array of routes, checked once by
+// router and run by dispatch.
+//
+//   routes: [2]http.Route<App> = [http.get("/", index), http.post("/posts", create)]
+//   router := http.router(routes[..], app)
+//
+// Patterns are exact paths with optional :name segments, each matching one
+// nonempty path segment: "/users/:id/posts/:post", at most MaxParams of
+// them. A path that matches with another method gets 405 with an Allow
+// header; no match runs fallback, or 404 when fallback is nil.
+pub struct Route<T> {
   method: []const u8,
   pattern: []const u8,
   handler: fn(*Response, *const Request, *T) !io.IoErr,
 }
 
-pub struct Routes<T> {
-  routes: []TypedRoute<T>,
-  count: usize,
+pub fn get<T>(pattern: []const u8, handler: fn(*Response, *const Request, *T) !io.IoErr) Route<T> {
+  return Route<T>{ method: "GET", pattern: pattern, handler: handler }
+}
+pub fn post<T>(pattern: []const u8, handler: fn(*Response, *const Request, *T) !io.IoErr) Route<T> {
+  return Route<T>{ method: "POST", pattern: pattern, handler: handler }
+}
+pub fn put<T>(pattern: []const u8, handler: fn(*Response, *const Request, *T) !io.IoErr) Route<T> {
+  return Route<T>{ method: "PUT", pattern: pattern, handler: handler }
+}
+pub fn patch<T>(pattern: []const u8, handler: fn(*Response, *const Request, *T) !io.IoErr) Route<T> {
+  return Route<T>{ method: "PATCH", pattern: pattern, handler: handler }
+}
+pub fn delete<T>(pattern: []const u8, handler: fn(*Response, *const Request, *T) !io.IoErr) Route<T> {
+  return Route<T>{ method: "DELETE", pattern: pattern, handler: handler }
+}
+// A route for any other method.
+pub fn route<T>(method: []const u8, pattern: []const u8, handler: fn(*Response, *const Request, *T) !io.IoErr) Route<T> {
+  return Route<T>{ method: method, pattern: pattern, handler: handler }
+}
+
+// A route table bound to its state. router records the table's first bad
+// route, a pattern that is not a path or has more than MaxParams :name
+// segments, or a nil handler, in failed, failure (InvalidInput) and
+// failed_route; dispatch then fails with failure, and evented.serve_router
+// refuses to listen. Routes and their strings are borrowed.
+pub struct Router<T> {
+  routes: []const Route<T>,
   state: *T,
+  // Runs when no route matches the path; nil answers 404.
   fallback: fn(*Response, *const Request, *T) !io.IoErr,
+  failed: bool,
+  failure: io.IoErr,
+  failed_route: usize,
 }
 
-// Route storage is caller-supplied; method and pattern strings are borrowed.
-pub fn typed_routes<T>(storage: []TypedRoute<T>, state: *T) Routes<T> {
-  return Routes<T>{ routes: storage, state: state }
+pub fn router<T>(routes: []const Route<T>, state: *T) Router<T> {
+  table := Router<T>{ routes: routes, state: state }
+  for i in 0..routes.len {
+    candidate := routes[i]
+    if candidate.handler == nil || candidate.pattern.len == 0 || candidate.pattern[0] != '/' ||
+      pattern_params(candidate.pattern) > MaxParams {
+      table.failed = true
+      table.failure = .InvalidInput
+      table.failed_route = i
+      break
+    }
+  }
+  return table
 }
 
-// Adds a route. A pattern that is not a path or has more than MaxParams
-// :name segments fails with InvalidInput; a full route table with Capacity.
-pub fn add<T>(router: *Routes<T>, method: []const u8, pattern: []const u8, handler: fn(*Response, *const Request, *T) !io.IoErr) !io.IoErr {
-  if handler == nil || pattern.len == 0 || pattern[0] != '/' || pattern_params(pattern) > MaxParams { fail .InvalidInput }
-  if router.count >= router.routes.len { fail .Capacity }
-  router.routes[router.count] = TypedRoute<T>{ method: method, pattern: pattern, handler: handler }
-  router.count += 1
-}
-
-fn routes_dispatch<T>(response: *Response, request: *const Request) !io.IoErr {
-  try serve_routes(#cast(*Routes<T>, request.context), response, request)
-}
-
-// Runs the matching route. Use it from a Typed handler that wraps routing
-// with its own work, such as counting or authentication.
-pub fn serve_routes<T>(router: *Routes<T>, response: *Response, request: *const Request) !io.IoErr {
+// Runs the matching route. A handler that wraps routing with work of its
+// own, such as counting requests, calls it.
+pub fn dispatch<T>(table: *Router<T>, response: *Response, request: *const Request) !io.IoErr {
+  if table.failed { fail table.failure }
   captures: [MaxParams]Header
   allow_storage: [128]u8
   allow := fmt.buffer(allow_storage[..])
-  for i in 0..router.count {
-    candidate := &router.routes[i]
+  for i in 0..table.routes.len {
+    candidate := &table.routes[i]
     count := match_captures(candidate.pattern, request.path, captures[..])
     if count < 0 { continue }
     if method_matches(candidate.method, request.method) {
       if count == 0 {
-        try candidate.handler(response, request, router.state)
+        try candidate.handler(response, request, table.state)
         return
       }
       // Only a pattern with :name segments pays for a Request copy.
@@ -81,7 +93,7 @@ pub fn serve_routes<T>(router: *Routes<T>, response: *Response, request: *const 
         matched.params[k] = captures[k]
       }
       matched.param_count = #cast(usize, count)
-      try candidate.handler(response, &matched, router.state)
+      try candidate.handler(response, &matched, table.state)
       return
     }
     if allow.length > 0 {
@@ -95,16 +107,11 @@ pub fn serve_routes<T>(router: *Routes<T>, response: *Response, request: *const 
       content_type: "text/plain; charset=utf-8", headers: headers[..] })
     return
   }
-  if router.fallback != nil {
-    try router.fallback(response, request, router.state)
+  if table.fallback != nil {
+    try table.fallback(response, request, table.state)
     return
   }
   try respond(response, "not found\n", ResponseOptions{ status: StatusNotFound, content_type: "text/plain; charset=utf-8" })
-}
-
-// Binds a router for a server start, like bind.
-pub fn bind_routes<T>(router: *Routes<T>) Binding {
-  return Binding{ handler: routes_dispatch<T>, context: router }
 }
 
 fn pattern_params(pattern: []const u8) usize {
@@ -115,18 +122,6 @@ fn pattern_params(pattern: []const u8) usize {
     }
   }
   return count
-}
-
-// Matches path against pattern segment by segment, capturing :name segments
-// into request.params. Captures borrow path.
-pub fn match_path(pattern: []const u8, path: []const u8, request: *Request) bool {
-  count := match_captures(pattern, path, request.params[..])
-  if count < 0 {
-    request.param_count = 0
-    return false
-  }
-  request.param_count = #cast(usize, count)
-  return true
 }
 
 // The number of :name captures written to captures, or -1 for no match.
@@ -158,7 +153,7 @@ fn match_captures(pattern: []const u8, path: []const u8, captures: []Header) isi
   return #cast(isize, count)
 }
 
-// Path parameter captured by a Routes pattern, still percent-encoded.
+// Path parameter captured by a route pattern, still percent-encoded.
 // NotFound when the pattern has no such parameter.
 pub fn param(request: *const Request, name: []const u8) []const u8!io.IoErr {
   return try present(find_param(request, name))

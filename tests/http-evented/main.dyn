@@ -22,8 +22,16 @@ const BigSize: usize = 200 * mem.KiB
 struct App {
   quit: atomic.AtomicU32,
   big: []u8,
-  router: http.Routes<App>,
-  route_storage: [4]http.TypedRoute<App>,
+  router: http.Router<App>,
+}
+
+routes: [2]http.Route<App> = [
+  http.get("/users/:id/posts/:post", user_post),
+  http.post("/users", user_create),
+]
+
+fn route(response: *http.Response, request: *const http.Request, state: *App) !io.IoErr {
+  try http.dispatch(&state.router, response, request)
 }
 
 // Test-only plain transport limits kernel buffering so a slow client keeps an
@@ -145,7 +153,7 @@ fn handle(response: *http.Response, request: *const http.Request, app: *App) !io
     // ?q= decoded, escaped into HTML, echoed with a request header as a response header.
     storage: [256]u8
     // No q is an empty search; bad percent-encoding is a bad request.
-    q := http.query_value(request, "q", storage[..]) catch err {
+    q := http.query(request, "q", storage[..]) catch err {
       case err {
         .NotFound => {
           try answer_query(response, request, storage[..0])
@@ -162,7 +170,7 @@ fn handle(response: *http.Response, request: *const http.Request, app: *App) !io
   }
   if bytes.equal(request.path, "/form") {
     storage: [64]u8
-    name := http.form_value(request, "name", storage[..]) catch err {
+    name := http.form(request, "name", storage[..]) catch err {
       case err {
         .NotFound => { try text(response, http.StatusBadRequest, "missing\n") }
         _ => { try text(response, http.StatusBadRequest, "bad form\n") }
@@ -194,7 +202,8 @@ fn handle(response: *http.Response, request: *const http.Request, app: *App) !io
       http.Cookie{ name: "sid", value: "abc", http_only: true, same_site: .Lax },
     ]
     body: []const u8 = "plain\n"
-    if http.query_has(request, "debug") {
+    flag: [8]u8
+    if !bytes.equal(http.query_or(request, "debug", flag[..], "absent") catch "", "absent") {
       body = "debug\n"
     }
     try http.respond(response, body, http.ResponseOptions{ content_type: "text/plain", cookies: cookies[..] })
@@ -223,11 +232,9 @@ fn main() {
   for i in 0..BigSize {
     state.big[i] = #cast(u8, 'a' + i % 26)
   }
-  state.router = http.typed_routes(state.route_storage[..], state)
+  state.router = http.router(routes[..], state)
   state.router.fallback = handle
-  http.add(&state.router, "GET", "/users/:id/posts/:post", user_post) catch { #panic("add route") }
-  http.add(&state.router, "POST", "/users", user_create) catch { #panic("add route") }
-  binding := http.bind_routes(&state.router)
+  if state.router.failed { #panic("bad route") }
   config := evented.default_config()
   config.connections_per_worker = 16
   config.receive_size = 4 * mem.KiB
@@ -249,11 +256,11 @@ fn main() {
   workers := mem.push_array<evented.Worker>(arena, worker_count)
   listener := net.Listener{}
   if shared {
-    evented.start_shared(arena, workers, net.ipv4(127, 0, 0, 1, 0), 128, config, binding.handler, binding.context) catch { #panic("start server") }
+    evented.start_shared(arena, workers, net.ipv4(127, 0, 0, 1, 0), 128, config, route, state) catch { #panic("start server") }
   } else {
     address := net.ipv4(127, 0, 0, 1, 0)
     listener = net.tcp_listen_ipv4(&address, 128) catch { #panic("listen") }
-    evented.start(arena, workers, &listener, config, binding.handler, binding.context) catch { #panic("start server") }
+    evented.start(arena, workers, &listener, config, route, state) catch { #panic("start server") }
   }
   io.println("port {}", evented.local_port(workers))
   for atomic.load_u32(&state.quit, atomic.SeqCst) == 0 {
