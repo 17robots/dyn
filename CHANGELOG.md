@@ -164,6 +164,12 @@ Additions only; nothing here changes existing code.
   the input. `dyn run` no longer prints `built ...` on standard output
   (`--verbose` prints it on standard error). See "Scripts" in the tools
   guide.
+- `std/fiber` works on macOS (x86_64 and aarch64) and Windows (x86_64), with
+  the same API as on Linux: guarded stacks of their own mapping, nesting,
+  isolated fibers. The Windows switch also saves `xmm6`-`xmm15` and the
+  thread's stack bounds in the TEB. `fiber.StackGuard` names the guard
+  size on every platform. A panic message said `fiber.destroy`; it says
+  `fiber.release`.
 
 ## 0.1.0-preview.51
 

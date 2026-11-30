@@ -65,6 +65,35 @@ _dyn_arguments_vector:
 .global _dyn_arguments_length
 _dyn_arguments_length:
     jmp _strlen
+# void dyn_fiber_switch(usize *save, usize load): saves the callee-saved
+# registers on the current stack, stores its pointer in *save and resumes
+# the stack at load. std/fiber/x64.dyn builds a new fiber's first frame so
+# that the switch returns into dyn_fiber_boot with rbx = entry and r12 =
+# argument. The same code as on Linux.
+.global _dyn_fiber_switch
+_dyn_fiber_switch:
+    push %rbp
+    push %rbx
+    push %r12
+    push %r13
+    push %r14
+    push %r15
+    mov %rsp, (%rdi)
+    mov %rsi, %rsp
+    pop %r15
+    pop %r14
+    pop %r13
+    pop %r12
+    pop %rbx
+    pop %rbp
+    ret
+
+.global _dyn_fiber_boot
+_dyn_fiber_boot:
+    mov %r12, %rdi
+    call *%rbx
+    ud2
+
 .section .rodata
 .Lpanic_newline:
     .byte 10

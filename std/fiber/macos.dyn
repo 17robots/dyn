@@ -1,0 +1,21 @@
+#target(kernel: darwin)
+use sys "std/os/macos/sys"
+
+// Bytes of no access below every stack: four 16 KiB pages.
+pub const StackGuard: usize = 65536
+
+// A private anonymous mapping (MAP_PRIVATE|MAP_ANON) of size bytes rounded
+// up to 16 KiB pages, plus the guard below it with no access.
+fn stack_map(size: usize) Stack {
+  total := StackGuard + (size + 16383) / 16384 * 16384
+  address := sys.syscall6(sys.Mmap, 0, total, 3, 4098, -1, 0)
+  if address < 0 { return Stack{ code: address } }
+  base := #cast(*u8, address)
+  _ = sys.syscall3(sys.Mprotect, base, StackGuard, 0)
+  return Stack{ bytes: #slice(base, total) }
+}
+
+fn stack_unmap(bytes: []u8) {
+  if bytes.len == 0 { return }
+  _ = sys.syscall2(sys.Munmap, &bytes[0], bytes.len)
+}

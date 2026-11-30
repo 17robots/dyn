@@ -161,7 +161,7 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `std/thread`, `std/sync` | Arena-backed thread handles, scopes that join every thread; portable synchronization and bounded channels |
 | `std/thread/posix` | Threads from libc's pthreads, for threads that call into C libraries: std/thread's raw Linux kernel threads have no libc thread state. `posix.spawner()` hands them to a server or pool |
 | `std/thread/pool` | Fixed worker pool over a bounded arena queue with typed `submit`, and wait groups |
-| `std/fiber` | Linux stackful fibers: `resume`/`yield_now`, guarded stacks, isolated fibers whose panics stop only the fiber |
+| `std/fiber` | Stackful fibers on Linux, macOS and Windows: `resume`/`yield_now`, guarded stacks, isolated fibers whose panics stop only the fiber |
 | `std/sync/cache` | Per-worker copies of shared data: writers call `changed`, each worker rebuilds when `stale` says so |
 | `std/time` | Monotonic and realtime clocks, durations, deadlines, calendar dates and UTC ISO-8601 |
 | `std/time/zone` | Time zones from TZif files, POSIX rules or the Windows zone; local time, strftime-style formatting and RFC 3339 |
@@ -326,10 +326,25 @@ still queued before it fails with `.Closed`, the one `sync.ChannelErr`. A nil ch
 size, work, &context)` makes a suspended fiber; `fiber.resume` runs it until
 it calls `fiber.yield_now`, finishes or panics, and returns its state.
 Fibers run only inside `resume`, on the resuming thread. A fiber made with
-`create_isolated` (or run by `fiber.run_isolated`) does not stop the process
+`alloc_isolated` (or run by `fiber.run_isolated`) does not stop the process
 when it panics: `resume` returns `Panicked`, and `panic_message` keeps the
-text. The panic does not run the fiber's defers. Fibers are Linux only for
-now (x86-64, AArch64 and RISC-V), and one thread at a time uses them.
+text. The panic does not run the fiber's defers. One thread at a time uses
+fibers.
+
+Fibers work the same on Linux (x86-64, AArch64, RISC-V), macOS (x86-64,
+AArch64) and Windows (x86-64). Each stack is its own mapping with
+`fiber.StackGuard` (64 KiB) of no access below it, so an overflow faults
+instead of writing over other memory; on Linux and macOS a debug build then
+prints `memory fault` and a trace, while on Windows the process ends without
+a report, because the fault handler has no stack left to run on. On Windows
+the stack is committed up front, which counts against the commit limit but
+takes memory only where touched. A switch saves the platform's callee-saved
+registers: on Windows also `xmm6` to `xmm15` and the thread's stack bounds,
+which Windows reads when it handles an exception. A resume and a yield cost
+6.6 ns each on x86-64 Linux and 8.7 ns on x86-64 Windows (under Wine, which
+runs the code natively). The macOS switch is the same machine code as the
+Linux one for each architecture; it is checked by comparing the two, not
+yet run on a Mac.
 
 ### Portable lanes
 

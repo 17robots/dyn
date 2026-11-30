@@ -1,25 +1,28 @@
-#target(kernel: linux)
 // Stackful fibers: functions that can pause with yield_now and continue
 // later, each on a stack of its own. There is no async or await: the code
 // in a fiber is ordinary code. A fiber runs only inside resume, on the
 // thread that resumes it, so fibers on one thread never run at the same
 // time. Programs that do not use this module link none of it.
 //
-//   f := try fiber.create(arena, 65536, work, &state)
-//   defer fiber.destroy(f)
-//   for fiber.resume(f) == fiber.State.Suspended {
+//   f := try fiber.alloc(arena, 65536, work, &state)
+//   defer fiber.release(f)
+//   for fiber.resume(f) == .Suspended {
 //     // work called fiber.yield_now(); do other things, then resume again.
 //   }
 //
-// Each stack is its own mapping with a guard region below it, so an
-// overflow faults instead of writing into other memory. Pages are touched
-// only as the stack grows.
+// Linux (x86_64, aarch64, riscv64), macOS (x86_64, aarch64) and Windows
+// (x86_64) behave the same. Each stack is its own mapping with StackGuard
+// bytes of no access below it, so an overflow faults instead of writing
+// into other memory, and pages cost memory only once the stack reaches
+// them (on Windows the stack is committed, which counts against the commit
+// limit but takes no memory until touched). A switch saves and restores
+// the callee-saved registers of the platform's calling convention, on
+// Windows also the thread's stack bounds, and nothing else.
 //
 // One thread at a time uses this module: the running fiber and the panic
 // hook for isolated fibers are process-wide.
 
 use mem "heap/mem"
-use os "std/os/linux"
 
 pub enum State { Suspended, Running, Done, Panicked }
 
@@ -62,9 +65,14 @@ pub fn alloc_isolated<C>(arena: *mem.Arena, stack_size: usize, work: fn(*C), con
   return try create_untyped(arena, stack_size, #cast(fn(rawptr), work), context, true)
 }
 
+// A stack mapping: bytes is the whole mapping, guard included; the stack is
+// bytes[StackGuard..]. code is the system's negative error code when
+// mapping failed, with bytes empty. Each kernel's file maps and unmaps it.
+struct Stack { bytes: []u8, code: isize }
+
 fn create_untyped(arena: *mem.Arena, stack_size: usize, work: fn(rawptr), context: rawptr, isolated: bool) *Fiber!FiberErr {
-  if stack_size < 4096 || work == nil || stack_size > #max(usize) - os.StackGuard - 4096 { fail .InvalidInput }
-  stack := os.stack_map(stack_size)
+  if stack_size < 4096 || work == nil || stack_size > #max(usize) - StackGuard - 65536 { fail .InvalidInput }
+  stack := stack_map(stack_size)
   if stack.code < 0 { fail .System(stack.code) }
   f := mem.push<Fiber>(arena)
   f.mapping = stack.bytes
@@ -131,13 +139,13 @@ pub fn panic_message(f: *const Fiber) []const u8 {
 }
 
 // Unmaps f's stack. A suspended fiber that has started is abandoned: its
-// defers do not run. Destroying a running fiber panics. Destroying twice
+// defers do not run. Releasing a running fiber panics. Releasing twice
 // does nothing.
 pub fn release(f: *Fiber) {
   if f == nil { return }
-  if f.state == .Running { #panic("fiber.destroy of a running fiber") }
+  if f.state == .Running { #panic("fiber.release of a running fiber") }
   if f.mapping.len == 0 { return }
-  os.stack_unmap(f.mapping)
+  stack_unmap(f.mapping)
   f.mapping = f.mapping[..0]
   if f.state == .Suspended { f.state = .Done }
 }

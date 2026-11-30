@@ -1,0 +1,14 @@
+#target(kernel: linux)
+use os "std/os/linux"
+
+// Bytes of no access below every stack: 64 KiB covers 64 KiB pages.
+pub const StackGuard: usize = os.StackGuard
+
+fn stack_map(size: usize) Stack {
+  mapped := os.stack_map(size)
+  return Stack{ bytes: mapped.bytes, code: mapped.code }
+}
+
+fn stack_unmap(bytes: []u8) {
+  os.stack_unmap(bytes)
+}

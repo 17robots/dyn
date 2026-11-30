@@ -2255,6 +2255,8 @@ needs an operating system.
 - `fn panic_message(f: *const Fiber) []const u8`: The text of the panic that stopped an isolated fiber, cut to 256 bytes;
 - `fn release(f: *Fiber)`: Unmaps f's stack.
 - `fn run_isolated<C>(arena: *mem.Arena, stack_size: usize, work: fn(*C), context: *C) !FiberErr`: Runs work(context) on a new isolated fiber until it finishes, resuming it each time it yields.
+- `const StackGuard: usize = os.StackGuard`: Bytes of no access below every stack: 64 KiB covers 64 KiB pages.
+- `const StackGuard: usize = 65536`: Bytes of no access below every stack: four 16 KiB pages.
 
 ## std/font/system
 

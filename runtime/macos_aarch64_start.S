@@ -78,3 +78,43 @@ _dyn_arguments_vector: b __NSGetArgv
 
 .global _dyn_arguments_length
 _dyn_arguments_length: b _strlen
+
+// void dyn_fiber_switch(usize *save, usize load): saves x19-x30 and d8-d15
+// on the current stack, stores its pointer in *save and resumes the stack at
+// load; x18 belongs to the platform and is left alone. A new fiber's first
+// frame (std/fiber/arm64.dyn) returns into dyn_fiber_boot with x19 = entry
+// and x20 = argument. The same code as on Linux.
+.global _dyn_fiber_switch
+_dyn_fiber_switch:
+    sub sp, sp, #160
+    stp x19, x20, [sp, #0]
+    stp x21, x22, [sp, #16]
+    stp x23, x24, [sp, #32]
+    stp x25, x26, [sp, #48]
+    stp x27, x28, [sp, #64]
+    stp x29, x30, [sp, #80]
+    stp d8, d9, [sp, #96]
+    stp d10, d11, [sp, #112]
+    stp d12, d13, [sp, #128]
+    stp d14, d15, [sp, #144]
+    mov x2, sp
+    str x2, [x0]
+    mov sp, x1
+    ldp x19, x20, [sp, #0]
+    ldp x21, x22, [sp, #16]
+    ldp x23, x24, [sp, #32]
+    ldp x25, x26, [sp, #48]
+    ldp x27, x28, [sp, #64]
+    ldp x29, x30, [sp, #80]
+    ldp d8, d9, [sp, #96]
+    ldp d10, d11, [sp, #112]
+    ldp d12, d13, [sp, #128]
+    ldp d14, d15, [sp, #144]
+    add sp, sp, #160
+    ret
+
+.global _dyn_fiber_boot
+_dyn_fiber_boot:
+    mov x0, x20
+    blr x19
+    brk #0
