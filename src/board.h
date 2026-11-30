@@ -52,7 +52,8 @@ typedef struct DynBoardTag {
 } DynBoard;
 
 /* Reads, checks and resolves a board file; on failure prints
-   "path:line:column: error: ..." and returns false. */
+   "path:line:column: error: ..." and returns false. A path without / and
+   without the .dcf suffix names a shipped board (boards/NAME.dcf). */
 bool dyn_board_load(const char *path, DynBoard *board);
 bool dyn_board_parse(const char *path, const char *text, size_t length, DynBoard *board);
 /* The built-in board of a bare-metal target, or NULL (x86_64-none has none). */

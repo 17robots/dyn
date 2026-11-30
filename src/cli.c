@@ -35,7 +35,7 @@ void dyn_cli_help(const char *command) {
       "  --sample-profile <text profile>  (release builds only)\n"
       "  --backend <auto|native>  independent code generator\n"
       "  --link <object-archive-so-or-.S>  (repeatable explicit FFI input; .S/.s files use the built-in assembler)\n"
-      "  --board <file.dcf>  (bare metal: memory layout, runtime and section placement)\n"
+      "  --board <file.dcf|name>  (bare metal: memory layout, runtime and section placement; a name picks a shipped board)\n"
       "  --runtime <dyn|none>  (bare metal: Dyn's start runtime, or none and the board's entry)\n"
       "  --linker-script <file>  (bare metal: lay the image out with this GNU linker script)\n"
       "Global options:\n  --quiet  --verbose  --timings  --no-cache  "

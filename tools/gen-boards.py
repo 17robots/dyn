@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Embed boards/board.schema.dcf and the built-in boards in src/boards.inc.
+"""Embed boards/board.schema.dcf and every shipped board (boards/*.dcf, for
+--board NAME and the targets' built-in boards) in src/boards.inc.
 --check exits 1 when src/boards.inc is out of date."""
 import sys
 from pathlib import Path
@@ -25,7 +26,9 @@ def generate():
            'static const char *const board_schema_lines[] =',
            literal((ROOT / 'boards/board.schema.dcf').read_text()) + ';',
            'static const struct { const char *name; const char *const lines[64]; } board_defaults[] = {']
-    for name in DEFAULTS:
+    names = sorted(path.stem for path in (ROOT / 'boards').glob('*.dcf') if path.stem != 'board.schema')
+    assert all(name in names for name in DEFAULTS)
+    for name in names:
         out.append(f'  {{"{name}",')
         out.append(literal((ROOT / 'boards' / f'{name}.dcf').read_text()) + '},')
     out.append('};')

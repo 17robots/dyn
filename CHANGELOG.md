@@ -14,6 +14,10 @@ servers so they pick up the new `dyn`.
 
 ## Unreleased
 
+- `--board NAME` picks a shipped board by name (`--board
+  qemu-virt-riscv64-sbi`, `--board uefi-x86_64`): every `boards/*.dcf` is
+  embedded in the compiler. A value with a `/` or the `.dcf` suffix is still
+  a file; an unknown name lists the boards.
 - Board files: `image.format = "efi"` (x86_64-none) builds a PE32+ EFI
   application that UEFI firmware relocates and enters at the program's
   `export fn` entry through a calling-convention stub the linker adds;

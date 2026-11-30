@@ -270,8 +270,30 @@ bool dyn_board_parse(const char *path, const char *text, size_t length, DynBoard
   if (!ok) dyn_board_free(board);
   return ok;
 }
+/* A shipped board by name (boards/NAME.dcf, embedded), with the error
+   listing the names when there is none. */
+static bool board_named(const char *name, DynBoard *board) {
+  for (size_t i = 0; i < sizeof(board_defaults) / sizeof(*board_defaults); ++i) {
+    if (strcmp(board_defaults[i].name, name)) continue;
+    size_t length = 0;
+    char *text = join_lines(board_defaults[i].lines, &length);
+    char path[128];
+    snprintf(path, sizeof(path), "<built-in %s>", name);
+    bool ok = text && dyn_board_parse(path, text, length, board);
+    free(text);
+    return ok;
+  }
+  fprintf(stderr, "error: no shipped board is named '%s'; the boards are", name);
+  for (size_t i = 0; i < sizeof(board_defaults) / sizeof(*board_defaults); ++i)
+    fprintf(stderr, "%s %s", i ? "," : "", board_defaults[i].name);
+  fprintf(stderr, " (a file needs a / or the .dcf suffix)\n");
+  return false;
+}
 bool dyn_board_load(const char *path, DynBoard *board) {
   memset(board, 0, sizeof(*board));
+  /* --board NAME: a word without / and without .dcf names a shipped board. */
+  size_t length = strlen(path);
+  if (!strchr(path, '/') && !(length > 4 && !strcmp(path + length - 4, ".dcf"))) return board_named(path, board);
   FILE *file = fopen(path, "rb");
   if (!file) {
     fprintf(stderr, "error: cannot read board file %s\n", path);

@@ -184,11 +184,21 @@ with tempfile.TemporaryDirectory(prefix='dyn-boards-') as temporary:
             expect(built.read_bytes() == boarded.read_bytes(), f'{target}: built-in board differs from {name}.dcf')
             out = boot(target, built)
             expect(out is None or out.startswith('hello 42 at '), f'{target} {mode}: {out!r}')
+            # --board NAME is the shipped file too.
+            named = work / f'{target}{len(mode)}-named.elf'
+            run(DYN, 'build', hello, '--board', name, '--quiet', '--no-cache', '--output', named, *mode, check=True)
+            expect(named.read_bytes() == boarded.read_bytes(), f'--board {name} differs from {name}.dcf')
         for soft in ('riscv32-none-soft', 'thumbv7em-none-soft'):
             image = work / f'{soft}{len(mode)}.elf'
             run(DYN, 'build', hello, '--target', soft, '--quiet', '--no-cache', '--output', image, *mode, check=True)
             out = boot(soft, image)
             expect(out is None or out.startswith('hello 42 at '), f'{soft} {mode}: {out!r}')
+
+    # Every shipped board can be named; an unknown name lists them.
+    result = run(DYN, 'build', hello, '--board', 'qemu-virt-riscv65', '--quiet', '--output', work / 'x.elf')
+    shipped = sorted(p.stem for p in (ROOT / 'boards').glob('*.dcf') if p.stem != 'board.schema')
+    expect(result.returncode != 0 and "no shipped board is named 'qemu-virt-riscv65'; the boards are " +
+           ', '.join(shipped) in result.stdout, result.stdout)
 
     # The default riscv64 layout: image at 0x80000000, stack the last MiB,
     # heap from the first page after the image up to the stack.

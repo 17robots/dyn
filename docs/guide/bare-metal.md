@@ -124,7 +124,13 @@ heap { region = "ram" }
 
 ```sh
 dyn build app --board boards/qemu-virt-riscv64.dcf --output app.elf
+dyn build app --board qemu-virt-riscv64-sbi --output app.elf
 ```
+
+`--board NAME`, a word without `/` and without the `.dcf` suffix, picks a
+shipped board, embedded in the compiler: `qemu-virt-riscv64`,
+`qemu-virt-riscv64-sbi`, `qemu-virt-riscv32`, `qemu-mps2-an500`,
+`limine-x86_64` and `uefi-x86_64`. Anything else is a file.
 
 A board gives the target (and `--target`, if also given, must agree), the
 memory regions, where the image is linked (`image.region`, `image.address`),
