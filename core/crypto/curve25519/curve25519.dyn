@@ -4,8 +4,8 @@
 //
 // Products are 128 bits wide. multiply_to and square_to are in the file for
 // the build target: one multiply instruction per product, written with #asm,
-// on x86_64 (System V), aarch64 and riscv64; core.multiply_add's four 32-bit
-// products on Windows x86_64 and 32-bit targets (curve25519_portable.dyn).
+// on x86_64, aarch64 and riscv64; core.multiply_add's four 32-bit products on
+// 32-bit targets (curve25519_32bit.dyn).
 //
 // Every operation returns limbs below 2^52 and takes limbs below 2^52, so
 // any chain of them stays in range: a product's columns stay below 2^111,

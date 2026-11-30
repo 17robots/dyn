@@ -5,7 +5,8 @@ first form in the table that has a register there, `mul r8` (AL times the
 register into AX), so `mov rax, {}` then `mul {}` with a u64 constant 300
 multiplied the low bytes. A typed constant now picks its own width; an
 untyped literal is an i32 (`mul r32`); a constant whose width the
-instruction has no form for still takes any. x86-64 Linux."""
+instruction has no form for still takes any. x86-64 Linux, and Windows
+under Wine, where the block's four operands need the wider pool."""
 from asm_targets import available, build_and_run
 
 PROGRAM = '''use "heap/io"
@@ -59,7 +60,7 @@ fn main() {
 # narrow: mul r8 is AX = AL * 3 = 15, bits 16 and up kept, AX of 0x31205 becomes 15: 0x3000f.
 EXPECTED = f'{1228800 ^ 150} 21 {0x3000f} 77000\n'
 ran = []
-for arch in ('x86_64',):
+for arch in ('x86_64', 'windows'):
     if not available(arch):
         print(f'SKIP {arch}: not available here')
         continue

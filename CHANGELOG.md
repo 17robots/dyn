@@ -72,6 +72,14 @@ transparent huge pages set to `always`.
   register (`mov x8, #172` then `svc #0`) and come back as the kernel's
   result. With the result register known, `sys.syscall0` also runs in
   place on AArch64 and RISC-V64 in release builds.
+- Release builds for Windows x64 give `#asm` operands nine registers instead
+  of five: rax, rcx, rdx, r8 and r9, then the callee-saved rsi, rdi, rbx and
+  r12, which the prologue saves when a block uses them. A block that names
+  rax and rdx and had four operands, such as a 128-bit multiply-add, failed
+  with "more register operands than free registers". core/crypto's
+  `multiply_add` no longer adds in memory on Windows, and curve25519's field
+  products use the same `mul` blocks as the other x86-64 targets instead of
+  the four-product portable path.
 
 ## 0.1.0-preview.53
 

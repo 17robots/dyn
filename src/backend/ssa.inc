@@ -1010,10 +1010,13 @@ static bool asm_same_operand(const DynIrProgram *ir, const DynIrExpr *e, uint32_
   return asm_same_place(ir, &ir->expressions[ir->items[e->item_start + i].expression],
                         &ir->expressions[ir->items[e->item_start + j].expression], 0);
 }
-/* Registers an #asm operand may take, in order: caller-saved and allocatable. */
+/* Registers an #asm operand may take, in order: caller-saved and allocatable.
+   Windows x64 has five such; the callee-saved rsi, rdi, rbx and r12 follow,
+   the ones the allocator also uses, which the prologue then saves in the
+   caller's home area (ssa_allocate's used_callee). */
 static size_t asm_pool(const BackendContext *ctx, uint8_t *pool) {
   static const uint8_t x86[] = {X_RAX, X_RCX, X_RDX, X_RSI, X_RDI, X_R8, X_R9};
-  static const uint8_t win64[] = {X_RAX, X_RCX, X_RDX, X_R8, X_R9};
+  static const uint8_t win64[] = {X_RAX, X_RCX, X_RDX, X_R8, X_R9, X_RSI, X_RDI, X_RBX, X_R12};
   static const uint8_t a64[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13};
   static const uint8_t rv[] = {10, 11, 12, 13, 14, 15, 16, 17};
   const uint8_t *from = ctx->a64 ? a64 : ctx->rv64 ? rv : ctx->win64 ? win64 : x86;

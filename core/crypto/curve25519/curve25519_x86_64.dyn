@@ -1,4 +1,4 @@
-#target(arch: x86_64, abi: sysv)
+#target(arch: x86_64)
 
 // Each product: mul leaves rax times its operand in rdx:rax; the first of a
 // column stores it, and add and adc fold the others into the column's low
