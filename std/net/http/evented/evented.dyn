@@ -213,21 +213,21 @@ struct Inbox {
   pending: usize,
 }
 
-pub enum TransportStatus { Ok, WouldRead, WouldWrite, End, Failed }
+pub enum TransportStatus { Ok, WouldRead, WouldWrite, End }
 pub struct TransportIo { count: usize, status: TransportStatus }
 
 // A byte-stream layer over each accepted nonblocking socket, such as TLS.
 // open returns a session handle or nil; the worker calls handshake until Ok,
 // then read and write. WouldRead and WouldWrite mean retry after that
-// readiness, with the same arguments. close releases the session; the worker
+// readiness, with the same arguments; a failure closes the connection. close releases the session; the worker
 // closes the socket itself. All functions run on the worker that owns the
 // connection.
 pub struct Transport {
   data: rawptr,
   open: fn(rawptr, isize) rawptr,
-  handshake: fn(rawptr) TransportIo,
-  read: fn(rawptr, []u8) TransportIo,
-  write: fn(rawptr, []const u8) TransportIo,
+  handshake: fn(rawptr) TransportIo!io.IoErr,
+  read: fn(rawptr, []u8) TransportIo!io.IoErr,
+  write: fn(rawptr, []const u8) TransportIo!io.IoErr,
   close: fn(rawptr),
   // The application protocol the handshake agreed on (TLS ALPN), such as
   // "h2"; nil when the transport has none.
@@ -572,21 +572,19 @@ fn log_failure(worker: *const Worker, request: *const http.Request, err: io.IoEr
   log.write(worker.config.access_log, .Error, "handler failed", fields[..]) catch {}
 }
 
-fn connection_read(connection: *Connection, destination: []u8) TransportIo {
+fn connection_read(connection: *Connection, destination: []u8) TransportIo!io.IoErr {
   if connection.transport != nil {
-    return connection.transport.read(connection.session, destination)
+    return try connection.transport.read(connection.session, destination)
   }
-  worker := connection.worker
-  received := socket.try_receive(connection.descriptor, destination, 0) catch { return TransportIo{ status: .Failed } }
+  received := try socket.try_receive(connection.descriptor, destination, 0)
   if received.blocked { return TransportIo{ status: .WouldRead } }
   if received.count == 0 { return TransportIo{ status: .End } }
   return TransportIo{ count: received.count }
 }
 
-fn connection_write(connection: *Connection, source: []const u8) TransportIo {
-  if connection.transport != nil { return connection.transport.write(connection.session, source) }
-  worker := connection.worker
-  sent := socket.try_send(connection.descriptor, source, 0) catch { return TransportIo{ status: .Failed } }
+fn connection_write(connection: *Connection, source: []const u8) TransportIo!io.IoErr {
+  if connection.transport != nil { return try connection.transport.write(connection.session, source) }
+  sent := try socket.try_send(connection.descriptor, source, 0)
   if sent.blocked { return TransportIo{ status: .WouldWrite } }
   return TransportIo{ count: sent.count }
 }
@@ -641,7 +639,7 @@ fn flush(connection: *Connection) bool {
     if connection.write_pending {
       end = connection.retry_end
     }
-    sent := connection_write(connection, connection.output[connection.sent..end])
+    sent := connection_write(connection, connection.output[connection.sent..end]) catch { return false }
     if sent.status == .WouldWrite {
       connection.write_pending = true
       connection.retry_end = end
@@ -768,7 +766,7 @@ fn reject(connection: *Connection, status: u16, body: []const u8, input: []const
   if handler != nil {
     // What was read of the request: its head when the head fit.
     request := http.Request{}
-    head := http.frame_request_head(input, input.len + 1)
+    head := http.frame_request_head(input, input.len + 1) catch http.FrameResult{}
     if head.status == .Ready {
       request = head.request
     }
@@ -889,30 +887,32 @@ fn serve_buffered(worker: *Worker, index: usize) bool {
   }
   wanted: usize = 0
   for connection.mode == .Http && !connection.writing && !connection.close_after && !connection.failed {
-    framed := http.frame_request_decoding(connection.input[consumed..connection.used], capacity)
+    framed := http.frame_request_decoding(connection.input[consumed..connection.used], capacity) catch err {
+      case err {
+        .TooLarge(_) => {
+          if worker.config.large_body.begin != nil {
+            head := http.frame_request_head(connection.input[consumed..connection.used], capacity) catch http.FrameResult{}
+            if head.status == .Ready {
+              shift_input(connection, consumed)
+              return worker.config.large_body.begin(worker, index, head)
+            }
+          }
+          worker.rejected += 1
+          reject(connection, http.StatusPayloadTooLarge, "request too large\n", connection.input[consumed..connection.used])
+        }
+        _ => {
+          worker.rejected += 1
+          reject(connection, http.StatusBadRequest, "bad request\n", "")
+        }
+      }
+      break
+    }
     if framed.status == .Incomplete {
       wanted = framed.total
       if framed.expect_continue && !connection.continue_sent && framed.total > 0 {
         connection.continue_sent = true
         if !push_bytes(connection, "HTTP/1.1 100 Continue\r\n\r\n") { return false }
       }
-      break
-    }
-    if framed.status == .Invalid {
-      worker.rejected += 1
-      reject(connection, http.StatusBadRequest, "bad request\n", "")
-      break
-    }
-    if framed.status == .Capacity {
-      if worker.config.large_body.begin != nil {
-        head := http.frame_request_head(connection.input[consumed..connection.used], capacity)
-        if head.status == .Ready {
-          shift_input(connection, consumed)
-          return worker.config.large_body.begin(worker, index, head)
-        }
-      }
-      worker.rejected += 1
-      reject(connection, http.StatusPayloadTooLarge, "request too large\n", connection.input[consumed..connection.used])
       break
     }
     connection.continue_sent = false
@@ -951,7 +951,7 @@ fn serve_buffered(worker: *Worker, index: usize) bool {
     } else {
       // No block could ever hold it (a chunked body with no upload pool).
       if worker.config.large_body.begin != nil {
-        head := http.frame_request_head(connection.input[..connection.used], capacity)
+        head := http.frame_request_head(connection.input[..connection.used], capacity) catch http.FrameResult{}
         if head.status == .Ready { return worker.config.large_body.begin(worker, index, head) }
       }
       worker.rejected += 1
@@ -1068,7 +1068,10 @@ fn on_readable(worker: *Worker, index: usize) {
       return
     }
     room := connection.input.len - connection.used
-    received := connection_read(connection, connection.input[connection.used..])
+    received := connection_read(connection, connection.input[connection.used..]) catch {
+      close_connection(worker, index)
+      return
+    }
     if received.status == .WouldRead {
       if !set_interest(worker, index, event.Readable) {
         close_connection(worker, index)
@@ -1128,7 +1131,10 @@ fn on_writable(worker: *Worker, index: usize) {
 
 fn on_handshake(worker: *Worker, index: usize) {
   connection := &worker.connections[index]
-  step := connection.transport.handshake(connection.session)
+  step := connection.transport.handshake(connection.session) catch {
+    close_connection(worker, index)
+    return
+  }
   if step.status == .WouldRead {
     if !set_interest(worker, index, event.Readable) {
       close_connection(worker, index)

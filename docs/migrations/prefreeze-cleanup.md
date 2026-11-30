@@ -160,3 +160,9 @@ person.
   `try qpack.decode_prefix(s)`, and `font.table(data, tag)` needs a `catch`;
   test `table.offset != 0` instead of `table.ok`. Drop reads of
   `regex.Program.valid` and `.error` (by hand).
+- `framed := http.frame_request(input, capacity)` and a check of
+  `framed.status == .Invalid` / `.Capacity` → `framed := http.frame_request(
+  input, capacity) catch err { ... }` (`TooLarge` for capacity); `.Ready` and
+  `.Incomplete` stay. A custom evented `Transport` returns
+  `TransportIo!io.IoErr` and fails instead of returning `.Failed`; the same
+  for `Quic.read`/`write` and `QuicIo` (by hand).

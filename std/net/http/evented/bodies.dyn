@@ -71,7 +71,8 @@ fn body_begin(worker: *Worker, index: usize, head: http.FrameResult) bool {
 
 // The request whose head leads input, with an empty body.
 fn head_request(connection: *Connection) http.Request {
-  framed := http.frame_request_head(connection.input[..connection.body_head], connection.body_head)
+  // The head was framed once already, so it frames again.
+  framed := http.frame_request_head(connection.input[..connection.body_head], connection.body_head) catch http.FrameResult{}
   request := framed.request
   request.context = connection.worker.context
   return request

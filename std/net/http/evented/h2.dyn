@@ -1541,7 +1541,7 @@ fn wait_window(worker: *Worker, connection: *Connection, stream_index: usize) bo
     if clock.monotonic_milliseconds() - started > connection.write_timeout || connection.used == connection.input.len {
       return false
     }
-    received := connection_read(connection, connection.input[connection.used..])
+    received := connection_read(connection, connection.input[connection.used..]) catch { return false }
     if received.status == .WouldRead || received.status == .WouldWrite {
       wanted := socket.PollReadable
       if received.status == .WouldWrite {

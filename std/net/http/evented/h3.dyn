@@ -20,7 +20,7 @@ use qpack "core/net/http/qpack"
 use "core/slice"
 use "std/net/socket"
 
-pub enum QuicStatus { Ok, WouldBlock, End, Failed }
+pub enum QuicStatus { Ok, WouldBlock, End }
 pub struct QuicIo { count: usize, status: QuicStatus }
 // An accepted stream; unidirectional streams carry control and QPACK data.
 pub struct QuicStream { handle: rawptr, id: u64, unidirectional: bool }
@@ -38,10 +38,10 @@ pub struct Quic {
   accept_stream: fn(rawptr) QuicStream,
   // A new server unidirectional stream on a connection, or nil.
   open_stream: fn(rawptr) rawptr,
-  // End: the peer finished the stream; Failed: it was reset or broke.
-  read: fn(rawptr, []u8) QuicIo,
+  // End: the peer finished the stream; a failure: it was reset or broke.
+  read: fn(rawptr, []u8) QuicIo!io.IoErr,
   // Writes what fits; true concludes the stream after source.
-  write: fn(rawptr, []const u8, bool) QuicIo,
+  write: fn(rawptr, []const u8, bool) QuicIo!io.IoErr,
   writable: fn(rawptr) usize,
   reset: fn(rawptr, u64),
   closed: fn(rawptr) bool,
@@ -295,8 +295,7 @@ fn h3_control(worker: *Worker, connection: *Connection) {
     h2.control = quic.open_stream(h2.handle)
     if h2.control == nil { return }
   }
-  written := quic.write(h2.control, h2.control_bytes[h2.control_sent..h2.control_length], false)
-  if written.status == .Failed {
+  written := quic.write(h2.control, h2.control_bytes[h2.control_sent..h2.control_length], false) catch {
     h3_fail(connection, H3InternalError)
     return
   }
@@ -348,7 +347,14 @@ fn h3_read_uni(worker: *Worker, connection: *Connection) bool {
   for i in 0..h2.uni_count {
     for {
       chunk: [512]u8
-      read := quic.read(h2.uni[i], chunk[..])
+      // A reset or broken stream ends like a finished one.
+      read := quic.read(h2.uni[i], chunk[..]) catch {
+        if h2.uni_type[i] == StreamControl {
+          h2.close_code = H3ClosedCriticalStream
+          return false
+        }
+        break
+      }
       if read.status == .WouldBlock { break }
       if read.status != .Ok {
         if h2.uni_type[i] == StreamControl {
@@ -411,19 +417,18 @@ fn h3_read_stream(worker: *Worker, index: usize, stream_index: usize) {
     if stream.handle == nil || stream.ended || (stream.phase != .Receiving && stream.phase != .Large) {
       return
     }
-    read := quic.read(stream.handle, buffer)
-    if read.status == .WouldBlock { return }
-    if read.status == .End {
-      h3_finished(worker, index, stream_index)
-      return
-    }
-    if read.status != .Ok {
+    read := quic.read(stream.handle, buffer) catch {
       stream.reset = true
       if stream.phase == .Large {
         large_end(worker, connection, stream_index, .Closed)
       } else {
         close_stream(worker, connection, stream_index)
       }
+      return
+    }
+    if read.status == .WouldBlock { return }
+    if read.status == .End {
+      h3_finished(worker, index, stream_index)
       return
     }
     connection.last_active = clock.monotonic_milliseconds()
@@ -670,12 +675,11 @@ fn h3_write(worker: *Worker, connection: *Connection, stream_index: usize, sourc
   started := clock.monotonic_milliseconds()
   for at < source.len || conclude {
     last := conclude && at == source.len
-    written := quic.write(handle, source[at..], false)
+    written := quic.write(handle, source[at..], false) catch { return false }
     if last {
-      written = quic.write(handle, source[at..at], true)
+      written = quic.write(handle, source[at..at], true) catch { return false }
     }
     at += written.count
-    if written.status == .Failed { return false }
     if written.status == .Ok && last { return true }
     if written.status == .WouldBlock {
       if !blocking || clock.monotonic_milliseconds() - started > connection.write_timeout { return false }

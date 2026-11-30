@@ -17,7 +17,7 @@ fn finish_failed(w: *const json.Writer) bool {
   return false
 }
 fn request(raw: []const u8) http.Request {
-  framed := http.frame_request(raw, 8192)
+  framed := http.frame_request(raw, 8192) catch { #panic("frame") }
   if framed.status != .Ready {
     #panic("frame")
   }

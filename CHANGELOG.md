@@ -512,6 +512,16 @@ each source directory.
   tell a millisecond count from a nanosecond one: review each call. The
   evented `Config.*_milliseconds` fields and `time.monotonic_milliseconds`
   stay for now.
+- (breaking) Status enums no longer carry failures. `http.frame_request`,
+  `frame_request_decoding` and `frame_request_head` return
+  `FrameResult!parse.ParseErr`: `FrameStatus` is `{Incomplete, Ready}`, a
+  malformed request fails with `Invalid` at its offset (`FrameResult.offset`
+  is gone), and one that can never fit with `TooLarge`. An evented
+  `Transport`'s `handshake`, `read` and `write` return
+  `TransportIo!io.IoErr` (`TransportStatus` loses `Failed`), and the
+  experimental `Quic` hooks return `QuicIo!io.IoErr` (`QuicStatus` loses
+  `Failed`). By hand: a `catch` where code tested `.Invalid`, `.Capacity` or
+  `.Failed`.
 - (breaking) Core decoders fail instead of returning `valid: bool`:
   `binary.uleb128_decode` returns `Decode!` (`Decode` is `{value,
   consumed}`; bare `!` because `core/parse` builds on it),

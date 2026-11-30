@@ -226,10 +226,11 @@ fn request_parts(input: []const u8, head: HttpHead) Request {
   }
 }
 
-pub enum FrameStatus { Incomplete, Ready, Invalid, Capacity }
+// Ready, or Incomplete: read more and frame again.
+pub enum FrameStatus { Incomplete, Ready }
 // On Incomplete with a complete head, total is the request's full length and
 // expect_continue says the client waits for 100 Continue before its body.
-pub struct FrameResult { status: FrameStatus, request: Request, consumed: usize, offset: usize, total: usize, expect_continue: bool,
+pub struct FrameResult { status: FrameStatus, request: Request, consumed: usize, total: usize, expect_continue: bool,
   // frame_request_head: the declared Content-Length, or chunked.
   body_length: usize,
   chunked: bool,
@@ -238,24 +239,26 @@ pub struct FrameResult { status: FrameStatus, request: Request, consumed: usize,
 // Frames one request from bytes already buffered, with no I/O, for callers that
 // own their sockets (event loops). capacity is the most bytes the caller can
 // ever buffer for one request. Ready requests borrow input; consumed is its
-// full length. Incomplete means read more. Chunked request bodies are Invalid.
-pub fn frame_request(input: []const u8, capacity: usize) FrameResult {
+// full length. Incomplete means read more. A malformed request fails with
+// Invalid at its offset, one that can never fit capacity with TooLarge, and a
+// chunked request body is Invalid.
+pub fn frame_request(input: []const u8, capacity: usize) FrameResult!parse.ParseErr {
   scan: usize = 0
   if !head_complete(input, &scan) {
-    if input.len >= capacity { return FrameResult{ status: .Capacity } }
+    if input.len >= capacity { fail .TooLarge(capacity) }
     return FrameResult{ status: .Incomplete }
   }
   parsed := http_parse_head(input, false)
-  if parsed.failed { return FrameResult{ status: .Invalid, offset: parsed.offset } }
-  if parsed.head.chunked { return FrameResult{ status: .Invalid } }
-  return frame_parsed(input, capacity, parsed.head)
+  if parsed.failed { fail .Invalid(parsed.offset) }
+  if parsed.head.chunked { fail .Invalid(0) }
+  return try frame_parsed(input, capacity, parsed.head)
 }
 
 // The rest of frame_request once a complete head without chunked framing is
 // parsed, so callers that parsed it already do not parse it twice.
-fn frame_parsed(input: []const u8, capacity: usize, head: HttpHead) FrameResult {
+fn frame_parsed(input: []const u8, capacity: usize, head: HttpHead) FrameResult!parse.ParseErr {
   if head.header_length > capacity || head.content_length > capacity - head.header_length {
-    return FrameResult{ status: .Capacity }
+    fail .TooLarge(capacity)
   }
   total := head.header_length + head.content_length
   if input.len < total {
@@ -264,7 +267,7 @@ fn frame_parsed(input: []const u8, capacity: usize, head: HttpHead) FrameResult 
       expect_continue: expect.found && bytes.equal_ascii_fold(trim_ows(expect.value), "100-continue") }
   }
   request := request_parts(input, head)
-  if request.method.len == 0 { return FrameResult{ status: .Invalid } }
+  if request.method.len == 0 { fail .Invalid(0) }
   return FrameResult{ status: .Ready, request: request, consumed: total }
 }
 
@@ -272,56 +275,54 @@ fn frame_parsed(input: []const u8, capacity: usize, head: HttpHead) FrameResult 
 // the whole chunked body has arrived it is decoded in place, so input
 // changes; Request.body and Request.raw then hold the decoded body. Until
 // then the result is Incomplete with total one past the bytes at hand.
-pub fn frame_request_decoding(input: []u8, capacity: usize) FrameResult {
+pub fn frame_request_decoding(input: []u8, capacity: usize) FrameResult!parse.ParseErr {
   scan: usize = 0
   if !head_complete(input, &scan) {
-    if input.len >= capacity { return FrameResult{ status: .Capacity } }
+    if input.len >= capacity { fail .TooLarge(capacity) }
     return FrameResult{ status: .Incomplete }
   }
   parsed := http_parse_head(input, false)
-  if parsed.failed { return FrameResult{ status: .Invalid, offset: parsed.offset } }
-  if !parsed.head.chunked { return frame_parsed(input, capacity, parsed.head) }
+  if parsed.failed { fail .Invalid(parsed.offset) }
+  if !parsed.head.chunked { return try frame_parsed(input, capacity, parsed.head) }
   head := parsed.head
-  if head.header_length > capacity { return FrameResult{ status: .Capacity } }
+  if head.header_length > capacity { fail .TooLarge(capacity) }
   empty: [0]u8
   probe := scan_chunked(input[head.header_length..], empty[..], false)
   if probe.scan == .More {
-    if input.len >= capacity { return FrameResult{ status: .Capacity } }
+    if input.len >= capacity { fail .TooLarge(capacity) }
     expect := field(input, head, "Expect")
     return FrameResult{ status: .Incomplete, total: input.len + 1,
       expect_continue: expect.found && bytes.equal_ascii_fold(trim_ows(expect.value), "100-continue") }
   }
-  if probe.scan != .Done {
-    return FrameResult{ status: .Invalid, offset: head.header_length + probe.offset }
-  }
+  if probe.scan != .Done { fail .Invalid(head.header_length + probe.offset) }
   body := input[head.header_length..]
   decoded := scan_chunked(body, body, true)
-  if decoded.scan != .Done { return FrameResult{ status: .Invalid } }
+  if decoded.scan != .Done { fail .Invalid(0) }
   framed := head
   framed.content_length = decoded.count
   request := request_parts(input, framed)
-  if request.method.len == 0 { return FrameResult{ status: .Invalid } }
+  if request.method.len == 0 { fail .Invalid(0) }
   return FrameResult{ status: .Ready, request: request, consumed: head.header_length + probe.consumed }
 }
 
 // Frames only a request's head, for bodies read separately (see ChunkReader).
 // Ready requests borrow input and have an empty body; consumed is the head's
 // length, body_length the declared Content-Length unless chunked is set.
-// Capacity means the head alone exceeds capacity.
-pub fn frame_request_head(input: []const u8, capacity: usize) FrameResult {
+// TooLarge means the head alone exceeds capacity.
+pub fn frame_request_head(input: []const u8, capacity: usize) FrameResult!parse.ParseErr {
   scan: usize = 0
   if !head_complete(input, &scan) {
-    if input.len >= capacity { return FrameResult{ status: .Capacity } }
+    if input.len >= capacity { fail .TooLarge(capacity) }
     return FrameResult{ status: .Incomplete }
   }
   parsed := http_parse_head(input, false)
-  if parsed.failed { return FrameResult{ status: .Invalid, offset: parsed.offset } }
+  if parsed.failed { fail .Invalid(parsed.offset) }
   head := parsed.head
-  if head.header_length > capacity { return FrameResult{ status: .Capacity } }
+  if head.header_length > capacity { fail .TooLarge(capacity) }
   framed := head
   framed.content_length = 0
   request := request_parts(input, framed)
-  if request.method.len == 0 { return FrameResult{ status: .Invalid } }
+  if request.method.len == 0 { fail .Invalid(0) }
   expect := field(input, head, "Expect")
   return FrameResult{ status: .Ready, request: request, consumed: head.header_length,
     expect_continue: expect.found && bytes.equal_ascii_fold(trim_ows(expect.value), "100-continue"),
@@ -358,9 +359,12 @@ pub fn receive(state: *Server) Received!io.IoErr {
     }
     if head_checked && head.chunked {
       // Decoded in place once the whole body is here.
-      framed := frame_request_decoding(state.storage[..state.used], state.storage.len)
-      if framed.status == .Invalid { fail receive_failed(state, .InvalidInput) }
-      if framed.status == .Capacity { fail receive_failed(state, .Capacity) }
+      framed := frame_request_decoding(state.storage[..state.used], state.storage.len) catch err {
+        case err {
+          .TooLarge(_) => { fail receive_failed(state, .Capacity) }
+          _ => { fail receive_failed(state, .InvalidInput) }
+        }
+      }
       if framed.status == .Ready {
         request := framed.request
         request.context = state.context

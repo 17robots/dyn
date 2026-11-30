@@ -43,18 +43,18 @@ fn limited_open(data: rawptr, descriptor: isize) rawptr {
   if sys.syscall5(54, descriptor, 1, 7, &size, 4) < 0 { return nil }
   return #cast(rawptr, descriptor)
 }
-fn limited_handshake(session: rawptr) evented.TransportIo {
+fn limited_handshake(session: rawptr) evented.TransportIo!io.IoErr {
   _ = session
   return evented.TransportIo{}
 }
-fn limited_read(session: rawptr, output: []u8) evented.TransportIo {
-  result := socket.try_receive(#cast(isize, session), output, 0) catch { return evented.TransportIo{ status: .Failed } }
+fn limited_read(session: rawptr, output: []u8) evented.TransportIo!io.IoErr {
+  result := try socket.try_receive(#cast(isize, session), output, 0)
   if result.blocked { return evented.TransportIo{ status: .WouldRead } }
   if result.count == 0 { return evented.TransportIo{ status: .End } }
   return evented.TransportIo{ count: result.count }
 }
-fn limited_write(session: rawptr, source: []const u8) evented.TransportIo {
-  result := socket.try_send(#cast(isize, session), source, 0) catch { return evented.TransportIo{ status: .Failed } }
+fn limited_write(session: rawptr, source: []const u8) evented.TransportIo!io.IoErr {
+  result := try socket.try_send(#cast(isize, session), source, 0)
   if result.blocked { return evented.TransportIo{ status: .WouldWrite } }
   return evented.TransportIo{ count: result.count }
 }

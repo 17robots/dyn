@@ -57,22 +57,18 @@ fn transport_io(attempt: provider.Attempt) evented.TransportIo {
   return evented.TransportIo{ count: attempt.count }
 }
 
-fn failed_io() evented.TransportIo {
-  return evented.TransportIo{ status: .Failed }
-}
-
 fn open(data: rawptr, descriptor: isize) rawptr {
   connection := provider.server_connection_alloc(data, #cast(i32, descriptor)) catch { return nil }
   return connection
 }
 
-fn handshake(session: rawptr) evented.TransportIo {
-  wanted := provider.server_handshake(session) catch { return failed_io() }
+fn handshake(session: rawptr) evented.TransportIo!io.IoErr {
+  wanted := try provider.server_handshake(session)
   return transport_io(provider.Attempt{ want: wanted })
 }
 
-fn read(session: rawptr, destination: []u8) evented.TransportIo {
-  attempt := provider.read(session, destination) catch { return failed_io() }
+fn read(session: rawptr, destination: []u8) evented.TransportIo!io.IoErr {
+  attempt := try provider.read(session, destination)
   result := transport_io(attempt)
   // A successful zero-byte read is the peer's close_notify.
   if result.status == .Ok && result.count == 0 && destination.len > 0 {
@@ -81,8 +77,8 @@ fn read(session: rawptr, destination: []u8) evented.TransportIo {
   return result
 }
 
-fn write(session: rawptr, source: []const u8) evented.TransportIo {
-  attempt := provider.write(session, source) catch { return failed_io() }
+fn write(session: rawptr, source: []const u8) evented.TransportIo!io.IoErr {
+  attempt := try provider.write(session, source)
   return transport_io(attempt)
 }
 
@@ -146,12 +142,10 @@ fn quic_io(attempt: openssl.QuicAttempt) evented.QuicIo {
 }
 
 // A failure from the provider, including a peer reset, ends the stream.
-fn quic_read(stream: rawptr, destination: []u8) evented.QuicIo {
-  attempt := openssl.quic_read(stream, destination) catch { return evented.QuicIo{ status: .Failed } }
-  return quic_io(attempt)
+fn quic_read(stream: rawptr, destination: []u8) evented.QuicIo!io.IoErr {
+  return quic_io(try openssl.quic_read(stream, destination))
 }
 
-fn quic_write(stream: rawptr, source: []const u8, conclude: bool) evented.QuicIo {
-  attempt := openssl.quic_write(stream, source, conclude) catch { return evented.QuicIo{ status: .Failed } }
-  return quic_io(attempt)
+fn quic_write(stream: rawptr, source: []const u8, conclude: bool) evented.QuicIo!io.IoErr {
+  return quic_io(try openssl.quic_write(stream, source, conclude))
 }
