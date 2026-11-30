@@ -435,6 +435,30 @@ needs an operating system.
 - `fn inspect(encoded: []const u8) View!Reason`: All returned slices borrow the original DER, including the envelope.
 - `fn validate(chain: []const []const u8, anchors: []const []const u8, options: Options) Validation`: Exact anchor DER matching permits a directly pinned end certificate.
 
+## core/embedded/fdt
+
+- `enum FdtErr { // No 0xd00dfeed magic, or a version this reader does not know. BadHeader, // Offsets or sizes outside the blob, or a token that cannot be there. Malformed, // No such node, property or entry. NotFound, }`
+- `struct Tree { blob: []const u8, structure: []const u8, strings: []const u8, reservations: []const u8, // The physical id of the CPU the firmware booted on. boot_cpu: u32, }`
+- `struct Node { // Where the node's properties start in the structure block. offset: usize, // With its unit address: "serial@10000000"; the root's is "". name: []const u8, depth: u32, // The cells of this node's reg: its parent's #address-cells and #size-cells. address_cells: u32, size_cells: u32, }`
+- `struct Reg { address: u64, size: u64, }`
+- `fn read(blob: []const u8) Tree!FdtErr`: The blob's header, checked: offsets inside totalsize, version 16 or 17.
+- `fn open(address: usize) Tree!FdtErr`: The blob at address, sized by its own header (dyn_boot_dtb).
+- `fn size(tree: *const Tree) usize`: The blob's bytes, for keeping it out of free memory.
+- `fn root(tree: *const Tree) Node`: The root node.
+- `struct Walk { tree: *const Tree, offset: usize, depth: u32, address_cells: [32]u32, size_cells: [32]u32, ended: bool, failed: bool, }`: Every node in document order: the root, then each node before its children.
+- `fn walk(tree: *const Tree) Walk`
+- `fn next(state: *Walk) Node`
+- `fn find(tree: *const Tree, path: []const u8) Node!FdtErr`: The node at path: "/" is the root, "/soc/serial@10000000" a child of a child.
+- `fn find_compatible(tree: *const Tree, value: []const u8) Node!FdtErr`: The first node in document order whose compatible list has value.
+- `fn property(tree: *const Tree, node: Node, name: []const u8) []const u8!FdtErr`: The value of node's property name, without padding.
+- `fn property_u32(tree: *const Tree, node: Node, name: []const u8) u32!FdtErr`: A property that is one 32-bit cell.
+- `fn property_string(tree: *const Tree, node: Node, name: []const u8) []const u8!FdtErr`: A string property, without its terminating NUL.
+- `fn is_compatible(tree: *const Tree, node: Node, value: []const u8) bool`: Whether value is one of the strings of node's compatible property.
+- `fn reg(tree: *const Tree, node: Node, index: usize) Reg!FdtErr`: Entry index of node's reg: an address and a size in its parent's cells.
+- `fn memory(tree: *const Tree, index: usize) Reg!FdtErr`: Range index over every node whose device_type is "memory", in document order: the RAM the firmware reports.
+- `fn reservation(tree: *const Tree, index: usize) Reg!FdtErr`: Entry index of the memory reservation block (/memreserve/): memory the firmware keeps for itself.
+- `fn reserved(tree: *const Tree, index: usize) Reg!FdtErr`: Range index of the children of /reserved-memory: memory set aside for firmware and devices (OpenSBI's own image, for one).
+
 ## core/embedded/interrupt
 
 - `struct State { value: usize }`: Privileged, single-core interrupt state.

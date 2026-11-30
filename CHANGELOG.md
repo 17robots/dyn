@@ -14,6 +14,11 @@ servers so they pick up the new `dyn`.
 
 ## Unreleased
 
+- New `core/embedded/fdt`: a flattened devicetree reader (`read`/`open`,
+  `find` by path, `find_compatible`, `walk`, properties, `reg` with the
+  parent's cells, `is_compatible`, `memory`, `/memreserve/` and
+  `/reserved-memory` entries). It allocates nothing; RISC-V kernels pass it
+  the runtime's `dyn_boot_dtb`.
 - (breaking) `#syscall` is gone. System calls are library code:
   `sys.syscall0(number)` to `sys.syscall6(number, a, ..., f)` in
   `std/os/linux/sys` and `std/os/macos/sys` take integers or pointers, make

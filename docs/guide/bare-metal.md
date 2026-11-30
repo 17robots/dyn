@@ -474,6 +474,43 @@ follows the runtime's privilege (`sstatus.SIE` in a supervisor runtime).
 `tests/core-arch/sbi` starts hart 1, takes a timer interrupt through the
 trap entry and reads an SBI error, under OpenSBI.
 
+## Devicetree
+
+`core/embedded/fdt` reads a flattened devicetree, the blob firmware hands a
+kernel (QEMU and OpenSBI pass it in `a1`; the RISC-V start runtimes keep it
+as `dyn_boot_dtb`). It allocates and copies nothing: the `Tree`, its `Node`s
+and every property value borrow the blob.
+
+```dyn
+use fdt "core/embedded/fdt"
+
+extern boot_dtb "dyn_boot_dtb": usize
+
+fn console_base() usize!fdt.FdtErr {
+  tree := try fdt.open(boot_dtb)
+  uart := try fdt.find_compatible(&tree, "ns16550a")
+  return #cast(usize, (try fdt.reg(&tree, uart, 0)).address)
+}
+```
+
+- `read(blob)` and `open(address)` check the header (version 17, offsets
+  inside the blob); `root`, `find(tree, "/soc/serial@10000000")` (a
+  component without `@` matches the first node of that name with any unit
+  address, so `"/memory"` finds `memory@80000000`), `find_compatible` and
+  `walk`/`next` (every node in document order, `ended` after the last).
+- `property`, `property_u32`, `property_string` and `is_compatible` read a
+  node's properties; `reg(tree, node, index)` reads its addresses with the
+  parent's `#address-cells` and `#size-cells` (2 and 1 by default).
+- `memory(tree, index)` is the RAM: each `reg` entry of every node whose
+  `device_type` is `"memory"`. `reservation(tree, index)` is the
+  `/memreserve/` block and `reserved(tree, index)` the children of
+  `/reserved-memory` (OpenSBI reserves its own image there).
+
+A missing node, property or entry fails with `NotFound`; a blob with a bad
+header with `BadHeader`, one with offsets or tokens out of place with
+`Malformed`. `tests/fdt.py` checks a generated tree and the blob QEMU
+passes in machine and supervisor mode.
+
 ## Writing a kernel
 
 A kernel builds with a board file: the built-in linker places the image,
