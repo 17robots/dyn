@@ -267,7 +267,8 @@ fn main() {
     #panic("invalid block accepted")
   }
   empty := lz4.compress_to(compressed[..], "") catch { #panic("unexpected failure") }
-  if (lz4.decompress_to(output[..0], empty) catch 1) != 0 {
+  restored := lz4.decompress_to(output[..0], empty) catch { #panic("empty block") }
+  if restored.len != 0 {
     #panic("empty block")
   }
   if lz4.compress_bound(lz4.MaxInput + 1) != 0 {
