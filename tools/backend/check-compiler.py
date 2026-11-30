@@ -49,17 +49,18 @@ fn main() {
         (model/'main.dyn').write_text('pub struct Pair { first:u64, second:u8 }\n')
         original=source.read_text()
         source.write_text('''use "model"
-fn write(text:[]const u8) { _ = #syscall(1,1,&text[0],text.len) }
+use sys "std/os/linux/sys"
+fn write(text:[]const u8) { _ = sys.syscall3(sys.Write, 1, &text[0], text.len) }
 fn main() {
  info:=#typeof(model.Pair)
- if info.kind!=TypeKind.Struct || info.size!=16 || info.alignment!=8 || info.member_count!=2 { #panic("reflection layout") }
+ if info.kind!=TypeKind.Struct || info.size!=16 || info.alignment!=8 || info.fields.len!=2 { #panic("reflection layout") }
  wide:=#typeof(u64)
  narrow:=#typeof(u8)
  if info.fields[0].type_id!=wide.id || info.fields[1].type_id!=narrow.id { #panic("field types") }
  write(info.name)
  write(info.fields[0].name)
  write(info.fields[1].name)
- if #syscall(999999)!=-38 { #panic("raw syscall") }
+ if sys.syscall0(999999)!=-38 { #panic("raw syscall") }
 }
 ''')
         observed=[]

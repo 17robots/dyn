@@ -10,7 +10,7 @@ import tempfile
 ROOT=Path(__file__).resolve().parents[2]
 DYN=Path(os.environ.get('DYN',ROOT/'build/dyn')).resolve()
 CC=shlex.split(os.environ.get('CC','cc'))
-SOURCE='''
+SOURCE='''use sys "std/os/linux/sys"
 struct Pair { a:u64,b:u64 }
 struct Box { value:Pair }
 pub counter:u64
@@ -43,14 +43,14 @@ pub fn mutate(value:u64) u64 { pair.a=value
 items[1]=value
 foreign_value=value
 return pair.a+items[1]+foreign_value }
-pub fn pid() isize { return #syscall(39) }
-pub fn unknown_syscall() isize { return #syscall(999999) }
-pub fn write_text() isize { return #syscall(1,1,&text[0],text.len) }
+pub fn pid() isize { return sys.syscall0(sys.Getpid) }
+pub fn unknown_syscall() isize { return sys.syscall0(999999) }
+pub fn write_text() isize { return sys.syscall3(sys.Write, 1, &text[0], text.len) }
 pub fn reflect() u64 {
   info:=#typeof(Pair)
   if info.kind!=TypeKind.Struct { #panic("reflection kind") }
   if info.fields[0].name[0]!='a' || info.fields[1].name[0]!='b' { #panic("reflection fields") }
-  return #cast(u64, (info.size+info.member_count+info.fields.len+info.name.len))
+  return #cast(u64, (info.size+info.fields.len+info.name.len))
 }
 '''
 PROVIDER='unsigned long backend_foreign_value=11;\n'
@@ -73,7 +73,7 @@ def main():
             oracle=root/(mode+'-compiler.so');run([DYN,'build',root,'--no-check-overflow','--shared','--'+mode,'--no-cache','--jobs','1','--link',provider_obj,'--link',collisions_obj,'--output',oracle])
             for path in (oracle,):
                 lib=ctypes.CDLL(str(path))
-                for name,expected in (('state',76),('pid',os.getpid()),('unknown_syscall',-38),('reflect',24),('constants',62)):
+                for name,expected in (('state',76),('pid',os.getpid()),('unknown_syscall',-38),('reflect',22),('constants',62)):
                     f=getattr(lib,name);f.argtypes=[];f.restype=ctypes.c_int64
                     actual=f();assert actual==expected,(mode,path,name,actual,expected);checks+=1
                 f=lib.mutate;f.argtypes=[ctypes.c_uint64];f.restype=ctypes.c_uint64
