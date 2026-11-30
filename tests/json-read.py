@@ -189,7 +189,7 @@ fn parse(arena: *mem.Arena, source: []const u8) Parsed {
  }
  return Parsed{ root: root }
 }
-pub fn json_read_selected_kind(v:*const json.Value) u8 { return json.kind(v) }
+pub fn json_read_selected_kind(v:*const json.Value) json.Kind { return json.kind(v) }
 fn require(ok:bool) { if !ok { #panic("JSON read target") } }
 fn more(it:*json.Iterator) bool {
 _=json.next(it)

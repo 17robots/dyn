@@ -205,7 +205,7 @@ def main():
         completed += 1
     if completed:
         print(f'PASS bare-ssa-soft: {completed}/2 targets; per target 2 aggregate + 4 arithmetic guests; '
-              'Thumb adds 2 checked-panic guests (4 cleanups each); 164 aggregate and 9 arithmetic SSA names', flush=True)
+              'Thumb adds 2 checked-panic guests (no defers run); 164 aggregate and 9 arithmetic SSA names', flush=True)
     else:
         print('SKIP bare-ssa-soft: no QEMU targets executed', flush=True)
 
