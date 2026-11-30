@@ -14,6 +14,10 @@ servers so they pick up the new `dyn`.
 
 ## Unreleased
 
+- Fix: a debug build whose entry is a board's `export fn` (x86_64-none
+  under Limine or UEFI) printed a panic's message but no stack trace when
+  the entry was compiled by the SSA emitter: only `main` started the trace
+  table there. The entry now starts it as `main` does.
 - `--board NAME` picks a shipped board by name (`--board
   qemu-virt-riscv64-sbi`, `--board uefi-x86_64`): every `boards/*.dcf` is
   embedded in the compiler. A value with a `/` or the `.dcf` suffix is still

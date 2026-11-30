@@ -3926,8 +3926,9 @@ static void ssa_build(Ssa *s) {
   }
   if (next != count) { SSA_GIVE_UP(s); return; }
   }
-  if (ctx->trace_table && f->is_main) {
-    /* dyn_trace_start(&header), before global initializers can panic; the
+  if (ctx->trace_table && (f->is_main || (size_t)(f - ir->functions) == ctx->entry_function)) {
+    /* dyn_trace_start(&header), before global initializers can panic, in
+       main or the board's export fn entry, as the tree emitter does; the
        emitter supplies the argument. */
     ssa_emit(s, SO_CALL, SC_NONE, -1, -1, -1, 1, 1);
     s->calls = true;
