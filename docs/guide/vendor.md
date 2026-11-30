@@ -62,6 +62,45 @@ qualification; other operating systems need adapter builds and native tests.
 The authoritative manifest (`compiler/vendor/providers.json` in source;
 `share/dyn/vendor/providers.json` in an installed SDK) records immutable upstream revisions.
 
+## Compute: ggml and Vulkan
+
+| Import | Provider | Implemented surface | Ownership |
+| --- | --- | --- | --- |
+| `vendor/ggml` | ggml 1.1.1 (pinned; `VENDOR_PACKAGES=ggml just vendor-libs`) | GGUF models (`load`, `weight`, `metadata_u32`, `metadata_text`), contexts, f32 vectors and matrices, `mul_mat`, `add`, `relu`, `soft_max`, graphs and CPU `compute` | ggml owns contexts, models and tensors; a tensor lives until its context is freed or its model closed |
+| `vendor/vulkan/compute` | the system Vulkan loader, Vulkan 1.0 core | `open` (the first device with a compute queue), `name`, `device_type`, host-visible mapped storage buffers (`buffer`, `bytes`, `words`, `floats`), kernels from SPIR-V words with one storage buffer per binding (`kernel`), `dispatch` (record, submit, wait), destroy functions | the driver owns every object; destroy kernels and buffers before `close` |
+
+```dyn
+use io "heap/io"
+use compute "vendor/vulkan/compute"
+
+fn double_all(gpu: *compute.Gpu, spirv: []const u32, values: []f32) !io.IoErr {
+  data := try compute.buffer(gpu, #cast(u64, values.len * 4))
+  for x, i in values {
+    compute.floats(&data)[i] = x
+  }
+  buffers := [data]
+  kernel := try compute.kernel(gpu, spirv, buffers[..])
+  try compute.dispatch(gpu, &kernel, #cast(u32, (values.len + 63) / 64), 1, 1)
+  for *x, i in values {
+    x.* = compute.floats(&data)[i]
+  }
+  compute.destroy_kernel(gpu, &kernel)
+  compute.destroy_buffer(gpu, &data)
+}
+```
+
+`vendor/vulkan/compute` is pure Dyn over the loader's exported core
+functions: its Vulkan structures are the C layouts, each size pinned with
+`#assert` and compared with `vulkan_core.h` by `tests/vulkan-compute.py`
+when the headers are installed. A Vulkan error fails with `Library(code)`,
+the negative `VkResult`. `tests/vulkan-compute.py` runs
+`tests/vulkan-compute` (a SPIR-V kernel over three buffers of 4096 floats)
+on Mesa's lavapipe (the CPU) when installed or named by
+`DYN_TEST_VULKAN_ICD`, and on the default device; this workspace's runs
+used lavapipe, an NVIDIA GPU and RADV. `vendor/ggml`'s notes are in
+[its README](../../vendor/ggml/README.md); `tests/vendor-ggml.py` skips the
+run, visibly, when ggml is not built.
+
 ## Building providers
 
 Install development packages for the providers you use, including unversioned

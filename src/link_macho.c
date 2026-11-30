@@ -103,6 +103,7 @@ typedef struct {
 } MBytes;
 typedef struct {
   const char *output_path;
+  unsigned platform, minimum; /* DynMachOOptions: LC_BUILD_VERSION's platform and minos. */
   bool shared;
   uint32_t cpu;
   char error[512];
@@ -1421,8 +1422,10 @@ static bool write_output(MLinker *linker, const char *entry_name, const char *in
   ok = ok && bytes_append(&commands, uuid, 24);
   uint8_t build[24] = {0};
   write32(build, LC_BUILD_VERSION); write32(build + 4, 24);
-  write32(build + 8, 1); /* PLATFORM_MACOS */
-  write32(build + 12, 0x000f0000); write32(build + 16, 0x000f0000);
+  /* PLATFORM_MACOS, PLATFORM_IOS or PLATFORM_IOSSIMULATOR; minos and sdk. */
+  write32(build + 8, linker->platform ? linker->platform : 1);
+  write32(build + 12, linker->minimum ? linker->minimum : 0x000f0000);
+  write32(build + 16, linker->minimum ? linker->minimum : 0x000f0000);
   ok = ok && bytes_append(&commands, build, 24);
   if (executable) {
     MSymbol *entry = entry_name ? symbol_find(linker, entry_name) : NULL;
@@ -1589,7 +1592,8 @@ bool dyn_link_macho_supported(const char *path) {
 }
 
 int dyn_link_macho(const char *const *inputs, size_t input_count, const char *output, const DynMachOOptions *options) {
-  MLinker linker = {.output_path = output, .shared = options->shared};
+  MLinker linker = {.output_path = output, .shared = options->shared, .platform = options->platform,
+                    .minimum = options->minimum};
   bool ok = true;
   for (size_t i = 0; ok && i < input_count; ++i) ok = load_input(&linker, inputs[i]);
   ok = ok && resolve_archives(&linker) && assign_outputs(&linker) && plan(&linker) &&

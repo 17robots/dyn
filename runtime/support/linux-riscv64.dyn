@@ -30,3 +30,12 @@ fn mmap_number() i64 {
 fn write_number() i64 {
   return 64
 }
+fn openat_number() i64 {
+  return 56
+}
+fn close_number() i64 {
+  return 57
+}
+fn read_number() i64 {
+  return 63
+}

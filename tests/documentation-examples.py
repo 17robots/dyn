@@ -17,7 +17,9 @@ programs = [(path, source) for path in documents
             for source in re.findall(r'^```dyn\n(.*?)^```', path.read_text(), re.M | re.S)
             if re.search(r'\bfn main\s*\(', source)
             # Raw vendor bindings are generated per machine by `just vendor-bindings`.
-            and not re.search(r'^use (?:[A-Za-z_][A-Za-z0-9_]* )?"vendor/[^"]*/raw"', source, re.M)]
+            and not re.search(r'^use (?:[A-Za-z_][A-Za-z0-9_]* )?"vendor/[^"]*/raw"', source, re.M)
+            # Browser programs run in a browser; documentation-snippets.py checks them.
+            and '"std/browser' not in source]
 assert sum(path == ROOT / 'docs/guide/memory-patterns.md' for path, _ in programs) == 5
 with tempfile.TemporaryDirectory(prefix='dyn-doc-examples-') as temporary:
     for index, (document, source) in enumerate(programs):

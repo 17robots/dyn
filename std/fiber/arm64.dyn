@@ -1,4 +1,4 @@
-#target(kernel: linux, arch: aarch64)
+#target(family: unix, arch: aarch64)
 
 extern fn fiber_boot "dyn_fiber_boot"()
 

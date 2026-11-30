@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>wasm-browser-app</title>
+</head>
+<body>
+<script type="module">
+// tests/wasm-browser-app.py's check in a real browser: two clicks, then the
+// label and the canvas's first row, read back with getImageData.
+import { start } from './app.js';
+await start();
+const button = document.querySelector('button');
+button.click();
+button.click();
+setTimeout(() => {
+  const pixels = document.querySelector('canvas').getContext('2d').getImageData(0, 0, 4, 1).data;
+  console.log('DYN-RESULT ' + document.getElementById('label').textContent + ' ' + Array.from(pixels).join(','));
+}, 500);
+</script>
+</body>
+</html>

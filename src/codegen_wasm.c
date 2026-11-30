@@ -1739,12 +1739,16 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
     g.fn_type[i] =
         signature(&g, f->is_main ? DYN_TYPE_I32 : f->return_type, args, n);
     free(args);
+    /* A browser app's main is exported as "main" for its JavaScript glue
+       to call after dyn_initialize; WASI's _start calls __original_main. */
+    bool browser = !strcmp(dyn_context_target(&source->context)->kernel, "browser");
     const char *name =
-        f->is_main     ? "__original_main"
+        f->is_main     ? (browser ? "main" : "__original_main")
         : (f->foreign || f->exported) && f->link_name ? f->link_name
         : f->symbol ? f->symbol
                        : f->name; /* Root functions keep their own names; others heap.io.println. */
-    bool exp = f->exported || (f->is_public && !f->foreign && !dyn_module_prefix_length(f->name, strlen(f->name)));
+    bool exp = f->exported || (f->is_main && browser) ||
+               (f->is_public && !f->foreign && !dyn_module_prefix_length(f->name, strlen(f->name)));
     g.fn_symbol[i] = symbol(&g, name, 0,
                             f->foreign ? 0x10
                             : exp      ? 0x20

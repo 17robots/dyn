@@ -53,6 +53,8 @@ fn mapping_protect(bytes: []u8, from: usize, to: usize, accessible: bool) bool {
  _ = to
  _ = accessible
  return true }
+fn mapping_retire(bytes: []u8) bool { _ = bytes
+ return false }
 fn mapping_thread_id() u64 { return 0 }
 fn mapping_check_lifetimes() bool { return false }
 fn mapping_release(bytes: []u8) isize { mock_releases += 1

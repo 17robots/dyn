@@ -205,6 +205,8 @@ typedef struct {
   const char *interpreter;
   const char *runpath;
   uint32_t runpath_string;
+  const char *soname; /* DynLinkOptions.soname: a shared library's DT_SONAME. */
+  uint32_t soname_string;
   uint64_t base, data_base, image_end, data_end;
   LinkShared **shareds;
   size_t shared_count, shared_capacity;
@@ -394,7 +396,8 @@ static bool set_machine(Linker *linker, const char *path, uint16_t machine) {
     return fail(linker, "'%s' is for a different architecture than the other inputs%s", path, "");
   linker->machine = machine;
   bool arm = machine == MACHINE_AARCH64, riscv = machine == MACHINE_RISCV;
-  linker->page = arm ? 0x10000 : 0x1000;
+  /* AArch64 Linux allows 64 KiB pages; bare metal images use 4 KiB. */
+  linker->page = arm && !linker->bare ? 0x10000 : 0x1000;
   linker->copy_type = riscv ? R_RISCV_COPY : arm ? R_AARCH64_COPY : R_X86_64_COPY;
   linker->glob_dat_type = riscv ? R_RISCV_64 : arm ? R_AARCH64_GLOB_DAT : R_X86_64_GLOB_DAT;
   linker->jump_slot_type = riscv ? R_RISCV_JUMP_SLOT : arm ? R_AARCH64_JUMP_SLOT : R_X86_64_JUMP_SLOT;
@@ -1590,6 +1593,10 @@ static bool plan_dynamic(Linker *linker) {
     symbol->dynstr = dynstr_add(linker, symbol->name);
     if (symbol->dynstr == UINT32_MAX) return fail(linker, "out of memory%s%s", "", "");
   }
+  if (linker->soname) {
+    linker->soname_string = dynstr_add(linker, linker->soname);
+    if (linker->soname_string == UINT32_MAX) return fail(linker, "out of memory%s%s", "", "");
+  }
   if (linker->runpath) {
     linker->runpath_string = dynstr_add(linker, linker->runpath);
     if (linker->runpath_string == UINT32_MAX) return fail(linker, "out of memory%s%s", "", "");
@@ -1630,7 +1637,7 @@ static bool plan_dynamic(Linker *linker) {
     libraries += any;
   }
   size_t symbols = linker->dynsym_count + 1;
-  linker->dynamic_entries = (linker->lazy_plt ? 2 : 0) + (linker->runpath ? 1 : 0) + needed + 5 + 3 + 1 + (linker->shared_output ? 0 : 1) + 2 +
+  linker->dynamic_entries = (linker->lazy_plt ? 2 : 0) + (linker->runpath ? 1 : 0) + (linker->soname ? 1 : 0) + needed + 5 + 3 + 1 + (linker->shared_output ? 0 : 1) + 2 +
                             (linker->outputs[OUT_INIT_ARRAY].count ? 2 : 0) +
                             (linker->outputs[OUT_FINI_ARRAY].count ? 2 : 0) + (linker->need_count ? 3 : 0);
   bool ok = (linker->shared_output || synthetic(linker, OUT_INTERP, strlen(linker->interpreter) + 1, 1)) &&
@@ -2490,6 +2497,7 @@ static void fill_dynamic(Linker *linker) {
   for (size_t l = 0; l < linker->shared_count; ++l)
     if (linker->shareds[l]->used) DYNAMIC_ENTRY(DT_NEEDED, linker->shareds[l]->name_string);
   if (!linker->shared_output) DYNAMIC_ENTRY(DT_DEBUG, 0);
+  if (linker->soname) DYNAMIC_ENTRY(DT_SONAME, linker->soname_string);
   if (linker->runpath) DYNAMIC_ENTRY(DT_RUNPATH, linker->runpath_string);
   if (linker->outputs[OUT_INIT_ARRAY].count) {
     DYNAMIC_ENTRY(DT_INIT_ARRAY, linker->outputs[OUT_INIT_ARRAY].address);
@@ -2694,11 +2702,28 @@ static bool linux_image_header(Linker *linker, const char *entry_name) {
   if (!entry || !entry->defined) return fail(linker, "the Linux Image has no entry symbol%s%s", "", "");
   uint64_t base = linker->image_header.address, target = symbol_address(entry);
   int64_t offset = (int64_t)(target - base);
+  uint8_t *h = linker->image_header_bytes;
+  if (linker->machine == MACHINE_AARCH64) {
+    /* The arm64 Image header (Documentation/arch/arm64/booting.rst): code0
+       is a b to the entry, text_offset the offset from the 1 GiB boundary
+       below (from a 2 MiB-aligned base, so the loader puts the image where
+       it was linked when RAM starts on that boundary), image_size the
+       memory the image needs, flags little-endian, 4 KiB pages, base near
+       the start of RAM; then the magic "ARM\x64". */
+    if (offset <= 0 || offset >= (1 << 27) || (offset & 3))
+      return fail(linker, "the Linux Image's entry is not within 128 MiB after its header%s%s", "", "");
+    memset(h, 0, 64);
+    write32(h, 0x14000000u | (uint32_t)(offset >> 2));
+    write64(h + 8, base & ((UINT64_C(1) << 30) - 1));
+    write64(h + 16, align_up(linker->image_top, 4096) - base);
+    write64(h + 24, 2); /* bit 0 little-endian, bits 1-2 4 KiB pages, bit 3 placement near the start of RAM */
+    memcpy(h + 56, "ARM\x64", 4);
+    return true;
+  }
   if (offset <= 0 || offset >= (1 << 20) || (offset & 1))
     return fail(linker, "the Linux Image's entry is not within 1 MiB after its header%s%s", "", "");
   uint32_t u = (uint32_t)offset;
   uint32_t jump = 0x6f | ((u >> 12) & 255) << 12 | ((u >> 11) & 1) << 20 | ((u >> 1) & 1023) << 21 | ((u >> 20) & 1) << 31;
-  uint8_t *h = linker->image_header_bytes;
   memset(h, 0, 64);
   write32(h, jump);
   write64(h + 8, base & ((UINT64_C(1) << 30) - 1));
@@ -3075,7 +3100,8 @@ int dyn_link_elf(const char *const *inputs, size_t input_count, const char *outp
                    .data_base = options->data_base, .image_end = options->image_end, .data_end = options->data_end,
                    .interpreter = options->interpreter ? options->interpreter : "/lib64/ld-linux-x86-64.so.2",
                    .base = options->shared ? 0 : options->base || options->bare ? options->base : IMAGE_BASE,
-                   .bare = !options->shared && (options->base || options->bare), .options = options};
+                   .bare = !options->shared && (options->base || options->bare), .options = options,
+                   .soname = options->shared ? options->soname : NULL};
   const char *entry = options->shared ? NULL : options->entry;
   /* An EFI application's headers take the first page of its address space. */
   if (options->efi) linker.base += 4096;

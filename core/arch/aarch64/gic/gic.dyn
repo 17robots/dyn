@@ -1,0 +1,68 @@
+#target(arch: aarch64, kernel: none)
+// The basics of an Arm GICv2 interrupt controller: its distributor routes
+// and enables interrupts, each core's CPU interface signals them, and a
+// handler acknowledges an interrupt (its ID) and ends it. QEMU virt has a
+// GICv2 by default (-machine virt,gic-version=2) at 0x08000000 and
+// 0x08010000; the devicetree's "arm,cortex-a15-gic" node gives the
+// addresses elsewhere. Interrupts 0-15 are software generated (SGI), 16-31
+// private to each core (PPI, such as the timers), 32 and up shared (SPI).
+// Uses core/embedded/mmio; the descriptor borrows the registers.
+
+use mmio "core/embedded/mmio"
+
+pub struct Gic {
+  distributor: usize,
+  cpu: usize,
+}
+
+// The EL1 physical timer's interrupt (PPI 14) and the virtual timer's
+// (PPI 11).
+pub const TimerPhysical: u32 = 30
+pub const TimerVirtual: u32 = 27
+// What acknowledge returns when no interrupt is pending.
+pub const Spurious: u32 = 1023
+
+pub fn qemu_virt() Gic {
+  return Gic{ distributor: 0x08000000, cpu: 0x08010000 }
+}
+
+// Turns the distributor on (every interrupt still disabled until enable)
+// and this core's interface, which then signals every priority.
+pub fn init(gic: *const Gic) {
+  mmio.store_u32(gic.distributor, 1)
+  cpu_init(gic)
+}
+
+// A second core's CPU interface: priority mask open, signalling on.
+pub fn cpu_init(gic: *const Gic) {
+  mmio.store_u32(gic.cpu + 0x4, 0xff)
+  mmio.store_u32(gic.cpu, 1)
+}
+
+pub fn enable(gic: *const Gic, id: u32) {
+  mmio.store_u32(gic.distributor + 0x100 + #cast(usize, id / 32) * 4, #cast(u32, 1) << (id % 32))
+}
+
+pub fn disable(gic: *const Gic, id: u32) {
+  mmio.store_u32(gic.distributor + 0x180 + #cast(usize, id / 32) * 4, #cast(u32, 1) << (id % 32))
+}
+
+// 0 is the highest priority, 0xff the lowest.
+pub fn set_priority(gic: *const Gic, id: u32, priority: u8) {
+  mmio.store_u8(gic.distributor + 0x400 + #cast(usize, id), priority)
+}
+
+// The cores (bit n: CPU interface n) a shared interrupt goes to.
+pub fn set_targets(gic: *const Gic, id: u32, cores: u8) {
+  mmio.store_u8(gic.distributor + 0x800 + #cast(usize, id), cores)
+}
+
+// Takes the highest-priority pending interrupt: its ID, or Spurious. Pass
+// the value to end once handled.
+pub fn acknowledge(gic: *const Gic) u32 {
+  return mmio.load_u32(gic.cpu + 0xc) & 0x3ff
+}
+
+pub fn end(gic: *const Gic, id: u32) {
+  mmio.store_u32(gic.cpu + 0x10, id)
+}

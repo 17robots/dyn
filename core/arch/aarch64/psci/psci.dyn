@@ -1,0 +1,88 @@
+#target(arch: aarch64, kernel: none)
+// Calls to the PSCI firmware (the Arm Power State Coordination Interface):
+// its version, starting and stopping cores, and powering the system off or
+// resetting it. The conduit is the devicetree's /psci method: hvc when a
+// hypervisor (or QEMU, with no EL2 or EL3 of its own) implements PSCI, smc
+// for secure firmware such as Trusted Firmware-A. A failure is the
+// firmware's error code as a PsciErr. Addresses passed to the firmware are
+// physical.
+
+use arch "core/arch/aarch64"
+
+pub enum Conduit {
+  Hvc,
+  Smc,
+}
+
+// The PSCI 1.1 error codes, -1 to -9; Unknown for any other.
+pub enum PsciErr {
+  NotSupported,
+  InvalidParameters,
+  Denied,
+  AlreadyOn,
+  OnPending,
+  InternalFailure,
+  NotPresent,
+  Disabled,
+  InvalidAddress,
+  Unknown,
+}
+
+const Version: usize = 0x84000000
+const CpuOff: usize = 0x84000002
+const CpuOn: usize = 0xc4000003
+const AffinityInfo: usize = 0xc4000004
+const SystemOff: usize = 0x84000008
+const SystemReset: usize = 0x84000009
+
+// The conduit a devicetree /psci node's method property names ("hvc" or
+// "smc"; anything else is hvc).
+pub fn conduit(method: []const u8) Conduit {
+  if method.len >= 3 && method[0] == 's' && method[1] == 'm' && method[2] == 'c' { return .Smc }
+  return .Hvc
+}
+
+fn call(via: Conduit, function: usize, a1: usize, a2: usize, a3: usize) isize {
+  if via == .Smc { return #cast(isize, arch.smc(function, a1, a2, a3, 0, 0, 0, 0).x0) }
+  return #cast(isize, arch.hvc(function, a1, a2, a3, 0, 0, 0, 0).x0)
+}
+
+fn error(code: isize) PsciErr {
+  if code < -9 || code > -1 { return .Unknown }
+  errors := [PsciErr.NotSupported, .InvalidParameters, .Denied, .AlreadyOn, .OnPending,
+    .InternalFailure, .NotPresent, .Disabled, .InvalidAddress]
+  return errors[#cast(usize, -1 - code)]
+}
+
+// The PSCI version: major << 16 | minor.
+pub fn version(via: Conduit) usize {
+  return #cast(usize, call(via, Version, 0, 0, 0))
+}
+
+// Starts the core whose MPIDR affinity is target at entry (physical) with
+// context in x0, MMU off: arch.cpu_entry() with the core's stack top.
+pub fn cpu_on(via: Conduit, target: usize, entry: usize, context: usize) !PsciErr {
+  code := call(via, CpuOn, target, entry, context)
+  if code != 0 { fail error(code) }
+}
+
+// Stops the calling core; returns only on failure.
+pub fn cpu_off(via: Conduit) PsciErr {
+  return error(call(via, CpuOff, 0, 0, 0))
+}
+
+// 0 when the core is on, 1 off, 2 on pending.
+pub fn affinity_info(via: Conduit, target: usize) usize!PsciErr {
+  code := call(via, AffinityInfo, target, 0, 0)
+  if code < 0 { fail error(code) }
+  return #cast(usize, code)
+}
+
+// Powers the system off; under QEMU the emulator exits with status 0.
+pub fn system_off(via: Conduit) {
+  _ = call(via, SystemOff, 0, 0, 0)
+}
+
+pub fn system_reset(via: Conduit) {
+  _ = call(via, SystemReset, 0, 0, 0)
+}

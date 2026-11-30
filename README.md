@@ -60,9 +60,11 @@ generation, built-in object/archive linking, and directly generated runtime
 objects. See [WebAssembly](docs/guide/webassembly.md) and the
 [independent toolchain guide](docs/guide/independent-toolchain.md) for output
 formats, supported optimization/profile behavior, and qualification limits.
-The experimental `riscv64-none` and `riscv32-none` targets build bare-metal
-images for the QEMU `virt` board, and `thumbv7em-none` for the QEMU
+The experimental `riscv64-none`, `riscv32-none` and `aarch64-none` targets build
+bare-metal images for the QEMU `virt` board, and `thumbv7em-none` for the QEMU
 `mps2-an500` board (Cortex-M7); see [bare metal](docs/guide/bare-metal.md).
+`aarch64-android`, `x86_64-android`, `aarch64-ios` and `aarch64-ios-simulator`
+build for phones; see [Android and iOS](docs/guide/mobile.md).
 The LLVM backend implementation has been removed. Independent emission is now
 the default and only backend, including textual exports.
 

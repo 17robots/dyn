@@ -1,0 +1,21 @@
+#target(kernel: windows, arch: x86_64)
+
+extern fn fiber_boot "dyn_fiber_boot"()
+
+// The frame dyn_fiber_switch loads first, from sp up: xmm6 to xmm15 (zero),
+// the thread's stack base, stack limit and deallocation stack for this
+// stack, then r15, r14, r13, r12 = f, rsi, rdi, rbx = fiber_main, rbp = 0
+// and the return address dyn_fiber_boot, which calls fiber_main(f) with
+// shadow space and the stack 16-byte aligned. The mapping is fresh, so the
+// other words are zero.
+fn first_frame(f: *Fiber, top: usize) usize {
+  sp := (top & ~#cast(usize, 15)) - 256
+  words := #slice(#cast(*usize, sp), 32)
+  words[20] = top
+  words[21] = #cast(usize, &f.mapping[StackGuard])
+  words[22] = #cast(usize, &f.mapping[0])
+  words[26] = #cast(usize, f)
+  words[29] = #cast(usize, fiber_main)
+  words[31] = #cast(usize, fiber_boot)
+  return sp
+}

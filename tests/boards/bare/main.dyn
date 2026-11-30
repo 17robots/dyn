@@ -22,12 +22,16 @@ export fn console "dyn_hook_console_write"(data: *const u8, size: usize) {
 }
 
 // The SiFive test device ends QEMU: 0x5555 passes, (status << 16) | 0x3333 fails.
+// QEMU takes the request asynchronously, so wait for it: returning would let
+// the panic path report again with its own status, which could win.
 export fn exit "dyn_hook_exit"(status: i32) {
   code: u32 = 0x5555
   if status != 0 {
     code = (#cast(u32, status) << 16) | 0x3333
   }
   mmio.store_u32(0x100000, code)
+  for {
+  }
 }
 
 export fn panic_hook "dyn_hook_panic"(message: *const u8, size: usize) {

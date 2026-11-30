@@ -12,6 +12,184 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## Unreleased
+
+### Targets and libraries
+
+- New target `aarch64-none`: AArch64 at EL1 with no operating system, on
+  the built-in board `qemu-virt-aarch64` (QEMU `virt`, RAM at
+  `0x40000000`, the image 2 MiB in). The start runtime leaves EL2 when
+  entered there, installs its vector table, enables the FP unit, keeps the
+  devicetree (`x0`, or the one QEMU puts at the start of RAM) in
+  `dyn_boot_dtb`, turns on the MMU with an identity map (devices below
+  1 GiB, RAM normal and cached) and calls `main`; output is the PL011,
+  exit semihosting with PSCI `SYSTEM_OFF` as the fallback. Prologues check
+  `dyn_stack_limit` through `x16`. Runtime `"none"`, `heap.boot`,
+  `core/embedded/stack`, `interrupt`, `timer` (the generic timer) and
+  `uart.pl011` work on it, and `image.format = "linux"` writes an arm64
+  Linux Image. See the bare-metal guide's "aarch64-none".
+- New `core/arch/aarch64`: EL1 system registers, barriers, TLB and cache
+  maintenance, `svc`/`hvc`/`smc`, `switch_stack`, the trap entry
+  (`install_traps`, `TrapFrame`, `dyn_hook_trap`, `trap_return` for EL0
+  tasks) and `cpu_entry` for a second core, on `#asm`;
+  `core/arch/aarch64/psci` (version, `cpu_on`, `cpu_off`,
+  `affinity_info`, `system_off`, `system_reset`) and
+  `core/arch/aarch64/gic` (GICv2 basics). The built-in assembler has the
+  AArch64 `tlbi`, `ic`, `dc` and `at` operations, checked against llvm-mc.
+### Browser apps
+
+- `dyn build app --target wasm32-browser` without `--shared` builds a
+  browser app: `app.wasm` (exporting `main`), `app.js`, JavaScript glue
+  written from `std/browser/glue.js` with only the imports the module has,
+  and `index.html` (the module's own, else a generated page). Before, a
+  browser build required `--shared`.
+- New `std/browser` (console, the listener table for callbacks, timers,
+  animation frames, events), `std/browser/dom`, `std/browser/fetch` and
+  `std/browser/canvas` (2D). See the WebAssembly guide's "Browser apps".
+- A Wasm app imports only the extern fns its live code calls; an unused
+  declaration is no longer an import the host must supply.
+
+### Android and iOS
+
+- New targets `aarch64-android` and `x86_64-android`: the Linux code and
+  runtime (Dyn links no libc), `#target(libc: bionic)`, and shared
+  libraries with a `DT_SONAME` for `System.loadLibrary`. New
+  `std/os/android/jni` (version, strings, classes, local references) for
+  JNI native methods written as `export fn`s.
+- New targets `aarch64-ios` and `aarch64-ios-simulator`: the macOS code and
+  runtime in a Mach-O with `LC_BUILD_VERSION` iOS or the iOS simulator,
+  minimum iOS 13.0; dylibs are named `@rpath/FILE`. See the new mobile
+  guide for what runs here and what is checked only in the files.
+
+### Compute: ggml and Vulkan
+
+- New `vendor/ggml`: CPU inference with ggml (pinned v1.1.1, an optional
+  provider `just vendor-libs` builds): GGUF models and metadata, tensors,
+  `mul_mat`, `add`, `relu`, `soft_max` and graph computation.
+- New `vendor/vulkan/compute`: a device with a compute queue, mapped
+  storage buffers, kernels from SPIR-V and dispatch with readback, in pure
+  Dyn over the Vulkan loader. See the vendor guide's "Compute".
+
+
+### Performance
+
+Release code only; no language or library change. Cycles are `perf stat`
+user cycles, the minimum of five runs, on the lang-compare programs
+(`projects/lang-compare`).
+
+- `try f()`, `f() catch` and a `case` on a call's result read the tag and
+  payload from the temporary the call stored its result registers in. They
+  used to copy it first with word-wide loads, which cannot forward from the
+  call's narrow stores: about 18 cycles a site. A `try` on a call that is not
+  inlined now costs 5 cycles against 23, and the DCF reader runs 16-18%
+  fewer cycles.
+
+- A call on the right of `&&` or `||` is inlined, including in `for`
+  conditions such as `for i < n && alpha(text[i])`: it expands inside the
+  branch that runs it, so it still runs only when the left side lets it.
+  The branch on the short circuit's result is threaded back into the tests
+  that set it. The DCF reader runs another 13-17% fewer cycles, the
+  unmodified lang-compare parser 6%.
+- Profile-guided builds: `--profile-generate FILE` builds an instrumented
+  Linux release program that counts function calls, `if` arms, loop bodies
+  and `case` arms and writes them to FILE when `main` returns (runs add
+  up); `--profile-use FILE` then gives hot functions eight times the
+  inlining budget and cold ones none, ranks call sites by their counts, and
+  moves code that never ran out of the hot path. The lang-compare parser
+  runs 19% fewer cycles than plain `--release`, DCF `check` 5%. See
+  [the toolchain guide](docs/guide/independent-toolchain.md#profile-guided-builds).
+  Linux programs carry 112 more bytes of read-only data from the runtime's
+  profile writer.
+- Small structs stay in registers: a struct built field by field and then
+  read as words (returned in registers, as `T!E` results are, or passed by
+  value) is assembled in registers instead of stored and reloaded wider,
+  which the CPU cannot forward. On x86-64 Linux a by-value struct of up to
+  64 bytes goes to the stack as words, so a literal argument is stored
+  straight into the argument area, and
+  `p.* = T{...}` of a larger struct is built in place without a temporary
+  and a block copy (the arena header `mem.arena_from_buffer` writes). The
+  DCF reader runs 8-9% fewer cycles, the unmodified lang-compare parser
+  17%.
+- More bounds checks are proven away: a counter counting down from an index
+  already checked (`at := used + width; line[at] = ' '; for at > used {
+  at -= 1; line[at] = ... }`), and indexing a slice taken as
+  `whole[b..b + n]` below `n`, since `(b + n) - b` now folds to `n` for any
+  `n`. `for at >= used`, where `at` can wrap, keeps its check. The
+  lang-compare parser runs 2-3% fewer instructions.
+- Division and remainder of a value below 2^32 (a `u32`, or a loop that
+  keeps dividing one, as a digit loop does) by a constant use a 32-bit
+  magic number: one `imul` and a shift instead of a 128-bit `mul` and its
+  fixed registers.
+- A range test on one local with constant ends, such as
+  `c >= 'a' && c <= 'z'`, compiles to one unsigned compare (`c - 'a' <= 25`),
+  and a bool computed as `a || b` or `a && b` whose right side cannot trap,
+  call or read memory has no branch: `alpha(c)`, three ranges or-ed, is
+  straight-line code. DCF runs 1% fewer instructions.
+- `heap/container/array` grows in place when its storage is the arena's
+  newest push and the block has room, as `heap/bytes/builder` already did,
+  instead of moving to new storage and leaving the old in the arena: an
+  array alone on its arena uses half the memory (a million `u64`s in 8 MiB
+  instead of 16).
+- A leaf function whose only calls are its failed checks (bounds, nil,
+  alignment) no longer sets up a frame: the failure paths do it before they
+  report. The lang-compare parser runs 3-4% fewer cycles.
+
+### Day-to-day gaps
+
+Additions only; nothing here changes existing code.
+
+- New `heap/container/pool`: `pool.Pool<T>` keeps up to a fixed number of
+  values behind generation-checked handles. `alloc` fails with `Full`,
+  `get` fails with `Missing` once the handle's slot was released or
+  reused, `release` of a stale handle does nothing, and `next_item` walks
+  the live values. Each slot costs 8 bytes beside its value; the check is
+  two compares. See the collections guide.
+
+- `dyn vet` reports a pointer or slice from an arena used after the arena
+  took that memory back: after `mem.arena_rewind` to a mark taken before
+  it, `arena_reset` or `arena_release`, in the same block. A function takes
+  memory back when it adds to its parameter's `generation` field, so your
+  own arenas get the check too; nothing is known by name.
+- `--check-lifetimes` now also keeps the newest 256 released arena blocks
+  reserved with no access, so a pointer into a released arena faults
+  instead of reading the next arena's memory at the same address, and on
+  Windows it decommits rewound pages as Linux and macOS protect them.
+  Without the flag nothing changes. Documented in the debugging guide.
+- Script mode: `dyn run` keeps the program it built in the cache with a
+  stamp of every file the build read, and the next run executes it
+  without loading a source when none changed (0.4 ms instead of 34 ms for
+  a script importing json, fs, http and process). `dyn FILE.dyn ARGS` runs
+  a script, so `#!/usr/bin/env dyn` works as a first line; the words after
+  a run's input go to the program without `--`, and `--` may come before
+  the input. `dyn run` no longer prints `built ...` on standard output
+  (`--verbose` prints it on standard error). See "Scripts" in the tools
+  guide.
+- `std/fiber` works on macOS (x86_64 and aarch64) and Windows (x86_64), with
+  the same API as on Linux: guarded stacks of their own mapping, nesting,
+  isolated fibers. The Windows switch also saves `xmm6`-`xmm15` and the
+  thread's stack bounds in the TEB. `fiber.StackGuard` names the guard
+  size on every platform. A panic message said `fiber.destroy`; it says
+  `fiber.release`.
+- Fix: `heap/encoding/base64` decoded through comparisons that branch on
+  each character and encoded through an alphabet table indexed by the
+  data, so a PEM private key leaked to branch and cache timing as it was
+  loaded or written. Both directions now compute each digit with masks
+  (encoding 550 MiB/s instead of 1,700 on x86_64, decoding 144 instead of
+  260). Found by the new constant-time test, `tests/crypto-ct.py`: a QEMU
+  plugin compares the instructions and memory addresses of each primitive
+  across secrets on x86_64, aarch64 and riscv64, and a dudect timing test
+  runs natively. Every crypto primitive in `core/crypto` passes both; the
+  results are in the new constant-time guide.
+- New `dyn get`: dependencies named in a DCF manifest, `dyn.dcf` (a git
+  repository at a commit, tag or branch, or a tar archive with an optional
+  SHA-256), are fetched, pinned in `dyn.lock` by commit and by a SHA-256 of
+  their files, kept in the cache by that hash and copied to `deps/NAME`,
+  which the project imports as an ordinary directory (`use json
+  "deps/dynjson"`). `-u` moves pins, `--offline` builds from the lock and
+  the cache only, and `--check` verifies `deps/` for CI. No version ranges,
+  no install scripts, no network use beyond git and curl. See the packages
+  guide; `docs/guide/dyn.schema.dcf` is the manifest's schema.
+
 ## 0.1.0-preview.51
 
 One breaking release: the bare-metal and OS-development work, then the

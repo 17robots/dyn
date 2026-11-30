@@ -98,7 +98,7 @@ before switching to another stack (a task's kernel stack, a second hart's
 stack). There is one word per image, so harts that run at the same time
 need stacks above the smallest bottom; only the lower bound is checked.
 The module exists only on riscv64-none, riscv32-none, the thumbv7em-none
-targets and x86_64-none: using it on any other target is a compile error,
+targets, x86_64-none and aarch64-none: using it on any other target is a compile error,
 never a silent no-op. Hosted targets have no check and rely on guard pages.
 
 The image needs no loader: its program headers place every segment inside RAM,
@@ -130,7 +130,7 @@ dyn build app --board qemu-virt-riscv64-sbi --output app.elf
 `--board NAME`, a word without `/` and without the `.dcf` suffix, picks a
 shipped board, embedded in the compiler: `qemu-virt-riscv64`,
 `qemu-virt-riscv64-sbi`, `qemu-virt-riscv32`, `qemu-mps2-an500`,
-`limine-x86_64` and `uefi-x86_64`. Anything else is a file.
+`qemu-virt-aarch64`, `limine-x86_64` and `uefi-x86_64`. Anything else is a file.
 
 A board gives the target (and `--target`, if also given, must agree), the
 memory regions, where the image is linked (`image.region`, `image.address`),
@@ -146,8 +146,9 @@ app.dcf:3:18: error: image.region: no memory region is named "rom"
 Every bare-metal build has a board. Without `--board`, a target uses its
 built-in one, which is the same text as the shipped file:
 `boards/qemu-virt-riscv64.dcf` for `riscv64-none`, `qemu-virt-riscv32.dcf`
-for both `riscv32-none` targets and `qemu-mps2-an500.dcf` for both
-`thumbv7em-none` targets (`tests/boards.py` checks that building with the
+for both `riscv32-none` targets, `qemu-mps2-an500.dcf` for both
+`thumbv7em-none` targets and `qemu-virt-aarch64.dcf` for `aarch64-none`
+(`tests/boards.py` and `tests/aarch64-none.py` check that building with the
 file gives the same bytes). `boards/qemu-virt-riscv64-sbi.dcf` is the same
 machine in supervisor mode under OpenSBI.
 
@@ -364,6 +365,72 @@ fn kernel_main() {
 with `extern stack_top "__dyn_stack_top": u8` and the console and exit hooks
 on `arch.outb` to COM1 and QEMU's `isa-debug-exit` port.
 
+## aarch64-none
+
+`--target aarch64-none` is AArch64 at EL1 with no operating system. Its
+built-in board, `boards/qemu-virt-aarch64.dcf`, is QEMU `virt`: 128 MiB of
+RAM at `0x40000000`, the image at `0x40200000` (2 MiB in, which leaves QEMU
+room for the devicetree it puts at the start of RAM), the stack the last MiB
+and the arena heap between them:
+
+```sh
+dyn build app --target aarch64-none --output app.elf
+qemu-system-aarch64 -machine virt -cpu cortex-a72 -nographic \
+  -semihosting-config enable=on,target=native -kernel app.elf
+```
+
+The start runtime (runtime `"dyn"`):
+
+- leaves EL2 for EL1 when the loader entered at EL2 (QEMU with
+  `virtualization=on`, U-Boot, most firmware), with EL1 allowed the
+  physical and virtual timers;
+- points `VBAR_EL1` at its vector table, enables the FP unit (`CPACR_EL1`)
+  and clears `.bss`;
+- keeps the devicetree's address in `dyn_boot_dtb`: `x0` when the loader
+  passes one (a Linux Image boot), else `0x40000000`, the start of
+  `virt`'s RAM, when a devicetree is there (QEMU's ELF boot of an image
+  that leaves room for it), else 0; and the
+  boot core's `MPIDR_EL1` affinity in `dyn_boot_hart`;
+- turns the MMU and caches on with an identity map of 1 GiB blocks: the
+  first GiB (QEMU `virt`'s devices) and everything from 256 GiB (its high
+  PCIe window) device-nGnRnE and never executable, the RAM between normal
+  write-back memory. With the MMU off every data access is to device
+  memory, where an unaligned access faults and exclusive accesses (the
+  atomics) are not guaranteed, so Dyn code needs the map;
+- calls `main`. Output goes to the PL011 UART at `0x09000000`. Exit is Arm
+  semihosting (`SYS_EXIT` with the status, as on Thumb; QEMU needs
+  `-semihosting-config enable=on,target=native`); without semihosting the
+  `hlt` traps and the runtime powers off through PSCI `SYSTEM_OFF` (QEMU
+  then exits with status 0).
+
+A panic, a stack overflow and a fault report and exit with 101, 104 and 102
+as on the other boards. The stack check is the shared `dyn_stack_limit`
+word: `adrp`, `add`, a load, an `add` of the frame size, `cmp sp` and
+`b.hs` in each prologue, through `x16` (the intra-procedure-call scratch
+register). `core/embedded/stack`, `interrupt` (`DAIF.I` and `F`; a vector
+table needs 2 KiB alignment), `timer` (the generic timer: `generic_now`,
+`generic_frequency`, `generic_deadline`, `generic_disarm`) and
+`uart.pl011(base)` work on it.
+
+Runtime `"none"` has no `_start`: the image enters at the board's `entry`
+with the MMU off, and the console, exit and panic are the hooks. QEMU gives
+an ELF entry no stack, so the entry is an `#asm`-only `export fn` that sets
+`sp`, or assembly. A program in runtime none turns the MMU on itself before
+it relies on unaligned accesses or atomics. Both runtimes have the vector
+table (`dyn_aarch64_vectors`, 2 KiB aligned) `core/arch/aarch64` installs.
+
+`image { region = "ram", format = "linux" }` makes an `aarch64-none` build a
+Linux arm64 Image (Documentation/arch/arm64/booting.rst), which QEMU's
+`-kernel` and U-Boot's `booti` load: `code0` is a `b` to the entry,
+`text_offset` the image address's offset from the 1 GiB boundary below it
+(0x200000 at `0x40200000`, where both load it when RAM starts at
+`0x40000000`), `image_size` covers `.bss`, the flags say little-endian and
+4 KiB pages, and the magic is `ARM\x64`. The loader passes the devicetree
+in `x0`, so `heap { boot = true }` finds the RAM (`fdt.largest_free`, as on
+RISC-V). The image is not relocatable. `tests/aarch64-none.py` checks the
+board, the exits, EL2 entry, the Image header and boot, runtime none and
+`core/arch/aarch64`, under QEMU when installed.
+
 ## UEFI
 
 `image { region = "image", format = "efi" }` on an `x86_64-none` board makes
@@ -443,8 +510,8 @@ runtime call) and 2 on x86_64 (18); `mmio.store_u32` 2 (28) and 1 (16).
 
 ## CPU instructions
 
-`core/arch/riscv64` and `core/arch/x86_64` give privileged and special
-instructions as functions. Each one is a single `#asm` block (see the
+`core/arch/riscv64`, `core/arch/x86_64` and `core/arch/aarch64` give
+privileged and special instructions as functions. Each one is a single `#asm` block (see the
 language guide), so release builds inline it to the instruction itself and
 a kernel with its own start file needs nothing from Dyn's runtime for them.
 They are ordinary functions: their address can be taken.
@@ -476,6 +543,19 @@ fn enable_timer() {
   `DescriptorPointer`), `ltr`, `cli`, `sti`, `hlt`, `sti_hlt`, `pause`,
   `flags`/`interrupts_enabled`, `invlpg`, `rdtsc`, `cpuid`, `swapgs`,
   `read_cs`, `int3` and `switch_stack(top, next)`.
+- **aarch64**: `read_` and `write_` for the EL1 system registers a kernel
+  needs (`sctlr_el1`, `tcr_el1`, `ttbr0_el1`, `ttbr1_el1`, `mair_el1`,
+  `vbar_el1`, `esr_el1`, `far_el1`, `elr_el1`, `spsr_el1`, `sp_el0`,
+  `cpacr_el1`, the thread ID registers, `contextidr_el1`, `par_el1`,
+  `daif`, `cntkctl_el1` and the physical and virtual timer's `ctl`, `cval`
+  and `tval`), `read_` only for `cntfrq_el0`, `cntpct_el0`, `cntvct_el0`,
+  `mpidr_el1`, `midr_el1`, `currentel` and the ID registers. Then
+  `mask_irq`/`unmask_irq`, `dsb_sy`, `dsb_ish`, `dsb_ishst`, `dmb_ish`,
+  `isb`, `tlbi_vmalle1`, `tlbi_vmalle1is`, `tlbi_vaae1is(address)`,
+  `ic_iallu`, `wfi`, `wfe`, `sev`, `brk`, `svc`/`hvc`/`smc` (asm-only:
+  `x0`-`x7` in, `x0`:`x1` out) and `switch_stack(top, next)`, plus
+  constants for `SCTLR`, `CPACR`, `SPSR` and the exception classes. The
+  built-in assembler has the `tlbi`, `ic`, `dc` and `at` operations.
 
 In release builds `arch.read_time()` is one `rdtime` into the register that
 keeps the value; a CSR write is the instruction after its operand is in any
@@ -504,6 +584,26 @@ when used, and a kernel with its own entry just doesn't use them):
   starts a hart on `stack_top` in `export fn f "dyn_hook_hart_start"(hart:
   usize)`. One stack limit word serves every hart: carve the hart's stack
   from the board's stack region, above the limit, or move the limit first.
+- **aarch64**: `arch.install_traps()` points `VBAR_EL1` at the runtime's
+  vector table and its 16 entries at `trap.dyn`'s entry. An entry takes an
+  `arch.TrapFrame` (`regs[31]`, then `kind` (the entry: 0-3 the current EL
+  on `SP_EL0`, 4-7 on `SP_EL1`, 8-11 a lower EL in AArch64), `elr`, `spsr`,
+  `esr`, `far`, `sp_el0`; 304 bytes, pinned with `#assert`) off `SP_EL1`,
+  saves every register and calls `dyn_hook_trap(frame)`, then restores the
+  frame and returns with `eret`. `arch.trap_kind`, `trap_from_lower` and
+  `trap_class` (`ClassSvc`, `ClassBreakpoint`, the aborts) read it.
+  `arch.trap_return(frame)` enters an EL0 task the first time (`spsr`
+  `SpsrEl0`); a trap from EL0 lands on the `SP_EL1` the `eret` left, the
+  frame's end. The vector table itself is in the start object because
+  `VBAR_EL1` needs 2 KiB alignment, which a Dyn function cannot ask for.
+  `psci.cpu_on(conduit, mpidr, arch.cpu_entry(), stack_top)`
+  (`core/arch/aarch64/psci`) starts a second core in `dyn_hook_hart_start`
+  with the boot map on; `psci` also has `version`, `cpu_off`,
+  `affinity_info`, `system_off` and `system_reset`, over `hvc` or `smc`
+  (the devicetree's `/psci` method, `psci.conduit(method)`).
+  `core/arch/aarch64/gic` is a GICv2's basics: `init`, `cpu_init`,
+  `enable`, `disable`, `set_priority`, `set_targets`, `acknowledge` and
+  `end`, with `qemu_virt()` and `TimerPhysical` (PPI 14).
 - **x86_64**: `arch.isr_table[vector]` is the address of a 16-byte stub for
   each of the 256 vectors, for the IDT. A stub pushes a zero error code where the CPU
   pushes none, saves every integer register in an `arch.InterruptFrame`
@@ -540,7 +640,8 @@ trap entry and reads an SBI error, under OpenSBI.
 
 `core/embedded/fdt` reads a flattened devicetree, the blob firmware hands a
 kernel (QEMU and OpenSBI pass it in `a1`; the RISC-V start runtimes keep it
-as `dyn_boot_dtb`). It allocates and copies nothing: the `Tree`, its `Node`s
+as `dyn_boot_dtb`, and so does the aarch64-none runtime, from `x0` or the
+start of RAM). It allocates and copies nothing: the `Tree`, its `Node`s
 and every property value borrow the blob.
 
 ```dyn
@@ -631,7 +732,11 @@ names a RAM size: the riscv64 kernel reads its RAM and UART from the
 devicetree (see [Devicetree](#devicetree)) and the x86_64 one has
 `heap.boot`. Its `riscv64/kernel.ld` lays the same kernel out from a linker
 script instead (`LAYOUT=script`), and `FORMAT=linux` builds it as a Linux
-Image. `projects/kernel-eval-v3` assembled that file with
+Image. `projects/kernel-eval-aarch64` is the same kernel for
+`aarch64-none` at EL1, with every milestone (traps, the generic timer
+through the GICv2, its own translation tables, the page allocator, two EL0
+tasks, a second core through PSCI), as an ELF and as a Linux arm64 Image.
+`projects/kernel-eval-v3` assembled that file with
 clang, and `projects/kernel-eval-v2` had a start file, trap entry and CPU
 helpers in assembly and its own linker scripts.
 
@@ -727,7 +832,8 @@ do the system calls of `std/os/linux/sys`.
 ## Limits
 
 - The Dyn start runtimes drive QEMU `virt`'s NS16550 UART and test device,
-  or `mps2-an500`'s CMSDK UART and semihosting. A board changes their memory
+  its PL011 and semihosting (aarch64), or `mps2-an500`'s CMSDK UART and
+  semihosting. A board changes their memory
   layout; other devices need their own console and exit.
 - The runtime reserves about 300 KiB of `.bss` for panic unwinding and trace
   records sized for 64 threads.

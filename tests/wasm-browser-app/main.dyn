@@ -1,0 +1,66 @@
+// tests/wasm-browser-app.py: std/browser through the generated glue, under
+// node (a small fake DOM) and a headless Firefox (index.html checks itself).
+use browser "std/browser"
+use dom "std/browser/dom"
+use fetch "std/browser/fetch"
+use canvas "std/browser/canvas"
+use fmt "heap/fmt"
+
+clicks: u32
+ticks: u32
+label: dom.Element
+storage: [256]u8
+
+fn say(text: []const u8) {
+  browser.log(text)
+}
+
+fn on_click(event: browser.Event, context: usize) {
+  clicks += 1
+  line := fmt.buffer(storage[..])
+  fmt.print(&line, "clicked {} x={} context={}", clicks, browser.event_number(event, "clientX"), context)
+  dom.set_text(label, fmt.bytes(&line))
+  say(fmt.bytes(&line))
+}
+
+fn on_tick(event: browser.Event, context: usize) {
+  ticks += 1
+  if ticks == 3 {
+    say("ticks 3")
+  }
+}
+
+fn on_reply(event: browser.Event, context: usize) {
+  body: [64]u8
+  text := fetch.read(event, body[..])
+  line := fmt.buffer(storage[..])
+  fmt.print(&line, "fetch status {} size {} body {}", fetch.status(event), fetch.size(event), text)
+  say(fmt.bytes(&line))
+}
+
+fn main() {
+  say("hello from dyn")
+  label = dom.create("p")
+  dom.set_text(label, "ready")
+  dom.set_attribute(label, "id", "label")
+  dom.append(dom.body(), label)
+  button := dom.create("button")
+  dom.set_text(button, "click")
+  dom.on(button, "click", browser.listen(on_click, 7) catch { return })
+  dom.append(dom.body(), button)
+  _ = browser.every(10, browser.listen(on_tick, 0) catch { return })
+  fetch.get("data.txt", browser.listen(on_reply, 0) catch { return })
+  surface := dom.create("canvas")
+  dom.set_attribute(surface, "width", "4")
+  dom.set_attribute(surface, "height", "2")
+  dom.append(dom.body(), surface)
+  context := canvas.context(surface)
+  canvas.fill_style(context, "#ff0000")
+  canvas.fill_rect(context, 0.0, 0.0, 2.0, 2.0)
+  pixels: [16]u8
+  for i in 0..4 {
+    pixels[i * 4 + 1] = 255
+    pixels[i * 4 + 3] = 255
+  }
+  canvas.put_pixels(context, pixels[..], 2, 2, 2.0, 0.0)
+}

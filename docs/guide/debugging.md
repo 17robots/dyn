@@ -94,3 +94,42 @@ purpose. The flag works in debug and release builds.
 On Linux, macOS and Windows, a debug program that touches an invalid address prints `memory fault`
 and its stack trace, then exits with status 101. On Linux and macOS it runs on a separate signal stack,
 so it reports stack overflows too. Release programs install no handler.
+
+## Stale arena memory
+
+A pointer or slice from an arena goes stale when the arena takes its memory back:
+`mem.arena_rewind` to a mark taken before it, `mem.arena_reset` or `mem.arena_release`.
+Two aids find stale use. Neither changes a normal build.
+
+`dyn vet` reports the stale uses it can see in straight-line code:
+
+```text
+main.dyn:13:10: warning: 'p' points into memory from 'arena' that arena_rewind took back on line 12; use it before that call, or make it again after
+```
+
+It follows a local made by a call that took the arena (`p := mem.push<Point>(arena)`,
+`text := strings.clone(arena, s)`) and the views of it (`text[1..]`, `&items[0]`) to a later use
+after a take-back in the same block. A rewind counts when it is given a mark local taken from the
+same arena before the pointer was made; a call given only the arena (reset, release) takes back
+everything. A take-back inside an `if`, a loop or a `case` arm counts only within it, a defer is
+not followed, and neither is a pointer stored in a field or passed to another function. No
+function is known by name: a call takes back memory when its function adds to its parameter's
+`generation` field, or passes the parameter to a function that does, so an arena of your own that
+keeps a generation gets the same check.
+
+`--check-lifetimes` (debug or release) makes stale use fault at run time on Linux, macOS and
+Windows. Every arena on OS pages then:
+
+- fills what a rewind or reset takes back with `0xDD`, and makes its whole pages inaccessible
+  until a push reaches them again (Linux and macOS `mprotect`, Windows decommits them);
+- keeps each released block reserved with no access and its pages dropped, so a pointer into it
+  faults even after the OS would have handed the address to a new arena. The newest 256
+  released blocks stay reserved; the oldest goes back to the OS as another comes in;
+- panics when a thread other than its creator pushes, rewinds or releases it
+  (`mem.arena_transfer` hands it over).
+
+Bytes in the same page as live data are only poisoned, so a stale read there returns `0xDD`
+(221) instead of faulting. Arenas on caller buffers and `mem.within` blocks are poisoned only,
+and bare-metal and WebAssembly targets have no page protection. Each rewind and each push into
+protected pages costs a system call, so use the flag to find bugs, not in production.
+`mem.arena_enable_protect(arena)` turns on the page part for one arena without the flag.

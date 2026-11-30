@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""core/arch: CPU instructions as #asm in core/arch/riscv64 and
-core/arch/x86_64. A probe calls every function of each module; the object,
+"""core/arch: CPU instructions as #asm in core/arch/riscv64,
+core/arch/x86_64 and core/arch/aarch64 (whose QEMU run is tests/aarch64-none.py). A probe calls every function of each module; the object,
 debug and release, has each instruction and no dyn_insn_ symbol, and in a
 release build a one-instruction wrapper inlines to that instruction.
 tests/core-arch/riscv64 runs core/arch/riscv64 in machine mode under QEMU;
@@ -115,6 +115,35 @@ with tempfile.TemporaryDirectory(prefix='dyn-core-arch-') as temporary:
         assert 'dyn_insn' not in dump and 'dyn_insn' not in run('llvm-nm', obj).stdout, mode
         for mnemonic in wanted:
             assert mnemonic in dump, (mode, mnemonic)
+    # aarch64: every function through core/arch/aarch64 on aarch64-none.
+    a64 = module_functions(ROOT / 'core/arch/aarch64/aarch64.dyn')
+    assert len(a64) > 70, len(a64)
+    (work / 'a64').mkdir()
+    (work / 'a64' / 'main.dyn').write_text(probe('core/arch/aarch64', a64, x86_argument,
+                                                 skip=('switch_stack', 'install_traps', 'svc', 'hvc', 'smc')))
+    wanted = ['mrs\t', 'msr\t', 'tlbi\tvmalle1\n', 'tlbi\tvmalle1is', 'tlbi\tvaae1is', 'ic\tiallu', 'dsb\tsy',
+              'dsb\tish\n', 'dsb\tishst', 'dmb\tish', 'isb', 'wfi', 'wfe', 'sev', 'brk\t#0', 'DAIFSet', 'DAIFClr']
+    for mode in ([], ['--release']):
+        obj = work / f'a64{len(mode)}.o'
+        run(DYN, 'build', work / 'a64', '--target', 'aarch64-none', '--quiet', '--no-cache', '--emit-object',
+            '--no-link', '--output', obj, *mode)
+        dump = run('llvm-objdump', '-dr', obj).stdout
+        for mnemonic in wanted:
+            assert mnemonic in dump, (mode, mnemonic)
+        for name in ('SCTLR_EL1', 'TTBR0_EL1', 'VBAR_EL1', 'ESR_EL1', 'ELR_EL1', 'SP_EL0', 'CNTP_CVAL_EL0',
+                     'CNTPCT_EL0', 'MPIDR_EL1', 'CurrentEL'):
+            assert name in dump, (mode, name)
+    (work / 'a64inline').mkdir()
+    (work / 'a64inline' / 'main.dyn').write_text('use arch "core/arch/aarch64"\n\nexport fn probe "probe"() {\n'
+                                                 '  arch.write_ttbr0_el1(arch.read_ttbr0_el1() | 1)\n  arch.isb()\n}\n\n'
+                                                 'fn main() {\n}\n')
+    obj = work / 'a64inline.o'
+    run(DYN, 'build', work / 'a64inline', '--target', 'aarch64-none', '--release', '--quiet', '--no-cache',
+        '--emit-object', '--no-link', '--output', obj)
+    dump = run('llvm-objdump', '-dr', obj).stdout
+    body = dump[dump.index('<probe>:'):]
+    body = body[:body.index('\n\n')] if '\n\n' in body else body
+    assert 'mrs' in body and 'msr' in body and 'isb' in body and 'CALL26\tcore.arch' not in body, body
     # The functions are ordinary: taking an address works.
     (work / 'address').mkdir()
     (work / 'address' / 'main.dyn').write_text('use arch "core/arch/riscv64"\n\n'
@@ -151,5 +180,5 @@ with tempfile.TemporaryDirectory(prefix='dyn-core-arch-') as temporary:
         for register in [1, 3, 4] + list(range(6, 32)):
             assert re.search(rf'sd\s+\w+, 0x{8 * register:x}\(sp\)', entry), register
         assert 'sscratch' in entry, entry
-print('PASS core/arch: riscv64 and x86_64 instructions as #asm (debug/release), inlined wrappers, addresses, riscv64 '
+print('PASS core/arch: riscv64, x86_64 and aarch64 instructions as #asm (debug/release), inlined wrappers, addresses, riscv64 '
       'under QEMU, SBI with HSM, trap entry and timer under OpenSBI')

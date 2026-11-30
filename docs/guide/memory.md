@@ -139,12 +139,13 @@ rewind on failure. Rewinding also releases later backing blocks.
 
 ### Growing contiguous data
 
-`heap/container/array` grows a typed array on an arena: when it fills up it
-moves to storage twice the size, and the old storage stays in the arena until
-a rewind or reset. `heap/bytes/builder` does the same for bytes, except that a
-builder whose storage is the arena's newest push grows in place. Pointers into
-the old storage do not follow a move. For elements that must never move, use
-a chunk list (`heap/container/chunk`).
+`heap/container/array` grows a typed array on an arena, and
+`heap/bytes/builder` grows bytes, to twice the size when full. Storage that is
+the arena's newest push grows in place when its block has room; otherwise it
+moves to new storage, and the old storage stays in the arena until a rewind or
+reset. An array or builder alone on its arena therefore never leaves copies
+behind. Pointers into the old storage do not follow a move. For elements that
+must never move, use a chunk list (`heap/container/chunk`).
 
 ### Other lifetime patterns
 
@@ -164,8 +165,10 @@ a chunk list (`heap/container/chunk`).
   spark.life = 30
   list.free_push(&state.first_free, spark)
   ```
-- `core/container/slot_map` adds generation-checked handles for objects that are
-  deleted independently. See [collections](collections.md).
+- `heap/container/pool` keeps values deleted one by one behind
+  generation-checked handles: `get` on a released handle fails with
+  `Missing`. `core/container/slot_map` does the same for a slot array you
+  lay out yourself. See [collections](collections.md).
 
 ## Handles
 
@@ -239,6 +242,11 @@ Setting `arena.poison_on_rewind = true` fills reclaimed bytes in the retained
 block with `0xDD` on rewind and reset. Later blocks are released. Poisoning
 exposes some stale reads at the cost of touching those bytes; it does not make
 stale pointers safe.
+
+To find stale pointers, run `dyn vet`, which reports a view used after a
+rewind, reset or release it can see, and build with `--check-lifetimes`,
+which makes rewound pages and released blocks fault. See
+[debugging](debugging.md#stale-arena-memory).
 
 ## Cleanup failures
 

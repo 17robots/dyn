@@ -993,7 +993,7 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
         a->case_arms[i].pattern_start,  a->case_arms[i].pattern_count,
         a->case_arms[i].body_start,     a->case_arms[i].body_count,
         a->case_arms[i].local_id,       a->case_arms[i].wildcard,
-        a->case_arms[i].pointer_binding};
+        a->case_arms[i].pointer_binding, false};
   for (size_t i = 0; i < ir->statement_count; ++i)
     if (ir->statements[i].kind == DYN_STMT_CASE) {
       DynIrStmt *st = &ir->statements[i];
@@ -1056,7 +1056,11 @@ bool dyn_ir_lower_structural(const DynAstProgram *a, const DynSource *source, Dy
 }
 
 bool dyn_ir_prune_functions(DynIrProgram *ir) {
-  Reachability p = {.ir = ir};
+  return dyn_ir_prune_functions_imports(ir, false);
+}
+
+bool dyn_ir_prune_functions_imports(DynIrProgram *ir, bool called_foreign) {
+  Reachability p = {.ir = ir, .called_foreign = called_foreign};
   p.live = calloc(ir->function_count ? ir->function_count : 1, sizeof(*p.live));
   p.expressions = calloc(ir->expression_count ? ir->expression_count : 1, 1);
   p.statements = calloc(ir->statement_count ? ir->statement_count : 1, 1);

@@ -41,3 +41,12 @@ pub fn dyn_unwind_begin_state(message: *const u8, length: u64, state: *UnwindSta
   dyn_trace_capture(#cast(usize, state.rip), #cast(usize, state.rbp))
   run_panic_hook(message, length)
 }
+fn openat_number() i64 {
+  return 257
+}
+fn close_number() i64 {
+  return 3
+}
+fn read_number() i64 {
+  return 0
+}

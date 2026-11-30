@@ -1,0 +1,29 @@
+#target(arch: aarch64, kernel: none)
+use arch "core/arch/aarch64"
+// The Arm generic timer, EL1 physical timer: a 64-bit count at
+// generic_frequency() Hz (62.5 MHz on QEMU virt), and a compare value that
+// raises its interrupt (core/arch/aarch64/gic.TimerPhysical, PPI 14) once
+// the count reaches it, until the compare moves on or the timer is
+// disarmed. Each core has its own.
+
+pub fn generic_frequency() u64 {
+  return #cast(u64, arch.read_cntfrq_el0())
+}
+
+// The count, ordered after earlier instructions (an isb first).
+pub fn generic_now() u64 {
+  arch.isb()
+  return #cast(u64, arch.read_cntpct_el0())
+}
+
+// An interrupt at ticks (generic_now's clock); replaces the pending one.
+pub fn generic_deadline(ticks: u64) {
+  arch.write_cntp_cval_el0(#cast(usize, ticks))
+  arch.write_cntp_ctl_el0(1)
+  arch.isb()
+}
+
+pub fn generic_disarm() {
+  arch.write_cntp_ctl_el0(0)
+  arch.isb()
+}

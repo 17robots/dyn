@@ -1,0 +1,42 @@
+#target(kernel: browser)
+// HTTP requests through the page's fetch(): request starts one, and the
+// listener's callback gets the reply as its event once the body has
+// arrived (or the request failed). Read the reply from the callback: the
+// event, and with it the body the glue holds, is released when the
+// callback returns.
+
+use browser "std/browser"
+
+extern fn request_native "browser_fetch"(method: usize, method_size: usize, url: usize, url_size: usize, body: usize,
+  body_size: usize, slot: u32)
+extern fn status_native "browser_fetch_status"(event: u32) u32
+extern fn size_native "browser_fetch_size"(event: u32) usize
+extern fn read_native "browser_fetch_read"(event: u32, buffer: usize, capacity: usize) usize
+
+// fetch(url, { method, body }): body may be empty. The listener's callback
+// runs once with the reply.
+pub fn request(method: []const u8, url: []const u8, body: []const u8, listener: browser.Listener) {
+  request_native(browser.address(method), method.len, browser.address(url), url.len, browser.address(body), body.len,
+    listener.slot)
+}
+
+pub fn get(url: []const u8, listener: browser.Listener) {
+  request("GET", url, "", listener)
+}
+
+// The reply's HTTP status; 0 when the request failed (network, CORS).
+pub fn status(reply: browser.Event) u32 {
+  return status_native(reply.handle)
+}
+
+// The body's size in bytes.
+pub fn size(reply: browser.Event) usize {
+  return size_native(reply.handle)
+}
+
+// The body, copied into buffer and cut to fit.
+pub fn read(reply: browser.Event, buffer: []u8) []u8 {
+  copied := read_native(reply.handle, browser.buffer_address(buffer), buffer.len)
+  if copied > buffer.len { copied = buffer.len }
+  return buffer[..copied]
+}

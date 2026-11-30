@@ -1,4 +1,5 @@
 #include "native_opt.h"
+#include "profile.h"
 #include "dyn_timing.h"
 #include <ctype.h>
 #include <errno.h>
@@ -324,6 +325,245 @@ static bool profile_read(const char *path, const DynIrProgram *ir,
   fclose(f);
   return ok && records;
 }
+/* ---- Profiles: --profile-generate and --profile-use ----
+
+   An instrumented program counts the points dyn_profile_points finds and
+   writes them as text when main returns (runtime/support/profile.dyn):
+
+     dyn-profile 1
+     fn <symbol> <shape> <entries>
+     i<point> <body> <else>
+     l<point> <body>
+     c<point> <arm> <arm> ...
+
+   one fn record per instrumented function, its points in walk order. A use
+   build reads the counts of each function whose symbol and shape (a hash of
+   its statement kinds and points) match, and ignores the others. */
+/* Counts read from a profile, by statement of the program being built:
+   entries per function, and per statement the count of the region it runs
+   in (UINT64_MAX where unknown). peak: a function's largest region count. */
+typedef struct {
+  uint64_t *entries, *peak, *regions;
+  uint64_t program_peak;
+  size_t matched, records;
+} ProfileUse;
+static void profile_use_free(ProfileUse *u) {
+  free(u->entries); free(u->peak); free(u->regions);
+  memset(u, 0, sizeof(*u));
+}
+typedef struct { uint32_t start, count, at; uint64_t region; } ProfileFrame;
+/* Sets regions and hints from one function's counts. */
+static void profile_apply(DynIrProgram *ir, ProfileUse *u, size_t function, const DynProfilePoint *points,
+                          const uint64_t *counts, uint32_t n) {
+  /* Walk in the same order; a stack of open regions gives each statement
+     the count of the block it belongs to. */
+  const DynIrFunction *f = &ir->functions[function];
+  uint64_t entries = counts[0], peak = entries;
+  u->entries[function] = entries;
+  ProfileFrame stack[258];
+  unsigned top = 0;
+  uint32_t point = 1, counter = 1;
+  stack[top++] = (ProfileFrame){f->body_start, f->body_count, 0, entries};
+  while (top) {
+    ProfileFrame *frame = &stack[top - 1];
+    if (frame->at == frame->count) { --top; continue; }
+    uint32_t id = ir->children[frame->start + frame->at++];
+    DynIrStmt *s = &ir->statements[id];
+    uint64_t region = frame->region;
+    u->regions[id] = region;
+    if (region > peak) peak = region;
+    uint64_t body = region, otherwise = region;
+    uint64_t *arms = NULL;
+    if (point < n && points[point].statement == id) {
+      const uint64_t *c = counts + counter;
+      counter += points[point].counters;
+      ++point;
+      if (s->kind == DYN_STMT_IF) {
+        body = c[0];
+        otherwise = c[1];
+        /* Both zero while the if ran: it was not counted (a constant
+           condition); keep no hint. */
+        if (region && c[0] + c[1]) s->profile_hint = !c[0] ? DYN_PROFILE_BODY_COLD : !c[1] ? DYN_PROFILE_ELSE_COLD : 0;
+      } else if (s->kind == DYN_STMT_FOR) {
+        body = c[0];
+        if (region && !c[0]) s->profile_hint = DYN_PROFILE_BODY_COLD;
+      } else if (s->kind == DYN_STMT_CASE) {
+        arms = (uint64_t *)c;
+        uint64_t total = 0;
+        for (uint32_t j = 0; j < s->case_arm_count; ++j) total += c[j];
+        for (uint32_t j = 0; j < s->case_arm_count; ++j)
+          ir->case_arms[s->case_arm_start + j].profile_cold = region && total && !c[j];
+      }
+    }
+    /* Pushed in reverse, so the walk visits body, else, then arms. */
+    if (s->kind == DYN_STMT_CASE && top + s->case_arm_count < 256)
+      for (uint32_t j = s->case_arm_count; j-- > 0;) {
+        const DynIrCaseArm *arm = &ir->case_arms[s->case_arm_start + j];
+        stack[top++] = (ProfileFrame){arm->body_start, arm->body_count, 0, arms ? arms[j] : region};
+      }
+    if (top + 2 > 256) return;
+    if (s->else_count) stack[top++] = (ProfileFrame){s->else_start, s->else_count, 0, otherwise};
+    if (s->body_count) stack[top++] = (ProfileFrame){s->body_start, s->body_count, 0, body};
+  }
+  u->peak[function] = peak;
+  if (peak > u->program_peak) u->program_peak = peak;
+  ++u->matched;
+}
+/* One line into *line, with its newline; -1 at the end of the file. */
+static long profile_line(FILE *file, char **line, size_t *capacity) {
+  size_t used = 0;
+  for (int c; (c = fgetc(file)) != EOF;) {
+    if (used + 2 > *capacity) {
+      size_t grown = *capacity ? 2 * *capacity : 256;
+      char *bigger = realloc(*line, grown);
+      if (!bigger) return -1;
+      *line = bigger;
+      *capacity = grown;
+    }
+    (*line)[used++] = (char)c;
+    if (c == '\n') break;
+  }
+  if (!used) return -1;
+  (*line)[used] = 0;
+  return (long)used;
+}
+static bool profile_text_number(char **cursor, uint64_t *out) {
+  char *p = *cursor;
+  while (*p == ' ') ++p;
+  if (!isdigit((unsigned char)*p)) return false;
+  errno = 0;
+  unsigned long long value = strtoull(p, &p, 10);
+  if (errno) return false;
+  *out = value;
+  *cursor = p;
+  return true;
+}
+/* Reads path into u for ir. A malformed file is an error; a function whose
+   record is missing or stale keeps its static estimates. */
+static bool profile_use_read(const char *path, DynIrProgram *ir, ProfileUse *u, char *error, size_t error_size) {
+  memset(u, 0, sizeof(*u));
+  FILE *file = fopen(path, "rb");
+  if (!file) { snprintf(error, error_size, "cannot read profile %s", path); return false; }
+  size_t n = ir->function_count ? ir->function_count : 1;
+  u->entries = malloc(n * sizeof(uint64_t));
+  u->peak = calloc(n, sizeof(uint64_t));
+  u->regions = malloc((ir->statement_count ? ir->statement_count : 1) * sizeof(uint64_t));
+  /* Records by symbol: an open hash table of function indices. */
+  size_t buckets = 16;
+  while (buckets < 2 * n) buckets *= 2;
+  uint32_t *table = malloc(buckets * sizeof(uint32_t));
+  DynProfilePoint *points = malloc(65536 * sizeof(DynProfilePoint));
+  uint64_t *counts = malloc(65536 * 4 * sizeof(uint64_t));
+  char *line = NULL, *name_copy = NULL;
+  size_t capacity = 0, name_capacity = 0;
+  bool ok = u->entries && u->peak && u->regions && table && points && counts;
+  if (ok) {
+    for (size_t i = 0; i < n; ++i) u->entries[i] = UINT64_MAX;
+    for (size_t i = 0; i < ir->statement_count; ++i) u->regions[i] = UINT64_MAX;
+    memset(table, 0xff, buckets * sizeof(uint32_t));
+    for (size_t i = 0; i < ir->function_count; ++i) {
+      const DynIrFunction *f = &ir->functions[i];
+      if (!dyn_profile_instrumented(ir, f)) continue;
+      const char *name = f->symbol ? f->symbol : f->name;
+      uint64_t h = UINT64_C(0xcbf29ce484222325);
+      for (const char *c = name; *c; ++c) h = dyn_profile_mix(h, (unsigned char)*c);
+      size_t at = h & (buckets - 1);
+      while (table[at] != UINT32_MAX) at = (at + 1) & (buckets - 1);
+      table[at] = (uint32_t)i;
+    }
+  }
+  long length = ok ? profile_line(file, &line, &capacity) : -1;
+  if (ok && (length < 0 || strcmp(line, "dyn-profile 1\n"))) {
+    snprintf(error, error_size, "%s is not a Dyn profile (expected 'dyn-profile 1' first)", path);
+    ok = false;
+  }
+  while (ok && (length = profile_line(file, &line, &capacity)) >= 0) {
+    if (strncmp(line, "fn ", 3)) { snprintf(error, error_size, "%s: malformed profile record", path); ok = false; break; }
+    char *p = line + 3, *space = strchr(p, ' ');
+    if (!space) { snprintf(error, error_size, "%s: malformed profile record", path); ok = false; break; }
+    *space = 0;
+    char *name = p;
+    p = space + 1;
+    /* %XX escapes (spaces in instance symbols); see profile_setup. */
+    char *to = name;
+    for (char *from = name; *from; ++to) {
+      unsigned value;
+      if (*from == '%' && isxdigit((unsigned char)from[1]) && isxdigit((unsigned char)from[2]) &&
+          sscanf(from + 1, "%2x", &value) == 1) {
+        *to = (char)value;
+        from += 3;
+      } else *to = *from++;
+    }
+    *to = 0;
+    /* The point lines reuse line. */
+    size_t name_length = (size_t)(to - name) + 1;
+    if (name_length > name_capacity) {
+      char *bigger = realloc(name_copy, name_length);
+      if (!bigger) { ok = false; break; }
+      name_copy = bigger;
+      name_capacity = name_length;
+    }
+    memcpy(name_copy, name, name_length);
+    name = name_copy;
+    char *end;
+    errno = 0;
+    uint64_t shape = strtoull(p, &end, 16);
+    uint64_t entries;
+    p = end;
+    if (errno || !profile_text_number(&p, &entries)) { snprintf(error, error_size, "%s: malformed profile record", path); ok = false; break; }
+    /* The point lines follow; read them into counts. */
+    uint32_t used = 0, records = 0;
+    counts[used++] = entries;
+    bool fits = true;
+    for (;;) {
+      int c = fgetc(file);
+      if (c == EOF) break;
+      ungetc(c, file);
+      if (c == 'f') break;
+      if ((length = profile_line(file, &line, &capacity)) < 0) break;
+      char *q = line + 1;
+      if (line[0] != 'i' && line[0] != 'l' && line[0] != 'c') { ok = false; break; }
+      while (isdigit((unsigned char)*q)) ++q;
+      uint64_t value;
+      while (profile_text_number(&q, &value)) {
+        if (used < 65536 * 4) counts[used++] = value;
+        else fits = false;
+      }
+      if (*q != '\n') { ok = false; break; }
+      ++records;
+    }
+    if (!ok) { snprintf(error, error_size, "%s: malformed profile record", path); break; }
+    ++u->records;
+    uint64_t h = UINT64_C(0xcbf29ce484222325);
+    for (const char *c = name; *c; ++c) h = dyn_profile_mix(h, (unsigned char)*c);
+    for (size_t at = h & (buckets - 1); fits && table[at] != UINT32_MAX; at = (at + 1) & (buckets - 1)) {
+      size_t index = table[at];
+      const DynIrFunction *f = &ir->functions[index];
+      if (strcmp(f->symbol ? f->symbol : f->name, name) || u->entries[index] != UINT64_MAX) continue;
+      uint64_t own;
+      uint32_t count = dyn_profile_points(ir, f, points, 65536, &own);
+      if (count == UINT32_MAX || own != shape || count != records + 1) continue;
+      uint32_t needed = 0;
+      for (uint32_t k = 0; k < count; ++k) needed += points[k].counters;
+      if (needed != used) continue;
+      profile_apply(ir, u, index, points, counts, count);
+      break;
+    }
+  }
+  if (ok && ferror(file)) { snprintf(error, error_size, "cannot read profile %s", path); ok = false; }
+  if (ok && !u->matched) {
+    snprintf(error, error_size, "profile %s matches no function of this program; build it again with --profile-generate", path);
+    ok = false;
+  }
+  free(line);
+  free(name_copy);
+  free(table);
+  free(points);
+  free(counts);
+  fclose(file);
+  if (!ok) profile_use_free(u);
+  return ok;
+}
 /* Direct calls in statement positions can be expanded without changing the IR
    contract. A one-shot loop supplies a lexical cleanup boundary and a common
    exit for multiple returns. Arguments are captured before entering that scope.
@@ -350,6 +590,8 @@ typedef struct {
      that keep large callees calls (see inline_expression_cost). */
   unsigned *costs, *sizes;
   bool failed, leaf_only, uniform_params;
+  /* --profile-use counts, or NULL. */
+  const ProfileUse *profile;
   bool *active;
   /* Locals whose address is taken anywhere; a call may change them. */
   bool *addressed;
@@ -1525,6 +1767,47 @@ static bool inline_cast_call(Inline *b, const InlineScope *scope,
   }
   return true;
 }
+static bool inline_logical(const DynIrProgram *ir, DynExprId id) {
+  if (id >= ir->expression_count) return false;
+  const DynIrExpr *e = &ir->expressions[id];
+  return e->kind == DYN_EXPR_BINARY && (e->op == DYN_OP_LOGICAL_AND || e->op == DYN_OP_LOGICAL_OR);
+}
+/* Whether the call that id's spine starts with would expand. It only looks
+   at the plan and the budget, and changes neither. */
+static bool inline_would_expand(const Inline *b, const InlineScope *scope, DynExprId id, unsigned depth) {
+  DynExprId wrappers[32];
+  bool right[32];
+  unsigned count = 0;
+  id = inline_spine(b->in, b->addressed, id, wrappers, right, &count);
+  if (id >= b->in->expression_count) return false;
+  const DynIrExpr *site = &b->in->expressions[id];
+  uint64_t target = site->integer;
+  if (site->kind == DYN_EXPR_INDIRECT_CALL)
+    target = site->left < b->in->expression_count ? inline_guess(b, b->in->expressions[site->left].type) : UINT32_MAX;
+  else if (site->kind != DYN_EXPR_CALL) return false;
+  if (b->substitute && b->substitute[id]) return false;
+  return target != UINT32_MAX &&
+         inline_admits(b, scope, target, site->item_count, depth, inline_plan_node(b, scope, id));
+}
+static bool inline_short_circuit(const Inline *b, const InlineScope *scope, DynExprId id, unsigned depth,
+                                 unsigned level);
+/* Whether rebuilding id with inline_value expands any call. */
+static bool inline_value_expands(const Inline *b, const InlineScope *scope, DynExprId id, unsigned depth,
+                                 unsigned level) {
+  return inline_short_circuit(b, scope, id, depth, level) || inline_would_expand(b, scope, id, depth);
+}
+/* Whether `L && R` or `L || R` must become control flow for a call in it to
+   expand: R has one that would, or L does under a short circuit of its own.
+   A call that starts L's spine expands without it. */
+static bool inline_short_circuit(const Inline *b, const InlineScope *scope, DynExprId id, unsigned depth,
+                                 unsigned level) {
+  if (!scope->expand || b->leaf_only || level > 16 || !inline_logical(b->in, id)) return false;
+  const DynIrExpr *e = &b->in->expressions[id];
+  unsigned budget = 32;
+  if (!inline_has_call(b->in, e->right, &budget) && !inline_logical(b->in, e->left)) return false;
+  return inline_value_expands(b, scope, e->right, depth, level + 1) ||
+         inline_short_circuit(b, scope, e->left, depth, level + 1);
+}
 /* Reserve at most one quarter of the existing caller allowance for tiny
    call sites actually observed in its original loops. This is admission
    priority, not additional growth. A failed bounded scan reserves nothing. */
@@ -1610,8 +1893,25 @@ static void inline_plan_site(Inline *b, uint32_t parent, DynExprId expression, d
     if (guess != UINT32_MAX) inline_plan_add(b, parent, e, guess, weight);
   }
 }
+/* The sites inline_value expands in id: under a short circuit with a call
+   on its right, the left side's and the right side's, which runs half as
+   often as a branch does; otherwise the spine's. */
+static void inline_plan_value(Inline *b, uint32_t parent, DynExprId id, double weight, unsigned level) {
+  unsigned budget = 32;
+  if (level <= 16 && inline_logical(b->in, id) &&
+      (inline_has_call(b->in, b->in->expressions[id].right, &budget) ||
+       inline_logical(b->in, b->in->expressions[id].left))) {
+    inline_plan_value(b, parent, b->in->expressions[id].left, weight, level + 1);
+    inline_plan_value(b, parent, b->in->expressions[id].right, weight / 2, level + 1);
+    return;
+  }
+  inline_plan_site(b, parent, id, weight);
+}
+/* With a profile, scale turns a statement's measured region count into
+   runs per call of the caller being planned (negative: no counts, so the
+   static estimates below hold). A site that never ran is not planned. */
 static void inline_plan_walk(Inline *b, uint32_t parent, uint32_t start, uint32_t count, double weight,
-                             bool expand, unsigned depth, unsigned *visits) {
+                             bool expand, unsigned depth, unsigned *visits, double scale) {
   if (depth > 64 || (uint64_t)start + count > b->in->child_count) return;
   for (uint32_t i = 0; i < count; ++i) {
     if (!*visits) return;
@@ -1619,26 +1919,37 @@ static void inline_plan_walk(Inline *b, uint32_t parent, uint32_t start, uint32_
     uint32_t id = b->in->children[start + i];
     if (id >= b->in->statement_count) return;
     const DynIrStmt *s = &b->in->statements[id];
+    if (scale >= 0 && b->profile->regions[id] != UINT64_MAX) {
+      weight = scale * (double)b->profile->regions[id];
+      if (weight > 1e12) weight = 1e12;
+    }
     bool eligible = s->kind == DYN_STMT_LOCAL || s->kind == DYN_STMT_RETURN ||
                     s->kind == DYN_STMT_EXPR || s->kind == DYN_STMT_IF ||
                     (s->kind == DYN_STMT_ASSIGN && s->assignment_op == DYN_OP_NONE &&
                      inline_simple_target(b->in, s->target)) ||
                     (s->kind == DYN_STMT_ASSIGN && s->assignment_op != DYN_OP_NONE &&
                      inline_stable_operand(b->in, b->addressed, s->target));
-    if (expand && eligible && s->expression < b->in->expression_count)
-      inline_plan_site(b, parent, s->expression, weight);
+    if (expand && eligible && s->expression < b->in->expression_count && (scale < 0 || weight > 0))
+      inline_plan_value(b, parent, s->expression, weight, 0);
     double body = s->kind == DYN_STMT_FOR ? weight * 8 : s->kind == DYN_STMT_IF ? weight / 2 : weight;
     double otherwise = s->kind == DYN_STMT_IF ? weight / 2 : body;
     if (body > 1e6) body = 1e6;
     /* A loop condition runs with the body; inline_one expands it there. */
-    if (expand && inline_condition_loop(b, s)) inline_plan_site(b, parent, s->expression, body);
+    /* A loop condition runs as often as its body, give or take one. */
+    if (scale >= 0 && s->kind == DYN_STMT_FOR && s->body_count &&
+        b->profile->regions[b->in->children[s->body_start]] != UINT64_MAX) {
+      body = scale * (double)b->profile->regions[b->in->children[s->body_start]];
+      if (body > 1e12) body = 1e12;
+    }
+    if (expand && inline_condition_loop(b, s) && (scale < 0 || body > 0))
+      inline_plan_value(b, parent, s->expression, body, 0);
     bool child_expand = expand && s->kind != DYN_STMT_DEFER;
-    inline_plan_walk(b, parent, s->body_start, s->body_count, body, child_expand, depth + 1, visits);
-    inline_plan_walk(b, parent, s->else_start, s->else_count, otherwise, child_expand, depth + 1, visits);
+    inline_plan_walk(b, parent, s->body_start, s->body_count, body, child_expand, depth + 1, visits, scale);
+    inline_plan_walk(b, parent, s->else_start, s->else_count, otherwise, child_expand, depth + 1, visits, scale);
     if ((uint64_t)s->case_arm_start + s->case_arm_count > b->in->case_arm_count) return;
     for (uint32_t j = 0; j < s->case_arm_count; ++j) {
       const DynIrCaseArm *arm = &b->in->case_arms[s->case_arm_start + j];
-      inline_plan_walk(b, parent, arm->body_start, arm->body_count, weight / 2, expand, depth + 1, visits);
+      inline_plan_walk(b, parent, arm->body_start, arm->body_count, weight / 2, expand, depth + 1, visits, scale);
     }
   }
 }
@@ -1665,6 +1976,12 @@ static bool inline_plan_fits(const Inline *b, uint32_t node) {
   }
   return true;
 }
+/* Runs per call of the planned caller of one counted run of function's
+   body, when a run of it is weight runs per call; negative without counts. */
+static double inline_profile_scale(const Inline *b, uint32_t function, double weight) {
+  if (!b->profile || b->profile->entries[function] == UINT64_MAX || !b->profile->entries[function]) return -1;
+  return weight / (double)b->profile->entries[function];
+}
 static void inline_plan(Inline *b, uint32_t caller) {
   const DynIrFunction *root = &b->in->functions[caller];
   b->plan_count = 0;
@@ -1672,7 +1989,7 @@ static void inline_plan(Inline *b, uint32_t caller) {
   if (!b->plan_count) return;
   b->plan[0].chosen = b->plan[0].closed = true;
   unsigned visits = INLINE_PLAN_VISITS;
-  inline_plan_walk(b, 0, root->body_start, root->body_count, 1, true, 0, &visits);
+  inline_plan_walk(b, 0, root->body_start, root->body_count, 1, true, 0, &visits, inline_profile_scale(b, caller, 1));
   unsigned growth_left = b->budget, resources_left = b->resource_budget;
   b->reserved_growth = b->reserved_resources = 0;
   for (;;) {
@@ -1699,7 +2016,8 @@ static void inline_plan(Inline *b, uint32_t caller) {
     b->reserved_resources += x->resources;
     const DynIrFunction *f = &b->in->functions[x->function];
     double weight = x->weight;
-    inline_plan_walk(b, best, f->body_start, f->body_count, weight, true, 0, &visits);
+    inline_plan_walk(b, best, f->body_start, f->body_count, weight, true, 0, &visits,
+                     inline_profile_scale(b, x->function, weight));
   }
 }
 /* An expression that cannot trap or have effects: wrapping arithmetic, no
@@ -1828,6 +2146,60 @@ static unsigned inline_hoist(Inline *b, const InlineScope *scope, DynExprId id, 
 static void inline_hoist_clear(Inline *b, const DynExprId *sites, unsigned count) {
   for (unsigned i = 0; i < count; ++i) b->substitute[sites[i]] = 0;
 }
+/* Rebuilds the value of id into list and returns it. `L && R` and `L || R`
+   (inline_short_circuit) become control flow on a new bool local, so the
+   calls in R expand like a statement's, in the branch that runs R:
+     t := L
+     if t { t = R }           for &&
+     if t {} else { t = R }   for ||
+   R runs exactly when it did, after L. Any other value expands the call its
+   spine starts with, after the pure leaf calls inline_hoist expands. */
+static DynExprId inline_value(Inline *b, const InlineScope *scope, DynExprId id, InlineList *list,
+                              uint32_t check_origin, unsigned depth, unsigned level) {
+  if (inline_short_circuit(b, scope, id, depth, level)) {
+    const DynIrExpr e = b->in->expressions[id];
+    DynIrLocal condition = {.name = "__inline_condition", .type = e.type};
+    uint32_t local;
+    INLINE_APPEND(b, local, locals_cap, condition, local);
+    if (b->failed) return DYN_NO_EXPR;
+    DynIrStmt first = inline_empty(DYN_STMT_LOCAL, e.span);
+    first.check_origin = check_origin;
+    first.local_id = local;
+    first.expression = inline_value(b, scope, e.left, list, check_origin, depth, level + 1);
+    inline_statement(b, list, first);
+    InlineList branch = {0};
+    DynIrStmt second = inline_empty(DYN_STMT_ASSIGN, e.span);
+    second.check_origin = check_origin;
+    second.local_id = local;
+    second.expression = inline_value(b, scope, e.right, &branch, check_origin, depth + 1, level + 1);
+    inline_statement(b, &branch, second);
+    DynIrStmt test = inline_empty(DYN_STMT_IF, e.span);
+    test.check_origin = check_origin;
+    test.expression = inline_name(b, local, e.span);
+    uint32_t count = (uint32_t)branch.count, start = inline_children(b, &branch);
+    if (e.op == DYN_OP_LOGICAL_AND) {
+      test.body_start = start;
+      test.body_count = count;
+      test.else_start = (uint32_t)b->out.child_count;
+    } else {
+      test.body_start = (uint32_t)b->out.child_count;
+      test.else_start = start;
+      test.else_count = count;
+    }
+    inline_statement(b, list, test);
+    return inline_name(b, local, e.span);
+  }
+  DynExprId hoisted[32];
+  unsigned hoisted_count = inline_hoist(b, scope, id, list, depth, hoisted);
+  InlineList expansion = {0};
+  DynExprId value = DYN_NO_EXPR;
+  bool expanded = inline_cast_call(b, scope, id, &expansion, &value, depth);
+  for (size_t j = 0; j < expansion.count; ++j) inline_list(b, list, expansion.ids[j]);
+  inline_list_release(b, &expansion);
+  if (!expanded && !b->failed) value = inline_expr(b, scope, id, 0);
+  inline_hoist_clear(b, hoisted, hoisted_count);
+  return value;
+}
 static void inline_one(Inline *b, const InlineScope *scope, DynIrStmt s, InlineList *list, unsigned depth);
 static void inline_block(Inline *b, const InlineScope *scope, uint32_t start,
                          uint32_t count, InlineList *list, unsigned depth) {
@@ -1861,19 +2233,26 @@ static void inline_one(Inline *b, const InlineScope *scope, DynIrStmt s, InlineL
          inline_simple_target(b->in, s.target)) ||
         (s.kind == DYN_STMT_ASSIGN && s.assignment_op != DYN_OP_NONE &&
          inline_stable_operand(b->in, b->addressed, s.target));
+    /* A short circuit with a call to expand on its right is rebuilt as
+       control flow first (inline_value); the assignment target, as for any
+       expansion, is captured before the value runs. */
+    bool split = eligible && s.kind != DYN_STMT_EXPR && s.expression < b->in->expression_count &&
+                 inline_short_circuit(b, scope, s.expression, depth, 0);
     DynExprId hoisted[32];
-    unsigned hoisted_count = eligible && s.expression < b->in->expression_count
+    unsigned hoisted_count = !split && eligible && s.expression < b->in->expression_count
                                  ? inline_hoist(b, scope, s.expression, list, depth, hoisted) : 0;
     InlineList expansion = {0};
-    bool expanded = eligible && s.expression < b->in->expression_count &&
-                    inline_cast_call(b, scope, s.expression, &expansion,
-                                     &value, depth);
+    bool expanded = split || (eligible && s.expression < b->in->expression_count &&
+                              inline_cast_call(b, scope, s.expression, &expansion,
+                                               &value, depth));
     bool captured = expanded && s.kind == DYN_STMT_ASSIGN &&
                     s.target < b->in->expression_count &&
                     b->in->expressions[s.target].kind != DYN_EXPR_NAME &&
                     b->in->expressions[s.target].kind != DYN_EXPR_GLOBAL;
     if (captured)
       s.target = inline_capture_target(b, scope, s.target, list);
+    if (split)
+      value = inline_value(b, scope, s.expression, list, s.check_origin, depth, 0);
     for (size_t j = 0; j < expansion.count; ++j)
       inline_list(b, list, expansion.ids[j]);
     inline_list_release(b, &expansion);
@@ -2032,9 +2411,10 @@ static bool inline_dense_loops(DynIrProgram *ir) {
   return true;
 }
 /* budget: growth allowed per caller, in cost units; see inline_admits. */
-static bool inline_program_within(DynNativeOptimization *o, bool leaf_only, bool uniform_params, unsigned budget) {
+static bool inline_program_profiled(DynNativeOptimization *o, bool leaf_only, bool uniform_params, unsigned budget,
+                                    const ProfileUse *profile) {
   Inline b = {.view = o->ir, .out = o->ir, .loop_stride = 1,
-              .leaf_only = leaf_only, .uniform_params = uniform_params};
+              .leaf_only = leaf_only, .uniform_params = uniform_params, .profile = profile};
   b.in = &b.view;
   b.expressions_cap = o->ir.expression_count;
   b.statements_cap = o->ir.statement_count;
@@ -2251,6 +2631,15 @@ static bool inline_program_within(DynNativeOptimization *o, bool leaf_only, bool
                          .loop_base = inline_loop_base(&b, f),
                          .expand = true};
     b.budget = leaf_only ? 24 : budget;
+    /* With counts: no growth in code that never ran in training, eight
+       times the growth where some region ran at least a thousandth as
+       often as the program's busiest one. On the lang-compare parser,
+       four times gave -14% cycles, eight -19% (+15% size), sixteen no
+       more. */
+    if (b.profile && !leaf_only && b.profile->entries[i] != UINT64_MAX) {
+      if (!b.profile->peak[i]) b.budget = 0;
+      else if (b.profile->peak[i] >= b.profile->program_peak / 1000) b.budget = 8 * budget;
+    }
     b.resource_budget = 8 * b.budget;
     b.reserved_growth = b.reserved_resources = 0;
     b.active[i] = true;
@@ -2320,6 +2709,8 @@ static bool inline_program_within(DynNativeOptimization *o, bool leaf_only, bool
 #undef INLINE_APPEND
 
 void dyn_native_optimization_free(DynNativeOptimization *o) {
+  free(o->owned_arms);
+  o->owned_arms = NULL;
   if (o->owns_expansion) {
     inline_free(&o->ir);
     memset(o, 0, sizeof(*o));
@@ -2490,11 +2881,42 @@ static bool optimize(const DynSource *source, const DynIrProgram *input, DynIrPr
      code or remarks. */
   const char *no_inline = getenv("DYN_NO_INLINE");
   bool inline_calls = (!no_inline || !*no_inline || !strcmp(no_inline, "0")) && dyn_optimization_pass_on("inline");
-  if (level >= 2 && inline_calls && !inline_program_within(o, false, uniform_params, level == 2 ? 176 : 512)) {
+  /* --profile-generate: the backend counts the points of the program as
+     folded here, so it is not inlined. --profile-use reads the counts for
+     the same points: hints on the statements and arms (the arms become the
+     optimized program's own), and budgets and weights for inlining. */
+  ProfileUse profile = {0};
+  bool profiled = false;
+  if (policy && policy->profile_generate) inline_calls = false;
+  if (policy && policy->profile_use && level >= 2) {
+    char error[1024];
+    o->owned_arms = malloc((o->ir.case_arm_count ? o->ir.case_arm_count : 1) * sizeof(*o->owned_arms));
+    if (!o->owned_arms) {
+      free(samples);
+      dyn_native_optimization_free(o);
+      return false;
+    }
+    if (o->ir.case_arm_count) memcpy(o->owned_arms, o->ir.case_arms, o->ir.case_arm_count * sizeof(*o->owned_arms));
+    o->ir.case_arms = o->owned_arms;
+    if (!profile_use_read(policy->profile_use, &o->ir, &profile, error, sizeof(error))) {
+      fprintf(stderr, "error: %s\n", error);
+      free(samples);
+      dyn_native_optimization_free(o);
+      return false;
+    }
+    profiled = true;
+    if (policy->remarks)
+      fprintf(stderr, "remark: profile %s: %zu of its %zu functions match this program\n", policy->profile_use,
+              profile.matched, profile.records);
+  }
+  if (level >= 2 && inline_calls &&
+      !inline_program_profiled(o, false, uniform_params, level == 2 ? 176 : 512, profiled ? &profile : NULL)) {
     free(samples);
+    profile_use_free(&profile);
     dyn_native_optimization_free(o);
     return false;
   }
+  profile_use_free(&profile);
   dyn_timing_phase(&source->context, &optimization_time, "inlining");
   if (policy && policy->remarks)
     fprintf(stderr,

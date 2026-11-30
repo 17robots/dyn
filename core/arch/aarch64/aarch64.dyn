@@ -1,0 +1,614 @@
+#target(arch: aarch64, kernel: none)
+// AArch64 system registers and special instructions for EL1 code. Each
+// function is one #asm block, so a release build's call costs the
+// instruction itself.
+//
+// A system register is part of the instruction, so each register has its
+// own functions: read_<register> (mrs) and, unless it is read-only,
+// write_<register> (msr). cntfrq_el0, cntpct_el0, cntvct_el0, mpidr_el1,
+// midr_el1, currentel and the ID registers are read-only. Write a
+// translation or control register, then isb() before code that depends on
+// it.
+
+pub fn read_sctlr_el1() usize {
+  value: usize = 0
+  #asm("mrs {}, sctlr_el1", value)
+  return value
+}
+
+pub fn write_sctlr_el1(value: usize) {
+  #asm("msr sctlr_el1, {}", value)
+}
+
+pub fn read_tcr_el1() usize {
+  value: usize = 0
+  #asm("mrs {}, tcr_el1", value)
+  return value
+}
+
+pub fn write_tcr_el1(value: usize) {
+  #asm("msr tcr_el1, {}", value)
+}
+
+pub fn read_ttbr0_el1() usize {
+  value: usize = 0
+  #asm("mrs {}, ttbr0_el1", value)
+  return value
+}
+
+pub fn write_ttbr0_el1(value: usize) {
+  #asm("msr ttbr0_el1, {}", value)
+}
+
+pub fn read_ttbr1_el1() usize {
+  value: usize = 0
+  #asm("mrs {}, ttbr1_el1", value)
+  return value
+}
+
+pub fn write_ttbr1_el1(value: usize) {
+  #asm("msr ttbr1_el1, {}", value)
+}
+
+pub fn read_mair_el1() usize {
+  value: usize = 0
+  #asm("mrs {}, mair_el1", value)
+  return value
+}
+
+pub fn write_mair_el1(value: usize) {
+  #asm("msr mair_el1, {}", value)
+}
+
+pub fn read_vbar_el1() usize {
+  value: usize = 0
+  #asm("mrs {}, vbar_el1", value)
+  return value
+}
+
+pub fn write_vbar_el1(value: usize) {
+  #asm("msr vbar_el1, {}", value)
+}
+
+pub fn read_esr_el1() usize {
+  value: usize = 0
+  #asm("mrs {}, esr_el1", value)
+  return value
+}
+
+pub fn write_esr_el1(value: usize) {
+  #asm("msr esr_el1, {}", value)
+}
+
+pub fn read_far_el1() usize {
+  value: usize = 0
+  #asm("mrs {}, far_el1", value)
+  return value
+}
+
+pub fn write_far_el1(value: usize) {
+  #asm("msr far_el1, {}", value)
+}
+
+pub fn read_elr_el1() usize {
+  value: usize = 0
+  #asm("mrs {}, elr_el1", value)
+  return value
+}
+
+pub fn write_elr_el1(value: usize) {
+  #asm("msr elr_el1, {}", value)
+}
+
+pub fn read_spsr_el1() usize {
+  value: usize = 0
+  #asm("mrs {}, spsr_el1", value)
+  return value
+}
+
+pub fn write_spsr_el1(value: usize) {
+  #asm("msr spsr_el1, {}", value)
+}
+
+pub fn read_sp_el0() usize {
+  value: usize = 0
+  #asm("mrs {}, sp_el0", value)
+  return value
+}
+
+pub fn write_sp_el0(value: usize) {
+  #asm("msr sp_el0, {}", value)
+}
+
+pub fn read_cpacr_el1() usize {
+  value: usize = 0
+  #asm("mrs {}, cpacr_el1", value)
+  return value
+}
+
+pub fn write_cpacr_el1(value: usize) {
+  #asm("msr cpacr_el1, {}", value)
+}
+
+pub fn read_tpidr_el1() usize {
+  value: usize = 0
+  #asm("mrs {}, tpidr_el1", value)
+  return value
+}
+
+pub fn write_tpidr_el1(value: usize) {
+  #asm("msr tpidr_el1, {}", value)
+}
+
+pub fn read_tpidr_el0() usize {
+  value: usize = 0
+  #asm("mrs {}, tpidr_el0", value)
+  return value
+}
+
+pub fn write_tpidr_el0(value: usize) {
+  #asm("msr tpidr_el0, {}", value)
+}
+
+pub fn read_tpidrro_el0() usize {
+  value: usize = 0
+  #asm("mrs {}, tpidrro_el0", value)
+  return value
+}
+
+pub fn write_tpidrro_el0(value: usize) {
+  #asm("msr tpidrro_el0, {}", value)
+}
+
+pub fn read_contextidr_el1() usize {
+  value: usize = 0
+  #asm("mrs {}, contextidr_el1", value)
+  return value
+}
+
+pub fn write_contextidr_el1(value: usize) {
+  #asm("msr contextidr_el1, {}", value)
+}
+
+pub fn read_par_el1() usize {
+  value: usize = 0
+  #asm("mrs {}, par_el1", value)
+  return value
+}
+
+pub fn write_par_el1(value: usize) {
+  #asm("msr par_el1, {}", value)
+}
+
+pub fn read_daif() usize {
+  value: usize = 0
+  #asm("mrs {}, daif", value)
+  return value
+}
+
+pub fn write_daif(value: usize) {
+  #asm("msr daif, {}", value)
+}
+
+pub fn read_cntkctl_el1() usize {
+  value: usize = 0
+  #asm("mrs {}, cntkctl_el1", value)
+  return value
+}
+
+pub fn write_cntkctl_el1(value: usize) {
+  #asm("msr cntkctl_el1, {}", value)
+}
+
+pub fn read_cntp_ctl_el0() usize {
+  value: usize = 0
+  #asm("mrs {}, cntp_ctl_el0", value)
+  return value
+}
+
+pub fn write_cntp_ctl_el0(value: usize) {
+  #asm("msr cntp_ctl_el0, {}", value)
+}
+
+pub fn read_cntp_cval_el0() usize {
+  value: usize = 0
+  #asm("mrs {}, cntp_cval_el0", value)
+  return value
+}
+
+pub fn write_cntp_cval_el0(value: usize) {
+  #asm("msr cntp_cval_el0, {}", value)
+}
+
+pub fn read_cntp_tval_el0() usize {
+  value: usize = 0
+  #asm("mrs {}, cntp_tval_el0", value)
+  return value
+}
+
+pub fn write_cntp_tval_el0(value: usize) {
+  #asm("msr cntp_tval_el0, {}", value)
+}
+
+pub fn read_cntv_ctl_el0() usize {
+  value: usize = 0
+  #asm("mrs {}, cntv_ctl_el0", value)
+  return value
+}
+
+pub fn write_cntv_ctl_el0(value: usize) {
+  #asm("msr cntv_ctl_el0, {}", value)
+}
+
+pub fn read_cntv_cval_el0() usize {
+  value: usize = 0
+  #asm("mrs {}, cntv_cval_el0", value)
+  return value
+}
+
+pub fn write_cntv_cval_el0(value: usize) {
+  #asm("msr cntv_cval_el0, {}", value)
+}
+
+pub fn read_cntv_tval_el0() usize {
+  value: usize = 0
+  #asm("mrs {}, cntv_tval_el0", value)
+  return value
+}
+
+pub fn write_cntv_tval_el0(value: usize) {
+  #asm("msr cntv_tval_el0, {}", value)
+}
+
+pub fn read_cntfrq_el0() usize {
+  value: usize = 0
+  #asm("mrs {}, cntfrq_el0", value)
+  return value
+}
+
+pub fn read_cntpct_el0() usize {
+  value: usize = 0
+  #asm("mrs {}, cntpct_el0", value)
+  return value
+}
+
+pub fn read_cntvct_el0() usize {
+  value: usize = 0
+  #asm("mrs {}, cntvct_el0", value)
+  return value
+}
+
+pub fn read_mpidr_el1() usize {
+  value: usize = 0
+  #asm("mrs {}, mpidr_el1", value)
+  return value
+}
+
+pub fn read_midr_el1() usize {
+  value: usize = 0
+  #asm("mrs {}, midr_el1", value)
+  return value
+}
+
+pub fn read_currentel() usize {
+  value: usize = 0
+  #asm("mrs {}, currentel", value)
+  return value
+}
+
+pub fn read_id_aa64mmfr0_el1() usize {
+  value: usize = 0
+  #asm("mrs {}, id_aa64mmfr0_el1", value)
+  return value
+}
+
+pub fn read_id_aa64pfr0_el1() usize {
+  value: usize = 0
+  #asm("mrs {}, id_aa64pfr0_el1", value)
+  return value
+}
+
+// The performance monitors: PMCR_EL0 (bit 0 enables the counters),
+// PMCNTENSET_EL0 (bit 31 the cycle counter, bit n event counter n), the
+// cycle counter and event counter 0 with its event type (0x08: instructions
+// retired, exact under QEMU -icount).
+pub fn read_pmcr_el0() usize {
+  value: usize = 0
+  #asm("mrs {}, pmcr_el0", value)
+  return value
+}
+
+pub fn write_pmcr_el0(value: usize) {
+  #asm("msr pmcr_el0, {}", value)
+}
+
+pub fn read_pmcntenset_el0() usize {
+  value: usize = 0
+  #asm("mrs {}, pmcntenset_el0", value)
+  return value
+}
+
+pub fn write_pmcntenset_el0(value: usize) {
+  #asm("msr pmcntenset_el0, {}", value)
+}
+
+pub fn read_pmccntr_el0() usize {
+  value: usize = 0
+  #asm("mrs {}, pmccntr_el0", value)
+  return value
+}
+
+pub fn write_pmccntr_el0(value: usize) {
+  #asm("msr pmccntr_el0, {}", value)
+}
+
+pub fn read_pmevtyper0_el0() usize {
+  value: usize = 0
+  #asm("mrs {}, pmevtyper0_el0", value)
+  return value
+}
+
+pub fn write_pmevtyper0_el0(value: usize) {
+  #asm("msr pmevtyper0_el0, {}", value)
+}
+
+pub fn read_pmevcntr0_el0() usize {
+  value: usize = 0
+  #asm("mrs {}, pmevcntr0_el0", value)
+  return value
+}
+
+pub fn write_pmevcntr0_el0(value: usize) {
+  #asm("msr pmevcntr0_el0, {}", value)
+}
+
+pub fn read_pmuserenr_el0() usize {
+  value: usize = 0
+  #asm("mrs {}, pmuserenr_el0", value)
+  return value
+}
+
+pub fn write_pmuserenr_el0(value: usize) {
+  #asm("msr pmuserenr_el0, {}", value)
+}
+
+// The IRQ and FIQ masks (DAIF.I and F): unmask_irq lets interrupts in,
+// mask_irq keeps them out. core/embedded/interrupt saves and restores them.
+pub fn unmask_irq() {
+  #asm("msr daifclr, #3")
+}
+
+pub fn mask_irq() {
+  #asm("msr daifset, #3")
+}
+
+// Barriers: dsb waits for earlier memory accesses (and TLB and cache
+// maintenance) to finish, sy for the whole system, ish for the inner
+// shareable domain (every core); dmb orders without waiting; isb refetches
+// what follows, after a system register write.
+pub fn dsb_sy() {
+  #asm("dsb sy")
+}
+
+pub fn dsb_ish() {
+  #asm("dsb ish")
+}
+
+pub fn dsb_ishst() {
+  #asm("dsb ishst")
+}
+
+pub fn dmb_ish() {
+  #asm("dmb ish")
+}
+
+pub fn isb() {
+  #asm("isb")
+}
+
+// TLB maintenance: every EL1 translation of this core, of every core
+// (inner shareable), or one page (the address's page number, any ASID).
+// Follow with dsb_ish() and isb().
+pub fn tlbi_vmalle1() {
+  #asm("tlbi vmalle1")
+}
+
+pub fn tlbi_vmalle1is() {
+  #asm("tlbi vmalle1is")
+}
+
+pub fn tlbi_vaae1is(address: usize) {
+  page := address >> 12
+  #asm("tlbi vaae1is, {}", page)
+}
+
+// Translates address as an EL1 read (at s1e1r) or an EL0 read (s1e0r)
+// would, with the current tables; read_par_el1() then has the result: bit
+// 0 set for a fault, else the physical page in bits 47:12.
+pub fn at_s1e1r(address: usize) {
+  #asm("at s1e1r, {}", address)
+}
+
+pub fn at_s1e0r(address: usize) {
+  #asm("at s1e0r, {}", address)
+}
+
+// Invalidates the instruction cache to the point of unification, after
+// writing code.
+pub fn ic_iallu() {
+  #asm("ic iallu")
+}
+
+pub fn wfi() {
+  #asm("wfi")
+}
+
+pub fn wfe() {
+  #asm("wfe")
+}
+
+pub fn sev() {
+  #asm("sev")
+}
+
+// brk #0: a breakpoint exception (class 0x3c); the trap's elr is the brk
+// itself, so a handler that resumes adds 4.
+pub fn brk() {
+  #asm("brk #0")
+}
+
+// svc, hvc and smc with x0-x7 as given; x0 and x1 after it. A user
+// program's system calls (svc), and calls to the hypervisor or secure
+// firmware, such as PSCI (core/arch/aarch64/psci).
+pub struct CallResult {
+  x0: usize,
+  x1: usize,
+}
+
+// Functions of their own: the arguments arrive in x0-x7, and x0:x1 are
+// their result.
+pub fn svc(x0: usize, x1: usize, x2: usize, x3: usize, x4: usize, x5: usize, x6: usize, x7: usize) CallResult {
+  #asm({
+    "svc #0"
+    "ret"
+  })
+}
+
+pub fn hvc(x0: usize, x1: usize, x2: usize, x3: usize, x4: usize, x5: usize, x6: usize, x7: usize) CallResult {
+  #asm({
+    "hvc #0"
+    "ret"
+  })
+}
+
+pub fn smc(x0: usize, x1: usize, x2: usize, x3: usize, x4: usize, x5: usize, x6: usize, x7: usize) CallResult {
+  #asm({
+    "smc #0"
+    "ret"
+  })
+}
+
+// SCTLR_EL1 bits: the MMU, alignment checks, the data and instruction
+// caches.
+pub const SctlrMmu: usize = 0x1
+pub const SctlrAlignment: usize = 0x2
+pub const SctlrDataCache: usize = 0x4
+pub const SctlrStackAlignment: usize = 0x8
+pub const SctlrInstructionCache: usize = 0x1000
+
+// CPACR_EL1.FPEN: FP and SIMD at EL0 and EL1 without traps.
+pub const CpacrFp: usize = 0x300000
+
+// SPSR_EL1 values for eret: EL0 (user) or EL1 with SP_EL1, with the D, A, I
+// and F masks; SpsrIrq is the I bit.
+pub const SpsrEl0: usize = 0x0
+pub const SpsrEl1: usize = 0x5
+pub const SpsrMaskAll: usize = 0x3c0
+pub const SpsrIrq: usize = 0x80
+
+// ESR_EL1's exception class (esr >> 26).
+pub const ClassUnknown: usize = 0x00
+pub const ClassSvc: usize = 0x15
+pub const ClassInstructionAbortLower: usize = 0x20
+pub const ClassInstructionAbort: usize = 0x21
+pub const ClassDataAbortLower: usize = 0x24
+pub const ClassDataAbort: usize = 0x25
+pub const ClassBreakpoint: usize = 0x3c
+
+// Moves to the stack whose top is top (16-byte aligned) and calls next
+// there, which must not return (brk follows): a second core's start, or a
+// kernel leaving its boot stack. Set the stack limit for the new stack
+// (core/embedded/stack.set_bottom) when stack checks are on.
+pub fn switch_stack(top: usize, next: fn()) {
+  #asm({
+    "mov sp, x0"
+    "mov x29, xzr"
+    "blr x1"
+    "brk #0"
+  })
+}
+
+// Trap entry (trap.dyn): install_traps() points the runtime's vector table
+// (VBAR_EL1 needs a 2 KiB-aligned table, dyn_aarch64_vectors in the start
+// object) at trap_entry. Each of its 16 entries makes room for a TrapFrame
+// on SP_EL1 and saves x16 and x17; the entry saves the other registers and
+// ELR, SPSR, ESR, FAR and SP_EL0 and calls the program's
+//   export fn trap "dyn_hook_trap"(frame: *arch.TrapFrame)
+// then restores the frame, which the hook may rewrite (a context switch),
+// and returns with eret. A trap from EL0 lands on the stack SP_EL1 had at
+// the eret to EL0: trap_return leaves it at the frame's end, so a frame
+// right below a kernel stack's top is reused by the task's next trap. No FP
+// state is saved: build --no-float. Without a hook, a trap is fatal
+// (status 102). A kernel with its own vector table writes VBAR_EL1 itself.
+pub struct TrapFrame {
+  regs: [31]usize,
+  // The vector table entry: 0-3 the current EL on SP_EL0, 4-7 the current
+  // EL on SP_EL1, 8-11 a lower EL in AArch64, 12-15 in AArch32; within
+  // each, synchronous, IRQ, FIQ and SError.
+  kind: usize,
+  elr: usize,
+  spsr: usize,
+  esr: usize,
+  far: usize,
+  sp_el0: usize,
+  reserved: usize,
+}
+
+#assert(#offsetof(TrapFrame, kind) == 248)
+#assert(#offsetof(TrapFrame, elr) == 256)
+#assert(#offsetof(TrapFrame, sp_el0) == 288)
+#assert(#sizeof(TrapFrame) == 304)
+
+pub const KindSynchronous: usize = 0
+pub const KindIrq: usize = 1
+pub const KindFiq: usize = 2
+pub const KindSError: usize = 3
+
+// What the trap is (KindSynchronous to KindSError), and whether it came
+// from a lower EL (EL0).
+pub fn trap_kind(frame: *const TrapFrame) usize {
+  return frame.kind & 3
+}
+
+pub fn trap_from_lower(frame: *const TrapFrame) bool {
+  return frame.kind >= 8
+}
+
+// The exception class of a synchronous trap (ClassSvc, ClassBreakpoint ...).
+pub fn trap_class(frame: *const TrapFrame) usize {
+  return (frame.esr >> 26) & 0x3f
+}
+
+extern trap_target "dyn_aarch64_trap_target": usize
+extern vector_table "dyn_aarch64_vectors": u8
+
+// The runtime's vector table, for VBAR_EL1.
+pub fn vectors() usize {
+  return #cast(usize, &vector_table)
+}
+
+// The trap entry's address: what the vector table's entries jump to.
+pub fn trap_entry() usize {
+  return #cast(usize, trap_entry_code)
+}
+
+// Sends every trap on this core to trap_entry: VBAR_EL1 at vectors().
+pub fn install_traps() {
+  trap_target = trap_entry()
+  write_vbar_el1(vectors())
+  isb()
+}
+
+// A second core's start address for PSCI CPU_ON (psci.cpu_on), with the
+// core's stack top as the context word: it leaves EL2 if entered there,
+// installs the runtime's vector table, enables the FP unit, turns on the
+// boot identity map in runtime "dyn", and calls the program's
+//   export fn secondary "dyn_hook_hart_start"(cpu: usize)
+// with MPIDR_EL1's affinity bits, on that stack. Call install_traps() on
+// the core to take its traps. One stack-limit word serves every core, so
+// with stack checks on the stack must lie above the limit: carve it from
+// the board's stack (below the boot core's frames), or lower the limit
+// first (core/embedded/stack.set_bottom).
+pub fn cpu_entry() usize {
+  return #cast(usize, cpu_entry_code)
+}

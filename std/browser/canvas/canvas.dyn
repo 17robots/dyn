@@ -1,0 +1,109 @@
+#target(kernel: browser)
+// A <canvas> element's 2D context: shapes, paths, text and RGBA pixels from
+// Dyn memory. Coordinates are CSS pixels as f64; colors and fonts are CSS
+// text ("#ff8800", "16px sans-serif"). A Context handle stays valid until
+// browser.release(context.handle).
+
+use browser "std/browser"
+use dom "std/browser/dom"
+
+extern fn context_native "browser_canvas_context"(element: u32) u32
+extern fn size_native "browser_canvas_size"(element: u32, height: u32) u32
+extern fn style_native "browser_canvas_style"(context: u32, stroke: u32, css: usize, size: usize)
+extern fn font_native "browser_canvas_font"(context: u32, css: usize, size: usize)
+extern fn line_width_native "browser_canvas_line_width"(context: u32, width: f64)
+extern fn rect_native "browser_canvas_rect"(context: u32, kind: u32, x: f64, y: f64, width: f64, height: f64)
+extern fn path_native "browser_canvas_path"(context: u32, kind: u32)
+extern fn point_native "browser_canvas_point"(context: u32, line: u32, x: f64, y: f64)
+extern fn arc_native "browser_canvas_arc"(context: u32, x: f64, y: f64, radius: f64, start: f64, end: f64)
+extern fn text_native "browser_canvas_text"(context: u32, text: usize, size: usize, x: f64, y: f64)
+extern fn pixels_native "browser_canvas_pixels"(context: u32, data: usize, width: u32, height: u32, x: f64, y: f64)
+
+pub struct Context {
+  handle: u32,
+}
+
+// canvas.getContext("2d").
+pub fn context(canvas: dom.Element) Context {
+  return Context{ handle: context_native(canvas.handle) }
+}
+
+// The canvas's width and height attributes, in pixels.
+pub fn width(canvas: dom.Element) u32 {
+  return size_native(canvas.handle, 0)
+}
+
+pub fn height(canvas: dom.Element) u32 {
+  return size_native(canvas.handle, 1)
+}
+
+pub fn fill_style(context: Context, css: []const u8) {
+  style_native(context.handle, 0, browser.address(css), css.len)
+}
+
+pub fn stroke_style(context: Context, css: []const u8) {
+  style_native(context.handle, 1, browser.address(css), css.len)
+}
+
+pub fn font(context: Context, css: []const u8) {
+  font_native(context.handle, browser.address(css), css.len)
+}
+
+pub fn line_width(context: Context, width: f64) {
+  line_width_native(context.handle, width)
+}
+
+pub fn fill_rect(context: Context, x: f64, y: f64, width: f64, height: f64) {
+  rect_native(context.handle, 0, x, y, width, height)
+}
+
+pub fn stroke_rect(context: Context, x: f64, y: f64, width: f64, height: f64) {
+  rect_native(context.handle, 1, x, y, width, height)
+}
+
+pub fn clear_rect(context: Context, x: f64, y: f64, width: f64, height: f64) {
+  rect_native(context.handle, 2, x, y, width, height)
+}
+
+// Paths: begin_path, then move_to/line_to/arc, then fill or stroke.
+pub fn begin_path(context: Context) {
+  path_native(context.handle, 0)
+}
+
+pub fn close_path(context: Context) {
+  path_native(context.handle, 1)
+}
+
+pub fn fill(context: Context) {
+  path_native(context.handle, 2)
+}
+
+pub fn stroke(context: Context) {
+  path_native(context.handle, 3)
+}
+
+pub fn move_to(context: Context, x: f64, y: f64) {
+  point_native(context.handle, 0, x, y)
+}
+
+pub fn line_to(context: Context, x: f64, y: f64) {
+  point_native(context.handle, 1, x, y)
+}
+
+// An arc around (x, y) from start to end, in radians.
+pub fn arc(context: Context, x: f64, y: f64, radius: f64, start: f64, end: f64) {
+  arc_native(context.handle, x, y, radius, start, end)
+}
+
+pub fn fill_text(context: Context, text: []const u8, x: f64, y: f64) {
+  text_native(context.handle, browser.address(text), text.len, x, y)
+}
+
+// Draws width x height RGBA pixels (4 bytes each, rows top to bottom) at
+// (x, y): putImageData over a copy, so pixels may change after the call.
+pub fn put_pixels(context: Context, pixels: []const u8, width: u32, height: u32, x: f64, y: f64) {
+  if pixels.len < #cast(usize, width) * #cast(usize, height) * 4 {
+    #panic("canvas.put_pixels: fewer bytes than width * height * 4")
+  }
+  pixels_native(context.handle, browser.address(pixels), width, height, x, y)
+}

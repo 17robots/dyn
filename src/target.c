@@ -17,6 +17,9 @@ static const DynTarget targets[] = {
        board file gives the layout and hooks), no FP or SIMD registers. */
     {"x86_64-none", "x86_64-unknown-none-elf", NULL, "x86_64", "none", "sysv",
      "none", "little", "64", true, false, false},
+    /* Bare metal, AArch64 EL1: the QEMU virt board, no operating system. */
+    {"aarch64-none", "aarch64-unknown-none-elf", NULL, "aarch64", "none", "sysv",
+     "none", "little", "64", true, false, false},
     /* Bare metal: the QEMU virt board, machine mode, no operating system. */
     {"riscv64-none", "riscv64-unknown-none-elf", NULL, "riscv64", "none", "lp64d",
      "none", "little", "64", true, false, false},
@@ -34,6 +37,20 @@ static const DynTarget targets[] = {
     /* NUCLEO-H753ZI: Cortex-M7, flash boot, AXI SRAM data and DTCM stack. */
     {"thumbv7em-none-nucleo-h753zi", "thumbv7em-none-eabihf", NULL, "thumbv7em", "none", "aapcs",
      "none", "little", "32", true, false, false},
+    /* Android: the Linux kernel's system calls, as on the Linux targets
+       (Dyn links no libc); bionic is the libc of the processes a shared
+       library is loaded into, and #target(libc: bionic) selects Android
+       code. x86_64 is for the emulator. */
+    {"aarch64-android", "aarch64-linux-android", "/system/bin/linker64", "aarch64", "linux", "sysv",
+     "bionic", "little", "64", true, false, false},
+    {"x86_64-android", "x86_64-linux-android", "/system/bin/linker64", "x86_64", "linux", "sysv",
+     "bionic", "little", "64", true, false, false},
+    /* iOS devices and the simulator on Apple silicon: Darwin and libSystem,
+       as on macOS, in a Mach-O whose LC_BUILD_VERSION names the platform. */
+    {"aarch64-ios", "arm64-apple-ios", NULL, "aarch64", "darwin", "aapcs",
+     "system", "little", "64", true, false, false},
+    {"aarch64-ios-simulator", "arm64-apple-ios-simulator", NULL, "aarch64", "darwin", "aapcs",
+     "system", "little", "64", true, false, false},
     {"x86_64-macos", "x86_64-apple-macosx", NULL, "x86_64", "darwin", "sysv",
      "system", "little", "64", true, false, false},
     {"aarch64-macos", "arm64-apple-macosx", NULL, "aarch64", "darwin", "aapcs",
@@ -77,10 +94,11 @@ const char *dyn_target_property(const DynTarget *target, const char *key) {
     return !strcmp(target->kernel, "linux") || !strcmp(target->kernel, "darwin") ? "unix" : target->kernel;
   /* The CPU mode code runs in: user on hosted targets; bare-metal RISC-V
      and Thumb machine (M-mode, handler/thread mode) unless the board says
-     supervisor; x86_64-none ring 0, which is supervisor. */
+     supervisor; x86_64-none ring 0 and aarch64-none EL1, both supervisor. */
   if (!strcmp(key, "privilege"))
     return strcmp(target->kernel, "none") ? "user"
-           : target->supervisor || !strcmp(target->arch, "x86_64") ? "supervisor" : "machine";
+           : target->supervisor || !strcmp(target->arch, "x86_64") || !strcmp(target->arch, "aarch64") ? "supervisor"
+                                                                                                         : "machine";
   /* Standard input, output and error: every target but the browser. */
   if (!strcmp(key, "streams"))
     return strcmp(target->kernel, "browser") ? "yes" : "no";

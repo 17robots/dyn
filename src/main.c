@@ -284,6 +284,30 @@ static void silent_diagnostic(const char *severity, const char *path, unsigned l
   (void)severity; (void)path; (void)line; (void)column; (void)end_line; (void)end_column; (void)message; (void)data;
 }
 static int execute_command(DynOptions *options, const char *compiler);
+/* The script a single-file run names, for its stamp; NULL for a directory. */
+static char single_file_path[4200];
+static const char *run_input_path(const DynOptions *options) {
+  if (!single_file_name) return NULL;
+  snprintf(single_file_path, sizeof(single_file_path), "%s/%s", options->input, single_file_name);
+  return single_file_path;
+}
+/* Runs a cached program in place of the compiler, so its exit status and
+   signals are the command's own. */
+static int run_executable(const char *program, const DynOptions *options) {
+  char **arguments = calloc(options->run_argument_count + 2, sizeof(char *));
+  if (!arguments) return 2;
+  arguments[0] = (char *)program;
+  for (size_t k = 0; k < options->run_argument_count; ++k) arguments[k + 1] = options->run_arguments[k];
+  fflush(stdout);
+#ifdef _WIN32
+  int result = dyn_host_spawn(arguments);
+#else
+  execv(program, arguments);
+  int result = dyn_host_spawn(arguments);
+#endif
+  free(arguments);
+  return result;
+}
 
 /* `dyn fix`: the certain fixes `dyn check` reports, collected and applied. */
 typedef struct FixEdit {
@@ -940,7 +964,7 @@ static int execute_command(DynOptions *options, const char *compiler) {
     return 2;
   }
   if (!context.target) {
-    fprintf(stderr, "error: target '%s' is not implemented; supported targets: " "x86_64-linux, aarch64-linux, riscv64-linux, riscv64-none, riscv32-none, riscv32-none-soft, thumbv7em-none, thumbv7em-none-soft, thumbv7em-none-nucleo-h753zi, x86_64-macos, aarch64-macos, x86_64-windows, aarch64-windows, wasm32-browser, wasm32-wasi\n", options->target);
+    fprintf(stderr, "error: target '%s' is not implemented; supported targets: " "x86_64-linux, aarch64-linux, riscv64-linux, aarch64-none, riscv64-none, riscv32-none, riscv32-none-soft, thumbv7em-none, thumbv7em-none-soft, thumbv7em-none-nucleo-h753zi, aarch64-android, x86_64-android, aarch64-ios, aarch64-ios-simulator, x86_64-macos, aarch64-macos, x86_64-windows, aarch64-windows, wasm32-browser, wasm32-wasi\n", options->target);
     return 2;
   }
   if (!options->emit_ir && !strcmp(context.target->kernel, "none") && (run || (options->shared && !options->no_link))) {
@@ -949,9 +973,9 @@ static int execute_command(DynOptions *options, const char *compiler) {
   }
   if (!options->emit_ir && !strcmp(context.target->arch, "wasm32") &&
       (run || (is_command(options, "build") &&
-       ((!strcmp(context.target->kernel, "browser") && !options->shared) ||
-        (!strcmp(context.target->kernel, "wasi") && options->shared))))) {
-    fprintf(stderr, "error: Wasm requires an external host; browser builds require --shared, WASI commands forbid --shared\n");
+       (!strcmp(context.target->kernel, "wasi") && options->shared)))) {
+    fprintf(stderr, "error: Wasm requires an external host: run a browser app from its index.html or a WASI command "
+                    "under a WASI runtime; WASI commands forbid --shared\n");
     return 2;
   }
   bool native = (is_command(options, "build") || run) && !options->emit_ir;
@@ -996,6 +1020,39 @@ static int execute_command(DynOptions *options, const char *compiler) {
     fprintf(stderr, "error: --sample-profile requires build/run\n");
     return 2;
   }
+  if ((options->optimization.profile_generate || options->optimization.profile_use) && (!native || !options->release)) {
+    fprintf(stderr, "error: --profile-generate and --profile-use require build/run --release\n");
+    return 2;
+  }
+  if (options->optimization.profile_generate && options->optimization.profile_use) {
+    fprintf(stderr, "error: --profile-generate and --profile-use build different programs; pass one\n");
+    return 2;
+  }
+  if (options->optimization.profile_generate && (options->runtime_support || options->shared ||
+      (strcmp(options->target, "x86_64-linux") && strcmp(options->target, "aarch64-linux") &&
+       strcmp(options->target, "riscv64-linux")))) {
+    fprintf(stderr, "error: --profile-generate builds Linux executables (x86_64, aarch64 or riscv64)\n");
+    return 2;
+  }
+  if (options->optimization.profile_generate && options->optimization.profile_generate[0] != '/') {
+    /* The program writes the profile wherever it runs: keep the path the
+       build was given. */
+    char directory[4096];
+    const char *relative = options->optimization.profile_generate;
+    size_t size = strlen(relative) + sizeof(directory) + 2;
+    char *absolute = getcwd(directory, sizeof(directory)) ? malloc(size) : NULL;
+    if (!absolute) {
+      fprintf(stderr, "error: cannot resolve --profile-generate %s\n", relative); return 2;
+    }
+    snprintf(absolute, size, "%s/%s", directory, relative);
+    options->optimization.profile_generate = absolute;
+  }
+  if (options->optimization.profile_use) {
+    options->optimization.profile_use_hash = dyn_cache_file_hash(options->optimization.profile_use);
+    if (!options->optimization.profile_use_hash) {
+      fprintf(stderr, "error: cannot read profile %s\n", options->optimization.profile_use); return 2;
+    }
+  }
   if (options->optimization.sample_profile) {
     options->optimization.profile_hash = dyn_cache_file_hash(options->optimization.sample_profile);
     if (!options->optimization.profile_hash) {
@@ -1006,6 +1063,28 @@ static int execute_command(DynOptions *options, const char *compiler) {
   if (options->optimization.remarks) {
     options->no_cache = true;
     options->jobs = 1; /* Keep optimization diagnostics ordered. */
+  }
+  /* Script mode: a run whose files are unchanged since the last one
+     executes the program it built then, without loading a source. */
+  char run_directory[4096] = {0};
+  char run_program[4200] = {0};
+  bool run_cached = false;
+  if (run && !harness_cmd && !options->no_cache && strcmp(context.target->arch, "wasm32") && !options->shared) {
+    char run_input[4096];
+    int n = single_file_name ? snprintf(run_input, sizeof(run_input), "%s/%s", options->input, single_file_name)
+                             : snprintf(run_input, sizeof(run_input), "%s", options->input);
+    run_cached = n > 0 && (size_t)n < sizeof(run_input) &&
+                 dyn_run_cache_directory(options, compiler, run_input, run_directory, sizeof(run_directory));
+#ifdef _WIN32
+    if (run_cached) snprintf(run_program, sizeof(run_program), "%s/program.exe", run_directory);
+#else
+    if (run_cached) snprintf(run_program, sizeof(run_program), "%s/program", run_directory);
+#endif
+    if (run_cached && !access(run_program, X_OK) && dyn_run_stamp_valid(run_directory)) {
+      if (options->verbose) fprintf(stderr, "cached %s\n", run_program);
+      if (options->timings) fprintf(stderr, "timing cached run %.3f ms\n", elapsed_ms(phase));
+      return run_executable(run_program, options);
+    }
   }
   DynSources sources;
   int result = dyn_sources_load(&context, options->input, &sources);
@@ -1085,7 +1164,8 @@ static int execute_command(DynOptions *options, const char *compiler) {
   if (!temporary_root) temporary_root = getenv("TEMP");
 #endif
   if (!temporary_root) temporary_root = "/tmp";
-  if (snprintf(run_output, sizeof(run_output), "%s/dyn-run-XXXXXX", temporary_root) >= (int)sizeof(run_output)) {
+  if (snprintf(run_output, sizeof(run_output), run_cached ? "%s/program-XXXXXX" : "%s/dyn-run-XXXXXX",
+               run_cached ? run_directory : temporary_root) >= (int)sizeof(run_output)) {
     dyn_sources_free(&sources);
     free(main_path);
     free(base);
@@ -1195,7 +1275,7 @@ static int execute_command(DynOptions *options, const char *compiler) {
          options->optimization.no_float) &&
         !options->runtime_support) {
       struct timespec pruning = timer_start();
-      if (!dyn_ir_prune_functions(&prepared)) {
+      if (!dyn_ir_prune_functions_imports(&prepared, !strcmp(context.target->arch, "wasm32"))) {
         fprintf(stderr, "error: failed to compute executable reachability\n");
         result = 2;
       }
@@ -1210,6 +1290,17 @@ static int execute_command(DynOptions *options, const char *compiler) {
   phase = timer_start();
   if (!result && !options->no_link)
     result = options->shared ? dyn_link_shared(&context, object, output, options->link_inputs, options->link_input_count, options->verbose) : dyn_link_executable(&context, object, output, options->link_inputs, options->link_input_count, options->release, options->verbose);
+  /* A browser app (no --shared): its JavaScript glue and page beside it. */
+  if (!result && !options->no_link && !options->shared && !strcmp(context.target->kernel, "browser")) {
+    char directory[4096];
+    snprintf(directory, sizeof(directory), "%s", options->input);
+    if (!dyn_path_is_directory(directory)) {
+      char *slash = strrchr(directory, '/');
+      if (slash) *slash = 0;
+      else snprintf(directory, sizeof(directory), ".");
+    }
+    result = dyn_browser_glue(directory, output, options->verbose);
+  }
   if (!result && !run && cacheable) dyn_cache_store(&sources, options, compiler, output);
   if (options->timings && !options->no_link) fprintf(stderr, "timing link %.3f ms\n", elapsed_ms(phase));
   if (!options->emit_object && !options->no_link) {
@@ -1223,7 +1314,21 @@ static int execute_command(DynOptions *options, const char *compiler) {
       }
     }
   }
-  if (!result && !options->quiet) printf("built %s\n", options->no_link ? object : output);
+  /* A run prints only what the program prints. */
+  if (!result && !options->quiet && (!run || options->verbose))
+    fprintf(run ? stderr : stdout, "built %s\n", options->no_link ? object : output);
+  /* Keep the program for the next run, with the stamp that says when it
+     is still current. A stamp that cannot be written only costs a build. */
+  if (!result && run && run_cached) {
+    if (!rename(output, run_program)) {
+      if (!dyn_run_stamp_write(run_directory, &sources, options, compiler, run_input_path(options))) {
+        char stamp[4200];
+        snprintf(stamp, sizeof(stamp), "%s/stamp", run_directory);
+        remove(stamp);
+      }
+      output = run_program;
+    } else run_cached = false;
+  }
   if (!result && run) {
     char **arguments = calloc(options->run_argument_count + 2, sizeof(char *));
     if (!arguments) result = 2;
@@ -1234,8 +1339,8 @@ static int execute_command(DynOptions *options, const char *compiler) {
       result = dyn_host_spawn(arguments);
       free(arguments);
     }
-    remove(output);
-  }
+    if (!run_cached) remove(output);
+  } else if (run && run_cached) remove(output);
   dyn_sources_free(&sources);
   free(main_path);
   free(base);
@@ -1296,6 +1401,8 @@ int main(int argc, char **argv) {
     puts("dyn " DYN_VERSION);
     return 0;
   }
+  /* dyn get [DIR] [-u [NAME]] [--offline] [--check]: package.c. */
+  if (argc >= 2 && !strcmp(argv[1], "get")) return dyn_get_command(argc, argv);
   DynOptions o;
   int cli = dyn_cli_parse(argc, argv, &o);
   if (cli) {

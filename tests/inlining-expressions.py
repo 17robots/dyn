@@ -79,7 +79,7 @@ static void sparse_loops(void) {
  o.ir.statements[0]=(DynIrStmt){.kind=DYN_STMT_RETURN,.expression=0,.target=DYN_NO_EXPR};
  o.ir.statements[1]=(DynIrStmt){.kind=DYN_STMT_EXPR,.expression=1,.target=DYN_NO_EXPR};
  o.ir.statements[2]=(DynIrStmt){.kind=DYN_STMT_FOR,.expression=DYN_NO_EXPR,.target=DYN_NO_EXPR,.loop_id=0,.body_start=1,.body_count=1};
- assert(inline_program_within(&o,false,false,512) && o.owns_expansion && o.inlined==1);
+ assert(inline_program_profiled(&o,false,false,512, NULL) && o.owns_expansion && o.inlined==1);
  for(size_t i=0;i<o.ir.statement_count;i++) {
   DynIrStmt *st=&o.ir.statements[i];
   if(st->kind==DYN_STMT_FOR)assert(st->loop_id<o.ir.statement_count);
@@ -153,6 +153,9 @@ def main():
                 x.value = seed
                 lib.conditional.restype = ctypes.c_uint64
                 assert lib.conditional(ctypes.byref(x), False) == 0 and x.value == seed
+                # The right operand of && runs once, only when the left holds.
+                assert lib.conditional(ctypes.byref(x), True) == 90
+                assert x.value == (seed * 1664525 + 1013904223) & 0xffffffff
             x = ctypes.c_uint32()
             assert lib.indexed(ctypes.byref(x)) == 70
             assert lib.field(ctypes.byref(x)) == 7
@@ -181,16 +184,16 @@ def main():
                 assert failures == expected_failures, (failures, expected_failures)
             if mode == 'ssa':
                 asm = run(['objdump', '-d', libpath]).stdout
-                for name in ('nested', 'wrapped', 'left', 'indexed', 'field', 'index_order'):
+                # A call on the right of && expands inside the branch that runs it.
+                for name in ('nested', 'wrapped', 'left', 'indexed', 'field', 'index_order', 'conditional'):
                     body = re.search(r'<'+name+r'>:\n(.*?)(?=\n\n|\Z)', asm, re.S)
                     assert body, name
                     assert not re.search(r'call.*<(?:step|change|change_field)(?:@plt)?>', body[1]), body[1]
                 for name in ('packed_field', 'packed_index'):
                     body = re.search(r'<'+name+r'>:\n(.*?)(?=\n\n|\Z)', asm, re.S)
                     assert body and re.search(r'call.*<wide(?:@plt)?>', body[1]), name
-                for name in ('right_rejected', 'conditional'):
-                    body = re.search(r'<'+name+r'>:\n(.*?)(?=\n\n|\Z)', asm, re.S)
-                    assert body and re.search(r'call.*<step(?:@plt)?>', body[1]), name
+                body = re.search(r'<right_rejected>:\n(.*?)(?=\n\n|\Z)', asm, re.S)
+                assert body and re.search(r'call.*<step(?:@plt)?>', body[1]), 'right_rejected'
             print('PASS inline expressions', mode, 'nested values, side effects, conditional, indexed/field alias snapshots', flush=True)
         cc = shlex.split(os.environ.get('CC', 'cc'))
         (work/'harness.c').write_text(HARNESS)

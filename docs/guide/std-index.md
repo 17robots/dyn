@@ -6,6 +6,159 @@ Every public declaration in the standard library, grouped by module. Generated b
 module's path is its layer: core and heap build on every target, bare metal included; std
 needs an operating system.
 
+## core/arch/aarch64
+
+- `fn read_sctlr_el1() usize`
+- `fn write_sctlr_el1(value: usize)`
+- `fn read_tcr_el1() usize`
+- `fn write_tcr_el1(value: usize)`
+- `fn read_ttbr0_el1() usize`
+- `fn write_ttbr0_el1(value: usize)`
+- `fn read_ttbr1_el1() usize`
+- `fn write_ttbr1_el1(value: usize)`
+- `fn read_mair_el1() usize`
+- `fn write_mair_el1(value: usize)`
+- `fn read_vbar_el1() usize`
+- `fn write_vbar_el1(value: usize)`
+- `fn read_esr_el1() usize`
+- `fn write_esr_el1(value: usize)`
+- `fn read_far_el1() usize`
+- `fn write_far_el1(value: usize)`
+- `fn read_elr_el1() usize`
+- `fn write_elr_el1(value: usize)`
+- `fn read_spsr_el1() usize`
+- `fn write_spsr_el1(value: usize)`
+- `fn read_sp_el0() usize`
+- `fn write_sp_el0(value: usize)`
+- `fn read_cpacr_el1() usize`
+- `fn write_cpacr_el1(value: usize)`
+- `fn read_tpidr_el1() usize`
+- `fn write_tpidr_el1(value: usize)`
+- `fn read_tpidr_el0() usize`
+- `fn write_tpidr_el0(value: usize)`
+- `fn read_tpidrro_el0() usize`
+- `fn write_tpidrro_el0(value: usize)`
+- `fn read_contextidr_el1() usize`
+- `fn write_contextidr_el1(value: usize)`
+- `fn read_par_el1() usize`
+- `fn write_par_el1(value: usize)`
+- `fn read_daif() usize`
+- `fn write_daif(value: usize)`
+- `fn read_cntkctl_el1() usize`
+- `fn write_cntkctl_el1(value: usize)`
+- `fn read_cntp_ctl_el0() usize`
+- `fn write_cntp_ctl_el0(value: usize)`
+- `fn read_cntp_cval_el0() usize`
+- `fn write_cntp_cval_el0(value: usize)`
+- `fn read_cntp_tval_el0() usize`
+- `fn write_cntp_tval_el0(value: usize)`
+- `fn read_cntv_ctl_el0() usize`
+- `fn write_cntv_ctl_el0(value: usize)`
+- `fn read_cntv_cval_el0() usize`
+- `fn write_cntv_cval_el0(value: usize)`
+- `fn read_cntv_tval_el0() usize`
+- `fn write_cntv_tval_el0(value: usize)`
+- `fn read_cntfrq_el0() usize`
+- `fn read_cntpct_el0() usize`
+- `fn read_cntvct_el0() usize`
+- `fn read_mpidr_el1() usize`
+- `fn read_midr_el1() usize`
+- `fn read_currentel() usize`
+- `fn read_id_aa64mmfr0_el1() usize`
+- `fn read_id_aa64pfr0_el1() usize`
+- `fn read_pmcr_el0() usize`: The performance monitors: PMCR_EL0 (bit 0 enables the counters), PMCNTENSET_EL0 (bit 31 the cycle counter, bit n event counter n), the ...
+- `fn write_pmcr_el0(value: usize)`
+- `fn read_pmcntenset_el0() usize`
+- `fn write_pmcntenset_el0(value: usize)`
+- `fn read_pmccntr_el0() usize`
+- `fn write_pmccntr_el0(value: usize)`
+- `fn read_pmevtyper0_el0() usize`
+- `fn write_pmevtyper0_el0(value: usize)`
+- `fn read_pmevcntr0_el0() usize`
+- `fn write_pmevcntr0_el0(value: usize)`
+- `fn read_pmuserenr_el0() usize`
+- `fn write_pmuserenr_el0(value: usize)`
+- `fn unmask_irq()`: The IRQ and FIQ masks (DAIF.I and F): unmask_irq lets interrupts in, mask_irq keeps them out.
+- `fn mask_irq()`
+- `fn dsb_sy()`: Barriers: dsb waits for earlier memory accesses (and TLB and cache maintenance) to finish, sy for the whole system, ish for the inner ...
+- `fn dsb_ish()`
+- `fn dsb_ishst()`
+- `fn dmb_ish()`
+- `fn isb()`
+- `fn tlbi_vmalle1()`: TLB maintenance: every EL1 translation of this core, of every core (inner shareable), or one page (the address's page number, any ASID).
+- `fn tlbi_vmalle1is()`
+- `fn tlbi_vaae1is(address: usize)`
+- `fn at_s1e1r(address: usize)`: Translates address as an EL1 read (at s1e1r) or an EL0 read (s1e0r) would, with the current tables;
+- `fn at_s1e0r(address: usize)`
+- `fn ic_iallu()`: Invalidates the instruction cache to the point of unification, after writing code.
+- `fn wfi()`
+- `fn wfe()`
+- `fn sev()`
+- `fn brk()`: brk #0: a breakpoint exception (class 0x3c);
+- `struct CallResult { x0: usize, x1: usize, }`: svc, hvc and smc with x0-x7 as given;
+- `fn svc(x0: usize, x1: usize, x2: usize, x3: usize, x4: usize, x5: usize, x6: usize, x7: usize) CallResult`: Functions of their own: the arguments arrive in x0-x7, and x0:x1 are their result.
+- `fn hvc(x0: usize, x1: usize, x2: usize, x3: usize, x4: usize, x5: usize, x6: usize, x7: usize) CallResult`
+- `fn smc(x0: usize, x1: usize, x2: usize, x3: usize, x4: usize, x5: usize, x6: usize, x7: usize) CallResult`
+- `const SctlrMmu: usize = 0x1`: SCTLR_EL1 bits: the MMU, alignment checks, the data and instruction caches.
+- `const SctlrAlignment: usize = 0x2`
+- `const SctlrDataCache: usize = 0x4`
+- `const SctlrStackAlignment: usize = 0x8`
+- `const SctlrInstructionCache: usize = 0x1000`
+- `const CpacrFp: usize = 0x300000`: CPACR_EL1.FPEN: FP and SIMD at EL0 and EL1 without traps.
+- `const SpsrEl0: usize = 0x0`: SPSR_EL1 values for eret: EL0 (user) or EL1 with SP_EL1, with the D, A, I and F masks;
+- `const SpsrEl1: usize = 0x5`
+- `const SpsrMaskAll: usize = 0x3c0`
+- `const SpsrIrq: usize = 0x80`
+- `const ClassUnknown: usize = 0x00`: ESR_EL1's exception class (esr >> 26).
+- `const ClassSvc: usize = 0x15`
+- `const ClassInstructionAbortLower: usize = 0x20`
+- `const ClassInstructionAbort: usize = 0x21`
+- `const ClassDataAbortLower: usize = 0x24`
+- `const ClassDataAbort: usize = 0x25`
+- `const ClassBreakpoint: usize = 0x3c`
+- `fn switch_stack(top: usize, next: fn())`: Moves to the stack whose top is top (16-byte aligned) and calls next there, which must not return (brk follows): a second core's start, or ...
+- `struct TrapFrame { regs: [31]usize, // The vector table entry: 0-3 the current EL on SP_EL0, 4-7 the current // EL on SP_EL1, 8-11 a lower EL in AArch64, 12-15 in AArch32; within // each, synchronous, IRQ, FIQ and SError. kind: usize, elr: usize, spsr: usize, esr: usize, far: usize, sp_el0: usize, reserved: usize, }`: Trap entry (trap.dyn): install_traps() points the runtime's vector table (VBAR_EL1 needs a 2 KiB-aligned table, dyn_aarch64_vectors in the ...
+- `const KindSynchronous: usize = 0`
+- `const KindIrq: usize = 1`
+- `const KindFiq: usize = 2`
+- `const KindSError: usize = 3`
+- `fn trap_kind(frame: *const TrapFrame) usize`: What the trap is (KindSynchronous to KindSError), and whether it came from a lower EL (EL0).
+- `fn trap_from_lower(frame: *const TrapFrame) bool`
+- `fn trap_class(frame: *const TrapFrame) usize`: The exception class of a synchronous trap (ClassSvc, ClassBreakpoint ...).
+- `fn vectors() usize`: The runtime's vector table, for VBAR_EL1.
+- `fn trap_entry() usize`: The trap entry's address: what the vector table's entries jump to.
+- `fn install_traps()`: Sends every trap on this core to trap_entry: VBAR_EL1 at vectors().
+- `fn cpu_entry() usize`: A second core's start address for PSCI CPU_ON (psci.cpu_on), with the core's stack top as the context word: it leaves EL2 if entered there ...
+- `fn trap_return(frame: *TrapFrame)`: Restores frame, which must sit right below a kernel stack's top (frame + #sizeof(TrapFrame) is the top), and returns from the trap: after a ...
+
+## core/arch/aarch64/gic
+
+- `struct Gic { distributor: usize, cpu: usize, }`
+- `const TimerPhysical: u32 = 30`: The EL1 physical timer's interrupt (PPI 14) and the virtual timer's (PPI 11).
+- `const TimerVirtual: u32 = 27`
+- `const Spurious: u32 = 1023`: What acknowledge returns when no interrupt is pending.
+- `fn qemu_virt() Gic`
+- `fn init(gic: *const Gic)`: Turns the distributor on (every interrupt still disabled until enable) and this core's interface, which then signals every priority.
+- `fn cpu_init(gic: *const Gic)`: A second core's CPU interface: priority mask open, signalling on.
+- `fn enable(gic: *const Gic, id: u32)`
+- `fn disable(gic: *const Gic, id: u32)`
+- `fn set_priority(gic: *const Gic, id: u32, priority: u8)`: 0 is the highest priority, 0xff the lowest.
+- `fn set_targets(gic: *const Gic, id: u32, cores: u8)`: The cores (bit n: CPU interface n) a shared interrupt goes to.
+- `fn acknowledge(gic: *const Gic) u32`: Takes the highest-priority pending interrupt: its ID, or Spurious.
+- `fn end(gic: *const Gic, id: u32)`
+
+## core/arch/aarch64/psci
+
+- `enum Conduit { Hvc, Smc, }`
+- `enum PsciErr { NotSupported, InvalidParameters, Denied, AlreadyOn, OnPending, InternalFailure, NotPresent, Disabled, InvalidAddress, Unknown, }`: The PSCI 1.1 error codes, -1 to -9;
+- `fn conduit(method: []const u8) Conduit`: The conduit a devicetree /psci node's method property names ("hvc" or "smc";
+- `fn version(via: Conduit) usize`: The PSCI version: major << 16 | minor.
+- `fn cpu_on(via: Conduit, target: usize, entry: usize, context: usize) !PsciErr`: Starts the core whose MPIDR affinity is target at entry (physical) with context in x0, MMU off: arch.cpu_entry() with the core's stack top.
+- `fn cpu_off(via: Conduit) PsciErr`: Stops the calling core;
+- `fn affinity_info(via: Conduit, target: usize) usize!PsciErr`: 0 when the core is on, 1 off, 2 on pending.
+- `fn system_off(via: Conduit)`: Powers the system off;
+- `fn system_reset(via: Conduit)`
+
 ## core/arch/riscv64
 
 - `fn read_sstatus() usize`
@@ -514,6 +667,10 @@ needs an operating system.
 
 ## core/embedded/timer
 
+- `fn generic_frequency() u64`
+- `fn generic_now() u64`: The count, ordered after earlier instructions (an isb first).
+- `fn generic_deadline(ticks: u64)`: An interrupt at ticks (generic_now's clock);
+- `fn generic_disarm()`
 - `fn supervisor_now() u64`: The time CSR: the platform's timer, 10 MHz on QEMU virt.
 - `fn supervisor_deadline(ticks: u64) !sbi.SbiErr`: A timer interrupt at ticks (supervisor_now's clock);
 - `fn supervisor_disarm() !sbi.SbiErr`
@@ -535,6 +692,7 @@ needs an operating system.
 - `struct Uart { data: usize, status: usize, ready_mask: u32, ready_when_set: bool, width: RegisterWidth, }`: The caller configures and initializes the hardware before transmitting.
 - `fn ns16550(base: usize) Uart`: Byte-wide NS16550 registers, as on the QEMU virt board.
 - `fn cmsdk(base: usize) Uart`: CMSDK UART registers, as on QEMU mps2-an500.
+- `fn pl011(base: usize) Uart`: Arm PL011 registers, as on QEMU virt for AArch64 (0x09000000).
 - `fn ready(uart: *const Uart) bool`
 - `fn write_byte(uart: *const Uart, byte: u8)`: Polls indefinitely, matching the board console's blocking transmit contract.
 - `fn write(uart: *const Uart, text: []const u8)`
@@ -1267,6 +1425,21 @@ needs an operating system.
 - `fn walk<K, V>(m: *const Map<K, V>) Walk<K, V>`
 - `fn next<K, V>(it: *Walk<K, V>) bool`: Moves to the next entry and sets it.entry, or returns false at the end.
 
+## heap/container/pool
+
+- `struct Handle { index: u32, generation: u32 }`: A reference to one slot.
+- `enum PoolErr { Missing, Full }`: Missing: the handle's slot was released (and maybe reused), or the handle is zero or from another pool.
+- `nocopy struct Pool<T> { items: []T, generations: []u32, // The next free slot after this one while it is free; NoSlot at the end. links: []u32, free_first: u32, // Live slots. count: usize, }`
+- `struct Cursor { index: usize, // The handle of the item next_item last returned. handle: Handle, ended: bool, }`: Walks the live slots in index order;
+- `fn init<T>(pool: *Pool<T>, arena: *mem.Arena, capacity: usize)`: Takes storage for capacity slots from arena: capacity * (#sizeof(T) + 8) bytes, which stay with the arena.
+- `fn alloc<T>(pool: *Pool<T>, value: T) Handle!PoolErr`: Stores value in a free slot and returns its handle.
+- `fn get<T>(pool: *Pool<T>, handle: Handle) *T!PoolErr`: The value handle refers to.
+- `fn is_live<T>(pool: *const Pool<T>, handle: Handle) bool`: Whether handle still refers to a live value.
+- `fn release<T>(pool: *Pool<T>, handle: Handle)`: Frees handle's slot, so every copy of the handle stops resolving.
+- `fn count<T>(pool: *const Pool<T>) usize`: Live values.
+- `fn capacity<T>(pool: *const Pool<T>) usize`: Slots, live or not.
+- `fn next_item<T>(pool: *Pool<T>, cursor: *Cursor) *T`: The next live value after the one cursor is at, with its handle in cursor.handle;
+
 ## heap/crypto/aead
 
 - `enum Cipher { Aes256Gcm, Chacha20Poly1305 }`
@@ -1688,11 +1861,11 @@ needs an operating system.
 
 ## heap/mem
 
-- `nocopy struct Arena { // First block only: the newest block, where pushes go. current: *Arena, // The block before this one; nil for the first block. previous: *Arena, // This block's bytes, header included. data: []u8, // Position of data[0]. base: usize, // Bytes used in this block, header included. offset: usize, // Bytes of this block ready to use: what the OS has committed of a // mapping (only Windows commits on demand), or a whole caller buffer. committed: usize, // From this offset on, the block was never handed out and still holds the // zeros the OS gave it, so zeroing pushes skip it and its pages stay // untouched. The block's length when its memory may hold old bytes. fresh: usize, // This block is an OS mapping that release returns. owns_memory: bool, // First block only. Never add blocks: set for arena_from_buffer. fixed_buffer: bool, // First block only. Opt-in diagnostic scribble; does not make expired pointers safe. poison_on_rewind: bool, // First block only. Opt-in PROT_NONE trapping on rewound/reset OS pages. protect_on_rewind: bool, // First block only. Opt-in thread-affinity check on push/rewind/release. check_thread: bool, // First block only: where new blocks come from. source: Source, // First block only: backing bytes across all blocks. backing: usize, // First block only: bumped on rewind, reset, and release (for mem.Ref<T>). generation: u64, // First block only: thread id owning this arena when check_thread is enabled. owner_thread: u64, // This block only: byte offset from which pages are currently PROT_NONE (0 = none). protected_from: usize, }`: An arena is a chain of blocks.
+- `nocopy struct Arena { // First block only: the newest block, where pushes go. current: *Arena, // The block before this one; nil for the first block. previous: *Arena, // This block's bytes, header included. data: []u8, // Position of data[0]. base: usize, // Bytes used in this block, header included. offset: usize, // Bytes of this block ready to use: what the OS has committed of a // mapping (only Windows commits on demand), or a whole caller buffer. committed: usize, // From this offset on, the block was never handed out and still holds the // zeros the OS gave it, so zeroing pushes skip it and its pages stay // untouched. The block's length when its memory may hold old bytes. fresh: usize, // This block is an OS mapping that release returns. owns_memory: bool, // First block only. Never add blocks: set for arena_from_buffer. fixed_buffer: bool, // First block only. Opt-in diagnostic scribble; does not make expired pointers safe. poison_on_rewind: bool, // First block only. Opt-in: rewound and reset whole OS pages, and released // OS blocks, become inaccessible (see quarantine). protect_on_rewind: bool, // First block only. Opt-in thread-affinity check on push/rewind/release. check_thread: bool, // First block only: where new blocks come from. source: Source, // First block only: backing bytes across all blocks. backing: usize, // First block only: bumped on rewind, reset, and release (for mem.Ref<T>). generation: u64, // First block only: thread id owning this arena when check_thread is enabled. owner_thread: u64, // This block only: byte offset from which pages are currently PROT_NONE (0 = none). protected_from: usize, }`: An arena is a chain of blocks.
 - `struct Source { context: rawptr, take: fn(rawptr, usize) []u8, give: fn(rawptr, []u8), // Preferred size of each block; zero picks the default for the source. block_size: usize, // Cap on backing bytes across all blocks, headers included; zero means none. limit: usize, }`: Where an arena's blocks come from.
 - `const ArenaHeader: usize = 144`: Bytes the arena header takes at the start of each block, and of every arena_from_buffer buffer.
 - `const ArenaBufferOverhead: usize = ArenaHeader + 15`: Maximum bytes consumed by the header and aligning arbitrary caller storage.
-- `fn arena_enable_protect(arena: *Arena)`: Enables PROT_NONE trapping on rewound/reset OS pages for this arena.
+- `fn arena_enable_protect(arena: *Arena)`: Makes rewound and reset whole OS pages of this arena inaccessible, and keeps its released OS blocks reserved with no access, as ...
 - `fn arena_enable_thread_check(arena: *Arena)`: Enables thread-affinity checks on this arena, binding it to the calling thread.
 - `fn arena_transfer(arena: *Arena)`: Transfers thread-affinity ownership of arena to the calling thread.
 - `fn pages(limit: usize) Source`: OS pages for an arena, at most limit bytes in all (zero: no cap).
@@ -1964,6 +2137,76 @@ needs an operating system.
 - `fn case_fold(arena: *mem.Arena, source: []const u8) []u8!parse.ParseErr`: Locale-independent full default case folding, without normalization, into arena.
 - `fn normalize(arena: *mem.Arena, source: []const u8, form: Form) []u8!parse.ParseErr`: source in normalization form, into arena.
 
+## std/browser
+
+- `enum BrowserErr { // The listener table is full: forget a listener first. Full, // No element, property or value of that name. NotFound, // JavaScript threw, or a request failed. Failed, }`
+- `struct Event { handle: u32, }`: A JavaScript value an event delivers: valid while its callback runs.
+- `struct Listener { slot: u32, }`
+- `struct Timer { id: u32, }`
+- `const ListenerCapacity: usize = 256`: How many listeners can be registered at once.
+- `fn address(text: []const u8) usize`: The address of text's first byte, for the glue (0 for empty text).
+- `fn buffer_address(buffer: []u8) usize`: The address of buffer's first byte (0 for an empty buffer).
+- `fn log(text: []const u8)`: console.log, console.warn and console.error with UTF-8 text.
+- `fn warn(text: []const u8)`
+- `fn error(text: []const u8)`
+- `fn listen(callback: fn(Event, usize), context: usize) Listener!BrowserErr`: Registers callback with context in a free slot.
+- `fn forget(listener: Listener)`: Frees the listener's slot;
+- `fn after(milliseconds: u32, listener: Listener) Timer`: setTimeout and setInterval: the listener gets an event with no value.
+- `fn every(milliseconds: u32, listener: Listener) Timer`
+- `fn stop(timer: Timer)`: clearTimeout or clearInterval.
+- `fn animation_frame(listener: Listener)`: requestAnimationFrame, once: the event's "time" number is the frame's timestamp in milliseconds.
+- `fn now() f64`: performance.now(): milliseconds since the page started.
+- `fn event_number(event: Event, name: []const u8) f64`: The event's number property of that name (clientX, key code, a frame's "time");
+- `fn event_text(event: Event, name: []const u8, buffer: []u8) []u8`: The event's string property of that name (type, key, a target's value through "target.value"), copied into buffer as UTF-8 and cut to fit;
+- `fn prevent_default(event: Event)`: event.preventDefault().
+- `fn release(handle: u32)`: Drops a handle the glue keeps (an element, a context): the JavaScript value can then be collected.
+
+## std/browser/canvas
+
+- `struct Context { handle: u32, }`
+- `fn context(canvas: dom.Element) Context`: canvas.getContext("2d").
+- `fn width(canvas: dom.Element) u32`: The canvas's width and height attributes, in pixels.
+- `fn height(canvas: dom.Element) u32`
+- `fn fill_style(context: Context, css: []const u8)`
+- `fn stroke_style(context: Context, css: []const u8)`
+- `fn font(context: Context, css: []const u8)`
+- `fn line_width(context: Context, width: f64)`
+- `fn fill_rect(context: Context, x: f64, y: f64, width: f64, height: f64)`
+- `fn stroke_rect(context: Context, x: f64, y: f64, width: f64, height: f64)`
+- `fn clear_rect(context: Context, x: f64, y: f64, width: f64, height: f64)`
+- `fn begin_path(context: Context)`: Paths: begin_path, then move_to/line_to/arc, then fill or stroke.
+- `fn close_path(context: Context)`
+- `fn fill(context: Context)`
+- `fn stroke(context: Context)`
+- `fn move_to(context: Context, x: f64, y: f64)`
+- `fn line_to(context: Context, x: f64, y: f64)`
+- `fn arc(context: Context, x: f64, y: f64, radius: f64, start: f64, end: f64)`: An arc around (x, y) from start to end, in radians.
+- `fn fill_text(context: Context, text: []const u8, x: f64, y: f64)`
+- `fn put_pixels(context: Context, pixels: []const u8, width: u32, height: u32, x: f64, y: f64)`: Draws width x height RGBA pixels (4 bytes each, rows top to bottom) at (x, y): putImageData over a copy, so pixels may change after the ...
+
+## std/browser/dom
+
+- `struct Element { handle: u32, }`
+- `fn body() Element`: document.body.
+- `fn by_id(id: []const u8) Element!browser.BrowserErr`: document.getElementById(id);
+- `fn create(tag: []const u8) Element`: document.createElement(tag): not in the page until appended.
+- `fn append(parent: Element, child: Element)`: parent.appendChild(child).
+- `fn remove(element: Element)`: element.remove(): out of the page;
+- `fn set_text(element: Element, text: []const u8)`: element.textContent = text.
+- `fn set_attribute(element: Element, name: []const u8, value: []const u8)`: element.setAttribute(name, value).
+- `fn set_style(element: Element, name: []const u8, value: []const u8)`: element.style.setProperty(name, value), a CSS property such as "color".
+- `fn value(element: Element, buffer: []u8) []u8`: An input's value, copied into buffer as UTF-8 and cut to fit.
+- `fn on(element: Element, name: []const u8, listener: browser.Listener)`: element.addEventListener(name, ...): each event goes to the listener, whose callback reads it with browser.event_number, browser.event_text ...
+- `fn target(event: browser.Event) Element`: The element an event happened on: a new handle, released with browser.release when no longer needed.
+
+## std/browser/fetch
+
+- `fn request(method: []const u8, url: []const u8, body: []const u8, listener: browser.Listener)`: fetch(url, { method, body }): body may be empty.
+- `fn get(url: []const u8, listener: browser.Listener)`
+- `fn status(reply: browser.Event) u32`: The reply's HTTP status;
+- `fn size(reply: browser.Event) usize`: The body's size in bytes.
+- `fn read(reply: browser.Event, buffer: []u8) []u8`: The body, copied into buffer and cut to fit.
+
 ## std/crypto/random
 
 - `fn fill(destination: []u8) !`: Fills destination with cryptographically secure random bytes.
@@ -2012,6 +2255,8 @@ needs an operating system.
 - `fn panic_message(f: *const Fiber) []const u8`: The text of the panic that stopped an isolated fiber, cut to 256 bytes;
 - `fn release(f: *Fiber)`: Unmaps f's stack.
 - `fn run_isolated<C>(arena: *mem.Arena, stack_size: usize, work: fn(*C), context: *C) !FiberErr`: Runs work(context) on a new isolated fiber until it finishes, resuming it each time it yields.
+- `const StackGuard: usize = os.StackGuard`: Bytes of no access below every stack: 64 KiB covers 64 KiB pages.
+- `const StackGuard: usize = 65536`: Bytes of no access below every stack: four 16 KiB pages.
 
 ## std/font/system
 
@@ -2508,6 +2753,18 @@ needs an operating system.
 - `fn connection_pong(state: *WebSocketConnection, payload: []const u8, mask: u32) !io.IoErr`
 - `fn connection_close(state: *WebSocketConnection, payload: []const u8, mask: u32) !io.IoErr`
 - `fn connection_receive(state: *WebSocketConnection) WebSocketEvent!io.IoErr`: The next message or control frame.
+
+## std/os/android/jni
+
+- `struct Env { pointer: rawptr, }`
+- `struct Object { pointer: rawptr, }`
+- `const Version16: i32 = 0x00010006`: What JNI_OnLoad returns: JNI 1.6, which every Android release has.
+- `fn version(env: Env) i32`: The JNI version of the VM (GetVersion).
+- `fn new_string(env: Env, text: []const u8, buffer: []u8) Object!io.IoErr`: A new Java string with text (NewStringUTF).
+- `fn string_bytes(env: Env, value: Object, buffer: []u8) []u8!io.IoErr`: The string's modified UTF-8 bytes, copied into buffer (GetStringUTFRegion);
+- `fn find_class(env: Env, name: []const u8, buffer: []u8) Object!io.IoErr`: The class of that name, such as "java/lang/String" (FindClass);
+- `fn delete_local(env: Env, value: Object)`: Frees a local reference before the native method returns, for one made in a loop.
+- `fn exception_pending(env: Env) bool`: Whether a Java exception is pending (ExceptionCheck).
 
 ## std/os/linux
 

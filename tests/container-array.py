@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""heap/container/array behaves the same in debug, release and on AArch64."""
+"""heap/container/array behaves the same in debug, release and on AArch64,
+and an array alone on its arena grows in place (tests/container-array)."""
 import os
 from pathlib import Path
 import shutil

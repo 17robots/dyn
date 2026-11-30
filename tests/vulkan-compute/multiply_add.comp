@@ -1,0 +1,11 @@
+#version 450
+// c[i] = a[i] * b[i] + i, 64 invocations per workgroup. Compiled to
+// shader.dyn's words by tests/vulkan-compute.py --regenerate (glslc).
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer A { float a[]; };
+layout(std430, binding = 1) readonly buffer B { float b[]; };
+layout(std430, binding = 2) writeonly buffer C { float c[]; };
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  c[i] = a[i] * b[i] + float(i);
+}

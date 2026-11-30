@@ -24,6 +24,11 @@ new `rawptr`, `sys.syscall*` and foreign declarations, fuzz changed parsers, and
 target. Security-sensitive APIs document borrowing, ownership, capacity, provider errors, and any
 data-dependent behavior. Dyn is pre-1.0 and has not received an independent security audit.
 
+The std code that handles secrets (comparisons, ChaCha20, Poly1305, the
+AEADs, X25519, Ed25519, P-256 signing, HMAC and base64) is checked for
+secret-dependent branches and memory addresses in the emitted code, and with
+a dudect timing test: see [constant-time crypto](constant-time.md).
+
 ## Candidate audit evidence
 
 The 0.1 readiness work reproduced and fixed two compiler trust-boundary failures:

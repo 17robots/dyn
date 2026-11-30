@@ -9,7 +9,26 @@ use bytes "core/bytes"
 // shorter or overlapping destination panics. Decoding validates all of
 // source before it writes, so a failure leaves destination unchanged. The
 // arena functions push exactly that size.
-const Alphabet: []const u8 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+//
+// Encoding and decoding do not branch on, or index memory with, the bytes
+// they convert, since base64 carries keys (PEM private keys): each digit is
+// computed with masks instead of a table or a chain of comparisons. Only
+// the lengths, the padding and whether the input is valid show in timing.
+// tests/crypto-ct.py checks the emitted code.
+
+// All ones when low <= value <= high, else zero, without a branch: both
+// differences are negative exactly then.
+fn in_range(value: i64, low: i64, high: i64) i64 {
+  return ((low - 1 - value) & (value - high - 1)) >> 63
+}
+
+// The base64 character for a 6-bit value: 'A' + value, moved at each range
+// boundary under a mask (all ones from that value up) to 'a', '0', '+', '/'.
+fn digit(value: u64) u8 {
+  x := #cast(i64, value)
+  c := x + 65 + (((25 - x) >> 63) & 6) - (((51 - x) >> 63) & 75) - (((61 - x) >> 63) & 15) + (((62 - x) >> 63) & 3)
+  return #cast(u8, c)
+}
 
 // A pass over the input: the size it decodes to, or failed.
 struct Result { required: usize, failed: bool }
@@ -45,15 +64,15 @@ pub fn encode_to(destination: []u8, source: []const u8) []u8 {
     if left > 2 {
       c = source[input + 2]
     }
-    destination[output] = Alphabet[a / 4]
-    destination[output + 1] = Alphabet[(a % 4) * 16 + b / 16]
+    destination[output] = digit(a / 4)
+    destination[output + 1] = digit((a % 4) * 16 + b / 16)
     if left > 1 {
-      destination[output + 2] = Alphabet[(b % 16) * 4 + c / 64]
+      destination[output + 2] = digit((b % 16) * 4 + c / 64)
     } else {
       destination[output + 2] = '='
     }
     if left > 2 {
-      destination[output + 3] = Alphabet[c % 64]
+      destination[output + 3] = digit(c % 64)
     } else {
       destination[output + 3] = '='
     }
@@ -63,13 +82,17 @@ pub fn encode_to(destination: []u8, source: []const u8) []u8 {
   return destination[..output]
 }
 
+// The 6-bit value of a base64 character, or -1: each range adds its value
+// plus one under its mask to a start of -1.
 fn digit_value(byte: u8) isize {
-  if byte >= 'A' && byte <= 'Z' { return (byte - 'A') }
-  if byte >= 'a' && byte <= 'z' { return #cast(isize, (byte - 'a')) + 26 }
-  if byte >= '0' && byte <= '9' { return #cast(isize, (byte - '0')) + 52 }
-  if byte == '+' { return 62 }
-  if byte == '/' { return 63 }
-  return -1
+  c := #cast(i64, byte)
+  value: i64 = -1
+  value += in_range(c, 65, 90) & (c - 64)
+  value += in_range(c, 97, 122) & (c - 70)
+  value += in_range(c, 48, 57) & (c + 5)
+  value += in_range(c, 43, 43) & 63
+  value += in_range(c, 47, 47) & 64
+  return #cast(isize, value)
 }
 
 fn decoded_extent(source: []const u8, output: *usize) bool {

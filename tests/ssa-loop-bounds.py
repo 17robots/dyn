@@ -61,7 +61,9 @@ def main():
  with tempfile.TemporaryDirectory(prefix='dyn-loop-bounds-') as directory:
   work=Path(directory)
   for mode in ('ssa','tree'):
-   env=dict(os.environ,DYN_SDK=str(ROOT))
+   # The helpers stay calls (main calls them on the right of ||, which
+   # inlines): this checks each one's own code.
+   env=dict(os.environ,DYN_SDK=str(ROOT),DYN_NO_INLINE='1')
    env.pop('DYN_NO_SSA',None)
    if mode=='tree': env['DYN_NO_SSA']='1'
    for name,body,panic in CASES:

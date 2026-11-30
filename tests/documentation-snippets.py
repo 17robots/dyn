@@ -34,7 +34,9 @@ with tempfile.TemporaryDirectory(prefix='dyn-doc-snippets-') as directory:
             checked += 1
             if re.search(r'^fn main\(\)', block, re.M) and '"vendor/' not in block:
                 (Path(directory) / 'main.dyn').write_text(block)
-                result = subprocess.run([DYN, 'check', directory], capture_output=True, text=True, timeout=30,
+                # Browser programs check for their only target.
+                target = ['--target', 'wasm32-browser'] if '"std/browser' in block else []
+                result = subprocess.run([DYN, 'check', directory, *target], capture_output=True, text=True, timeout=30,
                                         env={**os.environ, 'DYN_SDK': str(ROOT)})
                 complete += 1
                 if result.returncode:

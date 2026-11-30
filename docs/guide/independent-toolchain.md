@@ -47,7 +47,10 @@ publication fails.
 - **O2 (default):** also propagate immutable local constants, remove unchosen
   constant branches, and inline eligible direct calls with dynamic arguments,
   preserving argument evaluation and cleanup. Hot call sites go first, within a
-  growth budget per caller. Unsupported call contexts remain calls.
+  growth budget per caller. A call on the right of `&&` or `||`, as in
+  `for i < n && alpha(text[i])`, expands inside the branch that runs it, so
+  it still runs only when the left side lets it. Unsupported call contexts
+  remain calls.
 - **O3:** also specialize bounded pure scalar function calls with constant
   arguments, and vectorize counted loops on x86-64 and AArch64.
 
@@ -69,6 +72,53 @@ Function totals control constant-call specialization budgets: hot functions
 Profiles enable this pass at O2 too. Empty, malformed, overflowing, binary,
 inline-stack, and callsite profile forms are rejected. This is independent
 profile-guided specialization, not LLVM's complete sample-PGO pipeline.
+
+### Profile-guided builds
+
+```sh
+dyn build app --release --profile-generate app.prof --output build/app-counted
+build/app-counted typical-input      # each run adds its counts to app.prof
+dyn build app --release --profile-use app.prof --output build/app
+```
+
+`--profile-generate FILE` builds an instrumented release program for Linux
+(x86-64, AArch64 or RISC-V64). It counts how often each function is called
+and how often each `if` arm, loop body and `case` arm runs, and writes the
+counts to FILE (resolved to an absolute path at build time) when `main`
+returns. A program that ends another way (`process.exit`, a panic, a signal)
+writes nothing. A run adds its counts to a profile of the same program
+already in FILE, so training runs accumulate; delete the file to start over.
+The instrumented program is not inlined and runs its loops as written, so it
+is slower than a release build.
+
+`--profile-use FILE` builds with those counts:
+
+- **Inlining:** a function none of whose code ran in training gets no
+  inlining budget. One where some code ran at least a thousandth as often as
+  the program's busiest code gets eight times the budget. Call sites are
+  ranked by their measured counts, and a site that never ran is not inlined.
+- **Layout:** an `if` arm, loop body or `case` arm that never ran is cold,
+  with everything it dominates. Cold code goes after the function's hot path,
+  and register allocation treats it as rarely run, as it treats failure paths.
+
+Counts apply per function, matched by symbol and by the shape of its body. A
+function changed since the profile was written keeps the static estimates.
+Build both programs for the same target and `--opt-level`; `--opt-level 1`
+does not inline, so it reads no profile. A file that is
+not a profile, or that matches no function, is an error. `--opt-remarks`
+reports how many of the profile's functions matched. The profile is text:
+
+```text
+dyn-profile 1
+fn scan 7d1f03c2a9e44b10 40000
+l1 1160000
+i2 0 1160000
+```
+
+A `fn` line gives the symbol (spaces and `%` written as `%XX`), the shape
+hash and the call count. The point lines follow in the order of a preorder
+walk of the body: `i` an `if` (body, else), `l` a loop (body), `c` a `case`
+(one count per arm).
 
 O3 native emission allocates eligible integer locals to callee-saved registers on
 Linux and macOS. Address-taken locals stay in memory; debug, Windows, RISC-V, and functions

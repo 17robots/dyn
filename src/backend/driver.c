@@ -6,6 +6,7 @@
 #include "elf64.h"
 #include "elf_class.h"
 #include "board.h"
+#include "profile.h"
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -54,14 +55,16 @@ static double backend_timing(const DynContext *context, struct timespec *start) 
 }
 static const char *const runtime_names[] = {"dyn_panic", "dyn_trace_start", "dyn_trace_pop", "dyn_unwind_set", "dyn_unwind_link", "dyn_unwind_unlink", "dyn_unwind_continue", "fmod", "fmodf", "dyn_syscall6", "__chkstk", "dyn_check_failed",
   "dyn_rv32_divide", "dyn_rv32_multiply", "dyn_rv32_int_to_float", "dyn_rv32_float_to_int", "dyn_stack_overflow",
-  "dyn_soft_f32_add", "dyn_soft_f32_sub", "dyn_soft_f32_mul", "dyn_soft_f32_div", "dyn_soft_f32_rem", "dyn_soft_f32_eq", "dyn_soft_f32_ne", "dyn_soft_f32_lt", "dyn_soft_f32_le", "dyn_soft_f32_gt", "dyn_soft_f32_ge", "dyn_soft_f32_unordered", "dyn_soft_i64_to_f32", "dyn_soft_f32_to_i64", "dyn_soft_u64_to_f32", "dyn_soft_f32_to_u64", "dyn_soft_f64_add", "dyn_soft_f64_sub", "dyn_soft_f64_mul", "dyn_soft_f64_div", "dyn_soft_f64_rem", "dyn_soft_f64_eq", "dyn_soft_f64_ne", "dyn_soft_f64_lt", "dyn_soft_f64_le", "dyn_soft_f64_gt", "dyn_soft_f64_ge", "dyn_soft_f64_unordered", "dyn_soft_i64_to_f64", "dyn_soft_f64_to_i64", "dyn_soft_u64_to_f64", "dyn_soft_f64_to_u64", "dyn_soft_f32_to_f64", "dyn_soft_f64_to_f32", "dyn_stack_limit", "__dyn_stack_limit"};
+  "dyn_soft_f32_add", "dyn_soft_f32_sub", "dyn_soft_f32_mul", "dyn_soft_f32_div", "dyn_soft_f32_rem", "dyn_soft_f32_eq", "dyn_soft_f32_ne", "dyn_soft_f32_lt", "dyn_soft_f32_le", "dyn_soft_f32_gt", "dyn_soft_f32_ge", "dyn_soft_f32_unordered", "dyn_soft_i64_to_f32", "dyn_soft_f32_to_i64", "dyn_soft_u64_to_f32", "dyn_soft_f32_to_u64", "dyn_soft_f64_add", "dyn_soft_f64_sub", "dyn_soft_f64_mul", "dyn_soft_f64_div", "dyn_soft_f64_rem", "dyn_soft_f64_eq", "dyn_soft_f64_ne", "dyn_soft_f64_lt", "dyn_soft_f64_le", "dyn_soft_f64_gt", "dyn_soft_f64_ge", "dyn_soft_f64_unordered", "dyn_soft_i64_to_f64", "dyn_soft_f64_to_i64", "dyn_soft_u64_to_f64", "dyn_soft_f64_to_u64", "dyn_soft_f32_to_f64", "dyn_soft_f64_to_f32", "dyn_stack_limit", "__dyn_stack_limit", "dyn_profile_write"};
 /* Thumb-2 names of the 32-bit helpers, in the same order. */
 static const char *const t32_runtime_names[] = {"dyn_t32_divide", "dyn_t32_multiply", "dyn_t32_int_to_float", "dyn_t32_float_to_int"};
-#define RUNTIME_COUNT 53
+#define RUNTIME_COUNT 54
 enum { RUNTIME_CHKSTK = 10, RUNTIME_CHECK_FAILED = 11, RUNTIME_RV32_DIVIDE, RUNTIME_RV32_MULTIPLY,
        RUNTIME_RV32_INT_TO_FLOAT, RUNTIME_RV32_FLOAT_TO_INT, RUNTIME_STACK_OVERFLOW,
        RUNTIME_SOFT_F32_ADD, RUNTIME_SOFT_F32_SUB, RUNTIME_SOFT_F32_MUL, RUNTIME_SOFT_F32_DIV, RUNTIME_SOFT_F32_REM, RUNTIME_SOFT_F32_EQ, RUNTIME_SOFT_F32_NE, RUNTIME_SOFT_F32_LT, RUNTIME_SOFT_F32_LE, RUNTIME_SOFT_F32_GT, RUNTIME_SOFT_F32_GE, RUNTIME_SOFT_F32_UNORDERED, RUNTIME_SOFT_I64_TO_F32, RUNTIME_SOFT_F32_TO_I64, RUNTIME_SOFT_U64_TO_F32, RUNTIME_SOFT_F32_TO_U64, RUNTIME_SOFT_F64_ADD, RUNTIME_SOFT_F64_SUB, RUNTIME_SOFT_F64_MUL, RUNTIME_SOFT_F64_DIV, RUNTIME_SOFT_F64_REM, RUNTIME_SOFT_F64_EQ, RUNTIME_SOFT_F64_NE, RUNTIME_SOFT_F64_LT, RUNTIME_SOFT_F64_LE, RUNTIME_SOFT_F64_GT, RUNTIME_SOFT_F64_GE, RUNTIME_SOFT_F64_UNORDERED, RUNTIME_SOFT_I64_TO_F64, RUNTIME_SOFT_F64_TO_I64, RUNTIME_SOFT_U64_TO_F64, RUNTIME_SOFT_F64_TO_U64, RUNTIME_SOFT_F32_TO_F64, RUNTIME_SOFT_F64_TO_F32, RUNTIME_STACK_LIMIT,
-       RUNTIME_STACK_LIMIT_VALUE };
+       RUNTIME_STACK_LIMIT_VALUE, RUNTIME_PROFILE_WRITE };
+_Static_assert(RUNTIME_PROFILE_WRITE + 1 == RUNTIME_COUNT, "runtime_names and its enum disagree");
+_Static_assert(sizeof(runtime_names) / sizeof(runtime_names[0]) == RUNTIME_COUNT, "runtime_names and RUNTIME_COUNT disagree");
 /* Check kinds pass to dyn_check_failed by number; runtime/support/support.dyn
    and runtime/reference_support.c name them in this order. */
 enum { GUARD_OVERFLOW, GUARD_DIVIDE, GUARD_DIVISION_OVERFLOW, GUARD_SHIFT, GUARD_FUNCTION, GUARD_NONNULL, GUARD_ALIGNED, GUARD_INDEX, GUARD_SLICE_ORDER, GUARD_SLICE_BOUNDS, GUARD_ENUM, GUARD_ENUM_TAG, GUARD_COUNT };
@@ -161,6 +164,17 @@ typedef struct {
      the table's header to dyn_trace_start; nothing runs per call. */
   bool trace_table;
   uint32_t trace_header; /* constants offset of {text start, table} */
+  /* --profile-generate (src/profile.h): counter c is 8 * c bytes into the
+     zero-fill symbol profile_symbol; profile_point[s] and profile_entry[f]
+     hold 1 + the first counter of statement s and of function f's entry.
+     main's return calls dyn_profile_write with the header at
+     profile_header in the constants (see profile_header_write). */
+  bool profile_generate;
+  unsigned profile_symbol;
+  uint32_t profile_header, profile_counters;
+  uint32_t *profile_point, *profile_entry, *profile_arm;
+  char *profile_layout;
+  size_t profile_layout_size;
   unsigned trace_base_symbol; uint32_t trace_base_offset; /* the first traced function */
   struct TraceRow { uint32_t pc, line; } *trace_rows;
   size_t trace_row_count, trace_row_capacity, trace_row_mark;
@@ -460,6 +474,10 @@ static void trace_start_argument(BackendContext *ctx) {
   isa_local_address(ctx, ctx->rv64 || ctx->a64 || ctx->rv32 || ctx->t32 ? R_A : ctx->win64 ? R_C : R_DI,
                     ctx->literals_symbol, ctx->trace_header);
 }
+/* --profile-generate: dyn_profile_write(&header) as main returns. */
+static void profile_write_argument(BackendContext *ctx) {
+  isa_local_address(ctx, ctx->rv64 || ctx->a64 ? R_A : R_DI, ctx->literals_symbol, ctx->profile_header);
+}
 static void trace_start_call(BackendContext *ctx) {
   trace_start_argument(ctx);
   runtime_call(ctx, 1);
@@ -505,6 +523,88 @@ static bool trace_function(BackendContext *ctx, const DynIrFunction *f, const Dy
    count, row count, name bytes; then per function {start, end, first row,
    row count, name offset, name length}, rows {pc, line}, and names. Offsets
    are from .text; a row's line holds from its pc to the next row. */
+/* --profile-generate: numbers the counters of every function the object
+   emits, in function order and then dyn_profile_points order, and writes
+   the profile's text with a 0x01 byte for each counter's value (see
+   runtime/support/profile.dyn and src/native_opt.c profile_use_read). */
+static bool profile_text(BackendContext *ctx, size_t *capacity, const char *text, size_t length) {
+  if (ctx->profile_layout_size + length > *capacity) {
+    size_t grown = *capacity ? *capacity : 4096;
+    while (grown < ctx->profile_layout_size + length) grown *= 2;
+    char *bigger = realloc(ctx->profile_layout, grown);
+    if (!bigger) return false;
+    ctx->profile_layout = bigger;
+    *capacity = grown;
+  }
+  memcpy(ctx->profile_layout + ctx->profile_layout_size, text, length);
+  ctx->profile_layout_size += length;
+  return true;
+}
+static bool profile_setup(BackendContext *ctx, const DynIrProgram *ir) {
+  ctx->profile_point = calloc(ir->statement_count ? ir->statement_count : 1, sizeof(uint32_t));
+  ctx->profile_entry = calloc(ir->function_count ? ir->function_count : 1, sizeof(uint32_t));
+  ctx->profile_arm = calloc(ir->case_arm_count ? ir->case_arm_count : 1, sizeof(uint32_t));
+  DynProfilePoint *points = malloc(65536 * sizeof(*points));
+  size_t capacity = 0;
+  bool ok = ctx->profile_point && ctx->profile_entry && ctx->profile_arm && points && profile_text(ctx, &capacity, "dyn-profile 1\n", 14);
+  uint64_t next = 0;
+  for (size_t i = 0; ok && i < ir->function_count; ++i) {
+    const DynIrFunction *f = &ir->functions[i];
+    if (!ctx->function_live[i] || !dyn_profile_instrumented(ir, f)) continue;
+    uint64_t shape;
+    uint32_t n = dyn_profile_points(ir, f, points, 65536, &shape);
+    if (n == UINT32_MAX) continue;
+    char line[64];
+    const char *name = f->symbol ? f->symbol : f->name;
+    int length = snprintf(line, sizeof(line), " %016llx \x01\n", (unsigned long long)shape);
+    ok = profile_text(ctx, &capacity, "fn ", 3);
+    /* Instance symbols have spaces: those, '%' and control bytes go as %XX. */
+    for (const char *c = name; ok && *c; ++c) {
+      char escape[4];
+      unsigned char byte = (unsigned char)*c;
+      if (byte > ' ' && byte != '%') ok = profile_text(ctx, &capacity, c, 1);
+      else ok = profile_text(ctx, &capacity, escape, (size_t)snprintf(escape, sizeof(escape), "%%%02X", byte));
+    }
+    ok = ok && profile_text(ctx, &capacity, line, (size_t)length);
+    ctx->profile_entry[i] = (uint32_t)next + 1;
+    next += 1;
+    for (uint32_t k = 1; ok && k < n; ++k) {
+      const DynProfilePoint *p = &points[k];
+      length = snprintf(line, sizeof(line), "%c%u", p->kind == DYN_PROFILE_IF ? 'i' : p->kind == DYN_PROFILE_FOR ? 'l' : 'c', k);
+      ok = profile_text(ctx, &capacity, line, (size_t)length);
+      for (uint32_t c = 0; ok && c < p->counters; ++c) ok = profile_text(ctx, &capacity, " \x01", 2);
+      ok = ok && profile_text(ctx, &capacity, "\n", 1);
+      ctx->profile_point[p->statement] = (uint32_t)next + 1;
+      if (p->kind == DYN_PROFILE_CASE)
+        for (uint32_t c = 0; c < p->counters; ++c)
+          ctx->profile_arm[ir->statements[p->statement].case_arm_start + c] = (uint32_t)(next + c) + 1;
+      next += p->counters;
+    }
+    if (next > LIMIT / 8) ok = false;
+  }
+  free(points);
+  ctx->profile_counters = (uint32_t)next;
+  return ok;
+}
+/* The header main hands dyn_profile_write, six words: the counters, their
+   count, the layout text and its length, the profile's path (absolute, NUL
+   terminated) and its length. */
+static bool profile_header_write(BackendContext *ctx, const DynSource *source) {
+  if (!ctx->profile_generate || !ctx->literals_symbol) return true;
+  const char *path = source->context.optimization->profile_generate;
+  size_t path_length = strlen(path), bytes = ctx->profile_layout_size + path_length + 1;
+  size_t at = ctx->constants_data.n;
+  if (bytes > LIMIT || at > LIMIT - bytes || !reserve(&ctx->constants_data, at + bytes)) return false;
+  memcpy(ctx->constants_data.data + at, ctx->profile_layout, ctx->profile_layout_size);
+  memcpy(ctx->constants_data.data + at + ctx->profile_layout_size, path, path_length + 1);
+  ctx->constants_data.n = at + bytes;
+  uint64_t words[6] = {0, ctx->profile_counters, 0, ctx->profile_layout_size, 0, path_length};
+  memcpy(ctx->constants_data.data + ctx->profile_header, words, sizeof(words));
+  return constant_relocation(ctx, ctx->profile_header, ctx->profile_symbol, 0) &&
+         constant_relocation(ctx, ctx->profile_header + 16, ctx->literals_symbol, (int64_t)at) &&
+         constant_relocation(ctx, ctx->profile_header + 32, ctx->literals_symbol,
+                             (int64_t)(at + ctx->profile_layout_size));
+}
 static bool trace_table_write(BackendContext *ctx) {
   if (!ctx->trace_table || !ctx->trace_function_count || !ctx->literals_symbol) return true;
   size_t functions = ctx->trace_function_count, rows = ctx->trace_row_count;
@@ -3575,6 +3675,16 @@ static bool constant_literals(BackendContext *ctx, const DynIrProgram *ir) {
     ctx->trace_header = (uint32_t)at;
     any = true;
   }
+  if (ctx->profile_generate) {
+    /* The profile header, six words written once the code is: see
+       profile_header_write. */
+    size_t at = align8(ctx->constants_data.n);
+    if (at > LIMIT - 48 || !reserve(&ctx->constants_data, at + 48)) return false;
+    memset(ctx->constants_data.data + ctx->constants_data.n, 0, at + 48 - ctx->constants_data.n);
+    ctx->constants_data.n = at + 48;
+    ctx->profile_header = (uint32_t)at;
+    any = true;
+  }
   if (any) ctx->literals_symbol = (unsigned)ctx->runtime_base++;
   return true;
 }
@@ -3910,6 +4020,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     if (ir->functions[i].exported && ir->functions[i].link_name && !strcmp(ir->functions[i].link_name, entry_board->entry))
       ctx->entry_function = i;
   if (!reachable_functions(ctx, source, ir)) { dyn_location_free(&locations); return false; }
+  if (ctx->profile_generate && !profile_setup(ctx, ir)) { dyn_location_free(&locations); return false; }
   if (ctx->no_float && !no_float_check(ctx, source, ir)) { dyn_location_free(&locations); return false; }
   unsigned mapping_symbol=ctx->dwarf?7:2;
   unsigned section_symbols=mapping_symbol+(ctx->t32?1:0);
@@ -3967,6 +4078,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     ctx->initializer_symbol=(unsigned)ctx->runtime_base++;
     ctx->initializer_flag_symbol=(unsigned)ctx->runtime_base++; break;
   }
+  if (ctx->profile_generate) ctx->profile_symbol = (unsigned)ctx->runtime_base++;
   /* Runtime "none": main or an export fn entry runs initialization; with
      neither, globals that need it would silently stay zero. */
   if (ctx->initializer_symbol && entry_board && entry_board->runtime_none && ctx->entry_function == SIZE_MAX &&
@@ -4016,6 +4128,9 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     if (!pass && ctx->initializer_symbol) {
       remap[ctx->initializer_symbol]=next; ctx->initializer_symbol=next++;
       remap[ctx->initializer_flag_symbol]=next; ctx->initializer_flag_symbol=next++;
+    }
+    if (!pass && ctx->profile_generate) {
+      remap[ctx->profile_symbol]=next; ctx->profile_symbol=next++;
     }
   }
   if (next!=ctx->runtime_base) { dyn_location_free(&locations); return false; }
@@ -4110,6 +4225,14 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     symbols[ctx->initializer_flag_symbol]=(Elf64_Sym){.st_name=(Elf64_Word)names,.st_info=ELF64_ST_INFO(STB_LOCAL,STT_OBJECT),.st_shndx=8,.st_value=at,.st_size=1};
     memcpy(strings+names,flag,length); names+=length;
   }
+  if (ctx->profile_generate) {
+    const char *label="__dyn_profile_counters"; size_t length=strlen(label)+1,at=align8(ctx->globals_data.n);
+    size_t size=8*(size_t)(ctx->profile_counters?ctx->profile_counters:1);
+    if (at>LIMIT-size || length>string_limit-names) goto done;
+    ctx->globals_data.n=at+size;
+    symbols[ctx->profile_symbol]=(Elf64_Sym){.st_name=(Elf64_Word)names,.st_info=ELF64_ST_INFO(STB_LOCAL,STT_OBJECT),.st_shndx=8,.st_value=at,.st_size=size};
+    memcpy(strings+names,label,length); names+=length;
+  }
   ssa_pipeline_start(ctx, source, ir);
   for (size_t i = 0; i < ir->function_count; ++i) {
     const DynIrFunction *f = &ir->functions[i];
@@ -4147,7 +4270,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     if (ctx->function_suffixed[i]) memcpy(strings + names + strlen(name), ".dyn", 4);
     strings[names + length - 1] = 0; names += length;
   }
-  if (!trace_table_write(ctx)) goto done;
+  if (!trace_table_write(ctx) || !profile_header_write(ctx, source)) goto done;
   if (ctx->initializer_symbol) {
     const char *name="__dyn_backend_initialize"; size_t length=strlen(name)+1,begin=ctx->text.n;
     if (ctx->dwarf) {
@@ -4502,6 +4625,8 @@ static bool object_target_mode(const DynSource *source, const DynIrProgram *ir,
       ctx->stack_limit_global = (uint32_t)i + 1;
   ctx->debug_mode = debug; ctx->report = report; ctx->a64 = a64; ctx->shared = shared;
   ctx->trace_table = debug && !source->context.runtime_support;
+  ctx->profile_generate = !debug && !source->context.runtime_support && source->context.optimization &&
+                          source->context.optimization->profile_generate;
   const char *features = source->context.optimization ? source->context.optimization->features : NULL;
   bool x86 = !a64 && !ctx->rv64 && !ctx->rv32 && !ctx->t32;
   ctx->bmi2 = x86 && dyn_cpu_has_feature(features, "+bmi2");
@@ -4550,6 +4675,7 @@ static bool object_target_mode(const DynSource *source, const DynIrProgram *ir,
   free(ctx->strings);
   free(ctx->relocations); free(ctx->constant_relocations);
   free(ctx->trace_rows); free(ctx->trace_functions); free(ctx->trace_names);
+  free(ctx->profile_point); free(ctx->profile_entry); free(ctx->profile_arm); free(ctx->profile_layout);
   
   free(ctx->expression_live); free(ctx->case_arm_live); symbol_arrays_free(ctx); free(ctx);
   return ok;

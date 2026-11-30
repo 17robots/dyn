@@ -138,6 +138,7 @@ typedef struct {
   uint8_t kind;
   bool sealed, reachable;
   bool cold;           /* every path from here ends in a failure exit */
+  bool profile_cold;   /* --profile-use: never ran in training */
   int32_t control;     /* SB_IF: condition; SB_RETURN: value or -1 */
   int32_t control2;    /* SB_RETURN: second word of a descriptor result */
   int32_t control3, control4; /* SB_RETURN: third and fourth result parts (AArch64 HFAs) */
@@ -182,6 +183,9 @@ typedef struct {
   unsigned vectorized, reason;
   const DynIrStmt *scalar_loop; /* versioned loop now lowering its scalar path */
   bool calls;
+  /* ssa_divisions: quotients of dividends below 2^32 (ssa_fits32_walk). */
+  int32_t narrow_quotients[16];
+  unsigned narrow_quotient_count;
   uint32_t check_origin;
   /* #asm blocks of this function (SO_ASM aux), and the output value of each
      operand of the last one (DYN_EXPR_ASM_RESULT). */
@@ -631,6 +635,16 @@ static int32_t ssa_frame(Ssa *s, uint32_t offset) {
 }
 static int32_t ssa_symbol(Ssa *s, unsigned symbol, int kind, int64_t offset) {
   return ssa_emit(s, SO_SYMBOL, SC_INT, -1, -1, (int32_t)offset, symbol, kind);
+}
+/* --profile-generate: counter (1-based; 0 counts nothing) += 1. */
+static void ssa_profile_count(Ssa *s, uint32_t counter) {
+  if (!counter || s->current == UINT32_MAX || s->failed) return;
+  int32_t address = ssa_symbol(s, s->ctx->profile_symbol, SYM_LOCAL, 8 * (int64_t)(counter - 1));
+  int32_t value = ssa_load(s, address, -1, 1, 0, SSA_MEM(64, 0, 0));
+  ssa_store(s, address, -1, 1, 0, SSA_MEM(64, 0, 0), ssa_emit(s, SO_ADD, SC_INT, value, ssa_const(s, 1, SC_INT), -1, 0, 0));
+}
+static uint32_t ssa_profile_point(const Ssa *s, const DynIrStmt *st) {
+  return s->ctx->profile_point ? s->ctx->profile_point[st - s->ir->statements] : 0;
 }
 static bool ssa_local_index(Ssa *s, uint64_t id, uint32_t *local) {
   if (id < s->f->local_start || id - s->f->local_start >= s->f->local_count) { SSA_GIVE_UP(s); return false; }
@@ -1204,6 +1218,8 @@ static int32_t ssa_constant_scalar(Ssa *s, const DynIrExpr *e, bool *found) {
   *found = scalar(s->ir, e->type) && constant_bits(s->ctx, s->ir, e, &bits, 0);
   return *found ? ssa_const(s, bits, ssa_class(e->type)) : 0;
 }
+static int32_t ssa_range_test(Ssa *s, const DynIrExpr *e, unsigned depth);
+static bool ssa_pure_condition(const DynIrProgram *ir, DynExprId id, unsigned *budget);
 static int32_t ssa_expr_value(Ssa *, DynExprId, int32_t *, unsigned);
 static int32_t ssa_expr(Ssa *s, DynExprId id, int32_t *second, unsigned depth) {
   uint32_t saved_origin = s->check_origin;
@@ -1320,6 +1336,16 @@ static int32_t ssa_expr_value(Ssa *s, DynExprId id, int32_t *second, unsigned de
     return ssa_unary(s, e, second, depth);
   case DYN_EXPR_BINARY: {
     if (e->op == DYN_OP_LOGICAL_AND || e->op == DYN_OP_LOGICAL_OR) {
+      int32_t range = ssa_range_test(s, e, depth);
+      if (range >= 0) return range;
+      /* A right side that cannot trap, call or read memory runs anyway:
+         the result is the two bools and-ed or or-ed, with no branch. */
+      unsigned budget = 32;
+      if (!s->ctx->debug_mode && ssa_pure_condition(ir, e->right, &budget)) {
+        int32_t left = ssa_expr(s, e->left, NULL, depth + 1);
+        int32_t right = ssa_expr(s, e->right, NULL, depth + 1);
+        return ssa_emit(s, e->op == DYN_OP_LOGICAL_AND ? SO_AND : SO_OR, SC_INT, left, right, -1, 0, 0);
+      }
       /* left && right is left ? right : 0; left || right is left ? 1 : right. */
       int32_t left = ssa_expr(s, e->left, NULL, depth + 1);
       uint32_t right_block = ssa_block(s), join = ssa_block(s), from = s->current;
@@ -1585,6 +1611,18 @@ static void ssa_pass(Ssa *s, SsaArguments *list, DynType type, int32_t value, in
          Arrays and payload enums instead pass each leaf, in a register or
          its own eight-byte slot, as the tree emitter does. A stable local
          needs no snapshot. */
+      /* System V: up to 64 bytes, as eight-byte words in consecutive slots,
+         the same bytes the copy would put there. Reading them now is the
+         snapshot, and forwarding can build each word in registers from a
+         literal's stores instead of reloading them wider (ssa_compose_load). */
+      if (size <= 64 && alignment <= 8 && !s->ctx->win64 && !s->ctx->rv64 && !s->ctx->darwin) {
+        for (uint32_t offset = 0; offset < size; offset += 8) {
+          int32_t word = ssa_load_bytes(s, value, offset, size - offset < 8 ? size - offset : 8);
+          ssa_argument(s, list, word, SSA_STACK + (int32_t)*stack, 0);
+          *stack += 8;
+        }
+        return;
+      }
       int32_t copy = value;
       if (!s->stable_argument) {
         copy = ssa_temporary(s, type);
@@ -2246,12 +2284,62 @@ static bool ssa_return_literal(Ssa *s, DynExprId id) {
   ssa_return(s, pointer, -1);
   return true;
 }
+/* `p.* = T{...}`, `a[i] = T{...}` or `x.f = T{...}` for a struct literal of
+   scalar and slice fields: every field value first, in the literal's order,
+   then the destination zeroed (padding and unnamed fields, as the temporary
+   had them) and each field stored. Nothing is stored before every field is
+   evaluated, so this is the temporary and its copy without the copy, whose
+   wide reloads of narrow stores stall (block_init's arena header copy was
+   half the unmodified lang-compare parser's time). */
+static bool ssa_literal_in_place(Ssa *s, int32_t destination, DynType type, DynExprId id) {
+  const DynIrProgram *ir = s->ir;
+  if (s->ctx->rv32 || s->ctx->t32 || id >= ir->expression_count || !dyn_type_is_struct(type) ||
+      type - DYN_TYPE_STRUCT_BASE >= ir->struct_count || s->ctx->literal_offsets[id]) return false;
+  const DynIrExpr *e = &ir->expressions[id];
+  if (e->kind != DYN_EXPR_STRUCT || e->type != type || e->item_count > 64 ||
+      (uint64_t)e->item_start + e->item_count > ir->item_count) return false;
+  const DynIrStruct *record = &ir->structs[type - DYN_TYPE_STRUCT_BASE];
+  DynExprId expressions[64];
+  DynType types[64];
+  uint32_t offsets[64], count = 0, size, alignment;
+  int32_t values[64], seconds[64];
+  /* Up to 64 bytes (SSA_TRACKED), forwarding already turns the copy into the
+     temporary's stores (ssa_copy_known). */
+  if (!layout(ir, type, &size, &alignment, 0) || size <= 64 || size > 512) return false;
+  for (uint32_t i = 0; i < e->item_count; ++i) {
+    uint32_t field = ir->items[e->item_start + i].field_index;
+    if (field >= record->field_count) return false;
+    const DynIrField *definition = &ir->fields[record->field_start + field];
+    if (!value_type(ir, definition->type) || definition->type == DYN_TYPE_ANY) return false;
+    DynExprId expr = ir->items[e->item_start + i].expression;
+    if (expr >= ir->expression_count || !field_offset(ir, type, field, &offsets[count])) return false;
+    expressions[count] = expr;
+    types[count++] = definition->type;
+  }
+  uint32_t saved_origin = s->check_origin;
+  if (e->check_origin) s->check_origin = e->check_origin;
+  for (uint32_t i = 0; i < count; ++i) {
+    seconds[i] = -1;
+    values[i] = ssa_expr(s, expressions[i], descriptor(types[i]) ? &seconds[i] : NULL, 3);
+  }
+  s->check_origin = saved_origin;
+  if (s->failed || s->current == UINT32_MAX) return true;
+  ssa_emit(s, SO_ZEROMEM, SC_NONE, destination, -1, -1, size, 0);
+  for (uint32_t i = 0; i < count; ++i)
+    ssa_store_value(s, ssa_add_offset(s, destination, offsets[i]), types[i], values[i], seconds[i]);
+  return true;
+}
 /* Ends the block with a return of the function's result: registers per the
    System V classification, or a copy through the caller's result pointer. */
 static void ssa_return_value(Ssa *s, int32_t value, int32_t second) {
   const DynIrProgram *ir = s->ir;
   DynType type = s->f->return_type;
   if (s->current == UINT32_MAX) return;
+  /* An instrumented main writes the profile as it returns. */
+  if (s->f->is_main && s->ctx->profile_generate) {
+    ssa_emit(s, SO_CALL, SC_NONE, -1, -1, -1, RUNTIME_PROFILE_WRITE, 1);
+    s->calls = true;
+  }
   /* fn main() exits 0; fn main() i32 exits with its result. */
   if (s->f->is_main && (type != DYN_TYPE_I32 || value < 0)) { ssa_return(s, ssa_const(s, 0, SC_INT), -1); return; }
   if (type == DYN_TYPE_VOID || value_type(ir, type)) {
@@ -2282,9 +2370,91 @@ static void ssa_return_value(Ssa *s, int32_t value, int32_t second) {
   ssa_return(s, parts[0], parts[1]);
   s->blocks[block].control3 = parts[2]; s->blocks[block].control4 = parts[3];
 }
+/* One side of a range test on local `x`: `x >= c`, `x > c`, `c <= x` or
+   `c < x` gives its low end (lower), `x <= c`, `x < c`, `c >= x` or `c > x`
+   its high end. The constant is the IR literal's value. */
+static bool ssa_range_side(const DynIrProgram *ir, DynExprId id, bool lower, uint64_t *local, DynExprId *constant,
+                           int *adjust) {
+  if (id >= ir->expression_count) return false;
+  const DynIrExpr *e = &ir->expressions[id];
+  if (e->kind != DYN_EXPR_BINARY || e->op < DYN_OP_LT || e->op > DYN_OP_GE) return false;
+  if (e->left >= ir->expression_count || e->right >= ir->expression_count) return false;
+  const DynIrExpr *l = &ir->expressions[e->left], *r = &ir->expressions[e->right];
+  bool literal_r = r->kind == DYN_EXPR_INT || r->kind == DYN_EXPR_CHAR, literal_l = l->kind == DYN_EXPR_INT || l->kind == DYN_EXPR_CHAR;
+  DynOperator op = e->op;
+  const DynIrExpr *name;
+  if (l->kind == DYN_EXPR_NAME && literal_r) { name = l; *constant = e->right; }
+  else if (r->kind == DYN_EXPR_NAME && literal_l) {
+    name = r; *constant = e->left;
+    /* c <= x is x >= c, and so on. */
+    op = op == DYN_OP_LT ? DYN_OP_GT : op == DYN_OP_LE ? DYN_OP_GE : op == DYN_OP_GT ? DYN_OP_LT : DYN_OP_LE;
+  } else return false;
+  if (lower ? (op != DYN_OP_GE && op != DYN_OP_GT) : (op != DYN_OP_LE && op != DYN_OP_LT)) return false;
+  *local = name->integer;
+  *adjust = op == DYN_OP_GT ? 1 : op == DYN_OP_LT ? -1 : 0;
+  return integer_type(storage_type(ir, name->type)) && storage_type(ir, name->type) != DYN_TYPE_BOOL;
+}
+/* `lo <= x && x <= hi` on one local with constant ends (in any of the
+   spellings ssa_range_side takes) is the single unsigned test
+   x - lo <=u hi - lo: for signed and unsigned x alike, as long as lo <= hi
+   in x's type. Returns the comparison, or -1 when e is not one. */
+static int32_t ssa_range_test(Ssa *s, const DynIrExpr *e, unsigned depth) {
+  const DynIrProgram *ir = s->ir;
+  if (e->kind != DYN_EXPR_BINARY || e->op != DYN_OP_LOGICAL_AND || s->ctx->debug_mode) return -1;
+  uint64_t low_local, high_local;
+  DynExprId low_id, high_id;
+  int low_adjust, high_adjust;
+  if (!ssa_range_side(ir, e->left, true, &low_local, &low_id, &low_adjust) ||
+      !ssa_range_side(ir, e->right, false, &high_local, &high_id, &high_adjust) || low_local != high_local)
+    return -1;
+  DynType type = storage_type(ir, ir->expressions[e->left].left < ir->expression_count &&
+                                      ir->expressions[ir->expressions[e->left].left].kind == DYN_EXPR_NAME
+                                  ? ir->expressions[ir->expressions[e->left].left].type
+                                  : ir->expressions[ir->expressions[e->left].right].type);
+  bool sign = signed_scalar(type);
+  int32_t x = ssa_expr(s, ir->expressions[e->left].left < ir->expression_count &&
+                              ir->expressions[ir->expressions[e->left].left].kind == DYN_EXPR_NAME
+                          ? ir->expressions[e->left].left : ir->expressions[e->left].right, NULL, depth + 1);
+  int32_t lo_value = ssa_expr(s, low_id, NULL, depth + 1), hi_value = ssa_expr(s, high_id, NULL, depth + 1);
+  uint64_t lo, hi;
+  if (s->failed || !ssa_is_const(s, lo_value, &lo) || !ssa_is_const(s, hi_value, &hi)) return -1;
+  /* x > c with c the type's maximum, or x < c with c its minimum: no x. */
+  uint64_t max = sign ? (uint64_t)INT64_MAX : UINT64_MAX, min = sign ? (uint64_t)INT64_MIN : 0;
+  if ((low_adjust > 0 && lo == max) || (high_adjust < 0 && hi == min)) return -1;
+  lo += (uint64_t)(int64_t)low_adjust;
+  hi += (uint64_t)(int64_t)high_adjust;
+  if (sign ? (int64_t)lo > (int64_t)hi : lo > hi) return -1;
+  int32_t offset = ssa_emit(s, SO_SUB, SC_INT, x, ssa_const(s, lo, SC_INT), -1, 0, 0);
+  return ssa_compare(s, offset, ssa_const(s, hi - lo, SC_INT), CC_BE);
+}
+/* Whether evaluating id can neither trap nor touch memory nor call: locals,
+   literals, comparisons, wrapping arithmetic, ! and the short circuits of
+   these. Such a right side of && or || can run unconditionally. */
+static bool ssa_pure_condition(const DynIrProgram *ir, DynExprId id, unsigned *budget) {
+  if (id >= ir->expression_count || !*budget) return false;
+  --*budget;
+  const DynIrExpr *e = &ir->expressions[id];
+  switch (e->kind) {
+  case DYN_EXPR_NAME: return e->integer < ir->local_count && !float_type(e->type);
+  case DYN_EXPR_INT: case DYN_EXPR_CHAR: case DYN_EXPR_BOOL: return true;
+  case DYN_EXPR_UNARY: return e->op == DYN_OP_NOT && ssa_pure_condition(ir, e->left, budget);
+  case DYN_EXPR_BINARY: {
+    bool comparison = e->op >= DYN_OP_EQ && e->op <= DYN_OP_GE;
+    bool logical = e->op == DYN_OP_LOGICAL_AND || e->op == DYN_OP_LOGICAL_OR;
+    bool arithmetic = (e->op == DYN_OP_ADD || e->op == DYN_OP_SUB || e->op == DYN_OP_BIT_AND || e->op == DYN_OP_BIT_OR ||
+                       e->op == DYN_OP_BIT_XOR) && (e->wrap || !dyn_op_wraps(e->op));
+    if (!comparison && !logical && !arithmetic) return false;
+    if (e->left >= ir->expression_count || float_type(ir->expressions[e->left].type)) return false;
+    return ssa_pure_condition(ir, e->left, budget) && ssa_pure_condition(ir, e->right, budget);
+  }
+  default: return false;
+  }
+}
 /* Evaluates a condition into a branch. */
 static void ssa_condition(Ssa *s, DynExprId id, uint32_t yes, uint32_t no, unsigned depth) {
   const DynIrExpr *e = &s->ir->expressions[id];
+  int32_t range = ssa_range_test(s, e, depth);
+  if (range >= 0) { ssa_branch(s, range, yes, no); return; }
   if (e->kind == DYN_EXPR_BINARY && (e->op == DYN_OP_LOGICAL_AND || e->op == DYN_OP_LOGICAL_OR)) {
     uint32_t middle = ssa_block(s);
     if (s->failed) return;
@@ -2407,6 +2577,7 @@ static void ssa_assign(Ssa *s, const DynIrStmt *st) {
       ssa_initialize(s, address, type, st->expression, 0);
       return;
     }
+    if (ssa_literal_in_place(s, address, type, st->expression)) return;
     int32_t source = ssa_expr(s, st->expression, NULL, 0);
     ssa_copy_aggregate(s, address, source, size, alignment);
     return;
@@ -3131,6 +3302,8 @@ static bool ssa_pattern_range(Ssa *s, const DynIrPattern *p, DynType type, bool 
 /* An arm's binding and statements, then the jump past the case. */
 static void ssa_case_body(Ssa *s, const DynIrCaseArm *arm, int32_t pointer, uint32_t done, unsigned depth) {
   const DynIrProgram *ir = s->ir;
+  if (s->ctx->profile_arm) ssa_profile_count(s, s->ctx->profile_arm[arm - ir->case_arms]);
+  if (arm->profile_cold && s->current != UINT32_MAX) s->blocks[s->current].profile_cold = true;
   if (arm->local_id != UINT32_MAX) {
     uint32_t binding;
     if (!arm->pattern_count || !ssa_local_index(s, arm->local_id, &binding)) { SSA_GIVE_UP(s); return; }
@@ -3255,8 +3428,16 @@ static void ssa_case(Ssa *s, const DynIrStmt *st, unsigned depth) {
       uint32_t size, alignment;
       if (!layout(ir, type, &size, &alignment, 0)) { SSA_GIVE_UP(s); return; }
       int32_t value = ssa_expr(s, st->expression, NULL, 0);
-      data = ssa_temporary(s, type);
-      ssa_copy_aggregate(s, data, value, size, alignment);
+      /* A call's result already sits in a fresh temporary that nothing
+         else names, as `try f()` and `f() catch` lower: read the tag and
+         payload from it. Copying it again would reload the narrow result
+         stores with wider loads, which defeats store forwarding. */
+      DynExprKind kind = ir->expressions[st->expression].kind;
+      if (kind == DYN_EXPR_CALL || kind == DYN_EXPR_INDIRECT_CALL) data = value;
+      else {
+        data = ssa_temporary(s, type);
+        ssa_copy_aggregate(s, data, value, size, alignment);
+      }
     }
     subject = ssa_normalize(s, ssa_load(s, data, -1, 1, 0, ssa_memory_type(ir, type)), storage_type(ir, type));
   } else subject = ssa_expr(s, st->expression, any ? &data : NULL, 0);
@@ -3502,10 +3683,16 @@ static void ssa_statement_value(Ssa *s, const DynIrStmt *st, unsigned depth) {
     if (s->failed) return;
     ssa_condition(s, st->expression, yes, no, 0);
     ssa_seal(s, yes); ssa_seal(s, no);
+    /* --profile-use: an arm that never ran in training is cold. */
+    s->blocks[yes].profile_cold = st->profile_hint == DYN_PROFILE_BODY_COLD;
+    s->blocks[no].profile_cold = st->profile_hint == DYN_PROFILE_ELSE_COLD;
+    uint32_t point = ssa_profile_point(s, st);
     s->current = yes;
+    ssa_profile_count(s, point);
     ssa_statements(s, st->body_start, st->body_count, depth + 1);
     ssa_jump(s, join);
     s->current = no;
+    ssa_profile_count(s, point ? point + 1 : 0);
     ssa_statements(s, st->else_start, st->else_count, depth + 1);
     ssa_jump(s, join);
     ssa_seal(s, join);
@@ -3513,19 +3700,23 @@ static void ssa_statement_value(Ssa *s, const DynIrStmt *st, unsigned depth) {
     return;
   }
   case DYN_STMT_FOR: {
-    if (ssa_byte_fill(s, st)) return;
-    if (ssa_slice_zero_fill(s, st)) return;
-    if (ssa_byte_count(s, st)) return;
-    if (ssa_vector(s, st)) return;
-    if (ssa_sum(s, st, depth)) return;
-    if (ssa_axpy(s, st, depth)) return;
-    if (ssa_copy_loop(s, st, depth)) return;
-    if (ssa_short_loop(s, st, depth)) return;
+    /* An instrumented loop runs as written, so its body counts. */
+    bool patterns = !s->ctx->profile_generate;
+    if (patterns && ssa_byte_fill(s, st)) return;
+    if (patterns && ssa_slice_zero_fill(s, st)) return;
+    if (patterns && ssa_byte_count(s, st)) return;
+    if (patterns && ssa_vector(s, st)) return;
+    if (patterns && ssa_sum(s, st, depth)) return;
+    if (patterns && ssa_axpy(s, st, depth)) return;
+    if (patterns && ssa_copy_loop(s, st, depth)) return;
+    if (patterns && ssa_short_loop(s, st, depth)) return;
+    uint32_t point = ssa_profile_point(s, st);
     uint32_t counter = s->variable_count + s->hidden_variables++;
     ++s->loop_depth;
     uint32_t header = ssa_block(s), body = ssa_block(s), latch = ssa_block(s), exit = ssa_block(s);
     --s->loop_depth;
     if (s->failed) return;
+    s->blocks[body].profile_cold = st->profile_hint == DYN_PROFILE_BODY_COLD;
     s->blocks[exit].loop_depth = s->loop_depth;
     if (st->for_range) {
       if (st->for_pointer) break;
@@ -3554,6 +3745,7 @@ static void ssa_statement_value(Ssa *s, const DynIrStmt *st, unsigned depth) {
       ssa_branch(s, ssa_compare(s, at, stop, exit_when), exit, body);
       ssa_seal(s, body);
       s->current = body;
+      ssa_profile_count(s, point);
       int32_t value = at;
       if (st->for_reverse && !inclusive) value = ssa_emit(s, SO_ADD, SC_INT, at, ssa_const(s, UINT64_MAX, SC_INT), -1, 0, 0);
       ssa_set_local(s, binding, value, -1);
@@ -3609,6 +3801,7 @@ static void ssa_statement_value(Ssa *s, const DynIrStmt *st, unsigned depth) {
       else ssa_branch(s, ssa_compare(s, at, length, CC_AE), exit, body);
       ssa_seal(s, body);
       s->current = body;
+      ssa_profile_count(s, point);
       int32_t index = st->for_reverse ? ssa_emit(s, SO_ADD, SC_INT, at, ssa_const(s, UINT64_MAX, SC_INT), -1, 0, 0) : at;
       int32_t address = ssa_element(s, data, index, size);
       if (st->for_index) ssa_set_local(s, index_binding, index, -1);
@@ -3646,6 +3839,7 @@ static void ssa_statement_value(Ssa *s, const DynIrStmt *st, unsigned depth) {
       else ssa_jump(s, body);
       ssa_seal(s, body);
       s->current = body;
+      ssa_profile_count(s, point);
       ssa_loop_body(s, st, latch, exit, depth);
       ssa_seal(s, latch);
       s->current = s->blocks[latch].preds.count ? latch : UINT32_MAX;
@@ -3938,6 +4132,7 @@ static void ssa_build(Ssa *s) {
     (void)call;
     s->calls = true;
   }
+  if (ctx->profile_entry) ssa_profile_count(s, ctx->profile_entry[f - ir->functions]);
   /* Self tail calls: the body starts in a block of its own, sealed once
      every jump back into it is known. */
   if (!ctx->debug_mode && !ctx->dwarf && !ctx->rv32 && !ctx->t32 && f->body_count && !f->is_main) {
@@ -5024,10 +5219,40 @@ static bool ssa_thread_conditions(Ssa *s, const uint32_t *order, uint32_t n) {
       SsaValue *phi = &s->values[phi_id];
       uint32_t from = block->preds.items[j];
       SsaBlock *pred = &s->blocks[from];
-      if (pred->kind != SB_PLAIN || pred->succ[0] != b || from == b) continue;
       int32_t incoming = ssa_resolve(s, (int32_t)s->lists[phi->list + j]);
+      /* A branch on the incoming value itself knows it on each edge, as
+         `t := a; if t { t = b }; if t { ... }` has it (the inliner's
+         short circuits): the edge goes straight to the side it picks. */
+      if (pred->kind == SB_IF && from != b && pred->succ[0] != pred->succ[1] && pred->control >= 0 &&
+          ssa_resolve(s, pred->control) == incoming && incoming >= 0) {
+        unsigned edge = pred->succ[0] == b ? 0 : 1;
+        uint32_t to = edge == 0 ? yes : no;
+        if (pred->succ[edge] != b || pred->succ[1 - edge] == to) continue;
+        pred->succ[edge] = to;
+        ssa_thread_edge(s, from, b, to);
+        block = &s->blocks[b];
+        phi = &s->values[phi_id];
+        for (uint32_t p = j; p + 1 < block->preds.count; ++p) {
+          block->preds.items[p] = block->preds.items[p + 1];
+          s->lists[phi->list + p] = s->lists[phi->list + p + 1];
+        }
+        --block->preds.count; --phi->count;
+        changed = true;
+        continue;
+      }
+      if (pred->kind != SB_PLAIN || pred->succ[0] != b || from == b) continue;
       uint64_t constant;
-      if (ssa_is_const(s, incoming, &constant)) {
+      bool known = ssa_is_const(s, incoming, &constant);
+      /* So does an empty block on one edge of such a branch. */
+      if (!known && incoming >= 0 && pred->values.count == 0 && pred->preds.count == 1) {
+        const SsaBlock *test = &s->blocks[pred->preds.items[0]];
+        if (test->kind == SB_IF && test->control >= 0 && test->succ[0] != test->succ[1] &&
+            ssa_resolve(s, test->control) == incoming) {
+          known = true;
+          constant = test->succ[0] == from;
+        }
+      }
+      if (known) {
         uint32_t to = constant ? yes : no;
         pred->succ[0] = to;
         ssa_thread_edge(s, from, b, to);
@@ -5299,6 +5524,11 @@ static bool ssa_fold(Ssa *s, const uint32_t *order, uint32_t n) {
           r = c; constant = true;
         } else if (sum && sum->op == SO_ADD && sum->cls == SC_INT && v->b >= 0 && sum->b == v->b && ssa_is_const(s, sum->a, &c)) {
           r = c; constant = true;
+        } else if (sum && sum->op == SO_ADD && sum->cls == SC_INT && v->b >= 0 && sum->a == v->b && sum->b >= 0) {
+          /* Wrapping arithmetic: (b + x) - b is x, and (x + b) - b is x. */
+          replacement = sum->b;
+        } else if (sum && sum->op == SO_ADD && sum->cls == SC_INT && v->b >= 0 && sum->b == v->b && sum->a >= 0) {
+          replacement = sum->a;
         }
         break;
       }
@@ -6038,6 +6268,45 @@ static void ssa_disjoint_copies(Ssa *s, const uint32_t *order, uint32_t n, const
     }
   }
 }
+static int32_t ssa_insert(Ssa *s, uint32_t b, uint32_t *k, SsaOp op, int32_t a, int32_t c, int64_t aux, int64_t aux2);
+/* An integer load that spans several known stores and zeroed bytes, as a
+   copy of a small struct built field by field reads them (a literal passed
+   by value or returned in registers): its value is built from the stored
+   values, each zero-extended, shifted into place and or-ed in. The CPU
+   cannot forward a load wider than the stores it covers; that stall cost
+   the lang-compare parser's add_node most of its time. The new values go
+   before the load at *k, which becomes a copy of the result. */
+static bool ssa_compose_load(Ssa *s, uint32_t b, uint32_t *k, uint32_t id, const int32_t *bytes, uint32_t at,
+                             uint64_t size, bool sign, const SsaKnown *known, uint32_t local, uint32_t region_size) {
+  int32_t parts[8];
+  unsigned count = 0;
+  for (uint32_t j = 0; j < size;) {
+    int32_t e = bytes[j];
+    if (e == SSA_ZERO) { ++j; continue; }
+    if (e < 0) return false;
+    const SsaKnown *x = &known[e];
+    if (x->offset != at + j || x->width > size - j || (x->type >> 9 & 1) || s->values[x->value].cls != SC_INT) return false;
+    for (uint32_t m = 1; m < x->width; ++m) if (bytes[j + m] != e) return false;
+    /* As for a whole value: across blocks only constants and small structs. */
+    if ((uint32_t)e < local && s->values[x->value].op != SO_CONST && region_size > 32) return false;
+    parts[count++] = e;
+    j += x->width;
+  }
+  if (!count) return false;
+  int32_t result = -1;
+  for (unsigned i = 0; i < count && !s->failed; ++i) {
+    const SsaKnown *x = &known[parts[i]];
+    int32_t value = x->value;
+    unsigned shift = 8 * (x->offset - at);
+    if (x->width < 8) value = ssa_insert(s, b, k, SO_EXT, value, -1, 8 * x->width, 0);
+    if (shift) value = ssa_insert(s, b, k, SO_SHL, value, ssa_insert(s, b, k, SO_CONST, -1, -1, shift, 0), 0, 0);
+    result = result < 0 ? value : ssa_insert(s, b, k, SO_OR, result, value, 0, 0);
+  }
+  if (size < 8 && sign && !s->failed) result = ssa_insert(s, b, k, SO_EXT, result, -1, 8 * size, 1);
+  if (s->failed) return false;
+  ssa_replace(s, id, result);
+  return true;
+}
 static bool ssa_forward(Ssa *s, const uint32_t *order, uint32_t n) {
   uint32_t regions = s->region_count;
   if (!regions) return false;
@@ -6130,7 +6399,11 @@ static bool ssa_forward(Ssa *s, const uint32_t *order, uint32_t n) {
           continue;
         }
         int32_t e = bytes[0];
-        if (e < 0 || known[e].offset != at || known[e].width != size) continue;
+        if (e < 0 || known[e].offset != at || known[e].width != size) {
+          if (!floating && size <= 8 && ssa_compose_load(s, b, &k, id, bytes, at, size, sign, known, local, s->regions[r].size))
+            changed = true;
+          continue;
+        }
         /* Across blocks only constants and small structs: other values would
            stay live through the gap and cost registers or spills. */
         if ((uint32_t)e < local && s->values[known[e].value].op != SO_CONST && s->regions[r].size > 32) continue;
@@ -6580,6 +6853,33 @@ static bool ssa_established_nonzero(Ssa *s, uint32_t block, uint32_t before, int
   }
   return false;
 }
+/* Whether x >= 1 holds at position `before` of block: a check or a branch
+   fact says x != 0, x >u y or y <u x for some y. */
+static bool ssa_established_positive(Ssa *s, uint32_t block, uint32_t before, int32_t x) {
+  uint32_t at = block, limit = before;
+  for (unsigned depth = 0; depth < 32 && at < s->block_count; ++depth) {
+    SsaBlock *here = &s->blocks[at];
+    for (uint32_t k = 0; k < limit && k < here->values.count; ++k) {
+      SsaValue *v = &s->values[here->values.items[k]];
+      uint64_t z;
+      if (v->op == SO_CHECK && ((v->a == x && (v->cond == CC_A || (v->cond == CC_NE && ssa_is_const(s, v->b, &z) && !z))) ||
+                                (v->b == x && (v->cond == CC_B || (v->cond == CC_NE && ssa_is_const(s, v->a, &z) && !z)))))
+        return true;
+    }
+    int32_t compare; bool holds; uint32_t next;
+    if (ssa_fact(s, at, &compare, &holds, &next)) {
+      SsaValue *c = &s->values[compare];
+      Cond fact = holds ? (Cond)c->cond : ssa_negate((Cond)c->cond);
+      uint64_t z;
+      if ((c->a == x && (fact == CC_A || (fact == CC_NE && ssa_is_const(s, c->b, &z) && !z))) ||
+          (c->b == x && (fact == CC_B || (fact == CC_NE && ssa_is_const(s, c->a, &z) && !z))))
+        return true;
+    }
+    if (next == UINT32_MAX || next == at || next >= s->block_count) return false;
+    at = next; limit = UINT32_MAX;
+  }
+  return false;
+}
 /* Whether a check that passed before position `before` of block, or a
    branch fact on the way there, establishes a <cond> b. */
 static bool ssa_established(Ssa *s, uint32_t block, uint32_t before, int32_t a, int32_t b, Cond cond) {
@@ -6741,6 +7041,43 @@ static bool ssa_phi_arm_below(Ssa *s, uint32_t pred, int32_t val, int32_t bound,
   if (ssa_unsigned_bound_fact(s, pred, val, bound)) return true;
   if (ssa_established(s, pred, UINT32_MAX, val, bound, CC_B)) return true;
   return false;
+}
+/* A counter counting down, `for at > used { at -= 1; line[at] = ... }`:
+   a = x - 1 is below bound when x >= 1 holds here and x is a loop phi each
+   of whose arms is either at most bound where it enters (a value checked
+   against bound before the loop) or a itself on a back edge through this
+   block. Every value x takes is then at most bound (a is x - 1 of an x of
+   at least 1), so a is below it. bound must come from outside the loop. */
+static bool ssa_down_count_below(Ssa *s, uint32_t block, uint32_t before, int32_t a, int32_t bound) {
+  if (a < 0 || bound < 0 || !s->dom_enter) return false;
+  SsaValue *step = &s->values[a];
+  uint64_t one;
+  if (step->op != SO_SUB || step->a < 0 || !ssa_is_const(s, step->b, &one) || one != 1) return false;
+  int32_t x = step->a;
+  SsaValue *phi = &s->values[x];
+  if (phi->op != SO_PHI || !phi->count) return false;
+  uint32_t h = phi->block, bb = s->values[bound].block;
+  if (h >= s->block_count || bb >= s->block_count || bb == h || !ssa_dominates(s, bb, h)) return false;
+  SsaBlock *header = &s->blocks[h];
+  if (phi->count != header->preds.count || !ssa_established_positive(s, block, before, x)) return false;
+  bool base = false;
+  for (uint32_t p = 0; p < phi->count; ++p) {
+    int32_t arm = ssa_resolve(s, (int32_t)s->lists[phi->list + p]);
+    uint32_t pred = header->preds.items[p];
+    if (pred >= s->block_count || arm < 0) return false;
+    if (arm == a) {
+      if (!ssa_dominates(s, block, pred)) return false;
+      continue;
+    }
+    uint64_t lo, hi, blo, bhi;
+    ssa_range(s, arm, pred, &lo, &hi, 0);
+    ssa_range(s, bound, pred, &blo, &bhi, 0);
+    if (hi > blo && !ssa_established(s, pred, UINT32_MAX, arm, bound, CC_B) &&
+        !ssa_established(s, pred, UINT32_MAX, arm, bound, CC_BE))
+      return false;
+    base = true;
+  }
+  return base;
 }
 static bool ssa_phi_bounded(Ssa *s, int32_t id, int32_t bound) {
   if (id < 0 || bound < 0 || !s->dom_enter) return false;
@@ -6985,6 +7322,7 @@ static bool ssa_prove(Ssa *s, const uint32_t *order, uint32_t n) {
                    ssa_established(s, b, kept, v->a, v->b, CC_B) || ssa_shrinks(s, b, v->a, v->b, 0) ||
                    ssa_established_step_above(s, b, kept, v->a, v->b, ahi) ||
                    ssa_phi_bounded(s, v->a, v->b) ||
+                   ssa_down_count_below(s, b, kept, v->a, v->b) ||
                    ssa_below_via_phi_le(s, b, v->a, v->b) ||
                    ssa_phi_step_le_sibling(s, b, kept, v->a, v->b);
           /* Exact equivalence for all uint64 x, cap: (x & (cap - 1)) <u cap
@@ -7298,10 +7636,59 @@ static void ssa_division_pair(Ssa *s, uint32_t b, uint32_t *k, uint32_t id,
 /* Division by a constant becomes shifts or a multiply by its reciprocal
    (Granlund and Montgomery, as libdivide computes it). The checks before it
    already ran; the result is bit-identical to the hardware division. */
+/* For every x < 2^32, x / d == (x * m) >> (32 + shift) with m < 2^32, so
+   the product fits in 64 bits. m = ceil(2^(32 + shift) / d); its error
+   e = m * d - 2^(32 + shift) keeps the quotient exact while e * (2^32 - 1)
+   < 2^(32 + shift). The smallest such shift is used. */
+static bool ssa_magic32(uint64_t d, uint64_t *m, unsigned *shift) {
+  if (d < 2 || d >= (UINT64_C(1) << 32)) return false;
+  /* 2^63 at most: every step fits in 64 bits (error < d < 2^32). */
+  for (unsigned sh = 0; sh < 32; ++sh) {
+    uint64_t power = UINT64_C(1) << (32 + sh);
+    uint64_t magic = (power + d - 1) / d;
+    if (magic >= (UINT64_C(1) << 32)) return false;
+    uint64_t error = magic * d - power;
+    if (error * UINT64_C(0xFFFFFFFF) < power) { *m = magic; *shift = sh; return true; }
+  }
+  return false;
+}
+/* Whether x is below 2^32 where block runs: by its range, or because it
+   only shrinks a value that is (a copy, an unsigned division by a constant,
+   a right shift, a mask). A loop phi is, by induction, when each arm is
+   while the phi itself is assumed to be (`rest = rest / 10`). */
+static bool ssa_fits32_walk(Ssa *s, int32_t x, uint32_t block, int32_t assumed, unsigned depth) {
+  if (x < 0 || depth > 8) return false;
+  if (x == assumed) return true;
+  for (unsigned i = 0; i < s->narrow_quotient_count; ++i) if (s->narrow_quotients[i] == x) return true;
+  uint64_t lo, hi;
+  ssa_range(s, x, block, &lo, &hi, 0);
+  if (hi <= 0xFFFFFFFFu) return true;
+  SsaValue *v = &s->values[x];
+  uint64_t c;
+  switch (v->op) {
+  case SO_COPY: return ssa_fits32_walk(s, v->a, block, assumed, depth + 1);
+  case SO_DIV: return !v->aux2 && ssa_is_const(s, v->b, &c) && c >= 1 && ssa_fits32_walk(s, v->a, block, assumed, depth + 1);
+  case SO_SHR: return (ssa_is_const(s, v->b, &c) && c >= 32 && c < 64) || ssa_fits32_walk(s, v->a, block, assumed, depth + 1);
+  case SO_AND: return ssa_fits32_walk(s, v->a, block, assumed, depth + 1) || ssa_fits32_walk(s, v->b, block, assumed, depth + 1);
+  case SO_EXT: return !v->aux2 && v->aux <= 32;
+  case SO_LOAD: return !(v->aux2 >> 8 & 1) && !(v->aux2 >> 9 & 1) && (v->aux2 & 0xff) <= 32;
+  case SO_PHI:
+    if (assumed >= 0 || !v->count) return false;
+    for (uint32_t p = 0; p < v->count; ++p)
+      if (!ssa_fits32_walk(s, ssa_resolve(s, (int32_t)s->lists[v->list + p]), block, x, depth + 1)) return false;
+    return true;
+  default: return false;
+  }
+}
+static bool ssa_fits32_known(Ssa *s, int32_t x, uint32_t block, const int32_t *known, unsigned count) {
+  for (unsigned i = 0; i < count; ++i) if (known[i] == x) return true;
+  return ssa_fits32_walk(s, x, block, -1, 0);
+}
 static void ssa_divisions(Ssa *s, const uint32_t *order, uint32_t n) {
   /* Pair targets use the ISA's division helpers; reciprocal reduction would
      introduce SO_MULH, which their slot emitter does not implement. */
   if (s->ctx->rv32 || s->ctx->t32) return;
+  s->narrow_quotient_count = 0;
   uint32_t recent[64]; bool initialized = false; unsigned pair_budget = 32;
   for (uint32_t i = 0; i < n; ++i) {
     uint32_t b = order[i];
@@ -7318,6 +7705,9 @@ static void ssa_divisions(Ssa *s, const uint32_t *order, uint32_t n) {
       if (d == 0) continue;
       bool sign = v->aux2 != 0, rem = v->op == SO_REM;
       int32_t x = v->a, q;
+      uint64_t magic;
+      unsigned magic_shift;
+      bool fits = !sign && ssa_fits32_known(s, x, b, s->narrow_quotients, s->narrow_quotient_count);
       if (sign && (int64_t)d <= 1) continue; /* negative divisors keep IDIV */
       if (!sign && d == 1) { ssa_replace(s, id, rem ? ssa_insert(s, b, &k, SO_CONST, -1, -1, 0, 0) : x); continue; }
       unsigned log = 63 - (unsigned)__builtin_clzll(d);
@@ -7333,6 +7723,12 @@ static void ssa_divisions(Ssa *s, const uint32_t *order, uint32_t n) {
         int32_t bias = ssa_insert(s, b, &k, SO_SHR, sh63, ssa_insert(s, b, &k, SO_CONST, -1, -1, 64 - log, 0), 0, 0);
         int32_t biased = ssa_insert(s, b, &k, SO_ADD, x, bias, 0, 0);
         q = ssa_insert(s, b, &k, SO_SAR, biased, ssa_insert(s, b, &k, SO_CONST, -1, -1, log, 0), 0, 0);
+      } else if (fits && d < (UINT64_C(1) << 32) && ssa_magic32(d, &magic, &magic_shift)) {
+        /* A dividend below 2^32 (a u32 value, as a digit loop's) takes a
+           32-bit magic number: x * m fits in 64 bits, so one IMUL and a
+           shift replace MUL's 128-bit product and its fixed registers. */
+        int32_t product = ssa_insert(s, b, &k, SO_MUL, x, ssa_insert(s, b, &k, SO_CONST, -1, -1, (int64_t)magic, 0), 0, 0);
+        q = ssa_insert(s, b, &k, SO_SHR, product, ssa_insert(s, b, &k, SO_CONST, -1, -1, 32 + magic_shift, 0), 0, 0);
       } else if (!sign) {
         uint64_t r, m = ssa_divide_wide(UINT64_C(1) << log, d, &r), e = d - r;
         bool add = e >= (UINT64_C(1) << log);
@@ -7359,6 +7755,10 @@ static void ssa_divisions(Ssa *s, const uint32_t *order, uint32_t n) {
         int32_t product = ssa_insert(s, b, &k, SO_MUL, q, ssa_insert(s, b, &k, SO_CONST, -1, -1, (int64_t)d, 0), 0, 0);
         q = ssa_insert(s, b, &k, SO_SUB, x, product, 0, 0);
       }
+      /* A quotient or remainder of a dividend below 2^32 is below it too,
+         however it was computed: later divisions of it (a phi of it) can
+         use the 32-bit form. */
+      if (fits && s->narrow_quotient_count < 16) s->narrow_quotients[s->narrow_quotient_count++] = q;
       ssa_replace(s, id, q);
     }
   }
@@ -9498,6 +9898,14 @@ static void ssa_loop_depths(Ssa *s, const uint32_t *order, uint32_t n) {
    block never is. */
 static void ssa_mark_cold(Ssa *s, const uint32_t *order, uint32_t n) {
   for (uint32_t i = 0; i < n; ++i) s->blocks[order[i]].cold = false;
+  /* With a profile, so is a block that never ran in training, and every
+     block it dominates: order is a reverse postorder, so a block's
+     dominator comes before it. */
+  for (uint32_t i = 1; i < n; ++i) {
+    SsaBlock *block = &s->blocks[order[i]];
+    uint32_t idom = block->idom;
+    block->cold = block->profile_cold || (idom < s->block_count && idom != order[0] && s->blocks[idom].cold);
+  }
   for (bool changed = true; changed;) {
     changed = false;
     for (uint32_t i = n; i-- > 1;) {
@@ -12118,6 +12526,7 @@ static void ssa_call_emit(SsaEmit *e, SsaBlock *block, uint32_t *k) {
   else if (v->aux2 == 2) CODE(0xff, 0xd0); /* call rax */
   else if (v->aux2 == 1) {
     if (v->aux == 1) trace_start_argument(ctx);
+    if (v->aux == RUNTIME_PROFILE_WRITE) profile_write_argument(ctx);
     runtime_call(ctx, (unsigned)v->aux);
   }
   else if (ctx->win64) { byte(ctx, 0xe8); relocate(ctx, (unsigned)v->aux, R_X86_64_PLT32, -4); word(ctx, 0); } /* home area is in the frame */
@@ -13588,8 +13997,11 @@ static bool ssa_emit_function(SsaEmit *e, const uint32_t *order, uint32_t n) {
     for (uint32_t vk = 0; vk < block->values.count && leaf_plain; ++vk) {
       SsaValue *v = &s->values[block->values.items[vk]];
       if (v->dead) continue;
-      if (v->op == SO_CHECK || v->op == SO_PANIC || v->op == SO_TRAP || v->op == SO_CALL ||
-          v->op == SO_FRAME || v->op == SO_VLOOP || (v->op == SO_PARAM && v->aux >= SSA_STACK))
+      /* A check fails through a path that sets the frame up itself (see the
+         failure paths below), so a leaf with checks needs none either. */
+      if (v->op == SO_PANIC || v->op == SO_TRAP || v->op == SO_CALL ||
+          v->op == SO_FRAME || v->op == SO_VLOOP || (v->op == SO_PARAM && v->aux >= SSA_STACK) ||
+          (v->op == SO_CHECK && !ssa_pass_on("frameless_checks")))
         leaf_plain = false;
     }
   }
@@ -13982,6 +14394,10 @@ static bool ssa_emit_function(SsaEmit *e, const uint32_t *order, uint32_t n) {
          debugger and stack traces. */
       if (pos) { e->last_pos = 0; ssa_debug_position(e, pos); }
       size_t length, at = ssa_check_name(e, origin, pos, &length);
+      /* A function without a frame makes one here, so the call finds the
+         stack aligned and the frame chain whole. */
+      if (e->omit_fp && ctx->a64) { a64_word(ctx, 0xa9bf7bfdu); a64_word(ctx, 0x910003fdu); } /* stp x29, x30, [sp, #-16]!; mov x29, sp */
+      else if (e->omit_fp) CODE(0x55, 0x48, 0x89, 0xe5); /* push rbp; mov rbp, rsp */
       if (e->stub_uses[i].values) ssa_report_values(e, e->stub_uses[i].index, e->stub_uses[i].limit);
       isa_string_arguments(ctx, at, (size_t)kind << 24 | (e->stub_uses[i].values ? 0x800000u : 0) | length);
       runtime_call(ctx, RUNTIME_CHECK_FAILED);
@@ -14329,6 +14745,12 @@ allocate:
   }
   ssa_fuse(s, order, n);
   ssa_loop_depths(s, order, n);
+  /* Split edges have no dominators yet; profile coldness follows them. */
+  for (uint32_t i = 0; i < n; ++i)
+    if (s->blocks[order[i]].profile_cold) {
+      ssa_dominators(s, order, n);
+      break;
+    }
   ssa_mark_cold(s, order, n);
   p->optimize_ms += backend_timing(&source->context, &phase);
   p->alloc.order = order; p->alloc.n = n;

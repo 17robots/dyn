@@ -76,6 +76,14 @@ typedef struct {
   const char *linker_script; /* --linker-script: link with ld.lld -T instead. */
   const char *sample_profile;
   uint64_t profile_hash; /* Computed once per command, shared by module workers. */
+  /* --profile-generate: the program counts how often each branch arm, loop
+     body, case arm and function runs, and writes the counts to this file
+     when main returns (src/native_opt.c, runtime/support/profile.dyn). */
+  const char *profile_generate;
+  /* --profile-use: counts an instrumented build of the same program wrote;
+     they steer inlining and block layout. */
+  const char *profile_use;
+  uint64_t profile_use_hash;
   char *cpu, *features; /* Command-owned LLVM strings; contexts borrow these. */
   /* Symbols the explicit --link objects reference: Dyn functions with one
      of these symbols are kept and global. Command-owned. */
@@ -328,6 +336,8 @@ char *dyn_module_resolve_sdk(const char *path);
 bool dyn_module_gone(const char *path, char *message, size_t capacity);
 /* An SDK path, such as "heap/fmt", resolved; sets *oom when allocation fails. */
 char *dyn_sdk_resolve(const char *path, bool *oom);
+/* A wasm32-browser app's APP.js glue and index.html beside wasm_path (src/browser_glue.c). */
+int dyn_browser_glue(const char *module_directory, const char *wasm_path, bool verbose);
 /* Whether path starts with an SDK root: core/, heap/, std/ or vendor/. */
 bool dyn_sdk_path(const char *path);
 /* Whether path is a file of the SDK's core, heap, std or vendor trees. */
@@ -346,6 +356,16 @@ int dyn_cache_command(const char *action);
 void dyn_cache_store(const DynSources *sources, const DynOptions *options, const char *compiler_path, const char *output);
 bool dyn_object_cache_restore(const DynSources *sources, const DynOptions *options, const char *compiler_path, const char *output, const char *object);
 void dyn_object_cache_store(const DynSources *sources, const DynOptions *options, const char *compiler_path, const char *output, const char *object);
+/* dyn run's program cache: the directory for this input and these options,
+   a stamp of every file the build read, and whether none changed since. */
+bool dyn_run_cache_directory(const DynOptions *options, const char *compiler_path, const char *input,
+                             char *directory, size_t capacity);
+bool dyn_run_stamp_write(const char *directory, const DynSources *sources, const DynOptions *options,
+                         const char *compiler_path, const char *single_file);
+bool dyn_run_stamp_valid(const char *directory);
+/* dyn get: fetches dyn.dcf's dependencies, pins them in dyn.lock and places
+   them in deps/ (package.c). argv[1] is "get". */
+int dyn_get_command(int argc, char **argv);
 bool dyn_module_cache_restore(const DynSources *, size_t first, size_t count, unsigned chunk, unsigned chunks, uint64_t interface_hash, const DynOptions *, const char *compiler_path, const char *cache_root, const char *object);
 void dyn_module_cache_store(const DynSources *, size_t first, size_t count, unsigned chunk, unsigned chunks, uint64_t interface_hash, const DynOptions *, const char *compiler_path, const char *cache_root, const char *object);
 void dyn_diagnostic(const DynContext *, const char *, const char *, unsigned, unsigned, unsigned, unsigned, const char *);

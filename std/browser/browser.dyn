@@ -1,0 +1,166 @@
+#target(kernel: browser)
+// The browser as a host for wasm32-browser programs: the console, timers,
+// animation frames and the listener table every callback goes through.
+// std/browser/dom, std/browser/fetch and std/browser/canvas build on it.
+//
+// Each function is one call into the JavaScript glue `dyn build --target
+// wasm32-browser` writes beside the module (APP.js): the glue holds only
+// the functions of the browser_ imports the program uses. JavaScript
+// values (elements, events, canvas contexts, responses) stay on the
+// JavaScript side; Dyn holds them as handles, small integers into the
+// glue's table. Text crosses as UTF-8 bytes: Dyn passes a pointer and a
+// length, and JavaScript writes into a buffer Dyn gives, never into Dyn
+// memory it chose.
+//
+// Dyn has no closures, so a callback is a listener: a fn(Event, usize) and
+// a context word, in the fixed table below. listen() takes a slot and
+// returns its Listener, which DOM events, timers, animation frames and
+// fetch replies name; JavaScript calls the exported browser_dispatch with
+// the slot and the event's handle, and the event handle is released when
+// the callback returns.
+
+extern fn console_write "browser_console_write"(level: u32, data: usize, size: usize)
+extern fn timer_start "browser_timer_start"(milliseconds: u32, repeat: u32, slot: u32) u32
+extern fn timer_stop "browser_timer_stop"(timer: u32)
+extern fn frame_request "browser_animation_frame"(slot: u32) u32
+extern fn clock_now "browser_now"() f64
+extern fn event_number_native "browser_event_number"(event: u32, name: usize, size: usize) f64
+extern fn event_text_native "browser_event_text"(event: u32, name: usize, size: usize, buffer: usize, capacity: usize) usize
+extern fn event_prevent "browser_event_prevent_default"(event: u32)
+extern fn handle_release "browser_release"(handle: u32)
+
+pub enum BrowserErr {
+  // The listener table is full: forget a listener first.
+  Full,
+  // No element, property or value of that name.
+  NotFound,
+  // JavaScript threw, or a request failed.
+  Failed,
+}
+
+// A JavaScript value an event delivers: valid while its callback runs.
+pub struct Event {
+  handle: u32,
+}
+
+pub struct Listener {
+  slot: u32,
+}
+
+pub struct Timer {
+  id: u32,
+}
+
+struct Slot {
+  callback: fn(Event, usize),
+  context: usize,
+  used: bool,
+}
+
+// How many listeners can be registered at once.
+pub const ListenerCapacity: usize = 256
+
+slots: [256]Slot
+
+// The address of text's first byte, for the glue (0 for empty text).
+pub fn address(text: []const u8) usize {
+  if text.len == 0 { return 0 }
+  return #cast(usize, &text[0])
+}
+
+// The address of buffer's first byte (0 for an empty buffer).
+pub fn buffer_address(buffer: []u8) usize {
+  if buffer.len == 0 { return 0 }
+  return #cast(usize, &buffer[0])
+}
+
+// console.log, console.warn and console.error with UTF-8 text.
+pub fn log(text: []const u8) {
+  console_write(0, address(text), text.len)
+}
+
+pub fn warn(text: []const u8) {
+  console_write(1, address(text), text.len)
+}
+
+pub fn error(text: []const u8) {
+  console_write(2, address(text), text.len)
+}
+
+// Registers callback with context in a free slot. callback(event, context)
+// runs for every event the listener is given to, until forget.
+pub fn listen(callback: fn(Event, usize), context: usize) Listener!BrowserErr {
+  for *slot, index in slots[..] {
+    if !slot.used {
+      slot.* = Slot{ callback: callback, context: context, used: true }
+      return Listener{ slot: #cast(u32, index) }
+    }
+  }
+  fail .Full
+}
+
+// Frees the listener's slot; events that still name it are dropped.
+pub fn forget(listener: Listener) {
+  if listener.slot < ListenerCapacity {
+    slots[listener.slot].used = false
+  }
+}
+
+// The glue calls this for every event. An unknown or forgotten slot drops
+// the event.
+export fn dispatch "browser_dispatch"(slot: u32, event: u32) {
+  if slot >= ListenerCapacity || !slots[slot].used { return }
+  callback := slots[slot].callback
+  callback(Event{ handle: event }, slots[slot].context)
+}
+
+// setTimeout and setInterval: the listener gets an event with no value.
+pub fn after(milliseconds: u32, listener: Listener) Timer {
+  return Timer{ id: timer_start(milliseconds, 0, listener.slot) }
+}
+
+pub fn every(milliseconds: u32, listener: Listener) Timer {
+  return Timer{ id: timer_start(milliseconds, 1, listener.slot) }
+}
+
+// clearTimeout or clearInterval.
+pub fn stop(timer: Timer) {
+  timer_stop(timer.id)
+}
+
+// requestAnimationFrame, once: the event's "time" number is the frame's
+// timestamp in milliseconds. Ask again from the callback for the next.
+pub fn animation_frame(listener: Listener) {
+  _ = frame_request(listener.slot)
+}
+
+// performance.now(): milliseconds since the page started.
+pub fn now() f64 {
+  return clock_now()
+}
+
+// The event's number property of that name (clientX, key code, a frame's
+// "time"); 0 when it has none.
+pub fn event_number(event: Event, name: []const u8) f64 {
+  return event_number_native(event.handle, address(name), name.len)
+}
+
+// The event's string property of that name (type, key, a target's value
+// through "target.value"), copied into buffer as UTF-8 and cut to fit; the
+// copied bytes.
+pub fn event_text(event: Event, name: []const u8, buffer: []u8) []u8 {
+  size := event_text_native(event.handle, address(name), name.len, buffer_address(buffer), buffer.len)
+  if size > buffer.len { size = buffer.len }
+  return buffer[..size]
+}
+
+// event.preventDefault().
+pub fn prevent_default(event: Event) {
+  event_prevent(event.handle)
+}
+
+// Drops a handle the glue keeps (an element, a context): the JavaScript
+// value can then be collected. Handles of an event are dropped for you.
+pub fn release(handle: u32) {
+  handle_release(handle)
+}

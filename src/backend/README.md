@@ -44,11 +44,29 @@ built into SSA form while walking the IR (Braun et al.), then optimized:
 constant folding, dominator-based CSE that also removes repeated checks, a
 local load reuse pass that shares identical typed reads within one block until
 a store, call, copy, or other memory effect invalidates them, a
-range prover that removes bounds and overflow checks it can prove, division
-by constants through multiplication, and loop-invariant code motion. Small
+range prover that removes bounds and overflow checks it can prove (including
+a counter counting down from an index already checked, `for at > used { at
+-= 1; line[at] = ... }`, and `whole[b..b + n]`, whose length folds to `n`), division
+by constants through multiplication (a dividend below 2^32 takes a 32-bit
+magic number, `ssa_magic32`: one `imul` and a shift), and loop-invariant
+code motion. A range test on one local with constant ends,
+`c >= 'a' && c <= 'z'`, is one unsigned compare, `c - 'a' <=u 25`
+(`ssa_range_test`), and in a value `a || b` or `a && b` whose right side
+cannot trap, call or read memory or-s or and-s the two bools instead of
+branching. Small
 structs in frame memory that never escape (literals, call results, by-value
 parameters) are forwarded: loads take the stored values, copies out of them
-become plain stores, and stores nothing reads are removed. Constants stored in
+become plain stores, and stores nothing reads are removed. A `case` on a call's result, which `try` and `catch` lower to, reads the
+tag and payload from the temporary the call stored its result registers in,
+without a second copy. A load that covers several such stores and
+zeroed bytes, as a struct built field by field and then read as words for a
+return or an argument, takes a value built from them in registers
+(`ssa_compose_load`) instead of reloading memory the CPU cannot forward
+from. On x86-64 Linux a by-value struct of up to 64 bytes passed on the
+stack goes as eight-byte words read where the argument is evaluated, and
+`p.* = T{...}` over 64 bytes with scalar and slice fields evaluates the
+fields, then zeroes the destination and stores them, with no temporary and
+no block copy (`ssa_literal_in_place`). Constants stored in
 one block reach loads in the blocks it dominates. The prover also removes
 null and alignment checks on addresses of globals and frame memory. Loop
 nests whose inner loop carries a floating accumulator, such as matrix
@@ -64,7 +82,11 @@ one forward copy on x86-64 when `n` fits both slices. Dense
 function whose first pure unsigned guard returns an argument can bypass frame
 setup on that path. Calls in a
 `for condition` loop's condition expand like any statement's (`src/native_opt.c`
-treats the loop as `for { if condition {} else { break } ... }`). Small leaf
+treats the loop as `for { if condition {} else { break } ... }`). A call on the right of `&&`
+or `||` expands too: the inliner rebuilds `L && R` as `t := L; if t { t = R }`
+on a new bool local (`inline_value`), and `ssa_thread_conditions` sends each
+edge whose branch already tested `t`, or a lone empty block on one, straight
+to the side the final test on `t` would take. Small leaf
 functions inside loops are inlined under a separate size budget at O2; their
 arguments are captured once, and constant subtrees are shared. Runtime checks
 retain their originating callee through inlining, including tree fallback and
@@ -105,6 +127,20 @@ use word accesses, with byte prefixes and tails; copies preserve overlap
 semantics. Both 32-bit targets emit DWARF with target-sized addresses and
 frame rules, including the biased Thumb frame pointer.
 
+`--profile-generate` (see `src/profile.h`) numbers the points of every
+emitted function (its entry, each `if` arm, loop body and `case` arm) in a
+preorder walk of the IR before inlining, which it skips. SSA code adds one
+to the point's word in the zero-fill symbol `__dyn_profile_counters`
+(`ssa_profile_count`) and runs loops without the pattern lowerings, so
+every body counts. `main` calls `dyn_profile_write`
+(`runtime/support/profile.dyn`) as it returns, with a header in the
+constants that points at the counters, the profile's text with a 0x01 byte
+for each count, and the file's path. With `--profile-use`, `src/native_opt.c`
+reads the counts for the same walk: they set the inliner's budgets and site
+weights, and mark statements and case arms that never ran
+(`DynIrStmt.profile_hint`, `DynIrCaseArm.profile_cold`), whose blocks
+`ssa_mark_cold` makes cold along with everything they dominate.
+
 Debug stack traces cost nothing per call. Every target keeps a frame-pointer
 chain, and debug objects carry a table in their constants: function ranges,
 pc-to-line rows and `function (path:` labels, with the target's frame layout
@@ -135,7 +171,10 @@ are 16 bytes so SP stays aligned. In release builds, integer locals that never
 escape and do not live across deferred cleanup move to callee-saved registers.
 
 Runtime-check failures share one failure path per check kind and originating
-function; later checks with the same origin branch to it. Paths that run pending defers and then panic, keep
+function; later checks with the same origin branch to it. In release code a
+leaf function whose only calls are those failure paths (no calls, no stack
+use) has no frame setup: each failure path sets the frame up itself before
+calling `dyn_check_failed`. Paths that run pending defers and then panic, keep
 unwinding or return share one cleanup ladder per defer stack.
 
 Code generation records symbols and relocations in ELF form. `coff.inc` and

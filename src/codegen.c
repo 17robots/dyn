@@ -235,7 +235,7 @@ static int link_coff(const char *runtime, const char *support, const char *const
    stub, then moves it into place. */
 static int link_macho(const char *runtime, const char *support, const char *const *objects, size_t object_count,
                       const char *const *link_inputs, size_t link_input_count, const char *temporary,
-                      const char *output_path, bool shared, bool verbose) {
+                      const char *output_path, bool shared, bool verbose, const DynTarget *target) {
   char system_stub[4096];
   bool stub = dyn_host_runtime_file("libSystem.tbd", system_stub, sizeof(system_stub));
   const char **inputs = calloc(object_count + link_input_count + 3, sizeof(*inputs));
@@ -256,7 +256,16 @@ static int link_macho(const char *runtime, const char *support, const char *cons
       fprintf(stderr, " %s", inputs[i]);
     fputc('\n', stderr);
   }
-  DynMachOOptions options = {.shared = shared, .entry = "_dyn_start", .install_name = output_path};
+  /* iOS: the platform and iOS 13 in LC_BUILD_VERSION, and a dylib found
+     through the app's runpath (an app embeds it in Frameworks). */
+  size_t name_length = strlen(target->name);
+  bool simulator = name_length > 14 && !strcmp(target->name + name_length - 14, "-ios-simulator");
+  bool ios = simulator || (name_length > 4 && !strcmp(target->name + name_length - 4, "-ios"));
+  char runpath_name[4096];
+  const char *base = strrchr(output_path, '/');
+  snprintf(runpath_name, sizeof(runpath_name), "@rpath/%s", base ? base + 1 : output_path);
+  DynMachOOptions options = {.shared = shared, .entry = "_dyn_start", .install_name = ios ? runpath_name : output_path,
+                             .platform = simulator ? 7u : ios ? 2u : 1u, .minimum = ios ? 0x000d0000u : 0};
   int status = dyn_link_macho(inputs, count, temporary, &options);
   free(inputs);
   if (status)
@@ -423,7 +432,8 @@ int dyn_link_executable_objects(const DynContext *context,
       : !strcmp(dyn_context_target(context)->kernel, "none")
           ? (!strcmp(dyn_context_target(context)->arch, "riscv32") ? "dynrt_riscv32_none_support.o"
              : !strcmp(dyn_context_target(context)->arch, "thumbv7em") ? "dynrt_thumbv7em_none_support.o"
-             : !strcmp(dyn_context_target(context)->arch, "x86_64") ? "dynrt_x86_64_none_support.o" : "dynrt_riscv64_none_support.o")
+             : !strcmp(dyn_context_target(context)->arch, "x86_64") ? "dynrt_x86_64_none_support.o"
+             : !strcmp(dyn_context_target(context)->arch, "aarch64") ? "dynrt_aarch64_none_support.o" : "dynrt_riscv64_none_support.o")
       : !strcmp(dyn_context_target(context)->arch, "aarch64")
           ? "dynrt_aarch64_support.o"
           : !strcmp(dyn_context_target(context)->arch, "riscv64") ? "dynrt_riscv64_support.o" : "dynrt_support.o";
@@ -466,7 +476,7 @@ int dyn_link_executable_objects(const DynContext *context,
       supported = dyn_link_macho_supported(link_inputs[i]);
     if (supported)
       return link_macho(runtime, support, object_paths, object_count, link_inputs, link_input_count,
-                        temporary, output_path, false, verbose);
+                        temporary, output_path, false, verbose, dyn_context_target(context));
   }
   /* Linux executables link in-process. */
   bool bare = !strcmp(dyn_context_target(context)->kernel, "none");
@@ -826,7 +836,7 @@ int dyn_link_shared(const DynContext *context, const char *object_path,
     const char *object = object_path;
     if (supported)
       return link_macho(assembly, support, &object, 1, link_inputs, link_input_count, temporary, output_path,
-                        true, verbose);
+                        true, verbose, dyn_context_target(context));
   }
   if (!strcmp(dyn_context_target(context)->kernel, "linux") &&
       !(external && !strcmp(external, "external"))) {
@@ -849,7 +859,10 @@ int dyn_link_shared(const DynContext *context, const char *object_path,
           fprintf(stderr, " %s", inputs[i]);
         fputc('\n', stderr);
       }
+      /* Android's loader wants a DT_SONAME: the library's file name. */
+      const char *file = strrchr(output_path, '/');
       DynLinkOptions options = {.shared = true};
+      if (!strcmp(dyn_context_target(context)->libc, "bionic")) options.soname = file ? file + 1 : output_path;
       int status = dyn_link_elf(inputs, input_count, temporary, &options);
       free(inputs);
       if (status)

@@ -75,6 +75,82 @@ dyn_win_thread_spawn:
     addq $56, %rsp
     retq
 
+// void dyn_fiber_switch(usize *save, usize load): saves the Microsoft x64
+// callee-saved registers (rbp, rbx, rdi, rsi, r12-r15, xmm6-xmm15) and the
+// thread's stack bounds in the TEB (StackBase gs:0x8, StackLimit gs:0x10,
+// DeallocationStack gs:0x1478) on the current stack, stores its pointer in
+// *save, and loads the same from the stack at load. Windows checks the
+// bounds when it dispatches an exception or grows a stack, so each fiber
+// carries its own. std/fiber/windows_x64.dyn builds a new fiber's first
+// frame: the switch returns into dyn_fiber_boot with rbx = entry and r12 =
+// argument. Saved stack pointers are 16-byte aligned for movdqa.
+.global dyn_fiber_switch
+dyn_fiber_switch:
+    pushq %rbp
+    pushq %rbx
+    pushq %rdi
+    pushq %rsi
+    pushq %r12
+    pushq %r13
+    pushq %r14
+    pushq %r15
+    subq $184, %rsp
+    movdqa %xmm6, 0(%rsp)
+    movdqa %xmm7, 16(%rsp)
+    movdqa %xmm8, 32(%rsp)
+    movdqa %xmm9, 48(%rsp)
+    movdqa %xmm10, 64(%rsp)
+    movdqa %xmm11, 80(%rsp)
+    movdqa %xmm12, 96(%rsp)
+    movdqa %xmm13, 112(%rsp)
+    movdqa %xmm14, 128(%rsp)
+    movdqa %xmm15, 144(%rsp)
+    // mov rax, gs:[0x8]; mov rax, gs:[0x10]; mov rax, gs:[0x1478]
+    .byte 0x65, 0x48, 0x8b, 0x04, 0x25, 0x08, 0x00, 0x00, 0x00
+    movq %rax, 160(%rsp)
+    .byte 0x65, 0x48, 0x8b, 0x04, 0x25, 0x10, 0x00, 0x00, 0x00
+    movq %rax, 168(%rsp)
+    .byte 0x65, 0x48, 0x8b, 0x04, 0x25, 0x78, 0x14, 0x00, 0x00
+    movq %rax, 176(%rsp)
+    movq %rsp, (%rcx)
+    movq %rdx, %rsp
+    movdqa 0(%rsp), %xmm6
+    movdqa 16(%rsp), %xmm7
+    movdqa 32(%rsp), %xmm8
+    movdqa 48(%rsp), %xmm9
+    movdqa 64(%rsp), %xmm10
+    movdqa 80(%rsp), %xmm11
+    movdqa 96(%rsp), %xmm12
+    movdqa 112(%rsp), %xmm13
+    movdqa 128(%rsp), %xmm14
+    movdqa 144(%rsp), %xmm15
+    // mov gs:[0x8], rax; mov gs:[0x10], rax; mov gs:[0x1478], rax
+    movq 160(%rsp), %rax
+    .byte 0x65, 0x48, 0x89, 0x04, 0x25, 0x08, 0x00, 0x00, 0x00
+    movq 168(%rsp), %rax
+    .byte 0x65, 0x48, 0x89, 0x04, 0x25, 0x10, 0x00, 0x00, 0x00
+    movq 176(%rsp), %rax
+    .byte 0x65, 0x48, 0x89, 0x04, 0x25, 0x78, 0x14, 0x00, 0x00
+    addq $184, %rsp
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %rsi
+    popq %rdi
+    popq %rbx
+    popq %rbp
+    retq
+
+// The first code on a fiber stack: fiber_main(r12) with 32 bytes of
+// shadow space. fiber_main never returns.
+.global dyn_fiber_boot
+dyn_fiber_boot:
+    movq %r12, %rcx
+    subq $32, %rsp
+    callq *%rbx
+    ud2
+
 .macro import_jump public, native
 .global \public
 \public: jmp *__imp_\native(%rip)

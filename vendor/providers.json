@@ -51,5 +51,11 @@
     "tag": "master",
     "revision": "0850aba860959c3e75fb3e97120ca92957f9d057",
     "version": "2.02"
+  },
+  "ggml": {
+    "repository": "https://github.com/ggml-org/ggml.git",
+    "tag": "v1.1.1",
+    "revision": "bb877c0c51f38c52ee2d5e41d58e3d0c20f3fed4",
+    "version": "1.1.1"
   }
 }
