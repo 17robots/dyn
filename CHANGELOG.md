@@ -71,6 +71,12 @@ seccomp filter forbids `openat2`).
   counted from wherever the function happened to start): DNA's debug
   `.text` is 13 KB smaller and otherwise the same instructions. Release
   builds with `--debug-info` keep serial emission.
+- Cache keys and source fingerprints (the compiler binary, every source
+  text, link inputs, runtime objects, `#load` files, module ABI digests and
+  the editor's text hashes) hash eight bytes at a time over four lanes
+  instead of one byte at a time: a build whose outputs are cached (DNA,
+  debug) finishes in 25 ms instead of 40. Existing cache entries are not
+  reused once, as their keys change.
 
 ### Memory
 

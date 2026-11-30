@@ -3,6 +3,7 @@
 #include "dyn.h"
 #include "dyn_scope.h"
 #include "dyn_imports.h"
+#include "dyn_hash.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -667,10 +668,7 @@ static void free_modules(Module *m, size_t count) {
    constants because public signatures and constant expressions can expose them.
    Syntax ranges avoid matching "pub " inside comments and string literals. */
 static uint64_t rewrite_hash(uint64_t hash, const void *data, size_t length) {
-  const unsigned char *bytes = data;
-  for (size_t i = 0; i < length; ++i)
-    hash = (hash ^ bytes[i]) * UINT64_C(1099511628211);
-  return hash;
+  return dyn_hash_bytes(hash, data, length);
 }
 static bool compact_rewrite_abi(const DynSource *source, const ExpSnapshotTree *tree, Module *module) {
   const ExpNode *nodes = tree->nodes;

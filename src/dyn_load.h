@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "dyn_hash.h"
 
 /* #load reads a file next to the source that names it. The path must be relative without `..` so a module cannot read outside its directory. */
 #define DYN_MAX_LOAD_BYTES (64u * 1024u * 1024u)
@@ -109,9 +110,7 @@ static inline bool dyn_load_hash_file(const char *path, void *context) {
   size_t size = 0;
   unsigned char *data = dyn_load_read(path, &size);
   if (!data) return false;
-  for (size_t j = 0; j < size; ++j)
-    *hash = (*hash ^ data[j]) * UINT64_C(1099511628211);
-  *hash = (*hash ^ size) * UINT64_C(1099511628211);
+  *hash = dyn_hash_bytes(*hash, data, size);
   free(data);
   return true;
 }

@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#include "dyn_hash.h"
 #include "dyn_load.h"
 #include "dyn.h"
 #include "board.h"
@@ -13,12 +14,8 @@
 static uint64_t hash_bytes(uint64_t hash, const void *data, size_t length) {
   if (!hash)
     return 0; /* Zero is reserved for an unavailable cache key. */
-  const unsigned char *bytes = data;
-  for (size_t i = 0; i < length; ++i) {
-    hash ^= bytes[i];
-    hash *= UINT64_C(1099511628211);
-  }
-  return hash;
+  hash = dyn_hash_bytes(hash, data, length);
+  return hash ? hash : 1;
 }
 
 static bool make_directories(char *path) {
