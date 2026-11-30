@@ -159,6 +159,14 @@ aarch64 and riscv64 in debug and release (see the constant-time guide).
   longer read a float result after `main`'s call to the global initializer.
   `--no-float` on a Wasm target is now an error instead of being ignored.
 
+### Tools
+
+- The Dyn Book has a GitHub Pages workflow, `.github/workflows/book.yml`
+  (it was parked as `docs/book/pages.yml`): pushes to `main` that touch the
+  book or `examples/08-site`, and manual runs, build the compiler, check
+  every sample with `tests/book.py`, build the site and deploy it. Pages
+  has to be set to deploy from GitHub Actions before it publishes.
+
 ## 0.1.0-preview.52
 
 No language changes; the syntax stays as frozen in preview 51. New targets

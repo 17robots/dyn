@@ -1,0 +1,49 @@
+# Publishes the Dyn Book (docs/book) to GitHub Pages. The repository's
+# Pages source must be "GitHub Actions" (Settings > Pages); until it is,
+# the deploy job fails and nothing is published.
+name: Book
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/book/**'
+      - 'examples/08-site/**'
+      - '.github/workflows/book.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+# One deployment at a time; a newer push waits instead of cancelling one
+# that is already publishing.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      # The book is built with this commit's compiler: gcc and Python from
+      # the runner image are all it needs.
+      - name: Build the compiler and runtimes
+        run: python3 tools/build.py all dyn-release
+      - name: Check every sample (fmt, debug and release builds, runs)
+        run: DYN_SDK="$PWD" python3 tests/book.py
+      - name: Build the site
+        run: DYN_SDK="$PWD" python3 docs/book/build.py build/book
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: build/book
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
