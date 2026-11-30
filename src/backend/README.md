@@ -50,7 +50,15 @@ structs in frame memory that never escape (literals, call results, by-value
 parameters) are forwarded: loads take the stored values, copies out of them
 become plain stores, and stores nothing reads are removed. A `case` on a call's result, which `try` and `catch` lower to, reads the
 tag and payload from the temporary the call stored its result registers in,
-without a second copy. Constants stored in
+without a second copy. A load that covers several such stores and
+zeroed bytes, as a struct built field by field and then read as words for a
+return or an argument, takes a value built from them in registers
+(`ssa_compose_load`) instead of reloading memory the CPU cannot forward
+from. On x86-64 Linux a by-value struct of up to 64 bytes passed on the
+stack goes as eight-byte words read where the argument is evaluated, and
+`p.* = T{...}` over 64 bytes with scalar and slice fields evaluates the
+fields, then zeroes the destination and stores them, with no temporary and
+no block copy (`ssa_literal_in_place`). Constants stored in
 one block reach loads in the blocks it dominates. The prover also removes
 null and alignment checks on addresses of globals and frame memory. Loop
 nests whose inner loop carries a floating accumulator, such as matrix

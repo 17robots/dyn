@@ -1596,6 +1596,18 @@ static void ssa_pass(Ssa *s, SsaArguments *list, DynType type, int32_t value, in
          Arrays and payload enums instead pass each leaf, in a register or
          its own eight-byte slot, as the tree emitter does. A stable local
          needs no snapshot. */
+      /* System V: up to 64 bytes, as eight-byte words in consecutive slots,
+         the same bytes the copy would put there. Reading them now is the
+         snapshot, and forwarding can build each word in registers from a
+         literal's stores instead of reloading them wider (ssa_compose_load). */
+      if (size <= 64 && alignment <= 8 && !s->ctx->win64 && !s->ctx->rv64 && !s->ctx->darwin) {
+        for (uint32_t offset = 0; offset < size; offset += 8) {
+          int32_t word = ssa_load_bytes(s, value, offset, size - offset < 8 ? size - offset : 8);
+          ssa_argument(s, list, word, SSA_STACK + (int32_t)*stack, 0);
+          *stack += 8;
+        }
+        return;
+      }
       int32_t copy = value;
       if (!s->stable_argument) {
         copy = ssa_temporary(s, type);
@@ -2257,6 +2269,51 @@ static bool ssa_return_literal(Ssa *s, DynExprId id) {
   ssa_return(s, pointer, -1);
   return true;
 }
+/* `p.* = T{...}`, `a[i] = T{...}` or `x.f = T{...}` for a struct literal of
+   scalar and slice fields: every field value first, in the literal's order,
+   then the destination zeroed (padding and unnamed fields, as the temporary
+   had them) and each field stored. Nothing is stored before every field is
+   evaluated, so this is the temporary and its copy without the copy, whose
+   wide reloads of narrow stores stall (block_init's arena header copy was
+   half the unmodified lang-compare parser's time). */
+static bool ssa_literal_in_place(Ssa *s, int32_t destination, DynType type, DynExprId id) {
+  const DynIrProgram *ir = s->ir;
+  if (s->ctx->rv32 || s->ctx->t32 || id >= ir->expression_count || !dyn_type_is_struct(type) ||
+      type - DYN_TYPE_STRUCT_BASE >= ir->struct_count || s->ctx->literal_offsets[id]) return false;
+  const DynIrExpr *e = &ir->expressions[id];
+  if (e->kind != DYN_EXPR_STRUCT || e->type != type || e->item_count > 64 ||
+      (uint64_t)e->item_start + e->item_count > ir->item_count) return false;
+  const DynIrStruct *record = &ir->structs[type - DYN_TYPE_STRUCT_BASE];
+  DynExprId expressions[64];
+  DynType types[64];
+  uint32_t offsets[64], count = 0, size, alignment;
+  int32_t values[64], seconds[64];
+  /* Up to 64 bytes (SSA_TRACKED), forwarding already turns the copy into the
+     temporary's stores (ssa_copy_known). */
+  if (!layout(ir, type, &size, &alignment, 0) || size <= 64 || size > 512) return false;
+  for (uint32_t i = 0; i < e->item_count; ++i) {
+    uint32_t field = ir->items[e->item_start + i].field_index;
+    if (field >= record->field_count) return false;
+    const DynIrField *definition = &ir->fields[record->field_start + field];
+    if (!value_type(ir, definition->type) || definition->type == DYN_TYPE_ANY) return false;
+    DynExprId expr = ir->items[e->item_start + i].expression;
+    if (expr >= ir->expression_count || !field_offset(ir, type, field, &offsets[count])) return false;
+    expressions[count] = expr;
+    types[count++] = definition->type;
+  }
+  uint32_t saved_origin = s->check_origin;
+  if (e->check_origin) s->check_origin = e->check_origin;
+  for (uint32_t i = 0; i < count; ++i) {
+    seconds[i] = -1;
+    values[i] = ssa_expr(s, expressions[i], descriptor(types[i]) ? &seconds[i] : NULL, 3);
+  }
+  s->check_origin = saved_origin;
+  if (s->failed || s->current == UINT32_MAX) return true;
+  ssa_emit(s, SO_ZEROMEM, SC_NONE, destination, -1, -1, size, 0);
+  for (uint32_t i = 0; i < count; ++i)
+    ssa_store_value(s, ssa_add_offset(s, destination, offsets[i]), types[i], values[i], seconds[i]);
+  return true;
+}
 /* Ends the block with a return of the function's result: registers per the
    System V classification, or a copy through the caller's result pointer. */
 static void ssa_return_value(Ssa *s, int32_t value, int32_t second) {
@@ -2423,6 +2480,7 @@ static void ssa_assign(Ssa *s, const DynIrStmt *st) {
       ssa_initialize(s, address, type, st->expression, 0);
       return;
     }
+    if (ssa_literal_in_place(s, address, type, st->expression)) return;
     int32_t source = ssa_expr(s, st->expression, NULL, 0);
     ssa_copy_aggregate(s, address, source, size, alignment);
     return;
@@ -6108,6 +6166,45 @@ static void ssa_disjoint_copies(Ssa *s, const uint32_t *order, uint32_t n, const
     }
   }
 }
+static int32_t ssa_insert(Ssa *s, uint32_t b, uint32_t *k, SsaOp op, int32_t a, int32_t c, int64_t aux, int64_t aux2);
+/* An integer load that spans several known stores and zeroed bytes, as a
+   copy of a small struct built field by field reads them (a literal passed
+   by value or returned in registers): its value is built from the stored
+   values, each zero-extended, shifted into place and or-ed in. The CPU
+   cannot forward a load wider than the stores it covers; that stall cost
+   the lang-compare parser's add_node most of its time. The new values go
+   before the load at *k, which becomes a copy of the result. */
+static bool ssa_compose_load(Ssa *s, uint32_t b, uint32_t *k, uint32_t id, const int32_t *bytes, uint32_t at,
+                             uint64_t size, bool sign, const SsaKnown *known, uint32_t local, uint32_t region_size) {
+  int32_t parts[8];
+  unsigned count = 0;
+  for (uint32_t j = 0; j < size;) {
+    int32_t e = bytes[j];
+    if (e == SSA_ZERO) { ++j; continue; }
+    if (e < 0) return false;
+    const SsaKnown *x = &known[e];
+    if (x->offset != at + j || x->width > size - j || (x->type >> 9 & 1) || s->values[x->value].cls != SC_INT) return false;
+    for (uint32_t m = 1; m < x->width; ++m) if (bytes[j + m] != e) return false;
+    /* As for a whole value: across blocks only constants and small structs. */
+    if ((uint32_t)e < local && s->values[x->value].op != SO_CONST && region_size > 32) return false;
+    parts[count++] = e;
+    j += x->width;
+  }
+  if (!count) return false;
+  int32_t result = -1;
+  for (unsigned i = 0; i < count && !s->failed; ++i) {
+    const SsaKnown *x = &known[parts[i]];
+    int32_t value = x->value;
+    unsigned shift = 8 * (x->offset - at);
+    if (x->width < 8) value = ssa_insert(s, b, k, SO_EXT, value, -1, 8 * x->width, 0);
+    if (shift) value = ssa_insert(s, b, k, SO_SHL, value, ssa_insert(s, b, k, SO_CONST, -1, -1, shift, 0), 0, 0);
+    result = result < 0 ? value : ssa_insert(s, b, k, SO_OR, result, value, 0, 0);
+  }
+  if (size < 8 && sign && !s->failed) result = ssa_insert(s, b, k, SO_EXT, result, -1, 8 * size, 1);
+  if (s->failed) return false;
+  ssa_replace(s, id, result);
+  return true;
+}
 static bool ssa_forward(Ssa *s, const uint32_t *order, uint32_t n) {
   uint32_t regions = s->region_count;
   if (!regions) return false;
@@ -6200,7 +6297,11 @@ static bool ssa_forward(Ssa *s, const uint32_t *order, uint32_t n) {
           continue;
         }
         int32_t e = bytes[0];
-        if (e < 0 || known[e].offset != at || known[e].width != size) continue;
+        if (e < 0 || known[e].offset != at || known[e].width != size) {
+          if (!floating && size <= 8 && ssa_compose_load(s, b, &k, id, bytes, at, size, sign, known, local, s->regions[r].size))
+            changed = true;
+          continue;
+        }
         /* Across blocks only constants and small structs: other values would
            stay live through the gap and cost registers or spills. */
         if ((uint32_t)e < local && s->values[known[e].value].op != SO_CONST && s->regions[r].size > 32) continue;

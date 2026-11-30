@@ -100,6 +100,16 @@ user cycles, the minimum of five runs, on the lang-compare programs
   [the toolchain guide](docs/guide/independent-toolchain.md#profile-guided-builds).
   Linux programs carry 112 more bytes of read-only data from the runtime's
   profile writer.
+- Small structs stay in registers: a struct built field by field and then
+  read as words (returned in registers, as `T!E` results are, or passed by
+  value) is assembled in registers instead of stored and reloaded wider,
+  which the CPU cannot forward. On x86-64 Linux a by-value struct of up to
+  64 bytes goes to the stack as words, so a literal argument is stored
+  straight into the argument area, and
+  `p.* = T{...}` of a larger struct is built in place without a temporary
+  and a block copy (the arena header `mem.arena_from_buffer` writes). The
+  DCF reader runs 8-9% fewer cycles, the unmodified lang-compare parser
+  17%.
 
 ## 0.1.0-preview.51
 
