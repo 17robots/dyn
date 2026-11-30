@@ -98,6 +98,10 @@ servers so they pick up the new `dyn`.
   loop is vectorized; and `#target(float: none)` selects scalar versions of
   the x86_64 SSE routines. Only what `main`, `export fn` and initializers
   reach is kept, even with `--emit-object`.
+- Docs: `projects/kernel-eval-v4` (beside the compiler checkout) is the
+  evaluation kernels built with Dyn alone: the riscv64 kernel's `.incbin`
+  file goes through `--link file.S` instead of clang, and a `kernel.ld`
+  variant lays it out from a linker script. The bare-metal guide points at it.
 - Docs: the bare-metal guide has a "Writing a kernel" section: `export fn`
   entry points, boot data in `.data`, and the x86_64 guarantee that
   generated code never uses a red zone (now tested).

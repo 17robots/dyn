@@ -522,14 +522,16 @@ reads the script), or builds its object with `--emit-object --no-link`
   or lost update. They are atomic on one core only: cores that share a
   64-bit cell need a lock.
 
-`projects/kernel-eval-v3` beside the compiler checkout has a riscv64
+`projects/kernel-eval-v4` beside the compiler checkout has a riscv64
 supervisor kernel on OpenSBI and an x86_64 kernel booted by Limine built
-this way: each is `dyn build kernel --board board.dcf`, with no linker
-script; the x86_64 kernel has no assembly at all, and the riscv64 one only a
-`.incbin` of its user program, which `--link` assembles (see [Assembly
-files](#assembly-files)). `projects/kernel-eval-v2` is the earlier
-version, with a start file, trap entry and CPU helpers in assembly and its
-own linker scripts.
+this way, with no tool but Dyn: each is `dyn build kernel --board
+board.dcf`, with no linker script; the x86_64 kernel has no assembly at all,
+and the riscv64 one only a five-line `.incbin` of its user program, which
+`--link` assembles (see [Assembly files](#assembly-files)). Its
+`riscv64/kernel.ld` lays the same kernel out from a linker script instead
+(`LAYOUT=script`). `projects/kernel-eval-v3` assembled that file with
+clang, and `projects/kernel-eval-v2` had a start file, trap entry and CPU
+helpers in assembly and its own linker scripts.
 
 ## Assembly files
 
