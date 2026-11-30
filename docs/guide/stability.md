@@ -7,7 +7,8 @@ be frozen during a release cycle; experimental APIs must not be presented as sta
 An experimental std or vendor API is marked in its source: its doc comment starts with
 `Experimental:`, so `dyn docs` and the [std index](std-index.md) show the word first. Such an
 API is outside the freeze and may change in any release, with a changelog entry. Today that is
-HTTP/3 in `std/net/http/evented` (`http3`, `Quic`).
+HTTP/3 in `std/net/http/evented` (`http3`, `Quic`); the experimental compact JSON reader,
+`heap/encoding/json/read`, was removed before the freeze.
 
 ## Language freeze
 

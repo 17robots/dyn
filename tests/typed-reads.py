@@ -106,8 +106,8 @@ fn main() {
   alive := json.get<bool>(doc.root, "alive") catch { #panic("json bool") }
   check(bytes.equal(name_text, "boss") && alive, "json text")
   tags := json.get<*const json.Value>(doc.root, "tags") catch { #panic("json tags") }
-  tag := json.as<u8>(json.array_get(tags, 1)) catch { #panic("json as") }
-  check(json.array_length(tags) == 2 && tag == 2, "json nested")
+  tag := json.as<u8>(json.at(tags, 1)) catch { #panic("json as") }
+  check(json.count(tags) == 2 && tag == 2, "json nested")
   check(get_i32_err(doc.root, "nope") == 1, "json missing member")
   check(get_text_err(doc.root, "hp") == 2, "json wrong kind")
   check(get_i32_err(doc.root, "x") == 2, "json not whole")

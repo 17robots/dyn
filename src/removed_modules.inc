@@ -24,6 +24,7 @@ typedef struct RemovedModule {
   const char *path, *moved, *hint;
 } RemovedModule;
 static const RemovedModule removed_modules[] = {
+  {"heap/encoding/json/read", NULL, "it was experimental; use heap/encoding/json"},
   {"std/errors", NULL, "its contents live in heap/io (io.IoErr) and core/parse (parse.ParseErr)"},
   {"std/fail", NULL, "fallible calls return T!io.IoErr from heap/io; handle the result with try or catch"},
   {"std/container/string_map", NULL, "use a heap/container/hash slot table; see docs/migrations/containers.md"},

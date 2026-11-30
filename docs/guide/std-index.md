@@ -1378,10 +1378,8 @@ needs an operating system.
 - `fn object_get(object: *const Value, key: []const u8) *const Value`: The member named key, or &Nil.
 - `fn get<T>(object: *const Value, key: []const u8) T!stream.IoErr`: Reads member key of object as T: an integer type, f32, f64, bool, []const u8 (string text), or *const Value (the member itself).
 - `fn as<T>(value: *const Value) T!stream.IoErr`: Reads value itself as T, by the same rules as get.
-- `fn array_length(array: *const Value) usize`
-- `fn array_get(array: *const Value, index: usize) *const Value`: Element number index, or &Nil.
 - `fn kind(value: *const Value) Kind`: value's kind;
-- `fn length(value: *const Value) usize`: The element count of an array, the member count of an object, the byte length of a string's text, and 0 for any other value.
+- `fn count(value: *const Value) usize`: The element count of an array or the member count of an object, and 0 for any other value (a string's byte length is value.text.len).
 - `fn at(array: *const Value, index: usize) *const Value`: Element number index of an array, or &Nil.
 - `fn is_missing(value: *const Value) bool`
 - `fn is_null(value: *const Value) bool`
@@ -1413,27 +1411,6 @@ needs an operating system.
 - `fn field(target: *Writer, name: []const u8, value: any)`: An object member in one call: key, then value written as text ([]const u8 or []u8), integer (any width), unsigned, float or bool.
 - `fn object_of<T>(target: *Writer, value: T)`: Writes the struct value as a JSON object: each field by name, in declaration order.
 - `fn array_of<T>(target: *Writer, values: []const T)`: Writes the structs in values as a JSON array of objects (see object_of).
-
-## heap/encoding/json/read
-
-- `enum Kind { Missing, Null, Bool, Number, String, Array, Object }`: A value's kind;
-- `struct Value { tag: u64, bits: u64 }`: Experimental read-only DOM.
-- `const nil_value: Value = Value{}`
-- `fn parse(arena: *memory.Arena, source: []const u8) *const Value!parse.ParseErr`: @ownership All values and text live in arena;
-- `fn kind(value: *const Value) Kind`
-- `fn length(value: *const Value) usize`
-- `fn as_text(value: *const Value) []const u8`
-- `fn as_f64(value: *const Value) f64`
-- `fn as_bool(value: *const Value) bool`
-- `fn get(object: *const Value, key: []const u8) *const Value`
-- `fn at(array: *const Value, index: usize) *const Value`
-- `fn as_u64(value: *const Value) u64`: Zero is returned for a wrong kind, a fractional real or an out-of-range value.
-- `fn as_i64(value: *const Value) i64`
-- `fn is_missing(value: *const Value) bool`
-- `struct Iterator { cursor: *const Value, remaining: usize, object: bool, ended: bool }`: ended turns true when next finds no entry left;
-- `struct Entry { value: *const Value, key: []const u8 }`: key is "" for an array element.
-- `fn iterator(container: *const Value) Iterator`: @ownership Iterator and entries borrow the document's arena storage.
-- `fn next(state: *Iterator) Entry`
 
 ## heap/encoding/mdesk
 

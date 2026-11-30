@@ -457,42 +457,25 @@ fn read_number<T>(value: *const Value, target: *T) []const u8 {
   return ""
 }
 
-pub fn array_length(array: *const Value) usize {
-  if array == nil || array.kind != .Array { return 0 }
-  count: usize = 0
-  child := array.first
-  for child != nil {
-    count += 1
-    child = child.next
-  }
-  return count
-}
-
-// Element number index, or &Nil. Forwards to at.
-pub fn array_get(array: *const Value, index: usize) *const Value {
-  return at(array, index)
-}
-
 // value's kind; Missing for nil.
 pub fn kind(value: *const Value) Kind {
   if value == nil { return .Missing }
   return value.kind
 }
 
-// The element count of an array, the member count of an object, the byte
-// length of a string's text, and 0 for any other value. Containers count
-// their children, so this is linear in their size.
-pub fn length(value: *const Value) usize {
+// The element count of an array or the member count of an object, and 0 for
+// any other value (a string's byte length is value.text.len). Linear in the
+// count.
+pub fn count(value: *const Value) usize {
   if value == nil { return 0 }
-  if value.kind == .String { return value.text.len }
   if value.kind != .Array && value.kind != .Object { return 0 }
-  count: usize = 0
+  items: usize = 0
   child := value.first
   for child != nil {
-    count += 1
+    items += 1
     child = child.next
   }
-  return count
+  return items
 }
 
 // Element number index of an array, or &Nil. Linear in index; walk

@@ -63,12 +63,12 @@ fn count_write(data: rawptr, source: []const u8) usize!io.IoErr {
 fn main() {
   arena := mem.arena_alloc(0)
   root := json.parse(arena, "{\\"a\\":[1,2,3],\\"s\\":\\"h\\\\u00e9\\",\\"o\\":{\\"x\\":null}}") catch { #panic("parse") }
-  expect(json.kind(root) == json.Kind.Object && json.length(root) == 3, "object kind/length")
+  expect(json.kind(root) == json.Kind.Object && json.count(root) == 3, "object kind/count")
   items := json.object_get(root, "a")
-  expect(json.kind(items) == json.Kind.Array && json.length(items) == 3 && json.array_length(items) == 3, "array")
-  expect(bytes.equal(json.at(items, 2).text, "3") && json.at(items, 3) == &json.Nil && json.array_get(items, 1) == json.at(items, 1), "at")
-  expect(json.length(json.object_get(root, "s")) == 3 && json.kind(nil) == json.Kind.Missing && json.length(nil) == 0, "string length, nil")
-  expect(json.at(root, 0) == &json.Nil && json.array_length(root) == 0, "at on an object")
+  expect(json.kind(items) == json.Kind.Array && json.count(items) == 3, "array")
+  expect(bytes.equal(json.at(items, 2).text, "3") && json.at(items, 3) == &json.Nil, "at")
+  expect(json.object_get(root, "s").text.len == 3 && json.count(json.object_get(root, "s")) == 0 && json.kind(nil) == json.Kind.Missing && json.count(nil) == 0, "string, nil")
+  expect(json.at(root, 0) == &json.Nil, "at on an object")
   // A missing value has no JSON form.
   total: usize = 0
   failed := false

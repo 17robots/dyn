@@ -51,3 +51,7 @@ person.
   `mdesk.nil_node` → `json.Nil` …; `xml.is_nil` / `mdesk.is_nil` →
   `is_missing`; `mdesk.Kind.Nil` → `.Missing`; `mdesk.empty()` → `&mdesk.Nil`
   (`dyn fix`).
+- `heap/encoding/json/read` is removed; use `heap/encoding/json`.
+  `json.array_get` → `json.at`, `json.array_length` → `json.count` (`dyn fix`);
+  `json.length(v)` → `json.count(v)` for arrays and objects, `v.text.len` for
+  a string (by hand).

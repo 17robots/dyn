@@ -28,6 +28,9 @@ static const RemovedApi removed_apis[] = {
   {"heap/encoding/mdesk", "is_nil", "is_missing", "use mdesk.is_missing(node)"},
   {"heap/text/edit", "context_limit", "ContextLimit", "constants are PascalCase: edit.ContextLimit"},
   {"heap/ui", "default_style", "DefaultStyle", "constants are PascalCase: ui.DefaultStyle"},
+  {"heap/encoding/json", "array_get", "at", "use json.at(array, index)"},
+  {"heap/encoding/json", "array_length", "count", "use json.count(array), which also counts an object's members"},
+  {"heap/encoding/json", "length", NULL, "use json.count(value) for an array's elements or an object's members, and value.text.len for a string's bytes"},
   /* core/math: one generic spelling of each float function */
   {"core/math", "copysign64", "copysign", "use math.copysign(x) with an f64 argument"},
   {"core/math", "trunc64", "trunc", "use math.trunc(x) with an f64 argument"},

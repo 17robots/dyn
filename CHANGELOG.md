@@ -409,6 +409,13 @@ each source directory.
   are renamed), and the zero kind is `Missing` everywhere (`mdesk.Kind.Nil` is
   `Missing`). `mdesk.empty()` is removed: write `&mdesk.Nil`. `dyn fix` does
   all of it.
+- (breaking) `heap/encoding/json/read`, the experimental compact read-only
+  JSON DOM, is removed so the freeze does not freeze an experiment; use
+  `heap/encoding/json`. `json.array_get` is removed (`json.at`, which `dyn fix`
+  writes), and `json.array_length` and `json.length` become `json.count`,
+  which counts an array's elements or an object's members and is 0 for any
+  other value: a string's byte length is `value.text.len`. `dyn fix` renames
+  `array_length`; each `length` call needs a look.
 - The parser recognizes the expression builtins from the same table,
   `src/builtins.inc`, that the language server reads (`#step` and
   `#syscall` are gone from it), and the language server's snippets indent

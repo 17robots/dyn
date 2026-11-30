@@ -126,7 +126,6 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | --- | --- |
 | `heap/encoding/json` | Validation, arena-backed mutable DOM parsing, queries and writing; a Writer into caller storage |
 | `core/encoding/jsonrpc` | Content-Length message framing (LSP and DAP base protocol): headers, and an incremental decoder with header and body limits |
-| `heap/encoding/json/read` | [Experimental compact read-only DOM](json-read.md), with arena-owned values and text |
 | `heap/encoding/csv` | RFC 4180 field scanner, stream scanners (read-ahead, or a record at a time in caller storage) and writer |
 | `heap/encoding/ini` | INI scanner and one-pass `parse` into an arena table |
 | `heap/encoding/toml` | TOML 1.0 arena-owned tree, queries and normalized writing |

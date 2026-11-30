@@ -54,7 +54,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-json-prefix-') as tmp:
  project=w/'project';project.mkdir()
  (w/'oracle.c').write_text(C)
  run([os.environ.get('CC','cc'),'-O2','-ffreestanding','-fno-stack-protector','-c',w/'oracle.c','-o',w/'oracle.o'])
- for variant,relative,import_path in [('compact','heap/encoding/json/read/read.dyn','heap/encoding/json/read'),('mutable','heap/encoding/json/json.dyn','heap/encoding/json')]:
+ for variant,relative,import_path in [('mutable','heap/encoding/json/json.dyn','heap/encoding/json')]:
   module=sdk/relative
   with module.open('a') as f:f.write('\npub fn test_prefix(source:[]const u8) usize { return scan.text_prefix(source) }\n')
   (project/'main.dyn').write_text(SOURCE.replace('heap/encoding/json/read',import_path))

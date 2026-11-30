@@ -2148,7 +2148,6 @@ static const char *const guide_page_6[] = {
     "| --- | --- |\n",
     "| `heap/encoding/json` | Validation, arena-backed mutable DOM parsing, queries and writing; a Writer into caller storage |\n",
     "| `core/encoding/jsonrpc` | Content-Length message framing (LSP and DAP base protocol): headers, and an incremental decoder with header and body limits |\n",
-    "| `heap/encoding/json/read` | [Experimental compact read-only DOM](json-read.md), with arena-owned values and text |\n",
     "| `heap/encoding/csv` | RFC 4180 field scanner, stream scanners (read-ahead, or a record at a time in caller storage) and writer |\n",
     "| `heap/encoding/ini` | INI scanner and one-pass `parse` into an arena table |\n",
     "| `heap/encoding/toml` | TOML 1.0 arena-owned tree, queries and normalized writing |\n",
