@@ -1298,10 +1298,34 @@ static ConstantInt constant_int_at(DynAstProgram *a, DynExprId id, unsigned foll
     return (ConstantInt){0};
   if (follow && e->kind == DYN_EXPR_CONVERT)
     return constant_int_at(a, e->left, follow - 1);
+  /* #cast to an integer type keeps a constant that fits it, so a const
+     such as -#cast(isize, #sizeof(Frame)) stays one (an #asm immediate). */
+  if (follow && e->kind == DYN_EXPR_CAST && e->left != DYN_NO_EXPR) {
+    int64_t low, high;
+    switch (e->type) {
+    case DYN_TYPE_I8: low = INT8_MIN; high = INT8_MAX; break;
+    case DYN_TYPE_U8: low = 0; high = UINT8_MAX; break;
+    case DYN_TYPE_I16: low = INT16_MIN; high = INT16_MAX; break;
+    case DYN_TYPE_U16: low = 0; high = UINT16_MAX; break;
+    case DYN_TYPE_I32: low = INT32_MIN; high = INT32_MAX; break;
+    case DYN_TYPE_U32: low = 0; high = UINT32_MAX; break;
+    case DYN_TYPE_I64: case DYN_TYPE_ISIZE: low = INT64_MIN; high = INT64_MAX; break;
+    case DYN_TYPE_U64: case DYN_TYPE_USIZE: low = 0; high = INT64_MAX; break;
+    default: return (ConstantInt){0};
+    }
+    ConstantInt x = constant_int_at(a, e->left, follow - 1);
+    if (!x.valid || x.value < low || x.value > high) return (ConstantInt){0};
+    return x;
+  }
   if (follow && e->kind == DYN_EXPR_GLOBAL && e->integer < a->global_count &&
       a->globals[e->integer].is_const)
     return constant_int_at(a, a->globals[e->integer].initializer, follow - 1);
   if (e->kind == DYN_EXPR_INT || e->kind == DYN_EXPR_CHAR) {
+    /* A folded negative constant of a signed type is its two's complement. */
+    bool is_signed = e->type == DYN_TYPE_I8 || e->type == DYN_TYPE_I16 || e->type == DYN_TYPE_I32 ||
+                     e->type == DYN_TYPE_I64 || e->type == DYN_TYPE_ISIZE;
+    if (e->integer > INT64_MAX && is_signed && e->kind == DYN_EXPR_INT)
+      return (ConstantInt){.valid = true, .value = (int64_t)e->integer};
     if (e->integer > INT64_MAX)
       return (ConstantInt){.overflow = true};
     return (ConstantInt){.valid = true, .value = (int64_t)e->integer};
@@ -5899,7 +5923,8 @@ static uint32_t *global_type_order(Sema *sema, DynAstProgram *a,
         }
         stack[count++] = (GlobalTypeFrame){e->left, 0};
         stack[count++] = (GlobalTypeFrame){e->right, 0};
-        for (uint32_t i = 0; i < e->item_count; ++i)
+        /* #offsetof keeps its field's span where other kinds keep items. */
+        for (uint32_t i = 0; e->kind != DYN_EXPR_OFFSET && i < e->item_count; ++i)
           stack[count++] = (GlobalTypeFrame){a->items[e->item_start + i].expression, 0};
       }
     }

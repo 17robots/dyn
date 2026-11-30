@@ -726,6 +726,9 @@ pub struct TrapFrame {
 #assert(#offsetof(TrapFrame, epc) == 256)
 #assert(#offsetof(TrapFrame, tval) == 280)
 #assert(#sizeof(TrapFrame) == 288)
+// The frame's size as #asm immediates: the trap entry moves sp by them.
+const TrapFrameBytes: isize = #cast(isize, #sizeof(TrapFrame))
+const TrapFrameDown: isize = -#cast(isize, #sizeof(TrapFrame))
 
 pub const RegisterSp: usize = 2
 pub const RegisterA0: usize = 10

@@ -1,7 +1,7 @@
 #target(arch: riscv64, kernel: none, privilege: machine)
 // Trap entry and return for machine mode (mscratch, mepc, mstatus,
 // mcause, mtval, mret); see TrapFrame in riscv64.dyn,
-// whose size (288) the stack adjustments use.
+// whose size (TrapFrameBytes) the stack adjustments use.
 
 extern fn trap_hook "dyn_hook_trap"(frame: *TrapFrame)
 extern fn hart_prepare "dyn_riscv64_hart_prepare"()
@@ -14,12 +14,12 @@ fn trap_entry_code() {
     "csrrw sp, mscratch, sp"
     "bnez sp, 1f"
     "csrrw sp, mscratch, sp"
-    "addi sp, sp, -288"
+    "addi sp, sp, {}"
     "sd t0, 40(sp)"
-    "addi t0, sp, 288"
+    "addi t0, sp, {}"
     "sd t0, 16(sp)"
     "j 2f"
-    "1: addi sp, sp, -288"
+    "1: addi sp, sp, {}"
     "sd t0, 40(sp)"
     "csrr t0, mscratch"
     "sd t0, 16(sp)"
@@ -66,7 +66,7 @@ fn trap_entry_code() {
     "call {}"
     "mv a0, sp"
     "tail {}"
-  }, #offsetof(TrapFrame, epc),
+  }, TrapFrameDown, TrapFrameBytes, TrapFrameDown, #offsetof(TrapFrame, epc),
     #offsetof(TrapFrame, status), #offsetof(TrapFrame, cause), #offsetof(TrapFrame, tval), trap_hook,
     trap_return)
 }
@@ -81,7 +81,7 @@ pub fn trap_return(frame: *TrapFrame) {
     "li t1, 0x1800"
     "and t1, t0, t1"
     "bnez t1, 1f"
-    "addi t1, sp, 288"
+    "addi t1, sp, {}"
     "csrw mscratch, t1"
     "1: csrw mstatus, t0"
     "ld t0, {}(sp)"
@@ -118,7 +118,7 @@ pub fn trap_return(frame: *TrapFrame) {
     "ld x31, 248(sp)"
     "ld sp, 16(sp)"
     "mret"
-  }, #offsetof(TrapFrame, status), #offsetof(TrapFrame, epc))
+  }, #offsetof(TrapFrame, status), TrapFrameBytes, #offsetof(TrapFrame, epc))
 }
 
 // A second hart's start for SBI hart_start: a0 the hart id, a1 the

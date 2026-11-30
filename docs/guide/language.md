@@ -657,7 +657,9 @@ value: u64 = 0
 ```
 
 Operands are variables, struct fields, constants (an immediate where the
-instruction takes one, such as `#offsetof(Frame, epc)`) and function names
+instruction takes one, such as `#offsetof(Frame, epc)`, or a `const` built
+from `#sizeof`, `#offsetof`, arithmetic and `#cast`, as in `const Down: isize =
+-#cast(isize, #sizeof(Frame))`) and function names
 (for `call {}`); an operand the instructions only read can be any expression,
 one they write must be a variable or a field. The compiler's instruction
 table says which operands are read and written, the registers an instruction

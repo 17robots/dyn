@@ -14,6 +14,12 @@ servers so they pick up the new `dyn`.
 
 ## Unreleased
 
+- `#asm` takes a `const` built from `#sizeof`, `#offsetof`, arithmetic and
+  `#cast` as an immediate, negative ones included (`const Down: isize =
+  -#cast(isize, #sizeof(TrapFrame))`), also in a function whose body is
+  only `#asm`. The riscv64 trap entry moves `sp` by such consts instead of
+  a literal 288. Fix: a global `const` initialized with `#offsetof` crashed
+  the compiler.
 - Fix: a debug build whose entry is a board's `export fn` (x86_64-none
   under Limine or UEFI) printed a panic's message but no stack trace when
   the entry was compiled by the SSA emitter: only `main` started the trace
