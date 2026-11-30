@@ -440,9 +440,10 @@ int dyn_link_executable_objects(const DynContext *context,
   const char *linker = darwin ? DYN_DARWIN_LINKER : windows ? DYN_WINDOWS_LINKER : "ld.lld";
   /* DYN_LINKER=external selects the system linker for differential checks. */
   const char *external = getenv("DYN_LINKER");
-  /* --linker-script: the board's layout is the script's; ld.lld links. */
+  /* --linker-script: the built-in linker lays the image out from the
+     script (DYN_LINKER=external hands it to ld.lld -T instead). */
   const char *script = context->optimization ? context->optimization->linker_script : NULL;
-  bool forced = (external && !strcmp(external, "external")) || script;
+  bool forced = external && !strcmp(external, "external");
   if (nucleo && forced && !script) {
     fprintf(stderr, "error: NUCLEO-H753ZI requires the built-in linker for its flash/RAM layout\n");
     return 2;
@@ -500,6 +501,7 @@ int dyn_link_executable_objects(const DynContext *context,
       free(inputs);
       return 2;
     }
+    options.script = script;
     int status = dyn_link_elf(inputs, input_count, temporary, &options);
     free(inputs);
     if (status)

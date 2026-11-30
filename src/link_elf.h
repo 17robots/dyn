@@ -51,6 +51,10 @@ typedef struct {
   uint64_t stack_reserve, heap_reserve;
   bool heap_after_image;
   uint64_t heap_limit, heap_max;
+  /* Bare metal: a GNU linker script (the subset in link_script.inc) lays
+     the image out instead of the fixed order; the board's symbols, stack
+     and heap reserves and placed sections' names still apply. */
+  const char *script;
 } DynLinkOptions;
 /* Links x86-64, AArch64 and RV64 objects, archives, shared libraries and GNU linker scripts
    into an executable or shared library at output. Prints a diagnostic and

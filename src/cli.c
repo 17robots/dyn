@@ -37,7 +37,7 @@ void dyn_cli_help(const char *command) {
       "  --link <object-archive-so-or-.S>  (repeatable explicit FFI input; .S/.s files use the built-in assembler)\n"
       "  --board <file.dcf>  (bare metal: memory layout, runtime and section placement)\n"
       "  --runtime <dyn|none>  (bare metal: Dyn's start runtime, or none and the board's entry)\n"
-      "  --linker-script <file>  (bare metal: link with ld.lld and this script instead)\n"
+      "  --linker-script <file>  (bare metal: lay the image out with this GNU linker script)\n"
       "Global options:\n  --quiet  --verbose  --timings  --no-cache  "
       "\n"
       "  --diagnostics json  --check (fmt only)  --json (docs only)");

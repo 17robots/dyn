@@ -14,6 +14,14 @@ servers so they pick up the new `dyn`.
 
 ## Unreleased
 
+- `--linker-script FILE` is read by Dyn's own linker instead of handing the
+  link to `ld.lld`: `ENTRY`, `MEMORY`, `SECTIONS` with output addresses,
+  `AT`, `ALIGN`, `> region`/`AT> region`, input patterns, `KEEP`,
+  `/DISCARD/`, assignments, `PROVIDE` and `.`, with orphans placed as
+  ld.lld places them. Constructs outside the subset are errors with the
+  script's line. The board's symbols, stack and heap still apply where the
+  script does not define them, so a script may leave out
+  `__dyn_stack_top`. `DYN_LINKER=external` still uses `ld.lld -T`.
 - `--link file.S` (or `.s`) assembles the file with the built-in assembler
   that `#asm` uses and links the object, on every target with an assembler
   (x86_64 in Intel syntax, AArch64, RISC-V, Thumb), so no external

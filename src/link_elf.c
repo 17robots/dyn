@@ -76,6 +76,7 @@ typedef enum { USE_OTHER, USE_GOT, USE_CALL, USE_WORD, USE_ADDRESS, USE_ABSOLUTE
 #define SHF_EXCLUDE 0x80000000u
 
 typedef struct LinkObject LinkObject;
+typedef struct LinkScript LinkScript;
 typedef struct {
   uint32_t from, to; /* Symbol indexes. */
   uint64_t weight;
@@ -226,7 +227,9 @@ typedef struct {
      heap. reserve_start is the first one's address (where _end points). */
   LinkSection reserve[2];
   uint64_t reserve_start, image_top;
+  LinkScript *script; /* --linker-script: the layout is the script's (link_script.inc). */
 } Linker;
+static bool script_kept(const Linker *linker, const LinkSection *section);
 
 static bool fail(Linker *linker, const char *format, const char *a, const char *b) {
   if (!linker->error[0])
@@ -1181,7 +1184,7 @@ static bool collect_garbage(Linker *linker, const char *entry) {
       LinkSection *section = &object->sections[i];
       int kind = classify(section);
       if (kind == OUT_INIT_ARRAY || kind == OUT_FINI_ARRAY || section->flags & SHF_RETAIN ||
-          (kind >= 0 && placement_of(linker, section->name) >= 0))
+          (kind >= 0 && placement_of(linker, section->name) >= 0) || (linker->script && script_kept(linker, section)))
         ok = mark(linker, &stack, &count, &capacity, section);
     }
   }
@@ -2466,6 +2469,25 @@ static void fill_dynamic(Linker *linker) {
   DYNAMIC_ENTRY(DT_NULL, 0);
 #undef DYNAMIC_ENTRY
 }
+#include "link_script.inc"
+
+/* An input section's bytes in the image, relocated; the GOT is filled. */
+static bool write_section(Linker *linker, uint8_t *at, LinkSection *section) {
+  if (section == &linker->got) {
+    for (size_t g = 0; g < linker->got_count; ++g)
+      if (!preemptible(linker, linker->got_symbols[g])) write64(at + g * 8, symbol_address(linker->got_symbols[g]));
+    if (linker->lazy_plt) {
+      write64(at + linker->got_count * 8, linker->outputs[OUT_DYNAMIC].address);
+      for (size_t g = 0; g < linker->plt_count; ++g)
+        write64(at + (linker->got_count + 3 + g) * 8, plt_address + g * 16 + 6);
+    }
+    return true;
+  }
+  if (section->data) memcpy(at, section->data, section->size);
+  return section->object ? relocate(linker, section, at) : true;
+}
+static bool write_image(Linker *linker, const char *entry_name, const Segment *segments, size_t segment_count,
+                        size_t phdr_count, uint64_t header_size);
 static bool write_output(Linker *linker, const char *entry_name) {
   size_t placed = 0;
   for (size_t e = 0; e < linker->extra_count; ++e) placed += linker->extra[e].placed && linker->extra[e].count;
@@ -2474,9 +2496,23 @@ static bool write_output(Linker *linker, const char *entry_name) {
   /* Loads and the stack note; dynamic output adds PT_DYNAMIC, and
      executables PT_PHDR and PT_INTERP. A board's placed sections get a load
      segment each; the fixed four count three loads. */
-  const size_t phdr_count = (linker->dynamic ? (linker->shared_output ? 5 : 7) : 4) + (linker->has_tls ? 1 : 0) +
-                            (relro(linker) ? 1 : 0) + placed;
+  size_t script_loads = 0;
+  for (size_t e = 0; linker->script && e < linker->extra_count; ++e)
+    script_loads += linker->extra[e].placed && linker->extra[e].count;
+  if (script_loads > 64) return fail(linker, "more than 64 output sections%s%s", "", "");
+  const size_t phdr_count = linker->script ? script_loads + 1
+                            : (linker->dynamic ? (linker->shared_output ? 5 : 7) : 4) + (linker->has_tls ? 1 : 0) +
+                                  (relro(linker) ? 1 : 0) + placed;
   uint64_t header_size = 64 + 56 * phdr_count;
+  if (linker->script) {
+    size_t segment_count = script_layout(linker, segments, header_size);
+    if (!segment_count) return false;
+    if (linker->reserve[0].size || linker->reserve[1].size)
+      linker->reserve_start = linker->reserve[0].size ? linker->reserve[0].address : linker->reserve[1].address;
+    script_linker_symbols(linker);
+    if (!define_board_symbols(linker)) return false;
+    return write_image(linker, entry_name, segments, segment_count, phdr_count, header_size);
+  }
   size_t segment_count = layout(linker, segments, header_size);
   /* Segments: placed before the image, the image's own, placed after. */
   size_t before = 0;
@@ -2506,6 +2542,11 @@ static bool write_output(Linker *linker, const char *entry_name) {
   plt_address = linker->outputs[OUT_PLT].address + (linker->lazy_plt ? 16 : 0);
   define_linker_symbols(linker, segments + before, image_segments);
   if (!define_board_symbols(linker)) return false;
+  return write_image(linker, entry_name, segments, segment_count, phdr_count, header_size);
+}
+/* Section headers, contents and program headers of the laid-out image. */
+static bool write_image(Linker *linker, const char *entry_name, const Segment *segments, size_t segment_count,
+                        size_t phdr_count, uint64_t header_size) {
   /* Section headers: null, allocated outputs, extras, .symtab, .strtab, .shstrtab. */
   Bytes shstrtab = {0}, symtab = {0}, strtab = {0};
   uint32_t header_count = 1;
@@ -2562,32 +2603,17 @@ static bool write_output(Linker *linker, const char *entry_name) {
     if (output->type == SHT_NOBITS) continue;
     /* Gaps between functions trap, as with lld. */
     if (k == OUT_TEXT) memset(image + output->file_offset, linker->machine == MACHINE_AARCH64 ? 0xd4 : 0xcc, output->size);
-    for (size_t i = 0; ok && i < output->count; ++i) {
-      LinkSection *section = output->sections[i];
-      uint8_t *at = image + output->file_offset + section->offset;
-      if (section == &linker->got) {
-        for (size_t g = 0; g < linker->got_count; ++g)
-          if (!preemptible(linker, linker->got_symbols[g])) write64(at + g * 8, symbol_address(linker->got_symbols[g]));
-        if (linker->lazy_plt) {
-          write64(at + linker->got_count * 8, linker->outputs[OUT_DYNAMIC].address);
-          for (size_t g = 0; g < linker->plt_count; ++g)
-            write64(at + (linker->got_count + 3 + g) * 8, plt_address + g * 16 + 6);
-        }
-        continue;
-      }
-      if (section->data) memcpy(at, section->data, section->size);
-      if (section->object) ok = relocate(linker, section, at);
-    }
+    for (size_t i = 0; ok && i < output->count; ++i)
+      ok = write_section(linker, image + output->file_offset + output->sections[i]->offset, output->sections[i]);
   }
   for (size_t e = 0; ok && e < linker->extra_count; ++e) {
     LinkOutput *output = &linker->extra[e];
     if (output->type == SHT_NOBITS) continue;
-    for (size_t i = 0; ok && i < output->count; ++i) {
-      LinkSection *section = output->sections[i];
-      uint8_t *at = image + output->file_offset + section->offset;
-      if (section->data) memcpy(at, section->data, section->size);
-      ok = relocate(linker, section, at);
-    }
+    /* A script's code output: gaps trap, as in .text. */
+    if (linker->script && output->placed && (output->flags & SHF_EXEC))
+      memset(image + output->file_offset, linker->machine == MACHINE_AARCH64 ? 0xd4 : 0xcc, output->size);
+    for (size_t i = 0; ok && i < output->count; ++i)
+      ok = write_section(linker, image + output->file_offset + output->sections[i]->offset, output->sections[i]);
   }
   LinkSymbol *entry = entry_name ? symbol_find(linker, entry_name) : NULL;
   if (ok) {
@@ -2700,6 +2726,7 @@ static bool write_output(Linker *linker, const char *entry_name) {
 }
 
 static void linker_free(Linker *linker) {
+  script_free(linker->script);
   for (size_t o = 0; o < linker->object_count; ++o) {
     LinkObject *object = linker->objects[o];
     for (size_t i = 0; i < object->section_count; ++i) {
@@ -2821,9 +2848,15 @@ int dyn_link_elf(const char *const *inputs, size_t input_count, const char *outp
     ok = local_version_text(&linker, "embedded VERSION", linker.local_scripts[i], strlen(linker.local_scripts[i]));
   linker.dynamic = linker.shared_output || linker.shared_count;
   listing_linker = &linker;
+  if (ok && options->script) {
+    ok = script_load(&linker, options->script);
+    if (ok && linker.script->entry && entry && strcmp(linker.script->entry, entry))
+      ok = fail(&linker, "the linker script's ENTRY(%s) is not the board's entry %s", linker.script->entry, entry);
+    if (ok && linker.script->entry && !entry) entry = linker.script->entry;
+  }
   ok = ok && collect_garbage(&linker, entry) &&
-       assign_outputs(&linker) && plan_dynamic(&linker) && (!options->layout || order_text(&linker, options->layout)) &&
-       write_output(&linker, entry);
+       assign_outputs(&linker) && plan_dynamic(&linker) && (!linker.script || script_assign(&linker)) &&
+       (linker.script || !options->layout || order_text(&linker, options->layout)) && write_output(&linker, entry);
   if (!ok) {
     fprintf(stderr, "error: link: %s\n", linker.error[0] ? linker.error : "out of memory");
     remove(output);

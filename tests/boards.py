@@ -301,10 +301,9 @@ heap { size = 0x100000 }
             address = int(out.split(' at ')[1], 16)
             expect(start <= address < end, f'arena memory {address:#x} outside the reserved heap')
 
-    # --linker-script links with ld.lld and the script's layout.
-    if shutil.which('ld.lld'):
-        script = work / 'virt.ld'
-        script.write_text('''ENTRY(_start)
+    # --linker-script: the built-in linker lays the image out from the script.
+    script = work / 'virt.ld'
+    script.write_text('''ENTRY(_start)
 SECTIONS
 {
   . = 0x80000000;
@@ -322,13 +321,13 @@ SECTIONS
   __dyn_stack_top = 0x88000000;
 }
 ''')
-        image = work / 'script.elf'
-        run(DYN, 'build', place, '--board', board, '--linker-script', script, '--quiet', '--no-cache', '--output',
-            image, check=True)
-        elf = Elf(image)
-        expect(elf.section_of('marker') == '.boot_data', 'marker with --linker-script')
-        out = boot('riscv64-none', image)
-        expect(out is None or out == 'marker 2222 table 9 buffer 5 far 3\n', f'script: {out!r}')
+    image = work / 'script.elf'
+    run(DYN, 'build', place, '--board', board, '--linker-script', script, '--quiet', '--no-cache', '--output',
+        image, check=True)
+    elf = Elf(image)
+    expect(elf.section_of('marker') == '.boot_data', 'marker with --linker-script')
+    out = boot('riscv64-none', image)
+    expect(out is None or out == 'marker 2222 table 9 buffer 5 far 3\n', f'script: {out!r}')
 
     # The supervisor runtime under OpenSBI (QEMU -bios default).
     for mode in ([], ['--release']):

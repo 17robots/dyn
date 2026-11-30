@@ -196,10 +196,56 @@ names another `region`, where it starts at the region's origin. With
 `--emit-object` the object has the same sections, for a linker script to
 place. A global the program does not have is an error at the board's line.
 
-For hardware the board cannot describe, `--linker-script FILE` links with
-`ld.lld -T FILE` instead of the built-in linker. The script must provide
-`__dyn_stack_top`, `__dyn_heap_start` and `__dyn_heap_end` (and keep the
-board's sections), and the board still decides placement and stack checks.
+For a layout the board cannot describe, `--linker-script FILE` lays the
+image out from a GNU linker script, still in Dyn's own linker:
+
+```ld
+ENTRY(_start)
+MEMORY
+{
+  ram (rwx) : ORIGIN = 0x80000000, LENGTH = 128M
+  rom (rx) : ORIGIN = 0x87000000, LENGTH = 1M
+}
+SECTIONS
+{
+  .text : { KEEP(*(.text.boot)) *(.text .text.*) } > ram
+  .rodata : ALIGN(64) { *(.rodata .rodata.*) } > ram
+  .data : { __data_begin = .; *(.data .data.*) . = ALIGN(8); } > ram AT> rom
+  .bss : { *(.bss .bss.*) *(COMMON) } > ram
+  _end = .;
+  __dyn_heap_start = ALIGN(4096);
+  __dyn_heap_end = ORIGIN(ram) + LENGTH(ram) - 1M;
+  PROVIDE(__dyn_stack_top = ORIGIN(ram) + LENGTH(ram));
+  /DISCARD/ : { *(.comment) }
+}
+```
+
+The subset: `ENTRY` (it must name the board's entry), `MEMORY` regions
+(`ORIGIN`/`org`, `LENGTH`/`len`, `K`/`M` suffixes), and in `SECTIONS`
+output sections with an address, `AT(address)`, `ALIGN(n)`, `> region` and
+`AT> region`, input sections as `file(pattern ...)` with `*` and `?`
+(`COMMON` for common symbols), `KEEP`, `/DISCARD/`, symbol assignments
+(`=`, `+=` and the other operators), `PROVIDE` (defined only when an input
+uses the symbol and none defines it) and the location counter `.`, which
+starts at the board's image address. Expressions have C's operators and
+`ORIGIN`, `LENGTH`, `ALIGN(n)`, `ALIGN(e, n)`, `ADDR`, `SIZEOF`,
+`LOADADDR`, `MIN`, `MAX`, `DEFINED` and `ABSOLUTE`. An input section no
+pattern takes (an orphan) gets an output of its own name after the last
+output of its kind (code, read-only data, data, zero-filled), as ld.lld
+places it. Everything else (`SORT`, `INCLUDE`, `PHDRS`, `OVERLAY`, `BYTE`
+and the like, `(NOLOAD)`) is an error naming the script's line, as are an
+unknown region, a section that overflows its region, `.` moving backwards
+and an expression on an undefined symbol.
+
+Each output section is one load segment whose file offset is congruent to
+its address. The board still decides the target, runtime, stack checks and
+`float`; its symbols (`__dyn_region_*`, a stack or heap in a region) are
+defined when the script does not define them, its `sections` are kept
+from garbage collection (the script places them, or they are orphans), and
+a stack or heap reserved in the image follows as the orphan `.dyn_stack`
+and `.dyn_heap`. `DYN_LINKER=external` hands the script to `ld.lld -T`
+instead; `tests/linker-scripts.py` checks that both lay a program out the
+same.
 
 ## Runtime none
 
@@ -433,9 +479,9 @@ trap entry and reads an SBI error, under OpenSBI.
 A kernel builds with a board file: the built-in linker places the image,
 the stack and the arena memory, `runtime = "none"` lets the kernel supply
 its own entry and console, and `sections` places boot-protocol data. A
-kernel with unusual layout needs can still build its object with
-`--emit-object --no-link` (the board's sections are in it) and link it with
-its own script, or pass `--linker-script`. What the compiler guarantees:
+kernel with unusual layout needs passes `--linker-script` (Dyn's linker
+reads the script), or builds its object with `--emit-object --no-link`
+(the board's sections are in it) for another linker. What the compiler guarantees:
 
 - **Entry points by name.** `export fn trap "kernel_trap"(frame: *TrapFrame)`
   gives a trap vector, an interrupt stub or a second hart's start code a
