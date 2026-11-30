@@ -12,7 +12,15 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
-## Unreleased
+## 0.1.0-preview.52
+
+No language changes; the syntax stays as frozen in preview 51. New targets
+(aarch64-none, browser apps, Android and iOS), ggml and Vulkan compute, a
+faster backend with profile-guided builds, pools, script mode, fibers on
+macOS and Windows, constant-time crypto checks and `dyn get`. It fixes a
+preview 51 bug on macOS, where a program importing `core/sync/atomic` and
+linked with the system linker failed with duplicate symbols. One behavior
+change: `dyn run` no longer prints `built ...` on standard output.
 
 ### Targets and libraries
 
