@@ -326,10 +326,25 @@ the Image header, and the ELF beside it as `Image.elf` for debuggers. The
 header's first instruction jumps to the entry (the start runtime's `_start`
 or the board's `entry`), `text_offset` is the image address's offset from the
 1 GiB boundary below it (0x200000 for an image at 0x80200000, where both
-load it when RAM starts at 0x80000000) and `image_size` covers `.bss`. The
-image is not relocatable, so the loader must put it at its address. `qemu-system-riscv64 -machine virt -bios default -kernel Image` boots it.
+load it when RAM starts at 0x80000000) and `image_size` covers `.bss` and
+the relocation table. `qemu-system-riscv64 -machine virt -bios default
+-kernel Image` boots it.
+
+The Image is position-independent, as loaders put it at the first 2 MiB
+boundary after the firmware whatever its link address: code reaches the
+image PC-relatively (`auipc`), and the linker appends a table of every
+64-bit address of the image the link wrote (pointers in data, the GOT, the
+trace table) after the file bytes, as for arm64 below. The start runtime
+applies it first, before it touches the stack or `.bss`, keeping `a0` and
+`a1`. An absolute address of the image built with `lui` or a 32-bit word
+is a link error. Its board reserves the stack in the image (`stack` with
+no region) and takes the heap from the devicetree or a size (no
+`heap.region`). Under runtime `"none"` nothing applies a table, so that
+Image has none and the loader must put it at its link address.
 A linker script cannot be combined with the format, and
-`tests/linux-image.py` checks the header and an OpenSBI boot.
+`tests/linux-image.py` checks the header, the relocation table and OpenSBI
+boots of Images linked at, 128 MiB above and 1 GiB below where OpenSBI puts
+them.
 
 ## x86_64-none
 

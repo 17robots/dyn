@@ -43,6 +43,16 @@ transparent huge pages set to `always`.
   included: each `#typeof(T)` of the same type, and every repeat of the
   same struct or array literal. The DNA editor's data shrinks by 6 KB.
 
+### Targets and runtime
+
+- `riscv64-none` Linux RISC-V Images are position-independent the same
+  way: the linker appends the table of the image's 64-bit addresses, the
+  start runtime applies it first, and a loader may put the Image at any
+  2 MiB boundary (OpenSBI and QEMU put it after the firmware whatever its
+  link address). **Changed:** such a board reserves its stack in the image
+  and takes its heap from the devicetree or a size; a `stack.region` or
+  `heap.region` is now an error, as on arm64.
+
 ### Fixes
 
 - The `fields`, `variants` and `arguments` of `#typeof(T)` are static data

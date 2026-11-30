@@ -237,12 +237,12 @@ typedef struct {
   LinkSection efi_stub;
   uint8_t efi_stub_bytes[32];
   /* The places of 64-bit addresses of the image: an EFI application's base
-     relocations, or an arm64 Linux Image's table for the start runtime to
-     relocate itself by (relocatable_image). */
+     relocations, or an arm64 or riscv64 Linux Image's table for the start
+     runtime to relocate itself by (relocatable_image). */
   uint64_t *efi_fixups;
   size_t efi_fixup_count, efi_fixup_capacity;
   bool relocatable_image;
-  uint64_t relocation_table; /* An arm64 Image: the table's address. */
+  uint64_t relocation_table; /* A relocatable Image: the table's address. */
 } Linker;
 static bool script_kept(const Linker *linker, const LinkSection *section);
 
@@ -1435,7 +1435,8 @@ static bool assign_outputs(Linker *linker) {
     if (!add_to_output(linker, text, &linker->image_header)) return false;
     memmove(text->sections + 1, text->sections, (text->count - 1) * sizeof(*text->sections));
     text->sections[0] = &linker->image_header;
-    linker->relocatable_image = options->image_relocatable && linker->machine == MACHINE_AARCH64;
+    linker->relocatable_image = options->image_relocatable &&
+                                (linker->machine == MACHINE_AARCH64 || linker->machine == MACHINE_RISCV);
   }
   /* The board's stack and heap reserved in the image follow .bss. */
   uint64_t sizes[2] = {options ? options->stack_reserve : 0, options ? options->heap_reserve : 0};
@@ -1891,6 +1892,10 @@ static void define_absolute(Linker *linker, const char *name, uint64_t value) {
 }
 static bool define_board_symbols(Linker *linker) {
   const DynLinkOptions *o = linker->options;
+  /* The offset of a Linux Image's relocation table (write_output), 0 in
+     every other image, linker scripts' included. */
+  if (linker->machine == MACHINE_AARCH64 || linker->machine == MACHINE_RISCV)
+    define_absolute(linker, "__dyn_image_relocations", 0);
   if (!o) return true;
   for (size_t i = 0; i < o->value_count; ++i) define_absolute(linker, o->values[i].name, o->values[i].value);
   /* 1 when the board's heap is found at boot (heap.boot), set by a value. */
@@ -2068,6 +2073,15 @@ static bool relocate_riscv(Linker *linker, LinkSection *section, const LinkRela 
     return fail(linker, "relocation outside its section in '%s'%s", section->object->path, "");
   uint64_t target = value + rela->addend;
   int64_t relative = (int64_t)(target - (section->address + rela->offset));
+  /* A Linux Image that relocates itself lists its 64-bit addresses and
+     cannot have the image's address in an instruction or a 32-bit word. */
+  if (linker->relocatable_image && !debug) {
+    if (type == R_RISCV_64 && !efi_fixup(linker, section->address + rela->offset, target)) return false;
+    if ((type == R_RISCV_32 || type == R_RISCV_HI20 || type == R_RISCV_LO12_I || type == R_RISCV_LO12_S) &&
+        target >= linker->base && target <= linker->image_top)
+      return fail(linker, "a Linux Image relocates itself: '%s' takes an absolute address of %s (lui or a 32-bit word)",
+                  section->object->path, symbol ? symbol->name : "the image");
+  }
   if ((type == R_RISCV_CALL || type == R_RISCV_CALL_PLT || type == R_RISCV_JAL) && symbol && symbol->plt)
     relative = (int64_t)(plt_address + (uint64_t)(symbol->plt - 1) * 16 + rela->addend - (section->address + rela->offset));
   if (type == R_RISCV_PCREL_LO12_I || type == R_RISCV_PCREL_LO12_S) {
@@ -2808,8 +2822,9 @@ static bool write_linux_image(Linker *linker, const uint8_t *image, const Segmen
       return fail(linker, "a Linux Image needs every segment after its header, loaded where it runs%s%s", "", "");
     if (segments[i].address + segments[i].file_size > end) end = segments[i].address + segments[i].file_size;
   }
-  /* arm64: the relocation table, {link base, count, u32 offsets from the
-     base}, for _start to add the load offset to each 64-bit address. */
+  /* arm64 and riscv64: the relocation table, {link base, count, u32
+     offsets from the base}, for _start to add the load offset to each
+     64-bit address. */
   uint64_t table_size = linker->relocatable_image ? 16 + 4 * (uint64_t)linker->efi_fixup_count : 0;
   if (linker->relocatable_image) {
     if (linker->relocation_table < end) return fail(linker, "the Linux Image's relocation table overlaps it%s%s", "", "");
@@ -2892,20 +2907,18 @@ static bool write_output(Linker *linker, const char *entry_name) {
   }
   plt_address = linker->outputs[OUT_PLT].address + (linker->lazy_plt ? 16 : 0);
   define_linker_symbols(linker, segments + before, image_segments);
-  /* An arm64 Linux Image's relocation table follows its file bytes (in
+  /* A relocatable Linux Image's relocation table follows its file bytes (in
      memory .bss and the reserves take later, after the start runtime
      applied it); __dyn_image_relocations is its offset from the image's
-     start, 0 in every other image. */
+     start (define_board_symbols makes it 0 in every other image). */
   if (linker->relocatable_image) {
     uint64_t file_end = linker->base;
     for (size_t i = before; i < before + image_segments; ++i)
       if (segments[i].file_size && segments[i].address + segments[i].file_size > file_end)
         file_end = segments[i].address + segments[i].file_size;
     linker->relocation_table = align_up(file_end, 8);
+    define_absolute(linker, "__dyn_image_relocations", linker->relocation_table - linker->base);
   }
-  if (linker->machine == MACHINE_AARCH64)
-    define_absolute(linker, "__dyn_image_relocations",
-                    linker->relocatable_image ? linker->relocation_table - linker->base : 0);
   if (!define_board_symbols(linker)) return false;
   return write_image(linker, entry_name, segments, segment_count, phdr_count, header_size);
 }

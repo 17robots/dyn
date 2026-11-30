@@ -536,6 +536,8 @@ dyn_boot_hart: .quad 0
 dyn_boot_dtb: .quad 0
 // The offset of a Linux Image's relocation table (see _start), an absolute
 // value the linker defines: not an address, so never relocated itself.
+// Weak, so an external linker (which defines no such symbol) gives 0.
+.weak __dyn_image_relocations
 .Limage_relocations: .quad __dyn_image_relocations
 .bss
 .p2align 12

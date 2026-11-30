@@ -528,7 +528,7 @@ int dyn_link_executable_objects(const DynContext *context,
     }
     if (board && (board->linux_image || board->efi_image)) {
       options.efi = board->efi_image;
-      options.image_relocatable = board->linux_image && !board->runtime_none && !strcmp(board->target, "aarch64-none");
+      options.image_relocatable = board->linux_image && !board->runtime_none;
       snprintf(image_temporary, sizeof(image_temporary), "%s.image", temporary);
       snprintf(elf_output, sizeof(elf_output), "%s.elf", output_path);
       options.image_path = image_temporary;
