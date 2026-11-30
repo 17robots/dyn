@@ -145,6 +145,17 @@ Additions only; nothing here changes existing code.
   the live values. Each slot costs 8 bytes beside its value; the check is
   two compares. See the collections guide.
 
+- `dyn vet` reports a pointer or slice from an arena used after the arena
+  took that memory back: after `mem.arena_rewind` to a mark taken before
+  it, `arena_reset` or `arena_release`, in the same block. A function takes
+  memory back when it adds to its parameter's `generation` field, so your
+  own arenas get the check too; nothing is known by name.
+- `--check-lifetimes` now also keeps the newest 256 released arena blocks
+  reserved with no access, so a pointer into a released arena faults
+  instead of reading the next arena's memory at the same address, and on
+  Windows it decommits rewound pages as Linux and macOS protect them.
+  Without the flag nothing changes. Documented in the debugging guide.
+
 ## 0.1.0-preview.51
 
 One breaking release: the bare-metal and OS-development work, then the

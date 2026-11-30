@@ -10,6 +10,12 @@ fn mapping_allocate(size: usize) Mapping {
 fn mapping_release(bytes: []u8) isize {
   return sys.syscall2(sys.Munmap, &bytes[0], bytes.len)
 }
+// Drops a mapping's pages but keeps its addresses, with no access: a fixed
+// PROT_NONE anonymous mapping over it (MAP_PRIVATE|MAP_FIXED|MAP_ANON).
+fn mapping_retire(bytes: []u8) bool {
+  base := #cast(isize, #cast(usize, &bytes[0]))
+  return sys.syscall6(sys.Mmap, &bytes[0], bytes.len, 0, 4114, -1, 0) == base
+}
 // The whole mapping is committed at creation.
 fn mapping_commit(bytes: []u8, from: usize, to: usize) bool {
   return true

@@ -698,7 +698,7 @@ static bool sema_commit_part(SemaPlan *plan, uint32_t ci, unsigned *errors, uint
     static const DynType bases[4] = {DYN_TYPE_POINTER_BASE, DYN_TYPE_ARRAY_BASE, DYN_TYPE_SLICE_BASE, DYN_TYPE_FN_BASE};
     (void)sema_commit_type(plan, c, bases[c->created[i].kind] + c->created[i].index);
   }
-  size_t to[3];
+  size_t to[3] = {0, 0, 0};
   for (unsigned k = 0; k < 3; ++k) {
     to[k] = *sema_count(a, k);
     uint32_t length = sema_part_length(part, k);

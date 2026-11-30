@@ -20,6 +20,11 @@ fn mapping_release(bytes: []u8) isize {
   if arena_virtual_free(&bytes[0], 0, 32768) == 0 { return #cast(isize, arena_last_error()) }
   return 0
 }
+// Decommits a mapping (MEM_DECOMMIT): its pages are dropped, its addresses
+// stay reserved, and any access faults.
+fn mapping_retire(bytes: []u8) bool {
+  return arena_virtual_free(&bytes[0], bytes.len, 16384) != 0
+}
 
 // No advice on this target.
 fn mapping_sparse(bytes: []u8) {
@@ -28,12 +33,27 @@ fn mapping_sparse(bytes: []u8) {
 
 extern fn rt_lifetime_checks "dyn_lifetime_checks_enabled"() bool
 
+// Inaccessible: the whole pages inside bytes[from..to] are decommitted, so
+// any access faults. Accessible again: the pages touching it are committed
+// again, zero-filled, which pushes allow for.
 fn mapping_protect(bytes: []u8, from: usize, to: usize, accessible: bool) bool {
-  _ = bytes
-  _ = from
-  _ = to
-  _ = accessible
-  return true
+  if bytes.len == 0 || to <= from || to > bytes.len { return true }
+  base := #cast(usize, &bytes[0])
+  start := base + from
+  end := base + to
+  limit := base + bytes.len
+  if accessible {
+    pstart := start & ~#cast(usize, 4095)
+    pend := (end + 4095) & ~#cast(usize, 4095)
+    if pend > limit { pend = limit }
+    if pend <= pstart { return true }
+    return arena_virtual_alloc(#cast(rawptr, pstart), pend - pstart, 4096, 4) != nil
+  }
+  pstart := (start + 4095) & ~#cast(usize, 4095)
+  pend := (end + 4095) & ~#cast(usize, 4095)
+  if pend > limit { pend = limit }
+  if pend <= pstart { return true }
+  return arena_virtual_free(#cast(rawptr, pstart), pend - pstart, 16384) != 0
 }
 
 fn mapping_thread_id() u64 {

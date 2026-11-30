@@ -27,7 +27,7 @@ void dyn_cli_help(const char *command) {
       "  --jobs <1..256>  --max-work <positive frontend work units>\n"
       "  --cpu <generic|native>  --opt-level <1|2|3>  --opt-remarks\n"
       "  --check-overflow  (panic when + - * << or negation in the program's own code overflows)\n"
-      "  --check-lifetimes  (enable hardened arena PROT_NONE, poison, and thread-affinity checks)\n"
+      "  --check-lifetimes  (stale arena memory faults: rewound pages and released blocks inaccessible, poison, thread affinity)\n"
       "  --race  (instrument shared memory reads/writes for dynamic data-race detection)\n"
       "  --no-float  (reject float code; generated code uses no FP or SIMD registers)\n"
       "  --filter <substring>  (filter tests/benchmarks/fuzz targets by name)\n"

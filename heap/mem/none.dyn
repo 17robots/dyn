@@ -81,6 +81,12 @@ fn mapping_sparse(bytes: []u8) {
   _ = bytes
 }
 
+// No way to keep an address while dropping its memory: release at once.
+fn mapping_retire(bytes: []u8) bool {
+  _ = bytes
+  return false
+}
+
 fn mapping_protect(bytes: []u8, from: usize, to: usize, accessible: bool) bool {
   _ = bytes
   _ = from

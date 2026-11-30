@@ -110,6 +110,10 @@ It also checks failure handling by shape:
 - A struct copied with `copy := original`, with both copies then passed by
   mutable pointer to the same function, such as `fs.close(&file)` and
   `fs.close(&copy)`. Whatever it releases is released twice.
+- A pointer or slice from an arena used after the arena took that memory
+  back: after `mem.arena_rewind` to an earlier mark, `arena_reset` or
+  `arena_release`, in the same block. `--check-lifetimes` finds the rest at
+  run time; see [debugging](debugging.md#stale-arena-memory).
 
 Editors flag unused parameters except those named with a leading `_`, such as
 `_signal` in a callback that ignores it.

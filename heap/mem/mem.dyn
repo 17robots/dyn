@@ -9,6 +9,15 @@
 //
 // Reset or rewind invalidates affected allocations. Reuse of individual
 // objects is intrusive: see core/container/list free lists.
+//
+// Finding stale use: build with --check-lifetimes (any build mode) and every
+// arena poisons what a rewind or reset takes back with 0xDD, makes its whole
+// OS pages inaccessible, and keeps the newest released OS blocks reserved
+// with no access, so a stale pointer faults instead of reading the next
+// arena's data. Without the flag none of it runs; arena_enable_protect turns
+// on the page part for one arena. dyn vet reports the stale uses it can see.
+
+use atomic "core/sync/atomic"
 
 // An arena is a chain of blocks. Each block starts with an Arena header, so a
 // *Arena refers to its backing header. Do not copy the public header or use
@@ -40,7 +49,8 @@ pub nocopy struct Arena {
   fixed_buffer: bool,
   // First block only. Opt-in diagnostic scribble; does not make expired pointers safe.
   poison_on_rewind: bool,
-  // First block only. Opt-in PROT_NONE trapping on rewound/reset OS pages.
+  // First block only. Opt-in: rewound and reset whole OS pages, and released
+  // OS blocks, become inaccessible (see quarantine).
   protect_on_rewind: bool,
   // First block only. Opt-in thread-affinity check on push/rewind/release.
   check_thread: bool,
@@ -132,7 +142,10 @@ fn arena_check_thread(arena: *const Arena) {
   }
 }
 
-// Enables PROT_NONE trapping on rewound/reset OS pages for this arena.
+// Makes rewound and reset whole OS pages of this arena inaccessible, and
+// keeps its released OS blocks reserved with no access, as --check-lifetimes
+// does for every arena. Costs a system call per rewind and per push into
+// protected pages; for finding stale pointers, not for production.
 pub fn arena_enable_protect(arena: *Arena) {
   arena.protect_on_rewind = true
 }
@@ -255,10 +268,35 @@ fn new_block(source: *const Source, size: usize, base: usize) *Arena {
   return block_init(bytes, base, false, bytes.len, false)
 }
 
+// With protect_on_rewind, the newest released OS blocks stay reserved and
+// inaccessible here, their pages dropped, so a pointer into one faults even
+// after the OS would have given the address to a new arena. The oldest of
+// QuarantineSlots goes back to the OS when another comes in. Targets with no
+// way to drop pages but keep the address (bare metal, wasm) release at once.
+const QuarantineSlots: usize = 256
+quarantine: [256][]u8
+quarantine_next: usize
+quarantine_lock: atomic.SpinLock
+
+fn quarantine_block(bytes: []u8) bool {
+  if !mapping_retire(bytes) { return false }
+  atomic.lock(&quarantine_lock)
+  slot := quarantine_next % QuarantineSlots
+  oldest := quarantine[slot]
+  quarantine[slot] = bytes
+  quarantine_next += 1
+  atomic.unlock(&quarantine_lock)
+  if oldest.len != 0 && mapping_release(oldest) != 0 {
+    #panic("cannot release arena memory")
+  }
+  return true
+}
+
 // Returns a block to where it came from.
 fn give_block(arena: *const Arena, block: *Arena) {
   bytes := block.data
   if block.owns_memory {
+    if arena.protect_on_rewind && quarantine_block(bytes) { return }
     if mapping_release(bytes) != 0 {
       #panic("cannot release arena memory")
     }
