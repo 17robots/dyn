@@ -2,6 +2,7 @@
 // work charging match the C parser byte for byte so the dumps can be compared.
 use "core/bytes"
 use "heap/mem"
+use slices "core/slice"
 
 const None: u32 = 0xFFFFFFFF
 const MaxDepth: u32 = 1024
@@ -46,7 +47,7 @@ fn append_grow<T>(items: *[]T, count: *usize, arena: *mem.Arena, value: T) usize
       capacity = 8
     }
     grown := mem.push_array<T>(arena, capacity)
-    _ = mem.copy(grown, items.*[..count.*])
+    _ = slices.copy(grown, items.*[..count.*])
     items.* = grown
   }
   items.*[count.*] = value

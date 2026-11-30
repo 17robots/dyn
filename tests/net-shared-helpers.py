@@ -15,6 +15,7 @@ use hpack "core/net/http/hpack"
 use html "heap/html"
 use io "heap/io"
 use mem "heap/mem"
+use "core/slice"
 use net "std/net"
 use parse "core/parse"
 use url "heap/net/url"
@@ -49,7 +50,7 @@ struct Capture { data: [256]u8, used: usize, fail_after: usize }
 fn capture_write(data: rawptr, source: []const u8) usize!io.IoErr {
   capture := #cast(*Capture, data)
   if capture.used + source.len > capture.fail_after { fail .Capacity }
-  _ = mem.copy(capture.data[capture.used..], source)
+  _ = slice.copy(capture.data[capture.used..], source)
   capture.used += source.len
   return source.len
 }

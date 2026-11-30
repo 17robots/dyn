@@ -11,6 +11,7 @@ ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 SOURCE=r'''use edit "heap/text/edit"
 use mem "heap/mem"
+use "core/slice"
 use bytes "core/bytes"
 use events "vendor/window/events"
 fn check(ok: bool, why: []const u8) { if !ok { #panic(why) } }
@@ -47,7 +48,7 @@ fn main() {
   again := snapshot(&tracker, 7, "hé world", 3, 3, edit.Cause.Other)
   check(!broken(first.failure) && again.value.token == first.value.token,"stable publication")
   storage: [64]u8
-  _ = mem.copy(storage[..9],"hé world")
+  _ = slice.copy(storage[..9],"hé world")
   buffer := edit.Buffer{storage:storage[..],length:9,cursor:3,anchor:3,token:first.value.token}
   replacement := edit.Replacement{start:3,end:9,text:"😀",token:first.value.token}
   mark := mem.arena_mark(arena)
@@ -63,14 +64,14 @@ fn main() {
   check(apply(arena,&buffer,&replacement).kind == Kind.InvalidInput && buffer.length == 7 && buffer.token == next.value.token && bytes.equal(storage[..7],"hé😀"),"split codepoint rejected without mutation")
   replacement = edit.Replacement{start:0,end:0,text:"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",token:buffer.token}
   check(apply(arena,&buffer,&replacement).kind == Kind.Capacity && bytes.equal(storage[..7],"hé😀"),"capacity failure preserves bytes")
-  _ = mem.copy(storage[..6],"abcdef")
+  _ = slice.copy(storage[..6],"abcdef")
   buffer = edit.Buffer{storage:storage[..],length:6,cursor:3,anchor:0,token:99}
   replacement = edit.Replacement{start:0,end:3,text:storage[..2],token:99}
   check(apply(arena,&buffer,&replacement).kind == Kind.Ok && bytes.equal(storage[..buffer.length],"abdef"),"aliased replacement")
   scratch_backing: [64 + mem.ArenaBufferOverhead]u8
   scratch := mem.arena_from_buffer(scratch_backing[..])
   scratch_bytes := scratch.data[mem.ArenaHeader..]
-  _ = mem.copy(scratch_bytes[..6],"abcdef")
+  _ = slice.copy(scratch_bytes[..6],"abcdef")
   scratch.poison_on_rewind = true
   buffer = edit.Buffer{storage:scratch_bytes[..16],length:6,cursor:0,anchor:0,token:99}
   replacement = edit.Replacement{start:0,end:1,text:"new",token:99}
@@ -98,7 +99,7 @@ fn main() {
   event.text[0] = 'z'
   check(!broken(complete.failure) && complete.ready && complete.value.text.len==260 && complete.value.token == 8589934609 && complete.value.text[256] == 0xf0,"owned complete transaction")
   large: [512]u8
-  _ = mem.copy(large[..3],"old")
+  _ = slice.copy(large[..3],"old")
   buffer = edit.Buffer{storage:large[..],length:3,cursor:3,anchor:3,token:complete.value.token}
   check(apply(arena,&buffer,&complete.value).kind == Kind.Ok && buffer.length==260 && large[259]==0x80,"assembled transaction applies")
   event = events.Event{kind:events.Kind.Edit,key:1,width:2,text_length:1}
@@ -123,7 +124,7 @@ for _ in range(64):
     original=''.join(chars).encode();start=len(''.join(chars[:low]).encode());end=len(''.join(chars[:high]).encode())
     expected=original[:start]+incoming+original[end:]
     GOLDEN+=' if true { storage: [128]u8\n'
-    GOLDEN+=f' _ = mem.copy(storage[..{len(original)}],{literal(original)})\n'
+    GOLDEN+=f' _ = slice.copy(storage[..{len(original)}],{literal(original)})\n'
     GOLDEN+=f' buffer := edit.Buffer{{storage:storage[..],length:{len(original)},cursor:{start},anchor:{end},token:37}}\n'
     GOLDEN+=f' replacement := edit.Replacement{{start:{start},end:{end},text:{literal(incoming)},token:37}}\n'
     GOLDEN+=f' check(apply(arena,&buffer,&replacement).kind == Kind.Ok && bytes.equal(storage[..buffer.length],{literal(expected)}) && buffer.cursor=={start+len(incoming)},"Python independent slice oracle")\n }}\n'

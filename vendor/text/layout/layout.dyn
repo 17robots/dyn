@@ -5,6 +5,7 @@ use utf8 "core/unicode/utf8"
 use unicode "heap/unicode"
 use hb "vendor/harfbuzz"
 use bidi "vendor/fribidi"
+use "core/slice"
 
 // HarfBuzz fonts use 26.6 pixel positions. data identifies the caller's raster
 // owner; select receives a complete extended grapheme, never a partial mark.
@@ -69,7 +70,7 @@ fn shape(arena: *mem.Arena, api: *const hb.Api, text: []const u8, clusters: []Cl
   soft := show_soft && context_text.len >= 2 && context_text[context_text.len - 2] == 194 && context_text[context_text.len - 1] == 173
   if soft {
     visible := mem.push_bytes(arena, context_text.len - 1)
-    _ = mem.copy(visible[..visible.len - 1], context_text[..context_text.len - 2])
+    _ = slice.copy(visible[..visible.len - 1], context_text[..context_text.len - 2])
     visible[visible.len - 1] = 45
     context_text = visible
   }
@@ -467,7 +468,7 @@ pub fn build(arena: *mem.Arena, source: []const u8, font: Font, api: *const hb.A
   kind := paragraph(&output, api, bidi_api, source[begin..], begin, font, options)
   if kind != .None { fail problem_err(kind) }
   text := mem.push_bytes(arena, source.len)
-  _ = mem.copy(text, source)
+  _ = slice.copy(text, source)
   glyphs := mem.push_array<Glyph>(arena, output.glyph_count)
   lines := mem.push_array<Line>(arena, output.line_count)
   node := output.first

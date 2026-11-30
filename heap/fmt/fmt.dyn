@@ -3,6 +3,7 @@
 
 use mem "heap/mem"
 use reflect "core/reflect"
+use "core/slice"
 
 // Writes into storage. A write that does not fit leaves the buffer as it was
 // before that write and stops it: later writes do nothing, so the text never
@@ -380,7 +381,7 @@ fn put_u64_width(state: *Buffer, value: u64, width: usize, padding: u8) bool {
 
 fn copy_out(arena: *mem.Arena, text: []const u8) []u8 {
   output := mem.push_bytes(arena, text.len)
-  _ = mem.copy(output, text)
+  _ = slice.copy(output, text)
   return output
 }
 

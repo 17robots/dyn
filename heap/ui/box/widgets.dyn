@@ -3,6 +3,7 @@
 
 use utf8 "core/unicode/utf8"
 use unicode_text "heap/unicode"
+use "core/slice"
 
 // A box that lays its children left to right.
 pub fn row(state: *State, label: []const u8) *Box {
@@ -204,7 +205,7 @@ fn insert(state: *State, storage: []u8, edit: *Edit, text: []const u8) bool {
     if byte == 0 || byte == 10 || byte == 13 { return false }
   }
   replacement := mem.push_bytes(state.frame, text.len)
-  _ = mem.copy(replacement, text)
+  _ = slice.copy(replacement, text)
   remove(storage, edit, low, high)
   edit.cursor = low
   index := edit.length
@@ -466,7 +467,7 @@ pub fn text_field(state: *State, label: []const u8, storage: []u8, edit: *Edit) 
         high = edit.length
       }
       copied := mem.push_bytes(state.frame, high - low)
-      _ = mem.copy(copied, storage[low..high])
+      _ = slice.copy(copied, storage[low..high])
       state.copied = copied
       if input.cut && high != low {
         remove(storage, edit, low, high)
@@ -493,7 +494,7 @@ pub fn text_field(state: *State, label: []const u8, storage: []u8, edit: *Edit) 
   focused = state.focused == box.key
   result.focused = focused
   shown := mem.push_bytes(state.frame, edit.length)
-  _ = mem.copy(shown, storage[..edit.length])
+  _ = slice.copy(shown, storage[..edit.length])
   box.text = shown
   composing := state.input.composition
   if !focused || !utf8.valid(composing) {
@@ -507,9 +508,9 @@ pub fn text_field(state: *State, label: []const u8, storage: []u8, edit: *Edit) 
     // Preview the replacement as one text run. Overlaying a second label
     // would draw preedit on top of the unchanged suffix beneath it.
     preview := mem.push_bytes(state.frame, edit.length - (high - low) + composing.len)
-    _ = mem.copy(preview[..low], storage[..low])
-    _ = mem.copy(preview[low..low + composing.len], composing)
-    _ = mem.copy(preview[low + composing.len..], storage[high..edit.length])
+    _ = slice.copy(preview[..low], storage[..low])
+    _ = slice.copy(preview[low..low + composing.len], composing)
+    _ = slice.copy(preview[low + composing.len..], storage[high..edit.length])
     box.text = preview
     caret_x = state.measure(state.measure_data, storage[..low])
     cursor := composing.len

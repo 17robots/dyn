@@ -31,3 +31,10 @@ person.
   `member_count` is `fields.len` or `variants.len`, `parameter_count` is
   `arguments.len`, and `result_id` is `element_id`. A `case` on `TypeKind`
   that lists every variant needs `.Rawptr` and `.Any`.
+
+## Library
+
+- `mem.copy`, `mem.move`, `mem.swap` → `slice.copy`, `slice.move`,
+  `slice.swap` (`dyn fix`). `core/slice`'s `copy` and `move` now panic on a
+  short destination: a call that relied on copying only what fits must slice
+  its source. `mem.clear(p)` → `#init(p)`, or `slice.zero(items)`.

@@ -1,3 +1,4 @@
+use "core/slice"
 struct Matrix { xx: f64, yx: f64, xy: f64, yy: f64 }
 const identity_matrix: Matrix = Matrix{ xx: 1.0, yy: 1.0 }
 fn transformed(point: Point, matrix: Matrix) Point {
@@ -113,10 +114,10 @@ fn composite_outline(arena: *mem.Arena, face: *const Face, data: []const u8, ori
     }
     old_count := result.points.len
     points := mem.push_array<Point>(arena, old_count + child.points.len)
-    _ = mem.copy(points[..old_count], result.points)
-    _ = mem.copy(points[old_count..], child.points)
+    _ = slice.copy(points[..old_count], result.points)
+    _ = slice.copy(points[old_count..], child.points)
     ends := mem.push_array<usize>(arena, result.ends.len + child.ends.len)
-    _ = mem.copy(ends[..result.ends.len], result.ends)
+    _ = slice.copy(ends[..result.ends.len], result.ends)
     for i in 0..child.ends.len {
       ends[result.ends.len + i] = old_count + child.ends[i]
     }

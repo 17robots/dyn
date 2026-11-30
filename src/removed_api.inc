@@ -9,6 +9,8 @@ typedef struct RemovedApi {
   const char *module, *member, *rename, *hint;
 } RemovedApi;
 static const RemovedApi removed_apis[] = {
+  /* The pre-freeze cleanup */
+  {"heap/mem", "clear", NULL, "use #init(pointer) for a fresh value, or slice.zero(items) to zero a slice"},
   /* heap/mem: the lean arena core */
   {"heap/mem", "push_bytes_uninit", "push_bytes", "use mem.push_bytes(arena, count)"},
   {"heap/mem", "arena_remaining", "arena_room", "use mem.arena_room(arena), the largest push that cannot run out"},
@@ -167,6 +169,11 @@ typedef struct MovedApi {
   const char *hint;
 } MovedApi;
 static const MovedApi moved_apis[] = {
+  /* The pre-freeze cleanup: one copy and move, which panic on a short
+     destination. */
+  {"heap/mem", "copy", "core/slice", "copy", true, NULL},
+  {"heap/mem", "move", "core/slice", "move", true, NULL},
+  {"heap/mem", "swap", "core/slice", "swap", true, NULL},
   /* heap/strings: byte searches live in core/bytes */
   {"heap/strings", "equal", "core/bytes", "equal", true, NULL},
   {"heap/strings", "compare", "core/bytes", "compare", true, NULL},

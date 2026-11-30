@@ -3,6 +3,7 @@ use memory "heap/mem"
 use stream "heap/io"
 use "core/bytes"
 use "core/encoding/json/scan"
+use "core/slice"
 
 struct Cursor { source: []const u8, at: usize, failed: bool }
 
@@ -210,7 +211,7 @@ fn decoded_string(arena: *memory.Arena, cursor: *Cursor) []const u8 {
   mark := memory.arena_mark(arena)
   output := memory.push_bytes(arena, end - start)
   if body.escape == end {
-    _ = memory.copy(output, source[start..end])
+    _ = slice.copy(output, source[start..end])
     cursor.at = end + 1
     return output
   }

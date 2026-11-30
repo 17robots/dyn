@@ -2,6 +2,7 @@
 use box "heap/ui/box"
 use math "core/math"
 use utf8 "core/unicode/utf8"
+use "core/slice"
 
 // Text, editing keys, wheel, clipboard, cursors, DPI and event waiting.
 // Typed text uses an X input method when one is available, so dead keys and
@@ -764,7 +765,7 @@ fn clipboard_request(window: *Window, emit_ordered: bool) {
   desktop.owns = desktop.paste_owner == window.handle
   if desktop.owns {
     desktop.incoming_arena = clipboard_arena(desktop.owned_length)
-    _ = mem.copy(mem.push_bytes(desktop.incoming_arena, desktop.owned_length), desktop.owned[..desktop.owned_length])
+    _ = slice.copy(mem.push_bytes(desktop.incoming_arena, desktop.owned_length), desktop.owned[..desktop.owned_length])
     clipboard_finish(window, true)
     return
   }
@@ -824,7 +825,7 @@ fn clipboard_read(window: *Window, incremental: bool) {
     if desktop.incoming_arena == nil {
       desktop.incoming_arena = mem.arena_from_source(mem.pages(clipboard_limit + mem.ArenaHeader))
     }
-    _ = mem.copy(mem.push_bytes(desktop.incoming_arena, count), #slice(data, count))
+    _ = slice.copy(mem.push_bytes(desktop.incoming_arena, count), #slice(data, count))
   }
   if data != nil {
     _ = free(data)
@@ -938,7 +939,7 @@ fn desktop_selection(window: *Window, event: *Event) {
             if transfer.requestor == 0 {
               transfer.arena = clipboard_arena(desktop.owned_length)
               transfer.bytes = mem.push_bytes(transfer.arena, desktop.owned_length)
-              _ = mem.copy(transfer.bytes, desktop.owned[..desktop.owned_length])
+              _ = slice.copy(transfer.bytes, desktop.owned[..desktop.owned_length])
               transfer.requestor = request.requestor
               transfer.property = property
               // Event selection is per connection. This window belongs to the
@@ -988,7 +989,7 @@ pub fn try_set_clipboard(window: *Window, text: []const u8) !io.IoErr {
   }
   arena := clipboard_arena(text.len)
   owned := mem.push_bytes(arena, text.len)
-  _ = mem.copy(owned, text)
+  _ = slice.copy(owned, text)
   desktop := &window.desktop
   _ = set_owner(window.display, desktop.clipboard_atom, window.handle, 0)
   if get_owner(window.display, desktop.clipboard_atom) != window.handle {

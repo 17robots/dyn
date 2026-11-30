@@ -144,6 +144,7 @@ in per-connection storage from `evented.job` (`Config.job_size` bytes):
 
 ```dyn
 use "core/crypto/password"
+use "core/slice"
 use "heap/io"
 use "heap/mem"
 use "std/net/http"
@@ -170,7 +171,7 @@ fn login(response: *http.Response, request: *const http.Request) !io.IoErr {
     try http.respond(response, "too large\n", http.ResponseOptions{ status: http.StatusPayloadTooLarge })
     return
   }
-  job.length = mem.copy(job.password[..], request.body)
+  job.length = slice.copy(job.password[..], request.body)
   // A full pool queue fails the hand-off; answer 503 instead.
   evented.run(response, job, check, answer) catch {
     try http.respond(response, "busy\n", http.ResponseOptions{ status: http.StatusServiceUnavailable })

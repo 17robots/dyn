@@ -71,6 +71,7 @@ use process "std/process"
 use time "std/time"
 use event "std/event"
 use mem "heap/mem"
+use "core/slice"
 use io "heap/io"
 use bytes "core/bytes"
 
@@ -82,7 +83,7 @@ struct Output { storage: [8192]u8, used: usize, raw: [1024]u8, state: u8 }
 fn take(terminal: *pty.Terminal, output: *Output) usize!io.IoErr {
   count := try pty.read(terminal, output.raw[..])
   if output.used > 6144 {
-    _ = mem.copy(output.storage[..1024], output.storage[output.used - 1024..output.used])
+    _ = slice.copy(output.storage[..1024], output.storage[output.used - 1024..output.used])
     output.used = 1024
   }
   for byte in output.raw[..count] {

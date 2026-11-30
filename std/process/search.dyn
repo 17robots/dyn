@@ -1,5 +1,6 @@
 use mem "heap/mem"
 use io "heap/io"
+use "core/slice"
 // Finding a program on the search path, as `which` does.
 
 // What Windows tries when PATHEXT is unset or empty.
@@ -125,12 +126,12 @@ fn has_directory(name: []const u8) bool {
 // that names an executable file: its length, else 0.
 fn candidate(result: []u8, directory: []const u8, name: []const u8, extensions: []const u8) usize {
   if directory.len + name.len + 2 > result.len { return 0 }
-  used := mem.copy(result, directory)
+  used := slice.copy(result, directory)
   if used > 0 && !is_separator(result[used - 1]) {
     result[used] = DirectorySeparator
     used += 1
   }
-  used += mem.copy(result[used..], name)
+  used += slice.copy(result[used..], name)
   if !WindowsPaths || listed_extension(name, extensions) { return executable_at(result, used) }
   at: usize = 0
   for at < extensions.len {
@@ -148,7 +149,7 @@ fn candidate(result: []u8, directory: []const u8, name: []const u8, extensions: 
       }
     }
     if quoted { continue }
-    _ = mem.copy(result[used..], extension)
+    _ = slice.copy(result[used..], extension)
     found := executable_at(result, used + extension.len)
     if found > 0 { return found }
   }

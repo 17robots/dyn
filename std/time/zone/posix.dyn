@@ -1,6 +1,7 @@
 use fs "std/fs"
 use io "heap/io"
 use process "std/process"
+use "core/slice"
 
 // Zone files are small; a larger file is not a zone.
 const tzif_limit: usize = 1048576
@@ -18,9 +19,9 @@ fn read_zone(arena: *mem.Arena, name: []const u8, path: []const u8) Zone!io.IoEr
 fn posix_load(arena: *mem.Arena, name: []const u8) Zone!io.IoErr {
   mark := mem.arena_mark(arena)
   path := mem.push_bytes(arena, zoneinfo_root.len + 1 + name.len)
-  _ = mem.copy(path, zoneinfo_root)
+  _ = slice.copy(path, zoneinfo_root)
   path[zoneinfo_root.len] = '/'
-  _ = mem.copy(path[zoneinfo_root.len + 1..], name)
+  _ = slice.copy(path[zoneinfo_root.len + 1..], name)
   loaded := read_zone(arena, name, path) catch err {
     mem.arena_rewind(arena, mark)
     fail err

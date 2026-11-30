@@ -1,3 +1,4 @@
+use "core/slice"
 #target(pointer_bits: 64)
 // Peers: reaching open streams and WebSockets from any thread through each
 // worker's inbox, and the queued bytes that answer them.
@@ -29,7 +30,7 @@ fn post(worker: *Worker, item: Post, payload: []const u8) !io.IoErr {
   entry := item
   entry.offset = inbox.byte_count[half]
   entry.length = payload.len
-  _ = mem.copy(inbox.bytes[half][entry.offset..entry.offset + entry.length], payload)
+  _ = slice.copy(inbox.bytes[half][entry.offset..entry.offset + entry.length], payload)
   inbox.byte_count[half] += payload.len
   inbox.posts[half][inbox.post_count[half]] = entry
   inbox.post_count[half] += 1
@@ -70,7 +71,7 @@ fn push_bytes(connection: *Connection, source: []const u8) bool {
     _ = grow_output(connection)
   }
   if source.len > connection.output.len - connection.queued { return false }
-  _ = mem.copy(connection.output[connection.queued..connection.queued + source.len], source)
+  _ = slice.copy(connection.output[connection.queued..connection.queued + source.len], source)
   connection.queued += source.len
   return true
 }

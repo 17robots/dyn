@@ -11,6 +11,7 @@ DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
 SOURCE = r'''use box "heap/ui/box"
 use ui "heap/ui"
 use mem "heap/mem"
+use "core/slice"
 use bytes "core/bytes"
 use utf8 "core/unicode/utf8"
 fn check(ok: bool, why: []const u8) { if !ok { #panic(why) } }
@@ -38,7 +39,7 @@ fn main() {
   state := box.push_state(persistent, measure, nil, 16.0)
   app := App{}
   initial := "héllo world"
-  _ = mem.copy(app.storage[..initial.len], initial)
+  _ = slice.copy(app.storage[..initial.len], initial)
   app.edit.length = initial.len
   frame(state, arena, &app, box.Input{})
   frame(state, arena, &app, box.Input{ tab: true })

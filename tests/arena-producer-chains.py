@@ -50,7 +50,7 @@ fn main() {
  check(mem.arena_overlaps_unallocated(f.arena,tail))
  // Malformed input in the free space fails before the overlap check (valid
  // input there panics) and leaves the arena and the input alone.
- _=mem.copy(tail,"Y!==")
+ _=slice.copy(tail,"Y!==")
  mark:=mem.arena_mark(f.arena)
  check(b64_fails(f.arena,tail[..4]) && mem.arena_mark(f.arena)==mark)
  check(bytes.equal(tail[..4],"Y!=="))

@@ -5,6 +5,7 @@
 
 use parse "core/parse"
 use mem "heap/mem"
+use "core/slice"
 pub struct Int { limbs: []const u32, negative: bool }
 
 pub struct Division { quotient: Int, remainder: Int }
@@ -410,7 +411,7 @@ pub fn format(arena: *mem.Arena, value: Int, base: u32) []u8 {
   output := mem.push_bytes(arena, capacity)
   mark := mem.arena_mark(arena)
   work := mem.push_array<u32>(arena, value.limbs.len)
-  _ = mem.copy(work, value.limbs)
+  _ = slice.copy(work, value.limbs)
   length := work.len
   count: usize = 0
   for length != 0 {

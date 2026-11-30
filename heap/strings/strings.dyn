@@ -1,6 +1,7 @@
 use memory "heap/mem"
 use byte_ops "core/bytes"
 use io "heap/io"
+use "core/slice"
 
 // UTF-8 strings are immutable byte slices. Operations work on bytes unless named otherwise.
 
@@ -15,7 +16,7 @@ use io "heap/io"
 // Copies source into arena.
 pub fn clone(arena: *memory.Arena, source: []const u8) []u8 {
   output := memory.push_bytes(arena, source.len)
-  _ = memory.copy(output, source)
+  _ = slice.copy(output, source)
   return output
 }
 
@@ -39,9 +40,9 @@ pub fn join(arena: *memory.Arena, parts: [][]const u8, separator: []const u8) []
   at: usize = 0
   for i in 0..parts.len {
     if i > 0 {
-      at += memory.copy(output[at..], separator)
+      at += slice.copy(output[at..], separator)
     }
-    at += memory.copy(output[at..], parts[i])
+    at += slice.copy(output[at..], parts[i])
   }
   return output
 }
@@ -95,11 +96,11 @@ pub fn replace(arena: *memory.Arena, source: []const u8, needle: []const u8, rep
     next := byte_ops.find(rest, needle)
     if next == rest.len { break }
     end := at + next
-    written += memory.copy(output[written..], source[at..end])
-    written += memory.copy(output[written..], replacement)
+    written += slice.copy(output[written..], source[at..end])
+    written += slice.copy(output[written..], replacement)
     at = end + needle.len
   }
-  written += memory.copy(output[written..], source[at..])
+  written += slice.copy(output[written..], source[at..])
   return output
 }
 
@@ -212,9 +213,9 @@ pub fn list_join(arena: *memory.Arena, list: *const List, separator: []const u8)
   node := list.first
   for node != nil {
     if node != list.first {
-      at += memory.copy(output[at..], separator)
+      at += slice.copy(output[at..], separator)
     }
-    at += memory.copy(output[at..], node.value)
+    at += slice.copy(output[at..], node.value)
     node = node.next
   }
   return output

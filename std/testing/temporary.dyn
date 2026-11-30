@@ -4,6 +4,7 @@ use fs "std/fs"
 use io "heap/io"
 use mem "heap/mem"
 use atomic "core/sync/atomic"
+use "core/slice"
 pub struct TemporaryDirectory { path: []const u8, active: bool }
 // Reserves a private 0700 directory. Its path is in arena. A prefix holding
 // NUL or '/' fails with InvalidInput.
@@ -42,6 +43,6 @@ pub fn temporary_path(arena: *mem.Arena, prefix: []const u8, suffix: []const u8)
     #panic("temporary path longer than 4096 bytes")
   }
   output := mem.push_bytes(arena, state.length)
-  _ = mem.copy(output, format.bytes(&state))
+  _ = slice.copy(output, format.bytes(&state))
   return output
 }

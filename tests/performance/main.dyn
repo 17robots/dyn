@@ -6,6 +6,7 @@ use memory "heap/mem"
 use testing "std/testing"
 use io "heap/io"
 use utf8 "core/unicode/utf8"
+use "core/slice"
 
 struct Entry { key: []const u8, hash: u64, hash_next: *Entry, bytes: [1]u8, value: usize }
 const nil_entry: Entry = Entry{}
@@ -25,7 +26,7 @@ fn main() {
     haystack[32767] = #cast(u8, (97 + iteration % 2))
     checksum += #cast(i64, search.find(pattern, haystack[..]))
     checksum += #cast(i64, bytes.find(haystack[..], needle[..]))
-    _ = memory.copy(copied[..], haystack[..128])
+    _ = slice.copy(copied[..], haystack[..128])
     copied[iteration % 128] = #cast(u8, (96 + iteration % 3))
     checksum += #cast(i64, bytes.compare(copied[..], haystack[..128]))
     encoded[3] = #cast(u8, (128 + iteration % 64))

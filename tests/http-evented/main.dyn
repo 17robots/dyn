@@ -14,6 +14,7 @@ use "std/net/http/evented"
 use "std/process"
 use "std/time"
 use "core/sync/atomic"
+use "core/slice"
 
 const WorkerCount: usize = 2
 const BigSize: usize = 200 * mem.KiB
@@ -38,14 +39,14 @@ fn limited_handshake(session: rawptr) evented.TransportIo {
   return evented.TransportIo{}
 }
 fn limited_read(session: rawptr, output: []u8) evented.TransportIo {
-  result := net.try_receive(#cast(isize, session), output, 0) catch { return evented.TransportIo{ status: evented.TransportStatus.Failed } }
-  if result.blocked { return evented.TransportIo{ status: evented.TransportStatus.WouldRead } }
-  if result.count == 0 { return evented.TransportIo{ status: evented.TransportStatus.End } }
+  result := net.try_receive(#cast(isize, session), output, 0) catch { return evented.TransportIo{ status: .Failed } }
+  if result.blocked { return evented.TransportIo{ status: .WouldRead } }
+  if result.count == 0 { return evented.TransportIo{ status: .End } }
   return evented.TransportIo{ count: result.count }
 }
 fn limited_write(session: rawptr, source: []const u8) evented.TransportIo {
-  result := net.try_send(#cast(isize, session), source, 0) catch { return evented.TransportIo{ status: evented.TransportStatus.Failed } }
-  if result.blocked { return evented.TransportIo{ status: evented.TransportStatus.WouldWrite } }
+  result := net.try_send(#cast(isize, session), source, 0) catch { return evented.TransportIo{ status: .Failed } }
+  if result.blocked { return evented.TransportIo{ status: .WouldWrite } }
   return evented.TransportIo{ count: result.count }
 }
 fn limited_close(session: rawptr) { _ = session }
@@ -109,7 +110,7 @@ fn handle(response: *http.Response, request: *const http.Request, app: *App) !io
     invalid := false
     http.respond_buffered(response, 1, http.ResponseOptions{ headers: bad_headers[..] }) catch { invalid = true }
     if !invalid { #panic("invalid header succeeded") }
-    _ = mem.copy(body, app.big)
+    _ = slice.copy(body, app.big)
     length := BigSize
     if bytes.equal(request.path, "/buffered-empty") { length = 0 }
     good_headers: [1]http.Header = [http.Header{ name: "X-Buffered", value: "yes" }]
@@ -190,7 +191,7 @@ fn handle(response: *http.Response, request: *const http.Request, app: *App) !io
   if bytes.equal(request.path, "/cookies") {
     cookies: [2]http.Cookie = [
       http.Cookie{ name: "theme", value: "dark", path: "/" },
-      http.Cookie{ name: "sid", value: "abc", http_only: true, same_site: http.SameSite.Lax },
+      http.Cookie{ name: "sid", value: "abc", http_only: true, same_site: .Lax },
     ]
     body: []const u8 = "plain\n"
     if http.query_has(request, "debug") {

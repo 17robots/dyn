@@ -2,6 +2,7 @@ use "core/enums"
 use mem "heap/mem"
 use parse "core/parse"
 use binary "core/encoding/binary"
+use "core/slice"
 pub enum Wire { Varint, Fixed64, Bytes, StartGroup, EndGroup, Fixed32 }
 pub struct Field { number: u32, wire: Wire, value: u64, bytes: []const u8 }
 // Input and field bytes are borrowed. Groups are emitted as explicit start/end
@@ -139,7 +140,7 @@ fn write_fields(output: []u8, fields: []const Field) {
       at += 8
     } else if field.wire == .Bytes {
       at += binary.uleb128_encode(output[at..], field.bytes.len).len
-      _ = mem.copy(output[at..at + field.bytes.len], field.bytes)
+      _ = slice.copy(output[at..at + field.bytes.len], field.bytes)
       at += field.bytes.len
     }
   }

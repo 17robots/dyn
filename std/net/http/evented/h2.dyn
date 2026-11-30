@@ -30,6 +30,7 @@ use qpack "core/net/http/qpack"
 use websocket "std/net/websocket"
 use sync "std/sync"
 use tasks "std/thread/pool"
+use "core/slice"
 
 const Preface: []const u8 = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
 const FrameHead: usize = 9
@@ -796,7 +797,7 @@ fn gather_block(worker: *Worker, connection: *Connection, at: usize, sequence: u
       payload = payload[start..payload.len - pad]
     }
     if payload.len > pool.block.len - used { return pool.block[..0] }
-    used += mem.copy(pool.block[used..], payload)
+    used += slice.copy(pool.block[used..], payload)
     offset += FrameHead + length
   }
   return pool.block[..used]
@@ -826,8 +827,8 @@ fn decode_block(worker: *Worker, connection: *Connection, block: []const u8) usi
     pool.fields[used + 2] = #cast(u8, field.value.len >> 8)
     pool.fields[used + 3] = #cast(u8, field.value.len)
     used += 4
-    used += mem.copy(pool.fields[used..], field.name)
-    used += mem.copy(pool.fields[used..], field.value)
+    used += slice.copy(pool.fields[used..], field.name)
+    used += slice.copy(pool.fields[used..], field.value)
   }
   return used
 }
@@ -1084,7 +1085,7 @@ fn grow_stream(worker: *Worker, index: usize, stream_index: usize, total: usize)
     pool.free_count -= 1
     block := pool.free[pool.free_count]
     storage := pool.backing[block * pool.block_size..(block + 1) * pool.block_size]
-    _ = mem.copy(storage, stream.storage[..stream.head_length + stream.body_length])
+    _ = slice.copy(storage, stream.storage[..stream.head_length + stream.body_length])
     stream.storage = storage
     stream.upload = block + 1
     return
@@ -1178,7 +1179,7 @@ fn on_data(worker: *Worker, index: usize, flags: u8, id: u32, payload: []const u
     }
   } else {
     at := stream.head_length + stream.body_length
-    stream.body_length += mem.copy(stream.storage[at..at + data.len], data)
+    stream.body_length += slice.copy(stream.storage[at..at + data.len], data)
     if stream.declared >= 0 && stream.body_length > #cast(usize, stream.declared) {
       reset_stream(worker, connection, found, ErrorProtocol)
       return
@@ -1332,7 +1333,7 @@ fn h2_output(worker: *Worker, connection: *Connection, stream_index: usize, sour
       if count > room {
         count = room
       }
-      _ = mem.copy(pool.head[pool.head_used..], rest[..count])
+      _ = slice.copy(pool.head[pool.head_used..], rest[..count])
       // The head ends at the first empty line; look from a little before.
       search := pool.head_used
       if search >= 3 {
@@ -1580,7 +1581,7 @@ fn control_scan(worker: *Worker, connection: *Connection) bool {
       continue
     }
     payload: [MaxFrame]u8
-    copied := mem.copy(payload[..length], frame[FrameHead..FrameHead + length])
+    copied := slice.copy(payload[..length], frame[FrameHead..FrameHead + length])
     flags := frame[4]
     id := get_u32(frame[5..9]) & 0x7fffffff
     // Remove the frame before handling it: handling may queue output only.
@@ -1792,7 +1793,7 @@ fn large_begin(worker: *Worker, index: usize, stream_index: usize) {
     keep := pending.len == 0 || slot.body_chunk(slot.body_data, pending)
     stream = &connection.h2.streams[stream_index]
     if stream.upload != 0 {
-      _ = mem.copy(slot.bytes, stream.storage[..stream.head_length])
+      _ = slice.copy(slot.bytes, stream.storage[..stream.head_length])
       give_upload(connection, stream)
       stream.storage = slot.bytes
     }
@@ -1920,7 +1921,7 @@ fn websocket_data(worker: *Worker, connection: *Connection, index: usize, data: 
     websocket_close(worker, connection, index, 1009)
     return
   }
-  stream.websocket_used += mem.copy(buffer[stream.websocket_used..], data)
+  stream.websocket_used += slice.copy(buffer[stream.websocket_used..], data)
   source := FrameSource{ worker: worker, index: connection.index, h2: true, stream: index }
   case receive_frames(source, buffer, &stream.websocket_used, &stream.frames) {
     .Violation => {

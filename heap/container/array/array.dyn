@@ -16,6 +16,7 @@
 // chunk list.
 
 use mem "heap/mem"
+use "core/slice"
 
 // items is the used front of storage.
 pub struct Array<T> {
@@ -61,7 +62,7 @@ fn grow<T>(a: *Array<T>, need: usize) {
     capacity = need
   }
   fresh := mem.push_array<T>(a.arena, capacity)
-  _ = mem.copy(fresh, a.items)
+  _ = slice.copy(fresh, a.items)
   a.storage = fresh
   a.items = fresh[..a.items.len]
 }

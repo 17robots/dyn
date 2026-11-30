@@ -52,6 +52,7 @@ fn main() {
 MAIN = r'''use process "std/process"
 use io "heap/io"
 use mem "heap/mem"
+use "core/slice"
 use time "std/time"
 use bytes "core/bytes"
 use event "std/event"
@@ -267,8 +268,8 @@ fn search_posix(arena: *mem.Arena) {
   check(bytes.ends_with(shell, "/sh"), "sh path")
   check(mem.arena_mark(arena) == mark + shell.len, "only the result stays")
   entries := mem.push_bytes(arena, Fixture.len * 2 + 4)
-  used := mem.copy(entries, "::")
-  used += mem.copy(entries[used..], Fixture)
+  used := slice.copy(entries, "::")
+  used += slice.copy(entries[used..], Fixture)
   entries[used] = 58
   used += 1
   list := entries[..used]
@@ -280,8 +281,8 @@ fn search_posix(arena: *mem.Arena) {
   direct := process.find_executable_in(arena, tool, "") catch { #panic("direct") }
   check(bytes.equal(direct, tool), "a path is itself")
   plain := mem.push_bytes(arena, Fixture.len + 6)
-  _ = mem.copy(plain, Fixture)
-  _ = mem.copy(plain[Fixture.len..], "/plain")
+  _ = slice.copy(plain, Fixture)
+  _ = slice.copy(plain[Fixture.len..], "/plain")
   check(find_in(arena, plain, list).not_found, "a path without execute bits")
 }
 fn search_windows(arena: *mem.Arena) {
@@ -296,9 +297,9 @@ fn search_windows(arena: *mem.Arena) {
   }
   check(bytes.ends_with(lowered, "\\cmd.exe"), "cmd path")
   entries := mem.push_bytes(arena, Fixture.len * 2 + 8)
-  used := mem.copy(entries, ";;\"")
-  used += mem.copy(entries[used..], Fixture)
-  used += mem.copy(entries[used..], "\";")
+  used := slice.copy(entries, ";;\"")
+  used += slice.copy(entries[used..], Fixture)
+  used += slice.copy(entries[used..], "\";")
   list := entries[..used]
   tool := process.find_executable_in(arena, "tool", list) catch { #panic("tool") }
   check(bytes.starts_with(tool, Fixture) && tool.len == Fixture.len + 9, "tool path")
@@ -335,8 +336,8 @@ fn quoting(arena: *mem.Arena) {
     quoted := process.shell_command(arena, tricky[..])
     check(bytes.equal(process.shell_quote(arena, "it's"), "'it'\\''s'"), "shell_quote")
     script := mem.push_bytes(arena, quoted.len + 32)
-    used := mem.copy(script, "printf '<%s>' ")
-    used += mem.copy(script[used..], quoted)
+    used := slice.copy(script, "printf '<%s>' ")
+    used += slice.copy(script[used..], quoted)
     shell: [3][]const u8 = ["/bin/sh", "-c", script[..used]]
     result := process.capture(arena, "/bin/sh", shell[..], process.Options{}, process.CaptureOptions{ timeout_milliseconds: 10000 }) catch { #panic("sh capture") }
     at: usize = 0

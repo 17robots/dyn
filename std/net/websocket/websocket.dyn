@@ -6,6 +6,7 @@ use fmt "heap/fmt"
 use http "std/net/http"
 use parse "core/parse"
 use utf8 "core/unicode/utf8"
+use "core/slice"
 
 // complete is false when input holds only part of a frame: read more.
 pub struct WebSocketFrame { payload: []const u8, opcode: u8, mask: u32, consumed: usize, final: bool, masked: bool, complete: bool }
@@ -244,7 +245,7 @@ fn frame_into(destination: []u8, opcode: u8, payload: []const u8, final: bool, m
       output[i] = payload[i] ^ keys[i & 3]
     }
   } else {
-    _ = mem.copy(output, payload)
+    _ = slice.copy(output, payload)
   }
   return destination[..head.len + payload.len]
 }

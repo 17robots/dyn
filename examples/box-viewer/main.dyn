@@ -22,6 +22,7 @@ use fmt "heap/fmt"
 use time "std/time"
 use png "heap/image/png"
 use "core/parse"
+use "core/slice"
 
 const row_count: usize = 100000
 
@@ -107,7 +108,7 @@ fn build(state: *box.State, app: *App) {
     row := box.build_key(state, box.Clickable | box.DrawText | box.DrawBackground | box.HotAnimation, box.key(list.key, "row") + index, "")
     shown := row_text(text[..], index)
     copied := mem.push_bytes(state.frame, shown.len)
-    _ = mem.copy(copied, shown)
+    _ = slice.copy(copied, shown)
     row.text = copied
     row.width = box.percent(1.0, 0.0)
     row.height = box.pixels(row_height, 1.0)
@@ -133,7 +134,7 @@ fn save(api: *const gl.Api, arena: *mem.Arena, path: []const u8, width, height: 
   rows := mem.push_array<u8>(arena, size)
   stride := #cast(usize, width) * 4
   for y in 0..#cast(usize, height) {
-    _ = mem.copy(rows[y * stride..(y + 1) * stride], raw[(#cast(usize, height) - 1 - y) * stride..(#cast(usize, height) - y) * stride])
+    _ = slice.copy(rows[y * stride..(y + 1) * stride], raw[(#cast(usize, height) - 1 - y) * stride..(#cast(usize, height) - y) * stride])
   }
   encoded := png.encode(arena, rows, #cast(usize, width), #cast(usize, height), 4) catch { #panic("cannot encode the screenshot") }
   fs.write_all(path, encoded) catch { #panic("cannot write the file") }

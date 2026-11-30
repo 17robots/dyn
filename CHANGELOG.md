@@ -382,6 +382,13 @@ each source directory.
   the portable vector library.
 - `union` is documented once, as a reserved word that declares nothing. The
   pointer-free `union` approved on 2026-11-03 was cut before it shipped.
+- (breaking) One `copy` and `move`: `core/slice`'s, which now panic when the
+  destination is shorter than the source instead of copying a prefix (copy a
+  prefix with `slice.copy(destination, source[..n])`). `mem.copy`,
+  `mem.move` and `mem.swap` moved to `core/slice` with the same arguments, and
+  `dyn fix` rewrites them; `mem.clear` is removed (use `#init(pointer)`, or
+  `slice.zero(items)`). `core/slice`'s parameters are named `destination` and
+  `source`.
 - The parser recognizes the expression builtins from the same table,
   `src/builtins.inc`, that the language server reads (`#step` and
   `#syscall` are gone from it), and the language server's snippets indent

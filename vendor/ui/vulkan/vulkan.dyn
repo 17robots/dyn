@@ -3,6 +3,7 @@ use ui "heap/ui"
 use software "heap/ui/software"
 use utf8 "core/unicode/utf8"
 use io "heap/io"
+use "core/slice"
 #link("dyn_ui_vulkan")
 // Headless Vulkan compute renderer. Ordered integer compositing matches the
 // software renderer, including straight alpha over transparent destinations.
@@ -201,7 +202,7 @@ pub fn render(renderer: *Renderer, scratch: *mem.Arena, surface: *software.Surfa
   if surface.stride != width * 4 {
     output = mem.push_array<u8>(scratch, width * height * 4)
     for row in 0..height {
-      _ = mem.copy(output[row * width * 4..(row + 1) * width * 4], surface.pixels[row * surface.stride..row * surface.stride + width * 4])
+      _ = slice.copy(output[row * width * 4..(row + 1) * width * 4], surface.pixels[row * surface.stride..row * surface.stride + width * 4])
     }
   }
   code := native_render(renderer.handle, &words[0], #cast(u32, words.len), &output[0], #cast(u32, surface.width), #cast(u32, surface.height))
@@ -209,7 +210,7 @@ pub fn render(renderer: *Renderer, scratch: *mem.Arena, surface: *software.Surfa
   if code != 1 { fail .Library(#cast(isize, 0)) }
   if surface.stride != width * 4 {
     for row in 0..height {
-      _ = mem.copy(surface.pixels[row * surface.stride..row * surface.stride + width * 4], output[row * width * 4..(row + 1) * width * 4])
+      _ = slice.copy(surface.pixels[row * surface.stride..row * surface.stride + width * 4], output[row * width * 4..(row + 1) * width * 4])
     }
   }
 }

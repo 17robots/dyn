@@ -151,7 +151,7 @@ fn reuse(first_free: **Node, root: *Node, arena: *mem.Arena) *Node {
   if node == &nil_node {
     node = mem.push<Node>(arena)
   } else {
-    mem.clear(node)
+    #init(node)
   }
   list.tree_push_child(root, node)
   return node

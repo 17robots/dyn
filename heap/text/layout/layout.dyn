@@ -3,6 +3,7 @@ use mem "heap/mem"
 use utf8 "core/unicode/utf8"
 use unicode "heap/unicode"
 use math "core/math"
+use "core/slice"
 
 pub enum Align { Left, Center, Right }
 pub struct Font { data: rawptr, advance: fn(rawptr, u32) f64, kerning: fn(rawptr, u32, u32) f64, line_height: i32 }
@@ -55,7 +56,7 @@ pub fn build(arena: *mem.Arena, source: []const u8, font: Font, requested: Optio
     text = try unicode.normalize(arena, source, .NFC)
   } else {
     copied := mem.push_array<u8>(arena, source.len)
-    _ = mem.copy(copied, source)
+    _ = slice.copy(copied, source)
     text = copied
   }
   breaks := try unicode.line_breaks(arena, text)

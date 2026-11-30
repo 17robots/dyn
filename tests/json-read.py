@@ -49,7 +49,7 @@ fn parse(arena: *mem.Arena, source: []const u8) Parsed {
 }'''
 lines=['use json "heap/encoding/json/read"','use mutable "heap/encoding/json"','use mem "heap/mem"', 'use "core/slice"','use "heap/io"','fn require(ok:bool,label:[]const u8) { if !ok { #panic(label) } }','fn more(it:*json.Iterator) bool {\n_=json.next(it)\nreturn !it.ended\n}','fn blocks(arena:*const mem.Arena) usize {\ncount:usize=0\nblock:=arena.current\nfor block!=nil {\ncount+=1\nblock=block.previous\n}\nreturn count\n}',HELPER,MUTABLE,'fn main() {','require(#sizeof(json.Value)==16,"compact value size")','arena:=mem.arena_alloc(mem.MiB)\ndefer mem.arena_release(arena)','_=mem.push_bytes(arena,3)\nprefix_mark:=mem.arena_mark(arena)']
 for i,v in enumerate(values):
- raw=json.dumps(v,ensure_ascii=i%2==0,separators=(',',':')).encode();lines+=['if true {',f'original:={quote(raw)}','input:=mem.push_bytes(arena,original.len)\n_=mem.copy(input,original)','mark:=mem.arena_mark(arena)','result:=parse(arena,input)','require(result.code==0,"valid metadata")','for i in 0..input.len { input[i]=255 }']
+ raw=json.dumps(v,ensure_ascii=i%2==0,separators=(',',':')).encode();lines+=['if true {',f'original:={quote(raw)}','input:=mem.push_bytes(arena,original.len)\n_=slice.copy(input,original)','mark:=mem.arena_mark(arena)','result:=parse(arena,input)','require(result.code==0,"valid metadata")','for i in 0..input.len { input[i]=255 }']
  # errors is not re-exported as Kind; use zero enum via cast.
  lines+=check('result.root',v,'value '+str(i));lines+=['mem.arena_rewind(arena,mark)','mem.arena_rewind(arena,prefix_mark)','}']
 invalid=[b'',b' ',b'01',b'1.',b'1e',b'-',b'true false',b'"x" trailing',b'{"a":}',b'[1,]',b'{"a" 1}',b'"unterminated',b'"bad\\q"',b'"bad\\"',b'"\\u12"',b'"\\u00xz"',b'"\\ud800"',b'"\\udc00"',b'"\\ud800\\u0041"',b'"\xc0\xaf"',b'"\xed\xa0\x80"',b'"\xf4\x90\x80\x80"',b'"\xe2\x82"',b'"\x80"',b'['*257+b'0'+b']'*257,b'1e9999']+[b'"a'+bytes([x])+b'b"' for x in range(32)]
@@ -161,7 +161,7 @@ for raw,size in [(b'{"a":0}',56),(b'[0,1,2,3,4,5]',16)]:
   binary=W/('panic-'+name);subprocess.run([str(DYN),'build',str(P),'--no-cache','--quiet','--output',str(binary),*flags],env=env,check=True,timeout=120)
   result=subprocess.run([str(binary)],capture_output=True,timeout=10);assert result.returncode==101 and b'arena exhausted' in result.stderr,(name,result.returncode,result.stderr)
 # Input in the arena's free space is a caller bug: parse panics.
-(P/'main.dyn').write_text('use json "heap/encoding/json/read"\nuse mem "heap/mem"\nfn main() {\nstorage:[1024]u8\nfixed:=mem.arena_from_buffer(storage[..])\ninput:=fixed.data[mem.ArenaHeader+10..mem.ArenaHeader+20]\n_=mem.copy(input,"[1,2,3,4] ")\n_=json.parse(fixed,input) catch { return }\n}\n')
+(P/'main.dyn').write_text('use json "heap/encoding/json/read"\nuse mem "heap/mem"\nuse "core/slice"\nfn main() {\nstorage:[1024]u8\nfixed:=mem.arena_from_buffer(storage[..])\ninput:=fixed.data[mem.ArenaHeader+10..mem.ArenaHeader+20]\n_=slice.copy(input,"[1,2,3,4] ")\n_=json.parse(fixed,input) catch { return }\n}\n')
 for name,flags in [('debug',[]),('release',['--release'])]:
  binary=W/('alias-'+name);subprocess.run([str(DYN),'build',str(P),'--no-cache','--quiet','--output',str(binary),*flags],env=env,check=True,timeout=120)
  result=subprocess.run([str(binary)],capture_output=True,timeout=10);assert result.returncode!=0 and b'overlaps arena output' in result.stderr,(name,result.returncode,result.stderr)

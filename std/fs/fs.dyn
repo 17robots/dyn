@@ -1,5 +1,6 @@
 use memory "heap/mem"
 use io "heap/io"
+use "core/slice"
 // Files and directories. Every call that can fail returns T!io.IoErr.
 //
 // A file handle is a plain value: copy it freely, and close it once. Closing
@@ -258,7 +259,7 @@ pub fn read_contents(arena: *memory.Arena, file: *File, maximum: usize) []u8!io.
         #panic("arena exhausted: the file does not fit")
       }
       next := memory.push_bytes(arena, wanted)
-      _ = memory.copy(next, output[..total])
+      _ = slice.copy(next, output[..total])
       output = next
       output_mark = memory.arena_mark(arena) - wanted
       output[total] = probe[0]
@@ -412,7 +413,7 @@ pub fn list(arena: *memory.Arena, path: []const u8) []DirectoryEntry!io.IoErr {
       capacity *= 2
     }
     name := memory.push_bytes(arena, entry.name.len)
-    _ = memory.copy(name, entry.name)
+    _ = slice.copy(name, entry.name)
     entries[count] = DirectoryEntry{ name: name, kind: entry.kind }
     count += 1
   }

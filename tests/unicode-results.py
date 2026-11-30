@@ -81,7 +81,7 @@ fn chained(input: []const u8, expected: []const u8, mode: usize, block: usize, p
   require(a.current != a, "forced prior chain")
  }
  owned_input := mem.push_bytes(a, input.len)
- _ = mem.copy(owned_input, input)
+ _ = slice.copy(owned_input, input)
  mark := mem.arena_mark(a)
  used := mem.arena_used(a)
  r := convert(a, owned_input, mode)
@@ -104,7 +104,7 @@ fn bad(input: []const u8, off: usize) {
   prefix := mem.push_bytes(a, 7)
   a.poison_on_rewind = true
   snapshot: [256+mem.ArenaBufferOverhead]u8
-  _ = mem.copy(snapshot[..], backing[..])
+  _ = slice.copy(snapshot[..], backing[..])
   r := convert(a, input, mode)
   require(r.failure.kind != Kind.Ok && r.value.len == 0 && r.failure.kind == Kind.InvalidInput && r.offset == off, "invalid diagnostics")
   require(mem.arena_mark(a) == mem.ArenaHeader + 7, "invalid rollback")
@@ -123,9 +123,9 @@ fn overlap(start: usize, mode: usize) {
  a := mem.arena_from_buffer(backing[..])
  _ = mem.push_bytes(a, 8)
  at := mem.ArenaHeader + start
- _ = mem.copy(a.data[at..], "ABCD")
+ _ = slice.copy(a.data[at..], "ABCD")
  payload := a.data[mem.ArenaHeader..]
- _ = mem.copy(snapshot[..], payload)
+ _ = slice.copy(snapshot[..], payload)
  r := convert(a, a.data[at..at+4], mode)
  require(r.failure.kind != Kind.Ok && r.value.len == 0 && r.failure.kind == Kind.InvalidInput && r.offset == 0, "overlap diagnostics")
  require(mem.arena_mark(a) == mem.ArenaHeader + 8 && bytes.equal(payload, snapshot[..payload.len]), "overlap preserved bytes and mark")

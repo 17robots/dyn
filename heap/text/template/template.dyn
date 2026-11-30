@@ -2,6 +2,7 @@ use byte_ops "core/bytes"
 use stream "heap/io"
 use memory "heap/mem"
 use parse "core/parse"
+use "core/slice"
 
 pub struct Template { source: []const u8 }
 pub struct Field { name: []const u8, value: []const u8 }
@@ -36,7 +37,7 @@ pub fn parse(arena: *memory.Arena, source: []const u8) Template!parse.ParseErr {
     }
   }
   retained := memory.push_bytes(arena, source.len)
-  _ = memory.copy(retained, source)
+  _ = slice.copy(retained, source)
   return Template{ source: retained }
 }
 

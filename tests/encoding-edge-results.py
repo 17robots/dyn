@@ -82,8 +82,8 @@ fn overlap(hex: bool, start: usize) {
   input := "!!!!"
   a := mem.arena_from_buffer(backing[..])
   payload := a.data[mem.ArenaHeader..mem.ArenaHeader + 32]
-  _ = mem.copy(payload[start..], input)
-  _ = mem.copy(snapshot[..], payload)
+  _ = slice.copy(payload[start..], input)
+  _ = slice.copy(snapshot[..], payload)
   _ = mem.push_bytes(a, 4)
   a.poison_on_rewind = true
   if hex {
@@ -197,12 +197,13 @@ fn main() {{
                 print(f'PASS {module} exhaustion panic {mode}', flush=True)
                 # Valid input in the arena's free space is a caller bug: decode panics.
                 (work / 'main.dyn').write_text(f'''use mem "heap/mem"
+use "core/slice"
 use codec "heap/encoding/{module}"
 fn main() {{
   backing: [32 + mem.ArenaBufferOverhead]u8
   arena := mem.arena_from_buffer(backing[..])
   payload := arena.data[mem.ArenaHeader..mem.ArenaHeader + 32]
-  _ = mem.copy(payload[4..], "{encoded}")
+  _ = slice.copy(payload[4..], "{encoded}")
   _ = codec.decode(arena, payload[4..4 + {len(encoded)}]) catch {{ return }}
 }}
 ''')

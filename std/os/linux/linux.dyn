@@ -3,6 +3,7 @@
 use memory "heap/mem"
 use "std/os/linux/sys"
 use "heap/io"
+use "core/slice"
 
 // value, or its failure when it is a negative system result.
 fn check(value: isize) isize!io.IoErr {
@@ -45,7 +46,7 @@ pub fn process_arguments(arena: *memory.Arena) [][]const u8 {
   }
 
   bytes := memory.push_bytes(arena, used)
-  _ = memory.copy(bytes, temporary[..used])
+  _ = slice.copy(bytes, temporary[..used])
   arguments := memory.push_array<[]const u8>(arena, count)
   start: usize = 0
   at: usize = 0

@@ -12,6 +12,7 @@ use "std/net/http/evented"
 use "std/sync"
 use "std/time"
 use "core/sync/atomic"
+use "core/slice"
 
 const WorkerCount: usize = 4
 const NoteCapacity: usize = 64 * mem.KiB
@@ -40,7 +41,7 @@ fn handle_list(response: *http.Response, request: *const http.Request, state: *A
   copy: [NoteCapacity]u8
   sync.lock(&state.notes_lock)
   used := state.notes_used
-  _ = mem.copy(copy[..used], state.notes[..used])
+  _ = slice.copy(copy[..used], state.notes[..used])
   sync.unlock(&state.notes_lock)
   try text(response, http.StatusOk, copy[..used])
 }
@@ -56,7 +57,7 @@ fn handle_add(response: *http.Response, request: *const http.Request, state: *Ap
   count: usize
   if stored {
     used := state.notes_used
-    _ = mem.copy(state.notes[used..used + body.len], body)
+    _ = slice.copy(state.notes[used..used + body.len], body)
     state.notes[used + body.len] = '\n'
     state.notes_used += body.len + 1
     state.notes_count += 1

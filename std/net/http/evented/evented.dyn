@@ -53,6 +53,7 @@ use threading "std/thread"
 use tasks "std/thread/pool"
 use clock "std/time"
 use atomic "core/sync/atomic"
+use "core/slice"
 
 pub struct Config {
   // Connections each worker can hold open at once. Further accepts wait in
@@ -624,7 +625,7 @@ fn grow_output(connection: *Connection) bool {
   pool.free_count -= 1
   slot := pool.free[pool.free_count]
   backing := pool.backing[slot * pool.block_size..(slot + 1) * pool.block_size]
-  _ = mem.copy(backing[..connection.queued], connection.output[..connection.queued])
+  _ = slice.copy(backing[..connection.queued], connection.output[..connection.queued])
   connection.output = backing
   connection.overflow_slot = slot + 1
   return true
@@ -701,7 +702,7 @@ fn output_write(data: rawptr, source: []const u8) usize!io.IoErr {
     if count > room {
       count = room
     }
-    _ = mem.copy(connection.output[connection.queued..connection.queued + count], source[written..written + count])
+    _ = slice.copy(connection.output[connection.queued..connection.queued + count], source[written..written + count])
     connection.queued += count
     written += count
   }
@@ -731,7 +732,7 @@ fn commit_body(data: rawptr, head: []const u8, length: usize) usize!io.IoErr {
   if !connection.body_reserved || head.len > 8192 || length > connection.output.len - 8192 { fail .InvalidInput }
   connection.sent = 8192 - head.len
   connection.queued = 8192 + length
-  _ = mem.copy(connection.output[connection.sent..8192], head)
+  _ = slice.copy(connection.output[connection.sent..8192], head)
   connection.body_reserved = false
   return head.len + length
 }
@@ -988,7 +989,7 @@ fn grow_input(connection: *Connection, total: usize) bool {
   pool.free_count -= 1
   slot := pool.free[pool.free_count]
   block := pool.backing[slot * pool.block_size..(slot + 1) * pool.block_size]
-  _ = mem.copy(block[..connection.used], connection.input[..connection.used])
+  _ = slice.copy(block[..connection.used], connection.input[..connection.used])
   connection.input = block
   connection.input_slot = slot + 1
   return true
@@ -1000,7 +1001,7 @@ fn release_input(connection: *Connection) {
   if connection.input_slot == 0 || connection.job_running || connection.used > connection.base_input.len {
     return
   }
-  _ = mem.copy(connection.base_input[..connection.used], connection.input[..connection.used])
+  _ = slice.copy(connection.base_input[..connection.used], connection.input[..connection.used])
   pool := connection.uploads
   pool.free[pool.free_count] = connection.input_slot - 1
   pool.free_count += 1

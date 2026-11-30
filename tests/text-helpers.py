@@ -159,7 +159,7 @@ fn main() {
   expect(utf8.boundary("a\\xc3\\xa9", 1) && !utf8.boundary("a\\xc3\\xa9", 2) && utf8.boundary("a\\xc3\\xa9", 3) && !utf8.boundary("a", 2), "boundary")
   numbers: [6]u32 = [1, 2, 3, 4, 5, 6]
   expect(slice.move(numbers[1..], numbers[..5]) == 5 && numbers[1] == 1 && numbers[5] == 5, "move overlap")
-  expect(slice.move(numbers[..2], numbers[3..]) == 2 && numbers[0] == 3 && numbers[1] == 4, "move truncates")
+  expect(slice.move(numbers[..2], numbers[3..5]) == 2 && numbers[0] == 3 && numbers[1] == 4, "move a prefix")
   slice.zero(numbers[..3])
   expect(numbers[0] == 0 && numbers[2] == 0 && numbers[3] == 3, "zero")
   expect(parse.digit_value('7') == 7 && parse.digit_value('f') == 15 && parse.digit_value('Z') == 35 && parse.digit_value('-') == 255, "digit_value")

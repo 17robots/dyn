@@ -1,6 +1,7 @@
 use numbers "core/parse"
 use memory "heap/mem"
 use bytes "core/bytes"
+use "core/slice"
 // Command-line parser. Option definitions and returned strings are borrowed.
 pub enum Kind { Bool, String, Integer, Float, Choice }
 pub struct Option { name: []const u8, short: u8, kind: Kind, required: bool, default_value: []const u8, choices: [][]const u8 }
@@ -171,7 +172,7 @@ struct TextResult { value: []u8, required: usize, failed: bool }
 fn render_piece(destination: []u8, offset: *usize, piece: []const u8, write: bool) bool {
   if piece.len > #cast(usize, -1) - offset.* { return false }
   if write {
-    _ = memory.copy(destination[offset.*..], piece)
+    _ = slice.copy(destination[offset.*..], piece)
   }
   offset.* += piece.len
   return true

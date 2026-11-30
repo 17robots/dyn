@@ -1,5 +1,6 @@
 use io "heap/io"
 use memory "heap/mem"
+use "core/slice"
 
 // C ABI names. Target files select long width and plain-char signedness. No wrappers,
 // conversions, allocation, or distinct-type friction at foreign call sites.
@@ -62,7 +63,7 @@ pub fn string_into(destination: []u8, source: []const u8) string!io.IoErr {
     if byte == 0 { fail .InvalidInput }
   }
   if destination.len <= source.len { fail .Capacity }
-  _ = memory.move(destination, source)
+  _ = slice.move(destination, source)
   destination[source.len] = 0
   return &destination[0]
 }

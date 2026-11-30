@@ -10,6 +10,7 @@ use parse "core/parse"
 use memory "heap/mem"
 use "core/bytes"
 use "core/encoding/json/scan"
+use "core/slice"
 
 // A value's kind; Missing (zero) is what a lookup finds on a miss.
 pub enum Kind { Missing, Null, Bool, Number, String, Array, Object }
@@ -52,7 +53,7 @@ fn read_append(state: *ReadParser, kind: Kind, bits: u64) usize {
       state.values = #slice(&state.values[0], capacity)
     } else {
       replacement := tape(state.arena, capacity)
-      _ = memory.copy(replacement[..state.used], state.values[..state.used])
+      _ = slice.copy(replacement[..state.used], state.values[..state.used])
       state.values = replacement
     }
   }
@@ -202,7 +203,7 @@ pub fn parse(arena: *memory.Arena, source: []const u8) *const Value!parse.ParseE
     #panic("json.parse: input overlaps arena output")
   }
   buffer := memory.push_bytes(arena, source.len)
-  _ = memory.copy(buffer, source)
+  _ = slice.copy(buffer, source)
   capacity := source.len / 2 + 1
   if capacity > 32 {
     capacity = 32

@@ -9,6 +9,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
 ORACLE = r'''use oracle_bytes "core/bytes"
+use oracle_slice "core/slice"
 extern fn abi "dyn_xim_abi"(index: u32) usize
 fn ime_check(ok: bool, message: []const u8) { if !ok { #panic(message) } }
 fn ime_drain(host: *Window) { value := ordered.Event{}
@@ -16,7 +17,7 @@ fn ime_drain(host: *Window) { value := ordered.Event{}
 fn ime_clipboard_reply(host: *Window, text: []const u8) {
   desktop := &host.desktop
   desktop.incoming_arena = clipboard_arena(text.len)
-  _ = mem.copy(mem.push_bytes(desktop.incoming_arena, text.len), text)
+  _ = oracle_slice.copy(mem.push_bytes(desktop.incoming_arena, text.len), text)
   desktop.paste_ordered = true
   clipboard_finish(host, true)
 }

@@ -9,6 +9,7 @@ DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 SOURCE=r'''use zip "heap/archive/zip"
 use text "heap/unicode"
 use mem "heap/mem"
+use "core/slice"
 use hashing "core/hash"
 use bytes "core/bytes"
 fn extract_fails(arena: *mem.Arena, entry: zip.Entry) bool {
@@ -25,7 +26,7 @@ fn main() {
   arena:=mem.arena_from_buffer(buffer[pad..pad+mem.ArenaHeader+4])
   _=mem.push_bytes(arena,1)
   payload:=arena.data[mem.ArenaHeader..]
-  _=mem.copy(payload,"abc")
+  _=slice.copy(payload,"abc")
   mark:=mem.arena_mark(arena)
   entry:=zip.Entry{payload:payload[..3],compressed_size:3,uncompressed_size:3,checksum:hashing.crc32(payload[..3])}
   if !extract_fails(arena,entry) || mem.arena_mark(arena)!=mark || !bytes.equal(payload[..3],"abc") { #panic("ZIP overlap preflight") }

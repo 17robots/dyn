@@ -14,6 +14,7 @@ use "heap/io"
 use "core/math"
 use "heap/mem"
 use "std/process"
+use "core/slice"
 
 const Columns := 4
 
@@ -98,7 +99,7 @@ fn main() i32 {
       largest.amount = amount
       // fields[2] is overwritten by the next row, so keep a copy, cut to fit.
       length := math.min(fields[2].len, largest.storage.len)
-      kept := mem.copy(largest.storage[..], fields[2][..length])
+      kept := slice.copy(largest.storage[..], fields[2][..length])
       largest.description = largest.storage[..kept]
       largest.line = line
     }

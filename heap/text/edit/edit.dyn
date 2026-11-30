@@ -2,6 +2,7 @@
 // keep it alive across widget focus changes so tokens are never reused.
 use mem "heap/mem"
 use utf8 "core/unicode/utf8"
+use "core/slice"
 
 pub const context_limit: usize = 4096
 pub enum Cause { Other, InputMethod }
@@ -69,7 +70,7 @@ pub fn snapshot(tracker: *Tracker, owner: u64, text: []const u8, cursor, anchor:
     tracker.length = text.len
     tracker.cursor = cursor
     tracker.anchor = anchor
-    _ = mem.move(tracker.bytes[..text.len], text)
+    _ = slice.move(tracker.bytes[..text.len], text)
   }
   return Context{ text: tracker.bytes[..tracker.length], cursor: cursor, anchor: anchor, token: tracker.token, cause: tracker.cause }
 }
@@ -116,11 +117,11 @@ pub fn apply(scratch: *mem.Arena, buffer: *Buffer, replacement: *const Replaceme
     mem.arena_rewind(scratch, mark)
   }
   copied := mem.push_bytes(scratch, replacement.text.len)
-  _ = mem.move(copied, replacement.text)
+  _ = slice.move(copied, replacement.text)
   suffix := buffer.length - replacement.end
   destination := replacement.start + copied.len
-  _ = mem.move(buffer.storage[destination..destination + suffix], buffer.storage[replacement.end..buffer.length])
-  _ = mem.copy(buffer.storage[replacement.start..destination], copied)
+  _ = slice.move(buffer.storage[destination..destination + suffix], buffer.storage[replacement.end..buffer.length])
+  _ = slice.copy(buffer.storage[replacement.start..destination], copied)
   buffer.length = retained + copied.len
   buffer.cursor = destination
   buffer.anchor = destination

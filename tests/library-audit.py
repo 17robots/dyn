@@ -10,6 +10,7 @@ CASES = {
     'json-format': r'''
 use json "heap/encoding/json"
 use memory "heap/mem"
+use "core/slice"
 use fmt "heap/fmt"
 use bytes "core/bytes"
 fn expect_decimal(value:f64, precision:usize, expected:[]const u8) {
@@ -37,7 +38,7 @@ fn main() {
   memory.arena_reset(arena)
   source:[6002]u8
   source[0]='"'
-  for i in 0..1000 { _=memory.copy(source[1+i*6..],"\\u0061") }
+  for i in 0..1000 { _=slice.copy(source[1+i*6..],"\\u0061") }
   source[6001]='"'
   root:=json.parse(arena,source[..]) catch { #panic("retained string size") }
   if root.text.len!=1000 || memory.arena_used(arena)!=#sizeof(json.Value)+1000 { #panic("retained string size") }

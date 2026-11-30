@@ -17,6 +17,7 @@ use "std/thread/pool"
 use "std/thread/posix"
 use "std/time"
 use atomic "core/sync/atomic"
+use "core/slice"
 
 const WorkerCount: usize = 2
 const EventsTopic: u64 = 1
@@ -157,7 +158,7 @@ fn hash(response: *http.Response, request: *const http.Request, app: *App) !io.I
     try text(response, 500, "no job storage\n")
     return
   }
-  job.length = mem.copy(job.input[..], request.body)
+  job.length = slice.copy(job.input[..], request.body)
   evented.run(response, job, hash_work, hash_finish) catch { try text(response, 503, "pool busy\n") }
 }
 
@@ -233,7 +234,7 @@ fn quit(response: *http.Response, request: *const http.Request, app: *App) !io.I
 
 fn on_message(message: *const evented.Message) {
   app := #cast(*App, message.context)
-  if message.kind == evented.MessageKind.Closed { return }
+  if message.kind == .Closed { return }
   if bytes.starts_with(message.payload, "all:") {
     evented.publish(app.workers, ChatTopic, message.payload[4..], false) catch {}
     return
@@ -246,7 +247,7 @@ fn on_message(message: *const evented.Message) {
   out := fmt.buffer(storage[..])
   fmt.write(&out, "echo:")
   fmt.write(&out, message.payload)
-  evented.send(app.workers, message.peer, fmt.bytes(&out), message.kind == evented.MessageKind.Binary) catch {}
+  evented.send(app.workers, message.peer, fmt.bytes(&out), message.kind == .Binary) catch {}
 }
 
 // Bodies larger than any upload block, read as they arrive: POST /large
@@ -266,21 +267,21 @@ fn large_finish(response: *http.Response, request: *const http.Request, job: *Up
   storage: [64]u8
   line := fmt.buffer(storage[..])
   case end {
-    evented.BodyEnd.Complete => {
+    .Complete => {
       fmt.print(&line, "{} {}", job.count, job.sum)
       try text(response, 200, fmt.bytes(&line))
       return
     }
-    evented.BodyEnd.Stopped => {
+    .Stopped => {
       fmt.print(&line, "stopped after {}", job.count)
       try text(response, http.StatusPayloadTooLarge, fmt.bytes(&line))
       return
     }
-    evented.BodyEnd.Invalid => {
+    .Invalid => {
       try text(response, http.StatusBadRequest, "bad chunks\n")
       return
     }
-    evented.BodyEnd.Closed => {
+    .Closed => {
       _ = atomic.fetch_add_u32(&job.app.abandoned, 1, atomic.SeqCst)
       return
     }
@@ -413,11 +414,11 @@ fn main() {
   config.on_message = on_message
   config.message_context = &app
   config.idle_timeout_milliseconds = 60000
-  config.overflow = evented.Overflow.Reject
+  config.overflow = .Reject
   config.on_busy = busy
   arguments := process.arguments(arena) catch { #panic("cannot read arguments") }
   if arguments.len > 1 && bytes.equal(arguments[1], "wait") {
-    config.overflow = evented.Overflow.Wait
+    config.overflow = .Wait
   }
   quic_stack := evented.Quic{}
   if arguments.len == 4 && bytes.equal(arguments[1], "h3") {

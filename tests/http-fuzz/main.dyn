@@ -11,13 +11,14 @@ use "core/parse"
 use "std/process"
 use "heap/mem"
 use "std/testing"
+use "core/slice"
 
 // The framer must agree with itself: a prefix of a request is Incomplete, and
 // a longer buffer frames the same request.
 fn framing(context: rawptr, input: []const u8) bool {
   capacity: usize = 512
   whole := http.frame_request(input, capacity)
-  if whole.status == http.FrameStatus.Ready {
+  if whole.status == .Ready {
     request := whole.request
     if whole.consumed == 0 || whole.consumed > input.len || request.method.len == 0 {
       return false
@@ -26,7 +27,7 @@ fn framing(context: rawptr, input: []const u8) bool {
     if request.path.len + request.query.len > request.target.len { return false }
     for cut in 0..whole.consumed {
       prefix := http.frame_request(input[..cut], capacity)
-      if prefix.status == http.FrameStatus.Ready { return false }
+      if prefix.status == .Ready { return false }
     }
   }
   return true
@@ -83,7 +84,7 @@ fn capture_write(data: rawptr, source: []const u8) usize!io.IoErr {
   if count > room {
     count = room
   }
-  _ = mem.copy(capture.bytes[capture.length..capture.length + count], source[..count])
+  _ = slice.copy(capture.bytes[capture.length..capture.length + count], source[..count])
   capture.length += count
   return source.len
 }

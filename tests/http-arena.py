@@ -15,6 +15,7 @@ use io "heap/io"
 use http "std/net/http"
 use bytes "core/bytes"
 use mem "heap/mem"
+use "core/slice"
 use parse "core/parse"
 struct Oracle { expected: []const u8, at: usize }
 fn oracle_write(raw: rawptr, data: []const u8) usize!io.IoErr {
@@ -161,11 +162,11 @@ fn live_alias_check() {
   arena := mem.arena_alloc(0)
   wire: []const u8 = "3\r\nabc\r\n0\r\n\r\nrest"
   borrowed := mem.push_bytes(arena, wire.len)
-  _ = mem.copy(borrowed, wire)
+  _ = slice.copy(borrowed, wire)
   got := http.decode_chunked(arena, borrowed) catch { #panic("live decode alias") }
   if got.consumed != 13 || got.value.len != 3 || !bytes.equal(got.value, "abc") || !bytes.equal(borrowed, wire) { #panic("live decode alias") }
   method := mem.push_bytes(arena, 4)
-  _ = mem.copy(method, "HEAD")
+  _ = slice.copy(method, "HEAD")
   feed := Feed{ data: "HTTP/1.1 200 OK\r\nContent-Length: 999999\r\n\r\n", step: 1 }
   result := http.client_do(arena, io.Reader{ data: &feed, read: read_feed }, io.Writer{ write: sink }, method, "/", "host", "") catch { #panic("live method alias") }
   if result.body.len != 0 || !bytes.equal(method, "HEAD") { #panic("live method alias") }

@@ -1,6 +1,7 @@
 use bytes "core/bytes"
 use mem "heap/mem"
 use parse "core/parse"
+use "core/slice"
 
 // How a file path is written: Posix ("/home/a.txt") or Windows ("C:\a.txt",
 // "\\server\share\a.txt"). The conversions take it as a parameter, so a
@@ -174,7 +175,7 @@ pub fn path_from_file_uri(arena: *mem.Arena, uri: []const u8, style: PathStyle) 
         mem.arena_rewind(arena, mark)
         fail .Unsupported(at)
       }
-      _ = mem.move(space[..used - 1], space[1..used])
+      _ = slice.move(space[..used - 1], space[1..used])
       used -= 1
       if used == 2 {
         space[2] = '/'

@@ -4,6 +4,7 @@ use io "heap/io"
 use random "std/crypto/random"
 use time "std/time"
 use bytes "core/bytes"
+use "core/slice"
 
 pub struct Ipv4 { a: u8, b: u8, c: u8, d: u8 }
 pub struct Ipv6 { bytes: [16]u8 }
@@ -97,7 +98,7 @@ fn query_arena(arena: *mem.Arena, name: []const u8, identifier: u16, kind: u16) 
   encoded := query(storage[..], name, identifier, kind)
   if encoded.len == 0 { fail .InvalidInput }
   output := mem.push_bytes(arena, encoded.len)
-  _ = mem.copy(output, encoded)
+  _ = slice.copy(output, encoded)
   return output
 }
 fn query(destination: []u8, name: []const u8, identifier: u16, kind: u16) []u8 {

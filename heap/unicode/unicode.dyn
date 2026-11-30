@@ -2,6 +2,7 @@ use parse "core/parse"
 use mem "heap/mem"
 use utf8 "core/unicode/utf8"
 use bytes "core/bytes"
+use "core/slice"
 pub const UnicodeVersion: []const u8 = "17.0.0"
 // error: true for invalid input, false for output that did not fit.
 struct Result { written: usize, error: bool, ok: bool }
@@ -316,7 +317,7 @@ pub fn normalize(arena: *mem.Arena, source: []const u8, form: Form) []u8!parse.P
     // Decomposition and reordering initialize their slots before reading them.
     result := normalize_into(space, source, form, work)
     if result.ok {
-      _ = mem.move(allocation[..result.written], space[..result.written])
+      _ = slice.move(allocation[..result.written], space[..result.written])
       mem.arena_rewind(arena, mark + result.written)
       if result.written == 0 { return empty }
       return allocation[..result.written]

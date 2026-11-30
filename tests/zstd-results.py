@@ -32,6 +32,7 @@ except (OSError, AttributeError) as exc:
 SOURCE = '''use z "std/compress/zstd"
 use io "heap/io"
 use mem "heap/mem"
+use "core/slice"
 use fs "std/fs"
 use bytes "core/bytes"
 struct Input { source: []const u8, at: usize, chunk: usize }
@@ -40,7 +41,7 @@ fn read(data: rawptr, destination: []u8) usize!io.IoErr {
  amount := state.source.len - state.at
  if amount > state.chunk { amount = state.chunk }
  if amount > destination.len { amount = destination.len }
- _ = mem.copy(destination[..amount], state.source[state.at..state.at + amount])
+ _ = slice.copy(destination[..amount], state.source[state.at..state.at + amount])
  state.at += amount
  return amount
 }

@@ -44,6 +44,7 @@ elif mode == 'exhaust':
 ''')
     source = r'''use "std/process"
 use "heap/mem"
+use "core/slice"
 use "core/bytes"
 use "heap/io"
 // The capture, or why it failed.
@@ -61,7 +62,7 @@ fn invalid_input(capture: Capture) bool {
 }
 fn copy(arena: *mem.Arena, source: []const u8) []u8 {
   destination := mem.push_bytes(arena, source.len)
-  _ = mem.move(destination, source)
+  _ = slice.move(destination, source)
   return destination
 }
 fn main() {

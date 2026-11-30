@@ -1,6 +1,7 @@
 use io "heap/io"
 use "heap/c"
 use "heap/mem"
+use "core/slice"
 #link("curl")
 
 // The response bytes written to destination and the HTTP status.
@@ -32,7 +33,7 @@ fn receive(data: *const u8, size: usize, count: usize, context: rawptr) usize {
   }
   if length > 0 {
     if data == nil { return 0 }
-    _ = mem.copy(sink.destination[sink.used..], #slice(data, length))
+    _ = slice.copy(sink.destination[sink.used..], #slice(data, length))
     sink.used += length
   }
   return length

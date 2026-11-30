@@ -1,3 +1,4 @@
+use "core/slice"
 // The HTTP/1.1 client: one exchange over a connection, and request and
 // response writers.
 
@@ -130,7 +131,7 @@ fn client_receive(arena: *mem.Arena, input: io.Reader, method: []const u8) Clien
     if ended { fail .InvalidInput }
     if response_storage.len - used < 4096 {
       grown := mem.push_bytes(arena, 2 * response_storage.len + 4096)
-      _ = mem.copy(grown, response_storage[..used])
+      _ = slice.copy(grown, response_storage[..used])
       response_storage = grown
     }
     count := try io.read(input, response_storage[used..])

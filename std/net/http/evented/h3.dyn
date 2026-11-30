@@ -18,6 +18,7 @@ use mem "heap/mem"
 use net "std/net"
 use http "std/net/http"
 use qpack "core/net/http/qpack"
+use "core/slice"
 
 pub enum QuicStatus { Ok, WouldBlock, End, Failed }
 pub struct QuicIo { count: usize, status: QuicStatus }
@@ -279,7 +280,7 @@ fn h3_accept(worker: *Worker, handle: rawptr) {
   used := write_varint(h2.control_bytes[..], StreamControl)
   used += write_varint(h2.control_bytes[used..], 0x04)
   used += write_varint(h2.control_bytes[used..], length)
-  used += mem.copy(h2.control_bytes[used..], settings[..length])
+  used += slice.copy(h2.control_bytes[used..], settings[..length])
   h2.control_length = used
   h3_control(worker, connection)
 }
@@ -445,7 +446,7 @@ fn h3_frames(worker: *Worker, index: usize, stream_index: usize, input: []const 
         count = room
       }
       old := stream.frame_head_used
-      _ = mem.copy(stream.frame_head[old..], input[at..at + count])
+      _ = slice.copy(stream.frame_head[old..], input[at..at + count])
       stream.frame_head_used += count
       kind := read_varint(stream.frame_head[..stream.frame_head_used])
       length := Varint{}
@@ -486,7 +487,7 @@ fn h3_frames(worker: *Worker, index: usize, stream_index: usize, input: []const 
       stream.in_frame = false
     }
     if stream.frame_type == FrameH3Headers && !stream.headers_seen {
-      _ = mem.copy(stream.storage[stream.headers_length..], piece)
+      _ = slice.copy(stream.storage[stream.headers_length..], piece)
       stream.headers_length += count
     } else if stream.frame_type == FrameH3Data {
       h3_body(worker, index, stream_index, piece)
@@ -532,7 +533,7 @@ fn h3_frame_end(worker: *Worker, index: usize, stream_index: usize) bool {
   }
   pool := &worker.h2
   block := pool.block[..stream.headers_length]
-  _ = mem.copy(block, stream.storage[..stream.headers_length])
+  _ = slice.copy(block, stream.storage[..stream.headers_length])
   fields := h3_decode(worker, block)
   if fields == 0xffffffffffffffff {
     reset_stream(worker, connection, stream_index, ErrorCompression)
@@ -574,8 +575,8 @@ fn h3_decode(worker: *Worker, block: []const u8) usize {
     pool.fields[used + 2] = #cast(u8, field.value.len >> 8)
     pool.fields[used + 3] = #cast(u8, field.value.len)
     used += 4
-    used += mem.copy(pool.fields[used..], field.name)
-    used += mem.copy(pool.fields[used..], field.value)
+    used += slice.copy(pool.fields[used..], field.name)
+    used += slice.copy(pool.fields[used..], field.value)
   }
   return used
 }
@@ -598,7 +599,7 @@ fn h3_body(worker: *Worker, index: usize, stream_index: usize, data: []const u8)
     return
   }
   at := stream.head_length + stream.body_length
-  stream.body_length += mem.copy(stream.storage[at..at + data.len], data)
+  stream.body_length += slice.copy(stream.storage[at..at + data.len], data)
   if stream.declared >= 0 && stream.body_length > #cast(usize, stream.declared) {
     reset_stream(worker, connection, stream_index, ErrorProtocol)
   }

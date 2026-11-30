@@ -5,6 +5,7 @@
 // operation T does not support is an error at that instance.
 
 use "heap/mem"
+use "core/slice"
 
 pub struct Stack<T> {
   items: []T,       // the used front of storage
@@ -28,7 +29,7 @@ pub fn push<T>(s: *Stack<T>, value: T) {
       capacity = 8
     }
     grown := mem.push_array<T>(s.arena, capacity)
-    _ = mem.copy(grown, s.items)
+    _ = slice.copy(grown, s.items)
     s.storage = grown
   }
   s.storage[used] = value

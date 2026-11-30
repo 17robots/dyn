@@ -1030,10 +1030,11 @@ needs an operating system.
 - `fn equal<T>(a: []const T, b: []const T) bool`: Returns true when `a` and `b` have the same length and equal elements.
 - `fn find<T>(items: []const T, target: T) usize`: Returns the first index where `items[i] == target`, or `items.len` if absent.
 - `fn contains<T>(items: []const T, target: T) bool`: Returns true when `target` appears in `items`.
-- `fn copy<T>(dst: []T, src: []const T) usize`: Copies `min(dst.len, src.len)` elements from `src` into `dst` and returns the number copied.
-- `fn move<T>(dst: []T, src: []const T) usize`: Like copy, but `dst` and `src` may overlap: copies `min(dst.len, src.len)` elements as if through a temporary and returns the number copied.
-- `fn zero<T>(dst: []T)`: Sets every element of `dst` to its zero value.
-- `fn fill<T>(dst: []T, value: T)`: Sets every element of `dst` to `value`.
+- `fn copy<T>(destination: []T, source: []const T) usize`: Copies source into the start of destination and returns source.len.
+- `fn move<T>(destination: []T, source: []const T) usize`: Like copy, but destination and source may overlap: copies as if through a temporary.
+- `fn swap<T>(a, b: *T)`: Exchanges the values behind a and b.
+- `fn zero<T>(destination: []T)`: Sets every element of destination to its zero value.
+- `fn fill<T>(destination: []T, value: T)`: Sets every element of destination to value.
 - `fn reverse<T>(items: []T)`: Reverses `items` in place.
 
 ## core/sort
@@ -1786,10 +1787,6 @@ needs an operating system.
 - `fn ref_valid<T>(ref: Ref<T>) bool`: Reports whether ref still points into a live generation of its arena.
 - `fn push_array<T>(arena: *Arena, count: usize) []T`: Pushes count zeroed elements.
 - `fn push_bytes(arena: *Arena, count: usize) []u8`: Pushes count uninitialized bytes, for buffers that are written before they are read.
-- `fn copy<T>(destination: []T, source: []const T) usize`: Copies source into the start of destination and returns the element count.
-- `fn move<T>(destination: []T, source: []const T) usize`: Like copy, but source and destination may overlap.
-- `fn clear<T>(value: *T)`: Zeroes the value behind a pointer byte by byte, without a temporary copy, so it is safe for structs too large for the stack.
-- `fn swap<T>(a, b: *T)`
 - `fn set_region(start: usize, end: usize)`: Bare metal: arenas take their memory from [start, end) from now on, instead of the board's heap or the memory found at boot.
 - `const KiB: usize = 1024`: Binary byte units.
 - `const MiB: usize = 1024 * KiB`

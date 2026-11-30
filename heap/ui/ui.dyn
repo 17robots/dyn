@@ -1,5 +1,6 @@
 use mem "heap/mem"
 use image "core/image"
+use "core/slice"
 
 pub type Color = image.Rgba
 pub struct Rect { x: i32, y: i32, width: i32, height: i32 }
@@ -181,7 +182,7 @@ fn emit(context: *Context, kind: Kind, bounds: Rect, tint: Color, text: []const 
   command.color = tint
   if kind == .Text {
     copied := mem.push_array<u8>(context.arena, text.len)
-    _ = mem.copy(copied, text)
+    _ = slice.copy(copied, text)
     command.text = copied
   }
   if context.last == nil { context.first = command } else { context.last.next = command }
