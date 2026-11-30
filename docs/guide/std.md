@@ -113,6 +113,7 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `core/container/list` | Intrusive stacks, queues, doubly linked lists, trees and free lists |
 | `heap/container/hash` | Intrusive chained hash tables and seeded SipHash-1-3 |
 | `heap/container/chunk` | Chunk lists that grow on a shared arena without copying |
+| `heap/container/pool` | Fixed-capacity pools of values behind generation-checked handles |
 | `core/container/slot_map` | Generation handles into caller slot arrays |
 | `heap/container/array`, `map` | Growing arrays and hash maps of any element and key type on an arena |
 | `core/container/ring` | Ring buffer of any element type over caller storage |

@@ -134,6 +134,17 @@ user cycles, the minimum of five runs, on the lang-compare programs
   alignment) no longer sets up a frame: the failure paths do it before they
   report. The lang-compare parser runs 3-4% fewer cycles.
 
+### Day-to-day gaps
+
+Additions only; nothing here changes existing code.
+
+- New `heap/container/pool`: `pool.Pool<T>` keeps up to a fixed number of
+  values behind generation-checked handles. `alloc` fails with `Full`,
+  `get` fails with `Missing` once the handle's slot was released or
+  reused, `release` of a stale handle does nothing, and `next_item` walks
+  the live values. Each slot costs 8 bytes beside its value; the check is
+  two compares. See the collections guide.
+
 ## 0.1.0-preview.51
 
 One breaking release: the bare-metal and OS-development work, then the

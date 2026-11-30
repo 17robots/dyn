@@ -1425,6 +1425,21 @@ needs an operating system.
 - `fn walk<K, V>(m: *const Map<K, V>) Walk<K, V>`
 - `fn next<K, V>(it: *Walk<K, V>) bool`: Moves to the next entry and sets it.entry, or returns false at the end.
 
+## heap/container/pool
+
+- `struct Handle { index: u32, generation: u32 }`: A reference to one slot.
+- `enum PoolErr { Missing, Full }`: Missing: the handle's slot was released (and maybe reused), or the handle is zero or from another pool.
+- `nocopy struct Pool<T> { items: []T, generations: []u32, // The next free slot after this one while it is free; NoSlot at the end. links: []u32, free_first: u32, // Live slots. count: usize, }`
+- `struct Cursor { index: usize, // The handle of the item next_item last returned. handle: Handle, ended: bool, }`: Walks the live slots in index order;
+- `fn init<T>(pool: *Pool<T>, arena: *mem.Arena, capacity: usize)`: Takes storage for capacity slots from arena: capacity * (#sizeof(T) + 8) bytes, which stay with the arena.
+- `fn alloc<T>(pool: *Pool<T>, value: T) Handle!PoolErr`: Stores value in a free slot and returns its handle.
+- `fn get<T>(pool: *Pool<T>, handle: Handle) *T!PoolErr`: The value handle refers to.
+- `fn is_live<T>(pool: *const Pool<T>, handle: Handle) bool`: Whether handle still refers to a live value.
+- `fn release<T>(pool: *Pool<T>, handle: Handle)`: Frees handle's slot, so every copy of the handle stops resolving.
+- `fn count<T>(pool: *const Pool<T>) usize`: Live values.
+- `fn capacity<T>(pool: *const Pool<T>) usize`: Slots, live or not.
+- `fn next_item<T>(pool: *Pool<T>, cursor: *Cursor) *T`: The next live value after the one cursor is at, with its handle in cursor.handle;
+
 ## heap/crypto/aead
 
 - `enum Cipher { Aes256Gcm, Chacha20Poly1305 }`

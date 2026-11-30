@@ -174,8 +174,8 @@ a second time. OS release failure is not exercised by these examples.
   `mem.arena_from_buffer` when the copy must live there, and views only while
   their backing remains valid. `strings.split`
   copies the descriptor table but borrows the input bytes.
-- Use intrusive free lists and generation handles (`core/container/list`,
-  `slot_map`) for independent deletion. Resolve a handle at each use; a stale
+- Use a pool (`heap/container/pool`), or intrusive free lists and generation
+  handles (`core/container/list`, `slot_map`), for independent deletion. Resolve a handle at each use; a stale
   handle gives the stub.
 - Hash-table removal unlinks the node but does not reclaim its memory. Reuse
   nodes through a free list, or use an arena per table lifetime.

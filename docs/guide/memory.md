@@ -165,8 +165,10 @@ must never move, use a chunk list (`heap/container/chunk`).
   spark.life = 30
   list.free_push(&state.first_free, spark)
   ```
-- `core/container/slot_map` adds generation-checked handles for objects that are
-  deleted independently. See [collections](collections.md).
+- `heap/container/pool` keeps values deleted one by one behind
+  generation-checked handles: `get` on a released handle fails with
+  `Missing`. `core/container/slot_map` does the same for a slot array you
+  lay out yourself. See [collections](collections.md).
 
 ## Handles
 

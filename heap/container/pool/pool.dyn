@@ -1,0 +1,159 @@
+// Pools: fixed-size slots behind generation-checked handles. A pool holds
+// up to capacity values of one type in storage taken from an arena once, at
+// init. alloc puts a value in a free slot and returns a Handle; release
+// frees the slot. A handle remembers its slot's generation, so once the
+// slot is released, or released and reused, the handle no longer resolves:
+// get fails with Missing instead of returning another value's memory.
+//
+//   enemies: pool.Pool<Enemy>
+//   pool.init(&enemies, arena, 1024)
+//   boss := try pool.alloc(&enemies, Enemy{ hp: 300 })
+//   e := try pool.get(&enemies, boss)
+//   e.hp -= 50
+//   pool.release(&enemies, boss)
+//   _ = pool.get(&enemies, boss) catch .Missing   // stale: Missing
+//
+// Costs, and nothing else: each slot carries 8 bytes beside the value (a
+// u32 generation and a u32 free link), and get, is_live and release
+// compare the index with the capacity and the handle's generation with the
+// slot's. Values never move, so a pointer from get stays valid until its
+// slot is released; the handle is what survives release.
+//
+// A slot's generation is odd while it is live and even while it is free,
+// and each alloc or release adds one. A slot whose generation would wrap is
+// retired for good instead of reused, so an old handle never matches a new
+// value. Handles are process local: they are not IDs to save or send, and
+// not a security capability. Values are not run through any cleanup on
+// release; release what they own first.
+
+use mem "heap/mem"
+
+// A reference to one slot. The zero handle never resolves.
+pub struct Handle { index: u32, generation: u32 }
+
+// Missing: the handle's slot was released (and maybe reused), or the
+// handle is zero or from another pool. Full: every slot is live.
+pub enum PoolErr { Missing, Full }
+
+// Generation 0 is a slot never used; odd is live.
+const NoSlot: u32 = 4294967295
+const LastGeneration: u32 = 4294967293
+
+pub nocopy struct Pool<T> {
+  items: []T,
+  generations: []u32,
+  // The next free slot after this one while it is free; NoSlot at the end.
+  links: []u32,
+  free_first: u32,
+  // Live slots.
+  count: usize,
+}
+
+// Walks the live slots in index order; see next_item.
+pub struct Cursor {
+  index: usize,
+  // The handle of the item next_item last returned.
+  handle: Handle,
+  ended: bool,
+}
+
+// Takes storage for capacity slots from arena: capacity * (#sizeof(T) + 8)
+// bytes, which stay with the arena. Every slot starts free. A capacity of
+// 0 gives a pool where alloc always fails with Full. Panics when capacity
+// does not fit in a u32 handle index, or the arena is exhausted.
+pub fn init<T>(pool: *Pool<T>, arena: *mem.Arena, capacity: usize) {
+  if capacity >= #cast(usize, NoSlot) {
+    #panic("pool capacity does not fit a handle index")
+  }
+  #init(pool)
+  pool.items = mem.push_array<T>(arena, capacity)
+  pool.generations = mem.push_array<u32>(arena, capacity)
+  pool.links = mem.push_array<u32>(arena, capacity)
+  pool.free_first = NoSlot
+  if capacity == 0 { return }
+  for i in 0..capacity - 1 {
+    pool.links[i] = #cast(u32, i + 1)
+  }
+  pool.links[capacity - 1] = NoSlot
+  pool.free_first = 0
+}
+
+// Stores value in a free slot and returns its handle. Fails with Full when
+// every slot is live (or retired).
+pub fn alloc<T>(pool: *Pool<T>, value: T) Handle!PoolErr {
+  index := pool.free_first
+  if index == NoSlot { fail .Full }
+  slot := #cast(usize, index)
+  pool.free_first = pool.links[slot]
+  generation := pool.generations[slot] + 1
+  pool.generations[slot] = generation
+  pool.items[slot] = value
+  pool.count += 1
+  return Handle{ index: index, generation: generation }
+}
+
+// The value handle refers to. Fails with Missing when its slot was
+// released or reused, or the handle is zero or out of range.
+pub fn get<T>(pool: *Pool<T>, handle: Handle) *T!PoolErr {
+  slot := #cast(usize, handle.index)
+  if slot >= pool.generations.len || pool.generations[slot] != handle.generation || handle.generation % 2 == 0 {
+    fail .Missing
+  }
+  return &pool.items[slot]
+}
+
+// Whether handle still refers to a live value.
+pub fn is_live<T>(pool: *const Pool<T>, handle: Handle) bool {
+  slot := #cast(usize, handle.index)
+  return slot < pool.generations.len && handle.generation % 2 == 1 && pool.generations[slot] == handle.generation
+}
+
+// Frees handle's slot, so every copy of the handle stops resolving. The
+// value's bytes are zeroed. Releasing a stale or zero handle does nothing,
+// like releasing nil; test is_live first where that would be a bug.
+pub fn release<T>(pool: *Pool<T>, handle: Handle) {
+  if !is_live(pool, handle) { return }
+  slot := #cast(usize, handle.index)
+  #init(&pool.items[slot])
+  pool.generations[slot] = handle.generation + 1
+  pool.count -= 1
+  if handle.generation >= LastGeneration { return }
+  pool.links[slot] = pool.free_first
+  pool.free_first = handle.index
+}
+
+// Live values.
+pub fn count<T>(pool: *const Pool<T>) usize {
+  return pool.count
+}
+
+// Slots, live or not.
+pub fn capacity<T>(pool: *const Pool<T>) usize {
+  return pool.items.len
+}
+
+// The next live value after the one cursor is at, with its handle in
+// cursor.handle; sets cursor.ended and returns nil after the last. Start
+// with a zero Cursor. Releasing the value just returned is fine; values
+// allocated during the walk may or may not be visited.
+//
+//   cursor: pool.Cursor
+//   for {
+//     e := pool.next_item(&enemies, &cursor)
+//     if cursor.ended { break }
+//     e.hp -= 1
+//   }
+pub fn next_item<T>(pool: *Pool<T>, cursor: *Cursor) *T {
+  for cursor.index < pool.generations.len {
+    slot := cursor.index
+    cursor.index += 1
+    generation := pool.generations[slot]
+    if generation % 2 == 1 {
+      cursor.handle = Handle{ index: #cast(u32, slot), generation: generation }
+      return &pool.items[slot]
+    }
+  }
+  cursor.handle = Handle{}
+  cursor.ended = true
+  return nil
+}

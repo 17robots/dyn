@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""heap/container/pool: generation-checked handles find stale use (debug and release)."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
+
+PROGRAM = '''use mem "heap/mem"
+use pool "heap/container/pool"
+
+struct Enemy {
+  hp: i32,
+  name: []const u8,
+}
+
+fn check(ok: bool, what: []const u8) {
+  if !ok { #panic(what) }
+}
+
+fn missing(enemies: *pool.Pool<Enemy>, handle: pool.Handle) bool {
+  _ = pool.get(enemies, handle) catch err {
+    case err {
+      .Missing => { return true }
+      .Full => { return false }
+    }
+  }
+  return false
+}
+
+fn is_full(enemies: *pool.Pool<Enemy>) bool {
+  _ = pool.alloc(enemies, Enemy{ hp: 40 }) catch err {
+    case err {
+      .Full => { return true }
+      .Missing => { return false }
+    }
+  }
+  return false
+}
+
+fn worn_full(worn: *pool.Pool<u64>) bool {
+  _ = pool.alloc(worn, 6) catch err {
+    return err == .Full
+  }
+  return false
+}
+
+fn main() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  enemies: pool.Pool<Enemy>
+  pool.init(&enemies, arena, 3)
+  check(pool.capacity(&enemies) == 3 && pool.count(&enemies) == 0, "empty")
+  check(missing(&enemies, pool.Handle{}), "zero handle")
+  a := pool.alloc(&enemies, Enemy{ hp: 10, name: "a" }) catch { #panic("alloc a") }
+  b := pool.alloc(&enemies, Enemy{ hp: 20, name: "b" }) catch { #panic("alloc b") }
+  c := pool.alloc(&enemies, Enemy{ hp: 30, name: "c" }) catch { #panic("alloc c") }
+  check(pool.count(&enemies) == 3, "count 3")
+  check(is_full(&enemies), "full")
+  eb := pool.get(&enemies, b) catch { #panic("get b") }
+  eb.hp -= 5
+  check((pool.get(&enemies, b) catch { #panic("get b again") }).hp == 15, "write through get")
+  // Release, then the handle is stale, before and after the slot is reused.
+  pool.release(&enemies, b)
+  check(!pool.is_live(&enemies, b) && missing(&enemies, b), "stale after release")
+  check(pool.count(&enemies) == 2, "count after release")
+  pool.release(&enemies, b)
+  check(pool.count(&enemies) == 2, "double release does nothing")
+  d := pool.alloc(&enemies, Enemy{ hp: 99, name: "d" }) catch { #panic("alloc d") }
+  check(d.index == b.index && d.generation != b.generation, "slot reused")
+  check(missing(&enemies, b), "stale after reuse")
+  check((pool.get(&enemies, d) catch { #panic("get d") }).hp == 99, "new value")
+  // A handle out of range, or with a free (even) generation, never resolves.
+  check(missing(&enemies, pool.Handle{ index: 7, generation: 1 }), "out of range")
+  check(missing(&enemies, pool.Handle{ index: a.index, generation: a.generation + 1 }), "even generation")
+  // Walk the live values; releasing the current one is fine.
+  pool.release(&enemies, a)
+  cursor: pool.Cursor
+  total: i32 = 0
+  seen: usize = 0
+  for {
+    e := pool.next_item(&enemies, &cursor)
+    if cursor.ended { break }
+    total += e.hp
+    seen += 1
+    check(pool.is_live(&enemies, cursor.handle), "cursor handle")
+    pool.release(&enemies, cursor.handle)
+  }
+  check(seen == 2 && total == 129 && pool.count(&enemies) == 0, "walk")
+  check(missing(&enemies, c) && missing(&enemies, d), "released by walk")
+  // A slot whose generation would wrap is retired, never reused.
+  worn: pool.Pool<u64>
+  pool.init(&worn, arena, 1)
+  worn.generations[0] = 4294967292
+  h := pool.alloc(&worn, 5) catch { #panic("alloc worn") }
+  check(h.generation == 4294967293, "worn generation")
+  pool.release(&worn, h)
+  check(worn_full(&worn) && pool.count(&worn) == 0, "retired slot")
+  check(!pool.is_live(&worn, h), "retired handle")
+  // A zero-capacity pool is always full.
+  none: pool.Pool<u8>
+  pool.init(&none, arena, 0)
+  check(!pool.is_live(&none, pool.Handle{ generation: 1 }), "empty pool")
+}
+'''
+
+with tempfile.TemporaryDirectory(prefix='dyn-pool-') as temporary:
+    project = Path(temporary)
+    (project / 'main.dyn').write_text(PROGRAM)
+    output = project / 'program'
+    for release in (False, True):
+        subprocess.run([DYN, 'build', str(project), '--no-cache', '--quiet', '--output', str(output),
+                        *(['--release'] if release else [])], check=True, timeout=90)
+        subprocess.run([str(output)], check=True, timeout=10)
+    # A get through a stale handle that is not handled is a compile error.
+    (project / 'main.dyn').write_text('use mem "heap/mem"\nuse pool "heap/container/pool"\n\nfn main() {\n  arena := mem.arena_alloc(0)\n  p: pool.Pool<i32>\n  pool.init(&p, arena, 1)\n  x := pool.get(&p, pool.Handle{})\n  _ = x\n}\n')
+    result = subprocess.run([DYN, 'check', str(project), '--no-cache'], capture_output=True, text=True, timeout=30)
+    assert result.returncode != 0, result.stderr
+print('PASS pool: alloc/get/release, stale and reused handles Missing, Full, walk, retired generations (debug/release)')
