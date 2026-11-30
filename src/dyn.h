@@ -328,6 +328,8 @@ char *dyn_module_resolve_sdk(const char *path);
 bool dyn_module_gone(const char *path, char *message, size_t capacity);
 /* An SDK path, such as "heap/fmt", resolved; sets *oom when allocation fails. */
 char *dyn_sdk_resolve(const char *path, bool *oom);
+/* A wasm32-browser app's APP.js glue and index.html beside wasm_path (src/browser_glue.c). */
+int dyn_browser_glue(const char *module_directory, const char *wasm_path, bool verbose);
 /* Whether path starts with an SDK root: core/, heap/, std/ or vendor/. */
 bool dyn_sdk_path(const char *path);
 /* Whether path is a file of the SDK's core, heap, std or vendor trees. */

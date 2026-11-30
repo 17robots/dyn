@@ -949,9 +949,9 @@ static int execute_command(DynOptions *options, const char *compiler) {
   }
   if (!options->emit_ir && !strcmp(context.target->arch, "wasm32") &&
       (run || (is_command(options, "build") &&
-       ((!strcmp(context.target->kernel, "browser") && !options->shared) ||
-        (!strcmp(context.target->kernel, "wasi") && options->shared))))) {
-    fprintf(stderr, "error: Wasm requires an external host; browser builds require --shared, WASI commands forbid --shared\n");
+       (!strcmp(context.target->kernel, "wasi") && options->shared)))) {
+    fprintf(stderr, "error: Wasm requires an external host: run a browser app from its index.html or a WASI command "
+                    "under a WASI runtime; WASI commands forbid --shared\n");
     return 2;
   }
   bool native = (is_command(options, "build") || run) && !options->emit_ir;
@@ -1195,7 +1195,7 @@ static int execute_command(DynOptions *options, const char *compiler) {
          options->optimization.no_float) &&
         !options->runtime_support) {
       struct timespec pruning = timer_start();
-      if (!dyn_ir_prune_functions(&prepared)) {
+      if (!dyn_ir_prune_functions_imports(&prepared, !strcmp(context.target->arch, "wasm32"))) {
         fprintf(stderr, "error: failed to compute executable reachability\n");
         result = 2;
       }
@@ -1210,6 +1210,17 @@ static int execute_command(DynOptions *options, const char *compiler) {
   phase = timer_start();
   if (!result && !options->no_link)
     result = options->shared ? dyn_link_shared(&context, object, output, options->link_inputs, options->link_input_count, options->verbose) : dyn_link_executable(&context, object, output, options->link_inputs, options->link_input_count, options->release, options->verbose);
+  /* A browser app (no --shared): its JavaScript glue and page beside it. */
+  if (!result && !options->no_link && !options->shared && !strcmp(context.target->kernel, "browser")) {
+    char directory[4096];
+    snprintf(directory, sizeof(directory), "%s", options->input);
+    if (!dyn_path_is_directory(directory)) {
+      char *slash = strrchr(directory, '/');
+      if (slash) *slash = 0;
+      else snprintf(directory, sizeof(directory), ".");
+    }
+    result = dyn_browser_glue(directory, output, options->verbose);
+  }
   if (!result && !run && cacheable) dyn_cache_store(&sources, options, compiler, output);
   if (options->timings && !options->no_link) fprintf(stderr, "timing link %.3f ms\n", elapsed_ms(phase));
   if (!options->emit_object && !options->no_link) {

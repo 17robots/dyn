@@ -36,6 +36,19 @@ servers so they pick up the new `dyn`.
   `affinity_info`, `system_off`, `system_reset`) and
   `core/arch/aarch64/gic` (GICv2 basics). The built-in assembler has the
   AArch64 `tlbi`, `ic`, `dc` and `at` operations, checked against llvm-mc.
+### Browser apps
+
+- `dyn build app --target wasm32-browser` without `--shared` builds a
+  browser app: `app.wasm` (exporting `main`), `app.js`, JavaScript glue
+  written from `std/browser/glue.js` with only the imports the module has,
+  and `index.html` (the module's own, else a generated page). Before, a
+  browser build required `--shared`.
+- New `std/browser` (console, the listener table for callbacks, timers,
+  animation frames, events), `std/browser/dom`, `std/browser/fetch` and
+  `std/browser/canvas` (2D). See the WebAssembly guide's "Browser apps".
+- A Wasm app imports only the extern fns its live code calls; an unused
+  declaration is no longer an import the host must supply.
+
 
 ## 0.1.0-preview.51
 

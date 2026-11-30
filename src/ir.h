@@ -238,6 +238,9 @@ bool dyn_ir_lower_structural(const DynAstProgram *ast, const DynSource *source, 
 /* Only for complete executables without externally required public symbols.
    Retains stable indices, callbacks and all global initialization effects. */
 bool dyn_ir_prune_functions(DynIrProgram *ir);
+/* With called_foreign, an extern fn is live only when live code calls it:
+   a Wasm module then imports only what it uses. */
+bool dyn_ir_prune_functions_imports(DynIrProgram *ir, bool called_foreign);
 void dyn_ir_free(DynIrProgram *ir);
 
 #endif

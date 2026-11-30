@@ -1,6 +1,8 @@
 # Browser WebAssembly (experimental)
 
-Dyn can build a freestanding `wasm32-browser` module callable from JavaScript.
+Dyn can build a freestanding `wasm32-browser` module callable from JavaScript
+(`--shared`), or a browser app with its JavaScript glue and page (see
+[Browser apps](#browser-apps)).
 The separate `wasm32-wasi` target builds WASI Preview 1 commands. Neither target
 is an Emscripten-compatible runtime or a complete port of the native SDK.
 The LLVM-free compiler emits Wasm directly and links objects and archives with
@@ -25,6 +27,79 @@ python3 -m http.server 8000 --directory canvas
 Serve the module next to an HTML page that instantiates it. The workspace's
 `projects/browser-canvas` example has JavaScript fill a buffer in the module's
 memory while Dyn converts it to grayscale and calls back to report completion.
+
+## Browser apps
+
+Without `--shared`, a `wasm32-browser` build is an app: the program has a
+`main`, and the build writes three files side by side:
+
+```sh
+dyn build app --target wasm32-browser --release --output out/app.wasm
+python3 -m http.server 8000 --directory out   # open http://localhost:8000
+```
+
+- `app.wasm`, the module. It exports `memory`, `dyn_initialize`, `main`
+  and `browser_dispatch`, and imports only the extern fns the program
+  calls: an extern fn nothing reaches is not imported.
+- `app.js`, the JavaScript glue, written from the SDK's
+  `std/browser/glue.js`: its shared helpers (the handle table, UTF-8
+  copies, fresh memory views after `memory.grow`) and, for each
+  `browser_` import of the module, that import's function, and no other.
+  It exports `start(options)`, which instantiates the module (by default
+  the `.wasm` beside it; `options.wasm` may be a URL, a `Response` or the
+  bytes), adds `options.imports` to `env` for the program's own extern
+  fns, and calls `dyn_initialize` and `main`.
+- `index.html`, the module directory's own `index.html` when it has one,
+  else a page that imports `app.js` and calls `start()`.
+
+`std/browser` and its submodules are the program's side. They exist only
+for `wasm32-browser` (`#target(kernel: browser)`):
+
+| Module | What |
+| --- | --- |
+| `std/browser` | `log`, `warn`, `error` (the console); `listen(callback, context)` and `forget`, the listener table; `after` and `every` (timers) and `stop`; `animation_frame`; `now` (`performance.now()`); `event_number`, `event_text` and `prevent_default` on an event; `release` for a handle |
+| `std/browser/dom` | `body`, `by_id`, `create`, `append`, `remove`, `set_text`, `set_attribute`, `set_style`, `value` (an input's), `on(element, name, listener)` and `target(event)` |
+| `std/browser/fetch` | `request(method, url, body, listener)` and `get`; in the callback `status`, `size` and `read` |
+| `std/browser/canvas` | `context(canvas)`, `width`/`height`, `fill_style`, `stroke_style`, `font`, `line_width`, `fill_rect`, `stroke_rect`, `clear_rect`, paths (`begin_path`, `move_to`, `line_to`, `arc`, `close_path`, `fill`, `stroke`), `fill_text` and `put_pixels` (RGBA bytes from Dyn memory) |
+
+JavaScript values stay in JavaScript. Dyn holds elements, contexts and
+events as handles, small integers into the glue's table; text crosses as
+UTF-8 bytes, and JavaScript only ever writes into a buffer Dyn passes
+(`dom.value(field, buffer)` returns the part that fits). Dyn has no
+closures, so a callback is a listener: `browser.listen(on_click, context)`
+takes a slot of a fixed table of `browser.ListenerCapacity` (256) holding
+the `fn(browser.Event, usize)` and the context word, and fails with `Full`
+when none is free. The glue calls the exported `browser_dispatch(slot,
+event)`, which runs the callback; the event's handle is released when it
+returns, so read the event (and a fetch reply's body) inside the callback.
+
+```dyn
+use browser "std/browser"
+use dom "std/browser/dom"
+
+clicks: u32
+label: dom.Element
+
+fn on_click(event: browser.Event, context: usize) {
+  clicks += 1
+  dom.set_text(label, "clicked")
+}
+
+fn main() {
+  label = dom.create("p")
+  dom.append(dom.body(), label)
+  button := dom.create("button")
+  dom.set_text(button, "click me")
+  dom.on(button, "click", browser.listen(on_click, 0) catch { return })
+  dom.append(dom.body(), button)
+}
+```
+
+`tests/wasm-browser-app.py` builds `tests/wasm-browser-app` in debug and
+release, checks that the glue's functions are exactly the module's
+imports, runs it under node with a small fake DOM, and, when Firefox is
+installed, in a headless Firefox whose page clicks the button and reads
+the canvas back. The workspace's `projects/browser-app` is an example app.
 
 ## Module interface
 
@@ -85,9 +160,10 @@ exception crossing an import; its stack or application state may be incomplete.
 The initial stack reservation is 1 MiB. Panic text/native stack traces are not
 exposed by this minimal runtime.
 
-Native syscalls are rejected. Files, sockets, processes, threads, native shared
-libraries and browser DOM access are not supplied by the browser target. Implement
-needed browser services through explicit JavaScript imports. Only the exercised
+Native syscalls are rejected. Files, sockets, processes, threads and native shared
+libraries are not supplied by the browser target. The console, DOM, timers, fetch
+and canvas are `std/browser`'s (see [Browser apps](#browser-apps)); implement other
+browser services through explicit JavaScript imports. Only the exercised
 SDK subset is qualified; adding a target does not make every std package portable.
 
 ## Evidence

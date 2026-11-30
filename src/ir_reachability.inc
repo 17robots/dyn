@@ -5,6 +5,7 @@ typedef struct {
   const unsigned char *kept_globals; /* optional: nonzero entries are roots (a board's placed globals) */
   unsigned char *expressions, *statements;
   unsigned char *case_arms; /* optional: when set, dead `case any` arms stay 0 */
+  bool called_foreign; /* foreign functions are live only when called (Wasm imports) */
   uint32_t *queue;
   size_t count;
   DynType any_types[256];
@@ -200,7 +201,8 @@ static bool reachable_collect(Reachability *p, bool public_roots, bool all_roots
   if (public_roots || all_roots) p->any_all = true;
   for (size_t i = 0; ok && i < ir->function_count; ++i) {
     const DynIrFunction *f = &ir->functions[i];
-    if (f->is_main || f->exported || f->linked || (public_roots && f->is_public) || f->foreign || all_roots)
+    if (f->is_main || f->exported || f->linked || (public_roots && f->is_public) || (f->foreign && !p->called_foreign) ||
+        all_roots)
       ok = reachable_function(p, i);
   }
   /* Without a globals map every initializer is a root. With one, roots are

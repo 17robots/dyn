@@ -2122,6 +2122,76 @@ needs an operating system.
 - `fn case_fold(arena: *mem.Arena, source: []const u8) []u8!parse.ParseErr`: Locale-independent full default case folding, without normalization, into arena.
 - `fn normalize(arena: *mem.Arena, source: []const u8, form: Form) []u8!parse.ParseErr`: source in normalization form, into arena.
 
+## std/browser
+
+- `enum BrowserErr { // The listener table is full: forget a listener first. Full, // No element, property or value of that name. NotFound, // JavaScript threw, or a request failed. Failed, }`
+- `struct Event { handle: u32, }`: A JavaScript value an event delivers: valid while its callback runs.
+- `struct Listener { slot: u32, }`
+- `struct Timer { id: u32, }`
+- `const ListenerCapacity: usize = 256`: How many listeners can be registered at once.
+- `fn address(text: []const u8) usize`: The address of text's first byte, for the glue (0 for empty text).
+- `fn buffer_address(buffer: []u8) usize`: The address of buffer's first byte (0 for an empty buffer).
+- `fn log(text: []const u8)`: console.log, console.warn and console.error with UTF-8 text.
+- `fn warn(text: []const u8)`
+- `fn error(text: []const u8)`
+- `fn listen(callback: fn(Event, usize), context: usize) Listener!BrowserErr`: Registers callback with context in a free slot.
+- `fn forget(listener: Listener)`: Frees the listener's slot;
+- `fn after(milliseconds: u32, listener: Listener) Timer`: setTimeout and setInterval: the listener gets an event with no value.
+- `fn every(milliseconds: u32, listener: Listener) Timer`
+- `fn stop(timer: Timer)`: clearTimeout or clearInterval.
+- `fn animation_frame(listener: Listener)`: requestAnimationFrame, once: the event's "time" number is the frame's timestamp in milliseconds.
+- `fn now() f64`: performance.now(): milliseconds since the page started.
+- `fn event_number(event: Event, name: []const u8) f64`: The event's number property of that name (clientX, key code, a frame's "time");
+- `fn event_text(event: Event, name: []const u8, buffer: []u8) []u8`: The event's string property of that name (type, key, a target's value through "target.value"), copied into buffer as UTF-8 and cut to fit;
+- `fn prevent_default(event: Event)`: event.preventDefault().
+- `fn release(handle: u32)`: Drops a handle the glue keeps (an element, a context): the JavaScript value can then be collected.
+
+## std/browser/canvas
+
+- `struct Context { handle: u32, }`
+- `fn context(canvas: dom.Element) Context`: canvas.getContext("2d").
+- `fn width(canvas: dom.Element) u32`: The canvas's width and height attributes, in pixels.
+- `fn height(canvas: dom.Element) u32`
+- `fn fill_style(context: Context, css: []const u8)`
+- `fn stroke_style(context: Context, css: []const u8)`
+- `fn font(context: Context, css: []const u8)`
+- `fn line_width(context: Context, width: f64)`
+- `fn fill_rect(context: Context, x: f64, y: f64, width: f64, height: f64)`
+- `fn stroke_rect(context: Context, x: f64, y: f64, width: f64, height: f64)`
+- `fn clear_rect(context: Context, x: f64, y: f64, width: f64, height: f64)`
+- `fn begin_path(context: Context)`: Paths: begin_path, then move_to/line_to/arc, then fill or stroke.
+- `fn close_path(context: Context)`
+- `fn fill(context: Context)`
+- `fn stroke(context: Context)`
+- `fn move_to(context: Context, x: f64, y: f64)`
+- `fn line_to(context: Context, x: f64, y: f64)`
+- `fn arc(context: Context, x: f64, y: f64, radius: f64, start: f64, end: f64)`: An arc around (x, y) from start to end, in radians.
+- `fn fill_text(context: Context, text: []const u8, x: f64, y: f64)`
+- `fn put_pixels(context: Context, pixels: []const u8, width: u32, height: u32, x: f64, y: f64)`: Draws width x height RGBA pixels (4 bytes each, rows top to bottom) at (x, y): putImageData over a copy, so pixels may change after the ...
+
+## std/browser/dom
+
+- `struct Element { handle: u32, }`
+- `fn body() Element`: document.body.
+- `fn by_id(id: []const u8) Element!browser.BrowserErr`: document.getElementById(id);
+- `fn create(tag: []const u8) Element`: document.createElement(tag): not in the page until appended.
+- `fn append(parent: Element, child: Element)`: parent.appendChild(child).
+- `fn remove(element: Element)`: element.remove(): out of the page;
+- `fn set_text(element: Element, text: []const u8)`: element.textContent = text.
+- `fn set_attribute(element: Element, name: []const u8, value: []const u8)`: element.setAttribute(name, value).
+- `fn set_style(element: Element, name: []const u8, value: []const u8)`: element.style.setProperty(name, value), a CSS property such as "color".
+- `fn value(element: Element, buffer: []u8) []u8`: An input's value, copied into buffer as UTF-8 and cut to fit.
+- `fn on(element: Element, name: []const u8, listener: browser.Listener)`: element.addEventListener(name, ...): each event goes to the listener, whose callback reads it with browser.event_number, browser.event_text ...
+- `fn target(event: browser.Event) Element`: The element an event happened on: a new handle, released with browser.release when no longer needed.
+
+## std/browser/fetch
+
+- `fn request(method: []const u8, url: []const u8, body: []const u8, listener: browser.Listener)`: fetch(url, { method, body }): body may be empty.
+- `fn get(url: []const u8, listener: browser.Listener)`
+- `fn status(reply: browser.Event) u32`: The reply's HTTP status;
+- `fn size(reply: browser.Event) usize`: The body's size in bytes.
+- `fn read(reply: browser.Event, buffer: []u8) []u8`: The body, copied into buffer and cut to fit.
+
 ## std/crypto/random
 
 - `fn fill(destination: []u8) !`: Fills destination with cryptographically secure random bytes.

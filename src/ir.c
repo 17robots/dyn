@@ -1056,7 +1056,11 @@ bool dyn_ir_lower_structural(const DynAstProgram *a, const DynSource *source, Dy
 }
 
 bool dyn_ir_prune_functions(DynIrProgram *ir) {
-  Reachability p = {.ir = ir};
+  return dyn_ir_prune_functions_imports(ir, false);
+}
+
+bool dyn_ir_prune_functions_imports(DynIrProgram *ir, bool called_foreign) {
+  Reachability p = {.ir = ir, .called_foreign = called_foreign};
   p.live = calloc(ir->function_count ? ir->function_count : 1, sizeof(*p.live));
   p.expressions = calloc(ir->expression_count ? ir->expression_count : 1, 1);
   p.statements = calloc(ir->statement_count ? ir->statement_count : 1, 1);

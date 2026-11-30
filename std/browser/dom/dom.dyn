@@ -1,0 +1,88 @@
+#target(kernel: browser)
+// The page's DOM through std/browser's glue: elements by handle, their
+// text, attributes and styles, input values, and events delivered to a
+// listener (browser.listen). An element handle stays valid until
+// browser.release(element.handle); the element itself lives as long as the
+// page keeps it.
+
+use browser "std/browser"
+
+extern fn body_native "browser_dom_body"() u32
+extern fn by_id_native "browser_dom_by_id"(id: usize, size: usize) u32
+extern fn create_native "browser_dom_create"(tag: usize, size: usize) u32
+extern fn append_native "browser_dom_append"(parent: u32, child: u32)
+extern fn remove_native "browser_dom_remove"(element: u32)
+extern fn set_text_native "browser_dom_set_text"(element: u32, text: usize, size: usize)
+extern fn set_attribute_native "browser_dom_set_attribute"(element: u32, name: usize, name_size: usize, value: usize,
+  value_size: usize)
+extern fn set_style_native "browser_dom_set_style"(element: u32, name: usize, name_size: usize, value: usize,
+  value_size: usize)
+extern fn value_native "browser_dom_value"(element: u32, buffer: usize, capacity: usize) usize
+extern fn listen_native "browser_dom_listen"(element: u32, name: usize, size: usize, slot: u32) u32
+extern fn target_native "browser_event_target"(event: u32) u32
+
+pub struct Element {
+  handle: u32,
+}
+
+// document.body.
+pub fn body() Element {
+  return Element{ handle: body_native() }
+}
+
+// document.getElementById(id); NotFound when no element has it.
+pub fn by_id(id: []const u8) Element!browser.BrowserErr {
+  handle := by_id_native(browser.address(id), id.len)
+  if handle == 0 { fail .NotFound }
+  return Element{ handle: handle }
+}
+
+// document.createElement(tag): not in the page until appended.
+pub fn create(tag: []const u8) Element {
+  return Element{ handle: create_native(browser.address(tag), tag.len) }
+}
+
+// parent.appendChild(child).
+pub fn append(parent: Element, child: Element) {
+  append_native(parent.handle, child.handle)
+}
+
+// element.remove(): out of the page; the handle stays valid.
+pub fn remove(element: Element) {
+  remove_native(element.handle)
+}
+
+// element.textContent = text.
+pub fn set_text(element: Element, text: []const u8) {
+  set_text_native(element.handle, browser.address(text), text.len)
+}
+
+// element.setAttribute(name, value).
+pub fn set_attribute(element: Element, name: []const u8, value: []const u8) {
+  set_attribute_native(element.handle, browser.address(name), name.len, browser.address(value), value.len)
+}
+
+// element.style.setProperty(name, value), a CSS property such as "color".
+pub fn set_style(element: Element, name: []const u8, value: []const u8) {
+  set_style_native(element.handle, browser.address(name), name.len, browser.address(value), value.len)
+}
+
+// An input's value, copied into buffer as UTF-8 and cut to fit.
+pub fn value(element: Element, buffer: []u8) []u8 {
+  size := value_native(element.handle, browser.buffer_address(buffer), buffer.len)
+  if size > buffer.len { size = buffer.len }
+  return buffer[..size]
+}
+
+// element.addEventListener(name, ...): each event goes to the listener,
+// whose callback reads it with browser.event_number, browser.event_text
+// and target.
+pub fn on(element: Element, name: []const u8, listener: browser.Listener) {
+  _ = listen_native(element.handle, browser.address(name), name.len, listener.slot)
+}
+
+// The element an event happened on: a new handle, released with
+// browser.release when no longer needed.
+pub fn target(event: browser.Event) Element {
+  return Element{ handle: target_native(event.handle) }
+}
