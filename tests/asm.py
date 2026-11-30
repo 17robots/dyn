@@ -324,6 +324,43 @@ def function(text, name):
     return found
 
 
+def symbols(path):
+    """Address -> name for the defined symbols of a linked program."""
+    found = {}
+    for line in run('llvm-nm', path).stdout.splitlines():
+        parts = line.split()
+        if len(parts) == 3:
+            found[int(parts[0], 16)] = parts[2]
+    return found
+
+
+def calls(listing, names, xlen=64):
+    """The calls in a function's listing other than the stack check's call
+    to the overflow handler. A RISC-V auipc ra / jalr off(ra) pair is
+    resolved here from the two immediates: llvm-objdump 19 does not pair
+    them and names the jalr target from ra alone (a wrong symbol), while
+    later releases print the real target."""
+    found, high = [], None
+    for line in listing:
+        fields = re.match(r'^\s*([0-9a-f]+):\s*(\S+)\s*(.*)$', line)
+        at, op, operands = int(fields[1], 16), fields[2], fields[3]
+        target = None
+        if op == 'jalr' and high is not None:
+            low = re.match(r'(-?(?:0x[0-9a-f]+|\d+))\(ra\)', operands)
+            if low and high[0] + 4 == at:
+                target = (high[0] + high[1] + int(low[1], 0)) & ((1 << xlen) - 1)
+        high = None
+        if op == 'auipc' and re.match(r'ra, ', operands):
+            upper = int(operands.split(',')[1], 0)
+            high = (at, (upper - (1 << 20) if upper >> 19 else upper) << 12)
+        if not re.search(r'\b(call|bl|jalr|blx)\b', line):
+            continue
+        name = names.get(target, '') if target is not None else line
+        if 'stack_overflow' not in name:
+            found.append(line)
+    return found
+
+
 with tempfile.TemporaryDirectory(prefix='dyn-asm-') as directory:
     work = Path(directory)
     for arch, (source, target, runner, expected, read_pattern) in PROGRAMS.items():
@@ -343,8 +380,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-asm-') as directory:
             if mode:
                 # The wrapper is inlined: the read is in the caller, no call to it.
                 assert any(re.search(read_pattern, line) for line in probe), (arch, probe)
-                calls = [line for line in probe if re.search(r'\b(call|bl|jalr|blx)\b', line) and 'stack_overflow' not in line]
-                assert not calls, (arch, probe)
+                direct = calls(probe, symbols(out), 32 if arch == 'riscv32' else 64)
+                assert not direct, (arch, probe)
             if arch == 'riscv64':
                 twice = function(text, 'twice')
                 if twice:
