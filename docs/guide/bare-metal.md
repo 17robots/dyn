@@ -626,9 +626,12 @@ supervisor kernel on OpenSBI and an x86_64 kernel booted by Limine built
 this way, with no tool but Dyn: each is `dyn build kernel --board
 board.dcf`, with no linker script; the x86_64 kernel has no assembly at all,
 and the riscv64 one only a five-line `.incbin` of its user program, which
-`--link` assembles (see [Assembly files](#assembly-files)). Its
-`riscv64/kernel.ld` lays the same kernel out from a linker script instead
-(`LAYOUT=script`). `projects/kernel-eval-v3` assembled that file with
+`--link` assembles (see [Assembly files](#assembly-files)). Neither board
+names a RAM size: the riscv64 kernel reads its RAM and UART from the
+devicetree (see [Devicetree](#devicetree)) and the x86_64 one has
+`heap.boot`. Its `riscv64/kernel.ld` lays the same kernel out from a linker
+script instead (`LAYOUT=script`), and `FORMAT=linux` builds it as a Linux
+Image. `projects/kernel-eval-v3` assembled that file with
 clang, and `projects/kernel-eval-v2` had a start file, trap entry and CPU
 helpers in assembly and its own linker scripts.
 
