@@ -12,12 +12,14 @@
 //
 // Linux (x86_64, aarch64, riscv64), macOS (x86_64, aarch64) and Windows
 // (x86_64) behave the same. Each stack is its own mapping with StackGuard
-// bytes of no access below it, so an overflow faults instead of writing
-// into other memory, and pages cost memory only once the stack reaches
-// them (on Windows the stack is committed, which counts against the commit
-// limit but takes no memory until touched). A switch saves and restores
-// the callee-saved registers of the platform's calling convention, on
-// Windows also the thread's stack bounds, and nothing else.
+// bytes below it, so an overflow faults instead of writing into other
+// memory (no access on Linux and macOS; on Windows a guard page and reserve,
+// as below a thread's stack, so the overflow is reported), and pages cost
+// memory only once the stack reaches them (on Windows the stack is
+// committed, which counts against the commit limit but takes no memory
+// until touched). A switch saves and restores the callee-saved registers
+// of the platform's calling convention, on Windows also the thread's stack
+// bounds and guaranteed stack bytes, and nothing else.
 //
 // One thread at a time uses this module: the running fiber and the panic
 // hook for isolated fibers are process-wide.

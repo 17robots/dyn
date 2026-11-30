@@ -45,7 +45,12 @@ extern fn exit_process "ExitProcess"(code: u32)
 // that holds the faulting instruction and frame pointer (fault_pc and
 // fault_fp, per architecture).
 fn fault_report(information: rawptr) {
-  write_string("memory fault: invalid address\n")
+  record := #cast(*const rawptr, information).*
+  if #cast(*const u32, record).* == 0xC00000FD {
+    write_string("memory fault: stack overflow\n")
+  } else {
+    write_string("memory fault: invalid address\n")
+  }
   context := #cast(*const usize, #cast(usize, information) + #sizeof(usize)).*
   trace_fault(fault_pc(context), fault_fp(context))
   exit_process(101)
@@ -55,15 +60,19 @@ fn fault_filter(information: rawptr) i32 {
   return 1
 }
 // The unhandled filter runs only after Windows walks the stack to the thread
-// start, which a fault can prevent. A vectored handler runs first, before
-// any walk; it takes only fatal faults and passes every other exception on.
+// start, which a fault can prevent, and a fiber's stack never reaches one.
+// A vectored handler runs first, before any walk; it takes only fatal
+// faults and passes every other exception on. A stack overflow (raised
+// while the stack's guaranteed bytes are still free, on a thread's stack
+// and on std/fiber's) is one.
 extern fn add_vectored_handler "AddVectoredExceptionHandler"(first: u32, handler: rawptr) rawptr
 vectored_installed: bool
 fn fault_vectored(information: rawptr) i32 {
   record := #cast(*const rawptr, information).*
   code := #cast(*const u32, record).*
-  // Access violation, misalignment, illegal instruction, in-page error.
-  if code == 0xC0000005 || code == 0x80000002 || code == 0xC000001D || code == 0xC0000006 {
+  // Access violation, misalignment, illegal instruction, in-page error,
+  // stack overflow.
+  if code == 0xC0000005 || code == 0x80000002 || code == 0xC000001D || code == 0xC0000006 || code == 0xC00000FD {
     fault_report(information)
   }
   return 0

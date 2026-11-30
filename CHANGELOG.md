@@ -99,6 +99,18 @@ aarch64 and riscv64 in debug and release (see the constant-time guide).
   writes text that needs no escape in one step: a 50-object list writes in
   5.1 µs instead of 6.5.
 
+### Targets and runtime
+
+- Windows: a stack overflow inside a `std/fiber` fiber reports as on a
+  thread. A fiber stack now has a guard page and reserve below it, laid
+  out as below a thread's stack, and the switch carries the thread's
+  guaranteed stack bytes (32 KiB while a fiber runs), so Windows raises
+  `STATUS_STACK_OVERFLOW` with room left: a debug program prints
+  `memory fault: stack overflow` and the trace and exits with 101, a
+  release program ends with `STATUS_STACK_OVERFLOW`. Before, the process
+  ended silently. The debug fault handler now also takes stack overflows
+  on threads.
+
 ## 0.1.0-preview.52
 
 No language changes; the syntax stays as frozen in preview 51. New targets

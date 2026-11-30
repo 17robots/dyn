@@ -78,12 +78,14 @@ dyn_win_thread_spawn:
 // void dyn_fiber_switch(usize *save, usize load): saves the Microsoft x64
 // callee-saved registers (rbp, rbx, rdi, rsi, r12-r15, xmm6-xmm15) and the
 // thread's stack bounds in the TEB (StackBase gs:0x8, StackLimit gs:0x10,
-// DeallocationStack gs:0x1478) on the current stack, stores its pointer in
-// *save, and loads the same from the stack at load. Windows checks the
-// bounds when it dispatches an exception or grows a stack, so each fiber
-// carries its own. std/fiber/windows_x64.dyn builds a new fiber's first
-// frame: the switch returns into dyn_fiber_boot with rbx = entry and r12 =
-// argument. Saved stack pointers are 16-byte aligned for movdqa.
+// DeallocationStack gs:0x1478, GuaranteedStackBytes gs:0x1748) on the
+// current stack, stores its pointer in *save, and loads the same from the
+// stack at load. Windows checks the bounds when it dispatches an exception
+// or grows a stack past its guard page, and keeps the guaranteed bytes free
+// for the stack overflow handler, so each fiber carries its own.
+// std/fiber/windows_x64.dyn builds a new fiber's first frame: the switch
+// returns into dyn_fiber_boot with rbx = entry and r12 = argument. Saved
+// stack pointers are 16-byte aligned for movdqa.
 .global dyn_fiber_switch
 dyn_fiber_switch:
     pushq %rbp
@@ -94,7 +96,7 @@ dyn_fiber_switch:
     pushq %r13
     pushq %r14
     pushq %r15
-    subq $184, %rsp
+    subq $200, %rsp
     movdqa %xmm6, 0(%rsp)
     movdqa %xmm7, 16(%rsp)
     movdqa %xmm8, 32(%rsp)
@@ -112,6 +114,9 @@ dyn_fiber_switch:
     movq %rax, 168(%rsp)
     .byte 0x65, 0x48, 0x8b, 0x04, 0x25, 0x78, 0x14, 0x00, 0x00
     movq %rax, 176(%rsp)
+    // mov eax, gs:[0x1748]
+    .byte 0x65, 0x8b, 0x04, 0x25, 0x48, 0x17, 0x00, 0x00
+    movq %rax, 184(%rsp)
     movq %rsp, (%rcx)
     movq %rdx, %rsp
     movdqa 0(%rsp), %xmm6
@@ -131,7 +136,10 @@ dyn_fiber_switch:
     .byte 0x65, 0x48, 0x89, 0x04, 0x25, 0x10, 0x00, 0x00, 0x00
     movq 176(%rsp), %rax
     .byte 0x65, 0x48, 0x89, 0x04, 0x25, 0x78, 0x14, 0x00, 0x00
-    addq $184, %rsp
+    // mov gs:[0x1748], eax
+    movq 184(%rsp), %rax
+    .byte 0x65, 0x89, 0x04, 0x25, 0x48, 0x17, 0x00, 0x00
+    addq $200, %rsp
     popq %r15
     popq %r14
     popq %r13
