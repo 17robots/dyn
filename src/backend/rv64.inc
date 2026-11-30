@@ -93,6 +93,30 @@ static void rv_store_chunk(BackendContext *c,unsigned offset,unsigned size) {
   rv_address(c,6,13,offset);
   for(unsigned i=0;i<size;++i) {rv_memory(c,true,15,6,i,0,false);if(i+1<size)rv_i(c,0x13,15,15,8,5);}
 }
+/* #floor, #ceil, #trunc and #round of f register in to f register out
+   (out may be in), as the prelude's kernels compute them: below 2^52 in
+   magnitude, fcvt.l.d with the static rounding mode rm (RDN, RUP, RTZ or
+   RMM, ties away) and back, with in's sign so -0.3 gives -0.0; otherwise
+   (integral already, infinite or NaN) the value itself. f32 widens to f64
+   and narrows again, as the kernels do, which also canonicalizes a NaN.
+   t1 and t2 are f registers and tx an x register to clobber. */
+static void rv_round(BackendContext *c,bool f32,unsigned rm,unsigned out,unsigned in,unsigned t1,unsigned t2,unsigned tx) {
+  unsigned w=in;
+  if(f32) { rv_r(c,0x53,out,in,0,7,0x21); w=out; }          /* fcvt.d.s */
+  rv_r(c,0x53,t1,w,w,2,0x11);                                /* fsgnjx.d: |w| */
+  rv_imm(c,tx,UINT64_C(0x4330000000000000));
+  rv_r(c,0x53,t2,tx,0,0,0x79);                               /* fmv.d.x: 2^52 */
+  rv_r(c,0x53,tx,t1,t2,1,0x51);                              /* flt.d */
+  if(out!=w) rv_r(c,0x53,out,w,w,0,0x11);                    /* fsgnj.d: out = w */
+  rv_b(c,tx,0,0,16);                                         /* beqz: keep w */
+  rv_r(c,0x53,tx,w,2,rm,0x61);                               /* fcvt.l.d */
+  rv_r(c,0x53,t1,tx,2,7,0x69);                               /* fcvt.d.l */
+  rv_r(c,0x53,out,t1,w,0,0x11);                              /* fsgnj.d */
+  if(f32) rv_r(c,0x53,out,out,1,7,0x20);                     /* fcvt.s.d */
+}
+static unsigned rv_round_mode(DynMathIntrinsic kind) {
+  return kind==DYN_MATH_INTRINSIC_FLOOR?2:kind==DYN_MATH_INTRINSIC_CEIL?3:kind==DYN_MATH_INTRINSIC_TRUNC?1:4;
+}
 static void rv_float_compare(BackendContext *c,bool f32,unsigned op) {
   unsigned left=10,right=11;if(op>=4){left=11;right=10;}
   rv_r(c,0x53,10,left,right,op<2?2:(op==2||op==4)?1:0,f32?0x50:0x51);

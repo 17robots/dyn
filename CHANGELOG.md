@@ -18,6 +18,12 @@ servers so they pick up the new `dyn`.
 
 - `sys.syscall0` now also runs in place in release builds on AArch64 and
   RISC-V64, since the instruction tables record what `svc` and `ecall` write.
+- `#floor`, `#ceil`, `#trunc` and `#round` of an `f64` or `f32` on RISC-V64
+  are a few instructions instead of the software routine: below 2^52 in
+  magnitude, `fcvt.l.d` with the matching static rounding mode and back,
+  keeping the sign (so `#ceil(-0.3)` is `-0.0`); above it, infinities and
+  NaN, the value itself. Results are the routine's, bit for bit. RISC-V32
+  keeps the routine.
 - Inlining charges a caller's budget for what an expansion adds less half
   the call it replaces, and a small function with no loop and no call
   (`if at >= text.len { return 0 } return text[at]`) inlines without

@@ -4,8 +4,9 @@ a 64-bit target has it, with the software routine's results bit for bit.
 
 x86-64: sqrtss always, roundss for floor/ceil/trunc where the CPU has
 SSE4.1 (--cpu native on such a host); AArch64: fsqrt and frintm/frintp/
-frintz/frinta on s registers; RISC-V64: fsqrt.s (its rounding stays in
-software). The 32-bit targets keep the software routine.
+frintz/frinta on s registers; RISC-V64: fsqrt.s, and fcvt.l.d with a static
+rounding mode through f64 (tests/math-riscv-rounding.py checks f64 too). The
+32-bit targets keep the software routine.
 
 Checked: a table of edge values (signed zeros, halves, the largest
 fractions, 2^23, infinities, NaN, subnormals) and 200000 pseudo-random bit
@@ -120,5 +121,6 @@ with tempfile.TemporaryDirectory(prefix='dyn-math-f32-') as temporary:
             assert re.search(instruction, arm), instruction
         riscv = subprocess.run([disassembler, '-d', '--mattr=+f,+d', str(work / 'riscv64')],
                                capture_output=True, text=True, check=True).stdout
-        assert 'fsqrt.s' in riscv
+        riscv_main = riscv.split('<main>:', 1)[1].split('\n\n', 1)[0]
+        assert 'fsqrt.s' in riscv_main and 'fcvt.l.d' in riscv_main and 'dyn_builtin_floor' not in riscv_main
 print('PASS f32 math instructions: bit-identical to the software routine on x86_64, aarch64 and riscv64')
