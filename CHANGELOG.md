@@ -36,6 +36,10 @@ servers so they pick up the new `dyn`.
   cycles to start: writing 32- to 192-byte pieces with `fmt.write` takes a
   third of the time. Overlapping and larger copies, and `--no-float`
   builds, keep `rep movsb`.
+- A load is reused after a store through the same base and index to bytes
+  it cannot overlap: after `node.count += 1`, `node.value` is not read
+  again. The addresses differ by constants, so this holds whatever the
+  types are.
 - Compiling a project in which any file uses reflection no longer hashes
   every source's text once per module to key the module caches; the text
   is hashed once. DNA's release build takes 20% less CPU time than with

@@ -5993,7 +5993,10 @@ static bool ssa_quiet_since_idom(Ssa *s, uint32_t block, uint32_t *work, uint32_
    An exact full-width store also supplies subsequent loads until a barrier.
    Every store/call/copy is a barrier, including stores through const aliases,
    except that consecutive stores through one base and index at disjoint
-   constant offsets cannot overwrite each other, so each still supplies loads.
+   constant offsets cannot overwrite each other, so each still supplies loads,
+   and a store leaves the loads of the chain through the same base and index
+   whose bytes it cannot reach (`state.at += 1` keeps `state.source`): the
+   addresses differ by constants, whatever the types.
    Both carry into a block whose only predecessor is the previous one.
    Checks may fail, but cannot change memory on the path that continues here.
    A join, such as a loop exit, also reuses the loads of blocks that
@@ -6024,8 +6027,18 @@ static bool ssa_reuse_loads(Ssa *s, const uint32_t *order, uint32_t n) {
      looking, so then a hit must also dominate. */
   uint64_t epoch = 0, top = 0;
   bool dominated = false;
-  enum { STORE_RUN = 8 };
+  enum { STORE_RUN = 8, LIVE_LOADS = 32 };
   int32_t stores[STORE_RUN]; uint32_t store_count = 0;
+  /* Loads of this chain of blocks in the table, which a store at other
+     bytes of the same base and index keeps. */
+  int32_t live[LIVE_LOADS]; uint32_t live_count = 0;
+  /* By block: its live loads at its end, for a join that takes over its
+     immediate dominator's memory. They dominate the join. */
+  uint32_t saved_capacity = 2 * loads + 64, saved_count = 0;
+  int32_t *saved = ssa_temp(s, (size_t)saved_capacity * sizeof(int32_t));
+  uint32_t *saved_at = ssa_temp_zero(s, (size_t)s->block_count * sizeof(uint32_t));
+  uint8_t *saved_n = ssa_temp_zero(s, (size_t)s->block_count);
+  if (!saved || !saved_at || !saved_n) { ssa_out_of_memory(s); return false; }
 
   for (uint32_t i = 0; i < n; ++i) {
     SsaBlock *block = &s->blocks[order[i]];
@@ -6035,12 +6048,14 @@ static bool ssa_reuse_loads(Ssa *s, const uint32_t *order, uint32_t n) {
     bool continues = previous && block->preds.count == 1 && block->preds.items[0] == order[i - 1] &&
                      (previous->kind == SB_PLAIN || previous->kind == SB_IF);
     if (!continues) {
-      store_count = 0;
+      store_count = live_count = 0;
       uint32_t idom = block->idom;
       if (block->preds.count > 1 && idom < s->block_count && end_epoch[idom] &&
           ssa_quiet_since_idom(s, order[i], work, seen, i + 1)) {
         epoch = end_epoch[idom];
         dominated = true;
+        live_count = saved_n[idom];
+        memcpy(live, &saved[saved_at[idom]], live_count * sizeof(int32_t));
       } else {
         epoch = ++top;
         dominated = false;
@@ -6091,15 +6106,33 @@ static bool ssa_reuse_loads(Ssa *s, const uint32_t *order, uint32_t n) {
           continue;
         }
         table[slot] = (LoadEntry){epoch, (int32_t)id, order[i]};
+        if (live_count < LIVE_LOADS) live[live_count++] = (int32_t)id;
       } else if (ssa_value_writes(v)) {
         epoch = ++top;
         dominated = false;
-        if (v->op != SO_STORE) store_count = 0;
+        if (v->op != SO_STORE) store_count = live_count = 0;
         else {
+          /* Carry the loads this store cannot overwrite into its epoch. */
+          SsaPlace place = ssa_place(s, v);
+          uint64_t bytes = ((uint64_t)v->aux2 & 0xff) / 8;
+          uint32_t carried = 0;
+          for (uint32_t r = 0; r < live_count; ++r) {
+            SsaValue *load = &s->values[live[r]];
+            SsaPlace at = ssa_place(s, load);
+            uint64_t load_bytes = ((uint64_t)load->aux2 & 0xff) / 8;
+            if (load->dead || load->op != SO_LOAD || at.base != place.base || at.index != place.index ||
+                at.scale != place.scale || !bytes || !load_bytes ||
+                !(place.displacement + (int64_t)bytes <= at.displacement ||
+                  at.displacement + (int64_t)load_bytes <= place.displacement))
+              continue;
+            uint32_t slot = (uint32_t)ssa_key(load) & (capacity - 1);
+            while (table[slot].epoch == epoch) slot = (slot + 1) & (capacity - 1);
+            table[slot] = (LoadEntry){epoch, live[r], load->block};
+            live[carried++] = live[r];
+          }
+          live_count = carried;
           /* Join the run only when no earlier store in it can overlap. */
           bool disjoint = store_count < STORE_RUN;
-          uint64_t bytes = ((uint64_t)v->aux2 & 0xff) / 8;
-          SsaPlace place = ssa_place(s, v);
           for (uint32_t r = 0; r < store_count && disjoint; ++r) {
             SsaValue *other = &s->values[stores[r]];
             SsaPlace at = ssa_place(s, other);
@@ -6116,6 +6149,12 @@ static bool ssa_reuse_loads(Ssa *s, const uint32_t *order, uint32_t n) {
     }
     block->values.count = kept;
     end_epoch[order[i]] = epoch;
+    if (live_count && saved_count + live_count <= saved_capacity) {
+      saved_at[order[i]] = saved_count;
+      saved_n[order[i]] = (uint8_t)live_count;
+      memcpy(&saved[saved_count], live, live_count * sizeof(int32_t));
+      saved_count += live_count;
+    }
   }
   if (reused && s->ctx->optimization_remarks)
     fprintf(stderr, "remark: %s: %u repeated loads reused within basic blocks\n", s->f->name, reused);
