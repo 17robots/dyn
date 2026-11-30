@@ -36,7 +36,7 @@ fn add_to(totals: *map.Map<[]const u8, Total>, arena: *mem.Arena, key: []const u
 // A map has no order. Copy its entries into an array to sort them.
 fn rows(totals: *const map.Map<[]const u8, Total>, arena: *mem.Arena) []Row {
   result: array.Array<Row>
-  array.init(&result, arena)
+  array.init(&result, arena, 0)
   walk := map.walk(totals)
   for map.next(&walk) {
     array.push(&result, Row{ name: walk.entry.key, total: walk.entry.value })

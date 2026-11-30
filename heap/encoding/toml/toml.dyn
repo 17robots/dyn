@@ -110,7 +110,7 @@ fn quoted(parser: *Parser, key: bool) []const u8 {
     _ = newline(parser)
   }
   output: array.Array<u8>
-  array.init(&output, parser.arena)
+  array.init(&output, parser.arena, 0)
   for parser.at < parser.source.len {
     c := peek(parser)
     if c == quote {
@@ -691,7 +691,7 @@ pub fn encode(arena: *mem.Arena, root: *const Value) []u8!io.IoErr {
   if root == nil || root.kind != .Table || !valid_children(root) { fail .InvalidInput }
   mark := mem.arena_mark(arena)
   output: array.Array<u8>
-  array.init(&output, arena)
+  array.init(&output, arena, 0)
   child := root.first
   for child != nil {
     if !utf8.valid(child.key) {

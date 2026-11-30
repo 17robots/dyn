@@ -33,7 +33,7 @@ fn first_line(text: []const u8) []const u8 {
 fn read_pages(keep: *mem.Arena, scratch: *mem.Arena, root: []const u8) []Page!io.IoErr {
   listing := try fs.read_all(keep, path.join(keep, root, "docs/site/nav.txt"), MaxPageBytes)
   pages: array.Array<Page>
-  array.init(&pages, keep)
+  array.init(&pages, keep, 0)
   group: []const u8 = ""
   lines := bytes.splitter(listing, "\n")
   for {
@@ -81,8 +81,8 @@ fn build_page(site: *Site, keep: *mem.Arena, scratch: *mem.Arena, index: usize) 
   page := site.pages[index]
   source := try fs.read_all(scratch, path.join(scratch, site.root, page.source), MaxPageBytes)
   r := Render{ site: site, page: index, keep: keep, scratch: scratch }
-  array.init(&r.headings, scratch)
-  array.init(&r.ids, scratch)
+  array.init(&r.headings, scratch, 0)
+  array.init(&r.ids, scratch, 0)
   add_entry(&r, "", page.title)
   body := out(scratch)
   if page.book {
@@ -168,7 +168,7 @@ fn main() i32 {
   lexicon := load_lexicon(keep, root) catch err { return report(root, err) }
   pages := read_pages(keep, scratch, root) catch err { return report("docs/site/nav.txt", err) }
   site := Site{ root: root, output: output, pages: pages, lexicon: lexicon }
-  array.init(&site.entries, keep)
+  array.init(&site.entries, keep, 0)
   for folder in Folders {
     directory := path.join(keep, output, folder)
     fs.make_directory(directory) catch err { return report(directory, err) }

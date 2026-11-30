@@ -109,12 +109,12 @@ fn load_lexicon(arena: *mem.Arena, root: []const u8) Lexicon!io.IoErr {
   table := try read_source(arena, root, "src/builtins.inc")
 
   keywords: array.Array<[]const u8>
-  array.init(&keywords, arena)
+  array.init(&keywords, arena, 0)
   parser_keywords(&keywords, parser)
   parser_keywords(&keywords, statements)
 
   types: array.Array<[]const u8>
-  array.init(&types, arena)
+  array.init(&types, arena, 0)
   marker := "static bool primitive(Parser *p) {"
   at := bytes.find(parser, marker)
   if at < parser.len {
@@ -124,7 +124,7 @@ fn load_lexicon(arena: *mem.Arena, root: []const u8) Lexicon!io.IoErr {
   }
 
   builtins: array.Array<[]const u8>
-  array.init(&builtins, arena)
+  array.init(&builtins, arena, 0)
   lines := bytes.splitter(table, "\n")
   for {
     line := bytes.next_split(&lines)

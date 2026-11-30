@@ -34,7 +34,7 @@ fn main() {
   arena := mem.arena_alloc(64 * mem.KiB)
   defer mem.arena_release(arena)
   totals: map.Map<[]const u8, Cents>
-  map.init(&totals, arena)
+  map.init(&totals, arena, 0)
   spent: [4]Row = [
     Row{ name: "food", total: cents(1250) },
     Row{ name: "rent", total: cents(90000) },

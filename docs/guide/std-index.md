@@ -1409,7 +1409,7 @@ needs an operating system.
 ## heap/container/array
 
 - `struct Array<T> { items: []T, storage: []T, arena: *mem.Arena, }`: items is the used front of storage.
-- `fn init<T>(a: *Array<T>, arena: *mem.Arena)`: Sets up an empty array.
+- `fn init<T>(a: *Array<T>, arena: *mem.Arena, capacity: usize)`: Sets up an empty array with room for capacity elements, pushed from arena now.
 - `fn push<T>(a: *Array<T>, value: T)`: Adds value at the end.
 - `fn push_ref<T>(a: *Array<T>, value: T) *T`: Adds value at the end and returns its address, which goes stale at the next push.
 - `fn push_all<T>(a: *Array<T>, values: []const T)`: Adds every value at the end.
@@ -1435,12 +1435,12 @@ needs an operating system.
 ## heap/container/map
 
 - `struct Entry<K, V> { key: K, value: V }`
-- `struct Map<K, V> { tags: []u8, entries: []Entry<K, V>, count: usize, arena: *mem.Arena, seed: u64, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool, }`: Two parallel arrays.
+- `struct Map<K, V> { tags: []u8, entries: []Entry<K, V>, count: usize, arena: *mem.Arena, seed: u64, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool, }`: Two parallel arrays in one push, tags after entries.
 - `const DefaultSeed: u64 = 0x243f6a8885a308d3`: The seed init uses.
-- `fn init<K, V>(m: *Map<K, V>, arena: *mem.Arena)`: Sets up an empty map.
+- `fn init<K, V>(m: *Map<K, V>, arena: *mem.Arena, capacity: usize)`: Sets up an empty map with room for capacity entries before it grows.
 - `fn default_hash<K>(seed: u64, key: K) u64`: The default hash of a key: compile-time dispatch on K, zero pointer-punning for text, bools, and integers;
 - `fn default_equal<K>(left: K, right: K) bool`
-- `fn init_with<K, V>(m: *Map<K, V>, arena: *mem.Arena, seed: u64, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool)`: init with a seed, passed to every hash_key call, and the key's hash and equality: fn(seed, key) u64 and fn(a, b) bool.
+- `fn init_with<K, V>(m: *Map<K, V>, arena: *mem.Arena, capacity: usize, seed: u64, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool)`: init with a seed, passed to every hash_key call, and the key's hash and equality: fn(seed, key) u64 and fn(a, b) bool.
 - `fn text_hash(seed: u64, key: []const u8) u64`
 - `fn integer_hash(seed: u64, key: u64) u64`: Finalizer from MurmurHash3: sequential integers must not cluster.
 - `fn integer_equal(left: u64, right: u64) bool`

@@ -28,7 +28,7 @@ fn main() {
   program := process.start()
   arena := mem.arena_alloc(0)
   m: map.Map<u64, u64>
-  map.init(&m, arena)
+  map.init(&m, arena, 0)
   map.insert(&m, 18446744073709551615, 7)
   io.println("std {}", map.get(&m, 18446744073709551615).*)
   high: u32 = 0x80000000

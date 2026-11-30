@@ -34,7 +34,7 @@ fn main() {
   defer mem.arena_release(frame)
 
   names: map.Map<[]const u8, f64>
-  map.init(&names, permanent)
+  map.init(&names, permanent, 0)
   map.insert(&names, "pi", 3.141592653589793)
 
   input_storage: [4096]u8

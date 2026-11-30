@@ -61,7 +61,7 @@ struct Render {
 fn root_prefix(arena: *mem.Arena, output: []const u8) []const u8 {
   depth := bytes.count_occurrences(output, "/")
   parts: array.Array<[]const u8>
-  array.init(&parts, arena)
+  array.init(&parts, arena, 0)
   for _ in 0..depth {
     array.push(&parts, "../")
   }

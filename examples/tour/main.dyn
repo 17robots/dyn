@@ -445,13 +445,13 @@ fn collections() {
   defer mem.arena_release(arena)
   // A growing array that keeps its arena.
   names: array.Array<[]const u8>
-  array.init(&names, arena)
+  array.init(&names, arena, 0)
   array.push(&names, "ada")
   array.push(&names, "grace")
   array.push(&names, "ada")
   // A hash map: you pass the arena and the hash and equality functions.
   counts: map.Map<[]const u8, u32>
-  map.init(&counts, arena)
+  map.init(&counts, arena, 0)
   for name in names.items {
     map.upsert(&counts, name, 0).* += 1   // one lookup, adds when missing
   }

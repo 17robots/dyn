@@ -139,7 +139,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-moved-modules-') as temporary:
     source = 'use "heap/mem"\n\nfn main() {\n  items: []i32\n  mem.append(&items, 1)\n}\n'
     hinted = project(temporary, 'hinted', source)
     fixed = run('fix', str(hinted))
-    assert ("'mem.append' moved to heap/container/array as array.push: array.init(&items, arena), then "
+    assert ("'mem.append' moved to heap/container/array as array.push: array.init(&items, arena, 0), then "
             "array.push(&items, value)\n") in fixed.stderr, fixed.stderr
     assert ' fix:' not in fixed.stderr and (hinted / 'main.dyn').read_text() == source
 

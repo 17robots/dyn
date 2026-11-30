@@ -39,9 +39,9 @@ fn main() i32 {
   }
 
   categories: map.Map<[]const u8, Total>
-  map.init(&categories, arena)
+  map.init(&categories, arena, 0)
   months: map.Map<[]const u8, Total>
-  map.init(&months, arena)
+  map.init(&months, arena, 0)
   largest: Largest
   skipped: u32 = 0
 

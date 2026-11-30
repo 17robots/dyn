@@ -905,6 +905,44 @@ static void pattern_fix(Resolver *r, const DynSource *s, const char *directory, 
   dyn_diagnostic_fix(s, at, nodes[parent].start, nodes[parent].end, out, true);
   if (api->to_module && use_needed) fix_add_use(s, api->to_module);
 }
+/* The argument count of the call whose callee is the reference being
+   validated, or UINT32_MAX when it is not a callee. */
+static uint32_t pattern_call_arguments(void) {
+  const ExpSnapshotTree *tree = pattern_tree;
+  if (!tree || pattern_field == UINT32_MAX) return UINT32_MAX;
+  const ExpNode *nodes = tree->nodes;
+  uint32_t callee = pattern_field, parent = nodes[callee].parent;
+  if (parent != UINT32_MAX && nodes[parent].kind == EXP_GENERIC_TYPE && nodes[parent].first == callee) {
+    callee = parent;
+    parent = nodes[parent].parent;
+  }
+  if (parent == UINT32_MAX || nodes[parent].kind != EXP_CALL || nodes[parent].first != callee) return UINT32_MAX;
+  uint32_t count = 0;
+  for (uint32_t argument = nodes[callee].next; argument != UINT32_MAX; argument = nodes[argument].next) ++count;
+  return count;
+}
+/* A call of a reshaped_apis member with its old argument count: reports the
+   hint with the rewrite as its fix, and returns 1. 0 for anything else. The
+   SDK module path ends the directory, so no row costs a resolve. */
+static int reshaped_call(Resolver *r, const DynSource *s, uint32_t start, uint32_t end, const char *directory,
+                         char **aliases, char **targets, size_t count, const DynScopeIndex *locals,
+                         const char *qualifier, const char *member, size_t found) {
+  for (size_t i = 0; i < sizeof(reshaped_apis) / sizeof(reshaped_apis[0]); ++i) {
+    const PatternApi *api = &reshaped_apis[i];
+    size_t length = strlen(targets[found]), module = strlen(api->module);
+    if (strcmp(api->member, member) || length < module || strcmp(targets[found] + length - module, api->module) ||
+        (length > module && targets[found][length - module - 1] != '/' && targets[found][length - module - 1] != '\\'))
+      continue;
+    if (pattern_call_arguments() != api->arguments) return 0;
+    char message[1024];
+    snprintf(message, sizeof(message), "'%s.%s' takes different arguments now: %s", qualifier, member,
+             api->hint);
+    pattern_fix(r, s, directory, aliases, targets, count, locals, start, api);
+    dyn_diagnostic_source("error", s, start, end, message);
+    return 1;
+  }
+  return 0;
+}
 static void fix_member(const DynSource *s, uint32_t start, uint32_t end, const char *member, const char *name,
                        bool certain) {
   size_t length = strlen(member);
@@ -961,7 +999,7 @@ static int validate_member_at(Resolver *r, uint32_t start, uint32_t end, const D
       return 1;
     }
     if (decl_named(r, targets[found], member, &pub) && pub)
-      return 0;
+      return reshaped_call(r, s, start, end, directory, aliases, targets, count, locals, qualifier, member, found);
     if (source_gap_report(s, start, end)) return 1;
     if (dyn_module_target_gap(&s->context, targets[found], module, sizeof(module))) {
       if (gap_reported(s, module)) return 1;

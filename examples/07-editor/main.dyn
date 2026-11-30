@@ -152,7 +152,7 @@ fn main() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
   editor := Editor{ text: arena }
-  array.init(&editor.lines, arena)
+  array.init(&editor.lines, arena, 0)
   stack.init(&editor.undo, arena)
   stack.init(&editor.redo, arena)
 

@@ -81,7 +81,7 @@ struct Enemy {
 fn main() {
   arena := mem.arena_alloc(0)
   enemies: array.Array<Enemy>
-  array.init(&enemies, arena)
+  array.init(&enemies, arena, 0)
   array.push(&enemies, Enemy{ hp: 10 })
   boss := array.push_ref(&enemies, Enemy{ hp: 300 })
   boss.hp -= 50
@@ -100,10 +100,12 @@ fn main() {
   adds a slice, `pop` removes the last element as a `{value, ok}` result, and
   `clear` empties the array.
 - `get` returns nil past the end.
+- The last argument of `init` is a starting capacity: `array.init(&a, arena, n)`
+  takes room for `n` elements at once, and 0 takes nothing until the first push.
 - A full array grows to twice the size, so element pointers and copies of
   `items` go stale at the next push. Storage that is the arena's newest push
   grows in place when its block has room; otherwise the array moves and the
-  old storage stays in the arena.
+  old storage stays in the arena. A capacity that covers the count avoids both.
 
 ## Chunk lists
 
@@ -181,14 +183,14 @@ use "heap/mem"
 fn main() {
   arena := mem.arena_alloc(0)
   ages: map.Map<[]const u8, i32>
-  map.init(&ages, arena)
+  map.init(&ages, arena, 0)
   map.insert(&ages, "ada", 36)
   age := map.get(&ages, "ada")
   if age != nil {
     age.* += 1
   }
   visits: map.Map<[]const u8, u64>
-  map.init(&visits, arena)
+  map.init(&visits, arena, 0)
   map.upsert(&visits, "ada", 0).* += 1
   it := map.walk(&visits)
   for map.next(&it) {
@@ -197,14 +199,14 @@ fn main() {
 }
 ```
 
-`map.init(&m, arena)` works for keys that are integers, enums, bools, pointers or text
+`map.init(&m, arena, 0)` works for keys that are integers, enums, bools, pointers or text
 (`[]u8`, `[]const u8`): they hash and compare by value, text by content. Any other key type is a
-compile error at that `init`; give `map.init_with(&m, arena, map.DefaultSeed, hash, equal)`
+compile error at that `init`; give `map.init_with(&m, arena, 0, map.DefaultSeed, hash, equal)`
 a pair instead: `fn(seed: u64, key: K) u64` and `fn(a: K, b: K) bool`.
 
 `get` returns a pointer or nil, and that pointer goes stale at the next `insert`. Text
 keys are borrowed. For keys an attacker chooses, pass a seed from `std/crypto/random` to
-`map.init_with(&m, arena, seed, map.default_hash, map.default_equal)`.
+`map.init_with(&m, arena, 0, seed, map.default_hash, map.default_equal)`.
 
 `insert` sets a value. `upsert(&m, key, initial)` returns the value for key, adding
 `initial` first when it is absent, so counting takes one lookup. `walk` and `next`
@@ -212,6 +214,12 @@ visit every entry, in no useful order, through `it.entry`.
 
 Each entry has a one-byte tag beside its key and value. A lookup reads tags first and
 only reads an entry whose tag matches, so large maps touch less memory.
+
+The last argument of `init` is a starting capacity: `map.init(&m, arena, n)` takes tables
+for `n` entries at once, and 0 takes nothing until the first insert. A full map doubles
+its tables. Tables that are the arena's newest push grow in place when the block has
+room; otherwise the map moves to new tables and the old ones stay in the arena. When the
+count is known, a capacity avoids both.
 
 The intrusive table below allocates nothing after its slots and never moves nodes.
 A table is a slot slice, `[]*T`, and nodes chain through `key`, `hash` and

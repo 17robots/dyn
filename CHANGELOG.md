@@ -67,6 +67,15 @@ seccomp filter forbids `openat2`).
 Peak RSS is `ru_maxrss` from `wait4`, measured on x86-64 Linux with
 transparent huge pages set to `always`.
 
+- `map.init`, `map.init_with` and `array.init` take a starting capacity
+  after the arena: `map.init(&m, arena, 0)` grows from empty as before, and
+  `map.init(&m, arena, n)` takes tables for `n` entries at once. `dyn fix`
+  adds the 0 to old calls. A map's tags and entries are now one push, and a
+  full map whose tables are the arena's newest push doubles them where they
+  are, rehashing in place, instead of leaving every smaller table behind:
+  a 1M-entry `Map<u64, u64>` with an array of 1M `u64` uses 44.0 MB of
+  arena instead of 79.7 MB and peaks at 42 MiB instead of 77 MiB, in the
+  same time; with both capacities given it runs a third faster.
 - The compiler no longer spends memory and time on errors that a parallel
   semantic worker throws away. A worker cannot instantiate generics, so a
   body that calls `mem.push<T>` or `push_array<T>` goes back to be checked

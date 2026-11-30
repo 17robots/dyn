@@ -171,7 +171,7 @@ From Go, Rust, Zig and C:
 | `file.close()`, methods | `fs.close(&file)` |
 | `f()?`, `err != nil` | `try f()`, `f() catch err { ... }` |
 | `malloc`, `Box::new`, `allocator.create` | `mem.push<T>(arena)` |
-| `Vec<T>`, `ArrayList(T)`, `append` | `items: array.Array<T>`, `array.init(&items, arena)`, `array.push` (`heap/container/array`) |
+| `Vec<T>`, `ArrayList(T)`, `append` | `items: array.Array<T>`, `array.init(&items, arena, 0)`, `array.push` (`heap/container/array`) |
 | `fmt.Printf("%d", n)`, `println!("{}", n)` | `io.println("{}", n)` |
 | `printf("%#lx", n)`, `println!("{:#x}", n)` | `io.println("0x{x}", n)` |
 | `import "fmt"`, `@import("std")` | `use "heap/fmt"` |

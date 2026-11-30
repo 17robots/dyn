@@ -117,13 +117,13 @@ fn main() {
 
   // 7. generic containers
   nums: array.Array<i32>
-  array.init(&nums, arena)
+  array.init(&nums, arena, 0)
   array.push(&nums, 10)
   array.push(&nums, 20)
   if nums.items.len != 2 || nums.items[1] != 20 { #panic("array") }
 
   counts: map.Map<[]const u8, u32>
-  map.init(&counts, arena)
+  map.init(&counts, arena, 0)
   map.upsert(&counts, "alpha", 0).* += 3
   map.upsert(&counts, "beta", 0).* += 7
   got := map.get(&counts, "alpha")
