@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """json.text against a Python oracle: random strings with control bytes,
 quotes, backslashes and multi-byte UTF-8 at every position and length,
-across the eight-byte scan and its byte-by-byte tail (debug/release)."""
+across the eight-byte scan and its byte-by-byte tail. Invalid UTF-8 before
+and after an escape fails the writer and leaves its buffer as it was;
+storage of exactly the escaped size succeeds and one byte less fails
+(debug/release)."""
 import os
 from pathlib import Path
 import random
@@ -42,8 +45,39 @@ source = ['use "heap/encoding/json"', 'use "heap/io"', '', 'fn show(text: []cons
           '  out := json.writer(storage[..])', '  json.text(&out, text)', '  io.println("{}", json.finish(&out) catch "")', '}', '',
           'fn main() {']
 source += [f'  show({literal(case)})' for case in cases]
+# Invalid UTF-8 at every position, with escapes before and after it: the
+# writer fails and the array's buffer keeps only its "[".
+bad = [b'\xff', b'\xc0\x80', b'\xed\xa0\x80', b'\xe2\x82', b'\xf5\x80\x80\x80', b'\x80']
+invalid = []
+for k in range(40):
+    head = ''.join(random.choice(pieces) for _ in range(random.randrange(0, 20))).encode()
+    tail = ''.join(random.choice(pieces) for _ in range(random.randrange(0, 20))).encode()
+    invalid.append(head + random.choice(bad) + tail)
+for case in invalid:
+    source.append('  {')
+    source.append('    storage: [512]u8')
+    source.append('    out := json.writer(storage[..])')
+    source.append('    json.array_begin(&out)')
+    source.append('    json.text(&out, ' + '"' + ''.join('\\x%02x' % b for b in case) + '"' + ')')
+    source.append('    io.println("{} {}", json.finish(&out) catch "failed", out.buffer.length)')
+    source.append('  }')
+# Exact storage succeeds; one byte short fails.
+fits = cases[::7]
+for case in fits:
+    size = len(escape(case).encode())
+    for room in (size, size - 1):
+        source.append('  {')
+        source.append(f'    storage: [{max(room, 1)}]u8')
+        source.append(f'    out := json.writer(storage[..{room}])')
+        source.append(f'    json.text(&out, {literal(case)})')
+        source.append('    io.println("{}", json.finish(&out) catch "short")')
+        source.append('  }')
 source += ['}', '']
 expected = ''.join(escape(case) + '\n' for case in cases)
+expected += 'failed 1\n' * len(invalid)
+for case in fits:
+    expected += escape(case) + '\nshort\n'
+cases = cases + [repr(case) for case in invalid] + [case for case in fits for _ in (0, 1)]
 with tempfile.TemporaryDirectory(prefix='dyn-json-writer-text-') as temporary:
     work = Path(temporary)
     (work / 'project').mkdir()
