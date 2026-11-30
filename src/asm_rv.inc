@@ -77,9 +77,11 @@ static const AsmEntry rv_table[] = {
   RVE("fence", "", "", RV_FIXED, 0x0ff0000f, 0, ASM_MEMORY_READ_WRITE, 0, 0),
   RVE("fence.tso", "", "", RV_FIXED, 0x8330000f, 0, ASM_MEMORY_READ_WRITE, 0, 0),
   RVE("fence.i", "", "", RV_FIXED, 0x0000100f, 0, ASM_MEMORY_READ_WRITE, 0, 0),
-  /* The result comes back in a0 (a0:a1 for SBI calls). */
-  {"ecall", "", "", RV_FIXED, 0x00000073, 0, ASM_MEMORY_READ_WRITE, 0, 0, 0xc00u, 0, false},
-  RVE("ebreak", "", "", RV_FIXED, 0x00100073, 0, 0, 0, 0),
+  /* Linux's result comes back in a0; SBI firmware's in a0:a1 (see
+     asm_kernel_writes). Semihosting (slli zero, zero, 31; ebreak; srai
+     zero, zero, 7) returns in a0 and may write memory. */
+  {"ecall", "", "", RV_FIXED, 0x00000073, 0, ASM_MEMORY_READ_WRITE, 0, 0, 0x400u, 0, false},
+  {"ebreak", "", "", RV_FIXED, 0x00100073, 0, ASM_MEMORY_READ_WRITE, 0, 0, 0x400u, 0, false},
   /* M */
   RVR("mul", 1, 0, 0x33, 0), RVR("mulh", 1, 1, 0x33, 0), RVR("mulhsu", 1, 2, 0x33, 0), RVR("mulhu", 1, 3, 0x33, 0),
   RVR("div", 1, 4, 0x33, 0), RVR("divu", 1, 5, 0x33, 0), RVR("rem", 1, 6, 0x33, 0), RVR("remu", 1, 7, 0x33, 0),

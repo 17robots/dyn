@@ -166,13 +166,25 @@ transparent huge pages set to `always`.
   untyped literal is an `i32`, so the 32-bit one). A constant whose width
   the instruction has no form for still takes any.
 - The instruction tables record the registers system call instructions
-  write without naming them: x86-64 `syscall` writes rax (and rdx, for
-  macOS) besides rcx and r11, `int` rax, AArch64 `svc` x0 and x1, `hvc` and
-  `smc` x0-x3, RISC-V `ecall` a0 and a1, Thumb `svc` r0. A value could
-  live in x0 or a0 across an `#asm` block that named only the number
-  register (`mov x8, #172` then `svc #0`) and come back as the kernel's
-  result. With the result register known, `sys.syscall0` also runs in
-  place on AArch64 and RISC-V64 in release builds.
+  write without naming them, for the target's kernel: x86-64 `syscall`
+  writes rax, rcx and r11 on Linux and Android, rdx too on macOS and bare
+  metal, rdx and r8-r10 too on Windows; AArch64 `svc` x0 (x1 too on Apple
+  targets and bare metal, x1-x17 on Windows); RISC-V `ecall` a0 (a1 too
+  under SBI); Thumb `svc` r0; `int` rax. A value could live in x0 or a0
+  across an `#asm` block that named only the number register (`mov x8,
+  #172` then `svc #0`) and come back as the kernel's result. With the
+  result register known, `sys.syscall0` also runs in place on AArch64 and
+  RISC-V64 in release builds, and on Linux a value stays in rdx across
+  `syscall`.
+- `hvc` and `smc` write x0-x17, not x0-x3: SMCCC 1.0 firmware may change
+  x4-x17 and SMCCC 1.2 calls return results there, so only 1.1 firmware
+  kept a value in them intact. docs/guide/bare-metal.md ("System calls,
+  firmware calls and semihosting") explains the choice.
+- Semihosting traps write their result register: Thumb `bkpt`, AArch64
+  `brk` and RISC-V `ebreak` write r0, x0 or a0 and memory. A release
+  RISC-V or AArch64 build kept a product in a0 or x0 across a semihosting
+  call and printed the call's result instead. AArch64 `#asm` gains `hlt`
+  (`hlt #0xf000`, A64 semihosting), which writes x0 as well.
 - Release builds for Windows x64 give `#asm` operands nine registers instead
   of five: rax, rcx, rdx, r8 and r9, then the callee-saved rsi, rdi, rbx and
   r12, which the prologue saves when a block uses them. A block that names

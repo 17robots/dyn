@@ -137,9 +137,9 @@ static const AsmEntry x86_table[] = {
   XE("ret", "", "", X_FIXED, 0xc3, 0, 0, 0, ASM_FLOW_END, 0, 0),
   XE("iretq", "", "", X_FIXED, 0xcf, XW, 0, 0, ASM_FLOW_END, 0, 0),
   XE("sysretq", "", "", X_FIXED, 0x0f07, XL2 | XW, 0, 0, ASM_FLOW_END, 0, 0),
-  /* The kernel's result is in rax (and rdx on macOS); rcx and r11 hold the
-     return address and flags. */
-  XE("syscall", "", "", X_FIXED, 0x0f05, XL2, 0, ASM_MEMORY_READ_WRITE, 0, 0, RAX | RCX | RDX | 0x800u),
+  /* Linux's result is in rax; rcx and r11 hold the return address and
+     flags. Other kernels write more: see asm_kernel_writes. */
+  XE("syscall", "", "", X_FIXED, 0x0f05, XL2, 0, ASM_MEMORY_READ_WRITE, 0, 0, RAX | RCX | 0x800u),
   XE("leave", "", "", X_FIXED, 0xc9, 0, 0, ASM_MEMORY_READ, 0, 0, 0),
   XCC("o", 0), XCC("no", 1), XCC("b", 2), XCC("ae", 3), XCC("e", 4), XCC("ne", 5), XCC("be", 6), XCC("a", 7),
   XCC("s", 8), XCC("ns", 9), XCC("p", 10), XCC("np", 11), XCC("l", 12), XCC("ge", 13), XCC("le", 14), XCC("g", 15),

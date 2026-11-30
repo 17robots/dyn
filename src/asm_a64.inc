@@ -178,12 +178,17 @@ static const AsmEntry a64_table[] = {
   A64("mrs", "XS", "w-", A_MRS, 0xd5300000u, 0, 0, 64),
   A64("msr", "SX", "-r", A_MSR, 0xd5100000u, 0, 0, 64),
   A64("msr", "Fk", "--", A_MSRI, 0xd500401fu, 0, 0, 0),
-  /* A system call's results come back in x0 (and x1 on macOS), a firmware
-     call's (SMCCC 1.1) in x0-x3. */
-  A64F("svc", "k", "-", A_EXC, 0xd4000001u, ASM_MEMORY_READ_WRITE, 0, 0, 0x3u),
-  A64F("hvc", "k", "-", A_EXC, 0xd4000002u, ASM_MEMORY_READ_WRITE, 0, 0, 0xfu),
-  A64F("smc", "k", "-", A_EXC, 0xd4000003u, ASM_MEMORY_READ_WRITE, 0, 0, 0xfu),
-  A64("brk", "k", "-", A_EXC, 0xd4200000u, 0, 0, 0),
+  /* A Linux system call's result comes back in x0 (other kernels write
+     more: see asm_kernel_writes). A firmware call may change x0-x17: SMCCC
+     1.0 leaves x4-x17 unpredictable and 1.2 returns results in them; only
+     1.1 preserves them (docs/guide/bare-metal.md, "Firmware calls"). */
+  A64F("svc", "k", "-", A_EXC, 0xd4000001u, ASM_MEMORY_READ_WRITE, 0, 0, 0x1u),
+  A64F("hvc", "k", "-", A_EXC, 0xd4000002u, ASM_MEMORY_READ_WRITE, 0, 0, 0x3ffffu),
+  A64F("smc", "k", "-", A_EXC, 0xd4000003u, ASM_MEMORY_READ_WRITE, 0, 0, 0x3ffffu),
+  /* Semihosting (hlt #0xf000, or a debugger's brk) returns its result in
+     x0 and may write memory the parameter block points at. */
+  A64F("brk", "k", "-", A_EXC, 0xd4200000u, ASM_MEMORY_READ_WRITE, 0, 0, 0x1u),
+  A64F("hlt", "k", "-", A_EXC, 0xd4400000u, ASM_MEMORY_READ_WRITE, 0, 0, 0x1u),
   A64("eret", "", "", A_FIXED, 0xd69f03e0u, 0, ASM_FLOW_END, 0),
   A64("nop", "", "", A_FIXED, 0xd503201fu, 0, 0, 0),
   A64("yield", "", "", A_FIXED, 0xd503203fu, 0, 0, 0),

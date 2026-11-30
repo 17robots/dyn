@@ -663,7 +663,9 @@ the 32-bit one. An operand the instructions only read can be any expression,
 one they write must be a variable or a field. The compiler's instruction
 table says which operands are read and written, the registers an instruction
 requires (x86 `in al, dx` takes its value and port there; `cpuid` writes
-eax-edx; `syscall`, `svc` and `ecall` write the result registers), what it
+eax-edx; `syscall`, `svc` and `ecall` write the result registers of the
+target's kernel, `hvc` and `smc` x0-x17, and the semihosting traps `bkpt`,
+`hlt`, `brk` and `ebreak` r0, x0 or a0; see [bare-metal.md](bare-metal.md#system-calls-firmware-calls-and-semihosting)), what it
 clobbers, the width (`amoadd.w` needs a 32-bit value) and whether it touches
 memory: the compiler picks the other registers, moves values into the
 required ones, keeps nothing it needs in a register the block writes, keeps a

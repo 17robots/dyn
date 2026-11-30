@@ -208,6 +208,7 @@ typedef struct {
   bool winarm64; /* Windows AArch64 calling convention and COFF objects. */
   bool win64; /* x86-64 Windows: Microsoft x64 calling convention and COFF objects */
   bool darwin; /* macOS: Apple's AAPCS64 variant and Mach-O objects */
+  uint8_t asm_kernel; /* AsmKernel: what an #asm system call writes */
   unsigned unwind_frame_count; /* see unwind_frames */
   unsigned arm_epilogue_count;
   unsigned *dwarf_types; /* DynType -> DWARF type id + 1 for this object; 1 means unknown */
@@ -3107,7 +3108,7 @@ static bool tree_asm(BackendContext *ctx, const DynIrProgram *ir, const DynIrFun
     return false;
   }
   uint64_t written = 0;
-  uint64_t taken = asm_named_registers(&block, &written);
+  uint64_t taken = asm_named_registers(ctx, &block, &written);
   for (uint32_t i = 0; i < e->item_count; ++i)
     if (block.holes[i].fixed >= 0) taken |= UINT64_C(1) << block.holes[i].fixed;
   unsigned pool_count = 8;
@@ -3281,7 +3282,7 @@ static bool asm_only_function(BackendContext *ctx, const DynIrProgram *ir, const
       return false;
     }
     uint64_t written;
-    uint64_t taken = asm_named_registers(&block, &written);
+    uint64_t taken = asm_named_registers(ctx, &block, &written);
     int from[32], to[32];
     for (uint32_t k = 0; k < e->item_count; ++k) {
       from[k] = to[k] = -1;
@@ -4719,6 +4720,7 @@ static bool object_target_mode(const DynSource *source, const DynIrProgram *ir,
   ctx->optimization_remarks = source->context.optimization && source->context.optimization->remarks;
   ctx->winarm64 = target == TARGET_A64_COFF;
   ctx->win64 = target == TARGET_X64_COFF; ctx->darwin = target == TARGET_A64_MACHO || target == TARGET_X64_MACHO;
+  ctx->asm_kernel = (uint8_t)asm_kernel_for(dyn_context_target(&source->context)->kernel);
   if (debug_info && (!(ctx->dwarf=ctx->rv32?backend_dwarf_create_rv32():ctx->t32?backend_dwarf_create_t32():ctx->rv64?backend_dwarf_create_rv64():a64?backend_dwarf_create_a64():backend_dwarf_create()) ||
                      !(ctx->dwarf_types=calloc(DYN_TYPE_PARAM_BASE, sizeof(*ctx->dwarf_types))))) {
     backend_dwarf_free(ctx->dwarf); symbol_arrays_free(ctx); free(ctx); return false;
