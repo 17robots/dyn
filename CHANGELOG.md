@@ -512,6 +512,16 @@ each source directory.
   tell a millisecond count from a nanosecond one: review each call. The
   evented `Config.*_milliseconds` fields and `time.monotonic_milliseconds`
   stay for now.
+- (breaking) A constructor that fills caller storage is `init(&value, ...)`
+  everywhere, and `init` never returns the value: `ring.init(&ring,
+  backing)` (was `ring := ring.init(backing)`), `blake2b.init(&state,
+  length, key)` and `poly1305.init(&state, key) !`. `heap/container/map` has
+  two inits instead of four: `init(&m, arena)` and `init_with(&m, arena,
+  seed, hash_key, equal_key)`. `map.default_hash` and `default_equal` are
+  public for a seeded map with the usual hashing, and `map.DefaultSeed` is
+  the seed `init` uses. `dyn fix` rewrites `init_seeded` and
+  `init_seeded_with`; the old four-argument `init_with` gains
+  `map.DefaultSeed` by hand, and so do the ring, blake2b and poly1305 calls.
 - (breaking) `core/crypto/sha2` is split into `core/crypto/sha256` and
   `core/crypto/sha512`, each with `State`, `init(&state)`, `update`, `finish`
   and `sum`, like `blake2b`: `sha2.Sha256` is `sha256.State`, `sum256` is

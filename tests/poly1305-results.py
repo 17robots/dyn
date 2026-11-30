@@ -16,7 +16,8 @@ fn finish_fails(state: *poly.State) bool {
  return false
 }
 fn init_fails(key: []const u8) bool {
- _ = poly.init(key) catch { return true }
+ state: poly.State
+ poly.init(&state, key) catch { return true }
  return false
 }
 fn authenticate_fails(message: []const u8, key: []const u8) bool {
@@ -32,7 +33,8 @@ fn vector(key: []const u8, message: []const u8, expected: []const u8) {
   check(!poly.equal(changed[..],expected))
  }
  check(!poly.equal(tag[..15],expected) && !poly.equal(tag[..],expected[..15]))
- byte_state := poly.init(key) catch { #panic("unexpected failure") }
+ byte_state: poly.State
+ poly.init(&byte_state, key) catch { #panic("unexpected failure") }
  for i in 0..message.len {
   poly.update(&byte_state,"")
   poly.update(&byte_state,message[i..i+1])
@@ -40,7 +42,8 @@ fn vector(key: []const u8, message: []const u8, expected: []const u8) {
  bytewise := poly.finish(&byte_state) catch { #panic("unexpected failure") }
  check(poly.equal(bytewise[..],expected))
  for split in 0..message.len+1 {
-  state := poly.init(key) catch { #panic("unexpected failure") }
+  state: poly.State
+  poly.init(&state, key) catch { #panic("unexpected failure") }
   poly.update(&state,message[..split])
   poly.update(&state,message[split..])
   streamed := poly.finish(&state) catch { #panic("unexpected failure") }

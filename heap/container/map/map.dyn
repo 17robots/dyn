@@ -1,7 +1,7 @@
 // Growing hash maps on an arena, for keys of any type. init takes the arena and
 // the key's hash and equality functions; std has them for text and integers:
 //
-//   ages: map.Map<str, i32>
+//   ages: map.Map<[]const u8, i32>
 //   map.init(&ages, arena)
 //   map.insert(&ages, "ada", 36)
 //   age := map.get(&ages, "ada")
@@ -12,8 +12,9 @@
 // is absent; the pointer goes stale at the next insert. Text keys are borrowed,
 // not copied, so they must outlive the map. Growth leaves old arrays in the arena.
 //
-// init uses a fixed seed. For keys an attacker chooses, use init_seeded with a
-// seed from std/crypto/random. Walk the entries, in no useful order, with
+// init uses a fixed seed. For keys an attacker chooses, pass a seed from
+// std/crypto/random to init_with, with default_hash<K> and default_equal<K>
+// for the usual hashing. Walk the entries, in no useful order, with
 //
 //   it := map.walk(&ages)
 //   for map.next(&it) {
@@ -38,27 +39,20 @@ pub struct Map<K, V> {
   equal_key: fn(K, K) bool,
 }
 
+// The seed init uses.
+pub const DefaultSeed: u64 = 0x243f6a8885a308d3
+
 // Sets up an empty map. Nothing is allocated until the first insert. Keys
-// that are integers, enums, bools, pointers or text ([]u8, str) hash
+// that are integers, enums, bools, pointers or text ([]u8, []const u8) hash
 // and compare by value; any other key type is a compile error, so give
 // init_with its hash and equality.
 pub fn init<K, V>(m: *Map<K, V>, arena: *mem.Arena) {
-  init_seeded_with(m, arena, 0x243f6a8885a308d3, default_hash, default_equal)
-}
-
-// init with a chosen seed, for keys an attacker may choose.
-pub fn init_seeded<K, V>(m: *Map<K, V>, arena: *mem.Arena, seed: u64) {
-  init_seeded_with(m, arena, seed, default_hash, default_equal)
-}
-
-// init with the key's hash and equality: fn(seed, key) u64 and fn(a, b) bool.
-pub fn init_with<K, V>(m: *Map<K, V>, arena: *mem.Arena, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool) {
-  init_seeded_with(m, arena, 0x243f6a8885a308d3, hash_key, equal_key)
+  init_with(m, arena, DefaultSeed, default_hash, default_equal)
 }
 
 // The default hash of a key: compile-time dispatch on K, zero pointer-punning
 // for text, bools, and integers; enums and pointers fall back to tag/address bits.
-fn default_hash<K>(seed: u64, key: K) u64 {
+pub fn default_hash<K>(seed: u64, key: K) u64 {
   case K {
     []const u8, []u8 => { return text_hash(seed, key) }
     bool => {
@@ -82,7 +76,7 @@ fn default_hash<K>(seed: u64, key: K) u64 {
   }
 }
 
-fn default_equal<K>(left: K, right: K) bool {
+pub fn default_equal<K>(left: K, right: K) bool {
   case K {
     []const u8, []u8 => { return bytes.equal(left, right) }
     bool, u8, u16, u32, u64, usize, i8, i16, i32, i64, isize => { return left == right }
@@ -95,8 +89,11 @@ fn default_equal<K>(left: K, right: K) bool {
   }
 }
 
-// init_with and a chosen seed, passed to every hash_key call.
-pub fn init_seeded_with<K, V>(m: *Map<K, V>, arena: *mem.Arena, seed: u64, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool) {
+// init with a seed, passed to every hash_key call, and the key's hash and
+// equality: fn(seed, key) u64 and fn(a, b) bool. A seed from
+// std/crypto/random, with default_hash<K> and default_equal<K>, suits keys
+// an attacker may choose.
+pub fn init_with<K, V>(m: *Map<K, V>, arena: *mem.Arena, seed: u64, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool) {
   empty: Map<K, V>
   m.* = empty
   m.arena = arena

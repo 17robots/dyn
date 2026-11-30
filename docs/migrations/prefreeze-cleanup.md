@@ -137,3 +137,10 @@ person.
   `compress256` → `sha256.compress`, `sha2.init512`/`update512`/
   `finish512`/`sum512`/`Sha512` → `sha512.init`/`update`/`finish`/`sum`/
   `State` (`dyn fix`; by hand where the file declares its own `sha256`).
+- Constructors fill storage: `r := ring.init(backing)` → `r: ring.Ring<T>`
+  then `ring.init(&r, backing)`; the same for `blake2b.init(&state, length,
+  key)` and `poly1305.init(&state, key)`, which still fails on a bad key (by
+  hand). `map.init_seeded(&m, arena, seed)` → `map.init_with(&m, arena,
+  seed, map.default_hash, map.default_equal)` and `map.init_seeded_with` →
+  `map.init_with` (`dyn fix`); `map.init_with(&m, arena, hash, equal)` →
+  `map.init_with(&m, arena, map.DefaultSeed, hash, equal)` (by hand).

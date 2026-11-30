@@ -129,7 +129,8 @@ fn main() {
   got := map.get(&counts, "alpha")
   if got == nil || got.* != 3 { #panic("map") }
 
-  q := ring.init(mem.push_array<u32>(arena, 4))
+  q: ring.Ring<u32>
+  ring.init(&q, mem.push_array<u32>(arena, 4))
   ring.push(&q, 11) catch { #panic("ring push") }
   ring.push(&q, 22) catch { #panic("ring push") }
   if ring.pop(&q) != 11 || ring.pop(&q) != 22 { #panic("ring pop") }

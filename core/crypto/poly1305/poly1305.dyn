@@ -11,9 +11,9 @@ fn load(source: []const u8, at: usize) u64 {
   return binary.load_u32_le(source[at..at + 4])
 }
 // A key that is not 32 bytes fails with InvalidInput.
-pub fn init(key: []const u8) State! {
+pub fn init(state: *State, key: []const u8) ! {
   if key.len != 32 { fail }
-  state := State{ keyed: true }
+  state.* = State{ keyed: true }
   state.r[0] = load(key, 0) & 0x3ffffff
   state.r[1] = (load(key, 3) >> 2) & 0x3ffff03
   state.r[2] = (load(key, 6) >> 4) & 0x3ffc0ff
@@ -22,7 +22,6 @@ pub fn init(key: []const u8) State! {
   for i in 0..4 {
     state.pad[i] = binary.load_u32_le(key[16 + i * 4..20 + i * 4])
   }
-  return state
 }
 fn block(state: *State, input: []const u8, high: u64) {
   state.h[0] = #wrapping(state.h[0] + (load(input, 0) & Mask))
@@ -120,7 +119,8 @@ pub fn finish(state: *State) [16]u8! {
   return tag
 }
 pub fn authenticate(message: []const u8, key: []const u8) [16]u8! {
-  state := try init(key)
+  state: State
+  try init(&state, key)
   update(&state, message)
   return try finish(&state)
 }

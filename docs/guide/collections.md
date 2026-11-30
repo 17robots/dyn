@@ -54,7 +54,7 @@ shape:
 | Lookup by key | `map.Map<K, V>` with `map.init` (`heap/container/map`) |
 | Lookup through your own nodes | hash slots chained through `hash_next` (`heap/container/hash`) |
 | References that survive deletion | generation handles (`core/container/slot_map`) |
-| First in, first out over fixed storage | `ring.Ring<T>` with `ring.init(storage)` (`core/container/ring`) |
+| First in, first out over fixed storage | `ring.Ring<T>` with `ring.init(&ring, storage)` (`core/container/ring`) |
 
 Lookups that can miss take a stub and return it instead of nil. A stub is a
 constant, so reading it is safe and writing through it is a compile error:
@@ -195,12 +195,12 @@ fn main() {
 
 `map.init(&m, arena)` works for keys that are integers, enums, bools, pointers or text
 (`[]u8`, `[]const u8`): they hash and compare by value, text by content. Any other key type is a
-compile error at that `init`; give `map.init_with(&m, arena, hash, equal)` a pair instead:
-`fn(seed: u64, key: K) u64` and `fn(a: K, b: K) bool`.
+compile error at that `init`; give `map.init_with(&m, arena, map.DefaultSeed, hash, equal)`
+a pair instead: `fn(seed: u64, key: K) u64` and `fn(a: K, b: K) bool`.
 
 `get` returns a pointer or nil, and that pointer goes stale at the next `insert`. Text
-keys are borrowed. For keys an attacker chooses, use `map.init_seeded(&m, arena, seed)` with a seed from
-`std/crypto/random`.
+keys are borrowed. For keys an attacker chooses, pass a seed from `std/crypto/random` to
+`map.init_with(&m, arena, seed, map.default_hash, map.default_equal)`.
 
 `insert` sets a value. `upsert(&m, key, initial)` returns the value for key, adding
 `initial` first when it is absent, so counting takes one lookup. `walk` and `next`

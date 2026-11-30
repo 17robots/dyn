@@ -295,7 +295,7 @@ needs an operating system.
 ## core/container/ring
 
 - `struct Ring<T> { data: []T, read: usize, length: usize, }`: A ring buffer over caller storage: first in, first out, at most data.len values of any type.
-- `fn init<T>(backing: []T) Ring<T>`
+- `fn init<T>(state: *Ring<T>, backing: []T)`: Sets state up as an empty ring over backing.
 - `fn count<T>(state: *const Ring<T>) usize`
 - `fn push<T>(state: *Ring<T>, value: T) !`: A full ring fails and keeps its values.
 - `fn pop<T>(state: *Ring<T>) T`: The oldest value, or the zero value when the ring is empty.
@@ -317,7 +317,7 @@ needs an operating system.
 ## core/crypto/blake2b
 
 - `struct State { hash: [8]u64, block: [128]u8, used: usize, // Bytes compressed so far, as a 128-bit counter. low: u64, high: u64, length: usize, failed: bool, }`
-- `fn init(length: usize, key: []const u8) State`: A state for a length-byte digest (1-64), keyed when key is not empty (at most 64 bytes).
+- `fn init(state: *State, length: usize, key: []const u8)`: Sets state up for a length-byte digest (1-64), keyed when key is not empty (at most 64 bytes).
 - `fn update(state: *State, input: []const u8)`
 - `fn finish(state: *State, destination: []u8) []u8`: Writes the digest into the first length bytes of destination;
 - `fn sum(destination: []u8, input: []const u8) []u8`: One-shot digest of input, destination.len bytes long (1-64), unkeyed.
@@ -408,7 +408,7 @@ needs an operating system.
 ## core/crypto/poly1305
 
 - `struct State { r: [5]u64, h: [5]u64, pad: [4]u32, buffer: [16]u8, used: usize, keyed: bool }`: RFC 8439 section 2.5.
-- `fn init(key: []const u8) State!`: A key that is not 32 bytes fails with InvalidInput.
+- `fn init(state: *State, key: []const u8) !`: A key that is not 32 bytes fails with InvalidInput.
 - `fn update(state: *State, input: []const u8)`: Adds input.
 - `fn finish(state: *State) [16]u8!`: The 16-byte tag.
 - `fn authenticate(message: []const u8, key: []const u8) [16]u8!`
@@ -1253,10 +1253,11 @@ needs an operating system.
 
 - `struct Entry<K, V> { key: K, value: V }`
 - `struct Map<K, V> { tags: []u8, entries: []Entry<K, V>, count: usize, arena: *mem.Arena, seed: u64, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool, }`: Two parallel arrays.
+- `const DefaultSeed: u64 = 0x243f6a8885a308d3`: The seed init uses.
 - `fn init<K, V>(m: *Map<K, V>, arena: *mem.Arena)`: Sets up an empty map.
-- `fn init_seeded<K, V>(m: *Map<K, V>, arena: *mem.Arena, seed: u64)`: init with a chosen seed, for keys an attacker may choose.
-- `fn init_with<K, V>(m: *Map<K, V>, arena: *mem.Arena, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool)`: init with the key's hash and equality: fn(seed, key) u64 and fn(a, b) bool.
-- `fn init_seeded_with<K, V>(m: *Map<K, V>, arena: *mem.Arena, seed: u64, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool)`: init_with and a chosen seed, passed to every hash_key call.
+- `fn default_hash<K>(seed: u64, key: K) u64`: The default hash of a key: compile-time dispatch on K, zero pointer-punning for text, bools, and integers;
+- `fn default_equal<K>(left: K, right: K) bool`
+- `fn init_with<K, V>(m: *Map<K, V>, arena: *mem.Arena, seed: u64, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool)`: init with a seed, passed to every hash_key call, and the key's hash and equality: fn(seed, key) u64 and fn(a, b) bool.
 - `fn text_hash(seed: u64, key: []const u8) u64`
 - `fn integer_hash(seed: u64, key: u64) u64`: Finalizer from MurmurHash3: sequential integers must not cluster.
 - `fn integer_equal(left: u64, right: u64) bool`

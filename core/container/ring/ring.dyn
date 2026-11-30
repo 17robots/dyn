@@ -2,7 +2,8 @@
 // values of any type. Bytes are a Ring<u8>:
 //
 //   storage: [64]u8
-//   bytes := ring.init(storage[..])
+//   bytes: ring.Ring<u8>
+//   ring.init(&bytes, storage[..])
 //   ring.push(&bytes, 'a') catch { ... full ... }
 //   oldest := ring.pop(&bytes)
 //
@@ -13,8 +14,9 @@ pub struct Ring<T> {
   length: usize,
 }
 
-pub fn init<T>(backing: []T) Ring<T> {
-  return Ring<T>{ data: backing }
+// Sets state up as an empty ring over backing.
+pub fn init<T>(state: *Ring<T>, backing: []T) {
+  state.* = Ring<T>{ data: backing }
 }
 pub fn count<T>(state: *const Ring<T>) usize {
   return state.length

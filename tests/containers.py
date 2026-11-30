@@ -46,12 +46,14 @@ struct Job { id: u32, cost: u64 }
 fn check(ok: bool) { if !ok { #panic("ring") } }
 fn main() {
   bytes_backing: [3]u8
-  b := ring.init(bytes_backing[..])
+  b: ring.Ring<u8>
+  ring.init(&b, bytes_backing[..])
   ring.push(&b, 1) catch { #panic("byte push") }
   ring.push(&b, 2) catch { #panic("byte push") }
   check(ring.pop(&b) == 1 && ring.count(&b) == 1)
   backing: [3]Job
-  q := ring.init(backing[..])
+  q: ring.Ring<Job>
+  ring.init(&q, backing[..])
   for i in 0..5 {
     ring.push(&q, Job{ id: #cast(u32, i), cost: 10 }) catch { check(i >= 3 && ring.count(&q) == 3) }
   }

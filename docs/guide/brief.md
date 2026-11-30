@@ -148,7 +148,7 @@ heap module is an error that names the new one.
 | `heap/strings` | `format`, `split`, `join`, `trim`, `clone`, `parse` |
 | `core/bytes` | `equal`, `find`, `contains`, `starts_with`, `ends_with`, `count_occurrences` |
 | `heap/path` | `join`, `basename`, `extension` |
-| `heap/container/array`, `map`, `ring` | `Array<T>` and `Map<K, V>` with `init(&value, arena)`; `ring.init(storage)` |
+| `heap/container/array`, `map`, `ring` | `Array<T>` and `Map<K, V>` with `init(&value, arena)`; `ring.init(&ring, storage)` |
 | `std/thread`, `std/sync` | `scope`/`scope_spawn`/`scope_join`, `channel<T>`, mutexes |
 
 ## Not X, write Y
