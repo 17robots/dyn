@@ -43,7 +43,7 @@ static const RemovedApi removed_apis[] = {
   {"std/sync", "channel_len", "channel_count", "use sync.channel_count"},
   {"std/sync", "ChanErr", "ChannelErr", "the error enum is sync.ChannelErr"},
   {"std/sync", "recv", "receive", "use sync.receive"},
-  {"std/sync", "try_recv", "try_receive", "use sync.try_receive"},
+  {"std/sync", "try_recv", "try_receive", "use sync.try_receive(c, &value), which returns false when nothing is queued"},
   {"heap/encoding/cbor", "encoded_size", "encoded_len", "use cbor.encoded_len"},
   {"heap/encoding/msgpack", "encoded_size", "encoded_len", "use msgpack.encoded_len"},
   {"heap/encoding/protobuf", "encoded_size", "encoded_len", "use protobuf.encoded_len"},

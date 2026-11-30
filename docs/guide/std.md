@@ -312,11 +312,11 @@ try thread.scope_spawn(&scope, 65536, work, &job)
 ```
 
 `sync.channel<T>(arena, capacity)` makes a bounded queue whose storage all
-comes from the arena. `send` waits while it is full and `recv` while it is
-empty; `try_send` and `try_recv` fail with `.Full` or `.Empty` instead.
-After `close` (which may be called more than once), `send` fails with
-`.Closed` at once, and `recv` returns the values still queued before it fails
-with `.Closed`. A nil channel panics.
+comes from the arena. `send` waits while it is full and `receive` while it is
+empty; `try_send(c, value)` and `try_receive(c, &value)` never wait and return
+`false` instead. After `close` (which may be called more than once), `send`
+and `try_send` fail with `.Closed` at once, and `receive` returns the values
+still queued before it fails with `.Closed`, the one `sync.ChannelErr`. A nil channel panics.
 
 `pool.submit(pool, work, &context)` queues `work(context)` with `work` a
 `fn(*C)`; it returns false when the queue is full or the pool is stopping.

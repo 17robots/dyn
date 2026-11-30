@@ -512,6 +512,11 @@ each source directory.
   tell a millisecond count from a nanosecond one: review each call. The
   evented `Config.*_milliseconds` fields and `time.monotonic_milliseconds`
   stay for now.
+- (breaking) A non-blocking `try_*` call reports "not now" as a value, never
+  as a failure. `sync.ChannelErr` keeps only `Closed`; `sync.try_send(c,
+  value)` returns `bool!ChannelErr` (false when full), and
+  `sync.try_receive(c, &value)` returns `bool!ChannelErr` (false when empty)
+  and writes the value into its second argument. By hand.
 - (breaking) Every builder's `finish` returns bare `T!`, like `fmt.finish`
   and `html.finish`: `json.finish` is `[]const u8!` (it was
   `[]const u8!io.IoErr` with `Capacity` and `InvalidInput`), so a handler

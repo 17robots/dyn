@@ -265,6 +265,9 @@ Other outcomes are values, not failures:
   enum, such as `Want.Read`/`Want.Write` for a nonblocking socket.
 - **Yes-or-no questions** return `bool`: `is_*`, `has_*`, `valid`, `verify`,
   `try_lock`.
+- **"Not now" from a non-blocking `try_*` call** is an ordinary value, never
+  a failure: `sync.try_send` and `try_receive` return `false`, and
+  `socket.try_send` and `try_receive` an `Attempt` with `blocked` set.
 - **Math does not fail:** degenerate input (a singular matrix, a zero axis)
   gives the zero value.
 - **Invalid UTF-8 or UTF-16 is data:** `utf8.decode` and `utf16.decode`

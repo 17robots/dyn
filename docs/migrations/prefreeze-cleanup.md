@@ -178,3 +178,7 @@ person.
   `json.finish(&out) catch { fail .Capacity }`; a `case` on its error is
   gone. `poly.finish(&state) catch ...` and `try poly.finish(&state)` →
   `poly.finish(&state)` (by hand).
+- Channels: `sync.try_send(c, v) catch err { ... .Full ... }` → `if !(try
+  sync.try_send(c, v)) { ... }`; `v := sync.try_receive(c) catch err { ...
+  .Empty ... }` → `v: T` then `if try sync.try_receive(c, &v) { ... }`. A
+  `case` on `ChannelErr` loses its `.Full` and `.Empty` arms (by hand).

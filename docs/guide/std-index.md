@@ -3032,13 +3032,13 @@ needs an operating system.
 
 ## std/sync
 
-- `enum ChannelErr { Closed, Full, Empty }`: Why a channel call did not move a value.
+- `enum ChannelErr { Closed }`: Why a channel call did not move a value: the channel was closed (and, for a receive, is drained).
 - `nocopy struct Channel<T> { lock: Mutex, readable: Condition, writable: Condition, items: []T, head: usize, count: usize, closed: bool, }`: A bounded first-in first-out queue between threads.
 - `fn channel<T>(arena: *mem.Arena, capacity: usize) *Channel<T>`: A channel that holds up to capacity values.
 - `fn send<T>(c: *Channel<T>, value: T) !ChannelErr`: Queues value, waiting while the channel is full.
-- `fn try_send<T>(c: *Channel<T>, value: T) !ChannelErr`: As send, without waiting: fails with Full when there is no room.
+- `fn try_send<T>(c: *Channel<T>, value: T) bool!ChannelErr`: As send, without waiting: whether value was queued;
 - `fn receive<T>(c: *Channel<T>) T!ChannelErr`: The oldest queued value, waiting while the channel is empty.
-- `fn try_receive<T>(c: *Channel<T>) T!ChannelErr`: As receive, without waiting: fails with Empty when nothing is queued and the channel is open.
+- `fn try_receive<T>(c: *Channel<T>, destination: *T) bool!ChannelErr`: As receive, without waiting: whether a value was taken into destination;
 - `fn close<T>(c: *Channel<T>)`: Stops further sends and wakes every waiting thread.
 - `fn channel_count<T>(c: *Channel<T>) usize`: Values queued right now.
 - `struct Mutex { state: atomic.AtomicU32 }`

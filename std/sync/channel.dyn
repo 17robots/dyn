@@ -1,10 +1,10 @@
 #target(pointer_bits: 64)
 use mem "heap/mem"
 
-// Why a channel call did not move a value. Closed: the channel was closed
-// (and, for a receive, is drained). Full and Empty come only from the
-// try_ forms, which never block.
-pub enum ChannelErr { Closed, Full, Empty }
+// Why a channel call did not move a value: the channel was closed (and, for
+// a receive, is drained). The try_ forms, which never block, report "not
+// now" as false, not as a failure.
+pub enum ChannelErr { Closed }
 
 // A bounded first-in first-out queue between threads. channel takes all
 // storage from the arena up front; send and receive never allocate. Values
@@ -68,8 +68,9 @@ pub fn send<T>(c: *Channel<T>, value: T) !ChannelErr {
   unlock(&c.lock)
 }
 
-// As send, without waiting: fails with Full when there is no room.
-pub fn try_send<T>(c: *Channel<T>, value: T) !ChannelErr {
+// As send, without waiting: whether value was queued; false when there is
+// no room.
+pub fn try_send<T>(c: *Channel<T>, value: T) bool!ChannelErr {
   channel_check(c)
   lock(&c.lock)
   if c.closed {
@@ -78,10 +79,11 @@ pub fn try_send<T>(c: *Channel<T>, value: T) !ChannelErr {
   }
   if c.count == c.items.len {
     unlock(&c.lock)
-    fail .Full
+    return false
   }
   channel_put(c, value)
   unlock(&c.lock)
+  return true
 }
 
 // The oldest queued value, waiting while the channel is empty. Values sent
@@ -101,20 +103,20 @@ pub fn receive<T>(c: *Channel<T>) T!ChannelErr {
   return value
 }
 
-// As receive, without waiting: fails with Empty when nothing is queued and the
-// channel is open.
-pub fn try_receive<T>(c: *Channel<T>) T!ChannelErr {
+// As receive, without waiting: whether a value was taken into destination;
+// false when nothing is queued and the channel is open.
+pub fn try_receive<T>(c: *Channel<T>, destination: *T) bool!ChannelErr {
   channel_check(c)
   lock(&c.lock)
   if c.count == 0 {
     closed := c.closed
     unlock(&c.lock)
     if closed { fail .Closed }
-    fail .Empty
+    return false
   }
-  value := channel_take(c)
+  destination.* = channel_take(c)
   unlock(&c.lock)
-  return value
+  return true
 }
 
 // Stops further sends and wakes every waiting thread. Closing a closed
