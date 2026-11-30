@@ -14,6 +14,11 @@ servers so they pick up the new `dyn`.
 
 ## Unreleased
 
+- Fix: on the Thumb targets the stack check at a function's entry added a
+  frame size too large for one immediate through `r10`, before the
+  prologue saved it, so a C caller that kept a value in `r10` (which the
+  ABI says a callee preserves) lost it across a call to a Dyn function with
+  a frame over 4 KiB. The check now uses only `r12`.
 - Editors: the language server's builtin completion and hover read one
   table, `src/builtins.inc`: completion no longer offers the removed
   `#instance` and `#offset` and now offers `#offsetof`, `#load` and

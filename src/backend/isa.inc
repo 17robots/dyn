@@ -267,11 +267,21 @@ static void bare_stack_check(BackendContext *ctx, uint32_t bytes) {
     symbol = ctx->runtime_index[RUNTIME_STACK_LIMIT];
   }
   if (ctx->t32) {
-    /* r12 <- dyn_stack_limit + bytes (through r10 when bytes is large); cmp sp, r12. */
+    /* r12 <- dyn_stack_limit + bytes; cmp sp, r12. Only r12: the check
+       runs before the prologue saves anything, so a callee-saved register
+       such as r10 must not be touched. A large size is added in pieces, each
+       an 8-bit value at a shift (a modified immediate), the low 12 bits
+       last. */
     t32_symbol(ctx,T32_T2,symbol,0);
     t32_mem(ctx,T32_LDR,T32_T2,T32_T2,0);
-    if (bytes <= 4095) t32_add_imm(ctx,T32_T2,T32_T2,bytes);
-    else { t32_li(ctx,T32_T1,bytes); t32_dp(ctx,T32_ADD,false,T32_T2,T32_T2,T32_T1,0,0); }
+    uint32_t rest = bytes;
+    while (rest > 4095) {
+      unsigned top = 31 - (unsigned)__builtin_clz(rest), shift = top >= 7 ? top - 7 : 0;
+      uint32_t piece = rest & (UINT32_C(0xff) << shift);
+      t32_dpi(ctx,T32_ADD,false,T32_T2,T32_T2,(unsigned)t32_modimm(piece));
+      rest -= piece;
+    }
+    if (rest) t32_add_imm(ctx,T32_T2,T32_T2,rest);
     t32_dp(ctx,T32_SUB,true,15,T32_SP,T32_T2,0,0);
     size_t enough = t32_skip(ctx,T32_HS);
     runtime_call(ctx,RUNTIME_STACK_OVERFLOW);
