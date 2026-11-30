@@ -190,10 +190,11 @@ static uint64_t hash_runtime(uint64_t hash, const DynOptions *options,
                              const char *compiler_path) {
   const char *start = options->release ? "dynrt_release.o" : "dynrt_start.o";
   const char *support = "dynrt_support.o";
-  if (!strcmp(options->target, "aarch64-linux")) {
+  if (!strcmp(options->target, "aarch64-linux") || !strcmp(options->target, "aarch64-android")) {
     start = options->release ? "dynrt_aarch64_release.o" : "dynrt_aarch64_start.o";
     support = "dynrt_aarch64_support.o";
-  } else if (!strcmp(options->target, "aarch64-macos")) {
+  } else if (!strcmp(options->target, "aarch64-macos") || !strcmp(options->target, "aarch64-ios") ||
+             !strcmp(options->target, "aarch64-ios-simulator")) {
     start = "dynrt_macos_start.o"; support = "dynrt_macos_support.o";
   } else if (!strcmp(options->target, "x86_64-macos")) {
     start = "dynrt_macos_x64_start.o"; support = "dynrt_macos_x64_support.o";
@@ -230,7 +231,7 @@ static uint64_t hash_runtime(uint64_t hash, const DynOptions *options,
   if (!slash) return 0;
   size_t directory = (size_t)(slash - compiler_path);
   if (directory > 4000) return 0;
-  bool darwin = strstr(options->target, "-macos") != NULL;
+  bool darwin = strstr(options->target, "-macos") != NULL || strstr(options->target, "-ios") != NULL;
   const char *names[] = {start, support, "libSystem.tbd"};
   for (size_t i = 0; hash && i < (darwin ? 3u : 2u); ++i) {
     char path[4096];

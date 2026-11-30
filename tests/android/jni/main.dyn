@@ -1,0 +1,21 @@
+// tests/android.py: a JNI library for Java class dyn.example.Native.
+use jni "std/os/android/jni"
+use fmt "heap/fmt"
+
+export fn load "JNI_OnLoad"(vm: rawptr, reserved: rawptr) i32 {
+  return jni.Version16
+}
+
+export fn add "Java_dyn_example_Native_add"(env: jni.Env, class: jni.Object, a: i32, b: i32) i32 {
+  return a + b
+}
+
+export fn greet "Java_dyn_example_Native_greet"(env: jni.Env, class: jni.Object, name: jni.Object) jni.Object {
+  storage: [128]u8
+  text := jni.string_bytes(env, name, storage[..]) catch { return jni.Object{} }
+  line_storage: [256]u8
+  line := fmt.buffer(line_storage[..])
+  fmt.print(&line, "hello {} from Dyn (JNI {x})", text, jni.version(env))
+  buffer: [260]u8
+  return jni.new_string(env, fmt.bytes(&line), buffer[..]) catch { return jni.Object{} }
+}

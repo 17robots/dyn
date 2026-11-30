@@ -1,0 +1,96 @@
+#target(libc: bionic)
+// JNI from a Dyn shared library on Android: the calls a native method
+// needs to take and return strings, and the version JNI_OnLoad returns.
+// A Java class declares `static native int add(int a, int b)`, loads the
+// library (System.loadLibrary), and the library exports the method by its
+// JNI name:
+//
+//   export fn add "Java_com_example_Native_add"(env: jni.Env, class: jni.Object, a: i32, b: i32) i32
+//
+// Env is the JNIEnv pointer the VM passes; it is valid on that thread for
+// that call only. Object is any Java reference (a jclass, a jstring): a
+// local reference, valid until the native method returns. Strings cross
+// as modified UTF-8 in buffers the caller gives, so nothing here
+// allocates. Each call goes through the JNIEnv function table, by the slot
+// jni.h gives it.
+
+use io "heap/io"
+use c "heap/c"
+
+pub struct Env {
+  pointer: rawptr,
+}
+
+pub struct Object {
+  pointer: rawptr,
+}
+
+// What JNI_OnLoad returns: JNI 1.6, which every Android release has.
+pub const Version16: i32 = 0x00010006
+
+// Slots of JNINativeInterface (jni.h).
+const SlotGetVersion: usize = 4
+const SlotFindClass: usize = 6
+const SlotDeleteLocalRef: usize = 23
+const SlotGetStringLength: usize = 164
+const SlotNewStringUTF: usize = 167
+const SlotGetStringUTFLength: usize = 168
+const SlotGetStringUTFRegion: usize = 221
+const SlotExceptionCheck: usize = 228
+
+fn function(env: Env, slot: usize) rawptr {
+  table := #cast(*const usize, env.pointer).*
+  return #cast(*const rawptr, table + slot * #sizeof(rawptr)).*
+}
+
+// The JNI version of the VM (GetVersion).
+pub fn version(env: Env) i32 {
+  call := #cast(fn(rawptr) i32, function(env, SlotGetVersion))
+  return call(env.pointer)
+}
+
+// A new Java string with text (NewStringUTF). buffer receives a
+// NUL-terminated copy; a null result (the VM is out of memory, with an
+// exception pending) fails with Capacity.
+pub fn new_string(env: Env, text: []const u8, buffer: []u8) Object!io.IoErr {
+  encoded := try c.string_into(buffer, text)
+  call := #cast(fn(rawptr, *const u8) rawptr, function(env, SlotNewStringUTF))
+  value := call(env.pointer, encoded)
+  if value == nil { fail .Capacity }
+  return Object{ pointer: value }
+}
+
+// The string's modified UTF-8 bytes, copied into buffer
+// (GetStringUTFRegion); Capacity when they do not fit with a NUL.
+pub fn string_bytes(env: Env, value: Object, buffer: []u8) []u8!io.IoErr {
+  bytes := #cast(fn(rawptr, rawptr) i32, function(env, SlotGetStringUTFLength))
+  size := #cast(usize, bytes(env.pointer, value.pointer))
+  if size >= buffer.len { fail .Capacity }
+  characters := #cast(fn(rawptr, rawptr) i32, function(env, SlotGetStringLength))
+  region := #cast(fn(rawptr, rawptr, i32, i32, *u8), function(env, SlotGetStringUTFRegion))
+  region(env.pointer, value.pointer, 0, characters(env.pointer, value.pointer), &buffer[0])
+  return buffer[..size]
+}
+
+// The class of that name, such as "java/lang/String" (FindClass); a class
+// the VM cannot find fails with NotFound and leaves its exception pending.
+pub fn find_class(env: Env, name: []const u8, buffer: []u8) Object!io.IoErr {
+  encoded := try c.string_into(buffer, name)
+  call := #cast(fn(rawptr, *const u8) rawptr, function(env, SlotFindClass))
+  value := call(env.pointer, encoded)
+  if value == nil { fail .NotFound }
+  return Object{ pointer: value }
+}
+
+// Frees a local reference before the native method returns, for one made
+// in a loop.
+pub fn delete_local(env: Env, value: Object) {
+  call := #cast(fn(rawptr, rawptr), function(env, SlotDeleteLocalRef))
+  call(env.pointer, value.pointer)
+}
+
+// Whether a Java exception is pending (ExceptionCheck).
+pub fn exception_pending(env: Env) bool {
+  call := #cast(fn(rawptr) u8, function(env, SlotExceptionCheck))
+  return call(env.pointer) != 0
+}

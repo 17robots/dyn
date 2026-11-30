@@ -205,6 +205,8 @@ typedef struct {
   const char *interpreter;
   const char *runpath;
   uint32_t runpath_string;
+  const char *soname; /* DynLinkOptions.soname: a shared library's DT_SONAME. */
+  uint32_t soname_string;
   uint64_t base, data_base, image_end, data_end;
   LinkShared **shareds;
   size_t shared_count, shared_capacity;
@@ -1591,6 +1593,10 @@ static bool plan_dynamic(Linker *linker) {
     symbol->dynstr = dynstr_add(linker, symbol->name);
     if (symbol->dynstr == UINT32_MAX) return fail(linker, "out of memory%s%s", "", "");
   }
+  if (linker->soname) {
+    linker->soname_string = dynstr_add(linker, linker->soname);
+    if (linker->soname_string == UINT32_MAX) return fail(linker, "out of memory%s%s", "", "");
+  }
   if (linker->runpath) {
     linker->runpath_string = dynstr_add(linker, linker->runpath);
     if (linker->runpath_string == UINT32_MAX) return fail(linker, "out of memory%s%s", "", "");
@@ -1631,7 +1637,7 @@ static bool plan_dynamic(Linker *linker) {
     libraries += any;
   }
   size_t symbols = linker->dynsym_count + 1;
-  linker->dynamic_entries = (linker->lazy_plt ? 2 : 0) + (linker->runpath ? 1 : 0) + needed + 5 + 3 + 1 + (linker->shared_output ? 0 : 1) + 2 +
+  linker->dynamic_entries = (linker->lazy_plt ? 2 : 0) + (linker->runpath ? 1 : 0) + (linker->soname ? 1 : 0) + needed + 5 + 3 + 1 + (linker->shared_output ? 0 : 1) + 2 +
                             (linker->outputs[OUT_INIT_ARRAY].count ? 2 : 0) +
                             (linker->outputs[OUT_FINI_ARRAY].count ? 2 : 0) + (linker->need_count ? 3 : 0);
   bool ok = (linker->shared_output || synthetic(linker, OUT_INTERP, strlen(linker->interpreter) + 1, 1)) &&
@@ -2491,6 +2497,7 @@ static void fill_dynamic(Linker *linker) {
   for (size_t l = 0; l < linker->shared_count; ++l)
     if (linker->shareds[l]->used) DYNAMIC_ENTRY(DT_NEEDED, linker->shareds[l]->name_string);
   if (!linker->shared_output) DYNAMIC_ENTRY(DT_DEBUG, 0);
+  if (linker->soname) DYNAMIC_ENTRY(DT_SONAME, linker->soname_string);
   if (linker->runpath) DYNAMIC_ENTRY(DT_RUNPATH, linker->runpath_string);
   if (linker->outputs[OUT_INIT_ARRAY].count) {
     DYNAMIC_ENTRY(DT_INIT_ARRAY, linker->outputs[OUT_INIT_ARRAY].address);
@@ -3093,7 +3100,8 @@ int dyn_link_elf(const char *const *inputs, size_t input_count, const char *outp
                    .data_base = options->data_base, .image_end = options->image_end, .data_end = options->data_end,
                    .interpreter = options->interpreter ? options->interpreter : "/lib64/ld-linux-x86-64.so.2",
                    .base = options->shared ? 0 : options->base || options->bare ? options->base : IMAGE_BASE,
-                   .bare = !options->shared && (options->base || options->bare), .options = options};
+                   .bare = !options->shared && (options->base || options->bare), .options = options,
+                   .soname = options->shared ? options->soname : NULL};
   const char *entry = options->shared ? NULL : options->entry;
   /* An EFI application's headers take the first page of its address space. */
   if (options->efi) linker.base += 4096;

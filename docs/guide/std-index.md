@@ -2737,6 +2737,18 @@ needs an operating system.
 - `fn connection_close(state: *WebSocketConnection, payload: []const u8, mask: u32) !io.IoErr`
 - `fn connection_receive(state: *WebSocketConnection) WebSocketEvent!io.IoErr`: The next message or control frame.
 
+## std/os/android/jni
+
+- `struct Env { pointer: rawptr, }`
+- `struct Object { pointer: rawptr, }`
+- `const Version16: i32 = 0x00010006`: What JNI_OnLoad returns: JNI 1.6, which every Android release has.
+- `fn version(env: Env) i32`: The JNI version of the VM (GetVersion).
+- `fn new_string(env: Env, text: []const u8, buffer: []u8) Object!io.IoErr`: A new Java string with text (NewStringUTF).
+- `fn string_bytes(env: Env, value: Object, buffer: []u8) []u8!io.IoErr`: The string's modified UTF-8 bytes, copied into buffer (GetStringUTFRegion);
+- `fn find_class(env: Env, name: []const u8, buffer: []u8) Object!io.IoErr`: The class of that name, such as "java/lang/String" (FindClass);
+- `fn delete_local(env: Env, value: Object)`: Frees a local reference before the native method returns, for one made in a loop.
+- `fn exception_pending(env: Env) bool`: Whether a Java exception is pending (ExceptionCheck).
+
 ## std/os/linux
 
 - `fn process_arguments(arena: *mem.Arena) [][]const u8`: Linux exposes argv as NUL-separated bytes through procfs.

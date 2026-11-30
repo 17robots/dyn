@@ -49,6 +49,18 @@ servers so they pick up the new `dyn`.
 - A Wasm app imports only the extern fns its live code calls; an unused
   declaration is no longer an import the host must supply.
 
+### Android and iOS
+
+- New targets `aarch64-android` and `x86_64-android`: the Linux code and
+  runtime (Dyn links no libc), `#target(libc: bionic)`, and shared
+  libraries with a `DT_SONAME` for `System.loadLibrary`. New
+  `std/os/android/jni` (version, strings, classes, local references) for
+  JNI native methods written as `export fn`s.
+- New targets `aarch64-ios` and `aarch64-ios-simulator`: the macOS code and
+  runtime in a Mach-O with `LC_BUILD_VERSION` iOS or the iOS simulator,
+  minimum iOS 13.0; dylibs are named `@rpath/FILE`. See the new mobile
+  guide for what runs here and what is checked only in the files.
+
 
 ## 0.1.0-preview.51
 

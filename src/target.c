@@ -37,6 +37,20 @@ static const DynTarget targets[] = {
     /* NUCLEO-H753ZI: Cortex-M7, flash boot, AXI SRAM data and DTCM stack. */
     {"thumbv7em-none-nucleo-h753zi", "thumbv7em-none-eabihf", NULL, "thumbv7em", "none", "aapcs",
      "none", "little", "32", true, false, false},
+    /* Android: the Linux kernel's system calls, as on the Linux targets
+       (Dyn links no libc); bionic is the libc of the processes a shared
+       library is loaded into, and #target(libc: bionic) selects Android
+       code. x86_64 is for the emulator. */
+    {"aarch64-android", "aarch64-linux-android", "/system/bin/linker64", "aarch64", "linux", "sysv",
+     "bionic", "little", "64", true, false, false},
+    {"x86_64-android", "x86_64-linux-android", "/system/bin/linker64", "x86_64", "linux", "sysv",
+     "bionic", "little", "64", true, false, false},
+    /* iOS devices and the simulator on Apple silicon: Darwin and libSystem,
+       as on macOS, in a Mach-O whose LC_BUILD_VERSION names the platform. */
+    {"aarch64-ios", "arm64-apple-ios", NULL, "aarch64", "darwin", "aapcs",
+     "system", "little", "64", true, false, false},
+    {"aarch64-ios-simulator", "arm64-apple-ios-simulator", NULL, "aarch64", "darwin", "aapcs",
+     "system", "little", "64", true, false, false},
     {"x86_64-macos", "x86_64-apple-macosx", NULL, "x86_64", "darwin", "sysv",
      "system", "little", "64", true, false, false},
     {"aarch64-macos", "arm64-apple-macosx", NULL, "aarch64", "darwin", "aapcs",

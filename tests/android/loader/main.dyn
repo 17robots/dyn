@@ -1,0 +1,210 @@
+use "heap/io"
+use mem "heap/mem"
+use fs "std/fs"
+use process "std/process"
+use sys "std/os/linux/sys"
+
+// tests/android.py: loads a Dyn JNI library the way Android's loader
+// would, without bionic (none is installed here): maps its PT_LOAD
+// segments, applies its RELA relocations (RELATIVE, GLOB_DAT, JUMP_SLOT,
+// ABS64 against its own symbols), finds JNI_OnLoad and the native methods
+// through DT_HASH, and calls them with a JNIEnv whose function table has
+// the five slots the library uses. Runs as a static Linux program: natively
+// for x86_64, under qemu-aarch64 for aarch64.
+
+struct Mapping {
+  base: usize,
+  symbols: usize,
+  strings: usize,
+  count: usize,
+}
+
+// A Java string for the fake VM: modified UTF-8, which for ASCII is UTF-8.
+struct JavaString {
+  bytes: []const u8,
+}
+
+made: [4]JavaString
+made_count: usize
+made_storage: [512]u8
+made_used: usize
+
+fn u16_at(at: usize) usize {
+  return #cast(usize, #cast(*const u16, at).*)
+}
+
+fn u32_at(at: usize) usize {
+  return #cast(usize, #cast(*const u32, at).*)
+}
+
+fn u64_at(at: usize) usize {
+  return #cast(*const usize, at).*
+}
+
+fn fail_with(text: []const u8) {
+  io.println("loader: {}", text)
+  #panic("the library did not load")
+}
+
+fn map(image: []const u8) Mapping {
+  start := #cast(usize, &image[0])
+  headers := start + u64_at(start + 32)
+  count := u16_at(start + 56)
+  size: usize = 0
+  dynamic: usize = 0
+  for i in 0..count {
+    header := headers + i * 56
+    if u32_at(header) == 1 {
+      end := u64_at(header + 16) + u64_at(header + 40)
+      if end > size { size = end }
+    }
+    if u32_at(header) == 2 { dynamic = u64_at(header + 16) }
+  }
+  size = (size + 0xffff) & ~#cast(usize, 0xffff)
+  // PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS.
+  result := sys.syscall6(sys.Mmap, 0, size, 7, 0x22, -1, 0)
+  if result < 0 { fail_with("mmap failed") }
+  base := #cast(usize, result)
+  for i in 0..count {
+    header := headers + i * 56
+    if u32_at(header) != 1 { continue }
+    target := #slice(#cast(*u8, base + u64_at(header + 16)), u64_at(header + 32))
+    for *byte, k in target {
+      byte.* = image[u64_at(header + 8) + k]
+    }
+  }
+  result_mapping := Mapping{ base: base }
+  relocations: usize = 0
+  relocation_size: usize = 0
+  plt: usize = 0
+  plt_size: usize = 0
+  hash: usize = 0
+  at := base + dynamic
+  for u64_at(at) != 0 {
+    tag := u64_at(at)
+    value := u64_at(at + 8)
+    case tag {
+      4 => { hash = base + value }
+      5 => { result_mapping.strings = base + value }
+      6 => { result_mapping.symbols = base + value }
+      7 => { relocations = base + value }
+      8 => { relocation_size = value }
+      2 => { plt_size = value }
+      23 => { plt = base + value }
+      _ => {}
+    }
+    at += 16
+  }
+  if hash == 0 { fail_with("no DT_HASH") }
+  result_mapping.count = u32_at(hash + 4)
+  relocate(&result_mapping, relocations, relocation_size)
+  relocate(&result_mapping, plt, plt_size)
+  return result_mapping
+}
+
+fn symbol_value(mapping: *const Mapping, index: usize) usize {
+  entry := mapping.symbols + index * 24
+  if u16_at(entry + 6) == 0 { fail_with("an undefined symbol: the library needs another library") }
+  return mapping.base + u64_at(entry + 8)
+}
+
+fn relocate(mapping: *const Mapping, table: usize, size: usize) {
+  for k in 0..size / 24 {
+    entry := table + k * 24
+    place := #cast(*usize, mapping.base + u64_at(entry))
+    info := u64_at(entry + 8)
+    kind := info & 0xffffffff
+    addend := u64_at(entry + 16)
+    // x86_64 RELATIVE 8, GLOB_DAT 6, JUMP_SLOT 7, 64 1; AArch64 RELATIVE
+    // 1027, GLOB_DAT 1025, JUMP_SLOT 1026, ABS64 257.
+    if kind == 8 || kind == 1027 {
+      place.* = mapping.base + addend
+    } else if kind == 6 || kind == 7 || kind == 1025 || kind == 1026 || kind == 1 || kind == 257 {
+      place.* = symbol_value(mapping, info >> 32) + addend
+    } else {
+      io.println("loader: relocation type {}", kind)
+      fail_with("unsupported relocation")
+    }
+  }
+}
+
+fn find(mapping: *const Mapping, name: []const u8) usize {
+  for i in 1..mapping.count {
+    entry := mapping.symbols + i * 24
+    at := mapping.strings + u32_at(entry)
+    same := true
+    for byte, k in name {
+      if #cast(*const u8, at + k).* != byte {
+        same = false
+        break
+      }
+    }
+    if same && #cast(*const u8, at + name.len).* == 0 && u16_at(entry + 6) != 0 {
+      return mapping.base + u64_at(entry + 8)
+    }
+  }
+  io.println("loader: no symbol {}", name)
+  #panic("missing symbol")
+}
+
+// The fake VM's JNIEnv functions.
+fn get_version(env: rawptr) i32 {
+  return 0x00010006
+}
+
+fn new_string_utf(env: rawptr, text: *const u8) rawptr {
+  size: usize = 0
+  for #cast(*const u8, #cast(usize, text) + size).* != 0 {
+    size += 1
+  }
+  copy := made_storage[made_used..made_used + size]
+  for *byte, k in copy {
+    byte.* = #cast(*const u8, #cast(usize, text) + k).*
+  }
+  made_used += size
+  made[made_count] = JavaString{ bytes: copy }
+  made_count += 1
+  return #cast(rawptr, &made[made_count - 1])
+}
+
+fn utf_length(env: rawptr, value: rawptr) i32 {
+  return #cast(i32, #cast(*const JavaString, value).bytes.len)
+}
+
+fn utf_region(env: rawptr, value: rawptr, start: i32, length: i32, buffer: *u8) {
+  bytes := #cast(*const JavaString, value).bytes
+  for byte, k in bytes {
+    #cast(*u8, #cast(usize, buffer) + k).* = byte
+  }
+  #cast(*u8, #cast(usize, buffer) + bytes.len).* = 0
+}
+
+functions: [236]usize
+env_pointer: usize
+
+fn main() {
+  arena := mem.arena_alloc(4 << 20)
+  defer mem.arena_release(arena)
+  arguments := process.arguments(arena) catch { #panic("arguments") }
+  image := fs.read_all(arena, arguments[1], 4 << 20) catch {
+    fail_with("cannot read the library")
+    return
+  }
+  mapping := map(image)
+  functions[4] = #cast(usize, get_version)
+  functions[164] = #cast(usize, utf_length)
+  functions[167] = #cast(usize, new_string_utf)
+  functions[168] = #cast(usize, utf_length)
+  functions[221] = #cast(usize, utf_region)
+  env_pointer = #cast(usize, &functions[0])
+  env := #cast(rawptr, &env_pointer)
+  on_load := #cast(fn(rawptr, rawptr) i32, find(&mapping, "JNI_OnLoad"))
+  add := #cast(fn(rawptr, rawptr, i32, i32) i32, find(&mapping, "Java_dyn_example_Native_add"))
+  greet := #cast(fn(rawptr, rawptr, rawptr) rawptr, find(&mapping, "Java_dyn_example_Native_greet"))
+  io.println("JNI_OnLoad 0x{x}", on_load(nil, nil))
+  io.println("add {}", add(env, nil, 2, 40))
+  name := JavaString{ bytes: "Android" }
+  reply := greet(env, nil, #cast(rawptr, &name))
+  if reply == nil { fail_with("greet returned null") }
+  io.println("greet {}", #cast(*const JavaString, reply).bytes)
+}

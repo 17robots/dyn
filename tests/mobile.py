@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""Android and iOS targets. No Android NDK or device and no Apple SDK is
+installed here, so what can run runs and the rest is checked in the files.
+
+Android (aarch64-android, x86_64-android):
+1. A command-line program is a static ELF executable with no interpreter
+   (it runs from adb shell like any static binary): x86_64 runs here,
+   aarch64 under qemu-aarch64 when installed. aarch64 segments are 64 KiB
+   aligned, which 16 KiB-page devices need.
+2. A JNI library (tests/android/jni, --shared) has a DT_SONAME, no
+   DT_NEEDED, no text relocations, DT_HASH, a non-executable stack, only
+   the relocations bionic applies, and exports JNI_OnLoad and the
+   Java_dyn_example_Native_* methods.
+3. tests/android/loader, a small ELF loader in Dyn, maps each library,
+   applies its relocations and calls the methods with a fake JNIEnv: x86_64
+   natively, aarch64 under qemu-aarch64. With a JDK, the x86_64 library also
+   runs in a real JVM (System.load), whose JNI is the one ART implements.
+4. std/os/android/jni is #target(libc: bionic): an error on aarch64-linux.
+
+iOS (aarch64-ios, aarch64-ios-simulator):
+5. Executables are arm64 MH_EXECUTE with MH_PIE, LC_BUILD_VERSION platform
+   iOS (2) or the simulator (7) with minos 13.0, dyld, libSystem, LC_MAIN
+   and an ad-hoc code signature; dylibs are MH_DYLIB named @rpath/FILE.
+   aarch64-macos output still says macOS."""
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+BUILD = Path(os.environ.get('BUILD', ROOT / 'build')).resolve()
+DYN = BUILD / 'dyn'
+ENV = dict(os.environ, DYN_SDK=os.environ.get('DYN_SDK', str(ROOT)))
+QEMU = shutil.which('qemu-aarch64')
+JAVA, JAVAC = shutil.which('java'), shutil.which('javac')
+failures = []
+
+
+def expect(condition, message):
+    if not condition:
+        failures.append(message)
+        print('FAIL', message)
+
+
+def run(*command, check=True, timeout=120):
+    result = subprocess.run([str(c) for c in command], env=ENV, capture_output=True, text=True, timeout=timeout)
+    if check and result.returncode:
+        raise SystemExit(f'failed: {" ".join(map(str, command))}\n{result.stdout}{result.stderr}')
+    return result
+
+
+def elf(path):
+    data = Path(path).read_bytes()
+    kind, machine = struct.unpack_from('<HH', data, 16)
+    phoff, shoff = struct.unpack_from('<QQ', data, 32)
+    phentsize, phnum, shentsize, shnum, shstrndx = struct.unpack_from('<HHHHH', data, 54)
+    segments = [struct.unpack_from('<IIQQQQQQ', data, phoff + i * phentsize) for i in range(phnum)]
+    dynamic, relocations, symbols = {}, [], {}
+    for seg in segments:
+        if seg[0] == 2:
+            at = seg[2]
+            while True:
+                tag, value = struct.unpack_from('<qQ', data, at)
+                if tag == 0:
+                    break
+                dynamic.setdefault(tag, []).append(value)
+                at += 16
+    sections = [struct.unpack_from('<IIQQQQIIQQ', data, shoff + i * shentsize) for i in range(shnum)]
+    for sec in sections:
+        if sec[1] == 4:
+            for k in range(sec[5] // 24):
+                relocations.append(struct.unpack_from('<QQq', data, sec[4] + k * 24)[1] & 0xffffffff)
+        if sec[1] == 11:
+            strings = sections[sec[6]]
+            for k in range(sec[5] // 24):
+                name, info, other, index, value, size = struct.unpack_from('<IBBHQQ', data, sec[4] + k * 24)
+                text = data[strings[4] + name:data.index(b'\0', strings[4] + name)].decode()
+                if index:
+                    symbols[text] = value
+    def string(offset):
+        table = dynamic[5][0]
+        for seg in segments:
+            if seg[0] == 1 and seg[3] <= table < seg[3] + seg[5]:
+                at = table - seg[3] + seg[2] + offset
+                return data[at:data.index(b'\0', at)].decode()
+    return dict(kind=kind, machine=machine, segments=segments, dynamic=dynamic, relocations=relocations,
+                symbols=symbols, string=string)
+
+
+def macho(path):
+    data = Path(path).read_bytes()
+    magic, cpu, sub, filetype, ncmds, size, flags = struct.unpack_from('<IiiIIII', data, 0)
+    commands, at = [], 32
+    for _ in range(ncmds):
+        cmd, length = struct.unpack_from('<II', data, at)
+        commands.append((cmd, data[at:at + length]))
+        at += length
+    return dict(magic=magic, cpu=cpu, filetype=filetype, flags=flags, commands=commands)
+
+
+def command(image, number):
+    return [body for cmd, body in image['commands'] if cmd == number]
+
+
+def dylib_name(body):
+    offset, = struct.unpack_from('<I', body, 8)
+    return body[offset:body.index(b'\0', offset)].decode()
+
+
+with tempfile.TemporaryDirectory(prefix='dyn-mobile-') as directory:
+    work = Path(directory)
+    android = ROOT / 'tests/android'
+    for arch, machine, relocation_types in (('x86_64', 62, {1, 6, 7, 8}), ('aarch64', 183, {257, 1025, 1026, 1027})):
+        target = f'{arch}-android'
+        for mode in ([], ['--release']):
+            label = f'{target}{" release" if mode else ""}'
+            cli = work / f'cli-{arch}{len(mode)}'
+            run(DYN, 'build', android / 'cli', '--target', target, '--output', cli, *mode)
+            image = elf(cli)
+            expect(image['kind'] == 2 and image['machine'] == machine, f'{label}: ELF type/machine')
+            expect(not any(s[0] == 3 for s in image['segments']), f'{label}: no PT_INTERP')
+            if arch == 'aarch64':
+                expect(all(s[7] >= 0x4000 for s in image['segments'] if s[0] == 1), f'{label}: 16 KiB alignment')
+            runner = [] if arch == 'x86_64' else [QEMU] if QEMU else None
+            if runner is not None:
+                out = run(*runner, cli, 'one', 'two').stdout
+                expect(out == 'hello from Dyn on Android, 3 arguments, last two\n', f'{label}: {out!r}')
+            library = work / f'libdynjni-{arch}{len(mode)}.so'
+            run(DYN, 'build', android / 'jni', '--target', target, '--shared', '--output', library, *mode)
+            lib = elf(library)
+            dynamic = lib['dynamic']
+            expect(lib['kind'] == 3 and lib['machine'] == machine, f'{label}: ELF shared object')
+            expect(14 in dynamic and lib['string'](dynamic[14][0]) == library.name, f'{label}: DT_SONAME')
+            expect(1 not in dynamic and 22 not in dynamic and 4 in dynamic, f'{label}: no NEEDED/TEXTREL, has HASH')
+            stack = [s for s in lib['segments'] if s[0] == 0x6474e551]
+            expect(stack and not (stack[0][1] & 1), f'{label}: non-executable stack')
+            expect(not any(s[0] == 7 for s in lib['segments']), f'{label}: no PT_TLS')
+            expect(set(lib['relocations']) <= relocation_types, f'{label}: relocations {set(lib["relocations"])}')
+            for name in ('JNI_OnLoad', 'Java_dyn_example_Native_add', 'Java_dyn_example_Native_greet'):
+                expect(name in lib['symbols'], f'{label}: exports {name}')
+            loader = work / f'loader-{arch}{len(mode)}'
+            run(DYN, 'build', android / 'loader', '--target', f'{arch}-linux', '--output', loader, *mode)
+            if runner is not None:
+                out = run(*runner, loader, library).stdout
+                expect(out == 'JNI_OnLoad 0x10006\nadd 42\ngreet hello Android from Dyn (JNI 10006)\n',
+                       f'{label}: loader {out!r}')
+            if arch == 'x86_64' and JAVA and JAVAC:
+                classes = work / 'classes'
+                run(JAVAC, '-d', classes, android / 'Native.java')
+                out = run(JAVA, '--enable-native-access=ALL-UNNAMED', '-cp', classes, 'dyn.example.Native',
+                          library).stdout
+                lines = out.splitlines()
+                expect(lines[0] == '42' and lines[1].startswith('hello Android from Dyn (JNI '), f'{label}: JVM {out!r}')
+    (work / 'linux').mkdir()
+    (work / 'linux' / 'main.dyn').write_text('use jni "std/os/android/jni"\n\nfn main() {\n  _ = jni.Version16\n}\n')
+    result = run(DYN, 'build', work / 'linux', '--target', 'aarch64-linux', '--output', work / 'x', check=False)
+    expect(result.returncode and 'is for' in result.stdout + result.stderr, f'jni on aarch64-linux: {result.stderr}')
+
+    # iOS.
+    for target, platform in (('aarch64-ios', 2), ('aarch64-ios-simulator', 7), ('aarch64-macos', 1)):
+        for mode in ([], ['--release']):
+            label = f'{target}{" release" if mode else ""}'
+            exe = work / f'{target}{len(mode)}'
+            run(DYN, 'build', android / 'cli', '--target', target, '--output', exe, *mode)
+            image = macho(exe)
+            expect(image['magic'] == 0xfeedfacf and image['cpu'] == 0x0100000c and image['filetype'] == 2,
+                   f'{label}: arm64 MH_EXECUTE')
+            expect(image['flags'] & 0x200000, f'{label}: MH_PIE')
+            build = command(image, 0x32)
+            expect(build and struct.unpack_from('<III', build[0], 8) ==
+                   (platform, 0x000d0000 if platform != 1 else 0x000f0000, 0x000d0000 if platform != 1 else 0x000f0000),
+                   f'{label}: LC_BUILD_VERSION {build and build[0][8:20].hex()}')
+            expect(command(image, 0x80000028) and command(image, 0x1d), f'{label}: LC_MAIN and LC_CODE_SIGNATURE')
+            expect(b'/usr/lib/dyld' in command(image, 0xe)[0], f'{label}: dyld')
+            expect([dylib_name(b) for b in command(image, 0xc)] == ['/usr/lib/libSystem.B.dylib'], f'{label}: libSystem')
+            if target == 'aarch64-macos':
+                continue
+            library = work / f'libdyn{len(mode)}.dylib'
+            (work / 'lib').mkdir(exist_ok=True)
+            (work / 'lib' / 'main.dyn').write_text('export fn add "mobile_add"(a: i32, b: i32) i32 {\n  return a + b\n}\n')
+            run(DYN, 'build', work / 'lib', '--target', target, '--shared', '--output', library, *mode)
+            lib = macho(library)
+            expect(lib['filetype'] == 6 and command(lib, 0xd) and dylib_name(command(lib, 0xd)[0]) ==
+                   f'@rpath/{library.name}', f'{label}: MH_DYLIB @rpath/{library.name}')
+            expect(struct.unpack_from('<I', command(lib, 0x32)[0], 8)[0] == platform, f'{label}: dylib platform')
+
+if failures:
+    sys.exit(1)
+print('PASS mobile: Android executables and JNI libraries (x86_64 run here' +
+      (', aarch64 under qemu-aarch64' if QEMU else '') + (', a real JVM' if JAVA and JAVAC else '') +
+      '), iOS and simulator Mach-O load commands, structure only (no NDK, device or Apple SDK)')
