@@ -64,6 +64,8 @@ try:
         report['checks'].append('optimization controls, caches and allocation/search contracts')
         run(sys.executable, ROOT/'tests/process-directory.py', env=dict(env, DYN=str(DYN)))
         report['checks'].append('child working directories and process ownership transfer')
+        run(sys.executable, ROOT/'tests/macos-support-symbols.py', env=dict(env, DYN=str(DYN)))
+        report['checks'].append('runtime support keeps imported module symbols private on macOS')
         messages = [dict(jsonrpc='2.0',id=1,method='initialize',params={}),
                     dict(jsonrpc='2.0',id=2,method='shutdown',params=None),
                     dict(jsonrpc='2.0',method='exit',params=None)]
