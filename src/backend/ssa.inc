@@ -7205,6 +7205,24 @@ static bool ssa_established(Ssa *s, uint32_t block, uint32_t before, int32_t a, 
   }
   return false;
 }
+/* 1 or 0 when a dominating branch edge decided a <cond> b, with the
+   operands in either order; -1 when none did. Only the branches indexed
+   under a are visited (ssa_fact_blocks), so it stays cheap per branch. */
+static int ssa_decided(Ssa *s, uint32_t block, int32_t a, int32_t b, Cond cond) {
+  if (a < 0 || b < 0) return -1;
+  uint32_t facts[64], fact_count = ssa_fact_blocks(s, a, block, facts);
+  for (uint32_t f = 0; f < fact_count; ++f) {
+    int32_t compare; bool holds; uint32_t next;
+    if (!ssa_fact(s, facts[f], &compare, &holds, &next)) continue;
+    SsaValue *c = &s->values[compare];
+    Cond fact = holds ? (Cond)c->cond : ssa_negate((Cond)c->cond);
+    if (c->a == b && c->b == a) fact = ssa_swap(fact);
+    else if (c->a != a || c->b != b) continue;
+    if (fact == cond) return 1;
+    if (fact == ssa_negate(cond)) return 0;
+  }
+  return -1;
+}
 /* Whether a <u b because a is b made smaller: b minus a constant b is at
    least, b shifted right or divided while b is at least 1, or something
    no larger than such a value (a mask of it). A middle index
@@ -7715,7 +7733,19 @@ static bool ssa_prove(Ssa *s, const uint32_t *order, uint32_t n) {
     if (block->kind == SB_IF && block->control >= 0) {
       SsaValue *cmp = &s->values[block->control];
       bool address_holds;
-      if (ssa_address_comparison(s, cmp, &address_holds)) {
+      /* A comparison a dominating branch or an earlier check already
+         decided, as the inlined `if text.len > room { ... }` of a writer's
+         put followed by the copy's own `destination.len < source.len`
+         test of the same values. */
+      int known = cmp->op == SO_CMP ? ssa_decided(s, b, cmp->a, cmp->b, (Cond)cmp->cond) : -1;
+      if (known >= 0) {
+        int32_t constant = ssa_value(s, b, SO_CONST, SC_INT, -1, -1, -1, known, 0);
+        if (!s->failed) {
+          ssa_push(s, &block->values, (uint32_t)constant);
+          block->control = constant;
+          changed = true;
+        }
+      } else if (ssa_address_comparison(s, cmp, &address_holds)) {
         int32_t constant = ssa_value(s, b, SO_CONST, SC_INT, -1, -1, -1, address_holds, 0);
         if (!s->failed) {
           ssa_push(s, &block->values, (uint32_t)constant);

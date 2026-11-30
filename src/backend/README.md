@@ -70,7 +70,9 @@ stack goes as eight-byte words read where the argument is evaluated, and
 fields, then zeroes the destination and stores them, with no temporary and
 no block copy (`ssa_literal_in_place`). Constants stored in
 one block reach loads in the blocks it dominates. The prover also removes
-null and alignment checks on addresses of globals and frame memory. Loop
+null and alignment checks on addresses of globals and frame memory, and
+folds a branch whose comparison, or its negation, a dominating branch
+decided (`ssa_decided`, through the indexed branch facts). Loop
 nests whose inner loop carries a floating accumulator, such as matrix
 multiply, are unrolled by two and jammed: two independent sums run side by
 side, each adding the same terms in the same order. A function that returns

@@ -27,6 +27,11 @@ seccomp filter forbids `openat2`).
 
 ### Performance
 
+- A branch whose comparison a dominating branch already decided folds,
+  with the operands in either order: an expanded
+  writer put's `if text.len > room` followed by the copy's own
+  `destination.len < source.len` test and the copy loop's version test
+  compares once instead of three times.
 - A `case` on a call that returns an integer, bool or enum without
   payloads, as `case kind(value)` with `kind` testing for nil first,
   expands the call when its arms bind nothing, and the jump table on the
