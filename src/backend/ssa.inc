@@ -12930,11 +12930,12 @@ static void ssa_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
     return;
   }
   case SO_MULH: {
+    /* A register operand serves as it is (a loop keeps a division's magic
+       constant in one); only rax, which takes a, needs a copy. */
     unsigned rb = ssa_get(e, v->b, X_R11);
-    if (rb != X_R11) x86_mov(ctx, X_R11, rb);
+    if (rb == X_RAX) { x86_mov(ctx, X_R11, rb); rb = X_R11; }
     x86_mov(ctx, X_RAX, ssa_get(e, v->a, X_RAX));
-    if (v->aux2) CODE(0x49, 0xf7, 0xeb); /* imul r11: rdx:rax */
-    else CODE(0x49, 0xf7, 0xe3); /* mul r11 */
+    x86_reg_op(ctx, -1, true, OP1(0xf7), v->aux2 ? 5 : 4, rb, false); /* imul or mul: rdx:rax */
     ssa_put(e, v, X_RDX);
     return;
   }
