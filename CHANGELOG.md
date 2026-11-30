@@ -12,7 +12,18 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
-## Unreleased
+## 0.1.0-preview.54
+
+No language changes. Release builds compile in about 18% less CPU than
+preview 52, and the compiler checks large generic-heavy modules in far less
+memory. `#asm` operands are fixed: an instruction that reads and writes the
+same place, constant widths, system call registers, and nine registers on
+Windows x64. Reflection on types with 17 or more members no longer reads a
+dead stack frame. New: relocatable riscv64 Linux Images, AArch64 UEFI, an
+x86_64 iOS simulator target, fibers on Windows ARM64, and board files and
+`dyn.dcf` in DCF 0.2 syntax. Two changes can need edits: starting processes
+is a build error on iOS, and `std/fs/capability` is Linux-only (Android's
+seccomp filter forbids `openat2`).
 
 ### Performance
 
