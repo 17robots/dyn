@@ -116,6 +116,9 @@ typedef struct {
   bool strict_syntax;
   /* When true (e.g. `dyn test`, `dyn bench`, `dyn fuzz`), include `*_test.dyn` files. */
   bool include_tests;
+  /* `dyn fix`: also report the rewrites that keep one spelling, such as
+     Enum.Variant where .Variant is enough. check never reports them. */
+  bool fix_pass;
 } DynContext;
 static inline bool dyn_work_step(const DynContext *context, uint64_t units) {
   DynWork *w = context ? context->work : NULL;

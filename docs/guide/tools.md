@@ -67,7 +67,12 @@ A member that moved to another module is rewritten with the `use` it needs
 when it takes the same arguments (`fix: replace 'strings.equal' with
 'bytes.equal', and insert 'use "core/bytes"' at 3:1`); otherwise the message
 names the new module and member. A removed module names what replaces it,
-and once nothing uses it `dyn fix` deletes its `use`. See
+and once nothing uses it `dyn fix` deletes its `use`. Renamed fields and
+enum variants get the new name, a call whose shape changed is rewritten
+(`math.wrapping_add(a, b)` becomes `#wrapping(a + b)`), and a `try`, `catch`
+or `_ = ` on a call that no longer fails or returns is deleted. `dyn fix`
+also writes `Enum.Variant` as `.Variant` where exactly that enum is
+expected, and it fixes the module's `*_test.dyn` files too. See
 [stability](stability.md#moving-std-modules).
 
 In an editor, `dyn lsp` publishes each fix in the diagnostic's `data.fix`

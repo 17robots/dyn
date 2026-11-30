@@ -858,7 +858,7 @@ static int execute_command(DynOptions *options, const char *compiler) {
     no_float_target.supervisor = options->optimization.board && board.supervisor;
     selected_target = &no_float_target;
   }
-  DynContext context = {.diagnostic = options->fix_pass ? silent_diagnostic : NULL, .work = options->max_work ? &work : NULL, .target = selected_target, .optimization = &options->optimization, .runtime_support = options->runtime_support, .json_diagnostics = options->json_diagnostics, .vet = vet, .vet_unsafe = options->vet_unsafe, .vet_findings = &vet_findings, .vet_casts = vet ? &vet_casts : NULL, .timings = options->timings, .strict_syntax = true};
+  DynContext context = {.diagnostic = options->fix_pass ? silent_diagnostic : NULL, .work = options->max_work ? &work : NULL, .target = selected_target, .optimization = &options->optimization, .runtime_support = options->runtime_support, .json_diagnostics = options->json_diagnostics, .vet = vet, .vet_unsafe = options->vet_unsafe, .vet_findings = &vet_findings, .vet_casts = vet ? &vet_casts : NULL, .timings = options->timings, .strict_syntax = true, .fix_pass = options->fix_pass};
   if (is_command(options, "help")) {
     dyn_cli_help(options->input);
     return 0;
@@ -913,6 +913,8 @@ static int execute_command(DynOptions *options, const char *compiler) {
     options->no_cache = true;
     if (!options->verbose) options->quiet = true;
   }
+  /* `dyn fix` migrates the module's *_test.dyn files too. */
+  if (options->fix_pass) context.include_tests = true;
   if (!is_command(options, "check") && !vet && !is_command(options, "build") && !is_command(options, "query") && !run) {
     fprintf(stderr, "error: command '%s' is not implemented\n", options->command);
     return 2;

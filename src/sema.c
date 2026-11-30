@@ -35,6 +35,8 @@ typedef struct {
   struct SemaHoist { DynExprId call, init; uint32_t local, stmt, local_stmt; } *hoists;
   size_t hoist_count, hoist_capacity;
   uint32_t defer_depth;
+  /* Checking a case pattern on an error union, which names its enum. */
+  bool union_pattern;
   bool allow_fallible;
   /* The #asm just checked: which operands its instructions write (bit k),
      whether it passed, and for the asm-only function rule whether it
@@ -696,6 +698,154 @@ static uint32_t sema_find_field(DynAstProgram *a, uint32_t sid, DynSpan name,
   return dyn_name_index_find(&st->field_names,
       st->field_count ? &a->fields[st->field_start].name : NULL,
       sizeof(*a->fields), st->field_count, name, s, false, &a->allocation_failed);
+}
+/* The offset of the first word keyword at bracket depth zero in span, or
+   SIZE_MAX. Strings and characters are skipped. */
+static size_t top_level_word(const DynSource *s, DynSpan span, const char *keyword) {
+  size_t length = strlen(keyword);
+  int depth = 0;
+  for (size_t i = span.start_byte; i < span.end_byte; ++i) {
+    char c = s->text[i];
+    if (c == '"' || c == '\'') {
+      for (++i; i < span.end_byte && s->text[i] != c; ++i)
+        if (s->text[i] == '\\') ++i;
+      continue;
+    }
+    if (c == '(' || c == '[' || c == '{') ++depth;
+    if (c == ')' || c == ']' || c == '}') --depth;
+    bool before = i == span.start_byte || !(isalnum((unsigned char)s->text[i - 1]) || s->text[i - 1] == '_');
+    bool after = i + length >= span.end_byte ||
+                 !(isalnum((unsigned char)s->text[i + length]) || s->text[i + length] == '_');
+    if (!depth && before && after && i + length <= span.end_byte && !memcmp(s->text + i, keyword, length))
+      return i;
+  }
+  return SIZE_MAX;
+}
+/* The fix for `try` or `catch` on a call that cannot fail, as after a
+   library made cleanup infallible: delete the `try `, or the catch clause
+   with the spaces before it. */
+static void infallible_handler_fix(const DynSource *s, DynSpan span, bool is_try) {
+  if (is_try) {
+    size_t end = span.start_byte + 3;
+    if (span.end_byte < end || memcmp(s->text + span.start_byte, "try", 3)) return;
+    while (end < span.end_byte && (s->text[end] == ' ' || s->text[end] == '\t')) ++end;
+    dyn_diagnostic_fix(s, span.start_byte, span.start_byte, end, "", true);
+    return;
+  }
+  size_t at = top_level_word(s, span, "catch");
+  if (at == SIZE_MAX) return;
+  while (at > span.start_byte && (s->text[at - 1] == ' ' || s->text[at - 1] == '\t')) --at;
+  dyn_diagnostic_fix(s, span.start_byte, at, span.end_byte, "", true);
+}
+/* `dyn fix` writes Enum.Variant as .Variant where exactly that enum is
+   expected (rule 5), so the program has one spelling. qualifier is the
+   expression naming the enum and variant the variant's name. */
+static void shorthand_fix(DynAstProgram *a, DynExprId qualifier, DynSpan variant, const DynSource *s) {
+  DynExprId first = qualifier;
+  while (first != DYN_NO_EXPR && a->expressions[first].kind == DYN_EXPR_FIELD &&
+         a->expressions[first].left != DYN_NO_EXPR)
+    first = a->expressions[first].left;
+  if (first == DYN_NO_EXPR) return;
+  size_t start = a->expressions[first].span.start_byte, length = 0;
+  while (variant.start_byte + length < variant.end_byte &&
+         (isalnum((unsigned char)s->text[variant.start_byte + length]) || s->text[variant.start_byte + length] == '_'))
+    ++length;
+  if (!length || length > 120 || start >= variant.start_byte || s->text[variant.start_byte - 1] != '.') return;
+  /* Only a plain dotted name: no generic arguments or calls in between. */
+  for (size_t i = start; i < variant.start_byte; ++i) {
+    char c = s->text[i];
+    if (!(isalnum((unsigned char)c) || c == '_' || c == '.')) return;
+  }
+  char replacement[128];
+  snprintf(replacement, sizeof(replacement), ".%.*s", (int)length, s->text + variant.start_byte);
+  dyn_diagnostic_fix(s, start, start, variant.start_byte + length, replacement, true);
+  dyn_diagnostic_source("note", s, start, variant.start_byte + length, "write .Variant where the enum is expected");
+}
+#include "renamed_members.inc"
+/* Whether the directory of file ends with the module path module. */
+static bool file_in_module(const char *file, const char *module) {
+  const char *slash = strrchr(file, '/');
+  size_t length = slash ? (size_t)(slash - file) : 0, want = strlen(module);
+  return length >= want && !memcmp(file + length - want, module, want) &&
+         (length == want || file[length - want - 1] == '/');
+}
+static bool renamed_row_matches(const char *module, const char *type, const char *old, const char *file,
+                                const char *type_name, const char *member, size_t member_length) {
+  return !strcmp(type, type_name) && strlen(old) == member_length && !memcmp(old, member, member_length) &&
+         file_in_module(file, module);
+}
+/* The new name of a renamed field or variant of type_name declared in
+   file, or NULL. The text lives until the thread's next call. */
+static const char *renamed_member(const char *file, const char *type_name, const char *member, size_t member_length,
+                                  bool variant) {
+  for (size_t i = 0; i < sizeof(renamed_members) / sizeof(renamed_members[0]); ++i) {
+    const RenamedMember *row = &renamed_members[i];
+    if (row->module && row->variant == variant &&
+        renamed_row_matches(row->module, row->type, row->old, file, type_name, member, member_length))
+      return row->renamed;
+  }
+  static _Thread_local char storage[1024];
+  const char *kind = variant ? "variant|" : "field|";
+  for (const char *at = getenv("DYN_TEST_MOVES"); at && *at;) {
+    const char *end = strchr(at, '\n');
+    size_t length = end ? (size_t)(end - at) : strlen(at);
+    if (length < sizeof(storage) && !strncmp(at, kind, strlen(kind))) {
+      memcpy(storage, at, length);
+      storage[length] = 0;
+      char *fields[5] = {storage};
+      size_t count = 1;
+      for (char *bar = strchr(storage, '|'); bar && count < 5; bar = strchr(bar + 1, '|')) {
+        *bar = 0;
+        fields[count++] = bar + 1;
+      }
+      if (count == 5 && renamed_row_matches(fields[1], fields[2], fields[3], file, type_name, member, member_length))
+        return fields[4];
+    }
+    at = end ? end + 1 : at + length;
+  }
+  return NULL;
+}
+/* The name a struct or enum was declared with: a generic instance's
+   template's. */
+static DynSpan struct_declaration_name(DynAstProgram *a, uint32_t sid) {
+  const DynAstStruct *st = &a->structs[sid];
+  return st->template_of && st->template_of - 1 < a->struct_count ? a->structs[st->template_of - 1].name : st->name;
+}
+static DynSpan enum_declaration_name(DynAstProgram *a, uint32_t eid) {
+  const DynAstEnum *en = &a->enums[eid];
+  return en->template_of && en->template_of - 1 < a->enum_count ? a->enums[en->template_of - 1].name : en->name;
+}
+/* The new name of the member named by span of the struct or enum declared
+   at declaration, when a library renamed it (renamed_members.inc); then the
+   message says so and `dyn fix` writes the new name. */
+static bool renamed_member_error(DynSpan declaration, DynSpan member, const DynSource *s, unsigned *errors,
+                                 bool variant, const char *what) {
+  const char *path, *text;
+  size_t length, at;
+  dyn_source_position(s, declaration.start_byte, &path, &text, &length, &at);
+  const char *name = s->text + declaration.start_byte;
+  size_t name_length = declaration.end_byte - declaration.start_byte;
+  size_t prefix = dyn_module_prefix_length(name, name_length);
+  name += prefix;
+  name_length -= prefix;
+  char type[256];
+  if (!path || name_length >= sizeof(type)) return false;
+  memcpy(type, name, name_length);
+  type[name_length] = 0;
+  /* A name may end the span with the member, as in .Variant. */
+  size_t member_length = 0;
+  while (member.start_byte + member_length < member.end_byte &&
+         (isalnum((unsigned char)s->text[member.start_byte + member_length]) ||
+          s->text[member.start_byte + member_length] == '_'))
+    ++member_length;
+  const char *renamed = renamed_member(path, type, s->text + member.start_byte, member_length, variant);
+  if (!renamed) return false;
+  char message[512];
+  snprintf(message, sizeof(message), "%s '%.*s' of %s was renamed '%s'", what, (int)member_length,
+           s->text + member.start_byte, type, renamed);
+  dyn_diagnostic_fix(s, member.start_byte, member.start_byte, member.start_byte + member_length, renamed, true);
+  error_span(member, s, errors, message);
+  return true;
 }
 /* Vet reports user code only: std implements these operations on purpose. */
 /* Vet reports only the user's own code, never std or vendored modules. */
@@ -3062,6 +3212,7 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
     DynType op_t = check_expr_allow_fallible(sema, a, a->expressions[id].left, s, errors, DYN_TYPE_INFER, true);
     if (op_t == DYN_TYPE_ERROR) return a->expressions[id].type = DYN_TYPE_ERROR;
     if (!type_is_fallible(a, op_t)) {
+      infallible_handler_fix(s, span, true);
       error_span(span, s, errors, "'try' requires a fallible expression");
       return a->expressions[id].type = DYN_TYPE_ERROR;
     }
@@ -3083,6 +3234,7 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
     DynType op_t = check_expr_allow_fallible(sema, a, a->expressions[id].left, s, errors, DYN_TYPE_INFER, true);
     if (op_t == DYN_TYPE_ERROR) return a->expressions[id].type = DYN_TYPE_ERROR;
     if (!type_is_fallible(a, op_t)) {
+      infallible_handler_fix(s, span, false);
       error_span(span, s, errors, "'catch' requires a fallible expression");
       return a->expressions[id].type = DYN_TYPE_ERROR;
     }
@@ -3153,9 +3305,14 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
     }
     uint32_t eid = qualified_enum,
              variant = sema_find_variant(a, eid, a->expressions[id].span, s);
+    if (s->context.fix_pass && !shorthand_enum && !sema->union_pattern && variant != UINT32_MAX &&
+        expected == DYN_TYPE_ENUM_BASE + eid)
+      shorthand_fix(a, a->expressions[id].left, a->expressions[id].span, s);
     a->expressions[id].left = DYN_NO_EXPR;
     if (variant == UINT32_MAX) {
-      error_span(a->expressions[id].span, s, errors, "unknown enum variant");
+      if (!renamed_member_error(enum_declaration_name(a, eid), a->expressions[id].span, s, errors, true,
+                                "variant"))
+        error_span(a->expressions[id].span, s, errors, "unknown enum variant");
       /* An unknown .Variant keeps the enum it was checked against, so the
          language server can list the variants it could have named. */
       if (shorthand_enum)
@@ -3822,7 +3979,9 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
       uint32_t item_index = a->expressions[id].item_start + i;
       uint32_t field = sema_find_field(a, sid, a->items[item_index].name, s);
       if (field == UINT32_MAX) {
-        error_span(a->items[item_index].name, s, errors, "unknown struct field");
+        if (!renamed_member_error(struct_declaration_name(a, sid), a->items[item_index].name, s, errors, false,
+                                  "field"))
+          error_span(a->items[item_index].name, s, errors, "unknown struct field");
         continue;
       }
       a->items[item_index].field_index = field;
@@ -3880,6 +4039,8 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
     if (field == UINT32_MAX) {
       char type_text[400], message[512];
       DynSpan name = a->expressions[id].span;
+      if (renamed_member_error(struct_declaration_name(a, sid), name, s, errors, false, "field"))
+        return a->expressions[id].type = DYN_TYPE_ERROR;
       type_name_into(a, base, s, type_text, sizeof(type_text));
       snprintf(message, sizeof(message), "%s has no field '%.*s'", type_text,
                (int)(name.end_byte - name.start_byte), s->text + name.start_byte);
@@ -4569,7 +4730,9 @@ static bool sema_case_v2(Sema *sema, DynAstProgram *a, DynAstStmt *st,
             error_span(p->span, s, errors, "enum is not a member of this error union");
             continue;
           }
+          sema->union_pattern = true;
           DynType t = check_expr(sema, a, p->first, s, errors, member_t);
+          sema->union_pattern = false;
           DynAstExpr *pe = &a->expressions[p->first];
           if (t != member_t || pe->kind != DYN_EXPR_ENUM) {
             error_span(p->span, s, errors, "case enum pattern type mismatch");
@@ -5746,7 +5909,15 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
     return false;
   }
   if (discard_name(st->name, s)) {
-    (void)check_expr(sema, a, st->expression, s, errors, DYN_TYPE_INFER);
+    DynType discarded = check_expr(sema, a, st->expression, s, errors, DYN_TYPE_INFER);
+    if (discarded == DYN_TYPE_VOID && s->context.fix_pass) {
+      /* `dyn fix`: `_ = f()` of a call that returns nothing is `f()`. */
+      size_t end = st->name.end_byte;
+      while (end < st->span.end_byte && (s->text[end] == ' ' || s->text[end] == '=')) ++end;
+      dyn_diagnostic_fix(s, st->name.start_byte, st->name.start_byte, end, "", true);
+      dyn_diagnostic_source("note", s, st->name.start_byte, st->name.end_byte,
+                            "'_ =' discards nothing: the call returns no value");
+    }
     return false;
   }
   uint32_t local = find_local(sema, a, st->name, s),

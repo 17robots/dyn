@@ -39,7 +39,13 @@ static int validate_compact_ref(Resolver *r, const DynSource *s, const ExpSnapsh
     if (!qualifier || !member) { dyn_name_text_free(&qualifier_text); dyn_name_text_free(&member_text); return 1; }
     if (alias_index(aliases, count, qualifier) < count &&
         !dyn_scope_local_at(locals, nodes[base].start, qualifier))
+    {
+      pattern_tree = tree;
+      pattern_field = id;
       errors = validate_member_at(r,node->start,node->end,s,directory,aliases,targets,count,locals,qualifier,member);
+      pattern_tree = NULL;
+      pattern_field = UINT32_MAX;
+    }
     dyn_name_text_free(&qualifier_text); dyn_name_text_free(&member_text);
   } else if (node->kind == EXP_FIELD_TYPE || node->kind == EXP_STRUCT) {
     uint32_t names = nodes[first].kind == EXP_NAME ? 1 : 0;

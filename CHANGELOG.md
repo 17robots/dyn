@@ -14,6 +14,13 @@ servers so they pick up the new `dyn`.
 
 ## Unreleased
 
+One breaking release: the bare-metal and OS-development work, then the
+pre-freeze cleanup. Run `dyn fix` on each source directory; it applies the
+renames of both parts. `#syscall` sites are migrated by hand (see
+"`#syscall` is gone" below).
+
+### Bare metal and OS development
+
 - Fix: on the Thumb targets the stack check at a function's entry added a
   frame size too large for one immediate through `r10`, before the
   prologue saved it, so a C caller that kept a value in `r10` (which the
@@ -330,6 +337,23 @@ servers so they pick up the new `dyn`.
   width mismatches (`amoadd.w needs a 32-bit value; old is u64`), operand
   count mismatches, non-place outputs, stack pointer changes and jumps out
   of the block. Not available on WebAssembly.
+
+### Pre-freeze cleanup
+
+Breaking: the pre-freeze cleanup
+([docs/migrations/prefreeze-cleanup.md](docs/migrations/prefreeze-cleanup.md)).
+This reopens the 2026-11-13 language freeze once, by explicit decision, so the
+language and std freeze with one spelling for each thing. Run `dyn fix` on
+each source directory.
+
+- `dyn fix` has three new kinds of row: renamed struct fields and enum
+  variants, and calls whose shape changed, which it rewrites from a template
+  (`math.wrapping_add(a, b)` becomes `#wrapping(a + b)`). It also deletes a
+  `try` or `catch` on a call that can no longer fail, and it migrates
+  `*_test.dyn` files.
+- `dyn fix` writes `Enum.Variant` as `.Variant` wherever exactly that enum is
+  expected (rule 5), and `_ = f()` of a call that returns nothing as `f()`,
+  so code keeps one spelling. Both spellings still compile.
 
 ## 0.1.0-preview.50
 
