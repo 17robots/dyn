@@ -80,7 +80,7 @@ cases = [(message, index) for index, (message, _) in enumerate(UPSTREAM)]
 cases += [(rng.randbytes(n), rng.getrandbits(64)) for n in [*range(0, 130), 255, 256, 1000, 4097]]
 lines = ['use hash "core/hash"', '', 'fn check(ok: bool) {', '  if !ok {', '    #panic("hash results")', '  }', '}', '', 'fn main() {']
 for data, seed in cases:
-    lines.append(f'  check(hash.wyhash({literal(data)}, {seed}) == {wyhash(data, seed)})')
+    lines.append(f'  check(hash.wyhash({seed}, {literal(data)}) == {wyhash(data, seed)})')
     lines.append(f'  check(hash.crc32({literal(data)}) == {zlib.crc32(data)})')
     cut = len(data) // 3
     lines.append(f'  check(hash.crc32_update(hash.crc32({literal(data[:cut])}), {literal(data[cut:])}) == {zlib.crc32(data)})')

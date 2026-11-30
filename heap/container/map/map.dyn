@@ -20,7 +20,8 @@
 //     use(it.entry.key, it.entry.value)
 //   }
 
-use hash "heap/container/hash"
+use bytes "core/bytes"
+use hash "core/hash"
 use mem "heap/mem"
 
 pub struct Entry<K, V> { key: K, value: V }
@@ -83,7 +84,7 @@ fn default_hash<K>(seed: u64, key: K) u64 {
 
 fn default_equal<K>(left: K, right: K) bool {
   case K {
-    []const u8, []u8 => { return text_equal(left, right) }
+    []const u8, []u8 => { return bytes.equal(left, right) }
     bool, u8, u16, u32, u64, usize, i8, i16, i32, i64, isize => { return left == right }
     _ => {
       if #sizeof(K) == 8 { return #cast(*const u64, &left).* == #cast(*const u64, &right).* }
@@ -105,15 +106,7 @@ pub fn init_seeded_with<K, V>(m: *Map<K, V>, arena: *mem.Arena, seed: u64, hash_
 }
 
 pub fn text_hash(seed: u64, key: []const u8) u64 {
-  return hash.hash_bytes(seed, key)
-}
-
-pub fn text_equal(left: []const u8, right: []const u8) bool {
-  if left.len != right.len { return false }
-  for i in 0..left.len {
-    if left[i] != right[i] { return false }
-  }
-  return true
+  return hash.siphash13(seed, key)
 }
 
 // Finalizer from MurmurHash3: sequential integers must not cluster. Cast other

@@ -232,7 +232,7 @@ pub fn key(seed: u64, label: []const u8) u64 {
 
 // Hashes an explicit identity without interpreting label suffixes.
 pub fn key_bytes(seed: u64, identity: []const u8) u64 {
-  value := hash.wyhash(identity, seed)
+  value := hash.wyhash(seed, identity)
   if value == 0 { return 1 }
   return value
 }
@@ -257,7 +257,7 @@ pub fn find(state: *const State, value: u64) *Box {
 }
 
 fn derived(value: u64) u64 {
-  next := hash.wyhash("derived", value)
+  next := hash.wyhash(value, "derived")
   if next == 0 { return 1 }
   return next
 }

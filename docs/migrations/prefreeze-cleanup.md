@@ -96,3 +96,8 @@ person.
   (`dyn fix`). `if !json.add(parent, child) { ... }` → `json.add(parent,
   child)` (by hand; a failure now panics). `reflect.category(info)` →
   `info.kind`.
+- `hash.hash64` → `hash.fnv1a64`; `hash.wyhash(source, seed)` →
+  `hash.wyhash(seed, source)` (by hand); `use hash "heap/container/hash"` →
+  `use chain "heap/container/chain"` with `use hash "core/hash"`, and
+  `hash.hash_bytes(seed, key)` → `hash.siphash13(seed, key)`;
+  `map.text_equal` → `bytes.equal`.

@@ -214,24 +214,25 @@ A table is a slot slice, `[]*T`, and nodes chain through `key`, `hash` and
 `hash_next`. Nothing is allocated after the slots:
 
 ```dyn
-use "heap/container/hash"
+use "core/hash"
+use "heap/container/chain"
 
 struct Symbol { key: []const u8, hash: u64, hash_next: *Symbol, kind: u32 }
 const nil_symbol: Symbol = Symbol{}
 
 fn define(table: []*Symbol, symbol: *Symbol, seed: u64) {
-  symbol.hash = hash.hash_bytes(seed, symbol.key)
-  hash.insert(table, symbol)
+  symbol.hash = hash.siphash13(seed, symbol.key)
+  chain.insert(table, symbol)
 }
 
 fn lookup(table: []*Symbol, name: []const u8, seed: u64) *Symbol {
-  return hash.find(table, hash.hash_bytes(seed, name), name, &nil_symbol)
+  return chain.find(table, hash.siphash13(seed, name), name, &nil_symbol)
 }
 ```
 
 - `slots(T, &arena, count)` makes the table. The slot count is fixed; choose it
   for the expected size.
-- `hash_bytes(seed, key)` is SipHash-1-3. With a seed the input cannot predict
+- `hash.siphash13(seed, key)` (core/hash) is SipHash-1-3. With a seed the input cannot predict
   (from `std/crypto/random`), keys cannot be built to collide.
 - `insert` does not check for an existing key. `remove` returns whether the
   node was in the table.
@@ -269,7 +270,7 @@ fn damage(enemies: []Enemy, target: slots.Handle) {
 ## Sets and priority queues
 
 There is no set type. A set is a hash table whose nodes hold only `key`, `hash`
-and `hash_next`, and membership is a `hash.find` that does not return the stub.
+and `hash_next`, and membership is a `chain.find` that does not return the stub.
 
 For a priority queue, keep a slice of items and restore order with a binary heap
 in the slice: place a new item at the end and swap it with its parent while it

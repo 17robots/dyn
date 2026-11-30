@@ -54,7 +54,8 @@ fn main() {
 ''',
     'containers': r'''
 use mem "heap/mem"
-use hash "heap/container/hash"
+use chain "heap/container/chain"
+use hash "core/hash"
 use list "core/container/list"
 use slots "core/container/slot_map"
 use fmt "heap/fmt"
@@ -69,7 +70,7 @@ struct Entry {
 const nil_entry: Entry = Entry{}
 fn main() {
   owned := mem.arena_alloc(1000000)
-  table := hash.slots<Entry>(owned, 8)
+  table := chain.slots<Entry>(owned, 8)
   entries := mem.push_array<Entry>(owned, 128)
   first_free: *Entry
   for i in 0..128 {
@@ -90,14 +91,14 @@ fn main() {
         slots.reset(entry)
         entry.key = fmt.format_u64(owned, #cast(u64, index))
         entry.value = index
-        entry.hash = hash.hash_bytes(1, entry.key)
-        hash.insert(table, entry)
+        entry.hash = hash.siphash13(1, entry.key)
+        chain.insert(table, entry)
         live[index] = entry
         handles[index] = slots.handle_of(entries, entry)
       }
     } else if live[index] != nil {
       entry := live[index]
-      if !hash.remove(table, entry) { #panic("remove") }
+      if !chain.remove(table, entry) { #panic("remove") }
       slots.retire(entry)
       list.free_push(&first_free, entry)
       if slots.resolve(entries, handles[index], &nil_entry) != &nil_entry { #panic("stale handle") }
@@ -106,7 +107,7 @@ fn main() {
     if step % 13 == 0 {
       for i in 0..128 {
         name := fmt.format_u64(scratch, #cast(u64, i))
-        found := hash.find(table, hash.hash_bytes(1, name), name, &nil_entry)
+        found := chain.find(table, hash.siphash13(1, name), name, &nil_entry)
         if (found != &nil_entry) != (live[i] != nil) { #panic("collision chain") }
         if live[i] != nil {
           if found.value != i || slots.resolve(entries, handles[i], &nil_entry) != found { #panic("value") }

@@ -489,6 +489,14 @@ each source directory.
   !json.add(...)` check is deleted by hand.
 - (breaking) `core/reflect`'s `Kind` and `category` are removed: read
   `#typeof(value).kind`, the builtin `TypeKind`.
+- (breaking) Hashes live in `core/hash`, named by algorithm, seed first:
+  `hash.hash64` is `fnv1a64`, `wyhash(source, seed)` is `wyhash(seed,
+  source)` (swap the arguments by hand), and SipHash-1-3, `hash_bytes(seed,
+  key)` in `heap/container/hash`, is `core/hash`'s `siphash13(seed, source)`.
+  The intrusive chained table `heap/container/hash` is `heap/container/chain`,
+  so `use "core/hash"` and the table no longer both bind `hash`.
+  `map.text_equal` is `bytes.equal`. `dyn fix` rewrites the paths and names
+  where the names are free.
 - The parser recognizes the expression builtins from the same table,
   `src/builtins.inc`, that the language server reads (`#step` and
   `#syscall` are gone from it), and the language server's snippets indent

@@ -25,6 +25,7 @@ typedef struct RemovedModule {
 } RemovedModule;
 static const RemovedModule removed_modules[] = {
   {"heap/encoding/json/read", NULL, "it was experimental; use heap/encoding/json"},
+  {"heap/container/hash", "heap/container/chain", "its hash_bytes is core/hash's siphash13"},
   {"std/compress/zstd", "vendor/zstd", "the facade joined its libzstd binding; decompress fails with parse.ParseErr"},
   {"std/errors", NULL, "its contents live in heap/io (io.IoErr) and core/parse (parse.ParseErr)"},
   {"std/fail", NULL, "fallible calls return T!io.IoErr from heap/io; handle the result with try or catch"},

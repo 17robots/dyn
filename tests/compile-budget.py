@@ -24,7 +24,7 @@ DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
 CC = os.environ.get('CC', 'cc').split()
 FUNCTIONS = 1500
 IMPORTS = ['core/bytes', 'heap/strings', 'heap/fmt', 'heap/encoding/json', 'std/fs', 'std/time',
-           'core/math', 'core/sort', 'core/hash', 'heap/container/hash table', 'heap/unicode',
+           'core/math', 'core/sort', 'core/hash', 'heap/container/chain', 'heap/unicode',
            'core/text/position plain', 'heap/io']
 # Measured values; the budget allows 25 percent more. Peak RSS is the highest
 # seen on 2 to 32 cores; allocation counts did not vary with the core count.

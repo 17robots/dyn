@@ -11,7 +11,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-performance-') as directory:
     root = Path(directory); src=root/'src'; src.mkdir()
     body=['use bytes "core/bytes"', 'use search "core/bytes/search"', 'use t "std/testing"',
           '''use mem "heap/mem"
-use hash "heap/container/hash"
+use chain "heap/container/chain"
+use hash "core/hash"
 use io "heap/io"
 use bufio "heap/bufio"
 use builder "heap/bytes/builder"
@@ -99,25 +100,25 @@ fn main() {''']
   t.expect(built.storage.len == 4096, "interleaved growth")
   t.expect(&built.storage[0] != previous && built.storage[1999] == 'x', "interleaved allocation copied")
   mem.arena_reset(arena)
-  names := hash.slots<Entry>(arena, 32)
+  names := chain.slots<Entry>(arena, 32)
   initial := mem.arena_used(arena)
   entries: [30]Entry
   for i in 0..30 {
     entries[i].bytes[0] = #cast(u8, i)
     entries[i].key = entries[i].bytes[..]
-    entries[i].hash = hash.hash_bytes(3, entries[i].key)
+    entries[i].hash = hash.siphash13(3, entries[i].key)
     entries[i].value = i
-    hash.insert(names, &entries[i])
+    chain.insert(names, &entries[i])
   }
   t.expect(mem.arena_used(arena) == initial, "insertion does not allocate")
   key: [1]u8
   for i in 0..30 { key[0] = #cast(u8, i)
-    found := hash.find(names, hash.hash_bytes(3, key[..]), key[..], &nil_entry)
+    found := chain.find(names, hash.siphash13(3, key[..]), key[..], &nil_entry)
     t.expect(found.value == i, "values")
-    if i % 2 == 0 { t.expect(hash.remove(names, found), "deletion") }
+    if i % 2 == 0 { t.expect(chain.remove(names, found), "deletion") }
   }
   for i in 0..30 { key[0] = #cast(u8, i)
-    found := hash.find(names, hash.hash_bytes(3, key[..]), key[..], &nil_entry)
+    found := chain.find(names, hash.siphash13(3, key[..]), key[..], &nil_entry)
     t.expect((found == &nil_entry) == (i % 2 == 0), "removed entries miss")
   }
   values: [10]i64 = [10,9,8,7,6,5,4,3,2,1]

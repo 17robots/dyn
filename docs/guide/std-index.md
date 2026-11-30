@@ -585,12 +585,13 @@ needs an operating system.
 
 ## core/hash
 
-- `fn hash64(source: []const u8) u64`: 64-bit FNV-1a.
+- `fn fnv1a64(source: []const u8) u64`: 64-bit FNV-1a.
 - `fn crc32(source: []const u8) u32`: CRC-32 (IEEE 802.3, as in zip, gzip and PNG), one table lookup per byte.
 - `fn crc32_update(previous: u32, source: []const u8) u32`: Continues a CRC-32 over more input: crc32_update(crc32(a), b) == crc32(a ++ b).
 - `fn adler32(source: []const u8) u32`: Adler-32 (RFC 1950, as in zlib streams and PNG).
 - `fn adler32_update(previous: u32, source: []const u8) u32`: Continues an Adler-32 over more input: adler32_update(adler32(a), b) == adler32(a ++ b).
-- `fn wyhash(source: []const u8, seed: u64) u64`
+- `fn wyhash(seed: u64, source: []const u8) u64`: wyhash of source keyed by seed.
+- `fn siphash13(seed: u64, source: []const u8) u64`: SipHash-1-3 keyed by seed.
 
 ## core/image
 
@@ -1234,6 +1235,13 @@ needs an operating system.
 - `fn pop<T>(a: *Array<T>) T`: The last element, removed, or the zero value when the array is empty.
 - `fn clear<T>(a: *Array<T>)`: Empties the array.
 
+## heap/container/chain
+
+- `fn slots<T>(arena: *mem.Arena, count: usize) []*T`: Returns count empty slots from arena.
+- `fn find<T>(slots: []*T, hash: u64, key: []const u8, nil_node: *const T) *T`: Finds the node with this hash and key, or returns nil_node.
+- `fn insert<T>(slots: []*T, node: *T)`: Adds node at the front of its chain.
+- `fn remove<T>(slots: []*T, node: *T) bool`: Unlinks node from its chain.
+
 ## heap/container/chunk
 
 - `struct Chunk<T> { next: *Chunk<T>, count: usize, items: [64]T }`
@@ -1241,14 +1249,6 @@ needs an operating system.
 - `fn push<L, E>(arena: *mem.Arena, list: *L, value: E) *E`: Appends value and returns its stable address.
 - `fn at<L, E>(list: *const L, index: usize, nil_node: *const E) *E`: Element number index, or nil_node when index is past the end.
 - `fn to_slice<T, L>(arena: *mem.Arena, list: *const L) []T`: Copies every element, in order, into one new contiguous slice from arena.
-
-## heap/container/hash
-
-- `fn slots<T>(arena: *mem.Arena, count: usize) []*T`: Returns count empty slots from arena.
-- `fn find<T>(slots: []*T, hash: u64, key: []const u8, nil_node: *const T) *T`: Finds the node with this hash and key, or returns nil_node.
-- `fn insert<T>(slots: []*T, node: *T)`: Adds node at the front of its chain.
-- `fn remove<T>(slots: []*T, node: *T) bool`: Unlinks node from its chain.
-- `fn hash_bytes(seed: u64, key: []const u8) u64`: SipHash-1-3 keyed by seed.
 
 ## heap/container/map
 
@@ -1259,7 +1259,6 @@ needs an operating system.
 - `fn init_with<K, V>(m: *Map<K, V>, arena: *mem.Arena, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool)`: init with the key's hash and equality: fn(seed, key) u64 and fn(a, b) bool.
 - `fn init_seeded_with<K, V>(m: *Map<K, V>, arena: *mem.Arena, seed: u64, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool)`: init_with and a chosen seed, passed to every hash_key call.
 - `fn text_hash(seed: u64, key: []const u8) u64`
-- `fn text_equal(left: []const u8, right: []const u8) bool`
 - `fn integer_hash(seed: u64, key: u64) u64`: Finalizer from MurmurHash3: sequential integers must not cluster.
 - `fn integer_equal(left: u64, right: u64) bool`
 - `fn insert<K, V>(m: *Map<K, V>, key: K, value: V)`: Sets key to value, adding it when absent.

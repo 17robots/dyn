@@ -1,6 +1,7 @@
 use bytes "core/bytes"
 use search "core/bytes/search"
-use hash "heap/container/hash"
+use chain "heap/container/chain"
+use hash "core/hash"
 use builder "heap/bytes/builder"
 use memory "heap/mem"
 use testing "std/testing"
@@ -34,22 +35,22 @@ fn main() {
   }
   backing: [65536]u8
   arena := memory.arena_from_buffer(backing[..])
-  names := hash.slots<Entry>(arena, 128)
+  names := chain.slots<Entry>(arena, 128)
   entries := memory.push_array<Entry>(arena, 128)
   for i in 0..128 {
     entry := &entries[i]
     entry.bytes[0] = #cast(u8, i)
     entry.key = entry.bytes[..]
-    entry.hash = hash.hash_bytes(7, entry.key)
+    entry.hash = hash.siphash13(7, entry.key)
     entry.value = i
-    hash.insert(names, entry)
+    chain.insert(names, entry)
   }
   key: [1]u8
   for i in 0..128 {
     key[0] = #cast(u8, i)
-    found := hash.find(names, hash.hash_bytes(7, key[..]), key[..], &nil_entry)
+    found := chain.find(names, hash.siphash13(7, key[..]), key[..], &nil_entry)
     checksum += #cast(i64, found.value)
-    testing.expect(hash.remove(names, found), "remove")
+    testing.expect(chain.remove(names, found), "remove")
   }
   built := builder.from_buffer(backing[..0])
   for i in 0..1024 { builder.append_grow(arena, &built, "x") }

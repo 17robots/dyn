@@ -51,8 +51,8 @@ fn main() {
   expect(seed * 3 == 3410065408, "global")
   count: u8 = 9
   expect(g << count == 6, "masked shift")
-  expect(hash.hash64("") == 14695981039346656037, "fnv empty")
-  expect(hash.hash64("foobar") == 9625390261332436968, "fnv foobar")
+  expect(hash.fnv1a64("") == 14695981039346656037, "fnv empty")
+  expect(hash.fnv1a64("foobar") == 9625390261332436968, "fnv foobar")
 
   expect(#cast(u8, Op.Sub) == 2 && #cast(u8, Op.Halt) == 3, "dense values")
   expect(#cast(i32, Dir.Forward) == 2 && #cast(u32, Plain.C) == 2, "signed and plain")

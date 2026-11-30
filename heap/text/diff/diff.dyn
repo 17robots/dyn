@@ -67,7 +67,7 @@ fn split(scratch: *mem.Arena, text: []const u8) Side {
     if end > text.len {
       end = text.len
     }
-    table[index] = Line{ hash: hash.wyhash(text[start..end], 0), end: end }
+    table[index] = Line{ hash: hash.wyhash(0, text[start..end]), end: end }
     start = end
   }
   return Side{ text: text, lines: table }

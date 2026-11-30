@@ -61,6 +61,7 @@ static const RemovedApi removed_apis[] = {
   {"core/container/ring", "length", "count", "use ring.count"},
   {"core/reflect", "Kind", NULL, "read #typeof(value).kind, the builtin TypeKind"},
   {"core/reflect", "category", NULL, "read #typeof(value).kind, the builtin TypeKind"},
+  {"core/hash", "hash64", "fnv1a64", "it is FNV-1a: hash.fnv1a64(source)"},
   /* std/net/http: a route table is data */
   {"std/net/http", "form_value", "form", "use http.form(request, name, destination), or http.form_or with a fallback"},
   {"std/net/http", "query_value", "query", "use http.query(request, name, destination), or http.query_or with a fallback"},
@@ -268,6 +269,10 @@ typedef struct MovedApi {
   const char *hint;
 } MovedApi;
 static const MovedApi moved_apis[] = {
+  /* Hashes live in core/hash, named by algorithm */
+  {"heap/container/hash", "hash_bytes", "core/hash", "siphash13", true, NULL},
+  {"heap/container/chain", "hash_bytes", "core/hash", "siphash13", true, NULL},
+  {"heap/container/map", "text_equal", "core/bytes", "equal", true, NULL},
   /* gzip lives in heap/compress/gzip */
   {"heap/compress/deflate", "gunzip", "heap/compress/gzip", "decompress", true, NULL},
   {"heap/compress/deflate", "resume_gzip", "heap/compress/gzip", "resume", true, "it takes a *gzip.State and fails with parse.ParseErr"},

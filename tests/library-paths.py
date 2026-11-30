@@ -12,7 +12,7 @@ SOURCE = '''use "core/hash"
 use "heap/io"
 
 fn main() {
-  io.println("{}", hash.hash64("library code wraps"))
+  io.println("{}", hash.fnv1a64("library code wraps"))
   x: i32 = 2147483600
   for i in 0..100 { x += 1 }
   io.println("{}", x)
