@@ -14484,8 +14484,11 @@ static bool ssa_emit_function(SsaEmit *e, const uint32_t *order, uint32_t n) {
       }
     }
     /* Loop headers start on a SSA_LOOP_HEADER_ALIGN boundary, so short loops do not
-       straddle fetch lines; the padding is one multi-byte NOP run. */
-    if (!ctx->a64 && !ctx->rv64) {
+       straddle fetch lines; the padding is one multi-byte NOP run. Debug
+       code is not tuned and its functions start anywhere: no padding, so a
+       function's code does not depend on where it lands and emission
+       workers can make it. */
+    if (!ctx->a64 && !ctx->rv64 && !ctx->debug_mode) {
       bool header = false;
       for (uint32_t p = 0; p < block->preds.count && !header; ++p) header = s->blocks[block->preds.items[p]].order >= block->order;
       if (header) {
@@ -15198,6 +15201,27 @@ static bool ssa_aligned_entry(const BackendContext *ctx, const Ssa *s, const uin
   }
   return false;
 }
+/* A worker's DWARF for one function, kept in its shard for the driver. */
+static bool ssa_shard_dwarf(SsaShard *shard, const SsaEmit *emit) {
+  if (emit->row_count > shard->row_capacity) {
+    void *grown = realloc(shard->rows, emit->row_count * sizeof(*shard->rows));
+    if (!grown) return false;
+    shard->rows = grown; shard->row_capacity = emit->row_count;
+  }
+  if (emit->epilogue_count > shard->epilogue_capacity) {
+    void *grown = realloc(shard->epilogues, emit->epilogue_count * sizeof(*shard->epilogues));
+    if (!grown) return false;
+    shard->epilogues = grown; shard->epilogue_capacity = emit->epilogue_count;
+  }
+  shard->prologue_pc = (uint32_t)emit->prologue_pc;
+  for (uint32_t i = 0; i < emit->row_count; ++i)
+    shard->rows[i] = (struct SsaShardRow){(uint32_t)emit->rows[i].pc, emit->rows[i].line, emit->rows[i].column,
+                                          emit->rows[i].prologue_end, emit->rows[i].path};
+  for (uint32_t i = 0; i < emit->epilogue_count; ++i) shard->epilogues[i] = (uint32_t)emit->epilogues[i];
+  shard->row_count = emit->row_count;
+  shard->epilogue_count = emit->epilogue_count;
+  return true;
+}
 /* Emits a prepared function into ctx (the driver's, or a worker's shard)
    and releases its SSA. */
 static int ssa_emit_prepared(BackendContext *ctx, const DynSource *source, const DynIrProgram *ir, const DynIrFunction *f,
@@ -15260,12 +15284,15 @@ static int ssa_emit_prepared(BackendContext *ctx, const DynSource *source, const
   ctx->ssa_emit_ms += backend_timing(&source->context, &phase);
   if (measured && ctx->dwarf) {
     /* Rows come in emission order, so their addresses only grow. */
-    measured = backend_dwarf_prologue(ctx->dwarf, emit.prologue_pc);
-    for (uint32_t i = 0; i < emit.row_count && measured; ++i)
-      measured = backend_dwarf_line(ctx->dwarf, emit.rows[i].pc, emit.rows[i].path, emit.rows[i].line,
-                                    emit.rows[i].column, emit.rows[i].prologue_end);
-    for (uint32_t i = 0; i < emit.epilogue_count && measured; ++i)
-      measured = backend_dwarf_epilogue(ctx->dwarf, emit.epilogues[i]);
+    if (ctx->shard) measured = ssa_shard_dwarf(ctx->shard, &emit);
+    else {
+      measured = backend_dwarf_prologue(ctx->dwarf, emit.prologue_pc);
+      for (uint32_t i = 0; i < emit.row_count && measured; ++i)
+        measured = backend_dwarf_line(ctx->dwarf, emit.rows[i].pc, emit.rows[i].path, emit.rows[i].line,
+                                      emit.rows[i].column, emit.rows[i].prologue_end);
+      for (uint32_t i = 0; i < emit.epilogue_count && measured; ++i)
+        measured = backend_dwarf_epilogue(ctx->dwarf, emit.epilogues[i]);
+    }
     /* Locals in frame memory are where the debugger finds them; others
        (offset 0) have no fixed location and get no variable record. */
     for (uint32_t i = 0; i < f->local_count && i < MAX_LOCALS && measured; ++i) {
@@ -15337,6 +15364,15 @@ typedef struct SsaEmitted {
   uint32_t *anchors; unsigned anchor_count;
   uint32_t (*unwind_frames)[4]; unsigned unwind_frame_count;
   uint32_t (*arm_epilogues)[2]; unsigned arm_epilogue_count;
+  struct TraceRow *trace_rows; size_t trace_row_count; /* debug builds: pcs from the function's start */
+  /* With DWARF, what ssa_shard_dwarf recorded, and per local its frame
+     offset and scope (zero: the whole function), from the function's start. */
+  bool dwarf;
+  uint32_t prologue_pc;
+  struct SsaShardRow *dwarf_rows; uint32_t dwarf_row_count;
+  uint32_t *epilogues; uint32_t epilogue_count;
+  uint32_t local_count, *local_offsets;
+  size_t *scope_begin, *scope_end;
   double build_ms, optimize_ms, allocate_ms, emit_ms;
 } SsaEmitted;
 /* The record and its arrays are one allocation. */
@@ -15358,6 +15394,8 @@ static void ssa_shard_emit(BackendContext *shard, const DynSource *source, const
   shard->shard->piece_count = 0; shard->shard->byte_count = 0; shard->shard->aligned_entry = false;
   shard->rv_anchor_count = shard->unwind_frame_count = shard->arm_epilogue_count = 0;
   shard->ssa_entry_pad = 0;
+  shard->trace_row_count = shard->trace_row_mark = 0;
+  shard->shard->row_count = shard->shard->epilogue_count = 0;
   shard->ssa_build_ms = shard->ssa_optimize_ms = shard->ssa_allocate_ms = shard->ssa_emit_ms = 0;
   p->s.ctx = shard;
   /* Emission runs on this worker too, so its chunks come from and return to the worker's pool. */
@@ -15366,11 +15404,18 @@ static void ssa_shard_emit(BackendContext *shard, const DynSource *source, const
   int result = ssa_emit_prepared(shard, source, ir, f, p);
   bool emitted = result == SSA_EMITTED;
   SsaShard *pieces = shard->shard;
+  bool dwarf = emitted && shard->dwarf;
+  uint32_t locals = f->local_count < MAX_LOCALS ? f->local_count : MAX_LOCALS;
   size_t sizes[] = {emitted ? shard->text.n : 0, emitted ? shard->relocation_count * sizeof(Elf64_Rela) : 0,
                     emitted ? pieces->piece_count * sizeof(*pieces->pieces) : 0, emitted ? pieces->byte_count : 0,
                     emitted ? shard->rv_anchor_count * sizeof(uint32_t) : 0,
                     emitted ? shard->unwind_frame_count * sizeof(shard->unwind_frames[0]) : 0,
-                    emitted ? shard->arm_epilogue_count * sizeof(shard->arm_epilogues[0]) : 0};
+                    emitted ? shard->arm_epilogue_count * sizeof(shard->arm_epilogues[0]) : 0,
+                    emitted ? shard->trace_row_count * sizeof(*shard->trace_rows) : 0,
+                    dwarf ? pieces->row_count * sizeof(*pieces->rows) : 0,
+                    dwarf ? pieces->epilogue_count * sizeof(uint32_t) : 0,
+                    dwarf ? locals * sizeof(uint32_t) : 0, dwarf ? locals * sizeof(size_t) : 0,
+                    dwarf ? locals * sizeof(size_t) : 0};
   size_t total = (sizeof(SsaEmitted) + 7) & ~(size_t)7;
   for (unsigned i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i) total += (sizes[i] + 7) & ~(size_t)7;
   char *block = malloc(total);
@@ -15394,6 +15439,18 @@ static void ssa_shard_emit(BackendContext *shard, const DynSource *source, const
                                     sizeof(shard->unwind_frames[0]));
     m->arm_epilogues = ssa_copy_out(block, &at, shard->arm_epilogues, m->arm_epilogue_count = shard->arm_epilogue_count,
                                     sizeof(shard->arm_epilogues[0]));
+    m->trace_rows = ssa_copy_out(block, &at, shard->trace_rows, m->trace_row_count = shard->trace_row_count,
+                                 sizeof(*shard->trace_rows));
+  }
+  if (dwarf) {
+    m->dwarf = true;
+    m->prologue_pc = pieces->prologue_pc;
+    m->dwarf_rows = ssa_copy_out(block, &at, pieces->rows, m->dwarf_row_count = pieces->row_count, sizeof(*pieces->rows));
+    m->epilogues = ssa_copy_out(block, &at, pieces->epilogues, m->epilogue_count = pieces->epilogue_count, sizeof(uint32_t));
+    m->local_count = locals;
+    m->local_offsets = ssa_copy_out(block, &at, shard->local_offsets, locals, sizeof(uint32_t));
+    m->scope_begin = ssa_copy_out(block, &at, shard->local_scope_begin, locals, sizeof(size_t));
+    m->scope_end = ssa_copy_out(block, &at, shard->local_scope_end, locals, sizeof(size_t));
   }
   m->build_ms = shard->ssa_build_ms; m->optimize_ms = shard->ssa_optimize_ms;
   m->allocate_ms = shard->ssa_allocate_ms; m->emit_ms = shard->ssa_emit_ms;
@@ -15459,6 +15516,35 @@ static int ssa_shard_merge(BackendContext *ctx, const SsaEmitted *m) {
     uint32_t *epilogue = ctx->arm_epilogues[ctx->arm_epilogue_count++];
     epilogue[0] = m->arm_epilogues[i][0] + frame_base; epilogue[1] = m->arm_epilogues[i][1] + (uint32_t)base;
   }
+  if (m->dwarf) {
+    bool ok = backend_dwarf_prologue(ctx->dwarf, base + m->prologue_pc);
+    for (uint32_t i = 0; i < m->dwarf_row_count && ok; ++i)
+      ok = backend_dwarf_line(ctx->dwarf, base + m->dwarf_rows[i].pc, m->dwarf_rows[i].path, m->dwarf_rows[i].line,
+                              m->dwarf_rows[i].column, m->dwarf_rows[i].prologue_end);
+    for (uint32_t i = 0; i < m->epilogue_count && ok; ++i) ok = backend_dwarf_epilogue(ctx->dwarf, base + m->epilogues[i]);
+    if (!ok) return SSA_FAILED;
+    for (uint32_t i = 0; i < m->local_count; ++i) {
+      bool scoped = m->scope_begin[i] || m->scope_end[i];
+      ctx->local_offsets[i] = m->local_offsets[i];
+      ctx->local_scope_begin[i] = scoped ? base + m->scope_begin[i] : 0;
+      ctx->local_scope_end[i] = scoped ? base + m->scope_end[i] : 0;
+    }
+  }
+  /* The shard made the rows as the driver would have, from its own start:
+     only their addresses move. */
+  if (m->trace_row_count) {
+    ctx->trace_row_count = ctx->trace_row_mark;
+    size_t needed = ctx->trace_row_count + m->trace_row_count;
+    if (needed > ctx->trace_row_capacity) {
+      size_t capacity = ctx->trace_row_capacity ? 2 * ctx->trace_row_capacity : 1024;
+      while (capacity < needed) capacity *= 2;
+      void *grown = realloc(ctx->trace_rows, capacity * sizeof(*ctx->trace_rows));
+      if (!grown) return SSA_FAILED;
+      ctx->trace_rows = grown; ctx->trace_row_capacity = capacity;
+    }
+    for (size_t i = 0; i < m->trace_row_count; ++i)
+      ctx->trace_rows[ctx->trace_row_count++] = (struct TraceRow){m->trace_rows[i].pc + (uint32_t)base, m->trace_rows[i].line};
+  }
   if (ctx->text.failed || ctx->rodata.failed || ctx->relocation_failed) return SSA_FAILED;
   return SSA_EMITTED;
 }
@@ -15474,13 +15560,15 @@ static int ssa_function(BackendContext *ctx, const DynSource *source, const DynI
 }
 
 /* Workers also emit, each into a shard, unless the object needs what only
-   serial emission records: debug rows and tables, or Windows ARM64 rodata
-   offsets in instruction immediates. DYN_SERIAL_EMISSION=1 keeps emission
-   on the driver's thread, for comparison. */
+   serial emission records: Windows ARM64 rodata offsets in instruction
+   immediates, or loop headers aligned from wherever the function lands
+   (optimized code with DWARF, whose entries ssa_aligned_entry leaves
+   unaligned). A debug build's stack trace rows and DWARF rows travel with
+   the shard, and the driver replays them. DYN_SERIAL_EMISSION=1 keeps emission on the
+   driver's thread, for comparison. */
 static bool ssa_shards_enabled(const BackendContext *ctx) {
   const char *serial = getenv("DYN_SERIAL_EMISSION");
-  return !ctx->debug_mode && !ctx->dwarf && !ctx->trace_table && !ctx->winarm64 && !ctx->rv32 && !ctx->t32 &&
-         !(serial && *serial == '1');
+  return (!ctx->dwarf || ctx->debug_mode) && !ctx->winarm64 && !ctx->rv32 && !ctx->t32 && !(serial && *serial == '1');
 }
 static unsigned ssa_parallel_workers(BackendContext *ctx, const DynSource *source, const DynIrProgram *ir) {
   if (!ssa_enabled(ctx, source) || ctx->rv32 || ctx->t32 || ctx->optimization_remarks) return 1;
@@ -15499,9 +15587,12 @@ static unsigned ssa_parallel_workers(BackendContext *ctx, const DynSource *sourc
   for (size_t i = 0; i < ir->function_count; ++i) live += ctx->function_live[i];
   long cap = ssa_shards_enabled(ctx) && live >= 2048 ? 12 : 6;
   if (!(setting && *setting) && workers > cap) workers = cap;
-  /* Debug preparation is light (no optimizing passes), so serial emission
-     dominates and more workers only contend for memory: two measured best. */
-  if (!(setting && *setting) && ctx->debug_mode && workers > 2) workers = 2;
+  /* Debug preparation is light (no optimizing passes): without shards,
+     serial emission dominates and more workers only contend for memory.
+     With shards, DNA's debug build (2600 live functions) is as fast with
+     eight as with twelve, in 5 MiB less. */
+  if (!(setting && *setting) && ctx->debug_mode && workers > (ssa_shards_enabled(ctx) ? 8 : 2))
+    workers = ssa_shards_enabled(ctx) ? 8 : 2;
   if (workers < 1) workers = 1;
   if (workers > 64) workers = 64;
   if (ir->function_count < 16) return 1;
@@ -15544,7 +15635,9 @@ static BackendContext *ssa_shard_new(const BackendContext *ctx) {
   shard->trace_rows = NULL; shard->trace_row_count = shard->trace_row_capacity = shard->trace_row_mark = 0;
   shard->trace_functions = NULL; shard->trace_function_count = shard->trace_function_capacity = 0;
   shard->trace_names = NULL; shard->trace_names_size = shard->trace_names_capacity = 0;
-  shard->dwarf = NULL; shard->dwarf_types = NULL;
+  /* The driver's DWARF pointer stays so code is chosen the same way; only
+     the driver writes through it (ssa_shard_dwarf records instead). */
+  shard->dwarf_types = NULL;
   shard->ssa_prepared = NULL; shard->ssa_prepared_count = 0; shard->ssa_pipeline = NULL; shard->ssa_pool = NULL;
   shard->rv_anchor_count = shard->unwind_frame_count = shard->arm_epilogue_count = 0;
   for (unsigned r = 0; r < RUNTIME_COUNT; ++r) shard->runtime_index[r] = SHARD_RUNTIME_SYMBOL + r;
@@ -15558,8 +15651,9 @@ static BackendContext *ssa_shard_new(const BackendContext *ctx) {
 static void ssa_shard_free(BackendContext *shard) {
   if (!shard) return;
   free(shard->text.data); free(shard->rodata.data); free(shard->relocations);
-  free(shard->shard->pieces); free(shard->shard->bytes); free(shard->shard);
-  free(shard->unwind_frames); free(shard->arm_epilogues);
+  free(shard->shard->pieces); free(shard->shard->bytes); free(shard->shard->rows); free(shard->shard->epilogues);
+  free(shard->shard);
+  free(shard->unwind_frames); free(shard->arm_epilogues); free(shard->trace_rows);
   free(shard);
 }
 /* Prepares live functions on worker threads, at most `window` ahead of

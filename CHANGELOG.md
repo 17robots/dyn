@@ -61,6 +61,16 @@ seccomp filter forbids `openat2`).
   copying from a temporary: mixed integers format in two thirds of the
   time. `fmt.i64_decimal_into` writes nothing when the sign and digits do
   not all fit.
+- Debug builds emit machine code on the backend's workers, as release
+  builds do, instead of on one thread: each worker emits its functions
+  into a shard of its own, with their stack trace rows and DWARF lines,
+  epilogues and variable scopes, and the driver places them in order.
+  DNA's debug build takes 135 ms instead of 163. To make a function's code
+  independent of where it lands, x86-64 debug code no longer pads loop
+  headers to 16 bytes with NOPs (debug code is not tuned, and the padding
+  counted from wherever the function happened to start): DNA's debug
+  `.text` is 13 KB smaller and otherwise the same instructions. Release
+  builds with `--debug-info` keep serial emission.
 
 ### Memory
 

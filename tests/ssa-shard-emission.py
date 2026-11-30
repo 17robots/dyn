@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Workers that emit into shards produce the object serial emission does.
 
-Release builds let each SSA worker emit its functions into a private
-context (ssa_shard_new); the driver then places them in order, interning
-read-only data, numbering runtime symbols and RISC-V anchors, and rebasing
-unwind and landing records (ssa_shard_merge). The program has many
+Release and debug builds let each SSA worker emit its functions into a
+private context (ssa_shard_new); the driver then places them in order,
+interning read-only data, numbering runtime symbols and RISC-V anchors, and
+rebasing unwind and landing records, and in debug builds stack trace rows
+and DWARF lines, epilogues and variable scopes (ssa_shard_merge). The program has many
 functions with string literals shared between them, index-check messages,
 dense `case` jump tables, loops (16-byte entries on x86-64), fmod calls,
 frames over a page (__chkstk on Windows) and defers around calls (landing
 records). Each target's object must match DYN_SERIAL_EMISSION=1 byte for
-byte, and the x86-64 program prints what the serial one prints."""
+byte in both modes, and the x86-64 program prints what the serial one prints."""
 import os
 from pathlib import Path
 import subprocess
@@ -72,22 +73,23 @@ fn main() {
 with tempfile.TemporaryDirectory(prefix='dyn-ssa-shard-emission-') as temporary:
     source = Path(temporary) / 'main.dyn'
     source.write_text(SOURCE)
-    for target in ('x86_64-linux', 'aarch64-linux', 'riscv64-linux', 'x86_64-windows', 'aarch64-macos', 'x86_64-macos'):
-        objects = {}
-        for name, env in (('serial', {'DYN_SERIAL_EMISSION': '1', 'DYN_BACKEND_JOBS': '4'}),
-                          ('shards', {'DYN_BACKEND_JOBS': '4'}), ('many', {'DYN_BACKEND_JOBS': '12'})):
-            output = Path(temporary) / f'{target}-{name}'
-            subprocess.run([DYN, 'build', str(source), '--release', '--target', target, '--no-cache', '--quiet',
-                            '--emit-object', '--no-link', '--output', str(output)], check=True, timeout=120,
-                           env={**os.environ, **env})
-            objects[name] = Path(str(output) + '.o').read_bytes()
-        assert objects['shards'] == objects['serial'], (target, 'shard emission changed the object')
-        assert objects['many'] == objects['serial'], (target, '12 workers changed the object')
-    outputs = []
-    for name, env in (('serial', {'DYN_SERIAL_EMISSION': '1'}), ('shards', {})):
-        program = Path(temporary) / f'run-{name}'
-        subprocess.run([DYN, 'build', str(source), '--release', '--no-cache', '--quiet', '--output', str(program)],
-                       check=True, timeout=120, env={**os.environ, **env})
-        outputs.append(subprocess.run([str(program)], capture_output=True, text=True, check=True, timeout=60).stdout)
-    assert outputs[0] == outputs[1] and outputs[0].strip(), outputs
-print('PASS shard emission: objects match serial emission on every target')
+    for mode in ('--release', '--debug'):
+        for target in ('x86_64-linux', 'aarch64-linux', 'riscv64-linux', 'x86_64-windows', 'aarch64-macos', 'x86_64-macos'):
+            objects = {}
+            for name, env in (('serial', {'DYN_SERIAL_EMISSION': '1', 'DYN_BACKEND_JOBS': '4'}),
+                              ('shards', {'DYN_BACKEND_JOBS': '4'}), ('many', {'DYN_BACKEND_JOBS': '12'})):
+                output = Path(temporary) / f'{target}{mode}-{name}'
+                subprocess.run([DYN, 'build', str(source), mode, '--target', target, '--no-cache', '--quiet',
+                                '--emit-object', '--no-link', '--output', str(output)], check=True, timeout=120,
+                               env={**os.environ, **env})
+                objects[name] = Path(str(output) + '.o').read_bytes()
+            assert objects['shards'] == objects['serial'], (target, mode, 'shard emission changed the object')
+            assert objects['many'] == objects['serial'], (target, mode, '12 workers changed the object')
+        outputs = []
+        for name, env in (('serial', {'DYN_SERIAL_EMISSION': '1'}), ('shards', {})):
+            program = Path(temporary) / f'run{mode}-{name}'
+            subprocess.run([DYN, 'build', str(source), mode, '--no-cache', '--quiet', '--output', str(program)],
+                           check=True, timeout=120, env={**os.environ, **env})
+            outputs.append(subprocess.run([str(program)], capture_output=True, text=True, check=True, timeout=60).stdout)
+        assert outputs[0] == outputs[1] and outputs[0].strip(), outputs
+print('PASS shard emission: release and debug objects match serial emission on every target')

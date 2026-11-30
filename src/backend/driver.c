@@ -358,6 +358,12 @@ typedef struct SsaShard {
   uint32_t piece_count, piece_capacity;
   char *bytes; size_t byte_count, byte_capacity;
   bool aligned_entry; /* the function starts on a SSA_LOOP_ENTRY_ALIGN boundary (ssa_aligned_entry) */
+  /* DWARF calls are the driver's: a worker records the function's frame
+     setup, line rows and epilogues, from its start, for it to replay. */
+  struct SsaShardRow { uint32_t pc, line, column; bool prologue_end; const char *path; } *rows;
+  uint32_t row_count, row_capacity;
+  uint32_t *epilogues; uint32_t epilogue_count, epilogue_capacity;
+  uint32_t prologue_pc;
 } SsaShard;
 /* The rodata addend that names the start of piece. */
 static int64_t shard_tag(uint32_t piece) { return SHARD_TAG + ((int64_t)piece << 32); }
