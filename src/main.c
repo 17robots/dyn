@@ -1401,6 +1401,8 @@ int main(int argc, char **argv) {
     puts("dyn " DYN_VERSION);
     return 0;
   }
+  /* dyn get [DIR] [-u [NAME]] [--offline] [--check]: package.c. */
+  if (argc >= 2 && !strcmp(argv[1], "get")) return dyn_get_command(argc, argv);
   DynOptions o;
   int cli = dyn_cli_parse(argc, argv, &o);
   if (cli) {

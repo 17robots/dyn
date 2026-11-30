@@ -34,6 +34,7 @@ web service and a kernel; examples/08-site builds it as a site.
 ## Tools and process
 
 - [Tools](guide/tools.md): the `dyn` command, queries, sandbox and benchmarks
+- [Packages](guide/packages.md): `dyn get`, `dyn.dcf` and `dyn.lock`
 - [Debugging](guide/debugging.md)
 - [Security](guide/security.md) and [constant-time crypto](guide/constant-time.md)
 - [Stability](guide/stability.md): what may change between releases

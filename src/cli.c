@@ -21,6 +21,7 @@ void dyn_cli_help(const char *command) {
       "  query    export semantic program index as JSON\n"
       "  lsp      run stdio language server\n"
       "  cache    inspect or clean shared compilation cache\n"
+      "  get      fetch dyn.dcf's dependencies into deps/, pinned in dyn.lock (-u updates, --offline, --check)\n"
       "  help     show help\n  version  show version\n\n"
       "Build options:\n  --output <path>  --debug  --release  --debug-info\n"
       "  --emit-object  --emit-asm  --emit-ir  --no-link  --shared\n"

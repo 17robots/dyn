@@ -1,0 +1,887 @@
+/* dyn get: a project's dependencies, pinned by content.
+
+   dyn.dcf names each dependency and where it comes from: a git repository
+   at a revision, or a tar archive. dyn get resolves each one once, writes
+   dyn.lock with the exact commit and the SHA-256 of the files, keeps the
+   files in the cache under that hash, and copies them to deps/NAME, where
+   the project imports them (`use json "deps/dynjson"`). Later runs, and
+   builds on other machines, take the same bytes from the lock; a fetched
+   tree whose hash differs from the lock is an error. There are no version
+   ranges: dyn get -u moves the pins forward, and a package's own
+   dependencies must be named in the project's dyn.dcf too.
+
+   Fetching runs git, curl (for http and https archives only) and tar.
+   Nothing else touches the network. */
+#include "dyn.h"
+#include "../vendor/dcf/dcf.h"
+#include <dirent.h>
+#include <errno.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#ifndef _WIN32
+extern char *realpath(const char *, char *);
+#endif
+
+static const char manifest_schema[] =
+    "// The schema of dyn.dcf, a project's dependencies. `dyn get --schema` prints it.\n"
+    "dependencies {\n"
+    "  type = \"map\"\n"
+    "  doc = \"Each member names a dependency; dyn get places its files in deps/NAME.\"\n"
+    "  value {\n"
+    "    type = \"table\"\n"
+    "    fields {\n"
+    "      git { type = \"string\", doc = \"A git repository: a URL or a path. Give git or archive, not both.\" }\n"
+    "      rev { type = \"string\", doc = \"With git: the commit, tag or branch to pin. Default: the repository's HEAD.\" }\n"
+    "      archive { type = \"string\", doc = \"A .tar, .tar.gz or .tgz archive: a path, or a file, http or https URL.\" }\n"
+    "      sha256 { type = \"string\", doc = \"With archive: the archive's SHA-256 in hex, checked when it is fetched.\" }\n"
+    "      dir { type = \"string\", doc = \"The subdirectory of the repository or archive that is the package. Default: all of it.\" }\n"
+    "    }\n"
+    "  }\n"
+    "}\n";
+
+static const char lock_schema[] =
+    "// The schema of dyn.lock, which dyn get writes.\n"
+    "version { type = \"int\", required = true, min = 1, max = 1 }\n"
+    "packages {\n"
+    "  type = \"map\"\n"
+    "  value {\n"
+    "    type = \"table\"\n"
+    "    fields {\n"
+    "      git { type = \"string\" }\n"
+    "      rev { type = \"string\" }\n"
+    "      archive { type = \"string\" }\n"
+    "      sha256 { type = \"string\" }\n"
+    "      dir { type = \"string\" }\n"
+    "      commit { type = \"string\", doc = \"With git: the commit rev named when the lock was written.\" }\n"
+    "      hash { type = \"string\", required = true, doc = \"sha256: and the hash of the package's files (see dyn get).\" }\n"
+    "    }\n"
+    "  }\n"
+    "}\n";
+
+/* ---- SHA-256, streaming ------------------------------------------------ */
+
+typedef struct {
+  uint32_t state[8];
+  uint64_t length;
+  unsigned char block[64];
+  size_t used;
+} Sha256;
+
+static uint32_t rotate_right(uint32_t x, unsigned n) { return (x >> n) | (x << (32 - n)); }
+
+static void sha256_block(Sha256 *sha, const unsigned char *p) {
+  static const uint32_t k[64] = {
+      0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+      0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+      0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+      0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+      0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+      0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+      0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+      0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
+  uint32_t w[64], s[8];
+  for (int i = 0; i < 16; ++i)
+    w[i] = (uint32_t)p[4 * i] << 24 | (uint32_t)p[4 * i + 1] << 16 | (uint32_t)p[4 * i + 2] << 8 | p[4 * i + 3];
+  for (int i = 16; i < 64; ++i) {
+    uint32_t s0 = rotate_right(w[i - 15], 7) ^ rotate_right(w[i - 15], 18) ^ (w[i - 15] >> 3);
+    uint32_t s1 = rotate_right(w[i - 2], 17) ^ rotate_right(w[i - 2], 19) ^ (w[i - 2] >> 10);
+    w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+  }
+  memcpy(s, sha->state, sizeof(s));
+  for (int i = 0; i < 64; ++i) {
+    uint32_t t1 = s[7] + (rotate_right(s[4], 6) ^ rotate_right(s[4], 11) ^ rotate_right(s[4], 25)) +
+                  ((s[4] & s[5]) ^ (~s[4] & s[6])) + k[i] + w[i];
+    uint32_t t2 = (rotate_right(s[0], 2) ^ rotate_right(s[0], 13) ^ rotate_right(s[0], 22)) +
+                  ((s[0] & s[1]) ^ (s[0] & s[2]) ^ (s[1] & s[2]));
+    memmove(s + 1, s, 7 * sizeof(uint32_t));
+    s[4] += t1;
+    s[0] = t1 + t2;
+  }
+  for (int i = 0; i < 8; ++i) sha->state[i] += s[i];
+}
+
+static void sha256_init(Sha256 *sha) {
+  static const uint32_t start[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                                    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+  memset(sha, 0, sizeof(*sha));
+  memcpy(sha->state, start, sizeof(start));
+}
+
+static void sha256_update(Sha256 *sha, const void *data, size_t size) {
+  const unsigned char *p = data;
+  sha->length += size;
+  while (size) {
+    size_t take = 64 - sha->used < size ? 64 - sha->used : size;
+    memcpy(sha->block + sha->used, p, take);
+    sha->used += take;
+    p += take;
+    size -= take;
+    if (sha->used == 64) {
+      sha256_block(sha, sha->block);
+      sha->used = 0;
+    }
+  }
+}
+
+static void sha256_hex(Sha256 *sha, char out[65]) {
+  uint64_t bits = sha->length * 8;
+  unsigned char pad = 0x80, zero = 0;
+  sha256_update(sha, &pad, 1);
+  while (sha->used != 56) sha256_update(sha, &zero, 1);
+  unsigned char length[8];
+  for (int i = 0; i < 8; ++i) length[i] = (unsigned char)(bits >> (56 - 8 * i));
+  sha256_update(sha, length, 8);
+  for (int i = 0; i < 8; ++i) snprintf(out + 8 * i, 9, "%08x", sha->state[i]);
+}
+
+/* ---- Files ------------------------------------------------------------- */
+
+static bool report(const char *format, ...) {
+  va_list arguments;
+  va_start(arguments, format);
+  fputs("error: ", stderr);
+  vfprintf(stderr, format, arguments);
+  fputc('\n', stderr);
+  va_end(arguments);
+  return false;
+}
+
+static char *joined(const char *a, const char *b) {
+  size_t n = strlen(a) + strlen(b) + 2;
+  char *out = malloc(n);
+  if (out) snprintf(out, n, "%s/%s", a, b);
+  return out;
+}
+
+static bool is_directory(const char *path) {
+  struct stat status;
+  return !stat(path, &status) && S_ISDIR(status.st_mode);
+}
+
+static bool make_path(const char *path) {
+  char copy[4096];
+  if (snprintf(copy, sizeof(copy), "%s", path) >= (int)sizeof(copy)) return false;
+  for (char *p = copy + 1; *p; ++p)
+    if (*p == '/') {
+      *p = 0;
+      if (mkdir(copy, 0777) && errno != EEXIST) return false;
+      *p = '/';
+    }
+  return !mkdir(copy, 0777) || errno == EEXIST;
+}
+
+/* The entries of a directory, sorted by name, without . and .. */
+static int compare_names(const void *a, const void *b) {
+  return strcmp(*(char *const *)a, *(char *const *)b);
+}
+static char **list_directory(const char *path, size_t *count) {
+  *count = 0;
+  DIR *directory = opendir(path);
+  if (!directory) return NULL;
+  size_t capacity = 16;
+  char **names = malloc(capacity * sizeof(char *));
+  struct dirent *entry;
+  while (names && (entry = readdir(directory))) {
+    if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+    if (*count == capacity) {
+      char **more = realloc(names, (capacity *= 2) * sizeof(char *));
+      if (!more) break;
+      names = more;
+    }
+    names[(*count)++] = strdup(entry->d_name);
+  }
+  closedir(directory);
+  if (names) qsort(names, *count, sizeof(char *), compare_names);
+  return names;
+}
+static void free_names(char **names, size_t count) {
+  for (size_t i = 0; i < count; ++i) free(names[i]);
+  free(names);
+}
+
+static bool remove_tree(const char *path) {
+  struct stat status;
+  if (lstat(path, &status)) return errno == ENOENT;
+  if (!S_ISDIR(status.st_mode)) return !remove(path);
+  size_t count = 0;
+  char **names = list_directory(path, &count);
+  bool ok = names != NULL;
+  for (size_t i = 0; ok && i < count; ++i) {
+    char *child = joined(path, names[i]);
+    ok = child && remove_tree(child);
+    free(child);
+  }
+  free_names(names, count);
+  return ok && !rmdir(path);
+}
+
+/* The hash of a package's files: SHA-256 over every directory and regular
+   file under root in byte order of their paths, each as "D path\0" or
+   "F path\0size\0bytes". A .git directory at the root is left out; a
+   symbolic link or any other kind of file is an error, so a package can
+   only be plain files. With copy_to set, the files are copied there too. */
+static bool walk(Sha256 *sha, const char *root, const char *relative, const char *copy_to, unsigned depth) {
+  if (depth > 64) return report("%s: directories nest too deep", root);
+  char *here = relative[0] ? joined(root, relative) : strdup(root);
+  size_t count = 0;
+  char **names = here ? list_directory(here, &count) : NULL;
+  bool ok = names != NULL;
+  if (!ok) report("cannot read directory %s", here ? here : root);
+  for (size_t i = 0; ok && i < count; ++i) {
+    if (!relative[0] && !strcmp(names[i], ".git")) continue;
+    char *child_relative = relative[0] ? joined(relative, names[i]) : strdup(names[i]);
+    char *child = child_relative ? joined(root, child_relative) : NULL;
+    char *target = copy_to && child_relative ? joined(copy_to, child_relative) : NULL;
+    struct stat status;
+    if (!child || (copy_to && !target)) ok = report("out of memory");
+    else if (lstat(child, &status)) ok = report("cannot read %s", child);
+    else if (S_ISDIR(status.st_mode)) {
+      sha256_update(sha, "D", 1);
+      sha256_update(sha, child_relative, strlen(child_relative) + 1);
+      if (target && mkdir(target, 0777) && errno != EEXIST) ok = report("cannot create %s", target);
+      if (ok) ok = walk(sha, root, child_relative, copy_to, depth + 1);
+    } else if (S_ISREG(status.st_mode)) {
+      FILE *in = fopen(child, "rb");
+      FILE *out = target ? fopen(target, "wb") : NULL;
+      if (!in || (target && !out)) ok = report("cannot copy %s", child);
+      char size[32];
+      snprintf(size, sizeof(size), "%llu", (unsigned long long)status.st_size);
+      sha256_update(sha, "F", 1);
+      sha256_update(sha, child_relative, strlen(child_relative) + 1);
+      sha256_update(sha, size, strlen(size) + 1);
+      unsigned char buffer[65536];
+      size_t got;
+      while (ok && (got = fread(buffer, 1, sizeof(buffer), in)) > 0) {
+        sha256_update(sha, buffer, got);
+        if (out && fwrite(buffer, 1, got, out) != got) ok = report("cannot write %s", target);
+      }
+      if (in && ferror(in)) ok = report("cannot read %s", child);
+      if (in) fclose(in);
+      if (out && fclose(out)) ok = report("cannot write %s", target);
+    } else {
+      ok = report("%s is not a plain file or directory; packages hold only those", child);
+    }
+    free(child_relative);
+    free(child);
+    free(target);
+  }
+  free_names(names, count);
+  free(here);
+  return ok;
+}
+
+static bool tree_hash(const char *root, const char *copy_to, char out[72]) {
+  Sha256 sha;
+  sha256_init(&sha);
+  if (copy_to && !make_path(copy_to)) return report("cannot create %s", copy_to);
+  if (!walk(&sha, root, "", copy_to, 0)) return false;
+  char hex[65];
+  sha256_hex(&sha, hex);
+  snprintf(out, 72, "sha256:%s", hex);
+  return true;
+}
+
+static bool file_sha256(const char *path, char out[65]) {
+  FILE *in = fopen(path, "rb");
+  if (!in) return false;
+  Sha256 sha;
+  sha256_init(&sha);
+  unsigned char buffer[65536];
+  size_t got;
+  while ((got = fread(buffer, 1, sizeof(buffer), in)) > 0) sha256_update(&sha, buffer, got);
+  bool ok = !ferror(in);
+  fclose(in);
+  if (ok) sha256_hex(&sha, out);
+  return ok;
+}
+
+static char *read_text(const char *path, size_t *length) {
+  FILE *in = fopen(path, "rb");
+  if (!in) return NULL;
+  size_t capacity = 4096, used = 0;
+  char *text = malloc(capacity);
+  size_t got;
+  while (text && (got = fread(text + used, 1, capacity - used, in)) > 0) {
+    used += got;
+    if (used == capacity) {
+      char *more = realloc(text, capacity *= 2);
+      if (!more) { free(text); text = NULL; }
+      else text = more;
+    }
+  }
+  fclose(in);
+  if (text) {
+    text[used] = 0;
+    *length = used;
+  }
+  return text;
+}
+
+/* ---- Running git, curl and tar ------------------------------------------ */
+
+#ifdef _WIN32
+#define NULL_DEVICE "NUL"
+#else
+#define NULL_DEVICE "/dev/null"
+#endif
+
+/* Runs a program with descriptor (1 or 2) sent to path for the call. */
+static int run_redirected(const char *const *arguments, int descriptor, const char *path) {
+  fflush(descriptor == 1 ? stdout : stderr);
+  int saved = dup(descriptor);
+  FILE *target = fopen(path, "w");
+  if (target) dup2(fileno(target), descriptor);
+  int status = target ? dyn_host_spawn((char *const *)arguments) : 127;
+  if (saved >= 0) {
+    dup2(saved, descriptor);
+    close(saved);
+  }
+  if (target) fclose(target);
+  return status;
+}
+
+/* git and tar talk on stderr while they work; with quiet set, their errors
+   come back through the exit status and our own message instead. */
+static bool run(const char *const *arguments, bool quiet) {
+  if (quiet) return run_redirected(arguments, 2, NULL_DEVICE) == 0;
+  return dyn_host_spawn((char *const *)arguments) == 0;
+}
+
+/* A fresh directory under the cache for one fetch. */
+static char *scratch_directory(const char *cache, const char *name) {
+  char path[4300];
+  for (unsigned attempt = 0; attempt < 1000; ++attempt) {
+    snprintf(path, sizeof(path), "%s/tmp/%s-%ld-%u", cache, name, (long)getpid(), attempt);
+    if (!is_directory(path) && make_path(path)) return strdup(path);
+  }
+  return NULL;
+}
+
+/* A local path for a file: URL or path; NULL for http and https. */
+static const char *local_path(const char *source) {
+  if (!strncmp(source, "file://", 7)) return source + 7;
+  if (!strncmp(source, "http://", 7) || !strncmp(source, "https://", 8)) return NULL;
+  return source;
+}
+
+/* Reads .git/HEAD of a detached checkout: the commit. */
+static bool head_commit(const char *checkout, char out[80]) {
+  char *head = joined(checkout, ".git/HEAD");
+  size_t length = 0;
+  char *text = head ? read_text(head, &length) : NULL;
+  free(head);
+  if (!text) return false;
+  while (length && (text[length - 1] == '\n' || text[length - 1] == '\r')) text[--length] = 0;
+  bool ok = length >= 40 && length < 80 && strspn(text, "0123456789abcdef") == length;
+  if (ok) memcpy(out, text, length + 1);
+  free(text);
+  return ok;
+}
+
+/* Clones git into work/checkout at rev; the checkout, and the commit in
+   commit. */
+static char *fetch_git(const char *work, const char *name, const char *git, const char *rev, char commit[80]) {
+  char *checkout = joined(work, "checkout");
+  if (!checkout) return NULL;
+  const char *clone[] = {"git", "clone", "--quiet", "--no-checkout", "--", git, checkout, NULL};
+  if (!run(clone, false)) {
+    report("%s: git clone %s failed", name, git);
+    free(checkout);
+    return NULL;
+  }
+  const char *wanted = rev && *rev ? rev : "HEAD";
+  const char *detach[] = {"git", "-C", checkout, "-c", "advice.detachedHead=false", "checkout", "--quiet",
+                          "--detach", wanted, NULL};
+  bool ok = run(detach, true);
+  char remote[512];
+  if (!ok && rev && *rev) {
+    /* A branch other than the default one is only a remote branch. */
+    snprintf(remote, sizeof(remote), "origin/%s", rev);
+    detach[8] = remote;
+    ok = run(detach, true);
+  }
+  if (!ok || !head_commit(checkout, commit)) {
+    report("%s: %s has no revision %s", name, git, wanted);
+    free(checkout);
+    return NULL;
+  }
+  return checkout;
+}
+
+static bool safe_member(const char *member) {
+  if (member[0] == '/' || strstr(member, "\\")) return false;
+  for (const char *at = member; *at;) {
+    const char *end = strchr(at, '/');
+    size_t length = end ? (size_t)(end - at) : strlen(at);
+    if (length == 2 && at[0] == '.' && at[1] == '.') return false;
+    at += length + (end ? 1 : 0);
+  }
+  return true;
+}
+
+/* Downloads (http, https) or reads the archive, checks its SHA-256 when
+   one is given, lists it to refuse members outside the package, and
+   unpacks it into a scratch directory. */
+static char *fetch_archive(const char *work, const char *name, const char *archive, const char *expected) {
+  char *file = joined(work, "archive");
+  char *tree = joined(work, "tree");
+  char *listing = joined(work, "listing");
+  bool ok = file && tree && listing && make_path(tree);
+  const char *path = local_path(archive);
+  if (ok && !path) {
+    const char *curl[] = {"curl", "--fail", "--silent", "--show-error", "--location", "--output", file, archive,
+                          NULL};
+    ok = run(curl, false);
+    if (!ok) report("%s: cannot download %s", name, archive);
+    path = file;
+  }
+  char digest[65];
+  if (ok && !file_sha256(path, digest)) ok = report("%s: cannot read archive %s", name, archive);
+  if (ok && expected && *expected && strcmp(expected, digest))
+    ok = report("%s: %s has SHA-256 %s, not the %s that dyn.dcf names", name, archive, digest, expected);
+  if (ok) {
+    /* tar -t lists member names one per line; capture through a file. */
+    const char *list[] = {"tar", "-tf", path, NULL};
+    ok = run_redirected(list, 1, listing) == 0;
+    size_t length = 0;
+    char *names = ok ? read_text(listing, &length) : NULL;
+    if (!names) ok = report("%s: %s is not a tar archive", name, archive);
+    for (char *line = names; ok && line && *line;) {
+      char *end = strchr(line, '\n');
+      if (end) *end = 0;
+      if (*line && !safe_member(line)) ok = report("%s: archive member %s points outside the package", name, line);
+      line = end ? end + 1 : NULL;
+    }
+    free(names);
+  }
+  if (ok) {
+    const char *extract[] = {"tar", "-xf", path, "-C", tree, NULL};
+    ok = run(extract, true);
+    if (!ok) report("%s: cannot unpack %s", name, archive);
+  }
+  if (ok) {
+    /* One top-level directory, as in name-1.0/, is the package. */
+    size_t count = 0;
+    char **entries = list_directory(tree, &count);
+    char *inner = entries && count == 1 ? joined(tree, entries[0]) : NULL;
+    if (inner && is_directory(inner)) {
+      free(tree);
+      tree = inner;
+      inner = NULL;
+    }
+    free(inner);
+    free_names(entries, count);
+  }
+  free(file);
+  free(listing);
+  if (!ok) {
+    free(tree);
+    tree = NULL;
+  }
+  return tree;
+}
+
+/* ---- Manifest and lock --------------------------------------------------- */
+
+typedef struct {
+  char *name, *git, *rev, *archive, *sha256, *dir;
+  char *commit, *hash; /* from the lock */
+  bool locked, update;
+} Package;
+
+typedef struct {
+  Package *items;
+  size_t count;
+} Packages;
+
+static char *field(const dcf_value *table, const char *key) {
+  const dcf_value *value = dcf_get(table, key);
+  return value && value->kind == DCF_STRING ? strdup(dcf_string(value, NULL)) : NULL;
+}
+
+static bool text_same(const char *a, const char *b) {
+  return (!a || !*a) ? (!b || !*b) : (b && !strcmp(a, b));
+}
+
+static bool valid_name(const char *name) {
+  if (!*name) return false;
+  for (const char *p = name; *p; ++p)
+    if (!((*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '_')) return false;
+  return true;
+}
+
+static void free_packages(Packages *packages) {
+  for (size_t i = 0; i < packages->count; ++i) {
+    Package *p = &packages->items[i];
+    free(p->name); free(p->git); free(p->rev); free(p->archive); free(p->sha256); free(p->dir);
+    free(p->commit); free(p->hash);
+  }
+  free(packages->items);
+  packages->items = NULL;
+  packages->count = 0;
+}
+
+/* Reads a DCF file against a schema into packages: the members of the
+   table named section. A missing file is an empty list when optional. */
+static bool read_packages(const char *path, const char *schema_text, const char *section, bool optional,
+                          bool lock, Packages *out) {
+  memset(out, 0, sizeof(*out));
+  size_t length = 0;
+  char *text = read_text(path, &length);
+  if (!text) return optional ? true : report("%s: cannot read it", path);
+  dcf_problem problem;
+  dcf_schema *schema = NULL;
+  dcf_document *document = NULL;
+  bool ok = true;
+  if (dcf_schema_parse(schema_text, strlen(schema_text), &schema, &problem) != DCF_OK)
+    ok = report("<schema>:%u:%u: %s", problem.line, problem.column, problem.message);
+  else if (dcf_parse(text, length, &document, &problem) != DCF_OK)
+    ok = report("%s:%u:%u: %s", path, problem.line, problem.column, problem.message);
+  else if (dcf_resolve(document, schema, &problem) != DCF_OK)
+    ok = report("%s:%u:%u: %s%s%s", path, problem.line, problem.column, problem.path,
+                problem.path[0] ? ": " : "", problem.message);
+  const dcf_value *members = ok ? dcf_get(dcf_root(document), section) : NULL;
+  size_t count = members ? dcf_length(members) : 0;
+  if (ok && count) {
+    out->items = calloc(count, sizeof(Package));
+    if (!out->items) ok = report("out of memory");
+  }
+  for (const dcf_value *m = members && ok ? members->first : NULL; m && ok; m = m->next) {
+    Package *p = &out->items[out->count++];
+    p->name = strndup(m->key, m->key_length);
+    p->git = field(m, "git");
+    p->rev = field(m, "rev");
+    p->archive = field(m, "archive");
+    p->sha256 = field(m, "sha256");
+    p->dir = field(m, "dir");
+    if (lock) {
+      p->commit = field(m, "commit");
+      p->hash = field(m, "hash");
+    }
+    if (!p->name || !valid_name(p->name))
+      ok = report("%s:%u: dependency name %s must be lowercase letters, digits and _", path, m->line,
+                  p->name ? p->name : "");
+    else if (!p->git == !p->archive)
+      ok = report("%s:%u: %s needs git or archive, and not both", path, m->line, p->name);
+    else if (p->git && p->sha256)
+      ok = report("%s:%u: %s: sha256 is for archives; a git dependency is pinned by the lock", path, m->line, p->name);
+    else if (p->archive && p->rev)
+      ok = report("%s:%u: %s: rev is for git", path, m->line, p->name);
+    else if (p->dir && (!*p->dir || !safe_member(p->dir)))
+      ok = report("%s:%u: %s: dir must be a relative path inside the package", path, m->line, p->name);
+  }
+  dcf_free(document);
+  dcf_schema_free(schema);
+  free(text);
+  if (!ok) free_packages(out);
+  return ok;
+}
+
+/* DCF quoted string: escapes quote and backslash; others are left alone
+   since paths, URLs and hashes hold none. */
+static void put_string(FILE *out, const char *key, const char *value) {
+  if (!value || !*value) return;
+  fprintf(out, "    %s = \"", key);
+  for (const char *p = value; *p; ++p) {
+    if (*p == '"' || *p == '\\') fputc('\\', out);
+    fputc(*p, out);
+  }
+  fputs("\"\n", out);
+}
+
+static bool write_lock(const char *path, const Packages *packages) {
+  char temporary[4200];
+  snprintf(temporary, sizeof(temporary), "%s.tmp", path);
+  FILE *out = fopen(temporary, "w");
+  if (!out) return report("cannot write %s", temporary);
+  fputs("// Written by dyn get from dyn.dcf: the exact files of every dependency.\n"
+        "// Commit it, and do not edit it; dyn get -u moves the pins.\n"
+        "version = 1\n", out);
+  if (packages->count) fputs("packages {\n", out);
+  for (size_t i = 0; i < packages->count; ++i) {
+    const Package *p = &packages->items[i];
+    fprintf(out, "  %s {\n", p->name);
+    put_string(out, "git", p->git);
+    put_string(out, "rev", p->rev);
+    put_string(out, "archive", p->archive);
+    put_string(out, "sha256", p->sha256);
+    put_string(out, "dir", p->dir);
+    put_string(out, "commit", p->commit);
+    put_string(out, "hash", p->hash);
+    fputs("  }\n", out);
+  }
+  if (packages->count) fputs("}\n", out);
+  bool ok = !fclose(out);
+  if (ok) ok = !rename(temporary, path);
+  if (!ok) {
+    remove(temporary);
+    return report("cannot write %s", path);
+  }
+  return true;
+}
+
+/* ---- dyn get ------------------------------------------------------------- */
+
+/* Where the cache keeps the files of hash: packages/sha256-HEX (no colon,
+   which Windows paths cannot hold). */
+static char *cache_entry(const char *cache, const char *hash) {
+  if (!hash) return NULL;
+  char name[80];
+  snprintf(name, sizeof(name), "%s", hash);
+  for (char *c = name; *c; ++c)
+    if (*c == ':') *c = '-';
+  char *packages = joined(cache, "packages");
+  char *entry = packages ? joined(packages, name) : NULL;
+  free(packages);
+  return entry;
+}
+
+typedef struct {
+  const char *project, *cache;
+  bool update_all, offline, check;
+  const char *only; /* dyn get -u NAME */
+} GetOptions;
+
+/* Fetches p from its source into the cache: the files under cache/packages/
+   HASH. With p->hash set (from the lock) the fetched files must hash to it;
+   otherwise p->hash and, for git, p->commit are filled in. */
+static bool fetch(const GetOptions *o, Package *p) {
+  char commit[80] = {0};
+  char *tree = NULL;
+  const char *rev = p->hash && p->commit ? p->commit : p->rev;
+  char *work = scratch_directory(o->cache, p->name);
+  if (!work) return report("cannot make a directory in the cache");
+  if (p->git) {
+    char resolved[4096];
+    const char *git = p->git;
+    /* A relative local path is relative to the project. */
+    if (!strstr(git, "://") && git[0] != '/' && !strchr(git, ':')) {
+      char *candidate = joined(o->project, git);
+      if (candidate && realpath(candidate, resolved)) git = resolved;
+      free(candidate);
+    }
+    tree = fetch_git(work, p->name, git, rev, commit);
+  } else {
+    char resolved[4096];
+    const char *archive = p->archive;
+    const char *path = local_path(archive);
+    if (path && path[0] != '/') {
+      char *candidate = joined(o->project, path);
+      if (candidate && realpath(candidate, resolved)) archive = resolved;
+      free(candidate);
+    }
+    tree = fetch_archive(work, p->name, archive, p->sha256);
+  }
+  if (!tree) {
+    remove_tree(work);
+    free(work);
+    return false;
+  }
+  char *root = p->dir ? joined(tree, p->dir) : strdup(tree);
+  bool ok = root && is_directory(root);
+  if (!ok) report("%s: no directory %s in the package", p->name, p->dir ? p->dir : ".");
+  char hash[72];
+  if (ok) ok = tree_hash(root, NULL, hash);
+  if (ok && p->hash && strcmp(p->hash, hash))
+    ok = report("%s: the files fetched hash to %s, but dyn.lock pins %s; the source changed under the pin "
+                "(run dyn get -u %s to accept the new files)", p->name, hash, p->hash, p->name);
+  char *stored = NULL, *staging = NULL;
+  if (ok) {
+    stored = cache_entry(o->cache, hash);
+    staging = stored ? malloc(strlen(stored) + 32) : NULL;
+    if (staging) snprintf(staging, strlen(stored) + 32, "%s.%ld", stored, (long)getpid());
+    ok = stored && staging;
+  }
+  if (ok && !is_directory(stored)) {
+    char copied[72];
+    remove_tree(staging);
+    ok = tree_hash(root, staging, copied) && !strcmp(copied, hash);
+    if (ok && rename(staging, stored) && !is_directory(stored)) ok = report("cannot store %s in the cache", p->name);
+    remove_tree(staging);
+  }
+  if (ok && !p->hash) {
+    p->hash = strdup(hash);
+    if (commit[0]) p->commit = strdup(commit);
+  }
+  remove_tree(work);
+  free(work);
+  free(tree);
+  free(root);
+  free(stored);
+  free(staging);
+  return ok;
+}
+
+/* Copies the cached files of p to deps/NAME unless they are there already. */
+static bool place(const GetOptions *o, const Package *p, bool *changed) {
+  *changed = false;
+  char *deps = joined(o->project, "deps");
+  char *target = deps ? joined(deps, p->name) : NULL;
+  char *stored = cache_entry(o->cache, p->hash);
+  bool ok = deps && target && stored;
+  char present[72] = {0};
+  if (ok && is_directory(target) && !tree_hash(target, NULL, present)) present[0] = 0;
+  if (ok && !strcmp(present, p->hash)) goto done;
+  if (ok && o->check) {
+    ok = report("deps/%s does not hold the files dyn.lock pins; run dyn get", p->name);
+    goto done;
+  }
+  if (ok && !is_directory(stored)) {
+    ok = report("%s is not in the cache; run dyn get without --check or --offline", p->name);
+    goto done;
+  }
+  if (ok) {
+    char staging[4300], copied[72];
+    snprintf(staging, sizeof(staging), "%s.new", target);
+    remove_tree(staging);
+    ok = make_path(deps) && tree_hash(stored, staging, copied);
+    if (ok && strcmp(copied, p->hash)) ok = report("the cached files of %s are damaged; run dyn cache clean", p->name);
+    if (ok) ok = remove_tree(target) && !rename(staging, target);
+    if (!ok) {
+      remove_tree(staging);
+      report("cannot place %s in deps/%s", p->name, p->name);
+    }
+    *changed = ok;
+  }
+done:
+  free(deps);
+  free(target);
+  free(stored);
+  return ok;
+}
+
+/* The packages of the lock that the manifest still names with the same
+   source are kept; the rest are resolved again. */
+static int get(GetOptions *o) {
+  char *manifest_path = joined(o->project, "dyn.dcf");
+  char *lock_path = joined(o->project, "dyn.lock");
+  Packages manifest = {0}, lock = {0};
+  int status = 1;
+  if (!manifest_path || !lock_path) goto done;
+  if (!read_packages(manifest_path, manifest_schema, "dependencies", false, false, &manifest)) goto done;
+  if (!read_packages(lock_path, lock_schema, "packages", true, true, &lock)) goto done;
+  bool lock_changed = false;
+  for (size_t i = 0; i < manifest.count; ++i) {
+    Package *p = &manifest.items[i];
+    p->update = o->update_all || (o->only && !strcmp(o->only, p->name));
+    for (size_t j = 0; j < lock.count && !p->update; ++j) {
+      Package *l = &lock.items[j];
+      if (strcmp(l->name, p->name) || !text_same(l->git, p->git) || !text_same(l->rev, p->rev) ||
+          !text_same(l->archive, p->archive) || !text_same(l->sha256, p->sha256) || !text_same(l->dir, p->dir) ||
+          !l->hash)
+        continue;
+      p->hash = strdup(l->hash);
+      p->commit = l->commit ? strdup(l->commit) : NULL;
+      p->locked = true;
+    }
+    if (!p->locked) lock_changed = true;
+  }
+  if (o->only) {
+    bool named = false;
+    for (size_t i = 0; i < manifest.count; ++i) named |= !strcmp(manifest.items[i].name, o->only);
+    if (!named) {
+      report("dyn.dcf has no dependency %s", o->only);
+      goto done;
+    }
+  }
+  lock_changed |= lock.count != manifest.count;
+  if (o->check && lock_changed) {
+    report("dyn.lock does not match dyn.dcf; run dyn get");
+    goto done;
+  }
+  bool ok = true;
+  for (size_t i = 0; i < manifest.count && ok; ++i) {
+    Package *p = &manifest.items[i];
+    char *stored = cache_entry(o->cache, p->hash);
+    bool cached = stored && is_directory(stored);
+    free(stored);
+    if (p->locked && (cached || o->check)) continue;
+    if (o->offline) {
+      ok = report("%s is not %s, and --offline stops dyn get from fetching it", p->name,
+                  p->locked ? "in the cache" : "in dyn.lock");
+      break;
+    }
+    ok = fetch(o, p);
+    if (ok && !p->locked) {
+      printf("locked %s %s\n", p->name, p->hash);
+    }
+  }
+  /* A package's own dyn.dcf: its dependencies must be the project's too. */
+  for (size_t i = 0; i < manifest.count && ok; ++i) {
+    char *stored = cache_entry(o->cache, manifest.items[i].hash);
+    char *inner = stored ? joined(stored, "dyn.dcf") : NULL;
+    Packages nested = {0};
+    if (inner && !access(inner, R_OK) && read_packages(inner, manifest_schema, "dependencies", false, false, &nested)) {
+      for (size_t k = 0; k < nested.count && ok; ++k) {
+        bool named = false;
+        for (size_t j = 0; j < manifest.count; ++j) named |= !strcmp(manifest.items[j].name, nested.items[k].name);
+        if (!named)
+          ok = report("%s needs %s; add it to dyn.dcf (dyn get does not add dependencies of dependencies)",
+                      manifest.items[i].name, nested.items[k].name);
+      }
+    }
+    free_packages(&nested);
+    free(stored);
+    free(inner);
+  }
+  if (ok && lock_changed && !write_lock(lock_path, &manifest)) ok = false;
+  for (size_t i = 0; i < manifest.count && ok; ++i) {
+    bool changed = false;
+    ok = place(o, &manifest.items[i], &changed);
+    if (ok && changed) printf("placed deps/%s\n", manifest.items[i].name);
+  }
+  if (ok) status = 0;
+done:
+  free_packages(&manifest);
+  free_packages(&lock);
+  free(manifest_path);
+  free(lock_path);
+  return status;
+}
+
+int dyn_get_command(int argc, char **argv) {
+  GetOptions o = {0};
+  const char *project = ".";
+  for (int i = 2; i < argc; ++i) {
+    const char *a = argv[i];
+    if (!strcmp(a, "-u") || !strcmp(a, "--update")) {
+      if (i + 1 < argc && argv[i + 1][0] != '-' && !is_directory(argv[i + 1])) o.only = argv[++i];
+      else o.update_all = true;
+    } else if (!strcmp(a, "--offline")) o.offline = true;
+    else if (!strcmp(a, "--check")) o.check = true;
+    else if (!strcmp(a, "--schema")) {
+      fputs(manifest_schema, stdout);
+      return 0;
+    } else if (!strcmp(a, "--lock-schema")) {
+      fputs(lock_schema, stdout);
+      return 0;
+    } else if (a[0] == '-') {
+      fprintf(stderr, "error: unknown option '%s' for get\n", a);
+      return 2;
+    } else project = a;
+  }
+  if ((o.update_all || o.only) && (o.offline || o.check)) {
+    fprintf(stderr, "error: -u fetches; it cannot be combined with --offline or --check\n");
+    return 2;
+  }
+  if (o.check) o.offline = true;
+  char cache[4096];
+  if (!dyn_cache_directory(cache, sizeof(cache))) {
+    fprintf(stderr, "error: no cache directory\n");
+    return 2;
+  }
+  char resolved[4096];
+  if (!realpath(project, resolved) || !is_directory(resolved)) {
+    fprintf(stderr, "error: %s is not a project directory\n", project);
+    return 2;
+  }
+  o.project = resolved;
+  o.cache = cache;
+  return get(&o);
+}

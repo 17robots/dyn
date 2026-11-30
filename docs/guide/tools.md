@@ -16,6 +16,7 @@
 | `dyn query DIR` | Export a semantic program index as JSON |
 | `dyn lsp` | Run the language server on stdio |
 | `dyn cache` | Inspect or clean the shared compilation cache |
+| `dyn get` | Fetch the dependencies `dyn.dcf` names into `deps/`, pinned in `dyn.lock`; see [packages](packages.md) |
 
 `check`, `build`, `run` and `fmt` also take a single file: `dyn run hello.dyn` builds a
 module of that one file, which needs `fn main()` like a `main.dyn`. `dyn build hello.dyn`

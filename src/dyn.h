@@ -363,6 +363,9 @@ bool dyn_run_cache_directory(const DynOptions *options, const char *compiler_pat
 bool dyn_run_stamp_write(const char *directory, const DynSources *sources, const DynOptions *options,
                          const char *compiler_path, const char *single_file);
 bool dyn_run_stamp_valid(const char *directory);
+/* dyn get: fetches dyn.dcf's dependencies, pins them in dyn.lock and places
+   them in deps/ (package.c). argv[1] is "get". */
+int dyn_get_command(int argc, char **argv);
 bool dyn_module_cache_restore(const DynSources *, size_t first, size_t count, unsigned chunk, unsigned chunks, uint64_t interface_hash, const DynOptions *, const char *compiler_path, const char *cache_root, const char *object);
 void dyn_module_cache_store(const DynSources *, size_t first, size_t count, unsigned chunk, unsigned chunks, uint64_t interface_hash, const DynOptions *, const char *compiler_path, const char *cache_root, const char *object);
 void dyn_diagnostic(const DynContext *, const char *, const char *, unsigned, unsigned, unsigned, unsigned, const char *);

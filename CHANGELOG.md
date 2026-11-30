@@ -180,6 +180,15 @@ Additions only; nothing here changes existing code.
   across secrets on x86_64, aarch64 and riscv64, and a dudect timing test
   runs natively. Every crypto primitive in `core/crypto` passes both; the
   results are in the new constant-time guide.
+- New `dyn get`: dependencies named in a DCF manifest, `dyn.dcf` (a git
+  repository at a commit, tag or branch, or a tar archive with an optional
+  SHA-256), are fetched, pinned in `dyn.lock` by commit and by a SHA-256 of
+  their files, kept in the cache by that hash and copied to `deps/NAME`,
+  which the project imports as an ordinary directory (`use json
+  "deps/dynjson"`). `-u` moves pins, `--offline` builds from the lock and
+  the cache only, and `--check` verifies `deps/` for CI. No version ranges,
+  no install scripts, no network use beyond git and curl. See the packages
+  guide; `docs/guide/dyn.schema.dcf` is the manifest's schema.
 
 ## 0.1.0-preview.51
 

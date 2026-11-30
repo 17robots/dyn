@@ -60,11 +60,13 @@ fn clamp(value: i32, low: i32, high: i32) i32 {
 
 ## Third-party code
 
-Dyn has no package manager. Copy a library's directory into your project, for
-example `third_party/dynjson`, and commit it. The copy is the pin. Import it
-from the project root with `use json "third_party/dynjson"`. Updating means
-copying the new version over the old one and reviewing the diff. Unused code
-costs nothing in release executables, which keep only functions reachable from
-`main`, global initializers and function values. A git submodule works the same way if you prefer one.
+List each library in the project's `dyn.dcf` and run `dyn get`: it pins the
+exact commit and file hash in `dyn.lock` and copies the files to
+`deps/NAME`, which the project imports as `use json "deps/dynjson"`. See
+[packages](packages.md). Copying a library's directory in by hand, for
+example `third_party/dynjson`, still works: the copy is the pin, and updating
+means copying the new version over the old one and reviewing the diff.
+Unused code costs nothing in release executables, which keep only functions
+reachable from `main`, global initializers and function values.
 
 For idioms beyond layout, see [idiomatic Dyn](idiomatic-dyn.md).
