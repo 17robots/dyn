@@ -7,7 +7,8 @@ arrays. They were built on the stack of the function that evaluated
 TypeInfo returned from that function read a dead frame in debug builds, and
 every use cost a stack frame and a store per member: enums.count<E> of a
 115-variant enum was 8 KB of code. Each array literal that a read-only slice
-takes is now read-only data whatever its size.
+takes is now read-only data whatever its size, and equal images share one
+copy, so the two #typeof(Big) below keep one array.
 """
 import os
 from pathlib import Path
@@ -100,8 +101,9 @@ def main():
                 count = symbol_sizes(binary).get('core.enums.count.Big', 0)
                 assert 0 < count < 256, f'enums.count<Big> is {count} bytes of code'
                 # Member names are relocated pointers: the arrays are RELRO data.
+                # One variant array, not one per #typeof, plus the struct's fields.
                 relro = section_size(binary, '.data.rel.ro')
-                assert relro >= VARIANTS * MEMBER, f'.data.rel.ro is {relro} bytes'
+                assert VARIANTS * MEMBER <= relro < 2 * VARIANTS * MEMBER, f'.data.rel.ro is {relro} bytes'
         targets = []
         if shutil.which('node'):
             targets.append('wasm32-wasi')
@@ -119,7 +121,7 @@ def main():
                 build(source, binary, '--target', target, mode)
                 output = subprocess.run([runner, str(binary)], capture_output=True, text=True, timeout=60).stdout
                 assert output == EXPECTED, (target, mode, output)
-    print('PASS #typeof member lists: static on native and Wasm, returned TypeInfo stays valid')
+    print('PASS #typeof member lists: static on native and Wasm, returned TypeInfo stays valid, one copy per image')
 
 
 if __name__ == '__main__':

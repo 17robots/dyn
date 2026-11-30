@@ -3650,6 +3650,11 @@ static bool constant_literals(BackendContext *ctx, const DynIrProgram *ir) {
     }
   }
   bool any = false;
+  /* Equal images, relocations included, share one copy: each #typeof(T) of
+     the same type, and every repeat of the same literal, builds the same
+     bytes. Open addressing over the images kept so far. */
+  struct LiteralImage { uint64_t hash; uint32_t at, size, relocation, relocations; } *images = NULL;
+  size_t image_count = 0, image_capacity = 0;
   for (size_t id = 0; id < ir->expression_count; ++id) {
     const DynIrExpr *e = &ir->expressions[id];
     uint32_t size, alignment;
@@ -3660,7 +3665,7 @@ static bool constant_literals(BackendContext *ctx, const DynIrProgram *ir) {
         (!sliced && (size < 16 || size > 512)) || alignment > 8) continue;
     size_t previous = ctx->constants_data.n, at = align8(previous), rodata = ctx->rodata.n;
     size_t relocations = ctx->constant_relocation_count;
-    if (at > LIMIT || size > LIMIT - at || !reserve(&ctx->constants_data, at + size)) { free(nested); return false; }
+    if (at > LIMIT || size > LIMIT - at || !reserve(&ctx->constants_data, at + size)) { free(nested); free(images); return false; }
     memset(ctx->constants_data.data + previous, 0, at + size - previous);
     ctx->constants_data.n = at + size;
     bool dense = false;
@@ -3677,12 +3682,59 @@ static bool constant_literals(BackendContext *ctx, const DynIrProgram *ir) {
       }
       dense = sliced || 2 * used >= words;
     }
-    if (dense) { ctx->literal_offsets[id] = (uint32_t)at + 1; any = true; }
+    if (dense) {
+      uint32_t relocation_count = (uint32_t)(ctx->constant_relocation_count - relocations);
+      uint64_t hash = bytes_hash((const char *)ctx->constants_data.data + at, size) ^ (uint64_t)relocation_count * 0x9e3779b97f4a7c15ull;
+      for (size_t r = relocations; r < ctx->constant_relocation_count; ++r) {
+        const Elf64_Rela *rela = &ctx->constant_relocations[r];
+        hash = (hash ^ (rela->r_offset - at) ^ ((uint64_t)rela->r_info << 17) ^ (uint64_t)rela->r_addend) * 0x100000001b3ull;
+      }
+      if (2 * (image_count + 1) > image_capacity) {
+        size_t capacity = image_capacity ? 2 * image_capacity : 256;
+        struct LiteralImage *grown = calloc(capacity, sizeof(*grown));
+        if (!grown) { free(nested); free(images); return false; }
+        for (size_t i = 0; i < image_capacity; ++i) {
+          if (!images[i].size) continue;
+          size_t j = images[i].hash & (capacity - 1);
+          while (grown[j].size) j = (j + 1) & (capacity - 1);
+          grown[j] = images[i];
+        }
+        free(images); images = grown; image_capacity = capacity;
+      }
+      size_t j = hash & (image_capacity - 1);
+      uint32_t shared = UINT32_MAX;
+      for (; images[j].size; j = (j + 1) & (image_capacity - 1)) {
+        const struct LiteralImage *image = &images[j];
+        if (image->hash != hash || image->size != size || image->relocations != relocation_count ||
+            memcmp(ctx->constants_data.data + image->at, ctx->constants_data.data + at, size)) continue;
+        bool same = true;
+        for (uint32_t r = 0; same && r < relocation_count; ++r) {
+          const Elf64_Rela *mine = &ctx->constant_relocations[relocations + r];
+          const Elf64_Rela *theirs = &ctx->constant_relocations[image->relocation + r];
+          same = mine->r_offset - at == theirs->r_offset - image->at && mine->r_info == theirs->r_info &&
+                 mine->r_addend == theirs->r_addend;
+        }
+        if (same) { shared = image->at; break; }
+      }
+      if (shared != UINT32_MAX) {
+        ctx->literal_offsets[id] = shared + 1;
+        dense = false;
+      } else {
+        /* A zero size marks a free slot: empty images are not shared. */
+        if (size) {
+          images[j] = (struct LiteralImage){hash, (uint32_t)at, size, (uint32_t)relocations, relocation_count};
+          ++image_count;
+        }
+        ctx->literal_offsets[id] = (uint32_t)at + 1;
+      }
+      any = true;
+    }
     if (!dense) {
       ctx->constants_data.n = previous; ctx->rodata.n = rodata; ctx->constant_relocation_count = relocations;
     }
   }
   free(nested);
+  free(images);
   if (ctx->trace_table) {
     /* The trace header {text start, table}: two pointers relocated once the
        table is written after the last function. */

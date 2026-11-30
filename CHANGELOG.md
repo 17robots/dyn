@@ -34,6 +34,9 @@ transparent huge pages set to `always`.
   store per member. `enums.count<E>` of the DNA editor's 115-variant
   `Command` was 8,110 bytes of code and is now 18; `enums.index_of<E>`
   shrank from 8,190 to 94.
+- Equal constant literals share one copy of read-only data, relocations
+  included: each `#typeof(T)` of the same type, and every repeat of the
+  same struct or array literal. The DNA editor's data shrinks by 6 KB.
 
 ### Fixes
 
