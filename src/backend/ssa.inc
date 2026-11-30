@@ -1218,6 +1218,8 @@ static int32_t ssa_constant_scalar(Ssa *s, const DynIrExpr *e, bool *found) {
   *found = scalar(s->ir, e->type) && constant_bits(s->ctx, s->ir, e, &bits, 0);
   return *found ? ssa_const(s, bits, ssa_class(e->type)) : 0;
 }
+static int32_t ssa_range_test(Ssa *s, const DynIrExpr *e, unsigned depth);
+static bool ssa_pure_condition(const DynIrProgram *ir, DynExprId id, unsigned *budget);
 static int32_t ssa_expr_value(Ssa *, DynExprId, int32_t *, unsigned);
 static int32_t ssa_expr(Ssa *s, DynExprId id, int32_t *second, unsigned depth) {
   uint32_t saved_origin = s->check_origin;
@@ -1334,6 +1336,16 @@ static int32_t ssa_expr_value(Ssa *s, DynExprId id, int32_t *second, unsigned de
     return ssa_unary(s, e, second, depth);
   case DYN_EXPR_BINARY: {
     if (e->op == DYN_OP_LOGICAL_AND || e->op == DYN_OP_LOGICAL_OR) {
+      int32_t range = ssa_range_test(s, e, depth);
+      if (range >= 0) return range;
+      /* A right side that cannot trap, call or read memory runs anyway:
+         the result is the two bools and-ed or or-ed, with no branch. */
+      unsigned budget = 32;
+      if (!s->ctx->debug_mode && ssa_pure_condition(ir, e->right, &budget)) {
+        int32_t left = ssa_expr(s, e->left, NULL, depth + 1);
+        int32_t right = ssa_expr(s, e->right, NULL, depth + 1);
+        return ssa_emit(s, e->op == DYN_OP_LOGICAL_AND ? SO_AND : SO_OR, SC_INT, left, right, -1, 0, 0);
+      }
       /* left && right is left ? right : 0; left || right is left ? 1 : right. */
       int32_t left = ssa_expr(s, e->left, NULL, depth + 1);
       uint32_t right_block = ssa_block(s), join = ssa_block(s), from = s->current;
@@ -2358,9 +2370,91 @@ static void ssa_return_value(Ssa *s, int32_t value, int32_t second) {
   ssa_return(s, parts[0], parts[1]);
   s->blocks[block].control3 = parts[2]; s->blocks[block].control4 = parts[3];
 }
+/* One side of a range test on local `x`: `x >= c`, `x > c`, `c <= x` or
+   `c < x` gives its low end (lower), `x <= c`, `x < c`, `c >= x` or `c > x`
+   its high end. The constant is the IR literal's value. */
+static bool ssa_range_side(const DynIrProgram *ir, DynExprId id, bool lower, uint64_t *local, DynExprId *constant,
+                           int *adjust) {
+  if (id >= ir->expression_count) return false;
+  const DynIrExpr *e = &ir->expressions[id];
+  if (e->kind != DYN_EXPR_BINARY || e->op < DYN_OP_LT || e->op > DYN_OP_GE) return false;
+  if (e->left >= ir->expression_count || e->right >= ir->expression_count) return false;
+  const DynIrExpr *l = &ir->expressions[e->left], *r = &ir->expressions[e->right];
+  bool literal_r = r->kind == DYN_EXPR_INT || r->kind == DYN_EXPR_CHAR, literal_l = l->kind == DYN_EXPR_INT || l->kind == DYN_EXPR_CHAR;
+  DynOperator op = e->op;
+  const DynIrExpr *name;
+  if (l->kind == DYN_EXPR_NAME && literal_r) { name = l; *constant = e->right; }
+  else if (r->kind == DYN_EXPR_NAME && literal_l) {
+    name = r; *constant = e->left;
+    /* c <= x is x >= c, and so on. */
+    op = op == DYN_OP_LT ? DYN_OP_GT : op == DYN_OP_LE ? DYN_OP_GE : op == DYN_OP_GT ? DYN_OP_LT : DYN_OP_LE;
+  } else return false;
+  if (lower ? (op != DYN_OP_GE && op != DYN_OP_GT) : (op != DYN_OP_LE && op != DYN_OP_LT)) return false;
+  *local = name->integer;
+  *adjust = op == DYN_OP_GT ? 1 : op == DYN_OP_LT ? -1 : 0;
+  return integer_type(storage_type(ir, name->type)) && storage_type(ir, name->type) != DYN_TYPE_BOOL;
+}
+/* `lo <= x && x <= hi` on one local with constant ends (in any of the
+   spellings ssa_range_side takes) is the single unsigned test
+   x - lo <=u hi - lo: for signed and unsigned x alike, as long as lo <= hi
+   in x's type. Returns the comparison, or -1 when e is not one. */
+static int32_t ssa_range_test(Ssa *s, const DynIrExpr *e, unsigned depth) {
+  const DynIrProgram *ir = s->ir;
+  if (e->kind != DYN_EXPR_BINARY || e->op != DYN_OP_LOGICAL_AND || s->ctx->debug_mode) return -1;
+  uint64_t low_local, high_local;
+  DynExprId low_id, high_id;
+  int low_adjust, high_adjust;
+  if (!ssa_range_side(ir, e->left, true, &low_local, &low_id, &low_adjust) ||
+      !ssa_range_side(ir, e->right, false, &high_local, &high_id, &high_adjust) || low_local != high_local)
+    return -1;
+  DynType type = storage_type(ir, ir->expressions[e->left].left < ir->expression_count &&
+                                      ir->expressions[ir->expressions[e->left].left].kind == DYN_EXPR_NAME
+                                  ? ir->expressions[ir->expressions[e->left].left].type
+                                  : ir->expressions[ir->expressions[e->left].right].type);
+  bool sign = signed_scalar(type);
+  int32_t x = ssa_expr(s, ir->expressions[e->left].left < ir->expression_count &&
+                              ir->expressions[ir->expressions[e->left].left].kind == DYN_EXPR_NAME
+                          ? ir->expressions[e->left].left : ir->expressions[e->left].right, NULL, depth + 1);
+  int32_t lo_value = ssa_expr(s, low_id, NULL, depth + 1), hi_value = ssa_expr(s, high_id, NULL, depth + 1);
+  uint64_t lo, hi;
+  if (s->failed || !ssa_is_const(s, lo_value, &lo) || !ssa_is_const(s, hi_value, &hi)) return -1;
+  /* x > c with c the type's maximum, or x < c with c its minimum: no x. */
+  uint64_t max = sign ? (uint64_t)INT64_MAX : UINT64_MAX, min = sign ? (uint64_t)INT64_MIN : 0;
+  if ((low_adjust > 0 && lo == max) || (high_adjust < 0 && hi == min)) return -1;
+  lo += (uint64_t)(int64_t)low_adjust;
+  hi += (uint64_t)(int64_t)high_adjust;
+  if (sign ? (int64_t)lo > (int64_t)hi : lo > hi) return -1;
+  int32_t offset = ssa_emit(s, SO_SUB, SC_INT, x, ssa_const(s, lo, SC_INT), -1, 0, 0);
+  return ssa_compare(s, offset, ssa_const(s, hi - lo, SC_INT), CC_BE);
+}
+/* Whether evaluating id can neither trap nor touch memory nor call: locals,
+   literals, comparisons, wrapping arithmetic, ! and the short circuits of
+   these. Such a right side of && or || can run unconditionally. */
+static bool ssa_pure_condition(const DynIrProgram *ir, DynExprId id, unsigned *budget) {
+  if (id >= ir->expression_count || !*budget) return false;
+  --*budget;
+  const DynIrExpr *e = &ir->expressions[id];
+  switch (e->kind) {
+  case DYN_EXPR_NAME: return e->integer < ir->local_count && !float_type(e->type);
+  case DYN_EXPR_INT: case DYN_EXPR_CHAR: case DYN_EXPR_BOOL: return true;
+  case DYN_EXPR_UNARY: return e->op == DYN_OP_NOT && ssa_pure_condition(ir, e->left, budget);
+  case DYN_EXPR_BINARY: {
+    bool comparison = e->op >= DYN_OP_EQ && e->op <= DYN_OP_GE;
+    bool logical = e->op == DYN_OP_LOGICAL_AND || e->op == DYN_OP_LOGICAL_OR;
+    bool arithmetic = (e->op == DYN_OP_ADD || e->op == DYN_OP_SUB || e->op == DYN_OP_BIT_AND || e->op == DYN_OP_BIT_OR ||
+                       e->op == DYN_OP_BIT_XOR) && (e->wrap || !dyn_op_wraps(e->op));
+    if (!comparison && !logical && !arithmetic) return false;
+    if (e->left >= ir->expression_count || float_type(ir->expressions[e->left].type)) return false;
+    return ssa_pure_condition(ir, e->left, budget) && ssa_pure_condition(ir, e->right, budget);
+  }
+  default: return false;
+  }
+}
 /* Evaluates a condition into a branch. */
 static void ssa_condition(Ssa *s, DynExprId id, uint32_t yes, uint32_t no, unsigned depth) {
   const DynIrExpr *e = &s->ir->expressions[id];
+  int32_t range = ssa_range_test(s, e, depth);
+  if (range >= 0) { ssa_branch(s, range, yes, no); return; }
   if (e->kind == DYN_EXPR_BINARY && (e->op == DYN_OP_LOGICAL_AND || e->op == DYN_OP_LOGICAL_OR)) {
     uint32_t middle = ssa_block(s);
     if (s->failed) return;

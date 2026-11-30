@@ -49,7 +49,11 @@ a counter counting down from an index already checked, `for at > used { at
 -= 1; line[at] = ... }`, and `whole[b..b + n]`, whose length folds to `n`), division
 by constants through multiplication (a dividend below 2^32 takes a 32-bit
 magic number, `ssa_magic32`: one `imul` and a shift), and loop-invariant
-code motion. Small
+code motion. A range test on one local with constant ends,
+`c >= 'a' && c <= 'z'`, is one unsigned compare, `c - 'a' <=u 25`
+(`ssa_range_test`), and in a value `a || b` or `a && b` whose right side
+cannot trap, call or read memory or-s or and-s the two bools instead of
+branching. Small
 structs in frame memory that never escape (literals, call results, by-value
 parameters) are forwarded: loads take the stored values, copies out of them
 become plain stores, and stores nothing reads are removed. A `case` on a call's result, which `try` and `catch` lower to, reads the

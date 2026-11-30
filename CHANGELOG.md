@@ -120,6 +120,11 @@ user cycles, the minimum of five runs, on the lang-compare programs
   keeps dividing one, as a digit loop does) by a constant use a 32-bit
   magic number: one `imul` and a shift instead of a 128-bit `mul` and its
   fixed registers.
+- A range test on one local with constant ends, such as
+  `c >= 'a' && c <= 'z'`, compiles to one unsigned compare (`c - 'a' <= 25`),
+  and a bool computed as `a || b` or `a && b` whose right side cannot trap,
+  call or read memory has no branch: `alpha(c)`, three ranges or-ed, is
+  straight-line code. DCF runs 1% fewer instructions.
 
 ## 0.1.0-preview.51
 
