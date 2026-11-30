@@ -712,20 +712,18 @@ static bool local_named(const DynScopeIndex *locals, const char *name) {
     if (locals->items[i].length == length && !memcmp(locals->items[i].name, name, length)) return true;
   return false;
 }
-/* The message for a use of qualifier.member, which api moved to another
-   module, and when the move keeps the arguments, the fix: the reference
-   rewritten to the new module's name for it, plus the `use` line when this
-   file does not import the new module yet. No fix when that name means
-   something else here. */
-static void moved_member_report(Resolver *r, uint32_t start, uint32_t end, const DynSource *s, const char *directory,
-                                char **aliases, char **targets, size_t count, const DynScopeIndex *locals,
-                                const char *qualifier, const char *member, const MovedApi *api, char *message,
-                                size_t capacity) {
-  char *base = dyn_path_basename(api->to_module);
-  char *target = resolve(r, directory, api->to_module);
+/* The name s calls the module to_module by at start: the file's alias for
+   it, or its basename when the file does not import it (then *use_needed),
+   in out. True when that name means something else here; *found says
+   whether to_module resolves. */
+static bool module_name_taken(Resolver *r, uint32_t start, const DynSource *s, const char *directory, char **aliases,
+                              char **targets, size_t count, const DynScopeIndex *locals, const char *to_module,
+                              char *out, size_t capacity, bool *use_needed, bool *found) {
+  char *base = dyn_path_basename(to_module);
+  char *target = resolve(r, directory, to_module);
   if (target && !dyn_path_is_directory(target)) { free(target); target = NULL; }
   char *alias = target ? file_alias_for(r, directory, s, target) : NULL;
-  const char *name = alias ? alias : base ? base : api->to_module;
+  snprintf(out, capacity, "%s", alias ? alias : base ? base : to_module);
   bool taken;
   if (alias)
     taken = dyn_scope_local_at(locals, start, alias);
@@ -735,6 +733,34 @@ static void moved_member_report(Resolver *r, uint32_t start, uint32_t end, const
     taken = !base || (bound < count && (!target || strcmp(targets[bound], target))) ||
             decl_named(r, directory, base, &pub) || local_named(locals, base);
   }
+  *use_needed = !alias;
+  *found = target != NULL;
+  free(base);
+  free(target);
+  free(alias);
+  return taken;
+}
+/* Adds `use "module"` to the pending fix, after s's last `use`. */
+static void fix_add_use(const DynSource *s, const char *module) {
+  char use[300];
+  size_t at = use_insert_offset(s);
+  bool open = at && at == s->length && s->text[at - 1] != '\n';
+  snprintf(use, sizeof(use), "%suse \"%s\"%s", open ? "\n" : "", module, open ? "" : "\n");
+  dyn_diagnostic_fix_also(s, at, at, use);
+}
+/* The message for a use of qualifier.member, which api moved to another
+   module, and when the move keeps the arguments, the fix: the reference
+   rewritten to the new module's name for it, plus the `use` line when this
+   file does not import the new module yet. No fix when that name means
+   something else here. */
+static void moved_member_report(Resolver *r, uint32_t start, uint32_t end, const DynSource *s, const char *directory,
+                                char **aliases, char **targets, size_t count, const DynScopeIndex *locals,
+                                const char *qualifier, const char *member, const MovedApi *api, char *message,
+                                size_t capacity) {
+  char name[256];
+  bool use_needed = false, found = false;
+  bool taken = module_name_taken(r, start, s, directory, aliases, targets, count, locals, api->to_module, name,
+                                 sizeof(name), &use_needed, &found);
   const char *hint = api->hint ? api->hint : "";
   if (!api->same_arguments)
     snprintf(message, capacity, "'%s.%s' moved to %s as %s.%s%s%s", qualifier, member, api->to_module, name,
@@ -754,20 +780,13 @@ static void moved_member_report(Resolver *r, uint32_t start, uint32_t end, const
   bool span = end <= s->length && end - start > qualifier_length + member_length &&
               !memcmp(s->text + start, qualifier, qualifier_length) &&
               !memcmp(s->text + end - member_length, member, member_length);
-  if (api->same_arguments && target && !taken && span) {
-    char replacement[256], use[300];
+  if (api->same_arguments && found && !taken && span) {
+    /* dyn_diagnostic_fix drops a replacement of 256 bytes or more. */
+    char replacement[512];
     snprintf(replacement, sizeof(replacement), "%s.%s", name, api->to_member);
     dyn_diagnostic_fix(s, start, start, end, replacement, true);
-    if (!alias) {
-      size_t at = use_insert_offset(s);
-      bool open = at && at == s->length && s->text[at - 1] != '\n';
-      snprintf(use, sizeof(use), "%suse \"%s\"%s", open ? "\n" : "", api->to_module, open ? "" : "\n");
-      dyn_diagnostic_fix_also(s, at, at, use);
-    }
+    if (use_needed) fix_add_use(s, api->to_module);
   }
-  free(base);
-  free(target);
-  free(alias);
 }
 /* Offers name in place of the member that ends the reference start..end. */
 static const RemovedApi *removed_member(const char *directory, const char *member) {
@@ -781,8 +800,8 @@ static const RemovedApi *foreign_member(const char *directory, const char *membe
 static _Thread_local const ExpSnapshotTree *pattern_tree;
 static _Thread_local uint32_t pattern_field = UINT32_MAX;
 /* The pattern_apis row for member of the module in directory, or false.
-   Test rows: pattern|MODULE|MEMBER|ARGUMENTS|PATTERN|HINT. Fields may point
-   into storage. */
+   Test rows: pattern|MODULE|MEMBER|ARGUMENTS|PATTERN|HINT|TO_MODULE (the
+   last may be empty). Fields may point into storage. */
 static bool pattern_member(const char *directory, const char *member, PatternApi *out, char *storage,
                            size_t capacity) {
   for (size_t i = 0; i < sizeof(pattern_apis) / sizeof(pattern_apis[0]); ++i) {
@@ -792,12 +811,12 @@ static bool pattern_member(const char *directory, const char *member, PatternApi
       return true;
     }
   }
-  char *fields[6];
+  char *fields[7];
   for (const char *at = getenv("DYN_TEST_MOVES"); at && *at;) {
-    at = test_moves_next(at, "pattern", 6, storage, capacity, fields);
+    at = test_moves_next(at, "pattern", 7, storage, capacity, fields);
     if (fields[0] && !strcmp(fields[2], member) && api_module_matches(directory, fields[1])) {
       *out = (PatternApi){fields[1], fields[2], (unsigned)strtoul(fields[3], NULL, 10), fields[4],
-                          fields[5][0] ? fields[5] : NULL};
+                          fields[5][0] ? fields[5] : NULL, fields[6][0] ? fields[6] : NULL};
       return true;
     }
   }
@@ -814,9 +833,17 @@ static bool pattern_append(char *out, size_t capacity, size_t *used, const char 
 /* The fix for a call of a pattern_apis member: the whole call replaced by
    the expanded template. Nothing when the reference is not the callee of a
    call with the arguments the template takes. */
-static void pattern_fix(const DynSource *s, uint32_t at, const PatternApi *api) {
+static void pattern_fix(Resolver *r, const DynSource *s, const char *directory, char **aliases, char **targets,
+                        size_t alias_count, const DynScopeIndex *locals, uint32_t at, const PatternApi *api) {
   const ExpSnapshotTree *tree = pattern_tree;
   if (!tree || pattern_field == UINT32_MAX || !api->pattern) return;
+  char module_name[256];
+  bool use_needed = false, found = false;
+  if (api->to_module &&
+      (module_name_taken(r, at, s, directory, aliases, targets, alias_count, locals, api->to_module, module_name,
+                         sizeof(module_name), &use_needed, &found) ||
+       !found))
+    return;
   const ExpNode *nodes = tree->nodes;
   uint32_t callee = pattern_field, type_argument = UINT32_MAX, parent = nodes[callee].parent;
   if (parent != UINT32_MAX && nodes[parent].kind == EXP_GENERIC_TYPE && nodes[parent].first == callee) {
@@ -840,6 +867,11 @@ static void pattern_fix(const DynSource *s, uint32_t at, const PatternApi *api) 
     bool strip = c[0] == '$' && c[1] == '&' && c[2] >= '1' && c[2] <= '9';
     bool group = c[0] == '$' && c[1] == '(' && c[2] >= '1' && c[2] <= '9' && c[3] == ')';
     uint32_t node = UINT32_MAX;
+    if (c[0] == '$' && c[1] == 'M') {
+      if (!api->to_module || !pattern_append(out, sizeof(out), &used, module_name, strlen(module_name))) return;
+      ++c;
+      continue;
+    }
     if (c[0] == '$' && c[1] == 'Q') {
       node = nodes[pattern_field].first;
       if (node == UINT32_MAX) return;
@@ -871,6 +903,7 @@ static void pattern_fix(const DynSource *s, uint32_t at, const PatternApi *api) 
     c += group ? 3 : strip ? 2 : 1;
   }
   dyn_diagnostic_fix(s, at, nodes[parent].start, nodes[parent].end, out, true);
+  if (api->to_module && use_needed) fix_add_use(s, api->to_module);
 }
 static void fix_member(const DynSource *s, uint32_t start, uint32_t end, const char *member, const char *name,
                        bool certain) {
@@ -924,7 +957,7 @@ static int validate_member_at(Resolver *r, uint32_t start, uint32_t end, const D
     else if (pattern_member(targets[found], member, &pattern, storage, sizeof(storage))) {
       snprintf(message, sizeof(message), "'%s.%s' was removed: %s", qualifier, member,
                pattern.hint ? pattern.hint : "the call changed shape");
-      pattern_fix(s, start, &pattern);
+      pattern_fix(r, s, directory, aliases, targets, count, locals, start, &pattern);
     } else if (removed_member(targets[found], member)) {
       const RemovedApi *api = removed_member(targets[found], member);
       snprintf(message, sizeof(message), "'%s.%s' was removed: %s", qualifier, member, api->hint);

@@ -17,8 +17,9 @@ servers so they pick up the new `dyn`.
 One breaking release: the bare-metal and OS-development work, then the
 pre-freeze cleanup. [docs/migrations/prefreeze-cleanup.md](docs/migrations/prefreeze-cleanup.md)
 covers both: run `dyn fix` on each source directory, once per target and
-until it applies 0 fixes. `#syscall` sites, `std/sync` atomic operations
-(which now name an ordering) and `mem.clear` are migrated by hand.
+until it applies 0 fixes. `#syscall` sites are migrated by hand; `dyn fix`
+rewrites `std/sync` atomic operations to `core/sync/atomic` with
+`atomic.SeqCst` (what they did) and `mem.clear(p)` to `#init(p)`.
 
 ### Bare metal and OS development
 
@@ -197,8 +198,8 @@ until it applies 0 fixes. `#syscall` sites, `std/sync` atomic operations
   It works on every target, bare metal and wasm included. `std/sync`'s
   atomics are gone: `sync.load_u32(&cell)` becomes
   `atomic.load_u32(&cell, atomic.SeqCst)` (SeqCst is what they
-  did), and the compiler says so; `dyn fix` rewrites the types and
-  constructors. Each operation is `#asm` in the module's file for each
+  did), and the compiler says so; `dyn fix` rewrites the types,
+  constructors and operations, adding `use "core/sync/atomic"`. Each operation is `#asm` in the module's file for each
   architecture: x86_64 `mov`/`xchg`/`lock xadd`/`lock cmpxchg`, AArch64
   `ldar`/`stlr` and `ldxr`/`stxr` loops, RISC-V `amo*`, `lr`/`sc` and
   fences, Thumb `ldrex`/`strex` with `dmb`. A `case` on the ordering folds
@@ -385,8 +386,8 @@ language and std freeze with one spelling for each thing.
   destination is shorter than the source instead of copying a prefix (copy a
   prefix with `slice.copy(destination, source[..n])`). `mem.copy`,
   `mem.move` and `mem.swap` moved to `core/slice` with the same arguments, and
-  `dyn fix` rewrites them; `mem.clear` is removed (use `#init(pointer)`, or
-  `slice.zero(items)`). `core/slice`'s parameters are named `destination` and
+  `dyn fix` rewrites them; `mem.clear` is removed (use `#init(pointer)`, which
+  `dyn fix` writes, or `slice.zero(items)`). `core/slice`'s parameters are named `destination` and
   `source`.
 - (breaking) `core/math` has one spelling per float function: the generic
   `math.sin(x)` and the rest. The `f64` twins (`sqrt64`, `floor64`, …,

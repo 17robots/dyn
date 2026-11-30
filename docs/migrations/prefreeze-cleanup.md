@@ -41,11 +41,12 @@ fix` does and what needs a person.
   (the working directory) first.
 - `std/sync`'s atomics moved to `core/sync/atomic`. `sync.AtomicU32`,
   `AtomicU64`, `atomic_u32` and `atomic_u64` → `atomic.*` (`dyn fix`). Each
-  operation takes an ordering, so it is by hand: `sync.load_u32(&cell)` →
+  operation takes an ordering: `dyn fix` rewrites `sync.load_u32(&cell)` to
   `atomic.load_u32(&cell, atomic.SeqCst)`, and the same for `store`,
-  `exchange`, `compare_exchange` and `fetch_add`, `_u32` and `_u64`, with
-  `use atomic "core/sync/atomic"`. SeqCst is what `std/sync` did; a weaker
-  ordering is a decision to make per call.
+  `exchange`, `compare_exchange` and `fetch_add`, `_u32` and `_u64`, adding
+  `use "core/sync/atomic"`. SeqCst is what `std/sync` did; a weaker ordering
+  is a decision to make per call, by hand. A file with a local named
+  `atomic` gets the hint only.
 - `core/arch/riscv64/sbi`'s `SbiError` → `SbiErr` (`dyn fix --target
   riscv64-none`).
 - Readable symbols: a module's functions are named by import path in the
@@ -73,7 +74,7 @@ fix` does and what needs a person.
 - `mem.copy`, `mem.move`, `mem.swap` → `slice.copy`, `slice.move`,
   `slice.swap` (`dyn fix`). `core/slice`'s `copy` and `move` now panic on a
   short destination: a call that relied on copying only what fits must slice
-  its source. `mem.clear(p)` → `#init(p)`, or `slice.zero(items)`.
+  its source. `mem.clear(p)` → `#init(p)` (`dyn fix`), or `slice.zero(items)`.
 - `math.sqrt64(x)` and the other `*64` / `*_64` float functions →
   `math.sqrt(x)` (`dyn fix`). An integer argument to a `core/math` float
   function is an error; write `#cast(f64, n)`.

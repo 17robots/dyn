@@ -16,7 +16,11 @@ DYN_TEST_MOVES adds rows for this test alone (see tests/moved-modules.py):
 
   field|MODULE|TYPE|OLD|NEW
   variant|MODULE|TYPE|OLD|NEW
-  pattern|MODULE|MEMBER|ARGUMENTS|PATTERN|HINT"""
+  pattern|MODULE|MEMBER|ARGUMENTS|PATTERN|HINT|TO_MODULE
+
+TO_MODULE (may be empty) names the module $M stands for; the fix adds its
+`use` when the file lacks one. The real std/sync atomic and mem.clear rows
+are checked at the end."""
 import os
 from pathlib import Path
 import subprocess
@@ -25,9 +29,9 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 MOVES = '\n'.join([
-    'pattern|core/math|old_wrap|2|#wrapping($1 + $2)|use #wrapping(a + b)',
-    'pattern|core/math|old_max|0|#max($T)|use #max(T)',
-    'pattern|core/text/scanner|old_done|1|$&1.ended|read scanner.ended',
+    'pattern|core/math|old_wrap|2|#wrapping($1 + $2)|use #wrapping(a + b)|',
+    'pattern|core/math|old_max|0|#max($T)|use #max(T)|',
+    'pattern|core/text/scanner|old_done|1|$&1.ended|read scanner.ended|',
     'field|heap/encoding/json|Value|oldkind|kind',
     'variant|heap/encoding/json|Kind|Gone|Missing',
 ])
@@ -210,4 +214,50 @@ with tempfile.TemporaryDirectory(prefix='dyn-fix-rows-') as temporary:
     assert helper.read_text().startswith('#target(pointer_bits: 64)\nuse "std/net/socket"\nfn helper'), helper.read_text()
     assert run('check', str(directory)).returncode == 0
     helper.unlink()
+    # std/sync's atomic operations: the call names SeqCst, and the file gets
+    # `use "core/sync/atomic"` once, beside its other uses. A file that
+    # already imports the module under another name keeps that name.
+    main.write_text('use "heap/io"\nuse "std/sync"\n\nfn main() {\n  cell := sync.atomic_u32(1)\n'
+                    '  wide := sync.atomic_u64(2)\n  sync.store_u32(&cell, 5)\n  old := sync.fetch_add_u32(&cell, 2)\n'
+                    '  swapped := sync.compare_exchange_u32(&cell, 7, 9)\n  was := sync.exchange_u64(&wide, 4)\n'
+                    '  _ = sync.fetch_add_u64(&wide, 1)\n'
+                    '  io.println("{} {} {} {} {}", old, swapped, sync.load_u32(&cell), was, sync.load_u64(&wide))\n}\n')
+    fixed = run('fix', str(directory))
+    assert fixed.returncode == 0, fixed.stdout + fixed.stderr
+    text = main.read_text()
+    assert text.count('use "core/sync/atomic"\n') == 1, text
+    for expected in (
+            '  cell := atomic.atomic_u32(1)\n',
+            '  atomic.store_u32(&cell, 5, atomic.SeqCst)\n',
+            '  old := atomic.fetch_add_u32(&cell, 2, atomic.SeqCst)\n',
+            '  swapped := atomic.compare_exchange_u32(&cell, 7, 9, atomic.SeqCst)\n',
+            '  was := atomic.exchange_u64(&wide, 4, atomic.SeqCst)\n',
+            '  _ = atomic.fetch_add_u64(&wide, 1, atomic.SeqCst)\n',
+            'atomic.load_u32(&cell, atomic.SeqCst), was, atomic.load_u64(&wide, atomic.SeqCst))'):
+        assert expected in text, (expected, text)
+    assert 'sync.' not in text, text
+    ran = run('run', '--quiet', str(directory))
+    assert ran.returncode == 0 and ran.stdout == '5 true 9 2 5\n', ran.stdout + ran.stderr
+    aliased = ('use at "core/sync/atomic"\nuse "std/sync"\n\ncell: at.AtomicU32\n\nfn main() {\n'
+               '  sync.store_u32(&cell, 1)\n}\n')
+    main.write_text(aliased)
+    fixed = run('fix', str(directory))
+    assert fixed.returncode == 0, fixed.stdout + fixed.stderr
+    assert '  at.store_u32(&cell, 1, at.SeqCst)\n' in main.read_text(), main.read_text()
+    assert main.read_text().count('core/sync/atomic') == 1, main.read_text()
+    # A local named atomic: the hint alone, no rewrite.
+    taken = 'use "std/sync"\n\nfn main() {\n  atomic := 3\n  cell := sync.atomic_u32(1)\n  sync.store_u32(&cell, 1)\n  _ = atomic\n}\n'
+    main.write_text(taken)
+    checked = run('check', str(directory))
+    assert "'sync.store_u32' was removed: moved to core/sync/atomic: write atomic.store_u32(cell, value, atomic.SeqCst)" in checked.stderr, checked.stderr
+    assert "with 'atomic.store_u32" not in checked.stderr, checked.stderr
+
+    # mem.clear(p) is #init(p).
+    main.write_text('use "heap/io"\nuse "heap/mem"\n\nstruct Pair { a: i32, b: i32 }\n\nfn main() {\n'
+                    '  p := Pair{ a: 1, b: 2 }\n  mem.clear(&p)\n  io.println("{} {}", p.a, p.b)\n}\n')
+    fixed = run('fix', str(directory))
+    assert fixed.returncode == 0, fixed.stdout + fixed.stderr
+    assert '  #init(&p)\n' in main.read_text(), main.read_text()
+    ran = run('run', '--quiet', str(directory))
+    assert ran.returncode == 0 and ran.stdout == '0 0\n', ran.stdout + ran.stderr
 print('PASS fix rows')
