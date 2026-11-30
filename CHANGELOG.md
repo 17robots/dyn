@@ -90,6 +90,9 @@ transparent huge pages set to `always`.
   shorter forms of the r/m ones, not a need for rax. `add {}, 1000` moved
   its operand into rax, and with the same variable in another `{}` of the
   block the two `{}` were different registers.
+- A global variable can be an `#asm` output, as a local or a field can:
+  `#asm("mov {}, {}", total, x)` with a global `total` was rejected with
+  "give a variable or a field, not total".
 
 ## 0.1.0-preview.53
 

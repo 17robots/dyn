@@ -3064,6 +3064,7 @@ static unsigned asm_operand_width(Sema *sema, DynAstProgram *a, DynType t) {
 static bool asm_place(const DynAstProgram *a, DynExprId id) {
   const DynAstExpr *e = &a->expressions[id];
   return e->kind == DYN_EXPR_NAME || e->kind == DYN_EXPR_FIELD ||
+         (e->kind == DYN_EXPR_GLOBAL && e->integer < a->global_count && !a->globals[e->integer].is_const) ||
          (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_DEREF);
 }
 static DynType sema_check_asm(Sema *sema, DynAstProgram *a, DynExprId id, const DynSource *s, unsigned *errors) {
