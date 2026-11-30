@@ -75,6 +75,18 @@ with tempfile.TemporaryDirectory(prefix='dyn-no-float-') as temporary:
         exe = work / f'host{len(flags)}'
         run(DYN, 'build', program, '--quiet', '--no-cache', '--output', exe, *flags)
         assert run(exe).stdout == '2016 2 2 9 208\n'
+    # A zero fill of 257 to 4096 bytes is rep stosb under --no-float, which
+    # takes rdi, rcx and rax: the parameter in rdi must survive it.
+    zero = work / 'zero'
+    zero.mkdir()
+    (zero / 'main.dyn').write_text('use io "heap/io"\n\nfn sum(data: *const u8, size: usize) usize {\n'
+                                   '  buffer: [150]u16\n  total: usize = 0\n  for byte, i in #slice(data, size) {\n'
+                                   '    buffer[i] = byte\n    total += buffer[i]\n  }\n  return total\n}\n\n'
+                                   'fn main() {\n  text := "abc"\n  io.println("{}", sum(&text[0], text.len))\n}\n')
+    for mode in ([], ['--release']):
+        exe = work / f'zero{len(mode)}'
+        run(DYN, 'build', zero, '--no-float', '--quiet', '--no-cache', '--output', exe, *mode)
+        assert run(exe).stdout == '294\n', (mode, run(exe).stdout)
     floats = work / 'floats'
     floats.mkdir()
     (floats / 'main.dyn').write_text('use "heap/io"\n\nfn half(x: f64) f64 {\n  return x / 2.0\n}\n\n'

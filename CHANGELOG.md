@@ -123,6 +123,10 @@ aarch64 and riscv64 in debug and release (see the constant-time guide).
   Android link never picks up a host library.
 - The built-in ELF linker reads import stubs (`dyn-elf-stub 1` text files
   naming a soname and its functions) in place of shared libraries.
+- Fixed an x86-64 miscompile under `--no-float` (every `x86_64-none`
+  build): zeroing a local of 257 to 4096 bytes used `rep stosb` without
+  telling the register allocator that it takes `rdi`, `rcx` and `rax`, so
+  a value kept there (a parameter, say) was lost.
 
 ## 0.1.0-preview.52
 

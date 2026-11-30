@@ -9952,7 +9952,10 @@ static uint64_t ssa_clobbers(Ssa *s, const SsaValue *v) {
     return ssa_is_const(s, v->b, &c) || s->ctx->bmi2 ? 0 : UINT64_C(1) << X_RCX;
   }
   case SO_COPYMEM: return v->aux > 64 ? (UINT64_C(1) << X_RCX | UINT64_C(1) << X_RSI | UINT64_C(1) << X_RDI) : UINT64_C(1) << X_RCX;
-  case SO_ZEROMEM: return v->aux > 4096 ? (UINT64_C(1) << X_RAX | UINT64_C(1) << X_RCX | UINT64_C(1) << X_RDI) : 0;
+  /* rep stosb (ssa_zero_memory): over 4096 bytes, or over 256 with
+     --no-float, which has no 16-byte store loop. */
+  case SO_ZEROMEM:
+    return v->aux > 4096 || (v->aux > 256 && s->ctx->no_float) ? (UINT64_C(1) << X_RAX | UINT64_C(1) << X_RCX | UINT64_C(1) << X_RDI) : 0;
   case SO_FILLMEM: return UINT64_C(1) << X_RAX | UINT64_C(1) << X_RCX | UINT64_C(1) << X_RDI;
   case SO_SUM:
   case SO_AXPY:
