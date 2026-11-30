@@ -785,8 +785,8 @@ static int select_board(DynOptions *options, DynBoard *board) {
       dyn_board_free(board);
       return 2;
     }
-    if (!board->runtime_none && !strcmp(board->target, "x86_64-none")) {
-      fprintf(stderr, "error: x86_64-none has no Dyn start runtime: use --runtime none\n");
+    if (!board->runtime_none && !strcmp(board->target, "x86_64-none") && !board->efi_image) {
+      fprintf(stderr, "error: x86_64-none's Dyn start runtime is UEFI's (image.format = \"efi\"): use --runtime none\n");
       dyn_board_free(board);
       return 2;
     }

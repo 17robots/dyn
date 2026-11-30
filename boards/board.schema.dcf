@@ -20,7 +20,7 @@ runtime {
   type = "string"
   default = "dyn"
   one_of = ["dyn", "none"]
-  doc = "dyn: Dyn's start runtime for the target sets the stack, clears .bss, calls main and drives the QEMU console and exit device. none: no start code; the image enters at entry, and the console, exit and panic go through the dyn_hook_* symbols the program exports. --runtime overrides it."
+  doc = "dyn: Dyn's start runtime for the target sets the stack, clears .bss, calls main and drives the QEMU console and exit device; on x86_64-none it is the UEFI start runtime, for image.format = \"efi\" (the firmware console and exit). none: no start code; the image enters at entry, and the console, exit and panic go through the dyn_hook_* symbols the program exports. --runtime overrides it."
 }
 float {
   type = "string"

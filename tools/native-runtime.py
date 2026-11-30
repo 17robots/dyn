@@ -467,8 +467,16 @@ class Assembler:
             instruction = 0xc6 if base == 'mov' else 0xf6 if base == 'test' else 0x80
             if width != 8:
                 instruction += 1
+            relocations = len(self.current.relocs)
             self.modrm(bytes([instruction]), extension, args[1], width, prefix)
-            self.emit((value & ((1 << (8 if width == 8 else 32)) - 1)).to_bytes(1 if width == 8 else 4, 'little')); return
+            size = 1 if width == 8 else 4
+            self.emit((value & ((1 << (8 * size)) - 1)).to_bytes(size, 'little'))
+            # A %rip operand is relative to the end of the instruction, past
+            # the immediate.
+            if len(self.current.relocs) > relocations:
+                offset, name, kind, addend = self.current.relocs[-1]
+                self.current.relocs[-1] = (offset, name, kind, addend - size)
+            return
         if base in ('xadd', 'cmpxchg'):
             r, _ = self.reg(args[0]); self.modrm(b'\x0f' + bytes([0xc1 if base == 'xadd' else 0xb1]), r, args[1], width, prefix); return
         opcodes = {'mov': (0x88, 0x8a), 'add': (0x00, 0x02), 'sub': (0x28, 0x2a), 'cmp': (0x38, 0x3a), 'xor': (0x30, 0x32), 'test': (0x84, None), 'xchg': (0x86, None)}
@@ -1373,10 +1381,11 @@ def main():
         valid |= {f'dynrt_{base}_hooks.o', f'dynrt_{base}_hooks_release.o'}
     valid |= {'dynrt_aarch64_none_start.o', 'dynrt_aarch64_none_release.o'}
     valid |= {'dynrt_riscv64_none_sbi_start.o', 'dynrt_riscv64_none_sbi_release.o',
-              'dynrt_x86_64_none_hooks.o', 'dynrt_x86_64_none_hooks_release.o'}
+              'dynrt_x86_64_none_hooks.o', 'dynrt_x86_64_none_hooks_release.o',
+              'dynrt_x86_64_uefi_start.o', 'dynrt_x86_64_uefi_release.o'}
     if name not in valid:
         parser.error('unknown startup runtime output: ' + name)
-    if 'x86_64_none' in name:
+    if 'x86_64_none' in name or 'x86_64_uefi' in name:
         target, source = 'x86_64-none', 'none_x86_64_start.S'
     elif 'aarch64_none' in name:
         target, source = 'aarch64-none', 'none_aarch64_start.S'
@@ -1413,6 +1422,8 @@ def main():
         defines.add('DYN_NUCLEO_H753ZI')
     if '_hooks' in name:
         defines.add('DYN_RUNTIME_NONE')
+    if 'x86_64_uefi' in name:
+        defines.add('DYN_UEFI')
     if '_sbi' in name:
         defines.add('DYN_SUPERVISOR')
     if 'release' in name or ('shared' in name and target != 'x86_64-linux'):

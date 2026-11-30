@@ -334,8 +334,9 @@ A linker script cannot be combined with the format, and
 ## x86_64-none
 
 `--target x86_64-none` is 64-bit ring 0 with no operating system. It has
-no Dyn start runtime and no built-in board: give a board with `runtime =
-"none"` and `float = "none"` (the target never uses FP or SIMD registers,
+no built-in board, and its only Dyn start runtime is UEFI's (see
+[UEFI](#uefi)): give a board with `float = "none"` and either an EFI image
+or `runtime = "none"` (the target never uses FP or SIMD registers,
 so its runtime and the code it links save none and a kernel can leave SSE
 off). Its runtime objects are the hooks, the panic and trace machinery and
 `rep movsb`/`rep stosb` memory routines, with no `syscall` and no SSE
@@ -435,12 +436,44 @@ board, the exits, EL2 entry, the Image header and boot, runtime none and
 
 `image { region = "image", format = "efi" }` on an `x86_64-none` board makes
 the output a PE32+ EFI application (`--output BOOTX64.EFI`; the ELF is
-written beside it). `boards/uefi-x86_64.dcf` is such a board. The firmware
-loads it anywhere and applies its base relocations, one for each 64-bit
-address of the image the link writes (a 32-bit absolute address of the
-image is an error), and enters it through a stub the linker adds: the
-firmware's Microsoft x64 convention to Dyn's, with `rdi` and `rsi` kept for
-the firmware. The program's entry is an `export fn`:
+written beside it). The firmware loads it anywhere and applies its base
+relocations, one for each 64-bit address of the image the link writes (a
+32-bit absolute address of the image is an error), and enters it through a
+stub the linker adds: the firmware's Microsoft x64 convention to Dyn's, with
+`rdi` and `rsi` kept for the firmware.
+
+`boards/uefi-x86_64.dcf` (`--board uefi-x86_64`) runs an ordinary program
+with `main` on Dyn's UEFI start runtime:
+
+```sh
+dyn build app --board uefi-x86_64 --output disk/EFI/BOOT/BOOTX64.EFI
+qemu-system-x86_64 -machine q35 -m 256M -nographic \
+  -drive if=pflash,format=raw,readonly=on,file=OVMF_CODE.4m.fd \
+  -drive if=pflash,format=raw,file=OVMF_VARS.4m.fd -drive format=raw,file=fat:rw:disk
+```
+
+The runtime (`_start`, which the stub calls with the image handle and the
+system table):
+
+- keeps the image handle and the system table, which
+  `core/arch/x86_64/uefi`'s `uefi.firmware()` returns;
+- moves to the board's stack (1 MiB reserved in the image), so the stack
+  limit word starts at its bottom and an overflow prints `stack overflow`;
+- turns off the five-minute watchdog the firmware arms for a boot option;
+- with `heap { boot = true }`, takes the arena heap from boot services: the
+  largest free range of the memory map, less 8 MiB (or half of a range under
+  16 MiB) left to the firmware, allocated as `EfiLoaderData`;
+- calls `main`. Standard output and error go to the firmware console
+  (`ConOut`, as UCS-2, with a carriage return before each line feed).
+
+The exit frees the heap and returns to the firmware with `Exit`:
+`EFI_SUCCESS` when `main` returns, an error status with the exit status in
+its low bits after a panic (101) or a stack overflow (104), which the boot
+manager or the shell reports. The program runs before `ExitBootServices`;
+it may call the firmware itself through `core/arch/x86_64/uefi`.
+
+A program that is its own entry uses a copy of the board with `runtime =
+"none"` and `entry = "efi_main"`; the entry is an `export fn`:
 
 ```dyn
 use uefi "core/arch/x86_64/uefi"
@@ -455,14 +488,16 @@ export fn entry "efi_main"(image: usize, table: usize) usize {
 ```
 
 It runs on the firmware's stack, so the stack limit word starts at 0 (no
-check). `core/arch/x86_64/uefi` calls the firmware: `print` (UCS-2 on
-`ConOut`), `largest_free` (the largest `EfiConventionalMemory` range of the
-memory map, for `mem.set_region`) and `reset`. Its `call2` to `call5` are
+check), and the console and exit are its hooks. `core/arch/x86_64/uefi`
+calls the firmware: `print` (UCS-2 on `ConOut`), `largest_free` (the
+largest `EfiConventionalMemory` range of the memory map, for
+`mem.set_region`), `reset` and `firmware`. Its `call2` to `call5` are
 `#asm` functions that put the arguments in `rcx`, `rdx`, `r8`, `r9` and the
 stack with 32 bytes of shadow space. The image cannot be laid out by a
 linker script. `tests/uefi.py` checks the headers, the stub and every
-relocation, and boots an image linked far above RAM, which OVMF must
-relocate, under QEMU with OVMF.
+relocation, and boots images linked far above RAM, which OVMF must
+relocate, under QEMU with OVMF: the start runtime's console, heap, exit
+status, panic and stack overflow, and an `efi_main` program.
 
 ## Memory
 

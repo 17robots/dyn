@@ -1,0 +1,163 @@
+#target(kernel: none, arch: x86_64)
+// The firmware calls of the UEFI start runtime (runtime/none_x86_64_start.S
+// built with DYN_UEFI, a board with image.format = "efi" and runtime "dyn"):
+// the watchdog, the heap, the console and the exit. The start runtime
+// stores the image handle and the system table here before anything else
+// runs. Other x86_64-none programs link none of it. Firmware functions take
+// the Microsoft x64 convention, which uefi_call4 and uefi_call5 bridge.
+pub dyn_uefi_image: usize
+pub dyn_uefi_table: usize
+// The heap's pages (AllocatePages), freed again at exit.
+uefi_heap_start: usize
+uefi_heap_pages: usize
+// Words, so that each descriptor is 8-byte aligned.
+uefi_map: [2048]u64
+
+// EFI_SYSTEM_TABLE and EFI_BOOT_SERVICES offsets.
+const uefi_con_out: usize = 64
+const uefi_boot_services: usize = 96
+const uefi_output_string: usize = 8
+const uefi_allocate_pages: usize = 40
+const uefi_free_pages: usize = 48
+const uefi_get_memory_map: usize = 56
+const uefi_exit_service: usize = 216
+const uefi_set_watchdog: usize = 256
+// EfiConventionalMemory, EfiLoaderData, AllocateAddress.
+const uefi_conventional: u32 = 7
+const uefi_loader_data: usize = 2
+const uefi_allocate_address: usize = 2
+// Bytes of the largest free range the heap leaves to the firmware.
+const uefi_firmware_share: usize = 8 * 1024 * 1024
+
+fn uefi_word(address: usize) usize {
+  return #cast(*const usize, address).*
+}
+
+// function(a, b, c, d) with the firmware's convention: the parameters
+// arrive in rdi, rsi, rdx, rcx and r8; rsp is 8 past a 16-byte boundary,
+// so one push aligns it, then 32 bytes of shadow space.
+fn uefi_call4(function: usize, a: usize, b: usize, c: usize, d: usize) usize {
+  #asm({
+    "push rbp"
+    "mov rbp, rsp"
+    "sub rsp, 32"
+    "mov rax, rdi"
+    "mov r9, r8"
+    "mov r8, rcx"
+    "mov rcx, rsi"
+    "call rax"
+    "leave"
+    "ret"
+  })
+}
+fn uefi_call5(function: usize, a: usize, b: usize, c: usize, d: usize, e: usize) usize {
+  #asm({
+    "push rbp"
+    "mov rbp, rsp"
+    "sub rsp, 48"
+    "mov qword ptr [rsp + 32], r9"
+    "mov rax, rdi"
+    "mov r9, r8"
+    "mov r8, rcx"
+    "mov rcx, rsi"
+    "call rax"
+    "leave"
+    "ret"
+  })
+}
+
+// Before main: turns off the watchdog the firmware arms for a boot option
+// (five minutes), and with heap_boot takes the heap from boot services:
+// the largest free range of the memory map, less 8 MiB (or half, when it is
+// smaller than 16 MiB) for the firmware, allocated as EfiLoaderData.
+pub fn dyn_uefi_setup(heap_boot: usize) {
+  services := uefi_word(dyn_uefi_table + uefi_boot_services)
+  _ = uefi_call4(uefi_word(services + uefi_set_watchdog), 0, 0, 0, 0)
+  if heap_boot == 0 { return }
+  size := uefi_map.len * 8
+  key: usize = 0
+  descriptor_size: usize = 0
+  version: u32 = 0
+  status := uefi_call5(uefi_word(services + uefi_get_memory_map), #cast(usize, &size), #cast(usize, &uefi_map[0]),
+    #cast(usize, &key), #cast(usize, &descriptor_size), #cast(usize, &version))
+  if status != 0 || descriptor_size < 40 { return }
+  best_start: usize = 0
+  best_pages: usize = 0
+  at: usize = 0
+  for at + descriptor_size <= size {
+    entry := #cast(usize, &uefi_map[0]) + at
+    pages := #cast(*const usize, entry + 24).*
+    if #cast(*const u32, entry).* == uefi_conventional && pages > best_pages {
+      best_start = #cast(*const usize, entry + 8).*
+      best_pages = pages
+    }
+    at += descriptor_size
+  }
+  share := uefi_firmware_share / 4096
+  if best_pages < 2 * share { share = best_pages / 2 }
+  pages := best_pages - share
+  if pages == 0 { return }
+  address := best_start + share * 4096
+  if uefi_call4(uefi_word(services + uefi_allocate_pages), uefi_allocate_address, uefi_loader_data, pages,
+    #cast(usize, &address)) != 0 {
+    return
+  }
+  uefi_heap_start = address
+  uefi_heap_pages = pages
+}
+
+pub fn dyn_uefi_heap_start() usize {
+  return uefi_heap_start
+}
+
+pub fn dyn_uefi_heap_end() usize {
+  return uefi_heap_start + uefi_heap_pages * 4096
+}
+
+// Writes to the firmware console (ConOut) as UCS-2: each byte below 0x80
+// as itself with a carriage return before each line feed, every other UTF-8
+// sequence as U+FFFD.
+pub fn dyn_uefi_console_write(data: *const u8, size: usize) {
+  if dyn_uefi_table == 0 || size == 0 { return }
+  out := uefi_word(dyn_uefi_table + uefi_con_out)
+  if out == 0 { return }
+  output := uefi_word(out + uefi_output_string)
+  buffer: [130]u16
+  used: usize = 0
+  for byte in #slice(data, size) {
+    if byte == 10 {
+      buffer[used] = 13
+      used += 1
+    }
+    if byte < 0x80 {
+      buffer[used] = byte
+      used += 1
+    } else if byte >= 0xc0 {
+      buffer[used] = 0xfffd
+      used += 1
+    }
+    if used >= buffer.len - 2 {
+      buffer[used] = 0
+      _ = uefi_call4(output, out, #cast(usize, &buffer[0]), 0, 0)
+      used = 0
+    }
+  }
+  if used > 0 {
+    buffer[used] = 0
+    _ = uefi_call4(output, out, #cast(usize, &buffer[0]), 0, 0)
+  }
+}
+
+// Frees the heap and returns to the firmware with Exit: EFI_SUCCESS for
+// status 0, else an error status, the top bit with the status in the low
+// bits (0x8000000000000065 for a panic's 101).
+pub fn dyn_uefi_exit(status: i32) {
+  services := uefi_word(dyn_uefi_table + uefi_boot_services)
+  if uefi_heap_pages != 0 {
+    _ = uefi_call4(uefi_word(services + uefi_free_pages), uefi_heap_start, uefi_heap_pages, 0, 0)
+    uefi_heap_pages = 0
+  }
+  code: usize = 0
+  if status != 0 { code = 0x8000000000000000 | #cast(usize, #cast(u32, status)) }
+  _ = uefi_call4(uefi_word(services + uefi_exit_service), dyn_uefi_image, code, 0, 0)
+}

@@ -416,6 +416,9 @@ int dyn_link_executable_objects(const DynContext *context,
     snprintf(bare_runtime, sizeof(bare_runtime), "%s%s.o", base,
              board->runtime_none ? (release ? "_hooks_release" : "_hooks") : (release ? "_release" : "_start"));
     runtime_name = bare_runtime;
+    /* x86_64-none's start runtime is UEFI's: an EFI image with runtime "dyn". */
+    if (board->efi_image && !board->runtime_none)
+      runtime_name = release ? "dynrt_x86_64_uefi_release.o" : "dynrt_x86_64_uefi_start.o";
   }
   if (snprintf(runtime, sizeof(runtime), "%s/%s", executable, runtime_name) >=
       (int)sizeof(runtime))

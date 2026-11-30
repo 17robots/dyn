@@ -1,6 +1,17 @@
 #!/usr/bin/env python3
 """image.format = "efi": an x86_64-none build is a PE32+ EFI application.
 
+Dyn's UEFI start runtime (the shipped uefi-x86_64 board, runtime "dyn"): a
+program with main prints to the firmware console, takes an arena from the
+heap boot services gave it and reads the system table through
+uefi.firmware(); under OVMF it returns to the firmware's boot manager with
+EFI_SUCCESS, a panic prints its message (and trace in debug) and returns
+an error status with 101 in it (BdsDxe reports it), and a stack overflow
+on the runtime's stack prints `stack overflow` and returns 104. Debug and
+release, the image linked far above RAM.
+
+Runtime "none" (a copy of the board with entry efi_main):
+
 The headers say PE32+, EFI application, x86-64; every section is on a page
 in memory and on 512 bytes in the file; the entry is the linker's stub
 (Microsoft x64 to System V: rdi and rsi saved, rcx and rdx moved, a call to
@@ -12,11 +23,14 @@ firmware console, takes an arena from the memory map
 release. Another target is an error."""
 import os
 from pathlib import Path
+import re
+import select
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = Path(os.environ.get('BUILD', ROOT / 'build')).resolve()
@@ -75,6 +89,75 @@ export fn entry "efi_main"(image: usize, table: usize) usize {
 '''
 
 
+MAIN = '''use io "heap/io"
+use mem "heap/mem"
+use uefi "core/arch/x86_64/uefi"
+
+fn main() {
+  io.println("hello from the Dyn UEFI runtime")
+  arena := mem.arena_alloc(64 * 1024 * 1024)
+  bytes := mem.push_bytes(arena, 64)
+  bytes[5] = 7
+  io.println("arena byte {}", bytes[5])
+  firmware := uefi.firmware()
+  io.println("firmware {} {}", firmware.image != 0, firmware.table != 0)
+  io.println("relocated {}", #cast(usize, &firmware) < 0x7f0000000000)
+}
+'''
+
+PANIC = '''use io "heap/io"
+
+fn inner(n: u32) u32 {
+  if n == 3 { #panic("uefi boom") }
+  return n
+}
+
+fn main() {
+  io.println("{}", inner(3))
+}
+'''
+
+OVERFLOW = '''use io "heap/io"
+
+fn deep(n: u64) u64 {
+  buffer: [256]u64
+  buffer[n % 256] = n
+  return deep(n + 1) + buffer[3]
+}
+
+fn main() {
+  io.println("{}", deep(0))
+}
+'''
+
+
+def boot_until_done(qemu, code, variables, disk):
+    """Boots disk under OVMF until the boot manager moves on from it, and
+    returns the console text. The runtime returns to the firmware, so QEMU
+    keeps running: stop it once BdsDxe has reported the boot option."""
+    process = subprocess.Popen([qemu, '-machine', 'q35', '-m', '256M', '-nographic', '-no-reboot', '-net', 'none',
+                                '-drive', f'if=pflash,format=raw,readonly=on,file={code}',
+                                '-drive', f'if=pflash,format=raw,file={variables}',
+                                '-drive', f'format=raw,file=fat:rw:{disk}'],
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    text = b''
+    deadline = time.monotonic() + 120
+    try:
+        while time.monotonic() < deadline:
+            ready, _, _ = select.select([process.stdout], [], [], 1)
+            if ready:
+                chunk = process.stdout.read1(4096)
+                if not chunk:
+                    break
+                text += chunk
+            if b'starting Boot0000' in text or b'No bootable option' in text:
+                break
+    finally:
+        process.kill()
+        process.wait()
+    return text.decode(errors='replace').replace('\r', '')
+
+
 def pe(path):
     data = Path(path).read_bytes()
     assert data[:2] == b'MZ'
@@ -112,7 +195,9 @@ with tempfile.TemporaryDirectory() as directory:
     app = work / 'app'
     app.mkdir()
     (app / 'main.dyn').write_text(APP)
-    shipped = ROOT / 'boards/uefi-x86_64.dcf'
+    # The efi_main program runs with runtime "none" on copies of the board.
+    shipped = work / 'none.dcf'
+    shipped.write_text((ROOT / 'boards/uefi-x86_64.dcf').read_text() + 'runtime = "none"\nentry = "efi_main"\n')
     high = work / 'high.dcf'
     high.write_text(shipped.read_text().replace('origin = 0x400000', 'origin = 0x7f0000000000'))
     code = next((p for p in OVMF if p.exists()), None)
@@ -167,6 +252,44 @@ with tempfile.TemporaryDirectory() as directory:
             expect(out.returncode == 33 and 'hello from the UEFI console\n' in text and
                    'dyn efi: console status 0\nfree memory true\narena byte 7\nrelocated true\n' in text,
                    f'OVMF {mode}: status {out.returncode} {text[-400:]!r}')
+    # Dyn's UEFI start runtime: the shipped board, and the image far above RAM.
+    runtime_high = work / 'runtime-high.dcf'
+    runtime_high.write_text((ROOT / 'boards/uefi-x86_64.dcf').read_text().replace('origin = 0x400000',
+                                                                                 'origin = 0x7f0000000000'))
+    for name, source in (('main', MAIN), ('panic', PANIC), ('overflow', OVERFLOW)):
+        (work / name).mkdir()
+        (work / name / 'main.dyn').write_text(source)
+        for mode in ([], ['--release']):
+            for board in ('uefi-x86_64', runtime_high):
+                label = f'runtime {name} {"release" if mode else "debug"} {"high" if board == runtime_high else "shipped"}'
+                disk = work / f'disk-{name}{len(mode)}{board == runtime_high}'
+                target = disk / 'EFI/BOOT/BOOTX64.EFI'
+                target.parent.mkdir(parents=True)
+                result = subprocess.run([DYN, 'build', work / name, '--board', board, *mode, '--quiet', '--output',
+                                         target], capture_output=True, text=True, timeout=180)
+                expect(result.returncode == 0, f'{label}: build {result.stderr}')
+                if result.returncode:
+                    continue
+                data, h = pe(target)
+                stub = at_rva(data, h['sections'], h['entry'], 24)
+                expect(stub is not None and stub[12] == 0xe8, f'{label}: entry stub')
+                if not (code and qemu and board == runtime_high):
+                    continue
+                Path(f'{target}.elf').unlink()
+                variables = work / f'vars-{name}{len(mode)}.fd'
+                shutil.copy(code.with_name(code.name.replace('CODE', 'VARS')) if 'CODE' in code.name else code, variables)
+                text = boot_until_done(qemu, code, variables, disk)
+                failed = re.search(r'failed to start Boot0002 .*: ([0-9A-Fa-f]+)', text)
+                status = int(failed.group(1), 16) if failed else 0
+                if name == 'main':
+                    expect(status == 0 and 'hello from the Dyn UEFI runtime\narena byte 7\nfirmware true true\n'
+                           'relocated true\n' in text, f'{label}: {text[-600:]!r}')
+                elif name == 'panic':
+                    expect(status == 101 and 'uefi boom\n' in text and ('at inner (' in text) == (not mode),
+                           f'{label}: {text[-600:]!r}')
+                else:
+                    expect(status == 104 and 'stack overflow\n' in text, f'{label}: {text[-600:]!r}')
+                print(f'uefi: {label}: status {status}', flush=True)
     rv = work / 'rv.dcf'
     rv.write_text((ROOT / 'boards/qemu-virt-riscv64.dcf').read_text().replace(
         'image { region = "ram" }', 'image { region = "ram", format = "efi" }'))
@@ -178,4 +301,5 @@ with tempfile.TemporaryDirectory() as directory:
 
 if failures:
     sys.exit(1)
-print('PASS uefi: PE32+ headers, sections, entry stub, base relocations, OVMF boot')
+print('PASS uefi: PE32+ headers, sections, entry stub, base relocations, OVMF boot; the UEFI start runtime '
+      '(console, heap, firmware(), exit status, panic, stack overflow)')

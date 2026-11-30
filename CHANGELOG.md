@@ -127,6 +127,17 @@ aarch64 and riscv64 in debug and release (see the constant-time guide).
   build): zeroing a local of 257 to 4096 bytes used `rep stosb` without
   telling the register allocator that it takes `rdi`, `rcx` and `rax`, so
   a value kept there (a parameter, say) was lost.
+- New UEFI start runtime for `x86_64-none` EFI applications: an ordinary
+  program with `main` builds with `--board uefi-x86_64`. The runtime keeps
+  the image handle and system table (`uefi.firmware()` in
+  `core/arch/x86_64/uefi`), runs on a 1 MiB stack of its own with stack
+  checks, turns off the firmware watchdog, takes the arena heap from boot
+  services (`heap { boot = true }`), prints to the firmware console and
+  returns to the firmware with `Exit` (an error status carrying 101 after a
+  panic, 104 after a stack overflow). **Changed:** the shipped
+  `uefi-x86_64` board now uses this runtime; a program with its own
+  `efi_main` and hooks uses a copy with `runtime = "none"` and
+  `entry = "efi_main"`.
 
 ## 0.1.0-preview.52
 

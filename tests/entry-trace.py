@@ -99,7 +99,11 @@ with tempfile.TemporaryDirectory() as directory:
     disk = work / 'disk'
     image = disk / 'EFI/BOOT/BOOTX64.EFI'
     image.parent.mkdir(parents=True)
-    result = subprocess.run([DYN, 'build', 'x86', '--board', 'uefi-x86_64', '--quiet', '--output', image], cwd=work,
+    # The shipped UEFI board starts Dyn's runtime; this program is its own
+    # efi_main with hooks.
+    (work / 'uefi.dcf').write_text((ROOT / 'boards/uefi-x86_64.dcf').read_text() +
+                                   'runtime = "none"\nentry = "efi_main"\n')
+    result = subprocess.run([DYN, 'build', 'x86', '--board', 'uefi.dcf', '--quiet', '--output', image], cwd=work,
                             capture_output=True, text=True, timeout=180)
     expect(result.returncode == 0, f'x86 build: {result.stderr}')
     if result.returncode == 0 and shutil.which('llvm-objdump'):

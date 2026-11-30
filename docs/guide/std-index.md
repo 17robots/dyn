@@ -386,6 +386,7 @@ needs an operating system.
 
 - `struct System { image: usize, table: usize, }`: What efi_main receives.
 - `fn system(image: usize, table: usize) System`
+- `fn firmware() System`: The image handle and system table Dyn's UEFI start runtime kept (a board with runtime "dyn", such as uefi-x86_64);
 - `const Success: usize = 0`: EFI_STATUS values: 0 is success;
 - `const BufferTooSmall: usize = 0x8000000000000005`
 - `fn print(firmware: *const System, text: []const u8) usize`: Writes text to the firmware console (ConOut), as UCS-2: each byte below 0x80 as itself, every other UTF-8 sequence as U+FFFD.
