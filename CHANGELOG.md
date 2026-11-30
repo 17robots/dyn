@@ -16,8 +16,8 @@ servers so they pick up the new `dyn`.
 
 ### Performance
 
-Release code only; no language or library change. Cycles are `perf stat`
-user cycles, the minimum of several interleaved runs.
+The backend changes affect release code only. Cycles are `perf stat` user
+cycles, the minimum of several interleaved runs.
 
 - `try f()` and `f() catch ...` on a small `T!E` or `!E` function inline,
   including across modules, and fold to a branch: each `return` and `fail`
@@ -62,6 +62,42 @@ user cycles, the minimum of several interleaved runs.
   of a copy, an `and` and a `test`. 2-7% fewer instructions on the
   lang-compare programs, 2-4% fewer cycles at `--opt-level 3`; DNA's
   release `.text` shrinks 0.7%.
+
+Library changes, measured on a Ryzen 9 9950X, release builds. Everything
+that handles secrets stays constant time: `tests/crypto-ct.py` traces every primitive on x86_64,
+aarch64 and riscv64 in debug and release (see the constant-time guide).
+
+- `core/crypto/aesgcm` is about 5,000 times faster. With AES-NI and
+  PCLMULQDQ (x86_64) or AES and PMULL (aarch64 Linux, macOS, iOS, bare
+  metal), routines in the runtime seal 16 KiB at 3 to 3.8 GB/s and 64 bytes in
+  about 200 ns, against 0.75 MB/s before; the runtime asks the CPU once. Other
+  CPUs and targets, Windows on Arm and `--no-float` builds use bitsliced
+  AES and multiply-based GHASH (after BearSSL): 130 MB/s.
+- X25519 takes 30 µs instead of 646, Ed25519 signing 83 µs instead of 2.1
+  ms and verification 125 µs instead of 3.3 ms. `core/crypto/curve25519`
+  now holds five 51-bit limbs (`Field.limbs` is `[5]u64`) and multiplies
+  with 128-bit products, written with `#asm` on x86_64, aarch64 and
+  riscv64; it gains pointer forms (`multiply_to`, `square_to`, `add_to`,
+  `sub_to`, `multiply_small_to`, `negate_to`, `assign`) that avoid copying
+  values. `core/crypto/core` gains `Wide`, `multiply_add`, `multiply_wide`,
+  `add_wide` and `shift_right` for 128-bit arithmetic.
+- `core/crypto/p256` signs a hash in 0.12 ms instead of 90 ms and verifies
+  in 0.5 ms instead of 170 ms: Montgomery arithmetic over 32-bit limbs,
+  complete projective formulas, a fixed comb for the generator and 4-bit
+  windows for other points, every table read in full.
+- `heap/encoding/base64` decodes eight characters at a time with mask
+  arithmetic: 680 MB/s instead of 151, still without a branch or an address
+  that depends on the data.
+- `html.print` finds the braces of its template eight bytes at a time, and
+  `html.template` reads a template once into an `html.Template` that
+  `html.render` writes with the same rules; the program keeps the template,
+  nothing is cached for it. HTML escaping takes eight bytes at a time
+  throughout, about 1.5 times as fast on text with few entities. The
+  `projects/htmx-tasks` list (100 rows) serves 81k requests/s instead of
+  60k with `print`, 102k with templates.
+- `json.text` checks UTF-8 and finds the bytes to escape in one pass and
+  writes text that needs no escape in one step: a 50-object list writes in
+  5.1 µs instead of 6.5.
 
 ## 0.1.0-preview.52
 
