@@ -24,6 +24,12 @@ servers so they pick up the new `dyn`.
   charge. DCF's number reader no longer calls five of its eleven bounds
   tested reads. The lang-compare parser runs 2-4% fewer cycles at O2 and
   O3, the DCF reader 1-3%; DNA's release `.text` grows 2%.
+- A copy loop (`slice.copy`, `fmt.write`, `for i in 0..n { d[i] = s[i] }`)
+  of 32 to 1023 bytes between ranges that do not overlap moves 16 bytes at
+  a time on x86-64 instead of starting `rep movsb`, which costs 20 to 30
+  cycles to start: writing 32- to 192-byte pieces with `fmt.write` takes a
+  third of the time. Overlapping and larger copies, and `--no-float`
+  builds, keep `rep movsb`.
 - Compiling a project in which any file uses reflection no longer hashes
   every source's text once per module to key the module caches; the text
   is hashed once. DNA's release build takes 20% less CPU time than with

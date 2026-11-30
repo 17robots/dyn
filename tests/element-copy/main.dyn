@@ -62,6 +62,34 @@ fn main() {
   for i in 0..copies.len {
     total = total * 3 + #cast(u64, copies[i])
   }
+  // Longer copies: 16 bytes at a time below 1024 bytes, rep movsb from
+  // there, and the same lengths overlapping either way.
+  large: [2400]u8
+  target: [2400]u8
+  for i in 0..large.len {
+    large[i] = #cast(u8, i * 13 + 1)
+  }
+  for step in 0..90 {
+    n := 32 + step * 11 + step % 3
+    if step >= 60 {
+      n = 960 + step
+    }
+    for i in 0..target.len {
+      target[i] = 0
+    }
+    copy_bytes(target[7..], large[3 + step..], n)
+    total = total * 7 + checksum(target[..])
+  }
+  for distance in 1..48 {
+    for i in 0..target.len {
+      target[i] = #cast(u8, i * 5)
+    }
+    length := 40 + distance * 23
+    copy_bytes(target[distance..], target[..], length)
+    total = total * 7 + checksum(target[..])
+    copy_bytes(target[..], target[distance * 9..], length)
+    total = total * 7 + checksum(target[..])
+  }
   io.println("{}", total)
   // A destination shorter than the count fails at its first missing index.
   if program.args.len > 1 {

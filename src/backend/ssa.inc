@@ -12479,7 +12479,9 @@ static void ssa_sum_emit(SsaEmit *e, SsaValue *v) {
   ssa_put(e, v, X_RCX);
 }
 /* SO_COPYN: c bytes from b to a with the result of a forward byte loop,
-   overlap included. rep movsb from 32 bytes. Below that, disjoint ranges
+   overlap included. Disjoint ranges of 32 to 1023 bytes move 16 bytes at a
+   time; larger or overlapping ones, and every one under --no-float, use
+   rep movsb from 32 bytes. Below that, disjoint ranges
    copy 8 or 4 bytes at a time, the last move overlapping the one before;
    overlapping ranges go one byte at a time. RAX and R11 carry the data. */
 static void ssa_copy_bytes(SsaEmit *e, SsaValue *v) {
@@ -12517,7 +12519,35 @@ static void ssa_copy_bytes(SsaEmit *e, SsaValue *v) {
   CODE(0x0f, 0x85); word(ctx, (uint32_t)((int64_t)bytes - (int64_t)(ctx->text.n + 4)));
   byte(ctx, 0xe9); size_t done_tail = ctx->text.n; word(ctx, 0);
   patch_word(ctx, large, (uint32_t)(ctx->text.n - large - 4));
+  size_t done_vector = SIZE_MAX;
+  if (!ctx->no_float) {
+    /* 32 to 1023 disjoint bytes: the last 32 first, then 32 at a time from
+       the start with unaligned 16-byte moves. rep movsb costs a fixed 20 to
+       30 cycles to start, which dominated short string writes. */
+    unsigned x = SSA_XS1 - X_XMM0;
+    CODE(0x48, 0x81, 0xf9); word(ctx, 1024); CODE(0x0f, 0x83); size_t huge = ctx->text.n; word(ctx, 0); /* cmp rcx, 1024; jae */
+    CODE(0x48, 0x89, 0xf8, 0x48, 0x29, 0xf0, 0x48, 0x39, 0xc8, 0x0f, 0x82);            /* rax = rdi - rsi; cmp rax, rcx; jb */
+    size_t overlap3 = ctx->text.n; word(ctx, 0);
+    CODE(0x48, 0x89, 0xf0, 0x48, 0x29, 0xf8, 0x48, 0x39, 0xc8, 0x0f, 0x82);            /* rax = rsi - rdi; cmp rax, rcx; jb */
+    size_t overlap4 = ctx->text.n; word(ctx, 0);
+    for (int32_t at = -32; at < 0; at += 16) {
+      x86_mem_op(ctx, 0xf3, false, OP2(0x0f, 0x6f), x, (SsaMemory){X_RSI, X_RCX, 1, at}, false); /* movdqu */
+      x86_mem_op(ctx, 0xf3, false, OP2(0x0f, 0x7f), x, (SsaMemory){X_RDI, X_RCX, 1, at}, false);
+    }
+    size_t vector = ctx->text.n;
+    for (int32_t at = 0; at < 32; at += 16) {
+      x86_mem_op(ctx, 0xf3, false, OP2(0x0f, 0x6f), x, (SsaMemory){X_RSI, -1, 1, at}, false);
+      x86_mem_op(ctx, 0xf3, false, OP2(0x0f, 0x7f), x, (SsaMemory){X_RDI, -1, 1, at}, false);
+    }
+    CODE(0x48, 0x83, 0xc6, 0x20, 0x48, 0x83, 0xc7, 0x20, 0x48, 0x83, 0xe9, 0x20);     /* rsi += 32; rdi += 32; rcx -= 32 */
+    CODE(0x48, 0x83, 0xf9, 0x20, 0x0f, 0x87); word(ctx, (uint32_t)((int64_t)vector - (int64_t)(ctx->text.n + 4))); /* cmp 32; ja */
+    byte(ctx, 0xe9); done_vector = ctx->text.n; word(ctx, 0);
+    patch_word(ctx, huge, (uint32_t)(ctx->text.n - huge - 4));
+    patch_word(ctx, overlap3, (uint32_t)(ctx->text.n - overlap3 - 4));
+    patch_word(ctx, overlap4, (uint32_t)(ctx->text.n - overlap4 - 4));
+  }
   CODE(0xf3, 0xa4);                                                                    /* rep movsb */
+  if (done_vector != SIZE_MAX) patch_word(ctx, done_vector, (uint32_t)(ctx->text.n - done_vector - 4));
   patch_word(ctx, done_words, (uint32_t)(ctx->text.n - done_words - 4));
   patch_word(ctx, done_halves, (uint32_t)(ctx->text.n - done_halves - 4));
   patch_word(ctx, done_bytes, (uint32_t)(ctx->text.n - done_bytes - 4));
