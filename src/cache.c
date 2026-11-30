@@ -186,54 +186,24 @@ static uint64_t hash_project_sources(uint64_t hash, const DynSources *sources) {
   return hash;
 }
 
+/* The runtime objects the link takes (dyn_runtime_objects, as codegen.c
+   picks them): on bare metal the board's choice of the UEFI, hooks or SBI
+   runtime, not just the target's. */
 static uint64_t hash_runtime(uint64_t hash, const DynOptions *options,
                              const char *compiler_path) {
-  const char *start = options->release ? "dynrt_release.o" : "dynrt_start.o";
-  const char *support = "dynrt_support.o";
-  if (!strcmp(options->target, "aarch64-linux") || !strcmp(options->target, "aarch64-android")) {
-    start = options->release ? "dynrt_aarch64_release.o" : "dynrt_aarch64_start.o";
-    support = "dynrt_aarch64_support.o";
-  } else if (!strcmp(options->target, "aarch64-macos") || !strcmp(options->target, "aarch64-ios") ||
-             !strcmp(options->target, "aarch64-ios-simulator")) {
-    start = "dynrt_macos_start.o"; support = "dynrt_macos_support.o";
-  } else if (!strcmp(options->target, "x86_64-macos") || !strcmp(options->target, "x86_64-ios-simulator")) {
-    start = "dynrt_macos_x64_start.o"; support = "dynrt_macos_x64_support.o";
-  } else if (!strcmp(options->target, "aarch64-windows")) {
-    start = "dynrt_windows_arm64_start.o"; support = "dynrt_windows_arm64_support.o";
-  } else if (!strcmp(options->target, "aarch64-none")) {
-    start = options->release ? "dynrt_aarch64_none_release.o" : "dynrt_aarch64_none_start.o";
-    support = "dynrt_aarch64_none_support.o";
-  } else if (!strcmp(options->target, "riscv64-none")) {
-    start = options->release ? "dynrt_riscv64_none_release.o" : "dynrt_riscv64_none_start.o";
-    support = "dynrt_riscv64_none_support.o";
-  } else if (!strcmp(options->target, "riscv32-none-soft")) {
-    start = options->release ? "dynrt_riscv32_none_soft_release.o" : "dynrt_riscv32_none_soft_start.o";
-    support = "dynrt_riscv32_none_soft_support.o";
-  } else if (!strcmp(options->target, "riscv32-none")) {
-    start = options->release ? "dynrt_riscv32_none_release.o" : "dynrt_riscv32_none_start.o";
-    support = "dynrt_riscv32_none_support.o";
-  } else if (!strcmp(options->target, "thumbv7em-none-nucleo-h753zi")) {
-    start = options->release ? "dynrt_nucleo_h753zi_release.o" : "dynrt_nucleo_h753zi_start.o";
-    support = "dynrt_nucleo_h753zi_support.o";
-  } else if (!strcmp(options->target, "thumbv7em-none-soft")) {
-    start = options->release ? "dynrt_thumbv7em_none_soft_release.o" : "dynrt_thumbv7em_none_soft_start.o";
-    support = "dynrt_thumbv7em_none_soft_support.o";
-  } else if (!strcmp(options->target, "thumbv7em-none")) {
-    start = options->release ? "dynrt_thumbv7em_none_release.o" : "dynrt_thumbv7em_none_start.o";
-    support = "dynrt_thumbv7em_none_support.o";
-  } else if (!strcmp(options->target, "riscv64-linux")) {
-    start = options->release ? "dynrt_riscv64_release.o" : "dynrt_riscv64_start.o";
-    support = "dynrt_riscv64_support.o";
-  } else if (!strcmp(options->target, "x86_64-windows")) {
-    start = "dynrt_windows_start.o"; support = "dynrt_windows_support.o";
-  }
+  const DynTarget *target = dyn_target_find(options->target);
+  if (!target) return 0;
+  DynRuntimeObjects objects;
+  dyn_runtime_objects(target->name, target->kernel, target->arch, (const DynBoard *)options->optimization.board,
+                      options->release, &objects);
   const char *slash = strrchr(compiler_path, '/');
   if (!slash) return 0;
   size_t directory = (size_t)(slash - compiler_path);
   if (directory > 4000) return 0;
-  bool darwin = strstr(options->target, "-macos") != NULL || strstr(options->target, "-ios") != NULL;
-  const char *names[] = {start, support, "libSystem.tbd"};
-  for (size_t i = 0; hash && i < (darwin ? 3u : 2u); ++i) {
+  bool darwin = !strcmp(target->kernel, "darwin");
+  const char *names[] = {objects.start, objects.support, objects.firmware, "libSystem.tbd"};
+  for (size_t i = 0; hash && i < (darwin ? 4u : 3u); ++i) {
+    if (!names[i][0]) continue;
     char path[4096];
     int n = snprintf(path, sizeof(path), "%.*s/%s", (int)directory, compiler_path, names[i]);
     if (n < 0 || (size_t)n >= sizeof(path)) return 0;
@@ -241,7 +211,7 @@ static uint64_t hash_runtime(uint64_t hash, const DynOptions *options,
       n = snprintf(path, sizeof(path), "%.*s/../lib/dyn/%s", (int)directory, compiler_path, names[i]);
       if (n < 0 || (size_t)n >= sizeof(path)) return 0;
     }
-    if (i == 2) {
+    if (i == 3) {
       bool present = !access(path, R_OK);
       hash = hash_bytes(hash, &present, sizeof(present));
       if (!present) continue; /* Matches the linker's optional system stub. */

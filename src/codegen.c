@@ -379,79 +379,29 @@ int dyn_link_executable_objects(const DynContext *context,
   if (!slash)
     return 2;
   *slash = 0;
-  const char *runtime_name =
-      !strcmp(dyn_context_target(context)->kernel, "windows")
-          ? (!strcmp(dyn_context_target(context)->arch, "aarch64") ? "dynrt_windows_arm64_start.o" : "dynrt_windows_start.o")
-      : !strcmp(dyn_context_target(context)->kernel, "darwin")
-          ? (!strcmp(dyn_context_target(context)->arch, "x86_64") ? "dynrt_macos_x64_start.o" : "dynrt_macos_start.o")
-      : !strcmp(dyn_context_target(context)->kernel, "none")
-          ? (!strcmp(dyn_context_target(context)->arch, "riscv32")
-                 ? (release ? "dynrt_riscv32_none_release.o" : "dynrt_riscv32_none_start.o")
-             : !strcmp(dyn_context_target(context)->arch, "thumbv7em")
-                 ? (release ? "dynrt_thumbv7em_none_release.o" : "dynrt_thumbv7em_none_start.o")
-                 : (release ? "dynrt_riscv64_none_release.o" : "dynrt_riscv64_none_start.o"))
-      : !strcmp(dyn_context_target(context)->arch, "aarch64")
-          ? (release ? "dynrt_aarch64_release.o" : "dynrt_aarch64_start.o")
-          : !strcmp(dyn_context_target(context)->arch, "riscv64") ? (release ? "dynrt_riscv64_release.o" : "dynrt_riscv64_start.o")
-          : (release ? "dynrt_release.o" : "dynrt_start.o");
   bool nucleo = !strcmp(dyn_context_target(context)->name, "thumbv7em-none-nucleo-h753zi");
   const DynBoard *board = context->optimization ? (const DynBoard *)context->optimization->board : NULL;
   if (!board && !strcmp(dyn_context_target(context)->name, "x86_64-none")) {
     fprintf(stderr, "error: x86_64-none has no built-in board: link with --board FILE.dcf\n");
     return 2;
   }
-  bool rv32_soft = !strcmp(dyn_context_target(context)->name, "riscv32-none-soft");
-  bool thumb_soft = !strcmp(dyn_context_target(context)->name, "thumbv7em-none-soft");
-  if (thumb_soft) runtime_name = release ? "dynrt_thumbv7em_none_soft_release.o" : "dynrt_thumbv7em_none_soft_start.o";
-  if (rv32_soft) runtime_name = release ? "dynrt_riscv32_none_soft_release.o" : "dynrt_riscv32_none_soft_start.o";
-  if (nucleo) runtime_name = release ? "dynrt_nucleo_h753zi_release.o" : "dynrt_nucleo_h753zi_start.o";
-  /* A board picks the supervisor runtime (_sbi) or runtime "none" (_hooks):
-     dynrt_<target>[_sbi]{_start,_release}.o or ..._hooks[_release].o. */
-  char bare_runtime[96];
-  if (board && !nucleo) {
-    char base[64];
-    snprintf(base, sizeof(base), "dynrt_%s%s", board->target, board->supervisor ? "_sbi" : "");
-    for (char *c = base; *c; ++c)
-      if (*c == '-') *c = '_';
-    snprintf(bare_runtime, sizeof(bare_runtime), "%s%s.o", base,
-             board->runtime_none ? (release ? "_hooks_release" : "_hooks") : (release ? "_release" : "_start"));
-    runtime_name = bare_runtime;
-    /* An EFI image with runtime "dyn" starts with the UEFI start runtime
-       (x86_64-none's only one). */
-    if (board->efi_image && !board->runtime_none)
-      runtime_name = !strcmp(board->target, "aarch64-none")
-                         ? (release ? "dynrt_aarch64_uefi_release.o" : "dynrt_aarch64_uefi_start.o")
-                         : (release ? "dynrt_x86_64_uefi_release.o" : "dynrt_x86_64_uefi_start.o");
-  }
-  if (snprintf(runtime, sizeof(runtime), "%s/%s", executable, runtime_name) >=
+  /* The same objects key the build cache (cache.c hash_runtime). */
+  DynRuntimeObjects objects;
+  dyn_runtime_objects(dyn_context_target(context)->name, dyn_context_target(context)->kernel,
+                      dyn_context_target(context)->arch, board, release, &objects);
+  if (snprintf(runtime, sizeof(runtime), "%s/%s", executable, objects.start) >=
       (int)sizeof(runtime))
     return 2;
   if (access(runtime, R_OK) &&
       snprintf(runtime, sizeof(runtime), "%s/../lib/dyn/%s", executable,
-               runtime_name) >= (int)sizeof(runtime))
+               objects.start) >= (int)sizeof(runtime))
     return 2;
-  const char *support_name =
-      !strcmp(dyn_context_target(context)->kernel, "windows")
-          ? (!strcmp(dyn_context_target(context)->arch, "aarch64") ? "dynrt_windows_arm64_support.o" : "dynrt_windows_support.o")
-      : !strcmp(dyn_context_target(context)->kernel, "darwin")
-          ? (!strcmp(dyn_context_target(context)->arch, "x86_64") ? "dynrt_macos_x64_support.o" : "dynrt_macos_support.o")
-      : !strcmp(dyn_context_target(context)->kernel, "none")
-          ? (!strcmp(dyn_context_target(context)->arch, "riscv32") ? "dynrt_riscv32_none_support.o"
-             : !strcmp(dyn_context_target(context)->arch, "thumbv7em") ? "dynrt_thumbv7em_none_support.o"
-             : !strcmp(dyn_context_target(context)->arch, "x86_64") ? "dynrt_x86_64_none_support.o"
-             : !strcmp(dyn_context_target(context)->arch, "aarch64") ? "dynrt_aarch64_none_support.o" : "dynrt_riscv64_none_support.o")
-      : !strcmp(dyn_context_target(context)->arch, "aarch64")
-          ? "dynrt_aarch64_support.o"
-          : !strcmp(dyn_context_target(context)->arch, "riscv64") ? "dynrt_riscv64_support.o" : "dynrt_support.o";
-  if (nucleo) support_name = "dynrt_nucleo_h753zi_support.o";
-  if (rv32_soft) support_name = "dynrt_riscv32_none_soft_support.o";
-  if (thumb_soft) support_name = "dynrt_thumbv7em_none_soft_support.o";
-  if (snprintf(support, sizeof(support), "%s/%s", executable, support_name) >=
+  if (snprintf(support, sizeof(support), "%s/%s", executable, objects.support) >=
       (int)sizeof(support))
     return 2;
   if (access(support, R_OK) &&
       snprintf(support, sizeof(support), "%s/../lib/dyn/%s", executable,
-               support_name) >= (int)sizeof(support))
+               objects.support) >= (int)sizeof(support))
     return 2;
   bool windows = !strcmp(dyn_context_target(context)->kernel, "windows");
   bool darwin = !strcmp(dyn_context_target(context)->kernel, "darwin");
@@ -497,13 +447,11 @@ int dyn_link_executable_objects(const DynContext *context,
     inputs[input_count++] = runtime;
     inputs[input_count++] = support;
     /* The UEFI start runtime's firmware calls: only in EFI images on it. */
-    char uefi_support[4096 + 64];
-    if (board && board->efi_image && !board->runtime_none) {
-      const char *name = !strcmp(board->target, "aarch64-none") ? "dynrt_aarch64_uefi_support.o"
-                                                                 : "dynrt_x86_64_uefi_support.o";
-      snprintf(uefi_support, sizeof(uefi_support), "%s/%s", executable, name);
+    char uefi_support[4096 + 128];
+    if (objects.firmware[0]) {
+      snprintf(uefi_support, sizeof(uefi_support), "%s/%s", executable, objects.firmware);
       if (access(uefi_support, R_OK))
-        snprintf(uefi_support, sizeof(uefi_support), "%s/../lib/dyn/%s", executable, name);
+        snprintf(uefi_support, sizeof(uefi_support), "%s/../lib/dyn/%s", executable, objects.firmware);
       inputs[input_count++] = uefi_support;
     }
     for (size_t i = 0; i < object_count; ++i)

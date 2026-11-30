@@ -140,6 +140,13 @@ transparent huge pages set to `always`.
 
 ### Fixes
 
+- The executable cache's key hashes the runtime objects the link takes:
+  on bare metal the board's choice of the UEFI start runtime and its
+  firmware calls, the hooks runtime for `runtime = none` or the SBI
+  runtime, instead of the target's default start object (for
+  `x86_64-none`, the Linux one). A changed UEFI or hooks runtime used to
+  leave a stale image "cached". The link and the key now pick the objects
+  in one place.
 - A debug build of a program whose `main` is empty (`fn main() {}`)
   links on RISC-V: `riscv64-none`, `riscv32-none` and `riscv64-linux`
   failed with "relocation to '?' out of range". With no expression in the

@@ -60,6 +60,17 @@ bool dyn_board_parse(const char *path, const char *text, size_t length, DynBoard
 bool dyn_board_default(const char *target, DynBoard *board);
 const char *dyn_board_default_name(const char *target);
 void dyn_board_free(DynBoard *board);
+/* The runtime objects an executable of the target links, by file name
+   beside the compiler (or in ../lib/dyn): the start runtime, the support
+   object and, for an EFI image on the UEFI start runtime, its firmware
+   calls (else empty). On bare metal the board, when given, picks the start
+   runtime: the UEFI runtime, the hooks for runtime "none" (_hooks) or the
+   supervisor's (_sbi). The link and the build cache's key both use it. */
+typedef struct {
+  char start[96], support[96], firmware[96];
+} DynRuntimeObjects;
+void dyn_runtime_objects(const char *target, const char *kernel, const char *arch, const DynBoard *board,
+                         bool release, DynRuntimeObjects *objects);
 /* Stack checks keep this much below the limit word for bounded runtime and
    assembly helpers. */
 enum { DYN_BOARD_STACK_HEADROOM = 4096 };
