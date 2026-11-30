@@ -28,6 +28,12 @@ servers so they pick up the new `dyn`.
   every source's text once per module to key the module caches; the text
   is hashed once. DNA's release build takes 20% less CPU time than with
   preview 52.
+- `fmt.write_u64` and `fmt.write_i64` (and the JSON writer's numbers,
+  which use them) count digits by comparison instead of dividing, produce
+  two digits per division, and write straight into the buffer instead of
+  copying from a temporary: mixed integers format in two thirds of the
+  time. `fmt.i64_decimal_into` writes nothing when the sign and digits do
+  not all fit.
 
 ### Memory
 

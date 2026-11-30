@@ -96,25 +96,73 @@ fn u64_base_into(destination: []u8, value: u64, base: u8, uppercase: bool) []u8 
   return destination[..digit_count]
 }
 
-fn u64_decimal_into(destination: []u8, value: u64) []u8 {
-  // Keep the radix constant so the backend can reduce division by ten.
-  digit_count: usize = 1
-  remaining_value := value
-  for remaining_value >= 10 {
-    remaining_value /= 10
-    digit_count += 1
+// Decimal digits in value, by comparison: no division and no loop.
+fn decimal_count(value: u64) usize {
+  if value < 100000000 {
+    if value < 10000 {
+      if value < 100 {
+        if value < 10 { return 1 }
+        return 2
+      }
+      if value < 1000 { return 3 }
+      return 4
+    }
+    if value < 1000000 {
+      if value < 100000 { return 5 }
+      return 6
+    }
+    if value < 10000000 { return 7 }
+    return 8
   }
+  if value < 10000000000000000 {
+    if value < 1000000000000 {
+      if value < 10000000000 {
+        if value < 1000000000 { return 9 }
+        return 10
+      }
+      if value < 100000000000 { return 11 }
+      return 12
+    }
+    if value < 100000000000000 {
+      if value < 10000000000000 { return 13 }
+      return 14
+    }
+    if value < 1000000000000000 { return 15 }
+    return 16
+  }
+  if value < 1000000000000000000 {
+    if value < 100000000000000000 { return 17 }
+    return 18
+  }
+  if value < 10000000000000000000 { return 19 }
+  return 20
+}
+
+fn u64_decimal_into(destination: []u8, value: u64) []u8 {
+  digit_count := decimal_count(value)
   if destination.len < digit_count { return destination[..0] }
+  digits := destination[..digit_count]
+  // Two digits a step from the end: one division by 100 for each pair,
+  // and tens = pair * 103 >> 10, which is pair / 10 below 100.
   at := digit_count
-  remaining_value = value
-  for at > 0 {
-    at -= 1
-    quotient := remaining_value / 10
-    digit := remaining_value - quotient * 10
-    destination[at] = #cast(u8, digit) + '0'
+  remaining_value := value
+  for remaining_value >= 100 {
+    quotient := remaining_value / 100
+    pair := remaining_value - quotient * 100
+    tens := (pair * 103) >> 10
+    at -= 2
+    digits[at] = #cast(u8, tens) + '0'
+    digits[at + 1] = #cast(u8, pair - tens * 10) + '0'
     remaining_value = quotient
   }
-  return destination[..digit_count]
+  if remaining_value >= 10 {
+    tens := (remaining_value * 103) >> 10
+    digits[0] = #cast(u8, tens) + '0'
+    digits[1] = #cast(u8, remaining_value - tens * 10) + '0'
+  } else {
+    digits[0] = #cast(u8, remaining_value) + '0'
+  }
+  return digits
 }
 
 fn i64_decimal_into(destination: []u8, value: i64) []u8 {
@@ -127,21 +175,29 @@ fn i64_decimal_into(destination: []u8, value: i64) []u8 {
     magnitude = #cast(u64, value)
   }
   if !negative { return u64_decimal_into(destination, magnitude) }
-  if destination.len == 0 { return destination[..0] }
+  // Nothing is written unless the sign and every digit fit.
+  if destination.len < 1 + decimal_count(magnitude) { return destination[..0] }
   destination[0] = '-'
   digits := u64_decimal_into(destination[1..], magnitude)
-  if digits.len == 0 { return destination[..0] }
   return destination[..digits.len + 1]
 }
 
+// The digits go straight into the buffer: written into a temporary and
+// copied, the copy's wide loads waited on the digits' byte stores.
 fn put_u64(state: *Buffer, value: u64) bool {
-  storage: [20]u8
-  return put(state, u64_decimal_into(storage[..], value))
+  if stopped(state) || state.length > state.data.len { return full(state) }
+  digits := u64_decimal_into(state.data[state.length..], value)
+  if digits.len == 0 { return full(state) }
+  state.length += digits.len
+  return true
 }
 
 fn put_i64(state: *Buffer, value: i64) bool {
-  storage: [20]u8
-  return put(state, i64_decimal_into(storage[..], value))
+  if stopped(state) || state.length > state.data.len { return full(state) }
+  digits := i64_decimal_into(state.data[state.length..], value)
+  if digits.len == 0 { return full(state) }
+  state.length += digits.len
+  return true
 }
 
 fn put_bool(state: *Buffer, value: bool) bool {
