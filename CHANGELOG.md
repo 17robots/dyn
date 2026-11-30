@@ -146,6 +146,19 @@ aarch64 and riscv64 in debug and release (see the constant-time guide).
   from the devicetree or a size; a `stack.region` or `heap.region` is an
   error. Runtime `"none"` Images are unchanged (not relocatable).
 
+### Fixes
+
+- `--no-float` programs that print an enum build again on every native
+  target. Printing an enum goes through reflection, and reflection used to
+  keep every `case` arm on `any` alive, so heap/fmt's float formatting was
+  pulled in and rejected. A reflected `any` now holds only a type some
+  TypeInfo names: a boxed type, a `#typeof(T)` type, or a type inside one.
+  `riscv32-none` no longer saves `fa0`-`fa7` in `--no-float` prologues,
+  and `thumbv7em-none` keeps its integer register model out of the VFP
+  registers under `--no-float`. Release builds for riscv32 and Thumb no
+  longer read a float result after `main`'s call to the global initializer.
+  `--no-float` on a Wasm target is now an error instead of being ignored.
+
 ## 0.1.0-preview.52
 
 No language changes; the syntax stays as frozen in preview 51. New targets

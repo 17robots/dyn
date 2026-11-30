@@ -394,9 +394,10 @@ static void r32_enter(BackendContext *c) {
   rv_move(c,8,2); rv_address(c,2,2,-(int64_t)c->frame_bytes-R32_SAVED);
   R32_SW(9,2,0);
   for (unsigned i = 0; i < 10; ++i) R32_SW(18+i,2,4+4*(int32_t)i);
-  /* Incoming banks, as on RV64: integers at i*8, doubles at 64+i*8. */
+  /* Incoming banks, as on RV64: integers at i*8, doubles at 64+i*8.
+     --no-float code has no float parameter and never touches fa0-fa7. */
   R32_ADDI(2,2,-128);
-  for (unsigned i = 0; i < 8; ++i) { R32_SW(10+i,2,(int32_t)i*8); if (!c->soft_float) rv_memory(c,true,10+i,2,64+(int32_t)i*8,3,true); }
+  for (unsigned i = 0; i < 8; ++i) { R32_SW(10+i,2,(int32_t)i*8); if (!c->soft_float && !c->no_float) rv_memory(c,true,10+i,2,64+(int32_t)i*8,3,true); }
 }
 static void r32_return(BackendContext *c) {
   rv_address(c,R32_T1,8,-(int64_t)c->frame_bytes-R32_SAVED);

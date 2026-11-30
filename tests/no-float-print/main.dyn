@@ -1,0 +1,29 @@
+use "heap/io"
+
+enum Color {
+  Red,
+  Green,
+  Blue,
+}
+
+enum(u16) Level {
+  Off = 0,
+  Low = 1,
+  High = 300,
+}
+
+// A global, so the 64-bit division and multiplication run on the target
+// (the 32-bit targets call the runtime's helpers).
+divisor: u64 = 1000003
+
+fn main() {
+  color: Color = .Blue
+  level: Level = .High
+  count: u32 = 42
+  delta: i64 = -7
+  name := "probe"
+  io.println("{} {} {} {} {} {}", color, level, count, delta, name, true)
+  io.println("{x}", count)
+  big: u64 = 0x0123456789abcdef
+  io.println("{} {} {}", big / divisor, big % divisor, big * divisor)
+}

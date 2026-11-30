@@ -862,13 +862,22 @@ value in the code the program reaches, its own or a library's, is an error
 that names the use. Reachability is the executable's: only what `main`,
 `export fn` and initializers reach counts, even for `--emit-object`, and a
 `case` arm on `any` for a float type that is never boxed is dropped, so
-`io.println("{}", count)` is fine. Generated code then uses no FP or SIMD
+`io.println("{}", count)` is fine, and so is printing an enum: reflection
+can only produce a type that some TypeInfo names (a boxed type, a
+`#typeof(T)` type, or a field, element or payload type inside one), so a
+struct with an `f64` field brings the float formatting back, and an enum
+does not. Generated code then uses no FP or SIMD
 register on any target: zero fills and copies use integer stores or
 `rep stosb`, nothing is vectorized, and `#target(float: none)` files replace
-the SSE search and SHA routines on x86_64. The runtime objects the stock
-x86_64 Linux build links still use SSE in a few routines (`fmod`, the
-failed-check report); a kernel supplies its own. `tests/no-float.py` scans
-every instruction on x86_64, aarch64 and riscv64.
+the SSE search and SHA routines on x86_64. On `thumbv7em-none` the integer
+register model keeps its high words in a frame bank instead of VFP
+registers, as `thumbv7em-none-soft` does. The runtime objects the stock
+builds link still use FP in a few routines (`fmod` and the failed-check
+report on x86_64 Linux, VFP enable and conversions on Thumb); a kernel
+supplies its own. Wasm has no FP register state, so `--no-float` is an
+error there. `tests/no-float.py` scans every instruction on x86_64, aarch64
+and riscv64, and `tests/no-float-print.py` scans the objects and symbols of
+a program that prints enums, integers and text on twelve native targets.
 
 ## Library support
 

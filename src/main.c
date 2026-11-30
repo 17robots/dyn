@@ -885,6 +885,13 @@ static int execute_command(DynOptions *options, const char *compiler) {
   const DynTarget *selected_target = dyn_target_find(options->target);
   int assembled = assemble_link_inputs(options, selected_target);
   if (assembled) return assembled;
+  /* Wasm has no FP register state to keep untouched: there --no-float
+     would be accepted and mean nothing. */
+  if (selected_target && options->optimization.no_float && !strcmp(selected_target->arch, "wasm32")) {
+    fprintf(stderr, "error: --no-float applies to native targets; %s has no FP register state to avoid\n",
+            selected_target->name);
+    return 2;
+  }
   if (selected_target && (options->optimization.no_float || (options->optimization.board && board.supervisor))) {
     no_float_target = *selected_target;
     no_float_target.no_float = options->optimization.no_float;
