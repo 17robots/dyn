@@ -4104,7 +4104,8 @@ static void ssa32_parameters(Ssa *s);
 /* DYN_TREE_FUNCTIONS=a,b keeps the named functions on the tree emitter, so
    tests can check calls between the two emitters in both directions. */
 static bool ssa_tree_only(const DynIrFunction *f) {
-  const char *list = getenv("DYN_TREE_FUNCTIONS");
+  static _Atomic(const char *) env_slot = dyn_env_unread;
+  const char *list = dyn_env_once(&env_slot, "DYN_TREE_FUNCTIONS");
   if (!list || !*list || !f->name) return false;
   size_t n = strlen(f->name);
   for (const char *p = list;;) {
@@ -11010,7 +11011,8 @@ static void ssa_local_splits(SsaAlloc *a) {
   BackendContext *ctx = s->ctx;
   if (ctx->rv32 || ctx->t32 || ctx->debug_mode) return;
   /* DYN_NO_SPLIT=1 turns local splitting off, for tests comparing both. */
-  const char *off = getenv("DYN_NO_SPLIT");
+  static _Atomic(const char *) env_slot = dyn_env_unread;
+  const char *off = dyn_env_once(&env_slot, "DYN_NO_SPLIT");
   if (off && *off && strcmp(off, "0")) return;
   /* Occupied spans per register, by start, with the largest end so far. */
   uint32_t counts[64] = {0}, at[64] = {0};
@@ -14785,7 +14787,8 @@ static bool ssa_enabled(BackendContext *ctx, const DynSource *source) {
      32-bit lowering has no line rows yet. */
   if ((ctx->debug_mode || ctx->dwarf) && (ctx->rv32 || ctx->t32)) return false;
   if (policy && policy->level == 1) return false;
-  const char *disabled = getenv("DYN_NO_SSA");
+  static _Atomic(const char *) env_slot = dyn_env_unread;
+  const char *disabled = dyn_env_once(&env_slot, "DYN_NO_SSA");
   return !disabled || !*disabled || !strcmp(disabled, "0");
 }
 /* SSA work before emission: construction, optimization and register
