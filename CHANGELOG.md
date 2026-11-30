@@ -18,6 +18,10 @@ servers so they pick up the new `dyn`.
 
 - `sys.syscall0` now also runs in place in release builds on AArch64 and
   RISC-V64, since the instruction tables record what `svc` and `ecall` write.
+- Compiling a project in which any file uses reflection no longer hashes
+  every source's text once per module to key the module caches; the text
+  is hashed once. DNA's release build takes 20% less CPU time than with
+  preview 52.
 
 ### Memory
 
