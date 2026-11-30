@@ -506,12 +506,14 @@ int dyn_link_executable_objects(const DynContext *context,
     options.script = script;
     /* A Linux Image: the raw Image is the output, the ELF goes beside it. */
     char image_temporary[4096 + 8], elf_output[4096 + 8];
-    if (board && board->linux_image && script) {
-      fprintf(stderr, "%s: error: a Linux Image's layout is the board's; it takes no --linker-script\n", board->path);
+    if (board && (board->linux_image || board->efi_image) && script) {
+      fprintf(stderr, "%s: error: a %s's layout is the board's; it takes no --linker-script\n", board->path,
+              board->linux_image ? "Linux Image" : "EFI application");
       free(inputs);
       return 2;
     }
-    if (board && board->linux_image) {
+    if (board && (board->linux_image || board->efi_image)) {
+      options.efi = board->efi_image;
       snprintf(image_temporary, sizeof(image_temporary), "%s.image", temporary);
       snprintf(elf_output, sizeof(elf_output), "%s.elf", output_path);
       options.image_path = image_temporary;

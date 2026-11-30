@@ -229,6 +229,18 @@ needs an operating system.
 - `fn switch_stack(top: usize, next: fn())`: Moves to the stack whose top is top (16-byte aligned) and calls next there, which must not return (ud2 follows): a runtime "none" entry ...
 - `struct InterruptFrame { rax: u64, rbx: u64, rcx: u64, rdx: u64, rsi: u64, rdi: u64, rbp: u64, r8: u64, r9: u64, r10: u64, r11: u64, r12: u64, r13: u64, r14: u64, r15: u64, vector: u64, error: u64, rip: u64, cs: u64, rflags: u64, rsp: u64, ss: u64, }`: Interrupt and exception entry (isr.dyn): isr_table[vector] is the address of that vector's stub, for an IDT gate.
 
+## core/arch/x86_64/uefi
+
+- `struct System { image: usize, table: usize, }`: What efi_main receives.
+- `fn system(image: usize, table: usize) System`
+- `const Success: usize = 0`: EFI_STATUS values: 0 is success;
+- `const BufferTooSmall: usize = 0x8000000000000005`
+- `fn print(firmware: *const System, text: []const u8) usize`: Writes text to the firmware console (ConOut), as UCS-2: each byte below 0x80 as itself, every other UTF-8 sequence as U+FFFD.
+- `struct Range { start: usize, end: usize, }`: A range of physical memory.
+- `fn largest_free(firmware: *const System) Range`: The largest free (EfiConventionalMemory) range of the firmware's memory map, or an empty range when the firmware does not give the map.
+- `enum ResetKind { Cold, Warm, Shutdown, }`: EFI_RESET_TYPE.
+- `fn reset(firmware: *const System, kind: ResetKind, status: usize)`: ResetSystem: does not return.
+
 ## core/bytes
 
 - `fn equal(left: []const u8, right: []const u8) bool`

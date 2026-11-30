@@ -54,6 +54,10 @@ typedef struct {
   /* RISC-V: the image starts with a Linux Image header, and image_path gets
      the raw Image (the file bytes from the header on) besides the ELF. */
   const char *image_path;
+  /* x86-64: image_path gets a PE32+ EFI application instead, with base
+     relocations for the image's absolute addresses and an entry stub from
+     the firmware's calling convention to entry's. */
+  bool efi;
   uint64_t heap_limit, heap_max;
   /* Bare metal: a GNU linker script (the subset in link_script.inc) lays
      the image out instead of the fixed order; the board's symbols, stack

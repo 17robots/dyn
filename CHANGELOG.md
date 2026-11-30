@@ -14,6 +14,12 @@ servers so they pick up the new `dyn`.
 
 ## Unreleased
 
+- Board files: `image.format = "efi"` (x86_64-none) builds a PE32+ EFI
+  application that UEFI firmware relocates and enters at the program's
+  `export fn` entry through a calling-convention stub the linker adds;
+  `boards/uefi-x86_64.dcf` is such a board. New `core/arch/x86_64/uefi`:
+  the firmware console, the memory map's largest free range (for
+  `mem.set_region`) and reset, over `#asm` Microsoft x64 call thunks.
 - Board files: `image.format = "linux"` (riscv64-none) builds a raw Linux
   RISC-V Image for U-Boot's `booti` and OpenSBI: a 64-byte Image header
   whose first instruction jumps to the entry, then the image's bytes. The

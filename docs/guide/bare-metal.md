@@ -358,6 +358,39 @@ fn kernel_main() {
 with `extern stack_top "__dyn_stack_top": u8` and the console and exit hooks
 on `arch.outb` to COM1 and QEMU's `isa-debug-exit` port.
 
+## UEFI
+
+`image { region = "image", format = "efi" }` on an `x86_64-none` board makes
+the output a PE32+ EFI application (`--output BOOTX64.EFI`; the ELF is
+written beside it). `boards/uefi-x86_64.dcf` is such a board. The firmware
+loads it anywhere and applies its base relocations, one for each 64-bit
+address of the image the link writes (a 32-bit absolute address of the
+image is an error), and enters it through a stub the linker adds: the
+firmware's Microsoft x64 convention to Dyn's, with `rdi` and `rsi` kept for
+the firmware. The program's entry is an `export fn`:
+
+```dyn
+use uefi "core/arch/x86_64/uefi"
+
+export fn entry "efi_main"(image: usize, table: usize) usize {
+  firmware := uefi.system(image, table)
+  _ = uefi.print(&firmware, "hello from UEFI\r\n")
+  free := uefi.largest_free(&firmware)
+  mem.set_region(free.start, free.end)
+  return uefi.Success
+}
+```
+
+It runs on the firmware's stack, so the stack limit word starts at 0 (no
+check). `core/arch/x86_64/uefi` calls the firmware: `print` (UCS-2 on
+`ConOut`), `largest_free` (the largest `EfiConventionalMemory` range of the
+memory map, for `mem.set_region`) and `reset`. Its `call2` to `call5` are
+`#asm` functions that put the arguments in `rcx`, `rdx`, `r8`, `r9` and the
+stack with 32 bytes of shadow space. The image cannot be laid out by a
+linker script. `tests/uefi.py` checks the headers, the stub and every
+relocation, and boots an image linked far above RAM, which OVMF must
+relocate, under QEMU with OVMF.
+
 ## Memory
 
 Arenas are the only allocator, as on every target. `mem.arena_alloc` takes

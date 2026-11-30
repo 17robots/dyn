@@ -56,7 +56,7 @@ image {
     region { type = "string", required = true, doc = "The memory region the image starts in." }
     address { type = "u64", doc = "Load and link address; the region's origin when absent." }
     data_region { type = "string", doc = "A separate region for writable data and .bss (a flash board). Initial data is stored in the image region and copied by the start runtime." }
-    format { type = "string", default = "elf", one_of = ["elf", "linux"], doc = "elf: the output is the ELF image. linux (riscv64-none): the output is a raw Linux RISC-V Image, which U-Boot's booti and OpenSBI load: a 64-byte header whose first instruction jumps to the entry, then the image's bytes. text_offset is the image address's offset from the 1 GiB boundary below it. The ELF is written beside it as OUTPUT.elf for debuggers." }
+    format { type = "string", default = "elf", one_of = ["elf", "linux", "efi"], doc = "elf: the output is the ELF image. efi (x86_64-none): the output is a PE32+ EFI application that UEFI firmware loads and relocates anywhere; the firmware enters entry, an export fn taking the image handle and the system table (core/arch/x86_64/uefi), through a stub the linker adds for its calling convention. linux (riscv64-none): the output is a raw Linux RISC-V Image, which U-Boot's booti and OpenSBI load: a 64-byte header whose first instruction jumps to the entry, then the image's bytes. text_offset is the image address's offset from the 1 GiB boundary below it. The ELF is written beside it as OUTPUT.elf for debuggers." }
   }
 }
 stack {

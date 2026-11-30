@@ -146,6 +146,9 @@ static bool board_read(const char *path, const dcf_value *root, DynBoard *b) {
   }
   const dcf_value *format = dcf_get(image, "format");
   b->linux_image = is(format, "linux");
+  b->efi_image = is(format, "efi");
+  if (b->efi_image && strcmp(b->target, "x86_64-none"))
+    return board_error(path, format->line, format->column, "image.format: an EFI application is for x86_64-none");
   if (b->linux_image && strcmp(b->target, "riscv64-none"))
     return board_error(path, format->line, format->column, "image.format: a Linux Image is for riscv64-none");
   if (b->linux_image && b->data_region >= 0)

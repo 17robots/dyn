@@ -230,6 +230,12 @@ typedef struct {
   LinkScript *script; /* --linker-script: the layout is the script's (link_script.inc). */
   LinkSection image_header; /* DynLinkOptions.image_path: the Linux Image header. */
   uint8_t image_header_bytes[64];
+  /* DynLinkOptions.efi: the firmware's entry stub and the addresses of the
+     image's absolute 64-bit addresses, for the PE base relocations. */
+  LinkSection efi_stub;
+  uint8_t efi_stub_bytes[32];
+  uint64_t *efi_fixups;
+  size_t efi_fixup_count, efi_fixup_capacity;
 } Linker;
 static bool script_kept(const Linker *linker, const LinkSection *section);
 
@@ -1359,8 +1365,15 @@ static bool assign_outputs(Linker *linker) {
       text->sections[0] = first;
       break;
     }
+  /* An EFI application's entry stub ends the code. */
+  if (options && options->efi) {
+    linker->efi_stub = (LinkSection){.name = ".text", .size = 24, .align = 16, .type = SHT_PROGBITS,
+                                      .flags = SHF_ALLOC | SHF_EXEC, .live = true, .output = OUT_TEXT,
+                                      .data = linker->efi_stub_bytes};
+    if (!add_to_output(linker, text, &linker->efi_stub)) return false;
+  }
   /* A Linux Image header goes ahead of everything, entry included. */
-  if (options && options->image_path) {
+  if (options && options->image_path && !options->efi) {
     linker->image_header = (LinkSection){.name = ".text", .size = 64, .align = 8, .type = SHT_PROGBITS,
                                           .flags = SHF_ALLOC | SHF_EXEC, .live = true, .output = OUT_TEXT,
                                           .data = linker->image_header_bytes};
@@ -1706,6 +1719,10 @@ static size_t layout(Linker *linker, Segment *segments, uint64_t header_size) {
     if (linker->bare && count == first) {
       offset = start = align_up(offset, page);
       address = base;
+    } else if (linker->bare && linker->efi_stub.size) {
+      /* PE sections start on pages, in the file as in memory. */
+      offset = start = align_up(offset, page);
+      address = align_up(end, page);
     } else if (linker->bare) {
       start = offset;
       address = align_up(end, page) + (offset & (page - 1));
@@ -1843,6 +1860,15 @@ static bool define_board_symbols(Linker *linker) {
   return true;
 }
 
+/* An EFI application moves: each 64-bit address of the image itself is a
+   PE base relocation. Addresses outside it (absolute values) stay. */
+static bool efi_fixup(Linker *linker, uint64_t place, uint64_t value) {
+  if (value < linker->base || value > linker->image_top) return true;
+  if (!grow((void **)&linker->efi_fixups, &linker->efi_fixup_capacity, linker->efi_fixup_count, sizeof(uint64_t)))
+    return fail(linker, "out of memory%s%s", "", "");
+  linker->efi_fixups[linker->efi_fixup_count++] = place;
+  return true;
+}
 /* AArch64 instruction fields. */
 static bool fits_signed(int64_t value, int bits) {
   return value >= -((int64_t)1 << (bits - 1)) && value < ((int64_t)1 << (bits - 1));
@@ -2147,9 +2173,19 @@ static bool relocate(Linker *linker, LinkSection *section, uint8_t *out) {
       result = value - start - size + addend;
       width = rela->type == R_X86_64_TPOFF64 ? 64 : 32; break;
     }
-    case R_X86_64_64: result = value + addend; width = 64; break;
-    case R_X86_64_32: result = value + addend; width = 32; is_signed = false; break;
-    case R_X86_64_32S: result = value + addend; width = 32; break;
+    case R_X86_64_64:
+      result = value + addend;
+      width = 64;
+      if (linker->efi_stub.size && !debug && !efi_fixup(linker, place, result)) return false;
+      break;
+    case R_X86_64_32: case R_X86_64_32S:
+      result = value + addend;
+      width = 32;
+      is_signed = rela->type == R_X86_64_32S;
+      if (linker->efi_stub.size && !debug && result >= linker->base && result <= linker->image_top)
+        return fail(linker, "an EFI application is relocated: '%s' takes a 32-bit absolute address of %s", object->path,
+                    symbol ? symbol->name : "the image");
+      break;
     case R_X86_64_PLT32:
       if (symbol && symbol->plt) value = plt_address + (uint64_t)(symbol->plt - 1) * 16;
       result = value + addend - place;
@@ -2494,7 +2530,11 @@ static void fill_dynamic(Linker *linker) {
 static bool write_section(Linker *linker, uint8_t *at, LinkSection *section) {
   if (section == &linker->got) {
     for (size_t g = 0; g < linker->got_count; ++g)
-      if (!preemptible(linker, linker->got_symbols[g])) write64(at + g * 8, symbol_address(linker->got_symbols[g]));
+      if (!preemptible(linker, linker->got_symbols[g])) {
+        write64(at + g * 8, symbol_address(linker->got_symbols[g]));
+        if (linker->efi_stub.size && !efi_fixup(linker, section->address + g * 8, symbol_address(linker->got_symbols[g])))
+          return false;
+      }
     if (linker->lazy_plt) {
       write64(at + linker->got_count * 8, linker->outputs[OUT_DYNAMIC].address);
       for (size_t g = 0; g < linker->plt_count; ++g)
@@ -2507,6 +2547,145 @@ static bool write_section(Linker *linker, uint8_t *at, LinkSection *section) {
 }
 static bool write_image(Linker *linker, const char *entry_name, const Segment *segments, size_t segment_count,
                         size_t phdr_count, uint64_t header_size);
+/* The firmware enters an EFI application with the Microsoft x64
+   convention (image handle in rcx, system table in rdx; rdi and rsi
+   preserved); the stub calls entry with the System V one. */
+static bool efi_stub(Linker *linker, const char *entry_name) {
+  LinkSymbol *entry = entry_name ? symbol_find(linker, entry_name) : NULL;
+  if (!entry || !entry->defined) return fail(linker, "the EFI application has no entry symbol%s%s", "", "");
+  static const uint8_t code[24] = {0x57, 0x56, 0x48, 0x83, 0xec, 0x08, 0x48, 0x89, 0xcf, 0x48, 0x89, 0xd6, 0xe8, 0, 0, 0, 0,
+                                   0x48, 0x83, 0xc4, 0x08, 0x5e, 0x5f, 0xc3};
+  memcpy(linker->efi_stub_bytes, code, sizeof(code));
+  int64_t relative = (int64_t)(symbol_address(entry) - (linker->efi_stub.address + 17));
+  if (relative != (int32_t)relative) return fail(linker, "the EFI entry is out of reach of its stub%s%s", "", "");
+  write32(linker->efi_stub_bytes + 13, (uint32_t)relative);
+  return true;
+}
+static int compare_fixups(const void *a, const void *b) {
+  uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+  return x < y ? -1 : x > y;
+}
+/* The image as a PE32+ EFI application: one section per load segment and
+   .reloc with a DIR64 entry for each absolute address of the image. */
+static bool write_efi_image(Linker *linker, const uint8_t *image, const Segment *segments, size_t count) {
+  enum { FileAlign = 512, SectionAlign = 4096 };
+  uint64_t base = linker->base - SectionAlign;
+  qsort(linker->efi_fixups, linker->efi_fixup_count, sizeof(uint64_t), compare_fixups);
+  /* .reloc: a block per page, entries of 16 bits, padded to 4 bytes. */
+  Bytes reloc = {0};
+  bool ok = true;
+  for (size_t i = 0; ok && i < linker->efi_fixup_count;) {
+    uint64_t page = linker->efi_fixups[i] & ~UINT64_C(4095);
+    size_t j = i;
+    while (j < linker->efi_fixup_count && (linker->efi_fixups[j] & ~UINT64_C(4095)) == page) ++j;
+    size_t entries = j - i + ((j - i) & 1);
+    uint8_t head[8];
+    write32(head, (uint32_t)(page - base));
+    write32(head + 4, (uint32_t)(8 + 2 * entries));
+    ok = bytes_append(&reloc, head, 8);
+    for (size_t k = i; ok && k < j; ++k) {
+      uint8_t entry[2];
+      write16(entry, (uint16_t)(0xa000 | (linker->efi_fixups[k] & 4095)));
+      ok = bytes_append(&reloc, entry, 2);
+    }
+    if (ok && ((j - i) & 1)) ok = bytes_append(&reloc, "\0\0", 2);
+    i = j;
+  }
+  if (!ok) return fail(linker, "out of memory%s%s", "", "");
+  size_t sections = count + (reloc.size ? 1 : 0);
+  if (sections > 16) {
+    free(reloc.data);
+    return fail(linker, "an EFI application takes at most 15 segments%s%s", "", "");
+  }
+  uint64_t headers = align_up(64 + 4 + 20 + 240 + 40 * sections, FileAlign);
+  /* File layout: headers, each segment's bytes, .reloc. */
+  uint64_t raw[17] = {0}, raw_size[17] = {0}, at = headers, end = 0;
+  for (size_t i = 0; i < count; ++i) {
+    if (segments[i].address < base + SectionAlign || (segments[i].address & (SectionAlign - 1))) {
+      free(reloc.data);
+      return fail(linker, "an EFI application's segments start on pages after its headers%s%s", "", "");
+    }
+    raw[i] = at;
+    raw_size[i] = align_up(segments[i].file_size, FileAlign);
+    at += raw_size[i];
+    if (segments[i].address + segments[i].memory_size > end) end = segments[i].address + segments[i].memory_size;
+  }
+  uint64_t reloc_address = align_up(end, SectionAlign);
+  if (reloc.size) {
+    raw[count] = at;
+    raw_size[count] = align_up(reloc.size, FileAlign);
+    at += raw_size[count];
+    end = reloc_address + reloc.size;
+  }
+  uint8_t *pe = calloc(1, (size_t)at);
+  if (!pe) {
+    free(reloc.data);
+    return fail(linker, "out of memory%s%s", "", "");
+  }
+  uint64_t code = 0, data = 0, bss = 0;
+  for (size_t i = 0; i < count; ++i) {
+    memcpy(pe + raw[i], image + segments[i].offset, (size_t)segments[i].file_size);
+    if (segments[i].flags & 1) code += raw_size[i];
+    else data += raw_size[i];
+    bss += segments[i].memory_size - segments[i].file_size;
+  }
+  if (reloc.size) memcpy(pe + raw[count], reloc.data, reloc.size);
+  pe[0] = 'M';
+  pe[1] = 'Z';
+  write32(pe + 0x3c, 64);
+  memcpy(pe + 64, "PE\0\0", 4);
+  uint8_t *coff = pe + 68;
+  write16(coff, 0x8664);
+  write16(coff + 2, (uint16_t)sections);
+  write16(coff + 16, 240);
+  write16(coff + 18, 0x0022); /* executable, large address aware */
+  uint8_t *opt = coff + 20;
+  write16(opt, 0x20b);
+  write32(opt + 4, (uint32_t)code);
+  write32(opt + 8, (uint32_t)data);
+  write32(opt + 12, (uint32_t)bss);
+  write32(opt + 16, (uint32_t)(linker->efi_stub.address - base));
+  write32(opt + 20, (uint32_t)(segments[0].address - base));
+  write64(opt + 24, base);
+  write32(opt + 32, SectionAlign);
+  write32(opt + 36, FileAlign);
+  write16(opt + 48, 1); /* subsystem version */
+  write32(opt + 56, (uint32_t)align_up(end - base, SectionAlign));
+  write32(opt + 60, (uint32_t)headers);
+  write16(opt + 68, 10); /* IMAGE_SUBSYSTEM_EFI_APPLICATION */
+  write16(opt + 70, 0x0160); /* dynamic base, NX compatible, high entropy VA */
+  write64(opt + 72, 0x100000);
+  write64(opt + 80, 0x10000);
+  write64(opt + 88, 0x100000);
+  write64(opt + 96, 0x1000);
+  write32(opt + 108, 16);
+  if (reloc.size) {
+    write32(opt + 112 + 5 * 8, (uint32_t)(reloc_address - base));
+    write32(opt + 112 + 5 * 8 + 4, (uint32_t)reloc.size);
+  }
+  uint8_t *section = opt + 240;
+  for (size_t i = 0; i < sections; ++i, section += 40) {
+    bool relocs = i == count;
+    uint32_t flags = relocs ? 0x42000040u
+                     : (segments[i].flags & 1) ? 0x60000020u
+                     : !segments[i].file_size ? 0xc0000080u
+                     : (segments[i].flags & 2) ? 0xc0000040u : 0x40000040u;
+    const char *name = relocs ? ".reloc" : (segments[i].flags & 1) ? ".text" : !segments[i].file_size ? ".bss"
+                       : (segments[i].flags & 2) ? ".data" : ".rdata";
+    memcpy(section, name, strlen(name));
+    write32(section + 8, (uint32_t)(relocs ? reloc.size : segments[i].memory_size));
+    write32(section + 12, (uint32_t)((relocs ? reloc_address : segments[i].address) - base));
+    write32(section + 16, (uint32_t)raw_size[i]);
+    write32(section + 20, raw_size[i] ? (uint32_t)raw[i] : 0);
+    write32(section + 36, flags);
+  }
+  free(reloc.data);
+  FILE *file = fopen(linker->options->image_path, "wb");
+  ok = file && fwrite(pe, 1, (size_t)at, file) == (size_t)at;
+  if (file && fclose(file)) ok = false;
+  free(pe);
+  return ok ? true : fail(linker, "cannot write '%s'%s", linker->options->image_path, "");
+}
 /* The Linux RISC-V Image header (Documentation/arch/riscv/boot-image-header.rst):
    code0 jumps to the entry, text_offset is the offset from the 1 GiB
    boundary below, image_size the memory the image needs. */
@@ -2609,6 +2788,7 @@ static bool write_output(Linker *linker, const char *entry_name) {
 static bool write_image(Linker *linker, const char *entry_name, const Segment *segments, size_t segment_count,
                         size_t phdr_count, uint64_t header_size) {
   if (linker->image_header.size && !linux_image_header(linker, entry_name)) return false;
+  if (linker->efi_stub.size && !efi_stub(linker, entry_name)) return false;
   /* Section headers: null, allocated outputs, extras, .symtab, .strtab, .shstrtab. */
   Bytes shstrtab = {0}, symtab = {0}, strtab = {0};
   uint32_t header_count = 1;
@@ -2769,6 +2949,7 @@ static bool write_image(Linker *linker, const char *entry_name, const Segment *s
   }
   free(extra_names); free(shstrtab.data); free(symtab.data); free(strtab.data);
   if (ok && linker->image_header.size) ok = write_linux_image(linker, image, segments, segment_count);
+  if (ok && linker->efi_stub.size) ok = write_efi_image(linker, image, segments, segment_count);
   if (ok && linker->class32) {
     uint8_t *narrow = NULL; size_t narrow_size = 0;
     if (linker->dynamic || !dyn_elf_narrow(image, file_size, &narrow, &narrow_size))
@@ -2789,6 +2970,7 @@ static bool write_image(Linker *linker, const char *entry_name, const Segment *s
 }
 
 static void linker_free(Linker *linker) {
+  free(linker->efi_fixups);
   script_free(linker->script);
   for (size_t o = 0; o < linker->object_count; ++o) {
     LinkObject *object = linker->objects[o];
@@ -2895,6 +3077,8 @@ int dyn_link_elf(const char *const *inputs, size_t input_count, const char *outp
                    .base = options->shared ? 0 : options->base || options->bare ? options->base : IMAGE_BASE,
                    .bare = !options->shared && (options->base || options->bare), .options = options};
   const char *entry = options->shared ? NULL : options->entry;
+  /* An EFI application's headers take the first page of its address space. */
+  if (options->efi) linker.base += 4096;
   bool ok = true;
   for (size_t i = 0; ok && i < input_count; ++i) {
     const char *input = inputs[i];
