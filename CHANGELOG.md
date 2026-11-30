@@ -14,6 +14,8 @@ servers so they pick up the new `dyn`.
 
 ## Unreleased
 
+- Docs: rule 29 in the rules guide lists `#asm` with the other builtins
+  (and no longer `#syscall`); the language guide's list is the same set.
 - `core/arch/riscv64/sbi`'s error enum is `SbiErr`, after the `<Noun>Err`
   rule. Code written against earlier builds of this release that says
   `SbiError` gets an error saying so, and `dyn fix --target riscv64-none`
