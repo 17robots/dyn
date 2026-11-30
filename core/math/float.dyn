@@ -6,15 +6,16 @@
 // are not guaranteed correctly rounded. FMA rounds directly to either width.
 // NaN payload propagation and floating-point exception flags are unspecified.
 
-pub const pi: f64 = 3.14159265358979323846
-pub const tau: f64 = 6.28318530717958647692
-pub const e: f64 = 2.71828182845904523536
-pub const ln2: f64 = 0.693147180559945309417
-pub const ln10: f64 = 2.30258509299404568402
-pub const sqrt2: f64 = 1.41421356237309504880
+// Untyped, like a float literal: each takes the f32 or f64 it goes into.
+pub const Pi := 3.14159265358979323846
+pub const Tau := 6.28318530717958647692
+pub const E := 2.71828182845904523536
+pub const Ln2 := 0.693147180559945309417
+pub const Ln10 := 2.30258509299404568402
+pub const Sqrt2 := 1.41421356237309504880
 // The gap between 1.0 and the next value.
-pub const epsilon64: f64 = 2.220446049250313e-16
-pub const epsilon32: f32 = 1.1920929e-07
+pub const Epsilon64: f64 = 2.220446049250313e-16
+pub const Epsilon32: f32 = 1.1920929e-07
 
 pub fn inf() f64 {
   return #bitcast(f64, bits_7ff0000000000000)
@@ -284,7 +285,7 @@ fn exp2_f64(x: f64) f64 {
   if x < -1075.0 { return 0.0 }
   k := round_f64(x)
   f := x - k
-  return scale(exp_f64(f * ln2), #cast(i32, k))
+  return scale(exp_f64(f * Ln2), #cast(i32, k))
 }
 
 // log of m in [sqrt(2)/2, sqrt(2)) through s = f / (2 + f) (fdlibm e_log).
@@ -733,26 +734,26 @@ fn atan2_f64(y, x: f64) f64 {
   }
   if y == 0.0 {
     if m <= 1 { return y }
-    if m == 2 { return pi }
-    return -pi
+    if m == 2 { return Pi }
+    return -Pi
   }
   if x == 0.0 {
-    if y_negative { return -pi / 2.0 }
-    return pi / 2.0
+    if y_negative { return -Pi / 2.0 }
+    return Pi / 2.0
   }
   if is_inf(x) {
     if is_inf(y) {
-      quarter: [4]f64 = [pi / 4.0, -pi / 4.0, 3.0 * pi / 4.0, -3.0 * pi / 4.0]
+      quarter: [4]f64 = [Pi / 4.0, -Pi / 4.0, 3.0 * Pi / 4.0, -3.0 * Pi / 4.0]
       return quarter[m]
     }
-    whole: [4]f64 = [0.0, -0.0, pi, -pi]
+    whole: [4]f64 = [0.0, -0.0, Pi, -Pi]
     return whole[m]
   }
   ix := high(x) & 0x7fffffff
   iy := high(y) & 0x7fffffff
   if is_inf(y) || ix + (64 << 20) < iy {
-    if y_negative { return -pi / 2.0 }
-    return pi / 2.0
+    if y_negative { return -Pi / 2.0 }
+    return Pi / 2.0
   }
   z: f64 = 0.0
   if x_negative && iy + (64 << 20) < ix {
@@ -763,8 +764,8 @@ fn atan2_f64(y, x: f64) f64 {
   }
   if m == 0 { return z }
   if m == 1 { return -z }
-  if m == 2 { return pi - (z - pi_low) }
-  return (z - pi_low) - pi
+  if m == 2 { return Pi - (z - pi_low) }
+  return (z - pi_low) - Pi
 }
 
 fn asin_ratio(z: f64) f64 {
@@ -964,7 +965,7 @@ fn pow_positive(base, y: f64) f64 {
   }
   n := round_f64(sum)
   fraction := dd_add(product, DoubleDouble{ hi: -n, lo: 0.0 })
-  argument := dd_mul(fraction, DoubleDouble{ hi: ln2, lo: 2.319046813846299558e-17 })
+  argument := dd_mul(fraction, DoubleDouble{ hi: Ln2, lo: 2.319046813846299558e-17 })
   result := exp_f64(argument.hi)
   result = fma_f64(result, argument.lo, result)
   return scale(result, #cast(i32, n))

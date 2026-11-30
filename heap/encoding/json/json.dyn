@@ -7,7 +7,7 @@ use "core/slice"
 
 struct Cursor { source: []const u8, at: usize, failed: bool }
 
-// A value's kind. Missing comes first, so a zeroed Value (the nil_value stub
+// A value's kind. Missing comes first, so a zeroed Value (the Nil stub
 // lookups return on a miss) is Missing; it is not a JSON null.
 pub enum Kind { Missing, Null, Bool, Number, String, Array, Object }
 
@@ -35,7 +35,7 @@ pub struct Value {
 // Returned for every miss: a missing key, an index past the end, a lookup on
 // the wrong kind, and the root of a failed parse. Read-only; reading it gives
 // an empty value of kind Kind.Missing.
-pub const nil_value: Value = Value{}
+pub const Nil: Value = Value{}
 
 // root is the stub when parsing fails, so lookups work before ok is checked.
 
@@ -373,15 +373,15 @@ pub fn add_member(parent: *Value, key: []const u8, child: *Value) bool {
   return true
 }
 
-// The member named key, or &nil_value.
+// The member named key, or &Nil.
 pub fn object_get(object: *const Value, key: []const u8) *const Value {
-  if object == nil || object.kind != .Object { return &nil_value }
+  if object == nil || object.kind != .Object { return &Nil }
   child := object.first
   for child != nil {
     if bytes.equal(child.key, key) { return child }
     child = child.next
   }
-  return &nil_value
+  return &Nil
 }
 
 // Reads member key of object as T: an integer type, f32, f64, bool,
@@ -468,7 +468,7 @@ pub fn array_length(array: *const Value) usize {
   return count
 }
 
-// Element number index, or &nil_value. Forwards to at.
+// Element number index, or &Nil. Forwards to at.
 pub fn array_get(array: *const Value, index: usize) *const Value {
   return at(array, index)
 }
@@ -495,10 +495,10 @@ pub fn length(value: *const Value) usize {
   return count
 }
 
-// Element number index of an array, or &nil_value. Linear in index; walk
+// Element number index of an array, or &Nil. Linear in index; walk
 // value.first and next to visit every element.
 pub fn at(array: *const Value, index: usize) *const Value {
-  if array == nil || array.kind != .Array { return &nil_value }
+  if array == nil || array.kind != .Array { return &Nil }
   child := array.first
   position: usize = 0
   for child != nil {
@@ -506,7 +506,7 @@ pub fn at(array: *const Value, index: usize) *const Value {
     position += 1
     child = child.next
   }
-  return &nil_value
+  return &Nil
 }
 
 pub fn is_missing(value: *const Value) bool {
@@ -565,7 +565,7 @@ fn encode_arena(arena: *memory.Arena, value: *const Value, indent: usize, string
 
 // source as a quoted JSON string, in arena. Empty when source is not UTF-8.
 pub fn write_string(arena: *memory.Arena, source: []const u8) []u8 {
-  return encode_arena(arena, &nil_value, 0, source, true)
+  return encode_arena(arena, &Nil, 0, source, true)
 }
 
 // value as compact JSON, in arena.

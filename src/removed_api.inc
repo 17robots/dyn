@@ -11,6 +11,23 @@ typedef struct RemovedApi {
 static const RemovedApi removed_apis[] = {
   /* The pre-freeze cleanup */
   {"heap/mem", "clear", NULL, "use #init(pointer) for a fresh value, or slice.zero(items) to zero a slice"},
+  /* PascalCase constants and one nil-stub vocabulary */
+  {"core/math", "pi", "Pi", "constants are PascalCase: math.Pi"},
+  {"core/math", "tau", "Tau", "constants are PascalCase: math.Tau"},
+  {"core/math", "e", "E", "constants are PascalCase: math.E"},
+  {"core/math", "ln2", "Ln2", "constants are PascalCase: math.Ln2"},
+  {"core/math", "ln10", "Ln10", "constants are PascalCase: math.Ln10"},
+  {"core/math", "sqrt2", "Sqrt2", "constants are PascalCase: math.Sqrt2"},
+  {"core/math", "epsilon64", "Epsilon64", "constants are PascalCase: math.Epsilon64"},
+  {"core/math", "epsilon32", "Epsilon32", "constants are PascalCase: math.Epsilon32"},
+  {"heap/encoding/json", "nil_value", "Nil", "the stub is json.Nil"},
+  {"heap/encoding/toml", "nil_value", "Nil", "the stub is toml.Nil"},
+  {"heap/encoding/xml", "nil_node", "Nil", "the stub is xml.Nil"},
+  {"heap/encoding/xml", "is_nil", "is_missing", "use xml.is_missing(node)"},
+  {"heap/encoding/mdesk", "nil_node", "Nil", "the stub is mdesk.Nil"},
+  {"heap/encoding/mdesk", "is_nil", "is_missing", "use mdesk.is_missing(node)"},
+  {"heap/text/edit", "context_limit", "ContextLimit", "constants are PascalCase: edit.ContextLimit"},
+  {"heap/ui", "default_style", "DefaultStyle", "constants are PascalCase: ui.DefaultStyle"},
   /* core/math: one generic spelling of each float function */
   {"core/math", "copysign64", "copysign", "use math.copysign(x) with an f64 argument"},
   {"core/math", "trunc64", "trunc", "use math.trunc(x) with an f64 argument"},
@@ -381,8 +398,9 @@ static const MovedApi moved_apis[] = {
 /* Calls that changed shape: a call of module.member is rewritten from a
    template. $1 to $9 are the call's arguments as written, $(1) the same in
    parentheses when it is an operation (for an operand of an operator in the
-   template), $T the first type argument, and $&1 an argument with a leading
-   & dropped (for a field read that replaces a pointer-taking call). `dyn fix` applies the rewrite when
+   template), $T the first type argument, $Q the module's name as the call
+   writes it, and $&1 an argument with a leading & dropped (for a field read
+   that replaces a pointer-taking call). `dyn fix` applies the rewrite when
    the call has exactly arguments arguments (and one type argument when the
    template names $T); otherwise check reports the hint alone. The member
    must no longer exist. The first row is a placeholder. */
@@ -399,6 +417,7 @@ static const PatternApi pattern_apis[] = {
   {"core/math", "wrapping_mul", 2, "#wrapping($(1) * $(2))", "write #wrapping(a * b)"},
   {"core/math", "max_value", 0, "#max($T)", "write #max(T)"},
   {"core/math", "min_value", 0, "#min($T)", "write #min(T)"},
+  {"heap/encoding/mdesk", "empty", 0, "&$Q.Nil", "the stub is &mdesk.Nil"},
 };
 
 /* Names other languages use for std functions, and the Dyn function to use

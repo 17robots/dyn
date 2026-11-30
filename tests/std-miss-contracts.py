@@ -39,7 +39,7 @@ fn main() {
   if mdesk_offset(arena,"valid: 1\nbroken: {") != 17 { #panic("mdesk error offset") }
   if mem.arena_mark(arena)!=mark || prefix.*!=91 { #panic("failed parse rollback") }
   valid:=mdesk.parse(arena,"valid: 1") catch { #panic("parse after failure") }
-  if mdesk.is_nil(valid) { #panic("parse after failure") }
+  if mdesk.is_missing(valid) { #panic("parse after failure") }
   jsonmark:=mem.arena_mark(arena)
   if json_offset(arena,"{broken") != 1 || mem.arena_mark(arena)!=jsonmark { #panic("JSON syntax offset/rollback") }
   if json_offset(arena,"null garbage") != 5 || mem.arena_mark(arena)!=jsonmark { #panic("JSON trailing offset") }

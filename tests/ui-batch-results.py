@@ -143,7 +143,7 @@ fn main() {
     mem.arena_release(arena)
   }
   state := box.push_state(persistent_arena, measure, nil, 12.0)
-  context := ui.Context{ style: ui.default_style }
+  context := ui.Context{ style: ui.DefaultStyle }
   build(state, &context, arena)
   build(state, &context, arena)
   font := software.Font{ glyph: bitmap, line_height: 12 }

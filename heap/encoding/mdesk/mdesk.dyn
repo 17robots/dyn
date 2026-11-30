@@ -17,10 +17,10 @@ use "heap/mem"
 // their tripled forms) or single symbol characters. Labels borrow the source.
 //
 // Lookups never return nil: a missing node is the shared, all-zero nil node, so
-// lookups chain and read as empty. Check with is_nil. Never write through a
+// lookups chain and read as empty. Check with is_missing. Never write through a
 // node returned by a lookup without checking it first.
 
-pub enum Kind { Nil, Root, Main, Tag }
+pub enum Kind { Missing, Root, Main, Tag }
 pub enum Label { None, Identifier, Number, String, Symbol }
 
 pub struct Node {
@@ -50,7 +50,7 @@ struct Parser {
 }
 
 // The read-only stub returned for every miss. All fields are zero.
-pub const nil_node: Node = Node{}
+pub const Nil: Node = Node{}
 
 // Nodes are pushed with mem.push, so a full fixed arena panics. The root is
 // never nil. Malformed text fails with Invalid at the offending byte and
@@ -68,30 +68,25 @@ pub fn parse(arena: *mem.Arena, source: []const u8) *Node!parse.ParseErr {
   return root
 }
 
-// The shared nil node. Its fields are all zero.
-pub fn empty() *Node {
-  return #cast(*Node, &nil_node)
-}
-
-pub fn is_nil(node: *const Node) bool {
-  return node == nil || node.kind == .Nil
+pub fn is_missing(node: *const Node) bool {
+  return node == nil || node.kind == .Missing
 }
 
 // First child labeled name, or the nil node.
 pub fn child(node: *const Node, name: []const u8) *Node {
-  if !is_nil(node) {
+  if !is_missing(node) {
     current := node.first
     for current != nil {
       if bytes.equal(current.string, name) { return current }
       current = current.next
     }
   }
-  return #cast(*Node, &nil_node)
+  return #cast(*Node, &Nil)
 }
 
 // Child number index, or the nil node.
 pub fn child_at(node: *const Node, index: usize) *Node {
-  if !is_nil(node) {
+  if !is_missing(node) {
     current := node.first
     at: usize = 0
     for current != nil {
@@ -100,12 +95,12 @@ pub fn child_at(node: *const Node, index: usize) *Node {
       current = current.next
     }
   }
-  return #cast(*Node, &nil_node)
+  return #cast(*Node, &Nil)
 }
 
 pub fn child_count(node: *const Node) usize {
   count: usize = 0
-  if !is_nil(node) {
+  if !is_missing(node) {
     current := node.first
     for current != nil {
       count += 1
@@ -117,18 +112,18 @@ pub fn child_count(node: *const Node) usize {
 
 // Tag named name, or the nil node. A tag's arguments are its children.
 pub fn tag(node: *const Node, name: []const u8) *Node {
-  if !is_nil(node) {
+  if !is_missing(node) {
     current := node.first_tag
     for current != nil {
       if bytes.equal(current.string, name) { return current }
       current = current.next
     }
   }
-  return #cast(*Node, &nil_node)
+  return #cast(*Node, &Nil)
 }
 
 pub fn has_tag(node: *const Node, name: []const u8) bool {
-  return !is_nil(tag(node, name))
+  return !is_missing(tag(node, name))
 }
 
 // 1-based line of a byte offset, for error messages.

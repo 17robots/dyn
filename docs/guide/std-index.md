@@ -609,14 +609,14 @@ needs an operating system.
 
 ## core/math
 
-- `const pi: f64 = 3.14159265358979323846`
-- `const tau: f64 = 6.28318530717958647692`
-- `const e: f64 = 2.71828182845904523536`
-- `const ln2: f64 = 0.693147180559945309417`
-- `const ln10: f64 = 2.30258509299404568402`
-- `const sqrt2: f64 = 1.41421356237309504880`
-- `const epsilon64: f64 = 2.220446049250313e-16`: The gap between 1.0 and the next value.
-- `const epsilon32: f32 = 1.1920929e-07`
+- `const Pi := 3.14159265358979323846`: Untyped, like a float literal: each takes the f32 or f64 it goes into.
+- `const Tau := 6.28318530717958647692`
+- `const E := 2.71828182845904523536`
+- `const Ln2 := 0.693147180559945309417`
+- `const Ln10 := 2.30258509299404568402`
+- `const Sqrt2 := 1.41421356237309504880`
+- `const Epsilon64: f64 = 2.220446049250313e-16`: The gap between 1.0 and the next value.
+- `const Epsilon32: f32 = 1.1920929e-07`
 - `fn inf() f64`
 - `fn nan() f64`
 - `fn is_nan<T>(x: T) bool`
@@ -1362,7 +1362,7 @@ needs an operating system.
 - `struct Tokenizer { source: []const u8, offset: usize }`
 - `struct Token { kind: TokenKind, text: []const u8, offset: usize }`
 - `struct Value { kind: Kind, boolean: bool, text: []const u8, key: []const u8, first: *Value, last: *Value, next: *Value, // Intrusive membership; mutate tree links only through add/add_member. parent: *Value, }`
-- `const nil_value: Value = Value{}`: Returned for every miss: a missing key, an index past the end, a lookup on the wrong kind, and the root of a failed parse.
+- `const Nil: Value = Value{}`: Returned for every miss: a missing key, an index past the end, a lookup on the wrong kind, and the root of a failed parse.
 - `fn tokenizer(source: []const u8) Tokenizer`
 - `fn token_next(state: *Tokenizer) Token`
 - `fn valid(source: []const u8) bool`
@@ -1375,14 +1375,14 @@ needs an operating system.
 - `fn push_object(arena: *memory.Arena) *Value`
 - `fn add(parent: *Value, child: *Value) bool`
 - `fn add_member(parent: *Value, key: []const u8, child: *Value) bool`
-- `fn object_get(object: *const Value, key: []const u8) *const Value`: The member named key, or &nil_value.
+- `fn object_get(object: *const Value, key: []const u8) *const Value`: The member named key, or &Nil.
 - `fn get<T>(object: *const Value, key: []const u8) T!stream.IoErr`: Reads member key of object as T: an integer type, f32, f64, bool, []const u8 (string text), or *const Value (the member itself).
 - `fn as<T>(value: *const Value) T!stream.IoErr`: Reads value itself as T, by the same rules as get.
 - `fn array_length(array: *const Value) usize`
-- `fn array_get(array: *const Value, index: usize) *const Value`: Element number index, or &nil_value.
+- `fn array_get(array: *const Value, index: usize) *const Value`: Element number index, or &Nil.
 - `fn kind(value: *const Value) Kind`: value's kind;
 - `fn length(value: *const Value) usize`: The element count of an array, the member count of an object, the byte length of a string's text, and 0 for any other value.
-- `fn at(array: *const Value, index: usize) *const Value`: Element number index of an array, or &nil_value.
+- `fn at(array: *const Value, index: usize) *const Value`: Element number index of an array, or &Nil.
 - `fn is_missing(value: *const Value) bool`
 - `fn is_null(value: *const Value) bool`
 - `fn is_bool(value: *const Value) bool`
@@ -1437,13 +1437,12 @@ needs an operating system.
 
 ## heap/encoding/mdesk
 
-- `enum Kind { Nil, Root, Main, Tag }`
+- `enum Kind { Missing, Root, Main, Tag }`
 - `enum Label { None, Identifier, Number, String, Symbol }`
 - `struct Node { kind: Kind, label: Label, // Label text. Strings exclude their quotes and keep escapes as written. string: []const u8, // Byte offset of the node in the source. offset: usize, // '{', '(' or '[' when the children came from a group, otherwise 0. group: u8, parent: *Node, first: *Node, last: *Node, next: *Node, first_tag: *Node, last_tag: *Node, }`
-- `const nil_node: Node = Node{}`: The read-only stub returned for every miss.
+- `const Nil: Node = Node{}`: The read-only stub returned for every miss.
 - `fn parse(arena: *mem.Arena, source: []const u8) *Node!parse.ParseErr`: Nodes are pushed with mem.push, so a full fixed arena panics.
-- `fn empty() *Node`: The shared nil node.
-- `fn is_nil(node: *const Node) bool`
+- `fn is_missing(node: *const Node) bool`
 - `fn child(node: *const Node, name: []const u8) *Node`: First child labeled name, or the nil node.
 - `fn child_at(node: *const Node, index: usize) *Node`: Child number index, or the nil node.
 - `fn child_count(node: *const Node) usize`
@@ -1479,7 +1478,7 @@ needs an operating system.
 
 - `enum Kind { Missing, String, Integer, Float, Bool, DateTime, Array, Table }`: TOML 1.0 tree.
 - `struct Value { kind: Kind, text: []const u8, boolean: bool, key: []const u8, first: *Value, last: *Value, next: *Value, defined: bool, header_defined: bool, sealed: bool, table_array: bool }`
-- `const nil_value: Value = Value{}`
+- `const Nil: Value = Value{}`
 - `fn member(parent: *const Value, key: []const u8) *const Value`
 - `fn index(parent: *const Value, at: usize) *const Value`
 - `fn parse(arena: *mem.Arena, source: []const u8) *const Value!parse.ParseErr`: Inputs must not borrow unused backing of the output arena.
@@ -1497,8 +1496,8 @@ needs an operating system.
 - `fn namespace_leave(state: *Namespaces, name: []const u8) !stream.IoErr`: Leaves element name;
 - `enum NodeKind { Missing, Document, Element, Text, Comment, Processing, Cdata }`: Arena-owned links, borrowed source slices.
 - `struct Node { kind: NodeKind, name: []const u8, text: []const u8, attributes: []const u8, first: *Node, last: *Node, next: *Node, parent: *Node, }`
-- `const nil_node: Node = Node{}`
-- `fn is_nil(node: *const Node) bool`
+- `const Nil: Node = Node{}`
+- `fn is_missing(node: *const Node) bool`
 - `fn next_sibling(node: *const Node) *const Node`
 - `fn child(node: *const Node, name: []const u8) *const Node`
 - `fn at(node: *const Node, index: usize) *const Node`
@@ -1827,7 +1826,7 @@ needs an operating system.
 
 ## heap/text/edit
 
-- `const context_limit: usize = 4096`
+- `const ContextLimit: usize = 4096`
 - `enum Cause { Other, InputMethod }`
 - `struct Context { text: []const u8, cursor: usize, anchor: usize, token: u64, cause: Cause }`
 - `struct Replacement { text: []const u8, start: usize, end: usize, token: u64 }`
@@ -1878,7 +1877,7 @@ needs an operating system.
 - `nil_command: Command`
 - `struct Input { x: i32, y: i32, down: bool, // Optional edges preserve a press/release pair that arrives in one frame. pressed: bool, released: bool, tab: bool, activate: bool, left: bool, right: bool, }`
 - `struct Style { background: Color, hover: Color, held: Color, foreground: Color, accent: Color, disabled: Color, padding: i32, }`
-- `const default_style: Style = Style{ background: Color{ r: 48, g: 52, b: 60, a: 255 }, hover: Color{ r: 64, g: 76, b: 92, a: 255 }, held: Color{ r: 38, g: 105, b: 165, a: 255 }, foreground: Color{ r: 235, g: 239, b: 244, a: 255 }, accent: Color{ r: 80, g: 170, b: 240, a: 255 }, disabled: Color{ r: 100, g: 104, b: 112, a: 255 }, padding: 4, }`
+- `const DefaultStyle: Style = Style{ background: Color{ r: 48, g: 52, b: 60, a: 255 }, hover: Color{ r: 64, g: 76, b: 92, a: 255 }, held: Color{ r: 38, g: 105, b: 165, a: 255 }, foreground: Color{ r: 235, g: 239, b: 244, a: 255 }, accent: Color{ r: 80, g: 170, b: 240, a: 255 }, disabled: Color{ r: 100, g: 104, b: 112, a: 255 }, padding: 4, }`
 - `struct Response { hovered: bool, held: bool, focused: bool, activated: bool, changed: bool, captured: bool }`
 - `struct Context { style: Style, active: u64, focused: u64, hot: u64, input: Input, previous_down: bool, arena: *mem.Arena, viewport: Rect, clip: Rect, first: *Command, last: *Command, building: bool, active_seen: bool, focus_seen: bool, consumed: bool, first_focus: u64, focus_from: u64, focus_pending: bool, focus_moved: bool, focus_target: FocusTarget, first_target: FocusTarget, }`
 - `fn intersect(a, b: Rect) Rect`

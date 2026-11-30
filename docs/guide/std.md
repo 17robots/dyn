@@ -354,7 +354,7 @@ written against `core/simd` keeps building.
 ### Immediate-mode UI
 
 `heap/ui` is a portable UI core with no window system or native library dependency.
-Construct `ui.Context{ style: ui.default_style }` once, then call `begin`, submit widgets, and call `end`
+Construct `ui.Context{ style: ui.DefaultStyle }` once, then call `begin`, submit widgets, and call `end`
 for each frame. The application supplies integer rectangle bounds and stable,
 nonzero widget IDs; IDs must be unique within a frame. `button`, `checkbox` and
 `slider` return responses containing activation, focus, hover, capture and change

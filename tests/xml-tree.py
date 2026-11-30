@@ -20,9 +20,9 @@ struct Tree { root: *const xml.Node, offset: usize, code: u8 }
 fn parse(arena: *mem.Arena, source: []const u8) Tree {
   root := xml.parse(arena, source) catch err {
     case err {
-      .Invalid(at) => { return Tree{ root: &xml.nil_node, offset: at, code: 1 } }
-      .TooLarge(at) => { return Tree{ root: &xml.nil_node, offset: at, code: 2 } }
-      .Unsupported(at) => { return Tree{ root: &xml.nil_node, offset: at, code: 2 } }
+      .Invalid(at) => { return Tree{ root: &xml.Nil, offset: at, code: 1 } }
+      .TooLarge(at) => { return Tree{ root: &xml.Nil, offset: at, code: 2 } }
+      .Unsupported(at) => { return Tree{ root: &xml.Nil, offset: at, code: 2 } }
     }
   }
   return Tree{ root: root, offset: 0 }
@@ -31,8 +31,8 @@ fn main() {
   arena := mem.arena_alloc(0)
   defer { mem.arena_release(arena) }
   zero: xml.Node
-  check(xml.is_nil(&zero) && xml.is_nil(nil))
-  check(xml.child(nil, "x") == &xml.nil_node && xml.at(nil, 0) == &xml.nil_node && xml.next_sibling(nil) == &xml.nil_node)
+  check(xml.is_missing(&zero) && xml.is_missing(nil))
+  check(xml.child(nil, "x") == &xml.Nil && xml.at(nil, 0) == &xml.Nil && xml.next_sibling(nil) == &xml.Nil)
   r := parse(arena, "<?xml version='1.0'?>\\n<!--before--><root a='&amp;' b=\\"2\\"><leaf/>raw&amp;<!--hi--><![CDATA[<raw>]]><?pi body  ?></root> ")
   check(r.code == 0 && r.code == 0)
   check(r.root.kind == xml.NodeKind.Document && r.root.parent == nil)
@@ -45,9 +45,9 @@ fn main() {
   check(xml.at(root, 2).kind == xml.NodeKind.Comment && bytes.equal(xml.at(root, 2).text, "hi"))
   check(xml.at(root, 3).kind == xml.NodeKind.Cdata && bytes.equal(xml.at(root, 3).text, "<raw>"))
   check(xml.at(root, 4).kind == xml.NodeKind.Processing && root.last == xml.at(root, 4) && bytes.equal(xml.at(root, 4).text, " body  "))
-  check(xml.next_sibling(leaf) == xml.at(root, 1) && xml.next_sibling(root.last) == &xml.nil_node)
-  check(xml.child(root, "absent") == &xml.nil_node && xml.at(root, 5) == &xml.nil_node)
-  check(xml.child(&xml.nil_node, "x") == &xml.nil_node && xml.at(&zero, 0) == &xml.nil_node)
+  check(xml.next_sibling(leaf) == xml.at(root, 1) && xml.next_sibling(root.last) == &xml.Nil)
+  check(xml.child(root, "absent") == &xml.Nil && xml.at(root, 5) == &xml.Nil)
+  check(xml.child(&xml.Nil, "x") == &xml.Nil && xml.at(&zero, 0) == &xml.Nil)
   borrowed: [8]u8 = ['<', 't', '>', 'x', '<', '/', 't', '>']
   borrowed_tree := parse(arena, borrowed[..])
   borrowed_text := xml.at(xml.child(borrowed_tree.root, "t"), 0)
@@ -68,15 +68,15 @@ bad = [('', 0, 'malformed XML'), ('<a></b>', 3, 'mismatched tag'),
 for value, offset, detail in bad:
     source += f'''  if true {{
     bad := parse(arena, {json.dumps(value)})
-    check(bad.code != 0 && bad.root == &xml.nil_node && bad.code == 1 && bad.offset == {offset})
+    check(bad.code != 0 && bad.root == &xml.Nil && bad.code == 1 && bad.offset == {offset})
     check(mem.arena_mark(arena) == mark && bytes.equal(root.name, "root"))
-    check(xml.child(bad.root, "a") == &xml.nil_node)
+    check(xml.child(bad.root, "a") == &xml.Nil)
   }}
 '''
 source += '''
   invalid: [8]u8 = ['<', 'a', '>', 255, '<', '/', 'a', '>']
   bad_utf8 := parse(arena, invalid[..])
-  check(bad_utf8.code != 0 && bad_utf8.offset == 3 && bad_utf8.code == 1 && bad_utf8.code == 1 && bad_utf8.root == &xml.nil_node)
+  check(bad_utf8.code != 0 && bad_utf8.offset == 3 && bad_utf8.code == 1 && bad_utf8.code == 1 && bad_utf8.root == &xml.Nil)
   check(mem.arena_mark(arena) == mark)
   backing: [4096]u8
   for i in 0..backing.len { backing[i] = 255 }
@@ -111,7 +111,7 @@ source += '''
   cursor := nested.root
   for i in 0..10000 { cursor = xml.at(cursor, 0)
     check(cursor.kind == xml.NodeKind.Element) }
-  check(xml.is_nil(xml.at(cursor, 0)))
+  check(xml.is_missing(xml.at(cursor, 0)))
   for i in 0..10000 { cursor = cursor.parent }
   check(cursor == nested.root)
 }

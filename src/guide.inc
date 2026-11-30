@@ -2376,7 +2376,7 @@ static const char *const guide_page_6[] = {
     "### Immediate-mode UI\n",
     "\n",
     "`heap/ui` is a portable UI core with no window system or native library dependency.\n",
-    "Construct `ui.Context{ style: ui.default_style }` once, then call `begin`, submit widgets, and call `end`\n",
+    "Construct `ui.Context{ style: ui.DefaultStyle }` once, then call `begin`, submit widgets, and call `end`\n",
     "for each frame. The application supplies integer rectangle bounds and stable,\n",
     "nonzero widget IDs; IDs must be unique within a frame. `button`, `checkbox` and\n",
     "`slider` return responses containing activation, focus, hover, capture and change\n",

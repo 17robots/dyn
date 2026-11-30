@@ -66,9 +66,9 @@ fn main() {
   expect(json.kind(root) == json.Kind.Object && json.length(root) == 3, "object kind/length")
   items := json.object_get(root, "a")
   expect(json.kind(items) == json.Kind.Array && json.length(items) == 3 && json.array_length(items) == 3, "array")
-  expect(bytes.equal(json.at(items, 2).text, "3") && json.at(items, 3) == &json.nil_value && json.array_get(items, 1) == json.at(items, 1), "at")
+  expect(bytes.equal(json.at(items, 2).text, "3") && json.at(items, 3) == &json.Nil && json.array_get(items, 1) == json.at(items, 1), "at")
   expect(json.length(json.object_get(root, "s")) == 3 && json.kind(nil) == json.Kind.Missing && json.length(nil) == 0, "string length, nil")
-  expect(json.at(root, 0) == &json.nil_value && json.array_length(root) == 0, "at on an object")
+  expect(json.at(root, 0) == &json.Nil && json.array_length(root) == 0, "at on an object")
   // A missing value has no JSON form.
   total: usize = 0
   failed := false

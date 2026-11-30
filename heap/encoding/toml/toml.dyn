@@ -9,7 +9,7 @@ use "heap/container/array"
 // no conversion loses precision.
 pub enum Kind { Missing, String, Integer, Float, Bool, DateTime, Array, Table }
 pub struct Value { kind: Kind, text: []const u8, boolean: bool, key: []const u8, first: *Value, last: *Value, next: *Value, defined: bool, header_defined: bool, sealed: bool, table_array: bool }
-pub const nil_value: Value = Value{}
+pub const Nil: Value = Value{}
 struct Parser { arena: *mem.Arena, source: []const u8, at: usize, failed: bool, depth: usize }
 fn copy(arena: *mem.Arena, source: []const u8) []u8 {
   result := mem.push_array<u8>(arena, source.len)
@@ -36,16 +36,16 @@ fn find(parent: *Value, key: []const u8) *Value {
   return nil
 }
 pub fn member(parent: *const Value, key: []const u8) *const Value {
-  if parent == nil || parent.kind != .Table { return &nil_value }
+  if parent == nil || parent.kind != .Table { return &Nil }
   value := parent.first
   for value != nil {
     if bytes.equal(value.key, key) { return value }
     value = value.next
   }
-  return &nil_value
+  return &Nil
 }
 pub fn index(parent: *const Value, at: usize) *const Value {
-  if parent == nil || parent.kind != .Array { return &nil_value }
+  if parent == nil || parent.kind != .Array { return &Nil }
   value := parent.first
   count: usize = 0
   for value != nil {
@@ -53,7 +53,7 @@ pub fn index(parent: *const Value, at: usize) *const Value {
     count += 1
     value = value.next
   }
-  return &nil_value
+  return &Nil
 }
 fn peek(parser: *const Parser) u8 {
   if parser.at == parser.source.len { return 0 }

@@ -828,7 +828,10 @@ static void pattern_fix(const DynSource *s, uint32_t at, const PatternApi *api) 
     bool strip = c[0] == '$' && c[1] == '&' && c[2] >= '1' && c[2] <= '9';
     bool group = c[0] == '$' && c[1] == '(' && c[2] >= '1' && c[2] <= '9' && c[3] == ')';
     uint32_t node = UINT32_MAX;
-    if (c[0] == '$' && c[1] == 'T') {
+    if (c[0] == '$' && c[1] == 'Q') {
+      node = nodes[pattern_field].first;
+      if (node == UINT32_MAX) return;
+    } else if (c[0] == '$' && c[1] == 'T') {
       if (type_argument == UINT32_MAX) return;
       node = type_argument;
     } else if (c[0] == '$' && (strip || group || (c[1] >= '1' && c[1] <= '9'))) {

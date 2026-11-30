@@ -68,7 +68,7 @@ fn main() {
   check(result.failure.kind == Kind.Ok && result.value.lines.len == 2 && result.value.glyphs.len == 4)
   check(result.value.lines[0].width == 18.0 && result.value.lines[1].width == 18.0 && result.value.height == 24.0)
   check(result.value.glyphs[1].x == 8.0 && result.value.glyphs[2].x == 0.0 && result.value.glyphs[2].y == 12.0)
-  context := ui.Context{ style: ui.default_style }
+  context := ui.Context{ style: ui.DefaultStyle }
   ui.begin(&context, arena, ui.Input{}, ui.Rect{ width: 32, height: 32 })
   ui_font.label(&context, ui.Rect{ x: 2, y: 3, width: 28, height: 28 }, &result.value, ui.Color{ r: 255, a: 255 })
   ui.end(&context)

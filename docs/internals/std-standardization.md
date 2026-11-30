@@ -103,7 +103,7 @@ position returns the length on a miss, so the result is always a safe slice
 bound. Compare with the stub or the length only when the miss matters.
 
 ```dyn
-v := json.object_get(root, "name") // &json.nil_value on a miss
+v := json.object_get(root, "name") // &json.Nil on a miss
 i := bytes.find(text, ":")       // text.len on a miss
 ```
 

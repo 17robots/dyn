@@ -46,7 +46,7 @@ for index, (raw, offset) in enumerate(invalid):
     checks.append('''if true {
       result := parse(arena, %s)
       require(result.code != 0 && result.offset == %d && result.code == 1, "failure offset %d")
-      require(json.is_missing(result.root) && result.root == &json.nil_value && mem.arena_mark(arena) == mark, "failure stub/rollback %d")
+      require(json.is_missing(result.root) && result.root == &json.Nil && mem.arena_mark(arena) == mark, "failure stub/rollback %d")
     }''' % (quote(raw), offset, index, index))
 # These malformed numeric tokens fail as a whole; tokenizer resumes one byte
 # after their starts, rather than retaining number()'s internal failure cursor.
@@ -65,9 +65,9 @@ struct Parsed { root: *const json.Value, offset: usize, code: u8 }
 fn parse(arena: *mem.Arena, source: []const u8) Parsed {
   root := json.parse(arena, source) catch err {
     case err {
-      .Invalid(at) => { return Parsed{ root: &json.nil_value, offset: at, code: 1 } }
-      .TooLarge(at) => { return Parsed{ root: &json.nil_value, offset: at, code: 2 } }
-      .Unsupported(at) => { return Parsed{ root: &json.nil_value, offset: at, code: 2 } }
+      .Invalid(at) => { return Parsed{ root: &json.Nil, offset: at, code: 1 } }
+      .TooLarge(at) => { return Parsed{ root: &json.Nil, offset: at, code: 2 } }
+      .Unsupported(at) => { return Parsed{ root: &json.Nil, offset: at, code: 2 } }
     }
   }
   return Parsed{ root: root }

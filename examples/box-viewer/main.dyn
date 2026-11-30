@@ -206,7 +206,7 @@ fn main() {
   refilter(app)
   state := box.push_state(persistent, measure, atlas, #cast(f32, atlas.line_height))
   state.scale = scale
-  context := ui.Context{ style: ui.default_style }
+  context := ui.Context{ style: ui.DefaultStyle }
   glyphs := ui_font.atlas_renderer(atlas)
   last := time.monotonic_now()
   text_focus: u64 = 0

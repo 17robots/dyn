@@ -320,7 +320,7 @@ pub fn mat4_look_at(eye, target, up: Vec3) Mat4 {
   return value
 }
 pub fn mat4_perspective(fov_y, aspect, near, far: f32) Mat4 {
-  if !is_finite(fov_y) || !is_finite(aspect) || !is_finite(near) || !is_finite(far) || fov_y <= 0.0 || fov_y >= pi || aspect <= 0.0 || near <= 0.0 || far <= near {
+  if !is_finite(fov_y) || !is_finite(aspect) || !is_finite(near) || !is_finite(far) || fov_y <= 0.0 || fov_y >= Pi || aspect <= 0.0 || near <= 0.0 || far <= near {
     return Mat4{}
   }
   n := #cast(f64, near)

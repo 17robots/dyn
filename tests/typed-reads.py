@@ -29,7 +29,7 @@ fn date_fails(input: []const u8) bool {
   return false
 }
 fn parse(arena: *mem.Arena, source: []const u8) Parsed {
-  root := json.parse(arena, source) catch { return Parsed{ root: &json.nil_value, failed: true } }
+  root := json.parse(arena, source) catch { return Parsed{ root: &json.Nil, failed: true } }
   return Parsed{ root: root }
 }
 // The failure of a read that must fail: 1 NotFound, 2 InvalidInput, 3 other.
@@ -113,7 +113,7 @@ fn main() {
   check(get_i32_err(doc.root, "x") == 2, "json not whole")
   // object_get chains through misses without failing.
   nothing := json.object_get(json.object_get(doc.root, "a"), "b")
-  check(nothing == &json.nil_value && json.is_missing(nothing) && get_i32_err(nothing, "b") == 1, "json chained miss")
+  check(nothing == &json.Nil && json.is_missing(nothing) && get_i32_err(nothing, "b") == 1, "json chained miss")
   broken := parse(arena, "{\"x\": ")
   check(broken.failed && get_i32_err(broken.root, "x") == 1, "json failed root")
   port := ini.find("[server]\nport = 80\n", "server", "port") catch { #panic("ini find") }

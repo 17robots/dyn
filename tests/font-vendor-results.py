@@ -257,7 +257,7 @@ fn main(){
  check(mem.arena_mark(arena)==checkpoint)
  // The FreeType callback consumes shaped glyph IDs with baseline origins.
  adapter := ft.Adapter{font:&font,line_height:40,glyph_ids:true}
- context := ui.Context{ style: ui.default_style }
+ context := ui.Context{ style: ui.DefaultStyle }
  viewport := ui.Rect{width:256,height:64}
  ui.begin(&context,arena,ui.Input{},viewport)
  pen: i64 = 20*64

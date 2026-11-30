@@ -44,3 +44,10 @@ person.
 - `math.wrapping_add(a, b)` → `#wrapping(a + b)` (and `sub`, `mul`);
   `math.max_value<T>()` → `#max(T)`, `math.min_value<T>()` → `#min(T)`
   (`dyn fix`).
+- Constants: `math.pi` → `math.Pi` (and `Tau`, `E`, `Ln2`, `Ln10`, `Sqrt2`,
+  `Epsilon64`, `Epsilon32`), `edit.context_limit` → `edit.ContextLimit`,
+  `ui.default_style` → `ui.DefaultStyle` (`dyn fix`).
+- Nil stubs: `json.nil_value`, `toml.nil_value`, `xml.nil_node`,
+  `mdesk.nil_node` → `json.Nil` …; `xml.is_nil` / `mdesk.is_nil` →
+  `is_missing`; `mdesk.Kind.Nil` → `.Missing`; `mdesk.empty()` → `&mdesk.Nil`
+  (`dyn fix`).

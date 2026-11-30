@@ -399,6 +399,16 @@ each source directory.
   `min_value<T>()` are removed: `#max(T)` and `#min(T)` are constants that
   also work in array lengths. `dyn fix` rewrites each call, keeping an
   operand that is an operation in parentheses. `math.is_signed` stays.
+- (breaking) Constants are PascalCase, as style.md says: `math.Pi`, `Tau`,
+  `E`, `Ln2`, `Ln10`, `Sqrt2`, `Epsilon64`, `Epsilon32`, `edit.ContextLimit`
+  and `ui.DefaultStyle`. `math.Pi` and the other irrational constants are
+  untyped, like a float literal, so `x: f32 = math.Pi` needs no cast.
+- (breaking) One nil-stub vocabulary. The stub is `Nil` in each module
+  (`json.Nil`, `toml.Nil`, `xml.Nil`, `mdesk.Nil`, was `nil_value` or
+  `nil_node`), the predicate is `is_missing` (`xml.is_nil` and `mdesk.is_nil`
+  are renamed), and the zero kind is `Missing` everywhere (`mdesk.Kind.Nil` is
+  `Missing`). `mdesk.empty()` is removed: write `&mdesk.Nil`. `dyn fix` does
+  all of it.
 - The parser recognizes the expression builtins from the same table,
   `src/builtins.inc`, that the language server reads (`#step` and
   `#syscall` are gone from it), and the language server's snippets indent
