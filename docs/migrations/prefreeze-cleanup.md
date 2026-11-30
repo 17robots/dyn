@@ -27,3 +27,7 @@ person.
   per import.
 - `#step(first..last, n)` is removed. Rewrite each loop by hand as
   `i := first` then `for i < last { ...; i += n }` (`<=` for `..=`).
+- `TypeInfo`: read `info.signed` instead of guessing from `info.name`;
+  `member_count` is `fields.len` or `variants.len`, `parameter_count` is
+  `arguments.len`, and `result_id` is `element_id`. A `case` on `TypeKind`
+  that lists every variant needs `.Rawptr` and `.Any`.

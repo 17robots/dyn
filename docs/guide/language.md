@@ -734,8 +734,12 @@ or in a function body.
 For a value of type `any` it is the boxed value's `TypeInfo`, found at run time: the compiler
 keeps a table of the types the program boxes into `any` and the types inside them.
 It requires no standard-library import. Metadata includes an ID (the same for a type and for an
-`any` holding it; unique in a program, not stable across builds), `TypeKind`, name, size, and
-alignment. Only types passed to `#typeof` emit name metadata. Bare function names are accepted.
+`any` holding it; unique in a program, not stable across builds), `TypeKind`, name, size,
+alignment, `signed` (an integer type that is signed, including a `distinct` one), `element_id` (a
+pointer's pointee, an array's or slice's element, a function's result), `underlying_id` (the type
+a `distinct` type is made from) and an array's `length`; an absent id is 0. `TypeKind` has
+`Rawptr` and `Any` for those two types. Only types passed to `#typeof` emit name metadata. Bare
+function names are accepted.
 Struct fields, enum variants, and function arguments expose immutable name/type-ID descriptors
 (`TypeMember`); its `value` is a field's byte offset or a variant's tag;
 recursive relationships use IDs rather than nested metadata.

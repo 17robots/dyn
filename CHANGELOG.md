@@ -367,6 +367,14 @@ each source directory.
   `f64`. An integer argument is now an error at the call (it used to widen to
   `f64`); write `#cast(f64, n)`. `f32` uses the software routine on every
   target for now.
+- (breaking) `TypeInfo`, the reflection ABI, is frozen in its final shape. It
+  gains `signed` (so a reflective decoder no longer guesses from the name,
+  which broke on `distinct type Meters = i32`) and `underlying_id` for a
+  `distinct` type. `member_count` and `parameter_count` are gone (use
+  `fields.len`, `variants.len` and `arguments.len`), and `result_id` is gone:
+  a function's result is its `element_id`. `TypeKind` gains `Rawptr` and
+  `Any`, which used to report `Invalid`, so an exhaustive `case` on a kind
+  needs two more arms.
 - (breaking) `#step` is removed: nothing outside its own tests used it. Write
   a condition loop, `i := first` then `for i < last { ...; i += step }`.
 
