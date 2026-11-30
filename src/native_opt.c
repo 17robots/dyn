@@ -589,6 +589,9 @@ typedef struct {
      literals and integer casts free in loop-free callees, for the checks
      that keep large callees calls (see inline_expression_cost). */
   unsigned *costs, *sizes;
+  /* Per function: how a partial expansion keeps part of it a call
+     (InlinePartial), with costs and sizes then counting only what expands. */
+  uint8_t *partial;
   bool failed, leaf_only, uniform_params;
   /* --profile-use counts, or NULL. */
   const ProfileUse *profile;
@@ -1313,6 +1316,166 @@ static void inline_block(Inline *, const InlineScope *, uint32_t, uint32_t,
 static bool inline_cast_call(Inline *b, const InlineScope *scope,
                              DynExprId id, InlineList *list,
                              DynExprId *result, unsigned depth);
+/* ---- Partial expansion ----
+
+   A function that starts by testing for its slow path expands only the
+   test and the fast path; the slow path calls the function itself, which
+   tests again and goes on:
+     `if G { S } T`, S large and calling:   if G { f(args) } else { T }
+     `return G && R`, R calling (or `||`):  G && f(args)  (G || f(args))
+   G has no calls and nothing runs between the two tests, so the call sees
+   G as the expansion did. A writer's put (`if text.len > room { drain }
+   copy`), a growable array's push and a token compare (`s.len == n &&
+   equal(...)`) inline their fast path and keep the slow one out of line;
+   the slow path, which calls anyway, pays one more test and call. An
+   early `return` is not taken for a fast path: it is usually the error
+   case (`if p.failed { return false }`), and before a large body the
+   test only adds to every call (tried on the lang-compare parser: +1-3%
+   instructions). */
+enum { INLINE_PARTIAL_NONE, INLINE_PARTIAL_COLD, INLINE_PARTIAL_LOGICAL };
+static bool inline_has_call(const DynIrProgram *ir, DynExprId id, unsigned *budget);
+static bool inline_call_free(const DynIrProgram *ir, DynExprId id) {
+  unsigned budget = 64;
+  return id < ir->expression_count && !inline_has_call(ir, id, &budget);
+}
+/* Whether statements contain a call, at any depth; unknown counts as yes. */
+static bool inline_block_calls(const DynIrProgram *ir, uint32_t start, uint32_t count, unsigned depth) {
+  if (depth > 16 || (uint64_t)start + count > ir->child_count) return true;
+  for (uint32_t i = 0; i < count; ++i) {
+    uint32_t id = ir->children[start + i];
+    if (id >= ir->statement_count) return true;
+    const DynIrStmt *s = &ir->statements[id];
+    unsigned budget = 64;
+    if (inline_has_call(ir, s->expression, &budget) || inline_has_call(ir, s->target, &budget) ||
+        inline_block_calls(ir, s->body_start, s->body_count, depth + 1) ||
+        inline_block_calls(ir, s->else_start, s->else_count, depth + 1) ||
+        (uint64_t)s->case_arm_start + s->case_arm_count > ir->case_arm_count)
+      return true;
+    for (uint32_t j = 0; j < s->case_arm_count; ++j)
+      if (inline_block_calls(ir, ir->case_arms[s->case_arm_start + j].body_start,
+                             ir->case_arms[s->case_arm_start + j].body_count, depth + 1))
+        return true;
+  }
+  return false;
+}
+/* Records in b->partial whether function's body has a partial shape that
+   is worth it, and lowers its costs and sizes to the expanded part's. */
+static void inline_partial_shape(Inline *b, uint32_t function) {
+  const DynIrProgram *ir = b->in;
+  const DynIrFunction *f = &ir->functions[function];
+  if (!f->body_count || (uint64_t)f->body_start + f->body_count > ir->child_count || f->variadic ||
+      f->math_intrinsic != DYN_MATH_INTRINSIC_NONE || f->asm_kept || b->costs[function] <= 24)
+    return;
+  uint32_t first = ir->children[f->body_start];
+  if (first >= ir->statement_count) return;
+  const DynIrStmt *s = &ir->statements[first];
+  /* The call: one record and an argument each, as inline_expression_cost counts it. */
+  unsigned call = 8 + 2 * f->param_count, rest = inline_cost(ir, f->body_start + 1, f->body_count - 1, 0, false);
+  unsigned test = s->expression < ir->expression_count ? inline_expression_cost(ir, s->expression, 0, false) : 257;
+  unsigned part = 0, shape = INLINE_PARTIAL_NONE;
+  if (s->kind == DYN_STMT_IF && !s->else_count && inline_call_free(ir, s->expression) && test <= 24 &&
+      f->body_count > 1 && rest <= 32 && inline_cost(ir, s->body_start, s->body_count, 0, false) > 24 &&
+      inline_block_calls(ir, s->body_start, s->body_count, 0)) {
+    shape = INLINE_PARTIAL_COLD;
+    part = 1 + test + call + rest;
+  } else if (s->kind == DYN_STMT_RETURN && f->body_count == 1 && f->return_type == DYN_TYPE_BOOL &&
+             s->expression < ir->expression_count) {
+    const DynIrExpr *e = &ir->expressions[s->expression];
+    if (e->kind == DYN_EXPR_BINARY && (e->op == DYN_OP_LOGICAL_AND || e->op == DYN_OP_LOGICAL_OR) &&
+        inline_call_free(ir, e->left) && !inline_call_free(ir, e->right)) {
+      unsigned left = inline_expression_cost(ir, e->left, 0, false);
+      if (left <= 24) {
+        shape = INLINE_PARTIAL_LOGICAL;
+        part = 3 + left + call;
+      }
+    }
+  }
+  if (shape == INLINE_PARTIAL_NONE || part >= b->costs[function]) return;
+  b->partial[function] = (uint8_t)shape;
+  b->costs[function] = b->sizes[function] = part;
+}
+/* The value parameter index has in an expansion's scope. */
+static DynExprId inline_param_value(Inline *b, const InlineScope *scope, uint32_t index, DynSpan span) {
+  const DynIrFunction *f = scope->function;
+  uint32_t local = b->in->params[f->param_start + index].local_id;
+  for (uint32_t i = 0; i < scope->literal_count; ++i) {
+    if (scope->literal_from[i] != local) continue;
+    DynIrExpr literal = b->in->expressions[scope->literal_to[i]];
+    literal.span = span;
+    uint32_t id;
+    INLINE_APPEND(b, expression, expressions_cap, literal, id);
+    return id;
+  }
+  for (uint32_t i = 0; i < scope->pointer_count; ++i) {
+    if (scope->pointer_from[i] != local) continue;
+    DynIrExpr address = {.kind = DYN_EXPR_UNARY, .op = DYN_OP_ADDRESS, .type = b->in->locals[local].type,
+                         .left = inline_name(b, scope->pointer_to[i], span), .right = DYN_NO_EXPR, .span = span,
+                         .check_origin = scope->check_origin};
+    uint32_t id;
+    INLINE_APPEND(b, expression, expressions_cap, address, id);
+    return id;
+  }
+  return inline_name(b, inline_local(b, scope, local), span);
+}
+/* Appends to list `result = f(parameters)` (or the bare call) and the exit. */
+static void inline_partial_call(Inline *b, const InlineScope *scope, uint32_t function, DynSpan span, InlineList *list) {
+  const DynIrFunction *f = scope->function;
+  DynExprId arguments[64];
+  if (f->param_count > 64) { b->failed = true; return; }
+  for (uint32_t i = 0; i < f->param_count; ++i) arguments[i] = inline_param_value(b, scope, i, span);
+  DynIrExpr call = {.kind = DYN_EXPR_CALL, .type = f->return_type, .integer = function, .left = DYN_NO_EXPR,
+                    .right = DYN_NO_EXPR, .span = span, .check_origin = scope->check_origin,
+                    .item_start = (uint32_t)b->out.item_count, .item_count = f->param_count};
+  if (!inline_grow(b, (void **)&b->out.items, &b->items_cap, b->out.item_count + f->param_count, sizeof(*b->out.items)))
+    return;
+  for (uint32_t i = 0; i < f->param_count; ++i)
+    b->out.items[b->out.item_count++] = (DynIrItem){.expression = arguments[i], .field_index = UINT32_MAX};
+  DynIrStmt run = inline_empty(scope->result_local == UINT32_MAX ? DYN_STMT_EXPR : DYN_STMT_ASSIGN, span);
+  run.check_origin = scope->check_origin;
+  run.local_id = scope->result_local;
+  INLINE_APPEND(b, expression, expressions_cap, call, run.expression);
+  inline_statement(b, list, run);
+  DynIrStmt exit = inline_empty(DYN_STMT_BREAK, span);
+  exit.target_loop_id = scope->exit_loop;
+  inline_statement(b, list, exit);
+}
+static void inline_partial(Inline *b, const InlineScope *scope, uint32_t function, DynSpan span, InlineList *list,
+                           unsigned depth) {
+  const DynIrFunction *f = scope->function;
+  DynIrStmt s = b->in->statements[b->in->children[f->body_start]];
+  if (!s.check_origin) s.check_origin = scope->check_origin;
+  DynIrStmt test = inline_empty(DYN_STMT_IF, s.span);
+  test.check_origin = s.check_origin;
+  InlineList yes = {0}, no = {0};
+  if (b->partial[function] == INLINE_PARTIAL_LOGICAL) {
+    const DynIrExpr logical = b->in->expressions[s.expression];
+    test.expression = inline_expr(b, scope, logical.left, 0);
+    DynIrStmt known = inline_empty(DYN_STMT_RETURN, s.span);
+    known.check_origin = s.check_origin;
+    DynIrExpr constant = {.kind = DYN_EXPR_BOOL, .type = DYN_TYPE_BOOL, .boolean = logical.op == DYN_OP_LOGICAL_OR,
+                          .left = DYN_NO_EXPR, .right = DYN_NO_EXPR, .span = s.span};
+    INLINE_APPEND(b, expression, expressions_cap, constant, known.expression);
+    /* The constant's statement is a return of this body: rebuild it so. */
+    DynIrStmt assign = inline_empty(DYN_STMT_ASSIGN, s.span);
+    assign.local_id = scope->result_local;
+    assign.expression = known.expression;
+    DynIrStmt exit = inline_empty(DYN_STMT_BREAK, s.span);
+    exit.target_loop_id = scope->exit_loop;
+    InlineList *decided = logical.op == DYN_OP_LOGICAL_OR ? &yes : &no;
+    inline_statement(b, decided, assign);
+    inline_statement(b, decided, exit);
+    inline_partial_call(b, scope, function, span, logical.op == DYN_OP_LOGICAL_OR ? &no : &yes);
+  } else {
+    test.expression = inline_expr(b, scope, s.expression, 0);
+    inline_partial_call(b, scope, function, span, &yes);
+    inline_block(b, scope, f->body_start + 1, f->body_count - 1, &no, depth);
+  }
+  test.body_count = (uint32_t)yes.count;
+  test.body_start = inline_children(b, &yes);
+  test.else_count = (uint32_t)no.count;
+  test.else_start = inline_children(b, &no);
+  inline_statement(b, list, test);
+}
 /* Whether a call of function id with count arguments may expand here. */
 /* The original expression a call site is, for planning. */
 static DynExprId inline_site(const Inline *b, const DynIrExpr *site) {
@@ -1388,14 +1551,19 @@ static bool inline_call_bound(Inline *b, const InlineScope *scope,
   unsigned growth = cost + f->param_count + 2;
   unsigned resources = 4 * cost + 3 * f->local_count +
                        2 * f->param_count + 16;
-  /* A planned expansion spends the growth its plan reserved. */
+  /* A planned expansion spends the growth its plan reserved; one that
+     charges none (inline_growth) spends records from its own allowance. */
+  if (node) {
+    growth = b->plan[node].growth;
+    if (!growth) resources = 0;
+  }
   bool hot = node || (!scope->plan && !b->leaf_only && !scope->returns && scope->in_loop && cost <= 16);
   if (hot) {
     b->reserved_growth -= growth < b->reserved_growth ? growth : b->reserved_growth;
     b->reserved_resources -= resources < b->reserved_resources ? resources : b->reserved_resources;
   }
-  b->budget -= growth;
-  b->resource_budget -= resources;
+  b->budget -= growth < b->budget ? growth : b->budget;
+  b->resource_budget -= resources < b->resource_budget ? resources : b->resource_budget;
   InlineScope nested = {.function = f,
                         .local_base = inline_locals(b, f),
                         .loop_base = inline_loop_base(b, f),
@@ -1498,7 +1666,10 @@ static bool inline_call_bound(Inline *b, const InlineScope *scope,
   }
   InlineList body = {0};
   b->active[call->integer] = true;
-  inline_block(b, &nested, f->body_start, f->body_count, &body, depth + 1);
+  if (b->partial && b->partial[call->integer] && !nested.dispatch_scope)
+    inline_partial(b, &nested, (uint32_t)call->integer, call->span, &body, depth + 1);
+  else
+    inline_block(b, &nested, f->body_start, f->body_count, &body, depth + 1);
   b->active[call->integer] = false;
   DynIrStmt exit = inline_empty(DYN_STMT_BREAK, call->span);
   exit.target_loop_id = nested.exit_loop;
@@ -1911,7 +2082,8 @@ static bool inline_dispatch_shape(const Inline *b, const DynIrStmt *s, uint32_t 
   if (call->kind != DYN_EXPR_CALL || call->integer >= ir->function_count || !dyn_type_is_enum(call->type))
     return false;
   const DynIrFunction *f = &ir->functions[call->integer];
-  if (f->return_type != call->type || !f->body_count || (uint64_t)f->body_start + f->body_count > ir->child_count)
+  if (f->return_type != call->type || !f->body_count || (uint64_t)f->body_start + f->body_count > ir->child_count ||
+      (b->partial && b->partial[call->integer]))
     return false;
   uint32_t last = ir->children[f->body_start + f->body_count - 1];
   if (last >= ir->statement_count || ir->statements[last].kind != DYN_STMT_RETURN) return false;
@@ -2184,6 +2356,22 @@ static double inline_profile_scale(const Inline *b, uint32_t function, double we
   if (!b->profile || b->profile->entries[function] == UINT64_MAX || !b->profile->entries[function]) return -1;
   return weight / (double)b->profile->entries[function];
 }
+/* The growth an expansion of function charges to the caller's budget: a
+   callee no larger than the call it replaces costs nothing. (Charging the
+   only call of a function nothing either moved it into its caller, which
+   cost tests that read the callee's own code and gained nothing measured
+   on lang-compare.) */
+static unsigned inline_growth(const Inline *b, uint32_t function) {
+  const DynIrFunction *f = &b->in->functions[function];
+  bool small = b->sizes[function] <= 8 && f->local_count <= 8 && !dyn_type_is_struct(f->return_type) &&
+               !dyn_type_is_array(f->return_type) && (uint64_t)f->local_start + f->local_count <= b->in->local_count;
+  /* A struct or array copy is more than a call, however few records. */
+  for (uint32_t i = 0; small && i < f->local_count; ++i) {
+    DynType type = b->in->locals[f->local_start + i].type;
+    small = !dyn_type_is_struct(type) && !dyn_type_is_array(type);
+  }
+  return small ? 0 : b->costs[function] + f->param_count + 2;
+}
 static void inline_plan(Inline *b, uint32_t caller) {
   const DynIrFunction *root = &b->in->functions[caller];
   b->plan_count = 0;
@@ -2193,6 +2381,11 @@ static void inline_plan(Inline *b, uint32_t caller) {
   unsigned visits = INLINE_PLAN_VISITS;
   inline_plan_walk(b, 0, root->body_start, root->body_count, 1, true, 0, &visits, inline_profile_scale(b, caller, 1));
   unsigned growth_left = b->budget, resources_left = b->resource_budget;
+  /* Expansions that charge no growth (inline_growth) go first and draw on
+     a record allowance of their own, twice the ranked one: a lexer makes
+     dozens of one-line calls. They neither crowd out the ranked expansions
+     nor go unbounded. */
+  unsigned free_left = 2 * b->resource_budget;
   b->reserved_growth = b->reserved_resources = 0;
   for (;;) {
     uint32_t best = 0;
@@ -2202,20 +2395,21 @@ static void inline_plan(Inline *b, uint32_t caller) {
       if (x->closed) continue;
       const DynIrFunction *f = &b->in->functions[x->function];
       unsigned cost = b->costs[x->function];
-      x->growth = cost + f->param_count + 2;
+      x->growth = inline_growth(b, x->function);
       x->resources = 4 * cost + 3 * f->local_count + 2 * f->param_count + 16;
-      double score = x->weight / (double)x->growth;
+      double score = x->growth ? x->weight / (double)x->growth : 1e18 + x->weight;
       if (!best || score > best_score) { best = (uint32_t)i; best_score = score; }
     }
     if (!best) break;
     InlinePlan *x = &b->plan[best];
     x->closed = true;
-    if (!inline_plan_fits(b, best) || x->growth > growth_left || x->resources > resources_left) continue;
+    unsigned *pool = x->growth ? &resources_left : &free_left;
+    if (!inline_plan_fits(b, best) || x->growth > growth_left || x->resources > *pool) continue;
     x->chosen = true;
     growth_left -= x->growth;
-    resources_left -= x->resources;
+    *pool -= x->resources;
     b->reserved_growth += x->growth;
-    b->reserved_resources += x->resources;
+    if (x->growth) b->reserved_resources += x->resources;
     const DynIrFunction *f = &b->in->functions[x->function];
     double weight = x->weight;
     inline_plan_walk(b, best, f->body_start, f->body_count, weight, true, 0, &visits,
@@ -2687,6 +2881,7 @@ static bool inline_program_profiled(DynNativeOptimization *o, bool leaf_only, bo
   b.active = calloc(o->ir.function_count ? o->ir.function_count : 1,
                     sizeof(*b.active));
   b.costs = calloc(o->ir.function_count ? o->ir.function_count : 1, sizeof(*b.costs));
+  b.partial = calloc(o->ir.function_count ? o->ir.function_count : 1, sizeof(*b.partial));
   b.sizes = calloc(o->ir.function_count ? o->ir.function_count : 1, sizeof(*b.sizes));
   if (!b.active || !b.costs || !b.sizes) {
     free(b.active); free(b.costs); free(b.sizes);
@@ -2699,6 +2894,7 @@ static bool inline_program_profiled(DynNativeOptimization *o, bool leaf_only, bo
     b.sizes[i] = inline_has_loop(b.in, f->body_start, f->body_count, 0)
                      ? b.costs[i]
                      : inline_cost(b.in, f->body_start, f->body_count, 0, true);
+    if (b.partial && !leaf_only) inline_partial_shape(&b, (uint32_t)i);
   }
   /* Reserve the bounded 512-cost-unit O3 allowance (24 at O2) independently
      for each live caller. Nested expansions debit that same reservation.
@@ -2719,6 +2915,9 @@ static bool inline_program_profiled(DynNativeOptimization *o, bool leaf_only, bo
      possible assignment-target capture. Nested copies debit the same budget.
      Borrowed pattern/type/string tables are never cloned.
      Thus additional records <= 4096 * live callers at O3 (192 at O2).
+     Expansions that charge no growth (inline_growth) spend a second
+     allowance of twice those records, so the whole bound is three times
+     that.
      This bounds expansion, not pre-existing DAG unfolding during rebuilding;
      retained original expression/statement/item prefixes belong to baseline.
      Geometric array capacities are less than twice used size (minimum 16). */
@@ -2930,6 +3129,7 @@ static bool inline_program_profiled(DynNativeOptimization *o, bool leaf_only, bo
   free(b.active);
   free(b.costs);
   free(b.sizes);
+  free(b.partial);
   free(b.loop_low);
   free(b.loop_span);
   free(b.addressed);

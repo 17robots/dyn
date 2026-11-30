@@ -58,7 +58,7 @@ static void late(bool loop,bool o2) {
     leaf is the only expansion. */
  assert(calls(&o.ir,f->body_start,f->body_count,2,0)==0);
  if(o2)assert(o.inlined==1);
- else assert(o.inlined==69); /* 34 middle chains and the late call */
+ else assert(o.inlined==94); /* the middle's own leaf, 46 middle chains and the late call: leaves no larger than their call charge no growth */
  assert(o.ir.statement_count<85+4*512);
  dyn_native_optimization_free(&o);
 }

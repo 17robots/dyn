@@ -52,7 +52,10 @@ publication fails.
   it still runs only when the left side lets it. `try f()` and `f() catch`
   on a small `T!E` function expand too: each `return` and `fail` in the
   inlined body runs the arm it selects, so the error union is never stored.
-  Unsupported call contexts remain calls.
+  A callee no larger than its call costs no budget. A function that starts with a test for its slow path
+  (`if full { drain(...) }` before a short fast path) inlines only the test
+  and the fast path and calls itself for the slow one. Unsupported call
+  contexts remain calls.
 - **O3:** also specialize bounded pure scalar function calls with constant
   arguments, and vectorize counted loops on x86-64 and AArch64.
 

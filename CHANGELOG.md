@@ -27,6 +27,16 @@ user cycles, the minimum of several interleaved runs.
   index is 1.4). An arm that several `fail`s select and that is too large
   to copy runs once after the inlined body. A helper that only fails, such
   as one that records an error and returns it, stays a call.
+- Inlining spends its budget where calls cost something. A callee no larger
+  than its call (`fn byte_at(p, i) u8 { return p.text[i] }`) inlines
+  without charging the caller's budget, so a lexer's dozens of one-line
+  reads no longer use it up. A function that
+  first tests for its slow path inlines only the test and the fast path:
+  `if G { S } T` with a large, calling `S` (a writer's put that drains
+  when full, a growable array's push) becomes `if G { f(...) } else { T }`,
+  and `return G && R` with a calling `R` (a length test before a compare)
+  becomes `G && f(...)`. The unmodified lang-compare parser runs 20%
+  fewer cycles (16% fewer instructions), the DCF reader 2%.
 
 ## 0.1.0-preview.52
 

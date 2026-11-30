@@ -68,12 +68,14 @@ static void run(unsigned cold, unsigned dead, bool hot_first, bool leaf_only) {
   bool *live = p->live.functions;
   assert(inline_program_profiled(&o, leaf_only,false,512, NULL));
   assert(o.owns_expansion);
-  /* leaf costs 2+2=4; middle costs 9+2=11 plus the nested leaf's 4.
-     O3 fits 34 chains (510), O2 fits six leaves (24).
+  /* leaf costs 2+2=4, but a body no larger than its call charges no
+     growth (inline_growth); middle costs 9+2=11 with its nested leaf free.
+     O3 fits 46 chains (506), O2 fits six leaves (24), where only leaves
+     expand and growth is not waived.
      In particular, chain 18 was blocked by the former 256-unit budget;
      preceding cold callers cannot starve this later helper. */
-  unsigned chains = leaf_only ? 6 : 34;
-  assert(o.inlined == (leaf_only ? 6 : 1 + (cold+1)*68));
+  unsigned chains = leaf_only ? 6 : 46;
+  assert(o.inlined == (leaf_only ? 6 : 1 + (cold+1)*92));
   DynIrFunction *f = &o.ir.functions[hot];
   DynIrStmt *loop = &o.ir.statements[o.ir.children[f->body_start]];
   assert(loop->kind == DYN_STMT_FOR);
@@ -88,7 +90,7 @@ static void run(unsigned cold, unsigned dead, bool hot_first, bool leaf_only) {
   assert(o.ir.statement_count <= 83 + 512*(cold+3));
   /* Include original retained prefixes, declarations and a conservative
      unexpanded traversal (these input bodies intentionally share IDs). */
-  assert(records(&o.ir) <= 86 + n + (cold+3)*(166 + 8*(leaf_only ? 24 : 512)));
+  assert(records(&o.ir) <= 86 + n + (cold+3)*(166 + 3*8*(leaf_only ? 24 : 512)));
   dyn_native_optimization_free(&o);
   free(children); free(functions); free(live);
 }
@@ -197,9 +199,9 @@ static void resources(unsigned arms, unsigned locals, unsigned items) {
   assert(inline_program_profiled(&o,false,false,512, NULL) && o.owns_expansion);
   /* 40 calls to a 1000-empty-arm body used to produce 41000 arms.
      A whole local table must also be charged even with no local statements. */
-  assert(o.ir.case_arm_count <= arms + 512);
-  assert(o.ir.local_count <= locals + 4096/3);
-  assert(records(&o.ir) <= input_records + 4096*3);
+  assert(o.ir.case_arm_count <= arms + 3*512);
+  assert(o.ir.local_count <= locals + 3*4096/3);
+  assert(records(&o.ir) <= input_records + 3*4096*3);
   if (arms==1000 || items==1000) assert(o.inlined==1);
   if (locals==128) assert(o.inlined>1 && o.inlined<12);
   if (arms==8 && !locals && !items) assert(o.inlined>1);

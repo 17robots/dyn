@@ -90,7 +90,10 @@ to the side the final test on `t` would take. A `case` on a call that
 expands, as `try` and `catch` lower, dispatches (`inline_dispatch_shape`):
 each return of the inlined body is an enum literal, so it binds the arm it
 selects and runs it in place, and no tagged union reaches the code
-generator. Small leaf
+generator. A callee no larger than its call costs the caller no inlining
+budget (`inline_growth`), and a function that tests for
+its slow path first expands only the test and its fast path, calling
+itself on the slow one (`inline_partial`). Small leaf
 functions inside loops are inlined under a separate size budget at O2; their
 arguments are captured once, and constant subtrees are shared. Runtime checks
 retain their originating callee through inlining, including tree fallback and
