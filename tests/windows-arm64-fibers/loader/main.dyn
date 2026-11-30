@@ -1,0 +1,490 @@
+// Runs an ARM64 Windows executable on aarch64 Linux (under qemu-aarch64), for
+// tests/windows-arm64-fibers.py: just enough of Windows for std/fiber's
+// switch, boot and stack overflow paths.
+//
+// The image is mapped at its base and its KERNEL32 imports are bound to the
+// functions below (Windows ARM64 calls them with AAPCS64, as Dyn does); an
+// import without one stops the run naming it. x18 holds a fake TEB with the
+// thread's stack bounds, which dyn_fiber_switch saves and replaces. Guard
+// pages behave as Windows's stack guard: a touch inside the TEB's stack
+// range commits the page and moves the guard down, and once fewer than the
+// guaranteed bytes are left the thread gets STATUS_STACK_OVERFLOW; a touch
+// outside it is STATUS_GUARD_PAGE_VIOLATION, any other fault an access
+// violation. An exception runs the vectored handlers, then the unhandled
+// filter, on the faulting stack below the fault, with an ARM64 CONTEXT and
+// an EXCEPTION_RECORD, as Windows dispatches it; unhandled, the process
+// ends with the exception code (its low byte as Linux's status).
+//
+//   qemu-aarch64 loader program.exe
+//
+// When the program exits with 0, the TEB's stack fields must hold the main
+// thread's values again (exit 98 otherwise).
+use io "heap/io"
+use mem "heap/mem"
+use fs "std/fs"
+use process "std/process"
+use sys "std/os/linux/sys"
+use slice "core/slice"
+
+const Page: usize = 4096
+const TebStackBase: usize = 0x8
+const TebStackLimit: usize = 0x10
+const TebDeallocationStack: usize = 0x1478
+const TebGuaranteedBytes: usize = 0x1748
+
+teb: [8192]u8
+main_base: usize
+main_limit: usize
+main_deallocation: usize
+
+// Committed memory takes PROT_READ | PROT_WRITE; reserved memory and guard
+// pages PROT_NONE. A reservation's size is kept for MEM_RELEASE.
+struct Reservation { base: usize, size: usize }
+reservations: [256]Reservation
+reservation_count: usize
+guards: [256]usize
+guard_count: usize
+last_error: u32
+
+vectored: [16]usize
+vectored_count: usize
+unhandled_filter: usize
+
+import_names: [1024][]const u8
+import_count: usize
+
+stack_guard_faults: usize
+
+fn word(address: usize) usize {
+  return #cast(*const usize, address).*
+}
+
+fn word32(address: usize) usize {
+  return #cast(usize, #cast(*const u32, address).*)
+}
+
+fn set_word(address: usize, value: usize) {
+  #cast(*usize, address).* = value
+}
+
+fn teb_word(offset: usize) usize {
+  return word(#cast(usize, &teb[offset]))
+}
+
+fn le(bytes: []const u8, at: usize, size: usize) usize {
+  value: usize = 0
+  for i in 0..size {
+    value = value | (#cast(usize, bytes[at + i]) << (8 * i))
+  }
+  return value
+}
+
+fn fail(message: []const u8) {
+  io.eprintln("loader: {}", message)
+  _ = sys.syscall1(sys.ExitGroup, 97)
+}
+
+fn exit_now(code: usize) {
+  _ = sys.syscall1(sys.ExitGroup, code)
+}
+
+fn map(address: usize, size: usize, protection: usize, flags: usize) usize {
+  result := sys.syscall6(sys.Mmap, address, size, protection, flags, #max(usize), 0)
+  if result < 0 { return 0 }
+  return #cast(usize, result)
+}
+
+fn protect(address: usize, size: usize, protection: usize) {
+  _ = sys.syscall3(sys.Mprotect, address, size, protection)
+}
+
+fn guard_index(address: usize) usize {
+  page := address & ~(Page - 1)
+  for i in 0..guard_count {
+    if guards[i] == page { return i }
+  }
+  return #max(usize)
+}
+
+fn add_guard(page: usize) {
+  if guard_count < guards.len {
+    guards[guard_count] = page
+    guard_count += 1
+  }
+}
+
+fn remove_guard(index: usize) {
+  guard_count -= 1
+  guards[index] = guards[guard_count]
+}
+
+// KERNEL32.
+
+fn exit_process(code: u32) {
+  if code == 0 && (teb_word(TebStackBase) != main_base || teb_word(TebStackLimit) != main_limit ||
+      teb_word(TebDeallocationStack) != main_deallocation) {
+    io.eprintln("loader: the TEB's stack fields are not the main thread's at exit")
+    exit_now(98)
+  }
+  exit_now(#cast(usize, code))
+}
+
+fn get_std_handle(kind: u32) usize {
+  // STD_INPUT_HANDLE -10, STD_OUTPUT_HANDLE -11, STD_ERROR_HANDLE -12.
+  return 0x10 + #cast(usize, 0xFFFFFFF6 - kind)
+}
+
+fn write_file(handle: usize, data: usize, size: u32, written: *u32, overlapped: usize) i32 {
+  result := sys.syscall3(sys.Write, handle - 0x10, data, #cast(usize, size))
+  if result < 0 { return 0 }
+  if written != nil { written.* = #cast(u32, result) }
+  return 1
+}
+
+fn read_file(handle: usize, data: usize, size: u32, read: *u32, overlapped: usize) i32 {
+  if read != nil { read.* = 0 }
+  return 1
+}
+
+fn get_last_error() u32 {
+  return last_error
+}
+
+fn get_current_thread_id() u32 {
+  return 1
+}
+
+fn get_current_process_id() u32 {
+  return 1
+}
+
+fn get_current_process() usize {
+  return #max(usize)
+}
+
+fn console_mode(handle: usize, mode: *u32) i32 {
+  return 0
+}
+
+fn succeed() i32 {
+  return 1
+}
+
+command_line: [8]u16 = [97, 46, 101, 120, 101, 0, 0, 0]
+
+fn get_command_line() *u16 {
+  return &command_line[0]
+}
+
+fn query_counter(value: *i64) i32 {
+  value.* = 1
+  return 1
+}
+
+// SYSTEM_INFO: page size at 4, allocation granularity at 40, processors at 32.
+fn get_system_info(information: usize) {
+  #cast(*u32, information + 4).* = 4096
+  #cast(*u32, information + 32).* = 1
+  #cast(*u32, information + 40).* = 65536
+}
+
+fn set_unhandled_filter(filter: usize) usize {
+  previous := unhandled_filter
+  unhandled_filter = filter
+  return previous
+}
+
+fn add_vectored_handler(first: u32, handler: usize) usize {
+  if vectored_count == vectored.len { return 0 }
+  vectored[vectored_count] = handler
+  vectored_count += 1
+  return handler
+}
+
+// MEM_COMMIT 0x1000, MEM_RESERVE 0x2000; PAGE_NOACCESS 1, PAGE_READWRITE 4,
+// PAGE_GUARD 0x100.
+fn virtual_alloc(address: usize, size: usize, kind: u32, protection: u32) usize {
+  commit := (kind & 0x1000) != 0
+  reserve := (kind & 0x2000) != 0
+  base := address
+  if address == 0 || reserve {
+    rounded := (size + 65535) & ~#cast(usize, 65535)
+    // MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, plus MAP_FIXED_NOREPLACE
+    // at a given address.
+    flags: usize = 0x22 | 0x4000
+    if address != 0 { flags = flags | 0x100000 }
+    base = map(address, rounded, 0, flags)
+    if base == 0 {
+      last_error = 8
+      return 0
+    }
+    if reservation_count < reservations.len {
+      reservations[reservation_count] = Reservation{ base: base, size: rounded }
+      reservation_count += 1
+    }
+    if !commit { return base }
+  }
+  start := base & ~(Page - 1)
+  end := (base + size + Page - 1) & ~(Page - 1)
+  if (protection & 0x100) != 0 {
+    page := start
+    for page < end {
+      add_guard(page)
+      page += Page
+    }
+    return base
+  }
+  access: usize = 3
+  if (protection & 0xff) == 1 { access = 0 }
+  protect(start, end - start, access)
+  return base
+}
+
+// MEM_DECOMMIT 0x4000, MEM_RELEASE 0x8000.
+fn virtual_free(address: usize, size: usize, kind: u32) i32 {
+  if (kind & 0x8000) != 0 {
+    for i in 0..reservation_count {
+      if reservations[i].base == address {
+        _ = sys.syscall2(sys.Munmap, address, reservations[i].size)
+        g := guard_count
+        for g > 0 {
+          g -= 1
+          if guards[g] >= address && guards[g] < address + reservations[i].size { remove_guard(g) }
+        }
+        reservation_count -= 1
+        reservations[i] = reservations[reservation_count]
+        return 1
+      }
+    }
+    last_error = 487
+    return 0
+  }
+  protect(address & ~(Page - 1), (size + Page - 1) & ~(Page - 1), 0)
+  return 1
+}
+
+// An import the loader does not provide: names it and stops.
+fn unimplemented(index: usize) {
+  io.eprintln("loader: the program called {}, which the loader does not provide", import_names[index])
+  exit_now(99)
+}
+
+fn resolve(name: []const u8) usize {
+  if slice.equal(name, "ExitProcess") { return #cast(usize, exit_process) }
+  if slice.equal(name, "GetStdHandle") { return #cast(usize, get_std_handle) }
+  if slice.equal(name, "WriteFile") { return #cast(usize, write_file) }
+  if slice.equal(name, "ReadFile") { return #cast(usize, read_file) }
+  if slice.equal(name, "GetLastError") { return #cast(usize, get_last_error) }
+  if slice.equal(name, "GetCurrentThreadId") { return #cast(usize, get_current_thread_id) }
+  if slice.equal(name, "GetCurrentProcessId") { return #cast(usize, get_current_process_id) }
+  if slice.equal(name, "GetCurrentProcess") { return #cast(usize, get_current_process) }
+  if slice.equal(name, "GetConsoleMode") { return #cast(usize, console_mode) }
+  if slice.equal(name, "SetConsoleCtrlHandler") { return #cast(usize, succeed) }
+  if slice.equal(name, "FlushFileBuffers") { return #cast(usize, succeed) }
+  if slice.equal(name, "GetCommandLineW") { return #cast(usize, get_command_line) }
+  if slice.equal(name, "QueryPerformanceCounter") { return #cast(usize, query_counter) }
+  if slice.equal(name, "QueryPerformanceFrequency") { return #cast(usize, query_counter) }
+  if slice.equal(name, "GetSystemInfo") { return #cast(usize, get_system_info) }
+  if slice.equal(name, "SetUnhandledExceptionFilter") { return #cast(usize, set_unhandled_filter) }
+  if slice.equal(name, "AddVectoredExceptionHandler") { return #cast(usize, add_vectored_handler) }
+  if slice.equal(name, "VirtualAlloc") { return #cast(usize, virtual_alloc) }
+  if slice.equal(name, "VirtualFree") { return #cast(usize, virtual_free) }
+  return 0
+}
+
+// movz x0, #index; ldr x16, 12; br x16; nop; then unimplemented's address.
+fn trampoline(code: usize, index: usize) usize {
+  at := code + 32 * index
+  words := #slice(#cast(*u32, at), 4)
+  words[0] = 0xd2800000 | (#cast(u32, index) << 5)
+  words[1] = 0x58000070
+  words[2] = 0xd61f0200
+  words[3] = 0xd503201f
+  set_word(at + 16, #cast(usize, unimplemented))
+  return at
+}
+
+// Exceptions. The signal handler builds the CONTEXT (0x390 bytes) and the
+// EXCEPTION_RECORD (0x98) below the faulting stack pointer and resumes in
+// dispatch(pointers) there.
+const ContextSize: usize = 0x390
+const RecordSize: usize = 0x98
+const UcRegisters: usize = 184
+const UcSp: usize = 432
+const UcPc: usize = 440
+
+fn dispatch(pointers: usize) {
+  for i in 0..vectored_count {
+    handler := #cast(fn(usize) i32, vectored[i])
+    if handler(pointers) == -1 {
+      fail("a vectored handler continued execution, which the loader does not support")
+    }
+  }
+  if unhandled_filter != 0 {
+    filter := #cast(fn(usize) i32, unhandled_filter)
+    _ = filter(pointers)
+  }
+  exit_now(#cast(usize, #cast(*const u32, word(pointers)).*))
+}
+
+fn raise(context: usize, code: u32, fault: usize) {
+  pc := word(context + UcPc)
+  sp := word(context + UcSp)
+  frame := (sp - ContextSize - RecordSize - 16 - 512) & ~#cast(usize, 15)
+  record := frame + 16
+  machine := record + RecordSize
+  offset: usize = 0
+  for offset < RecordSize + ContextSize {
+    set_word(record + offset, 0)
+    offset += 8
+  }
+  #cast(*u32, record).* = code
+  set_word(record + 16, pc)
+  #cast(*u32, record + 24).* = 2
+  set_word(record + 32, 1)
+  set_word(record + 40, fault)
+  // ContextFlags (CONTEXT_ARM64 | CONTROL | INTEGER), x0-x28, fp, lr, sp, pc.
+  #cast(*u32, machine).* = 0x400003
+  for r in 0..31 {
+    set_word(machine + 8 + 8 * r, word(context + UcRegisters + 8 * r))
+  }
+  set_word(machine + 0x100, sp)
+  set_word(machine + 0x108, pc)
+  set_word(frame, record)
+  set_word(frame + 8, machine)
+  set_word(context + UcRegisters, frame)
+  set_word(context + UcRegisters + 8 * 30, 0)
+  set_word(context + UcSp, frame)
+  set_word(context + UcPc, #cast(usize, dispatch))
+}
+
+fn fault(signal: i32, information: usize, context: usize) {
+  address := word(information + 16)
+  tib := word(context + UcRegisters + 8 * 18)
+  index := guard_index(address)
+  if index == #max(usize) {
+    raise(context, 0xC0000005, address)
+    return
+  }
+  remove_guard(index)
+  page := address & ~(Page - 1)
+  protect(page, Page, 3)
+  base := word(tib + TebStackBase)
+  deallocation := word(tib + TebDeallocationStack)
+  if tib != #cast(usize, &teb[0]) || address < deallocation || address >= base {
+    raise(context, 0x80000001, address)
+    return
+  }
+  stack_guard_faults += 1
+  set_word(tib + TebStackLimit, page)
+  guaranteed := (#cast(usize, #cast(*const u32, tib + TebGuaranteedBytes).*) + Page - 1) & ~(Page - 1)
+  if page < deallocation + guaranteed + 2 * Page {
+    // The guaranteed bytes become usable for the handler.
+    protect(page - guaranteed, guaranteed, 3)
+    set_word(tib + TebStackLimit, page - guaranteed)
+    raise(context, 0xC00000FD, address)
+    return
+  }
+  add_guard(page - Page)
+}
+
+struct SignalAction { handler: usize, flags: u64, restorer: usize, mask: u64 }
+struct SignalStack { base: usize, flags: i32, size: usize }
+
+fn install_fault_handler() {
+  stack := SignalStack{ base: map(0, 1 << 20, 3, 0x22), size: 1 << 20 }
+  _ = sys.syscall2(sys.Sigaltstack, &stack, 0)
+  // SA_SIGINFO | SA_ONSTACK | SA_NODEFER.
+  action := SignalAction{ handler: #cast(usize, fault), flags: 4 | 0x08000000 | 0x40000000 }
+  _ = sys.syscall4(sys.RtSigaction, 11, &action, 0, 8)
+  _ = sys.syscall4(sys.RtSigaction, 7, &action, 0, 8)
+}
+
+fn main() {
+  program := process.start()
+  if program.args.len != 2 {
+    fail("usage: loader PROGRAM.exe")
+    return
+  }
+  image := fs.read_all(program.arena, program.args[1], 1 << 28) catch {
+    fail("cannot read the program")
+    return
+  }
+  pe := le(image, 0x3c, 4)
+  if le(image, pe, 4) != 0x4550 || le(image, pe + 4, 2) != 0xaa64 {
+    fail("not an ARM64 PE image")
+    return
+  }
+  optional := pe + 24
+  sections := optional + le(image, pe + 20, 2)
+  section_count := le(image, pe + 6, 2)
+  base := le(image, optional + 24, 8)
+  size := le(image, optional + 56, 4)
+  headers := le(image, optional + 60, 4)
+  entry := le(image, optional + 16, 4)
+  // PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE.
+  if map(base, size, 7, 0x22 | 0x100000) != base {
+    fail("cannot map the image at its base")
+    return
+  }
+  mapped := #slice(#cast(*u8, base), size)
+  for i in 0..headers {
+    mapped[i] = image[i]
+  }
+  for s in 0..section_count {
+    at := sections + 40 * s
+    address := le(image, at + 12, 4)
+    length := le(image, at + 16, 4)
+    from := le(image, at + 20, 4)
+    for i in 0..length {
+      if address + i < size && from + i < image.len { mapped[address + i] = image[from + i] }
+    }
+  }
+  // Imports: descriptors of 20 bytes, each with its lookup and address
+  // tables of 64-bit entries.
+  code := map(0, 32 * 1024, 7, 0x22)
+  imports := le(image, optional + 120, 4)
+  descriptor := base + imports
+  for word32(descriptor + 12) != 0 {
+    lookup := base + word32(descriptor)
+    table := base + word32(descriptor + 16)
+    k: usize = 0
+    for word(lookup + 8 * k) != 0 {
+      name_at := base + word(lookup + 8 * k) + 2
+      length: usize = 0
+      for #cast(*const u8, name_at + length).* != 0 {
+        length += 1
+      }
+      name := #slice(#cast(*const u8, name_at), length)
+      target := resolve(name)
+      if target == 0 {
+        if import_count == import_names.len {
+          fail("too many imports")
+          return
+        }
+        import_names[import_count] = name
+        target = trampoline(code, import_count)
+        import_count += 1
+      }
+      set_word(table + 8 * k, target)
+      k += 1
+    }
+    descriptor += 20
+  }
+  install_fault_handler()
+  // The main thread's stack, as the TEB describes it: this stack, 1 MiB
+  // above and 6 MiB below the current frame.
+  here: usize = 0
+  marker := #cast(usize, &here)
+  main_base = (marker + (1 << 20)) & ~#cast(usize, 65535)
+  main_limit = (marker - (6 << 20)) & ~#cast(usize, 65535)
+  main_deallocation = main_limit - (1 << 20)
+  set_word(#cast(usize, &teb[TebStackBase]), main_base)
+  set_word(#cast(usize, &teb[TebStackLimit]), main_limit)
+  set_word(#cast(usize, &teb[TebDeallocationStack]), main_deallocation)
+  set_word(#cast(usize, &teb[0x30]), #cast(usize, &teb[0]))
+  tib := #cast(usize, &teb[0])
+  start := #cast(fn(), base + entry)
+  #asm("mov x18, {}", tib)
+  start()
+}

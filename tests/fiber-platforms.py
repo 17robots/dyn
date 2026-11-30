@@ -8,7 +8,8 @@ prints `memory fault: stack overflow` and the trace and exits with 101 (on
 Linux natively and on Windows under Wine), and a Windows release program
 ends with STATUS_STACK_OVERFLOW instead of vanishing. The aarch64 Windows
 switch saves the same TEB fields through x18 and its first frame matches;
-it is build-checked only, as Wine here runs no ARM64 code."""
+Wine here runs no ARM64 code, so tests/windows-arm64-fibers.py runs those
+executables under a PE loader on qemu-aarch64."""
 import os
 from pathlib import Path
 import re

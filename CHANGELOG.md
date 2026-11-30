@@ -91,8 +91,13 @@ transparent huge pages set to `always`.
 - Windows on ARM64: `std/fiber` builds and switches. The switch saves
   `x19`-`x30`, `d8`-`d15` and, through the TEB in `x18`, the stack bounds
   and guaranteed stack bytes, like the x86-64 one, so a fiber's stack
-  overflow reports the same way. Checked by building and inspecting the
-  code; not run, as no ARM64 Windows or Wine is at hand.
+  overflow reports the same way. No ARM64 Windows or Wine is at hand, so
+  `tests/windows-arm64-fibers.py` runs the unchanged executables under a
+  small PE loader on `qemu-aarch64` (fake TEB in `x18`, Windows's guard
+  page growth and exception dispatch): the fiber test program passes in
+  debug and release with the TEB restored, and a fiber's stack overflow
+  prints `memory fault: stack overflow` and its trace (101), or ends with
+  STATUS_STACK_OVERFLOW in release.
 - New target `x86_64-ios-simulator`, the iOS simulator on Intel Macs: the
   x86_64 macOS code and runtime in a Mach-O for the simulator platform.
   Checked in the files only.
