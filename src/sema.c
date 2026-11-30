@@ -2548,11 +2548,13 @@ static bool struct_has_defaults(DynAstProgram *a, DynType type, unsigned depth) 
   return false;
 }
 /* T{}: a fresh value that the literal check fills with defaults. */
+/* T{} with no items. Its item_start is 0, not the end of the items: a
+   parallel sema worker's merge moves only an index inside the worker's own
+   items, so an end index would point past the merged program's items. */
 static DynExprId fresh_struct(DynAstProgram *a, DynType type, DynSpan span) {
   if (!sema_reserve_expr(a)) return DYN_NO_EXPR;
   a->expressions[a->expression_count] = (DynAstExpr){.kind = DYN_EXPR_STRUCT, .type = type,
-      .span = span, .left = DYN_NO_EXPR, .right = DYN_NO_EXPR,
-      .item_start = (uint32_t)a->item_count};
+      .span = span, .left = DYN_NO_EXPR, .right = DYN_NO_EXPR, .item_start = 0};
   return (DynExprId)a->expression_count++;
 }
 static DynType expand_untyped(Sema *sema, DynAstProgram *a, DynExprId id, DynExprId value,

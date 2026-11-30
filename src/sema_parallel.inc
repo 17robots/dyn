@@ -658,6 +658,9 @@ static bool sema_commit_serial(SemaPlan *plan, uint32_t ci, unsigned *errors, ui
     return false;
   for (unsigned k = 0; k < 3; ++k) *sema_count(a, k) = base[k];
   size_t expansions = a->expansion_count;
+  /* Statements, arms and patterns the check appends (a hoisted local's
+     declaration) stay where they are, past the function's ranges. */
+  uint32_t appended[3] = {(uint32_t)a->statement_count, (uint32_t)a->case_arm_count, (uint32_t)a->pattern_count};
   sema_check_function(plan->sema, a, plan->s, errors, f, late);
   bool ok = !a->allocation_failed;
   for (unsigned k = 0; k < 3; ++k) {
@@ -672,6 +675,14 @@ static bool sema_commit_serial(SemaPlan *plan, uint32_t ci, unsigned *errors, ui
   SemaShift m = {(uint32_t)base[0], (uint32_t)length[0], (uint32_t)at[0], (uint32_t)base[1], (uint32_t)length[1],
                  (uint32_t)at[1], (uint32_t)base[2], (uint32_t)length[2], (uint32_t)at[2], plan, NULL};
   if (ok) sema_rewrite_all(a, &r, f, &m);
+  size_t now[3] = {a->statement_count, a->case_arm_count, a->pattern_count};
+  for (unsigned k = 0; ok && k < 3; ++k)
+    for (uint32_t i = appended[k]; i < now[k]; ++i) {
+      SemaField fields[5];
+      unsigned n = sema_fields(a, SEMA_STMTS + k, i, fields);
+      for (unsigned j = 0; j < n; ++j)
+        if (fields[j].value) sema_field_set(&fields[j], sema_rewrite(&m, fields[j].holds, sema_field_get(&fields[j])));
+    }
   for (size_t i = expansions; ok && i < a->expansion_count; ++i) {
     struct DynAstExpansion *x = &a->expansions[i];
     x->expression = sema_shift(x->expression, m.expr_from, m.expr_count, m.expr_to);
