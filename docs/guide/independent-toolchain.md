@@ -47,7 +47,10 @@ publication fails.
 - **O2 (default):** also propagate immutable local constants, remove unchosen
   constant branches, and inline eligible direct calls with dynamic arguments,
   preserving argument evaluation and cleanup. Hot call sites go first, within a
-  growth budget per caller. Unsupported call contexts remain calls.
+  growth budget per caller. A call on the right of `&&` or `||`, as in
+  `for i < n && alpha(text[i])`, expands inside the branch that runs it, so
+  it still runs only when the left side lets it. Unsupported call contexts
+  remain calls.
 - **O3:** also specialize bounded pure scalar function calls with constant
   arguments, and vectorize counted loops on x86-64 and AArch64.
 

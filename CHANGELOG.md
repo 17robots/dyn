@@ -84,6 +84,13 @@ user cycles, the minimum of five runs, on the lang-compare programs
   inlined now costs 5 cycles against 23, and the DCF reader runs 16-18%
   fewer cycles.
 
+- A call on the right of `&&` or `||` is inlined, including in `for`
+  conditions such as `for i < n && alpha(text[i])`: it expands inside the
+  branch that runs it, so it still runs only when the left side lets it.
+  The branch on the short circuit's result is threaded back into the tests
+  that set it. The DCF reader runs another 13-17% fewer cycles, the
+  unmodified lang-compare parser 6%.
+
 ## 0.1.0-preview.51
 
 One breaking release: the bare-metal and OS-development work, then the

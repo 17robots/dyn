@@ -5032,10 +5032,40 @@ static bool ssa_thread_conditions(Ssa *s, const uint32_t *order, uint32_t n) {
       SsaValue *phi = &s->values[phi_id];
       uint32_t from = block->preds.items[j];
       SsaBlock *pred = &s->blocks[from];
-      if (pred->kind != SB_PLAIN || pred->succ[0] != b || from == b) continue;
       int32_t incoming = ssa_resolve(s, (int32_t)s->lists[phi->list + j]);
+      /* A branch on the incoming value itself knows it on each edge, as
+         `t := a; if t { t = b }; if t { ... }` has it (the inliner's
+         short circuits): the edge goes straight to the side it picks. */
+      if (pred->kind == SB_IF && from != b && pred->succ[0] != pred->succ[1] && pred->control >= 0 &&
+          ssa_resolve(s, pred->control) == incoming && incoming >= 0) {
+        unsigned edge = pred->succ[0] == b ? 0 : 1;
+        uint32_t to = edge == 0 ? yes : no;
+        if (pred->succ[edge] != b || pred->succ[1 - edge] == to) continue;
+        pred->succ[edge] = to;
+        ssa_thread_edge(s, from, b, to);
+        block = &s->blocks[b];
+        phi = &s->values[phi_id];
+        for (uint32_t p = j; p + 1 < block->preds.count; ++p) {
+          block->preds.items[p] = block->preds.items[p + 1];
+          s->lists[phi->list + p] = s->lists[phi->list + p + 1];
+        }
+        --block->preds.count; --phi->count;
+        changed = true;
+        continue;
+      }
+      if (pred->kind != SB_PLAIN || pred->succ[0] != b || from == b) continue;
       uint64_t constant;
-      if (ssa_is_const(s, incoming, &constant)) {
+      bool known = ssa_is_const(s, incoming, &constant);
+      /* So does an empty block on one edge of such a branch. */
+      if (!known && incoming >= 0 && pred->values.count == 0 && pred->preds.count == 1) {
+        const SsaBlock *test = &s->blocks[pred->preds.items[0]];
+        if (test->kind == SB_IF && test->control >= 0 && test->succ[0] != test->succ[1] &&
+            ssa_resolve(s, test->control) == incoming) {
+          known = true;
+          constant = test->succ[0] == from;
+        }
+      }
+      if (known) {
         uint32_t to = constant ? yes : no;
         pred->succ[0] = to;
         ssa_thread_edge(s, from, b, to);
