@@ -1,7 +1,7 @@
 use mem "heap/mem"
 use deflate "heap/compress/deflate"
 use hashing "core/hash"
-use stream "heap/io"
+use "heap/io"
 use binary "core/encoding/binary"
 pub struct Entry {
   name: []const u8,
@@ -16,21 +16,21 @@ pub struct Entry {
 // After a failure a reader stays failed: next fails the same way again. A
 // reader's ended turns true when next returns no entry, at the end of the
 // archive or after a failure; offset is the position after the last entry.
-pub struct ArchiveReader { source: []const u8, offset: usize, indexed: bool, directory_start: usize, directory_end: usize, remaining: usize, failed: bool, failure: stream.IoErr, ended: bool }
+pub struct ArchiveReader { source: []const u8, offset: usize, indexed: bool, directory_start: usize, directory_end: usize, remaining: usize, failed: bool, failure: io.IoErr, ended: bool }
 pub struct StreamReader {
-  source_reader: stream.Reader,
+  source_reader: io.Reader,
   header_storage: []u8,
   name_storage: []u8,
   payload_storage: []u8,
   ended: bool,
   offset: usize,
   failed: bool,
-  failure: stream.IoErr,
+  failure: io.IoErr,
 }
 
 // The three storages must not overlap; if they do, the first next fails with
 // InvalidInput.
-pub fn stream_reader(input: stream.Reader, header_storage: []u8, name_storage: []u8,
+pub fn stream_reader(input: io.Reader, header_storage: []u8, name_storage: []u8,
   payload_storage: []u8) StreamReader {
   if bytes.overlaps(header_storage, name_storage) || bytes.overlaps(header_storage, payload_storage) || bytes.overlaps(name_storage, payload_storage) {
     return StreamReader{ failed: true, failure: .InvalidInput }
@@ -48,7 +48,7 @@ fn archive_ended(state: *ArchiveReader) Entry {
   state.ended = true
   return Entry{}
 }
-fn stream_failed(state: *StreamReader, err: stream.IoErr) stream.IoErr {
+fn stream_failed(state: *StreamReader, err: io.IoErr) io.IoErr {
   if !state.failed {
     state.failed = true
     state.failure = err
@@ -56,7 +56,7 @@ fn stream_failed(state: *StreamReader, err: stream.IoErr) stream.IoErr {
   state.ended = true
   return state.failure
 }
-fn archive_failed(state: *ArchiveReader, err: stream.IoErr) stream.IoErr {
+fn archive_failed(state: *ArchiveReader, err: io.IoErr) io.IoErr {
   if !state.failed {
     state.failed = true
     state.failure = err
@@ -69,7 +69,7 @@ fn archive_failed(state: *ArchiveReader, err: stream.IoErr) stream.IoErr {
 fn stream_read(state: *StreamReader, destination: []u8) usize {
   total: usize = 0
   for total < destination.len {
-    count := stream.read(state.source_reader, destination[total..]) catch err {
+    count := io.read(state.source_reader, destination[total..]) catch err {
       state.failed = true
       state.failure = err
       return total
@@ -112,7 +112,7 @@ fn stream_discard(state: *StreamReader, amount: usize) bool {
 // Reads one local-file entry from a stream. Name and payload borrow caller
 // storage. Malformed input fails with InvalidInput, an entry larger than the
 // storage with Capacity, encryption or data descriptors with Unsupported.
-pub fn next_stream(state: *StreamReader) Entry!stream.IoErr {
+pub fn next_stream(state: *StreamReader) Entry!io.IoErr {
   if state.failed { fail stream_failed(state, .InvalidInput) }
   if state.ended { return stream_ended(state) }
   if state.header_storage.len < 30 { fail stream_failed(state, .Capacity) }
@@ -166,7 +166,7 @@ pub fn next_stream(state: *StreamReader) Entry!stream.IoErr {
 
 // An end-of-directory record that is short is InvalidInput; one for a
 // multi-disk or ZIP64 archive Unsupported.
-fn end_record(source: []const u8) !stream.IoErr {
+fn end_record(source: []const u8) !io.IoErr {
   if source.len < 22 { fail .InvalidInput }
   if binary.load_u16_le(source[4..]) != 0 || binary.load_u16_le(source[6..]) != 0 || binary.load_u16_le(source[8..]) != binary.load_u16_le(source[10..]) || binary.load_u16_le(source[10..]) == 65535 {
     fail .Unsupported
@@ -178,7 +178,7 @@ pub fn open(source: []const u8) ArchiveReader {
 
 // Reads the next entry of an archive in memory, with the same failures as
 // next_stream.
-pub fn next(state: *ArchiveReader) Entry!stream.IoErr {
+pub fn next(state: *ArchiveReader) Entry!io.IoErr {
   if state.failed { fail archive_failed(state, .InvalidInput) }
   if state.source.len > (#max(usize) >> 1) { fail archive_failed(state, .Capacity) }
   if state.indexed { return try next_indexed(state) }
@@ -229,7 +229,7 @@ pub fn next(state: *ArchiveReader) Entry!stream.IoErr {
 // data or a checksum mismatch fails with InvalidInput, a method other than
 // stored or deflate with Unsupported, an entry too large to hold with
 // Capacity. Failure pushes nothing. Source must remain immutable.
-pub fn extract(arena: *mem.Arena, archive_entry: Entry) []u8!stream.IoErr {
+pub fn extract(arena: *mem.Arena, archive_entry: Entry) []u8!io.IoErr {
   if archive_entry.payload.len > (#max(usize) >> 1) || archive_entry.uncompressed_size > (#max(usize) >> 1) { fail .Capacity }
   if archive_entry.payload.len != archive_entry.compressed_size { fail .InvalidInput }
   mark := mem.arena_mark(arena)
@@ -240,7 +240,7 @@ pub fn extract(arena: *mem.Arena, archive_entry: Entry) []u8!stream.IoErr {
   return output
 }
 
-fn extract_into(destination: []u8, archive_entry: Entry) []u8!stream.IoErr {
+fn extract_into(destination: []u8, archive_entry: Entry) []u8!io.IoErr {
   // The payload lies in the arena's free space.
   if bytes.overlaps(destination, archive_entry.payload) { fail .InvalidInput }
   written: usize = 0

@@ -1,5 +1,5 @@
-use numbers "core/parse"
-use memory "heap/mem"
+use "core/parse"
+use "heap/mem"
 use bytes "core/bytes"
 use "core/slice"
 // Command-line parser. Option definitions and returned strings are borrowed.
@@ -156,12 +156,12 @@ fn parse_buffers(
 // len(arguments) positional views, exclusively in arena. Exhaustion/overflow
 // panic under the ordinary mem push policy. Invalid arguments fail with
 // ArgsErr; all pushes are rewound.
-pub fn parse(arena: *memory.Arena, options: []const Option, arguments: [][]const u8) Parsed!ArgsErr {
-  mark := memory.arena_mark(arena)
-  values := memory.push_array<Value>(arena, options.len)
-  positionals := memory.push_array<[]const u8>(arena, arguments.len)
+pub fn parse(arena: *mem.Arena, options: []const Option, arguments: [][]const u8) Parsed!ArgsErr {
+  mark := mem.arena_mark(arena)
+  values := mem.push_array<Value>(arena, options.len)
+  positionals := mem.push_array<[]const u8>(arena, arguments.len)
   result := parse_buffers(options, arguments, values, positionals) catch err {
-    memory.arena_rewind(arena, mark)
+    mem.arena_rewind(arena, mark)
     fail err
   }
   return result
@@ -219,7 +219,7 @@ fn render_checked(destination: []u8, program: []const u8, options: []const Optio
 }
 // Failure writes nothing. Returned text borrows destination and excludes NUL.
 // Usage text for options, in arena.
-pub fn usage(arena: *memory.Arena, program: []const u8, options: []const Option) []u8 {
+pub fn usage(arena: *mem.Arena, program: []const u8, options: []const Option) []u8 {
   return render_arena(arena, program, options, true)
 }
 
@@ -237,23 +237,23 @@ pub fn choice_option(name: []const u8, short: u8, choices: [][]const u8) Option 
 }
 // One long-option candidate per line. Empty option lists succeed with empty text.
 // Shell completion words for options, in arena.
-pub fn completion(arena: *memory.Arena, options: []const Option) []u8 {
+pub fn completion(arena: *mem.Arena, options: []const Option) []u8 {
   return render_arena(arena, "", options, false)
 }
 
-fn render_arena(arena: *memory.Arena, program: []const u8, options: []const Option, is_usage: bool) []u8 {
+fn render_arena(arena: *mem.Arena, program: []const u8, options: []const Option, is_usage: bool) []u8 {
   empty: [0]u8
   measured := render(empty[..], program, options, is_usage, false)
   if measured.failed {
     #panic("flags: usage text size overflows")
   }
-  output := memory.push_bytes(arena, measured.required)
+  output := mem.push_bytes(arena, measured.required)
   _ = render_checked(output, program, options, is_usage)
   return output
 }
 
 // Whether text is a T.
 fn parses<T>(text: []const u8) bool {
-  _ = numbers.value<T>(text) catch { return false }
+  _ = parse.value<T>(text) catch { return false }
   return true
 }

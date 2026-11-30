@@ -1,4 +1,4 @@
-use format "heap/fmt"
+use "heap/fmt"
 // Byte streams. A Reader or Writer is a data pointer and one function that
 // fails with an IoErr. Adapters borrow their state and never own or close it.
 //
@@ -107,12 +107,12 @@ fn print_value(writer: Writer, value: any) !IoErr {
     _ => {
       // Numbers fit 64 bytes; a struct may need the larger buffer.
       small: [64]u8
-      rendered := format.buffer(small[..])
-      format.write_value(&rendered, value)
+      rendered := fmt.buffer(small[..])
+      fmt.write_value(&rendered, value)
       if rendered.broken {
         large: [1024]u8
-        rendered = format.buffer(large[..])
-        format.write_value(&rendered, value)
+        rendered = fmt.buffer(large[..])
+        fmt.write_value(&rendered, value)
       }
       // Nothing written means the value has no text form.
       if rendered.broken || rendered.length == 0 {
@@ -137,7 +137,7 @@ pub fn print_arguments(writer: Writer, template: []const u8, arguments: []const 
   mismatch := false
   at: usize = 0
   for at < template.len {
-    piece := format.template_piece(template, at)
+    piece := fmt.template_piece(template, at)
     at = piece.end
     if piece.kind != .Hole && piece.kind != .Hex {
       mismatch = mismatch || piece.kind == .Stray
@@ -145,8 +145,8 @@ pub fn print_arguments(writer: Writer, template: []const u8, arguments: []const 
     } else if argument_index < arguments.len {
       if piece.kind == .Hex {
         small: [24]u8
-        rendered := format.buffer(small[..])
-        format.write_hex(&rendered, arguments[argument_index])
+        rendered := fmt.buffer(small[..])
+        fmt.write_hex(&rendered, arguments[argument_index])
         if rendered.broken {
           mismatch = true
           try write(writer, "{?}")
@@ -261,13 +261,13 @@ pub fn cursor_reader(state: *Cursor) Reader {
 // A Writer into a fmt.Buffer, the one fixed-storage byte writer. A write that
 // does not fit fails with Capacity and stops the buffer, as fmt.write does:
 // fmt.finish then fails too.
-pub fn buffer_writer(state: *format.Buffer) Writer {
+pub fn buffer_writer(state: *fmt.Buffer) Writer {
   return Writer{ data: state, write: buffer_write }
 }
 
 fn buffer_write(data: rawptr, source: []const u8) usize!IoErr {
-  state := #cast(*format.Buffer, data)
-  format.write(state, source)
-  if format.overflowed(state) { fail .Capacity }
+  state := #cast(*fmt.Buffer, data)
+  fmt.write(state, source)
+  if fmt.overflowed(state) { fail .Capacity }
   return source.len
 }

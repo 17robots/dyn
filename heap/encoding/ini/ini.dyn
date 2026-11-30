@@ -1,6 +1,6 @@
 use io "heap/io"
 use parse "core/parse"
-use byte_ops "core/bytes"
+use "core/bytes"
 use "heap/mem"
 // Allocation-free INI scanner. Names and values borrow the input.
 // The first malformed line stops scanning: next fails with Invalid at
@@ -110,7 +110,7 @@ pub fn find(source: []const u8, section: []const u8, key: []const u8) []const u8
   for {
     item := next(&state) catch { fail .InvalidInput }
     if state.ended { break }
-    if item.kind == .Pair && byte_ops.equal(item.section, section) && byte_ops.equal(item.key, key) {
+    if item.kind == .Pair && bytes.equal(item.section, section) && bytes.equal(item.key, key) {
       return item.value
     }
   }

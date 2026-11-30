@@ -1,4 +1,4 @@
-use stream "heap/io"
+use "heap/io"
 use parse "core/parse"
 use utf8 "core/unicode/utf8"
 use bytes "core/bytes"
@@ -10,15 +10,15 @@ pub enum Kind { Start, End, Text, Comment, Processing, Cdata }
 // event, at the end of the input or after a failure; that event is zero.
 pub struct Event { kind: Kind, name: []const u8, text: []const u8, attributes: []const u8, self_closing: bool }
 pub struct Scanner { source: []const u8, offset: usize, failed: bool, ended: bool }
-pub struct StreamScanner { input: stream.Reader, storage: []u8, used: usize, consumed: usize, scanned: usize, quote: u8, input_done: bool, failed: bool, ended: bool }
+pub struct StreamScanner { input: io.Reader, storage: []u8, used: usize, consumed: usize, scanned: usize, quote: u8, input_done: bool, failed: bool, ended: bool }
 pub struct AttributeScanner { source: []const u8, offset: usize, failed: bool, ended: bool }
 pub struct Attribute { name: []const u8, value: []const u8 }
-pub struct Writer { sink: stream.Writer }
+pub struct Writer { sink: io.Writer }
 
 pub fn scanner(source: []const u8) Scanner {
   return Scanner{ source: source }
 }
-pub fn stream_scanner(input: stream.Reader, storage: []u8) StreamScanner {
+pub fn stream_scanner(input: io.Reader, storage: []u8) StreamScanner {
   return StreamScanner{ input: input, storage: storage }
 }
 
@@ -40,7 +40,7 @@ fn stream_ended(state: *StreamScanner) Event {
   state.ended = true
   return Event{}
 }
-pub fn next_stream(state: *StreamScanner) Event!stream.IoErr {
+pub fn next_stream(state: *StreamScanner) Event!io.IoErr {
   if state.failed { return stream_ended(state) }
   shift_stream(state)
   for true {
@@ -87,7 +87,7 @@ pub fn next_stream(state: *StreamScanner) Event!stream.IoErr {
       _ = stream_ended(state)
       fail .Capacity
     }
-    count := stream.read(state.input, state.storage[state.used..]) catch err {
+    count := io.read(state.input, state.storage[state.used..]) catch err {
       state.failed = true
       _ = stream_ended(state)
       fail err
@@ -99,11 +99,11 @@ pub fn next_stream(state: *StreamScanner) Event!stream.IoErr {
   }
   return stream_ended(state)
 }
-pub fn writer(destination_writer: stream.Writer) Writer {
+pub fn writer(destination_writer: io.Writer) Writer {
   return Writer{ sink: destination_writer }
 }
 
-fn escaped(state: *Writer, value: []const u8, attribute: bool) !stream.IoErr {
+fn escaped(state: *Writer, value: []const u8, attribute: bool) !io.IoErr {
   start: usize = 0
   for i in 0..value.len {
     replacement: []const u8 = ""
@@ -117,12 +117,12 @@ fn escaped(state: *Writer, value: []const u8, attribute: bool) !stream.IoErr {
       replacement = "&quot;"
     }
     if replacement.len > 0 {
-      if i > start { try stream.write(state.sink, value[start..i]) }
-      try stream.write(state.sink, replacement)
+      if i > start { try io.write(state.sink, value[start..i]) }
+      try io.write(state.sink, replacement)
       start = i + 1
     }
   }
-  if start < value.len { try stream.write(state.sink, value[start..]) }
+  if start < value.len { try io.write(state.sink, value[start..]) }
 }
 
 fn xml_name(name: []const u8) bool {
@@ -131,35 +131,35 @@ fn xml_name(name: []const u8) bool {
 
 // Names and text that XML cannot hold fail with InvalidInput before any
 // byte is written.
-pub fn write_text(state: *Writer, value: []const u8) !stream.IoErr {
+pub fn write_text(state: *Writer, value: []const u8) !io.IoErr {
   if !valid_characters(value) { fail .InvalidInput }
   try escaped(state, value, false)
 }
-pub fn write_start(state: *Writer, name: []const u8) !stream.IoErr {
+pub fn write_start(state: *Writer, name: []const u8) !io.IoErr {
   if !xml_name(name) { fail .InvalidInput }
-  try stream.write(state.sink, "<")
-  try stream.write(state.sink, name)
+  try io.write(state.sink, "<")
+  try io.write(state.sink, name)
 }
-pub fn write_attribute(state: *Writer, name: []const u8, value: []const u8) !stream.IoErr {
+pub fn write_attribute(state: *Writer, name: []const u8, value: []const u8) !io.IoErr {
   if !xml_name(name) || !valid_characters(value) { fail .InvalidInput }
-  try stream.write(state.sink, " ")
-  try stream.write(state.sink, name)
-  try stream.write(state.sink, "=\"")
+  try io.write(state.sink, " ")
+  try io.write(state.sink, name)
+  try io.write(state.sink, "=\"")
   try escaped(state, value, true)
-  try stream.write(state.sink, "\"")
+  try io.write(state.sink, "\"")
 }
-pub fn write_start_end(state: *Writer, self_closing: bool) !stream.IoErr {
+pub fn write_start_end(state: *Writer, self_closing: bool) !io.IoErr {
   if self_closing {
-    try stream.write(state.sink, "/>")
+    try io.write(state.sink, "/>")
     return
   }
-  try stream.write(state.sink, ">")
+  try io.write(state.sink, ">")
 }
-pub fn write_end(state: *Writer, name: []const u8) !stream.IoErr {
+pub fn write_end(state: *Writer, name: []const u8) !io.IoErr {
   if !xml_name(name) { fail .InvalidInput }
-  try stream.write(state.sink, "</")
-  try stream.write(state.sink, name)
-  try stream.write(state.sink, ">")
+  try io.write(state.sink, "</")
+  try io.write(state.sink, name)
+  try io.write(state.sink, ">")
 }
 fn whitespace(byte: u8) bool {
   return byte == ' ' || byte == '\t' || byte == '\r' || byte == '\n'

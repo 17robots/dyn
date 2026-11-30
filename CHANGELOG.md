@@ -512,6 +512,9 @@ each source directory.
   tell a millisecond count from a nanosecond one: review each call. The
   evented `Config.*_milliseconds` fields and `time.monotonic_milliseconds`
   stay for now.
+- std imports its own modules under their own names, so `dyn docs` and the
+  std index print `io.IoErr`, `mem.Arena` and `bytes`, never `stream.IoErr`,
+  `memory.Arena` or `byte_ops`. Nothing changes for callers.
 - (breaking) The ASCII case helpers say what they take: `bytes.ascii_lower(byte)
   u8` and `ascii_upper(byte) u8` (were `ascii_to_lower` and
   `ascii_to_upper`, which `dyn fix` renames), and

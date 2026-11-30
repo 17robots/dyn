@@ -1,6 +1,6 @@
 #target(kernel: linux)
 
-use memory "heap/mem"
+use "heap/mem"
 use "std/os/linux/sys"
 use "heap/io"
 use "core/slice"
@@ -18,7 +18,7 @@ fn no_arguments() [][]const u8 {
 
 // Linux exposes argv as NUL-separated bytes through procfs. Returned slices live
 // in the caller arena. Limits are explicit and intentionally modest for tools.
-pub fn process_arguments(arena: *memory.Arena) [][]const u8 {
+pub fn process_arguments(arena: *mem.Arena) [][]const u8 {
   temporary: [16385]u8
   path: [19]u8
   source: []const u8 = "/proc/self/cmdline"
@@ -45,9 +45,9 @@ pub fn process_arguments(arena: *memory.Arena) [][]const u8 {
     count += 1
   }
 
-  bytes := memory.push_bytes(arena, used)
+  bytes := mem.push_bytes(arena, used)
   _ = slice.copy(bytes, temporary[..used])
-  arguments := memory.push_array<[]const u8>(arena, count)
+  arguments := mem.push_array<[]const u8>(arena, count)
   start: usize = 0
   at: usize = 0
   i = 0
@@ -100,8 +100,8 @@ pub fn fork_process() isize!io.IoErr {
   return try check(sys.syscall5(sys.Clone, 17, 0, 0, 0, 0))
 }
 
-fn terminate(arena: *memory.Arena, text: []const u8) *u8 {
-  bytes := memory.push_bytes(arena, text.len + 1)
+fn terminate(arena: *mem.Arena, text: []const u8) *u8 {
+  bytes := mem.push_bytes(arena, text.len + 1)
   for i in 0..text.len {
     bytes[i] = text[i]
   }
@@ -109,9 +109,9 @@ fn terminate(arena: *memory.Arena, text: []const u8) *u8 {
   return &bytes[0]
 }
 
-pub fn execute(arena: *memory.Arena, path: []const u8, arguments: [][]const u8) isize {
-  mark := memory.arena_mark(arena)
-  defer memory.arena_rewind(arena, mark)
+pub fn execute(arena: *mem.Arena, path: []const u8, arguments: [][]const u8) isize {
+  mark := mem.arena_mark(arena)
+  defer mem.arena_rewind(arena, mark)
   if path.len == 0 { return -22 }
   for byte in path {
     if byte == 0 { return -22 }
@@ -124,7 +124,7 @@ pub fn execute(arena: *memory.Arena, path: []const u8, arguments: [][]const u8) 
   path_raw := terminate(arena, path)
   if path_raw == nil { return -28 }
   length := arguments.len
-  pointers := memory.push_array<CStringPointer>(arena, length + 1)
+  pointers := mem.push_array<CStringPointer>(arena, length + 1)
   for i in 0..length {
     pointers[i] = CStringPointer{ value: terminate(arena, arguments[i]) }
     if pointers[i].value == nil { return -28 }

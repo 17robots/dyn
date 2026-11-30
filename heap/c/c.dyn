@@ -1,5 +1,5 @@
 use io "heap/io"
-use memory "heap/mem"
+use "heap/mem"
 use "core/slice"
 
 // C ABI names. Target files select long width and plain-char signedness. No wrappers,
@@ -70,12 +70,12 @@ pub fn string_into(destination: []u8, source: []const u8) string!io.IoErr {
 
 // source with a NUL appended, in arena. An embedded NUL is InvalidInput;
 // failure pushes nothing.
-pub fn string_from_bytes(arena: *memory.Arena, source: []const u8) string!io.IoErr {
+pub fn string_from_bytes(arena: *mem.Arena, source: []const u8) string!io.IoErr {
   if source.len == #cast(usize, -1) { fail .InvalidInput }
-  mark := memory.arena_mark(arena)
-  allocation := memory.push_bytes(arena, source.len + 1)
+  mark := mem.arena_mark(arena)
+  allocation := mem.push_bytes(arena, source.len + 1)
   result := string_into(allocation, source) catch err {
-    memory.arena_rewind(arena, mark)
+    mem.arena_rewind(arena, mark)
     fail err
   }
   return result

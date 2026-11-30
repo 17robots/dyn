@@ -1,6 +1,6 @@
 use parse "core/parse"
-use memory "heap/mem"
-use stream "heap/io"
+use "heap/mem"
+use "heap/io"
 use "core/bytes"
 use "core/encoding/json/scan"
 use "core/slice"
@@ -89,8 +89,8 @@ pub fn next_token(state: *Tokenizer) Token {
   return Token{ kind: kind, text: state.source[start..cursor.at], offset: start }
 }
 
-fn node(arena: *memory.Arena, kind: Kind) *Value {
-  result := memory.push<Value>(arena)
+fn node(arena: *mem.Arena, kind: Kind) *Value {
+  result := mem.push<Value>(arena)
   result.kind = kind
   return result
 }
@@ -196,7 +196,7 @@ pub fn valid(source: []const u8) bool {
 
 // Decodes the string at the cursor into arena. A malformed string leaves
 // the cursor at the start of its text and sets failed.
-fn decoded_string(arena: *memory.Arena, cursor: *Cursor) []const u8 {
+fn decoded_string(arena: *mem.Arena, cursor: *Cursor) []const u8 {
   source := cursor.source
   if cursor.at >= source.len || source[cursor.at] != '"' { return failed_string(cursor) }
   cursor.at += 1
@@ -208,19 +208,19 @@ fn decoded_string(arena: *memory.Arena, cursor: *Cursor) []const u8 {
     cursor.at = end + 1
     return source[start..end]
   }
-  mark := memory.arena_mark(arena)
-  output := memory.push_bytes(arena, end - start)
+  mark := mem.arena_mark(arena)
+  output := mem.push_bytes(arena, end - start)
   if body.escape == end {
     _ = slice.copy(output, source[start..end])
     cursor.at = end + 1
     return output
   }
   decoded := scan.unescape(output, source[start..end]) catch {
-    memory.arena_rewind(arena, mark)
+    mem.arena_rewind(arena, mark)
     return failed_string(cursor)
   }
   cursor.at = end + 1
-  memory.arena_rewind(arena, mark + decoded)
+  mem.arena_rewind(arena, mark + decoded)
   return output[..decoded]
 }
 
@@ -229,7 +229,7 @@ fn failed_string(cursor: *Cursor) []const u8 {
   return cursor.source[..0]
 }
 
-fn parse_node(arena: *memory.Arena, cursor: *Cursor, depth: usize) *Value {
+fn parse_node(arena: *mem.Arena, cursor: *Cursor, depth: usize) *Value {
   skip(cursor)
   if cursor.at >= cursor.source.len { return nil }
   byte := cursor.source[cursor.at]
@@ -307,28 +307,28 @@ fn parse_node(arena: *memory.Arena, cursor: *Cursor, depth: usize) *Value {
 // Source must outlive uses of number text; all nodes expire when arena storage resets.
 // Malformed input fails with Invalid at the offending byte and rewinds
 // this call's allocations. A full fixed arena panics.
-pub fn parse(arena: *memory.Arena, source: []const u8) *const Value!parse.ParseErr {
-  mark := memory.arena_mark(arena)
+pub fn parse(arena: *mem.Arena, source: []const u8) *const Value!parse.ParseErr {
+  mark := mem.arena_mark(arena)
   cursor := Cursor{ source: source, at: 0 }
   root := parse_node(arena, &cursor, 0)
   skip(&cursor)
   if root == nil || cursor.at != source.len {
-    memory.arena_rewind(arena, mark)
+    mem.arena_rewind(arena, mark)
     fail .Invalid(cursor.at)
   }
   return root
 }
 
-pub fn push_null(arena: *memory.Arena) *Value {
+pub fn push_null(arena: *mem.Arena) *Value {
   return node(arena, .Null)
 }
-pub fn push_bool(arena: *memory.Arena, value: bool) *Value {
+pub fn push_bool(arena: *mem.Arena, value: bool) *Value {
   result := node(arena, .Bool)
   result.boolean = value
   return result
 }
 // Retains text as a borrowed view; caller keeps it alive.
-pub fn push_number(arena: *memory.Arena, content: []const u8) *Value {
+pub fn push_number(arena: *mem.Arena, content: []const u8) *Value {
   cursor := Cursor{ source: content, at: 0 }
   if !number(&cursor) || cursor.at != content.len { return nil }
   result := node(arena, .Number)
@@ -336,15 +336,15 @@ pub fn push_number(arena: *memory.Arena, content: []const u8) *Value {
   return result
 }
 // Retains text as a borrowed view; caller keeps it alive.
-pub fn push_string(arena: *memory.Arena, content: []const u8) *Value {
+pub fn push_string(arena: *mem.Arena, content: []const u8) *Value {
   result := node(arena, .String)
   result.text = content
   return result
 }
-pub fn push_array(arena: *memory.Arena) *Value {
+pub fn push_array(arena: *mem.Arena) *Value {
   return node(arena, .Array)
 }
-pub fn push_object(arena: *memory.Arena) *Value {
+pub fn push_object(arena: *mem.Arena) *Value {
   return node(arena, .Object)
 }
 // A node has one parent. Reject duplicate attachment, reparenting and cycles
@@ -391,16 +391,16 @@ pub fn object_get(object: *const Value, key: []const u8) *const Value {
 // null member fails with NotFound; a member of another kind, or a number that
 // does not fit T or is not whole for an integer T, with InvalidInput. Read an
 // optional member with catch and a default. Another T panics.
-pub fn get<T>(object: *const Value, key: []const u8) T!stream.IoErr {
+pub fn get<T>(object: *const Value, key: []const u8) T!io.IoErr {
   return try read<T>(object_get(object, key))
 }
 
 // Reads value itself as T, by the same rules as get.
-pub fn as<T>(value: *const Value) T!stream.IoErr {
+pub fn as<T>(value: *const Value) T!io.IoErr {
   return try read<T>(value)
 }
 
-fn read<T>(value: *const Value) T!stream.IoErr {
+fn read<T>(value: *const Value) T!io.IoErr {
   result: T
   if value == nil || value.kind == Kind.Missing || value.kind == Kind.Null { fail .NotFound }
   problem := read_into(value, &result)
@@ -519,7 +519,7 @@ pub fn is_object(value: *const Value) bool {
 // nesting past MaximumDepth fails with InvalidInput; the sink's own failures
 // pass through. Output goes to destination in pieces as it is made, so a
 // failure can follow a partial write.
-pub fn write(destination: stream.Writer, value: *const Value) !stream.IoErr {
+pub fn write(destination: io.Writer, value: *const Value) !io.IoErr {
   storage: [1024]u8
   target := draining(storage[..], destination, 0)
   write_tree(&target, value, 0)
@@ -529,16 +529,16 @@ pub fn write(destination: stream.Writer, value: *const Value) !stream.IoErr {
 // One pass counts the output and a second writes it into exactly that much
 // arena. Empty output, with nothing pushed, means the value cannot be encoded
 // (invalid UTF-8, a missing value or nesting past MaximumDepth).
-fn encode_arena(arena: *memory.Arena, value: *const Value, indent: usize, string: []const u8, quote: bool) []u8 {
+fn encode_arena(arena: *mem.Arena, value: *const Value, indent: usize, string: []const u8, quote: bool) []u8 {
   empty: []u8
   scratch: [512]u8
-  sink: stream.Writer
+  sink: io.Writer
   counter := draining(scratch[..], sink, indent)
   if quote { text(&counter, string) } else { write_tree(&counter, value, 0) }
   drain_finish(&counter) catch { return empty }
   size := counter.flushed
   if size == 0 { return empty }
-  output := memory.push_bytes(arena, size)
+  output := mem.push_bytes(arena, size)
   target := writer(output)
   target.indent = indent
   if quote { text(&target, string) } else { write_tree(&target, value, 0) }
@@ -548,16 +548,16 @@ fn encode_arena(arena: *memory.Arena, value: *const Value, indent: usize, string
 }
 
 // source as a quoted JSON string, in arena. Empty when source is not UTF-8.
-pub fn write_string(arena: *memory.Arena, source: []const u8) []u8 {
+pub fn write_string(arena: *mem.Arena, source: []const u8) []u8 {
   return encode_arena(arena, &Nil, 0, source, true)
 }
 
 // value as compact JSON, in arena.
-pub fn encode(arena: *memory.Arena, value: *const Value) []u8 {
+pub fn encode(arena: *mem.Arena, value: *const Value) []u8 {
   return encode_arena(arena, value, 0, "", false)
 }
 
 // value as JSON indented by indent spaces per level, in arena.
-pub fn encode_pretty(arena: *memory.Arena, value: *const Value, indent: usize) []u8 {
+pub fn encode_pretty(arena: *mem.Arena, value: *const Value, indent: usize) []u8 {
   return encode_arena(arena, value, indent, "", false)
 }

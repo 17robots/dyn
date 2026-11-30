@@ -1,5 +1,5 @@
 #target(family: unix)
-use format "heap/fmt"
+use "heap/fmt"
 use fs "std/fs"
 use io "heap/io"
 use mem "heap/mem"
@@ -37,12 +37,12 @@ pub fn remove_temporary(directory: *TemporaryDirectory, frames: []fs.RemovalFram
 temporary_path_sequence: atomic.AtomicU64
 pub fn temporary_path(arena: *mem.Arena, prefix: []const u8, suffix: []const u8) []u8 {
   storage: [4096]u8
-  state := format.buffer(storage[..])
-  format.write_values(&state, "/tmp/", prefix, "-", platform.process_id(), "-", atomic.fetch_add_u64(&temporary_path_sequence, 1, atomic.SeqCst), suffix)
-  if format.overflowed(&state) {
+  state := fmt.buffer(storage[..])
+  fmt.write_values(&state, "/tmp/", prefix, "-", platform.process_id(), "-", atomic.fetch_add_u64(&temporary_path_sequence, 1, atomic.SeqCst), suffix)
+  if fmt.overflowed(&state) {
     #panic("temporary path longer than 4096 bytes")
   }
   output := mem.push_bytes(arena, state.length)
-  _ = slice.copy(output, format.bytes(&state))
+  _ = slice.copy(output, fmt.bytes(&state))
   return output
 }

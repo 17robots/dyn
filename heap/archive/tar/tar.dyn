@@ -1,4 +1,4 @@
-use stream "heap/io"
+use "heap/io"
 pub struct Entry {
   name: []const u8,
   prefix: []const u8,
@@ -9,7 +9,7 @@ pub struct Entry {
 }
 
 pub struct StreamReader {
-  source_reader: stream.Reader,
+  source_reader: io.Reader,
   metadata: []u8,
   spare: []u8,
   metadata_used: usize,
@@ -23,7 +23,7 @@ pub struct StreamReader {
   ended: bool,
   offset: usize,
   failed: bool,
-  failure: stream.IoErr,
+  failure: io.IoErr,
 }
 
 // typeflag is the TAR protocol byte. offset counts source bytes consumed.
@@ -38,7 +38,7 @@ pub struct StreamEntry {
 
 // Header and metadata storage must not overlap; if they do, the first
 // next_stream fails with InvalidInput.
-pub fn stream_reader(input: stream.Reader, header_storage: []u8, metadata: []u8) StreamReader {
+pub fn stream_reader(input: io.Reader, header_storage: []u8, metadata: []u8) StreamReader {
   if bytes.overlaps(header_storage, metadata) {
     return StreamReader{ failed: true, failure: .InvalidInput }
   }
@@ -75,13 +75,13 @@ fn parse_header(header: []const u8) Header {
 
 // Every read contributes to the absolute input cursor. The first failure stays
 // on the reader.
-fn mark_failed(state: *StreamReader, err: stream.IoErr) {
+fn mark_failed(state: *StreamReader, err: io.IoErr) {
   if state.failed { return }
   state.failed = true
   state.failure = err
 }
 // Ends the reader and returns its first failure for the caller to fail with.
-fn stream_failed(state: *StreamReader, err: stream.IoErr) stream.IoErr {
+fn stream_failed(state: *StreamReader, err: io.IoErr) io.IoErr {
   mark_failed(state, err)
   state.ended = true
   return state.failure
@@ -90,7 +90,7 @@ fn stream_failed(state: *StreamReader, err: stream.IoErr) stream.IoErr {
 fn read_exact(state: *StreamReader, destination: []u8) usize {
   total: usize = 0
   for !state.failed && total < destination.len {
-    count := stream.read(state.source_reader, destination[total..]) catch err {
+    count := io.read(state.source_reader, destination[total..]) catch err {
       mark_failed(state, err)
       return total
     }
@@ -157,7 +157,7 @@ fn compact_metadata(state: *StreamReader, local: *Overrides) bool {
 // names plus the next extension payload. Empty metadata accepts plain TAR only.
 // Malformed or truncated input fails with InvalidInput, metadata larger than
 // its storage with Capacity. A failed reader stays failed.
-pub fn next_stream(state: *StreamReader) StreamEntry!stream.IoErr {
+pub fn next_stream(state: *StreamReader) StreamEntry!io.IoErr {
   if state.failed { fail stream_failed(state, .InvalidInput) }
   if state.ended { return StreamEntry{ offset: state.offset } }
   if state.header_storage.len < 512 { fail stream_failed(state, .Capacity) }
@@ -230,7 +230,7 @@ pub fn next_stream(state: *StreamReader) StreamEntry!stream.IoErr {
 // Reads the current entry's payload incrementally; zero once the entry is
 // complete (not the end of the archive). Without a current entry, fails with
 // InvalidInput.
-pub fn read_stream(state: *StreamReader, destination: []u8) usize!stream.IoErr {
+pub fn read_stream(state: *StreamReader, destination: []u8) usize!io.IoErr {
   if state.failed { fail state.failure }
   if !state.active { fail .InvalidInput }
   take := state.remaining

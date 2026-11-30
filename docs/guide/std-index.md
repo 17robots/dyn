@@ -1111,23 +1111,23 @@ needs an operating system.
 - `fn reader(source: []const u8) ArchiveReader`
 - `fn next(state: *ArchiveReader) Entry!parse.ParseErr`: Names and payload borrow source.
 - `struct Entry { name: []const u8, prefix: []const u8, link_name: []const u8, size: u64, kind: u8, data: []const u8, }`
-- `struct StreamReader { source_reader: stream.Reader, metadata: []u8, spare: []u8, metadata_used: usize, defaults: Overrides, header_storage: []u8, remaining: usize, padding: usize, active: bool, // Turns true when next_stream returns no entry, at the end of the archive // or after a failure. ended: bool, offset: usize, failed: bool, failure: stream.IoErr, }`
+- `struct StreamReader { source_reader: io.Reader, metadata: []u8, spare: []u8, metadata_used: usize, defaults: Overrides, header_storage: []u8, remaining: usize, padding: usize, active: bool, // Turns true when next_stream returns no entry, at the end of the archive // or after a failure. ended: bool, offset: usize, failed: bool, failure: io.IoErr, }`
 - `struct StreamEntry { name: []const u8, prefix: []const u8, link_name: []const u8, size: u64, typeflag: u8, offset: usize, }`: typeflag is the TAR protocol byte.
-- `fn stream_reader(input: stream.Reader, header_storage: []u8, metadata: []u8) StreamReader`: Header and metadata storage must not overlap;
-- `fn next_stream(state: *StreamReader) StreamEntry!stream.IoErr`: Input, header, and metadata storage must be disjoint.
-- `fn read_stream(state: *StreamReader, destination: []u8) usize!stream.IoErr`: Reads the current entry's payload incrementally;
+- `fn stream_reader(input: io.Reader, header_storage: []u8, metadata: []u8) StreamReader`: Header and metadata storage must not overlap;
+- `fn next_stream(state: *StreamReader) StreamEntry!io.IoErr`: Input, header, and metadata storage must be disjoint.
+- `fn read_stream(state: *StreamReader, destination: []u8) usize!io.IoErr`: Reads the current entry's payload incrementally;
 
 ## heap/archive/zip
 
-- `fn open_checked(source: []const u8) ArchiveReader!stream.IoErr`: Checks directory framing and every local-header/descriptor relationship up front.
+- `fn open_checked(source: []const u8) ArchiveReader!io.IoErr`: Checks directory framing and every local-header/descriptor relationship up front.
 - `struct Entry { name: []const u8, payload: []const u8, method: u16, flags: u16, checksum: u32, compressed_size: usize, uncompressed_size: usize, directory: bool, }`
-- `struct ArchiveReader { source: []const u8, offset: usize, indexed: bool, directory_start: usize, directory_end: usize, remaining: usize, failed: bool, failure: stream.IoErr, ended: bool }`: After a failure a reader stays failed: next fails the same way again.
-- `struct StreamReader { source_reader: stream.Reader, header_storage: []u8, name_storage: []u8, payload_storage: []u8, ended: bool, offset: usize, failed: bool, failure: stream.IoErr, }`
-- `fn stream_reader(input: stream.Reader, header_storage: []u8, name_storage: []u8, payload_storage: []u8) StreamReader`: The three storages must not overlap;
-- `fn next_stream(state: *StreamReader) Entry!stream.IoErr`: Reads one local-file entry from a stream.
+- `struct ArchiveReader { source: []const u8, offset: usize, indexed: bool, directory_start: usize, directory_end: usize, remaining: usize, failed: bool, failure: io.IoErr, ended: bool }`: After a failure a reader stays failed: next fails the same way again.
+- `struct StreamReader { source_reader: io.Reader, header_storage: []u8, name_storage: []u8, payload_storage: []u8, ended: bool, offset: usize, failed: bool, failure: io.IoErr, }`
+- `fn stream_reader(input: io.Reader, header_storage: []u8, name_storage: []u8, payload_storage: []u8) StreamReader`: The three storages must not overlap;
+- `fn next_stream(state: *StreamReader) Entry!io.IoErr`: Reads one local-file entry from a stream.
 - `fn open(source: []const u8) ArchiveReader`
-- `fn next(state: *ArchiveReader) Entry!stream.IoErr`: Reads the next entry of an archive in memory, with the same failures as next_stream.
-- `fn extract(arena: *mem.Arena, archive_entry: Entry) []u8!stream.IoErr`: The entry's bytes, decompressed and checksum-verified, in arena.
+- `fn next(state: *ArchiveReader) Entry!io.IoErr`: Reads the next entry of an archive in memory, with the same failures as next_stream.
+- `fn extract(arena: *mem.Arena, archive_entry: Entry) []u8!io.IoErr`: The entry's bytes, decompressed and checksum-verified, in arena.
 
 ## heap/audio/wav
 
@@ -1154,8 +1154,8 @@ needs an operating system.
 - `struct Builder { storage: []u8, length: usize }`: Byte and UTF-8 string construction share this byte-oriented builder.
 - `fn bytes(state: *const Builder) []const u8`: Ownership: returned view borrows builder storage;
 - `fn clear(state: *Builder)`: Empties the builder.
-- `fn reserve(arena: *memory.Arena, state: *Builder, capacity: usize)`: Exact capacity reservation.
-- `fn append(arena: *memory.Arena, state: *Builder, source: []const u8)`: Appends source, growing geometrically.
+- `fn reserve(arena: *mem.Arena, state: *Builder, capacity: usize)`: Exact capacity reservation.
+- `fn append(arena: *mem.Arena, state: *Builder, source: []const u8)`: Appends source, growing geometrically.
 
 ## heap/c
 
@@ -1186,7 +1186,7 @@ needs an operating system.
 - `fn errno_from_result(value: isize) isize`
 - `fn succeeded(value: isize) bool`
 - `fn string_into(destination: []u8, source: []const u8) string!io.IoErr`: Raw C-ABI scratch conversion.
-- `fn string_from_bytes(arena: *memory.Arena, source: []const u8) string!io.IoErr`: source with a NUL appended, in arena.
+- `fn string_from_bytes(arena: *mem.Arena, source: []const u8) string!io.IoErr`: source with a NUL appended, in arena.
 - `type char = u8`: Default C ABI;
 - `type long = i64`
 - `type unsigned_long = u64`
@@ -1194,11 +1194,11 @@ needs an operating system.
 ## heap/compress/deflate
 
 - `struct Progress { written: usize, consumed: usize, ended: bool, full: bool }`: One step of an incremental codec.
-- `struct Decoder { engine: InflateState, source_reader: stream.Reader, compressed_storage: []u8, output_storage: []u8, compressed_used: usize, offset: usize, source_ended: bool, finished: bool, // The first failure; every later read fails with it. failed: bool, failure: stream.IoErr, gzip: bool, phase: u8, flags: u8, extra: usize, header_crc: u32, checksum: u32, member_size: u32, members: usize, }`: Both buffers and this state must remain alive and disjoint while reading.
-- `fn decoder(input: stream.Reader, compressed_bytes: []u8, history: []u8) Decoder`
+- `struct Decoder { engine: InflateState, source_reader: io.Reader, compressed_storage: []u8, output_storage: []u8, compressed_used: usize, offset: usize, source_ended: bool, finished: bool, // The first failure; every later read fails with it. failed: bool, failure: io.IoErr, gzip: bool, phase: u8, flags: u8, extra: usize, header_crc: u32, checksum: u32, member_size: u32, members: usize, }`: Both buffers and this state must remain alive and disjoint while reading.
+- `fn decoder(input: io.Reader, compressed_bytes: []u8, history: []u8) Decoder`
 - `struct GzipHeader { phase: u8, flags: u8, extra: usize, crc: u32, invalid: bool }`: A gzip member header (RFC 1952) read in pieces: each step takes what it can of the bytes it is given and keeps its place, so a name or ...
 - `fn gzip_header_step(header: *GzipHeader, input: []const u8) usize`: Reads header bytes from input;
-- `fn decoder_reader(state: *Decoder) stream.Reader`
+- `fn decoder_reader(state: *Decoder) io.Reader`
 - `fn deflate_stored_chunk(destination: []u8, input: []const u8, final: bool) Progress`: Emits byte-aligned stored DEFLATE blocks.
 - `struct InflateState { reader: Bits, literal: Huffman, distance: Huffman, stage: u8, final: u32, stored: usize, written: usize, output_full: bool, // failed: the input is malformed. full: a whole-buffer resume ran out of // destination; give it a larger one. failed: bool, full: bool, }`: State retains block trees and bit position.
 - `fn resume(state: *InflateState, destination: []u8, input: []const u8) Progress!parse.ParseErr`: Decodes input, a prefix of one DEFLATE stream that grows from call to call, into destination, which keeps what earlier calls wrote.
@@ -1314,18 +1314,18 @@ needs an operating system.
 ## heap/encoding/csv
 
 - `struct Scanner { source: []const u8, offset: usize, finished: bool, ended: bool }`
-- `struct StreamScanner { input: stream.Reader, lookahead: u8, has_lookahead: bool, record_ended: bool, input_done: bool, finished: bool, ended: bool, pending: [512]u8, pending_at: usize, pending_used: usize, }`: pending holds bytes read ahead from input and not scanned yet, so the stream is read a block at a time.
-- `struct BufferedScanner { input: stream.Reader, storage: []u8, // storage[consumed..used] is read and not returned yet; scanned bytes of it // were searched for the end of the record, with quoted inside a quote. used: usize, consumed: usize, scanned: usize, quoted: bool, // The current record and where it starts in storage; in_record while it // has fields left. record: Scanner, record_start: usize, in_record: bool, input_done: bool, records: usize, failed: bool, ended: bool, }`: Reads a stream a record at a time into caller storage and scans its fields there, like the byte scanner;
+- `struct StreamScanner { input: io.Reader, lookahead: u8, has_lookahead: bool, record_ended: bool, input_done: bool, finished: bool, ended: bool, pending: [512]u8, pending_at: usize, pending_used: usize, }`: pending holds bytes read ahead from input and not scanned yet, so the stream is read a block at a time.
+- `struct BufferedScanner { input: io.Reader, storage: []u8, // storage[consumed..used] is read and not returned yet; scanned bytes of it // were searched for the end of the record, with quoted inside a quote. used: usize, consumed: usize, scanned: usize, quoted: bool, // The current record and where it starts in storage; in_record while it // has fields left. record: Scanner, record_start: usize, in_record: bool, input_done: bool, records: usize, failed: bool, ended: bool, }`: Reads a stream a record at a time into caller storage and scans its fields there, like the byte scanner;
 - `struct Field { text: []u8, end_record: bool, end_input: bool }`
-- `struct Writer { sink: stream.Writer, fields: usize }`
+- `struct Writer { sink: io.Writer, fields: usize }`
 - `fn scanner(source: []const u8) Scanner`
-- `fn stream_scanner(input: stream.Reader) StreamScanner`
-- `fn next_stream(state: *StreamScanner, destination: []u8) Field!stream.IoErr`: Reads one field from an arbitrarily chunked input stream, copying it into destination.
-- `fn writer(destination_writer: stream.Writer) Writer`
-- `fn write_field(state: *Writer, value: []const u8, end_record: bool) !stream.IoErr`: Writes one field.
+- `fn stream_scanner(input: io.Reader) StreamScanner`
+- `fn next_stream(state: *StreamScanner, destination: []u8) Field!io.IoErr`: Reads one field from an arbitrarily chunked input stream, copying it into destination.
+- `fn writer(destination_writer: io.Writer) Writer`
+- `fn write_field(state: *Writer, value: []const u8, end_record: bool) !io.IoErr`: Writes one field.
 - `fn next(state: *Scanner, destination: []u8) Field!parse.ParseErr`
-- `fn buffered_scanner(input: stream.Reader, storage: []u8) BufferedScanner`: A scanner that reads input a whole record at a time into storage and returns fields that borrow storage until the next call: no destination ...
-- `fn next_buffered(state: *BufferedScanner) Field!stream.IoErr`: The next field.
+- `fn buffered_scanner(input: io.Reader, storage: []u8) BufferedScanner`: A scanner that reads input a whole record at a time into storage and returns fields that borrow storage until the next call: no destination ...
+- `fn next_buffered(state: *BufferedScanner) Field!io.IoErr`: The next field.
 
 ## heap/encoding/hex
 
@@ -1358,18 +1358,18 @@ needs an operating system.
 - `fn tokenizer(source: []const u8) Tokenizer`
 - `fn next_token(state: *Tokenizer) Token`
 - `fn valid(source: []const u8) bool`
-- `fn parse(arena: *memory.Arena, source: []const u8) *const Value!parse.ParseErr`: Nodes, decoded strings, and object keys live in arena.
-- `fn push_null(arena: *memory.Arena) *Value`
-- `fn push_bool(arena: *memory.Arena, value: bool) *Value`
-- `fn push_number(arena: *memory.Arena, content: []const u8) *Value`: Retains text as a borrowed view;
-- `fn push_string(arena: *memory.Arena, content: []const u8) *Value`: Retains text as a borrowed view;
-- `fn push_array(arena: *memory.Arena) *Value`
-- `fn push_object(arena: *memory.Arena) *Value`
+- `fn parse(arena: *mem.Arena, source: []const u8) *const Value!parse.ParseErr`: Nodes, decoded strings, and object keys live in arena.
+- `fn push_null(arena: *mem.Arena) *Value`
+- `fn push_bool(arena: *mem.Arena, value: bool) *Value`
+- `fn push_number(arena: *mem.Arena, content: []const u8) *Value`: Retains text as a borrowed view;
+- `fn push_string(arena: *mem.Arena, content: []const u8) *Value`: Retains text as a borrowed view;
+- `fn push_array(arena: *mem.Arena) *Value`
+- `fn push_object(arena: *mem.Arena) *Value`
 - `fn add(parent: *Value, child: *Value)`: Appends child to an array or object.
 - `fn add_member(parent: *Value, key: []const u8, child: *Value)`: Appends child to an object under key, by the rules of add.
 - `fn object_get(object: *const Value, key: []const u8) *const Value`: The member named key, or &Nil.
-- `fn get<T>(object: *const Value, key: []const u8) T!stream.IoErr`: Reads member key of object as T: an integer type, f32, f64, bool, []const u8 (string text), or *const Value (the member itself).
-- `fn as<T>(value: *const Value) T!stream.IoErr`: Reads value itself as T, by the same rules as get.
+- `fn get<T>(object: *const Value, key: []const u8) T!io.IoErr`: Reads member key of object as T: an integer type, f32, f64, bool, []const u8 (string text), or *const Value (the member itself).
+- `fn as<T>(value: *const Value) T!io.IoErr`: Reads value itself as T, by the same rules as get.
 - `fn kind(value: *const Value) Kind`: value's kind;
 - `fn count(value: *const Value) usize`: The element count of an array or the member count of an object, and 0 for any other value (a string's byte length is value.text.len).
 - `fn at(array: *const Value, index: usize) *const Value`: Element number index of an array, or &Nil.
@@ -1380,14 +1380,14 @@ needs an operating system.
 - `fn is_string(value: *const Value) bool`
 - `fn is_array(value: *const Value) bool`
 - `fn is_object(value: *const Value) bool`
-- `fn write(destination: stream.Writer, value: *const Value) !stream.IoErr`: Writes value as compact JSON.
-- `fn write_string(arena: *memory.Arena, source: []const u8) []u8`: source as a quoted JSON string, in arena.
-- `fn encode(arena: *memory.Arena, value: *const Value) []u8`: value as compact JSON, in arena.
-- `fn encode_pretty(arena: *memory.Arena, value: *const Value, indent: usize) []u8`: value as JSON indented by indent spaces per level, in arena.
+- `fn write(destination: io.Writer, value: *const Value) !io.IoErr`: Writes value as compact JSON.
+- `fn write_string(arena: *mem.Arena, source: []const u8) []u8`: source as a quoted JSON string, in arena.
+- `fn encode(arena: *mem.Arena, value: *const Value) []u8`: value as compact JSON, in arena.
+- `fn encode_pretty(arena: *mem.Arena, value: *const Value, indent: usize) []u8`: value as JSON indented by indent spaces per level, in arena.
 - `const MaxDepth: usize = 256`: JSON output into bounded caller storage, without a Value tree.
-- `struct Writer { buffer: format.Buffer, // The innermost open container: whether it is an object, and whether it // holds a member yet. object: bool, member: bool, // Whether each container around it is an object: bit level % 64 of word // level / 64 for the one at depth level. Those containers all hold a // member already, the one the inner container is. objects: [MaxDepth / 64]u64, depth: usize, // An object member's key was written and its value is due. keyed: bool, // Misuse or a value JSON cannot hold stopped the writer. invalid: bool, // Spaces per nesting level. Zero, the default, writes compact JSON; set it // after writer() to start each member and element on its own line, // indented, with ": " after each key. indent: usize, // For the Value encoders: when drains is set, a full buffer is handed to // sink (when it has a write function) and emptied, so output is not // bounded by storage; flushed counts the bytes handed over, and // sink_failed and sink_error keep the sink's first failure. drains: bool, sink: stream.Writer, flushed: usize, sink_failed: bool, sink_error: stream.IoErr, }`
+- `struct Writer { buffer: fmt.Buffer, // The innermost open container: whether it is an object, and whether it // holds a member yet. object: bool, member: bool, // Whether each container around it is an object: bit level % 64 of word // level / 64 for the one at depth level. Those containers all hold a // member already, the one the inner container is. objects: [MaxDepth / 64]u64, depth: usize, // An object member's key was written and its value is due. keyed: bool, // Misuse or a value JSON cannot hold stopped the writer. invalid: bool, // Spaces per nesting level. Zero, the default, writes compact JSON; set it // after writer() to start each member and element on its own line, // indented, with ": " after each key. indent: usize, // For the Value encoders: when drains is set, a full buffer is handed to // sink (when it has a write function) and emptied, so output is not // bounded by storage; flushed counts the bytes handed over, and // sink_failed and sink_error keep the sink's first failure. drains: bool, sink: io.Writer, flushed: usize, sink_failed: bool, sink_error: io.IoErr, }`
 - `fn writer(storage: []u8) Writer`
-- `fn finish(target: *const Writer) []const u8!stream.IoErr`: The JSON written.
+- `fn finish(target: *const Writer) []const u8!io.IoErr`: The JSON written.
 - `fn object_begin(target: *Writer)`
 - `fn object_end(target: *Writer)`
 - `fn array_begin(target: *Writer)`
@@ -1460,9 +1460,9 @@ needs an operating system.
 - `struct Namespaces { bindings: []NamespaceBinding, frames: []NamespaceFrame, storage: []u8, count: usize, depth: usize, used: usize, }`
 - `struct ExpandedName { prefix: []const u8, local: []const u8, uri: []const u8 }`
 - `fn namespaces(bindings: []NamespaceBinding, frames: []NamespaceFrame, storage: []u8) Namespaces`
-- `fn namespace_resolve(state: *const Namespaces, name: []const u8, attribute: bool) ExpandedName!stream.IoErr`: The expanded name of an element or attribute name in the current scope.
-- `fn namespace_enter(state: *Namespaces, event: Event) ExpandedName!stream.IoErr`: Enter every Start, including self-closing tags;
-- `fn namespace_leave(state: *Namespaces, name: []const u8) !stream.IoErr`: Leaves element name;
+- `fn namespace_resolve(state: *const Namespaces, name: []const u8, attribute: bool) ExpandedName!io.IoErr`: The expanded name of an element or attribute name in the current scope.
+- `fn namespace_enter(state: *Namespaces, event: Event) ExpandedName!io.IoErr`: Enter every Start, including self-closing tags;
+- `fn namespace_leave(state: *Namespaces, name: []const u8) !io.IoErr`: Leaves element name;
 - `enum NodeKind { Missing, Document, Element, Text, Comment, Processing, Cdata }`: Arena-owned links, borrowed source slices.
 - `struct Node { kind: NodeKind, name: []const u8, text: []const u8, attributes: []const u8, first: *Node, last: *Node, next: *Node, parent: *Node, }`
 - `const Nil: Node = Node{}`
@@ -1474,19 +1474,19 @@ needs an operating system.
 - `enum Kind { Start, End, Text, Comment, Processing, Cdata }`
 - `struct Event { kind: Kind, name: []const u8, text: []const u8, attributes: []const u8, self_closing: bool }`: Malformed text fails with Invalid at its offset (a stream scanner: with InvalidInput, or Capacity for an event larger than storage).
 - `struct Scanner { source: []const u8, offset: usize, failed: bool, ended: bool }`
-- `struct StreamScanner { input: stream.Reader, storage: []u8, used: usize, consumed: usize, scanned: usize, quote: u8, input_done: bool, failed: bool, ended: bool }`
+- `struct StreamScanner { input: io.Reader, storage: []u8, used: usize, consumed: usize, scanned: usize, quote: u8, input_done: bool, failed: bool, ended: bool }`
 - `struct AttributeScanner { source: []const u8, offset: usize, failed: bool, ended: bool }`
 - `struct Attribute { name: []const u8, value: []const u8 }`
-- `struct Writer { sink: stream.Writer }`
+- `struct Writer { sink: io.Writer }`
 - `fn scanner(source: []const u8) Scanner`
-- `fn stream_scanner(input: stream.Reader, storage: []u8) StreamScanner`
-- `fn next_stream(state: *StreamScanner) Event!stream.IoErr`
-- `fn writer(destination_writer: stream.Writer) Writer`
-- `fn write_text(state: *Writer, value: []const u8) !stream.IoErr`: Names and text that XML cannot hold fail with InvalidInput before any byte is written.
-- `fn write_start(state: *Writer, name: []const u8) !stream.IoErr`
-- `fn write_attribute(state: *Writer, name: []const u8, value: []const u8) !stream.IoErr`
-- `fn write_start_end(state: *Writer, self_closing: bool) !stream.IoErr`
-- `fn write_end(state: *Writer, name: []const u8) !stream.IoErr`
+- `fn stream_scanner(input: io.Reader, storage: []u8) StreamScanner`
+- `fn next_stream(state: *StreamScanner) Event!io.IoErr`
+- `fn writer(destination_writer: io.Writer) Writer`
+- `fn write_text(state: *Writer, value: []const u8) !io.IoErr`: Names and text that XML cannot hold fail with InvalidInput before any byte is written.
+- `fn write_start(state: *Writer, name: []const u8) !io.IoErr`
+- `fn write_attribute(state: *Writer, name: []const u8, value: []const u8) !io.IoErr`
+- `fn write_start_end(state: *Writer, self_closing: bool) !io.IoErr`
+- `fn write_end(state: *Writer, name: []const u8) !io.IoErr`
 - `fn next(state: *Scanner) Event!parse.ParseErr`
 - `fn attributes(event: Event) AttributeScanner`
 - `fn next_attribute(state: *AttributeScanner) Attribute!parse.ParseErr`
@@ -1502,13 +1502,13 @@ needs an operating system.
 - `fn message(err: ArgsErr) []const u8`: What went wrong, such as "unknown option", for a message that names the argument or option too.
 - `fn bool_option(name: []const u8, short: u8) Option`
 - `fn string_option(name: []const u8, short: u8) Option`
-- `fn parse(arena: *memory.Arena, options: []const Option, arguments: [][]const u8) Parsed!ArgsErr`: Output arrays belong to arena and live until rewind/reset/release.
-- `fn usage(arena: *memory.Arena, program: []const u8, options: []const Option) []u8`: Failure writes nothing.
+- `fn parse(arena: *mem.Arena, options: []const Option, arguments: [][]const u8) Parsed!ArgsErr`: Output arrays belong to arena and live until rewind/reset/release.
+- `fn usage(arena: *mem.Arena, program: []const u8, options: []const Option) []u8`: Failure writes nothing.
 - `fn required_string_option(name: []const u8, short: u8) Option`
 - `fn integer_option(name: []const u8, short: u8) Option`
 - `fn float_option(name: []const u8, short: u8) Option`
 - `fn choice_option(name: []const u8, short: u8, choices: [][]const u8) Option`
-- `fn completion(arena: *memory.Arena, options: []const Option) []u8`: One long-option candidate per line.
+- `fn completion(arena: *mem.Arena, options: []const Option) []u8`: One long-option candidate per line.
 
 ## heap/fmt
 
@@ -1643,7 +1643,7 @@ needs an operating system.
 - `struct Cursor { data: []const u8, offset: usize, }`
 - `fn cursor(data: []const u8) Cursor`
 - `fn cursor_reader(state: *Cursor) Reader`
-- `fn buffer_writer(state: *format.Buffer) Writer`: A Writer into a fmt.Buffer, the one fixed-storage byte writer.
+- `fn buffer_writer(state: *fmt.Buffer) Writer`: A Writer into a fmt.Buffer, the one fixed-storage byte writer.
 - `fn stdin() Reader`
 - `fn stdout() Writer`
 - `fn stderr() Writer`
@@ -1657,9 +1657,9 @@ needs an operating system.
 
 - `enum Level { Debug, Info, Warning, Error }`
 - `struct Field { name: []const u8, value: []const u8 }`
-- `struct Logger { output: stream.Writer, minimum: Level }`
-- `fn logger(output: stream.Writer, minimum: Level) Logger`
-- `fn write(target: *Logger, level: Level, message: []const u8, fields: []const Field) !stream.IoErr`: Writes one line, "level: message name=value ...", when level is at least the logger's minimum.
+- `struct Logger { output: io.Writer, minimum: Level }`
+- `fn logger(output: io.Writer, minimum: Level) Logger`
+- `fn write(target: *Logger, level: Level, message: []const u8, fields: []const Field) !io.IoErr`: Writes one line, "level: message name=value ...", when level is at least the logger's minimum.
 
 ## heap/math/big
 
@@ -1760,18 +1760,18 @@ needs an operating system.
 
 ## heap/strings
 
-- `fn clone(arena: *memory.Arena, source: []const u8) []u8`: Copies source into arena.
-- `fn join(arena: *memory.Arena, parts: [][]const u8, separator: []const u8) []u8`: Joins parts with separator between them.
-- `fn split(arena: *memory.Arena, source: []const u8, separator: []const u8) [][]const u8`: Splits source on separator.
-- `fn replace(arena: *memory.Arena, source: []const u8, needle: []const u8, replacement: []const u8) []u8`: A copy of source with every needle replaced.
+- `fn clone(arena: *mem.Arena, source: []const u8) []u8`: Copies source into arena.
+- `fn join(arena: *mem.Arena, parts: [][]const u8, separator: []const u8) []u8`: Joins parts with separator between them.
+- `fn split(arena: *mem.Arena, source: []const u8, separator: []const u8) [][]const u8`: Splits source on separator.
+- `fn replace(arena: *mem.Arena, source: []const u8, needle: []const u8, replacement: []const u8) []u8`: A copy of source with every needle replaced.
 - `fn glob_match(pattern: []const u8, text: []const u8) bool`: Byte wildcard matching: * matches any sequence, ? one byte, backslash escapes.
-- `fn format_arguments(arena: *memory.Arena, template: []const u8, arguments: []const any) []u8`: Formats into arena using the io.print template language: {} inserts a value, {x} an integer in hexadecimal, {{ and }} write literal braces.
-- `fn format(arena: *memory.Arena, template: []const u8, arguments: ...any) []u8`
+- `fn format_arguments(arena: *mem.Arena, template: []const u8, arguments: []const any) []u8`: Formats into arena using the io.print template language: {} inserts a value, {x} an integer in hexadecimal, {{ and }} write literal braces.
+- `fn format(arena: *mem.Arena, template: []const u8, arguments: ...any) []u8`
 - `struct ListNode { next: *ListNode, value: []const u8, }`: Singly linked list of string views whose nodes live in an arena.
 - `struct List { first: *ListNode, last: *ListNode, count: usize, total: usize, }`
-- `fn list_push(arena: *memory.Arena, list: *List, value: []const u8)`: Pushes one node;
-- `fn list_push_format(arena: *memory.Arena, list: *List, template: []const u8, arguments: ...any)`: Formats into arena, then pushes the result.
-- `fn list_join(arena: *memory.Arena, list: *const List, separator: []const u8) []u8`: Joins every node into one arena allocation.
+- `fn list_push(arena: *mem.Arena, list: *List, value: []const u8)`: Pushes one node;
+- `fn list_push_format(arena: *mem.Arena, list: *List, template: []const u8, arguments: ...any)`: Formats into arena, then pushes the result.
+- `fn list_join(arena: *mem.Arena, list: *const List, separator: []const u8) []u8`: Joins every node into one arena allocation.
 
 ## heap/text/diff
 
@@ -1822,10 +1822,10 @@ needs an operating system.
 
 - `struct Template { source: []const u8 }`
 - `struct Field { name: []const u8, value: []const u8 }`
-- `fn parse(arena: *memory.Arena, source: []const u8) Template!parse.ParseErr`: Validates before allocating;
-- `fn render(destination: stream.Writer, template: *const Template, fields: []const Field) !stream.IoErr`
-- `fn render_html(destination: stream.Writer, template: *const Template, fields: []const Field) !stream.IoErr`: Like render, escaping each field's value for HTML text and quoted attribute values.
-- `fn render_with(destination: stream.Writer, template: *const Template, fields: []const Field, render_field: fn(stream.Writer, []const u8) !stream.IoErr) !stream.IoErr`: Field rendering seam shared by plain-text and HTML templates.
+- `fn parse(arena: *mem.Arena, source: []const u8) Template!parse.ParseErr`: Validates before allocating;
+- `fn render(destination: io.Writer, template: *const Template, fields: []const Field) !io.IoErr`
+- `fn render_html(destination: io.Writer, template: *const Template, fields: []const Field) !io.IoErr`: Like render, escaping each field's value for HTML text and quoted attribute values.
+- `fn render_with(destination: io.Writer, template: *const Template, fields: []const Field, render_field: fn(io.Writer, []const u8) !io.IoErr) !io.IoErr`: Field rendering seam shared by plain-text and HTML templates.
 
 ## heap/ui
 
@@ -2049,8 +2049,8 @@ needs an operating system.
 - `fn sync(file: *File) !io.IoErr`: Makes written data durable.
 - `fn map(file: *const File) []const u8!io.IoErr`: A read-only view of the whole file, owned by the caller until unmap.
 - `fn unmap(mapping: *[]const u8)`: Releases a mapping and empties it.
-- `fn read_all(arena: *memory.Arena, path: []const u8, maximum: usize) []u8!io.IoErr`: Reads one complete file into arena storage, bounded by maximum.
-- `fn read_contents(arena: *memory.Arena, file: *File, maximum: usize) []u8!io.IoErr`: Reads the rest of file into arena storage, bounded by maximum.
+- `fn read_all(arena: *mem.Arena, path: []const u8, maximum: usize) []u8!io.IoErr`: Reads one complete file into arena storage, bounded by maximum.
+- `fn read_contents(arena: *mem.Arena, file: *File, maximum: usize) []u8!io.IoErr`: Reads the rest of file into arena storage, bounded by maximum.
 - `fn write_all(path: []const u8, source: []const u8) !io.IoErr`: Creates or replaces path with source.
 - `fn metadata(path: []const u8) Metadata!io.IoErr`: Metadata for path, following symbolic links.
 - `fn file_metadata(file: *const File) Metadata!io.IoErr`: Metadata for an open file.
@@ -2069,7 +2069,7 @@ needs an operating system.
 - `fn open_directory(path: []const u8, storage: []u8) Directory!io.IoErr`: Opens the directory path for listing with next_entry.
 - `fn next_entry(directory: *Directory) DirectoryEntry!io.IoErr`: The next entry, without "." and "..".
 - `fn close_directory(directory: *Directory)`: Closes the directory.
-- `fn list(arena: *memory.Arena, path: []const u8) []DirectoryEntry!io.IoErr`: The names in directory path, copied into arena, without "." and "..".
+- `fn list(arena: *mem.Arena, path: []const u8) []DirectoryEntry!io.IoErr`: The names in directory path, copied into arena, without "." and "..".
 - `fn link_metadata(path: []const u8) Metadata!io.IoErr`: Metadata for path itself: a symbolic link is described as a link (see is_symbolic_link), not as what it points at.
 - `fn open_no_follow(path: []const u8) File!io.IoErr`: Opens path for reading, like open, but fails with InvalidInput when path itself is a symbolic link (on Windows, a symbolic link or a ...
 - `fn create_private(path: []const u8) File!io.IoErr`: Creates path for writing, readable and writable by its owner only, and fails with AlreadyExists when path exists.
@@ -2082,7 +2082,7 @@ needs an operating system.
 - `fn clone_file(source: *File, path: []const u8, scratch: []u8) File!io.IoErr`: Creates path holding a copy of source's contents and returns it open for writing, positioned at its start.
 - `fn copy_file(source: []const u8, destination: []const u8, scratch: []u8) usize!io.IoErr`: Copies source to destination, replacing it, and returns the bytes copied.
 - `fn symbolic_link(target: []const u8, link: []const u8) !io.IoErr`: Creates the symbolic link link pointing at target.
-- `fn read_link(arena: *memory.Arena, path: []const u8) []u8!io.IoErr`: The target of the symbolic link at path, in arena.
+- `fn read_link(arena: *mem.Arena, path: []const u8) []u8!io.IoErr`: The target of the symbolic link at path, in arena.
 - `fn sync_directory(path: []const u8) !io.IoErr`: Makes a directory's entries durable, such as a rename into it.
 - `fn lock(file: *File, operation: usize) !io.IoErr`: Locks file with operation: LOCK_SH (1) shared or LOCK_EX (2) exclusive, either with LOCK_NB (4) to fail with WouldBlock instead of waiting;
 - `fn truncate(path: []const u8, length: usize) !io.IoErr`: Sets the length of the file at path.
@@ -2093,7 +2093,7 @@ needs an operating system.
 - `fn atomic_abort(transaction: *AtomicFile)`: Closes and removes the temporary file.
 - `fn write_atomic(destination: []const u8, temporary: []const u8, source: []const u8) !io.IoErr`: Writes source to destination through the sibling temporary file and renames it into place, so destination is either the old file or all of ...
 - `enum AppDirectory { Home, Config, Cache, Data, Runtime }`: A per-user directory.
-- `fn app_directory(arena: *memory.Arena, kind: AppDirectory) []u8!io.IoErr`: The per-user directory of kind, in arena.
+- `fn app_directory(arena: *mem.Arena, kind: AppDirectory) []u8!io.IoErr`: The per-user directory of kind, in arena.
 - `const RemovalScratch: usize = 1048`: Scratch bytes per frame that remove_tree accepts on every platform: enough for one directory read of the longest name.
 - `struct RemovalFrame { directory: Directory, name: []const u8, parent: isize }`: One directory remove_tree is inside: name borrows the parent frame's directory storage, and parent is the parent's descriptor (on Windows ...
 - `fn remove_tree(path: []const u8, frames: []RemovalFrame, scratch: []u8) !io.IoErr`: Removes path and everything under it, without following symbolic links.
@@ -2513,7 +2513,7 @@ needs an operating system.
 
 ## std/os/linux
 
-- `fn process_arguments(arena: *memory.Arena) [][]const u8`: Linux exposes argv as NUL-separated bytes through procfs.
+- `fn process_arguments(arena: *mem.Arena) [][]const u8`: Linux exposes argv as NUL-separated bytes through procfs.
 - `fn process_id() isize`
 - `fn parent_process_id() isize`
 - `fn thread_id() isize`
@@ -2522,7 +2522,7 @@ needs an operating system.
 - `fn pipe() Pipe!io.IoErr`
 - `fn duplicate_to(descriptor: isize, target: isize) isize!io.IoErr`
 - `fn fork_process() isize!io.IoErr`: fork: 0 in the child, the child's id in the parent.
-- `fn execute(arena: *memory.Arena, path: []const u8, arguments: [][]const u8) isize`
+- `fn execute(arena: *mem.Arena, path: []const u8, arguments: [][]const u8) isize`
 - `fn exit_process(status: u8)`: Ends the whole process: exit_group, so other threads end with it.
 - `fn environment_get(name: []const u8, destination: []u8) []u8!io.IoErr`: Reads the process's initial environment.
 - `fn current_directory(destination: []u8) []u8!io.IoErr`: The working directory, in destination.

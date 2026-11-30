@@ -3,7 +3,7 @@
 // ZIP64, encryption, multi-disk and self-extracting offset correction are unsupported.
 use bytes "core/bytes"
 
-struct Central { entry: Entry, next: usize, error: stream.IoErr, ok: bool }
+struct Central { entry: Entry, next: usize, error: io.IoErr, ok: bool }
 fn central_entry(source: []const u8, at: usize, limit: usize, data_limit: usize) Central {
   if data_limit > limit || at < data_limit || at > limit || limit > source.len || limit - at < 46 || binary.load_u32_le(source[at..]) != 33639248 {
     return Central{ error: .InvalidInput }
@@ -55,7 +55,7 @@ fn central_entry(source: []const u8, at: usize, limit: usize, data_limit: usize)
 // Checks directory framing and every local-header/descriptor relationship up front.
 // Payload CRCs are verified by extract, without allocating or decompressing here.
 // Failures are as for next, at the offending record.
-pub fn open_checked(source: []const u8) ArchiveReader!stream.IoErr {
+pub fn open_checked(source: []const u8) ArchiveReader!io.IoErr {
   if source.len > (#max(usize) >> 1) { fail .Capacity }
   if source.len < 22 { fail .InvalidInput }
   end := source.len - 22
@@ -89,7 +89,7 @@ pub fn open_checked(source: []const u8) ArchiveReader!stream.IoErr {
   return ArchiveReader{ source: source, offset: start, indexed: true,
     directory_start: start, directory_end: end, remaining: count }
 }
-fn next_indexed(state: *ArchiveReader) Entry!stream.IoErr {
+fn next_indexed(state: *ArchiveReader) Entry!io.IoErr {
   if state.remaining == 0 { return archive_ended(state) }
   item := central_entry(state.source, state.offset, state.directory_end, state.directory_start)
   if !item.ok { fail archive_failed(state, item.error) }

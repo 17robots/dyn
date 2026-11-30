@@ -1,6 +1,6 @@
 use mem "heap/mem"
 use parse "core/parse"
-use stream "heap/io"
+use "heap/io"
 use hashing "core/hash"
 use binary "core/encoding/binary"
 
@@ -12,7 +12,7 @@ pub struct Progress { written: usize, consumed: usize, ended: bool, full: bool }
 // Smaller buffers work for streams whose headers/history fit; capacity is explicit.
 pub struct Decoder {
   engine: InflateState,
-  source_reader: stream.Reader,
+  source_reader: io.Reader,
   compressed_storage: []u8,
   output_storage: []u8,
   compressed_used: usize,
@@ -21,7 +21,7 @@ pub struct Decoder {
   finished: bool,
   // The first failure; every later read fails with it.
   failed: bool,
-  failure: stream.IoErr,
+  failure: io.IoErr,
   gzip: bool,
   phase: u8,
   flags: u8,
@@ -32,13 +32,13 @@ pub struct Decoder {
   members: usize,
 }
 
-pub fn decoder(input: stream.Reader, compressed_bytes: []u8, history: []u8) Decoder {
+pub fn decoder(input: io.Reader, compressed_bytes: []u8, history: []u8) Decoder {
   return Decoder{ source_reader: input, compressed_storage: compressed_bytes,
     output_storage: history, header_crc: 4294967295, checksum: 4294967295 }
 }
 
 // Records the decoder's first failure.
-fn stop(state: *Decoder, err: stream.IoErr) {
+fn stop(state: *Decoder, err: io.IoErr) {
   if state.failed { return }
   state.failed = true
   state.failure = err
@@ -58,7 +58,7 @@ fn refill(state: *Decoder) bool {
     stop(state, .Capacity)
     return false
   }
-  count := stream.read(state.source_reader, state.compressed_storage[remaining..]) catch err {
+  count := io.read(state.source_reader, state.compressed_storage[remaining..]) catch err {
     // The source's own failure is kept and stops the decoder.
     stop(state, err)
     return false
@@ -179,7 +179,7 @@ fn gzip_header(state: *Decoder) bool {
 // A read of the decoded bytes. Malformed input fails with InvalidInput, too
 // little storage for a header or the history with Capacity. A failure of the
 // source is reported as it came, and again on later reads.
-fn decoder_read(data: rawptr, destination: []u8) usize!stream.IoErr {
+fn decoder_read(data: rawptr, destination: []u8) usize!io.IoErr {
   state := #cast(*Decoder, data)
   if destination.len == 0 { return 0 }
   for state.offset == state.engine.written && !state.finished && !state.failed {
@@ -254,12 +254,12 @@ fn decoder_read(data: rawptr, destination: []u8) usize!stream.IoErr {
   state.offset += amount
   return amount
 }
-fn if_full(full: bool) stream.IoErr {
+fn if_full(full: bool) io.IoErr {
   if full { return .Capacity }
   return .InvalidInput
 }
-pub fn decoder_reader(state: *Decoder) stream.Reader {
-  return stream.Reader{ data: state, read: decoder_read }
+pub fn decoder_reader(state: *Decoder) io.Reader {
+  return io.Reader{ data: state, read: decoder_read }
 }
 
 // Emits byte-aligned stored DEFLATE blocks. Call with final=false for each
