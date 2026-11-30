@@ -458,6 +458,7 @@ needs an operating system.
 - `fn memory(tree: *const Tree, index: usize) Reg!FdtErr`: Range index over every node whose device_type is "memory", in document order: the RAM the firmware reports.
 - `fn reservation(tree: *const Tree, index: usize) Reg!FdtErr`: Entry index of the memory reservation block (/memreserve/): memory the firmware keeps for itself.
 - `fn reserved(tree: *const Tree, index: usize) Reg!FdtErr`: Range index of the children of /reserved-memory: memory set aside for firmware and devices (OpenSBI's own image, for one).
+- `fn largest_free(tree: *const Tree, taken: []const Reg) Reg!FdtErr`: The largest part of the RAM the tree reports that is not in taken (the image and the stack, say), the /memreserve/ block, /reserved-memory ...
 
 ## core/embedded/interrupt
 
@@ -1777,6 +1778,7 @@ needs an operating system.
 - `fn move<T>(destination: []T, source: []const T) usize`: Like copy, but source and destination may overlap.
 - `fn clear<T>(value: *T)`: Zeroes the value behind a pointer byte by byte, without a temporary copy, so it is safe for structs too large for the stack.
 - `fn swap<T>(a, b: *T)`
+- `fn set_region(start: usize, end: usize)`: Bare metal: arenas take their memory from [start, end) from now on, instead of the board's heap or the memory found at boot.
 - `const KiB: usize = 1024`: Binary byte units.
 - `const MiB: usize = 1024 * KiB`
 - `const GiB: usize = 1024 * MiB`

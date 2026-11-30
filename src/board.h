@@ -43,6 +43,7 @@ typedef struct DynBoardTag {
   bool has_heap;
   int heap_region; /* -1: reserved in the image's .bss. */
   uint64_t heap_size; /* 0 with a region: all of its free part. */
+  bool heap_boot; /* heap.boot: found at run time (__dyn_heap_boot = 1). */
   DynBoardSection *sections;
   size_t section_count;
   uint64_t hash; /* Of the text, for build caches. */

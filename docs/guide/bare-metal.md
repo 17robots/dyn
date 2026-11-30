@@ -167,9 +167,20 @@ script is needed:
   ends below the stack or at the region's end, or after `heap.size` bytes.
   In another region it starts at the region's origin. Without a region,
   `heap.size` bytes are reserved in the image after the stack. Without a
-  `heap` table there is no arena memory.
+  `heap` table there is no arena memory. `heap { boot = true }` takes the
+  memory found at boot instead, so the board names no RAM size: on RISC-V
+  the first arena takes the largest RAM range of the firmware's devicetree
+  (`dyn_boot_dtb`, read with `core/embedded/fdt`) that the image, the stack,
+  the blob, `/memreserve/` and `/reserved-memory` leave free; on x86_64 and
+  Thumb, where Dyn knows no boot protocol, there is none until the program
+  calls `mem.set_region(start, end)` with a range of its loader's memory map
+  (Limine's, UEFI's). Any bare-metal program may call `mem.set_region`
+  before its first arena to choose the region itself, as a kernel that
+  splits RAM between arenas and its page allocator does.
 - **Symbols.** The linker defines `__dyn_stack_bottom`, `__dyn_stack_top`,
-  `__dyn_stack_limit`, `__dyn_heap_start`, `__dyn_heap_end` and, for each
+  `__dyn_stack_limit`, `__dyn_heap_start`, `__dyn_heap_end`, `__dyn_heap_boot`
+  (1 with `heap.boot`), `__dyn_image_end` (the image's end, placed sections
+  and reservations included) and, for each
   region, `__dyn_region_<name>_start` and `__dyn_region_<name>_end`, all
   absolute. The start runtimes read the stack and heap ones; a kernel can
   declare any of them with `extern name "symbol": u8` and take its address.

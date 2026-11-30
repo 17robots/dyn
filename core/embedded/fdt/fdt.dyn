@@ -368,3 +368,61 @@ pub fn reserved(tree: *const Tree, index: usize) Reg!FdtErr {
   }
   fail .NotFound
 }
+
+// The largest part of the RAM the tree reports that is not in taken (the
+// image and the stack, say), the /memreserve/ block, /reserved-memory or
+// the blob itself: where a kernel's heap can go. The range starts on a
+// 16-byte boundary. NotFound when no RAM is left.
+pub fn largest_free(tree: *const Tree, taken: []const Reg) Reg!FdtErr {
+  holes: [64]Reg
+  count: usize = 0
+  for range in taken {
+    if count < holes.len {
+      holes[count] = range
+      count += 1
+    }
+  }
+  holes[count] = Reg{ address: #cast(u64, #cast(usize, &tree.blob[0])), size: #cast(u64, tree.blob.len) }
+  count += 1
+  for i in 0..16 {
+    entry := reservation(tree, i) catch { break }
+    if count < holes.len {
+      holes[count] = entry
+      count += 1
+    }
+  }
+  for i in 0..16 {
+    entry := reserved(tree, i) catch { break }
+    if count < holes.len {
+      holes[count] = entry
+      count += 1
+    }
+  }
+  best := Reg{ address: 0, size: 0 }
+  for i in 0..64 {
+    ram := memory(tree, i) catch { break }
+    end := ram.address + ram.size
+    // A free run starts at the RAM's start or at the end of a hole, and
+    // runs to the RAM's end or the next hole.
+    for c in 0..count + 1 {
+      start := ram.address
+      if c < count { start = holes[c].address + holes[c].size }
+      start = (start + 15) & ~#cast(u64, 15)
+      if start < ram.address || start >= end || inside(holes[0..count], start) { continue }
+      stop := end
+      for hole in holes[0..count] {
+        if hole.address >= start && hole.address < stop { stop = hole.address }
+      }
+      if stop - start > best.size { best = Reg{ address: start, size: stop - start } }
+    }
+  }
+  if best.size == 0 { fail .NotFound }
+  return best
+}
+
+fn inside(holes: []const Reg, at: u64) bool {
+  for hole in holes {
+    if at >= hole.address && at - hole.address < hole.size { return true }
+  }
+  return false
+}

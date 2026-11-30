@@ -169,7 +169,12 @@ static bool board_read(const char *path, const dcf_value *root, DynBoard *b) {
   if (b->has_heap) {
     const dcf_value *heap_region = dcf_get(heap, "region"), *size = dcf_get(heap, "size");
     b->heap_size = dcf_uint64(size);
-    if (heap_region->kind == DCF_STRING) {
+    b->heap_boot = dcf_bool(dcf_get(heap, "boot"));
+    if (b->heap_boot) {
+      if (heap_region->kind == DCF_STRING || size->kind != DCF_MISSING)
+        return board_error(path, heap->line, heap->column,
+                           "heap: boot = true finds the memory at boot; it takes no region or size");
+    } else if (heap_region->kind == DCF_STRING) {
       if ((b->heap_region = region_named(path, b, heap_region, "heap.region")) < 0) return false;
       if (!(b->regions[b->heap_region].access & DYN_BOARD_WRITE))
         return board_error(path, heap_region->line, heap_region->column, "heap.region: \"%s\" is not writable",

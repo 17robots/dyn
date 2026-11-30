@@ -14,6 +14,15 @@ servers so they pick up the new `dyn`.
 
 ## Unreleased
 
+- Board files: `heap { boot = true }` takes arena memory found at boot
+  instead of a link-time range, so the board needs no RAM size. On RISC-V
+  it is the largest free RAM range of the firmware's devicetree (the image,
+  stack, blob and reserved memory excluded); elsewhere the program gives it
+  with the new `mem.set_region(start, end)` (bare metal only), which any
+  program may call before its first arena. `core/embedded/fdt` adds
+  `largest_free`. A board without a heap now has an empty one at the
+  image's end instead of at address 0, which supervisor-mode RISC-V images
+  above 0x80000000 could not reach (a link error before).
 - New `core/embedded/fdt`: a flattened devicetree reader (`read`/`open`,
   `find` by path, `find_compatible`, `walk`, properties, `reg` with the
   parent's cells, `is_compatible`, `memory`, `/memreserve/` and

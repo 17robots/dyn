@@ -1,0 +1,25 @@
+#target(kernel: none, arch: riscv32)
+// heap.boot on RISC-V: the largest RAM range of the devicetree the
+// firmware passed (dyn_boot_dtb) that the image, the stack, the blob and
+// reserved memory leave free. Empty without a devicetree.
+use fdt "core/embedded/fdt"
+
+extern boot_dtb "dyn_boot_dtb": usize
+extern image_start "__executable_start": u8
+extern image_end "__dyn_image_end": u8
+extern stack_bottom "__dyn_stack_bottom": u8
+extern stack_top "__dyn_stack_top": u8
+
+fn boot_region() BootRegion {
+  tree := fdt.open(boot_dtb) catch { return BootRegion{ start: 0, end: 0 } }
+  image := #cast(u64, #cast(usize, &image_start))
+  stack := #cast(u64, #cast(usize, &stack_bottom))
+  taken: [2]fdt.Reg = [
+    fdt.Reg{ address: image, size: #cast(u64, #cast(usize, &image_end)) - image },
+    fdt.Reg{ address: stack, size: #cast(u64, #cast(usize, &stack_top)) - stack },
+  ]
+  free := fdt.largest_free(&tree, taken[..]) catch { return BootRegion{ start: 0, end: 0 } }
+  end := free.address + free.size
+  if end > #cast(u64, #max(usize)) { end = #cast(u64, #max(usize)) }
+  return BootRegion{ start: #cast(usize, free.address), end: #cast(usize, end) }
+}

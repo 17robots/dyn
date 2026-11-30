@@ -1040,7 +1040,7 @@ static void script_linker_symbols(Linker *linker) {
   struct { const char *name; uint64_t value; } defined[] = {
     {"__bss_start", bss ? bss : end}, {"_end", linker->reserve_start ? linker->reserve_start : end},
     {"end", end}, {"_etext", text_end}, {"etext", text_end}, {"__data_start", data},
-    {"__ehdr_start", linker->base}, {"__executable_start", linker->base},
+    {"__ehdr_start", linker->base}, {"__executable_start", linker->base}
   };
   for (size_t i = 0; i < sizeof(defined) / sizeof(*defined); ++i) {
     LinkSymbol *symbol = symbol_find(linker, defined[i].name);

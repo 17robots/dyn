@@ -313,9 +313,11 @@ static bool board_link_options(const DynBoard *board, BoardLink *link, DynLinkOp
     board_value(link, options, "__dyn_stack_top", top);
     board_value(link, options, "__dyn_stack_limit", bottom + DYN_BOARD_STACK_HEADROOM);
   } else options->stack_reserve = board->stack_size;
-  if (!board->has_heap) {
-    board_value(link, options, "__dyn_heap_start", 0);
-    board_value(link, options, "__dyn_heap_end", 0);
+  if (!board->has_heap || board->heap_boot) {
+    /* No link-time heap: an empty one at the image's end, which PC-relative
+       code reaches wherever the image is. */
+    options->heap_empty = true;
+    if (board->heap_boot) board_value(link, options, "__dyn_heap_boot", 1);
   } else if (board->heap_region < 0) options->heap_reserve = board->heap_size;
   else {
     const DynBoardRegion *heap = &board->regions[board->heap_region];

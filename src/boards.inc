@@ -77,6 +77,7 @@ static const char *const board_schema_lines[] =
     "  fields {\n",
     "    region { type = \"string\", doc = \"Absent: size bytes reserved in the image's .bss. Present: the region's free part, after the image and below the stack when they share it.\" }\n",
     "    size { type = \"u64\", doc = \"Bytes; required without region. With a region, at most this much; absent, all of the free part.\" }\n",
+    "    boot { type = \"bool\", default = false, doc = \"true: the memory found at boot instead of a link-time range (no region or size): on RISC-V the largest RAM range of the firmware's devicetree (dyn_boot_dtb) that the image, the stack, the devicetree and reserved memory leave free; elsewhere what the program gives mem.set_region (a Limine or UEFI memory map). The linker defines __dyn_heap_boot as 1.\" }\n",
     "  }\n",
     "}\n",
     "sections {\n",

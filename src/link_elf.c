@@ -1805,13 +1805,21 @@ static bool define_board_symbols(Linker *linker) {
   const DynLinkOptions *o = linker->options;
   if (!o) return true;
   for (size_t i = 0; i < o->value_count; ++i) define_absolute(linker, o->values[i].name, o->values[i].value);
+  /* 1 when the board's heap is found at boot (heap.boot), set by a value. */
+  define_absolute(linker, "__dyn_heap_boot", 0);
+  /* The image's last byte, placed sections and reservations included: the
+     start of the memory a boot-time heap may use. */
+  define_absolute(linker, "__dyn_image_end", align_up(linker->image_top, 16));
   if (o->stack_reserve) {
     uint64_t bottom = linker->reserve[0].address;
     define_absolute(linker, "__dyn_stack_bottom", bottom);
     define_absolute(linker, "__dyn_stack_top", bottom + o->stack_reserve);
     define_absolute(linker, "__dyn_stack_limit", bottom + 4096);
   }
-  if (o->heap_reserve) {
+  if (o->heap_empty) {
+    define_absolute(linker, "__dyn_heap_start", align_up(linker->image_top, 16));
+    define_absolute(linker, "__dyn_heap_end", align_up(linker->image_top, 16));
+  } else if (o->heap_reserve) {
     define_absolute(linker, "__dyn_heap_start", linker->reserve[1].address);
     define_absolute(linker, "__dyn_heap_end", linker->reserve[1].address + o->heap_reserve);
   } else if (o->heap_after_image) {

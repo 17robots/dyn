@@ -50,6 +50,7 @@ typedef struct {
   size_t placement_count;
   uint64_t stack_reserve, heap_reserve;
   bool heap_after_image;
+  bool heap_empty; /* __dyn_heap_start = __dyn_heap_end = the image's end. */
   uint64_t heap_limit, heap_max;
   /* Bare metal: a GNU linker script (the subset in link_script.inc) lays
      the image out instead of the fixed order; the board's symbols, stack
