@@ -7,7 +7,14 @@ build/asm-tool lists the table (-l), assembles lines and disassembles bytes
 (-d). For each entry the test writes instances from the operand pattern
 (several registers and immediates per entry), assembles them with llvm-mc
 --show-encoding and with asm-tool, and compares. Entries llvm-mc spells
-differently are listed in SPELLING; none are skipped."""
+differently are listed in SPELLING; none are skipped.
+
+RISC-V li is a pseudo-instruction whose expansion changed across LLVM
+releases (LLVM 19 ends lui with addiw where later releases use addi, and
+both are right for a value that fits in 32 bits). When the bytes differ for
+li, the test runs both sequences and passes only if each loads the stated
+value into the named register, writes no other register, and ours is no
+longer than llvm-mc's."""
 import os
 from pathlib import Path
 import re
@@ -136,6 +143,53 @@ def rv_samples(mnemonic, pattern, xlen):
     return variants
 
 
+RV_ABI = ['zero', 'ra', 'sp', 'gp', 'tp', 't0', 't1', 't2', 's0', 's1',
+          *[f'a{i}' for i in range(8)], *[f's{i}' for i in range(2, 12)], 't3', 't4', 't5', 't6']
+
+
+def rv_run(data, xlen):
+    """Registers written by a straight-line lui/addi/addiw/slli sequence
+    starting from zero, or None if it uses anything else."""
+    mask = (1 << xlen) - 1
+    def sext(value, bits):
+        value &= (1 << bits) - 1
+        return value - (1 << bits) if value >> (bits - 1) else value
+    regs = {}
+    for at in range(0, len(data), 4):
+        word = int.from_bytes(data[at:at + 4], 'little')
+        opcode, rd, funct3 = word & 0x7f, (word >> 7) & 31, (word >> 12) & 7
+        rs1, imm = (word >> 15) & 31, sext(word >> 20, 12)
+        source = regs.get(rs1, 0) if rs1 else 0
+        if opcode == 0x37:
+            value = sext(word & 0xfffff000, 32)
+        elif opcode == 0x13 and funct3 == 0:
+            value = source + imm
+        elif opcode == 0x13 and funct3 == 1 and word >> 26 == 0:
+            value = source << ((word >> 20) & (xlen - 1))
+        elif opcode == 0x1b and funct3 == 0 and xlen == 64:
+            value = sext(source + imm, 32)
+        else:
+            return None
+        if rd:
+            regs[rd] = value & mask
+    return regs
+
+
+def li_equivalent(arch, text, got_hex, want):
+    """True when our li and llvm-mc's both load the stated value (see the
+    module docstring)."""
+    match = re.fullmatch(r'li (\w+), (\S+)', text)
+    if not match or not arch.startswith('riscv') or match[1] not in RV_ABI:
+        return False
+    xlen = 64 if arch == 'riscv64' else 32
+    got = bytes.fromhex(got_hex)
+    if len(got) > len(want):
+        return False
+    rd, value = RV_ABI.index(match[1]), int(match[2], 0) & ((1 << xlen) - 1)
+    return all(regs is not None and regs == ({rd: value} if rd else {})
+               for regs in (rv_run(got, xlen), rv_run(want, xlen)))
+
+
 def llvm_line(arch, text):
     """The text llvm-mc reads for one of our lines: labels become an anchor."""
     return text
@@ -156,7 +210,7 @@ def compare(arch, cases):
             failures.append(f'{arch}: {text}: llvm-mc rejects it (ours {got_bytes})')
             continue
         want_hex = ' '.join(f'{b:02x}' for b in want)
-        if got_bytes != want_hex:
+        if got_bytes != want_hex and not (entry[0] == 'li' and li_equivalent(arch, text, got_bytes, want)):
             failures.append(f'{arch}: {text}: ours {got_bytes}, llvm-mc {want_hex}')
     return failures, mine
 
