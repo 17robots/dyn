@@ -3,8 +3,8 @@
 // Verification handles only public values. Machine constant-time qualification
 // of private operations remains target/compiler specific.
 use f "core/crypto/curve25519"
-use sha "core/crypto/sha2"
 use bytes "core/bytes"
+use "core/crypto/sha512"
 struct Point { x: f.Field, y: f.Field, z: f.Field, t: f.Field }
 const D: f.Field = f.Field{limbs: [0x78a3, 0x1359, 0x4dca, 0x75eb, 0xd8ab, 0x4141, 0x0a4d, 0x0070, 0xe898, 0x7779, 0x4079, 0x8cc7, 0xfe73, 0x2b6f, 0x6cee, 0x5203]}
 const D2: f.Field = f.Field{limbs: [0xf159, 0x26b2, 0x9b94, 0xebd6, 0xb156, 0x8283, 0x149a, 0x00e0, 0xd130, 0xeef3, 0x80f2, 0x198e, 0xfce7, 0x56df, 0xd9dc, 0x2406]}
@@ -89,7 +89,7 @@ fn reduce(hash: []u8) {
 }
 fn expand(key: []const u8) [64]u8 {
   hash: [64]u8
-  _ = sha.sum512(hash[..], key)
+  _ = sha512.sum(hash[..], key)
   hash[0] &= 248
   hash[31] = (hash[31] & 127) | 64
   return hash
@@ -107,20 +107,20 @@ pub fn sign(output: []u8, message: []const u8, key: []const u8) ! {
   secret := expand(key)
   public: [32]u8
   encode(public[..], base(secret[..32]))
-  state := sha.Sha512{}
-  sha.update512(&state, secret[32..])
-  sha.update512(&state, message)
+  state := sha512.State{}
+  sha512.update(&state, secret[32..])
+  sha512.update(&state, message)
   r: [64]u8
-  if sha.finish512(&state, r[..]).len != 64 { fail }
+  if sha512.finish(&state, r[..]).len != 64 { fail }
   reduce(r[..])
   encoded: [32]u8
   encode(encoded[..], base(r[..32]))
-  sha.init512(&state)
-  sha.update512(&state, encoded[..])
-  sha.update512(&state, public[..])
-  sha.update512(&state, message)
+  sha512.init(&state)
+  sha512.update(&state, encoded[..])
+  sha512.update(&state, public[..])
+  sha512.update(&state, message)
   h: [64]u8
-  if sha.finish512(&state, h[..]).len != 64 { fail }
+  if sha512.finish(&state, h[..]).len != 64 { fail }
   reduce(h[..])
   wide: [64]i64
   for i in 0..32 {
@@ -200,12 +200,12 @@ pub fn verify(signature: []const u8, message: []const u8, key: []const u8) bool 
   if !decoded.ok { return false }
   encoded: [32]u8
   if !decode(signature[..32]).ok { return false }
-  state := sha.Sha512{}
-  sha.update512(&state, signature[..32])
-  sha.update512(&state, key)
-  sha.update512(&state, message)
+  state := sha512.State{}
+  sha512.update(&state, signature[..32])
+  sha512.update(&state, key)
+  sha512.update(&state, message)
   h: [64]u8
-  if sha.finish512(&state, h[..]).len != 64 { return false }
+  if sha512.finish(&state, h[..]).len != 64 { return false }
   reduce(h[..])
   point := add(scalar(decoded.point, h[..32]), base(signature[32..]))
   encode(encoded[..], point)

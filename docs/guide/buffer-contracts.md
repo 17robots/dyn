@@ -30,7 +30,7 @@ written. Their arena functions push exactly that size.
 
 Caller storage remains at fixed-size, streaming, and raw ABI boundaries:
 
-- Fixed-size results: hashes and keys (`sha2.finish`, `hmac.sha256`,
+- Fixed-size results: hashes and keys (`sha256.finish`, `hmac.sha256`,
   `x25519`), `binary.store_*`, `utf8.encode`, socket addresses.
 - Raw C ABI scratch: `c.string_into` validates and writes a NUL-terminated
   string into borrowed caller storage without allocation. Vendor adapters use

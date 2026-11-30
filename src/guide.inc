@@ -2216,7 +2216,7 @@ static const char *const guide_page_6[] = {
     "| `std/net/websocket` | RFC 6455 handshake and frame codec |\n",
     "| `heap/net/url` | URL parsing and component encoding |\n",
     "| `std/net/tls` | Verified TLS client and server through OpenSSL; link it explicitly |\n",
-    "| `core/crypto/sha2`, `blake2b`, `hmac`, `kdf`, `password` | SHA-256 and SHA-512, BLAKE2b, HMAC-SHA-256 with prepared keys, HKDF, PBKDF2 and Argon2id |\n",
+    "| `core/crypto/sha256`, `sha512`, `blake2b`, `hmac`, `kdf`, `password` | SHA-256 and SHA-512, BLAKE2b, HMAC-SHA-256 with prepared keys, HKDF, PBKDF2 and Argon2id |\n",
     "| `heap/crypto/aead`, `chacha20` | AES-256-GCM and ChaCha20-Poly1305 into an arena, chosen by `aead.Cipher`; the ChaCha20 stream cipher |\n",
     "| `core/crypto/aesgcm`, `chacha20poly1305`, `poly1305` | Native caller-storage AEAD and one-time authentication |\n",
     "| `core/crypto/x25519`, `ed25519`, `p256` | Native X25519, Ed25519 and deterministic ECDSA P-256 |\n",

@@ -1,6 +1,6 @@
 // SHA-256 over 128 MiB in 64 KiB pieces.
-use "core/crypto/sha2"
 use "heap/io"
+use "core/crypto/sha256"
 
 fn main() {
   data: [65536]u8
@@ -8,7 +8,7 @@ fn main() {
   check: u64 = 0
   for i in 0..2048 {
     data[i % 65536] = #cast(u8, i)
-    _ = sha2.sum256(digest[..], data[..])
+    _ = sha256.sum(digest[..], data[..])
     check += #cast(u64, digest[0])
   }
   io.println("{}", check)

@@ -50,20 +50,21 @@ use certificate "core/crypto/x509"
 use "heap/encoding/hex"
 use "heap/io"
 use "heap/mem"
-use "core/crypto/sha2"
+use "core/crypto/sha256"
+use "core/crypto/sha512"
 use "std/crypto/random"
 
 fn main() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
   short: [32]u8
-  io.println("{}", hex.encode(arena, sha2.sum256(short[..], "abc")))
+  io.println("{}", hex.encode(arena, sha256.sum(short[..], "abc")))
   long: [64]u8
-  io.println("{}", hex.encode(arena, sha2.sum512(long[..], "abc")))
-  state: sha2.Sha512
-  sha2.update512(&state, "ab")
-  sha2.update512(&state, "c")
-  io.println("{}", hex.encode(arena, sha2.finish512(&state, long[..])))
+  io.println("{}", hex.encode(arena, sha512.sum(long[..], "abc")))
+  state: sha512.State
+  sha512.update(&state, "ab")
+  sha512.update(&state, "c")
+  io.println("{}", hex.encode(arena, sha512.finish(&state, long[..])))
   envelope: [10]u8 = [48, 8, 48, 0, 48, 0, 3, 2, 0, 170]
   parsed := certificate.parse(envelope[..]) catch { #panic("parse") }
   io.println("{}", hex.encode(arena, certificate.fingerprint_sha256(short[..], parsed)))
@@ -79,12 +80,12 @@ with tempfile.TemporaryDirectory(prefix='dyn-moved-crypto-') as temporary:
     checked = run('check', str(project))
     assert checked.returncode != 0, checked.stderr
     for message in (
-            "error: module 'std/crypto/sha512' was removed: SHA-512 is in core/crypto/sha2: Sha512, init512, "
-            "update512, finish512 and sum512\n",
+            "error: module 'std/crypto/sha512' was removed: SHA-512 is core/crypto/sha512: State, init, "
+            "update, finish and sum\n",
             "error: module 'std/crypto/certificate' moved to 'core/crypto/x509'; write use certificate "
             "\"core/crypto/x509\" to keep the name 'certificate'; its members keep their names\n",
-            "error: 'core.sha256' moved to core/crypto/sha2: write sha2.sum256\n",
-            "error: 'sha.State' moved to core/crypto/sha2: write sha2.Sha512\n",
+            "error: 'core.sha256' moved to core/crypto/sha256: write sha256.sum\n",
+            "error: 'sha.State' moved to core/crypto/sha512: write sha512.State\n",
             "error: 'core.secure_random' moved to std/crypto/random: write random.fill\n"):
         assert message in checked.stderr, (message, checked.stderr)
     # dyn fix applies every same-argument move; the sha512 use then names
@@ -122,8 +123,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-moved-crypto-') as temporary:
             "on success the signature is destination[..64]\n",
             "error: 'aes.gcm_seal' moved to heap/crypto/aead as aead.seal: pass the cipher after the arena: "
             "aead.seal(arena, aead.Cipher.Aes256Gcm, plaintext, additional, key, nonce)\n",
-            "error: 'sha.init' moved to core/crypto/sha2 as sha2.init512: declare state: sha2.Sha512 (zero is an "
-            "empty stream), or reset one with sha2.init512(&state)\n"):
+            "error: 'sha.init' moved to core/crypto/sha512 as sha512.init: declare state: sha512.State (zero is an "
+            "empty stream), or reset one with sha512.init(&state)\n"):
         assert message in fixed.stderr, (message, fixed.stderr)
     # Only the same-argument verify was rewritten.
     assert (hinted / 'main.dyn').read_text() == source.replace(

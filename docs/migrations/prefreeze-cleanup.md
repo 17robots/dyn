@@ -132,3 +132,8 @@ person.
   `html.render` → `template.render_html` (`dyn fix`, unless the file already
   binds `template`). `evented.respond_compressed` → `evented.respond_gzip`
   (`dyn fix`).
+- `use "core/crypto/sha2"` → `core/crypto/sha256` and `core/crypto/sha512`:
+  `sha2.sum256` → `sha256.sum`, `sha2.Sha256` → `sha256.State`,
+  `compress256` → `sha256.compress`, `sha2.init512`/`update512`/
+  `finish512`/`sum512`/`Sha512` → `sha512.init`/`update`/`finish`/`sum`/
+  `State` (`dyn fix`; by hand where the file declares its own `sha256`).

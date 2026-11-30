@@ -512,6 +512,14 @@ each source directory.
   tell a millisecond count from a nanosecond one: review each call. The
   evented `Config.*_milliseconds` fields and `time.monotonic_milliseconds`
   stay for now.
+- (breaking) `core/crypto/sha2` is split into `core/crypto/sha256` and
+  `core/crypto/sha512`, each with `State`, `init(&state)`, `update`, `finish`
+  and `sum`, like `blake2b`: `sha2.Sha256` is `sha256.State`, `sum256` is
+  `sha256.sum`, `compress256` is `sha256.compress`, and `Sha512`,
+  `init512`, `update512`, `finish512` and `sum512` are `sha512.State`,
+  `init`, `update`, `finish` and `sum`. `dyn fix` rewrites each use and
+  import, except in a file that already declares `sha256` (such as `hmac`,
+  whose `hmac.sha256` keeps its name).
 - (breaking) Smaller overlaps: `heap/html/template` is removed, since it only
   re-exported `heap/text/template`'s `Template`, `Field` and `parse`; its
   `render` is `template.render_html`, and `dyn fix` rewrites the uses.

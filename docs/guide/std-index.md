@@ -371,7 +371,7 @@ needs an operating system.
 
 ## core/crypto/hmac
 
-- `struct Sha256Key { inner: sha2.Sha256, outer: sha2.Sha256 }`: A key prepared once for many HMAC-SHA256 computations: its pads already hashed, so each sha256_with call costs two SHA-256 compressions ...
+- `struct Sha256Key { inner: sha.State, outer: sha.State }`: A key prepared once for many HMAC-SHA256 computations: its pads already hashed, so each sha256_with call costs two SHA-256 compressions ...
 - `fn sha256_with(destination: []u8, key: *const Sha256Key, message: []const u8) []u8`: The MAC of message with a prepared key into 32 bytes of destination.
 - `fn sha256(destination: []u8, key: []const u8, message: []const u8) []u8`: HMAC-SHA256 of message under key into 32 bytes of destination, which may overlap the inputs: they are consumed before the MAC is written.
 - `fn sha256_key(key: []const u8) Sha256Key`: Prepares key for sha256_with.
@@ -414,19 +414,22 @@ needs an operating system.
 - `fn authenticate(message: []const u8, key: []const u8) [16]u8!`
 - `fn equal(left: []const u8, right: []const u8) bool`: Fixed 16-byte comparison;
 
-## core/crypto/sha2
+## core/crypto/sha256
 
-- `fn compress256(state: *[8]u32, data: []const u8)`: Compresses each whole 64-byte block of data into state, a raw SHA-256 chaining value, with no padding or length.
-- `struct Sha256 { state: [8]u32, tail: [64]u8, tail_length: usize, length: u64, initialized: bool, failed: bool }`: Zero is an empty SHA-256 stream.
-- `fn init(context: *Sha256)`: Starts context as an empty stream, or resets a used or failed one.
-- `fn update(context: *Sha256, input: []const u8)`: Adds one chunk.
-- `fn finish(context: *Sha256, destination: []u8) []u8`: Finishes into 32 caller-owned bytes, or returns an empty slice on failure.
-- `fn sum256(destination: []u8, input: []const u8) []u8`: Writes the 32-byte SHA-256 digest.
-- `struct Sha512 { words: [8]u64, buffer: [128]u8, used: usize, low: u64, high: u64, initialized: bool, failed: bool }`: Zero is an empty SHA-512 stream.
-- `fn init512(state: *Sha512)`: Starts state as an empty stream, or resets a used or failed one.
-- `fn update512(state: *Sha512, input: []const u8)`: Adds input.
-- `fn finish512(state: *Sha512, destination: []u8) []u8`: Finishes into 64 caller-owned bytes, or returns an empty slice when destination is shorter or an update failed.
-- `fn sum512(destination: []u8, input: []const u8) []u8`: Writes the 64-byte SHA-512 digest.
+- `fn compress(state: *[8]u32, data: []const u8)`: Compresses each whole 64-byte block of data into state, a raw SHA-256 chaining value, with no padding or length.
+- `struct State { state: [8]u32, tail: [64]u8, tail_length: usize, length: u64, initialized: bool, failed: bool }`: Zero is an empty SHA-256 stream.
+- `fn init(context: *State)`: Starts context as an empty stream, or resets a used or failed one.
+- `fn update(context: *State, input: []const u8)`: Adds one chunk.
+- `fn finish(context: *State, destination: []u8) []u8`: Finishes into 32 caller-owned bytes, or returns an empty slice on failure.
+- `fn sum(destination: []u8, input: []const u8) []u8`: Writes the 32-byte SHA-256 digest.
+
+## core/crypto/sha512
+
+- `struct State { words: [8]u64, buffer: [128]u8, used: usize, low: u64, high: u64, initialized: bool, failed: bool }`: Zero is an empty SHA-512 stream.
+- `fn init(state: *State)`: Starts state as an empty stream, or resets a used or failed one.
+- `fn update(state: *State, input: []const u8)`: Adds input.
+- `fn finish(state: *State, destination: []u8) []u8`: Finishes into 64 caller-owned bytes, or returns an empty slice when destination is shorter or an update failed.
+- `fn sum(destination: []u8, input: []const u8) []u8`: Writes the 64-byte SHA-512 digest.
 
 ## core/crypto/x25519
 

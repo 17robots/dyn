@@ -8,7 +8,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
-source = ['use sha "core/crypto/sha2"\nuse bytes "core/bytes"']
+source = ['use sha "core/crypto/sha256"\nuse bytes "core/bytes"']
 for length in (0, 1, 3, 55, 56, 63, 64, 65, 1000):
     data = bytes((i * 37 + 11) % 256 for i in range(length))
     text = ''.join('\\x%02x' % byte for byte in data)
@@ -16,8 +16,8 @@ for length in (0, 1, 3, 55, 56, 63, 64, 65, 1000):
     source.append(f'''fn case_{length}() {{
   input := "{text}"
   expected:[32]u8=[{golden}]
-  zero:sha.Sha256
-  explicit:sha.Sha256
+  zero:sha.State
+  explicit:sha.State
   sha.init(&explicit)
   middle:=input.len/2
   sha.update(&zero,input[..middle])
@@ -32,11 +32,11 @@ b:[32]u8
   if !bytes.equal(sha.finish(&zero,a[..]),expected[..]) {{ #panic("reset") }}
 }}''')
 source.append('''fn main() {
-  empty:sha.Sha256
+  empty:sha.State
   digest:[32]u8
   expected:[32]u8=[''' + ','.join(map(str, hashlib.sha256(b'').digest())) + ''']
   if !bytes.equal(sha.finish(&empty,digest[..]),expected[..]) { #panic("zero finish") }
-  context:sha.Sha256
+  context:sha.State
   sha.init(&context)
   context.length=2305843009213693951
   sha.update(&context,"x")

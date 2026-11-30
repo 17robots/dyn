@@ -1,10 +1,10 @@
-// HMAC-SHA256 (RFC 2104) over core/crypto/sha2.
-use sha2 "core/crypto/sha2"
+// HMAC-SHA256 (RFC 2104) over core/crypto/sha256.
+use sha "core/crypto/sha256"
 
 // A key prepared once for many HMAC-SHA256 computations: its pads already
 // hashed, so each sha256_with call costs two SHA-256 compressions fewer than
 // sha256 (PBKDF2 and HKDF expand compute many MACs with one key).
-pub struct Sha256Key { inner: sha2.Sha256, outer: sha2.Sha256 }
+pub struct Sha256Key { inner: sha.State, outer: sha.State }
 
 // Fills state for key. A key longer than a block that cannot be hashed (beyond
 // SHA-256's input limit) leaves the state failed, and MACs then come out empty.
@@ -12,7 +12,7 @@ fn prepare(state: *Sha256Key, key: []const u8) {
   state.* = Sha256Key{}
   key_block: [64]u8
   if key.len > 64 {
-    if sha2.sum256(key_block[..32], key).len != 32 {
+    if sha.sum(key_block[..32], key).len != 32 {
       state.inner.failed = true
       return
     }
@@ -25,13 +25,13 @@ fn prepare(state: *Sha256Key, key: []const u8) {
   for i in 0..64 {
     pad[i] = key_block[i] ^ 0x36
   }
-  sha2.init(&state.inner)
-  sha2.update(&state.inner, pad[..])
+  sha.init(&state.inner)
+  sha.update(&state.inner, pad[..])
   for i in 0..64 {
     pad[i] = key_block[i] ^ 0x5c
   }
-  sha2.init(&state.outer)
-  sha2.update(&state.outer, pad[..])
+  sha.init(&state.outer)
+  sha.update(&state.outer, pad[..])
 }
 
 // MAC of message into 32 bytes of destination. The keyed state is unchanged.
@@ -48,7 +48,7 @@ fn short(key: *const Sha256Key, destination: []u8, message: []const u8) []u8 {
   work[62] = #cast(u8, bits >> 8)
   work[63] = #cast(u8, bits)
   inner := key.inner.state
-  sha2.compress256(&inner, work[..])
+  sha.compress(&inner, work[..])
   for i in 0..8 {
     work[i * 4] = inner[i] >> 24
     work[i * 4 + 1] = #cast(u8, inner[i] >> 16)
@@ -63,7 +63,7 @@ fn short(key: *const Sha256Key, destination: []u8, message: []const u8) []u8 {
   work[62] = 3
   work[63] = 0
   outer := key.outer.state
-  sha2.compress256(&outer, work[..])
+  sha.compress(&outer, work[..])
   for i in 0..8 {
     destination[i * 4] = outer[i] >> 24
     destination[i * 4 + 1] = #cast(u8, outer[i] >> 16)
@@ -84,12 +84,12 @@ pub fn sha256_with(destination: []u8, key: *const Sha256Key, message: []const u8
   }
   inner := key.inner
   if inner.failed || !inner.initialized { return destination[..0] }
-  sha2.update(&inner, message)
+  sha.update(&inner, message)
   inner_digest: [32]u8
-  if sha2.finish(&inner, inner_digest[..]).len != 32 { return destination[..0] }
+  if sha.finish(&inner, inner_digest[..]).len != 32 { return destination[..0] }
   outer := key.outer
-  sha2.update(&outer, inner_digest[..])
-  return sha2.finish(&outer, destination)
+  sha.update(&outer, inner_digest[..])
+  return sha.finish(&outer, destination)
 }
 
 // HMAC-SHA256 of message under key into 32 bytes of destination, which may

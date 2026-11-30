@@ -24,6 +24,7 @@ typedef struct RemovedModule {
   const char *path, *moved, *hint;
 } RemovedModule;
 static const RemovedModule removed_modules[] = {
+  {"core/crypto/sha2", NULL, "it is split into core/crypto/sha256 (State, init, update, finish, sum, compress) and core/crypto/sha512"},
   {"heap/html/template", NULL, "HTML templates are heap/text/template's: template.parse, then template.render_html"},
   {"heap/encoding/json/read", NULL, "it was experimental; use heap/encoding/json"},
   {"heap/container/hash", "heap/container/chain", "its hash_bytes is core/hash's siphash13"},
@@ -37,7 +38,7 @@ static const RemovedModule removed_modules[] = {
   {"std/crypto/signature", NULL, "use core/crypto/ed25519 or core/crypto/p256"},
   {"std/crypto/exchange", NULL, "use core/crypto/x25519"},
   {"std/crypto/certificate", "core/crypto/x509", "its members keep their names"},
-  {"std/crypto/sha512", NULL, "SHA-512 is in core/crypto/sha2: Sha512, init512, update512, finish512 and sum512"},
+  {"std/crypto/sha512", NULL, "SHA-512 is core/crypto/sha512: State, init, update, finish and sum"},
   /* core: std cleanup for preview 48 (docs/migrations/std-48-core.md) */
   {"std/collections", NULL,
    "use heap/container/array (array.Array<T>), heap/container/map (map.Map<K, V>) or core/container/ring "
@@ -95,7 +96,7 @@ static const RemovedModule removed_modules[] = {
   {"std/crypto/password", "core/crypto/password", NULL},
   {"std/crypto/pem", "heap/crypto/pem", NULL},
   {"std/crypto/poly1305", "core/crypto/poly1305", NULL},
-  {"std/crypto/sha2", "core/crypto/sha2", NULL},
+  {"std/crypto/sha2", NULL, "it is split into core/crypto/sha256 and core/crypto/sha512"},
   {"std/crypto/x25519", "core/crypto/x25519", NULL},
   {"std/crypto/x509", "core/crypto/x509", NULL},
   {"std/embedded/interrupt", "core/embedded/interrupt", NULL},

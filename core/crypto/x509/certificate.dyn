@@ -1,6 +1,6 @@
 use parse "core/parse"
 use der "core/crypto/der"
-use sha2 "core/crypto/sha2"
+use "core/crypto/sha256"
 
 // A certificate's DER envelope: the signed part, the signature algorithm and
 // the signature bits, all borrowed from encoded. parse alone does not
@@ -42,5 +42,5 @@ pub fn parse(encoded: []const u8) Certificate!parse.ParseErr {
 // The SHA-256 of the whole DER certificate into 32 bytes of destination, or an
 // empty slice when destination is shorter.
 pub fn fingerprint_sha256(destination: []u8, certificate: Certificate) []u8 {
-  return sha2.sum256(destination, certificate.encoded)
+  return sha256.sum(destination, certificate.encoded)
 }
