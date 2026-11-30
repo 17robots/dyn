@@ -92,3 +92,7 @@ person.
   `fs.directory_next` → `next_entry`, `json.token_next` → `next_token`,
   `sync.ChanErr` → `ChannelErr`, `sync.recv` → `receive`, `fmt.u64_decimal`
   → `format_u64` (and the other `fmt` number formatters).
+- `sqlite.close(db) catch {}` and `dynlib.close(&h) catch {}` → no handler
+  (`dyn fix`). `if !json.add(parent, child) { ... }` → `json.add(parent,
+  child)` (by hand; a failure now panics). `reflect.category(info)` →
+  `info.kind`.

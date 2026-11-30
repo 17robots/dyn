@@ -82,12 +82,12 @@ cases = {
   symbol := dynlib.symbol(library, "vkEnumerateInstanceVersion") catch { #panic("procedure") }
   version: u32 = 0
   if raw.vkEnumerateInstanceVersion(#cast(raw.Procedure_vkEnumerateInstanceVersion, symbol), &version) != raw.VK_SUCCESS || version == 0 { #panic("dispatch") }
-  dynlib.close(&library) catch { #panic("close") }''',
+  dynlib.close(&library)''',
     'opengl': '''library := dynlib.open("libGL.so.1", dynlib.Now) catch { #panic("loader") }
   symbol := dynlib.symbol(library, "glGetError") catch { #panic("procedure") }
   raw.glClear(record_clear, #cast(u32, raw.GL_COLOR_BUFFER_BIT))
   if recorded_mask != #cast(u32, raw.GL_COLOR_BUFFER_BIT) { #panic("dispatch") }
-  dynlib.close(&library) catch { #panic("close") }''',
+  dynlib.close(&library)''',
 }
 cases['lua'] = r'''state := raw.luaL_newstate()
   if state == nil { #panic("state") }

@@ -79,7 +79,7 @@ fn main() {
  database:=sqlite.open(":memory:",backing[1..10]) catch { #panic("SQLite exact CString buffer") }
  if database==nil { #panic("SQLite exact CString buffer") }
  if backing[0]!=165 || backing[10]!=165 { #panic("SQLite CString canaries") }
- sqlite.close(database) catch { #panic("SQLite close") }
+ sqlite.close(database)
 }
 '''
 

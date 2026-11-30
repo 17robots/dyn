@@ -136,7 +136,7 @@ fn equal(left: []const u8, right: []const u8) bool {
 pub fn open_schema(path: []const u8, schema: []const []const u8) Database!io.IoErr {
   scratch: [1024]u8
   database := try open_with_options(path, scratch[..], OpenOptions{ caller_serialized: true })
-  errdefer close(database) catch {}
+  errdefer close(database)
   for sql in schema {
     try execute(database, sql, scratch[..])
   }

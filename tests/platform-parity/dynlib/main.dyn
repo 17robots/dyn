@@ -19,6 +19,6 @@ fn main() {
   absent := dl.symbol(library, "no_such_symbol_xyz") catch nil
   check(absent == nil)
   handle := library
-  dl.close(&handle) catch { #panic("close") }
+  dl.close(&handle)
   check(handle == nil)
 }

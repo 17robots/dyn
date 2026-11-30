@@ -60,11 +60,15 @@ pub fn open_with_options(name: []const u8, buffer: []u8, options: OpenOptions) D
   }
   return database
 }
-// Fails with WouldBlock while statements are still open.
-pub fn close(database: Database) !io.IoErr {
+// Closes the database. Cleanup cannot fail, so it works in a defer: with
+// statements still open, SQLite defers the close until the last is
+// finalized (sqlite3_close_v2).
+pub fn close(database: Database) {
   if database == nil { return }
-  try checked(sqlite_close(database))
+  _ = sqlite_close_v2(database)
 }
+
+extern fn sqlite_close_v2 "sqlite3_close_v2"(database: rawptr) c.int
 
 // SQL is borrowed only for the call; buffer holds it as a C string.
 // error_message(database) gives SQLite's description of a failure.

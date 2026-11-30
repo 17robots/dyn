@@ -480,6 +480,15 @@ each source directory.
   `fmt.u64_decimal`, `i64_decimal`, `f64_decimal`, `u64_base` and
   `f64_shortest` are `fmt.format_u64`, `format_i64`, `format_f64`,
   `format_u64_base` and `format_f64_shortest`.
+- (breaking) Cleanup cannot fail, so it works in a `defer`: `sqlite.close`
+  (now `sqlite3_close_v2`, which waits for the last statement) and
+  `dynlib.close` return nothing. `dyn fix` deletes the `try` or `catch`.
+- (breaking) `json.add` and `json.add_member` panic on a program bug (a
+  child that already has a parent, a cycle, too much depth, a parent that is
+  not a container) and return nothing; `dyn fix` drops a `_ = `, and an `if
+  !json.add(...)` check is deleted by hand.
+- (breaking) `core/reflect`'s `Kind` and `category` are removed: read
+  `#typeof(value).kind`, the builtin `TypeKind`.
 - The parser recognizes the expression builtins from the same table,
   `src/builtins.inc`, that the language server reads (`#step` and
   `#syscall` are gone from it), and the language server's snippets indent

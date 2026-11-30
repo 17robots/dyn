@@ -62,9 +62,7 @@ fn add_record(summary: *Summary, root: *const json.Value) bool {
   return true
 }
 fn member(arena: *mem.Arena, root: *json.Value, key: []const u8, value: u64) {
-  if !json.add_member(root, key, json.push_number(arena, fmt.format_u64(arena, value))) {
-    #panic("JSON output")
-  }
+  json.add_member(root, key, json.push_number(arena, fmt.format_u64(arena, value)))
 }
 fn encoded_summary(arena: *mem.Arena, summary: *const Summary) []u8 {
   root := json.push_object(arena)
@@ -76,17 +74,11 @@ fn encoded_summary(arena: *mem.Arena, summary: *const Summary) []u8 {
   for i in 0..16 {
     row := json.push_array(arena)
     for j in 0..4 {
-      if !json.add(row, json.push_number(arena, fmt.format_u64(arena, summary.services[i][j]))) {
-        #panic("JSON output")
-      }
+      json.add(row, json.push_number(arena, fmt.format_u64(arena, summary.services[i][j])))
     }
-    if !json.add(groups, row) {
-      #panic("JSON output")
-    }
+    json.add(groups, row)
   }
-  if !json.add_member(root, "services", groups) {
-    #panic("JSON output")
-  }
+  json.add_member(root, "services", groups)
   return json.encode(arena, root)
 }
 fn print_json(value: []const u8) {

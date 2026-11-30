@@ -23,6 +23,6 @@ fn platform_symbol(handle: Handle, name: *const u8) rawptr!io.IoErr {
   return value
 }
 
-fn platform_close(handle: Handle) !io.IoErr {
-  if native_close(handle) == 0 { fail windows_failed() }
+fn platform_close(handle: Handle) {
+  _ = native_close(handle)
 }

@@ -59,6 +59,8 @@ static const RemovedApi removed_apis[] = {
   {"heap/fmt", "u64_base", "format_u64_base", "use fmt.format_u64_base"},
   {"heap/fmt", "f64_shortest", "format_f64_shortest", "use fmt.format_f64_shortest"},
   {"core/container/ring", "length", "count", "use ring.count"},
+  {"core/reflect", "Kind", NULL, "read #typeof(value).kind, the builtin TypeKind"},
+  {"core/reflect", "category", NULL, "read #typeof(value).kind, the builtin TypeKind"},
   /* std/net/http: a route table is data */
   {"std/net/http", "form_value", "form", "use http.form(request, name, destination), or http.form_or with a fallback"},
   {"std/net/http", "query_value", "query", "use http.query(request, name, destination), or http.query_or with a fallback"},

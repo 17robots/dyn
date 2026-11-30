@@ -8,7 +8,7 @@ use sqlite "vendor/sqlite"
 extern fn db_mutex "sqlite3_db_mutex"(database:rawptr) rawptr
 extern fn threadsafe "sqlite3_threadsafe"() i32
 fn close(database: sqlite.Database) {
-  sqlite.close(database) catch {}
+  sqlite.close(database)
 }
 fn fails(name: []const u8, scratch: []u8) bool {
   _ = sqlite.open_with_options(name, scratch, sqlite.OpenOptions{caller_serialized:true}) catch { return true }

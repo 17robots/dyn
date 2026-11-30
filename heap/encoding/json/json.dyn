@@ -361,16 +361,18 @@ fn can_append(parent: *Value, child: *Value) bool {
   }
   return true
 }
-pub fn add(parent: *Value, child: *Value) bool {
-  if !can_append(parent, child) { return false }
+// Appends child to an array or object. A child that already has a parent, a
+// cycle, a tree deeper than MaximumDepth or a parent that is not a container
+// is a program bug and panics.
+pub fn add(parent: *Value, child: *Value) {
+  if !can_append(parent, child) { #panic("json.add: child has a parent, makes a cycle or is too deep, or parent is no container") }
   append(parent, child)
-  return true
 }
-pub fn add_member(parent: *Value, key: []const u8, child: *Value) bool {
-  if !can_append(parent, child) || parent.kind != .Object { return false }
+// Appends child to an object under key, by the rules of add.
+pub fn add_member(parent: *Value, key: []const u8, child: *Value) {
+  if !can_append(parent, child) || parent.kind != .Object { #panic("json.add_member: parent is no object, or child cannot be added") }
   child.key = key
   append(parent, child)
-  return true
 }
 
 // The member named key, or &Nil.

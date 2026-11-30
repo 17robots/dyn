@@ -25,9 +25,9 @@ class Contracts(unittest.TestCase):
             (root / 'kinds').mkdir()
             (root / 'kinds/main.dyn').write_text('enum Internal { WantRead } pub type ErrorKind = Internal\n')
             (root / 'main.dyn').write_text(
-                'use reflection "core/reflect"\nuse tls "./kinds"\n'
+                'use tls "./kinds"\n'
                 'fn main() {\nkind := tls.ErrorKind.WantRead\n'
-                'if kind != tls.ErrorKind.WantRead || reflection.category(#typeof(u8)) != reflection.Kind.Integer '
+                'if kind != tls.ErrorKind.WantRead || #typeof(u8).kind != .Integer '
                 '{ #panic("alias and reflection") } }\n')
             for options in ([], ['--release']):
                 result = subprocess.run([DYN, 'build', directory, '--quiet', '--no-cache',

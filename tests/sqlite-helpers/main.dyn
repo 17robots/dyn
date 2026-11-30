@@ -16,7 +16,7 @@ fn store(row: *Row) {
 }
 
 fn close(database: sqlite.Database) {
-  sqlite.close(database) catch {}
+  sqlite.close(database)
 }
 
 // The failure of running statement with name and score.
@@ -88,7 +88,7 @@ fn main() {
   io.println("transaction {} stored {} {} {} rows {}", committed, rows[0].stored, rows[1].stored, rows[2].stored, sqlite.integer(count, 0))
   sqlite.done(count)
   sqlite.cache_close(&items)
-  sqlite.close(ready) catch { #panic("close") }
+  sqlite.close(ready)
   broken: [1][]const u8 = ["CREATE TABL item(id)"]
   io.println("bad schema {}", schema_fails(path, broken[..]))
 }

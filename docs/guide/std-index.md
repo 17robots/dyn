@@ -868,10 +868,8 @@ needs an operating system.
 
 ## core/reflect
 
-- `enum Kind { Invalid, None, Bool, Integer, Float, Pointer, Array, Slice, Struct, Enum, Function, }`: Stable public categories.
 - `fn address(value: any) usize`: The address of the value an any holds.
 - `fn point(target: *any, type_id: u64, address: usize)`: Makes target an any for the value of type type_id at address, borrowed, not copied.
-- `fn category(info: TypeInfo) Kind`: Bridge existing compiler metadata into public reflection vocabulary.
 
 ## core/semver
 
@@ -1368,8 +1366,8 @@ needs an operating system.
 - `fn push_string(arena: *memory.Arena, content: []const u8) *Value`: Retains text as a borrowed view;
 - `fn push_array(arena: *memory.Arena) *Value`
 - `fn push_object(arena: *memory.Arena) *Value`
-- `fn add(parent: *Value, child: *Value) bool`
-- `fn add_member(parent: *Value, key: []const u8, child: *Value) bool`
+- `fn add(parent: *Value, child: *Value)`: Appends child to an array or object.
+- `fn add_member(parent: *Value, key: []const u8, child: *Value)`: Appends child to an object under key, by the rules of add.
 - `fn object_get(object: *const Value, key: []const u8) *const Value`: The member named key, or &Nil.
 - `fn get<T>(object: *const Value, key: []const u8) T!stream.IoErr`: Reads member key of object as T: an integer type, f32, f64, bool, []const u8 (string text), or *const Value (the member itself).
 - `fn as<T>(value: *const Value) T!stream.IoErr`: Reads value itself as T, by the same rules as get.
@@ -1992,7 +1990,7 @@ needs an operating system.
 - `const Global: i32 = 256`
 - `fn open(path: []const u8, flags: i32) Handle!io.IoErr`: Opens the library at path.
 - `fn symbol(handle: Handle, name: []const u8) rawptr!io.IoErr`: The address of the symbol called name.
-- `fn close(handle: *Handle) !io.IoErr`: Clears the owned handle only after a successful close.
+- `fn close(handle: *Handle)`: Unloads the library and clears the handle.
 
 ## std/event
 

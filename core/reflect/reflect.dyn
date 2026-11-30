@@ -1,17 +1,5 @@
-// Stable public categories. Compiler-private identity remains hidden.
-pub enum Kind {
-  Invalid,
-  None,
-  Bool,
-  Integer,
-  Float,
-  Pointer,
-  Array,
-  Slice,
-  Struct,
-  Enum,
-  Function,
-}
+// Reflection helpers over the builtin TypeInfo: #typeof describes a type,
+// and its kind is the builtin TypeKind.
 
 // Ensures the compiler emits its stable TypeInfo ABI while this module is compiled independently.
 fn reflection_prelude_anchor() TypeInfo {
@@ -28,43 +16,4 @@ pub fn address(value: any) usize {
 pub fn point(target: *any, type_id: u64, address: usize) {
   #cast(*u64, target).* = type_id
   #cast(*usize, #cast(usize, target) + 8).* = address
-}
-
-// Bridge existing compiler metadata into public reflection vocabulary.
-pub fn category(info: TypeInfo) Kind {
-  case info.kind {
-    .Void => {
-      return .None
-    }
-    .Bool => {
-      return .Bool
-    }
-    .Integer => {
-      return .Integer
-    }
-    .Float => {
-      return .Float
-    }
-    .Pointer => {
-      return .Pointer
-    }
-    .Array => {
-      return .Array
-    }
-    .Slice => {
-      return .Slice
-    }
-    .Struct => {
-      return .Struct
-    }
-    .Enum => {
-      return .Enum
-    }
-    .Function => {
-      return .Function
-    }
-    _ => {
-      return .Invalid
-    }
-  }
 }

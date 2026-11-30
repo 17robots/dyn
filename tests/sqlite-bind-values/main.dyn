@@ -32,5 +32,5 @@ fn main() {
   _ = sqlite.step(&select) catch { #panic("step") }
   io.println("{} {} {} {} {}", column(&select, 0).integer, column(&select, 1).bytes, column(&select, 2).integer, column(&select, 3).real, column(&select, 4).integer)
   sqlite.finalize(&select)
-  sqlite.close(database) catch { #panic("unexpected failure") }
+  sqlite.close(database)
 }

@@ -184,7 +184,7 @@ fn main() {
   if query.handle != nil { #panic("query ownership") }
   sqlite.finalize(&insert)
   if insert.handle != nil { #panic("insert ownership") }
-  sqlite.close(database) catch { #panic("database leaked statements") }
+  sqlite.close(database)
   io.println("sqlite ok")
 }
 ''', 'sqlite ok'),
