@@ -8,7 +8,6 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get('DYN', ROOT / 'build' / ('dyn-release.exe' if os.name == 'nt' else 'dyn-release'))).resolve()
 SOURCE = r'''use text "heap/text/template"
-use html "heap/html/template"
 use io "heap/io"
 use fmt "heap/fmt"
 use mem "heap/mem"
@@ -31,7 +30,7 @@ fn parse(mode: usize, arena: *mem.Arena, source: []const u8) Parsed {
     value := text.parse(arena, source) catch err { return Parsed{ offset: parse.offset(err) } }
     return Parsed{ value: value, ok: true }
   }
-  value := html.parse(arena, source) catch err { return Parsed{ offset: parse.offset(err) } }
+  value := text.parse(arena, source) catch err { return Parsed{ offset: parse.offset(err) } }
   return Parsed{ value: value, ok: true }
 }
 fn render_with(mode: usize, writer: io.Writer, template: *const text.Template, fields: []const text.Field) !io.IoErr {
@@ -39,7 +38,7 @@ fn render_with(mode: usize, writer: io.Writer, template: *const text.Template, f
     try text.render(writer, template, fields)
     return
   }
-  try html.render(writer, template, fields)
+  try text.render_html(writer, template, fields)
 }
 fn render_ok(mode: usize, writer: io.Writer, template: *const text.Template, fields: []const text.Field) bool {
   render_with(mode, writer, template, fields) catch { return false }
@@ -135,7 +134,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-template-results-') as directory:
         subprocess.run([str(DYN), 'build', str(work), '--' + mode, '--quiet', '--no-cache', '--output', str(output)], cwd=ROOT, env=dict(os.environ, DYN_SDK=str(ROOT)), check=True, timeout=120)
         subprocess.run([str(output)], check=True, timeout=15)
         print('PASS template results ' + mode, flush=True)
-    for package in ('text', 'html'):
+    for package in ('text',):
         (work / 'main.dyn').write_text(PANIC_SOURCE.replace('PACKAGE', package), encoding='utf-8')
         for mode in ('debug', 'release'):
             output = work / ('exhaust-' + package + '-' + mode + ('.exe' if os.name == 'nt' else ''))

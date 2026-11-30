@@ -1,5 +1,7 @@
 use clock "std/time"
-// Caller-backed monotonic profiling. Event names are borrowed.
+// Caller-backed monotonic profiling: how long named work took. Event names
+// are borrowed. core/observe records what happened to resources, with no
+// clock; this module times spans with std/time.
 pub struct Event {
   name: []const u8,
   started_nanoseconds: i64,

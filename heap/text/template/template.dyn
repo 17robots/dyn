@@ -2,6 +2,7 @@ use byte_ops "core/bytes"
 use stream "heap/io"
 use memory "heap/mem"
 use parse "core/parse"
+use html "heap/html"
 use "core/slice"
 
 pub struct Template { source: []const u8 }
@@ -54,6 +55,12 @@ fn write(destination: stream.Writer, source: []const u8) !stream.IoErr {
 
 pub fn render(destination: stream.Writer, template: *const Template, fields: []const Field) !stream.IoErr {
   try render_with(destination, template, fields, write)
+}
+
+// Like render, escaping each field's value for HTML text and quoted attribute
+// values. Not a JS/CSS/URL-context sanitizer.
+pub fn render_html(destination: stream.Writer, template: *const Template, fields: []const Field) !stream.IoErr {
+  try render_with(destination, template, fields, html.write_escaped_to)
 }
 
 // Field rendering seam shared by plain-text and HTML templates. Literal text

@@ -512,6 +512,13 @@ each source directory.
   tell a millisecond count from a nanosecond one: review each call. The
   evented `Config.*_milliseconds` fields and `time.monotonic_milliseconds`
   stay for now.
+- (breaking) Smaller overlaps: `heap/html/template` is removed, since it only
+  re-exported `heap/text/template`'s `Template`, `Field` and `parse`; its
+  `render` is `template.render_html`, and `dyn fix` rewrites the uses.
+  `evented.respond_compressed` is `respond_gzip`, so it no longer shares a
+  name with `http.respond_compressed`, which takes the encoder and level
+  (`dyn fix`). std.md says why `std/profile` and `core/observe`, and
+  `std/thread` and `std/thread/posix`, both exist.
 - (breaking) Socket descriptors live in `std/net/socket`, and `std/net` keeps
   the stream `Listener` and `Connection`, so `net.connect_unix` (a descriptor
   call) and `net.unix_connect` (a typed one) no longer sit side by side.

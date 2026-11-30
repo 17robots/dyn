@@ -24,6 +24,7 @@ typedef struct RemovedModule {
   const char *path, *moved, *hint;
 } RemovedModule;
 static const RemovedModule removed_modules[] = {
+  {"heap/html/template", NULL, "HTML templates are heap/text/template's: template.parse, then template.render_html"},
   {"heap/encoding/json/read", NULL, "it was experimental; use heap/encoding/json"},
   {"heap/container/hash", "heap/container/chain", "its hash_bytes is core/hash's siphash13"},
   {"std/compress/zstd", "vendor/zstd", "the facade joined its libzstd binding; decompress fails with parse.ParseErr"},

@@ -268,7 +268,7 @@ past the end gets 416. Fingerprinted
 names can use `"public, max-age=31536000, immutable"`.
 
 For dynamic responses, set `Config.compress_level` (1 is fast, 6 matches
-zlib's default size) and answer with `evented.respond_compressed(response,
+zlib's default size) and answer with `evented.respond_gzip(response,
 request, body, options)`. It gzips straight into the send buffer when the
 content type compresses, the body has at least `http.CompressMinimum` (1 KiB)
 bytes, the client accepts gzip and the result is smaller, and sends `Vary:
@@ -458,7 +458,7 @@ and reverse proxies do). Others keep HTTP/1.1 on the same port.
 
 Each stream becomes an ordinary `http.Request` for the same handler, and the
 response it writes goes out as HEADERS and DATA frames, so routing, sessions,
-`respond_compressed`, `serve_asset`, `run`, `open_stream`, `receive_body`
+`respond_gzip`, `serve_asset`, `run`, `open_stream`, `receive_body`
 and `upgrade` work unchanged, per stream: a slow job holds up only its own
 stream. WebSockets ride an HTTP/2 stream as RFC 8441 describes: the server
 advertises `SETTINGS_ENABLE_CONNECT_PROTOCOL`, the client's extended CONNECT

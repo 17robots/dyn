@@ -109,7 +109,7 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `core/text/fuzzy` | Allocation-free fuzzy scoring with match positions, word-prefix and case-insensitive substring matching, for pickers and palettes |
 | `heap/text/diff` | Exact line diffs as insert, delete and change hunks: Myers within a caller's edit bound, memory from arenas |
 | `heap/text/regex` | Thompson-NFA regular expressions compiled into an arena; reusable workspace |
-| `heap/html`, `heap/text/template`, `heap/html/template` | HTML text escaping into bounded buffers; text templates, and HTML templates that escape text and quoted attributes |
+| `heap/html`, `heap/text/template` | HTML text escaping into bounded buffers; text templates, rendered as text or (`render_html`) escaping text and quoted attributes |
 | `core/container/list` | Intrusive stacks, queues, doubly linked lists, trees and free lists |
 | `heap/container/hash` | Intrusive chained hash tables and seeded SipHash-1-3 |
 | `heap/container/chunk` | Chunk lists that grow on a shared arena without copying |
@@ -158,6 +158,7 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `std/process/signal` | Interrupt, terminate and hangup signals as queued events, read with `poll` or `wait` |
 | `std/process/signal` | Interrupt, terminate, hangup, window-change, suspend and continue signals as queued events, read with `poll` or `wait`; `stop_job` for job control |
 | `std/thread`, `std/sync` | Arena-backed thread handles, scopes that join every thread; portable synchronization and bounded channels |
+| `std/thread/posix` | Threads from libc's pthreads, for threads that call into C libraries: std/thread's raw Linux kernel threads have no libc thread state. `posix.spawner()` hands them to a server or pool |
 | `std/thread/pool` | Fixed worker pool over a bounded arena queue with typed `submit`, and wait groups |
 | `std/fiber` | Linux stackful fibers: `resume`/`yield_now`, guarded stacks, isolated fibers whose panics stop only the fiber |
 | `std/sync/cache` | Per-worker copies of shared data: writers call `changed`, each worker rebuilds when `stale` says so |
@@ -205,8 +206,8 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | Package | Purpose |
 | --- | --- |
 | `std/testing` | Expectations, benchmarks, temporary paths, property checks with shrinking, mutation fuzzing and structured fuzz input |
-| `std/profile` | Monotonic spans recorded into caller storage |
-| `core/observe` | Optional allocation-free event log for file capabilities and application code |
+| `std/profile` | Monotonic spans recorded into caller storage: how long named work took |
+| `core/observe` | Optional allocation-free event log for file capabilities and application code: what happened to which resource, with no clock, so it works in core |
 | `heap/log` | Logging to an explicit writer |
 | `core/reflect` | Categories over `#typeof` metadata |
 

@@ -128,3 +128,7 @@ person.
   file with a local named `socket` (rename the local, then run `dyn fix`
   again), `net.ipv4_address` → `socket.ipv4`, and a `use "std/net"` left
   with no `net.` use.
+- `use html "heap/html/template"` → `use "heap/text/template"`, and
+  `html.render` → `template.render_html` (`dyn fix`, unless the file already
+  binds `template`). `evented.respond_compressed` → `evented.respond_gzip`
+  (`dyn fix`).

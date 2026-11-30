@@ -99,7 +99,7 @@ fn report(response: *http.Response, request: *const http.Request, app: *App) !io
   }
   fmt.write(&page, "]")
   cache: [1]http.Header = [http.Header{ name: "Cache-Control", value: "no-store" }]
-  try evented.respond_compressed(response, request, fmt.bytes(&page), http.ResponseOptions{ content_type: "application/json", headers: cache[..] })
+  try evented.respond_gzip(response, request, fmt.bytes(&page), http.ResponseOptions{ content_type: "application/json", headers: cache[..] })
 }
 
 fn hash_work(job: *Hash) {

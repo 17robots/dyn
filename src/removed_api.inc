@@ -73,6 +73,7 @@ static const RemovedApi removed_apis[] = {
   {"std/net", "unix_listen", "listen_unix", "use net.listen_unix"},
   {"std/net", "unix_connect", "connect_unix", "use net.connect_unix"},
   {"std/net", "ipv4_address", NULL, "use socket.ipv4(a, b, c, d, port) from std/net/socket; its bytes are the sockaddr"},
+  {"std/net/http/evented", "respond_compressed", "respond_gzip", "use evented.respond_gzip; http.respond_compressed takes the encoder and level"},
   /* One fixed-storage byte writer: fmt.Buffer */
   {"heap/io", "buffer_writer_adapter", "buffer_writer", "make the buffer with fmt.buffer(storage) and pass io.buffer_writer(&buffer)"},
   {"heap/bytes/builder", "append_grow", "append", "builder.append(arena, &b, bytes) grows in the arena"},
@@ -196,8 +197,8 @@ static const RemovedApi removed_apis[] = {
   {"std/fs", "AtomicResult", NULL, "fs functions return T!io.IoErr: the value, or why it failed"},
   /* std/net, std/net/http, std/time */
   {"std/net", "Result", NULL, "net functions return T!io.IoErr"},
-  {"std/net", "ConnectionResult", NULL, "net.tcp_connect_ipv4 returns Connection!io.IoErr"},
-  {"std/net", "ListenerResult", NULL, "net.tcp_listen_ipv4 returns Listener!io.IoErr"},
+  {"std/net", "ConnectionResult", NULL, "net.connect_tcp_ipv4 returns Connection!io.IoErr"},
+  {"std/net", "ListenerResult", NULL, "net.listen_tcp_ipv4 returns Listener!io.IoErr"},
   {"std/net/http", "Result", NULL, "http functions return T!io.IoErr"},
   {"std/net/http", "ErrorKind", NULL, "match the io.IoErr variants with case"},
   {"std/net/http", "ReceiveResult", NULL, "http.receive(&server) returns Received!io.IoErr"},
@@ -367,6 +368,11 @@ static const MovedApi moved_apis[] = {
   {"std/net", "ip_text", "std/net/socket", "ip_text", true, NULL},
   {"std/net", "Descriptor", "std/net/socket", "Descriptor", true, NULL},
   {"std/net", "PollDescriptor", "std/net/socket", "PollDescriptor", true, NULL},
+  /* HTML templates are heap/text/template's */
+  {"heap/html/template", "Template", "heap/text/template", "Template", true, NULL},
+  {"heap/html/template", "Field", "heap/text/template", "Field", true, NULL},
+  {"heap/html/template", "parse", "heap/text/template", "parse", true, NULL},
+  {"heap/html/template", "render", "heap/text/template", "render_html", true, NULL},
   /* One fixed-storage byte writer: fmt.Buffer */
   {"heap/io", "BufferWriter", "heap/fmt", "Buffer", true, "make it with fmt.buffer(storage) and pass io.buffer_writer(&buffer)"},
   {"heap/io", "buffer_writer_bytes", "heap/fmt", "bytes", true, NULL},
