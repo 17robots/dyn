@@ -16,7 +16,7 @@ fn print_number(label: []const u8, value: u64) {
   digits: [20 + mem.ArenaBufferOverhead]u8
   scratch := mem.arena_from_buffer(digits[..])
   io.print("{}", label)
-  io.print("{}", fmt.u64_decimal(scratch, value))
+  io.print("{}", fmt.format_u64(scratch, value))
   io.print("\n")
 }
 

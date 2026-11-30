@@ -51,14 +51,14 @@ extern fn swap_panic_hook "dyn_swap_panic_hook"(hook: fn(*const u8, u64)) fn(*co
 // A suspended fiber that runs work(context) when first resumed, on an owned
 // stack of stack_size bytes. The Fiber lives in arena; context must stay
 // alive and unmoved until the fiber is done or destroyed.
-pub fn create<C>(arena: *mem.Arena, stack_size: usize, work: fn(*C), context: *C) *Fiber!FiberErr {
+pub fn alloc<C>(arena: *mem.Arena, stack_size: usize, work: fn(*C), context: *C) *Fiber!FiberErr {
   return try create_untyped(arena, stack_size, #cast(fn(rawptr), work), context, false)
 }
 
-// As create, for a fiber whose panics stop only the fiber: resume returns
+// As alloc, for a fiber whose panics stop only the fiber: resume returns
 // Panicked instead of the process exiting. The panic does not run the
 // fiber's defers; memory it took from arenas stays taken.
-pub fn create_isolated<C>(arena: *mem.Arena, stack_size: usize, work: fn(*C), context: *C) *Fiber!FiberErr {
+pub fn alloc_isolated<C>(arena: *mem.Arena, stack_size: usize, work: fn(*C), context: *C) *Fiber!FiberErr {
   return try create_untyped(arena, stack_size, #cast(fn(rawptr), work), context, true)
 }
 
@@ -133,7 +133,7 @@ pub fn panic_message(f: *const Fiber) []const u8 {
 // Unmaps f's stack. A suspended fiber that has started is abandoned: its
 // defers do not run. Destroying a running fiber panics. Destroying twice
 // does nothing.
-pub fn destroy(f: *Fiber) {
+pub fn release(f: *Fiber) {
   if f == nil { return }
   if f.state == .Running { #panic("fiber.destroy of a running fiber") }
   if f.mapping.len == 0 { return }
@@ -146,8 +146,8 @@ pub fn destroy(f: *Fiber) {
 // each time it yields. Fails with Panicked when work panics; the process
 // keeps running. Use it to keep one request's bug from stopping a server.
 pub fn run_isolated<C>(arena: *mem.Arena, stack_size: usize, work: fn(*C), context: *C) !FiberErr {
-  f := try create_isolated(arena, stack_size, work, context)
-  defer destroy(f)
+  f := try alloc_isolated(arena, stack_size, work, context)
+  defer release(f)
   for resume(f) == State.Suspended {}
   if f.state == State.Panicked { fail .Panicked }
 }

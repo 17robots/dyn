@@ -164,7 +164,7 @@ pub fn huffman_decode(source: []const u8, destination: []u8) Decoded {
 }
 
 // Bytes huffman_encode writes for source.
-pub fn huffman_length(source: []const u8) usize {
+pub fn huffman_len(source: []const u8) usize {
   bits: usize = 0
   for byte in source {
     bits += HuffmanLengths[byte]
@@ -172,7 +172,7 @@ pub fn huffman_length(source: []const u8) usize {
   return (bits + 7) / 8
 }
 
-// Huffman-codes source into destination, which must hold huffman_length bytes.
+// Huffman-codes source into destination, which must hold huffman_len bytes.
 pub fn huffman_encode(source: []const u8, destination: []u8) usize {
   pending: u64 = 0
   bits: usize = 0
@@ -384,7 +384,7 @@ pub fn write_string(destination: []u8, flags: u8, prefix: u8, text: []const u8, 
     }
     source = folded[..text.len]
   }
-  coded := huffman_length(source)
+  coded := huffman_len(source)
   if coded < source.len {
     head := write_integer(destination, flags | (#cast(u8, 1) << prefix), prefix, coded)
     if head == 0 || coded > destination.len - head { return 0 }

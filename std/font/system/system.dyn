@@ -163,7 +163,7 @@ fn visit(arena: *mem.Arena, scratch: *mem.Arena, walk: *Walk, directory: []const
   listing := fs.open_directory(directory, storage[..]) catch { return }
   defer fs.close_directory(&listing)
   for walk.count < walk.entries.len {
-    item := fs.directory_next(&listing) catch { break }
+    item := fs.next_entry(&listing) catch { break }
     if listing.ended { break }
     mark := mem.arena_mark(scratch)
     parts: [2][]const u8 = [directory, item.name]

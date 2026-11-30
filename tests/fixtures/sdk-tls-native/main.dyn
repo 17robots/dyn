@@ -2,7 +2,7 @@ use "std/net/tls"
 use "heap/io"
 use "heap/mem"
 fn invalid_descriptor(arena: *mem.Arena, context: tls.Context) bool {
-  _ = tls.client_connection_create(arena, context, -1, "example.test") catch err {
+  _ = tls.client_connection_alloc(arena, context, -1, "example.test") catch err {
     case err {
       .InvalidInput => { return true }
       _ => { return false }
@@ -11,11 +11,11 @@ fn invalid_descriptor(arena: *mem.Arena, context: tls.Context) bool {
   return false
 }
 fn missing_files(arena: *mem.Arena) bool {
-  _ = tls.server_config_create(arena, "/dyn/nonexistent/certificate.pem", "/dyn/nonexistent/key.pem") catch { return true }
+  _ = tls.server_config_alloc(arena, "/dyn/nonexistent/certificate.pem", "/dyn/nonexistent/key.pem") catch { return true }
   return false
 }
 fn main() {
-  context := tls.client_config_create() catch { #panic("native TLS trust configuration") }
+  context := tls.client_config_alloc() catch { #panic("native TLS trust configuration") }
   defer tls.config_release(&context)
   backing: [256]u8
   arena := mem.arena_from_buffer(backing[..])

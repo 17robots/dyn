@@ -103,7 +103,7 @@ fn main() {
   parts := bytes.splitter("a,,b", ",")
   count: usize = 0
   for {
-    _ = bytes.split_next(&parts)
+    _ = bytes.next_split(&parts)
     if parts.ended {
       break
     }

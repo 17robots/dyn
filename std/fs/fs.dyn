@@ -362,10 +362,10 @@ pub fn remove_directory(path: []const u8) !io.IoErr {
 
 // An open directory, from open_directory. path borrows the text it was
 // opened with, storage is the caller's entry storage, and ended is set when
-// directory_next finds no more entries. state belongs to the platform.
+// next_entry finds no more entries. state belongs to the platform.
 pub struct Directory { path: []const u8, ended: bool, storage: []u8, state: DirectoryState }
 
-// Opens the directory path for listing with directory_next. storage holds
+// Opens the directory path for listing with next_entry. storage holds
 // entry names and must outlive the directory; 4096 bytes is plenty.
 pub fn open_directory(path: []const u8, storage: []u8) Directory!io.IoErr {
   directory: Directory
@@ -377,7 +377,7 @@ pub fn open_directory(path: []const u8, storage: []u8) Directory!io.IoErr {
 // directory.ended and returns an entry with an empty name. A name is the
 // system's bytes: on Linux and macOS not always UTF-8; on Windows WTF-8,
 // UTF-8 except that an unpaired surrogate keeps its three-byte form.
-pub fn directory_next(directory: *Directory) DirectoryEntry!io.IoErr {
+pub fn next_entry(directory: *Directory) DirectoryEntry!io.IoErr {
   entry: DirectoryEntry
   try check(native_directory_next(directory, &entry))
   if entry.name.len == 0 {
@@ -402,7 +402,7 @@ pub fn list(arena: *memory.Arena, path: []const u8) []DirectoryEntry!io.IoErr {
   entries := memory.push_array<DirectoryEntry>(arena, capacity)
   count: usize = 0
   for {
-    entry := try directory_next(&directory)
+    entry := try next_entry(&directory)
     if directory.ended { break }
     if count == capacity {
       grown := memory.push_array<DirectoryEntry>(arena, capacity * 2)

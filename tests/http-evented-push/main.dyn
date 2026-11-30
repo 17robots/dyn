@@ -392,9 +392,9 @@ fn main() {
   for i in 0..style.len {
     style[i] = rule[i % rule.len]
   }
-  asset_storage[0] = http.make_asset(arena, "style.css", style[..])
+  asset_storage[0] = http.push_asset(arena, "style.css", style[..])
   asset_storage[0].modified = 784111777
-  asset_storage[1] = http.make_asset(arena, "logo.png", "\x89PNG not really")
+  asset_storage[1] = http.push_asset(arena, "logo.png", "\x89PNG not really")
   app.assets = http.Assets{ items: asset_storage[..], count: 2 }
   http.sort_assets(&app.assets)
   for i in 0..app.big.len {

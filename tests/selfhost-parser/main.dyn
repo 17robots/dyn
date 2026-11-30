@@ -21,7 +21,7 @@ fn put(out: *Output, arena: *mem.Arena, text: []const u8) {
 fn put_number(out: *Output, arena: *mem.Arena, value: u64) {
   digits: [20 + mem.ArenaBufferOverhead]u8
   scratch := mem.arena_from_buffer(digits[..])
-  put(out, arena, fmt.u64_decimal(scratch, value))
+  put(out, arena, fmt.format_u64(scratch, value))
 }
 
 fn dump(out: *Output, arena: *mem.Arena, tree: *const Tree, root: u32) {

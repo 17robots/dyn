@@ -16,7 +16,7 @@ use bytes "core/bytes"
 fn expect_decimal(value:f64, precision:usize, expected:[]const u8) {
   output:[128 + memory.ArenaBufferOverhead]u8
   scratch:=memory.arena_from_buffer(output[..])
-  if !bytes.equal(fmt.f64_decimal(scratch,value,precision),expected) { #panic("decimal rounding") }
+  if !bytes.equal(fmt.format_f64(scratch,value,precision),expected) { #panic("decimal rounding") }
 }
 fn main() {
   backing:[16384]u8
@@ -82,13 +82,13 @@ fn main() {
   for step in 0..4000 {
     seed = (seed * 1664525 + 1013904223) % 4294967296
     index := #cast(usize, (seed % 128))
-    text := fmt.u64_decimal(scratch, #cast(u64, index))
+    text := fmt.format_u64(scratch, #cast(u64, index))
     if (seed / 128) % 2 == 0 {
       if live[index] == nil {
         entry := list.free_pop(&first_free, &nil_entry)
         if entry == &nil_entry { #panic("free list exhausted") }
         slots.reset(entry)
-        entry.key = fmt.u64_decimal(owned, #cast(u64, index))
+        entry.key = fmt.format_u64(owned, #cast(u64, index))
         entry.value = index
         entry.hash = hash.hash_bytes(1, entry.key)
         hash.insert(table, entry)
@@ -105,7 +105,7 @@ fn main() {
     }
     if step % 13 == 0 {
       for i in 0..128 {
-        name := fmt.u64_decimal(scratch, #cast(u64, i))
+        name := fmt.format_u64(scratch, #cast(u64, i))
         found := hash.find(table, hash.hash_bytes(1, name), name, &nil_entry)
         if (found != &nil_entry) != (live[i] != nil) { #panic("collision chain") }
         if live[i] != nil {

@@ -2,7 +2,7 @@ use gzip "heap/compress/gzip"
 use "heap/compress/deflate"
 
 // Gzip for dynamic responses. Static assets carry a precompressed copy
-// instead (see make_asset).
+// instead (see push_asset).
 
 // Bodies shorter than this go out as they are: a gzip member has 18 bytes of
 // framing, and small bodies fit one packet either way.

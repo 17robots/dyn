@@ -9,7 +9,7 @@
 //
 // All memory comes from arena and goes back to it only when the arena is
 // reset or released; freed blocks are reused by later allocations. Blocks
-// have no header: free takes the type (and free_array the slice) to know the
+// have no header: release takes the type (and release_array the slice) to know the
 // size. Sizes up to 64 KiB use power-of-two classes; larger blocks are
 // rounded to 4 KiB pages and reused first-fit.
 //
@@ -43,7 +43,7 @@ pub fn alloc<T>(h: *Heap) *T {
 }
 
 // Gives value's block back for reuse. nil does nothing.
-pub fn free<T>(h: *Heap, value: *T) {
+pub fn release<T>(h: *Heap, value: *T) {
   if value == nil { return }
   give(h, #cast(*u8, value), #sizeof(T), #alignof(T))
 }
@@ -65,7 +65,7 @@ pub fn alloc_array<T>(h: *Heap, count: usize) []T {
 }
 
 // Gives a slice from alloc_array or resize_array back, whole.
-pub fn free_array<T>(h: *Heap, items: []T) {
+pub fn release_array<T>(h: *Heap, items: []T) {
   if items.len == 0 { return }
   give(h, #cast(*u8, &items[0]), items.len * #sizeof(T), #alignof(T))
 }
@@ -79,7 +79,7 @@ pub fn resize_array<T>(h: *Heap, items: []T, count: usize) []T {
   for i in 0..kept {
     fresh[i] = items[i]
   }
-  free_array(h, items)
+  release_array(h, items)
   return fresh
 }
 

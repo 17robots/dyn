@@ -386,17 +386,17 @@ fn copy_out(arena: *mem.Arena, text: []const u8) []u8 {
 }
 
 // value in base 2 through 36. Panics on another base.
-pub fn u64_base(arena: *mem.Arena, value: u64, base: u8, uppercase: bool) []u8 {
+pub fn format_u64_base(arena: *mem.Arena, value: u64, base: u8, uppercase: bool) []u8 {
   storage: [64]u8
   return copy_out(arena, u64_base_into(storage[..], value, base, uppercase))
 }
 
-pub fn u64_decimal(arena: *mem.Arena, value: u64) []u8 {
+pub fn format_u64(arena: *mem.Arena, value: u64) []u8 {
   storage: [20]u8
   return copy_out(arena, u64_decimal_into(storage[..], value))
 }
 
-pub fn i64_decimal(arena: *mem.Arena, value: i64) []u8 {
+pub fn format_i64(arena: *mem.Arena, value: i64) []u8 {
   storage: [20]u8
   return copy_out(arena, i64_decimal_into(storage[..], value))
 }
@@ -404,7 +404,7 @@ pub fn i64_decimal(arena: *mem.Arena, value: i64) []u8 {
 // Rounded decimal with up to 15 fractional digits; trailing zeroes are
 // removed. Very small or large magnitudes use a decimal exponent. Not a
 // shortest-roundtrip format. Panics when precision is above 15.
-pub fn f64_decimal(arena: *mem.Arena, value: f64, precision: usize) []u8 {
+pub fn format_f64(arena: *mem.Arena, value: f64, precision: usize) []u8 {
   if precision > 15 {
     #panic("fmt.f64_decimal: precision above 15")
   }

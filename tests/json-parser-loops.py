@@ -37,9 +37,9 @@ for index, raw in enumerate(valid):
       require(result.code == 0 && result.root.kind == json.Kind.Number, "numeric kind %d")
       require(slice.equal(result.root.text, raw), "numeric exact token %d")
       state := json.tokenizer(raw)
-      token := json.token_next(&state)
+      token := json.next_token(&state)
       require(token.kind == json.TokenKind.Number && token.offset == 0 && slice.equal(token.text, raw) && state.offset == raw.len, "numeric tokenizer %d")
-      require(json.token_next(&state).kind == json.TokenKind.End, "numeric end")
+      require(json.next_token(&state).kind == json.TokenKind.End, "numeric end")
       mem.arena_rewind(arena, mark)
     }''' % (quote(raw), index, index, index))
 for index, (raw, offset) in enumerate(invalid):
@@ -53,7 +53,7 @@ for index, (raw, offset) in enumerate(invalid):
 for raw in [b'-', b'1.', b'1e', b'1e+', b'1e-', b'1.e2', b'1e.2']:
     checks.append('''if true {
       state := json.tokenizer(%s)
-      token := json.token_next(&state)
+      token := json.next_token(&state)
       require(token.kind == json.TokenKind.Invalid && token.offset == 0 && state.offset == 1 && token.text.len == 1, "invalid tokenizer progress")
     }''' % quote(raw))
 source = '''use json "heap/encoding/json"
@@ -84,10 +84,10 @@ fn main() {
     result := parse(arena, data[..])
     require((result.code == 0) == accepted, "all-byte whitespace acceptance")
     state := json.tokenizer(data[..])
-    token := json.token_next(&state)
+    token := json.next_token(&state)
     if accepted {
       require(result.root.kind == json.Kind.Null && token.kind == json.TokenKind.Null && token.offset == 1 && state.offset == 5, "whitespace token advancement")
-      ending := json.token_next(&state)
+      ending := json.next_token(&state)
       require(ending.kind == json.TokenKind.End && ending.offset == 5 && state.offset == 5, "whitespace EOF advancement")
     } else {
       require(token.offset == 0 && json.is_missing(result.root) && mem.arena_mark(arena) == mark, "non-whitespace does not skip")

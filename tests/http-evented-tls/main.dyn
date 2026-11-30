@@ -86,7 +86,7 @@ fn main() i32 {
     io.eprintln("usage: main CERT.pem KEY.pem [h2]")
     return 2
   }
-  context := tls.server_config_create(arena, arguments[1], arguments[2]) catch {
+  context := tls.server_config_alloc(arena, arguments[1], arguments[2]) catch {
     io.eprintln("cannot load certificate and key")
     return 1
   }

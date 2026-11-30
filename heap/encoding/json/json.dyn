@@ -43,7 +43,7 @@ pub fn tokenizer(source: []const u8) Tokenizer {
   return Tokenizer{ source: source, offset: 0 }
 }
 
-pub fn token_next(state: *Tokenizer) Token {
+pub fn next_token(state: *Tokenizer) Token {
   cursor := Cursor{ source: state.source, at: state.offset }
   skip(&cursor)
   start := cursor.at

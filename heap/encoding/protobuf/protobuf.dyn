@@ -89,23 +89,23 @@ fn key(field: Field) u64 {
 }
 // The encoded size of fields. Fails with Invalid (TooLarge past 64 levels
 // or past usize) at the index of the offending field.
-pub fn encoded_size(fields: []const Field) usize!parse.ParseErr {
+pub fn encoded_len(fields: []const Field) usize!parse.ParseErr {
   size: usize = 0
   groups: [64]u32
   depth: usize = 0
   for i in 0..fields.len {
     field := fields[i]
     if field.number == 0 || field.number > 536870911 { fail .Invalid(i) }
-    extra := binary.uleb128_size(key(field))
+    extra := binary.uleb128_len(key(field))
     if field.wire == .Varint {
-      extra += binary.uleb128_size(field.value)
+      extra += binary.uleb128_len(field.value)
     } else if field.wire == .Fixed32 {
       if field.value > 0xffffffff { fail .Invalid(i) }
       extra += 4
     } else if field.wire == .Fixed64 {
       extra += 8
     } else if field.wire == .Bytes {
-      length_size := binary.uleb128_size(field.bytes.len)
+      length_size := binary.uleb128_len(field.bytes.len)
       if field.bytes.len > #max(usize) - extra - length_size { fail .TooLarge(i) }
       extra += length_size + field.bytes.len
     } else if field.wire == .StartGroup {
@@ -147,10 +147,10 @@ fn write_fields(output: []u8, fields: []const Field) {
 }
 
 // Encodes fields at the start of destination; the encoded bytes. Fails like
-// encoded_size, writing nothing. A destination shorter than encoded_size
+// encoded_len, writing nothing. A destination shorter than encoded_len
 // panics.
 pub fn encode_to(destination: []u8, fields: []const Field) []u8!parse.ParseErr {
-  size := try encoded_size(fields)
+  size := try encoded_len(fields)
   if destination.len < size {
     #panic("protobuf: destination too small")
   }
@@ -165,7 +165,7 @@ pub fn encode_to(destination: []u8, fields: []const Field) []u8!parse.ParseErr {
 // Fails, writing nothing, with Invalid (TooLarge past 64 levels or past
 // usize) at the index of the offending field.
 pub fn encode(arena: *mem.Arena, fields: []const Field) []u8!parse.ParseErr {
-  size := try encoded_size(fields)
+  size := try encoded_len(fields)
   output := mem.push_array<u8>(arena, size)
   write_fields(output, fields)
   return output

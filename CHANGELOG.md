@@ -465,6 +465,21 @@ each source directory.
   `bind_routes`, `typed_routes`, `TypedRoute` (`Route`), `Routes` (`Router`),
   `add`, `serve_routes` (`dispatch`), `query_has` (`query_or`), and the
   public `form_field` and `match_path`.
+- (breaking) One convention per name pattern; `dyn fix` renames every one.
+  Lifecycle verbs: `fiber.create`/`create_isolated`/`destroy` are
+  `alloc`/`alloc_isolated`/`release`, `heap.free`/`free_array` are
+  `release`/`release_array`, the TLS `*_create` functions are `*_alloc` and
+  `peer_certificate_owned` is `peer_certificate_alloc`, and `http.make_asset`
+  is `push_asset`. Counts: `ring.length` is `ring.count`, `sync.channel_len`
+  is `channel_count`, the `encoded_size` of cbor, msgpack and protobuf is
+  `encoded_len`, `binary.uleb128_size` is `uleb128_len` and
+  `hpack.huffman_length` is `huffman_len`. Iterator steps are `next_<thing>`:
+  `bytes.next_split`, `path.next_component`, `fs.next_entry`,
+  `json.next_token`. Errors: `sync.ChanErr` is `ChannelErr`, and
+  `sync.recv`/`try_recv` are `receive`/`try_receive`. Verb first, type last:
+  `fmt.u64_decimal`, `i64_decimal`, `f64_decimal`, `u64_base` and
+  `f64_shortest` are `fmt.format_u64`, `format_i64`, `format_f64`,
+  `format_u64_base` and `format_f64_shortest`.
 - The parser recognizes the expression builtins from the same table,
   `src/builtins.inc`, that the language server reads (`#step` and
   `#syscall` are gone from it), and the language server's snippets indent

@@ -319,7 +319,7 @@ with `.Closed`. A nil channel panics.
 `pool.submit(pool, work, &context)` queues `work(context)` with `work` a
 `fn(*C)`; it returns false when the queue is full or the pool is stopping.
 
-`std/fiber` runs functions on stacks of their own. `fiber.create(arena,
+`std/fiber` runs functions on stacks of their own. `fiber.alloc(arena,
 size, work, &context)` makes a suspended fiber; `fiber.resume` runs it until
 it calls `fiber.yield_now`, finishes or panics, and returns its state.
 Fibers run only inside `resume`, on the resuming thread. A fiber made with

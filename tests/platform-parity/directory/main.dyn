@@ -56,7 +56,7 @@ fn run() !io.IoErr {
   seen_inner := false
   count := 0
   for true {
-    entry := try fs.directory_next(&directory)
+    entry := try fs.next_entry(&directory)
     if directory.ended { break }
     count += 1
     if bytes.equal(entry.name, "alpha.txt") {
@@ -72,7 +72,7 @@ fn run() !io.IoErr {
   check(count == 3 && seen_alpha && seen_beta && seen_inner, "entries")
   fs.close_directory(&directory)
   inner := try fs.open_directory("listing/inner", storage[..])
-  _ = try fs.directory_next(&inner)
+  _ = try fs.next_entry(&inner)
   check(inner.ended, "empty directory")
   fs.close_directory(&inner)
   check(open_fails_not_found("missing-directory", storage[..]), "missing")

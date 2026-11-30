@@ -205,7 +205,7 @@ pub struct Splitter {
   offset: usize,
   // Set after the last piece is returned.
   done: bool,
-  // Set by the split_next call after that, which returns "".
+  // Set by the next_split call after that, which returns "".
   ended: bool,
 }
 
@@ -219,7 +219,7 @@ pub fn splitter(value: []const u8, separator: []const u8) Splitter {
 // The next piece. After the last one it sets state.ended and returns "". A
 // value without the separator is one piece; a trailing separator gives a
 // final empty piece.
-pub fn split_next(state: *Splitter) []const u8 {
+pub fn next_split(state: *Splitter) []const u8 {
   if state.done {
     state.ended = true
     return ""

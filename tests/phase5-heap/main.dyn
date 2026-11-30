@@ -26,7 +26,7 @@ fn main() {
   check(a.tag == 7 && a.value == 0 && a.next == nil, "fresh node")
   a.value = 99
   a.tag = 1
-  heap.free(&h, a)
+  heap.release(&h, a)
   b := heap.alloc<Node>(&h)
   check(b == a, "same class reuses freed block")
   check(b.tag == 7 && b.value == 0, "reused block is fresh")
@@ -39,7 +39,7 @@ fn main() {
   used := mem.arena_used(arena)
   for round in 0..1000 {
     slot := round % live.len
-    heap.free(&h, live[slot])
+    heap.release(&h, live[slot])
     live[slot] = heap.alloc<Node>(&h)
     live[slot].value = #cast(u64, round)
   }
@@ -54,16 +54,16 @@ fn main() {
   }
   numbers = heap.resize_array(&h, numbers, 1000)
   check(numbers.len == 1000 && numbers[9] == 9 && numbers[10] == 0, "resize keeps prefix")
-  heap.free_array(&h, numbers)
+  heap.release_array(&h, numbers)
 
   // Large blocks are reused first-fit.
   big := heap.alloc_array<u8>(&h, 200000)
   big[199999] = 1
-  heap.free_array(&h, big)
+  heap.release_array(&h, big)
   again := heap.alloc_array<u8>(&h, 150000)
   check(&again[0] == &big[0], "large block reused")
   check(again[149999] == 0, "large reuse is zeroed")
   check(heap.alloc_array<u8>(&h, 0).len == 0, "empty array")
-  heap.free<Node>(&h, nil)
+  heap.release<Node>(&h, nil)
   io.println("heap ok")
 }

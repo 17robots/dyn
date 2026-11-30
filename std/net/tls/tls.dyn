@@ -31,7 +31,7 @@ pub fn selected_alpn(connection: Connection) []const u8 {
   return provider.selected_alpn(connection)
 }
 // nil when the peer sent no certificate.
-pub fn peer_certificate_owned(connection: Connection) Certificate {
+pub fn peer_certificate_alloc(connection: Connection) Certificate {
   return provider.peer_certificate_owned(connection)
 }
 // Frees the certificate and clears the handle; releasing a cleared handle does nothing.
@@ -87,10 +87,10 @@ pub fn error_string(arena: *mem.Arena, code: u64) []u8 {
   return output
 }
 
-pub fn client_config_create() Context!io.IoErr {
+pub fn client_config_alloc() Context!io.IoErr {
   return try provider.context_create_owned()
 }
-pub fn server_config_create(
+pub fn server_config_alloc(
   arena: *mem.Arena,
   certificate: []const u8,
   key: []const u8,
@@ -103,7 +103,7 @@ pub fn config_release(context: *Context) {
   context.* = nil
   provider.context_free_owned(value)
 }
-pub fn client_connection_create(
+pub fn client_connection_alloc(
   arena: *mem.Arena,
   context: Context,
   descriptor: i32,
@@ -111,7 +111,7 @@ pub fn client_connection_create(
 ) Connection!io.IoErr {
   return try provider.connection_create(arena, context, descriptor, hostname)
 }
-pub fn server_connection_create(context: Context, descriptor: i32) Connection!io.IoErr {
+pub fn server_connection_alloc(context: Context, descriptor: i32) Connection!io.IoErr {
   return try provider.server_connection_create_owned(context, descriptor)
 }
 // Frees the connection state and clears the handle. The socket stays open; close it separately.

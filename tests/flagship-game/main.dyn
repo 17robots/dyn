@@ -31,7 +31,7 @@ fn print_field(name: []const u8, value: u64) {
   scratch := mem.arena_from_buffer(digits[..])
   io.print("{}", name)
   io.print(" ")
-  io.print("{}", fmt.u64_decimal(scratch, value))
+  io.print("{}", fmt.format_u64(scratch, value))
   io.print("\n")
 }
 

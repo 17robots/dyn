@@ -67,7 +67,7 @@ fn main() {
   encoded: usize = 0
   lines := bytes.splitter(Vectors, "\n")
   for {
-    piece := bytes.split_next(&lines)
+    piece := bytes.next_split(&lines)
     if lines.ended { break }
     if piece.len == 0 { continue }
     tab := bytes.find_byte(piece, '\t')
@@ -85,7 +85,7 @@ fn main() {
     length: usize = 0
     fields := bytes.splitter(want, "|")
     for {
-      item := bytes.split_next(&fields)
+      item := bytes.next_split(&fields)
       if fields.ended { break }
       equals := bytes.find_byte(item, '=')
       written := hpack.encode_field(wire[length..], item[..equals], item[equals + 1..])
@@ -110,7 +110,7 @@ fn main() {
     section_length := qpack.encode_prefix(section[..])
     items := bytes.splitter(want, "|")
     for {
-      item := bytes.split_next(&items)
+      item := bytes.next_split(&items)
       if items.ended { break }
       equals := bytes.find_byte(item, '=')
       section_length += qpack.encode_field(section[section_length..], item[..equals], item[equals + 1..])

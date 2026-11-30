@@ -257,7 +257,7 @@ for its storage fails with Capacity, and the server answers 500.
 
 `http.assets_of(arena, "app.js", #load("static/app.js"), ...)` makes sorted
 assets from path and body pairs; `http.find_asset` looks one up.
-`http.make_asset` wraps bytes (from `#load` or a file) as an `Asset`: content
+`http.push_asset` wraps bytes (from `#load` or a file) as an `Asset`: content
 type from the extension, a strong ETag, and a gzip copy at level 9 when that
 is smaller. `http.load_directory` loads a whole tree at startup.
 `http.serve_asset` answers `If-None-Match` and `If-Modified-Since` with 304,

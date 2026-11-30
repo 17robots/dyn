@@ -109,7 +109,7 @@ fn main() i32 {
    payloads, such as `parse.ParseErr`, have no text form: `case` on them.
 
 Iterators return their value and set `ended` on their state at the end:
-`entry := try fs.directory_next(&directory)`, then
+`entry := try fs.next_entry(&directory)`, then
 `if directory.ended { break }`. Cleanup cannot fail (`fs.close(&file)`,
 `mem.arena_release(arena)`).
 

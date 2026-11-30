@@ -253,9 +253,9 @@ needs an operating system.
 - `fn find_last(value: []const u8, needle: []const u8) usize`: An empty needle matches at the end.
 - `fn contains(value: []const u8, needle: []const u8) bool`
 - `fn count_occurrences(value: []const u8, needle: []const u8) usize`: Non-overlapping occurrences of needle, left to right.
-- `struct Splitter { value: []const u8, separator: []const u8, offset: usize, // Set after the last piece is returned. done: bool, // Set by the split_next call after that, which returns "". ended: bool, }`
+- `struct Splitter { value: []const u8, separator: []const u8, offset: usize, // Set after the last piece is returned. done: bool, // Set by the next_split call after that, which returns "". ended: bool, }`
 - `fn splitter(value: []const u8, separator: []const u8) Splitter`
-- `fn split_next(state: *Splitter) []const u8`: The next piece.
+- `fn next_split(state: *Splitter) []const u8`: The next piece.
 - `fn overlaps(left: []const u8, right: []const u8) bool`: Empty slices never overlap.
 - `fn ascii_is_digit(byte: u8) bool`
 - `fn ascii_is_alpha(byte: u8) bool`
@@ -296,7 +296,7 @@ needs an operating system.
 
 - `struct Ring<T> { data: []T, read: usize, length: usize, }`: A ring buffer over caller storage: first in, first out, at most data.len values of any type.
 - `fn init<T>(backing: []T) Ring<T>`
-- `fn length<T>(state: *const Ring<T>) usize`
+- `fn count<T>(state: *const Ring<T>) usize`
 - `fn push<T>(state: *Ring<T>, value: T) !`: A full ring fails and keeps its values.
 - `fn pop<T>(state: *Ring<T>) T`: The oldest value, or the zero value when the ring is empty.
 
@@ -551,7 +551,7 @@ needs an operating system.
 - `fn store_u16_be(destination: []u8, value: u16)`
 - `fn store_u32_be(destination: []u8, value: u32)`
 - `fn store_u64_be(destination: []u8, value: u64)`
-- `fn uleb128_size(value: u64) usize`
+- `fn uleb128_len(value: u64) usize`
 - `fn uleb128_encode(destination: []u8, value: u64) []u8`
 - `fn uleb128_decode(source: []const u8) Decode`
 
@@ -817,8 +817,8 @@ needs an operating system.
 - `fn read_string(block: []const u8, prefix: u8, destination: []u8) Text`: Reads a string literal (RFC 7541 5.2) whose length has an N-bit prefix, with the Huffman flag just above it, into destination.
 - `struct Decoded { length: usize, valid: bool }`
 - `fn huffman_decode(source: []const u8, destination: []u8) Decoded`: Huffman-decodes source into destination (RFC 7541 5.2): padding must be at most 7 one bits, and EOS never appears.
-- `fn huffman_length(source: []const u8) usize`: Bytes huffman_encode writes for source.
-- `fn huffman_encode(source: []const u8, destination: []u8) usize`: Huffman-codes source into destination, which must hold huffman_length bytes.
+- `fn huffman_len(source: []const u8) usize`: Bytes huffman_encode writes for source.
+- `fn huffman_encode(source: []const u8, destination: []u8) usize`: Huffman-codes source into destination, which must hold huffman_len bytes.
 - `fn decode_field(decoder: *Decoder, block: []const u8, scratch: []u8) Field!parse.ParseErr`: Decodes the representation at the start of block.
 - `fn write_integer(destination: []u8, flags: u8, prefix: u8, value: usize) usize`: Writes an integer with an N-bit prefix (RFC 7541 5.1) at the start of destination;
 - `fn write_string(destination: []u8, flags: u8, prefix: u8, text: []const u8, lowercase: bool) usize`: Writes a string literal (RFC 7541 5.2) whose length has an N-bit prefix under flags, the Huffman flag just above the prefix;
@@ -1310,7 +1310,7 @@ needs an operating system.
 - `struct Reader { source: []const u8, offset: usize, frames: [64]Frame, depth: usize, failed: bool, error: parse.ParseErr, start: usize, ended: bool }`: After a failure the reader stays failed, with the failure in error: next fails the same way again.
 - `fn reader(source: []const u8) Reader`
 - `fn next(state: *Reader) Token!parse.ParseErr`: The next token.
-- `fn encoded_size(tokens: []const Token) usize!parse.ParseErr`: The encoded size of tokens, after checking their structure.
+- `fn encoded_len(tokens: []const Token) usize!parse.ParseErr`: The encoded size of tokens, after checking their structure.
 - `fn encode_to(destination: []u8, tokens: []const Token) []u8!parse.ParseErr`: Encodes tokens at the start of destination;
 - `fn encode(arena: *mem.Arena, tokens: []const Token) []u8!parse.ParseErr`: Arena-owned output.
 
@@ -1359,7 +1359,7 @@ needs an operating system.
 - `struct Value { kind: Kind, boolean: bool, text: []const u8, key: []const u8, first: *Value, last: *Value, next: *Value, // Intrusive membership; mutate tree links only through add/add_member. parent: *Value, }`
 - `const Nil: Value = Value{}`: Returned for every miss: a missing key, an index past the end, a lookup on the wrong kind, and the root of a failed parse.
 - `fn tokenizer(source: []const u8) Tokenizer`
-- `fn token_next(state: *Tokenizer) Token`
+- `fn next_token(state: *Tokenizer) Token`
 - `fn valid(source: []const u8) bool`
 - `fn parse(arena: *memory.Arena, source: []const u8) *const Value!parse.ParseErr`: Nodes, decoded strings, and object keys live in arena.
 - `fn push_null(arena: *memory.Arena) *Value`
@@ -1429,7 +1429,7 @@ needs an operating system.
 - `struct Reader { source: []const u8, offset: usize, remaining: [64]u64, depth: usize, failed: bool, error: parse.ParseErr, start: usize, ended: bool }`: After a failure the reader stays failed, with the failure in error: next fails the same way again.
 - `fn reader(source: []const u8) Reader`
 - `fn next(state: *Reader) Token!parse.ParseErr`: The next token.
-- `fn encoded_size(tokens: []const Token) usize!parse.ParseErr`: The encoded size of tokens, which must be a complete preorder sequence.
+- `fn encoded_len(tokens: []const Token) usize!parse.ParseErr`: The encoded size of tokens, which must be a complete preorder sequence.
 - `fn encode_to(destination: []u8, tokens: []const Token) []u8!parse.ParseErr`: Encodes tokens at the start of destination;
 - `fn encode(arena: *mem.Arena, tokens: []const Token) []u8!parse.ParseErr`: Tokens must be a complete preorder sequence.
 
@@ -1442,7 +1442,7 @@ needs an operating system.
 - `fn next(state: *Reader) Field!parse.ParseErr`: The next field.
 - `fn zigzag(value: i64) u64`
 - `fn unzigzag(value: u64) i64`
-- `fn encoded_size(fields: []const Field) usize!parse.ParseErr`: The encoded size of fields.
+- `fn encoded_len(fields: []const Field) usize!parse.ParseErr`: The encoded size of fields.
 - `fn encode_to(destination: []u8, fields: []const Field) []u8!parse.ParseErr`: Encodes fields at the start of destination;
 - `fn encode(arena: *mem.Arena, fields: []const Field) []u8!parse.ParseErr`: A schema-free wire encoder.
 
@@ -1522,10 +1522,10 @@ needs an operating system.
 - `fn bytes(state: *const Buffer) []const u8`: The text written so far, also after a write that did not fit.
 - `fn remaining(state: *const Buffer) usize`
 - `fn clear(state: *Buffer)`: Empties the buffer and lets it write again.
-- `fn u64_base(arena: *mem.Arena, value: u64, base: u8, uppercase: bool) []u8`: value in base 2 through 36.
-- `fn u64_decimal(arena: *mem.Arena, value: u64) []u8`
-- `fn i64_decimal(arena: *mem.Arena, value: i64) []u8`
-- `fn f64_decimal(arena: *mem.Arena, value: f64, precision: usize) []u8`: Rounded decimal with up to 15 fractional digits;
+- `fn format_u64_base(arena: *mem.Arena, value: u64, base: u8, uppercase: bool) []u8`: value in base 2 through 36.
+- `fn format_u64(arena: *mem.Arena, value: u64) []u8`
+- `fn format_i64(arena: *mem.Arena, value: i64) []u8`
+- `fn format_f64(arena: *mem.Arena, value: f64, precision: usize) []u8`: Rounded decimal with up to 15 fractional digits;
 - `fn write(state: *Buffer, value: []const u8)`: Sticky writes: each does nothing once one did not fit, and a value that does not fit stops the buffer and leaves it as it was.
 - `fn write_byte(state: *Buffer, value: u8)`
 - `fn write_u64(state: *Buffer, value: u64)`
@@ -1545,7 +1545,7 @@ needs an operating system.
 - `struct Piece { text: []const u8, end: usize, kind: PieceKind }`: A piece of a print template, from template_piece.
 - `fn template_piece(template: []const u8, at: usize) Piece`: The piece of template that starts at at, which must be below template.len.
 - `fn write_hex(state: *Buffer, value: any)`: value, an integer, as {x} writes it: lowercase hexadecimal at its width.
-- `fn f64_shortest(arena: *mem.Arena, value: f64) []u8`: The shortest round-trip text of value in arena storage;
+- `fn format_f64_shortest(arena: *mem.Arena, value: f64) []u8`: The shortest round-trip text of value in arena storage;
 
 ## heap/font
 
@@ -1742,9 +1742,9 @@ needs an operating system.
 - `nocopy struct Heap { arena: *mem.Arena, free: [13]*Free, large: *Large, }`
 - `fn heap(arena: *mem.Arena) Heap`
 - `fn alloc<T>(h: *Heap) *T`: One fresh T: zeroed, then T's field defaults.
-- `fn free<T>(h: *Heap, value: *T)`: Gives value's block back for reuse.
+- `fn release<T>(h: *Heap, value: *T)`: Gives value's block back for reuse.
 - `fn alloc_array<T>(h: *Heap, count: usize) []T`: count fresh elements.
-- `fn free_array<T>(h: *Heap, items: []T)`: Gives a slice from alloc_array or resize_array back, whole.
+- `fn release_array<T>(h: *Heap, items: []T)`: Gives a slice from alloc_array or resize_array back, whole.
 - `fn resize_array<T>(h: *Heap, items: []T, count: usize) []T`: A slice of count elements that starts with items' elements;
 
 ## heap/net/url
@@ -1766,7 +1766,7 @@ needs an operating system.
 - `fn is_absolute(path: []const u8) bool`
 - `struct Components { text: []const u8, offset: usize, start: usize, ended: bool }`: start is where the last component returned begins.
 - `fn components(text: []const u8) Components`
-- `fn component_next(state: *Components) []const u8`
+- `fn next_component(state: *Components) []const u8`
 - `fn join(arena: *mem.Arena, left: []const u8, right: []const u8) []u8`: left and right joined by one slash, in arena.
 - `fn clean(arena: *mem.Arena, path: []const u8) []u8`: path with .
 - `fn safe_join(arena: *mem.Arena, root: []const u8, child: []const u8) []u8!`: root joined with a relative child that cannot climb out of root, in arena.
@@ -2019,13 +2019,13 @@ needs an operating system.
 - `enum State { Suspended, Running, Done, Panicked }`
 - `enum FiberErr { InvalidInput, System(isize), Panicked }`: Why a fiber did not start or did not finish.
 - `nocopy struct Fiber { // The saved stack pointer while the fiber is not running. sp: usize, // The resumer's saved stack pointer while the fiber runs. caller: usize, mapping: []u8, work: fn(rawptr), context: rawptr, state: State, isolated: bool, // The fiber that was running when this one was resumed. previous: *Fiber, message: [256]u8, message_length: usize, }`
-- `fn create<C>(arena: *mem.Arena, stack_size: usize, work: fn(*C), context: *C) *Fiber!FiberErr`: A suspended fiber that runs work(context) when first resumed, on an owned stack of stack_size bytes.
-- `fn create_isolated<C>(arena: *mem.Arena, stack_size: usize, work: fn(*C), context: *C) *Fiber!FiberErr`: As create, for a fiber whose panics stop only the fiber: resume returns Panicked instead of the process exiting.
+- `fn alloc<C>(arena: *mem.Arena, stack_size: usize, work: fn(*C), context: *C) *Fiber!FiberErr`: A suspended fiber that runs work(context) when first resumed, on an owned stack of stack_size bytes.
+- `fn alloc_isolated<C>(arena: *mem.Arena, stack_size: usize, work: fn(*C), context: *C) *Fiber!FiberErr`: As alloc, for a fiber whose panics stop only the fiber: resume returns Panicked instead of the process exiting.
 - `fn resume(f: *Fiber) State`: Runs f until it yields, finishes or (when isolated) panics, and returns its state.
 - `fn yield_now()`: Pauses the running fiber;
 - `fn current() *Fiber`: The running fiber, or nil outside fibers.
 - `fn panic_message(f: *const Fiber) []const u8`: The text of the panic that stopped an isolated fiber, cut to 256 bytes;
-- `fn destroy(f: *Fiber)`: Unmaps f's stack.
+- `fn release(f: *Fiber)`: Unmaps f's stack.
 - `fn run_isolated<C>(arena: *mem.Arena, stack_size: usize, work: fn(*C), context: *C) !FiberErr`: Runs work(context) on a new isolated fiber until it finishes, resuming it each time it yields.
 
 ## std/font/system
@@ -2079,8 +2079,8 @@ needs an operating system.
 - `fn make_directory_exclusive(path: []const u8, mode: usize) !io.IoErr`: Creates the directory path with mode;
 - `fn remove_directory(path: []const u8) !io.IoErr`: Removes the empty directory path.
 - `struct Directory { path: []const u8, ended: bool, storage: []u8, state: DirectoryState }`: An open directory, from open_directory.
-- `fn open_directory(path: []const u8, storage: []u8) Directory!io.IoErr`: Opens the directory path for listing with directory_next.
-- `fn directory_next(directory: *Directory) DirectoryEntry!io.IoErr`: The next entry, without "." and "..".
+- `fn open_directory(path: []const u8, storage: []u8) Directory!io.IoErr`: Opens the directory path for listing with next_entry.
+- `fn next_entry(directory: *Directory) DirectoryEntry!io.IoErr`: The next entry, without "." and "..".
 - `fn close_directory(directory: *Directory)`: Closes the directory.
 - `fn list(arena: *memory.Arena, path: []const u8) []DirectoryEntry!io.IoErr`: The names in directory path, copied into arena, without "." and "..".
 - `fn link_metadata(path: []const u8) Metadata!io.IoErr`: Metadata for path itself: a symbolic link is described as a link (see is_symbolic_link), not as what it points at.
@@ -2375,7 +2375,7 @@ needs an operating system.
 - `struct Asset { // URL path below the mount, without a leading slash: "css/app.css". path: []const u8, content_type: []const u8, body: []const u8, // Empty when gzip would not be smaller. gzip: []const u8, // Quoted strong validator: "\"0123456789abcdef\"". etag: []const u8, // Unix seconds for Last-Modified, or 0 to leave it out. modified: i64, }`
 - `struct Assets { items: []Asset, count: usize }`: Assets in caller storage;
 - `fn content_type(name: []const u8) []const u8`: Content type for a file name by its extension, ASCII case-insensitive: "app.CSS" is text/css.
-- `fn make_asset(arena: *mem.Arena, path: []const u8, body: []const u8) Asset`: An Asset for body with path, in arena: content type from the extension, the strong ETag from a 64-bit FNV-1a hash, and a gzip copy at level ...
+- `fn push_asset(arena: *mem.Arena, path: []const u8, body: []const u8) Asset`: An Asset for body with path, in arena: content type from the extension, the strong ETag from a 64-bit FNV-1a hash, and a gzip copy at level ...
 - `fn assets_of(arena: *mem.Arena, pairs: ...[]const u8) Assets`: Assets from path, body pairs, such as ("app.js", #load("static/app.js")), sorted for find_asset.
 - `fn sort_assets(assets: *Assets)`: Orders assets by path so find_asset can search them, in O(n log n) without allocating;
 - `fn find_asset(assets: *const Assets, path: []const u8) *const Asset`: The asset at path, or nil.
@@ -2478,7 +2478,7 @@ needs an operating system.
 - `fn set_alpn_protocols(connection: Connection, protocols: []const u8) !io.IoErr`: The provider copies the protocol wire bytes during this call.
 - `fn server_alpn(context: Context, preference: *const []const u8) !io.IoErr`: Server ALPN: each handshake picks the first protocol of preference (wire format, such as "\x02h2\x08http/1.1") the client offers.
 - `fn selected_alpn(connection: Connection) []const u8`: Borrows provider connection memory.
-- `fn peer_certificate_owned(connection: Connection) Certificate`: nil when the peer sent no certificate.
+- `fn peer_certificate_alloc(connection: Connection) Certificate`: nil when the peer sent no certificate.
 - `fn certificate_release(certificate: *Certificate)`: Frees the certificate and clears the handle;
 - `fn certificate_subject(arena: *mem.Arena, certificate: Certificate) []u8!io.IoErr`: Complete provider-formatted subject copied into arena.
 - `fn handshake(connection: Connection) Want!io.IoErr`: Runs the handshake.
@@ -2487,11 +2487,11 @@ needs an operating system.
 - `fn write(connection: Connection, source: []const u8) Attempt!io.IoErr`
 - `fn shutdown(connection: Connection) Want!io.IoErr`: Sends close_notify.
 - `fn error_string(arena: *mem.Arena, code: u64) []u8`: The provider's text for an error code, in arena.
-- `fn client_config_create() Context!io.IoErr`
-- `fn server_config_create( arena: *mem.Arena, certificate: []const u8, key: []const u8, ) Context!io.IoErr`
+- `fn client_config_alloc() Context!io.IoErr`
+- `fn server_config_alloc( arena: *mem.Arena, certificate: []const u8, key: []const u8, ) Context!io.IoErr`
 - `fn config_release(context: *Context)`: Frees the configuration and clears the handle;
-- `fn client_connection_create( arena: *mem.Arena, context: Context, descriptor: i32, hostname: []const u8, ) Connection!io.IoErr`
-- `fn server_connection_create(context: Context, descriptor: i32) Connection!io.IoErr`
+- `fn client_connection_alloc( arena: *mem.Arena, context: Context, descriptor: i32, hostname: []const u8, ) Connection!io.IoErr`
+- `fn server_connection_alloc(context: Context, descriptor: i32) Connection!io.IoErr`
 - `fn connection_release(connection: *Connection)`: Frees the connection state and clears the handle.
 - `fn reader(connection: *Connection) io.Reader`: Blocking I/O adapters borrow the Connection slot and its live handle.
 - `fn writer(connection: *Connection) io.Writer`
@@ -3043,15 +3043,15 @@ needs an operating system.
 
 ## std/sync
 
-- `enum ChanErr { Closed, Full, Empty }`: Why a channel call did not move a value.
+- `enum ChannelErr { Closed, Full, Empty }`: Why a channel call did not move a value.
 - `nocopy struct Channel<T> { lock: Mutex, readable: Condition, writable: Condition, items: []T, head: usize, count: usize, closed: bool, }`: A bounded first-in first-out queue between threads.
 - `fn channel<T>(arena: *mem.Arena, capacity: usize) *Channel<T>`: A channel that holds up to capacity values.
-- `fn send<T>(c: *Channel<T>, value: T) !ChanErr`: Queues value, waiting while the channel is full.
-- `fn try_send<T>(c: *Channel<T>, value: T) !ChanErr`: As send, without waiting: fails with Full when there is no room.
-- `fn recv<T>(c: *Channel<T>) T!ChanErr`: The oldest queued value, waiting while the channel is empty.
-- `fn try_recv<T>(c: *Channel<T>) T!ChanErr`: As recv, without waiting: fails with Empty when nothing is queued and the channel is open.
+- `fn send<T>(c: *Channel<T>, value: T) !ChannelErr`: Queues value, waiting while the channel is full.
+- `fn try_send<T>(c: *Channel<T>, value: T) !ChannelErr`: As send, without waiting: fails with Full when there is no room.
+- `fn receive<T>(c: *Channel<T>) T!ChannelErr`: The oldest queued value, waiting while the channel is empty.
+- `fn try_receive<T>(c: *Channel<T>) T!ChannelErr`: As receive, without waiting: fails with Empty when nothing is queued and the channel is open.
 - `fn close<T>(c: *Channel<T>)`: Stops further sends and wakes every waiting thread.
-- `fn channel_len<T>(c: *Channel<T>) usize`: Values queued right now.
+- `fn channel_count<T>(c: *Channel<T>) usize`: Values queued right now.
 - `struct Mutex { state: atomic.AtomicU32 }`
 - `fn mutex() Mutex`
 - `fn try_lock(value: *Mutex) bool`

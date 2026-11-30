@@ -47,7 +47,7 @@ fn main() {{
   }}
   backing: [64 + mem.ArenaBufferOverhead]u8
   arena := mem.arena_from_buffer(backing[..])
-  if !slice.equal(fmt.f64_shortest(arena, -2.5e-9), "-2.5e-9") {{
+  if !slice.equal(fmt.format_f64_shortest(arena, -2.5e-9), "-2.5e-9") {{
     #panic("arena")
   }}
 }}

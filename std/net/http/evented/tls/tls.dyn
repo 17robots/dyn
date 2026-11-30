@@ -62,7 +62,7 @@ fn failed_io() evented.TransportIo {
 }
 
 fn open(data: rawptr, descriptor: isize) rawptr {
-  connection := provider.server_connection_create(data, #cast(i32, descriptor)) catch { return nil }
+  connection := provider.server_connection_alloc(data, #cast(i32, descriptor)) catch { return nil }
   return connection
 }
 

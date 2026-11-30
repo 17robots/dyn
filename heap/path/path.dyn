@@ -171,12 +171,12 @@ fn safe_join_into(destination: []u8, root: []const u8, child: []const u8) Built 
 }
 
 // start is where the last component returned begins. ended turns true when
-// component_next finds no component left; that call returns "".
+// next_component finds no component left; that call returns "".
 pub struct Components { text: []const u8, offset: usize, start: usize, ended: bool }
 pub fn components(text: []const u8) Components {
   return Components{ text: text }
 }
-pub fn component_next(state: *Components) []const u8 {
+pub fn next_component(state: *Components) []const u8 {
   for state.offset < state.text.len && state.text[state.offset] == '/' {
     state.offset += 1
   }
@@ -215,14 +215,14 @@ fn relative_into(destination: []u8, base: []const u8, target: []const u8) Built 
   parents: usize = 0
   remainder: []const u8 = ""
   for {
-    left_part := component_next(&left_parts)
-    right_part := component_next(&right_parts)
+    left_part := next_component(&left_parts)
+    right_part := next_component(&right_parts)
     if !left_parts.ended && !right_parts.ended && bytes.equal(left_part, right_part) { continue }
     if !left_parts.ended && bytes.equal(left_part, "..") { return Built{ value: destination[..0] } }
     if !left_parts.ended {
       parents = 1
       for {
-        _ = component_next(&left_parts)
+        _ = next_component(&left_parts)
         if left_parts.ended { break }
         parents += 1
       }

@@ -210,7 +210,7 @@ fn put(output: []u8, at: *usize, value: u64, count: usize) {
 // The encoded size of tokens, after checking their structure. Fails with
 // Invalid (TooLarge past 64 levels or past usize) at the index of the
 // offending token.
-pub fn encoded_size(tokens: []const Token) usize!parse.ParseErr {
+pub fn encoded_len(tokens: []const Token) usize!parse.ParseErr {
   state := Reader{}
   total: usize = 0
   for i in 0..tokens.len {
@@ -288,10 +288,10 @@ fn write_tokens(output: []u8, tokens: []const Token) {
 }
 
 // Encodes tokens at the start of destination; the encoded bytes. Fails like
-// encoded_size, writing nothing. A destination shorter than encoded_size
+// encoded_len, writing nothing. A destination shorter than encoded_len
 // panics.
 pub fn encode_to(destination: []u8, tokens: []const Token) []u8!parse.ParseErr {
-  total := try encoded_size(tokens)
+  total := try encoded_len(tokens)
   if destination.len < total {
     #panic("cbor: destination too small")
   }
@@ -305,7 +305,7 @@ pub fn encode_to(destination: []u8, tokens: []const Token) []u8!parse.ParseErr {
 // Fails, writing nothing, with Invalid (TooLarge past 64 levels or past
 // usize) at the index of the offending token.
 pub fn encode(arena: *mem.Arena, tokens: []const Token) []u8!parse.ParseErr {
-  total := try encoded_size(tokens)
+  total := try encoded_len(tokens)
   output := mem.push_array<u8>(arena, total)
   write_tokens(output, tokens)
   return output

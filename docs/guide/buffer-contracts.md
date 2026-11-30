@@ -10,7 +10,7 @@ To produce into fixed storage, wrap it in an arena:
 ```dyn
 storage: [64 + mem.ArenaBufferOverhead]u8
 arena := mem.arena_from_buffer(storage[..])
-text := fmt.u64_decimal(arena, 42)
+text := fmt.format_u64(arena, 42)
 ```
 
 Running out of arena panics, like every arena push. Producers that cannot know
@@ -47,7 +47,7 @@ is reported as `ok` false; size never is.
 | Producer | Result |
 | --- | --- |
 | `strings.clone`, `join`, `split`, `replace`, `format` | Slice in arena; `split` elements borrow the source |
-| `fmt.u64_decimal`, `i64_decimal`, `f64_decimal`, `u64_base` | Text in arena |
+| `fmt.format_u64`, `i64_decimal`, `f64_decimal`, `u64_base` | Text in arena |
 | Hex/Base32/Base64 `encode`, `decode` | Bytes in arena; `decode` fails with `Invalid` at the offending byte |
 | JSON `encode`, `encode_pretty`, `write_string` | Text in arena; empty when the value is not encodable |
 | `path.join`, `clean`, `safe_join`, `relative`, `url.percent_encode`, `percent_decode`, `file_uri_from_path`, `path_from_file_uri` | Text in arena |

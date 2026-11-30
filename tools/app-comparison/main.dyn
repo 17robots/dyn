@@ -62,7 +62,7 @@ fn add_record(summary: *Summary, root: *const json.Value) bool {
   return true
 }
 fn member(arena: *mem.Arena, root: *json.Value, key: []const u8, value: u64) {
-  if !json.add_member(root, key, json.push_number(arena, fmt.u64_decimal(arena, value))) {
+  if !json.add_member(root, key, json.push_number(arena, fmt.format_u64(arena, value))) {
     #panic("JSON output")
   }
 }
@@ -76,7 +76,7 @@ fn encoded_summary(arena: *mem.Arena, summary: *const Summary) []u8 {
   for i in 0..16 {
     row := json.push_array(arena)
     for j in 0..4 {
-      if !json.add(row, json.push_number(arena, fmt.u64_decimal(arena, summary.services[i][j]))) {
+      if !json.add(row, json.push_number(arena, fmt.format_u64(arena, summary.services[i][j]))) {
         #panic("JSON output")
       }
     }
@@ -125,7 +125,7 @@ fn search_walk(directory: []const u8, result: *Search) !io.IoErr {
   scratch := mem.arena_alloc(0)
   defer mem.arena_release(scratch)
   for {
-    entry := try fs.directory_next(&state)
+    entry := try fs.next_entry(&state)
     if state.ended { break }
     // Directories and regular files only.
     // Symlinks are skipped.

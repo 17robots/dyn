@@ -16,7 +16,7 @@ pub struct Ring<T> {
 pub fn init<T>(backing: []T) Ring<T> {
   return Ring<T>{ data: backing }
 }
-pub fn length<T>(state: *const Ring<T>) usize {
+pub fn count<T>(state: *const Ring<T>) usize {
   return state.length
 }
 

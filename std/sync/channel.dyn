@@ -4,10 +4,10 @@ use mem "heap/mem"
 // Why a channel call did not move a value. Closed: the channel was closed
 // (and, for a receive, is drained). Full and Empty come only from the
 // try_ forms, which never block.
-pub enum ChanErr { Closed, Full, Empty }
+pub enum ChannelErr { Closed, Full, Empty }
 
 // A bounded first-in first-out queue between threads. channel takes all
-// storage from the arena up front; send and recv never allocate. Values
+// storage from the arena up front; send and receive never allocate. Values
 // are copied in and out. A channel lives in its arena and must not move;
 // keep the arena alive until every thread is done with it.
 pub nocopy struct Channel<T> {
@@ -54,7 +54,7 @@ fn channel_take<T>(c: *Channel<T>) T {
 
 // Queues value, waiting while the channel is full. Fails with Closed, queuing
 // nothing, when the channel is closed before or during the wait.
-pub fn send<T>(c: *Channel<T>, value: T) !ChanErr {
+pub fn send<T>(c: *Channel<T>, value: T) !ChannelErr {
   channel_check(c)
   lock(&c.lock)
   for c.count == c.items.len && !c.closed {
@@ -69,7 +69,7 @@ pub fn send<T>(c: *Channel<T>, value: T) !ChanErr {
 }
 
 // As send, without waiting: fails with Full when there is no room.
-pub fn try_send<T>(c: *Channel<T>, value: T) !ChanErr {
+pub fn try_send<T>(c: *Channel<T>, value: T) !ChannelErr {
   channel_check(c)
   lock(&c.lock)
   if c.closed {
@@ -86,7 +86,7 @@ pub fn try_send<T>(c: *Channel<T>, value: T) !ChanErr {
 
 // The oldest queued value, waiting while the channel is empty. Values sent
 // before close are still received; Closed comes only once they are drained.
-pub fn recv<T>(c: *Channel<T>) T!ChanErr {
+pub fn receive<T>(c: *Channel<T>) T!ChannelErr {
   channel_check(c)
   lock(&c.lock)
   for c.count == 0 && !c.closed {
@@ -101,9 +101,9 @@ pub fn recv<T>(c: *Channel<T>) T!ChanErr {
   return value
 }
 
-// As recv, without waiting: fails with Empty when nothing is queued and the
+// As receive, without waiting: fails with Empty when nothing is queued and the
 // channel is open.
-pub fn try_recv<T>(c: *Channel<T>) T!ChanErr {
+pub fn try_receive<T>(c: *Channel<T>) T!ChannelErr {
   channel_check(c)
   lock(&c.lock)
   if c.count == 0 {
@@ -129,7 +129,7 @@ pub fn close<T>(c: *Channel<T>) {
 }
 
 // Values queued right now. Other threads can change it at once.
-pub fn channel_len<T>(c: *Channel<T>) usize {
+pub fn channel_count<T>(c: *Channel<T>) usize {
   channel_check(c)
   lock(&c.lock)
   count := c.count

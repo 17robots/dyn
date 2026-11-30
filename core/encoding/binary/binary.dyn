@@ -100,7 +100,7 @@ pub fn store_u64_be(destination: []u8, value: u64) {
   store_u32_be(destination[4..8], #cast(u32, value))
 }
 
-pub fn uleb128_size(value: u64) usize {
+pub fn uleb128_len(value: u64) usize {
   size: usize = 1
   for value >= 128 {
     value >>= 7
@@ -110,7 +110,7 @@ pub fn uleb128_size(value: u64) usize {
 }
 
 pub fn uleb128_encode(destination: []u8, value: u64) []u8 {
-  needed := uleb128_size(value)
+  needed := uleb128_len(value)
   if needed > destination.len { return destination[..0] }
   at: usize = 0
   for value >= 128 {

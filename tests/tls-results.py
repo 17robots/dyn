@@ -86,11 +86,11 @@ extern fn bio_new "BIO_new_mem_buf"(data: *const u8, length: i32) rawptr
 extern fn bio_free "BIO_free"(bio: rawptr) i32
 extern fn read_cert "PEM_read_bio_X509"(bio: rawptr, output: rawptr, password: rawptr, data: rawptr) rawptr
 fn connection_err(arena: *mem.Arena) io.IoErr {
-  _ = tls.client_connection_create(arena, nil, -1, "host") catch err { return err }
+  _ = tls.client_connection_alloc(arena, nil, -1, "host") catch err { return err }
   #panic("connection unexpectedly created")
 }
 fn config_err(arena: *mem.Arena) io.IoErr {
-  _ = tls.server_config_create(arena, "/dyn/no-certificate.pem", "/dyn/no-key.pem") catch err { return err }
+  _ = tls.server_config_alloc(arena, "/dyn/no-certificate.pem", "/dyn/no-key.pem") catch err { return err }
   #panic("config unexpectedly created")
 }
 fn handshake_err() io.IoErr {

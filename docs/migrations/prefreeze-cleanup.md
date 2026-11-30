@@ -83,3 +83,12 @@ person.
   `query_value` → `query` (`dyn fix`); an optional value is
   `http.form_or(request, name, storage, "")`. By hand: the table, the serve
   call, and `query_has`.
+- Renames, all `dyn fix`: `fiber.create`/`destroy` → `alloc`/`release`,
+  `heap.free` → `release`, `tls.*_create` → `*_alloc`, `http.make_asset` →
+  `push_asset`, `ring.length` → `count`, `sync.channel_len` →
+  `channel_count`, `*.encoded_size` → `encoded_len`, `binary.uleb128_size` →
+  `uleb128_len`, `hpack.huffman_length` → `huffman_len`, `bytes.split_next`
+  → `next_split`, `path.component_next` → `next_component`,
+  `fs.directory_next` → `next_entry`, `json.token_next` → `next_token`,
+  `sync.ChanErr` → `ChannelErr`, `sync.recv` → `receive`, `fmt.u64_decimal`
+  → `format_u64` (and the other `fmt` number formatters).
