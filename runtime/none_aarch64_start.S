@@ -2,7 +2,7 @@
 // The board (docs/guide/bare-metal.md, "Board files") places the image; the
 // linker defines __dyn_stack_top and __dyn_heap_start/end from it.
 //
-// Assembled two ways:
+// Assembled three ways:
 //   default            runtime "dyn": QEMU virt, entered at EL1 (or EL2,
 //                      which it leaves for EL1) on one core, from an ELF
 //                      (-kernel app.elf) or a Linux Image. It turns the MMU
@@ -15,9 +15,55 @@
 //   DYN_RUNTIME_NONE   runtime "none": no _start; the program's entry starts
 //                      the image (MMU off), and the console, exit and panic
 //                      go through the dyn_hook_* symbols, weak here.
-// Both keep the vector table core/arch/aarch64 installs: VBAR_EL1 needs a
+//   DYN_UEFI           the UEFI start runtime (dynrt_aarch64_uefi_*.o, a
+//                      board with image.format = "efi" and runtime "dyn"):
+//                      _start is the EFI entry, the console is the
+//                      firmware's ConOut and the exit goes through boot
+//                      services, with the firmware calls in
+//                      runtime/support/uefi.dyn. The firmware keeps its
+//                      MMU, caches, FPU and exception vectors.
+// All keep the vector table core/arch/aarch64 installs: VBAR_EL1 needs a
 // 2 KiB-aligned table, which only an assembled object can give.
 .text
+#ifdef DYN_UEFI
+// _start(image, table): the firmware calls the entry with the image handle
+// in x0 and the system table in x1 (AAPCS64, Dyn's own convention), at EL1
+// or EL2 with the MMU, caches and FP on. It keeps both, moves to the board's
+// stack (reserved in the image, so the stack limit word starts at its
+// bottom), ends the frame chain there for traces, turns the watchdog off
+// and, with heap.boot, takes the heap from boot services, then runs main
+// and exits with 0. The loader zeroed .bss.
+.global _start
+_start:
+    adrp x2, dyn_uefi_image
+    add x2, x2, :lo12:dyn_uefi_image
+    str x0, [x2]
+    adrp x2, dyn_uefi_table
+    add x2, x2, :lo12:dyn_uefi_table
+    str x1, [x2]
+    adrp x1, __dyn_stack_top
+    add x1, x1, :lo12:__dyn_stack_top
+    mov sp, x1
+    mov x29, #0
+    mov x30, #0
+    adrp x0, .Lheap_boot
+    ldr x0, [x0, :lo12:.Lheap_boot]
+    bl dyn_uefi_setup
+    bl main
+    mov x0, #0
+    bl dyn_exit
+// dyn_exit(status): frees the heap and returns to the firmware (Exit). If
+// that fails, waits for interrupts forever.
+.global dyn_exit
+dyn_exit:
+    bl dyn_uefi_exit
+.Luefi_halt:
+    wfi
+    b .Luefi_halt
+.global dyn_console_write
+dyn_console_write:
+    b dyn_uefi_console_write
+#else
 #ifndef DYN_RUNTIME_NONE
 .global _start
 _start:
@@ -175,14 +221,33 @@ dyn_hook_panic:
     mov x0, #101
     bl dyn_exit
 #endif
+#endif
 // Arena backing: [dyn_memory_start(), dyn_memory_end()), the board's heap.
+// Under UEFI with heap.boot, heap/mem asks these for the pages boot
+// services gave (runtime/support/uefi.dyn).
 .global dyn_memory_start
 dyn_memory_start:
+#ifdef DYN_UEFI
+    adrp x0, .Lheap_boot
+    ldr x0, [x0, :lo12:.Lheap_boot]
+    cmp x0, #1
+    b.ne .Lheap_fixed_start
+    b dyn_uefi_heap_start
+.Lheap_fixed_start:
+#endif
     adrp x0, __dyn_heap_start
     add x0, x0, :lo12:__dyn_heap_start
     ret
 .global dyn_memory_end
 dyn_memory_end:
+#ifdef DYN_UEFI
+    adrp x0, .Lheap_boot
+    ldr x0, [x0, :lo12:.Lheap_boot]
+    cmp x0, #1
+    b.ne .Lheap_fixed_end
+    b dyn_uefi_heap_end
+.Lheap_fixed_end:
+#endif
     adrp x0, __dyn_heap_end
     add x0, x0, :lo12:__dyn_heap_end
     ret
@@ -260,6 +325,7 @@ dyn_aarch64_cpu_prepare:
     ret
 
 #ifndef DYN_RUNTIME_NONE
+#ifndef DYN_UEFI
 // The boot identity map: one level-1 table of 1 GiB blocks for a 39-bit
 // address space. The first GiB (QEMU virt's devices) and everything from
 // 256 GiB (its high PCIe window) is device memory, never executable; 1 GiB
@@ -316,6 +382,7 @@ dyn_aarch64_mmu_on:
     msr sctlr_el1, x9
     isb
     ret
+#endif
 #endif
 
 // The exception vector table VBAR_EL1 points at: 16 entries of 128 bytes
@@ -448,10 +515,12 @@ dyn_aarch64_vectors:
 // off through PSCI; one while reporting exits at once with 103.
 dyn_aarch64_trap_fatal:
 #ifndef DYN_RUNTIME_NONE
+#ifndef DYN_UEFI
     adrp x0, .Lexiting
     add x0, x0, :lo12:.Lexiting
     ldr x0, [x0]
     cbnz x0, .Lpower_off
+#endif
 #endif
     adrp x0, .Ltrapping
     add x0, x0, :lo12:.Ltrapping
@@ -485,19 +554,28 @@ dyn_hook_trap:
 
 // A second core's start (core/arch/aarch64's cpu entry calls it after
 // dyn_aarch64_cpu_prepare): runtime "dyn" turns on the boot identity map,
-// which the boot core built. Nothing for runtime "none".
+// which the boot core built. Nothing for runtime "none" or under UEFI.
 .global dyn_aarch64_cpu_mmu
 dyn_aarch64_cpu_mmu:
+#ifdef DYN_UEFI
+    ret
+#else
 #ifndef DYN_RUNTIME_NONE
     b dyn_aarch64_mmu_on
 #else
     ret
+#endif
 #endif
 .weak dyn_hook_hart_start
 dyn_hook_hart_start:
     ret
 
 .section .rodata
+#ifdef DYN_UEFI
+.p2align 3
+// 1 with heap.boot: an absolute value the linker defines, not an address.
+.Lheap_boot: .quad __dyn_heap_boot
+#endif
 .Lnewline: .byte 10
 .Ltrap_unexpected: .ascii "unexpected trap\n"
 .Lstack_overflow: .ascii "stack overflow\n"
@@ -528,6 +606,13 @@ dyn_irq_vector:
 .global dyn_aarch64_trap_target
 dyn_aarch64_trap_target: .quad dyn_aarch64_trap_fatal
 .Ltrapping: .quad 0
+#ifdef DYN_UEFI
+// No devicetree or core number under UEFI: heap.boot asks boot services.
+.global dyn_boot_hart
+dyn_boot_hart: .quad 0
+.global dyn_boot_dtb
+dyn_boot_dtb: .quad 0
+#else
 #ifndef DYN_RUNTIME_NONE
 .Lexiting: .quad 0
 .global dyn_boot_hart
@@ -542,4 +627,30 @@ dyn_boot_dtb: .quad 0
 .bss
 .p2align 12
 dyn_aarch64_boot_table: .zero 4096
+#else
+// Runtime "none": no firmware hand-off is kept, so heap.boot finds no
+// devicetree unless the program defines these itself (weak here).
+.weak dyn_boot_hart
+dyn_boot_hart: .quad 0
+.weak dyn_boot_dtb
+dyn_boot_dtb: .quad 0
 #endif
+#endif
+
+// The image handle and system table the UEFI start runtime keeps for
+// runtime/uefi and core/arch/aarch64/uefi's firmware(). Weak and 0 in the
+// other runtimes, where an efi_main program has them as parameters.
+.data
+.p2align 3
+#ifdef DYN_UEFI
+.global dyn_uefi_image
+#else
+.weak dyn_uefi_image
+#endif
+dyn_uefi_image: .quad 0
+#ifdef DYN_UEFI
+.global dyn_uefi_table
+#else
+.weak dyn_uefi_table
+#endif
+dyn_uefi_table: .quad 0

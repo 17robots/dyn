@@ -71,6 +71,19 @@ transparent huge pages set to `always`.
   only, not Android. `tools/android-seccomp.tsv` lists the filter's calls
   from AOSP; `tests/android-seccomp.py` checks std against it and runs an
   x86_64 Android program under such a filter.
+- AArch64 UEFI: `image.format = "efi"` on an `aarch64-none` board makes a
+  PE32+ EFI application for ARM64, and the new `uefi-aarch64` board runs
+  `main` on a UEFI start runtime like x86-64's (the firmware console, the
+  boot-services heap, `Exit` with the status, its own stack with stack
+  checks), leaving the firmware's MMU, caches, FPU and vectors. The entry
+  stub is one branch (the firmware calls with AAPCS64); base relocations
+  cover the image's 64-bit addresses. New `core/arch/aarch64/uefi`
+  (`firmware`, `system`, `print`, `largest_free`, `reset`); `heap.boot`
+  takes the boot-services pages when there is no devicetree. The UEFI
+  runtime's firmware calls (`runtime/uefi`, shared by both architectures)
+  are now their own object, linked only into EFI images on that runtime:
+  every other `x86_64-none` program carried them and their 16 KiB memory
+  map buffer.
 - `riscv64-none` Linux RISC-V Images are position-independent the same
   way: the linker appends the table of the image's 64-bit addresses, the
   start runtime applies it first, and a loader may put the Image at any

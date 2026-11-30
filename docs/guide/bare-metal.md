@@ -130,7 +130,8 @@ dyn build app --board qemu-virt-riscv64-sbi --output app.elf
 `--board NAME`, a word without `/` and without the `.dcf` suffix, picks a
 shipped board, embedded in the compiler: `qemu-virt-riscv64`,
 `qemu-virt-riscv64-sbi`, `qemu-virt-riscv32`, `qemu-mps2-an500`,
-`qemu-virt-aarch64`, `limine-x86_64` and `uefi-x86_64`. Anything else is a file.
+`qemu-virt-aarch64`, `limine-x86_64`, `uefi-x86_64` and `uefi-aarch64`. Anything else
+is a file.
 
 A board gives the target (and `--target`, if also given, must agree), the
 memory regions, where the image is linked (`image.region`, `image.address`),
@@ -526,10 +527,39 @@ largest `EfiConventionalMemory` range of the memory map, for
 `mem.set_region`), `reset` and `firmware`. Its `call2` to `call5` are
 `#asm` functions that put the arguments in `rcx`, `rdx`, `r8`, `r9` and the
 stack with 32 bytes of shadow space. The image cannot be laid out by a
-linker script. `tests/uefi.py` checks the headers, the stub and every
-relocation, and boots images linked far above RAM, which OVMF must
-relocate, under QEMU with OVMF: the start runtime's console, heap, exit
-status, panic and stack overflow, and an `efi_main` program.
+linker script.
+
+### AArch64
+
+The same on an `aarch64-none` board makes a PE32+ EFI application for ARM64
+(machine `0xaa64`, `--output BOOTAA64.EFI`), the format of EDK2's
+ArmVirtQemu (AAVMF), servers' and boards' UEFI. AArch64 firmware calls with
+AAPCS64, Dyn's own convention, so the linker's entry stub is one branch to
+the entry; base relocations are the image's 64-bit addresses, and an
+absolute address of the image built with `movz`/`movk` or a 32-bit word is
+an error. `boards/uefi-aarch64.dcf` (`--board uefi-aarch64`) runs `main`
+on the UEFI start runtime, which does what the x86-64 one does (image
+handle and system table, its own 1 MiB stack, the watchdog off, the heap
+from boot services, the console on `ConOut`, `Exit` with the status) and
+leaves the firmware's MMU, caches, FPU and exception vectors as they are:
+a fault is the firmware's to report. `heap { boot = true }` takes the boot
+services' pages when there is no devicetree. `core/arch/aarch64/uefi` is
+`core/arch/x86_64/uefi`'s interface (`firmware`, `system`, `print`,
+`largest_free`, `reset`) with direct calls; an `efi_main` program uses a
+copy of the board with `runtime = "none"` and `entry = "efi_main"`.
+
+```sh
+dyn build app --board uefi-aarch64 --output disk/EFI/BOOT/BOOTAA64.EFI
+qemu-system-aarch64 -machine virt -cpu cortex-a72 -m 512M -nographic \
+  -bios QEMU_EFI.fd -drive if=none,format=raw,file=fat:rw:disk,id=disk \
+  -device virtio-blk-device,drive=disk
+```
+
+`tests/uefi.py` checks the headers, the stub and every relocation on both
+architectures, and boots images linked far above RAM, which the firmware
+must relocate, under QEMU with OVMF and with EDK2's AArch64 `QEMU_EFI.fd`:
+the start runtime's console, heap, `firmware()`, exit status, panic and
+stack overflow, and an `efi_main` program.
 
 ## Memory
 

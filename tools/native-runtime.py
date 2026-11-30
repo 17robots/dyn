@@ -1382,12 +1382,13 @@ def main():
     valid |= {'dynrt_aarch64_none_start.o', 'dynrt_aarch64_none_release.o'}
     valid |= {'dynrt_riscv64_none_sbi_start.o', 'dynrt_riscv64_none_sbi_release.o',
               'dynrt_x86_64_none_hooks.o', 'dynrt_x86_64_none_hooks_release.o',
-              'dynrt_x86_64_uefi_start.o', 'dynrt_x86_64_uefi_release.o'}
+              'dynrt_x86_64_uefi_start.o', 'dynrt_x86_64_uefi_release.o',
+              'dynrt_aarch64_uefi_start.o', 'dynrt_aarch64_uefi_release.o'}
     if name not in valid:
         parser.error('unknown startup runtime output: ' + name)
     if 'x86_64_none' in name or 'x86_64_uefi' in name:
         target, source = 'x86_64-none', 'none_x86_64_start.S'
-    elif 'aarch64_none' in name:
+    elif 'aarch64_none' in name or 'aarch64_uefi' in name:
         target, source = 'aarch64-none', 'none_aarch64_start.S'
     elif 'nucleo_h753zi' in name:
         target, source = 'thumbv7em-none', 'none_thumbv7em_start.S'
@@ -1422,7 +1423,7 @@ def main():
         defines.add('DYN_NUCLEO_H753ZI')
     if '_hooks' in name:
         defines.add('DYN_RUNTIME_NONE')
-    if 'x86_64_uefi' in name:
+    if '_uefi' in name:
         defines.add('DYN_UEFI')
     if '_sbi' in name:
         defines.add('DYN_SUPERVISOR')

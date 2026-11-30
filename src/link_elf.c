@@ -1420,9 +1420,11 @@ static bool assign_outputs(Linker *linker) {
       text->sections[0] = first;
       break;
     }
-  /* An EFI application's entry stub ends the code. */
+  /* An EFI application's entry stub ends the code: 24 bytes on x86-64, one
+     branch on AArch64. */
   if (options && options->efi) {
-    linker->efi_stub = (LinkSection){.name = ".text", .size = 24, .align = 16, .type = SHT_PROGBITS,
+    linker->efi_stub = (LinkSection){.name = ".text", .size = linker->machine == MACHINE_AARCH64 ? 4 : 24, .align = 16,
+                                      .type = SHT_PROGBITS,
                                       .flags = SHF_ALLOC | SHF_EXEC, .live = true, .output = OUT_TEXT,
                                       .data = linker->efi_stub_bytes};
     if (!add_to_output(linker, text, &linker->efi_stub)) return false;
@@ -1996,13 +1998,15 @@ static bool relocate_aarch64(Linker *linker, LinkSection *section, LinkRela *rel
   switch (rela->type) {
   case 0: case R_AARCH64_NONE: return true;
   case R_AARCH64_ABS64:
-    if (linker->relocatable_image && !debug && !efi_fixup(linker, place, target)) return false;
+    if ((linker->relocatable_image || linker->efi_stub.size) && !debug && !efi_fixup(linker, place, target)) return false;
     write64(at, target);
     return true;
   case R_AARCH64_PREL64: write64(at, (uint64_t)relative); return true;
   case R_AARCH64_ABS32:
-    if (linker->relocatable_image && !debug && target >= linker->base && target <= linker->image_top)
-      return fail(linker, "a Linux Image relocates itself: '%s' takes a 32-bit absolute address of %s",
+    if ((linker->relocatable_image || linker->efi_stub.size) && !debug && target >= linker->base &&
+        target <= linker->image_top)
+      return fail(linker, linker->efi_stub.size ? "an EFI application is relocated: '%s' takes a 32-bit absolute address of %s"
+                                                : "a Linux Image relocates itself: '%s' takes a 32-bit absolute address of %s",
                   section->object->path, symbol ? symbol->name : "the image");
     ok = fits_signed((int64_t)target, 32) || target <= UINT32_MAX;
     write32(at, (uint32_t)target);
@@ -2047,8 +2051,11 @@ static bool relocate_aarch64(Linker *linker, LinkSection *section, LinkRela *rel
   case R_AARCH64_LD64_GOT_LO12_NC: set_bits(at, 0xfff, 10, (got & 0xfff) >> 3); break;
   default:
     if (rela->type >= R_AARCH64_MOVW_UABS_G0 && rela->type <= R_AARCH64_MOVW_UABS_G3) {
-      if (linker->relocatable_image && !debug && target >= linker->base && target <= linker->image_top)
-        return fail(linker, "a Linux Image relocates itself: '%s' builds an absolute address of %s with movz/movk",
+      if ((linker->relocatable_image || linker->efi_stub.size) && !debug && target >= linker->base &&
+          target <= linker->image_top)
+        return fail(linker, linker->efi_stub.size
+                                ? "an EFI application is relocated: '%s' builds an absolute address of %s with movz/movk"
+                                : "a Linux Image relocates itself: '%s' builds an absolute address of %s with movz/movk",
                     section->object->path, symbol ? symbol->name : "the image");
       set_bits(at, 0xffff, 5, target >> (16 * ((rela->type - R_AARCH64_MOVW_UABS_G0) / 2)));
       break;
@@ -2633,11 +2640,18 @@ static bool write_section(Linker *linker, uint8_t *at, LinkSection *section) {
 static bool write_image(Linker *linker, const char *entry_name, const Segment *segments, size_t segment_count,
                         size_t phdr_count, uint64_t header_size);
 /* The firmware enters an EFI application with the Microsoft x64
-   convention (image handle in rcx, system table in rdx; rdi and rsi
-   preserved); the stub calls entry with the System V one. */
+   convention on x86-64 (image handle in rcx, system table in rdx; rdi and
+   rsi preserved); the stub calls entry with the System V one. AArch64
+   firmware uses AAPCS64, entry's own: the stub is a branch to it. */
 static bool efi_stub(Linker *linker, const char *entry_name) {
   LinkSymbol *entry = entry_name ? symbol_find(linker, entry_name) : NULL;
   if (!entry || !entry->defined) return fail(linker, "the EFI application has no entry symbol%s%s", "", "");
+  if (linker->machine == MACHINE_AARCH64) {
+    int64_t offset = (int64_t)(symbol_address(entry) - linker->efi_stub.address);
+    if ((offset & 3) || !fits_signed(offset, 28)) return fail(linker, "the EFI entry is out of reach of its stub%s%s", "", "");
+    write32(linker->efi_stub_bytes, 0x14000000u | ((uint32_t)(offset >> 2) & 0x3ffffffu));
+    return true;
+  }
   static const uint8_t code[24] = {0x57, 0x56, 0x48, 0x83, 0xec, 0x08, 0x48, 0x89, 0xcf, 0x48, 0x89, 0xd6, 0xe8, 0, 0, 0, 0,
                                    0x48, 0x83, 0xc4, 0x08, 0x5e, 0x5f, 0xc3};
   memcpy(linker->efi_stub_bytes, code, sizeof(code));
@@ -2650,8 +2664,9 @@ static int compare_fixups(const void *a, const void *b) {
   uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
   return x < y ? -1 : x > y;
 }
-/* The image as a PE32+ EFI application: one section per load segment and
-   .reloc with a DIR64 entry for each absolute address of the image. */
+/* The image as a PE32+ EFI application (x86-64 or ARM64): one section per
+   load segment and .reloc with a DIR64 entry for each absolute address of
+   the image. */
 static bool write_efi_image(Linker *linker, const uint8_t *image, const Segment *segments, size_t count) {
   enum { FileAlign = 512, SectionAlign = 4096 };
   uint64_t base = linker->base - SectionAlign;
@@ -2720,7 +2735,7 @@ static bool write_efi_image(Linker *linker, const uint8_t *image, const Segment 
   write32(pe + 0x3c, 64);
   memcpy(pe + 64, "PE\0\0", 4);
   uint8_t *coff = pe + 68;
-  write16(coff, 0x8664);
+  write16(coff, linker->machine == MACHINE_AARCH64 ? 0xaa64 : 0x8664);
   write16(coff + 2, (uint16_t)sections);
   write16(coff + 16, 240);
   write16(coff + 18, 0x0022); /* executable, large address aware */

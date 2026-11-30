@@ -416,9 +416,12 @@ int dyn_link_executable_objects(const DynContext *context,
     snprintf(bare_runtime, sizeof(bare_runtime), "%s%s.o", base,
              board->runtime_none ? (release ? "_hooks_release" : "_hooks") : (release ? "_release" : "_start"));
     runtime_name = bare_runtime;
-    /* x86_64-none's start runtime is UEFI's: an EFI image with runtime "dyn". */
+    /* An EFI image with runtime "dyn" starts with the UEFI start runtime
+       (x86_64-none's only one). */
     if (board->efi_image && !board->runtime_none)
-      runtime_name = release ? "dynrt_x86_64_uefi_release.o" : "dynrt_x86_64_uefi_start.o";
+      runtime_name = !strcmp(board->target, "aarch64-none")
+                         ? (release ? "dynrt_aarch64_uefi_release.o" : "dynrt_aarch64_uefi_start.o")
+                         : (release ? "dynrt_x86_64_uefi_release.o" : "dynrt_x86_64_uefi_start.o");
   }
   if (snprintf(runtime, sizeof(runtime), "%s/%s", executable, runtime_name) >=
       (int)sizeof(runtime))
@@ -487,12 +490,22 @@ int dyn_link_executable_objects(const DynContext *context,
   for (size_t i = 0; builtin && i < link_input_count; ++i)
     builtin = dyn_link_elf_supported(link_inputs[i]);
   if (builtin) {
-    const char **inputs = calloc(object_count + link_input_count + 2, sizeof(*inputs));
+    const char **inputs = calloc(object_count + link_input_count + 3, sizeof(*inputs));
     if (!inputs)
       return 2;
     size_t input_count = 0;
     inputs[input_count++] = runtime;
     inputs[input_count++] = support;
+    /* The UEFI start runtime's firmware calls: only in EFI images on it. */
+    char uefi_support[4096 + 64];
+    if (board && board->efi_image && !board->runtime_none) {
+      const char *name = !strcmp(board->target, "aarch64-none") ? "dynrt_aarch64_uefi_support.o"
+                                                                 : "dynrt_x86_64_uefi_support.o";
+      snprintf(uefi_support, sizeof(uefi_support), "%s/%s", executable, name);
+      if (access(uefi_support, R_OK))
+        snprintf(uefi_support, sizeof(uefi_support), "%s/../lib/dyn/%s", executable, name);
+      inputs[input_count++] = uefi_support;
+    }
     for (size_t i = 0; i < object_count; ++i)
       inputs[input_count++] = object_paths[i];
     for (size_t i = 0; i < link_input_count; ++i)

@@ -1,8 +1,9 @@
 #target(kernel: none, arch: aarch64)
 // heap.boot on AArch64: the largest RAM range of the devicetree the
 // loader passed in x0, or QEMU put at the start of RAM (dyn_boot_dtb), that
-// the image, the stack, the blob and reserved memory leave free. Empty
-// without a devicetree.
+// the image, the stack, the blob and reserved memory leave free. Without a
+// devicetree, what the start runtime found: under UEFI the pages boot
+// services gave (dyn_memory_start and dyn_memory_end), else nothing.
 use fdt "core/embedded/fdt"
 
 extern boot_dtb "dyn_boot_dtb": usize
@@ -12,7 +13,7 @@ extern stack_bottom "__dyn_stack_bottom": u8
 extern stack_top "__dyn_stack_top": u8
 
 fn boot_region() BootRegion {
-  tree := fdt.open(boot_dtb) catch { return BootRegion{ start: 0, end: 0 } }
+  tree := fdt.open(boot_dtb) catch { return BootRegion{ start: memory_start(), end: memory_end() } }
   image := #cast(u64, #cast(usize, &image_start))
   stack := #cast(u64, #cast(usize, &stack_bottom))
   taken: [2]fdt.Reg = [

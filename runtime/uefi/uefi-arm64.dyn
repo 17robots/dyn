@@ -1,0 +1,11 @@
+#target(kernel: none, arch: aarch64)
+// function(a, b, c, d): AArch64 UEFI firmware takes AAPCS64, Dyn's own
+// convention, so a firmware function is called as it is.
+fn uefi_call4(function: usize, a: usize, b: usize, c: usize, d: usize) usize {
+  call := #cast(fn(usize, usize, usize, usize) usize, function)
+  return call(a, b, c, d)
+}
+fn uefi_call5(function: usize, a: usize, b: usize, c: usize, d: usize, e: usize) usize {
+  call := #cast(fn(usize, usize, usize, usize, usize) usize, function)
+  return call(a, b, c, d, e)
+}
