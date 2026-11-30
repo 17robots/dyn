@@ -8,6 +8,9 @@ language in one sitting. Then read [idiomatic Dyn](guide/idiomatic-dyn.md) and k
 pages at hand. `dyn docs std/<module>` prints any module's declarations and
 contracts straight from the source.
 
+[The Dyn Book](book/README.md) follows the same projects chapter by chapter, then builds a
+web service and a kernel; examples/08-site builds it as a site.
+
 ## Writing Dyn
 
 - [Idiomatic Dyn](guide/idiomatic-dyn.md): how to write clear, correct Dyn

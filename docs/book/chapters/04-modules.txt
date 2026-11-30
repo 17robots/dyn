@@ -1,0 +1,59 @@
+Chapter 04: Modules, enums and your own errors
+
+Built on examples/03-todo, a task list saved to a file.
+
+# The ideas
+- every .dyn file in a directory shares one namespace; split a module into files by topic
+- an enum names a closed set of values; case checks that every one is handled
+- case on text compares bytes, and _ takes everything else
+- your own error enum says what went wrong in your terms; !(A | B) fails with either
+- .Variant is enough wherever one enum is expected
+
+```dyn
+use "core/parse"
+use "heap/io"
+
+enum Command {
+  Add,
+  Done,
+  List,
+}
+
+enum CommandErr {
+  Unknown,
+  BadNumber,
+}
+
+fn command(word: []const u8) Command!CommandErr {
+  case word {
+    "add" => { return .Add }
+    "done" => { return .Done }
+    "list" => { return .List }
+    _ => { fail .Unknown }
+  }
+}
+
+fn task_number(text: []const u8) u32!CommandErr {
+  return parse.value<u32>(text) catch { fail .BadNumber }
+}
+
+fn main() {
+  which := command("done") catch {
+    io.eprintln("todo: unknown command")
+    return
+  }
+  number := task_number("2") catch 0
+  case which {
+    .Add => { io.println("add") }
+    .Done => { io.println("done {}", number) }
+    .List => { io.println("list") }
+  }
+}
+```
+
+# Read the code
+examples/03-todo keeps tasks in task.dyn and the file format in store.dyn. Saving writes a new file and renames it over the old one, so a crash never leaves half a list.
+
+# Try it
+- Add a due date to each task and sort the list by it.
+- Give StoreErr a variant for a duplicate task.

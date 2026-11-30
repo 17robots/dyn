@@ -1,0 +1,27 @@
+Chapter 01: Getting started
+
+Dyn is a small systems language: explicit memory, failure as a value, no hidden costs, and a batteries-included standard library. This book builds real programs, one chapter at a time. Every program in it is compiled by the release it describes, so what you read here builds.
+
+# Install
+Pin a release with mise (mise.example.toml in the compiler repository has the current version and checksums), run mise install, and check it with dyn version. Restart your editor's language server after an upgrade.
+
+# The first program
+A directory is a module, and a program's entry point is fn main in main.dyn. Save this as hello/main.dyn:
+
+```dyn
+use "heap/io"
+
+fn main() {
+  io.println("Hello, {}!", "Dyn")
+}
+```
+
+Then run it with dyn run hello. The commands you use every day:
+- dyn run DIR builds and runs; arguments after -- go to the program
+- dyn build DIR --output NAME makes an executable; add --release to optimize
+- dyn check DIR and dyn vet DIR find mistakes without building
+- dyn fmt DIR lays code out the one way Dyn code is written
+- dyn docs heap/io prints any module's API
+
+# How the book is laid out
+Chapters 2 to 10 follow the programs in examples/, from Conway's Game of Life to a multi-threaded prime counter. Chapter 11 builds a web service on the route table, chapter 12 a kernel that boots under QEMU, and chapter 13 covers the tools around the code. Each chapter names the example it is built on: read it next to the chapter, run it, and try its exercises.

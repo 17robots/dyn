@@ -1,0 +1,56 @@
+Chapter 03: Files, arguments and failure
+
+Built on examples/02-wordcount, a wc clone that streams any file through one buffer on the stack.
+
+# The ideas
+- process.start gives the arguments and an arena for the whole program
+- a call that can fail returns T!E; try passes the failure up, catch handles it
+- io.Reader is the seam every input shares: a file, standard input, a socket
+- defer runs when the function returns, however it returns
+- main may return an i32, the process's exit code
+
+```dyn
+use "heap/io"
+use "std/fs"
+use "std/process"
+
+fn count_lines(name: []const u8) u64!io.IoErr {
+  file := try fs.open(name)
+  defer fs.close(&file)
+  chunk: [4096]u8
+  lines: u64 = 0
+  for {
+    count := try io.read(fs.reader(&file), chunk[..])
+    if count == 0 { break }
+    for byte in chunk[..count] {
+      if byte == '\n' {
+        lines += 1
+      }
+    }
+  }
+  return lines
+}
+
+fn main() i32 {
+  program := process.start()
+  status: i32 = 0
+  for name in program.args[1..] {
+    lines := count_lines(name) catch err {
+      io.eprintln("lines: {}: {}", name, err)
+      status = 1
+      continue
+    }
+    io.println("{} {}", lines, name)
+  }
+  return status
+}
+```
+
+A missing file prints lines: missing.txt: not found and the program goes on to the next one. The error is an io.IoErr value: print it, compare it, or case on it.
+
+# Read the code
+examples/02-wordcount counts lines, words, characters and bytes chunk by chunk, keeping the state that crosses a chunk boundary in a struct. Its rows are written into a fmt.Buffer, which keeps its overflow so one check at the end is enough.
+
+# Try it
+- Add a -l flag that prints only line counts.
+- Read standard input when the only argument is -.

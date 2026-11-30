@@ -23,6 +23,14 @@ rewrites `std/sync` atomic operations to `core/sync/atomic` with
 
 ### Bare metal and OS development
 
+- Docs: the Dyn Book, `docs/book`: thirteen chapters built on the examples,
+  a web service on the route table and a kernel from
+  `projects/kernel-eval-v4`, written in the page format of `examples/08-site`
+  (which now has fenced code blocks) and built by it
+  (`python3 docs/book/build.py`). `tests/book.py` builds every sample in
+  debug and release, bare-metal ones for their target or board. A GitHub
+  Pages workflow, `docs/book/pages.yml`, is kept out of `.github/workflows`
+  until Pages is turned on.
 - Fix: release builds could keep a value in a register an `#asm` block
   writes. The SSA backend picks an operand's register a second time just
   before allocation (preferring the one a parameter arrives in), but the

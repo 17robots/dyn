@@ -1,0 +1,65 @@
+Chapter 10: Threads and atomics
+
+Built on examples/09-primes, a prime counter that shares work between threads without a lock.
+
+# The ideas
+- thread.spawn takes a typed context: the entry is fn(*C) isize and the context a *C
+- each worker owns its own struct; only join makes its results safe to read
+- core/sync/atomic cells change in one indivisible step, and every operation names its ordering
+- Relaxed is enough for a counter that only hands out numbers; SeqCst is the strongest and the default to reach for when in doubt; Acquire and Release pair up to publish data
+
+```dyn
+use "core/sync/atomic"
+use "heap/io"
+use "heap/mem"
+use "std/process"
+use "std/thread"
+
+struct Shared {
+  next: atomic.AtomicU64,
+  done: atomic.AtomicU32,
+}
+
+struct Worker {
+  shared: *Shared,
+  taken: u64,
+}
+
+fn work(w: *Worker) isize {
+  for {
+    ticket := atomic.fetch_add_u64(&w.shared.next, 1, atomic.Relaxed)
+    if ticket >= 1000 { break }
+    w.taken += 1
+  }
+  _ = atomic.fetch_add_u32(&w.shared.done, 1, atomic.Release)
+  return 0
+}
+
+fn main() {
+  program := process.start()
+  shared: Shared
+  workers: [4]Worker
+  threads: [4]*thread.Thread
+  for i in 0..4 {
+    workers[i].shared = &shared
+    threads[i] = thread.spawn_with_size(program.arena, 64 * mem.KiB, work, &workers[i]) catch {
+      #panic("cannot start a thread")
+    }
+  }
+  total: u64 = 0
+  for i in 0..4 {
+    thread.join(threads[i]) catch {
+      #panic("cannot join a thread")
+    }
+    total += workers[i].taken
+  }
+  io.println("{} tickets, {} workers done", total, atomic.load_u32(&shared.done, atomic.Acquire))
+}
+```
+
+# Read the code
+examples/09-primes cuts the numbers into blocks and lets each worker take the next block from one atomic counter, so a fast worker simply takes more. The atomics are #asm in core/sync/atomic, one file per architecture; a release build folds the ordering, so a Relaxed add on x86_64 is one lock xadd.
+
+# Try it
+- Time the program with 1, 2, 4 and 8 workers.
+- Replace the counter with a fixed split and compare the times.
