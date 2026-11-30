@@ -210,20 +210,39 @@ fn main() {
   repeats := parse.value<usize>(program.args[4]) catch 1
   classes := mem_classes(samples)
   if samples > times.len { #panic("too many samples") }
-  fixed: [64]u8
+  fixed_secret: [64]u8
+  fixed_other: [64]u8
   prepare(name, 0)
   for i in 0..64 {
-    fixed[i] = secret[i]
+    fixed_secret[i] = secret[i]
+    fixed_other[i] = other[i]
   }
+  drawn_secret: [64]u8
+  drawn_other: [64]u8
   for s in 0..samples {
     // Class 1: a random secret; an equality's operands then differ at the
-    // first byte and an open's wrong tag byte moves.
+    // first byte and an open's wrong tag byte moves. Both classes do the
+    // same work before the clock starts, and only the buffer they copy from
+    // differs: work that one class alone does just before the clock shows up
+    // in a short call's timing as a difference between the classes.
     prepare(name, 4)
+    for i in 0..64 {
+      drawn_secret[i] = secret[i]
+      drawn_other[i] = other[i]
+    }
+    source_secret := drawn_secret[..]
+    source_other := drawn_other[..]
     if classes[s] == 0 {
-      for i in 0..64 {
-        secret[i] = fixed[i]
-        other[i] = fixed[i]
-      }
+      source_secret = fixed_secret[..]
+      source_other = fixed_other[..]
+    }
+    for i in 0..64 {
+      secret[i] = source_secret[i]
+      other[i] = source_other[i]
+    }
+    // The text to decode comes from this class's secret.
+    if name == 15 {
+      _ = base64.encode_to(encoded[..], secret[..48])
     }
     start := time.monotonic()
     for r in 0..repeats {
