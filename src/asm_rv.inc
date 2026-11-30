@@ -401,7 +401,7 @@ static bool rv_match_common(const AsmEntry *e, AsmInstruction *in, const AsmHole
       if (op->disp_hole < 0 && !fits_signed(op->imm, 12)) return false;
       break;
     case 'b': case 'J':
-      if (op->kind == ASM_OPERAND_LABEL) break;
+      if (op->kind == ASM_OPERAND_LABEL || (in->file && op->kind == ASM_OPERAND_SYMBOL)) break;
       return false;
     case 'R':
       if ((op->kind == ASM_OPERAND_SYMBOL || op->kind == ASM_OPERAND_SPECIAL) && !strcmp(op->symbol, "rtz")) break;
@@ -520,6 +520,13 @@ static bool rv_encode_common(const AsmInstruction *in, const AsmHoleValue *v, in
     emit32(out, op | (uint32_t)rv_reg_of(&o[0], v) << 7 | ((uint32_t)rv_imm_of(&o[1], v) & 0xfffff) << 12);
     return true;
   case RV_BRANCH: case RV_P_BSWAP: case RV_P_BZ: {
+    const AsmOperand *target = &o[e->format == RV_P_BZ ? 1 : 2];
+    if (target->kind == ASM_OPERAND_SYMBOL) {
+      /* A .S file's branch to a symbol: a relocation fills the offset. */
+      if (!fixup(out, (uint32_t)out->count, ASM_RELOC_RV_BRANCH, target->symbol, target->addend)) return false;
+      label = 0;
+      label_known = true;
+    }
     if (!label_known) {
       snprintf(error, capacity, "line %u: %s needs a label in the block", in->line, e->mnemonic);
       return false;
@@ -544,6 +551,12 @@ static bool rv_encode_common(const AsmInstruction *in, const AsmHoleValue *v, in
   }
   case RV_JAL: case RV_P_J: case RV_P_JAL1: {
     unsigned rd = e->format == RV_JAL ? (unsigned)rv_reg_of(&o[0], v) : e->format == RV_P_JAL1 ? 1 : 0;
+    const AsmOperand *target = &o[e->format == RV_JAL ? 1 : 0];
+    if (target->kind == ASM_OPERAND_SYMBOL) {
+      if (!fixup(out, (uint32_t)out->count, ASM_RELOC_RV_JAL, target->symbol, target->addend)) return false;
+      label = 0;
+      label_known = true;
+    }
     if (!label_known || !fits_signed(label, 21)) {
       snprintf(error, capacity, "line %u: %s needs a label in the block within range", in->line, e->mnemonic);
       return false;

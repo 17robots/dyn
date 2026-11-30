@@ -1,7 +1,8 @@
 /* Assembles lines from stdin with the built-in assembler (tests/assembler.py):
      asm-tool ARCH          one instruction per line -> "hex bytes" or "error: ..."
      asm-tool ARCH -d       hex bytes per line -> disassembly, or "?" when unknown
-     asm-tool ARCH -l       prints every table entry: mnemonic pattern access */
+     asm-tool ARCH -l       prints every table entry: mnemonic pattern access
+     asm-tool ARCH -f IN.S OUT.o [FLAGS]   assembles a .S file into an object */
 #include "asm.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,6 +13,26 @@ int main(int argc, char **argv) {
   AsmArch arch = asm_arch_for(argv[1]);
   if (arch == ASM_ARCH_COUNT) return 2;
   bool decode = argc > 2 && !strcmp(argv[2], "-d"), list = argc > 2 && !strcmp(argv[2], "-l");
+  if (argc > 4 && !strcmp(argv[2], "-f")) {
+    FILE *in = fopen(argv[3], "rb");
+    if (!in) return 2;
+    static char text[1 << 22];
+    size_t length = fread(text, 1, sizeof(text), in);
+    fclose(in);
+    unsigned char *object;
+    size_t size;
+    char error[512];
+    uint32_t flags = argc > 5 ? (uint32_t)strtoul(argv[5], NULL, 0) : 0;
+    if (!asm_assemble_file(arch, flags, argv[3], text, length, &object, &size, error, sizeof(error))) {
+      fprintf(stderr, "%s\n", error);
+      return 1;
+    }
+    FILE *out = fopen(argv[4], "wb");
+    if (!out || fwrite(object, 1, size, out) != size) return 2;
+    fclose(out);
+    free(object);
+    return 0;
+  }
   if (list) {
     for (size_t i = 0; i < asm_table_size(arch); ++i) {
       const AsmEntry *e = asm_table_entry(arch, i);

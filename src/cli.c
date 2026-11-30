@@ -34,7 +34,7 @@ void dyn_cli_help(const char *command) {
       "  --iterations <count>  (iteration count for dyn bench / dyn fuzz)\n"
       "  --sample-profile <text profile>  (release builds only)\n"
       "  --backend <auto|native>  independent code generator\n"
-      "  --link <object-archive-or-so>  (repeatable explicit FFI input)\n"
+      "  --link <object-archive-so-or-.S>  (repeatable explicit FFI input; .S/.s files use the built-in assembler)\n"
       "  --board <file.dcf>  (bare metal: memory layout, runtime and section placement)\n"
       "  --runtime <dyn|none>  (bare metal: Dyn's start runtime, or none and the board's entry)\n"
       "  --linker-script <file>  (bare metal: link with ld.lld and this script instead)\n"

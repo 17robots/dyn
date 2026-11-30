@@ -14,6 +14,16 @@ servers so they pick up the new `dyn`.
 
 ## Unreleased
 
+- `--link file.S` (or `.s`) assembles the file with the built-in assembler
+  that `#asm` uses and links the object, on every target with an assembler
+  (x86_64 in Intel syntax, AArch64, RISC-V, Thumb), so no external
+  assembler is needed. Labels, GNU local labels, `.text`/`.data`/`.bss`/
+  `.section`, `.globl`, `.align`/`.p2align`/`.balign`, `.byte` to `.quad`,
+  `.ascii`/`.asciz`, `.zero`/`.space`/`.fill`, `.incbin` (relative to the
+  file), `.equ`/`.set` (folded into instruction operands) and label
+  differences are supported; there is no C preprocessor and no macros, and
+  both are errors. Errors give the `.S` file's line. See "Assembly files"
+  in the bare-metal guide.
 - `export fn local "symbol"(params) Result { body }` defines a Dyn function
   under an exact, global linker symbol, the mirror of `extern fn`: assembly,
   C, a trap vector or a loader can call it by name. It is always emitted,

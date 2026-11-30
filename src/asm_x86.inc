@@ -494,7 +494,7 @@ static bool x86_match(const AsmEntry *e, AsmInstruction *in, const AsmHoleInfo *
       return false;
     }
     case 'J':
-      if (op->kind == ASM_OPERAND_LABEL) break;
+      if (op->kind == ASM_OPERAND_LABEL || (in->file && op->kind == ASM_OPERAND_SYMBOL)) break;
       return false;
     case 'L':
       if (op->kind == ASM_OPERAND_SYMBOL) break;
@@ -720,6 +720,17 @@ static bool x86_encode_into(const AsmInstruction *in, const AsmHoleValue *v, int
     return true;
   }
   case X_JCC: case X_JMP: {
+    if (o[0].kind == ASM_OPERAND_SYMBOL) {
+      /* A .S file's jump to a symbol: the rel32 form and a relocation. */
+      if (e->format == X_JMP) emit_byte(out, 0xe9);
+      else {
+        emit_byte(out, 0x0f);
+        emit_byte(out, e->opcode + 0x10);
+      }
+      fixup(out, (uint32_t)out->count, ASM_RELOC_X86_PLT32, o[0].symbol, o[0].addend - 4);
+      emit32(out, 0);
+      return true;
+    }
     if (!label_known) {
       snprintf(error, capacity, "line %u: %s needs a label in the block", in->line, e->mnemonic);
       return false;
@@ -759,6 +770,7 @@ static bool x86_encode(const AsmInstruction *in, const AsmHoleValue *v, int64_t 
 static size_t x86_size(const AsmInstruction *in, const AsmHoleValue *v, int64_t distance, bool known) {
   (void)known;
   if (in->entry->format == X_JCC || in->entry->format == X_JMP) {
+    if (in->operands[0].kind == ASM_OPERAND_SYMBOL) return in->entry->format == X_JMP ? 5 : 6;
     /* distance is from this instruction's start to the label */
     if (distance == 0 || (distance - 2 >= -128 && distance - 2 <= 127)) return 2;
     return in->entry->format == X_JMP ? 5 : 6;

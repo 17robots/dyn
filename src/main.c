@@ -10,6 +10,7 @@
 #include "native_cpu.h"
 #include "native_asm.h"
 #include "link_elf.h"
+#include "asm.h"
 #include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -768,6 +769,75 @@ static int select_board(DynOptions *options, DynBoard *board) {
   return 0;
 }
 
+/* --link FILE.S (or .s): the built-in assembler writes an object, which
+   replaces the input. Its name in the temporary directory is the hash of
+   its bytes, so caches keyed on link inputs see .incbin'd files too. */
+static int assemble_link_inputs(DynOptions *options, const DynTarget *target) {
+  static char *objects[64];
+  static size_t object_count;
+  for (size_t i = 0; i < options->explicit_link_input_count; ++i) {
+    const char *input = options->link_inputs[i];
+    size_t length = strlen(input);
+    if (length < 3 || input[length - 2] != '.' || (input[length - 1] != 'S' && input[length - 1] != 's')) continue;
+    AsmArch arch = target ? asm_arch_for(target->arch) : ASM_ARCH_COUNT;
+    if (arch == ASM_ARCH_COUNT) {
+      fprintf(stderr, "%s: error: the built-in assembler has no %s instructions\n", input, target ? target->arch : "target");
+      return 2;
+    }
+    FILE *in = fopen(input, "rb");
+    if (!in) {
+      fprintf(stderr, "error: cannot read '%s'\n", input);
+      return 2;
+    }
+    char *text = NULL;
+    size_t size = 0, capacity = 0;
+    for (;;) {
+      if (size == capacity) {
+        capacity = capacity ? capacity * 2 : 65536;
+        char *grown = realloc(text, capacity);
+        if (!grown) break;
+        text = grown;
+      }
+      size_t got = fread(text + size, 1, capacity - size, in);
+      if (!got) break;
+      size += got;
+    }
+    fclose(in);
+    /* e_flags the linker checks: RISC-V's float ABI, Arm EABI 5. */
+    bool soft = !strcmp(target->abi, "ilp32");
+    uint32_t flags = arch == ASM_RISCV64 || arch == ASM_RISCV32 ? (soft && arch == ASM_RISCV32 ? 0u : 4u)
+                     : arch == ASM_THUMB ? 0x05000000u : 0u;
+    unsigned char *object = NULL;
+    size_t object_size = 0;
+    char error[1024];
+    bool ok = text && asm_assemble_file(arch, flags, input, text, size, &object, &object_size, error, sizeof(error));
+    free(text);
+    if (!ok) {
+      fprintf(stderr, "%s\n", text ? error : "error: out of memory");
+      return 2;
+    }
+    uint64_t hash = 1469598103934665603ull;
+    for (size_t k = 0; k < object_size; ++k) hash = (hash ^ object[k]) * 1099511628211ull;
+    const char *root = getenv("TMPDIR");
+    if (!root) root = "/tmp";
+    char path[4096];
+    snprintf(path, sizeof(path), "%s/dyn-asm-%016llx.o", root, (unsigned long long)hash);
+    FILE *out = fopen(path, "wb");
+    ok = out && fwrite(object, 1, object_size, out) == object_size;
+    if (out && fclose(out)) ok = false;
+    free(object);
+    if (!ok || object_count == sizeof(objects) / sizeof(*objects)) {
+      fprintf(stderr, "error: cannot write the object for '%s'\n", input);
+      return 2;
+    }
+    objects[object_count] = strdup(path);
+    if (!objects[object_count]) return 2;
+    options->link_inputs[i] = objects[object_count++];
+    if (options->verbose) fprintf(stderr, "+ (built-in) assemble %s -o %s\n", input, path);
+  }
+  return 0;
+}
+
 static int execute_command(DynOptions *options, const char *compiler) {
   DynWork work = {.remaining = options->max_work};
   unsigned vet_findings = 0;
@@ -780,6 +850,8 @@ static int execute_command(DynOptions *options, const char *compiler) {
   int board_status = select_board(options, &board);
   if (board_status) return board_status;
   const DynTarget *selected_target = dyn_target_find(options->target);
+  int assembled = assemble_link_inputs(options, selected_target);
+  if (assembled) return assembled;
   if (selected_target && (options->optimization.no_float || (options->optimization.board && board.supervisor))) {
     no_float_target = *selected_target;
     no_float_target.no_float = options->optimization.no_float;

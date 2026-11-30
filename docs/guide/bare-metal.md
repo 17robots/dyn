@@ -480,9 +480,73 @@ its own script, or pass `--linker-script`. What the compiler guarantees:
 supervisor kernel on OpenSBI and an x86_64 kernel booted by Limine built
 this way: each is `dyn build kernel --board board.dcf`, with no linker
 script; the x86_64 kernel has no assembly at all, and the riscv64 one only a
-`.incbin` of its user program. `projects/kernel-eval-v2` is the earlier
+`.incbin` of its user program, which `--link` assembles (see [Assembly
+files](#assembly-files)). `projects/kernel-eval-v2` is the earlier
 version, with a start file, trap entry and CPU helpers in assembly and its
 own linker scripts.
+
+## Assembly files
+
+`--link start.S` (or `.s`) assembles the file with Dyn's built-in assembler,
+the one `#asm` uses, and links the object; no external assembler is
+involved on any target. The syntax is the GNU assembler's, with x86_64 in
+Intel syntax (`.intel_syntax noprefix` is accepted, AT&T is an error):
+
+```asm
+.equ FRAME, 16
+.section .text.boot, "ax"
+.globl _start
+_start:
+  la sp, __dyn_stack_top
+  addi sp, sp, -FRAME
+  call kernel_main
+1: wfi
+  j 1b
+
+.section .rodata
+.globl user_image, user_image_size
+user_image: .incbin "../out/user.elf"
+user_end:
+.p2align 2
+user_image_size: .word user_end - user_image
+```
+
+- **Statements.** Named labels, GNU local labels (`1:`, `1b`, `1f`),
+  `//` and `/* */` comments and the architecture's comment character (`#`
+  on x86_64 and RISC-V, `@` on Thumb), `;` between statements.
+- **Sections.** `.text`, `.data`, `.bss`, `.rodata`, `.section name[,
+  "awx"[, @progbits|@nobits]]`, `.pushsection`/`.popsection`, `.previous`.
+  A section with another name and no flags is allocated read-only data.
+- **Symbols.** `.globl`/`.global`, `.weak`, `.local`, `.hidden`, `.type`
+  (`@function`, `@object`), `.size` (a constant or `. - name`), and
+  `.thumb_func` on Thumb. A name the file uses but does not define is an
+  undefined symbol for the link: a Dyn `export fn`, a Dyn function by its
+  dotted name in quotes (`call "drivers.uart.init"`), or another object's.
+- **Data.** `.byte`, `.2byte`/`.short`/`.half`, `.4byte`/`.long`/`.int`,
+  `.8byte`/`.quad`/`.dword`, `.word` (2 bytes on x86_64, 4 elsewhere, as
+  GNU), `.ascii`, `.asciz`/`.string`, `.zero`, `.space`/`.skip` with a fill,
+  `.fill`, and `.incbin "file"[, skip[, count]]`. A value is a constant, a
+  symbol plus or minus a constant (an address, relocated), or the
+  difference of two labels of one section.
+- **Alignment.** `.p2align`, `.balign` and `.align` (bytes on x86_64, a
+  power of two elsewhere, as GNU). Code is padded with no-ops.
+- **Constants.** `.equ`/`.set name, value` and `name = value`. In
+  instructions a constant's name becomes its value and constant arithmetic
+  folds, so `sd ra, 8*1(sp)` and `[rbp - FRAME]` work.
+- **Branches.** A branch to a label of the same section is resolved by the
+  assembler (x86_64 takes the 2-byte form when it reaches); a call, an
+  address or a jump elsewhere is a relocation.
+
+There is no C preprocessor and there are no macros: a `#include`/`#define`
+line, `.macro`, `.rept`, `.if` and `.include` are errors that say so, and
+an unknown directive is an error. `.cfi_*`, `.file`, `.ident`, `.option`,
+`.attribute` and the Arm `.syntax unified`/`.arch`/`.fpu` notes are accepted
+and change nothing (no unwind information is written). `.incbin` names are
+relative to the `.S` file's own directory, not the current directory as in
+GNU `as`. Errors give the file and line. RISC-V relocation operators
+(`%hi`, `%lo`, `%pcrel_hi`) are not supported: use `la`, `li` and `call`.
+`tests/asm-files.py` assembles a file for each architecture and compares
+the code and data with Clang's.
 
 ## Code without floating point
 

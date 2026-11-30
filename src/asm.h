@@ -16,7 +16,12 @@ typedef enum { ASM_X86_64, ASM_AARCH64, ASM_RISCV64, ASM_RISCV32, ASM_THUMB, ASM
 enum { ASM_CLASS_NONE, ASM_CLASS_GPR, ASM_CLASS_FPR, ASM_CLASS_CONTROL, ASM_CLASS_SYSTEM };
 /* Operand kinds after parsing. A hole is a "{}" the compiler fills. */
 enum { ASM_OPERAND_NONE, ASM_OPERAND_REG, ASM_OPERAND_IMM, ASM_OPERAND_MEM, ASM_OPERAND_SYMBOL,
-       ASM_OPERAND_LABEL, ASM_OPERAND_HOLE, ASM_OPERAND_SPECIAL };
+       ASM_OPERAND_LABEL, ASM_OPERAND_HOLE, ASM_OPERAND_SPECIAL,
+       /* Pseudo instructions of a .S file (entry NULL): bytes (imm: offset in
+          the block's data, addend: size; or a symbol's address with
+          operands[1].imm its addend), a fill (imm: byte, addend: size) and an
+          alignment (imm: bytes, reg: 1 for code, addend: fill byte). */
+       ASM_OPERAND_DATA, ASM_OPERAND_FILL, ASM_OPERAND_ALIGN };
 /* What an operand position does: read, write or both. */
 enum { ASM_ACCESS_NONE = 0, ASM_ACCESS_READ = 1, ASM_ACCESS_WRITE = 2, ASM_ACCESS_READ_WRITE = 3 };
 /* Memory effect of an instruction. */
@@ -73,6 +78,7 @@ typedef struct {
   uint8_t count;
   bool lock;            /* x86 lock prefix */
   bool wide;            /* Thumb .w: the 32-bit encoding */
+  bool file;            /* from a .S file: a jump may name a symbol */
   uint32_t line;        /* 1-based line in the block or file */
 } AsmInstruction;
 
@@ -104,6 +110,7 @@ typedef struct {
   uint8_t memory;
   bool ends_flow;           /* the last instruction ends control flow */
   bool has_call, writes_sp, jumps_out;
+  const unsigned char *data; /* A .S section's bytes for its DATA items. */
   char error[256];
   uint32_t error_line;
   /* A width mismatch: the hole, the width the instruction needs, its mnemonic. */
@@ -160,4 +167,12 @@ size_t asm_table_size(AsmArch arch);
 const AsmEntry *asm_table_entry(AsmArch arch, size_t index);
 /* The stack pointer's register number. */
 int asm_stack_pointer(AsmArch arch);
+/* Assembles a .S file (docs/guide/bare-metal.md "Assembly files"): labels,
+   instructions and the common directives, no C preprocessor and no macros.
+   Writes an ELF relocatable object (ELF32 for riscv32 and Thumb) with the
+   given e_flags to *object (free() it). On failure returns false with
+   "path:line: error: message" in error. .incbin names are relative to the
+   file's directory. */
+bool asm_assemble_file(AsmArch arch, uint32_t elf_flags, const char *path, const char *text, size_t length,
+                       unsigned char **object, size_t *object_size, char *error, size_t capacity);
 #endif
