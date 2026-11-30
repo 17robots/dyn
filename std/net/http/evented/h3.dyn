@@ -24,7 +24,8 @@ pub struct QuicIo { count: usize, status: QuicStatus }
 // An accepted stream; unidirectional streams carry control and QPACK data.
 pub struct QuicStream { handle: rawptr, id: u64, unidirectional: bool }
 
-// A QUIC server stack, like Transport for TLS. Handles are opaque; every
+// Experimental: outside the freeze. A QUIC server stack, like Transport for
+// TLS. Handles are opaque; every
 // call runs on the worker that owns the listener, and nothing blocks.
 pub struct Quic {
   data: rawptr,
@@ -143,7 +144,8 @@ pub struct Http3 {
   stop: fn(*Worker),
 }
 
-// HTTP/3 for Config.http3, on a UDP socket at the TCP listener's address.
+// Experimental: outside the freeze. HTTP/3 for Config.http3, on a UDP socket
+// at the TCP listener's address.
 // Needs Config.http2 (QUIC connections use its state blocks and request
 // slots) and Config.quic.
 pub fn http3() Http3 {

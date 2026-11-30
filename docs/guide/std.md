@@ -9,8 +9,9 @@ search for a word finds the function that does it.
 ## Conventions
 
 - **No hidden allocation.** A function that needs memory takes a `*mem.Arena`
-  or a caller slice. Arena pushes panic when exhausted; caller-slice functions report `Capacity` with the exact
-  size `required`. See [memory](memory.md) and
+  or a caller slice. Arena pushes panic when exhausted; a caller slice that is
+  too short fails with `io.IoErr.Capacity`, and the function's comment says
+  how large it must be. See [memory](memory.md) and
   [buffer contracts](buffer-contracts.md).
 - **Borrowing is the default.** Returned slices borrow the input, the caller's
   buffer or the arena, as each function's comment says. Reader-backed scanners
@@ -32,9 +33,11 @@ search for a word finds the function that does it.
   cipher fails with a bare `!`. Builders into fixed storage keep their first
   overflow and fail once at `finish`. Scanners and readers that fail stay
   failed.
-  Predicates return `bool`, and end of input is an ordinary result. A
-  migrated lookup fails with `NotFound` when the value is missing, so an
-  optional value reads as `http.request_header(request, "x-tag") catch ""`.
+  Predicates return `bool`, and end of input is an ordinary result
+  (`state.ended`). A lookup fails with `NotFound` when the value is missing;
+  where a missing value is normal, an `X_or(..., fallback)` form returns the
+  fallback and still fails on malformed input (`http.form_or`,
+  `process.environment_or`).
 - **One place for byte search.** `core/bytes` owns `equal`, `find`,
   `find_byte`, `find_last`, `find_last_byte`, `contains`, `starts_with` and
   `ends_with`, and the allocation-free text helpers: `trim`, `strip_prefix`,
@@ -50,8 +53,9 @@ search for a word finds the function that does it.
   acquire and give back an OS resource. `init(&x, ...)` fills storage the
   caller already has. A conversion names its result first, then its source:
   `X_from_Y`.
-- **Callbacks are typed.** A function that calls back takes `fn(*$C, ...)` and
-  the matching `context: *$C`, so the callback receives its own type. Only
+- **Callbacks are typed.** A function `f<C>` that calls back takes
+  `fn(*C, ...)` and the matching `context: *C`, so the callback receives its
+  own type. Only
   stored, type-erased seams (`io.Reader`, `io.Writer`, `thread.Spawner`) and
   C ABI boundaries keep `rawptr`.
 - **Panics are for bugs.** Broken invariants, out-of-bounds access and
@@ -69,7 +73,10 @@ import path names its layer: `use "core/bytes"`, `use "heap/fmt"`,
 - **core**: no operating system and no memory source. Bytes, UTF-8, hashing,
   crypto primitives, intrusive containers, `core/parse`, `core/math`.
 - **heap**: arenas from `heap/mem`, plus everything built on them: formatting,
-  strings, parsers and codecs, images, `heap/io` streams.
+  strings, parsers and codecs, images, `heap/io` streams. heap is not OS-free:
+  `heap/io` and `heap/mem` hold the hosted back ends for printing and pages
+  (Linux, macOS, Windows, WASI, the browser, and bare metal), each file
+  selected by `#target`.
 - **std**: needs an operating system: files, sockets, processes, threads,
   clocks, and the raw system bindings in `std/os`.
 

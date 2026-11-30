@@ -4,6 +4,11 @@ Dyn is pre-1.0. Source and standard-library compatibility may change, but change
 in release notes and accompanied by migrations for shipped examples and tests. Core syntax should
 be frozen during a release cycle; experimental APIs must not be presented as stable.
 
+An experimental std or vendor API is marked in its source: its doc comment starts with
+`Experimental:`, so `dyn docs` and the [std index](std-index.md) show the word first. Such an
+API is outside the freeze and may change in any release, with a changelog entry. Today that is
+HTTP/3 in `std/net/http/evented` (`http3`, `Quic`).
+
 ## Language freeze
 
 The language is frozen as of the 2026-11-13 standardization
