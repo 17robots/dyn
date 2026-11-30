@@ -33,7 +33,7 @@ fn main() {
   LARGE
   arena := mem.arena_alloc(evented.storage_size(config, workers.len) + mem.MiB)
   defer mem.arena_release(arena)
-  evented.serve(arena, workers[..], socket.ipv4(127, 0, 0, 1, 18099), config, page, &site) catch { #panic("serve") }
+  evented.serve(arena, workers[..], socket.ipv4(127, 0, 0, 1, 0), config, page, &site) catch { #panic("serve") }
 }
 '''
 STREAMING = ('body_begin', 'body_feed', 'body_end', 'settle_body', 'head_request')

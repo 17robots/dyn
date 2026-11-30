@@ -24,6 +24,20 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build' / ('dyn-release.exe' if os.name == 'nt' else 'dyn-release'))).resolve())
 TARGETS = ('x86_64-linux', 'aarch64-linux', 'x86_64-macos', 'aarch64-macos', 'x86_64-windows', 'aarch64-windows')
 
+
+def patience(seconds):
+    """seconds on an idle machine, stretched by the load average per CPU, so
+    a full parallel suite (QEMU and wine included) is not taken for a hang.
+    DYN_TEST_TIMEOUT_SCALE sets the factor instead."""
+    named = os.environ.get('DYN_TEST_TIMEOUT_SCALE')
+    if named:
+        return seconds * max(1.0, float(named))
+    try:
+        load = os.getloadavg()[0] / (os.cpu_count() or 1)
+    except (AttributeError, OSError):
+        load = 1.0
+    return seconds * min(10.0, max(1.0, load))
+
 SESSION = r'''use terminal "std/terminal"
 use signal "std/process/signal"
 use io "heap/io"
@@ -240,7 +254,7 @@ def build(directory, name, source, target, release=False):
     command = [DYN, 'build', str(project), '--no-cache', '--quiet', '--target', target, '--output', str(output)]
     if release:
         command.append('--release')
-    subprocess.run(command, check=True, timeout=180)
+    subprocess.run(command, check=True, timeout=patience(180))
     return output
 
 
@@ -248,7 +262,8 @@ def check(directory, name, source, target):
     project = Path(directory) / f'{name}-{target}'
     project.mkdir()
     (project / 'main.dyn').write_text(source)
-    result = subprocess.run([DYN, 'check', str(project), '--target', target], capture_output=True, text=True, timeout=120)
+    result = subprocess.run([DYN, 'check', str(project), '--target', target], capture_output=True, text=True,
+                            timeout=patience(120))
     assert result.returncode == 0, (name, target, result.stdout, result.stderr)
 
 
@@ -277,12 +292,13 @@ class Job:
         fcntl.ioctl(self.master, termios.TIOCSWINSZ, struct.pack('HHHH', rows, columns, 0, 0))
 
     def status(self):
-        ready, _, _ = select.select([self.shell.stdout], [], [], 60)
-        assert ready, 'job-control shell went quiet'
+        waited = patience(60)
+        ready, _, _ = select.select([self.shell.stdout], [], [], waited)
+        assert ready, f'job-control shell went quiet for {waited:.0f}s'
         return self.shell.stdout.readline().split()
 
     def read_until(self, text, timeout=60):
-        deadline = time.monotonic() + timeout
+        deadline = time.monotonic() + patience(timeout)
         while text.encode() not in self.output:
             left = deadline - time.monotonic()
             assert left > 0, (text, self.output)
@@ -344,7 +360,7 @@ class Job:
                 os.kill(self.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-        self.shell.wait(timeout=30)
+        self.shell.wait(timeout=patience(30))
         os.close(self.master)
         os.close(self.slave)
 
@@ -360,20 +376,26 @@ def run_wine_session(program):
         os.execvp('wine', ['wine', str(program)])
     output = b''
     status = None
-    deadline = time.monotonic() + 180
+    closed = False
+    deadline = time.monotonic() + patience(180)
     leave = b'\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[0m\x1b[?1049l'
     try:
         answered = False
         # wineserver may keep the PTY open after the program exits, so the
-        # loop ends on the exit status rather than on end of file.
+        # loop ends on the exit status rather than on end of file. When no
+        # one holds it (another suite's wineserver serves this wine), reads
+        # fail with EIO and select keeps reporting the master ready: that is
+        # the end of the output, not more of it.
         while time.monotonic() < deadline:
-            ready, _, _ = select.select([master], [], [], 0.5)
+            ready, _, _ = select.select([] if closed else [master], [], [], 0.05 if closed else 0.5)
             if ready:
                 try:
-                    output += os.read(master, 65536)
+                    chunk = os.read(master, 65536)
                 except OSError:
-                    pass
-            elif status is not None:
+                    chunk = b''
+                closed = not chunk
+                output += chunk
+            if status is not None and (closed or not ready):
                 break
             if status is None:
                 done, code = os.waitpid(pid, os.WNOHANG)
@@ -482,7 +504,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-terminal-session-') as directory:
     if host and machine:
         target = f'{machine}-{host}'
         contract = build(directory, 'contract', CONTRACT.replace('WINDOWS', 'false'), target)
-        result = subprocess.run([str(contract)], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        result = subprocess.run([str(contract)], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                timeout=patience(60))
         assert result.returncode == 0 and 'contract ok' in result.stdout, result
         for release in (False, True):
             mode = 'release' if release else 'debug'
@@ -527,12 +550,14 @@ with tempfile.TemporaryDirectory(prefix='dyn-terminal-session-') as directory:
                     ran.append(f'{arch}-linux {mode} (qemu)')
     elif sys.platform == 'win32':
         contract = build(directory, 'contract', CONTRACT.replace('WINDOWS', 'true'), 'x86_64-windows')
-        result = subprocess.run([str(contract)], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        result = subprocess.run([str(contract)], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                timeout=patience(60))
         assert result.returncode == 0 and 'contract ok' in result.stdout, result
         ran.append('x86_64-windows contract')
     if sys.platform == 'linux' and shutil.which('wine'):
         contract = build(directory, 'contract-wine', CONTRACT.replace('WINDOWS', 'true'), 'x86_64-windows')
-        result = subprocess.run(['wine', str(contract)], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180)
+        result = subprocess.run(['wine', str(contract)], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                timeout=patience(180))
         assert result.returncode == 0 and 'contract ok' in result.stdout, result
         ran.append('x86_64-windows contract (wine)')
         windows = build(directory, 'session-wine', WINDOWS_SESSION, 'x86_64-windows')
