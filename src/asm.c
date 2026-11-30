@@ -424,11 +424,22 @@ static bool parse_piece(AsmBlock *b, const ArchOps *o, const char *piece, size_t
     op->direction = direction;
     converted = true;
   }
-  for (int attempt = 0; attempt < 2 && !in.entry; ++attempt) {
-    if (attempt) {
+  /* A constant in a register takes the form of its own type's width first
+     (`mul {}` with a u64 constant is the 64-bit mul, not the first form in
+     the table, `mul r8`); any width when no such form exists. */
+  AsmHoleInfo exact[32];
+  bool constants = false;
+  for (size_t h = 0; h < hole_count && h < 32; ++h) {
+    exact[h] = infos[h];
+    if (infos[h].kind == ASM_HOLE_CONSTANT && infos[h].width) exact[h].exact = constants = true;
+  }
+  for (int attempt = constants ? 0 : 1; attempt < 4 && !in.entry; ++attempt) {
+    if (attempt & 2) {
       if (!converted) break;
       in = original;
     }
+    if ((attempt & 1) == 0 && !constants) continue;
+    const AsmHoleInfo *tried = attempt & 1 ? infos : exact;
     for (size_t e = 0; e < o->table_size && !in.entry; ++e) {
       if (strcmp(o->table[e].mnemonic, mnemonic)) continue;
       for (size_t h = 0; h < hole_count; ++h) {
@@ -436,7 +447,7 @@ static bool parse_piece(AsmBlock *b, const ArchOps *o, const char *piece, size_t
         uses[h].fixed = -1;
       }
       AsmInstruction trial = in;
-      if (o->match(&o->table[e], &trial, infos, hole_count, uses)) {
+      if (o->match(&o->table[e], &trial, tried, hole_count, uses)) {
         in = trial;
         in.entry = &o->table[e];
         for (size_t h = 0; h < hole_count; ++h) merge_use(&b->holes[h], &uses[h]);

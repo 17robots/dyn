@@ -53,6 +53,12 @@ transparent huge pages set to `always`.
   value dead. A field or dereference listed twice now shares one register
   as a variable does, so an update split over two instructions
   accumulates instead of keeping only the last.
+- A constant `#asm` operand in a register takes the instruction form of its
+  type's width. x86-64 `mul {}` with a constant used to pick the first form
+  in the table, `mul r8`, so `mov rax, {}` then `mul {}` with a `u64`
+  constant multiplied only the low bytes; it is now the 64-bit `mul` (an
+  untyped literal is an `i32`, so the 32-bit one). A constant whose width
+  the instruction has no form for still takes any.
 
 ## 0.1.0-preview.53
 
