@@ -14,6 +14,10 @@ servers so they pick up the new `dyn`.
 
 ## Unreleased
 
+- `core/arch/riscv64/sbi`'s error enum is `SbiErr`, after the `<Noun>Err`
+  rule. Code written against earlier builds of this release that says
+  `SbiError` gets an error saying so, and `dyn fix --target riscv64-none`
+  renames it.
 - The tree emitter (debug builds on the 32-bit targets, `DYN_NO_SSA=1`)
   stores an `#asm` output that is a local straight into it, and loads a
   register-wide local input straight into its register, instead of copying
@@ -252,7 +256,7 @@ servers so they pick up the new `dyn`.
   may share. New
   `core/arch/riscv64/sbi`: timer, legacy and debug console, HSM
   (`hart_start`, `hart_stop`, `hart_status`), system reset, probing, with
-  `SbiError` failures. `core/embedded/timer` gains `supervisor_now`,
+  `SbiErr` failures. `core/embedded/timer` gains `supervisor_now`,
   `supervisor_deadline` and `supervisor_disarm` (time CSR and SBI timer)
   for S-mode kernels.
 - Using a module whose files are all for other targets reports, once, the

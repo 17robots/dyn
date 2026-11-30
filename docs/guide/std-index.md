@@ -172,21 +172,21 @@ needs an operating system.
 
 ## core/arch/riscv64/sbi
 
-- `enum SbiError { Failed, NotSupported, InvalidParam, Denied, InvalidAddress, AlreadyAvailable, AlreadyStarted, AlreadyStopped, NoSharedMemory, InvalidState, BadRange, Timeout, Io, Unknown, }`: The SBI 2.0 error codes, -1 to -13;
+- `enum SbiErr { Failed, NotSupported, InvalidParam, Denied, InvalidAddress, AlreadyAvailable, AlreadyStarted, AlreadyStopped, NoSharedMemory, InvalidState, BadRange, Timeout, Io, Unknown, }`: The SBI 2.0 error codes, -1 to -13;
 - `fn spec_version() usize`: The SBI specification version: major << 24 | minor.
 - `fn probe_extension(extension: usize) bool`: Whether the firmware implements extension (an EID such as 0x54494d45).
-- `fn set_timer(time: u64) !SbiError`: Programs the next timer interrupt at time (the time CSR's clock) and clears the pending one;
+- `fn set_timer(time: u64) !SbiErr`: Programs the next timer interrupt at time (the time CSR's clock) and clears the pending one;
 - `fn console_putchar(byte: u8)`: The legacy console (extensions 0x01 and 0x02): a byte out, and a byte in or -1 when none is waiting.
 - `fn console_getchar() isize`
-- `fn debug_console_write(address: usize, length: usize) usize!SbiError`: The debug console (DBCN): writes bytes at a physical address, returning how many were written.
-- `fn debug_console_write_byte(byte: u8) !SbiError`
-- `fn hart_start(hart: usize, start: usize, opaque: usize) !SbiError`: Hart state management: start hart at start (a physical address, entered in S-mode with a0 = hart and a1 = opaque), stop the calling hart ...
-- `fn hart_stop() !SbiError`
+- `fn debug_console_write(address: usize, length: usize) usize!SbiErr`: The debug console (DBCN): writes bytes at a physical address, returning how many were written.
+- `fn debug_console_write_byte(byte: u8) !SbiErr`
+- `fn hart_start(hart: usize, start: usize, opaque: usize) !SbiErr`: Hart state management: start hart at start (a physical address, entered in S-mode with a0 = hart and a1 = opaque), stop the calling hart ...
+- `fn hart_stop() !SbiErr`
 - `enum HartState { Started, Stopped, StartPending, StopPending, Suspended, SuspendPending, ResumePending }`
-- `fn hart_status(hart: usize) HartState!SbiError`
+- `fn hart_status(hart: usize) HartState!SbiErr`
 - `enum ResetType { Shutdown, ColdReboot, WarmReboot }`
 - `enum ResetReason { None, SystemFailure }`
-- `fn system_reset(kind: ResetType, reason: ResetReason) !SbiError`: Shuts down or reboots;
+- `fn system_reset(kind: ResetType, reason: ResetReason) !SbiErr`: Shuts down or reboots;
 
 ## core/arch/x86_64
 
@@ -512,8 +512,8 @@ needs an operating system.
 ## core/embedded/timer
 
 - `fn supervisor_now() u64`: The time CSR: the platform's timer, 10 MHz on QEMU virt.
-- `fn supervisor_deadline(ticks: u64) !sbi.SbiError`: A timer interrupt at ticks (supervisor_now's clock);
-- `fn supervisor_disarm() !sbi.SbiError`
+- `fn supervisor_deadline(ticks: u64) !sbi.SbiErr`: A timer interrupt at ticks (supervisor_now's clock);
+- `fn supervisor_disarm() !sbi.SbiErr`
 - `struct MachineTimer { time: usize, compare: usize }`: Little-endian split 64-bit MTIME/MTIMECMP registers.
 - `fn clint(base: usize, hart_index: usize) MachineTimer`
 - `fn now(timer: *const MachineTimer) u64`: RV32-safe coherent read.

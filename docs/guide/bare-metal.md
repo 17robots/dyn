@@ -520,7 +520,7 @@ an IDT from `isr_table`.
 `console_putchar`/`console_getchar`, the debug console's
 `debug_console_write` and `debug_console_write_byte`, `hart_start`,
 `hart_stop`, `hart_status` (a `HartState`) and `system_reset`. A failure is
-the firmware's error code as an `SbiError` (`InvalidParam`, `Denied`,
+the firmware's error code as an `SbiErr` (`InvalidParam`, `Denied`,
 `AlreadyStarted` and the rest of SBI 2.0's codes):
 
 ```dyn

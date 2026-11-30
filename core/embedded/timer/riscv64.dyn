@@ -12,10 +12,10 @@ pub fn supervisor_now() u64 {
 }
 
 // A timer interrupt at ticks (supervisor_now's clock); clears the pending one.
-pub fn supervisor_deadline(ticks: u64) !sbi.SbiError {
+pub fn supervisor_deadline(ticks: u64) !sbi.SbiErr {
   sbi.set_timer(ticks) catch err { fail err }
 }
 
-pub fn supervisor_disarm() !sbi.SbiError {
+pub fn supervisor_disarm() !sbi.SbiErr {
   sbi.set_timer(0xffffffffffffffff) catch err { fail err }
 }

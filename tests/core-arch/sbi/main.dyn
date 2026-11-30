@@ -55,7 +55,7 @@ fn main() {
   }
   io.println("tick {}", atomic.load_u32(&ticks, atomic.Relaxed))
   _ = sbi.hart_status(5) catch err {
-    io.println("hart 5: invalid param {}", err == sbi.SbiError.InvalidParam)
+    io.println("hart 5: invalid param {}", err == sbi.SbiErr.InvalidParam)
     return
   }
 }

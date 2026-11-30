@@ -68,6 +68,8 @@ static const RemovedApi removed_apis[] = {
   {"heap/io", "from_transfer", NULL, "pass the failure up with try"},
   /* core/parse and std/encoding */
   {"core/parse", "Result", NULL, "decoders return T!parse.ParseErr"},
+  /* core/arch/riscv64/sbi: errors are <Noun>Err */
+  {"core/arch/riscv64/sbi", "SbiError", "SbiErr", "use sbi.SbiErr, the same enum"},
   {"core/parse", "malformed", NULL, "fail with parse.ParseErr.Invalid(offset)"},
   {"core/parse", "failed_at", NULL, "fail with a parse.ParseErr variant and the offset"},
   /* std/fs */
