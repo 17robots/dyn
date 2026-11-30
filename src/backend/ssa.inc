@@ -11618,7 +11618,17 @@ static void ssa_fail_when(SsaEmit *e, int failure, unsigned kind) {
    the constant had to move to the right). */
 static Cond ssa_compare_values(SsaEmit *e, int32_t a, int32_t b, Cond cond) {
   Ssa *s = e->s; BackendContext *ctx = e->ctx;
-  int32_t imm;
+  int32_t imm = 0;
+  /* `x & mask` against zero (ssa_fuse): test x, mask. */
+  if (s->values[b].op == SO_AND && s->values[b].fused) { int32_t t = a; a = b; b = t; cond = ssa_swap(cond); }
+  if (s->values[a].op == SO_AND && s->values[a].fused) {
+    SsaValue *m = &s->values[a];
+    int32_t x = m->a;
+    if (!ssa_imm32(s, m->b, &imm)) { x = m->b; ssa_imm32(s, m->a, &imm); }
+    x86_reg_op(ctx, -1, false, OP1(0xf7), 0, ssa_get(e, x, X_R11), false);
+    word(ctx, (uint32_t)imm);
+    return cond;
+  }
   if (s->values[b].op == SO_LOAD && s->values[b].fused) { int32_t t = a; a = b; b = t; cond = ssa_swap(cond); }
   if (s->values[a].op == SO_LOAD && s->values[a].fused) {
     SsaValue *la = &s->values[a], *vb = &s->values[b];
@@ -12663,6 +12673,8 @@ static void ssa_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
   e->check_origin = v->check_origin;
   e->check_pos = v->pos;
   if (v->dead && v->op != SO_CALL) return;
+  /* An and fused into its test (ssa_fuse) is emitted there. */
+  if (v->op == SO_AND && v->fused) return;
   unsigned d;
   int32_t imm, imm32_scratch = 0;
   switch (v->op) {
@@ -12802,8 +12814,19 @@ static void ssa_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
        not hold a compare operand. */
       SsaValue *vb = &s->values[base];
       bool base_in_d = vb->reg >= 0 && (unsigned)vb->reg == d;
-      bool cmp_uses_d = (s->values[c->a].reg >= 0 && (unsigned)s->values[c->a].reg == d) ||
-                        (s->values[c->b].reg >= 0 && (unsigned)s->values[c->b].reg == d);
+      bool cmp_uses_d = false;
+      for (unsigned side = 0; side < 2; ++side) {
+        int32_t operand = side ? c->b : c->a;
+        if (operand < 0) continue;
+        const SsaValue *o = &s->values[operand];
+        cmp_uses_d = cmp_uses_d || (o->reg >= 0 && (unsigned)o->reg == d);
+        /* An and fused into the compare reads its operands there. */
+        if (o->op == SO_AND && o->fused)
+          for (unsigned k = 0; k < 2; ++k) {
+            int32_t x = k ? o->b : o->a;
+            cmp_uses_d = cmp_uses_d || (x >= 0 && s->values[x].reg >= 0 && (unsigned)s->values[x].reg == d);
+          }
+      }
       /* When d already holds base, no move precedes CMP; safe if c is only used
          once or if live flags already hold c (cmov preserves RFLAGS). */
       if (c->fused && c->op == SO_CMP && other_ok && v->reg >= 0 &&
@@ -13240,6 +13263,101 @@ static bool *ssa_fits32_all(Ssa *s, const uint32_t *order, uint32_t n) {
   }
   return fits;
 }
+/* An extension whose every use reads only bits it leaves alone is its
+   operand: in `line[at] = #cast(u8, rest - q * 10) + '0'` the byte store
+   reads 8 bits, so neither the cast's zero extension nor the u8 addition's
+   is needed. Demand flows backward from the uses: a store of w bits or an
+   extension from w bits reads the low w; addition, subtraction,
+   multiplication, bitwise operations, left shifts (their first operand),
+   copies and phis read the low n bits of their operands for the low n bits
+   of their result; everything else, and anything a branch, return or
+   32-bit operation (ssa_narrow32) reads, takes all 64. */
+/* Whether v's low n result bits depend only on its operands' low n bits
+   (for a left shift, its first operand's). */
+static bool ssa_low_bits_only(const SsaValue *v) {
+  if (v->cls != SC_INT || v->w32) return false;
+  switch (v->op) {
+  case SO_ADD: case SO_SUB: case SO_MUL: case SO_AND: case SO_OR: case SO_XOR: case SO_NOT: case SO_NEG:
+  case SO_COPY: case SO_PHI: return true;
+  case SO_SHL: return !v->rotate;
+  default: return false;
+  }
+}
+static bool ssa_drop_extensions(Ssa *s, const uint32_t *order, uint32_t n) {
+  if (!ssa_pass_on("drop_extensions")) return false;
+  /* Only where an extension can be dropped: a narrow store or an
+     extension reading one, directly or through low-bit operations. */
+  bool any = false;
+  for (uint32_t i = 0; i < n && !any; ++i) {
+    SsaBlock *block = &s->blocks[order[i]];
+    for (uint32_t k = 0; k < block->values.count && !any; ++k) {
+      SsaValue *v = &s->values[block->values.items[k]];
+      int32_t x = v->dead ? -1 : v->op == SO_STORE && (v->aux2 & 0xff) < 64 && !(v->aux2 >> 9 & 1) ? v->c
+                : v->op == SO_EXT && v->aux < 64 ? v->a : -1;
+      if (x < 0) continue;
+      const SsaValue *w = &s->values[x];
+      any = w->op == SO_EXT || (ssa_low_bits_only(w) && w->op != SO_PHI &&
+                                ((w->a >= 0 && s->values[w->a].op == SO_EXT) || (w->b >= 0 && s->values[w->b].op == SO_EXT)));
+    }
+  }
+  if (!any) return false;
+  /* need: bits some use reads. One pass gives every use whose demand is
+     its own (a store, an extension, all 64); a work list carries demand
+     through the operations that pass low bits on. */
+  size_t count = (size_t)s->value_count + 1;
+  uint8_t *need = ssa_temp_zero(s, count);
+  bool *queued = ssa_temp_zero(s, count * sizeof(bool));
+  uint32_t *work = ssa_temp(s, count * sizeof(uint32_t));
+  if (!need || !queued || !work) { ssa_out_of_memory(s); return false; }
+  uint32_t top = 0;
+#define SSA_DEMAND(operand, bits) do { int32_t o_ = (operand); unsigned b_ = (bits); \
+    if (o_ >= 0 && need[o_] < b_) { need[o_] = (uint8_t)b_; \
+      if (!queued[o_] && ssa_low_bits_only(&s->values[o_])) { queued[o_] = true; work[top++] = (uint32_t)o_; } } } while (0)
+  for (uint32_t i = 0; i < n; ++i) {
+    SsaBlock *block = &s->blocks[order[i]];
+    int32_t controls[4] = {block->control, block->control2, block->control3, block->control4};
+    for (unsigned c = 0; c < 4; ++c) SSA_DEMAND(controls[c], 64);
+    for (uint32_t k = 0; k < block->values.count; ++k) {
+      uint32_t id = block->values.items[k];
+      SsaValue *v = &s->values[id];
+      if (v->dead || ssa_low_bits_only(v)) continue;
+      uint32_t operands = ssa_operands(s, id, ssa_slots, SSA_MAX_OPERANDS);
+      for (uint32_t j = 0; j < operands; ++j) {
+        unsigned demand = 64;
+        if (v->op == SO_STORE && ssa_slots[j] == &v->c && !(v->aux2 >> 9 & 1)) demand = (unsigned)(v->aux2 & 0xff);
+        else if (v->op == SO_EXT) demand = (unsigned)v->aux;
+        SSA_DEMAND(*ssa_slots[j], demand > 64 ? 64 : demand);
+      }
+    }
+  }
+  while (top) {
+    uint32_t id = work[--top];
+    queued[id] = false;
+    SsaValue *v = &s->values[id];
+    uint32_t operands = ssa_operands(s, id, ssa_slots, SSA_MAX_OPERANDS);
+    for (uint32_t j = 0; j < operands; ++j)
+      SSA_DEMAND(*ssa_slots[j], v->op == SO_SHL && ssa_slots[j] != &v->a ? 64u : need[id]);
+  }
+#undef SSA_DEMAND
+  bool changed = false;
+  for (uint32_t i = 0; i < n; ++i) {
+    SsaBlock *block = &s->blocks[order[i]];
+    for (uint32_t k = 0; k < block->values.count; ++k) {
+      uint32_t id = block->values.items[k];
+      SsaValue *v = &s->values[id];
+      if (v->dead || v->op != SO_EXT || v->a < 0 || v->aux >= 64 || need[id] > v->aux || v->cls != SC_INT ||
+          s->values[v->a].cls != SC_INT)
+        continue;
+      /* The operand takes over the extension's uses; no dce pass needed. */
+      SsaValue *x = &s->values[v->a];
+      x->uses += v->uses ? v->uses - 1 : 0;
+      ssa_replace(s, id, v->a);
+      changed = true;
+    }
+  }
+  if (changed) ssa_resolve_all(s);
+  return changed;
+}
 static void ssa_narrow32(Ssa *s, const uint32_t *order, uint32_t n) {
   bool changed = false;
   for (uint32_t i = 0; i < n; ++i) {
@@ -13675,6 +13793,37 @@ static void ssa_fuse(Ssa *s, const uint32_t *order, uint32_t n) {
       memmove(&block->values.items[k], &block->values.items[k + 1], (block->values.count - k - 1) * sizeof(uint32_t));
       block->values.items[block->values.count - 1] = (uint32_t)block->control;
       break;
+    }
+  }
+  /* x86-64: `(x & mask) == 0` or `!= 0`, as alignment checks and flag
+     tests are, is one `test x, mask` when nothing else reads the and. */
+  if (!s->ctx->a64 && !s->ctx->rv64 && !s->ctx->rv32 && !s->ctx->t32 && ssa_pass_on("and_test")) {
+    for (uint32_t i = 0; i < n; ++i) {
+      SsaBlock *block = &s->blocks[order[i]];
+      for (uint32_t k = 1; k < block->values.count; ++k) {
+        SsaValue *c = &s->values[block->values.items[k]];
+        if (c->dead || (c->op != SO_CHECK && c->op != SO_CMP) || (c->cond != CC_E && c->cond != CC_NE) ||
+            c->a < 0 || c->b < 0)
+          continue;
+        uint64_t zero;
+        int32_t and_id = ssa_is_const(s, c->b, &zero) && !zero ? c->a : ssa_is_const(s, c->a, &zero) && !zero ? c->b : -1;
+        if (and_id < 0) continue;
+        SsaValue *m = &s->values[and_id];
+        int32_t imm;
+        if (m->op != SO_AND || m->dead || m->fused || m->uses != 1 || m->block != order[i] || m->cls != SC_INT ||
+            m->a < 0 || m->b < 0 || m->w32)
+          continue;
+        bool right = ssa_imm32(s, m->b, &imm) && imm >= 0, left = !right && ssa_imm32(s, m->a, &imm) && imm >= 0;
+        if (!right && !left) continue;
+        uint32_t at = UINT32_MAX;
+        for (uint32_t q = 0; q < k; ++q)
+          if (block->values.items[q] == (uint32_t)and_id) at = q;
+        if (at == UINT32_MAX) continue;
+        /* Right before its user, so its operand's interval reaches the test. */
+        memmove(&block->values.items[at], &block->values.items[at + 1], (k - 1 - at) * sizeof(uint32_t));
+        block->values.items[k - 1] = (uint32_t)and_id;
+        m->fused = true;
+      }
     }
   }
   /* x86-64: fold a single-use 64-bit or u32 load directly into a branch-fused
@@ -14850,6 +14999,7 @@ allocate:
     if (ssa_pass_on("rotate64")) ssa_rotate64(s, order, n);
     if (ssa_pass_on("late_lea")) ssa_late_lea(s, order, n);
   }
+  ssa_drop_extensions(s, order, n);
   ssa_fuse(s, order, n);
   ssa_loop_depths(s, order, n);
   /* Split edges have no dominators yet; profile coldness follows them. */

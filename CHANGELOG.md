@@ -54,6 +54,14 @@ user cycles, the minimum of several interleaved runs.
   bit for bit (a loop summing `#sqrt` of an `f32`: 617 cycles an
   iteration before, 4.6 now). The 32-bit targets keep the routine for
   `f32`.
+- A zero or sign extension whose uses only read the bits it leaves alone is
+  not emitted: `out[at] = #cast(u8, rest - quotient * 10) + '0'` stores a
+  byte, so neither the cast's extension nor the u8 addition's is needed.
+  On x86-64, `(x & mask) == 0` or `!= 0` with a 32-bit mask, which every
+  pointer alignment check and most flag tests are, is one `test` instead
+  of a copy, an `and` and a `test`. 2-7% fewer instructions on the
+  lang-compare programs, 2-4% fewer cycles at `--opt-level 3`; DNA's
+  release `.text` shrinks 0.7%.
 
 ## 0.1.0-preview.52
 
