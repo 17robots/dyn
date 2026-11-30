@@ -561,10 +561,8 @@ fn h3_frame_end(worker: *Worker, index: usize, stream_index: usize) bool {
 // QPACK field section to pool.fields, as decode_block does for HPACK.
 fn h3_decode(worker: *Worker, block: []const u8) usize {
   pool := &worker.h2
-  prefix := qpack.decode_prefix(block)
-  if !prefix.valid { return 0xffffffffffffffff }
+  at := qpack.decode_prefix(block) catch { return 0xffffffffffffffff }
   used: usize = 0
-  at := prefix.consumed
   for at < block.len {
     field := qpack.decode_field(block[at..], pool.head) catch { return 0xffffffffffffffff }
     at += field.consumed

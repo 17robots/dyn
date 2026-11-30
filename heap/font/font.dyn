@@ -12,17 +12,17 @@ pub struct Face {
   kern: []const u8,
 }
 pub struct Bitmap { pixels: []u8, width: usize, height: usize, x_offset: i32, y_offset: i32, advance: i32 }
-// An SFNT table: its bytes and where they start in the font. A missing
-// table has ok false and offset 0; one that lies outside the font has ok
-// false, and offset is where its directory entry gives those bounds.
-pub struct Table { value: []const u8, offset: usize, ok: bool }
+// An SFNT table: its bytes and where they start in the font. A missing table
+// is empty, with offset 0 (where no table can start).
+pub struct Table { value: []const u8, offset: usize }
 fn fits(bytes: []const u8, at, length: usize) bool {
   return at <= bytes.len && length <= bytes.len - at
 }
 // The table of SFNT font data tagged tag, its four ASCII bytes read
 // big-endian: 0x6e616d65 is "name". Data too short for its table directory
-// has no tables. Borrows data.
-pub fn table(data: []const u8, tag: u32) Table {
+// has no tables. A table that lies outside the font fails with Invalid at its
+// directory entry's bounds. Borrows data.
+pub fn table(data: []const u8, tag: u32) Table!parse.ParseErr {
   if data.len < 12 { return Table{} }
   count := #cast(usize, binary.load_u16_be(data[4..]))
   if count > (data.len - 12) / 16 { return Table{} }
@@ -32,9 +32,9 @@ pub fn table(data: []const u8, tag: u32) Table {
       offset := #cast(usize, binary.load_u32_be(data[at + 8..]))
       length := #cast(usize, binary.load_u32_be(data[at + 12..]))
       if fits(data, offset, length) {
-        return Table{ value: data[offset..offset + length], offset: offset, ok: true }
+        return Table{ value: data[offset..offset + length], offset: offset }
       }
-      return Table{ offset: at + 8 }
+      fail .Invalid(at + 8)
     }
   }
   return Table{}
@@ -49,15 +49,15 @@ pub fn open(data: []const u8) Face!parse.ParseErr {
     fail .Invalid(0)
   }
   if #cast(usize, binary.load_u16_be(data[4..])) > (data.len - 12) / 16 { fail .Invalid(4) }
-  head := table(data, 0x68656164)
-  maxp := table(data, 0x6d617870)
-  hhea := table(data, 0x68686561)
-  hmtx := table(data, 0x686d7478)
-  loca := table(data, 0x6c6f6361)
-  glyf := table(data, 0x676c7966)
-  cmap := table(data, 0x636d6170)
-  if !head.ok || !maxp.ok || !hhea.ok || !hmtx.ok || !loca.ok || !glyf.ok || !cmap.ok ||
-    head.value.len < 54 || maxp.value.len < 6 || hhea.value.len < 36 || cmap.value.len < 4 {
+  head := table(data, 0x68656164) catch { fail .Invalid(0) }
+  maxp := table(data, 0x6d617870) catch { fail .Invalid(0) }
+  hhea := table(data, 0x68686561) catch { fail .Invalid(0) }
+  hmtx := table(data, 0x686d7478) catch { fail .Invalid(0) }
+  loca := table(data, 0x6c6f6361) catch { fail .Invalid(0) }
+  glyf := table(data, 0x676c7966) catch { fail .Invalid(0) }
+  cmap := table(data, 0x636d6170) catch { fail .Invalid(0) }
+  if head.offset == 0 || maxp.offset == 0 || hhea.offset == 0 || hmtx.offset == 0 || loca.offset == 0 ||
+    glyf.offset == 0 || cmap.offset == 0 || head.value.len < 54 || maxp.value.len < 6 || hhea.value.len < 36 || cmap.value.len < 4 {
     fail .Invalid(0)
   }
   units := binary.load_u16_be(head.value[18..])
@@ -146,9 +146,8 @@ pub fn open(data: []const u8) Face!parse.ParseErr {
     }
   }
   if best == 0 { fail .Unsupported(0) }
-  kern := table(data, 0x6b65726e)
-  if !kern.ok && kern.offset != 0 { fail .Invalid(kern.offset) }
-  if kern.ok {
+  kern := try table(data, 0x6b65726e)
+  if kern.offset != 0 {
     checked := validate_kern(kern.value, glyphs)
     if !checked.ok { fail .Invalid(kern.offset + checked.offset) }
     if kern.value.len >= 4 && binary.load_u16_be(kern.value) == 0 {

@@ -1,6 +1,8 @@
-// Fixed-width endian and unsigned LEB128 encoding.
+// Fixed-width endian and unsigned LEB128 encoding. core/parse uses this
+// module (through core/bytes), so a decode failure is a bare !.
 
-pub struct Decode { value: u64, consumed: usize, valid: bool }
+// A decoded LEB128 value and the bytes it took.
+pub struct Decode { value: u64, consumed: usize }
 
 pub fn load_u16_le(source: []const u8) u16 {
   if source.len < 2 {
@@ -122,25 +124,27 @@ pub fn uleb128_encode(destination: []u8, value: u64) []u8 {
   return destination[..at + 1]
 }
 
-pub fn uleb128_decode(source: []const u8) Decode {
+// Decodes the unsigned LEB128 value at the start of source. Input that ends
+// inside the value, or a value past u64, fails.
+pub fn uleb128_decode(source: []const u8) Decode! {
   value: u64 = 0
   factor: u64 = 1
   i: usize = 0
   for i < source.len && i < 10 {
     byte := source[i]
     if i == 9 {
-      if byte > 1 { return Decode{} }
+      if byte > 1 { fail }
       if byte == 1 {
         value |= 9223372036854775808
       }
     } else {
       value += (byte & 127) * factor
     }
-    if byte < 128 { return Decode{ value: value, consumed: i + 1, valid: true } }
+    if byte < 128 { return Decode{ value: value, consumed: i + 1 } }
     if i < 8 {
       factor *= 128
     }
     i += 1
   }
-  return Decode{}
+  fail
 }

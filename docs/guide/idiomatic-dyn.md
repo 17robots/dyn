@@ -265,6 +265,9 @@ Other outcomes are values, not failures:
   `try_lock`.
 - **Math does not fail:** degenerate input (a singular matrix, a zero axis)
   gives the zero value.
+- **Invalid UTF-8 or UTF-16 is data:** `utf8.decode` and `utf16.decode`
+  return U+FFFD with `valid` false, so text keeps flowing. This is the one
+  decode result that carries `valid`; every other decoder fails.
 - **A broken invariant** is `#panic`. There is no recovery.
 
 A scanner loop passes a failure up with `try` and stops at `ended`:

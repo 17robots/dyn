@@ -512,6 +512,18 @@ each source directory.
   tell a millisecond count from a nanosecond one: review each call. The
   evented `Config.*_milliseconds` fields and `time.monotonic_milliseconds`
   stay for now.
+- (breaking) Core decoders fail instead of returning `valid: bool`:
+  `binary.uleb128_decode` returns `Decode!` (`Decode` is `{value,
+  consumed}`; bare `!` because `core/parse` builds on it),
+  `hpack.read_integer` and `read_string` return `Integer!parse.ParseErr` and
+  `Text!parse.ParseErr`, `hpack.huffman_decode` returns the bytes written as
+  `usize!parse.ParseErr` (`Decoded` is gone), `qpack.decode_prefix` returns
+  the bytes it took as `usize!parse.ParseErr` (`Prefix` is gone),
+  `font.table` returns `Table!parse.ParseErr` (a missing table is empty with
+  offset 0; `ok` is gone), and `regex.Program` loses `valid` and `error`,
+  since `compile` already fails. `utf8.decode` and `utf16.decode` keep
+  `valid`: invalid text decodes to U+FFFD. Each call needs a `catch` or
+  `try` by hand.
 - std imports its own modules under their own names, so `dyn docs` and the
   std index print `io.IoErr`, `mem.Arena` and `bytes`, never `stream.IoErr`,
   `memory.Arena` or `byte_ops`. Nothing changes for callers.

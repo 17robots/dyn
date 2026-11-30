@@ -541,7 +541,7 @@ needs an operating system.
 
 ## core/encoding/binary
 
-- `struct Decode { value: u64, consumed: usize, valid: bool }`
+- `struct Decode { value: u64, consumed: usize }`: A decoded LEB128 value and the bytes it took.
 - `fn load_u16_le(source: []const u8) u16`
 - `fn load_u32_le(source: []const u8) u32`
 - `fn load_u64_le(source: []const u8) u64`
@@ -556,7 +556,7 @@ needs an operating system.
 - `fn store_u64_be(destination: []u8, value: u64)`
 - `fn uleb128_len(value: u64) usize`
 - `fn uleb128_encode(destination: []u8, value: u64) []u8`
-- `fn uleb128_decode(source: []const u8) Decode`
+- `fn uleb128_decode(source: []const u8) Decode!`: Decodes the unsigned LEB128 value at the start of source.
 
 ## core/encoding/json/scan
 
@@ -815,12 +815,11 @@ needs an operating system.
 - `fn decoder(storage: []u8, entries: []Entry) Decoder`: Storage bounds the table: limit is storage.len bytes, and at most EntryOverhead bytes per entry (see entries_for).
 - `fn entries_for(storage_size: usize) usize`: Entries a decoder needs for storage bytes of table.
 - `fn decode_begin(decoder: *Decoder)`: Starts a header block: a size update is allowed again before its first field.
-- `struct Integer { value: usize, consumed: usize, valid: bool }`: An integer with an N-bit prefix as read: consumed bytes of the block, and valid false when the block is truncated or the value too large.
-- `fn read_integer(block: []const u8, prefix: u8) Integer`: Reads an integer with an N-bit prefix (RFC 7541 5.1) at the start of block, at most 2^28 or so.
-- `struct Text { length: usize, consumed: usize, valid: bool }`: A string literal as read: length bytes written to destination, consumed bytes of the block, and valid false when the block is malformed or ...
-- `fn read_string(block: []const u8, prefix: u8, destination: []u8) Text`: Reads a string literal (RFC 7541 5.2) whose length has an N-bit prefix, with the Huffman flag just above it, into destination.
-- `struct Decoded { length: usize, valid: bool }`
-- `fn huffman_decode(source: []const u8, destination: []u8) Decoded`: Huffman-decodes source into destination (RFC 7541 5.2): padding must be at most 7 one bits, and EOS never appears.
+- `struct Integer { value: usize, consumed: usize }`: An integer with an N-bit prefix as read, and the bytes of the block it took.
+- `fn read_integer(block: []const u8, prefix: u8) Integer!parse.ParseErr`: Reads an integer with an N-bit prefix (RFC 7541 5.1) at the start of block, at most 2^28 or so.
+- `struct Text { length: usize, consumed: usize }`: A string literal as read: length bytes written to destination, and the bytes of the block it took.
+- `fn read_string(block: []const u8, prefix: u8, destination: []u8) Text!parse.ParseErr`: Reads a string literal (RFC 7541 5.2) whose length has an N-bit prefix, with the Huffman flag just above it, into destination.
+- `fn huffman_decode(source: []const u8, destination: []u8) usize!parse.ParseErr`: Huffman-decodes source into destination (RFC 7541 5.2): the bytes written.
 - `fn huffman_len(source: []const u8) usize`: Bytes huffman_encode writes for source.
 - `fn huffman_encode(source: []const u8, destination: []u8) usize`: Huffman-codes source into destination, which must hold huffman_len bytes.
 - `fn decode_field(decoder: *Decoder, block: []const u8, scratch: []u8) Field!parse.ParseErr`: Decodes the representation at the start of block.
@@ -832,8 +831,7 @@ needs an operating system.
 
 - `const StaticCount: usize = 99`
 - `struct Field { name: []const u8, value: []const u8, consumed: usize }`: One decoded field line;
-- `struct Prefix { consumed: usize, valid: bool }`
-- `fn decode_prefix(section: []const u8) Prefix`: Reads the field section prefix (RFC 9204 4.5.1).
+- `fn decode_prefix(section: []const u8) usize!parse.ParseErr`: Reads the field section prefix (RFC 9204 4.5.1): the bytes it takes.
 - `fn decode_field(section: []const u8, scratch: []u8) Field!parse.ParseErr`: Decodes the field line at the start of section into scratch.
 - `fn encode_prefix(destination: []u8) usize`: The prefix of a section that uses no dynamic table: two zero bytes.
 - `fn encode_field(destination: []u8, name: []const u8, value: []const u8) usize`: Writes one field line and returns its length, or 0 when it does not fit.
@@ -1548,8 +1546,8 @@ needs an operating system.
 
 - `struct Face { data: []const u8, cmap: []const u8, glyf: []const u8, loca: []const u8, hmtx: []const u8, units_per_em: u16, glyphs: u16, metrics: u16, long_loca: bool, ascent: i16, descent: i16, line_gap: i16, kern: []const u8, }`: A face borrows immutable font bytes.
 - `struct Bitmap { pixels: []u8, width: usize, height: usize, x_offset: i32, y_offset: i32, advance: i32 }`
-- `struct Table { value: []const u8, offset: usize, ok: bool }`: An SFNT table: its bytes and where they start in the font.
-- `fn table(data: []const u8, tag: u32) Table`: The table of SFNT font data tagged tag, its four ASCII bytes read big-endian: 0x6e616d65 is "name".
+- `struct Table { value: []const u8, offset: usize }`: An SFNT table: its bytes and where they start in the font.
+- `fn table(data: []const u8, tag: u32) Table!parse.ParseErr`: The table of SFNT font data tagged tag, its four ASCII bytes read big-endian: 0x6e616d65 is "name".
 - `fn open(data: []const u8) Face!parse.ParseErr`
 - `fn glyph_index(face: *const Face, codepoint: u32) u16`: Zero is the font's missing-glyph slot.
 - `fn raster(arena: *mem.Arena, face: *const Face, index: u16, pixels_per_em: usize) Bitmap!parse.ParseErr`: Unhinted 4x4 supersampling for simple and composite glyf outlines.
@@ -1808,9 +1806,9 @@ needs an operating system.
 
 ## heap/text/regex
 
-- `struct Span { start: usize, end: usize }`: Where a group matched, as a half-open interval.
+- `struct Span { start: usize, end: usize }`: What stopped the compiler.
 - `struct Match { start: usize, end: usize, captures: []Span }`: A match: where the whole pattern matched, and where each parenthesized group did (captures[0] is the first).
-- `struct Program { pattern: []const u8, code: []Instruction, start: usize, groups: usize, workspace: []usize, captures: []Span, error: Problem, valid: bool }`: All slices belong to the compile arena, including the retained pattern bytes.
+- `struct Program { pattern: []const u8, code: []Instruction, start: usize, groups: usize, workspace: []usize, captures: []Span }`: All slices belong to the compile arena, including the retained pattern bytes.
 - `fn compile(arena: *mem.Arena, pattern: []const u8) Program!parse.ParseErr`: Arena exhaustion/size overflow panics, like other arena producers.
 - `fn find(program: Program, text: []const u8) Match!`: The first match in text;
 - `fn matches(program: Program, text: []const u8) bool`: Whether pattern matches anywhere in text.

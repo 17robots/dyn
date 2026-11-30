@@ -114,8 +114,8 @@ fn describe_data(arena: *mem.Arena, path: []const u8, data: []const u8) Entry {
     if offset > data.len || length > data.len - offset { return nil_entry }
   }
   _ = font.open(data) catch { return nil_entry }
-  names := font.table(data, 0x6e616d65)
-  if !names.ok { return nil_entry }
+  names := font.table(data, 0x6e616d65) catch { return nil_entry }
+  if names.offset == 0 { return nil_entry }
   // Typographic family and subfamily (16, 17) group weights under one name.
   family := name(arena, names.value, 16)
   if family.len == 0 {
@@ -127,8 +127,8 @@ fn describe_data(arena: *mem.Arena, path: []const u8, data: []const u8) Entry {
   }
   if family.len == 0 { return nil_entry }
   entry := Entry{ path: strings.clone(arena, path), family: family, style: style, weight: 400 }
-  os2 := font.table(data, 0x4f532f32)
-  if os2.ok && os2.value.len >= 64 {
+  os2 := font.table(data, 0x4f532f32) catch font.Table{}
+  if os2.value.len >= 64 {
     value := binary.load_u16_be(os2.value[4..])
     if value >= 1 && value <= 1000 {
       entry.weight = value
@@ -136,8 +136,8 @@ fn describe_data(arena: *mem.Arena, path: []const u8, data: []const u8) Entry {
     // fsSelection bit 0 is italic.
     entry.italic = (binary.load_u16_be(os2.value[62..]) & 1) != 0
   }
-  post := font.table(data, 0x706f7374)
-  if post.ok && post.value.len >= 16 {
+  post := font.table(data, 0x706f7374) catch font.Table{}
+  if post.value.len >= 16 {
     entry.monospace = binary.load_u32_be(post.value[12..]) != 0
   }
   return entry

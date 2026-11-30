@@ -153,3 +153,10 @@ person.
   `bytes.ascii_lower_in_place(text)` by hand, then `dyn fix` renames
   `bytes.ascii_to_lower(b)` → `bytes.ascii_lower(b)` and `ascii_to_upper` →
   `ascii_upper`.
+- Decoders fail: `d := binary.uleb128_decode(b)` then `if !d.valid` →
+  `d := binary.uleb128_decode(b) catch { ... }`; the same for
+  `hpack.read_integer` and `read_string`. `hpack.huffman_decode(s, d).length`
+  → `try hpack.huffman_decode(s, d)`, `qpack.decode_prefix(s).consumed` →
+  `try qpack.decode_prefix(s)`, and `font.table(data, tag)` needs a `catch`;
+  test `table.offset != 0` instead of `table.ok`. Drop reads of
+  `regex.Program.valid` and `.error` (by hand).
