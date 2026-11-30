@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """RFC6979 P-256/SHA256 vector plus independent Python integer oracle."""
-import hashlib,hmac,os,random,shutil,subprocess,tempfile,time
+import hashlib,hmac,os,random,shutil,subprocess,sys,tempfile,time
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 import private_display  # hides the desktop display; see tests/private_display.py
@@ -72,6 +72,14 @@ fn vector(key: []const u8,message: []const u8,expected_public: []const u8,expect
  check(!p.valid_public_key(public[..65]))
  check(!p.verify(expected_signature,message,public[..65]))
 }
+fn hash_vector(key: []const u8,digest: []const u8,expected_public: []const u8,expected_signature: []const u8) {
+ public: [65]u8
+ signature: [64]u8
+ check(!public_fails(public[..],key) && bytes.equal(public[..],expected_public))
+ p.sign_hash(signature[..],digest,key) catch { check(false) }
+ check(bytes.equal(signature[..],expected_signature))
+ check(p.verify_hash(signature[..],digest,public[..]))
+}
 fn main() {
 '''
 main_prefix = s
@@ -95,6 +103,52 @@ s+=' check(!p.verify_hash('+literal(raw+(1).to_bytes(32,'big'))+','+literal((N-r
 # Noncanonical scalar encodings reject before group work.
 s+=' check(!p.verify('+literal(N.to_bytes(32,'big')+b'\1'*32)+',"",'+literal(b'\4'+b'\0'*64)+'))\n'
 s+=' check(!p.verify('+literal(b'\1'*32+N.to_bytes(32,'big'))+',"",'+literal(b'\4'+b'\0'*64)+'))\n'
+# Wycheproof-style edges. sign_hash against the oracle for digests at and
+# above n (z reduces to 0 and to digest - n) and for small and extreme keys.
+def hash_vector(key,digest):
+ k=nonce(key,digest);z=int.from_bytes(digest,'big')%N
+ r=scalar(k)[0]%N;sig=r.to_bytes(32,'big')+(pow(k,-1,N)*(z+r*key)%N).to_bytes(32,'big')
+ x,y=scalar(key)
+ return b'\4'+x.to_bytes(32,'big')+y.to_bytes(32,'big'),sig
+def encoded(point):return b'\4'+point[0].to_bytes(32,'big')+point[1].to_bytes(32,'big')
+for key,digest in ((2,N.to_bytes(32,'big')),(3,b'\xff'*32),(N-2,b'\0'*32),(0x10000000000000000,(N+5).to_bytes(32,'big'))):
+ public,signature=hash_vector(key,digest)
+ s+=' hash_vector('+','.join(map(literal,(key.to_bytes(32,'big'),digest,public,signature)))+')\n'
+ # The other s representative verifies too; s = 0 and r = 0 do not.
+ r,s_value=signature[:32],int.from_bytes(signature[32:],'big')
+ s+=' check(p.verify_hash('+literal(r+(N-s_value).to_bytes(32,'big'))+','+literal(digest)+','+literal(public)+'))\n'
+ s+=' check(!p.verify_hash('+literal(r+b'\0'*32)+','+literal(digest)+','+literal(public)+'))\n'
+ s+=' check(!p.verify_hash('+literal(b'\0'*32+signature[32:])+','+literal(digest)+','+literal(public)+'))\n'
+# Public keys whose coordinates sit at the field's ends, each with a valid
+# signature made without its private key: R = u1 G + u2 Q, r = x(R), s = r/u2,
+# digest u1 s.
+def on_curve(x):
+ rhs=(x*x*x-3*x+0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b)%P
+ y=pow(rhs,(P+1)//4,P)
+ return y if y*y%P==rhs else None
+low=[(x,on_curve(x)) for x in range(64) if on_curve(x) is not None][:3]
+high=[(P-k,on_curve(P-k)) for k in range(1,64) if on_curve(P-k) is not None][:3]
+edge=low+high
+assert len(edge)==6
+for x,y in edge:
+ for point in ((x,y),(x,P-y)):
+  u1,u2=rng.randrange(1,N),rng.randrange(1,N)
+  r=point_add(scalar(u1),scalar(u2,point))[0]%N
+  s_value=r*pow(u2,-1,N)%N;digest=(u1*s_value%N).to_bytes(32,'big')
+  signature=r.to_bytes(32,'big')+s_value.to_bytes(32,'big')
+  s+=' check(p.valid_public_key('+literal(encoded(point))+'))\n'
+  s+=' check(p.verify_hash('+literal(signature)+','+literal(digest)+','+literal(encoded(point))+'))\n'
+  s+=' check(!p.verify_hash('+literal(signature)+','+literal(bytes([digest[0]^1])+digest[1:])+','+literal(encoded(point))+'))\n'
+# Off-curve and non-canonical coordinates: y + 1, x = p, x + p, all zero.
+x,y=edge[0]
+s+=' check(!p.valid_public_key('+literal(b'\4'+x.to_bytes(32,'big')+(y+1).to_bytes(32,'big'))+'))\n'
+s+=' check(!p.valid_public_key('+literal(b'\4'+P.to_bytes(32,'big')+y.to_bytes(32,'big'))+'))\n'
+s+=' check(!p.valid_public_key('+literal(b'\4'+(x+P).to_bytes(32,'big')+y.to_bytes(32,'big'))+'))\n'
+s+=' check(!p.valid_public_key('+literal(b'\4'+b'\0'*64)+'))\n'
+# u1 = 0 (digest n): R = u2 Q alone. r = n - 1 and s = n - 1 are in range.
+key=rng.randrange(1,N);public,signature=hash_vector(key,N.to_bytes(32,'big'))
+s+=' check(p.verify_hash('+literal(signature)+','+literal(b'\0'*32)+','+literal(public)+'))\n'
+s+=' check(!p.verify_hash('+literal((N-1).to_bytes(32,'big')*2)+','+literal(b'\0'*32)+','+literal(public)+'))\n'
 s+=''' key: [32]u8
  output: [96]u8
  signature: [64]u8
@@ -124,6 +178,8 @@ def run_debug_case(program):
  subprocess.run([str(output)],check=True,timeout=300)
  print(f'PASS P256 debug {case}: {time.monotonic()-start:.2f}s',flush=True)
 
+# The generator table is what its script derives from the curve.
+subprocess.run([sys.executable,str(ROOT/'tools/gen-p256-comb.py'),'--check'],check=True)
 with tempfile.TemporaryDirectory(prefix='dyn-p256-') as directory:
  work=Path(directory)
  def build_debug(item):

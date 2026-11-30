@@ -1,96 +1,259 @@
-// NIST P-256 / ECDSA-SHA256. Fixed-width, fixed-schedule arithmetic.
-// Keys use SEC1 uncompressed65; signatures are raw32-byte r ||32-byte s.
-// Compiler/machine constant-time qualification is separate.
+// NIST P-256 / ECDSA-SHA256. Keys use SEC1 uncompressed 65 bytes; signatures
+// are raw 32-byte r || 32-byte s.
+//
+// Numbers are eight 32-bit limbs, least significant first. Field and scalar
+// products are Montgomery multiplications (R = 2^256) with 64-bit partial
+// products. Points are projective (X:Y:Z) and use the complete formulas of
+// Renes, Costello and Batina (eprint 2015/1060, algorithms 4 and 6 for
+// a = -3), so the identity and equal points need no special case. Generator
+// multiples (signing, public keys) use a fixed four-table comb (comb.dyn);
+// other points take 4-bit windows. Either way every table read scans all 16
+// entries and keeps one by masks, and the schedule is fixed. No branch and no
+// memory address depends on a secret; tests/crypto-ct.py checks the emitted
+// code.
 use "core/crypto/sha256"
 use hmac "core/crypto/hmac"
 use bytes "core/bytes"
-struct Number { limbs: [8]u32 }
+// Each limb holds 32 bits in a 64-bit word, so products and carries need no
+// widening and whole-word copies never split a limb.
+struct Number { limbs: [8]u64 }
+// A modulus with its Montgomery constants: -modulus^-1 mod 2^32, R mod
+// modulus (one in Montgomery form) and R^2 mod modulus.
+struct Modulus { value: Number, inverse: u64, one: Number, square: Number }
+// A point in projective coordinates, each in Montgomery form: (X/Z, Y/Z), or
+// the identity when Z is 0.
 struct Point { x: Number, y: Number, z: Number }
 const P: Number = Number{limbs: [0xffffffff, 0xffffffff, 0xffffffff, 0x0, 0x0, 0x0, 0x1, 0xffffffff]}
 const N: Number = Number{limbs: [0xfc632551, 0xf3b9cac2, 0xa7179e84, 0xbce6faad, 0xffffffff, 0xffffffff, 0x0, 0xffffffff]}
-const Gx: Number = Number{limbs: [0xd898c296, 0xf4a13945, 0x2deb33a0, 0x77037d81, 0x63a440f2, 0xf8bce6e5, 0xe12c4247, 0x6b17d1f2]}
-const Gy: Number = Number{limbs: [0x37bf51f5, 0xcbb64068, 0x6b315ece, 0x2bce3357, 0x7c0f9e16, 0x8ee7eb4a, 0xfe1a7f9b, 0x4fe342e2]}
-const B: Number = Number{limbs: [0x27d2604b, 0x3bce3c3e, 0xcc53b0f6, 0x651d06b0, 0x769886bc, 0xb3ebbd55, 0xaa3a93e7, 0x5ac635d8]}
+const Field: Modulus = Modulus{
+  value: Number{limbs: [0xffffffff, 0xffffffff, 0xffffffff, 0x0, 0x0, 0x0, 0x1, 0xffffffff]},
+  inverse: 1,
+  one: Number{limbs: [0x1, 0x0, 0x0, 0xffffffff, 0xffffffff, 0xffffffff, 0xfffffffe, 0x0]},
+  square: Number{limbs: [0x3, 0x0, 0xffffffff, 0xfffffffb, 0xfffffffe, 0xffffffff, 0xfffffffd, 0x4]},
+}
+const Order: Modulus = Modulus{
+  value: Number{limbs: [0xfc632551, 0xf3b9cac2, 0xa7179e84, 0xbce6faad, 0xffffffff, 0xffffffff, 0x0, 0xffffffff]},
+  inverse: 0xee00bc4f,
+  one: Number{limbs: [0x39cdaaf, 0xc46353d, 0x58e8617b, 0x43190552, 0x0, 0x0, 0xffffffff, 0x0]},
+  square: Number{limbs: [0xbe79eea2, 0x83244c95, 0x49bd6fa6, 0x4699799c, 0x2b6bec59, 0x2845b239, 0xf3d95620, 0x66e12d94]},
+}
+// The curve's b, in Montgomery form.
+const B: Number = Number{limbs: [0x29c4bddf, 0xd89cdf62, 0x78843090, 0xacf005cd, 0xf7212ed6, 0xe5a220ab, 0x4874834, 0xdc30061d]}
 fn one() Number {
   result: Number
   result.limbs[0] = 1
   return result
 }
 fn zero_bit(a: Number) u64 {
-  word: u32
-  for i in 0..8 {
-    word |= a.limbs[i]
-  }
-  return 1 - #cast(u64, (word | #wrapping(0 - word)) >> 31)
+  word := a.limbs[0] | a.limbs[1] | a.limbs[2] | a.limbs[3] | a.limbs[4] | a.limbs[5] | a.limbs[6] | a.limbs[7]
+  return 1 - ((word | #wrapping(0 - word)) >> 63)
 }
+// a when bit is 0, b when bit is 1.
 fn choose(a: Number, b: Number, bit: u64) Number {
-  mask := #cast(u32, #wrapping(0 - bit))
+  mask := #wrapping(0 - bit)
   result: Number
-  for i in 0..8 {
-    result.limbs[i] = (a.limbs[i] & ~mask) | (b.limbs[i] & mask)
-  }
+  result.limbs[0] = a.limbs[0] ^ (mask & (a.limbs[0] ^ b.limbs[0]))
+  result.limbs[1] = a.limbs[1] ^ (mask & (a.limbs[1] ^ b.limbs[1]))
+  result.limbs[2] = a.limbs[2] ^ (mask & (a.limbs[2] ^ b.limbs[2]))
+  result.limbs[3] = a.limbs[3] ^ (mask & (a.limbs[3] ^ b.limbs[3]))
+  result.limbs[4] = a.limbs[4] ^ (mask & (a.limbs[4] ^ b.limbs[4]))
+  result.limbs[5] = a.limbs[5] ^ (mask & (a.limbs[5] ^ b.limbs[5]))
+  result.limbs[6] = a.limbs[6] ^ (mask & (a.limbs[6] ^ b.limbs[6]))
+  result.limbs[7] = a.limbs[7] ^ (mask & (a.limbs[7] ^ b.limbs[7]))
   return result
 }
+// a - b and its borrow, 0 or 1.
 fn subtract(a: Number, b: Number, borrow: *u64) Number {
   result: Number
-  carry: u64
-  for i in 0..8 {
-    wide := 4294967296 + #cast(u64, a.limbs[i]) - #cast(u64, b.limbs[i]) - carry
-    result.limbs[i] = #cast(u32, wide)
-    carry = 1 - (wide >> 32)
-  }
-  borrow.* = carry
+  wide: u64 = 0
+  wide = 4294967296 + a.limbs[0] - b.limbs[0]
+  result.limbs[0] = wide & 0xffffffff
+  wide = 4294967296 + a.limbs[1] - b.limbs[1] - (1 - (wide >> 32))
+  result.limbs[1] = wide & 0xffffffff
+  wide = 4294967296 + a.limbs[2] - b.limbs[2] - (1 - (wide >> 32))
+  result.limbs[2] = wide & 0xffffffff
+  wide = 4294967296 + a.limbs[3] - b.limbs[3] - (1 - (wide >> 32))
+  result.limbs[3] = wide & 0xffffffff
+  wide = 4294967296 + a.limbs[4] - b.limbs[4] - (1 - (wide >> 32))
+  result.limbs[4] = wide & 0xffffffff
+  wide = 4294967296 + a.limbs[5] - b.limbs[5] - (1 - (wide >> 32))
+  result.limbs[5] = wide & 0xffffffff
+  wide = 4294967296 + a.limbs[6] - b.limbs[6] - (1 - (wide >> 32))
+  result.limbs[6] = wide & 0xffffffff
+  wide = 4294967296 + a.limbs[7] - b.limbs[7] - (1 - (wide >> 32))
+  result.limbs[7] = wide & 0xffffffff
+  borrow.* = 1 - (wide >> 32)
   return result
 }
+// a + b modulo modulus, for a and b below it.
 fn plus(a: Number, b: Number, modulus: Number) Number {
   sum: Number
-  carry: u64
-  for i in 0..8 {
-    wide := #cast(u64, a.limbs[i]) + #cast(u64, b.limbs[i]) + carry
-    sum.limbs[i] = #cast(u32, wide)
-    carry = wide >> 32
-  }
+  wide: u64 = 0
+  wide = a.limbs[0] + b.limbs[0]
+  sum.limbs[0] = wide & 0xffffffff
+  wide = a.limbs[1] + b.limbs[1] + (wide >> 32)
+  sum.limbs[1] = wide & 0xffffffff
+  wide = a.limbs[2] + b.limbs[2] + (wide >> 32)
+  sum.limbs[2] = wide & 0xffffffff
+  wide = a.limbs[3] + b.limbs[3] + (wide >> 32)
+  sum.limbs[3] = wide & 0xffffffff
+  wide = a.limbs[4] + b.limbs[4] + (wide >> 32)
+  sum.limbs[4] = wide & 0xffffffff
+  wide = a.limbs[5] + b.limbs[5] + (wide >> 32)
+  sum.limbs[5] = wide & 0xffffffff
+  wide = a.limbs[6] + b.limbs[6] + (wide >> 32)
+  sum.limbs[6] = wide & 0xffffffff
+  wide = a.limbs[7] + b.limbs[7] + (wide >> 32)
+  sum.limbs[7] = wide & 0xffffffff
   borrow: u64
   reduced := subtract(sum, modulus, &borrow)
-  return choose(sum, reduced, carry | (1 - borrow))
+  return choose(sum, reduced, (wide >> 32) | (1 - borrow))
 }
-fn minus(a: Number, b: Number, modulus: Number) Number {
-  borrow: u64
-  result := subtract(a, b, &borrow)
-  mask := #wrapping(#cast(u32, (0 - borrow)))
-  carry: u64
+// a b R^-1 modulo m.value, for a and b below it: interleaved multiplication
+// and reduction, one 32-bit word of b at a time, then one conditional
+// subtraction.
+fn montgomery(a: Number, b: Number, m: *const Modulus) Number {
+  a0 := a.limbs[0]
+  a1 := a.limbs[1]
+  a2 := a.limbs[2]
+  a3 := a.limbs[3]
+  a4 := a.limbs[4]
+  a5 := a.limbs[5]
+  a6 := a.limbs[6]
+  a7 := a.limbs[7]
+  m0 := m.value.limbs[0]
+  m1 := m.value.limbs[1]
+  m2 := m.value.limbs[2]
+  m3 := m.value.limbs[3]
+  m4 := m.value.limbs[4]
+  m5 := m.value.limbs[5]
+  m6 := m.value.limbs[6]
+  m7 := m.value.limbs[7]
+  t0: u64 = 0
+  t1: u64 = 0
+  t2: u64 = 0
+  t3: u64 = 0
+  t4: u64 = 0
+  t5: u64 = 0
+  t6: u64 = 0
+  t7: u64 = 0
+  t8: u64 = 0
+  t9: u64 = 0
   for i in 0..8 {
-    wide := #wrapping(#cast(u64, result.limbs[i]) + #cast(u64, modulus.limbs[i] & mask) + carry)
-    result.limbs[i] = #cast(u32, wide)
-    carry = wide >> 32
+    word := b.limbs[i]
+    sum := t0 + a0 * word
+    t0 = sum & 0xffffffff
+    sum = t1 + a1 * word + (sum >> 32)
+    t1 = sum & 0xffffffff
+    sum = t2 + a2 * word + (sum >> 32)
+    t2 = sum & 0xffffffff
+    sum = t3 + a3 * word + (sum >> 32)
+    t3 = sum & 0xffffffff
+    sum = t4 + a4 * word + (sum >> 32)
+    t4 = sum & 0xffffffff
+    sum = t5 + a5 * word + (sum >> 32)
+    t5 = sum & 0xffffffff
+    sum = t6 + a6 * word + (sum >> 32)
+    t6 = sum & 0xffffffff
+    sum = t7 + a7 * word + (sum >> 32)
+    t7 = sum & 0xffffffff
+    sum = t8 + (sum >> 32)
+    t8 = sum & 0xffffffff
+    t9 = sum >> 32
+    factor := #wrapping(t0 * m.inverse) & 0xffffffff
+    sum = t0 + factor * m0
+    sum = t1 + factor * m1 + (sum >> 32)
+    t0 = sum & 0xffffffff
+    sum = t2 + factor * m2 + (sum >> 32)
+    t1 = sum & 0xffffffff
+    sum = t3 + factor * m3 + (sum >> 32)
+    t2 = sum & 0xffffffff
+    sum = t4 + factor * m4 + (sum >> 32)
+    t3 = sum & 0xffffffff
+    sum = t5 + factor * m5 + (sum >> 32)
+    t4 = sum & 0xffffffff
+    sum = t6 + factor * m6 + (sum >> 32)
+    t5 = sum & 0xffffffff
+    sum = t7 + factor * m7 + (sum >> 32)
+    t6 = sum & 0xffffffff
+    sum = t8 + (sum >> 32)
+    t7 = sum & 0xffffffff
+    t8 = t9 + (sum >> 32)
   }
-  return result
-}
-fn multiply(a: Number, b: Number, modulus: Number) Number {
   result: Number
-  for step in 0..256 {
-    i := 255 - step
-    result = plus(result, result, modulus)
-    added := plus(result, a, modulus)
-    result = choose(result, added, (b.limbs[i / 32] >> #cast(u32, i % 32)) & 1)
-  }
-  return result
-}
-fn inverse(value: Number, modulus: Number) Number {
-  two: Number
-  two.limbs[0] = 2
+  result.limbs[0] = t0
+  result.limbs[1] = t1
+  result.limbs[2] = t2
+  result.limbs[3] = t3
+  result.limbs[4] = t4
+  result.limbs[5] = t5
+  result.limbs[6] = t6
+  result.limbs[7] = t7
   borrow: u64
-  exponent := subtract(modulus, two, &borrow)
-  result := one()
-  for step in 0..256 {
-    i := 255 - step
-    result = multiply(result, result, modulus)
-    // The exponent is public and fixed by the chosen modulus.
-    if ((exponent.limbs[i / 32] >> #cast(u32, i % 32)) & 1) != 0 {
-      result = multiply(result, value, modulus)
+  reduced := subtract(result, m.value, &borrow)
+  return choose(result, reduced, t8 | (1 - borrow))
+}
+// base^exponent in Montgomery form, four exponent bits at a time; the
+// exponent is public.
+fn power(base: Number, exponent: Number, m: *const Modulus) Number {
+  table: [16]Number
+  table[0] = m.one
+  table[1] = base
+  for i in 2..16 {
+    table[i] = montgomery(table[i - 1], base, m)
+  }
+  result := m.one
+  for step in 0..64 {
+    window := 63 - step
+    for k in 0..4 {
+      result = montgomery(result, result, m)
+    }
+    digit := (exponent.limbs[window / 8] >> #cast(u64, (window % 8) * 4)) & 15
+    if digit != 0 {
+      result = montgomery(result, table[digit], m)
     }
   }
   return result
+}
+// The inverse modulo n of a Montgomery-form value, or 0 for 0:
+// value^(n - 2).
+fn invert_order(value: Number) Number {
+  two: Number
+  two.limbs[0] = 2
+  borrow: u64
+  return power(value, subtract(N, two, &borrow), &Order)
+}
+// a squared count times, modulo p.
+fn square_times(a: Number, count: usize) Number {
+  result := a
+  for i in 0..count {
+    result = mul(result, result)
+  }
+  return result
+}
+// The inverse modulo p of a Montgomery-form value, or 0 for 0: value^(p - 2)
+// by a fixed chain of 255 squarings and 13 multiplications.
+fn invert(x: Number) Number {
+  x2 := mul(mul(x, x), x)
+  x3 := mul(mul(x2, x2), x)
+  x6 := mul(square_times(x3, 3), x3)
+  x12 := mul(square_times(x6, 6), x6)
+  x15 := mul(square_times(x12, 3), x3)
+  x30 := mul(square_times(x15, 15), x15)
+  x32 := mul(square_times(x30, 2), x2)
+  t := mul(square_times(x32, 32), x)
+  t = mul(square_times(t, 128), x32)
+  t = mul(square_times(t, 32), x32)
+  t = mul(square_times(t, 30), x30)
+  return mul(square_times(t, 2), x)
+}
+// a b modulo n, for plain a and b below n.
+fn order_multiply(a: Number, b: Number) Number {
+  return montgomery(montgomery(a, b, &Order), Order.square, &Order)
+}
+// a^-1 modulo n for plain a, or 0 for 0.
+fn order_inverse(a: Number) Number {
+  return montgomery(invert_order(montgomery(a, Order.square, &Order)), one(), &Order)
 }
 fn reduced(value: Number, modulus: Number) Number {
   borrow: u64
@@ -100,13 +263,13 @@ fn reduced(value: Number, modulus: Number) Number {
 fn decode(input: []const u8) Number {
   result: Number
   for i in 0..32 {
-    result.limbs[i / 4] |= #cast(u32, input[31 - i]) << #cast(u32, (i % 4) * 8)
+    result.limbs[i / 4] |= #cast(u64, input[31 - i]) << #cast(u64, (i % 4) * 8)
   }
   return result
 }
 fn encode(output: []u8, value: Number) {
   for i in 0..32 {
-    output[31 - i] = #cast(u8, value.limbs[i / 4] >> #cast(u32, (i % 4) * 8))
+    output[31 - i] = #cast(u8, value.limbs[i / 4] >> #cast(u64, (i % 4) * 8))
   }
 }
 fn canonical(value: Number, modulus: Number) bool {
@@ -114,87 +277,349 @@ fn canonical(value: Number, modulus: Number) bool {
   _ = subtract(value, modulus, &borrow)
   return borrow == 1
 }
+// a + b modulo p, for a and b below p: plus with p written out.
 fn add(a: Number, b: Number) Number {
-  return plus(a, b, P)
+  s0 := a.limbs[0] + b.limbs[0]
+  s1 := a.limbs[1] + b.limbs[1] + (s0 >> 32)
+  s2 := a.limbs[2] + b.limbs[2] + (s1 >> 32)
+  s3 := a.limbs[3] + b.limbs[3] + (s2 >> 32)
+  s4 := a.limbs[4] + b.limbs[4] + (s3 >> 32)
+  s5 := a.limbs[5] + b.limbs[5] + (s4 >> 32)
+  s6 := a.limbs[6] + b.limbs[6] + (s5 >> 32)
+  s7 := a.limbs[7] + b.limbs[7] + (s6 >> 32)
+  carry := s7 >> 32
+  d0 := 4294967296 + (s0 & 0xffffffff) - 0xffffffff
+  d1 := 4294967296 + (s1 & 0xffffffff) - 0xffffffff - (1 - (d0 >> 32))
+  d2 := 4294967296 + (s2 & 0xffffffff) - 0xffffffff - (1 - (d1 >> 32))
+  d3 := 4294967296 + (s3 & 0xffffffff) - (1 - (d2 >> 32))
+  d4 := 4294967296 + (s4 & 0xffffffff) - (1 - (d3 >> 32))
+  d5 := 4294967296 + (s5 & 0xffffffff) - (1 - (d4 >> 32))
+  d6 := 4294967296 + (s6 & 0xffffffff) - 0x1 - (1 - (d5 >> 32))
+  d7 := 4294967296 + (s7 & 0xffffffff) - 0xffffffff - (1 - (d6 >> 32))
+  // Keep the sum when it is below p: no carry out and a borrow.
+  mask := #wrapping(0 - (carry | (d7 >> 32)))
+  result: Number
+  result.limbs[0] = (s0 ^ (mask & (s0 ^ d0))) & 0xffffffff
+  result.limbs[1] = (s1 ^ (mask & (s1 ^ d1))) & 0xffffffff
+  result.limbs[2] = (s2 ^ (mask & (s2 ^ d2))) & 0xffffffff
+  result.limbs[3] = (s3 ^ (mask & (s3 ^ d3))) & 0xffffffff
+  result.limbs[4] = (s4 ^ (mask & (s4 ^ d4))) & 0xffffffff
+  result.limbs[5] = (s5 ^ (mask & (s5 ^ d5))) & 0xffffffff
+  result.limbs[6] = (s6 ^ (mask & (s6 ^ d6))) & 0xffffffff
+  result.limbs[7] = (s7 ^ (mask & (s7 ^ d7))) & 0xffffffff
+  return result
 }
+// a - b modulo p, for a and b below p.
 fn sub(a: Number, b: Number) Number {
-  return minus(a, b, P)
+  d0 := 4294967296 + a.limbs[0] - b.limbs[0]
+  d1 := 4294967296 + a.limbs[1] - b.limbs[1] - (1 - (d0 >> 32))
+  d2 := 4294967296 + a.limbs[2] - b.limbs[2] - (1 - (d1 >> 32))
+  d3 := 4294967296 + a.limbs[3] - b.limbs[3] - (1 - (d2 >> 32))
+  d4 := 4294967296 + a.limbs[4] - b.limbs[4] - (1 - (d3 >> 32))
+  d5 := 4294967296 + a.limbs[5] - b.limbs[5] - (1 - (d4 >> 32))
+  d6 := 4294967296 + a.limbs[6] - b.limbs[6] - (1 - (d5 >> 32))
+  d7 := 4294967296 + a.limbs[7] - b.limbs[7] - (1 - (d6 >> 32))
+  // All ones when a < b: then p goes back on.
+  mask := #wrapping((d7 >> 32) - 1)
+  result: Number
+  s0 := (d0 & 0xffffffff) + (mask & 0xffffffff)
+  result.limbs[0] = s0 & 0xffffffff
+  s1 := (d1 & 0xffffffff) + (mask & 0xffffffff) + (s0 >> 32)
+  result.limbs[1] = s1 & 0xffffffff
+  s2 := (d2 & 0xffffffff) + (mask & 0xffffffff) + (s1 >> 32)
+  result.limbs[2] = s2 & 0xffffffff
+  s3 := (d3 & 0xffffffff) + (s2 >> 32)
+  result.limbs[3] = s3 & 0xffffffff
+  s4 := (d4 & 0xffffffff) + (s3 >> 32)
+  result.limbs[4] = s4 & 0xffffffff
+  s5 := (d5 & 0xffffffff) + (s4 >> 32)
+  result.limbs[5] = s5 & 0xffffffff
+  s6 := (d6 & 0xffffffff) + (mask & 1) + (s5 >> 32)
+  result.limbs[6] = s6 & 0xffffffff
+  s7 := (d7 & 0xffffffff) + (mask & 0xffffffff) + (s6 >> 32)
+  result.limbs[7] = s7 & 0xffffffff
+  return result
 }
+// a b R^-1 modulo p, for a and b below p. As montgomery, but p's form
+// makes each reduction step multiplication-free: -p^-1 mod 2^32 is 1, so the
+// factor is the low word m itself, and adding m p = m (2^256 - 2^224 + 2^192
+// + 2^96 - 1) then dropping the low word adds m to words 2 and 5 and
+// m (2^32 - 1) to word 6.
 fn mul(a: Number, b: Number) Number {
-  return multiply(a, b, P)
+  a0 := a.limbs[0]
+  a1 := a.limbs[1]
+  a2 := a.limbs[2]
+  a3 := a.limbs[3]
+  a4 := a.limbs[4]
+  a5 := a.limbs[5]
+  a6 := a.limbs[6]
+  a7 := a.limbs[7]
+  t0: u64 = 0
+  t1: u64 = 0
+  t2: u64 = 0
+  t3: u64 = 0
+  t4: u64 = 0
+  t5: u64 = 0
+  t6: u64 = 0
+  t7: u64 = 0
+  t8: u64 = 0
+  t9: u64 = 0
+  for i in 0..8 {
+    word := b.limbs[i]
+    sum := t0 + a0 * word
+    t0 = sum & 0xffffffff
+    sum = t1 + a1 * word + (sum >> 32)
+    t1 = sum & 0xffffffff
+    sum = t2 + a2 * word + (sum >> 32)
+    t2 = sum & 0xffffffff
+    sum = t3 + a3 * word + (sum >> 32)
+    t3 = sum & 0xffffffff
+    sum = t4 + a4 * word + (sum >> 32)
+    t4 = sum & 0xffffffff
+    sum = t5 + a5 * word + (sum >> 32)
+    t5 = sum & 0xffffffff
+    sum = t6 + a6 * word + (sum >> 32)
+    t6 = sum & 0xffffffff
+    sum = t7 + a7 * word + (sum >> 32)
+    t7 = sum & 0xffffffff
+    sum = t8 + (sum >> 32)
+    t8 = sum & 0xffffffff
+    t9 = sum >> 32
+    m := t0
+    t0 = t1
+    t1 = t2
+    sum = t3 + m
+    t2 = sum & 0xffffffff
+    sum = t4 + (sum >> 32)
+    t3 = sum & 0xffffffff
+    sum = t5 + (sum >> 32)
+    t4 = sum & 0xffffffff
+    sum = t6 + m + (sum >> 32)
+    t5 = sum & 0xffffffff
+    sum = t7 + (m << 32) - m + (sum >> 32)
+    t6 = sum & 0xffffffff
+    sum = t8 + (sum >> 32)
+    t7 = sum & 0xffffffff
+    t8 = t9 + (sum >> 32)
+  }
+  result: Number
+  result.limbs[0] = t0
+  result.limbs[1] = t1
+  result.limbs[2] = t2
+  result.limbs[3] = t3
+  result.limbs[4] = t4
+  result.limbs[5] = t5
+  result.limbs[6] = t6
+  result.limbs[7] = t7
+  borrow: u64
+  reduced := subtract(result, P, &borrow)
+  return choose(result, reduced, t8 | (1 - borrow))
 }
-fn sq(a: Number) Number {
-  return mul(a, a)
+// A plain field element in Montgomery form, and back.
+fn to_field(a: Number) Number {
+  return montgomery(a, Field.square, &Field)
 }
-fn twice(a: Number) Number {
-  return add(a, a)
-}
-fn four(a: Number) Number {
-  return twice(twice(a))
-}
-fn eight(a: Number) Number {
-  return twice(four(a))
+fn from_field(a: Number) Number {
+  return montgomery(a, one(), &Field)
 }
 fn select(p: Point, q: Point, bit: u64) Point {
   return Point{x: choose(p.x, q.x, bit), y: choose(p.y, q.y, bit), z: choose(p.z, q.z, bit)}
 }
-fn double(p: Point) Point {
-  delta := sq(p.z)
-  gamma := sq(p.y)
-  beta := mul(p.x, gamma)
-  alpha := mul(sub(p.x, delta), add(p.x, delta))
-  alpha = add(twice(alpha), alpha)
-  x := sub(sq(alpha), eight(beta))
-  y := sub(mul(alpha, sub(four(beta), x)), eight(sq(gamma)))
-  z := sub(sub(sq(add(p.y, p.z)), gamma), delta)
-  return Point{x: x, y: y, z: z}
+fn identity() Point {
+  return Point{y: Field.one}
 }
+// Algorithm 4 of Renes, Costello and Batina: complete addition for a = -3.
 fn point_add(p: Point, q: Point) Point {
-  zz1 := sq(p.z)
-  zz2 := sq(q.z)
-  u1 := mul(p.x, zz2)
-  u2 := mul(q.x, zz1)
-  s1 := mul(p.y, mul(q.z, zz2))
-  s2 := mul(q.y, mul(p.z, zz1))
-  h := sub(u2, u1)
-  i := sq(twice(h))
-  j := mul(h, i)
-  r := twice(sub(s2, s1))
-  v := mul(u1, i)
-  x := sub(sub(sq(r), j), twice(v))
-  y := sub(mul(r, sub(v, x)), twice(mul(s1, j)))
-  z := mul(sub(sub(sq(add(p.z, q.z)), zz1), zz2), h)
-  result := Point{x: x, y: y, z: z}
-  result = select(result, double(p), zero_bit(h) & zero_bit(r))
-  result = select(result, p, zero_bit(q.z))
-  return select(result, q, zero_bit(p.z))
+  t0 := mul(p.x, q.x)
+  t1 := mul(p.y, q.y)
+  t2 := mul(p.z, q.z)
+  t3 := mul(add(p.x, p.y), add(q.x, q.y))
+  t4 := add(t0, t1)
+  t3 = sub(t3, t4)
+  t4 = mul(add(p.y, p.z), add(q.y, q.z))
+  x3 := add(t1, t2)
+  t4 = sub(t4, x3)
+  x3 = mul(add(p.x, p.z), add(q.x, q.z))
+  y3 := add(t0, t2)
+  y3 = sub(x3, y3)
+  z3 := mul(B, t2)
+  x3 = sub(y3, z3)
+  z3 = add(x3, x3)
+  x3 = add(x3, z3)
+  z3 = sub(t1, x3)
+  x3 = add(t1, x3)
+  y3 = mul(B, y3)
+  t1 = add(t2, t2)
+  t2 = add(t1, t2)
+  y3 = sub(y3, t2)
+  y3 = sub(y3, t0)
+  t1 = add(y3, y3)
+  y3 = add(t1, y3)
+  t1 = add(t0, t0)
+  t0 = add(t1, t0)
+  t0 = sub(t0, t2)
+  t1 = mul(t4, y3)
+  t2 = mul(t0, y3)
+  y3 = mul(x3, z3)
+  y3 = add(y3, t2)
+  x3 = mul(t3, x3)
+  x3 = sub(x3, t1)
+  z3 = mul(t4, z3)
+  t1 = mul(t3, t0)
+  z3 = add(z3, t1)
+  return Point{x: x3, y: y3, z: z3}
 }
-fn scalar(point: Point, value: Number) Point {
-  result: Point
-  for step in 0..256 {
-    i := 255 - step
-    result = double(result)
-    added := point_add(result, point)
-    result = select(result, added, (value.limbs[i / 32] >> #cast(u32, i % 32)) & 1)
+// Algorithm 6 of Renes, Costello and Batina: doubling for a = -3.
+fn double(p: Point) Point {
+  t0 := mul(p.x, p.x)
+  t1 := mul(p.y, p.y)
+  t2 := mul(p.z, p.z)
+  t3 := mul(p.x, p.y)
+  t3 = add(t3, t3)
+  z3 := mul(p.x, p.z)
+  z3 = add(z3, z3)
+  y3 := mul(B, t2)
+  y3 = sub(y3, z3)
+  x3 := add(y3, y3)
+  y3 = add(x3, y3)
+  x3 = sub(t1, y3)
+  y3 = add(t1, y3)
+  y3 = mul(x3, y3)
+  x3 = mul(x3, t3)
+  t3 = add(t2, t2)
+  t2 = add(t2, t3)
+  z3 = mul(B, z3)
+  z3 = sub(z3, t2)
+  z3 = sub(z3, t0)
+  t3 = add(z3, z3)
+  z3 = add(z3, t3)
+  t3 = add(t0, t0)
+  t0 = add(t3, t0)
+  t0 = sub(t0, t2)
+  t0 = mul(t0, z3)
+  y3 = add(y3, t0)
+  t0 = mul(p.y, p.z)
+  t0 = add(t0, t0)
+  z3 = mul(t0, z3)
+  x3 = sub(x3, z3)
+  z3 = mul(t0, t1)
+  z3 = add(z3, z3)
+  z3 = add(z3, z3)
+  return Point{x: x3, y: y3, z: z3}
+}
+// Algorithm 5 of Renes, Costello and Batina: p plus the affine point (x, y),
+// which must not be the identity; p may be.
+fn point_add_affine(p: Point, x: Number, y: Number) Point {
+  t0 := mul(p.x, x)
+  t1 := mul(p.y, y)
+  t3 := mul(add(x, y), add(p.x, p.y))
+  t4 := add(t0, t1)
+  t3 = sub(t3, t4)
+  t4 = add(mul(y, p.z), p.y)
+  y3 := add(mul(x, p.z), p.x)
+  z3 := mul(B, p.z)
+  x3 := sub(y3, z3)
+  z3 = add(x3, x3)
+  x3 = add(x3, z3)
+  z3 = sub(t1, x3)
+  x3 = add(t1, x3)
+  y3 = mul(B, y3)
+  t1 = add(p.z, p.z)
+  t2 := add(t1, p.z)
+  y3 = sub(y3, t2)
+  y3 = sub(y3, t0)
+  t1 = add(y3, y3)
+  y3 = add(t1, y3)
+  t1 = add(t0, t0)
+  t0 = add(t1, t0)
+  t0 = sub(t0, t2)
+  t1 = mul(t4, y3)
+  t2 = mul(t0, y3)
+  y3 = mul(x3, z3)
+  y3 = add(y3, t2)
+  x3 = mul(t3, x3)
+  x3 = sub(x3, t1)
+  z3 = mul(t4, z3)
+  t1 = mul(t3, t0)
+  z3 = add(z3, t1)
+  return Point{x: x3, y: y3, z: z3}
+}
+// value times the generator, by the four-table comb in comb.dyn: 15
+// doublings and 64 additions. Each addition reads all 16 entries of its
+// table and keeps one by masks; for a zero digit it adds G and then keeps
+// the point it had.
+fn scalar_base(value: Number) Point {
+  result := identity()
+  for step in 0..16 {
+    bit := 15 - step
+    if step != 0 {
+      result = double(result)
+    }
+    for table in 0..4 {
+      at := bit + 16 * table
+      digit: u64 = 0
+      for tooth in 0..4 {
+        index := at + 64 * tooth
+        digit |= ((value.limbs[index / 32] >> #cast(u64, index % 32)) & 1) << #cast(u64, tooth)
+      }
+      x := Comb[32 * table]
+      y := Comb[32 * table + 1]
+      for d in 1..16 {
+        same := #wrapping((#cast(u64, d) ^ digit) - 1) >> 63
+        x = choose(x, Comb[32 * table + 2 * d], same)
+        y = choose(y, Comb[32 * table + 2 * d + 1], same)
+      }
+      sum := point_add_affine(result, x, y)
+      nonzero := 1 - (#wrapping(digit - 1) >> 63)
+      result = select(result, sum, nonzero)
+    }
   }
   return result
 }
-fn generator() Point {
-  return Point{x: Gx, y: Gy, z: one()}
+// value times point. Every window costs the same: four doublings, a read of
+// all 16 table entries and one addition, whatever the digit.
+fn scalar(point: Point, value: Number) Point {
+  table: [16]Point
+  table[0] = identity()
+  table[1] = point
+  for i in 2..16 {
+    table[i] = point_add(table[i - 1], point)
+  }
+  result := identity()
+  for step in 0..64 {
+    window := 63 - step
+    if step != 0 {
+      result = double(double(double(double(result))))
+    }
+    digit := (value.limbs[window / 8] >> #cast(u64, (window % 8) * 4)) & 15
+    chosen := identity()
+    for i in 0..16 {
+      // All ones when i == digit: i ^ digit - 1 wraps only from 0.
+      difference := #cast(u64, i) ^ digit
+      bit := #wrapping(difference - 1) >> 63
+      chosen = select(chosen, table[i], bit)
+    }
+    result = point_add(result, chosen)
+  }
+  return result
 }
-fn affine(point: Point) Point {
-  inv := inverse(point.z, P)
-  square := sq(inv)
-  return Point{x: mul(point.x, square), y: mul(point.y, mul(square, inv)), z: one()}
+// Plain affine coordinates of a point that is not the identity.
+struct Affine { x: Number, y: Number }
+fn affine(point: Point) Affine {
+  inverse := invert(point.z)
+  return Affine{x: from_field(mul(point.x, inverse)), y: from_field(mul(point.y, inverse))}
 }
 struct Decoded { point: Point, ok: bool }
 fn public_point(public_key: []const u8) Decoded {
   if public_key.len != 65 { return Decoded{} }
   if public_key[0] != 4 { return Decoded{} }
-  q := Point{x: decode(public_key[1..33]), y: decode(public_key[33..]), z: one()}
-  if !canonical(q.x, P) || !canonical(q.y, P) { return Decoded{} }
-  equation := sub(add(mul(sq(q.x), q.x), B), add(twice(q.x), q.x))
-  if zero_bit(sub(sq(q.y), equation)) == 0 { return Decoded{} }
+  x := decode(public_key[1..33])
+  y := decode(public_key[33..])
+  if !canonical(x, P) || !canonical(y, P) { return Decoded{} }
+  q := Point{x: to_field(x), y: to_field(y), z: Field.one}
+  // y^2 = x^3 - 3x + b.
+  equation := sub(add(mul(mul(q.x, q.x), q.x), B), add(add(q.x, q.x), q.x))
+  if zero_bit(sub(mul(q.y, q.y), equation)) == 0 { return Decoded{} }
   return Decoded{point: q, ok: true}
 }
 pub fn valid_public_key(public_key: []const u8) bool {
@@ -208,12 +633,9 @@ pub fn verify_hash(signature: []const u8, digest: []const u8, public_key: []cons
   if zero_bit(r) != 0 || zero_bit(s) != 0 || !canonical(r, N) || !canonical(s, N) { return false }
   decoded := public_point(public_key)
   if !decoded.ok { return false }
-  q := decoded.point
   z := reduced(decode(digest), N)
-  w := inverse(s, N)
-  first := scalar(generator(), multiply(z, w, N))
-  second := scalar(q, multiply(r, w, N))
-  sum := point_add(first, second)
+  w := order_inverse(s)
+  sum := point_add(scalar_base(order_multiply(z, w)), scalar(decoded.point, order_multiply(r, w)))
   if zero_bit(sum.z) != 0 { return false }
   x := reduced(affine(sum).x, N)
   borrow: u64
@@ -228,7 +650,7 @@ pub fn public_key(output: []u8, private_key: []const u8) ! {
   if output.len < 65 || private_key.len != 32 || bytes.overlaps(output, private_key) { fail }
   value := decode(private_key)
   if zero_bit(value) != 0 || !canonical(value, N) { fail }
-  point := affine(scalar(generator(), value))
+  point := affine(scalar_base(value))
   output[0] = 4
   encode(output[1..33], point.x)
   encode(output[33..65], point.y)
@@ -270,8 +692,8 @@ pub fn sign_hash(output: []u8, digest: []const u8, private_key: []const u8) ! {
     _ = hmac.sha256_with(value[..], &prepared, value[..])
     nonce := decode(value[..])
     if zero_bit(nonce) == 0 && canonical(nonce, N) {
-      r := reduced(affine(scalar(generator(), nonce)).x, N)
-      s := multiply(inverse(nonce, N), plus(z, multiply(r, secret, N), N), N)
+      r := reduced(affine(scalar_base(nonce)).x, N)
+      s := order_multiply(order_inverse(nonce), plus(z, order_multiply(r, secret), N))
       if zero_bit(r) == 0 && zero_bit(s) == 0 {
         encode(output[..32], r)
         encode(output[32..64], s)

@@ -17,8 +17,7 @@ Statistical: dudect's fixed-against-random Welch t-test on native timings
 suspicious.
 
 A control, an early-exit equality, must fail both checks.
-DYN_CT_FULL=1 also traces the P-256 signature on aarch64 and riscv64 and
-takes ten times the timing samples."""
+DYN_CT_FULL=1 takes ten times the timing samples."""
 import math
 import os
 from pathlib import Path
@@ -41,7 +40,7 @@ TIMING = {'equal': (20000, 100), 'poly1305-equal': (20000, 100), 'leaky-equal': 
           'chachapoly-seal': (10000, 5), 'chachapoly-open': (10000, 5), 'base64-encode': (20000, 20),
           'base64-decode': (20000, 20), 'aesgcm-seal': (3000, 1), 'aesgcm-open': (3000, 1), 'x25519': (2000, 1),
           'x25519-public': (2000, 1), 'ed25519-sign': (1000, 1), 'ed25519-public': (1000, 1),
-          'p256-sign': (100, 1)}
+          'p256-sign': (2000, 1)}
 TARGETS = {'x86_64-linux': ('qemu-x86_64', 39), 'aarch64-linux': ('qemu-aarch64', 172),
            'riscv64-linux': ('qemu-riscv64', 172)}
 # AES-GCM and SHA-256 take the CPU's instructions when it has them, as
@@ -111,11 +110,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-crypto-ct-') as scratch:
             program = work / f'ct-{target}{mode[0] if mode else "-debug"}'
             subprocess.run([DYN, 'build', str(ROOT / 'tests/crypto-ct'), '--target', target, '--no-cache', '--quiet',
                             '--output', str(program), *mode, *flags], check=True, timeout=300)
-            groups = traces(emulator, getpid, library, program, work, '6', 'fast', cpu=cpu)
-            # The P-256 signature runs two billion instructions: release
-            # x86_64 always, the rest with DYN_CT_FULL.
-            if mode and not variant and (target == 'x86_64-linux' or FULL):
-                groups.update(traces(emulator, getpid, library, program, work, '2', 'p256-sign', cpu=cpu))
+            groups = traces(emulator, getpid, library, program, work, '6', cpu=cpu)
             leaks = []
             for index, name in enumerate(NAMES):
                 seen = set(groups.get(index, []))
@@ -124,7 +119,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-crypto-ct-') as scratch:
                 elif index in groups:
                     if len(seen) != 1:
                         leaks.append(f'{name}: {sorted(seen)}')
-                elif not (index == NAMES.index('p256-sign')):
+                else:
                     leaks.append(f'{name}: no trace')
             assert not leaks, f'{target} {"release" if mode else "debug"}{variant}: secret-dependent traces:\n' + '\n'.join(leaks)
             checked = sum(1 for index in groups if index != CONTROL)

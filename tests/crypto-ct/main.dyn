@@ -191,17 +191,14 @@ fn main() {
   program := process.start()
   mode := program.args[1]
   if mode[0] == 't' && mode.len == 5 {
-    // trace K [fast | NAME]: every primitive, all but the slow P-256
-    // signature, or one.
+    // trace K [NAME]: every primitive, or one.
     count := number(program.args[2])
     only := Names.len
-    skip_slow := false
     if program.args.len > 3 {
-      skip_slow = core.equal_constant_time(program.args[3], "fast")
-      if !skip_slow { only = find(program.args[3]) }
+      only = find(program.args[3])
     }
     for name in 0..Names.len {
-      if (skip_slow && name == 10) || (only != Names.len && name != only) { continue }
+      if only != Names.len && name != only { continue }
       // A first call outside the windows: SHA-256 picks its hardware path
       // with cpuid once, on the first call.
       prepare(name, 0)
