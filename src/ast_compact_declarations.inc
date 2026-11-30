@@ -348,8 +348,45 @@ static bool compact_add_enum_variants(const DynSource *s, DynAstProgram *a,
   }
   return true;
 }
+/* Large global initializers lowered ahead on worker threads (see
+   global_runs_start), merged where the loop below reaches them. */
+typedef struct GlobalRuns GlobalRuns;
+static void global_runs_start(GlobalRuns **runs, const DynSource *s, DynAstProgram *a);
+static DynExprId global_initializer(GlobalRuns *runs, CompactNode init, const DynSource *s, DynAstProgram *a,
+                                    unsigned *errors);
+static void global_runs_free(GlobalRuns *runs);
+static bool compact_add_globals_with(const DynSource *s, DynAstProgram *a, unsigned *errors, DynNameIndex *globals,
+                                     GlobalRuns *runs);
 static bool compact_add_globals(const DynSource *s, DynAstProgram *a,
                         unsigned *errors, DynNameIndex *globals) {
+  GlobalRuns *runs = NULL;
+  global_runs_start(&runs, s, a);
+  bool ok = compact_add_globals_with(s, a, errors, globals, runs);
+  global_runs_free(runs);
+  return ok;
+}
+/* The parts of declaration wrapper that make a global: false when it is
+   none. */
+static bool compact_global_parts(CompactNode wrapper, CompactNode *v, CompactNode *tq, CompactNode *init,
+                                 bool *foreign, bool *is_const) {
+  CompactNode d = compact_first(wrapper);
+  *foreign = !(compact_kind(d) != SRC_EXTERN_VARIABLE);
+  *is_const = !(compact_kind(d) != SRC_CONST);
+  *v = *is_const ? compact_child(d, 0) : d;
+  *tq = *init = (CompactNode){0};
+  if ((compact_kind(*v) != SRC_VARIABLE) && !*foreign) return false;
+  if (*foreign) return true;
+  for (CompactNode c = compact_child(*v, 1); !compact_null(c); c = compact_next(c)) {
+    uint16_t ck = compact_kind(c);
+    if (ck == SRC_QUALIFIER || ck == EXP_TYPE)
+      *tq = c;
+    else if ((ck != EXP_NAME || compact_flag(c, EXP_PRIMARY)))
+      *init = c;
+  }
+  return true;
+}
+static bool compact_add_globals_with(const DynSource *s, DynAstProgram *a, unsigned *errors, DynNameIndex *globals,
+                                     GlobalRuns *runs) {
   for (uint32_t i = 0; i < a->compact_declaration_count && dyn_work_step(&s->context, 1); ++i) {
     CompactNode wrapper = compact_declaration(a, i);
     bool is_public = compact_flag(wrapper, EXP_PUBLIC);
@@ -404,7 +441,7 @@ static bool compact_add_globals(const DynSource *s, DynAstProgram *a,
         .link_name = link,
         .type = type,
         .initializer = foreign || compact_null(init) ? DYN_NO_EXPR
-                                             : compact_expr(init, s, a, errors),
+                                             : global_initializer(runs, init, s, a, errors),
         .is_const = is_const,
         .foreign = foreign,
         .is_public = is_public,
@@ -640,6 +677,7 @@ typedef struct {
   unsigned errors;
   BodyJob *jobs;
   size_t count;
+  bool expression; /* one global initializer: jobs[0].block is the expression, .start its id */
 } BodyRun;
 static void body_silent(const char *severity, const char *path, unsigned line, unsigned column,
                         unsigned end_line, unsigned end_column, const char *message, void *data) {
@@ -691,7 +729,22 @@ static void body_run_close(BodyRun *r, const BodyBase *base) {
   free(w->arrays); free(w->slices); free(w->fn_types); free(w->fn_type_params);
   free(r->jobs);
 }
+/* Whether lowering n could create a generic, union or fallible instance,
+   which only the shared program may do. */
+static bool compact_names_instance(CompactNode n, unsigned depth) {
+  uint16_t k = compact_kind(n);
+  if (depth > 1024 || k == EXP_GENERIC_TYPE || k == EXP_UNION_TYPE || k == EXP_FALLIBLE_TYPE) return true;
+  for (CompactNode c = compact_first(n); !compact_null(c); c = compact_next(c))
+    if (compact_names_instance(c, depth + 1)) return true;
+  return false;
+}
 static void body_run(BodyRun *r) {
+  if (r->expression) {
+    /* Not clean: the loop lowers it in order instead. */
+    if (compact_names_instance(r->jobs[0].block, 0)) ++r->errors;
+    else r->jobs[0].start = compact_expr(r->jobs[0].block, &r->source, &r->w, &r->errors);
+    return;
+  }
   for (size_t i = 0; i < r->count; ++i)
     compact_block(r->jobs[i].block, &r->source, &r->w, &r->errors, 0, &r->jobs[i].start, &r->jobs[i].count);
 }
@@ -891,11 +944,13 @@ static bool body_merge(DynAstProgram *a, BodyRun *r, const BodyBase *b) {
   for (size_t k = 0; k < nstr; ++k) a->strings[a->string_count++] = w->strings[b->strings + k];
   w->string_count = b->strings; /* ownership moved */
   a->loop_count += w->loop_count - b->loops;
-  for (size_t k = 0; k < r->count; ++k) {
-    DynAstFn *fn = &a->functions[r->jobs[k].function];
-    fn->body_start = BODY_SHIFT(r->jobs[k].start, bc, dc);
-    fn->body_count = r->jobs[k].count;
-  }
+  if (r->expression) r->jobs[0].start = BODY_SHIFT(r->jobs[0].start, be, de);
+  else
+    for (size_t k = 0; k < r->count; ++k) {
+      DynAstFn *fn = &a->functions[r->jobs[k].function];
+      fn->body_start = BODY_SHIFT(r->jobs[k].start, bc, dc);
+      fn->body_count = r->jobs[k].count;
+    }
 done:
   free(m.pointers); free(m.arrays); free(m.slices); free(m.fn_types);
   return ok;
@@ -1061,6 +1116,111 @@ static void compact_create_found(CompactNode n, const DynSource *s, DynAstProgra
   if (k == EXP_GENERIC_TYPE || k == EXP_UNION_TYPE || k == EXP_FALLIBLE_TYPE) (void)compact_type(n, s, a);
 }
 #endif
+/* Global initializers of at least GLOBAL_RUN_BYTES (generated tables)
+   lower on workers before the globals loop starts, each into a run of
+   its own, from the program as it is then; nothing else changes it until
+   they finish. The loop merges a run where it reaches its global, so ids
+   and types come out as a serial lowering numbers them. A run that would
+   create an instance or report a diagnostic is lowered in order instead. */
+enum { GLOBAL_RUN_BYTES = 4096, GLOBAL_RUN_TOTAL = 64 * 1024 };
+struct GlobalRuns {
+  BodyRun *runs;
+  BodyJob *jobs;
+  size_t count, next;
+  BodyBase base;
+};
+static void global_runs_free(GlobalRuns *g) {
+  if (!g) return;
+  for (size_t i = 0; i < g->count; ++i) {
+    g->runs[i].jobs = NULL; /* the jobs are g's */
+    body_run_close(&g->runs[i], &g->base);
+  }
+  free(g->runs); free(g->jobs); free(g);
+}
+static void global_runs_start(GlobalRuns **out, const DynSource *s, DynAstProgram *a) {
+  *out = NULL;
+#ifdef _WIN32
+  (void)s; (void)a;
+#else
+  unsigned workers = body_workers(s, 64);
+  if (workers < 2) return;
+  size_t count = 0, total = 0;
+  for (uint32_t i = 0; i < a->compact_declaration_count; ++i) {
+    CompactNode v, tq, init;
+    bool foreign, is_const;
+    if (!compact_global_parts(compact_declaration(a, i), &v, &tq, &init, &foreign, &is_const) || foreign ||
+        compact_null(init)) continue;
+    DynSpan span = compact_span(init);
+    if (span.end_byte - span.start_byte < GLOBAL_RUN_BYTES) continue;
+    ++count;
+    total += span.end_byte - span.start_byte;
+  }
+  if (count < 2 || total < GLOBAL_RUN_TOTAL) return;
+  (void)find_struct(a, (DynSpan){0}, s);
+  (void)find_enum(a, (DynSpan){0}, s);
+  (void)find_alias(a, (DynSpan){0}, s);
+  if (a->allocation_failed) return;
+  GlobalRuns *g = calloc(1, sizeof(*g));
+  if (!g) return;
+  g->runs = calloc(count, sizeof(*g->runs));
+  g->jobs = calloc(count, sizeof(*g->jobs));
+  g->base = (BodyBase){0, 0, 0, 0, 0, 0, 0, a->pointer_count, a->array_count, a->slice_count,
+                       a->fn_type_count, a->fn_type_param_count, a->loop_count};
+  bool ok = g->runs && g->jobs;
+  for (uint32_t i = 0; ok && i < a->compact_declaration_count; ++i) {
+    CompactNode v, tq, init;
+    bool foreign, is_const;
+    if (!compact_global_parts(compact_declaration(a, i), &v, &tq, &init, &foreign, &is_const) || foreign ||
+        compact_null(init)) continue;
+    DynSpan span = compact_span(init);
+    if (span.end_byte - span.start_byte < GLOBAL_RUN_BYTES) continue;
+    BodyRun *r = &g->runs[g->count];
+    g->jobs[g->count] = (BodyJob){UINT32_MAX, init, DYN_NO_EXPR, 0};
+    r->jobs = &g->jobs[g->count];
+    r->count = 1;
+    r->expression = true;
+    ++g->count;
+    ok = body_run_open(r, a, s);
+  }
+  BodyPool pool = {.runs = g->runs, .count = g->count, .done = ok ? calloc(g->count, sizeof(bool)) : NULL};
+  ok = ok && pool.done && !pthread_mutex_init(&pool.lock, NULL);
+  if (ok && pthread_cond_init(&pool.finished, NULL)) {
+    pthread_mutex_destroy(&pool.lock);
+    ok = false;
+  }
+  if (ok) {
+    atomic_init(&pool.next, 0);
+    pthread_t threads[4];
+    unsigned started = 0;
+    for (; started + 1 < workers && started < 4; ++started)
+      if (pthread_create(&threads[started], NULL, body_worker, &pool)) break;
+    body_worker(&pool);
+    for (unsigned i = 0; i < started; ++i) pthread_join(threads[i], NULL);
+    pthread_mutex_destroy(&pool.lock);
+    pthread_cond_destroy(&pool.finished);
+  }
+  free(pool.done);
+  if (!ok) {
+    global_runs_free(g);
+    return;
+  }
+  *out = g;
+#endif
+}
+static DynExprId global_initializer(GlobalRuns *g, CompactNode init, const DynSource *s, DynAstProgram *a,
+                                    unsigned *errors) {
+  for (size_t i = g ? g->next : 0; g && i < g->count; ++i) {
+    if (g->jobs[i].block.tree != init.tree || g->jobs[i].block.id != init.id) continue;
+    g->next = i + 1;
+    BodyRun *r = &g->runs[i];
+    bool clean = !r->errors && !r->w.allocation_failed && !r->w.type_capacity_exceeded &&
+                 !r->w.invalid_array_extent.end_byte;
+    if (!clean) break;
+    if (!body_merge(a, r, &g->base)) return DYN_NO_EXPR;
+    return r->jobs[0].start;
+  }
+  return compact_expr(init, s, a, errors);
+}
 /* Creates every instance the bodies name; false means the parallel scan
    could not run and the caller walks serially. */
 static bool compact_create_instances_parallel(const BodyJob *jobs, size_t count, unsigned workers,

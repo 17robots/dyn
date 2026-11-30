@@ -83,6 +83,10 @@ seccomp filter forbids `openat2`).
   builds skip checking the rest, scans every body once on up to eight
   threads and then walks the results, instead of scanning reachable bodies
   one after another on one thread: about 5 ms less per DNA check or build.
+- Global initializers of 4 KB or more, such as generated tables
+  (`heap/unicode`'s are 430 KB), are lowered on worker threads before the
+  other globals, and merged in order where the serial lowering reaches
+  them, so the program is the same: 2 ms less per DNA check or build.
 
 ### Memory
 
