@@ -109,7 +109,12 @@ to its slot at each exit. Emission runs twice so the second pass can use short b
 `#asm` (`src/asm.c` parses and encodes) is `SO_ASM` in SSA: its list holds
 the input values, `aux` indexes `Ssa.asm_blocks` (operand registers,
 clobbers, memory effect) and each output is an `SO_ASM_OUT` right after it.
-The builder picks registers from a caller-saved pool; `ssa_asm_assign`
+A place listed in several `{}` (a variable, global, field or dereference)
+is one register, the fixed one if any of its `{}` needs one, and its value
+goes in when a read of it, or the block's end where the block writes it, is
+reachable without passing a write (`asm_old_value_needed`, on the block's
+branches and labels). The builder picks registers from a pool of the
+caller-saved registers, then the callee-saved ones the allocator uses; `ssa_asm_assign`
 chooses again once the function is simplified, so an input stays in the
 register it is already in (a parameter's) and a returned output takes the
 result register. A cloned `SO_ASM` (unswitching, self-inlining) copies its

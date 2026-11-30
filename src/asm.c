@@ -497,13 +497,60 @@ static bool parse_piece(AsmBlock *b, const ArchOps *o, const char *piece, size_t
   for (int h = first_hole; h < *next_hole; ++h) b->holes[h].instruction = (uint32_t)(b->count - 1);
   return true;
 }
-bool asm_write_precedes(const AsmBlock *b, size_t write, size_t read) {
-  if (write >= b->hole_count || read >= b->hole_count) return false;
-  uint32_t from = b->holes[write].instruction, to = b->holes[read].instruction;
-  if (from >= to || to >= b->count) return false;
-  for (uint32_t i = from + 1; i < to; ++i)
-    if (!b->instructions[i].entry && b->instructions[i].operands[0].kind == ASM_OPERAND_LABEL) return false;
-  return true;
+bool asm_old_value_needed(const AsmBlock *b, uint32_t holes) {
+  bool writes = false;
+  for (size_t h = 0; h < b->hole_count && h < 32; ++h)
+    if (holes >> h & 1 && b->holes[h].access & ASM_ACCESS_WRITE) writes = true;
+  /* Walk the instructions from the first; index count is the block's end. */
+  size_t n = b->count;
+  uint32_t *stack = malloc((n + 1) * 2 * sizeof(*stack));
+  bool *seen = calloc(n + 1, 1);
+  if (!stack || !seen) {
+    free(stack);
+    free(seen);
+    return true;
+  }
+  size_t top = 0;
+  bool found = false;
+  stack[top++] = 0;
+  seen[0] = true;
+  while (top && !found) {
+    uint32_t at = stack[--top];
+    if (at == n) {
+      found = writes;
+      continue;
+    }
+    bool reads = false, written = false;
+    for (size_t h = 0; h < b->hole_count && h < 32; ++h) {
+      if (!(holes >> h & 1) || b->holes[h].instruction != at) continue;
+      if (b->holes[h].access & ASM_ACCESS_READ) reads = true;
+      if (b->holes[h].access & ASM_ACCESS_WRITE) written = true;
+    }
+    /* An instruction reads its operands before it writes them. */
+    if (reads) {
+      found = true;
+      break;
+    }
+    if (written) continue;
+    const AsmInstruction *in = &b->instructions[at];
+    uint8_t flow = in->entry ? in->entry->flow : ASM_FLOW_NEXT;
+    uint32_t next[7];
+    size_t count = 0;
+    if (flow != ASM_FLOW_END && flow != ASM_FLOW_JUMP) next[count++] = at + 1;
+    if (flow == ASM_FLOW_BRANCH || flow == ASM_FLOW_JUMP)
+      for (size_t k = 0; k < in->count; ++k) {
+        int64_t target = in->operands[k].kind == ASM_OPERAND_LABEL ? label_target(b, at, &in->operands[k]) : -1;
+        if (target >= 0) next[count++] = (uint32_t)target;
+      }
+    for (size_t k = 0; k < count; ++k)
+      if (next[k] <= n && !seen[next[k]]) {
+        seen[next[k]] = true;
+        stack[top++] = next[k];
+      }
+  }
+  free(stack);
+  free(seen);
+  return found;
 }
 /* Strips // comments and the architecture's comment character outside
    quotes; returns the remaining length. */

@@ -663,11 +663,12 @@ the 32-bit one. An operand the instructions only read can be any expression,
 one they write must be a variable or a field. The compiler's instruction
 table says which operands are read and written, the registers an instruction
 requires (x86 `in al, dx` takes its value and port there; `cpuid` writes
-eax-edx; `syscall`, `svc` and `ecall` write the result registers), what it clobbers, the width (`amoadd.w` needs a 32-bit value) and
-whether it touches memory: the compiler picks the other registers, moves
-values into the required ones, keeps nothing it needs in a register the block
-writes, and treats memory as read and written unless no instruction touches
-it. System instructions count as touching memory (CSRs, `cli`/`sti`,
+eax-edx; `syscall`, `svc` and `ecall` write the result registers), what it
+clobbers, the width (`amoadd.w` needs a 32-bit value) and whether it touches
+memory: the compiler picks the other registers, moves values into the
+required ones, keeps nothing it needs in a register the block writes, keeps a
+variable's value where a branch in the block skips its write, and treats
+memory as read and written unless no instruction touches it. System instructions count as touching memory (CSRs, `cli`/`sti`,
 `cpsid`, control registers, port I/O, fences, `ecall`), so a critical section
 between two of them keeps its loads and stores inside. Every `#asm` stays where it is written: it is never removed, duplicated,
 or moved across another `#asm`, a volatile access or a call. Functions that

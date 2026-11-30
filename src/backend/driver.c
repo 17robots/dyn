@@ -3116,9 +3116,10 @@ static bool tree_asm(BackendContext *ctx, const DynIrProgram *ir, const DynIrFun
   for (uint32_t i = 0; i < e->item_count; ++i) {
     abstract[i] = -1;
     if (block.holes[i].as != ASM_OPERAND_REG) continue;
-    if (block.holes[i].fixed >= 0) {
+    int fixed = asm_hole_register(ir, e, &block, infos, i);
+    if (fixed >= 0) {
       for (unsigned r = 0; r < 8 && abstract[i] < 0; ++r)
-        if (tree_register(ctx, r) == block.holes[i].fixed) abstract[i] = (int)r;
+        if (tree_register(ctx, r) == fixed) abstract[i] = (int)r;
       if (abstract[i] < 0) { asm_block_free(&block); return false; }
       continue;
     }
@@ -3143,20 +3144,10 @@ static bool tree_asm(BackendContext *ctx, const DynIrProgram *ir, const DynIrFun
   /* Inputs: evaluate and push in order, pop in reverse; register-wide
      locals load last, straight into their registers. */
   uint32_t pushed[32], push_count = 0, loads[32], load_offsets[32], load_count = 0;
-  bool input[32] = {0};
   for (uint32_t i = 0; i < e->item_count; ++i) {
-    if (abstract[i] < 0 || !(block.holes[i].access & ASM_ACCESS_READ) || infos[i].kind == ASM_HOLE_CONSTANT) continue;
+    /* One input per place, when its value is used (asm_input_hole). */
+    if (abstract[i] < 0 || infos[i].kind == ASM_HOLE_CONSTANT || !asm_input_hole(ir, e, &block, infos, i)) continue;
     const DynIrExpr *x = &ir->expressions[ir->items[e->item_start + i].expression];
-    /* A read an earlier instruction's write of the same place reaches
-       needs no input; one instruction reads before it writes. */
-    bool overwritten = false, repeated = false;
-    for (uint32_t j = 0; j < i; ++j) {
-      bool same = abstract[j] == abstract[i] && asm_same_operand(ir, e, i, j);
-      if (same && block.holes[j].access == ASM_ACCESS_WRITE && asm_write_precedes(&block, j, i)) overwritten = true;
-      if (same && input[j]) repeated = true;
-    }
-    if (overwritten || repeated) continue;
-    input[i] = true;
     /* A register-wide local loads straight into its register below. */
     uint32_t offset = 0;
     if (x->kind == DYN_EXPR_NAME && x->integer >= f->local_start && x->integer - f->local_start < f->local_count &&

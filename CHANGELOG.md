@@ -96,6 +96,13 @@ transparent huge pages set to `always`.
 - A constant `#asm` operand is an immediate wherever the instruction has an
   immediate form, before it is tried in a register: `mov rax, {}` with a
   constant was a load into a register of the block's pool and a move.
+- `#asm` brings in a variable's value wherever the block may leave it as it
+  was. A write that a branch in the block can skip (`beqz {}, 1f`,
+  `addi {}, {}, 1`, `1:` into another variable) stored whatever the
+  register held into the variable; now the variable keeps its value on that
+  path. A read after a label that a jump reaches before the write is an
+  input too. And a variable that one `{}` names in a fixed register (x86
+  `in al, dx`) is in that register in all of its `{}`, not also in another.
 
 ## 0.1.0-preview.53
 

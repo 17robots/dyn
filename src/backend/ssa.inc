@@ -1010,6 +1010,37 @@ static bool asm_same_operand(const DynIrProgram *ir, const DynIrExpr *e, uint32_
   return asm_same_place(ir, &ir->expressions[ir->items[e->item_start + i].expression],
                         &ir->expressions[ir->items[e->item_start + j].expression], 0);
 }
+/* The register hole i must take: its instruction's fixed one, or for a
+   place another hole names in a fixed register (x86 `in al, dx`), that
+   register, so every {} of the place is the same register; -1 for free. */
+static int asm_hole_register(const DynIrProgram *ir, const DynIrExpr *e, const AsmBlock *block,
+                             const AsmHoleInfo *infos, uint32_t i) {
+  if (block->holes[i].fixed >= 0 || infos[i].kind != ASM_HOLE_VALUE) return block->holes[i].fixed;
+  for (uint32_t j = 0; j < e->item_count; ++j)
+    if (block->holes[j].as == ASM_OPERAND_REG && block->holes[j].fixed >= 0 && infos[j].kind == ASM_HOLE_VALUE &&
+        asm_same_operand(ir, e, i, j))
+      return block->holes[j].fixed;
+  return -1;
+}
+/* Whether hole i brings its place's value into the block: the first
+   register hole of the place (holes of one place share a register; one
+   that names a different fixed register is a place of its own) when that
+   value is used (asm_old_value_needed). */
+static bool asm_input_hole(const DynIrProgram *ir, const DynIrExpr *e, const AsmBlock *block, const AsmHoleInfo *infos,
+                           uint32_t i) {
+  if (block->holes[i].as != ASM_OPERAND_REG) return false;
+  uint32_t holes = UINT32_C(1) << i;
+  int fixed = asm_hole_register(ir, e, block, infos, i);
+  if (infos[i].kind == ASM_HOLE_VALUE)
+    for (uint32_t j = 0; j < e->item_count; ++j) {
+      if (j == i || block->holes[j].as != ASM_OPERAND_REG || infos[j].kind != ASM_HOLE_VALUE ||
+          !asm_same_operand(ir, e, i, j) || asm_hole_register(ir, e, block, infos, j) != fixed)
+        continue;
+      if (j < i) return false;
+      holes |= UINT32_C(1) << j;
+    }
+  return asm_old_value_needed(block, holes);
+}
 /* Registers an #asm operand may take, in order: caller-saved and allocatable.
    Windows x64 has five such; the callee-saved rsi, rdi, rbx and r12 follow,
    the ones the allocator also uses, which the prologue then saves in the
@@ -1085,23 +1116,20 @@ static int32_t ssa_asm(Ssa *s, const DynIrExpr *e, unsigned depth) {
   int32_t read_value[32];
   for (uint32_t i = 0; i < e->item_count; ++i) {
     read_value[i] = -1;
-    if (block.holes[i].as != ASM_OPERAND_REG || !(block.holes[i].access & ASM_ACCESS_READ)) continue;
-    /* A variable an earlier instruction only writes is read after that
-       write: its old value is not an input. One instruction reads its
-       operands before it writes them (`adds {}, {}, {}` with x, x, y). */
-    bool overwritten = false;
-    for (uint32_t j = 0; j < i && !overwritten; ++j)
-      overwritten = block.holes[j].access == ASM_ACCESS_WRITE && asm_write_precedes(&block, j, i) &&
-                    asm_same_operand(ir, e, i, j);
-    if (overwritten) continue;
+    if (!asm_input_hole(ir, e, &block, info->infos, i)) continue;
     read_value[i] = info->infos[i].kind == ASM_HOLE_CONSTANT
         ? ssa_const(s, (uint64_t)info->values[i].imm, SC_INT)
         : ssa_expr(s, ir->items[e->item_start + i].expression, NULL, depth + 1);
     if (s->failed || s->unsupported) { asm_block_free(&block); return 0; }
   }
-  for (uint32_t i = 0; i < e->item_count; ++i) reg[i] = -1;
+  /* Fixed registers first, and the holes of a place one of them names. */
+  uint64_t fixed_registers = 0;
   for (uint32_t i = 0; i < e->item_count; ++i) {
-    if (block.holes[i].as != ASM_OPERAND_REG || block.holes[i].fixed >= 0 || read_value[i] < 0) continue;
+    reg[i] = block.holes[i].as == ASM_OPERAND_REG ? (int16_t)asm_hole_register(ir, e, &block, info->infos, i) : -1;
+    if (reg[i] >= 0) fixed_registers |= UINT64_C(1) << reg[i];
+  }
+  for (uint32_t i = 0; i < e->item_count; ++i) {
+    if (block.holes[i].as != ASM_OPERAND_REG || reg[i] >= 0 || read_value[i] < 0) continue;
     const SsaValue *p = &s->values[read_value[i]];
     if (p->op != SO_PARAM) continue;
     int arrives = ssa_location_register(ctx, (int)p->aux);
@@ -1116,7 +1144,6 @@ static int32_t ssa_asm(Ssa *s, const DynIrExpr *e, unsigned depth) {
   for (uint32_t i = 0; i < e->item_count; ++i) {
     if (reg[i] >= 0 || block.holes[i].as != ASM_OPERAND_REG) continue;
     if (pass == 0 && !(block.holes[i].access & ASM_ACCESS_READ)) continue;
-    if (block.holes[i].fixed >= 0) { reg[i] = block.holes[i].fixed; continue; }
     /* The same variable listed twice shares one register. */
     for (uint32_t j = 0; j < e->item_count && reg[i] < 0; ++j)
       if (reg[j] >= 0 && block.holes[j].fixed < 0 && info->infos[i].kind == ASM_HOLE_VALUE &&
@@ -1149,10 +1176,10 @@ static int32_t ssa_asm(Ssa *s, const DynIrExpr *e, unsigned depth) {
     }
     info->values[i].as = ASM_OPERAND_REG;
     claimed |= UINT64_C(1) << reg[i];
-    if (block.holes[i].fixed < 0)
+    if (!(fixed_registers >> reg[i] & 1))
       for (uint32_t j = 0; j <= i && info->leader[i] < 0; ++j)
         if (reg[j] == reg[i]) info->leader[i] = (int8_t)j;
-    if (!(block.holes[i].access & ASM_ACCESS_READ) || read_value[i] < 0) continue;
+    if (read_value[i] < 0) continue;
     bool shared = false;
     for (uint32_t j = 0; j < input_count; ++j)
       if (info->input_reg[j] == reg[i]) { shared = true; info->input[i] = (int8_t)j; }
