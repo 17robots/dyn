@@ -27,6 +27,11 @@ seccomp filter forbids `openat2`).
 
 ### Performance
 
+- On x86-64 a byte copy of known length up to eight bytes, as
+  `slice.copy` of a short literal has once a writer's put expands, is byte
+  loads and stores in the copy loop's order instead of the length
+  dispatch that needs RDI, RSI and RCX: a one-character JSON separator is
+  two instructions.
 - A branch whose comparison a dominating branch already decided folds,
   with the operands in either order: an expanded
   writer put's `if text.len > room` followed by the copy's own

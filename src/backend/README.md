@@ -81,7 +81,9 @@ addition when overflow is not checked, and has no effects or checks other
 than overflow checks, keeps the sum in an accumulator and jumps back to its
 start instead of making the last call. Element
 copy loops, `for i in 0..n { d[i] = s[i] }` as `mem.copy` has them, become
-one forward copy on x86-64 when `n` fits both slices. Dense
+one forward copy on x86-64 when `n` fits both slices; one of a known
+length up to eight bytes is byte loads and stores in the loop's order
+(`ssa_small_copies`). Dense
 `case` statements become jump tables; a jump table on a phi of its own
 block sends each predecessor whose incoming value is a constant straight
 to the arm it selects (`ssa_thread_switch`, before the optimization rounds),

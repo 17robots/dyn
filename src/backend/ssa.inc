@@ -6541,6 +6541,36 @@ static bool ssa_snapshot_copy(Ssa *s, uint32_t b, uint32_t k) {
   ssa_splice(s, b, k, items, count);
   return !s->failed;
 }
+/* SO_COPYN of a constant count up to eight bytes, as a one-character
+   `fmt.write` or writer put has once the text's length is known, becomes
+   byte loads and stores in the forward loop's order: load byte i, store
+   byte i. Overlapping ranges see what the loop would see, and the copy no
+   longer ties up RDI, RSI and RCX or runs the length dispatch. */
+static bool ssa_small_copies(Ssa *s, const uint32_t *order, uint32_t n) {
+  bool changed = false;
+  for (uint32_t i = 0; i < n && !s->failed; ++i) {
+    uint32_t b = order[i];
+    for (uint32_t k = 0; k < s->blocks[b].values.count && !s->failed; ++k) {
+      SsaValue *v = &s->values[s->blocks[b].values.items[k]];
+      uint64_t count;
+      if (v->dead || v->op != SO_COPYN || !ssa_is_const(s, ssa_resolve(s, v->c), &count) || count > 8) continue;
+      if (!count) { v->dead = true; changed = true; continue; }
+      int32_t destination = ssa_resolve(s, v->a), source = ssa_resolve(s, v->b), items[16];
+      int64_t type = SSA_MEM(8, 0, 0);
+      for (uint32_t j = 0; j < count; ++j) {
+        items[2 * j] = ssa_value(s, b, SO_LOAD, SC_INT, source, -1, -1, j, type);
+        if (s->failed) return changed;
+        items[2 * j + 1] = ssa_value(s, b, SO_STORE, SC_NONE, destination, -1, items[2 * j], j, type);
+      }
+      if (s->failed) return changed;
+      s->values[s->blocks[b].values.items[k]].dead = true;
+      ssa_splice(s, b, k, items, 2 * (uint32_t)count);
+      k += 2 * (uint32_t)count - 1;
+      changed = true;
+    }
+  }
+  return changed;
+}
 /* Object a copy operand addresses: frame region r + 1, or -(symbol + 1) for
    a global addressed directly; 0 when unknown. */
 static int64_t ssa_copy_object(Ssa *s, int32_t address, uint64_t size) {
@@ -15277,6 +15307,11 @@ static void ssa_prepare(SsaPrepared *p, BackendContext *ctx, const DynSource *so
   }
   order = ssa_order(s, &n);
   if (!order || s->failed) goto done;
+  if (ssa_pass_on("small_copies") && ssa_small_copies(s, order, n)) {
+    /* The bytes a literal holds fold, and loads after the stores reuse. */
+    ssa_dominators(s, order, n);
+    if (ssa_pass_on("fold") && ssa_fold(s, order, n)) ssa_resolve_all(s);
+  }
   if (ssa_pass_on("accumulate") && ssa_accumulate(s, order, n)) {
     ssa_resolve_all(s);
     order = ssa_order(s, &n);
