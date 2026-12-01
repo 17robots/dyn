@@ -87,6 +87,40 @@ seccomp filter forbids `openat2`).
   (`heap/unicode`'s are 430 KB), are lowered on worker threads before the
   other globals, and merged in order where the serial lowering reaches
   them, so the program is the same: 2 ms less per DNA check or build.
+- Frontend name-index lookups (`DynNameIndex`) now hash eight bytes at a
+  time, and lazy library reachability skips numeric tokens and filters
+  candidate identifiers through a 32 KiB L1-resident Bloom filter before
+  probing the function index.
+- Module loading and rewriting avoid redundant syntax scans and copies:
+  `dyn_source_prepare` skips the reflection scan when a source contains no
+  `#`, `dyn_sources_merge` and in-place rewrite patching keep already
+  validated trees, module rewriting reuses the `DynScopeIndex` built
+  during deferred reference checking and patches node spans with monotonic
+  preorder/postorder cursors, and non-sanitized `dyn check` exits skip
+  tearing down the AST and merged source right before exit.
+- The native SSA backend builds a lazy per-value CSR use index and
+  generation-stamped block tables for `ssa_dead_over` instead of scanning
+  every instruction per call, skips no-op `ssa_resolve_all` sweeps when no
+  copy was added, narrows `ssa_forward` to saved single-writer regions,
+  and hashes interned strings a word at a time.
+- Sharded SSA emission dispatches heavy functions first via lock-free work
+  stealing with reusable per-worker `SsaPrepared` buffers and targeted
+  driver wakeups (allowing up to 16 sharded workers on large release
+  builds), and sizes `BackendContext` local, RISC-V anchor, and Windows
+  unwind arrays to the program and target so worker shards stay ~240 KiB
+  instead of 18.6 MiB and avoid Linux 2 MiB transparent huge-page bloat.
+- Frontend and backend parallel passes now share a persistent process-wide
+  worker pool instead of creating and joining threads per phase, with
+  serial reentrancy fallback, `fork()` safety, and clean shutdown under
+  sanitizers.
+- Build and object caching hashes artifacts in a single 64 KiB copy pass
+  instead of rereading objects up to three times, reuses `build_key` and
+  `codegen_key` across check and store in one command, and skips freeing
+  parsed sources on non-sanitized warm cache hits. Together with the
+  frontend, SSA, and pool work above, DNA's check drops from ~68 to ~55 ms,
+  cold debug from ~172 to ~119 ms, cold release from ~171 to ~137 ms, warm
+  debug from ~43 to ~22 ms, and one-line-edit debug rebuild from ~232 to
+  ~119 ms with identical release binaries.
 
 ### Memory
 
