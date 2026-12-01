@@ -11111,15 +11111,19 @@ static bool ssa_allocate(SsaAlloc *a) {
       /* Spill weight as LLVM's greedy allocator defines it: uses scaled by
          block frequency over the length of the interval. The value of the
          lowest density spills, which may be the incoming one. A constant
-         that can be rematerialized at each use spills first. */
+         that can be rematerialized at each use spills before any regular
+         value, ordered by its own use density so repeatedly used wide loop
+         constants stay in registers ahead of single-use ones. */
       int victim = -1;
-      double lowest = v->op == SO_CONST ? -1.0 : (double)weight[id] / (double)(v->end - v->start + 1);
+      double v_density = (double)weight[id] / (double)(v->end - v->start + 1);
+      double lowest = v->op == SO_CONST ? -1.0 / (1.0 + v_density) : v_density;
       for (uint32_t j = 0; j < actives; ++j) {
         SsaValue *w = &s->values[active[j]];
         if (w->reg < 0 || (w->reg >= X_XMM0) != floating || ssa_clobbered(a, (unsigned)w->reg, v->start, v->end, id)) continue;
         /* A shared register stays with both of its values. */
         if (shares[active[j]] || owner[w->reg] != active[j]) continue;
-        double density = w->op == SO_CONST ? -1.0 : (double)weight[active[j]] / (double)(w->end - w->start + 1);
+        double w_density = (double)weight[active[j]] / (double)(w->end - w->start + 1);
+        double density = w->op == SO_CONST ? -1.0 / (1.0 + w_density) : w_density;
         if (density < lowest || (density == lowest && victim >= 0 && w->end > s->values[active[victim]].end)) {
           lowest = density; victim = (int)j;
         }

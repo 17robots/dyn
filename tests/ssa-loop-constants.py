@@ -70,6 +70,25 @@ int main(void) {
  alloc.spill_slots=0;
  if(!ssa_allocate(&alloc)) return 5;
  if(values[0].reg<0 || values[0].slot>=0) return 6;
+ /* Among retained wide constants under pressure, a heavily used constant
+    survives eviction ahead of a lightly used one. */
+ memset(values,0,sizeof(values));
+ for(unsigned i=0;i<13;i++) {
+  items[i]=i; values[i].cls=SC_INT; values[i].hint=-1;
+  values[i].a=values[i].b=values[i].c=-1;
+  values[i].start=2*i; values[i].end=200;
+  if(i==0||i==1) {
+   values[i].op=SO_CONST; values[i].retain_constant=true;
+   values[i].aux=INT64_C(0x101010101010101)*(i+1);
+  } else {
+   values[i].op=SO_ADD; values[i].a=i==2?0:1; values[i].b=1;
+  }
+ }
+ values[1].end=210; /* longer span, but many more uses */
+ block.values.count=13; s.value_count=13;
+ alloc.spill_slots=0;
+ if(!ssa_allocate(&alloc)) return 7;
+ if(values[1].reg<0 || values[0].reg>=0) return 8;
  return 0;
 }
 '''
