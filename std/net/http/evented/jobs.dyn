@@ -136,6 +136,7 @@ fn job_main(connection: *Connection) {
 
 fn job_done(worker: *Worker, index: usize) {
   connection := &worker.connections[index]
+  defer return_send_staging(connection)
   worker.jobs_running -= 1
   connection.job_running = false
   if connection.zombie {

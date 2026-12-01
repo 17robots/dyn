@@ -133,6 +133,7 @@ fn deliver(worker: *Worker, index: usize, item: Post, payload: []const u8) {
 
 fn settle(worker: *Worker, index: usize) {
   connection := &worker.connections[index]
+  defer return_send_staging(connection)
   if !connection.active { return }
   if !flush(connection) {
     close_connection(worker, index)
