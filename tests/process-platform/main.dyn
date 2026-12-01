@@ -1,4 +1,4 @@
-use io "heap/io"
+use io "core/io"
 use process "std/process"
 use time "std/time"
 use mem "heap/mem"

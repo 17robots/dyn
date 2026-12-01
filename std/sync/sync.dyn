@@ -1,5 +1,5 @@
 #target(pointer_bits: 64)
-use io "heap/io"
+use io "core/io"
 use time "std/time"
 use atomic "core/sync/atomic"
 

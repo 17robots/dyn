@@ -7,9 +7,10 @@
 //
 // Run: dyn run examples/02-wordcount -- examples/02-wordcount/poem.txt
 
-use "heap/fmt"
+use "core/fmt"
 use "std/fs"
-use "heap/io"
+use "core/io"
+use "std/console"
 use "std/process"
 
 // Counts for one input. Every field starts at zero.
@@ -94,12 +95,12 @@ fn show(counts: Counts, name: []const u8) {
   if fmt.overflowed(&row) {
     #panic("a row is longer than its buffer")
   }
-  io.println("{}", fmt.bytes(&row))
+  console.println("{}", fmt.bytes(&row))
 }
 
 // Prints what failed, such as "wordcount: missing.txt: not found".
 fn report(name: []const u8, err: io.IoErr) {
-  io.eprintln("wordcount: {}: {}", name, err)
+  console.eprintln("wordcount: {}: {}", name, err)
 }
 
 // main may return an i32: the process exit code.
@@ -111,7 +112,7 @@ fn main() i32 {
 
   if files.len == 0 {
     counts: Counts
-    count_reader(io.stdin(), &counts) catch err {
+    count_reader(console.stdin(), &counts) catch err {
       report("standard input", err)
       return 1
     }

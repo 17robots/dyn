@@ -72,15 +72,15 @@ def program(seed):
                 probes += [p[:-1], p + alphabet[0]]
         probes += [word(rng, alphabet) for _ in range(20)]
         checks += [(number, probe, model.get(probe, -7)) for probe in probes]
-    main = ['use "heap/io"'] + functions + ['fn main() {', '  bad: u32 = 0']
+    main = ['use "std/console"'] + functions + ['fn main() {', '  bad: u32 = 0']
     for i, (number, probe, want) in enumerate(checks):
-        main.append(f'  if pick{number}("{probe}") != {want} {{ bad += 1\n    io.println("wrong {i}") }}')
-    main += [f'  io.println("checked {{}} {{}}", {len(checks)}, bad)', '}']
+        main.append(f'  if pick{number}("{probe}") != {want} {{ bad += 1\n    console.println("wrong {i}") }}')
+    main += [f'  console.println("checked {{}} {{}}", {len(checks)}, bad)', '}']
     return '\n'.join(main) + '\n', len(checks)
 
 
 # Bodies that leave a loop: break and continue run at the leaf.
-LOOP = '''use "heap/io"
+LOOP = '''use "std/console"
 fn count(words: [][]const u8) i32 {
   total: i32 = 0
   for w in words {
@@ -98,13 +98,13 @@ fn count(words: [][]const u8) i32 {
 }
 fn main() {
   words: [8][]const u8 = ["alpha", "beta", "delta", "gamma", "zeta", "epsilon", "stop", "alpha"]
-  io.println("{}", count(words[..]))
+  console.println("{}", count(words[..]))
 }
 '''
 
 # The shape of a command table, with lengths 2 to 8 so the length dispatch
 # is dense enough for a jump table; for the machine-code checks below.
-TABLE = '''use "heap/io"
+TABLE = '''use "std/console"
 fn pick(key: []const u8) i32 {
   case key {
     "open" => { return 0 }
@@ -124,7 +124,7 @@ fn pick(key: []const u8) i32 {
 }
 keep: fn(key: []const u8) i32 = pick
 fn main() {
-  io.println("{} {} {}", keep("split"), keep("quit"), keep("nope"))
+  console.println("{} {} {}", keep("split"), keep("quit"), keep("nope"))
 }
 '''
 

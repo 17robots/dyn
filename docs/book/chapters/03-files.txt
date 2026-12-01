@@ -10,7 +10,8 @@ Built on examples/02-wordcount, a wc clone that streams any file through one buf
 - main may return an i32, the process's exit code
 
 ```dyn
-use "heap/io"
+use "core/io"
+use "std/console"
 use "std/fs"
 use "std/process"
 
@@ -36,11 +37,11 @@ fn main() i32 {
   status: i32 = 0
   for name in program.args[1..] {
     lines := count_lines(name) catch err {
-      io.eprintln("lines: {}: {}", name, err)
+      console.eprintln("lines: {}: {}", name, err)
       status = 1
       continue
     }
-    io.println("{} {}", lines, name)
+    console.println("{} {}", lines, name)
   }
   return status
 }

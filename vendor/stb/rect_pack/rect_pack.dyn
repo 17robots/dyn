@@ -1,4 +1,4 @@
-use io "heap/io"
+use io "core/io"
 use "heap/mem"
 #link("dyn_stb")
 // Integer skyline packing, no rotation. Caller owns rectangles; scratch arena is

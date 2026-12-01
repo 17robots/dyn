@@ -164,8 +164,7 @@ pub fn next(state: *Walk) Node {
     }
     if token != BeginNode { return stop(state, true) }
     start := state.offset + 4
-    name_end := start + bytes.find_byte(tree.structure[start..], 0)
-    if name_end >= tree.structure.len { return stop(state, true) }
+    name_end := start + (bytes.find_byte(tree.structure[start..], 0) catch { return stop(state, true) })
     depth := state.depth
     if #cast(usize, depth) + 1 >= MaxDepth { return stop(state, true) }
     node := Node{
@@ -200,7 +199,7 @@ pub fn find(tree: *const Tree, path: []const u8) Node!FdtErr {
   if state.ended { fail .Malformed }
   rest := path[1..]
   for rest.len > 0 {
-    slash := bytes.find_byte(rest, '/')
+    slash := bytes.find_byte(rest, '/') catch rest.len
     component := rest[0..slash]
     if slash < rest.len {
       rest = rest[slash + 1..]
@@ -227,8 +226,8 @@ pub fn find(tree: *const Tree, path: []const u8) Node!FdtErr {
 
 fn name_matches(name: []const u8, component: []const u8) bool {
   if bytes.equal(name, component) { return true }
-  at := bytes.find_byte(name, '@')
-  return bytes.find_byte(component, '@') == component.len && at < name.len && bytes.equal(name[0..at], component)
+  at := bytes.find_byte(name, '@') catch { return false }
+  return !bytes.contains(component, "@") && bytes.equal(name[0..at], component)
 }
 
 // The first node in document order whose compatible list has value.
@@ -258,7 +257,7 @@ pub fn property(tree: *const Tree, node: Node, name: []const u8) []const u8!FdtE
     name_offset := #cast(usize, word(tree, at + 8))
     if length > tree.structure.len - at - 12 || name_offset >= tree.strings.len { fail .Malformed }
     names := tree.strings[name_offset..]
-    stored := names[0..bytes.find_byte(names, 0)]
+    stored := names[0..bytes.find_byte(names, 0) catch names.len]
     if bytes.equal(stored, name) { return tree.structure[at + 12..at + 12 + length] }
     at += 12 + align4(length)
   }
@@ -283,7 +282,7 @@ pub fn property_string(tree: *const Tree, node: Node, name: []const u8) []const 
 pub fn is_compatible(tree: *const Tree, node: Node, value: []const u8) bool {
   list := property(tree, node, "compatible") catch { return false }
   for list.len > 0 {
-    end := bytes.find_byte(list, 0)
+    end := bytes.find_byte(list, 0) catch list.len
     if bytes.equal(list[0..end], value) { return true }
     if end >= list.len { break }
     list = list[end + 1..]

@@ -7,6 +7,7 @@ pub const Millisecond: i64 = 1000000
 pub const Second: i64 = 1000000000
 pub const Minute: i64 = 60000000000
 pub const Hour: i64 = 3600000000000
+pub const Day: i64 = 86400000000000
 
 pub struct Instant { seconds: i64, nanoseconds: i64 }
 pub struct Deadline { at: Instant }
@@ -47,6 +48,11 @@ pub fn elapsed(start, end: Instant) i64 {
   if seconds > 9223372036 { return 9223372036854775807 }
   if seconds < -9223372036 { return -9223372036854775807 - 1 }
   return saturating_add(seconds * Second, end.nanoseconds - start.nanoseconds)
+}
+
+// Nanoseconds elapsed since start on the monotonic clock.
+pub fn since(start: Instant) i64 {
+  return elapsed(start, monotonic_now())
 }
 
 // The clocks. Monotonic instants are for elapsed time and deadlines;
@@ -149,8 +155,10 @@ fn decimal(byte: u8) bool {
 fn read_two(input: []const u8, at: usize) u8 {
   return (input[at] - '0') * 10 + input[at + 1] - '0'
 }
-// Parses YYYY-MM-DDTHH:MM:SSZ. Anything else, or a date that does not exist,
-// fails with Invalid(0).
+// Parses RFC 3339 / ISO 8601 UTC or offset timestamps:
+// `YYYY-MM-DDTHH:MM:SS[.fff...](Z|+HH:MM|-HH:MM)`. Offset timestamps are
+// normalized to UTC. Anything else, or a date that does not exist, fails
+// with Invalid(0).
 pub fn parse_iso8601(input: []const u8) DateTime!parse.ParseErr {
   value: DateTime
   if !parse_iso8601_into(input, &value) { fail .Invalid(0) }
@@ -158,20 +166,55 @@ pub fn parse_iso8601(input: []const u8) DateTime!parse.ParseErr {
 }
 
 fn parse_iso8601_into(input: []const u8, output: *DateTime) bool {
-  if input.len != 20 || input[4] != '-' || input[7] != '-' || input[10] != 'T' ||
-    input[13] != ':' || input[16] != ':' || input[19] != 'Z' {
+  if input.len < 20 || input[4] != '-' || input[7] != '-' ||
+    (input[10] != 'T' && input[10] != 't') ||
+    input[13] != ':' || input[16] != ':' {
     return false
   }
   positions: [14]u8 = [0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18]
   for i in 0..positions.len {
     if !decimal(input[positions[i]]) { return false }
   }
-  output.* = DateTime{
+  at: usize = 19
+  nanos: u32 = 0
+  if at < input.len && input[at] == '.' {
+    at += 1
+    if at >= input.len || !decimal(input[at]) { return false }
+    scale: u32 = 100000000
+    for at < input.len && decimal(input[at]) {
+      if scale > 0 {
+        nanos += #cast(u32, input[at] - '0') * scale
+        scale /= 10
+      }
+      at += 1
+    }
+  }
+  offset_seconds: i64 = 0
+  if at == input.len - 1 && (input[at] == 'Z' || input[at] == 'z') {
+    // UTC
+  } else if at + 6 == input.len && (input[at] == '+' || input[at] == '-') &&
+    decimal(input[at + 1]) && decimal(input[at + 2]) && input[at + 3] == ':' &&
+    decimal(input[at + 4]) && decimal(input[at + 5]) {
+    oh := read_two(input, at + 1)
+    om := read_two(input, at + 4)
+    if oh > 23 || om > 59 { return false }
+    offset_seconds = #cast(i64, oh) * 3600 + #cast(i64, om) * 60
+    if input[at] == '-' { offset_seconds = -offset_seconds }
+  } else {
+    return false
+  }
+  parsed := DateTime{
     year: #cast(i32, ((#cast(u32, (input[0] - '0'))) * 1000 + (#cast(u32, (input[1] - '0'))) * 100 + (#cast(u32, (input[2] - '0'))) * 10 + #cast(u32, (input[3] - '0')))),
     month: read_two(input, 5), day: read_two(input, 8), hour: read_two(input, 11),
-    minute: read_two(input, 14), second: read_two(input, 17), nanosecond: 0,
+    minute: read_two(input, 14), second: read_two(input, 17), nanosecond: nanos,
   }
-  return valid(output)
+  if !valid(&parsed) { return false }
+  if offset_seconds != 0 {
+    inst := instant_of(&parsed, offset_seconds)
+    parsed = date_time(inst, 0)
+  }
+  output.* = parsed
+  return true
 }
 
 // value as YYYY-MM-DDTHH:MM:SSZ in arena, or "" when value is not a valid

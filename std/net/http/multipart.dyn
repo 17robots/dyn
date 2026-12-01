@@ -38,9 +38,9 @@ fn parts_failed(reader: *Parts) io.IoErr {
 fn boundary_of(content_type: []const u8) []const u8 {
   rest := content_type
   for rest.len > 0 {
-    end := bytes.find_byte(rest, ';')
+    end := bytes.find_byte(rest, ';') catch rest.len
     item := trim_ows(rest[..end])
-    equals := bytes.find_byte(item, '=')
+    equals := bytes.find_byte(item, '=') catch item.len
     if equals < item.len && bytes.equal_ascii_fold(trim_ows(item[..equals]), "boundary") {
       value := trim_ows(item[equals + 1..])
       if value.len >= 2 && value[0] == '"' && value[value.len - 1] == '"' {
@@ -78,8 +78,7 @@ pub fn multipart(request: *const Request) Parts!io.IoErr {
   first := reader.delimiter[2..reader.delimiter_length]
   at: usize = 0
   if !bytes.starts_with(body, first) {
-    found := bytes.find(body, reader.delimiter[..reader.delimiter_length])
-    if found == body.len { fail .InvalidInput }
+    found := bytes.find(body, reader.delimiter[..reader.delimiter_length]) catch { fail .InvalidInput }
     at = found + 2
   }
   reader.rest = body[at + first.len..]
@@ -102,7 +101,7 @@ fn disposition_parameter(value: []const u8, wanted: []const u8) HttpHeader {
       end += 1
     }
     item := trim_ows(rest[..end])
-    equals := bytes.find_byte(item, '=')
+    equals := bytes.find_byte(item, '=') catch item.len
     if equals < item.len && bytes.equal_ascii_fold(trim_ows(item[..equals]), wanted) {
       text := trim_ows(item[equals + 1..])
       if text.len >= 2 && text[0] == '"' && text[text.len - 1] == '"' {
@@ -133,19 +132,17 @@ pub fn next_part(reader: *Parts) Part!io.IoErr {
     reader.closing_seen = true
     return parts_ended(reader)
   }
-  line_end := bytes.find(rest, "\r\n")
-  if line_end == rest.len || trim_ows(rest[..line_end]).len != 0 { fail parts_failed(reader) }
+  line_end := bytes.find(rest, "\r\n") catch { fail parts_failed(reader) }
+  if trim_ows(rest[..line_end]).len != 0 { fail parts_failed(reader) }
   rest = rest[line_end + 2..]
   part := Part{}
   disposition := false
   for true {
-    end := bytes.find(rest, "\r\n")
-    if end == rest.len { fail parts_failed(reader) }
+    end := bytes.find(rest, "\r\n") catch { fail parts_failed(reader) }
     line := rest[..end]
     rest = rest[end + 2..]
     if line.len == 0 { break }
-    colon := bytes.find_byte(line, ':')
-    if colon == line.len { fail parts_failed(reader) }
+    colon := bytes.find_byte(line, ':') catch { fail parts_failed(reader) }
     field := trim_ows(line[..colon])
     value := trim_ows(line[colon + 1..])
     if bytes.equal_ascii_fold(field, "content-disposition") {
@@ -161,8 +158,7 @@ pub fn next_part(reader: *Parts) Part!io.IoErr {
   }
   if !disposition { fail parts_failed(reader) }
   delimiter := reader.delimiter[..reader.delimiter_length]
-  end := bytes.find(rest, delimiter)
-  if end == rest.len { fail parts_failed(reader) }
+  end := bytes.find(rest, delimiter) catch { fail parts_failed(reader) }
   part.body = rest[..end]
   reader.rest = rest[end + delimiter.len..]
   return part

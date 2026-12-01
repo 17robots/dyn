@@ -1,5 +1,5 @@
 use "heap/container/map"
-use "heap/io"
+use "std/console"
 use "heap/mem"
 fn main() {
   arena := mem.arena_alloc(0)
@@ -14,5 +14,5 @@ fn main() {
       t += map.get(&m, #cast(u64, i) * 7).*
     }
   }
-  io.println("{}", t)
+  console.println("{}", t)
 }

@@ -126,7 +126,7 @@ static void resources(void) {
 }
 int main(void){late(true,false);late(false,false);late(true,true);late(false,true);reservation(1000,0);reservation(1000,128);reservation(5000,0);rejected_sites();resources();puts("PASS hot reservation: late loops, no-loop/O2 controls, quarter caps, bounded scan, resource debits, recursion");}
 '''
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 state:u64=0
 fn leaf(x:u64) u64 {return (x+1)}
 fn cold(x:u64) u64 {return leaf(x)}
@@ -148,7 +148,7 @@ pub fn conditional(seed:u64,n:usize) u64 {
  return value
 }
 pub fn fail(x:u8) u8 {
- defer {io.print("CLEAN\\n")}
+ defer {console.print("CLEAN\\n")}
  for i in 0..1 {return checked(x)}
  return x
 }

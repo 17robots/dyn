@@ -24,7 +24,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 
 enum Err { Bad }
 
@@ -130,19 +130,19 @@ fn checked(p: *Pair, divisor: u32) {
 }
 
 fn main() {
-  io.println("{} {}", add_node(3, 10, 20), add_node(65535, 0xFFFFFFF0, 7))
-  io.println("{}", snapshot())
-  io.println("{}", pairs(6))
+  console.println("{} {}", add_node(3, 10, 20), add_node(65535, 0xFFFFFFF0, 7))
+  console.println("{}", snapshot())
+  console.println("{}", pairs(6))
   p := Pair{ low: 1, high: 2 }
   swap(&p)
-  io.println("{} {}", p.low, p.high)
+  console.println("{} {}", p.low, p.high)
   reread(&p)
-  io.println("{} {} {}", p.low, p.high, total)
+  console.println("{} {} {}", p.low, p.high, total)
   h: Header
   h.marks[1] = 9
   h.limit = 77
   fill(&h, "abc", 5)
-  io.println("{} {} {} {} {} {} {} {} {} {} {}", h.data.len, h.base, h.offset, h.owns, h.count, h.flags, h.marks[1], h.data[2], h.limit, h.used, h.generation)
+  console.println("{} {} {} {} {} {} {} {} {} {} {}", h.data.len, h.base, h.offset, h.owns, h.count, h.flags, h.marks[1], h.data[2], h.limit, h.used, h.generation)
   q := Pair{ low: 4, high: 5 }
   checked(&q, 0)
 }

@@ -11,10 +11,11 @@
 // declared function, b builtin, s string or character, n number, c comment.
 
 use "core/bytes"
+use "core/io"
 use "heap/container/array"
-use "heap/io"
 use "heap/mem"
 use "heap/path"
+use "std/console"
 use "std/fs"
 
 const MaxSourceBytes: usize = 16 << 20
@@ -28,8 +29,6 @@ struct Lexicon {
 // Words the parser tests only to reject them with a better message, and the
 // wildcard pattern: none of them is a keyword.
 const NotKeywords: [3][]const u8 = ["_", "import", "package"]
-// The old text alias: reserved, and an error wherever it is written.
-const NotTypes: [1][]const u8 = ["str"]
 
 fn listed(words: []const []const u8, word: []const u8) bool {
   for candidate in words {
@@ -58,8 +57,7 @@ fn name_end(text: []const u8, start: usize) usize {
 fn parser_words(words: *array.Array<[]const u8>, source: []const u8, call: []const u8) {
   at: usize = 0
   for {
-    found := bytes.find(source[at..], call)
-    if found == source[at..].len { break }
+    found := bytes.find(source[at..], call) catch { break }
     start := at + found + call.len
     end := start
     for end < source.len && (bytes.ascii_is_alpha(source[end]) || source[end] == '_') {
@@ -83,15 +81,11 @@ fn parser_keywords(words: *array.Array<[]const u8>, source: []const u8) {
 fn quoted_words(words: *array.Array<[]const u8>, line: []const u8) {
   at: usize = 0
   for at < line.len {
-    open := bytes.find_byte(line[at..], '"')
-    if open == line[at..].len { break }
+    open := bytes.find_byte(line[at..], '"') catch { break }
     start := at + open + 1
-    close := bytes.find_byte(line[start..], '"')
-    if close == line[start..].len { break }
+    close := bytes.find_byte(line[start..], '"') catch { break }
     word := line[start..start + close]
-    if !listed(NotTypes[..], word) {
-      array.push(words, word)
-    }
+    array.push(words, word)
     at = start + close + 1
   }
 }
@@ -116,11 +110,14 @@ fn load_lexicon(arena: *mem.Arena, root: []const u8) Lexicon!io.IoErr {
   types: array.Array<[]const u8>
   array.init(&types, arena, 0)
   marker := "static bool primitive(Parser *p) {"
-  at := bytes.find(parser, marker)
+  at := bytes.find(parser, marker) catch parser.len
   if at < parser.len {
     rest := parser[at + marker.len..]
-    rest = rest[bytes.find_byte(rest, '\n') + 1..]
-    quoted_words(&types, rest[..bytes.find_byte(rest, '\n')])
+    nl := bytes.find_byte(rest, '\n') catch rest.len
+    if nl < rest.len {
+      rest = rest[nl + 1..]
+      quoted_words(&types, rest[..(bytes.find_byte(rest, '\n') catch rest.len)])
+    }
   }
 
   builtins: array.Array<[]const u8>
@@ -131,12 +128,12 @@ fn load_lexicon(arena: *mem.Arena, root: []const u8) Lexicon!io.IoErr {
     if lines.ended { break }
     if bytes.starts_with(line, "  {\"#") {
       name := line[4..]
-      array.push(&builtins, name[..bytes.find_byte(name, '"')])
+      array.push(&builtins, name[..(bytes.find_byte(name, '"') catch name.len)])
     }
   }
 
   if keywords.items.len < 25 || types.items.len < 12 || builtins.items.len < 20 {
-    io.eprintln("site: found {} keywords, {} types and {} builtins in {}/src; did the parser tables move?",
+    console.eprintln("site: found {} keywords, {} types and {} builtins in {}/src; did the parser tables move?",
       keywords.items.len, types.items.len, builtins.items.len, root)
     fail .InvalidInput
   }
@@ -152,7 +149,7 @@ fn span(o: *Out, class: []const u8, value: []const u8) {
 }
 
 fn line_end(code: []const u8, start: usize) usize {
-  return start + bytes.find_byte(code[start..], '\n')
+  return start + (bytes.find_byte(code[start..], '\n') catch code[start..].len)
 }
 
 // The end of a quoted string or character starting at start, past its
@@ -214,7 +211,7 @@ fn highlight_dyn(o: *Out, lexicon: *const Lexicon, code: []const u8) {
       end = quoted_end(code, i, byte)
     } else if byte == '`' {
       class = "s"
-      close := bytes.find_byte(code[end..], '`')
+      close := bytes.find_byte(code[end..], '`') catch code[end..].len
       end = end + close + 1
       if end > code.len { end = code.len }
     } else if bytes.ascii_is_digit(byte) && (i == 0 || !is_name_byte(code[i - 1])) {

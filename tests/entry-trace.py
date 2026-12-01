@@ -37,7 +37,7 @@ fn outer(n: u32) u32 {
 }
 '''
 
-X86 = '''use "heap/io"
+X86 = '''use "std/console"
 use arch "core/arch/x86_64"
 
 export fn console "dyn_hook_console_write"(data: *const u8, size: usize) {
@@ -57,12 +57,12 @@ export fn exit "dyn_hook_exit"(status: i32) {
 }
 ''' + BODY + '''
 export fn entry "efi_main"(image: usize, table: usize) usize {
-  io.println("{}", outer(3))
+  console.println("{}", outer(3))
   return 0
 }
 '''
 
-RISCV = '''use "heap/io"
+RISCV = '''use "std/console"
 use mmio "core/embedded/mmio"
 use arch "core/arch/riscv64"
 
@@ -84,7 +84,7 @@ export fn entry "kentry"() {
 }
 
 fn kernel() {
-  io.println("{}", outer(3))
+  console.println("{}", outer(3))
 }
 '''
 

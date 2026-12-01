@@ -39,7 +39,7 @@ b = sibling('bare-ssa')
 calls = sibling('bare-ssa-calls')
 
 SOURCE = r'''
-use "heap/io"
+use "std/console"
 extern fn oracle() u32
 extern fn cdesc_addr() rawptr
 fn cdesc(x:[]const u8) []const u8 { return #cast(fn([]const u8) []const u8,cdesc_addr())(x) }
@@ -75,9 +75,9 @@ fn paircheck(x:[]const u8,y:[]const u8) u32 { return #cast(fn([]const u8,[]const
 pub fn isolation(x:[]const u8) u32 { state=x
 return paircheck(state,mutate()) }
 fn main() { r:=oracle()
-if r!=0 { io.println("oracle {}",r)
+if r!=0 { console.println("oracle {}",r)
 #panic("oracle") }
-io.print("DESCRIPTORS OK\n") }
+console.print("DESCRIPTORS OK\n") }
 extern fn touch(p:rawptr)
 pub fn large(x:[]const u8) []const u8 { a:[1025]u64
 touch(&a)

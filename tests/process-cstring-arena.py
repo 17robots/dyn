@@ -12,7 +12,7 @@ unix = (ROOT / 'std/os/unix/unix.dyn').read_text()
 spawn = (ROOT / 'std/os/unix/spawn.dyn').read_text()
 # Compile the production conversion/setup bodies, replacing only OS entry points.
 adapter = ('use mem "heap/mem"\nuse c "heap/c"\nuse bytes "core/bytes"\n'
-           'use io "heap/io"\n'
+           'use io "core/io"\nuse "std/console"\n'
            + unix[unix.index('struct CString'):unix.index('// Waits for process to end')]
            + spawn[spawn.index('pub struct StartOptions'):spawn.index('// Waits for a child that is ending anyway')])
 MOCKS = '''
@@ -82,7 +82,7 @@ fn main() {
   if !rejects(arena, invalid[..], arguments[..], before_spawn) { #panic("failed setup rewind") }
   live := c.bytes_from_string(text, 16) catch { #panic("live allocation") }
   if !bytes.equal(live, "café-😀") { #panic("live allocation") }
-  io.println("checked")
+  console.println("checked")
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-process-cstring-') as temporary:

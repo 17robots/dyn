@@ -25,7 +25,7 @@ INPUTS = {'u64': (0x12345678fedcba98, 64), 'i64': (-81985529216486896, 64),
 
 
 def source(bits):
-    declarations = ['use "heap/io"']
+    declarations = ['use "std/console"']
     checks = []
     names = []
     for kind, pointer in POINTERS.items():
@@ -45,7 +45,7 @@ def source(bits):
     expected = 0x12345678fedcba98 & ((1 << bits) - 1)
     checks.append(f'if pointer_chain(0x12345678fedcba98)!={expected} {{ #panic("pointer_chain") }}')
     return '\n'.join(declarations + ['fn main() {'] + checks +
-                     ['io.print("POINTER WIDTH PASS\\n")', '}']), names
+                     ['console.print("POINTER WIDTH PASS\\n")', '}']), names
 
 
 def run(command):

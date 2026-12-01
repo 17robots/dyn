@@ -12,7 +12,7 @@ use bytes "core/bytes"
 
 fn no_fuzz(context: rawptr, input: []const u8) bool {
   _ = context
-  return bytes.find(input, "FUZZ") == input.len
+  return !bytes.contains(input, "FUZZ")
 }
 
 fn decoded(context: rawptr, input: []const u8) bool {

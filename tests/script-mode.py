@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve()
 
 SCRIPT = '''#!/usr/bin/env dyn
-use "heap/io"
+use "std/console"
 use process "std/process"
 use greet "./lib"
 
@@ -24,10 +24,10 @@ fn main() i32 {
   program := process.start()
   for argument, i in program.args {
     if i > 0 {
-      io.println("arg {}", argument)
+      console.println("arg {}", argument)
     }
   }
-  io.println(greet.message())
+  console.println(greet.message())
   if program.args.len > 1 && program.args[1][0] == 'x' {
     return 7
   }

@@ -48,7 +48,7 @@ def run(*command, timeout=120):
 
 
 BOOT = """#target(kernel: none)
-use "heap/io"
+use "std/console"
 use mem "heap/mem"
 extern boot_dtb "dyn_boot_dtb": usize
 struct Named {
@@ -61,17 +61,17 @@ fn main() {
   a := mem.arena_alloc(1 << 20)
   xs := mem.push_array<u8>(a, 1000)
   xs[999] = 1
-  io.println("dtb 0x{x} arena 0x{x}", boot_dtb, #cast(usize, &xs[0]))
-  io.println("data 0x{x} {} {} {}", #cast(usize, &table[0]), table[0].name, table[1].name, table[1].count)
+  console.println("dtb 0x{x} arena 0x{x}", boot_dtb, #cast(usize, &xs[0]))
+  console.println("data 0x{x} {} {} {}", #cast(usize, &table[0]), table[0].name, table[1].name, table[1].count)
 }
 """
 PANIC = """#target(kernel: none)
-use "heap/io"
+use "std/console"
 fn inner(x: u64) {
   if x > 2 { #panic("boom") }
 }
 fn main() {
-  io.println("before")
+  console.println("before")
   inner(5)
 }
 """

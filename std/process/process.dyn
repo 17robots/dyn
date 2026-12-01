@@ -1,5 +1,5 @@
 use mem "heap/mem"
-use io "heap/io"
+use io "core/io"
 use fs "std/fs"
 
 // The running program's arguments and environment, pipes, and (spawn.dyn,

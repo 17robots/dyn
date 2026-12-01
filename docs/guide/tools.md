@@ -33,7 +33,7 @@ executable, and run it by name:
 ```text
 $ cat count.dyn
 #!/usr/bin/env dyn
-use "heap/io"
+use "core/io"
 use process "std/process"
 
 fn main() {

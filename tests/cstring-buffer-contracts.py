@@ -15,7 +15,7 @@ DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 ENV = dict(os.environ, DYN_SDK=str(ROOT))
 
 SOURCE = r'''use c "heap/c"
-use io "heap/io"
+use io "core/io"
 use mem "heap/mem"
 use "core/slice"
 use fs "std/fs"

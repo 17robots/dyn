@@ -2,8 +2,9 @@
 //   main CERT.pem KEY.pem
 // Prints "port N" once listening on 127.0.0.1; POST /quit stops it.
 use "core/bytes"
-use "heap/fmt"
-use "heap/io"
+use "core/fmt"
+use "core/io"
+use "std/console"
 use "heap/mem"
 use "std/net/http"
 use "std/net/http/evented"
@@ -83,11 +84,11 @@ fn main() i32 {
   defer mem.arena_release(arena)
   arguments := process.arguments(arena) catch { #panic("cannot read arguments") }
   if arguments.len < 3 || arguments.len > 4 {
-    io.eprintln("usage: main CERT.pem KEY.pem [h2]")
+    console.eprintln("usage: main CERT.pem KEY.pem [h2]")
     return 2
   }
   context := tls.server_config_alloc(arena, arguments[1], arguments[2]) catch {
-    io.eprintln("cannot load certificate and key")
+    console.eprintln("cannot load certificate and key")
     return 1
   }
   app := mem.push<App>(arena)
@@ -109,7 +110,7 @@ fn main() i32 {
   if h3 {
     // HTTP/3 needs its own QUIC context with the same certificate.
     quic_context := https.quic_context(arena, arguments[1], arguments[2]) catch {
-      io.eprintln("cannot create the QUIC context")
+      console.eprintln("cannot create the QUIC context")
       return 1
     }
     quic_stack = https.quic(quic_context)
@@ -119,7 +120,7 @@ fn main() i32 {
   if arguments.len == 4 && (bytes.equal(arguments[3], "h2") || h3) {
     // HTTP/2 through ALPN; frames need 16 KiB of receive buffer.
     https.offer_http2(context) catch {
-      io.eprintln("cannot offer h2")
+      console.eprintln("cannot offer h2")
       return 1
     }
     config.http2 = evented.http2()
@@ -137,17 +138,17 @@ fn main() i32 {
     }
   }
   if !refused {
-    io.eprintln("TLS transport started on raw threads")
+    console.eprintln("TLS transport started on raw threads")
     return 1
   }
   spawner := posix.spawner()
   config.spawner = &spawner
   workers := mem.push_array<evented.Worker>(arena, 2)
   evented.start_shared(arena, workers, socket.ipv4(127, 0, 0, 1, 0), 128, config, handle, app) catch {
-    io.eprintln("cannot start workers")
+    console.eprintln("cannot start workers")
     return 1
   }
-  io.println("port {}", evented.local_port(workers))
+  console.println("port {}", evented.local_port(workers))
   for atomic.load_u32(&app.quit, atomic.SeqCst) == 0 {
     time.sleep(10 * time.Millisecond)
   }

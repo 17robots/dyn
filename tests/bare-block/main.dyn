@@ -1,5 +1,5 @@
 // A bare block scopes its locals and runs its defers at its closing brace.
-use "heap/io"
+use "std/console"
 use "std/sync"
 
 struct Store {
@@ -32,27 +32,27 @@ fn ends_in_block(x: i64) i64 {
 }
 
 fn main() {
-  io.println("start")
+  console.println("start")
   {
-    defer io.println("block cleanup")
-    io.println("inside")
+    defer console.println("block cleanup")
+    console.println("inside")
   }
-  io.println("after block")
+  console.println("after block")
   store := Store{ count: 41 }
-  io.println("{}", bump(&store))
+  console.println("{}", bump(&store))
   {
     x := 1
     {
-      defer io.println("inner")
+      defer console.println("inner")
       y := 2
-      io.println("{}", x + y)
+      console.println("{}", x + y)
     }
     y := 3
-    io.println("{}", y)
+    console.println("{}", y)
   }
   for i in 0..5 {
     {
-      defer io.println("loop {}", i)
+      defer console.println("loop {}", i)
       if i == 1 { break }
     }
   }
@@ -60,11 +60,11 @@ fn main() {
   ten := 10
   last := ten
   {
-    io.println("{}", last + 1)
+    console.println("{}", last + 1)
   }
   {}
   defer {
-    io.println("deferred block")
+    console.println("deferred block")
   }
-  io.println("{}", ends_in_block(9))
+  console.println("{}", ends_in_block(9))
 }

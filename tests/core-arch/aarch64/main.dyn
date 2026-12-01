@@ -1,4 +1,4 @@
-use "heap/io"
+use "std/console"
 use arch "core/arch/aarch64"
 use gic "core/arch/aarch64/gic"
 use psci "core/arch/aarch64/psci"
@@ -35,7 +35,7 @@ export fn trap "dyn_hook_trap"(frame: *arch.TrapFrame) {
     frame.regs[0] += 1
     return
   }
-  io.println("unexpected trap: class 0x{x} at 0x{x}", class, frame.elr)
+  console.println("unexpected trap: class 0x{x} at 0x{x}", class, frame.elr)
   #panic("trap")
 }
 
@@ -52,12 +52,12 @@ export fn secondary "dyn_hook_hart_start"(cpu: usize) {
 }
 
 fn main() {
-  io.println("[arch] EL{} on core {}", arch.read_currentel() >> 2, arch.read_mpidr_el1() & 0xff)
+  console.println("[arch] EL{} on core {}", arch.read_currentel() >> 2, arch.read_mpidr_el1() & 0xff)
   arch.install_traps()
   arch.brk()
   arch.brk()
   result := arch.svc(0x2a, 0, 0, 0, 0, 0, 0, 0)
-  io.println("[arch] breakpoints {}, svc 0x2a returned 0x{x}", breakpoints, result.x0)
+  console.println("[arch] breakpoints {}, svc 0x2a returned 0x{x}", breakpoints, result.x0)
 
   controller = gic.qemu_virt()
   gic.init(&controller)
@@ -70,13 +70,13 @@ fn main() {
   }
   arch.mask_irq()
   timer.generic_disarm()
-  io.println("[arch] timer: {} interrupts", ticks)
+  console.println("[arch] timer: {} interrupts", ticks)
 
   version := psci.version(.Hvc)
-  io.println("[arch] psci {}.{}", version >> 16, version & 0xffff)
+  console.println("[arch] psci {}.{}", version >> 16, version & 0xffff)
   top := #cast(usize, &stack_top) - 0x80000
   psci.cpu_on(.Hvc, 1, arch.cpu_entry(), top) catch err {
-    io.println("[arch] cpu_on failed: {}", err)
+    console.println("[arch] cpu_on failed: {}", err)
     return
   }
   for i in 0..Bumps {
@@ -84,5 +84,5 @@ fn main() {
   }
   for atomic.load_u64(&cores_done, atomic.Acquire) < 1 {
   }
-  io.println("[arch] core 1 started; shared counter {}", atomic.load_u64(&shared_counter, atomic.Relaxed))
+  console.println("[arch] core 1 started; shared counter {}", atomic.load_u64(&shared_counter, atomic.Relaxed))
 }

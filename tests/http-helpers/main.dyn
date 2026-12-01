@@ -1,7 +1,8 @@
 // Prints the results of std/net/http and heap/encoding/json helpers, one per
 // line, for tests/http-helpers.py to compare.
 use "heap/encoding/json"
-use "heap/io"
+use "core/io"
+use "std/console"
 use "std/net/http"
 use "core/parse"
 use "std/time"
@@ -46,7 +47,7 @@ fn chunk_pieces(message: []const u8) {
       break
     }
   }
-  io.println("chunks {} {} {} {}", output[..length], state, at, whole_consumed(message))
+  console.println("chunks {} {} {} {}", output[..length], state, at, whole_consumed(message))
 }
 
 // How far one step over the whole message gets: where it failed, or what it
@@ -99,40 +100,40 @@ fn main() {
   chunk_pieces("\r\n")
   chunk_pieces("fffffffffffffffff\r\n")
   storage: [512]u8
-  io.println("{}", http.format_date(storage[..], 784111777))
-  io.println("{}", http.format_date(storage[..], 951782400))
-  io.println("{}", http.parse_date("Tue, 29 Feb 2000 00:00:00 GMT") catch 0)
-  io.println("{}", date_kind("Sunday, 06-Nov-94 08:49:37 GMT"))
-  io.println("{}", http.status_reason(304))
-  io.println("{}", http.status_reason(599))
-  io.println("{}", http.set_cookie(storage[..], http.Cookie{ name: "sid", value: "abc", path: "/", max_age: 60, http_only: true, secure: true, same_site: .Strict }) catch storage[..0])
-  io.println("{}", http.set_cookie(storage[..], http.Cookie{ name: "sid", value: "", max_age: -1 }) catch storage[..0])
-  io.println("{}", cookie_kind(storage[..], http.Cookie{ name: "x", value: "a;b" }))
-  io.println("{}", cookie_kind(storage[..], http.Cookie{ name: "x", value: "1", same_site: .None }))
+  console.println("{}", http.format_date(storage[..], 784111777))
+  console.println("{}", http.format_date(storage[..], 951782400))
+  console.println("{}", http.parse_date("Tue, 29 Feb 2000 00:00:00 GMT") catch 0)
+  console.println("{}", date_kind("Sunday, 06-Nov-94 08:49:37 GMT"))
+  console.println("{}", http.status_reason(304))
+  console.println("{}", http.status_reason(599))
+  console.println("{}", http.set_cookie(storage[..], http.Cookie{ name: "sid", value: "abc", path: "/", max_age: 60, http_only: true, secure: true, same_site: .Strict }) catch storage[..0])
+  console.println("{}", http.set_cookie(storage[..], http.Cookie{ name: "sid", value: "", max_age: -1 }) catch storage[..0])
+  console.println("{}", cookie_kind(storage[..], http.Cookie{ name: "x", value: "a;b" }))
+  console.println("{}", cookie_kind(storage[..], http.Cookie{ name: "x", value: "1", same_site: .None }))
   with_cookies := request("GET / HTTP/1.1\r\nHost: x\r\nCookie: a=1; theme=\"dark\"\r\nCookie: sid=s3\r\n\r\n")
   theme := http.cookie(&with_cookies, "theme") catch "?"
   sid := http.cookie(&with_cookies, "sid") catch "?"
-  io.println("{} {} {}", theme, sid, cookie_missing(&with_cookies, "nope"))
+  console.println("{} {} {}", theme, sid, cookie_missing(&with_cookies, "nope"))
   event := http.sse_event(storage[..], "update", "42", "one\r\ntwo\nthree") catch storage[..0]
-  io.print("{}", event)
-  io.println("{}", event_kind(storage[..], "bad\nname", "", "x"))
-  io.println("{} {} {}", http.content_type("app.JS"), http.content_type("dir.v1/file"), http.content_type("logo.svg"))
+  console.print("{}", event)
+  console.println("{}", event_kind(storage[..], "bad\nname", "", "x"))
+  console.println("{} {} {}", http.content_type("app.JS"), http.content_type("dir.v1/file"), http.content_type("logo.svg"))
   encodings := request("GET / HTTP/1.1\r\nHost: x\r\nAccept-Encoding: br;q=1.0, gzip;q=0, *;q=0.5\r\n\r\n")
-  io.println("{} {} {}", http.accepts_encoding(&encodings, "gzip"), http.accepts_encoding(&encodings, "br"), http.accepts_encoding(&encodings, "zstd"))
+  console.println("{} {} {}", http.accepts_encoding(&encodings, "gzip"), http.accepts_encoding(&encodings, "br"), http.accepts_encoding(&encodings, "zstd"))
   conditional := request("GET / HTTP/1.1\r\nHost: x\r\nIf-None-Match: \"a\", W/\"b\"\r\n\r\n")
-  io.println("{} {} {}", http.etag_matches(&conditional, "\"b\""), http.etag_matches(&conditional, "W/\"a\""), http.etag_matches(&conditional, "\"c\""))
+  console.println("{} {} {}", http.etag_matches(&conditional, "\"b\""), http.etag_matches(&conditional, "W/\"a\""), http.etag_matches(&conditional, "\"c\""))
   form := request("POST /up HTTP/1.1\r\nHost: x\r\nContent-Type: multipart/form-data; boundary=B\r\nContent-Length: 163\r\n\r\n--B\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nhi\r\n--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.txt\"\r\nContent-Type: text/plain\r\n\r\nx\r\ny\r\n--B--\r\n")
   parts := http.multipart(&form) catch { #panic("multipart") }
   for true {
     part := http.next_part(&parts) catch err {
-      io.println("parts end {}", kind(err))
+      console.println("parts end {}", kind(err))
       break
     }
     if parts.ended {
-      io.println("parts end Ok")
+      console.println("parts end Ok")
       break
     }
-    io.println("part {} {} {} {}", part.name, part.filename, part.content_type, part.body.len)
+    console.println("part {} {} {} {}", part.name, part.filename, part.content_type, part.body.len)
   }
   out := json.writer(storage[..])
   json.object_begin(&out)
@@ -150,14 +151,14 @@ fn main() {
   json.object_begin(&out)
   json.object_end(&out)
   json.object_end(&out)
-  io.println("{}", finished(&out))
+  console.println("{}", finished(&out))
   unfinished := json.writer(storage[..])
   json.array_begin(&unfinished)
-  io.println("{} {}", finish_failed(&unfinished), finished(&unfinished).len)
+  console.println("{} {}", finish_failed(&unfinished), finished(&unfinished).len)
   wrong := json.writer(storage[..])
   json.object_begin(&wrong)
   json.integer(&wrong, 1)
-  io.println("{}", finish_failed(&wrong))
+  console.println("{}", finish_failed(&wrong))
   buckets: [16]http.Bucket
   limit := http.limiter(buckets[..], 3, 1, time.Second)
   allowed: usize = 0
@@ -166,7 +167,7 @@ fn main() {
       allowed += 1
     }
   }
-  io.println("limit {} {} {} {}", allowed, http.allow_at(&limit, 7, 500 * time.Millisecond), http.allow_at(&limit, 7, 1000 * time.Millisecond), http.allow_at(&limit, 8, 1000))
+  console.println("limit {} {} {} {}", allowed, http.allow_at(&limit, 7, 500 * time.Millisecond), http.allow_at(&limit, 7, 1000 * time.Millisecond), http.allow_at(&limit, 8, 1000))
   six := socket.Ip{ length: 16 }
   six.bytes[0] = 0x20
   six.bytes[1] = 0x01
@@ -175,9 +176,9 @@ fn main() {
   six.bytes[11] = 1
   six.bytes[15] = 1
   address_text: [64]u8
-  io.println("{}", socket.ip_text(address_text[..], six))
+  console.println("{}", socket.ip_text(address_text[..], six))
   tiny: [4]u8
   small := json.writer(tiny[..])
   json.text(&small, "too long")
-  io.println("{}", finish_failed(&small))
+  console.println("{}", finish_failed(&small))
 }

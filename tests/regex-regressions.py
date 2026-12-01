@@ -8,7 +8,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get('DYN', ROOT / 'build' / ('dyn-release.exe' if os.name == 'nt' else 'dyn-release'))).resolve()
 SOURCE = r'''use regex "heap/text/regex"
-use io "heap/io"
+use "std/console"
 use memory "heap/mem"
 fn require(ok:bool,message:[]const u8){ if !ok { #panic(message) } }
 fn compile(arena:*memory.Arena,pattern:[]const u8) regex.Program {
@@ -74,7 +74,7 @@ fn main(){
   program=compile(arena,"(a)*")
   result=find(program,"aaa")
   require(result.end==3 && result.captures[0].start==2,"reused workspace")
-  io.println("regex passed")
+  console.println("regex passed")
 }
 '''
 

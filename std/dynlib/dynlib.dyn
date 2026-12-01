@@ -1,6 +1,6 @@
 use mem "heap/mem"
 use cabi "heap/c"
-use io "heap/io"
+use io "core/io"
 // Dynamic-loader adapter for Linux, macOS and Windows. Handles own loader
 // references; symbols borrow them. Symbols are invalid after the library is
 // successfully closed. On Linux, linking requires libc (or libdl on older

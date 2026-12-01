@@ -1,5 +1,7 @@
 // Signed integers index arrays and slices; negative values fail the bounds check.
-use "heap/io"
+use "core/io"
+
+use "std/console"
 
 fn pick(values: []const u8, index: i32) u8 {
   return values[index]
@@ -19,7 +21,7 @@ fn main() {
   }
   // Empty standard input makes this index -1, unknown to the compiler.
   buffer: [1]u8
-  count := io.read(io.stdin(), buffer[..]) catch 0
-  io.print("ok\n")
+  count := io.read(console.stdin(), buffer[..]) catch 0
+  console.print("ok\n")
   _ = pick(values[..], #cast(i32, count) - 1)
 }

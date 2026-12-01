@@ -4,7 +4,7 @@ import os,subprocess,tempfile,threading
 from pathlib import Path
 R=Path(__file__).resolve().parents[1];DYN=str(Path(os.environ.get('DYN',R/'build/dyn-release')).resolve())
 SOURCE=r'''use "std/fs"
-use "heap/io"
+use "core/io"
 use "heap/mem"
 use "core/bytes"
 use "std/process"

@@ -1,0 +1,5 @@
+#target(kernel: windows)
+
+fn system_text(code: isize) []const u8 {
+  return windows_text(code)
+}

@@ -13,7 +13,7 @@
 // not offered; browsers use HTTP/1.1 or HTTP/2 for WebSockets.
 use bytes "core/bytes"
 use event "std/event"
-use io "heap/io"
+use io "core/io"
 use mem "heap/mem"
 use http "std/net/http"
 use qpack "core/net/http/qpack"

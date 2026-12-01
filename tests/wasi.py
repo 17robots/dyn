@@ -5,7 +5,8 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 DYN=os.environ.get('DYN',str(ROOT/'build/dyn'))
 source=r'''
-use io "heap/io"
+use io "core/io"
+use "std/console"
 use mem "heap/mem"
 use wasi "std/os/wasi"
 use terminal "std/terminal"
@@ -16,7 +17,7 @@ fn main() {
   if arguments.len != 3 || arguments[2].len != 5 { #panic("args") }
   if arguments[1].len == 4 {
     _ = wasi.open_read(3, "input.txt") catch {
-      io.println("denied")
+      console.println("denied")
       return
     }
     #panic("unexpected preopen")
@@ -26,11 +27,11 @@ fn main() {
   data: [16]u8
   count := wasi.read(fd, data[..]) catch { #panic("unexpected failure") }
   if count != 5 { #panic("read") }
-  io.write(io.stdout(), data[..count]) catch { #panic("stdout") }
+  io.write(console.stdout(), data[..count]) catch { #panic("stdout") }
   if (wasi.read(fd, data[..]) catch 99) != 0 { #panic("EOF") }
   if (wasi.read(999999, data[..]) catch 99) != 99 { #panic("bad fd") }
-  if (io.read_exact(io.stdin(), data[..3]) catch 0) != 3 { #panic("stdin") }
-  io.write(io.stdout(), data[..3]) catch { #panic("stdout") }
+  if (io.read_exact(console.stdin(), data[..3]) catch 0) != 3 { #panic("stdin") }
+  io.write(console.stdout(), data[..3]) catch { #panic("stdout") }
   if wasi.random(data[..]) != 0 { #panic("random") }
   now: u64 = 0
   if wasi.clock_time(1, 0, &now) != 0 || now == 0 { #panic("clock") }

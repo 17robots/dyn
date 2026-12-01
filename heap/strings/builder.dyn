@@ -1,11 +1,21 @@
 use "heap/mem"
+use io "core/io"
 use "core/slice"
 
 // Byte and UTF-8 string construction share this byte-oriented builder. No UTF-8
-// validation is implied. A builder grows in an arena: start from Builder{}, or
-// from Builder{ storage: bytes } to use bytes first. For fixed storage that
-// must not grow, write into a fmt.Buffer.
+// validation is implied. A builder grows in an arena: start from strings.Builder{},
+// strings.make_builder(arena, capacity), or strings.Builder{ storage: bytes } to use
+// caller storage first. For fixed storage that must not grow, write into a fmt.Buffer.
 pub struct Builder { storage: []u8, length: usize }
+
+// Returns a builder with at least capacity bytes preallocated in arena.
+pub fn make_builder(arena: *mem.Arena, capacity: usize) Builder {
+  state: Builder
+  if capacity > 0 {
+    reserve(arena, &state, capacity)
+  }
+  return state
+}
 
 // Ownership: returned view borrows builder storage; no copy.
 // Invalidation: reacquire after mutation; backing storage must remain alive.
@@ -13,6 +23,17 @@ pub struct Builder { storage: []u8, length: usize }
 pub fn bytes(state: *const Builder) []const u8 {
   return state.storage[..state.length]
 }
+
+// Number of bytes currently written to state.
+pub fn len(state: *const Builder) usize {
+  return state.length
+}
+
+// Whether no bytes have been written to state.
+pub fn is_empty(state: *const Builder) bool {
+  return state.length == 0
+}
+
 // Empties the builder. Keeps capacity.
 pub fn clear(state: *Builder) {
   state.length = 0
@@ -39,11 +60,11 @@ pub fn reserve(arena: *mem.Arena, state: *Builder, capacity: usize) {
 
 // Whether bytes end at the arena's cursor with extra more bytes free in the
 // same block, so push_bytes(arena, extra) continues them.
-fn at_cursor(arena: *const mem.Arena, bytes: []const u8, extra: usize) bool {
-  if bytes.len == 0 { return false }
+fn at_cursor(arena: *const mem.Arena, data: []const u8, extra: usize) bool {
+  if data.len == 0 { return false }
   block := arena.current
   cursor := #cast(usize, &block.data[0]) + block.offset
-  return #cast(usize, &bytes[0]) + bytes.len == cursor && block.data.len - block.offset >= extra
+  return #cast(usize, &data[0]) + data.len == cursor && block.data.len - block.offset >= extra
 }
 
 // Appends source, growing geometrically. Panics when the arena cannot hold
@@ -74,4 +95,37 @@ pub fn append(arena: *mem.Arena, state: *Builder, source: []const u8) {
   }
   _ = slice.move(state.storage[state.length..], source)
   state.length += source.len
+}
+
+// Appends one byte, growing geometrically in arena when needed.
+pub fn append_byte(arena: *mem.Arena, state: *Builder, byte: u8) {
+  one: [1]u8 = [byte]
+  append(arena, state, one[..])
+}
+
+// Binds an arena and Builder so io.print_to and io.write can grow the builder.
+pub struct Writer {
+  arena: *mem.Arena,
+  builder: *Builder,
+}
+
+pub fn make_writer(arena: *mem.Arena, state: *Builder) Writer {
+  return Writer{ arena: arena, builder: state }
+}
+
+fn builder_write(data: rawptr, source: []const u8) usize!io.IoErr {
+  state := #cast(*Writer, data)
+  append(state.arena, state.builder, source)
+  return source.len
+}
+
+// An io.Writer that appends into state.builder using state.arena.
+pub fn writer(state: *Writer) io.Writer {
+  return io.Writer{ data: state, write: builder_write }
+}
+
+// Formats template with arguments directly onto the end of state, growing in arena.
+pub fn append_format(arena: *mem.Arena, state: *Builder, template: []const u8, arguments: ...any) {
+  w := Writer{ arena: arena, builder: state }
+  io.print_arguments(writer(&w), template, arguments) catch {}
 }

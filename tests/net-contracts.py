@@ -17,7 +17,7 @@ if sys.platform != 'linux':
 
 CASES = {
     'unopened-connection': '''use sys "std/os/linux/sys"
-use io "heap/io"
+use io "core/io"
 use "std/net"
 use "std/net/socket"
 fn main() {
@@ -27,7 +27,7 @@ fn main() {
 }
 ''',
     'unopened-listener': '''use sys "std/os/linux/sys"
-use io "heap/io"
+use io "core/io"
 use "std/net"
 use "std/net/socket"
 fn main() {
@@ -123,7 +123,7 @@ for operation, expression in {
     'connection-write': 'net.connection_write(connection, "x") catch err { return err }',
     'send-to': '_ = socket.send_to(SOCKET_FD, "x", 0, address.bytes[..]) catch err { return err }',
 }.items():
-    CASES['disconnected-' + operation] = '''use "heap/io"
+    CASES['disconnected-' + operation] = '''use "core/io"
 use "std/net"
 use "std/net/socket"
 fn attempt(connection: *net.Connection, address: *const socket.Ipv4Address) io.IoErr {

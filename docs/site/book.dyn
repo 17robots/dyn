@@ -34,8 +34,7 @@ fn chapter_number(title: []const u8) usize {
 }
 
 fn chapter_name(title: []const u8) []const u8 {
-  colon := bytes.find(title, ": ")
-  if colon == title.len { return title }
+  colon := bytes.find(title, ": ") catch { return title }
   return title[colon + 2..]
 }
 
@@ -65,7 +64,7 @@ fn book_chapter(r: *Render, o: *Out, source: []const u8) {
       close_block(o, block)
       block = .Nothing
       info := bytes.trim(line[3..])
-      language := info[..bytes.find_byte(info, ' ')]
+      language := info[..(bytes.find_byte(info, ' ') catch info.len)]
       body: array.Array<[]const u8>
       array.init(&body, r.scratch, 0)
       i += 1

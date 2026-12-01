@@ -1,6 +1,6 @@
 #target(pointer_bits: 64)
 use mem "heap/mem"
-use io "heap/io"
+use io "core/io"
 use clock "std/time"
 use "std/net/socket"
 

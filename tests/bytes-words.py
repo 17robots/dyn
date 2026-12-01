@@ -79,12 +79,12 @@ fn main() {
     }
     hay := h[..size]
     needle := n[..nsize]
-    expect(bytes.find_last(hay, needle) == scalar_last(hay, needle), "find_last")
+    expect((bytes.find_last(hay, needle) catch hay.len) == scalar_last(hay, needle), "find_last")
     expect(bytes.count_occurrences(hay, needle) == scalar_count(hay, needle), "count")
     expect(bytes.compare(hay, needle) == scalar_compare(hay, needle), "compare")
     expect(bytes.equal(hay, needle) == (scalar_compare(hay, needle) == 0), "equal")
     if size > 0 {
-      expect(bytes.find_last_byte(hay, hay[size / 2]) == scalar_last(hay, hay[size / 2..size / 2 + 1]), "find_last_byte")
+      expect((bytes.find_last_byte(hay, hay[size / 2]) catch hay.len) == scalar_last(hay, hay[size / 2..size / 2 + 1]), "find_last_byte")
     }
     copy: [300]u8
     for i in 0..size { copy[i] = h[i] }

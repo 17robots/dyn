@@ -3,7 +3,7 @@
 
 use "heap/container/array"
 use "std/fs"
-use "heap/io"
+use "core/io"
 use "heap/mem"
 use "heap/strings"
 use "core/text/scanner"
@@ -20,10 +20,8 @@ fn load(tasks: *array.Array<Task>, arena: *mem.Arena, path: []const u8) !(io.IoE
   // "Not found" means an empty list; any other failure goes on to the
   // caller.
   read := fs.read_all(arena, path, MaxFileBytes) catch err {
-    case err {
-      .NotFound => { return }
-      _ => { fail err }
-    }
+    if err == .NotFound { return }
+    fail err
   }
   line_number: usize = 0
   scan := scanner.scanner(read)
@@ -46,8 +44,7 @@ fn load(tasks: *array.Array<Task>, arena: *mem.Arena, path: []const u8) !(io.IoE
 // write fails, try returns before the rename. (On Linux, fs.write_atomic
 // does both steps and can also make them durable.)
 fn save(tasks: []const Task, arena: *mem.Arena, path: []const u8) !io.IoErr {
-  text: array.Array<u8>
-  array.init(&text, arena, 0)
+  text := array.make<u8>(arena)
   for task in tasks {
     array.push_all(&text, marker(task.state))
     array.push_all(&text, task.text)

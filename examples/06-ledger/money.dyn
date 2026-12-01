@@ -3,7 +3,7 @@
 // accident. Converting either way takes an explicit #cast.
 
 use "core/bytes"
-use "heap/fmt"
+use "core/fmt"
 use "core/parse"
 
 distinct type Cents = i64
@@ -16,7 +16,7 @@ fn parse_cents(text: []const u8) Cents!parse.ParseErr {
   if negative {
     digits = text[1..]
   }
-  dot := bytes.find_byte(digits, '.')       // #len(digits) when absent
+  dot := bytes.find_byte(digits, '.') catch digits.len
   whole := try parse.value<u64>(digits[..dot])
   fraction: u64 = 0
   if dot < digits.len {

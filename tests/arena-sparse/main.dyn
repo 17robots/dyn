@@ -3,7 +3,7 @@
 // the resident set by less than 1 MiB (huge pages would make it 64 MiB), so
 // the output does not depend on which page the binary's layout leaves resident.
 use "std/fs"
-use "heap/io"
+use "std/console"
 use "heap/mem"
 use "core/parse"
 
@@ -36,9 +36,9 @@ fn main() {
   }
   grown := resident_kib() - before
   if grown < 1024 {
-    io.println("sparse")
+    console.println("sparse")
   } else {
-    io.println("{} KiB resident after 32 one-byte writes", grown)
+    console.println("{} KiB resident after 32 one-byte writes", grown)
   }
 }
 

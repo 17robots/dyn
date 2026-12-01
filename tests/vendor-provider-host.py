@@ -75,7 +75,7 @@ for dyn, (native, fields) in LAYOUTS.items():
 C += '}\n'
 SOURCE = r'''use ts "vendor/tree_sitter"
 use "core/bytes"
-use "heap/io"
+use "std/console"
 extern fn grammar "tree_sitter_dyn"() ts.Language
 fn require(ok: bool) { if !ok { #panic("Tree-sitter provider contract") } }
 fn language_fails(parser: ts.Parser) bool {
@@ -119,7 +119,7 @@ LAYOUT
   ts.tree_destroy_owned(nil)
   ts.parser_destroy_owned(nil)
   require(parse_fails())
-  io.println("tree-sitter provider ok")
+  console.println("tree-sitter provider ok")
 }
 '''
 report = {'provider': 'tree-sitter', 'pkg_config_version': version,

@@ -1,5 +1,5 @@
 #target(kernel: darwin)
-use io "heap/io"
+use io "core/io"
 use mem "heap/mem"
 use c "heap/c"
 use bytes "core/bytes"

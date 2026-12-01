@@ -588,7 +588,7 @@ STDLIB_PROGRAM = r'''
 use mem "heap/mem"
 use parse "core/parse"
 use fs "std/fs"
-use io "heap/io"
+use io "core/io"
 
 fn read_and_parse(arena: *mem.Arena, path: []const u8) i64!(io.IoErr | parse.ParseErr) {
   raw := try fs.read_all(arena, path, 4096)

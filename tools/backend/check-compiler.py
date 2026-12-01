@@ -27,7 +27,7 @@ def main():
         return result
     with tempfile.TemporaryDirectory(prefix='dyn-native-compiler-') as directory:
         root = Path(directory); source = root/'main.dyn'; output = root/'app'
-        source.write_text('''use "heap/io"
+        source.write_text('''use "std/console"
 counter:u64
 fn next() u64 { counter+=1
 return counter }
@@ -36,7 +36,7 @@ second:u64=next()
 fn identity<T>(x:T) T { return x }
 fn main() {
  if first!=1 || second!=2 || identity(counter)!=2 { #panic("startup") }
- io.println("native compiler ok")
+ console.println("native compiler ok")
 }
 ''')
         for compiler, mode in ((reference,'--debug'),(candidate,'--debug'),(candidate,'--release')):

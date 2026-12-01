@@ -1,6 +1,6 @@
 // PBKDF2-HMAC-SHA256, 50 derivations of 20000 iterations.
 use "core/crypto/password"
-use "heap/io"
+use "std/console"
 
 fn main() {
   derived: [32]u8
@@ -12,5 +12,5 @@ fn main() {
     password.pbkdf2_sha256(derived[..], "correct-horse-battery", salt[..], 20000, scratch[..]) catch { #panic("unexpected failure") }
     check += #cast(u64, derived[0])
   }
-  io.println("{}", check)
+  console.println("{}", check)
 }

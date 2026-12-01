@@ -1,9 +1,4 @@
 #target(kernel: darwin)
-use "std/os/macos/sys"
-
-fn native_err(code: isize) IoErr {
-  return darwin_err(code)
-}
 
 fn system_text(code: isize) []const u8 {
   return darwin_text(code)

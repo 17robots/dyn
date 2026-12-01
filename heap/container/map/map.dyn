@@ -59,6 +59,13 @@ pub fn init<K, V>(m: *Map<K, V>, arena: *mem.Arena, capacity: usize) {
   init_with(m, arena, capacity, DefaultSeed, default_hash, default_equal)
 }
 
+// Returns an empty map backed by arena with the default hash and equality.
+pub fn make<K, V>(arena: *mem.Arena) Map<K, V> {
+  m: Map<K, V>
+  init(&m, arena, 0)
+  return m
+}
+
 // The default hash of a key: compile-time dispatch on K, zero pointer-punning
 // for text, bools, and integers; enums and pointers fall back to tag/address bits.
 pub fn default_hash<K>(seed: u64, key: K) u64 {
@@ -244,12 +251,7 @@ fn grow_in_place<K, V>(m: *Map<K, V>) bool {
 // a placed tag shifted right by 7.
 const Pending: u8 = 1
 
-fn grow<K, V>(m: *Map<K, V>) {
-  if grow_in_place(m) { return }
-  size := m.tags.len * 2
-  if size == 0 {
-    size = 8
-  }
+fn grow_to<K, V>(m: *Map<K, V>, size: usize) {
   old_tags := m.tags
   old_entries := m.entries
   place_tables(m, size)
@@ -267,6 +269,32 @@ fn grow<K, V>(m: *Map<K, V>) {
       entries[at] = old_entries[i]
     }
   }
+}
+
+fn grow<K, V>(m: *Map<K, V>) {
+  if grow_in_place(m) { return }
+  size := m.tags.len * 2
+  if size == 0 {
+    size = 8
+  }
+  grow_to(m, size)
+}
+
+// Ensures room for at least expected entries without rehashing.
+pub fn reserve<K, V>(m: *Map<K, V>, expected: usize) {
+  if expected == 0 { return }
+  if m.arena == nil {
+    #panic("call map.init before reserving a map")
+  }
+  if expected * 4 <= m.tags.len * 3 { return }
+  capacity: usize = 8
+  for expected * 4 > capacity * 3 {
+    if capacity > #max(usize) / 2 {
+      #panic("map.reserve: capacity overflow")
+    }
+    capacity *= 2
+  }
+  grow_to(m, capacity)
 }
 
 // Sets key to value, adding it when absent.
@@ -314,6 +342,41 @@ pub fn get<K, V>(m: *const Map<K, V>, key: K) *V {
   at := locate(m, key, m.hash_key(m.seed, key))
   if m.tags[at] == 0 { return nil }
   return &m.entries[at].value
+}
+
+// Whether key is present in the map.
+pub fn contains<K, V>(m: *const Map<K, V>, key: K) bool {
+  return get(m, key) != nil
+}
+
+// The value for key, or fallback when key is absent.
+pub fn get_or<K, V>(m: *const Map<K, V>, key: K, fallback: V) V {
+  found := get(m, key)
+  if found == nil { return fallback }
+  return found.*
+}
+
+// Number of entries currently stored in the map.
+pub fn len<K, V>(m: *const Map<K, V>) usize {
+  return m.count
+}
+
+// Backing slot capacity of the hash table.
+pub fn capacity<K, V>(m: *const Map<K, V>) usize {
+  return m.tags.len
+}
+
+// Whether the map has no entries.
+pub fn is_empty<K, V>(m: *const Map<K, V>) bool {
+  return m.count == 0
+}
+
+// Empties the map while keeping its backing storage in the arena.
+pub fn clear<K, V>(m: *Map<K, V>) {
+  for i in 0..m.tags.len {
+    m.tags[i] = 0
+  }
+  m.count = 0
 }
 
 // Removes key. Returns false when it was absent. Later entries of the probe run

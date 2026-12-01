@@ -36,7 +36,7 @@ b = sibling('bare-ssa')
 calls = sibling('bare-ssa-calls')
 
 SOURCE = r'''
-use "heap/io"
+use "std/console"
 struct Inner { x:u32,y:u64 }
 struct Outer { pre:u32,inner:Inner,post:u32 }
 struct Descs { pre:u32,text:[]const u8,mid:u32,view:[]u8,post:u32 }
@@ -82,9 +82,9 @@ pub fn slicefail(a:usize,b:usize) usize { x:="abcdef"
 return x[a..b].len }
 extern fn oracle() i32
 fn main() { n:=oracle()
-if n!=0 { io.println("BAD {}",n)
+if n!=0 { console.println("BAD {}",n)
 #panic("oracle") }
-io.print("LOCALS OK\n") }
+console.print("LOCALS OK\n") }
 '''
 
 C_SOURCE = r'''
@@ -142,7 +142,7 @@ GUARDS = [
     ('orderedslice', 'sliceorder(7,2)', 'sliceorder', 'slice.order.ok', 'MARK 7\nMARK 2\n'),
 ]
 ORDERED = r'''
-pub fn mark(x:usize) usize { io.println("MARK {}",x)
+pub fn mark(x:usize) usize { console.println("MARK {}",x)
 return x }
 pub fn ordered(i:usize) u8 { a:[3]u8=[1,2,3]
 return a[mark(i)] }
@@ -255,7 +255,7 @@ def main():
             soft = soft.replace('extern fn verifybox(p:*Box) u64', 'fn verifybox(p:*Box) u64 { return 0 }')
             soft += r'''
 fn main() { if arrays(3,100)!=207 || descs(2)!=456 || boxed(123)!=267 { #panic("soft") }
-io.print("SOFT OK\n") }
+console.print("SOFT OK\n") }
 '''
             for mode in ('ssa', 'tree'):
                 execute('soft', soft, mode, (0, b'SOFT OK\n', b''),

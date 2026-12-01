@@ -28,7 +28,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 DEBUG = str(Path(os.environ.get('DYN_DEBUG', ROOT / 'build/dyn')).resolve())
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 use "heap/mem"
 use "heap/container/pool"
 
@@ -159,32 +159,32 @@ fn finds(items: []const u64) u64 {
 }
 
 fn main() {
-  io.println("{}", sum_checks(200))
-  io.println("{}", fallback(200))
-  io.println("{} {}", first_bad(200), first_bad(50))
+  console.println("{}", sum_checks(200))
+  console.println("{}", fallback(200))
+  console.println("{} {}", first_bad(200), first_bad(50))
   total: u64 = 0
   for i in 0..40 {
     total += through(i) catch 3
   }
-  io.println("{}", total)
-  io.println("{}", noted_sum(20))
+  console.println("{}", total)
+  console.println("{}", noted_sum(20))
   items: [6]u64 = [4, 9, 2, 7, 5000, 3]
-  io.println("{}", finds(items[..]))
+  console.println("{}", finds(items[..]))
   pairs: u64 = 0
   for x: u64 in 0..600 {
     p := split(x * 131) catch { continue }
     pairs += p.low * 3 + p.high
   }
-  io.println("{}", pairs)
+  console.println("{}", pairs)
   trace = 0
   d: u64 = 0
   for x: u64 in 0..6 {
     d += deferred(x) catch 50
   }
-  io.println("{} {}", d, trace)
+  console.println("{} {}", d, trace)
   r := depth(10) catch 1
   s := depth(60) catch 2
-  io.println("{} {}", r, s)
+  console.println("{} {}", r, s)
   arena := mem.arena_alloc(mem.MiB)
   slots: pool.Pool<Pair>
   pool.init(&slots, arena, 8)
@@ -198,13 +198,13 @@ fn main() {
     item := pool.get(&slots, h) catch { continue }
     live += item.low
   }
-  io.println("{}", live)
+  console.println("{}", live)
   trace = 0
   g: u64 = 0
   for x: u64 in 0..20 {
     g += guarded(x) catch 1
   }
-  io.println("{} {}", g, trace)
+  console.println("{} {}", g, trace)
 }
 '''
 EXPECTED = '''1008606

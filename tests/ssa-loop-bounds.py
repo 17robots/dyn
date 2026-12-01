@@ -8,7 +8,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
-FUNCTIONS = '''use "heap/io"
+FUNCTIONS = '''use "std/console"
 pub fn loop_sum(s:[]const u8) u64 {
   sum:u64=0
   for i in 0..s.len { sum=(sum+#cast(u64,s[i])) }
@@ -67,7 +67,7 @@ def main():
    env.pop('DYN_NO_SSA',None)
    if mode=='tree': env['DYN_NO_SSA']='1'
    for name,body,panic in CASES:
-    (work/'main.dyn').write_text(FUNCTIONS+'\nfn main() {\n'+body+'\nio.print("OK\\n")\n}\n')
+    (work/'main.dyn').write_text(FUNCTIONS+'\nfn main() {\n'+body+'\nconsole.print("OK\\n")\n}\n')
     binary=work/'program'
     build=subprocess.run([DYN,'build',str(work),'--release','--opt-level','3','--no-cache','--quiet','--opt-remarks','--output',str(binary)],env=env,text=True,capture_output=True,timeout=120)
     assert build.returncode==0,(mode,name,build.stderr)

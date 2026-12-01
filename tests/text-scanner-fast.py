@@ -50,7 +50,7 @@ fn main() {
         if start == text.len {
           expect(state.ended && line.len == 0, "line end")
         } else {
-          found := bytes.find_byte(text[start..], '\n')
+          found := bytes.find_byte(text[start..], '\n') catch text.len - start
           want := text[start..start + found]
           if want.len > 0 && want[want.len - 1] == '\r' { want = want[..want.len - 1] }
           expect(bytes.equal(line, want), "line text")
@@ -61,7 +61,7 @@ fn main() {
         if start == text.len {
           expect(state.ended && piece.len == 0, "until end")
         } else {
-          found := bytes.find_byte(text[start..], ',')
+          found := bytes.find_byte(text[start..], ',') catch text.len - start
           expect(bytes.equal(piece, text[start..start + found]), "until text")
           if start + found < text.len { step(&model, start + found + 1) } else { step(&model, text.len) }
         }

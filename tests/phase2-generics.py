@@ -110,7 +110,7 @@ fn main() {
   zs: [3]i32 = [1, 2, 4]
   if !slice.equal<i32>(xs[..], ys[..]) { #panic("slice.equal true") }
   if slice.equal<i32>(xs[..], zs[..]) { #panic("slice.equal false") }
-  if slice.find(xs[..], 2) != 1 { #panic("slice.find") }
+  if (slice.find(xs[..], 2) catch xs.len) != 1 { #panic("slice.find") }
   if !slice.contains(xs[..], 3) { #panic("slice.contains") }
   slice.reverse(xs[..])
   if xs[0] != 3 || xs[2] != 1 { #panic("slice.reverse") }
@@ -133,7 +133,7 @@ fn main() {
   ring.init(&q, mem.push_array<u32>(arena, 4))
   ring.push(&q, 11) catch { #panic("ring push") }
   ring.push(&q, 22) catch { #panic("ring push") }
-  if ring.pop(&q) != 11 || ring.pop(&q) != 22 { #panic("ring pop") }
+  if (ring.pop(&q) catch 0) != 11 || (ring.pop(&q) catch 0) != 22 { #panic("ring pop") }
 }
 
 fn check_bools(x: bool, y: bool) bool {

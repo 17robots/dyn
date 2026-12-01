@@ -5,7 +5,51 @@
 #include <string.h>
 
 void dyn_cli_help(const char *command) {
-  (void)command;
+  if (command && *command) {
+    if (!strcmp(command, "check")) {
+      puts("Usage: dyn check [options] <directory|file.dyn>\n\n"
+           "Parse and type-check a module without building.\n"
+           "Options: --target <t>  --targets <a,b>  --all-targets  --diagnostics json  --quiet  --timings");
+      return;
+    }
+    if (!strcmp(command, "fix")) {
+      puts("Usage: dyn fix [options] <directory|file.dyn>\n\n"
+           "Apply mechanical fixes reported by check, then re-check.\n"
+           "Options: --dry-run  --target <t>  --targets <a,b>  --all-targets  --quiet");
+      return;
+    }
+    if (!strcmp(command, "vet")) {
+      puts("Usage: dyn vet [options] <directory|file.dyn>\n\n"
+           "Check a module (including *_test.dyn) and report suspicious code.\n"
+           "Options: --unsafe  --target <t>  --diagnostics json  --quiet");
+      return;
+    }
+    if (!strcmp(command, "fmt")) {
+      puts("Usage: dyn fmt [--check|--diff] <directory|file.dyn>\n\n"
+           "Canonicalize Dyn source layout (including *_test.dyn).\n"
+           "Options: --check (exit 1 if unformatted)  --diff (print unified diff without writing)");
+      return;
+    }
+    if (!strcmp(command, "docs")) {
+      puts("Usage: dyn docs [--json] [--search <query>] [module|directory|file.dyn]\n\n"
+           "With no arguments, list all SDK modules. With --search <query>, search SDK modules and pub declarations.");
+      return;
+    }
+    if (!strcmp(command, "build") || !strcmp(command, "run")) {
+      printf("Usage: dyn %s [options] <directory|file.dyn>%s\n\n"
+             "Options: --debug  --release  --output <path>  --target <t>  --no-cache\n"
+             "         --check-overflow  --check-lifetimes  --race  --no-float  --link <file>\n",
+             command, !strcmp(command, "run") ? " [program-args...]" : "");
+      return;
+    }
+    if (!strcmp(command, "test") || !strcmp(command, "bench") || !strcmp(command, "fuzz")) {
+      printf("Usage: dyn %s [options] [directory]\n\n"
+             "Discover and run %s_* functions (including *_test.dyn).\n"
+             "Options: --filter <substring>  --iterations <count>  --release  --check-lifetimes  --race\n",
+             command, command);
+      return;
+    }
+  }
   printf(
       "Dyn compiler\n\nUsage: dyn <command> [options] <directory>\n\n"
       "Commands:\n  check    parse and validate module\n  fix      apply the fixes check reports, then check\n"
@@ -16,16 +60,16 @@ void dyn_cli_help(const char *command) {
       "  bench    discover and run bench_* benchmarks in release mode\n"
       "  fuzz     discover and run fuzz_* targets with mutation inputs\n"
       "  fmt      canonicalize source layout\n"
-      "  docs     print public declarations (Markdown or --json)\n"
+      "  docs     print public declarations (Markdown or --json), or list/search SDK modules\n"
       "  guide    print the guide: --brief for one page, or a topic\n"
       "  query    export semantic program index as JSON\n"
       "  lsp      run stdio language server\n"
       "  cache    inspect or clean shared compilation cache\n"
       "  get      fetch dyn.dcf's dependencies into deps/, pinned in dyn.lock (-u updates, --offline, --check)\n"
-      "  help     show help\n  version  show version\n\n"
+      "  help     show help (dyn help <command>)\n  version  show version\n\n"
       "Build options:\n  --output <path>  --debug  --release  --debug-info\n"
       "  --emit-object  --emit-asm  --emit-ir  --no-link  --shared\n"
-      "  --target <x86_64-linux|aarch64-linux|riscv64-linux|aarch64-none|riscv64-none|riscv32-none|x86_64-none|riscv32-none-soft|thumbv7em-none|thumbv7em-none-soft|thumbv7em-none-nucleo-h753zi|aarch64-android|x86_64-android|aarch64-ios|aarch64-ios-simulator|x86_64-ios-simulator|x86_64-macos|aarch64-macos|x86_64-windows|aarch64-windows|wasm32-browser|wasm32-wasi>\n"
+      "  --target <name>  (e.g. x86_64-linux, aarch64-macos, x86_64-windows, wasm32-wasi, riscv64-none)\n"
       "  --targets <a,b,...>  --all-targets  (check and fix: once per target, so every target's #target files are seen)\n"
       "  --jobs <1..256>  --max-work <positive frontend work units>\n"
       "  --cpu <generic|native>  --opt-level <1|2|3>  --opt-remarks\n"
@@ -43,9 +87,8 @@ void dyn_cli_help(const char *command) {
       "  --board <file.dcf|name>  (bare metal: memory layout, runtime and section placement; a name picks a shipped board)\n"
       "  --runtime <dyn|none>  (bare metal: Dyn's start runtime, or none and the board's entry)\n"
       "  --linker-script <file>  (bare metal: lay the image out with this GNU linker script)\n"
-      "Global options:\n  --quiet  --verbose  --timings  --no-cache  "
-      "\n"
-      "  --diagnostics json  --check (fmt only)  --json (docs only)");
+      "Global options:\n  --quiet  --verbose  --timings  --no-cache\n"
+      "  --diagnostics json  --check/--diff (fmt)  --dry-run (fix)  --json/--search (docs)\n");
 }
 
 /* A first argument that is no command but a .dyn file, or a file that
@@ -65,11 +108,30 @@ static bool dyn_cli_script(const char *word) {
   return shebang || (length > 4 && !strcmp(word + length - 4, ".dyn"));
 }
 
+static bool is_run_compiler_option(const char *a) {
+  static const char *const opts[] = {
+    "--output", "--target", "--link", "--diagnostics", "--jobs", "--max-work",
+    "--cpu", "--opt-level", "--sample-profile", "--profile-generate", "--profile-use",
+    "--backend", "--board", "--runtime", "--linker-script", "--opt-remarks",
+    "--emit-ir", "--emit-object", "--emit-asm", "--no-link", "--shared",
+    "--check-overflow", "--no-check-overflow", "--no-float", "--check-lifetimes",
+    "--race", "--debug", "--no-lto", "--release", "--debug-info", "--quiet",
+    "--verbose", "--timings", "--no-cache", "--"
+  };
+  for (size_t i = 0; i < sizeof(opts) / sizeof(*opts); ++i)
+    if (!strcmp(a, opts[i])) return true;
+  return false;
+}
+
 int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
   memset(o, 0, sizeof(*o));
   o->debug_info = true;
   o->target = DYN_HOST_TARGET;
   if (argc < 2) return 2;
+  if (!strcmp(argv[1], "-h") || !strcmp(argv[1], "--help")) {
+    o->command = "help";
+    return 0;
+  }
   o->command = argv[1];
   /* `dyn script.dyn ARGS`, which a `#!/usr/bin/env dyn` line runs: every
      word after the script is the program's. */
@@ -82,14 +144,20 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
   }
   for (int i = 2; i < argc; ++i) {
     const char *a = argv[i];
-    /* After a run's input, the first word that is not an option starts
-       the program's arguments. */
-    if (o->input && a[0] != '-' && !strcmp(o->command, "run")) {
+    /* After a run's input, any non-option or unknown option starts the
+       program's arguments (e.g. `dyn run script.dyn --foo`). */
+    if (o->input && !strcmp(o->command, "run") &&
+        (a[0] != '-' || !is_run_compiler_option(a))) {
       o->run_arguments = argv + i;
       o->run_argument_count = (size_t)(argc - i);
       break;
     }
-    if (strcmp(a, "--output") == 0 || strcmp(a, "--target") == 0 || strcmp(a, "--targets") == 0 || strcmp(a, "--link") == 0 || strcmp(a, "--diagnostics") == 0 || strcmp(a, "--jobs") == 0 || strcmp(a, "--max-work") == 0 || strcmp(a, "--cpu") == 0 || strcmp(a, "--opt-level") == 0 || strcmp(a, "--sample-profile") == 0 || strcmp(a, "--profile-generate") == 0 || strcmp(a, "--profile-use") == 0 || strcmp(a, "--backend") == 0 || strcmp(a, "--filter") == 0 || strcmp(a, "--iterations") == 0 || strcmp(a, "--board") == 0 || strcmp(a, "--runtime") == 0 || strcmp(a, "--linker-script") == 0) {
+    if (!strcmp(a, "-h") || !strcmp(a, "--help")) {
+      o->input = strcmp(o->command, "help") ? o->command : o->input;
+      o->command = "help";
+      return 0;
+    }
+    if (strcmp(a, "--output") == 0 || strcmp(a, "--target") == 0 || strcmp(a, "--targets") == 0 || strcmp(a, "--link") == 0 || strcmp(a, "--diagnostics") == 0 || strcmp(a, "--jobs") == 0 || strcmp(a, "--max-work") == 0 || strcmp(a, "--cpu") == 0 || strcmp(a, "--opt-level") == 0 || strcmp(a, "--sample-profile") == 0 || strcmp(a, "--profile-generate") == 0 || strcmp(a, "--profile-use") == 0 || strcmp(a, "--backend") == 0 || strcmp(a, "--filter") == 0 || strcmp(a, "--iterations") == 0 || strcmp(a, "--board") == 0 || strcmp(a, "--runtime") == 0 || strcmp(a, "--linker-script") == 0 || strcmp(a, "--search") == 0) {
       if (++i >= argc) {
         fprintf(stderr, "error: %s requires a value\n", a);
         return 2;
@@ -133,9 +201,11 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
         else if (!strcmp(argv[i], "native")) o->backend = DYN_BACKEND_NATIVE;
         else if (!strcmp(argv[i], "llvm")) o->backend = DYN_BACKEND_LLVM;
         else {
-          fprintf(stderr, "error: --backend accepts auto, native or llvm\n");
+          fprintf(stderr, "error: --backend accepts auto or native\n");
           return 2;
         }
+      } else if (strcmp(a, "--search") == 0) {
+        o->docs_search = argv[i];
       } else if (strcmp(a, "--sample-profile") == 0) {
         o->optimization.sample_profile = argv[i];
       } else if (strcmp(a, "--profile-generate") == 0) {
@@ -212,6 +282,10 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
       o->docs_json = true;
     else if (strcmp(a, "--check") == 0)
       o->format_check = true;
+    else if (strcmp(a, "--diff") == 0)
+      o->format_diff = true;
+    else if (strcmp(a, "--dry-run") == 0)
+      o->fix_dry_run = true;
     else if (strcmp(a, "--brief") == 0 && !strcmp(o->command, "guide"))
       o->guide_brief = true;
     else if (strcmp(a, "--runtime-support") == 0)

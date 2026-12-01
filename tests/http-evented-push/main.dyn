@@ -4,8 +4,9 @@
 use "core/bytes"
 use "core/crypto/password"
 use "heap/encoding/json"
-use "heap/fmt"
-use "heap/io"
+use "core/fmt"
+use "core/io"
+use "std/console"
 use "heap/mem"
 use "std/net"
 use "std/net/http"
@@ -444,7 +445,7 @@ fn main() {
   address := socket.ipv4(127, 0, 0, 1, 0)
   listener := net.listen_tcp_ipv4(&address, 64) catch { #panic("listen") }
   evented.start(storage, workers[..], &listener, config, handle, &app) catch { #panic("start server") }
-  io.println("port {}", evented.local_port(workers[..]))
+  console.println("port {}", evented.local_port(workers[..]))
   for atomic.load_u32(&app.quit, atomic.SeqCst) == 0 {
     time.sleep(20 * time.Millisecond)
   }
@@ -458,5 +459,5 @@ fn main() {
     evicted += worker.evicted
     refused += worker.refused
   }
-  io.println("evicted {} refused {}", evicted, refused)
+  console.println("evicted {} refused {}", evicted, refused)
 }

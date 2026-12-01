@@ -985,7 +985,7 @@ fn src_declaration(p: *Parser) u32 {
     child = src_assert(p)
   } else if !public && (token_is(p, "import") || token_is(p, "package")) &&
     (src_peek(p).kind == .Name || src_peek(p).kind == .Text) {
-    fail(p, p.token.start, "Dyn imports a module with use, as in use \"heap/io\"")
+    fail(p, p.token.start, "Dyn imports a module with use, as in use \"std/console\"")
   } else if p.token.kind == .Name && src_peek(p).kind == .End {
     // A dangling declaration name is the offending token, not the empty
     // position after its trailing newline. Editors need a visible range.
@@ -1040,7 +1040,7 @@ fn parse_source(source: []const u8, tree: *Tree, arena: *mem.Arena) u32 {
   p := Parser{ text: source, length: length, work_remaining: &work_remaining, tree: tree, arena: arena }
   if !charge(&p, #cast(u64, length), 0) { return None }
   // Sources are text: NUL is never valid, even in comments or literals.
-  nul := bytes.find_byte(source, 0)
+  nul := bytes.find_byte(source, 0) catch source.len
   if nul < source.len {
     fail(&p, #cast(u32, nul), "unexpected character")
     return None

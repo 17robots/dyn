@@ -1,4 +1,4 @@
-use io "heap/io"
+use io "core/io"
 #link("vulkan")
 // Vulkan compute on the system loader (libvulkan): an instance and the
 // first device with a compute queue, host-visible storage buffers mapped

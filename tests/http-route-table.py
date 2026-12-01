@@ -11,7 +11,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = '''use "core/bytes"
-use "heap/io"
+use "core/io"
+use "std/console"
 use "heap/mem"
 use "std/net/socket"
 use "std/net/http"
@@ -72,7 +73,7 @@ fn main() {
   check(bytes.equal(http.form_or(&request, "none", storage[..], "-") catch "", "-"), "form absent")
   _ = http.query(&request, "missing", storage[..]) catch err {
     check(code(err) == 3, "query NotFound")
-    io.println("ok")
+    console.println("ok")
     return
   }
   #panic("query found a missing value")

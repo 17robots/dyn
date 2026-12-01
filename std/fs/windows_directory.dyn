@@ -1,5 +1,5 @@
 #target(kernel: windows)
-use io "heap/io"
+use io "core/io"
 use utf8 "core/unicode/utf8"
 use utf16 "core/unicode/utf16"
 

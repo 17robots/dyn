@@ -1,6 +1,6 @@
 // gzip level 6 over 8 MiB of semi-repetitive text, 4 times.
 use "heap/compress/gzip"
-use "heap/io"
+use "std/console"
 use "heap/mem"
 
 fn main() {
@@ -22,5 +22,5 @@ fn main() {
     mem.arena_rewind(arena, mark)
     _ = round
   }
-  io.println("{}", total)
+  console.println("{}", total)
 }

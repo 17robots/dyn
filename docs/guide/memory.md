@@ -140,7 +140,7 @@ rewind on failure. Rewinding also releases later backing blocks.
 ### Growing contiguous data
 
 `heap/container/array` grows a typed array on an arena, and
-`heap/bytes/builder` grows bytes, to twice the size when full. Storage that is
+`strings.Builder` (`heap/strings`) grows bytes, to twice the size when full. Storage that is
 the arena's newest push grows in place when its block has room; otherwise it
 moves to new storage, and the old storage stays in the arena until a rewind or
 reset. An array or builder alone on its arena therefore never leaves copies

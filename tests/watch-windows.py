@@ -10,7 +10,7 @@ import threading
 ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get('DYN', ROOT / 'build' / ('dyn-release.exe' if os.name == 'nt' else 'dyn-release'))).resolve()
 SOURCE = r'''use watch "std/fs/watch"
-use io "heap/io"
+use "std/console"
 use bytes "core/bytes"
 use time "std/time"
 fn require(value: bool) { if !value { #panic("Windows watch contract") } }
@@ -57,7 +57,7 @@ fn main() {
   // Closing all remaining idle watches must cancel pending native requests.
   watch.close(&capacity)
   watch.close(&capacity)
-  io.println("READY")
+  console.println("READY")
   seen_first: u32 = 0
   seen_second: u32 = 0
   for attempt in 0..1000 {
@@ -87,7 +87,7 @@ fn main() {
   reopened := watch.open(scratch[..]) catch { #panic("Windows watch contract") }
   _ = added(&reopened,"one",watch.Changes)
   watch.close(&reopened)
-  io.println("DONE")
+  console.println("DONE")
 }
 '''
 

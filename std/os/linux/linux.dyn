@@ -2,7 +2,7 @@
 
 use "heap/mem"
 use "std/os/linux/sys"
-use "heap/io"
+use "core/io"
 use "core/slice"
 
 // value, or its failure when it is a negative system result.

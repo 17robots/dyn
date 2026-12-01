@@ -16,7 +16,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 
 table: [1024]u64
 
@@ -46,9 +46,9 @@ keep_wide: fn(key: u64) u64 = wide
 fn main() {
   table[5] = 77
   table[6] = 5 << 54
-  io.println("{} {}", keep_probe(5 << 54), keep_wide(7 << 54))
+  console.println("{} {}", keep_probe(5 << 54), keep_wide(7 << 54))
   table[1023] = 1
-  io.println("{}", keep_wide(1023 << 54))
+  console.println("{}", keep_wide(1023 << 54))
 }
 '''
 

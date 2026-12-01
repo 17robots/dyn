@@ -1,6 +1,6 @@
 use "heap/mem"
-use io "heap/io"
-use csv "heap/encoding/csv"
+use io "core/io"
+use csv "core/encoding/csv"
 use ini "heap/encoding/ini"
 use text "core/text/scanner"
 use "std/net"

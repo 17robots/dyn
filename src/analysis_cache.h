@@ -9,16 +9,16 @@ typedef struct {
       content_hash; /* Hash cached by the buffer owner per revision. */
 } DynAnalysisInput;
 typedef struct {
-  char severity[8], path[256], message[256];
+  char severity[8], path[4096], message[256];
   unsigned line, column, end_line, end_column;
   /* The diagnostic's fix, in its own file, when has_fix. */
   bool has_fix, fix_certain;
   unsigned fix_line, fix_column, fix_end_line, fix_end_column;
-  char replacement[96];
+  char replacement[256];
   /* The fix's second edit, when has_also. */
   bool has_also;
   unsigned also_line, also_column, also_end_line, also_end_column;
-  char also[96];
+  char also[256];
 } DynAnalysisDiagnostic;
 typedef struct {
   DynAnalysisDiagnostic *items;

@@ -1,5 +1,5 @@
 use clock "std/time"
-use io "heap/io"
+use io "core/io"
 use bytes "core/bytes"
 pub fn expect(condition: bool, message: []const u8) {
   if !condition {

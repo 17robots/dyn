@@ -40,7 +40,7 @@ def patience(seconds):
 
 SESSION = r'''use terminal "std/terminal"
 use signal "std/process/signal"
-use io "heap/io"
+use "std/console"
 
 fn fault() {
   address := #cast(*u32, #cast(usize, 8))
@@ -65,11 +65,11 @@ fn main() {
   again: terminal.Session
   terminal.enter(&again, 0, 1, modes) catch err {
     case err {
-      .InvalidInput => { io.print("claimed\r\n") }
+      .InvalidInput => { console.print("claimed\r\n") }
       _ => { #panic("second enter") }
     }
   }
-  io.print("entered\r\n")
+  console.print("entered\r\n")
   if CRASH == 1 { #panic("deliberate panic") }
   if CRASH == 2 { fault() }
   for true {
@@ -77,18 +77,18 @@ fn main() {
     case kind {
       .WindowChange => {
         size := terminal.size(1) catch { #panic("size") }
-        io.print("resize {} {}\r\n", size.columns, size.rows)
+        console.print("resize {} {}\r\n", size.columns, size.rows)
       }
       .Suspend => {
-        io.print("suspending\r\n")
+        console.print("suspending\r\n")
         terminal.suspend(&session) catch { #panic("suspend") }
-        io.print("resumed\r\n")
+        console.print("resumed\r\n")
       }
-      .Continue => { io.print("continue\r\n") }
+      .Continue => { console.print("continue\r\n") }
       .Terminate => {
         terminal.leave(&session) catch { #panic("leave") }
         terminal.leave(&session) catch { #panic("leave twice") }
-        io.print("left\n")
+        console.print("left\n")
         break
       }
       _ => {}
@@ -101,7 +101,7 @@ fn main() {
 # Needs no terminal: runs everywhere, standard streams redirected.
 CONTRACT = r'''use terminal "std/terminal"
 use signal "std/process/signal"
-use io "heap/io"
+use "std/console"
 
 fn check(ok: bool, what: []const u8) {
   if !ok { #panic(what) }
@@ -177,7 +177,7 @@ fn main() {
     }
     check(!stopped, "stop_job on Windows")
   }
-  io.println("contract ok")
+  console.println("contract ok")
 }
 '''
 
@@ -186,7 +186,7 @@ fn main() {
 # whole.
 WINDOWS_SESSION = r'''use terminal "std/terminal"
 use signal "std/process/signal"
-use io "heap/io"
+use "std/console"
 
 fn main() {
   session: terminal.Session
@@ -195,11 +195,11 @@ fn main() {
   watching := signal.watch(signal.Set{ window_change: true }) catch { #panic("watch") }
   kind := signal.poll(&watching) catch { #panic("poll") }
   signal.close(&watching)
-  if kind == signal.Kind.None { io.print("quiet\r\n") }
+  if kind == signal.Kind.None { console.print("quiet\r\n") }
   terminal.suspend(&session) catch { #panic("suspend") }
-  io.print("resumed\r\n")
+  console.print("resumed\r\n")
   terminal.leave(&session) catch { #panic("leave") }
-  io.println("left")
+  console.println("left")
   terminal.enter(&session, 0, 1, modes) catch { #panic("enter again") }
   #panic("deliberate panic")
 }

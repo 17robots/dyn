@@ -3,7 +3,7 @@
 use mem "heap/mem"
 use cstrings "heap/c"
 use "std/os/macos/sys"
-use "heap/io"
+use "core/io"
 
 // libSystem has no BSD yield call; sched_yield wraps the swtch_pri Mach trap.
 extern fn native_yield "sched_yield"() i32

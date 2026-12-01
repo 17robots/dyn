@@ -1,5 +1,6 @@
 use "std/fs"
-use "heap/io"
+use "core/io"
+use "std/console"
 use "std/process"
 
 // Appends every byte of path to output, a buffer at a time.
@@ -17,18 +18,18 @@ fn append(output: *fs.File, path: []const u8) !io.IoErr {
 fn main() i32 {
   program := process.start()
   if program.args.len < 3 {
-    io.eprintln("concat: usage: concat OUTPUT INPUT...")
+    console.eprintln("concat: usage: concat OUTPUT INPUT...")
     return 1
   }
   target := program.args[1]
   output := fs.create(target) catch err {
-    io.eprintln("concat: {}: {}", target, err)
+    console.eprintln("concat: {}: {}", target, err)
     return 1
   }
   defer fs.close(&output)
   for path in program.args[2..] {
     append(&output, path) catch err {
-      io.eprintln("concat: {}: {}", path, err)
+      console.eprintln("concat: {}: {}", path, err)
       return 1
     }
   }

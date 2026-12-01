@@ -16,7 +16,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 DEBUG = str(Path(os.environ.get('DYN_DEBUG', ROOT / 'build/dyn')).resolve())
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 use "core/slice"
 
 struct Sink {
@@ -78,7 +78,7 @@ fn main() {
     emit_record(&sink, #cast(u64, i))
   }
   flush(&sink)
-  io.println("{}", sink.total)
+  console.println("{}", sink.total)
 }
 '''
 

@@ -1,4 +1,4 @@
-use "heap/io"
+use "std/console"
 
 fn fib(n: i64) i64 {
   if n < 2 {
@@ -8,5 +8,5 @@ fn fib(n: i64) i64 {
 }
 
 fn main() {
-  io.println("{}", fib(38))
+  console.println("{}", fib(38))
 }

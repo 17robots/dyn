@@ -45,7 +45,8 @@ def run(*arguments, env=ENV):
 SOURCE = '''use "core/math"
 use "core/text/scanner"
 use "heap/encoding/json"
-use "heap/io"
+use "core/io"
+use "std/console"
 
 enum Color { Red, Green }
 enum Shape { Dot(i32), Line }
@@ -77,24 +78,25 @@ fn main() {
   shape: Shape = Shape.Dot(3)
   if color == Color.Green { color = Color.Red }
   case pick(color) {
-    Color.Red => { io.println("r") }
-    Color.Green => { io.println("g") }
+    Color.Red => { console.println("r") }
+    Color.Green => { console.println("g") }
   }
   work(3) catch err {
     case err {
-      io.IoErr.NotFound => { io.println("nf") }
+      io.IoErr.NotFound => { console.println("nf") }
       _ => {}
     }
   }
   _ = other
   _ = shape
-  io.println("{} {} {} {} {}", b, c, ended, v.kind == json.Kind.Missing, k.kind == json.Kind.Missing)
+  console.println("{} {} {} {} {}", b, c, ended, v.kind == json.Kind.Missing, k.kind == json.Kind.Missing)
 }
 '''
 FIXED = '''use "core/math"
 use "core/text/scanner"
 use "heap/encoding/json"
-use "heap/io"
+use "core/io"
+use "std/console"
 
 enum Color { Red, Green }
 enum Shape { Dot(i32), Line }
@@ -126,18 +128,18 @@ fn main() {
   shape: Shape = .Dot(3)
   if color == .Green { color = .Red }
   case pick(color) {
-    .Red => { io.println("r") }
-    .Green => { io.println("g") }
+    .Red => { console.println("r") }
+    .Green => { console.println("g") }
   }
   work(3) catch err {
     case err {
-      .NotFound => { io.println("nf") }
+      .NotFound => { console.println("nf") }
       _ => {}
     }
   }
   _ = other
   _ = shape
-  io.println("{} {} {} {} {}", b, c, ended, v.kind == .Missing, k.kind == .Missing)
+  console.println("{} {} {} {} {}", b, c, ended, v.kind == .Missing, k.kind == .Missing)
 }
 '''
 
@@ -181,9 +183,9 @@ with tempfile.TemporaryDirectory(prefix='dyn-fix-rows-') as temporary:
     assert "renamed" not in plain.stderr, plain.stderr
 
     # A case on an error union names each enum, so its patterns stay whole.
-    union = ('use "core/parse"\nuse "heap/io"\n\nfn work() !io.IoErr | parse.ParseErr {\n'
+    union = ('use "core/parse"\nuse "core/io"\nuse "std/console"\n\nfn work() !io.IoErr | parse.ParseErr {\n'
              '  fail io.IoErr.NotFound\n}\n\nfn main() {\n  work() catch err {\n    case err {\n'
-             '      io.IoErr.NotFound => { io.println("nf") }\n      _ => {}\n    }\n  }\n}\n')
+             '      io.IoErr.NotFound => { console.println("nf") }\n      _ => {}\n    }\n  }\n}\n')
     main.write_text(union)
     fixed = run('fix', str(directory))
     assert fixed.returncode == 0, fixed.stdout + fixed.stderr
@@ -217,11 +219,11 @@ with tempfile.TemporaryDirectory(prefix='dyn-fix-rows-') as temporary:
     # std/sync's atomic operations: the call names SeqCst, and the file gets
     # `use "core/sync/atomic"` once, beside its other uses. A file that
     # already imports the module under another name keeps that name.
-    main.write_text('use "heap/io"\nuse "std/sync"\n\nfn main() {\n  cell := sync.atomic_u32(1)\n'
+    main.write_text('use "core/io"\nuse "std/console"\nuse "std/sync"\n\nfn main() {\n  cell := sync.atomic_u32(1)\n'
                     '  wide := sync.atomic_u64(2)\n  sync.store_u32(&cell, 5)\n  old := sync.fetch_add_u32(&cell, 2)\n'
                     '  swapped := sync.compare_exchange_u32(&cell, 7, 9)\n  was := sync.exchange_u64(&wide, 4)\n'
                     '  _ = sync.fetch_add_u64(&wide, 1)\n'
-                    '  io.println("{} {} {} {} {}", old, swapped, sync.load_u32(&cell), was, sync.load_u64(&wide))\n}\n')
+                    '  console.println("{} {} {} {} {}", old, swapped, sync.load_u32(&cell), was, sync.load_u64(&wide))\n}\n')
     fixed = run('fix', str(directory))
     assert fixed.returncode == 0, fixed.stdout + fixed.stderr
     text = main.read_text()
@@ -253,8 +255,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-fix-rows-') as temporary:
     assert "with 'atomic.store_u32" not in checked.stderr, checked.stderr
 
     # mem.clear(p) is #init(p).
-    main.write_text('use "heap/io"\nuse "heap/mem"\n\nstruct Pair { a: i32, b: i32 }\n\nfn main() {\n'
-                    '  p := Pair{ a: 1, b: 2 }\n  mem.clear(&p)\n  io.println("{} {}", p.a, p.b)\n}\n')
+    main.write_text('use "core/io"\nuse "std/console"\nuse "heap/mem"\n\nstruct Pair { a: i32, b: i32 }\n\nfn main() {\n'
+                    '  p := Pair{ a: 1, b: 2 }\n  mem.clear(&p)\n  console.println("{} {}", p.a, p.b)\n}\n')
     fixed = run('fix', str(directory))
     assert fixed.returncode == 0, fixed.stdout + fixed.stderr
     assert '  #init(&p)\n' in main.read_text(), main.read_text()
@@ -263,12 +265,12 @@ with tempfile.TemporaryDirectory(prefix='dyn-fix-rows-') as temporary:
 
     # map.init, map.init_with and array.init took a capacity: the old
     # argument counts get a 0, aliases kept; the new counts are fine.
-    main.write_text('use "heap/container/map"\nuse arr "heap/container/array"\nuse "heap/io"\nuse "heap/mem"\n\n'
+    main.write_text('use "heap/container/map"\nuse arr "heap/container/array"\nuse "std/console"\nuse "heap/mem"\n\n'
                     'fn main() {\n  arena := mem.arena_alloc(0)\n  m: map.Map<u64, u64>\n  map.init(&m, arena)\n'
                     '  n: map.Map<u64, u64>\n  map.init_with(&n, arena, 9, map.default_hash, map.default_equal)\n'
                     '  a: arr.Array<u8>\n  arr.init(&a, arena)\n  b: arr.Array<u8>\n  arr.init(&b, arena, 4)\n'
                     '  map.insert(&m, 1, 2)\n  map.insert(&n, 3, 4)\n  arr.push(&a, 5)\n'
-                    '  io.println("{} {} {} {}", m.count, n.count, a.items.len, b.storage.len)\n}\n')
+                    '  console.println("{} {} {} {}", m.count, n.count, a.items.len, b.storage.len)\n}\n')
     checked = run('check', str(directory))
     assert checked.returncode == 1, checked.stderr
     for expected in (

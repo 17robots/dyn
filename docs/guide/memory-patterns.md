@@ -83,10 +83,10 @@ scratch storage is installed.
 fit leaves the text as it was and stops the buffer, so callers write freely and
 check once: `fmt.finish` fails when anything did not fit. `io.buffer_writer(&buffer)`
 passes it where an `io.Writer` is expected. To grow in an arena instead, use
-`heap/bytes/builder`. Bytes are bytes; UTF-8 validity is a separate concern.
+`strings.Builder` (`heap/strings`). Bytes are bytes; UTF-8 validity is a separate concern.
 
 ```dyn
-use "heap/fmt"
+use "core/fmt"
 use "core/bytes"
 
 fn main() {

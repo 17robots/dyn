@@ -14,7 +14,7 @@ DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
 if platform.system() != 'Linux' or platform.machine() != 'x86_64':
     print('SKIP recursive frame bypass: requires x86-64 Linux')
     raise SystemExit(0)
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 count:u64=0
 pub fn less(n:u64) u64 { if n<2 { return n }
 return less(n-1)+less(n-2) }
@@ -48,14 +48,14 @@ pub fn cleanup(n:u64) u64 { defer { count+=1 }
 if n<2 { return n }
 return cleanup(n-1)+cleanup(n-2) }
 fn main() {
-  io.println("{} {} {} {} {} {} {} {} {} {} {}",less(0),less(1),less(15),
+  console.println("{} {} {} {} {} {} {} {} {} {} {}",less(0),less(1),less(15),
     equal(0,7),equal(6,7),different(0),above(199),above(18446744073709551615),
     at_least(125),at_most(3,4,5,6,7,5),signed(15))
-  io.println("{} {} {} {} {}",less(2),less(3),less(7),less(8),alternate(9))
+  console.println("{} {} {} {} {}",less(2),less(3),less(7),less(8),alternate(9))
   _=later(7)
   _=effect(7)
   _=cleanup(7)
-  io.println("{}",count)
+  console.println("{}",count)
 }
 '''
 

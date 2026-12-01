@@ -20,8 +20,9 @@ while len(values) < 6000:
 values += [rng.uniform(-1e6, 1e6) for _ in range(1000)] + [float(rng.randint(-10**17, 10**17)) for _ in range(500)]
 bits = [int.from_bytes(struct.pack('<d', value), 'little') for value in values]
 rows = ',\n'.join('  ' + ', '.join(str(b) for b in bits[i:i + 6]) for i in range(0, len(bits), 6))
-SOURCE = f'''use fmt "heap/fmt"
-use io "heap/io"
+SOURCE = f'''use fmt "core/fmt"
+use "std/console"
+use "heap/strings"
 use mem "heap/mem"
 use "core/slice"
 
@@ -37,7 +38,7 @@ fn main() {{
     if fmt.overflowed(&state) {{
       #panic("shortest")
     }}
-    io.println("{{}}", fmt.bytes(&state))
+    console.println("{{}}", fmt.bytes(&state))
   }}
   tiny: [3]u8
   small := fmt.buffer(tiny[..])
@@ -47,7 +48,7 @@ fn main() {{
   }}
   backing: [64 + mem.ArenaBufferOverhead]u8
   arena := mem.arena_from_buffer(backing[..])
-  if !slice.equal(fmt.format_f64_shortest(arena, -2.5e-9), "-2.5e-9") {{
+  if !slice.equal(strings.format_f64_shortest(arena, -2.5e-9), "-2.5e-9") {{
     #panic("arena")
   }}
 }}

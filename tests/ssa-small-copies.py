@@ -19,16 +19,16 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 TEXTS = ['', 'a', 'ab', 'abc', 'abcd', 'abcde', 'abcdef', 'abcdefg', 'abcdefgh', 'abcdefghi']
-lines = ['use "heap/io"', 'use "core/slice"', '', 'storage: [64]u8', '',
+lines = ['use "std/console"', 'use "core/slice"', '', 'storage: [64]u8', '',
          'export fn put "put"(at: usize) usize {', '  return slice.copy(storage[at..], ",;")', '}', '',
-         'fn show(label: []const u8) {', '  io.println("{} {}", label, storage[..24])', '}', '',
+         'fn show(label: []const u8) {', '  console.println("{} {}", label, storage[..24])', '}', '',
          'fn reset() {', '  for i in 0..64 { storage[i] = #cast(u8, 65 + i % 26) }', '}', '', 'fn main() {']
 for n, text in enumerate(TEXTS):
     lines += ['  reset()', f'  _ = slice.copy(storage[3..], "{text}")', f'  show("fresh {n}")']
     if n:
         lines += ['  reset()', f'  _ = slice.copy(storage[5..], storage[4..4 + {n}])', f'  show("ahead {n}")',
                   '  reset()', f'  _ = slice.copy(storage[4..], storage[5..5 + {n}])', f'  show("behind {n}")']
-lines += ['  total: usize = 0', '  for i in 0..20 { total += put(i * 2) }', '  show("put")', '  io.println("{}", total)', '}', '']
+lines += ['  total: usize = 0', '  for i in 0..20 { total += put(i * 2) }', '  show("put")', '  console.println("{}", total)', '}', '']
 SOURCE = '\n'.join(lines)
 
 with tempfile.TemporaryDirectory(prefix='dyn-ssa-small-copies-') as temporary:

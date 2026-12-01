@@ -4,8 +4,10 @@ use "std/fs"
 use "heap/path"
 use "std/process"
 use "heap/mem"
-use "heap/fmt"
-use "heap/io"
+use "core/fmt"
+use "heap/strings"
+use "core/io"
+use "std/console"
 use "std/net/http"
 use "std/net/http/evented"
 use "std/time"
@@ -62,7 +64,7 @@ fn add_record(summary: *Summary, root: *const json.Value) bool {
   return true
 }
 fn member(arena: *mem.Arena, root: *json.Value, key: []const u8, value: u64) {
-  json.add_member(root, key, json.push_number(arena, fmt.format_u64(arena, value)))
+  json.add_member(root, key, json.push_number(arena, strings.format_u64(arena, value)))
 }
 fn encoded_summary(arena: *mem.Arena, summary: *const Summary) []u8 {
   root := json.push_object(arena)
@@ -74,7 +76,7 @@ fn encoded_summary(arena: *mem.Arena, summary: *const Summary) []u8 {
   for i in 0..16 {
     row := json.push_array(arena)
     for j in 0..4 {
-      json.add(row, json.push_number(arena, fmt.format_u64(arena, summary.services[i][j])))
+      json.add(row, json.push_number(arena, strings.format_u64(arena, summary.services[i][j])))
     }
     json.add(groups, row)
   }
@@ -82,8 +84,8 @@ fn encoded_summary(arena: *mem.Arena, summary: *const Summary) []u8 {
   return json.encode(arena, root)
 }
 fn print_json(value: []const u8) {
-  io.write(io.stdout(), value) catch { #panic("write output") }
-  io.write(io.stdout(), "\n") catch { #panic("write output") }
+  io.write(console.stdout(), value) catch { #panic("write output") }
+  io.write(console.stdout(), "\n") catch { #panic("write output") }
 }
 fn report(file: []const u8) {
   input := mem.arena_alloc(mem.GiB)
@@ -95,7 +97,7 @@ fn report(file: []const u8) {
   at: usize
   for at < read.len {
     rest := read[at..]
-    length := bytes.find_byte(rest, '\n')
+    length := bytes.find_byte(rest, '\n') catch rest.len
     if length != 0 {
       record := json.parse(scratch, rest[..length]) catch { #panic("invalid record") }
       if !add_record(&summary, record) {
@@ -136,7 +138,7 @@ fn search_walk(directory: []const u8, result: *Search) !io.IoErr {
       matching: bool
       for at < read.len {
         rest := read[at..]
-        length := bytes.find_byte(rest, '\n')
+        length := bytes.find_byte(rest, '\n') catch rest.len
         result.lines += 1
         if bytes.contains(rest[..length], "ERROR") {
           result.matching_lines += 1
@@ -158,7 +160,7 @@ fn search(directory: []const u8) {
   result: Search
   // A benchmark: any failure ends it.
   search_walk(directory, &result) catch err {
-    io.eprintln("search: {}", err)
+    console.eprintln("search: {}", err)
     #panic("search failed")
   }
   arena := mem.arena_alloc(0)
@@ -222,7 +224,7 @@ fn serve() {
   state := mem.push<App>(arena)
   workers := mem.push_array<evented.Worker>(arena, 4)
   evented.start_shared(arena, workers, socket.ipv4(127, 0, 0, 1, 0), 128, config, handle, state) catch { #panic("start server") }
-  io.println("port {}", evented.local_port(workers))
+  console.println("port {}", evented.local_port(workers))
   for atomic.load_u32(&state.quit, atomic.SeqCst) == 0 {
     time.sleep(time.Millisecond)
   }

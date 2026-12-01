@@ -8,8 +8,8 @@ import tempfile
 import private_display  # hides the desktop display; see tests/private_display.py
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
-MOCK=r'''use errors "heap/io"
-use io "heap/io"
+MOCK=r'''use errors "core/io"
+use io "core/io"
 use c "heap/c"
 use bytes "core/bytes"
 pub struct Window {display:rawptr,context:rawptr,handle:usize}
@@ -184,8 +184,9 @@ fn main(){
 }
 '''
 NATIVE=r'''use window "vendor/window/x11"
-use errors "heap/io"
-use io "heap/io"
+use errors "core/io"
+use io "core/io"
+use "std/console"
 // The kinds of failure these fixtures meet; Ok when a call worked.
 enum Kind { Ok, NotFound, PermissionDenied, AlreadyExists, InvalidInput, WouldBlock, Interrupted, Unsupported, Capacity, System }
 fn kind_of(err: io.IoErr) Kind {
@@ -245,10 +246,10 @@ fn main(){
  restored:=window_set_swap_interval(&host,0)
  check(restored.kind==Kind.Ok || restored.kind==Kind.Unsupported)
  for frame in 0..8 {check(window_swap(&host).kind == Kind.Ok)}
- if immediate.kind==Kind.Ok {io.print("PASS native GLX immediate interval available\n")}
- else {io.print("PASS native GLX reports immediate interval unsupported\n")}
- if synced.kind==Kind.Ok {io.print("PASS native GLX one-refresh interval available\n")}
- else {io.print("PASS native GLX reports one-refresh interval unsupported\n")}
+ if immediate.kind==Kind.Ok {console.print("PASS native GLX immediate interval available\n")}
+ else {console.print("PASS native GLX reports immediate interval unsupported\n")}
+ if synced.kind==Kind.Ok {console.print("PASS native GLX one-refresh interval available\n")}
+ else {console.print("PASS native GLX reports one-refresh interval unsupported\n")}
 }
 '''
 if not __import__('sys').platform.startswith('linux'):

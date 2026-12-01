@@ -105,7 +105,7 @@ corpus_queries = ',\n  '.join(dyn_string(query) for _, query in pairs)
 FUZZY = r'''use fuzzy "core/text/fuzzy"
 use utf8 "core/unicode/utf8"
 use "core/bytes"
-use "heap/io"
+use "std/console"
 use "core/panic"
 const Texts: [COUNT][]const u8 = [
   TEXTS
@@ -151,13 +151,13 @@ fn main() {
     positions: [8]usize
     score := fuzzy.positions(text, Queries[index], positions[..])
     panic.assert(score == fuzzy.score(text, Queries[index]), "positions and score agree")
-    io.print("{}", score)
+    console.print("{}", score)
     if score > 0 {
       for at in 0..Queries[index].len {
-        io.print(" {}", positions[at])
+        console.print(" {}", positions[at])
       }
     }
-    io.println("")
+    console.println("")
   }
 }
 '''.replace('COUNT', str(len(pairs))).replace('TEXTS', corpus_texts).replace('QUERIES', corpus_queries)
@@ -197,7 +197,7 @@ for _ in range(250):
     cases.append((old, new, rng.choice([0, 1, 2, 3, 5, 8, 100, 100, 100])))
 
 DIFF = r'''use diff "heap/text/diff"
-use "heap/io"
+use "std/console"
 use "heap/mem"
 use "core/panic"
 const Olds: [COUNT][]const u8 = [
@@ -236,9 +236,9 @@ fn main() {
     if result.exact {
       exact = 1
     }
-    io.println("{} {} {} {} {}", exact, result.edits, result.old_lines, result.new_lines, result.hunks.len)
+    console.println("{} {} {} {} {}", exact, result.edits, result.old_lines, result.new_lines, result.hunks.len)
     for hunk in result.hunks {
-      io.println("{} {} {} {} {}", kind_name(hunk.kind), hunk.old_start, hunk.old_count, hunk.new_start, hunk.new_count)
+      console.println("{} {} {} {} {}", kind_name(hunk.kind), hunk.old_start, hunk.old_count, hunk.new_start, hunk.new_count)
     }
   }
 }

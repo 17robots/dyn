@@ -23,9 +23,9 @@ fn swap_extension(list: []const u8, wanted: []const u8) bool {
   }
   return false
 }
-use "heap/io"
+use "std/console"
 fn show(l: []const u8, w: []const u8) {
-  io.println("{}", swap_extension(l, w))
+  console.println("{}", swap_extension(l, w))
 }
 fn main() {
   show("GLX_EXT_swap_control_tear GLX_MESA_swap_control_suffix XGLX_SGI_swap_control", "GLX_EXT_swap_control")

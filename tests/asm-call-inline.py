@@ -27,7 +27,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 DEBUG = str(Path(os.environ.get('DYN_DEBUG', ROOT / 'build/dyn')).resolve())
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 use sys "std/os/linux/sys"
 
 // Names its registers and clobbers rcx, rdx and r8-r11, which the caller
@@ -67,11 +67,11 @@ fn main() {
     carried = carried * 31 + i
     total += mix(i, carried & 0xffff, total & 0xff)
   }
-  io.println("")
+  console.println("")
   pid := sys.syscall0(sys.Getpid)
   same := sys.syscall0(sys.Getpid)
-  io.println("{} {} {} {}", written, total, carried, pid == same)
-  io.println("{}", third_on_stack(1, 2, 3, 4, 5, 6, 77))
+  console.println("{} {} {} {}", written, total, carried, pid == same)
+  console.println("{}", third_on_stack(1, 2, 3, 4, 5, 6, 77))
   // Many values live across calls whose argument registers the expansion
   // fills: they must not live in those registers.
   a: u64 = 1
@@ -93,7 +93,7 @@ fn main() {
     g = g * 19 + f
     h = h * 23 + g
   }
-  io.println("{} {} {} {} {} {} {} {}", a, b, c, d, e, f, g, h)
+  console.println("{} {} {} {} {} {} {} {}", a, b, c, d, e, f, g, h)
 }
 '''
 CROSS = '''use sys "std/os/linux/sys"

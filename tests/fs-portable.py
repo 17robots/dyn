@@ -25,7 +25,8 @@ DYN = str(Path(os.environ.get('DYN', ROOT / 'build' / ('dyn-release.exe' if os.n
 TARGETS = ('x86_64-linux', 'aarch64-linux', 'x86_64-macos', 'aarch64-macos', 'x86_64-windows', 'aarch64-windows')
 
 PROGRAM = r'''use fs "std/fs"
-use io "heap/io"
+use io "core/io"
+use "std/console"
 use mem "heap/mem"
 use time "std/time"
 
@@ -45,12 +46,12 @@ fn kind(err: io.IoErr) []const u8 {
 }
 fn require(ok: bool, what: []const u8) {
   if !ok {
-    io.println("FAIL {}", what)
+    console.println("FAIL {}", what)
     #panic(what)
   }
 }
 fn stop(what: []const u8, err: io.IoErr) {
-  io.println("FAIL {} {}", what, kind(err))
+  console.println("FAIL {} {}", what, kind(err))
   #panic(what)
 }
 fn info_of(path: []const u8) fs.Metadata {
@@ -84,7 +85,7 @@ fn position(file: *fs.File) usize {
 // Each reports its failure's kind and whether it opened a file anyway.
 fn private_again(path: []const u8) bool {
   file := fs.create_private(path) catch err {
-    io.println("private_again {}", kind(err))
+    console.println("private_again {}", kind(err))
     return false
   }
   fs.close(&file)
@@ -92,7 +93,7 @@ fn private_again(path: []const u8) bool {
 }
 fn opened_no_follow(path: []const u8) bool {
   file := fs.open_no_follow(path) catch err {
-    io.println("open_no_follow link {}", kind(err))
+    console.println("open_no_follow link {}", kind(err))
     return false
   }
   fs.close(&file)
@@ -100,7 +101,7 @@ fn opened_no_follow(path: []const u8) bool {
 }
 fn cloned_again(source: *fs.File, path: []const u8, scratch: []u8) bool {
   file := fs.clone_file(source, path, scratch) catch err {
-    io.println("clone_again {}", kind(err))
+    console.println("clone_again {}", kind(err))
     return false
   }
   fs.close(&file)
@@ -118,22 +119,22 @@ fn main() {
   }
   fs.write(&private, "secret") catch err { stop("write private", err) }
   fs.close(&private)
-  io.println("private_mode {}", info_of("private").mode & 0o7777)
+  console.println("private_mode {}", info_of("private").mode & 0o7777)
   require(!private_again("private"), "create_private replaced a file")
   tool := fs.create_private_executable("tool.exe") catch err {
     stop("create_private_executable", err)
     return
   }
   fs.close(&tool)
-  io.println("executable_mode {}", info_of("tool.exe").mode & 0o7777)
-  io.println("is_executable tool {}", fs.is_executable("tool.exe"))
-  io.println("is_executable private {}", fs.is_executable("private"))
-  io.println("is_executable missing {}", fs.is_executable("missing"))
+  console.println("executable_mode {}", info_of("tool.exe").mode & 0o7777)
+  console.println("is_executable tool {}", fs.is_executable("tool.exe"))
+  console.println("is_executable private {}", fs.is_executable("private"))
+  console.println("is_executable missing {}", fs.is_executable("missing"))
 
   // Exclusive rename.
   put("old", "old")
   put("new", "new")
-  fs.rename_exclusive("old", "new") catch err { io.println("rename_existing {}", kind(err)) }
+  fs.rename_exclusive("old", "new") catch err { console.println("rename_existing {}", kind(err)) }
   require(same_text(arena, "old", "old") && same_text(arena, "new", "new"), "rename_exclusive changed files")
   fs.rename_exclusive("old", "fresh") catch err { stop("rename_exclusive", err) }
   require(same_text(arena, "fresh", "old"), "rename_exclusive lost contents")
@@ -143,11 +144,11 @@ fn main() {
   put("target.txt", "target")
   linked := true
   fs.symbolic_link("target.txt", "link") catch err {
-    io.println("symbolic_link {}", kind(err))
+    console.println("symbolic_link {}", kind(err))
     linked = false
   }
   if linked {
-    io.println("symbolic_link ok")
+    console.println("symbolic_link ok")
     require(!opened_no_follow("link"), "open_no_follow followed a link")
     plain := fs.open_no_follow("target.txt") catch err {
       stop("open_no_follow file", err)
@@ -166,7 +167,7 @@ fn main() {
       stop("read_link", err)
       return
     }
-    io.println("read_link {}", target)
+    console.println("read_link {}", target)
   }
   file_info := fs.link_metadata("target.txt") catch err {
     stop("link_metadata file", err)
@@ -287,19 +288,19 @@ fn main() {
     stop("create shared", err)
     return
   }
-  fs.set_permissions(&shared, 0o640) catch err { io.println("set_permissions {}", kind(err)) }
-  io.println("shared_mode {}", info_of("shared").mode & 0o7777)
-  fs.set_permissions(&shared, 0o444) catch err { io.println("set_permissions {}", kind(err)) }
-  io.println("read_only_mode {}", info_of("shared").mode & 0o7777)
-  fs.set_permissions(&shared, 0o751) catch err { io.println("set_permissions {}", kind(err)) }
+  fs.set_permissions(&shared, 0o640) catch err { console.println("set_permissions {}", kind(err)) }
+  console.println("shared_mode {}", info_of("shared").mode & 0o7777)
+  fs.set_permissions(&shared, 0o444) catch err { console.println("set_permissions {}", kind(err)) }
+  console.println("read_only_mode {}", info_of("shared").mode & 0o7777)
+  fs.set_permissions(&shared, 0o751) catch err { console.println("set_permissions {}", kind(err)) }
   fs.close(&shared)
   copy := fs.create_exclusive("copy") catch err {
     stop("create copy", err)
     return
   }
-  fs.preserve_permissions(&copy, "shared") catch err { io.println("preserve_permissions {}", kind(err)) }
+  fs.preserve_permissions(&copy, "shared") catch err { console.println("preserve_permissions {}", kind(err)) }
   fs.close(&copy)
-  io.println("preserved_mode {}", info_of("copy").mode & 0o7777)
+  console.println("preserved_mode {}", info_of("copy").mode & 0o7777)
   refused_mode := true
   fs.set_permissions(&copy, 0o644) catch { refused_mode = false }
   require(!refused_mode, "set_permissions on a closed file")
@@ -315,7 +316,7 @@ fn main() {
     return
   }
   fs.lock(&first, 2) catch err { stop("lock", err) }
-  fs.lock(&second, 6) catch err { io.println("lock busy {}", kind(err)) }
+  fs.lock(&second, 6) catch err { console.println("lock busy {}", kind(err)) }
   fs.lock(&first, 8) catch err { stop("unlock", err) }
   fs.lock(&second, 6) catch err { stop("lock free", err) }
   fs.lock(&second, 8) catch err { stop("unlock", err) }
@@ -345,7 +346,7 @@ fn main() {
   fs.atomic_commit_durable(&durable, ".") catch err { stop("atomic_commit_durable", err) }
   require(same_text(arena, "kept", "kept"), "atomic_commit_durable contents")
   fs.sync_directory(".") catch err { stop("sync_directory", err) }
-  fs.sync_directory("missing") catch err { io.println("sync_missing {}", kind(err)) }
+  fs.sync_directory("missing") catch err { console.println("sync_missing {}", kind(err)) }
   home := fs.app_directory(arena, fs.AppDirectory.Home) catch err {
     stop("app_directory", err)
     return
@@ -377,14 +378,14 @@ fn main() {
   frames: [8]fs.RemovalFrame
   tree_scratch: [8 * fs.RemovalScratch]u8
   shallow: [1]fs.RemovalFrame
-  fs.remove_tree("tree", shallow[..], tree_scratch[..fs.RemovalScratch]) catch err { io.println("remove_tree shallow {}", kind(err)) }
+  fs.remove_tree("tree", shallow[..], tree_scratch[..fs.RemovalScratch]) catch err { console.println("remove_tree shallow {}", kind(err)) }
   fs.remove_tree("tree", frames[..], tree_scratch[..]) catch err { stop("remove_tree", err) }
   require(!exists("tree"), "remove_tree left the tree")
   require(same_text(arena, "keep/file", "keep"), "remove_tree followed a link")
   fs.remove_tree("target.txt", frames[..], tree_scratch[..]) catch err { stop("remove_tree file", err) }
   small: [1]u8
-  fs.remove_tree("keep", frames[..], small[..]) catch err { io.println("remove_tree small {}", kind(err)) }
-  io.println("PASS")
+  fs.remove_tree("keep", frames[..], small[..]) catch err { console.println("remove_tree small {}", kind(err)) }
+  console.println("PASS")
 }
 '''
 

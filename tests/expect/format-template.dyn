@@ -1,12 +1,12 @@
 // Templates are ordinary arguments: the compiler checks nothing in them
 // (dyn vet does), and a mismatch prints {?} or {+value} at run time.
-use "heap/io"
+use "std/console"
 
 fn main() {
-  io.println("{} and {}", 1)
-  io.println("{}", 1, 2)
-  io.println("{:x}", 255)
-  io.println("{{}} {}", 3)
+  console.println("{} and {}", 1)
+  console.println("{}", 1, 2)
+  console.println("{:x}", 255)
+  console.println("{{}} {}", 3)
   text := "{}"
-  io.println(text, 1, 2)
+  console.println(text, 1, 2)
 }

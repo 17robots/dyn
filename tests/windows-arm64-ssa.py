@@ -16,7 +16,7 @@ os.environ['DYN_NO_INLINE'] = '1'
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve()
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 struct Pair { a: i64, b: f64 }
 struct Wide { a: i64, b: i64, c: i64 }
 fn many(a: i64, b: i8, c: i64, d: u16, e: i64, f: i32, g: i64, h: u8, i: i64, j: i8, k: f32, l: f64, m: Pair, n: Wide) f64 {
@@ -40,7 +40,7 @@ fn main() {
   y := floats(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.5, 10.0, 11.5)
   if y != 516.0 { #panic("Windows ARM64 SSA floating stack arguments") }
   if #cast(i64, x * 4.0) != 293 || retained(7) != 60 { #panic("Windows ARM64 SSA ABI") }
-  io.println("Windows ARM64 SSA ready")
+  console.println("Windows ARM64 SSA ready")
 }
 '''
 

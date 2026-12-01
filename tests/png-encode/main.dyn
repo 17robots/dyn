@@ -1,7 +1,7 @@
 // Writes PNGs for tests/png-encode.py: png-encode DIRECTORY.
 use "heap/image/png"
 use "std/fs"
-use "heap/io"
+use "std/console"
 use "heap/mem"
 use "std/process"
 use "core/rand"
@@ -60,5 +60,5 @@ fn main() {
   encode_all(arena, directory, "gray", gray, 300, 2, 1)
   pixel: [2]u8 = [200, 40]
   encode_all(arena, directory, "pixel", pixel[..], 1, 1, 2)
-  io.println("png encode ok")
+  console.println("png encode ok")
 }

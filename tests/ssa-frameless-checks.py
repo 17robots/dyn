@@ -19,7 +19,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 use "heap/mem"
 use "std/process"
 
@@ -40,12 +40,12 @@ fn loud(n: u64) u64 {
 
 fn main() {
   value: u64 = 41
-  io.println("{} {} {}", pick("hello", 1), field(&value), loud(4))
+  console.println("{} {} {}", pick("hello", 1), field(&value), loud(4))
   args := process.arguments(mem.arena_alloc(mem.MiB)) catch {
     return
   }
   if args.len > 1 {
-    io.println("{}", pick("hello", args[1].len + 4))
+    console.println("{}", pick("hello", args[1].len + 4))
   }
 }
 '''

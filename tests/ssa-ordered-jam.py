@@ -35,7 +35,7 @@ def program(width, shape):
         nan = 9221120237041090626 if width == 64 else 2143289410
         zero = 9223372036854775808 if width == 64 else 2147483648
         init = f'zero: {u} = {zero}\n  nan: {u} = {nan}\n  for z in 0..32 {{ b[z] = #bitcast({t}, zero) }}\n  b[3] = #bitcast({t}, nan)'
-    return f'''use "heap/io"
+    return f'''use "std/console"
 b: [32]{t}
 c: [32]{t}
 totals: [2]{t}
@@ -51,8 +51,8 @@ fn main() {{
   }}
   totals[0] = total
   totals[1] = other
-  io.println("{{}} {{}}", #bitcast({u}, totals[0]), #bitcast({u}, totals[1]))
-  for j in 0..{bound} {{ io.println("{{}}", #bitcast({u}, c[j])) }}
+  console.println("{{}} {{}}", #bitcast({u}, totals[0]), #bitcast({u}, totals[1]))
+  for j in 0..{bound} {{ console.println("{{}}", #bitcast({u}, c[j])) }}
 }}
 '''
 

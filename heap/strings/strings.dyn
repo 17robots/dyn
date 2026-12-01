@@ -1,12 +1,12 @@
 use "heap/mem"
-use "core/bytes"
-use io "heap/io"
-use "heap/fmt"
+use raw_bytes "core/bytes"
+use io "core/io"
+use "core/fmt"
 use "core/slice"
 
 // UTF-8 strings are immutable byte slices. Operations work on bytes unless named otherwise.
 
-// Text in an arena: clone, join, split, replace, format and a list of
+// Text in an arena: clone, join, split, replace, format, Builder and a list of
 // views. Byte search, comparison, ASCII classes, trimming and prefix
 // stripping live in core/bytes, number parsing in core/parse, and line and
 // field scanning in core/text/scanner.
@@ -21,6 +21,29 @@ pub fn clone(arena: *mem.Arena, source: []const u8) []u8 {
   return output
 }
 
+// Copies source into arena with ASCII uppercase letters lowered.
+pub fn ascii_lower(arena: *mem.Arena, source: []const u8) []u8 {
+  output := clone(arena, source)
+  raw_bytes.ascii_lower_in_place(output)
+  return output
+}
+
+// Copies source into arena with ASCII lowercase letters raised.
+pub fn ascii_upper(arena: *mem.Arena, source: []const u8) []u8 {
+  output := clone(arena, source)
+  raw_bytes.ascii_upper_in_place(output)
+  return output
+}
+
+// Concatenates left and right into a single allocation in arena.
+pub fn concat(arena: *mem.Arena, left: []const u8, right: []const u8) []u8 {
+  total := checked_add(left.len, right.len)
+  output := mem.push_bytes(arena, total)
+  _ = slice.copy(output, left)
+  _ = slice.copy(output[left.len..], right)
+  return output
+}
+
 fn checked_add(total: usize, more: usize) usize {
   if more > #max(usize) - total {
     #panic("strings: size overflows")
@@ -29,7 +52,7 @@ fn checked_add(total: usize, more: usize) usize {
 }
 
 // Joins parts with separator between them.
-pub fn join(arena: *mem.Arena, parts: [][]const u8, separator: []const u8) []u8 {
+pub fn join(arena: *mem.Arena, parts: []const []const u8, separator: []const u8) []u8 {
   total: usize = 0
   for i in 0..parts.len {
     total = checked_add(total, parts[i].len)
@@ -59,15 +82,14 @@ pub fn split(arena: *mem.Arena, source: []const u8, separator: []const u8) [][]c
   at: usize = 0
   for {
     rest := source[at..]
-    found := bytes.find(rest, separator)
-    if found == rest.len { break }
+    found := raw_bytes.find(rest, separator) catch { break }
     count += 1
     at += found + separator.len
   }
   values := mem.push_array<[]const u8>(arena, count)
   at = 0
   for i in 0..count - 1 {
-    end := at + bytes.find(source[at..], separator)
+    end := at + (raw_bytes.find(source[at..], separator) catch source.len - at)
     values[i] = source[at..end]
     at = end + separator.len
   }
@@ -84,8 +106,7 @@ pub fn replace(arena: *mem.Arena, source: []const u8, needle: []const u8, replac
   at: usize = 0
   for {
     rest := source[at..]
-    found := bytes.find(rest, needle)
-    if found == rest.len { break }
+    found := raw_bytes.find(rest, needle) catch { break }
     total = checked_add(total - needle.len, replacement.len)
     at += found + needle.len
   }
@@ -94,8 +115,7 @@ pub fn replace(arena: *mem.Arena, source: []const u8, needle: []const u8, replac
   written: usize = 0
   for {
     rest := source[at..]
-    next := bytes.find(rest, needle)
-    if next == rest.len { break }
+    next := raw_bytes.find(rest, needle) catch { break }
     end := at + next
     written += slice.copy(output[written..], source[at..end])
     written += slice.copy(output[written..], replacement)
@@ -105,49 +125,41 @@ pub fn replace(arena: *mem.Arena, source: []const u8, needle: []const u8, replac
   return output
 }
 
-// Byte wildcard matching: * matches any sequence, ? one byte, backslash escapes.
-// Uses constant memory and no recursive backtracking.
-pub fn glob_match(pattern: []const u8, text: []const u8) bool {
-  p: usize = 0
-  t: usize = 0
-  star := pattern.len
-  retry: usize = 0
-  for t < text.len {
-    if p < pattern.len && pattern[p] == '*' {
-      star = p
-      p += 1
-      retry = t
-    } else {
-      next := p
-      matched := false
-      if next < pattern.len {
-        if pattern[next] == '\\' {
-          next += 1
-          if next < pattern.len {
-            matched = pattern[next] == text[t]
-            next += 1
-          }
-        } else {
-          matched = pattern[next] == '?' || pattern[next] == text[t]
-          next += 1
-        }
-      }
-      if matched {
-        p = next
-        t += 1
-      } else if star < pattern.len {
-        retry += 1
-        t = retry
-        p = star + 1
-      } else {
-        return false
-      }
-    }
+// value in base 2 through 36. Panics on another base.
+pub fn format_u64_base(arena: *mem.Arena, value: u64, base: u8, uppercase: bool) []u8 {
+  storage: [64]u8
+  return clone(arena, fmt.u64_base_to(storage[..], value, base, uppercase))
+}
+
+pub fn format_u64(arena: *mem.Arena, value: u64) []u8 {
+  storage: [20]u8
+  return clone(arena, fmt.u64_decimal_to(storage[..], value))
+}
+
+pub fn format_i64(arena: *mem.Arena, value: i64) []u8 {
+  storage: [20]u8
+  return clone(arena, fmt.i64_decimal_to(storage[..], value))
+}
+
+// Rounded decimal with up to 15 fractional digits; trailing zeroes are
+// removed. Very small or large magnitudes use a decimal exponent. Not a
+// shortest-roundtrip format. Panics when precision is above 15.
+pub fn format_f64(arena: *mem.Arena, value: f64, precision: usize) []u8 {
+  if precision > 15 {
+    #panic("strings.format_f64: precision above 15")
   }
-  for p < pattern.len && pattern[p] == '*' {
-    p += 1
-  }
-  return p == pattern.len
+  storage: [64]u8
+  return clone(arena, fmt.f64_decimal_to(storage[..], value, precision))
+}
+
+// The shortest round-trip text of value in arena storage; see
+// fmt.write_f64_shortest. At most 24 bytes.
+pub fn format_f64_shortest(arena: *mem.Arena, value: f64) []u8 {
+  storage: [32]u8
+  // 32 bytes always fit.
+  state := fmt.buffer(storage[..])
+  fmt.write_f64_shortest(&state, value)
+  return clone(arena, fmt.bytes(&state))
 }
 
 fn count_write(data: rawptr, source: []const u8) usize!io.IoErr {

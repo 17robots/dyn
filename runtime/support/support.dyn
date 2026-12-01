@@ -178,7 +178,7 @@ fn check_name(kind: u64) []const u8 {
     }
   }
 }
-fn append_bytes(buffer: []u8, at: u64, text: []const u8) u64 {
+fn append_bytes(buffer: []u8, at: usize, text: []const u8) usize {
   for i in 0..text.len {
     buffer[at + i] = text[i]
   }
@@ -205,11 +205,11 @@ pub fn dyn_check_failed(name: *const u8, packed_value: u64, index: u64, limit: u
     used = append_bytes(buffer, used, ", length ")
     used = append_index(buffer, used, limit)
   }
-  panic_raw(&storage[0], used)
+  panic_raw(&storage[0], #cast(u64, used))
 }
 // A negative signed index arrives as a huge unsigned one; no real index or
 // length reaches 2^63, so the top bit means negative.
-fn append_index(buffer: []u8, at: u64, value: u64) u64 {
+fn append_index(buffer: []u8, at: usize, value: u64) usize {
   used := at
   magnitude := value
   if (value >> 63) != 0 {
@@ -218,7 +218,7 @@ fn append_index(buffer: []u8, at: u64, value: u64) u64 {
     magnitude = 0 - value
   }
   digits: [20]u8
-  count: u64 = 0
+  count: usize = 0
   for true {
     digits[count] = #cast(u8, magnitude % 10) + '0'
     count += 1

@@ -8,7 +8,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 
 counter: i64
 
@@ -25,7 +25,7 @@ fn main() {
   for i: i64 in 0..1000 {
     total += counter - bump(i)
   }
-  io.println("{} {} {} {}", a, b, total, counter)
+  console.println("{} {} {} {}", a, b, total, counter)
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-captured-') as directory:

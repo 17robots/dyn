@@ -10,7 +10,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-OLD = '''use "heap/io"
+OLD = '''use "std/console"
 use sbi "core/arch/riscv64/sbi"
 
 fn started(hart: usize) !sbi.SbiError {
@@ -21,7 +21,7 @@ fn started(hart: usize) !sbi.SbiError {
 }
 
 fn main() {
-  started(1) catch { io.println("no") }
+  started(1) catch { console.println("no") }
 }
 '''
 

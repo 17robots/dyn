@@ -4,7 +4,7 @@
 // Faces that heap/font cannot open (CFF-flavored OpenType and collections)
 // are skipped.
 
-use io "heap/io"
+use io "core/io"
 use mem "heap/mem"
 use fs "std/fs"
 use font "heap/font"
@@ -24,7 +24,7 @@ pub struct Entry {
   monospace: bool,
 }
 
-pub nil_entry: Entry
+pub const nil_entry: Entry = Entry{}
 
 const depth_limit: usize = 8
 

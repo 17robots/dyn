@@ -12,7 +12,7 @@ import private_display  # hides the desktop display; see tests/private_display.p
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = '''use signal "std/process/signal"
-use io "heap/io"
+use "std/console"
 
 fn check(ok: bool) {
   if !ok {
@@ -51,15 +51,15 @@ fn main() {
   first := signal.poll(&state) catch { #panic("poll") }
   check(first == signal.Kind.None)
   if WAIT {
-    io.println("ready")
+    console.println("ready")
     for i in 0..3 {
       next := signal.wait(&state) catch { #panic("wait") }
-      io.println("{}", #cast(u32, next))
+      console.println("{}", #cast(u32, next))
     }
   }
   signal.close(&state)
   check(!state.active)
-  io.println("closed")
+  console.println("closed")
 }
 '''
 

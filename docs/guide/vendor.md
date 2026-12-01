@@ -70,7 +70,7 @@ The authoritative manifest (`compiler/vendor/providers.json` in source;
 | `vendor/vulkan/compute` | the system Vulkan loader, Vulkan 1.0 core | `open` (the first device with a compute queue), `name`, `device_type`, host-visible mapped storage buffers (`buffer`, `bytes`, `words`, `floats`), kernels from SPIR-V words with one storage buffer per binding (`kernel`), `dispatch` (record, submit, wait), destroy functions | the driver owns every object; destroy kernels and buffers before `close` |
 
 ```dyn
-use io "heap/io"
+use io "core/io"
 use compute "vendor/vulkan/compute"
 
 fn double_all(gpu: *compute.Gpu, spirv: []const u32, values: []f32) !io.IoErr {

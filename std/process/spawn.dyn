@@ -1,7 +1,7 @@
 #target(processes: yes)
 use mem "heap/mem"
-use io "heap/io"
-use builder "heap/bytes/builder"
+use io "core/io"
+use builder "heap/strings"
 use time "std/time"
 
 // Starting, waiting for and ending child processes, on every target that

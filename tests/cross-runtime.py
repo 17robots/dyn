@@ -36,17 +36,17 @@ NAMES = ('dynrt_start.o', 'dynrt_release.o', 'dynrt_shared.o',
          'dynrt_macos_x64_start.o', 'dynrt_macos_x64_shared.o',
          'dynrt_windows_arm64_start.o', 'dynrt_windows_arm64_shared.o')
 
-SOURCE = 'use "heap/io"\nuse "std/thread"\nuse mem "heap/mem"\nuse "core/sync/atomic"\nfn remainder(x: f64, y: f64) f64 { return x % y }\nfn remainder32(x: f32, y: f32) f32 { return x % y }\nstruct Context { count: atomic.AtomicU64 }\nfn worker(context: *Context) isize {\n  defer { _ = atomic.fetch_add_u64(&context.count, 1, atomic.SeqCst) }\n  for i in 0..1000 { _ = atomic.fetch_add_u64(&context.count, 1, atomic.SeqCst) }\n  return 0\n}\nfn main() {\n  arena:=mem.arena_alloc(0)\n  defer { mem.arena_release(arena) }\n  context := Context{}\n  active:=thread.spawn_with_size(arena,65536,worker,&context) catch { #panic(\"spawn\") }\n  thread.join(active) catch { #panic(\"join\") }\n  if atomic.load_u64(&context.count, atomic.SeqCst) != 1001 { #panic("join") }\n\n  if remainder(5.5, 2.0) != 1.5 || remainder(-5.5, 2.0) != -1.5 { #panic("fmod") }\n  if remainder32(5.5, 2.0) != 1.5 { #panic("fmodf") }\n  if (#bitcast(u64, remainder(-4.0, 2.0))) != 0x8000000000000000 { #panic("negative zero") }\n  io.println("cross runtime ready")\n}\n'
-PANIC = '''use "heap/io"
+SOURCE = 'use "std/console"\nuse "std/thread"\nuse mem "heap/mem"\nuse "core/sync/atomic"\nfn remainder(x: f64, y: f64) f64 { return x % y }\nfn remainder32(x: f32, y: f32) f32 { return x % y }\nstruct Context { count: atomic.AtomicU64 }\nfn worker(context: *Context) isize {\n  defer { _ = atomic.fetch_add_u64(&context.count, 1, atomic.SeqCst) }\n  for i in 0..1000 { _ = atomic.fetch_add_u64(&context.count, 1, atomic.SeqCst) }\n  return 0\n}\nfn main() {\n  arena:=mem.arena_alloc(0)\n  defer { mem.arena_release(arena) }\n  context := Context{}\n  active:=thread.spawn_with_size(arena,65536,worker,&context) catch { #panic(\"spawn\") }\n  thread.join(active) catch { #panic(\"join\") }\n  if atomic.load_u64(&context.count, atomic.SeqCst) != 1001 { #panic("join") }\n\n  if remainder(5.5, 2.0) != 1.5 || remainder(-5.5, 2.0) != -1.5 { #panic("fmod") }\n  if remainder32(5.5, 2.0) != 1.5 { #panic("fmodf") }\n  if (#bitcast(u64, remainder(-4.0, 2.0))) != 0x8000000000000000 { #panic("negative zero") }\n  console.println("cross runtime ready")\n}\n'
+PANIC = '''use "std/console"
 fn child(value: f64) {
   defer {
     if value != 2.25 { #panic("lost nonvolatile floating register") }
-    io.println("inner cleanup")
+    console.println("inner cleanup")
   }
   #panic("cross runtime panic")
 }
 fn main() {
-  defer { io.println("outer cleanup") }
+  defer { console.println("outer cleanup") }
   child(2.25)
 }
 '''

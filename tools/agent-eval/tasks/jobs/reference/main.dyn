@@ -1,7 +1,9 @@
-use "heap/bufio"
+use "core/bufio"
 use "core/bytes"
 use "std/fs"
-use "heap/io"
+use "core/io"
+
+use "std/console"
 
 // Newline characters in path, read a buffer at a time.
 fn count(path: []const u8) usize!io.IoErr {
@@ -34,7 +36,7 @@ fn copy(from: []const u8, to: []const u8) !io.IoErr {
 fn run(line: []const u8) bool {
   command := line
   rest: []const u8 = ""
-  space := bytes.find_byte(line, ' ')
+  space := bytes.find_byte(line, ' ') catch line.len
   if space < line.len {
     command = line[..space]
     rest = bytes.trim(line[space + 1..])
@@ -42,34 +44,33 @@ fn run(line: []const u8) bool {
   case command {
     "count" => {
       lines := count(rest) catch err {
-        io.eprintln("jobs: {}: {}", rest, err)
+        console.eprintln("jobs: {}: {}", rest, err)
         return false
       }
-      io.println("{} {}", rest, lines)
+      console.println("{} {}", rest, lines)
     }
     "copy" => {
-      split := bytes.find_byte(rest, ' ')
-      if split == rest.len {
-        io.eprintln("jobs: copy needs FROM and TO: {}", line)
+      split := bytes.find_byte(rest, ' ') catch {
+        console.eprintln("jobs: copy needs FROM and TO: {}", line)
         return false
       }
       from := rest[..split]
       to := bytes.trim(rest[split + 1..])
       copy(from, to) catch err {
-        io.eprintln("jobs: copy {} to {}: {}", from, to, err)
+        console.eprintln("jobs: copy {} to {}: {}", from, to, err)
         return false
       }
-      io.println("copied {}", from)
+      console.println("copied {}", from)
     }
     "remove" => {
       fs.remove(rest) catch err {
-        io.eprintln("jobs: {}: {}", rest, err)
+        console.eprintln("jobs: {}: {}", rest, err)
         return false
       }
-      io.println("removed {}", rest)
+      console.println("removed {}", rest)
     }
     _ => {
-      io.eprintln("jobs: unknown command: {}", line)
+      console.eprintln("jobs: unknown command: {}", line)
       return false
     }
   }
@@ -78,11 +79,11 @@ fn run(line: []const u8) bool {
 
 fn main() i32 {
   storage: [65536]u8
-  input := bufio.reader(io.stdin(), storage[..])
+  input := bufio.reader(console.stdin(), storage[..])
   all_good := true
   for {
     line := bufio.read_line(&input) catch err {
-      io.eprintln("jobs: {}", err)
+      console.eprintln("jobs: {}", err)
       return 1
     }
     if input.ended { break }

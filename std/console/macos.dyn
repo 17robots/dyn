@@ -1,0 +1,7 @@
+#target(kernel: darwin)
+use "core/io"
+use "std/os/macos/sys"
+
+fn native_err(code: isize) io.IoErr {
+  return io.darwin_err(code)
+}

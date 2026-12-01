@@ -1,5 +1,5 @@
 use fs "std/fs"
-use io "heap/io"
+use io "core/io"
 use bytes "core/bytes"
 fn check(ok: bool) {
   if !ok {

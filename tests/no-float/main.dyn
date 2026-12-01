@@ -1,4 +1,4 @@
-use "heap/io"
+use "std/console"
 use "heap/mem"
 use "heap/container/array"
 use "core/bytes"
@@ -69,5 +69,5 @@ fn main() {
   sealed: [16]u8
   tag: [16]u8
   gcm.seal(sealed[..], tag[..], zeroed[..16], "", key[..], nonce[..]) catch {}
-  io.println("{} {} {} {} {}", sum(values[..]), count_spaces("a b c"), bytes.find_byte("hello", 'l'), array.get(&items, 0).a[3], tag[0])
+  console.println("{} {} {} {} {}", sum(values[..]), count_spaces("a b c"), bytes.find_byte("hello", 'l') catch 99, array.get(&items, 0).a[3], tag[0])
 }

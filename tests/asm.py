@@ -31,14 +31,14 @@ def run(*args, check=True, timeout=120):
 
 COMMON = '''
 fn show(x: u64) {
-  io.println("show {}", x)
+  console.println("show {}", x)
 }
 
 counter: u64 = 0
 '''
 
 PROGRAMS = {
-    'riscv64': ('''use "heap/io"
+    'riscv64': ('''use "std/console"
 %COMMON%
 fn read_hart() u64 {
   value: u64 = 0
@@ -100,17 +100,17 @@ small: u32 = 5
 wide: u64 = 7
 
 fn main() {
-  io.println("{} {}", fetch_add(&small, 3), small)
-  io.println("{} {}", cas(&wide, 7, 9), wide)
-  io.println("{} {}", cas(&wide, 7, 11), wide)
+  console.println("{} {}", fetch_add(&small, 3), small)
+  console.println("{} {}", cas(&wide, 7, 9), wide)
+  console.println("{} {}", cas(&wide, 7, 11), wide)
   twice(4)
   shown(wide - 3)
   probe()
-  io.println("{}", counter)
+  console.println("{}", counter)
 }
 ''', 'riscv64-none', ['qemu-system-riscv64', '-machine', 'virt', '-bios', 'none', '-nographic', '-kernel'],
      '5 8\n7 9\n9 9\nshow 4\nshow 4\nshow 6\n5\n', r'csrr\s+\w+, mhartid'),
-    'riscv32': ('''use "heap/io"
+    'riscv32': ('''use "std/console"
 %COMMON%
 fn read_hart() u32 {
   value: u32 = 0
@@ -145,15 +145,15 @@ small: u32 = 5
 word: u32 = 7
 
 fn main() {
-  io.println("{} {}", fetch_add(&small, 3), small)
-  io.println("{} {}", cas(&word, 7, 9), word)
-  io.println("{} {}", cas(&word, 7, 11), word)
+  console.println("{} {}", fetch_add(&small, 3), small)
+  console.println("{} {}", cas(&word, 7, 9), word)
+  console.println("{} {}", cas(&word, 7, 11), word)
   probe()
-  io.println("{}", counter)
+  console.println("{}", counter)
 }
 ''', 'riscv32-none', ['qemu-system-riscv32', '-machine', 'virt', '-bios', 'none', '-nographic', '-kernel'],
      '5 8\n7 9\n9 9\n5\n', r'csrr\s+\w+, mhartid'),
-    'aarch64': ('''use "heap/io"
+    'aarch64': ('''use "std/console"
 %COMMON%
 fn read_frequency() u64 {
   value: u64 = 0
@@ -182,13 +182,13 @@ export fn probe "asm_probe"() {
 wide: u64 = 7
 
 fn main() {
-  io.println("{} {}", cas(&wide, 7, 9), wide)
-  io.println("{} {}", cas(&wide, 7, 11), wide)
+  console.println("{} {}", cas(&wide, 7, 9), wide)
+  console.println("{} {}", cas(&wide, 7, 11), wide)
   probe()
-  io.println("{}", counter > 5)
+  console.println("{}", counter > 5)
 }
 ''', 'aarch64-linux', ['qemu-aarch64'], '7 9\n9 9\ntrue\n', r'mrs\s+\w+, CNTFRQ_EL0'),
-    'thumbv7em': ('''use "heap/io"
+    'thumbv7em': ('''use "std/console"
 %COMMON%
 fn read_primask() u32 {
   value: u32 = 0
@@ -218,14 +218,14 @@ export fn probe "asm_probe"() {
 word: u32 = 7
 
 fn main() {
-  io.println("{} {}", cas(&word, 7, 9), word)
-  io.println("{} {}", cas(&word, 7, 11), word)
+  console.println("{} {}", cas(&word, 7, 9), word)
+  console.println("{} {}", cas(&word, 7, 11), word)
   probe()
-  io.println("{}", counter)
+  console.println("{}", counter)
 }
 ''', 'thumbv7em-none', ['qemu-system-arm', '-machine', 'mps2-an500', '-nographic', '-semihosting', '-kernel'],
      '7 9\n9 9\n5\n', r'mrs\s+\w+, primask'),
-    'x86_64': ('''use "heap/io"
+    'x86_64': ('''use "std/console"
 %COMMON%
 fn read_tsc_low() u32 {
   low: u32 = 0
@@ -279,12 +279,12 @@ export fn probe "asm_probe"() {
 wide: u64 = 7
 
 fn main() {
-  io.println("{} {}", fetch_add(&wide, 3), wide)
-  io.println("{} {}", cas(&wide, 10, 12), wide)
-  io.println("{} {}", cas(&wide, 10, 14), wide)
-  io.println("{}", vendor() != 0)
+  console.println("{} {}", fetch_add(&wide, 3), wide)
+  console.println("{} {}", cas(&wide, 10, 12), wide)
+  console.println("{} {}", cas(&wide, 10, 14), wide)
+  console.println("{}", vendor() != 0)
   probe()
-  io.println("{}", counter != 0)
+  console.println("{}", counter != 0)
   if counter == 0 {
     outb(0x80, 1)
   }

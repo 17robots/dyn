@@ -284,7 +284,8 @@ static unsigned sema_fields(DynAstProgram *a, unsigned array, uint32_t index, Se
     unsigned n = 0;
     out[n++] = (SemaField){&e->left, SEMA_EXPR_ID, false};
     out[n++] = (SemaField){&e->right, SEMA_EXPR_ID, false};
-    if (e->kind == DYN_EXPR_CATCH && e->boolean)
+    if ((e->kind == DYN_EXPR_CATCH && e->boolean) ||
+        (e->kind == DYN_EXPR_BINARY && e->enum_match))
       out[n++] = (SemaField){&e->catch_local, SEMA_LOCAL_ID, false};
     else
       out[n++] = (SemaField){e->kind != DYN_EXPR_OFFSET ? &e->item_start : NULL, SEMA_ITEM_ID, false};

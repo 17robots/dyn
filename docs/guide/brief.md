@@ -18,8 +18,8 @@ those. A `suggestion:` line is a guess to check by hand.
 ## A whole program
 
 ```dyn
+use "std/console"
 use "std/fs"
-use "heap/io"
 use "heap/mem"
 use "std/process"
 use "heap/strings"
@@ -52,12 +52,12 @@ fn main() i32 {
   if program.args.len > 1 {
     path := program.args[1]
     text = fs.read_all(arena, path, mem.MiB) catch err {
-      io.eprintln("count: {}: {}", path, err)
+      console.eprintln("count: {}: {}", path, err)
       return 1
     }
   }
   tally := count(arena, text)
-  io.println("{} lines, {} words", tally.lines, tally.words)
+  console.println("{} lines, {} words", tally.lines, tally.words)
   return 0
 }
 ```
@@ -65,8 +65,8 @@ fn main() i32 {
 ## Shape
 
 - A directory is a module. Its `.dyn` files share one namespace; `main.dyn`
-  holds `fn main()` or `fn main() i32`. Imports are `use "heap/io"` and
-  every imported name is qualified: `io.println`, `io.IoErr`.
+  holds `fn main()` or `fn main() i32`. Imports are `use "std/console"` and
+  every imported name is qualified: `console.println`, `io.IoErr`.
 - One statement per line, no semicolons. `x := value` declares, `x: T`
   declares a zero (or field-default) value. No shadowing: pick a new name.
 - Struct literals name their type: `Tally{ lines: 1 }`. An enum variant may
@@ -79,10 +79,10 @@ fn main() i32 {
 - `for` is the only loop: `for cond`, `for {}`, `for i in 0..n`,
   `for value in values`, `for *value in values`, `for value, i in values`.
   A label names a loop for `break` and `continue`: `outer: for { break outer }`.
-- `case` arms are `pattern => { ... }`. Enum cases list every variant or
-  have `_`; integer and text cases always have `_`. A payload is read only
-  in an arm: `Shape.Circle(radius) => { ... }`, or `Shape.Circle(*radius)`
-  for a pointer to it.
+- `case` arms are `pattern => { ... }` or a single statement `pattern => stmt`.
+  Enum cases list every variant or have `_`; integer and text cases always have
+  `_`. Unit variants compare directly with `==` / `!=` (`if err == .NotFound`),
+  and `if`/`for` conditions can bind a payload (`if tok == .Name(n) && ...`).
 - Generics use `<T>`: `fn max<T>(a: T, b: T) T` infers `T` from arguments;
   `mem.push<Node>(arena)` names it. Inside a generic, `case T { ... }` picks
   code per type at compile time.
@@ -100,13 +100,14 @@ fn main() i32 {
    handles it: the block must leave with `return`, `fail`, `break`,
    `continue` or `#panic`. `f() catch fallback` gives a value instead, and a
    void call can `catch {}`.
-3. `case err { .NotFound => { ... } _ => { ... } }` reacts to one kind.
-   `io.IoErr` is the error of `heap/io`, `std/fs` and `std/process`;
-   `io.println("{}", err)` prints its meaning, such as "not found". Name the
-   path in your message: the error does not carry it. A vendor wrapper's own
-   failure is `.Library(code)`, printed as "library error"; the wrapper's
-   `error_text(code)` (or `sdl3.last_error`) explains it. Other error enums with
-   payloads, such as `parse.ParseErr`, have no text form: `case` on them.
+3. `if err == .NotFound { ... }` or `case err { .NotFound => ... _ => ... }`
+   reacts to one kind. `io.IoErr` is the error of `core/io`, `std/fs` and
+   `std/process`; `console.println("{}", err)` prints its meaning, such as
+   "not found". Name the path in your message: the error does not carry it. A
+   vendor wrapper's own failure is `.Library(code)`, printed as "library
+   error"; the wrapper's `error_text(code)` (or `sdl3.last_error`) explains it.
+   Other error enums with payloads, such as `parse.ParseErr`, have no text
+   form: `case` on them.
 
 Iterators return their value and set `ended` on their state at the end:
 `entry := try fs.next_entry(&directory)`, then
@@ -121,34 +122,36 @@ overflow: check `fmt.overflowed(&buffer)` once, or let `finish` fail.
 
 - `arena := mem.arena_alloc(0)` then `defer mem.arena_release(arena)`.
   Fixed storage: `mem.arena_from_buffer(storage[..])`.
-- `mem.push<T>(arena)`, `mem.push_array<T>(arena, n)` (zeroed),
-  `mem.push_bytes(arena, n)` (uninitialized).
+- `mem.push<T>(arena)`, `mem.push_value(arena, value)`,
+  `mem.push_array<T>(arena, n)` (zeroed), `mem.push_bytes(arena, n)` (uninitialized).
 - Temporary work: `mark := mem.arena_mark(arena)`,
   `defer mem.arena_rewind(arena, mark)`. Per loop or request:
   `mem.arena_reset(arena)`.
 - Running out panics. Functions that allocate take the arena first:
   `fs.read_all(arena, path, maximum)`.
-- Growing lists: `heap/container/array`; bytes: `heap/bytes/builder`.
+- Growing lists: `heap/container/array`; bytes/strings: `strings.Builder` (`heap/strings`).
 
 ## Where things are
 
 Qualify with the module's last path element: `use "heap/encoding/json"` gives
-`json.parse`. `dyn docs MODULE` lists everything in one. The first path element
-is the layer: `core/` needs no operating system and no arena, `heap/` takes an
-arena, and `std/` needs an operating system. An old `std/` path of a core or
-heap module is an error that names the new one.
+`json.parse`. `dyn docs MODULE` lists everything in one (`dyn docs` lists all
+modules, `dyn docs --search QUERY` searches them). The first path element is
+the layer: `core/` needs no operating system and no arena, `heap/` takes an
+arena, and `std/` needs an operating system.
 
 | Module | Use it for |
 | --- | --- |
-| `heap/io` | `println`, `eprintln`, `stdin()`, `stdout()`, `read`, `write`, `copy`, `IoErr` |
-| `heap/bufio` | `reader(io.stdin(), storage)`, `read_line`, buffered `writer` |
-| `std/fs` | `open`, `create`, `read`, `write`, `close`, `read_all`, `write_all`, `list`, `remove`, `rename`, `metadata`, `make_directory`, `atomic_begin`/`atomic_commit` |
+| `std/console` | `print`, `println`, `eprint`, `eprintln`, `stdin()`, `stdout()`, `stderr()` |
+| `core/io` | `Reader`, `Writer`, `read`, `write`, `copy`, `print_to`, `Cursor`, `IoErr` |
+| `core/fmt` | `Buffer`, `print`, `{x}`, `{X}`, `{:08x}`, `{:04}`, `{:.2}`, `write_f64_shortest` |
+| `core/bufio` | `reader(console.stdin(), storage)`, `read_line`, buffered `writer` |
+| `std/fs` | `open`, `create`, `read`, `write`, `close`, `read_all`, `write_all`, `exists`, `list`, `remove`, `rename`, `metadata`, `make_directory`, `make_directory_all`, `atomic_begin`/`atomic_commit` |
 | `std/process` | `start().args`, `environment`, `spawn`, `wait` |
 | `heap/encoding/json` | `parse`, `get<T>(value, key)`, `is_string`, `is_number`, `writer` |
-| `heap/strings` | `format`, `split`, `join`, `trim`, `clone`, `parse` |
-| `core/bytes` | `equal`, `find`, `contains`, `starts_with`, `ends_with`, `count_occurrences` |
+| `heap/strings` | `format`, `format_u64`, `split`, `join`, `concat`, `ascii_lower`, `clone` |
+| `core/bytes` | `equal`, `find`, `cut`, `trim`, `contains`, `starts_with`, `ends_with`, `glob_match` |
 | `heap/path` | `join`, `basename`, `extension` |
-| `heap/container/array`, `map`, `ring` | `Array<T>` and `Map<K, V>` with `init(&value, arena)`; `ring.init(&ring, storage)` |
+| `heap/container/array`, `map`, `ring` | `array.make<T>(arena)` / `map.make<K, V>(arena)`; `ring.init(&ring, storage)` |
 | `std/thread`, `std/sync` | `scope`/`scope_spawn`/`scope_join`, `channel<T>`, mutexes |
 
 ## Not X, write Y
@@ -174,4 +177,4 @@ From Go, Rust, Zig and C:
 | `Vec<T>`, `ArrayList(T)`, `append` | `items: array.Array<T>`, `array.init(&items, arena, 0)`, `array.push` (`heap/container/array`) |
 | `fmt.Printf("%d", n)`, `println!("{}", n)` | `io.println("{}", n)` |
 | `printf("%#lx", n)`, `println!("{:#x}", n)` | `io.println("0x{x}", n)` |
-| `import "fmt"`, `@import("std")` | `use "heap/fmt"` |
+| `import "fmt"`, `@import("std")` | `use "core/fmt"` |

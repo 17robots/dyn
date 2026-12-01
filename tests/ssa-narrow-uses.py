@@ -24,7 +24,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 DEBUG = str(Path(os.environ.get('DYN_DEBUG', ROOT / 'build/dyn')).resolve())
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 
 struct Flags {
   bits: u64,
@@ -83,7 +83,7 @@ fn main() {
   values: [7]u32 = [0, 7, 10, 99, 1000, 65535, 4294967295]
   for v in values {
     at := digits(buffer[..], v)
-    io.println("{}", buffer[at..])
+    console.println("{}", buffer[at..])
   }
   bytes: [64]u8
   total += mixed(bytes[..], 12345)
@@ -93,7 +93,7 @@ fn main() {
   for i: u64 in 0..48 {
     if flagged(&f, #cast(u64, 1) << i) { hits += i }
   }
-  io.println("{} {} {}", total, hits, count_set(&f, 5))
+  console.println("{} {} {}", total, hits, count_set(&f, 5))
 }
 '''
 EXPECTED = '''0

@@ -1,0 +1,26 @@
+#target(kernel: none)
+use "core/io"
+
+// Bare metal: standard output and error both go to the board console. There is
+// no input, so stdin reports end of input.
+extern fn console_write "dyn_console_write"(data: *const u8, size: u64)
+
+pub fn stdin() io.Reader {
+  return io.Reader{ data: nil, read: stdin_stream }
+}
+pub fn stdout() io.Writer {
+  return io.Writer{ data: nil, write: console_stream }
+}
+pub fn stderr() io.Writer {
+  return io.Writer{ data: nil, write: console_stream }
+}
+
+fn stdin_stream(_data: rawptr, destination: []u8) usize!io.IoErr {
+  return 0
+}
+fn console_stream(_data: rawptr, source: []const u8) usize!io.IoErr {
+  if source.len != 0 {
+    console_write(&source[0], source.len)
+  }
+  return source.len
+}

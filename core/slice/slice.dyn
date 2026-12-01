@@ -15,17 +15,28 @@ pub fn equal<T>(a: []const T, b: []const T) bool {
   return true
 }
 
-// Returns the first index where `items[i] == target`, or `items.len` if absent.
-pub fn find<T>(items: []const T, target: T) usize {
+// Returns the first index where `items[i] == target`, or fails if absent.
+pub fn find<T>(items: []const T, target: T) usize! {
   for i in 0..items.len {
     if items[i] == target { return i }
   }
-  return items.len
+  fail
+}
+
+// Returns the last index where `items[i] == target`, or fails if absent.
+pub fn find_last<T>(items: []const T, target: T) usize! {
+  i := items.len
+  for i > 0 {
+    i -= 1
+    if items[i] == target { return i }
+  }
+  fail
 }
 
 // Returns true when `target` appears in `items`.
 pub fn contains<T>(items: []const T, target: T) bool {
-  return find(items, target) < items.len
+  _ = find(items, target) catch { return false }
+  return true
 }
 
 // Copies source into the start of destination and returns source.len.

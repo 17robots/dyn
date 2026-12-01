@@ -132,8 +132,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-android-seccomp-') as directory:
         # A call outside the filter (poll on x86_64) is killed with SIGSYS.
         (work / 'outside').mkdir()
         (work / 'outside' / 'main.dyn').write_text(
-            'use "std/os/linux/sys"\nuse io "heap/io"\n\nfn main() {\n  io.println("before")\n'
-            '  _ = sys.syscall3(sys.Poll, 0, 0, 0)\n  io.println("after")\n}\n')
+            'use "std/os/linux/sys"\nuse "std/console"\n\nfn main() {\n  console.println("before")\n'
+            '  _ = sys.syscall3(sys.Poll, 0, 0, 0)\n  console.println("after")\n}\n')
         outside = work / 'outside-program'
         subprocess.run([DYN, 'build', str(work / 'outside'), '--target', 'x86_64-android', '--quiet', '--output',
                         str(outside)], check=True, env=ENV, timeout=120)

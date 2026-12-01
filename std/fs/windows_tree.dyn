@@ -1,5 +1,5 @@
 #target(kernel: windows)
-use io "heap/io"
+use io "core/io"
 // Tree removal by path: Win32 has no handle-relative open, so the walk keeps
 // the current directory's path in one buffer and each frame records its
 // path's length there. Every name is opened with

@@ -1,4 +1,4 @@
-use "heap/io"
+use "std/console"
 
 a: [65536]f64
 b: [65536]f64
@@ -25,5 +25,5 @@ fn main() {
   for value in c {
     total += value
   }
-  io.println("{}", #cast(u64, total))
+  console.println("{}", #cast(u64, total))
 }

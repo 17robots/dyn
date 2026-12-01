@@ -10,7 +10,7 @@ import tempfile
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 CLI='''use codec "heap/image/FORMAT"
-use io "heap/io"
+use "std/console"
 use mem "heap/mem"
 use fs "std/fs"
 use process "std/process"
@@ -26,12 +26,12 @@ fn main() {
   before := mem.arena_mark(arena)
   decoded := codec.decode(arena, source) catch {
     if mem.arena_mark(arena) != before { #panic("image rollback") }
-    io.println("ERR")
+    console.println("ERR")
     return
   }
   result := decodedIMAGE
   if !fs_write_file(args[3], result.pixels) { #panic("image output") }
-  io.println("{} {}", result.info.width, result.info.height)
+  console.println("{} {}", result.info.width, result.info.height)
 }
 
 // Writes data to path; whether it worked.

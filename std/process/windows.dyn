@@ -1,5 +1,6 @@
 #target(kernel: windows)
-use io "heap/io"
+use io "core/io"
+use "std/console"
 use utf16 "core/unicode/utf16"
 use fs "std/fs"
 use win "std/os/windows"
@@ -109,7 +110,7 @@ fn spawn_native(arena: *mem.Arena, path: []const u8, arguments: [][]const u8, co
   for index in 0..3 {
     source: rawptr = nil
     if sources[index] == -1 {
-      source = io.standard_handle(4294967286 - #cast(u32, index))
+      source = console.standard_handle(4294967286 - #cast(u32, index))
     } else {
       source = handle(sources[index])
     }

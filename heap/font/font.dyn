@@ -458,7 +458,7 @@ pub fn atlas(arena: *mem.Arena, face: *const Face, codepoints: []const u32, pixe
   success = true
   return value
 }
-pub nil_glyph: AtlasGlyph
+pub const nil_glyph: AtlasGlyph = AtlasGlyph{}
 pub fn atlas_glyph(value: *const Atlas, codepoint: u32) *const AtlasGlyph {
   if value.glyphs.len == 0 { return &nil_glyph }
   low: usize = 0

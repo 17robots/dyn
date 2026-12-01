@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 DEBUG = str(Path(os.environ.get('DYN_DEBUG', ROOT / 'build/dyn')).resolve())
 
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 use "core/encoding/binary"
 use "core/slice"
 
@@ -74,7 +74,7 @@ fn main() {
   buf[41] = 0x90
   for n in 0..65 {
     if n == 0 || n == 1 || n == 3 || n == 4 || n == 7 || n == 8 || n == 9 || n == 28 || n == 29 || n == 48 || n == 64 {
-      io.println("{} {} {} {}", n, scan_words(n), find_crlf2(n), chunk_copy(n, 7))
+      console.println("{} {} {} {}", n, scan_words(n), find_crlf2(n), chunk_copy(n, 7))
     }
   }
 }
@@ -82,7 +82,7 @@ fn main() {
 
 # Negative control: step = 2 with i + 3 < data.len does NOT prevent i + 3 from wrapping
 # if a huge index were reached, and an out-of-bounds offset MUST still panic.
-PANIC_SOURCE = '''use "heap/io"
+PANIC_SOURCE = '''use "std/console"
 buf: [8]u8
 fn bad_step(n: usize) u8 {
   data := buf[..n]
@@ -94,7 +94,7 @@ fn bad_step(n: usize) u8 {
   return 0
 }
 fn main() {
-  io.println("{}", bad_step(6))
+  console.println("{}", bad_step(6))
 }
 '''
 

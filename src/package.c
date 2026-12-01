@@ -31,35 +31,35 @@ extern char *realpath(const char *, char *);
 static const char manifest_schema[] =
     "// The schema of dyn.dcf, a project's dependencies. `dyn get --schema` prints it.\n"
     "/// Each member names a dependency; dyn get places its files in deps/NAME.\n"
-    "dependencies: map [{\n"
+    "dependencies?: map { {\n"
     "  /// A git repository: a URL or a path. Give git or archive, not both.\n"
-    "  git: string\n"
+    "  git?: string\n"
     "  /// With git: the commit, tag or branch to pin. Default: the repository's\n"
     "  /// HEAD.\n"
-    "  rev: string\n"
+    "  rev?: string\n"
     "  /// A .tar, .tar.gz or .tgz archive: a path, or a file, http or https URL.\n"
-    "  archive: string\n"
+    "  archive?: string\n"
     "  /// With archive: the archive's SHA-256 in hex, checked when it is fetched.\n"
-    "  sha256: string\n"
+    "  sha256?: string\n"
     "  /// The subdirectory of the repository or archive that is the package.\n"
     "  /// Default: all of it.\n"
-    "  dir: string\n"
-    "}]\n";
+    "  dir?: string\n"
+    "} }\n";
 
 static const char lock_schema[] =
     "// The schema of dyn.lock, which dyn get writes.\n"
-    "version: int required min 1 max 1\n"
-    "packages: map [{\n"
-    "  git: string\n"
-    "  rev: string\n"
-    "  archive: string\n"
-    "  sha256: string\n"
-    "  dir: string\n"
+    "version: int min 1 max 1\n"
+    "packages?: map { {\n"
+    "  git?: string\n"
+    "  rev?: string\n"
+    "  archive?: string\n"
+    "  sha256?: string\n"
+    "  dir?: string\n"
     "  /// With git: the commit rev named when the lock was written.\n"
-    "  commit: string\n"
+    "  commit?: string\n"
     "  /// sha256: and the hash of the package's files (see dyn get).\n"
-    "  hash: string required\n"
-    "}]\n";
+    "  hash: string\n"
+    "} }\n";
 
 /* ---- SHA-256, streaming ------------------------------------------------ */
 

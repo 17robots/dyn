@@ -37,7 +37,7 @@ def bits(x, width=32):
 
 
 def generate():
-    lines = ['use m "core/math"', 'use "heap/io"',
+    lines = ['use m "core/math"', 'use "std/console"',
              'extern fn opaque(x:u64) u64', 'extern fn cpacr() u32',
              'pub fn math_selected_sqrt(x:f64) f64 { return m.sqrt(x) }',
              'fn main() {', 'if (cpacr() & 0x00f00000) != 0 { #panic("FPU enabled at entry") }']
@@ -110,7 +110,7 @@ def generate():
     for c in range(3):
         for r,field in enumerate('xyz'): exact(f'q.c{c}.{field}',[-1,-1,1][c] if c==r else 0)
     lines += ['if (cpacr() & 0x00f00000) != 0 { #panic("FPU enabled on soft Thumb") }',
-              'io.print("MATH TARGET PASS\\n")', '}']
+              'console.print("MATH TARGET PASS\\n")', '}']
     return '\n'.join(lines), checks
 
 

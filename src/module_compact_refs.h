@@ -35,13 +35,6 @@ static int validate_compact_ref(Resolver *r, const DynSource *s, const ExpSnapsh
                                 uint32_t id, const char *directory, char **aliases,
                                 char **targets, size_t count, const DynScopeIndex *locals) {
   const ExpNode *nodes = tree->nodes, *node = &nodes[id];
-  if (node->kind == EXP_PRIMITIVE && node->end - node->start == 3 && !memcmp(s->text + node->start, "str", 3)) {
-    /* The str alias is gone; the word stays reserved so it cannot mean
-       anything else. */
-    dyn_diagnostic_fix(s, node->start, node->start, node->end, "[]const u8", true);
-    dyn_diagnostic_source("error", s, node->start, node->end, "'str' was removed: write []const u8");
-    return 1;
-  }
   if (node->kind == EXP_NAME && compact_reserved_vector_name(s->text + node->start, node->end - node->start)) {
     char message[160];
     snprintf(message, sizeof(message), "'%.*s' is reserved for a vector type; choose another name",

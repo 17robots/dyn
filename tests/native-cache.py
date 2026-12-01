@@ -19,8 +19,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-native-cache-') as directory:
     work = Path(directory)
     source = work/'app'
     source.mkdir()
-    (source/'main.dyn').write_text('use "heap/io"\nextern fn value "value"() i32\n'
-                                  'fn main() { io.println("{}", value()) }\n')
+    (source/'main.dyn').write_text('use "std/console"\nextern fn value "value"() i32\n'
+                                  'fn main() { console.println("{}", value()) }\n')
     provider = work/'provider.c'
     obj = work/'provider.o'
     script = work/'exports.map'

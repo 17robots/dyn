@@ -1,5 +1,5 @@
 use "heap/mem"
-use io "heap/io"
+use io "core/io"
 use "core/slice"
 // Files and directories. Every call that can fail returns T!io.IoErr.
 //
@@ -154,8 +154,13 @@ pub fn writer(file: *File) io.Writer {
   return io.Writer{ data: file, write: stream_write }
 }
 
-// Moves the file position and returns it; origin: 0 start, 1 current,
-// 2 end. Another origin fails with InvalidInput.
+// Origin constants for seek.
+pub const SeekStart: usize = 0
+pub const SeekCurrent: usize = 1
+pub const SeekEnd: usize = 2
+
+// Moves the file position and returns it; origin is SeekStart (0),
+// SeekCurrent (1), or SeekEnd (2). Another origin fails with InvalidInput.
 pub fn seek(file: *File, offset: isize, origin: usize) usize!io.IoErr {
   try usable(file)
   if origin > 2 { fail .InvalidInput }
@@ -290,6 +295,12 @@ pub fn metadata(path: []const u8) Metadata!io.IoErr {
   try check(native_metadata(path, &info))
   return info
 }
+// Whether path exists (following symbolic links). Returns false when missing
+// or inaccessible.
+pub fn exists(path: []const u8) bool {
+  _ = metadata(path) catch { return false }
+  return true
+}
 // Metadata for an open file.
 pub fn file_metadata(file: *const File) Metadata!io.IoErr {
   try usable(file)
@@ -338,6 +349,28 @@ pub fn rename(old_path: []const u8, new_path: []const u8) !io.IoErr {
 // fails with AlreadyExists.
 pub fn make_directory(path: []const u8) !io.IoErr {
   try make_directory_mode(path, 0o755)
+}
+// Creates the directory path and any missing parent directories (mode 0o755).
+// An existing directory is not a failure; an existing file fails with AlreadyExists.
+pub fn make_directory_all(path: []const u8) !io.IoErr {
+  if path.len == 0 { fail .InvalidInput }
+  i: usize = 0
+  // Skip leading slashes or Windows drive prefix like "C:/".
+  if path.len >= 2 && path[1] == ':' {
+    i = 2
+  }
+  for i < path.len && (path[i] == '/' || path[i] == '\\') {
+    i += 1
+  }
+  for i < path.len {
+    for i < path.len && path[i] != '/' && path[i] != '\\' {
+      i += 1
+    }
+    try make_directory(path[..i])
+    for i < path.len && (path[i] == '/' || path[i] == '\\') {
+      i += 1
+    }
+  }
 }
 // Like make_directory, with the permission bits mode (ignored on Windows),
 // such as 0o700 for a directory only its owner may enter.
@@ -623,9 +656,15 @@ pub fn sync_directory(path: []const u8) !io.IoErr {
   try check(native_sync_directory(path))
 }
 
-// Locks file with operation: LOCK_SH (1) shared or LOCK_EX (2) exclusive,
-// either with LOCK_NB (4) to fail with WouldBlock instead of waiting;
-// LOCK_UN (8) unlocks. Linux and macOS use advisory flock(2) locks. Windows
+// Operation flags for lock; combine LockShared or LockExclusive with LockNonBlocking.
+pub const LockShared: usize = 1
+pub const LockExclusive: usize = 2
+pub const LockNonBlocking: usize = 4
+pub const LockUnlock: usize = 8
+
+// Locks file with operation: LockShared (1) or LockExclusive (2),
+// either with LockNonBlocking (4) to fail with WouldBlock instead of waiting;
+// LockUnlock (8) unlocks. Linux and macOS use advisory flock(2) locks. Windows
 // locks the whole file with LockFileEx, which other handles cannot read or
 // write while it is locked exclusively; unlock before changing a lock's kind
 // there, and another operation fails with InvalidInput.

@@ -17,10 +17,10 @@ SOURCE=r'''use layout "vendor/text/layout"
 use hb "vendor/harfbuzz"
 use bidi "vendor/fribidi"
 use mem "heap/mem"
-use "heap/io"
+use "core/io"
 use fs "std/fs"
 use dynlib "std/dynlib"
-use errors "heap/io"
+use errors "core/io"
 use binary "core/encoding/binary"
 // The kinds of failure these fixtures meet; Ok when a call worked.
 enum Kind { Ok, NotFound, PermissionDenied, AlreadyExists, InvalidInput, WouldBlock, Interrupted, Unsupported, Capacity, System }

@@ -123,7 +123,7 @@ def check(path, preceding, linked=False):
 
 
 def source(preceding):
-    return f'''use "heap/io"
+    return f'''use "std/console"
 pub preceding: [{preceding}]u8
 pub bytes: [17]u8
 pub matrix: [4][9]i64
@@ -163,7 +163,7 @@ fn main() {{
   checksum += values[0] + values[1] + values[2] + #cast(i64,
     preceding[0] + tiny[14] + threshold[15] + bytes[16] + holder.tag + holder.data[16] + holder.tail + const_prefix)
   if checksum != 751 {{ #panic("checksum") }}
-  io.print("751\\n")
+  console.print("751\\n")
 }}
 '''
 

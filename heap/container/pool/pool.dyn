@@ -102,10 +102,22 @@ pub fn get<T>(pool: *Pool<T>, handle: Handle) *T!PoolErr {
   return &pool.items[slot]
 }
 
+// Returns an initialized pool with capacity slots from arena.
+pub fn make<T>(arena: *mem.Arena, capacity: usize) Pool<T> {
+  p: Pool<T>
+  init(&p, arena, capacity)
+  return #take(&p)
+}
+
 // Whether handle still refers to a live value.
 pub fn is_live<T>(pool: *const Pool<T>, handle: Handle) bool {
   slot := #cast(usize, handle.index)
   return slot < pool.generations.len && handle.generation % 2 == 1 && pool.generations[slot] == handle.generation
+}
+
+// Whether handle refers to a live value (same as is_live).
+pub fn contains<T>(pool: *const Pool<T>, handle: Handle) bool {
+  return is_live(pool, handle)
 }
 
 // Frees handle's slot, so every copy of the handle stops resolving. The
@@ -122,14 +134,70 @@ pub fn release<T>(pool: *Pool<T>, handle: Handle) {
   pool.free_first = handle.index
 }
 
+// Releases every live slot, keeping backing storage and invalidating all
+// previously issued handles.
+pub fn clear<T>(pool: *Pool<T>) {
+  for slot in 0..pool.generations.len {
+    gen := pool.generations[slot]
+    if gen % 2 == 1 {
+      release(pool, Handle{ index: #cast(u32, slot), generation: gen })
+    }
+  }
+}
+
 // Live values.
 pub fn count<T>(pool: *const Pool<T>) usize {
   return pool.count
 }
 
+// Live values (same as count).
+pub fn len<T>(pool: *const Pool<T>) usize {
+  return pool.count
+}
+
+// Whether no slots are live.
+pub fn is_empty<T>(pool: *const Pool<T>) bool {
+  return pool.count == 0
+}
+
 // Slots, live or not.
 pub fn capacity<T>(pool: *const Pool<T>) usize {
   return pool.items.len
+}
+
+// A walk over a pool's live values, matching map.Walk / map.next:
+//
+//   it := pool.walk(&enemies)
+//   for pool.next(&it) {
+//     it.value.hp -= 1
+//   }
+pub struct Walk<T> {
+  pool: *Pool<T>,
+  index: usize,
+  handle: Handle,
+  value: *T,
+}
+
+pub fn walk<T>(pool: *Pool<T>) Walk<T> {
+  return Walk<T>{ pool: pool }
+}
+
+// Moves to the next live value, setting it.handle and it.value, or returns
+// false at the end.
+pub fn next<T>(it: *Walk<T>) bool {
+  for it.index < it.pool.generations.len {
+    slot := it.index
+    it.index += 1
+    generation := it.pool.generations[slot]
+    if generation % 2 == 1 {
+      it.handle = Handle{ index: #cast(u32, slot), generation: generation }
+      it.value = &it.pool.items[slot]
+      return true
+    }
+  }
+  it.handle = Handle{}
+  it.value = nil
+  return false
 }
 
 // The next live value after the one cursor is at, with its handle in

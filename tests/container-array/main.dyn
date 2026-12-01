@@ -43,10 +43,10 @@ fn main() {
   array.push_all(&other, extra[..])
   check(other.items.len == 503 && other.items[502] == 9)
 
-  last := array.pop(&other)
+  last := array.pop(&other) catch { #panic("pop") }
   check(last == 9 && other.items.len == 502)
   array.clear(&other)
-  check(other.items.len == 0 && array.pop(&other) == 0)
+  check(other.items.len == 0 && (array.pop(&other) catch 999) == 999)
   array.push(&other, 42)
   check(other.items[0] == 42)
 

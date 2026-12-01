@@ -40,10 +40,10 @@ Before adding syntax, check whether existing constructs express the operation.
 Require matching contracts and meaningful conformance, negative, integration or
 performance checks for the behavior being changed.
 
-Prefer explicit forms over inferred ones. `Enum.Variant` is always written in
-full, there are no local type aliases, and types are inferred only from call
-arguments. Make the zero value of every type useful, and handle errors by
-recording them in state and checking once.
+Prefer explicit forms over implicit magic: no hidden allocation, no local type
+aliases, and explicit `#cast` for narrowing conversions. Make the zero value of
+every type useful, and handle expected errors explicitly via `T!E`, `try`, and
+`catch`.
 
 ## Ledger, 2026-11
 
@@ -104,3 +104,18 @@ ordinary Dyn code: the compiler never treats code differently by its name or pat
   - DCF has no unit literals. Key names carry units (`stack_bytes`,
     `timeout_ms`); `bytes` and `duration` schema types may come later; typed
     literals in the syntax, never.
+- 2026-12-01: language ergonomics and pure 3-layer standard library split:
+  - Error handling uses `T!E` error unions with `fail`, `try`, `catch`, and
+    `errdefer` (superseding the 2026-11-15 state-only error note).
+  - Pure 3-layer stdlib: `core/` needs neither an arena nor an OS (`core/io`
+    stream seam & `IoErr`, `core/fmt` buffer formatting, `core/bufio`,
+    `core/log`, `core/html`, `core/encoding/csv`, `core/archive/tar`,
+    `core/bytes.glob_match`), `heap/` takes an arena (`heap/strings.format_*`),
+    and `std/` needs an OS (`std/console` owns `print`, `println`, `eprint`,
+    `eprintln`, `stdin`, `stdout`, `stderr`).
+  - Enum matching ergonomics: unit-variant equality (`x == .NotFound`,
+    `x != .End`) on payload enums; payload-binding `==` in `if`/`else if`/`for`
+    conditions including `&&` guard chains (`if tok == .Name(n) && ...`); and
+    braceless single-statement `case` arms (`pattern => stmt`).
+  - Format templates support `{X}` uppercase hex and width/zero-pad/precision
+    specifiers (`{:8}`, `{:04}`, `{:08x}`, `{:08X}`, `{:.2}`).

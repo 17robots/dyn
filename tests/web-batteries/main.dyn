@@ -2,9 +2,9 @@
 // std/net/http/session, http.assets_of, process.environment_or and one-write
 // log lines.
 use "heap/encoding/json"
-use "heap/html"
-use "heap/io"
-use "heap/log"
+use "core/html"
+use "std/console"
+use "core/log"
 use "heap/mem"
 use "std/net/http"
 use sessions "std/net/http/session"
@@ -39,13 +39,13 @@ fn main() {
   ]
   out := json.writer(storage[..])
   json.array_of(&out, posts[..])
-  io.println("{}", finished(&out))
+  console.println("{}", finished(&out))
   single := json.writer(storage[..])
   json.object_of(&single, posts[1])
-  io.println("{}", finished(&single))
+  console.println("{}", finished(&single))
   nested := json.writer(storage[..])
   json.object_of(&nested, Nested{})
-  io.println("nested fails {}", finish_failed(&nested))
+  console.println("nested fails {}", finish_failed(&nested))
 
   inner_storage: [128]u8
   inner := html.writer(inner_storage[..])
@@ -53,30 +53,30 @@ fn main() {
   page := html.writer(storage[..])
   html.print(&page, "<p id=\"{}\" class=\"{}\">{} {} {}</p><style>p {{ color: red }}</style>{} [{}] {}", 42, "x\"y", "<b>", true,
     html.output(&inner), -7, html.trusted("<br>"))
-  io.println("{}", html.output(&page).bytes)
+  console.println("{}", html.output(&page).bytes)
 
   cache: sessions.Cache
   shared := sessions.Shared{}
   started := sessions.start(arena, 3600 * 1000000000) catch { #panic("session start") }
-  io.println("start {} {} {} {}", true, started.token.len, started.csrf.len, started.cookie.name)
-  io.println("cold {}", cached(&cache, &shared, started.token, 100))
+  console.println("start {} {} {} {}", true, started.token.len, started.csrf.len, started.cookie.name)
+  console.println("cold {}", cached(&cache, &shared, started.token, 100))
   kept := sessions.remember(&cache, started.token, 7, started.csrf, "ann", 200) catch { #panic("remember") }
   hit := sessions.cached(&cache, &shared, started.token, 100) catch { #panic("cached") }
-  io.println("remembered {} hit {} user {} data {} csrf {} {}", kept.user == 7, true, hit.user,
+  console.println("remembered {} hit {} user {} data {} csrf {} {}", kept.user == 7, true, hit.user,
     hit.data, sessions.csrf_ok(&hit, started.csrf), sessions.csrf_ok(&hit, "nope"))
-  io.println("expired {}", cached(&cache, &shared, started.token, 200))
+  console.println("expired {}", cached(&cache, &shared, started.token, 200))
   cleared := sessions.forget(&shared)
   cookie_text: [128]u8
-  io.println("forget {}", http.set_cookie(cookie_text[..], cleared) catch cookie_text[..0])
-  io.println("after forget {}", cached(&cache, &shared, started.token, 100))
+  console.println("forget {}", http.set_cookie(cookie_text[..], cleared) catch cookie_text[..0])
+  console.println("after forget {}", cached(&cache, &shared, started.token, 100))
 
   assets := http.assets_of(arena, "app.js", "let x = 1", "app.css", "p { }", "dangling")
   js := http.find_asset(&assets, "app.js")
   css := http.find_asset(&assets, "app.css")
-  io.println("assets {} {} {}", assets.count, js.content_type, css.content_type)
+  console.println("assets {} {} {}", assets.count, js.content_type, css.content_type)
 
-  io.println("env {} {}", process.environment_or(arena, "WEB_BATTERIES_SET", "unset"), process.environment_or(arena, "WEB_BATTERIES_NONE", "fallback"))
-  logger := log.logger(io.stdout(), log.Level.Info)
+  console.println("env {} {}", process.environment_or(arena, "WEB_BATTERIES_SET", "unset"), process.environment_or(arena, "WEB_BATTERIES_NONE", "fallback"))
+  logger := log.logger(console.stdout(), log.Level.Info)
   fields: [2]log.Field = [log.Field{ name: "a", value: "1" }, log.Field{ name: "b", value: "two" }]
   log.write(&logger, log.Level.Info, "hello", fields[..]) catch { #panic("log write") }
 }

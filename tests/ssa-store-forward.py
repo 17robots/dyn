@@ -36,7 +36,7 @@ assert payload_reads('0:\tmov %rdi,0x10(%rip)\n1:\tmov 0x10(%rip),%rax')
 assert not payload_reads('0:\tlea 0x10(%rip),%rax\n1:\tmov %rdi,(%rax)')
 assert not payload_reads('0:\tmov 0x10(%rip),%rax\n1:\tmov %rdi,(%rax)')
 
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 global: u64 = 0
 calls: u64 = 0
 struct Pair { a: u64, b: u64 }
@@ -116,7 +116,7 @@ fn main() {
     f: f32 = 0.0
     if #bitcast(u32, cb_floating32(&f, #bitcast(f32, r))) != r { #panic("float32 bits") }
   }
-  io.println("store forwarding passed")
+  console.println("store forwarding passed")
 }
 '''
 PANIC = '''global: u64 = 0

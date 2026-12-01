@@ -833,7 +833,7 @@ static uint32_t expression_tail(Parser *p, uint32_t left, bool primary, int mini
     uint32_t start = p->tree->nodes[left].start;
     if (take(p, ".*")) {
       left = mark(p, node(p, EXP_DEREF, start, token.end, left, token), EXP_PRIMARY); primary = true;
-    } else if ((primary || p->tree->nodes[left].kind == EXP_STRING || p->tree->nodes[left].kind == EXP_ARRAY) && take(p, ".")) {
+    } else if ((primary || p->tree->nodes[left].kind == EXP_STRING || p->tree->nodes[left].kind == EXP_ARRAY || p->tree->nodes[left].kind == EXP_STRUCT) && take(p, ".")) {
       if (p->token.kind != NAME) { fail(p, p->token.start, "expected field name"); break; }
       Token field = p->token; lex(p);
       uint32_t name = node(p, EXP_NAME, field.start, field.end, NONE, (Token){0});
@@ -892,7 +892,7 @@ static uint32_t expression_tail(Parser *p, uint32_t left, bool primary, int mini
       uint32_t last = left;
       while (!is(p, ")") && !p->tree->error) {
         uint32_t arg;
-        if (p->in_case_pattern && is(p, "*")) {
+        if (is(p, "*")) {
           Token star = p->token; lex(p);
           uint32_t bound = name(p);
           arg = bound == NONE ? NONE : node(p, EXP_PREFIX, star.start, p->tree->nodes[bound].end, bound, star);
@@ -907,7 +907,7 @@ static uint32_t expression_tail(Parser *p, uint32_t left, bool primary, int mini
       p->no_struct_literal = prev_no_struct;
       uint32_t end = p->token.end; expect(p, ")");
       left = mark(p, node(p, EXP_CALL, start, end, left, (Token){0}), EXP_PRIMARY);
-    } else if (primary && take(p, "[")) {
+    } else if ((primary || p->tree->nodes[left].kind == EXP_STRING || p->tree->nodes[left].kind == EXP_ARRAY || p->tree->nodes[left].kind == EXP_STRUCT) && take(p, "[")) {
       bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
       ++p->bracket_depth;
       uint32_t low = NONE, high = NONE;
@@ -934,7 +934,9 @@ static uint32_t expression_tail(Parser *p, uint32_t left, bool primary, int mini
         p->tree->nodes[last].next = blk;
         left = node(p, EXP_CATCH, start, p->tree->nodes[blk].end, left, token);
         primary = false;
-      } else if (p->token.kind == NAME && src_next_is(p, "{")) {
+      } else if (!p->no_struct_literal && p->token.kind == NAME &&
+                 !is(p, "true") && !is(p, "false") && !is(p, "nil") &&
+                 src_next_is(p, "{")) {
         uint32_t err_name = name(p);
         uint32_t blk = src_block(p);
         if (err_name == NONE || blk == NONE) break;

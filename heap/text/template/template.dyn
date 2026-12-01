@@ -1,8 +1,8 @@
 use "core/bytes"
-use "heap/io"
+use "core/io"
 use "heap/mem"
 use parse "core/parse"
-use html "heap/html"
+use html "core/html"
 use "core/slice"
 
 pub struct Template { source: []const u8 }

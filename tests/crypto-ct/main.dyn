@@ -6,7 +6,7 @@
 // samples of one primitive: a class bit, then the nanoseconds the call took
 // with that class's secret, class 0 fixed (operands equal) and class 1
 // random.
-use "heap/io"
+use "std/console"
 use process "std/process"
 use time "std/time"
 use sys "std/os/linux/sys"
@@ -259,7 +259,7 @@ fn main() {
     times[s] = time.monotonic() - start
   }
   for s in 0..samples {
-    io.println("{} {}", classes[s], times[s])
+    console.println("{} {}", classes[s], times[s])
   }
 }
 

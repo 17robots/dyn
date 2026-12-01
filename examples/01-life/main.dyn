@@ -5,7 +5,7 @@
 //
 // Run: dyn run examples/01-life
 
-use "heap/io"
+use "std/console"
 
 // Constants built from literals adapt to the type each use needs.
 const Width := 12
@@ -96,7 +96,7 @@ fn population(board: Board) u32 {
 }
 
 fn show(board: Board) {
-  io.println("generation {}, {} alive", board.generation, population(board))
+  console.println("generation {}, {} alive", board.generation, population(board))
   // Build each row in a fixed buffer on the stack, then print it as a slice.
   line: [Width]u8
   for row in board.cells {
@@ -107,7 +107,7 @@ fn show(board: Board) {
         line[x] = '.'
       }
     }
-    io.println("  {}", line[..])
+    console.println("  {}", line[..])
   }
 }
 

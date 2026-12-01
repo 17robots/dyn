@@ -1,7 +1,7 @@
 #target(family: unix)
-use "heap/fmt"
+use "core/fmt"
 use fs "std/fs"
-use io "heap/io"
+use io "core/io"
 use mem "heap/mem"
 use atomic "core/sync/atomic"
 use "core/slice"

@@ -1,19 +1,21 @@
 #target(streams: yes)
+use "core/io"
+
 // Terminal output for every target with standard streams. These ignore write
-// failures such as a closed pipe; print_to and println_to report them.
+// failures such as a closed pipe; io.print_to and io.println_to report them.
 
 pub fn print(template: []const u8, arguments: ...any) {
-  print_arguments(stdout(), template, arguments) catch {}
+  io.print_arguments(stdout(), template, arguments) catch {}
 }
 
 pub fn println(template: []const u8, arguments: ...any) {
-  println_arguments(stdout(), template, arguments) catch {}
+  io.println_arguments(stdout(), template, arguments) catch {}
 }
 
 pub fn eprint(template: []const u8, arguments: ...any) {
-  print_arguments(stderr(), template, arguments) catch {}
+  io.print_arguments(stderr(), template, arguments) catch {}
 }
 
 pub fn eprintln(template: []const u8, arguments: ...any) {
-  println_arguments(stderr(), template, arguments) catch {}
+  io.println_arguments(stderr(), template, arguments) catch {}
 }

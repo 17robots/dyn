@@ -16,11 +16,11 @@ cases = []
 for size in (0, 1, 2, 15, 16, 17, 100, 1000):
     keys = [generator.randrange(0, max(1, size // 3)) for _ in range(size)]
     cases.append(keys)
-lines = ['use "heap/io"', 'use "core/sort"', '',
+lines = ['use "std/console"', 'use "core/sort"', '',
          'struct Record { key: i32, order: i32 }',
          'fn by_key(a: Record, b: Record) bool { return a.key < b.key }', '',
          'fn check(records: []Record) {',
-         '  for record, i in records { io.print("{}:{} ", record.key, record.order) }', '  io.println("")', '}', '',
+         '  for record, i in records { console.print("{}:{} ", record.key, record.order) }', '  console.println("")', '}', '',
          'fn main() {', '  scratch: [1024]Record']
 expected = []
 for index, keys in enumerate(cases):
@@ -30,8 +30,8 @@ for index, keys in enumerate(cases):
     lines.append(f'  check(stable_{index}[..])')
     lines.append(f'  plain_{index}: [{len(keys)}]Record' + (f' = [{records}]' if keys else ''))
     lines.append(f'  sort.sort_by(plain_{index}[..], by_key)')
-    lines.append(f'  for record in plain_{index} {{ io.print("{{}} ", record.key) }}')
-    lines.append('  io.println("")')
+    lines.append(f'  for record in plain_{index} {{ console.print("{{}} ", record.key) }}')
+    lines.append('  console.println("")')
     ordered = sorted(enumerate(keys), key=lambda pair: pair[1])
     expected.append(''.join(f'{key}:{order} ' for order, key in ordered))
     expected.append(''.join(f'{key} ' for _, key in ordered))

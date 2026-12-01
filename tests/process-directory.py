@@ -14,12 +14,12 @@ with tempfile.TemporaryDirectory(prefix='dyn process directory ') as temporary:
     (nested/'marker').write_text('child')
     child = root/'child'; child.mkdir()
     (child/'main.dyn').write_text('''use "std/fs"
-use "heap/io"
+use "std/console"
 use "heap/mem"
 fn main() { storage: [128 + mem.ArenaBufferOverhead]u8
 arena := mem.arena_from_buffer(storage[..])
   value := fs.read_all(arena, "marker", 16) catch { #panic("child cwd") }
-  io.print("{}", value)
+  console.print("{}", value)
 }''')
     executable = root/('child.exe' if os.name == 'nt' else 'child-bin')
     subprocess.run([str(DYN),'build',str(child),'--output',str(executable),'--jobs','1'], check=True, timeout=30)
@@ -29,7 +29,7 @@ use "std/time"
 use "std/fs"
 use "heap/mem"
 use "core/bytes"
-use "heap/io"
+use "core/io"
 // Leaves message where the test runner can read it, then stops.
 fn stop(message: []const u8) {
   fs.write_all("failure", message) catch {}

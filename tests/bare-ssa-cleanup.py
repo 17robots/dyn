@@ -119,12 +119,12 @@ def remark_controls(names):
 def fixtures():
     # A panic or a failed check runs no defers (rules.md, rule 22): the
     # expected output of a panicking case is its message alone.
-    source=r'''use "heap/io"
+    source=r'''use "std/console"
     extern fn cpacr() u32
     extern fn opaque() u32
     extern fn touch(p:rawptr)
     extern fn callback(p:fn())
-    fn mark(s:[]const u8) { io.print("{}", s) }
+    fn mark(s:[]const u8) { console.print("{}", s) }
     pub fn boom() { #panic("BOOM") }
     pub fn inner() { defer mark("I\n")
     boom() }
@@ -217,10 +217,10 @@ def fixtures():
     groups = [("cleanup", source, cases)]
     original = source
     source = original
-    source=r'''use "heap/io"
+    source=r'''use "std/console"
     extern fn opaque() u32
     extern fn cpacr() u32
-    fn mark(s:[]const u8) { io.print("{}", s) }
+    fn mark(s:[]const u8) { console.print("{}", s) }
     pub fn adjacent() { defer mark("FIRST\n")
     defer mark("SECOND\n") }
     pub fn nested() { defer mark("A\n")
@@ -292,9 +292,9 @@ def fixtures():
     cases=[('scalarshot','if scalarshot(0xdeadbeef87654321)!=0xdeadbeef87654321 { #panic("scalar snapshot") }',0,b'S\n'),('descshot',r'mark(descshot("ORIGINAL\n"))',0,b'D\nORIGINAL\n')]
     groups.append(('snapshots', source, cases))
     source = original
-    source=r'''use "heap/io"
+    source=r'''use "std/console"
     extern fn cpacr() u32
-    fn mark(s:[]const u8) { io.print("{}", s) }
+    fn mark(s:[]const u8) { console.print("{}", s) }
     fn checkany(x:any) { case x { u64(n) => { if n!=0x1122334455667788 { #panic("any") }
     mark("ANY\n") } _ => { #panic("type") } } }
     fn mutable(x:[]u8) { if x.len!=3 || x[2]!=67 { #panic("slice") }

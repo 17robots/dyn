@@ -27,8 +27,8 @@ def literal(data):
     return '"' + "".join(f"\\x{byte:02x}" for byte in data) + '"'
 
 
-SOURCE = r'''use tar "heap/archive/tar"
-use io "heap/io"
+SOURCE = r'''use tar "core/archive/tar"
+use io "core/io"
 use bytes "core/bytes"
 use parse "core/parse"
 fn check(ok: bool) { if !ok { #panic("tar fixture") } }

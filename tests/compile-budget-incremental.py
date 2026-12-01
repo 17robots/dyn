@@ -53,7 +53,7 @@ def make_project(root):
     root.mkdir(parents=True)
     imports = [
         'core/bytes', 'core/hash', 'core/math', 'core/sort',
-        'heap/fmt', 'heap/io', 'heap/strings', 'heap/encoding/json',
+        'core/fmt', 'core/io', 'std/console', 'heap/strings', 'heap/encoding/json',
     ]
     for m in range(MODULES):
         mod = root / f'mod{m}'
@@ -121,7 +121,7 @@ def make_project(root):
             f'  total += mod{m}.helper_{m}_{HELPERS_PER_MODULE - 1}(total, it{m})',
         ]
     main_lines += [
-        '  io.println("{}", total)',
+        '  console.println("{}", total)',
         '}',
         '',
     ]

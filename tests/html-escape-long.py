@@ -27,10 +27,10 @@ def literal(text):
     return '"' + ''.join('\\x%02x' % b for b in text.encode()) + '"'
 
 
-source = ['use "heap/html"', 'use "heap/io"', '', 'fn show(text: []const u8) {', '  storage: [8192]u8',
+source = ['use "core/html"', 'use "std/console"', '', 'fn show(text: []const u8) {', '  storage: [8192]u8',
           '  out := html.writer(storage[..])', '  html.text(&out, text)', '  finished := html.finish(&out) catch { #panic("html overflow") }', '  written := finished.bytes',
           '  untouched := true', '  for i in written.len..storage.len {', '    untouched = untouched && storage[i] == 0',
-          '  }', '  io.println("{} {}", untouched, written)', '}', '', 'fn main() {']
+          '  }', '  console.println("{} {}", untouched, written)', '}', '', 'fn main() {']
 source += [f'  show({literal(case)})' for case in cases]
 source += ['}', '']
 expected = ''.join('true ' + ''.join(entities.get(ch, ch) for ch in case) + '\n' for case in cases)

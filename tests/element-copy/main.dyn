@@ -1,4 +1,4 @@
-use "heap/io"
+use "std/console"
 use "heap/mem"
 use "std/process"
 use "core/slice"
@@ -90,7 +90,7 @@ fn main() {
     copy_bytes(target[..], target[distance * 9..], length)
     total = total * 7 + checksum(target[..])
   }
-  io.println("{}", total)
+  console.println("{}", total)
   // A destination shorter than the count fails at its first missing index.
   if program.args.len > 1 {
     short: [10]u8

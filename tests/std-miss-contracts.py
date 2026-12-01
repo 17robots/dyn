@@ -23,14 +23,14 @@ fn main() {
   values:[5]i32=[2,4,4,8,10]
   for input: isize in -2..14 {
     target:=#cast(i32,input)
-    index:=sort.search(values[..],target)
+    index:=sort.search(values[..],target) catch values.len
     expected:usize=5
     for i in 0..5 { if values[i]==target && expected==5 { expected=i } }
     if index!=expected { #panic("search miss position") }
     _=values[..index]
   }
   empty:[0]i32
-  if sort.search(empty[..],0)!=0 { #panic("empty search") }
+  if (sort.search(empty[..],0) catch 99)!=99 { #panic("empty search") }
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
   prefix:=mem.push<u8>(arena)

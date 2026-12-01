@@ -26,7 +26,7 @@ PAYLOADS = [0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 130, 255, 2
 AADS = [0, 1, 16, 20]
 NONCES = [12, 1, 8, 16, 60, 128]
 
-SOURCE = r'''use "heap/io"
+SOURCE = r'''use "std/console"
 use gcm "core/crypto/aesgcm"
 use bytes "core/bytes"
 
@@ -60,7 +60,7 @@ fn hex(source: []const u8) {
     line[2 * i] = digits[source[i] >> 4]
     line[2 * i + 1] = digits[source[i] & 15]
   }
-  io.print("{}", line[..2 * source.len])
+  console.print("{}", line[..2 * source.len])
 }
 fn main() {
   for p in Payloads {
@@ -77,9 +77,9 @@ fn main() {
         gcm.seal(opened[..p], in_place_tag[..], opened[..p], aad[..a], key[..], nonce[..n]) catch { #panic("in place") }
         if !bytes.equal(opened[..p], cipher[..p]) || !bytes.equal(in_place_tag[..], tag[..]) { #panic("in place") }
         hex(cipher[..p])
-        io.print(" ")
+        console.print(" ")
         hex(tag[..])
-        io.println("")
+        console.println("")
       }
     }
   }

@@ -185,14 +185,14 @@ fn main() {
 
     # A float literal passed through ...any boxes as f64, the same as a single
     # any parameter.
-    boxed = project(root, 'variadic-any-float', {'main.dyn': '''use "heap/io"
+    boxed = project(root, 'variadic-any-float', {'main.dyn': '''use "std/console"
 
 fn kind(values: ...any) {
   for value in values {
     case value {
-      f64(x) => { io.println("f64") }
-      f32(x) => { io.println("f32") }
-      _ => { io.println("other") }
+      f64(x) => { console.println("f64") }
+      f32(x) => { console.println("f32") }
+      _ => { console.println("other") }
     }
   }
 }
@@ -205,7 +205,7 @@ fn main() {
 
     # A float literal with no float context is f64, in a local and through
     # generic inference; an f32 context still takes it as f32.
-    floats = project(root, 'float-default', {'main.dyn': '''use "heap/io"
+    floats = project(root, 'float-default', {'main.dyn': '''use "std/console"
 
 fn same<T>(a: T, b: T) T {
   return a
@@ -217,7 +217,7 @@ fn main() {
   z: f64 = same(2.5, y)
   w: f32 = 0.5
   if z + y + #cast(f64, w) == 4.5 {
-    io.println("ok")
+    console.println("ok")
   }
 }
 '''})
@@ -228,13 +228,13 @@ fn main() {
     # validation once checked that range against call items, so a catch block
     # longer than the program's item count failed to lower.
     body = '\n'.join(f'    total += {i}' for i in range(60))
-    long_catch = project(root, 'long-catch', {'main.dyn': f'''use "heap/io"
+    long_catch = project(root, 'long-catch', {'main.dyn': f'''use "std/console"
 use "core/parse"
 fn main() {{
   total: u64 = 0
   _ = parse.value<u64>("bad") catch {{
 {body}
-    io.println("{{}}", total)
+    console.println("{{}}", total)
     return
   }}
 }}

@@ -22,7 +22,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 
 fn count_down(n: i64, total: i64) i64 {
   if n == 0 {
@@ -99,7 +99,7 @@ fn main() {
   }
   keys: [1024]u64
   keys[probe(keys[..], 5)] = 5
-  io.println("{} {} {} {}", count_down(10000000, 0), sorted, probe(keys[..], 5) < 1024, mix(1000) != 0 && spin(3) != 0)
+  console.println("{} {} {} {}", count_down(10000000, 0), sorted, probe(keys[..], 5) < 1024, mix(1000) != 0 && spin(3) != 0)
 }
 '''
 if not shutil.which('objdump'):

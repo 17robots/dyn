@@ -18,7 +18,7 @@ the connection. The route table is data: a module-level array of `http.Route` va
 once by `http.router`.
 
 ```dyn
-use "heap/io"
+use "core/io"
 use "heap/mem"
 use "std/net/socket"
 use "std/net/http"
@@ -151,7 +151,7 @@ in per-connection storage from `evented.job` (`Config.job_size` bytes):
 ```dyn
 use "core/crypto/password"
 use "core/slice"
-use "heap/io"
+use "core/io"
 use "heap/mem"
 use "std/net/http"
 use "std/net/http/evented"
@@ -232,13 +232,13 @@ container left open).
 
 ## HTML
 
-`heap/html` escapes text by default; raw markup must be marked with
+`core/html` escapes text by default; raw markup must be marked with
 `html.trusted`. `html.print` fills `{}` with escaped text, numbers, or
 `Trusted` markup as it is:
 
 ```dyn
-use "heap/html"
-use "heap/io"
+use "core/html"
+use "core/io"
 use "std/net/http"
 
 fn greet(response: *http.Response, storage: []u8, name: []const u8) !io.IoErr {
@@ -258,8 +258,8 @@ its other state, such as a global set in `main` or its `App` struct, and the
 template text must outlive it.
 
 ```dyn
-use "heap/html"
-use "heap/io"
+use "core/html"
+use "std/console"
 
 struct Task { id: i64, title: []const u8 }
 
@@ -277,7 +277,7 @@ fn main() {
   out := html.writer(storage[..])
   tasks: [2]Task = [Task{ id: 1, title: "Milk & eggs" }, Task{ id: 2, title: "<script>" }]
   list(&out, tasks[..])
-  io.println("{}", html.output(&out).bytes)
+  console.println("{}", html.output(&out).bytes)
 }
 ```
 
@@ -326,7 +326,7 @@ It answers from the head, or reads the body as it arrives with
 `large_bodies` such requests get 413, and the streaming code is not linked:
 
 ```dyn
-use "heap/io"
+use "core/io"
 use "std/net/http"
 use "std/net/http/evented"
 
@@ -407,7 +407,7 @@ their SQL, and runs them in one call each. Open one connection per worker
 and pick it with `evented.worker_index`; then no handler shares a statement.
 
 ```dyn
-use "heap/io"
+use "core/io"
 use "heap/mem"
 use "std/net/http"
 use "std/net/http/evented"

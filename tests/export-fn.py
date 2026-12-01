@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 ENV = dict(os.environ, DYN_SDK=os.environ.get('DYN_SDK', str(ROOT)))
 
-MAIN = '''use "heap/io"
+MAIN = '''use "std/console"
 use "handlers"
 
 extern fn call_from_c "c_calls_exports"(value: u64) u64
@@ -27,8 +27,8 @@ export fn never_called "test_never_called"(value: u32) u32 {
 }
 
 fn main() {
-  io.println("{}", add_one(41))
-  io.println("{}", call_from_c(10))
+  console.println("{}", add_one(41))
+  console.println("{}", call_from_c(10))
 }
 '''
 HANDLERS = '''export fn double "test_double"(value: u64) u64 {
@@ -83,7 +83,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-export-') as temporary:
                 assert name in symbols, (target, mode, name)
     wasm = work / 'app.wasm'
     (app / 'main.dyn').write_text(MAIN.replace('extern fn call_from_c "c_calls_exports"(value: u64) u64\n', '')
-                                  .replace('  io.println("{}", call_from_c(10))\n', ''))
+                                  .replace('  console.println("{}", call_from_c(10))\n', ''))
     run(DYN, 'build', app, '--target', 'wasm32-wasi', '--quiet', '--no-cache', '--output', wasm)
     data = wasm.read_bytes()
     for name in (b'test_add_one', b'test_never_called', b'test_double'):

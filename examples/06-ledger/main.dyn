@@ -7,10 +7,10 @@
 // Run: dyn run examples/06-ledger -- examples/06-ledger/expenses.csv
 
 use "heap/container/map"
-use "heap/encoding/csv"
-use "heap/fmt"
+use "core/encoding/csv"
+use "core/fmt"
 use "std/fs"
-use "heap/io"
+use "std/console"
 use "core/math"
 use "heap/mem"
 use "std/process"
@@ -29,12 +29,12 @@ fn main() i32 {
   program := process.start()
   arena := program.arena
   if program.args.len != 2 {
-    io.eprintln("usage: ledger FILE.csv")
+    console.eprintln("usage: ledger FILE.csv")
     return 2
   }
   path := program.args[1]
   file := fs.read_all(arena, path, 16 << 20) catch err {
-    io.eprintln("ledger: cannot read {}: {}", path, err)
+    console.eprintln("ledger: cannot read {}: {}", path, err)
     return 1
   }
 
@@ -62,7 +62,7 @@ fn main() i32 {
         column = Columns - 1      // extra fields are read and counted, not kept
       }
       field := csv.next(&scan, storage[column][..]) catch {
-        io.eprintln("ledger: {}:{}: not valid CSV", path, line)
+        console.eprintln("ledger: {}:{}: not valid CSV", path, line)
         return 1
       }
       if scan.ended {
@@ -78,18 +78,18 @@ fn main() i32 {
       continue                    // the header, or a blank line
     }
     if count != Columns {
-      io.eprintln("ledger: {}:{}: expected {} fields, found {}", path, line, Columns, count)
+      console.eprintln("ledger: {}:{}: expected {} fields, found {}", path, line, Columns, count)
       skipped += 1
       continue
     }
     amount := parse_cents(fields[3]) catch {
-      io.eprintln("ledger: {}:{}: bad amount {}", path, line, fields[3])
+      console.eprintln("ledger: {}:{}: bad amount {}", path, line, fields[3])
       skipped += 1
       continue
     }
     date := fields[0]
     if date.len < 7 {
-      io.eprintln("ledger: {}:{}: bad date {}", path, line, date)
+      console.eprintln("ledger: {}:{}: bad date {}", path, line, date)
       skipped += 1
       continue
     }
@@ -106,16 +106,16 @@ fn main() i32 {
   }
 
   print_sorted("category", &categories, arena, larger_amount)
-  io.println("")
+  console.println("")
   print_sorted("month", &months, arena, earlier_name)
-  io.println("")
+  console.println("")
   storage_line: [64]u8
   // Any amount of cents fits 64 bytes, so the buffer cannot overflow.
   money := fmt.buffer(storage_line[..])
   write_cents(&money, largest.amount)
-  io.println("largest: {} ({}, line {})", largest.description, fmt.bytes(&money), largest.line)
+  console.println("largest: {} ({}, line {})", largest.description, fmt.bytes(&money), largest.line)
   if skipped > 0 {
-    io.println("skipped {} bad rows", skipped)
+    console.println("skipped {} bad rows", skipped)
   }
   return 0
 }

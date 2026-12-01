@@ -13,7 +13,7 @@ use png "heap/image/png"
 use qoi "heap/image/qoi"
 use image "core/image"
 use mem "heap/mem"
-use io "heap/io"
+use io "core/io"
 use parse "core/parse"
 enum Kind { Ok, InvalidInput, Capacity, Unsupported }
 struct Failure { kind: Kind, offset: usize }

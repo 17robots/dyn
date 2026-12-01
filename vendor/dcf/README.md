@@ -1,6 +1,6 @@
 # DCF C SDK
 
-`dcf.h` is the single-file DCF 0.2 reader and schema checker from
+`dcf.h` is the single-file DCF 0.3 reader and schema checker from
 [17robots/dcf](https://github.com/17robots/dcf), used unmodified. The compiler
 reads board files (`dyn build --board FILE.dcf`, see
 `docs/guide/bare-metal.md`) with it and checks them against
@@ -11,8 +11,8 @@ reads board files (`dyn build --board FILE.dcf`, see
 | | |
 | --- | --- |
 | Upstream | https://github.com/17robots/dcf |
-| Revision | `667468803b7afdfccc9f95c3d65613248b5df948` |
-| Version | 0.2.0 (`DCF_VERSION`) |
+| Revision | `2d2d42da170bc7325835778bfbaaa35d14c35ce2` |
+| Version | 0.3.0 (`DCF_VERSION`) |
 | File | `c/dcf.h` |
 | License | MIT (`LICENSE`, also at the end of `dcf.h`) |
 

@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD = Path(os.environ.get('BUILD', ROOT / 'build')).resolve()
 DYN = BUILD / 'dyn'
 
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 
 struct Frame {
   regs: [32]u64,
@@ -48,7 +48,7 @@ fn main() {
   #asm("addi {}, zero, {}", z, Down)
   w: u64 = 0
   #asm("addi {}, zero, {}", w, Twice)
-  io.println("{} {} {} {} {x}", x, y, z, w, #cast(usize, stub) & 0)
+  console.println("{} {} {} {} {x}", x, y, z, w, #cast(usize, stub) & 0)
 }
 '''
 

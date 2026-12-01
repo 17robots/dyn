@@ -10,7 +10,7 @@ DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 SOURCE=r'''use "heap/mem"
 use "core/slice"
 use "core/bytes"
-use errors "heap/io"
+use errors "core/io"
 use b32 "heap/encoding/base32"
 use b64 "heap/encoding/base64"
 use "heap/encoding/hex"

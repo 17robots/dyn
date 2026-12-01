@@ -1,6 +1,6 @@
 #target(kernel: darwin, processes: yes)
 #link("System")
-use io "heap/io"
+use io "core/io"
 use "std/os/macos/sys"
 
 // macOS pseudo-terminals through /dev/ptmx. Every call is a raw XNU system

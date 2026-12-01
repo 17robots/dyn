@@ -12,8 +12,9 @@ DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 
 SOURCE = r'''use bytes "core/bytes"
 use hpack "core/net/http/hpack"
-use html "heap/html"
-use io "heap/io"
+use html "core/html"
+use io "core/io"
+use "std/console"
 use mem "heap/mem"
 use "core/slice"
 use "std/net/socket"
@@ -23,7 +24,7 @@ use websocket "std/net/websocket"
 
 fn check(ok: bool, what: []const u8) {
   if !ok {
-    io.println("FAIL {}", what)
+    console.println("FAIL {}", what)
   }
 }
 
@@ -129,17 +130,17 @@ fn main() {
   failed := false
   html.write_escaped_to(io.Writer{ data: &failing, write: capture_write }, text) catch { failed = true }
   check(failed, "escape write failure")
-  io.println("ok")
+  console.println("ok")
 }
 '''
 
 EVENT = r'''use "std/net/socket"
 use event "std/event"
-use io "heap/io"
+use "std/console"
 fn main() {
-  if event.Readable != 1 || event.Writable != 4 || event.Error != 8 || event.Hangup != 16 { io.println("FAIL event bits") }
-  if event.Readable != #cast(u32, socket.PollReadable) || event.Hangup != #cast(u32, socket.PollHangup) { io.println("FAIL poll bits") }
-  io.println("ok")
+  if event.Readable != 1 || event.Writable != 4 || event.Error != 8 || event.Hangup != 16 { console.println("FAIL event bits") }
+  if event.Readable != #cast(u32, socket.PollReadable) || event.Hangup != #cast(u32, socket.PollHangup) { console.println("FAIL poll bits") }
+  console.println("ok")
 }
 '''
 

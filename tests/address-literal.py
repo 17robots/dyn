@@ -10,7 +10,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 
 struct P { x: i64, y: i64 }
 
@@ -25,18 +25,18 @@ fn keep(a: *P, b: *P) i64 {
 }
 
 fn main() {
-  io.println("{}", bump(&P{ x: 1, y: 2 }))
+  console.println("{}", bump(&P{ x: 1, y: 2 }))
   p := &P{ x: 5, y: 6 }
   p.y = 7
-  io.println("{} {}", p.x, p.y)
-  io.println("{}", keep(&P{ x: 1, y: 1 }, &P{ x: 1, y: 1 }))
+  console.println("{} {}", p.x, p.y)
+  console.println("{}", keep(&P{ x: 1, y: 1 }, &P{ x: 1, y: 1 }))
   total: i64 = 0
   for i in 0..3 {
     q := &P{ x: #cast(i64, i), y: 0 }
     q.y = q.x * 10
     total += q.y
   }
-  io.println("{}", total)
+  console.println("{}", total)
 }
 '''
 EXPECTED = '4\n5 7\n1\n30\n'

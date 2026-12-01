@@ -24,11 +24,11 @@ pub fn prepare(needle: []const u8, table: []usize) Pattern! {
   return Pattern{ needle: needle, table: table[..needle.len] }
 }
 
-// First byte offset, or text.len on a miss. Empty needle matches at zero.
+// First byte offset, or fails on a miss. Empty needle matches at zero.
 // No allocations.
-pub fn find(pattern: Pattern, text: []const u8) usize {
+pub fn find(pattern: Pattern, text: []const u8) usize! {
   if pattern.needle.len == 0 { return 0 }
-  if pattern.needle.len > text.len { return text.len }
+  if pattern.needle.len > text.len { fail }
   matched: usize = 0
   for index in 0..text.len {
     for matched > 0 && text[index] != pattern.needle[matched] {
@@ -39,5 +39,5 @@ pub fn find(pattern: Pattern, text: []const u8) usize {
     }
     if matched == pattern.needle.len { return index + 1 - matched }
   }
-  return text.len
+  fail
 }

@@ -16,8 +16,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-release-cache-') as directory:
     source = root/'src'
     dependency = source/'value'
     dependency.mkdir(parents=True)
-    (source/'main.dyn').write_text('use "./value"\nuse "heap/io"\n'
-                                  'fn main() { io.println(value.text()) }\n')
+    (source/'main.dyn').write_text('use "./value"\nuse "std/console"\n'
+                                  'fn main() { console.println(value.text()) }\n')
     body = dependency/'main.dyn'
     body.write_text('pub fn text() []const u8 { return "first" }\n')
     cache = root/'cache'

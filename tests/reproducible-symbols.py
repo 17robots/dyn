@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Readable, reproducible symbols: a module's functions are named by its
-import path, heap.io.println and parts.greet.hello, the root module's keep
+import path, heap.console.println and parts.greet.hello, the root module's keep
 their own names, and a generic instance appends its type arguments.
 
 The same project built from two different locations (debug and release,
@@ -20,13 +20,13 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 ENV = dict(os.environ, DYN_SDK=os.environ.get('DYN_SDK', str(ROOT)))
 
-MAIN = '''use "heap/io"
+MAIN = '''use "std/console"
 use "core/math"
 use "parts/greet"
 use "other/greet"
 
 fn main() {
-  io.println("{} {}", greet.hello(), other.hello())
+  console.println("{} {}", greet.hello(), other.hello())
   _ = math.min(#cast(u32, 3), #cast(u32, 4))
   _ = greet.pick<[]const u8>("x")
 }
@@ -44,13 +44,13 @@ fn secret() u32 {
   return 40
 }
 '''
-ASM_MAIN = '''use "heap/io"
+ASM_MAIN = '''use "std/console"
 use "parts/greet"
 
 extern fn from_assembly "from_assembly"() u32
 
 fn main() {
-  io.println("{}", from_assembly())
+  console.println("{}", from_assembly())
 }
 '''
 # Calls a pub module function and a private one by their dotted symbols.
@@ -126,7 +126,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-repro-a-') as first, tempfile.Tempo
         assert obj_a == obj_b, (tag, set(obj_a) ^ set(obj_b))
         assert {'parts.greet.hello', 'other.greet.hello', 'main'} <= set(obj_a), (tag, obj_a)
         assert not any(s.startswith('dyn_m') for s in exe_a), (tag, [s for s in exe_a if s.startswith('dyn_m')])
-        assert 'heap.io.println' in exe_a, tag
+        assert 'std.console.println' in exe_a, tag
         if tag == 'debug':
             assert 'core.math.min.u32' in exe_a and 'parts.greet.pick.([]const u8)' in exe_a, [s for s in exe_a if 'pick' in s]
     assert outputs[(a, 'release')][2].read_bytes() == outputs[(b, 'release')][2].read_bytes()

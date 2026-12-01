@@ -8,7 +8,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
 PORTABLE = '''use watch "std/fs/watch"
-use io "heap/io"
+use io "core/io"
 fn require(ok: bool) { if !ok { #panic("watch result contract") } }
 // The system code for System, 1 for InvalidInput, 2 for anything else.
 fn code(err: io.IoErr) isize {
@@ -40,7 +40,7 @@ fn main() {
 '''
 LINUX = '''use sys "std/os/linux/sys"
 use watch "std/fs/watch"
-use io "heap/io"
+use io "core/io"
 fn require(ok: bool) { if !ok { #panic("watch read after failure") } }
 // The system code for System, 1 for InvalidInput, 2 for anything else.
 fn code(err: io.IoErr) isize {

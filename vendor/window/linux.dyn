@@ -1,4 +1,4 @@
-use io "heap/io"
+use io "core/io"
 use surrounding_edit "heap/text/edit"
 #target(kernel: linux)
 use x11 "vendor/window/x11"

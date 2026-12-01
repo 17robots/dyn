@@ -16,19 +16,19 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 ENV = dict(os.environ, DYN_SDK=os.environ.get('DYN_SDK', str(ROOT)))
 
-VALUES = '''use "heap/io"
+VALUES = '''use "std/console"
 
 cells: [2]u64
 
 fn main() {
   address := #cast(usize, &cells[0])
   #volatile_store(u64, address, 0x8877665544332211)
-  io.println("{} {} {} {}", #volatile_load(u8, address), #volatile_load(u16, address),
+  console.println("{} {} {} {}", #volatile_load(u8, address), #volatile_load(u16, address),
              #volatile_load(u32, address), #volatile_load(u64, address))
   #volatile_store(u8, address + 8, 0xff)
-  io.println("{} {}", #volatile_load(i8, address + 8), #volatile_load(i16, address + 8))
+  console.println("{} {}", #volatile_load(i8, address + 8), #volatile_load(i16, address + 8))
   #volatile_store(i32, address + 8, -2)
-  io.println("{}", #volatile_load(i32, address + 8))
+  console.println("{}", #volatile_load(i32, address + 8))
 }
 '''
 EXPECTED = '17 8721 1144201745 9833440827789222417\n-1 255\n-2\n'

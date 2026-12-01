@@ -59,13 +59,13 @@ for name in ('dynrt_macos_support.o', 'dynrt_macos_x64_support.o'):
     assert not leaked, (name, 'imported module symbols must be private', leaked[:5])
     checked += 1
 
-PROGRAM = '''use "heap/io"
+PROGRAM = '''use "std/console"
 use "core/sync/atomic"
 
 fn main() {
   cell := atomic.atomic_u32(0)
   atomic.store_u32(&cell, 7, atomic.Relaxed)
-  io.println("loaded {}", atomic.load_u32(&cell, atomic.Relaxed))
+  console.println("loaded {}", atomic.load_u32(&cell, atomic.Relaxed))
 }
 '''
 

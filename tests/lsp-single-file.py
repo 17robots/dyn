@@ -13,7 +13,7 @@ spec = importlib.util.spec_from_file_location('navigation', ROOT / 'tests/lsp-na
 navigation = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(navigation)
 
-HELLO = 'use "heap/io"\n\nfn greet() i32 {\n  return 7\n}\n\nfn main() {\n  io.println("hello {}", greet())\n}\n'
+HELLO = 'use "std/console"\n\nfn greet() i32 {\n  return 7\n}\n\nfn main() {\n  console.println("hello {}", greet())\n}\n'
 OTHER = 'fn main() {\n  x: u8 = true\n  _ = x\n}\n'
 with tempfile.TemporaryDirectory(prefix='dyn-lsp-single-') as directory:
     root = Path(directory).resolve()
@@ -21,7 +21,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-lsp-single-') as directory:
     (root / 'other.dyn').write_text(OTHER)
     hello = {'uri': (root / 'hello.dyn').as_uri()}
     other = {'uri': (root / 'other.dyn').as_uri()}
-    position = {'line': 7, 'character': 26}
+    position = {'line': 7, 'character': 31}
     responses = navigation.run([
         navigation.message('textDocument/didOpen', {'textDocument': dict(hello, languageId='dyn', version=1, text=HELLO)}),
         navigation.message('textDocument/didOpen', {'textDocument': dict(other, languageId='dyn', version=1, text=OTHER)}),
@@ -35,6 +35,6 @@ with tempfile.TemporaryDirectory(prefix='dyn-lsp-single-') as directory:
     assert latest.get(hello['uri']) == [], latest
     assert latest.get(other['uri']) and all('main.dyn' not in m for m in latest[other['uri']]), latest
     results = {r.get('id'): r.get('result') for r in responses if 'id' in r}
-    assert results[2]['contents']['value'] == 'fn greet() i32', results[2]
+    assert results[2]['contents']['kind'] == 'markdown' and 'fn greet() i32' in results[2]['contents']['value'], results[2]
     assert results[3]['uri'] == hello['uri'] and results[3]['range']['start']['line'] == 2, results[3]
 print('PASS language server: lone program files beside each other, std imports, hover and definition')

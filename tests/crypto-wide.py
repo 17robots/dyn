@@ -18,7 +18,7 @@ P = 2**255 - 19
 M64 = 2**64 - 1
 random.seed(25519)
 
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 use core "core/crypto/core"
 use field "core/crypto/curve25519"
 
@@ -30,10 +30,10 @@ fn show(value: field.Field) {
   encoded: [32]u8
   field.encode(encoded[..], value)
   for i in 0..32 {
-    io.print("{}", encoded[31 - i] >> 4 & 15)
-    io.print("{}", encoded[31 - i] & 15)
+    console.print("{}", encoded[31 - i] >> 4 & 15)
+    console.print("{}", encoded[31 - i] & 15)
   }
-  io.println("")
+  console.println("")
 }
 
 fn element(at: usize) field.Field {
@@ -49,7 +49,7 @@ fn main() {
     w := core.multiply_add(core.Wide{ low: Words[at * 4], high: Words[at * 4 + 1] }, Words[at * 4 + 2], Words[at * 4 + 3])
     p := core.multiply_wide(Words[at * 4 + 2], Words[at * 4 + 3])
     s := core.add_wide(w, p)
-    io.println("{} {} {} {} {}", w.low, w.high, p.low, p.high, core.shift_right(s, 51))
+    console.println("{} {} {} {} {}", w.low, w.high, p.low, p.high, core.shift_right(s, 51))
   }
   for at in 0..Limbs.len / 10 {
     a := element(at * 2)

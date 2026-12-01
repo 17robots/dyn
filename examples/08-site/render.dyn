@@ -6,7 +6,7 @@
 // with ``` opens a code block, kept exactly as written until the next ```.
 
 use "core/bytes"
-use "heap/html"
+use "core/html"
 use "core/text/scanner"
 
 enum Block {

@@ -17,7 +17,7 @@ import private_display  # hides the desktop display; see tests/private_display.p
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 
 sink: u64 = 0
 
@@ -95,7 +95,7 @@ fn main() {
   for i in 0..20 {
     more += constants(#cast(u64, i)) + pressure(#cast(u64, i))
   }
-  io.println("{} {} {} {} {} {}", total, count_ascii("h\\xc3\\xa9llo w\\xc3\\xb6rld"), pick(3, 4, true), pick(3, 4, false), more, sink)
+  console.println("{} {} {} {} {} {}", total, count_ascii("h\\xc3\\xa9llo w\\xc3\\xb6rld"), pick(3, 4, true), pick(3, 4, false), more, sink)
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-ssa-selects-') as temporary:

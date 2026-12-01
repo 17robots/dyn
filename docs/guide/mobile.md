@@ -32,7 +32,7 @@ devices with 16 KiB pages need. Put it in the app's `jniLibs/arm64-v8a`
 
 ```dyn
 use jni "std/os/android/jni"
-use fmt "heap/fmt"
+use fmt "core/fmt"
 
 export fn load "JNI_OnLoad"(vm: rawptr, reserved: rawptr) i32 {
   return jni.Version16

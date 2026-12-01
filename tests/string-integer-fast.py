@@ -8,7 +8,7 @@ def digits(n,b):
  sign='-' if n<0 else '';n=abs(n);out=''
  while n:out='0123456789abcdefghijklmnopqrstuvwxyz'[n%b]+out;n//=b
  return sign+(out or '0')
-header='''use io "heap/io"
+header='''use io "core/io"
 use "core/parse"
 use "std/fs"
 use "heap/mem"

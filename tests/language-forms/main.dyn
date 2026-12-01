@@ -2,7 +2,7 @@
 // blocks and constants that adapt to their use.
 use "heap/container/map"
 use "core/enums"
-use "heap/io"
+use "std/console"
 use "heap/mem"
 
 struct Point { x: i32, y: i32 }
@@ -157,7 +157,7 @@ fn main() {
   stored: u8 = 3
   odd_true := #cast(*const bool, &stored).*
   check(odd_true && map.get(&truths, odd_true) != nil && map.get(&truths, false) == nil, "bool keys")
-  io.println("{} {}", "ok", 1)
+  console.println("{} {}", "ok", 1)
 }
 
 fn classify<T>() usize {

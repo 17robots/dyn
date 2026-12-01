@@ -50,7 +50,7 @@ def literal(value):
 
 
 def source(all_cases):
-    lines = ['use "heap/io"', '']
+    lines = ['use "std/console"', '']
     for index, (type_name, a, lower, b, upper) in enumerate(all_cases):
         left = LOWER[lower][0].format(c=literal(a))
         right = UPPER[upper][0].format(c=literal(b))
@@ -63,9 +63,9 @@ def source(all_cases):
         lines += [f'  count{index}: u32 = 0', f'  sum{index}: i64 = 0',
                   f'  for v: i64 in {low}..={high} {{',
                   f'    if in{index}(#cast({type_name}, v)) {{', f'      count{index} += 1', f'      sum{index} += v', '    }', '  }',
-                  f'  io.println("{{}} {{}}", count{index}, sum{index})']
+                  f'  console.println("{{}} {{}}", count{index}, sum{index})']
     lines += ['  letters: u32 = 0', '  for v: u32 in 0..256 {', '    if alpha(#cast(u8, v)) {', '      letters += 1', '    }', '  }',
-              '  io.println("{} {} {}", letters, guarded("axb", 1), guarded("axb", 3))', '}', '']
+              '  console.println("{} {} {}", letters, guarded("axb", 1), guarded("axb", 3))', '}', '']
     return '\n'.join(lines)
 
 

@@ -5,7 +5,7 @@ use "core/bytes"
 use "core/crypto/blake2b"
 use "core/crypto/password"
 use "heap/encoding/hex"
-use "heap/io"
+use "std/console"
 use "heap/mem"
 use "core/parse"
 use "std/process"
@@ -31,7 +31,7 @@ fn main() {
     workspace := mem.push_array<u64>(arena, password.argon2id_workspace_words(parameters))
     tag: [32]u8
     password.argon2id_keyed(tag[..], secret_password[..], salt[..], secret[..], associated[..], parameters, workspace) catch { #panic("unexpected failure") }
-    io.println("{}", hex.encode(arena, tag[..]))
+    console.println("{}", hex.encode(arena, tag[..]))
     return
   }
   if bytes.equal(arguments[1], "blake2b") {
@@ -51,7 +51,7 @@ fn main() {
       at += take
       step = step * 3 + 7
     }
-    io.println("{}", hex.encode(arena, blake2b.finish(&state, digest[..])))
+    console.println("{}", hex.encode(arena, blake2b.finish(&state, digest[..])))
     return
   }
   parameters := password.Argon2Parameters{ memory: number(arguments[3]), iterations: number(arguments[4]), parallelism: number(arguments[5]) }
@@ -60,7 +60,7 @@ fn main() {
   password.argon2id(hash, arguments[1], arguments[2], parameters, workspace) catch { #panic("unexpected failure") }
   text: [512]u8
   encoded := password.argon2id_encode(text[..], parameters, arguments[2], hash)
-  io.println("{}", encoded)
+  console.println("{}", encoded)
   if !(password.argon2id_verify(encoded, arguments[1], workspace) catch false) { #panic("verify") }
   if (password.argon2id_verify(encoded, "wrong password", workspace) catch true) { #panic("verify wrong") }
 }

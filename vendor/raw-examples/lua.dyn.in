@@ -2,7 +2,7 @@ use "heap/mem"
 use "heap/c"
 use "heap/strings"
 use "core/bytes"
-use "heap/io"
+use "std/console"
 use lua "vendor/lua/raw"
 
 fn main() {
@@ -27,5 +27,5 @@ fn main() {
   lua.lua_pop(state, 1)
   // No use of borrowed/pointer beyond this point.
   if lua.lua_gettop(state) != 0 || !bytes.equal(retained, "retained result") { #panic("lifetime contract") }
-  io.println("{}", retained)
+  console.println("{}", retained)
 }

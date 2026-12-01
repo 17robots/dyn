@@ -154,7 +154,7 @@ fn paragraph_words(r: *Render, words: []const u8) {
 // link to it on GitHub, and anything with a scheme stays as it is.
 fn resolve_link(r: *Render, href: []const u8) []const u8 {
   if href.len == 0 || href[0] == '#' || has_scheme(href) { return href }
-  hash := bytes.find_byte(href, '#')
+  hash := bytes.find_byte(href, '#') catch href.len
   target := href[..hash]
   fragment := href[hash..]
   page := r.site.pages[r.page]

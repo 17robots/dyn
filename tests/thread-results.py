@@ -17,7 +17,7 @@ DYN = str(Path(os.environ.get('DYN', ROOT / 'build' /
                           ('dyn-release.exe' if os.name == 'nt' else 'dyn-release'))).resolve())
 IMPORTS = '''use thread "std/thread"
 use mem "heap/mem"
-use io "heap/io"
+use io "core/io"
 use atomic "core/sync/atomic"
 '''
 SOURCE = IMPORTS + r'''

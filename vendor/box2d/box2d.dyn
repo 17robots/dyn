@@ -1,4 +1,4 @@
-use io "heap/io"
+use io "core/io"
 #link("dyn_box2d")
 // Box2D 3.1.1 C ABI adapter. Provider owns worlds, bodies and shapes.
 // Destroy a world to destroy all its children; IDs are generation-checked.

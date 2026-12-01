@@ -15,9 +15,9 @@
 //
 // Run: dyn run examples/04-journal < examples/04-journal/commands.txt
 
-use "heap/bufio"
+use "core/bufio"
 use "core/bytes"
-use "heap/io"
+use "std/console"
 use "heap/mem"
 use "heap/strings"
 
@@ -50,16 +50,16 @@ fn add_note(journal: *Journal, text: []const u8) {
   journal.count += 1
   note.number = journal.count
   journal.newest = note
-  io.println("noted #{}", note.number)
+  console.println("noted #{}", note.number)
 }
 
 fn undo(journal: *Journal) {
   note := journal.newest
   if note == nil {
-    io.println("nothing to undo")
+    console.println("nothing to undo")
     return
   }
-  io.println("forgot #{}: {}", note.number, note.text)
+  console.println("forgot #{}: {}", note.number, note.text)
   journal.newest = note.previous
   journal.count -= 1
   // After the rewind, note and note.text point at freed memory. Read
@@ -82,19 +82,19 @@ fn find(journal: *const Journal, frame: *mem.Arena, word: []const u8) {
   note := journal.newest
   for note != nil {
     if bytes.contains(lower(frame, note.text), needle) {
-      io.println("  #{} {}", note.number, note.text)
+      console.println("  #{} {}", note.number, note.text)
       matches += 1
     }
     note = note.previous
   }
-  io.println("{} found", matches)
+  console.println("{} found", matches)
 }
 
 fn list(journal: *const Journal) {
   // for with only a condition is a while loop.
   note := journal.newest
   for note != nil {
-    io.println("  #{} {}", note.number, note.text)
+    console.println("  #{} {}", note.number, note.text)
     note = note.previous
   }
 }
@@ -102,7 +102,7 @@ fn list(journal: *const Journal) {
 fn stats(journal: *const Journal) {
   // The permanent arena grows and shrinks with the notes. The frame arena
   // never holds more than one command's worth, however long the session.
-  io.println("notes: {}, permanent: {} bytes, frame peak: {} bytes", journal.count,
+  console.println("notes: {}, permanent: {} bytes, frame peak: {} bytes", journal.count,
     mem.arena_used(journal.permanent), journal.frame_peak)
 }
 
@@ -114,8 +114,7 @@ struct Command {
 
 fn split_command(line: []const u8) Command {
   text := bytes.trim(line)
-  space := bytes.find_byte(text, ' ')   // #len(text) when there is no space
-  if space == text.len { return Command{ name: text } }
+  space := bytes.find_byte(text, ' ') catch { return Command{ name: text } }
   return Command{ name: text[..space], rest: bytes.trim(text[space + 1..]) }
 }
 
@@ -139,7 +138,7 @@ fn run(journal: *Journal, frame: *mem.Arena, line: []const u8) {
       stats(journal)
     }
     _ => {
-      io.println("unknown command: {}", command.name)
+      console.println("unknown command: {}", command.name)
     }
   }
 }
@@ -156,18 +155,18 @@ fn main() {
   // Fixed storage on the stack for bufio. Each line borrows it until the
   // next read.
   input_storage: [512]u8
-  reader := bufio.reader(io.stdin(), input_storage[..])
+  reader := bufio.reader(console.stdin(), input_storage[..])
   for {
     // A line too long for the storage is skipped, but input that cannot be
     // read stops the journal.
     line := bufio.read_line(&reader) catch err {
       case err {
         .Capacity => {
-          io.println("line too long")
+          console.println("line too long")
           continue
         }
         _ => {
-          io.eprintln("journal: {}", err)
+          console.eprintln("journal: {}", err)
           return
         }
       }

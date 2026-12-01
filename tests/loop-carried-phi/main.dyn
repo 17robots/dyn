@@ -1,4 +1,4 @@
-use "heap/io"
+use "std/console"
 
 fn note(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64) u64 {
   return a * 3 + b + c + d + e + f + g
@@ -103,8 +103,8 @@ keep_nested: fn(text: []const u8, a: u64, b: u64, c: u64, d: u64) u64 = nested
 keep_halves: fn(limit: f64, a: u64, b: u64, c: u64) u64 = halves
 
 fn main() {
-  io.println("{} {}", keep_scan("abcdefgh\"ij", 1, 2, 3, 4, 5), keep_scan("short", 1, 2, 3, 4, 5))
-  io.println("{} {} {}", keep_breaks("abc!d", 1, 2, 3, 4, 5), keep_breaks("ab\"cd", 1, 2, 3, 4, 5), keep_breaks("abcd", 1, 2, 3, 4, 5))
-  io.println("{} {}", keep_nested("ab cde f ghij", 1, 2, 3, 4), keep_nested("ab cd!e fg", 4, 3, 2, 1))
-  io.println("{} {}", keep_halves(1000.0, 1, 2, 3), keep_halves(0.5, 4, 5, 6))
+  console.println("{} {}", keep_scan("abcdefgh\"ij", 1, 2, 3, 4, 5), keep_scan("short", 1, 2, 3, 4, 5))
+  console.println("{} {} {}", keep_breaks("abc!d", 1, 2, 3, 4, 5), keep_breaks("ab\"cd", 1, 2, 3, 4, 5), keep_breaks("abcd", 1, 2, 3, 4, 5))
+  console.println("{} {}", keep_nested("ab cde f ghij", 1, 2, 3, 4), keep_nested("ab cd!e fg", 4, 3, 2, 1))
+  console.println("{} {}", keep_halves(1000.0, 1, 2, 3), keep_halves(0.5, 4, 5, 6))
 }

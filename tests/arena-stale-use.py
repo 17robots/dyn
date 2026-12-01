@@ -142,7 +142,7 @@ fn main() {
 '''
 
 STALE = '''use mem "heap/mem"
-use "heap/io"
+use "std/console"
 use process "std/process"
 
 fn rewind() u8 {
@@ -187,14 +187,14 @@ fn main() {
   } else {
     value = release()
   }
-  io.println("read {}", value)
+  console.println("read {}", value)
 }
 '''
 
 # Correct programs keep working with every check on: memory comes back
 # usable after a rewind, and more releases than the quarantine holds.
 REUSE = '''use mem "heap/mem"
-use "heap/io"
+use "std/console"
 
 fn main() {
   arena := mem.arena_alloc(0)
@@ -218,7 +218,7 @@ fn main() {
     mem.arena_release(scratch)
   }
   mem.arena_release(arena)
-  io.println("total {}", total)
+  console.println("total {}", total)
 }
 '''
 

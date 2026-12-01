@@ -32,7 +32,7 @@ Build it with dyn build hello --target riscv64-none --output hello.elf and run i
 Under OpenSBI the kernel runs in supervisor mode (--board qemu-virt-riscv64-sbi). core/arch/riscv64's trap entry saves every register and calls the export fn named dyn_hook_trap. This kernel takes two breakpoints and steps over each:
 
 ```dyn board=qemu-virt-riscv64-sbi
-use "heap/io"
+use "std/console"
 use arch "core/arch/riscv64"
 
 breakpoints: u64
@@ -59,7 +59,7 @@ fn main() {
   arch.write_stvec(arch.trap_entry())
   arch.ebreak()
   arch.ebreak()
-  io.println("{} breakpoints", breakpoints)
+  console.println("{} breakpoints", breakpoints)
   for {
     wait()
   }

@@ -210,7 +210,7 @@ fn power(base: Number, exponent: Number, m: *const Modulus) Number {
     }
     digit := (exponent.limbs[window / 8] >> #cast(u64, (window % 8) * 4)) & 15
     if digit != 0 {
-      result = montgomery(result, table[digit], m)
+      result = montgomery(result, table[#cast(usize, digit)], m)
     }
   }
   return result

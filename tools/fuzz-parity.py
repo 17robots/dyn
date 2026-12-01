@@ -169,7 +169,7 @@ class Program:
         names = {f'v{i}': rng.choice(list(TYPES)) for i in range(6)}
         names['f0'] = 'f64'
         names['f1'] = 'f64'
-        self.lines += ['use "heap/io"', '', 'struct State { a: u32, b: i64, c: u8 }', '',
+        self.lines += ['use "std/console"', '', 'struct State { a: u32, b: i64, c: u8 }', '',
                        'fn if_greater(x: i64, y: i64) i64 {', '  if x > y { return x }', '  return y', '}', '',
                        'fn mix(x: i64, y: u32) i64 {', f'  return (x * 31 + #cast(i64, y)) ^ (x >> 7)', '}', '',
                        'fn adjust(state: *State, by: i64) {', '  state.b += by', '  if state.b > 1000 { state.b -= 777 }',
@@ -182,8 +182,8 @@ class Program:
         for _ in range(rng.randrange(3, 7)):
             self.block(names, 2, 1)
             values = ', '.join(names)
-            self.lines.append(f'  io.println("{" ".join("{}" for _ in names)}", {values})')
-        self.lines.append('  io.println("{} {} {} {} {} {}", table[0], table[3], table[7], state.a, state.b, state.c)')
+            self.lines.append(f'  console.println("{" ".join("{}" for _ in names)}", {values})')
+        self.lines.append('  console.println("{} {} {} {} {} {}", table[0], table[3], table[7], state.a, state.b, state.c)')
         self.lines.append('}')
         return '\n'.join(self.lines) + '\n'
 

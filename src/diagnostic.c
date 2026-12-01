@@ -444,8 +444,33 @@ void dyn_syntax_hint(const char *text, size_t length, size_t start, const char *
     snprintf(message, capacity, "Dyn has no %s: write `x %s= 1`", add ? "++" : "--", add ? "+" : "-");
     *fix = (DynSyntaxFix){.start = operator_at, .end = operator_at + 2, .set = true};
     snprintf(fix->replacement, sizeof(fix->replacement), "%s", add ? " += 1" : " -= 1");
+  } else if (!strcmp(error, "expression is not a statement") && rest >= 5 && !memcmp(text + start, "loop", 4) &&
+             (text[start + 4] == ' ' || text[start + 4] == '\t' || text[start + 4] == '{')) {
+    snprintf(message, capacity, "Dyn has no loop: write `for {`");
+    *fix = (DynSyntaxFix){.start = start, .end = start + 4, .replacement = "for", .set = true};
+  } else if (start > 0 && strstr(message, "expected ':'")) {
+    size_t ls = start;
+    while (ls > 0 && text[ls - 1] != '\n') --ls;
+    while (ls < start && (text[ls] == ' ' || text[ls] == '\t')) ++ls;
+    if (ls + 5 <= length && !memcmp(text + ls, "loop", 4) &&
+        (text[ls + 4] == ' ' || text[ls + 4] == '\t' || text[ls + 4] == '{')) {
+      snprintf(message, capacity, "Dyn has no loop: write `for {`");
+      *fix = (DynSyntaxFix){.start = ls, .end = ls + 4, .replacement = "for", .set = true};
+    }
+  } else if (!strcmp(error, "expression is not a statement") &&
+             ((rest >= 6 && !memcmp(text + start, "match", 5) && (text[start + 5] == ' ' || text[start + 5] == '(')) ||
+              (rest >= 7 && !memcmp(text + start, "switch", 6) && (text[start + 6] == ' ' || text[start + 6] == '(')))) {
+    snprintf(message, capacity, "Dyn has no match or switch: write `case value {`");
   } else if (!strcmp(error, "unexpected character") && rest && text[start] == '?') {
-    snprintf(message, capacity, "Dyn has no `? :`: assign in each branch of an if/else");
+    bool postfix = start > 0 && (isalnum((unsigned char)text[start - 1]) ||
+                                 text[start - 1] == '_' || text[start - 1] == ')' || text[start - 1] == ']');
+    bool end_of_expr = rest == 1 || text[start + 1] == '\n' || text[start + 1] == '\r' ||
+                       text[start + 1] == ';' || text[start + 1] == ')' || text[start + 1] == ',' ||
+                       text[start + 1] == '.';
+    if (postfix && end_of_expr)
+      snprintf(message, capacity, "Dyn propagates errors with prefix `try`, not postfix `?` (write `try expr`)");
+    else
+      snprintf(message, capacity, "Dyn has no `? :`: assign in each branch of an if/else");
   } else if (!strncmp(error, "write `for *value in`", 21) && rest >= 5 && !memcmp(text + start, "const", 5)) {
     /* `for *const value in`: the const goes, the pointer stays. */
     size_t past = start + 5;

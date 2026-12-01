@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 TARGETS = ('x86_64-linux', 'aarch64-linux', 'x86_64-macos', 'aarch64-macos', 'x86_64-windows', 'aarch64-windows')
 
-PROGRAM = '''use io "heap/io"
+PROGRAM = '''use "std/console"
 use mem "heap/mem"
 use process "std/process"
 use signal "std/process/signal"
@@ -21,7 +21,7 @@ fn main() {
   defer signal.close(&watch)
   arguments: [3][]const u8 = ["sh", "-c", "grep SigBlk /proc/self/status"]
   captured := process.capture(arena, "/bin/sh", arguments[..], process.Options{}, process.CaptureOptions{}) catch { #panic("capture") }
-  io.println("{}", captured.output)
+  console.println("{}", captured.output)
 }
 '''
 

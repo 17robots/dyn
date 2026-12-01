@@ -1,4 +1,4 @@
-use io "heap/io"
+use io "core/io"
 use signal "std/process/signal"
 #target(family: unix)
 

@@ -19,7 +19,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 
 enum Kind { Missing, Small, Large, Huge, Odd }
 
@@ -71,7 +71,7 @@ fn main() {
   for i in 0..5 {
     total = total * 31 + measure(&nodes[i]) * 7 + area(&nodes[i])
   }
-  io.println("{}", total)
+  console.println("{}", total)
 }
 '''
 

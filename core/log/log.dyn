@@ -1,4 +1,4 @@
-use "heap/io"
+use "core/io"
 
 pub enum Level { Debug, Info, Warning, Error }
 pub struct Field { name: []const u8, value: []const u8 }

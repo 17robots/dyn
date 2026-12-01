@@ -1,7 +1,7 @@
 // SSA folds: a subslice of constant length (its constant indexes need no
 // run-time check), a + b + 2 * x * y as one multiply and an LEA, and
 // constants on the left of commutative operators. Debug and release agree.
-use "heap/io"
+use "std/console"
 
 fn window_sum(r: []u64, base: usize) u64 {
   v := r[base..base + 4]
@@ -30,5 +30,5 @@ fn main() {
     acc = blamka(acc % 4000000000, #cast(u64, i) * 7919) % 1000000007
     total += left_constants(#cast(u64, i) % 100000)
   }
-  io.println("{} {}", total, acc)
+  console.println("{} {}", total, acc)
 }

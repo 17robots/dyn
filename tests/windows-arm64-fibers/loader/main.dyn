@@ -19,7 +19,7 @@
 //
 // When the program exits with 0, the TEB's stack fields must hold the main
 // thread's values again (exit 98 otherwise).
-use io "heap/io"
+use "std/console"
 use mem "heap/mem"
 use fs "std/fs"
 use process "std/process"
@@ -80,7 +80,7 @@ fn le(bytes: []const u8, at: usize, size: usize) usize {
 }
 
 fn fail(message: []const u8) {
-  io.eprintln("loader: {}", message)
+  console.eprintln("loader: {}", message)
   _ = sys.syscall1(sys.ExitGroup, 97)
 }
 
@@ -123,7 +123,7 @@ fn remove_guard(index: usize) {
 fn exit_process(code: u32) {
   if code == 0 && (teb_word(TebStackBase) != main_base || teb_word(TebStackLimit) != main_limit ||
       teb_word(TebDeallocationStack) != main_deallocation) {
-    io.eprintln("loader: the TEB's stack fields are not the main thread's at exit")
+    console.eprintln("loader: the TEB's stack fields are not the main thread's at exit")
     exit_now(98)
   }
   exit_now(#cast(usize, code))
@@ -265,7 +265,7 @@ fn virtual_free(address: usize, size: usize, kind: u32) i32 {
 
 // An import the loader does not provide: names it and stops.
 fn unimplemented(index: usize) {
-  io.eprintln("loader: the program called {}, which the loader does not provide", import_names[index])
+  console.eprintln("loader: the program called {}, which the loader does not provide", import_names[index])
   exit_now(99)
 }
 

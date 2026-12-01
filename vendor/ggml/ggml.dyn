@@ -1,4 +1,4 @@
-use io "heap/io"
+use io "core/io"
 use c "heap/c"
 #link("ggml")
 #link("ggml-base")

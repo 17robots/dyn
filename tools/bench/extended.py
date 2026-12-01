@@ -59,7 +59,7 @@ case "allocate":v:=make([][]uint64,n);for r:=0;r<rounds;r++{x:=seed+uint32(r);fo
 default:panic("mode")};fmt.Println(sum)}
 '''
 DYN = r'''
-use "heap/io"
+use "std/console"
 use "heap/mem"
 use "std/process"
 use "core/sort"
@@ -228,7 +228,7 @@ fn main() {
   } else {
     #panic("mode")
   }
-  io.println("{}", sum)
+  console.println("{}", sum)
 }
 '''
 

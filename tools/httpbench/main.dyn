@@ -5,8 +5,8 @@
 //
 // Prints one line: requests, rate, p50/p99/max latency in microseconds and
 // errors. Latency is recorded in a log-linear histogram (about 1.5% error).
-use "heap/fmt"
-use "heap/io"
+use "core/fmt"
+use "std/console"
 use "heap/mem"
 use "std/net"
 use "std/net/http"
@@ -129,7 +129,7 @@ fn main() i32 {
   defer mem.arena_release(arena)
   arguments := process.arguments(arena) catch { #panic("httpbench: cannot read the arguments") }
   if arguments.len < 5 {
-    io.eprintln("usage: httpbench PORT PATH CONNECTIONS SECONDS [A.B.C.D]")
+    console.eprintln("usage: httpbench PORT PATH CONNECTIONS SECONDS [A.B.C.D]")
     return 2
   }
   values := arguments
@@ -137,7 +137,7 @@ fn main() i32 {
   connections := argument_u64(values, 3)
   seconds := argument_u64(values, 4)
   if port == 0 || port > 65535 || connections == 0 || connections > 4096 || seconds == 0 {
-    io.eprintln("httpbench: PORT 1..65535, CONNECTIONS 1..4096, SECONDS > 0")
+    console.eprintln("httpbench: PORT 1..65535, CONNECTIONS 1..4096, SECONDS > 0")
     return 2
   }
   octets: [4]u8 = [127, 0, 0, 1]
@@ -150,7 +150,7 @@ fn main() i32 {
       }
       part := parse.value<u64>(values[5][at..end]) catch 256
       if part > 255 {
-        io.eprintln("httpbench: bad IPv4 address")
+        console.eprintln("httpbench: bad IPv4 address")
         return 2
       }
       octets[i] = #cast(u8, part)
@@ -163,7 +163,7 @@ fn main() i32 {
   fmt.write(&request, values[2])
   fmt.write(&request, " HTTP/1.1\r\nHost: bench\r\n\r\n")
   if fmt.overflowed(&request) {
-    io.eprintln("httpbench: PATH too long")
+    console.eprintln("httpbench: PATH too long")
     return 2
   }
   shared := mem.push<Shared>(arena)
@@ -175,7 +175,7 @@ fn main() i32 {
   for i in 0..count {
     clients[i].shared = shared
     clients[i].thread = thread.spawn_with_size(arena, ReceiveSize + 128 * 1024, client_main, &clients[i]) catch {
-      io.eprintln("httpbench: cannot start client threads")
+      console.eprintln("httpbench: cannot start client threads")
       atomic.store_u32(&shared.stopping, 1, atomic.SeqCst)
       break
     }
@@ -206,7 +206,7 @@ fn main() i32 {
       max = bucket_value(i)
     }
   }
-  io.println("requests {} rate {} p50_us {} p99_us {} max_us {} errors {}", requests, rate,
+  console.println("requests {} rate {} p50_us {} p99_us {} max_us {} errors {}", requests, rate,
     percentile(buckets, requests, 500), percentile(buckets, requests, 990), max, errors)
   return 0
 }

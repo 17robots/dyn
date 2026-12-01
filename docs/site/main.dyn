@@ -10,11 +10,12 @@
 // and runs this program.
 
 use "core/bytes"
+use "core/io"
 use "heap/container/array"
-use "heap/io"
 use "heap/mem"
 use "heap/path"
 use "heap/strings"
+use "std/console"
 use "std/fs"
 use "std/process"
 
@@ -24,7 +25,7 @@ const Folders: [3][]const u8 = ["", "book", "guide"]
 
 // The first line of a page, as plain text.
 fn first_line(text: []const u8) []const u8 {
-  line := bytes.trim(text[..bytes.find_byte(text, '\n')])
+  line := bytes.trim(text[..(bytes.find_byte(text, '\n') catch text.len)])
   if bytes.starts_with(line, "# ") { line = line[2..] }
   return line
 }
@@ -45,7 +46,7 @@ fn read_pages(keep: *mem.Arena, scratch: *mem.Arena, root: []const u8) []Page!io
       continue
     }
     entry := bytes.trim(line)
-    gap := bytes.find(entry, "  ")
+    gap := bytes.find(entry, "  ") catch entry.len
     source := entry[..gap]
     label := bytes.trim(entry[gap..])
 
@@ -149,14 +150,14 @@ fn copy_assets(site: *const Site, scratch: *mem.Arena) !io.IoErr {
 }
 
 fn report(where: []const u8, err: io.IoErr) i32 {
-  io.eprintln("site: {}: {}", where, err)
+  console.eprintln("site: {}: {}", where, err)
   return 1
 }
 
 fn main() i32 {
   program := process.start()
   if program.args.len != 3 {
-    io.eprintln("usage: site ROOT OUTPUT")
+    console.eprintln("usage: site ROOT OUTPUT")
     return 2
   }
   root := program.args[1]
@@ -179,7 +180,7 @@ fn main() i32 {
   build_home(&site, scratch) catch err { return report("index.html", err) }
   build_search(&site, scratch) catch err { return report("search.json", err) }
   copy_assets(&site, scratch) catch err { return report("docs/site/assets", err) }
-  io.println("{} pages, {} search entries, {} keywords, {} types, {} builtins", pages.len + 1, site.entries.items.len,
+  console.println("{} pages, {} search entries, {} keywords, {} types, {} builtins", pages.len + 1, site.entries.items.len,
     lexicon.keywords.len, lexicon.types.len, lexicon.builtins.len)
   return 0
 }

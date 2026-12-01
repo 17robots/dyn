@@ -9,7 +9,7 @@ pub enum Kind { None, Rectangle, Text, Glyph }
 // before resetting that arena. Render in list order, applying each command's clip.
 // radius rounds Rectangle corners, in pixels; renderers antialias the curve.
 pub struct Command { kind: Kind, bounds: Rect, clip: Rect, color: Color, text: []const u8, codepoint: u32, glyph_x: i64, glyph_y: i64, next: *Command, radius: i32 }
-pub nil_command: Command
+pub const nil_command: Command = Command{}
 pub struct Input {
   x: i32, y: i32, down: bool,
   // Optional edges preserve a press/release pair that arrives in one frame.

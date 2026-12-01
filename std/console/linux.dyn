@@ -1,0 +1,7 @@
+#target(kernel: linux)
+use "core/io"
+use "std/os/linux/sys"
+
+fn native_err(code: isize) io.IoErr {
+  return io.linux_err(code)
+}

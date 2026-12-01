@@ -1,5 +1,5 @@
 use mem "heap/mem"
-use io "heap/io"
+use io "core/io"
 use "core/slice"
 // Finding a program on the search path, as `which` does.
 

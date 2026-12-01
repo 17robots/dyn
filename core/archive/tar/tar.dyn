@@ -1,4 +1,4 @@
-use "heap/io"
+use "core/io"
 pub struct Entry {
   name: []const u8,
   prefix: []const u8,

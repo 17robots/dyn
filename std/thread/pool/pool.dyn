@@ -5,13 +5,13 @@
 use mem "heap/mem"
 use sync "std/sync"
 use thread "std/thread"
-use io "heap/io"
+use io "core/io"
 // One queued unit of work. Private to this module: build tasks with submit.
 struct Task { run: fn(rawptr), data: rawptr }
 
 // Pools live in the caller's arena and must not move. Use the functions below;
 // fields are private to this module.
-pub struct Pool {
+pub nocopy struct Pool {
   lock: sync.Mutex,
   ready: sync.Condition,
   idle: sync.Condition,

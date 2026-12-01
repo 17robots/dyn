@@ -15,7 +15,7 @@ if platform.system() != 'Linux' or platform.machine() != 'x86_64':
     print('SKIP check overflow: Linux x86-64 execution')
     raise SystemExit(0)
 SOURCE = '''use "heap/container/map"
-use "heap/io"
+use "std/console"
 use "core/math"
 use "heap/mem"
 use "std/process"
@@ -30,24 +30,24 @@ fn main() {
   m: map.Map<u64, u64>
   map.init(&m, arena, 0)
   map.insert(&m, 18446744073709551615, 7)
-  io.println("std {}", map.get(&m, 18446744073709551615).*)
+  console.println("std {}", map.get(&m, 18446744073709551615).*)
   high: u32 = 0x80000000
-  io.println("wrapping {} {}", #wrapping(high * 2), #wrapping(high * 2 + 1))
+  console.println("wrapping {} {}", #wrapping(high * 2), #wrapping(high * 2 + 1))
   mode := program.args.len
   if mode == 2 {
     small: u8 = 200
     small += 100
-    io.println("{}", small)
+    console.println("{}", small)
   }
   if mode == 3 {
     shift: u32 = 0x80000000
-    io.println("{}", shift << 1)
+    console.println("{}", shift << 1)
   }
   if mode == 4 {
     low: i32 = -2147483648
-    io.println("{}", -low)
+    console.println("{}", -low)
   }
-  io.println("bump {}", bump(2147483647))
+  console.println("bump {}", bump(2147483647))
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-check-overflow-') as directory:

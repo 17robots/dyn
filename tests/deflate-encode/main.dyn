@@ -1,7 +1,7 @@
 // Compresses a file with heap/compress/gzip: deflate-encode LEVEL INPUT OUTPUT.
 use "heap/compress/gzip"
 use "std/fs"
-use "heap/io"
+use "std/console"
 use "heap/mem"
 use "std/process"
 use "std/time"
@@ -18,7 +18,7 @@ fn main() {
   ended := time.monotonic_now()
   elapsed := time.elapsed(started, ended)
   _ = fs_write_file(arguments[3], encoded)
-  io.println("{} -> {} in {} us", read.len, encoded.len, elapsed / 1000)
+  console.println("{} -> {} in {} us", read.len, encoded.len, elapsed / 1000)
 }
 
 // Writes data to path; whether it worked.

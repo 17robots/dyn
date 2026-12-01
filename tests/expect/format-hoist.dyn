@@ -1,6 +1,6 @@
 // A struct argument prints at run time like any other value, from any
 // expression and in any position.
-use "heap/io"
+use "std/console"
 use "heap/mem"
 use "heap/strings"
 
@@ -14,8 +14,8 @@ fn main() {
   arena := mem.arena_alloc(0)
   ready := true
   if ready && strings.format(arena, "{}", spot()).len > 0 {
-    io.println("ready")
+    console.println("ready")
   }
-  defer io.println("{}", spot())
-  io.println("{}", spot())
+  defer console.println("{}", spot())
+  console.println("{}", spot())
 }

@@ -39,7 +39,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-removed-installed-') as temporary:
     (project / 'main.dyn').write_text('use "heap/strings"\nuse "std/errors"\n\nfn main() {\n'
                                       '  _ = strings.equal("a", "b")\n}\n')
     checked = subprocess.run([str(dyn), 'check', str(project)], env=env, capture_output=True, text=True, timeout=60)
-    assert "module 'std/errors' was removed: its contents live in heap/io" in checked.stderr, checked.stderr
+    assert "module 'std/errors' was removed: its contents live in core/io" in checked.stderr, checked.stderr
     assert "'strings.equal' moved to core/bytes: write bytes.equal" in checked.stderr, checked.stderr
     fixed = subprocess.run([str(dyn), 'fix', str(project)], env=env, capture_output=True, text=True, timeout=60)
     text = (project / 'main.dyn').read_text()

@@ -34,7 +34,7 @@ MASK = 2 ** 48 - 1
 
 
 def source():
-    lines = ['use "heap/io"', '', 'values: [%d]u64 = [%s]' % (len(VALUES), ', '.join(map(str, VALUES))), '',
+    lines = ['use "std/console"', '', 'values: [%d]u64 = [%s]' % (len(VALUES), ', '.join(map(str, VALUES))), '',
              'fn hundred(x: u64) u64 {', '  return x / 100', '}', '', 'fn main() {', '  total: u64 = 0']
     for d in DIVISORS:
         lines += ['  for v in values {',
@@ -42,7 +42,7 @@ def source():
                   f'    narrow := v & {MASK}',
                   f'    total = #wrapping(total * 31 + narrow / {d} * 3 + narrow % {d})',
                   '  }']
-    lines += ['  total = #wrapping(total + hundred(values[3]))', '  io.println("{}", total)', '}', '']
+    lines += ['  total = #wrapping(total + hundred(values[3]))', '  console.println("{}", total)', '}', '']
     return '\n'.join(lines)
 
 

@@ -14,7 +14,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 
 enum Shape { Dot, Line, Square }
 
@@ -83,9 +83,9 @@ fn main() {
   medium: i32 = 0
   _ = by_type(&small)
   _ = by_type(&medium)
-  io.println("{} {} {} {}", by_number(1), by_number(2), by_number(3), by_number(9))
-  io.println("{} {} {}", by_shape(Shape.Dot), by_shape(Shape.Line), by_shape(Shape.Square))
-  io.println("{} {}", small, medium)
+  console.println("{} {} {} {}", by_number(1), by_number(2), by_number(3), by_number(9))
+  console.println("{} {} {}", by_shape(Shape.Dot), by_shape(Shape.Line), by_shape(Shape.Square))
+  console.println("{} {}", small, medium)
 }
 '''
 EXPECTED = '11 40 60 0\n3 5 9\n200 70000\n'

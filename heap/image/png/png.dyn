@@ -1,5 +1,5 @@
 use parse "core/parse"
-use io "heap/io"
+use io "core/io"
 use mem "heap/mem"
 use deflate "heap/compress/deflate"
 use hashing "core/hash"

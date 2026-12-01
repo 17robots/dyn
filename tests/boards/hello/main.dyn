@@ -1,12 +1,12 @@
 #target(kernel: none)
 // Prints where its arena memory is, which tests/boards.py checks against the board.
-use "heap/io"
+use "std/console"
 use "heap/mem"
 
 fn main() {
   arena := mem.arena_alloc(64 * 1024)
   bytes := mem.push_bytes(arena, 32)
   bytes[3] = 40
-  io.println("hello {} at {x}", bytes[3] + 2, #cast(usize, &bytes[0]))
+  console.println("hello {} at {x}", bytes[3] + 2, #cast(usize, &bytes[0]))
   mem.arena_release(arena)
 }

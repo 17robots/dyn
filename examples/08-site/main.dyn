@@ -10,8 +10,9 @@
 use "core/bytes"
 use "heap/container/array"
 use "std/fs"
-use "heap/html"
-use "heap/io"
+use "core/html"
+use "core/io"
+use "std/console"
 use "heap/mem"
 use "heap/path"
 use "std/process"
@@ -91,14 +92,14 @@ fn build_index(scratch: *mem.Arena, output: []const u8, pages: []const Page) !io
 
 // Names the path that failed and why; the exit code.
 fn report(where: []const u8, err: io.IoErr) i32 {
-  io.eprintln("site: {}: {}", where, err)
+  console.eprintln("site: {}: {}", where, err)
   return 1
 }
 
 fn main() i32 {
   program := process.start()
   if program.args.len != 3 {
-    io.eprintln("usage: site SOURCE OUTPUT")
+    console.eprintln("usage: site SOURCE OUTPUT")
     return 2
   }
   source := program.args[1]
@@ -119,9 +120,9 @@ fn main() i32 {
   sort.sort_by(pages.items, earlier_title)
   build_index(scratch, output, pages.items) catch err { return report(output, err) }
   for page in pages.items {
-    io.println("{}.html  {}", page.name, page.title)
+    console.println("{}.html  {}", page.name, page.title)
   }
   // Every function gave its scratch back, so nothing is left in it.
-  io.println("{} pages, {} scratch bytes left", pages.items.len, mem.arena_used(scratch))
+  console.println("{} pages, {} scratch bytes left", pages.items.len, mem.arena_used(scratch))
   return 0
 }

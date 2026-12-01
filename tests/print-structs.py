@@ -10,9 +10,9 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "heap/fmt"
-use "heap/html"
-use "heap/io"
+SOURCE = '''use "core/fmt"
+use "core/html"
+use "std/console"
 use "heap/strings"
 use "heap/mem"
 
@@ -30,17 +30,17 @@ fn main() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
   units: [2]Unit = [spot(), Unit{ name: "ada", at: Vec2{ x: 1.5, y: 2.0 }, op: Op.Sub, code: Code.Missing, hp: -7, alive: true, size: 3 }]
-  io.println("{}", units[1])
-  io.println("{} {}", spot(), Op.Sub)
-  io.println("{}", Shape.Circle(1.0))
+  console.println("{}", units[1])
+  console.println("{} {}", spot(), Op.Sub)
+  console.println("{}", Shape.Circle(1.0))
   storage: [256]u8
   buffer := fmt.buffer(storage[..])
   fmt.print(&buffer, "[{}]", units[1].at)
-  io.println("{} {}", fmt.bytes(&buffer), strings.format(arena, "{}", Code.Ok))
+  console.println("{} {}", fmt.bytes(&buffer), strings.format(arena, "{}", Code.Ok))
   page_storage: [256]u8
   page := html.writer(page_storage[..])
   html.print(&page, "<p>{}</p>", Unit{ name: "<b>&" })
-  io.println("{}", html.output(&page).bytes)
+  console.println("{}", html.output(&page).bytes)
 }
 '''
 EXPECTED = ('Unit{name: ada, at: Vec2{x: 1.5, y: 2}, op: Sub, code: Missing, hp: -7, alive: true, size: 3}\n'
@@ -69,7 +69,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-print-structs-') as temporary:
         result = subprocess.run([*emulator, str(program)], capture_output=True, text=True, timeout=60)
         assert result.returncode == 0 and result.stdout == EXPECTED, (name, result)
     (work / 'bad').mkdir()
-    (work / 'bad' / 'main.dyn').write_text('use "heap/io"\n\nfn main() {\n  io.println("{} {}", 1)\n  io.println("{}", 1, 2)\n}\n')
+    (work / 'bad' / 'main.dyn').write_text('use "std/console"\n\nfn main() {\n  console.println("{} {}", 1)\n  console.println("{}", 1, 2)\n}\n')
     vetted = subprocess.run([DYN, 'vet', str(work / 'bad')], capture_output=True, text=True, timeout=60)
     assert vetted.returncode != 0, vetted
     assert 'format template has 2 {} but the call passes 1 value\n' in vetted.stderr, vetted.stderr

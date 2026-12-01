@@ -12,7 +12,8 @@ import private_display  # hides the desktop display; see tests/private_display.p
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 source=r'''use wav "heap/audio/wav"
-use io "heap/io"
+use io "core/io"
+use "std/console"
 use mem "heap/mem"
 use "core/slice"
 use fs "std/fs"
@@ -115,7 +116,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-wav-') as directory:
         with wave.open(str(work/'extended.wav'),'rb') as extended:
             assert extended.getnchannels()==2 and extended.getsampwidth()==3
     core = r'''use wav "heap/audio/wav"
-use io "heap/io"
+use io "core/io"
+use "std/console"
 use mem "heap/mem"
 fn check(ok: bool) { if !ok { #panic("WAV portable") } }
 fn main() {

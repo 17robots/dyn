@@ -79,7 +79,7 @@ def boot(image, *machine, semihosting=True):
 
 
 PROGRAMS = {
-    'hello': '''use "heap/io"
+    'hello': '''use "std/console"
 use mem "heap/mem"
 extern boot_dtb "dyn_boot_dtb": usize
 fn fib(n: u64) u64 {
@@ -98,44 +98,44 @@ fn main() {
   }
   half: f64 = 1.5
   magic := #cast(*const u32, boot_dtb).*
-  io.println("hello {} {} {} dtb 0x{x} magic 0x{x}", fib(20), total, half * 3.0, boot_dtb, magic)
+  console.println("hello {} {} {} dtb 0x{x} magic 0x{x}", fib(20), total, half * 3.0, boot_dtb, magic)
 }
 ''',
-    'panic': '''use "heap/io"
+    'panic': '''use "std/console"
 fn inner(x: u64) {
   if x > 2 { #panic("boom") }
 }
 fn main() {
-  io.println("before")
+  console.println("before")
   inner(5)
 }
 ''',
-    'overflow': '''use "heap/io"
+    'overflow': '''use "std/console"
 fn deep(x: u64) u64 {
   buffer: [64]u64
   buffer[x % 64] = x
   return deep(x + 1) + buffer[3]
 }
 fn main() {
-  io.println("deep {}", deep(0))
+  console.println("deep {}", deep(0))
 }
 ''',
-    'fault': '''use "heap/io"
+    'fault': '''use "std/console"
 fn main() {
-  io.println("fault next")
+  console.println("fault next")
   address: usize = 0x8000000000
   p := #cast(*u64, address)
-  io.println("{}", p.*)
+  console.println("{}", p.*)
 }
 ''',
-    'status': '''use "heap/io"
+    'status': '''use "std/console"
 extern fn exit "dyn_exit"(status: i32)
 fn main() {
-  io.println("exit 7")
+  console.println("exit 7")
   exit(7)
 }
 ''',
-    'boot': '''use "heap/io"
+    'boot': '''use "std/console"
 use mem "heap/mem"
 extern boot_dtb "dyn_boot_dtb": usize
 struct Named {
@@ -148,11 +148,11 @@ fn main() {
   a := mem.arena_alloc(1 << 20)
   xs := mem.push_array<u8>(a, 1000)
   xs[999] = 1
-  io.println("dtb 0x{x} arena 0x{x}", boot_dtb, #cast(usize, &xs[0]))
-  io.println("data 0x{x} {} {} {}", #cast(usize, &table[0]), table[0].name, table[1].name, table[1].count)
+  console.println("dtb 0x{x} arena 0x{x}", boot_dtb, #cast(usize, &xs[0]))
+  console.println("data 0x{x} {} {} {}", #cast(usize, &table[0]), table[0].name, table[1].name, table[1].count)
 }
 ''',
-    'hooks': '''use "heap/io"
+    'hooks': '''use "std/console"
 use arch "core/arch/aarch64"
 use stack "core/embedded/stack"
 extern stack_top "__dyn_stack_top": u8
@@ -169,7 +169,7 @@ export fn entry "kmain"() {
 }
 fn kernel_main() {
   stack.set_bottom(#cast(usize, &stack_bottom))
-  io.println("runtime none: entered at kmain, stack top 0x{x}", #cast(usize, &stack_top))
+  console.println("runtime none: entered at kmain, stack top 0x{x}", #cast(usize, &stack_top))
   for true {
     arch.wfi()
   }

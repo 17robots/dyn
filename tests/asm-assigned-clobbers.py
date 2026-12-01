@@ -16,7 +16,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 
-PROGRAM = '''use "heap/io"
+PROGRAM = '''use "std/console"
 use "core/sync/atomic"
 use "std/os/linux/sys"
 
@@ -42,7 +42,7 @@ fn main() {
   first := map_anonymous(-1, 4096)
   second := map_anonymous(-1, 4096)
   recorded := atomic.load_u64(&map_ranges[0].base, atomic.SeqCst)
-  io.println("{} {} {}", first > 0, second > 0, recorded == #cast(u64, first))
+  console.println("{} {} {}", first > 0, second > 0, recorded == #cast(u64, first))
 }
 '''
 

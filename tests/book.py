@@ -91,7 +91,7 @@ def lexicon():
     parser = (ROOT / 'src/parser.c').read_text() + (ROOT / 'src/parser_source.inc').read_text()
     keywords = set(re.findall(r'(?:is|take|expect)\(p, "([a-z_]+)"', parser)) - {'_', 'import', 'package'}
     primitive = (ROOT / 'src/parser.c').read_text().split('static bool primitive(Parser *p) {\n', 1)[1].split('\n', 1)[0]
-    types = [word for word in re.findall(r'"(\w+)"', primitive) if word != 'str']
+    types = re.findall(r'"(\w+)"', primitive)
     builtins = re.findall(r'^  \{"(#[a-z_]+)"', (ROOT / 'src/builtins.inc').read_text(), re.M)
     return f'{len(keywords)} keywords, {len(types)} types, {len(builtins)} builtins'
 

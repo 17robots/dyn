@@ -27,8 +27,8 @@ signed = sorted(signed)
 def array(values):
     return ',\n'.join('  ' + ', '.join(map(str, values[i:i+8])) for i in range(0, len(values), 8))
 
-SOURCE = f'''use fmt "heap/fmt"
-use io "heap/io"
+SOURCE = f'''use fmt "core/fmt"
+use "std/console"
 use mem "heap/mem"
 use "core/slice"
 const unsigned: [{len(unsigned)}]u64 = [
@@ -42,7 +42,7 @@ fn check_unsigned(value: u64) {{
   reference := fmt.buffer(full[..])
   fmt.write_u64(&reference, value)
   if fmt.overflowed(&reference) {{ #panic("full unsigned") }}
-  io.println("{{}}", fmt.bytes(&reference))
+  console.println("{{}}", fmt.bytes(&reference))
   bounded: [24]u8
   for capacity in 0..22 {{
     for i in 0..bounded.len {{ bounded[i] = '!' }}
@@ -65,7 +65,7 @@ fn check_signed(bits: u64) {{
   reference := fmt.buffer(full[..])
   fmt.write_i64(&reference, value)
   if fmt.overflowed(&reference) {{ #panic("full signed") }}
-  io.println("{{}}", fmt.bytes(&reference))
+  console.println("{{}}", fmt.bytes(&reference))
   bounded: [24]u8
   for capacity in 0..22 {{
     for i in 0..bounded.len {{ bounded[i] = '!' }}

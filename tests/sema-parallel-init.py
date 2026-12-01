@@ -18,7 +18,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 
 struct Gpu {
   count: u32,
@@ -52,7 +52,7 @@ fn main() {
   plain(&p)
   n: u64 = 9
   number(&n)
-  io.println("{} {} {} {} {}", gpu.count, gpu.slots[7], p.a, p.b, n)
+  console.println("{} {} {} {} {}", gpu.count, gpu.slots[7], p.a, p.b, n)
 }
 '''
 

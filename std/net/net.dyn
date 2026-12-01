@@ -3,7 +3,7 @@
 // Connection reads and writes. They are TCP over IPv4 or IPv6, or a Unix
 // stream socket. Addresses and the descriptor level live in std/net/socket.
 
-use io "heap/io"
+use io "core/io"
 use socket "std/net/socket"
 
 // `active` makes zeroed storage a closed handle; descriptor 0 is a valid descriptor.

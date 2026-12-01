@@ -3,9 +3,10 @@
 // once listening on 127.0.0.1; POST /quit stops it. With argument "shared",
 // every worker owns an SO_REUSEPORT listener (evented.start_shared).
 use "core/bytes"
-use "heap/fmt"
-use "heap/html"
-use "heap/io"
+use "core/fmt"
+use "core/html"
+use "core/io"
+use "std/console"
 use "heap/mem"
 use "std/net"
 use "std/os/linux/sys"
@@ -263,7 +264,7 @@ fn main() {
     listener = net.listen_tcp_ipv4(&address, 128) catch { #panic("listen") }
     evented.start(arena, workers, &listener, config, route, state) catch { #panic("start server") }
   }
-  io.println("port {}", evented.local_port(workers))
+  console.println("port {}", evented.local_port(workers))
   for atomic.load_u32(&state.quit, atomic.SeqCst) == 0 {
     time.sleep(10 * time.Millisecond)
   }

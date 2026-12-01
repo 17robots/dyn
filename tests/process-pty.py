@@ -19,7 +19,8 @@ TARGETS = ('x86_64-linux', 'aarch64-linux', 'x86_64-macos', 'aarch64-macos', 'x8
 # The child: prints what it was given and its window, prints the window again
 # for each "size" line it reads, then echoes the first other line and exits 7.
 # With "hang" it waits on its input forever instead.
-CHILD = r'''use io "heap/io"
+CHILD = r'''use io "core/io"
+use "std/console"
 use bytes "core/bytes"
 use fs "std/fs"
 use mem "heap/mem"
@@ -28,7 +29,7 @@ use terminal "std/terminal"
 fn line(buffer: []u8) []u8 {
   used: usize = 0
   for used < buffer.len {
-    count := io.read(io.stdin(), buffer[used..used + 1]) catch { return buffer[..used] }
+    count := io.read(console.stdin(), buffer[used..used + 1]) catch { return buffer[..used] }
     if count == 0 { break }
     if buffer[used] == '\n' { break }
     if buffer[used] != '\r' {
@@ -39,7 +40,7 @@ fn line(buffer: []u8) []u8 {
 }
 fn show_size() {
   size := terminal.size(1) catch { #panic("size") }
-  io.println("size:{}x{}", size.rows, size.columns)
+  console.println("size:{}x{}", size.rows, size.columns)
 }
 fn main() i32 {
   arena := mem.arena_alloc(0)
@@ -48,17 +49,17 @@ fn main() i32 {
   marker := fs.read_all(arena, "marker", 64) catch { #panic("marker") }
   buffer: [256]u8
   if arguments.len > 1 && bytes.equal(arguments[1], "hang") {
-    io.println("hanging")
+    console.println("hanging")
     for {
       _ = line(buffer[..])
     }
   }
-  io.println("ready:{}:{}:{}", arguments[1], value, marker)
+  console.println("ready:{}:{}:{}", arguments[1], value, marker)
   show_size()
   for {
     got := line(buffer[..])
     if !bytes.equal(got, "size") {
-      io.println("got:{}", got)
+      console.println("got:{}", got)
       return 7
     }
     show_size()
@@ -72,7 +73,8 @@ use time "std/time"
 use event "std/event"
 use mem "heap/mem"
 use "core/slice"
-use io "heap/io"
+use io "core/io"
+use "std/console"
 use bytes "core/bytes"
 
 // What the child printed, with terminal escape sequences removed: Windows
@@ -129,7 +131,7 @@ fn invalid(err: io.IoErr) bool {
 // Reads into output until it holds needle, waiting with pty.readable.
 fn expect(terminal: *pty.Terminal, output: *Output, needle: []const u8) {
   if !arrives(terminal, output, needle, 400) {
-    io.println("output so far: {}", output.storage[..output.used])
+    console.println("output so far: {}", output.storage[..output.used])
     #panic("expected output did not arrive")
   }
 }
@@ -169,7 +171,7 @@ fn expect_evented(scratch: *mem.Arena, queue: *event.Queue, terminal: *pty.Termi
     if count == 0 { break }
   }
   if !bytes.contains(output.storage[..output.used], needle) {
-    io.println("output so far: {}", output.storage[..output.used])
+    console.println("output so far: {}", output.storage[..output.used])
     #panic("expected output did not arrive")
   }
 }
@@ -204,7 +206,7 @@ fn explain(what: []const u8, err: io.IoErr) {
     .System(value) => { code = value }
     _ => {}
   }
-  io.println("{} failed: {} (code {})", what, io.text(err), code)
+  console.println("{} failed: {} (code {})", what, io.text(err), code)
 }
 
 // /bin/sh on a terminal, as Linux and macOS run it, read through std/event.
@@ -272,7 +274,7 @@ fn child(arena: *mem.Arena, executable: []const u8, directory: []const u8) {
     }
   }
   if !resized {
-    io.println("output so far: {}", output.storage[..output.used])
+    console.println("output so far: {}", output.storage[..output.used])
     #panic("resize never reached the child")
   }
   type_line(terminal, "hello\r")
@@ -352,11 +354,11 @@ fn main() {
   rejects(arena, CHILD_PATH)
   after := open_descriptors(arena)
   if before != after {
-    io.println("descriptors before {} after {}", before, after)
+    console.println("descriptors before {} after {}", before, after)
     #panic("descriptor leak")
   }
   if !no_children() { #panic("unreaped child") }
-  io.println("PASS")
+  console.println("PASS")
 }
 '''
 

@@ -1,7 +1,7 @@
 use mem "heap/mem"
 use deflate "heap/compress/deflate"
 use binary "core/encoding/binary"
-use io "heap/io"
+use io "core/io"
 use hash "core/hash"
 use parse "core/parse"
 

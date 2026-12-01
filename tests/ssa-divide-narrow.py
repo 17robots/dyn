@@ -32,7 +32,7 @@ VALUES = sorted({0, 1, 2, 9, 10, 99, 100, 2 ** 31 - 1, 2 ** 31, 2 ** 32 - 2, 2 *
 
 
 def source():
-    lines = ['use "heap/io"', '', 'values: [%d]u32 = [%s]' % (len(VALUES), ', '.join(map(str, VALUES))), '']
+    lines = ['use "std/console"', '', 'values: [%d]u32 = [%s]' % (len(VALUES), ', '.join(map(str, VALUES))), '']
     lines += ['fn digits(value: u32) u32 {', '  rest := value', '  count: u32 = 0', '  for rest != 0 {',
               '    count += rest % 10', '    rest /= 10', '  }', '  return count', '}', '',
               'fn wide_digits(value: u64) u64 {', '  rest := value', '  count: u64 = 0', '  for rest != 0 {',
@@ -43,7 +43,7 @@ def source():
                   f'    total = #wrapping(total * 31 + #cast(u64, v / {d}) * 7 + #cast(u64, v % {d}))',
                   '  }']
     lines += ['  sum: u64 = 0', '  for v in values {', '    sum += #cast(u64, digits(v)) + wide_digits(#cast(u64, v) * 3)', '  }',
-              '  io.println("{} {}", total, sum)', '}', '']
+              '  console.println("{} {}", total, sum)', '}', '']
     return '\n'.join(lines)
 
 

@@ -11,9 +11,9 @@
 
 // ---------------------------------------------------------------- Modules ---
 // A directory is a module; this file is its main.dyn. `use` binds the module
-// by its last path segment. Names are always qualified: io.println, mem.push.
+// by its last path segment. Names are always qualified: console.println, mem.push.
 use "core/enums"
-use "heap/io"
+use "std/console"
 use "heap/mem"
 use "heap/container/array"
 use "heap/container/map"
@@ -53,13 +53,13 @@ fn numbers() {
   narrow := #cast(u8, wide + 100)    // explicit, wraps: 300 becomes 44
   ratio := #cast(f64, wide) / 3.0
   bits := #bitcast(u64, ratio)       // same size, bits unchanged
-  io.println("numbers: {} {} {} {}", wide, narrow, ratio, bits != 0)
+  console.println("numbers: {} {} {} {}", wide, narrow, ratio, bits != 0)
   // Debug builds stop with overflow.ok when + - * << or negation overflows;
   // release builds wrap. Code that means to wrap, like a hash, says so with
   // #wrapping(a + b). Division by zero always
   // panics. Floats are IEEE-754. Float to integer casts saturate, and NaN
   // becomes 0, on every target.
-  io.println("saturate: {}", #cast(u8, 1000.0))
+  console.println("saturate: {}", #cast(u8, 1000.0))
 }
 
 // distinct makes a new numeric type with the same representation.
@@ -95,7 +95,7 @@ fn heal(p: *Player, amount: i32) {
 
 // *const T: read-only through this pointer.
 fn describe(p: *const Player) {
-  io.println("{} has {} hp", p.name, p.health)
+  console.println("{} has {} hp", p.name, p.health)
 }
 
 fn structs() {
@@ -104,15 +104,15 @@ fn structs() {
   hero.position = Vec2{ x: 3.0, y: 4.0 }      // a literal always names its type
   heal(&hero, 5)
   describe(&hero)
-  io.println("distance^2 {}", length_squared(hero.position))
+  console.println("distance^2 {}", length_squared(hero.position))
   copy := hero            // assignment copies the whole struct
   copy.health = 0
-  io.println("copy {} original {} fresh {}", copy.health, hero.health, fresh.health)
+  console.println("copy {} original {} fresh {}", copy.health, hero.health, fresh.health)
   if hero.target == nil {
-    io.println("no target")
+    console.println("no target")
   }
   // A struct passed by name to a literal template prints its fields.
-  io.println("{}", hero.position)
+  console.println("{}", hero.position)
 }
 
 // ------------------------------------------------------------------ Enums ---
@@ -173,12 +173,12 @@ fn grow(s: *Shape) {
 fn enums() {
   c := Color.Green
   op := enums.from_int<Op>(2)                // an integer becomes an enum only here
-  io.println("color tag {} op is Sub {} errno {}", #cast(u32, c), op == .Sub, #cast(i32, Errno.Io))
+  console.println("color tag {} op is Sub {} errno {}", #cast(u32, c), op == .Sub, #cast(i32, Errno.Io))
   circle := Shape.Circle(2.0)
   grow(&circle)
-  io.println("areas {} {}", area(circle), area(.Rect(Vec2{ x: 2.0, y: 3.0 })))
+  console.println("areas {} {}", area(circle), area(.Rect(Vec2{ x: 2.0, y: 3.0 })))
   number: f64 = 1.0
-  io.println("1.0 as bits {}", #bitcast(u64, number)) // same-size numbers only
+  console.println("1.0 as bits {}", #bitcast(u64, number)) // same-size numbers only
 }
 
 // ------------------------------------------------------------ Control flow ---
@@ -186,17 +186,17 @@ fn control() {
   // if needs a bool; no truthiness.
   score := 72
   if score >= 90 {
-    io.println("A")
+    console.println("A")
   } else if score >= 70 {
-    io.println("C")
+    console.println("C")
   } else {
-    io.println("F")
+    console.println("F")
   }
   // Comparisons do not chain: write 0 <= score && score < 100. Mixing & or |
   // with a comparison needs parentheses: (flags & 1) != 0.
   flags: u32 = 5
   if 0 <= score && score < 100 && (flags & 1) != 0 {
-    io.println("in range, odd flags")
+    console.println("in range, odd flags")
   }
   // for over a half-open range; ..= includes the end. A literal range counts
   // in the type its variable first meets (usize here, from total).
@@ -256,7 +256,7 @@ fn control() {
     doubled := n * 2
     _ = doubled
   }
-  io.println("control {} {} {} {}", total, n, found, kind)
+  console.println("control {} {} {} {}", total, n, found, kind)
 }
 
 // ------------------------------------------------------- Arrays and slices ---
@@ -283,7 +283,7 @@ fn arrays() {
     p.* *= 2
   }
   // middle sees the doubled values: a slice shares the array's storage.
-  io.println("len {} sum {} middle {} index {}", primes.len, sum(primes[..]), sum(middle),
+  console.println("len {} sum {} middle {} index {}", primes.len, sum(primes[..]), sum(middle),
     index_of(primes[..], 14))
   // Indexing is bounds-checked: primes[9] panics with index.ok.
 }
@@ -304,7 +304,7 @@ fn memory() {
   // #slice makes a slice from a pointer and a count you vouch for.
   run := #slice(&scores[0], 2)
   run[1] = 1
-  io.println("memory {} {} {} {} {}", p.name, p.health, scores[0], scores[1], bytes[3])
+  console.println("memory {} {} {} {} {}", p.name, p.health, scores[0], scores[1], bytes[3])
 }
 
 // ---------------------------------------------------- Failure is a value ---
@@ -314,12 +314,12 @@ fn memory() {
 fn read_config(arena: *mem.Arena) {
   text := files.read_all(arena, "does-not-exist.conf", 1 << 20) catch err {
     case err {
-      .NotFound => { io.println("config missing") }
-      _ => { io.println("config unreadable: {}", err) }
+      .NotFound => { console.println("config missing") }
+      _ => { console.println("config unreadable: {}", err) }
     }
     return
   }
-  io.println("config {} bytes", text.len)
+  console.println("config {} bytes", text.len)
 }
 
 // ---------------------------------------------------------------- Defer ---
@@ -329,7 +329,7 @@ fn read_config(arena: *mem.Arena) {
 // panic.set_handler runs one function before the panic reports and exits,
 // for logs or crash reports.
 fn crash_report(message: []const u8) {
-  io.eprintln("crash: {}", message)
+  console.eprintln("crash: {}", message)
 }
 
 fn cleanup() {
@@ -389,7 +389,7 @@ fn generics() {
       inside = value
     }
   }
-  io.println("generics {} {} {} {} {}", largest(ints[..]), largest(floats[..]),
+  console.println("generics {} {} {} {} {}", largest(ints[..]), largest(floats[..]),
     zeroed<u16>(), flipped.first, inside)
 }
 
@@ -409,7 +409,7 @@ struct Button {
 
 fn functions() {
   b := Button{ on_click: double }
-  io.println("functions {} {}", apply(double, 5), b.on_click(21))
+  console.println("functions {} {}", apply(double, 5), b.on_click(21))
 }
 
 // ------------------------------------------------- Variadics and any ---
@@ -435,7 +435,7 @@ fn kind_of(value: any) []const u8 {
 
 fn variadics() {
   // Literals boxed into any take default types: i32, f64, []const u8.
-  io.println("variadics {} {} {} {}", total(1, 2, 3), kind_of(5), kind_of("hi"),
+  console.println("variadics {} {} {} {}", total(1, 2, 3), kind_of(5), kind_of("hi"),
     kind_of(Vec2{ x: 1.0, y: 2.0 }))
 }
 
@@ -457,11 +457,11 @@ fn collections() {
   }
   ada := map.get(&counts, "ada")          // a pointer, or nil when absent
   if ada != nil {
-    io.println("ada appears {} times", ada.*)
+    console.println("ada appears {} times", ada.*)
   }
   it := map.walk(&counts)
   for map.next(&it) {
-    io.println("  {} -> {}", it.entry.key, it.entry.value)
+    console.println("  {} -> {}", it.entry.key, it.entry.value)
   }
 }
 
@@ -472,7 +472,7 @@ fn collections() {
 
 fn layout() {
   info := #typeof(Player)
-  io.println("layout {} {} {}", info.name, #sizeof(Player), #alignof(Player))
+  console.println("layout {} {} {}", info.name, #sizeof(Player), #alignof(Player))
 }
 
 // ---------------------------------------------------- Foreign functions ---
@@ -480,11 +480,11 @@ fn layout() {
 // extern fn c_puts "puts"(text: *const u8) i32
 
 // ------------------------------------------------------------------ main ---
-// io.println prints to stdout and returns nothing. io.println_to(writer, ...)
+// console.println prints to stdout and returns nothing. io.println_to(writer, ...)
 // returns the result, and a discarded result is written _ = so it shows.
 fn main() {
   panic.set_handler(crash_report)
-  io.println("{} {}", Greeting, add(ScreenWidth, 1))
+  console.println("{} {}", Greeting, add(ScreenWidth, 1))
   numbers()
   structs()
   enums()
@@ -495,7 +495,7 @@ fn main() {
   read_config(arena)
   mem.arena_release(arena)
   cleanup()
-  io.println("counter after defers {}", global_counter)
+  console.println("counter after defers {}", global_counter)
   generics()
   functions()
   variadics()
@@ -503,5 +503,5 @@ fn main() {
   layout()
   board[0] = 1
   grid: Grid = board
-  io.println("grid {} width {}", grid[0], #cast(f64, #cast(Meters, 2.5)))
+  console.println("grid {} width {}", grid[0], #cast(f64, #cast(Meters, 2.5)))
 }

@@ -131,6 +131,9 @@ static bool compact_extent(CompactNode n, const DynSource *s, DynAstProgram *a, 
       if (s->text[i] == '.' || (!hex && (s->text[i] == 'e' || s->text[i] == 'E'))) return false;
     bool ok; *value = parse_uint(p, s, &ok); return ok;
   }
+  if (compact_kind(n) == EXP_CHAR) {
+    return parse_char(compact_span(n), s, value);
+  }
   if (compact_kind(n) == EXP_NAME) {
     for (CompactNode scope = compact_parent(n); !compact_null(scope); scope = compact_parent(scope)) {
       if (!dyn_work_step(&s->context, 1)) return false;
@@ -862,9 +865,7 @@ static void compact_case(CompactNode n, const DynSource *s, DynAstProgram *a,
             .span = compact_span(p), .first = DYN_NO_EXPR, .last = DYN_NO_EXPR};
         uint16_t pk = compact_kind(p);
         DynType named = DYN_TYPE_ERROR;
-        if (pk == EXP_NAME || pk == EXP_GENERIC_TYPE)
-          named = compact_case_type(p, s, a);
-        else if (!arm.pointer_binding && arm.pattern_count == 0 && pk == EXP_FIELD)
+        if (pk == EXP_NAME || pk == EXP_GENERIC_TYPE || pk == EXP_FIELD)
           named = compact_case_type(p, s, a);
         if (named != DYN_TYPE_ERROR) {
           /* A named type is a type pattern: Point(p) => on any, or FsErr(e) => on A | B. */

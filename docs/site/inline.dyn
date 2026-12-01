@@ -112,7 +112,7 @@ fn parse_link(text: []const u8, start: usize) Link {
   if k >= text.len { return Link{} }
   destination := bytes.trim(text[j + 2..k])
   // A title after the target is not shown.
-  space := bytes.find_byte(destination, ' ')
+  space := bytes.find_byte(destination, ' ') catch destination.len
   destination = destination[..space]
   if destination.len >= 2 && destination[0] == '<' && destination[destination.len - 1] == '>' {
     destination = destination[1..destination.len - 1]

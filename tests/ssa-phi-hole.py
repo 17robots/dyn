@@ -9,7 +9,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 use "heap/mem"
 
 fn main() {
@@ -24,7 +24,7 @@ fn main() {
       e += xs[i] * 0.001
     }
   }
-  io.println("{}", #cast(i64, e))
+  console.println("{}", #cast(i64, e))
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-phi-hole-') as directory:

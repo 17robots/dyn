@@ -1,4 +1,5 @@
-use "heap/io"
+use "core/io"
+use "std/console"
 use compute "vendor/vulkan/compute"
 
 // tests/vulkan-compute.py: c[i] = a[i] * b[i] + i on the GPU (or lavapipe)
@@ -9,11 +10,11 @@ const Count: usize = 4096
 fn main() {
   gpu: compute.Gpu
   compute.open(&gpu) catch err {
-    io.println("no vulkan device: {}", io.text(err))
+    console.println("no vulkan device: {}", io.text(err))
     return
   }
   defer compute.close(&gpu)
-  io.println("device {} type {}", compute.name(&gpu), compute.device_type(&gpu))
+  console.println("device {} type {}", compute.name(&gpu), compute.device_type(&gpu))
   size := #cast(u64, Count * 4)
   a := compute.buffer(&gpu, size) catch { #panic("buffer a") }
   b := compute.buffer(&gpu, size) catch { #panic("buffer b") }
@@ -40,7 +41,7 @@ fn main() {
     }
   }
   results := compute.floats(&c)
-  io.println("dispatched {} invocations: c[1] {} c[4095] {}, {} wrong", Count, results[1], results[4095], wrong)
+  console.println("dispatched {} invocations: c[1] {} c[4095] {}, {} wrong", Count, results[1], results[4095], wrong)
   compute.destroy_kernel(&gpu, &kernel)
   compute.destroy_buffer(&gpu, &a)
   compute.destroy_buffer(&gpu, &b)

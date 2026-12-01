@@ -71,16 +71,16 @@ fn main() {
   if pair[1].a != 5 || pair[1].d != 8 { #panic("snapshot alias") }
 }
 """,
-    'wide-memory': '''use "heap/io"
+    'wide-memory': '''use "std/console"
 big: i64 = -7234210387
 small: i32 = -5
 bytes: [4]i8 = [-1, 2, -3, 4]
 halves: [2]i16 = [-30000, 30000]
 fn main() {
-  io.println("{} {} {} {} {}", big, small, bytes[0] + bytes[2], halves[0], #cast(u64, (-(big + 1))))
+  console.println("{} {} {} {} {}", big, small, bytes[0] + bytes[2], halves[0], #cast(u64, (-(big + 1))))
 }
 ''',
-    'large-frame': '''use "heap/io"
+    'large-frame': '''use "std/console"
 seed: u8 = initial()
 fn initial() u8 { return 120 }
 fn main() {
@@ -88,10 +88,10 @@ fn main() {
   index: usize = 0
   for index < 6000 { text[index] = seed + #cast(u8, (index % 7))
   index += 1 }
-  io.println("{} {} {}", text[0], text[4100], text[5999])
+  console.println("{} {} {}", text[0], text[4100], text[5999])
 }
 ''',
-    'struct-values': '''use "heap/io"
+    'struct-values': '''use "std/console"
 struct Mixed { a: i32, b: u8, flag: bool, scale: f64, small: f32, wide: i64 }
 struct Point { x: i64, y: i64 }
 points: [64]Point
@@ -108,11 +108,11 @@ fn main() {
   copy.a = 3
   m = mix(m, 2)
   partial := Mixed{b: 7, wide: -9}
-  io.println("{} {} {} {} {} {} {} {}", total, m.a, m.b, m.flag, m.scale, m.small, m.wide, copy.a)
-  io.println("{} {} {} {}", partial.a, partial.b, partial.flag, partial.wide)
+  console.println("{} {} {} {} {} {} {} {}", total, m.a, m.b, m.flag, m.scale, m.small, m.wide, copy.a)
+  console.println("{} {} {} {}", partial.a, partial.b, partial.flag, partial.wide)
 }
 ''',
-    'unroll-jam': '''use "heap/io"
+    'unroll-jam': '''use "std/console"
 a: [1024]f64
 b: [1024]f64
 c: [1024]f64
@@ -153,10 +153,10 @@ fn main() {
   total: f64 = 0.0
   for value in c { total += value }
   for value in e { total += value }
-  io.println("{} {} {}", total, small, c[100])
+  console.println("{} {} {}", total, small, c[100])
 }
 ''',
-    'accumulate': '''use "heap/io"
+    'accumulate': '''use "std/console"
 fn fib(n: u64) u64 {
   if n < 2 { return n }
   return fib(n - 1) + fib(n - 2)
@@ -180,12 +180,12 @@ fn grow(n: u64) u64 {
   return grow(n - 1) + 6148914691236517205
 }
 fn main() {
-  io.println("{} {} {} {} {}", fib(30), weighted(50, 7), signed(20), noisy(40), count)
-  io.println("{}", grow(2))
-  io.println("{}", grow(4))
+  console.println("{} {} {} {} {}", fib(30), weighted(50, 7), signed(20), noisy(40), count)
+  console.println("{}", grow(2))
+  console.println("{}", grow(4))
 }
 ''',
-    'jump-tables': '''use "heap/io"
+    'jump-tables': '''use "std/console"
 enum Key { Up, Down, Left, Right, Enter, Escape, Tab }
 fn pick(x: i64) i64 {
   case x {
@@ -222,10 +222,10 @@ fn main() {
   for i: isize in -3..12 { total = total * 7 + pick(#cast(i64, i)) }
   for c in 60..75 { total += #cast(i64, letter(#cast(u8, c))) * #cast(i64, c) }
   total += key(Key.Up) + key(Key.Enter) * 10 + key(Key.Tab) * 100
-  io.println("{}", total)
+  console.println("{}", total)
 }
 ''',
-    'stack-arguments': '''use "heap/io"
+    'stack-arguments': '''use "std/console"
 struct Pair { a: i64, b: f64 }
 struct Wide { a: i64, b: i64, c: i64 }
 fn many(a: i64, b: i8, c: i64, d: u16, e: i64, f: i32, g: i64, h: u8, i: i64, j: i8, k: f32, l: f64, m: Pair, n: Wide) f64 {
@@ -237,7 +237,7 @@ fn floats(a: f64, b: f64, c: f64, d: f64, e: f64, f: f64, g: f64, h: f64, i: f32
 fn main() {
   x := many(1, -2, 3, 4, 5, -6, 7, 8, 9, -10, 1.5, 2.25, Pair{a: 11, b: 0.5}, Wide{a: 12, b: 13, c: 14})
   y := floats(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.5, 10.0, 11.5)
-  io.println("{} {}", #cast(i64, (x * 4.0)), #cast(i64, (y * 2.0)))
+  console.println("{} {}", #cast(i64, (x * 4.0)), #cast(i64, (y * 2.0)))
 }
 ''',
 }

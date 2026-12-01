@@ -3,8 +3,8 @@
 use "core/bytes"
 use "heap/container/array"
 use "heap/container/map"
-use "heap/fmt"
-use "heap/io"
+use "core/fmt"
+use "std/console"
 use "heap/mem"
 use "core/sort"
 use "heap/strings"
@@ -78,14 +78,14 @@ fn print_table(title: []const u8, table: []const Row) {
   line := fmt.buffer(storage[..])
   pad_right(&line, title, 16)
   fmt.write(&line, "  count      amount")
-  io.println("{}", fmt.bytes(&line))
+  console.println("{}", fmt.bytes(&line))
   everything: Total
   for row in table {
     fmt.clear(&line)
     pad_right(&line, row.name, 16)
     fmt.write_u64_width(&line, row.total.count, 7, ' ')
     pad_left_cents(&line, row.total.amount, 12)
-    io.println("{}", fmt.bytes(&line))
+    console.println("{}", fmt.bytes(&line))
     everything.amount += row.total.amount
     everything.count += row.total.count
   }
@@ -97,7 +97,7 @@ fn print_table(title: []const u8, table: []const Row) {
   if fmt.overflowed(&line) {
     #panic("a table line is longer than its buffer")
   }
-  io.println("{}", fmt.bytes(&line))
+  console.println("{}", fmt.bytes(&line))
 }
 
 fn print_sorted(title: []const u8, totals: *const map.Map<[]const u8, Total>, arena: *mem.Arena, less: fn(Row, Row) bool) {

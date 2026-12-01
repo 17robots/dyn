@@ -1,4 +1,4 @@
-use "heap/io"
+use "std/console"
 use "./drivers"
 
 const Limit: u32 = 3
@@ -11,5 +11,5 @@ fn main() {
   table[3] = 9
   far = Limit
   drivers.poke()
-  io.println("marker {x} table {} buffer {} far {}", marker[1], table[3], drivers.count(), far)
+  console.println("marker {x} table {} buffer {} far {}", marker[1], table[3], drivers.count(), far)
 }

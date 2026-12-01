@@ -2,7 +2,7 @@ use bytes "core/bytes"
 use gzip "heap/compress/gzip"
 use files "std/fs"
 use hash "core/hash"
-use io "heap/io"
+use io "core/io"
 use mem "heap/mem"
 use paths "heap/path"
 use sorting "core/sort"
@@ -75,9 +75,9 @@ const MimeTypes: [36]MimeType = [
 // Content type for a file name by its extension, ASCII case-insensitive:
 // "app.CSS" is text/css. Unknown extensions are application/octet-stream.
 pub fn content_type(name: []const u8) []const u8 {
-  dot := bytes.find_last_byte(name, '.')
-  slash := bytes.find_last_byte(name, '/')
-  if dot == name.len || (slash != name.len && slash > dot) { return "application/octet-stream" }
+  dot := bytes.find_last_byte(name, '.') catch { return "application/octet-stream" }
+  slash := bytes.find_last_byte(name, '/') catch name.len
+  if slash != name.len && slash > dot { return "application/octet-stream" }
   extension := name[dot + 1..]
   for item in MimeTypes {
     if bytes.equal_ascii_fold(item.extension, extension) { return item.content_type }
@@ -216,9 +216,9 @@ pub fn accepts_encoding(request: *const Request, coding: []const u8) bool {
   rest := header.value
   wildcard := false
   for rest.len > 0 {
-    end := bytes.find_byte(rest, ',')
+    end := bytes.find_byte(rest, ',') catch rest.len
     item := trim_ows(rest[..end])
-    semicolon := bytes.find_byte(item, ';')
+    semicolon := bytes.find_byte(item, ';') catch item.len
     name := trim_ows(item[..semicolon])
     allowed := true
     if semicolon < item.len {
@@ -255,7 +255,7 @@ pub fn etag_matches(request: *const Request, etag: []const u8) bool {
   }
   rest := header.value
   for rest.len > 0 {
-    end := bytes.find_byte(rest, ',')
+    end := bytes.find_byte(rest, ',') catch rest.len
     item := trim_ows(rest[..end])
     if bytes.starts_with(item, "W/") {
       item = item[2..]
@@ -289,12 +289,11 @@ pub fn byte_range(request: *const Request, length: usize) ByteRange!io.IoErr {
   header := find_header(request, "Range")
   if !header.found { fail .NotFound }
   value := trim_ows(header.value)
-  if value.len < 7 || !bytes.equal_ascii_fold(value[..6], "bytes=") || bytes.find_byte(value, ',') != value.len {
+  if value.len < 7 || !bytes.equal_ascii_fold(value[..6], "bytes=") || bytes.contains(value, ",") {
     fail .NotFound
   }
   spec := trim_ows(value[6..])
-  dash := bytes.find_byte(spec, '-')
-  if dash == spec.len { fail .NotFound }
+  dash := bytes.find_byte(spec, '-') catch { fail .NotFound }
   first_text := trim_ows(spec[..dash])
   last_text := trim_ows(spec[dash + 1..])
   if first_text.len == 0 {

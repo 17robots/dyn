@@ -20,7 +20,7 @@ int dyn_test_send_key(Display *d, Window w, unsigned long sym, unsigned int stat
  int r=XSendEvent(d,w,False,pressed?KeyPressMask:KeyReleaseMask,&e); XSync(d,False); return r;
 }''')
  subprocess.run(['cc','-fno-stack-protector','-c',str(p/'send.c'),'-o',str(p/'send.o')],check=True)
- (p/'main.dyn').write_text('''use io "heap/io"
+ (p/'main.dyn').write_text('''use io "core/io"
 use window "vendor/window"
 // The kinds of failure these fixtures meet; Ok when a call worked.
 enum Kind { Ok, NotFound, PermissionDenied, AlreadyExists, InvalidInput, WouldBlock, Interrupted, Unsupported, Capacity, System }

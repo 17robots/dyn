@@ -10,10 +10,10 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = r'''use mem "heap/mem"
 use "core/slice"
-use fmt "heap/fmt"
-use builder "heap/bytes/builder"
+use fmt "core/fmt"
+use builder "heap/strings"
 use process "std/process"
-use io "heap/io"
+use io "core/io"
 use watch "std/fs/watch"
 fn check(ok: bool, message: []const u8) {
   if !ok {

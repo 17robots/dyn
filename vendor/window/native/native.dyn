@@ -5,7 +5,7 @@ pub type EventKind = ordered.Kind
 use mem "heap/mem"
 use c "heap/c"
 use utf8 "core/unicode/utf8"
-use io "heap/io"
+use io "core/io"
 use ui "heap/ui"
 use box "heap/ui/box"
 #link("dyn_window")

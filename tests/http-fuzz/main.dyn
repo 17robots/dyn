@@ -3,9 +3,10 @@
 // violation; debug builds also panic on any out-of-bounds access. The first
 // argument scales the case count.
 use "core/bytes"
-use "heap/fmt"
-use "heap/html"
-use "heap/io"
+use "core/fmt"
+use "core/html"
+use "core/io"
+use "std/console"
 use "std/net/http"
 use "core/parse"
 use "std/process"
@@ -72,8 +73,7 @@ fn capture_write(data: rawptr, source: []const u8) usize!io.IoErr {
 // writing anything, or the head has exactly the expected line count: request
 // data can never add a header line.
 fn header_injection(context: rawptr, input: []const u8) bool {
-  split := bytes.find_byte(input, ':')
-  if split == input.len { return true }
+  split := bytes.find_byte(input, ':') catch { return true }
   capture := Capture{}
   response := http.Response{ output: io.Writer{ data: &capture, write: capture_write } }
   headers: [1]http.Header = [http.Header{ name: input[..split], value: input[split + 1..] }]
@@ -118,11 +118,11 @@ fn run(name: []const u8, cases: usize, corpus: []const []const u8, predicate: fn
   work: [2048]u8
   result := testing.fuzz(testing.FuzzOptions{ seed: 20261110, cases: cases, shrink_checks: 20000 }, corpus, work[..], predicate, nil)
   if !result.passed {
-    io.eprintln("fuzz failure in {}", name)
+    console.eprintln("fuzz failure in {}", name)
     storage: [8 * 1024]u8
     quoted := fmt.buffer(storage[..])
     fmt.write_quoted(&quoted, result.example)
-    io.eprintln("example: {}", fmt.bytes(&quoted))
+    console.eprintln("example: {}", fmt.bytes(&quoted))
     #panic("fuzz property failed")
   }
 }
@@ -153,5 +153,5 @@ fn main() {
   run("headers", cases, headers[..], header_injection)
   texts: [2][]const u8 = ["<script>alert('x')</script>", "a & \"b\""]
   run("escaping", cases, texts[..], escaping)
-  io.println("ok")
+  console.println("ok")
 }

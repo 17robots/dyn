@@ -1,4 +1,4 @@
-use "heap/io"
+use "std/console"
 use mem "heap/mem"
 use fs "std/fs"
 use process "std/process"
@@ -48,7 +48,7 @@ fn u64_at(at: usize) usize {
 }
 
 fn fail_with(text: []const u8) {
-  io.println("loader: {}", text)
+  console.println("loader: {}", text)
   #panic("the library did not load")
 }
 
@@ -154,7 +154,7 @@ fn relocate(mapping: *const Mapping, table: usize, size: usize) {
     } else if kind == 6 || kind == 7 || kind == 1025 || kind == 1026 || kind == 1 || kind == 257 {
       place.* = symbol_value(mapping, info >> 32) + addend
     } else {
-      io.println("loader: relocation type {}", kind)
+      console.println("loader: relocation type {}", kind)
       fail_with("unsupported relocation")
     }
   }
@@ -175,7 +175,7 @@ fn find(mapping: *const Mapping, name: []const u8) usize {
       return mapping.base + u64_at(entry + 8)
     }
   }
-  io.println("loader: no symbol {}", name)
+  console.println("loader: no symbol {}", name)
   #panic("missing symbol")
 }
 
@@ -264,7 +264,7 @@ fn c_text(at: *const u8) []const u8 {
 }
 
 fn fake_log(priority: i32, tag: *const u8, text: *const u8) i32 {
-  io.println("log {} {}: {}", priority, c_text(tag), c_text(text))
+  console.println("log {} {}: {}", priority, c_text(tag), c_text(text))
   return 1
 }
 
@@ -351,13 +351,13 @@ fn run_activity(mapping: *const Mapping) {
   start(&activity)
   window_created := #cast(fn(*Activity, rawptr), callbacks.slots[7])
   window_created(&activity, #cast(rawptr, &fake_window))
-  io.println("window format {} posted {} pixels {x} {x} {x} {x} {x}", window_format, posted, pixels[0], pixels[2], pixels[3], pixels[4], pixels[6])
+  console.println("window format {} posted {} pixels {x} {x} {x} {x} {x}", window_format, posted, pixels[0], pixels[2], pixels[3], pixels[4], pixels[6])
   queue_created := #cast(fn(*Activity, rawptr), callbacks.slots[11])
   queue_created(&activity, #cast(rawptr, &fake_queue))
   if looper_callback == nil { fail_with("the queue was not attached") }
   events_left = 1
   stay := looper_callback(-1, 1, looper_data)
-  io.println("looper {} handled {} finished {}", stay, event_handled, finished)
+  console.println("looper {} handled {} finished {}", stay, event_handled, finished)
   destroy := #cast(fn(*Activity), callbacks.slots[5])
   destroy(&activity)
 }
@@ -401,10 +401,10 @@ fn main() {
   on_load := #cast(fn(rawptr, rawptr) i32, find(&mapping, "JNI_OnLoad"))
   add := #cast(fn(rawptr, rawptr, i32, i32) i32, find(&mapping, "Java_dyn_example_Native_add"))
   greet := #cast(fn(rawptr, rawptr, rawptr) rawptr, find(&mapping, "Java_dyn_example_Native_greet"))
-  io.println("JNI_OnLoad 0x{x}", on_load(nil, nil))
-  io.println("add {}", add(env, nil, 2, 40))
+  console.println("JNI_OnLoad 0x{x}", on_load(nil, nil))
+  console.println("add {}", add(env, nil, 2, 40))
   name := JavaString{ bytes: "Android" }
   reply := greet(env, nil, #cast(rawptr, &name))
   if reply == nil { fail_with("greet returned null") }
-  io.println("greet {}", #cast(*const JavaString, reply).bytes)
+  console.println("greet {}", #cast(*const JavaString, reply).bytes)
 }

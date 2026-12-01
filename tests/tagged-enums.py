@@ -18,7 +18,7 @@ RUNNERS = {None: [], 'aarch64-linux': ['qemu-aarch64'], 'riscv64-linux': ['qemu-
 REJECTED = {
     'explicit value': ('enum E { Null, A(i32) = 4 }\nfn main() {\n}\n', 'payloads cannot set variant values'),
     'cast': ('enum E { Null, A(i32) }\nfn main() {\n  _ = #cast(E, 1)\n}\n', 'cast'),
-    'equality': ('enum E { Null, A(i32) }\nfn f(e: E) bool {\n  return e == E.Null\n}\nfn main() {\n  _ = f(E.Null)\n}\n', ''),
+    'equality': ('enum E { Null, A(i32) }\nfn f(a: E, b: E) bool {\n  return a == b\n}\nfn main() {\n  _ = f(E.Null, E.A(1))\n}\n', ''),
 }
 with tempfile.TemporaryDirectory(prefix='dyn-tagged-') as temporary:
     for target, runner in RUNNERS.items():

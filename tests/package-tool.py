@@ -72,8 +72,8 @@ def main():
         digest = make_archive('LOUD')
         app = work / 'app'
         app.mkdir()
-        (app / 'main.dyn').write_text('use "heap/io"\nuse greet "deps/greet"\nuse shout "deps/shout"\n\n'
-                                      'fn main() {\n  io.println("{} {}", greet.hello(), shout.shout())\n}\n')
+        (app / 'main.dyn').write_text('use "core/io"\nuse "std/console"\nuse greet "deps/greet"\nuse shout "deps/shout"\n\n'
+                                      'fn main() {\n  console.println("{} {}", greet.hello(), shout.shout())\n}\n')
         manifest = app / 'dyn.dcf'
         manifest.write_text(f'dependencies {{\n  greet {{ git = "../greet", rev = "v1" }}\n'
                             f'  shout {{ archive = "file://{archive}", sha256 = "{digest}" }}\n}}\n')
@@ -158,7 +158,7 @@ def main():
         assert dyn('run', '.').stdout == 'v2 LOUD\n'
         # Removing a dependency drops it from the lock.
         manifest.write_text('dependencies {\n  greet { git = "../greet" }\n}\n')
-        (app / 'main.dyn').write_text('use "heap/io"\nuse greet "deps/greet"\n\nfn main() {\n  io.println(greet.hello())\n}\n')
+        (app / 'main.dyn').write_text('use "std/console"\nuse greet "deps/greet"\n\nfn main() {\n  console.println(greet.hello())\n}\n')
         dyn('get')
         assert 'shout' not in (app / 'dyn.lock').read_text()
 

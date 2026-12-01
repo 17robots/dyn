@@ -94,17 +94,17 @@ TREE = ('', [('#address-cells', cells(2)), ('#size-cells', cells(2)), ('compatib
     ]),
 ])
 
-HOST = '''use "heap/io"
+HOST = '''use "std/console"
 use fdt "core/embedded/fdt"
 
 const Blob: []const u8 = #load("tree.dtb")
 
 fn show(tree: *const fdt.Tree, path: []const u8) {
   node := fdt.find(tree, path) catch err {
-    io.println("{} missing", path)
+    console.println("{} missing", path)
     return
   }
-  io.println("{} is {} at depth {} cells {} {}", path, node.name, node.depth, node.address_cells, node.size_cells)
+  console.println("{} is {} at depth {} cells {} {}", path, node.name, node.depth, node.address_cells, node.size_cells)
 }
 
 fn third_missing(tree: *const fdt.Tree, timer: fdt.Node) bool {
@@ -114,10 +114,10 @@ fn third_missing(tree: *const fdt.Tree, timer: fdt.Node) bool {
 
 fn main() {
   tree := fdt.read(Blob) catch { #panic("read") }
-  io.println("boot cpu {} size {}", tree.boot_cpu, fdt.size(&tree))
+  console.println("boot cpu {} size {}", tree.boot_cpu, fdt.size(&tree))
   root := fdt.root(&tree)
   model := fdt.property_string(&tree, root, "model") catch "?"
-  io.println("model {}", model)
+  console.println("model {}", model)
   show(&tree, "/")
   show(&tree, "/soc/serial@1000")
   show(&tree, "/soc/serial")
@@ -127,35 +127,35 @@ fn main() {
   show(&tree, "/soc/serial@2000")
   uart := fdt.find_compatible(&tree, "ns16550a") catch { #panic("uart") }
   base := fdt.reg(&tree, uart, 0) catch { #panic("reg") }
-  io.println("uart {} at {x} size {x}", uart.name, base.address, base.size)
+  console.println("uart {} at {x} size {x}", uart.name, base.address, base.size)
   timer := fdt.find(&tree, "/soc/timer") catch { #panic("timer") }
   second := fdt.reg(&tree, timer, 1) catch { #panic("timer reg") }
-  io.println("timer second {x} {x}", second.address, second.size)
-  io.println("timer third {}", third_missing(&tree, timer))
+  console.println("timer second {x} {x}", second.address, second.size)
+  console.println("timer third {}", third_missing(&tree, timer))
   cpu := fdt.find(&tree, "/cpus/cpu@1") catch { #panic("cpu") }
   id := fdt.reg(&tree, cpu, 0) catch { #panic("cpu reg") }
-  io.println("cpu {} riscv {} arm {}", id.address, fdt.is_compatible(&tree, cpu, "riscv"),
+  console.println("cpu {} riscv {} arm {}", id.address, fdt.is_compatible(&tree, cpu, "riscv"),
              fdt.is_compatible(&tree, cpu, "arm"))
   for i in 0..4 {
     range := fdt.memory(&tree, i) catch {
-      io.println("memory {} none", i)
+      console.println("memory {} none", i)
       break
     }
-    io.println("memory {} {x} {x}", i, range.address, range.size)
+    console.println("memory {} {x} {x}", i, range.address, range.size)
   }
   for i in 0..3 {
     entry := fdt.reservation(&tree, i) catch {
-      io.println("memreserve {} none", i)
+      console.println("memreserve {} none", i)
       break
     }
-    io.println("memreserve {} {x} {x}", i, entry.address, entry.size)
+    console.println("memreserve {} {x} {x}", i, entry.address, entry.size)
   }
   for i in 0..3 {
     entry := fdt.reserved(&tree, i) catch {
-      io.println("reserved {} none", i)
+      console.println("reserved {} none", i)
       break
     }
-    io.println("reserved {} {x} {x}", i, entry.address, entry.size)
+    console.println("reserved {} {x} {x}", i, entry.address, entry.size)
   }
   state := fdt.walk(&tree)
   names := 0
@@ -164,7 +164,7 @@ fn main() {
     if state.ended { break }
     names += 1
   }
-  io.println("{} nodes failed {}", names, state.failed)
+  console.println("{} nodes failed {}", names, state.failed)
 }
 '''
 
@@ -193,7 +193,7 @@ reserved 2 none
 13 nodes failed false
 '''
 
-BOOT = '''use "heap/io"
+BOOT = '''use "std/console"
 use fdt "core/embedded/fdt"
 
 extern boot_dtb "dyn_boot_dtb": usize
@@ -203,7 +203,7 @@ fn main() {
   ram := fdt.memory(&tree, 0) catch { #panic("no memory") }
   uart := fdt.find_compatible(&tree, "ns16550a") catch { #panic("no uart") }
   base := fdt.reg(&tree, uart, 0) catch { #panic("no reg") }
-  io.println("ram {x} {x} uart {x}", ram.address, ram.size, base.address)
+  console.println("ram {x} {x} uart {x}", ram.address, ram.size, base.address)
 }
 '''
 
@@ -226,7 +226,7 @@ with tempfile.TemporaryDirectory() as directory:
     # Malformed blobs.
     bad = host / 'bad'
     bad.mkdir()
-    (bad / 'main.dyn').write_text('''use "heap/io"
+    (bad / 'main.dyn').write_text('''use "std/console"
 use fdt "core/embedded/fdt"
 
 const Magic: []const u8 = #load("magic.dtb")
@@ -245,9 +245,9 @@ fn find_fails(blob: []const u8, want: fdt.FdtErr) bool {
 }
 
 fn main() {
-  io.println("magic {}", read_fails(Magic, fdt.FdtErr.BadHeader))
-  io.println("cut {}", read_fails(Cut, fdt.FdtErr.Malformed))
-  io.println("token {}", find_fails(Token, fdt.FdtErr.Malformed))
+  console.println("magic {}", read_fails(Magic, fdt.FdtErr.BadHeader))
+  console.println("cut {}", read_fails(Cut, fdt.FdtErr.Malformed))
+  console.println("token {}", find_fails(Token, fdt.FdtErr.Malformed))
 }
 ''')
     (bad / 'magic.dtb').write_bytes(b'\0' * 4 + blob[4:])

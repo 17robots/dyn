@@ -291,7 +291,14 @@ static uint32_t src_case(Parser *p) {
         break;
       }
     }
-    expect(p, "=>"); append(p, &af, &al, src_block(p));
+    expect(p, "=>");
+    if (is(p, "{")) {
+      append(p, &af, &al, src_block(p));
+    } else {
+      uint32_t sbegin = p->token.start;
+      uint32_t single = src_statement(p);
+      append(p, &af, &al, src_node(p, SRC_BLOCK, sbegin, src_end(p, single, sbegin), single));
+    }
     append(p, &first, &last, mark(p, src_node(p, SRC_CASE_ARM, begin, src_end(p, al, begin), af),
         (wildcard ? EXP_WILDCARD : 0) | (pointer ? EXP_POINTER_BINDING : 0)));
     if (is(p, ",")) fail(p, p->token.start, "case arms are not separated by commas");
@@ -739,7 +746,7 @@ static uint32_t src_declaration(Parser *p) {
   else if (!public && is(p, "#assert")) child = src_assert(p);
   else if (!public && (is(p, "import") || is(p, "package")) &&
            (src_peek(p).kind == NAME || src_peek(p).kind == STRING)) {
-    fail(p, p->token.start, "Dyn imports a module with use, as in use \"heap/io\"");
+    fail(p, p->token.start, "Dyn imports a module with use, as in use \"std/console\"");
     child = NONE;
   } else if (p->token.kind == NAME && src_peek(p).kind == END) {
     /* A dangling declaration name is the offending token, not the empty

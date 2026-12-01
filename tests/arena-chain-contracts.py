@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve()
 SOURCE = r'''use "heap/mem"
 use "core/slice"
-use "heap/io"
+use "std/console"
 fn check(ok: bool, message: []const u8) {
   if !ok { #panic(message) }
 }
@@ -137,7 +137,7 @@ fn main() {
   chain()
   zero_sized()
   buffers()
-  io.println("ARENA CHAIN PASS")
+  console.println("ARENA CHAIN PASS")
 }
 '''
 

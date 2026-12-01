@@ -11,10 +11,10 @@
 // Run: dyn run examples/07-editor < examples/07-editor/script.txt
 
 use "./stack"
-use "heap/bufio"
+use "core/bufio"
 use "core/bytes"
 use "heap/container/array"
-use "heap/io"
+use "std/console"
 use "heap/mem"
 use "core/parse"
 use "heap/strings"
@@ -27,10 +27,10 @@ struct Editor {
 }
 
 fn print_document(editor: *const Editor) {
-  io.println("--- {} lines, {} to undo, {} to redo", editor.lines.items.len,
+  console.println("--- {} lines, {} to undo, {} to redo", editor.lines.items.len,
     stack.count(&editor.undo), stack.count(&editor.redo))
   for line, i in editor.lines.items {
-    io.println("{} | {}", i + 1, line)
+    console.println("{} | {}", i + 1, line)
   }
 }
 
@@ -43,7 +43,7 @@ fn perform(editor: *Editor, e: Edit) {
 
 fn step_back(editor: *Editor) {
   if stack.count(&editor.undo) == 0 {
-    io.println("nothing to undo")
+    console.println("nothing to undo")
     return
   }
   popped := stack.pop(&editor.undo)
@@ -53,7 +53,7 @@ fn step_back(editor: *Editor) {
 
 fn step_forward(editor: *Editor) {
   if stack.count(&editor.redo) == 0 {
-    io.println("nothing to redo")
+    console.println("nothing to redo")
     return
   }
   popped := stack.pop(&editor.redo)
@@ -71,7 +71,7 @@ struct Arguments {
 fn arguments(rest: []const u8, wants_line: bool, wants_text: bool) Arguments {
   result := Arguments{ text: rest, valid: true }
   if wants_line {
-    space := bytes.find_byte(rest, ' ')
+    space := bytes.find_byte(rest, ' ') catch rest.len
     number := parse.value<u64>(rest[..space]) catch 0
     if number == 0 { return Arguments{} }
     result.line = #cast(usize, number)
@@ -86,7 +86,7 @@ fn arguments(rest: []const u8, wants_line: bool, wants_text: bool) Arguments {
 
 fn run(editor: *Editor, line: []const u8) {
   text := bytes.trim(line)
-  space := bytes.find_byte(text, ' ')
+  space := bytes.find_byte(text, ' ') catch text.len
   name := text[..space]
   rest: []const u8 = ""
   if space < text.len {
@@ -141,11 +141,11 @@ fn run(editor: *Editor, line: []const u8) {
       return
     }
     _ => {
-      io.println("unknown command: {}", name)
+      console.println("unknown command: {}", name)
       return
     }
   }
-  io.println("cannot {}", text)
+  console.println("cannot {}", text)
 }
 
 fn main() {
@@ -157,10 +157,10 @@ fn main() {
   stack.init(&editor.redo, arena)
 
   input_storage: [4096]u8
-  reader := bufio.reader(io.stdin(), input_storage[..])
+  reader := bufio.reader(console.stdin(), input_storage[..])
   for {
     line := bufio.read_line(&reader) catch err {
-      io.eprintln("editor: {}", err)
+      console.eprintln("editor: {}", err)
       return
     }
     if reader.ended { return }

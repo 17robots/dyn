@@ -259,7 +259,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-mobile-') as directory:
     # #target(os: ...): one file per operating system, one for all of Darwin.
     oses = work / 'oses'
     oses.mkdir()
-    (oses / 'main.dyn').write_text('use io "heap/io"\n\nfn main() {\n  io.println("{} {}", OsName, Family)\n}\n')
+    (oses / 'main.dyn').write_text('use "std/console"\n\nfn main() {\n  console.println("{} {}", OsName, Family)\n}\n')
     for name in ('ios', 'macos', 'android', 'linux'):
         (oses / f'{name}.dyn').write_text(f'#target(os: {name})\nconst OsName: []const u8 = "dyn-os-{name}"\n')
     (oses / 'darwin.dyn').write_text('#target(kernel: darwin)\nconst Family: []const u8 = "dyn-darwin"\n')
@@ -280,11 +280,11 @@ with tempfile.TemporaryDirectory(prefix='dyn-mobile-') as directory:
 
     # 9. No processes on iOS.
     programs = {
-        'env': 'use io "heap/io"\nuse process "std/process"\n\nfn main() {\n'
+        'env': 'use "std/console"\nuse process "std/process"\n\nfn main() {\n'
                '  program := process.start()\n  home := process.environment_or(program.arena, "HOME", "?")\n'
                '  pipe := process.open_pipe(process.PipeOptions{}) catch { return }\n'
                '  process.close_pipe(pipe.input)\n  process.close_pipe(pipe.output)\n'
-               '  io.println("{} {}", program.args.len, home)\n}\n',
+               '  console.println("{} {}", program.args.len, home)\n}\n',
         'spawn': 'use process "std/process"\n\nfn main() {\n  program := process.start()\n'
                  '  argv: [1][]const u8 = ["/bin/true"]\n'
                  '  child := process.spawn(program.arena, "/bin/true", argv[..], process.Options{}) catch { return }\n'

@@ -8,7 +8,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 use "heap/mem"
 
 enum Color { Red, Green, Blue }
@@ -40,10 +40,10 @@ fn main() {
   f := dirty<f64>(arena)
   #init(f)
   pushed := mem.push<Settings>(arena)
-  io.println("{} {} {} {} {} {} {} {} {}", s.size, s.name, s.flags, n.*, a.*[4], t.*.len, c.* == Color.Red, f.*, pushed.size)
+  console.println("{} {} {} {} {} {} {} {} {}", s.size, s.name, s.flags, n.*, a.*[4], t.*.len, c.* == Color.Red, f.*, pushed.size)
   case p.* {
-    Shape.Dot => { io.println("dot") }
-    _ => { io.println("not dot") }
+    Shape.Dot => { console.println("dot") }
+    _ => { console.println("not dot") }
   }
 }
 '''

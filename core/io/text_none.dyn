@@ -1,0 +1,5 @@
+#target(kernel: none)
+
+fn system_text(code: isize) []const u8 {
+  return linux_text(code)
+}

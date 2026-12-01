@@ -33,7 +33,7 @@ for key, suffix in [('PKG_CONFIG_PATH', 'lib/pkgconfig'), ('DYN_LIBRARY_PATH', '
 dyn = str(Path(env.get('DYN', BUILD/'dyn-release')).resolve())
 FIXTURES = {
     'tree-sitter-example': r'''use ts "vendor/tree_sitter"
-use io "heap/io"
+use "std/console"
 use "heap/strings"
 use "core/bytes"
 // Grammar is separate from runtime. This example uses the packaged C grammar.
@@ -72,11 +72,11 @@ fn main() {
   if !ts.node_has_error(ts.root(malformed)) {
     #panic("syntax error missing")
   }
-  io.println("Tree-sitter: parsed, traversed, copied and incrementally reparsed C")
+  console.println("Tree-sitter: parsed, traversed, copied and incrementally reparsed C")
 }
 ''',
     'regex-example': r'''use regex "vendor/pcre2"
-use io "heap/io"
+use "std/console"
 use "core/bytes"
 fn rejected(pattern: regex.Pattern, data: regex.MatchData, subject: []const u8, start: usize) bool {
   _ = regex.match(pattern, data, subject, start) catch { return true }
@@ -138,11 +138,11 @@ fn main() {
   if !capture_missing(unicode_data, 1) {
     #panic("unset capture")
   }
-  io.println("PCRE2: captured ada; no-match and invalid pattern handled")
+  console.println("PCRE2: captured ada; no-match and invalid pattern handled")
 }
 ''',
     'lua-example': r'''use "vendor/lua"
-use io "heap/io"
+use "std/console"
 use "core/bytes"
 fn executes(state: lua.State, source: []const u8) bool {
   lua.execute(state, source) catch { return false }
@@ -190,14 +190,14 @@ fn main() {
     #panic("Lua result validation")
   }
   lua.pop(state, 1) catch { #panic("unexpected failure") }
-  io.println("Lua: 42; protected syntax/runtime failures; balanced stack")
+  console.println("Lua: 42; protected syntax/runtime failures; balanced stack")
 }
 ''',
     'archive-example': r'''use "vendor/archive"
 use "heap/mem"
 use "std/fs"
 use "std/os/linux"
-use "heap/io"
+use "std/console"
 fn main() {
   storage := mem.arena_alloc(16 * 1024 * 1024)
   defer {
@@ -205,7 +205,7 @@ fn main() {
   }
   args := linux.process_arguments(storage)
   if args.len != 2 {
-    io.println("usage: archive-example ARCHIVE")
+    console.println("usage: archive-example ARCHIVE")
     return
   }
   loaded := fs.read_all(storage, args[1], 8 * 1024 * 1024) catch { #panic("cannot read a fixture") }
@@ -220,13 +220,13 @@ fn main() {
       break
     }
     name := archive.entry_name(entry, 4096) catch { #panic("entry name") }
-    io.println("{}", name)
+    console.println("{}", name)
     for true {
       count := archive.read(&reader, buffer[..]) catch { #panic("unexpected failure") }
       if count == 0 {
         break
       }
-      io.print("{}", buffer[..count])
+      console.print("{}", buffer[..count])
     }
   }
 }
@@ -234,13 +234,13 @@ fn main() {
     'curl-example': r'''use "vendor/curl"
 use "heap/mem"
 use "std/os/linux"
-use "heap/io"
+use "std/console"
 fn main() {
   storage: [65536]u8
   arena := mem.arena_from_buffer(storage[..])
   args := linux.process_arguments(arena)
   if args.len != 2 {
-    io.println("usage: curl-example URL")
+    console.println("usage: curl-example URL")
     return
   }
   curl.init() catch { #panic("unexpected failure") }
@@ -248,8 +248,8 @@ fn main() {
   url: [4096]u8
   response: [16384]u8
   result := curl.get_into(args[1], url[..], response[..], 5000) catch { #panic("unexpected failure") }
-  io.println("HTTP {}", result.http_status)
-  io.print("{}", response[..result.written])
+  console.println("HTTP {}", result.http_status)
+  console.print("{}", response[..result.written])
 }
 ''',
     'sdl3-image-example': r'''use "vendor/sdl3"
@@ -257,7 +257,7 @@ use image "vendor/sdl3/image"
 use "heap/mem"
 use "std/fs"
 use "std/os/linux"
-use "heap/io"
+use "std/console"
 fn decodes(bytes: []const u8) bool {
   surface := image.decode_owned(bytes) catch { return false }
   sdl3.surface_destroy_owned(surface)
@@ -270,7 +270,7 @@ fn main() {
   }
   args := linux.process_arguments(storage)
   if args.len != 2 {
-    io.println("usage: sdl3-image-example IMAGE")
+    console.println("usage: sdl3-image-example IMAGE")
     return
   }
   path: [4096]u8
@@ -282,14 +282,14 @@ fn main() {
   if decodes("not an image") {
     #panic("malformed image accepted")
   }
-  io.println("SDL_image: loaded file and decoded caller buffer")
+  console.println("SDL_image: loaded file and decoded caller buffer")
 }
 ''',
     'sdl3-font-example': r'''use "vendor/sdl3"
 use ttf "vendor/sdl3/ttf"
 use "heap/mem"
 use "std/os/linux"
-use "heap/io"
+use "std/console"
 fn opens(file: []const u8, buffer: []u8, points: f32) bool {
   font := ttf.open_owned(file, buffer, points) catch { return false }
   ttf.destroy_owned(font)
@@ -300,7 +300,7 @@ fn main() {
   arena := mem.arena_from_buffer(storage[..])
   args := linux.process_arguments(arena)
   if args.len != 2 {
-    io.println("usage: sdl3-font-example FONT.ttf")
+    console.println("usage: sdl3-font-example FONT.ttf")
     return
   }
   ttf.init() catch { #panic("unexpected failure") }
@@ -321,14 +321,14 @@ fn main() {
   if opens(args[1], path[..], 0.0) {
     #panic("font size validation")
   }
-  io.println("SDL_ttf: measured and rendered text")
+  console.println("SDL_ttf: measured and rendered text")
 }
 ''',
     'opengl-example': r'''use "vendor/sdl3"
 use gl "vendor/opengl"
 use "heap/mem"
 use "std/os/linux"
-use io "heap/io"
+use "std/console"
 use "heap/strings"
 use "core/bytes"
 use c "heap/c"
@@ -348,7 +348,7 @@ fn shader(api: *gl.Api, kind: u32, source: []const u8) u32 {
     written: i32 = 0
     api.get_shader_log(value, 2048, &written, &log[0])
     if written > 0 && written <= 2048 {
-      io.eprintln("{}", log[..#cast(usize, written)])
+      console.eprintln("{}", log[..#cast(usize, written)])
     }
     api.delete_shader(value)
     #panic("compile shader")
@@ -575,7 +575,7 @@ fn main() {
       running = false
     }
   }
-  io.println("OpenGL: triangle rendered; resources released on exit")
+  console.println("OpenGL: triangle rendered; resources released on exit")
 }
 ''',
     'curl-contract': r'''use "vendor/curl"

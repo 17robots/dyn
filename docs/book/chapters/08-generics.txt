@@ -9,7 +9,7 @@ Built on examples/07-editor, a line editor with undo and redo.
 - an edit is data: undo replays the inverse edit, so no copy of the text is kept
 
 ```dyn
-use "heap/io"
+use "std/console"
 use "heap/mem"
 
 struct Stack<T> {
@@ -39,8 +39,8 @@ fn main() {
   undo := Stack<[]const u8>{ items: mem.push_array<[]const u8>(arena, 8) }
   push(&undo, "insert line 1")
   push(&undo, "delete line 3")
-  io.println("undo {}", pop(&undo))
-  io.println("then {}", pop(&undo))
+  console.println("undo {}", pop(&undo))
+  console.println("then {}", pop(&undo))
 }
 ```
 

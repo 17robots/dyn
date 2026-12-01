@@ -390,7 +390,7 @@ def build_program(rng, per_function):
         for combo in sorted(combos, key=str):
             locals_ = '\n'.join(f'v{k}: {t} = {v}' for k, (t, v) in enumerate(zip(types, combo)))
             call = f'{name}(' + ', '.join(f'v{k}' for k in range(len(types))) + ')'
-            body = f'io.println("{{}}", {call})' if result else f'{call}\nio.println("void")'
+            body = f'console.println("{{}}", {call})' if result else f'{call}\nconsole.println("void")'
             cases.append(f'{locals_}\n{body}')
     # Keep the dispatcher below object-format function/unwind size limits while
     # retaining every generated case. Large-frame functions remain in the corpus.
@@ -405,7 +405,7 @@ def build_program(rng, per_function):
         dispatch_arms.append(f'    {group} => {{ dispatch_{group}(index) }}')
     dispatch_source = '\n'.join(dispatchers)
     arms = '\n'.join(dispatch_arms)
-    program = f'''use "heap/io"
+    program = f'''use "std/console"
 use "heap/mem"
 use "std/process"
 use numbers "core/parse"

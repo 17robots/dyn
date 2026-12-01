@@ -25,13 +25,13 @@ checks = ''.join(f'''  for round in 0..3 {{
     total += value{size}.bytes[{size} - 1]
   }}
 ''' for size in SIZES)
-SOURCE = f'''use "heap/io"
+SOURCE = f'''use "std/console"
 
 {structs}
 fn main() {{
   bad: usize = 0
   total: usize = 0
-{checks}  io.println("{{}} {{}}", bad, total)
+{checks}  console.println("{{}} {{}}", bad, total)
 }}
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-zero-locals-') as temporary:

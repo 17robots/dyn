@@ -785,14 +785,28 @@ int dyn_lsp(const DynTarget *target) {
                            id);
         lsp_send(response);
       } else if ((!strcmp(method, "textDocument/hover"))) {
-        char *escaped = json_escape(display, display_length);
+        size_t sig_len = display_length;
+        for (size_t k = 0; k < display_length; ++k)
+          if (display[k] == '\n') { sig_len = k; break; }
+        size_t md_cap = display_length + 32;
+        char *md = malloc(md_cap);
+        char *escaped = NULL;
+        if (md) {
+          size_t md_len = sig_len < display_length
+              ? (size_t)snprintf(md, md_cap, "```dyn\n%.*s\n```\n%.*s",
+                                 (int)sig_len, display,
+                                 (int)(display_length - sig_len - 1), display + sig_len + 1)
+              : (size_t)snprintf(md, md_cap, "```dyn\n%.*s\n```", (int)display_length, display);
+          escaped = json_escape(md, md_len);
+          free(md);
+        }
         size_t capacity = (escaped ? strlen(escaped) : 0) + 160;
         char *response = malloc(capacity);
         if (escaped && response) {
           lsp_bounded_printf(
               response, capacity,
               "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":{\"contents\":{"
-              "\"kind\":\"plaintext\",\"value\":\"%s\"}}}",
+              "\"kind\":\"markdown\",\"value\":\"%s\"}}}",
               id, escaped);
           lsp_send(response);
         }

@@ -22,7 +22,6 @@ def literal(data):
 SOURCE = f'''use mem "heap/mem"
 use strings "heap/strings"
 use "core/bytes"
-use fmt "heap/fmt"
 use base64 "heap/encoding/base64"
 use json "heap/encoding/json"
 use deflate "heap/compress/deflate"
@@ -45,10 +44,10 @@ fn main() {{
   arena := mem.arena_alloc(0)
   check(bytes.equal(strings.join(arena, strings.split(arena, "a,b,c", ","), "+"), "a+b+c"), "join split")
   check(bytes.equal(strings.replace(arena, "a-b-c", "-", "::"), "a::b::c"), "replace")
-  check(bytes.equal(fmt.format_i64(arena, -42), "-42") && bytes.equal(fmt.format_u64_base(arena, 255, 16, false), "ff"), "fmt")
+  check(bytes.equal(strings.format_i64(arena, -42), "-42") && bytes.equal(strings.format_u64_base(arena, 255, 16, false), "ff"), "fmt")
   digits: [3 + mem.ArenaBufferOverhead]u8
   fixed := mem.arena_from_buffer(digits[..])
-  check(bytes.equal(fmt.format_u64(fixed, 123), "123") && mem.arena_used(fixed) == 3, "fixed storage")
+  check(bytes.equal(strings.format_u64(fixed, 123), "123") && mem.arena_used(fixed) == 3, "fixed storage")
   encoded := base64.encode(arena, "hello")
   check(bytes.equal(encoded, "aGVsbG8="), "base64 encode")
   before := mem.arena_used(arena)

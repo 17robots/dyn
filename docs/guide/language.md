@@ -13,7 +13,7 @@ arguments and an arena that lives for the whole program, call `process.start()` 
 `dyn check` also accepts library modules.
 
 ```dyn
-use "heap/io"
+use "std/console"
 use "std/process"
 
 fn main() i32 {
@@ -22,7 +22,7 @@ fn main() i32 {
   if program.args.len > 1 {
     name = program.args[1]
   }
-  io.println("hello {}", name)
+  console.println("hello {}", name)
   return 0
 }
 ```
@@ -31,7 +31,7 @@ Compiler resource contract currently limits one source file to 64 MiB, one modul
 files, one merged module to 256 MiB, and syntax nesting to 1024 levels. Exceeding a limit is a diagnostic, not an allocation
 failure or compiler crash.
 
-`use "std/terminal"` binds `terminal`; `use raw_io "heap/io"` binds `raw_io`. Each `use` imports
+`use "std/terminal"` binds `terminal`; `use raw_io "core/io"` binds `raw_io`. Each `use` imports
 one module, on its own line. An alias always comes before its path; `as` is invalid. Relative
 imports use `./` or `../` but cannot escape project root. Other paths resolve from project
 root; `std/` and `vendor/` resolve only inside the SDK. Third-party libraries
@@ -204,8 +204,8 @@ and bytes read from files, sockets, or the OS arrive unchecked. Text APIs that r
 say so and validate; check external input with `utf8.valid` from `core/unicode/utf8` before
 treating it as text. `const` prevents writes through this view only: another `[]u8` alias of the
 same memory can still change the bytes. Character literals are untyped integer constants holding a Unicode scalar value:
-they take any expected integer type the value fits, and default to `u32`. Text is always written
-`[]const u8`; the old `str` alias is a reserved word and an error (`dyn fix` rewrites it).
+they take any expected integer type the value fits, and default to `u32`. Text can be written
+either as `[]const u8` or via its transparent built-in alias `str` (the two are the exact same type).
 
 A backtick string, `` `C:\temp\n` ``, is raw: no escape is processed and it may span lines, so
 `` `a\nb` `` is four bytes and a multi-line template keeps its newlines.

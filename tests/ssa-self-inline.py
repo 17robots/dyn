@@ -17,7 +17,7 @@ import private_display  # hides the desktop display; see tests/private_display.p
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 
 fn fib(n: i64) i64 {
   if n < 2 {
@@ -58,7 +58,7 @@ fn scaled(n: i64) i64 {
 }
 
 fn main() {
-  io.println("{} {} {} {} {}", fib(27), wide(30), paths(20, 1), two(30), scaled(16))
+  console.println("{} {} {} {} {}", fib(27), wide(30), paths(20, 1), two(30), scaled(16))
 }
 '''
 INLINED = ('fib', 'wide', 'paths', 'two')

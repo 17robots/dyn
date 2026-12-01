@@ -22,14 +22,14 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 
 // Recursive, so it stays a call in every build.
 fn rare(c: u8, depth: u32) u64 {
   if depth > 0 {
     return rare(c, depth - 1) + 1
   }
-  io.println("rare {}", c)
+  console.println("rare {}", c)
   return #cast(u64, c) * 3
 }
 
@@ -67,7 +67,7 @@ fn main() {
   for i: u64 in 0..20000 {
     sum += scan(text[..]) + classify(i)
   }
-  io.println("{}", sum)
+  console.println("{}", sum)
 }
 '''
 if not shutil.which('objdump'):

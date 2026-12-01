@@ -1,4 +1,4 @@
-use "heap/io"
+use "core/io"
 // Buffered streams. Calls fail with io.IoErr; the buffers keep no failure of
 // their own, so a flush whose bytes are still buffered can be retried.
 // Positions past the storage are a bug and panic.

@@ -1,4 +1,4 @@
-/* dcf.h: DCF 0.2 reader and schema checker for C99, in one file.
+/* dcf.h: DCF 0.3 reader and schema checker for C99, in one file.
    https://github.com/17robots/dcf
    Copyright (c) 2026 Matthew Dray. MIT License; the full text is at the end
    of this file.
@@ -38,9 +38,11 @@
 extern "C" {
 #endif
 
-#define DCF_VERSION "0.2.0"
+#define DCF_VERSION "0.3.0"
 
-typedef enum { DCF_MISSING, DCF_STRING, DCF_INTEGER, DCF_FLOAT, DCF_BOOL, DCF_LIST, DCF_TABLE } dcf_kind;
+typedef enum {
+  DCF_MISSING, DCF_STRING, DCF_INTEGER, DCF_FLOAT, DCF_BOOL, DCF_DURATION, DCF_SIZE, DCF_LIST, DCF_TABLE
+} dcf_kind;
 
 /* OK, or what failed: the text is not DCF (SYNTAX), the schema is wrong
    (SCHEMA), or the data breaks the schema (DATA). OUT_OF_MEMORY is malloc
@@ -98,6 +100,13 @@ int64_t dcf_int64(const dcf_value *value);
 uint64_t dcf_uint64(const dcf_value *value);
 /* A float, or an integer as a double; zero for anything else. */
 double dcf_float64(const dcf_value *value);
+/* A duration in nanoseconds, or a byte size in bytes; zero for anything else. */
+uint64_t dcf_duration_ns(const dcf_value *value);
+uint64_t dcf_size_bytes(const dcf_value *value);
+
+/* Merges overlay (a table) onto base in place. Nested tables merge recursively
+   by key; scalars and lists replace. */
+dcf_status dcf_merge(dcf_document *base, const dcf_value *overlay);
 
 dcf_status dcf_schema_parse(const char *text, size_t length, dcf_schema **schema, dcf_problem *problem);
 void dcf_schema_free(dcf_schema *schema);
@@ -281,6 +290,14 @@ double dcf_float64(const dcf_value *value) {
   return 0;
 }
 
+uint64_t dcf_duration_ns(const dcf_value *value) {
+  return value && value->kind == DCF_DURATION ? value->magnitude : 0;
+}
+
+uint64_t dcf_size_bytes(const dcf_value *value) {
+  return value && value->kind == DCF_SIZE ? value->magnitude : 0;
+}
+
 /* ------------------------------------------------------------ parser */
 
 typedef struct {
@@ -358,7 +375,8 @@ static unsigned char dcf_peek_at(const dcf_parser *p, size_t ahead) {
   return p->at + ahead < p->length ? (unsigned char)p->source[p->at + ahead] : 0;
 }
 static int dcf_control(unsigned char c) { return (c < 0x20 && c != '\t') || c == 0x7f; }
-static int dcf_key_start(unsigned char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; }
+static int dcf_ascii_alpha(unsigned char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
+static int dcf_key_start(unsigned char c) { return dcf_ascii_alpha(c) || c == '_'; }
 static int dcf_key_byte(unsigned char c) { return dcf_key_start(c) || (c >= '0' && c <= '9'); }
 static int dcf_digit(unsigned char c) { return c >= '0' && c <= '9'; }
 /* A byte that may continue a bare word. */
@@ -574,8 +592,43 @@ static void dcf_integer_text(dcf_parser *p, dcf_value *v) {
   v->length = (size_t)n;
 }
 
+static size_t dcf_token_preview(const dcf_parser *p, size_t start) {
+  size_t end = start;
+  while (end < p->length && end - start < 64) {
+    unsigned char c = (unsigned char)p->source[end];
+    if (c == ' ' || c == '\t' || c == ',' || c == ']' || c == '}' || c == '\n' || c == '\r' || c == '"') break;
+    end++;
+  }
+  return end - start;
+}
+
+static void dcf_bad_number_char(dcf_parser *p, size_t start) {
+  size_t n = dcf_token_preview(p, start);
+  dcf_fail(p, "unexpected character in a number: quote \"%.*s\" if it is a string", (int)n, p->source + start);
+}
+
+static uint64_t dcf_unit_factor(const char *s, size_t n, dcf_kind *kind_out) {
+  if (n == 2 && memcmp(s, "ns", 2) == 0) { *kind_out = DCF_DURATION; return 1ULL; }
+  if (n == 2 && memcmp(s, "us", 2) == 0) { *kind_out = DCF_DURATION; return 1000ULL; }
+  if (n == 2 && memcmp(s, "ms", 2) == 0) { *kind_out = DCF_DURATION; return 1000000ULL; }
+  if (n == 1 && s[0] == 's') { *kind_out = DCF_DURATION; return 1000000000ULL; }
+  if (n == 1 && s[0] == 'm') { *kind_out = DCF_DURATION; return 60000000000ULL; }
+  if (n == 1 && s[0] == 'h') { *kind_out = DCF_DURATION; return 3600000000000ULL; }
+  if (n == 1 && s[0] == 'd') { *kind_out = DCF_DURATION; return 86400000000000ULL; }
+  if (n == 1 && s[0] == 'B') { *kind_out = DCF_SIZE; return 1ULL; }
+  if (n == 2 && memcmp(s, "KB", 2) == 0) { *kind_out = DCF_SIZE; return 1000ULL; }
+  if (n == 2 && memcmp(s, "MB", 2) == 0) { *kind_out = DCF_SIZE; return 1000000ULL; }
+  if (n == 2 && memcmp(s, "GB", 2) == 0) { *kind_out = DCF_SIZE; return 1000000000ULL; }
+  if (n == 2 && memcmp(s, "TB", 2) == 0) { *kind_out = DCF_SIZE; return 1000000000000ULL; }
+  if (n == 3 && memcmp(s, "KiB", 3) == 0) { *kind_out = DCF_SIZE; return 1024ULL; }
+  if (n == 3 && memcmp(s, "MiB", 3) == 0) { *kind_out = DCF_SIZE; return 1048576ULL; }
+  if (n == 3 && memcmp(s, "GiB", 3) == 0) { *kind_out = DCF_SIZE; return 1073741824ULL; }
+  if (n == 3 && memcmp(s, "TiB", 3) == 0) { *kind_out = DCF_SIZE; return 1099511627776ULL; }
+  return 0;
+}
+
 static dcf_value *dcf_finish_integer(dcf_parser *p, dcf_value *v, uint64_t magnitude, size_t start) {
-  if (dcf_word_byte(dcf_peek(p))) dcf_fail(p, "unexpected character in a number: quote it if it is a string");
+  if (dcf_word_byte(dcf_peek(p))) dcf_bad_number_char(p, start);
   if (v->negative && magnitude > (uint64_t)1 << 63) {
     p->at = start;
     dcf_fail(p, "integer is out of range");
@@ -636,7 +689,24 @@ static dcf_value *dcf_number(dcf_parser *p) {
     if (dcf_peek(p) == '+' || dcf_peek(p) == '-') { clean[length++] = (char)dcf_peek(p); p->at++; }
     if (dcf_digits(p, 10, clean, &length) == 0) dcf_fail(p, "expected a digit in the exponent");
   }
-  if (dcf_word_byte(dcf_peek(p))) dcf_fail(p, "unexpected character in a number: quote it if it is a string");
+  const char *suffix = NULL;
+  size_t suffix_length = 0;
+  dcf_kind unit_kind = DCF_INTEGER;
+  uint64_t factor = 0;
+  if (!is_float && !v->negative && dcf_ascii_alpha(dcf_peek(p))) {
+    size_t suffix_start = p->at;
+    while (dcf_ascii_alpha(dcf_peek(p))) p->at++;
+    if (!dcf_word_byte(dcf_peek(p))) {
+      size_t cand_len = p->at - suffix_start;
+      factor = dcf_unit_factor(p->source + suffix_start, cand_len, &unit_kind);
+      if (factor > 0) {
+        suffix = p->source + suffix_start;
+        suffix_length = cand_len;
+      }
+    }
+    if (factor == 0) p->at = suffix_start;
+  }
+  if (dcf_word_byte(dcf_peek(p))) dcf_bad_number_char(p, start);
   clean[length] = 0;
   if (is_float) {
     v->kind = DCF_FLOAT;
@@ -655,9 +725,25 @@ static dcf_value *dcf_number(dcf_parser *p) {
     uint64_t d = (uint64_t)(clean[i] - '0');
     if (magnitude > (UINT64_MAX - d) / 10) {
       p->at = start;
+      if (factor > 0) dcf_fail(p, unit_kind == DCF_DURATION ? "duration is out of range" : "size is out of range");
       dcf_fail(p, "integer is out of range");
     }
     magnitude = magnitude * 10 + d;
+  }
+  if (factor > 0) {
+    if (magnitude > UINT64_MAX / factor) {
+      p->at = start;
+      dcf_fail(p, unit_kind == DCF_DURATION ? "duration is out of range" : "size is out of range");
+    }
+    v->kind = unit_kind;
+    v->magnitude = magnitude * factor;
+    char buf[32];
+    int n = snprintf(buf, sizeof(buf), "%llu%.*s", (unsigned long long)magnitude, (int)suffix_length, suffix);
+    char *text = (char *)dcf_need(p, (size_t)n + 1);
+    memcpy(text, buf, (size_t)n + 1);
+    v->text = text;
+    v->length = (size_t)n;
+    return v;
   }
   return dcf_finish_integer(p, v, magnitude, start);
 }
@@ -699,8 +785,9 @@ static size_t dcf_word(dcf_parser *p, unsigned char extra) {
   size_t start = p->at;
   while (dcf_word_byte(dcf_peek(p))) {
     if (dcf_peek(p) == '/' && dcf_peek_at(p, 1) == '/') {
+      size_t n = dcf_token_preview(p, start);
       p->at = start;
-      dcf_fail(p, "a bare word cannot contain \"//\": quote it");
+      dcf_fail(p, "a bare word cannot contain \"//\": quote \"%.*s\"", (int)n, p->source + start);
     }
     p->at++;
   }
@@ -843,7 +930,6 @@ static void dcf_member(dcf_parser *p, dcf_value *table) {
   if (dcf_peek(p) == '=') {
     p->at++;
     dcf_skip_space(p);
-    if (dcf_peek(p) == '{') dcf_fail(p, "a table member is written key { ... }, without \"=\"");
     v = dcf_parse_value(p);
   } else if (dcf_peek(p) == '{') {
     v = dcf_node(p, DCF_TABLE);
@@ -916,11 +1002,11 @@ dcf_status dcf_parse(const char *text, size_t length, dcf_document **out, dcf_pr
 
 typedef enum {
   DCF_T_STRING, DCF_T_BOOL, DCF_T_I8, DCF_T_I16, DCF_T_I32, DCF_T_I64, DCF_T_U8, DCF_T_U16, DCF_T_U32, DCF_T_U64,
-  DCF_T_F32, DCF_T_F64, DCF_T_LIST, DCF_T_TABLE, DCF_T_MAP
+  DCF_T_F32, DCF_T_F64, DCF_T_DURATION, DCF_T_SIZE, DCF_T_LIST, DCF_T_TABLE, DCF_T_MAP
 } dcf_type;
 
-static const char *const dcf_type_names[] = {"string", "bool", "i8", "i16", "i32", "i64", "u8", "u16",
-                                             "u32", "u64", "f32", "f64", "list", "table", "map"};
+static const char *const dcf_type_names[] = {"string", "bool", "i8", "i16", "i32", "i64", "u8", "u16", "u32",
+                                             "u64", "f32", "f64", "duration", "size", "list", "table", "map"};
 
 typedef struct dcf_rule {
   const char *name;
@@ -932,9 +1018,18 @@ typedef struct dcf_rule {
   unsigned line, column;
 } dcf_rule;
 
+typedef struct dcf_alias {
+  const char *name;
+  size_t name_length;
+  dcf_rule *rule;
+  unsigned line, column;
+  struct dcf_alias *next;
+} dcf_alias;
+
 struct dcf_schema {
   dcf_document *document;
   dcf_rule root;
+  dcf_alias *aliases;
 };
 
 typedef struct {
@@ -988,6 +1083,9 @@ static int dcf_compare(const dcf_value *a, const dcf_value *b) {
     int order = a->magnitude < b->magnitude ? -1 : a->magnitude > b->magnitude ? 1 : 0;
     return a->negative ? -order : order;
   }
+  if ((a->kind == DCF_DURATION && b->kind == DCF_DURATION) || (a->kind == DCF_SIZE && b->kind == DCF_SIZE)) {
+    return a->magnitude < b->magnitude ? -1 : a->magnitude > b->magnitude ? 1 : 0;
+  }
   double x = dcf_float64(a), y = dcf_float64(b);
   return x < y ? -1 : x > y ? 1 : 0;
 }
@@ -996,6 +1094,8 @@ static int dcf_same(const dcf_value *a, const dcf_value *b) {
   if (a->kind == DCF_STRING || b->kind == DCF_STRING)
     return a->kind == b->kind && a->length == b->length && memcmp(a->text, b->text, a->length) == 0;
   if (a->kind == DCF_BOOL || b->kind == DCF_BOOL) return a->kind == b->kind && a->boolean == b->boolean;
+  if (a->kind == DCF_DURATION || b->kind == DCF_DURATION || a->kind == DCF_SIZE || b->kind == DCF_SIZE)
+    return a->kind == b->kind && a->magnitude == b->magnitude;
   return dcf_compare(a, b) == 0;
 }
 
@@ -1012,7 +1112,8 @@ static int dcf_fits(const dcf_value *v, dcf_type t) {
 }
 
 static const char *dcf_kind_name(dcf_kind k) {
-  static const char *const names[] = {"nothing", "a string", "an integer", "a float", "a bool", "a list", "a table"};
+  static const char *const names[] = {"nothing", "a string", "an integer", "a float", "a bool", "a duration",
+                                      "a size", "a list", "a table"};
   return names[k];
 }
 
@@ -1059,6 +1160,14 @@ static void dcf_check_value(dcf_checker *c, const dcf_value *v, const dcf_rule *
       break;
     case DCF_T_BOOL:
       if (v->kind != DCF_BOOL) dcf_mismatch(c, v, r);
+      break;
+    case DCF_T_DURATION:
+      if (v->kind != DCF_DURATION) dcf_mismatch(c, v, r);
+      dcf_limits(c, v, r, v, "the value");
+      break;
+    case DCF_T_SIZE:
+      if (v->kind != DCF_SIZE) dcf_mismatch(c, v, r);
+      dcf_limits(c, v, r, v, "the value");
       break;
     case DCF_T_F32:
     case DCF_T_F64:
@@ -1124,6 +1233,8 @@ static void dcf_check_value(dcf_checker *c, const dcf_value *v, const dcf_rule *
 typedef struct {
   dcf_parser *p;
   dcf_checker *c;
+  dcf_alias *aliases_head;
+  dcf_alias *aliases_tail;
 } dcf_schema_reader;
 
 /* Where the /// lines directly above a member are. This SDK does not keep
@@ -1186,8 +1297,27 @@ static void dcf_docs(dcf_parser *p, dcf_doc *doc) {
 
 static dcf_rule *dcf_type_members(dcf_schema_reader *r, unsigned char closing);
 
-static void dcf_validate(dcf_checker *c, dcf_rule *r, unsigned required_line, unsigned required_column) {
-  if (r->required && r->def) dcf_complain(c, required_line, required_column, "a member cannot be required and have a default");
+static int dcf_builtin_type(const char *name, size_t n, dcf_type *out) {
+  static const struct { const char *name; dcf_type type; } builtins[] = {
+    {"string", DCF_T_STRING}, {"bool", DCF_T_BOOL}, {"int", DCF_T_I64}, {"i64", DCF_T_I64}, {"isize", DCF_T_I64},
+    {"i8", DCF_T_I8}, {"i16", DCF_T_I16}, {"i32", DCF_T_I32}, {"u8", DCF_T_U8}, {"u16", DCF_T_U16},
+    {"u32", DCF_T_U32}, {"u64", DCF_T_U64}, {"usize", DCF_T_U64}, {"float", DCF_T_F64}, {"f64", DCF_T_F64},
+    {"f32", DCF_T_F32}, {"duration", DCF_T_DURATION}, {"size", DCF_T_SIZE}};
+  for (size_t i = 0; i < sizeof(builtins) / sizeof(builtins[0]); i++)
+    if (strlen(builtins[i].name) == n && memcmp(builtins[i].name, name, n) == 0) {
+      if (out) *out = builtins[i].type;
+      return 1;
+    }
+  return 0;
+}
+
+static const dcf_alias *dcf_find_alias(const dcf_alias *head, const char *name, size_t n) {
+  for (const dcf_alias *a = head; a; a = a->next)
+    if (a->name_length == n && memcmp(a->name, name, n) == 0) return a;
+  return NULL;
+}
+
+static void dcf_validate(dcf_checker *c, dcf_rule *r) {
   if (r->min && r->max && dcf_compare(r->min, r->max) > 0)
     dcf_complain(c, r->min->line, r->min->column, "min is greater than max");
   if (r->one_of) {
@@ -1199,24 +1329,54 @@ static void dcf_validate(dcf_checker *c, dcf_rule *r, unsigned required_line, un
   if (r->def) dcf_check_value(c, r->def, r);
 }
 
+static void dcf_parse_limit(dcf_schema_reader *reader, dcf_rule *r, int is_min, unsigned word_line, unsigned word_column) {
+  dcf_parser *p = reader->p;
+  dcf_checker *c = reader->c;
+  const char *label = is_min ? "min" : "max";
+  if (is_min ? r->min != NULL : r->max != NULL) dcf_fail_at(p, word_line, word_column, "%s appears twice", label);
+  dcf_schema_space(p);
+  if (dcf_peek(p) != '-' && !dcf_digit(dcf_peek(p))) {
+    if (r->type == DCF_T_DURATION) dcf_fail(p, "%s takes a duration", label);
+    if (r->type == DCF_T_SIZE) dcf_fail(p, "%s takes a size", label);
+    dcf_fail(p, "%s takes a number", label);
+  }
+  dcf_value *limit = dcf_number(p);
+  if (r->type == DCF_T_BOOL || r->type == DCF_T_TABLE)
+    dcf_complain(c, word_line, word_column, "%s does not apply to %s", label, dcf_type_names[r->type]);
+  if (r->type == DCF_T_DURATION) {
+    if (limit->kind != DCF_DURATION) dcf_complain(c, limit->line, limit->column, "%s on a duration takes a duration literal", label);
+  } else if (r->type == DCF_T_SIZE) {
+    if (limit->kind != DCF_SIZE) dcf_complain(c, limit->line, limit->column, "%s on a size takes a size literal", label);
+  } else {
+    if (limit->kind != DCF_INTEGER && limit->kind != DCF_FLOAT)
+      dcf_complain(c, limit->line, limit->column, "%s on %s takes a number", label, dcf_type_names[r->type]);
+  }
+  if (is_min) r->min = limit; else r->max = limit;
+}
+
 static dcf_rule *dcf_parse_type(dcf_schema_reader *reader);
 
-/* Inside [...]: a type and optional min/max limits, for a list item or map
-   value. */
-static dcf_rule *dcf_parse_bracketed(dcf_schema_reader *reader, int is_map) {
+/* Inside [...] (list) or map { ... } (map): a type and optional min/max limits. */
+static dcf_rule *dcf_parse_container(dcf_schema_reader *reader, int is_map) {
   dcf_parser *p = reader->p;
   dcf_checker *c = reader->c;
   const char *what = is_map ? "a map value" : "a list item";
   const char *after = is_map ? "the map's value type" : "the list's item type";
-  if (dcf_peek(p) != '[') dcf_fail(p, "expected \"[\" after \"map\"");
+  unsigned char close = is_map ? '}' : ']';
+  if (is_map && dcf_peek(p) != '{') {
+    if (dcf_peek(p) == '[')
+      dcf_fail(p, "expected \"{\" after \"map\": DCF 0.3 uses map { TYPE } (dcf migrate-schema converts 0.2 schemas)");
+    dcf_fail(p, "expected \"{\" after \"map\"");
+  }
   p->at++;
   dcf_enter(p);
   dcf_schema_blank(p);
   dcf_rule *inner = dcf_parse_type(reader);
   for (;;) {
     dcf_schema_blank(p);
-    if (dcf_peek(p) == ']') break;
+    if (dcf_peek(p) == close) break;
     if (dcf_peek(p) == '=') dcf_complain(c, p->line, dcf_column_at(p, p->at), "%s cannot have a default", what);
+    if (dcf_peek(p) == '?') dcf_complain(c, p->line, dcf_column_at(p, p->at), "%s cannot be optional", what);
     if (!dcf_key_start(dcf_peek(p))) break;
     unsigned word_line = p->line, word_column = dcf_column_at(p, p->at);
     size_t start = p->at;
@@ -1226,30 +1386,21 @@ static dcf_rule *dcf_parse_bracketed(dcf_schema_reader *reader, int is_map) {
     if (n == 8 && memcmp(name, "required", 8) == 0) {
       dcf_complain(c, word_line, word_column, "%s cannot be required", what);
     } else if (n == 3 && (memcmp(name, "min", 3) == 0 || memcmp(name, "max", 3) == 0)) {
-      int is_min = name[1] == 'i';
-      if (is_min ? inner->min != NULL : inner->max != NULL)
-        dcf_fail_at(p, word_line, word_column, "%s appears twice", is_min ? "min" : "max");
-      dcf_schema_space(p);
-      if (dcf_peek(p) != '-' && !dcf_digit(dcf_peek(p))) dcf_fail(p, "%s takes a number", is_min ? "min" : "max");
-      dcf_value *limit = dcf_number(p);
-      if (inner->type == DCF_T_BOOL || inner->type == DCF_T_TABLE)
-        dcf_complain(c, word_line, word_column, "%s does not apply to %s", is_min ? "min" : "max",
-                     dcf_type_names[inner->type]);
-      if (is_min) inner->min = limit; else inner->max = limit;
+      dcf_parse_limit(reader, inner, name[1] == 'i', word_line, word_column);
     } else {
       dcf_fail_at(p, word_line, word_column, "unknown modifier \"%.*s\": expected min or max",
                   (int)(n > 64 ? 64 : n), name);
     }
   }
-  if (dcf_peek(p) != ']') dcf_fail(p, "expected \"]\" after %s", after);
+  if (dcf_peek(p) != close) dcf_fail(p, is_map ? "expected \"}\" after %s" : "expected \"]\" after %s", after);
   p->at++;
   p->depth--;
-  dcf_validate(c, inner, 0, 0);
+  dcf_validate(c, inner);
   return inner;
 }
 
-/* TYPE: a scalar name, { members }, [TYPE limits], map [TYPE limits], or a
-   choice v1 | v2. */
+/* TYPE: a scalar or alias name, { members }, [TYPE limits], map { TYPE limits },
+   or a choice v1 | v2. */
 static dcf_rule *dcf_parse_type(dcf_schema_reader *reader) {
   dcf_parser *p = reader->p;
   dcf_checker *c = reader->c;
@@ -1267,14 +1418,18 @@ static dcf_rule *dcf_parse_type(dcf_schema_reader *reader) {
   }
   if (ch == '[') {
     r->type = DCF_T_LIST;
-    r->item = dcf_parse_bracketed(reader, 0);
+    r->item = dcf_parse_container(reader, 0);
+    return r;
+  }
+  if (p->at + 4 <= p->length && memcmp(p->source + p->at, "map{", 4) == 0) {
+    p->at += 3;
+    r->type = DCF_T_MAP;
+    r->value = dcf_parse_container(reader, 1);
     return r;
   }
   if (p->at + 4 <= p->length && memcmp(p->source + p->at, "map[", 4) == 0) {
     p->at += 3;
-    r->type = DCF_T_MAP;
-    r->value = dcf_parse_bracketed(reader, 1);
-    return r;
+    dcf_fail(p, "expected \"{\" after \"map\": DCF 0.3 uses map { TYPE } (dcf migrate-schema converts 0.2 schemas)");
   }
   if (dcf_word_start(p)) {
     size_t start = p->at;
@@ -1284,19 +1439,21 @@ static dcf_rule *dcf_parse_type(dcf_schema_reader *reader) {
       const char *name = p->source + start;
       if (n == 3 && memcmp(name, "map", 3) == 0) {
         r->type = DCF_T_MAP;
-        r->value = dcf_parse_bracketed(reader, 1);
+        r->value = dcf_parse_container(reader, 1);
         return r;
       }
-      static const struct { const char *name; dcf_type type; } aliases[] = {
-        {"string", DCF_T_STRING}, {"bool", DCF_T_BOOL}, {"int", DCF_T_I64}, {"i64", DCF_T_I64}, {"isize", DCF_T_I64},
-        {"i8", DCF_T_I8}, {"i16", DCF_T_I16}, {"i32", DCF_T_I32}, {"u8", DCF_T_U8}, {"u16", DCF_T_U16},
-        {"u32", DCF_T_U32}, {"u64", DCF_T_U64}, {"usize", DCF_T_U64}, {"float", DCF_T_F64}, {"f64", DCF_T_F64},
-        {"f32", DCF_T_F32}};
-      for (size_t i = 0; i < sizeof(aliases) / sizeof(aliases[0]); i++)
-        if (strlen(aliases[i].name) == n && memcmp(aliases[i].name, name, n) == 0) {
-          r->type = aliases[i].type;
-          return r;
-        }
+      if (dcf_builtin_type(name, n, &r->type)) return r;
+      const dcf_alias *alias = dcf_find_alias(reader->aliases_head, name, n);
+      if (alias) {
+        r->type = alias->rule->type;
+        r->min = alias->rule->min;
+        r->max = alias->rule->max;
+        r->one_of = alias->rule->one_of;
+        r->fields = alias->rule->fields;
+        r->item = alias->rule->item;
+        r->value = alias->rule->value;
+        return r;
+      }
       dcf_complain(c, r->line, r->column, "unknown type \"%.*s\"", (int)(n > 64 ? 64 : n), name);
     }
     p->at = start;
@@ -1308,7 +1465,7 @@ static dcf_rule *dcf_parse_type(dcf_schema_reader *reader) {
     dcf_value *choice = dcf_scalar(p, '|');
     if (choices->first && choice->kind != choices->first->kind)
       dcf_complain(c, choice->line, choice->column,
-                   "a choice's values must all be strings, all integers, all floats or all bools");
+                   "a choice's values must all be strings, all integers, all floats, all bools, all durations or all sizes");
     dcf_link(choices, choice);
     dcf_schema_space(p);
     if (dcf_peek(p) != '|') break;
@@ -1319,13 +1476,79 @@ static dcf_rule *dcf_parse_type(dcf_schema_reader *reader) {
     case DCF_INTEGER: r->type = DCF_T_I64; break;
     case DCF_FLOAT: r->type = DCF_T_F64; break;
     case DCF_BOOL: r->type = DCF_T_BOOL; break;
+    case DCF_DURATION: r->type = DCF_T_DURATION; break;
+    case DCF_SIZE: r->type = DCF_T_SIZE; break;
     default: r->type = DCF_T_STRING; break;
   }
   r->one_of = choices;
   return r;
 }
 
-/* key: TYPE [= DEFAULT] [required] [min V] [max V]. */
+static int dcf_is_type_alias_start(const dcf_parser *p) {
+  if (p->at + 5 > p->length || memcmp(p->source + p->at, "type", 4) != 0) return 0;
+  size_t pos = p->at + 4;
+  if (p->source[pos] != ' ' && p->source[pos] != '\t') return 0;
+  while (pos < p->length && (p->source[pos] == ' ' || p->source[pos] == '\t')) pos++;
+  return pos < p->length && dcf_key_start((unsigned char)p->source[pos]);
+}
+
+static void dcf_parse_type_alias(dcf_schema_reader *reader) {
+  dcf_parser *p = reader->p;
+  dcf_checker *c = reader->c;
+  unsigned alias_line = p->line, alias_column = dcf_column_at(p, p->at);
+  p->at += 4;
+  dcf_schema_space(p);
+  unsigned name_line = p->line, name_column = dcf_column_at(p, p->at);
+  if (!dcf_key_start(dcf_peek(p))) dcf_fail(p, "expected a type alias name");
+  size_t start = p->at;
+  while (dcf_key_byte(dcf_peek(p))) p->at++;
+  size_t n = p->at - start;
+  const char *name = dcf_copy_text(p, p->source + start, n);
+  if (dcf_builtin_type(name, n, NULL) || (n == 3 && memcmp(name, "map", 3) == 0))
+    dcf_complain(c, name_line, name_column, "cannot redefine built-in type \"%.*s\"", (int)(n > 64 ? 64 : n), name);
+  if (dcf_find_alias(reader->aliases_head, name, n))
+    dcf_fail_at(p, name_line, name_column, "type \"%.*s\" is already defined", (int)(n > 64 ? 64 : n), name);
+  dcf_schema_space(p);
+  if (dcf_peek(p) != '=') dcf_fail(p, "expected \"=\" after the type alias name");
+  p->at++;
+  dcf_schema_space(p);
+  dcf_push(c, name, n, 0, 0);
+  dcf_rule *r = dcf_parse_type(reader);
+  r->name = name;
+  r->name_length = n;
+  r->line = alias_line;
+  r->column = alias_column;
+  for (;;) {
+    dcf_schema_space(p);
+    if (dcf_peek(p) == '=') dcf_complain(c, p->line, dcf_column_at(p, p->at), "a type alias cannot have a default");
+    if (!dcf_key_start(dcf_peek(p))) break;
+    unsigned word_line = p->line, word_column = dcf_column_at(p, p->at);
+    size_t wstart = p->at;
+    while (dcf_key_byte(dcf_peek(p))) p->at++;
+    const char *mname = p->source + wstart;
+    size_t mn = p->at - wstart;
+    if (mn == 3 && (memcmp(mname, "min", 3) == 0 || memcmp(mname, "max", 3) == 0)) {
+      dcf_parse_limit(reader, r, mname[1] == 'i', word_line, word_column);
+    } else if (mn == 8 && memcmp(mname, "required", 8) == 0) {
+      dcf_complain(c, word_line, word_column, "a type alias cannot be required");
+    } else {
+      dcf_fail_at(p, word_line, word_column, "unknown modifier \"%.*s\": expected min or max",
+                  (int)(mn > 64 ? 64 : mn), mname);
+    }
+  }
+  dcf_validate(c, r);
+  dcf_pop(c);
+  dcf_alias *alias = (dcf_alias *)dcf_need(p, sizeof(dcf_alias));
+  alias->name = name;
+  alias->name_length = n;
+  alias->rule = r;
+  alias->line = alias_line;
+  alias->column = alias_column;
+  if (reader->aliases_tail) reader->aliases_tail->next = alias; else reader->aliases_head = alias;
+  reader->aliases_tail = alias;
+}
+
+/* key[?]: TYPE [= DEFAULT] [min V] [max V]. */
 static dcf_rule *dcf_type_member(dcf_schema_reader *reader, const dcf_rule *siblings) {
   dcf_parser *p = reader->p;
   dcf_checker *c = reader->c;
@@ -1335,10 +1558,18 @@ static dcf_rule *dcf_type_member(dcf_schema_reader *reader, const dcf_rule *sibl
   for (const dcf_rule *sibling = siblings; sibling; sibling = sibling->next)
     if (sibling->name_length == key_length && memcmp(sibling->name, key, key_length) == 0)
       dcf_fail_at(p, key_line, key_column, "key \"%.*s\" appears twice", (int)(key_length > 64 ? 64 : key_length), key);
+  int optional = 0;
+  unsigned opt_line = 0, opt_column = 0;
+  if (dcf_peek(p) == '?') {
+    optional = 1;
+    opt_line = p->line;
+    opt_column = dcf_column_at(p, p->at);
+    p->at++;
+  }
   dcf_schema_space(p);
   if (dcf_peek(p) != ':') {
     if (dcf_peek(p) == '{' || dcf_peek(p) == '=')
-      dcf_fail(p, "expected \":\" after the key: DCF 0.2 schemas use type lines (dcf migrate-schema converts 0.1 rule tables)");
+      dcf_fail(p, "expected \":\" after the key: DCF 0.3 schemas use type lines (dcf migrate-schema converts 0.1/0.2 schemas)");
     dcf_fail(p, "expected \":\" after the key");
   }
   p->at++;
@@ -1355,7 +1586,6 @@ static dcf_rule *dcf_type_member(dcf_schema_reader *reader, const dcf_rule *sibl
     dcf_schema_space(p);
     r->def = dcf_parse_value(p);
   }
-  unsigned required_line = 0, required_column = 0;
   for (;;) {
     dcf_schema_space(p);
     if (dcf_peek(p) == '=') dcf_fail(p, "the default goes right after the type");
@@ -1365,26 +1595,19 @@ static dcf_rule *dcf_type_member(dcf_schema_reader *reader, const dcf_rule *sibl
     while (dcf_key_byte(dcf_peek(p))) p->at++;
     const char *name = p->source + start;
     size_t n = p->at - start;
-    if (n == 8 && memcmp(name, "required", 8) == 0) {
-      if (r->required) dcf_fail_at(p, word_line, word_column, "required appears twice");
-      r->required = 1;
-      required_line = word_line;
-      required_column = word_column;
-    } else if (n == 3 && (memcmp(name, "min", 3) == 0 || memcmp(name, "max", 3) == 0)) {
-      int is_min = name[1] == 'i';
-      if (is_min ? r->min != NULL : r->max != NULL) dcf_fail_at(p, word_line, word_column, "%s appears twice", is_min ? "min" : "max");
-      dcf_schema_space(p);
-      if (dcf_peek(p) != '-' && !dcf_digit(dcf_peek(p))) dcf_fail(p, "%s takes a number", is_min ? "min" : "max");
-      dcf_value *limit = dcf_number(p);
-      if (r->type == DCF_T_BOOL || r->type == DCF_T_TABLE)
-        dcf_complain(c, word_line, word_column, "%s does not apply to %s", is_min ? "min" : "max", dcf_type_names[r->type]);
-      if (is_min) r->min = limit; else r->max = limit;
+    if (n == 3 && (memcmp(name, "min", 3) == 0 || memcmp(name, "max", 3) == 0)) {
+      dcf_parse_limit(reader, r, name[1] == 'i', word_line, word_column);
+    } else if (n == 8 && memcmp(name, "required", 8) == 0) {
+      dcf_fail_at(p, word_line, word_column,
+                  "keys are required by default in DCF 0.3; use key?: TYPE for optional (dcf migrate-schema converts 0.1/0.2 schemas)");
     } else {
-      dcf_fail_at(p, word_line, word_column, "unknown modifier \"%.*s\": expected required, min or max",
+      dcf_fail_at(p, word_line, word_column, "unknown modifier \"%.*s\": expected min or max",
                   (int)(n > 64 ? 64 : n), name);
     }
   }
-  dcf_validate(c, r, required_line, required_column);
+  if (optional && r->def) dcf_complain(c, opt_line, opt_column, "an optional member (?) cannot also have a default");
+  r->required = !optional && !r->def;
+  dcf_validate(c, r);
   dcf_pop(c);
   return r;
 }
@@ -1406,9 +1629,13 @@ static dcf_rule *dcf_type_members(dcf_schema_reader *reader, unsigned char closi
       return first;
     }
     if (dcf_peek(p) == ',') dcf_fail(p, "expected a key");
-    dcf_rule *r = dcf_type_member(reader, first);
-    if (last) last->next = r; else first = r;
-    last = r;
+    if (closing == 0 && dcf_is_type_alias_start(p)) {
+      dcf_parse_type_alias(reader);
+    } else {
+      dcf_rule *r = dcf_type_member(reader, first);
+      if (last) last->next = r; else first = r;
+      last = r;
+    }
     dcf_schema_space(p);
     int comma = 0;
     if (dcf_peek(p) == ',') {
@@ -1449,6 +1676,7 @@ dcf_status dcf_schema_parse(const char *text, size_t length, dcf_schema **out, d
   c->problem = problem;
   c->status = DCF_SCHEMA;
   dcf_schema_reader reader;
+  memset(&reader, 0, sizeof(reader));
   reader.p = p;
   reader.c = c;
   if (setjmp(p->fail)) {
@@ -1467,6 +1695,7 @@ dcf_status dcf_schema_parse(const char *text, size_t length, dcf_schema **out, d
   }
   dcf_begin(p);
   schema->root.fields = dcf_type_members(&reader, 0);
+  schema->aliases = reader.aliases_head;
   free(p);
   free(c);
   *out = schema;
@@ -1494,8 +1723,8 @@ dcf_status dcf_check(const dcf_value *root, const dcf_schema *schema, dcf_proble
   return DCF_OK;
 }
 
-/* Copies value (and its children) into document, so defaults outlive the
-   schema. */
+/* Copies value (and its children) into document, so defaults and merges outlive
+   their source. */
 static dcf_value *dcf_copy(dcf_document *document, const dcf_value *value) {
   dcf_value *copy = (dcf_value *)dcf_alloc(document, sizeof(dcf_value));
   if (!copy) return NULL;
@@ -1504,7 +1733,8 @@ static dcf_value *dcf_copy(dcf_document *document, const dcf_value *value) {
   copy->count = 0;
   copy->key = NULL;
   copy->key_length = 0;
-  if (value->length || value->kind == DCF_STRING || value->kind == DCF_INTEGER || value->kind == DCF_FLOAT) {
+  if (value->length || value->kind == DCF_STRING || value->kind == DCF_INTEGER || value->kind == DCF_FLOAT ||
+      value->kind == DCF_DURATION || value->kind == DCF_SIZE) {
     char *text = (char *)dcf_alloc(document, value->length + 1);
     if (!text) return NULL;
     memcpy(text, value->text, value->length);
@@ -1526,27 +1756,33 @@ static dcf_value *dcf_copy(dcf_document *document, const dcf_value *value) {
   return copy;
 }
 
-static int dcf_fill(dcf_document *document, dcf_value *table, const dcf_rule *r) {
-  for (const dcf_rule *f = r->fields; f; f = f->next) {
-    dcf_value *member = (dcf_value *)dcf_get_n(table, f->name, f->name_length);
-    if (member->kind == DCF_MISSING) {
-      if (!f->def) continue;
-      dcf_value *copy = dcf_copy(document, f->def);
-      if (!copy) return 0;
-      char *key = (char *)dcf_alloc(document, f->name_length + 1);
-      if (!key) return 0;
-      memcpy(key, f->name, f->name_length);
-      copy->key = key;
-      copy->key_length = f->name_length;
-      copy->line = table->line;
-      copy->column = table->column;
-      dcf_link(table, copy);
-      member = copy;
+static int dcf_fill_value(dcf_document *document, dcf_value *v, const dcf_rule *r) {
+  if (!r) return 1;
+  if (r->type == DCF_T_TABLE && v->kind == DCF_TABLE) {
+    for (const dcf_rule *f = r->fields; f; f = f->next) {
+      dcf_value *member = (dcf_value *)dcf_get_n(v, f->name, f->name_length);
+      if (member->kind == DCF_MISSING) {
+        if (!f->def) continue;
+        dcf_value *copy = dcf_copy(document, f->def);
+        if (!copy) return 0;
+        char *key = (char *)dcf_alloc(document, f->name_length + 1);
+        if (!key) return 0;
+        memcpy(key, f->name, f->name_length);
+        copy->key = key;
+        copy->key_length = f->name_length;
+        copy->line = v->line;
+        copy->column = v->column;
+        dcf_link(v, copy);
+        member = copy;
+      }
+      if (!dcf_fill_value(document, member, f)) return 0;
     }
-    if (f->type == DCF_T_TABLE && member->kind == DCF_TABLE && !dcf_fill(document, member, f)) return 0;
-    if (f->type == DCF_T_LIST && f->item && f->item->type == DCF_T_TABLE)
-      for (dcf_value *item = member->first; item; item = item->next)
-        if (item->kind == DCF_TABLE && !dcf_fill(document, item, f->item)) return 0;
+  } else if (r->type == DCF_T_LIST && v->kind == DCF_LIST && r->item) {
+    for (dcf_value *item = v->first; item; item = item->next)
+      if (!dcf_fill_value(document, item, r->item)) return 0;
+  } else if (r->type == DCF_T_MAP && v->kind == DCF_TABLE && r->value) {
+    for (dcf_value *m = v->first; m; m = m->next)
+      if (!dcf_fill_value(document, m, r->value)) return 0;
   }
   return 1;
 }
@@ -1554,7 +1790,45 @@ static int dcf_fill(dcf_document *document, dcf_value *table, const dcf_rule *r)
 dcf_status dcf_resolve(dcf_document *document, const dcf_schema *schema, dcf_problem *problem) {
   dcf_status status = dcf_check(dcf_root(document), schema, problem);
   if (status != DCF_OK) return status;
-  return dcf_fill(document, document->root, &schema->root) ? DCF_OK : DCF_OUT_OF_MEMORY;
+  return dcf_fill_value(document, document->root, &schema->root) ? DCF_OK : DCF_OUT_OF_MEMORY;
+}
+
+static int dcf_merge_tables(dcf_document *doc, dcf_value *base, const dcf_value *overlay) {
+  for (const dcf_value *m = overlay->first; m; m = m->next) {
+    dcf_value *existing = NULL, *prev = NULL;
+    for (dcf_value *cur = base->first; cur; prev = cur, cur = cur->next) {
+      if (dcf_key_equal(cur, m->key, m->key_length)) { existing = cur; break; }
+    }
+    if (!existing) {
+      dcf_value *added = dcf_copy(doc, m);
+      if (!added) return 0;
+      char *key = (char *)dcf_alloc(doc, m->key_length + 1);
+      if (!key) return 0;
+      memcpy(key, m->key, m->key_length);
+      added->key = key;
+      added->key_length = m->key_length;
+      dcf_link(base, added);
+    } else if (existing->kind == DCF_TABLE && m->kind == DCF_TABLE) {
+      if (!dcf_merge_tables(doc, existing, m)) return 0;
+    } else {
+      dcf_value *replaced = dcf_copy(doc, m);
+      if (!replaced) return 0;
+      char *key = (char *)dcf_alloc(doc, m->key_length + 1);
+      if (!key) return 0;
+      memcpy(key, m->key, m->key_length);
+      replaced->key = key;
+      replaced->key_length = m->key_length;
+      replaced->next = existing->next;
+      if (prev) prev->next = replaced; else base->first = replaced;
+      if (base->last == existing) base->last = replaced;
+    }
+  }
+  return 1;
+}
+
+dcf_status dcf_merge(dcf_document *base, const dcf_value *overlay) {
+  if (!base || !base->root || !overlay || overlay->kind != DCF_TABLE) return DCF_OK;
+  return dcf_merge_tables(base, base->root, overlay) ? DCF_OK : DCF_OUT_OF_MEMORY;
 }
 
 #endif /* DCF_IMPLEMENTED */

@@ -1,0 +1,5 @@
+#target(kernel: wasi)
+
+fn system_text(code: isize) []const u8 {
+  return wasi_text(code)
+}

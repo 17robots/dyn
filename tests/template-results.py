@@ -8,8 +8,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get('DYN', ROOT / 'build' / ('dyn-release.exe' if os.name == 'nt' else 'dyn-release'))).resolve()
 SOURCE = r'''use text "heap/text/template"
-use io "heap/io"
-use fmt "heap/fmt"
+use io "core/io"
+use fmt "core/fmt"
 use mem "heap/mem"
 use bytes "core/bytes"
 use parse "core/parse"

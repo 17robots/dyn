@@ -57,7 +57,7 @@ fn framed{i}(seed: u64) u64 {{
 '''
 
 
-SOURCE = 'use "heap/io"\n\nsink: u64 = 0\n\nfn note(x: u64) {\n  sink += x\n}\n' + \
+SOURCE = 'use "std/console"\n\nsink: u64 = 0\n\nfn note(x: u64) {\n  sink += x\n}\n' + \
     ''.join(function(i) for i in range(FUNCTIONS)) + '''
 fn main() {
   values: [5]u64
@@ -67,7 +67,7 @@ fn main() {
   total: u64 = 0
   scaled: f64 = 0.0
 ''' + ''.join(f'  total += work{i}(values[..], {i + 3})\n  scaled += scaled{i}({i}.75)\n  total += framed{i}({i * 17})\n'
-              for i in range(FUNCTIONS)) + '''  io.println("{} {} {}", total, #cast(i64, scaled * 1000.0), sink)
+              for i in range(FUNCTIONS)) + '''  console.println("{} {} {}", total, #cast(i64, scaled * 1000.0), sink)
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-ssa-shard-emission-') as temporary:

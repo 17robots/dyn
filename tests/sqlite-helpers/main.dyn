@@ -1,6 +1,7 @@
 // vendor/sqlite helpers: the statement cache, run, first, query/next, the
 // column readers, constraint, open_schema and transaction.
-use "heap/io"
+use "core/io"
+use "std/console"
 use "heap/mem"
 use "std/process"
 use "vendor/sqlite"
@@ -52,29 +53,29 @@ fn main() {
   }
   again := sqlite.cached(&statements, insert) catch { #panic("cached") }
   same := sqlite.cached(&statements, "INSERT INTO user(name, score) VALUES(?1, ?2)") catch { #panic("cached") }
-  io.println("cached once {}", again == same)
+  console.println("cached once {}", again == same)
   duplicate := run_err(again, "bob", 1)
-  io.println("duplicate {} constraint {}", false, sqlite.constraint(duplicate))
+  console.println("duplicate {} constraint {}", false, sqlite.constraint(duplicate))
   lookup := sqlite.cached(&statements, "SELECT id, name, score FROM user WHERE name = ?1") catch { #panic("cached") }
   if (sqlite.first(lookup, "cy") catch false) {
     id := sqlite.integer(lookup, 0)
     // Copied text outlives the row.
     name := sqlite.text(arena, lookup, 1)
     sqlite.done(lookup)
-    io.println("first {} {} {}", id, name, name.len)
+    console.println("first {} {} {}", id, name, name.len)
   }
   missing := sqlite.first(lookup, "zed") catch { #panic("first") }
-  io.println("missing {}", missing)
+  console.println("missing {}", missing)
   sqlite.done(lookup)
   list := sqlite.cached(&statements, "SELECT name, score FROM user WHERE score >= ?1 ORDER BY score") catch { #panic("cached") }
   total: i64 = 0
   sqlite.query(list, 20) catch { #panic("query") }
   for (sqlite.next(list) catch false) {
-    io.println("row {} {}", sqlite.bytes(list, 0), sqlite.integer(list, 1))
+    console.println("row {} {}", sqlite.bytes(list, 0), sqlite.integer(list, 1))
     total += sqlite.integer(list, 1)
   }
   sqlite.done(list)
-  io.println("total {} bad sql {}", total, cached_fails(&statements, "SELEKT 1"))
+  console.println("total {} bad sql {}", total, cached_fails(&statements, "SELEKT 1"))
   // open_schema: a ready connection; transaction: rows in one commit.
   path := process.environment_or(arena, "SQLITE_HELPERS_DB", "")
   ready := sqlite.open_schema(path, Schema[..]) catch { #panic("open_schema") }
@@ -85,10 +86,10 @@ fn main() {
   sqlite.transaction(ready, rows[..], store) catch { committed = false }
   count := sqlite.cached(&items, "SELECT count(*) FROM item") catch { #panic("cached") }
   _ = sqlite.first(count) catch { #panic("first") }
-  io.println("transaction {} stored {} {} {} rows {}", committed, rows[0].stored, rows[1].stored, rows[2].stored, sqlite.integer(count, 0))
+  console.println("transaction {} stored {} {} {} rows {}", committed, rows[0].stored, rows[1].stored, rows[2].stored, sqlite.integer(count, 0))
   sqlite.done(count)
   sqlite.cache_close(&items)
   sqlite.close(ready)
   broken: [1][]const u8 = ["CREATE TABL item(id)"]
-  io.println("bad schema {}", schema_fails(path, broken[..]))
+  console.println("bad schema {}", schema_fails(path, broken[..]))
 }

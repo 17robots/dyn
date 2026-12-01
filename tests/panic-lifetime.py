@@ -7,55 +7,55 @@ import tempfile
 
 DYN = str(Path(os.environ.get('DYN', './build/dyn-release')).resolve())
 cases = {
-    'bounds': '''use "heap/io"
+    'bounds': '''use "std/console"
 fn checked(index: usize) u8 { values: [1]u8 = [7]
 return values[index] }
-fn main() { defer { io.println("cleanup") }
+fn main() { defer { console.println("cleanup") }
 _ = checked(2) }''',
     'direct': 'fn main() { #panic("owned panic message") }',
-    'local': '''use "heap/io"
+    'local': '''use "std/console"
 use "heap/mem"
 use "core/slice"
 fn main() {
   owned := mem.arena_alloc(64)
   defer { mem.arena_release(owned)
-  io.println("cleanup") }
+  console.println("cleanup") }
   text := mem.push_bytes(owned, 32)
   _ = slice.copy(text, "owned panic message")
   #panic(text[..19])
 }''',
-    'caller': '''use "heap/io"
+    'caller': '''use "std/console"
 use "heap/mem"
 use "core/slice"
 fn fail(text: []const u8) { #panic(text) }
 fn main() {
   owned := mem.arena_alloc(64)
   defer { mem.arena_release(owned)
-  io.println("cleanup") }
+  console.println("cleanup") }
   text := mem.push_bytes(owned, 32)
   _ = slice.copy(text, "owned panic message")
   fail(text[..19])
 }''',
 }
 cases['nested-cleanup'] = cases['caller'].replace(
-    'io.println("cleanup")', 'cleanup()') + '''
+    'console.println("cleanup")', 'cleanup()') + '''
 fn cleanup() {
-  defer { io.println("cleanup") }
-  io.println("nested cleanup call")
+  defer { console.println("cleanup") }
+  console.println("nested cleanup call")
 }
 '''
-cases['bounded'] = '''use "heap/io"
+cases['bounded'] = '''use "std/console"
 fn main() {
   text: [6000]u8
   index: usize = 0
   for index < 6000 { text[index] = 120
   index += 1 }
-  defer { io.println("cleanup") }
+  defer { console.println("cleanup") }
   #panic(text[..])
 }
 '''
-cases['unicode-bound'] = ('use "heap/io"\nfn main() { '
-    'defer { io.println("cleanup") }\n#panic("' +
+cases['unicode-bound'] = ('use "std/console"\nfn main() { '
+    'defer { console.println("cleanup") }\n#panic("' +
     'x' + '🙂' * 1100 + '") }\n')
 with tempfile.TemporaryDirectory(prefix='dyn-panic-lifetime-') as temporary:
     root = Path(temporary)

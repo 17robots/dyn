@@ -24,7 +24,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 DEBUG = str(Path(os.environ.get('DYN_DEBUG', ROOT / 'build/dyn')).resolve())
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 
 fn show(x: f32) u64 {
   if x != x { return 0xFFFFFFFFFF }
@@ -38,7 +38,7 @@ fn main() {
   hash: u64 = 0
   for bits in values {
     x := #bitcast(f32, bits)
-    io.println("{} {} {} {} {} {}", bits, show(#sqrt(x)), show(#floor(x)), show(#ceil(x)), show(#trunc(x)), show(#round(x)))
+    console.println("{} {} {} {} {} {}", bits, show(#sqrt(x)), show(#floor(x)), show(#ceil(x)), show(#trunc(x)), show(#round(x)))
   }
   seed: u32 = 12345
   for i in 0..200000 {
@@ -46,7 +46,7 @@ fn main() {
     x := #bitcast(f32, seed)
     hash = hash * 31 + show(#sqrt(x)) + show(#floor(x)) * 3 + show(#ceil(x)) * 5 + show(#trunc(x)) * 7 + show(#round(x)) * 11
   }
-  io.println("{}", hash)
+  console.println("{}", hash)
 }
 '''
 # The software routine's results (a NaN prints as 1099511627775).
