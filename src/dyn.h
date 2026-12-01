@@ -163,6 +163,7 @@ typedef struct {
   unsigned jobs;
   uint64_t max_work;
   uint64_t compiler_hash; /* Command-scoped cache identity, inherited by workers. */
+  uint64_t build_cache_key, codegen_cache_key; /* Reused across hit/restore/store in one command. */
   /* dyn run X -- a b: arguments after -- go to the program. */
   char **run_arguments;
   size_t run_argument_count;
@@ -367,6 +368,8 @@ const char *dyn_library_import_path(const char *path);
 bool dyn_module_symbol_path(const char *dir, const char *project_root, char *out, size_t capacity);
 bool dyn_cache_hit(const DynSources *sources, const DynOptions *options, const char *compiler_path, const char *output);
 uint64_t dyn_cache_file_hash(const char *compiler_path);
+uint64_t dyn_cache_build_key(const DynSources *sources, const DynOptions *options, const char *compiler_path);
+uint64_t dyn_cache_codegen_key(const DynSources *sources, const DynOptions *options, const char *compiler_path);
 bool dyn_cache_directory(char *path, size_t capacity);
 int dyn_cache_command(const char *action);
 void dyn_cache_store(const DynSources *sources, const DynOptions *options, const char *compiler_path, const char *output);

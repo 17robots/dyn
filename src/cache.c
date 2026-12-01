@@ -123,7 +123,7 @@ static uint64_t hash_file(uint64_t hash, const char *path) {
   FILE *file = fopen(path, "rb");
   if (!file)
     return 0;
-  unsigned char bytes[16384];
+  unsigned char bytes[65536];
   size_t count;
   do {
     count = fread(bytes, 1, sizeof(bytes), file);
@@ -314,15 +314,16 @@ static char *suffixed_path(const char *output, const char *suffix) {
   return path;
 }
 
-static bool copy_file_contents(const char *from, const char *to) {
+static bool copy_file_hashed(const char *from, const char *to, uint64_t *out_digest) {
   FILE *input = fopen(from, "rb"), *output = input ? fopen(to, "wb") : NULL;
   if (!output) {
     if (input)
       fclose(input);
     return false;
   }
-  unsigned char bytes[16384];
+  unsigned char bytes[65536];
   size_t count;
+  uint64_t hash = UINT64_C(1469598103934665603);
   bool ok = true;
   do {
     count = fread(bytes, 1, sizeof(bytes), input);
@@ -330,6 +331,8 @@ static bool copy_file_contents(const char *from, const char *to) {
       ok = false;
       break;
     }
+    if (out_digest)
+      hash = hash_bytes(hash, bytes, count);
   } while (count == sizeof(bytes));
   if (ferror(input))
     ok = false;
@@ -338,6 +341,8 @@ static bool copy_file_contents(const char *from, const char *to) {
   fclose(input);
   if (!ok)
     remove(to);
+  else if (out_digest)
+    *out_digest = hash;
   return ok;
 }
 
@@ -357,10 +362,26 @@ static bool copy_file_verified(const char *from, const char *to, uint64_t digest
   int descriptor = mkstemp(temporary);
   bool ok = descriptor >= 0;
   if (ok) close(descriptor);
-  if (ok) ok = copy_file_contents(from, temporary);
-  if (ok && digest) ok = hash_file(UINT64_C(1469598103934665603), temporary) == digest;
+  uint64_t actual = 0;
+  if (ok) ok = copy_file_hashed(from, temporary, digest ? &actual : NULL);
+  if (ok && digest) ok = actual == digest;
   if (ok) ok = cache_replace(temporary, to);
   if (!ok) remove(temporary);
+  free(temporary);
+  return ok;
+}
+
+static bool copy_file_store(const char *from, const char *to, uint64_t *out_digest) {
+  char *temporary = suffixed_path(to, ".XXXXXX");
+  if (!temporary) return false;
+  int descriptor = mkstemp(temporary);
+  bool ok = descriptor >= 0;
+  if (ok) close(descriptor);
+  uint64_t digest = 0;
+  if (ok) ok = copy_file_hashed(from, temporary, &digest) && digest != 0;
+  if (ok) ok = cache_replace(temporary, to);
+  if (!ok) remove(temporary);
+  else if (out_digest) *out_digest = digest;
   free(temporary);
   return ok;
 }
@@ -390,6 +411,18 @@ static char *cache_path(const char *output) {
   return path;
 }
 
+uint64_t dyn_cache_build_key(const DynSources *sources, const DynOptions *options,
+                             const char *compiler_path) {
+  return options->build_cache_key ? options->build_cache_key
+                                  : build_key(sources, options, compiler_path);
+}
+
+uint64_t dyn_cache_codegen_key(const DynSources *sources, const DynOptions *options,
+                               const char *compiler_path) {
+  return options->codegen_cache_key ? options->codegen_cache_key
+                                    : codegen_key(sources, options, compiler_path);
+}
+
 bool dyn_cache_hit(const DynSources *sources, const DynOptions *options,
                    const char *compiler_path, const char *output) {
   struct stat status;
@@ -404,7 +437,7 @@ bool dyn_cache_hit(const DynSources *sources, const DynOptions *options,
   bool hit =
       file && fscanf(file, "%llx %llx", &stored, &artifact) == 2 && stored &&
       artifact &&
-      (uint64_t)stored == build_key(sources, options, compiler_path) &&
+      (uint64_t)stored == dyn_cache_build_key(sources, options, compiler_path) &&
       (uint64_t)artifact == hash_file(UINT64_C(1469598103934665603), output);
   if (file)
     fclose(file);
@@ -419,7 +452,7 @@ void dyn_cache_store(const DynSources *sources, const DynOptions *options,
   char *path = cache_path(output);
   if (!path)
     return;
-  uint64_t key = build_key(sources, options, compiler_path);
+  uint64_t key = dyn_cache_build_key(sources, options, compiler_path);
   uint64_t digest = hash_file(UINT64_C(1469598103934665603), output);
   if (key && digest) store_digest(path, key, digest);
   free(path);
@@ -443,7 +476,7 @@ bool dyn_object_cache_restore(const DynSources *sources,
   (void)output; /* Native objects are reusable across output paths and run. */
   if (options->no_cache) return false;
   char artifact[4096], metadata[4096];
-  uint64_t key = codegen_key(sources, options, compiler_path);
+  uint64_t key = dyn_cache_codegen_key(sources, options, compiler_path);
   if (!object_cache_paths(key, artifact, sizeof(artifact), metadata, sizeof(metadata))) return false;
   FILE *file = fopen(metadata, "r");
   unsigned long long stored = 0, digest = 0;
@@ -460,10 +493,10 @@ void dyn_object_cache_store(const DynSources *sources,
   (void)output;
   if (options->no_cache) return;
   char artifact[4096], metadata[4096];
-  uint64_t key = codegen_key(sources, options, compiler_path);
+  uint64_t key = dyn_cache_codegen_key(sources, options, compiler_path);
   if (!object_cache_paths(key, artifact, sizeof(artifact), metadata, sizeof(metadata))) return;
-  uint64_t digest = hash_file(UINT64_C(1469598103934665603), object);
-  if (digest && copy_file_verified(object, artifact, digest))
+  uint64_t digest = 0;
+  if (copy_file_store(object, artifact, &digest))
     store_digest(metadata, key, digest);
 }
 
@@ -557,8 +590,8 @@ void dyn_module_cache_store(const DynSources *sources, size_t first,
       snprintf(metadata_temporary, sizeof(metadata_temporary), "%s.%ld.tmp",
                metadata, (long)getpid()) >= (int)sizeof(metadata_temporary))
     return;
-  uint64_t digest = hash_file(UINT64_C(1469598103934665603), object);
-  if (!digest || !copy_file_verified(object, temporary, digest) || !cache_replace(temporary, artifact)) {
+  uint64_t digest = 0;
+  if (!copy_file_hashed(object, temporary, &digest) || !digest || !cache_replace(temporary, artifact)) {
     remove(temporary);
     return;
   }
