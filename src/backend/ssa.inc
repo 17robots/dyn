@@ -234,6 +234,7 @@ typedef struct {
   /* Prepared on a worker: string literals wait for ssa_finish_literals.
      literal_uses lists their IR string indexes in encounter order. */
   bool defer_literals;
+  bool has_copies; /* true if any value has op == SO_COPY since last ssa_resolve_all */
   uint32_t *literal_uses; uint32_t literal_use_count, literal_use_capacity;
   /* See ssa_keep and ssa_temp. */
   struct SsaChunk *keep, *temp;
@@ -417,6 +418,7 @@ static int32_t ssa_value(Ssa *s, uint32_t block, SsaOp op, uint8_t cls, int32_t 
   SsaValue *v = &s->values[s->value_count];
   memset(v, 0, sizeof(*v));
   v->op = (uint8_t)op; v->cls = cls; v->a = a; v->b = b; v->c = c; v->aux = aux; v->aux2 = aux2;
+  if (op == SO_COPY) s->has_copies = true;
   v->check_origin = s->check_origin;
   v->pos = s->pos;
   v->block = block; v->reg = v->slot = -1; v->hint = -1; v->scale = 1;
@@ -537,6 +539,7 @@ static int32_t ssa_phi_operands(Ssa *s, uint32_t variable, int32_t phi) {
   }
   if (same < 0) { SSA_GIVE_UP(s); return phi; } /* read before any definition */
   s->values[phi].op = SO_COPY; s->values[phi].a = same; s->values[phi].count = 0;
+  s->has_copies = true;
   return same;
 }
 static int32_t ssa_read(Ssa *s, uint32_t variable, uint32_t block, uint8_t cls) {
@@ -4330,23 +4333,44 @@ static uint32_t ssa_operands(Ssa *s, uint32_t id, int32_t **slots, uint32_t capa
 }
 #define SSA_MAX_OPERANDS 1600
 static _Thread_local int32_t *ssa_slots[SSA_MAX_OPERANDS];
+static inline int32_t ssa_resolve_fast(const SsaValue *values, int32_t v) {
+  if (v >= 0 && values[v].op == SO_COPY) {
+    do { v = values[v].a; } while (v >= 0 && values[v].op == SO_COPY);
+  }
+  return v;
+}
 static void ssa_resolve_all(Ssa *s) {
+  if (!s->has_copies) return;
+  s->has_copies = false;
+  SsaValue *values = s->values;
+  uint32_t *lists = s->lists;
   for (uint32_t b = 0; b < s->block_count; ++b) {
     SsaBlock *block = &s->blocks[b];
-    uint32_t kept = 0;
-    for (uint32_t i = 0; i < block->values.count; ++i) {
-      uint32_t id = block->values.items[i];
-      SsaValue *v = &s->values[id];
-      if (v->op == SO_COPY) { v->dead = true; continue; }
-      uint32_t n = ssa_operands(s, id, ssa_slots, SSA_MAX_OPERANDS);
-      for (uint32_t k = 0; k < n; ++k) *ssa_slots[k] = ssa_resolve(s, *ssa_slots[k]);
-      block->values.items[kept++] = id;
+    uint32_t kept = 0, vcount = block->values.count;
+    uint32_t *items = block->values.items;
+    for (uint32_t i = 0; i < vcount; ++i) {
+      uint32_t id = items[i];
+      SsaValue *v = &values[id];
+      uint8_t op = v->op;
+      if (op == SO_COPY) { v->dead = true; continue; }
+      if (op == SO_PHI || op == SO_ASM) {
+        uint32_t *list = lists + v->list;
+        for (uint32_t k = 0; k < v->count; ++k) list[k] = (uint32_t)ssa_resolve_fast(values, (int32_t)list[k]);
+      } else if (op == SO_CALL) {
+        uint32_t *list = lists + v->list;
+        for (uint32_t k = 0; k < v->count; ++k) list[3 * k] = (uint32_t)ssa_resolve_fast(values, (int32_t)list[3 * k]);
+      } else if (op != SO_CONST && op != SO_PARAM && op != SO_FRAME && op != SO_SYMBOL) {
+        v->a = ssa_resolve_fast(values, v->a);
+        v->b = ssa_resolve_fast(values, v->b);
+        v->c = ssa_resolve_fast(values, v->c);
+      }
+      items[kept++] = id;
     }
     block->values.count = kept;
-    block->control = ssa_resolve(s, block->control);
-    block->control2 = ssa_resolve(s, block->control2);
-    block->control3 = ssa_resolve(s, block->control3);
-    block->control4 = ssa_resolve(s, block->control4);
+    block->control = ssa_resolve_fast(values, block->control);
+    block->control2 = ssa_resolve_fast(values, block->control2);
+    block->control3 = ssa_resolve_fast(values, block->control3);
+    block->control4 = ssa_resolve_fast(values, block->control4);
   }
 }
 /* Reverse postorder of reachable blocks; drops unreachable predecessors. */
@@ -5580,6 +5604,7 @@ static void ssa_replace(Ssa *s, uint32_t id, int32_t with) {
       v->cls == s->values[with].cls && v->aux == s->values[with].aux)
     s->values[with].retain_constant = true;
   v->op = SO_COPY; v->a = with; v->b = v->c = -1; v->effect = false; v->count = 0;
+  s->has_copies = true;
 }
 static bool ssa_is_const(Ssa *s, int32_t id, uint64_t *value) {
   if (id < 0 || s->values[id].op != SO_CONST || s->values[id].cls != SC_INT) return false;
@@ -6497,20 +6522,21 @@ static bool ssa_compose_load(Ssa *s, uint32_t b, uint32_t *k, uint32_t id, const
 static bool ssa_forward(Ssa *s, const uint32_t *order, uint32_t n) {
   uint32_t regions = s->region_count;
   if (!regions) return false;
-  /* One block: owner, saved, touched, writer, then state. */
-  int32_t *owner = ssa_temp(s, (size_t)regions * (2 * SSA_TRACKED * sizeof(int32_t) + 2 * sizeof(uint32_t) + 1));
+  /* One block: owner, saved, touched, saved_regions, writer, then state. */
+  int32_t *owner = ssa_temp(s, (size_t)regions * (2 * SSA_TRACKED * sizeof(int32_t) + 3 * sizeof(uint32_t) + 1));
   int32_t *saved = owner ? owner + (size_t)regions * SSA_TRACKED : NULL;
   uint32_t *touched = owner ? (uint32_t *)(saved + (size_t)regions * SSA_TRACKED) : NULL, touched_count = 0;
+  uint32_t *saved_regions = touched ? touched + regions : NULL, saved_count = 0;
   /* A region written in one block only: what that block leaves holds
      wherever the block dominates. */
-  uint32_t *writer = touched ? touched + regions : NULL;
+  uint32_t *writer = saved_regions ? saved_regions + regions : NULL;
   uint8_t *state = writer ? (uint8_t *)(writer + regions) : NULL;
   SsaKnown *known = NULL;
   uint32_t known_count = 0, known_capacity = 0;
   bool changed = false;
-  if (!state || !owner || !touched || !writer || !saved) { ssa_out_of_memory(s); goto done; }
+  if (!state || !owner || !touched || !saved_regions || !writer || !saved) { ssa_out_of_memory(s); goto done; }
   ssa_classify_regions(s, order, n, state);
-  for (size_t i = 0; i < (size_t)regions * SSA_TRACKED; ++i) owner[i] = saved[i] = SSA_UNKNOWN;
+  memset(owner, 0xff, (size_t)regions * SSA_TRACKED * sizeof(int32_t));
   for (uint32_t r = 0; r < regions; ++r) writer[r] = UINT32_MAX;
   for (uint32_t i = 0; i < n; ++i) {
     SsaBlock *block = &s->blocks[order[i]];
@@ -6526,12 +6552,12 @@ static bool ssa_forward(Ssa *s, const uint32_t *order, uint32_t n) {
   for (uint32_t i = 0; i < n && !s->failed; ++i) {
     uint32_t b = order[i];
     for (uint32_t t = 0; t < touched_count; ++t)
-      for (uint32_t j = 0; j < SSA_TRACKED; ++j) owner[(size_t)touched[t] * SSA_TRACKED + j] = SSA_UNKNOWN;
+      memset(owner + (size_t)touched[t] * SSA_TRACKED, 0xff, SSA_TRACKED * sizeof(int32_t));
     touched_count = 0;
     uint32_t local = known_count; /* entries from here on belong to this block */
-    for (uint32_t r = 0; r < regions; ++r) {
-      if (writer[r] >= UINT32_MAX - 1 || writer[r] == b || saved[(size_t)r * SSA_TRACKED] == SSA_UNKNOWN ||
-          (state[r] & REGION_ESCAPED) || !ssa_dominates(s, writer[r], b)) continue;
+    for (uint32_t si = 0; si < saved_count; ++si) {
+      uint32_t r = saved_regions[si];
+      if (!ssa_dominates(s, writer[r], b)) continue;
       memcpy(owner + (size_t)r * SSA_TRACKED, saved + (size_t)r * SSA_TRACKED, SSA_TRACKED * sizeof(int32_t));
       touched[touched_count++] = r;
     }
@@ -6620,9 +6646,13 @@ static bool ssa_forward(Ssa *s, const uint32_t *order, uint32_t n) {
       }
       for (uint32_t j = 0; j < size; ++j) bytes[j] = fill;
     }
-    for (uint32_t t = 0; t < touched_count; ++t)
-      if (writer[touched[t]] == b)
-        memcpy(saved + (size_t)touched[t] * SSA_TRACKED, owner + (size_t)touched[t] * SSA_TRACKED, SSA_TRACKED * sizeof(int32_t));
+    for (uint32_t t = 0; t < touched_count; ++t) {
+      uint32_t r = touched[t];
+      if (writer[r] == b && !(state[r] & REGION_ESCAPED) && owner[(size_t)r * SSA_TRACKED] != SSA_UNKNOWN) {
+        memcpy(saved + (size_t)r * SSA_TRACKED, owner + (size_t)r * SSA_TRACKED, SSA_TRACKED * sizeof(int32_t));
+        saved_regions[saved_count++] = r;
+      }
+    }
   }
   if (s->failed) goto done;
   /* Stores to regions nothing reads any more. Without a forwarded load the
@@ -10119,6 +10149,7 @@ static uint64_t ssa_block_cost(const SsaBlock *b) {
   if (b->cold) return 1;
   return UINT64_C(1) << (2 * (b->loop_depth < 5 ? b->loop_depth : 5));
 }
+typedef struct { uint32_t block, pos; } SsaDeadUse;
 typedef struct {
   Ssa *s;
   const uint32_t *order; uint32_t n;
@@ -10133,6 +10164,12 @@ typedef struct {
      ssa_local_splits. Sorted by block order, then first use. */
   struct SsaSplit *splits; uint32_t split_count;
   uint8_t *cache_member; /* cache_count rows of block_count; see SsaCache */
+  /* Lazy per-value use index and generation stamps for ssa_dead_over. */
+  uint32_t *dead_use_off;
+  SsaDeadUse *dead_uses;
+  uint32_t *dead_used, *dead_seen, *dead_work;
+  uint32_t dead_stamp;
+  bool dead_indexed;
 } SsaAlloc;
 /* value holds reg inside its loop. evicted, when not UINT32_MAX, held reg
    through the loop without a use there: it goes to evicted_slot at the
@@ -10612,59 +10649,115 @@ static bool ssa_phi_hole(SsaAlloc *a, uint32_t phi, uint32_t id) {
    values are defined once, so a path through it sees a new value). A
    single interval cannot show such a hole; LLVM's segmented live ranges
    can. Bounded: large functions answer no. */
-static bool ssa_dead_over(SsaAlloc *a, uint32_t w, uint32_t from, uint32_t to) {
+/* Build per-value use lists once per allocation for ssa_dead_over. */
+static bool ssa_dead_index(SsaAlloc *a) {
   Ssa *s = a->s;
-  if (s->block_count > 4096) return false;
-  uint32_t home = s->values[w].block;
-  uint8_t *used = ssa_temp_zero(s, s->block_count + 1), *seen = ssa_temp_zero(s, s->block_count + 1);
-  uint32_t *work = ssa_temp(s, (s->block_count + 1) * sizeof(uint32_t));
-  if (!used || !seen || !work) return false;
+  a->dead_indexed = true;
+  uint32_t vc = s->value_count, bc = s->block_count;
+  uint32_t *off = ssa_keep_zero(s, (size_t)(vc + 1) * sizeof(uint32_t));
+  uint32_t *used = ssa_keep_zero(s, (size_t)(bc + 1) * sizeof(uint32_t));
+  uint32_t *seen = ssa_keep_zero(s, (size_t)(bc + 1) * sizeof(uint32_t));
+  uint32_t *work = ssa_keep(s, (size_t)(bc + 1) * sizeof(uint32_t));
+  if (!off || !used || !seen || !work) return false;
   for (uint32_t i = 0; i < a->n; ++i) {
     uint32_t b = a->order[i];
     SsaBlock *block = &s->blocks[b];
-    for (uint32_t k = 0; k <= block->values.count; ++k) {
-      int32_t operands[SSA_MAX_OPERANDS]; uint32_t count = 0, at = a->block_end[b];
-      bool phi = false;
-      if (k < block->values.count) {
-        SsaValue *u = &s->values[block->values.items[k]];
-        if (u->dead) continue;
-        count = ssa_operands(s, block->values.items[k], ssa_slots, SSA_MAX_OPERANDS);
-        for (uint32_t j = 0; j < count; ++j) operands[j] = *ssa_slots[j];
-        phi = u->op == SO_PHI;
-        at = u->fused ? a->block_end[b] : u->start;
-        if ((u->op == SO_CALL || u->op == SO_PANIC) && u->cond) at = u->start + 1;
-      } else {
-        int32_t controls[4] = {block->control, block->control2, block->control3, block->control4};
-        for (unsigned j = 0; j < 4; ++j) if (controls[j] >= 0) operands[count++] = controls[j];
-      }
+    for (uint32_t k = 0; k < block->values.count; ++k) {
+      uint32_t id = block->values.items[k];
+      SsaValue *u = &s->values[id];
+      if (u->dead) continue;
+      uint32_t count = ssa_operands(s, id, ssa_slots, SSA_MAX_OPERANDS);
       for (uint32_t j = 0; j < count; ++j) {
-        if (operands[j] != (int32_t)w) continue;
-        /* A phi reads its operand at the end of that predecessor. */
-        uint32_t user = phi ? block->preds.items[j] : b, position = phi ? a->block_end[user] : at;
-        /* The value itself may read w at its start, before it writes. */
-        if (position > from && position <= to) return false;
-        used[user] = 1;
-        /* A use after the range, in a block the range covers, still reads w. */
-        if (position > to && a->block_start[user] <= to) return false;
+        int32_t op = *ssa_slots[j];
+        if (op >= 0) ++off[op + 1];
       }
     }
+    int32_t controls[4] = {block->control, block->control2, block->control3, block->control4};
+    for (unsigned j = 0; j < 4; ++j) if (controls[j] >= 0) ++off[controls[j] + 1];
   }
-  uint32_t top = 0;
+  for (uint32_t v = 0; v < vc; ++v) off[v + 1] += off[v];
+  uint32_t total = off[vc];
+  SsaDeadUse *uses = ssa_keep(s, (size_t)(total ? total : 1) * sizeof(SsaDeadUse));
+  SsaMark cur_mark = ssa_mark(s);
+  uint32_t *cur = ssa_temp(s, (size_t)(vc + 1) * sizeof(uint32_t));
+  if (!uses || !cur) { ssa_rewind(s, cur_mark); return false; }
+  memcpy(cur, off, (size_t)(vc + 1) * sizeof(uint32_t));
   for (uint32_t i = 0; i < a->n; ++i) {
     uint32_t b = a->order[i];
-    if (a->block_end[b] < from || a->block_start[b] > to) continue;
+    SsaBlock *block = &s->blocks[b];
+    for (uint32_t k = 0; k < block->values.count; ++k) {
+      uint32_t id = block->values.items[k];
+      SsaValue *u = &s->values[id];
+      if (u->dead) continue;
+      uint32_t count = ssa_operands(s, id, ssa_slots, SSA_MAX_OPERANDS);
+      bool phi = u->op == SO_PHI;
+      uint32_t at = u->fused ? a->block_end[b] : u->start;
+      if ((u->op == SO_CALL || u->op == SO_PANIC) && u->cond) at = u->start + 1;
+      for (uint32_t j = 0; j < count; ++j) {
+        int32_t op = *ssa_slots[j];
+        if (op < 0) continue;
+        uint32_t user = phi ? block->preds.items[j] : b;
+        uint32_t position = phi ? a->block_end[user] : at;
+        uses[cur[op]++] = (SsaDeadUse){user, position};
+      }
+    }
+    int32_t controls[4] = {block->control, block->control2, block->control3, block->control4};
+    uint32_t bend = a->block_end[b];
+    for (unsigned j = 0; j < 4; ++j)
+      if (controls[j] >= 0) uses[cur[controls[j]]++] = (SsaDeadUse){b, bend};
+  }
+  ssa_rewind(s, cur_mark);
+  a->dead_use_off = off;
+  a->dead_uses = uses;
+  a->dead_used = used;
+  a->dead_seen = seen;
+  a->dead_work = work;
+  a->dead_stamp = 0;
+  return true;
+}
+static bool ssa_dead_over(SsaAlloc *a, uint32_t w, uint32_t from, uint32_t to) {
+  Ssa *s = a->s;
+  if (s->block_count > 4096) return false;
+  if (!a->dead_indexed) ssa_dead_index(a);
+  if (!a->dead_use_off) return false;
+  uint32_t home = s->values[w].block;
+  uint32_t stamp = ++a->dead_stamp;
+  if (!stamp) {
+    memset(a->dead_used, 0, (size_t)(s->block_count + 1) * sizeof(uint32_t));
+    memset(a->dead_seen, 0, (size_t)(s->block_count + 1) * sizeof(uint32_t));
+    stamp = a->dead_stamp = 1;
+  }
+  uint32_t *used = a->dead_used, *seen = a->dead_seen, *work = a->dead_work;
+  const SsaDeadUse *uses = a->dead_uses;
+  for (uint32_t k = a->dead_use_off[w], kend = a->dead_use_off[w + 1]; k < kend; ++k) {
+    uint32_t user = uses[k].block, position = uses[k].pos;
+    /* The value itself may read w at its start, before it writes. */
+    if (position > from && position <= to) return false;
+    used[user] = stamp;
+    /* A use after the range, in a block the range covers, still reads w. */
+    if (position > to && a->block_start[user] <= to) return false;
+  }
+  uint32_t lo = 0, hi = a->n;
+  while (lo < hi) {
+    uint32_t mid = lo + (hi - lo) / 2;
+    if (a->block_end[a->order[mid]] < from) lo = mid + 1; else hi = mid;
+  }
+  uint32_t top = 0;
+  for (uint32_t i = lo; i < a->n; ++i) {
+    uint32_t b = a->order[i];
+    if (a->block_start[b] > to) break;
     for (uint32_t j = 0; j < ssa_successors(s, &s->blocks[b]); ++j) {
       uint32_t next = ssa_successor(s, &s->blocks[b], j);
-      if (!seen[next]) { seen[next] = 1; work[top++] = next; }
+      if (seen[next] != stamp) { seen[next] = stamp; work[top++] = next; }
     }
   }
   while (top) {
     uint32_t b = work[--top];
     if (b == home) continue; /* w is defined again before any read */
-    if (used[b]) return false;
+    if (used[b] == stamp) return false;
     for (uint32_t j = 0; j < ssa_successors(s, &s->blocks[b]); ++j) {
       uint32_t next = ssa_successor(s, &s->blocks[b], j);
-      if (!seen[next]) { seen[next] = 1; work[top++] = next; }
+      if (seen[next] != stamp) { seen[next] = stamp; work[top++] = next; }
     }
   }
   return true;

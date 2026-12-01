@@ -4,6 +4,7 @@
 #include "dyn_location.h"
 #include "dyn_timing.h"
 #include "elf64.h"
+#include "dyn_hash.h"
 #include "elf_class.h"
 #include "board.h"
 #include "profile.h"
@@ -336,9 +337,7 @@ static void patch_word(BackendContext *ctx, size_t offset, uint32_t n) {
   for (unsigned i = 0; i < 4; ++i) ctx->text.data[offset + i] = (unsigned char)(n >> (8 * i));
 }
 static uint64_t bytes_hash(const char *s, size_t length) {
-  uint64_t hash = UINT64_C(1469598103934665603) ^ length;
-  for (size_t i = 0; i < length; ++i) hash = (hash ^ (unsigned char)s[i]) * UINT64_C(1099511628211);
-  return hash;
+  return dyn_hash_bytes(UINT64_C(1469598103934665603), s, length);
 }
 static size_t literal_store(BackendContext *ctx, const char *s, size_t length);
 /* ---- Emission shards ----
