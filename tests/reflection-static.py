@@ -98,8 +98,10 @@ def main():
             output = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30).stdout
             assert output == EXPECTED, (mode, output)
             if mode == '--release' and shutil.which('nm') and shutil.which('size'):
-                count = symbol_sizes(binary).get('core.enums.count.Big', 0)
+                symbols = symbol_sizes(binary)
+                count = symbols.get('core.enums.count.Big', 0)
                 assert 0 < count < 256, f'enums.count<Big> is {count} bytes of code'
+                assert '__dyn_backend_initialize' not in symbols, symbols.get('__dyn_backend_initialize')
                 # Member names are relocated pointers: the arrays are RELRO data.
                 # One variant array, not one per #typeof, plus the struct's fields.
                 relro = section_size(binary, '.data.rel.ro')
