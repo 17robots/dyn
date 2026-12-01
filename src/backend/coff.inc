@@ -180,7 +180,7 @@ static bool write_coff(BackendContext *ctx, const char *path, const Elf64_Sym *s
     ".debug_info", ".debug_abbrev", ".debug_line", ".debug_frame"};
   uint32_t flags[COFF_SECTION_LIMIT] = {
     0x60500020u, /* code, execute, read, 16-byte aligned */
-    0x40400040u, /* initialized data, read, 8-byte aligned */
+    0x40500040u, /* initialized data, read, 16-byte aligned */
     0xc0500080u, /* zero-filled data, read, write, 16-byte aligned */
     0x40500040u, /* constant globals, read, 16-byte aligned */
     0xc0500040u, /* .data: initialized data, read, write, 16-byte aligned */

@@ -87,6 +87,7 @@ typedef struct {
   Elf64_Rela *data_relocations;
   size_t data_relocation_count, data_relocation_capacity;
   bool *global_data;
+  bool *global_rodata;
   /* A board's sections (DynBoardSection) for the program's own globals:
      global_placed[i] is 1 + the section global i goes to, or 0. Each section
      keeps its bytes and relocations like .data, and is NOBITS when no global
@@ -4151,12 +4152,22 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
   if (!literals) { dyn_location_free(&locations); return false; }
   for (size_t i=0;i<ir->global_count;++i) {
     const DynIrGlobal *g=&ir->globals[i]; if (!ctx->global_live[i] || !g->is_const || g->foreign) continue;
-    uint32_t size,a; if (!layout(ir,g->type,&size,&a,0)) { dyn_location_free(&locations); return false; }
+    uint32_t size=0,a=0; if (!layout(ir,g->type,&size,&a,0)) { dyn_location_free(&locations); return false; }
     size_t previous=ctx->constants_data.n, at=align_global(previous,g->type,size), rodata=ctx->rodata.n, relocations=ctx->constant_relocation_count;
     if (at>LIMIT || size>LIMIT-at || !reserve(&ctx->constants_data,at+size)) { dyn_location_free(&locations); return false; }
     memset(ctx->constants_data.data+previous,0,at+size-previous); ctx->constants_data.n=at+size;
     if (constant_value(ctx,ir,g->type,g->initializer,(uint32_t)at,0)) {
-      ctx->global_static[i]=true; ctx->constant_offsets[i]=(uint32_t)at;
+      if (!source->context.runtime_support && ctx->constant_relocation_count==relocations) {
+        size_t ro_prev=ctx->rodata.n, ro_at=align_global(ro_prev,g->type,size);
+        if (ro_at>LIMIT || size>LIMIT-ro_at || !reserve(&ctx->rodata,ro_at+size)) { dyn_location_free(&locations); return false; }
+        memset(ctx->rodata.data+ro_prev,0,ro_at-ro_prev);
+        if (size) memcpy(ctx->rodata.data+ro_at,ctx->constants_data.data+at,size);
+        ctx->rodata.n=ro_at+size;
+        ctx->constants_data.n=previous;
+        ctx->global_static[i]=true; ctx->global_rodata[i]=true; ctx->constant_offsets[i]=(uint32_t)ro_at;
+      } else {
+        ctx->global_static[i]=true; ctx->constant_offsets[i]=(uint32_t)at;
+      }
     } else {
       ctx->constants_data.n=previous; ctx->rodata.n=rodata; ctx->constant_relocation_count=relocations;
     }
@@ -4319,7 +4330,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
       ctx->globals_data.n=at+size;
     }
     symbols[ctx->global_symbols[i]]=(Elf64_Sym){.st_name=(Elf64_Word)names,
-      .st_info=ELF64_ST_INFO(g->foreign||g->is_public?(imported_into_runtime(source,name)?runtime_import_binding(source):STB_GLOBAL):STB_LOCAL,STT_OBJECT),.st_shndx=g->foreign?SHN_UNDEF:placed?(Elf64_Half)(ctx->dwarf?23+2*(placed-1):15+2*(placed-1)):ctx->global_data[i]?13:ctx->global_static[i]?11:8,.st_value=at,.st_size=size};
+      .st_info=ELF64_ST_INFO(g->foreign||g->is_public?(imported_into_runtime(source,name)?runtime_import_binding(source):STB_GLOBAL):STB_LOCAL,STT_OBJECT),.st_shndx=g->foreign?SHN_UNDEF:placed?(Elf64_Half)(ctx->dwarf?23+2*(placed-1):15+2*(placed-1)):ctx->global_data[i]?13:ctx->global_rodata[i]?2:ctx->global_static[i]?11:8,.st_value=at,.st_size=size};
     if (limit_word && !source->context.runtime_support) {
       uint32_t offset;
       if (!stack_limit_word(ctx,&offset)) goto done;
@@ -4531,7 +4542,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
        must preserve that alignment when placing the object after runtime code. */
     .sh_flags=SHF_ALLOC|SHF_EXECINSTR, .sh_offset=sizeof(h), .sh_size=main_text_size, .sh_addralign=(ctx->a64||ctx->rv64||ctx->rv32||ctx->t32)?4:16};
   sh[2] = (Elf64_Shdr){.sh_name=7, .sh_type=SHT_PROGBITS, .sh_flags=SHF_ALLOC,
-    .sh_offset=align8(sizeof(h)+main_text_size), .sh_size=ctx->rodata.n, .sh_addralign=8};
+    .sh_offset=(sizeof(h)+main_text_size+15)&~(size_t)15, .sh_size=ctx->rodata.n, .sh_addralign=16};
   sh[3] = (Elf64_Shdr){.sh_name=15, .sh_type=SHT_RELA,
     .sh_offset=align8(sh[2].sh_offset+ctx->rodata.n), .sh_size=relbytes,
     .sh_link=4, .sh_info=1, .sh_addralign=8, .sh_entsize=sizeof(*ctx->relocations)};
@@ -4692,11 +4703,12 @@ static bool symbol_arrays(BackendContext *ctx, const DynIrProgram *ir) {
   ctx->global_live = calloc(n, sizeof(bool)); ctx->function_suffixed = calloc(n, sizeof(bool));
   ctx->constant_offsets = calloc(n, sizeof(uint32_t));
   ctx->global_data = calloc(n, sizeof(bool));
+  ctx->global_rodata = calloc(n, sizeof(bool));
   ctx->function_symbols = calloc(n, sizeof(unsigned)); ctx->global_symbols = calloc(n, sizeof(unsigned));
   ctx->symbol_remap = calloc(2 * n + RUNTIME_COUNT, sizeof(unsigned));
   ctx->unwind_frames = calloc(n, sizeof(*ctx->unwind_frames));
   ctx->arm_epilogues = calloc(8 * n, sizeof(*ctx->arm_epilogues));
-  return ctx->global_static && ctx->global_data && ctx->function_live && ctx->global_live && ctx->function_suffixed && ctx->constant_offsets &&
+  return ctx->global_static && ctx->global_data && ctx->global_rodata && ctx->function_live && ctx->global_live && ctx->function_suffixed && ctx->constant_offsets &&
          ctx->function_symbols && ctx->global_symbols && ctx->symbol_remap && ctx->unwind_frames && ctx->arm_epilogues;
 }
 static void symbol_arrays_free(BackendContext *ctx) {
@@ -4704,7 +4716,7 @@ static void symbol_arrays_free(BackendContext *ctx) {
   free(ctx->visited_expr); free(ctx->pack_offsets); free(ctx->copy_offsets); free(ctx->touched_exprs); free(ctx->touched_stmts);
   free(ctx->global_static); free(ctx->function_live); free(ctx->global_live); free(ctx->function_suffixed);
   free(ctx->constant_offsets); free(ctx->function_symbols); free(ctx->global_symbols); free(ctx->symbol_remap);
-  free(ctx->unwind_frames); free(ctx->arm_epilogues); free(ctx->global_data);
+  free(ctx->unwind_frames); free(ctx->arm_epilogues); free(ctx->global_data); free(ctx->global_rodata);
 }
 static bool object_target_mode(const DynSource *source, const DynIrProgram *ir,
                           const char *path, bool debug, bool debug_info, bool report, ObjectTarget target, bool shared) {

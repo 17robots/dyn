@@ -502,7 +502,7 @@ def inspect(path, debug):
     strings = data[headers[names][4]:headers[names][4] + headers[names][5]]
     sections = {strings[h[0]:].split(b'\0')[0]: h for h in headers}
     assert sections[b'.text'][2] == 6
-    assert sections[b'.rodata'][2] == 2 and sections[b'.rodata'][8] == 8
+    assert sections[b'.rodata'][2] == 2 and sections[b'.rodata'][8] == 16
     # Mutable globals use writable, allocated SHT_NOBITS storage. The section
     # preserves the backend's 16-byte preferred global-array storage alignment;
     # individual globals still retain their source ABI sizes.

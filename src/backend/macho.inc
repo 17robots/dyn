@@ -107,7 +107,7 @@ static bool write_macho(BackendContext *ctx, const char *path, const Elf64_Sym *
   uint64_t address[MACHO_DEBUG + BACKEND_DWARF_SECTION_COUNT], vm = 0;
   for (unsigned i = 0; i < section_count; ++i) {
     if (i == MACHO_DATA) continue;
-    uint64_t alignment = i == MACHO_CONSTANTS || i == MACHO_INITIALIZED ? 16 : 8;
+    uint64_t alignment = i == MACHO_RODATA || i == MACHO_CONSTANTS || i == MACHO_INITIALIZED ? 16 : 8;
     vm = (vm + alignment - 1) & ~(alignment - 1); address[i] = vm; vm += sizes[i];
   }
   vm = (vm + 15) & ~(uint64_t)15; address[MACHO_DATA] = vm; vm += sizes[MACHO_DATA];
@@ -117,7 +117,7 @@ static bool write_macho(BackendContext *ctx, const char *path, const Elf64_Sym *
   cursor = data_start;
   for (unsigned i = 0; i < section_count; ++i) {
     if (i == MACHO_DATA) { offsets[i] = 0; continue; }
-    size_t alignment = i == MACHO_CONSTANTS || i == MACHO_INITIALIZED ? 16 : 8;
+    size_t alignment = i == MACHO_RODATA || i == MACHO_CONSTANTS || i == MACHO_INITIALIZED ? 16 : 8;
     cursor = (cursor + alignment - 1) & ~(alignment - 1); offsets[i] = cursor; cursor += sizes[i];
   }
   size_t data_end = cursor;
@@ -150,7 +150,7 @@ static bool write_macho(BackendContext *ctx, const char *path, const Elf64_Sym *
     memcpy(s, section_names[i][0], strlen(section_names[i][0])); memcpy(s + 16, section_names[i][1], strlen(section_names[i][1]));
     put64(s + 32, address[i]); put64(s + 40, sizes[i]); put32(s + 48, (uint32_t)offsets[i]);
     put32(s + 52, i == MACHO_TEXT ? text_alignment : i >= MACHO_DEBUG ? 0 :
-                         (i == MACHO_DATA || i == MACHO_CONSTANTS || i == MACHO_INITIALIZED) ? 4 : 3);
+                         (i == MACHO_RODATA || i == MACHO_DATA || i == MACHO_CONSTANTS || i == MACHO_INITIALIZED) ? 4 : 3);
     put32(s + 64, i == MACHO_TEXT ? 0x80000400u : i == MACHO_INIT ? 9u : i == MACHO_DATA ? 1u : i >= MACHO_DEBUG ? 0x02000000u : 0); /* instructions; debug */
     for (unsigned k = 0; k < 4; ++k) if (relocated[k] == i && entries[k]) { put32(s + 56, (uint32_t)relocation_at[k]); put32(s + 60, (uint32_t)entries[k]); }
     if (sizes[i] && i != MACHO_DATA) memcpy(data + offsets[i], contents[i], sizes[i]);
