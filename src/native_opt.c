@@ -644,6 +644,8 @@ typedef struct InlinePlan {
   DynExprId site;
   double weight;
   unsigned growth, resources;
+  /* Parameters (the first 32) the site passes a literal. */
+  uint32_t literal_params;
   /* used: an expansion visit consumed this node. Visits follow the walk's
      order, so a site repeated in a body (shared IR) takes the next node. */
   bool chosen, closed, used;
@@ -2186,8 +2188,29 @@ static void inline_dispatch_return(Inline *b, const InlineScope *scope, const Dy
    its expression first. A case on a call expands only to dispatch (see
    above). A compound assignment to a local no pointer reaches reads the
    same value whether the call runs before or after that read. */
+/* A case on a call whose result is an integer, bool or enum without
+   payloads (`case kind(value)`) expands its call like a local's
+   initializer: the arms only compare the value, so they bind nothing that
+   could refer to the call's temporary. */
+static bool inline_case_scalar(const Inline *b, const DynIrStmt *s) {
+  const DynIrProgram *ir = b->in;
+  if (s->kind != DYN_STMT_CASE || s->expression >= ir->expression_count ||
+      (uint64_t)s->case_arm_start + s->case_arm_count > ir->case_arm_count)
+    return false;
+  const DynIrExpr *subject = &ir->expressions[s->expression];
+  if (subject->kind != DYN_EXPR_CALL) return false;
+  DynType type = subject->type;
+  if (dyn_type_is_enum(type)) {
+    if (type - DYN_TYPE_ENUM_BASE >= ir->enum_count || ir->enums[type - DYN_TYPE_ENUM_BASE].has_payload) return false;
+  } else if (type >= DYN_TYPE_STRUCT_BASE || type == DYN_TYPE_VOID) {
+    return false;
+  }
+  for (uint32_t i = 0; i < s->case_arm_count; ++i)
+    if (ir->case_arms[s->case_arm_start + i].local_id != UINT32_MAX) return false;
+  return true;
+}
 static bool inline_eligible(const Inline *b, const DynIrStmt *s) {
-  if (s->kind == DYN_STMT_CASE) return inline_dispatch_shape(b, s, NULL);
+  if (s->kind == DYN_STMT_CASE) return inline_dispatch_shape(b, s, NULL) || inline_case_scalar(b, s);
   return s->kind == DYN_STMT_LOCAL || s->kind == DYN_STMT_RETURN ||
          s->kind == DYN_STMT_EXPR || s->kind == DYN_STMT_IF ||
          (s->kind == DYN_STMT_ASSIGN && s->assignment_op == DYN_OP_NONE &&
@@ -2256,10 +2279,29 @@ static bool inline_reserve_hot(Inline *b, uint32_t start, uint32_t count,
    spent. A rarely run call can then no longer take the budget a hot one
    needs merely because it comes first. */
 enum { INLINE_PLAN_NODES = 2048, INLINE_PLAN_VISITS = 65536, INLINE_FLAT_SIZE = 16 };
+/* Which parameters of a partially expanding function (inline_partial) the
+   call `site` passes literals: numbers, bools, chars, nil and strings. */
+static uint32_t inline_literal_params(const Inline *b, DynExprId site, uint32_t function) {
+  const DynIrProgram *ir = b->in;
+  if (!b->partial || !b->partial[function] || site >= ir->expression_count) return 0;
+  const DynIrExpr *call = &ir->expressions[site];
+  if (call->kind != DYN_EXPR_CALL || (uint64_t)call->item_start + call->item_count > ir->item_count) return 0;
+  uint32_t mask = 0;
+  for (uint32_t i = 0; i < call->item_count && i < 32; ++i) {
+    DynExprId arg = ir->items[call->item_start + i].expression;
+    if (arg >= ir->expression_count) continue;
+    DynExprKind kind = ir->expressions[arg].kind;
+    if (kind == DYN_EXPR_INT || kind == DYN_EXPR_BOOL || kind == DYN_EXPR_CHAR || kind == DYN_EXPR_NIL ||
+        kind == DYN_EXPR_STRING)
+      mask |= UINT32_C(1) << i;
+  }
+  return mask;
+}
 static void inline_plan_add(Inline *b, uint32_t parent, DynExprId site, uint32_t function, double weight) {
   if (b->plan_count >= INLINE_PLAN_NODES) return;
   if (!inline_grow(b, (void **)&b->plan, &b->plan_capacity, b->plan_count + 1, sizeof(*b->plan))) return;
-  InlinePlan node = {.parent = parent, .function = function, .site = site, .weight = weight};
+  InlinePlan node = {.parent = parent, .function = function, .site = site, .weight = weight,
+                     .literal_params = inline_literal_params(b, site, function)};
   b->plan[b->plan_count++] = node;
 }
 /* The call an expression's spine starts with, as a plan node. */
@@ -2408,6 +2450,16 @@ static void inline_plan(Inline *b, uint32_t caller) {
       const DynIrFunction *f = &b->in->functions[x->function];
       unsigned cost = b->costs[x->function];
       x->growth = inline_growth(b, x->function);
+      /* A fast path given literals folds what it computes from them, as
+         LLVM's inliner credits constant arguments: a writer's
+         `put(sink, ",")` copies a known length (two byte moves) behind a
+         test of a known length. The growth drops by the literals' share of
+         the parameters, to half at most. */
+      if (x->literal_params && f->param_count) {
+        uint32_t used = f->param_count >= 32 ? UINT32_MAX : (UINT32_C(1) << f->param_count) - 1;
+        uint64_t cut = (uint64_t)x->growth * (uint64_t)__builtin_popcount(x->literal_params & used) / f->param_count;
+        x->growth -= (unsigned)(cut < x->growth / 2 ? cut : x->growth / 2);
+      }
       x->resources = 4 * cost + 3 * f->local_count + 2 * f->param_count + 16;
       double score = x->growth ? x->weight / (double)x->growth : 1e18 + x->weight;
       if (!best || score > best_score) { best = (uint32_t)i; best_score = score; }
@@ -2639,7 +2691,7 @@ static void inline_one(Inline *b, const InlineScope *scope, DynIrStmt s, InlineL
   }
   {
     DynExprId value = DYN_NO_EXPR;
-    bool eligible = s.kind != DYN_STMT_CASE && inline_eligible(b, &s);
+    bool eligible = s.kind == DYN_STMT_CASE ? inline_case_scalar(b, &s) : inline_eligible(b, &s);
     uint32_t shared = 0;
     if (s.kind == DYN_STMT_CASE && scope->expand && inline_dispatch_shape(b, &s, &shared)) {
       uint32_t select = UINT32_MAX;

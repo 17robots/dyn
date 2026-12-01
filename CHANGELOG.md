@@ -12,6 +12,253 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## Unreleased
+
+### Performance
+
+- Sub-slice bounds checks (`text[at..at + 8]` inside `for text.len - at >= 8`
+  and `src[written..written + count]` where `count = min(src.len - written,
+  room)`) now fold away when the base is inductively `<= len` and a
+  dominating subtraction check or unsigned minimum proves the slice length
+  fits in the remaining bytes, eliminating both the wrap and upper checks in
+  SWAR scanners (`html.brace_free`, `json.plain_prefix`,
+  `http.value_invalid_at`) and buffered writers (`http.evented.output_write`).
+  Monotonic offset-guarded loops (`for i + 3 < data.len`, stepping by at most
+  one) also eliminate bounds checks on `data[i..i + 3]` and fold the constant
+  offsets into x86-64 memory operands.
+- On x86-64, combined word loads and stores (`binary.load_u64_le(s[at..at + 8])`,
+  `binary.store_u64_le`) now run a targeted post-combine address-folding pass
+  so the slice base+offset addition folds directly into `[base + index*1]`
+  instead of emitting a separate `lea` before `mov`.
+- Retained wide loop constants are ranked by spill density during linear-scan
+  register allocation instead of sharing a flat priority: heavily reused SWAR
+  masks (such as `0x8080808080808080`, used four times per iteration in
+  `json.plain_prefix`) stay in registers ahead of single-use masks while
+  constants still spill before regular values.
+- ELF `.text` (and split-text) sections in x86-64 release builds now emit
+  64-byte `sh_addralign` when a function or AXPY loop uses 64-byte alignment
+  so the linker preserves 64-byte function alignment and 32-byte innermost
+  loop alignment (loop-free objects keep 16-byte alignment); innermost release
+  loop headers align to 32 bytes (outer loops stay on 16, PGO cold loops get
+  no padding), and the 38-byte inline AXPY vector loop aligns to 64 bytes so
+  its loop branch never straddles a fetch line.
+- Partial inlining discounts a callee's estimated growth by the share of
+  parameters passed as literals (up to half), since constant arguments fold
+  the fast path's length check and short copy: buffered writers with many
+  literal separator writes (such as DCF's `stream_value`) expand more fast
+  paths at O2 without increasing DNA's `.text` size.
+- On x86-64 a byte copy of known length up to eight bytes, as
+  `slice.copy` of a short literal has once a writer's put expands, is byte
+  loads and stores in the copy loop's order instead of the length
+  dispatch that needs RDI, RSI and RCX: a one-character JSON separator is
+  two instructions.
+- A branch whose comparison a dominating branch already decided folds,
+  with the operands in either order: an expanded
+  writer put's `if text.len > room` followed by the copy's own
+  `destination.len < source.len` test and the copy loop's version test
+  compares once instead of three times.
+- A `case` on a call that returns an integer, bool or enum without
+  payloads, as `case kind(value)` with `kind` testing for nil first,
+  expands the call when its arms bind nothing, and the jump table on the
+  result threads past the phi: the nil path goes straight to `.Missing`,
+  so every other arm is reached only past the nil test and alignment check
+  of the field read, and its own checks of `value` fold away. DCF's
+  `stream_value` checks its value once instead of once per arm.
+- Unsigned 64-bit division by a constant whose magic number needs 65
+  bits takes the shorter form when one exists: `x / 100` shifts `x` right
+  by two first and is `shr`, `mul`, `shr` (as gcc emits it) instead of a
+  multiply followed by an add, halve and shift, and a dividend of known
+  smaller width (`v & 0xFFFFFFFFFFFF`) gets a magic number for its width.
+  `x % 100` shares the sequence. Divisors such as 7 keep the add-and-halve
+  form.
+- Debug builds emit machine code on the backend's workers, as release
+  builds do, instead of on one thread: each worker emits its functions
+  into a shard of its own, with their stack trace rows and DWARF lines,
+  epilogues and variable scopes, and the driver places them in order.
+  To make a function's code independent of where it lands, x86-64 debug code
+  no longer pads loop headers to 16 bytes with NOPs (debug code is not tuned,
+  and the padding counted from wherever the function happened to start): DNA's
+  debug `.text` is 13 KB smaller and otherwise the same instructions. Release
+  builds with `--debug-info` keep serial emission.
+- Cache keys and source fingerprints (the compiler binary, every source
+  text, link inputs, runtime objects, `#load` files, module ABI digests and
+  the editor's text hashes) hash eight bytes at a time over four lanes
+  instead of one byte at a time, and a source without `#load` is no longer
+  read token by token for its `#load` calls, four times per build. Existing
+  cache entries are not reused once, as their keys change.
+- Finding the library functions a program can reach, so `dyn check` and
+  builds skip checking the rest, scans every body once on up to eight
+  threads and then walks the results, instead of scanning reachable bodies
+  one after another on one thread.
+- Global initializers of 4 KB or more, such as generated tables
+  (`heap/unicode`'s are 430 KB), are lowered on worker threads before the
+  other globals, and merged in order where the serial lowering reaches
+  them, so the program is the same.
+- Frontend name-index lookups (`DynNameIndex`) now hash eight bytes at a
+  time, and lazy library reachability skips numeric tokens and filters
+  candidate identifiers through a 32 KiB L1-resident Bloom filter before
+  probing the function index.
+- Module loading and rewriting avoid redundant syntax scans and copies:
+  `dyn_source_prepare` skips the reflection scan when a source contains no
+  `#`, `dyn_sources_merge` and in-place rewrite patching keep already
+  validated trees, module rewriting reuses the `DynScopeIndex` built
+  during deferred reference checking and patches node spans with monotonic
+  preorder/postorder cursors, and non-sanitized `dyn check` exits skip
+  tearing down the AST and merged source right before exit.
+- The native SSA backend builds a lazy per-value CSR use index and
+  generation-stamped block tables for `ssa_dead_over` instead of scanning
+  every instruction per call, skips no-op `ssa_resolve_all` sweeps when no
+  copy was added, narrows `ssa_forward` to saved single-writer regions,
+  and hashes interned strings a word at a time.
+- Sharded SSA emission dispatches heavy functions first via lock-free work
+  stealing with reusable per-worker `SsaPrepared` buffers and targeted
+  driver wakeups (allowing up to 16 sharded workers on large release
+  builds), and sizes `BackendContext` local, RISC-V anchor, and Windows
+  unwind arrays to the program and target so worker shards stay ~240 KiB
+  instead of 18.6 MiB and avoid Linux 2 MiB transparent huge-page bloat.
+- Frontend and backend parallel passes now share a persistent process-wide
+  worker pool instead of creating and joining threads per phase, with
+  serial reentrancy fallback, `fork()` safety, and clean shutdown under
+  sanitizers.
+- Build and object caching hashes artifacts in a single 64 KiB copy pass
+  instead of rereading objects up to three times, reuses `build_key` and
+  `codegen_key` across check and store in one command, and skips freeing
+  parsed sources on non-sanitized warm cache hits. Together with the
+  frontend, SSA, and pool work above, DNA's check drops from 67.6 to 53.7 ms
+  (-20.6% wall, -24.8% CPU), cold debug from 172.0 to 113.6 ms (-34.0%),
+  cold release from 171.3 to 135.6 ms (-20.8%), warm debug from 42.9 to
+  21.4 ms (-50.1%), and one-line-edit debug rebuild from 233.4 to 117.5 ms
+  (-49.7%) with byte-identical release binaries.
+
+### Memory
+
+Peak RSS is `ru_maxrss` from `wait4`, measured on x86-64 Linux with
+transparent huge pages set to `always`.
+
+- `map.init`, `map.init_with` and `array.init` take a starting capacity
+  after the arena: `map.init(&m, arena, 0)` grows from empty as before, and
+  `map.init(&m, arena, n)` takes tables for `n` entries at once. `dyn fix`
+  adds the 0 to old calls. A map's tags and entries are now one push, and a
+  full map whose tables are the arena's newest push doubles them where they
+  are, rehashing in place, instead of leaving every smaller table behind:
+  a 1M-entry `Map<u64, u64>` with an array of 1M `u64` uses 44.0 MB of
+  arena instead of 79.7 MB and peaks at 42 MiB instead of 76 MiB, in the
+  same time; with both capacities given it runs a third faster.
+- Compiler peak memory in release builds drops by ~25%: emission shards no
+  longer touch pages of their array block, syntax trees and per-file source
+  references are dropped before the backend runs, and each worker's SSA
+  chunk pool caps retained chunks at 256 KiB instead of 4 MiB. A release
+  build of the DNA editor peaks at 89.8 MiB instead of 118.9 MiB with
+  `--no-cache`, and 99.3 MiB instead of 127.8 MiB as a cold default build,
+  in the same wall time.
+- A Wasm arena's default block is now 4 MiB less its 16-byte region header,
+  filling 64 WebAssembly pages exactly instead of 65 (eliminating nearly
+  64 KiB of unused linear memory per default arena).
+- An HTTP/1.1 `std/net/http/evented` server links no HTTP/2, HTTP/3, HPACK
+  or QPACK code when `Config.http2` is left zero (`h2_start` publishes
+  `h2_write_stream` through an atomic word), and each worker lends one
+  shared `send_staging` buffer to plain TCP connections until a write hits
+  `WouldWrite` so fast replies never fault per-slot `slot_output` pages.
+  Chirp's release binary drops from 415,296 bytes to 371,856 (-10.5%);
+  peak RSS drops from 8.5 to 8.0 MiB at 256 connections and from 11.1 to
+  9.4 MiB at 512.
+- Linux fiber and thread stacks of 2 MiB or more (`std/os/linux.stack_map`)
+  advise `MADV_NOHUGEPAGE`, preventing 2 MiB transparent huge-page faults
+  on first touch: 16 suspended 4 MiB fibers peak at 0.5 MiB instead of
+  32.0 MiB (-98.4%).
+- Constant slices of constant arrays (including the prelude's
+  `dyn_builtin_types` reflection table) are laid out statically in
+  `.data.rel.ro` instead of `.bss` with runtime startup code, removing
+  `__dyn_backend_initialize` from `examples/tour` (4.5 KiB) and cutting it
+  from 12.1 KiB to 2.0 KiB in Chirp; `constant_literals` also skips
+  duplicate images of static global initializers. Relocation-free `const`
+  globals now live in `.rodata` (16-byte aligned across ELF, Mach-O
+  `__TEXT,__const`, and COFF `.rdata`) instead of `.data.rel.ro`, cutting
+  DNA's `GNU_RELRO` segment from 140.6 KiB to 38.4 KiB and Chirp's RW
+  segment from 23.4 KiB to 12.3 KiB on disk.
+
+### Targets and runtime
+
+- Windows on ARM64 fibers are now executed in tests:
+  `tests/windows-arm64-fibers.py` runs the unchanged Windows ARM64 executables
+  under a small PE loader on `qemu-aarch64` (fake TEB in `x18`, Windows's
+  guard page growth and exception dispatch), verifying debug and release
+  switches with TEB restoration and stack-overflow handling (`memory fault:
+  stack overflow` + trace in debug, `STATUS_STACK_OVERFLOW` in release).
+- `x86_64-ios-simulator` executables are verified field by field by
+  `tests/ios-simulator-macho.py`: every load command (only kinds a simulator
+  executable may carry, one `LC_BUILD_VERSION` with platform 7, minimum 13.0,
+  SDK no older), segment placement and protections, and bound imports against
+  `runtime/libSystem.tbd` and Zig's bundled MacOSX SDK libSystem export list
+  (standing in for the simulator SDK's own list offline).
+- `tests/uefi.py` auto-discovers `qemu-system-aarch64` and `AAVMF`/`QEMU_EFI.fd`
+  in common install paths and `QEMU_AARCH64`/`AAVMF` environment variables,
+  skipping cleanly when absent.
+
+### Fixes
+
+- The executable cache's key hashes the runtime objects the link takes:
+  on bare metal the board's choice of the UEFI start runtime and its
+  firmware calls, the hooks runtime for `runtime = none` or the SBI
+  runtime, instead of the target's default start object (for
+  `x86_64-none`, the Linux one). A changed UEFI or hooks runtime used to
+  leave a stale image "cached". The link and the key now pick the objects
+  in one place.
+- A debug build of a program whose `main` is empty (`fn main() {}`)
+  links on RISC-V: `riscv64-none`, `riscv32-none` and `riscv64-linux`
+  failed with "relocation to '?' out of range". With no expression in the
+  program the stack trace header was never laid out, so the address main
+  hands to `dyn_trace_start` named no symbol; x86-64 and AArch64 linked it
+  as a null pointer.
+- `#asm` system-call implicit writes now follow the target's kernel: x86-64
+  `syscall` writes `rax`, `rcx` and `r11` on Linux and Android (so Linux keeps
+  a value in `rdx` across `syscall`), `rdx` too on macOS and bare metal, and
+  `rdx`/`r8`-`r10` too on Windows; AArch64 `svc` writes `x0` (`x1` too on
+  Apple targets and bare metal, `x1`-`x17` on Windows); RISC-V `ecall` writes
+  `a0` (`a1` too under SBI).
+- `hvc` and `smc` write `x0`-`x17`, not `x0`-`x3`: SMCCC 1.0 firmware may
+  change `x4`-`x17` and SMCCC 1.2 calls return results there, so only 1.1
+  firmware kept a value in them intact. `docs/guide/bare-metal.md` ("System
+  calls, firmware calls and semihosting") explains the choice.
+- Semihosting traps write their result register: Thumb `bkpt`, AArch64 `brk`
+  and RISC-V `ebreak` write `r0`, `x0` or `a0` and memory. AArch64 `#asm` also
+  gains `hlt` (`hlt #0xf000`, A64 semihosting), which writes `x0` as well.
+
+### Tools
+
+- DCF schemas now accept `min` and `max` limits on list items and map values
+  inside brackets (`[TYPE min ... max ...]`, `map [TYPE min ... max ...]`),
+  while outer `= DEFAULT`, `required`, `min` and `max` remain outside;
+  `required` and `= DEFAULT` inside brackets are schema errors.
+  `boards/board.schema.dcf` enforces non-empty names in `sections[].globals`
+  and `sections[].functions` with `[string min 1]`, and
+  `docs/guide/dyn.schema.dcf` and `docs/guide/dyn.lock.schema.dcf` use
+  `map [{ ... }]`.
+
+### Docs
+
+- The documentation is one site: the Book and every guide, published at
+  [17robots.github.io/dyn](https://17robots.github.io/dyn/) by the same Pages
+  workflow, which now also runs when `docs/guide/`, `docs/site/` or
+  `docs/README.md` change. It has a home page with a short program, left
+  navigation in reading order, "On this page" contents, previous and next
+  links, heading anchors, copy buttons on code, light and dark themes that
+  follow the system with a toggle, a phone layout and print styles.
+- The generator is a Dyn program, [docs/site](docs/site/main.dyn), grown from
+  examples/08-site: a Markdown renderer for the guides, the Book's text
+  format, and syntax highlighting at build time with the keywords, primitive
+  types and builtins read from `src/parser.c`, `src/parser_source.inc` and
+  `src/builtins.inc`. Search runs in the page over a `search.json` built with
+  it, with an entry for every section and every std index declaration. No
+  JavaScript framework, highlighter or web font. It builds the 45 pages in
+  about 12 ms. `python3 docs/site/build.py` replaces `docs/book/build.py`.
+- `tests/book.py` also checks the site: every chapter and guide is listed,
+  pages are balanced HTML with unique ids, every internal link and `#anchor`
+  resolves, links to other repository files name files that exist, the search
+  index points at real sections, and the highlighter found the compiler's
+  word lists. The home page's program is built and run like a Book sample.
+- Corrected the support scope table in `docs/internals/release.md`.
+
 ## 0.1.0-preview.54
 
 No language changes. Release builds compile in about 18% less CPU than
@@ -61,114 +308,12 @@ seccomp filter forbids `openat2`).
   copying from a temporary: mixed integers format in two thirds of the
   time. `fmt.i64_decimal_into` writes nothing when the sign and digits do
   not all fit.
-- Debug builds emit machine code on the backend's workers, as release
-  builds do, instead of on one thread: each worker emits its functions
-  into a shard of its own, with their stack trace rows and DWARF lines,
-  epilogues and variable scopes, and the driver places them in order.
-  DNA's debug build takes 135 ms instead of 163. To make a function's code
-  independent of where it lands, x86-64 debug code no longer pads loop
-  headers to 16 bytes with NOPs (debug code is not tuned, and the padding
-  counted from wherever the function happened to start): DNA's debug
-  `.text` is 13 KB smaller and otherwise the same instructions. Release
-  builds with `--debug-info` keep serial emission.
-- Cache keys and source fingerprints (the compiler binary, every source
-  text, link inputs, runtime objects, `#load` files, module ABI digests and
-  the editor's text hashes) hash eight bytes at a time over four lanes
-  instead of one byte at a time, and a source without `#load` is no longer
-  read token by token for its `#load` calls, four times per build: a build
-  whose outputs are cached (DNA, debug) finishes in 21 ms instead of 40,
-  and one after editing a file in 153 ms instead of 231. Existing cache
-  entries are not reused once, as their keys change.
-- Finding the library functions a program can reach, so `dyn check` and
-  builds skip checking the rest, scans every body once on up to eight
-  threads and then walks the results, instead of scanning reachable bodies
-  one after another on one thread: about 5 ms less per DNA check or build.
-- Global initializers of 4 KB or more, such as generated tables
-  (`heap/unicode`'s are 430 KB), are lowered on worker threads before the
-  other globals, and merged in order where the serial lowering reaches
-  them, so the program is the same: 2 ms less per DNA check or build.
-- Frontend name-index lookups (`DynNameIndex`) now hash eight bytes at a
-  time, and lazy library reachability skips numeric tokens and filters
-  candidate identifiers through a 32 KiB L1-resident Bloom filter before
-  probing the function index.
-- Module loading and rewriting avoid redundant syntax scans and copies:
-  `dyn_source_prepare` skips the reflection scan when a source contains no
-  `#`, `dyn_sources_merge` and in-place rewrite patching keep already
-  validated trees, module rewriting reuses the `DynScopeIndex` built
-  during deferred reference checking and patches node spans with monotonic
-  preorder/postorder cursors, and non-sanitized `dyn check` exits skip
-  tearing down the AST and merged source right before exit.
-- The native SSA backend builds a lazy per-value CSR use index and
-  generation-stamped block tables for `ssa_dead_over` instead of scanning
-  every instruction per call, skips no-op `ssa_resolve_all` sweeps when no
-  copy was added, narrows `ssa_forward` to saved single-writer regions,
-  and hashes interned strings a word at a time.
-- Sharded SSA emission dispatches heavy functions first via lock-free work
-  stealing with reusable per-worker `SsaPrepared` buffers and targeted
-  driver wakeups (allowing up to 16 sharded workers on large release
-  builds), and sizes `BackendContext` local, RISC-V anchor, and Windows
-  unwind arrays to the program and target so worker shards stay ~240 KiB
-  instead of 18.6 MiB and avoid Linux 2 MiB transparent huge-page bloat.
-- Frontend and backend parallel passes now share a persistent process-wide
-  worker pool instead of creating and joining threads per phase, with
-  serial reentrancy fallback, `fork()` safety, and clean shutdown under
-  sanitizers.
-- Build and object caching hashes artifacts in a single 64 KiB copy pass
-  instead of rereading objects up to three times, reuses `build_key` and
-  `codegen_key` across check and store in one command, and skips freeing
-  parsed sources on non-sanitized warm cache hits. Together with the
-  frontend, SSA, and pool work above, DNA's check drops from ~68 to ~55 ms,
-  cold debug from ~172 to ~119 ms, cold release from ~171 to ~137 ms, warm
-  debug from ~43 to ~22 ms, and one-line-edit debug rebuild from ~232 to
-  ~119 ms with identical release binaries.
 
 ### Memory
 
 Peak RSS is `ru_maxrss` from `wait4`, measured on x86-64 Linux with
 transparent huge pages set to `always`.
 
-- `map.init`, `map.init_with` and `array.init` take a starting capacity
-  after the arena: `map.init(&m, arena, 0)` grows from empty as before, and
-  `map.init(&m, arena, n)` takes tables for `n` entries at once. `dyn fix`
-  adds the 0 to old calls. A map's tags and entries are now one push, and a
-  full map whose tables are the arena's newest push doubles them where they
-  are, rehashing in place, instead of leaving every smaller table behind:
-  a 1M-entry `Map<u64, u64>` with an array of 1M `u64` uses 44.0 MB of
-  arena instead of 79.7 MB and peaks at 42 MiB instead of 77 MiB, in the
-  same time; with both capacities given it runs a third faster.
-- Compiler peak memory in release builds drops by ~25%: emission shards no
-  longer touch pages of their 16 MiB `rv_anchors` array (`unwind_frames`
-  and `arm_epilogues` sit before the array block), syntax trees and
-  per-file source references are dropped before the backend runs, and each
-  worker's SSA chunk pool caps retained chunks at 256 KiB instead of 4 MiB.
-  A release build of the DNA editor peaks at 89.8 MiB instead of 118.9 MiB
-  with `--no-cache`, and 99.3 MiB instead of 127.8 MiB as a cold default
-  build, in the same wall time.
-- A Wasm arena's default block is now 4 MiB less its 16-byte region header,
-  filling 64 WebAssembly pages exactly instead of 65 (eliminating nearly
-  64 KiB of unused linear memory per default arena).
-- An HTTP/1.1 `std/net/http/evented` server links no HTTP/2, HTTP/3, HPACK
-  or QPACK code when `Config.http2` is left zero (`h2_start` publishes
-  `h2_write_stream` through an atomic word), and each worker lends one
-  shared `send_staging` buffer to plain TCP connections until a write hits
-  `WouldWrite` so fast replies never fault per-slot `slot_output` pages.
-  Chirp's release binary drops from 415,296 bytes to 371,856 (-10.5%);
-  peak RSS drops from 8.5 to 8.0 MiB at 256 connections and from 11.1 to
-  9.4 MiB at 512.
-- Linux fiber and thread stacks of 2 MiB or more (`std/os/linux.stack_map`)
-  advise `MADV_NOHUGEPAGE`, preventing 2 MiB transparent huge-page faults
-  on first touch: 16 suspended 4 MiB fibers peak at 0.5 MiB instead of
-  32.0 MiB.
-- Constant slices of constant arrays (including the prelude's
-  `dyn_builtin_types` reflection table) are laid out statically in
-  `.data.rel.ro` instead of `.bss` with runtime startup code, removing
-  `__dyn_backend_initialize` from `examples/tour` (4.5 KiB) and cutting it
-  from 12.1 KiB to 2.0 KiB in Chirp; `constant_literals` also skips
-  duplicate images of static global initializers. Relocation-free `const`
-  globals now live in `.rodata` (16-byte aligned across ELF, Mach-O
-  `__TEXT,__const`, and COFF `.rdata`) instead of `.data.rel.ro`, cutting
-  DNA's `GNU_RELRO` segment from 140.6 KiB to 38.4 KiB and Chirp's RW
-  segment from 23.4 KiB to 12.3 KiB on disk.
 - The compiler no longer spends memory and time on errors that a parallel
   semantic worker throws away. A worker cannot instantiate generics, so a
   body that calls `mem.push<T>` or `push_array<T>` goes back to be checked
@@ -193,22 +338,11 @@ transparent huge pages set to `always`.
 - Windows on ARM64: `std/fiber` builds and switches. The switch saves
   `x19`-`x30`, `d8`-`d15` and, through the TEB in `x18`, the stack bounds
   and guaranteed stack bytes, like the x86-64 one, so a fiber's stack
-  overflow reports the same way. No ARM64 Windows or Wine is at hand, so
-  `tests/windows-arm64-fibers.py` runs the unchanged executables under a
-  small PE loader on `qemu-aarch64` (fake TEB in `x18`, Windows's guard
-  page growth and exception dispatch): the fiber test program passes in
-  debug and release with the TEB restored, and a fiber's stack overflow
-  prints `memory fault: stack overflow` and its trace (101), or ends with
-  STATUS_STACK_OVERFLOW in release.
+  overflow reports the same way. Checked by building and inspecting the
+  code; not run, as no ARM64 Windows or Wine is at hand.
 - New target `x86_64-ios-simulator`, the iOS simulator on Intel Macs: the
   x86_64 macOS code and runtime in a Mach-O for the simulator platform.
-  Checked in the files only: `tests/ios-simulator-macho.py` reads every
-  load command (only kinds a simulator executable may carry, one
-  `LC_BUILD_VERSION` with platform 7, minimum 13.0, SDK no older), the
-  segments' placement and protections, and the bound imports, which must
-  be in `runtime/libSystem.tbd` and in the MacOSX SDK's libSystem export
-  list that Zig bundles. The simulator SDK's own list is not available
-  offline, so that last check stands in for it.
+  Checked in the files only.
 - iOS: starting processes is a build error. The new target property
   `processes` is `yes` on Linux, Android, macOS and Windows and `no` on
   iOS, WASI, the browser and bare metal; `std/process`'s spawning half
@@ -253,19 +387,6 @@ transparent huge pages set to `always`.
 
 ### Fixes
 
-- The executable cache's key hashes the runtime objects the link takes:
-  on bare metal the board's choice of the UEFI start runtime and its
-  firmware calls, the hooks runtime for `runtime = none` or the SBI
-  runtime, instead of the target's default start object (for
-  `x86_64-none`, the Linux one). A changed UEFI or hooks runtime used to
-  leave a stale image "cached". The link and the key now pick the objects
-  in one place.
-- A debug build of a program whose `main` is empty (`fn main() {}`)
-  links on RISC-V: `riscv64-none`, `riscv32-none` and `riscv64-linux`
-  failed with "relocation to '?' out of range". With no expression in the
-  program the stack trace header was never laid out, so the address main
-  hands to `dyn_trace_start` named no symbol; x86-64 and AArch64 linked it
-  as a null pointer.
 - The `fields`, `variants` and `arguments` of `#typeof(T)` are static data
   on every backend. Past 512 bytes (17 members) they were built on the
   stack of the function that evaluated `#typeof`, so a `TypeInfo` returned
@@ -286,25 +407,13 @@ transparent huge pages set to `always`.
   untyped literal is an `i32`, so the 32-bit one). A constant whose width
   the instruction has no form for still takes any.
 - The instruction tables record the registers system call instructions
-  write without naming them, for the target's kernel: x86-64 `syscall`
-  writes rax, rcx and r11 on Linux and Android, rdx too on macOS and bare
-  metal, rdx and r8-r10 too on Windows; AArch64 `svc` x0 (x1 too on Apple
-  targets and bare metal, x1-x17 on Windows); RISC-V `ecall` a0 (a1 too
-  under SBI); Thumb `svc` r0; `int` rax. A value could live in x0 or a0
-  across an `#asm` block that named only the number register (`mov x8,
-  #172` then `svc #0`) and come back as the kernel's result. With the
-  result register known, `sys.syscall0` also runs in place on AArch64 and
-  RISC-V64 in release builds, and on Linux a value stays in rdx across
-  `syscall`.
-- `hvc` and `smc` write x0-x17, not x0-x3: SMCCC 1.0 firmware may change
-  x4-x17 and SMCCC 1.2 calls return results there, so only 1.1 firmware
-  kept a value in them intact. docs/guide/bare-metal.md ("System calls,
-  firmware calls and semihosting") explains the choice.
-- Semihosting traps write their result register: Thumb `bkpt`, AArch64
-  `brk` and RISC-V `ebreak` write r0, x0 or a0 and memory. A release
-  RISC-V or AArch64 build kept a product in a0 or x0 across a semihosting
-  call and printed the call's result instead. AArch64 `#asm` gains `hlt`
-  (`hlt #0xf000`, A64 semihosting), which writes x0 as well.
+  write without naming them: x86-64 `syscall` writes rax (and rdx, for
+  macOS) besides rcx and r11, `int` rax, AArch64 `svc` x0 and x1, `hvc` and
+  `smc` x0-x3, RISC-V `ecall` a0 and a1, Thumb `svc` r0. A value could
+  live in x0 or a0 across an `#asm` block that named only the number
+  register (`mov x8, #172` then `svc #0`) and come back as the kernel's
+  result. With the result register known, `sys.syscall0` also runs in
+  place on AArch64 and RISC-V64 in release builds.
 - Release builds for Windows x64 give `#asm` operands nine registers instead
   of five: rax, rcx, rdx, r8 and r9, then the callee-saved rsi, rdi, rbx and
   r12, which the prologue saves when a block uses them. A block that names
@@ -355,37 +464,6 @@ transparent huge pages set to `always`.
   `memory: [{ name: string required ... }] required min 1`; the shipped
   boards and the guides use bare words. A schema of your own in the 0.1 rule
   form converts with the DCF tool's `dcf migrate-schema`.
-- DCF schemas now accept `min` and `max` limits on list items and map values
-  inside brackets (`[TYPE min ... max ...]`, `map [TYPE min ... max ...]`),
-  while outer `= DEFAULT`, `required`, `min` and `max` remain outside;
-  `required` and `= DEFAULT` inside brackets are schema errors.
-  `boards/board.schema.dcf` enforces non-empty names in `sections[].globals`
-  and `sections[].functions` with `[string min 1]`, and
-  `docs/guide/dyn.schema.dcf` and `docs/guide/dyn.lock.schema.dcf` use
-  `map [{ ... }]`.
-
-### Docs
-
-- The documentation is one site: the Book and every guide, published at
-  [17robots.github.io/dyn](https://17robots.github.io/dyn/) by the same Pages
-  workflow, which now also runs when `docs/guide/`, `docs/site/` or
-  `docs/README.md` change. It has a home page with a short program, left
-  navigation in reading order, "On this page" contents, previous and next
-  links, heading anchors, copy buttons on code, light and dark themes that
-  follow the system with a toggle, a phone layout and print styles.
-- The generator is a Dyn program, [docs/site](docs/site/main.dyn), grown from
-  examples/08-site: a Markdown renderer for the guides, the Book's text
-  format, and syntax highlighting at build time with the keywords, primitive
-  types and builtins read from `src/parser.c`, `src/parser_source.inc` and
-  `src/builtins.inc`. Search runs in the page over a `search.json` built with
-  it, with an entry for every section and every std index declaration. No
-  JavaScript framework, highlighter or web font. It builds the 45 pages in
-  about 12 ms. `python3 docs/site/build.py` replaces `docs/book/build.py`.
-- `tests/book.py` also checks the site: every chapter and guide is listed,
-  pages are balanced HTML with unique ids, every internal link and `#anchor`
-  resolves, links to other repository files name files that exist, the search
-  index points at real sections, and the highlighter found the compiler's
-  word lists. The home page's program is built and run like a Book sample.
 
 ## 0.1.0-preview.53
 

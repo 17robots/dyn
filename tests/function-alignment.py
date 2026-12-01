@@ -118,7 +118,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-function-alignment-') as directory:
             data = output.with_suffix('.o').read_bytes()
             objects[mode] = data
             alignment, entries, foreign = parser(data)
-            assert alignment == baseline, (target, mode, alignment, baseline)
+            expected = 64 if target == 'x86_64-linux' and mode in ('release', 'o2', 'o3') else baseline
+            assert alignment == expected, (target, mode, alignment, expected)
             assert NAMES <= entries.keys(), (target, mode, entries)
             assert foreign['external'] == (0, 0), (target, mode, foreign)
         assert objects['release'] == objects['o2'], (target, 'plain --release differs from --opt-level 2')

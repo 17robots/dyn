@@ -48,7 +48,9 @@ range prover that removes bounds and overflow checks it can prove (including
 a counter counting down from an index already checked, `for at > used { at
 -= 1; line[at] = ... }`, and `whole[b..b + n]`, whose length folds to `n`), division
 by constants through multiplication (a dividend below 2^32 takes a 32-bit
-magic number, `ssa_magic32`: one `imul` and a shift), and loop-invariant
+magic number, `ssa_magic32`: one `imul` and a shift; an even divisor
+whose 64-bit magic number needs 65 bits shifts the dividend first,
+`x / 100` as `mulhi(x >> 2, m) >> 2`, `ssa_magic_unsigned`), and loop-invariant
 code motion. A range test on one local with constant ends,
 `c >= 'a' && c <= 'z'`, is one unsigned compare, `c - 'a' <=u 25`
 (`ssa_range_test`), and in a value `a || b` or `a && b` whose right side
@@ -68,7 +70,9 @@ stack goes as eight-byte words read where the argument is evaluated, and
 fields, then zeroes the destination and stores them, with no temporary and
 no block copy (`ssa_literal_in_place`). Constants stored in
 one block reach loads in the blocks it dominates. The prover also removes
-null and alignment checks on addresses of globals and frame memory. Loop
+null and alignment checks on addresses of globals and frame memory, and
+folds a branch whose comparison, or its negation, a dominating branch
+decided (`ssa_decided`, through the indexed branch facts). Loop
 nests whose inner loop carries a floating accumulator, such as matrix
 multiply, are unrolled by two and jammed: two independent sums run side by
 side, each adding the same terms in the same order. A function that returns
@@ -77,8 +81,14 @@ addition when overflow is not checked, and has no effects or checks other
 than overflow checks, keeps the sum in an accumulator and jumps back to its
 start instead of making the last call. Element
 copy loops, `for i in 0..n { d[i] = s[i] }` as `mem.copy` has them, become
-one forward copy on x86-64 when `n` fits both slices. Dense
-`case` statements become jump tables. On x86-64 System V, a recursive
+one forward copy on x86-64 when `n` fits both slices; one of a known
+length up to eight bytes is byte loads and stores in the loop's order
+(`ssa_small_copies`). Dense
+`case` statements become jump tables; a jump table on a phi of its own
+block sends each predecessor whose incoming value is a constant straight
+to the arm it selects (`ssa_thread_switch`, before the optimization rounds),
+so `case kind(value)` with `kind` testing for nil reaches every arm but
+`.Missing` past that test. On x86-64 System V, a recursive
 function whose first pure unsigned guard returns an argument can bypass frame
 setup on that path. Calls in a
 `for condition` loop's condition expand like any statement's (`src/native_opt.c`
