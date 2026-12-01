@@ -7517,7 +7517,7 @@ static bool ssa_sub_covers_depth(Ssa *s, uint32_t block, int32_t base, int32_t a
   uint64_t need = 0;
   bool need_const = ssa_is_const(s, addend, &need);
   uint32_t at = block;
-  for (unsigned d = 0; d < 32 && at < s->block_count; ++d) {
+  for (unsigned d = 0; d < 12 && at < s->block_count; ++d) {
     int32_t cmp_id = -1; bool holds = false; uint32_t next = UINT32_MAX;
     if (ssa_fact(s, at, &cmp_id, &holds, &next)) {
       SsaValue *c = &s->values[cmp_id];
@@ -7750,7 +7750,7 @@ static bool ssa_sub_proves_nowrap(Ssa *s, uint32_t block, uint32_t before, int32
   uint64_t need = 0;
   bool need_const = ssa_is_const(s, addend, &need);
   uint32_t at = block;
-  for (unsigned depth = 0; depth < 32 && at < s->block_count; ++depth) {
+  for (unsigned depth = 0; depth < 12 && at < s->block_count; ++depth) {
     int32_t cmp_id = -1; bool holds = false; uint32_t next = UINT32_MAX;
     if (ssa_fact(s, at, &cmp_id, &holds, &next)) {
       SsaValue *c = &s->values[cmp_id];
@@ -7781,7 +7781,7 @@ static bool ssa_sub_proves_nowrap(Ssa *s, uint32_t block, uint32_t before, int32
 static bool ssa_fact_add_below(Ssa *s, uint32_t block, int32_t phi, uint64_t min_k, int32_t bound, uint64_t *out_k) {
   if (phi < 0 || bound < 0 || block >= s->block_count) return false;
   uint32_t at = block;
-  for (unsigned depth = 0; depth < 32 && at < s->block_count; ++depth) {
+  for (unsigned depth = 0; depth < 12 && at < s->block_count; ++depth) {
     int32_t cmp_id = -1; bool holds = false; uint32_t next = UINT32_MAX;
     if (ssa_fact(s, at, &cmp_id, &holds, &next)) {
       SsaValue *c = &s->values[cmp_id];
@@ -7915,8 +7915,8 @@ static bool ssa_prove(Ssa *s, const uint32_t *order, uint32_t n) {
                    ssa_established(s, b, kept, v->a, v->b, CC_B) || ssa_shrinks(s, b, v->a, v->b, 0) ||
                    (step >= 0 && ssa_established(s, b, kept, step, v->b, CC_B));
           if (!proven && x->op == SO_ADD && x->cls == SC_INT && x->a >= 0 && x->b >= 0) {
-            if ((ssa_le_bound(s, b, kept, x->a, v->b) && ssa_sub_covers(s, b, x->a, x->b, v->b)) ||
-                (ssa_le_bound(s, b, kept, x->b, v->b) && ssa_sub_covers(s, b, x->b, x->a, v->b)))
+            if ((s->values[x->a].op != SO_CONST && ssa_sub_covers(s, b, x->a, x->b, v->b) && ssa_le_bound(s, b, kept, x->a, v->b)) ||
+                (s->values[x->b].op != SO_CONST && ssa_sub_covers(s, b, x->b, x->a, v->b) && ssa_le_bound(s, b, kept, x->b, v->b)))
               proven = true;
           }
           if (!proven && v->b >= 0) {
@@ -10336,24 +10336,15 @@ static void ssa_addressing(Ssa *s, const uint32_t *order, uint32_t n) {
   /* Count non-address uses of each value so x86 index displacement folding
      only rewrites [base + (idx +/- c)*scale] when (idx +/- c) has no other
      live uses (e.g. a phi backedge or bounds check) that would extend idx's
-     live range and cause interference copies. Also track base-only uses and
-     total uses so [base + idx] additions fold into loads/stores without
-     unfolding hoisted addresses used elsewhere. */
+     live range and cause interference copies. */
   bool x86_fold = !s->ctx->a64 && !s->ctx->rv64 && !s->ctx->rv32 && !s->ctx->t32;
-  SsaMark mark = ssa_mark(s);
   uint8_t *non_addr = x86_fold ? ssa_temp_zero(s, s->value_count + 1) : NULL;
-  uint8_t *non_base = x86_fold ? ssa_temp_zero(s, s->value_count + 1) : NULL;
-  uint8_t *uses = x86_fold ? ssa_temp_zero(s, s->value_count + 1) : NULL;
-  if (non_addr && non_base && uses) {
+  if (non_addr) {
     for (uint32_t i = 0; i < n; ++i) {
       SsaBlock *block = &s->blocks[order[i]];
       int32_t ctrls[4] = {block->control, block->control2, block->control3, block->control4};
       for (unsigned c = 0; c < 4; ++c)
-        if (ctrls[c] >= 0 && (uint32_t)ctrls[c] < s->value_count) {
-          non_addr[ctrls[c]] = 1;
-          non_base[ctrls[c]] = 1;
-          if (uses[ctrls[c]] < 2) ++uses[ctrls[c]];
-        }
+        if (ctrls[c] >= 0 && (uint32_t)ctrls[c] < s->value_count) non_addr[ctrls[c]] = 1;
       for (uint32_t k = 0; k < block->values.count; ++k) {
         uint32_t vid = block->values.items[k];
         SsaValue *v = &s->values[vid];
@@ -10363,9 +10354,8 @@ static void ssa_addressing(Ssa *s, const uint32_t *order, uint32_t n) {
         for (uint32_t o = 0; o < oc; ++o) {
           int32_t op = *ssa_slots[o];
           if (op < 0 || (uint32_t)op >= s->value_count) continue;
-          if (uses[op] < 2) ++uses[op];
-          if (!(is_addr && ssa_slots[o] == &v->b && v->scale)) non_addr[op] = 1;
-          if (!(is_addr && ssa_slots[o] == &v->a) || s->values[op].block != order[i]) non_base[op] = 1;
+          if (is_addr && ssa_slots[o] == &v->b && v->scale) continue;
+          non_addr[op] = 1;
         }
       }
     }
@@ -10377,38 +10367,12 @@ static void ssa_addressing(Ssa *s, const uint32_t *order, uint32_t n) {
       if (v->op != SO_LOAD && v->op != SO_STORE && v->op != SO_LEA) continue;
       for (unsigned rounds = 0; rounds < 4 && v->a >= 0; ++rounds) {
         SsaValue *base = &s->values[v->a];
-        if (base->op == SO_LEA) {
-          int64_t disp = v->aux + base->aux;
-          if (disp != (int32_t)disp) break;
-          if (base->b >= 0 && v->b >= 0) break;
-          if (base->b >= 0 && non_base && uses && uses[v->a] > 1 && (base->block != order[i] || non_base[v->a])) break;
-          if (base->b >= 0) { v->b = base->b; v->scale = base->scale; }
-          v->a = base->a; v->aux = disp;
-          continue;
-        }
-        if (non_base && uses && base->op == SO_ADD && base->cls == SC_INT && base->a >= 0 && base->b >= 0 &&
-            (uses[v->a] <= 1 || (base->block == order[i] && !non_base[v->a]))) {
-          uint64_t c = 0;
-          int32_t other = -1;
-          if (ssa_is_const(s, base->b, &c)) other = base->a;
-          else if (ssa_is_const(s, base->a, &c)) other = base->b;
-          if (other >= 0) {
-            int64_t disp = v->aux + (int64_t)c;
-            if (disp != (int32_t)disp || s->values[other].op == SO_CONST) break;
-            if (s->values[other].op == SO_FRAME && (disp + s->values[other].aux) != (int32_t)(disp + s->values[other].aux)) break;
-            v->a = other; v->aux = disp;
-            continue;
-          }
-          if (v->b >= 0) break;
-          int32_t a = base->a, b = base->b;
-          if (s->values[a].op == SO_CONST || s->values[b].op == SO_CONST) break;
-          if (s->values[b].op == SO_FRAME && s->values[a].op != SO_FRAME) { int32_t t = a; a = b; b = t; }
-          if (s->values[b].op == SO_FRAME) break;
-          if (s->values[a].op == SO_FRAME && (v->aux + s->values[a].aux) != (int32_t)(v->aux + s->values[a].aux)) break;
-          v->a = a; v->b = b; v->scale = 1;
-          continue;
-        }
-        break;
+        if (base->op != SO_LEA) break;
+        int64_t disp = v->aux + base->aux;
+        if (disp != (int32_t)disp) break;
+        if (base->b >= 0 && v->b >= 0) break;
+        if (base->b >= 0) { v->b = base->b; v->scale = base->scale; }
+        v->a = base->a; v->aux = disp;
       }
       /* x86-64: fold [base + (idx +/- c) * scale + disp] into
          [base + idx * scale + (disp +/- c * scale)] when (idx +/- c) has no
@@ -10432,7 +10396,81 @@ static void ssa_addressing(Ssa *s, const uint32_t *order, uint32_t n) {
       /* LEA with no index and no displacement is its base. */
     }
   }
+}
+/* After load/store combining collapses byte accesses into a single word access
+   on x86-64, fold single-use or same-block base-only SO_LEA / SO_ADD operands
+   into the combined memory operand so the slice base+offset addition disappears. */
+static void ssa_fold_combined_addresses(Ssa *s, const uint32_t *order, uint32_t n) {
+  if (s->ctx->a64 || s->ctx->rv64 || s->ctx->rv32 || s->ctx->t32) return;
+  SsaMark mark = ssa_mark(s);
+  uint8_t *info = ssa_temp_zero(s, s->value_count + 1);
+  if (!info) return;
+  for (uint32_t i = 0; i < n; ++i) {
+    SsaBlock *block = &s->blocks[order[i]];
+    int32_t ctrls[4] = {block->control, block->control2, block->control3, block->control4};
+    for (unsigned c = 0; c < 4; ++c)
+      if (ctrls[c] >= 0 && (uint32_t)ctrls[c] < s->value_count)
+        info[ctrls[c]] = (uint8_t)((info[ctrls[c]] | 2u) + ((info[ctrls[c]] & 12u) < 8u ? 4u : 0u));
+    for (uint32_t k = 0; k < block->values.count; ++k) {
+      uint32_t vid = block->values.items[k];
+      SsaValue *v = &s->values[vid];
+      if (v->dead) continue;
+      bool is_addr = v->op == SO_LOAD || v->op == SO_STORE || v->op == SO_LEA;
+      uint32_t oc = ssa_operands(s, vid, ssa_slots, SSA_MAX_OPERANDS);
+      for (uint32_t o = 0; o < oc; ++o) {
+        int32_t op = *ssa_slots[o];
+        if (op < 0 || (uint32_t)op >= s->value_count) continue;
+        uint8_t u = info[op];
+        if ((u & 12u) < 8u) u = (uint8_t)(u + 4u);
+        if (!(is_addr && ssa_slots[o] == &v->a) || s->values[op].block != order[i]) u |= 2u;
+        info[op] = u;
+      }
+    }
+  }
+  bool folded = false;
+  for (uint32_t i = 0; i < n; ++i) {
+    SsaBlock *block = &s->blocks[order[i]];
+    for (uint32_t k = 0; k < block->values.count; ++k) {
+      SsaValue *v = &s->values[block->values.items[k]];
+      if (v->dead || (v->op != SO_LOAD && v->op != SO_STORE)) continue;
+      for (unsigned rounds = 0; rounds < 4 && v->a >= 0; ++rounds) {
+        SsaValue *base = &s->values[v->a];
+        if (base->op == SO_LEA) {
+          int64_t disp = v->aux + base->aux;
+          if (disp != (int32_t)disp || (base->b >= 0 && v->b >= 0)) break;
+          if (base->b >= 0 && (info[v->a] & 12u) > 4u && (base->block != order[i] || (info[v->a] & 2u))) break;
+          if (base->b >= 0) { v->b = base->b; v->scale = base->scale; }
+          v->a = base->a; v->aux = disp; folded = true;
+          continue;
+        }
+        if (base->op == SO_ADD && base->cls == SC_INT && base->a >= 0 && base->b >= 0 &&
+            ((info[v->a] & 12u) <= 4u || (base->block == order[i] && !(info[v->a] & 2u)))) {
+          uint64_t c = 0;
+          int32_t other = -1;
+          if (ssa_is_const(s, base->b, &c)) other = base->a;
+          else if (ssa_is_const(s, base->a, &c)) other = base->b;
+          if (other >= 0) {
+            int64_t disp = v->aux + (int64_t)c;
+            if (disp != (int32_t)disp || s->values[other].op == SO_CONST) break;
+            if (s->values[other].op == SO_FRAME && (disp + s->values[other].aux) != (int32_t)(disp + s->values[other].aux)) break;
+            v->a = other; v->aux = disp; folded = true;
+            continue;
+          }
+          if (v->b >= 0) break;
+          int32_t a = base->a, b = base->b;
+          if (s->values[a].op == SO_CONST || s->values[b].op == SO_CONST) break;
+          if (s->values[b].op == SO_FRAME && s->values[a].op != SO_FRAME) { int32_t t = a; a = b; b = t; }
+          if (s->values[b].op == SO_FRAME) break;
+          if (s->values[a].op == SO_FRAME && (v->aux + s->values[a].aux) != (int32_t)(v->aux + s->values[a].aux)) break;
+          v->a = a; v->b = b; v->scale = 1; folded = true;
+          continue;
+        }
+        break;
+      }
+    }
+  }
   ssa_rewind(s, mark);
+  if (folded) ssa_dce(s, order, n);
 }
 
 /* ---- Register allocation ---- */
@@ -15692,7 +15730,7 @@ allocate:
   bool combined = false;
   if (ssa_pass_on("combine_loads")) combined |= ssa_combine_loads(s, order, n);
   if (ssa_pass_on("combine_stores")) combined |= ssa_combine_stores(s, order, n);
-  if (combined) { ssa_addressing(s, order, n); ssa_dce(s, order, n); }
+  if (combined) ssa_fold_combined_addresses(s, order, n);
   if (!ctx->rv64 && !ctx->rv32 && !ctx->t32) {
     if (ssa_pass_on("narrow32")) ssa_narrow32(s, order, n);
     if (ssa_pass_on("rotate64")) ssa_rotate64(s, order, n);
