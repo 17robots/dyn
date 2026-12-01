@@ -15773,8 +15773,11 @@ static int ssa_dispatch_order(const void *x, const void *y) {
 }
 static uint32_t ssa_function_weight(const DynIrProgram *ir, const DynIrFunction *f) {
   uint32_t w = f->body_count + f->local_count * 2;
+  if ((uint64_t)f->body_start + f->body_count > ir->child_count) return w;
   for (uint32_t k = 0; k < f->body_count; ++k) {
-    const DynIrStmt *st = &ir->statements[f->body_start + k];
+    uint32_t sid = ir->children[f->body_start + k];
+    if (sid >= ir->statement_count) continue;
+    const DynIrStmt *st = &ir->statements[sid];
     w += st->body_count * 2 + st->else_count * 2 + st->case_arm_count * 6;
   }
   return w;
