@@ -658,6 +658,17 @@ int dyn_sources_merge(const DynSources *sources, const char *module_name,
     const DynSource *input = &sources->items[i];
     if (!dyn_source_target_enabled(input)) continue;
     size_t start = out->maps[map++].start;
+    if (input->compact && input->compact_validated && !input->context.work) {
+      if (!exp_snapshot_retain(input->compact)) {
+        dyn_source_free(out); return 2;
+      }
+      if (!out->syntax_part_count) {
+        out->compact_root_start = (uint32_t)start + input->compact_root_start;
+        out->compact_root_end = (uint32_t)start + input->compact_root_end;
+      }
+      out->compact_parts[out->syntax_part_count++] = input->compact;
+      continue;
+    }
     /* Synthetic inputs (interfaces) arrive as text only. */
     DynSource part = {.text = input->text, .length = input->length, .context = input->context,
                       .compact = input->compact};

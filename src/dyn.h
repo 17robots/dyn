@@ -338,7 +338,11 @@ bool dyn_path_is_directory(const char *path);
 int dyn_module_validate_imports(const char *project_root, const DynSources *root_sources);
 int dyn_module_load_project(const char *project_root, const DynSources *root_sources, DynSources *project_sources);
 int dyn_module_load_project_overlay(const char *project_root, const DynSources *root_sources, const DynSources *overrides, DynSources *project_sources);
+struct DynScopeIndex;
 int dyn_module_rewrite_project(const char *project_root, DynSources *sources);
+int dyn_module_rewrite_project_scopes(const char *project_root, DynSources *sources,
+                                      struct DynScopeIndex *scopes, const bool *scope_ready,
+                                      size_t scope_first, size_t scope_count);
 char *dyn_module_resolve_import(const DynContext *, const char *project_root, const char *current, const char *path);
 /* Owned canonical SDK path, or NULL. Does not read a project manifest. */
 char *dyn_module_resolve_sdk(const char *path);

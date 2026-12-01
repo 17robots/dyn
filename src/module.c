@@ -1540,7 +1540,9 @@ static void prefetch_free(Resolver *r) {
   free(r->prefetched);
 }
 /* Scope and reference checks for one source; diagnostics go to its context. */
-static int check_refs(Resolver *r, const DeferredRefs *d, const DynSource *s) {
+static int check_refs(Resolver *r, const DeferredRefs *d, const DynSource *s,
+                      DynScopeIndex *keep_locals, bool *kept) {
+  if (kept) *kept = false;
   if (dyn_source_target_enabled(s) == 0)
     return 0;
   DynScopeIndex locals = {0};
@@ -1548,7 +1550,11 @@ static int check_refs(Resolver *r, const DeferredRefs *d, const DynSource *s) {
   if (!dyn_scope_build(&locals, s)) result = -1;
   else result = validate_source_refs(r, s, d->directory, d->aliases,
                               d->targets, d->alias_count, &locals) ? 1 : 0;
-  dyn_scope_free(&locals);
+  if (!result && keep_locals) {
+    *keep_locals = locals;
+    if (kept) *kept = true;
+  } else
+    dyn_scope_free(&locals);
   return result;
 }
 #ifndef _WIN32
@@ -1562,6 +1568,8 @@ typedef struct {
   Resolver *resolver;
   size_t *owners; /* Deferred record of each source in r->out. */
   int *status;
+  DynScopeIndex *scopes;
+  bool *scope_ready;
   size_t first, count; /* Sources r->out[first..first + count]. */
   atomic_size_t next;
 } RefsWave;
@@ -1575,26 +1583,37 @@ static void *refs_worker(void *raw) {
     const DeferredRefs *d = &r->deferred[wave->owners[i]];
     DynSource quiet = r->out->items[wave->first + i];
     quiet.context.diagnostic = ignore_diagnostic;
-    wave->status[i] = check_refs(r, d, &quiet);
+    wave->status[i] = check_refs(r, d, &quiet, wave->scopes ? &wave->scopes[i] : NULL,
+                                 wave->scope_ready ? &wave->scope_ready[i] : NULL);
   }
 }
 #endif
 /* Runs every deferred reference check. A parallel quiet pass finds the
    failures; only those run again, in module order, to report diagnostics, so
    output is the same as a serial run. */
-static int check_deferred_refs(Resolver *r) {
+static int check_deferred_refs(Resolver *r, DynScopeIndex **out_scopes, bool **out_ready,
+                               size_t *out_first, size_t *out_count) {
+  *out_scopes = NULL;
+  *out_ready = NULL;
+  *out_first = 0;
+  *out_count = 0;
   if (!r->deferred_count)
     return 0;
   size_t first = r->deferred[0].first;
   size_t count = r->out->count - first;
   size_t *owners = malloc((count ? count : 1) * sizeof(*owners));
   int *status = calloc(count ? count : 1, sizeof(*status));
-  if (!owners || !status) { free(owners); free(status); return 2; }
+  DynScopeIndex *scopes = r->out ? calloc(count ? count : 1, sizeof(*scopes)) : NULL;
+  bool *scope_ready = r->out ? calloc(count ? count : 1, sizeof(*scope_ready)) : NULL;
+  if (!owners || !status || (r->out && (!scopes || !scope_ready))) {
+    free(owners); free(status); free(scopes); free(scope_ready); return 2;
+  }
   for (size_t d = 0; d < r->deferred_count; ++d)
     for (size_t i = 0; i < r->deferred[d].count; ++i)
       owners[r->deferred[d].first - first + i] = d;
 #ifndef _WIN32
-  RefsWave wave = {.resolver = r, .owners = owners, .status = status, .first = first, .count = count};
+  RefsWave wave = {.resolver = r, .owners = owners, .status = status,
+                   .scopes = scopes, .scope_ready = scope_ready, .first = first, .count = count};
   atomic_init(&wave.next, 0);
   long online = sysconf(_SC_NPROCESSORS_ONLN);
   size_t workers = online > 1 ? (size_t)online : 1;
@@ -1617,7 +1636,7 @@ static int check_deferred_refs(Resolver *r) {
     if (status[i] < 0)
       result = 2; /* Allocation failed in the quiet pass; a retry may not. */
     else if (status[i]) {
-      int checked = check_refs(r, &r->deferred[owners[i]], &r->out->items[first + i]);
+      int checked = check_refs(r, &r->deferred[owners[i]], &r->out->items[first + i], NULL, NULL);
       if (checked < 0) result = 2;
       else if (checked && result != 2) result = 1;
       /* The quiet pass failed for a reason the retry did not reproduce, such
@@ -1626,6 +1645,18 @@ static int check_deferred_refs(Resolver *r) {
     }
   free(owners);
   free(status);
+  if (!result && scopes) {
+    *out_scopes = scopes;
+    *out_ready = scope_ready;
+    *out_first = first;
+    *out_count = count;
+  } else {
+    if (scopes) {
+      for (size_t i = 0; i < count; ++i) dyn_scope_free(&scopes[i]);
+      free(scopes);
+    }
+    free(scope_ready);
+  }
   return result;
 }
 static void free_deferred_refs(Resolver *r) {
@@ -1661,11 +1692,20 @@ static int load(const char *project_root, const DynSources *root_sources,
   if (!result)
     result = visit(&r, root, root_sources);
   prefetch_free(&r);
+  DynScopeIndex *scopes = NULL;
+  bool *scope_ready = NULL;
+  size_t scope_first = 0, scope_count = 0;
   if (!result)
-    result = check_deferred_refs(&r);
+    result = check_deferred_refs(&r, &scopes, &scope_ready, &scope_first, &scope_count);
   free_deferred_refs(&r);
   if (!result && out)
-    result = dyn_module_rewrite_project(root, out);
+    result = dyn_module_rewrite_project_scopes(root, out, scopes, scope_ready, scope_first, scope_count);
+  if (scopes) {
+    for (size_t i = 0; i < scope_count; ++i)
+      dyn_scope_free(&scopes[i]);
+    free(scopes);
+  }
+  free(scope_ready);
   for (size_t i = 0; i < r.visited_count; ++i)
     free(r.visited[i]);
   free(r.visited);

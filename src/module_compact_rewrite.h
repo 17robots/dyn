@@ -99,14 +99,21 @@ static bool compact_rewrite_one(uint32_t id,const DynSource *source,const ExpSna
     if(base!=UINT32_MAX && nodes[base].kind==EXP_NAME) {
       DynNameText name_buffer;
       char *name=compact_rewrite_text(&name_buffer,source,tree,base); if(!name) return false;
-      bool local=dyn_scope_local_at(locals,kind==EXP_CALL ? node->start : nodes[base].start,name);
       Module *target=kind==EXP_FIELD ? target_module(modules,module_count,current,name) : NULL;
-      if(target && !local) {
-        dyn_name_text_free(&name_buffer); *skip=true;
-        return compact_rewrite_edit(edits,node->start,node->end,compact_rewrite_member(edits,source,tree,nodes[first].next,target));
+      if(target) {
+        bool local=dyn_scope_local_at(locals,nodes[base].start,name);
+        if(!local) {
+          dyn_name_text_free(&name_buffer); *skip=true;
+          return compact_rewrite_edit(edits,node->start,node->end,compact_rewrite_member(edits,source,tree,nodes[first].next,target));
+        }
+        dyn_name_text_free(&name_buffer);
+      } else if(has_decl(current,name)) {
+        bool local=dyn_scope_local_at(locals,kind==EXP_CALL ? node->start : nodes[base].start,name);
+        dyn_name_text_free(&name_buffer);
+        if(!local && !compact_rewrite_name(edits,source,tree,base,current)) return false;
+      } else {
+        dyn_name_text_free(&name_buffer);
       }
-      bool declared=has_decl(current,name); dyn_name_text_free(&name_buffer);
-      if(declared && !local && !compact_rewrite_name(edits,source,tree,base,current)) return false;
     }
   }
   if(kind==EXP_NAME && (node->flags & EXP_PRIMARY)) {
