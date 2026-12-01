@@ -12,7 +12,24 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
-## Unreleased
+## 0.1.0-preview.55
+
+No language changes. One library signature change has a `dyn fix` row:
+`map.init`, `map.init_with` and `array.init` now take a starting capacity
+after the arena (`dyn fix` adds `0` to existing calls), and maps grow and
+rehash in place. Compilation is 21–50% faster across check, debug, warm
+cache, one-line edit and release builds with byte-identical release binaries;
+compiler release peak RSS drops by ~25%, Linux fiber stacks opt out of
+transparent huge pages (-98% suspended RSS), HTTP/1.1 drops HTTP/2 and HTTP/3
+code (-10.5% on Chirp), and relocation-free `const` globals move to `.rodata`.
+Generated code adds sub-slice bounds elimination, post-combine addressing,
+spill-density constant priority, 32-byte innermost loop alignment, literal
+partial-inline discounts, jump-table phi threading and pre-shifted constant
+division. Also new: a unified Dyn-built documentation site for the Book and
+all guides, DCF schema bracket constraints (`[TYPE min ... max ...]`,
+`map [TYPE min ... max ...]`), RISC-V empty-`main` linking, target-dependent
+`#asm` syscall/SMCCC/semihosting modeling, board-aware cache keys, and
+execution/Mach-O tests for Windows ARM64 fibers and the x86_64 iOS simulator.
 
 ### Performance
 
