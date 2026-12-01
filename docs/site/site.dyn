@@ -1,0 +1,182 @@
+// The site's data: its pages in reading order, the search index, and the
+// state of the page being rendered.
+
+use "core/bytes"
+use "heap/container/array"
+use "heap/mem"
+use "heap/path"
+use "heap/strings"
+
+const Repository: []const u8 = "https://github.com/17robots/dyn"
+
+struct Page {
+  source: []const u8,    // from the repository root: "docs/guide/language.md"
+  output: []const u8,    // from the site root: "guide/language.html"
+  group: []const u8,     // the navigation group it is listed under
+  label: []const u8,     // its name in the navigation
+  title: []const u8,     // its first line, as plain text
+  chapter: usize,        // a Book chapter's number, or 0
+  book: bool,            // written in the Book's text format, not Markdown
+}
+
+// One search result: a page, or a section of one.
+struct Entry {
+  page: usize,
+  anchor: []const u8,
+  title: []const u8,
+  excerpt: []const u8,
+}
+
+struct Site {
+  root: []const u8,
+  output: []const u8,
+  pages: []Page,
+  lexicon: Lexicon,
+  entries: array.Array<Entry>,
+}
+
+struct Heading {
+  level: usize,
+  id: []const u8,
+  title: []const u8,
+}
+
+// One page being rendered. Its HTML, headings and ids live in scratch; what
+// the search index keeps goes in keep.
+struct Render {
+  site: *Site,
+  page: usize,
+  keep: *mem.Arena,
+  scratch: *mem.Arena,
+  headings: array.Array<Heading>,
+  ids: array.Array<[]const u8>,
+  awaiting_excerpt: bool,
+  excerpt_entry: usize,
+  description: []const u8,
+  module: []const u8,
+}
+
+// "../" once for each directory the page is in, so every link is relative
+// and the site works from any base path, file:// included.
+fn root_prefix(arena: *mem.Arena, output: []const u8) []const u8 {
+  depth := bytes.count_occurrences(output, "/")
+  parts: array.Array<[]const u8>
+  array.init(&parts, arena)
+  for _ in 0..depth {
+    array.push(&parts, "../")
+  }
+  return strings.join(arena, parts.items, "")
+}
+
+// Where a page from the repository lands on the site.
+fn output_path(arena: *mem.Arena, source: []const u8) []const u8 {
+  directory := path.dirname(source)
+  name := path.basename(source)
+  stem := name[..name.len - path.extension(name).len]
+  if bytes.equal(stem, "README") { stem = "index" }
+  folder := "guide"
+  if bytes.starts_with(directory, "docs/book") { folder = "book" }
+  return strings.format(arena, "{}/{}.html", folder, stem)
+}
+
+// The id for a heading, as GitHub makes it so links written for the
+// repository work on the site: lower case, spaces to dashes, punctuation
+// other than - and _ dropped, and -1, -2... after a repeat.
+fn heading_id(r: *Render, title: []const u8) []const u8 {
+  slug := mem.push_bytes(r.scratch, title.len)
+  length: usize = 0
+  for byte in title {
+    if bytes.ascii_is_alpha(byte) || bytes.ascii_is_digit(byte) || byte == '-' || byte == '_' || byte >= 0x80 {
+      slug[length] = bytes.ascii_lower(byte)
+      length += 1
+    } else if byte == ' ' {
+      slug[length] = '-'
+      length += 1
+    }
+  }
+  return unique_id(r, slug[..length])
+}
+
+fn unique_id(r: *Render, wanted: []const u8) []const u8 {
+  id := wanted
+  repeat: usize = 0
+  for taken(r, id) {
+    repeat += 1
+    id = strings.format(r.scratch, "{}-{}", wanted, repeat)
+  }
+  array.push(&r.ids, id)
+  return id
+}
+
+fn taken(r: *const Render, id: []const u8) bool {
+  for used in r.ids.items {
+    if bytes.equal(used, id) { return true }
+  }
+  return false
+}
+
+// Adds a search entry; the next paragraph rendered becomes its excerpt.
+fn add_entry(r: *Render, anchor: []const u8, title: []const u8) {
+  array.push(&r.site.entries, Entry{
+    page: r.page,
+    anchor: strings.clone(r.keep, anchor),
+    title: strings.clone(r.keep, title),
+  })
+  r.awaiting_excerpt = true
+  r.excerpt_entry = r.site.entries.items.len - 1
+}
+
+const ExcerptBytes: usize = 160
+
+// The start of a paragraph's words, cut at a space.
+fn excerpt(words: []const u8) []const u8 {
+  if words.len <= ExcerptBytes { return words }
+  cut := ExcerptBytes
+  for cut > ExcerptBytes / 2 && words[cut] != ' ' {
+    cut -= 1
+  }
+  return words[..cut]
+}
+
+fn paragraph_words(r: *Render, words: []const u8) {
+  if r.description.len == 0 {
+    r.description = strings.clone(r.keep, excerpt(words))
+  }
+  if r.awaiting_excerpt {
+    entry := array.get(&r.site.entries, r.excerpt_entry)
+    entry.excerpt = strings.clone(r.keep, excerpt(words))
+    r.awaiting_excerpt = false
+  }
+}
+
+// A link as written in a page, as a link on the site: a page of the site
+// becomes a relative link to its HTML, any other file of the repository a
+// link to it on GitHub, and anything with a scheme stays as it is.
+fn resolve_link(r: *Render, href: []const u8) []const u8 {
+  if href.len == 0 || href[0] == '#' || has_scheme(href) { return href }
+  hash := bytes.find_byte(href, '#')
+  target := href[..hash]
+  fragment := href[hash..]
+  page := r.site.pages[r.page]
+  joined := path.clean(r.scratch, path.join(r.scratch, path.dirname(page.source), target))
+  if bytes.starts_with(joined, "..") { return href }
+  for other in r.site.pages {
+    if bytes.equal(other.source, joined) {
+      return strings.format(r.scratch, "{}{}{}", root_prefix(r.scratch, page.output), other.output, fragment)
+    }
+  }
+  kind := "blob"
+  if path.extension(joined).len == 0 { kind = "tree" }
+  return strings.format(r.scratch, "{}/{}/main/{}{}", Repository, kind, joined, fragment)
+}
+
+fn has_scheme(href: []const u8) bool {
+  for i in 0..href.len {
+    byte := href[i]
+    if byte == ':' { return i > 0 }
+    if !(bytes.ascii_is_alpha(byte) || bytes.ascii_is_digit(byte) || byte == '+' || byte == '-' || byte == '.') {
+      return false
+    }
+  }
+  return false
+}

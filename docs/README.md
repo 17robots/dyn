@@ -9,7 +9,9 @@ pages at hand. `dyn docs std/<module>` prints any module's declarations and
 contracts straight from the source.
 
 [The Dyn Book](book/README.md) follows the same projects chapter by chapter, then builds a
-web service and a kernel; examples/08-site builds it as a site.
+web service and a kernel. All of it is published as one site,
+[17robots.github.io/dyn](https://17robots.github.io/dyn/), built by the Dyn program in
+[docs/site](site/main.dyn).
 
 ## Writing Dyn
 

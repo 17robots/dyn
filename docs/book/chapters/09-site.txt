@@ -1,6 +1,6 @@
 Chapter 09: Directories, paths and safe HTML
 
-Built on examples/08-site, the static site generator that builds this book.
+Built on examples/08-site, a static site generator. The generator that publishes this book, docs/site, grew from it.
 
 # The ideas
 - fs.list copies a directory's entries into an arena; the order is the file system's, so sort
@@ -32,7 +32,7 @@ fn main() {
 ```
 
 # This book is a site
-Each chapter of this book is a page in docs/book/chapters, written in the site's text format: the first line is the title, # starts a heading, - a list item, and a line of three backticks opens a code block. python3 docs/book/build.py builds examples/08-site and runs it on the chapters; the index sorts by title, which is why every title starts with its chapter number.
+Each chapter of this book is a page in docs/book/chapters, written in the site's text format: the first line is the title, # starts a heading, - a list item, and a line of three backticks opens a code block. docs/site is examples/08-site grown up: the same state machine over lines and the same scratch per page, plus a Markdown renderer for the guides, a syntax highlighter that reads its keywords from the compiler's own sources, navigation and a search index. python3 docs/site/build.py builds it and runs it on the repository.
 
 # Try it
 - Add a next-chapter link at the bottom of each page.

@@ -1,0 +1,110 @@
+// A Book chapter, in the page format of examples/08-site: the first line is
+// the title, "# " starts a heading, "- " a list item, other lines are
+// paragraphs separated by blank lines, and a line of three backticks opens a
+// code block kept exactly as written. Text is literal: no inline markup.
+
+use "core/bytes"
+use "heap/container/array"
+use "heap/strings"
+
+enum Block {
+  Nothing,
+  Paragraph,
+  List,
+}
+
+fn close_block(o: *Out, block: Block) {
+  case block {
+    .Nothing => {}
+    .Paragraph => { raw(o, "</p>\n") }
+    .List => { raw(o, "</ul>\n") }
+  }
+}
+
+// "Chapter 01: Getting started" is chapter 1, "Getting started".
+fn chapter_number(title: []const u8) usize {
+  if !bytes.starts_with(title, "Chapter ") { return 0 }
+  value: usize = 0
+  i := "Chapter ".len
+  for i < title.len && bytes.ascii_is_digit(title[i]) {
+    value = value * 10 + (title[i] - '0')
+    i += 1
+  }
+  return value
+}
+
+fn chapter_name(title: []const u8) []const u8 {
+  colon := bytes.find(title, ": ")
+  if colon == title.len { return title }
+  return title[colon + 2..]
+}
+
+fn book_chapter(r: *Render, o: *Out, source: []const u8) {
+  lines := split_lines(r, source)
+  title := bytes.trim(lines[0])
+  number := chapter_number(title)
+  if number != 0 {
+    raw(o, "<p class=\"eyebrow\">Chapter ")
+    raw(o, strings.format(r.scratch, "{}", number))
+    raw(o, "</p>\n")
+  }
+  heading(r, o, 1, chapter_name(title), true)
+  block := Block.Nothing
+  paragraph: array.Array<[]const u8>
+  array.init(&paragraph, r.scratch)
+  i: usize = 1
+  for i < lines.len {
+    raw_line := lines[i]
+    line := bytes.trim(raw_line)
+    if block == .Paragraph && (line.len == 0 || bytes.starts_with(line, "```") || bytes.starts_with(line, "# ") ||
+        bytes.starts_with(line, "- ")) {
+      paragraph_words(r, strings.join(r.scratch, paragraph.items, " "))
+      array.clear(&paragraph)
+    }
+    if bytes.starts_with(line, "```") {
+      close_block(o, block)
+      block = .Nothing
+      info := bytes.trim(line[3..])
+      language := info[..bytes.find_byte(info, ' ')]
+      body: array.Array<[]const u8>
+      array.init(&body, r.scratch)
+      i += 1
+      for i < lines.len && !bytes.starts_with(bytes.trim(lines[i]), "```") {
+        array.push(&body, lines[i])
+        i += 1
+      }
+      code_block(r, o, language, strings.join(r.scratch, body.items, "\n"))
+    } else if line.len == 0 {
+      close_block(o, block)
+      block = .Nothing
+    } else if bytes.starts_with(line, "# ") {
+      close_block(o, block)
+      block = .Nothing
+      heading(r, o, 2, line[2..], true)
+    } else if bytes.starts_with(line, "- ") {
+      if block != .List {
+        close_block(o, block)
+        raw(o, "<ul>\n")
+        block = .List
+      }
+      raw(o, "<li>")
+      text(o, line[2..])
+      raw(o, "</li>\n")
+    } else {
+      if block == .Paragraph {
+        raw(o, "\n")
+      } else {
+        close_block(o, block)
+        raw(o, "<p>")
+        block = .Paragraph
+      }
+      text(o, line)
+      array.push(&paragraph, line)
+    }
+    i += 1
+  }
+  close_block(o, block)
+  if paragraph.items.len != 0 {
+    paragraph_words(r, strings.join(r.scratch, paragraph.items, " "))
+  }
+}

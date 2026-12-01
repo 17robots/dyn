@@ -11,7 +11,8 @@ A page is plain text. The first line is the title, `# ` starts a heading,
 `- ` a list item, and other lines are paragraphs separated by blank lines.
 A line that starts with three backticks opens a code block, kept exactly as
 written (indentation too) until the next such line. [The Dyn Book](../../docs/book/README.md)
-is written in this format and built by this program.
+is written in this format; its site generator, [docs/site](../../docs/site/main.dyn),
+grew from this program.
 [expected/](expected/) holds the HTML the sample pages produce.
 
 ## What it teaches

@@ -1,0 +1,185 @@
+// site: builds the Dyn documentation site, the Book and the guides, from
+// the repository.
+//
+//   site ROOT OUTPUT
+//
+// ROOT is the repository. docs/site/nav.txt lists the pages in reading
+// order; each becomes OUTPUT/book/NAME.html or OUTPUT/guide/NAME.html.
+// OUTPUT/index.html is the home page, OUTPUT/search.json the search index,
+// and docs/site/assets are copied next to them. docs/site/build.py builds
+// and runs this program.
+
+use "core/bytes"
+use "heap/container/array"
+use "heap/io"
+use "heap/mem"
+use "heap/path"
+use "heap/strings"
+use "std/fs"
+use "std/process"
+
+const MaxPageBytes: usize = 4 << 20
+const Assets: [3][]const u8 = ["site.css", "site.js", "favicon.svg"]
+const Folders: [3][]const u8 = ["", "book", "guide"]
+
+// The first line of a page, as plain text.
+fn first_line(text: []const u8) []const u8 {
+  line := bytes.trim(text[..bytes.find_byte(text, '\n')])
+  if bytes.starts_with(line, "# ") { line = line[2..] }
+  return line
+}
+
+// The pages nav.txt lists, with their titles.
+fn read_pages(keep: *mem.Arena, scratch: *mem.Arena, root: []const u8) []Page!io.IoErr {
+  listing := try fs.read_all(keep, path.join(keep, root, "docs/site/nav.txt"), MaxPageBytes)
+  pages: array.Array<Page>
+  array.init(&pages, keep)
+  group: []const u8 = ""
+  lines := bytes.splitter(listing, "\n")
+  for {
+    line := bytes.next_split(&lines)
+    if lines.ended { break }
+    if bytes.trim(line).len == 0 || bytes.starts_with(line, "//") { continue }
+    if line[0] != ' ' {
+      group = bytes.trim(line)
+      continue
+    }
+    entry := bytes.trim(line)
+    gap := bytes.find(entry, "  ")
+    source := entry[..gap]
+    label := bytes.trim(entry[gap..])
+
+    mark := mem.arena_mark(scratch)
+    text := try fs.read_all(scratch, path.join(scratch, root, source), MaxPageBytes)
+    title := strings.clone(keep, first_line(text))
+    mem.arena_rewind(scratch, mark)
+
+    book := bytes.equal(path.extension(source), ".txt")
+    chapter := chapter_number(title)
+    if label.len == 0 {
+      label = title
+      if chapter != 0 { label = chapter_name(title) }
+    }
+    array.push(&pages, Page{
+      source: source,
+      output: output_path(keep, source),
+      group: group,
+      label: label,
+      title: title,
+      chapter: chapter,
+      book: book,
+    })
+  }
+  return pages.items
+}
+
+// Renders one page. Its text, HTML and headings live in scratch and are
+// given back when it is written; its search entries go in keep.
+fn build_page(site: *Site, keep: *mem.Arena, scratch: *mem.Arena, index: usize) !io.IoErr {
+  mark := mem.arena_mark(scratch)
+  defer mem.arena_rewind(scratch, mark)
+  page := site.pages[index]
+  source := try fs.read_all(scratch, path.join(scratch, site.root, page.source), MaxPageBytes)
+  r := Render{ site: site, page: index, keep: keep, scratch: scratch }
+  array.init(&r.headings, scratch)
+  array.init(&r.ids, scratch)
+  add_entry(&r, "", page.title)
+  body := out(scratch)
+  if page.book {
+    book_chapter(&r, &body, source)
+  } else {
+    markdown(&r, &body, source)
+  }
+  html := out(scratch)
+  page_frame(&r, &html, written(&body))
+  try fs.write_all(path.join(scratch, site.output, page.output), written(&html))
+}
+
+fn build_home(site: *Site, scratch: *mem.Arena) !io.IoErr {
+  mark := mem.arena_mark(scratch)
+  defer mem.arena_rewind(scratch, mark)
+  program := try fs.read_all(scratch, path.join(scratch, site.root, "docs/site/home/main.dyn"), MaxPageBytes)
+  html := out(scratch)
+  home(&html, &site.lexicon, program)
+  try fs.write_all(path.join(scratch, site.output, "index.html"), written(&html))
+}
+
+// search.json: {"pages": [[title, url], ...], "entries": [[page, anchor,
+// title, excerpt], ...]}. site.js loads it on the first search.
+fn build_search(site: *Site, scratch: *mem.Arena) !io.IoErr {
+  mark := mem.arena_mark(scratch)
+  defer mem.arena_rewind(scratch, mark)
+  o := out(scratch)
+  raw(&o, "{\"pages\":[")
+  for index in 0..site.pages.len {
+    page := site.pages[index]
+    if index != 0 { raw(&o, ",\n") }
+    raw(&o, "[")
+    json_string(&o, page.label)
+    raw(&o, ",")
+    json_string(&o, page.output)
+    raw(&o, "]")
+  }
+  raw(&o, "],\n\"entries\":[")
+  for index in 0..site.entries.items.len {
+    entry := site.entries.items[index]
+    if index != 0 { raw(&o, ",\n") }
+    raw(&o, "[")
+    number(&o, entry.page)
+    raw(&o, ",")
+    json_string(&o, entry.anchor)
+    raw(&o, ",")
+    json_string(&o, entry.title)
+    raw(&o, ",")
+    json_string(&o, entry.excerpt)
+    raw(&o, "]")
+  }
+  raw(&o, "]}\n")
+  try fs.write_all(path.join(scratch, site.output, "search.json"), written(&o))
+}
+
+fn copy_assets(site: *const Site, scratch: *mem.Arena) !io.IoErr {
+  mark := mem.arena_mark(scratch)
+  defer mem.arena_rewind(scratch, mark)
+  buffer := mem.push_bytes(scratch, 64 * mem.KiB)
+  for name in Assets {
+    from := path.join(scratch, site.root, path.join(scratch, "docs/site/assets", name))
+    _ = try fs.copy_file(from, path.join(scratch, site.output, name), buffer)
+  }
+}
+
+fn report(where: []const u8, err: io.IoErr) i32 {
+  io.eprintln("site: {}: {}", where, err)
+  return 1
+}
+
+fn main() i32 {
+  program := process.start()
+  if program.args.len != 3 {
+    io.eprintln("usage: site ROOT OUTPUT")
+    return 2
+  }
+  root := program.args[1]
+  output := program.args[2]
+  keep := program.arena
+  scratch := mem.arena_alloc(0)
+  defer mem.arena_release(scratch)
+
+  lexicon := load_lexicon(keep, root) catch err { return report(root, err) }
+  pages := read_pages(keep, scratch, root) catch err { return report("docs/site/nav.txt", err) }
+  site := Site{ root: root, output: output, pages: pages, lexicon: lexicon }
+  array.init(&site.entries, keep)
+  for folder in Folders {
+    directory := path.join(keep, output, folder)
+    fs.make_directory(directory) catch err { return report(directory, err) }
+  }
+  for index in 0..pages.len {
+    build_page(&site, keep, scratch, index) catch err { return report(pages[index].source, err) }
+  }
+  build_home(&site, scratch) catch err { return report("index.html", err) }
+  build_search(&site, scratch) catch err { return report("search.json", err) }
+  copy_assets(&site, scratch) catch err { return report("docs/site/assets", err) }
+  io.println("{} pages, {} search entries, {} keywords, {} types, {} builtins", pages.len + 1, site.entries.items.len,
+    lexicon.keywords.len, lexicon.types.len, lexicon.builtins.len)
+  return 0
+}

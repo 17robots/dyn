@@ -1,0 +1,55 @@
+// The site's pages in reading order: previous and next follow it. A line
+// without indentation names a navigation group; an indented line is a page,
+// by its path from the repository root, then optionally two spaces and its
+// name in the navigation (otherwise its title). tests/book.py checks that
+// every Book chapter and every guide is listed.
+The Dyn Book
+  docs/book/README.md  Contents
+  docs/book/chapters/01-start.txt
+  docs/book/chapters/02-values.txt
+  docs/book/chapters/03-files.txt
+  docs/book/chapters/04-modules.txt
+  docs/book/chapters/05-arenas.txt
+  docs/book/chapters/06-parsing.txt
+  docs/book/chapters/07-data.txt
+  docs/book/chapters/08-generics.txt
+  docs/book/chapters/09-site.txt
+  docs/book/chapters/10-threads.txt
+  docs/book/chapters/11-web.txt
+  docs/book/chapters/12-kernel.txt
+  docs/book/chapters/13-tools.txt
+Writing Dyn
+  docs/README.md  All documentation
+  docs/guide/brief.md  Dyn in brief
+  docs/guide/idiomatic-dyn.md  Idiomatic Dyn
+  docs/guide/language.md  Language reference
+  docs/guide/rules.md  Rules
+  docs/guide/style.md  Style
+  docs/guide/agent-guide.md  Writing Dyn with an agent
+Memory
+  docs/guide/memory.md  Memory and ownership
+  docs/guide/memory-patterns.md  Memory patterns
+  docs/guide/buffer-contracts.md  Buffer contracts
+  docs/guide/collections.md  Collections
+  docs/guide/costs.md  Operation costs
+Standard library
+  docs/guide/std.md  Standard library
+  docs/guide/std-index.md  Std index
+  docs/guide/sqlite.md  SQLite
+  docs/guide/tls.md  TLS
+  docs/guide/constant-time.md  Constant-time crypto
+Platforms
+  docs/guide/web-apps.md  Web applications
+  docs/guide/webassembly.md  WebAssembly
+  docs/guide/bare-metal.md  Bare metal
+  docs/guide/mobile.md  Android and iOS
+  docs/guide/ffi.md  C interop (FFI)
+  docs/guide/vendor.md  Vendor packages
+  docs/guide/target-abi-notes.md  Target ABI notes
+Tools
+  docs/guide/tools.md  Tools
+  docs/guide/packages.md  Packages
+  docs/guide/debugging.md  Debugging
+  docs/guide/independent-toolchain.md  Independent toolchain
+  docs/guide/security.md  Security
+  docs/guide/stability.md  Stability

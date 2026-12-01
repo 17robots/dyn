@@ -218,6 +218,29 @@ transparent huge pages set to `always`.
   boards and the guides use bare words. A schema of your own in the 0.1 rule
   form converts with the DCF tool's `dcf migrate-schema`.
 
+### Docs
+
+- The documentation is one site: the Book and every guide, published at
+  [17robots.github.io/dyn](https://17robots.github.io/dyn/) by the same Pages
+  workflow, which now also runs when `docs/guide/`, `docs/site/` or
+  `docs/README.md` change. It has a home page with a short program, left
+  navigation in reading order, "On this page" contents, previous and next
+  links, heading anchors, copy buttons on code, light and dark themes that
+  follow the system with a toggle, a phone layout and print styles.
+- The generator is a Dyn program, [docs/site](docs/site/main.dyn), grown from
+  examples/08-site: a Markdown renderer for the guides, the Book's text
+  format, and syntax highlighting at build time with the keywords, primitive
+  types and builtins read from `src/parser.c`, `src/parser_source.inc` and
+  `src/builtins.inc`. Search runs in the page over a `search.json` built with
+  it, with an entry for every section and every std index declaration. No
+  JavaScript framework, highlighter or web font. It builds the 45 pages in
+  about 12 ms. `python3 docs/site/build.py` replaces `docs/book/build.py`.
+- `tests/book.py` also checks the site: every chapter and guide is listed,
+  pages are balanced HTML with unique ids, every internal link and `#anchor`
+  resolves, links to other repository files name files that exist, the search
+  index points at real sections, and the highlighter found the compiler's
+  word lists. The home page's program is built and run like a Book sample.
+
 ## 0.1.0-preview.53
 
 No language changes. A faster backend (small `T!E` calls fold to branches,

@@ -1,4 +1,5 @@
-# Publishes the Dyn Book (docs/book) to GitHub Pages. The repository's
+# Publishes the documentation site (the Book in docs/book and the guides in
+# docs/guide, built by docs/site) to GitHub Pages. The repository's
 # Pages source must be "GitHub Actions" (Settings > Pages); until it is,
 # the deploy job fails and nothing is published.
 name: Book
@@ -7,7 +8,14 @@ on:
     branches: [main]
     paths:
       - 'docs/book/**'
+      - 'docs/guide/**'
+      - 'docs/site/**'
+      - 'docs/README.md'
       - 'examples/08-site/**'
+      # The highlighter reads the keyword, type and builtin lists from these.
+      - 'src/builtins.inc'
+      - 'src/parser.c'
+      - 'src/parser_source.inc'
       - '.github/workflows/book.yml'
   workflow_dispatch:
 permissions:
@@ -23,17 +31,17 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      # The book is built with this commit's compiler: gcc and Python from
+      # The site is built with this commit's compiler: gcc and Python from
       # the runner image are all it needs.
       - name: Build the compiler and runtimes
         run: python3 tools/build.py all dyn-release
       - name: Check every sample (fmt, debug and release builds, runs)
         run: DYN_SDK="$PWD" python3 tests/book.py
       - name: Build the site
-        run: DYN_SDK="$PWD" python3 docs/book/build.py build/book
+        run: DYN_SDK="$PWD" python3 docs/site/build.py build/site
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: build/book
+          path: build/site
   deploy:
     needs: build
     runs-on: ubuntu-24.04

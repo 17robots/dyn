@@ -3,8 +3,9 @@
 A book that teaches Dyn by building programs: the nine projects in
 [examples/](../../examples/README.md), a web service, a kernel and the tools
 around them. The chapters are in [chapters/](chapters/), written in the page
-format of [examples/08-site](../../examples/08-site/README.md), which builds
-the book as a static site.
+format of [examples/08-site](../../examples/08-site/README.md). The
+documentation site, the Book and the guides, is built by
+[docs/site](../site/main.dyn), a generator written in Dyn that grew from it.
 
 | Chapter | Built on | You learn |
 | --- | --- | --- |
@@ -25,12 +26,17 @@ the book as a static site.
 ## Building the site
 
 ```sh
-python3 docs/book/build.py build/book
+python3 docs/site/build.py build/site
 ```
 
-It compiles examples/08-site (with `DYN`, or `build/dyn-release`) and runs it
-on the chapters; open `build/book/index.html`. The index sorts pages by
-title, so every title starts with its chapter number.
+It compiles docs/site (with `DYN`, or `build/dyn-release`) and runs it on the
+repository; open `build/site/index.html`. [docs/site/nav.txt](../site/nav.txt)
+lists the pages in reading order: the chapters, then the guides. Code is
+highlighted when the site is built, with the keywords, primitive types and
+builtins read from the compiler's parser and `src/builtins.inc`; search
+reads `search.json`, built at the same time. Search needs the site served
+over HTTP (`python3 -m http.server -d build/site`); everything else works
+from the files.
 
 ## Every sample compiles
 
@@ -38,14 +44,18 @@ title, so every title starts with its chapter number.
 starts with a `dyn` fence line out of the chapters, checks its layout with
 `dyn fmt --check`, builds it in debug and release, and runs the host programs
 that do not serve forever. A fence line can name `target=NAME`,
-`board=NAME` or `test` (run with `dyn test`). It also builds the site.
-Write each sample as a whole `main.dyn`.
+`board=NAME` or `test` (run with `dyn test`). Write each sample as a whole
+`main.dyn`. It also builds the site and checks it: every chapter and guide is
+listed, every page is balanced HTML, every link and `#anchor` resolves (a
+link to another repository file must name a file that exists), and the
+search index points at real sections.
 
 ## Publishing
 
 [.github/workflows/book.yml](../../.github/workflows/book.yml) publishes the
-book to GitHub Pages on every push to `main` that touches `docs/book/` or
-`examples/08-site/`, and when run by hand. It builds the compiler from the
+site to GitHub Pages on every push to `main` that touches `docs/book/`,
+`docs/guide/`, `docs/site/`, `docs/README.md`, `examples/08-site/` or the
+compiler tables the highlighter reads, and when run by hand. It builds the compiler from the
 same commit, runs `tests/book.py`, builds the site and deploys it. Pages
 must be set to deploy from GitHub Actions (Settings > Pages > Source);
 until then the deploy job fails and nothing is published.
