@@ -246,11 +246,17 @@ pub struct Stack { bytes: []u8, code: isize }
 // access below it so an overflow faults instead of writing into the next
 // mapping. size must leave room for the guard and rounding below #max(usize).
 pub fn stack_map(size: usize) Stack {
-  total := StackGuard + (size + 4095) / 4096 * 4096
+  usable := (size + 4095) / 4096 * 4096
+  total := StackGuard + usable
   address := sys.syscall6(sys.Mmap, 0, total, 3, 16418, -1, 0)
   if address < 0 { return Stack{ code: address } }
   base := #cast(*u8, address)
   _ = sys.syscall3(sys.Mprotect, base, StackGuard, 0)
+  // With transparent huge pages set to "always", touching the top of a
+  // 2 MiB or larger stack faults a whole 2 MiB page instead of one 4 KiB page.
+  if usable >= 2 * 1024 * 1024 {
+    _ = sys.syscall3(sys.Madvise, #cast(usize, base) + StackGuard, usable, 15)
+  }
   return Stack{ bytes: #slice(base, total) }
 }
 
