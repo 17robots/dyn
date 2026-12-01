@@ -39,6 +39,72 @@ pub fn contains<T>(items: []const T, target: T) bool {
   return true
 }
 
+// Returns true when `a` and `b` have the same length and equal(a[i], b[i]) holds for every element.
+pub fn equal_by<T>(a: []const T, b: []const T, eq: fn(T, T) bool) bool {
+  if a.len != b.len { return false }
+  for i in 0..a.len {
+    if !eq(a[i], b[i]) { return false }
+  }
+  return true
+}
+
+// Context-passing element-wise equality check.
+pub fn equal_by_ctx<T, C>(a: []const T, b: []const T, eq: fn(T, T, *C) bool, context: *C) bool {
+  if a.len != b.len { return false }
+  for i in 0..a.len {
+    if !eq(a[i], b[i], context) { return false }
+  }
+  return true
+}
+
+// Returns the first index where `predicate(items[i])` is true, or fails if absent.
+pub fn find_by<T>(items: []const T, predicate: fn(T) bool) usize! {
+  for i in 0..items.len {
+    if predicate(items[i]) { return i }
+  }
+  fail
+}
+
+// Returns the first index where `predicate(items[i], context)` is true, or fails if absent.
+pub fn find_by_ctx<T, C>(items: []const T, predicate: fn(T, *C) bool, context: *C) usize! {
+  for i in 0..items.len {
+    if predicate(items[i], context) { return i }
+  }
+  fail
+}
+
+// Returns the last index where `predicate(items[i])` is true, or fails if absent.
+pub fn find_last_by<T>(items: []const T, predicate: fn(T) bool) usize! {
+  i := items.len
+  for i > 0 {
+    i -= 1
+    if predicate(items[i]) { return i }
+  }
+  fail
+}
+
+// Returns the last index where `predicate(items[i], context)` is true, or fails if absent.
+pub fn find_last_by_ctx<T, C>(items: []const T, predicate: fn(T, *C) bool, context: *C) usize! {
+  i := items.len
+  for i > 0 {
+    i -= 1
+    if predicate(items[i], context) { return i }
+  }
+  fail
+}
+
+// Returns true when `predicate` matches at least one element of `items`.
+pub fn contains_by<T>(items: []const T, predicate: fn(T) bool) bool {
+  _ = find_by(items, predicate) catch { return false }
+  return true
+}
+
+// Returns true when `predicate(item, context)` matches at least one element of `items`.
+pub fn contains_by_ctx<T, C>(items: []const T, predicate: fn(T, *C) bool, context: *C) bool {
+  _ = find_by_ctx(items, predicate, context) catch { return false }
+  return true
+}
+
 // Copies source into the start of destination and returns source.len.
 // Panics when destination is shorter than source. Use move for ranges that
 // overlap.

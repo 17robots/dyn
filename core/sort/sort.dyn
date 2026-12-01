@@ -646,3 +646,184 @@ pub fn search_by<T>(values: []const T, predicate: fn(T) bool) usize {
   }
   return lo
 }
+
+// Context-passing comparator versions: less(a, b, context) says a goes before b.
+// Lets callers sort by runtime state (such as distance to a point or an external
+// key table) without closures or globals.
+fn sift_by_ctx<T, C>(values: []T, root_value, length: usize, less: fn(T, T, *C) bool, context: *C) {
+  root := root_value
+  for root < length / 2 {
+    child := root * 2 + 1
+    if child + 1 < length && less(values[child], values[child + 1], context) {
+      child += 1
+    }
+    if !less(values[root], values[child], context) { return }
+    temporary := values[root]
+    values[root] = values[child]
+    values[child] = temporary
+    root = child
+  }
+}
+
+fn insertion_by_ctx<T, C>(values: []T, less: fn(T, T, *C) bool, context: *C) {
+  for i in 1..values.len {
+    value := values[i]
+    j := i
+    for j > 0 && less(value, values[j - 1], context) {
+      values[j] = values[j - 1]
+      j -= 1
+    }
+    values[j] = value
+  }
+}
+
+fn heap_by_ctx<T, C>(values: []T, less: fn(T, T, *C) bool, context: *C) {
+  length := values.len
+  parent := length / 2
+  for parent > 0 {
+    parent -= 1
+    sift_by_ctx(values, parent, length, less, context)
+  }
+  end := length
+  for end > 1 {
+    end -= 1
+    temporary := values[0]
+    values[0] = values[end]
+    values[end] = temporary
+    sift_by_ctx(values, 0, end, less, context)
+  }
+}
+
+fn introsort_by_ctx<T, C>(input: []T, depth_value: usize, less: fn(T, T, *C) bool, context: *C) {
+  values := input
+  depth := depth_value
+  for values.len >= 16 {
+    if depth == 0 {
+      heap_by_ctx(values, less, context)
+      return
+    }
+    depth -= 1
+    last := values.len - 1
+    middle := values.len / 2
+    if less(values[middle], values[0], context) {
+      temporary := values[0]
+      values[0] = values[middle]
+      values[middle] = temporary
+    }
+    if less(values[last], values[middle], context) {
+      temporary := values[middle]
+      values[middle] = values[last]
+      values[last] = temporary
+    }
+    if less(values[middle], values[0], context) {
+      temporary := values[0]
+      values[0] = values[middle]
+      values[middle] = temporary
+    }
+    pivot := values[middle]
+    lower: usize = 0
+    cursor: usize = 0
+    upper := values.len
+    for cursor < upper {
+      if less(values[cursor], pivot, context) {
+        temporary := values[lower]
+        values[lower] = values[cursor]
+        values[cursor] = temporary
+        lower += 1
+        cursor += 1
+      } else if less(pivot, values[cursor], context) {
+        upper -= 1
+        temporary := values[upper]
+        values[upper] = values[cursor]
+        values[cursor] = temporary
+      } else {
+        cursor += 1
+      }
+    }
+    if lower < values.len - upper {
+      introsort_by_ctx(values[..lower], depth, less, context)
+      values = values[upper..]
+    } else {
+      introsort_by_ctx(values[upper..], depth, less, context)
+      values = values[..lower]
+    }
+  }
+  insertion_by_ctx(values, less, context)
+}
+
+// Sorts in place by less(a, b, context) without allocating. Not stable.
+pub fn sort_by_ctx<T, C>(values: []T, less: fn(T, T, *C) bool, context: *C) {
+  remaining := values.len
+  depth: usize = 0
+  for remaining > 1 {
+    depth += 2
+    remaining /= 2
+  }
+  introsort_by_ctx(values, depth, less, context)
+}
+
+// Sorts in place by less(a, b, context), keeping equal elements in original order.
+// Panics when scratch is shorter than values.
+pub fn stable_by_ctx<T, C>(values: []T, scratch: []T, less: fn(T, T, *C) bool, context: *C) {
+  count := values.len
+  if count < 2 { return }
+  if scratch.len < count {
+    #panic("sort.stable_by_ctx: scratch is shorter than values")
+  }
+  source := values
+  target := scratch[..count]
+  width: usize = 1
+  for width < count {
+    start: usize = 0
+    for start < count {
+      middle := start + width
+      if middle > count { middle = count }
+      end := middle + width
+      if end > count { end = count }
+      left := start
+      right := middle
+      out := start
+      for out < end {
+        if right < end && (left >= middle || less(source[right], source[left], context)) {
+          target[out] = source[right]
+          right += 1
+        } else {
+          target[out] = source[left]
+          left += 1
+        }
+        out += 1
+      }
+      start = end
+    }
+    swap := source
+    source = target
+    target = swap
+    width *= 2
+  }
+  if source.len > 0 && &source[0] != &values[0] {
+    for value, i in source { values[i] = value }
+  }
+}
+
+// Whether values is ordered according to less(a, b, context).
+pub fn is_sorted_by_ctx<T, C>(values: []const T, less: fn(T, T, *C) bool, context: *C) bool {
+  for i in 1..values.len {
+    if less(values[i], values[i - 1], context) { return false }
+  }
+  return true
+}
+
+// First index in values where predicate(values[i], context) is true, or values.len.
+pub fn search_by_ctx<T, C>(values: []const T, predicate: fn(T, *C) bool, context: *C) usize {
+  lo: usize = 0
+  hi := values.len
+  for lo < hi {
+    mid := lo + (hi - lo) / 2
+    if predicate(values[mid], context) {
+      hi = mid
+    } else {
+      lo = mid + 1
+    }
+  }
+  return lo
+}

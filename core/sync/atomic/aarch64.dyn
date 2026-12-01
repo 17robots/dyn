@@ -295,3 +295,227 @@ pub fn fetch_add_u64(cell: *AtomicU64, amount: u64, order: Ordering) u64 {
   }
   return old
 }
+
+pub fn load_u8(cell: *const AtomicU8, order: Ordering) u8 {
+  value: u8 = 0
+  case order.kind {
+    0 => { #asm("ldrb {}, [{}]", value, cell) }
+    _ => { #asm("ldarb {}, [{}]", value, cell) }
+  }
+  return value
+}
+
+pub fn store_u8(cell: *AtomicU8, desired: u8, order: Ordering) {
+  case order.kind {
+    0 => { #asm("strb {}, [{}]", desired, cell) }
+    _ => { #asm("stlrb {}, [{}]", desired, cell) }
+  }
+}
+
+pub fn exchange_u8(cell: *AtomicU8, desired: u8, order: Ordering) u8 {
+  old: u8 = 0
+  status: u32 = 0
+  case order.kind {
+    0 => {
+      #asm({
+        "1: ldxrb {}, [{}]"
+        "stxrb {}, {}, [{}]"
+        "cbnz {}, 1b"
+      }, old, cell, status, desired, cell, status)
+    }
+    1 => {
+      #asm({
+        "1: ldaxrb {}, [{}]"
+        "stxrb {}, {}, [{}]"
+        "cbnz {}, 1b"
+      }, old, cell, status, desired, cell, status)
+    }
+    2 => {
+      #asm({
+        "1: ldxrb {}, [{}]"
+        "stlxrb {}, {}, [{}]"
+        "cbnz {}, 1b"
+      }, old, cell, status, desired, cell, status)
+    }
+    _ => {
+      #asm({
+        "1: ldaxrb {}, [{}]"
+        "stlxrb {}, {}, [{}]"
+        "cbnz {}, 1b"
+      }, old, cell, status, desired, cell, status)
+    }
+  }
+  return old
+}
+
+pub fn compare_exchange_u8(cell: *AtomicU8, expected: u8, desired: u8, order: Ordering) bool {
+  old: u8 = 0
+  status: u32 = 0
+  stored := false
+  case order.kind {
+    0 => {
+      #asm({
+        "1: ldxrb {}, [{}]"
+        "cmp {}, {}"
+        "b.ne 2f"
+        "stxrb {}, {}, [{}]"
+        "cbnz {}, 1b"
+        "2: clrex"
+        "cset {}, eq"
+      }, old, cell, old, expected, status, desired, cell, status, stored)
+    }
+    1 => {
+      #asm({
+        "1: ldaxrb {}, [{}]"
+        "cmp {}, {}"
+        "b.ne 2f"
+        "stxrb {}, {}, [{}]"
+        "cbnz {}, 1b"
+        "2: clrex"
+        "cset {}, eq"
+      }, old, cell, old, expected, status, desired, cell, status, stored)
+    }
+    2 => {
+      #asm({
+        "1: ldxrb {}, [{}]"
+        "cmp {}, {}"
+        "b.ne 2f"
+        "stlxrb {}, {}, [{}]"
+        "cbnz {}, 1b"
+        "2: clrex"
+        "cset {}, eq"
+      }, old, cell, old, expected, status, desired, cell, status, stored)
+    }
+    _ => {
+      #asm({
+        "1: ldaxrb {}, [{}]"
+        "cmp {}, {}"
+        "b.ne 2f"
+        "stlxrb {}, {}, [{}]"
+        "cbnz {}, 1b"
+        "2: clrex"
+        "cset {}, eq"
+      }, old, cell, old, expected, status, desired, cell, status, stored)
+    }
+  }
+  return stored
+}
+
+pub fn fetch_add_u8(cell: *AtomicU8, amount: u8, order: Ordering) u8 {
+  for {
+    old := load_u8(cell, Relaxed)
+    if compare_exchange_u8(cell, old, #wrapping(old + amount), order) { return old }
+  }
+}
+
+pub fn load_u16(cell: *const AtomicU16, order: Ordering) u16 {
+  value: u16 = 0
+  case order.kind {
+    0 => { #asm("ldrh {}, [{}]", value, cell) }
+    _ => { #asm("ldarh {}, [{}]", value, cell) }
+  }
+  return value
+}
+
+pub fn store_u16(cell: *AtomicU16, desired: u16, order: Ordering) {
+  case order.kind {
+    0 => { #asm("strh {}, [{}]", desired, cell) }
+    _ => { #asm("stlrh {}, [{}]", desired, cell) }
+  }
+}
+
+pub fn exchange_u16(cell: *AtomicU16, desired: u16, order: Ordering) u16 {
+  old: u16 = 0
+  status: u32 = 0
+  case order.kind {
+    0 => {
+      #asm({
+        "1: ldxrh {}, [{}]"
+        "stxrh {}, {}, [{}]"
+        "cbnz {}, 1b"
+      }, old, cell, status, desired, cell, status)
+    }
+    1 => {
+      #asm({
+        "1: ldaxrh {}, [{}]"
+        "stxrh {}, {}, [{}]"
+        "cbnz {}, 1b"
+      }, old, cell, status, desired, cell, status)
+    }
+    2 => {
+      #asm({
+        "1: ldxrh {}, [{}]"
+        "stlxrh {}, {}, [{}]"
+        "cbnz {}, 1b"
+      }, old, cell, status, desired, cell, status)
+    }
+    _ => {
+      #asm({
+        "1: ldaxrh {}, [{}]"
+        "stlxrh {}, {}, [{}]"
+        "cbnz {}, 1b"
+      }, old, cell, status, desired, cell, status)
+    }
+  }
+  return old
+}
+
+pub fn compare_exchange_u16(cell: *AtomicU16, expected: u16, desired: u16, order: Ordering) bool {
+  old: u16 = 0
+  status: u32 = 0
+  stored := false
+  case order.kind {
+    0 => {
+      #asm({
+        "1: ldxrh {}, [{}]"
+        "cmp {}, {}"
+        "b.ne 2f"
+        "stxrh {}, {}, [{}]"
+        "cbnz {}, 1b"
+        "2: clrex"
+        "cset {}, eq"
+      }, old, cell, old, expected, status, desired, cell, status, stored)
+    }
+    1 => {
+      #asm({
+        "1: ldaxrh {}, [{}]"
+        "cmp {}, {}"
+        "b.ne 2f"
+        "stxrh {}, {}, [{}]"
+        "cbnz {}, 1b"
+        "2: clrex"
+        "cset {}, eq"
+      }, old, cell, old, expected, status, desired, cell, status, stored)
+    }
+    2 => {
+      #asm({
+        "1: ldxrh {}, [{}]"
+        "cmp {}, {}"
+        "b.ne 2f"
+        "stlxrh {}, {}, [{}]"
+        "cbnz {}, 1b"
+        "2: clrex"
+        "cset {}, eq"
+      }, old, cell, old, expected, status, desired, cell, status, stored)
+    }
+    _ => {
+      #asm({
+        "1: ldaxrh {}, [{}]"
+        "cmp {}, {}"
+        "b.ne 2f"
+        "stlxrh {}, {}, [{}]"
+        "cbnz {}, 1b"
+        "2: clrex"
+        "cset {}, eq"
+      }, old, cell, old, expected, status, desired, cell, status, stored)
+    }
+  }
+  return stored
+}
+
+pub fn fetch_add_u16(cell: *AtomicU16, amount: u16, order: Ordering) u16 {
+  for {
+    old := load_u16(cell, Relaxed)
+    if compare_exchange_u16(cell, old, #wrapping(old + amount), order) { return old }
+  }
+}

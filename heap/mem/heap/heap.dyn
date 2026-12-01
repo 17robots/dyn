@@ -21,18 +21,81 @@ use mem "heap/mem"
 const min_shift: usize = 4
 const page: usize = 4096
 const largest_class: usize = 65536
+const slab_header_align: usize = 64
 
 struct Free { next: *Free }
 struct Large { next: *Large, size: usize }
 
+struct Slab {
+  prev: *Slab,
+  next: *Slab,
+  free: *Free,
+  mapping: []u8,
+  payload_start: usize,
+  payload_end: usize,
+  class: usize,
+  capacity: usize,
+  live: usize,
+}
+
 pub nocopy struct Heap {
   arena: *mem.Arena,
+  use_pages: bool,
   free: [13]*Free,
+  slabs: [13]*Slab,
   large: *Large,
+  mapped_bytes: usize,
 }
 
 pub fn heap(arena: *mem.Arena) Heap {
   return Heap{ arena: arena }
+}
+
+// A heap backed directly by OS pages instead of an arena. Freed large blocks
+// (> 64 KiB) return to the OS immediately, empty slabs return when reclaim or
+// destroy runs (and automatically when a class already has another slab with
+// room). Call destroy(&h) when finished.
+pub fn heap_pages() Heap {
+  return Heap{ use_pages: true }
+}
+
+// Returns every empty OS slab in a page-backed heap to the OS.
+pub fn reclaim(h: *Heap) {
+  if !h.use_pages { return }
+  for class in 0..13 {
+    slab := h.slabs[class]
+    for slab != nil {
+      next := slab.next
+      if slab.live == 0 {
+        unlink_slab(h, class, slab)
+        h.mapped_bytes -= slab.mapping.len
+        mem.pages_release(slab.mapping)
+      }
+      slab = next
+    }
+  }
+}
+
+// Releases all slabs owned by a page-backed heap and resets h to zero.
+// All pointers allocated from h become invalid.
+pub fn destroy(h: *Heap) {
+  if h.use_pages {
+    for class in 0..13 {
+      slab := h.slabs[class]
+      for slab != nil {
+        next := slab.next
+        mem.pages_release(slab.mapping)
+        slab = next
+      }
+      h.slabs[class] = nil
+    }
+  }
+  #init(h)
+}
+
+// Current OS bytes mapped by a page-backed heap (0 for arena-backed heaps).
+pub fn mapped_bytes(h: *const Heap) usize {
+  return h.mapped_bytes
 }
 
 // One fresh T: zeroed, then T's field defaults.
@@ -42,7 +105,15 @@ pub fn alloc<T>(h: *Heap) *T {
   return value
 }
 
-// Gives value's block back for reuse. nil does nothing.
+// Fallible allocation of one fresh T.
+pub fn try_alloc<T>(h: *Heap) *T!mem.AllocErr {
+  raw := try try_take(h, #sizeof(T), #alignof(T))
+  value := #cast(*T, raw)
+  #init(value)
+  return value
+}
+
+// Gives value's block back for reuse (or back to the OS for page-backed heaps). nil does nothing.
 pub fn release<T>(h: *Heap, value: *T) {
   if value == nil { return }
   give(h, #cast(*u8, value), #sizeof(T), #alignof(T))
@@ -58,6 +129,21 @@ pub fn alloc_array<T>(h: *Heap, count: usize) []T {
     #panic("heap size overflow")
   }
   items := #slice(#cast(*T, take(h, count * #sizeof(T), #alignof(T))), count)
+  for i in 0..count {
+    #init(&items[i])
+  }
+  return items
+}
+
+// Fallible allocation of count fresh elements.
+pub fn try_alloc_array<T>(h: *Heap, count: usize) []T!mem.AllocErr {
+  if count == 0 {
+    empty: []T
+    return empty
+  }
+  if #sizeof(T) != 0 && count > #max(usize) / #sizeof(T) { fail .Overflow }
+  raw := try try_take(h, count * #sizeof(T), #alignof(T))
+  items := #slice(#cast(*T, raw), count)
   for i in 0..count {
     #init(&items[i])
   }
@@ -81,6 +167,34 @@ pub fn resize_array<T>(h: *Heap, items: []T, count: usize) []T {
   }
   release_array(h, items)
   return fresh
+}
+
+// Fallible resize_array: on failure, items remains live and untouched.
+pub fn try_resize_array<T>(h: *Heap, items: []T, count: usize) []T!mem.AllocErr {
+  fresh := try try_alloc_array<T>(h, count)
+  kept := items.len
+  if count < kept { kept = count }
+  for i in 0..kept {
+    fresh[i] = items[i]
+  }
+  release_array(h, items)
+  return fresh
+}
+
+fn try_block_size(size: usize, alignment: usize) usize!mem.AllocErr {
+  if alignment > page { fail .InvalidAlignment }
+  need := size
+  if need < alignment { need = alignment }
+  if need > largest_class {
+    if need > #max(usize) - page { fail .Overflow }
+    return (need + page - 1) / page * page
+  }
+  one: usize = 1
+  shift := min_shift
+  for (one << shift) < need {
+    shift += 1
+  }
+  return one << shift
 }
 
 fn block_size(size: usize, alignment: usize) usize {
@@ -110,6 +224,111 @@ fn class_of(size: usize) usize {
   return class
 }
 
+fn unlink_slab(h: *Heap, class: usize, slab: *Slab) {
+  if slab.prev != nil {
+    slab.prev.next = slab.next
+  } else {
+    h.slabs[class] = slab.next
+  }
+  if slab.next != nil {
+    slab.next.prev = slab.prev
+  }
+  slab.prev = nil
+  slab.next = nil
+}
+
+fn alloc_page_slab(h: *Heap, class: usize, bytes: usize) *Slab!mem.AllocErr {
+  header_bytes := #sizeof(Slab)
+  if bytes > header_bytes {
+    header_bytes = bytes
+  } else {
+    header_bytes = (header_bytes + slab_header_align - 1) / slab_header_align * slab_header_align
+  }
+  if header_bytes < bytes {
+    header_bytes = bytes
+  }
+  // Ensure payload starts aligned to bytes (up to page) and holds at least 8 blocks.
+  payload_offset := (header_bytes + bytes - 1) / bytes * bytes
+  if payload_offset > page && bytes <= page {
+    payload_offset = (header_bytes + page - 1) / page * page
+  }
+  payload_bytes := bytes * 8
+  if payload_bytes < page { payload_bytes = page }
+  total := (payload_offset + payload_bytes + page - 1) / page * page
+  mapping := try mem.try_pages_alloc(total)
+  slab := #cast(*Slab, &mapping[0])
+  start_addr := #cast(usize, &mapping[0]) + payload_offset
+  count := (mapping.len - payload_offset) / bytes
+  slab.* = Slab{
+    mapping: mapping,
+    payload_start: start_addr,
+    payload_end: start_addr + count * bytes,
+    class: class,
+    capacity: count,
+    live: 0,
+  }
+  for i in 0..count {
+    node := #cast(*Free, start_addr + (count - 1 - i) * bytes)
+    node.next = slab.free
+    slab.free = node
+  }
+  slab.next = h.slabs[class]
+  if h.slabs[class] != nil {
+    h.slabs[class].prev = slab
+  }
+  h.slabs[class] = slab
+  h.mapped_bytes += mapping.len
+  return slab
+}
+
+fn take_pages(h: *Heap, bytes: usize) *u8!mem.AllocErr {
+  if bytes > largest_class {
+    mapping := try mem.try_pages_alloc(bytes)
+    h.mapped_bytes += mapping.len
+    return &mapping[0]
+  }
+  class := class_of(bytes)
+  slab := h.slabs[class]
+  for slab != nil {
+    if slab.free != nil { break }
+    slab = slab.next
+  }
+  if slab == nil {
+    slab = try alloc_page_slab(h, class, bytes)
+  }
+  node := slab.free
+  slab.free = node.next
+  slab.live += 1
+  return #cast(*u8, node)
+}
+
+fn give_pages(h: *Heap, memory: *u8, bytes: usize) {
+  if bytes > largest_class {
+    h.mapped_bytes -= bytes
+    mem.pages_release(#slice(memory, bytes))
+    return
+  }
+  class := class_of(bytes)
+  address := #cast(usize, memory)
+  slab := h.slabs[class]
+  for slab != nil {
+    if address >= slab.payload_start && address < slab.payload_end {
+      node := #cast(*Free, memory)
+      node.next = slab.free
+      slab.free = node
+      slab.live -= 1
+      if slab.live == 0 && (slab.prev != nil || slab.next != nil) {
+        unlink_slab(h, class, slab)
+        h.mapped_bytes -= slab.mapping.len
+        mem.pages_release(slab.mapping)
+      }
+      return
+    }
+    slab = slab.next
+  }
+  #panic("heap.release: pointer does not belong to this page-backed heap")
+}
+
 fn push_pages(arena: *mem.Arena, size: usize) []u8 {
   bytes := mem.push_bytes(arena, size + page - 1)
   address := #cast(usize, &bytes[0])
@@ -117,9 +336,32 @@ fn push_pages(arena: *mem.Arena, size: usize) []u8 {
   return bytes[start..start + size]
 }
 
+fn try_push_pages(arena: *mem.Arena, size: usize) []u8!mem.AllocErr {
+  if size > #max(usize) - (page - 1) { fail .Overflow }
+  bytes := try mem.try_push_bytes(arena, size + page - 1)
+  address := #cast(usize, &bytes[0])
+  start := (page - address % page) % page
+  return bytes[start..start + size]
+}
+
+fn try_take(h: *Heap, size: usize, alignment: usize) *u8!mem.AllocErr {
+  bytes := try try_block_size(size, alignment)
+  if h.use_pages { return try take_pages(h, bytes) }
+  if h.arena == nil { #panic("create a heap with heap.heap or heap.heap_pages before allocating") }
+  if bytes > largest_class { return try try_take_large(h, bytes) }
+  class := class_of(bytes)
+  if h.free[class] == nil { try try_refill(h, class, bytes) }
+  node := h.free[class]
+  h.free[class] = node.next
+  return #cast(*u8, node)
+}
+
 fn take(h: *Heap, size: usize, alignment: usize) *u8 {
-  if h.arena == nil { #panic("create a heap with heap.heap before allocating") }
   bytes := block_size(size, alignment)
+  if h.use_pages {
+    return take_pages(h, bytes) catch { #panic("heap out of memory") }
+  }
+  if h.arena == nil { #panic("create a heap with heap.heap or heap.heap_pages before allocating") }
   if bytes > largest_class { return take_large(h, bytes) }
   class := class_of(bytes)
   if h.free[class] == nil { refill(h, class, bytes) }
@@ -133,6 +375,18 @@ fn refill(h: *Heap, class: usize, bytes: usize) {
   slab_size := bytes * 8
   if slab_size < page { slab_size = page }
   slab := push_pages(h.arena, slab_size)
+  count := slab_size / bytes
+  for i in 0..count {
+    node := #cast(*Free, &slab[(count - 1 - i) * bytes])
+    node.next = h.free[class]
+    h.free[class] = node
+  }
+}
+
+fn try_refill(h: *Heap, class: usize, bytes: usize) !mem.AllocErr {
+  slab_size := bytes * 8
+  if slab_size < page { slab_size = page }
+  slab := try try_push_pages(h.arena, slab_size)
   count := slab_size / bytes
   for i in 0..count {
     node := #cast(*Free, &slab[(count - 1 - i) * bytes])
@@ -155,8 +409,26 @@ fn take_large(h: *Heap, bytes: usize) *u8 {
   return &push_pages(h.arena, bytes)[0]
 }
 
+fn try_take_large(h: *Heap, bytes: usize) *u8!mem.AllocErr {
+  link := &h.large
+  for link.* != nil {
+    node := link.*
+    if node.size >= bytes && node.size / 2 <= bytes {
+      link.* = node.next
+      return #cast(*u8, node)
+    }
+    link = &node.next
+  }
+  pages := try try_push_pages(h.arena, bytes)
+  return &pages[0]
+}
+
 fn give(h: *Heap, memory: *u8, size: usize, alignment: usize) {
   bytes := block_size(size, alignment)
+  if h.use_pages {
+    give_pages(h, memory, bytes)
+    return
+  }
   if bytes > largest_class {
     node := #cast(*Large, memory)
     node.size = bytes

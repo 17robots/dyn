@@ -1,5 +1,6 @@
 use "core/encoding/binary"
 use "core/fmt"
+use reflect "core/reflect"
 use utf8 "core/unicode/utf8"
 
 // JSON output into bounded caller storage, without a Value tree. Separators
@@ -448,11 +449,19 @@ pub fn field(target: *Writer, name: []const u8, value: any) {
 }
 
 // Writes the struct value as a JSON object: each field by name, in
-// declaration order. Fields may be integers, floats, bool or text
-// ([]const u8, []u8); any other field type fails the writer (write nested
-// values with key and their own object_of).
+// declaration order. Supports integers, floats, bool, text ([]const u8, []u8),
+// distinct numeric types, plain enums (as variant name strings), fixed arrays,
+// slices, nullable pointers, and nested structs recursively. Any other type
+// (such as payload enums or function pointers) fails the writer.
 pub fn object_of<T>(target: *Writer, value: T) {
   object_at(target, &value)
+}
+
+// Writes any JSON-representable value (struct, slice, array, primitive, plain
+// enum, distinct number, or pointer) through reflection.
+pub fn value_of<T>(target: *Writer, value: T) {
+  anchor_type(&value)
+  write_member(target, #cast(usize, &value), #typeof(T).id, 0)
 }
 
 // Writes the structs in values as a JSON array of objects (see object_of).
@@ -464,19 +473,30 @@ pub fn array_of<T>(target: *Writer, values: []const T) {
   array_end(target)
 }
 
+// Boxing *const T into any registers T and every nested field, element, and
+// distinct underlying type in the compiler's TypeInfo table without copying T.
+fn anchor_type(_boxed: any) {
+}
+
 fn object_at<T>(target: *Writer, value: *const T) {
   #assert(#typeof(T).kind == TypeKind.Struct, "json.object_of: value must be a struct")
+  anchor_type(value)
   info := #typeof(T)
   base := #cast(usize, value)
   object_begin(target)
   for member in info.fields {
     key(target, member.name)
-    write_member(target, base + #cast(usize, member.value), member.type_id)
+    write_member(target, base + #cast(usize, member.value), member.type_id, 1)
   }
   object_end(target)
 }
 
-fn write_member(target: *Writer, at: usize, type_id: u64) {
+fn write_member(target: *Writer, at: usize, type_id: u64, depth: usize) {
+  if failed(target) { return }
+  if depth > MaxDepth {
+    rejected(target, "nesting deeper than MaxDepth")
+    return
+  }
   if type_id == #typeof(i64).id {
     integer(target, #cast(*const i64, at).*)
   } else if type_id == #typeof([]const u8).id || type_id == #typeof([]u8).id {
@@ -506,7 +526,107 @@ fn write_member(target: *Writer, at: usize, type_id: u64) {
   } else if type_id == #typeof(f32).id {
     float(target, #cast(*const f32, at).*)
   } else {
-    rejected(target, "a value of a type JSON cannot hold")
+    write_reflected_at(target, at, type_id, depth)
+  }
+}
+
+fn type_info_for(type_id: u64) TypeInfo {
+  probe: any
+  reflect.point(&probe, type_id, 0)
+  return #typeof(probe)
+}
+
+fn write_reflected_at(target: *Writer, at: usize, type_id: u64, depth: usize) {
+  if failed(target) { return }
+  if depth > MaxDepth {
+    rejected(target, "nesting deeper than MaxDepth")
+    return
+  }
+  info := type_info_for(type_id)
+  if info.underlying_id != 0 {
+    write_member(target, at, info.underlying_id, depth + 1)
+    return
+  }
+  case info.kind {
+    .Struct => {
+      object_begin(target)
+      for member in info.fields {
+        key(target, member.name)
+        write_member(target, at + #cast(usize, member.value), member.type_id, depth + 1)
+      }
+      object_end(target)
+    }
+    .Array => {
+      elem_info := type_info_for(info.element_id)
+      if elem_info.kind == .Invalid {
+        rejected(target, "unknown array element type")
+        return
+      }
+      stride := elem_info.size
+      array_begin(target)
+      for i in 0..info.length {
+        write_member(target, at + i * stride, info.element_id, depth + 1)
+      }
+      array_end(target)
+    }
+    .Slice => {
+      if info.element_id == #typeof(u8).id {
+        text(target, #cast(*const []const u8, at).*)
+        return
+      }
+      elem_info := type_info_for(info.element_id)
+      if elem_info.kind == .Invalid {
+        rejected(target, "unknown slice element type")
+        return
+      }
+      data := #cast(*const usize, at).*
+      length := #cast(*const usize, at + #sizeof(usize)).*
+      stride := elem_info.size
+      array_begin(target)
+      for i in 0..length {
+        write_member(target, data + i * stride, info.element_id, depth + 1)
+      }
+      array_end(target)
+    }
+    .Pointer => {
+      ptr := #cast(*const usize, at).*
+      if ptr == 0 {
+        null(target)
+        return
+      }
+      write_member(target, ptr, info.element_id, depth + 1)
+    }
+    .Enum => {
+      tag: u64 = 0
+      if info.size == 1 {
+        tag = #cast(*const u8, at).*
+      } else if info.size == 2 {
+        tag = #cast(*const u16, at).*
+      } else if info.size == 4 {
+        tag = #cast(*const u32, at).*
+      } else if info.size == 8 {
+        tag = #cast(*const u64, at).*
+      } else {
+        rejected(target, "unsupported enum size")
+        return
+      }
+      for variant in info.variants {
+        if variant.type_id != 0 {
+          rejected(target, "payload enum has no JSON form")
+          return
+        }
+      }
+      for variant in info.variants {
+        if variant.value == tag {
+          text(target, variant.name)
+          return
+        }
+      }
+      rejected(target, "unknown enum tag")
+    }
+    _ => {
+      rejected(target, "a value of a type JSON cannot hold")
+    }
   }
 }
 

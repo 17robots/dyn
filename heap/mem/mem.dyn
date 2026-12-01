@@ -249,6 +249,56 @@ pub fn arena_from_source(source: Source) *Arena {
   return arena
 }
 
+// Failure reasons for fallible allocation (try_push*, try_pages_alloc).
+pub enum AllocErr {
+  OutOfMemory,
+  Overflow,
+  InvalidAlignment,
+}
+
+// A block of size bytes at position base, from source. Fails instead of
+// panicking when the source or OS cannot supply the block.
+fn try_new_block(source: *const Source, size: usize, base: usize) *Arena!AllocErr {
+  if source.take == nil {
+    mapping := mapping_with_header(size)
+    if !mapping.ok { fail .OutOfMemory }
+    return block_init(mapping.bytes, base, true, mapping.committed, mapping.zeroed)
+  }
+  bytes := source.take(source.context, size)
+  if bytes.len < size || bytes.len < header_size() { fail .OutOfMemory }
+  if (#cast(usize, &bytes[0]) & 15) != 0 { fail .InvalidAlignment }
+  return block_init(bytes, base, false, bytes.len, false)
+}
+
+// Allocates a committed, zeroed OS-page region of at least size bytes.
+// Release it with pages_release when done.
+pub fn try_pages_alloc(size: usize) []u8!AllocErr {
+  if size == 0 {
+    empty: []u8
+    return empty
+  }
+  mapping := mapping_allocate(size)
+  if !mapping.ok { fail .OutOfMemory }
+  if mapping.committed < mapping.bytes.len {
+    if !mapping_commit(mapping.bytes, mapping.committed, mapping.bytes.len) {
+      _ = mapping_release(mapping.bytes)
+      fail .OutOfMemory
+    }
+  }
+  if !mapping.zeroed {
+    zero_bytes_fast(mapping.bytes)
+  }
+  return mapping.bytes
+}
+
+// Returns a region obtained from try_pages_alloc to the OS. Empty slice is a no-op.
+pub fn pages_release(bytes: []u8) {
+  if bytes.len == 0 { return }
+  if mapping_release(bytes) != 0 {
+    #panic("cannot release page memory")
+  }
+}
+
 // A block of size bytes at position base, from source.
 fn new_block(source: *const Source, size: usize, base: usize) *Arena {
   if source.take == nil {
@@ -680,6 +730,78 @@ pub fn push_array<T>(arena: *Arena, count: usize) []T {
   return #slice(#cast(*T, memory), count)
 }
 
+// Adds a block large enough for size bytes at alignment, returning AllocErr
+// instead of panicking on exhaustion or overflow.
+fn try_arena_grow(arena: *Arena, size: usize, alignment: usize) !AllocErr {
+  if arena.fixed_buffer { fail .OutOfMemory }
+  maximum := #max(usize)
+  overhead := header_size()
+  if alignment > 16 {
+    overhead += alignment - 16
+  }
+  if size > maximum - overhead { fail .Overflow }
+  wanted := arena.source.block_size
+  if wanted == 0 {
+    wanted = DefaultBlock
+  }
+  if wanted < size + overhead {
+    wanted = size + overhead
+  }
+  limit := arena.source.limit
+  if limit != 0 {
+    if arena.backing >= limit || limit - arena.backing < size + overhead { fail .OutOfMemory }
+    if wanted > limit - arena.backing {
+      wanted = limit - arena.backing
+    }
+  }
+  if wanted > maximum - arena.backing { fail .Overflow }
+  block := try try_new_block(&arena.source, wanted, arena_mark(arena) - header_size())
+  block.previous = arena.current
+  arena.current = block
+  arena.backing += block.data.len
+}
+
+// Fallible slow path: returns AllocErr instead of panicking on exhaustion.
+fn try_arena_push_slow(arena: *Arena, size: usize, alignment: usize, zero_memory: bool) *u8!AllocErr {
+  arena_check_thread(arena)
+  if alignment == 0 || (alignment & (alignment - 1)) != 0 { fail .InvalidAlignment }
+  if size == 0 { return nil }
+  grew := false
+  for {
+    block := arena.current
+    available := block.data[block.offset..]
+    if available.len != 0 {
+      address := #cast(usize, &available[0])
+      remainder := address & (alignment - 1)
+      padding: usize = 0
+      if remainder != 0 {
+        padding = alignment - remainder
+      }
+      if padding <= available.len && size <= available.len - padding {
+        end := block.offset + padding + size
+        if block.owns_memory && end > block.committed && !arena_commit(block, end) {
+          fail .OutOfMemory
+        }
+        if block.protected_from != 0 && end > block.protected_from {
+          _ = mapping_protect(block.data, block.protected_from, end, true)
+          block.protected_from = end
+        }
+        memory := &available[padding]
+        prior := block.offset
+        block.offset = end
+        if zero_memory {
+          zero_pushed(block, memory, size, prior)
+        }
+        return memory
+      }
+    }
+    if grew { fail .OutOfMemory }
+    try try_arena_grow(arena, size, alignment)
+    grew = true
+  }
+  fail .OutOfMemory
+}
+
 // Pushes count uninitialized bytes, for buffers that are written before they
 // are read. The bytes start right at the cursor, with no alignment padding,
 // so a mark taken before the push plus a length is a position inside them:
@@ -690,4 +812,59 @@ pub fn push_bytes(arena: *Arena, count: usize) []u8 {
     return empty
   }
   return #slice(push_raw(arena, count, 1), count)
+}
+
+// Fallible push of one fresh T: zeroed, then T's field defaults.
+// Fails with AllocErr.OutOfMemory when a bounded or fixed-buffer arena is full.
+pub fn try_push<T>(arena: *Arena) *T!AllocErr {
+  memory := arena_push_fast(arena, #sizeof(T), #alignof(T))
+  if memory == nil {
+    memory = try try_arena_push_slow(arena, #sizeof(T), #alignof(T), false)
+  }
+  value := #cast(*T, memory)
+  #init(value)
+  return value
+}
+
+// Fallible push of one T initialized to value.
+pub fn try_push_value<T>(arena: *Arena, value: T) *T!AllocErr {
+  memory := arena_push_fast(arena, #sizeof(T), #alignof(T))
+  if memory == nil {
+    memory = try try_arena_push_slow(arena, #sizeof(T), #alignof(T), false)
+  }
+  slot := #cast(*T, memory)
+  slot.* = value
+  return slot
+}
+
+// Fallible push of count zeroed T elements.
+pub fn try_push_array<T>(arena: *Arena, count: usize) []T!AllocErr {
+  if count == 0 {
+    empty: []T
+    return empty
+  }
+  if #sizeof(T) != 0 && count > #max(usize) / #sizeof(T) { fail .Overflow }
+  size := count * #sizeof(T)
+  block := arena.current
+  prior := block.offset
+  memory := arena_push_fast(arena, size, #alignof(T))
+  if memory == nil {
+    raw := try try_arena_push_slow(arena, size, #alignof(T), true)
+    return #slice(#cast(*T, raw), count)
+  }
+  zero_pushed(block, memory, size, prior)
+  return #slice(#cast(*T, memory), count)
+}
+
+// Fallible push of count uninitialized bytes.
+pub fn try_push_bytes(arena: *Arena, count: usize) []u8!AllocErr {
+  if count == 0 {
+    empty: []u8
+    return empty
+  }
+  memory := arena_push_fast(arena, count, 1)
+  if memory == nil {
+    memory = try try_arena_push_slow(arena, count, 1, false)
+  }
+  return #slice(memory, count)
 }
