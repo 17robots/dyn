@@ -1,3 +1,4 @@
+#include "dyn_hash.h"
 #include "dyn_load.h"
 #include "dyn_ast.h"
 #include <ctype.h>
@@ -53,11 +54,24 @@ bool dyn_module_name_equal(DynSpan use, DynSpan declaration,
   size_t bn = be ? (size_t)(be - b) : 0;
   return an == bn && !memcmp(a, b, an);
 }
+static inline uint64_t ast_bytes_hash(const char *text, size_t length) {
+  const unsigned char *p = (const unsigned char *)text;
+  uint64_t h = DYN_HASH_K0 ^ (uint64_t)length;
+  size_t n = length;
+  while (n >= 8) {
+    h = dyn_hash_lane(h, dyn_hash_word(p), DYN_HASH_K1);
+    p += 8;
+    n -= 8;
+  }
+  if (n) {
+    uint64_t tail = 0;
+    memcpy(&tail, p, n);
+    h = dyn_hash_lane(h, tail, DYN_HASH_K2);
+  }
+  return dyn_hash_finish(h);
+}
 static uint64_t ast_name_hash(DynSpan name, const DynSource *s) {
-  uint64_t hash = UINT64_C(14695981039346656037);
-  for (size_t i = name.start_byte; i < name.end_byte; ++i)
-    hash = (hash ^ (unsigned char)s->text[i]) * UINT64_C(1099511628211);
-  return hash;
+  return ast_bytes_hash(s->text + name.start_byte, name.end_byte - name.start_byte);
 }
 static DynSpan ast_index_span(const void *names, size_t stride, size_t i) {
   DynSpan name;

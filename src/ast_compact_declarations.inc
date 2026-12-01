@@ -1268,29 +1268,62 @@ static bool lazy_text_in_library(const DynSource *s, DynSpan span) {
   dyn_source_position(s, span.start_byte, &path, &text, &length, &at);
   return path && dyn_path_in_library(path);
 }
+/* L1-resident bloom filter of function names: rejects non-function words
+   (keywords, locals, fields, types) before touching the full name index. */
+enum { LAZY_FILTER_BITS = 1u << 18, LAZY_FILTER_WORDS = LAZY_FILTER_BITS / 64 };
+typedef struct {
+  uint64_t bits[LAZY_FILTER_WORDS];
+} LazyFilter;
+static inline void lazy_filter_add(LazyFilter *f, const char *text, size_t length) {
+  uint64_t h = ast_bytes_hash(text, length);
+  uint32_t b1 = (uint32_t)(h & (LAZY_FILTER_BITS - 1));
+  uint32_t b2 = (uint32_t)((h >> 22) & (LAZY_FILTER_BITS - 1));
+  f->bits[b1 >> 6] |= UINT64_C(1) << (b1 & 63);
+  f->bits[b2 >> 6] |= UINT64_C(1) << (b2 & 63);
+}
+static inline bool lazy_filter_may_have(const LazyFilter *f, const char *text, size_t length) {
+  uint64_t h = ast_bytes_hash(text, length);
+  uint32_t b1 = (uint32_t)(h & (LAZY_FILTER_BITS - 1));
+  if (!(f->bits[b1 >> 6] & (UINT64_C(1) << (b1 & 63)))) return false;
+  uint32_t b2 = (uint32_t)((h >> 22) & (LAZY_FILTER_BITS - 1));
+  return (f->bits[b2 >> 6] & (UINT64_C(1) << (b2 & 63))) != 0;
+}
+/* 0 = separator, 1 = digit, 2 = identifier start/continuation. */
+static const uint8_t lazy_char_class[256] = {
+    ['0'] = 1, ['1'] = 1, ['2'] = 1, ['3'] = 1, ['4'] = 1, ['5'] = 1, ['6'] = 1, ['7'] = 1, ['8'] = 1, ['9'] = 1,
+    ['_'] = 2,
+    ['A'] = 2, ['B'] = 2, ['C'] = 2, ['D'] = 2, ['E'] = 2, ['F'] = 2, ['G'] = 2, ['H'] = 2, ['I'] = 2, ['J'] = 2,
+    ['K'] = 2, ['L'] = 2, ['M'] = 2, ['N'] = 2, ['O'] = 2, ['P'] = 2, ['Q'] = 2, ['R'] = 2, ['S'] = 2, ['T'] = 2,
+    ['U'] = 2, ['V'] = 2, ['W'] = 2, ['X'] = 2, ['Y'] = 2, ['Z'] = 2,
+    ['a'] = 2, ['b'] = 2, ['c'] = 2, ['d'] = 2, ['e'] = 2, ['f'] = 2, ['g'] = 2, ['h'] = 2, ['i'] = 2, ['j'] = 2,
+    ['k'] = 2, ['l'] = 2, ['m'] = 2, ['n'] = 2, ['o'] = 2, ['p'] = 2, ['q'] = 2, ['r'] = 2, ['s'] = 2, ['t'] = 2,
+    ['u'] = 2, ['v'] = 2, ['w'] = 2, ['x'] = 2, ['y'] = 2, ['z'] = 2,
+};
 /* Calls found(id) for each word of span that names a function. */
-#define LAZY_WORDS(s, a, index, span, found)                                                              \
+#define LAZY_WORDS(s, a, index, filter, span, found)                                                      \
   do {                                                                                                    \
-    size_t i_ = (span).start_byte;                                                                         \
-    while (i_ < (span).end_byte) {                                                                         \
-      unsigned char c_ = (unsigned char)(s)->text[i_];                                                     \
-      if (!(c_ == '_' || (c_ >= 'a' && c_ <= 'z') || (c_ >= 'A' && c_ <= 'Z'))) {                          \
-        ++i_;                                                                                              \
-        continue;                                                                                          \
-      }                                                                                                    \
-      size_t start_ = i_;                                                                                  \
-      while (i_ < (span).end_byte) {                                                                       \
-        c_ = (unsigned char)(s)->text[i_];                                                                 \
-        if (!(c_ == '_' || (c_ >= 'a' && c_ <= 'z') || (c_ >= 'A' && c_ <= 'Z') || (c_ >= '0' && c_ <= '9'))) \
-          break;                                                                                           \
-        ++i_;                                                                                              \
-      }                                                                                                    \
+    const char *text_ = (s)->text;                                                                        \
+    size_t i_ = (span).start_byte, end_ = (span).end_byte;                                                \
+    while (i_ < end_) {                                                                                   \
+      uint8_t cls_ = lazy_char_class[(unsigned char)text_[i_]];                                           \
+      if (!cls_) {                                                                                        \
+        ++i_;                                                                                             \
+        continue;                                                                                         \
+      }                                                                                                   \
+      if (cls_ == 1) {                                                                                    \
+        ++i_;                                                                                             \
+        while (i_ < end_ && lazy_char_class[(unsigned char)text_[i_]]) ++i_;                              \
+        continue;                                                                                         \
+      }                                                                                                   \
+      size_t start_ = i_++;                                                                               \
+      while (i_ < end_ && lazy_char_class[(unsigned char)text_[i_]]) ++i_;                                \
+      if ((filter) && !lazy_filter_may_have((filter), text_ + start_, i_ - start_)) continue;             \
       uint32_t id_ = find_function(index, a, (DynSpan){.start_byte = (uint32_t)start_, .end_byte = (uint32_t)i_}, s); \
-      if (id_ != UINT32_MAX) found(id_);                                                                   \
-    }                                                                                                      \
+      if (id_ != UINT32_MAX) found(id_);                                                                  \
+    }                                                                                                     \
   } while (0)
-static void lazy_scan(const DynSource *s, DynAstProgram *a, DynNameIndex *index, DynSpan span,
-                      bool *reachable, uint32_t *queue, size_t *count) {
+static void lazy_scan(const DynSource *s, DynAstProgram *a, DynNameIndex *index, const LazyFilter *filter,
+                      DynSpan span, bool *reachable, uint32_t *queue, size_t *count) {
 #define LAZY_REACH(id)               \
   do {                               \
     if (!reachable[id]) {            \
@@ -1298,7 +1331,7 @@ static void lazy_scan(const DynSource *s, DynAstProgram *a, DynNameIndex *index,
       queue[(*count)++] = id;        \
     }                                \
   } while (0)
-  LAZY_WORDS(s, a, index, span, LAZY_REACH);
+  LAZY_WORDS(s, a, index, filter, span, LAZY_REACH);
 #undef LAZY_REACH
 }
 /* The scan of every body at once, on worker threads: each span's words
@@ -1309,6 +1342,7 @@ typedef struct {
   const DynSource *s;
   DynAstProgram *a;
   DynNameIndex *index;
+  const LazyFilter *filter;
   const DynSpan *spans;
   size_t span_count;
   atomic_size_t *next;
@@ -1339,7 +1373,7 @@ static void *lazy_worker(void *raw) {
     }                                                                                     \
     w->found[w->found_count++] = id;                                                      \
   } while (0)
-      LAZY_WORDS(w->s, w->a, w->index, w->spans[k], LAZY_FOUND);
+      LAZY_WORDS(w->s, w->a, w->index, w->filter, w->spans[k], LAZY_FOUND);
 #undef LAZY_FOUND
       w->count[k] = w->found_count - w->first[k];
     }
@@ -1361,11 +1395,12 @@ static unsigned lazy_workers(const DynSource *s, size_t spans) {
    other declarations, which are roots. Adds what they reach to queue[0,
    *count), which holds the reachable functions so far. False: nothing
    changed, scan serially. */
-static bool lazy_reachable_parallel(const DynSource *s, DynAstProgram *a, DynNameIndex *index, const DynSpan *spans,
+static bool lazy_reachable_parallel(const DynSource *s, DynAstProgram *a, DynNameIndex *index,
+                                    const LazyFilter *filter, const DynSpan *spans,
                                     size_t span_count, size_t functions, bool *reachable, uint32_t *queue,
                                     size_t *count, unsigned workers) {
 #ifdef _WIN32
-  (void)s; (void)a; (void)index; (void)spans; (void)span_count; (void)functions; (void)reachable; (void)queue;
+  (void)s; (void)a; (void)index; (void)filter; (void)spans; (void)span_count; (void)functions; (void)reachable; (void)queue;
   (void)count; (void)workers;
   return false;
 #else
@@ -1381,8 +1416,8 @@ static bool lazy_reachable_parallel(const DynSource *s, DynAstProgram *a, DynNam
   uint8_t *owner = malloc(span_count);
   bool ok = first && runs && owner;
   for (unsigned i = 0; i < workers; ++i) {
-    w[i] = (LazyWorker){.s = s, .a = a, .index = index, .spans = spans, .span_count = span_count, .next = &next,
-                        .first = first, .count = runs, .owner = owner, .id = (uint8_t)i,
+    w[i] = (LazyWorker){.s = s, .a = a, .index = index, .filter = filter, .spans = spans, .span_count = span_count,
+                        .next = &next, .first = first, .count = runs, .owner = owner, .id = (uint8_t)i,
                         .seen = ok ? calloc(functions ? functions : 1, sizeof(uint32_t)) : NULL};
     ok = ok && w[i].seen;
   }
@@ -1419,10 +1454,16 @@ static bool *lazy_reachable(const DynSource *s, DynAstProgram *a, DynNameIndex *
   uint32_t *queue = malloc(functions * sizeof(uint32_t));
   /* Bodies by function id, then the other declarations. */
   DynSpan *spans = calloc(functions + a->compact_declaration_count, sizeof(DynSpan));
+  LazyFilter *filter = calloc(1, sizeof(*filter));
   if (!reachable || !queue || !spans) {
-    free(reachable); free(queue); free(spans);
+    free(reachable); free(queue); free(spans); free(filter);
     return NULL;
   }
+  if (filter)
+    for (uint32_t i = 0; i < a->function_count; ++i) {
+      DynSpan name = a->functions[i].name;
+      lazy_filter_add(filter, s->text + name.start_byte, name.end_byte - name.start_byte);
+    }
   size_t count = 0, roots = functions;
   for (uint32_t i = 0; i < a->compact_declaration_count; ++i) {
     CompactNode d = compact_first(compact_declaration(a, i));
@@ -1440,12 +1481,14 @@ static bool *lazy_reachable(const DynSource *s, DynAstProgram *a, DynNameIndex *
     }
   }
   unsigned workers = lazy_workers(s, roots);
-  if (workers < 2 || !lazy_reachable_parallel(s, a, index, spans, roots, functions, reachable, queue, &count, workers)) {
-    for (size_t k = functions; k < roots; ++k) lazy_scan(s, a, index, spans[k], reachable, queue, &count);
+  if (workers < 2 ||
+      !lazy_reachable_parallel(s, a, index, filter, spans, roots, functions, reachable, queue, &count, workers)) {
+    for (size_t k = functions; k < roots; ++k) lazy_scan(s, a, index, filter, spans[k], reachable, queue, &count);
     for (size_t next = 0; next < count; ++next)
       if (spans[queue[next]].end_byte)
-        lazy_scan(s, a, index, spans[queue[next]], reachable, queue, &count);
+        lazy_scan(s, a, index, filter, spans[queue[next]], reachable, queue, &count);
   }
+  free(filter);
   free(queue);
   free(spans);
   return reachable;
