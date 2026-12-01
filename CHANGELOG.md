@@ -76,6 +76,39 @@ transparent huge pages set to `always`.
   a 1M-entry `Map<u64, u64>` with an array of 1M `u64` uses 44.0 MB of
   arena instead of 79.7 MB and peaks at 42 MiB instead of 77 MiB, in the
   same time; with both capacities given it runs a third faster.
+- Compiler peak memory in release builds drops by ~25%: emission shards no
+  longer touch pages of their 16 MiB `rv_anchors` array (`unwind_frames`
+  and `arm_epilogues` sit before the array block), syntax trees and
+  per-file source references are dropped before the backend runs, and each
+  worker's SSA chunk pool caps retained chunks at 256 KiB instead of 4 MiB.
+  A release build of the DNA editor peaks at 89.8 MiB instead of 118.9 MiB
+  with `--no-cache`, and 99.3 MiB instead of 127.8 MiB as a cold default
+  build, in the same wall time.
+- A Wasm arena's default block is now 4 MiB less its 16-byte region header,
+  filling 64 WebAssembly pages exactly instead of 65 (eliminating nearly
+  64 KiB of unused linear memory per default arena).
+- An HTTP/1.1 `std/net/http/evented` server links no HTTP/2, HTTP/3, HPACK
+  or QPACK code when `Config.http2` is left zero (`h2_start` publishes
+  `h2_write_stream` through an atomic word), and each worker lends one
+  shared `send_staging` buffer to plain TCP connections until a write hits
+  `WouldWrite` so fast replies never fault per-slot `slot_output` pages.
+  Chirp's release binary drops from 415,296 bytes to 371,856 (-10.5%);
+  peak RSS drops from 8.5 to 8.0 MiB at 256 connections and from 11.1 to
+  9.4 MiB at 512.
+- Linux fiber and thread stacks of 2 MiB or more (`std/os/linux.stack_map`)
+  advise `MADV_NOHUGEPAGE`, preventing 2 MiB transparent huge-page faults
+  on first touch: 16 suspended 4 MiB fibers peak at 0.5 MiB instead of
+  32.0 MiB.
+- Constant slices of constant arrays (including the prelude's
+  `dyn_builtin_types` reflection table) are laid out statically in
+  `.data.rel.ro` instead of `.bss` with runtime startup code, removing
+  `__dyn_backend_initialize` from `examples/tour` (4.5 KiB) and cutting it
+  from 12.1 KiB to 2.0 KiB in Chirp; `constant_literals` also skips
+  duplicate images of static global initializers. Relocation-free `const`
+  globals now live in `.rodata` (16-byte aligned across ELF, Mach-O
+  `__TEXT,__const`, and COFF `.rdata`) instead of `.data.rel.ro`, cutting
+  DNA's `GNU_RELRO` segment from 140.6 KiB to 38.4 KiB and Chirp's RW
+  segment from 23.4 KiB to 12.3 KiB on disk.
 - The compiler no longer spends memory and time on errors that a parallel
   semantic worker throws away. A worker cannot instantiate generics, so a
   body that calls `mem.push<T>` or `push_array<T>` goes back to be checked

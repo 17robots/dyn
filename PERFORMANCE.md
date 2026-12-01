@@ -11,47 +11,52 @@ memory did not change with this work; the compiler and binary sizes did.
 
 | program | Dyn | C | Rust | other |
 | --- | ---: | ---: | ---: | ---: |
-| Chirp idle / peak, 64 connections | 5.2 / 6.9 MiB | 7.0 / 11.1 | 6.2 / 10.9 | |
-| Chirp peak, 512 connections | 11.2 MiB | 20.2 | 25.5 | |
+| Chirp idle / peak, 64 connections | 5.1 / 5.7–6.9 MiB | 7.0 / 11.1 | 6.2 / 10.9 | |
+| Chirp peak, 512 connections | 9.4 MiB | 20.2 | 25.5 | |
 | htmx-tasks idle / peak, 512 connections | 4.3 / 4.7 MiB | | | |
 | DNA editor: start / 12 files of 50 KB | 6.3 / 9.0 MiB | | | nvim 23.0 / 26.8, helix 19.3 / 21.0 |
 | DNA editor: 50 MB file open, then closed | 58.6, then 8.6 MiB | | | |
-| lang-compare parser, 105.6 MB corpus | 22.1 MiB | 9.9 | | |
-| lang-compare DCF `json --typed`, 60 MB | 473 MiB | 499 | | |
+| lang-compare parser, 105.6 MB corpus | 21.2 MiB | 9.9 | | |
+| lang-compare DCF `json --typed`, 60 MB | 462 MiB | 499 | | |
 | examples (10 programs) | 0.55–0.88 MiB | | | |
 | hello world (static, 8 KiB binary) | 0.8 MiB | | | `/bin/true` 1.3 |
 
 Chirp's own anonymous memory at idle is 0.5 MiB; the rest is libc and
-SQLite pages. The parser is the one outlier, and it is the benchmark's own
+SQLite pages. Evented workers share one `send_staging` buffer for plain TCP
+HTTP/1.1 replies until a write blocks, keeping per-slot `slot_output` pages
+untouched for fast responses (Chirp at 512 connections drops from 11.1 to
+9.4 MiB). The parser is the one outlier, and it is the benchmark's own
 growth code: it doubles its node array into a new arena push and copies,
 leaving every old copy behind. Growing in place when the array is the
-arena's newest push, which is what `array.Array` and `builder` already do,
-brings it to 9.96 MiB with unchanged time.
+arena's newest push, which is what `array.Array`, `map.Map` and `builder`
+already do, brings it to 9.96 MiB with unchanged time.
 
-Compiler peak RSS and wall time, before and after this work's sema fix
+Compiler peak RSS and wall time, before and after Round-3 memory work
 (medians of three):
 
 | build | before | after |
 | --- | ---: | ---: |
-| DNA (59k lines + std) `dyn check` | 94 MiB | 72 MiB |
-| DNA debug build | 97 MiB | 86 MiB |
-| DNA release build | 112–123 MiB | 111–119 MiB |
+| DNA (59k lines + std) `dyn check` | 94 MiB | 74.8 MiB |
+| DNA debug build (`--no-cache`) | 97 MiB | 89.4 MiB |
+| DNA release build (`--no-cache`) | 118.9 MiB | 89.8 MiB |
+| DNA release build (cold default) | 127.8 MiB | 99.3 MiB |
 | 2 MB module, 4000 functions with arena pushes, `check` | 202 MiB, 2.3 s | 83 MiB, 0.31 s |
 | 16,000 `push_array<u64>` call sites, `check` | 300 MiB, 2.7 s | 84 MiB, 0.26 s |
 
 Parallel semantic workers cannot instantiate generics, so a body that calls
 one is checked again serially; the errors the worker recorded on the way
 were located by a line count from the start of the file and probed their
-module directory, parsing it again. Release builds keep their peak in the
-backend: twelve emission workers on programs of 2048 or more live functions
-cost about 15 MiB over six (`DYN_BACKEND_JOBS=6`: 102 MiB) for about 5% of
-build time.
+module directory, parsing it again. Release builds now drop syntax trees
+before the backend, keep emission shards from faulting their `rv_anchors`
+array, and cap each worker's SSA chunk pool at 256 KiB.
 
-Binary size: `#typeof` member lists of 17 or more members are read-only
-data instead of a stack frame filled per use, and equal constant literals
-share one copy. DNA's terminal build shrinks from 2,812,344 to 2,795,960
-bytes (`enums.count<Command>` from 8,110 bytes of code to 18); Chirp's
-binary is unchanged at 416,776.
+Binary size: `#typeof` member lists and `dyn_builtin_types` are static
+read-only data with no `__dyn_backend_initialize` code, equal constant
+literals share one copy, relocation-free `const` globals live in `.rodata`
+instead of `.data.rel.ro` (cutting DNA's `GNU_RELRO` segment from 140.6 KiB
+to 38.4 KiB), and HTTP/1.1 evented servers link no HTTP/2 or HTTP/3 code.
+Chirp's release binary drops from 415,296 to 371,856 bytes (-10.5%), and
+the ten release examples shrink by 9,288 bytes (-1.9%) in total.
 
 
 ## Branchless sort, SSA passes, guarded check hoisting and spill coloring — 2026-11-26
