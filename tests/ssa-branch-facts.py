@@ -18,7 +18,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 
 export fn decide "decide"(a: u64, b: u64) u64 {
   if a > b { return 1 }
@@ -35,7 +35,7 @@ fn main() {
   for a in 0..6 {
     for b in 0..6 { total = total * 7 + decide(#cast(u64, a), #cast(u64, b)) }
   }
-  io.println("{}", total)
+  console.println("{}", total)
 }
 '''
 

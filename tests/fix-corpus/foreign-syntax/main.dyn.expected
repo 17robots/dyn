@@ -1,4 +1,4 @@
-use "heap/io"
+use "std/console"
 
 fn main() {
   values: [3]u32 = [1, 2, 3]
@@ -13,5 +13,5 @@ fn main() {
   }
   left := 5
   left -= 1
-  io.println("{} {} {}", total, count, left)
+  console.println("{} {} {}", total, count, left)
 }

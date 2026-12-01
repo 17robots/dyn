@@ -9,7 +9,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-GOOD = '''use "heap/io"
+GOOD = '''use "std/console"
 
 fn first_even(values: []const i32) i32 {
   index: usize = 0
@@ -51,7 +51,7 @@ fn defensive(limit: i32) i32 {
 
 fn main() {
   values: [3]i32 = [1, 3, 4]
-  io.println("{} {} {} {} {}", first_even(values[..]), nested(5), branches(true), branches(false), defensive(4))
+  console.println("{} {} {} {} {}", first_even(values[..]), nested(5), branches(true), branches(false), defensive(4))
 }
 '''
 BROKEN = '''fn stops(limit: i32) i32 {

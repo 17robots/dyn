@@ -1,7 +1,7 @@
 #target(family: unix)
 use mem "heap/mem"
 use c "heap/c"
-use io "heap/io"
+use io "core/io"
 
 // POSIX process start, wait and signals, shared by Linux and macOS: the one
 // fork and exec behind std/process and std/process/pty (spawn.dyn, on

@@ -4,14 +4,14 @@ Built on examples/06-ledger, an expense report from a CSV file.
 
 # The ideas
 - distinct type Cents = i64 keeps money from mixing with plain numbers
-- heap/encoding/csv reads records field by field
+- core/encoding/csv reads records field by field
 - map.Map<K, V> totals values by key; map.get returns nil for a missing key
 - functions are values: sort.sort_by takes the comparison as an argument
 
 ```dyn
 use "core/sort"
 use "heap/container/map"
-use "heap/io"
+use "std/console"
 use "heap/mem"
 
 distinct type Cents = i64
@@ -58,7 +58,7 @@ fn main() {
   }
   sort.sort_by(rows[..count], larger)
   for row in rows[..count] {
-    io.println("{} {}", row.name, #cast(i64, row.total))
+    console.println("{} {}", row.name, #cast(i64, row.total))
   }
 }
 ```

@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = r'''use event "std/event"
 use "core/bytes"
-use "heap/io"
+use "core/io"
 use "std/net/socket"
 use mem "heap/mem"
 fn check(ok: bool) { if !ok { #panic("event readiness") } }

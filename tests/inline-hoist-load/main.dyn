@@ -1,6 +1,6 @@
 // A pure-looking leaf that reads through a pointer must not run before a
 // sibling argument's call that writes the same memory.
-use "heap/io"
+use "std/console"
 
 struct Status { code: i32 }
 
@@ -20,7 +20,7 @@ fn twice(status: *const Status) i32 {
 fn main() {
   status := Status{}
   pointer := &status
-  io.println("{} {}", fail(pointer), code_of(pointer))
+  console.println("{} {}", fail(pointer), code_of(pointer))
   pointer.code = 1
-  io.println("{} {}", fail(pointer), twice(pointer) + code_of(pointer))
+  console.println("{} {}", fail(pointer), twice(pointer) + code_of(pointer))
 }

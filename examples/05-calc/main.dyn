@@ -7,9 +7,9 @@
 //
 // Run: dyn run examples/05-calc < examples/05-calc/input.txt
 
-use "heap/bufio"
+use "core/bufio"
 use "heap/container/map"
-use "heap/io"
+use "std/console"
 use "core/math"
 use "heap/mem"
 use "heap/strings"
@@ -22,7 +22,7 @@ fn point_at(offset: usize, message: []const u8) {
   for *byte in indent {
     byte.* = ' '
   }
-  io.println("  {}^ {}", indent, message)
+  console.println("  {}^ {}", indent, message)
 }
 
 fn main() {
@@ -38,15 +38,15 @@ fn main() {
   map.insert(&names, "pi", 3.141592653589793)
 
   input_storage: [4096]u8
-  reader := bufio.reader(io.stdin(), input_storage[..])
+  reader := bufio.reader(console.stdin(), input_storage[..])
   for {
     line := bufio.read_line(&reader) catch err {
-      io.eprintln("calc: {}", err)
+      console.eprintln("calc: {}", err)
       return
     }
     if reader.ended { return }
     if bytes.trim(line).len == 0 { continue }
-    io.println("> {}", line)
+    console.println("> {}", line)
 
     // Everything a line puts in frame is gone at the end of the iteration.
     defer mem.arena_reset(frame)
@@ -61,9 +61,9 @@ fn main() {
       // The name points into the reader's storage. Copy it before keeping it.
       name: []const u8 = strings.clone(permanent, statement.name)
       map.insert(&names, name, value.number)
-      io.println("{} = {}", statement.name, value.number)
+      console.println("{} = {}", statement.name, value.number)
     } else {
-      io.println("{}", value.number)
+      console.println("{}", value.number)
     }
   }
 }

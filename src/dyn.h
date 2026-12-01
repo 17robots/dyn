@@ -100,6 +100,7 @@ typedef struct {
 typedef struct {
   char *path;
   size_t at, start, end;
+  size_t inner_start, inner_end;
   bool needed;
 } DynVetCast;
 typedef struct {
@@ -156,7 +157,8 @@ typedef struct {
   bool vet_unsafe, release, debug_info, debug_info_set, overflow_set, no_check_overflow, quiet, verbose, runtime_support, emit_object, emit_asm, emit_ir, no_link, shared, timings, no_cache;
   DynBackend backend;
   bool native_backend; /* Resolved for this command; part of the build cache key. */
-  bool format_check, docs_json, json_diagnostics;
+  bool format_check, format_diff, fix_dry_run, docs_json, json_diagnostics;
+  const char *docs_search;
   /* `dyn fix`: a pass that reports nothing and hands fixes to the sink. */
   bool fix_pass;
   bool guide_brief;
@@ -455,7 +457,9 @@ void dyn_diagnostic_capture_free(DynDiagnosticCapture *capture);
 bool dyn_format_source(const DynSource *, char **, size_t *);
 bool dyn_format_syntax_ok(const DynSource *, bool);
 int dyn_format_directory(const char *, bool);
+int dyn_format_directory_ex(const char *, bool check, bool diff);
 int dyn_docs_directory(const char *, bool);
+int dyn_docs_list(const char *search);
 /* `dyn guide [--brief | TOPIC]`. */
 int dyn_guide(const char *topic, bool brief);
 int dyn_query_sources(const DynSources *, const char *);

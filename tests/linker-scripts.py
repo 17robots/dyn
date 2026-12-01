@@ -124,14 +124,14 @@ SECTIONS
 }
 '''
 
-MAIN = '''use "heap/io"
+MAIN = '''use "std/console"
 
 marker: u32 = 2222
 buffer: [64]u8
 
 fn main() {
   buffer[3] = 5
-  io.println("marker {} buffer {}", marker, buffer[3])
+  console.println("marker {} buffer {}", marker, buffer[3])
 }
 '''
 

@@ -86,7 +86,7 @@ for kind, ct in [('f32','float'), ('f64','double')]:
 cases += [('Nested', 'struct { double a[2]; } v;', 'v:Inner',
            'v:Inner{a:[1.5,2.5]}', [('v.a[0]',1.5),('v.a[1]',2.5)])]
 c = []
-dyn = ['use "heap/io"', 'struct Inner { a:[2]f64 }']
+dyn = ['use "core/io"', 'struct Inner { a:[2]f64 }']
 body = []
 checks = 0
 for name, cf, df, init, leaves in cases:
@@ -174,7 +174,7 @@ for kind, ct in [('f32','float'), ('f64','double')]:
 source = WORK/'source'
 source.mkdir(exist_ok=True)
 (source/'main.dyn').write_text('\n'.join(dyn)+'\nfn main() {\n'+'\n'.join(body)+
-                              '\nio.print("THUMB HFA PASS\\n")\n}\n')
+                              '\nconsole.print("THUMB HFA PASS\\n")\n}\n')
 for release in (False, True):
     mode = 'release' if release else 'debug'
     obj, image = WORK/f'{mode}.o', WORK/f'{mode}.elf'

@@ -1,7 +1,7 @@
 #target(kernel: linux)
 use mem "heap/mem"
 use c "heap/c"
-use io "heap/io"
+use io "core/io"
 use ui "heap/ui"
 #link("X11")
 #link("GL")

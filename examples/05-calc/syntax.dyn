@@ -66,23 +66,23 @@ enum SyntaxErr {
 
 fn syntax_offset(err: SyntaxErr) usize {
   case err {
-    .NotANumber(at) => { return at }
-    .ExpectedValue(at) => { return at }
-    .ExpectedClose(at) => { return at }
-    .ExpectedName(at) => { return at }
-    .ExpectedEquals(at) => { return at }
-    .UnexpectedText(at) => { return at }
+    .NotANumber(at) => return at
+    .ExpectedValue(at) => return at
+    .ExpectedClose(at) => return at
+    .ExpectedName(at) => return at
+    .ExpectedEquals(at) => return at
+    .UnexpectedText(at) => return at
   }
 }
 
 fn syntax_text(err: SyntaxErr) []const u8 {
   case err {
-    .NotANumber => { return "not a number" }
-    .ExpectedValue => { return "expected a value" }
-    .ExpectedClose => { return "expected )" }
-    .ExpectedName => { return "expected a name after let" }
-    .ExpectedEquals => { return "expected =" }
-    .UnexpectedText => { return "unexpected text" }
+    .NotANumber => return "not a number"
+    .ExpectedValue => return "expected a value"
+    .ExpectedClose => return "expected )"
+    .ExpectedName => return "expected a name after let"
+    .ExpectedEquals => return "expected ="
+    .UnexpectedText => return "unexpected text"
   }
 }
 
@@ -111,9 +111,7 @@ fn reject(p: *Parser, err: SyntaxErr) *Expr {
 }
 
 fn node(p: *Parser, value: Expr) *Expr {
-  result := mem.push<Expr>(p.arena)
-  result.* = value
-  return result
+  return mem.push_value(p.arena, value)
 }
 
 // Reads the next token into p.current.
@@ -153,10 +151,8 @@ fn advance(p: *Parser) {
 
 // Whether the current token is the symbol wanted.
 fn at_symbol(p: *const Parser, wanted: u8) bool {
-  case p.current.token {
-    .Symbol(symbol) => { return symbol == wanted }
-    _ => { return false }
-  }
+  if p.current.token == .Symbol(symbol) { return symbol == wanted }
+  return false
 }
 
 fn expect_symbol(p: *Parser, wanted: u8, err: SyntaxErr) {
@@ -252,30 +248,19 @@ fn parse_line(arena: *mem.Arena, text: []const u8) Statement!SyntaxErr {
   p := Parser{ text: text, arena: arena }
   advance(&p)
   statement: Statement
-  case p.current.token {
-    .Name(name) => {
-      if bytes.equal(name, "let") {
-        advance(&p)
-        case p.current.token {
-          .Name(target) => {
-            statement.name = target
-            advance(&p)
-          }
-          _ => {
-            _ = reject(&p, .ExpectedName(p.current.offset))
-          }
-        }
-        expect_symbol(&p, '=', .ExpectedEquals(p.current.offset))
-      }
+  if p.current.token == .Name(name) && bytes.equal(name, "let") {
+    advance(&p)
+    if p.current.token == .Name(target) {
+      statement.name = target
+      advance(&p)
+    } else {
+      _ = reject(&p, .ExpectedName(p.current.offset))
     }
-    _ => {}
+    expect_symbol(&p, '=', .ExpectedEquals(p.current.offset))
   }
   statement.value = sum(&p)
-  case p.current.token {
-    .End => {}
-    _ => {
-      _ = reject(&p, .UnexpectedText(p.current.offset))
-    }
+  if p.current.token != .End {
+    _ = reject(&p, .UnexpectedText(p.current.offset))
   }
   if p.failed { fail p.failure }
   return statement

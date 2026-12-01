@@ -38,6 +38,20 @@ pub fn init<T>(a: *Array<T>, arena: *mem.Arena, capacity: usize) {
   a.items = a.storage[..0]
 }
 
+// Returns an empty array backed by arena. Nothing is allocated until the first push.
+pub fn make<T>(arena: *mem.Arena) Array<T> {
+  result: Array<T>
+  result.arena = arena
+  return result
+}
+
+// Ensures room for at least capacity elements without changing a.items.len.
+pub fn reserve<T>(a: *Array<T>, capacity: usize) {
+  if capacity > a.storage.len {
+    grow(a, capacity)
+  }
+}
+
 // Adds value at the end.
 pub fn push<T>(a: *Array<T>, value: T) {
   _ = push_ref(a, value)
@@ -96,13 +110,88 @@ fn grow<T>(a: *Array<T>, need: usize) {
 // Adds every value at the end.
 pub fn push_all<T>(a: *Array<T>, values: []const T) {
   count := a.items.len
-  if count + values.len > a.storage.len {
-    grow(a, count + values.len)
+  if values.len > #max(usize) - count {
+    #panic("array.push_all: size overflow")
   }
-  for i in 0..values.len {
-    a.storage[count + i] = values[i]
+  total := count + values.len
+  if total > a.storage.len {
+    grow(a, total)
   }
-  a.items = a.storage[..count + values.len]
+  _ = slice.move(a.storage[count..], values)
+  a.items = a.storage[..total]
+}
+
+// Inserts value at index, shifting later elements right. Panics when index > a.items.len.
+pub fn insert<T>(a: *Array<T>, index: usize, value: T) {
+  count := a.items.len
+  if index > count {
+    #panic("array.insert: index out of bounds")
+  }
+  if count == a.storage.len {
+    grow(a, count + 1)
+  }
+  if index < count {
+    _ = slice.move(a.storage[index + 1..count + 1], a.storage[index..count])
+  }
+  a.storage[index] = value
+  a.items = a.storage[..count + 1]
+}
+
+// Removes and returns the element at index, preserving order. Panics when index >= a.items.len.
+pub fn remove<T>(a: *Array<T>, index: usize) T {
+  count := a.items.len
+  if index >= count {
+    #panic("array.remove: index out of bounds")
+  }
+  removed := a.items[index]
+  if index + 1 < count {
+    _ = slice.move(a.storage[index..count - 1], a.storage[index + 1..count])
+  }
+  a.items = a.storage[..count - 1]
+  return removed
+}
+
+// Removes and returns the element at index in O(1) by moving the last element into its slot.
+// Panics when index >= a.items.len.
+pub fn swap_remove<T>(a: *Array<T>, index: usize) T {
+  count := a.items.len
+  if index >= count {
+    #panic("array.swap_remove: index out of bounds")
+  }
+  removed := a.items[index]
+  last := count - 1
+  if index < last {
+    a.storage[index] = a.storage[last]
+  }
+  a.items = a.storage[..last]
+  return removed
+}
+
+// Shortens the array to at most length elements. Its storage stays in the arena.
+pub fn truncate<T>(a: *Array<T>, length: usize) {
+  if length < a.items.len {
+    a.items = a.items[..length]
+  }
+}
+
+// Number of elements currently in the array.
+pub fn len<T>(a: *const Array<T>) usize {
+  return a.items.len
+}
+
+// Allocated element capacity.
+pub fn capacity<T>(a: *const Array<T>) usize {
+  return a.storage.len
+}
+
+// Whether the array has no elements.
+pub fn is_empty<T>(a: *const Array<T>) bool {
+  return a.items.len == 0
+}
+
+// View of the active elements.
+pub fn slice<T>(a: *const Array<T>) []T {
+  return a.items
 }
 
 // The element at index, or nil past the end.
@@ -111,13 +200,17 @@ pub fn get<T>(a: *const Array<T>, index: usize) *T {
   return &a.items[index]
 }
 
-// The last element, removed, or the zero value when the array is empty.
-// Check a.items.len first where empty is possible.
-pub fn pop<T>(a: *Array<T>) T {
-  result: T
+// The last element, or nil when the array is empty.
+pub fn last<T>(a: *const Array<T>) *T {
+  if a.items.len == 0 { return nil }
+  return &a.items[a.items.len - 1]
+}
+
+// Removes and returns the last element, or fails when the array is empty.
+pub fn pop<T>(a: *Array<T>) T! {
   count := a.items.len
-  if count == 0 { return result }
-  result = a.items[count - 1]
+  if count == 0 { fail }
+  result := a.items[count - 1]
   a.items = a.items[..count - 1]
   return result
 }

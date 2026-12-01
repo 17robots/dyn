@@ -28,9 +28,6 @@ with tempfile.TemporaryDirectory(prefix='dyn-arithmetic-rules-') as temporary:
     bad = root / 'bad'
     bad.mkdir()
     cases = {
-        # Neither side can be read twice.
-        'fn s() i64 {\n  return -1\n}\nfn u() u64 {\n  return 1\n}\nfn main() {\n  _ = s() < u()\n}\n':
-            'store one in a name first',
         # u64 and i64 still have no lossless meeting type for arithmetic.
         'fn main() {\n  a: u64 = 1\n  b: i64 = 2\n  _ = a + b\n}\n': 'mismatched types u64 and i64',
         # Only unsigned x % M narrows.

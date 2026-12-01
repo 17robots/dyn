@@ -63,7 +63,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-moved-modules-') as temporary:
     docs = run('docs', 'std/old/cache')
     assert docs.returncode == 2 and docs.stderr == "error: module 'std/old/cache' moved to 'std/sync/cache'\n", docs.stderr
     docs = run('docs', 'std/errors')
-    assert docs.stderr.startswith("error: module 'std/errors' was removed: its contents live in heap/io"), docs.stderr
+    assert docs.stderr.startswith("error: module 'std/errors' was removed: its contents live in core/io"), docs.stderr
 
     # dyn fix rewrites the path. When the last segment changes, the old name
     # stays as an alias so the file's references still mean the module; an
@@ -92,22 +92,22 @@ with tempfile.TemporaryDirectory(prefix='dyn-moved-modules-') as temporary:
     removed = project(temporary, 'removed', source)
     fixed = run('fix', str(removed))
     assert fixed.returncode == 1 and '0 fixes applied' in fixed.stdout, (fixed.stdout, fixed.stderr)
-    assert ("error: module 'std/errors' was removed: its contents live in heap/io (io.IoErr) and core/parse "
+    assert ("error: module 'std/errors' was removed: its contents live in core/io (io.IoErr) and core/parse "
             "(parse.ParseErr)\n") in fixed.stderr, fixed.stderr
     assert ' fix:' not in fixed.stderr and fixed.stderr.count('error:') == 1, fixed.stderr
     assert (removed / 'main.dyn').read_text() == source
     # Once nothing names it, the fix deletes the use.
-    unused = project(temporary, 'unused', 'use "heap/io"\nuse "std/errors"\n\nfn main() {\n  io.print("x")\n}\n')
+    unused = project(temporary, 'unused', 'use "std/console"\nuse "std/errors"\n\nfn main() {\n  console.print("x")\n}\n')
     assert " fix: delete 'use \"std/errors\"'" in run('check', str(unused)).stderr
     fixed = run('fix', str(unused))
     assert fixed.returncode == 0, (fixed.stdout, fixed.stderr)
-    assert (unused / 'main.dyn').read_text() == 'use "heap/io"\n\nfn main() {\n  io.print("x")\n}\n'
+    assert (unused / 'main.dyn').read_text() == 'use "std/console"\n\nfn main() {\n  console.print("x")\n}\n'
 
     # A member that moved to another module with the same arguments: the
     # reference is rewritten and the use added, in one fix.
-    source = ('use "heap/io"\nuse "heap/strings"\n\nfn main() {\n'
-              '  if strings.equal("a", "b") || strings.starts_with("ab", "a") {\n    io.print("x")\n  }\n'
-              '  _ = strings.glob_match("x*", "xy")\n}\n')
+    source = ('use "std/console"\nuse "heap/strings"\n\nfn main() {\n'
+              '  if strings.equal("a", "b") || strings.starts_with("ab", "a") {\n    console.print("x")\n  }\n'
+              '  _ = strings.List{}\n}\n')
     member = project(temporary, 'member', source)
     report = [json.loads(line) for line in run('check', str(member), '--diagnostics', 'json').stderr.splitlines()]
     assert [r['message'] for r in report] == ["'strings.equal' moved to core/bytes: write bytes.equal",
@@ -115,7 +115,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-moved-modules-') as temporary:
     fix = report[0]['fix']
     assert fix['certain'] and fix['replacement'] == 'bytes.equal', fix
     assert source.encode()[fix['offset']:fix['offset'] + fix['length']] == b'strings.equal', fix
-    assert fix['also'] == {'replacement': 'use "core/bytes"\n', 'offset': 33, 'length': 0,
+    assert fix['also'] == {'replacement': 'use "core/bytes"\n', 'offset': 37, 'length': 0,
                            'range': {'start': {'line': 3, 'column': 1}, 'end': {'line': 3, 'column': 1}}}, fix
     fixed = run('fix', str(member))
     assert fixed.returncode == 0, (fixed.stdout, fixed.stderr)
@@ -146,7 +146,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-moved-modules-') as temporary:
     # The members of a removed module move one by one; dyn fix applies the
     # same-argument ones, then drops the use once nothing names the module,
     # and leaves the hint for the rest.
-    source = ('use "heap/io"\nuse "std/oldbytes"\n\nfn main() {\n  if oldbytes.same("a", "b") {\n    io.print("x")\n  }\n'
+    source = ('use "std/console"\nuse "std/oldbytes"\n\nfn main() {\n  if oldbytes.same("a", "b") {\n    console.print("x")\n  }\n'
               '  oldbytes.grow(1)\n}\n')
     split = project(temporary, 'split', source)
     fixed = run('fix', str(split))
@@ -158,8 +158,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-moved-modules-') as temporary:
     (split / 'main.dyn').write_text((split / 'main.dyn').read_text().replace('  oldbytes.grow(1)\n', ''))
     fixed = run('fix', str(split))
     assert fixed.returncode == 0, (fixed.stdout, fixed.stderr)
-    assert (split / 'main.dyn').read_text() == ('use "heap/io"\nuse "core/bytes"\n\nfn main() {\n'
-                                                '  if bytes.equal("a", "b") {\n    io.print("x")\n  }\n}\n')
+    assert (split / 'main.dyn').read_text() == ('use "std/console"\nuse "core/bytes"\n\nfn main() {\n'
+                                                '  if bytes.equal("a", "b") {\n    console.print("x")\n  }\n}\n')
 
     # Preview 48 core rows, end to end. std/os still holds std/os/linux, so
     # the removed row applies to a directory without sources of its own.
@@ -194,10 +194,10 @@ with tempfile.TemporaryDirectory(prefix='dyn-moved-modules-') as temporary:
     # Real rows from the 0.1.0-preview.48 text cleanup: std/unicode/text is
     # heap/unicode, and heap/strings' scanner and forwards live in
     # core/text/scanner, core/parse and core/bytes. One fix applies them all.
-    source = ('use "heap/io"\nuse "heap/strings"\nuse "std/unicode/text"\n\nfn main() {\n'
+    source = ('use "std/console"\nuse "heap/strings"\nuse "std/unicode/text"\n\nfn main() {\n'
               '  lines := strings.scanner("a\\nb")\n  first := strings.scan_line(&lines)\n'
               '  n := strings.parse<i32>(strings.trim(" 7 "))\n'
-              '  io.println("{} {} {}", first, n, text.UnicodeVersion)\n}\n')
+              '  console.println("{} {} {}", first, n, text.UnicodeVersion)\n}\n')
     text_rows = project(temporary, 'text_rows', source)
     checked = run('check', str(text_rows), env=dict(ENV, DYN_TEST_MOVES=''))
     assert ("error: module 'std/unicode/text' moved to 'heap/unicode'; write use text \"heap/unicode\" to keep "
@@ -206,11 +206,11 @@ with tempfile.TemporaryDirectory(prefix='dyn-moved-modules-') as temporary:
     fixed = run('fix', str(text_rows), env=dict(ENV, DYN_TEST_MOVES=''))
     assert fixed.returncode == 0, (fixed.stdout, fixed.stderr)
     assert (text_rows / 'main.dyn').read_text() == (
-        'use "heap/io"\nuse "heap/strings"\nuse text "heap/unicode"\nuse "core/text/scanner"\nuse "core/parse"\n'
+        'use "std/console"\nuse "heap/strings"\nuse text "heap/unicode"\nuse "core/text/scanner"\nuse "core/parse"\n'
         'use "core/bytes"\n\nfn main() {\n'
         '  lines := scanner.scanner("a\\nb")\n  first := scanner.next_line(&lines)\n'
         '  n := (parse.value<i32>(bytes.trim(" 7 ")) catch 0)\n'
-        '  io.println("{} {} {}", first, n, text.UnicodeVersion)\n}\n'), (text_rows / 'main.dyn').read_text()
+        '  console.println("{} {} {}", first, n, text.UnicodeVersion)\n}\n'), (text_rows / 'main.dyn').read_text()
     # A removed member names what to write instead and is left alone.
     removed_member = project(temporary, 'removed_member', 'use "core/bytes"\n\nfn main() {\n  _ = bytes.cursor("x")\n}\n')
     checked = run('check', str(removed_member), env=dict(ENV, DYN_TEST_MOVES=''))

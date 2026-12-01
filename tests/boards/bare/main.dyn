@@ -2,7 +2,7 @@
 // initializes the globals; the console, exit and panic hooks are this
 // program's.
 use "core/embedded/mmio"
-use "heap/io"
+use stdio "std/console"
 
 counter: u32 = 5
 total: u64 = compute()
@@ -36,16 +36,16 @@ export fn exit "dyn_hook_exit"(status: i32) {
 
 export fn panic_hook "dyn_hook_panic"(message: *const u8, size: usize) {
   console(message, size)
-  io.println(" (kernel panic hook)")
+  stdio.println(" (kernel panic hook)")
   exit(7)
 }
 
 fn main() {
-  io.println("entry {} {}", counter, total + 5)
+  stdio.println("entry {} {}", counter, total + 5)
   if panic_mode != 0 {
     values := [1, 2, 3]
     index := #cast(usize, panic_mode) + 4
-    io.println("{}", values[index])
+    stdio.println("{}", values[index])
   }
   exit(0)
 }

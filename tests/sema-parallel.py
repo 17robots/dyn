@@ -50,7 +50,7 @@ def function(i):
 '''
 
 
-HEAD = '''use "heap/io"
+HEAD = '''use "std/console"
 use "heap/mem"
 
 struct Pair { left: i64, right: i64 }
@@ -71,7 +71,7 @@ fn main() {
     total += #cast(i64, i)
   }
   total += f0(1) + f1(2) + f''' + str(FUNCTIONS // 2) + '''(3) + f''' + str(FUNCTIONS - 1) + '''(4)
-  io.println("{}", total)
+  console.println("{}", total)
 }
 '''
 LIFETIME = 'fn f{i}(x: i64) *i64 {{\n  y: i64 = x\n  p := &y\n  return p\n}}\n'

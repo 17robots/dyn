@@ -1,7 +1,8 @@
 use native_windows "std/os/windows"
 #target(kernel: windows)
 
-use io "heap/io"
+use io "core/io"
+use "std/console"
 use atomic "core/sync/atomic"
 
 // Console control events arrive on a thread that Windows creates. The handler
@@ -51,7 +52,7 @@ fn console_event(event: u32) i32 {
 // The visible window of standard output's screen buffer, or zero.
 fn console_size() u32 {
   info: [22]u8
-  if buffer_info(io.standard_handle(4294967285), &info[0]) == 0 { return 0 }
+  if buffer_info(console.standard_handle(4294967285), &info[0]) == 0 { return 0 }
   left := #cast(u32, info[10]) | #cast(u32, info[11]) << 8
   top := #cast(u32, info[12]) | #cast(u32, info[13]) << 8
   right := #cast(u32, info[14]) | #cast(u32, info[15]) << 8

@@ -6,7 +6,7 @@
 use bytes "core/bytes"
 use versions "std/sync/cache"
 use crypto "core/crypto/core"
-use io "heap/io"
+use io "core/io"
 use random "std/crypto/random"
 use hex "heap/encoding/hex"
 use mem "heap/mem"

@@ -1,4 +1,4 @@
-use "heap/io"
+use "std/console"
 use "heap/mem"
 struct Body { x: f64, y: f64, z: f64, vx: f64, vy: f64, vz: f64, m: f64 }
 fn step(b: []Body, dt: f64) {
@@ -34,5 +34,5 @@ fn main() {
   for s in 0..200000 {
     step(bodies, 0.001)
   }
-  io.println("{}", #cast(i64, bodies[3].x * 1000000.0))
+  console.println("{}", #cast(i64, bodies[3].x * 1000000.0))
 }

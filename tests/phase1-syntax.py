@@ -10,7 +10,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 
-PROGRAM = '''use out "heap/io"
+PROGRAM = '''use out "std/console"
 use bytes "core/bytes"
 
 enum Color { Red, Green, Blue }
@@ -171,7 +171,7 @@ fn main() {
 '''
 
 ERRORS = {
-    'use "heap/io" io\nfn main() {}\n': 'import alias comes before the path',
+    'use "core/io" io\nfn main() {}\n': 'import alias comes before the path',
     'fn main() {\n  x: f64 = 2.\n  _ = x\n}\n': 'float literal requires digits after decimal point',
     'fn main() {\n  xs := [1, 2]\n  _ = #len(xs)\n}\n': '#len was removed',
     'enum E { A, B: i32 }\nfn main() {}\n': 'enum payload uses parentheses',

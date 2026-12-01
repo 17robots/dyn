@@ -24,7 +24,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 
 trace: u64 = 0
 
@@ -42,7 +42,7 @@ fn mark(n: u64, value: bool) bool {
 }
 
 fn effect(n: u64) bool {
-  io.println("effect {}", n)
+  console.println("effect {}", n)
   trace = trace * 10 + n
   return n % 2 == 1
 }
@@ -108,18 +108,18 @@ fn either(a: bool, n: u64) bool {
 
 fn main() {
   text := "hello_World42 x+y"
-  io.println("{} {} {}", count_word(text[..]), count_or(text[..]), scan(text[..]))
+  console.println("{} {} {}", count_word(text[..]), count_or(text[..]), scan(text[..]))
   other := "axbxc9"
-  io.println("{}", scan(other[..]))
+  console.println("{}", scan(other[..]))
   for i: u64 in 0..8 {
     a := (i & 1) != 0
     b := (i & 2) != 0
     c := (i & 4) != 0
-    io.println("{} {}", i, chains(a, b, c))
+    console.println("{} {}", i, chains(a, b, c))
   }
   trace = 0
-  io.println("{} {} {}", either(true, 3), either(false, 5), either(false, 6))
-  io.println("trace {}", trace)
+  console.println("{} {} {}", either(true, 3), either(false, 5), either(false, 6))
+  console.println("trace {}", trace)
 }
 '''
 if not shutil.which('objdump'):

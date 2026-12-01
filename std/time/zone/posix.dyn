@@ -1,5 +1,5 @@
 use fs "std/fs"
-use io "heap/io"
+use io "core/io"
 use process "std/process"
 use "core/slice"
 
@@ -37,7 +37,7 @@ fn local_name(arena: *mem.Arena) []const u8 {
   if length > 0 {
     target := storage[..#cast(usize, length)]
     marker := "zoneinfo/"
-    at := bytes.find(target, marker)
+    at := bytes.find(target, marker) catch target.len
     if at != target.len { return strings.clone(arena, target[at + marker.len..]) }
   }
   return "localtime"

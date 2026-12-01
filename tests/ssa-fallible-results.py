@@ -24,7 +24,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 
 enum Err { Bad, Worse(u32) }
 
@@ -114,23 +114,23 @@ fn main() {
   limits: [3]u64 = [3, 7, 40]
   for limit in limits {
     total := run(limit) catch 999999
-    io.println("run {} = {}", limit, total)
+    console.println("run {} = {}", limit, total)
   }
   state := State{ at: 0, limit: 5 }
   for _ in 0..7 {
     got := next(&state) catch 0
-    io.println("next {}", got)
+    console.println("next {}", got)
   }
   value := run(2) catch {
-    io.println("never")
+    console.println("never")
     return
   }
-  io.println("value {}", value)
+  console.println("value {}", value)
   sum: f64 = 0.0
   for n: u64 in 0..9 {
     sum += area(n)
   }
-  io.println("area {} rebind {} {}", sum, rebind(5), rebind(4))
+  console.println("area {} rebind {} {}", sum, rebind(5), rebind(4))
 }
 '''
 if not shutil.which('objdump'):

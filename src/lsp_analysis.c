@@ -45,7 +45,7 @@ static LspSemantic lsp_snapshot_view(DynAnalysisSnapshot *snapshot);
 /* The fix the core reported for the diagnostic that comes next. */
 static _Thread_local struct {
   bool set, certain, has_also;
-  char path[256], replacement[96], also[96];
+  char path[4096], replacement[256], also[256];
   unsigned line, column, end_line, end_column;
   unsigned also_line, also_column, also_end_line, also_end_column;
 } lsp_pending_fix;
@@ -668,8 +668,8 @@ void lsp_publish_semantic(LspDocument *documents, size_t count) {
             view = &modules.modules[i]; break;
           }
       LspUsage usage = lsp_usage_build(documents, count, &documents[d], view);
-      LspImport imports[32];
-      size_t import_count = lsp_imports(&documents[d], imports, 32);
+      LspImport imports[128];
+      size_t import_count = lsp_imports(&documents[d], imports, 128);
       const ExpSnapshotTree *root = lsp_tree(&documents[d]);
       for (size_t i = 0; i < import_count && at + 4096 < capacity; ++i)
         if (root && !lsp_usage_count(&usage, imports[i].alias)) {

@@ -1,13 +1,12 @@
 // Output: a page grown in an arena. raw writes markup the generator wrote
 // itself; text writes bytes from a page or a source file, escaped.
 
-use "heap/bytes/builder"
 use "heap/mem"
 use "heap/strings"
 
 struct Out {
   arena: *mem.Arena,
-  buffer: builder.Builder,
+  buffer: strings.Builder,
 }
 
 fn out(arena: *mem.Arena) Out {
@@ -15,7 +14,7 @@ fn out(arena: *mem.Arena) Out {
 }
 
 fn raw(o: *Out, markup: []const u8) {
-  builder.append(o.arena, &o.buffer, markup)
+  strings.append(o.arena, &o.buffer, markup)
 }
 
 fn text(o: *Out, value: []const u8) {
@@ -23,12 +22,12 @@ fn text(o: *Out, value: []const u8) {
   for i in 0..value.len {
     replacement := html_escape(value[i])
     if replacement.len != 0 {
-      builder.append(o.arena, &o.buffer, value[start..i])
-      builder.append(o.arena, &o.buffer, replacement)
+      strings.append(o.arena, &o.buffer, value[start..i])
+      strings.append(o.arena, &o.buffer, replacement)
       start = i + 1
     }
   }
-  builder.append(o.arena, &o.buffer, value[start..])
+  strings.append(o.arena, &o.buffer, value[start..])
 }
 
 fn number(o: *Out, value: usize) {
@@ -36,7 +35,7 @@ fn number(o: *Out, value: usize) {
 }
 
 fn written(o: *const Out) []const u8 {
-  return builder.bytes(&o.buffer)
+  return strings.bytes(&o.buffer)
 }
 
 fn html_escape(byte: u8) []const u8 {
@@ -57,7 +56,7 @@ fn json_string(o: *Out, value: []const u8) {
   for i in 0..value.len {
     byte := value[i]
     if byte == '"' || byte == '\\' || byte < 0x20 {
-      builder.append(o.arena, &o.buffer, value[start..i])
+      strings.append(o.arena, &o.buffer, value[start..i])
       if byte == '"' {
         raw(o, "\\\"")
       } else if byte == '\\' {
@@ -68,6 +67,6 @@ fn json_string(o: *Out, value: []const u8) {
       start = i + 1
     }
   }
-  builder.append(o.arena, &o.buffer, value[start..])
+  strings.append(o.arena, &o.buffer, value[start..])
   raw(o, "\"")
 }

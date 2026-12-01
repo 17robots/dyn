@@ -63,7 +63,7 @@ def expect(condition, message):
         print('FAIL', message)
 
 
-APP = '''use "heap/io"
+APP = '''use "std/console"
 use "heap/mem"
 use arch "core/arch/x86_64"
 use uefi "core/arch/x86_64/uefi"
@@ -91,38 +91,38 @@ export fn exit "dyn_hook_exit"(status: i32) {
 export fn entry "efi_main"(image: usize, table: usize) usize {
   firmware = uefi.system(image, table)
   status := uefi.print(&firmware, greeting)
-  io.println("dyn efi: console status {}", status)
+  console.println("dyn efi: console status {}", status)
   free := uefi.largest_free(&firmware)
-  io.println("free memory {}", free.end - free.start > 16 * 1024 * 1024)
+  console.println("free memory {}", free.end - free.start > 16 * 1024 * 1024)
   mem.set_region(free.start, free.end)
   arena := mem.arena_alloc(1024 * 1024)
   bytes := mem.push_bytes(arena, 64)
   bytes[5] = 7
-  io.println("arena byte {}", bytes[5])
-  io.println("relocated {}", #cast(usize, &firmware) < 0x7f0000000000)
+  console.println("arena byte {}", bytes[5])
+  console.println("relocated {}", #cast(usize, &firmware) < 0x7f0000000000)
   exit(0x10)
   return 0
 }
 '''
 
 
-MAIN = '''use io "heap/io"
+MAIN = '''use "std/console"
 use mem "heap/mem"
 use uefi "core/arch/x86_64/uefi"
 
 fn main() {
-  io.println("hello from the Dyn UEFI runtime")
+  console.println("hello from the Dyn UEFI runtime")
   arena := mem.arena_alloc(64 * 1024 * 1024)
   bytes := mem.push_bytes(arena, 64)
   bytes[5] = 7
-  io.println("arena byte {}", bytes[5])
+  console.println("arena byte {}", bytes[5])
   firmware := uefi.firmware()
-  io.println("firmware {} {}", firmware.image != 0, firmware.table != 0)
-  io.println("relocated {}", #cast(usize, &firmware) < 0x7f0000000000)
+  console.println("firmware {} {}", firmware.image != 0, firmware.table != 0)
+  console.println("relocated {}", #cast(usize, &firmware) < 0x7f0000000000)
 }
 '''
 
-PANIC = '''use io "heap/io"
+PANIC = '''use "std/console"
 
 fn inner(n: u32) u32 {
   if n == 3 { #panic("uefi boom") }
@@ -130,11 +130,11 @@ fn inner(n: u32) u32 {
 }
 
 fn main() {
-  io.println("{}", inner(3))
+  console.println("{}", inner(3))
 }
 '''
 
-OVERFLOW = '''use io "heap/io"
+OVERFLOW = '''use "std/console"
 
 fn deep(n: u64) u64 {
   buffer: [256]u64
@@ -143,7 +143,7 @@ fn deep(n: u64) u64 {
 }
 
 fn main() {
-  io.println("{}", deep(0))
+  console.println("{}", deep(0))
 }
 '''
 
@@ -185,7 +185,7 @@ def aarch64_boot(firmware, disk, work, label):
     return boot_until_done(None, None, None, None, command)
 
 
-AARCH64_MAIN = '''use io "heap/io"
+AARCH64_MAIN = '''use "std/console"
 use mem "heap/mem"
 use uefi "core/arch/aarch64/uefi"
 
@@ -193,21 +193,21 @@ use uefi "core/arch/aarch64/uefi"
 greeting: []const u8 = "hello from the UEFI console\\r\\n"
 
 fn main() {
-  io.println("hello from the Dyn UEFI runtime")
+  console.println("hello from the Dyn UEFI runtime")
   arena := mem.arena_alloc(64 * 1024 * 1024)
   bytes := mem.push_bytes(arena, 64)
   bytes[5] = 7
-  io.println("arena byte {}", bytes[5])
+  console.println("arena byte {}", bytes[5])
   firmware := uefi.firmware()
-  io.println("firmware {} {}", firmware.image != 0, firmware.table != 0)
+  console.println("firmware {} {}", firmware.image != 0, firmware.table != 0)
   status := uefi.print(&firmware, greeting)
   free := uefi.largest_free(&firmware)
-  io.println("console status {} free {}", status, free.end - free.start > 1024 * 1024)
-  io.println("relocated {}", #cast(usize, &firmware) < 0x7f0000000000)
+  console.println("console status {} free {}", status, free.end - free.start > 1024 * 1024)
+  console.println("relocated {}", #cast(usize, &firmware) < 0x7f0000000000)
 }
 '''
 
-AARCH64_APP = '''use io "heap/io"
+AARCH64_APP = '''use "std/console"
 use mem "heap/mem"
 use uefi "core/arch/aarch64/uefi"
 
@@ -219,13 +219,13 @@ export fn console "dyn_hook_console_write"(data: *const u8, size: usize) {
 
 export fn entry "efi_main"(image: usize, table: usize) usize {
   firmware = uefi.system(image, table)
-  io.println("dyn efi_main on aarch64\\r")
+  console.println("dyn efi_main on aarch64\\r")
   free := uefi.largest_free(&firmware)
   mem.set_region(free.start, free.end)
   arena := mem.arena_alloc(1024 * 1024)
   bytes := mem.push_bytes(arena, 64)
   bytes[5] = 9
-  io.println("arena byte {}\\r", bytes[5])
+  console.println("arena byte {}\\r", bytes[5])
   return 0
 }
 '''

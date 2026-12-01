@@ -11,8 +11,8 @@ SOURCE=r'''use gpu "vendor/ui/vulkan"
 use ui "heap/ui"
 use software "heap/ui/software"
 use mem "heap/mem"
-use errors "heap/io"
-use io "heap/io"
+use errors "core/io"
+use io "core/io"
 // The kinds of failure these fixtures meet; Ok when a call worked.
 enum Kind { Ok, NotFound, PermissionDenied, AlreadyExists, InvalidInput, WouldBlock, Interrupted, Unsupported, Capacity, System }
 fn kind_of(err: io.IoErr) Kind {

@@ -50,22 +50,22 @@ fn main() {
   ring.init(&b, bytes_backing[..])
   ring.push(&b, 1) catch { #panic("byte push") }
   ring.push(&b, 2) catch { #panic("byte push") }
-  check(ring.pop(&b) == 1 && ring.count(&b) == 1)
+  check((ring.pop(&b) catch 99) == 1 && ring.count(&b) == 1)
   backing: [3]Job
   q: ring.Ring<Job>
   ring.init(&q, backing[..])
   for i in 0..5 {
     ring.push(&q, Job{ id: #cast(u32, i), cost: 10 }) catch { check(i >= 3 && ring.count(&q) == 3) }
   }
-  check(ring.pop(&q).id == 0 && ring.pop(&q).id == 1)
+  check((ring.pop(&q) catch (Job{ id: 99 })).id == 0 && (ring.pop(&q) catch (Job{ id: 99 })).id == 1)
   ring.push(&q, Job{ id: 7 }) catch { #panic("wrapped push") }
   ring.push(&q, Job{ id: 8 }) catch { #panic("wrapped push") }
-  check(ring.pop(&q).id == 2 && ring.pop(&q).id == 7 && ring.pop(&q).id == 8)
-  check(ring.count(&q) == 0 && ring.pop(&q).cost == 0)
+  check((ring.pop(&q) catch (Job{ id: 99 })).id == 2 && (ring.pop(&q) catch (Job{ id: 99 })).id == 7 && (ring.pop(&q) catch (Job{ id: 99 })).id == 8)
+  check(ring.count(&q) == 0 && (ring.pop(&q) catch (Job{ cost: 77 })).cost == 77)
   none: ring.Ring<u32>
   failed := false
   ring.push(&none, 1) catch { failed = true }
-  check(failed && ring.pop(&none) == 0)
+  check(failed && (ring.pop(&none) catch 99) == 99)
 }
 '''
 FAILURES = {

@@ -1,5 +1,5 @@
 use "core/encoding/binary"
-use "heap/fmt"
+use "core/fmt"
 use utf8 "core/unicode/utf8"
 
 // JSON output into bounded caller storage, without a Value tree. Separators

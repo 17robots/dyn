@@ -1,5 +1,6 @@
 // sqlite.bind_values over every supported type, then sqlite.done; prints what a query reads back.
-use "heap/io"
+use "core/io"
+use "std/console"
 use "vendor/sqlite"
 
 // The failure of binding values sqlite cannot take.
@@ -20,17 +21,17 @@ fn main() {
   statement := prepared.statement
   id: usize = 42
   sqlite.bind_values(&statement, id, "text", sqlite.Blob{ bytes: "\x00\x01" }, 1.5, sqlite.Null{}) catch { #panic("bind") }
-  io.println("bind ok")
+  console.println("bind ok")
   stepped := sqlite.step(&statement) catch { #panic("step") }
-  io.println("step {}", stepped)
+  console.println("step {}", stepped)
   sqlite.done(&statement)
-  io.println("bad {}", bind_err(&statement))
+  console.println("bad {}", bind_err(&statement))
   sqlite.done(&statement)
   sqlite.finalize(&statement)
   selecting := sqlite.prepare(database, "SELECT a, b, length(c), d, e IS NULL FROM t") catch { #panic("prepare") }
   select := selecting.statement
   _ = sqlite.step(&select) catch { #panic("step") }
-  io.println("{} {} {} {} {}", column(&select, 0).integer, column(&select, 1).bytes, column(&select, 2).integer, column(&select, 3).real, column(&select, 4).integer)
+  console.println("{} {} {} {} {}", column(&select, 0).integer, column(&select, 1).bytes, column(&select, 2).integer, column(&select, 3).real, column(&select, 4).integer)
   sqlite.finalize(&select)
   sqlite.close(database)
 }

@@ -5,8 +5,8 @@
 // Every call that can fail returns T!io.IoErr. A descriptor is closed once,
 // with close.
 
-use fmt "heap/fmt"
-use io "heap/io"
+use fmt "core/fmt"
+use io "core/io"
 use clock "std/time"
 
 pub const AddressFamilyIpv4: usize = 2

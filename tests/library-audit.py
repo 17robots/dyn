@@ -11,12 +11,12 @@ CASES = {
 use json "heap/encoding/json"
 use memory "heap/mem"
 use "core/slice"
-use fmt "heap/fmt"
+use strings "heap/strings"
 use bytes "core/bytes"
 fn expect_decimal(value:f64, precision:usize, expected:[]const u8) {
   output:[128 + memory.ArenaBufferOverhead]u8
   scratch:=memory.arena_from_buffer(output[..])
-  if !bytes.equal(fmt.format_f64(scratch,value,precision),expected) { #panic("decimal rounding") }
+  if !bytes.equal(strings.format_f64(scratch,value,precision),expected) { #panic("decimal rounding") }
 }
 fn main() {
   backing:[16384]u8
@@ -58,7 +58,7 @@ use chain "heap/container/chain"
 use hash "core/hash"
 use list "core/container/list"
 use slots "core/container/slot_map"
-use fmt "heap/fmt"
+use strings "heap/strings"
 struct Entry {
   generation: u32,
   key: []const u8,
@@ -83,13 +83,13 @@ fn main() {
   for step in 0..4000 {
     seed = (seed * 1664525 + 1013904223) % 4294967296
     index := #cast(usize, (seed % 128))
-    text := fmt.format_u64(scratch, #cast(u64, index))
+    text := strings.format_u64(scratch, #cast(u64, index))
     if (seed / 128) % 2 == 0 {
       if live[index] == nil {
         entry := list.free_pop(&first_free, &nil_entry)
         if entry == &nil_entry { #panic("free list exhausted") }
         slots.reset(entry)
-        entry.key = fmt.format_u64(owned, #cast(u64, index))
+        entry.key = strings.format_u64(owned, #cast(u64, index))
         entry.value = index
         entry.hash = hash.siphash13(1, entry.key)
         chain.insert(table, entry)
@@ -106,7 +106,7 @@ fn main() {
     }
     if step % 13 == 0 {
       for i in 0..128 {
-        name := fmt.format_u64(scratch, #cast(u64, i))
+        name := strings.format_u64(scratch, #cast(u64, i))
         found := chain.find(table, hash.siphash13(1, name), name, &nil_entry)
         if (found != &nil_entry) != (live[i] != nil) { #panic("collision chain") }
         if live[i] != nil {

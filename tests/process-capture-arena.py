@@ -47,7 +47,7 @@ use "std/time"
 use "heap/mem"
 use "core/slice"
 use "core/bytes"
-use "heap/io"
+use "core/io"
 // The capture, or why it failed.
 struct Capture { result: process.Captured, failed: bool, error: io.IoErr }
 fn run_capture(arena: *mem.Arena, path: []const u8, arguments: [][]const u8, options: process.Options, policy: process.CaptureOptions) Capture {

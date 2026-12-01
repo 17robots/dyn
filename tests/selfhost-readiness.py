@@ -13,7 +13,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
 SOURCE = r'''use "core/bytes"
-use "heap/io"
+use "std/console"
 use "heap/mem"
 use "std/process"
 struct Symbol { name: []const u8, value: u8 }
@@ -109,8 +109,8 @@ fn main() {
   expression(&p, &symbols, 0)
   space(&p)
   if p.cursor != p.source.len { fail(&p, p.cursor) }
-  if p.failed { io.println("error:{}", p.offset) }
-  else { io.println("{}", p.code[..p.used]) }
+  if p.failed { console.println("error:{}", p.offset) }
+  else { console.println("{}", p.code[..p.used]) }
 }
 '''
 

@@ -189,7 +189,7 @@ def audit_controls(work):
 C = ['#include <stdint.h>', '#include <stdarg.h>',
      'typedef union { float f; uint32_t u; } Fbits;',
      'typedef union { double f; uint64_t u; } Dbits;']
-D = ['use "heap/io"']
+D = ['use "std/console"']
 B = []
 for width, one, two, seven, half, inf, nan, sign in (
         (32, 0x3f800000, 0x40000000, 0x40e00000, 0x3f000000, 0x7f800000, 0x7fc00000, 0x80000000),
@@ -301,7 +301,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-thumb-soft-') as tmp:
     audit_controls(work)
     source = work / 'source'
     source.mkdir()
-    (source / 'main.dyn').write_text('\n'.join(D) + '\nfn main() {\n' + '\n'.join(B) + '\nio.print("THUMB SOFT PASS\\n")\n}\n')
+    (source / 'main.dyn').write_text('\n'.join(D) + '\nfn main() {\n' + '\n'.join(B) + '\nconsole.print("THUMB SOFT PASS\\n")\n}\n')
     (work / 'oracle.c').write_text('\n'.join(C))
     common = [*CLANG, '--target=arm-none-eabi', '-mcpu=cortex-m7', '-mthumb', '-ffreestanding', '-fno-stack-protector']
     (work / 'hard.c').write_text('int hard_marker(void) { return 1; }\n')
@@ -328,7 +328,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-thumb-soft-') as tmp:
         print(f'PASS thumb-soft {mode}: arithmetic/conversions, recursive frame bank, CPACR disabled, clang ABI, explicit mixed ABI rejection; {instructions} non-VFP instructions', flush=True)
     # Checked bounds panic unwinds recursively through live f64/u64 locals.
     # Release disables bounds checks; debug is the contract exercised here.
-    (source / 'main.dyn').write_text('use "heap/io"\nextern fn cpacr() u32\nfn cleanup(x:f64, wide:u64) {\n  if x != 7.5 || wide != 0x123456789abcdef0 || (cpacr() & 0x00f00000) != 0 { #panic("unwind bank corrupt") }\n  io.println("UNWIND BANK PASS")\n}\nfn descend(n:i32, index:usize) {\n  x:f64 = 7.5\n  wide:u64 = 0x123456789abcdef0\n  defer cleanup(x,wide)\n  if n != 0 { descend(n-1,index)\n  return }\n  values:[1]u8 = [7]\n  _ = values[index]\n}\nfn main() { descend(3,2) }\n')
+    (source / 'main.dyn').write_text('use "std/console"\nextern fn cpacr() u32\nfn cleanup(x:f64, wide:u64) {\n  if x != 7.5 || wide != 0x123456789abcdef0 || (cpacr() & 0x00f00000) != 0 { #panic("unwind bank corrupt") }\n  console.println("UNWIND BANK PASS")\n}\nfn descend(n:i32, index:usize) {\n  x:f64 = 7.5\n  wide:u64 = 0x123456789abcdef0\n  defer cleanup(x,wide)\n  if n != 0 { descend(n-1,index)\n  return }\n  values:[1]u8 = [7]\n  _ = values[index]\n}\nfn main() { descend(3,2) }\n')
     image = work / 'panic.elf'
     run([DYN, 'build', str(source), '--target', 'thumbv7em-none-soft', '--no-cache', '--quiet', '--debug', '--link', str(obj), '--output', str(image)])
     check_image(image)

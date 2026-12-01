@@ -22,23 +22,23 @@ SOURCE = '''use "core/crypto/core"
 use sha "std/crypto/sha512"
 use "std/crypto/certificate"
 use "heap/encoding/hex"
-use "heap/io"
+use "std/console"
 use "heap/mem"
 
 fn main() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
   short: [32]u8
-  io.println("{}", hex.encode(arena, core.sha256(short[..], "abc")))
+  console.println("{}", hex.encode(arena, core.sha256(short[..], "abc")))
   long: [64]u8
-  io.println("{}", hex.encode(arena, sha.digest(long[..], "abc")))
+  console.println("{}", hex.encode(arena, sha.digest(long[..], "abc")))
   state: sha.State
   sha.update(&state, "ab")
   sha.update(&state, "c")
-  io.println("{}", hex.encode(arena, sha.finish(&state, long[..])))
+  console.println("{}", hex.encode(arena, sha.finish(&state, long[..])))
   envelope: [10]u8 = [48, 8, 48, 0, 48, 0, 3, 2, 0, 170]
   parsed := certificate.parse(envelope[..]) catch { #panic("parse") }
-  io.println("{}", hex.encode(arena, certificate.fingerprint_sha256(short[..], parsed)))
+  console.println("{}", hex.encode(arena, certificate.fingerprint_sha256(short[..], parsed)))
   core.secure_random(short[..]) catch { #panic("random") }
   _ = core.equal_constant_time(short[..], short[..])
 }
@@ -48,7 +48,7 @@ FIXED = '''use "core/crypto/core"
 use sha "std/crypto/sha512"
 use certificate "core/crypto/x509"
 use "heap/encoding/hex"
-use "heap/io"
+use "std/console"
 use "heap/mem"
 use "core/crypto/sha256"
 use "core/crypto/sha512"
@@ -58,16 +58,16 @@ fn main() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
   short: [32]u8
-  io.println("{}", hex.encode(arena, sha256.sum(short[..], "abc")))
+  console.println("{}", hex.encode(arena, sha256.sum(short[..], "abc")))
   long: [64]u8
-  io.println("{}", hex.encode(arena, sha512.sum(long[..], "abc")))
+  console.println("{}", hex.encode(arena, sha512.sum(long[..], "abc")))
   state: sha512.State
   sha512.update(&state, "ab")
   sha512.update(&state, "c")
-  io.println("{}", hex.encode(arena, sha512.finish(&state, long[..])))
+  console.println("{}", hex.encode(arena, sha512.finish(&state, long[..])))
   envelope: [10]u8 = [48, 8, 48, 0, 48, 0, 3, 2, 0, 170]
   parsed := certificate.parse(envelope[..]) catch { #panic("parse") }
-  io.println("{}", hex.encode(arena, certificate.fingerprint_sha256(short[..], parsed)))
+  console.println("{}", hex.encode(arena, certificate.fingerprint_sha256(short[..], parsed)))
   random.fill(short[..]) catch { #panic("random") }
   _ = core.equal_constant_time(short[..], short[..])
 }

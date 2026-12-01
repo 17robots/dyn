@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 ENV = dict(os.environ, DYN_SDK=os.environ.get('DYN_SDK', str(ROOT)))
 
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 
 pub struct Request {
   id: [4]u64,
@@ -42,7 +42,7 @@ fn main() {
   small += 1
   table[1] = 99
   self_pointer.* += 1
-  io.println("{} {} {} {} {}", small, table[1], request.revision, request.id[3], computed)
+  console.println("{} {} {} {} {}", small, table[1], request.revision, request.id[3], computed)
 }
 '''
 EXPECTED = '1311768467139281699 99 3 7176572410665641035 42\n'

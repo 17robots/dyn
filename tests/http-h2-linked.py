@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = r'''use "heap/mem"
 use "std/net/socket"
-use "heap/io"
+use "core/io"
 use "std/net/http"
 use "std/net/http/evented"
 

@@ -66,7 +66,7 @@ pub fn heap_available() bool {
   mem.arena_release(created)
   return true
 }
-pub fn wide_index(index: u64) u8 { return backing[index] }
+pub fn oob_index(index: usize) u8 { return backing[index] }
 pub fn fail() { #panic("test trap") }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-wasm-') as directory:
@@ -96,7 +96,7 @@ const bytes = require('node:fs').readFileSync(process.argv[1]);
   assert.equal(e.pool_test(),1);
   const another = await WebAssembly.instantiate(bytes,{env:{host_add:(a,b)=>a+b}});
   another.instance.exports.dyn_initialize();
-  assert.throws(()=>another.instance.exports.wide_index(4294967296n),WebAssembly.RuntimeError);
+  assert.throws(()=>another.instance.exports.oob_index(10000),WebAssembly.RuntimeError);
   assert.throws(()=>e.fail(),WebAssembly.RuntimeError);
 })().catch(e=>{console.error(e);process.exit(1)});
 '''
@@ -106,7 +106,7 @@ const bytes = require('node:fs').readFileSync(process.argv[1]);
 const assert=require('node:assert/strict');
 (async()=>{let seen=0; const {instance}=await WebAssembly.instantiate(require('node:fs').readFileSync(process.argv[1]),{env:{pixels_changed:n=>seen=n}});const e=instance.exports;e.dyn_initialize();const p=e.allocate(4);new Uint8Array(e.memory.buffer,p,4).set([255,0,0,255]);e.grayscale(p,1);assert.deepEqual([...new Uint8Array(e.memory.buffer,p,4)],[76,76,76,255]);assert.equal(seen,1)})().catch(e=>{console.error(e);process.exit(1)});
 ''', output])
-    for bad in ['pub fn size() usize { return #sizeof([4294967296]u8) }', 'struct Huge { a: [2147483648]u8, b: [2147483648]u8 } pub fn size() usize { return #sizeof(Huge) }', 'pub fn bad() usize { return 4294967296 }', 'pub fn bad() isize { return #syscall(1) }', 'pub fn dyn_initialize() {}']:
+    for bad in ['pub fn size() usize { return #sizeof([4294967296]u8) }', 'struct Huge { a: [2147483648]u8, b: [2147483648]u8 } pub fn size() usize { return #sizeof(Huge) }', 'pub fn bad() usize { return 4294967296 }', 'pub fn bad() isize { return #syscall(1) }', 'pub fn dyn_initialize() {}', 'pub fn wide_index(index: u64) u8 { b: [4]u8\nreturn b[index] }']:
         (module/'main.dyn').write_text(bad)
         result=subprocess.run([DYN,'build',str(module),'--target','wasm32-browser','--shared','--output',str(work/'bad.wasm')],cwd=ROOT,capture_output=True,text=True,timeout=120)
         assert result.returncode and 'error:' in result.stderr, result.stderr

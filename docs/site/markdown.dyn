@@ -156,7 +156,7 @@ fn fenced(r: *Render, o: *Out, lines: []const []const u8, at: usize) usize {
   fence := lines[at]
   indent := indentation(fence)
   info := bytes.trim(fence[indent + 3..])
-  language := info[..bytes.find_byte(info, ' ')]
+  language := info[..(bytes.find_byte(info, ' ') catch info.len)]
   body: array.Array<[]const u8>
   array.init(&body, r.scratch, 0)
   i := at + 1
@@ -271,9 +271,8 @@ fn next_filled(lines: []const []const u8, at: usize) usize {
 fn declaration_name(code: []const u8) []const u8 {
   rest := code
   for {
-    space := bytes.find_byte(rest, ' ')
+    space := bytes.find_byte(rest, ' ') catch { return "" }
     word := rest[..space]
-    if space == rest.len { return "" }
     rest = rest[space + 1..]
     if !(bytes.equal(word, "pub") || bytes.equal(word, "distinct") || bytes.equal(word, "extern")) { break }
   }
@@ -284,8 +283,7 @@ fn declaration_item(r: *Render, o: *Out, item: []const []const u8) {
   if item.len == 0 || r.module.len == 0 { return }
   line := bytes.trim(item[0])
   if line.len < 3 || line[0] != '`' || line[1] == '`' { return }
-  close := bytes.find_byte(line[1..], '`')
-  if close == line[1..].len { return }
+  close := bytes.find_byte(line[1..], '`') catch { return }
   code := line[1..1 + close]
   if !is_declaration(code) { return }
   name := declaration_name(code)

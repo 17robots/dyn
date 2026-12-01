@@ -1,9 +1,4 @@
 #target(kernel: linux)
-use "std/os/linux/sys"
-
-fn native_err(code: isize) IoErr {
-  return linux_err(code)
-}
 
 fn system_text(code: isize) []const u8 {
   return linux_text(code)

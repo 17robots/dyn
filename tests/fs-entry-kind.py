@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 
 PROGRAM = '''use fs "std/fs"
-use io "heap/io"
+use "std/console"
 use "heap/mem"
 fn kind_name(kind: fs.EntryKind) []const u8 {
   case kind {
@@ -26,7 +26,7 @@ fn main() {
   arena := mem.arena_alloc(65536)
   items := fs.list(arena, "fixture") catch { #panic("list") }
   for item in items {
-    io.println("{} {}", item.name, kind_name(item.kind))
+    console.println("{} {}", item.name, kind_name(item.kind))
   }
 }
 '''

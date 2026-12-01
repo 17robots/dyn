@@ -55,7 +55,7 @@ fn kept(a: u64, b: u64, c: u64, d: u64) u64 {
 ''',
 }
 
-MAIN = '''use "heap/io"
+MAIN = '''use "std/console"
 use sys "std/os/linux/sys"
 %KEPT%
 // Called through a pointer, so it is not inlined and keeps its result in
@@ -68,7 +68,7 @@ fn main() {
   }
   p := sys.syscall0(sys.Getpid)
   q := sys.syscall0(sys.Getpid)
-  io.println("{} {}", total, p == q && p > 0)
+  console.println("{} {}", total, p == q && p > 0)
 }
 '''
 CALLS = {'aarch64': 'through(i + 1000, 7)', 'riscv64': 'through(i + 1000, 7)', 'x86_64': 'through(i + 1000, 7, 0, 0)'}

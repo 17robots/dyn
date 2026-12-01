@@ -16,7 +16,7 @@ for message in ('unsafe: #slice', 'unsafe: pointer cast', 'unsafe: size multipli
     assert message in full.stderr, (message, full.stderr)
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
-    (root/'main.dyn').write_text('use "heap/mem"\nuse f "heap/fmt"\nfn main() {\n  helper()\n}\n')
+    (root/'main.dyn').write_text('use "heap/mem"\nuse f "core/fmt"\nfn main() {\n  helper()\n}\n')
     (root/'other.dyn').write_text('fn helper() {\n  arena := mem.arena_alloc(4096)\n  mem.arena_release(arena)\n}\n')
     imports = subprocess.run([DYN, 'vet', str(root)], capture_output=True, text=True, timeout=60)
     assert imports.returncode == 1 and imports.stderr.count('import is never used') == 1, imports

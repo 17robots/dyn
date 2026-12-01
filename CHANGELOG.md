@@ -12,6 +12,46 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## Unreleased
+
+### Language & Compiler
+
+- **Enum matching ergonomics:** Unit variants and wildcards on payload enums
+  support `==`/`!=` (`tok == .Eof`, `tok == .Number(_)`); `if`/`else if`/`for`
+  support inline payload binding (`if tok == .Name(name) && name.len > 0 { ... }`
+  and mutable `*ptr` bindings); flat early-exit unwrapping
+  (`if tok != .Name(name) { return }`) binds `name` in the rest of the block;
+  single-statement `case` arms allow braceless syntax (`pattern => stmt`).
+- **Transparent `str` alias:** `str` is a transparent alias for `[]const u8`.
+- **Format specifiers:** Added `{X}` (uppercase hex) and width/zero-pad/precision
+  specifiers (`{:[0][width][.prec][x|X]}`) in `core/fmt`.
+- **Soundness fixes:** Tightened field-mutation tracking on `const` pointers,
+  non-exhaustive `case` / `switch` diagnostics, `nocopy` alias checking, and
+  32-bit `u64` index width enforcement.
+- **DCF 0.3 vendor update:** Updated `vendor/dcf/dcf.h` to DCF 0.3.0 and
+  migrated `boards/board.schema.dcf`, `docs/guide/dyn.schema.dcf`, and
+  `docs/guide/dyn.lock.schema.dcf` (required-by-default with `?`, `map { TYPE }`).
+
+### Standard Library
+
+- **Pure 3-layer split (`core/` → `heap/` → `std/`):** Moved allocation-free
+  and OS-free modules (`io`, `fmt`, `bufio`, `log`, `html`, `encoding/csv`,
+  `archive/tar`, `bytes.glob_match`) to `core/`; introduced `std/console` for
+  process `stdin`/`stdout`/`stderr` and `print`/`println`/`eprint`/`eprintln`;
+  moved arena-backed formatting helpers to `heap/strings`.
+- **Unified text builder:** Merged `heap/bytes/builder` into `heap/strings`
+  (`strings.Builder`, `strings.Writer`, `strings.make_builder`, `strings.append`,
+  `strings.bytes`, etc.) with `dyn fix` migration rows; widened `strings.join`
+  to accept `[]const []const u8`.
+- **Fallible search & pop (`!` instead of sentinels):** `core/bytes` (`find`,
+  `find_last`, `find_byte`, `find_last_byte`), `core/bytes/search.find`,
+  `core/slice` (`find`, `find_last`), and `core/sort.search` return `usize!`;
+  `heap/container/array.pop` and `core/container/ring.pop` return `T!`.
+- **Uniform container & iterator APIs:** Aligned `make`/`len`/`capacity`/
+  `is_empty`/`clear`/`contains`/`peek`/`last`/`slice` across `array`, `map`,
+  `ring`, and `pool`, and added `pool.walk`/`pool.next` and `bytes.next`
+  iterators matching `map.walk`/`map.next`.
+
 ## 0.1.0-preview.55
 
 No language changes. One library signature change has a `dyn fix` row:

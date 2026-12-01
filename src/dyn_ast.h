@@ -144,6 +144,8 @@ typedef struct {
   bool boolean_reflection : 1; /* a #typeof(T) result: its fields are compile-time values */
   bool instance : 1; /* f<T>: names a generic instance as a function value */
   bool wrap : 1; /* Set during lowering for integer +, -, *, unary - and <<. */
+  bool enum_match : 1; /* x == .Variant / x == .Variant(v) on a payload enum */
+  bool pointer_binding : 1; /* x == .Variant(*v) */
   DynType type;
   DynSpan span;
   DynExprId left, right;

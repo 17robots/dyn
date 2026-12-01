@@ -11,15 +11,15 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 
 fn main() {
   a: f64 = 2.0
   b: f32 = 1.5
-  io.println("{} {} {} {} {}", #sqrt(a), #floor(-2.5), #ceil(2.1), #trunc(-2.7), #round(2.5))
-  io.println("{} {} {}", #fma(a, 3.0, 1.0), #fma(b, b, b), #round(-0.5))
+  console.println("{} {} {} {} {}", #sqrt(a), #floor(-2.5), #ceil(2.1), #trunc(-2.7), #round(2.5))
+  console.println("{} {} {}", #fma(a, 3.0, 1.0), #fma(b, b, b), #round(-0.5))
   root: f32 = #sqrt(b)
-  io.println("{} {} {} {}", root, #floor(b), #ceil(b), #round(-b))
+  console.println("{} {} {} {}", root, #floor(b), #ceil(b), #round(-b))
 }
 '''
 EXPECTED = '1.414214 -3 3 -2 3\n7 3.75 -1\n1.224745 1 2 -2\n'

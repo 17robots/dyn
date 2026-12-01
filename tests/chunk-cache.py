@@ -35,10 +35,10 @@ with tempfile.TemporaryDirectory(prefix='dyn-chunk-cache-') as temporary:
     for n in range(files):
         (project/f'part{n}.dyn').write_text(f'fn value{n}() i64 {{\n  return {n}\n}}\n' + filler(f'p{n}', 400))
     calls = ' + '.join(f'value{n}()' for n in range(files))
-    (project/'main.dyn').write_text(f'''use "heap/io"
+    (project/'main.dyn').write_text(f'''use "std/console"
 fn main() {{
   total := {calls}
-  io.println("{{}}", total)
+  console.println("{{}}", total)
 }}
 ''')
     # Validate body/interface invalidation in both native build modes.

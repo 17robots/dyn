@@ -1,7 +1,7 @@
 // Byte loads and stores of one value at consecutive addresses, as
 // core/encoding/binary writes them, become one load or store in release.
 use "core/encoding/binary"
-use "heap/io"
+use "std/console"
 
 fn main() {
   data: [80]u8
@@ -19,6 +19,6 @@ fn main() {
   data[1] = 2
   data[2] = 3
   data[3] = 4
-  io.println("{} {} {} {}", total, binary.load_u32_le(data[72..76]), binary.load_u16_le(data[76..78]),
+  console.println("{} {} {} {}", total, binary.load_u32_le(data[72..76]), binary.load_u16_le(data[76..78]),
     binary.load_u32_le(data[..4]))
 }

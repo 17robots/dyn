@@ -19,7 +19,8 @@ if platform.system() != 'Linux':
 
 CASES = {
     'lua': ('lua5.4', r'''use "vendor/lua"
-use io "heap/io"
+use io "core/io"
+use "std/console"
 use "heap/strings"
 use "core/bytes"
 fn fails(state: lua.State, source: []const u8) bool {
@@ -84,11 +85,11 @@ fn main() {
     #panic("Lua result validation")
   }
   lua.pop(state, 1) catch { #panic("unexpected failure") }
-  io.println("Lua: 42; protected syntax/runtime failures; balanced stack")
+  console.println("Lua: 42; protected syntax/runtime failures; balanced stack")
 }
 ''', 'Lua: 42; protected syntax/runtime failures; balanced stack'),
     'pcre2': ('libpcre2-8', r'''use regex "vendor/pcre2"
-use io "heap/io"
+use "std/console"
 use "heap/strings"
 use "core/bytes"
 fn fails(pattern: regex.Pattern, data: regex.MatchData, subject: []const u8, start: usize) bool {
@@ -151,11 +152,11 @@ fn main() {
   if !capture_missing(unicode_data, 1) {
     #panic("unset capture")
   }
-  io.println("PCRE2: captured ada; no-match and invalid pattern handled")
+  console.println("PCRE2: captured ada; no-match and invalid pattern handled")
 }
 ''', 'PCRE2: captured ada; no-match and invalid pattern handled'),
     'sqlite': ('sqlite3', r'''use sqlite "vendor/sqlite"
-use io "heap/io"
+use "std/console"
 
 fn prepares(database: sqlite.Database, sql: []const u8) bool {
   _ = sqlite.prepare(database, sql) catch { return false }
@@ -185,11 +186,11 @@ fn main() {
   sqlite.finalize(&insert)
   if insert.handle != nil { #panic("insert ownership") }
   sqlite.close(database)
-  io.println("sqlite ok")
+  console.println("sqlite ok")
 }
 ''', 'sqlite ok'),
     'lz4': ('liblz4', r'''use "vendor/lz4"
-use io "heap/io"
+use "std/console"
 use "heap/strings"
 use "core/bytes"
 fn compress_fails(destination: []u8, source: []const u8) bool {
@@ -224,7 +225,7 @@ fn main() {
   if lz4.compress_bound(lz4.MaxInput + 1) != 0 {
     #panic("oversized input accepted")
   }
-  io.println("LZ4 bounded roundtrip passed")
+  console.println("LZ4 bounded roundtrip passed")
 }
 ''', 'LZ4 bounded roundtrip passed'),
 }

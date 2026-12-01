@@ -1,4 +1,4 @@
-use "heap/io"
+use "std/console"
 use "heap/mem"
 
 const Bits: u64 = 23
@@ -38,6 +38,6 @@ fn main() {
       found += counts[at]
     }
   }
-  io.println("{}", found)
+  console.println("{}", found)
   mem.arena_release(arena)
 }

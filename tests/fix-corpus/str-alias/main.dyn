@@ -1,4 +1,4 @@
-use "heap/io"
+use "std/console"
 
 struct Named {
   name: str,
@@ -18,5 +18,5 @@ fn size<T>(value: T) usize {
 
 fn main() {
   named := Named{ name: greet("dyn") }
-  io.println("{} {}", named.name, size(named.name))
+  console.println("{} {}", named.name, size(named.name))
 }

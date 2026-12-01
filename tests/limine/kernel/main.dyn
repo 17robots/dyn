@@ -1,7 +1,7 @@
 #target(arch: x86_64, kernel: none)
 // A Limine kernel with no assembly and no linker script (tests/limine.py):
 // boards/limine-x86_64.dcf lays it out, places the requests and enters kmain.
-use "heap/io"
+use stdio "std/console"
 use "heap/mem"
 use arch "core/arch/x86_64"
 use stack "core/embedded/stack"
@@ -77,18 +77,18 @@ export fn entry "kmain"() {
 
 fn kernel_main() {
   stack.set_bottom(#cast(usize, &stack_bottom))
-  io.println("limine revision {} hhdm {} memmap {}", base_revision[2] == 0, hhdm_request.response != nil,
+  stdio.println("limine revision {} hhdm {} memmap {}", base_revision[2] == 0, hhdm_request.response != nil,
     memmap_request.response != nil)
   result := arch.cpuid(0, 0)
-  io.println("cpuid leaves {} cr0 pe {} long {}", result.eax > 0, (arch.read_cr0() & 1) == 1,
+  stdio.println("cpuid leaves {} cr0 pe {} long {}", result.eax > 0, (arch.read_cr0() & 1) == 1,
     (arch.rdmsr(0xc0000080) & 0x400) != 0)
   arena := mem.arena_alloc(64 * 1024)
   bytes := mem.push_bytes(arena, 16)
   bytes[0] = 7
-  io.println("arena {} cs {x}", bytes[0], arch.read_cs())
+  stdio.println("arena {} cs {x}", bytes[0], arch.read_cs())
   install_idt()
   arch.int3()
   arch.int3()
-  io.println("interrupts {} vector {} segment {}", interrupts, last_vector, same_segment)
+  stdio.println("interrupts {} vector {} segment {}", interrupts, last_vector, same_segment)
   exit(0)
 }

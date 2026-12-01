@@ -18,8 +18,36 @@ pub struct Ring<T> {
 pub fn init<T>(state: *Ring<T>, backing: []T) {
   state.* = Ring<T>{ data: backing }
 }
+
+// Returns an empty ring over backing.
+pub fn make<T>(backing: []T) Ring<T> {
+  return Ring<T>{ data: backing }
+}
+
 pub fn count<T>(state: *const Ring<T>) usize {
   return state.length
+}
+
+pub fn len<T>(state: *const Ring<T>) usize {
+  return state.length
+}
+
+pub fn capacity<T>(state: *const Ring<T>) usize {
+  return state.data.len
+}
+
+pub fn is_empty<T>(state: *const Ring<T>) bool {
+  return state.length == 0
+}
+
+pub fn is_full<T>(state: *const Ring<T>) bool {
+  return state.length == state.data.len
+}
+
+// Empties the ring while keeping its backing storage.
+pub fn clear<T>(state: *Ring<T>) {
+  state.read = 0
+  state.length = 0
 }
 
 // A full ring fails and keeps its values.
@@ -29,12 +57,16 @@ pub fn push<T>(state: *Ring<T>, value: T) ! {
   state.length += 1
 }
 
-// The oldest value, or the zero value when the ring is empty. Check length
-// first where empty is possible.
-pub fn pop<T>(state: *Ring<T>) T {
-  result: T
-  if state.length == 0 { return result }
-  result = state.data[state.read]
+// The oldest value without removing it, or fails when the ring is empty.
+pub fn peek<T>(state: *const Ring<T>) T! {
+  if state.length == 0 { fail }
+  return state.data[state.read]
+}
+
+// Removes and returns the oldest value, or fails when the ring is empty.
+pub fn pop<T>(state: *Ring<T>) T! {
+  if state.length == 0 { fail }
+  result := state.data[state.read]
   state.read = (state.read + 1) % state.data.len
   state.length -= 1
   return result

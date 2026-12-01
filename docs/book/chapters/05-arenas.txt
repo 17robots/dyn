@@ -9,7 +9,7 @@ Built on examples/04-journal, an interactive note keeper with undo.
 - nothing allocates behind your back: a function that needs memory takes an arena
 
 ```dyn
-use "heap/io"
+use "std/console"
 use "heap/mem"
 use "heap/strings"
 
@@ -25,7 +25,7 @@ fn main() {
     notes[i] = strings.clone(keep, draft)
     mem.arena_rewind(scratch, mark)
   }
-  io.println("{}, {}, {}", notes[0], notes[1], notes[2])
+  console.println("{}, {}, {}", notes[0], notes[1], notes[2])
 }
 ```
 

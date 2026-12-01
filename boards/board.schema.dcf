@@ -8,7 +8,7 @@
 /// The --target the board builds for. A --target given on the command line must
 /// agree.
 target: riscv64-none | riscv32-none | riscv32-none-soft |
-  thumbv7em-none | thumbv7em-none-soft | x86_64-none | aarch64-none required
+  thumbv7em-none | thumbv7em-none-soft | x86_64-none | aarch64-none
 
 /// The RISC-V mode the image runs in: machine (entered with -bios none) or
 /// supervisor (under SBI firmware such as OpenSBI). Selects the runtime's CSRs,
@@ -39,25 +39,25 @@ entry: string = _start
 memory: [{
   /// Referred to by image, stack, heap and sections. The linker defines
   /// __dyn_region_<name>_start and __dyn_region_<name>_end.
-  name: string required min 1
+  name: string min 1
   /// First address.
-  origin: u64 required
+  origin: u64
   /// Size in bytes.
-  length: u64 required min 1
+  length: u64 min 1
   /// Some of r, w and x: what the region allows. Code needs x, data and the
   /// stack need w.
   access: string = rwx
-}] required min 1
+}] min 1
 
 /// Where the program itself (code, constants, data, .bss) is linked.
 image: {
   /// The memory region the image starts in.
-  region: string required
+  region: string
   /// Load and link address; the region's origin when absent.
-  address: u64
+  address?: u64
   /// A separate region for writable data and .bss (a flash board). Initial data
   /// is stored in the image region and copied by the start runtime.
-  data_region: string
+  data_region?: string
   /// elf: the output is the ELF image. efi (x86_64-none): the output is a PE32+
   /// EFI application that UEFI firmware loads and relocates anywhere; the
   /// firmware enters entry, an export fn taking the image handle and the system
@@ -69,30 +69,30 @@ image: {
   /// 1 GiB boundary below it. The ELF is written beside it as OUTPUT.elf for
   /// debuggers.
   format: elf | linux | efi = elf
-} required
+}
 
 /// The initial stack: the start runtime's sp, and the bound every stack check
 /// compares with.
 stack: {
   /// The stack takes the top size bytes of this region. Absent: it is reserved
   /// in the image's .bss, which the loader zero-fills.
-  region: string
+  region?: string
   /// Bytes. The check keeps 4096 of them as headroom for runtime routines.
-  size: u64 required min 8192
+  size: u64 min 8192
   /// global: generated code checks sp against the one dyn_stack_limit word
   /// (core/embedded/stack moves it). off: no stack checks; use guard pages.
   check: global | off = global
-} required
+}
 
 /// The memory heap/mem arenas take, between __dyn_heap_start and
 /// __dyn_heap_end. Absent: no arena memory (arena creation fails).
-heap: {
+heap?: {
   /// Absent: size bytes reserved in the image's .bss. Present: the region's
   /// free part, after the image and below the stack when they share it.
-  region: string
+  region?: string
   /// Bytes; required without region. With a region, at most this much; absent,
   /// all of the free part.
-  size: u64
+  size?: u64
   /// true: the memory found at boot instead of a link-time range (no region or
   /// size): on RISC-V the largest RAM range of the firmware's devicetree
   /// (dyn_boot_dtb) that the image, the stack, the devicetree and reserved
@@ -103,11 +103,11 @@ heap: {
 
 /// Output sections for the program's own globals, in this order, each in its
 /// own segment.
-sections: [{
+sections?: [{
   /// The output section, such as .limine_requests.
-  name: string required min 1
+  name: string min 1
   /// Absent: the image region.
-  region: string
+  region?: string
   /// Alignment of the section start, a power of two.
   align: u64 = 1 min 1
   /// In the image's region: after the image's own sections, or before them at
@@ -117,8 +117,8 @@ sections: [{
   /// Dyn globals, in this order: a name in the main module ("requests_start"),
   /// else the module's path and the name ("./drivers/uart.buffer",
   /// "core/embedded/stack.limit"). Placed globals are kept even when unused.
-  globals: [string min 1]
+  globals?: [string min 1]
   /// Reserved: placing export fn functions is not supported yet; naming any is
   /// an error.
-  functions: [string min 1]
+  functions?: [string min 1]
 }]

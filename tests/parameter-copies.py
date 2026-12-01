@@ -15,7 +15,7 @@ import private_display  # hides the desktop display; see tests/private_display.p
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 
 struct Big { a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64 }
 
@@ -70,7 +70,7 @@ fn main() {
   cells: [6]i64 = [1, 2, 3, 4, 5, 6]
   grid_total := grid(cells)
   grid_changed := grid_scribble(cells)
-  io.println("{} {} {} {} {} {} {} {} {} {}", first, changed, after, both, recursive, recursive_changed,
+  console.println("{} {} {} {} {} {} {} {} {} {}", first, changed, after, both, recursive, recursive_changed,
     v.a, grid_total, grid_changed, cells[0])
 }
 '''

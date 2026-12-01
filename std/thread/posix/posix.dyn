@@ -7,7 +7,7 @@
 // when threads call into C libraries.
 #target(family: unix)
 
-use io "heap/io"
+use io "core/io"
 use mem "heap/mem"
 use threading "std/thread"
 

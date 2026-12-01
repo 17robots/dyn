@@ -2,7 +2,7 @@
 
 | Need | Use | Moves items | Allocates on add |
 | --- | --- | --- | --- |
-| Bytes or text | `heap/bytes/builder` | Yes, when it grows | Yes |
+| Bytes or text | `strings.Builder` (`heap/strings`) | Yes, when it grows | Yes |
 | Everyday growing list | `array.Array<T>` (`heap/container/array`) | Yes, when it grows | Yes |
 | Long list with stable items | Chunk list | Never | One chunk at a time |
 | Links through your own nodes | Intrusive list or tree | Never | No |
@@ -13,21 +13,22 @@
 
 ## Byte/string builder
 
-`heap/bytes/builder` is a byte-oriented builder usable for UTF-8 strings without imposing
-text validation. `Builder{}` starts empty; `Builder{ storage: bytes }` uses borrowed stack
-or arena storage first. It never stores an allocator or obtains heap memory implicitly.
-For fixed storage that must never grow, write into a `fmt.Buffer` instead.
+`strings.Builder` in `heap/strings` is a byte-oriented builder usable for UTF-8 strings
+without imposing text validation. `strings.Builder{}` starts empty; `strings.make_builder(arena, cap)`
+preallocates; `strings.Builder{ storage: bytes }` uses borrowed stack or arena storage first.
+It never stores an allocator or obtains heap memory implicitly. For fixed storage that must
+never grow, write into a `fmt.Buffer` instead.
 
 ```dyn
-use "heap/bytes/builder"
 use "heap/mem"
+use "heap/strings"
 
 fn main() {
   storage: [256]u8
   arena := mem.arena_from_buffer(storage[..])
-  text := builder.Builder{}
-  builder.append(arena, &text, "hello")
-  _ = builder.bytes(&text)
+  text := strings.Builder{}
+  strings.append(arena, &text, "hello")
+  _ = strings.bytes(&text)
 }
 ```
 

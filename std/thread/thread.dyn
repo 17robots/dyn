@@ -1,6 +1,6 @@
 #target(kernel: linux)
 
-use io "heap/io"
+use io "core/io"
 use "std/os/linux/sys"
 use os "std/os/linux"
 use atomic "core/sync/atomic"

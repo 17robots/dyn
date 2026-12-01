@@ -1,11 +1,13 @@
-// A case on text takes string literal patterns and needs a _ arm.
+// A case on text takes string literal or const string patterns and needs a _ arm.
 const Go: []const u8 = "go"
 
 fn main() {
   word := "a"
+  other := "b"
   case word { // error: a text case needs a _ arm
     "a" => { }
     "a" => { } // error: duplicate case pattern
-    Go => { } // error: must be a string literal
+    Go => { }
+    other => { } // error: must be a string literal
   }
 }

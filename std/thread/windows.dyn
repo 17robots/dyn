@@ -1,6 +1,6 @@
 #target(kernel: windows)
 
-use io "heap/io"
+use io "core/io"
 use win "std/os/windows"
 
 pub struct Thread { native: win.Thread }

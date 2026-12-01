@@ -10,7 +10,7 @@ Built on examples/05-calc, a calculator with variables.
 - a parser's failure names where it stopped
 
 ```dyn
-use "heap/io"
+use "std/console"
 use "heap/mem"
 
 struct Pair {
@@ -43,7 +43,7 @@ fn main() {
   defer mem.arena_release(arena)
   sum := mem.push<Expr>(arena)
   sum.* = .Add(Pair{ left: number(arena, 40), right: number(arena, 2) })
-  io.println("40 + 2 = {}", eval(sum))
+  console.println("40 + 2 = {}", eval(sum))
 }
 ```
 

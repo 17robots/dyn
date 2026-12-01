@@ -1,20 +1,21 @@
 #target(family: unix)
+use "core/io"
 
 // Standard streams on Linux and macOS, through raw read and write; the
 // kernel files supply sys and native_err. The syscall shim returns a
 // negative errno, including EINTR (-4).
 // Borrow the process standard descriptors; callers do not own or close them.
-pub fn stdin() Reader {
-  return Reader{ data: nil, read: stdin_stream }
+pub fn stdin() io.Reader {
+  return io.Reader{ data: nil, read: stdin_stream }
 }
-pub fn stdout() Writer {
-  return Writer{ data: nil, write: stdout_stream }
+pub fn stdout() io.Writer {
+  return io.Writer{ data: nil, write: stdout_stream }
 }
-pub fn stderr() Writer {
-  return Writer{ data: nil, write: stderr_stream }
+pub fn stderr() io.Writer {
+  return io.Writer{ data: nil, write: stderr_stream }
 }
 
-fn stdin_stream(_data: rawptr, destination: []u8) usize!IoErr {
+fn stdin_stream(_data: rawptr, destination: []u8) usize!io.IoErr {
   if destination.len == 0 { return 0 }
   value := sys.syscall3(sys.Read, 0, &destination[0], destination.len)
   for value == -4 {
@@ -25,7 +26,7 @@ fn stdin_stream(_data: rawptr, destination: []u8) usize!IoErr {
 }
 
 // Partial progress before an error is lost: the call fails.
-fn write_descriptor(descriptor: isize, source: []const u8) usize!IoErr {
+fn write_descriptor(descriptor: isize, source: []const u8) usize!io.IoErr {
   written: usize = 0
   for written < source.len {
     value := sys.syscall3(sys.Write, descriptor, &source[written], source.len - written)
@@ -40,9 +41,9 @@ fn write_descriptor(descriptor: isize, source: []const u8) usize!IoErr {
   }
   return written
 }
-fn stdout_stream(_data: rawptr, source: []const u8) usize!IoErr {
+fn stdout_stream(_data: rawptr, source: []const u8) usize!io.IoErr {
   return try write_descriptor(1, source)
 }
-fn stderr_stream(_data: rawptr, source: []const u8) usize!IoErr {
+fn stderr_stream(_data: rawptr, source: []const u8) usize!io.IoErr {
   return try write_descriptor(2, source)
 }

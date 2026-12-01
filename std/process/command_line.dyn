@@ -1,5 +1,5 @@
 use mem "heap/mem"
-use io "heap/io"
+use io "core/io"
 use utf8 "core/unicode/utf8"
 use utf16 "core/unicode/utf16"
 // Command-line text: quoting arguments for a POSIX shell and for a Windows

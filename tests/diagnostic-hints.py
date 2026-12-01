@@ -10,15 +10,15 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 CASES = (
     ('use "heap/strings"\n\nfn main() {\n  _ = strings.formatt\n}\n', "'strings' has no pub member 'formatt'; did you mean 'strings.format'?"),
-    ('use "heap/fmt"\n\nfn main() {\n  _ = fmt.Bufer{}\n}\n', "did you mean 'fmt.Buffer'?"),
-    ('use "heap/fmt"\n\nfn main() {\n  _ = fmt.zzzzzzzz\n}\n', "'fmt' has no pub member 'zzzzzzzz'\n"),
-    ('use "heap/fmt"\n\nfn main() {\n  _ = fmt.f64_decimal_into\n}\n', "'fmt.f64_decimal_into' is not pub"),
-    ('import io\n\nfn main() {\n}\n', 'Dyn imports a module with use, as in use "heap/io"'),
+    ('use "core/fmt"\n\nfn main() {\n  _ = fmt.Bufer{}\n}\n', "did you mean 'fmt.Buffer'?"),
+    ('use "core/fmt"\n\nfn main() {\n  _ = fmt.zzzzzzzz\n}\n', "'fmt' has no pub member 'zzzzzzzz'\n"),
+    ('use "core/fmt"\n\nfn main() {\n  _ = fmt.put_f64\n}\n', "'fmt.put_f64' is not pub"),
+    ('import io\n\nfn main() {\n}\n', 'Dyn imports a module with use, as in use "std/console"'),
     ('fn main() {\n  sizes := [3]usize{ 1, 2, 3 }\n  _ = sizes\n}\n', 'write an array literal as [a, b, c] and give the type to the name'),
     ('use "std/fs"\nuse "heap/mem"\n\nfn main() {\n  a := mem.arena_alloc(0)\n'
      '  _ = fs.list_entries(a, ".")\n}\n', "'fs' has no pub member 'list_entries'; related: fs.list"),
     ('use "std/fs"\n\nfn main() {\n  fs.create_dir_all("x") catch {}\n}\n',
-     "'fs' has no pub member 'create_dir_all': Dyn calls it fs.make_directory(path)"),
+     "'fs' has no pub member 'create_dir_all': Dyn calls it fs.make_directory_all(path)"),
     ('use "heap/strings"\n\nfn main() {\n  _ = strings.equal("a", "b")\n}\n',
      "'strings.equal' moved to core/bytes: write bytes.equal\n"
      " 4 |   _ = strings.equal(\"a\", \"b\")\n   |       ^~~~~~~~~~~~~\n"

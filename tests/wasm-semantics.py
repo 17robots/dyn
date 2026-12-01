@@ -67,7 +67,7 @@ const bytes = require('node:fs').readFileSync(process.argv[1]);
 # be emitted against those rebuilt tables. Keep an indirect global initializer
 # and callback call live as well, so function/table indices are checked at runtime.
 WASI_SOURCE = r'''use "core/enums"
-use "heap/io"
+use "std/console"
 struct Point { x: i64, y: i64 }
 points: [32]Point
 fn step(p: Point, d: Point) Point {
@@ -89,7 +89,7 @@ fn main() {
   }
   total: i64 = 0
   for p in points { total += p.x + p.y }
-  io.println("{}", total + twice(callback, 10))
+  console.println("{}", total + twice(callback, 10))
 }
 '''
 WASI_JS = r'''

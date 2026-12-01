@@ -27,20 +27,21 @@ def run(*args, **kwargs):
 with tempfile.TemporaryDirectory(prefix='dyn-standard-streams-') as temporary:
     root = Path(temporary)
     project = root/'streams'; project.mkdir()
-    (project/'main.dyn').write_text('''use "heap/io"
-use "heap/bufio"
+    (project/'main.dyn').write_text('''use "core/io"
+use "std/console"
+use "core/bufio"
 use "std/time"
 fn main() {
   clock := time.monotonic_now()
   _ = clock
   scratch: [64]u8
-  input := bufio.reader(io.stdin(), scratch[..])
+  input := bufio.reader(console.stdin(), scratch[..])
   for {
     line := bufio.read_line(&input) catch { #panic("input failed") }
     if input.ended { break }
-    io.println_to(io.stdout(), "[{}]", line) catch { #panic("output failed") }
+    io.println_to(console.stdout(), "[{}]", line) catch { #panic("output failed") }
   }
-  io.write(io.stderr(), "done\\n") catch { #panic("stderr failed") }
+  io.write(console.stderr(), "done\\n") catch { #panic("stderr failed") }
 }
 ''')
     for options in ([], ['--release']):
@@ -58,13 +59,14 @@ fn main() {
             result = run(executable, stdin=handle)
         assert (result.stdout, result.stderr) == (b'[from file]\n', b'done\n')
     errors = root/'errors'; errors.mkdir()
-    (errors/'main.dyn').write_text('''use "heap/io"
+    (errors/'main.dyn').write_text('''use "core/io"
+use "std/console"
 fn read_fails(destination: []u8) bool {
-  _ = io.read(io.stdin(), destination) catch { return true }
+  _ = io.read(console.stdin(), destination) catch { return true }
   return false
 }
 fn write_fails() bool {
-  output := io.stdout()
+  output := console.stdout()
   _ = output.write(output.data, "x") catch { return true }
   return false
 }
@@ -73,7 +75,7 @@ fn main() {
   if !read_fails(bytes[..]) { #panic("missing read error") }
   if !write_fails() { #panic("missing write error") }
   if read_fails(bytes[..0]) { #panic("empty read") }
-  io.eprint("errors handled\\n")
+  console.eprint("errors handled\\n")
 }
 ''')
     failure_program = root/('errors.exe' if os.name == 'nt' else 'errors-program')
@@ -113,7 +115,7 @@ fn check_descriptors() {
                 assert (result.stdout, result.stderr) == (b'[wasi]\n[last]\n', b'done\n')
                 print('PASS WASI standard-stream execution')
     project = root/'portable'; project.mkdir()
-    (project/'main.dyn').write_text('''use "heap/io"
+    (project/'main.dyn').write_text('''use "core/io"
 use "std/time"
 fn main() {
   date := time.parse_iso8601("2024-02-29T12:34:56Z") catch { #panic("date failed") }

@@ -1,6 +1,6 @@
 #target(kernel: windows)
 use mem "heap/mem"
-use io "heap/io"
+use io "core/io"
 use sync "std/sync"
 use process "std/process"
 use dynlib "std/dynlib"

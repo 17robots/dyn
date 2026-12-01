@@ -23,7 +23,7 @@ FIXTURES = {
     'stb': r'''use atlas "vendor/stb/rect_pack"
 use image "vendor/stb/image_resize"
 use "heap/mem"
-use "heap/io"
+use "std/console"
 fn resize_fails(scratch: *mem.Arena, source: []const u8, width: usize, destination: []u8, out_width: usize) bool {
   image.resize(scratch, source, width, 2, destination, out_width, out_width, 4, false) catch { return true }
   return false
@@ -88,7 +88,7 @@ fn main() {
   if mem.arena_mark(backing) != mark {
     #panic("scratch leak")
   }
-  io.println("stb atlas and resize passed")
+  console.println("stb atlas and resize passed")
 }
 ''',
     'microui-sdl3': r'''use ui "vendor/microui"
@@ -96,7 +96,7 @@ use sdl "vendor/sdl3"
 use backend "vendor/sdl3/microui"
 use "heap/mem"
 use "std/os/linux"
-use io "heap/io"
+use "std/console"
 use "heap/strings"
 use "core/bytes"
 use "std/time"
@@ -165,13 +165,13 @@ fn main() {
   if smoke && !clicked {
     #panic("UI mouse click not delivered")
   }
-  io.println("microui SDL rendering passed")
+  console.println("microui SDL rendering passed")
 }
 ''',
     'audio-playback': r'''use audio "vendor/miniaudio"
 use "heap/mem"
 use "std/os/linux"
-use io "heap/io"
+use "std/console"
 use "heap/strings"
 use "core/bytes"
 use "std/time"
@@ -233,11 +233,11 @@ fn main() {
   if !closed {
     #panic("closed sound accepted")
   }
-  io.println("audio playback completion passed")
+  console.println("audio playback completion passed")
 }
 ''',
     'lz4': r'''use "vendor/lz4"
-use io "heap/io"
+use "std/console"
 use "core/bytes"
 fn rejected(compress: bool, destination: []u8, source: []const u8) bool {
   if compress {
@@ -274,11 +274,11 @@ fn main() {
   if lz4.compress_bound(lz4.MaxInput + 1) != 0 {
     #panic("oversized input accepted")
   }
-  io.println("LZ4 bounded roundtrip passed")
+  console.println("LZ4 bounded roundtrip passed")
 }
 ''',
     'cgltf': r'''use "vendor/cgltf"
-use io "heap/io"
+use "std/console"
 use "core/bytes"
 use "heap/mem"
 use "std/fs"
@@ -387,11 +387,11 @@ fn main() {
       #panic("GLB accessor")
     }
   }
-  io.println("cgltf embedded accessor passed")
+  console.println("cgltf embedded accessor passed")
 }
 ''',
     'box2d': r'''use physics "vendor/box2d"
-use "heap/io"
+use "std/console"
 fn stale(body: physics.Body) bool {
   _ = physics.position(body) catch { return true }
   return false
@@ -478,12 +478,13 @@ fn main() {
     #panic("stale body ID")
   }
   physics.body_destroy(falling)
-  io.println("Box2D falling box passed")
+  console.println("Box2D falling box passed")
 }
 ''',
     'microui': r'''use ui "vendor/microui"
 use "heap/mem"
-use io "heap/io"
+use io "core/io"
+use "std/console"
 use "core/bytes"
 fn rejected(step: fn(ui.Context) !io.IoErr, context: ui.Context) bool {
   step(context) catch { return true }
@@ -541,12 +542,12 @@ fn main() {
     }
     frame += 1
   }
-  io.println("microui arena draw commands passed")
+  console.println("microui arena draw commands passed")
 }
 ''',
     'enet': r'''use "vendor/enet"
 use "std/time"
-use io "heap/io"
+use "std/console"
 use "core/bytes"
 fn client_fails(peers: usize, channels: usize) bool {
   host := enet.client_channels_owned(peers, channels) catch { return true }
@@ -633,14 +634,14 @@ fn main() {
   if !server_closed || !client_closed {
     #panic("disconnect deadline")
   }
-  io.println("ENet reliable loopback passed")
+  console.println("ENet reliable loopback passed")
 }
 ''',
     'miniaudio': r'''use audio "vendor/miniaudio"
 use "heap/mem"
 use "std/os/linux"
 use "std/fs"
-use "heap/io"
+use "std/console"
 use "std/time"
 fn read_fails(decoder: rawptr, output: []f32) bool {
   _ = audio.decoder_read(decoder, output) catch { return true }
@@ -707,14 +708,14 @@ fn main() {
   if !heard {
     #panic("engine produced no audio")
   }
-  io.println("miniaudio decode and offline mixing passed")
+  console.println("miniaudio decode and offline mixing passed")
 }
 ''',
     'sdl3-mixer': r'''use "vendor/sdl3/mixer"
 use "heap/mem"
 use "std/os/linux"
 use "std/fs"
-use "heap/io"
+use "std/console"
 fn generate_fails(engine: mixer.Mixer, samples: []f32) bool {
   _ = mixer.generate(engine, samples) catch { return true }
   return false
@@ -774,7 +775,7 @@ fn main() {
   }
   device := mixer.create_device_owned() catch { #panic("unexpected failure") }
   defer mixer.destroy_owned(device)
-  io.println("SDL_mixer offline playback passed")
+  console.println("SDL_mixer offline playback passed")
 }
 ''',
 }

@@ -17,7 +17,7 @@ if sys.platform != 'linux' or not setting.exists() or '[always]' not in setting.
 
 SOURCE = r'''use "std/fiber"
 use "std/fs"
-use "heap/io"
+use "std/console"
 use "heap/mem"
 use "core/parse"
 
@@ -62,9 +62,9 @@ fn main() {
   }
   if w.count != 32 { #panic("count") }
   if grown < 1024 {
-    io.println("sparse")
+    console.println("sparse")
   } else {
-    io.println("{} KiB resident for 16 fibers", grown)
+    console.println("{} KiB resident for 16 fibers", grown)
   }
 }
 '''

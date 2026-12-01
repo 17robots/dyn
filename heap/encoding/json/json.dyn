@@ -1,6 +1,6 @@
 use parse "core/parse"
 use "heap/mem"
-use "heap/io"
+use "core/io"
 use "core/bytes"
 use "core/encoding/json/scan"
 use "core/slice"

@@ -1,4 +1,4 @@
-use "heap/io"
+use "std/console"
 
 enum Color {
   Red,
@@ -22,8 +22,8 @@ fn main() {
   count: u32 = 42
   delta: i64 = -7
   name := "probe"
-  io.println("{} {} {} {} {} {}", color, level, count, delta, name, true)
-  io.println("{x}", count)
+  console.println("{} {} {} {} {} {}", color, level, count, delta, name, true)
+  console.println("{x}", count)
   big: u64 = 0x0123456789abcdef
-  io.println("{} {} {}", big / divisor, big % divisor, big * divisor)
+  console.println("{} {} {}", big / divisor, big % divisor, big * divisor)
 }

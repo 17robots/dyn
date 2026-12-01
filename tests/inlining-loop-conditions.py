@@ -13,7 +13,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 
 checks: u64
 
@@ -54,8 +54,8 @@ fn nested(n: u64) u64 {
 }
 
 fn main() {
-  io.println("{} {}", count(1000), count(1000000))
-  io.println("{} {}", nested(30), checks)
+  console.println("{} {}", count(1000), count(1000000))
+  console.println("{} {}", nested(30), checks)
 }
 '''
 EXPECTED = '48049 4285685715\n2255 496\n'

@@ -53,9 +53,9 @@ cases = [
     ('conflicting_alias', 4, packet(1, [rr(owner, 5, name('one.test')), rr(owner, 5, name('two.test'))]), None, question_end + len(rr(owner, 5, name('one.test')))),
 ]
 source = '''use dns "std/net/dns"
-use io "heap/io"
+use io "core/io"
 use mem "heap/mem"
-use errors "heap/io"
+use errors "core/io"
 use "std/net/socket"
 fn require(ok: bool) { if !ok { #panic("DNS result contract") } }
 // The kinds of failure these fixtures meet; Ok when a call worked.

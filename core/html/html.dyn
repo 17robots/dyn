@@ -6,8 +6,8 @@
 // does not make text safe inside <script>, <style>, URLs or unquoted
 // attributes; those need context-specific encoding.
 use "core/encoding/binary"
-use fmt "heap/fmt"
-use io "heap/io"
+use fmt "core/fmt"
+use io "core/io"
 
 // Each byte's escaped form as a little-endian word, with its length in the
 // top byte: the byte itself for ordinary bytes, an entity for & < > " '.

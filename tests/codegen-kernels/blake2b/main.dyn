@@ -1,6 +1,6 @@
 // BLAKE2b-512 over 128 MiB in 64 KiB pieces.
 use "core/crypto/blake2b"
-use "heap/io"
+use "std/console"
 
 fn main() {
   data: [65536]u8
@@ -11,5 +11,5 @@ fn main() {
     _ = blake2b.sum(digest[..], data[..])
     check += #cast(u64, digest[0])
   }
-  io.println("{}", check)
+  console.println("{}", check)
 }

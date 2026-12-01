@@ -1,5 +1,5 @@
 // parse.u64_decimal and parse.i64_decimal edges: limits, overflow, offsets.
-use "heap/io"
+use "std/console"
 use "core/parse"
 
 fn check(ok: bool, label: []const u8) {
@@ -44,5 +44,5 @@ fn main() {
   check(too_large(i64_failure("9223372036854775808")), "i64 over")
   check(parse.offset(i64_failure("-")) == 1, "dash")
   check(i64("-42") == -42, "neg")
-  io.println("ok")
+  console.println("ok")
 }

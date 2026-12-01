@@ -32,7 +32,7 @@ b = mod('bare-ssa')
 soft = mod('bare-ssa-soft')
 
 OBJDUMP = shlex.split(os.environ.get('LLVM_OBJDUMP', 'llvm-objdump'))
-src='use "heap/io"\n';c='#include <stdarg.h>\ntypedef unsigned W; typedef unsigned long long U;\nW cpacr(void){\n#ifdef __arm__\nreturn *(volatile W*)0xe000ed88;\n#else\nreturn 0;\n#endif\n}\nU bits(double x){union{double f;U u;}v={x};return v.u;}\nW bitsf(float x){union{float f;W u;}v={x};return v.u;}\n'
+src='use "core/io"\nuse "std/console"\n';c='#include <stdarg.h>\ntypedef unsigned W; typedef unsigned long long U;\nW cpacr(void){\n#ifdef __arm__\nreturn *(volatile W*)0xe000ed88;\n#else\nreturn 0;\n#endif\n}\nU bits(double x){union{double f;U u;}v={x};return v.u;}\nW bitsf(float x){union{float f;W u;}v={x};return v.u;}\n'
 names=[];checks=[]
 def fn(n,p,t,body):
  global src
@@ -100,7 +100,7 @@ fn('capsret','','u32','x:=capret(510,'+','.join(['1']*510)+')\nreturn #cast(u32,
 fn('capsretindirect','','u32','p:=capret\nx:=p(510,'+','.join(['1']*510)+')\nreturn #cast(u32,x.a)')
 c+='Large capret(W n,...){va_list ap;va_start(ap,n);W sum=0;for(W i=0;i<n;i++)sum+=va_arg(ap,int);va_end(ap);Large r={sum,2,3,4,5};return r;}\n'
 checks+=['capsret()!=510','capsretindirect()!=510']
-src+='extern fn cpacr() u32\nfn main(){'+''.join(f'if {ch} {{ #panic("case {i}") }}\n' for i,ch in enumerate(checks))+'io.print("VARARGS OK\\n") }\n'
+src+='extern fn cpacr() u32\nfn main(){'+''.join(f'if {ch} {{ #panic("case {i}") }}\n' for i,ch in enumerate(checks))+'console.print("VARARGS OK\\n") }\n'
 
 cases={
 'bool':'x:=true', 'rawptr':'x:=#cast(rawptr,0)', 'array':'x:[2]u32=[1,2]',

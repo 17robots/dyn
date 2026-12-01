@@ -1,7 +1,7 @@
 #target(family: unix, processes: yes)
 use mem "heap/mem"
 use c "heap/c"
-use io "heap/io"
+use io "core/io"
 
 // fork and exec, on Linux and macOS: an iOS app starts no processes, so
 // there spawn and StartOptions report that the target has none.

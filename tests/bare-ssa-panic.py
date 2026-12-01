@@ -41,7 +41,7 @@ b = module('bare-ssa')
 c = module('bare-ssa-checked')
 soft = module('bare-ssa-soft')
 helpers = module('bare-ssa-cases')
-SOURCE = r'''use "heap/io"
+SOURCE = r'''use "std/console"
 extern fn opaque() u32
 extern fn cpacr() u32
 pub fn literal() { #panic("hello") }
@@ -49,12 +49,12 @@ pub fn empty() { #panic("") }
 pub fn dynamic(s:[]const u8) { #panic(s) }
 pub fn sliced(s:[]const u8,a:usize,b:usize) { #panic(s[a..b]) }
 pub fn nul() { #panic("a\0b") }
-fn message() []const u8 { io.print("EVAL\n")
+fn message() []const u8 { console.print("EVAL\n")
 return "ordered" }
 pub fn ordered() { #panic(message()) }
-pub fn protected() { defer { io.print("CLEAN\n") }
+pub fn protected() { defer { console.print("CLEAN\n") }
 #panic(message()) }
-pub fn caller() { defer { io.print("OUTER\n") }
+pub fn caller() { defer { console.print("OUTER\n") }
 dynamic("called") }
 '''
 CASES = [

@@ -1,6 +1,6 @@
 #target(kernel: linux)
 use mem "heap/mem"
-use io "heap/io"
+use io "core/io"
 use fs "std/fs"
 use c "heap/c"
 use "std/os/linux/sys"

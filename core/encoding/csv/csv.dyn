@@ -4,7 +4,7 @@
 // InvalidInput and Capacity, and the reader's own failures pass through. A
 // scanner's ended turns true when next returns no field, at the end of the
 // input or after a failure; that field's text is empty.
-use "heap/io"
+use "core/io"
 use parse "core/parse"
 // final_returned is set once the input's last field has been returned; the
 // next call then sets ended.

@@ -12,7 +12,7 @@ import tomllib
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 CLI='''use toml "heap/encoding/toml"
-use io "heap/io"
+use "std/console"
 use mem "heap/mem"
 use parse "core/parse"
 use fs "std/fs"
@@ -26,12 +26,12 @@ fn main() {
  mark := mem.arena_mark(arena)
  root := toml.parse(arena,source) catch err {
   if mem.arena_mark(arena) != mark { #panic("rollback") }
-  io.println("ERR {}",parse.offset(err))
+  console.println("ERR {}",parse.offset(err))
   return
  }
  encoded := toml.encode(arena,root) catch { #panic("encode") }
  fs.write_all(args[2], encoded) catch { #panic("cannot write a file") }
- io.println("OK")
+ console.println("OK")
 }
 '''
 VALID=[b'',b'x=1\n',b'''title = "TOML Example"

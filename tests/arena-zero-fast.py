@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = r'''use "heap/mem"
 use "core/slice"
-use "heap/io"
+use "std/console"
 struct Padded { a: u8, b: usize, c: u8 }
 fn expect(ok: bool) { if !ok { #panic("arena zero contract") } }
 fn fill(bytes: []u8) { for *b in bytes { b.* = 171 } }
@@ -86,7 +86,7 @@ fn main() {
   fill(backing[..])
   slice.zero(backing[..])
   for b in backing { expect(b == 0) }
-  io.println("ARENA ZERO PASS")
+  console.println("ARENA ZERO PASS")
 }
 '''
 
@@ -127,13 +127,13 @@ def run(work):
     for failure in ('overflow', 'exhaustion'):
         count = '(~#cast(usize,0))/#sizeof(u64)+1' if failure == 'overflow' else '8'
         source = '''use mem "heap/mem"
-use "heap/io"
+use "std/console"
 use "core/panic"
 failure_backing:[mem.ArenaBufferOverhead+16]u8
 failure_arena:*mem.Arena
 fn report(message:[]const u8) {
  if failure_arena.offset!=mem.ArenaHeader+3 { #panic("typed array failure state") }
- io.println("FAILURE STATE PASS")
+ console.println("FAILURE STATE PASS")
 }
 fn main() {
  arena:=mem.arena_from_buffer(failure_backing[..])

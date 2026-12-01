@@ -1,4 +1,4 @@
-use "heap/io"
+use "std/console"
 use "heap/mem"
 
 const MaxDepth: i64 = 18
@@ -38,6 +38,6 @@ fn main() {
     }
     depth += 2
   }
-  io.println("{}", total)
+  console.println("{}", total)
   mem.arena_release(arena)
 }

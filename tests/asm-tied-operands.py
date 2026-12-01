@@ -36,7 +36,7 @@ def program(arch):
     else:
         reverse = f'#asm("{minus[0]}", x, b, x)'
     block = '\n'.join(f'    "{line}"' for line in two)
-    return f'''use "heap/io"
+    return f'''use "std/console"
 
 struct Pair {{ lo, hi: {w} }}
 
@@ -85,7 +85,7 @@ fn main() {{
   field(&p, 3)
   q: {w} = 100
   deref(&q, 7)
-  io.println("{{}} {{}} {{}} {{}} {{}} {{}} {{}}", tied(10, 2), reverse(4, 50), loop(5, 3), parameter(7, 8), p.lo, p.hi, q)
+  console.println("{{}} {{}} {{}} {{}} {{}} {{}} {{}}", tied(10, 2), reverse(4, 50), loop(5, 3), parameter(7, 8), p.lo, p.hi, q)
 }}
 '''
 

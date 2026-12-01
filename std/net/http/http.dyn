@@ -1,10 +1,10 @@
 use parse "core/parse"
-use io "heap/io"
+use io "core/io"
 use mem "heap/mem"
 use net "std/net"
 use bytes "core/bytes"
 use "core/encoding/binary"
-use fmt "heap/fmt"
+use fmt "core/fmt"
 use urls "heap/net/url"
 use clock "std/time"
 
@@ -199,17 +199,17 @@ fn shift_consumed(state: *Server) {
 
 fn request_parts(input: []const u8, head: HttpHead) Request {
   line_end := crlf_at(input[..head.header_length], 0)
-  first_space := bytes.find_byte(input[..line_end], ' ')
+  first_space := bytes.find_byte(input[..line_end], ' ') catch line_end
   second_space := line_end
   if first_space < line_end {
-    second_space = first_space + 1 + bytes.find_byte(input[first_space + 1..line_end], ' ')
+    second_space = first_space + 1 + (bytes.find_byte(input[first_space + 1..line_end], ' ') catch line_end - (first_space + 1))
   }
   if first_space == 0 || second_space <= first_space + 1 || second_space >= line_end {
     return Request{}
   }
   total := head.header_length + head.content_length
   target := input[first_space + 1..second_space]
-  question := bytes.find_byte(target, '?')
+  question := bytes.find_byte(target, '?') catch target.len
   query := target[..0]
   if question < target.len {
     query = target[question + 1..]

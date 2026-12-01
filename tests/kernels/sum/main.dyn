@@ -1,4 +1,4 @@
-use "heap/io"
+use "std/console"
 use "heap/mem"
 fn sum(xs: []i32) i32 {
   t: i32 = 0
@@ -18,5 +18,5 @@ fn main() {
     xs[r % 100000] += 1
     t += sum(xs)
   }
-  io.println("{}", t)
+  console.println("{}", t)
 }

@@ -16,7 +16,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 DEBUG = str(Path(os.environ.get('DYN_DEBUG', ROOT / 'build/dyn')).resolve())
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 use "core/encoding/binary"
 
 src_buf: [64]u8
@@ -41,7 +41,7 @@ fn main() {
   for i in 0..64 { src_buf[i] = #cast(u8, i * 7 + 3) }
   a := xor_words(64)
   b := binary.load_u64_le(dst_buf[16..24])
-  io.println("{} {}", a, b)
+  console.println("{} {}", a, b)
 }
 '''
 

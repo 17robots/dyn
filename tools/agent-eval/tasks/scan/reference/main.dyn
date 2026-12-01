@@ -1,7 +1,7 @@
 use "core/bytes"
 use "heap/encoding/json"
 use "std/fs"
-use "heap/io"
+use "std/console"
 use "heap/mem"
 use "core/parse"
 use "heap/path"
@@ -11,17 +11,17 @@ use "std/process"
 // failure prints one line that says why and returns false.
 fn port(arena: *mem.Arena, name: []const u8, file: []const u8, value: *i64) bool {
   text := fs.read_all(arena, file, mem.MiB) catch err {
-    io.eprintln("scan: {}: {}", name, err)
+    console.eprintln("scan: {}: {}", name, err)
     return false
   }
   root := json.parse(arena, text) catch err {
-    io.eprintln("scan: {}: invalid JSON at byte {}", name, parse.offset(err))
+    console.eprintln("scan: {}: invalid JSON at byte {}", name, parse.offset(err))
     return false
   }
   value.* = json.get<i64>(root, "port") catch err {
     case err {
-      .NotFound => { io.eprintln("scan: {}: \"port\" is missing", name) }
-      _ => { io.eprintln("scan: {}: \"port\" is not a whole number", name) }
+      .NotFound => { console.eprintln("scan: {}: \"port\" is missing", name) }
+      _ => { console.eprintln("scan: {}: \"port\" is not a whole number", name) }
     }
     return false
   }
@@ -31,14 +31,14 @@ fn port(arena: *mem.Arena, name: []const u8, file: []const u8, value: *i64) bool
 fn main() i32 {
   program := process.start()
   if program.args.len != 2 {
-    io.eprintln("scan: usage: scan DIR")
+    console.eprintln("scan: usage: scan DIR")
     return 1
   }
   directory := program.args[1]
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
   entries := fs.list(arena, directory) catch err {
-    io.eprintln("scan: {}: {}", directory, err)
+    console.eprintln("scan: {}: {}", directory, err)
     return 1
   }
   good: usize = 0
@@ -50,12 +50,12 @@ fn main() i32 {
     if !port(arena, entry.name, path.join(arena, directory, entry.name), &value) {
       bad += 1
     } else {
-      io.println("{} port={}", entry.name, value)
+      console.println("{} port={}", entry.name, value)
       good += 1
     }
     mem.arena_rewind(arena, mark)
   }
-  io.println("good {} bad {}", good, bad)
+  console.println("good {} bad {}", good, bad)
   if bad == 0 { return 0 }
   return 1
 }

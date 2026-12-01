@@ -72,8 +72,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-target-modules-') as directory:
     # (processes: yes) on iOS. One error per module names the member, the
     # targets and the build's target, not "no pub member".
     for name, text, target, expected in (
-            ('browser', 'use io "heap/io"\n\nexport fn go "go"() {\n  io.println("x")\n  io.eprintln("y")\n}\n',
-             'wasm32-browser', "'io.println' is for wasm32-wasi, x86_64-linux, "),
+            ('browser', 'use "std/console"\n\nexport fn go "go"() {\n  console.println("x")\n  console.eprintln("y")\n}\n',
+             'wasm32-browser', "std/console is for wasm32-wasi, x86_64-linux, "),
             ('ios', 'use process "std/process"\n\nfn main() {\n  program := process.start()\n'
              '  argv: [1][]const u8 = ["true"]\n'
              '  c := process.spawn(program.arena, "true", argv[..], process.Options{}) catch { return }\n'

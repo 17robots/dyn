@@ -15,7 +15,7 @@ LIMIT = 1844674407370955161
 INPUTS = ('', '0', '9', '1844674407370955160', '1844674407370955161',
           '1844674407370955165', '18446744073709551615',
           '18446744073709551616', '999999999999999999999999999')
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 pub fn guarded(s:[]const u8) u64 {
   value:u64=0
   for digit in s {
@@ -29,7 +29,7 @@ pub fn guarded(s:[]const u8) u64 {
 callback:fn([]const u8) u64=guarded
 fn main() {
 CHECKS
-  io.print("CONSTANT PASS\\n")
+  console.print("CONSTANT PASS\\n")
 }
 '''
 

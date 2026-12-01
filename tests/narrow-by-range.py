@@ -9,7 +9,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 
 const Mask := 0x3f
 
@@ -34,7 +34,7 @@ fn main() {
   g: u8 = x & Mask
   h := Out{ low: x & 0xff, top: x >> 56, mid: x >> 48, small: x & 0x7f }
   a += x & 0xf
-  io.println("{} {} {} {} {} {} {} {} {} {}", a, b, c, d, f, g, byte_of(x, 1), h.top, h.small, take(x >> 60))
+  console.println("{} {} {} {} {} {} {} {} {} {}", a, b, c, d, f, g, byte_of(x, 1), h.top, h.small, take(x >> 60))
 }
 '''
 EXPECTED = '144 17 30600 287454020 251 8 119 17 8 1\n'
@@ -57,9 +57,9 @@ with tempfile.TemporaryDirectory(prefix='dyn-narrow-by-range-') as temporary:
         checked = subprocess.run([DYN, 'check', str(bad)], capture_output=True, text=True, timeout=60)
         assert checked.returncode != 0 and 'mismatch' in checked.stderr, (line, checked.stderr)
     (work / 'casts').mkdir()
-    (work / 'casts' / 'main.dyn').write_text('use "heap/io"\n\nfn main() {\n  x: u64 = 300\n'
+    (work / 'casts' / 'main.dyn').write_text('use "std/console"\n\nfn main() {\n  x: u64 = 300\n'
                                              '  a: u8 = #cast(u8, x & 0xff)\n  b: u8 = #cast(u8, x >> 8)\n'
-                                             '  io.println("{} {}", a, b)\n}\n')
+                                             '  console.println("{} {}", a, b)\n}\n')
     vetted = subprocess.run([DYN, 'vet', str(work / 'casts')], capture_output=True, text=True, timeout=60)
     assert vetted.stderr.count('cast is implicit here') == 1 and 'main.dyn:5:' in vetted.stderr, vetted.stderr
 print('PASS narrowing by range: & constant and unsigned >> constant convert when they fit; nothing else does; vet flags the casts')

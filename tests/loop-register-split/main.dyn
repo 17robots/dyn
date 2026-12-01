@@ -1,4 +1,4 @@
-use "heap/io"
+use "std/console"
 
 fn opaque(x: u64) u64 {
   return x ^ 0
@@ -179,9 +179,9 @@ fn main() {
   ]
   hash: u64 = 0
   walk(tree[..], 0, &hash)
-  io.println("{}", hash)
-  io.println("{} {}", halves(3, 5000), halves(11, 0))
-  io.println("{} {} {}", through(5, 10000, 1000004), through(9, 10000, 17), through(1, 0, 0))
-  io.println("{} {}", mix(3, 1000), mix(77, 0))
-  io.println("{}", #cast(i64, wave(1.5, 1000)))
+  console.println("{}", hash)
+  console.println("{} {}", halves(3, 5000), halves(11, 0))
+  console.println("{} {} {}", through(5, 10000, 1000004), through(9, 10000, 17), through(1, 0, 0))
+  console.println("{} {}", mix(3, 1000), mix(77, 0))
+  console.println("{}", #cast(i64, wave(1.5, 1000)))
 }

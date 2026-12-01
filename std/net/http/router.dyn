@@ -141,8 +141,8 @@ fn match_captures(pattern: []const u8, path: []const u8, captures: []Header) isi
       q += 1
       continue
     }
-    name_end := p + bytes.find_byte(pattern[p..], '/')
-    value_end := q + bytes.find_byte(path[q..], '/')
+    name_end := p + (bytes.find_byte(pattern[p..], '/') catch pattern.len - p)
+    value_end := q + (bytes.find_byte(path[q..], '/') catch path.len - q)
     if value_end == q || count >= captures.len { return -1 }
     captures[count] = Header{ name: pattern[p + 1..name_end], value: path[q..value_end] }
     count += 1

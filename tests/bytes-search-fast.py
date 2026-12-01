@@ -23,12 +23,12 @@ fn scalar(h: []const u8, n: []const u8) usize {
 }
 fn verify(h: []const u8, n: []const u8) {
   at:=scalar(h,n)
-  expect(bytes.find(h,n)==at)
+  expect((bytes.find(h,n) catch h.len)==at)
   expect(bytes.contains(h,n)==(n.len==0 || at<h.len))
 }
 fn main() {
   empty: []const u8
-  expect(bytes.find_byte(empty,0)==0)
+  expect((bytes.find_byte(empty,0) catch 0)==0)
   verify(empty,empty)
   verify(empty,"a")
   verify("a",empty)
@@ -40,11 +40,11 @@ fn main() {
       for target in 0..256 {
         one[0]=#cast(u8,target)
         for i in 0..size { h[i]=#cast(u8,(target+1)%256) }
-        expect(bytes.find_byte(h,one[0])==size)
+        expect((bytes.find_byte(h,one[0]) catch size)==size)
         verify(h,one[..])
         for at in 0..size {
           h[at]=one[0]
-          expect(bytes.find_byte(h,one[0])==at)
+          expect((bytes.find_byte(h,one[0]) catch size)==at)
           verify(h,one[..])
           h[at]=#cast(u8,(target+1)%256)
         }
@@ -83,8 +83,8 @@ fn main() {
   for size in 0..129 {
     left:=page[..size]
     right:=page[4096-size..]
-    expect(bytes.find_byte(left,255)==size)
-    expect(bytes.find_byte(right,255)==size)
+    expect((bytes.find_byte(left,255) catch size)==size)
+    expect((bytes.find_byte(right,255) catch size)==size)
     verify(left,"ERROR")
     verify(right,"ERROR")
     verify(left,page[4096..])
@@ -95,7 +95,7 @@ fn main() {
     }
     if size>0 {
       right[size-1]=255
-      expect(bytes.find_byte(right,255)==size-1)
+      expect((bytes.find_byte(right,255) catch size)==size-1)
       verify(right,right[size-1..])
       right[size-1]=0
     }

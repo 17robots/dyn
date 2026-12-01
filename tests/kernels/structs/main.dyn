@@ -1,4 +1,4 @@
-use "heap/io"
+use "std/console"
 use "heap/mem"
 struct V { x: f32, y: f32, z: f32 }
 fn add(a: V, b: V) V {
@@ -26,5 +26,5 @@ fn main() {
       e += dot(ps[i], vs[i]) * 0.000001
     }
   }
-  io.println("{}", #cast(i64, e))
+  console.println("{}", #cast(i64, e))
 }

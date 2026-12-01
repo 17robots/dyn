@@ -46,7 +46,7 @@ def bare_program(program, address):
     head = program[:start].replace('use "std/process"\n', '').replace('use numbers "core/parse"\n', '')
     tail = program[start:]
     body = tail[tail.index('  case index / 128 {'):]
-    return (head.replace('use "heap/io"\n', 'use "heap/io"\nuse "core/embedded/mmio"\n') +
+    return (head.replace('use "std/console"\n', 'use "std/console"\nuse "core/embedded/mmio"\n') +
             'fn main() {\n' f'  index := #cast(u64, mmio.load_u32({address:#x}))\n' + body)
 
 

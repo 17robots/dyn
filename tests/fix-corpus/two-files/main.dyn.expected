@@ -1,5 +1,5 @@
-use "heap/io"
+use "std/console"
 
 fn main() {
-  io.println("{}", total(4))
+  console.println("{}", total(4))
 }

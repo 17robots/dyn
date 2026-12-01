@@ -1,4 +1,4 @@
-use "heap/io"
+use "std/console"
 use "heap/mem"
 
 pub counter: u32 = 7
@@ -11,6 +11,6 @@ fn main() {
   value := mem.push<u32>(arena)
   value.* = 42
   if value.* != 42 { #panic("arena") }
-  io.print("hello from NUCLEO-H753ZI\n")
+  console.print("hello from NUCLEO-H753ZI\n")
   counter = value.*
 }

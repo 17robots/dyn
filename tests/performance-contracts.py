@@ -13,9 +13,9 @@ with tempfile.TemporaryDirectory(prefix='dyn-performance-') as directory:
           '''use mem "heap/mem"
 use chain "heap/container/chain"
 use hash "core/hash"
-use io "heap/io"
-use bufio "heap/bufio"
-use builder "heap/bytes/builder"
+use io "core/io"
+use bufio "core/bufio"
+use builder "heap/strings"
 struct Sink { calls: usize, used: usize, fail_after: usize, fail: bool, bytes: [64]u8 }
 struct Entry { key: []const u8, hash: u64, hash_next: *Entry, bytes: [1]u8, value: usize }
 const nil_entry: Entry = Entry{}
@@ -54,9 +54,9 @@ fn main() {''']
     for text, needle in cases:
         body += ['if true {',f'text := {literal(text)}',f'needle := {literal(needle)}',
                  'table: [64]usize','p := search.prepare(needle, table[..]) catch { #panic("prepare") }',
-                 f't.expect(search.find(p, text) == {position(text.find(needle), text)}, "KMP oracle")',
-                 f't.expect(bytes.find(text, needle) == {position(text.find(needle), text)}, "find oracle")',
-                 f't.expect(bytes.find_last(text, needle) == {position(text.rfind(needle), text)}, "rfind oracle")','}']
+                 f't.expect((search.find(p, text) catch text.len) == {position(text.find(needle), text)}, "KMP oracle")',
+                 f't.expect((bytes.find(text, needle) catch text.len) == {position(text.find(needle), text)}, "find oracle")',
+                 f't.expect((bytes.find_last(text, needle) catch text.len) == {position(text.rfind(needle), text)}, "rfind oracle")','}']
     body += ['''
   sink := Sink{}
   staging: [4]u8
@@ -141,7 +141,8 @@ fn main() {''']
         # Target isolation must preserve the existing Linux temporary helpers.
         (src/'main.dyn').write_text('''use t "std/testing"
 use fs "std/fs"
-use io "heap/io"
+use io "core/io"
+use "std/console"
 use mem "heap/mem"
 fn main() {
   arena := mem.arena_alloc(0)
@@ -170,7 +171,7 @@ fn main() {
         run(DYN,'build',src,'--release',*args,ok=False)
     run(DYN,'build',src,'--opt-level','3',ok=False)
     if platform.system()=='Linux' and platform.machine()=='x86_64':
-        (src/'main.dyn').write_text('use io "heap/io"\nfn main() {\n state: u64 = 1729\n for i in 0..1000 {\n state = (state * 48271) % 2147483647\n }\n io.println("{}", state)\n}\n')
+        (src/'main.dyn').write_text('use "std/console"\nfn main() {\n state: u64 = 1729\n for i in 0..1000 {\n state = (state * 48271) % 2147483647\n }\n console.println("{}", state)\n}\n')
         profile=root/'sample.prof'; profile.write_text('main:10000:1\n'+''.join(f' {i}: 1000\n' for i in range(1,7)))
         profiled=build('--sample-profile',profile,'--opt-remarks'); run(output)
         assert 'samples from profile' in profiled.stdout + profiled.stderr, profiled.stdout + profiled.stderr

@@ -1,4 +1,4 @@
-use "heap/io"
+use "std/console"
 struct P { x: u64, y: u64, z: u64 }
 fn total(ps: []P, from: usize, to: usize) u64 {
   t: u64 = 0
@@ -29,6 +29,6 @@ fn main() {
   for r in 0..6 {
     ps[r].x = #cast(u64, r) + 1
   }
-  io.println("{} {} {} {} {}", total(ps[0..6], 0, 6), total(ps[0..6], 4, 2), total(ps[0..6], 3, 3), scaled(100), scaled(2))
-  io.println("{}", huge())
+  console.println("{} {} {} {} {}", total(ps[0..6], 0, 6), total(ps[0..6], 4, 2), total(ps[0..6], 3, 3), scaled(100), scaled(2))
+  console.println("{}", huge())
 }

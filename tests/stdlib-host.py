@@ -8,14 +8,15 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get('DYN', ROOT/'build'/('dyn-release.exe' if os.name == 'nt' else 'dyn-release'))).resolve()
 SOURCE = r'''use "std/fs"
-use "heap/io"
-use "heap/bufio"
+use "core/io"
+use "std/console"
+use "core/bufio"
 use "std/process"
 use "std/time"
 use "heap/mem"
 use "core/bytes"
 use "core/sync/atomic"
-fn require(value: bool, message: []const u8) { if !value { io.eprintln("{}", message)
+fn require(value: bool, message: []const u8) { if !value { console.eprintln("{}", message)
 #panic(message) } }
 fn lines(text: []const u8, expected: []const u8, buffering: usize) {
   cursor := io.cursor(text)
@@ -153,7 +154,7 @@ fn main() {
   finished := time.monotonic_now()
   require(time.elapsed(started, finished) >= time.Millisecond, "stdlib assertion 139")
   time.sleep(0)
-  io.println_to(io.stdout(), "stdlib passed") catch { #panic("stdlib assertion 141") }
+  io.println_to(console.stdout(), "stdlib passed") catch { #panic("stdlib assertion 141") }
 }
 
 // Writes data to path; whether it worked.

@@ -21,7 +21,7 @@ def bounded_descriptors():
 SOURCE = r'''use sys "std/os/linux/sys"
 use watch "std/fs/watch"
 use fs "std/fs"
-use io "heap/io"
+use io "core/io"
 use bytes "core/bytes"
 fn require(ok: bool, message: []const u8) { if !ok { #panic(message) } }
 // failed with code (the system's, or 0) when the watcher failed.

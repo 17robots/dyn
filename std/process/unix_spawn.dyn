@@ -1,5 +1,5 @@
 #target(family: unix, processes: yes)
-use io "heap/io"
+use io "core/io"
 use fs "std/fs"
 use time "std/time"
 use unix "std/os/unix"

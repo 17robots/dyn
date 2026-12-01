@@ -10,9 +10,9 @@ pub fn form_decode(destination: []u8, source: []const u8) []u8!parse.ParseErr {
 fn find_form_field(form: []const u8, name: []const u8) HttpHeader {
   start: usize = 0
   for start <= form.len {
-    end := start + bytes.find_byte(form[start..], '&')
+    end := start + (bytes.find_byte(form[start..], '&') catch form.len - start)
     pair := form[start..end]
-    equals := bytes.find_byte(pair, '=')
+    equals := bytes.find_byte(pair, '=') catch pair.len
     if bytes.equal(pair[..equals], name) {
       if equals == pair.len { return HttpHeader{ name: pair, value: pair[..0], found: true } }
       return HttpHeader{ name: pair[..equals], value: pair[equals + 1..], found: true }

@@ -60,7 +60,7 @@ fn main() {
 }
 '''
 
-COUNTER = '''use "heap/io"
+COUNTER = '''use "std/console"
 use "std/thread"
 use mem "heap/mem"
 use atomic "core/sync/atomic"
@@ -108,7 +108,7 @@ fn main() {
   }
   old := atomic.exchange_u32(&shared.big, 4000000001, atomic.SeqCst)
   hit := atomic.compare_exchange_u32(&shared.big, 4000000001, 4000000002, atomic.SeqCst)
-  io.println("{} {} {} {} {} {} {}", atomic.load_u64(&shared.seq, atomic.SeqCst),
+  console.println("{} {} {} {} {} {} {}", atomic.load_u64(&shared.seq, atomic.SeqCst),
              atomic.load_u32(&shared.relaxed, atomic.Acquire),
              atomic.load_u64(&shared.swapped, atomic.SeqCst), shared.plain, old, hit,
              atomic.load_u32(&shared.big, atomic.Relaxed))
@@ -116,7 +116,7 @@ fn main() {
 '''
 EXPECTED = '200000 200000 600000 200000 4000000000 true 4000000002\n'
 # Wasm: one thread, the same operations.
-SINGLE = '''use "heap/io"
+SINGLE = '''use "std/console"
 use atomic "core/sync/atomic"
 
 cell: atomic.AtomicU64
@@ -128,7 +128,7 @@ fn main() {
   hit := atomic.compare_exchange_u64(&cell, 42, 7, atomic.SeqCst)
   miss := atomic.compare_exchange_u64(&cell, 42, 9, atomic.SeqCst)
   old := atomic.exchange_u32(&small, 4000000000, atomic.AcqRel)
-  io.println("{} {} {} {} {} {}", before, hit, miss, atomic.load_u64(&cell, atomic.Acquire), old,
+  console.println("{} {} {} {} {} {}", before, hit, miss, atomic.load_u64(&cell, atomic.Acquire), old,
              atomic.load_u32(&small, atomic.SeqCst))
 }
 '''
@@ -261,13 +261,13 @@ with tempfile.TemporaryDirectory(prefix='dyn-atomics-') as temporary:
 
     address = work / 'address'
     address.mkdir()
-    (address / 'main.dyn').write_text('''use "heap/io"
+    (address / 'main.dyn').write_text('''use "std/console"
 use atomic "core/sync/atomic"
 
 fn main() {
   load := atomic.load_u32
   cell := atomic.atomic_u32(7)
-  io.println("{}", load(&cell, atomic.Acquire))
+  console.println("{}", load(&cell, atomic.Acquire))
 }
 ''')
     for mode in ([], ['--release']):

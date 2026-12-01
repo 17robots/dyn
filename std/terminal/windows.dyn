@@ -1,5 +1,6 @@
 use native_windows "std/os/windows"
-use io "heap/io"
+use io "core/io"
+use "std/console"
 use utf16 "core/unicode/utf16"
 #target(kernel: windows)
 
@@ -28,9 +29,9 @@ const utf8_page: u32 = 65001
 
 // Maps 0, 1 and 2 to the standard input, output and error handles.
 fn handle_of(descriptor: isize) rawptr {
-  if descriptor == 0 { return io.standard_handle(4294967286) }
-  if descriptor == 1 { return io.standard_handle(4294967285) }
-  if descriptor == 2 { return io.standard_handle(4294967284) }
+  if descriptor == 0 { return console.standard_handle(4294967286) }
+  if descriptor == 1 { return console.standard_handle(4294967285) }
+  if descriptor == 2 { return console.standard_handle(4294967284) }
   return #cast(rawptr, descriptor)
 }
 

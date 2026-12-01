@@ -68,11 +68,14 @@ pub fn ends_with(value: []const u8, suffix: []const u8) bool {
   return suffix.len <= value.len && equal(value[value.len - suffix.len..], suffix)
 }
 
-// Positions are usize. A miss returns value.len, which is always a safe
-// slice bound: value[..at] is the whole input and value[at..] is empty.
+// Positions are usize! — a miss fails instead of returning a sentinel length.
+// Handle a miss with try, catch fallback (e.g. `bytes.find_byte(s, ':') catch s.len`),
+// or catch { ... }.
 
-pub fn find_byte(value: []const u8, byte: u8) usize {
-  return find_byte_target(value, byte)
+pub fn find_byte(value: []const u8, byte: u8) usize! {
+  at := find_byte_target(value, byte)
+  if at == value.len { fail }
+  return at
 }
 
 // Eight bytes at a time: a word holds byte where word ^ pattern has a zero
@@ -92,7 +95,7 @@ fn find_byte_words(value: []const u8, byte: u8) usize {
   return at
 }
 
-pub fn find_last_byte(value: []const u8, byte: u8) usize {
+fn find_last_byte_raw(value: []const u8, byte: u8) usize {
   // Eight bytes at a time from the end, as find_byte_words does from the
   // start.
   pattern := #cast(u64, byte) * 0x0101010101010101
@@ -109,42 +112,54 @@ pub fn find_last_byte(value: []const u8, byte: u8) usize {
   return value.len
 }
 
-// An empty needle matches at zero.
-pub fn find(value: []const u8, needle: []const u8) usize {
+pub fn find_last_byte(value: []const u8, byte: u8) usize! {
+  at := find_last_byte_raw(value, byte)
+  if at == value.len { fail }
+  return at
+}
+
+// An empty needle matches at zero. Fails when needle does not appear.
+pub fn find(value: []const u8, needle: []const u8) usize! {
   if needle.len == 0 { return 0 }
-  if needle.len > value.len { return value.len }
-  if needle.len == 1 { return find_byte(value, needle[0]) }
+  if needle.len > value.len { fail }
+  if needle.len == 1 { return try find_byte(value, needle[0]) }
   last := needle.len - 1
   final_byte := needle[last]
   candidates := value.len - needle.len + 1
   i: usize = 0
   for i < candidates {
     remaining := value[i + last..]
-    skipped := find_byte(remaining, final_byte)
-    if skipped == remaining.len { return value.len }
+    skipped := find_byte_target(remaining, final_byte)
+    if skipped == remaining.len { fail }
     i += skipped
     if equal(value[i..i + needle.len], needle) { return i }
     i += 1
   }
-  return value.len
+  fail
 }
 
-// An empty needle matches at the end. Needles up to 256 bytes run a
-// backward KMP over a table on the stack, linear in value.len; longer ones
-// skip to each candidate start with find_last_byte, as find does.
-pub fn find_last(value: []const u8, needle: []const u8) usize {
-  if needle.len == 0 || needle.len > value.len { return value.len }
-  if needle.len == 1 { return find_last_byte(value, needle[0]) }
-  if needle.len <= 256 { return find_last_kmp(value, needle) }
+// An empty needle matches at value.len. Fails when needle does not appear.
+// Needles up to 256 bytes run a backward KMP over a table on the stack,
+// linear in value.len; longer ones skip to each candidate start with
+// find_last_byte_raw, as find does.
+pub fn find_last(value: []const u8, needle: []const u8) usize! {
+  if needle.len == 0 { return value.len }
+  if needle.len > value.len { fail }
+  if needle.len == 1 { return try find_last_byte(value, needle[0]) }
+  if needle.len <= 256 {
+    at := find_last_kmp(value, needle)
+    if at == value.len { fail }
+    return at
+  }
   first := needle[0]
   end := value.len - needle.len + 1
   for end > 0 {
-    at := find_last_byte(value[..end], first)
-    if at == end { return value.len }
+    at := find_last_byte_raw(value[..end], first)
+    if at == end { fail }
     if equal(value[at..at + needle.len], needle) { return at }
     end = at
   }
-  return value.len
+  fail
 }
 
 // KMP on the reversed text and needle: table[i] is the longest proper
@@ -180,7 +195,9 @@ fn find_last_kmp(value: []const u8, needle: []const u8) usize {
 }
 
 pub fn contains(value: []const u8, needle: []const u8) bool {
-  return needle.len == 0 || find(value, needle) < value.len
+  if needle.len == 0 { return true }
+  _ = find(value, needle) catch { return false }
+  return true
 }
 
 // Non-overlapping occurrences of needle, left to right. An empty needle
@@ -191,8 +208,7 @@ pub fn count_occurrences(value: []const u8, needle: []const u8) usize {
   offset: usize = 0
   for offset < value.len {
     rest := value[offset..]
-    found := find(rest, needle)
-    if found == rest.len { break }
+    found := find(rest, needle) catch { break }
     found_count += 1
     offset += found + needle.len
   }
@@ -203,9 +219,11 @@ pub struct Splitter {
   value: []const u8,
   separator: []const u8,
   offset: usize,
+  // Current piece set by next (and next_split).
+  item: []const u8,
   // Set after the last piece is returned.
   done: bool,
-  // Set by the next_split call after that, which returns "".
+  // Set by the next/next_split call after that, which returns false / "".
   ended: bool,
 }
 
@@ -216,25 +234,33 @@ pub fn splitter(value: []const u8, separator: []const u8) Splitter {
   return Splitter{ value: value, separator: separator, offset: 0, done: false, ended: false }
 }
 
+// Advances to the next piece, storing it in state.item and returning true.
+// Returns false and sets state.ended after the last piece.
+pub fn next(state: *Splitter) bool {
+  if state.done {
+    state.item = ""
+    state.ended = true
+    return false
+  }
+  rest := state.value[state.offset..]
+  found := find(rest, state.separator) catch {
+    state.offset = state.value.len
+    state.done = true
+    state.item = rest
+    return true
+  }
+  end := state.offset + found
+  state.item = state.value[state.offset..end]
+  state.offset = end + state.separator.len
+  return true
+}
+
 // The next piece. After the last one it sets state.ended and returns "". A
 // value without the separator is one piece; a trailing separator gives a
 // final empty piece.
 pub fn next_split(state: *Splitter) []const u8 {
-  if state.done {
-    state.ended = true
-    return ""
-  }
-  rest := state.value[state.offset..]
-  found := find(rest, state.separator)
-  if found == rest.len {
-    state.offset = state.value.len
-    state.done = true
-    return rest
-  }
-  end := state.offset + found
-  piece := state.value[state.offset..end]
-  state.offset = end + state.separator.len
-  return piece
+  if !next(state) { return "" }
+  return state.item
 }
 
 // Empty slices never overlap. Uses differences so address addition cannot overflow.
@@ -252,8 +278,20 @@ pub fn overlaps(left: []const u8, right: []const u8) bool {
 pub fn ascii_is_digit(byte: u8) bool {
   return byte >= '0' && byte <= '9'
 }
+pub fn ascii_is_lower(byte: u8) bool {
+  return byte >= 'a' && byte <= 'z'
+}
+pub fn ascii_is_upper(byte: u8) bool {
+  return byte >= 'A' && byte <= 'Z'
+}
 pub fn ascii_is_alpha(byte: u8) bool {
-  return (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z')
+  return ascii_is_lower(byte) || ascii_is_upper(byte)
+}
+pub fn ascii_is_alnum(byte: u8) bool {
+  return ascii_is_alpha(byte) || ascii_is_digit(byte)
+}
+pub fn ascii_is_hex_digit(byte: u8) bool {
+  return ascii_is_digit(byte) || (byte >= 'a' && byte <= 'f') || (byte >= 'A' && byte <= 'F')
 }
 // Space, tab, line feed or carriage return.
 pub fn ascii_is_whitespace(byte: u8) bool {
@@ -272,6 +310,13 @@ pub fn ascii_upper(byte: u8) u8 {
 pub fn ascii_lower_in_place(text: []u8) {
   for *byte in text {
     byte.* = ascii_lower(byte.*)
+  }
+}
+
+// Raises the ASCII letters of text in place.
+pub fn ascii_upper_in_place(text: []u8) {
+  for *byte in text {
+    byte.* = ascii_upper(byte.*)
   }
 }
 
@@ -314,4 +359,66 @@ pub fn strip_prefix(text: []const u8, prefix: []const u8) []const u8 {
 pub fn strip_suffix(text: []const u8, suffix: []const u8) []const u8 {
   if ends_with(text, suffix) { return text[..text.len - suffix.len] }
   return text
+}
+
+// Result of bytes.cut: before and after the first separator. When found is
+// false, before is the whole input and after is empty.
+pub struct Cut {
+  before: []const u8,
+  after: []const u8,
+  found: bool,
+}
+
+// Splits text around the first occurrence of separator. Both halves borrow
+// text. An empty separator matches at index 0.
+pub fn cut(text: []const u8, separator: []const u8) Cut {
+  at := find(text, separator) catch {
+    return Cut{ before: text, after: text[text.len..], found: false }
+  }
+  return Cut{ before: text[..at], after: text[at + separator.len..], found: true }
+}
+
+// Byte wildcard matching: * matches any sequence, ? one byte, backslash escapes.
+// Uses constant memory and no recursive backtracking.
+pub fn glob_match(pattern: []const u8, text: []const u8) bool {
+  p: usize = 0
+  t: usize = 0
+  star := pattern.len
+  retry: usize = 0
+  for t < text.len {
+    if p < pattern.len && pattern[p] == '*' {
+      star = p
+      p += 1
+      retry = t
+    } else {
+      next := p
+      matched := false
+      if next < pattern.len {
+        if pattern[next] == '\\' {
+          next += 1
+          if next < pattern.len {
+            matched = pattern[next] == text[t]
+            next += 1
+          }
+        } else {
+          matched = pattern[next] == '?' || pattern[next] == text[t]
+          next += 1
+        }
+      }
+      if matched {
+        p = next
+        t += 1
+      } else if star < pattern.len {
+        retry += 1
+        t = retry
+        p = star + 1
+      } else {
+        return false
+      }
+    }
+  }
+  for p < pattern.len && pattern[p] == '*' {
+    p += 1
+  }
+  return p == pattern.len
 }

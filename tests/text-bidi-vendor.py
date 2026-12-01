@@ -12,13 +12,13 @@ ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
 CASES=[('',64),('plain Latin 123',64),('سلام',64),('אבג',64),('abc سلام 123 (xyz)',64),('אבג 123, abc!',64),('  123 - (45)  ',64),('abc אבג   xyz',273),('אבג abc   ',273),('a\u2067אב 12\u2069 z',64),('a\u202e123\u202c b',64),('שָׁלוֹם café 😀',64),('A\tאבג\tB',272),('A\0אבג',64)]
 def lit(data): return '"'+''.join(f'\\x{x:02x}' for x in data)+'"'
-SOURCE=r'''use io "heap/io"
+SOURCE=r'''use io "core/io"
 use bidi "vendor/fribidi"
 use dynlib "std/dynlib"
 use mem "heap/mem"
 use fs "std/fs"
 use binary "core/encoding/binary"
-use errors "heap/io"
+use errors "core/io"
 // The kinds of failure these fixtures meet; Ok when a call worked.
 enum Kind { Ok, NotFound, PermissionDenied, AlreadyExists, InvalidInput, WouldBlock, Interrupted, Unsupported, Capacity, System }
 fn kind_of(err: io.IoErr) Kind {

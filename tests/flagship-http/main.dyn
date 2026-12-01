@@ -3,8 +3,10 @@
 // GET /health, GET /notes, POST /notes and POST /quit. Prints "port N" once
 // listening on 127.0.0.1, then serves until a client posts /quit.
 use "core/bytes"
-use "heap/fmt"
-use "heap/io"
+use "core/fmt"
+use "heap/strings"
+use "core/io"
+use "std/console"
 use "heap/mem"
 use "std/net/http"
 use "std/net/http/evented"
@@ -47,7 +49,7 @@ fn handle_list(response: *http.Response, request: *const http.Request, state: *A
 
 fn handle_add(response: *http.Response, request: *const http.Request, state: *App) !io.IoErr {
   body := request.body
-  if body.len == 0 || bytes.find_byte(body, '\n') < body.len {
+  if body.len == 0 || bytes.contains(body, "\n") {
     try text(response, http.StatusBadRequest, "note must be one nonempty line\n")
     return
   }
@@ -69,7 +71,7 @@ fn handle_add(response: *http.Response, request: *const http.Request, state: *Ap
   }
   digits: [21 + mem.ArenaBufferOverhead]u8
   scratch := mem.arena_from_buffer(digits[..])
-  number := fmt.format_u64(scratch, #cast(u64, count))
+  number := strings.format_u64(scratch, #cast(u64, count))
   payload := #slice(#cast(*u8, &number[0]), number.len + 1)
   payload[number.len] = '\n'
   try text(response, http.StatusOk, payload)
@@ -102,7 +104,7 @@ fn main() {
 
   workers := mem.push_array<evented.Worker>(arena, WorkerCount)
   evented.start_shared(arena, workers, socket.ipv4(127, 0, 0, 1, 0), 64, config, route, state) catch { #panic("start server") }
-  io.println("port {}", evented.local_port(workers))
+  console.println("port {}", evented.local_port(workers))
 
   for atomic.load_u32(&state.quit, atomic.SeqCst) == 0 {
     time.sleep(10 * time.Millisecond)

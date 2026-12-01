@@ -1,5 +1,5 @@
 #target(family: unix)
-use io "heap/io"
+use io "core/io"
 use unix "std/os/unix"
 
 // Linux, macOS and iOS: descriptors and the environment. unix_spawn.dyn

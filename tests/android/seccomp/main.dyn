@@ -1,7 +1,7 @@
 // tests/android-seccomp.py runs this under bionic's app seccomp filter: it
 // makes the system calls an app's Dyn code makes, and prints "ok" only when
 // every one returned (a call outside the filter kills it with SIGSYS).
-use io "heap/io"
+use "std/console"
 use mem "heap/mem"
 use "core/bytes"
 use atomic "core/sync/atomic"
@@ -44,7 +44,7 @@ fn main() {
   program := process.start()
   arena := program.arena
   if program.args.len > 1 && bytes.equal(program.args[1], "child") {
-    io.println("child {}", process.environment_or(arena, "DYN_SECCOMP", "unset"))
+    console.println("child {}", process.environment_or(arena, "DYN_SECCOMP", "unset"))
     return
   }
   // Files and directories.
@@ -113,5 +113,5 @@ fn main() {
   captured := process.capture(arena, program.args[0], argv[..], process.Options{ environment: environment[..] },
     process.CaptureOptions{}) catch { #panic("capture") }
   if !bytes.equal(captured.output, "child 1\n") || captured.exit.code != 0 { #panic("child") }
-  io.println("ok {} {} {}", entries, counter.value, captured.exit.code)
+  console.println("ok {} {} {}", entries, counter.value, captured.exit.code)
 }

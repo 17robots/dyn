@@ -1,5 +1,5 @@
 use native_windows "std/os/windows"
-use io "heap/io"
+use io "core/io"
 #target(kernel: windows)
 
 extern fn native_open "dyn_win_load_library"(path: *const u8) rawptr

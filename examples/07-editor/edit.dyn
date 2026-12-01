@@ -50,7 +50,7 @@ fn apply(lines: *array.Array<[]const u8>, e: Edit) {
       for i in line.index + 1..lines.items.len {
         lines.items[i - 1] = lines.items[i]
       }
-      _ = array.pop(lines)
+      _ = array.pop(lines) catch ""
     }
     .Change(c) => {
       lines.items[c.index] = c.after

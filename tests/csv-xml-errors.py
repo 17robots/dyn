@@ -12,10 +12,10 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get("DYN", ROOT / "build/dyn-release")).resolve()
 
-SOURCE = r'''use csv "heap/encoding/csv"
+SOURCE = r'''use csv "core/encoding/csv"
 use xml "heap/encoding/xml"
 use parse "core/parse"
-use io "heap/io"
+use io "core/io"
 use bytes "core/bytes"
 struct Probe { calls: usize, code: isize, mode: usize }
 fn check(ok: bool) { if !ok { #panic("CSV/XML diagnostic contract") } }

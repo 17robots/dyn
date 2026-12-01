@@ -27,7 +27,7 @@ fn token_byte(byte: u8) bool {
 fn crlf_at(input: []const u8, from: usize) usize {
   at := from
   for at + 1 < input.len {
-    at += bytes.find_byte(input[at..input.len - 1], '\r')
+    at += bytes.find_byte(input[at..input.len - 1], '\r') catch input.len - 1 - at
     if at + 1 >= input.len || input[at + 1] == '\n' { return at }
     at += 1
   }
@@ -220,7 +220,7 @@ fn field_in(head: []const u8, name: []const u8) HttpHeader {
     end := crlf_at(head, cursor)
     if end + 1 >= head.len { break }
     line := head[cursor..end]
-    colon := bytes.find_byte(line, ':')
+    colon := bytes.find_byte(line, ':') catch line.len
     if colon == name.len && starts_ascii_case(line, 0, name) {
       value := colon + 1
       for value < line.len && (line[value] == ' ' || line[value] == '\t') {
@@ -596,14 +596,14 @@ pub fn parse_url(input: []const u8) Url!parse.ParseErr {
   if !secure && !bytes.equal_ascii_fold(value.scheme, "http") { fail .Invalid(0) }
   authority_at := value.scheme.len + 3
   authority := value.authority
-  if authority.len == 0 || bytes.find_byte(authority, '@') < authority.len {
-    fail .Invalid(authority_at + bytes.find_byte(authority, '@'))
-  }
+  if authority.len == 0 { fail .Invalid(authority_at) }
+  at_sign := bytes.find_byte(authority, '@') catch authority.len
+  if at_sign < authority.len { fail .Invalid(authority_at + at_sign) }
   host_end := authority.len
   port_start := authority.len
   host_start: usize = 0
   if authority[0] == '[' {
-    bracket := bytes.find_byte(authority, ']')
+    bracket := bytes.find_byte(authority, ']') catch authority.len
     if bracket <= 1 || bracket == authority.len { fail .Invalid(authority_at + bracket) }
     host_start = 1
     host_end = bracket
@@ -612,7 +612,7 @@ pub fn parse_url(input: []const u8) Url!parse.ParseErr {
       port_start = host_end + 2
     }
   } else {
-    colon := bytes.find_byte(authority, ':')
+    colon := bytes.find_byte(authority, ':') catch authority.len
     if colon < authority.len {
       host_end = colon
       port_start = host_end + 1
@@ -632,8 +632,7 @@ pub fn parse_url(input: []const u8) Url!parse.ParseErr {
   target: []const u8 = "/"
   // Borrow the original suffix to retain query bytes; fragments are never sent.
   path_at := value.scheme.len + 3 + authority.len
-  end := input.len
-  end = path_at + bytes.find_byte(input[path_at..], '#')
+  end := path_at + (bytes.find_byte(input[path_at..], '#') catch input.len - path_at)
   if path_at < end {
     target = input[path_at..end]
   }

@@ -53,7 +53,7 @@ void *dyn_wake_thread(int (*wake)(void*),void *context) {
 }
 int dyn_join_wake(void*p){Work*w=p;pthread_join(w->thread,NULL);int result=w->result;free(w);return result;}
 '''
-X11 = r'''use io "heap/io"
+X11 = r'''use io "core/io"
 use window "vendor/window"
 use events "vendor/window/events"
 use time "std/time"
@@ -174,7 +174,7 @@ fn main() {
  check(window.next_event(&host,&event) && event.kind == events.Kind.Close)
 }
 '''
-WAYLAND_WAKE = r'''use io "heap/io"
+WAYLAND_WAKE = r'''use io "core/io"
 use window "vendor/window/wayland"
 use events "vendor/window/events"
 use time "std/time"
@@ -258,7 +258,7 @@ int Xutf8LookupString(XIC context,XKeyPressedEvent *event,char *buffer,int capac
  *status=XLookupBoth;return needed;
 }
 '''
-XIM_SOURCE = r'''use io "heap/io"
+XIM_SOURCE = r'''use io "core/io"
 use window "vendor/window"
 use events "vendor/window/events"
 use utf8 "core/unicode/utf8"

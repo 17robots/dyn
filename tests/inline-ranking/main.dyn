@@ -1,4 +1,4 @@
-use "heap/io"
+use "std/console"
 
 struct Table {
   items: [64]u64,
@@ -42,5 +42,5 @@ fn main() {
   for x in t.items {
     sum ^= x
   }
-  io.println("{} {} {}", t.count, t.grown, sum)
+  console.println("{} {} {}", t.count, t.grown, sum)
 }

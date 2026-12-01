@@ -1,7 +1,7 @@
 // JSON: build a 1 MiB document, then parse it 60 times.
 use "heap/encoding/json"
-use "heap/fmt"
-use "heap/io"
+use "core/fmt"
+use "std/console"
 use "heap/mem"
 
 fn main() {
@@ -28,5 +28,5 @@ fn main() {
     mem.arena_rewind(arena, mark)
     _ = round
   }
-  io.println("{} {}", check, document.len)
+  console.println("{} {}", check, document.len)
 }

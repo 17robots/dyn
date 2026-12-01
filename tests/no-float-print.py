@@ -4,7 +4,7 @@ native target, and the float formatting code stays out of them.
 
 heap/fmt reads an enum's variant name through reflection, and reflection
 rewrites an any's bytes (reflect.point). That used to keep every `case` arm
-on any alive, so `io.println("{}", color)` pulled put_f64 into a --no-float
+on any alive, so `console.println("{}", color)` pulled put_f64 into a --no-float
 program, which then failed to build. Now a rewritten any may hold only a
 type some TypeInfo names: a boxed type, a #typeof(T) type, or a type inside
 one of them. tests/no-float-print builds as an object for each native target
@@ -97,7 +97,7 @@ def qemu(target, image):
     return result.stdout.decode()
 
 
-FORGED = '''use "heap/io"
+FORGED = '''use "std/console"
 use reflect "core/reflect"
 
 struct Point {
@@ -108,13 +108,13 @@ struct Point {
 fn describe(value: any) {
   case value {
     f64(item) => {
-      io.println("f64 {}", item)
+      console.println("f64 {}", item)
     }
     i32(item) => {
-      io.println("i32 {}", item)
+      console.println("i32 {}", item)
     }
     _ => {
-      io.println("other")
+      console.println("other")
     }
   }
 }
@@ -182,10 +182,10 @@ with tempfile.TemporaryDirectory(prefix='dyn-no-float-print-') as temporary:
         assert run(exe).stdout == 'f64 1.5\ni32 7\nf64 2.25\n', (mode, run(exe).stdout)
     fields = work / 'fields'
     fields.mkdir()
-    (fields / 'main.dyn').write_text('use "heap/io"\n\nstruct Reading {\n  celsius: f64,\n}\n\n'
-                                     'fn main() {\n  io.println("{}", Reading{celsius: 0.5})\n}\n')
+    (fields / 'main.dyn').write_text('use "std/console"\n\nstruct Reading {\n  celsius: f64,\n}\n\n'
+                                     'fn main() {\n  console.println("{}", Reading{celsius: 0.5})\n}\n')
     result = run(DYN, 'build', fields, '--no-float', '--quiet', '--no-cache', '--output', work / 'r', check=False)
-    assert result.returncode != 0 and '--no-float: function \'heap.fmt.put_f64\'' in result.stdout, result.stdout
+    assert result.returncode != 0 and '--no-float: function \'core.fmt.put_f64\'' in result.stdout, result.stdout
     for target in ('wasm32-wasi', 'wasm32-browser'):
         result = run(DYN, 'build', PROGRAM, '--no-float', '--target', target, '--quiet', '--no-cache', '--output',
                      work / 'w', check=False)

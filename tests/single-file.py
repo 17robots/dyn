@@ -15,7 +15,7 @@ def dyn(*args, cwd=None):
 
 with tempfile.TemporaryDirectory(prefix='dyn-single-') as directory:
     work = Path(directory)
-    (work / 'hello.dyn').write_text('use "heap/io"\n\nfn main() {\n  io.println("hello {}", 7)\n}\n')
+    (work / 'hello.dyn').write_text('use "std/console"\n\nfn main() {\n  console.println("hello {}", 7)\n}\n')
     # Another program in the same directory is not part of hello.dyn.
     (work / 'other.dyn').write_text('fn main() {\n  x: u8 = true\n}\n')
     result = dyn('run', str(work / 'hello.dyn'))
@@ -32,16 +32,16 @@ with tempfile.TemporaryDirectory(prefix='dyn-single-') as directory:
     (work / 'comma.dyn').write_text('struct Cell {\n  hp: i32 = 7\n  tag: u8\n}\n\nfn main() {}\n')
     result = dyn('check', str(work / 'comma.dyn'))
     assert "expected ',' or '}', found 'tag': is a comma missing at the end of the line above" in result.stderr, result.stderr
-    (work / 'maps.dyn').write_text('use "heap/container/map"\nuse "heap/io"\nuse "heap/mem"\n\nfn main() {\n'
+    (work / 'maps.dyn').write_text('use "heap/container/map"\nuse "std/console"\nuse "heap/mem"\n\nfn main() {\n'
         '  arena := mem.arena_alloc(0)\n  ids: map.Map<u64, u32>\n  map.init(&ids, arena, 0)\n'
         '  map.insert(&ids, 9, 4)\n  words: map.Map<[]const u8, u32>\n  map.init(&words, arena, 0)\n'
-        '  map.upsert(&words, "hi", 1).* += 2\n  io.println("{} {}", map.get(&ids, 9).*, map.get(&words, "hi").*)\n}\n')
+        '  map.upsert(&words, "hi", 1).* += 2\n  console.println("{} {}", map.get(&ids, 9).*, map.get(&words, "hi").*)\n}\n')
     result = dyn('run', str(work / 'maps.dyn'))
     assert result.stdout.endswith('4 3\n'), result
-    (work / 'entry.dyn').write_text('use "heap/container/array"\nuse "heap/io"\nuse "std/process"\n\n'
+    (work / 'entry.dyn').write_text('use "heap/container/array"\nuse "std/console"\nuse "std/process"\n\n'
         'fn main() i32 {\n  program := process.start()\n  words: array.Array<[]const u8>\n  array.init(&words, program.arena, 0)\n'
         '  for arg in program.args[1..] {\n    array.push(&words, arg)\n  }\n'
-        '  io.println("{} {}", words.items.len, words.items[0])\n  return #cast(i32, program.args.len)\n}\n')
+        '  console.println("{} {}", words.items.len, words.items[0])\n  return #cast(i32, program.args.len)\n}\n')
     result = dyn('run', str(work / 'entry.dyn'), '--', 'alpha', 'beta')
     assert result.returncode == 3 and result.stdout.endswith('2 alpha\n'), result
     for flags in (['--release'], ['--release', '--opt-level', '3']):

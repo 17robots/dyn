@@ -622,6 +622,13 @@ pub fn push<T>(arena: *Arena) *T {
   return value
 }
 
+// Pushes one T initialized to value and returns its address in the arena.
+pub fn push_value<T>(arena: *Arena, value: T) *T {
+  slot := #cast(*T, push_raw(arena, #sizeof(T), #alignof(T)))
+  slot.* = value
+  return slot
+}
+
 // Generational arena reference. Panics on deref after the arena has been
 // rewound, reset, or released, keeping 8-byte *T free of overhead elsewhere.
 pub struct Ref<T> {

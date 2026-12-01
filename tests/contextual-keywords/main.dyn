@@ -1,5 +1,5 @@
 // distinct, packed and union are reserved keywords; is is an ordinary name.
-use "heap/io"
+use "std/console"
 
 distinct type Meters = i64
 packed struct Header { tag: u8, size: u32 }
@@ -25,7 +25,7 @@ fn main() {
   total += describe(#cast(i64, 10)) + describe(true)
   case total {
     23 => {
-      io.print("ok\n")
+      console.print("ok\n")
     }
     _ => {
       #panic("contextual keywords")

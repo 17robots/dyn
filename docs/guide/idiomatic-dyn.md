@@ -15,10 +15,10 @@ errors; importing the same module under multiple aliases within one file is a
 `dyn vet` finding.
 
 ```dyn
-use "heap/io"
+use "std/console"
 
 fn greeting(name: []const u8) {
-  io.println("hello, {}", name)
+  console.println("hello, {}", name)
 }
 
 fn main() {
@@ -189,7 +189,7 @@ A function that can fail returns `T!E`: its value, or an error `E`. `E` is
 an enum, or a union of enums (`FsErr | ParseErr`) when a function can fail in
 more than one module's way. `try` passes a failure up, running `defer` and
 `errdefer` on the way; `catch` handles it where the program knows what to do.
-`heap/io`, `std/fs` and `std/process` fail with `io.IoErr`, and printing one
+`core/io`, `std/fs` and `std/process` fail with `io.IoErr`, and printing one
 gives its meaning ("not found"). The error does not carry the path, so the
 code that catches it names what it was working on:
 
@@ -232,7 +232,7 @@ the end of the input is not a failure. Cleanup cannot fail (`fs.close`,
 1. **Return `T!E`.** System work fails with `io.IoErr`; decoders fail with
    `parse.ParseErr` and the byte offset. A module whose failures mean
    something of their own declares an enum for them, such as `flags.ArgsErr`
-   or `text_edits.EditErr`. A core module that cannot use `heap/io`, such as a
+   or `text_edits.EditErr`. A core module that cannot use `core/io`, such as a
    crypto primitive, fails with a bare `!`.
 2. **Pass failures up with `try`.** A failure from `fs` or `json` reaches your
    caller unchanged; there is nothing to translate. Fail with your own with
@@ -333,14 +333,15 @@ choice, not an arbitrary collection of flags.
 
 ## Text and I/O
 
-`heap/io` owns the small `Reader`/`Writer` seam, standard streams, and formatted output.
-`heap/fmt` remains useful when text must first be constructed in caller-owned
+`core/io` owns the small `Reader`/`Writer` seam, standard streams, and formatted output.
+`core/fmt` remains useful when text must first be constructed in caller-owned
 storage. None of these require printing to be a compiler builtin or allocate implicitly.
 
 ```dyn
-use "heap/io"
+use "core/io"
+use "std/console"
 
-io.println("count: {}", count)
+console.println("count: {}", count)
 try io.println_to(log_file, "count: {}", count)
 ```
 
@@ -397,7 +398,7 @@ what to do with it.
 
 ```dyn
 use "std/fs"
-use "heap/io"
+use "core/io"
 
 fn save(path: []const u8) !io.IoErr {
   file := try fs.create(path)

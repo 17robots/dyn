@@ -41,8 +41,8 @@ def literal(text):
     return '"' + ''.join('\\x%02x' % b for b in text.encode()) + '"'
 
 
-source = ['use "heap/encoding/json"', 'use "heap/io"', '', 'fn show(text: []const u8) {', '  storage: [512]u8',
-          '  out := json.writer(storage[..])', '  json.text(&out, text)', '  io.println("{}", json.finish(&out) catch "")', '}', '',
+source = ['use "heap/encoding/json"', 'use "std/console"', '', 'fn show(text: []const u8) {', '  storage: [512]u8',
+          '  out := json.writer(storage[..])', '  json.text(&out, text)', '  console.println("{}", json.finish(&out) catch "")', '}', '',
           'fn main() {']
 source += [f'  show({literal(case)})' for case in cases]
 # Invalid UTF-8 at every position, with escapes before and after it: the
@@ -59,7 +59,7 @@ for case in invalid:
     source.append('    out := json.writer(storage[..])')
     source.append('    json.array_begin(&out)')
     source.append('    json.text(&out, ' + '"' + ''.join('\\x%02x' % b for b in case) + '"' + ')')
-    source.append('    io.println("{} {}", json.finish(&out) catch "failed", out.buffer.length)')
+    source.append('    console.println("{} {}", json.finish(&out) catch "failed", out.buffer.length)')
     source.append('  }')
 # Exact storage succeeds; one byte short fails.
 fits = cases[::7]
@@ -70,7 +70,7 @@ for case in fits:
         source.append(f'    storage: [{max(room, 1)}]u8')
         source.append(f'    out := json.writer(storage[..{room}])')
         source.append(f'    json.text(&out, {literal(case)})')
-        source.append('    io.println("{}", json.finish(&out) catch "short")')
+        source.append('    console.println("{}", json.finish(&out) catch "short")')
         source.append('  }')
 source += ['}', '']
 expected = ''.join(escape(case) + '\n' for case in cases)

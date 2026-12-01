@@ -63,13 +63,14 @@ pub fn count_down<T>(n: T) T {
 }
 '''
 
-MAIN = '''use "heap/io"
+MAIN = '''use "core/io"
+use "std/console"
 use "util"
 
 struct Cell { ch: u32, fg: u32 }
 
 fn main() {
-  out := io.stdout()
+  out := console.stdout()
   cells: [3]Cell = [Cell{ch: 1}, Cell{ch: 2}, Cell{ch: 3}]
   util.fill(cells[..], Cell{ch: 9, fg: 1})
   io.println_to(out, "{} {}", cells[2].ch, cells[0].fg) catch {}
@@ -88,7 +89,8 @@ fn main() {
 '''
 EXPECTED = '9 1\n16 32 16\n11 13\n3 1.5\n2 1\n0 5'
 
-STD = '''use "heap/io"
+STD = '''use "core/io"
+use "std/console"
 use "heap/mem"
 use "core/slice"
 use "core/math"
@@ -97,7 +99,7 @@ use "core/sort"
 struct Node { value: i32, next: *Node }
 
 fn main() {
-  out := io.stdout()
+  out := console.stdout()
   backing: [4096]u8
   arena := mem.arena_from_buffer(backing[..])
   node := mem.push<Node>(arena)
@@ -122,8 +124,8 @@ fn main() {
   sort.sort(big[..])
   small: [5]f32 = [3.0, 1.0, 2.0, 5.0, 4.0]
   sort.sort(small[..])
-  io.println_to(out, "{} {} {} {} {}", big[0], big[39], small[4], sort.search(big[..], 7),
-    sort.search(big[..], 7) < big.len) catch {}
+  io.println_to(out, "{} {} {} {} {}", big[0], big[39], small[4], sort.search(big[..], 7) catch big.len,
+    (sort.search(big[..], 7) catch big.len) < big.len) catch {}
 }
 '''
 STD_EXPECTED = '0 7 0 0 5\n3 1 false 0\n3 4 10 4 200\n-20 19 5 27 true'
@@ -214,9 +216,9 @@ with tempfile.TemporaryDirectory(prefix='dyn-generics-') as temporary:
     for n in range(1, 8):
         (big/f'part{n}.dyn').write_text(f'fn value{n}() i64 {{\n  return {n}\n}}\n' + filler(f'p{n}'))
     (big/'part3.dyn').write_text('fn value3() i64 {\n  return pick(1, 2)\n}\n' + filler('p3'))
-    (big/'main.dyn').write_text('use "heap/io"\nfn main() {\n  total := ' +
+    (big/'main.dyn').write_text('use "core/io"\nuse "std/console"\nfn main() {\n  total := ' +
                                 ' + '.join(f'value{n}()' for n in range(1, 8)) +
-                                '\n  io.println("{}", total)\n}\n')
+                                '\n  console.println("{}", total)\n}\n')
     def build_big():
         # Native whole-program caching must never reuse stale generic instances.
         built = subprocess.run([DYN, 'build', str(big), '--verbose', '--backend', 'native', '--output', str(big/'program')],

@@ -1,4 +1,4 @@
-use io "heap/io"
+use "std/console"
 use mem "heap/mem"
 use heap "heap/mem/heap"
 
@@ -65,5 +65,5 @@ fn main() {
   check(again[149999] == 0, "large reuse is zeroed")
   check(heap.alloc_array<u8>(&h, 0).len == 0, "empty array")
   heap.release<Node>(&h, nil)
-  io.println("heap ok")
+  console.println("heap ok")
 }

@@ -18,7 +18,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 
 total: u64 = 0
 
@@ -86,7 +86,7 @@ fn main() {
     values[i] = #cast(u64, i) * 37 + 11
   }
   record := Record{ a: 1, b: 2, c: 3, d: 4, e: 5, f: 6 }
-  io.println("{} {} {} {}", wide(&record, 8), looped(values[..], 400), guarded(9), total)
+  console.println("{} {} {} {}", wide(&record, 8), looped(values[..], 400), guarded(9), total)
 }
 '''
 if not shutil.which('objdump'):

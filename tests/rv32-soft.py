@@ -60,7 +60,7 @@ def check_image(path):
 C = ['#include <stdint.h>', '#include <stdarg.h>',
      'typedef union { float f; uint32_t u; } Fbits;',
      'typedef union { double f; uint64_t u; } Dbits;']
-D = ['use "heap/io"']
+D = ['use "std/console"']
 B = []
 for width, one, two, seven, half, inf, nan, sign in (
         (32, 0x3f800000, 0x40000000, 0x40e00000, 0x3f000000, 0x7f800000, 0x7fc00000, 0x80000000),
@@ -142,7 +142,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-rv32-soft-') as tmp:
     work = Path(tmp)
     source = work / 'source'
     source.mkdir()
-    (source / 'main.dyn').write_text('\n'.join(D) + '\nfn main() {\n' + '\n'.join(B) + '\nio.print("RV32 SOFT PASS\\n")\n}\n')
+    (source / 'main.dyn').write_text('\n'.join(D) + '\nfn main() {\n' + '\n'.join(B) + '\nconsole.print("RV32 SOFT PASS\\n")\n}\n')
     (work / 'oracle.c').write_text('\n'.join(C))
     common = [*CLANG, '--target=riscv32-unknown-elf', '-mno-relax', '-mcmodel=medany', '-ffreestanding', '-fno-stack-protector']
     (work / 'hard.c').write_text('int hard_marker(void) { return 1; }\n')

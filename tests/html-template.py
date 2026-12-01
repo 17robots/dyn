@@ -56,11 +56,11 @@ for n in range(300):
 for k in range(20):
     cases.append('x' * k + '{}' + 'y' * (19 - k) + '}}' + 'z' * k)
 
-lines = ['use "heap/html"', 'use "heap/io"', '', 'fn show(template: []const u8) {', '  storage: [4096]u8',
+lines = ['use "core/html"', 'use "std/console"', '', 'fn show(template: []const u8) {', '  storage: [4096]u8',
          '  page := html.writer(storage[..])', '  html.print(&page, template, "a&b", 42, html.trusted("<i>"), true)',
-         '  io.println("{}", html.output(&page).bytes)', '  page = html.writer(storage[..])',
+         '  console.println("{}", html.output(&page).bytes)', '  page = html.writer(storage[..])',
          '  read := html.template(template)', '  html.render(&page, &read, "a&b", 42, html.trusted("<i>"), true)',
-         '  io.println("{}", html.output(&page).bytes)', '}', '', 'fn main() {']
+         '  console.println("{}", html.output(&page).bytes)', '}', '', 'fn main() {']
 expected = []
 values = [escape('a&b'), '42', '<i>', 'true']
 for template in cases:
@@ -79,7 +79,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-html-template-') as directory:
         for n, want in enumerate(expected):
             assert got[n] == want, f'{mode}: template {cases[n // 2]!r} ({"render" if n % 2 else "print"}): got {got[n]!r}, want {want!r}'
     # The piece limit is a panic at template(), named in the message.
-    (work / 'main.dyn').write_text('use "heap/html"\n\nfn main() {\n  _ = html.template("' + '{}' * 33 + '")\n}\n')
+    (work / 'main.dyn').write_text('use "core/html"\n\nfn main() {\n  _ = html.template("' + '{}' * 33 + '")\n}\n')
     subprocess.run([DYN, 'build', str(work), '--quiet', '--no-cache', '--output', str(work / 'limit')], check=True,
                    timeout=300, env=ENV)
     result = subprocess.run([str(work / 'limit')], capture_output=True, text=True, timeout=60)

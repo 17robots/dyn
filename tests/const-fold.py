@@ -8,7 +8,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 const Bits: u64 = 23
 const Capacity: usize = 1 << 23
 const Negative: i64 = -64 >> 3
@@ -26,7 +26,7 @@ fn main() {
   for i in 0..1000 {
     total += slot(#cast(u64, i)) & (Capacity - 1)
   }
-  io.println("{} {} {} {} {} {}", total, Capacity, Negative, High, Signed, read(&Limit))
+  console.println("{} {} {} {} {} {}", total, Capacity, Negative, High, Signed, read(&Limit))
 }
 '''
 

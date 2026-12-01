@@ -1,5 +1,5 @@
 #target(kernel: linux)
-use io "heap/io"
+use io "core/io"
 use mem "heap/mem"
 use cstrings "heap/c"
 use platform "std/os/linux"

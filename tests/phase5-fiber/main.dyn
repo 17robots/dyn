@@ -1,4 +1,4 @@
-use io "heap/io"
+use "std/console"
 use mem "heap/mem"
 use fiber "std/fiber"
 use "core/slice"
@@ -127,7 +127,7 @@ fn main() {
       .System(_), .Panicked => {}
     }
     check(invalid, "tiny stack is InvalidInput")
-    io.println("fiber ok")
+    console.println("fiber ok")
     return
   }
   check(false, "tiny stack accepted")

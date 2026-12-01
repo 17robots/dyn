@@ -1,12 +1,12 @@
 // Headless UI example. Writes ui-demo.png in the working directory.
 // The tiny bitmap alphabet is example-owned; no platform font service is used.
-use io "heap/io"
+use io "core/io"
 use ui "heap/ui"
 use software "heap/ui/software"
 use mem "heap/mem"
 use png "heap/image/png"
 use fs "std/fs"
-use fmt "heap/fmt"
+use fmt "core/fmt"
 patterns: [38][7]u8 = [
   [14, 17, 17, 31, 17, 17, 17],
   [30, 17, 17, 30, 17, 17, 30],

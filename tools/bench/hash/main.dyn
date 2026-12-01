@@ -1,4 +1,4 @@
-use "heap/io"
+use "std/console"
 
 text: [1048576]u8
 
@@ -19,5 +19,5 @@ fn main() {
     text[round] = #cast(u8, round)
     total = (total + fnv(text[..]))
   }
-  io.println("{}", total)
+  console.println("{}", total)
 }

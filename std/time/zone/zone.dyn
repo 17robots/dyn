@@ -6,7 +6,7 @@ use time "std/time"
 use mem "heap/mem"
 use bytes "core/bytes"
 use parse "core/parse"
-use io "heap/io"
+use io "core/io"
 use strings "heap/strings"
 
 // One local-time type: seconds east of UTC, daylight flag and abbreviation.
@@ -394,7 +394,7 @@ pub fn parse_posix(arena: *mem.Arena, text: []const u8) Zone!parse.ParseErr {
 // Unsupported. Something other than a zone name fails with InvalidInput, as
 // does a zone file that does not parse; a missing zone with NotFound.
 pub fn load(arena: *mem.Arena, name: []const u8) Zone!io.IoErr {
-  if name.len == 0 || name[0] == '/' || bytes.find(name, "..") != name.len { fail .InvalidInput }
+  if name.len == 0 || name[0] == '/' || bytes.contains(name, "..") { fail .InvalidInput }
   return try platform_load(arena, name)
 }
 

@@ -1,4 +1,4 @@
-use "heap/io"
+use "std/console"
 use "core/sync/atomic"
 use "core/embedded/pages"
 
@@ -13,12 +13,12 @@ fn main() {
   swapped := atomic.compare_exchange_u64(&counter, 42, 7, atomic.SeqCst)
   missed := atomic.compare_exchange_u64(&counter, 42, 9, atomic.SeqCst)
   old := atomic.exchange_u32(&flag, 5, atomic.Relaxed)
-  io.println("atomic {} {} {} {} {} {}", before, swapped, missed, atomic.load_u64(&counter, atomic.Acquire), old,
+  console.println("atomic {} {} {} {} {} {}", before, swapped, missed, atomic.load_u64(&counter, atomic.Acquire), old,
              atomic.load_u32(&flag, atomic.Relaxed))
   atomic.lock(&guard)
   held := atomic.try_lock(&guard)
   atomic.unlock(&guard)
-  io.println("lock {} {}", held, atomic.try_lock(&guard))
+  console.println("lock {} {}", held, atomic.try_lock(&guard))
   start := #cast(usize, &region[0])
   pool := pages.pool(start, start + region.len, 1024)
   count := pages.available(&pool)
@@ -32,6 +32,6 @@ fn main() {
   for pages.take(&pool) != 0 {
     taken += 1
   }
-  io.println("pages {} {} {} {} {} {}", count == 7 || count == 8, (a & 1023) == 0, c == a, #cast(*u64, b).*, taken + 2 == count,
+  console.println("pages {} {} {} {} {} {}", count == 7 || count == 8, (a & 1023) == 0, c == a, #cast(*u64, b).*, taken + 2 == count,
              pages.available(&pool))
 }

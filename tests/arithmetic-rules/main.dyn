@@ -1,4 +1,4 @@
-use "heap/io"
+use "std/console"
 
 struct Totals {
   bytes: u64,
@@ -20,34 +20,34 @@ fn main() {
   a: u32 = 100000
   b: u32 = 100000
   total: u64 = a * b
-  io.println("decl {}", total)
+  console.println("decl {}", total)
   total = a * b + 1
-  io.println("assign {}", total)
-  io.println("return {}", product(a, b))
-  io.println("arg {}", take(a * b))
+  console.println("assign {}", total)
+  console.println("return {}", product(a, b))
+  console.println("arg {}", take(a * b))
   t := Totals{ bytes: a * b }
-  io.println("field {}", t.bytes)
+  console.println("field {}", t.bytes)
   shifted: u64 = a << 20
-  io.println("shift {}", shifted)
+  console.println("shift {}", shifted)
   narrow := a * 2
-  io.println("plain u32 {}", narrow)
+  console.println("plain u32 {}", narrow)
   i: i32 = -1
   n: usize = 3
-  io.println("i32<usize {} {}", i < n, n > i)
+  console.println("i32<usize {} {}", i < n, n > i)
   big: u64 = 18446744073709551615
   neg: i64 = -5
-  io.println("i64<u64 {} {} {} {}", neg < big, neg == big, big >= neg, neg != big)
-  io.println("call side {}", count() < n)
+  console.println("i64<u64 {} {} {} {}", neg < big, neg == big, big >= neg, neg != big)
+  console.println("call side {}", count() < n)
   low: u8 = a % 200
-  io.println("rem {}", low)
+  console.println("rem {}", low)
   bounds()
   small: u32 = 4000000000
   large: u64 = 5000000000
-  io.println("generic join {} {}", bigger(small, large), bigger(large, small))
+  console.println("generic join {} {}", bigger(small, large), bigger(large, small))
   byte: u8 = 200
   sum: usize = byte + 257
   flipped: usize = 300 + byte
-  io.println("literal target {} {}", sum, flipped)
+  console.println("literal target {} {}", sum, flipped)
 }
 
 fn bigger<T>(a, b: T) T {
@@ -64,11 +64,11 @@ fn bounds() {
       calls += 1
     }
   }
-  io.println("bounds {}", calls)
+  console.println("bounds {}", calls)
   maximum: u64 = 18446744073709551615
   least: i64 = -9223372036854775807 - 1
-  io.println("extremes {} {} {}", least < maximum, maximum > least, least == maximum)
+  console.println("extremes {} {} {}", least < maximum, maximum > least, least == maximum)
   wide: u64 = 9223372036854775808
   top: i64 = 9223372036854775807
-  io.println("edge {} {} {}", top < wide, top >= wide, top == wide)
+  console.println("edge {} {} {}", top < wide, top >= wide, top == wide)
 }

@@ -11,9 +11,10 @@ A new project for this book, 10-web: a small notes service on std/net/http/event
 - each worker resets a request arena before every request: evented.arena(response) is scratch for one page
 
 ```dyn
-use "heap/io"
+use "core/io"
 use "heap/mem"
 use "heap/strings"
+use "std/console"
 use "std/net/http"
 use "std/net/http/evented"
 use "std/net/socket"
@@ -46,9 +47,9 @@ fn main() i32 {
   workers: [2]evented.Worker
   arena := mem.arena_alloc(evented.storage_size(config, workers.len) + mem.MiB)
   defer mem.arena_release(arena)
-  io.println("listening on http://127.0.0.1:8080")
+  console.println("listening on http://127.0.0.1:8080")
   evented.serve_router(arena, workers[..], socket.ipv4(127, 0, 0, 1, 8080), config, &router) catch err {
-    io.eprintln("notes: {}", err)
+    console.eprintln("notes: {}", err)
     return 1
   }
   return 0

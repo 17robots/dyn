@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get('DYN', ROOT / 'build' / 'dyn-release')).resolve()
 ENV = dict(os.environ, DYN_SDK=str(ROOT))
 SOURCE = r'''
-use io "heap/io"
+use io "core/io"
 use http "std/net/http"
 use bytes "core/bytes"
 use mem "heap/mem"

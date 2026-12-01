@@ -1,6 +1,6 @@
 use mem "heap/mem"
 use parse "core/parse"
-use "heap/io"
+use "core/io"
 use hashing "core/hash"
 use binary "core/encoding/binary"
 

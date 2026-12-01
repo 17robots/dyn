@@ -10,22 +10,22 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = '''use "std/sync/cache"
-use "heap/io"
+use "std/console"
 
 fn main() {
   shared := cache.Shared{}
   first := cache.Copy{}
   second := cache.Copy{}
   seen := cache.stale(&first, &shared)
-  io.println("{}", seen != 0)
+  console.println("{}", seen != 0)
   cache.rebuilt(&first, seen)
-  io.println("{} {}", cache.stale(&first, &shared) == 0, cache.stale(&second, &shared) != 0)
+  console.println("{} {}", cache.stale(&first, &shared) == 0, cache.stale(&second, &shared) != 0)
   cache.changed(&shared)
-  io.println("{}", cache.stale(&first, &shared) != 0)
+  console.println("{}", cache.stale(&first, &shared) != 0)
   during := cache.stale(&first, &shared)
   cache.changed(&shared)
   cache.rebuilt(&first, during)
-  io.println("{}", cache.stale(&first, &shared) != 0)
+  console.println("{}", cache.stale(&first, &shared) != 0)
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-std-cache-') as temporary:

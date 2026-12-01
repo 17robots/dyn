@@ -1,11 +1,11 @@
 // Usage: font-ui-demo FONT.ttf OUTPUT.png. No platform font service is used.
-use io "heap/io"
+use io "core/io"
 use ui "heap/ui"
 use software "heap/ui/software"
 use mem "heap/mem"
 use png "heap/image/png"
 use fs "std/fs"
-use fmt "heap/fmt"
+use fmt "core/fmt"
 use font "heap/font"
 use ui_font "heap/ui/font"
 use process "std/process"

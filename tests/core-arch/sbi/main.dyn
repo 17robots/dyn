@@ -2,7 +2,7 @@
 // core/arch/riscv64/sbi under OpenSBI with boards/qemu-virt-riscv64-sbi.dcf
 // (tests/core-arch.py): a second hart through HSM, the timer interrupt
 // through core/arch's trap entry, the console and system reset.
-use "heap/io"
+use "std/console"
 use arch "core/arch/riscv64"
 use sbi "core/arch/riscv64/sbi"
 use "core/sync/atomic"
@@ -28,37 +28,37 @@ export fn trap "dyn_hook_trap"(frame: *arch.TrapFrame) {
     timer.supervisor_disarm() catch err { return }
     return
   }
-  io.println("trap {x} at {x}", frame.cause, frame.epc)
+  console.println("trap {x} at {x}", frame.cause, frame.epc)
   sbi.system_reset(sbi.ResetType.Shutdown, sbi.ResetReason.SystemFailure) catch err { return }
 }
 
 fn main() {
-  io.println("sbi {x} timer {} hsm {}", sbi.spec_version(), sbi.probe_extension(0x54494d45), sbi.probe_extension(0x48534d))
+  console.println("sbi {x} timer {} hsm {}", sbi.spec_version(), sbi.probe_extension(0x54494d45), sbi.probe_extension(0x48534d))
   sbi.console_putchar('o')
   sbi.console_putchar('k')
   sbi.console_putchar('\n')
   top := #cast(usize, &stack_bottom) + 512 * 1024
   other := 1 - boot_hart
   sbi.hart_start(other, arch.hart_entry(), top) catch err {
-    io.println("hart_start failed")
+    console.println("hart_start failed")
     return
   }
   for atomic.load_u32(&started, atomic.Acquire) == 0 {
   }
-  io.println("other hart started {}", atomic.load_u32(&started, atomic.Acquire) == #cast(u32, other + 1))
+  console.println("other hart started {}", atomic.load_u32(&started, atomic.Acquire) == #cast(u32, other + 1))
   arch.write_stvec(arch.trap_entry())
   arch.set_sie(arch.InterruptSupervisorTimer)
   arch.set_sstatus(arch.StatusSie)
   timer.supervisor_deadline(timer.supervisor_now() + 10000) catch err {
-    io.println("set_timer failed")
+    console.println("set_timer failed")
     return
   }
   for atomic.load_u32(&ticks, atomic.Relaxed) == 0 {
     arch.wfi()
   }
-  io.println("tick {}", atomic.load_u32(&ticks, atomic.Relaxed))
+  console.println("tick {}", atomic.load_u32(&ticks, atomic.Relaxed))
   _ = sbi.hart_status(5) catch err {
-    io.println("hart 5: invalid param {}", err == sbi.SbiErr.InvalidParam)
+    console.println("hart 5: invalid param {}", err == sbi.SbiErr.InvalidParam)
     return
   }
 }

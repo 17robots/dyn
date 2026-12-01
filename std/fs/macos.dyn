@@ -1,5 +1,5 @@
 #target(kernel: darwin)
-use io "heap/io"
+use io "core/io"
 use mem "heap/mem"
 use cstrings "heap/c"
 use "std/os/macos/sys"

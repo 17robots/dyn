@@ -19,10 +19,10 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 ENV = dict(os.environ, DYN_SDK=os.environ.get('DYN_SDK', str(ROOT)))
 DESKTOP = 'x86_64-linux,aarch64-macos,x86_64-windows'
-MAIN = '''use "heap/io"
+MAIN = '''use "std/console"
 
 fn main() {
-  io.println("{}", turn())
+  console.println("{}", turn())
 }
 '''
 # math.pi was renamed math.Pi before the freeze: check names the new

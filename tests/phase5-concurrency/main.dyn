@@ -1,4 +1,5 @@
-use io "heap/io"
+use io "core/io"
+use "std/console"
 use mem "heap/mem"
 use sync "std/sync"
 use thread "std/thread"
@@ -150,5 +151,5 @@ fn main() {
   pipeline(arena) catch { check(false, "pipeline spawn") }
   typed_pool(arena)
   bad_spawn(arena)
-  io.println("phase5 ok")
+  console.println("phase5 ok")
 }

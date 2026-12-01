@@ -18,7 +18,7 @@ DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 
 # Reading the local array after the recursive call keeps the frame live and
 # makes this non-tail recursion, including in release builds.
-RECURSION = '''use "heap/io"
+RECURSION = '''use "std/console"
 
 fn descend(depth: usize) u8 {
   frame: [4096]u8
@@ -30,12 +30,12 @@ fn descend(depth: usize) u8 {
 
 fn main() {
   result := descend(1000000)
-  io.print("unexpected return\\n")
+  console.print("unexpected return\\n")
   _ = result
 }
 '''
 
-FRAME = '''use "heap/io"
+FRAME = '''use "std/console"
 
 fn fill(bytes: []u8) {
   for i in 0..bytes.len { bytes[i] = #cast(u8, i % 251) }
@@ -45,7 +45,7 @@ fn main() {
   frame: [SIZE]u8
   fill(frame[..])
   if frame[0] == 0 && frame[SIZE - 1] == #cast(u8, (SIZE - 1) % 251) {
-    io.print("frame ok\\n")
+    console.print("frame ok\\n")
   }
 }
 '''

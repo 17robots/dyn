@@ -1,4 +1,4 @@
-use "heap/io"
+use "std/console"
 
 struct Point {
   x: i64,
@@ -25,5 +25,5 @@ fn main() {
   for p in points {
     total += p.x + p.y
   }
-  io.println("{}", total)
+  console.println("{}", total)
 }

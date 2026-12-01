@@ -36,7 +36,7 @@ QEMU = shlex.split(os.environ.get('QEMU_USER_AARCH64', '')) or (
     [shutil.which('qemu-aarch64')] if shutil.which('qemu-aarch64') else [])
 env = dict(os.environ, DYN_SDK=os.environ.get('DYN_SDK', str(ROOT)))
 
-OVERFLOW = '''use io "heap/io"
+OVERFLOW = '''use "std/console"
 use mem "heap/mem"
 use fiber "std/fiber"
 
@@ -55,11 +55,11 @@ fn work(job: *Job) {
 
 fn main() {
   arena := mem.arena_alloc(1 << 20)
-  io.println("fiber start")
+  console.println("fiber start")
   job := Job{}
   f := fiber.alloc(arena, 1 << 20, work, &job) catch { return }
   _ = fiber.resume(f)
-  io.println("fiber returned {}", job.value)
+  console.println("fiber returned {}", job.value)
 }
 '''
 

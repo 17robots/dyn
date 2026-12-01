@@ -3,7 +3,7 @@
 use "core/crypto/hmac"
 use "core/crypto/password"
 use "heap/encoding/hex"
-use "heap/io"
+use "std/console"
 use "heap/mem"
 use "core/crypto/sha256"
 
@@ -11,16 +11,16 @@ fn main() {
   arena := mem.arena_alloc(mem.MiB)
   defer mem.arena_release(arena)
   digest: [32]u8
-  io.println("{}", hex.encode(arena, sha256.sum(digest[..], "abc")))
+  console.println("{}", hex.encode(arena, sha256.sum(digest[..], "abc")))
   long: [1000]u8
   for i in 0..1000 {
     long[i] = #cast(u8, i * 7)
   }
-  io.println("{}", hex.encode(arena, sha256.sum(digest[..], long[..])))
+  console.println("{}", hex.encode(arena, sha256.sum(digest[..], long[..])))
   mac: [32]u8
-  io.println("{}", hex.encode(arena, hmac.sha256(mac[..], "key", "The quick brown fox jumps over the lazy dog")))
+  console.println("{}", hex.encode(arena, hmac.sha256(mac[..], "key", "The quick brown fox jumps over the lazy dog")))
   derived: [32]u8
   scratch: [20]u8
   password.pbkdf2_sha256(derived[..], "password", "salt", 4096, scratch[..]) catch { #panic("unexpected failure") }
-  io.println("{}", hex.encode(arena, derived[..]))
+  console.println("{}", hex.encode(arena, derived[..]))
 }

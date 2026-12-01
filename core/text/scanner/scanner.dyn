@@ -23,8 +23,7 @@ fn move_to(state: *Scanner, end: usize) {
   line_start := state.offset - state.column
   at := state.offset
   for at < end {
-    found := bytes.find_byte(state.source[at..end], '\n')
-    if found == end - at { break }
+    found := bytes.find_byte(state.source[at..end], '\n') catch { break }
     at += found + 1
     state.line += 1
     line_start = at
@@ -47,7 +46,7 @@ pub fn next_line(state: *Scanner) []const u8 {
   }
   start := state.offset
   rest_text := state.source[start..]
-  found := bytes.find_byte(rest_text, '\n')
+  found := bytes.find_byte(rest_text, '\n') catch rest_text.len
   end := start + found
   line := state.source[start..end]
   if line.len > 0 && line[line.len - 1] == '\r' {
@@ -73,7 +72,7 @@ pub fn next_until(state: *Scanner, delimiter: u8) []const u8 {
   }
   start := state.offset
   rest_text := state.source[start..]
-  found := bytes.find_byte(rest_text, delimiter)
+  found := bytes.find_byte(rest_text, delimiter) catch rest_text.len
   end := start + found
   if found < rest_text.len {
     move_to(state, end + 1)

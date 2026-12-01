@@ -10,8 +10,8 @@ Built on examples/08-site, a static site generator. The generator that publishes
 - size buffers for the worst case: escaping turns one byte into at most six
 
 ```dyn
-use "heap/html"
-use "heap/io"
+use "core/html"
+use "std/console"
 use "heap/mem"
 use "heap/path"
 
@@ -26,8 +26,8 @@ fn main() {
   if html.overflowed(&writer) {
     #panic("the buffer is sized for the worst case")
   }
-  io.println("{}", html.output(&writer).bytes)
-  io.println("{}", path.join(scratch, "out", "fish.html"))
+  console.println("{}", html.output(&writer).bytes)
+  console.println("{}", path.join(scratch, "out", "fish.html"))
 }
 ```
 

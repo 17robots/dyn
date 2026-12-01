@@ -11,7 +11,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get('DYN', ROOT / 'build' / 'dyn-release')).resolve()
 SOURCE = r'''use "core/encoding/binary"
-use "heap/io"
+use "std/console"
 
 fn fill(destination: []u8, words: []const u64) {
   for i in 0..words.len {
@@ -23,7 +23,7 @@ fn main() {
   words: [4]u64 = [0x0807060504030201, 0x100f0e0d0c0b0a09, 1, 2]
   storage: [32]u8
   fill(storage[..], words[..])
-  io.println("{} {} {}", storage[0], storage[15], storage[24])
+  console.println("{} {} {}", storage[0], storage[15], storage[24])
 }
 '''
 

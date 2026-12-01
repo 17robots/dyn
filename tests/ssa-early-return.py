@@ -19,7 +19,7 @@ import private_display  # hides the desktop display; see tests/private_display.p
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 
 struct Node {
   left: *Node,
@@ -88,7 +88,7 @@ fn main() {
   }
   walk(values[..], 1)
   walk(values[5..], 1)
-  io.println("{} {} {} {} {} {}", fib(20), count(&inner[6]), bounded(2, 9), noted(4), sink, fib(1))
+  console.println("{} {} {} {} {} {}", fib(20), count(&inner[6]), bounded(2, 9), noted(4), sink, fib(1))
 }
 '''
 EARLY = ('fib', 'count', 'walk', 'bounded')

@@ -9,7 +9,7 @@ instruction has no form for still takes any. x86-64 Linux, and Windows
 under Wine, where the block's four operands need the wider pool."""
 from asm_targets import available, build_and_run
 
-PROGRAM = '''use "heap/io"
+PROGRAM = '''use "std/console"
 
 const Wide: u64 = 300
 const Narrow: u8 = 3
@@ -52,7 +52,7 @@ fn product(a: u64) u64 {
 }
 
 fn main() {
-  io.println("{} {} {} {}", wide(0x8000000000001000), literal(0x100000003), narrow(0x31205), product(77))
+  console.println("{} {} {} {}", wide(0x8000000000001000), literal(0x100000003), narrow(0x31205), product(77))
 }
 '''
 # wide: 300 * (2^63 + 4096) = 150 * 2^64 + 1228800, lo ^ hi = 1228800 ^ 150.

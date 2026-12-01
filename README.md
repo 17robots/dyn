@@ -141,10 +141,10 @@ the downloaded application before running it.
 Create `hello/main.dyn` in your project directory:
 
 ```dyn
-use "heap/io"
+use "std/console"
 
 fn main() {
-  io.println("Hello, Dyn!")
+  console.println("Hello, Dyn!")
 }
 ```
 
@@ -162,7 +162,7 @@ To build an executable, use `dyn build hello --release --output hello-app`
 
 Standard streams are `io.stdin()`, `io.stdout()` and `io.stderr()` on all three
 native hosts and WASI. They borrow process handles and use caller-owned buffers.
-Use `heap/bufio` for line input. Streams preserve bytes: Windows console encoding
+Use `core/bufio` for line input. Streams preserve bytes: Windows console encoding
 follows its code page. `bufio.read_line` strips LF or CRLF and preserves lone CR.
 Preview 3 callers must rename `terminal.stdin/stdout/stderr` to their `io`
 equivalents. `std/terminal` retains Linux terminal controls and key decoding.
@@ -422,7 +422,7 @@ non-aliasing merely because they are `const`.
 - `std/bytes/builder.reserve`: extends the last arena allocation in place when
   possible; otherwise copies live bytes to new storage. Interleaved allocations
   can therefore increase retained storage. Reacquire views after mutation.
-- `heap/bufio`: large writes bypass staging copies while retaining a buffered tail.
+- `core/bufio`: large writes bypass staging copies while retaining a buffered tail.
   Short writes, ordering, partial errors and sticky errors retain their contracts.
 - `std/testing.summarize`: caller-owned sample statistics without allocation;
   sorts samples in place. `heap/mem.arena_used` measures arena use, and

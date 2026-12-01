@@ -216,14 +216,14 @@ with tempfile.TemporaryDirectory(prefix='dyn-divrem-') as directory:
                 a, b = ('-9223372036854775807 - 1', '-1') if which == 'overflow' else ('37', '0')
                 ops = ['q := a / b', 'r := a % b']
                 if reverse: ops.reverse()
-                panic_cases.append(f'''use "heap/io"
+                panic_cases.append(f'''use "std/console"
 fn calculate(a,b:{ty}) {{
- defer io.println("cleanup")
- io.println("before")
+ defer console.println("cleanup")
+ console.println("before")
  {ops[0]}
- io.println("between {{}}", {'r' if reverse else 'q'})
+ console.println("between {{}}", {'r' if reverse else 'q'})
  {ops[1]}
- io.println("after {{}} {{}}",q,r)
+ console.println("after {{}} {{}}",q,r)
 }}
 fn main() {{ calculate({a},{b}) }}
 ''')
@@ -232,14 +232,14 @@ fn main() {{ calculate({a},{b}) }}
     for reverse in [False, True]:
         first_op = '%' if reverse else '/'
         second_op = '/' if reverse else '%'
-        panic_cases.append(f'''use "heap/io"
+        panic_cases.append(f'''use "std/console"
 fn calculate(a,b:i64) {{
- defer io.println("cleanup")
- io.println("before")
+ defer console.println("cleanup")
+ console.println("before")
  first := a {first_op} b
- io.println("between {{}}", first)
+ console.println("between {{}}", first)
  second := #cast(i8,a) {second_op} #cast(i8,b)
- io.println("after {{}}", second)
+ console.println("after {{}}", second)
 }}
 fn main() {{ calculate(-128,-1) }}
 ''')

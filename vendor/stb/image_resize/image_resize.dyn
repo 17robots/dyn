@@ -1,4 +1,4 @@
-use io "heap/io"
+use io "core/io"
 use "heap/mem"
 #link("dyn_stb")
 // Tightly packed u8 pixels, 1..4 channels, dimensions 1..32768. RGBA uses

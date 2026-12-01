@@ -1,4 +1,4 @@
-use "heap/io"
+use "std/console"
 
 const Size: i64 = 3000
 const Iterations: i64 = 50
@@ -23,5 +23,5 @@ fn main() {
       }
     }
   }
-  io.println("{}", inside)
+  console.println("{}", inside)
 }

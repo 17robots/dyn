@@ -64,7 +64,7 @@ MH_ALLOW_STACK_EXECUTION, MH_NO_HEAP_EXECUTION = 0x20000, 0x1000000
 # dynamic libraries.
 PROGRAMS = {
     'fiber': ROOT / 'tests/phase5-fiber',
-    'std': '''use io "heap/io"
+    'std': '''use "std/console"
 use mem "heap/mem"
 use fs "std/fs"
 use thread "std/thread"
@@ -88,10 +88,10 @@ fn main() {
   shared := Shared{}
   worker := thread.spawn_with_size(arena, 65536, add, &shared) catch { return }
   thread.join(worker) catch { return }
-  io.println("{} {}", shared.total, time.monotonic() > 0)
+  console.println("{} {}", shared.total, time.monotonic() > 0)
   text := fs.read_all(arena, "missing", 16) catch { return }
-  io.println("{}", text.len)
-  io.println("{}", process.environment_or(arena, "HOME", ""))
+  console.println("{}", text.len)
+  console.println("{}", process.environment_or(arena, "HOME", ""))
   bytes: [8]u8
   random.fill(bytes[..]) catch { return }
   library := dynlib.open("/usr/lib/libSystem.B.dylib", 0) catch { return }

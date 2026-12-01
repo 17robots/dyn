@@ -1,2 +1,2 @@
-use "heap/io"
+use "core/io"
 extern fn vulkan_get_instance_proc_address "vkGetInstanceProcAddr"(instance: rawptr, name: *const u8) rawptr

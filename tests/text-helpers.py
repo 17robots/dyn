@@ -52,7 +52,7 @@ use utf8 "core/unicode/utf8"
 use slice "core/slice"
 use parse "core/parse"
 use mem "heap/mem"
-use io "heap/io"
+use io "core/io"
 use "core/bytes"
 fn expect(ok: bool, message: []const u8) { if !ok { #panic(message) } }
 fn count_write(data: rawptr, source: []const u8) usize!io.IoErr {

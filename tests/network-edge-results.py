@@ -14,7 +14,7 @@ if sys.platform not in ('linux', 'darwin', 'win32'):
 
 SOURCE = r'''use http "std/net/http"
 use ws "std/net/websocket"
-use io "heap/io"
+use io "core/io"
 use parse "core/parse"
 // A failure golden: Invalid at offset.
 fn malformed_at(err: parse.ParseErr, at: usize) {

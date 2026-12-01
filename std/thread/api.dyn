@@ -1,5 +1,5 @@
 use mem "heap/mem"
-use io "heap/io"
+use io "core/io"
 
 // A thread creator chosen by the caller, for code that starts threads on
 // someone else's behalf (servers, pools). spawn returns a handle or nil;

@@ -52,7 +52,7 @@ WRITES = [
     ('thumbv7em', 'none', 'svc 0', 0x1),
 ]
 
-PROGRAM = '''use "heap/io"
+PROGRAM = '''use "std/console"
 
 // Through a pointer, so kept is not inlined: a arrives in the first
 // argument register, which is also the semihosting operation (0x10,
@@ -69,7 +69,7 @@ fn kept(a: %T, b: %T) %T {
 through: fn(%T, %T) %T = kept
 
 fn main() {
-  io.println("{}", through(16, 1))
+  console.println("{}", through(16, 1))
 }
 '''
 TRAPS = {

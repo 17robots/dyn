@@ -55,7 +55,7 @@ for a, b in cases:
     expected.append(' '.join(str(x) for x in out))
 SOURCE = '''use big "heap/math/big"
 use parse "core/parse"
-use io "heap/io"
+use "std/console"
 use mem "heap/mem"
 use "core/slice"
 use bytes "core/bytes"
@@ -63,12 +63,12 @@ use bytes "core/bytes"
 const data: []const u8 = #load("cases.txt")
 
 fn show(arena: *mem.Arena, value: big.Int) {
-  io.print("{} ", big.format(arena, value, 10))
+  console.print("{} ", big.format(arena, value, 10))
 }
 
 fn show_division(arena: *mem.Arena, a: big.Int, b: big.Int) {
   divided := big.divide(arena, a, b) catch {
-    io.print("none none ")
+    console.print("none none ")
     return
   }
   show(arena, divided.quotient)
@@ -80,10 +80,10 @@ fn remainder(arena: *mem.Arena, a: big.Int, b: big.Int) big.Int {
 }
 fn show_power(arena: *mem.Arena, base: big.Int, exponent: big.Int, modulus: big.Int) {
   powered := big.power_mod(arena, base, exponent, modulus) catch {
-    io.println("none")
+    console.println("none")
     return
   }
-  io.println("{}", big.format(arena, powered, 10))
+  console.println("{}", big.format(arena, powered, 10))
 }
 fn parse_offset(arena: *mem.Arena, text: []const u8, base: u32) usize {
   _ = big.parse(arena, text, base) catch err { return parse.offset(err) }
@@ -96,10 +96,10 @@ fn main() {
   }
   at: usize = 0
   for at < data.len {
-    end := at + bytes.find_byte(data[at..], 10)
+    end := at + (bytes.find_byte(data[at..], 10) catch data.len - at)
     line := data[at..end]
     at = end + 1
-    space := bytes.find_byte(line, 32)
+    space := bytes.find_byte(line, 32) catch line.len
     mark := mem.arena_mark(arena)
     a := big.parse(arena, line[..space], 10) catch { #panic("parse") }
     b := big.parse(arena, line[space + 1..], 10) catch { #panic("parse") }
@@ -111,8 +111,8 @@ fn main() {
     shift := big.to_u64(shift_bits) catch { #panic("to_u64") }
     show(arena, big.shift_left(arena, a, #cast(usize, shift)))
     show(arena, big.shift_right(arena, a, #cast(usize, shift)))
-    io.print("{} {} ", big.compare(a, b), big.bit_length(a))
-    io.print("{} {} ", big.format(arena, a, 16), big.format(arena, a, 2))
+    console.print("{} {} ", big.compare(a, b), big.bit_length(a))
+    console.print("{} {} ", big.format(arena, a, 16), big.format(arena, a, 2))
     show(arena, big.from_bytes(arena, big.to_bytes(arena, a)))
     show(arena, big.gcd(arena, a, b))
     exponent := remainder(arena, big.absolute(a), big.from_u64(arena, 4096))

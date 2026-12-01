@@ -25,7 +25,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 DEBUG = str(Path(os.environ.get('DYN_DEBUG', ROOT / 'build/dyn')).resolve())
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 
 struct Sink {
   data: [64]u8,
@@ -116,7 +116,7 @@ fn main() {
     }
   }
   drain(&sink)
-  io.println("{} {} {}", sink.total, sink.drained, trace % 1000000)
+  console.println("{} {} {}", sink.total, sink.drained, trace % 1000000)
   trace = 0
   words := ["if", "for", "fn", "return", "case"]
   hits: u64 = 0
@@ -125,11 +125,11 @@ fn main() {
     if same(w, "fo") { hits += 10 }
     if same(w, "case") { hits += 100 }
   }
-  io.println("{} {}", hits, trace)
+  console.println("{} {}", hits, trace)
   t := Text{ bytes: "abcaxxbbcxa" }
   counted := once(&t)
   classes := classify(&t)
-  io.println("{} {}", counted, classes)
+  console.println("{} {}", counted, classes)
 }
 '''
 EXPECTED = '''12520766054623250363 11 111111

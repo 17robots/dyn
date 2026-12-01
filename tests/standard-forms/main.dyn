@@ -1,6 +1,6 @@
 // for x, i and text cases: the forms added by the 2026-11-13 standardization.
 use "core/enums"
-use "heap/io"
+use "std/console"
 use "heap/mem"
 use "heap/strings"
 
@@ -64,40 +64,40 @@ fn where_now(arena: *mem.Arena, calls: *i32) []u8 {
 
 fn main() {
   values: [4]i32 = [10, 20, 30, 40]
-  for value, i in values { io.println("{} {}", i, value) }
+  for value, i in values { console.println("{} {}", i, value) }
   for *value, i in values { value.* += #cast(i32, i) }
-  for value, i in #reverse(values[..]) { io.println("r {} {}", i, value) }
+  for value, i in #reverse(values[..]) { console.println("r {} {}", i, value) }
   pairs: [2]Pair = [Pair{a: 1, b: 2}, Pair{a: 3, b: 4}]
-  for pair, i in pairs { io.println("p {} {} {}", i, pair.a, pair.b) }
-  io.println("weighted {}", weighted(values[..]))
-  for byte, i in "hey" { io.println("{} {}", i, byte) }
-  for word in ["go", "run", "", "stop", "sto", "stops", "x"] { io.println("{} {}", word, kind(word)) }
+  for pair, i in pairs { console.println("p {} {} {}", i, pair.a, pair.b) }
+  console.println("weighted {}", weighted(values[..]))
+  for byte, i in "hey" { console.println("{} {}", i, byte) }
+  for word in ["go", "run", "", "stop", "sto", "stops", "x"] { console.println("{} {}", word, kind(word)) }
   calls: i32 = 0
   case next(&calls) {
-    _ => { io.println("only wildcard") }
+    _ => { console.println("only wildcard") }
   }
   case next(&calls) {
-    "edit" => { io.println("edit once") }
-    _ => { io.println("bad") }
+    "edit" => { console.println("edit once") }
+    _ => { console.println("bad") }
   }
-  io.println("calls {}", calls)
+  console.println("calls {}", calls)
   player := fresh<Player>()
-  io.println("fresh {} {}", player.health, player.armor)
+  console.println("fresh {} {}", player.health, player.armor)
   player.armor = 4
-  io.println("run {} {}", run(armor_of, &player), run(armor_of, nil))
+  console.println("run {} {}", run(armor_of, &player), run(armor_of, nil))
   unit := Unit{name: "ada", at: Vec2{x: 1.5, y: 2}, op: Op.Sub}
   // A struct or enum in a literal template prints its contents.
-  io.println("unit {} at {} op {} errno {}", unit, unit.at, unit.op, Errno.NoEnt)
-  io.println("op {} {}", enums.from_int<Op>(2) == Op.Sub, enums.from_int<Op>(9) == Op.Nop)
+  console.println("unit {} at {} op {} errno {}", unit, unit.at, unit.op, Errno.NoEnt)
+  console.println("op {} {}", enums.from_int<Op>(2) == Op.Sub, enums.from_int<Op>(9) == Op.Nop)
   // Any struct or enum expression prints; each argument is evaluated once, in order.
   arena := mem.arena_alloc(0)
   made: i32 = 0
-  io.println("spot {} {} {} {}", made, spot(&made), pick(&made), made)
+  console.println("spot {} {} {} {}", made, spot(&made), pick(&made), made)
   line := strings.format(arena, "{}", spot(&made))
-  io.println("{} made {}", line, made)
+  console.println("{} made {}", line, made)
   line = strings.format(arena, "{} {}", pairs[made - 11], spot(&made))
-  io.println("{}", line)
-  io.println("{}", where_now(arena, &made))
+  console.println("{}", line)
+  console.println("{}", where_now(arena, &made))
   first := &pairs[0]
-  io.println("deref {}", first.*)
+  console.println("deref {}", first.*)
 }

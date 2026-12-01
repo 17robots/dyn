@@ -20,7 +20,7 @@ spec = importlib.util.spec_from_file_location('bare_ssa', ROOT / 'tests/bare-ssa
 bare = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bare)
 
-DYN_SOURCE = '''use "heap/io"
+DYN_SOURCE = '''use "std/console"
 
 extern fn probe() i32
 extern fn touch(p: rawptr)
@@ -33,7 +33,7 @@ export fn big "test_big"(n: u32) u32 {
 }
 
 fn main() {
-  io.println("probe {}", probe())
+  console.println("probe {}", probe())
 }
 '''
 

@@ -1,6 +1,6 @@
 // 200 keywords in one text case: a lookup must cost about the same as one in
 // a small case, not grow with the number of arms.
-use "heap/io"
+use "std/console"
 
 keys: [206][]const u8 = ["_dgepjzzfvzxh", "_lt", "_olbj", "_s", "_sfijaenr", "_vfdssugld", "a_vszwvwuhcabe", "ab", "abbr", "afih_xgfxk", "ag", "ap_", "ar", "ax", "az", "bcsylg__rvcyw", "bcv_", "bgatenbw", "bidb_v", "bqwh", "br_yv", "bssmbhbrejn", "bu", "bwp", "bwylky", "bzprp", "cdqnfykepnb", "cfomrie_n", "cgpgjy_gho", "cii", "cstlxqfe", "cwiqlflyhrry", "cxky", "cyrsz_kkwltp", "d_kakyk", "da", "daci", "dbgt_", "dd", "dgwaxjil", "dhggdbbz", "dlpwbrsgw_cs_j", "dmtoruy", "dqlrhn", "du", "dzh", "eapbpivdwgv", "eb__wqunxwzq", "edx", "eeqvd", "ejtun", "ems", "emubc_r", "erdltacgtme", "erghcfkr", "euiqun", "evwztmykxpejxt", "ewrayqj", "fbyda", "fcgqzprhokyo", "ffioailkr", "fhenotvhx", "fhhej", "fib", "flewaabewuu", "fm", "ftayzefeptxdrb", "fwnqm", "g_a_knvlftjc", "gbcnnchcrn", "gc", "gclqfotiyyv", "gjcpajoc_q", "gjuj", "gkcmihqqhuz", "gq", "gwioqrzpqh", "gylznaz", "hbjglfa", "hkg_w", "hkgi", "hncgvjzdyewu", "hoertywytubl", "hppmafa", "hqgijyw__texe", "hsjzgmtscsfeb", "huu", "hvha", "hweodcuevzimzi", "ib", "ibydq", "icthcidoakrnit", "ifkti_oeiqpgsi", "ig", "ijusvkxaxb", "ilet_uqidw", "iltlpddpoppj", "imggcscex", "inrqfm", "isfj_gwhpf", "iwnlvmhecf", "iyjdt", "jfqfcdm", "jkkni", "jpbrefpnkjji", "jseglt_pfea", "juhcsq", "jwqjoooyd", "kbtumcwtw", "kcibzwfnciauc", "kgptt", "khl", "kijaxytzuca_h", "kmfzzidyqbul", "kosoljhzfwyhcs", "kqe_ovrxkfo", "kr", "ktbixw", "kuhtzzygzh", "ldm_orbuaurv", "leieohxdmpfv", "levqquzgcih", "lftdpbgyj", "li", "lixigo", "lnd", "lny", "lrogk", "lsb", "ltusotqxph", "lvmgazjx", "ma", "mcpiqug", "merqsp", "mf", "mkthm", "mms", "msl", "muonj_ae", "mxcnualg", "myfhn", "mzin_pepfazxj_", "n_ebxlovs_", "n_qereqqao", "n_tfqjcjubxz", "naqg", "ndz", "ng_g", "nglkcxl", "npw", "nw", "nxqgmiky", "ofdkt", "ofhdihubdkxw", "oiku_h", "owamkqtjq", "ozuet_tpvle", "pbwkw", "pi", "piaoz", "pigwtl", "pmcpvjybt", "pmdcelnlczoqqv", "pohoyty_o_f", "psl_", "pu", "pum", "pwo", "pwz", "qcbyqmuzeactx", "qfmldehx", "qhklbgfmfui", "qhrhanwuj", "qhyski", "qirg_oendmokc", "qlbephtu", "qpjtxaznanq", "qpkxoj", "qvjthwjb", "qxobjvxm_lko", "qyaci", "qyqs", "raycoktqt", "rbh", "rdsj", "reaazxudqx", "rgqphodv_u", "rkfndcitcg", "rqswdirum", "rvgengqtuqu", "sl", "tfhpnvbte", "tg_pfsgb", "tkl", "tskewqt", "tx", "txbj", "ubp", "uc_yuujpdedzyu", "uehinq", "", "x", "opem", "zz_top", "abcdefghijklmn", "q"]
 
@@ -218,5 +218,5 @@ fn main() {
       total += pick(k)
     }
   }
-  io.println("{}", total)
+  console.println("{}", total)
 }

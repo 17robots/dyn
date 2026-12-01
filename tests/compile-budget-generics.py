@@ -33,7 +33,7 @@ MARGIN = 1.25
 
 def project(root):
     root.mkdir(parents=True)
-    lines = ['use "heap/io"', 'use "heap/mem"', '',
+    lines = ['use "std/console"', 'use "heap/mem"', '',
              'struct Record { a: u64, b: u32, name: []const u8, weight: f64 }', '']
     for i in range(FUNCTIONS):
         lines += [f'fn work{i}(arena: *mem.Arena, items: []Record, seed: u64) u64 {{',
@@ -49,7 +49,7 @@ def project(root):
     lines += ['fn main() {', '  arena := mem.arena_alloc(0)', '  defer mem.arena_release(arena)',
               '  items := mem.push_array<Record>(arena, 4)', '  total: u64 = 0']
     lines += [f'  total += work{i}(arena, items, total)' for i in range(FUNCTIONS)]
-    lines += ['  io.println("{}", total)', '}', '']
+    lines += ['  console.println("{}", total)', '}', '']
     (root/'main.dyn').write_text('\n'.join(lines))
 
 

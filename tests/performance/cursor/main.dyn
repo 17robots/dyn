@@ -1,4 +1,4 @@
-use "heap/io"
+use "std/console"
 
 struct Cursor { source: []const u8, at: usize }
 bytes: [1048576]u8
@@ -26,5 +26,5 @@ fn main() {
     if cursor.at != bytes.len { #panic("cursor position") }
   }
   if total != expected * 100 { #panic("cursor checksum") }
-  io.println("{}", total)
+  console.println("{}", total)
 }

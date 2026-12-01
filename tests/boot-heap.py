@@ -25,7 +25,7 @@ def expect(condition, message):
         print('FAIL', message)
 
 
-APP = '''use "heap/io"
+APP = '''use "std/console"
 use "heap/mem"
 
 extern image_end "__dyn_image_end": u8
@@ -34,12 +34,12 @@ fn main() {
   arena := mem.arena_alloc(96 * 1024 * 1024)
   bytes := mem.push_bytes(arena, 32)
   bytes[3] = 40
-  io.println("hello {} at {x} after {x}", bytes[3] + 2, #cast(usize, &bytes[0]), #cast(usize, &image_end))
+  console.println("hello {} at {x} after {x}", bytes[3] + 2, #cast(usize, &bytes[0]), #cast(usize, &image_end))
   mem.arena_release(arena)
 }
 '''
 
-REGION = '''use "heap/io"
+REGION = '''use "std/console"
 use "heap/mem"
 
 backing: [65536]u8
@@ -49,7 +49,7 @@ fn main() {
   mem.set_region(start, start + backing.len)
   arena := mem.arena_alloc(4096)
   bytes := mem.push_bytes(arena, 16)
-  io.println("inside {}", #cast(usize, &bytes[0]) >= start && #cast(usize, &bytes[0]) < start + backing.len)
+  console.println("inside {}", #cast(usize, &bytes[0]) >= start && #cast(usize, &bytes[0]) < start + backing.len)
 }
 '''
 

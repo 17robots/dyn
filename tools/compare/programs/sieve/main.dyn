@@ -1,4 +1,4 @@
-use "heap/io"
+use "std/console"
 use "heap/mem"
 
 const Limit: usize = 100000000
@@ -17,6 +17,6 @@ fn main() {
       }
     }
   }
-  io.println("{}", count)
+  console.println("{}", count)
   mem.arena_release(arena)
 }

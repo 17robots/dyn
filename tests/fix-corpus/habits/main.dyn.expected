@@ -1,4 +1,4 @@
-use "heap/io"
+use "std/console"
 use "heap/mem"
 use "heap/strings"
 
@@ -16,7 +16,7 @@ fn main() {
   values: [3]u32 = [1, 2, 3]
   label := "sum"
   count := total(values[..])
-  io.println("{} {}", label, count)
+  console.println("{} {}", label, count)
   greeting := strings.format(arena, "{}{}", label, "!")
   _ = greeting
   joined := label + "!"

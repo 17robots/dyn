@@ -44,10 +44,10 @@ search for a word finds the function that does it.
   ASCII classes and case, `equal_ascii_fold`. `core/parse` owns number parsing
   (`parse.value<T>(text)` and `parse.value_base<T>(text, base)`, both
   `T!parse.ParseErr`). `heap/strings` holds text work that
-  allocates (split, join, format, replace), and `core/text/scanner` reads
-  lines and fields. Every `find*` returns `text.len` on a miss,
-  always a safe slice bound: `text[..bytes.find(text, ",")]` is the text up to
-  the first comma, or all of it.
+  allocates (split, join, format, replace, `Builder`), and `core/text/scanner` reads
+  lines and fields. Every `find*` (and `sort.search`) returns `usize!`—a miss
+  fails instead of returning a sentinel length: handle it with `try`,
+  `bytes.find(text, ",") catch text.len`, or `catch { ... }`.
 - **Names say what happens to memory.** `push_*` allocates from an arena the
   caller passes (`mem.push`, `json.push_object`). `alloc` and `release` make and
   free an owner (`mem.arena_alloc`, `mem.arena_release`). `open` and `close`
@@ -68,25 +68,26 @@ search for a word finds the function that does it.
 ## Layers
 
 The standard library has three layers, and the first part of a module's
-import path names its layer: `use "core/bytes"`, `use "heap/fmt"`,
-`use "std/fs"`.
+import path names its layer: `use "core/bytes"`, `use "heap/mem"`,
+`use "std/console"`, `use "std/fs"`.
 
 - **core**: no operating system and no memory source. Bytes, UTF-8, hashing,
-  crypto primitives, intrusive containers, `core/parse`, `core/math`.
-- **heap**: arenas from `heap/mem`, plus everything built on them: formatting,
-  strings, parsers and codecs, images, `heap/io` streams. heap is not OS-free:
-  `heap/io` and `heap/mem` hold the hosted back ends for printing and pages
-  (Linux, macOS, Windows, WASI, the browser, and bare metal), each file
-  selected by `#target`.
-- **std**: needs an operating system: files, sockets, processes, threads,
+  crypto primitives, intrusive containers, `core/io` streams and `IoErr`,
+  `core/fmt` buffer formatting, `core/bufio`, `core/log`, `core/html`,
+  `core/encoding/csv`, `core/archive/tar`, `core/parse`, `core/math`.
+- **heap**: arenas from `heap/mem`, plus everything built on them: arena-backed
+  strings (`heap/strings`), containers (`array`, `map`), parsers and codecs,
+  images, builders.
+- **std**: needs an operating system: `std/console` (`print`, `println`,
+  `stdin`, `stdout`, `stderr`), files (`std/fs`), sockets, processes, threads,
   clocks, and the raw system bindings in `std/os`. std depends on one vendor
   package, `vendor/openssl` for `std/net/tls`; every other native binding
   lives in `vendor/` with its Dyn facade (`vendor/zstd`).
 
 Core and heap build for every target, bare metal included, and import only
-their own layer or lower. A group such as bytes or image can span layers:
-`core/bytes` searches and compares, and `heap/bytes/builder` grows a buffer in
-an arena. `tests/std-layers.py` checks the layers on riscv64-none,
+their own layer or lower. A group such as bytes/text or image can span layers:
+`core/bytes` searches and compares without allocating, and `heap/strings` builds,
+formats and grows text in an arena. `tests/std-layers.py` checks the layers on riscv64-none,
 riscv32-none and thumbv7em-none. On bare metal, arenas come from the region
 between the program image and the stack (see [bare metal](bare-metal.md)).
 
@@ -99,19 +100,18 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `heap/mem` | Arenas on OS pages, caller buffers or any block source; typed pushes, marks, reset and release |
 | `heap/mem/heap` | Opt-in allocator on an arena for objects freed one at a time: size classes, no headers, not thread-safe |
 | `core/bytes` | Byte-slice operations, search, trimming, ASCII classes and case folding, and a splitter |
-| `heap/bytes/builder` | Byte and UTF-8 string builder over caller storage or an arena |
 | `core/bytes/search` | Prepared KMP search |
-| `heap/strings` | Split, join, format, replace, glob and string lists in an arena; byte search and trimming are in `core/bytes`, number parsing in `core/parse`, line scanning in `core/text/scanner` |
-| `heap/fmt` | Formatting into a bounded caller buffer, including shortest round-trip floats |
+| `heap/strings` | Split, join, format, replace, ASCII case, `Builder`, and string lists in an arena; byte search, trimming and glob matching are in `core/bytes`, number parsing in `core/parse`, line scanning in `core/text/scanner` |
+| `core/fmt` | Formatting into a bounded caller buffer, including `{x}`/`{X}`, width/zero-padding/precision specifiers and shortest round-trip floats |
 | `heap/unicode`, `core/unicode/utf8`, `utf16` | Case folding, normalization, and grapheme, word and line segmentation; strict UTF-8 and UTF-16 |
 | `core/text/scanner` | Line, field and delimiter scanner with line and column positions |
 | `core/text/position` | Line/column positions in bytes, UTF-16 units or code points and the byte offsets they name, with LSP line breaks |
 | `core/text/fuzzy` | Allocation-free fuzzy scoring with match positions, word-prefix and case-insensitive substring matching, for pickers and palettes |
 | `heap/text/diff` | Exact line diffs as insert, delete and change hunks: Myers within a caller's edit bound, memory from arenas |
 | `heap/text/regex` | Thompson-NFA regular expressions compiled into an arena; reusable workspace |
-| `heap/html`, `heap/text/template` | HTML text escaping into bounded buffers; text templates, rendered as text or (`render_html`) escaping text and quoted attributes |
+| `core/html`, `heap/text/template` | HTML text escaping into bounded buffers; text templates, rendered as text or (`render_html`) escaping text and quoted attributes |
 | `core/container/list` | Intrusive stacks, queues, doubly linked lists, trees and free lists |
-| `heap/container/hash` | Intrusive chained hash tables and seeded SipHash-1-3 |
+| `heap/container/chain` | Intrusive chained hash tables (use `core/hash` for SipHash-1-3) |
 | `heap/container/chunk` | Chunk lists that grow on a shared arena without copying |
 | `heap/container/pool` | Fixed-capacity pools of values behind generation-checked handles |
 | `core/container/slot_map` | Generation handles into caller slot arrays |
@@ -130,7 +130,7 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | --- | --- |
 | `heap/encoding/json` | Validation, arena-backed mutable DOM parsing, queries and writing; a Writer into caller storage |
 | `core/encoding/jsonrpc` | Content-Length message framing (LSP and DAP base protocol): headers, and an incremental decoder with header and body limits |
-| `heap/encoding/csv` | RFC 4180 field scanner, stream scanners (read-ahead, or a record at a time in caller storage) and writer |
+| `core/encoding/csv` | RFC 4180 field scanner, stream scanners (read-ahead, or a record at a time in caller storage) and writer |
 | `heap/encoding/ini` | INI scanner and one-pass `parse` into an arena table |
 | `heap/encoding/toml` | TOML 1.0 arena-owned tree, queries and normalized writing |
 | `heap/encoding/xml` | XML document trees, event scanner, attributes, namespaces and writer |
@@ -139,7 +139,7 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `core/encoding/binary` | Fixed-width endian and unsigned LEB128 encoding |
 | `core/semver` | Semantic Versioning 2.0 values |
 | `heap/compress/deflate`, `gzip`, `zstd` | DEFLATE encode (zlib-level sizes) and decode, gzip members, zstd compress and decompress |
-| `heap/archive/tar`, `zip` | TAR (ustar, PAX, GNU) and ZIP reading |
+| `core/archive/tar`, `zip` | TAR (ustar, PAX, GNU) and ZIP reading |
 | `core/image` | The decoded `Image` every codec returns, strided pixel views and RGBA color |
 | `heap/image/png`, `qoi` | PNG and QOI encode and decode, with caller RGBA storage |
 | `heap/image/bmp`, `tga`, `gif`, `jpeg` | BMP/TGA read-write, first-frame GIF and baseline JPEG decode |
@@ -148,15 +148,15 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 
 | Package | Purpose |
 | --- | --- |
-| `heap/io` | `Reader`/`Writer` callbacks, standard streams and `print`/`println` |
-| `heap/bufio` | Buffered readers and writers over caller storage |
-| `std/fs` | Files, directories, metadata, links, permissions, private files, atomic writes, clones, locks and read-only mappings |
+| `core/io` | `Reader`/`Writer` callbacks, `Cursor`, `buffer_writer`, `print_to`, `copy` and `IoErr` |
+| `std/console` | Standard streams (`stdin`, `stdout`, `stderr`) and `print`/`println`/`eprint`/`eprintln` |
+| `core/bufio` | Buffered readers and writers over caller storage |
+| `std/fs` | Files, directories, metadata, `exists`, links, permissions, private files, atomic writes, clones, locks and read-only mappings |
 | `std/fs/capability` | File access limited to a directory descriptor (Linux, not Android) |
 | `std/fs/watch` | File watching: inotify, kqueue or ReadDirectoryChangesW |
 | `heap/path` | Lexical slash-separated paths |
 | `std/process` | Spawn, capture, process trees, nonblocking pipes, PATH lookup, shell and Windows quoting, environment and arguments (no spawning on iOS) |
 | `std/process/pty` | Pseudo-terminals: a child on a terminal this program reads, types into and resizes; POSIX ptys and Windows ConPTY (not iOS) |
-| `std/process/signal` | Interrupt, terminate and hangup signals as queued events, read with `poll` or `wait` |
 | `std/process/signal` | Interrupt, terminate, hangup, window-change, suspend and continue signals as queued events, read with `poll` or `wait`; `stop_job` for job control |
 | `std/thread`, `std/sync` | Arena-backed thread handles, scopes that join every thread; portable synchronization and bounded channels |
 | `std/thread/posix` | Threads from libc's pthreads, for threads that call into C libraries: std/thread's raw Linux kernel threads have no libc thread state. `posix.spawner()` hands them to a server or pool |
@@ -209,7 +209,7 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `std/testing` | Expectations, benchmarks, temporary paths, property checks with shrinking, mutation fuzzing and structured fuzz input |
 | `std/profile` | Monotonic spans recorded into caller storage: how long named work took |
 | `core/observe` | Optional allocation-free event log for file capabilities and application code: what happened to which resource, with no clock, so it works in core |
-| `heap/log` | Logging to an explicit writer |
+| `core/log` | Logging to an explicit writer |
 | `core/reflect` | Categories over `#typeof` metadata |
 
 ## Platforms

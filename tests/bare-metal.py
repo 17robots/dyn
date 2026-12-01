@@ -24,7 +24,7 @@ os.environ['DYN_NO_INLINE'] = '1'
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-PANIC = '''use "heap/io"
+PANIC = '''use "std/console"
 
 fn pick(values: []const u8, index: usize) u8 {
   return values[index]
@@ -33,12 +33,12 @@ fn pick(values: []const u8, index: usize) u8 {
 fn main() {
   defer cleanup()
   values: [3]u8 = [1, 2, 3]
-  io.print("before\\n")
+  console.print("before\\n")
   _ = pick(values[..], 5)
 }
 
 fn cleanup() {
-  io.print("cleanup ran\\n")
+  console.print("cleanup ran\\n")
 }
 '''
 

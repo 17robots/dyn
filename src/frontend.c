@@ -25,7 +25,7 @@ static void analysis_main(const DynSource *s, const char *main_path, uint32_t na
     ++r->errors;
   }
   if (has_signature) {
-    dyn_diagnostic_source("error", s, start, end, "entry signature must be 'fn main()', optionally with one Init parameter and an i32 result");
+    dyn_diagnostic_source("error", s, start, end, "entry signature must be 'fn main()' or 'fn main() i32'");
     ++r->errors;
   }
 }

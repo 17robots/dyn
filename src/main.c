@@ -422,8 +422,20 @@ static size_t fix_file(const FixEdit *edits, size_t count) {
   }
   if (applied) {
     size_t path_length = strlen(edits[0].path);
-    char *temporary = malloc(path_length + 16);
-    FILE *out = temporary ? (snprintf(temporary, path_length + 16, "%s.dyn-fix", edits[0].path), fopen(temporary, "wb")) : NULL;
+    char *temporary = malloc(path_length + 24);
+    FILE *out = NULL;
+#ifndef _WIN32
+    if (temporary) {
+      snprintf(temporary, path_length + 24, "%s.dyn-fix-XXXXXX", edits[0].path);
+      int fd = mkstemp(temporary);
+      if (fd >= 0) {
+        out = fdopen(fd, "wb");
+        if (!out) { close(fd); unlink(temporary); }
+      }
+    }
+#else
+    out = temporary ? (snprintf(temporary, path_length + 24, "%s.dyn-fix", edits[0].path), fopen(temporary, "wb")) : NULL;
+#endif
     bool written = out && fwrite(text, 1, length, out) == length;
     if (out && fclose(out)) written = false;
 #ifdef _WIN32
@@ -496,8 +508,8 @@ static int check_targets(const DynOptions *options, const char *compiler) {
   return status;
 }
 static int fix_command(DynOptions *options, const char *compiler) {
-  if (!options->input || !dyn_path_is_directory(options->input)) {
-    fprintf(stderr, "error: fix requires a module directory\n");
+  if (!options->input || (!dyn_path_is_directory(options->input) && !single_file_module(options))) {
+    fprintf(stderr, "error: fix requires a module directory or a .dyn file\n");
     return 2;
   }
   char *root = realpath(options->input, NULL);
@@ -534,18 +546,28 @@ static int fix_command(DynOptions *options, const char *compiler) {
       for (size_t first = 0; first < edits.count;) {
         size_t last = first + 1;
         while (last < edits.count && !strcmp(edits.items[last].path, edits.items[first].path)) ++last;
-        size_t done = fix_file(edits.items + first, last - first);
-        if (done && !options->quiet) printf("fixed %zu in %s\n", done, edits.items[first].path);
-        applied += done;
+        if (options->fix_dry_run) {
+          size_t count = last - first;
+          if (!options->quiet) printf("would fix %zu in %s\n", count, edits.items[first].path);
+          applied += count;
+        } else {
+          size_t done = fix_file(edits.items + first, last - first);
+          if (done && !options->quiet) printf("fixed %zu in %s\n", done, edits.items[first].path);
+          applied += done;
+        }
         first = last;
       }
     }
     for (size_t i = 0; i < edits.count; ++i) { free(edits.items[i].path); free(edits.items[i].replacement); }
     free(edits.items);
     total += applied;
-    if (!applied) break;
+    if (!applied || options->fix_dry_run) break;
   }
   free(root);
+  if (options->fix_dry_run) {
+    if (!options->quiet) printf("%zu fixes would be applied (dry run)\n", total);
+    return total ? 1 : 0;
+  }
   if (!options->quiet) printf("%zu fixes applied\n", total);
   /* What is left needs a person: report it as check would. */
   if (options->targets || options->all_targets) return check_targets(options, compiler);
@@ -572,6 +594,7 @@ static bool strbuf_append(char **buf, size_t *len, size_t *cap, const char *text
 typedef struct {
   char name[256];
   bool is_fallible;
+  bool has_error_type;
 } HarnessTarget;
 
 static bool harness_discover_and_append(const DynContext *context, DynSources *sources,
@@ -605,20 +628,23 @@ static bool harness_discover_and_append(const DynContext *context, DynSources *s
       if (nlen <= prefix_len || nlen >= 255 || memcmp(src->text + ns, prefix, prefix_len) != 0)
         continue;
       uint32_t param_count = 0;
-      bool is_generic = false, is_fallible = false, has_nonvoid_ret = false;
+      bool is_generic = false, is_fallible = false, has_error_type = false, has_nonvoid_ret = false;
       for (uint32_t c = tree->nodes[name_node].next; c != UINT32_MAX; c = tree->nodes[c].next) {
         uint16_t ck = tree->nodes[c].kind;
         if (ck == EXP_TYPE_PARAMETER) is_generic = true;
         else if (ck == SRC_FN_PARAM || ck == SRC_VARIADIC_PARAM) ++param_count;
         else if (ck == EXP_FALLIBLE_TYPE) {
-          if (tree->nodes[c].flags & EXP_FALLIBLE_VOID) is_fallible = true;
-          else has_nonvoid_ret = true;
+          if (tree->nodes[c].flags & EXP_FALLIBLE_VOID) {
+            is_fallible = true;
+            has_error_type = tree->nodes[c].first != UINT32_MAX;
+          } else has_nonvoid_ret = true;
         } else if (ck == EXP_TYPE) {
           uint32_t inner = tree->nodes[c].first;
           if (inner != UINT32_MAX && tree->nodes[inner].kind == EXP_FALLIBLE_TYPE &&
-              (tree->nodes[inner].flags & EXP_FALLIBLE_VOID))
+              (tree->nodes[inner].flags & EXP_FALLIBLE_VOID)) {
             is_fallible = true;
-          else
+            has_error_type = tree->nodes[inner].first != UINT32_MAX;
+          } else
             has_nonvoid_ret = true;
         }
       }
@@ -647,6 +673,7 @@ static bool harness_discover_and_append(const DynContext *context, DynSources *s
       }
       strcpy(targets[target_count].name, fname);
       targets[target_count].is_fallible = is_fallible;
+      targets[target_count].has_error_type = has_error_type;
       ++target_count;
     }
     if (renamed_main) {
@@ -662,36 +689,49 @@ static bool harness_discover_and_append(const DynContext *context, DynSources *s
   char *code = NULL;
   size_t len = 0, cap = 0;
   bool ok = strbuf_append(&code, &len, &cap,
-                          "use __dyn_io \"heap/io\"\n"
-                          "use __dyn_fmt \"heap/fmt\"\n");
+                          "use __dyn_console \"std/console\"\n"
+                          "use __dyn_fmt \"core/fmt\"\n");
   if (is_bench)
     ok = ok && strbuf_append(&code, &len, &cap, "use __dyn_time \"std/time\"\n");
   ok = ok && strbuf_append(&code, &len, &cap,
-                           "fn main() {\n"
-                           "  __dyn_buf: [1024]u8\n");
+                           is_test ? "fn main() i32 {\n  __dyn_buf: [1024]u8\n"
+                                   : "fn main() {\n  __dyn_buf: [1024]u8\n");
   if (is_test) {
     ok = ok && strbuf_append(&code, &len, &cap,
                              "  __dyn_passed: u64 = 0\n"
                              "  __dyn_failed: u64 = 0\n");
     for (size_t i = 0; ok && i < target_count; ++i) {
       char line[2048];
-      if (targets[i].is_fallible) {
+      if (targets[i].is_fallible && targets[i].has_error_type) {
+        snprintf(line, sizeof(line),
+                 "  __dyn_ok_%zu := true\n"
+                 "  %s() catch __dyn_err_%zu {\n"
+                 "    __dyn_ok_%zu = false\n"
+                 "    __dyn_failed += 1\n"
+                 "    __dyn_console.println(\"FAIL %s: {}\", __dyn_err_%zu)\n"
+                 "  }\n"
+                 "  if __dyn_ok_%zu {\n"
+                 "    __dyn_passed += 1\n"
+                 "    __dyn_console.println(\"PASS %s\")\n"
+                 "  }\n",
+                 i, targets[i].name, i, i, targets[i].name, i, i, targets[i].name);
+      } else if (targets[i].is_fallible) {
         snprintf(line, sizeof(line),
                  "  __dyn_ok_%zu := true\n"
                  "  %s() catch { __dyn_ok_%zu = false }\n"
                  "  if __dyn_ok_%zu {\n"
                  "    __dyn_passed += 1\n"
-                 "    __dyn_io.println(\"PASS %s\")\n"
+                 "    __dyn_console.println(\"PASS %s\")\n"
                  "  } else {\n"
                  "    __dyn_failed += 1\n"
-                 "    __dyn_io.println(\"FAIL %s\")\n"
+                 "    __dyn_console.println(\"FAIL %s\")\n"
                  "  }\n",
                  i, targets[i].name, i, i, targets[i].name, targets[i].name);
       } else {
         snprintf(line, sizeof(line),
                  "  %s()\n"
                  "  __dyn_passed += 1\n"
-                 "  __dyn_io.println(\"PASS %s\")\n",
+                 "  __dyn_console.println(\"PASS %s\")\n",
                  targets[i].name, targets[i].name);
       }
       ok = strbuf_append(&code, &len, &cap, line);
@@ -707,8 +747,9 @@ static bool harness_discover_and_append(const DynContext *context, DynSources *s
                              "  __dyn_fmt.write(&__dyn_out, \" passed; \")\n"
                              "  __dyn_fmt.write_u64(&__dyn_out, __dyn_failed)\n"
                              "  __dyn_fmt.write(&__dyn_out, \" failed\")\n"
-                             "  __dyn_io.println(__dyn_fmt.bytes(&__dyn_out))\n"
-                             "  if __dyn_failed != 0 { #panic(\"tests failed\") }\n");
+                             "  __dyn_console.println(__dyn_fmt.bytes(&__dyn_out))\n"
+                             "  if __dyn_failed != 0 { return 1 }\n"
+                             "  return 0\n");
   } else if (is_bench) {
     unsigned long long iters = options->iterations ? (unsigned long long)options->iterations : 1000ULL;
     char hdr[256];
@@ -741,10 +782,10 @@ static bool harness_discover_and_append(const DynContext *context, DynSources *s
                "  __dyn_fmt.write_u64(&__dyn_bo_%zu, __dyn_iters)\n"
                "  __dyn_fmt.write(&__dyn_bo_%zu, \" median=\")\n"
                "  __dyn_fmt.write_i64(&__dyn_bo_%zu, __dyn_samples[5])\n"
-               "  __dyn_fmt.write(&__dyn_bo_%zu, \" ns/op p95=\")\n"
+               "  __dyn_fmt.write(&__dyn_bo_%zu, \" ns/op max=\")\n"
                "  __dyn_fmt.write_i64(&__dyn_bo_%zu, __dyn_samples[10])\n"
                "  __dyn_fmt.write(&__dyn_bo_%zu, \" ns/op\")\n"
-               "  __dyn_io.println(__dyn_fmt.bytes(&__dyn_bo_%zu))\n",
+               "  __dyn_console.println(__dyn_fmt.bytes(&__dyn_bo_%zu))\n",
                targets[i].name, targets[i].name,
                i, i, targets[i].name, i, i, i, i, i, i, i);
       ok = strbuf_append(&code, &len, &cap, blk);
@@ -791,7 +832,7 @@ static bool harness_discover_and_append(const DynContext *context, DynSources *s
                "  __dyn_fmt.write(&__dyn_fo_%zu, \"FUZZ %s: OK (\")\n"
                "  __dyn_fmt.write_u64(&__dyn_fo_%zu, __dyn_iters)\n"
                "  __dyn_fmt.write(&__dyn_fo_%zu, \" iterations)\")\n"
-               "  __dyn_io.println(__dyn_fmt.bytes(&__dyn_fo_%zu))\n",
+               "  __dyn_console.println(__dyn_fmt.bytes(&__dyn_fo_%zu))\n",
                i, i, i, i, i, targets[i].name, i,
                i, i, targets[i].name, i, i, i);
       ok = strbuf_append(&code, &len, &cap, blk);
@@ -993,6 +1034,9 @@ static int execute_command(DynOptions *options, const char *compiler) {
   }
   if (is_command(options, "cache")) return dyn_cache_command(options->input);
   if (is_command(options, "guide")) return dyn_guide(options->input, options->guide_brief);
+  if (is_command(options, "docs") && (!options->input || options->docs_search)) {
+    return dyn_docs_list(options->docs_search);
+  }
   if (is_command(options, "fmt") || is_command(options, "docs")) {
     char *sdk_path = NULL;
     bool available = options->input && (dyn_path_is_directory(options->input) || single_file_module(options));
@@ -1014,7 +1058,9 @@ static int execute_command(DynOptions *options, const char *compiler) {
       free(sdk_path);
       return 2;
     }
-    int result = is_command(options, "fmt") ? dyn_format_directory(options->input, options->format_check) : dyn_docs_directory(options->input, options->docs_json);
+    int result = is_command(options, "fmt")
+                     ? dyn_format_directory_ex(options->input, options->format_check, options->format_diff)
+                     : dyn_docs_directory(options->input, options->docs_json);
     free(sdk_path);
     return result;
   }
@@ -1033,8 +1079,8 @@ static int execute_command(DynOptions *options, const char *compiler) {
     options->no_cache = true;
     if (!options->verbose) options->quiet = true;
   }
-  /* `dyn fix` migrates the module's *_test.dyn files too. */
-  if (options->fix_pass) context.include_tests = true;
+  /* `dyn fix` and `dyn vet` include the module's *_test.dyn files too. */
+  if (options->fix_pass || vet) context.include_tests = true;
   if (!is_command(options, "check") && !vet && !is_command(options, "build") && !is_command(options, "query") && !run) {
     fprintf(stderr, "error: command '%s' is not implemented\n", options->command);
     return 2;
@@ -1060,7 +1106,10 @@ static int execute_command(DynOptions *options, const char *compiler) {
     return 2;
   }
   if (!context.target) {
-    fprintf(stderr, "error: target '%s' is not implemented; supported targets: " "x86_64-linux, aarch64-linux, riscv64-linux, aarch64-none, riscv64-none, riscv32-none, riscv32-none-soft, thumbv7em-none, thumbv7em-none-soft, thumbv7em-none-nucleo-h753zi, aarch64-android, x86_64-android, aarch64-ios, aarch64-ios-simulator, x86_64-ios-simulator, x86_64-macos, aarch64-macos, x86_64-windows, aarch64-windows, wasm32-browser, wasm32-wasi\n", options->target);
+    fprintf(stderr, "error: target '%s' is not implemented; supported targets: ", options->target);
+    for (size_t ti = 0; dyn_target_at(ti); ++ti)
+      fprintf(stderr, "%s%s", ti ? ", " : "", dyn_target_at(ti)->name);
+    fputc('\n', stderr);
     return 2;
   }
   if (!options->emit_ir && !strcmp(context.target->kernel, "none") && (run || (options->shared && !options->no_link))) {
@@ -1194,8 +1243,12 @@ static int execute_command(DynOptions *options, const char *compiler) {
       return 2;
     }
     if (!found) {
-      printf("no matching %s functions found\n", options->command);
       dyn_sources_free(&sources);
+      if (options->filter) {
+        fprintf(stderr, "error: no %s functions matched --filter '%s'\n", options->command, options->filter);
+        return 1;
+      }
+      printf("no matching %s functions found\n", options->command);
       return 0;
     }
   }

@@ -9,10 +9,10 @@ Pin a release with mise (mise.example.toml in the compiler repository has the cu
 A directory is a module, and a program's entry point is fn main in main.dyn. Save this as hello/main.dyn:
 
 ```dyn
-use "heap/io"
+use "std/console"
 
 fn main() {
-  io.println("Hello, {}!", "Dyn")
+  console.println("Hello, {}!", "Dyn")
 }
 ```
 
@@ -21,7 +21,7 @@ Then run it with dyn run hello. The commands you use every day:
 - dyn build DIR --output NAME makes an executable; add --release to optimize
 - dyn check DIR and dyn vet DIR find mistakes without building
 - dyn fmt DIR lays code out the one way Dyn code is written
-- dyn docs heap/io prints any module's API
+- dyn docs std/console prints any module's API
 
 # How the book is laid out
 Chapters 2 to 10 follow the programs in examples/, from Conway's Game of Life to a multi-threaded prime counter. Chapter 11 builds a web service on the route table, chapter 12 a kernel that boots under QEMU, and chapter 13 covers the tools around the code. Each chapter names the example it is built on: read it next to the chapter, run it, and try its exercises.

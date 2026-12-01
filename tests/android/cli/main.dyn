@@ -1,5 +1,5 @@
 // tests/android.py: a command-line program for adb shell or qemu.
-use "heap/io"
+use "std/console"
 use mem "heap/mem"
 use process "std/process"
 
@@ -11,5 +11,5 @@ fn main() {
   if arguments.len > 1 {
     last = arguments[arguments.len - 1]
   }
-  io.println("hello from Dyn on Android, {} arguments, last {}", arguments.len, last)
+  console.println("hello from Dyn on Android, {} arguments, last {}", arguments.len, last)
 }

@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 ENV = dict(os.environ, DYN_SDK=os.environ.get('DYN_SDK', str(ROOT)))
 
-PROGRAM = '''use "heap/io"
+PROGRAM = '''use "std/console"
 use "core/embedded/stack"
 
 fn descend(depth: usize) usize {
@@ -29,10 +29,10 @@ fn descend(depth: usize) usize {
 }
 
 fn main() {
-  io.println("default {}", stack.bottom() == BOTTOM)
-  io.println("deep {}", descend(1000))
+  console.println("default {}", stack.bottom() == BOTTOM)
+  console.println("deep {}", descend(1000))
   STEP
-  io.println("unreachable {}", descend(1000))
+  console.println("unreachable {}", descend(1000))
 }
 '''
 
@@ -110,7 +110,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-stack-limit-') as temporary:
                                  '  mv sp, s0\n  lw s0, 8(sp)\n  lw ra, 12(sp)\n  addi sp, sp, 16\n  ret\n'),
         'thumbv7em-none': ('thumb', 'push {r4, lr}\n  mov r4, sp\n  mov sp, r0\n  blx r1\n  mov sp, r4\n  pop {r4, pc}\n'),
     }
-    SWITCHED = """use "heap/io"
+    SWITCHED = """use "std/console"
 use "core/embedded/stack"
 
 extern fn switch_call "switch_call"(top: usize, entry: fn() usize) usize
@@ -139,9 +139,9 @@ fn main() {
   stack.set_bottom(base)
   value := switch_call(top, shallow)
   stack.set_bottom(home)
-  io.println("switched {} {}", value, stack.bottom() == home)
+  console.println("switched {} {}", value, stack.bottom() == home)
   stack.set_bottom(base)
-  io.println("unreachable {}", switch_call(top, deep))
+  console.println("unreachable {}", switch_call(top, deep))
 }
 """
     for target, (kind, body) in SWITCH.items():

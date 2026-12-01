@@ -29,7 +29,7 @@ def mod(name):
 b = mod('bare-ssa')
 soft = mod('bare-ssa-soft')
 
-src='use "heap/io"\nstruct Big { a:u64,b:u64,c:u64,d:u64,e:u64 }\n'
+src='use "core/io"\nuse "std/console"\nstruct Big { a:u64,b:u64,c:u64,d:u64,e:u64 }\n'
 names=[];checks=[]
 def fn(n,pars,ret,body):
  global src
@@ -76,7 +76,7 @@ fn('anycall','x:any','u32','return anypack(#cast(i32,17),#cast(f64,3.5),"ok",x)'
 # Caller supplies an actual any; the packed fourth entry must box its descriptor.
 src+='extern fn anyoracle() u32\n'
 checks.append('anyoracle()!=0')
-src+='pub fn anydebug() { io.println("any={}",anyoracle()) }\n'
+src+='pub fn anydebug() { console.println("any={}",anyoracle()) }\n'
 c='''typedef unsigned W; typedef unsigned long long U;
 extern W anycall(U,W);
 W inspect(W p,W n) { if(n!=4 || (p&7))return 1; unsigned char *a=(void*)p;
@@ -90,7 +90,7 @@ return 0; }
 W anyoracle(void) { W x=91; return anycall(0x1122334455667788ULL,(W)&x); }
 W cpacr(void){return *(volatile W*)0xe000ed88u;}
 '''
-src+='fn main() {\nanydebug()\n'+''.join(f'if {x} {{ #panic("case{i}") }}\n' for i,x in enumerate(checks))+'io.print("PACK OK\\n") }\n'
+src+='fn main() {\nanydebug()\n'+''.join(f'if {x} {{ #panic("case{i}") }}\n' for i,x in enumerate(checks))+'console.print("PACK OK\\n") }\n'
 
 cases={
 'anyreturn':'pub fn bad(x:any) any { return x }\nfn main() {}',

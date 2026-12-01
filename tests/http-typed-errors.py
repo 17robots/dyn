@@ -9,8 +9,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn')).resolve())
-PRELUDE = '''use "heap/html"
-use "heap/io"
+PRELUDE = '''use "core/html"
+use "core/io"
 use "std/net/http"
 
 struct App { count: i32 }

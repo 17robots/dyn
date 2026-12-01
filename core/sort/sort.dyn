@@ -426,9 +426,9 @@ pub fn sort<T>(values: []T) {
   pdqsort(values, bad_allowed, true, values[0])
 }
 
-// Binary search in sorted values: the index of target, or len(values) when it
-// is missing (never an insertion point), as bytes.find does.
-pub fn search<T>(values: []const T, target: T) usize {
+// Binary search in sorted values: the index of target, or fails when it
+// is missing (use lower_bound for an insertion point).
+pub fn search<T>(values: []const T, target: T) usize! {
   low: usize = 0
   high := values.len
   for low < high {
@@ -436,7 +436,7 @@ pub fn search<T>(values: []const T, target: T) usize {
     if values[middle] < target { low = middle + 1 } else { high = middle }
   }
   if low < values.len && values[low] == target { return low }
-  return values.len
+  fail
 }
 
 // Comparator versions. less(a, b) says a goes before b; it must be a strict
@@ -598,4 +598,51 @@ pub fn stable_by<T>(values: []T, scratch: []T, less: fn(T, T) bool) {
   if source.len > 0 && &source[0] != &values[0] {
     for value, i in source { values[i] = value }
   }
+}
+
+// Whether values is in ascending order.
+pub fn is_sorted<T>(values: []const T) bool {
+  for i in 1..values.len {
+    if values[i] < values[i - 1] { return false }
+  }
+  return true
+}
+
+// Whether values is ordered according to less.
+pub fn is_sorted_by<T>(values: []const T, less: fn(T, T) bool) bool {
+  for i in 1..values.len {
+    if less(values[i], values[i - 1]) { return false }
+  }
+  return true
+}
+
+// First index in sorted values where !(values[i] < target), or values.len.
+pub fn lower_bound<T>(values: []const T, target: T) usize {
+  lo: usize = 0
+  hi := values.len
+  for lo < hi {
+    mid := lo + (hi - lo) / 2
+    if values[mid] < target {
+      lo = mid + 1
+    } else {
+      hi = mid
+    }
+  }
+  return lo
+}
+
+// First index in values where predicate(values[i]) is true, assuming
+// predicate is false on a prefix and true on the remaining suffix, or values.len.
+pub fn search_by<T>(values: []const T, predicate: fn(T) bool) usize {
+  lo: usize = 0
+  hi := values.len
+  for lo < hi {
+    mid := lo + (hi - lo) / 2
+    if predicate(values[mid]) {
+      hi = mid
+    } else {
+      lo = mid + 1
+    }
+  }
+  return lo
 }

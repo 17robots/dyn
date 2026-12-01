@@ -9,13 +9,13 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = '''use "core/hash"
-use "heap/io"
+use "std/console"
 
 fn main() {
-  io.println("{}", hash.fnv1a64("library code wraps"))
+  console.println("{}", hash.fnv1a64("library code wraps"))
   x: i32 = 2147483600
   for i in 0..100 { x += 1 }
-  io.println("{}", x)
+  console.println("{}", x)
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-library-paths-') as temporary:

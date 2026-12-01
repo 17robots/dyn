@@ -1,4 +1,4 @@
-use tree_memory "heap/mem"
+use "heap/mem"
 // Arena-owned links, borrowed source slices. This is the scanner's XML stream
 // subset: raw text/entities and raw attributes, no decoding, DTD expansion or
 // namespace resolution. Processing instructions retain their raw body in text.
@@ -43,12 +43,12 @@ pub fn at(node: *const Node, index: usize) *const Node {
   return item
 }
 // Rewinds this parse and returns its failure at offset.
-fn tree_failure(arena: *tree_memory.Arena, mark: usize, offset: usize) parse.ParseErr {
-  tree_memory.arena_rewind(arena, mark)
+fn tree_failure(arena: *mem.Arena, mark: usize, offset: usize) parse.ParseErr {
+  mem.arena_rewind(arena, mark)
   return .Invalid(offset)
 }
-fn tree_append(arena: *tree_memory.Arena, parent: *Node, kind: NodeKind, event: Event) *Node {
-  node := tree_memory.push<Node>(arena)
+fn tree_append(arena: *mem.Arena, parent: *Node, kind: NodeKind, event: Event) *Node {
+  node := mem.push<Node>(arena)
   node.* = Node{ kind: kind, name: event.name, text: event.text, attributes: event.attributes, parent: parent }
   if parent.last == nil { parent.first = node } else { parent.last.next = node }
   parent.last = node
@@ -59,8 +59,8 @@ fn tree_append(arena: *tree_memory.Arena, parent: *Node, kind: NodeKind, event: 
 // Semantic failures point to the token start; scanner failures use its offset;
 // invalid UTF-8/XML characters point to the first invalid source byte; missing
 // root/unclosed elements point to EOF. Success offset is source length.
-pub fn parse(arena: *tree_memory.Arena, source: []const u8) *const Node!parse.ParseErr {
-  mark := tree_memory.arena_mark(arena)
+pub fn parse(arena: *mem.Arena, source: []const u8) *const Node!parse.ParseErr {
+  mark := mem.arena_mark(arena)
   position: usize = 0
   for position < source.len {
     decoded := utf8.decode(source, position)
@@ -69,7 +69,7 @@ pub fn parse(arena: *tree_memory.Arena, source: []const u8) *const Node!parse.Pa
     }
     position += decoded.width
   }
-  document := tree_memory.push<Node>(arena)
+  document := mem.push<Node>(arena)
   document.* = Node{ kind: .Document }
   parent := document
   roots: usize = 0
@@ -77,7 +77,7 @@ pub fn parse(arena: *tree_memory.Arena, source: []const u8) *const Node!parse.Pa
   for {
     start := scan.offset
     event := next(&scan) catch err {
-      tree_memory.arena_rewind(arena, mark)
+      mem.arena_rewind(arena, mark)
       fail err
     }
     if scan.ended {

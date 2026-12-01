@@ -1,6 +1,6 @@
 // Mixed number types meet at the wider one when the widening is lossless on
 // every target. Each operand keeps its own arithmetic until then.
-use io "heap/io"
+use "std/console"
 
 struct Totals { sum: u64, scale: f64 }
 
@@ -14,14 +14,14 @@ fn main() {
   index: usize = 7
   ratio: f64 = 0.5
 
-  io.println("{} {} {}", medium + large, small + medium, large * medium)
-  io.println("{} {} {}", medium < signed, signed < medium, small == 200)
-  io.println("{} {}", index + medium, ratio * small)
-  io.println("{} {}", (small | large) & 0xff, medium ^ large)
+  console.println("{} {} {}", medium + large, small + medium, large * medium)
+  console.println("{} {} {}", medium < signed, signed < medium, small == 200)
+  console.println("{} {}", index + medium, ratio * small)
+  console.println("{} {}", (small | large) & 0xff, medium ^ large)
 
   // Narrow operands still wrap before they widen.
   wrapped := medium * medium + large
-  io.println("{}", wrapped)
+  console.println("{}", wrapped)
 
   large += medium
   signed -= small
@@ -29,5 +29,5 @@ fn main() {
   totals.sum += medium
   totals.scale *= small
   counter += medium
-  io.println("{} {} {} {} {}", large, signed, totals.sum, totals.scale, counter)
+  console.println("{} {} {} {} {}", large, signed, totals.sum, totals.scale, counter)
 }

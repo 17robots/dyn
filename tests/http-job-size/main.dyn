@@ -1,6 +1,7 @@
 // A job type larger than Config.job_size: evented.job panics and names the
 // type, the sizes and the fix. Prints "port N" once listening.
-use "heap/io"
+use "core/io"
+use "std/console"
 use "heap/mem"
 use "std/net"
 use "std/net/http"
@@ -31,6 +32,6 @@ fn main() {
   address := socket.ipv4(127, 0, 0, 1, 0)
   listener := net.listen_tcp_ipv4(&address, 16) catch { #panic("listen") }
   evented.start(storage, workers[..], &listener, config, handle, &app) catch { #panic("start server") }
-  io.println("port {}", evented.local_port(workers[..]))
+  console.println("port {}", evented.local_port(workers[..]))
   evented.join(workers[..]) catch { #panic("join server") }
 }

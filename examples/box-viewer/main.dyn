@@ -14,11 +14,11 @@ use font "heap/font"
 use system_fonts "std/font/system"
 use ui_font "heap/ui/font"
 use fs "std/fs"
-use io "heap/io"
+use io "core/io"
 use mem "heap/mem"
 use process "std/process"
 use bytes "core/bytes"
-use fmt "heap/fmt"
+use fmt "core/fmt"
 use time "std/time"
 use png "heap/image/png"
 use "core/parse"
@@ -66,7 +66,7 @@ fn refilter(app: *App) {
   storage: [96]u8
   count: usize = 0
   for i in 0..row_count {
-    if needle.len == 0 || bytes.find(row_text(storage[..], i), needle) != row_text(storage[..], i).len {
+    if bytes.contains(row_text(storage[..], i), needle) {
       app.matches[count] = #cast(u32, i)
       count += 1
     }

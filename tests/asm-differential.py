@@ -244,7 +244,7 @@ def program(arch, rng):
     values = [rng.getrandbits(bits - 1) for _ in range(8)]
     kept = ['  start := G'] + [f'  keep{k} := #cast({w}, {v}) + start' for k, v in enumerate(values)]
     checks = kept + checks + [f'  if keep{k} - start != {v} {{ fail({1000 + k}) }}' for k, v in enumerate(values)]
-    return f'''use "heap/io"
+    return f'''use "std/console"
 
 struct Pair {{ lo, hi: {w} }}
 
@@ -259,14 +259,14 @@ fn mix(h: {w}, v: {w}) {w} {{
 
 fn fail(index: u32) {{
   if failures < 8 {{
-    io.println("case {{}} differs", index)
+    console.println("case {{}} differs", index)
   }}
   failures += 1
 }}
 {''.join(functions)}
 fn main() {{
 {chr(10).join(checks)}
-  io.println("{{}} failures", failures)
+  console.println("{{}} failures", failures)
 }}
 '''
 

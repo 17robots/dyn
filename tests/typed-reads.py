@@ -12,7 +12,7 @@ use numbers "core/parse"
 use bytes "core/bytes"
 use json "heap/encoding/json"
 use ini "heap/encoding/ini"
-use io "heap/io"
+use io "core/io"
 use hex "heap/encoding/hex"
 use utf8 "core/unicode/utf8"
 use time "std/time"
@@ -94,11 +94,11 @@ fn main() {
   check(too_large_at<u64>("18446744073709551616") == 19, "u64 overflow offset")
   check((numbers.value<isize>("-5") catch 0) == -5 && (numbers.value<usize>("5") catch 0) == 5, "pointer-sized")
   name := "config.json"
-  dot := bytes.find(name, ".")
+  dot := bytes.find(name, ".") catch { #panic("find") }
   check(dot == 6 && bytes.equal(name[..dot], "config"), "find")
-  missing := bytes.find(name, "#")
-  check(missing == name.len && name[missing..].len == 0, "length on a miss")
-  check(bytes.find_last("a/b/c", "/") == 3 && bytes.find_last_byte("abc", 'z') == 3, "find_last")
+  missing := bytes.find(name, "#") catch name.len
+  check(missing == name.len && name[missing..].len == 0, "miss handled with catch")
+  check((bytes.find_last("a/b/c", "/") catch 99) == 3 && (bytes.find_last_byte("abc", 'z') catch 99) == 99, "find_last")
   check(bytes.contains("abc", "") && !bytes.contains("abc", "d"), "contains")
   parts := bytes.splitter("a,,b", ",")
   count: usize = 0
@@ -152,7 +152,7 @@ fn main() {
   check(rand.below(&state, 10) < 10, "rand below")
 }
 '''
-UNSIGNED = 'use "core/bytes"\nfn main() {\n  at := bytes.find("abc", "z")\n  if at < 0 {\n    #panic("x")\n  }\n}\n'
+UNSIGNED = 'use "core/bytes"\nfn main() {\n  at := bytes.find("abc", "z") catch 0\n  if at < 0 {\n    #panic("x")\n  }\n}\n'
 with tempfile.TemporaryDirectory(prefix='dyn-typed-reads-') as temporary:
     project = Path(temporary)
     source = project / 'main.dyn'

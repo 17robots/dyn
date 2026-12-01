@@ -412,7 +412,14 @@ static bool life_block(Life *l, uint32_t start, uint32_t count, unsigned depth) 
   for (uint32_t i = 0; i < count && dyn_work_step(&l->source->context, 1); ++i) {
     DynAstStmt *st = &l->a->statements[l->a->children[start + i]];
     if (st->kind == DYN_STMT_DEFER || st->kind == DYN_STMT_ERRDEFER) {
-      /* Defers execute later; never simulate their invalidations inline. */
+      /* Check defer bodies for pointer escapes without applying their
+         invalidations inline to statements that follow the defer. */
+      LifeState saved = {0};
+      if (life_state_clone(l, &saved)) {
+        (void)life_block(l, st->body_start, st->body_count, depth + 1);
+        life_state_restore(l, &saved);
+        life_state_free(&saved);
+      }
       continue;
     }
     if (st->kind == DYN_STMT_BREAK) {

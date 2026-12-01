@@ -4,7 +4,7 @@ use browser "std/browser"
 use dom "std/browser/dom"
 use fetch "std/browser/fetch"
 use canvas "std/browser/canvas"
-use fmt "heap/fmt"
+use fmt "core/fmt"
 
 clicks: u32
 ticks: u32

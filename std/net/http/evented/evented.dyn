@@ -40,9 +40,10 @@
 use bytes "core/bytes"
 use gzip "heap/compress/gzip"
 use event "std/event"
-use fmt "heap/fmt"
-use io "heap/io"
-use log "heap/log"
+use fmt "core/fmt"
+use io "core/io"
+use "std/console"
+use log "core/log"
 use mem "heap/mem"
 use net "std/net"
 use http "std/net/http"
@@ -536,7 +537,7 @@ fn log_slow(worker: *const Worker, request: *const http.Request, elapsed: i64) {
     log.Field{ name: "path", value: request.path },
     log.Field{ name: "us", value: fmt.bytes(&micros_text) },
   ]
-  standard := log.logger(io.stderr(), .Warning)
+  standard := log.logger(console.stderr(), .Warning)
   destination := worker.config.access_log
   if destination == nil { destination = &standard }
   log.write(destination, .Warning, "slow handler", fields[..]) catch {}

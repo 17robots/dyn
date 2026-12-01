@@ -22,7 +22,7 @@ DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
 VARIANTS = 120
 MEMBER = 32  # TypeMember: name (16 bytes), type_id, value
 
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 use "core/enums"
 enum Big { ''' + ', '.join(f'V{i}' for i in range(VARIANTS)) + ''' }
 struct Wide { ''' + ', '.join(f'f{i}: u8' for i in range(40)) + ''' }
@@ -50,7 +50,7 @@ fn main() {
   for f, i in w.fields {
     if f.value != #cast(u64, i) || f.name.len < 2 || f.name[0] != 'f' { bad += 1 }
   }
-  io.println("{} {} {} {}", t.variants.len, w.fields.len, enums.count<Big>(), bad)
+  console.println("{} {} {} {}", t.variants.len, w.fields.len, enums.count<Big>(), bad)
 }
 '''
 EXPECTED = f'{VARIANTS} 40 {VARIANTS} 0\n'

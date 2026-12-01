@@ -1,4 +1,4 @@
-use "heap/io"
+use "std/console"
 use "core/sync/atomic"
 
 // test_counter and test_ticks live in trap.S, whose machine timer handler
@@ -23,5 +23,5 @@ fn main() {
   stop_timer()
   interrupts := #cast(u64, ticks)
   expected := Start + Rounds + interrupts * 0x100000001
-  io.println("ticks {} exact {}", interrupts > 100, atomic.load_u64(&counter, atomic.SeqCst) == expected)
+  console.println("ticks {} exact {}", interrupts > 100, atomic.load_u64(&counter, atomic.SeqCst) == expected)
 }

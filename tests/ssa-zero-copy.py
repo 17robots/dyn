@@ -14,7 +14,7 @@ SIZES = (1, 3, 7, 8, 9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 72, 127, 128)
 
 
 def source(guard):
-    declarations = ['use io "heap/io"', 'fn expect(ok:bool) { if !ok { #panic("zero copy") } }']
+    declarations = ['use "std/console"', 'fn expect(ok:bool) { if !ok { #panic("zero copy") } }']
     checks = []
     for size in SIZES:
         declarations += [f'struct Z{size} {{ a:[{size}]u8 }}',
@@ -69,7 +69,7 @@ expect(sys.syscall3(sys.Mprotect,mapped+4096,4096,3)==0)
 page:=#slice(#cast(*u8,mapped+4096), 4096)
 '''
         checks += ['expect(sys.syscall2(sys.Munmap,mapped,12288)==0)']
-    return '\n'.join(declarations)+ '\nfn main() {\n'+pre+'\n'.join(checks)+'\nio.print("ZERO COPY PASS\\n")\n}\n'
+    return '\n'.join(declarations)+ '\nfn main() {\n'+pre+'\n'.join(checks)+'\nconsole.print("ZERO COPY PASS\\n")\n}\n'
 
 
 def shape(binary, expected=True):

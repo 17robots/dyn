@@ -40,10 +40,10 @@ def run_dyn(source, extra_args=(), single_file=False, expect_rc=0):
 
 # 1. Shebang support in single-file scripting + dyn fmt
 shebang_src = """#!/usr/bin/env dyn run
-use "heap/io"
+use "std/console"
 
 fn main() {
-  io.println("shebang-ok")
+  console.println("shebang-ok")
 }
 """
 res = run_dyn(shebang_src, single_file=True, expect_rc=0)
@@ -379,14 +379,14 @@ run_dyn(race_good_src, extra_args=("--race",), expect_rc=0)
 with tempfile.TemporaryDirectory(prefix="dyn-p4-suite-") as d:
     root = Path(d)
     (root / "main.dyn").write_text("""
-use "heap/io"
+use "std/console"
 
 pub fn add(a, b: i64) i64 {
   return a + b
 }
 
 fn main() {
-  io.println("prod-main")
+  console.println("prod-main")
 }
 """, encoding="utf-8")
     (root / "math_test.dyn").write_text("""
@@ -448,7 +448,7 @@ fn fuzz_parser(data: []const u8) {
     # dyn bench
     b = run_cmd([DYN, "bench", d, "--iterations", "50"])
     assert b.returncode == 0, f"dyn bench failed:\n{b.stdout}\n{b.stderr}"
-    assert "BENCH bench_add:" in b.stdout and "median=" in b.stdout and "p95=" in b.stdout, b.stdout
+    assert "BENCH bench_add:" in b.stdout and "median=" in b.stdout and "max=" in b.stdout, b.stdout
 
     # dyn fuzz
     fz = run_cmd([DYN, "fuzz", d, "--iterations", "50"])

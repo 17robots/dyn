@@ -1,5 +1,5 @@
 use mem "heap/mem"
-use io "heap/io"
+use io "core/io"
 use math "core/math"
 use utf8 "core/unicode/utf8"
 use unicode "heap/unicode"

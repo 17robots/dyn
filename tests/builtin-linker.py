@@ -49,7 +49,7 @@ fn main() {
   if used(1) != 111 { #panic("second call") }
 }
 '''
-RELEASE = '''use io "heap/io"
+RELEASE = '''use "std/console"
 use mem "heap/mem"
 fn mix(x: u64) u64 {
   return (x ^ 0x9e3779b9) * 2654435761
@@ -62,7 +62,7 @@ fn main() {
     state = mix(state + #cast(u64, i)) % 1000003
     values[i] = #cast(u8, state)
   }
-  io.println("{}", state)
+  console.println("{}", state)
   mem.arena_release(arena)
 }
 '''

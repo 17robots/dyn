@@ -29,7 +29,7 @@ spec = importlib.util.spec_from_file_location('bare_ssa', ROOT/'tests/bare-ssa.p
 b = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(b)
 
-source='use "heap/io"\n'
+source='use "std/console"\n'
 c='typedef unsigned W;\n'
 names=[];checks=[]
 for name,fields,values in [('Byte',[('a','u8')],[19]),('Odd',[('a','u8'),('b','u8'),('c','u8')],[19,23,27]),('Seven',[(x,'u8') for x in 'abcdefg'],list(range(11,18))),('Mixed',[('a','f64'),('b','u32')],[3.5,27]),('MixRev',[('a','u32'),('b','f32')],[27,3.5]),('Large',[(x,'u64') for x in 'abcde'],[11,22,33,44,55])]+[(f'H{n}',[(chr(97+i),'f32') for i in range(n)],[i+1.5 for i in range(n)]) for n in range(1,5)]+[(f'D{n}',[(chr(97+i),'f64') for i in range(n)],[i+1.5 for i in range(n)]) for n in range(1,5)]:
@@ -95,7 +95,7 @@ source+=f'pub fn capacitycallee({pars}) Large {{ return Large{{a:#cast(u64,a0),b
 names+=['capacitycallee','capacitycall']
 c+='extern unsigned long long capacitycall(void*);extern void capacitycallee(void);\n'
 checks+=['if(capacitycall((void*)capacitycallee)!=510)return 107;']
-source+='extern fn oracle() u32\nfn main() { n:=oracle()\nif n!=0 { io.println("BAD {}",n)\n#panic("oracle") }\nio.print("ABI OK\\n") }\n'
+source+='extern fn oracle() u32\nfn main() { n:=oracle()\nif n!=0 { console.println("BAD {}",n)\n#panic("oracle") }\nconsole.print("ABI OK\\n") }\n'
 c+='unsigned oracle(void){'+''.join(checks)+'return 0;}\n'
 
 

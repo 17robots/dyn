@@ -127,6 +127,17 @@ DynCheckResult dyn_vet_sources(const DynSources *sources, const char *main_path,
       casts->count = kept;
     }
     for (size_t i = 0; i < casts->count; ++i) {
+      if (casts->items[i].inner_end > casts->items[i].inner_start &&
+          casts->items[i].inner_end <= merged.length) {
+        size_t ilen = casts->items[i].inner_end - casts->items[i].inner_start;
+        if (ilen < 128) {
+          char inner[128];
+          memcpy(inner, merged.text + casts->items[i].inner_start, ilen);
+          inner[ilen] = '\0';
+          dyn_diagnostic_fix(&merged, casts->items[i].start, casts->items[i].start,
+                             casts->items[i].end, inner, true);
+        }
+      }
       dyn_diagnostic_source("warning", &merged, casts->items[i].start, casts->items[i].end,
                             "cast is implicit here");
       if (merged.context.vet_findings) ++*merged.context.vet_findings;

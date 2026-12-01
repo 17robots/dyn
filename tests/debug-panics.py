@@ -14,7 +14,7 @@ DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn')).resolve())
 if platform.system() != 'Linux' or platform.machine() != 'x86_64':
     print('SKIP debug panics: Linux x86-64 execution')
     raise SystemExit(0)
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 use "std/process"
 
 fn get(values: []i32, at: i64) i32 {
@@ -23,12 +23,12 @@ fn get(values: []i32, at: i64) i32 {
 }
 
 fn middle(values: []i32, at: i64) i32 {
-  io.println("calling")
+  console.println("calling")
   return get(values, at)
 }
 
 fn cleaned(values: []i32, at: usize) i32 {
-  defer io.println("cleanup")
+  defer console.println("cleanup")
   return values[at]
 }
 
@@ -65,7 +65,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-debug-panics-') as directory:
                                                    f'  at main ({main}:23)'], (tree, result)
 # A deep stack keeps its 48 innermost and 16 outermost frames and counts the
 # rest: deep's own failing line, its 70 recursive calls, then main.
-DEEP = '''use "heap/io"
+DEEP = '''use "std/console"
 
 fn shallow(n: u64) u64 {
   return n + 1
@@ -84,8 +84,8 @@ fn main() {
   for i in 0..100 {
     total += shallow(#cast(u64, i))
   }
-  io.println("{}", total)
-  io.println("{}", deep(70, values[..]))
+  console.println("{}", total)
+  console.println("{}", deep(70, values[..]))
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-debug-deep-') as directory:

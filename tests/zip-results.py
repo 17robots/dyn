@@ -20,7 +20,7 @@ data = buffer.getvalue()
 literal = '"' + "".join(f"\\x{byte:02x}" for byte in data) + '"'
 
 SOURCE = r'''use zip "heap/archive/zip"
-use io "heap/io"
+use io "core/io"
 use mem "heap/mem"
 use bytes "core/bytes"
 fn check(ok: bool) { if !ok { #panic("zip fixture") } }

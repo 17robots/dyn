@@ -1,7 +1,7 @@
 // u32 arithmetic, rotates and near-rotates, and statements with several
 // calls to pure helpers, mixed with calls that have effects or can trap.
 // Debug and release must print the same lines.
-use "heap/io"
+use "std/console"
 
 counter: u32 = 0
 
@@ -52,7 +52,7 @@ fn main() {
   for i in 0..1000 {
     lanes = mix64(lanes, #cast(u64, i) * 0x9e3779b97f4a7c15)
   }
-  io.println("{}", lanes)
+  console.println("{}", lanes)
   state: u32 = 0x6a09e667
   other: u32 = 0xbb67ae85
   total: u64 = 0
@@ -71,9 +71,9 @@ fn main() {
       total ^= 1
     }
   }
-  io.println("{} {} {} {}", state, other, counter, total)
+  console.println("{} {} {} {}", state, other, counter, total)
   // A division that would trap stays after the check that guards it.
   zero: u32 = 0
   safe := zero == 0 || ratio(1, zero) == 0
-  io.println("{} {}", safe, rotr(state, 16) + ratio(other, 7) + rotl(state, 16))
+  console.println("{} {}", safe, rotr(state, 16) + ratio(other, 7) + rotl(state, 16))
 }

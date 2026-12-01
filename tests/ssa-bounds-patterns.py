@@ -21,7 +21,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 use "std/process"
 use "heap/mem"
 
@@ -75,8 +75,8 @@ fn past(whole: []const u8, start: usize, n: usize) u8 {
 
 fn main() {
   buffer: [16]u8
-  io.println("{} {}", fill_back(buffer[..], 2, 5), buffer[3])
-  io.println("{} {} {}", matches("hello world", 6, "world"), matches("hello world", 0, "help"), matches("abc", 3, ""))
+  console.println("{} {}", fill_back(buffer[..], 2, 5), buffer[3])
+  console.println("{} {} {}", matches("hello world", 6, "world"), matches("hello world", 0, "help"), matches("abc", 3, ""))
   args := process.arguments(mem.arena_alloc(mem.MiB)) catch {
     return
   }
@@ -85,13 +85,13 @@ fn main() {
   }
   case args[1][0] {
     'a' => {
-      io.println("{}", down_to(buffer[..], 0, 3))
+      console.println("{}", down_to(buffer[..], 0, 3))
     }
     'b' => {
-      io.println("{}", unchecked_start(buffer[..], 10, 9))
+      console.println("{}", unchecked_start(buffer[..], 10, 9))
     }
     _ => {
-      io.println("{}", past("abcdef", 1, 5))
+      console.println("{}", past("abcdef", 1, 5))
     }
   }
 }

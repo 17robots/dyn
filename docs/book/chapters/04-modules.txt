@@ -11,7 +11,7 @@ Built on examples/03-todo, a task list saved to a file.
 
 ```dyn
 use "core/parse"
-use "heap/io"
+use "std/console"
 
 enum Command {
   Add,
@@ -39,14 +39,14 @@ fn task_number(text: []const u8) u32!CommandErr {
 
 fn main() {
   which := command("done") catch {
-    io.eprintln("todo: unknown command")
+    console.eprintln("todo: unknown command")
     return
   }
   number := task_number("2") catch 0
   case which {
-    .Add => { io.println("add") }
-    .Done => { io.println("done {}", number) }
-    .List => { io.println("list") }
+    .Add => { console.println("add") }
+    .Done => { console.println("done {}", number) }
+    .List => { console.println("list") }
   }
 }
 ```

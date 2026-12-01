@@ -41,7 +41,7 @@ fn main() {
 }
 '''
 FAILURE=r'''
-use "heap/io"
+use "std/console"
 calls:u64
 fn side(x:u64) u64 { calls+=1
 defer { calls+=10 }
@@ -49,19 +49,19 @@ return x }
 enum Choice { A, B }
 fn checked(x:u64) Choice { return #cast(Choice,side(x)) }
 fn main() {
- defer { io.println("{}",calls) }
+ defer { console.println("{}",calls) }
  value:=checked(256)
  calls+=100
  _=value
 }
 '''
 TARGET_FAILURE=r'''
-use "heap/io"
+use "std/console"
 use "core/panic"
 calls:u64
 fn side(x:u64) u64 { calls+=1
 return x }
-fn report(message:[]const u8) { io.println("{}",calls) }
+fn report(message:[]const u8) { console.println("{}",calls) }
 fn main() {
  panic.set_handler(report)
  pointer:*u8=nil

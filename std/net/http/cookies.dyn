@@ -11,11 +11,11 @@ fn find_cookie(request: *const Request, name: []const u8) HttpHeader {
   head := request.raw[..request.header_length]
   at: usize = 0
   for at < head.len {
-    line_end := at + bytes.find(head[at..], "\r\n")
+    line_end := at + (bytes.find(head[at..], "\r\n") catch head.len - at)
     line := head[at..line_end]
     at = line_end + 2
-    colon := bytes.find_byte(line, ':')
-    if colon == line.len || !bytes.equal_ascii_fold(line[..colon], "cookie") { continue }
+    colon := bytes.find_byte(line, ':') catch { continue }
+    if !bytes.equal_ascii_fold(line[..colon], "cookie") { continue }
     found := find_cookie_in(line[colon + 1..], name)
     if found.found { return found }
   }
@@ -31,9 +31,9 @@ pub fn cookie_in(header_value: []const u8, name: []const u8) []const u8!io.IoErr
 fn find_cookie_in(header_value: []const u8, name: []const u8) HttpHeader {
   rest := header_value
   for rest.len > 0 {
-    end := bytes.find_byte(rest, ';')
+    end := bytes.find_byte(rest, ';') catch rest.len
     pair := trim_ows(rest[..end])
-    equals := bytes.find_byte(pair, '=')
+    equals := bytes.find_byte(pair, '=') catch pair.len
     if equals < pair.len && bytes.equal(trim_ows(pair[..equals]), name) {
       value := trim_ows(pair[equals + 1..])
       if value.len >= 2 && value[0] == '"' && value[value.len - 1] == '"' {

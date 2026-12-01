@@ -1,6 +1,6 @@
 // Argon2id at OWASP's first setting, 20 hashes.
 use "core/crypto/password"
-use "heap/io"
+use "std/console"
 use "heap/mem"
 
 fn main() {
@@ -14,5 +14,5 @@ fn main() {
     password.argon2id(out[..], "correct-horse-battery", "saltsaltsaltsalt", parameters, workspace) catch { #panic("unexpected failure") }
     check += #cast(u64, out[i % 32])
   }
-  io.println("{}", check)
+  console.println("{}", check)
 }

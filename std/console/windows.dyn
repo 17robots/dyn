@@ -1,4 +1,5 @@
 #target(kernel: windows)
+use "core/io"
 
 pub extern fn standard_handle "dyn_stdio_handle"(kind: u32) rawptr
 extern fn standard_read "dyn_stdio_read"(handle: rawptr, bytes: *u8, count: u32, received: *u32, overlapped: rawptr) i32
@@ -12,22 +13,22 @@ fn transfer_limit(size: usize) u32 {
   if size > 4294967295 { return 4294967295 }
   return #cast(u32, size)
 }
-fn stream_err(code: u32) IoErr {
-  return windows_err(0 - #cast(isize, code))
+fn stream_err(code: u32) io.IoErr {
+  return io.windows_err(0 - #cast(isize, code))
 }
 
 // Borrow current standard handles. Bytes are not transcoded or newline-translated.
-pub fn stdin() Reader {
-  return Reader{ read: stdin_stream }
+pub fn stdin() io.Reader {
+  return io.Reader{ read: stdin_stream }
 }
-pub fn stdout() Writer {
-  return Writer{ write: stdout_stream }
+pub fn stdout() io.Writer {
+  return io.Writer{ write: stdout_stream }
 }
-pub fn stderr() Writer {
-  return Writer{ write: stderr_stream }
+pub fn stderr() io.Writer {
+  return io.Writer{ write: stderr_stream }
 }
 
-fn stdin_stream(_data: rawptr, destination: []u8) usize!IoErr {
+fn stdin_stream(_data: rawptr, destination: []u8) usize!io.IoErr {
   if destination.len == 0 { return 0 }
   handle := standard_handle(4294967286) // STD_INPUT_HANDLE (-10)
   if !valid_handle(handle) { fail stream_err(6) }
@@ -42,7 +43,7 @@ fn stdin_stream(_data: rawptr, destination: []u8) usize!IoErr {
   }
   return count
 }
-fn write_standard(kind: u32, source: []const u8) usize!IoErr {
+fn write_standard(kind: u32, source: []const u8) usize!io.IoErr {
   if source.len == 0 { return 0 }
   handle := standard_handle(kind)
   if !valid_handle(handle) { fail stream_err(6) }
@@ -53,13 +54,9 @@ fn write_standard(kind: u32, source: []const u8) usize!IoErr {
   if count == 0 { fail stream_err(5) }
   return count
 }
-fn stdout_stream(_data: rawptr, source: []const u8) usize!IoErr {
+fn stdout_stream(_data: rawptr, source: []const u8) usize!io.IoErr {
   return try write_standard(4294967285, source)
 }
-fn stderr_stream(_data: rawptr, source: []const u8) usize!IoErr {
+fn stderr_stream(_data: rawptr, source: []const u8) usize!io.IoErr {
   return try write_standard(4294967284, source)
-}
-
-fn system_text(code: isize) []const u8 {
-  return windows_text(code)
 }

@@ -38,7 +38,7 @@ sources = {
 }
 assert any('17.0.0' in line for line in sources['line'][:3]), 'expected Unicode 17 test data'
 SOURCE = '''use text "heap/unicode"
-use io "heap/io"
+use "std/console"
 use mem "heap/mem"
 
 const data: []const u8 = #load("cases.bin")
@@ -62,16 +62,16 @@ fn main() {
     if kind == 0 {
       found := text.word_breaks(arena, sample) catch { #panic("unexpected failure") }
       for offset in found {
-        io.print("{} ", offset)
+        console.print("{} ", offset)
       }
     }
     else {
       found := text.line_breaks(arena, sample) catch { #panic("unexpected failure") }
       for entry in found {
-        io.print("{} ", entry.offset)
+        console.print("{} ", entry.offset)
       }
     }
-    io.println("")
+    console.println("")
     mem.arena_rewind(arena, mark)
   }
 }

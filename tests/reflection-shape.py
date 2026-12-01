@@ -9,7 +9,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 
 distinct type Meters = i32
 
@@ -22,12 +22,12 @@ fn main() {
   small := #typeof(u16)
   function := #typeof(half)
   boxed: any = #cast(i8, -3)
-  io.println("{} {} {}", meters.signed, meters.underlying_id == #typeof(i32).id, small.signed)
-  io.println("{} {}", function.element_id == #typeof(u8).id, function.arguments.len)
-  io.println("{} {}", #typeof(rawptr).kind == .Rawptr, #typeof(any).kind == .Any)
-  io.println("{} {}", #typeof(boxed).signed, #typeof(boxed).kind == .Integer)
+  console.println("{} {} {}", meters.signed, meters.underlying_id == #typeof(i32).id, small.signed)
+  console.println("{} {}", function.element_id == #typeof(u8).id, function.arguments.len)
+  console.println("{} {}", #typeof(rawptr).kind == .Rawptr, #typeof(any).kind == .Any)
+  console.println("{} {}", #typeof(boxed).signed, #typeof(boxed).kind == .Integer)
   if #typeof(Meters).signed && !#typeof(u64).signed {
-    io.println("constant")
+    console.println("constant")
   }
 }
 '''

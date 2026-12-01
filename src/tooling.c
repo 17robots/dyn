@@ -11,6 +11,9 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifndef _WIN32
+#include <dirent.h>
+#endif
 
 static int replace_file(const DynSource *s, const char *text, size_t length);
 int dyn_format_directory(const char *directory, bool check);
@@ -148,6 +151,13 @@ static void format_layout_compact(FormatEdits *edits, const FormatTree *t,
     return;
   }
   uint32_t row = format_row(t, node->start);
+  /* Braceless single-statement case arm (pattern => stmt): lay out the child
+     statement directly without inserting a newline before it. */
+  if (node->end > node->start && edits->text[node->start] != '{') {
+    for (uint32_t child = node->first; child != UINT32_MAX; child = nodes[child].next)
+      format_layout_compact(edits, t, child, anchor_row, anchor_indent);
+    return;
+  }
   /* A block written on one line with one simple statement stays there:
      0 => { return "none" }. Statements holding blocks always expand. */
   uint32_t only = node->first;
@@ -666,15 +676,39 @@ bool dyn_format_syntax_ok(const DynSource *s, bool report) {
 
 /* Batch tools parse with the handwritten parser only; loading reports a
    syntax error itself. */
-static int tooling_load(const char *directory, DynSources *sources) {
-  DynContext context = {.strict_syntax = true};
+static int tooling_load_ex(const char *directory, DynSources *sources, bool include_tests) {
+  DynContext context = {.strict_syntax = true, .include_tests = include_tests};
   int result = dyn_sources_load(&context, directory, sources);
   return result == 1 ? 1 : result ? 2 : 0;
 }
+static int tooling_load(const char *directory, DynSources *sources) {
+  return tooling_load_ex(directory, sources, false);
+}
 
-int dyn_format_directory(const char *directory, bool check) {
+static void format_print_diff(const char *path, const char *old_text, size_t old_len,
+                              const char *new_text, size_t new_len) {
+  printf("--- %s\n+++ %s\n", path, path);
+  size_t oi = 0, ni = 0, line = 1;
+  while (oi < old_len || ni < new_len) {
+    size_t oe = oi;
+    while (oe < old_len && old_text[oe] != '\n') ++oe;
+    size_t ne = ni;
+    while (ne < new_len && new_text[ne] != '\n') ++ne;
+    size_t ol = oe - oi, nl = ne - ni;
+    if (ol != nl || (ol && memcmp(old_text + oi, new_text + ni, ol))) {
+      printf("@@ -%zu +%zu @@\n", line, line);
+      if (oi < old_len) printf("-%.*s\n", (int)ol, old_text + oi);
+      if (ni < new_len) printf("+%.*s\n", (int)nl, new_text + ni);
+    }
+    oi = oe + (oe < old_len);
+    ni = ne + (ne < new_len);
+    ++line;
+  }
+}
+
+int dyn_format_directory_ex(const char *directory, bool check, bool diff) {
   DynSources sources = {0};
-  int loaded = tooling_load(directory, &sources);
+  int loaded = tooling_load_ex(directory, &sources, true);
   if (loaded)
     return loaded;
   /* Validate every file first so a malformed file never leaves the module
@@ -697,7 +731,11 @@ int dyn_format_directory(const char *directory, bool check) {
     }
     if (length != sources.items[i].length ||
         memcmp(text, sources.items[i].text, length)) {
-      if (check) {
+      if (diff) {
+        format_print_diff(sources.items[i].path, sources.items[i].text,
+                          sources.items[i].length, text, length);
+        result = 1;
+      } else if (check) {
         fprintf(stderr, "%s: needs formatting\n", sources.items[i].path);
         result = 1;
       } else if (replace_file(&sources.items[i], text, length))
@@ -709,6 +747,10 @@ int dyn_format_directory(const char *directory, bool check) {
   }
   dyn_sources_free(&sources);
   return result;
+}
+
+int dyn_format_directory(const char *directory, bool check) {
+  return dyn_format_directory_ex(directory, check, false);
 }
 
 /* Length-delimited strings preserve source comments and escape JSON controls. */
@@ -917,4 +959,134 @@ int dyn_docs_directory(const char *directory, bool json) {
   free(name);
   dyn_sources_free(&sources);
   return result;
+}
+
+#ifndef _WIN32
+static bool contains_icase(const char *haystack, const char *needle) {
+  size_t nlen = strlen(needle);
+  if (!nlen) return true;
+  for (const char *h = haystack; *h; ++h) {
+    size_t i = 0;
+    while (i < nlen && h[i] && tolower((unsigned char)h[i]) == tolower((unsigned char)needle[i])) ++i;
+    if (i == nlen) return true;
+  }
+  return false;
+}
+
+typedef struct {
+  char **items;
+  size_t count, capacity;
+} DocsModules;
+
+static void docs_collect_modules(const char *fs_dir, const char *mod_path, DocsModules *out) {
+  DIR *d = opendir(fs_dir);
+  if (!d) return;
+  bool has_dyn = false;
+  struct dirent *ent;
+  while ((ent = readdir(d)) != NULL) {
+    if (ent->d_name[0] == '.') continue;
+    size_t nlen = strlen(ent->d_name);
+    if (nlen > 4 && !strcmp(ent->d_name + nlen - 4, ".dyn") &&
+        !(nlen > 9 && !strcmp(ent->d_name + nlen - 9, "_test.dyn"))) {
+      has_dyn = true;
+      continue;
+    }
+    char sub_fs[4096], sub_mod[512];
+    if (snprintf(sub_fs, sizeof(sub_fs), "%s/%s", fs_dir, ent->d_name) >= (int)sizeof(sub_fs)) continue;
+    struct stat st;
+    if (stat(sub_fs, &st) == 0 && S_ISDIR(st.st_mode)) {
+      if (snprintf(sub_mod, sizeof(sub_mod), "%s/%s", mod_path, ent->d_name) < (int)sizeof(sub_mod))
+        docs_collect_modules(sub_fs, sub_mod, out);
+    }
+  }
+  closedir(d);
+  if (has_dyn) {
+    if (out->count == out->capacity) {
+      size_t next = out->capacity ? out->capacity * 2 : 64;
+      char **grown = realloc(out->items, next * sizeof(*grown));
+      if (!grown) return;
+      out->items = grown;
+      out->capacity = next;
+    }
+    char *copy = strdup(mod_path);
+    if (copy) out->items[out->count++] = copy;
+  }
+}
+
+static int docs_cmp_str(const void *a, const void *b) {
+  return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+#endif
+
+int dyn_docs_list(const char *search) {
+#ifdef _WIN32
+  (void)search;
+  fprintf(stderr, "error: docs requires a module name, directory, or .dyn file\n");
+  return 2;
+#else
+  char *probe = dyn_module_resolve_sdk("core/bytes");
+  if (!probe) {
+    fprintf(stderr, "error: cannot locate Dyn SDK\n");
+    return 2;
+  }
+  size_t plen = strlen(probe);
+  const char *suffix = "/core/bytes";
+  size_t slen = strlen(suffix);
+  if (plen <= slen || strcmp(probe + plen - slen, suffix)) {
+    free(probe);
+    fprintf(stderr, "error: cannot locate Dyn SDK root\n");
+    return 2;
+  }
+  probe[plen - slen] = '\0';
+  static const char *const layers[] = {"core", "heap", "std", "vendor"};
+  DocsModules mods = {0};
+  for (size_t i = 0; i < sizeof(layers) / sizeof(*layers); ++i) {
+    char layer_dir[4096];
+    if (snprintf(layer_dir, sizeof(layer_dir), "%s/%s", probe, layers[i]) < (int)sizeof(layer_dir))
+      docs_collect_modules(layer_dir, layers[i], &mods);
+  }
+  qsort(mods.items, mods.count, sizeof(*mods.items), docs_cmp_str);
+  if (!search || !*search) {
+    for (size_t i = 0; i < mods.count; ++i) puts(mods.items[i]);
+  } else {
+    size_t hits = 0;
+    for (size_t i = 0; i < mods.count; ++i) {
+      if (contains_icase(mods.items[i], search)) {
+        printf("%s\n", mods.items[i]);
+        ++hits;
+      }
+      char mod_dir[4096];
+      if (snprintf(mod_dir, sizeof(mod_dir), "%s/%s", probe, mods.items[i]) >= (int)sizeof(mod_dir)) continue;
+      DIR *d = opendir(mod_dir);
+      if (!d) continue;
+      struct dirent *ent;
+      while ((ent = readdir(d)) != NULL) {
+        size_t nlen = strlen(ent->d_name);
+        if (nlen <= 4 || strcmp(ent->d_name + nlen - 4, ".dyn")) continue;
+        char fpath[4096];
+        if (snprintf(fpath, sizeof(fpath), "%s/%s", mod_dir, ent->d_name) >= (int)sizeof(fpath)) continue;
+        FILE *f = fopen(fpath, "rb");
+        if (!f) continue;
+        char line[1024];
+        while (fgets(line, sizeof(line), f)) {
+          if (strncmp(line, "pub ", 4)) continue;
+          size_t ll = strlen(line);
+          while (ll && (line[ll - 1] == '\n' || line[ll - 1] == '\r' || line[ll - 1] == '{' || line[ll - 1] == ' '))
+            line[--ll] = '\0';
+          if (contains_icase(line, search)) {
+            printf("%s: %s\n", mods.items[i], line + 4);
+            ++hits;
+          }
+        }
+        fclose(f);
+      }
+      closedir(d);
+    }
+    if (!hits) fprintf(stderr, "no SDK modules or declarations matched '%s'\n", search);
+  }
+  for (size_t i = 0; i < mods.count; ++i) free(mods.items[i]);
+  free(mods.items);
+  free(probe);
+  return 0;
+#endif
 }

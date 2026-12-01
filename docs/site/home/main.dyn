@@ -1,5 +1,6 @@
-use "heap/io"
+use "core/io"
 use "heap/mem"
+use "std/console"
 use "std/fs"
 use "std/process"
 
@@ -17,10 +18,10 @@ fn main() i32 {
   program := process.start()
   for name in program.args[1..] {
     lines := count_lines(program.arena, name) catch err {
-      io.eprintln("{}: {}", name, err)
+      console.eprintln("{}: {}", name, err)
       return 1
     }
-    io.println("{} {}", lines, name)
+    console.println("{} {}", lines, name)
   }
   return 0
 }

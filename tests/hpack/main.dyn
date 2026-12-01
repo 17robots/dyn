@@ -5,7 +5,7 @@
 // list through encode_field. Prints the counts and the first mismatch.
 use "core/bytes"
 use "heap/encoding/hex"
-use "heap/io"
+use "std/console"
 use "heap/mem"
 use "core/net/http/hpack"
 use "core/net/http/qpack"
@@ -64,17 +64,16 @@ fn main() {
   decoded: usize = 0
   encoded: usize = 0
   lines := bytes.splitter(Vectors, "\n")
-  for {
-    piece := bytes.next_split(&lines)
-    if lines.ended { break }
+  for bytes.next(&lines) {
+    piece := lines.item
     if piece.len == 0 { continue }
-    tab := bytes.find_byte(piece, '\t')
+    tab := bytes.find_byte(piece, '\t') catch piece.len
     block := hex.decode(arena, piece[..tab]) catch { #panic("hex vector") }
     want := hex.decode(arena, piece[tab + 1..]) catch { #panic("hex vector") }
     output: [4096]u8
     got := decode_all(&decoder, block, output[..])
     if !bytes.equal(got, want) {
-      io.println("decode mismatch {}: {} != {}", decoded, got, want)
+      console.println("decode mismatch {}: {} != {}", decoded, got, want)
       return
     }
     decoded += 1
@@ -82,13 +81,12 @@ fn main() {
     wire: [4096]u8
     length: usize = 0
     fields := bytes.splitter(want, "|")
-    for {
-      item := bytes.next_split(&fields)
-      if fields.ended { break }
-      equals := bytes.find_byte(item, '=')
+    for bytes.next(&fields) {
+      item := fields.item
+      equals := bytes.find_byte(item, '=') catch item.len
       written := hpack.encode_field(wire[length..], item[..equals], item[equals + 1..])
       if written == 0 {
-        io.println("encode failed {}", encoded)
+        console.println("encode failed {}", encoded)
         return
       }
       length += written
@@ -99,7 +97,7 @@ fn main() {
     again: [4096]u8
     round := decode_all(&fresh, wire[..length], again[..])
     if !bytes.equal(round, want) {
-      io.println("round trip mismatch {}: {}", encoded, round)
+      console.println("round trip mismatch {}: {}", encoded, round)
       return
     }
     encoded += 1
@@ -107,15 +105,14 @@ fn main() {
     section: [4096]u8
     section_length := qpack.encode_prefix(section[..])
     items := bytes.splitter(want, "|")
-    for {
-      item := bytes.next_split(&items)
-      if items.ended { break }
-      equals := bytes.find_byte(item, '=')
+    for bytes.next(&items) {
+      item := items.item
+      equals := bytes.find_byte(item, '=') catch item.len
       section_length += qpack.encode_field(section[section_length..], item[..equals], item[equals + 1..])
     }
     qpack_out: [4096]u8
     if !bytes.equal(qpack_all(section[..section_length], qpack_out[..]), want) {
-      io.println("qpack mismatch {}", encoded)
+      console.println("qpack mismatch {}", encoded)
       return
     }
   }
@@ -123,8 +120,8 @@ fn main() {
   rfc: [64]u8
   if !bytes.equal(qpack_all("\x00\x00\x51\x0b/index.html", rfc[..]), ":path=/index.html") ||
     !bytes.equal(qpack_all("\x00\x00\x80", rfc[..]), "error") || !bytes.equal(qpack_all("\x02\x00", rfc[..]), "error") {
-    io.println("qpack examples failed")
+    console.println("qpack examples failed")
     return
   }
-  io.println("decoded {} encoded {} size {}", decoded, encoded, decoder.table.size)
+  console.println("decoded {} encoded {} size {}", decoded, encoded, decoder.table.size)
 }

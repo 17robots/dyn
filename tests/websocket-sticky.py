@@ -14,7 +14,7 @@ if sys.platform not in ('linux', 'darwin', 'win32'):
 
 SOURCE = r'''use ws "std/net/websocket"
 use "core/bytes"
-use io "heap/io"
+use io "core/io"
 struct Trace { reads: usize, writes: usize, mode: usize, bytes: usize }
 fn read(data: rawptr, destination: []u8) usize!io.IoErr {
   trace := #cast(*Trace, data)

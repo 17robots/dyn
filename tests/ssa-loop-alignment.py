@@ -20,7 +20,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 DEBUG = str(Path(os.environ.get('DYN_DEBUG', ROOT / 'build/dyn')).resolve())
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 
 nums: [32]u64
 dst_buf: [64]f64
@@ -52,7 +52,7 @@ fn main() {
     src_buf[i] = #cast(f64, 64 - i)
   }
   saxpy(2.5, 64)
-  io.println("{} {}", nested_sum(4), #cast(i64, dst_buf[17]))
+  console.println("{} {}", nested_sum(4), #cast(i64, dst_buf[17]))
 }
 '''
 

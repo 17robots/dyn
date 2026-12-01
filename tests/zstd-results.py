@@ -30,7 +30,7 @@ except (OSError, AttributeError) as exc:
     raise SystemExit(0)
 
 SOURCE = '''use z "vendor/zstd"
-use io "heap/io"
+use io "core/io"
 use mem "heap/mem"
 use "core/slice"
 use fs "std/fs"

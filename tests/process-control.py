@@ -23,7 +23,8 @@ WINDOWS = os.name == 'nt'
 # helper leaf: prints L and sleeps. helper echo ARGS...: writes each argument
 # followed by NUL.
 HELPER = r'''use process "std/process"
-use io "heap/io"
+use io "core/io"
+use "std/console"
 use time "std/time"
 use bytes "core/bytes"
 fn main() {
@@ -33,13 +34,13 @@ fn main() {
   if bytes.equal(args[1], "parent") {
     leaf: [2][]const u8 = [args[0], "leaf"]
     _ = process.spawn(program.arena, args[0], leaf[..], process.Options{}) catch { #panic("leaf") }
-    io.print("P")
+    console.print("P")
     time.sleep(30 * time.Second)
   } else if bytes.equal(args[1], "leaf") {
-    io.print("L")
+    console.print("L")
     time.sleep(30 * time.Second)
   } else {
-    out := io.stdout()
+    out := console.stdout()
     nul: [1]u8 = [0]
     for at in 2..args.len {
       io.write(out, args[at]) catch { #panic("echo") }
@@ -50,7 +51,8 @@ fn main() {
 '''
 
 MAIN = r'''use process "std/process"
-use io "heap/io"
+use io "core/io"
+use "std/console"
 use mem "heap/mem"
 use "core/slice"
 use time "std/time"
@@ -64,7 +66,7 @@ Posix: bool = POSIX_HOST
 
 fn check(ok: bool, message: []const u8) {
   if !ok {
-    io.println("FAIL {}", message)
+    console.println("FAIL {}", message)
     #panic(message)
   }
 }
@@ -168,7 +170,7 @@ fn trees(arena: *mem.Arena) {
   process.close(second.child)
   check(ends_within(second.input, 10000), "close ends the tree")
   process.close_pipe(second.input)
-  io.println("PASS tree")
+  console.println("PASS tree")
 }
 
 fn shell_tree(arena: *mem.Arena) {
@@ -185,7 +187,7 @@ fn shell_tree(arena: *mem.Arena) {
   process.close(child)
   check(ends_within(out.input, 10000), "sh grandchild gone")
   process.close_pipe(out.input)
-  io.println("PASS sh tree")
+  console.println("PASS sh tree")
 }
 
 // A capture of a group child kills the tree when it stops: the grandchild
@@ -206,7 +208,7 @@ fn capture_tree(arena: *mem.Arena) {
     time.sleep(time.Millisecond)
   }
   process.close_pipe(feed.output)
-  io.println("PASS capture tree")
+  console.println("PASS capture tree")
 }
 
 fn pipes(arena: *mem.Arena) {
@@ -250,7 +252,7 @@ fn pipes(arena: *mem.Arena) {
   check(write_some(both.output, "x").system, "write without a reader")
   check(!write_some(both.output, "").failed, "empty write")
   process.close_pipe(both.output)
-  io.println("PASS pipes")
+  console.println("PASS pipes")
 }
 
 fn search(arena: *mem.Arena) {
@@ -260,7 +262,7 @@ fn search(arena: *mem.Arena) {
     search_windows(arena)
   }
   check(find_in(arena, "", "").invalid, "empty name")
-  io.println("PASS search")
+  console.println("PASS search")
 }
 fn search_posix(arena: *mem.Arena) {
   mark := mem.arena_mark(arena)
@@ -366,7 +368,7 @@ fn quoting(arena: *mem.Arena) {
     offset += expected.len + 1
   }
   check(offset == echoed.output.len, "echo total")
-  io.println("PASS quoting")
+  console.println("PASS quoting")
 }
 
 fn main() {

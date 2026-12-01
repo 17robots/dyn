@@ -261,14 +261,14 @@ with tempfile.TemporaryDirectory() as directory:
     project = work / 'app'
     project.mkdir()
     (project / 'blob.bin').write_bytes(b'Dyn!')
-    (project / 'main.dyn').write_text('''use "heap/io"
+    (project / 'main.dyn').write_text('''use "std/console"
 
 extern fn twice "asm_twice"(x: u64) u64
 extern blob "asm_blob": [4]u8
 extern blob_size "asm_blob_size": u32
 
 fn main() {
-  io.println("{} {} {}", twice(21), blob_size, blob[0])
+  console.println("{} {} {}", twice(21), blob_size, blob[0])
 }
 ''')
     (project / 'x86.S').write_text('''.intel_syntax noprefix

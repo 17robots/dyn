@@ -1,4 +1,4 @@
-use io "heap/io"
+use io "core/io"
 #target(kernel: linux)
 use native "vendor/window/native"
 use box "heap/ui/box"

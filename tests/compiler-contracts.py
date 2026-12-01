@@ -13,7 +13,7 @@ class Contracts(unittest.TestCase):
     def test_public_entry_survives_dependency_interface_compilation(self):
         with tempfile.TemporaryDirectory(prefix='dyn-public-main-') as directory:
             root = Path(directory)
-            (root / 'main.dyn').write_text('use "heap/io"\nfn main() { _ = io.Reader{} }\n')
+            (root / 'main.dyn').write_text('use "core/io"\nfn main() { _ = io.Reader{} }\n')
             result = subprocess.run([DYN, 'build', directory, '--quiet', '--no-cache',
                                      '--output', str(root / 'program')], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -89,7 +89,7 @@ class Contracts(unittest.TestCase):
             ('fn main() { i := 0\n_ = i\ni := 1\n_ = i }', 'locals never shadow'),
             ('fn main() { for i in 0..3 { for i in 0..2 { _ = i } } }', 'loop variable of an enclosing loop'),
             ('fn main() { for i in 0..3 { _ = i }\n_ = i }', 'unknown name'),
-            ('fn main() { a: u8 = 1\nb: u32 = 5\nfor i in a..b { _ = i } }', 'range bounds require the same integer type'),
+            ('fn main() { a: i32 = 1\nb: u32 = 5\nfor i in a..b { _ = i } }', 'range bounds require the same integer type'),
             ('fn main() { for *i in 0..3 { _ = i } }', 'range for-in binds values; remove the pointer binding'),
         ]
         with tempfile.TemporaryDirectory(prefix='dyn-range-loop-') as directory:

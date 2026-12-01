@@ -73,7 +73,7 @@ for text in cases:
     else:
         expected.append(f'bad {failure}')
 
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 use parse "core/parse"
 use base64 "heap/encoding/base64"
 
@@ -88,17 +88,17 @@ fn main() {
     start = end
     decoded := base64.decode_to(output[..], text) catch err {
       case err {
-        .Invalid(at) => { io.println("bad {}", at) }
-        _ => { io.println("other") }
+        .Invalid(at) => { console.println("bad {}", at) }
+        _ => { console.println("other") }
       }
       continue
     }
-    io.print("ok ")
+    console.print("ok ")
     digits: []const u8 = "0123456789abcdef"
     for byte in decoded {
-      io.print("{}{}", digits[byte >> 4 .. (byte >> 4) + 1], digits[byte & 15 .. (byte & 15) + 1])
+      console.print("{}{}", digits[byte >> 4 .. (byte >> 4) + 1], digits[byte & 15 .. (byte & 15) + 1])
     }
-    io.println("")
+    console.println("")
   }
 }
 '''

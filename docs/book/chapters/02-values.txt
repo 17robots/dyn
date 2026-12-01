@@ -11,7 +11,7 @@ Built on examples/01-life, Conway's Game of Life on a board whose edges wrap.
 - #panic is for broken invariants, the bugs; it stops the program
 
 ```dyn
-use "heap/io"
+use "std/console"
 
 const Size := 4
 
@@ -40,7 +40,7 @@ fn count(grid: Grid) u32 {
 fn main() {
   grid: Grid
   fill_diagonal(&grid)
-  io.println("{} cells alive", count(grid))
+  console.println("{} cells alive", count(grid))
 }
 ```
 

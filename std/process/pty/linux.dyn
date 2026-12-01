@@ -1,5 +1,5 @@
 #target(kernel: linux)
-use io "heap/io"
+use io "core/io"
 use "std/os/linux/sys"
 
 // Linux pseudo-terminals through /dev/ptmx and devpts. ioctl numbers and open

@@ -11,24 +11,25 @@
 // Run: dyn run examples/03-todo -- add learn Dyn
 
 use "heap/container/array"
-use "heap/io"
+use "core/io"
+use "std/console"
 use "heap/mem"
 use "core/parse"
 use "std/process"
 use "heap/strings"
 
 fn usage() i32 {
-  io.eprintln("usage: todo list | add TEXT... | done N | remove N | clear")
+  console.eprintln("usage: todo list | add TEXT... | done N | remove N | clear")
   return 2
 }
 
 fn show(tasks: []const Task) {
   if tasks.len == 0 {
-    io.println("nothing to do")
+    console.println("nothing to do")
     return
   }
   for task, i in tasks {
-    io.println("{}. {}{}", i + 1, marker(task.state), task.text)
+    console.println("{}. {}{}", i + 1, marker(task.state), task.text)
   }
 }
 
@@ -50,7 +51,7 @@ fn chosen(args: [][]const u8, count: usize) usize {
   }
   index := task_index(args[2], count)
   if index == count {
-    io.eprintln("todo: no task {}", args[2])
+    console.eprintln("todo: no task {}", args[2])
   }
   return index
 }
@@ -59,7 +60,7 @@ fn remove_at(tasks: *array.Array<Task>, index: usize) {
   for i in index + 1..tasks.items.len {
     tasks.items[i - 1] = tasks.items[i]
   }
-  _ = array.pop(tasks)
+  _ = array.pop(tasks) catch { return }
 }
 
 fn main() i32 {
@@ -88,7 +89,7 @@ fn main() i32 {
       if args.len < 3 { return usage() }
       text := strings.join(arena, args[2..], " ")
       array.push(&tasks, Task{ text: text })
-      io.println("added {}. {}", tasks.items.len, text)
+      console.println("added {}. {}", tasks.items.len, text)
       changed = true
     }
     "done" => {
@@ -96,13 +97,13 @@ fn main() i32 {
       if index == tasks.items.len { return 1 }
       task := &tasks.items[index]     // a pointer into the array
       task.state = .Done
-      io.println("done {}. {}", index + 1, task.text)
+      console.println("done {}. {}", index + 1, task.text)
       changed = true
     }
     "remove" => {
       index := chosen(args, tasks.items.len)
       if index == tasks.items.len { return 1 }
-      io.println("removed {}. {}", index + 1, tasks.items[index].text)
+      console.println("removed {}. {}", index + 1, tasks.items[index].text)
       remove_at(&tasks, index)
       changed = true
     }
@@ -114,9 +115,9 @@ fn main() i32 {
           kept += 1
         }
       }
-      io.println("cleared {} done", tasks.items.len - kept)
+      console.println("cleared {} done", tasks.items.len - kept)
       for tasks.items.len > kept {
-        _ = array.pop(&tasks)
+        _ = array.pop(&tasks) catch { break }
       }
       changed = true
     }
@@ -127,7 +128,7 @@ fn main() i32 {
 
   if changed {
     save(tasks.items, arena, path) catch err {
-      io.eprintln("todo: save {}: {}", path, err)
+      console.eprintln("todo: save {}: {}", path, err)
       return 1
     }
   }
@@ -137,8 +138,8 @@ fn main() i32 {
 // Prints what failed, such as "todo: todo.txt: permission denied".
 fn report(path: []const u8, err: io.IoErr | StoreErr) i32 {
   case err {
-    StoreErr.BadLine(line) => { io.eprintln("todo: {}: line {} is not a task", path, line) }
-    io.IoErr(read) => { io.eprintln("todo: {}: {}", path, read) }
+    StoreErr.BadLine(line) => { console.eprintln("todo: {}: line {} is not a task", path, line) }
+    io.IoErr(read) => { console.eprintln("todo: {}: {}", path, read) }
   }
   return 1
 }

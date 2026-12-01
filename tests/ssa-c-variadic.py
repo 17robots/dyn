@@ -54,7 +54,7 @@ long long sum(int count, ...) {
   return total;
 }
 '''
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 
 extern fn mix "mix"(kinds: *const u8, ...) f64
 extern fn sum "sum"(count: i32, ...) i64
@@ -92,9 +92,9 @@ fn through(x: f64, n: i64) f64 {
 }
 
 fn main() {
-  io.println("{} {}", integers(1), integers(-5))
-  io.println("{} {}", through(0.5, 3), through(-2.25, 108))
-  io.println("{} {}", mixed(0.5, 3), mixed(-1.25, 11))
+  console.println("{} {}", integers(1), integers(-5))
+  console.println("{} {}", through(0.5, 3), through(-2.25, 108))
+  console.println("{} {}", mixed(0.5, 3), mixed(-1.25, 11))
 }
 '''
 CALLERS = ('integers', 'mixed', 'through')

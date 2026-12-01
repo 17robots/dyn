@@ -29,7 +29,7 @@ b = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(b)
 
 src=r'''
-use "heap/io"
+use "std/console"
 g:u64
 cb:fn(u64) u64
 extern fn cwide(x:u64) u64
@@ -75,9 +75,9 @@ pub fn deadfloat() { _=cfloat(1.0) }
 pub fn deadagg() { _=cagg(Pair{a:1,b:2}) }
 fn main() { cb=cwide
 status:=oracle()
-if status!=0 { io.println("oracle {}",status)
+if status!=0 { console.println("oracle {}",status)
 #panic("oracle") }
-io.print("CALLS OK\n") }
+console.print("CALLS OK\n") }
 '''
 c=r'''
 typedef unsigned long long U; typedef unsigned W;

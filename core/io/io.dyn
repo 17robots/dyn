@@ -1,4 +1,4 @@
-use "heap/fmt"
+use "core/fmt"
 // Byte streams. A Reader or Writer is a data pointer and one function that
 // fails with an IoErr. Adapters borrow their state and never own or close it.
 //
@@ -15,7 +15,7 @@ pub struct Writer {
   write: fn(rawptr, []const u8) usize!IoErr,
 }
 
-// Why an I/O call failed, shared by heap/io, std/fs, std/net and
+// Why an I/O call failed, shared by core/io, std/console, std/fs, std/net and
 // std/process. System carries the system's own code when no other variant
 // fits; it is negative (the errno, or the Windows error, negated). Library
 // carries a native library's own code (SQLite, curl, Lua, SDL...), which
@@ -143,18 +143,18 @@ pub fn print_arguments(writer: Writer, template: []const u8, arguments: []const 
       mismatch = mismatch || piece.kind == .Stray
       try write(writer, piece.text)
     } else if argument_index < arguments.len {
-      if piece.kind == .Hex {
-        small: [24]u8
+      if piece.kind == .Hole && piece.width == 0 && !piece.has_precision {
+        try print_value(writer, arguments[argument_index])
+      } else {
+        small: [128]u8
         rendered := fmt.buffer(small[..])
-        fmt.write_hex(&rendered, arguments[argument_index])
+        fmt.write_formatted(&rendered, piece, arguments[argument_index])
         if rendered.broken {
           mismatch = true
           try write(writer, "{?}")
         } else {
           try write(writer, rendered.data[..rendered.length])
         }
-      } else {
-        try print_value(writer, arguments[argument_index])
       }
       argument_index += 1
     } else {
@@ -177,8 +177,8 @@ pub fn print_to(writer: Writer, template: []const u8, arguments: ...any) !IoErr 
   try print_arguments(writer, template, arguments)
 }
 
-// Terminal output, print/println/eprint/eprintln, lives with stdout() in each
-// platform file; targets without standard streams have neither.
+// Terminal output (print/println/eprint/eprintln) and standard streams
+// (stdin/stdout/stderr) live in std/console.
 
 // Like print_arguments, then a newline. A template that did not match its
 // arguments still prints its line before failing with InvalidInput.

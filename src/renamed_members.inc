@@ -25,6 +25,6 @@ static const RenamedMember renamed_members[] = {
   /* ended is the one end-of-input flag */
   {"std/net/http", "ChunkStep", "done", "ended", false},
   {"std/net/http", "Parts", "done", "closing_seen", false},
-  {"heap/encoding/csv", "Scanner", "finished", "final_returned", false},
-  {"heap/encoding/csv", "StreamScanner", "finished", "final_returned", false},
+  {"core/encoding/csv", "Scanner", "finished", "final_returned", false},
+  {"core/encoding/csv", "StreamScanner", "finished", "final_returned", false},
 };

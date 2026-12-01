@@ -839,6 +839,39 @@ static uint32_t parse_string(DynSpan n, const DynSource *s, DynAstProgram *a,
                                         : tolower((unsigned char)h) - 'a' + 10);
       }
       out[count++] = (unsigned char)value;
+    } else if (c == 'u' && i + 1 < end && s->text[i + 1] == '{') {
+      i += 2;
+      uint64_t value = 0;
+      uint32_t digits = 0;
+      while (i < end && s->text[i] != '}') {
+        char h = s->text[i++];
+        if (!isxdigit((unsigned char)h)) { digits = 0; break; }
+        value = value * 16 + (uint64_t)(isdigit((unsigned char)h)
+                                            ? h - '0'
+                                            : tolower((unsigned char)h) - 'a' + 10);
+        ++digits;
+      }
+      if (!digits || i >= end || s->text[i] != '}' || value > 0x10ffff ||
+          (value >= 0xd800 && value <= 0xdfff)) {
+        free(out);
+        diagnostic(n, s, errors, "invalid unicode escape in string");
+        return UINT32_MAX;
+      }
+      if (value < 0x80) {
+        out[count++] = (unsigned char)value;
+      } else if (value < 0x800) {
+        out[count++] = (unsigned char)(0xc0 | (value >> 6));
+        out[count++] = (unsigned char)(0x80 | (value & 0x3f));
+      } else if (value < 0x10000) {
+        out[count++] = (unsigned char)(0xe0 | (value >> 12));
+        out[count++] = (unsigned char)(0x80 | ((value >> 6) & 0x3f));
+        out[count++] = (unsigned char)(0x80 | (value & 0x3f));
+      } else {
+        out[count++] = (unsigned char)(0xf0 | (value >> 18));
+        out[count++] = (unsigned char)(0x80 | ((value >> 12) & 0x3f));
+        out[count++] = (unsigned char)(0x80 | ((value >> 6) & 0x3f));
+        out[count++] = (unsigned char)(0x80 | (value & 0x3f));
+      }
     } else {
       free(out);
       diagnostic(n, s, errors, "unsupported string escape");

@@ -11,7 +11,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 use "heap/mem"
 
 struct V { x: f32, y: f32 }
@@ -94,7 +94,7 @@ fn main() {
       frames += 1
     }
   }
-  io.println("{} {} {} {}", #bitcast(u32, e), bits(ps), bits(vs), frames)
+  console.println("{} {} {} {}", #bitcast(u32, e), bits(ps), bits(vs), frames)
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-pairs-') as directory:

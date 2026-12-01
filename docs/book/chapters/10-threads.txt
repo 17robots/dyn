@@ -10,7 +10,7 @@ Built on examples/09-primes, a prime counter that shares work between threads wi
 
 ```dyn
 use "core/sync/atomic"
-use "heap/io"
+use "std/console"
 use "heap/mem"
 use "std/process"
 use "std/thread"
@@ -53,7 +53,7 @@ fn main() {
     }
     total += workers[i].taken
   }
-  io.println("{} tickets, {} workers done", total, atomic.load_u32(&shared.done, atomic.Acquire))
+  console.println("{} tickets, {} workers done", total, atomic.load_u32(&shared.done, atomic.Acquire))
 }
 ```
 

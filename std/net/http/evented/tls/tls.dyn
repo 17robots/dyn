@@ -18,7 +18,7 @@
 // tls.config_release only after evented.join returns.
 #target(kernel: linux)
 
-use io "heap/io"
+use io "core/io"
 use mem "heap/mem"
 use evented "std/net/http/evented"
 use provider "std/net/tls"

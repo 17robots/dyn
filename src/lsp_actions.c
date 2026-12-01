@@ -81,7 +81,7 @@ static void lsp_missing_import(const LspDocument *document, const char *symbol,
   }
 }
 static bool lsp_send_import_choices(long id, const LspImportChoices *choices,
-                                    const char *uri, const char *word, size_t length,
+                                    const char *uri, const char *text, const char *word, size_t length,
                                     size_t line, size_t start, size_t end) {
   /* Each bounded import path occurs twice. URI and identifier sizes are shared. */
   size_t uri_length = strlen(uri);
@@ -93,18 +93,19 @@ static bool lsp_send_import_choices(long id, const LspImportChoices *choices,
   if (!response) return false;
   size_t at = (size_t)snprintf(response, capacity,
       "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":[", id);
+  size_t insert_line = (text && text[0] == '#' && text[1] == '!') ? 1 : 0;
   for (size_t i = 0; i < choices->count; ++i) {
     const char *path = choices->paths[i], *slash = strrchr(path, '/');
     const char *alias = slash ? slash + 1 : path;
     int n = snprintf(response + at, capacity - at,
       "%s{\"title\":\"Import %.*s from %s\",\"kind\":\"quickfix\","
       "\"isPreferred\":%s,\"edit\":{\"changes\":{\"%s\":["
-      "{\"range\":{\"start\":{\"line\":0,\"character\":0},"
-      "\"end\":{\"line\":0,\"character\":0}},\"newText\":\"use \\\"%s\\\"\\n\"},"
+      "{\"range\":{\"start\":{\"line\":%zu,\"character\":0},"
+      "\"end\":{\"line\":%zu,\"character\":0}},\"newText\":\"use \\\"%s\\\"\\n\"},"
       "{\"range\":{\"start\":{\"line\":%zu,\"character\":%zu},"
       "\"end\":{\"line\":%zu,\"character\":%zu}},\"newText\":\"%s.%.*s\"}]}}}",
       i ? "," : "", (int)length, word, path, choices->count == 1 ? "true" : "false",
-      uri, path, line, start, line, end, alias, (int)length, word);
+      uri, insert_line, insert_line, path, line, start, line, end, alias, (int)length, word);
     if (n < 0 || (size_t)n >= capacity - at) { free(response); return false; }
     at += (size_t)n;
   }
@@ -450,8 +451,8 @@ void lsp_code_actions(long id, LspDocument *documents, size_t count,
       lsp_action_diagnostic(body_text, "\"message\"", "unknown name") ||
       lsp_action_diagnostic(body_text, "\"message\"", "unknown function");
   const LspImport *use = NULL;
-  LspImport imports[32];
-  size_t import_count = lsp_imports(document, imports, 32);
+  LspImport imports[128];
+  size_t import_count = lsp_imports(document, imports, 128);
   uint32_t cursor = lsp_offset(document, line, character);
   for (size_t i = 0; i < import_count; ++i)
     if (cursor >= imports[i].start && cursor <= imports[i].end) {
@@ -493,7 +494,7 @@ void lsp_code_actions(long id, LspDocument *documents, size_t count,
       --line_start;
     size_t word_column = (size_t)(word - line_start);
     /* Keep byte columns here; lsp_send converts every outgoing range once. */
-    if (lsp_send_import_choices(id, &choices, uri, word, word_length, line,
+    if (lsp_send_import_choices(id, &choices, uri, document->text, word, word_length, line,
                                 word_column, word_column + word_length)) {
       free(uri);
       return;

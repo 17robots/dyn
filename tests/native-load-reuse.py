@@ -16,7 +16,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
-SOURCE = '''use "heap/io"
+SOURCE = '''use "std/console"
 struct Pair { a: u64, b: u64 }
 fn repeat(p: *const u64) u64 { a := p.*
 b := p.*
@@ -103,7 +103,7 @@ fn main() {
     if branch(&value, false) != 505 { #panic("branch read") }
     if branch(&value, true) != 537 { #panic("branch store") }
   }
-  io.println("load reuse passed")
+  console.println("load reuse passed")
 }
 '''
 
@@ -113,7 +113,7 @@ fn main() {
 # no text case, so only SSA builds run these.
 ARMS = 40
 FIELDS = 80
-TEXT_CASE = ('use "heap/io"\nfn pick(key: []const u8) u64 {\n  case key {\n' +
+TEXT_CASE = ('use "std/console"\nfn pick(key: []const u8) u64 {\n  case key {\n' +
              ''.join(f'    "k{i}" => {{ return {i} }}\n' for i in range(ARMS)) +
              '    _ => { return 999 }\n  }\n}\n'
              'struct Wide {\n' + ''.join(f'  f{i}: u64,\n' for i in range(FIELDS)) + '}\n'
@@ -124,7 +124,7 @@ TEXT_CASE = ('use "heap/io"\nfn pick(key: []const u8) u64 {\n  case key {\n' +
              '  w := Wide{}\n'
              '  w.f79 = 5\n'
              '  if !has(&w, 5) || has(&w, 6) { #panic("wide or") }\n'
-             '  io.println("text case passed")\n}\n')
+             '  console.println("text case passed")\n}\n')
 
 with tempfile.TemporaryDirectory(prefix='dyn-load-reuse-') as temporary:
     work = Path(temporary)

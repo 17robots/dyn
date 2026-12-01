@@ -21,7 +21,7 @@
 // - Frames are processed in order; a header block must fit receive_size.
 use bytes "core/bytes"
 use event "std/event"
-use io "heap/io"
+use io "core/io"
 use mem "heap/mem"
 use http "std/net/http"
 use hpack "core/net/http/hpack"
@@ -1215,12 +1215,12 @@ fn stream_ended(worker: *Worker, index: usize, stream_index: usize) {
 
 fn stream_request(worker: *Worker, stream: *Stream) http.Request {
   raw := stream.storage[..stream.head_length + stream.body_length]
-  line_end := bytes.find_byte(raw, '\r')
-  first := bytes.find_byte(raw, ' ')
+  line_end := bytes.find_byte(raw, '\r') catch raw.len
+  first := bytes.find_byte(raw, ' ') catch raw.len
   target := raw[first + 1..]
-  second := bytes.find_byte(target, ' ')
+  second := bytes.find_byte(target, ' ') catch target.len
   target = target[..second]
-  question := bytes.find_byte(target, '?')
+  question := bytes.find_byte(target, '?') catch target.len
   query := target[..0]
   if question < target.len {
     query = target[question + 1..]
@@ -1344,8 +1344,7 @@ fn h2_output(worker: *Worker, connection: *Connection, stream_index: usize, sour
       }
       pool.head_used += count
       window := pool.head[search..pool.head_used]
-      end := bytes.find(window, "\r\n\r\n")
-      if end == window.len {
+      end := bytes.find(window, "\r\n\r\n") catch {
         if pool.head_used == pool.head.len { return false }
         rest = rest[count..]
         continue
@@ -1411,13 +1410,12 @@ fn send_headers(worker: *Worker, connection: *Connection, stream_index: usize, h
   encoded += written
   length: i64 = -1
   chunked := false
-  at := bytes.find_byte(head, '\n') + 1
+  at := (bytes.find_byte(head, '\n') catch head.len) + 1
   for at + 2 <= head.len && !(head[at] == '\r' && head[at + 1] == '\n') {
-    line_end := at + bytes.find(head[at..], "\r\n")
+    line_end := at + (bytes.find(head[at..], "\r\n") catch head.len - at)
     line := head[at..line_end]
     at = line_end + 2
-    colon := bytes.find_byte(line, ':')
-    if colon >= line.len { return false }
+    colon := bytes.find_byte(line, ':') catch { return false }
     name := line[..colon]
     value := line[colon + 1..]
     for value.len > 0 && (value[0] == ' ' || value[0] == '\t') {

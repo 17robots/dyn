@@ -232,14 +232,15 @@ class Contracts(unittest.TestCase):
             self.assertIn('result', next(r for r in responses if r.get('id') == index))
         result = next(r['result'] for r in responses if r.get('id') == 20)
         items = result.get('items', []) if isinstance(result, dict) else result
-        self.assertTrue({'io', 'mem', 'fmt'} <= {item['label'] for item in items}, items)
+        self.assertTrue({'mem', 'strings', 'path'} <= {item['label'] for item in items}, items)
 
     def test_completion_nested_import_paths_after_edits(self):
         path = self.file('main.dyn', 'use ""')
         messages = [opened(path, 'use ""')]
-        cases = [('heap/', {'io', 'mem', 'fmt'}),
-                 ('core/', {'bytes', 'parse', 'math'}),
-                 ('heap/bytes/', {'builder'}),
+        cases = [('heap/', {'mem', 'strings', 'path'}),
+                 ('core/', {'bytes', 'parse', 'math', 'io', 'fmt'}),
+                 ('std/', {'console', 'fs', 'process'}),
+                 ('core/bytes/', {'search'}),
                  ('std/net/', {'http', 'tls', 'dns'}),
                  ('std/net/http/', {'evented'}),
                  ('heap/encoding/', {'json', 'base64'})]
@@ -283,7 +284,7 @@ class Contracts(unittest.TestCase):
                 self.assertEqual(next(item['insertText'] for item in items if item['label'] == 'std'), 'std')
 
     def test_completion_declarations_follow_syntax(self):
-        text = ('use stream "heap/io"\n'
+        text = ('use stream "core/io"\n'
                 'value: i32 = 42\nfn one() {} fn two() {}\n'
                 'pub /* comment */ fn commented() {}\n'
                 '/* fn fake() {} */\nfn main() { | }')
@@ -316,7 +317,7 @@ class Contracts(unittest.TestCase):
         for prefix in ['use\t', 'use  ', 'use /* comment */ ']:
             with self.subTest(prefix=prefix):
                 labels = {i['label'] for i in self.complete(prefix + '"heap/|"\nfn main() {}')}
-                self.assertTrue({'io', 'fmt', 'mem'} <= labels, labels)
+                self.assertTrue({'mem', 'strings', 'path'} <= labels, labels)
 
     def test_completion_nested_fields_in_incomplete_statements(self):
         definitions = 'struct Inner { value: i32 }\nstruct Outer { inner: Inner }\n' + 'fn make() Inner { return Inner{ value: 1 } }\n'
@@ -652,7 +653,7 @@ class Contracts(unittest.TestCase):
         self.assertFalse(any(d.get('severity') == 1 for d in diagnostics(responses, path)), diagnostics(responses, path))
 
     def test_local_name_does_not_count_as_import_use(self):
-        text = 'use "heap/io"\nfn main() { io := 42\n_ = io }\n'
+        text = 'use "core/io"\nfn main() { io := 42\n_ = io }\n'
         path = self.file('main.dyn', text)
         responses, stderr = run_lsp([opened(path, text)])
         self.assertEqual(stderr, '')
@@ -676,7 +677,7 @@ class Contracts(unittest.TestCase):
                         diagnostics(responses, path))
 
     def test_library_import_diagnostics(self):
-        text = 'use "heap/io"\npub struct Sink { writer: io.Writer }\n'
+        text = 'use "core/io"\npub struct Sink { writer: io.Writer }\n'
         path = self.file('library.dyn', text)
         checked = subprocess.run([DYN, 'check', str(self.root), '--quiet'], capture_output=True)
         self.assertEqual(checked.returncode, 0, checked.stderr.decode())
@@ -732,7 +733,7 @@ class Contracts(unittest.TestCase):
         self.assertEqual(diagnostics(responses, path), [])
 
     def test_import_used_by_unopened_sibling(self):
-        text = 'use "heap/io"\n'
+        text = 'use "core/io"\n'
         path = self.file('imports.dyn', text)
         self.file('types.dyn', 'pub struct Sink { writer: io.Writer }\n')
         responses, stderr = run_lsp([opened(path, text)])
