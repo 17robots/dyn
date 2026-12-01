@@ -1,8 +1,10 @@
-// Growing hash maps on an arena, for keys of any type. init takes the arena and
-// the key's hash and equality functions; std has them for text and integers:
+// Growing hash maps on an arena, for keys of any type. init takes the arena,
+// the number of entries the map should hold before it first grows (0 when
+// unknown), and picks the key's hash and equality; std has them for text and
+// integers:
 //
 //   ages: map.Map<[]const u8, i32>
-//   map.init(&ages, arena)
+//   map.init(&ages, arena, 0)
 //   map.insert(&ages, "ada", 36)
 //   age := map.get(&ages, "ada")
 //   map.upsert(&counts, word, 0).* += 1
@@ -10,7 +12,12 @@
 // For other keys, write your own pair: fn(seed: u64, key: K) u64 and
 // fn(a: K, b: K) bool. get returns a pointer to the value, or nil when the key
 // is absent; the pointer goes stale at the next insert. Text keys are borrowed,
-// not copied, so they must outlive the map. Growth leaves old arrays in the arena.
+// not copied, so they must outlive the map.
+//
+// A map's tables are one arena push. When they fill up the map doubles them:
+// in place when they are the arena's newest push and the block has room,
+// otherwise by moving to new tables, which leaves the old ones in the arena.
+// A capacity at init avoids both, when the count is known.
 //
 // init uses a fixed seed. For keys an attacker chooses, pass a seed from
 // std/crypto/random to init_with, with default_hash<K> and default_equal<K>
@@ -26,9 +33,9 @@ use hash "core/hash"
 use mem "heap/mem"
 
 pub struct Entry<K, V> { key: K, value: V }
-// Two parallel arrays. A tag is 0 for an empty entry, else 0x80 with the top
-// 7 bits of the key's hash, so most probes read one byte and never touch an
-// entry that cannot match.
+// Two parallel arrays in one push, tags after entries. A tag is 0 for an
+// empty entry, else 0x80 with the top 7 bits of the key's hash, so most
+// probes read one byte and never touch an entry that cannot match.
 pub struct Map<K, V> {
   tags: []u8,
   entries: []Entry<K, V>,
@@ -42,12 +49,14 @@ pub struct Map<K, V> {
 // The seed init uses.
 pub const DefaultSeed: u64 = 0x243f6a8885a308d3
 
-// Sets up an empty map. Nothing is allocated until the first insert. Keys
-// that are integers, enums, bools, pointers or text ([]u8, []const u8) hash
-// and compare by value; any other key type is a compile error, so give
-// init_with its hash and equality.
-pub fn init<K, V>(m: *Map<K, V>, arena: *mem.Arena) {
-  init_with(m, arena, DefaultSeed, default_hash, default_equal)
+// Sets up an empty map with room for capacity entries before it grows. A
+// capacity of 0 allocates nothing until the first insert; otherwise the
+// tables take about capacity * 4 / 3 * (#sizeof(Entry<K, V>) + 1) bytes,
+// rounded up to a power of two entries. Keys that are integers, enums,
+// bools, pointers or text ([]u8, []const u8) hash and compare by value; any
+// other key type is a compile error, so give init_with its hash and equality.
+pub fn init<K, V>(m: *Map<K, V>, arena: *mem.Arena, capacity: usize) {
+  init_with(m, arena, capacity, DefaultSeed, default_hash, default_equal)
 }
 
 // The default hash of a key: compile-time dispatch on K, zero pointer-punning
@@ -93,13 +102,23 @@ pub fn default_equal<K>(left: K, right: K) bool {
 // equality: fn(seed, key) u64 and fn(a, b) bool. A seed from
 // std/crypto/random, with default_hash<K> and default_equal<K>, suits keys
 // an attacker may choose.
-pub fn init_with<K, V>(m: *Map<K, V>, arena: *mem.Arena, seed: u64, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool) {
+pub fn init_with<K, V>(m: *Map<K, V>, arena: *mem.Arena, capacity: usize, seed: u64, hash_key: fn(u64, K) u64, equal_key: fn(K, K) bool) {
   empty: Map<K, V>
   m.* = empty
   m.arena = arena
   m.seed = seed
   m.hash_key = hash_key
   m.equal_key = equal_key
+  if capacity == 0 { return }
+  size: usize = 8
+  // Grows when count * 4 passes size * 3.
+  for size / 4 * 3 < capacity {
+    if size > #max(usize) / 2 {
+      #panic("map capacity overflow")
+    }
+    size *= 2
+  }
+  place_tables(m, size)
 }
 
 pub fn text_hash(seed: u64, key: []const u8) u64 {
@@ -145,16 +164,98 @@ fn locate<K, V>(m: *const Map<K, V>, key: K, code: u64) usize {
   return 0
 }
 
+// Entries of the tables' push for size slots: the entries, then the tags
+// rounded up to whole entries.
+fn table_units<K, V>(size: usize) usize {
+  unit := #sizeof(Entry<K, V>)
+  if unit == 0 {
+    unit = 1
+  }
+  return size + (size + unit - 1) / unit
+}
+
+// Points m at empty tables of size slots, pushed from its arena.
+fn place_tables<K, V>(m: *Map<K, V>, size: usize) {
+  if size > #max(usize) / (#sizeof(Entry<K, V>) + 1) {
+    #panic("map capacity overflow")
+  }
+  block := mem.push_array<Entry<K, V>>(m.arena, table_units<K, V>(size))
+  m.entries = block[..size]
+  m.tags = #slice(#cast(*u8, &block[size]), size)
+}
+
+// Doubles the tables of a map whose tables end at the arena's cursor, with
+// no copy of the entries, or returns false when the block has no room.
+fn grow_in_place<K, V>(m: *Map<K, V>) bool {
+  old := m.tags.len
+  if old == 0 || #sizeof(Entry<K, V>) == 0 { return false }
+  size := old * 2
+  if size > #max(usize) / (#sizeof(Entry<K, V>) + 1) { return false }
+  first := &m.entries[0]
+  block := m.arena.current
+  cursor := #cast(usize, &block.data[0]) + block.offset
+  start := #cast(usize, first)
+  unit := #sizeof(Entry<K, V>)
+  if start + table_units<K, V>(old) * unit != cursor { return false }
+  extra := table_units<K, V>(size) - table_units<K, V>(old)
+  if (block.data.len - block.offset) / unit < extra { return false }
+  more := mem.push_array<Entry<K, V>>(m.arena, extra)
+  if #cast(usize, &more[0]) != cursor { return false }
+  entries := #slice(first, size)
+  // The new tags lie past the old push, in zeroed memory. A moved tag is
+  // Pending until its entry finds its slot.
+  tags := #slice(#cast(*u8, start + size * unit), size)
+  old_tags := m.tags
+  for i in 0..old {
+    tags[i] = old_tags[i] >> 7
+  }
+  m.entries = entries
+  m.tags = tags
+  mask := size - 1
+  // Each entry goes to the first slot from its home that is not placed. A
+  // probe only ever passes placed slots, which stay, so lookups stay right.
+  // Reaching a Pending slot, the entry takes it and the one there moves on.
+  for i in 0..old {
+    if tags[i] == Pending {
+      tags[i] = 0
+      entry := entries[i]
+      for {
+        code := m.hash_key(m.seed, entry.key)
+        at := #cast(usize, code) & mask
+        for tags[at] >= 0x80 {
+          at = (at + 1) & mask
+        }
+        held := tags[at]
+        tags[at] = tag_of(code)
+        if held == 0 {
+          entries[at] = entry
+          break
+        }
+        moved := entries[at]
+        entries[at] = entry
+        entry = moved
+      }
+    }
+  }
+  return true
+}
+
+// A tag no placed entry has (they all have 0x80 set), for grow_in_place:
+// a placed tag shifted right by 7.
+const Pending: u8 = 1
+
 fn grow<K, V>(m: *Map<K, V>) {
-  capacity := m.tags.len * 2
-  if capacity == 0 {
-    capacity = 8
+  if grow_in_place(m) { return }
+  size := m.tags.len * 2
+  if size == 0 {
+    size = 8
   }
   old_tags := m.tags
   old_entries := m.entries
-  tags := mem.push_array<u8>(m.arena, capacity)
-  entries := mem.push_array<Entry<K, V>>(m.arena, capacity)
-  mask := capacity - 1
+  place_tables(m, size)
+  tags := m.tags
+  entries := m.entries
+  mask := size - 1
   for i in 0..old_tags.len {
     if old_tags[i] != 0 {
       code := m.hash_key(m.seed, old_entries[i].key)
@@ -166,8 +267,6 @@ fn grow<K, V>(m: *Map<K, V>) {
       entries[at] = old_entries[i]
     }
   }
-  m.tags = tags
-  m.entries = entries
 }
 
 // Sets key to value, adding it when absent.

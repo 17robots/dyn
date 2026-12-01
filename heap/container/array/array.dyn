@@ -1,7 +1,8 @@
-// Growing arrays on an arena. init takes the arena once; push adds to the end:
+// Growing arrays on an arena. init takes the arena once, with the number of
+// elements to make room for up front (0 when unknown); push adds to the end:
 //
-//   enemies: array.Array(Enemy)
-//   array.init(&enemies, arena)
+//   enemies: array.Array<Enemy>
+//   array.init(&enemies, arena, 0)
 //   array.push(&enemies, Enemy{ hp: 10 })
 //   first := array.get(&enemies, 0)
 //   for e in enemies.items {
@@ -13,8 +14,9 @@
 // twice the size: in place when its storage is the arena's newest push and
 // the block has room, otherwise by moving to new storage, which leaves the
 // old storage in the arena. Either way, element pointers and copies of items
-// go stale at the next push. For items that must never move, give a slice
-// its own arena and use mem.append, or use a chunk list.
+// go stale at the next push. A capacity at init avoids both, when the count
+// is known. For items that must never move, give a slice its own arena and
+// use mem.append, or use a chunk list.
 
 use mem "heap/mem"
 use "core/slice"
@@ -26,11 +28,14 @@ pub struct Array<T> {
   arena: *mem.Arena,
 }
 
-// Sets up an empty array. Nothing is allocated until the first push.
-pub fn init<T>(a: *Array<T>, arena: *mem.Arena) {
+// Sets up an empty array with room for capacity elements, pushed from arena
+// now. A capacity of 0 allocates nothing until the first push.
+pub fn init<T>(a: *Array<T>, arena: *mem.Arena, capacity: usize) {
   empty: Array<T>
   a.* = empty
   a.arena = arena
+  a.storage = mem.push_array<T>(arena, capacity)
+  a.items = a.storage[..0]
 }
 
 // Adds value at the end.

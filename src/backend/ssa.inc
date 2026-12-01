@@ -268,7 +268,11 @@ typedef struct SsaPool {
 } SsaPool;
 typedef struct { SsaChunk *chunk; size_t used; } SsaMark;
 enum { SSA_CHUNK_BYTES = 64 * 1024 };
-#define SSA_POOL_LIMIT ((size_t)4 << 20)
+/* Four chunks: most functions fit, so a warm pool still makes no heap
+   calls. A pool keeps what its largest function used, up to this limit,
+   and every worker has one: with 4 MiB, twelve workers held 7 MiB more at
+   the end of a release build of the DNA editor, for no time saved. */
+#define SSA_POOL_LIMIT ((size_t)256 << 10)
 static SsaChunk *ssa_chunk(Ssa *s, size_t need) {
   SsaPool *pool = s->pool;
   for (SsaChunk **at = pool ? &pool->chunks : NULL; at && *at; at = &(*at)->next) {

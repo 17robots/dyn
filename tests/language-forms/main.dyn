@@ -132,13 +132,13 @@ fn main() {
   check(twice(21) == 42, "instance value")
   arena2 := mem.arena_alloc(0)
   by_errno: map.Map<Errno, u32>
-  map.init(&by_errno, arena2)
+  map.init(&by_errno, arena2, 0)
   map.insert(&by_errno, Errno.Io, 5)
   switches: map.Map<u16, bool>
-  map.init(&switches, arena2)
+  map.init(&switches, arena2, 0)
   map.insert(&switches, 7, true)
   names: map.Map<[]const u8, u32>
-  map.init(&names, arena2)
+  map.init(&names, arena2, 0)
   map.insert(&names, "ada", 3)
   spelled := mem.push_array<u8>(arena2, 3)
   spelled[0] = 'a'
@@ -152,7 +152,7 @@ fn main() {
   check(#typeof([]u8).element_id == #typeof(u8).id && #typeof(u16).size == 2, "reflection constants")
   // Bool keys compare by truth as the language reads it, not by byte.
   truths: map.Map<bool, u32>
-  map.init(&truths, arena2)
+  map.init(&truths, arena2, 0)
   map.insert(&truths, true, 1)
   stored: u8 = 3
   odd_true := #cast(*const bool, &stored).*

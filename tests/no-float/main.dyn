@@ -61,7 +61,7 @@ fn main() {
   copy_slice(buffer, zeroed[..])
   _ = mix()
   items: array.Array<Big>
-  array.init(&items, arena)
+  array.init(&items, arena, 0)
   array.push(&items, other)
   // Portable AES-GCM: no AES or carry-less multiply instructions.
   key: [32]u8

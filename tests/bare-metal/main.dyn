@@ -25,7 +25,7 @@ fn main() {
   arena := mem.arena_alloc(256 * mem.KiB)
   defer mem.arena_release(arena)
   values: array.Array<u64>
-  array.init(&values, arena)
+  array.init(&values, arena, 0)
   for i in 0..1000 {
     array.push(&values, #cast(u64, i) * 3)
   }

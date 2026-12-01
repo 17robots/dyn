@@ -5,8 +5,9 @@ extern fn grow_pages "dyn_wasm_grow_pages"(pages: usize) usize
 struct WasmRegion { pages: usize, next: *WasmRegion, requested: usize, live: bool }
 wasm_free: *WasmRegion
 const WasmPage: usize = 65536
-// Linear memory each arena block backs by default, right away.
-const DefaultBlock: usize = 4 * MiB
+// Linear memory each arena block backs by default, right away: 64 pages,
+// the region header included, so no 65th page sits unused past the block.
+const DefaultBlock: usize = 4 * MiB - #sizeof(WasmRegion)
 
 fn mapping_allocate(size: usize) Mapping {
   header := #sizeof(WasmRegion)

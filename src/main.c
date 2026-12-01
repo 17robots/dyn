@@ -1353,6 +1353,10 @@ static int execute_command(DynOptions *options, const char *compiler) {
     result = dyn_sources_merge(&sources, main_path, &module_source);
     if (!result && (!cacheable || options->no_cache))
       dyn_sources_free(&sources);
+    /* The merged source holds its own references to the syntax trees, and
+       the caches read only paths and text: the trees go with the merged
+       source's once its IR is lowered. */
+    for (size_t i = 0; i < sources.count; ++i) dyn_source_discard_syntax(&sources.items[i]);
     module_source.context = context;
     DynIrProgram prepared;
     bool have_ir = false;

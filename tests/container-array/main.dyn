@@ -14,7 +14,7 @@ struct Enemy {
 fn main() {
   arena := mem.arena_alloc(0)
   enemies: array.Array<Enemy>
-  array.init(&enemies, arena)
+  array.init(&enemies, arena, 0)
   check(enemies.items.len == 0 && array.get(&enemies, 0) == nil)
   for i in 0..1000 {
     array.push(&enemies, Enemy{ hp: #cast(i32, i) })
@@ -29,7 +29,7 @@ fn main() {
 
   /* Growth on a shared arena: other allocations between pushes. */
   other: array.Array<u64>
-  array.init(&other, arena)
+  array.init(&other, arena, 0)
   for i in 0..500 {
     array.push(&other, #cast(u64, i))
     array.push(&enemies, Enemy{ hp: -1 })
@@ -54,10 +54,23 @@ fn main() {
      8 MiB, not the 16 MiB its moves would leave behind. */
   alone := mem.arena_alloc(0)
   numbers: array.Array<u64>
-  array.init(&numbers, alone)
+  array.init(&numbers, alone, 0)
   for i in 0..1000000 {
     array.push(&numbers, #cast(u64, i) * 3)
   }
   check(numbers.items.len == 1000000 && numbers.items[999999] == 2999997 && numbers.items[12345] == 37035)
   check(mem.arena_used(alone) < 9 * mem.MiB)
+
+  /* A capacity takes the storage at init: pushes up to it never move it. */
+  sized: array.Array<u64>
+  array.init(&sized, arena, 100)
+  check(sized.items.len == 0 && sized.storage.len == 100)
+  start := #cast(usize, &sized.storage[0])
+  for i in 0..100 {
+    array.push(&sized, #cast(u64, i))
+    array.push(&other, #cast(u64, i))
+  }
+  check(#cast(usize, &sized.items[0]) == start && sized.items[99] == 99 && sized.storage.len == 100)
+  array.push(&sized, 100)
+  check(sized.items.len == 101 && sized.items[100] == 100 && sized.items[7] == 7)
 }

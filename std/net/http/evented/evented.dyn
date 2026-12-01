@@ -268,7 +268,7 @@ fn worker_storage(config: Config) usize {
   slots := slot_count(config)
   per_connection := #sizeof(Connection) + config.receive_size + config.send_size
   // Per slot: its free-list and later-list entries.
-  per_worker := slots * (per_connection + 2 * #sizeof(usize)) + config.stack_size + scratch_size(config) + 4096
+  per_worker := slots * (per_connection + 2 * #sizeof(usize)) + config.stack_size + scratch_size(config) + config.send_size + 4096
   per_worker += config.overflow_send_count * (config.overflow_send_size + #sizeof(usize))
   per_worker += config.upload_count * (config.upload_size + #sizeof(usize))
   per_worker += slots * (config.job_size + mem.ArenaBufferOverhead + 2 * #sizeof(usize))
@@ -322,8 +322,10 @@ struct Connection {
   output: []u8,
   base_output: []u8,
   pool: *SendPool,
-  // One-based pool index; zero means output is base_output.
+  // One-based pool index; zero means output is base_output (or worker.send_staging while staging_output is set).
   overflow_slot: usize,
+  // True while output borrows worker.send_staging during a handler turn.
+  staging_output: bool,
   // A transport retry must see the same source backing and length: bytes
   // queued after a would-block wait behind retry_end.
   write_pending: bool,
@@ -431,6 +433,10 @@ pub struct Worker {
   // Where response heads are composed: 8 KiB, reused by every response this
   // worker writes, so none zeroes a buffer of its own.
   head_staging: []u8,
+  // Shared send buffer lent to a plain TCP connection for the duration of its
+  // handler and immediate flush, so slots whose writes drain at once never
+  // fault pages of slot_output.
+  send_staging: []u8,
   // Every slot's input and output buffers, receive_size and send_size each.
   slot_input: []u8,
   slot_output: []u8,
@@ -606,8 +612,44 @@ fn set_interest(worker: *Worker, index: usize, events: u32) bool {
   return true
 }
 
-// Returns an overflow block only after its queued bytes drain or the socket closes.
+// Lends the worker's shared send buffer to connection while it has no queued
+// bytes and no overflow block. Plain TCP only: TLS retries need the same
+// source address across WouldWrite.
+fn borrow_send_staging(connection: *Connection) {
+  if connection.failed || connection.transport != nil || connection.staging_output || connection.overflow_slot != 0 ||
+    connection.queued != 0 || connection.sent != 0 || connection.writing || connection.body_reserved ||
+    connection.mode != .Http {
+    return
+  }
+  connection.output = connection.worker.send_staging
+  connection.staging_output = true
+}
+
+// Returns the shared send buffer before leaving this connection's turn.
+// Unsent bytes (a slow client that hit WouldWrite) move into base_output.
+fn return_send_staging(connection: *Connection) {
+  if !connection.staging_output { return }
+  remaining := connection.queued - connection.sent
+  if remaining > 0 {
+    _ = slice.copy(connection.base_output[..remaining], connection.output[connection.sent..connection.queued])
+    connection.sent = 0
+    connection.queued = remaining
+    if connection.write_pending {
+      connection.retry_end = remaining
+    }
+  }
+  connection.body_reserved = false
+  connection.output = connection.base_output
+  connection.staging_output = false
+}
+
+// Returns an overflow block (or shared send staging) once queued bytes drain or the socket closes.
 fn release_output(connection: *Connection) {
+  if connection.staging_output {
+    connection.output = connection.base_output
+    connection.staging_output = false
+    return
+  }
   if connection.overflow_slot == 0 { return }
   pool := connection.pool
   pool.free[pool.free_count] = connection.overflow_slot - 1
@@ -629,6 +671,7 @@ fn grow_output(connection: *Connection) bool {
   _ = slice.copy(backing[..connection.queued], connection.output[..connection.queued])
   connection.output = backing
   connection.overflow_slot = slot + 1
+  connection.staging_output = false
   return true
 }
 
@@ -644,12 +687,14 @@ fn flush(connection: *Connection) bool {
     if sent.status == .WouldWrite {
       connection.write_pending = true
       connection.retry_end = end
+      return_send_staging(connection)
       return true
     }
     if sent.status == .WouldRead {
       connection.write_pending = true
       connection.retry_end = end
       connection.flush_wants_read = true
+      return_send_staging(connection)
       return true
     }
     if sent.status != .Ok { return false }
@@ -743,6 +788,7 @@ fn new_response(connection: *Connection) http.Response {
   if connection.worker.request_arena != nil {
     mem.arena_reset(connection.worker.request_arena)
   }
+  borrow_send_staging(connection)
   return http.Response{ output: io.Writer{ data: connection, write: output_write },
     reserve_body: reserve_body, commit_body: commit_body, date: connection.worker.date[..], alt_svc: alt_svc(connection.worker),
     staging: connection.worker.head_staging }
@@ -760,6 +806,7 @@ fn rejection_handler(worker: *const Worker, status: u16) http.Handler {
 // (413) or on_busy (503) when set, else with body as text.
 fn reject(connection: *Connection, status: u16, body: []const u8, input: []const u8) {
   worker := connection.worker
+  borrow_send_staging(connection)
   response := http.Response{ output: io.Writer{ data: connection, write: output_write }, date: worker.date[..], closing: true }
   connection.close_after = true
   connection.rejected = true
@@ -864,6 +911,7 @@ fn recycle(worker: *Worker, index: usize) {
 // connection must close now.
 fn serve_buffered(worker: *Worker, index: usize) bool {
   connection := &worker.connections[index]
+  defer return_send_staging(connection)
   if connection.mode == .Deferred { return worker.on_deferred(worker, index) }
   if connection.mode == .Body { return worker.config.large_body.feed(worker, index) }
   if connection.mode == .Http2 { return worker.config.http2.serve(worker, index) }
@@ -1510,6 +1558,7 @@ fn start_worker(outer: *mem.Arena, worker: *Worker) !io.IoErr {
   }
   worker.scratch = mem.arena_from_buffer(mem.push_bytes(arena, scratch_size(config)))
   worker.head_staging = mem.push_bytes(arena, 8 * mem.KiB)
+  worker.send_staging = mem.push_bytes(arena, config.send_size)
   if config.compress_level > 0 {
     worker.encoder = mem.push<deflate.Encoder>(arena)
   }

@@ -84,7 +84,7 @@ fn table_cells(r: *Render, row: []const u8) [][]const u8 {
   if bytes.starts_with(t, "|") { t = t[1..] }
   if bytes.ends_with(t, "|") && !bytes.ends_with(t, "\\|") { t = t[..t.len - 1] }
   cells: array.Array<[]const u8>
-  array.init(&cells, r.scratch)
+  array.init(&cells, r.scratch, 0)
   start: usize = 0
   i: usize = 0
   for i < t.len {
@@ -158,7 +158,7 @@ fn fenced(r: *Render, o: *Out, lines: []const []const u8, at: usize) usize {
   info := bytes.trim(fence[indent + 3..])
   language := info[..bytes.find_byte(info, ' ')]
   body: array.Array<[]const u8>
-  array.init(&body, r.scratch)
+  array.init(&body, r.scratch, 0)
   i := at + 1
   for i < lines.len && !is_fence(bytes.trim_left(lines[i])) {
     line := lines[i]
@@ -226,7 +226,7 @@ fn piece_or_inline(r: *Render, o: *Out, source: []const u8, literal: bool) {
 // Paragraph lines from lines[at]; the line after them.
 fn paragraph(r: *Render, o: *Out, lines: []const []const u8, at: usize, tight: bool) usize {
   parts: array.Array<[]const u8>
-  array.init(&parts, r.scratch)
+  array.init(&parts, r.scratch, 0)
   i := at
   for i < lines.len && !is_blank(lines[i]) && (i == at || !interrupts(lines[i])) {
     array.push(&parts, bytes.trim(lines[i]))
@@ -244,7 +244,7 @@ fn paragraph(r: *Render, o: *Out, lines: []const []const u8, at: usize, tight: b
 // Lines that start with >, without it, rendered inside a quote.
 fn quote(r: *Render, o: *Out, lines: []const []const u8, at: usize) usize {
   inner: array.Array<[]const u8>
-  array.init(&inner, r.scratch)
+  array.init(&inner, r.scratch, 0)
   i := at
   for i < lines.len && bytes.starts_with(bytes.trim_left(lines[i]), ">") {
     t := bytes.trim_left(lines[i])[1..]
@@ -320,7 +320,7 @@ fn list(r: *Render, o: *Out, lines: []const []const u8, at: usize) usize {
     if indent != base || !marker.found || marker.ordered != first.ordered { break }
     content := indent + marker.width
     item: array.Array<[]const u8>
-    array.init(&item, r.scratch)
+    array.init(&item, r.scratch, 0)
     array.push(&item, line[content..])
     loose := false
     i += 1

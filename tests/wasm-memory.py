@@ -64,4 +64,20 @@ with tempfile.TemporaryDirectory(prefix='dyn-wasm-memory-') as directory:
   subprocess.run([DYN,'build',str(work),'--target','wasm32-browser','--shared','--link','--max-memory=3145728','--output',str(work/'test.wasm'),*flags],cwd=ROOT,check=True,capture_output=True,text=True,timeout=120)
   result=subprocess.run(['node','-e',js,str(work/'test.wasm')],capture_output=True,text=True,timeout=30)
   assert result.returncode==0,result.stdout+result.stderr
-print('PASS Wasm arena growth, stable pointers, reuse, split/coalesce, chained arenas, OOM, checked u64 multiplication (debug/release)')
+# A default block and its region header fill exactly 64 pages: arenas made
+# one after another lie 4 MiB apart, with no 65th page between them.
+spacing=r'''
+use mem "heap/mem"
+pub fn spacing() usize {
+  first := mem.arena_alloc(0)
+  second := mem.arena_alloc(0)
+  return #cast(usize, second) - #cast(usize, first)
+}
+'''
+with tempfile.TemporaryDirectory(prefix='dyn-wasm-spacing-') as directory:
+ work=Path(directory);(work/'main.dyn').write_text(spacing)
+ subprocess.run([DYN,'build',str(work),'--target','wasm32-browser','--shared','--output',str(work/'test.wasm')],cwd=ROOT,check=True,capture_output=True,text=True,timeout=120)
+ check="(async()=>{const fs=require('fs');const {instance}=await WebAssembly.instantiate(fs.readFileSync(process.argv[1]));instance.exports.dyn_initialize();const d=instance.exports.spacing()>>>0;if(d!==4194304){console.error('spacing',d);process.exit(1)}})()"
+ result=subprocess.run(['node','-e',check,str(work/'test.wasm')],capture_output=True,text=True,timeout=30)
+ assert result.returncode==0,result.stdout+result.stderr
+print('PASS Wasm arena growth, stable pointers, reuse, split/coalesce, chained arenas, OOM, checked u64 multiplication (debug/release), 64-page default blocks')

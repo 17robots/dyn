@@ -7,9 +7,15 @@ fn peer_of(worker: *const Worker, index: usize) Peer {
   return Peer{ worker: worker.id, index: #cast(u32, index), generation: worker.connections[index].generation }
 }
 
+// Published by h2_start when Config.http2 is set, so HTTP/1.1 servers never
+// reference h2_write_stream and link no HTTP/2, HTTP/3, HPACK or QPACK code.
+h2_writer: atomic.AtomicU64
+
 // The connection behind an evented response, or nil for any other response.
 fn connection_of(response: *http.Response) *Connection {
-  if response.output.write != output_write && response.output.write != h2_write_stream { return nil }
+  if response.output.write == output_write { return #cast(*Connection, response.output.data) }
+  writer := atomic.load_u64(&h2_writer, atomic.Acquire)
+  if writer == 0 || #cast(u64, #cast(usize, #cast(rawptr, response.output.write))) != writer { return nil }
   return #cast(*Connection, response.output.data)
 }
 
@@ -127,6 +133,7 @@ fn deliver(worker: *Worker, index: usize, item: Post, payload: []const u8) {
 
 fn settle(worker: *Worker, index: usize) {
   connection := &worker.connections[index]
+  defer return_send_staging(connection)
   if !connection.active { return }
   if !flush(connection) {
     close_connection(worker, index)

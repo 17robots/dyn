@@ -87,6 +87,7 @@ typedef struct {
   Elf64_Rela *data_relocations;
   size_t data_relocation_count, data_relocation_capacity;
   bool *global_data;
+  bool *global_rodata;
   /* A board's sections (DynBoardSection) for the program's own globals:
      global_placed[i] is 1 + the section global i goes to, or 0. Each section
      keeps its bytes and relocations like .data, and is NOBITS when no global
@@ -243,6 +244,12 @@ typedef struct {
      empty. Emission shards (ssa_shard_new) copy every field above this
      line and leave these zeroed, so they cost nothing until touched. ---- */
   unsigned *symbol_remap; /* 2 * symbol_capacity + RUNTIME_COUNT */
+  /* Windows unwind data per function: text start, prologue bytes, frame
+     bytes, saved home registers; symbol_capacity of them. Here, beside the
+     fields a shard copies, so that setting them touches no page of the
+     arrays below: one written word there can fault in a 2 MiB huge page. */
+  uint32_t (*unwind_frames)[4];
+  uint32_t (*arm_epilogues)[2]; /* frame index, text offset; 8 * symbol_capacity */
   uint32_t local_offsets[MAX_LOCALS];
   signed char allocator_registers[MAX_LOCALS];
   bool local_alias[MAX_LOCALS];
@@ -265,10 +272,6 @@ typedef struct {
   size_t local_scope_begin[MAX_LOCALS], local_scope_end[MAX_LOCALS];
   uint32_t scope_stack[MAX_LOCALS];
   uint32_t rv_anchors[MAX_NODES];
-  /* Windows unwind data per function: text start, prologue bytes, frame
-     bytes, saved home registers; symbol_capacity of them. */
-  uint32_t (*unwind_frames)[4];
-  uint32_t (*arm_epilogues)[2]; /* frame index, text offset; 8 * symbol_capacity */
   uint32_t ladder_pool[16384];
 } BackendContext;
 enum { LADDER_PANIC, LADDER_UNWIND, LADDER_RETURN };
@@ -3588,6 +3591,44 @@ static bool constant_value(BackendContext *ctx,const DynIrProgram *ir,DynType ty
     for (unsigned i=0;i<word;++i) ctx->constants_data.data[offset+word+i]=(unsigned char)(string->length>>(8*i));
     return !ctx->rodata.failed;
   }
+  if (e->kind==DYN_EXPR_SLICE && descriptor(type) && e->left<ir->expression_count) {
+    bool const_slice = type==DYN_TYPE_STRING || (dyn_type_is_slice(type) &&
+      type-DYN_TYPE_SLICE_BASE<ir->slice_count && ir->slices[type-DYN_TYPE_SLICE_BASE].is_const);
+    if (!const_slice) return false;
+    const DynIrExpr *base_expr = &ir->expressions[e->left];
+    DynType base = base_expr->type;
+    if (!dyn_type_is_array(base) || base-DYN_TYPE_ARRAY_BASE>=ir->array_count) return false;
+    const DynIrArray *array = &ir->arrays[base-DYN_TYPE_ARRAY_BASE];
+    uint64_t lo = 0, hi = array->length;
+    if (e->right!=DYN_NO_EXPR && !static_scalar(ir, e->right, &lo, 0)) return false;
+    if ((DynExprId)e->integer!=DYN_NO_EXPR && !static_scalar(ir, (DynExprId)e->integer, &hi, 0)) return false;
+    if (lo > hi || hi > array->length) return false;
+    uint32_t elem_size = 0, elem_align = 0;
+    if (!layout(ir, array->element, &elem_size, &elem_align, 0)) return false;
+    unsigned word = backend_pointer_bits / 8;
+    if (size != 2 * word) return false;
+    if (elem_size && lo > (uint64_t)LIMIT / elem_size) return false;
+    unsigned target_sym = 0;
+    int64_t addend = 0;
+    if (base_expr->kind==DYN_EXPR_ARRAY && ctx->literal_offsets && ctx->literal_offsets[e->left] && ctx->literals_symbol) {
+      target_sym = ctx->literals_symbol;
+      uint64_t byte_off = (uint64_t)(ctx->literal_offsets[e->left] - 1) + lo * (uint64_t)elem_size;
+      if (byte_off > (uint64_t)INT64_MAX) return false;
+      addend = (int64_t)byte_off;
+    } else if (base_expr->kind==DYN_EXPR_GLOBAL && base_expr->integer<ir->global_count &&
+               ir->globals[base_expr->integer].is_const && ctx->global_symbols[base_expr->integer]) {
+      target_sym = ctx->global_symbols[base_expr->integer];
+      uint64_t byte_off = lo * (uint64_t)elem_size;
+      if (byte_off > (uint64_t)INT64_MAX) return false;
+      addend = (int64_t)byte_off;
+    } else {
+      return false;
+    }
+    if (!constant_relocation(ctx, offset, target_sym, addend)) return false;
+    uint64_t slen = hi - lo;
+    for (unsigned i=0;i<word;++i) ctx->constants_data.data[offset+word+i]=(unsigned char)(slen>>(8*i));
+    return true;
+  }
   if (e->kind==DYN_EXPR_ENUM && payload_enum(ir,type) && e->integer<ir->variant_count) {
     const DynIrEnum *en=&ir->enums[type-DYN_TYPE_ENUM_BASE]; const DynIrVariant *variant=&ir->variants[e->integer];
     unsigned tag_size=(memory_bits(en->tag_type)+7)/8;
@@ -3623,17 +3664,24 @@ static bool constant_value(BackendContext *ctx,const DynIrProgram *ir,DynType ty
    slice takes, such as the fields and variants of #typeof(T), is laid out
    whatever its size: the slice must outlive the expression, and building a
    large one cost a stack frame and a store per element at every use. */
-enum { LITERAL_NESTED = 1, LITERAL_SLICED = 2 };
+enum { LITERAL_NESTED = 1, LITERAL_SLICED = 2, LITERAL_GLOBAL = 4 };
 static bool constant_literals(BackendContext *ctx, const DynIrProgram *ir) {
   /* No early return for a program without expressions (an empty main): the
      debug trace header below still needs its symbol. */
   unsigned char *nested = calloc(ir->expression_count ? ir->expression_count : 1, 1);
   if (!nested) return false;
+  for (size_t i = 0; i < ir->global_count; ++i) {
+    const DynIrGlobal *g = &ir->globals[i];
+    if (ctx->global_live[i] && !g->foreign && g->initializer < ir->expression_count)
+      nested[g->initializer] |= LITERAL_GLOBAL;
+  }
   for (size_t id = 0; id < ir->expression_count; ++id) {
     const DynIrExpr *e = &ir->expressions[id];
+    bool const_slice = e->type == DYN_TYPE_STRING ||
+      (dyn_type_is_slice(e->type) && e->type - DYN_TYPE_SLICE_BASE < ir->slice_count &&
+       ir->slices[e->type - DYN_TYPE_SLICE_BASE].is_const);
     if (e->kind == DYN_EXPR_SLICE && e->left < ir->expression_count &&
-        ir->expressions[e->left].kind == DYN_EXPR_ARRAY && dyn_type_is_slice(e->type) &&
-        e->type - DYN_TYPE_SLICE_BASE < ir->slice_count && ir->slices[e->type - DYN_TYPE_SLICE_BASE].is_const)
+        ir->expressions[e->left].kind == DYN_EXPR_ARRAY && const_slice)
       nested[e->left] |= LITERAL_SLICED;
     if ((e->kind != DYN_EXPR_STRUCT && e->kind != DYN_EXPR_ARRAY) ||
         (uint64_t)e->item_start + e->item_count > ir->item_count) continue;
@@ -3645,85 +3693,92 @@ static bool constant_literals(BackendContext *ctx, const DynIrProgram *ir) {
   bool any = false;
   /* Equal images, relocations included, share one copy: each #typeof(T) of
      the same type, and every repeat of the same literal, builds the same
-     bytes. Open addressing over the images kept so far. */
+     bytes. Open addressing over the images kept so far.
+     Pass 0 lays out sliced constant arrays first and assigns literals_symbol,
+     so pass 1 (and constant global initializers) can reference them in
+     constant_value via DYN_EXPR_SLICE. */
   struct LiteralImage { uint64_t hash; uint32_t at, size, relocation, relocations; } *images = NULL;
   size_t image_count = 0, image_capacity = 0;
-  for (size_t id = 0; id < ir->expression_count; ++id) {
-    const DynIrExpr *e = &ir->expressions[id];
-    uint32_t size, alignment;
-    bool sliced = nested[id] == LITERAL_SLICED;
-    if ((ctx->expression_live && !ctx->expression_live[id]) ||
-        (e->kind != DYN_EXPR_STRUCT && e->kind != DYN_EXPR_ARRAY) || (nested[id] & LITERAL_NESTED) ||
-        !aggregate(ir, e->type) || !layout(ir, e->type, &size, &alignment, 0) ||
-        (!sliced && (size < 16 || size > 512)) || alignment > 8) continue;
-    size_t previous = ctx->constants_data.n, at = align8(previous), rodata = ctx->rodata.n;
-    size_t relocations = ctx->constant_relocation_count;
-    if (at > LIMIT || size > LIMIT - at || !reserve(&ctx->constants_data, at + size)) { free(nested); free(images); return false; }
-    memset(ctx->constants_data.data + previous, 0, at + size - previous);
-    ctx->constants_data.n = at + size;
-    bool dense = false;
-    if (constant_value(ctx, ir, e->type, (DynExprId)id, (uint32_t)at, 0)) {
-      /* Building a literal costs a zero fill plus a store per nonzero word;
-         the image costs every byte. Keep images that are mostly nonzero. */
-      uint32_t words = (size + 7) / 8, used = 0;
-      for (uint32_t w = 0; w < words; ++w) {
-        bool nonzero = false;
-        for (uint32_t i = w * 8; !nonzero && i < size && i < w * 8 + 8; ++i) nonzero = ctx->constants_data.data[at + i] != 0;
-        for (size_t r = relocations; !nonzero && r < ctx->constant_relocation_count; ++r)
-          nonzero = ctx->constant_relocations[r].r_offset / 8 == (at / 8) + w;
-        used += nonzero;
-      }
-      dense = sliced || 2 * used >= words;
-    }
-    if (dense) {
-      uint32_t relocation_count = (uint32_t)(ctx->constant_relocation_count - relocations);
-      uint64_t hash = bytes_hash((const char *)ctx->constants_data.data + at, size) ^ (uint64_t)relocation_count * 0x9e3779b97f4a7c15ull;
-      for (size_t r = relocations; r < ctx->constant_relocation_count; ++r) {
-        const Elf64_Rela *rela = &ctx->constant_relocations[r];
-        hash = (hash ^ (rela->r_offset - at) ^ ((uint64_t)rela->r_info << 17) ^ (uint64_t)rela->r_addend) * 0x100000001b3ull;
-      }
-      if (2 * (image_count + 1) > image_capacity) {
-        size_t capacity = image_capacity ? 2 * image_capacity : 256;
-        struct LiteralImage *grown = calloc(capacity, sizeof(*grown));
-        if (!grown) { free(nested); free(images); return false; }
-        for (size_t i = 0; i < image_capacity; ++i) {
-          if (!images[i].size) continue;
-          size_t j = images[i].hash & (capacity - 1);
-          while (grown[j].size) j = (j + 1) & (capacity - 1);
-          grown[j] = images[i];
+  for (unsigned pass = 0; pass < 2; ++pass) {
+    if (pass == 1 && any && !ctx->literals_symbol) ctx->literals_symbol = (unsigned)ctx->runtime_base++;
+    for (size_t id = 0; id < ir->expression_count; ++id) {
+      const DynIrExpr *e = &ir->expressions[id];
+      uint32_t size = 0, alignment = 0;
+      bool sliced = nested[id] == LITERAL_SLICED;
+      if (pass == 0 ? !sliced : (sliced || (nested[id] & (LITERAL_NESTED | LITERAL_GLOBAL)))) continue;
+      if ((ctx->expression_live && !ctx->expression_live[id]) ||
+          (e->kind != DYN_EXPR_STRUCT && e->kind != DYN_EXPR_ARRAY) ||
+          !aggregate(ir, e->type) || !layout(ir, e->type, &size, &alignment, 0) ||
+          (!sliced && (size < 16 || size > 512)) || alignment > 8) continue;
+      size_t previous = ctx->constants_data.n, at = align8(previous), rodata = ctx->rodata.n;
+      size_t relocations = ctx->constant_relocation_count;
+      if (at > LIMIT || size > LIMIT - at || !reserve(&ctx->constants_data, at + size)) { free(nested); free(images); return false; }
+      memset(ctx->constants_data.data + previous, 0, at + size - previous);
+      ctx->constants_data.n = at + size;
+      bool dense = false;
+      if (constant_value(ctx, ir, e->type, (DynExprId)id, (uint32_t)at, 0)) {
+        /* Building a literal costs a zero fill plus a store per nonzero word;
+           the image costs every byte. Keep images that are mostly nonzero. */
+        uint32_t words = (size + 7) / 8, used = 0;
+        for (uint32_t w = 0; w < words; ++w) {
+          bool nonzero = false;
+          for (uint32_t i = w * 8; !nonzero && i < size && i < w * 8 + 8; ++i) nonzero = ctx->constants_data.data[at + i] != 0;
+          for (size_t r = relocations; !nonzero && r < ctx->constant_relocation_count; ++r)
+            nonzero = ctx->constant_relocations[r].r_offset / 8 == (at / 8) + w;
+          used += nonzero;
         }
-        free(images); images = grown; image_capacity = capacity;
+        dense = sliced || 2 * used >= words;
       }
-      size_t j = hash & (image_capacity - 1);
-      uint32_t shared = UINT32_MAX;
-      for (; images[j].size; j = (j + 1) & (image_capacity - 1)) {
-        const struct LiteralImage *image = &images[j];
-        if (image->hash != hash || image->size != size || image->relocations != relocation_count ||
-            memcmp(ctx->constants_data.data + image->at, ctx->constants_data.data + at, size)) continue;
-        bool same = true;
-        for (uint32_t r = 0; same && r < relocation_count; ++r) {
-          const Elf64_Rela *mine = &ctx->constant_relocations[relocations + r];
-          const Elf64_Rela *theirs = &ctx->constant_relocations[image->relocation + r];
-          same = mine->r_offset - at == theirs->r_offset - image->at && mine->r_info == theirs->r_info &&
-                 mine->r_addend == theirs->r_addend;
+      if (dense) {
+        uint32_t relocation_count = (uint32_t)(ctx->constant_relocation_count - relocations);
+        uint64_t hash = bytes_hash((const char *)ctx->constants_data.data + at, size) ^ (uint64_t)relocation_count * 0x9e3779b97f4a7c15ull;
+        for (size_t r = relocations; r < ctx->constant_relocation_count; ++r) {
+          const Elf64_Rela *rela = &ctx->constant_relocations[r];
+          hash = (hash ^ (rela->r_offset - at) ^ ((uint64_t)rela->r_info << 17) ^ (uint64_t)rela->r_addend) * 0x100000001b3ull;
         }
-        if (same) { shared = image->at; break; }
-      }
-      if (shared != UINT32_MAX) {
-        ctx->literal_offsets[id] = shared + 1;
-        dense = false;
-      } else {
-        /* A zero size marks a free slot: empty images are not shared. */
-        if (size) {
-          images[j] = (struct LiteralImage){hash, (uint32_t)at, size, (uint32_t)relocations, relocation_count};
-          ++image_count;
+        if (2 * (image_count + 1) > image_capacity) {
+          size_t capacity = image_capacity ? 2 * image_capacity : 256;
+          struct LiteralImage *grown = calloc(capacity, sizeof(*grown));
+          if (!grown) { free(nested); free(images); return false; }
+          for (size_t i = 0; i < image_capacity; ++i) {
+            if (!images[i].size) continue;
+            size_t j = images[i].hash & (capacity - 1);
+            while (grown[j].size) j = (j + 1) & (capacity - 1);
+            grown[j] = images[i];
+          }
+          free(images); images = grown; image_capacity = capacity;
         }
-        ctx->literal_offsets[id] = (uint32_t)at + 1;
+        size_t j = hash & (image_capacity - 1);
+        uint32_t shared = UINT32_MAX;
+        for (; images[j].size; j = (j + 1) & (image_capacity - 1)) {
+          const struct LiteralImage *image = &images[j];
+          if (image->hash != hash || image->size != size || image->relocations != relocation_count ||
+              memcmp(ctx->constants_data.data + image->at, ctx->constants_data.data + at, size)) continue;
+          bool same = true;
+          for (uint32_t r = 0; same && r < relocation_count; ++r) {
+            const Elf64_Rela *mine = &ctx->constant_relocations[relocations + r];
+            const Elf64_Rela *theirs = &ctx->constant_relocations[image->relocation + r];
+            same = mine->r_offset - at == theirs->r_offset - image->at && mine->r_info == theirs->r_info &&
+                   mine->r_addend == theirs->r_addend;
+          }
+          if (same) { shared = image->at; break; }
+        }
+        if (shared != UINT32_MAX) {
+          ctx->literal_offsets[id] = shared + 1;
+          dense = false;
+        } else {
+          /* A zero size marks a free slot: empty images are not shared. */
+          if (size) {
+            images[j] = (struct LiteralImage){hash, (uint32_t)at, size, (uint32_t)relocations, relocation_count};
+            ++image_count;
+          }
+          ctx->literal_offsets[id] = (uint32_t)at + 1;
+        }
+        any = true;
       }
-      any = true;
-    }
-    if (!dense) {
-      ctx->constants_data.n = previous; ctx->rodata.n = rodata; ctx->constant_relocation_count = relocations;
+      if (!dense) {
+        ctx->constants_data.n = previous; ctx->rodata.n = rodata; ctx->constant_relocation_count = relocations;
+      }
     }
   }
   free(nested);
@@ -3748,7 +3803,7 @@ static bool constant_literals(BackendContext *ctx, const DynIrProgram *ir) {
     ctx->profile_header = (uint32_t)at;
     any = true;
   }
-  if (any) ctx->literals_symbol = (unsigned)ctx->runtime_base++;
+  if (any && !ctx->literals_symbol) ctx->literals_symbol = (unsigned)ctx->runtime_base++;
   return true;
 }
 static bool global_initializer(BackendContext *ctx,const DynIrProgram *ir) {
@@ -4092,14 +4147,27 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     ctx->function_symbols[i]=ctx->function_live[i]?(unsigned)ctx->runtime_base++:0;
 
   for (size_t i=0;i<ir->global_count;++i) ctx->global_symbols[i]=ctx->global_live[i]?(unsigned)ctx->runtime_base++:0;
+  bool literals = constant_literals(ctx, ir);
+  free(ctx->expression_live); ctx->expression_live = NULL;
+  if (!literals) { dyn_location_free(&locations); return false; }
   for (size_t i=0;i<ir->global_count;++i) {
     const DynIrGlobal *g=&ir->globals[i]; if (!ctx->global_live[i] || !g->is_const || g->foreign) continue;
-    uint32_t size,a; if (!layout(ir,g->type,&size,&a,0)) { dyn_location_free(&locations); return false; }
+    uint32_t size=0,a=0; if (!layout(ir,g->type,&size,&a,0)) { dyn_location_free(&locations); return false; }
     size_t previous=ctx->constants_data.n, at=align_global(previous,g->type,size), rodata=ctx->rodata.n, relocations=ctx->constant_relocation_count;
     if (at>LIMIT || size>LIMIT-at || !reserve(&ctx->constants_data,at+size)) { dyn_location_free(&locations); return false; }
     memset(ctx->constants_data.data+previous,0,at+size-previous); ctx->constants_data.n=at+size;
     if (constant_value(ctx,ir,g->type,g->initializer,(uint32_t)at,0)) {
-      ctx->global_static[i]=true; ctx->constant_offsets[i]=(uint32_t)at;
+      if (!source->context.runtime_support && ctx->constant_relocation_count==relocations) {
+        size_t ro_prev=ctx->rodata.n, ro_at=align_global(ro_prev,g->type,size);
+        if (ro_at>LIMIT || size>LIMIT-ro_at || !reserve(&ctx->rodata,ro_at+size)) { dyn_location_free(&locations); return false; }
+        memset(ctx->rodata.data+ro_prev,0,ro_at-ro_prev);
+        if (size) memcpy(ctx->rodata.data+ro_at,ctx->constants_data.data+at,size);
+        ctx->rodata.n=ro_at+size;
+        ctx->constants_data.n=previous;
+        ctx->global_static[i]=true; ctx->global_rodata[i]=true; ctx->constant_offsets[i]=(uint32_t)ro_at;
+      } else {
+        ctx->global_static[i]=true; ctx->constant_offsets[i]=(uint32_t)at;
+      }
     } else {
       ctx->constants_data.n=previous; ctx->rodata.n=rodata; ctx->constant_relocation_count=relocations;
     }
@@ -4134,9 +4202,6 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     if (!room) { dyn_location_free(&locations); return false; }
   }
   if (!placed_storage(ctx, source, ir)) { dyn_location_free(&locations); return false; }
-  bool literals = constant_literals(ctx, ir);
-  free(ctx->expression_live); ctx->expression_live = NULL;
-  if (!literals) { dyn_location_free(&locations); return false; }
   for (size_t i=0;i<ir->global_count;++i) if (ctx->global_live[i] && !ir->globals[i].foreign && !ctx->global_static[i] && ir->globals[i].initializer!=DYN_NO_EXPR) {
     ctx->initializer_symbol=(unsigned)ctx->runtime_base++;
     ctx->initializer_flag_symbol=(unsigned)ctx->runtime_base++; break;
@@ -4265,7 +4330,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
       ctx->globals_data.n=at+size;
     }
     symbols[ctx->global_symbols[i]]=(Elf64_Sym){.st_name=(Elf64_Word)names,
-      .st_info=ELF64_ST_INFO(g->foreign||g->is_public?(imported_into_runtime(source,name)?runtime_import_binding(source):STB_GLOBAL):STB_LOCAL,STT_OBJECT),.st_shndx=g->foreign?SHN_UNDEF:placed?(Elf64_Half)(ctx->dwarf?23+2*(placed-1):15+2*(placed-1)):ctx->global_data[i]?13:ctx->global_static[i]?11:8,.st_value=at,.st_size=size};
+      .st_info=ELF64_ST_INFO(g->foreign||g->is_public?(imported_into_runtime(source,name)?runtime_import_binding(source):STB_GLOBAL):STB_LOCAL,STT_OBJECT),.st_shndx=g->foreign?SHN_UNDEF:placed?(Elf64_Half)(ctx->dwarf?23+2*(placed-1):15+2*(placed-1)):ctx->global_data[i]?13:ctx->global_rodata[i]?2:ctx->global_static[i]?11:8,.st_value=at,.st_size=size};
     if (limit_word && !source->context.runtime_support) {
       uint32_t offset;
       if (!stack_limit_word(ctx,&offset)) goto done;
@@ -4477,7 +4542,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
        must preserve that alignment when placing the object after runtime code. */
     .sh_flags=SHF_ALLOC|SHF_EXECINSTR, .sh_offset=sizeof(h), .sh_size=main_text_size, .sh_addralign=(ctx->a64||ctx->rv64||ctx->rv32||ctx->t32)?4:16};
   sh[2] = (Elf64_Shdr){.sh_name=7, .sh_type=SHT_PROGBITS, .sh_flags=SHF_ALLOC,
-    .sh_offset=align8(sizeof(h)+main_text_size), .sh_size=ctx->rodata.n, .sh_addralign=8};
+    .sh_offset=(sizeof(h)+main_text_size+15)&~(size_t)15, .sh_size=ctx->rodata.n, .sh_addralign=16};
   sh[3] = (Elf64_Shdr){.sh_name=15, .sh_type=SHT_RELA,
     .sh_offset=align8(sh[2].sh_offset+ctx->rodata.n), .sh_size=relbytes,
     .sh_link=4, .sh_info=1, .sh_addralign=8, .sh_entsize=sizeof(*ctx->relocations)};
@@ -4638,11 +4703,12 @@ static bool symbol_arrays(BackendContext *ctx, const DynIrProgram *ir) {
   ctx->global_live = calloc(n, sizeof(bool)); ctx->function_suffixed = calloc(n, sizeof(bool));
   ctx->constant_offsets = calloc(n, sizeof(uint32_t));
   ctx->global_data = calloc(n, sizeof(bool));
+  ctx->global_rodata = calloc(n, sizeof(bool));
   ctx->function_symbols = calloc(n, sizeof(unsigned)); ctx->global_symbols = calloc(n, sizeof(unsigned));
   ctx->symbol_remap = calloc(2 * n + RUNTIME_COUNT, sizeof(unsigned));
   ctx->unwind_frames = calloc(n, sizeof(*ctx->unwind_frames));
   ctx->arm_epilogues = calloc(8 * n, sizeof(*ctx->arm_epilogues));
-  return ctx->global_static && ctx->global_data && ctx->function_live && ctx->global_live && ctx->function_suffixed && ctx->constant_offsets &&
+  return ctx->global_static && ctx->global_data && ctx->global_rodata && ctx->function_live && ctx->global_live && ctx->function_suffixed && ctx->constant_offsets &&
          ctx->function_symbols && ctx->global_symbols && ctx->symbol_remap && ctx->unwind_frames && ctx->arm_epilogues;
 }
 static void symbol_arrays_free(BackendContext *ctx) {
@@ -4650,7 +4716,7 @@ static void symbol_arrays_free(BackendContext *ctx) {
   free(ctx->visited_expr); free(ctx->pack_offsets); free(ctx->copy_offsets); free(ctx->touched_exprs); free(ctx->touched_stmts);
   free(ctx->global_static); free(ctx->function_live); free(ctx->global_live); free(ctx->function_suffixed);
   free(ctx->constant_offsets); free(ctx->function_symbols); free(ctx->global_symbols); free(ctx->symbol_remap);
-  free(ctx->unwind_frames); free(ctx->arm_epilogues); free(ctx->global_data);
+  free(ctx->unwind_frames); free(ctx->arm_epilogues); free(ctx->global_data); free(ctx->global_rodata);
 }
 static bool object_target_mode(const DynSource *source, const DynIrProgram *ir,
                           const char *path, bool debug, bool debug_info, bool report, ObjectTarget target, bool shared) {

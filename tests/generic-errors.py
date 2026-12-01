@@ -21,9 +21,9 @@ struct Point {
 fn main() {
   arena := mem.arena_alloc(0)
   points: map.Map<Point, u32>
-  map.init(&points, arena)
+  map.init(&points, arena, 0)
   names: array.Array<u32>
-  array.init(&names, arena)
+  array.init(&names, arena, 0)
   array.push(&names, "hello")
 }
 '''

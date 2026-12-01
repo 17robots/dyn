@@ -13,6 +13,7 @@
 #include "link_wasm.h"
 #include "sema.h"
 #include "native_asm.h"
+#include "snapshot.h"
 #include <assert.h>
 #include <limits.h>
 #ifdef __GLIBC__
@@ -96,7 +97,20 @@ static bool local_facts_build(DynIrProgram *ir) {
   }
   return true;
 }
-static int codegen_prepare(const DynSource *source,
+/* With owned (the source itself, which the caller gives up the syntax of),
+   the syntax trees go with the AST once the IR is lowered: emission reads
+   the text, the maps and the location index, never a tree, and a large
+   program's trees would otherwise stay through the whole backend. */
+static void release_syntax(DynSource *owned) {
+  if (!owned) return;
+  for (size_t i = 0; owned->compact_parts && i < owned->syntax_part_count; ++i)
+    exp_snapshot_release(owned->compact_parts[i]);
+  free(owned->compact_parts);
+  owned->compact_parts = NULL;
+  owned->syntax_part_count = 0;
+  dyn_source_discard_syntax(owned);
+}
+static int codegen_prepare(const DynSource *source, DynSource *owned,
                            bool shared, const char *owner_key, DynIrProgram *ir) {
   memset(ir, 0, sizeof(*ir));
   DynAstProgram ast = {0};
@@ -120,6 +134,7 @@ static int codegen_prepare(const DynSource *source,
     return 2;
   }
   dyn_ast_program_free(&ast);
+  release_syntax(owned);
 #ifdef __GLIBC__
   malloc_trim(0);
 #endif
@@ -146,11 +161,11 @@ static int codegen_prepare(const DynSource *source,
 }
 int dyn_codegen_prepare(const DynSource *source, bool shared,
                         const char *owner_key, DynIrProgram *ir) {
-  return codegen_prepare(source, shared, owner_key, ir);
+  return codegen_prepare(source, NULL, shared, owner_key, ir);
 }
 int dyn_codegen_prepare_owned(DynSource *source, bool shared,
                               const char *owner_key, DynIrProgram *ir) {
-  return codegen_prepare(source, shared, owner_key, ir);
+  return codegen_prepare(source, source, shared, owner_key, ir);
 }
 int dyn_codegen_module(const DynSource *source, const char *object_path,
                        const char *asm_path, bool release,

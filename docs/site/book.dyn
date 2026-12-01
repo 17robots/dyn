@@ -51,7 +51,7 @@ fn book_chapter(r: *Render, o: *Out, source: []const u8) {
   heading(r, o, 1, chapter_name(title), true)
   block := Block.Nothing
   paragraph: array.Array<[]const u8>
-  array.init(&paragraph, r.scratch)
+  array.init(&paragraph, r.scratch, 0)
   i: usize = 1
   for i < lines.len {
     raw_line := lines[i]
@@ -67,7 +67,7 @@ fn book_chapter(r: *Render, o: *Out, source: []const u8) {
       info := bytes.trim(line[3..])
       language := info[..bytes.find_byte(info, ' ')]
       body: array.Array<[]const u8>
-      array.init(&body, r.scratch)
+      array.init(&body, r.scratch, 0)
       i += 1
       for i < lines.len && !bytes.starts_with(bytes.trim(lines[i]), "```") {
         array.push(&body, lines[i])

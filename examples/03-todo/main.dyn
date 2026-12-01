@@ -71,7 +71,7 @@ fn main() i32 {
   path := process.environment_or(arena, "TODO_FILE", "todo.txt")
 
   tasks: array.Array<Task>
-  array.init(&tasks, arena)
+  array.init(&tasks, arena, 0)
   // Loading can fail. catch handles it before anything acts on the list.
   load(&tasks, arena, path) catch err {
     return report(path, err)
