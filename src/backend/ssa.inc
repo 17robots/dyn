@@ -13039,6 +13039,8 @@ static void ssa_axpy_emit(SsaEmit *e, SsaValue *v) {
   /* The 38-byte vector loop fits inside one 64-byte fetch line when started on
      a line boundary; crossing a line splits its cmp/jb and costs ~1.85x on matmul. */
   if (!ctx->debug_mode && !ctx->dwarf && !ctx->trace_table) {
+    ctx->text_aligned_64 = true;
+    if (ctx->shard) ctx->shard->aligned_entry = true;
     unsigned pad = !e->measured_blocks ? SSA_LOOP_ENTRY_ALIGN - 1 : (unsigned)(-ctx->text.n & (SSA_LOOP_ENTRY_ALIGN - 1));
     ssa_pad_nops(ctx, pad);
   }
@@ -15899,6 +15901,7 @@ static int ssa_emit_prepared(BackendContext *ctx, const DynSource *source, const
   order = layout;
   emit.header_align = ssa_loop_alignment(ctx, s, order, n);
   if (ssa_aligned_entry(ctx, emit.header_align)) {
+    ctx->text_aligned_64 = true;
     if (ctx->shard) ctx->shard->aligned_entry = true;
     while (ctx->text.n & (SSA_LOOP_ENTRY_ALIGN - 1)) { byte(ctx, 0xcc); ++ctx->ssa_entry_pad; }
   }
@@ -16104,8 +16107,10 @@ static int ssa_shard_merge(BackendContext *ctx, const SsaEmitted *m) {
   ctx->ssa_build_ms += m->build_ms; ctx->ssa_optimize_ms += m->optimize_ms;
   ctx->ssa_allocate_ms += m->allocate_ms; ctx->ssa_emit_ms += m->emit_ms;
   if (m->result != SSA_EMITTED) return m->result;
-  if (m->aligned_entry)
+  if (m->aligned_entry) {
+    ctx->text_aligned_64 = true;
     while (ctx->text.n & (SSA_LOOP_ENTRY_ALIGN - 1)) { byte(ctx, 0xcc); ++ctx->ssa_entry_pad; }
+  }
   size_t base = ctx->text.n;
   if (!reserve(&ctx->text, base + m->text_length)) return SSA_FAILED;
   if (m->text_length) memcpy(ctx->text.data + base, m->text, m->text_length);

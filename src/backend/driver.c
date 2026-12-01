@@ -235,10 +235,11 @@ typedef struct {
      the same way emit the cleanup once per defer stack and jump to it. */
   struct { unsigned kind, count, first; size_t at; } ladders[128];
   unsigned ladder_count, ladder_pool_used;
-  /* x86-64 release builds start a function with loops on a 16-byte
+  /* x86-64 release builds start a function with loops on a 64-byte
      boundary, so its loop headers align the same wherever it lands; the
      driver's symbol starts after these padding bytes. */
   unsigned ssa_entry_pad;
+  bool text_aligned_64; /* true when at least one function/loop used 64-byte alignment */
   /* Set in an emission shard: a worker's private context, whose read-only
      data goes to the shard's own list for the driver to place in order. */
   struct SsaShard *shard;
@@ -4571,10 +4572,11 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
   size_t main_text_size = split_text ? 0 : ctx->text.n;
   sh[1] = (Elf64_Shdr){.sh_name=1, .sh_type=SHT_PROGBITS,
     /* SSA pads x86 release functions with loops to 64 bytes and inner loop
-       headers to 32 bytes relative to this section's start. The linker must
-       preserve that alignment when placing the object after runtime code. */
+       headers to 32 bytes relative to this section's start. When any function
+       used that alignment, the linker must preserve it after runtime code;
+       loop-free objects keep 16-byte alignment. */
     .sh_flags=SHF_ALLOC|SHF_EXECINSTR, .sh_offset=sizeof(h), .sh_size=main_text_size,
-    .sh_addralign=(ctx->a64||ctx->rv64||ctx->rv32||ctx->t32)?4:(ctx->debug_mode||ctx->dwarf||ctx->trace_table)?16:64};
+    .sh_addralign=(ctx->a64||ctx->rv64||ctx->rv32||ctx->t32)?4:ctx->text_aligned_64?64:16};
   sh[2] = (Elf64_Shdr){.sh_name=7, .sh_type=SHT_PROGBITS, .sh_flags=SHF_ALLOC,
     .sh_offset=(sizeof(h)+main_text_size+15)&~(size_t)15, .sh_size=ctx->rodata.n, .sh_addralign=16};
   sh[3] = (Elf64_Shdr){.sh_name=15, .sh_type=SHT_RELA,
@@ -4608,7 +4610,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     .sh_size=ctx->data_relocation_count*sizeof(*ctx->data_relocations),.sh_link=4,.sh_info=13,.sh_addralign=8,.sh_entsize=sizeof(Elf64_Rela)};
   size_t cursor=align8(sh[14].sh_offset+sh[14].sh_size);
   if (split_text) {
-    size_t align = (ctx->a64||ctx->rv64||ctx->rv32||ctx->t32)?4:(ctx->debug_mode||ctx->dwarf||ctx->trace_table)?16:64;
+    size_t align = (ctx->a64||ctx->rv64||ctx->rv32||ctx->t32)?4:ctx->text_aligned_64?64:16;
     for (size_t f = 0; f < split_count; ++f) {
       unsigned sec = (unsigned)(15 + 2 * f);
       cursor = (cursor + align - 1) & ~(align - 1);
