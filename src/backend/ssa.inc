@@ -15641,9 +15641,12 @@ static int ssa_shard_merge(BackendContext *ctx, const SsaEmitted *m) {
   if (ctx->text.failed || ctx->rodata.failed || ctx->relocation_failed) return SSA_FAILED;
   return SSA_EMITTED;
 }
+static SsaEmitted *ssa_pipeline_emitted(BackendContext *ctx, size_t index);
 static int ssa_function(BackendContext *ctx, const DynSource *source, const DynIrProgram *ir, const DynIrFunction *f) {
   if (!ssa_enabled(ctx, source)) return SSA_UNSUPPORTED;
   size_t index = (size_t)(f - ir->functions);
+  SsaEmitted *emitted = ssa_pipeline_emitted(ctx, index);
+  if (emitted && !emitted->retry) return ssa_shard_merge(ctx, emitted);
   SsaPrepared local, *p = ctx->ssa_prepared && index < ctx->ssa_prepared_count && ctx->ssa_prepared[index]
                           ? ctx->ssa_prepared[index] : NULL;
   if (p && p->emitted && !p->emitted->retry) return ssa_shard_merge(ctx, p->emitted);
@@ -15678,14 +15681,8 @@ static unsigned ssa_parallel_workers(BackendContext *ctx, const DynSource *sourc
      nothing, and each worker adds its own memory. */
   size_t live = 0;
   for (size_t i = 0; i < ir->function_count; ++i) live += ctx->function_live[i];
-  long cap = ssa_shards_enabled(ctx) && live >= 2048 ? 12 : 6;
+  long cap = ssa_shards_enabled(ctx) ? (ctx->debug_mode ? 8 : (live >= 256 ? 16 : 8)) : (ctx->debug_mode ? 2 : 6);
   if (!(setting && *setting) && workers > cap) workers = cap;
-  /* Debug preparation is light (no optimizing passes): without shards,
-     serial emission dominates and more workers only contend for memory.
-     With shards, DNA's debug build (2600 live functions) is as fast with
-     eight as with twelve, in 5 MiB less. */
-  if (!(setting && *setting) && ctx->debug_mode && workers > (ssa_shards_enabled(ctx) ? 8 : 2))
-    workers = ssa_shards_enabled(ctx) ? 8 : 2;
   if (workers < 1) workers = 1;
   if (workers > 64) workers = 64;
   if (ir->function_count < 16) return 1;
@@ -15749,20 +15746,49 @@ static void ssa_shard_free(BackendContext *shard) {
   free(shard->unwind_frames); free(shard->arm_epilogues); free(shard->trace_rows);
   free(shard);
 }
-/* Prepares live functions on worker threads, at most `window` ahead of
-   emission, which consumes them in function order on the calling thread. */
+typedef struct SsaDispatch {
+  size_t place;
+  uint32_t weight;
+} SsaDispatch;
+static int ssa_dispatch_order(const void *x, const void *y) {
+  const SsaDispatch *a = x, *b = y;
+  if (a->weight != b->weight) return a->weight > b->weight ? -1 : 1;
+  return a->place < b->place ? -1 : a->place > b->place ? 1 : 0;
+}
+static uint32_t ssa_function_weight(const DynIrProgram *ir, const DynIrFunction *f) {
+  uint32_t w = f->body_count + f->local_count * 2;
+  for (uint32_t k = 0; k < f->body_count; ++k) {
+    const DynIrStmt *st = &ir->statements[f->body_start + k];
+    w += st->body_count * 2 + st->else_count * 2 + st->case_arm_count * 6;
+  }
+  return w;
+}
+/* Prepares live functions on worker threads. With shards enabled, workers
+   steal functions dynamically largest-first without locking and release each
+   SsaPrepared right after emission. Without shards, workers stay at most
+   `window` ahead of serial emission. */
 typedef struct SsaPipeline {
   BackendContext *ctx;
   const DynSource *source;
   const DynIrProgram *ir;
   size_t *functions, count; /* function indexes in emission order */
   size_t *position;          /* by function index: place in functions, or SIZE_MAX */
-  bool *ready;               /* by place */
+  size_t *dispatch;          /* sharded mode: heavy functions first, then emission order */
+  size_t heavy_count;        /* prefix of dispatch that runs unthrottled */
+  SsaEmitted **emitted;      /* sharded mode: by place, owned until merged */
+  atomic_bool *ready;        /* by place */
   size_t consumed, window;
-  unsigned workers; /* worker w prepares places w, w + workers, ... */
+  unsigned workers;
+  bool sharded;
   bool stop;
+  atomic_bool stop_flag;
+  atomic_size_t next_job;
+  atomic_size_t waiting_place;
+  atomic_size_t consumed_atomic;
+  atomic_size_t throttled;
   pthread_mutex_t lock;
   pthread_cond_t changed;
+  pthread_cond_t throttle_cond;
   pthread_t threads[64]; unsigned started;
   struct SsaWorker { struct SsaPipeline *pipeline; unsigned id; } starts[64];
   unsigned pointer_bits;
@@ -15782,6 +15808,46 @@ static void *ssa_pipeline_worker(void *argument) {
   layout_program = pipeline->layout_program;
   layout_structs = pipeline->layout_structs;
   layout_offsets = pipeline->layout_offsets;
+  if (pipeline->sharded) {
+    BackendContext *shard = pipeline->shards[start->id];
+    SsaPrepared *p = malloc(sizeof(*p));
+    for (;;) {
+      if (atomic_load_explicit(&pipeline->stop_flag, memory_order_relaxed)) break;
+      size_t slot = atomic_fetch_add_explicit(&pipeline->next_job, 1, memory_order_relaxed);
+      if (slot >= pipeline->count) break;
+      size_t place = pipeline->dispatch[slot];
+      if (slot >= pipeline->heavy_count &&
+          place >= atomic_load_explicit(&pipeline->consumed_atomic, memory_order_acquire) + pipeline->window) {
+        pthread_mutex_lock(&pipeline->lock);
+        atomic_fetch_add_explicit(&pipeline->throttled, 1, memory_order_relaxed);
+        atomic_thread_fence(memory_order_seq_cst);
+        while (!atomic_load_explicit(&pipeline->stop_flag, memory_order_relaxed) &&
+               place >= atomic_load_explicit(&pipeline->consumed_atomic, memory_order_acquire) + pipeline->window)
+          pthread_cond_wait(&pipeline->throttle_cond, &pipeline->lock);
+        atomic_fetch_sub_explicit(&pipeline->throttled, 1, memory_order_relaxed);
+        pthread_mutex_unlock(&pipeline->lock);
+        if (atomic_load_explicit(&pipeline->stop_flag, memory_order_relaxed)) break;
+      }
+      size_t index = pipeline->functions[place];
+      SsaEmitted *m = NULL;
+      if (p) {
+        ssa_prepare(p, pipeline->ctx, pipeline->source, pipeline->ir, &pipeline->ir->functions[index], true, &pool);
+        ssa_shard_emit(shard, pipeline->source, pipeline->ir, &pipeline->ir->functions[index], p, &pool);
+        m = p->emitted;
+      }
+      pipeline->emitted[place] = m;
+      atomic_store_explicit(&pipeline->ready[place], true, memory_order_release);
+      atomic_thread_fence(memory_order_seq_cst);
+      if (atomic_load_explicit(&pipeline->waiting_place, memory_order_relaxed) == place) {
+        pthread_mutex_lock(&pipeline->lock);
+        pthread_cond_signal(&pipeline->changed);
+        pthread_mutex_unlock(&pipeline->lock);
+      }
+    }
+    free(p);
+    ssa_pool_drain(&pool);
+    return NULL;
+  }
   pthread_mutex_lock(&pipeline->lock);
   for (size_t place = start->id;; place += pipeline->workers) {
     while (!pipeline->stop && place < pipeline->count && place >= pipeline->consumed + pipeline->window)
@@ -15793,11 +15859,9 @@ static void *ssa_pipeline_worker(void *argument) {
        so only the window's worth is live at once. */
     SsaPrepared *p = malloc(sizeof(*p));
     if (p) ssa_prepare(p, pipeline->ctx, pipeline->source, pipeline->ir, &pipeline->ir->functions[index], true, &pool);
-    if (p && pipeline->shards[start->id])
-      ssa_shard_emit(pipeline->shards[start->id], pipeline->source, pipeline->ir, &pipeline->ir->functions[index], p, &pool);
     pthread_mutex_lock(&pipeline->lock);
     pipeline->ctx->ssa_prepared[index] = p;
-    pipeline->ready[place] = true;
+    atomic_store_explicit(&pipeline->ready[place], true, memory_order_release);
     pthread_cond_broadcast(&pipeline->changed);
   }
   pthread_mutex_unlock(&pipeline->lock);
@@ -15812,24 +15876,32 @@ static void ssa_pipeline_stop(BackendContext *ctx) {
   }
   SsaPipeline *pipeline = ctx->ssa_pipeline;
   if (!pipeline) return;
+  atomic_store_explicit(&pipeline->stop_flag, true, memory_order_relaxed);
   pthread_mutex_lock(&pipeline->lock);
   pipeline->stop = true;
   pthread_cond_broadcast(&pipeline->changed);
+  pthread_cond_broadcast(&pipeline->throttle_cond);
   pthread_mutex_unlock(&pipeline->lock);
   for (unsigned i = 0; i < pipeline->started; ++i) pthread_join(pipeline->threads[i], NULL);
   /* Whatever emission did not consume. */
   for (size_t i = 0; i < pipeline->count; ++i) {
+    bool ready = atomic_load_explicit(&pipeline->ready[i], memory_order_acquire);
+    if (pipeline->emitted && ready && pipeline->emitted[i]) {
+      ssa_emitted_free(pipeline->emitted[i]);
+      pipeline->emitted[i] = NULL;
+    }
     SsaPrepared *p = ctx->ssa_prepared[pipeline->functions[i]];
     if (!p) continue;
-    if (pipeline->ready[i] && !p->used) ssa_prepared_free(p);
-    if (pipeline->ready[i]) ssa_emitted_free(p->emitted);
+    if (ready && !p->used) ssa_prepared_free(p);
+    if (ready) ssa_emitted_free(p->emitted);
     free(p);
     ctx->ssa_prepared[pipeline->functions[i]] = NULL;
   }
   pthread_mutex_destroy(&pipeline->lock);
   pthread_cond_destroy(&pipeline->changed);
+  pthread_cond_destroy(&pipeline->throttle_cond);
   for (unsigned i = 0; i < 64; ++i) ssa_shard_free(pipeline->shards[i]);
-  free(pipeline->functions); free(pipeline->position); free(pipeline->ready);
+  free(pipeline->functions); free(pipeline->position); free(pipeline->dispatch); free(pipeline->emitted); free(pipeline->ready);
   free(pipeline);
   ctx->ssa_pipeline = NULL;
   free(ctx->ssa_prepared); free(ctx->literal_canonical);
@@ -15849,12 +15921,20 @@ static void ssa_pipeline_start(BackendContext *ctx, const DynSource *source, con
   *pipeline = (SsaPipeline){.ctx = ctx, .source = source, .ir = ir, .pointer_bits = backend_pointer_bits,
                             .layout_program = layout_program, .layout_structs = layout_structs,
                             .layout_offsets = layout_offsets, .window = 4 * (size_t)workers};
+  atomic_init(&pipeline->stop_flag, false);
+  atomic_init(&pipeline->next_job, 0);
+  atomic_init(&pipeline->waiting_place, SIZE_MAX);
+  atomic_init(&pipeline->consumed_atomic, 0);
+  atomic_init(&pipeline->throttled, 0);
   pipeline->functions = malloc(ir->function_count * sizeof(size_t));
   pipeline->position = malloc(ir->function_count * sizeof(size_t));
-  pipeline->ready = calloc(ir->function_count, sizeof(bool));
+  pipeline->ready = calloc(ir->function_count, sizeof(*pipeline->ready));
   bool ok = pipeline->functions && pipeline->position && pipeline->ready && ssa_literal_canonical(ctx, ir) &&
             !pthread_mutex_init(&pipeline->lock, NULL);
   if (ok && pthread_cond_init(&pipeline->changed, NULL)) { pthread_mutex_destroy(&pipeline->lock); ok = false; }
+  if (ok && pthread_cond_init(&pipeline->throttle_cond, NULL)) {
+    pthread_cond_destroy(&pipeline->changed); pthread_mutex_destroy(&pipeline->lock); ok = false;
+  }
 
   for (size_t i = 0; ok && i < ir->function_count; ++i) {
     pipeline->position[i] = SIZE_MAX;
@@ -15863,6 +15943,7 @@ static void ssa_pipeline_start(BackendContext *ctx, const DynSource *source, con
     pipeline->position[i] = pipeline->count;
     pipeline->functions[pipeline->count++] = i;
   }
+  for (size_t i = 0; ok && i < pipeline->count; ++i) atomic_init(&pipeline->ready[i], false);
   if (!ok) {
     free(ctx->ssa_prepared); free(ctx->literal_canonical);
     ctx->ssa_prepared = NULL; ctx->ssa_prepared_count = 0; ctx->literal_canonical = NULL;
@@ -15871,31 +15952,84 @@ static void ssa_pipeline_start(BackendContext *ctx, const DynSource *source, con
   }
   ctx->ssa_pipeline = pipeline;
   pipeline->workers = workers;
-  if (ssa_shards_enabled(ctx))
+  if (ssa_shards_enabled(ctx)) {
+    bool shards_ok = true;
     for (unsigned w = 0; w < workers; ++w)
       if (!(pipeline->shards[w] = ssa_shard_new(ctx))) {
         for (unsigned k = 0; k < w; ++k) { ssa_shard_free(pipeline->shards[k]); pipeline->shards[k] = NULL; }
+        shards_ok = false;
         break;
       }
+    if (shards_ok && pipeline->count) {
+      SsaDispatch *order = malloc(pipeline->count * sizeof(*order));
+      bool *is_heavy = calloc(pipeline->count, sizeof(bool));
+      pipeline->dispatch = malloc(pipeline->count * sizeof(size_t));
+      pipeline->emitted = calloc(pipeline->count, sizeof(*pipeline->emitted));
+      if (order && is_heavy && pipeline->dispatch && pipeline->emitted) {
+        for (size_t i = 0; i < pipeline->count; ++i)
+          order[i] = (SsaDispatch){i, ssa_function_weight(ir, &ir->functions[pipeline->functions[i]])};
+        qsort(order, pipeline->count, sizeof(*order), ssa_dispatch_order);
+        size_t max_heavy = pipeline->count < 128 ? pipeline->count : 128;
+        size_t heavy = 0;
+        while (heavy < max_heavy && order[heavy].weight >= 64) {
+          pipeline->dispatch[heavy] = order[heavy].place;
+          is_heavy[order[heavy].place] = true;
+          ++heavy;
+        }
+        pipeline->heavy_count = heavy;
+        size_t at = heavy;
+        for (size_t i = 0; i < pipeline->count; ++i)
+          if (!is_heavy[i]) pipeline->dispatch[at++] = i;
+        pipeline->window = 128;
+        pipeline->sharded = true;
+      } else {
+        free(pipeline->dispatch);
+        free(pipeline->emitted);
+        pipeline->dispatch = NULL;
+        pipeline->emitted = NULL;
+        for (unsigned w = 0; w < workers; ++w) { ssa_shard_free(pipeline->shards[w]); pipeline->shards[w] = NULL; }
+      }
+      free(is_heavy);
+      free(order);
+    }
+  }
   for (; pipeline->started < workers; ++pipeline->started) {
     pipeline->starts[pipeline->started] = (struct SsaWorker){pipeline, pipeline->started};
     if (pthread_create(&pipeline->threads[pipeline->started], NULL, ssa_pipeline_worker, &pipeline->starts[pipeline->started])) break;
   }
-  /* Each worker owns a fixed share; without all of them, prepare here. */
-  if (pipeline->started < workers) {
+  /* Without all workers, non-sharded fixed shares cannot complete; stop and prepare here. */
+  if (pipeline->started < workers && (!pipeline->sharded || !pipeline->started)) {
     SsaPool *pool = ctx->ssa_pool;
     ctx->ssa_pool = NULL;
     ssa_pipeline_stop(ctx);
     ctx->ssa_pool = pool;
   }
 }
+static SsaEmitted *ssa_pipeline_emitted(BackendContext *ctx, size_t index) {
+  SsaPipeline *pipeline = ctx->ssa_pipeline;
+  if (!pipeline || !pipeline->sharded || index >= ctx->ssa_prepared_count || pipeline->position[index] == SIZE_MAX)
+    return NULL;
+  return pipeline->emitted[pipeline->position[index]];
+}
 /* Waits until function `index` is prepared, if it is in the pipeline. */
 static void ssa_pipeline_wait(BackendContext *ctx, size_t index) {
   SsaPipeline *pipeline = ctx->ssa_pipeline;
   if (!pipeline || index >= ctx->ssa_prepared_count || pipeline->position[index] == SIZE_MAX) return;
   size_t place = pipeline->position[index];
+  if (pipeline->sharded) {
+    if (atomic_load_explicit(&pipeline->ready[place], memory_order_acquire)) return;
+    pthread_mutex_lock(&pipeline->lock);
+    atomic_store_explicit(&pipeline->waiting_place, place, memory_order_relaxed);
+    atomic_thread_fence(memory_order_seq_cst);
+    while (!atomic_load_explicit(&pipeline->ready[place], memory_order_acquire))
+      pthread_cond_wait(&pipeline->changed, &pipeline->lock);
+    atomic_store_explicit(&pipeline->waiting_place, SIZE_MAX, memory_order_relaxed);
+    pthread_mutex_unlock(&pipeline->lock);
+    return;
+  }
   pthread_mutex_lock(&pipeline->lock);
-  while (!pipeline->ready[place]) pthread_cond_wait(&pipeline->changed, &pipeline->lock);
+  while (!atomic_load_explicit(&pipeline->ready[place], memory_order_acquire))
+    pthread_cond_wait(&pipeline->changed, &pipeline->lock);
   pthread_mutex_unlock(&pipeline->lock);
 }
 /* Emission of function `index` is over: release its preparation and let
@@ -15903,6 +16037,19 @@ static void ssa_pipeline_wait(BackendContext *ctx, size_t index) {
 static void ssa_pipeline_done(BackendContext *ctx, size_t index) {
   SsaPipeline *pipeline = ctx->ssa_pipeline;
   if (!pipeline || index >= ctx->ssa_prepared_count || pipeline->position[index] == SIZE_MAX) return;
+  if (pipeline->sharded) {
+    size_t place = pipeline->position[index];
+    ssa_emitted_free(pipeline->emitted[place]);
+    pipeline->emitted[place] = NULL;
+    atomic_store_explicit(&pipeline->consumed_atomic, place + 1, memory_order_release);
+    atomic_thread_fence(memory_order_seq_cst);
+    if (atomic_load_explicit(&pipeline->throttled, memory_order_relaxed) > 0) {
+      pthread_mutex_lock(&pipeline->lock);
+      pthread_cond_broadcast(&pipeline->throttle_cond);
+      pthread_mutex_unlock(&pipeline->lock);
+    }
+    return;
+  }
   SsaPrepared *p = ctx->ssa_prepared[index];
   if (p && !p->used) ssa_prepared_free(p);
   if (p) ssa_emitted_free(p->emitted);
