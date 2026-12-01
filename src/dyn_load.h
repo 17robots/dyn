@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "dyn_hash.h"
 
 /* #load reads a file next to the source that names it. The path must be relative without `..` so a module cannot read outside its directory. */
 #define DYN_MAX_LOAD_BYTES (64u * 1024u * 1024u)
@@ -71,6 +72,13 @@ static inline size_t dyn_load_trivia(const char *text, size_t length, size_t at)
 static inline bool dyn_load_scan(const char *source_path, const char *text, size_t length,
                                  bool (*visit)(const char *path, void *context), void *context) {
   static const char marker[] = "#load";
+  /* Most files call no #load: find the marker anywhere before reading the
+     text token by token. */
+  const char *probe = text, *end = text + length;
+  while ((probe = memchr(probe, '#', (size_t)(end - probe))) &&
+         ((size_t)(end - probe) < sizeof(marker) - 1 || memcmp(probe, marker, sizeof(marker) - 1)))
+    ++probe;
+  if (!probe) return true;
   for (size_t i = 0; i + sizeof(marker) - 1 <= length; ++i) {
     size_t token = dyn_load_trivia(text, length, i);
     if (token != i) {
@@ -109,9 +117,7 @@ static inline bool dyn_load_hash_file(const char *path, void *context) {
   size_t size = 0;
   unsigned char *data = dyn_load_read(path, &size);
   if (!data) return false;
-  for (size_t j = 0; j < size; ++j)
-    *hash = (*hash ^ data[j]) * UINT64_C(1099511628211);
-  *hash = (*hash ^ size) * UINT64_C(1099511628211);
+  *hash = dyn_hash_bytes(*hash, data, size);
   free(data);
   return true;
 }

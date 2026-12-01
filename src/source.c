@@ -1,7 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "dyn.h"
 #include "dyn_compact.h"
-#include "dyn_compact.h"
+#include "dyn_pool.h"
 #include <ctype.h>
 #include <dirent.h>
 #include <stdio.h>
@@ -99,11 +99,12 @@ typedef struct {
   bool *prepared;
   atomic_size_t next;
 } PrepareJobs;
-static void *prepare_worker(void *raw) {
+static void prepare_worker(void *raw, unsigned id, unsigned total) {
+  (void)id; (void)total;
   PrepareJobs *jobs = raw;
   for (;;) {
     size_t i = atomic_fetch_add(&jobs->next, 1);
-    if (i >= jobs->sources->count) return NULL;
+    if (i >= jobs->sources->count) return;
     jobs->prepared[i] = source_prepare(&jobs->sources->items[i]);
   }
 }
@@ -116,16 +117,9 @@ static int prepare_parallel(DynSources *out, bool quiet) {
 #ifndef _WIN32
   PrepareJobs jobs = {.sources = out, .prepared = prepared};
   atomic_init(&jobs.next, 0);
-  long online = sysconf(_SC_NPROCESSORS_ONLN);
-  size_t workers = online > 1 ? (size_t)online : 1;
-  if (workers > out->count) workers = out->count;
-  if (workers > 64) workers = 64;
-  pthread_t threads[64];
-  size_t started = 0;
-  for (; started + 1 < workers; ++started)
-    if (pthread_create(&threads[started], NULL, prepare_worker, &jobs)) break;
-  prepare_worker(&jobs);
-  for (size_t i = 0; i < started; ++i) pthread_join(threads[i], NULL);
+  unsigned workers = dyn_pool_online();
+  if (workers > out->count) workers = (unsigned)out->count;
+  dyn_pool_run(prepare_worker, &jobs, workers);
 #else
   for (size_t i = 0; i < out->count; ++i) prepared[i] = source_prepare(&out->items[i]);
 #endif
@@ -658,6 +652,17 @@ int dyn_sources_merge(const DynSources *sources, const char *module_name,
     const DynSource *input = &sources->items[i];
     if (!dyn_source_target_enabled(input)) continue;
     size_t start = out->maps[map++].start;
+    if (input->compact && input->compact_validated && !input->context.work) {
+      if (!exp_snapshot_retain(input->compact)) {
+        dyn_source_free(out); return 2;
+      }
+      if (!out->syntax_part_count) {
+        out->compact_root_start = (uint32_t)start + input->compact_root_start;
+        out->compact_root_end = (uint32_t)start + input->compact_root_end;
+      }
+      out->compact_parts[out->syntax_part_count++] = input->compact;
+      continue;
+    }
     /* Synthetic inputs (interfaces) arrive as text only. */
     DynSource part = {.text = input->text, .length = input->length, .context = input->context,
                       .compact = input->compact};

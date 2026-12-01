@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "dyn_load.h"
 #include "analysis_cache.h"
+#include "dyn_hash.h"
 #include <dirent.h>
 #include <stdlib.h>
 #include <string.h>
@@ -231,10 +232,7 @@ DynAnalysisSnapshot *dyn_analysis_module_put(DynAnalysisCache *cache, DynSource 
   return snapshot;
 }
 static uint64_t analysis_hash(uint64_t hash, const void *data, size_t length) {
-  const unsigned char *bytes = data;
-  for (size_t i = 0; i < length; ++i)
-    hash = (hash ^ bytes[i]) * UINT64_C(1099511628211);
-  return hash;
+  return dyn_hash_bytes(hash, data, length);
 }
 uint64_t dyn_analysis_text_hash(const char *text, size_t length) {
   return analysis_hash(UINT64_C(14695981039346656037), text, length);

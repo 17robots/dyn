@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "dyn.h"
+#include "dyn_pool.h"
 #include "dyn_scope.h"
 #include "dyn_compact.h"
 #include "dyn_imports.h"
@@ -1467,7 +1468,8 @@ static bool prefetch_queue(Resolver *r, char **targets, size_t count) {
   free(targets);
   return ok;
 }
-static void *prefetch_worker(void *raw) {
+static void prefetch_worker(void *raw, unsigned id, unsigned total) {
+  (void)id; (void)total;
   PrefetchQueue *queue = raw;
   Resolver *r = queue->resolver;
   pthread_mutex_lock(&queue->lock);
@@ -1498,14 +1500,13 @@ static void *prefetch_worker(void *raw) {
   }
   pthread_cond_broadcast(&queue->changed);
   pthread_mutex_unlock(&queue->lock);
-  return NULL;
 }
 /* Only allocation failure is an error: anything else is left for visit. */
 static int prefetch(Resolver *r, const DynSources *root_sources) {
   if (r->overrides || r->context.work || r->context.syntax_cache)
     return 0;
-  long online = sysconf(_SC_NPROCESSORS_ONLN);
-  if (online < 2)
+  unsigned workers = dyn_pool_online();
+  if (workers < 2)
     return 0;
   char **targets = NULL;
   size_t target_count = 0;
@@ -1518,15 +1519,7 @@ static int prefetch(Resolver *r, const DynSources *root_sources) {
   PrefetchQueue queue = {.resolver = r};
   pthread_mutex_init(&queue.lock, NULL);
   pthread_cond_init(&queue.changed, NULL);
-  size_t workers = online > 64 ? 64 : (size_t)online;
-  pthread_t threads[64];
-  size_t started = 0;
-  for (; started + 1 < workers; ++started)
-    if (pthread_create(&threads[started], NULL, prefetch_worker, &queue))
-      break;
-  prefetch_worker(&queue);
-  for (size_t i = 0; i < started; ++i)
-    pthread_join(threads[i], NULL);
+  dyn_pool_run(prefetch_worker, &queue, workers);
   pthread_mutex_destroy(&queue.lock);
   pthread_cond_destroy(&queue.changed);
   return queue.failed ? 2 : 0;
@@ -1540,7 +1533,9 @@ static void prefetch_free(Resolver *r) {
   free(r->prefetched);
 }
 /* Scope and reference checks for one source; diagnostics go to its context. */
-static int check_refs(Resolver *r, const DeferredRefs *d, const DynSource *s) {
+static int check_refs(Resolver *r, const DeferredRefs *d, const DynSource *s,
+                      DynScopeIndex *keep_locals, bool *kept) {
+  if (kept) *kept = false;
   if (dyn_source_target_enabled(s) == 0)
     return 0;
   DynScopeIndex locals = {0};
@@ -1548,7 +1543,11 @@ static int check_refs(Resolver *r, const DeferredRefs *d, const DynSource *s) {
   if (!dyn_scope_build(&locals, s)) result = -1;
   else result = validate_source_refs(r, s, d->directory, d->aliases,
                               d->targets, d->alias_count, &locals) ? 1 : 0;
-  dyn_scope_free(&locals);
+  if (!result && keep_locals) {
+    *keep_locals = locals;
+    if (kept) *kept = true;
+  } else
+    dyn_scope_free(&locals);
   return result;
 }
 #ifndef _WIN32
@@ -1562,52 +1561,57 @@ typedef struct {
   Resolver *resolver;
   size_t *owners; /* Deferred record of each source in r->out. */
   int *status;
+  DynScopeIndex *scopes;
+  bool *scope_ready;
   size_t first, count; /* Sources r->out[first..first + count]. */
   atomic_size_t next;
 } RefsWave;
-static void *refs_worker(void *raw) {
+static void refs_worker(void *raw, unsigned id, unsigned total) {
+  (void)id; (void)total;
   RefsWave *wave = raw;
   for (;;) {
     size_t i = atomic_fetch_add(&wave->next, 1);
     if (i >= wave->count)
-      return NULL;
+      return;
     Resolver *r = wave->resolver;
     const DeferredRefs *d = &r->deferred[wave->owners[i]];
     DynSource quiet = r->out->items[wave->first + i];
     quiet.context.diagnostic = ignore_diagnostic;
-    wave->status[i] = check_refs(r, d, &quiet);
+    wave->status[i] = check_refs(r, d, &quiet, wave->scopes ? &wave->scopes[i] : NULL,
+                                 wave->scope_ready ? &wave->scope_ready[i] : NULL);
   }
 }
 #endif
 /* Runs every deferred reference check. A parallel quiet pass finds the
    failures; only those run again, in module order, to report diagnostics, so
    output is the same as a serial run. */
-static int check_deferred_refs(Resolver *r) {
+static int check_deferred_refs(Resolver *r, DynScopeIndex **out_scopes, bool **out_ready,
+                               size_t *out_first, size_t *out_count) {
+  *out_scopes = NULL;
+  *out_ready = NULL;
+  *out_first = 0;
+  *out_count = 0;
   if (!r->deferred_count)
     return 0;
   size_t first = r->deferred[0].first;
   size_t count = r->out->count - first;
   size_t *owners = malloc((count ? count : 1) * sizeof(*owners));
   int *status = calloc(count ? count : 1, sizeof(*status));
-  if (!owners || !status) { free(owners); free(status); return 2; }
+  DynScopeIndex *scopes = r->out ? calloc(count ? count : 1, sizeof(*scopes)) : NULL;
+  bool *scope_ready = r->out ? calloc(count ? count : 1, sizeof(*scope_ready)) : NULL;
+  if (!owners || !status || (r->out && (!scopes || !scope_ready))) {
+    free(owners); free(status); free(scopes); free(scope_ready); return 2;
+  }
   for (size_t d = 0; d < r->deferred_count; ++d)
     for (size_t i = 0; i < r->deferred[d].count; ++i)
       owners[r->deferred[d].first - first + i] = d;
 #ifndef _WIN32
-  RefsWave wave = {.resolver = r, .owners = owners, .status = status, .first = first, .count = count};
+  RefsWave wave = {.resolver = r, .owners = owners, .status = status,
+                   .scopes = scopes, .scope_ready = scope_ready, .first = first, .count = count};
   atomic_init(&wave.next, 0);
-  long online = sysconf(_SC_NPROCESSORS_ONLN);
-  size_t workers = online > 1 ? (size_t)online : 1;
-  if (workers > count) workers = count;
-  if (workers > 256) workers = 256;
-  pthread_t threads[256];
-  size_t started = 0;
-  for (; started + 1 < workers; ++started)
-    if (pthread_create(&threads[started], NULL, refs_worker, &wave))
-      break;
-  refs_worker(&wave);
-  for (size_t i = 0; i < started; ++i)
-    pthread_join(threads[i], NULL);
+  unsigned workers = dyn_pool_online();
+  if (workers > count) workers = (unsigned)count;
+  dyn_pool_run(refs_worker, &wave, workers);
 #else
   for (size_t i = 0; i < count; ++i) status[i] = 1;
 #endif
@@ -1617,7 +1621,7 @@ static int check_deferred_refs(Resolver *r) {
     if (status[i] < 0)
       result = 2; /* Allocation failed in the quiet pass; a retry may not. */
     else if (status[i]) {
-      int checked = check_refs(r, &r->deferred[owners[i]], &r->out->items[first + i]);
+      int checked = check_refs(r, &r->deferred[owners[i]], &r->out->items[first + i], NULL, NULL);
       if (checked < 0) result = 2;
       else if (checked && result != 2) result = 1;
       /* The quiet pass failed for a reason the retry did not reproduce, such
@@ -1626,6 +1630,18 @@ static int check_deferred_refs(Resolver *r) {
     }
   free(owners);
   free(status);
+  if (!result && scopes) {
+    *out_scopes = scopes;
+    *out_ready = scope_ready;
+    *out_first = first;
+    *out_count = count;
+  } else {
+    if (scopes) {
+      for (size_t i = 0; i < count; ++i) dyn_scope_free(&scopes[i]);
+      free(scopes);
+    }
+    free(scope_ready);
+  }
   return result;
 }
 static void free_deferred_refs(Resolver *r) {
@@ -1661,11 +1677,20 @@ static int load(const char *project_root, const DynSources *root_sources,
   if (!result)
     result = visit(&r, root, root_sources);
   prefetch_free(&r);
+  DynScopeIndex *scopes = NULL;
+  bool *scope_ready = NULL;
+  size_t scope_first = 0, scope_count = 0;
   if (!result)
-    result = check_deferred_refs(&r);
+    result = check_deferred_refs(&r, &scopes, &scope_ready, &scope_first, &scope_count);
   free_deferred_refs(&r);
   if (!result && out)
-    result = dyn_module_rewrite_project(root, out);
+    result = dyn_module_rewrite_project_scopes(root, out, scopes, scope_ready, scope_first, scope_count);
+  if (scopes) {
+    for (size_t i = 0; i < scope_count; ++i)
+      dyn_scope_free(&scopes[i]);
+    free(scopes);
+  }
+  free(scope_ready);
   for (size_t i = 0; i < r.visited_count; ++i)
     free(r.visited[i]);
   free(r.visited);

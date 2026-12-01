@@ -234,6 +234,7 @@ typedef struct {
   /* Prepared on a worker: string literals wait for ssa_finish_literals.
      literal_uses lists their IR string indexes in encounter order. */
   bool defer_literals;
+  bool has_copies; /* true if any value has op == SO_COPY since last ssa_resolve_all */
   uint32_t *literal_uses; uint32_t literal_use_count, literal_use_capacity;
   /* See ssa_keep and ssa_temp. */
   struct SsaChunk *keep, *temp;
@@ -417,6 +418,7 @@ static int32_t ssa_value(Ssa *s, uint32_t block, SsaOp op, uint8_t cls, int32_t 
   SsaValue *v = &s->values[s->value_count];
   memset(v, 0, sizeof(*v));
   v->op = (uint8_t)op; v->cls = cls; v->a = a; v->b = b; v->c = c; v->aux = aux; v->aux2 = aux2;
+  if (op == SO_COPY) s->has_copies = true;
   v->check_origin = s->check_origin;
   v->pos = s->pos;
   v->block = block; v->reg = v->slot = -1; v->hint = -1; v->scale = 1;
@@ -537,6 +539,7 @@ static int32_t ssa_phi_operands(Ssa *s, uint32_t variable, int32_t phi) {
   }
   if (same < 0) { SSA_GIVE_UP(s); return phi; } /* read before any definition */
   s->values[phi].op = SO_COPY; s->values[phi].a = same; s->values[phi].count = 0;
+  s->has_copies = true;
   return same;
 }
 static int32_t ssa_read(Ssa *s, uint32_t variable, uint32_t block, uint8_t cls) {
@@ -4330,23 +4333,44 @@ static uint32_t ssa_operands(Ssa *s, uint32_t id, int32_t **slots, uint32_t capa
 }
 #define SSA_MAX_OPERANDS 1600
 static _Thread_local int32_t *ssa_slots[SSA_MAX_OPERANDS];
+static inline int32_t ssa_resolve_fast(const SsaValue *values, int32_t v) {
+  if (v >= 0 && values[v].op == SO_COPY) {
+    do { v = values[v].a; } while (v >= 0 && values[v].op == SO_COPY);
+  }
+  return v;
+}
 static void ssa_resolve_all(Ssa *s) {
+  if (!s->has_copies) return;
+  s->has_copies = false;
+  SsaValue *values = s->values;
+  uint32_t *lists = s->lists;
   for (uint32_t b = 0; b < s->block_count; ++b) {
     SsaBlock *block = &s->blocks[b];
-    uint32_t kept = 0;
-    for (uint32_t i = 0; i < block->values.count; ++i) {
-      uint32_t id = block->values.items[i];
-      SsaValue *v = &s->values[id];
-      if (v->op == SO_COPY) { v->dead = true; continue; }
-      uint32_t n = ssa_operands(s, id, ssa_slots, SSA_MAX_OPERANDS);
-      for (uint32_t k = 0; k < n; ++k) *ssa_slots[k] = ssa_resolve(s, *ssa_slots[k]);
-      block->values.items[kept++] = id;
+    uint32_t kept = 0, vcount = block->values.count;
+    uint32_t *items = block->values.items;
+    for (uint32_t i = 0; i < vcount; ++i) {
+      uint32_t id = items[i];
+      SsaValue *v = &values[id];
+      uint8_t op = v->op;
+      if (op == SO_COPY) { v->dead = true; continue; }
+      if (op == SO_PHI || op == SO_ASM) {
+        uint32_t *list = lists + v->list;
+        for (uint32_t k = 0; k < v->count; ++k) list[k] = (uint32_t)ssa_resolve_fast(values, (int32_t)list[k]);
+      } else if (op == SO_CALL) {
+        uint32_t *list = lists + v->list;
+        for (uint32_t k = 0; k < v->count; ++k) list[3 * k] = (uint32_t)ssa_resolve_fast(values, (int32_t)list[3 * k]);
+      } else if (op != SO_CONST && op != SO_PARAM && op != SO_FRAME && op != SO_SYMBOL) {
+        v->a = ssa_resolve_fast(values, v->a);
+        v->b = ssa_resolve_fast(values, v->b);
+        v->c = ssa_resolve_fast(values, v->c);
+      }
+      items[kept++] = id;
     }
     block->values.count = kept;
-    block->control = ssa_resolve(s, block->control);
-    block->control2 = ssa_resolve(s, block->control2);
-    block->control3 = ssa_resolve(s, block->control3);
-    block->control4 = ssa_resolve(s, block->control4);
+    block->control = ssa_resolve_fast(values, block->control);
+    block->control2 = ssa_resolve_fast(values, block->control2);
+    block->control3 = ssa_resolve_fast(values, block->control3);
+    block->control4 = ssa_resolve_fast(values, block->control4);
   }
 }
 /* Reverse postorder of reachable blocks; drops unreachable predecessors. */
@@ -5580,6 +5604,7 @@ static void ssa_replace(Ssa *s, uint32_t id, int32_t with) {
       v->cls == s->values[with].cls && v->aux == s->values[with].aux)
     s->values[with].retain_constant = true;
   v->op = SO_COPY; v->a = with; v->b = v->c = -1; v->effect = false; v->count = 0;
+  s->has_copies = true;
 }
 static bool ssa_is_const(Ssa *s, int32_t id, uint64_t *value) {
   if (id < 0 || s->values[id].op != SO_CONST || s->values[id].cls != SC_INT) return false;
@@ -6497,20 +6522,21 @@ static bool ssa_compose_load(Ssa *s, uint32_t b, uint32_t *k, uint32_t id, const
 static bool ssa_forward(Ssa *s, const uint32_t *order, uint32_t n) {
   uint32_t regions = s->region_count;
   if (!regions) return false;
-  /* One block: owner, saved, touched, writer, then state. */
-  int32_t *owner = ssa_temp(s, (size_t)regions * (2 * SSA_TRACKED * sizeof(int32_t) + 2 * sizeof(uint32_t) + 1));
+  /* One block: owner, saved, touched, saved_regions, writer, then state. */
+  int32_t *owner = ssa_temp(s, (size_t)regions * (2 * SSA_TRACKED * sizeof(int32_t) + 3 * sizeof(uint32_t) + 1));
   int32_t *saved = owner ? owner + (size_t)regions * SSA_TRACKED : NULL;
   uint32_t *touched = owner ? (uint32_t *)(saved + (size_t)regions * SSA_TRACKED) : NULL, touched_count = 0;
+  uint32_t *saved_regions = touched ? touched + regions : NULL, saved_count = 0;
   /* A region written in one block only: what that block leaves holds
      wherever the block dominates. */
-  uint32_t *writer = touched ? touched + regions : NULL;
+  uint32_t *writer = saved_regions ? saved_regions + regions : NULL;
   uint8_t *state = writer ? (uint8_t *)(writer + regions) : NULL;
   SsaKnown *known = NULL;
   uint32_t known_count = 0, known_capacity = 0;
   bool changed = false;
-  if (!state || !owner || !touched || !writer || !saved) { ssa_out_of_memory(s); goto done; }
+  if (!state || !owner || !touched || !saved_regions || !writer || !saved) { ssa_out_of_memory(s); goto done; }
   ssa_classify_regions(s, order, n, state);
-  for (size_t i = 0; i < (size_t)regions * SSA_TRACKED; ++i) owner[i] = saved[i] = SSA_UNKNOWN;
+  memset(owner, 0xff, (size_t)regions * SSA_TRACKED * sizeof(int32_t));
   for (uint32_t r = 0; r < regions; ++r) writer[r] = UINT32_MAX;
   for (uint32_t i = 0; i < n; ++i) {
     SsaBlock *block = &s->blocks[order[i]];
@@ -6526,12 +6552,12 @@ static bool ssa_forward(Ssa *s, const uint32_t *order, uint32_t n) {
   for (uint32_t i = 0; i < n && !s->failed; ++i) {
     uint32_t b = order[i];
     for (uint32_t t = 0; t < touched_count; ++t)
-      for (uint32_t j = 0; j < SSA_TRACKED; ++j) owner[(size_t)touched[t] * SSA_TRACKED + j] = SSA_UNKNOWN;
+      memset(owner + (size_t)touched[t] * SSA_TRACKED, 0xff, SSA_TRACKED * sizeof(int32_t));
     touched_count = 0;
     uint32_t local = known_count; /* entries from here on belong to this block */
-    for (uint32_t r = 0; r < regions; ++r) {
-      if (writer[r] >= UINT32_MAX - 1 || writer[r] == b || saved[(size_t)r * SSA_TRACKED] == SSA_UNKNOWN ||
-          (state[r] & REGION_ESCAPED) || !ssa_dominates(s, writer[r], b)) continue;
+    for (uint32_t si = 0; si < saved_count; ++si) {
+      uint32_t r = saved_regions[si];
+      if (!ssa_dominates(s, writer[r], b)) continue;
       memcpy(owner + (size_t)r * SSA_TRACKED, saved + (size_t)r * SSA_TRACKED, SSA_TRACKED * sizeof(int32_t));
       touched[touched_count++] = r;
     }
@@ -6620,9 +6646,13 @@ static bool ssa_forward(Ssa *s, const uint32_t *order, uint32_t n) {
       }
       for (uint32_t j = 0; j < size; ++j) bytes[j] = fill;
     }
-    for (uint32_t t = 0; t < touched_count; ++t)
-      if (writer[touched[t]] == b)
-        memcpy(saved + (size_t)touched[t] * SSA_TRACKED, owner + (size_t)touched[t] * SSA_TRACKED, SSA_TRACKED * sizeof(int32_t));
+    for (uint32_t t = 0; t < touched_count; ++t) {
+      uint32_t r = touched[t];
+      if (writer[r] == b && !(state[r] & REGION_ESCAPED) && owner[(size_t)r * SSA_TRACKED] != SSA_UNKNOWN) {
+        memcpy(saved + (size_t)r * SSA_TRACKED, owner + (size_t)r * SSA_TRACKED, SSA_TRACKED * sizeof(int32_t));
+        saved_regions[saved_count++] = r;
+      }
+    }
   }
   if (s->failed) goto done;
   /* Stores to regions nothing reads any more. Without a forwarded load the
@@ -10119,6 +10149,7 @@ static uint64_t ssa_block_cost(const SsaBlock *b) {
   if (b->cold) return 1;
   return UINT64_C(1) << (2 * (b->loop_depth < 5 ? b->loop_depth : 5));
 }
+typedef struct { uint32_t block, pos; } SsaDeadUse;
 typedef struct {
   Ssa *s;
   const uint32_t *order; uint32_t n;
@@ -10133,6 +10164,12 @@ typedef struct {
      ssa_local_splits. Sorted by block order, then first use. */
   struct SsaSplit *splits; uint32_t split_count;
   uint8_t *cache_member; /* cache_count rows of block_count; see SsaCache */
+  /* Lazy per-value use index and generation stamps for ssa_dead_over. */
+  uint32_t *dead_use_off;
+  SsaDeadUse *dead_uses;
+  uint32_t *dead_used, *dead_seen, *dead_work;
+  uint32_t dead_stamp;
+  bool dead_indexed;
 } SsaAlloc;
 /* value holds reg inside its loop. evicted, when not UINT32_MAX, held reg
    through the loop without a use there: it goes to evicted_slot at the
@@ -10612,59 +10649,115 @@ static bool ssa_phi_hole(SsaAlloc *a, uint32_t phi, uint32_t id) {
    values are defined once, so a path through it sees a new value). A
    single interval cannot show such a hole; LLVM's segmented live ranges
    can. Bounded: large functions answer no. */
-static bool ssa_dead_over(SsaAlloc *a, uint32_t w, uint32_t from, uint32_t to) {
+/* Build per-value use lists once per allocation for ssa_dead_over. */
+static bool ssa_dead_index(SsaAlloc *a) {
   Ssa *s = a->s;
-  if (s->block_count > 4096) return false;
-  uint32_t home = s->values[w].block;
-  uint8_t *used = ssa_temp_zero(s, s->block_count + 1), *seen = ssa_temp_zero(s, s->block_count + 1);
-  uint32_t *work = ssa_temp(s, (s->block_count + 1) * sizeof(uint32_t));
-  if (!used || !seen || !work) return false;
+  a->dead_indexed = true;
+  uint32_t vc = s->value_count, bc = s->block_count;
+  uint32_t *off = ssa_keep_zero(s, (size_t)(vc + 1) * sizeof(uint32_t));
+  uint32_t *used = ssa_keep_zero(s, (size_t)(bc + 1) * sizeof(uint32_t));
+  uint32_t *seen = ssa_keep_zero(s, (size_t)(bc + 1) * sizeof(uint32_t));
+  uint32_t *work = ssa_keep(s, (size_t)(bc + 1) * sizeof(uint32_t));
+  if (!off || !used || !seen || !work) return false;
   for (uint32_t i = 0; i < a->n; ++i) {
     uint32_t b = a->order[i];
     SsaBlock *block = &s->blocks[b];
-    for (uint32_t k = 0; k <= block->values.count; ++k) {
-      int32_t operands[SSA_MAX_OPERANDS]; uint32_t count = 0, at = a->block_end[b];
-      bool phi = false;
-      if (k < block->values.count) {
-        SsaValue *u = &s->values[block->values.items[k]];
-        if (u->dead) continue;
-        count = ssa_operands(s, block->values.items[k], ssa_slots, SSA_MAX_OPERANDS);
-        for (uint32_t j = 0; j < count; ++j) operands[j] = *ssa_slots[j];
-        phi = u->op == SO_PHI;
-        at = u->fused ? a->block_end[b] : u->start;
-        if ((u->op == SO_CALL || u->op == SO_PANIC) && u->cond) at = u->start + 1;
-      } else {
-        int32_t controls[4] = {block->control, block->control2, block->control3, block->control4};
-        for (unsigned j = 0; j < 4; ++j) if (controls[j] >= 0) operands[count++] = controls[j];
-      }
+    for (uint32_t k = 0; k < block->values.count; ++k) {
+      uint32_t id = block->values.items[k];
+      SsaValue *u = &s->values[id];
+      if (u->dead) continue;
+      uint32_t count = ssa_operands(s, id, ssa_slots, SSA_MAX_OPERANDS);
       for (uint32_t j = 0; j < count; ++j) {
-        if (operands[j] != (int32_t)w) continue;
-        /* A phi reads its operand at the end of that predecessor. */
-        uint32_t user = phi ? block->preds.items[j] : b, position = phi ? a->block_end[user] : at;
-        /* The value itself may read w at its start, before it writes. */
-        if (position > from && position <= to) return false;
-        used[user] = 1;
-        /* A use after the range, in a block the range covers, still reads w. */
-        if (position > to && a->block_start[user] <= to) return false;
+        int32_t op = *ssa_slots[j];
+        if (op >= 0) ++off[op + 1];
       }
     }
+    int32_t controls[4] = {block->control, block->control2, block->control3, block->control4};
+    for (unsigned j = 0; j < 4; ++j) if (controls[j] >= 0) ++off[controls[j] + 1];
   }
-  uint32_t top = 0;
+  for (uint32_t v = 0; v < vc; ++v) off[v + 1] += off[v];
+  uint32_t total = off[vc];
+  SsaDeadUse *uses = ssa_keep(s, (size_t)(total ? total : 1) * sizeof(SsaDeadUse));
+  SsaMark cur_mark = ssa_mark(s);
+  uint32_t *cur = ssa_temp(s, (size_t)(vc + 1) * sizeof(uint32_t));
+  if (!uses || !cur) { ssa_rewind(s, cur_mark); return false; }
+  memcpy(cur, off, (size_t)(vc + 1) * sizeof(uint32_t));
   for (uint32_t i = 0; i < a->n; ++i) {
     uint32_t b = a->order[i];
-    if (a->block_end[b] < from || a->block_start[b] > to) continue;
+    SsaBlock *block = &s->blocks[b];
+    for (uint32_t k = 0; k < block->values.count; ++k) {
+      uint32_t id = block->values.items[k];
+      SsaValue *u = &s->values[id];
+      if (u->dead) continue;
+      uint32_t count = ssa_operands(s, id, ssa_slots, SSA_MAX_OPERANDS);
+      bool phi = u->op == SO_PHI;
+      uint32_t at = u->fused ? a->block_end[b] : u->start;
+      if ((u->op == SO_CALL || u->op == SO_PANIC) && u->cond) at = u->start + 1;
+      for (uint32_t j = 0; j < count; ++j) {
+        int32_t op = *ssa_slots[j];
+        if (op < 0) continue;
+        uint32_t user = phi ? block->preds.items[j] : b;
+        uint32_t position = phi ? a->block_end[user] : at;
+        uses[cur[op]++] = (SsaDeadUse){user, position};
+      }
+    }
+    int32_t controls[4] = {block->control, block->control2, block->control3, block->control4};
+    uint32_t bend = a->block_end[b];
+    for (unsigned j = 0; j < 4; ++j)
+      if (controls[j] >= 0) uses[cur[controls[j]]++] = (SsaDeadUse){b, bend};
+  }
+  ssa_rewind(s, cur_mark);
+  a->dead_use_off = off;
+  a->dead_uses = uses;
+  a->dead_used = used;
+  a->dead_seen = seen;
+  a->dead_work = work;
+  a->dead_stamp = 0;
+  return true;
+}
+static bool ssa_dead_over(SsaAlloc *a, uint32_t w, uint32_t from, uint32_t to) {
+  Ssa *s = a->s;
+  if (s->block_count > 4096) return false;
+  if (!a->dead_indexed) ssa_dead_index(a);
+  if (!a->dead_use_off) return false;
+  uint32_t home = s->values[w].block;
+  uint32_t stamp = ++a->dead_stamp;
+  if (!stamp) {
+    memset(a->dead_used, 0, (size_t)(s->block_count + 1) * sizeof(uint32_t));
+    memset(a->dead_seen, 0, (size_t)(s->block_count + 1) * sizeof(uint32_t));
+    stamp = a->dead_stamp = 1;
+  }
+  uint32_t *used = a->dead_used, *seen = a->dead_seen, *work = a->dead_work;
+  const SsaDeadUse *uses = a->dead_uses;
+  for (uint32_t k = a->dead_use_off[w], kend = a->dead_use_off[w + 1]; k < kend; ++k) {
+    uint32_t user = uses[k].block, position = uses[k].pos;
+    /* The value itself may read w at its start, before it writes. */
+    if (position > from && position <= to) return false;
+    used[user] = stamp;
+    /* A use after the range, in a block the range covers, still reads w. */
+    if (position > to && a->block_start[user] <= to) return false;
+  }
+  uint32_t lo = 0, hi = a->n;
+  while (lo < hi) {
+    uint32_t mid = lo + (hi - lo) / 2;
+    if (a->block_end[a->order[mid]] < from) lo = mid + 1; else hi = mid;
+  }
+  uint32_t top = 0;
+  for (uint32_t i = lo; i < a->n; ++i) {
+    uint32_t b = a->order[i];
+    if (a->block_start[b] > to) break;
     for (uint32_t j = 0; j < ssa_successors(s, &s->blocks[b]); ++j) {
       uint32_t next = ssa_successor(s, &s->blocks[b], j);
-      if (!seen[next]) { seen[next] = 1; work[top++] = next; }
+      if (seen[next] != stamp) { seen[next] = stamp; work[top++] = next; }
     }
   }
   while (top) {
     uint32_t b = work[--top];
     if (b == home) continue; /* w is defined again before any read */
-    if (used[b]) return false;
+    if (used[b] == stamp) return false;
     for (uint32_t j = 0; j < ssa_successors(s, &s->blocks[b]); ++j) {
       uint32_t next = ssa_successor(s, &s->blocks[b], j);
-      if (!seen[next]) { seen[next] = 1; work[top++] = next; }
+      if (seen[next] != stamp) { seen[next] = stamp; work[top++] = next; }
     }
   }
   return true;
@@ -14484,8 +14577,11 @@ static bool ssa_emit_function(SsaEmit *e, const uint32_t *order, uint32_t n) {
       }
     }
     /* Loop headers start on a SSA_LOOP_HEADER_ALIGN boundary, so short loops do not
-       straddle fetch lines; the padding is one multi-byte NOP run. */
-    if (!ctx->a64 && !ctx->rv64) {
+       straddle fetch lines; the padding is one multi-byte NOP run. Debug
+       code is not tuned and its functions start anywhere: no padding, so a
+       function's code does not depend on where it lands and emission
+       workers can make it. */
+    if (!ctx->a64 && !ctx->rv64 && !ctx->debug_mode) {
       bool header = false;
       for (uint32_t p = 0; p < block->preds.count && !header; ++p) header = s->blocks[block->preds.items[p]].order >= block->order;
       if (header) {
@@ -15198,6 +15294,27 @@ static bool ssa_aligned_entry(const BackendContext *ctx, const Ssa *s, const uin
   }
   return false;
 }
+/* A worker's DWARF for one function, kept in its shard for the driver. */
+static bool ssa_shard_dwarf(SsaShard *shard, const SsaEmit *emit) {
+  if (emit->row_count > shard->row_capacity) {
+    void *grown = realloc(shard->rows, emit->row_count * sizeof(*shard->rows));
+    if (!grown) return false;
+    shard->rows = grown; shard->row_capacity = emit->row_count;
+  }
+  if (emit->epilogue_count > shard->epilogue_capacity) {
+    void *grown = realloc(shard->epilogues, emit->epilogue_count * sizeof(*shard->epilogues));
+    if (!grown) return false;
+    shard->epilogues = grown; shard->epilogue_capacity = emit->epilogue_count;
+  }
+  shard->prologue_pc = (uint32_t)emit->prologue_pc;
+  for (uint32_t i = 0; i < emit->row_count; ++i)
+    shard->rows[i] = (struct SsaShardRow){(uint32_t)emit->rows[i].pc, emit->rows[i].line, emit->rows[i].column,
+                                          emit->rows[i].prologue_end, emit->rows[i].path};
+  for (uint32_t i = 0; i < emit->epilogue_count; ++i) shard->epilogues[i] = (uint32_t)emit->epilogues[i];
+  shard->row_count = emit->row_count;
+  shard->epilogue_count = emit->epilogue_count;
+  return true;
+}
 /* Emits a prepared function into ctx (the driver's, or a worker's shard)
    and releases its SSA. */
 static int ssa_emit_prepared(BackendContext *ctx, const DynSource *source, const DynIrProgram *ir, const DynIrFunction *f,
@@ -15260,15 +15377,18 @@ static int ssa_emit_prepared(BackendContext *ctx, const DynSource *source, const
   ctx->ssa_emit_ms += backend_timing(&source->context, &phase);
   if (measured && ctx->dwarf) {
     /* Rows come in emission order, so their addresses only grow. */
-    measured = backend_dwarf_prologue(ctx->dwarf, emit.prologue_pc);
-    for (uint32_t i = 0; i < emit.row_count && measured; ++i)
-      measured = backend_dwarf_line(ctx->dwarf, emit.rows[i].pc, emit.rows[i].path, emit.rows[i].line,
-                                    emit.rows[i].column, emit.rows[i].prologue_end);
-    for (uint32_t i = 0; i < emit.epilogue_count && measured; ++i)
-      measured = backend_dwarf_epilogue(ctx->dwarf, emit.epilogues[i]);
+    if (ctx->shard) measured = ssa_shard_dwarf(ctx->shard, &emit);
+    else {
+      measured = backend_dwarf_prologue(ctx->dwarf, emit.prologue_pc);
+      for (uint32_t i = 0; i < emit.row_count && measured; ++i)
+        measured = backend_dwarf_line(ctx->dwarf, emit.rows[i].pc, emit.rows[i].path, emit.rows[i].line,
+                                      emit.rows[i].column, emit.rows[i].prologue_end);
+      for (uint32_t i = 0; i < emit.epilogue_count && measured; ++i)
+        measured = backend_dwarf_epilogue(ctx->dwarf, emit.epilogues[i]);
+    }
     /* Locals in frame memory are where the debugger finds them; others
        (offset 0) have no fixed location and get no variable record. */
-    for (uint32_t i = 0; i < f->local_count && i < MAX_LOCALS && measured; ++i) {
+    for (uint32_t i = 0; i < f->local_count && i < ctx->local_capacity && measured; ++i) {
       ctx->local_offsets[i] = s->memory_local[i] && s->alias[i] < 0 ? s->local_offset[i] : 0;
       ctx->local_scope_begin[i] = ctx->local_scope_end[i] = 0;
       if (!s->scope_low || !s->scope_low[i]) continue;
@@ -15337,6 +15457,15 @@ typedef struct SsaEmitted {
   uint32_t *anchors; unsigned anchor_count;
   uint32_t (*unwind_frames)[4]; unsigned unwind_frame_count;
   uint32_t (*arm_epilogues)[2]; unsigned arm_epilogue_count;
+  struct TraceRow *trace_rows; size_t trace_row_count; /* debug builds: pcs from the function's start */
+  /* With DWARF, what ssa_shard_dwarf recorded, and per local its frame
+     offset and scope (zero: the whole function), from the function's start. */
+  bool dwarf;
+  uint32_t prologue_pc;
+  struct SsaShardRow *dwarf_rows; uint32_t dwarf_row_count;
+  uint32_t *epilogues; uint32_t epilogue_count;
+  uint32_t local_count, *local_offsets;
+  size_t *scope_begin, *scope_end;
   double build_ms, optimize_ms, allocate_ms, emit_ms;
 } SsaEmitted;
 /* The record and its arrays are one allocation. */
@@ -15358,6 +15487,8 @@ static void ssa_shard_emit(BackendContext *shard, const DynSource *source, const
   shard->shard->piece_count = 0; shard->shard->byte_count = 0; shard->shard->aligned_entry = false;
   shard->rv_anchor_count = shard->unwind_frame_count = shard->arm_epilogue_count = 0;
   shard->ssa_entry_pad = 0;
+  shard->trace_row_count = shard->trace_row_mark = 0;
+  shard->shard->row_count = shard->shard->epilogue_count = 0;
   shard->ssa_build_ms = shard->ssa_optimize_ms = shard->ssa_allocate_ms = shard->ssa_emit_ms = 0;
   p->s.ctx = shard;
   /* Emission runs on this worker too, so its chunks come from and return to the worker's pool. */
@@ -15366,11 +15497,18 @@ static void ssa_shard_emit(BackendContext *shard, const DynSource *source, const
   int result = ssa_emit_prepared(shard, source, ir, f, p);
   bool emitted = result == SSA_EMITTED;
   SsaShard *pieces = shard->shard;
+  bool dwarf = emitted && shard->dwarf;
+  uint32_t locals = f->local_count < shard->local_capacity ? f->local_count : (uint32_t)shard->local_capacity;
   size_t sizes[] = {emitted ? shard->text.n : 0, emitted ? shard->relocation_count * sizeof(Elf64_Rela) : 0,
                     emitted ? pieces->piece_count * sizeof(*pieces->pieces) : 0, emitted ? pieces->byte_count : 0,
                     emitted ? shard->rv_anchor_count * sizeof(uint32_t) : 0,
                     emitted ? shard->unwind_frame_count * sizeof(shard->unwind_frames[0]) : 0,
-                    emitted ? shard->arm_epilogue_count * sizeof(shard->arm_epilogues[0]) : 0};
+                    emitted ? shard->arm_epilogue_count * sizeof(shard->arm_epilogues[0]) : 0,
+                    emitted ? shard->trace_row_count * sizeof(*shard->trace_rows) : 0,
+                    dwarf ? pieces->row_count * sizeof(*pieces->rows) : 0,
+                    dwarf ? pieces->epilogue_count * sizeof(uint32_t) : 0,
+                    dwarf ? locals * sizeof(uint32_t) : 0, dwarf ? locals * sizeof(size_t) : 0,
+                    dwarf ? locals * sizeof(size_t) : 0};
   size_t total = (sizeof(SsaEmitted) + 7) & ~(size_t)7;
   for (unsigned i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i) total += (sizes[i] + 7) & ~(size_t)7;
   char *block = malloc(total);
@@ -15394,6 +15532,18 @@ static void ssa_shard_emit(BackendContext *shard, const DynSource *source, const
                                     sizeof(shard->unwind_frames[0]));
     m->arm_epilogues = ssa_copy_out(block, &at, shard->arm_epilogues, m->arm_epilogue_count = shard->arm_epilogue_count,
                                     sizeof(shard->arm_epilogues[0]));
+    m->trace_rows = ssa_copy_out(block, &at, shard->trace_rows, m->trace_row_count = shard->trace_row_count,
+                                 sizeof(*shard->trace_rows));
+  }
+  if (dwarf) {
+    m->dwarf = true;
+    m->prologue_pc = pieces->prologue_pc;
+    m->dwarf_rows = ssa_copy_out(block, &at, pieces->rows, m->dwarf_row_count = pieces->row_count, sizeof(*pieces->rows));
+    m->epilogues = ssa_copy_out(block, &at, pieces->epilogues, m->epilogue_count = pieces->epilogue_count, sizeof(uint32_t));
+    m->local_count = locals;
+    m->local_offsets = ssa_copy_out(block, &at, shard->local_offsets, locals, sizeof(uint32_t));
+    m->scope_begin = ssa_copy_out(block, &at, shard->local_scope_begin, locals, sizeof(size_t));
+    m->scope_end = ssa_copy_out(block, &at, shard->local_scope_end, locals, sizeof(size_t));
   }
   m->build_ms = shard->ssa_build_ms; m->optimize_ms = shard->ssa_optimize_ms;
   m->allocate_ms = shard->ssa_allocate_ms; m->emit_ms = shard->ssa_emit_ms;
@@ -15459,12 +15609,44 @@ static int ssa_shard_merge(BackendContext *ctx, const SsaEmitted *m) {
     uint32_t *epilogue = ctx->arm_epilogues[ctx->arm_epilogue_count++];
     epilogue[0] = m->arm_epilogues[i][0] + frame_base; epilogue[1] = m->arm_epilogues[i][1] + (uint32_t)base;
   }
+  if (m->dwarf) {
+    bool ok = backend_dwarf_prologue(ctx->dwarf, base + m->prologue_pc);
+    for (uint32_t i = 0; i < m->dwarf_row_count && ok; ++i)
+      ok = backend_dwarf_line(ctx->dwarf, base + m->dwarf_rows[i].pc, m->dwarf_rows[i].path, m->dwarf_rows[i].line,
+                              m->dwarf_rows[i].column, m->dwarf_rows[i].prologue_end);
+    for (uint32_t i = 0; i < m->epilogue_count && ok; ++i) ok = backend_dwarf_epilogue(ctx->dwarf, base + m->epilogues[i]);
+    if (!ok) return SSA_FAILED;
+    for (uint32_t i = 0; i < m->local_count; ++i) {
+      bool scoped = m->scope_begin[i] || m->scope_end[i];
+      ctx->local_offsets[i] = m->local_offsets[i];
+      ctx->local_scope_begin[i] = scoped ? base + m->scope_begin[i] : 0;
+      ctx->local_scope_end[i] = scoped ? base + m->scope_end[i] : 0;
+    }
+  }
+  /* The shard made the rows as the driver would have, from its own start:
+     only their addresses move. */
+  if (m->trace_row_count) {
+    ctx->trace_row_count = ctx->trace_row_mark;
+    size_t needed = ctx->trace_row_count + m->trace_row_count;
+    if (needed > ctx->trace_row_capacity) {
+      size_t capacity = ctx->trace_row_capacity ? 2 * ctx->trace_row_capacity : 1024;
+      while (capacity < needed) capacity *= 2;
+      void *grown = realloc(ctx->trace_rows, capacity * sizeof(*ctx->trace_rows));
+      if (!grown) return SSA_FAILED;
+      ctx->trace_rows = grown; ctx->trace_row_capacity = capacity;
+    }
+    for (size_t i = 0; i < m->trace_row_count; ++i)
+      ctx->trace_rows[ctx->trace_row_count++] = (struct TraceRow){m->trace_rows[i].pc + (uint32_t)base, m->trace_rows[i].line};
+  }
   if (ctx->text.failed || ctx->rodata.failed || ctx->relocation_failed) return SSA_FAILED;
   return SSA_EMITTED;
 }
+static SsaEmitted *ssa_pipeline_emitted(BackendContext *ctx, size_t index);
 static int ssa_function(BackendContext *ctx, const DynSource *source, const DynIrProgram *ir, const DynIrFunction *f) {
   if (!ssa_enabled(ctx, source)) return SSA_UNSUPPORTED;
   size_t index = (size_t)(f - ir->functions);
+  SsaEmitted *emitted = ssa_pipeline_emitted(ctx, index);
+  if (emitted && !emitted->retry) return ssa_shard_merge(ctx, emitted);
   SsaPrepared local, *p = ctx->ssa_prepared && index < ctx->ssa_prepared_count && ctx->ssa_prepared[index]
                           ? ctx->ssa_prepared[index] : NULL;
   if (p && p->emitted && !p->emitted->retry) return ssa_shard_merge(ctx, p->emitted);
@@ -15474,13 +15656,15 @@ static int ssa_function(BackendContext *ctx, const DynSource *source, const DynI
 }
 
 /* Workers also emit, each into a shard, unless the object needs what only
-   serial emission records: debug rows and tables, or Windows ARM64 rodata
-   offsets in instruction immediates. DYN_SERIAL_EMISSION=1 keeps emission
-   on the driver's thread, for comparison. */
+   serial emission records: Windows ARM64 rodata offsets in instruction
+   immediates, or loop headers aligned from wherever the function lands
+   (optimized code with DWARF, whose entries ssa_aligned_entry leaves
+   unaligned). A debug build's stack trace rows and DWARF rows travel with
+   the shard, and the driver replays them. DYN_SERIAL_EMISSION=1 keeps emission on the
+   driver's thread, for comparison. */
 static bool ssa_shards_enabled(const BackendContext *ctx) {
   const char *serial = getenv("DYN_SERIAL_EMISSION");
-  return !ctx->debug_mode && !ctx->dwarf && !ctx->trace_table && !ctx->winarm64 && !ctx->rv32 && !ctx->t32 &&
-         !(serial && *serial == '1');
+  return (!ctx->dwarf || ctx->debug_mode) && !ctx->winarm64 && !ctx->rv32 && !ctx->t32 && !(serial && *serial == '1');
 }
 static unsigned ssa_parallel_workers(BackendContext *ctx, const DynSource *source, const DynIrProgram *ir) {
   if (!ssa_enabled(ctx, source) || ctx->rv32 || ctx->t32 || ctx->optimization_remarks) return 1;
@@ -15497,11 +15681,8 @@ static unsigned ssa_parallel_workers(BackendContext *ctx, const DynSource *sourc
      nothing, and each worker adds its own memory. */
   size_t live = 0;
   for (size_t i = 0; i < ir->function_count; ++i) live += ctx->function_live[i];
-  long cap = ssa_shards_enabled(ctx) && live >= 2048 ? 12 : 6;
+  long cap = ssa_shards_enabled(ctx) ? (ctx->debug_mode ? 8 : (live >= 256 ? 16 : 8)) : (ctx->debug_mode ? 2 : 6);
   if (!(setting && *setting) && workers > cap) workers = cap;
-  /* Debug preparation is light (no optimizing passes), so serial emission
-     dominates and more workers only contend for memory: two measured best. */
-  if (!(setting && *setting) && ctx->debug_mode && workers > 2) workers = 2;
   if (workers < 1) workers = 1;
   if (workers > 64) workers = 64;
   if (ir->function_count < 16) return 1;
@@ -15544,38 +15725,89 @@ static BackendContext *ssa_shard_new(const BackendContext *ctx) {
   shard->trace_rows = NULL; shard->trace_row_count = shard->trace_row_capacity = shard->trace_row_mark = 0;
   shard->trace_functions = NULL; shard->trace_function_count = shard->trace_function_capacity = 0;
   shard->trace_names = NULL; shard->trace_names_size = shard->trace_names_capacity = 0;
-  shard->dwarf = NULL; shard->dwarf_types = NULL;
+  /* The driver's DWARF pointer stays so code is chosen the same way; only
+     the driver writes through it (ssa_shard_dwarf records instead). */
+  shard->dwarf_types = NULL;
   shard->ssa_prepared = NULL; shard->ssa_prepared_count = 0; shard->ssa_pipeline = NULL; shard->ssa_pool = NULL;
   shard->rv_anchor_count = shard->unwind_frame_count = shard->arm_epilogue_count = 0;
   for (unsigned r = 0; r < RUNTIME_COUNT; ++r) shard->runtime_index[r] = SHARD_RUNTIME_SYMBOL + r;
   shard->shard = pieces;
   /* The per-symbol inputs are the driver's; these outputs are the shard's. */
-  shard->unwind_frames = calloc(ctx->symbol_capacity, sizeof(*shard->unwind_frames));
-  shard->arm_epilogues = calloc(8 * ctx->symbol_capacity, sizeof(*shard->arm_epilogues));
-  if (!shard->unwind_frames || !shard->arm_epilogues) { ssa_shard_free(shard); return NULL; }
+  if (ctx->dwarf) {
+    shard->local_offsets = calloc(ctx->local_capacity, sizeof(*shard->local_offsets));
+    shard->local_scope_begin = calloc(ctx->local_capacity, sizeof(*shard->local_scope_begin));
+    shard->local_scope_end = calloc(ctx->local_capacity, sizeof(*shard->local_scope_end));
+    if (!shard->local_offsets || !shard->local_scope_begin || !shard->local_scope_end) { ssa_shard_free(shard); return NULL; }
+  }
+  if (ctx->rv64 || ctx->rv32) {
+    shard->rv_anchors = calloc(MAX_NODES, sizeof(*shard->rv_anchors));
+    if (!shard->rv_anchors) { ssa_shard_free(shard); return NULL; }
+  }
+  if (ctx->win64 || ctx->winarm64) {
+    shard->unwind_frames = calloc(ctx->symbol_capacity, sizeof(*shard->unwind_frames));
+    if (!shard->unwind_frames) { ssa_shard_free(shard); return NULL; }
+  }
+  if (ctx->winarm64) {
+    shard->arm_epilogues = calloc(8 * ctx->symbol_capacity, sizeof(*shard->arm_epilogues));
+    if (!shard->arm_epilogues) { ssa_shard_free(shard); return NULL; }
+  }
   return shard;
 }
 static void ssa_shard_free(BackendContext *shard) {
   if (!shard) return;
   free(shard->text.data); free(shard->rodata.data); free(shard->relocations);
-  free(shard->shard->pieces); free(shard->shard->bytes); free(shard->shard);
-  free(shard->unwind_frames); free(shard->arm_epilogues);
+  free(shard->shard->pieces); free(shard->shard->bytes); free(shard->shard->rows); free(shard->shard->epilogues);
+  free(shard->shard);
+  free(shard->local_offsets); free(shard->local_scope_begin); free(shard->local_scope_end); free(shard->rv_anchors);
+  free(shard->unwind_frames); free(shard->arm_epilogues); free(shard->trace_rows);
   free(shard);
 }
-/* Prepares live functions on worker threads, at most `window` ahead of
-   emission, which consumes them in function order on the calling thread. */
+typedef struct SsaDispatch {
+  size_t place;
+  uint32_t weight;
+} SsaDispatch;
+static int ssa_dispatch_order(const void *x, const void *y) {
+  const SsaDispatch *a = x, *b = y;
+  if (a->weight != b->weight) return a->weight > b->weight ? -1 : 1;
+  return a->place < b->place ? -1 : a->place > b->place ? 1 : 0;
+}
+static uint32_t ssa_function_weight(const DynIrProgram *ir, const DynIrFunction *f) {
+  uint32_t w = f->body_count + f->local_count * 2;
+  if ((uint64_t)f->body_start + f->body_count > ir->child_count) return w;
+  for (uint32_t k = 0; k < f->body_count; ++k) {
+    uint32_t sid = ir->children[f->body_start + k];
+    if (sid >= ir->statement_count) continue;
+    const DynIrStmt *st = &ir->statements[sid];
+    w += st->body_count * 2 + st->else_count * 2 + st->case_arm_count * 6;
+  }
+  return w;
+}
+/* Prepares live functions on worker threads. With shards enabled, workers
+   steal functions dynamically largest-first without locking and release each
+   SsaPrepared right after emission. Without shards, workers stay at most
+   `window` ahead of serial emission. */
 typedef struct SsaPipeline {
   BackendContext *ctx;
   const DynSource *source;
   const DynIrProgram *ir;
   size_t *functions, count; /* function indexes in emission order */
   size_t *position;          /* by function index: place in functions, or SIZE_MAX */
-  bool *ready;               /* by place */
+  size_t *dispatch;          /* sharded mode: heavy functions first, then emission order */
+  size_t heavy_count;        /* prefix of dispatch that runs unthrottled */
+  SsaEmitted **emitted;      /* sharded mode: by place, owned until merged */
+  atomic_bool *ready;        /* by place */
   size_t consumed, window;
-  unsigned workers; /* worker w prepares places w, w + workers, ... */
+  unsigned workers;
+  bool sharded;
   bool stop;
+  atomic_bool stop_flag;
+  atomic_size_t next_job;
+  atomic_size_t waiting_place;
+  atomic_size_t consumed_atomic;
+  atomic_size_t throttled;
   pthread_mutex_t lock;
   pthread_cond_t changed;
+  pthread_cond_t throttle_cond;
   pthread_t threads[64]; unsigned started;
   struct SsaWorker { struct SsaPipeline *pipeline; unsigned id; } starts[64];
   unsigned pointer_bits;
@@ -15585,9 +15817,7 @@ typedef struct SsaPipeline {
   /* Per worker, when workers also emit: its shard of the context. */
   BackendContext *shards[64];
 } SsaPipeline;
-static void *ssa_pipeline_worker(void *argument) {
-  const struct SsaWorker *start = argument;
-  SsaPipeline *pipeline = start->pipeline;
+static void ssa_pipeline_work(SsaPipeline *pipeline, unsigned id, unsigned worker_count) {
   SsaPool pool = {0};
   backend_pointer_bits = pipeline->pointer_bits;
   backend_rv_variadic = false;
@@ -15595,8 +15825,48 @@ static void *ssa_pipeline_worker(void *argument) {
   layout_program = pipeline->layout_program;
   layout_structs = pipeline->layout_structs;
   layout_offsets = pipeline->layout_offsets;
+  if (pipeline->sharded) {
+    BackendContext *shard = pipeline->shards[id];
+    SsaPrepared *p = malloc(sizeof(*p));
+    for (;;) {
+      if (atomic_load_explicit(&pipeline->stop_flag, memory_order_relaxed)) break;
+      size_t slot = atomic_fetch_add_explicit(&pipeline->next_job, 1, memory_order_relaxed);
+      if (slot >= pipeline->count) break;
+      size_t place = pipeline->dispatch[slot];
+      if (slot >= pipeline->heavy_count &&
+          place >= atomic_load_explicit(&pipeline->consumed_atomic, memory_order_acquire) + pipeline->window) {
+        pthread_mutex_lock(&pipeline->lock);
+        atomic_fetch_add_explicit(&pipeline->throttled, 1, memory_order_relaxed);
+        atomic_thread_fence(memory_order_seq_cst);
+        while (!atomic_load_explicit(&pipeline->stop_flag, memory_order_relaxed) &&
+               place >= atomic_load_explicit(&pipeline->consumed_atomic, memory_order_acquire) + pipeline->window)
+          pthread_cond_wait(&pipeline->throttle_cond, &pipeline->lock);
+        atomic_fetch_sub_explicit(&pipeline->throttled, 1, memory_order_relaxed);
+        pthread_mutex_unlock(&pipeline->lock);
+        if (atomic_load_explicit(&pipeline->stop_flag, memory_order_relaxed)) break;
+      }
+      size_t index = pipeline->functions[place];
+      SsaEmitted *m = NULL;
+      if (p) {
+        ssa_prepare(p, pipeline->ctx, pipeline->source, pipeline->ir, &pipeline->ir->functions[index], true, &pool);
+        ssa_shard_emit(shard, pipeline->source, pipeline->ir, &pipeline->ir->functions[index], p, &pool);
+        m = p->emitted;
+      }
+      pipeline->emitted[place] = m;
+      atomic_store_explicit(&pipeline->ready[place], true, memory_order_release);
+      atomic_thread_fence(memory_order_seq_cst);
+      if (atomic_load_explicit(&pipeline->waiting_place, memory_order_relaxed) == place) {
+        pthread_mutex_lock(&pipeline->lock);
+        pthread_cond_signal(&pipeline->changed);
+        pthread_mutex_unlock(&pipeline->lock);
+      }
+    }
+    free(p);
+    ssa_pool_drain(&pool);
+    return;
+  }
   pthread_mutex_lock(&pipeline->lock);
-  for (size_t place = start->id;; place += pipeline->workers) {
+  for (size_t place = id;; place += worker_count) {
     while (!pipeline->stop && place < pipeline->count && place >= pipeline->consumed + pipeline->window)
       pthread_cond_wait(&pipeline->changed, &pipeline->lock);
     if (pipeline->stop || place >= pipeline->count) break;
@@ -15606,16 +15876,27 @@ static void *ssa_pipeline_worker(void *argument) {
        so only the window's worth is live at once. */
     SsaPrepared *p = malloc(sizeof(*p));
     if (p) ssa_prepare(p, pipeline->ctx, pipeline->source, pipeline->ir, &pipeline->ir->functions[index], true, &pool);
-    if (p && pipeline->shards[start->id])
-      ssa_shard_emit(pipeline->shards[start->id], pipeline->source, pipeline->ir, &pipeline->ir->functions[index], p, &pool);
     pthread_mutex_lock(&pipeline->lock);
     pipeline->ctx->ssa_prepared[index] = p;
-    pipeline->ready[place] = true;
+    atomic_store_explicit(&pipeline->ready[place], true, memory_order_release);
     pthread_cond_broadcast(&pipeline->changed);
   }
   pthread_mutex_unlock(&pipeline->lock);
   ssa_pool_drain(&pool);
+}
+static void *ssa_pipeline_worker(void *argument) {
+  const struct SsaWorker *start = argument;
+  ssa_pipeline_work(start->pipeline, start->id, start->pipeline->workers);
   return NULL;
+}
+static void ssa_pipeline_signal_stop(SsaPipeline *pipeline) {
+  if (!pipeline) return;
+  atomic_store_explicit(&pipeline->stop_flag, true, memory_order_relaxed);
+  pthread_mutex_lock(&pipeline->lock);
+  pipeline->stop = true;
+  pthread_cond_broadcast(&pipeline->changed);
+  pthread_cond_broadcast(&pipeline->throttle_cond);
+  pthread_mutex_unlock(&pipeline->lock);
 }
 static void ssa_pipeline_stop(BackendContext *ctx) {
   if (ctx->ssa_pool) {
@@ -15625,49 +15906,65 @@ static void ssa_pipeline_stop(BackendContext *ctx) {
   }
   SsaPipeline *pipeline = ctx->ssa_pipeline;
   if (!pipeline) return;
+  atomic_store_explicit(&pipeline->stop_flag, true, memory_order_relaxed);
   pthread_mutex_lock(&pipeline->lock);
   pipeline->stop = true;
   pthread_cond_broadcast(&pipeline->changed);
+  pthread_cond_broadcast(&pipeline->throttle_cond);
   pthread_mutex_unlock(&pipeline->lock);
   for (unsigned i = 0; i < pipeline->started; ++i) pthread_join(pipeline->threads[i], NULL);
   /* Whatever emission did not consume. */
   for (size_t i = 0; i < pipeline->count; ++i) {
+    bool ready = atomic_load_explicit(&pipeline->ready[i], memory_order_acquire);
+    if (pipeline->emitted && ready && pipeline->emitted[i]) {
+      ssa_emitted_free(pipeline->emitted[i]);
+      pipeline->emitted[i] = NULL;
+    }
     SsaPrepared *p = ctx->ssa_prepared[pipeline->functions[i]];
     if (!p) continue;
-    if (pipeline->ready[i] && !p->used) ssa_prepared_free(p);
-    if (pipeline->ready[i]) ssa_emitted_free(p->emitted);
+    if (ready && !p->used) ssa_prepared_free(p);
+    if (ready) ssa_emitted_free(p->emitted);
     free(p);
     ctx->ssa_prepared[pipeline->functions[i]] = NULL;
   }
   pthread_mutex_destroy(&pipeline->lock);
   pthread_cond_destroy(&pipeline->changed);
+  pthread_cond_destroy(&pipeline->throttle_cond);
   for (unsigned i = 0; i < 64; ++i) ssa_shard_free(pipeline->shards[i]);
-  free(pipeline->functions); free(pipeline->position); free(pipeline->ready);
+  free(pipeline->functions); free(pipeline->position); free(pipeline->dispatch); free(pipeline->emitted); free(pipeline->ready);
   free(pipeline);
   ctx->ssa_pipeline = NULL;
   free(ctx->ssa_prepared); free(ctx->literal_canonical);
   ctx->ssa_prepared = NULL; ctx->ssa_prepared_count = 0; ctx->literal_canonical = NULL;
 }
-/* Starts workers for every live concrete function. On any failure the
-   functions are prepared on the calling thread instead, as before. */
-static void ssa_pipeline_start(BackendContext *ctx, const DynSource *source, const DynIrProgram *ir) {
+/* Prepares the pipeline structure without starting threads yet. Returns the
+   worker count if ready for pooled or dedicated threads, or 0 for serial. */
+static unsigned ssa_pipeline_start(BackendContext *ctx, const DynSource *source, const DynIrProgram *ir) {
   /* The emitting thread's pool, for functions it prepares itself. */
   ctx->ssa_pool = calloc(1, sizeof(SsaPool));
   unsigned workers = ssa_parallel_workers(ctx, source, ir);
-  if (workers < 2) return;
+  if (workers < 2) return 0;
   SsaPipeline *pipeline = calloc(1, sizeof(*pipeline));
   ctx->ssa_prepared = calloc(ir->function_count, sizeof(*ctx->ssa_prepared));
-  if (!pipeline || !ctx->ssa_prepared) { free(pipeline); free(ctx->ssa_prepared); ctx->ssa_prepared = NULL; return; }
+  if (!pipeline || !ctx->ssa_prepared) { free(pipeline); free(ctx->ssa_prepared); ctx->ssa_prepared = NULL; return 0; }
   ctx->ssa_prepared_count = ir->function_count;
   *pipeline = (SsaPipeline){.ctx = ctx, .source = source, .ir = ir, .pointer_bits = backend_pointer_bits,
                             .layout_program = layout_program, .layout_structs = layout_structs,
                             .layout_offsets = layout_offsets, .window = 4 * (size_t)workers};
+  atomic_init(&pipeline->stop_flag, false);
+  atomic_init(&pipeline->next_job, 0);
+  atomic_init(&pipeline->waiting_place, SIZE_MAX);
+  atomic_init(&pipeline->consumed_atomic, 0);
+  atomic_init(&pipeline->throttled, 0);
   pipeline->functions = malloc(ir->function_count * sizeof(size_t));
   pipeline->position = malloc(ir->function_count * sizeof(size_t));
-  pipeline->ready = calloc(ir->function_count, sizeof(bool));
+  pipeline->ready = calloc(ir->function_count, sizeof(*pipeline->ready));
   bool ok = pipeline->functions && pipeline->position && pipeline->ready && ssa_literal_canonical(ctx, ir) &&
             !pthread_mutex_init(&pipeline->lock, NULL);
   if (ok && pthread_cond_init(&pipeline->changed, NULL)) { pthread_mutex_destroy(&pipeline->lock); ok = false; }
+  if (ok && pthread_cond_init(&pipeline->throttle_cond, NULL)) {
+    pthread_cond_destroy(&pipeline->changed); pthread_mutex_destroy(&pipeline->lock); ok = false;
+  }
 
   for (size_t i = 0; ok && i < ir->function_count; ++i) {
     pipeline->position[i] = SIZE_MAX;
@@ -15676,39 +15973,128 @@ static void ssa_pipeline_start(BackendContext *ctx, const DynSource *source, con
     pipeline->position[i] = pipeline->count;
     pipeline->functions[pipeline->count++] = i;
   }
+  for (size_t i = 0; ok && i < pipeline->count; ++i) atomic_init(&pipeline->ready[i], false);
   if (!ok) {
     free(ctx->ssa_prepared); free(ctx->literal_canonical);
     ctx->ssa_prepared = NULL; ctx->ssa_prepared_count = 0; ctx->literal_canonical = NULL;
     free(pipeline->functions); free(pipeline->position); free(pipeline->ready); free(pipeline);
-    return;
+    return 0;
   }
   ctx->ssa_pipeline = pipeline;
   pipeline->workers = workers;
-  if (ssa_shards_enabled(ctx))
+  if (ssa_shards_enabled(ctx)) {
+    bool shards_ok = true;
     for (unsigned w = 0; w < workers; ++w)
       if (!(pipeline->shards[w] = ssa_shard_new(ctx))) {
         for (unsigned k = 0; k < w; ++k) { ssa_shard_free(pipeline->shards[k]); pipeline->shards[k] = NULL; }
+        shards_ok = false;
         break;
       }
+    if (shards_ok && pipeline->count) {
+      SsaDispatch *order = malloc(pipeline->count * sizeof(*order));
+      bool *is_heavy = calloc(pipeline->count, sizeof(bool));
+      pipeline->dispatch = malloc(pipeline->count * sizeof(size_t));
+      pipeline->emitted = calloc(pipeline->count, sizeof(*pipeline->emitted));
+      if (order && is_heavy && pipeline->dispatch && pipeline->emitted) {
+        for (size_t i = 0; i < pipeline->count; ++i)
+          order[i] = (SsaDispatch){i, ssa_function_weight(ir, &ir->functions[pipeline->functions[i]])};
+        qsort(order, pipeline->count, sizeof(*order), ssa_dispatch_order);
+        size_t max_heavy = pipeline->count < 128 ? pipeline->count : 128;
+        size_t heavy = 0;
+        while (heavy < max_heavy && order[heavy].weight >= 64) {
+          pipeline->dispatch[heavy] = order[heavy].place;
+          is_heavy[order[heavy].place] = true;
+          ++heavy;
+        }
+        pipeline->heavy_count = heavy;
+        size_t at = heavy;
+        for (size_t i = 0; i < pipeline->count; ++i)
+          if (!is_heavy[i]) pipeline->dispatch[at++] = i;
+        pipeline->window = 4 * (size_t)workers;
+        pipeline->sharded = true;
+      } else {
+        free(pipeline->dispatch);
+        free(pipeline->emitted);
+        pipeline->dispatch = NULL;
+        pipeline->emitted = NULL;
+        for (unsigned w = 0; w < workers; ++w) { ssa_shard_free(pipeline->shards[w]); pipeline->shards[w] = NULL; }
+      }
+      free(is_heavy);
+      free(order);
+    }
+  }
+  return workers;
+}
+typedef bool (*SsaDriverLoopFn)(void *arg);
+typedef struct {
+  BackendContext *ctx;
+  SsaDriverLoopFn drive;
+  void *arg;
+  bool ok;
+} SsaPoolRun;
+static void ssa_pipeline_pool_fn(void *raw, unsigned id, unsigned total) {
+  SsaPoolRun *run = raw;
+  if (id > 0) {
+    ssa_pipeline_work(run->ctx->ssa_pipeline, id - 1, total - 1);
+    return;
+  }
+  if (total < 2) {
+    /* Pool was busy (reentrant emission): drop pipeline and prepare serially. */
+    SsaPool *saved = run->ctx->ssa_pool;
+    run->ctx->ssa_pool = NULL;
+    ssa_pipeline_stop(run->ctx);
+    run->ctx->ssa_pool = saved;
+  }
+  run->ok = run->drive(run->arg);
+  if (total >= 2) ssa_pipeline_signal_stop(run->ctx->ssa_pipeline);
+}
+static bool ssa_pipeline_run(BackendContext *ctx, const DynSource *source, const DynIrProgram *ir,
+                             SsaDriverLoopFn drive, void *arg) {
+  unsigned workers = ssa_pipeline_start(ctx, source, ir);
+  if (workers < 2) return drive(arg);
+  if (workers <= 16) {
+    SsaPoolRun run = {.ctx = ctx, .drive = drive, .arg = arg, .ok = false};
+    dyn_pool_run(ssa_pipeline_pool_fn, &run, workers + 1);
+    return run.ok;
+  }
+  SsaPipeline *pipeline = ctx->ssa_pipeline;
   for (; pipeline->started < workers; ++pipeline->started) {
     pipeline->starts[pipeline->started] = (struct SsaWorker){pipeline, pipeline->started};
     if (pthread_create(&pipeline->threads[pipeline->started], NULL, ssa_pipeline_worker, &pipeline->starts[pipeline->started])) break;
   }
-  /* Each worker owns a fixed share; without all of them, prepare here. */
-  if (pipeline->started < workers) {
+  if (pipeline->started < workers && (!pipeline->sharded || !pipeline->started)) {
     SsaPool *pool = ctx->ssa_pool;
     ctx->ssa_pool = NULL;
     ssa_pipeline_stop(ctx);
     ctx->ssa_pool = pool;
   }
+  return drive(arg);
+}
+static SsaEmitted *ssa_pipeline_emitted(BackendContext *ctx, size_t index) {
+  SsaPipeline *pipeline = ctx->ssa_pipeline;
+  if (!pipeline || !pipeline->sharded || index >= ctx->ssa_prepared_count || pipeline->position[index] == SIZE_MAX)
+    return NULL;
+  return pipeline->emitted[pipeline->position[index]];
 }
 /* Waits until function `index` is prepared, if it is in the pipeline. */
 static void ssa_pipeline_wait(BackendContext *ctx, size_t index) {
   SsaPipeline *pipeline = ctx->ssa_pipeline;
   if (!pipeline || index >= ctx->ssa_prepared_count || pipeline->position[index] == SIZE_MAX) return;
   size_t place = pipeline->position[index];
+  if (pipeline->sharded) {
+    if (atomic_load_explicit(&pipeline->ready[place], memory_order_acquire)) return;
+    pthread_mutex_lock(&pipeline->lock);
+    atomic_store_explicit(&pipeline->waiting_place, place, memory_order_relaxed);
+    atomic_thread_fence(memory_order_seq_cst);
+    while (!atomic_load_explicit(&pipeline->ready[place], memory_order_acquire))
+      pthread_cond_wait(&pipeline->changed, &pipeline->lock);
+    atomic_store_explicit(&pipeline->waiting_place, SIZE_MAX, memory_order_relaxed);
+    pthread_mutex_unlock(&pipeline->lock);
+    return;
+  }
   pthread_mutex_lock(&pipeline->lock);
-  while (!pipeline->ready[place]) pthread_cond_wait(&pipeline->changed, &pipeline->lock);
+  while (!atomic_load_explicit(&pipeline->ready[place], memory_order_acquire))
+    pthread_cond_wait(&pipeline->changed, &pipeline->lock);
   pthread_mutex_unlock(&pipeline->lock);
 }
 /* Emission of function `index` is over: release its preparation and let
@@ -15716,6 +16102,19 @@ static void ssa_pipeline_wait(BackendContext *ctx, size_t index) {
 static void ssa_pipeline_done(BackendContext *ctx, size_t index) {
   SsaPipeline *pipeline = ctx->ssa_pipeline;
   if (!pipeline || index >= ctx->ssa_prepared_count || pipeline->position[index] == SIZE_MAX) return;
+  if (pipeline->sharded) {
+    size_t place = pipeline->position[index];
+    ssa_emitted_free(pipeline->emitted[place]);
+    pipeline->emitted[place] = NULL;
+    atomic_store_explicit(&pipeline->consumed_atomic, place + 1, memory_order_release);
+    atomic_thread_fence(memory_order_seq_cst);
+    if (atomic_load_explicit(&pipeline->throttled, memory_order_relaxed) > 0) {
+      pthread_mutex_lock(&pipeline->lock);
+      pthread_cond_broadcast(&pipeline->throttle_cond);
+      pthread_mutex_unlock(&pipeline->lock);
+    }
+    return;
+  }
   SsaPrepared *p = ctx->ssa_prepared[index];
   if (p && !p->used) ssa_prepared_free(p);
   if (p) ssa_emitted_free(p->emitted);

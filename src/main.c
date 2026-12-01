@@ -1288,12 +1288,17 @@ static int execute_command(DynOptions *options, const char *compiler) {
   }
   // Run reuses native objects, but never persists its temporary executable.
   bool cacheable = strcmp(context.target->arch, "wasm32") && !options->shared && !options->no_link && !options->emit_object && !options->emit_asm;
-  if (cacheable && !options->no_cache) options->compiler_hash = dyn_cache_file_hash(compiler);
+  if (cacheable && !options->no_cache) {
+    options->compiler_hash = dyn_cache_file_hash(compiler);
+    if (!run) options->build_cache_key = dyn_cache_build_key(&sources, options, compiler);
+  }
   if (!run && cacheable && dyn_cache_hit(&sources, options, compiler, output)) {
     if (!options->quiet) printf("cached %s\n", output);
+#if DYN_SANITIZED
     dyn_sources_free(&sources);
     free(main_path);
     free(base);
+#endif
     return 0;
   }
   char object[4096], assembly[4096];
@@ -1339,6 +1344,7 @@ static int execute_command(DynOptions *options, const char *compiler) {
                              &used, &used_count)) {
       options->optimization.linked_symbols = used;
       options->optimization.linked_symbol_count = used_count;
+      if (used_count) options->build_cache_key = 0;
       used = NULL;
       used_count = 0;
     }
@@ -1346,6 +1352,8 @@ static int execute_command(DynOptions *options, const char *compiler) {
     dyn_link_elf_names_free(used, used_count);
   }
   /* Native objects depend on source and code-generation options, not link inputs or output names. Reuse them when relinking or running again. */
+  if (cacheable && !options->no_cache)
+    options->codegen_cache_key = dyn_cache_codegen_key(&sources, options, compiler);
   bool restored = cacheable && dyn_object_cache_restore(&sources, options, compiler, output, object);
   if (restored && options->verbose) fprintf(stderr, "cached native object\n");
   if (!restored) {

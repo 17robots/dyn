@@ -348,8 +348,47 @@ static bool compact_add_enum_variants(const DynSource *s, DynAstProgram *a,
   }
   return true;
 }
+/* Large global initializers lowered ahead on worker threads (see
+   global_runs_start), merged where the loop below reaches them. */
+typedef struct GlobalRuns GlobalRuns;
+static void global_runs_start(GlobalRuns **runs, const DynSource *s, DynAstProgram *a);
+static DynExprId global_initializer(GlobalRuns *runs, CompactNode init, const DynSource *s, DynAstProgram *a,
+                                    unsigned *errors);
+static void global_runs_free(GlobalRuns *runs);
+static bool compact_add_globals_with(const DynSource *s, DynAstProgram *a, unsigned *errors, DynNameIndex *globals,
+                                     GlobalRuns *runs);
 static bool compact_add_globals(const DynSource *s, DynAstProgram *a,
                         unsigned *errors, DynNameIndex *globals) {
+  GlobalRuns *runs = NULL;
+  global_runs_start(&runs, s, a);
+  bool ok = compact_add_globals_with(s, a, errors, globals, runs);
+  global_runs_free(runs);
+  return ok;
+}
+#ifndef _WIN32
+/* The parts of declaration wrapper that make a global: false when it is
+   none. */
+static bool compact_global_parts(CompactNode wrapper, CompactNode *v, CompactNode *tq, CompactNode *init,
+                                 bool *foreign, bool *is_const) {
+  CompactNode d = compact_first(wrapper);
+  *foreign = !(compact_kind(d) != SRC_EXTERN_VARIABLE);
+  *is_const = !(compact_kind(d) != SRC_CONST);
+  *v = *is_const ? compact_child(d, 0) : d;
+  *tq = *init = (CompactNode){0};
+  if ((compact_kind(*v) != SRC_VARIABLE) && !*foreign) return false;
+  if (*foreign) return true;
+  for (CompactNode c = compact_child(*v, 1); !compact_null(c); c = compact_next(c)) {
+    uint16_t ck = compact_kind(c);
+    if (ck == SRC_QUALIFIER || ck == EXP_TYPE)
+      *tq = c;
+    else if ((ck != EXP_NAME || compact_flag(c, EXP_PRIMARY)))
+      *init = c;
+  }
+  return true;
+}
+#endif
+static bool compact_add_globals_with(const DynSource *s, DynAstProgram *a, unsigned *errors, DynNameIndex *globals,
+                                     GlobalRuns *runs) {
   for (uint32_t i = 0; i < a->compact_declaration_count && dyn_work_step(&s->context, 1); ++i) {
     CompactNode wrapper = compact_declaration(a, i);
     bool is_public = compact_flag(wrapper, EXP_PUBLIC);
@@ -404,7 +443,7 @@ static bool compact_add_globals(const DynSource *s, DynAstProgram *a,
         .link_name = link,
         .type = type,
         .initializer = foreign || compact_null(init) ? DYN_NO_EXPR
-                                             : compact_expr(init, s, a, errors),
+                                             : global_initializer(runs, init, s, a, errors),
         .is_const = is_const,
         .foreign = foreign,
         .is_public = is_public,
@@ -640,6 +679,7 @@ typedef struct {
   unsigned errors;
   BodyJob *jobs;
   size_t count;
+  bool expression; /* one global initializer: jobs[0].block is the expression, .start its id */
 } BodyRun;
 static void body_silent(const char *severity, const char *path, unsigned line, unsigned column,
                         unsigned end_line, unsigned end_column, const char *message, void *data) {
@@ -691,7 +731,22 @@ static void body_run_close(BodyRun *r, const BodyBase *base) {
   free(w->arrays); free(w->slices); free(w->fn_types); free(w->fn_type_params);
   free(r->jobs);
 }
+/* Whether lowering n could create a generic, union or fallible instance,
+   which only the shared program may do. */
+static bool compact_names_instance(CompactNode n, unsigned depth) {
+  uint16_t k = compact_kind(n);
+  if (depth > 1024 || k == EXP_GENERIC_TYPE || k == EXP_UNION_TYPE || k == EXP_FALLIBLE_TYPE) return true;
+  for (CompactNode c = compact_first(n); !compact_null(c); c = compact_next(c))
+    if (compact_names_instance(c, depth + 1)) return true;
+  return false;
+}
 static void body_run(BodyRun *r) {
+  if (r->expression) {
+    /* Not clean: the loop lowers it in order instead. */
+    if (compact_names_instance(r->jobs[0].block, 0)) ++r->errors;
+    else r->jobs[0].start = compact_expr(r->jobs[0].block, &r->source, &r->w, &r->errors);
+    return;
+  }
   for (size_t i = 0; i < r->count; ++i)
     compact_block(r->jobs[i].block, &r->source, &r->w, &r->errors, 0, &r->jobs[i].start, &r->jobs[i].count);
 }
@@ -891,11 +946,13 @@ static bool body_merge(DynAstProgram *a, BodyRun *r, const BodyBase *b) {
   for (size_t k = 0; k < nstr; ++k) a->strings[a->string_count++] = w->strings[b->strings + k];
   w->string_count = b->strings; /* ownership moved */
   a->loop_count += w->loop_count - b->loops;
-  for (size_t k = 0; k < r->count; ++k) {
-    DynAstFn *fn = &a->functions[r->jobs[k].function];
-    fn->body_start = BODY_SHIFT(r->jobs[k].start, bc, dc);
-    fn->body_count = r->jobs[k].count;
-  }
+  if (r->expression) r->jobs[0].start = BODY_SHIFT(r->jobs[0].start, be, de);
+  else
+    for (size_t k = 0; k < r->count; ++k) {
+      DynAstFn *fn = &a->functions[r->jobs[k].function];
+      fn->body_start = BODY_SHIFT(r->jobs[k].start, bc, dc);
+      fn->body_count = r->jobs[k].count;
+    }
 done:
   free(m.pointers); free(m.arrays); free(m.slices); free(m.fn_types);
   return ok;
@@ -907,10 +964,54 @@ static unsigned body_workers(const DynSource *s, size_t jobs) {
 #else
   /* Budgeted analysis charges work in order on one context. */
   if (s->context.work || jobs < 64) return 1;
-  long online = sysconf(_SC_NPROCESSORS_ONLN);
-  return online < 2 ? 1 : online > 4 ? 4 : (unsigned)online;
+  unsigned online = dyn_pool_online();
+  return online < 2 ? 1 : online > 4 ? 4 : online;
 #endif
 }
+#ifndef _WIN32
+typedef struct {
+  BodyPool *pool;
+  DynAstProgram *a;
+  BodyRun *runs;
+  const BodyBase *base;
+  size_t used;
+  bool merged;
+} BodyParallelTask;
+static void body_parallel_fn(void *raw, unsigned id, unsigned total) {
+  BodyParallelTask *task = raw;
+  if (total == 1) {
+    body_worker(task->pool);
+    for (size_t r = 0; r < task->used && task->merged; ++r) {
+      bool clean = !task->runs[r].errors && !task->runs[r].w.allocation_failed &&
+                   !task->runs[r].w.type_capacity_exceeded && !task->runs[r].w.invalid_array_extent.end_byte;
+      task->merged = clean && body_merge(task->a, &task->runs[r], task->base);
+      body_run_close(&task->runs[r], task->base);
+      task->runs[r] = (BodyRun){0};
+    }
+    return;
+  }
+  if (id > 0) {
+    body_worker(task->pool);
+    return;
+  }
+  for (size_t r = 0; r < task->used && task->merged; ++r) {
+    pthread_mutex_lock(&task->pool->lock);
+    while (!task->pool->done[r]) pthread_cond_wait(&task->pool->finished, &task->pool->lock);
+    pthread_mutex_unlock(&task->pool->lock);
+    bool clean = !task->runs[r].errors && !task->runs[r].w.allocation_failed &&
+                 !task->runs[r].w.type_capacity_exceeded && !task->runs[r].w.invalid_array_extent.end_byte;
+    task->merged = clean && body_merge(task->a, &task->runs[r], task->base);
+    body_run_close(&task->runs[r], task->base);
+    task->runs[r] = (BodyRun){0};
+  }
+  /* Unmerged runs still finish; the pool hands out no new ones. */
+  atomic_store(&task->pool->next, task->used);
+}
+static void body_worker_pool_fn(void *raw, unsigned id, unsigned total) {
+  (void)id; (void)total;
+  body_worker(raw);
+}
+#endif
 /* Lowers jobs on worker threads into the program; false leaves it unchanged
    so the caller lowers serially, which also reports diagnostics in order. */
 static bool body_parallel(const DynSource *s, DynAstProgram *a, BodyJob *jobs, size_t count, unsigned workers) {
@@ -952,40 +1053,25 @@ static bool body_parallel(const DynSource *s, DynAstProgram *a, BodyJob *jobs, s
   BodyPool pool = {.runs = runs, .count = used, .done = calloc(used ? used : 1, sizeof(bool))};
   atomic_init(&pool.next, 0);
   bool merged = ok && pool.done;
-  bool clean = merged;
 #ifndef _WIN32
-  pthread_t threads[4];
-  unsigned started = 0;
   if (merged) {
     pthread_mutex_init(&pool.lock, NULL);
     pthread_cond_init(&pool.finished, NULL);
-    for (; started < workers; ++started)
-      if (pthread_create(&threads[started], NULL, body_worker, &pool)) break;
-    if (!started) body_worker(&pool);
+    BodyParallelTask task = {.pool = &pool, .a = a, .runs = runs, .base = &base, .used = used, .merged = true};
+    dyn_pool_run(body_parallel_fn, &task, workers + 1);
+    merged = task.merged;
+    pthread_mutex_destroy(&pool.lock);
+    pthread_cond_destroy(&pool.finished);
   }
 #else
-  if (merged) body_worker(&pool);
-#endif
-  for (size_t r = 0; r < used && merged; ++r) {
-#ifndef _WIN32
-    pthread_mutex_lock(&pool.lock);
-    while (!pool.done[r]) pthread_cond_wait(&pool.finished, &pool.lock);
-    pthread_mutex_unlock(&pool.lock);
-#endif
-    clean = !runs[r].errors && !runs[r].w.allocation_failed && !runs[r].w.type_capacity_exceeded &&
-            !runs[r].w.invalid_array_extent.end_byte;
-    merged = clean && body_merge(a, &runs[r], &base);
-    body_run_close(&runs[r], &base);
-    runs[r] = (BodyRun){0};
-  }
-#ifndef _WIN32
-  if (pool.done) {
-    /* Unmerged runs still finish; the pool hands out no new ones. */
-    atomic_store(&pool.next, used);
-    for (unsigned i = 0; i < started; ++i) pthread_join(threads[i], NULL);
-    if (ok) {
-      pthread_mutex_destroy(&pool.lock);
-      pthread_cond_destroy(&pool.finished);
+  if (merged) {
+    body_worker(&pool);
+    for (size_t r = 0; r < used && merged; ++r) {
+      bool clean = !runs[r].errors && !runs[r].w.allocation_failed && !runs[r].w.type_capacity_exceeded &&
+                   !runs[r].w.invalid_array_extent.end_byte;
+      merged = clean && body_merge(a, &runs[r], &base);
+      body_run_close(&runs[r], &base);
+      runs[r] = (BodyRun){0};
     }
   }
 #endif
@@ -1061,6 +1147,123 @@ static void compact_create_found(CompactNode n, const DynSource *s, DynAstProgra
   if (k == EXP_GENERIC_TYPE || k == EXP_UNION_TYPE || k == EXP_FALLIBLE_TYPE) (void)compact_type(n, s, a);
 }
 #endif
+/* Global initializers of at least GLOBAL_RUN_BYTES (generated tables)
+   lower on workers before the globals loop starts, each into a run of
+   its own, from the program as it is then; nothing else changes it until
+   they finish. The loop merges a run where it reaches its global, so ids
+   and types come out as a serial lowering numbers them. A run that would
+   create an instance or report a diagnostic is lowered in order instead. */
+enum { GLOBAL_RUN_BYTES = 4096, GLOBAL_RUN_TOTAL = 64 * 1024 };
+struct GlobalRuns {
+  BodyRun *runs;
+  BodyJob *jobs;
+  size_t count, next;
+  BodyBase base;
+};
+static void global_runs_free(GlobalRuns *g) {
+  if (!g) return;
+  for (size_t i = 0; i < g->count; ++i) {
+    g->runs[i].jobs = NULL; /* the jobs are g's */
+    body_run_close(&g->runs[i], &g->base);
+  }
+  free(g->runs); free(g->jobs); free(g);
+}
+static void global_runs_start(GlobalRuns **out, const DynSource *s, DynAstProgram *a) {
+  *out = NULL;
+#ifdef _WIN32
+  (void)s; (void)a;
+#else
+  unsigned workers = body_workers(s, 64);
+  if (workers < 2) return;
+  size_t count = 0, total = 0;
+  for (uint32_t i = 0; i < a->compact_declaration_count; ++i) {
+    CompactNode v, tq, init;
+    bool foreign, is_const;
+    if (!compact_global_parts(compact_declaration(a, i), &v, &tq, &init, &foreign, &is_const) || foreign ||
+        compact_null(init)) continue;
+    DynSpan span = compact_span(init);
+    if (span.end_byte - span.start_byte < GLOBAL_RUN_BYTES) continue;
+    ++count;
+    total += span.end_byte - span.start_byte;
+  }
+  if (count < 2 || total < GLOBAL_RUN_TOTAL) return;
+  (void)find_struct(a, (DynSpan){0}, s);
+  (void)find_enum(a, (DynSpan){0}, s);
+  (void)find_alias(a, (DynSpan){0}, s);
+  if (a->allocation_failed) return;
+  GlobalRuns *g = calloc(1, sizeof(*g));
+  if (!g) return;
+  g->runs = calloc(count, sizeof(*g->runs));
+  g->jobs = calloc(count, sizeof(*g->jobs));
+  g->base = (BodyBase){0, 0, 0, 0, 0, 0, 0, a->pointer_count, a->array_count, a->slice_count,
+                       a->fn_type_count, a->fn_type_param_count, a->loop_count};
+  bool ok = g->runs && g->jobs;
+  for (uint32_t i = 0; ok && i < a->compact_declaration_count; ++i) {
+    CompactNode v, tq, init;
+    bool foreign, is_const;
+    if (!compact_global_parts(compact_declaration(a, i), &v, &tq, &init, &foreign, &is_const) || foreign ||
+        compact_null(init)) continue;
+    DynSpan span = compact_span(init);
+    if (span.end_byte - span.start_byte < GLOBAL_RUN_BYTES) continue;
+    BodyRun *r = &g->runs[g->count];
+    g->jobs[g->count] = (BodyJob){UINT32_MAX, init, DYN_NO_EXPR, 0};
+    r->jobs = &g->jobs[g->count];
+    r->count = 1;
+    r->expression = true;
+    ++g->count;
+    ok = body_run_open(r, a, s);
+  }
+  BodyPool pool = {.runs = g->runs, .count = g->count, .done = ok ? calloc(g->count, sizeof(bool)) : NULL};
+  ok = ok && pool.done && !pthread_mutex_init(&pool.lock, NULL);
+  if (ok && pthread_cond_init(&pool.finished, NULL)) {
+    pthread_mutex_destroy(&pool.lock);
+    ok = false;
+  }
+  if (ok) {
+    atomic_init(&pool.next, 0);
+    dyn_pool_run(body_worker_pool_fn, &pool, workers > 8 ? 8 : workers);
+    pthread_mutex_destroy(&pool.lock);
+    pthread_cond_destroy(&pool.finished);
+  }
+  free(pool.done);
+  if (!ok) {
+    global_runs_free(g);
+    return;
+  }
+  *out = g;
+#endif
+}
+static DynExprId global_initializer(GlobalRuns *g, CompactNode init, const DynSource *s, DynAstProgram *a,
+                                    unsigned *errors) {
+  for (size_t i = g ? g->next : 0; g && i < g->count; ++i) {
+    if (g->jobs[i].block.tree != init.tree || g->jobs[i].block.id != init.id) continue;
+    g->next = i + 1;
+    BodyRun *r = &g->runs[i];
+    bool clean = !r->errors && !r->w.allocation_failed && !r->w.type_capacity_exceeded &&
+                 !r->w.invalid_array_extent.end_byte;
+    if (!clean) break;
+    if (!body_merge(a, r, &g->base)) return DYN_NO_EXPR;
+    return r->jobs[0].start;
+  }
+  return compact_expr(init, s, a, errors);
+}
+#ifndef _WIN32
+typedef struct {
+  const DynSource *s;
+  DynAstProgram *a;
+  const BodyJob *jobs;
+  size_t count;
+  InstanceScan scans[8];
+  unsigned active;
+} InstanceScanTask;
+static void instance_scan_pool_fn(void *raw, unsigned id, unsigned total) {
+  InstanceScanTask *task = raw;
+  if (id == 0) task->active = total;
+  task->scans[id] = (InstanceScan){.s = task->s, .a = task->a, .jobs = task->jobs,
+                                   .begin = task->count * id / total, .end = task->count * (id + 1) / total};
+  instance_scan(&task->scans[id]);
+}
+#endif
 /* Creates every instance the bodies name; false means the parallel scan
    could not run and the caller walks serially. */
 static bool compact_create_instances_parallel(const BodyJob *jobs, size_t count, unsigned workers,
@@ -1073,25 +1276,14 @@ static bool compact_create_instances_parallel(const BodyJob *jobs, size_t count,
   /* Build the name indexes now so the scan only reads them. */
   (void)find_struct(a, (DynSpan){0}, s);
   if (a->allocation_failed) return false;
-  InstanceScan scans[4] = {0};
-  pthread_t threads[4];
-  bool started[4] = {0};
-  if (workers > 4) workers = 4;
-  for (unsigned i = 0; i < workers; ++i) {
-    scans[i] = (InstanceScan){.s = s, .a = a, .jobs = jobs, .begin = count * i / workers,
-                              .end = count * (i + 1) / workers};
-    started[i] = i && !pthread_create(&threads[i], NULL, instance_scan, &scans[i]);
-  }
-  for (unsigned i = 0; i < workers; ++i)
-    if (!started[i]) instance_scan(&scans[i]);
+  if (workers > 8) workers = 8;
+  InstanceScanTask task = {.s = s, .a = a, .jobs = jobs, .count = count};
+  dyn_pool_run(instance_scan_pool_fn, &task, workers);
   bool ok = true;
-  for (unsigned i = 0; i < workers; ++i) {
-    if (started[i]) pthread_join(threads[i], NULL);
-    ok = ok && !scans[i].failed;
-  }
-  for (unsigned i = 0; ok && i < workers; ++i)
-    for (size_t k = 0; k < scans[i].count; ++k) compact_create_found(scans[i].found[k], s, a);
-  for (unsigned i = 0; i < workers; ++i) free(scans[i].found);
+  for (unsigned i = 0; i < task.active; ++i) ok = ok && !task.scans[i].failed;
+  for (unsigned i = 0; ok && i < task.active; ++i)
+    for (size_t k = 0; k < task.scans[i].count; ++k) compact_create_found(task.scans[i].found[k], s, a);
+  for (unsigned i = 0; i < task.active; ++i) free(task.scans[i].found);
   return ok;
 #endif
 }
@@ -1108,57 +1300,231 @@ static bool lazy_text_in_library(const DynSource *s, DynSpan span) {
   dyn_source_position(s, span.start_byte, &path, &text, &length, &at);
   return path && dyn_path_in_library(path);
 }
-static void lazy_scan(const DynSource *s, DynAstProgram *a, DynNameIndex *index, DynSpan span,
-                      bool *reachable, uint32_t *queue, size_t *count) {
-  size_t i = span.start_byte;
-  while (i < span.end_byte) {
-    unsigned char c = (unsigned char)s->text[i];
-    if (!(c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) {
-      ++i;
-      continue;
-    }
-    size_t start = i;
-    while (i < span.end_byte) {
-      c = (unsigned char)s->text[i];
-      if (!(c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))) break;
-      ++i;
-    }
-    uint32_t id = find_function(index, a, (DynSpan){.start_byte = (uint32_t)start, .end_byte = (uint32_t)i}, s);
-    if (id != UINT32_MAX && !reachable[id]) {
-      reachable[id] = true;
-      queue[(*count)++] = id;
+/* L1-resident bloom filter of function names: rejects non-function words
+   (keywords, locals, fields, types) before touching the full name index. */
+enum { LAZY_FILTER_BITS = 1u << 18, LAZY_FILTER_WORDS = LAZY_FILTER_BITS / 64 };
+typedef struct {
+  uint64_t bits[LAZY_FILTER_WORDS];
+} LazyFilter;
+static inline void lazy_filter_add(LazyFilter *f, const char *text, size_t length) {
+  uint64_t h = ast_bytes_hash(text, length);
+  uint32_t b1 = (uint32_t)(h & (LAZY_FILTER_BITS - 1));
+  uint32_t b2 = (uint32_t)((h >> 22) & (LAZY_FILTER_BITS - 1));
+  f->bits[b1 >> 6] |= UINT64_C(1) << (b1 & 63);
+  f->bits[b2 >> 6] |= UINT64_C(1) << (b2 & 63);
+}
+static inline bool lazy_filter_may_have(const LazyFilter *f, const char *text, size_t length) {
+  uint64_t h = ast_bytes_hash(text, length);
+  uint32_t b1 = (uint32_t)(h & (LAZY_FILTER_BITS - 1));
+  if (!(f->bits[b1 >> 6] & (UINT64_C(1) << (b1 & 63)))) return false;
+  uint32_t b2 = (uint32_t)((h >> 22) & (LAZY_FILTER_BITS - 1));
+  return (f->bits[b2 >> 6] & (UINT64_C(1) << (b2 & 63))) != 0;
+}
+/* 0 = separator, 1 = digit, 2 = identifier start/continuation. */
+static const uint8_t lazy_char_class[256] = {
+    ['0'] = 1, ['1'] = 1, ['2'] = 1, ['3'] = 1, ['4'] = 1, ['5'] = 1, ['6'] = 1, ['7'] = 1, ['8'] = 1, ['9'] = 1,
+    ['_'] = 2,
+    ['A'] = 2, ['B'] = 2, ['C'] = 2, ['D'] = 2, ['E'] = 2, ['F'] = 2, ['G'] = 2, ['H'] = 2, ['I'] = 2, ['J'] = 2,
+    ['K'] = 2, ['L'] = 2, ['M'] = 2, ['N'] = 2, ['O'] = 2, ['P'] = 2, ['Q'] = 2, ['R'] = 2, ['S'] = 2, ['T'] = 2,
+    ['U'] = 2, ['V'] = 2, ['W'] = 2, ['X'] = 2, ['Y'] = 2, ['Z'] = 2,
+    ['a'] = 2, ['b'] = 2, ['c'] = 2, ['d'] = 2, ['e'] = 2, ['f'] = 2, ['g'] = 2, ['h'] = 2, ['i'] = 2, ['j'] = 2,
+    ['k'] = 2, ['l'] = 2, ['m'] = 2, ['n'] = 2, ['o'] = 2, ['p'] = 2, ['q'] = 2, ['r'] = 2, ['s'] = 2, ['t'] = 2,
+    ['u'] = 2, ['v'] = 2, ['w'] = 2, ['x'] = 2, ['y'] = 2, ['z'] = 2,
+};
+/* Calls found(id) for each word of span that names a function. */
+#define LAZY_WORDS(s, a, index, filter, span, found)                                                      \
+  do {                                                                                                    \
+    const char *text_ = (s)->text;                                                                        \
+    size_t i_ = (span).start_byte, end_ = (span).end_byte;                                                \
+    while (i_ < end_) {                                                                                   \
+      uint8_t cls_ = lazy_char_class[(unsigned char)text_[i_]];                                           \
+      if (!cls_) {                                                                                        \
+        ++i_;                                                                                             \
+        continue;                                                                                         \
+      }                                                                                                   \
+      if (cls_ == 1) {                                                                                    \
+        ++i_;                                                                                             \
+        while (i_ < end_ && lazy_char_class[(unsigned char)text_[i_]]) ++i_;                              \
+        continue;                                                                                         \
+      }                                                                                                   \
+      size_t start_ = i_++;                                                                               \
+      while (i_ < end_ && lazy_char_class[(unsigned char)text_[i_]]) ++i_;                                \
+      if ((filter) && !lazy_filter_may_have((filter), text_ + start_, i_ - start_)) continue;             \
+      uint32_t id_ = find_function(index, a, (DynSpan){.start_byte = (uint32_t)start_, .end_byte = (uint32_t)i_}, s); \
+      if (id_ != UINT32_MAX) found(id_);                                                                  \
+    }                                                                                                     \
+  } while (0)
+static void lazy_scan(const DynSource *s, DynAstProgram *a, DynNameIndex *index, const LazyFilter *filter,
+                      DynSpan span, bool *reachable, uint32_t *queue, size_t *count) {
+#define LAZY_REACH(id)               \
+  do {                               \
+    if (!reachable[id]) {            \
+      reachable[id] = true;          \
+      queue[(*count)++] = id;        \
+    }                                \
+  } while (0)
+  LAZY_WORDS(s, a, index, filter, span, LAZY_REACH);
+#undef LAZY_REACH
+}
+/* The scan of every body at once, on worker threads: each span's words
+   that name functions, once each, into the worker's own list. The walk
+   from the roots then reads the lists and reaches the same functions as
+   the serial scan of reachable bodies, scanning unreachable bodies too. */
+#ifndef _WIN32
+typedef struct {
+  const DynSource *s;
+  DynAstProgram *a;
+  DynNameIndex *index;
+  const LazyFilter *filter;
+  const DynSpan *spans;
+  size_t span_count;
+  atomic_size_t *next;
+  uint32_t *first, *count; /* per span: its run in its worker's list */
+  uint8_t *owner;          /* per span: the worker that scanned it */
+  uint8_t id;
+  uint32_t *found, found_count, found_capacity;
+  uint32_t *seen;          /* per function: 1 + the span that last found it */
+  bool failed;
+} LazyWorker;
+enum { LAZY_CHUNK = 32, LAZY_WORKERS = 8 };
+static void *lazy_worker(void *raw) {
+  LazyWorker *w = raw;
+  for (size_t chunk; !w->failed && (chunk = atomic_fetch_add(w->next, LAZY_CHUNK)) < w->span_count;) {
+    size_t end = chunk + LAZY_CHUNK < w->span_count ? chunk + LAZY_CHUNK : w->span_count;
+    for (size_t k = chunk; k < end && !w->failed; ++k) {
+      w->first[k] = w->found_count;
+      w->owner[k] = w->id;
+#define LAZY_FOUND(id)                                                                    \
+  do {                                                                                    \
+    if (w->seen[id] == (uint32_t)k + 1) break;                                            \
+    w->seen[id] = (uint32_t)k + 1;                                                        \
+    if (w->found_count == w->found_capacity) {                                            \
+      uint32_t capacity = w->found_capacity ? 2 * w->found_capacity : 4096;               \
+      uint32_t *grown = realloc(w->found, capacity * sizeof(*grown));                     \
+      if (!grown) { w->failed = true; break; }                                            \
+      w->found = grown; w->found_capacity = capacity;                                     \
+    }                                                                                     \
+    w->found[w->found_count++] = id;                                                      \
+  } while (0)
+      LAZY_WORDS(w->s, w->a, w->index, w->filter, w->spans[k], LAZY_FOUND);
+#undef LAZY_FOUND
+      w->count[k] = w->found_count - w->first[k];
     }
   }
+  return NULL;
+}
+static void lazy_pool_fn(void *raw, unsigned id, unsigned total) {
+  (void)total;
+  LazyWorker *w = raw;
+  lazy_worker(&w[id]);
+}
+#endif
+static unsigned lazy_workers(const DynSource *s, size_t spans) {
+#ifdef _WIN32
+  (void)s; (void)spans;
+  return 1;
+#else
+  /* Budgeted analysis charges work in order on one context. */
+  if (s->context.work || spans < 256) return 1;
+  unsigned online = dyn_pool_online();
+  return online < 2 ? 1 : online > LAZY_WORKERS ? LAZY_WORKERS : online;
+#endif
+}
+/* Spans [0, functions) are function bodies by id (empty: none), the rest
+   other declarations, which are roots. Adds what they reach to queue[0,
+   *count), which holds the reachable functions so far. False: nothing
+   changed, scan serially. */
+static bool lazy_reachable_parallel(const DynSource *s, DynAstProgram *a, DynNameIndex *index,
+                                    const LazyFilter *filter, const DynSpan *spans,
+                                    size_t span_count, size_t functions, bool *reachable, uint32_t *queue,
+                                    size_t *count, unsigned workers) {
+#ifdef _WIN32
+  (void)s; (void)a; (void)index; (void)filter; (void)spans; (void)span_count; (void)functions; (void)reachable; (void)queue;
+  (void)count; (void)workers;
+  return false;
+#else
+  /* Build the index now, so the workers only read it. */
+  (void)find_function(index, a, (DynSpan){0}, s);
+  if (a->allocation_failed || workers > LAZY_WORKERS) return false;
+  LazyWorker w[LAZY_WORKERS];
+  atomic_size_t next;
+  atomic_init(&next, 0);
+  uint32_t *first = malloc(span_count * sizeof(uint32_t)), *runs = malloc(span_count * sizeof(uint32_t));
+  uint8_t *owner = malloc(span_count);
+  bool ok = first && runs && owner;
+  for (unsigned i = 0; i < workers; ++i) {
+    w[i] = (LazyWorker){.s = s, .a = a, .index = index, .filter = filter, .spans = spans, .span_count = span_count,
+                        .next = &next, .first = first, .count = runs, .owner = owner, .id = (uint8_t)i,
+                        .seen = ok ? calloc(functions ? functions : 1, sizeof(uint32_t)) : NULL};
+    ok = ok && w[i].seen;
+  }
+  if (ok) dyn_pool_run(lazy_pool_fn, w, workers);
+  for (unsigned i = 0; ok && i < workers; ++i) ok = !w[i].failed;
+  if (ok) {
+#define LAZY_REACH(id)               \
+  do {                               \
+    if (!reachable[id]) {            \
+      reachable[id] = true;          \
+      queue[(*count)++] = id;        \
+    }                                \
+  } while (0)
+    for (size_t k = functions; k < span_count; ++k)
+      for (uint32_t j = 0; j < runs[k]; ++j) LAZY_REACH(w[owner[k]].found[first[k] + j]);
+    for (size_t at = 0; at < *count; ++at) {
+      size_t k = queue[at];
+      if (!spans[k].end_byte) continue;
+      for (uint32_t j = 0; j < runs[k]; ++j) LAZY_REACH(w[owner[k]].found[first[k] + j]);
+    }
+#undef LAZY_REACH
+  }
+  for (unsigned i = 0; i < workers; ++i) { free(w[i].seen); free(w[i].found); }
+  free(first); free(runs); free(owner);
+  return ok;
+#endif
 }
 static bool *lazy_reachable(const DynSource *s, DynAstProgram *a, DynNameIndex *index) {
-  bool *reachable = calloc(a->function_count ? a->function_count : 1, sizeof(bool));
-  uint32_t *queue = malloc((a->function_count ? a->function_count : 1) * sizeof(uint32_t));
-  DynSpan *body = calloc(a->function_count ? a->function_count : 1, sizeof(DynSpan));
-  if (!reachable || !queue || !body) {
-    free(reachable); free(queue); free(body);
+  size_t functions = a->function_count ? a->function_count : 1;
+  bool *reachable = calloc(functions, sizeof(bool));
+  uint32_t *queue = malloc(functions * sizeof(uint32_t));
+  /* Bodies by function id, then the other declarations. */
+  DynSpan *spans = calloc(functions + a->compact_declaration_count, sizeof(DynSpan));
+  LazyFilter *filter = calloc(1, sizeof(*filter));
+  if (!reachable || !queue || !spans) {
+    free(reachable); free(queue); free(spans); free(filter);
     return NULL;
   }
-  size_t count = 0;
+  if (filter)
+    for (uint32_t i = 0; i < a->function_count; ++i) {
+      DynSpan name = a->functions[i].name;
+      lazy_filter_add(filter, s->text + name.start_byte, name.end_byte - name.start_byte);
+    }
+  size_t count = 0, roots = functions;
   for (uint32_t i = 0; i < a->compact_declaration_count; ++i) {
     CompactNode d = compact_first(compact_declaration(a, i));
     DynSpan span = compact_span(d);
     if (compact_kind(d) != SRC_FN && compact_kind(d) != SRC_EXTERN_FN) {
-      lazy_scan(s, a, index, span, reachable, queue, &count);
+      spans[roots++] = span;
       continue;
     }
     uint32_t id = find_function(index, a, compact_span(compact_field(d, EXP_ROLE_NAME)), s);
     if (id == UINT32_MAX) continue;
-    body[id] = span;
+    spans[id] = span;
     if ((!lazy_text_in_library(s, span) || compact_flag(d, EXP_EXPORT)) && !reachable[id]) {
       reachable[id] = true;
       queue[count++] = id;
     }
   }
-  for (size_t next = 0; next < count; ++next)
-    if (body[queue[next]].end_byte)
-      lazy_scan(s, a, index, body[queue[next]], reachable, queue, &count);
+  unsigned workers = lazy_workers(s, roots);
+  if (workers < 2 ||
+      !lazy_reachable_parallel(s, a, index, filter, spans, roots, functions, reachable, queue, &count, workers)) {
+    for (size_t k = functions; k < roots; ++k) lazy_scan(s, a, index, filter, spans[k], reachable, queue, &count);
+    for (size_t next = 0; next < count; ++next)
+      if (spans[queue[next]].end_byte)
+        lazy_scan(s, a, index, filter, spans[queue[next]], reachable, queue, &count);
+  }
+  free(filter);
   free(queue);
-  free(body);
+  free(spans);
   return reachable;
 }
 static void compact_lower_function_bodies(const DynSource *s,

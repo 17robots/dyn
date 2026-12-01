@@ -19,6 +19,17 @@ DynCheckResult dyn_check_sources(const DynSources *sources,
   return (DynCheckResult){result.has_main, result.main_valid, result.errors};
 }
 
+#if defined(__SANITIZE_ADDRESS__)
+#define DYN_CHECK_SANITIZED 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define DYN_CHECK_SANITIZED 1
+#endif
+#endif
+#ifndef DYN_CHECK_SANITIZED
+#define DYN_CHECK_SANITIZED 0
+#endif
+
 DynCheckResult dyn_check_sources_owned(DynSources *sources,
                                        const char *main_path, bool require_main) {
   DynSource merged = {0};
@@ -31,8 +42,15 @@ DynCheckResult dyn_check_sources_owned(DynSources *sources,
                   (DynAnalysisOptions){.main_path = main_path,
                                        .require_main = require_main,
                                        .lazy_library = true});
+#if DYN_CHECK_SANITIZED
   dyn_ast_program_free(&ast);
   dyn_source_free(&merged);
+#else
+  if (result.errors) {
+    dyn_ast_program_free(&ast);
+    dyn_source_free(&merged);
+  }
+#endif
   return (DynCheckResult){result.has_main, result.main_valid, result.errors};
 }
 

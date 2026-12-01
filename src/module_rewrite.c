@@ -1,8 +1,10 @@
 #include <ctype.h>
 #define _POSIX_C_SOURCE 200809L
 #include "dyn.h"
+#include "dyn_pool.h"
 #include "dyn_scope.h"
 #include "dyn_imports.h"
+#include "dyn_hash.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,6 +40,9 @@ typedef struct {
   uint64_t abi;
   /* The module's import path (see dyn_module_symbol_path), in its symbols. */
   char *symbol_path;
+  /* Precomputed "dyn_m<hex>_" prefix for symbol(). */
+  char *prefix;
+  size_t prefix_length;
   /* Everything besides a file's own text that its rewrite depends on. */
   uint64_t rewrite_key;
 } Module;
@@ -320,27 +325,36 @@ static bool assign_symbol_paths(Module *modules, size_t count, const char *root)
     bool ok = inside ? project_symbol_path(dir, root, path, sizeof(path)) : dyn_module_symbol_path(dir, root, path, sizeof(path));
     if (!ok || !(modules[i].symbol_path = strdup(path))) return false;
   }
+  static const char digits[] = "0123456789abcdef";
+  for (size_t i = 0; i < count; ++i) {
+    if (modules[i].root || !modules[i].symbol_path) continue;
+    size_t path_length = strlen(modules[i].symbol_path);
+    size_t prefix_length = 5 + 2 * path_length + 1;
+    char *prefix = malloc(prefix_length + 1);
+    if (!prefix) return false;
+    memcpy(prefix, "dyn_m", 5);
+    for (size_t k = 0; k < path_length; ++k) {
+      prefix[5 + 2 * k] = digits[(unsigned char)modules[i].symbol_path[k] >> 4];
+      prefix[6 + 2 * k] = digits[(unsigned char)modules[i].symbol_path[k] & 15];
+    }
+    prefix[5 + 2 * path_length] = '_';
+    prefix[prefix_length] = 0;
+    modules[i].prefix = prefix;
+    modules[i].prefix_length = prefix_length;
+  }
   return true;
 }
 static char *symbol(Edits *e, const Module *m, const char *name) {
   size_t length = strlen(name);
-  if (m->root || !m->symbol_path) {
+  if (m->root || !m->prefix) {
     char *r = edit_text(e, length + 1);
     if (r) memcpy(r, name, length + 1);
     return r;
   }
-  /* "dyn_m" + two hex digits per path byte + "_" + name */
-  size_t path_length = strlen(m->symbol_path);
-  char *r = edit_text(e, 5 + 2 * path_length + 1 + length + 1);
+  char *r = edit_text(e, m->prefix_length + length + 1);
   if (!r) return NULL;
-  static const char digits[] = "0123456789abcdef";
-  memcpy(r, "dyn_m", 5);
-  for (size_t i = 0; i < path_length; ++i) {
-    r[5 + 2 * i] = digits[(unsigned char)m->symbol_path[i] >> 4];
-    r[6 + 2 * i] = digits[(unsigned char)m->symbol_path[i] & 15];
-  }
-  r[5 + 2 * path_length] = '_';
-  memcpy(r + 6 + 2 * path_length, name, length + 1);
+  memcpy(r, m->prefix, m->prefix_length);
+  memcpy(r + m->prefix_length, name, length + 1);
   return r;
 }
 /* Collect once, then sort/deduplicate. Tree traversal can revisit a name. */
@@ -432,43 +446,62 @@ typedef struct {
   ExpNode *nodes;
   uint32_t count;
   bool failed;
-  /* Last answers of the two searches; nodes arrive mostly in source order. */
-  size_t start_hint, end_hint;
+  /* Cursors: node starts advance in preorder, node ends advance in postorder. */
+  size_t start_hint, end_hint, op_hint;
 } TreePatch;
 static const Edit *patch_edit(TreePatch *p, uint32_t start, uint32_t end) {
-  size_t lo = p->start_hint;
-  if (!((!lo || p->edits[lo - 1].start < start) && (lo == p->edit_count || p->edits[lo].start >= start))) {
-    size_t hi = p->edit_count;
+  size_t lo = p->start_hint, n = p->edit_count;
+  if (lo && p->edits[lo - 1].start >= start) {
+    size_t hi = lo;
     lo = 0;
     while (lo < hi) {
       size_t mid = (lo + hi) / 2;
       if (p->edits[mid].start < start) lo = mid + 1; else hi = mid;
     }
-    p->start_hint = lo;
+  } else {
+    size_t step = 0;
+    while (lo < n && p->edits[lo].start < start && step < 8) { ++lo; ++step; }
+    if (lo < n && p->edits[lo].start < start) {
+      size_t hi = n;
+      while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (p->edits[mid].start < start) lo = mid + 1; else hi = mid;
+      }
+    }
   }
-  return lo < p->edit_count && p->edits[lo].start == start && p->edits[lo].end == end ? &p->edits[lo] : NULL;
+  p->start_hint = lo;
+  return lo < n && p->edits[lo].start == start && p->edits[lo].end == end ? &p->edits[lo] : NULL;
 }
 /* Offsets inside an edit belong to nodes the edit removed. */
-static uint32_t patch_offset(TreePatch *p, uint32_t offset) {
-  size_t lo = p->end_hint;
-  if (!((!lo || p->edits[lo - 1].end <= offset) && (lo == p->edit_count || p->edits[lo].end > offset))) {
-    size_t hi = p->edit_count;
+static uint32_t patch_offset_at(TreePatch *p, uint32_t offset, size_t *hint) {
+  size_t lo = *hint, n = p->edit_count;
+  if (lo && p->edits[lo - 1].end > offset) {
+    size_t hi = lo;
     lo = 0;
     while (lo < hi) {
       size_t mid = (lo + hi) / 2;
       if (p->edits[mid].end <= offset) lo = mid + 1; else hi = mid;
     }
-    p->end_hint = lo;
+  } else {
+    size_t step = 0;
+    while (lo < n && p->edits[lo].end <= offset && step < 8) { ++lo; ++step; }
+    if (lo < n && p->edits[lo].end <= offset) {
+      size_t hi = n;
+      while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (p->edits[mid].end <= offset) lo = mid + 1; else hi = mid;
+      }
+    }
   }
-  if (lo < p->edit_count && p->edits[lo].start < offset) p->failed = true;
+  *hint = lo;
+  if (lo < n && p->edits[lo].start < offset) p->failed = true;
   return (uint32_t)((int64_t)offset + (lo ? p->shift[lo - 1] : 0));
 }
-static uint32_t patch_copy(TreePatch *p, uint32_t id, uint32_t parent) {
+static uint32_t patch_copy_start(TreePatch *p, uint32_t id, uint32_t parent) {
   uint32_t at = p->count++;
   ExpNode node = p->old[id];
-  node.start = patch_offset(p, node.start);
-  node.end = patch_offset(p, node.end);
-  if (node.operator_length) node.operator_start = patch_offset(p, node.operator_start);
+  node.start = patch_offset_at(p, node.start, &p->start_hint);
+  if (node.operator_length) node.operator_start = patch_offset_at(p, node.operator_start, &p->op_hint);
   node.parent = parent;
   node.first = node.next = UINT32_MAX;
   p->nodes[at] = node;
@@ -476,7 +509,7 @@ static uint32_t patch_copy(TreePatch *p, uint32_t id, uint32_t parent) {
 }
 /* A name spanning the replacement of edit, in place of old node id. */
 static uint32_t patch_name(TreePatch *p, uint32_t id, uint32_t parent, const Edit *edit) {
-  uint32_t at = p->count++, start = patch_offset(p, edit->start);
+  uint32_t at = p->count++, start = patch_offset_at(p, edit->start, &p->start_hint);
   ExpNode node = p->old[id];
   node.kind = EXP_NAME;
   node.start = start;
@@ -491,10 +524,11 @@ static uint32_t patch_node(TreePatch *p, uint32_t id, uint32_t parent) {
   const ExpNode *old = &p->old[id];
   const Edit *edit = patch_edit(p, old->start, old->end);
   if (edit && old->kind == EXP_FIELD) return patch_name(p, id, parent, edit);
-  uint32_t at = patch_copy(p, id, parent), child = old->first, last = UINT32_MAX;
+  uint32_t at = patch_copy_start(p, id, parent), child = old->first, last = UINT32_MAX;
   if (edit && old->kind == EXP_NAME && old->first == UINT32_MAX) ++p->matched;
   else if (edit && old->kind == EXP_FIELD_TYPE && child != UINT32_MAX && p->old[child].kind == EXP_NAME) {
     p->nodes[at].first = patch_name(p, child, at, edit);
+    p->nodes[at].end = patch_offset_at(p, old->end, &p->end_hint);
     return at;
   } else if (old->kind == EXP_STRUCT && child != UINT32_MAX && p->old[child].kind == EXP_NAME) {
     uint32_t second = p->old[child].next;
@@ -511,6 +545,7 @@ static uint32_t patch_node(TreePatch *p, uint32_t id, uint32_t parent) {
     else p->nodes[last].next = copy;
     last = copy;
   }
+  p->nodes[at].end = patch_offset_at(p, old->end, &p->end_hint);
   return at;
 }
 /* NULL when an edit does not fit those shapes, and the caller reparses, or
@@ -569,15 +604,8 @@ static bool apply_edits(DynSource *s, Edits *e) {
   char *out = malloc(size + 1);
   if (!out)
     return false;
-  if (!s->original_text) {
-    s->original_text = malloc(s->length + 1);
-    if (!s->original_text) {
-      free(out);
-      return false;
-    }
-    memcpy(s->original_text, s->text, s->length);
-    s->original_text[s->length] = 0;
-    s->original_length = s->length;
+  bool adopted_original = !s->original_text;
+  if (adopted_original && !s->spans) {
     s->spans = malloc(sizeof(*s->spans));
     if (!s->spans) {
       free(out);
@@ -630,13 +658,37 @@ static bool apply_edits(DynSource *s, Edits *e) {
     free(spans);
     return false;
   }
+  bool had_reflection = s->compact_reflection;
+  bool had_validated = s->compact_validated;
+  bool had_target = s->target_text && s->target_text == s->text && s->target_length == s->length &&
+                    s->target_for == dyn_context_target(&s->context);
   dyn_source_discard_syntax(s);
-  free(s->text);
+  if (adopted_original) {
+    s->original_text = s->text;
+    s->original_length = s->length;
+  } else {
+    free(s->text);
+  }
   free(s->spans);
   s->text = out;
   s->length = at;
   s->spans = spans;
   s->span_count = span_count;
+  if (patched && had_validated && !s->context.work) {
+    const ExpSnapshotTree *tree = exp_snapshot_tree(patched);
+    s->compact = patched;
+    s->compact_root_start = tree->nodes[tree->root].start;
+    s->compact_root_end = tree->nodes[tree->root].end;
+    s->compact_validated = s->compact_only = true;
+    s->compact_reflection = had_reflection;
+    if (had_target) {
+      s->target_text = s->text;
+      s->target_length = s->length;
+    } else {
+      dyn_source_target_record(s);
+    }
+    return true;
+  }
   /* Rewritten text must not replace the cached parse of the file on disk. */
   DynSyntaxCache *cache = s->context.syntax_cache;
   s->context.syntax_cache = NULL;
@@ -650,6 +702,7 @@ static void free_modules(Module *m, size_t count) {
   for (size_t i = 0; i < count; ++i) {
     free(m[i].dir);
     free(m[i].symbol_path);
+    free(m[i].prefix);
     for (size_t j = 0; j < m[i].decl_count; ++j)
       free(m[i].decls[j].name);
     free(m[i].decls);
@@ -667,10 +720,7 @@ static void free_modules(Module *m, size_t count) {
    constants because public signatures and constant expressions can expose them.
    Syntax ranges avoid matching "pub " inside comments and string literals. */
 static uint64_t rewrite_hash(uint64_t hash, const void *data, size_t length) {
-  const unsigned char *bytes = data;
-  for (size_t i = 0; i < length; ++i)
-    hash = (hash ^ bytes[i]) * UINT64_C(1099511628211);
-  return hash;
+  return dyn_hash_bytes(hash, data, length);
 }
 static bool compact_rewrite_abi(const DynSource *source, const ExpSnapshotTree *tree, Module *module) {
   const ExpNode *nodes = tree->nodes;
@@ -992,6 +1042,9 @@ typedef struct {
   Module *modules;
   size_t module_count;
   const size_t *owners;
+  DynScopeIndex *scopes;
+  const bool *scope_ready;
+  size_t scope_first, scope_count;
   /* Per source: a local that takes an import alias's name, as start + 1. */
   size_t *shadowed;
   atomic_size_t next;
@@ -1010,17 +1063,23 @@ static size_t alias_shadowed(const DynSource *s, const Module *m, const DynScope
   return 0;
 }
 /* Each source rewrites independently against the read-only module tables. */
-static bool rewrite_source(DynSource *s, Module *m, Module *modules, size_t module_count, size_t *shadowed) {
+static bool rewrite_source(DynSource *s, Module *m, Module *modules, size_t module_count,
+                           DynScopeIndex *precomputed, size_t *shadowed) {
   DynSyntaxCache *cache = s->context.syntax_cache;
   if (cache && rewrite_reuse(cache, s, m->rewrite_key)) return true;
   const ExpSnapshotTree *tree = dyn_compact_tree(s);
   if (!tree) return false;
   Edits edits = {0};
-  DynScopeIndex locals = {0};
+  DynScopeIndex owned_locals = {0};
+  const DynScopeIndex *locals = precomputed;
   bool fresh = !s->original_text;
-  bool ok = dyn_scope_build(&locals, s);
-  if (ok && m->alias_count) *shadowed = alias_shadowed(s, m, &locals);
-  ok = ok && compact_rewrite_nodes(s, tree, m, modules, module_count, &edits, &locals) &&
+  bool ok = true;
+  if (!locals) {
+    ok = dyn_scope_build(&owned_locals, s);
+    locals = &owned_locals;
+  }
+  if (ok && m->alias_count) *shadowed = alias_shadowed(s, m, locals);
+  ok = ok && compact_rewrite_nodes(s, tree, m, modules, module_count, &edits, locals) &&
             apply_edits(s, &edits);
   if (ok && *shadowed) {
     /* Move the offset past the edits before it, into the rewritten text. */
@@ -1030,51 +1089,52 @@ static bool rewrite_source(DynSource *s, Module *m, Module *modules, size_t modu
     *shadowed = moved + 1;
   }
   edits_free(&edits);
-  dyn_scope_free(&locals);
+  if (precomputed) dyn_scope_free(precomputed);
+  else dyn_scope_free(&owned_locals);
   if (ok && cache && fresh)
     rewrite_remember(cache, s, s->original_text ? s->original_text : s->text,
                      s->original_text ? s->original_length : s->length, m->rewrite_key);
   return ok;
 }
-static void *rewrite_worker(void *raw) {
+static void rewrite_worker(void *raw, unsigned id, unsigned total) {
+  (void)id; (void)total;
   RewriteJobs *jobs = raw;
   for (;;) {
     size_t i = atomic_fetch_add(&jobs->next, 1);
     if (i >= jobs->sources->count || atomic_load(&jobs->failed))
-      return NULL;
+      return;
     DynSource *s = &jobs->sources->items[i];
+    DynScopeIndex *precomputed = NULL;
+    if (jobs->scopes && jobs->scope_ready && i >= jobs->scope_first &&
+        i - jobs->scope_first < jobs->scope_count && jobs->scope_ready[i - jobs->scope_first])
+      precomputed = &jobs->scopes[i - jobs->scope_first];
     if (dyn_source_target_enabled(s) != 0 &&
         !rewrite_source(s, &jobs->modules[jobs->owners[i]], jobs->modules, jobs->module_count,
-                        &jobs->shadowed[i]))
+                        precomputed, &jobs->shadowed[i]))
       atomic_store(&jobs->failed, true);
   }
 }
 static void rewrite_parallel(RewriteJobs *jobs, const DynSources *sources) {
 #ifndef _WIN32
-  size_t workers = 1;
+  unsigned workers = 1;
   /* Budgeted and cached editor analysis share mutable context state. */
   const DynContext *context = sources->count ? &sources->items[0].context : NULL;
-  long online = sysconf(_SC_NPROCESSORS_ONLN);
-  if (context && !context->work && !context->syntax_cache && online > 1)
-    workers = (size_t)online;
+  if (context && !context->work && !context->syntax_cache)
+    workers = dyn_pool_online();
   if (workers > sources->count)
-    workers = sources->count;
-  if (workers > 256)
-    workers = 256;
-  pthread_t threads[256];
-  size_t started = 0;
-  for (; started + 1 < workers; ++started)
-    if (pthread_create(&threads[started], NULL, rewrite_worker, jobs))
-      break;
-  rewrite_worker(jobs);
-  for (size_t i = 0; i < started; ++i)
-    pthread_join(threads[i], NULL);
+    workers = (unsigned)sources->count;
+  dyn_pool_run(rewrite_worker, jobs, workers);
 #else
   (void)sources;
-  rewrite_worker(jobs);
+  rewrite_worker(jobs, 0, 1);
 #endif
 }
 int dyn_module_rewrite_project(const char *project_root, DynSources *sources) {
+  return dyn_module_rewrite_project_scopes(project_root, sources, NULL, NULL, 0, 0);
+}
+int dyn_module_rewrite_project_scopes(const char *project_root, DynSources *sources,
+                                      DynScopeIndex *scopes, const bool *scope_ready,
+                                      size_t scope_first, size_t scope_count) {
   char *root = realpath(project_root, NULL);
   if (!root)
     return 1;
@@ -1138,7 +1198,10 @@ int dyn_module_rewrite_project(const char *project_root, DynSources *sources) {
   if (!result) {
     size_t *shadowed = calloc(sources->count ? sources->count : 1, sizeof(*shadowed));
     RewriteJobs jobs = {.sources = sources, .modules = modules,
-                        .module_count = module_count, .owners = owners, .shadowed = shadowed};
+                        .module_count = module_count, .owners = owners,
+                        .scopes = scopes, .scope_ready = scope_ready,
+                        .scope_first = scope_first, .scope_count = scope_count,
+                        .shadowed = shadowed};
     atomic_init(&jobs.next, 0);
     atomic_init(&jobs.failed, false);
     if (!shadowed)

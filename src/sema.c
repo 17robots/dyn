@@ -1,4 +1,5 @@
 #include "sema.h"
+#include "dyn_pool.h"
 #include "asm.h"
 #include <ctype.h>
 #include <limits.h>
@@ -6114,7 +6115,8 @@ static bool sema_late_add(SemaLate *late, uint32_t function) {
   return true;
 }
 #ifndef _WIN32
-static void *sema_late_worker(void *argument) {
+static void sema_late_worker(void *argument, unsigned id, unsigned total) {
+  (void)id; (void)total;
   SemaLate *late = argument;
   Sema sema = *late->sema;
   sema.locals = (SemaNames){0}; sema.indexed_locals = 0;
@@ -6131,7 +6133,6 @@ static void *sema_late_worker(void *argument) {
     life_check_function(&sema, late->a, late->s, &c->errors, &late->a->functions[c->function]);
   }
   dyn_diagnostic_capture = NULL;
-  return NULL;
 }
 #endif
 static void sema_late_finish(SemaLate *late, unsigned *errors) {
@@ -6139,16 +6140,10 @@ static void sema_late_finish(SemaLate *late, unsigned *errors) {
 #ifndef _WIN32
   memcpy(late->gap_module, sema_report.gap_module, sizeof(late->gap_module));
   atomic_init(&late->next, 0);
-  long online = sysconf(_SC_NPROCESSORS_ONLN);
-  size_t workers = online > 1 ? (size_t)online : 1;
+  unsigned workers = dyn_pool_online();
   if (workers > SEMA_LATE_WORKERS) workers = SEMA_LATE_WORKERS;
-  if (workers > late->count) workers = late->count;
-  pthread_t threads[SEMA_LATE_WORKERS];
-  size_t started = 0;
-  for (; started + 1 < workers; ++started)
-    if (pthread_create(&threads[started], NULL, sema_late_worker, late)) break;
-  sema_late_worker(late);
-  for (size_t i = 0; i < started; ++i) pthread_join(threads[i], NULL);
+  if (workers > late->count) workers = (unsigned)late->count;
+  dyn_pool_run(sema_late_worker, late, workers);
 #endif
   size_t reported = 0;
   bool failed = false;

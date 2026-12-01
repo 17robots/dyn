@@ -11,7 +11,7 @@ typedef struct {
   size_t length;
   uint32_t start, end, prefix_end;
 } DynScopeBinding;
-typedef struct {
+typedef struct DynScopeIndex {
   DynScopeBinding *items;
   size_t count, capacity;
 } DynScopeIndex;
