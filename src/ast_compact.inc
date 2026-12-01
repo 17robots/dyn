@@ -1324,7 +1324,8 @@ typedef struct {
   const DynSource *source;
   atomic_size_t next;
 } CompactShapes;
-static void *compact_shape_worker(void *raw) {
+static void compact_shape_worker(void *raw, unsigned id, unsigned total) {
+  (void)id; (void)total;
   CompactShapes *shapes = raw;
   for (size_t i; (i = atomic_fetch_add(&shapes->next, 64)) < shapes->count;)
     for (size_t j = i; j < i + 64 && j < shapes->count; ++j) {
@@ -1340,7 +1341,6 @@ static void *compact_shape_worker(void *raw) {
           break;
         }
     }
-  return NULL;
 }
 #endif
 static CompactShape *compact_shapes(DynAstProgram *a, const DynSource *s, size_t partitions) {
@@ -1348,7 +1348,7 @@ static CompactShape *compact_shapes(DynAstProgram *a, const DynSource *s, size_t
   (void)a; (void)s; (void)partitions;
   return NULL;
 #else
-  long online = sysconf(_SC_NPROCESSORS_ONLN);
+  unsigned online = dyn_pool_online();
   if (s->context.work || online < 2 || a->decl_count < 256) return NULL;
   CompactShapes shapes = {.items = calloc(a->decl_count, sizeof(CompactShape)), .source = s};
   if (!shapes.items) return NULL;
@@ -1363,12 +1363,8 @@ static CompactShape *compact_shapes(DynAstProgram *a, const DynSource *s, size_t
       shapes.items[shapes.count++].declaration = d;
   }
   atomic_init(&shapes.next, 0);
-  unsigned workers = online > 4 ? 4 : (unsigned)online, started = 0;
-  pthread_t threads[4];
-  for (; started + 1 < workers; ++started)
-    if (pthread_create(&threads[started], NULL, compact_shape_worker, &shapes)) break;
-  compact_shape_worker(&shapes);
-  for (unsigned i = 0; i < started; ++i) pthread_join(threads[i], NULL);
+  unsigned workers = online > 8 ? 8 : online;
+  dyn_pool_run(compact_shape_worker, &shapes, workers);
   return shapes.items;
 #endif
 }

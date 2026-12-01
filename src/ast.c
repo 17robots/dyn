@@ -1,6 +1,7 @@
 #include "dyn_hash.h"
 #include "dyn_load.h"
 #include "dyn_ast.h"
+#include "dyn_pool.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>

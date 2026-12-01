@@ -37,7 +37,7 @@ cppflags = flags('CPPFLAGS')
 sources = sorted(COMPILER.glob('src/*.c'))
 headers = sorted(COMPILER.glob('src/*.h')) + sorted(COMPILER.glob('src/*.inc'))
 parser_sources = [COMPILER/'src/parser.c', COMPILER/'src/snapshot.c']
-frontend = [COMPILER/'src'/name for name in ('frontend.c', 'ast.c', 'asm.c', 'sema.c', 'sema_globals.c', 'source.c', 'source_tree.c', 'diagnostic.c', 'target.c')] + parser_sources
+frontend = [COMPILER/'src'/name for name in ('frontend.c', 'ast.c', 'asm.c', 'sema.c', 'sema_globals.c', 'source.c', 'source_tree.c', 'diagnostic.c', 'target.c', 'pool.c')] + parser_sources
 artifacts = {}
 requires = {}
 def add(name, inputs, command, needs=()):
@@ -153,20 +153,20 @@ add('cache-failure-test', [f'{COMPILER}/tests/cache-failure.c', f'{COMPILER}/src
 add('interface-allocation-test', [f'{COMPILER}/tests/interface-allocation.c', f'{COMPILER}/src/interface.c', *headers],
     [*cc, *cppflags, *cflags, f'-I{COMPILER}/src', 'tests/interface-allocation.c', f'{COMPILER}/src/source_tree.c', *parser_sources, '-o', f'{BUILD}/interface-allocation-test'])
 
-add('module-allocation-test', [f'{COMPILER}/tests/interface-allocation.c', f'{COMPILER}/src/module.c', *headers],
-    [*cc, *cppflags, *cflags, '-DTEST_MODULE', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', f'-I{COMPILER}/src', 'tests/interface-allocation.c', f'{COMPILER}/src/source_tree.c', *parser_sources, '-o', f'{BUILD}/module-allocation-test'])
+add('module-allocation-test', [f'{COMPILER}/tests/interface-allocation.c', f'{COMPILER}/src/module.c', f'{COMPILER}/src/pool.c', *headers],
+    [*cc, *cppflags, *cflags, '-DTEST_MODULE', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', f'-I{COMPILER}/src', 'tests/interface-allocation.c', f'{COMPILER}/src/source_tree.c', f'{COMPILER}/src/pool.c', *parser_sources, '-pthread', '-o', f'{BUILD}/module-allocation-test'])
 
-add('global-allocation-test', [f'{COMPILER}/tests/global-allocation.c', f'{COMPILER}/src/sema_globals.c', f'{COMPILER}/src/source.c', f'{COMPILER}/src/source_tree.c', f'{COMPILER}/src/diagnostic.c', *headers],
-    [*cc, *cppflags, *cflags, '-D_POSIX_C_SOURCE=200809L', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', f'-I{COMPILER}/src', 'tests/global-allocation.c', f'{COMPILER}/src/source.c', f'{COMPILER}/src/source_tree.c', f'{COMPILER}/src/diagnostic.c', *parser_sources, '-o', f'{BUILD}/global-allocation-test'])
+add('global-allocation-test', [f'{COMPILER}/tests/global-allocation.c', f'{COMPILER}/src/sema_globals.c', f'{COMPILER}/src/source.c', f'{COMPILER}/src/source_tree.c', f'{COMPILER}/src/diagnostic.c', f'{COMPILER}/src/pool.c', *headers],
+    [*cc, *cppflags, *cflags, '-D_POSIX_C_SOURCE=200809L', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', f'-I{COMPILER}/src', 'tests/global-allocation.c', f'{COMPILER}/src/source.c', f'{COMPILER}/src/source_tree.c', f'{COMPILER}/src/diagnostic.c', f'{COMPILER}/src/pool.c', *parser_sources, '-pthread', '-o', f'{BUILD}/global-allocation-test'])
 
-add('source-failure-test', [f'{COMPILER}/tests/source-failure.c', f'{COMPILER}/src/source.c', f'{COMPILER}/src/source_tree.c', f'{COMPILER}/src/diagnostic.c', f'{COMPILER}/src/target.c', *headers],
-    [*cc, *cppflags, *cflags, '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', f'-I{COMPILER}/src', 'tests/source-failure.c', f'{COMPILER}/src/source_tree.c', f'{COMPILER}/src/diagnostic.c', f'{COMPILER}/src/target.c', *parser_sources, '-o', f'{BUILD}/source-failure-test'])
+add('source-failure-test', [f'{COMPILER}/tests/source-failure.c', f'{COMPILER}/src/source.c', f'{COMPILER}/src/source_tree.c', f'{COMPILER}/src/diagnostic.c', f'{COMPILER}/src/target.c', f'{COMPILER}/src/pool.c', *headers],
+    [*cc, *cppflags, *cflags, '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', f'-I{COMPILER}/src', 'tests/source-failure.c', f'{COMPILER}/src/source_tree.c', f'{COMPILER}/src/diagnostic.c', f'{COMPILER}/src/target.c', f'{COMPILER}/src/pool.c', *parser_sources, '-pthread', '-o', f'{BUILD}/source-failure-test'])
 
-add('ast-allocation-test', [f'{COMPILER}/tests/ast-allocation.c', f'{COMPILER}/src/ast.c', f'{COMPILER}/src/source.c', f'{COMPILER}/src/source_tree.c', f'{COMPILER}/src/diagnostic.c', f'{COMPILER}/src/target.c', *headers],
-    [*cc, *cppflags, *cflags, '-D_POSIX_C_SOURCE=200809L', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', f'-I{COMPILER}/src', 'tests/ast-allocation.c', f'{COMPILER}/src/source.c', f'{COMPILER}/src/source_tree.c', f'{COMPILER}/src/diagnostic.c', f'{COMPILER}/src/target.c', *parser_sources, '-o', f'{BUILD}/ast-allocation-test'])
+add('ast-allocation-test', [f'{COMPILER}/tests/ast-allocation.c', f'{COMPILER}/src/ast.c', f'{COMPILER}/src/source.c', f'{COMPILER}/src/source_tree.c', f'{COMPILER}/src/diagnostic.c', f'{COMPILER}/src/target.c', f'{COMPILER}/src/pool.c', *headers],
+    [*cc, *cppflags, *cflags, '-D_POSIX_C_SOURCE=200809L', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', f'-I{COMPILER}/src', 'tests/ast-allocation.c', f'{COMPILER}/src/source.c', f'{COMPILER}/src/source_tree.c', f'{COMPILER}/src/diagnostic.c', f'{COMPILER}/src/target.c', f'{COMPILER}/src/pool.c', *parser_sources, '-pthread', '-o', f'{BUILD}/ast-allocation-test'])
 
-add('module-rewrite-allocation-test', [f'{COMPILER}/tests/module-rewrite-allocation.c', f'{COMPILER}/src/module_rewrite.c', f'{COMPILER}/src/diagnostic.c', *headers],
-    [*cc, *cppflags, *cflags, '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', f'-I{COMPILER}/src', 'tests/module-rewrite-allocation.c', f'{COMPILER}/src/source.c', f'{COMPILER}/src/source_tree.c', f'{COMPILER}/src/diagnostic.c', f'{COMPILER}/src/target.c', *parser_sources, '-o', f'{BUILD}/module-rewrite-allocation-test'])
+add('module-rewrite-allocation-test', [f'{COMPILER}/tests/module-rewrite-allocation.c', f'{COMPILER}/src/module_rewrite.c', f'{COMPILER}/src/diagnostic.c', f'{COMPILER}/src/pool.c', *headers],
+    [*cc, *cppflags, *cflags, '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', f'-I{COMPILER}/src', 'tests/module-rewrite-allocation.c', f'{COMPILER}/src/source.c', f'{COMPILER}/src/source_tree.c', f'{COMPILER}/src/diagnostic.c', f'{COMPILER}/src/target.c', f'{COMPILER}/src/pool.c', *parser_sources, '-pthread', '-o', f'{BUILD}/module-rewrite-allocation-test'])
 
 add('stack-probe-test', [f'{COMPILER}/tests/stack-probe.c', f'{COMPILER}/tests/stack-probe.S', f'{COMPILER}/runtime/windows_stack_probe.S'],
     [*cc, *cppflags, *cflags, 'tests/stack-probe.c', 'tests/stack-probe.S', f'{COMPILER}/runtime/windows_stack_probe.S', '-o', f'{BUILD}/stack-probe-test'])
@@ -207,8 +207,8 @@ add('asm-tool', [COMPILER/'tests/asm-tool.c', COMPILER/'src/asm.c', *headers],
     [*cc, *cflags, f'-I{COMPILER}/src', COMPILER/'tests/asm-tool.c', COMPILER/'src/asm.c', '-o', BUILD/'asm-tool'])
 add('build-plan-test', [COMPILER/'tests/build-plan.c', COMPILER/'src/build.c', *headers],
     [*cc, *cppflags, *cflags, f'-I{COMPILER}/src', COMPILER/'tests/build-plan.c', COMPILER/'src/build.c', '-pthread', '-Wl,--wrap=waitpid', '-o', BUILD/'build-plan-test'])
-add('interface-test', [COMPILER/'tests/interface-cache.c', *[COMPILER/'src'/n for n in ('interface.c', 'source.c', 'source_tree.c', 'diagnostic.c', 'target.c')], *headers],
-    [*cc, *cppflags, *cflags, f'-I{COMPILER}/src', COMPILER/'tests/interface-cache.c', *[COMPILER/'src'/n for n in ('interface.c', 'source.c', 'source_tree.c', 'diagnostic.c', 'target.c')], *parser_sources, '-o', BUILD/'interface-test'])
+add('interface-test', [COMPILER/'tests/interface-cache.c', *[COMPILER/'src'/n for n in ('interface.c', 'source.c', 'source_tree.c', 'diagnostic.c', 'target.c', 'pool.c')], *headers],
+    [*cc, *cppflags, *cflags, f'-I{COMPILER}/src', COMPILER/'tests/interface-cache.c', *[COMPILER/'src'/n for n in ('interface.c', 'source.c', 'source_tree.c', 'diagnostic.c', 'target.c', 'pool.c')], *parser_sources, '-pthread', '-o', BUILD/'interface-test'])
 
 ALL = ['asm-tool', 'dynrt_wasi_start.o', 'dynrt_wasi_support.o', 'dynrt_wasm.o', 'dyn', 'dynrt_start.o', 'dynrt_release.o', 'dynrt_support.o', 'dynrt_support_pic.o', 'dynrt_aarch64_support_pic.o', 'dynrt_shared.o', 'dynrt_aarch64_shared.o', 'dynrt_aarch64_start.o', 'dynrt_aarch64_release.o', 'dynrt_aarch64_support.o', 'dynrt_windows_start.o', 'dynrt_windows_support.o', 'dynrt_macos_start.o', 'dynrt_macos_support.o', 'dynrt_windows_shared.o', 'dynrt_macos_shared.o']
 

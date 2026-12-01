@@ -1,6 +1,7 @@
 #include <ctype.h>
 #define _POSIX_C_SOURCE 200809L
 #include "dyn.h"
+#include "dyn_pool.h"
 #include "dyn_scope.h"
 #include "dyn_imports.h"
 #include "dyn_hash.h"
@@ -1095,12 +1096,13 @@ static bool rewrite_source(DynSource *s, Module *m, Module *modules, size_t modu
                      s->original_text ? s->original_length : s->length, m->rewrite_key);
   return ok;
 }
-static void *rewrite_worker(void *raw) {
+static void rewrite_worker(void *raw, unsigned id, unsigned total) {
+  (void)id; (void)total;
   RewriteJobs *jobs = raw;
   for (;;) {
     size_t i = atomic_fetch_add(&jobs->next, 1);
     if (i >= jobs->sources->count || atomic_load(&jobs->failed))
-      return NULL;
+      return;
     DynSource *s = &jobs->sources->items[i];
     DynScopeIndex *precomputed = NULL;
     if (jobs->scopes && jobs->scope_ready && i >= jobs->scope_first &&
@@ -1114,27 +1116,17 @@ static void *rewrite_worker(void *raw) {
 }
 static void rewrite_parallel(RewriteJobs *jobs, const DynSources *sources) {
 #ifndef _WIN32
-  size_t workers = 1;
+  unsigned workers = 1;
   /* Budgeted and cached editor analysis share mutable context state. */
   const DynContext *context = sources->count ? &sources->items[0].context : NULL;
-  long online = sysconf(_SC_NPROCESSORS_ONLN);
-  if (context && !context->work && !context->syntax_cache && online > 1)
-    workers = (size_t)online;
+  if (context && !context->work && !context->syntax_cache)
+    workers = dyn_pool_online();
   if (workers > sources->count)
-    workers = sources->count;
-  if (workers > 256)
-    workers = 256;
-  pthread_t threads[256];
-  size_t started = 0;
-  for (; started + 1 < workers; ++started)
-    if (pthread_create(&threads[started], NULL, rewrite_worker, jobs))
-      break;
-  rewrite_worker(jobs);
-  for (size_t i = 0; i < started; ++i)
-    pthread_join(threads[i], NULL);
+    workers = (unsigned)sources->count;
+  dyn_pool_run(rewrite_worker, jobs, workers);
 #else
   (void)sources;
-  rewrite_worker(jobs);
+  rewrite_worker(jobs, 0, 1);
 #endif
 }
 int dyn_module_rewrite_project(const char *project_root, DynSources *sources) {

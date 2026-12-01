@@ -5,6 +5,7 @@
 #include "dyn_timing.h"
 #include "elf64.h"
 #include "dyn_hash.h"
+#include "dyn_pool.h"
 #include "elf_class.h"
 #include "board.h"
 #include "profile.h"
@@ -4126,6 +4127,65 @@ static bool placed_storage(BackendContext *ctx, const DynSource *source, const D
   return true;
 }
 
+typedef struct {
+  BackendContext *ctx;
+  const DynSource *source;
+  const DynIrProgram *ir;
+  const DynLocationIndex *locations;
+  Elf64_Sym *symbols;
+  char *strings;
+  size_t *names;
+  size_t string_limit;
+} EmitFunctionsState;
+static bool emit_live_functions(void *raw) {
+  EmitFunctionsState *st = raw;
+  BackendContext *ctx = st->ctx;
+  const DynSource *source = st->source;
+  const DynIrProgram *ir = st->ir;
+  const DynLocationIndex *locations = st->locations;
+  Elf64_Sym *symbols = st->symbols;
+  char *strings = st->strings;
+  size_t names = *st->names, string_limit = st->string_limit;
+  for (size_t i = 0; i < ir->function_count; ++i) {
+    const DynIrFunction *f = &ir->functions[i];
+    if (!ctx->function_live[i]) continue; /* checked, reachable concrete functions only */
+    ssa_pipeline_wait(ctx, i);
+    const char *name = function_name(f);
+    /* Keep recursive entries stable across changes to preceding functions.
+       Padding belongs outside the function's symbol and debug ranges. */
+    size_t length = strlen(name) + 1 + (ctx->function_suffixed[i] ? 4 : 0), begin = ctx->text.n;
+    /* An asm-only function has no frame for DWARF to describe. */
+    if (ctx->dwarf && !f->foreign && !f->asm_only) {
+      const char *file; unsigned line,column;
+      dyn_location_get(locations,source,f->source_offset,&file,&line,&column);
+      if (!backend_dwarf_begin(ctx->dwarf,begin,name,file,line,column)) { *st->names = names; return false; }
+    }
+    ctx->ssa_entry_pad = 0;
+    ctx->trace_row_mark = ctx->trace_row_count;
+    bool emitted = length <= string_limit - names && function(ctx, source, ir, f, locations);
+    ssa_pipeline_done(ctx, i);
+    begin += ctx->ssa_entry_pad;
+    if (!emitted) {
+      backend_report(ctx, "unsupported by native backend function or emission limit: %s\n", name);
+      *st->names = names;
+      return false;
+    }
+    if (ctx->trace_table && !f->foreign && ctx->text.n > begin &&
+        !trace_function(ctx, f, source, locations, (uint32_t)begin, ctx->function_symbols[i])) { *st->names = names; return false; }
+    if (ctx->dwarf && !f->foreign && !f->asm_only &&
+        (!dwarf_variables(ctx, ir, f) || !backend_dwarf_end(ctx->dwarf,ctx->text.n))) { *st->names = names; return false; }
+    symbols[ctx->function_symbols[i]] = (Elf64_Sym){.st_name = (Elf64_Word)names,
+      .st_info = ELF64_ST_INFO(f->foreign||f->is_public||f->is_main||f->exported||f->linked?(imported_into_runtime(source,name)&&!f->foreign?runtime_import_binding(source):STB_GLOBAL):STB_LOCAL, STT_FUNC), .st_shndx = f->foreign ? SHN_UNDEF : 1,
+      .st_value = f->foreign ? 0 : begin, .st_size = ctx->text.n - begin};
+    if (source->context.runtime_support && !f->foreign)
+      symbols[ctx->function_symbols[i]].st_other = 2; /* STV_HIDDEN */
+    memcpy(strings + names, name, strlen(name));
+    if (ctx->function_suffixed[i]) memcpy(strings + names + strlen(name), ".dyn", 4);
+    strings[names + length - 1] = 0; names += length;
+  }
+  *st->names = names;
+  return true;
+}
 static bool emit_object(BackendContext *ctx, const DynSource *source, const DynIrProgram *ir, const char *path) {
   ctx->active_ir=ir;
   if ((!ir->function_count && !ctx->shared) || ir->function_count + ir->global_count > SYMBOL_LIMIT) {
@@ -4366,43 +4426,8 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     symbols[ctx->profile_symbol]=(Elf64_Sym){.st_name=(Elf64_Word)names,.st_info=ELF64_ST_INFO(STB_LOCAL,STT_OBJECT),.st_shndx=8,.st_value=at,.st_size=size};
     memcpy(strings+names,label,length); names+=length;
   }
-  ssa_pipeline_start(ctx, source, ir);
-  for (size_t i = 0; i < ir->function_count; ++i) {
-    const DynIrFunction *f = &ir->functions[i];
-    if (!ctx->function_live[i]) continue; /* checked, reachable concrete functions only */
-    ssa_pipeline_wait(ctx, i);
-    const char *name = function_name(f);
-    /* Keep recursive entries stable across changes to preceding functions.
-       Padding belongs outside the function's symbol and debug ranges. */
-    size_t length = strlen(name) + 1 + (ctx->function_suffixed[i] ? 4 : 0), begin = ctx->text.n;
-    /* An asm-only function has no frame for DWARF to describe. */
-    if (ctx->dwarf && !f->foreign && !f->asm_only) {
-      const char *file; unsigned line,column;
-      dyn_location_get(&locations,source,f->source_offset,&file,&line,&column);
-      if (!backend_dwarf_begin(ctx->dwarf,begin,name,file,line,column)) goto done;
-    }
-    ctx->ssa_entry_pad = 0;
-    ctx->trace_row_mark = ctx->trace_row_count;
-    bool emitted = length <= string_limit - names && function(ctx, source, ir, f, &locations);
-    ssa_pipeline_done(ctx, i);
-    begin += ctx->ssa_entry_pad;
-    if (!emitted) {
-      backend_report(ctx, "unsupported by native backend function or emission limit: %s\n", name);
-      goto done;
-    }
-    if (ctx->trace_table && !f->foreign && ctx->text.n > begin &&
-        !trace_function(ctx, f, source, &locations, (uint32_t)begin, ctx->function_symbols[i])) goto done;
-    if (ctx->dwarf && !f->foreign && !f->asm_only &&
-        (!dwarf_variables(ctx, ir, f) || !backend_dwarf_end(ctx->dwarf,ctx->text.n))) goto done;
-    symbols[ctx->function_symbols[i]] = (Elf64_Sym){.st_name = (Elf64_Word)names,
-      .st_info = ELF64_ST_INFO(f->foreign||f->is_public||f->is_main||f->exported||f->linked?(imported_into_runtime(source,name)&&!f->foreign?runtime_import_binding(source):STB_GLOBAL):STB_LOCAL, STT_FUNC), .st_shndx = f->foreign ? SHN_UNDEF : 1,
-      .st_value = f->foreign ? 0 : begin, .st_size = ctx->text.n - begin};
-    if (source->context.runtime_support && !f->foreign)
-      symbols[ctx->function_symbols[i]].st_other = 2; /* STV_HIDDEN */
-    memcpy(strings + names, name, strlen(name));
-    if (ctx->function_suffixed[i]) memcpy(strings + names + strlen(name), ".dyn", 4);
-    strings[names + length - 1] = 0; names += length;
-  }
+  EmitFunctionsState emit_state = {ctx, source, ir, &locations, symbols, strings, &names, string_limit};
+  if (!ssa_pipeline_run(ctx, source, ir, emit_live_functions, &emit_state)) goto done;
   if (!trace_table_write(ctx) || !profile_header_write(ctx, source)) goto done;
   if (ctx->initializer_symbol) {
     const char *name="__dyn_backend_initialize"; size_t length=strlen(name)+1,begin=ctx->text.n;

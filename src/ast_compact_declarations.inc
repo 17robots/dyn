@@ -962,10 +962,54 @@ static unsigned body_workers(const DynSource *s, size_t jobs) {
 #else
   /* Budgeted analysis charges work in order on one context. */
   if (s->context.work || jobs < 64) return 1;
-  long online = sysconf(_SC_NPROCESSORS_ONLN);
-  return online < 2 ? 1 : online > 4 ? 4 : (unsigned)online;
+  unsigned online = dyn_pool_online();
+  return online < 2 ? 1 : online > 4 ? 4 : online;
 #endif
 }
+#ifndef _WIN32
+typedef struct {
+  BodyPool *pool;
+  DynAstProgram *a;
+  BodyRun *runs;
+  const BodyBase *base;
+  size_t used;
+  bool merged;
+} BodyParallelTask;
+static void body_parallel_fn(void *raw, unsigned id, unsigned total) {
+  BodyParallelTask *task = raw;
+  if (total == 1) {
+    body_worker(task->pool);
+    for (size_t r = 0; r < task->used && task->merged; ++r) {
+      bool clean = !task->runs[r].errors && !task->runs[r].w.allocation_failed &&
+                   !task->runs[r].w.type_capacity_exceeded && !task->runs[r].w.invalid_array_extent.end_byte;
+      task->merged = clean && body_merge(task->a, &task->runs[r], task->base);
+      body_run_close(&task->runs[r], task->base);
+      task->runs[r] = (BodyRun){0};
+    }
+    return;
+  }
+  if (id > 0) {
+    body_worker(task->pool);
+    return;
+  }
+  for (size_t r = 0; r < task->used && task->merged; ++r) {
+    pthread_mutex_lock(&task->pool->lock);
+    while (!task->pool->done[r]) pthread_cond_wait(&task->pool->finished, &task->pool->lock);
+    pthread_mutex_unlock(&task->pool->lock);
+    bool clean = !task->runs[r].errors && !task->runs[r].w.allocation_failed &&
+                 !task->runs[r].w.type_capacity_exceeded && !task->runs[r].w.invalid_array_extent.end_byte;
+    task->merged = clean && body_merge(task->a, &task->runs[r], task->base);
+    body_run_close(&task->runs[r], task->base);
+    task->runs[r] = (BodyRun){0};
+  }
+  /* Unmerged runs still finish; the pool hands out no new ones. */
+  atomic_store(&task->pool->next, task->used);
+}
+static void body_worker_pool_fn(void *raw, unsigned id, unsigned total) {
+  (void)id; (void)total;
+  body_worker(raw);
+}
+#endif
 /* Lowers jobs on worker threads into the program; false leaves it unchanged
    so the caller lowers serially, which also reports diagnostics in order. */
 static bool body_parallel(const DynSource *s, DynAstProgram *a, BodyJob *jobs, size_t count, unsigned workers) {
@@ -1007,40 +1051,25 @@ static bool body_parallel(const DynSource *s, DynAstProgram *a, BodyJob *jobs, s
   BodyPool pool = {.runs = runs, .count = used, .done = calloc(used ? used : 1, sizeof(bool))};
   atomic_init(&pool.next, 0);
   bool merged = ok && pool.done;
-  bool clean = merged;
 #ifndef _WIN32
-  pthread_t threads[4];
-  unsigned started = 0;
   if (merged) {
     pthread_mutex_init(&pool.lock, NULL);
     pthread_cond_init(&pool.finished, NULL);
-    for (; started < workers; ++started)
-      if (pthread_create(&threads[started], NULL, body_worker, &pool)) break;
-    if (!started) body_worker(&pool);
+    BodyParallelTask task = {.pool = &pool, .a = a, .runs = runs, .base = &base, .used = used, .merged = true};
+    dyn_pool_run(body_parallel_fn, &task, workers + 1);
+    merged = task.merged;
+    pthread_mutex_destroy(&pool.lock);
+    pthread_cond_destroy(&pool.finished);
   }
 #else
-  if (merged) body_worker(&pool);
-#endif
-  for (size_t r = 0; r < used && merged; ++r) {
-#ifndef _WIN32
-    pthread_mutex_lock(&pool.lock);
-    while (!pool.done[r]) pthread_cond_wait(&pool.finished, &pool.lock);
-    pthread_mutex_unlock(&pool.lock);
-#endif
-    clean = !runs[r].errors && !runs[r].w.allocation_failed && !runs[r].w.type_capacity_exceeded &&
-            !runs[r].w.invalid_array_extent.end_byte;
-    merged = clean && body_merge(a, &runs[r], &base);
-    body_run_close(&runs[r], &base);
-    runs[r] = (BodyRun){0};
-  }
-#ifndef _WIN32
-  if (pool.done) {
-    /* Unmerged runs still finish; the pool hands out no new ones. */
-    atomic_store(&pool.next, used);
-    for (unsigned i = 0; i < started; ++i) pthread_join(threads[i], NULL);
-    if (ok) {
-      pthread_mutex_destroy(&pool.lock);
-      pthread_cond_destroy(&pool.finished);
+  if (merged) {
+    body_worker(&pool);
+    for (size_t r = 0; r < used && merged; ++r) {
+      bool clean = !runs[r].errors && !runs[r].w.allocation_failed && !runs[r].w.type_capacity_exceeded &&
+                   !runs[r].w.invalid_array_extent.end_byte;
+      merged = clean && body_merge(a, &runs[r], &base);
+      body_run_close(&runs[r], &base);
+      runs[r] = (BodyRun){0};
     }
   }
 #endif
@@ -1190,12 +1219,7 @@ static void global_runs_start(GlobalRuns **out, const DynSource *s, DynAstProgra
   }
   if (ok) {
     atomic_init(&pool.next, 0);
-    pthread_t threads[4];
-    unsigned started = 0;
-    for (; started + 1 < workers && started < 4; ++started)
-      if (pthread_create(&threads[started], NULL, body_worker, &pool)) break;
-    body_worker(&pool);
-    for (unsigned i = 0; i < started; ++i) pthread_join(threads[i], NULL);
+    dyn_pool_run(body_worker_pool_fn, &pool, workers > 8 ? 8 : workers);
     pthread_mutex_destroy(&pool.lock);
     pthread_cond_destroy(&pool.finished);
   }
@@ -1221,6 +1245,23 @@ static DynExprId global_initializer(GlobalRuns *g, CompactNode init, const DynSo
   }
   return compact_expr(init, s, a, errors);
 }
+#ifndef _WIN32
+typedef struct {
+  const DynSource *s;
+  DynAstProgram *a;
+  const BodyJob *jobs;
+  size_t count;
+  InstanceScan scans[8];
+  unsigned active;
+} InstanceScanTask;
+static void instance_scan_pool_fn(void *raw, unsigned id, unsigned total) {
+  InstanceScanTask *task = raw;
+  if (id == 0) task->active = total;
+  task->scans[id] = (InstanceScan){.s = task->s, .a = task->a, .jobs = task->jobs,
+                                   .begin = task->count * id / total, .end = task->count * (id + 1) / total};
+  instance_scan(&task->scans[id]);
+}
+#endif
 /* Creates every instance the bodies name; false means the parallel scan
    could not run and the caller walks serially. */
 static bool compact_create_instances_parallel(const BodyJob *jobs, size_t count, unsigned workers,
@@ -1233,25 +1274,14 @@ static bool compact_create_instances_parallel(const BodyJob *jobs, size_t count,
   /* Build the name indexes now so the scan only reads them. */
   (void)find_struct(a, (DynSpan){0}, s);
   if (a->allocation_failed) return false;
-  InstanceScan scans[4] = {0};
-  pthread_t threads[4];
-  bool started[4] = {0};
-  if (workers > 4) workers = 4;
-  for (unsigned i = 0; i < workers; ++i) {
-    scans[i] = (InstanceScan){.s = s, .a = a, .jobs = jobs, .begin = count * i / workers,
-                              .end = count * (i + 1) / workers};
-    started[i] = i && !pthread_create(&threads[i], NULL, instance_scan, &scans[i]);
-  }
-  for (unsigned i = 0; i < workers; ++i)
-    if (!started[i]) instance_scan(&scans[i]);
+  if (workers > 8) workers = 8;
+  InstanceScanTask task = {.s = s, .a = a, .jobs = jobs, .count = count};
+  dyn_pool_run(instance_scan_pool_fn, &task, workers);
   bool ok = true;
-  for (unsigned i = 0; i < workers; ++i) {
-    if (started[i]) pthread_join(threads[i], NULL);
-    ok = ok && !scans[i].failed;
-  }
-  for (unsigned i = 0; ok && i < workers; ++i)
-    for (size_t k = 0; k < scans[i].count; ++k) compact_create_found(scans[i].found[k], s, a);
-  for (unsigned i = 0; i < workers; ++i) free(scans[i].found);
+  for (unsigned i = 0; i < task.active; ++i) ok = ok && !task.scans[i].failed;
+  for (unsigned i = 0; ok && i < task.active; ++i)
+    for (size_t k = 0; k < task.scans[i].count; ++k) compact_create_found(task.scans[i].found[k], s, a);
+  for (unsigned i = 0; i < task.active; ++i) free(task.scans[i].found);
   return ok;
 #endif
 }
@@ -1380,6 +1410,11 @@ static void *lazy_worker(void *raw) {
   }
   return NULL;
 }
+static void lazy_pool_fn(void *raw, unsigned id, unsigned total) {
+  (void)total;
+  LazyWorker *w = raw;
+  lazy_worker(&w[id]);
+}
 static unsigned lazy_workers(const DynSource *s, size_t spans) {
 #ifdef _WIN32
   (void)s; (void)spans;
@@ -1387,8 +1422,8 @@ static unsigned lazy_workers(const DynSource *s, size_t spans) {
 #else
   /* Budgeted analysis charges work in order on one context. */
   if (s->context.work || spans < 256) return 1;
-  long online = sysconf(_SC_NPROCESSORS_ONLN);
-  return online < 2 ? 1 : online > LAZY_WORKERS ? LAZY_WORKERS : (unsigned)online;
+  unsigned online = dyn_pool_online();
+  return online < 2 ? 1 : online > LAZY_WORKERS ? LAZY_WORKERS : online;
 #endif
 }
 /* Spans [0, functions) are function bodies by id (empty: none), the rest
@@ -1408,8 +1443,6 @@ static bool lazy_reachable_parallel(const DynSource *s, DynAstProgram *a, DynNam
   (void)find_function(index, a, (DynSpan){0}, s);
   if (a->allocation_failed || workers > LAZY_WORKERS) return false;
   LazyWorker w[LAZY_WORKERS];
-  pthread_t threads[LAZY_WORKERS];
-  bool started[LAZY_WORKERS] = {0};
   atomic_size_t next;
   atomic_init(&next, 0);
   uint32_t *first = malloc(span_count * sizeof(uint32_t)), *runs = malloc(span_count * sizeof(uint32_t));
@@ -1421,10 +1454,7 @@ static bool lazy_reachable_parallel(const DynSource *s, DynAstProgram *a, DynNam
                         .seen = ok ? calloc(functions ? functions : 1, sizeof(uint32_t)) : NULL};
     ok = ok && w[i].seen;
   }
-  for (unsigned i = 1; ok && i < workers; ++i) started[i] = !pthread_create(&threads[i], NULL, lazy_worker, &w[i]);
-  if (ok) lazy_worker(&w[0]);
-  for (unsigned i = 1; i < workers; ++i)
-    if (started[i]) pthread_join(threads[i], NULL);
+  if (ok) dyn_pool_run(lazy_pool_fn, w, workers);
   for (unsigned i = 0; ok && i < workers; ++i) ok = !w[i].failed;
   if (ok) {
 #define LAZY_REACH(id)               \

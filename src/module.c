@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "dyn.h"
+#include "dyn_pool.h"
 #include "dyn_scope.h"
 #include "dyn_compact.h"
 #include "dyn_imports.h"
@@ -1467,7 +1468,8 @@ static bool prefetch_queue(Resolver *r, char **targets, size_t count) {
   free(targets);
   return ok;
 }
-static void *prefetch_worker(void *raw) {
+static void prefetch_worker(void *raw, unsigned id, unsigned total) {
+  (void)id; (void)total;
   PrefetchQueue *queue = raw;
   Resolver *r = queue->resolver;
   pthread_mutex_lock(&queue->lock);
@@ -1498,14 +1500,13 @@ static void *prefetch_worker(void *raw) {
   }
   pthread_cond_broadcast(&queue->changed);
   pthread_mutex_unlock(&queue->lock);
-  return NULL;
 }
 /* Only allocation failure is an error: anything else is left for visit. */
 static int prefetch(Resolver *r, const DynSources *root_sources) {
   if (r->overrides || r->context.work || r->context.syntax_cache)
     return 0;
-  long online = sysconf(_SC_NPROCESSORS_ONLN);
-  if (online < 2)
+  unsigned workers = dyn_pool_online();
+  if (workers < 2)
     return 0;
   char **targets = NULL;
   size_t target_count = 0;
@@ -1518,15 +1519,7 @@ static int prefetch(Resolver *r, const DynSources *root_sources) {
   PrefetchQueue queue = {.resolver = r};
   pthread_mutex_init(&queue.lock, NULL);
   pthread_cond_init(&queue.changed, NULL);
-  size_t workers = online > 64 ? 64 : (size_t)online;
-  pthread_t threads[64];
-  size_t started = 0;
-  for (; started + 1 < workers; ++started)
-    if (pthread_create(&threads[started], NULL, prefetch_worker, &queue))
-      break;
-  prefetch_worker(&queue);
-  for (size_t i = 0; i < started; ++i)
-    pthread_join(threads[i], NULL);
+  dyn_pool_run(prefetch_worker, &queue, workers);
   pthread_mutex_destroy(&queue.lock);
   pthread_cond_destroy(&queue.changed);
   return queue.failed ? 2 : 0;
@@ -1573,12 +1566,13 @@ typedef struct {
   size_t first, count; /* Sources r->out[first..first + count]. */
   atomic_size_t next;
 } RefsWave;
-static void *refs_worker(void *raw) {
+static void refs_worker(void *raw, unsigned id, unsigned total) {
+  (void)id; (void)total;
   RefsWave *wave = raw;
   for (;;) {
     size_t i = atomic_fetch_add(&wave->next, 1);
     if (i >= wave->count)
-      return NULL;
+      return;
     Resolver *r = wave->resolver;
     const DeferredRefs *d = &r->deferred[wave->owners[i]];
     DynSource quiet = r->out->items[wave->first + i];
@@ -1615,18 +1609,9 @@ static int check_deferred_refs(Resolver *r, DynScopeIndex **out_scopes, bool **o
   RefsWave wave = {.resolver = r, .owners = owners, .status = status,
                    .scopes = scopes, .scope_ready = scope_ready, .first = first, .count = count};
   atomic_init(&wave.next, 0);
-  long online = sysconf(_SC_NPROCESSORS_ONLN);
-  size_t workers = online > 1 ? (size_t)online : 1;
-  if (workers > count) workers = count;
-  if (workers > 256) workers = 256;
-  pthread_t threads[256];
-  size_t started = 0;
-  for (; started + 1 < workers; ++started)
-    if (pthread_create(&threads[started], NULL, refs_worker, &wave))
-      break;
-  refs_worker(&wave);
-  for (size_t i = 0; i < started; ++i)
-    pthread_join(threads[i], NULL);
+  unsigned workers = dyn_pool_online();
+  if (workers > count) workers = (unsigned)count;
+  dyn_pool_run(refs_worker, &wave, workers);
 #else
   for (size_t i = 0; i < count; ++i) status[i] = 1;
 #endif

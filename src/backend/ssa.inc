@@ -15798,9 +15798,7 @@ typedef struct SsaPipeline {
   /* Per worker, when workers also emit: its shard of the context. */
   BackendContext *shards[64];
 } SsaPipeline;
-static void *ssa_pipeline_worker(void *argument) {
-  const struct SsaWorker *start = argument;
-  SsaPipeline *pipeline = start->pipeline;
+static void ssa_pipeline_work(SsaPipeline *pipeline, unsigned id, unsigned worker_count) {
   SsaPool pool = {0};
   backend_pointer_bits = pipeline->pointer_bits;
   backend_rv_variadic = false;
@@ -15809,7 +15807,7 @@ static void *ssa_pipeline_worker(void *argument) {
   layout_structs = pipeline->layout_structs;
   layout_offsets = pipeline->layout_offsets;
   if (pipeline->sharded) {
-    BackendContext *shard = pipeline->shards[start->id];
+    BackendContext *shard = pipeline->shards[id];
     SsaPrepared *p = malloc(sizeof(*p));
     for (;;) {
       if (atomic_load_explicit(&pipeline->stop_flag, memory_order_relaxed)) break;
@@ -15846,10 +15844,10 @@ static void *ssa_pipeline_worker(void *argument) {
     }
     free(p);
     ssa_pool_drain(&pool);
-    return NULL;
+    return;
   }
   pthread_mutex_lock(&pipeline->lock);
-  for (size_t place = start->id;; place += pipeline->workers) {
+  for (size_t place = id;; place += worker_count) {
     while (!pipeline->stop && place < pipeline->count && place >= pipeline->consumed + pipeline->window)
       pthread_cond_wait(&pipeline->changed, &pipeline->lock);
     if (pipeline->stop || place >= pipeline->count) break;
@@ -15866,7 +15864,20 @@ static void *ssa_pipeline_worker(void *argument) {
   }
   pthread_mutex_unlock(&pipeline->lock);
   ssa_pool_drain(&pool);
+}
+static void *ssa_pipeline_worker(void *argument) {
+  const struct SsaWorker *start = argument;
+  ssa_pipeline_work(start->pipeline, start->id, start->pipeline->workers);
   return NULL;
+}
+static void ssa_pipeline_signal_stop(SsaPipeline *pipeline) {
+  if (!pipeline) return;
+  atomic_store_explicit(&pipeline->stop_flag, true, memory_order_relaxed);
+  pthread_mutex_lock(&pipeline->lock);
+  pipeline->stop = true;
+  pthread_cond_broadcast(&pipeline->changed);
+  pthread_cond_broadcast(&pipeline->throttle_cond);
+  pthread_mutex_unlock(&pipeline->lock);
 }
 static void ssa_pipeline_stop(BackendContext *ctx) {
   if (ctx->ssa_pool) {
@@ -15907,16 +15918,16 @@ static void ssa_pipeline_stop(BackendContext *ctx) {
   free(ctx->ssa_prepared); free(ctx->literal_canonical);
   ctx->ssa_prepared = NULL; ctx->ssa_prepared_count = 0; ctx->literal_canonical = NULL;
 }
-/* Starts workers for every live concrete function. On any failure the
-   functions are prepared on the calling thread instead, as before. */
-static void ssa_pipeline_start(BackendContext *ctx, const DynSource *source, const DynIrProgram *ir) {
+/* Prepares the pipeline structure without starting threads yet. Returns the
+   worker count if ready for pooled or dedicated threads, or 0 for serial. */
+static unsigned ssa_pipeline_start(BackendContext *ctx, const DynSource *source, const DynIrProgram *ir) {
   /* The emitting thread's pool, for functions it prepares itself. */
   ctx->ssa_pool = calloc(1, sizeof(SsaPool));
   unsigned workers = ssa_parallel_workers(ctx, source, ir);
-  if (workers < 2) return;
+  if (workers < 2) return 0;
   SsaPipeline *pipeline = calloc(1, sizeof(*pipeline));
   ctx->ssa_prepared = calloc(ir->function_count, sizeof(*ctx->ssa_prepared));
-  if (!pipeline || !ctx->ssa_prepared) { free(pipeline); free(ctx->ssa_prepared); ctx->ssa_prepared = NULL; return; }
+  if (!pipeline || !ctx->ssa_prepared) { free(pipeline); free(ctx->ssa_prepared); ctx->ssa_prepared = NULL; return 0; }
   ctx->ssa_prepared_count = ir->function_count;
   *pipeline = (SsaPipeline){.ctx = ctx, .source = source, .ir = ir, .pointer_bits = backend_pointer_bits,
                             .layout_program = layout_program, .layout_structs = layout_structs,
@@ -15948,7 +15959,7 @@ static void ssa_pipeline_start(BackendContext *ctx, const DynSource *source, con
     free(ctx->ssa_prepared); free(ctx->literal_canonical);
     ctx->ssa_prepared = NULL; ctx->ssa_prepared_count = 0; ctx->literal_canonical = NULL;
     free(pipeline->functions); free(pipeline->position); free(pipeline->ready); free(pipeline);
-    return;
+    return 0;
   }
   ctx->ssa_pipeline = pipeline;
   pipeline->workers = workers;
@@ -15980,7 +15991,7 @@ static void ssa_pipeline_start(BackendContext *ctx, const DynSource *source, con
         size_t at = heavy;
         for (size_t i = 0; i < pipeline->count; ++i)
           if (!is_heavy[i]) pipeline->dispatch[at++] = i;
-        pipeline->window = 128;
+        pipeline->window = 4 * (size_t)workers;
         pipeline->sharded = true;
       } else {
         free(pipeline->dispatch);
@@ -15993,17 +16004,52 @@ static void ssa_pipeline_start(BackendContext *ctx, const DynSource *source, con
       free(order);
     }
   }
+  return workers;
+}
+typedef bool (*SsaDriverLoopFn)(void *arg);
+typedef struct {
+  BackendContext *ctx;
+  SsaDriverLoopFn drive;
+  void *arg;
+  bool ok;
+} SsaPoolRun;
+static void ssa_pipeline_pool_fn(void *raw, unsigned id, unsigned total) {
+  SsaPoolRun *run = raw;
+  if (id > 0) {
+    ssa_pipeline_work(run->ctx->ssa_pipeline, id - 1, total - 1);
+    return;
+  }
+  if (total < 2) {
+    /* Pool was busy (reentrant emission): drop pipeline and prepare serially. */
+    SsaPool *saved = run->ctx->ssa_pool;
+    run->ctx->ssa_pool = NULL;
+    ssa_pipeline_stop(run->ctx);
+    run->ctx->ssa_pool = saved;
+  }
+  run->ok = run->drive(run->arg);
+  if (total >= 2) ssa_pipeline_signal_stop(run->ctx->ssa_pipeline);
+}
+static bool ssa_pipeline_run(BackendContext *ctx, const DynSource *source, const DynIrProgram *ir,
+                             SsaDriverLoopFn drive, void *arg) {
+  unsigned workers = ssa_pipeline_start(ctx, source, ir);
+  if (workers < 2) return drive(arg);
+  if (workers <= 16) {
+    SsaPoolRun run = {.ctx = ctx, .drive = drive, .arg = arg, .ok = false};
+    dyn_pool_run(ssa_pipeline_pool_fn, &run, workers + 1);
+    return run.ok;
+  }
+  SsaPipeline *pipeline = ctx->ssa_pipeline;
   for (; pipeline->started < workers; ++pipeline->started) {
     pipeline->starts[pipeline->started] = (struct SsaWorker){pipeline, pipeline->started};
     if (pthread_create(&pipeline->threads[pipeline->started], NULL, ssa_pipeline_worker, &pipeline->starts[pipeline->started])) break;
   }
-  /* Without all workers, non-sharded fixed shares cannot complete; stop and prepare here. */
   if (pipeline->started < workers && (!pipeline->sharded || !pipeline->started)) {
     SsaPool *pool = ctx->ssa_pool;
     ctx->ssa_pool = NULL;
     ssa_pipeline_stop(ctx);
     ctx->ssa_pool = pool;
   }
+  return drive(arg);
 }
 static SsaEmitted *ssa_pipeline_emitted(BackendContext *ctx, size_t index) {
   SsaPipeline *pipeline = ctx->ssa_pipeline;

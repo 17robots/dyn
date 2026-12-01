@@ -768,6 +768,14 @@ static void *sema_fixer(void *argument) {
   }
   return NULL;
 }
+static void sema_worker_pool_fn(void *raw, unsigned id, unsigned total) {
+  (void)id; (void)total;
+  sema_worker(raw);
+}
+static void sema_fixer_pool_fn(void *raw, unsigned id, unsigned total) {
+  (void)id; (void)total;
+  sema_fixer(raw);
+}
 static void sema_plan_free(SemaPlan *plan) {
   for (uint32_t i = 0; i < plan->chunk_count; ++i) {
     SemaChunk *c = &plan->chunks[i];
@@ -850,12 +858,7 @@ static uint32_t sema_parallel(Sema *sema, DynAstProgram *a, const DynSource *s, 
   DynDiagnosticCapture *kept = dyn_diagnostic_capture;
   dyn_diagnostic_capture = NULL;
   SemaReport report = sema_report;
-  pthread_t threads[16];
-  unsigned started = 0;
-  for (; started + 1 < workers; ++started)
-    if (pthread_create(&threads[started], NULL, sema_worker, &plan)) break;
-  sema_worker(&plan);
-  for (unsigned i = 0; i < started; ++i) pthread_join(threads[i], NULL);
+  dyn_pool_run(sema_worker_pool_fn, &plan, workers);
   sema_report = report;
   dyn_diagnostic_capture = kept;
   /* Commit in order. */
@@ -882,11 +885,7 @@ static uint32_t sema_parallel(Sema *sema, DynAstProgram *a, const DynSource *s, 
   }
   if (ok) {
     atomic_store(&plan.next, 0);
-    started = 0;
-    for (; started + 1 < workers; ++started)
-      if (pthread_create(&threads[started], NULL, sema_fixer, &plan)) break;
-    sema_fixer(&plan);
-    for (unsigned i = 0; i < started; ++i) pthread_join(threads[i], NULL);
+    dyn_pool_run(sema_fixer_pool_fn, &plan, workers);
   }
   sema_plan_free(&plan);
   if (!ok) a->allocation_failed = true;
