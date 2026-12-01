@@ -242,6 +242,7 @@ typedef struct {
   /* Set in an emission shard: a worker's private context, whose read-only
      data goes to the shard's own list for the driver to place in order. */
   struct SsaShard *shard;
+  size_t local_capacity;
   /* ---- Arrays: per-node and per-local scratch, and outputs that start
      empty. Emission shards (ssa_shard_new) copy every field above this
      line and leave these zeroed, so they cost nothing until touched. ---- */
@@ -252,7 +253,7 @@ typedef struct {
      arrays below: one written word there can fault in a 2 MiB huge page. */
   uint32_t (*unwind_frames)[4];
   uint32_t (*arm_epilogues)[2]; /* frame index, text offset; 8 * symbol_capacity */
-  uint32_t local_offsets[MAX_LOCALS];
+  uint32_t *local_offsets;
   signed char allocator_registers[MAX_LOCALS];
   bool local_alias[MAX_LOCALS];
   struct { uint32_t id; size_t condition, breaks, continues; unsigned defer_base; } loops[MAX_DEPTH];
@@ -271,9 +272,9 @@ typedef struct {
   AbiPart call_parts[512];
   /* DWARF lexical scopes: [begin, end) text offsets per local; zero end means
      the variable is visible in the whole function. */
-  size_t local_scope_begin[MAX_LOCALS], local_scope_end[MAX_LOCALS];
-  uint32_t scope_stack[MAX_LOCALS];
-  uint32_t rv_anchors[MAX_NODES];
+  size_t *local_scope_begin, *local_scope_end;
+  uint32_t *scope_stack;
+  uint32_t *rv_anchors;
   uint32_t ladder_pool[16384];
 } BackendContext;
 enum { LADDER_PANIC, LADDER_UNWIND, LADDER_RETURN };
@@ -2619,7 +2620,7 @@ static bool block_statements(BackendContext *ctx, const DynIrProgram *ir, const 
                              uint32_t start, uint32_t count, unsigned depth, bool *falls);
 static void scope_open(BackendContext *ctx, const DynIrFunction *f, uint32_t local_id, size_t begin) {
   if (!ctx->dwarf || local_id < f->local_start || local_id - f->local_start >= f->local_count ||
-      ctx->scope_count == MAX_LOCALS) return;
+      local_id - f->local_start >= ctx->local_capacity || ctx->scope_count == ctx->local_capacity) return;
   uint32_t index = local_id - f->local_start;
   if (ctx->local_scope_end[index] || ctx->local_scope_begin[index]) return; /* first range wins */
   ctx->local_scope_begin[index] = begin;
@@ -3379,15 +3380,16 @@ static bool function(BackendContext *ctx, const DynSource *source, const DynIrPr
   if (f->foreign) return true;
   if (f->asm_only) return asm_only_function(ctx, ir, f);
   if (f->variadic && (!dyn_type_is_slice(f->variadic_type) || !abi_supported(ir,f->variadic_type))) return false;
-  if (f->local_count > MAX_LOCALS || (uint64_t)f->local_start + f->local_count > ir->local_count) return false;
+  if (f->local_count > MAX_LOCALS || f->local_count > ctx->local_capacity ||
+      (uint64_t)f->local_start + f->local_count > ir->local_count) return false;
   /* emit_object already set active_ir; SSA workers read it concurrently. */
   if (ctx->active_ir!=ir) ctx->active_ir=ir;
   int ssa=ssa_function(ctx, source, ir, f);
   if (ssa==SSA_EMITTED) return true;
   if (ssa==SSA_FAILED) return false;
   ctx->local_words=0;
-  if (f->local_count <= MAX_LOCALS) memset(ctx->local_alias,0,f->local_count*sizeof(*ctx->local_alias));
-  if (f->local_count <= MAX_LOCALS) {
+  if (f->local_count <= ctx->local_capacity) memset(ctx->local_alias,0,f->local_count*sizeof(*ctx->local_alias));
+  if (f->local_count <= ctx->local_capacity) {
     memset(ctx->local_scope_begin,0,f->local_count*sizeof(*ctx->local_scope_begin));
     memset(ctx->local_scope_end,0,f->local_count*sizeof(*ctx->local_scope_end));
   }
@@ -4727,6 +4729,20 @@ static bool symbol_arrays(BackendContext *ctx, const DynIrProgram *ir) {
   if (!ctx->captured_offsets || !ctx->statement_scratch || !ctx->temporary_offsets || !ctx->literal_offsets ||
       !ctx->visited_expr || !ctx->pack_offsets || !ctx->copy_offsets || !ctx->touched_exprs || !ctx->touched_stmts)
     return false;
+  size_t locals = 1;
+  for (size_t i = 0; i < functions; ++i)
+    if (ir->functions[i].local_count > locals) locals = ir->functions[i].local_count;
+  if (locals > MAX_LOCALS) locals = MAX_LOCALS;
+  ctx->local_capacity = locals;
+  ctx->local_offsets = calloc(locals, sizeof(*ctx->local_offsets));
+  ctx->local_scope_begin = calloc(locals, sizeof(*ctx->local_scope_begin));
+  ctx->local_scope_end = calloc(locals, sizeof(*ctx->local_scope_end));
+  ctx->scope_stack = calloc(locals, sizeof(*ctx->scope_stack));
+  if (!ctx->local_offsets || !ctx->local_scope_begin || !ctx->local_scope_end || !ctx->scope_stack) return false;
+  if (ctx->rv64 || ctx->rv32) {
+    ctx->rv_anchors = calloc(MAX_NODES, sizeof(*ctx->rv_anchors));
+    if (!ctx->rv_anchors) return false;
+  }
   size_t n = (functions > globals ? functions : globals) + 2;
   ctx->symbol_capacity = n;
   ctx->global_static = calloc(n, sizeof(bool)); ctx->function_live = calloc(n, sizeof(bool));
@@ -4736,14 +4752,16 @@ static bool symbol_arrays(BackendContext *ctx, const DynIrProgram *ir) {
   ctx->global_rodata = calloc(n, sizeof(bool));
   ctx->function_symbols = calloc(n, sizeof(unsigned)); ctx->global_symbols = calloc(n, sizeof(unsigned));
   ctx->symbol_remap = calloc(2 * n + RUNTIME_COUNT, sizeof(unsigned));
-  ctx->unwind_frames = calloc(n, sizeof(*ctx->unwind_frames));
-  ctx->arm_epilogues = calloc(8 * n, sizeof(*ctx->arm_epilogues));
+  if (ctx->win64 || ctx->winarm64) ctx->unwind_frames = calloc(n, sizeof(*ctx->unwind_frames));
+  if (ctx->winarm64) ctx->arm_epilogues = calloc(8 * n, sizeof(*ctx->arm_epilogues));
   return ctx->global_static && ctx->global_data && ctx->global_rodata && ctx->function_live && ctx->global_live && ctx->function_suffixed && ctx->constant_offsets &&
-         ctx->function_symbols && ctx->global_symbols && ctx->symbol_remap && ctx->unwind_frames && ctx->arm_epilogues;
+         ctx->function_symbols && ctx->global_symbols && ctx->symbol_remap &&
+         (!(ctx->win64 || ctx->winarm64) || ctx->unwind_frames) && (!ctx->winarm64 || ctx->arm_epilogues);
 }
 static void symbol_arrays_free(BackendContext *ctx) {
   free(ctx->captured_offsets); free(ctx->statement_scratch); free(ctx->temporary_offsets); free(ctx->literal_offsets);
   free(ctx->visited_expr); free(ctx->pack_offsets); free(ctx->copy_offsets); free(ctx->touched_exprs); free(ctx->touched_stmts);
+  free(ctx->local_offsets); free(ctx->local_scope_begin); free(ctx->local_scope_end); free(ctx->scope_stack); free(ctx->rv_anchors);
   free(ctx->global_static); free(ctx->function_live); free(ctx->global_live); free(ctx->function_suffixed);
   free(ctx->constant_offsets); free(ctx->function_symbols); free(ctx->global_symbols); free(ctx->symbol_remap);
   free(ctx->unwind_frames); free(ctx->arm_epilogues); free(ctx->global_data); free(ctx->global_rodata);
@@ -4752,13 +4770,15 @@ static bool object_target_mode(const DynSource *source, const DynIrProgram *ir,
                           const char *path, bool debug, bool debug_info, bool report, ObjectTarget target, bool shared) {
   BackendContext *ctx = calloc(1, sizeof(*ctx));
   if (!ctx) return false;
+  ctx->rv64 = target == TARGET_RV64_ELF;
+  ctx->rv32 = target == TARGET_RV32_ELF;
+  ctx->t32 = target == TARGET_T32_ELF;
+  ctx->winarm64 = target == TARGET_A64_COFF;
+  ctx->win64 = target == TARGET_X64_COFF;
   if (ir->function_count + ir->global_count > SYMBOL_LIMIT || !symbol_arrays(ctx, ir)) {
     symbol_arrays_free(ctx); free(ctx); return false;
   }
   bool a64 = target == TARGET_A64_ELF || target == TARGET_A64_MACHO || target == TARGET_A64_COFF;
-  ctx->rv64=target==TARGET_RV64_ELF;
-  ctx->rv32=target==TARGET_RV32_ELF;
-  ctx->t32=target==TARGET_T32_ELF;
   ctx->soft_float=(ctx->rv32 && !strcmp(dyn_context_target(&source->context)->abi,"ilp32")) ||
                   (ctx->t32 && !strcmp(dyn_context_target(&source->context)->abi,"aapcs-soft"));
   backend_pointer_bits=ctx->rv32 || ctx->t32?32:64;

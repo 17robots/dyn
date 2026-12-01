@@ -15388,7 +15388,7 @@ static int ssa_emit_prepared(BackendContext *ctx, const DynSource *source, const
     }
     /* Locals in frame memory are where the debugger finds them; others
        (offset 0) have no fixed location and get no variable record. */
-    for (uint32_t i = 0; i < f->local_count && i < MAX_LOCALS && measured; ++i) {
+    for (uint32_t i = 0; i < f->local_count && i < ctx->local_capacity && measured; ++i) {
       ctx->local_offsets[i] = s->memory_local[i] && s->alias[i] < 0 ? s->local_offset[i] : 0;
       ctx->local_scope_begin[i] = ctx->local_scope_end[i] = 0;
       if (!s->scope_low || !s->scope_low[i]) continue;
@@ -15498,7 +15498,7 @@ static void ssa_shard_emit(BackendContext *shard, const DynSource *source, const
   bool emitted = result == SSA_EMITTED;
   SsaShard *pieces = shard->shard;
   bool dwarf = emitted && shard->dwarf;
-  uint32_t locals = f->local_count < MAX_LOCALS ? f->local_count : MAX_LOCALS;
+  uint32_t locals = f->local_count < shard->local_capacity ? f->local_count : (uint32_t)shard->local_capacity;
   size_t sizes[] = {emitted ? shard->text.n : 0, emitted ? shard->relocation_count * sizeof(Elf64_Rela) : 0,
                     emitted ? pieces->piece_count * sizeof(*pieces->pieces) : 0, emitted ? pieces->byte_count : 0,
                     emitted ? shard->rv_anchor_count * sizeof(uint32_t) : 0,
@@ -15733,9 +15733,24 @@ static BackendContext *ssa_shard_new(const BackendContext *ctx) {
   for (unsigned r = 0; r < RUNTIME_COUNT; ++r) shard->runtime_index[r] = SHARD_RUNTIME_SYMBOL + r;
   shard->shard = pieces;
   /* The per-symbol inputs are the driver's; these outputs are the shard's. */
-  shard->unwind_frames = calloc(ctx->symbol_capacity, sizeof(*shard->unwind_frames));
-  shard->arm_epilogues = calloc(8 * ctx->symbol_capacity, sizeof(*shard->arm_epilogues));
-  if (!shard->unwind_frames || !shard->arm_epilogues) { ssa_shard_free(shard); return NULL; }
+  if (ctx->dwarf) {
+    shard->local_offsets = calloc(ctx->local_capacity, sizeof(*shard->local_offsets));
+    shard->local_scope_begin = calloc(ctx->local_capacity, sizeof(*shard->local_scope_begin));
+    shard->local_scope_end = calloc(ctx->local_capacity, sizeof(*shard->local_scope_end));
+    if (!shard->local_offsets || !shard->local_scope_begin || !shard->local_scope_end) { ssa_shard_free(shard); return NULL; }
+  }
+  if (ctx->rv64 || ctx->rv32) {
+    shard->rv_anchors = calloc(MAX_NODES, sizeof(*shard->rv_anchors));
+    if (!shard->rv_anchors) { ssa_shard_free(shard); return NULL; }
+  }
+  if (ctx->win64 || ctx->winarm64) {
+    shard->unwind_frames = calloc(ctx->symbol_capacity, sizeof(*shard->unwind_frames));
+    if (!shard->unwind_frames) { ssa_shard_free(shard); return NULL; }
+  }
+  if (ctx->winarm64) {
+    shard->arm_epilogues = calloc(8 * ctx->symbol_capacity, sizeof(*shard->arm_epilogues));
+    if (!shard->arm_epilogues) { ssa_shard_free(shard); return NULL; }
+  }
   return shard;
 }
 static void ssa_shard_free(BackendContext *shard) {
@@ -15743,6 +15758,7 @@ static void ssa_shard_free(BackendContext *shard) {
   free(shard->text.data); free(shard->rodata.data); free(shard->relocations);
   free(shard->shard->pieces); free(shard->shard->bytes); free(shard->shard->rows); free(shard->shard->epilogues);
   free(shard->shard);
+  free(shard->local_offsets); free(shard->local_scope_begin); free(shard->local_scope_end); free(shard->rv_anchors);
   free(shard->unwind_frames); free(shard->arm_epilogues); free(shard->trace_rows);
   free(shard);
 }
