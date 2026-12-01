@@ -120,10 +120,10 @@ static const char *const board_schema_lines[] =
     "  /// Dyn globals, in this order: a name in the main module (\"requests_start\"),\n",
     "  /// else the module's path and the name (\"./drivers/uart.buffer\",\n",
     "  /// \"core/embedded/stack.limit\"). Placed globals are kept even when unused.\n",
-    "  globals: [string]\n",
+    "  globals: [string min 1]\n",
     "  /// Reserved: placing export fn functions is not supported yet; naming any is\n",
     "  /// an error.\n",
-    "  functions: [string]\n",
+    "  functions: [string min 1]\n",
     "}]\n",
     NULL};
 static const struct { const char *name; const char *const lines[64]; } board_defaults[] = {

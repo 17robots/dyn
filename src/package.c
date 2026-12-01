@@ -31,7 +31,7 @@ extern char *realpath(const char *, char *);
 static const char manifest_schema[] =
     "// The schema of dyn.dcf, a project's dependencies. `dyn get --schema` prints it.\n"
     "/// Each member names a dependency; dyn get places its files in deps/NAME.\n"
-    "dependencies: map {\n"
+    "dependencies: map [{\n"
     "  /// A git repository: a URL or a path. Give git or archive, not both.\n"
     "  git: string\n"
     "  /// With git: the commit, tag or branch to pin. Default: the repository's\n"
@@ -44,12 +44,12 @@ static const char manifest_schema[] =
     "  /// The subdirectory of the repository or archive that is the package.\n"
     "  /// Default: all of it.\n"
     "  dir: string\n"
-    "}\n";
+    "}]\n";
 
 static const char lock_schema[] =
     "// The schema of dyn.lock, which dyn get writes.\n"
     "version: int required min 1 max 1\n"
-    "packages: map {\n"
+    "packages: map [{\n"
     "  git: string\n"
     "  rev: string\n"
     "  archive: string\n"
@@ -59,7 +59,7 @@ static const char lock_schema[] =
     "  commit: string\n"
     "  /// sha256: and the hash of the package's files (see dyn get).\n"
     "  hash: string required\n"
-    "}\n";
+    "}]\n";
 
 /* ---- SHA-256, streaming ------------------------------------------------ */
 

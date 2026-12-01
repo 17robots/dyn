@@ -1057,10 +1057,12 @@ static size_t asm_pool(const BackendContext *ctx, uint8_t *pool) {
   return n;
 }
 /* Registers the block names in its text or uses implicitly: an operand
-   never gets one. written receives those it writes. */
-static uint64_t asm_named_registers(const AsmBlock *block, uint64_t *written) {
+   never gets one. written receives those it writes, including what the
+   target's kernel writes in a system call beyond Linux's registers. */
+static uint64_t asm_named_registers(const BackendContext *ctx, const AsmBlock *block, uint64_t *written) {
   uint64_t named = 0;
-  *written = block->writes;
+  uint64_t kernel = asm_kernel_writes(block, ctx->asm_kernel);
+  *written = block->writes | kernel;
   for (size_t i = 0; i < block->count; ++i) {
     const AsmInstruction *in = &block->instructions[i];
     if (!in->entry) continue;
@@ -1077,7 +1079,7 @@ static uint64_t asm_named_registers(const AsmBlock *block, uint64_t *written) {
       }
     }
   }
-  return named | block->reads | block->writes;
+  return named | block->reads | block->writes | kernel;
 }
 static int32_t ssa_asm(Ssa *s, const DynIrExpr *e, unsigned depth) {
   BackendContext *ctx = s->ctx;
@@ -1100,7 +1102,7 @@ static int32_t ssa_asm(Ssa *s, const DynIrExpr *e, unsigned depth) {
     return 0;
   }
   uint64_t written = 0;
-  uint64_t taken = asm_named_registers(&block, &written);
+  uint64_t taken = asm_named_registers(s->ctx, &block, &written);
   /* Never the stack, frame or link registers (or gp/tp on RISC-V). */
   taken |= ctx->rv64 ? (UINT64_C(1) << 0 | UINT64_C(1) << 1 | UINT64_C(1) << 2 | UINT64_C(1) << 3 | UINT64_C(1) << 4 |
                         UINT64_C(1) << 8)
@@ -1261,7 +1263,7 @@ static uint32_t ssa_asm_callee(const Ssa *s, const DynIrFunction *f, const DynIr
   AsmBlock block;
   bool ok = asm_parse(asm_target_arch(ctx), lines, lengths, n - 1, NULL, 0, &block);
   uint64_t written = 0;
-  uint64_t named = ok ? asm_named_registers(&block, &written) : 0;
+  uint64_t named = ok ? asm_named_registers(s->ctx, &block, &written) : 0;
   int sp = asm_stack_pointer((AsmArch)asm_target_arch(ctx));
   ok = ok && !block.ends_flow && !block.writes_sp && !block.jumps_out && !block.has_call && sp >= 0 && !(named >> sp & 1);
   /* A result is what the text leaves in the result register. */
@@ -1289,7 +1291,7 @@ static int32_t ssa_asm_call(Ssa *s, const DynIrExpr *call, const DynIrFunction *
     return 0;
   }
   uint64_t written = 0;
-  (void)asm_named_registers(&block, &written);
+  (void)asm_named_registers(s->ctx, &block, &written);
   bool memory = true;
   asm_block_free(&block);
   s->asm_blocks = ssa_grow(s, s->asm_blocks, &s->asm_capacity, s->asm_count + 1, sizeof(*s->asm_blocks));

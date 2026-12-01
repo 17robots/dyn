@@ -91,11 +91,22 @@ transparent huge pages set to `always`.
 - Windows on ARM64: `std/fiber` builds and switches. The switch saves
   `x19`-`x30`, `d8`-`d15` and, through the TEB in `x18`, the stack bounds
   and guaranteed stack bytes, like the x86-64 one, so a fiber's stack
-  overflow reports the same way. Checked by building and inspecting the
-  code; not run, as no ARM64 Windows or Wine is at hand.
+  overflow reports the same way. No ARM64 Windows or Wine is at hand, so
+  `tests/windows-arm64-fibers.py` runs the unchanged executables under a
+  small PE loader on `qemu-aarch64` (fake TEB in `x18`, Windows's guard
+  page growth and exception dispatch): the fiber test program passes in
+  debug and release with the TEB restored, and a fiber's stack overflow
+  prints `memory fault: stack overflow` and its trace (101), or ends with
+  STATUS_STACK_OVERFLOW in release.
 - New target `x86_64-ios-simulator`, the iOS simulator on Intel Macs: the
   x86_64 macOS code and runtime in a Mach-O for the simulator platform.
-  Checked in the files only.
+  Checked in the files only: `tests/ios-simulator-macho.py` reads every
+  load command (only kinds a simulator executable may carry, one
+  `LC_BUILD_VERSION` with platform 7, minimum 13.0, SDK no older), the
+  segments' placement and protections, and the bound imports, which must
+  be in `runtime/libSystem.tbd` and in the MacOSX SDK's libSystem export
+  list that Zig bundles. The simulator SDK's own list is not available
+  offline, so that last check stands in for it.
 - iOS: starting processes is a build error. The new target property
   `processes` is `yes` on Linux, Android, macOS and Windows and `no` on
   iOS, WASI, the browser and bare metal; `std/process`'s spawning half
@@ -140,6 +151,19 @@ transparent huge pages set to `always`.
 
 ### Fixes
 
+- The executable cache's key hashes the runtime objects the link takes:
+  on bare metal the board's choice of the UEFI start runtime and its
+  firmware calls, the hooks runtime for `runtime = none` or the SBI
+  runtime, instead of the target's default start object (for
+  `x86_64-none`, the Linux one). A changed UEFI or hooks runtime used to
+  leave a stale image "cached". The link and the key now pick the objects
+  in one place.
+- A debug build of a program whose `main` is empty (`fn main() {}`)
+  links on RISC-V: `riscv64-none`, `riscv32-none` and `riscv64-linux`
+  failed with "relocation to '?' out of range". With no expression in the
+  program the stack trace header was never laid out, so the address main
+  hands to `dyn_trace_start` named no symbol; x86-64 and AArch64 linked it
+  as a null pointer.
 - The `fields`, `variants` and `arguments` of `#typeof(T)` are static data
   on every backend. Past 512 bytes (17 members) they were built on the
   stack of the function that evaluated `#typeof`, so a `TypeInfo` returned
@@ -160,13 +184,25 @@ transparent huge pages set to `always`.
   untyped literal is an `i32`, so the 32-bit one). A constant whose width
   the instruction has no form for still takes any.
 - The instruction tables record the registers system call instructions
-  write without naming them: x86-64 `syscall` writes rax (and rdx, for
-  macOS) besides rcx and r11, `int` rax, AArch64 `svc` x0 and x1, `hvc` and
-  `smc` x0-x3, RISC-V `ecall` a0 and a1, Thumb `svc` r0. A value could
-  live in x0 or a0 across an `#asm` block that named only the number
-  register (`mov x8, #172` then `svc #0`) and come back as the kernel's
-  result. With the result register known, `sys.syscall0` also runs in
-  place on AArch64 and RISC-V64 in release builds.
+  write without naming them, for the target's kernel: x86-64 `syscall`
+  writes rax, rcx and r11 on Linux and Android, rdx too on macOS and bare
+  metal, rdx and r8-r10 too on Windows; AArch64 `svc` x0 (x1 too on Apple
+  targets and bare metal, x1-x17 on Windows); RISC-V `ecall` a0 (a1 too
+  under SBI); Thumb `svc` r0; `int` rax. A value could live in x0 or a0
+  across an `#asm` block that named only the number register (`mov x8,
+  #172` then `svc #0`) and come back as the kernel's result. With the
+  result register known, `sys.syscall0` also runs in place on AArch64 and
+  RISC-V64 in release builds, and on Linux a value stays in rdx across
+  `syscall`.
+- `hvc` and `smc` write x0-x17, not x0-x3: SMCCC 1.0 firmware may change
+  x4-x17 and SMCCC 1.2 calls return results there, so only 1.1 firmware
+  kept a value in them intact. docs/guide/bare-metal.md ("System calls,
+  firmware calls and semihosting") explains the choice.
+- Semihosting traps write their result register: Thumb `bkpt`, AArch64
+  `brk` and RISC-V `ebreak` write r0, x0 or a0 and memory. A release
+  RISC-V or AArch64 build kept a product in a0 or x0 across a semihosting
+  call and printed the call's result instead. AArch64 `#asm` gains `hlt`
+  (`hlt #0xf000`, A64 semihosting), which writes x0 as well.
 - Release builds for Windows x64 give `#asm` operands nine registers instead
   of five: rax, rcx, rdx, r8 and r9, then the callee-saved rsi, rdi, rbx and
   r12, which the prologue saves when a block uses them. A block that names
@@ -217,6 +253,14 @@ transparent huge pages set to `always`.
   `memory: [{ name: string required ... }] required min 1`; the shipped
   boards and the guides use bare words. A schema of your own in the 0.1 rule
   form converts with the DCF tool's `dcf migrate-schema`.
+- DCF schemas now accept `min` and `max` limits on list items and map values
+  inside brackets (`[TYPE min ... max ...]`, `map [TYPE min ... max ...]`),
+  while outer `= DEFAULT`, `required`, `min` and `max` remain outside;
+  `required` and `= DEFAULT` inside brackets are schema errors.
+  `boards/board.schema.dcf` enforces non-empty names in `sections[].globals`
+  and `sections[].functions` with `[string min 1]`, and
+  `docs/guide/dyn.schema.dcf` and `docs/guide/dyn.lock.schema.dcf` use
+  `map [{ ... }]`.
 
 ### Docs
 

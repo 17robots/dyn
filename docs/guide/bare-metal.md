@@ -663,6 +663,41 @@ one elsewhere is a compile error. `tests/core-arch.py` disassembles a
 program that calls every function and checks that each instruction is
 there, and that a wrapper inlines to its instruction.
 
+## System calls, firmware calls and semihosting
+
+In `#asm`, an instruction that enters a kernel, firmware or a debugger
+writes registers its text does not name. The compiler keeps nothing it
+needs in them across the block, so a block that loads only the call number
+(`mov x8, #172` then `svc #0`) is enough:
+
+| Instruction | Writes | Why |
+| --- | --- | --- |
+| x86-64 `syscall` | rax, rcx, r11; rdx too on macOS, the iOS simulator and `x86_64-none`; rdx and r8-r10 too on Windows | Linux returns only rax; the CPU puts the return address in rcx and the flags in r11. macOS returns a second word in rdx. Windows documents no system call interface, so its volatile registers count as changed. On `x86_64-none` the kernel is yours, so the block assumes the macOS set. |
+| AArch64 `svc` | x0; x1 too on macOS, iOS and `aarch64-none`; x1-x17 too on Windows | As above: Linux and Android return x0, Apple kernels x0:x1. |
+| AArch64 `hvc`, `smc` | x0-x17 | Firmware calls ([SMCCC](https://developer.arm.com/documentation/den0028/latest)): see below. |
+| RISC-V `ecall` | a0; a0 and a1 on `riscv64-none` and `riscv32-none` | Linux returns a0; SBI returns an error in a0 and a value in a1. |
+| Thumb `svc` | r0 | A handler's result. |
+| Thumb `bkpt`, AArch64 `hlt` and `brk`, RISC-V `ebreak` | r0, x0 or a0, and memory | Semihosting (`bkpt 0xab`, `hlt #0xf000`, `slli zero, zero, 31; ebreak; srai zero, zero, 7`) returns its result there and may write the buffer its parameter block names. Any immediate counts, since a debugger may handle any breakpoint. |
+
+These instructions also order memory like a barrier. Naming a written
+register in the block (`mov x0, {}`) is still the way to pass an argument
+in it.
+
+**Firmware calls.** `hvc` and `smc` follow the SMC Calling Convention, and
+its versions differ in what survives a call: SMCCC 1.0 leaves x4-x17
+unpredictable, 1.1 preserves them, and 1.2 lets a call return results in
+x4-x17 (FF-A returns eight words). A block cannot tell which version the
+firmware implements, and treating the call as 1.1's x0-x3 would let a value
+kept in x4-x17 come back changed under 1.0 firmware or a 1.2 call. So the
+compiler takes the sound choice for every version: `hvc` and `smc` write
+x0-x17, and there is no option to narrow it. The cost is small and only in
+the block's function: values live across the call stay in x19-x28 or on
+the stack, and firmware calls are rare (PSCI power management, TRNG). x18,
+x19-x30, the stack pointers and the FP and SIMD registers are preserved in
+every version, and the compiler relies on that. `core/arch/aarch64`'s
+`hvc` and `smc` are asm-only functions, so a call to them already treats
+every caller-saved register as changed.
+
 ## Traps, harts and SBI
 
 `core/arch` has trap entry code a kernel can point the CPU at instead of

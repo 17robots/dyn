@@ -174,7 +174,19 @@ imports no `fork`. The environment, the arguments (`process.start`,
   runs under a seccomp filter built from it (`tests/android-seccomp.py`).
 - iOS: the Mach-O header, `LC_BUILD_VERSION`, `LC_MAIN`, dyld, libSystem,
   the code signature and the dylib's `LC_ID_DYLIB` are checked in the
-  files.
+  files. For the simulators (`tests/ios-simulator-macho.py`) the check is
+  exhaustive: only load commands a simulator executable may carry (no
+  `LC_VERSION_MIN_*`, `LC_UNIXTHREAD` or encryption info), one
+  `LC_BUILD_VERSION` with platform 7, minimum 13.0 and an SDK no older,
+  `__PAGEZERO`, `__TEXT` and `__LINKEDIT` where dyld expects them, no
+  segment both writable and executable, and every bound import in the
+  symbol table and in `runtime/libSystem.tbd`'s simulator exports. The
+  simulator's own libSystem export list ships only in Xcode's
+  iPhoneSimulator SDK, so the imports are checked against the MacOSX SDK's
+  `libSystem.tbd` that Zig bundles instead (the same POSIX, pthread,
+  libdispatch and `os_sync` symbols), when Zig is installed;
+  `DYN_SIMULATOR_TBD` names the simulator's own `.tbd` where one is at
+  hand.
 
 Not verified: an Android device or emulator (no adb, no NDK), Android's
 own dynamic loader and ART, a NativeActivity in a real app (an APK needs

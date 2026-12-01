@@ -238,6 +238,32 @@ AsmArch asm_arch_for(const char *arch) {
   if (!strcmp(arch, "thumbv7em")) return ASM_THUMB;
   return ASM_ARCH_COUNT;
 }
+AsmKernel asm_kernel_for(const char *kernel) {
+  if (kernel && !strcmp(kernel, "linux")) return ASM_KERNEL_LINUX;
+  if (kernel && !strcmp(kernel, "darwin")) return ASM_KERNEL_DARWIN;
+  if (kernel && !strcmp(kernel, "windows")) return ASM_KERNEL_WINDOWS;
+  return ASM_KERNEL_NONE;
+}
+uint64_t asm_kernel_writes(const AsmBlock *b, AsmKernel kernel) {
+  if (kernel == ASM_KERNEL_LINUX) return 0;
+  const char *call = b->arch == ASM_X86_64 ? "syscall" : b->arch == ASM_AARCH64 ? "svc" :
+                     b->arch == ASM_RISCV64 || b->arch == ASM_RISCV32 ? "ecall" : NULL;
+  bool calls = false;
+  for (size_t i = 0; call && !calls && i < b->count; ++i)
+    calls = b->instructions[i].entry && !strcmp(b->instructions[i].entry->mnemonic, call);
+  if (!calls) return 0;
+  switch (b->arch) {
+  case ASM_X86_64:
+    /* rdx; Windows: rdx and r8-r10 too. */
+    return kernel == ASM_KERNEL_WINDOWS ? UINT64_C(0x704) : UINT64_C(0x4);
+  case ASM_AARCH64:
+    /* x1; Windows: x1-x17. */
+    return kernel == ASM_KERNEL_WINDOWS ? UINT64_C(0x3fffe) : UINT64_C(0x2);
+  default:
+    /* a1 (SBI's value); no other kernel is a target. */
+    return UINT64_C(0x800);
+  }
+}
 const char *asm_arch_name(AsmArch arch) {
   static const char *names[] = {"x86_64", "aarch64", "riscv64", "riscv32", "thumbv7em"};
   return arch < ASM_ARCH_COUNT ? names[arch] : "unknown";

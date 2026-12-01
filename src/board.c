@@ -7,6 +7,54 @@
 #include "../vendor/dcf/dcf.h"
 #include "boards.inc"
 
+void dyn_runtime_objects(const char *target, const char *kernel, const char *arch, const DynBoard *board,
+                         bool release, DynRuntimeObjects *o) {
+  memset(o, 0, sizeof(*o));
+  bool a64 = !strcmp(arch, "aarch64"), x64 = !strcmp(arch, "x86_64"), rv64 = !strcmp(arch, "riscv64");
+  if (!strcmp(kernel, "windows")) {
+    snprintf(o->start, sizeof(o->start), "dynrt_windows%s_start.o", a64 ? "_arm64" : "");
+    snprintf(o->support, sizeof(o->support), "dynrt_windows%s_support.o", a64 ? "_arm64" : "");
+    return;
+  }
+  if (!strcmp(kernel, "darwin")) {
+    snprintf(o->start, sizeof(o->start), "dynrt_macos%s_start.o", x64 ? "_x64" : "");
+    snprintf(o->support, sizeof(o->support), "dynrt_macos%s_support.o", x64 ? "_x64" : "");
+    return;
+  }
+  const char *mode = release ? "_release" : "_start";
+  if (strcmp(kernel, "none")) {
+    /* Linux and Android: x86-64's objects have no architecture in the name. */
+    const char *name = a64 ? "_aarch64" : rv64 ? "_riscv64" : "";
+    snprintf(o->start, sizeof(o->start), "dynrt%s%s.o", name, mode);
+    snprintf(o->support, sizeof(o->support), "dynrt%s_support.o", name);
+    return;
+  }
+  /* Bare metal: dynrt_<target>[_sbi]{_start,_release,_hooks,_hooks_release}.o,
+     with the support object of the architecture or of a soft-float or
+     board-specific target. NUCLEO-H753ZI has its own runtime whatever the
+     board says. */
+  bool nucleo = !strcmp(target, "thumbv7em-none-nucleo-h753zi");
+  bool soft = strstr(target, "-soft") != NULL;
+  char base[64];
+  if (nucleo) snprintf(base, sizeof(base), "dynrt_nucleo_h753zi");
+  else snprintf(base, sizeof(base), "dynrt_%s%s", target, board && board->supervisor ? "_sbi" : "");
+  for (char *c = base; *c; ++c)
+    if (*c == '-') *c = '_';
+  bool hooks = board && !nucleo && board->runtime_none;
+  snprintf(o->start, sizeof(o->start), "%s%s.o", base, hooks ? (release ? "_hooks_release" : "_hooks") : mode);
+  if (nucleo) snprintf(o->support, sizeof(o->support), "dynrt_nucleo_h753zi_support.o");
+  else if (soft) snprintf(o->support, sizeof(o->support), "dynrt_%.40s_support.o", target);
+  else snprintf(o->support, sizeof(o->support), "dynrt_%.40s_none_support.o", arch);
+  for (char *c = o->support; *c; ++c)
+    if (*c == '-') *c = '_';
+  /* An EFI image with runtime "dyn" starts with the UEFI start runtime and
+     links its firmware calls. */
+  if (board && !nucleo && board->efi_image && !board->runtime_none) {
+    snprintf(o->start, sizeof(o->start), "dynrt_%s_uefi%s.o", a64 ? "aarch64" : "x86_64", mode);
+    snprintf(o->firmware, sizeof(o->firmware), "dynrt_%s_uefi_support.o", a64 ? "aarch64" : "x86_64");
+  }
+}
+
 static char *join_lines(const char *const *lines, size_t *length) {
   size_t total = 0;
   for (size_t i = 0; lines[i]; ++i) total += strlen(lines[i]);

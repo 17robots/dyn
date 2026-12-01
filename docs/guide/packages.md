@@ -48,11 +48,11 @@ with; `dyn get --schema` prints it. Like every DCF schema it is a list of type
 lines, `key: type`, with `///` lines that document each key:
 
 ```dcf
-dependencies: map {
+dependencies: map [{
   /// A git repository: a URL or a path. Give git or archive, not both.
   git: string
   ...
-}
+}]
 ```
 
 ## The lock: dyn.lock

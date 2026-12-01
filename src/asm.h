@@ -146,6 +146,15 @@ typedef struct {
 } AsmOutput;
 
 AsmArch asm_arch_for(const char *target_arch);
+/* The kernel a system call instruction enters (a target's kernel field). */
+typedef enum { ASM_KERNEL_LINUX, ASM_KERNEL_DARWIN, ASM_KERNEL_WINDOWS, ASM_KERNEL_NONE } AsmKernel;
+AsmKernel asm_kernel_for(const char *target_kernel);
+/* Registers the block's system calls write beyond their table entries,
+   which hold Linux's (x86-64 syscall rax, rcx, r11; AArch64 svc x0;
+   RISC-V ecall a0): macOS returns a second word in rdx or x1, SBI firmware
+   and an unknown bare-metal kernel in a1, x1 or rdx, and Windows, which
+   documents no system call interface, may change every volatile register. */
+uint64_t asm_kernel_writes(const AsmBlock *block, AsmKernel kernel);
 const char *asm_arch_name(AsmArch arch);
 /* Parses and matches a block of lines; holes refer to infos[0..hole_count).
    On failure returns false with block->error and block->error_line. */

@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import subprocess
 import shlex
+import shutil
 import sys
 import tempfile
 
@@ -310,6 +311,21 @@ fn main() {
     build(directory, output, '--release')
     assert subprocess.run([str(output)], timeout=10).returncode == 0
     assert output.stat().st_size < 200_000, output.stat().st_size
+
+    # An empty main has no IR expressions, yet a debug build hands it the
+    # stack trace header. That header's symbol was missing, so the call took
+    # symbol 0 (address 0): RISC-V failed to link, other targets passed null.
+    directory = root / 'empty-main'
+    directory.mkdir()
+    (directory / 'main.dyn').write_text('fn main() {}\n')
+    for target in ('x86_64-linux', 'aarch64-linux', 'riscv64-linux'):
+        output = directory / target
+        build(directory, output, '--target', target, '--emit-object')
+        assert b'__dyn_backend_literals' in output.with_suffix('.o').read_bytes(), target
+        build(directory, directory / f'{target}-image', '--target', target)
+    if shutil.which('qemu-riscv64'):
+        ran = subprocess.run(['qemu-riscv64', str(directory / 'riscv64-linux-image')], timeout=30)
+        assert ran.returncode == 0, ran
 
 print('PASS backend ranges, compound targets, NaN, guard dominance, string bytes '
       '(debug/release), and bounded guard code')

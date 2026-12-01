@@ -1199,7 +1199,57 @@ static void dcf_validate(dcf_checker *c, dcf_rule *r, unsigned required_line, un
   if (r->def) dcf_check_value(c, r->def, r);
 }
 
-/* TYPE: a scalar name, { members }, [TYPE], map TYPE, or a choice v1 | v2. */
+static dcf_rule *dcf_parse_type(dcf_schema_reader *reader);
+
+/* Inside [...]: a type and optional min/max limits, for a list item or map
+   value. */
+static dcf_rule *dcf_parse_bracketed(dcf_schema_reader *reader, int is_map) {
+  dcf_parser *p = reader->p;
+  dcf_checker *c = reader->c;
+  const char *what = is_map ? "a map value" : "a list item";
+  const char *after = is_map ? "the map's value type" : "the list's item type";
+  if (dcf_peek(p) != '[') dcf_fail(p, "expected \"[\" after \"map\"");
+  p->at++;
+  dcf_enter(p);
+  dcf_schema_blank(p);
+  dcf_rule *inner = dcf_parse_type(reader);
+  for (;;) {
+    dcf_schema_blank(p);
+    if (dcf_peek(p) == ']') break;
+    if (dcf_peek(p) == '=') dcf_complain(c, p->line, dcf_column_at(p, p->at), "%s cannot have a default", what);
+    if (!dcf_key_start(dcf_peek(p))) break;
+    unsigned word_line = p->line, word_column = dcf_column_at(p, p->at);
+    size_t start = p->at;
+    while (dcf_key_byte(dcf_peek(p))) p->at++;
+    const char *name = p->source + start;
+    size_t n = p->at - start;
+    if (n == 8 && memcmp(name, "required", 8) == 0) {
+      dcf_complain(c, word_line, word_column, "%s cannot be required", what);
+    } else if (n == 3 && (memcmp(name, "min", 3) == 0 || memcmp(name, "max", 3) == 0)) {
+      int is_min = name[1] == 'i';
+      if (is_min ? inner->min != NULL : inner->max != NULL)
+        dcf_fail_at(p, word_line, word_column, "%s appears twice", is_min ? "min" : "max");
+      dcf_schema_space(p);
+      if (dcf_peek(p) != '-' && !dcf_digit(dcf_peek(p))) dcf_fail(p, "%s takes a number", is_min ? "min" : "max");
+      dcf_value *limit = dcf_number(p);
+      if (inner->type == DCF_T_BOOL || inner->type == DCF_T_TABLE)
+        dcf_complain(c, word_line, word_column, "%s does not apply to %s", is_min ? "min" : "max",
+                     dcf_type_names[inner->type]);
+      if (is_min) inner->min = limit; else inner->max = limit;
+    } else {
+      dcf_fail_at(p, word_line, word_column, "unknown modifier \"%.*s\": expected min or max",
+                  (int)(n > 64 ? 64 : n), name);
+    }
+  }
+  if (dcf_peek(p) != ']') dcf_fail(p, "expected \"]\" after %s", after);
+  p->at++;
+  p->depth--;
+  dcf_validate(c, inner, 0, 0);
+  return inner;
+}
+
+/* TYPE: a scalar name, { members }, [TYPE limits], map [TYPE limits], or a
+   choice v1 | v2. */
 static dcf_rule *dcf_parse_type(dcf_schema_reader *reader) {
   dcf_parser *p = reader->p;
   dcf_checker *c = reader->c;
@@ -1216,16 +1266,14 @@ static dcf_rule *dcf_parse_type(dcf_schema_reader *reader) {
     return r;
   }
   if (ch == '[') {
-    p->at++;
-    dcf_enter(p);
-    dcf_schema_blank(p);
     r->type = DCF_T_LIST;
-    r->item = dcf_parse_type(reader);
-    dcf_validate(c, r->item, 0, 0);
-    dcf_schema_blank(p);
-    if (dcf_peek(p) != ']') dcf_fail(p, "expected \"]\" after the list's item type");
-    p->at++;
-    p->depth--;
+    r->item = dcf_parse_bracketed(reader, 0);
+    return r;
+  }
+  if (p->at + 4 <= p->length && memcmp(p->source + p->at, "map[", 4) == 0) {
+    p->at += 3;
+    r->type = DCF_T_MAP;
+    r->value = dcf_parse_bracketed(reader, 1);
     return r;
   }
   if (dcf_word_start(p)) {
@@ -1235,11 +1283,8 @@ static dcf_rule *dcf_parse_type(dcf_schema_reader *reader) {
     if (dcf_peek(p) != '|') {
       const char *name = p->source + start;
       if (n == 3 && memcmp(name, "map", 3) == 0) {
-        dcf_enter(p);
         r->type = DCF_T_MAP;
-        r->value = dcf_parse_type(reader);
-        dcf_validate(c, r->value, 0, 0);
-        p->depth--;
+        r->value = dcf_parse_bracketed(reader, 1);
         return r;
       }
       static const struct { const char *name; dcf_type type; } aliases[] = {

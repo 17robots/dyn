@@ -1,6 +1,6 @@
 // The schema of dyn.dcf, a project's dependencies. `dyn get --schema` prints it.
 /// Each member names a dependency; dyn get places its files in deps/NAME.
-dependencies: map {
+dependencies: map [{
   /// A git repository: a URL or a path. Give git or archive, not both.
   git: string
   /// With git: the commit, tag or branch to pin. Default: the repository's
@@ -13,4 +13,4 @@ dependencies: map {
   /// The subdirectory of the repository or archive that is the package.
   /// Default: all of it.
   dir: string
-}
+}]

@@ -117,8 +117,8 @@ sections: [{
   /// Dyn globals, in this order: a name in the main module ("requests_start"),
   /// else the module's path and the name ("./drivers/uart.buffer",
   /// "core/embedded/stack.limit"). Placed globals are kept even when unused.
-  globals: [string]
+  globals: [string min 1]
   /// Reserved: placing export fn functions is not supported yet; naming any is
   /// an error.
-  functions: [string]
+  functions: [string min 1]
 }]

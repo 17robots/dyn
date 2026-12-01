@@ -2,6 +2,9 @@
      asm-tool ARCH          one instruction per line -> "hex bytes" or "error: ..."
      asm-tool ARCH -d       hex bytes per line -> disassembly, or "?" when unknown
      asm-tool ARCH -l       prints every table entry: mnemonic pattern access
+     asm-tool ARCH -w KERNEL  stdin is one block (no operands); prints the
+                            fixed registers it writes on KERNEL (linux,
+                            darwin, windows or none) as hex, and its memory effect
      asm-tool ARCH -f IN.S OUT.o [FLAGS]   assembles a .S file into an object */
 #include "asm.h"
 #include <stdio.h>
@@ -31,6 +34,30 @@ int main(int argc, char **argv) {
     if (!out || fwrite(object, 1, size, out) != size) return 2;
     fclose(out);
     free(object);
+    return 0;
+  }
+  if (argc > 3 && !strcmp(argv[2], "-w")) {
+    static char text[1 << 16];
+    size_t length = fread(text, 1, sizeof(text) - 1, stdin);
+    text[length] = 0;
+    const char *lines[256];
+    size_t count = 0;
+    for (char *p = text; *p && count < 256;) {
+      lines[count++] = p;
+      char *end = strchr(p, '\n');
+      if (!end) break;
+      *end = 0;
+      p = end + 1;
+    }
+    AsmBlock block;
+    if (!asm_parse(arch, lines, NULL, count, NULL, 0, &block)) {
+      printf("error: %s\n", block.error);
+      asm_block_free(&block);
+      return 1;
+    }
+    uint64_t writes = block.writes | asm_kernel_writes(&block, asm_kernel_for(argv[3]));
+    printf("%llx %u\n", (unsigned long long)writes, (unsigned)block.memory);
+    asm_block_free(&block);
     return 0;
   }
   if (list) {

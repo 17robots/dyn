@@ -25,16 +25,17 @@
    a second core started with PSCI CPU_ON on the runtime's atomics."""
 import os
 from pathlib import Path
-import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+from qemu_find import find_qemu
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = Path(os.environ.get('BUILD', ROOT / 'build')).resolve()
 DYN = BUILD / 'dyn'
-QEMU = os.environ.get('QEMU_AARCH64') or shutil.which('qemu-system-aarch64')
+# QEMU_AARCH64, PATH or a usual install path (tests/qemu_find.py).
+QEMU = find_qemu('aarch64')
 ENV = dict(os.environ, DYN_SDK=os.environ.get('DYN_SDK', str(ROOT)))
 failures = []
 
@@ -69,7 +70,7 @@ def boot(image, *machine, semihosting=True):
     """(status, console) or None without QEMU."""
     if not QEMU:
         return None
-    command = [QEMU, '-machine', ','.join(['virt', *machine]), '-cpu', 'cortex-a72', '-smp', '2', '-nographic',
+    command = [*QEMU, '-machine', ','.join(['virt', *machine]), '-cpu', 'cortex-a72', '-smp', '2', '-nographic',
                '-nic', 'none', '-kernel', image]
     if semihosting:
         command += ['-semihosting-config', 'enable=on,target=native']
@@ -276,7 +277,7 @@ heap { boot = true }
             # than it was linked, in 256 MiB of RAM.
             moved = work / f'Image{len(mode)}.moved'
             moved.write_bytes(data[:8] + struct.pack('<Q', 0x8200000) + data[16:])
-            result = run('timeout', '30', QEMU, '-machine', 'virt', '-cpu', 'cortex-a72', '-m', '256M', '-nographic',
+            result = run('timeout', '30', *QEMU, '-machine', 'virt', '-cpu', 'cortex-a72', '-m', '256M', '-nographic',
                          '-nic', 'none', '-semihosting-config', 'enable=on,target=native', '-kernel', moved)
             lines = result.stdout.replace('\r', '').splitlines()
             data_words = lines[1].split() if len(lines) > 1 else []
@@ -299,7 +300,7 @@ heap { boot = true }
         machine, entry, segments = elf(image)
         expect(0x40200000 <= entry < 0x40200000 + segments[0][1], f'hooks entry 0x{entry:x}')
         if QEMU:
-            result = run('timeout', '5', QEMU, '-machine', 'virt', '-cpu', 'cortex-a72', '-nographic', '-nic', 'none',
+            result = run('timeout', '5', *QEMU, '-machine', 'virt', '-cpu', 'cortex-a72', '-nographic', '-nic', 'none',
                          '-kernel', image)
             expect('runtime none: entered at kmain, stack top 0x48000000' in result.stdout, f'runtime none: {result.stdout!r}')
 
