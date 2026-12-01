@@ -154,6 +154,10 @@ SCHEMA_ERRORS = [
      'image { region = "ram" }\nstack { region = "ram", size = 0x100000 }\n'
      'sections = [ { name = ".boot", functions = ["kmain"] } ]\n',
      ':5:45: error: sections[0].functions: placing export fn functions is not supported yet'),
+    ('target = "riscv64-none"\nmemory = [ { name = "ram", origin = 0x80000000, length = 0x8000000 } ]\n'
+     'image { region = "ram" }\nstack { region = "ram", size = 0x100000 }\n'
+     'sections = [ { name = ".boot", globals = [""] } ]\n',
+     ':5:43: error: sections[0].globals[0]: the length is below the minimum 1'),
 ]
 
 with tempfile.TemporaryDirectory(prefix='dyn-boards-') as temporary:

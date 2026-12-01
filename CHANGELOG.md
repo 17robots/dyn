@@ -253,6 +253,14 @@ transparent huge pages set to `always`.
   `memory: [{ name: string required ... }] required min 1`; the shipped
   boards and the guides use bare words. A schema of your own in the 0.1 rule
   form converts with the DCF tool's `dcf migrate-schema`.
+- DCF schemas now accept `min` and `max` limits on list items and map values
+  inside brackets (`[TYPE min ... max ...]`, `map [TYPE min ... max ...]`),
+  while outer `= DEFAULT`, `required`, `min` and `max` remain outside;
+  `required` and `= DEFAULT` inside brackets are schema errors.
+  `boards/board.schema.dcf` enforces non-empty names in `sections[].globals`
+  and `sections[].functions` with `[string min 1]`, and
+  `docs/guide/dyn.schema.dcf` and `docs/guide/dyn.lock.schema.dcf` use
+  `map [{ ... }]`.
 
 ### Docs
 

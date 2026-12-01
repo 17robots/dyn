@@ -11,7 +11,7 @@ reads board files (`dyn build --board FILE.dcf`, see
 | | |
 | --- | --- |
 | Upstream | https://github.com/17robots/dcf |
-| Revision | `306337faf09525a7d0c8c2f1fc606ad53a097df3` |
+| Revision | `667468803b7afdfccc9f95c3d65613248b5df948` |
 | Version | 0.2.0 (`DCF_VERSION`) |
 | File | `c/dcf.h` |
 | License | MIT (`LICENSE`, also at the end of `dcf.h`) |
