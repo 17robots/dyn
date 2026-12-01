@@ -365,6 +365,7 @@ static bool compact_add_globals(const DynSource *s, DynAstProgram *a,
   global_runs_free(runs);
   return ok;
 }
+#ifndef _WIN32
 /* The parts of declaration wrapper that make a global: false when it is
    none. */
 static bool compact_global_parts(CompactNode wrapper, CompactNode *v, CompactNode *tq, CompactNode *init,
@@ -385,6 +386,7 @@ static bool compact_global_parts(CompactNode wrapper, CompactNode *v, CompactNod
   }
   return true;
 }
+#endif
 static bool compact_add_globals_with(const DynSource *s, DynAstProgram *a, unsigned *errors, DynNameIndex *globals,
                                      GlobalRuns *runs) {
   for (uint32_t i = 0; i < a->compact_declaration_count && dyn_work_step(&s->context, 1); ++i) {
@@ -1368,6 +1370,7 @@ static void lazy_scan(const DynSource *s, DynAstProgram *a, DynNameIndex *index,
    that name functions, once each, into the worker's own list. The walk
    from the roots then reads the lists and reaches the same functions as
    the serial scan of reachable bodies, scanning unreachable bodies too. */
+#ifndef _WIN32
 typedef struct {
   const DynSource *s;
   DynAstProgram *a;
@@ -1415,6 +1418,7 @@ static void lazy_pool_fn(void *raw, unsigned id, unsigned total) {
   LazyWorker *w = raw;
   lazy_worker(&w[id]);
 }
+#endif
 static unsigned lazy_workers(const DynSource *s, size_t spans) {
 #ifdef _WIN32
   (void)s; (void)spans;
