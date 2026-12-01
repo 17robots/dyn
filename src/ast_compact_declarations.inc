@@ -1,6 +1,27 @@
 /* Ordered declaration phases for complete compact source partitions. Semantic
    interning, name resolution, layout and diagnostics remain shared with ast.c. */
 #define compact_report(n,s,e,m) _Generic((n), CompactNode: compact_diagnostic, DynSpan: diagnostic_span)((n),(s),(e),(m))
+static uint32_t compact_decl_align(CompactNode wrapper, const DynSource *s,
+                                   DynAstProgram *a, unsigned *errors) {
+  CompactNode d = compact_first(wrapper);
+  CompactNode al = compact_null(d) ? d : compact_next(d);
+  if (compact_null(al) || compact_kind(al) != SRC_ALIGN) return 0;
+  CompactNode expr = compact_child(al, 0);
+  uint64_t value = 0;
+  unsigned remaining = 4096;
+  if (compact_null(expr) ||
+      !compact_extent(compact_unwrap(expr), s, a, &value, 0, &remaining)) {
+    compact_report(al, s, errors,
+                   "align(N) requires a constant positive integer power of two");
+    return 0;
+  }
+  if (!value || (value & (value - 1)) != 0 || value > 65536) {
+    compact_report(al, s, errors,
+                   "align(N) must be a power of two between 1 and 65536");
+    return 0;
+  }
+  return (uint32_t)value;
+}
 static bool compact_add_enum_names(const DynSource *s, DynAstProgram *a,
                            unsigned *errors) {
   for (uint32_t i = 0; i < a->compact_declaration_count && dyn_work_step(&s->context, 1); ++i) {
@@ -73,7 +94,9 @@ static bool compact_add_struct_names(const DynSource *s, DynAstProgram *a,
       return false;
     }
     bool packed = compact_flag(d, EXP_PACKED);
+    bool is_union = compact_flag(d, EXP_UNION);
     bool nocopy = compact_flag(d, EXP_NOCOPY);
+    uint32_t explicit_align = compact_decl_align(wrapper, s, a, errors);
     uint32_t template_parameters = 0;
     for (CompactNode c = compact_child(d, 1); !compact_null(c); c = compact_next(c))
       if (compact_kind(c) == EXP_TYPE_PARAMETER) ++template_parameters;
@@ -85,10 +108,12 @@ static bool compact_add_struct_names(const DynSource *s, DynAstProgram *a,
         (DynAstStruct){.span = compact_span(d),
                        .name = ns,
                        .packed = packed,
+                       .is_union = is_union,
                        .nocopy = nocopy,
                        .is_template = template_parameters != 0,
                        .type_param_count = template_parameters,
                        .alignment = 0,
+                       .explicit_align = explicit_align,
                        .is_public = is_public,
                        .module_owner = declaration_owner(ns, s)};
   }
@@ -190,9 +215,13 @@ static bool compact_add_struct_fields(const DynSource *s, DynAstProgram *a,
         }
         DynAstField field = {.name = name, .type = type, .default_value = DYN_NO_EXPR};
         if (!compact_null(init)) {
-          field.has_default = true;
-          field.default_value = compact_expr(init, s, a, errors);
-          st = &a->structs[struct_id];
+          if (st->is_union) {
+            compact_report(init, s, errors, "union fields cannot have default values");
+          } else {
+            field.has_default = true;
+            field.default_value = compact_expr(init, s, a, errors);
+            st = &a->structs[struct_id];
+          }
         }
         a->fields[a->field_count++] = field;
         ++st->field_count;
@@ -438,6 +467,7 @@ static bool compact_add_globals_with(const DynSource *s, DynAstProgram *a, unsig
                        ? ns
                        : (DynSpan){compact_span(link_name).start_byte + 1,
                                    compact_span(link_name).end_byte - 1};
+    uint32_t explicit_align = compact_decl_align(wrapper, s, a, errors);
     a->globals[a->global_count++] = (DynAstGlobal){
         .name = ns,
         .link_name = link,
@@ -447,7 +477,8 @@ static bool compact_add_globals_with(const DynSource *s, DynAstProgram *a, unsig
         .is_const = is_const,
         .foreign = foreign,
         .is_public = is_public,
-        .module_owner = declaration_owner(ns, s)};
+        .module_owner = declaration_owner(ns, s),
+        .explicit_align = explicit_align};
   }
   return true;
 }
@@ -487,7 +518,7 @@ static bool compact_has_type_parameter(CompactNode n, const DynSource *s) {
   return false;
 }
 static bool compact_add_generic(const DynSource *s, DynAstProgram *a, unsigned *errors,
-                        CompactNode d, DynSpan ns, bool is_public) {
+                        CompactNode d, DynSpan ns, bool is_public, uint32_t explicit_align) {
   size_t parameter_capacity = 0;
   for (CompactNode c = compact_first(d); !compact_null(c); c = compact_next(c))
     if (compact_kind(c) == SRC_FN_PARAM) parameter_capacity += compact_count(c);
@@ -554,7 +585,8 @@ static bool compact_add_generic(const DynSource *s, DynAstProgram *a, unsigned *
       .return_type = DYN_TYPE_VOID, .param_start = (uint32_t)a->param_count,
       .is_public = is_public, .interface_only = true, .is_generic = true,
       .generic = (uint32_t)a->generic_count++,
-      .module_owner = declaration_owner(ns, s)};
+      .module_owner = declaration_owner(ns, s),
+      .explicit_align = explicit_align};
   return ok;
 }
 static bool compact_add_function_signatures(const DynSource *s,
@@ -580,10 +612,11 @@ static bool compact_add_function_signatures(const DynSource *s,
       compact_report(d, s, errors, "out of memory");
       return false;
     }
+    uint32_t explicit_align = compact_decl_align(wrapper, s, a, errors);
     if (!foreign && compact_has_type_parameter(d, s)) {
       /* A bad generic signature is already reported and declared with no
          parameters; keep declaring the rest so their bodies check normally. */
-      (void)compact_add_generic(s, a, errors, d, ns, is_public);
+      (void)compact_add_generic(s, a, errors, d, ns, is_public, explicit_align);
       continue;
     }
     DynAstFn fn = {.span = compact_span(d),
@@ -592,7 +625,8 @@ static bool compact_add_function_signatures(const DynSource *s,
                    .param_start = (uint32_t)a->param_count,
                    .foreign = foreign,
                    .is_public = is_public,
-                   .module_owner = declaration_owner(ns, s)};
+                   .module_owner = declaration_owner(ns, s),
+                   .explicit_align = explicit_align};
     CompactNode link_name = compact_field(d, EXP_ROLE_LINK_NAME);
     fn.link_name = compact_null(link_name)
                        ? ns

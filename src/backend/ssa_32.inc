@@ -59,7 +59,7 @@ static void ssa32_parameters(Ssa *s) {
     if (!ssa_local_index(s, p->local_id, &local) ||
         !abi_assign(s->ctx, s->ir, p->type, &gp, &fp, assigned, &count, 512, &indirect)) { SSA_GIVE_UP(s); return; }
     if (aggregate(s->ir, p->type)) {
-      int32_t address = ssa_frame(s, s->local_offset[local]);
+      int32_t address = ssa_local_address(s, local);
       if (indirect) {
         uint32_t size, alignment;
         if (!layout(s->ir, p->type, &size, &alignment, 0)) { SSA_GIVE_UP(s); return; }

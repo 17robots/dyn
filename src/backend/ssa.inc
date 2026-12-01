@@ -764,11 +764,28 @@ static int32_t ssa_address_value(Ssa *s, DynExprId id, unsigned depth) {
   SSA_GIVE_UP(s);
   return 0;
 }
+/* Frame memory aligned past the ABI stack alignment (16 on 64-bit, 8 on 32-bit)
+   over-allocates by (alignment - 1) and aligns the runtime pointer so function
+   prologues and unwind tables stay fixed. */
+static uint32_t ssa_stack_align(const Ssa *s) {
+  return (s->ctx->rv32 || s->ctx->t32) ? 8u : 16u;
+}
+static int32_t ssa_aligned_frame(Ssa *s, uint32_t size, uint32_t alignment) {
+  uint32_t sz = size ? size : 1;
+  uint32_t stack_align = ssa_stack_align(s);
+  if (alignment <= stack_align)
+    return ssa_frame(s, ssa_reserve(s, sz, alignment));
+  if (sz > MAX_AGGREGATE || alignment - 1 > MAX_AGGREGATE - sz) { SSA_GIVE_UP(s); return 0; }
+  uint32_t raw = ssa_reserve(s, sz + alignment - 1, stack_align);
+  int32_t p = ssa_frame(s, raw);
+  int32_t q = ssa_emit(s, SO_ADD, SC_INT, p, ssa_const(s, alignment - 1, SC_INT), -1, 0, 0);
+  return ssa_emit(s, SO_AND, SC_INT, q, ssa_const(s, ~(uint64_t)(alignment - 1), SC_INT), -1, 0, 0);
+}
 /* A temporary holding an aggregate value; returns its address. */
 static int32_t ssa_temporary(Ssa *s, DynType type) {
   uint32_t size, alignment;
   if (!layout(s->ir, type, &size, &alignment, 0)) { SSA_GIVE_UP(s); return 0; }
-  return ssa_frame(s, ssa_reserve(s, size ? size : 1, alignment));
+  return ssa_aligned_frame(s, size, alignment);
 }
 static int32_t ssa_binary(Ssa *s, const DynIrExpr *e, int32_t left, int32_t right);
 /* Dyn packs are an ordinary const slice parameter, outside param_count. */
@@ -2228,14 +2245,14 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
          each value boxed beside it. */
       unsigned extra = e->item_count - fixed;
       uint32_t element = pack_element;
-      int32_t array = extra ? ssa_frame(s, ssa_reserve(s, pack_bytes, pack_alignment)) : ssa_const(s, 0, SC_INT);
+      int32_t array = extra ? ssa_aligned_frame(s, pack_bytes, pack_alignment) : ssa_const(s, 0, SC_INT);
       for (unsigned k = 0; k < extra && !s->unsupported; ++k) {
         DynExprId argument = ir->items[e->item_start + fixed + k].expression;
         DynType argument_type = ir->expressions[argument].type;
         if (pack_type == DYN_TYPE_ANY) {
           uint32_t size, alignment;
           if (!layout(ir, argument_type, &size, &alignment, 0)) { SSA_GIVE_UP(s); break; }
-          int32_t box = ssa_frame(s, ssa_reserve(s, size ? size : 1, alignment));
+          int32_t box = ssa_aligned_frame(s, size, alignment);
           ssa_initialize(s, box, argument_type, argument, depth + 1);
           int32_t slot = ssa_add_offset(s, array, (int64_t)k * element);
           ssa_descriptor_store(s, slot, DYN_TYPE_ANY, 0, ssa_const(s, argument_type, SC_INT));
@@ -3425,7 +3442,8 @@ static bool ssa_vector(Ssa *s, const DynIrStmt *st) {
       type != lt || type != rt || op->type != type) return false;
   unsigned bytes = type == DYN_TYPE_U64 || type == DYN_TYPE_I64 ? 8 : 4, lanes = 16 / bytes;
   uint64_t n = stop->integer;
-  if (n < lanes || n > dn || n > ln || n > rn) return false;
+  if (n < lanes || n > dn || n > ln || n > rn ||
+      s->alias[dest] >= 0 || s->alias[left] >= 0 || s->alias[right] >= 0) return false;
   ssa_emit(s, SO_VECTOR, SC_NONE, ssa_frame(s, s->local_offset[dest]), ssa_frame(s, s->local_offset[left]),
            ssa_frame(s, s->local_offset[right]), (int64_t)(n / lanes * lanes), op->op | bytes << 8);
   for (uint64_t i = n / lanes * lanes; i < n; ++i) {
@@ -3972,7 +3990,7 @@ static void ssa_statement_value(Ssa *s, const DynIrStmt *st, unsigned depth) {
         s->alias[binding] = address;
       } else {
         if (!s->memory_local[binding]) { SSA_GIVE_UP(s); return; }
-        ssa_store_value(s, ssa_frame(s, s->local_offset[binding]), element, address, -1);
+        ssa_store_value(s, ssa_local_address(s, binding), element, address, -1);
       }
       ssa_loop_body(s, st, latch, exit, depth);
       if (aliased) s->alias[binding] = -1;
@@ -4158,16 +4176,33 @@ static void ssa_build(Ssa *s) {
      variable records find it at each statement. */
   if (s->ctx->debug_mode)
     for (uint32_t i = 0; i < f->local_count; ++i) s->memory_local[i] = true;
+  uint32_t stack_align = ssa_stack_align(s);
   for (uint32_t i = 0; i < f->local_count; ++i) {
     if (!s->memory_local[i]) continue;
     uint32_t size, alignment;
     if (!frame_layout(ir, ir->locals[f->local_start + i].type, &size, &alignment, 0)) { SSA_GIVE_UP(s); return; }
-    s->local_offset[i] = ssa_reserve(s, size ? size : 1, alignment);
+    uint32_t sz = size ? size : 1;
+    if (alignment > stack_align) {
+      if (sz > MAX_AGGREGATE || alignment - 1 > MAX_AGGREGATE - sz) { SSA_GIVE_UP(s); return; }
+      s->local_offset[i] = ssa_reserve(s, sz + alignment - 1, stack_align);
+    } else {
+      s->local_offset[i] = ssa_reserve(s, sz, alignment);
+    }
   }
   uint32_t entry = ssa_block(s);
   if (s->failed) return;
   s->blocks[entry].sealed = true;
   s->current = entry;
+  for (uint32_t i = 0; i < f->local_count; ++i) {
+    if (!s->memory_local[i]) continue;
+    uint32_t size, alignment;
+    if (!frame_layout(ir, ir->locals[f->local_start + i].type, &size, &alignment, 0)) { SSA_GIVE_UP(s); return; }
+    if (alignment > stack_align) {
+      int32_t p = ssa_frame(s, s->local_offset[i]);
+      int32_t q = ssa_emit(s, SO_ADD, SC_INT, p, ssa_const(s, alignment - 1, SC_INT), -1, 0, 0);
+      s->alias[i] = ssa_emit(s, SO_AND, SC_INT, q, ssa_const(s, ~(uint64_t)(alignment - 1), SC_INT), -1, 0, 0);
+    }
+  }
   BackendContext *ctx = s->ctx;
   if (ctx->rv32 || ctx->t32) {
     ssa32_parameters(s);
@@ -4226,13 +4261,13 @@ static void ssa_build(Ssa *s) {
       uint32_t size, alignment;
       if (!layout(ir, p->type, &size, &alignment, 0)) { SSA_GIVE_UP(s); return; }
       n = firsts[i + 1] - firsts[i];
-      int32_t address = ssa_frame(s, s->local_offset[local]);
+      int32_t address = ssa_local_address(s, local);
       if (n == 1 && incoming[next].part.leaf == DYN_TYPE_RAWPTR) {
         /* Passed as a pointer to the caller's copy, which belongs to this
            call: outside debug builds the parameter lives there. */
         int32_t pointer = incoming[next].part.cls >= 0 ? incoming[next].value
                           : ssa_load(s, ssa_frame(s, 16 + incoming[next].part.stack), -1, 1, 0, SSA_MEM(64, 0, 0));
-        if (!ctx->debug_mode) s->alias[local] = pointer;
+        if (!ctx->debug_mode && alignment <= stack_align) s->alias[local] = pointer;
         else ssa_emit(s, SO_COPYMEM, SC_NONE, address, pointer, -1, size, 1);
         next += 1;
         continue;

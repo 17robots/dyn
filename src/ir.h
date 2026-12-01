@@ -45,6 +45,7 @@ typedef struct {
   char *name;
   DynSpan span;
   bool packed;
+  bool is_union;
   bool is_public;
   uint64_t module_owner;
   uint32_t field_start, field_count;
@@ -81,6 +82,7 @@ typedef struct {
   DynExprId initializer;
   bool is_const, foreign, is_public;
   uint64_t module_owner;
+  uint32_t alignment;
 } DynIrGlobal;
 typedef struct {
   DynType pointee;
@@ -165,6 +167,7 @@ typedef struct {
   uint64_t module_owner;
   DynType variadic_type;
   DynMathIntrinsic math_intrinsic;
+  uint32_t alignment;
 } DynIrFunction;
 typedef struct {
   DynStmtKind kind;

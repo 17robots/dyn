@@ -31,11 +31,13 @@ typedef enum {
   /* Recovering parses replace a failed statement or declaration with this leaf. */
   SRC_ERROR,
   SRC_FAIL,
-  SRC_ERRDEFER
+  SRC_ERRDEFER,
+  SRC_ALIGN
 } ExpSourceKind;
 
 typedef enum {
   EXP_CONST = 1, EXP_PUBLIC = 2, EXP_PACKED = 4, EXP_DISTINCT = 8,
+  EXP_UNION = 8, /* union declaration (SRC_STRUCT only; EXP_DISTINCT is SRC_ALIAS only) */
   EXP_POINTER_BINDING = 16, EXP_INCLUSIVE = 32, EXP_ITERATION = 64,
   EXP_PRIMARY = 128, EXP_BITCAST = 256, EXP_WILDCARD = 512,
   EXP_FALLIBLE_VOID = 1024, /* !E or ! return type: void ok payload */

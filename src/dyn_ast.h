@@ -181,12 +181,13 @@ typedef struct {
 typedef struct {
   DynSpan span, name;
   bool packed;
+  bool is_union;
   bool nocopy;
   bool is_public;
   uint64_t module_owner;
   uint32_t field_start, field_count;
   DynNameIndex field_names;
-  uint64_t size, alignment;
+  uint64_t size, alignment, explicit_align;
   /* A template is never laid out or emitted; each instance is an ordinary
      struct. template_of is the template's id plus one. An instance whose
      arguments still name type parameters only appears in generic signatures. */
@@ -236,6 +237,7 @@ typedef struct {
   bool has_untyped;
   DynExprId untyped;
   uint64_t module_owner;
+  uint32_t explicit_align;
 } DynAstGlobal;
 /* Top-level #assert: condition must be a compile-time bool. */
 typedef struct {
@@ -292,6 +294,7 @@ typedef struct {
   uint64_t module_owner;
   DynType variadic_type;
   uint32_t variadic_local_id;
+  uint32_t explicit_align;
 } DynAstFn;
 typedef struct {
   DynSpan name;

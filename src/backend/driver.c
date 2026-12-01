@@ -240,6 +240,7 @@ typedef struct {
      driver's symbol starts after these padding bytes. */
   unsigned ssa_entry_pad;
   bool text_aligned_64; /* true when at least one function/loop used 64-byte alignment */
+  uint32_t text_align, rodata_align, bss_align, constants_align, data_align;
   /* Set in an emission shard: a worker's private context, whose read-only
      data goes to the shard's own list for the driver to place in order. */
   struct SsaShard *shard;
@@ -928,7 +929,7 @@ static bool layout_walk(const DynIrProgram *ir, DynType type, uint32_t *size, ui
   if (dyn_type_is_enum(type)) {
     if (type-DYN_TYPE_ENUM_BASE>=ir->enum_count) return false;
     const DynIrEnum *e=&ir->enums[type-DYN_TYPE_ENUM_BASE];
-    if (!e->alignment || e->alignment>8 || e->size>MAX_LAYOUT) return false;
+    if (!e->alignment || e->alignment>65536 || (e->alignment & (e->alignment - 1)) || e->size>MAX_LAYOUT) return false;
     *size=(uint32_t)e->size; *alignment=(uint32_t)e->alignment; return true;
   }
   if (descriptor(type)) {
@@ -945,7 +946,9 @@ static bool layout_walk(const DynIrProgram *ir, DynType type, uint32_t *size, ui
   }
   if (dyn_type_is_struct(type)) {
     size_t index=type-DYN_TYPE_STRUCT_BASE;
-    if (index>=ir->struct_count || ir->structs[index].size>MAX_LAYOUT || ir->structs[index].alignment>8) return false;
+    if (index>=ir->struct_count || ir->structs[index].size>MAX_LAYOUT ||
+        !ir->structs[index].alignment || ir->structs[index].alignment>65536 ||
+        (ir->structs[index].alignment & (ir->structs[index].alignment - 1))) return false;
     LayoutEntry *cached = ir == layout_program ? &layout_structs[index] : NULL;
     if (cached && cached->known) {
       if (depth + cached->height > MAX_DEPTH) return false;
@@ -973,6 +976,7 @@ static bool field_offset(const DynIrProgram *ir,DynType type,uint32_t field,uint
   if (!dyn_type_is_struct(type) || type-DYN_TYPE_STRUCT_BASE>=ir->struct_count) return false;
   const DynIrStruct *record=&ir->structs[type-DYN_TYPE_STRUCT_BASE];
   if (field>=record->field_count) return false;
+  if (record->is_union) { *offset=0; return true; }
   uint32_t *cached = ir == layout_program && (uint64_t)record->field_start+record->field_count<=ir->field_count
                      ? &layout_offsets[record->field_start+field] : NULL;
   if (cached && *cached != UINT32_MAX) { *offset=*cached; return true; }
@@ -1034,6 +1038,7 @@ static bool array_parts(const DynIrProgram *ir,DynType type,uint32_t offset,Arra
     for (unsigned i=0;i<units;++i) out[(*count)++]=(ArrayPart){unit,offset+base+i*a};
   } else if (dyn_type_is_struct(type)) {
     const DynIrStruct *record=&ir->structs[type-DYN_TYPE_STRUCT_BASE];
+    if (record->is_union) return false;
     for (uint32_t i=0;i<record->field_count;++i) { uint32_t at;
       if (!field_offset(ir,type,i,&at) || !array_parts(ir,ir->fields[record->field_start+i].type,offset+at,out,count,depth+1)) return false;
     }
@@ -1070,6 +1075,17 @@ static bool a64_hfa(const DynIrProgram *ir,DynType type,DynType *element,unsigne
   if (dyn_type_is_struct(type) && type-DYN_TYPE_STRUCT_BASE<ir->struct_count) {
     const DynIrStruct *record=&ir->structs[type-DYN_TYPE_STRUCT_BASE];
     if (!record->field_count) return false;
+    if (record->is_union) {
+      unsigned max_count=0;
+      for (uint32_t i=0;i<record->field_count;++i) {
+        unsigned sub=0;
+        if (!a64_hfa(ir,ir->fields[record->field_start+i].type,element,&sub,depth+1)) return false;
+        if (sub>max_count) max_count=sub;
+      }
+      if (!max_count || *count+max_count>4) return false;
+      *count+=max_count;
+      return true;
+    }
     for (uint32_t i=0;i<record->field_count;++i)
       if (!a64_hfa(ir,ir->fields[record->field_start+i].type,element,count,depth+1)) return false;
     return true;
@@ -3517,11 +3533,14 @@ static size_t align8(size_t n) { return (n + 7) & ~(size_t)7; }
 /* Storage preference only: array strides, record fields and source-level
    alignment still come from layout(). Sixteen-byte starts keep adjacent
    eight-byte array elements from straddling cache lines in pairs. */
-static unsigned global_storage_alignment(DynType type, uint32_t size) {
-  return dyn_type_is_array(type) && size >= 16 ? 16 : 8;
+static unsigned global_storage_alignment(DynType type, uint32_t size, uint32_t type_align, uint32_t explicit_align) {
+  unsigned align = dyn_type_is_array(type) && size >= 16 ? 16u : 8u;
+  if (type_align > align) align = type_align;
+  if (explicit_align > align) align = explicit_align;
+  return align;
 }
-static size_t align_global(size_t n, DynType type, uint32_t size) {
-  size_t alignment = global_storage_alignment(type, size);
+static size_t align_global(size_t n, DynType type, uint32_t size, uint32_t type_align, uint32_t explicit_align) {
+  size_t alignment = global_storage_alignment(type, size, type_align, explicit_align);
   return (n + alignment - 1) & ~(alignment - 1);
 }
 /* Static scalar initializers only. Runtime initialization is a separate contract. */
@@ -3718,8 +3737,9 @@ static bool constant_literals(BackendContext *ctx, const DynIrProgram *ir) {
       if ((ctx->expression_live && !ctx->expression_live[id]) ||
           (e->kind != DYN_EXPR_STRUCT && e->kind != DYN_EXPR_ARRAY) ||
           !aggregate(ir, e->type) || !layout(ir, e->type, &size, &alignment, 0) ||
-          (!sliced && (size < 16 || size > 512)) || alignment > 8) continue;
-      size_t previous = ctx->constants_data.n, at = align8(previous), rodata = ctx->rodata.n;
+          (!sliced && (size < 16 || size > 512))) continue;
+      size_t lit_align = alignment > 8 ? alignment : 8;
+      size_t previous = ctx->constants_data.n, at = (previous + lit_align - 1) & ~(lit_align - 1), rodata = ctx->rodata.n;
       size_t relocations = ctx->constant_relocation_count;
       if (at > LIMIT || size > LIMIT - at || !reserve(&ctx->constants_data, at + size)) { free(nested); free(images); return false; }
       memset(ctx->constants_data.data + previous, 0, at + size - previous);
@@ -3762,6 +3782,7 @@ static bool constant_literals(BackendContext *ctx, const DynIrProgram *ir) {
         for (; images[j].size; j = (j + 1) & (image_capacity - 1)) {
           const struct LiteralImage *image = &images[j];
           if (image->hash != hash || image->size != size || image->relocations != relocation_count ||
+              (image->at & (lit_align - 1)) != 0 ||
               memcmp(ctx->constants_data.data + image->at, ctx->constants_data.data + at, size)) continue;
           bool same = true;
           for (uint32_t r = 0; same && r < relocation_count; ++r) {
@@ -3782,6 +3803,7 @@ static bool constant_literals(BackendContext *ctx, const DynIrProgram *ir) {
             ++image_count;
           }
           ctx->literal_offsets[id] = (uint32_t)at + 1;
+          if (lit_align > ctx->constants_align) ctx->constants_align = (uint32_t)lit_align;
         }
         any = true;
       }
@@ -3890,8 +3912,9 @@ static unsigned dwarf_type(BackendContext *ctx, const DynIrProgram *ir, DynType 
   } else if (dyn_type_is_struct(t) && t - DYN_TYPE_STRUCT_BASE < ir->struct_count) {
     const DynIrStruct *record = &ir->structs[t - DYN_TYPE_STRUCT_BASE];
     char readable[4096];
-    id = backend_dwarf_struct_type(d, dyn_symbol_readable(record->name, readable, sizeof(readable)) ? readable : record->name,
-                                   record->size, record->field_count);
+    id = (record->is_union ? backend_dwarf_union_type : backend_dwarf_struct_type)(
+        d, dyn_symbol_readable(record->name, readable, sizeof(readable)) ? readable : record->name,
+        record->size, record->field_count);
     if (id) {
       ctx->dwarf_types[t] = id + 1;
       for (uint32_t i = 0; i < record->field_count; ++i) {
@@ -4103,7 +4126,8 @@ static bool placed_storage(BackendContext *ctx, const DynSource *source, const D
       Elf64_Rela *swap_relocations = ctx->constant_relocations; ctx->constant_relocations = ctx->placed[k].relocations; ctx->placed[k].relocations = swap_relocations;
       size_t swap_count = ctx->constant_relocation_count; ctx->constant_relocation_count = ctx->placed[k].relocation_count; ctx->placed[k].relocation_count = swap_count;
       size_t swap_capacity = ctx->constant_relocation_capacity; ctx->constant_relocation_capacity = ctx->placed[k].relocation_capacity; ctx->placed[k].relocation_capacity = swap_capacity;
-      size_t previous = ctx->constants_data.n, at = align_global(previous, g->type, size), rodata = ctx->rodata.n;
+      uint32_t req_align = global_storage_alignment(g->type, size, alignment, g->alignment);
+      size_t previous = ctx->constants_data.n, at = align_global(previous, g->type, size, alignment, g->alignment), rodata = ctx->rodata.n;
       size_t relocations = ctx->constant_relocation_count;
       bool room = at <= LIMIT && size <= LIMIT - at && reserve(&ctx->constants_data, at + size);
       if (room) {
@@ -4124,7 +4148,7 @@ static bool placed_storage(BackendContext *ctx, const DynSource *source, const D
       swap_count = ctx->constant_relocation_count; ctx->constant_relocation_count = ctx->placed[k].relocation_count; ctx->placed[k].relocation_count = swap_count;
       swap_capacity = ctx->constant_relocation_capacity; ctx->constant_relocation_capacity = ctx->placed[k].relocation_capacity; ctx->placed[k].relocation_capacity = swap_capacity;
       if (!room) return false;
-      if (alignment > ctx->placed[k].align) ctx->placed[k].align = alignment;
+      if (req_align > ctx->placed[k].align) ctx->placed[k].align = req_align;
     }
   }
   return true;
@@ -4154,6 +4178,19 @@ static bool emit_live_functions(void *raw) {
     if (!ctx->function_live[i]) continue; /* checked, reachable concrete functions only */
     ssa_pipeline_wait(ctx, i);
     const char *name = function_name(f);
+    if (!f->foreign && f->alignment > 1) {
+      size_t mask = (size_t)f->alignment - 1;
+      if (ctx->a64) {
+        while (ctx->text.n & mask) a64_word(ctx, 0xd503201fu);
+      } else if (ctx->rv64 || ctx->rv32) {
+        while (ctx->text.n & mask) word(ctx, 0x00000013u);
+      } else if (ctx->t32) {
+        while (ctx->text.n & mask) { byte(ctx, 0x00); byte(ctx, 0xbf); }
+      } else {
+        while (ctx->text.n & mask) byte(ctx, 0x90);
+      }
+      if (f->alignment > ctx->text_align) ctx->text_align = f->alignment;
+    }
     /* Keep recursive entries stable across changes to preceding functions.
        Padding belongs outside the function's symbol and debug ranges. */
     size_t length = strlen(name) + 1 + (ctx->function_suffixed[i] ? 4 : 0), begin = ctx->text.n;
@@ -4221,20 +4258,23 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
   for (size_t i=0;i<ir->global_count;++i) {
     const DynIrGlobal *g=&ir->globals[i]; if (!ctx->global_live[i] || !g->is_const || g->foreign) continue;
     uint32_t size=0,a=0; if (!layout(ir,g->type,&size,&a,0)) { dyn_location_free(&locations); return false; }
-    size_t previous=ctx->constants_data.n, at=align_global(previous,g->type,size), rodata=ctx->rodata.n, relocations=ctx->constant_relocation_count;
+    uint32_t g_align = global_storage_alignment(g->type, size, a, g->alignment);
+    size_t previous=ctx->constants_data.n, at=align_global(previous,g->type,size,a,g->alignment), rodata=ctx->rodata.n, relocations=ctx->constant_relocation_count;
     if (at>LIMIT || size>LIMIT-at || !reserve(&ctx->constants_data,at+size)) { dyn_location_free(&locations); return false; }
     memset(ctx->constants_data.data+previous,0,at+size-previous); ctx->constants_data.n=at+size;
     if (constant_value(ctx,ir,g->type,g->initializer,(uint32_t)at,0)) {
       if (!source->context.runtime_support && ctx->constant_relocation_count==relocations) {
-        size_t ro_prev=ctx->rodata.n, ro_at=align_global(ro_prev,g->type,size);
+        size_t ro_prev=ctx->rodata.n, ro_at=align_global(ro_prev,g->type,size,a,g->alignment);
         if (ro_at>LIMIT || size>LIMIT-ro_at || !reserve(&ctx->rodata,ro_at+size)) { dyn_location_free(&locations); return false; }
         memset(ctx->rodata.data+ro_prev,0,ro_at-ro_prev);
         if (size) memcpy(ctx->rodata.data+ro_at,ctx->constants_data.data+at,size);
         ctx->rodata.n=ro_at+size;
         ctx->constants_data.n=previous;
         ctx->global_static[i]=true; ctx->global_rodata[i]=true; ctx->constant_offsets[i]=(uint32_t)ro_at;
+        if (g_align > ctx->rodata_align) ctx->rodata_align = g_align;
       } else {
         ctx->global_static[i]=true; ctx->constant_offsets[i]=(uint32_t)at;
+        if (g_align > ctx->constants_align) ctx->constants_align = g_align;
       }
     } else {
       ctx->constants_data.n=previous; ctx->rodata.n=rodata; ctx->constant_relocation_count=relocations;
@@ -4253,12 +4293,14 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     Elf64_Rela *swap_relocations=ctx->constant_relocations; ctx->constant_relocations=ctx->data_relocations; ctx->data_relocations=swap_relocations;
     size_t swap_count=ctx->constant_relocation_count; ctx->constant_relocation_count=ctx->data_relocation_count; ctx->data_relocation_count=swap_count;
     size_t swap_capacity=ctx->constant_relocation_capacity; ctx->constant_relocation_capacity=ctx->data_relocation_capacity; ctx->data_relocation_capacity=swap_capacity;
-    size_t previous=ctx->constants_data.n, at=align_global(previous,g->type,size), rodata=ctx->rodata.n, relocations=ctx->constant_relocation_count;
+    uint32_t g_align = global_storage_alignment(g->type, size, a, g->alignment);
+    size_t previous=ctx->constants_data.n, at=align_global(previous,g->type,size,a,g->alignment), rodata=ctx->rodata.n, relocations=ctx->constant_relocation_count;
     bool room=at<=LIMIT && size<=LIMIT-at && reserve(&ctx->constants_data,at+size);
     if (room) {
       memset(ctx->constants_data.data+previous,0,at+size-previous); ctx->constants_data.n=at+size;
       if (constant_value(ctx,ir,g->type,g->initializer,(uint32_t)at,0)) {
         ctx->global_static[i]=ctx->global_data[i]=true; ctx->constant_offsets[i]=(uint32_t)at;
+        if (g_align > ctx->data_align) ctx->data_align = g_align;
       } else {
         ctx->constants_data.n=previous; ctx->rodata.n=rodata; ctx->constant_relocation_count=relocations;
       }
@@ -4393,9 +4435,11 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     if (placed) at=ctx->constant_offsets[i];
     else if (ctx->global_static[i]) at=ctx->constant_offsets[i];
     else if (!g->foreign) {
-      at=align_global(ctx->globals_data.n,g->type,size); if (at>LIMIT || size>LIMIT-at) goto done;
+      uint32_t g_align = global_storage_alignment(g->type, size, alignment, g->alignment);
+      at=align_global(ctx->globals_data.n,g->type,size,alignment,g->alignment); if (at>LIMIT || size>LIMIT-at) goto done;
       /* Mutable globals begin zeroed; initializer code supplies their values. */
       ctx->globals_data.n=at+size;
+      if (g_align > ctx->bss_align) ctx->bss_align = g_align;
     }
     symbols[ctx->global_symbols[i]]=(Elf64_Sym){.st_name=(Elf64_Word)names,
       .st_info=ELF64_ST_INFO(g->foreign||g->is_public?(imported_into_runtime(source,name)?runtime_import_binding(source):STB_GLOBAL):STB_LOCAL,STT_OBJECT),.st_shndx=g->foreign?SHN_UNDEF:placed?(Elf64_Half)(ctx->dwarf?23+2*(placed-1):15+2*(placed-1)):ctx->global_data[i]?13:ctx->global_rodata[i]?2:ctx->global_static[i]?11:8,.st_value=at,.st_size=size};
@@ -4570,15 +4614,21 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
   size_t symbytes = (ctx->runtime_base + ctx->runtime_count) * sizeof(*symbols);
   size_t relbytes = split_text ? 0 : ctx->relocation_count * sizeof(*ctx->relocations);
   size_t main_text_size = split_text ? 0 : ctx->text.n;
+  size_t text_section_align = (ctx->a64||ctx->rv64||ctx->rv32||ctx->t32)?4:ctx->text_aligned_64?64:16;
+  if (ctx->text_align > text_section_align) text_section_align = ctx->text_align;
+  size_t rodata_section_align = ctx->rodata_align > 16 ? ctx->rodata_align : 16;
+  size_t bss_section_align = ctx->bss_align > 16 ? ctx->bss_align : 16;
+  size_t constants_section_align = ctx->constants_align > 16 ? ctx->constants_align : 16;
+  size_t data_section_align = ctx->data_align > 16 ? ctx->data_align : 16;
   sh[1] = (Elf64_Shdr){.sh_name=1, .sh_type=SHT_PROGBITS,
     /* SSA pads x86 release functions with loops to 64 bytes and inner loop
        headers to 32 bytes relative to this section's start. When any function
        used that alignment, the linker must preserve it after runtime code;
        loop-free objects keep 16-byte alignment. */
     .sh_flags=SHF_ALLOC|SHF_EXECINSTR, .sh_offset=sizeof(h), .sh_size=main_text_size,
-    .sh_addralign=(ctx->a64||ctx->rv64||ctx->rv32||ctx->t32)?4:ctx->text_aligned_64?64:16};
+    .sh_addralign=text_section_align};
   sh[2] = (Elf64_Shdr){.sh_name=7, .sh_type=SHT_PROGBITS, .sh_flags=SHF_ALLOC,
-    .sh_offset=(sizeof(h)+main_text_size+15)&~(size_t)15, .sh_size=ctx->rodata.n, .sh_addralign=16};
+    .sh_offset=(sizeof(h)+main_text_size+15)&~(size_t)15, .sh_size=ctx->rodata.n, .sh_addralign=rodata_section_align};
   sh[3] = (Elf64_Shdr){.sh_name=15, .sh_type=SHT_RELA,
     .sh_offset=align8(sh[2].sh_offset+ctx->rodata.n), .sh_size=relbytes,
     .sh_link=4, .sh_info=1, .sh_addralign=8, .sh_entsize=sizeof(*ctx->relocations)};
@@ -4593,19 +4643,19 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
   /* The linker must preserve preferred global storage alignment, including
      after ELF32 conversion. Object offsets alone do not align section bases. */
   sh[8]=(Elf64_Shdr){.sh_name=68,.sh_type=SHT_NOBITS,.sh_flags=SHF_ALLOC|SHF_WRITE,
-    .sh_offset=(sh[6].sh_offset+names_size+15)&~(size_t)15,.sh_size=ctx->globals_data.n,.sh_addralign=16};
+    .sh_offset=(sh[6].sh_offset+names_size+15)&~(size_t)15,.sh_size=ctx->globals_data.n,.sh_addralign=bss_section_align};
   unsigned init_word=backend_pointer_bits/8;
   sh[9]=(Elf64_Shdr){.sh_name=74,.sh_type=SHT_INIT_ARRAY,.sh_flags=SHF_ALLOC|SHF_WRITE,
     .sh_offset=sh[8].sh_offset,.sh_size=ctx->initializer_symbol?init_word:0,.sh_addralign=init_word,.sh_entsize=init_word};
   sh[10]=(Elf64_Shdr){.sh_name=86,.sh_type=SHT_RELA,.sh_offset=sh[9].sh_offset+sh[9].sh_size,
     .sh_size=ctx->initializer_symbol?sizeof(Elf64_Rela):0,.sh_link=4,.sh_info=9,.sh_addralign=8,.sh_entsize=sizeof(Elf64_Rela)};
   sh[11]=(Elf64_Shdr){.sh_name=103,.sh_type=SHT_PROGBITS,.sh_flags=SHF_ALLOC|SHF_WRITE,
-    .sh_offset=(sh[10].sh_offset+sh[10].sh_size+15)&~(size_t)15,.sh_size=ctx->constants_data.n,.sh_addralign=16};
+    .sh_offset=(sh[10].sh_offset+sh[10].sh_size+15)&~(size_t)15,.sh_size=ctx->constants_data.n,.sh_addralign=constants_section_align};
   sh[12]=(Elf64_Shdr){.sh_name=116,.sh_type=SHT_RELA,.sh_offset=align8(sh[11].sh_offset+sh[11].sh_size),
     .sh_size=ctx->constant_relocation_count*sizeof(*ctx->constant_relocations),.sh_link=4,.sh_info=11,.sh_addralign=8,.sh_entsize=sizeof(Elf64_Rela)};
   /* Names follow ".rela.data.rel.ro" (at 116): ".data" at 134, ".rela.data" at 140. */
   sh[13]=(Elf64_Shdr){.sh_name=134,.sh_type=SHT_PROGBITS,.sh_flags=SHF_ALLOC|SHF_WRITE,
-    .sh_offset=(align8(sh[12].sh_offset+sh[12].sh_size)+15)&~(size_t)15,.sh_size=ctx->data_image.n,.sh_addralign=16};
+    .sh_offset=(align8(sh[12].sh_offset+sh[12].sh_size)+15)&~(size_t)15,.sh_size=ctx->data_image.n,.sh_addralign=data_section_align};
   sh[14]=(Elf64_Shdr){.sh_name=140,.sh_type=SHT_RELA,.sh_offset=align8(sh[13].sh_offset+sh[13].sh_size),
     .sh_size=ctx->data_relocation_count*sizeof(*ctx->data_relocations),.sh_link=4,.sh_info=13,.sh_addralign=8,.sh_entsize=sizeof(Elf64_Rela)};
   size_t cursor=align8(sh[14].sh_offset+sh[14].sh_size);

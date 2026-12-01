@@ -44,9 +44,13 @@ static bool abi_eightbytes(Gen *g, DynType t, uint64_t offset,
     for (uint32_t i = 0; i < s->field_count; ++i) {
       DynType f = g->ir->fields[s->field_start + i].type;
       uint64_t align = type_alignment(g, f);
-      if (!s->packed) at = abi_align_up(at, align);
-      if ((offset + at) % align || !abi_eightbytes(g, f, offset + at, cls, floats, depth + 1)) return false;
-      at += abi_size(g, f);
+      if (s->is_union) {
+        if (offset % align || !abi_eightbytes(g, f, offset, cls, floats, depth + 1)) return false;
+      } else {
+        if (!s->packed) at = abi_align_up(at, align);
+        if ((offset + at) % align || !abi_eightbytes(g, f, offset + at, cls, floats, depth + 1)) return false;
+        at += abi_size(g, f);
+      }
     }
     return true;
   }
@@ -77,6 +81,17 @@ static bool abi_hfa(Gen *g, DynType t, DynType *element, unsigned *count, unsign
   if (dyn_type_is_struct(t)) {
     DynIrStruct *s = &g->ir->structs[t - DYN_TYPE_STRUCT_BASE];
     if (!s->field_count) return false;
+    if (s->is_union) {
+      unsigned max_count = 0;
+      for (uint32_t i = 0; i < s->field_count; ++i) {
+        unsigned sub = 0;
+        if (!abi_hfa(g, g->ir->fields[s->field_start + i].type, element, &sub, depth + 1)) return false;
+        if (sub > max_count) max_count = sub;
+      }
+      if (!max_count || *count + max_count > 4) return false;
+      *count += max_count;
+      return true;
+    }
     for (uint32_t i = 0; i < s->field_count; ++i)
       if (!abi_hfa(g, g->ir->fields[s->field_start + i].type, element, count, depth + 1)) return false;
     return true;

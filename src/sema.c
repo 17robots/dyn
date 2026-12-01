@@ -2620,6 +2620,7 @@ static DynExprId copy_untyped(DynAstProgram *a, DynExprId id) {
 static bool struct_has_defaults(DynAstProgram *a, DynType type, unsigned depth) {
   if (!dyn_type_is_struct(type) || depth > 64) return false;
   DynAstStruct *st = &a->structs[type - DYN_TYPE_STRUCT_BASE];
+  if (st->is_union) return false;
   for (uint32_t i = 0; i < st->field_count; ++i) {
     DynAstField *f = &a->fields[st->field_start + i];
     if (f->has_default || struct_has_defaults(a, f->type, depth + 1)) return true;
@@ -4126,6 +4127,9 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
       }
     }
     DynAstStruct *st = &a->structs[sid];
+    if (st->is_union && a->expressions[id].item_count > 1)
+      error_span(a->expressions[id].span, s, errors,
+                 "union literal can initialize at most one field");
     for (uint32_t i = 0; i < a->expressions[id].item_count; ++i) {
       uint32_t item_index = a->expressions[id].item_start + i;
       uint32_t field = sema_find_field(a, sid, a->items[item_index].name, s);
@@ -4199,6 +4203,8 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
       return a->expressions[id].type = DYN_TYPE_ERROR;
     }
     a->expressions[id].integer = field;
+    if (a->structs[sid].is_union)
+      sema_vet_note(s, a->expressions[id].span, true, "unsafe: untagged union field access");
     return a->expressions[id].type = a->fields[a->structs[sid].field_start + field].type;
   }
   if (a->expressions[id].kind == DYN_EXPR_INT) {

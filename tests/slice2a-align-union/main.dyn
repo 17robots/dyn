@@ -1,0 +1,129 @@
+use "std/testing"
+
+const CACHE_LINE := 64
+
+align(CACHE_LINE) struct CacheLineCounter {
+  value: u64,
+}
+
+align(16) packed struct AlignedHeader {
+  tag: u8,
+  len: u32,
+}
+
+align(32) struct EmptyAligned {}
+
+union Bits32 {
+  f: f32,
+  u: u32,
+  bytes: [4]u8,
+}
+
+align(64) union AlignedUnion {
+  a: u64,
+  b: [12]u8,
+  c: f64,
+}
+
+union GenericUnion<T> {
+  val: T,
+  raw: u64,
+}
+
+align(64) global_bss: u64
+align(64) global_data: u64 = 0x123456789abcdef0
+align(128) const GLOBAL_CONST: [4]u64 = [1, 2, 3, 4]
+global_aligned_struct: CacheLineCounter
+
+align(64) fn aligned_fn(x: u64) u64 {
+  return x + 1
+}
+
+align(256) fn aligned_fn_256(x: u64) u64 {
+  return x * 2
+}
+
+fn pass_union_by_value(u: Bits32) u32 {
+  return u.u
+}
+
+fn return_union_by_value(f: f32) Bits32 {
+  return Bits32{f: f}
+}
+
+fn pass_aligned_by_value(c: CacheLineCounter) u64 {
+  addr := #cast(usize, &c)
+  testing.expect(addr % 64 == 0, "aligned parameter must be 64-byte aligned")
+  return c.value + 10
+}
+
+fn test_align_layout() {
+  testing.expect(#alignof(CacheLineCounter) == 64, "CacheLineCounter alignof")
+  testing.expect(#sizeof(CacheLineCounter) == 64, "CacheLineCounter sizeof")
+  testing.expect(#alignof(AlignedHeader) == 16, "AlignedHeader alignof")
+  testing.expect(#sizeof(AlignedHeader) == 16, "AlignedHeader sizeof")
+  testing.expect(#offsetof(AlignedHeader, len) == 1, "packed field offset preserved")
+  testing.expect(#alignof(EmptyAligned) == 32, "EmptyAligned alignof")
+  testing.expect(#sizeof(EmptyAligned) == 32, "EmptyAligned sizeof")
+  testing.expect(#sizeof([4]CacheLineCounter) == 256, "array stride respects align(64)")
+}
+
+fn test_union_layout_and_punning() {
+  testing.expect(#sizeof(Bits32) == 4, "Bits32 sizeof")
+  testing.expect(#alignof(Bits32) == 4, "Bits32 alignof")
+  testing.expect(#offsetof(Bits32, f) == 0, "union offset f")
+  testing.expect(#offsetof(Bits32, u) == 0, "union offset u")
+  testing.expect(#offsetof(Bits32, bytes) == 0, "union offset bytes")
+
+  testing.expect(#sizeof(AlignedUnion) == 64, "AlignedUnion sizeof")
+  testing.expect(#alignof(AlignedUnion) == 64, "AlignedUnion alignof")
+  testing.expect(#offsetof(AlignedUnion, b) == 0, "AlignedUnion offset b")
+
+  b := Bits32{f: 1.0}
+  testing.expect(b.u == 0x3f800000, "f32 1.0 bits via union")
+  b.u = 0xc0000000
+  testing.expect(b.f == -2.0, "f32 -2.0 via union write")
+  testing.expect(b.bytes[3] == 0xc0, "little-endian top byte")
+
+  z: Bits32
+  testing.expect(z.u == 0, "zero-initialized union")
+
+  // By-value parameter and return
+  testing.expect(pass_union_by_value(Bits32{f: 2.0}) == 0x40000000, "pass union by value")
+  r := return_union_by_value(0.5)
+  testing.expect(r.u == 0x3f000000, "return union by value")
+
+  // Generic union
+  g := GenericUnion<f64>{val: 1.0}
+  testing.expect(g.raw == 0x3ff0000000000000, "generic union f64 bits")
+}
+
+fn test_runtime_alignment() {
+  // Globals
+  testing.expect(#cast(usize, &global_bss) % 64 == 0, "global_bss 64-byte aligned")
+  testing.expect(#cast(usize, &global_data) % 64 == 0, "global_data 64-byte aligned")
+  testing.expect(global_data == 0x123456789abcdef0, "global_data value intact")
+  testing.expect(#cast(usize, &GLOBAL_CONST) % 128 == 0, "GLOBAL_CONST 128-byte aligned")
+  testing.expect(GLOBAL_CONST[2] == 3, "GLOBAL_CONST value intact")
+  testing.expect(#cast(usize, &global_aligned_struct) % 64 == 0, "global_aligned_struct 64-byte aligned")
+
+  // Stack locals
+  pad: u8 = 1
+  local_counter := CacheLineCounter{value: 42}
+  local_union := AlignedUnion{a: 99}
+  arr: [3]CacheLineCounter
+  arr[1].value = 77
+  testing.expect(pad == 1, "keep pad live")
+  testing.expect(#cast(usize, &local_counter) % 64 == 0, "local CacheLineCounter 64-byte aligned")
+  testing.expect(#cast(usize, &local_union) % 64 == 0, "local AlignedUnion 64-byte aligned")
+  testing.expect(#cast(usize, &arr) % 64 == 0, "local array of aligned struct 64-byte aligned")
+  testing.expect(#cast(usize, &arr[1]) - #cast(usize, &arr[0]) == 64, "array elements 64 bytes apart")
+  testing.expect(pass_aligned_by_value(local_counter) == 52, "aligned struct passed by value")
+
+  // Function alignment
+  f1 := aligned_fn
+  f2 := aligned_fn_256
+  testing.expect(#cast(usize, f1) % 64 == 0, "aligned_fn 64-byte aligned")
+  testing.expect(#cast(usize, f2) % 256 == 0, "aligned_fn_256 256-byte aligned")
+  testing.expect(f1(5) == 6 && f2(5) == 10, "aligned functions run")
+}

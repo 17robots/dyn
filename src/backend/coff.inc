@@ -178,6 +178,13 @@ static bool write_coff(BackendContext *ctx, const char *path, const Elf64_Sym *s
     xdata.n, pdata.n};
   const char *names[COFF_SECTION_LIMIT] = {".text", ".rdata", ".bss", ".rdata", ".data", ".xdata", ".pdata",
     ".debug_info", ".debug_abbrev", ".debug_line", ".debug_frame"};
+  uint32_t coff_aligns[5] = {
+    ctx->text_align > 16 ? ctx->text_align : 16,
+    ctx->rodata_align > 16 ? ctx->rodata_align : 16,
+    ctx->bss_align > 16 ? ctx->bss_align : 16,
+    ctx->constants_align > 16 ? ctx->constants_align : 16,
+    ctx->data_align > 16 ? ctx->data_align : 16
+  };
   uint32_t flags[COFF_SECTION_LIMIT] = {
     0x60500020u, /* code, execute, read, 16-byte aligned */
     0x40500040u, /* initialized data, read, 16-byte aligned */
@@ -186,6 +193,12 @@ static bool write_coff(BackendContext *ctx, const char *path, const Elf64_Sym *s
     0xc0500040u, /* .data: initialized data, read, write, 16-byte aligned */
     0x40300040u, /* .xdata: initialized data, read, 4-byte aligned */
     0x40300040u};
+  for (unsigned i = 0; i < 5; ++i) {
+    uint32_t a = coff_aligns[i] > 8192 ? 8192 : coff_aligns[i];
+    uint32_t p = 0;
+    while (a > 1) { a >>= 1; ++p; }
+    flags[i] = (flags[i] & ~0x00f00000u) | ((p + 1u) << 20);
+  }
   const Elf64_Rela *relocations[COFF_SECTION_LIMIT] = {ctx->relocations, NULL, NULL, ctx->constant_relocations, ctx->data_relocations,
     NULL, table_relocations};
   size_t relocation_counts[COFF_SECTION_LIMIT] = {ctx->relocation_count, 0, 0, ctx->constant_relocation_count, ctx->data_relocation_count,

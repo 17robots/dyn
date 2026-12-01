@@ -823,6 +823,7 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
                                                         : copy_span(a->structs[i].name, source, &cursor),
                       .span = a->structs[i].span,
                       .packed = a->structs[i].packed,
+                      .is_union = a->structs[i].is_union,
                       .is_public = a->structs[i].is_public,
                       .module_owner = a->structs[i].module_owner,
                       .field_start = a->structs[i].field_start,
@@ -921,6 +922,7 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
     ir->functions[i].asm_ends = a->functions[i].asm_ends;
     ir->functions[i].asm_kept = a->functions[i].asm_kept;
     ir->functions[i].module_owner = a->functions[i].module_owner;
+    ir->functions[i].alignment = a->functions[i].explicit_align;
     ir->functions[i].variadic_type = lower_type(a, a->functions[i].variadic_type);
     ir->functions[i].math_intrinsic = proofs ? math_identity(source, ir, &ir->functions[i]) : DYN_MATH_INTRINSIC_NONE;
     if (!(ir->functions[i].symbol = ir_symbol(ir->functions[i].name, ir->functions[i].link_name,
@@ -957,6 +959,7 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
     ir->globals[i].foreign = a->globals[i].foreign;
     ir->globals[i].is_public = a->globals[i].is_public;
     ir->globals[i].module_owner = a->globals[i].module_owner;
+    ir->globals[i].alignment = a->globals[i].explicit_align;
     if (!(ir->globals[i].symbol = ir_symbol(ir->globals[i].name, ir->globals[i].link_name, ir->globals[i].foreign))) {
       dyn_ir_free(ir);
       return false;

@@ -231,6 +231,8 @@ static unsigned wfield(WG *g, DynType t, unsigned f) {
   if (t == DYN_TYPE_ANY)
     return f ? 8 : 0;
   DynIrStruct *s = &g->ir->structs[t - DYN_TYPE_STRUCT_BASE];
+  if (s->is_union)
+    return 0;
   unsigned n = 0;
   for (unsigned i = 0; i <= f; i++) {
     DynType ft = g->ir->fields[s->field_start + i].type;
@@ -245,12 +247,16 @@ static unsigned wa(WG *g, DynType t) {
   if (wst(t)) {
     DynIrStruct *s = &g->ir->structs[t - DYN_TYPE_STRUCT_BASE];
     unsigned a = 1;
-    for (unsigned i = 0; i < s->field_count; i++) {
-      unsigned x = wa(g, g->ir->fields[s->field_start + i].type);
-      if (x > a)
-        a = x;
+    if (!s->packed) {
+      for (unsigned i = 0; i < s->field_count; i++) {
+        unsigned x = wa(g, g->ir->fields[s->field_start + i].type);
+        if (x > a)
+          a = x;
+      }
     }
-    return s->packed ? 1 : a;
+    if (s->alignment > a)
+      a = (unsigned)s->alignment;
+    return a;
   }
   if (wen(t)) {
     DynIrEnum *e = &g->ir->enums[t - DYN_TYPE_ENUM_BASE];
@@ -290,7 +296,16 @@ static unsigned wsize(WG *g, DynType t) {
   if (wst(t)) {
     DynIrStruct *s = &g->ir->structs[t - DYN_TYPE_STRUCT_BASE];
     if (!s->field_count)
-      return 0;
+      return s->alignment > 1 ? (unsigned)s->alignment : 0;
+    if (s->is_union) {
+      unsigned n = 0;
+      for (unsigned i = 0; i < s->field_count; i++) {
+        unsigned x = wsize(g, g->ir->fields[s->field_start + i].type);
+        if (x > n)
+          n = x;
+      }
+      return wal(n, wa(g, t));
+    }
     unsigned i = s->field_count - 1;
     return wal(wfield(g, t, i) +
                    wsize(g, g->ir->fields[s->field_start + i].type),
@@ -408,7 +423,15 @@ static unsigned frame_reserve(WG *g, unsigned n, unsigned a) {
   return (unsigned)off;
 }
 static unsigned slot(WG *g, unsigned n, unsigned a) {
-  return offset(g, g->base, frame_reserve(g, n, a));
+  if (a <= 16)
+    return offset(g, g->base, frame_reserve(g, n, a));
+  unsigned raw = offset(g, g->base, frame_reserve(g, n + a - 1, 16));
+  get(g, raw);
+  icon(g, a - 1, 0x7f);
+  op(g, 0x6a); /* i32.add */
+  icon(g, (uint64_t)(uint32_t)~(a - 1), 0x7f);
+  op(g, 0x71); /* i32.and */
+  return save(g, 0x7f);
 }
 static void loadop(WG *g, DynType t) {
   t = wtag(g, t);
@@ -1842,9 +1865,11 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
   for (size_t i = 0; i < ir->global_count; i++) {
     DynIrGlobal *x = &ir->globals[i];
     const char *name = x->foreign ? x->link_name : x->symbol ? x->symbol : x->name;
+    unsigned ga = wa(&g, x->type);
+    if (x->alignment > ga) ga = x->alignment;
     g.global_symbol[i] =
         x->foreign ? symbol(&g, name, 1, 0x10, 0, 0, 0)
-                   : datasym(&g, name, wsize(&g, x->type), wa(&g, x->type),
+                   : datasym(&g, name, wsize(&g, x->type), ga,
                              NULL, x->is_public ? 0 : 2);
   }
   for (size_t i = 0; i < ir->string_count; i++) {

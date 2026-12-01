@@ -327,7 +327,9 @@ static void walk(Dump *d,const DynTarget *t) {
   SECTION(structs,struct_count) {
     const DynIrStruct *s=&p->structs[i]; row(d,"struct",i);
     declaration(d,s->name,s->module_owner,false,i);
-    flag(d,"packed",s->packed); flag(d,"public",s->is_public);
+    flag(d,"packed",s->packed);
+    if(s->is_union) flag(d,"union",true);
+    flag(d,"public",s->is_public);
     range(d,"fields","field",s->field_start,s->field_count,p->field_count); END;
   }
   SECTION(enums,enum_count) {
@@ -353,7 +355,9 @@ static void walk(Dump *d,const DynTarget *t) {
     if(g->foreign) name(d,"link_name",g->link_name,true);
     type(d,"type",g->type); EX("initializer",g->initializer);
     flag(d,"const",g->is_const); flag(d,"foreign",g->foreign);
-    flag(d,"public",g->is_public); END;
+    flag(d,"public",g->is_public);
+    if(g->alignment) raw(d,"align",g->alignment);
+    END;
   }
   SECTION(global_init_order,global_init_count) {
     row(d,"global_init",i); ref(d,"global","global",p->global_init_order[i],p->global_count,false); END;
@@ -372,6 +376,7 @@ static void walk(Dump *d,const DynTarget *t) {
     if(f->variadic) {
       type(d,"variadic_type",f->variadic_type); LOCAL("variadic_local",f->variadic_local_id);
     }
+    if(f->alignment) raw(d,"align",f->alignment);
     END;
   }
   SECTION(params,param_count) {

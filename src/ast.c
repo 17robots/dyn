@@ -1066,7 +1066,8 @@ DynType dyn_ast_struct_instance(DynAstProgram *a, uint32_t template_id, const Dy
     return DYN_TYPE_ERROR;
   }
   DynAstStruct model = a->structs[template_id];
-  DynAstStruct st = {.span = model.span, .packed = model.packed, .nocopy = model.nocopy,
+  DynAstStruct st = {.span = model.span, .packed = model.packed, .is_union = model.is_union,
+                     .nocopy = model.nocopy, .explicit_align = model.explicit_align,
                      .is_public = model.is_public, .module_owner = model.module_owner,
                      .template_of = template_id + 1, .type_param_count = count};
   for (uint32_t i = 0; i < count; ++i) {
@@ -1372,9 +1373,10 @@ static bool layout_struct(uint32_t id, DynAstProgram *a, unsigned char *state,
   state[id] = 1;
   DynAstStruct *st = &a->structs[id];
   if (!st->field_count) {
-    /* Empty values occupy one byte. This keeps array elements and distinct
-       addresses representable without special zero-sized pointer rules. */
-    st->size = st->alignment = 1;
+    /* Empty values occupy one byte (or explicit_align when aligned). This keeps
+       array elements and distinct addresses representable without special
+       zero-sized pointer rules. */
+    st->size = st->alignment = st->explicit_align ? st->explicit_align : 1;
     state[id] = 2;
     return true;
   }
@@ -1390,12 +1392,20 @@ static bool layout_struct(uint32_t id, DynAstProgram *a, unsigned char *state,
       return false;
     if (align > max_align)
       max_align = align;
-    if (size > limit - (align - 1)) goto oversized_struct;
-    size = (size + align - 1) / align * align;
-    f->offset = size;
-    if (field_size > limit - size) goto oversized_struct;
-    size += field_size;
+    if (st->is_union) {
+      f->offset = 0;
+      if (field_size > size)
+        size = field_size;
+    } else {
+      if (size > limit - (align - 1)) goto oversized_struct;
+      size = (size + align - 1) / align * align;
+      f->offset = size;
+      if (field_size > limit - size) goto oversized_struct;
+      size += field_size;
+    }
   }
+  if (st->explicit_align > max_align)
+    max_align = st->explicit_align;
   if (size > limit - (max_align - 1)) goto oversized_struct;
   size = (size + max_align - 1) / max_align * max_align;
   st->size = size;
