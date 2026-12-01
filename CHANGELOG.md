@@ -27,6 +27,36 @@ seccomp filter forbids `openat2`).
 
 ### Performance
 
+- Sub-slice bounds checks (`text[at..at + 8]` inside `for text.len - at >= 8`
+  and `src[written..written + count]` where `count = min(src.len - written,
+  room)`) now fold away when the base is inductively `<= len` and a
+  dominating subtraction check or unsigned minimum proves the slice length
+  fits in the remaining bytes, eliminating both the wrap and upper checks in
+  SWAR scanners (`html.brace_free`, `json.plain_prefix`,
+  `http.value_invalid_at`) and buffered writers (`http.evented.output_write`).
+  Monotonic offset-guarded loops (`for i + 3 < data.len`, stepping by at most
+  one) also eliminate bounds checks on `data[i..i + 3]` and fold the constant
+  offsets into x86-64 memory operands.
+- On x86-64, combined word loads and stores (`binary.load_u64_le(s[at..at + 8])`,
+  `binary.store_u64_le`) now run a targeted post-combine address-folding pass
+  so the slice base+offset addition folds directly into `[base + index*1]`
+  instead of emitting a separate `lea` before `mov`.
+- Retained wide loop constants are ranked by spill density during linear-scan
+  register allocation instead of sharing a flat priority: heavily reused SWAR
+  masks (such as `0x8080808080808080`, used four times per iteration in
+  `json.plain_prefix`) stay in registers ahead of single-use masks while
+  constants still spill before regular values.
+- ELF `.text` (and split-text) sections in x86-64 release builds now emit
+  64-byte `sh_addralign` so the linker preserves 64-byte function alignment
+  and 32-byte innermost loop alignment; innermost release loop headers align
+  to 32 bytes (outer loops stay on 16, PGO cold loops get no padding), and
+  the 38-byte inline AXPY vector loop aligns to 64 bytes so its loop branch
+  never straddles a fetch line.
+- Partial inlining discounts a callee's estimated growth by the share of
+  parameters passed as literals (up to half), since constant arguments fold
+  the fast path's length check and short copy: buffered writers with many
+  literal separator writes (such as DCF's `stream_value`) expand more fast
+  paths at O2 without increasing DNA's `.text` size.
 - On x86-64 a byte copy of known length up to eight bytes, as
   `slice.copy` of a short literal has once a writer's put expands, is byte
   loads and stores in the copy loop's order instead of the length
