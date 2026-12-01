@@ -97,6 +97,9 @@ enum { SYM_GLOBAL, SYM_FUNCTION, SYM_LOCAL };
 #ifndef SSA_LOOP_HEADER_ALIGN
 #define SSA_LOOP_HEADER_ALIGN 16
 #endif
+#ifndef SSA_LOOP_INNER_ALIGN
+#define SSA_LOOP_INNER_ALIGN 32
+#endif
 
 typedef struct {
   uint8_t op, cls, cond, scale;
@@ -11678,6 +11681,9 @@ typedef struct {
   /* From a first emission: block and jump offsets from the function start,
      so the final emission can pick short branches. */
   size_t start, *measured_blocks, *measured_jumps; uint32_t measured_jump_count;
+  /* x86-64: the line each loop header starts on (0, 16 or 32 bytes); see
+     ssa_loop_alignment. */
+  uint8_t *header_align;
   unsigned rv_a, rv_b; /* RISC-V: operands of the comparison the next branch tests */
   struct { size_t at, anchor; uint32_t block; } *tables; uint32_t table_count, table_capacity;
   size_t anchor;
@@ -12707,6 +12713,12 @@ static void ssa_vloop_emit(SsaEmit *e, SsaValue *v) {
   }
   for (unsigned k = 0; k < skip_count; ++k) isa_patch(ctx, skips[k], ctx->text.n);
 }
+static void ssa_pad_nops(BackendContext *ctx, unsigned pad) {
+  static const unsigned char nops[][9] = {{0x90}, {0x66, 0x90}, {0x0f, 0x1f, 0x00}, {0x0f, 0x1f, 0x40, 0x00},
+    {0x0f, 0x1f, 0x44, 0x00, 0x00}, {0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00}, {0x0f, 0x1f, 0x80, 0x00, 0x00, 0x00, 0x00},
+    {0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00}, {0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00}};
+  while (pad) { unsigned n = pad > 9 ? 9 : pad; code(ctx, nops[n - 1], n); pad -= n; }
+}
 static void ssa_axpy_emit(SsaEmit *e, SsaValue *v) {
   BackendContext *ctx = e->ctx;
   int32_t frame = (int32_t)e->s->values[v->a].aux;
@@ -12731,6 +12743,12 @@ static void ssa_axpy_emit(SsaEmit *e, SsaValue *v) {
   CODE(0x48,0x85,0xc0);                       /* test rax, rax */
   size_t tail = isa_branch(ctx, CC_E);
   CODE(0x31,0xd2);                            /* xor edx, edx */
+  /* The 38-byte vector loop fits inside one 64-byte fetch line when started on
+     a line boundary; crossing a line splits its cmp/jb and costs ~1.85x on matmul. */
+  if (!ctx->debug_mode && !ctx->dwarf && !ctx->trace_table) {
+    unsigned pad = !e->measured_blocks ? SSA_LOOP_ENTRY_ALIGN - 1 : (unsigned)(-ctx->text.n & (SSA_LOOP_ENTRY_ALIGN - 1));
+    ssa_pad_nops(ctx, pad);
+  }
   size_t loop = ctx->text.n;
   x86_mem_op(ctx, -1, false, OP2(0x0f,0x10), one, (SsaMemory){X_R11,X_RDX,1,0}, false);
   x86_reg_op(ctx, packed, false, OP2(0x0f,0x59), one, factor, false);
@@ -14767,21 +14785,16 @@ static bool ssa_emit_function(SsaEmit *e, const uint32_t *order, uint32_t n) {
         w->slot = place == 1 ? a->caches[c].evicted_slot : -1;
       }
     }
-    /* Loop headers start on a SSA_LOOP_HEADER_ALIGN boundary, so short loops do not
-       straddle fetch lines; the padding is one multi-byte NOP run. Debug
-       code is not tuned and its functions start anywhere: no padding, so a
-       function's code does not depend on where it lands and emission
-       workers can make it. */
-    if (!ctx->a64 && !ctx->rv64 && !ctx->debug_mode) {
-      bool header = false;
-      for (uint32_t p = 0; p < block->preds.count && !header; ++p) header = s->blocks[block->preds.items[p]].order >= block->order;
-      if (header) {
-        static const unsigned char nops[][9] = {{0x90}, {0x66, 0x90}, {0x0f, 0x1f, 0x00}, {0x0f, 0x1f, 0x40, 0x00},
-          {0x0f, 0x1f, 0x44, 0x00, 0x00}, {0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00}, {0x0f, 0x1f, 0x80, 0x00, 0x00, 0x00, 0x00},
-          {0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00}, {0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00}};
-        unsigned pad = (unsigned)(-ctx->text.n & (SSA_LOOP_HEADER_ALIGN - 1));
-        while (pad) { unsigned n = pad > 9 ? 9 : pad; code(ctx, nops[n - 1], n); pad -= n; }
-      }
+    /* Loop headers start on the boundary ssa_loop_alignment chose, so short
+       loops do not straddle fetch lines; the padding is one multi-byte NOP
+       run. Debug code is not tuned and its functions start anywhere: no
+       padding, so a function's code does not depend on where it lands and
+       emission workers can make it. The measuring pass reserves the most a
+       32-byte header can need, so no branch it measured as short grows longer. */
+    unsigned align = e->header_align ? e->header_align[b] : 0;
+    if (align && !ctx->a64 && !ctx->rv64 && !ctx->debug_mode) {
+      unsigned pad = align > SSA_LOOP_HEADER_ALIGN && !e->measured_blocks ? align - 1 : (unsigned)(-ctx->text.n & (align - 1));
+      ssa_pad_nops(ctx, pad);
     }
     block->at = ctx->text.n;
     for (uint32_t c = 0; c < a->cache_count; ++c) {
@@ -15485,23 +15498,52 @@ static bool ssa_finish_literals(Ssa *s) {
   }
   return true;
 }
-/* x86-64 release builds start a function with a loop on a 64-byte boundary,
-   a whole fetch line, so its loops sit at the same place in their lines
-   whatever the linker put before it: with 16, one 16-byte shift of earlier
-   code moved matmul's inner loop across a line and cost it 35%. */
-/* x86-64 release builds start a function with a loop on a 64-byte boundary.
-   Its loop headers pad to 16 bytes from where the function starts, so they
-   align the same in a shard as in the object, and emission is identical
-   whether a worker or the driver does it. The predicate is the one the
-   header padding in ssa_emit_function uses. */
-static bool ssa_aligned_entry(const BackendContext *ctx, const Ssa *s, const uint32_t *order, uint32_t n) {
-  if (ctx->a64 || ctx->rv64 || ctx->rv32 || ctx->t32 || ctx->debug_mode || ctx->dwarf || ctx->trace_table) return false;
+/* x86-64: the boundary each loop header starts on. A header is a block a
+   later block in the layout branches back to. An innermost loop, with no
+   other header between its header and its last back edge in the layout,
+   starts on 32 bytes, so a loop body up to 32 bytes sits in one fetch
+   block and up to 64 in one line wherever earlier code ends (a 16-byte
+   shift of a formatting loop cost it 10%); outer loops start on 16. With
+   --profile-use, a loop whose back edges never ran in training (cold) gets
+   no padding. NULL when nothing is aligned. */
+static uint8_t *ssa_loop_alignment(const BackendContext *ctx, Ssa *s, const uint32_t *order, uint32_t n) {
+  if (ctx->a64 || ctx->rv64 || ctx->rv32 || ctx->t32 || !n) return NULL;
+  uint8_t *align = ssa_keep_zero(s, s->block_count + 1);
+  SsaMark mark = ssa_mark(s);
+  uint32_t *position = ssa_temp(s, (s->block_count + 1) * sizeof(uint32_t));
+  uint32_t *last = ssa_temp(s, (n + 1) * sizeof(uint32_t));
+  if (!align || !position || !last) { ssa_rewind(s, mark); return NULL; }
+  for (uint32_t i = 0; i < n; ++i) position[order[i]] = i;
+  bool any = false;
   for (uint32_t i = 0; i < n; ++i) {
     const SsaBlock *block = &s->blocks[order[i]];
-    for (uint32_t k = 0; k < block->preds.count; ++k)
-      if (s->blocks[block->preds.items[k]].order >= block->order) return true;
+    last[i] = UINT32_MAX;
+    bool hot = false;
+    for (uint32_t p = 0; p < block->preds.count; ++p) {
+      const SsaBlock *from = &s->blocks[block->preds.items[p]];
+      if (from->order < block->order) continue;
+      if (last[i] == UINT32_MAX || position[block->preds.items[p]] > last[i]) last[i] = position[block->preds.items[p]];
+      if (!from->cold) hot = true;
+    }
+    if (last[i] == UINT32_MAX) continue;
+    if (hot) { align[order[i]] = SSA_LOOP_HEADER_ALIGN; any = true; }
   }
-  return false;
+  bool promote = !ctx->debug_mode && !ctx->dwarf && !ctx->trace_table;
+  for (uint32_t i = 0; i < n && any && promote; ++i) {
+    if (align[order[i]] != SSA_LOOP_HEADER_ALIGN || last[i] < i) continue;
+    bool inner = true;
+    for (uint32_t j = i + 1; j <= last[i] && j < n && inner; ++j) inner = last[j] == UINT32_MAX;
+    if (inner) align[order[i]] = SSA_LOOP_INNER_ALIGN;
+  }
+  ssa_rewind(s, mark);
+  return any ? align : NULL;
+}
+/* x86-64 release builds start a function with a loop on a 64-byte boundary,
+   a whole fetch line, so its loops sit at the same place in their lines
+   whatever the linker put before it (and match in a worker shard and the final
+   object). */
+static bool ssa_aligned_entry(const BackendContext *ctx, const uint8_t *header_align) {
+  return header_align && !ctx->debug_mode && !ctx->dwarf && !ctx->trace_table;
 }
 /* A worker's DWARF for one function, kept in its shard for the driver. */
 static bool ssa_shard_dwarf(SsaShard *shard, const SsaEmit *emit) {
@@ -15558,7 +15600,8 @@ static int ssa_emit_prepared(BackendContext *ctx, const DynSource *source, const
   uint32_t *layout = ssa_cold_layout(s, order, n);
   if (!layout) goto done;
   order = layout;
-  if (ssa_aligned_entry(ctx, s, order, n)) {
+  emit.header_align = ssa_loop_alignment(ctx, s, order, n);
+  if (ssa_aligned_entry(ctx, emit.header_align)) {
     if (ctx->shard) ctx->shard->aligned_entry = true;
     while (ctx->text.n & (SSA_LOOP_ENTRY_ALIGN - 1)) { byte(ctx, 0xcc); ++ctx->ssa_entry_pad; }
   }
