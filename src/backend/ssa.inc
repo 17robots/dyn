@@ -709,6 +709,90 @@ static int32_t ssa_address(Ssa *s, DynExprId id, unsigned depth) {
   s->check_origin = saved_origin;
   return result;
 }
+static int32_t ssa_field_base(Ssa *s, const DynIrExpr *e, unsigned depth) {
+  const DynIrProgram *ir = s->ir;
+  DynType type = ir->expressions[e->left].type;
+  if (dyn_type_is_pointer(type)) {
+    if (type - DYN_TYPE_POINTER_BASE >= ir->pointer_count) { SSA_GIVE_UP(s); return 0; }
+    int32_t base = ssa_expr(s, e->left, NULL, depth);
+    type = ir->pointers[type - DYN_TYPE_POINTER_BASE].pointee;
+    ssa_checked_address(s, base, type);
+    return base;
+  }
+  return ssa_address(s, e->left, depth);
+}
+static int32_t ssa_load_bitfield(Ssa *s, int32_t base, uint32_t bit_offset, uint8_t bit_width, DynType type) {
+  bool narrow = s->ctx->rv32 || s->ctx->t32;
+  uint32_t byte_start = bit_offset / 8;
+  unsigned bit_in_byte = bit_offset % 8;
+  unsigned span = (bit_in_byte + bit_width + 7) / 8;
+  if (narrow && (bit_width > 32 || span > 4)) { SSA_GIVE_UP(s); return 0; }
+  int32_t acc = -1;
+  unsigned off = 0, low_span = span > 8 ? 8 : span;
+  while (off < low_span) {
+    unsigned rem = low_span - off;
+    unsigned chunk = (!narrow && rem >= 8) ? 8 : rem >= 4 ? 4 : rem >= 2 ? 2 : 1;
+    int32_t part = ssa_load(s, base, -1, 1, (int64_t)(byte_start + off), SSA_MEM(chunk * 8, 0, 0));
+    if (off) part = ssa_emit(s, SO_SHL, SC_INT, part, ssa_const(s, off * 8, SC_INT), -1, 0, 0);
+    acc = acc < 0 ? part : ssa_emit(s, SO_OR, SC_INT, acc, part, -1, 0, 0);
+    off += chunk;
+  }
+  if (bit_in_byte)
+    acc = ssa_emit(s, SO_SHR, SC_INT, acc, ssa_const(s, bit_in_byte, SC_INT), -1, 0, 0);
+  if (span == 9) {
+    int32_t hi = ssa_load(s, base, -1, 1, (int64_t)(byte_start + 8), SSA_MEM(8, 0, 0));
+    hi = ssa_emit(s, SO_SHL, SC_INT, hi, ssa_const(s, 64 - bit_in_byte, SC_INT), -1, 0, 0);
+    acc = ssa_emit(s, SO_OR, SC_INT, acc, hi, -1, 0, 0);
+  }
+  unsigned word_bits = narrow ? 32 : 64;
+  if (bit_width < word_bits) {
+    if (signed_scalar(type)) {
+      unsigned shift = word_bits - bit_width;
+      acc = ssa_emit(s, SO_SHL, SC_INT, acc, ssa_const(s, shift, SC_INT), -1, 0, 0);
+      acc = ssa_emit(s, SO_SAR, SC_INT, acc, ssa_const(s, shift, SC_INT), -1, 0, 0);
+    } else {
+      uint64_t mask = (UINT64_C(1) << bit_width) - 1;
+      acc = ssa_emit(s, SO_AND, SC_INT, acc, ssa_const(s, mask, SC_INT), -1, 0, 0);
+    }
+  }
+  return ssa_normalize(s, acc, type);
+}
+static void ssa_store_bitfield(Ssa *s, int32_t base, uint32_t bit_offset, uint8_t bit_width, int32_t val) {
+  bool narrow = s->ctx->rv32 || s->ctx->t32;
+  uint32_t byte_start = bit_offset / 8;
+  unsigned bit_in_byte = bit_offset % 8;
+  unsigned span = (bit_in_byte + bit_width + 7) / 8;
+  if (narrow && (bit_width > 32 || span > 4)) { SSA_GIVE_UP(s); return; }
+  if (bit_width < 64) {
+    uint64_t mask = (UINT64_C(1) << bit_width) - 1;
+    val = ssa_emit(s, SO_AND, SC_INT, val, ssa_const(s, mask, SC_INT), -1, 0, 0);
+  }
+  unsigned off = 0;
+  while (off < span) {
+    unsigned rem = span - off;
+    unsigned chunk = (!narrow && rem >= 8) ? 8 : rem >= 4 ? 4 : rem >= 2 ? 2 : 1;
+    unsigned c_start = off * 8, c_end = c_start + chunk * 8;
+    unsigned f_start = bit_in_byte, f_end = bit_in_byte + bit_width;
+    unsigned lo = c_start > f_start ? c_start : f_start;
+    unsigned hi = c_end < f_end ? c_end : f_end;
+    unsigned bits = hi - lo;
+    uint64_t cmask = bits == 64 ? ~UINT64_C(0) : (((UINT64_C(1) << bits) - 1) << (lo - c_start));
+    int32_t piece = val;
+    if (lo > f_start)
+      piece = ssa_emit(s, SO_SHR, SC_INT, piece, ssa_const(s, lo - f_start, SC_INT), -1, 0, 0);
+    if (lo > c_start)
+      piece = ssa_emit(s, SO_SHL, SC_INT, piece, ssa_const(s, lo - c_start, SC_INT), -1, 0, 0);
+    if (bits < chunk * 8) {
+      piece = ssa_emit(s, SO_AND, SC_INT, piece, ssa_const(s, cmask, SC_INT), -1, 0, 0);
+      int32_t old = ssa_load(s, base, -1, 1, (int64_t)(byte_start + off), SSA_MEM(chunk * 8, 0, 0));
+      uint64_t full = chunk == 8 ? ~UINT64_C(0) : ((UINT64_C(1) << (chunk * 8)) - 1);
+      old = ssa_emit(s, SO_AND, SC_INT, old, ssa_const(s, full & ~cmask, SC_INT), -1, 0, 0);
+      piece = ssa_emit(s, SO_OR, SC_INT, old, piece, -1, 0, 0);
+    }
+    ssa_store(s, base, -1, 1, (int64_t)(byte_start + off), SSA_MEM(chunk * 8, 0, 0), piece);
+    off += chunk;
+  }
+}
 static int32_t ssa_address_value(Ssa *s, DynExprId id, unsigned depth) {
   const DynIrProgram *ir = s->ir;
   if (s->unsupported || s->failed || id >= ir->expression_count || depth > MAX_DEPTH) { SSA_GIVE_UP(s); return 0; }
@@ -1455,7 +1539,16 @@ static int32_t ssa_expr_value(Ssa *s, DynExprId id, int32_t *second, unsigned de
   case DYN_EXPR_FUNCTION:
     if (e->integer >= ir->function_count || !s->ctx->function_symbols[e->integer]) break;
     return ssa_symbol(s, s->ctx->function_symbols[e->integer], SYM_FUNCTION, 0);
-  case DYN_EXPR_FIELD: case DYN_EXPR_INDEX:
+  case DYN_EXPR_FIELD: {
+    const DynIrField *bf = ir_bitfield(ir, e);
+    if (bf) {
+      int32_t base = ssa_field_base(s, e, depth + 1);
+      return ssa_load_bitfield(s, base, bf->bit_offset, bf->bit_width, e->type);
+    }
+    if (aggregate(ir, e->type)) return ssa_address(s, id, depth + 1);
+    return ssa_load_value(s, ssa_address(s, id, depth + 1), e->type, second);
+  }
+  case DYN_EXPR_INDEX:
     if (aggregate(ir, e->type)) return ssa_address(s, id, depth + 1);
     return ssa_load_value(s, ssa_address(s, id, depth + 1), e->type, second);
   case DYN_EXPR_LEN: {
@@ -2392,7 +2485,12 @@ static void ssa_initialize(Ssa *s, int32_t destination, DynType type, DynExprId 
         if (!field_offset(ir, type, field, &offset)) { SSA_GIVE_UP(s); return; }
         const DynIrField *definition = &ir->fields[record->field_start + field];
         DynExprId expr = ir->items[value->item_start + i].expression;
-        ssa_initialize(s, ssa_add_offset(s, destination, offset), definition->type, expr, depth + 1);
+        if (definition->bit_width) {
+          int32_t v = ssa_expr(s, expr, NULL, depth + 1);
+          ssa_store_bitfield(s, destination, definition->bit_offset, definition->bit_width, v);
+        } else {
+          ssa_initialize(s, ssa_add_offset(s, destination, offset), definition->type, expr, depth + 1);
+        }
       }
     }
     return;
@@ -2436,7 +2534,7 @@ static bool ssa_return_literal(Ssa *s, DynExprId id) {
     uint32_t field = ir->items[e->item_start + i].field_index;
     if (field >= record->field_count) return false;
     const DynIrField *definition = &ir->fields[record->field_start + field];
-    if (!scalar(ir, definition->type)) return false;
+    if (definition->bit_width || !scalar(ir, definition->type)) return false;
     DynExprId expr = ir->items[e->item_start + i].expression;
     if (expr >= ir->expression_count || !field_offset(ir, type, field, &offsets[count])) return false;
     expressions[count] = expr;
@@ -2480,7 +2578,7 @@ static bool ssa_literal_in_place(Ssa *s, int32_t destination, DynType type, DynE
     uint32_t field = ir->items[e->item_start + i].field_index;
     if (field >= record->field_count) return false;
     const DynIrField *definition = &ir->fields[record->field_start + field];
-    if (!value_type(ir, definition->type) || definition->type == DYN_TYPE_ANY) return false;
+    if (definition->bit_width || !value_type(ir, definition->type) || definition->type == DYN_TYPE_ANY) return false;
     DynExprId expr = ir->items[e->item_start + i].expression;
     if (expr >= ir->expression_count || !field_offset(ir, type, field, &offsets[count])) return false;
     expressions[count] = expr;
@@ -2773,6 +2871,19 @@ static void ssa_assign(Ssa *s, const DynIrStmt *st) {
   }
   if (target->kind != DYN_EXPR_INDEX && target->kind != DYN_EXPR_FIELD &&
       !(target->kind == DYN_EXPR_UNARY && target->op == DYN_OP_DEREF)) { SSA_GIVE_UP(s); return; }
+  const DynIrField *bf = ir_bitfield(ir, target);
+  if (bf) {
+    int32_t base = ssa_field_base(s, target, 0), value;
+    if (st->assignment_op != DYN_OP_NONE) {
+      int32_t old = ssa_load_bitfield(s, base, bf->bit_offset, bf->bit_width, type);
+      int32_t right = ssa_expr(s, st->expression, NULL, 0);
+      DynIrExpr operation = {.kind = DYN_EXPR_BINARY, .type = type, .op = st->assignment_op, .wrap = dyn_op_wraps(st->assignment_op),
+                             .left = st->target, .right = st->expression};
+      value = ssa_binary(s, &operation, old, right);
+    } else value = ssa_expr(s, st->expression, NULL, 0);
+    ssa_store_bitfield(s, base, bf->bit_offset, bf->bit_width, value);
+    return;
+  }
   if (!scalar(ir, type) && st->assignment_op != DYN_OP_NONE) { SSA_GIVE_UP(s); return; }
   int32_t address = ssa_address(s, st->target, 0), value, second = -1;
   if (st->assignment_op != DYN_OP_NONE) {

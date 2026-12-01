@@ -815,7 +815,11 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
     }
   for (size_t i = 0; i < a->item_count; ++i) ir->items[i] = (DynIrItem){a->items[i].expression, a->items[i].field_index};
   for (size_t i = 0; i < a->field_count; ++i) {
-    ir->fields[i] = (DynIrField){.name = copy_span(a->fields[i].name, source, &cursor), .type = lower_type(a, a->fields[i].type)};
+    ir->fields[i] = (DynIrField){.name = copy_span(a->fields[i].name, source, &cursor),
+                                 .type = lower_type(a, a->fields[i].type),
+                                 .offset = (uint32_t)a->fields[i].offset,
+                                 .bit_offset = a->fields[i].bit_offset,
+                                 .bit_width = a->fields[i].bit_width};
   }
   for (size_t i = 0; i < a->struct_count; ++i) {
     ir->structs[i] =

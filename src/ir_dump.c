@@ -341,6 +341,7 @@ static void walk(Dump *d,const DynTarget *t) {
   SECTION(fields,field_count) {
     const DynIrField *f=&p->fields[i]; row(d,"field",i);
     name(d,"name",f->name,false); type(d,"type",f->type);
+    if(f->bit_width) { raw(d,"bit_width",f->bit_width); raw(d,"bit_offset",f->bit_offset); }
     END;
   }
   SECTION(variants,variant_count) {

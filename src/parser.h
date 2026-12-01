@@ -32,7 +32,8 @@ typedef enum {
   SRC_ERROR,
   SRC_FAIL,
   SRC_ERRDEFER,
-  SRC_ALIGN
+  SRC_ALIGN,
+  SRC_BITWIDTH
 } ExpSourceKind;
 
 typedef enum {

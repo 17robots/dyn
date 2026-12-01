@@ -233,15 +233,7 @@ static unsigned wfield(WG *g, DynType t, unsigned f) {
   DynIrStruct *s = &g->ir->structs[t - DYN_TYPE_STRUCT_BASE];
   if (s->is_union)
     return 0;
-  unsigned n = 0;
-  for (unsigned i = 0; i <= f; i++) {
-    DynType ft = g->ir->fields[s->field_start + i].type;
-    n = wal(n, s->packed ? 1 : wa(g, ft));
-    if (i == f)
-      return n;
-    n += wsize(g, ft);
-  }
-  return n;
+  return g->ir->fields[s->field_start + f].offset;
 }
 static unsigned wa(WG *g, DynType t) {
   if (wst(t)) {
@@ -297,19 +289,7 @@ static unsigned wsize(WG *g, DynType t) {
     DynIrStruct *s = &g->ir->structs[t - DYN_TYPE_STRUCT_BASE];
     if (!s->field_count)
       return s->alignment > 1 ? (unsigned)s->alignment : 0;
-    if (s->is_union) {
-      unsigned n = 0;
-      for (unsigned i = 0; i < s->field_count; i++) {
-        unsigned x = wsize(g, g->ir->fields[s->field_start + i].type);
-        if (x > n)
-          n = x;
-      }
-      return wal(n, wa(g, t));
-    }
-    unsigned i = s->field_count - 1;
-    return wal(wfield(g, t, i) +
-                   wsize(g, g->ir->fields[s->field_start + i].type),
-               wa(g, t));
+    return (unsigned)s->size;
   }
   if (wen(t)) {
     DynIrEnum *e = &g->ir->enums[t - DYN_TYPE_ENUM_BASE];
@@ -453,6 +433,140 @@ static unsigned load(WG *g, unsigned p, DynType t) {
   get(g, p);
   loadop(g, t);
   return save(g, wvt(g, t));
+}
+static unsigned expr(WG *, DynExprId);
+static unsigned address(WG *, DynExprId);
+static void pointer_check(WG *, unsigned, DynType);
+static const DynIrField *wbitfield(WG *g, const DynIrExpr *e) {
+  if (e->kind != DYN_EXPR_FIELD || e->left >= g->ir->expression_count)
+    return NULL;
+  DynType base = g->ir->expressions[e->left].type;
+  if (wptr(base))
+    base = g->ir->pointers[base - DYN_TYPE_POINTER_BASE].pointee;
+  if (!wst(base))
+    return NULL;
+  const DynIrStruct *s = &g->ir->structs[base - DYN_TYPE_STRUCT_BASE];
+  if (e->integer >= s->field_count)
+    return NULL;
+  const DynIrField *f = &g->ir->fields[s->field_start + e->integer];
+  return f->bit_width ? f : NULL;
+}
+static unsigned wfield_base(WG *g, const DynIrExpr *e) {
+  DynType base = g->ir->expressions[e->left].type;
+  if (wptr(base)) {
+    unsigned p = expr(g, e->left);
+    pointer_check(g, p, g->ir->pointers[base - DYN_TYPE_POINTER_BASE].pointee);
+    return p;
+  }
+  return address(g, e->left);
+}
+static unsigned wload_bf(WG *g, unsigned base, uint32_t bit_offset, uint8_t bit_width, DynType t) {
+  unsigned byte_start = bit_offset / 8, bit_in_byte = bit_offset % 8;
+  unsigned span = (bit_in_byte + bit_width + 7) / 8;
+  unsigned low_span = span > 8 ? 8 : span, off = 0;
+  unsigned acc = 0;
+  bool has_acc = false;
+  while (off < low_span) {
+    unsigned rem = low_span - off;
+    unsigned chunk = rem >= 8 ? 8 : rem >= 4 ? 4 : rem >= 2 ? 2 : 1;
+    get(g, base);
+    unsigned ld = chunk == 8 ? 0x29 : chunk == 4 ? 0x35 : chunk == 2 ? 0x33 : 0x31;
+    op(g, ld);
+    wu(&g->body, 0);
+    wu(&g->body, byte_start + off);
+    if (off) {
+      icon(g, off * 8, 0x7e);
+      op(g, 0x86); /* i64.shl */
+    }
+    if (has_acc) {
+      get(g, acc);
+      op(g, 0x84); /* i64.or */
+    }
+    acc = save(g, 0x7e);
+    has_acc = true;
+    off += chunk;
+  }
+  get(g, acc);
+  if (bit_in_byte) {
+    icon(g, bit_in_byte, 0x7e);
+    op(g, 0x88); /* i64.shr_u */
+  }
+  if (span == 9) {
+    get(g, base);
+    op(g, 0x31); /* i64.load8_u */
+    wu(&g->body, 0);
+    wu(&g->body, byte_start + 8);
+    icon(g, 64 - bit_in_byte, 0x7e);
+    op(g, 0x86); /* i64.shl */
+    op(g, 0x84); /* i64.or */
+  }
+  if (bit_width < 64) {
+    if (wsign(wtag(g, t))) {
+      icon(g, 64 - bit_width, 0x7e);
+      op(g, 0x86); /* i64.shl */
+      icon(g, 64 - bit_width, 0x7e);
+      op(g, 0x87); /* i64.shr_s */
+    } else {
+      icon(g, (UINT64_C(1) << bit_width) - 1, 0x7e);
+      op(g, 0x83); /* i64.and */
+    }
+  }
+  if (wvt(g, t) == 0x7f) {
+    op(g, 0xa7); /* i32.wrap_i64 */
+    return save(g, 0x7f);
+  }
+  return save(g, 0x7e);
+}
+static void wstore_bf(WG *g, unsigned base, uint32_t bit_offset, uint8_t bit_width, unsigned v, DynType t) {
+  unsigned byte_start = bit_offset / 8, bit_in_byte = bit_offset % 8;
+  unsigned span = (bit_in_byte + bit_width + 7) / 8;
+  get(g, v);
+  if (wvt(g, t) == 0x7f)
+    op(g, 0xad); /* i64.extend_i32_u */
+  if (bit_width < 64) {
+    icon(g, (UINT64_C(1) << bit_width) - 1, 0x7e);
+    op(g, 0x83); /* i64.and */
+  }
+  unsigned val64 = save(g, 0x7e);
+  unsigned off = 0;
+  while (off < span) {
+    unsigned rem = span - off;
+    unsigned chunk = rem >= 8 ? 8 : rem >= 4 ? 4 : rem >= 2 ? 2 : 1;
+    unsigned c_start = off * 8, c_end = c_start + chunk * 8;
+    unsigned f_start = bit_in_byte, f_end = bit_in_byte + bit_width;
+    unsigned lo = c_start > f_start ? c_start : f_start;
+    unsigned hi = c_end < f_end ? c_end : f_end;
+    unsigned bits = hi - lo;
+    uint64_t cmask = bits == 64 ? ~UINT64_C(0) : (((UINT64_C(1) << bits) - 1) << (lo - c_start));
+    get(g, base);
+    get(g, val64);
+    if (lo > f_start) {
+      icon(g, lo - f_start, 0x7e);
+      op(g, 0x88); /* i64.shr_u */
+    }
+    if (lo > c_start) {
+      icon(g, lo - c_start, 0x7e);
+      op(g, 0x86); /* i64.shl */
+    }
+    if (bits < chunk * 8) {
+      icon(g, cmask, 0x7e);
+      op(g, 0x83); /* i64.and */
+      get(g, base);
+      unsigned ld = chunk == 8 ? 0x29 : chunk == 4 ? 0x35 : chunk == 2 ? 0x33 : 0x31;
+      op(g, ld);
+      wu(&g->body, 0);
+      wu(&g->body, byte_start + off);
+      uint64_t full = chunk == 8 ? ~UINT64_C(0) : ((UINT64_C(1) << (chunk * 8)) - 1);
+      icon(g, full & ~cmask, 0x7e);
+      op(g, 0x83); /* i64.and */
+      op(g, 0x84); /* i64.or */
+    }
+    unsigned st = chunk == 8 ? 0x37 : chunk == 4 ? 0x3e : chunk == 2 ? 0x3d : 0x3c;
+    op(g, st);
+    wu(&g->body, 0);
+    wu(&g->body, byte_start + off);
+    off += chunk;
+  }
 }
 static void store(WG *g, unsigned p, unsigned v, DynType t) {
   get(g, p);
@@ -1097,9 +1211,14 @@ static unsigned expr(WG *g, DynExprId id) {
         wb(&g->body, x >> (i * 8));
     }
     return save(g, vt);
+  case DYN_EXPR_FIELD: {
+    const DynIrField *bf = wbitfield(g, e);
+    if (bf)
+      return wload_bf(g, wfield_base(g, e), bf->bit_offset, bf->bit_width, e->type);
+    return load(g, address(g, id), e->type);
+  }
   case DYN_EXPR_NAME:
   case DYN_EXPR_GLOBAL:
-  case DYN_EXPR_FIELD:
   case DYN_EXPR_INDEX:
     return load(g, address(g, id), e->type);
   case DYN_EXPR_STRING:
@@ -1125,11 +1244,17 @@ static unsigned expr(WG *g, DynExprId id) {
     for (unsigned i = 0; i < e->item_count; i++) {
       DynIrItem *it = &g->ir->items[e->item_start + i];
       DynType t = g->ir->expressions[it->expression].type;
-      unsigned off = e->kind == DYN_EXPR_STRUCT
-                         ? wfield(g, e->type, it->field_index)
-                         : i * wsize(g, t);
       v = expr(g, it->expression);
-      store(g, offset(g, p, off), v, t);
+      if (e->kind == DYN_EXPR_STRUCT) {
+        DynIrStruct *st = &g->ir->structs[e->type - DYN_TYPE_STRUCT_BASE];
+        DynIrField *fld = &g->ir->fields[st->field_start + it->field_index];
+        if (fld->bit_width)
+          wstore_bf(g, p, fld->bit_offset, fld->bit_width, v, fld->type);
+        else
+          store(g, offset(g, p, wfield(g, e->type, it->field_index)), v, t);
+      } else {
+        store(g, offset(g, p, i * wsize(g, t)), v, t);
+      }
       g->temp_cursor = element_temps;
     }
     return p;
@@ -1323,6 +1448,20 @@ static void statement(WG *g, const DynIrStmt *s) {
       break;
     }
     DynType t = g->ir->expressions[s->target].type;
+    const DynIrField *bf = wbitfield(g, &g->ir->expressions[s->target]);
+    if (bf) {
+      p = wfield_base(g, &g->ir->expressions[s->target]);
+      if (s->assignment_op) {
+        v = wload_bf(g, p, bf->bit_offset, bf->bit_width, t);
+        unsigned r = expr(g, s->expression);
+        v = binary(g, s->assignment_op, t, g->ir->expressions[s->expression].type,
+                   v, r, dyn_op_wraps(s->assignment_op), false);
+      } else {
+        v = expr(g, s->expression);
+      }
+      wstore_bf(g, p, bf->bit_offset, bf->bit_width, v, t);
+      break;
+    }
     if (s->assignment_op) {
       p = address(g, s->target);
       v = load(g, p, t);

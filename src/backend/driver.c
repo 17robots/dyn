@@ -972,23 +972,26 @@ static bool layout(const DynIrProgram *ir, DynType type, uint32_t *size, uint32_
   unsigned height;
   return layout_walk(ir,type,size,alignment,depth,&height);
 }
+static const DynIrField *ir_bitfield(const DynIrProgram *ir, const DynIrExpr *e) {
+  if (e->kind != DYN_EXPR_FIELD || e->left >= ir->expression_count) return NULL;
+  DynType base = ir->expressions[e->left].type;
+  if (dyn_type_is_pointer(base)) {
+    if (base - DYN_TYPE_POINTER_BASE >= ir->pointer_count) return NULL;
+    base = ir->pointers[base - DYN_TYPE_POINTER_BASE].pointee;
+  }
+  if (!dyn_type_is_struct(base) || base - DYN_TYPE_STRUCT_BASE >= ir->struct_count) return NULL;
+  const DynIrStruct *rec = &ir->structs[base - DYN_TYPE_STRUCT_BASE];
+  if (e->integer >= rec->field_count || (uint64_t)rec->field_start + e->integer >= ir->field_count) return NULL;
+  const DynIrField *f = &ir->fields[rec->field_start + e->integer];
+  return f->bit_width ? f : NULL;
+}
 static bool field_offset(const DynIrProgram *ir,DynType type,uint32_t field,uint32_t *offset) {
   if (!dyn_type_is_struct(type) || type-DYN_TYPE_STRUCT_BASE>=ir->struct_count) return false;
   const DynIrStruct *record=&ir->structs[type-DYN_TYPE_STRUCT_BASE];
-  if (field>=record->field_count) return false;
+  if (field>=record->field_count || (uint64_t)record->field_start+field>=ir->field_count) return false;
   if (record->is_union) { *offset=0; return true; }
-  uint32_t *cached = ir == layout_program && (uint64_t)record->field_start+record->field_count<=ir->field_count
-                     ? &layout_offsets[record->field_start+field] : NULL;
-  if (cached && *cached != UINT32_MAX) { *offset=*cached; return true; }
-  uint32_t at=0;
-  for (uint32_t i=0;i<=field;++i) {
-    uint32_t size,alignment;
-    if (!layout(ir,ir->fields[record->field_start+i].type,&size,&alignment,0)) return false;
-    if (!record->packed) at=(at+alignment-1)&~(alignment-1);
-    if (i==field) { *offset=at; if (cached) *cached=at; return true; }
-    at+=size;
-  }
-  return false;
+  *offset = ir->fields[record->field_start+field].offset;
+  return true;
 }
 /* Classify the bounded <=16-byte SysV struct subset; arrays are storage only. */
 static bool abi_classify(const DynIrProgram *ir,DynType type,unsigned offset,unsigned cls[2],unsigned depth) {
@@ -996,8 +999,14 @@ static bool abi_classify(const DynIrProgram *ir,DynType type,unsigned offset,uns
   if (!layout(ir,type,&size,&alignment,depth) || offset+size>16 || offset%alignment) return false;
   if (dyn_type_is_struct(type)) {
     const DynIrStruct *record=&ir->structs[type-DYN_TYPE_STRUCT_BASE];
-    for (uint32_t i=0;i<record->field_count;++i) { uint32_t at;
-      if (!field_offset(ir,type,i,&at) || !abi_classify(ir,ir->fields[record->field_start+i].type,offset+at,cls,depth+1)) return false;
+    for (uint32_t i=0;i<record->field_count;++i) {
+      const DynIrField *fld = &ir->fields[record->field_start+i];
+      if (fld->bit_width) {
+        for (unsigned b=offset; b<offset+size; ++b) cls[b/8]=1;
+        continue;
+      }
+      uint32_t at;
+      if (!field_offset(ir,type,i,&at) || !abi_classify(ir,fld->type,offset+at,cls,depth+1)) return false;
     }
   } else if (dyn_type_is_array(type)) {
     const DynIrArray *array=&ir->arrays[type-DYN_TYPE_ARRAY_BASE]; uint32_t element,a;
@@ -1039,7 +1048,9 @@ static bool array_parts(const DynIrProgram *ir,DynType type,uint32_t offset,Arra
   } else if (dyn_type_is_struct(type)) {
     const DynIrStruct *record=&ir->structs[type-DYN_TYPE_STRUCT_BASE];
     if (record->is_union) return false;
-    for (uint32_t i=0;i<record->field_count;++i) { uint32_t at;
+    for (uint32_t i=0;i<record->field_count;++i) {
+      if (ir->fields[record->field_start+i].bit_width) return false;
+      uint32_t at;
       if (!field_offset(ir,type,i,&at) || !array_parts(ir,ir->fields[record->field_start+i].type,offset+at,out,count,depth+1)) return false;
     }
   } else if (descriptor(type)) {
@@ -3680,7 +3691,20 @@ static bool constant_value(BackendContext *ctx,const DynIrProgram *ir,DynType ty
       if (!field_offset(ir,type,field,&at)) return false;
       const DynIrField *definition=&ir->fields[record->field_start+field];
       DynExprId value=ir->items[e->item_start+i].expression;
-      if (!constant_value(ctx,ir,definition->type,value,offset+at,depth+1)) return false;
+      if (definition->bit_width) {
+        uint64_t val = 0;
+        if (!static_scalar(ir, value, &val, depth + 1)) return false;
+        if (definition->bit_width < 64) val &= (UINT64_C(1) << definition->bit_width) - 1;
+        uint32_t bit = definition->bit_offset;
+        for (unsigned b = 0; b < definition->bit_width; ++b) {
+          uint32_t pos = bit + b;
+          uint8_t mask = (uint8_t)(1u << (pos & 7));
+          if ((val >> b) & 1u) ctx->constants_data.data[offset + (pos >> 3)] |= mask;
+          else ctx->constants_data.data[offset + (pos >> 3)] &= (uint8_t)~mask;
+        }
+      } else {
+        if (!constant_value(ctx,ir,definition->type,value,offset+at,depth+1)) return false;
+      }
     }
     return true;
   }

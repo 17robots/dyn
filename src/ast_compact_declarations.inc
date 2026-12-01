@@ -181,13 +181,15 @@ static bool compact_add_struct_fields(const DynSource *s, DynAstProgram *a,
       }
       if ((compact_kind(m) != SRC_STRUCT_MEMBER))
         continue;
-      CompactNode tq = {0}, init = {0};
+      CompactNode tq = {0}, bw = {0}, init = {0};
       for (CompactNode c = compact_first(m); !compact_null(c); c = compact_next(c)) {
         uint16_t ck = compact_kind(c);
-        /* The initializer is the one operand that is not the name or type;
+        /* The initializer is the one operand that is not the name, type, or bitwidth;
            a value identifier stays wrapped in primary. */
         if (ck == SRC_QUALIFIER)
           tq = c;
+        else if (ck == SRC_BITWIDTH)
+          bw = c;
         else if ((ck != EXP_NAME || compact_flag(c, EXP_PRIMARY)))
           init = c;
       }
@@ -197,6 +199,44 @@ static bool compact_add_struct_fields(const DynSource *s, DynAstProgram *a,
       st = &a->structs[struct_id]; /* an instance may have moved the table */
       if (type == DYN_TYPE_ERROR)
         compact_report(tq, s, errors, "unknown or unsupported struct field type");
+      uint8_t bit_width = 0;
+      if (!compact_null(bw)) {
+        if (!st->packed || st->is_union) {
+          compact_report(bw, s, errors, "bitfields are only allowed in packed structs");
+        } else {
+          uint64_t width_val = 0;
+          unsigned remaining = 4096;
+          CompactNode bw_expr = compact_child(bw, 0);
+          if (compact_null(bw_expr) ||
+              !compact_extent(compact_unwrap(bw_expr), s, a, &width_val, 0, &remaining)) {
+            compact_report(bw, s, errors, "bitfield width must be a constant positive integer");
+          } else {
+            DynType base = type;
+            unsigned depth = 0;
+            while (dyn_type_is_distinct(base) && depth++ < 64 &&
+                   base - DYN_TYPE_DISTINCT_BASE < a->alias_count)
+              base = a->aliases[base - DYN_TYPE_DISTINCT_BASE].target;
+            if (dyn_type_is_enum(base) && base - DYN_TYPE_ENUM_BASE < a->enum_count &&
+                !a->enums[base - DYN_TYPE_ENUM_BASE].has_payload)
+              base = a->enums[base - DYN_TYPE_ENUM_BASE].tag_type;
+            unsigned max_bits = 0;
+            if (base == DYN_TYPE_BOOL) max_bits = 1;
+            else if (base == DYN_TYPE_I8 || base == DYN_TYPE_U8) max_bits = 8;
+            else if (base == DYN_TYPE_I16 || base == DYN_TYPE_U16) max_bits = 16;
+            else if (base == DYN_TYPE_I32 || base == DYN_TYPE_U32) max_bits = 32;
+            else if (base == DYN_TYPE_I64 || base == DYN_TYPE_U64) max_bits = 64;
+            else if (base == DYN_TYPE_ISIZE || base == DYN_TYPE_USIZE)
+              max_bits = dyn_target_pointer_bytes(dyn_context_target(&s->context)) * 8;
+            if (!max_bits) {
+              compact_report(bw, s, errors, "bitfield type must be bool, an integer, or a plain enum");
+            } else if (width_val == 0 || width_val > max_bits) {
+              compact_report(bw, s, errors, "bitfield width must be between 1 and the bit width of its type");
+            } else {
+              bit_width = (uint8_t)width_val;
+            }
+          }
+        }
+      }
       for (CompactNode c = compact_first(m); !compact_null(c); c = compact_next(c)) {
         if (compact_kind(c) != EXP_NAME || compact_flag(c, EXP_PRIMARY))
           continue;
@@ -213,7 +253,7 @@ static bool compact_add_struct_fields(const DynSource *s, DynAstProgram *a,
           compact_report(c, s, errors, "out of memory");
           return false;
         }
-        DynAstField field = {.name = name, .type = type, .default_value = DYN_NO_EXPR};
+        DynAstField field = {.name = name, .type = type, .bit_width = bit_width, .default_value = DYN_NO_EXPR};
         if (!compact_null(init)) {
           if (st->is_union) {
             compact_report(init, s, errors, "union fields cannot have default values");

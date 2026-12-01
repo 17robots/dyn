@@ -9,7 +9,7 @@ const char *exp_source_kind(unsigned kind) {
     "block", "return_", "continue_", "break_", "if_", "else_",
     "case_", "case_arm", "case_pattern", "type_pattern", "for_",
     "for_condition", "defer", "assignment", "static_assert", "panic",
-    "range", "type_qualifier", "reverse", "ERROR", "fail", "errdefer", "align"
+    "range", "type_qualifier", "reverse", "ERROR", "fail", "errdefer", "align", "bitwidth"
   };
   return kind >= SRC_FILE && kind - SRC_FILE < sizeof(names) / sizeof(*names)
       ? names[kind - SRC_FILE] : "unknown_source_node";
@@ -652,6 +652,11 @@ static uint32_t src_struct(Parser *p) {
     append(p, &mf, &ml, name(p));
     while (take(p, ",") && !p->tree->error) append(p, &mf, &ml, name(p));
     append(p, &mf, &ml, src_qualifier(p));
+    if (take(p, ":")) {
+      uint32_t bw_start = p->token.start;
+      uint32_t bw_expr = expression(p, 0);
+      append(p, &mf, &ml, src_node(p, SRC_BITWIDTH, bw_start, src_end(p, bw_expr, bw_start), bw_expr));
+    }
     if (take(p, "=")) append(p, &mf, &ml, expression(p, 0));
     append(p, &first, &last, src_node(p, SRC_STRUCT_MEMBER, begin, src_end(p, ml, begin), mf));
     if (!take(p, ",")) break;

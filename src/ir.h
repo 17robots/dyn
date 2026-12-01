@@ -40,6 +40,9 @@ typedef struct {
 typedef struct {
   char *name;
   DynType type;
+  uint32_t offset;
+  uint32_t bit_offset;
+  uint8_t bit_width;
 } DynIrField;
 typedef struct {
   char *name;

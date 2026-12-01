@@ -3983,6 +3983,10 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
       error_span(e->span, s, errors, "#offsetof names an unknown field");
       return e->type = DYN_TYPE_ERROR;
     }
+    if (a->fields[a->structs[sid].field_start + field].bit_width) {
+      error_span(e->span, s, errors, "#offsetof cannot be used on a bitfield");
+      return e->type = DYN_TYPE_ERROR;
+    }
     e->kind = DYN_EXPR_INT;
     e->integer = a->fields[a->structs[sid].field_start + field].offset;
     e->item_start = e->item_count = 0;
@@ -4311,6 +4315,21 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
                      ? "a call result has no storage to point at; bind it to a name first"
                      : "address operand must be assignable storage or a struct literal");
       return a->expressions[id].type = DYN_TYPE_ERROR;
+    }
+    if (kind == DYN_EXPR_FIELD) {
+      DynAstExpr *fe = &a->expressions[a->expressions[id].left];
+      DynType base = a->expressions[fe->left].type;
+      if (dyn_type_is_pointer(base)) {
+        DynAstPointer *p = pointer_info(a, base);
+        base = p ? p->pointee : DYN_TYPE_ERROR;
+      }
+      if (dyn_type_is_struct(base) && base - DYN_TYPE_STRUCT_BASE < a->struct_count) {
+        DynAstStruct *st = &a->structs[base - DYN_TYPE_STRUCT_BASE];
+        if (fe->integer < st->field_count && a->fields[st->field_start + fe->integer].bit_width) {
+          error_span(a->expressions[id].span, s, errors, "cannot take address of a bitfield");
+          return a->expressions[id].type = DYN_TYPE_ERROR;
+        }
+      }
     }
     return a->expressions[id].type = sema_intern_pointer(a, value, lvalue_const(a, a->expressions[id].left));
   }

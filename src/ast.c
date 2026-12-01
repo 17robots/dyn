@@ -1380,7 +1380,7 @@ static bool layout_struct(uint32_t id, DynAstProgram *a, unsigned char *state,
     state[id] = 2;
     return true;
   }
-  uint64_t size = 0, max_align = 1;
+  uint64_t size = 0, max_align = 1, bit_pos = 0;
   uint64_t limit = dyn_target_pointer_bytes(dyn_context_target(&s->context)) == 4 ? UINT32_MAX : UINT64_MAX;
   for (uint32_t i = 0; i < st->field_count; ++i) {
     DynAstField *f = &a->fields[st->field_start + i];
@@ -1396,6 +1396,22 @@ static bool layout_struct(uint32_t id, DynAstProgram *a, unsigned char *state,
       f->offset = 0;
       if (field_size > size)
         size = field_size;
+    } else if (st->packed) {
+      if (f->bit_width) {
+        if (bit_pos / 8 > limit || bit_pos > UINT32_MAX - f->bit_width) goto oversized_struct;
+        f->bit_offset = (uint32_t)bit_pos;
+        f->offset = bit_pos / 8;
+        bit_pos += f->bit_width;
+      } else {
+        bit_pos = (bit_pos + 7) & ~UINT64_C(7);
+        uint64_t byte_at = bit_pos / 8;
+        if (field_size > limit - byte_at) goto oversized_struct;
+        f->offset = byte_at;
+        f->bit_offset = 0;
+        if (field_size > (UINT64_MAX - bit_pos) / 8) goto oversized_struct;
+        bit_pos += field_size * 8;
+      }
+      size = (bit_pos + 7) / 8;
     } else {
       if (size > limit - (align - 1)) goto oversized_struct;
       size = (size + align - 1) / align * align;
@@ -1404,6 +1420,7 @@ static bool layout_struct(uint32_t id, DynAstProgram *a, unsigned char *state,
       size += field_size;
     }
   }
+  if (!size) size = 1;
   if (st->explicit_align > max_align)
     max_align = st->explicit_align;
   if (size > limit - (max_align - 1)) goto oversized_struct;

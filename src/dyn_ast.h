@@ -173,6 +173,9 @@ typedef struct {
   DynSpan name;
   DynType type;
   uint64_t offset;
+  /* Packed struct bitfield: bit_width == 0 for ordinary fields, 1..64 for bitfields. */
+  uint32_t bit_offset;
+  uint8_t bit_width;
   /* name: T = value. Sema keeps an unchecked copy that each new value of
      the struct copies again. */
   bool has_default;
