@@ -66,7 +66,6 @@ fn top_bar(o: *Out, prefix: []const u8, active_section: []const u8, has_sidebar:
   section_tab(o, prefix, "book/index.html", "Book", bytes.equal(active_section, "book"))
   section_tab(o, prefix, "guide/index.html", "Guides", bytes.equal(active_section, "guide"))
   section_tab(o, prefix, "api/index.html", "API", bytes.equal(active_section, "api"))
-  section_tab(o, prefix, "api/vendor.html", "Vendor", bytes.equal(active_section, "vendor"))
   raw(o, "</nav>\n<div class=\"search\" role=\"search\">")
   raw(o, SearchIcon)
   raw(o, "<input id=\"dyn-search\" type=\"search\" placeholder=\"Search docs (S or /)...\" autocomplete=\"off\" spellcheck=\"false\" aria-label=\"Search the documentation\" aria-controls=\"dyn-results\"><kbd>S</kbd><ul id=\"dyn-results\" role=\"listbox\" hidden></ul></div>\n")
@@ -117,26 +116,21 @@ fn sidebar(o: *Out, site: *const Site, current: usize, headings: []const Heading
   sec := cur.section
   prefix := root_prefix(o.arena, cur.output)
   is_api := bytes.equal(sec, "api")
-  is_vendor := bytes.equal(sec, "vendor")
-  is_rustdoc := is_api || is_vendor
 
   raw(o, "<nav class=\"sidebar\" id=\"dyn-sidebar\" aria-label=\"Documentation\">\n")
   raw(o, "<div class=\"mobile-tabs\" aria-label=\"Sections\">")
   section_tab(o, prefix, "book/index.html", "Book", bytes.equal(sec, "book"))
   section_tab(o, prefix, "guide/index.html", "Guides", bytes.equal(sec, "guide"))
   section_tab(o, prefix, "api/index.html", "API", is_api)
-  section_tab(o, prefix, "api/vendor.html", "Vendor", is_vendor)
   raw(o, "</div>\n")
 
-  if is_rustdoc {
+  if is_api {
     // rustdoc-style sidebar header: current crate/module + quick layer pills.
     raw(o, "<div class=\"rustdoc-head\">\n<p class=\"rustdoc-kind\">")
     if cur.api_module {
       raw(o, "Module")
-    } else if is_vendor {
-      raw(o, "Vendor Crates")
     } else {
-      raw(o, "Standard Library")
+      raw(o, "API Reference")
     }
     raw(o, "</p>\n<p class=\"rustdoc-title\">")
     text(o, cur.title)
@@ -144,7 +138,7 @@ fn sidebar(o: *Out, site: *const Site, current: usize, headings: []const Heading
     layer_pill(o, prefix, "api/core.html", "core", bytes.equal(cur.group, "Core") || bytes.equal(cur.output, "api/core.html"))
     layer_pill(o, prefix, "api/heap.html", "heap", bytes.equal(cur.group, "Heap") || bytes.equal(cur.output, "api/heap.html"))
     layer_pill(o, prefix, "api/std.html", "std", bytes.equal(cur.group, "Std") || bytes.equal(cur.output, "api/std.html"))
-    layer_pill(o, prefix, "api/vendor.html", "vendor", is_vendor)
+    layer_pill(o, prefix, "api/vendor.html", "vendor", bytes.equal(cur.group, "Vendor") || bytes.equal(cur.output, "api/vendor.html"))
     raw(o, "</div>\n</div>\n")
 
     // In-page section links live directly inside the rustdoc sidebar.
@@ -167,13 +161,7 @@ fn sidebar(o: *Out, site: *const Site, current: usize, headings: []const Heading
       raw(o, "</ul>\n</div>\n")
     }
 
-    raw(o, "<div class=\"side-filter\"><input id=\"dyn-side-filter\" type=\"search\" placeholder=\"")
-    if is_vendor {
-      raw(o, "Filter vendor modules...")
-    } else {
-      raw(o, "Filter core, heap, std...")
-    }
-    raw(o, "\" autocomplete=\"off\" spellcheck=\"false\" aria-label=\"Filter modules\"></div>\n")
+    raw(o, "<div class=\"side-filter\"><input id=\"dyn-side-filter\" type=\"search\" placeholder=\"Filter core, heap, std, vendor...\" autocomplete=\"off\" spellcheck=\"false\" aria-label=\"Filter modules\"></div>\n")
   }
 
   i: usize = 0
@@ -197,11 +185,11 @@ fn sidebar(o: *Out, site: *const Site, current: usize, headings: []const Heading
     }
 
     // Skip redundant 1-item Vendor Overview group (already in layer-pills).
-    if is_vendor && bytes.equal(group, "Vendor Overview") {
+    if is_api && bytes.equal(group, "Vendor Overview") {
       i = end
       continue
     }
-    // On API tab, layer-pills already jump to core/heap/std; show just Overview.
+    // On API tab, layer-pills already jump to core/heap/std/vendor; show just Overview.
     if is_api && bytes.equal(group, "API Reference") {
       raw(o, "<div class=\"nav-section\">\n<ul>\n")
       sidebar_link(o, prefix, site.pages[i], i == current)
@@ -210,7 +198,11 @@ fn sidebar(o: *Out, site: *const Site, current: usize, headings: []const Heading
       continue
     }
     if use_details {
-      is_open := has_current
+      is_open := has_current ||
+        (bytes.equal(group, "Core") && bytes.equal(cur.output, "api/core.html")) ||
+        (bytes.equal(group, "Heap") && bytes.equal(cur.output, "api/heap.html")) ||
+        (bytes.equal(group, "Std") && bytes.equal(cur.output, "api/std.html")) ||
+        (bytes.equal(group, "Vendor") && bytes.equal(cur.output, "api/vendor.html"))
       raw(o, "<details class=\"nav-group\"")
       if is_open { raw(o, " open data-default-open=\"1\"") }
       raw(o, "><summary class=\"group\"><span>")
@@ -227,13 +219,7 @@ fn sidebar(o: *Out, site: *const Site, current: usize, headings: []const Heading
     } else {
       raw(o, "<div class=\"nav-section\">\n<p class=\"group\"><span>")
       text(o, group)
-      raw(o, "</span>")
-      if is_vendor && bytes.equal(group, "Vendor") {
-        raw(o, "<span class=\"count\">")
-        number(o, count)
-        raw(o, "</span>")
-      }
-      raw(o, "</p>\n<ul>\n")
+      raw(o, "</span></p>\n<ul>\n")
       for index in i..end {
         if bytes.equal(site.pages[index].section, sec) {
           sidebar_link(o, prefix, site.pages[index], index == current)
@@ -244,24 +230,18 @@ fn sidebar(o: *Out, site: *const Site, current: usize, headings: []const Heading
     i = end
   }
 
-  if is_vendor {
-    raw(o, "<div class=\"side-foot\"><a href=\"")
-    text(o, prefix)
-    raw(o, "guide/vendor.html\">Vendor packages guide &#8594;</a><a href=\"")
-    text(o, prefix)
-    raw(o, "guide/ffi.html\">C interop (FFI) &#8594;</a></div>\n")
-  } else if is_api {
+  if is_api {
     raw(o, "<div class=\"side-foot\"><a href=\"")
     text(o, prefix)
     raw(o, "guide/std.html\">Stdlib cheatsheet &#8594;</a><a href=\"")
     text(o, prefix)
-    raw(o, "api/vendor.html\">Vendor packages &#8594;</a></div>\n")
+    raw(o, "guide/vendor.html\">Vendor guide &#8594;</a><a href=\"")
+    text(o, prefix)
+    raw(o, "guide/ffi.html\">C interop (FFI) &#8594;</a></div>\n")
   } else if bytes.equal(sec, "guide") {
     raw(o, "<div class=\"side-foot\"><a href=\"")
     text(o, prefix)
-    raw(o, "api/index.html\">API Reference &#8594;</a><a href=\"")
-    text(o, prefix)
-    raw(o, "api/vendor.html\">Vendor packages &#8594;</a></div>\n")
+    raw(o, "api/index.html\">API Reference &#8594;</a></div>\n")
   }
   raw(o, "</nav>\n")
 }
@@ -331,7 +311,7 @@ fn page_frame(r: *Render, o: *Out, body: []const u8) {
   site := r.site
   page := site.pages[r.page]
   prefix := root_prefix(r.scratch, page.output)
-  is_rustdoc := bytes.equal(page.section, "api") || bytes.equal(page.section, "vendor")
+  is_rustdoc := bytes.equal(page.section, "api")
   title := page.title
   if page.chapter != 0 { title = chapter_name(page.title) }
   head(o, prefix, strings.format(r.scratch, "{} - Dyn", title), r.description)
@@ -445,7 +425,7 @@ fn home(o: *Out, site: *const Site, program: []const u8) {
   // Band 1: Bold clean hero
   raw(o, "<section class=\"band band-hero\">\n<div class=\"band-inner hero\">\n<div class=\"pitch\">\n<h1>Dyn</h1>\n<p class=\"lead\">")
   text(o, Tagline)
-  raw(o, "</p>\n<p class=\"actions\"><a class=\"button primary\" href=\"book/01-start.html\">Get Started</a><a class=\"button\" href=\"api/index.html\">Explore API</a><a class=\"button\" href=\"api/vendor.html\">Vendor Crates</a></p>\n</div>\n<div class=\"hero-code\">\n<div class=\"code\" data-lang=\"dyn\"><pre><code>")
+  raw(o, "</p>\n<p class=\"actions\"><a class=\"button primary\" href=\"book/01-start.html\">Get Started</a><a class=\"button\" href=\"book/index.html\">Read the Book</a><a class=\"button\" href=\"api/index.html\">Explore API</a></p>\n</div>\n<div class=\"hero-code\">\n<div class=\"code\" data-lang=\"dyn\"><pre><code>")
   highlight_dyn(o, &site.lexicon, bytes.trim_right(program))
   raw(o, "</code></pre></div>\n</div>\n</div>\n</section>\n")
 

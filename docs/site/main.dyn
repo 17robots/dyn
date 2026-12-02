@@ -93,7 +93,7 @@ fn read_nav(keep: *mem.Arena, scratch: *mem.Arena, base: []const u8, nav_rel: []
       chapter: chapter,
       book: book,
       generated: generated,
-      collapsible: is_mod && !bytes.equal(sec, "vendor"),
+      collapsible: is_mod,
       api_module: is_mod,
     })
   }

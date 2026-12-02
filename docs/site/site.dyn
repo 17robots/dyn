@@ -27,7 +27,6 @@ struct Page {
 fn page_section(output: []const u8) []const u8 {
   if bytes.starts_with(output, "book/") { return "book" }
   if bytes.starts_with(output, "guide/") { return "guide" }
-  if bytes.equal(output, "api/vendor.html") || bytes.starts_with(output, "api/vendor/") { return "vendor" }
   return "api"
 }
 
