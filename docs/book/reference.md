@@ -6,7 +6,7 @@ verified by `tests/book.py`.
 
 ## Release 0.1.0-preview.58
 
-- **Power-of-two size classes for oversized sub-arena blocks (`heap/mem`):** `arena_grow` and `try_arena_grow` now round oversized growth blocks (`> 64 KiB`) on custom sources (`mem.within` / `mem.sub_arena`) up to power-of-two multiples of `block_size` (clamped to `source.limit`, with fallback to exact `need` for tight backing buffers).
+- **Power-of-two size classes for oversized sub-arena blocks (`heap/mem`):** `arena_grow` and `try_arena_grow` now round oversized growth blocks (`> 64 KiB`) on unbounded custom sources (`mem.within` / `mem.sub_arena` with `limit == 0`) up to power-of-two multiples of `block_size` (with fallback to exact `need` for tight backing buffers).
 
 ## Language lexicon
 

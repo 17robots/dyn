@@ -648,9 +648,11 @@ fn zero_pushed(block: *const Arena, memory: *u8, size: usize, prior: usize) {
 }
 
 // Picks the next block size for an arena growth of at least need bytes.
-// Custom sources (such as mem.within / mem.sub_arena) round oversized blocks
-// up to power-of-two multiples of block_size so varying large pushes share a
-// small set of recycled size classes instead of stranding exact-size blocks.
+// Unbounded custom sources (such as mem.sub_arena(parent, 0)) round oversized
+// blocks up to power-of-two multiples of block_size so varying large pushes
+// share a small set of recycled size classes instead of stranding exact-size
+// blocks. Bounded sources (limit != 0) keep exact need so tight budgets are
+// not consumed by unused tail slack.
 fn grow_wanted(source: *const Source, need: usize, backing: usize) usize {
   maximum := #max(usize)
   wanted := source.block_size
@@ -658,7 +660,7 @@ fn grow_wanted(source: *const Source, need: usize, backing: usize) usize {
     wanted = DefaultBlock
   }
   if wanted < need {
-    if source.take != nil && wanted > 0 {
+    if source.take != nil && source.limit == 0 && wanted > 0 {
       for wanted < need && wanted <= maximum / 2 {
         wanted *= 2
       }

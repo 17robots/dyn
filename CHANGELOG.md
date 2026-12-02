@@ -18,11 +18,12 @@ servers so they pick up the new `dyn`.
 
 - **Power-of-two size classes for oversized sub-arena blocks (`heap/mem`):**
   `arena_grow` and `try_arena_grow` now round oversized growth blocks (`> 64 KiB`)
-  on custom sources (`mem.within` / `mem.sub_arena`) up to power-of-two multiples
-  of `block_size` (clamped to `source.limit`, with fallback to exact `need` for
+  on unbounded custom sources (`mem.within` / `mem.sub_arena` with `limit == 0`)
+  up to power-of-two multiples of `block_size` (with fallback to exact `need` for
   tight backing buffers). Repeated variable-size pushes above `64 KiB` now reuse
   the same recycled block instead of stranding exact-size blocks on
-  `parent.recycled_blocks`.
+  `parent.recycled_blocks`, while bounded sub-arenas (`limit != 0`) keep exact
+  `need` so tight budgets are preserved.
 
 ## 0.1.0-preview.57
 
