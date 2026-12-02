@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import os
 import pathlib
 import shutil
 import struct
@@ -17,7 +18,9 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-DYN = ROOT / "build" / "dyn"
+DYN = pathlib.Path(os.environ.get("DYN", str(ROOT / "build" / "dyn-release"))).resolve()
+if not DYN.exists():
+    DYN = ROOT / "build" / "dyn"
 BIND = ROOT / "tools" / "dyn-bind.py"
 
 

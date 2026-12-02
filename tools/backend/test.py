@@ -1539,10 +1539,10 @@ raise AssertionError('overflow returned normally')
                 first.startswith(f'runtime check failed ({diagnostic}) in {origin} at '), (mode,name,origin,results[0])
             panic_count += 1
     rejected = {
-        'unreachable-aggregate': 'pub fn fail(a:u64) u64 { if false { x:[2097153]u64\n_=x }\nreturn a }',
-        'main-frame-limit': 'fn main() { x:[2097153]u64\n_=x }',
-        'aggregate-local': 'pub fn fail(a: u64) u64 { b: [2097153]u64\nreturn a }',
-        'frame-limit': 'pub fn fail() u64 {\n' + ''.join(f'x{i}:[1048576]u64\n' for i in range(3)) + 'return 0}',
+        'unreachable-aggregate': 'pub fn fail(a:u64) u64 { if false { x:[8388609]u64\n_=x }\nreturn a }',
+        'main-frame-limit': 'fn main() { x:[8388609]u64\n_=x }',
+        'aggregate-local': 'pub fn fail(a: u64) u64 { b: [8388609]u64\nreturn a }',
+        'frame-limit': 'pub fn fail() u64 {\n' + ''.join(f'x{i}:[4194304]u64\n' for i in range(3)) + 'return 0}',
         'indirect-aggregate-limit': 'pub fn fail(f:fn([513]u8) u64,x:[513]u8) u64 { return f(x) }',
         # The globals are used: an unused internal global is dropped before emission.
         'global-aggregate-limit': 'stored:[536870912]u64 pub fn fail() u64 { return stored[0] }',

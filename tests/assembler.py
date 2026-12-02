@@ -28,7 +28,7 @@ TOOL = BUILD / 'asm-tool'
 LLVM = {
     'riscv64': ['--triple=riscv64', '-mattr=+m,+a,+f,+d,+zicsr,+zifencei'],
     'riscv32': ['--triple=riscv32', '-mattr=+m,+a,+f,+d,+zicsr,+zifencei'],
-    'aarch64': ['--triple=aarch64'],
+    'aarch64': ['--triple=aarch64', '-mattr=+v8a,+aes,+sha2'],
     'x86_64': ['--triple=x86_64', '-x86-asm-syntax=intel', '-output-asm-variant=1'],
     'thumbv7em': ['--triple=thumbv7em', '-mattr=+fp-armv8d16'],
 }
@@ -299,6 +299,21 @@ def a64_samples(mnemonic, pattern, extra, width):
                 ops.append(['daifset', 'daifclr', 'spsel'][n])
             elif p == 'Y':
                 ops.append(A64_SYSOPS[mnemonic, 'X' in pattern][n])
+            elif p == 'V':
+                ops.append(['q0', 'q7', 'q17'][(n + k) % 3])
+            elif p == 'v':
+                arr = '.2d' if mnemonic == 'pmull2' else (
+                    ['.4s', '.2d', '.4s'][n] if extra == 1 else (
+                    ['.16b', '.8h', '.4s'][n] if extra == 2 else ['.16b', '.4s', '.2d'][n]))
+                ops.append(['v0', 'v7', 'v17'][(n + k) % 3] + arr)
+            elif p == 'Z':
+                ops.append(['v0.16b', 'v7.16b', 'v17.16b'][(n + k) % 3])
+            elif p == 'J':
+                ops.append(['v0.4s', 'v7.4s', 'v17.4s'][(n + k) % 3])
+            elif p == 'U':
+                ops.append(['v0.1q', 'v7.1q', 'v17.1q'][(n + k) % 3])
+            elif p == 'E':
+                ops.append(['v0.1d', 'v7.1d', 'v17.1d'][(n + k) % 3])
             elif p == 'b':
                 ops.append('1b')
             elif p in 'Ba':
@@ -333,7 +348,7 @@ def a64_samples(mnemonic, pattern, extra, width):
 # --- x86-64 (Intel syntax) -------------------------------------------------------
 X86 = {64: ['rax', 'rbx', 'r9', 'r15', 'rsp', 'rbp'], 32: ['eax', 'ebx', 'r9d', 'r15d', 'esp', 'ebp'],
        16: ['ax', 'bx', 'r9w', 'r15w', 'sp', 'bp'], 8: ['al', 'bl', 'r9b', 'r15b', 'spl', 'sil']}
-X86_SIZE = {8: 'byte', 16: 'word', 32: 'dword', 64: 'qword', 128: 'xmmword'}
+X86_SIZE = {8: 'byte', 16: 'word', 32: 'dword', 64: 'qword', 128: 'xmmword', 255: 'ymmword'}
 X86_MEM = ['[rdi]', '[rsp + 8]', '[rbp - 0x80]', '[r12 + rcx*4 + 0x1000]', '[r13]', '[rip + 16]']
 
 
@@ -385,6 +400,10 @@ def x86_samples(mnemonic, pattern, width):
                 if mnemonic.startswith('round'):
                     bits = 64 if mnemonic.endswith('sd') else 32
                 ops.append(['xmm1', 'xmm9'][n % 2] if n < 2 else f'{X86_SIZE[bits]} ptr {mem}')
+            elif p == 'y':
+                ops.append(['ymm0', 'ymm7', 'ymm8', 'ymm15'][(n + k) % 4])
+            elif p == 'Y':
+                ops.append(['ymm1', 'ymm9'][n % 2] if n < 2 else f'ymmword ptr {mem}')
             elif p == 'i':
                 ops.append({8: ['1', '-128', '255', '0x7f'], 16: ['1', '-32768', '0x1234', '65535'],
                             32: ['0x1000', '-1', '0x12345678', '0xffffffff' if mnemonic == 'mov' else '0x7fffffff'],

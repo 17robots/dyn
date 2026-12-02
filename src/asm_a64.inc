@@ -926,6 +926,10 @@ static uint32_t a64_mask(const AsmEntry *e) {
   case A_EXC: return 0xffe0001f;
   case A_ADR: return 0x9f000000;
   case A_LDP: case A_LDPPRE: case A_LDPPOST: return 0xffc00000;
+  case A_SIMD3: return e->extra == 1 ? 0xffa0fc00u : 0xff20fc00u;
+  case A_SIMD2: return e->extra == 1 ? 0xffbffc00u : 0xff3ffc00u;
+  case A_SIMD3_FIXED: return 0xffe0fc00u;
+  case A_SIMD2_FIXED: return 0xfffffc00u;
   default: return 0;
   }
 }
@@ -945,16 +949,18 @@ static size_t a64_disassemble(const unsigned char *bytes, size_t size, uint64_t 
       const AsmEntry *e = &a64_table[i];
       if (e->format != A_LDST || e->opcode != base) continue;
       unsigned bits = e->width == 64 ? 64 : 32;
+      char rt_buf[8];
+      const char *rt = e->width == 128 ? (snprintf(rt_buf, sizeof(rt_buf), "q%u", rd), rt_buf) : R(rd, bits);
       int64_t imm9 = (int64_t)((int32_t)(((w >> 12) & 511) << 23) >> 23);
       unsigned kind = (w >> 10) & 3;
       if ((w >> 21) & 1) {
         if (kind != 2 || ((w >> 13) & 7) != 3) return 0;
         if ((w >> 12) & 1)
-          snprintf(text, capacity, "%s %s, [%s, %s, lsl #%u]", e->mnemonic, R(rd, bits), RSP(rn, 64), R(rm, 64), e->extra);
-        else snprintf(text, capacity, "%s %s, [%s, %s]", e->mnemonic, R(rd, bits), RSP(rn, 64), R(rm, 64));
-      } else if (kind == 0) snprintf(text, capacity, "%s %s, [%s, #%lld]", e->mnemonic, R(rd, bits), RSP(rn, 64), (long long)imm9);
-      else if (kind == 3) snprintf(text, capacity, "%s %s, [%s, #%lld]!", e->mnemonic, R(rd, bits), RSP(rn, 64), (long long)imm9);
-      else if (kind == 1) snprintf(text, capacity, "%s %s, [%s], #%lld", e->mnemonic, R(rd, bits), RSP(rn, 64), (long long)imm9);
+          snprintf(text, capacity, "%s %s, [%s, %s, lsl #%u]", e->mnemonic, rt, RSP(rn, 64), R(rm, 64), e->extra);
+        else snprintf(text, capacity, "%s %s, [%s, %s]", e->mnemonic, rt, RSP(rn, 64), R(rm, 64));
+      } else if (kind == 0) snprintf(text, capacity, "%s %s, [%s, #%lld]", e->mnemonic, rt, RSP(rn, 64), (long long)imm9);
+      else if (kind == 3) snprintf(text, capacity, "%s %s, [%s, #%lld]!", e->mnemonic, rt, RSP(rn, 64), (long long)imm9);
+      else if (kind == 1) snprintf(text, capacity, "%s %s, [%s], #%lld", e->mnemonic, rt, RSP(rn, 64), (long long)imm9);
       else return 0;
       return 4;
     }
@@ -1043,7 +1049,9 @@ static size_t a64_disassemble(const unsigned char *bytes, size_t size, uint64_t 
       return 4;
     case A_LDST: {
       unsigned scale = e->extra, bits = e->width == 64 ? 64 : 32;
-      snprintf(text, capacity, "%s %s, [%s, #%u]", m, R(rd, bits), RSP(rn, 64), ((w >> 10) & 4095) << scale);
+      char rt_buf[8];
+      const char *rt = e->width == 128 ? (snprintf(rt_buf, sizeof(rt_buf), "q%u", rd), rt_buf) : R(rd, bits);
+      snprintf(text, capacity, "%s %s, [%s, #%u]", m, rt, RSP(rn, 64), ((w >> 10) & 4095) << scale);
       return 4;
     }
     case A_EXCL_LOAD: case A_ACQ:
@@ -1108,6 +1116,34 @@ static size_t a64_disassemble(const unsigned char *bytes, size_t size, uint64_t 
       else if (e->format == A_LDPPRE)
         snprintf(text, capacity, "%s %s, %s, [%s, #%lld]!", m, R(rd, bits), R(rt2, bits), RSP(rn, 64), (long long)disp);
       else snprintf(text, capacity, "%s %s, %s, [%s], #%lld", m, R(rd, bits), R(rt2, bits), RSP(rn, 64), (long long)disp);
+      return 4;
+    }
+    case A_SIMD3: case A_SIMD2: {
+      static const char *const int_arrs[4] = {".16b", ".8h", ".4s", ".2d"};
+      unsigned sz = e->extra == 1 ? ((w >> 22) & 1) : ((w >> 22) & 3);
+      if (e->extra == 2 && sz == 3) continue;
+      const char *arr = e->extra == 1 ? (sz ? ".2d" : ".4s") : int_arrs[sz];
+      if (e->format == A_SIMD3)
+        snprintf(text, capacity, "%s v%u%s, v%u%s, v%u%s", m, rd, arr, rn, arr, rm, arr);
+      else
+        snprintf(text, capacity, "%s v%u%s, v%u%s", m, rd, arr, rn, arr);
+      return 4;
+    }
+    case A_SIMD3_FIXED: case A_SIMD2_FIXED: {
+      char op0[16], op1[16], op2[16];
+      unsigned regs[3] = {rd, rn, rm};
+      char *outs[3] = {op0, op1, op2};
+      unsigned nops = e->format == A_SIMD3_FIXED ? 3u : 2u;
+      for (unsigned k = 0; k < nops; ++k) {
+        char pk = e->pattern[k];
+        if (pk == 'V') snprintf(outs[k], 16, "q%u", regs[k]);
+        else {
+          const char *arr = pk == 'Z' ? ".16b" : pk == 'J' ? ".4s" : pk == 'U' ? ".1q" : pk == 'E' ? ".1d" : ".2d";
+          snprintf(outs[k], 16, "v%u%s", regs[k], arr);
+        }
+      }
+      if (nops == 3) snprintf(text, capacity, "%s %s, %s, %s", m, op0, op1, op2);
+      else snprintf(text, capacity, "%s %s, %s", m, op0, op1);
       return 4;
     }
     default:

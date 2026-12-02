@@ -11,7 +11,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DYN = ROOT / "build" / "dyn-release"
+DYN = Path(os.environ.get("DYN", str(ROOT / "build" / "dyn-release"))).resolve()
 if not DYN.exists():
     DYN = ROOT / "build" / "dyn"
 ENV = {**os.environ, "DYN_SDK": str(ROOT)}

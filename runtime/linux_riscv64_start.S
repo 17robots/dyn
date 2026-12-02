@@ -177,3 +177,16 @@ __dso_handle:
 #else
     .quad 0
 #endif
+
+.section .rodata
+.p2align 3
+.weak __dyn_tdata_start
+.weak __dyn_tdata_end
+.weak __dyn_tls_memsz
+.weak __dyn_tls_align
+__dyn_tdata_start:
+__dyn_tdata_end:
+__dyn_tls_memsz:
+    .quad 0
+__dyn_tls_align:
+    .quad 16

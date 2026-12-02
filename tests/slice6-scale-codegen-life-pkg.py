@@ -15,7 +15,9 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-DYN = ROOT / "build" / "dyn"
+DYN = pathlib.Path(os.environ.get("DYN", str(ROOT / "build" / "dyn-release"))).resolve()
+if not DYN.exists():
+    DYN = ROOT / "build" / "dyn"
 
 
 def run(cmd: list[str], *, expect_ok: bool = True, **kwargs) -> subprocess.CompletedProcess:

@@ -801,13 +801,26 @@ static bool x86_encode_into(const AsmInstruction *in, const AsmHoleValue *v, int
     X86Rm rm = x86_rm_of(&o[store_op ? 0 : (two_op ? 1 : 2)], v);
     unsigned map = (ex & XV3) == XV3 ? 3u : (ex & XV2) ? 2u : 1u;
     unsigned pp = (ex & X66) ? 1u : (ex & XF3) ? 2u : (ex & XF2) ? 3u : 0u;
+    unsigned vop = e->opcode & 0xffu;
+    if (two_op && !store_op && !rm.memory && map == 1u && !w && reg < 8 && rm.base >= 8 &&
+        (vop == 0x6fu || vop == 0x10u || vop == 0x28u)) {
+      int tmp = reg;
+      reg = rm.base;
+      rm.base = tmp;
+      vop = vop == 0x6fu ? 0x7fu : vop + 1u;
+    }
     unsigned r_bit = reg >= 8 ? 0u : 1u;
     unsigned x_bit = (rm.memory && rm.index >= 8) ? 0u : 1u;
     unsigned b_bit = (rm.base >= 8 && rm.base < 16) ? 0u : 1u;
-    emit_byte(out, 0xc4);
-    emit_byte(out, (r_bit << 7) | (x_bit << 6) | (b_bit << 5) | map);
-    emit_byte(out, ((w ? 1u : 0u) << 7) | (((~vvvv) & 0xfu) << 3) | ((ex & XVL) ? 4u : 0u) | pp);
-    emit_byte(out, e->opcode & 0xff);
+    if (map == 1u && x_bit == 1u && b_bit == 1u && !w) {
+      emit_byte(out, 0xc5);
+      emit_byte(out, (r_bit << 7) | (((~vvvv) & 0xfu) << 3) | ((ex & XVL) ? 4u : 0u) | pp);
+    } else {
+      emit_byte(out, 0xc4);
+      emit_byte(out, (r_bit << 7) | (x_bit << 6) | (b_bit << 5) | map);
+      emit_byte(out, ((w ? 1u : 0u) << 7) | (((~vvvv) & 0xfu) << 3) | ((ex & XVL) ? 4u : 0u) | pp);
+    }
+    emit_byte(out, vop);
     unsigned trailing = (ex & XIB) ? 1u : 0u;
     x86_emit_rm(out, (unsigned)reg, &rm, trailing);
     if (trailing) x86_imm(out, x86_imm_of(&o[two_op ? 2 : 3], v), 1);
@@ -922,12 +935,12 @@ static size_t x86_size(const AsmInstruction *in, const AsmHoleValue *v, int64_t 
 /* --- decoding ----------------------------------------------------------- */
 static void x86_print_rm(char *text, size_t capacity, const X86Rm *r, unsigned width, bool sized, uint8_t cls) {
   if (!r->memory) {
-    if (cls == ASM_CLASS_FPR) snprintf(text, capacity, "xmm%d", r->base);
+    if (cls == ASM_CLASS_FPR) snprintf(text, capacity, "%s%d", width == 255 ? "ymm" : "xmm", r->base);
     else snprintf(text, capacity, "%s", x86_register_name(r->base, width));
     return;
   }
   const char *size = !sized ? "" : width == 8 ? "byte ptr " : width == 16 ? "word ptr " : width == 32 ? "dword ptr " :
-                     width == 64 ? "qword ptr " : width == 128 ? "xmmword ptr " : "";
+                     width == 64 ? "qword ptr " : width == 128 ? "xmmword ptr " : width == 255 ? "ymmword ptr " : "";
   char inner[64] = "";
   size_t used = 0;
   if (r->rip) used += (size_t)snprintf(inner + used, sizeof(inner) - used, "rip");
@@ -1001,6 +1014,64 @@ static size_t x86_disassemble(const unsigned char *bytes, size_t size, uint64_t 
     ++at;
   }
   unsigned rex = 0;
+  /* VEX-encoded AVX/AVX2/FMA instructions (2-byte 0xc5 or 3-byte 0xc4). */
+  if (!lock && !p66 && !pf2 && !pf3 && at + 2 < size && (bytes[at] == 0xc5 || (bytes[at] == 0xc4 && at + 3 < size))) {
+    unsigned vex_r, vex_x = 1, vex_b = 1, vex_map = 1, vex_w = 0, vex_vvvv, vex_l, vex_pp;
+    size_t vpos = at;
+    if (bytes[vpos] == 0xc5) {
+      unsigned b1 = bytes[vpos + 1];
+      vex_r = (b1 >> 7) & 1;
+      vex_vvvv = (~(b1 >> 3)) & 0xfu;
+      vex_l = (b1 >> 2) & 1;
+      vex_pp = b1 & 3;
+      vpos += 2;
+    } else {
+      unsigned b1 = bytes[vpos + 1], b2 = bytes[vpos + 2];
+      vex_r = (b1 >> 7) & 1;
+      vex_x = (b1 >> 6) & 1;
+      vex_b = (b1 >> 5) & 1;
+      vex_map = b1 & 0x1f;
+      vex_w = (b2 >> 7) & 1;
+      vex_vvvv = (~(b2 >> 3)) & 0xfu;
+      vex_l = (b2 >> 2) & 1;
+      vex_pp = b2 & 3;
+      vpos += 3;
+    }
+    if (vpos < size) {
+      unsigned vop = bytes[vpos++];
+      unsigned vrex = (vex_w << 3) | ((vex_r ? 0u : 1u) << 2) | ((vex_x ? 0u : 1u) << 1) | (vex_b ? 0u : 1u);
+      X86Rm rm;
+      unsigned reg;
+      size_t used = x86_decode_rm(bytes + vpos, size - vpos, vrex, &rm, &reg);
+      if (used) {
+        for (size_t i = 0; i < sizeof(x86_table) / sizeof(*x86_table); ++i) {
+          const AsmEntry *e = &x86_table[i];
+          if (e->format != X_VEX) continue;
+          unsigned ex = e->extra;
+          unsigned emap = (ex & XV3) == XV3 ? 3u : (ex & XV2) ? 2u : 1u;
+          unsigned epp = (ex & X66) ? 1u : (ex & XF3) ? 2u : (ex & XF2) ? 3u : 0u;
+          unsigned el = (ex & XVL) ? 1u : 0u;
+          unsigned ew = (ex & XW) ? 1u : 0u;
+          if ((e->opcode & 0xffu) != vop || emap != vex_map || epp != vex_pp || el != vex_l || ew != vex_w) continue;
+          bool store_op = (ex & XV_STORE) != 0;
+          bool two_op = (ex & XV_2OP) != 0 || store_op;
+          if (two_op && vex_vvvv != 0) continue;
+          size_t end = vpos + used;
+          if ((ex & XIB) && end + 1 > size) continue;
+          unsigned rwidth = vex_l ? 255u : 128u;
+          const char *rp = vex_l ? "ymm" : "xmm";
+          char rmbuf[64];
+          x86_print_rm(rmbuf, sizeof(rmbuf), &rm, rwidth, true, ASM_CLASS_FPR);
+          if (store_op) snprintf(text, capacity, "%s %s, %s%u", e->mnemonic, rmbuf, rp, reg);
+          else if (two_op && (ex & XIB)) snprintf(text, capacity, "%s %s%u, %s, %u", e->mnemonic, rp, reg, rmbuf, bytes[end]);
+          else if (two_op) snprintf(text, capacity, "%s %s%u, %s", e->mnemonic, rp, reg, rmbuf);
+          else if (ex & XIB) snprintf(text, capacity, "%s %s%u, %s%u, %s, %u", e->mnemonic, rp, reg, rp, vex_vvvv, rmbuf, bytes[end]);
+          else snprintf(text, capacity, "%s %s%u, %s%u, %s", e->mnemonic, rp, reg, rp, vex_vvvv, rmbuf);
+          return end + ((ex & XIB) ? 1u : 0u);
+        }
+      }
+    }
+  }
   if (at < size && (bytes[at] & 0xf0) == 0x40) rex = bytes[at++];
   bool w = (rex & 8) != 0;
   /* xchg with the accumulator: 90+r (90 alone is nop) */
@@ -1014,7 +1085,7 @@ static size_t x86_disassemble(const unsigned char *bytes, size_t size, uint64_t 
     const AsmEntry *e = &x86_table[i];
     unsigned length = e->extra & XL3 ? 3 : e->extra & XL2 ? 2 : 1;
     uint32_t op = e->opcode;
-    bool sse = e->format == X_SSE || e->format == X_SSE_STORE;
+    bool sse = e->format == X_SSE || e->format == X_SSE_STORE || e->format == X_SSE_IMM;
     /* the mandatory prefixes and operand size */
     bool want66 = (e->extra & X66) || (e->width == 16 && !sse);
     if (want66 != p66 || ((e->extra & XF2) != 0) != pf2 || ((e->extra & XF3) != 0) != pf3) {
@@ -1200,6 +1271,11 @@ static size_t x86_disassemble(const unsigned char *bytes, size_t size, uint64_t 
       }
       snprintf(text, capacity, "%s xmm%u, %s", m, reg, b);
       return end;
+    }
+    case X_SSE_IMM: {
+      if (rm.memory || end + 1 > size) continue;
+      snprintf(text, capacity, "%s xmm%d, %u", m, rm.base, bytes[end]);
+      return end + 1;
     }
     default:
       continue;
