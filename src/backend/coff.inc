@@ -202,12 +202,12 @@ static bool coff_build_codeview(BackendContext *ctx, const char *obj_path, const
     size_t vlen = strlen(ver) + 1;
     size_t rec_len = 2 + 4 + 2 + 16 + vlen;
     size_t pad = (4 - ((2 + rec_len) & 3u)) & 3u;
-    unsigned char hdr[24] = {0};
+    unsigned char hdr[26] = {0};
     put16(hdr, (uint16_t)(rec_len + pad));
     put16(hdr + 2, 0x113cu);
     put32(hdr + 4, 0u); /* flags/lang */
     put16(hdr + 8, ctx->a64 ? 0x00f6u : 0x00d0u); /* CV_CFL_ARM64 / CV_CFL_X64 */
-    coff_append(&syms, hdr, 24);
+    coff_append(&syms, hdr, 26);
     coff_append(&syms, ver, vlen);
     static const unsigned char z[4] = {0};
     if (pad) coff_append(&syms, z, pad);

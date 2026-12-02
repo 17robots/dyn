@@ -128,7 +128,11 @@ fn main() {
         pdb = w / "app.pdb"
         assert pdb.is_file(), "expected sidecar app.pdb"
         summary = run(["llvm-pdbutil", "dump", "-summary", str(pdb)]).stdout
-        assert "Block Size:" in summary and "Number of streams:" in summary and "Has Publics: true" in summary, summary
+        assert "Block Size:" in summary and "Has Types: true" in summary and "Has Publics: true" in summary, summary
+        types = run(["llvm-pdbutil", "dump", "-types", str(pdb)]).stdout
+        assert "LF_ARGLIST" in types and "LF_PROCEDURE" in types, types
+        mods = run(["llvm-pdbutil", "dump", "-modules", "-files", "-l", "-symbols", "-section-contribs", str(pdb)]).stdout
+        assert "Mod 0000" in mods and "main.dyn" in mods and "S_GPROC32" in mods and "pdb_marker_fn" in mods and "line/addr entries =" in mods, mods
         publics = run(["llvm-pdbutil", "dump", "-publics", str(pdb)]).stdout
         assert "pdb_marker_fn" in publics, f"pdb_marker_fn not in llvm-pdbutil publics:\n{publics}"
 

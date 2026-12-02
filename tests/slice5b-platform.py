@@ -128,7 +128,7 @@ fn main() {
             dir_block = struct.unpack_from("<I", pb, map_block * block_size)[0]
             dir_data = pb[dir_block * block_size : dir_block * block_size + dir_bytes]
             num_streams = struct.unpack_from("<I", dir_data, 0)[0]
-            assert num_streams == 7
+            assert num_streams >= 9, num_streams
             stream_sizes = struct.unpack_from(f"<{num_streams}I", dir_data, 4)
             # Locate Stream 1 (PDB Info) and Stream 5 (Symbol Records)
             cursor = 4 + 4 * num_streams
