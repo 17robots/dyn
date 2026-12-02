@@ -1,14 +1,16 @@
-// The frame around every page: head, top bar, navigation, the page's own
-// contents, previous and next links. And the home page.
+// The frame around every page: head, top bar, scoped section navigation,
+// the page's own contents, scoped previous/next links, and the home page.
 
 use "core/bytes"
 use "heap/strings"
 
-const Tagline: []const u8 = "A small systems language: explicit memory, failure as a value, no hidden costs, and a batteries-included standard library."
+const Tagline: []const u8 = "Explicit memory, failure as a value, no hidden costs, and a batteries-included standard library with native vendor packages."
 
 const Logo: []const u8 = "<svg class=\"logo\" viewBox=\"0 0 32 32\" aria-hidden=\"true\"><rect width=\"32\" height=\"32\" rx=\"8\"/><circle cx=\"14\" cy=\"18.5\" r=\"6\"/><path d=\"M20 6.5v18\"/></svg>"
 
 const MenuIcon: []const u8 = "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M4 7h16M4 12h16M4 17h16\"/></svg>"
+
+const SearchIcon: []const u8 = "<svg class=\"sicon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"11\" cy=\"11\" r=\"7\"/><path d=\"M20 20l-3.5-3.5\"/></svg>"
 
 const ThemeIcons: []const u8 = "<svg class=\"moon\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z\"/></svg><svg class=\"sun\" viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"4\"/><path d=\"M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4\"/></svg>"
 
@@ -16,11 +18,15 @@ const ThemeIcons: []const u8 = "<svg class=\"moon\" viewBox=\"0 0 24 24\" aria-h
 // theme.
 const ThemeScript: []const u8 = "<script>try{var t=localStorage.getItem(\"dyn-theme\");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>"
 
-fn link_to(o: *Out, prefix: []const u8, target: []const u8) {
+fn section_tab(o: *Out, prefix: []const u8, target: []const u8, label: []const u8, active: bool) {
   raw(o, "<a href=\"")
   text(o, prefix)
   text(o, target)
-  raw(o, "\">")
+  raw(o, "\"")
+  if active { raw(o, " class=\"active\" aria-current=\"true\"") }
+  raw(o, ">")
+  text(o, label)
+  raw(o, "</a>")
 }
 
 fn head(o: *Out, prefix: []const u8, title: []const u8, description: []const u8) {
@@ -41,9 +47,9 @@ fn head(o: *Out, prefix: []const u8, title: []const u8, description: []const u8)
   raw(o, "site.js\" defer></script>\n</head>\n")
 }
 
-fn top_bar(o: *Out, prefix: []const u8, sidebar: bool) {
-  raw(o, "<a class=\"skip\" href=\"#dyn-content\">Skip to content</a>\n<header class=\"top\">\n")
-  if sidebar {
+fn top_bar(o: *Out, prefix: []const u8, active_section: []const u8, has_sidebar: bool) {
+  raw(o, "<a class=\"skip\" href=\"#dyn-content\">Skip to content</a>\n<header class=\"top\">\n<div class=\"top-inner\">\n")
+  if has_sidebar {
     raw(o, "<button class=\"icon menu\" type=\"button\" aria-label=\"Navigation\" aria-controls=\"dyn-sidebar\" aria-expanded=\"false\">")
     raw(o, MenuIcon)
     raw(o, "</button>\n")
@@ -53,68 +59,140 @@ fn top_bar(o: *Out, prefix: []const u8, sidebar: bool) {
   raw(o, "index.html\">")
   raw(o, Logo)
   raw(o, "<span>Dyn</span></a>\n<nav class=\"sections\" aria-label=\"Sections\">")
-  link_to(o, prefix, "book/index.html")
-  raw(o, "Book</a>")
-  link_to(o, prefix, "guide/index.html")
-  raw(o, "Guides</a>")
-  link_to(o, prefix, "api/index.html")
-  raw(o, "API</a>")
-  link_to(o, prefix, "api/vendor.html")
-  raw(o, "Vendor</a></nav>\n")
-  raw(o, "<div class=\"search\" role=\"search\"><input id=\"dyn-search\" type=\"search\" placeholder=\"Search\" autocomplete=\"off\" spellcheck=\"false\" aria-label=\"Search the documentation\" aria-controls=\"dyn-results\"><kbd>/</kbd><ul id=\"dyn-results\" role=\"listbox\" hidden></ul></div>\n")
+  section_tab(o, prefix, "book/index.html", "Book", bytes.equal(active_section, "book"))
+  section_tab(o, prefix, "guide/index.html", "Guides", bytes.equal(active_section, "guide"))
+  section_tab(o, prefix, "api/index.html", "API", bytes.equal(active_section, "api"))
+  section_tab(o, prefix, "api/vendor.html", "Vendor", bytes.equal(active_section, "vendor"))
+  raw(o, "</nav>\n<div class=\"search\" role=\"search\">")
+  raw(o, SearchIcon)
+  raw(o, "<input id=\"dyn-search\" type=\"search\" placeholder=\"Search docs...\" autocomplete=\"off\" spellcheck=\"false\" aria-label=\"Search the documentation\" aria-controls=\"dyn-results\"><kbd>/</kbd><ul id=\"dyn-results\" role=\"listbox\" hidden></ul></div>\n")
   raw(o, "<button class=\"icon theme\" type=\"button\" aria-label=\"Switch between dark and light\">")
   raw(o, ThemeIcons)
   raw(o, "</button>\n<a class=\"repo\" href=\"")
   raw(o, Repository)
-  raw(o, "\">GitHub</a>\n</header>\n")
+  raw(o, "\">GitHub</a>\n</div>\n</header>\n")
+}
+
+fn sidebar_link(o: *Out, prefix: []const u8, page: Page, is_current: bool) {
+  raw(o, "<li><a href=\"")
+  text(o, prefix)
+  text(o, page.output)
+  raw(o, "\"")
+  if is_current { raw(o, " aria-current=\"page\"") }
+  raw(o, ">")
+  if page.chapter != 0 {
+    raw(o, "<span class=\"num\">")
+    if page.chapter < 10 { raw(o, "0") }
+    number(o, page.chapter)
+    raw(o, "</span>")
+  }
+  if page.api_module {
+    raw(o, "<span class=\"mod\">")
+    text(o, page.label)
+    raw(o, "</span>")
+  } else {
+    raw(o, "<span>")
+    text(o, page.label)
+    raw(o, "</span>")
+  }
+  raw(o, "</a></li>\n")
 }
 
 fn sidebar(o: *Out, site: *const Site, current: usize) {
-  prefix := root_prefix(o.arena, site.pages[current].output)
+  cur := site.pages[current]
+  sec := cur.section
+  prefix := root_prefix(o.arena, cur.output)
+  is_api := bytes.equal(sec, "api")
+  is_vendor := bytes.equal(sec, "vendor")
+
   raw(o, "<nav class=\"sidebar\" id=\"dyn-sidebar\" aria-label=\"Documentation\">\n")
-  raw(o, "<div class=\"side-filter\"><input id=\"dyn-side-filter\" type=\"search\" placeholder=\"Filter sidebar...\" autocomplete=\"off\" spellcheck=\"false\" aria-label=\"Filter navigation\"></div>\n")
+  raw(o, "<div class=\"mobile-tabs\" aria-label=\"Sections\">")
+  section_tab(o, prefix, "book/index.html", "Book", bytes.equal(sec, "book"))
+  section_tab(o, prefix, "guide/index.html", "Guides", bytes.equal(sec, "guide"))
+  section_tab(o, prefix, "api/index.html", "API", is_api)
+  section_tab(o, prefix, "api/vendor.html", "Vendor", is_vendor)
+  raw(o, "</div>\n")
+
+  if is_api || is_vendor {
+    raw(o, "<div class=\"side-filter\"><input id=\"dyn-side-filter\" type=\"search\" placeholder=\"")
+    if is_vendor {
+      raw(o, "Filter vendor packages...")
+    } else {
+      raw(o, "Filter core, heap, std...")
+    }
+    raw(o, "\" autocomplete=\"off\" spellcheck=\"false\" aria-label=\"Filter modules\"></div>\n")
+  }
+
   i: usize = 0
   for i < site.pages.len {
+    if !bytes.equal(site.pages[i].section, sec) {
+      i += 1
+      continue
+    }
     group := site.pages[i].group
     collapsible := site.pages[i].collapsible
+    use_details := is_api && collapsible
+    // Collect contiguous items in this same (section, group).
     end := i + 1
+    count: usize = 1
     has_current := i == current
     for end < site.pages.len && bytes.equal(site.pages[end].group, group) {
-      if end == current { has_current = true }
+      if bytes.equal(site.pages[end].section, sec) {
+        count += 1
+        if end == current { has_current = true }
+      }
       end += 1
     }
-    is_open := !collapsible || has_current
-    raw(o, "<details class=\"nav-group\"")
-    if is_open { raw(o, " open data-default-open=\"1\"") }
-    raw(o, "><summary class=\"group\"><span>")
-    text(o, group)
-    raw(o, "</span><span class=\"count\">")
-    number(o, end - i)
-    raw(o, "</span></summary>\n<ul>\n")
-    for index in i..end {
-      page := site.pages[index]
-      raw(o, "<li><a href=\"")
-      text(o, prefix)
-      text(o, page.output)
-      raw(o, "\"")
-      if index == current { raw(o, " aria-current=\"page\"") }
-      raw(o, ">")
-      if page.chapter != 0 {
-        raw(o, "<span class=\"num\">")
-        number(o, page.chapter)
-        raw(o, "</span>")
+
+    if use_details {
+      is_open := has_current
+      raw(o, "<details class=\"nav-group\"")
+      if is_open { raw(o, " open data-default-open=\"1\"") }
+      raw(o, "><summary class=\"group\"><span>")
+      text(o, group)
+      raw(o, "</span><span class=\"count\">")
+      number(o, count)
+      raw(o, "</span></summary>\n<ul>\n")
+      for index in i..end {
+        if bytes.equal(site.pages[index].section, sec) {
+          sidebar_link(o, prefix, site.pages[index], index == current)
+        }
       }
-      if page.collapsible {
-        raw(o, "<span class=\"mod\">")
-        text(o, page.label)
-        raw(o, "</span>")
+      raw(o, "</ul>\n</details>\n")
+    } else {
+      raw(o, "<div class=\"nav-section\">\n<p class=\"group\"><span>")
+      if is_vendor && bytes.equal(group, "API Reference") {
+        raw(o, "Vendor")
       } else {
-        text(o, page.label)
+        text(o, group)
       }
-      raw(o, "</a></li>\n")
+      raw(o, "</span>")
+      if is_vendor && bytes.equal(group, "Vendor") {
+        raw(o, "<span class=\"count\">")
+        number(o, count)
+        raw(o, "</span>")
+      }
+      raw(o, "</p>\n<ul>\n")
+      for index in i..end {
+        if bytes.equal(site.pages[index].section, sec) {
+          sidebar_link(o, prefix, site.pages[index], index == current)
+        }
+      }
+      raw(o, "</ul>\n</div>\n")
     }
-    raw(o, "</ul>\n</details>\n")
     i = end
+  }
+
+  if is_api {
+    raw(o, "<div class=\"side-foot\"><a href=\"")
+    text(o, prefix)
+    raw(o, "api/vendor.html\">Vendor packages &#8594;</a></div>\n")
+  } else if is_vendor {
+    raw(o, "<div class=\"side-foot\"><a href=\"")
+    text(o, prefix)
+    raw(o, "guide/vendor.html\">Vendor guide &#8594;</a><a href=\"")
+    text(o, prefix)
+    raw(o, "guide/ffi.html\">C interop (FFI) &#8594;</a></div>\n")
   }
   raw(o, "</nav>\n")
 }
@@ -156,9 +234,9 @@ fn pager_link(o: *Out, prefix: []const u8, page: Page, class: []const u8, label:
 }
 
 fn footer(o: *Out) {
-  raw(o, "<footer class=\"foot\"><p>The documentation is built from the <a href=\"")
+  raw(o, "<footer class=\"foot\"><p>Built from the <a href=\"")
   raw(o, Repository)
-  raw(o, "\">Dyn repository</a> by a generator written in Dyn.</p></footer>\n")
+  raw(o, "\">Dyn repository</a> by a static generator written in Dyn.</p></footer>\n")
 }
 
 // A whole page around body, the page's rendered contents.
@@ -169,41 +247,64 @@ fn page_frame(r: *Render, o: *Out, body: []const u8) {
   title := page.title
   if page.chapter != 0 { title = chapter_name(page.title) }
   head(o, prefix, strings.format(r.scratch, "{} · Dyn", title), r.description)
-  raw(o, "<body>\n")
-  top_bar(o, prefix, true)
+  raw(o, "<body class=\"sec-")
+  text(o, page.section)
+  if page.api_module { raw(o, " api-module") }
+  raw(o, "\">\n")
+  top_bar(o, prefix, page.section, true)
   raw(o, "<div class=\"frame\">\n")
   sidebar(o, site, r.page)
   raw(o, "<main id=\"dyn-content\" class=\"main\">\n<article class=\"doc\">\n")
-  // A chapter names its number instead of its group.
   if page.chapter == 0 {
     raw(o, "<p class=\"crumb\">")
-    text(o, page.group)
+    if bytes.equal(page.section, "vendor") && bytes.equal(page.group, "API Reference") {
+      raw(o, "Vendor Packages")
+    } else {
+      text(o, page.group)
+    }
     raw(o, "</p>\n")
   }
   raw(o, body)
   raw(o, "</article>\n<nav class=\"pager\" aria-label=\"Previous and next\">")
+  // Previous page within the same section.
+  has_prev := false
+  prev_idx: usize = 0
   if r.page > 0 {
-    pager_link(o, prefix, site.pages[r.page - 1], "previous", "Previous")
+    j := r.page
+    for j > 0 {
+      j -= 1
+      if bytes.equal(site.pages[j].section, page.section) {
+        has_prev = true
+        prev_idx = j
+        break
+      }
+    }
   }
-  if r.page + 1 < site.pages.len {
-    pager_link(o, prefix, site.pages[r.page + 1], "next", "Next")
+  if has_prev {
+    pager_link(o, prefix, site.pages[prev_idx], "previous", "Previous")
+  }
+  // Next page within the same section.
+  for j in (r.page + 1)..site.pages.len {
+    if bytes.equal(site.pages[j].section, page.section) {
+      pager_link(o, prefix, site.pages[j], "next", "Next")
+      break
+    }
   }
   raw(o, "</nav>\n<p class=\"source\"><a href=\"")
   raw(o, Repository)
   if page.generated {
     if bytes.equal(page.source, "api/index.md") {
-      raw(o, "/blob/main/tools/site_api.py\">View the API generator source</a></p>\n")
+      raw(o, "/blob/main/tools/site_api.py\">View API generator source</a></p>\n")
     } else {
-      // api/<layer>.md or api/<layer>/<mod>.md -> tree/main/<layer>[/<mod>]
       rel := page.source[4..page.source.len - 3]
       raw(o, "/tree/main/")
       text(o, rel)
-      raw(o, "\">View the source of this module</a></p>\n")
+      raw(o, "\">View module source on GitHub</a></p>\n")
     }
   } else {
     raw(o, "/blob/main/")
     text(o, page.source)
-    raw(o, "\">View the source of this page</a></p>\n")
+    raw(o, "\">View page source on GitHub</a></p>\n")
   }
   footer(o)
   raw(o, "</main>\n")
@@ -211,10 +312,24 @@ fn page_frame(r: *Render, o: *Out, body: []const u8) {
   raw(o, "</div>\n</body>\n</html>\n")
 }
 
-fn card(o: *Out, href: []const u8, title: []const u8, words: []const u8) {
+fn layer_card(o: *Out, href: []const u8, name: []const u8, count: usize, words: []const u8) {
+  raw(o, "<a class=\"layer-card\" href=\"")
+  text(o, href)
+  raw(o, "\"><div class=\"layer-top\"><span class=\"layer-name\">")
+  text(o, name)
+  raw(o, "</span><span class=\"layer-count\">")
+  number(o, count)
+  raw(o, "</span></div><p>")
+  text(o, words)
+  raw(o, "</p></a>\n")
+}
+
+fn card(o: *Out, href: []const u8, tag: []const u8, title: []const u8, words: []const u8) {
   raw(o, "<a class=\"card\" href=\"")
   text(o, href)
-  raw(o, "\"><h2>")
+  raw(o, "\"><span class=\"card-tag\">")
+  text(o, tag)
+  raw(o, "</span><h2>")
   text(o, title)
   raw(o, "</h2><p>")
   text(o, words)
@@ -229,23 +344,44 @@ fn pillar(o: *Out, title: []const u8, words: []const u8) {
   raw(o, "</p></div>\n")
 }
 
-// The home page: what Dyn is, a short program, and the ways in.
-fn home(o: *Out, lexicon: *const Lexicon, program: []const u8) {
+// The home page: what Dyn is, a short program, package layers, and the ways in.
+fn home(o: *Out, site: *const Site, program: []const u8) {
+  core_n: usize = 0
+  heap_n: usize = 0
+  std_n: usize = 0
+  vendor_n: usize = 0
+  for page in site.pages {
+    if !page.api_module { continue }
+    if bytes.equal(page.group, "Core") { core_n += 1 }
+    if bytes.equal(page.group, "Heap") { heap_n += 1 }
+    if bytes.equal(page.group, "Std") { std_n += 1 }
+    if bytes.equal(page.group, "Vendor") { vendor_n += 1 }
+  }
+
   head(o, "", "Dyn", Tagline)
   raw(o, "<body class=\"home\">\n")
-  top_bar(o, "", false)
-  raw(o, "<main id=\"dyn-content\">\n<section class=\"hero\">\n<div class=\"pitch\">\n<h1>Dyn</h1>\n<p class=\"lead\">")
+  top_bar(o, "", "", false)
+  raw(o, "<main id=\"dyn-content\">\n<section class=\"hero\">\n<div class=\"pitch\">\n<p class=\"hero-badge\">Systems language &#183; Own toolchain</p>\n<h1>Small language.<br>Full stack.</h1>\n<p class=\"lead\">")
   text(o, Tagline)
-  raw(o, "</p>\n<p class=\"actions\"><a class=\"button primary\" href=\"book/01-start.html\">Read the Book</a><a class=\"button\" href=\"book/01-start.html#install\">Install</a></p>\n</div>\n")
-  raw(o, "<div class=\"code\" data-lang=\"dyn\"><pre><code>")
-  highlight_dyn(o, lexicon, bytes.trim_right(program))
-  raw(o, "</code></pre></div>\n</section>\n<section class=\"cards\">\n")
-  card(o, "book/01-start.html#install", "Install", "Pin a release with mise, check it with dyn version, and run a first program.")
-  card(o, "book/index.html", "The Book", "Fourteen chapters that build real programs, from the Game of Life to a web service and a kernel.")
-  card(o, "guide/index.html", "Guides", "The language reference, idiomatic Dyn, memory, tools, bare metal, web apps and more.")
-  card(o, "api/index.html", "API Reference", "Every core, heap, std and vendor module with real Dyn examples and full public declarations.")
-  card(o, "api/vendor.html", "Vendor Packages", "Native bindings for SQLite, SDL3, Vulkan, OpenGL, Box2D, GGML, Tree-sitter, FreeType and more.")
-  card(o, "guide/std.html", "Standard library", "Conventions, find-a-module-by-task cheatsheet, and the searchable symbol index.")
+  raw(o, "</p>\n<p class=\"actions\"><a class=\"button primary\" href=\"book/01-start.html\">Read the Book</a><a class=\"button\" href=\"api/index.html\">API Reference</a><a class=\"button\" href=\"api/vendor.html\">Vendor Packages</a></p>\n</div>\n")
+  raw(o, "<div class=\"code-window\">\n<div class=\"window-bar\"><span class=\"dots\"><i></i><i></i><i></i></span><span class=\"file\">main.dyn</span></div>\n<div class=\"code\" data-lang=\"dyn\"><pre><code>")
+  highlight_dyn(o, &site.lexicon, bytes.trim_right(program))
+  raw(o, "</code></pre></div>\n</div>\n</section>\n")
+
+  raw(o, "<section class=\"layers\" aria-label=\"Package layers\">\n")
+  layer_card(o, "api/core.html", "core/", core_n, "Zero-allocation primitives, crypto, codecs, and bare-metal support.")
+  layer_card(o, "api/heap.html", "heap/", heap_n, "Arenas, arrays, maps, pools, strings, JSON, images, and UI.")
+  layer_card(o, "api/std.html", "std/", std_n, "Files, processes, threads, fibers, sockets, TLS, HTTP, and Wasm.")
+  layer_card(o, "api/vendor.html", "vendor/", vendor_n, "SQLite, SDL3, Vulkan, OpenGL, Box2D, GGML, Tree-sitter, and more.")
+  raw(o, "</section>\n")
+
+  raw(o, "<section class=\"cards\">\n")
+  card(o, "book/01-start.html#install", "Quickstart", "Install Dyn", "Pin a release with mise, check it with dyn version, and run your first program.")
+  card(o, "book/index.html", "Book", "The Dyn Book", "Fourteen chapters building real programs, from the Game of Life to a web service and a kernel.")
+  card(o, "guide/index.html", "Guides", "Deep-Dive Guides", "Language reference, idiomatic Dyn, memory patterns, bare metal, WebAssembly, and FFI.")
+  card(o, "api/index.html", "Reference", "API Reference", "Every core, heap, and std module with runnable examples, quick index, and source links.")
+  card(o, "api/vendor.html", "Native", "Vendor Packages", "Pinned native C/system bindings with Dyn examples for graphics, audio, databases, and ML.")
+  card(o, "guide/std.html", "Cheatsheet", "Standard Library", "Find-a-module-by-task cheatsheet, layer conventions, and searchable symbol index.")
   raw(o, "</section>\n<section class=\"pillars\">\n")
   pillar(o, "Arenas, not a collector", "Memory comes from arenas you pass around and give back in one step. Nothing allocates behind your back.")
   pillar(o, "Failure is a value", "A call that can fail returns T!E. try passes the failure up, catch handles it where you choose.")

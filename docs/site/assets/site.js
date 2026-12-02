@@ -1,13 +1,13 @@
-// The Dyn documentation site: theme toggle, navigation drawer, copy buttons,
-// the current section in "On this page", and search over search.json.
-// No dependencies; every page works without it.
+// The Dyn documentation site: theme toggle, navigation drawer, sidebar module
+// filter, API quick-index kind filter, copy buttons, "On this page" tracking,
+// and instant search over search.json. Zero dependencies; every page works without it.
 (function () {
   "use strict";
   var doc = document;
   var root = doc.documentElement;
   var base = root.getAttribute("data-root") || "";
 
-  // Theme: the system's until the reader picks one.
+  // Theme: follows the system until the reader picks one.
   var toggle = doc.querySelector(".theme");
   if (toggle) toggle.addEventListener("click", function () {
     var dark = root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
@@ -15,7 +15,7 @@
     try { localStorage.setItem("dyn-theme", root.dataset.theme); } catch (e) {}
   });
 
-  // The navigation drawer on narrow screens.
+  // Navigation drawer on narrow screens.
   var menu = doc.querySelector(".menu");
   function drawer(open) {
     doc.body.classList.toggle("nav-open", open);
@@ -25,22 +25,22 @@
   doc.addEventListener("click", function (event) {
     if (doc.body.classList.contains("nav-open") && !event.target.closest(".sidebar, .menu")) drawer(false);
   });
-  var current = doc.querySelector(".sidebar [aria-current]");
+  var current = doc.querySelector(".sidebar [aria-current=\"page\"]");
   if (current) current.scrollIntoView({ block: "center" });
 
-  // Sidebar quick filter: matches whitespace-separated words against the group
-  // title and each item label, opening matching groups and restoring defaults
-  // when cleared.
+  // Sidebar quick filter (API and Vendor tabs): matches whitespace-separated
+  // words against the group title and each item label, opening matching
+  // collapsible groups and restoring defaults when cleared.
   var sideFilter = doc.getElementById("dyn-side-filter");
   if (sideFilter) {
-    var groups = Array.prototype.slice.call(doc.querySelectorAll(".sidebar .nav-group"));
-    var applyFilter = function () {
+    var containers = Array.prototype.slice.call(doc.querySelectorAll(".sidebar .nav-group, .sidebar .nav-section"));
+    var applySideFilter = function () {
       var query = sideFilter.value.trim().toLowerCase();
       var words = query ? query.split(/\s+/) : [];
-      groups.forEach(function (group) {
-        var titleEl = group.querySelector("summary span");
+      containers.forEach(function (box) {
+        var titleEl = box.querySelector(".group span");
         var groupName = titleEl ? titleEl.textContent.toLowerCase() : "";
-        var items = group.querySelectorAll("li");
+        var items = box.querySelectorAll("li");
         var matches = 0;
         items.forEach(function (li) {
           if (!words.length) {
@@ -54,22 +54,82 @@
           if (ok) matches += 1;
         });
         if (!words.length) {
-          group.hidden = false;
-          group.open = group.getAttribute("data-default-open") === "1";
+          box.hidden = false;
+          if (box.tagName === "DETAILS") box.open = box.getAttribute("data-default-open") === "1";
         } else {
-          group.hidden = matches === 0;
-          if (matches > 0) group.open = true;
+          box.hidden = matches === 0;
+          if (box.tagName === "DETAILS" && matches > 0) box.open = true;
         }
       });
     };
-    sideFilter.addEventListener("input", applyFilter);
+    sideFilter.addEventListener("input", applySideFilter);
     sideFilter.addEventListener("keydown", function (event) {
       if (event.key === "Escape") {
         sideFilter.value = "";
-        applyFilter();
+        applySideFilter();
         sideFilter.blur();
       }
     });
+  }
+
+  // API module Quick Index interactive filter (kind pills + instant search).
+  var quickHeading = doc.getElementById("quick-index");
+  if (quickHeading && quickHeading.nextElementSibling && quickHeading.nextElementSibling.classList.contains("table")) {
+    var tableWrap = quickHeading.nextElementSibling;
+    var rows = Array.prototype.slice.call(tableWrap.querySelectorAll("tbody tr"));
+    if (rows.length >= 6) {
+      var kinds = [];
+      var seen = {};
+      rows.forEach(function (tr) {
+        var first = tr.querySelector("td");
+        var k = first ? first.textContent.trim().toLowerCase() : "";
+        tr.dataset.kind = k;
+        if (k && !seen[k]) { seen[k] = true; kinds.push(k); }
+      });
+      var bar = doc.createElement("div");
+      bar.className = "api-filter";
+      var activeKind = "all";
+      var buttons = [];
+      var addPill = function (key, label) {
+        var b = doc.createElement("button");
+        b.type = "button";
+        b.textContent = label;
+        if (key === "all") b.className = "active";
+        b.addEventListener("click", function () {
+          activeKind = key;
+          buttons.forEach(function (x) { x.classList.toggle("active", x === b); });
+          filterRows();
+        });
+        buttons.push(b);
+        bar.appendChild(b);
+      };
+      addPill("all", "All (" + rows.length + ")");
+      if (kinds.length > 1) {
+        kinds.forEach(function (k) {
+          var n = rows.filter(function (r) { return r.dataset.kind === k; }).length;
+          addPill(k, k + " (" + n + ")");
+        });
+      }
+      var symInput = doc.createElement("input");
+      symInput.type = "search";
+      symInput.placeholder = "Filter symbols...";
+      symInput.setAttribute("aria-label", "Filter symbols in quick index");
+      bar.appendChild(symInput);
+
+      var filterRows = function () {
+        var q = symInput.value.trim().toLowerCase();
+        rows.forEach(function (tr) {
+          var kindOk = activeKind === "all" || tr.dataset.kind === activeKind;
+          var textOk = !q || tr.textContent.toLowerCase().indexOf(q) >= 0;
+          tr.hidden = !(kindOk && textOk);
+        });
+      };
+      symInput.addEventListener("input", filterRows);
+      symInput.addEventListener("keydown", function (event) {
+        if (event.key === "Escape") { symInput.value = ""; filterRows(); symInput.blur(); }
+      });
+      tableWrap.parentNode.insertBefore(bar, tableWrap);
+    }
   }
 
   // Copy buttons on code blocks.
@@ -96,7 +156,7 @@
   var headings = Array.prototype.filter.call(doc.querySelectorAll(".doc h2[id], .doc h3[id]"), function (h) { return links[h.id]; });
   var active = null;
   function track() {
-    var line = 100, found = headings[0];
+    var line = 110, found = headings[0];
     for (var i = 0; i < headings.length; i++) {
       if (headings[i].getBoundingClientRect().top < line) found = headings[i]; else break;
     }
@@ -178,7 +238,7 @@
     if (!shown.length) {
       var none = doc.createElement("li");
       none.className = "empty";
-      none.textContent = "Nothing matches “" + input.value.trim() + "”";
+      none.textContent = "Nothing matches \u201c" + input.value.trim() + "\u201d";
       list.appendChild(none);
     }
     shown.forEach(function (e) { list.appendChild(item(e)); });
@@ -204,14 +264,16 @@
     else if (event.key === "Escape") { input.value = ""; list.hidden = true; input.blur(); }
   });
   doc.addEventListener("click", function (event) { if (!event.target.closest(".search")) list.hidden = true; });
-  // ?q=words opens the page with that search shown: a link to a search.
   var asked = new URLSearchParams(location.search).get("q");
   if (asked) { input.value = asked; load().then(render, function () {}); }
   doc.addEventListener("keydown", function (event) {
     var t = event.target;
-    if (event.key === "/" && !event.ctrlKey && !event.metaKey && t.tagName !== "INPUT" && t.tagName !== "TEXTAREA") {
+    var typing = t.tagName === "INPUT" || t.tagName === "TEXTAREA";
+    if ((event.key === "/" && !event.ctrlKey && !event.metaKey && !typing) ||
+        ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k")) {
       event.preventDefault();
       input.focus();
+      input.select();
     }
   });
 })();

@@ -268,6 +268,56 @@ fn main() {
 
 USE_RE = re.compile(r'use\s+(?:([A-Za-z_][A-Za-z0-9_]*)\s+)?"((?:core|heap|std|vendor)/[^"]+)"')
 
+# Crisp one-line summaries for modules whose source files start directly with
+# imports or declarations rather than a top-of-file module header comment.
+MODULE_SUMMARIES = {
+    'vendor/archive': 'libarchive bindings for streaming compressed tar, zip, and other archive formats.',
+    'vendor/curl': 'libcurl bindings for HTTP/HTTPS transfers and system TLS integration.',
+    'vendor/ggml': 'GGML tensor, compute graph, and CPU/GPU machine learning inference bindings.',
+    'vendor/openssl/crypto': 'OpenSSL libcrypto AEAD, digest, and symmetric cryptography bindings.',
+    'vendor/openssl/tls': 'OpenSSL 3.x TLS and QUIC server/client transport bindings.',
+    'vendor/sdl3': 'SDL3 cross-platform windowing, input events, audio, OpenGL/Vulkan, and 2D rendering.',
+    'vendor/sdl3/ttf': 'SDL3_ttf TrueType font loading and glyph rendering bindings.',
+    'vendor/sqlite': 'SQLite 3 embedded SQL database wrapper with prepared statements, transactions, and caching.',
+    'vendor/text/layout': 'HarfBuzz + FreeType + FriBidi text shaping and bidirectional layout pipeline.',
+    'vendor/vulkan/compute': 'Headless Vulkan compute pipeline, storage buffer, and dispatch helper.',
+    'vendor/window': 'Cross-platform native windowing and GPU surface abstraction (X11, Wayland, Win32, Cocoa).',
+    'vendor/window/x11': 'Native Linux X11/GLX windowing and XIM text input backend.',
+    'vendor/zstd': 'libzstd streaming and arena-backed Zstandard compression/decompression.',
+}
+
+KIND_BADGE = {
+    'struct': 'struct',
+    'alias': 'type',
+    'union': 'union',
+    'enum': 'enum',
+    'constant': 'const',
+    'function': 'fn',
+    'variable': 'var',
+}
+
+
+def heading_slug(title):
+    out = []
+    for ch in title:
+        o = ord(ch)
+        if ('a' <= ch <= 'z') or ('A' <= ch <= 'Z') or ('0' <= ch <= '9') or ch in ('-', '_') or o >= 0x80:
+            out.append(ch.lower() if 'A' <= ch <= 'Z' else ch)
+        elif ch == ' ':
+            out.append('-')
+    return ''.join(out)
+
+
+def alloc_heading_id(used, title):
+    base = heading_slug(title)
+    cand = base
+    repeat = 0
+    while cand in used:
+        repeat += 1
+        cand = f'{base}-{repeat}'
+    used.add(cand)
+    return cand
+
 
 def discover_modules():
     by_layer = {}
@@ -569,30 +619,39 @@ def collect_repo_examples(all_mods):
 
 
 def render_module_page(mod, layer, doc_json, decls, example_code, example_source, provider):
-    header = module_header_comment(mod)
+    header = MODULE_SUMMARIES.get(mod) or module_header_comment(mod)
     out = [f'# {mod}', '']
     if header:
         out += [header, '']
     else:
         out += [f'Public API reference for `{mod}`.', '']
 
-    # Concise metadata summary
-    meta = [
-        f'- **Import:** `use "{mod}"`',
-        f'- **CLI docs:** `dyn docs {mod}`',
-        f'- **Source:** [{mod}/]({REPO}/tree/main/{mod})',
+    # Compact single-row metadata table instead of a tall bullet list.
+    cols = ['Import', 'CLI', 'Source']
+    vals = [
+        f'`use "{mod}"`',
+        f'`dyn docs {mod}`',
+        f'[{mod}/]({REPO}/tree/main/{mod})',
     ]
     if provider:
         ver = provider.get('version') or provider.get('tag') or ''
         upstream = provider.get('repository', '').removesuffix('.git')
         if upstream and ver:
-            meta.append(f'- **Upstream:** [{upstream}]({upstream}) (pinned `{ver}`)')
+            cols.append('Upstream')
+            vals.append(f'[{ver}]({upstream})')
         elif ver:
-            meta.append(f'- **Upstream version:** `{ver}`')
+            cols.append('Upstream')
+            vals.append(f'`{ver}`')
     targets = doc_json.get('targets', [])
     if targets:
-        meta.append(f'- **Targets:** `{", ".join(targets)}`')
-    out += meta + ['']
+        cols.append('Targets')
+        vals.append(f'`{", ".join(targets)}`')
+    out += [
+        '| ' + ' | '.join(cols) + ' |',
+        '| ' + ' | '.join('---' for _ in cols) + ' |',
+        '| ' + ' | '.join(vals) + ' |',
+        '',
+    ]
 
     # Example section (guaranteed for every single module!)
     out += ['## Example', '']
@@ -600,9 +659,8 @@ def render_module_page(mod, layer, doc_json, decls, example_code, example_source
     if example_source:
         out += [f'Adapted from [{example_source}]({REPO}/blob/main/{example_source}).', '']
 
-    # Public API grouped cleanly by kind
-    out += ['## Public API', '']
     if not decls:
+        out += ['## Public API', '']
         out += ['This module has no public top-level declarations on the default host target (check target-gated source files above).', '']
         return '\n'.join(out)
 
@@ -613,16 +671,55 @@ def render_module_page(mod, layer, doc_json, decls, example_code, example_source
         ('Functions', ('function',)),
         ('Variables', ('variable',)),
     ]
+    grouped = []
     for heading, kinds in groups:
         items = [d for d in decls if d['kind'] in kinds]
-        if not items:
-            continue
-        out += [f'### {heading}', '']
+        if items:
+            grouped.append((heading, items))
+
+    # Pre-compute exact heading IDs in document order so Quick Index anchors
+    # match docs/site/site.dyn's heading_id + unique_id byte-for-byte.
+    used_ids = set()
+    alloc_heading_id(used_ids, 'Example')
+    show_index = len(decls) >= 3
+    if show_index:
+        alloc_heading_id(used_ids, 'Quick index')
+    alloc_heading_id(used_ids, 'Public API')
+
+    anchored_groups = []
+    for heading, items in grouped:
+        alloc_heading_id(used_ids, heading)
+        anchored = []
         for d in items:
             title = d['name'] or d['sig'].split('(', 1)[0]
+            anchor = alloc_heading_id(used_ids, title)
+            anchored.append((title, anchor, d))
+        anchored_groups.append((heading, anchored))
+
+    if show_index:
+        out += ['## Quick index', '']
+        out += ['| Kind | Symbol | Summary |', '| --- | --- | --- |']
+        for _, anchored in anchored_groups:
+            for title, anchor, d in anchored:
+                badge = KIND_BADGE.get(d['kind'], d['kind'])
+                cleaned = ''
+                if d['comments']:
+                    cleaned = ' '.join(
+                        line.strip().lstrip('/').strip()
+                        for line in d['comments'].splitlines()
+                    ).strip()
+                summary = first_sentence(cleaned, 95) if cleaned else ''
+                summary = summary.replace('|', '\\|')
+                out.append(f'| `{badge}` | [`{title}`](#{anchor}) | {summary} |')
+        out.append('')
+
+    # Public API grouped cleanly by kind
+    out += ['## Public API', '']
+    for heading, anchored in anchored_groups:
+        out += [f'### {heading}', '']
+        for title, _, d in anchored:
             out += [f'#### `{title}`', '']
             if d['comments']:
-                # Clean leading // from comment lines
                 cleaned = '\n'.join(
                     line.strip().lstrip('/').strip()
                     for line in d['comments'].splitlines()
@@ -704,7 +801,7 @@ def generate(staging_dir, dyn_bin=None):
         for mod in by_layer[layer]:
             doc_json = docs_map[mod]
             decls = dedupe_declarations(doc_json)
-            headers[mod] = module_header_comment(mod)
+            headers[mod] = MODULE_SUMMARIES.get(mod) or module_header_comment(mod)
             if not headers[mod]:
                 for d in decls:
                     if d['comments']:
@@ -749,9 +846,11 @@ def generate(staging_dir, dyn_bin=None):
         '  api/core.md  Core packages',
         '  api/heap.md  Heap packages',
         '  api/std.md  Std packages',
-        '  api/vendor.md  Vendor packages',
     ]
     for layer, label, _ in LAYERS:
+        if layer == 'vendor':
+            nav.append('Vendor Overview')
+            nav.append('  api/vendor.md  Overview')
         nav.append(label)
         for mod in by_layer[layer]:
             short = mod.removeprefix(f'{layer}/')

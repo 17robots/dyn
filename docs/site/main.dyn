@@ -79,17 +79,22 @@ fn read_nav(keep: *mem.Arena, scratch: *mem.Arena, base: []const u8, nav_rel: []
       label = title
       if chapter != 0 { label = chapter_name(title) }
     }
+    out_path := output_path(keep, source)
+    sec := page_section(out_path)
+    is_mod := generated && is_layer_group(group)
     array.push(pages, Page{
       base: base,
       source: source,
-      output: output_path(keep, source),
+      output: out_path,
+      section: sec,
       group: group,
       label: label,
       title: title,
       chapter: chapter,
       book: book,
       generated: generated,
-      collapsible: generated && is_layer_group(group),
+      collapsible: is_mod && !bytes.equal(sec, "vendor"),
+      api_module: is_mod,
     })
   }
 }
@@ -133,7 +138,7 @@ fn build_home(site: *Site, scratch: *mem.Arena) !io.IoErr {
   defer mem.arena_rewind(scratch, mark)
   program := try fs.read_all(scratch, path.join(scratch, site.root, "docs/site/home/main.dyn"), MaxPageBytes)
   html := out(scratch)
-  home(&html, &site.lexicon, program)
+  home(&html, site, program)
   try fs.write_all(path.join(scratch, site.output, "index.html"), written(&html))
 }
 

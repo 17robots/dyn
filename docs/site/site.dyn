@@ -13,6 +13,7 @@ struct Page {
   base: []const u8,      // directory containing source (site.root or site.extra)
   source: []const u8,    // relative path: "docs/guide/language.md" or "api/vendor/sqlite.md"
   output: []const u8,    // from the site root: "guide/language.html" or "api/vendor/sqlite.html"
+  section: []const u8,   // top tab: "book", "guide", "api", or "vendor"
   group: []const u8,     // the navigation group it is listed under
   label: []const u8,     // its name in the navigation
   title: []const u8,     // its first line, as plain text
@@ -20,6 +21,14 @@ struct Page {
   book: bool,            // written in the Book's text format, not Markdown
   generated: bool,       // generated API/vendor page from site_api.py
   collapsible: bool,     // collapsed by default in sidebar unless active
+  api_module: bool,      // individual core/heap/std/vendor module reference page
+}
+
+fn page_section(output: []const u8) []const u8 {
+  if bytes.starts_with(output, "book/") { return "book" }
+  if bytes.starts_with(output, "guide/") { return "guide" }
+  if bytes.equal(output, "api/vendor.html") || bytes.starts_with(output, "api/vendor/") { return "vendor" }
+  return "api"
 }
 
 // One search result: a page, or a section of one.
