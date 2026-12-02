@@ -234,6 +234,164 @@ const env = {
     const pixels = new Uint8ClampedArray(bytes(data, width * height * 4));
     handles[context].putImageData(new ImageData(pixels, width, height), x, y);
   },
+//@import browser_ws_connect
+  browser_ws_connect(url, urlSize, slot) {
+    try {
+      const ws = new WebSocket(text(url, urlSize));
+      ws.binaryType = 'arraybuffer';
+      ws.addEventListener('open', () => dispatch(slot, keep({ kind: 'open', data: '', code: 0 })));
+      ws.addEventListener('message', (e) => {
+        const data = typeof e.data === 'string' ? e.data : decoder.decode(new Uint8Array(e.data));
+        dispatch(slot, keep({ kind: 'message', data, code: 0 }));
+      });
+      ws.addEventListener('error', () => dispatch(slot, keep({ kind: 'error', data: '', code: 0 })));
+      ws.addEventListener('close', (e) => dispatch(slot, keep({ kind: 'close', data: e.reason ?? '', code: e.code ?? 0 })));
+      return keep(ws);
+    } catch { return 0; }
+  },
+//@import browser_ws_send_text
+  browser_ws_send_text(handle, data, size) {
+    try { handles[handle].send(text(data, size)); return 1; } catch { return 0; }
+  },
+//@import browser_ws_send_bytes
+  browser_ws_send_bytes(handle, data, size) {
+    try { handles[handle].send(bytes(data, size).slice()); return 1; } catch { return 0; }
+  },
+//@import browser_ws_close
+  browser_ws_close(handle, code, reason, reasonSize) {
+    try { handles[handle]?.close(code || 1000, text(reason, reasonSize)); } catch {}
+  },
+//@import browser_ws_state
+  browser_ws_state(handle) {
+    return handles[handle]?.readyState ?? 3;
+  },
+//@import browser_gl_context
+  browser_gl_context(element) {
+    const gl = handles[element]?.getContext('webgl2');
+    return gl ? keep(gl) : 0;
+  },
+//@import browser_gl_viewport
+  browser_gl_viewport(gl, x, y, w, h) {
+    handles[gl].viewport(x, y, w, h);
+  },
+//@import browser_gl_clear_color
+  browser_gl_clear_color(gl, r, g, b, a) {
+    handles[gl].clearColor(r, g, b, a);
+  },
+//@import browser_gl_clear
+  browser_gl_clear(gl, mask) {
+    handles[gl].clear(mask >>> 0);
+  },
+//@import browser_gl_create_shader
+  browser_gl_create_shader(gl, kind, src, srcSize) {
+    const ctx = handles[gl];
+    const sh = ctx.createShader(kind >>> 0);
+    if (!sh) return 0;
+    ctx.shaderSource(sh, text(src, srcSize));
+    ctx.compileShader(sh);
+    if (!ctx.getShaderParameter(sh, ctx.COMPILE_STATUS)) {
+      console.error(ctx.getShaderInfoLog(sh) || 'WebGL shader compile error');
+      ctx.deleteShader(sh);
+      return 0;
+    }
+    return keep(sh);
+  },
+//@import browser_gl_create_program
+  browser_gl_create_program(gl, vert, frag) {
+    const ctx = handles[gl];
+    const prog = ctx.createProgram();
+    if (!prog) return 0;
+    ctx.attachShader(prog, handles[vert]);
+    ctx.attachShader(prog, handles[frag]);
+    ctx.linkProgram(prog);
+    if (!ctx.getProgramParameter(prog, ctx.LINK_STATUS)) {
+      console.error(ctx.getProgramInfoLog(prog) || 'WebGL program link error');
+      ctx.deleteProgram(prog);
+      return 0;
+    }
+    return keep(prog);
+  },
+//@import browser_gl_use_program
+  browser_gl_use_program(gl, program) {
+    handles[gl].useProgram(handles[program]);
+  },
+//@import browser_gl_create_buffer
+  browser_gl_create_buffer(gl, target, data, size, usage) {
+    const ctx = handles[gl];
+    const buf = ctx.createBuffer();
+    if (!buf) return 0;
+    ctx.bindBuffer(target >>> 0, buf);
+    ctx.bufferData(target >>> 0, bytes(data, size).slice(), usage >>> 0);
+    return keep(buf);
+  },
+//@import browser_gl_vertex_attrib
+  browser_gl_vertex_attrib(gl, program, name, nameSize, size, stride, offset) {
+    const ctx = handles[gl];
+    const loc = ctx.getAttribLocation(handles[program], text(name, nameSize));
+    if (loc < 0) return;
+    ctx.enableVertexAttribArray(loc);
+    ctx.vertexAttribPointer(loc, size, ctx.FLOAT, false, stride, offset);
+  },
+//@import browser_gl_uniform_1f
+  browser_gl_uniform_1f(gl, program, name, nameSize, v) {
+    const ctx = handles[gl];
+    const loc = ctx.getUniformLocation(handles[program], text(name, nameSize));
+    if (loc !== null) ctx.uniform1f(loc, v);
+  },
+//@import browser_gl_draw_arrays
+  browser_gl_draw_arrays(gl, mode, first, count) {
+    handles[gl].drawArrays(mode >>> 0, first, count);
+  },
+//@import browser_audio_context
+  browser_audio_context() {
+    const Ctor = globalThis.AudioContext || globalThis.webkitAudioContext;
+    if (!Ctor) return 0;
+    try { return keep(new Ctor()); } catch { return 0; }
+  },
+//@import browser_audio_resume
+  browser_audio_resume(ctx) {
+    handles[ctx]?.resume?.();
+  },
+//@import browser_audio_time
+  browser_audio_time(ctx) {
+    return handles[ctx]?.currentTime ?? 0;
+  },
+//@import browser_audio_oscillator
+  browser_audio_oscillator(ctx, wave, freq) {
+    const types = ['sine', 'square', 'sawtooth', 'triangle'];
+    const osc = handles[ctx].createOscillator();
+    osc.type = types[wave] ?? 'sine';
+    osc.frequency.value = freq;
+    return keep(osc);
+  },
+//@import browser_audio_gain
+  browser_audio_gain(ctx, value) {
+    const g = handles[ctx].createGain();
+    g.gain.value = value;
+    return keep(g);
+  },
+//@import browser_audio_connect
+  browser_audio_connect(src, dst) {
+    handles[src].connect(handles[dst]);
+  },
+//@import browser_audio_connect_destination
+  browser_audio_connect_destination(ctx, src) {
+    handles[src].connect(handles[ctx].destination);
+  },
+//@import browser_audio_start
+  browser_audio_start(node, when) {
+    handles[node].start(when);
+  },
+//@import browser_audio_stop
+  browser_audio_stop(node, when) {
+    handles[node].stop(when);
+  },
+//@import browser_audio_set_param
+  browser_audio_set_param(node, kind, value) {
+    const n = handles[node];
+    if (kind === 0 && n?.frequency) n.frequency.value = value;
+    else if (kind === 1 && n?.gain) n.gain.value = value;
+  },
 //@end
 };
 

@@ -9,8 +9,8 @@
    debug info, DWARF sections as MinGW toolchains and LLVM's own Windows debug
    builds use. */
 
-enum { COFF_TEXT = 1, COFF_RODATA, COFF_DATA, COFF_CONSTANTS, COFF_INITIALIZED, COFF_XDATA, COFF_PDATA, COFF_DEBUG, COFF_SECTION_LIMIT = COFF_DEBUG + BACKEND_DWARF_SECTION_COUNT - 1 };
-enum { DYN_COFF_REL_AMD64_ADDR64 = 1, DYN_COFF_REL_AMD64_ADDR32NB = 3, DYN_COFF_REL_AMD64_REL32 = 4, DYN_COFF_REL_AMD64_SECREL = 11 };
+enum { COFF_TEXT = 1, COFF_RODATA, COFF_DATA, COFF_CONSTANTS, COFF_INITIALIZED, COFF_XDATA, COFF_PDATA, COFF_DEBUG, COFF_DEBUG_S = COFF_DEBUG + BACKEND_DWARF_SECTION_COUNT, COFF_SECTION_LIMIT = COFF_DEBUG_S };
+enum { DYN_COFF_REL_AMD64_ADDR64 = 1, DYN_COFF_REL_AMD64_ADDR32NB = 3, DYN_COFF_REL_AMD64_REL32 = 4, DYN_COFF_REL_AMD64_SECTION = 10, DYN_COFF_REL_AMD64_SECREL = 11, DYN_COFF_SYNTH_SECTION = 0xfe };
 
 static void put16(unsigned char *p, uint16_t v) { p[0] = (unsigned char)v; p[1] = (unsigned char)(v >> 8); }
 static void put32(unsigned char *p, uint32_t v) { for (unsigned i = 0; i < 4; ++i) p[i] = (unsigned char)(v >> 8 * i); }
@@ -55,6 +55,13 @@ static bool coff_relocations(bool a64, const Elf64_Rela *items, size_t count, un
       default: return false;
       }
       put32(out+10*i,(uint32_t)r->r_offset); put32(out+10*i+4,symbol_map[symbol]); put16(out+10*i+8,(uint16_t)coff);
+      continue;
+    }
+    if (!symbol_map && type == DYN_COFF_SYNTH_SECTION) {
+      if (r->r_offset + 2 > size) return false;
+      put16(bytes + r->r_offset, 0);
+      coff = a64 ? 7u : DYN_COFF_REL_AMD64_SECTION;
+      put32(out + 10 * i, (uint32_t)r->r_offset); put32(out + 10 * i + 4, symbol); put16(out + 10 * i + 8, (uint16_t)coff);
       continue;
     }
     if (!symbol_map && type != R_X86_64_64) {
@@ -144,6 +151,153 @@ static bool coff_arm_unwind(BackendContext *ctx, Bytes *out, unsigned frame, uin
   coff_append(out,codes.data,codes.n); free(codes.data); return !out->failed;
 }
 
+static void coff_cv_pad4(Bytes *b) {
+  static const unsigned char z[4] = {0};
+  size_t rem = b->n & 3u;
+  if (rem) coff_append(b, z, 4u - rem);
+}
+
+static bool coff_cv_reloc(Elf64_Rela **rels, size_t *count, size_t *cap, size_t offset, unsigned sym, unsigned type, int64_t addend) {
+  if (*count == *cap) {
+    size_t next = *cap ? *cap * 2 : 32;
+    Elf64_Rela *grown = realloc(*rels, next * sizeof(*grown));
+    if (!grown) return false;
+    *rels = grown;
+    *cap = next;
+  }
+  (*rels)[(*count)++] = (Elf64_Rela){.r_offset = offset, .r_info = ELF64_R_INFO(sym, type), .r_addend = addend};
+  return true;
+}
+
+/* Build CodeView v4 (.debug$S) symbols, string table, file checksums, and line
+   table for Windows debuggers (WinDbg, Visual Studio, llvm-pdbutil). */
+static bool coff_build_codeview(BackendContext *ctx, const char *obj_path, const Elf64_Sym *symbols, unsigned symbol_count,
+                                const char *strings, Bytes *out, Elf64_Rela **rels, size_t *rel_count) {
+  unsigned char sig[4];
+  put32(sig, 4u); /* CV_SIGNATURE_C13 */
+  coff_append(out, sig, 4);
+
+  /* Subsection 1: DEBUG_S_SYMBOLS (0xF1) */
+  Bytes syms = {0};
+  size_t rel_cap = 0;
+  /* S_OBJNAME (0x1101) */
+  {
+    const char *name = obj_path ? obj_path : "dyn.obj";
+    size_t nlen = strlen(name) + 1;
+    size_t rec_len = 2 + 4 + nlen;
+    size_t pad = (4 - ((2 + rec_len) & 3u)) & 3u;
+    unsigned char hdr[8];
+    put16(hdr, (uint16_t)(rec_len + pad));
+    put16(hdr + 2, 0x1101u);
+    put32(hdr + 4, 0u);
+    coff_append(&syms, hdr, 8);
+    coff_append(&syms, name, nlen);
+    static const unsigned char z[4] = {0};
+    if (pad) coff_append(&syms, z, pad);
+  }
+  /* S_COMPILE3 (0x113C) */
+  {
+    const char *ver = "dyn";
+    size_t vlen = strlen(ver) + 1;
+    size_t rec_len = 2 + 4 + 2 + 16 + vlen;
+    size_t pad = (4 - ((2 + rec_len) & 3u)) & 3u;
+    unsigned char hdr[24] = {0};
+    put16(hdr, (uint16_t)(rec_len + pad));
+    put16(hdr + 2, 0x113cu);
+    put32(hdr + 4, 0u); /* flags/lang */
+    put16(hdr + 8, ctx->a64 ? 0x00f6u : 0x00d0u); /* CV_CFL_ARM64 / CV_CFL_X64 */
+    coff_append(&syms, hdr, 24);
+    coff_append(&syms, ver, vlen);
+    static const unsigned char z[4] = {0};
+    if (pad) coff_append(&syms, z, pad);
+  }
+  size_t syms_base = out->n + 8; /* offset of DEBUG_S_SYMBOLS payload in .debug$S */
+  for (unsigned i = 0; i < symbol_count; ++i) {
+    const Elf64_Sym *s = &symbols[i];
+    if (s->st_shndx != 1 || (s->st_info & 0xfu) != STT_FUNC) continue;
+    const char *name = strings + s->st_name;
+    size_t nlen = strlen(name) + 1;
+    /* S_GPROC32_ID (0x1147): kind(2)+parent(4)+end(4)+next(4)+len(4)+dbg_start(4)+dbg_end(4)+type(4)+off(4)+seg(2)+flags(1)+name */
+    size_t rec_len = 2 + 28 + 4 + 2 + 1 + nlen;
+    size_t pad = (4 - ((2 + rec_len) & 3u)) & 3u;
+    unsigned char hdr[39] = {0};
+    put16(hdr, (uint16_t)(rec_len + pad));
+    put16(hdr + 2, 0x1147u);
+    uint32_t flen = (uint32_t)(s->st_size ? s->st_size : 1);
+    put32(hdr + 16, flen);
+    put32(hdr + 24, flen);
+    size_t off_pos = syms_base + syms.n + 32;
+    size_t seg_pos = syms_base + syms.n + 36;
+    if (!coff_cv_reloc(rels, rel_count, &rel_cap, off_pos, COFF_TEXT - 1u, R_X86_64_32, (int64_t)s->st_value) ||
+        !coff_cv_reloc(rels, rel_count, &rel_cap, seg_pos, COFF_TEXT - 1u, DYN_COFF_SYNTH_SECTION, 0)) {
+      free(syms.data);
+      return false;
+    }
+    coff_append(&syms, hdr, 39);
+    coff_append(&syms, name, nlen);
+    static const unsigned char z[4] = {0};
+    if (pad) coff_append(&syms, z, pad);
+    /* S_PROC_ID_END (0x114F) */
+    unsigned char end_rec[4];
+    put16(end_rec, 2u);
+    put16(end_rec + 2, 0x114fu);
+    coff_append(&syms, end_rec, 4);
+  }
+  unsigned char sub_hdr[8];
+  put32(sub_hdr, 0xf1u);
+  put32(sub_hdr + 4, (uint32_t)syms.n);
+  coff_append(out, sub_hdr, 8);
+  coff_append(out, syms.data, syms.n);
+  free(syms.data);
+  coff_cv_pad4(out);
+
+  /* Subsection 2 & 3: DEBUG_S_STRINGTABLE (0xF3) + DEBUG_S_FILECHKSMS (0xF4) */
+  const char *src_path = (ctx->debug_source && ctx->debug_source->path) ? ctx->debug_source->path : (obj_path ? obj_path : "main.dyn");
+  size_t sp_len = strlen(src_path) + 1;
+  put32(sub_hdr, 0xf3u);
+  put32(sub_hdr + 4, (uint32_t)(1 + sp_len));
+  coff_append(out, sub_hdr, 8);
+  unsigned char nul = 0;
+  coff_append(out, &nul, 1);
+  coff_append(out, src_path, sp_len);
+  coff_cv_pad4(out);
+
+  put32(sub_hdr, 0xf4u);
+  put32(sub_hdr + 4, 8u);
+  coff_append(out, sub_hdr, 8);
+  unsigned char chk[8] = {0};
+  put32(chk, 1u); /* offset 1 in DEBUG_S_STRINGTABLE */
+  coff_append(out, chk, 8);
+
+  /* Subsection 4: DEBUG_S_LINES (0xF2) if line rows exist */
+  if (ctx->trace_row_count > 0 && ctx->text.n > 0) {
+    uint32_t nlines = (uint32_t)ctx->trace_row_count;
+    uint32_t block_bytes = 12u + nlines * 8u;
+    uint32_t sub_bytes = 12u + block_bytes;
+    put32(sub_hdr, 0xf2u);
+    put32(sub_hdr + 4, sub_bytes);
+    coff_append(out, sub_hdr, 8);
+    size_t lines_base = out->n;
+    if (!coff_cv_reloc(rels, rel_count, &rel_cap, lines_base + 0, COFF_TEXT - 1u, R_X86_64_32, 0) ||
+        !coff_cv_reloc(rels, rel_count, &rel_cap, lines_base + 4, COFF_TEXT - 1u, DYN_COFF_SYNTH_SECTION, 0))
+      return false;
+    unsigned char lhdr[24] = {0};
+    put32(lhdr + 8, (uint32_t)ctx->text.n); /* cbCon */
+    put32(lhdr + 12, 0u); /* file_id = offset 0 in DEBUG_S_FILECHKSMS */
+    put32(lhdr + 16, nlines);
+    put32(lhdr + 20, block_bytes);
+    coff_append(out, lhdr, 24);
+    for (uint32_t i = 0; i < nlines; ++i) {
+      unsigned char row[8];
+      put32(row, ctx->trace_rows[i].pc);
+      put32(row + 4, (ctx->trace_rows[i].line & 0x00ffffffu) | 0x80000000u);
+      coff_append(out, row, 8);
+    }
+    coff_cv_pad4(out);
+  }
+  return !out->failed;
+}
+
 static bool write_coff(BackendContext *ctx, const char *path, const Elf64_Sym *symbols, unsigned symbol_count, const char *strings,
                        const BackendDwarfOutput *debug) {
   /* COFF symbols: one static symbol per section, then every ELF symbol after the
@@ -199,7 +353,7 @@ static bool write_coff(BackendContext *ctx, const char *path, const Elf64_Sym *s
   size_t sizes[COFF_MAX_SECTIONS] = {ctx->text.n, ctx->rodata.n, ctx->globals_data.n, ctx->constants_data.n, ctx->data_image.n,
     xdata.n, pdata.n};
   const char *names[COFF_MAX_SECTIONS] = {".text", ".rdata", ".bss", ".rdata", ".data", ".xdata", ".pdata",
-    ".debug_info", ".debug_abbrev", ".debug_line", ".debug_frame"};
+    ".debug_info", ".debug_abbrev", ".debug_line", ".debug_frame", ".debug$S"};
   uint32_t coff_aligns[5] = {
     ctx->text_align > 16 ? ctx->text_align : 16,
     ctx->rodata_align > 16 ? ctx->rodata_align : 16,
@@ -228,7 +382,7 @@ static bool write_coff(BackendContext *ctx, const char *path, const Elf64_Sym *s
   /* DWARF relocations name DWARF sections or .text; regroup them per section. */
   Elf64_Rela *debug_relocations = calloc(debug->relocation_count + 1, sizeof(*debug_relocations));
   if (!debug_relocations) { free(tls_buf); free(symbol_map); free(table_relocations); free(xdata.data); free(pdata.data); return false; }
-  for (unsigned i = COFF_DEBUG - 1, at = 0; ctx->dwarf && i < COFF_SECTION_LIMIT; ++i) {
+  for (unsigned i = COFF_DEBUG - 1, at = 0; ctx->dwarf && i < COFF_DEBUG - 1 + BACKEND_DWARF_SECTION_COUNT; ++i) {
     const BackendDwarfBytes *section = &debug->sections[i - (COFF_DEBUG - 1)];
     contents[i] = section->data; sizes[i] = section->size;
     flags[i] = 0x42100040u; /* initialized data, discardable, read, 1-byte aligned */
@@ -240,6 +394,20 @@ static bool write_coff(BackendContext *ctx, const char *path, const Elf64_Sym *s
       debug_relocations[at++] = (Elf64_Rela){.r_offset = r->offset, .r_info = ELF64_R_INFO(target - 1u, r->type), .r_addend = r->addend};
       ++relocation_counts[i];
     }
+  }
+  Bytes cv_debug_s = {0};
+  Elf64_Rela *cv_relocations = NULL;
+  size_t cv_relocation_count = 0;
+  if (ctx->dwarf) {
+    if (!coff_build_codeview(ctx, path, symbols, symbol_count, strings, &cv_debug_s, &cv_relocations, &cv_relocation_count)) {
+      free(cv_debug_s.data); free(cv_relocations); free(tls_buf); free(symbol_map); free(table_relocations); free(debug_relocations); free(xdata.data); free(pdata.data);
+      return false;
+    }
+    unsigned ci = COFF_DEBUG_S - 1;
+    contents[ci] = cv_debug_s.data; sizes[ci] = cv_debug_s.n;
+    flags[ci] = 0x42300040u; /* initialized data, discardable, read, 4-byte aligned */
+    relocations[ci] = cv_relocations;
+    relocation_counts[ci] = cv_relocation_count;
   }
   if (has_tls) {
     unsigned ti = sec_tls - 1;
@@ -275,7 +443,7 @@ static bool write_coff(BackendContext *ctx, const char *path, const Elf64_Sym *s
   if (total > LIMIT || xdata.failed || pdata.failed) ok = false;
   unsigned char *data = ok ? calloc(total, 1) : NULL;
   if (!data) {
-    free(tls_buf); free(symbol_map); free(table_relocations); free(debug_relocations); free(xdata.data); free(pdata.data);
+    free(cv_debug_s.data); free(cv_relocations); free(tls_buf); free(symbol_map); free(table_relocations); free(debug_relocations); free(xdata.data); free(pdata.data);
     return false;
   }
 
@@ -331,6 +499,6 @@ static bool write_coff(BackendContext *ctx, const char *path, const Elf64_Sym *s
   }
   put32(string_table, (uint32_t)string_size);
   if (ok) ok = backend_write_object(path, data, total);
-  free(data); free(tls_buf); free(symbol_map); free(table_relocations); free(debug_relocations); free(xdata.data); free(pdata.data);
+  free(data); free(cv_debug_s.data); free(cv_relocations); free(tls_buf); free(symbol_map); free(table_relocations); free(debug_relocations); free(xdata.data); free(pdata.data);
   return ok;
 }

@@ -28,9 +28,10 @@ extern fn event_number_native "browser_event_number"(event: u32, name: usize, si
 extern fn event_text_native "browser_event_text"(event: u32, name: usize, size: usize, buffer: usize, capacity: usize) usize
 extern fn event_prevent "browser_event_prevent_default"(event: u32)
 extern fn handle_release "browser_release"(handle: u32)
+extern fn wasm_grow_pages "dyn_wasm_grow_pages"(pages: usize) usize
 
 pub enum BrowserErr {
-  // The listener table is full: forget a listener first.
+  // Out of WebAssembly memory while growing the listener table.
   Full,
   // No element, property or value of that name.
   NotFound,
@@ -57,10 +58,44 @@ struct Slot {
   used: bool,
 }
 
-// How many listeners can be registered at once.
+// Initial inline listener capacity before the table grows dynamically on Wasm pages.
 pub const ListenerCapacity: usize = 256
 
-slots: [256]Slot
+inline_slots: [256]Slot
+extra_slots: []Slot
+
+fn slot_count() usize {
+  return inline_slots.len + extra_slots.len
+}
+
+fn slot_ptr(index: usize) *Slot {
+  if index < inline_slots.len { return &inline_slots[index] }
+  return &extra_slots[index - inline_slots.len]
+}
+
+fn grow_slots() bool {
+  cur_extra := extra_slots.len
+  next_extra := cur_extra * 2
+  if next_extra < 512 {
+    next_extra = 512
+  }
+  slot_bytes := #sizeof(Slot)
+  if next_extra > (#max(usize) - 65535) / slot_bytes { return false }
+  total_bytes := next_extra * slot_bytes
+  pages := (total_bytes + 65535) / 65536
+  old_pages := wasm_grow_pages(pages)
+  if old_pages == #max(usize) { return false }
+  base_addr := old_pages * 65536
+  next_slice := #slice(#cast(*Slot, base_addr), next_extra)
+  for i in 0..next_extra {
+    next_slice[i] = Slot{}
+  }
+  for i in 0..cur_extra {
+    next_slice[i] = extra_slots[i]
+  }
+  extra_slots = next_slice
+  return true
+}
 
 // The address of text's first byte, for the glue (0 for empty text).
 pub fn address(text: []const u8) usize {
@@ -89,29 +124,39 @@ pub fn error(text: []const u8) {
 
 // Registers callback with context in a free slot. callback(event, context)
 // runs for every event the listener is given to, until forget.
+// Grows automatically past 256 listeners using WebAssembly memory pages.
 pub fn listen(callback: fn(Event, usize), context: usize) Listener!BrowserErr {
-  for *slot, index in slots[..] {
+  total := slot_count()
+  for i in 0..total {
+    slot := slot_ptr(i)
     if !slot.used {
       slot.* = Slot{ callback: callback, context: context, used: true }
-      return Listener{ slot: #cast(u32, index) }
+      return Listener{ slot: #cast(u32, i) }
     }
   }
-  fail .Full
+  if !grow_slots() { fail .Full }
+  slot := slot_ptr(total)
+  slot.* = Slot{ callback: callback, context: context, used: true }
+  return Listener{ slot: #cast(u32, total) }
 }
 
 // Frees the listener's slot; events that still name it are dropped.
 pub fn forget(listener: Listener) {
-  if listener.slot < ListenerCapacity {
-    slots[listener.slot].used = false
+  idx := #cast(usize, listener.slot)
+  if idx < slot_count() {
+    slot_ptr(idx).used = false
   }
 }
 
 // The glue calls this for every event. An unknown or forgotten slot drops
 // the event.
 export fn dispatch "browser_dispatch"(slot: u32, event: u32) {
-  if slot >= ListenerCapacity || !slots[slot].used { return }
-  callback := slots[slot].callback
-  callback(Event{ handle: event }, slots[slot].context)
+  idx := #cast(usize, slot)
+  if idx >= slot_count() { return }
+  entry := slot_ptr(idx)
+  if !entry.used { return }
+  callback := entry.callback
+  callback(Event{ handle: event }, entry.context)
 }
 
 // setTimeout and setInterval: the listener gets an event with no value.

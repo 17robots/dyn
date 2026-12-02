@@ -86,7 +86,9 @@ typedef struct {
 } CImport;
 typedef struct {
   const char *output_path;
+  const char *final_output;
   bool shared;
+  bool has_codeview;
   uint16_t machine;
   char error[512];
   CObject **objects;
@@ -309,6 +311,7 @@ static bool load_object(CLinker *linker, const char *path, const uint8_t *data, 
       if (!in_bounds(size, read32(h + 20), section->size)) { free(symbols); return fail(linker, "'%s' has a section outside the file%s", path, ""); }
       section->data = data + read32(h + 20);
     }
+    if (!strcmp(section->name, ".debug$S")) linker->has_codeview = true;
     if ((section->flags & (SCN_LNK_REMOVE | SCN_LNK_INFO)) || !strncmp(section->name, ".debug$", 7) ||
         !strcmp(section->name, ".llvm_addrsig"))
       section->discarded = true;
@@ -1001,6 +1004,163 @@ static bool write_import_library(CLinker *linker, const char *path, const char *
   return ok || fail(linker, "cannot write '%s'%s", path, "");
 }
 
+static void derive_pdb_path(const char *exe_path, char *out, size_t out_size) {
+  size_t len = strlen(exe_path);
+  size_t stem = len;
+  if (len >= 4 && (!strcmp(exe_path + len - 4, ".exe") || !strcmp(exe_path + len - 4, ".EXE") ||
+                   !strcmp(exe_path + len - 4, ".dll") || !strcmp(exe_path + len - 4, ".DLL")))
+    stem = len - 4;
+  snprintf(out, out_size, "%.*s.pdb", (int)stem, exe_path);
+}
+
+static void derive_pdb_guid(CLinker *linker, const char *pdb_path, uint8_t guid[16]) {
+  uint64_t h1 = hash_name(pdb_path) ^ ((uint64_t)linker->machine << 32) ^ (uint64_t)linker->table_count;
+  uint64_t h2 = 0x9e3779b97f4a7c15ull ^ (h1 * 0xbf58476d1ce4e5b9ull);
+  h1 ^= h1 >> 30; h1 *= 0xbf58476d1ce4e5b9ull; h1 ^= h1 >> 27;
+  h2 ^= h2 >> 30; h2 *= 0x94d049bb133111ebull; h2 ^= h2 >> 31;
+  write64(guid, h1);
+  write64(guid + 8, h2);
+  guid[6] = (uint8_t)((guid[6] & 0x0fu) | 0x40u);
+  guid[8] = (uint8_t)((guid[8] & 0x3fu) | 0x80u);
+}
+
+/* Write a valid Microsoft MSF 7.00 PDB container (SuperBlock, FPM, Stream
+   Directory, PDB Info, TPI, DBI, IPI, and Global S_PUB32 Symbol Records). */
+static bool write_pdb_file(CLinker *linker, const char *pdb_path, const uint8_t guid[16]) {
+  /* Stream 1: PDB Info (VC70 = 20000404, sig=0, age=1, GUID, empty named map) */
+  uint8_t s1[32] = {0};
+  write32(s1 + 0, 20000404u);
+  write32(s1 + 4, 0u);
+  write32(s1 + 8, 1u);
+  memcpy(s1 + 12, guid, 16);
+  write32(s1 + 28, 0u);
+
+  /* Stream 2 & 4: Empty TPI/IPI v80 headers (56 bytes each) */
+  uint8_t s_tpi[56] = {0};
+  write32(s_tpi + 0, 20040203u); /* TpiStreamVersion::V80 */
+  write32(s_tpi + 4, 56u);       /* HeaderSize */
+  write32(s_tpi + 8, 0x1000u);   /* TypeIndexBegin */
+  write32(s_tpi + 12, 0x1000u);  /* TypeIndexEnd */
+  write16(s_tpi + 20, 0xffffu);  /* HashStreamIndex = nil */
+  write16(s_tpi + 22, 0xffffu);  /* HashAuxStreamIndex = nil */
+  write32(s_tpi + 24, 4u);       /* HashKeySize */
+  write32(s_tpi + 28, 0x3ffffu); /* NumHashBuckets */
+
+  /* Stream 5: Symbol Record Stream (S_PUB32 = 0x110E for all defined symbols) */
+  size_t sym_cap = 256, sym_len = 0;
+  uint8_t *s5 = malloc(sym_cap);
+  if (!s5) return false;
+  for (size_t i = 0; i < linker->table_capacity; ++i) {
+    CSymbol *sym = linker->table[i];
+    if (!sym || !sym->defined || sym->absolute || !sym->section || sym->section->output < 0) continue;
+    COutput *out = &linker->outputs[sym->section->output];
+    if (!(out->characteristics & SCN_CNT_CODE)) continue;
+    uint32_t sec_off = sym->section->offset + sym->value;
+    uint16_t sec_idx = out->index ? out->index : 1;
+    size_t nlen = strlen(sym->name) + 1;
+    size_t rec_len = 2 + 4 + 4 + 2 + nlen;
+    size_t pad = (4 - ((2 + rec_len) & 3u)) & 3u;
+    size_t total = 2 + rec_len + pad;
+    if (sym_len + total > sym_cap) {
+      while (sym_len + total > sym_cap) sym_cap *= 2;
+      uint8_t *grown = realloc(s5, sym_cap);
+      if (!grown) { free(s5); return false; }
+      s5 = grown;
+    }
+    uint8_t *p = s5 + sym_len;
+    memset(p, 0, total);
+    write16(p + 0, (uint16_t)(rec_len + pad));
+    write16(p + 2, 0x110eu); /* S_PUB32 */
+    write32(p + 4, 2u);      /* CV_PFLAG_FUNCTION */
+    write32(p + 8, sec_off);
+    write16(p + 12, sec_idx);
+    memcpy(p + 14, sym->name, nlen);
+    sym_len += total;
+  }
+
+  /* Stream 3: DBI Stream v70 (64-byte header pointing to Stream 5) */
+  uint8_t s3[64] = {0};
+  write32(s3 + 0, 0xffffffffu);  /* VersionSignature = -1 */
+  write32(s3 + 4, 19990903u);    /* DbiStreamVersion::V70 */
+  write32(s3 + 8, 1u);           /* Age = 1 */
+  write16(s3 + 12, 0xffffu);     /* GlobalStreamIndex = nil */
+  write16(s3 + 14, 0x8000u);     /* BuildNumber (new format) */
+  write16(s3 + 16, 0xffffu);     /* PublicStreamIndex = nil */
+  write16(s3 + 20, 5u);          /* SymRecordStream = 5 */
+  write16(s3 + 56, linker->machine);
+
+  const uint8_t *streams[6] = {NULL, s1, s_tpi, s3, s_tpi, s5};
+  uint32_t sizes[6] = {0u, (uint32_t)sizeof(s1), (uint32_t)sizeof(s_tpi), (uint32_t)sizeof(s3), (uint32_t)sizeof(s_tpi), (uint32_t)sym_len};
+  const uint32_t block_size = 4096u;
+  uint32_t blocks_per[6];
+  uint32_t first_block[6];
+  /* Blocks 0=SuperBlock, 1=FPM1, 2=FPM2, 3..=stream data, then dir, then dir map */
+  uint32_t next_block = 3u;
+  uint32_t dir_entries = 1u + 6u; /* num_streams + 6 sizes */
+  for (int i = 0; i < 6; ++i) {
+    blocks_per[i] = sizes[i] ? (sizes[i] + block_size - 1u) / block_size : 0u;
+    first_block[i] = blocks_per[i] ? next_block : 0u;
+    next_block += blocks_per[i];
+    dir_entries += blocks_per[i];
+  }
+  uint32_t dir_bytes = dir_entries * 4u;
+  uint32_t dir_blocks = (dir_bytes + block_size - 1u) / block_size;
+  uint32_t dir_start = next_block;
+  next_block += dir_blocks;
+  uint32_t map_block = next_block++;
+  uint32_t total_blocks = next_block;
+
+  uint8_t *msf = calloc(total_blocks, block_size);
+  if (!msf) { free(s5); return false; }
+
+  /* Block 0: MSF 7.00 SuperBlock */
+  static const char magic[32] = "Microsoft C/C++ MSF 7.00\r\n\x1a\x44\x53\0\0";
+  memcpy(msf, magic, 32);
+  write32(msf + 32, block_size);
+  write32(msf + 36, 1u); /* FreeBlockMapBlock */
+  write32(msf + 40, total_blocks);
+  write32(msf + 44, dir_bytes);
+  write32(msf + 48, 0u);
+  write32(msf + 52, map_block);
+
+  /* Blocks 1 & 2: Free Page Maps (0xff = free, clear bits for allocated blocks) */
+  memset(msf + block_size, 0xff, block_size * 2u);
+  for (uint32_t b = 0; b < total_blocks && b / 8u < block_size; ++b) {
+    msf[block_size + b / 8u] &= (uint8_t)~(1u << (b & 7u));
+    msf[2u * block_size + b / 8u] &= (uint8_t)~(1u << (b & 7u));
+  }
+
+  /* Stream contents */
+  for (int i = 0; i < 6; ++i) {
+    if (sizes[i] && streams[i])
+      memcpy(msf + (size_t)first_block[i] * block_size, streams[i], sizes[i]);
+  }
+
+  /* Stream directory */
+  uint8_t *dir = msf + (size_t)dir_start * block_size;
+  write32(dir, 6u);
+  uint32_t off = 4u;
+  for (int i = 0; i < 6; ++i) { write32(dir + off, sizes[i]); off += 4u; }
+  for (int i = 0; i < 6; ++i) {
+    for (uint32_t k = 0; k < blocks_per[i]; ++k) {
+      write32(dir + off, first_block[i] + k);
+      off += 4u;
+    }
+  }
+
+  /* Block map pointing to directory blocks */
+  uint8_t *bmap = msf + (size_t)map_block * block_size;
+  for (uint32_t k = 0; k < dir_blocks; ++k)
+    write32(bmap + k * 4u, dir_start + k);
+
+  FILE *f = fopen(pdb_path, "wb");
+  bool ok = f && fwrite(msf, block_size, total_blocks, f) == total_blocks;
+  if (f && fclose(f)) ok = false;
+  free(msf);
+  free(s5);
+  return ok;
+}
+
 static bool write_output(CLinker *linker, const char *entry_name, const char *import_library, const char *dll_name) {
   bool shared = linker->shared;
   /* DLL exports, sized before layout. */
@@ -1049,6 +1209,25 @@ static bool write_output(CLinker *linker, const char *entry_name, const char *im
     }
     tls_dir = synthetic(linker, ".rdata$tls", 40, 8, SCN_CNT_INITIALIZED | SCN_MEM_READ);
     if (!tls_dir || !add_contribution(linker, tls_dir)) { free(exports); return fail(linker, "out of memory%s%s", "", ""); }
+    for (size_t i = 1; i < linker->output_count; ++i)
+      for (size_t j = i; j > 0 && rank(linker->outputs[j - 1].name) > rank(linker->outputs[j].name); --j) {
+        COutput swap = linker->outputs[j - 1];
+        linker->outputs[j - 1] = linker->outputs[j];
+        linker->outputs[j] = swap;
+      }
+    for (size_t i = 0; i < linker->output_count; ++i)
+      for (size_t s = 0; s < linker->outputs[i].count; ++s) linker->outputs[i].sections[s]->output = (int)i;
+  }
+  /* CodeView Debug Directory + RSDS record in .rdata when objects have .debug$S. */
+  CSection *debug_dir = NULL;
+  char pdb_path[4096] = {0};
+  uint8_t pdb_guid[16] = {0};
+  if (linker->has_codeview) {
+    derive_pdb_path(linker->final_output ? linker->final_output : linker->output_path, pdb_path, sizeof(pdb_path));
+    derive_pdb_guid(linker, pdb_path, pdb_guid);
+    uint32_t cv_size = (uint32_t)(28 + 24 + strlen(pdb_path) + 1);
+    debug_dir = synthetic(linker, ".rdata$debug", cv_size, 4, SCN_CNT_INITIALIZED | SCN_MEM_READ);
+    if (!debug_dir || !add_contribution(linker, debug_dir)) { free(exports); return fail(linker, "out of memory%s%s", "", ""); }
     for (size_t i = 1; i < linker->output_count; ++i)
       for (size_t j = i; j > 0 && rank(linker->outputs[j - 1].name) > rank(linker->outputs[j].name); --j) {
         COutput swap = linker->outputs[j - 1];
@@ -1169,6 +1348,27 @@ static bool write_output(CLinker *linker, const char *entry_name, const char *im
       }
     }
   }
+  uint32_t debug_dir_rva = 0;
+  if (ok && debug_dir) {
+    COutput *dir_out = &linker->outputs[debug_dir->output];
+    uint8_t *dd = contents[debug_dir->output] + debug_dir->offset;
+    debug_dir_rva = dir_out->rva + debug_dir->offset;
+    uint32_t cv_raw_size = (uint32_t)(24 + strlen(pdb_path) + 1);
+    uint32_t cv_rva = debug_dir_rva + 28;
+    uint32_t cv_file_off = dir_out->file_offset + debug_dir->offset + 28;
+    write32(dd + 0, 0u);  /* Characteristics */
+    write32(dd + 4, 0u);  /* TimeDateStamp */
+    write16(dd + 8, 0u);  /* MajorVersion */
+    write16(dd + 10, 0u); /* MinorVersion */
+    write32(dd + 12, 2u); /* IMAGE_DEBUG_TYPE_CODEVIEW */
+    write32(dd + 16, cv_raw_size);
+    write32(dd + 20, cv_rva);
+    write32(dd + 24, cv_file_off);
+    memcpy(dd + 28, "RSDS", 4);
+    memcpy(dd + 32, pdb_guid, 16);
+    write32(dd + 48, 1u); /* Age */
+    memcpy(dd + 52, pdb_path, strlen(pdb_path) + 1);
+  }
   /* Base relocations, one block per 4 KiB page. */
   uint8_t *reloc_data = NULL;
   uint32_t reloc_size = 0, reloc_rva = rva, reloc_file = file_offset, reloc_file_size = 0;
@@ -1287,6 +1487,7 @@ static bool write_output(CLinker *linker, const char *entry_name, const char *im
       }
     }
     if (relocatable && reloc_size) { write32(directories + 40, reloc_rva); write32(directories + 44, reloc_size); }
+    if (debug_dir_rva) { write32(directories + 48, debug_dir_rva); write32(directories + 52, 28u); }
     if (tls_dir_rva) { write32(directories + 72, tls_dir_rva); write32(directories + 76, 40); }
     uint8_t *section_header = optional + 240;
     uint32_t string_at = 4;
@@ -1331,6 +1532,10 @@ static bool write_output(CLinker *linker, const char *entry_name, const char *im
     if (!ok) fail(linker, "cannot write '%s'%s", linker->output_path, "");
   }
   if (ok && shared && import_library) ok = write_import_library(linker, import_library, dll_name, exports, export_count);
+  if (ok && debug_dir) {
+    if (!write_pdb_file(linker, pdb_path, pdb_guid))
+      ok = fail(linker, "cannot write PDB '%s'%s", pdb_path, "");
+  }
   for (size_t i = 0; contents && i < linker->output_count; ++i) free(contents[i]);
   free(contents);
   free(image);
@@ -1379,7 +1584,7 @@ bool dyn_link_coff_supported(const char *path) {
 }
 
 int dyn_link_coff(const char *const *inputs, size_t input_count, const char *output, const DynCoffOptions *options) {
-  CLinker linker = {.output_path = output, .shared = options->shared, .base = options->shared ? DLL_BASE : EXE_BASE};
+  CLinker linker = {.output_path = output, .final_output = options->final_output, .shared = options->shared, .base = options->shared ? DLL_BASE : EXE_BASE};
   bool ok = true;
   for (size_t i = 0; ok && i < input_count; ++i) {
     size_t size = 0;

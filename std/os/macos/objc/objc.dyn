@@ -1,0 +1,248 @@
+#target(kernel: darwin)
+// Objective-C runtime bridge for macOS and iOS (AppKit, UIKit, Metal, CoreAudio, Foundation).
+// Zero C wrapper required: calls libobjc (`objc_getClass`, `sel_registerName`, `objc_msgSend`)
+// directly with explicit typed ABI wrappers so arm64 and x86_64 calling conventions stay exact.
+
+use cstrings "heap/c"
+
+pub type Id = rawptr
+pub type Class = rawptr
+pub type Sel = rawptr
+pub type Protocol = rawptr
+pub type Ivar = rawptr
+pub type Method = rawptr
+
+pub const NIL: Id = nil
+
+extern fn native_get_class "objc_getClass"(name: *const u8) Class
+extern fn native_allocate_class_pair "objc_allocateClassPair"(superclass: Class, name: *const u8, extra_bytes: usize) Class
+extern fn native_register_class_pair "objc_registerClassPair"(cls: Class)
+extern fn native_get_protocol "objc_getProtocol"(name: *const u8) Protocol
+extern fn native_sel_register "sel_registerName"(name: *const u8) Sel
+extern fn native_sel_name "sel_getName"(sel: Sel) *const u8
+extern fn native_object_get_class "object_getClass"(obj: Id) Class
+extern fn native_class_get_name "class_getName"(cls: Class) *const u8
+extern fn native_class_get_superclass "class_getSuperclass"(cls: Class) Class
+extern fn native_class_add_method "class_addMethod"(cls: Class, sel: Sel, imp: rawptr, types: *const u8) bool
+extern fn native_class_add_ivar "class_addIvar"(cls: Class, name: *const u8, size: usize, alignment: u8, types: *const u8) bool
+extern fn native_class_add_protocol "class_addProtocol"(cls: Class, protocol: Protocol) bool
+extern fn native_class_get_instance_variable "class_getInstanceVariable"(cls: Class, name: *const u8) Ivar
+extern fn native_ivar_get_offset "ivar_getOffset"(ivar: Ivar) isize
+extern fn native_autorelease_push "objc_autoreleasePoolPush"() rawptr
+extern fn native_autorelease_pop "objc_autoreleasePoolPop"(pool: rawptr)
+extern fn native_retain "objc_retain"(obj: Id) Id
+extern fn native_release "objc_release"(obj: Id)
+
+// Single objc_msgSend extern symbol; typed wrappers cast its function pointer
+// to the exact non-variadic target signature (required by Apple ARM64 & x86_64 ABI).
+extern fn msg_send_raw "objc_msgSend"(target: Id, sel: Sel) Id
+
+pub fn msg_send_ptr() rawptr {
+  return #cast(rawptr, msg_send_raw)
+}
+
+// ---- Lookup & Runtime Helpers ----
+
+pub fn get_class(name: []const u8) Class {
+  buf: [256]u8
+  cstr := cstrings.string_into(buf[..], name) catch { return nil }
+  return native_get_class(cstr)
+}
+
+pub fn sel(name: []const u8) Sel {
+  buf: [256]u8
+  cstr := cstrings.string_into(buf[..], name) catch { return nil }
+  return native_sel_register(cstr)
+}
+
+pub fn sel_name(s: Sel) *const u8 {
+  return native_sel_name(s)
+}
+
+pub fn get_protocol(name: []const u8) Protocol {
+  buf: [256]u8
+  cstr := cstrings.string_into(buf[..], name) catch { return nil }
+  return native_get_protocol(cstr)
+}
+
+pub fn allocate_class_pair(superclass: Class, name: []const u8, extra_bytes: usize) Class {
+  buf: [256]u8
+  cstr := cstrings.string_into(buf[..], name) catch { return nil }
+  return native_allocate_class_pair(superclass, cstr, extra_bytes)
+}
+
+pub fn register_class_pair(cls: Class) {
+  native_register_class_pair(cls)
+}
+
+pub fn object_class(obj: Id) Class {
+  return native_object_get_class(obj)
+}
+
+pub fn class_name(cls: Class) *const u8 {
+  return native_class_get_name(cls)
+}
+
+pub fn class_superclass(cls: Class) Class {
+  return native_class_get_superclass(cls)
+}
+
+pub fn class_add_method(cls: Class, selector: Sel, imp: rawptr, type_encoding: []const u8) bool {
+  buf: [128]u8
+  cstr := cstrings.string_into(buf[..], type_encoding) catch { return false }
+  return native_class_add_method(cls, selector, imp, cstr)
+}
+
+pub fn class_add_ivar(cls: Class, name: []const u8, size: usize, alignment_log2: u8, type_encoding: []const u8) bool {
+  nbuf: [128]u8
+  tbuf: [128]u8
+  cname := cstrings.string_into(nbuf[..], name) catch { return false }
+  ctype := cstrings.string_into(tbuf[..], type_encoding) catch { return false }
+  return native_class_add_ivar(cls, cname, size, alignment_log2, ctype)
+}
+
+pub fn class_add_protocol(cls: Class, protocol: Protocol) bool {
+  return native_class_add_protocol(cls, protocol)
+}
+
+pub fn ivar_offset(cls: Class, name: []const u8) isize {
+  buf: [128]u8
+  cname := cstrings.string_into(buf[..], name) catch { return -1 }
+  iv := native_class_get_instance_variable(cls, cname)
+  if iv == nil { return -1 }
+  return native_ivar_get_offset(iv)
+}
+
+// ---- Autorelease Pool & ARC Helpers ----
+
+pub fn autorelease_push() rawptr {
+  return native_autorelease_push()
+}
+
+pub fn autorelease_pop(pool: rawptr) {
+  native_autorelease_pop(pool)
+}
+
+pub fn retain(obj: Id) Id {
+  return native_retain(obj)
+}
+
+pub fn release(obj: Id) {
+  native_release(obj)
+}
+
+// ---- Typed Message Send Wrappers ----
+
+pub fn send_id(target: Id, selector: Sel) Id {
+  return msg_send_raw(target, selector)
+}
+
+pub fn send_id_1(target: Id, selector: Sel, a0: rawptr) Id {
+  f := #cast(fn(Id, Sel, rawptr) Id, msg_send_ptr())
+  return f(target, selector, a0)
+}
+
+pub fn send_id_2(target: Id, selector: Sel, a0: rawptr, a1: rawptr) Id {
+  f := #cast(fn(Id, Sel, rawptr, rawptr) Id, msg_send_ptr())
+  return f(target, selector, a0, a1)
+}
+
+pub fn send_id_3(target: Id, selector: Sel, a0: rawptr, a1: rawptr, a2: rawptr) Id {
+  f := #cast(fn(Id, Sel, rawptr, rawptr, rawptr) Id, msg_send_ptr())
+  return f(target, selector, a0, a1, a2)
+}
+
+pub fn send_id_u64(target: Id, selector: Sel, a0: u64) Id {
+  f := #cast(fn(Id, Sel, u64) Id, msg_send_ptr())
+  return f(target, selector, a0)
+}
+
+pub fn send_void(target: Id, selector: Sel) {
+  f := #cast(fn(Id, Sel), msg_send_ptr())
+  f(target, selector)
+}
+
+pub fn send_void_1(target: Id, selector: Sel, a0: rawptr) {
+  f := #cast(fn(Id, Sel, rawptr), msg_send_ptr())
+  f(target, selector, a0)
+}
+
+pub fn send_void_2(target: Id, selector: Sel, a0: rawptr, a1: rawptr) {
+  f := #cast(fn(Id, Sel, rawptr, rawptr), msg_send_ptr())
+  f(target, selector, a0, a1)
+}
+
+pub fn send_void_bool(target: Id, selector: Sel, a0: bool) {
+  f := #cast(fn(Id, Sel, bool), msg_send_ptr())
+  f(target, selector, a0)
+}
+
+pub fn send_void_i64(target: Id, selector: Sel, a0: i64) {
+  f := #cast(fn(Id, Sel, i64), msg_send_ptr())
+  f(target, selector, a0)
+}
+
+pub fn send_void_f64(target: Id, selector: Sel, a0: f64) {
+  f := #cast(fn(Id, Sel, f64), msg_send_ptr())
+  f(target, selector, a0)
+}
+
+pub fn send_i64(target: Id, selector: Sel) i64 {
+  f := #cast(fn(Id, Sel) i64, msg_send_ptr())
+  return f(target, selector)
+}
+
+pub fn send_i64_1(target: Id, selector: Sel, a0: rawptr) i64 {
+  f := #cast(fn(Id, Sel, rawptr) i64, msg_send_ptr())
+  return f(target, selector, a0)
+}
+
+pub fn send_u64(target: Id, selector: Sel) u64 {
+  f := #cast(fn(Id, Sel) u64, msg_send_ptr())
+  return f(target, selector)
+}
+
+pub fn send_bool(target: Id, selector: Sel) bool {
+  f := #cast(fn(Id, Sel) bool, msg_send_ptr())
+  return f(target, selector)
+}
+
+pub fn send_bool_1(target: Id, selector: Sel, a0: rawptr) bool {
+  f := #cast(fn(Id, Sel, rawptr) bool, msg_send_ptr())
+  return f(target, selector, a0)
+}
+
+pub fn send_f64(target: Id, selector: Sel) f64 {
+  f := #cast(fn(Id, Sel) f64, msg_send_ptr())
+  return f(target, selector)
+}
+
+pub fn send_cstr(target: Id, selector: Sel) *const u8 {
+  f := #cast(fn(Id, Sel) *const u8, msg_send_ptr())
+  return f(target, selector)
+}
+
+// ---- Foundation Convenience ----
+
+pub fn alloc_init(class_name_str: []const u8) Id {
+  cls := get_class(class_name_str)
+  if cls == nil { return nil }
+  obj := send_id(cls, sel("alloc"))
+  if obj == nil { return nil }
+  return send_id(obj, sel("init"))
+}
+
+// Creates a retained NSString from a UTF-8 Dyn slice without NUL-copying.
+pub fn nsstring(text: []const u8) Id {
+  cls := get_class("NSString")
+  if cls == nil { return nil }
+  obj := send_id(cls, sel("alloc"))
+  if obj == nil { return nil }
+  // NSUTF8StringEncoding == 4
+  ptr: *const u8 = nil
+  if text.len > 0 {
+    ptr = &text[0]
+  }
+  f := #cast(fn(Id, Sel, *const u8, usize, usize) Id, msg_send_ptr())
+  return f(obj, sel("initWithBytes:length:encoding:"), ptr, text.len, 4)
+}

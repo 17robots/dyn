@@ -1,0 +1,43 @@
+#target(kernel: browser)
+// Browser WebSocket client over std/browser handles and listeners.
+// Listeners receive events with "kind" ("open", "message", "error", "close"),
+// "data" (UTF-8 message text), and "code" (close status code).
+
+use browser "std/browser"
+
+extern fn ws_connect_native "browser_ws_connect"(url: usize, url_size: usize, slot: u32) u32
+extern fn ws_send_text_native "browser_ws_send_text"(handle: u32, data: usize, size: usize) u32
+extern fn ws_send_bytes_native "browser_ws_send_bytes"(handle: u32, data: usize, size: usize) u32
+extern fn ws_close_native "browser_ws_close"(handle: u32, code: u32, reason: usize, reason_size: usize)
+extern fn ws_state_native "browser_ws_state"(handle: u32) u32
+
+pub const STATE_CONNECTING: u32 = 0
+pub const STATE_OPEN: u32 = 1
+pub const STATE_CLOSING: u32 = 2
+pub const STATE_CLOSED: u32 = 3
+
+pub struct Socket {
+  handle: u32,
+}
+
+pub fn connect(url: []const u8, listener: browser.Listener) Socket!browser.BrowserErr {
+  h := ws_connect_native(browser.address(url), url.len, listener.slot)
+  if h == 0 { fail .Failed }
+  return Socket{ handle: h }
+}
+
+pub fn send_text(sock: Socket, text: []const u8) !browser.BrowserErr {
+  if ws_send_text_native(sock.handle, browser.address(text), text.len) == 0 { fail .Failed }
+}
+
+pub fn send_bytes(sock: Socket, data: []const u8) !browser.BrowserErr {
+  if ws_send_bytes_native(sock.handle, browser.address(data), data.len) == 0 { fail .Failed }
+}
+
+pub fn state(sock: Socket) u32 {
+  return ws_state_native(sock.handle)
+}
+
+pub fn close(sock: Socket, code: u32, reason: []const u8) {
+  ws_close_native(sock.handle, code, browser.address(reason), reason.len)
+}

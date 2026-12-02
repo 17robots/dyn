@@ -1,0 +1,97 @@
+#target(kernel: browser)
+// WebGL2 bindings over std/browser handles: context creation, shaders, programs,
+// vertex buffers, uniforms, clear/viewport, and drawArrays.
+
+use browser "std/browser"
+use dom "std/browser/dom"
+
+extern fn gl_context_native "browser_gl_context"(element: u32) u32
+extern fn gl_viewport_native "browser_gl_viewport"(gl: u32, x: i32, y: i32, width: i32, height: i32)
+extern fn gl_clear_color_native "browser_gl_clear_color"(gl: u32, r: f32, g: f32, b: f32, a: f32)
+extern fn gl_clear_native "browser_gl_clear"(gl: u32, mask: u32)
+extern fn gl_create_shader_native "browser_gl_create_shader"(gl: u32, kind: u32, src: usize, src_size: usize) u32
+extern fn gl_create_program_native "browser_gl_create_program"(gl: u32, vert: u32, frag: u32) u32
+extern fn gl_use_program_native "browser_gl_use_program"(gl: u32, program: u32)
+extern fn gl_create_buffer_native "browser_gl_create_buffer"(gl: u32, target: u32, data: usize, size: usize, usage: u32) u32
+extern fn gl_vertex_attrib_native "browser_gl_vertex_attrib"(gl: u32, program: u32, name: usize, name_size: usize, size: i32, stride: i32, offset: i32)
+extern fn gl_uniform_1f_native "browser_gl_uniform_1f"(gl: u32, program: u32, name: usize, name_size: usize, v: f32)
+extern fn gl_draw_arrays_native "browser_gl_draw_arrays"(gl: u32, mode: u32, first: i32, count: i32)
+
+pub const COLOR_BUFFER_BIT: u32 = 0x4000
+pub const DEPTH_BUFFER_BIT: u32 = 0x0100
+pub const VERTEX_SHADER: u32 = 0x8B31
+pub const FRAGMENT_SHADER: u32 = 0x8B30
+pub const ARRAY_BUFFER: u32 = 0x8892
+pub const STATIC_DRAW: u32 = 0x88E4
+pub const DYNAMIC_DRAW: u32 = 0x88E8
+pub const TRIANGLES: u32 = 0x0004
+pub const LINES: u32 = 0x0001
+pub const POINTS: u32 = 0x0000
+
+pub struct Context {
+  handle: u32,
+}
+
+pub struct Shader {
+  handle: u32,
+}
+
+pub struct Program {
+  handle: u32,
+}
+
+pub struct Buffer {
+  handle: u32,
+}
+
+pub fn context(canvas: dom.Element) Context!browser.BrowserErr {
+  h := gl_context_native(canvas.handle)
+  if h == 0 { fail .Failed }
+  return Context{ handle: h }
+}
+
+pub fn viewport(gl: Context, x: i32, y: i32, width: i32, height: i32) {
+  gl_viewport_native(gl.handle, x, y, width, height)
+}
+
+pub fn clear_color(gl: Context, r: f32, g: f32, b: f32, a: f32) {
+  gl_clear_color_native(gl.handle, r, g, b, a)
+}
+
+pub fn clear(gl: Context, mask: u32) {
+  gl_clear_native(gl.handle, mask)
+}
+
+pub fn compile_shader(gl: Context, kind: u32, source: []const u8) Shader!browser.BrowserErr {
+  h := gl_create_shader_native(gl.handle, kind, browser.address(source), source.len)
+  if h == 0 { fail .Failed }
+  return Shader{ handle: h }
+}
+
+pub fn link_program(gl: Context, vert: Shader, frag: Shader) Program!browser.BrowserErr {
+  h := gl_create_program_native(gl.handle, vert.handle, frag.handle)
+  if h == 0 { fail .Failed }
+  return Program{ handle: h }
+}
+
+pub fn use_program(gl: Context, program: Program) {
+  gl_use_program_native(gl.handle, program.handle)
+}
+
+pub fn create_buffer(gl: Context, target: u32, data: []const u8, usage: u32) Buffer!browser.BrowserErr {
+  h := gl_create_buffer_native(gl.handle, target, browser.address(data), data.len, usage)
+  if h == 0 { fail .Failed }
+  return Buffer{ handle: h }
+}
+
+pub fn vertex_attrib_f32(gl: Context, program: Program, name: []const u8, components: i32, stride: i32, offset: i32) {
+  gl_vertex_attrib_native(gl.handle, program.handle, browser.address(name), name.len, components, stride, offset)
+}
+
+pub fn uniform_1f(gl: Context, program: Program, name: []const u8, value: f32) {
+  gl_uniform_1f_native(gl.handle, program.handle, browser.address(name), name.len, value)
+}
+
+pub fn draw_arrays(gl: Context, mode: u32, first: i32, count: i32) {
+  gl_draw_arrays_native(gl.handle, mode, first, count)
+}

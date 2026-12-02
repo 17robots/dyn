@@ -185,6 +185,8 @@ typedef struct {
   unsigned *fn_symbol, *fn_index, *fn_type, *global_symbol, *string_symbol;
   unsigned stack_symbol, stack_low_symbol, init_symbol, guard_symbol,
       init_index;
+  unsigned browser_console_fn, browser_console_sym;
+  bool has_browser_console;
   WB body, localtypes;
   size_t temp_cursor;
   WRs relocs, bodyrelocs;
@@ -1643,7 +1645,21 @@ static void statement(WG *g, const DynIrStmt *s) {
     break;
   }
   case DYN_STMT_PANIC:
-    (void)expr(g, s->expression);
+    v = expr(g, s->expression);
+    if (g->has_browser_console && s->expression < g->ir->expression_count &&
+        wsl(g->ir->expressions[s->expression].type)) {
+      icon(g, 2, 0x7f);
+      get(g, v);
+      op(g, 0x28);
+      wu(&g->body, 2);
+      wu(&g->body, 0);
+      get(g, v);
+      op(g, 0x28);
+      wu(&g->body, 2);
+      wu(&g->body, 4);
+      op(g, 0x10);
+      reloc(g, 0, g->browser_console_sym, 0);
+    }
     defers(g, 0);
     op(g, 0);
     break;
@@ -2054,15 +2070,30 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
   if (!g.fn_symbol || !g.fn_index || !g.fn_type || !g.captured || !g.defers ||
       !g.loops)
     allocation_failure();
+  bool browser = !strcmp(dyn_context_target(&source->context)->kernel, "browser");
   unsigned imported = 0, defined = 0;
+  size_t existing_browser_console = nf;
+  bool need_synth_browser_console = false;
   for (size_t i = 0; i < nf; i++) {
     const DynIrFunction *f = &ir->functions[i];
     if (!wasm_function_live(ir, i))
       continue;
-    if (f->foreign)
+    if (f->foreign) {
       g.fn_index[i] = imported++;
-    else
+      if (browser && f->link_name && !strcmp(f->link_name, "browser_console_write"))
+        existing_browser_console = i;
+    } else
       defined++;
+  }
+  if (browser && existing_browser_console == nf) {
+    for (size_t i = 0; i < ir->statement_count; i++) {
+      if (ir->statements[i].kind == DYN_STMT_PANIC) {
+        need_synth_browser_console = true;
+        break;
+      }
+    }
+    if (need_synth_browser_console)
+      g.browser_console_fn = imported++;
   }
   unsigned next = imported;
   for (size_t i = 0; i < nf; i++) {
@@ -2090,7 +2121,6 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
     free(args);
     /* A browser app's main is exported as "main" for its JavaScript glue
        to call after dyn_initialize; WASI's _start calls __original_main. */
-    bool browser = !strcmp(dyn_context_target(&source->context)->kernel, "browser");
     const char *name =
         f->is_main     ? (browser ? "main" : "__original_main")
         : (f->foreign || f->exported) && f->link_name ? f->link_name
@@ -2109,9 +2139,25 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
       wb(&g.imports, 0);
       wu(&g.imports, g.fn_type[i]);
       g.import_count++;
+      if (i == existing_browser_console) {
+        g.has_browser_console = true;
+        g.browser_console_fn = g.fn_index[i];
+        g.browser_console_sym = g.fn_symbol[i];
+      }
     }
     if (exp)
       exportfn(&g, name, g.fn_index[i]);
+  }
+  if (need_synth_browser_console) {
+    DynType cargs[3] = {DYN_TYPE_U32, DYN_TYPE_USIZE, DYN_TYPE_USIZE};
+    unsigned csig = signature(&g, DYN_TYPE_VOID, cargs, 3);
+    g.browser_console_sym = symbol(&g, "browser_console_write", 0, 0x10, g.browser_console_fn, 0, 0);
+    g.has_browser_console = true;
+    wstr(&g.imports, "env");
+    wstr(&g.imports, "browser_console_write");
+    wb(&g.imports, 0);
+    wu(&g.imports, csig);
+    g.import_count++;
   }
   unsigned init_type = signature(&g, DYN_TYPE_VOID, NULL, 0);
   g.init_symbol = symbol(&g, "dyn_initialize", 0, 0x20, g.init_index, 0, 0);
@@ -2308,6 +2354,10 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
                        "close\nwasi_args_sizes_get\nwasi_args_get\nwasi_path_"
                        "open\nwasi_random_get\nwasi_clock_time_get\n";
     wn(&allowed, wasi, strlen(wasi));
+  }
+  if (need_synth_browser_console) {
+    const char *bcw = "browser_console_write\n";
+    wn(&allowed, bcw, strlen(bcw));
   }
   for (size_t i = 0; i < nf; i++)
     if (ir->functions[i].foreign) {

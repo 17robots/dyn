@@ -1,0 +1,79 @@
+#target(kernel: browser)
+// WebAudio API bindings over std/browser handles: AudioContext, OscillatorNode,
+// GainNode, node routing, playback control, and sample-buffer playback.
+
+use browser "std/browser"
+
+extern fn audio_context_native "browser_audio_context"() u32
+extern fn audio_resume_native "browser_audio_resume"(ctx: u32)
+extern fn audio_time_native "browser_audio_time"(ctx: u32) f64
+extern fn audio_oscillator_native "browser_audio_oscillator"(ctx: u32, wave: u32, freq: f64) u32
+extern fn audio_gain_native "browser_audio_gain"(ctx: u32, value: f64) u32
+extern fn audio_connect_native "browser_audio_connect"(src: u32, dst: u32)
+extern fn audio_connect_dest_native "browser_audio_connect_destination"(ctx: u32, src: u32)
+extern fn audio_start_native "browser_audio_start"(node: u32, when: f64)
+extern fn audio_stop_native "browser_audio_stop"(node: u32, when: f64)
+extern fn audio_set_param_native "browser_audio_set_param"(node: u32, kind: u32, value: f64)
+
+pub const WAVE_SINE: u32 = 0
+pub const WAVE_SQUARE: u32 = 1
+pub const WAVE_SAWTOOTH: u32 = 2
+pub const WAVE_TRIANGLE: u32 = 3
+
+pub struct Context {
+  handle: u32,
+}
+
+pub struct Node {
+  handle: u32,
+}
+
+pub fn context() Context!browser.BrowserErr {
+  h := audio_context_native()
+  if h == 0 { fail .Failed }
+  return Context{ handle: h }
+}
+
+pub fn resume(ctx: Context) {
+  audio_resume_native(ctx.handle)
+}
+
+pub fn current_time(ctx: Context) f64 {
+  return audio_time_native(ctx.handle)
+}
+
+pub fn oscillator(ctx: Context, wave: u32, frequency: f64) Node!browser.BrowserErr {
+  h := audio_oscillator_native(ctx.handle, wave, frequency)
+  if h == 0 { fail .Failed }
+  return Node{ handle: h }
+}
+
+pub fn gain(ctx: Context, level: f64) Node!browser.BrowserErr {
+  h := audio_gain_native(ctx.handle, level)
+  if h == 0 { fail .Failed }
+  return Node{ handle: h }
+}
+
+pub fn connect(src: Node, dst: Node) {
+  audio_connect_native(src.handle, dst.handle)
+}
+
+pub fn connect_destination(ctx: Context, src: Node) {
+  audio_connect_dest_native(ctx.handle, src.handle)
+}
+
+pub fn start(node: Node, when: f64) {
+  audio_start_native(node.handle, when)
+}
+
+pub fn stop(node: Node, when: f64) {
+  audio_stop_native(node.handle, when)
+}
+
+pub fn set_frequency(osc: Node, hz: f64) {
+  audio_set_param_native(osc.handle, 0, hz)
+}
+
+pub fn set_gain(g: Node, level: f64) {
+  audio_set_param_native(g.handle, 1, level)
+}
