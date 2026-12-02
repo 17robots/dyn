@@ -91,8 +91,8 @@ fn main() {
 
   // 2. Multi-block sub-arena returns all its blocks; sibling sub-arenas stay isolated.
   big := mem.sub_arena(parent, 0)
-  _ = mem.push_bytes(big, 64 * mem.KiB)
-  _ = mem.push_bytes(big, 32 * mem.KiB)
+  _ = mem.push_bytes(big, 48 * mem.KiB)
+  _ = mem.push_bytes(big, 48 * mem.KiB)
   mem.arena_release(big)
   used_after_big := mem.arena_used(parent)
   sib_a := mem.sub_arena(parent, 0)
@@ -146,6 +146,23 @@ fn main() {
     w[0] = 123
     mem.arena_release(chunk)
   }
+
+  // 6. Varying oversized pushes (> 64 KiB) round to power-of-two size classes
+  //    and reuse the same recycled block without growing parent.
+  large_parent := mem.arena_alloc(0)
+  defer mem.arena_release(large_parent)
+  large_first := mem.sub_arena(large_parent, 0)
+  _ = mem.push_bytes(large_first, 70 * mem.KiB)
+  mem.arena_release(large_first)
+  used_after_large := mem.arena_used(large_parent)
+  for step in 0..20 {
+    varying := mem.sub_arena(large_parent, 0)
+    buf := mem.push_bytes(varying, 70 * mem.KiB + #cast(usize, step) * 2048 + 13)
+    buf[0] = 1
+    buf[buf.len - 1] = 2
+    mem.arena_release(varying)
+  }
+  expect(mem.arena_used(large_parent) == used_after_large)
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-std-memory-') as temporary:

@@ -647,6 +647,48 @@ fn zero_pushed(block: *const Arena, memory: *u8, size: usize, prior: usize) {
   zero_bytes_fast(#slice(memory, count))
 }
 
+// Picks the next block size for an arena growth of at least need bytes.
+// Custom sources (such as mem.within / mem.sub_arena) round oversized blocks
+// up to power-of-two multiples of block_size so varying large pushes share a
+// small set of recycled size classes instead of stranding exact-size blocks.
+fn grow_wanted(source: *const Source, need: usize, backing: usize) usize {
+  maximum := #max(usize)
+  wanted := source.block_size
+  if wanted == 0 {
+    wanted = DefaultBlock
+  }
+  if wanted < need {
+    if source.take != nil && wanted > 0 {
+      for wanted < need && wanted <= maximum / 2 {
+        wanted *= 2
+      }
+    }
+    if wanted < need {
+      wanted = need
+    }
+  }
+  if source.limit != 0 && wanted > source.limit - backing {
+    wanted = source.limit - backing
+  }
+  if wanted > maximum - backing {
+    wanted = need
+  }
+  return wanted
+}
+
+// Acquires a growth block of wanted bytes, falling back to exact need when a
+// rounded custom-source request does not fit in a tight backing buffer.
+fn try_grow_block(source: *const Source, wanted: usize, need: usize, base: usize) *Arena!AllocErr {
+  if source.take != nil && wanted > need {
+    block := try_new_block(source, wanted, base) catch err {
+      if err != .OutOfMemory { fail err }
+      return try try_new_block(source, need, base)
+    }
+    return block
+  }
+  return try try_new_block(source, wanted, base)
+}
+
 // Adds a block large enough for size bytes at alignment. Panics when the
 // arena cannot grow.
 fn arena_grow(arena: *Arena, size: usize, alignment: usize) {
@@ -663,26 +705,24 @@ fn arena_grow(arena: *Arena, size: usize, alignment: usize) {
   if size > maximum - overhead {
     #panic("arena size overflow")
   }
-  wanted := arena.source.block_size
-  if wanted == 0 {
-    wanted = DefaultBlock
-  }
-  if wanted < size + overhead {
-    wanted = size + overhead
-  }
+  need := size + overhead
   limit := arena.source.limit
-  if limit != 0 {
-    if arena.backing >= limit || limit - arena.backing < size + overhead {
-      #panic("arena exhausted: it reached its limit")
-    }
-    if wanted > limit - arena.backing {
-      wanted = limit - arena.backing
-    }
+  if limit != 0 && (arena.backing >= limit || limit - arena.backing < need) {
+    #panic("arena exhausted: it reached its limit")
   }
-  if wanted > maximum - arena.backing {
+  if need > maximum - arena.backing {
     #panic("arena size overflow")
   }
-  block := new_block(&arena.source, wanted, arena_mark(arena) - header_size())
+  wanted := grow_wanted(&arena.source, need, arena.backing)
+  block := try_grow_block(&arena.source, wanted, need, arena_mark(arena) - header_size()) catch err {
+    if err == .InvalidAlignment {
+      #panic("arena source block is not 16-byte aligned")
+    }
+    if arena.source.take == nil {
+      #panic("cannot reserve arena memory")
+    }
+    #panic("arena exhausted: its source has no more memory")
+  }
   block.previous = arena.current
   arena.current = block
   arena.backing += block.data.len
@@ -846,22 +886,12 @@ fn try_arena_grow(arena: *Arena, size: usize, alignment: usize) !AllocErr {
     overhead += alignment - 16
   }
   if size > maximum - overhead { fail .Overflow }
-  wanted := arena.source.block_size
-  if wanted == 0 {
-    wanted = DefaultBlock
-  }
-  if wanted < size + overhead {
-    wanted = size + overhead
-  }
+  need := size + overhead
   limit := arena.source.limit
-  if limit != 0 {
-    if arena.backing >= limit || limit - arena.backing < size + overhead { fail .OutOfMemory }
-    if wanted > limit - arena.backing {
-      wanted = limit - arena.backing
-    }
-  }
-  if wanted > maximum - arena.backing { fail .Overflow }
-  block := try try_new_block(&arena.source, wanted, arena_mark(arena) - header_size())
+  if limit != 0 && (arena.backing >= limit || limit - arena.backing < need) { fail .OutOfMemory }
+  if need > maximum - arena.backing { fail .Overflow }
+  wanted := grow_wanted(&arena.source, need, arena.backing)
+  block := try try_grow_block(&arena.source, wanted, need, arena_mark(arena) - header_size())
   block.previous = arena.current
   arena.current = block
   arena.backing += block.data.len
