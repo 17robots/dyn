@@ -12,10 +12,28 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
-## Unreleased
+## 0.1.0-preview.56
 
 ### Language & Compiler
 
+- **Low-level layout & systems primitives:** Added `union` types (including
+  untagged C-compatible unions), `align(N)` struct and field alignment,
+  `packed struct` with explicit bitfield widths (`field: u8:3`), native
+  `i128` / `u128` and IEEE-754 `f16` scalar types, `thread_local` globals
+  (ELF TLS, Mach-O TLV, Windows PE `.tls`, and bare-metal), and raised
+  `MAX_AGGREGATE` to 64 MiB.
+- **Portable SIMD & hardware acceleration:** Added 128-bit and 256-bit SIMD
+  vector types (`f32x4`, `f64x2`, `i32x4`, `u8x16`, `f32x8`, `f64x4`, `i32x8`,
+  `u8x32`, etc.) with `core/simd` (`#fma`, `#sqrt`, `abs`, `min`/`max`/`clamp`,
+  `cmp_*`, `movemask_*`, `any`/`all`, `select_*`, `shuffle_*`/`swizzle_*`,
+  `hmin`/`hmax`), native lowering across x86-64 SSE/AVX2, AArch64 NEON &
+  AES/SHA2 crypto extensions, RISC-V RVV 1.0 (33 vector instructions), and
+  Wasm32 SIMD128 (all verified byte-for-byte against `llvm-mc`).
+- **Windows PDB debugging symbols:** Native PE/COFF linker (`src/link_coff.c`,
+  `src/backend/coff.inc`) now emits full CodeView PDB sidecars (`/names`, TPI
+  procedure types, DBI module streams, `S_COMPILE3`, `S_GPROC32`, C13
+  source/line tables, section contributions, and PE section headers), verified
+  with `llvm-pdbutil`.
 - **Enum matching ergonomics:** Unit variants and wildcards on payload enums
   support `==`/`!=` (`tok == .Eof`, `tok == .Number(_)`); `if`/`else if`/`for`
   support inline payload binding (`if tok == .Name(name) && name.len > 0 { ... }`
@@ -25,15 +43,32 @@ servers so they pick up the new `dyn`.
 - **Transparent `str` alias:** `str` is a transparent alias for `[]const u8`.
 - **Format specifiers:** Added `{X}` (uppercase hex) and width/zero-pad/precision
   specifiers (`{:[0][width][.prec][x|X]}`) in `core/fmt`.
-- **Soundness fixes:** Tightened field-mutation tracking on `const` pointers,
-  non-exhaustive `case` / `switch` diagnostics, `nocopy` alias checking, and
-  32-bit `u64` index width enforcement.
+- **Tooling & docs:** Added `tools/dyn-bind.py` C header binding generator,
+  Book Chapter 14 (*Low-Level Systems, SIMD, and Concurrency*), regenerated
+  `docs/guide/std-index.md` (`3,564` declarations) and `src/guide.inc`.
+- **Soundness & SSA fixes:** Fixed SSA prologue ordering for over-aligned
+  (`align > 16`) locals so incoming vector arguments are preserved at `-O2`;
+  tightened field-mutation tracking on `const` pointers, non-exhaustive `case`
+  diagnostics, `nocopy` alias checking, and 32-bit `u64` index width enforcement.
 - **DCF 0.3 vendor update:** Updated `vendor/dcf/dcf.h` to DCF 0.3.0 and
   migrated `boards/board.schema.dcf`, `docs/guide/dyn.schema.dcf`, and
   `docs/guide/dyn.lock.schema.dcf` (required-by-default with `?`, `map { TYPE }`).
 
 ### Standard Library
 
+- **Work-stealing fiber pool (`std/fiber/pool`):** Added cache-line padded
+  (`align(64)`) Chase-Lev lock-free work-stealing fiber scheduler
+  (`pool_start`, `pool_submit`, `pool_yield`, `pool_wait_idle`, `pool_steals`,
+  `pool_completed`, `pool_shutdown`) across Linux, macOS, and Windows.
+- **Pure-Dyn cryptography & TLS 1.3 (`core/crypto/rsa`, `core/crypto/p384`, `std/net/tls13`):**
+  Pure-Dyn RSA, NIST P-384 (`ecdsa_secp384r1_sha384`), and RFC 8446 TLS 1.3
+  client with `NewSessionTicket` and bidirectional `KeyUpdate`, verified live
+  against OpenSSL 3.
+- **Pure-Dyn database drivers (`std/db/postgres`, `std/db/redis`):**
+  PostgreSQL wire protocol with `SSLRequest` → TLS 1.3, SCRAM-SHA-256, binary
+  parameters, connection pooling, prepared statements, transactions/savepoints,
+  and `COPY IN`/`COPY OUT`; Redis RESP client with TLS 1.3, pipelining,
+  Pub/Sub, and Streams.
 - **Pure 3-layer split (`core/` → `heap/` → `std/`):** Moved allocation-free
   and OS-free modules (`io`, `fmt`, `bufio`, `log`, `html`, `encoding/csv`,
   `archive/tar`, `bytes.glob_match`) to `core/`; introduced `std/console` for
