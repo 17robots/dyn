@@ -28,7 +28,7 @@ struct Lexicon {
 
 // Words the parser tests only to reject them with a better message, and the
 // wildcard pattern: none of them is a keyword.
-const NotKeywords: [3][]const u8 = ["_", "import", "package"]
+const NotKeywords: [4][]const u8 = ["_", "import", "is", "package"]
 
 fn listed(words: []const []const u8, word: []const u8) bool {
   for candidate in words {

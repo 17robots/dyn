@@ -38,7 +38,7 @@ def extract_lexicon(root=ROOT):
     combined = parser_c + parser_source
     keywords = sorted(
         set(re.findall(r'(?:is|take|expect)\(p, "([a-z_]+)"', combined))
-        - {'_', 'import', 'package'}
+        - {'_', 'import', 'is', 'package'}
     )
     primitive_block = parser_c.split('static bool primitive(Parser *p) {\n', 1)[1].split('};', 1)[0]
     primitive_types = sorted(set(re.findall(r'"(\w+)"', primitive_block)))

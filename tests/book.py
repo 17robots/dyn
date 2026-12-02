@@ -111,7 +111,7 @@ class Page(html.parser.HTMLParser):
 def lexicon():
     """The highlighter's word counts, read from the compiler the way docs/site/highlight.dyn reads them."""
     parser = (ROOT / 'src/parser.c').read_text() + (ROOT / 'src/parser_source.inc').read_text()
-    keywords = set(re.findall(r'(?:is|take|expect)\(p, "([a-z_]+)"', parser)) - {'_', 'import', 'package'}
+    keywords = set(re.findall(r'(?:is|take|expect)\(p, "([a-z_]+)"', parser)) - {'_', 'import', 'is', 'package'}
     primitive = (ROOT / 'src/parser.c').read_text().split('static bool primitive(Parser *p) {\n', 1)[1].split('};', 1)[0]
     types = re.findall(r'"(\w+)"', primitive)
     builtins = re.findall(r'^  \{"(#[a-z_]+)"', (ROOT / 'src/builtins.inc').read_text(), re.M)
