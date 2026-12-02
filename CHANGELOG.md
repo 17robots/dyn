@@ -12,6 +12,18 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.58
+
+### Standard Library
+
+- **Power-of-two size classes for oversized sub-arena blocks (`heap/mem`):**
+  `arena_grow` and `try_arena_grow` now round oversized growth blocks (`> 64 KiB`)
+  on custom sources (`mem.within` / `mem.sub_arena`) up to power-of-two multiples
+  of `block_size` (clamped to `source.limit`, with fallback to exact `need` for
+  tight backing buffers). Repeated variable-size pushes above `64 KiB` now reuse
+  the same recycled block instead of stranding exact-size blocks on
+  `parent.recycled_blocks`.
+
 ## 0.1.0-preview.57
 
 ### Standard Library

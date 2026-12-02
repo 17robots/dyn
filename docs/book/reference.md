@@ -4,12 +4,9 @@ Generated automatically by `tools/sync-book.py` from this commit's compiler,
 standard library and `CHANGELOG.md`. Every list and sample output below is
 verified by `tests/book.py`.
 
-## Release 0.1.0-preview.57
+## Release 0.1.0-preview.58
 
-- **Recyclable sub-arenas (`heap/mem.sub_arena`, `mem.within`):** Added `mem.sub_arena(parent, limit)` and block recycling on `mem.within` via an intrusive `recycled_blocks` free list on `mem.Arena` (`ArenaHeader` increases from `144` to `160` bytes, `ArenaBufferOverhead` to `175`).
-- **Lazy per-slot pool arenas (`heap/container/pool.arena`):** Added `pool.arena(&pool, handle)` to lazily attach a `mem.sub_arena` to any live pool slot, unifying `pool.Pool<T>` handles with the standard `*mem.Arena` allocator used across `heap/` and `std/`.
-- **Automated Book sync and release gating:** Added `tools/book_surface.py`, `tools/sync-book.py`, `tools/book-drift.py`, `tools/book-auto-author.py`, and `just sync-book`/`book-drift`/`book-check`/`release-book` recipes.
-- **Book and guide fixes:** Fixed Preview 56 drift across Chapters 01, 02, 04, 05, 06, 07, 10, 13 and 14, `docs/guide/{brief,collections,costs,memory,memory-patterns,std}.md`, `examples/01-life`, `examples/tour`, and regenerated `src/guide.inc` and `docs/guide/std-index.md`.
+- **Power-of-two size classes for oversized sub-arena blocks (`heap/mem`):** `arena_grow` and `try_arena_grow` now round oversized growth blocks (`> 64 KiB`) on custom sources (`mem.within` / `mem.sub_arena`) up to power-of-two multiples of `block_size` (clamped to `source.limit`, with fallback to exact `need` for tight backing buffers).
 
 ## Language lexicon
 
