@@ -26,14 +26,19 @@ def compiler():
 
 def build(output):
     output = Path(output).resolve()
+    dyn = compiler()
     with tempfile.TemporaryDirectory(prefix='dyn-site-') as temporary:
-        generator = Path(temporary) / 'site'
-        subprocess.run([compiler(), 'build', str(ROOT / 'docs/site'), '--release', '--quiet',
+        temp = Path(temporary)
+        extra = temp / 'extra'
+        subprocess.run([sys.executable, str(ROOT / 'tools/site_api.py'), str(extra), dyn],
+                       check=True, cwd=ROOT)
+        generator = temp / 'site'
+        subprocess.run([dyn, 'build', str(ROOT / 'docs/site'), '--release', '--quiet',
                         '--output', str(generator)], check=True)
         if output.exists():
             shutil.rmtree(output)
         output.mkdir(parents=True)
-        subprocess.run([str(generator), str(ROOT), str(output)], check=True)
+        subprocess.run([str(generator), str(ROOT), str(output), str(extra)], check=True)
     return output
 
 

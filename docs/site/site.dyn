@@ -10,13 +10,16 @@ use "heap/strings"
 const Repository: []const u8 = "https://github.com/17robots/dyn"
 
 struct Page {
-  source: []const u8,    // from the repository root: "docs/guide/language.md"
-  output: []const u8,    // from the site root: "guide/language.html"
+  base: []const u8,      // directory containing source (site.root or site.extra)
+  source: []const u8,    // relative path: "docs/guide/language.md" or "api/vendor/sqlite.md"
+  output: []const u8,    // from the site root: "guide/language.html" or "api/vendor/sqlite.html"
   group: []const u8,     // the navigation group it is listed under
   label: []const u8,     // its name in the navigation
   title: []const u8,     // its first line, as plain text
   chapter: usize,        // a Book chapter's number, or 0
   book: bool,            // written in the Book's text format, not Markdown
+  generated: bool,       // generated API/vendor page from site_api.py
+  collapsible: bool,     // collapsed by default in sidebar unless active
 }
 
 // One search result: a page, or a section of one.
@@ -29,6 +32,7 @@ struct Entry {
 
 struct Site {
   root: []const u8,
+  extra: []const u8,
   output: []const u8,
   pages: []Page,
   lexicon: Lexicon,
@@ -68,8 +72,12 @@ fn root_prefix(arena: *mem.Arena, output: []const u8) []const u8 {
   return strings.join(arena, parts.items, "")
 }
 
-// Where a page from the repository lands on the site.
+// Where a page from the repository (or generated API tree) lands on the site.
 fn output_path(arena: *mem.Arena, source: []const u8) []const u8 {
+  if bytes.starts_with(source, "api/") {
+    ext := path.extension(source)
+    return strings.format(arena, "{}.html", source[..source.len - ext.len])
+  }
   directory := path.dirname(source)
   name := path.basename(source)
   stem := name[..name.len - path.extension(name).len]

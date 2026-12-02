@@ -130,9 +130,14 @@ def check_site(site, report):
             problems.append(f'docs/site/nav.txt does not list {path.relative_to(ROOT)}')
     for name in ('index.html', 'search.json', 'site.css', 'site.js', 'favicon.svg', 'book/01-start.html',
                  'book/index.html', 'book/reference.html', 'guide/index.html', 'guide/language.html',
-                 'guide/std-index.html'):
+                 'guide/std-index.html', 'api/index.html', 'api/core.html', 'api/heap.html',
+                 'api/std.html', 'api/vendor.html', 'api/vendor/sqlite.html', 'api/heap/encoding/json.html'):
         if not (site / name).is_file():
             problems.append(f'site: no {name}')
+    site_api = load_tool('site_api')
+    by_layer = site_api.discover_modules()
+    expected_modules = [mod for mods in by_layer.values() for mod in mods]
+    expected_api_pages = 1 + len(site_api.LAYERS) + len(expected_modules)
     pages = {}
     for path in sorted(site.rglob('*.html')):
         is_book_chapter = path.parent.name == 'book' and re.match(r'^\d\d-', path.name) is not None
@@ -142,8 +147,16 @@ def check_site(site, report):
         if page.open:
             page.errors.append(f'unclosed {page.open[-1]}')
         pages[path] = page
-    if len(pages) != len(listed) + 1:
-        problems.append(f'site: {len(pages)} pages for {len(listed)} listed and the home page')
+    if len(pages) != len(listed) + expected_api_pages + 1:
+        problems.append(
+            f'site: {len(pages)} pages for {len(listed)} listed, {expected_api_pages} API pages and the home page'
+        )
+    for mod in expected_modules:
+        mod_html = site / 'api' / f'{mod}.html'
+        if not mod_html.is_file():
+            problems.append(f'site: missing API page for {mod}')
+        elif '<div class="code" data-lang="dyn">' not in mod_html.read_text():
+            problems.append(f'site: api/{mod}.html is missing a highlighted Dyn example')
     for path, page in pages.items():
         name = path.relative_to(site)
         problems += [f'{name}: {error}' for error in page.errors]
@@ -173,7 +186,7 @@ def check_site(site, report):
         if target not in pages or (anchor and anchor not in pages[target].ids):
             problems.append(f'search.json: {url}#{anchor} ({title}) does not exist')
     for wanted in ('Dyn language reference', 'Chapter 05: Arenas and lifetimes', 'Current release and compiler surface',
-                   'core/bytes.find', 'heap/container/map.Map'):
+                   'core/bytes.find', 'heap/container/map.Map', 'API & Vendor Reference', 'vendor/sqlite'):
         if wanted not in titles:
             problems.append(f'search.json: no entry {wanted!r}')
     # Highlighting reads the compiler's lists: a keyword, a primitive type and
@@ -253,7 +266,16 @@ with tempfile.TemporaryDirectory(prefix='dyn-book-') as temporary:
     if drift.returncode:
         failures.append(f'book-drift:\n{drift.stdout}{drift.stderr}')
 
-    # The site: docs/site over the repository.
+    # The site: docs/site over the repository, plus type-checking curated API examples.
+    site_api = load_tool('site_api')
+    for mod_name, ex_code in site_api.CURATED_EXAMPLES.items():
+        ex_dir = Path(temporary) / ('api-ex-' + mod_name.replace('/', '_'))
+        ex_dir.mkdir()
+        (ex_dir / 'main.dyn').write_text(ex_code.strip() + '\n')
+        checked = run([DYN, 'check', str(ex_dir)])
+        if checked.returncode:
+            failures.append(f'tools/site_api.py CURATED_EXAMPLES[{mod_name!r}]:\n{checked.stdout}{checked.stderr}')
+
     site = Path(temporary) / 'site'
     built = subprocess.run([sys.executable, str(ROOT / 'docs/site/build.py'), str(site)], capture_output=True,
                            text=True, timeout=300, env=ENV)
@@ -272,7 +294,8 @@ assert set(re.findall(r'^  (\w+):', trigger, re.M)) == {'push', 'release', 'work
 assert re.search(r'^    branches: \[main\]$', trigger, re.M) and 'pull_request' not in trigger, trigger
 assert not (ROOT / 'docs/book/build.py').exists(), 'docs/site/build.py builds the site'
 for path in ('docs/book/**', 'docs/guide/**', 'docs/site/**', 'docs/README.md', 'src/builtins.inc', 'src/parser.c',
-             'src/parser_source.inc', 'src/target.c', 'core/**', 'heap/**', 'std/**'):
+             'src/parser_source.inc', 'src/target.c', 'core/**', 'heap/**', 'std/**', 'vendor/**',
+             'tools/site_api.py'):
     assert f"      - '{path}'" in trigger, f'.github/workflows/book.yml: no trigger on {path}'
 for step in ('python3 tools/build.py all dyn-release', 'python3 tests/book.py', 'python3 docs/site/build.py build/site',
              'actions/upload-pages-artifact@', 'path: build/site', 'actions/deploy-pages@', 'pages: write',

@@ -28,6 +28,50 @@
   var current = doc.querySelector(".sidebar [aria-current]");
   if (current) current.scrollIntoView({ block: "center" });
 
+  // Sidebar quick filter: matches whitespace-separated words against the group
+  // title and each item label, opening matching groups and restoring defaults
+  // when cleared.
+  var sideFilter = doc.getElementById("dyn-side-filter");
+  if (sideFilter) {
+    var groups = Array.prototype.slice.call(doc.querySelectorAll(".sidebar .nav-group"));
+    var applyFilter = function () {
+      var query = sideFilter.value.trim().toLowerCase();
+      var words = query ? query.split(/\s+/) : [];
+      groups.forEach(function (group) {
+        var titleEl = group.querySelector("summary span");
+        var groupName = titleEl ? titleEl.textContent.toLowerCase() : "";
+        var items = group.querySelectorAll("li");
+        var matches = 0;
+        items.forEach(function (li) {
+          if (!words.length) {
+            li.hidden = false;
+            matches += 1;
+            return;
+          }
+          var hay = groupName + " " + li.textContent.toLowerCase();
+          var ok = words.every(function (w) { return hay.indexOf(w) >= 0; });
+          li.hidden = !ok;
+          if (ok) matches += 1;
+        });
+        if (!words.length) {
+          group.hidden = false;
+          group.open = group.getAttribute("data-default-open") === "1";
+        } else {
+          group.hidden = matches === 0;
+          if (matches > 0) group.open = true;
+        }
+      });
+    };
+    sideFilter.addEventListener("input", applyFilter);
+    sideFilter.addEventListener("keydown", function (event) {
+      if (event.key === "Escape") {
+        sideFilter.value = "";
+        applyFilter();
+        sideFilter.blur();
+      }
+    });
+  }
+
   // Copy buttons on code blocks.
   doc.querySelectorAll(".code").forEach(function (block) {
     var button = doc.createElement("button");

@@ -57,8 +57,10 @@ fn top_bar(o: *Out, prefix: []const u8, sidebar: bool) {
   raw(o, "Book</a>")
   link_to(o, prefix, "guide/index.html")
   raw(o, "Guides</a>")
-  link_to(o, prefix, "guide/std.html")
-  raw(o, "Std</a></nav>\n")
+  link_to(o, prefix, "api/index.html")
+  raw(o, "API</a>")
+  link_to(o, prefix, "api/vendor.html")
+  raw(o, "Vendor</a></nav>\n")
   raw(o, "<div class=\"search\" role=\"search\"><input id=\"dyn-search\" type=\"search\" placeholder=\"Search\" autocomplete=\"off\" spellcheck=\"false\" aria-label=\"Search the documentation\" aria-controls=\"dyn-results\"><kbd>/</kbd><ul id=\"dyn-results\" role=\"listbox\" hidden></ul></div>\n")
   raw(o, "<button class=\"icon theme\" type=\"button\" aria-label=\"Switch between dark and light\">")
   raw(o, ThemeIcons)
@@ -70,31 +72,51 @@ fn top_bar(o: *Out, prefix: []const u8, sidebar: bool) {
 fn sidebar(o: *Out, site: *const Site, current: usize) {
   prefix := root_prefix(o.arena, site.pages[current].output)
   raw(o, "<nav class=\"sidebar\" id=\"dyn-sidebar\" aria-label=\"Documentation\">\n")
-  group: []const u8 = ""
-  for index in 0..site.pages.len {
-    page := site.pages[index]
-    if index == 0 || !bytes.equal(page.group, group) {
-      if index != 0 { raw(o, "</ul>\n") }
-      group = page.group
-      raw(o, "<p class=\"group\">")
-      text(o, group)
-      raw(o, "</p>\n<ul>\n")
+  raw(o, "<div class=\"side-filter\"><input id=\"dyn-side-filter\" type=\"search\" placeholder=\"Filter sidebar...\" autocomplete=\"off\" spellcheck=\"false\" aria-label=\"Filter navigation\"></div>\n")
+  i: usize = 0
+  for i < site.pages.len {
+    group := site.pages[i].group
+    collapsible := site.pages[i].collapsible
+    end := i + 1
+    has_current := i == current
+    for end < site.pages.len && bytes.equal(site.pages[end].group, group) {
+      if end == current { has_current = true }
+      end += 1
     }
-    raw(o, "<li><a href=\"")
-    text(o, prefix)
-    text(o, page.output)
-    raw(o, "\"")
-    if index == current { raw(o, " aria-current=\"page\"") }
-    raw(o, ">")
-    if page.chapter != 0 {
-      raw(o, "<span class=\"num\">")
-      number(o, page.chapter)
-      raw(o, "</span>")
+    is_open := !collapsible || has_current
+    raw(o, "<details class=\"nav-group\"")
+    if is_open { raw(o, " open data-default-open=\"1\"") }
+    raw(o, "><summary class=\"group\"><span>")
+    text(o, group)
+    raw(o, "</span><span class=\"count\">")
+    number(o, end - i)
+    raw(o, "</span></summary>\n<ul>\n")
+    for index in i..end {
+      page := site.pages[index]
+      raw(o, "<li><a href=\"")
+      text(o, prefix)
+      text(o, page.output)
+      raw(o, "\"")
+      if index == current { raw(o, " aria-current=\"page\"") }
+      raw(o, ">")
+      if page.chapter != 0 {
+        raw(o, "<span class=\"num\">")
+        number(o, page.chapter)
+        raw(o, "</span>")
+      }
+      if page.collapsible {
+        raw(o, "<span class=\"mod\">")
+        text(o, page.label)
+        raw(o, "</span>")
+      } else {
+        text(o, page.label)
+      }
+      raw(o, "</a></li>\n")
     }
-    text(o, page.label)
-    raw(o, "</a></li>\n")
+    raw(o, "</ul>\n</details>\n")
+    i = end
   }
-  raw(o, "</ul>\n</nav>\n")
+  raw(o, "</nav>\n")
 }
 
 fn contents(o: *Out, headings: []const Heading) {
@@ -168,9 +190,21 @@ fn page_frame(r: *Render, o: *Out, body: []const u8) {
   }
   raw(o, "</nav>\n<p class=\"source\"><a href=\"")
   raw(o, Repository)
-  raw(o, "/blob/main/")
-  text(o, page.source)
-  raw(o, "\">View the source of this page</a></p>\n")
+  if page.generated {
+    if bytes.equal(page.source, "api/index.md") {
+      raw(o, "/blob/main/tools/site_api.py\">View the API generator source</a></p>\n")
+    } else {
+      // api/<layer>.md or api/<layer>/<mod>.md -> tree/main/<layer>[/<mod>]
+      rel := page.source[4..page.source.len - 3]
+      raw(o, "/tree/main/")
+      text(o, rel)
+      raw(o, "\">View the source of this module</a></p>\n")
+    }
+  } else {
+    raw(o, "/blob/main/")
+    text(o, page.source)
+    raw(o, "\">View the source of this page</a></p>\n")
+  }
   footer(o)
   raw(o, "</main>\n")
   contents(o, r.headings.items)
@@ -207,9 +241,11 @@ fn home(o: *Out, lexicon: *const Lexicon, program: []const u8) {
   highlight_dyn(o, lexicon, bytes.trim_right(program))
   raw(o, "</code></pre></div>\n</section>\n<section class=\"cards\">\n")
   card(o, "book/01-start.html#install", "Install", "Pin a release with mise, check it with dyn version, and run a first program.")
-  card(o, "book/index.html", "The Book", "Thirteen chapters that build real programs, from the Game of Life to a web service and a kernel.")
+  card(o, "book/index.html", "The Book", "Fourteen chapters that build real programs, from the Game of Life to a web service and a kernel.")
   card(o, "guide/index.html", "Guides", "The language reference, idiomatic Dyn, memory, tools, bare metal, web apps and more.")
-  card(o, "guide/std.html", "Standard library", "Its conventions, every package, and an index of every public declaration.")
+  card(o, "api/index.html", "API Reference", "Every core, heap, std and vendor module with real Dyn examples and full public declarations.")
+  card(o, "api/vendor.html", "Vendor Packages", "Native bindings for SQLite, SDL3, Vulkan, OpenGL, Box2D, GGML, Tree-sitter, FreeType and more.")
+  card(o, "guide/std.html", "Standard library", "Conventions, find-a-module-by-task cheatsheet, and the searchable symbol index.")
   raw(o, "</section>\n<section class=\"pillars\">\n")
   pillar(o, "Arenas, not a collector", "Memory comes from arenas you pass around and give back in one step. Nothing allocates behind your back.")
   pillar(o, "Failure is a value", "A call that can fail returns T!E. try passes the failure up, catch handles it where you choose.")

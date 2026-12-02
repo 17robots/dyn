@@ -16,6 +16,7 @@ on:
       - 'core/**'
       - 'heap/**'
       - 'std/**'
+      - 'vendor/**'
       - 'boards/**'
       # The highlighter and surface checker read compiler tables from these.
       - 'src/builtins.inc'
@@ -26,6 +27,7 @@ on:
       - 'src/removed_api.inc'
       - 'src/renamed_members.inc'
       - 'tools/book_surface.py'
+      - 'tools/site_api.py'
       - 'tools/sync-book.py'
       - 'tools/book-drift.py'
       - '.github/workflows/book.yml'
