@@ -1,4 +1,5 @@
 use "std/testing"
+use atomic "core/sync/atomic"
 use mem "heap/mem"
 use thread "std/thread"
 use fiber "std/fiber"
@@ -196,4 +197,58 @@ fn test_event_fiber_scheduler() {
   testing.expect(ctx.woke_peer, "sleeping fiber woke peer")
   testing.expect(ctx.got_readable, "wait_io fiber woke on Readable")
   testing.expect(ctx.timed_out, "wait_io fiber returned 0 on timeout")
+}
+
+struct WsTask {
+  pool: *fiber.WorkPool,
+  sum: *atomic.AtomicU64,
+  value: u64,
+  children: usize,
+  child_tasks: []WsTask,
+}
+
+fn ws_leaf(task: *WsTask) {
+  fiber.pool_yield()
+  _ = atomic.fetch_add_u64(task.sum, task.value, atomic.Relaxed)
+  fiber.pool_yield()
+  _ = atomic.fetch_add_u64(task.sum, 1, atomic.Relaxed)
+}
+
+fn ws_fanout(task: *WsTask) {
+  // Submitting from inside a pool worker pushes onto its local Chase-Lev deque,
+  // enabling idle peer workers to steal tasks concurrently.
+  for i in 0..task.children {
+    fiber.pool_submit<WsTask>(task.pool, ws_leaf, &task.child_tasks[i]) catch {
+      #panic("pool_submit child failed")
+    }
+  }
+  fiber.pool_yield()
+  _ = atomic.fetch_add_u64(task.sum, 1000, atomic.Relaxed)
+}
+
+fn test_work_stealing_fiber_pool() {
+  arena := mem.arena_alloc(512 * 1024)
+  defer mem.arena_release(arena)
+
+  pool := fiber.pool_start(arena, 4, 32768) catch {
+    #panic("pool_start failed")
+  }
+  defer fiber.pool_shutdown(pool)
+
+  sum := atomic.atomic_u64(0)
+  n: usize = 64
+  children := mem.push_array<WsTask>(arena, n)
+  for i in 0..n {
+    children[i] = WsTask{ pool: pool, sum: &sum, value: #cast(u64, i + 1) }
+  }
+  root := WsTask{ pool: pool, sum: &sum, children: n, child_tasks: children }
+  fiber.pool_submit<WsTask>(pool, ws_fanout, &root) catch {
+    #panic("pool_submit root failed")
+  }
+  fiber.pool_wait_idle(pool)
+
+  // Expected: 1000 (root) + sum(1..=64) = 2080 + 64 (second add) = 3144
+  got := atomic.load_u64(&sum, atomic.Acquire)
+  testing.expect(got == 3144, "work-stealing pool sum matches 3144")
+  testing.expect(fiber.pool_completed(pool) == 65, "all 65 work-stealing fibers completed")
 }
