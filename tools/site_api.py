@@ -257,6 +257,64 @@ fn start_quic(arena: *mem.Arena, cert_pem, key_pem: []const u8, udp_fd: i32) raw
   ctx := tls.quic_server_context_create(arena, cert_pem, key_pem) catch { return nil }
   return tls.quic_listen(ctx, udp_fd)
 }''',
+    'heap/mem/heap': '''use "heap/mem"
+use heap_alloc "heap/mem/heap"
+use "std/console"
+
+fn main() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  h := heap_alloc.heap(arena)
+  defer heap_alloc.destroy(&h)
+  nums := heap_alloc.alloc_array<i32>(&h, 4)
+  nums[0] = 42
+  console.println("first={} mapped={}", nums[0], heap_alloc.mapped_bytes(&h))
+  heap_alloc.release_array(&h, nums)
+}''',
+    'std/db/postgres': '''use "heap/mem"
+use "std/console"
+use "std/db/postgres"
+
+fn main() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  packet := postgres.encode_startup(arena, "postgres", "app")
+  console.println("startup message: {} bytes", packet.len)
+}''',
+    'std/db/redis': '''use "heap/mem"
+use "std/console"
+use "std/db/redis"
+
+fn main() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  args := ["SET", "greeting", "hello"]
+  frame := redis.encode_command(arena, args[..])
+  console.println("RESP frame: {} bytes", frame.len)
+}''',
+    'std/event': '''use "heap/mem"
+use "std/console"
+use "std/event"
+
+fn main() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  q := event.open(arena, 16) catch { return }
+  defer event.close(&q)
+  waker := event.waker_open() catch { return }
+  defer event.waker_close(&waker)
+  event.wake(&waker)
+  console.println("event queue ready (waker active={})", waker.active)
+}''',
+    'std/net/tls13': '''use "std/console"
+use "std/net/tls13"
+
+fn main() {
+  secret: [32]u8
+  key: [16]u8
+  tls13.hkdf_expand_label(key[..], secret[..], "key", "") catch { return }
+  console.println("derived {}-byte TLS 1.3 traffic key", key.len)
+}''',
     'vendor/vulkan': '''use "std/console"
 use "vendor/vulkan"
 
@@ -271,17 +329,102 @@ USE_RE = re.compile(r'use\s+(?:([A-Za-z_][A-Za-z0-9_]*)\s+)?"((?:core|heap|std|v
 # Crisp one-line summaries for modules whose source files start directly with
 # imports or declarations rather than a top-of-file module header comment.
 MODULE_SUMMARIES = {
+    'core/archive/tar': 'Zero-allocation POSIX ustar/PAX tar archive reader and writer.',
+    'core/bufio': 'Caller-buffered streaming reader and writer over core/io interfaces.',
+    'core/crypto/chacha20poly1305': 'RFC 8439 ChaCha20-Poly1305 authenticated encryption (AEAD).',
+    'core/crypto/der': 'ASN.1 DER binary tag-length-value parser and encoder for keys and certificates.',
+    'core/crypto/kdf': 'HKDF-SHA256/SHA512 and PBKDF2 key derivation functions.',
+    'core/crypto/poly1305': 'RFC 8439 Poly1305 one-time message authentication code.',
+    'core/crypto/x25519': 'RFC 7748 X25519 elliptic-curve Diffie-Hellman key exchange.',
+    'core/crypto/x509': 'Zero-allocation X.509 certificate parser, chain inspection, and hostname matching.',
+    'core/embedded/fdt': 'Flattened Device Tree (FDT/DTB) parser for bare-metal hardware discovery.',
+    'core/embedded/timer': 'Bare-metal architectural timer and delay helpers for AArch64 and RISC-V.',
+    'core/embedded/uart': 'Memory-mapped UART serial console drivers (PL011 and 16550) for bare metal.',
+    'core/log': 'Structured, allocation-free logging levels and formatted sink helpers.',
+    'core/semver': 'Semantic Versioning 2.0.0 parser, comparator, and range matcher.',
+    'core/sort': 'In-place, zero-allocation generic sorting and binary search.',
+    'core/unicode/utf16': 'UTF-16 to/from UTF-8 encoding and surrogate-pair decoding.',
+    'heap/audio/wav': 'RIFF WAVE PCM audio decoder and encoder.',
+    'heap/compress/deflate': 'RFC 1951 Deflate and zlib decompression and compression.',
+    'heap/compress/gzip': 'RFC 1952 Gzip compression and decompression.',
+    'heap/crypto/aead': 'Arena-backed AEAD sealing and opening helpers over core crypto primitives.',
+    'heap/crypto/pem': 'PEM ASCII-armored block parser and encoder for certificates and keys.',
+    'heap/encoding/base32': 'RFC 4648 Base32 encoding and decoding.',
+    'heap/encoding/base64': 'RFC 4648 standard and URL-safe Base64 encoding and decoding.',
+    'heap/encoding/cbor': 'RFC 8949 Concise Binary Object Representation (CBOR) encoder and decoder.',
+    'heap/encoding/hex': 'Hexadecimal byte-slice encoding and decoding.',
+    'heap/encoding/ini': 'INI configuration file parser with sections and key-value lookup.',
+    'heap/encoding/json': 'Arena-backed JSON parser, DOM accessors, and streaming JSON writer.',
+    'heap/encoding/mdesk': 'Metadesk structured data format parser and tree walker.',
+    'heap/encoding/msgpack': 'MessagePack binary serialization encoder and decoder.',
+    'heap/encoding/protobuf': 'Protocol Buffers wire-format encoder and decoder.',
+    'heap/encoding/toml': 'TOML configuration parser with typed table and array accessors.',
+    'heap/flags': 'Typed command-line flag and option parser.',
+    'heap/image/bmp': 'Windows BMP image decoder and encoder.',
+    'heap/image/gif': 'GIF87a/GIF89a animated image decoder and frame compositor.',
+    'heap/image/jpeg': 'Baseline JPEG image decoder.',
+    'heap/image/png': 'PNG image decoder and encoder with full filter and alpha support.',
+    'heap/image/pnm': 'Netpbm (PBM/PGM/PPM) image decoder and encoder.',
+    'heap/image/qoi': 'Quite OK Image (QOI) lossless image decoder and encoder.',
+    'heap/image/tga': 'Truevision TGA image decoder and encoder.',
+    'heap/net/url': 'RFC 3986 URL parser, query builder, and percent-encoding utilities.',
+    'heap/path': 'OS-independent lexical path joining, cleaning, splitting, and extensions.',
+    'heap/strings': 'Arena-backed string formatting, cloning, splitting, joining, and Builder.',
+    'heap/text/layout': 'Word wrapping, line breaking, and multiline text layout.',
+    'heap/text/regex': 'Linear-time NFA regular expression compiler and matcher.',
+    'heap/text/template': 'Text and HTML template engine with variables, loops, and conditionals.',
+    'heap/ui': 'Retained-layout UI widget tree, flexbox-like sizing, and hit testing.',
+    'heap/ui/font': 'Bitmap and vector font atlas management and UI label measurement.',
+    'heap/ui/software': 'Pure-Dyn CPU software rasterizer for heap/ui draw lists.',
+    'std/console': 'Formatted output to stdout/stderr (print, println, eprintln) and stdin reading.',
+    'std/net/dns': 'DNS resolver and A/AAAA/SRV/TXT wire-format query client.',
+    'std/net/tls': 'TLS client and server connections using system or pure-Dyn TLS 1.3.',
+    'std/net/websocket': 'RFC 6455 WebSocket handshake, framing, and message reader/writer.',
+    'std/os/android/activity': 'Android NativeActivity lifecycle, input, and surface glue.',
+    'std/os/linux': 'Direct Linux system call wrappers, epoll, ioctl, and kernel ABI types.',
+    'std/os/macos': 'macOS Darwin/BSD syscall wrappers, kqueue, and mach time bindings.',
+    'std/os/unix': 'Shared POSIX/Unix file descriptors, pipes, fork/exec, and termios helpers.',
+    'std/os/windows': 'Win32 kernel32, ws2_32, handle, console, and process API bindings.',
+    'std/process': 'Program startup context, CLI arguments, environment variables, and subprocesses.',
+    'std/process/pty': 'Pseudo-terminal (PTY) allocation, resize, and child session spawning.',
+    'std/process/signal': 'OS signal handling (SIGINT, SIGTERM, SIGPIPE) and graceful shutdown hooks.',
+    'std/profile': 'Low-overhead CPU sampling and scoped timing instrumentation.',
+    'std/thread': 'OS threads, mutexes, condition variables, and thread-local helpers.',
+    'std/time': 'Monotonic clocks, wall-clock timestamps, durations, and sleeping.',
     'vendor/archive': 'libarchive bindings for streaming compressed tar, zip, and other archive formats.',
+    'vendor/box2d': 'Box2D 3.1.1 2D rigid-body physics world, shapes, joints, and raycasts.',
+    'vendor/cgltf': 'cgltf 1.15 glTF 2.0 3D scene, mesh, material, and animation loader.',
     'vendor/curl': 'libcurl bindings for HTTP/HTTPS transfers and system TLS integration.',
+    'vendor/enet': 'ENet 1.3.18 reliable/unreliable UDP game networking and channel host.',
+    'vendor/freetype': 'FreeType 2 TrueType/OpenType font loading and glyph rasterization.',
+    'vendor/fribidi': 'GNU FriBidi Unicode bidirectional (BiDi) text reordering.',
     'vendor/ggml': 'GGML tensor, compute graph, and CPU/GPU machine learning inference bindings.',
+    'vendor/harfbuzz': 'HarfBuzz OpenType complex script text shaping and glyph positioning.',
+    'vendor/lua': 'Lua 5.4 embedded scripting runtime bindings and protected call helpers.',
+    'vendor/lz4': 'LZ4 1.10.0 ultra-fast block compression and decompression.',
+    'vendor/microui': 'microui 2.02 arena-backed immediate-mode GUI toolkit.',
+    'vendor/miniaudio': 'miniaudio 0.11.23 cross-platform audio playback, capture, and decoding.',
+    'vendor/opengl': 'OpenGL 3.3 Core Profile loader, shaders, buffers, textures, and draw calls.',
     'vendor/openssl/crypto': 'OpenSSL libcrypto AEAD, digest, and symmetric cryptography bindings.',
     'vendor/openssl/tls': 'OpenSSL 3.x TLS and QUIC server/client transport bindings.',
+    'vendor/pcre2': 'PCRE2 8-bit Perl-compatible regular expression compilation and matching.',
     'vendor/sdl3': 'SDL3 cross-platform windowing, input events, audio, OpenGL/Vulkan, and 2D rendering.',
+    'vendor/sdl3/image': 'SDL3_image bindings for decoding PNG, JPEG, WebP, and other image files to SDL surfaces.',
+    'vendor/sdl3/microui': 'SDL3 2D renderer adapter for vendor/microui draw commands.',
+    'vendor/sdl3/mixer': 'SDL3_mixer 3.2.4 multi-track audio mixing and music playback.',
     'vendor/sdl3/ttf': 'SDL3_ttf TrueType font loading and glyph rendering bindings.',
     'vendor/sqlite': 'SQLite 3 embedded SQL database wrapper with prepared statements, transactions, and caching.',
+    'vendor/stb/image_resize': 'stb_image_resize2 high-quality pixel buffer resizing.',
+    'vendor/stb/rect_pack': 'stb_rect_pack 2D skyline rectangle packing for font and texture atlases.',
     'vendor/text/layout': 'HarfBuzz + FreeType + FriBidi text shaping and bidirectional layout pipeline.',
+    'vendor/tree_sitter': 'Tree-sitter incremental syntax parser and syntax-tree cursor bindings.',
+    'vendor/ui/vulkan': 'Headless Vulkan compute renderer backend for heap/ui draw lists.',
+    'vendor/vulkan': 'Vulkan 1.3 loader seam, instance/device lifecycle, and handle types.',
     'vendor/vulkan/compute': 'Headless Vulkan compute pipeline, storage buffer, and dispatch helper.',
     'vendor/window': 'Cross-platform native windowing and GPU surface abstraction (X11, Wayland, Win32, Cocoa).',
+    'vendor/window/events': 'Normalized keyboard, mouse, touch, IME, and window lifecycle events.',
+    'vendor/window/native': 'OS native windowing bridge and surface handle management.',
+    'vendor/window/wayland': 'Native Linux Wayland/EGL windowing and input backend.',
     'vendor/window/x11': 'Native Linux X11/GLX windowing and XIM text input backend.',
     'vendor/zstd': 'libzstd streaming and arena-backed Zstandard compression/decompression.',
 }
@@ -453,7 +596,7 @@ def dedupe_declarations(doc_json):
     return decls
 
 
-def trim_snippet(code, mod, max_lines=38):
+def trim_snippet(code, mod, max_lines=28):
     """Trim a Dyn file/snippet to a focused, readable example that uses mod."""
     lines = [line.rstrip() for line in code.strip().splitlines()]
     # Drop leading banner comments if they're long license/test headers, keep concise ones.

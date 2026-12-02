@@ -186,7 +186,8 @@ def check_site(site, report):
         if target not in pages or (anchor and anchor not in pages[target].ids):
             problems.append(f'search.json: {url}#{anchor} ({title}) does not exist')
     for wanted in ('Dyn language reference', 'Chapter 05: Arenas and lifetimes', 'Current release and compiler surface',
-                   'core/bytes.find', 'heap/container/map.Map', 'API & Vendor Reference', 'vendor/sqlite'):
+                   'core/bytes.find', 'heap/container/map.Map', 'API & Vendor Reference', 'vendor/sqlite',
+                   'vendor/sqlite.open_schema'):
         if wanted not in titles:
             problems.append(f'search.json: no entry {wanted!r}')
     # Highlighting reads the compiler's lists: a keyword, a primitive type and

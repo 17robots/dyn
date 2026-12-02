@@ -173,6 +173,51 @@
     block.appendChild(button);
   });
 
+  // On API/Vendor module pages:
+  //   1. Add a one-click Copy button next to `use "..."` in the metadata table.
+  //   2. Cross-link intra-module Types & Enums inside signature code blocks.
+  if (doc.body.classList.contains("api-module")) {
+    var importCode = doc.querySelector(".doc .table tbody td code");
+    if (importCode && importCode.textContent.indexOf("use ") === 0 && navigator.clipboard) {
+      var btn = doc.createElement("button");
+      btn.type = "button";
+      btn.className = "copy-inline";
+      btn.textContent = "Copy";
+      btn.addEventListener("click", function () {
+        navigator.clipboard.writeText(importCode.textContent).then(function () {
+          btn.textContent = "Copied";
+          btn.classList.add("done");
+          setTimeout(function () { btn.textContent = "Copy"; btn.classList.remove("done"); }, 1400);
+        });
+      });
+      importCode.parentNode.appendChild(btn);
+    }
+
+    var localTypes = {};
+    var section = "";
+    Array.prototype.forEach.call(doc.querySelectorAll(".doc h3[id], .doc h4[id]"), function (el) {
+      if (el.tagName === "H3") {
+        section = el.id;
+      } else if ((section === "types" || section === "enums") && el.id) {
+        var nameEl = el.querySelector("code");
+        var name = nameEl ? nameEl.textContent.trim() : "";
+        if (name && !localTypes[name]) localTypes[name] = "#" + el.id;
+      }
+    });
+    if (Object.keys(localTypes).length) {
+      doc.querySelectorAll(".doc h4 + .code span.t").forEach(function (span) {
+        var href = localTypes[span.textContent];
+        if (!href) return;
+        var a = doc.createElement("a");
+        a.className = "sig-link";
+        a.href = href;
+        a.textContent = span.textContent;
+        span.textContent = "";
+        span.appendChild(a);
+      });
+    }
+  }
+
   // "On this page" tracks the active heading (Book & Guides right TOC).
   var links = {};
   doc.querySelectorAll(".toc a").forEach(function (a) { links[a.getAttribute("href").slice(1)] = a; });
@@ -200,12 +245,23 @@
   if (!input || !list) return;
   var index = null, loading = null, shown = [], selected = -1;
 
+  function sectionOf(url) {
+    if (url.indexOf("book/") === 0) return "Book";
+    if (url.indexOf("guide/") === 0) return "Guide";
+    if (url.indexOf("api/vendor") === 0) return "Vendor";
+    return "API";
+  }
+
   function load() {
     if (!loading) loading = fetch(base + "search.json").then(function (r) { return r.json(); }).then(function (data) {
       index = data.entries.map(function (e) {
         var page = data.pages[e[0]];
-        return { url: base + page[1] + (e[1] ? "#" + e[1] : ""), page: page[0], title: e[2], excerpt: e[3],
-                 key: e[2].toLowerCase(), text: (e[3] + " " + page[0]).toLowerCase(), top: !e[1] };
+        var key = e[2].toLowerCase();
+        var dot = key.lastIndexOf(".");
+        var sym = dot >= 0 ? key.slice(dot + 1) : "";
+        return { url: base + page[1] + (e[1] ? "#" + e[1] : ""), page: page[0], section: sectionOf(page[1]),
+                 title: e[2], excerpt: e[3], key: key, sym: sym,
+                 text: (e[3] + " " + page[0]).toLowerCase(), top: !e[1] };
       });
     });
     return loading;
@@ -214,26 +270,45 @@
   function score(entry, words) {
     var total = 0;
     for (var i = 0; i < words.length; i++) {
-      var w = words[i], at = entry.key.indexOf(w);
-      if (at === 0) total += entry.key.length === w.length ? 100 : 40;
-      else if (at > 0) total += /[\s.\/_-]/.test(entry.key[at - 1]) ? 30 : 15;
-      else if (entry.text.indexOf(w) >= 0) total += 4;
-      else return 0;
+      var w = words[i];
+      if (entry.sym && entry.sym === w) total += 115;
+      else if (entry.sym && entry.sym.indexOf(w) === 0) total += 55;
+      else {
+        var at = entry.key.indexOf(w);
+        if (at === 0) total += entry.key.length === w.length ? 105 : 42;
+        else if (at > 0) total += /[\s.\/_-]/.test(entry.key[at - 1]) ? 34 : 16;
+        else if (entry.text.indexOf(w) >= 0) total += 4;
+        else return 0;
+      }
     }
-    return total + (entry.top ? 8 : 0) - entry.key.length / 50;
+    if (entry.section === "API" || entry.section === "Vendor") total += 4;
+    return total + (entry.top ? 8 : 0) - entry.key.length / 60;
   }
 
   function item(entry) {
     var li = doc.createElement("li"), a = doc.createElement("a");
     li.setAttribute("role", "option");
     a.href = entry.url;
-    [["where", entry.page], ["title", entry.title], ["excerpt", entry.excerpt]].forEach(function (part) {
-      if (!part[1] || (part[0] === "where" && part[1] === entry.title)) return;
-      var span = doc.createElement("span");
-      span.className = part[0];
-      span.textContent = part[1];
-      a.appendChild(span);
-    });
+    var where = doc.createElement("span");
+    where.className = "where";
+    var pageSpan = doc.createElement("span");
+    pageSpan.textContent = entry.page === entry.title ? entry.section : entry.page;
+    var badge = doc.createElement("span");
+    badge.className = "badge badge-" + entry.section.toLowerCase();
+    badge.textContent = entry.section;
+    where.appendChild(pageSpan);
+    where.appendChild(badge);
+    a.appendChild(where);
+    var title = doc.createElement("span");
+    title.className = "title";
+    title.textContent = entry.title;
+    a.appendChild(title);
+    if (entry.excerpt) {
+      var ex = doc.createElement("span");
+      ex.className = "excerpt";
+      ex.textContent = entry.excerpt;
+      a.appendChild(ex);
+    }
     li.appendChild(a);
     return li;
   }
@@ -255,7 +330,7 @@
     shown = index.map(function (e) { return [score(e, words), e]; })
       .filter(function (s) { return s[0] > 0; })
       .sort(function (a, b) { return b[0] - a[0]; })
-      .slice(0, 12)
+      .slice(0, 16)
       .map(function (s) { return s[1]; });
     if (!shown.length) {
       var none = doc.createElement("li");

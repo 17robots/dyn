@@ -182,6 +182,16 @@ fn code_block(r: *Render, o: *Out, language: []const u8, code: []const u8) {
   raw(o, "><pre><code>")
   highlight(o, &r.site.lexicon, language, code)
   raw(o, "</code></pre></div>\n")
+  // On API module pages, seed an awaiting symbol search entry with its
+  // signature first line so undocumented items still show a useful excerpt;
+  // a following doc paragraph replaces it.
+  if r.awaiting_excerpt && r.site.pages[r.page].api_module && bytes.equal(language, "dyn") {
+    first := bytes.trim(code[..(bytes.find_byte(code, '\n') catch code.len)])
+    entry := array.get(&r.site.entries, r.excerpt_entry)
+    if entry.excerpt.len == 0 && first.len != 0 {
+      entry.excerpt = strings.clone(r.keep, excerpt(first))
+    }
+  }
 }
 
 // A heading: an id, a link to itself, a place in the page's contents and
@@ -211,6 +221,9 @@ fn heading(r: *Render, o: *Out, level: usize, source: []const u8, literal: bool)
   array.push(&r.headings, Heading{ level: level, id: id, title: title })
   if level <= 3 {
     add_entry(r, id, title)
+  } else if level == 4 && r.site.pages[r.page].api_module {
+    full := strings.format(r.scratch, "{}.{}", r.site.pages[r.page].title, title)
+    add_entry(r, id, full)
   }
   if level == 2 { r.module = title }
 }
@@ -237,7 +250,10 @@ fn paragraph(r: *Render, o: *Out, lines: []const []const u8, at: usize, tight: b
   inline(r, o, joined, false)
   if !tight { raw(o, "</p>") }
   raw(o, "\n")
-  paragraph_words(r, plain_text(r, joined))
+  plain := plain_text(r, joined)
+  if !(r.site.pages[r.page].api_module && bytes.starts_with(plain, "src: ")) {
+    paragraph_words(r, plain)
+  }
   return i
 }
 

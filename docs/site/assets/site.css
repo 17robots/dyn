@@ -365,7 +365,26 @@ a:hover { text-decoration-thickness: 2px; }
   text-decoration: none;
 }
 #dyn-results li a:hover, #dyn-results li[aria-selected="true"] a { background: var(--accent-soft); }
-#dyn-results .where { display: block; color: var(--fg-faint); font-size: 0.74rem; font-family: var(--mono); }
+#dyn-results .where {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  color: var(--fg-faint);
+  font-size: 0.74rem;
+  font-family: var(--mono);
+}
+#dyn-results .badge {
+  padding: 0.04rem 0.36rem;
+  border-radius: 3px;
+  background: var(--bg-soft);
+  color: var(--fg-soft);
+  font: 600 0.65rem/1.3 var(--sans);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+#dyn-results .badge-vendor { color: var(--sym-enum); background: var(--accent-soft); }
+#dyn-results .badge-api { color: var(--sym-struct); }
 #dyn-results .title { display: block; font-weight: 600; font-size: 0.92rem; }
 #dyn-results .excerpt {
   display: block;
@@ -857,6 +876,34 @@ tr[data-kind] td:nth-child(2) code { background: none; padding: 0; font-size: 0.
 }
 .api-module .doc .code + p a:hover,
 .api-module .doc .code + p + p a:hover { color: var(--accent); text-decoration: underline; }
+
+/* Clickable intra-module type links in rustdoc signatures */
+a.sig-link {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: color-mix(in srgb, currentColor 55%, transparent);
+  text-underline-offset: 0.16em;
+}
+a.sig-link:hover {
+  text-decoration-style: solid;
+  text-decoration-color: var(--accent);
+}
+
+/* Inline copy button next to `use "..."` in the metadata strip */
+.copy-inline {
+  margin-left: 0.45rem;
+  padding: 0.08rem 0.42rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  background: var(--bg-side);
+  color: var(--fg-soft);
+  font: 500 0.7rem/1.4 var(--sans);
+  cursor: pointer;
+  vertical-align: middle;
+}
+.copy-inline:hover { color: var(--fg); border-color: var(--accent); }
+.copy-inline.done { color: var(--accent); border-color: var(--accent); }
 
 /* Quick index filter toolbar */
 .api-filter {

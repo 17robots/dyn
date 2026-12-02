@@ -196,6 +196,19 @@ fn sidebar(o: *Out, site: *const Site, current: usize, headings: []const Heading
       end += 1
     }
 
+    // Skip redundant 1-item Vendor Overview group (already in layer-pills).
+    if is_vendor && bytes.equal(group, "Vendor Overview") {
+      i = end
+      continue
+    }
+    // On API tab, layer-pills already jump to core/heap/std; show just Overview.
+    if is_api && bytes.equal(group, "API Reference") {
+      raw(o, "<div class=\"nav-section\">\n<ul>\n")
+      sidebar_link(o, prefix, site.pages[i], i == current)
+      raw(o, "</ul>\n</div>\n")
+      i = end
+      continue
+    }
     if use_details {
       is_open := has_current
       raw(o, "<details class=\"nav-group\"")
@@ -241,6 +254,12 @@ fn sidebar(o: *Out, site: *const Site, current: usize, headings: []const Heading
     raw(o, "<div class=\"side-foot\"><a href=\"")
     text(o, prefix)
     raw(o, "guide/std.html\">Stdlib cheatsheet &#8594;</a><a href=\"")
+    text(o, prefix)
+    raw(o, "api/vendor.html\">Vendor packages &#8594;</a></div>\n")
+  } else if bytes.equal(sec, "guide") {
+    raw(o, "<div class=\"side-foot\"><a href=\"")
+    text(o, prefix)
+    raw(o, "api/index.html\">API Reference &#8594;</a><a href=\"")
     text(o, prefix)
     raw(o, "api/vendor.html\">Vendor packages &#8594;</a></div>\n")
   }
