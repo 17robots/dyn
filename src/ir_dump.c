@@ -73,6 +73,10 @@ static const char *builtin(DynType t) {
     B(U8,"u8"); B(U16,"u16"); B(U32,"u32"); B(U64,"u64");
     B(ISIZE,"isize"); B(USIZE,"usize"); B(F32,"f32"); B(F64,"f64");
     B(I128,"i128"); B(U128,"u128"); B(F16,"f16");
+    B(U8X16,"u8x16"); B(I8X16,"i8x16"); B(U16X8,"u16x8"); B(I16X8,"i16x8");
+    B(U32X4,"u32x4"); B(I32X4,"i32x4"); B(U64X2,"u64x2"); B(I64X2,"i64x2");
+    B(F32X4,"f32x4"); B(F64X2,"f64x2"); B(U32X8,"u32x8"); B(I32X8,"i32x8");
+    B(F32X8,"f32x8"); B(F64X4,"f64x4");
     B(STRING,"string"); B(RAWPTR,"rawptr"); B(ANY,"any");
 #undef B
     default: return NULL;

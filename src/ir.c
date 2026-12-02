@@ -220,10 +220,12 @@ static void prove_array_bounds(DynIrProgram *ir, DynExprId id, RangeLocals local
   prove_array_bounds(ir, e->left, locals, pointer_bytes, depth + 1);
   prove_array_bounds(ir, e->right, locals, pointer_bytes, depth + 1);
   for (uint32_t i = 0; i < e->item_count; ++i) prove_array_bounds(ir, ir->items[e->item_start + i].expression, locals, pointer_bytes, depth + 1);
-  if (e->kind != DYN_EXPR_INDEX || !dyn_type_is_array(ir->expressions[e->left].type)) return;
+  if (e->kind != DYN_EXPR_INDEX) return;
+  DynType bt = ir->expressions[e->left].type;
+  if (!dyn_type_is_array(bt) && !dyn_type_is_simd(bt)) return;
   UIntRange index = uint_range(ir, e->right, locals, pointer_bytes, 0);
-  DynIrArray *array = &ir->arrays[ir->expressions[e->left].type - DYN_TYPE_ARRAY_BASE];
-  if (index.valid && index.max < array->length) e->boolean = true;
+  uint64_t len = dyn_type_is_simd(bt) ? dyn_simd_lanes(bt) : ir->arrays[bt - DYN_TYPE_ARRAY_BASE].length;
+  if (index.valid && index.max < len) e->boolean = true;
 }
 static void prove_unsigned_loop(DynIrProgram *ir, DynIrStmt *loop, RangeLocals outer, unsigned pointer_bytes) {
   if (loop->for_range || loop->expression == DYN_NO_EXPR || !simple_loop_body(ir, loop)) return;

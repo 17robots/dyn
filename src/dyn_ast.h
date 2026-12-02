@@ -47,6 +47,20 @@ enum {
   DYN_TYPE_I128,
   DYN_TYPE_U128,
   DYN_TYPE_F16,
+  DYN_TYPE_U8X16,
+  DYN_TYPE_I8X16,
+  DYN_TYPE_U16X8,
+  DYN_TYPE_I16X8,
+  DYN_TYPE_U32X4,
+  DYN_TYPE_I32X4,
+  DYN_TYPE_U64X2,
+  DYN_TYPE_I64X2,
+  DYN_TYPE_F32X4,
+  DYN_TYPE_F64X2,
+  DYN_TYPE_U32X8,
+  DYN_TYPE_I32X8,
+  DYN_TYPE_F32X8,
+  DYN_TYPE_F64X4,
   DYN_TYPE_STRUCT_BASE = 256,
   DYN_TYPE_ENUM_BASE = 32768,
   DYN_TYPE_POINTER_BASE = 65536,
@@ -113,6 +127,45 @@ typedef enum {
 } DynExprKind;
 static inline bool dyn_type_is_param(DynType t) {
   return t >= DYN_TYPE_PARAM_BASE && t < DYN_TYPE_PARAM_BASE + DYN_MAX_TYPE_PARAMS;
+}
+static inline bool dyn_type_is_simd(DynType t) {
+  return t >= DYN_TYPE_U8X16 && t <= DYN_TYPE_F64X4;
+}
+static inline DynType dyn_simd_elem(DynType t) {
+  switch (t) {
+  case DYN_TYPE_U8X16: return DYN_TYPE_U8;
+  case DYN_TYPE_I8X16: return DYN_TYPE_I8;
+  case DYN_TYPE_U16X8: return DYN_TYPE_U16;
+  case DYN_TYPE_I16X8: return DYN_TYPE_I16;
+  case DYN_TYPE_U32X4: case DYN_TYPE_U32X8: return DYN_TYPE_U32;
+  case DYN_TYPE_I32X4: case DYN_TYPE_I32X8: return DYN_TYPE_I32;
+  case DYN_TYPE_U64X2: return DYN_TYPE_U64;
+  case DYN_TYPE_I64X2: return DYN_TYPE_I64;
+  case DYN_TYPE_F32X4: case DYN_TYPE_F32X8: return DYN_TYPE_F32;
+  case DYN_TYPE_F64X2: case DYN_TYPE_F64X4: return DYN_TYPE_F64;
+  default: return DYN_TYPE_ERROR;
+  }
+}
+static inline unsigned dyn_simd_lanes(DynType t) {
+  switch (t) {
+  case DYN_TYPE_U8X16: case DYN_TYPE_I8X16: return 16;
+  case DYN_TYPE_U16X8: case DYN_TYPE_I16X8:
+  case DYN_TYPE_U32X8: case DYN_TYPE_I32X8: case DYN_TYPE_F32X8: return 8;
+  case DYN_TYPE_U32X4: case DYN_TYPE_I32X4: case DYN_TYPE_F32X4: case DYN_TYPE_F64X4: return 4;
+  case DYN_TYPE_U64X2: case DYN_TYPE_I64X2: case DYN_TYPE_F64X2: return 2;
+  default: return 0;
+  }
+}
+static inline unsigned dyn_simd_bytes(DynType t) {
+  if (t >= DYN_TYPE_U8X16 && t <= DYN_TYPE_F64X2) return 16;
+  if (t >= DYN_TYPE_U32X8 && t <= DYN_TYPE_F64X4) return 32;
+  return 0;
+}
+static inline bool dyn_simd_is_float(DynType t) {
+  return t == DYN_TYPE_F32X4 || t == DYN_TYPE_F64X2 || t == DYN_TYPE_F32X8 || t == DYN_TYPE_F64X4;
+}
+static inline bool dyn_simd_is_signed(DynType t) {
+  return t == DYN_TYPE_I8X16 || t == DYN_TYPE_I16X8 || t == DYN_TYPE_I32X4 || t == DYN_TYPE_I64X2 || t == DYN_TYPE_I32X8;
 }
 
 typedef enum {

@@ -128,10 +128,12 @@ static void ast_name_index_free(DynNameIndex *index) {
 }
 const char *dyn_type_name(DynType t) {
   static const char *names[] = {
-      "<infer>", "<error>", "void",       "bool",   "i8",  "i16",   "i32",
-      "i64",     "u8",      "u16",        "u32",    "u64", "isize", "usize",
-      "f32",     "f64",     "[]const u8", "rawptr", "any", "i128",  "u128",
-      "f16"};
+      "<infer>", "<error>", "void",       "bool",   "i8",    "i16",   "i32",
+      "i64",     "u8",      "u16",        "u32",    "u64",   "isize", "usize",
+      "f32",     "f64",     "[]const u8", "rawptr", "any",   "i128",  "u128",
+      "f16",     "u8x16",   "i8x16",      "u16x8",  "i16x8", "u32x4", "i32x4",
+      "u64x2",   "i64x2",   "f32x4",      "f64x2",  "u32x8", "i32x8", "f32x8",
+      "f64x4"};
   return t < DYN_TYPE_STRUCT_BASE ? names[t]
          : dyn_type_is_enum(t)    ? "enum"
          : dyn_type_is_pointer(t) ? "pointer"
@@ -900,7 +902,14 @@ static DynType parse_type_name(DynSpan p, const DynSource *s, DynAstProgram *a) 
            {"u128", DYN_TYPE_U128},   {"isize", DYN_TYPE_ISIZE},
            {"usize", DYN_TYPE_USIZE}, {"f16", DYN_TYPE_F16},
            {"f32", DYN_TYPE_F32},     {"f64", DYN_TYPE_F64},
-           {"rawptr", DYN_TYPE_RAWPTR}, {"any", DYN_TYPE_ANY}};
+           {"rawptr", DYN_TYPE_RAWPTR}, {"any", DYN_TYPE_ANY},
+           {"u8x16", DYN_TYPE_U8X16}, {"i8x16", DYN_TYPE_I8X16},
+           {"u16x8", DYN_TYPE_U16X8}, {"i16x8", DYN_TYPE_I16X8},
+           {"u32x4", DYN_TYPE_U32X4}, {"i32x4", DYN_TYPE_I32X4},
+           {"u64x2", DYN_TYPE_U64X2}, {"i64x2", DYN_TYPE_I64X2},
+           {"f32x4", DYN_TYPE_F32X4}, {"f64x2", DYN_TYPE_F64X2},
+           {"u32x8", DYN_TYPE_U32X8}, {"i32x8", DYN_TYPE_I32X8},
+           {"f32x8", DYN_TYPE_F32X8}, {"f64x4", DYN_TYPE_F64X4}};
   if (p.end_byte - p.start_byte == 3 && !memcmp(s->text + p.start_byte, "str", 3))
     return intern_slice(a, DYN_TYPE_U8, true);
   for (size_t i = 0; i < sizeof(m) / sizeof(m[0]); ++i)
@@ -1474,6 +1483,7 @@ static uint64_t type_layout(DynType t, bool alignment, DynAstProgram *a,
     return alignment ? pointer : 2 * pointer;
   if (t == DYN_TYPE_ANY) return alignment ? 8 : 16;
   if (t == DYN_TYPE_I128 || t == DYN_TYPE_U128) return 16;
+  if (dyn_type_is_simd(t)) return dyn_simd_bytes(t);
   if (dyn_type_is_pointer(t) || dyn_type_is_function(t) || t == DYN_TYPE_RAWPTR ||
       t == DYN_TYPE_USIZE || t == DYN_TYPE_ISIZE) return pointer;
   uint64_t size = t == DYN_TYPE_BOOL || t == DYN_TYPE_I8 || t == DYN_TYPE_U8 ? 1

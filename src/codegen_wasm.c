@@ -265,6 +265,8 @@ static unsigned wa(WG *g, DynType t) {
     return wa(g, g->ir->arrays[t - DYN_TYPE_ARRAY_BASE].element);
   if (t == DYN_TYPE_I128 || t == DYN_TYPE_U128)
     return 16;
+  if (dyn_type_is_simd(t))
+    return dyn_simd_bytes(t);
   if (t == DYN_TYPE_I64 || t == DYN_TYPE_U64 || t == DYN_TYPE_F64 ||
       t == DYN_TYPE_ANY)
     return 8;
@@ -319,11 +321,13 @@ static unsigned wsize(WG *g, DynType t) {
     return 8;
   if (t == DYN_TYPE_ANY || t == DYN_TYPE_I128 || t == DYN_TYPE_U128)
     return 16;
+  if (dyn_type_is_simd(t))
+    return dyn_simd_bytes(t);
   return wa(g, t);
 }
 static bool wagg(WG *g, DynType t) {
   return wst(t) || war(t) || wsl(t) || t == DYN_TYPE_ANY ||
-         t == DYN_TYPE_I128 || t == DYN_TYPE_U128 ||
+         t == DYN_TYPE_I128 || t == DYN_TYPE_U128 || dyn_type_is_simd(t) ||
          (wen(t) && g->ir->enums[t - DYN_TYPE_ENUM_BASE].has_payload);
 }
 static unsigned wvt(WG *g, DynType t) {
@@ -683,6 +687,8 @@ static unsigned address(WG *g, DynExprId id) {
     DynType t = g->ir->expressions[e->left].type;
     if (war(t))
       n = constant(g, g->ir->arrays[t - DYN_TYPE_ARRAY_BASE].length, 0x7f);
+    else if (dyn_type_is_simd(t))
+      n = constant(g, dyn_simd_lanes(t), 0x7f);
     else {
       n = load(g, offset(g, p, 4), DYN_TYPE_U32);
       p = load(g, p, DYN_TYPE_RAWPTR);
@@ -829,6 +835,29 @@ static unsigned convert(WG *, unsigned, DynType, DynType, bool);
 static unsigned binary(WG *g, DynOperator o, DynType t, DynType rt, unsigned l,
                        unsigned r, bool wrap, bool proven) {
   t = wtag(g, t);
+  if (dyn_type_is_simd(t)) {
+    DynType elem = dyn_simd_elem(t);
+    unsigned lanes = dyn_simd_lanes(t), esize = dyn_simd_bytes(t) / lanes;
+    if (o == DYN_OP_EQ || o == DYN_OP_NE) {
+      unsigned acc = constant(g, 1, 0x7f);
+      for (unsigned i = 0; i < lanes; i++) {
+        unsigned lv = load(g, offset(g, l, i * esize), elem);
+        unsigned rv = load(g, offset(g, r, i * esize), elem);
+        unsigned eq = binary(g, DYN_OP_EQ, elem, elem, lv, rv, true, false);
+        get(g, acc); get(g, eq); op(g, 0x71); acc = save(g, 0x7f);
+      }
+      if (o == DYN_OP_NE) { get(g, acc); op(g, 0x45); acc = save(g, 0x7f); }
+      return acc;
+    }
+    unsigned dst = slot(g, dyn_simd_bytes(t), dyn_simd_bytes(t));
+    for (unsigned i = 0; i < lanes; i++) {
+      unsigned lv = load(g, offset(g, l, i * esize), elem);
+      unsigned rv = load(g, offset(g, r, i * esize), elem);
+      unsigned res = binary(g, o, elem, elem, lv, rv, true, false);
+      store(g, offset(g, dst, i * esize), res, elem);
+    }
+    return dst;
+  }
   if (w128(t))
     return w128_binary(g, o, t, wtag(g, rt), l, r, wrap, proven);
   if (wf16(t)) {
@@ -1313,6 +1342,8 @@ static unsigned expr(WG *g, DynExprId id) {
     DynType t = g->ir->expressions[e->left].type;
     if (war(t))
       return constant(g, g->ir->arrays[t - DYN_TYPE_ARRAY_BASE].length, 0x7f);
+    if (dyn_type_is_simd(t))
+      return constant(g, dyn_simd_lanes(t), 0x7f);
     return load(g, offset(g, expr(g, e->left), 4), DYN_TYPE_U32);
   }
   case DYN_EXPR_SLICE: {
@@ -1372,6 +1403,16 @@ static unsigned expr(WG *g, DynExprId id) {
       store(g, offset(g, p, 8), box, DYN_TYPE_RAWPTR);
       return p;
     }
+    if (e->kind == DYN_EXPR_CAST && dyn_type_is_simd(e->type)) {
+      if (from == e->type)
+        return v;
+      DynType elem = dyn_simd_elem(e->type);
+      unsigned lanes = dyn_simd_lanes(e->type), esize = dyn_simd_bytes(e->type) / lanes;
+      p = slot(g, dyn_simd_bytes(e->type), dyn_simd_bytes(e->type));
+      for (unsigned i = 0; i < lanes; i++)
+        store(g, offset(g, p, i * esize), v, elem);
+      return p;
+    }
     if (e->kind == DYN_EXPR_BITCAST && (wagg(g, from) || wagg(g, e->type))) {
       unsigned box = slot(g, wsize(g, from), wa(g, from));
       store(g, box, v, from);
@@ -1401,6 +1442,27 @@ static unsigned expr(WG *g, DynExprId id) {
       return constant(g, 0 - g->ir->expressions[e->left].integer, vt);
     }
     v = expr(g, e->left);
+    if (dyn_type_is_simd(e->type)) {
+      DynType elem = dyn_simd_elem(e->type);
+      unsigned lanes = dyn_simd_lanes(e->type), esize = dyn_simd_bytes(e->type) / lanes;
+      unsigned evt = wvt(g, elem);
+      p = slot(g, dyn_simd_bytes(e->type), dyn_simd_bytes(e->type));
+      for (unsigned i = 0; i < lanes; i++) {
+        unsigned lv = load(g, offset(g, v, i * esize), elem);
+        unsigned res;
+        if (e->op == DYN_OP_BIT_NOT) {
+          get(g, lv); icon(g, UINT64_MAX, evt); op(g, evt == 0x7e ? 0x85 : 0x73);
+          res = normalize(g, save(g, evt), elem);
+        } else if (evt == 0x7d || evt == 0x7c) {
+          get(g, lv); op(g, evt == 0x7d ? 0x8c : 0x9a);
+          res = save(g, evt);
+        } else {
+          res = binary(g, DYN_OP_SUB, elem, elem, constant(g, 0, evt), lv, true, false);
+        }
+        store(g, offset(g, p, i * esize), res, elem);
+      }
+      return p;
+    }
     if (wf16(e->type)) {
       get(g, v);
       icon(g, 0x8000u, 0x7f);

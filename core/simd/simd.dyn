@@ -469,3 +469,214 @@ pub fn f64x2_mul(a, b: F64x2) F64x2 {
 pub fn f64x2_div(a, b: F64x2) F64x2 {
   return lanes_div(a, b)
 }
+
+// First-class SIMD vector helpers operating on the built-in 128-bit and 256-bit
+// vector primitive types (u8x16..f64x2, u32x8, i32x8, f32x8, f64x4).
+
+pub fn load_u8x16(source: []const u8) u8x16 {
+  if source.len < 16 {
+    #panic("short SIMD load")
+  }
+  out: u8x16
+  for i in 0..16 {
+    out[i] = source[i]
+  }
+  return out
+}
+
+pub fn store_u8x16(destination: []u8, value: u8x16) {
+  if destination.len < 16 {
+    #panic("short SIMD store")
+  }
+  for i in 0..16 {
+    destination[i] = value[i]
+  }
+}
+
+pub fn load_u32x4(source: []const u32) u32x4 {
+  if source.len < 4 {
+    #panic("short SIMD load")
+  }
+  return [source[0], source[1], source[2], source[3]]
+}
+
+pub fn store_u32x4(destination: []u32, value: u32x4) {
+  if destination.len < 4 {
+    #panic("short SIMD store")
+  }
+  for i in 0..4 {
+    destination[i] = value[i]
+  }
+}
+
+pub fn load_f32x4(source: []const f32) f32x4 {
+  if source.len < 4 {
+    #panic("short SIMD load")
+  }
+  return [source[0], source[1], source[2], source[3]]
+}
+
+pub fn store_f32x4(destination: []f32, value: f32x4) {
+  if destination.len < 4 {
+    #panic("short SIMD store")
+  }
+  for i in 0..4 {
+    destination[i] = value[i]
+  }
+}
+
+pub fn load_f64x2(source: []const f64) f64x2 {
+  if source.len < 2 {
+    #panic("short SIMD load")
+  }
+  return [source[0], source[1]]
+}
+
+pub fn store_f64x2(destination: []f64, value: f64x2) {
+  if destination.len < 2 {
+    #panic("short SIMD store")
+  }
+  destination[0] = value[0]
+  destination[1] = value[1]
+}
+
+pub fn load_f32x8(source: []const f32) f32x8 {
+  if source.len < 8 {
+    #panic("short SIMD load")
+  }
+  out: f32x8
+  for i in 0..8 {
+    out[i] = source[i]
+  }
+  return out
+}
+
+pub fn store_f32x8(destination: []f32, value: f32x8) {
+  if destination.len < 8 {
+    #panic("short SIMD store")
+  }
+  for i in 0..8 {
+    destination[i] = value[i]
+  }
+}
+
+pub fn load_f64x4(source: []const f64) f64x4 {
+  if source.len < 4 {
+    #panic("short SIMD load")
+  }
+  return [source[0], source[1], source[2], source[3]]
+}
+
+pub fn store_f64x4(destination: []f64, value: f64x4) {
+  if destination.len < 4 {
+    #panic("short SIMD store")
+  }
+  for i in 0..4 {
+    destination[i] = value[i]
+  }
+}
+
+pub fn sum_u32x4(v: u32x4) u32 {
+  return #wrapping(v[0] + v[1] + v[2] + v[3])
+}
+
+pub fn sum_i32x4(v: i32x4) i32 {
+  return #wrapping(v[0] + v[1] + v[2] + v[3])
+}
+
+pub fn sum_f32x4(v: f32x4) f32 {
+  return (v[0] + v[1]) + (v[2] + v[3])
+}
+
+pub fn sum_f64x2(v: f64x2) f64 {
+  return v[0] + v[1]
+}
+
+pub fn sum_f32x8(v: f32x8) f32 {
+  return ((v[0] + v[1]) + (v[2] + v[3])) + ((v[4] + v[5]) + (v[6] + v[7]))
+}
+
+pub fn sum_f64x4(v: f64x4) f64 {
+  return (v[0] + v[1]) + (v[2] + v[3])
+}
+
+pub fn dot_f32x4(a, b: f32x4) f32 {
+  return sum_f32x4(a * b)
+}
+
+pub fn dot_f64x2(a, b: f64x2) f64 {
+  return sum_f64x2(a * b)
+}
+
+pub fn dot_f32x8(a, b: f32x8) f32 {
+  return sum_f32x8(a * b)
+}
+
+pub fn dot_f64x4(a, b: f64x4) f64 {
+  return sum_f64x4(a * b)
+}
+
+pub fn fma_f32x4(a, b, c: f32x4) f32x4 {
+  return a * b + c
+}
+
+pub fn fma_f64x2(a, b, c: f64x2) f64x2 {
+  return a * b + c
+}
+
+pub fn fma_f32x8(a, b, c: f32x8) f32x8 {
+  return a * b + c
+}
+
+pub fn fma_f64x4(a, b, c: f64x4) f64x4 {
+  return a * b + c
+}
+
+pub fn min_f32x4(a, b: f32x4) f32x4 {
+  out: f32x4
+  for i in 0..4 {
+    if a[i] < b[i] {
+      out[i] = a[i]
+    } else {
+      out[i] = b[i]
+    }
+  }
+  return out
+}
+
+pub fn max_f32x4(a, b: f32x4) f32x4 {
+  out: f32x4
+  for i in 0..4 {
+    if a[i] > b[i] {
+      out[i] = a[i]
+    } else {
+      out[i] = b[i]
+    }
+  }
+  return out
+}
+
+pub fn min_i32x4(a, b: i32x4) i32x4 {
+  out: i32x4
+  for i in 0..4 {
+    if a[i] < b[i] {
+      out[i] = a[i]
+    } else {
+      out[i] = b[i]
+    }
+  }
+  return out
+}
+
+pub fn max_i32x4(a, b: i32x4) i32x4 {
+  out: i32x4
+  for i in 0..4 {
+    if a[i] > b[i] {
+      out[i] = a[i]
+    } else {
+      out[i] = b[i]
+    }
+  }
+  return out
+}
+
