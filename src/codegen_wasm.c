@@ -6,6 +6,7 @@
  * prepass. The object uses the standard linking v2 and reloc.CODE conventions.
  */
 #include "backend/output.h"
+#include "dyn_int128.h"
 #include "ir.h"
 
 #include <setjmp.h>
@@ -221,7 +222,7 @@ static DynType wtag(WG *g, DynType t) {
 }
 static bool wsign(DynType t) {
   return t == DYN_TYPE_I8 || t == DYN_TYPE_I16 || t == DYN_TYPE_I32 ||
-         t == DYN_TYPE_I64 || t == DYN_TYPE_ISIZE;
+         t == DYN_TYPE_I64 || t == DYN_TYPE_ISIZE || t == DYN_TYPE_I128;
 }
 static unsigned wsize(WG *, DynType);
 static unsigned wa(WG *, DynType);
@@ -262,13 +263,15 @@ static unsigned wa(WG *g, DynType t) {
   }
   if (war(t))
     return wa(g, g->ir->arrays[t - DYN_TYPE_ARRAY_BASE].element);
+  if (t == DYN_TYPE_I128 || t == DYN_TYPE_U128)
+    return 16;
   if (t == DYN_TYPE_I64 || t == DYN_TYPE_U64 || t == DYN_TYPE_F64 ||
       t == DYN_TYPE_ANY)
     return 8;
   if (t == DYN_TYPE_BOOL || t == DYN_TYPE_I8 || t == DYN_TYPE_U8 ||
       t == DYN_TYPE_VOID)
     return 1;
-  if (t == DYN_TYPE_I16 || t == DYN_TYPE_U16)
+  if (t == DYN_TYPE_I16 || t == DYN_TYPE_U16 || t == DYN_TYPE_F16)
     return 2;
   return 4;
 }
@@ -314,12 +317,13 @@ static unsigned wsize(WG *g, DynType t) {
   }
   if (wsl(t))
     return 8;
-  if (t == DYN_TYPE_ANY)
+  if (t == DYN_TYPE_ANY || t == DYN_TYPE_I128 || t == DYN_TYPE_U128)
     return 16;
   return wa(g, t);
 }
 static bool wagg(WG *g, DynType t) {
   return wst(t) || war(t) || wsl(t) || t == DYN_TYPE_ANY ||
+         t == DYN_TYPE_I128 || t == DYN_TYPE_U128 ||
          (wen(t) && g->ir->enums[t - DYN_TYPE_ENUM_BASE].has_payload);
 }
 static unsigned wvt(WG *g, DynType t) {
@@ -418,7 +422,7 @@ static void loadop(WG *g, DynType t) {
   unsigned c = t == DYN_TYPE_I8                           ? 0x2c
                : (t == DYN_TYPE_U8 || t == DYN_TYPE_BOOL) ? 0x2d
                : t == DYN_TYPE_I16                        ? 0x2e
-               : t == DYN_TYPE_U16                        ? 0x2f
+               : (t == DYN_TYPE_U16 || t == DYN_TYPE_F16) ? 0x2f
                : t == DYN_TYPE_F32                        ? 0x2a
                : t == DYN_TYPE_F64                        ? 0x2b
                : wvt(g, t) == 0x7e                        ? 0x29
@@ -581,7 +585,7 @@ static void store(WG *g, unsigned p, unsigned v, DynType t) {
   }
   t = wtag(g, t);
   unsigned c = t == DYN_TYPE_I8 || t == DYN_TYPE_U8 || t == DYN_TYPE_BOOL ? 0x3a
-               : t == DYN_TYPE_I16 || t == DYN_TYPE_U16                   ? 0x3b
+               : t == DYN_TYPE_I16 || t == DYN_TYPE_U16 || t == DYN_TYPE_F16 ? 0x3b
                : t == DYN_TYPE_F32                                        ? 0x38
                : t == DYN_TYPE_F64                                        ? 0x39
                : wvt(g, t) == 0x7e ? 0x37
@@ -820,9 +824,20 @@ static unsigned float_remainder(WG *g, unsigned l, unsigned r, unsigned vt) {
   end(g);
   return result;
 }
+static unsigned convert(WG *, unsigned, DynType, DynType, bool);
+#include "codegen_wasm_wide.inc"
 static unsigned binary(WG *g, DynOperator o, DynType t, DynType rt, unsigned l,
                        unsigned r, bool wrap, bool proven) {
   t = wtag(g, t);
+  if (w128(t))
+    return w128_binary(g, o, t, wtag(g, rt), l, r, wrap, proven);
+  if (wf16(t)) {
+    unsigned lf = wf16_to_f32(g, l), rf = wf16_to_f32(g, r);
+    unsigned res = binary(g, o, DYN_TYPE_F32, DYN_TYPE_F32, lf, rf, wrap, proven);
+    if (o >= DYN_OP_EQ && o <= DYN_OP_GE)
+      return res;
+    return wf32_to_f16(g, res);
+  }
   unsigned vt = wvt(g, t);
   bool wide = vt == 0x7e, sign = wsign(t), flt = vt == 0x7c || vt == 0x7d;
   unsigned c = 0;
@@ -997,6 +1012,19 @@ static unsigned binary(WG *g, DynOperator o, DynType t, DynType rt, unsigned l,
 }
 static unsigned convert(WG *g, unsigned v, DynType from, DynType to,
                         bool bitcast) {
+  if (!bitcast && (wf16(from) || wf16(to))) {
+    if (wf16(from) && wf16(to))
+      return v;
+    if (wf16(from))
+      return convert(g, wf16_to_f32(g, v), DYN_TYPE_F32, to, false);
+    if (from == DYN_TYPE_F64)
+      return wf64_to_f16(g, v);
+    if (from == DYN_TYPE_F32)
+      return wf32_to_f16(g, v);
+    if (wvt(g, from) == 0x7e)
+      return wf64_to_f16(g, convert(g, v, from, DYN_TYPE_F64, false));
+    return wf32_to_f16(g, convert(g, v, from, DYN_TYPE_F32, false));
+  }
   unsigned a = wvt(g, from), b = wvt(g, to);
   if (a == b)
     return normalize(g, v, to);
@@ -1190,6 +1218,13 @@ static unsigned expr(WG *g, DynExprId id) {
   unsigned vt = wvt(g, e->type), p, v;
   switch (e->kind) {
   case DYN_EXPR_INT:
+    if (w128(e->type))
+      return w128_pack(g, constant(g, e->integer, 0x7e), constant(g, 0, 0x7e));
+    return constant(g, e->integer, vt);
+  case DYN_EXPR_INT128: {
+    DynU128 val = g->ir->int128s[e->integer];
+    return w128_pack(g, constant(g, val.lo, 0x7e), constant(g, val.hi, 0x7e));
+  }
   case DYN_EXPR_CHAR:
     return constant(g, e->integer, vt);
   case DYN_EXPR_BOOL:
@@ -1197,6 +1232,8 @@ static unsigned expr(WG *g, DynExprId id) {
   case DYN_EXPR_NIL:
     return constant(g, 0, vt);
   case DYN_EXPR_FLOAT:
+    if (wf16(e->type))
+      return constant(g, dyn_f64_to_f16(e->floating), 0x7f);
     op(g, vt == 0x7d ? 0x43 : 0x44);
     if (vt == 0x7d) {
       float f = (float)e->floating;
@@ -1340,6 +1377,8 @@ static unsigned expr(WG *g, DynExprId id) {
       store(g, box, v, from);
       return load(g, box, e->type);
     }
+    if (w128(from) || w128(e->type))
+      return w128_convert(g, v, from, e->type);
     if (wagg(g, e->type))
       return v;
     return convert(g, v, wtag(g, from), wtag(g, e->type),
@@ -1350,9 +1389,45 @@ static unsigned expr(WG *g, DynExprId id) {
       return address(g, e->left);
     if (e->op == DYN_OP_DEREF)
       return load(g, address(g, id), e->type);
-    if (e->op == DYN_OP_NEG && e->boolean)
+    if (e->op == DYN_OP_NEG && e->boolean) {
+      if (w128(e->type)) {
+        const DynIrExpr *opnd = &g->ir->expressions[e->left];
+        DynU128 val = opnd->kind == DYN_EXPR_INT128
+                          ? g->ir->int128s[opnd->integer]
+                          : (DynU128){opnd->integer, 0};
+        DynU128 neg = dyn_u128_neg(val);
+        return w128_pack(g, constant(g, neg.lo, 0x7e), constant(g, neg.hi, 0x7e));
+      }
       return constant(g, 0 - g->ir->expressions[e->left].integer, vt);
+    }
     v = expr(g, e->left);
+    if (wf16(e->type)) {
+      get(g, v);
+      icon(g, 0x8000u, 0x7f);
+      op(g, 0x73);
+      return save(g, 0x7f);
+    }
+    if (w128(e->type)) {
+      unsigned lo = w128_lo(g, v), hi = w128_hi(g, v);
+      if (e->op == DYN_OP_BIT_NOT) {
+        get(g, lo); icon(g, ~UINT64_C(0), 0x7e); op(g, 0x85); unsigned rlo = save(g, 0x7e);
+        get(g, hi); icon(g, ~UINT64_C(0), 0x7e); op(g, 0x85); unsigned rhi = save(g, 0x7e);
+        return w128_pack(g, rlo, rhi);
+      }
+      if (!e->wrap) {
+        if (e->type == DYN_TYPE_U128) {
+          get(g, lo); get(g, hi); op(g, 0x84); icon(g, 0, 0x7e); op(g, 0x51);
+          guard(g);
+        } else {
+          get(g, lo); icon(g, 0, 0x7e); op(g, 0x51);
+          get(g, hi); icon(g, UINT64_C(1) << 63, 0x7e); op(g, 0x51);
+          op(g, 0x71); op(g, 0x45); guard(g);
+        }
+      }
+      unsigned nlo, nhi;
+      w128_neg_words(g, lo, hi, &nlo, &nhi);
+      return w128_pack(g, nlo, nhi);
+    }
     if (e->op == DYN_OP_NOT) {
       get(g, v);
       op(g, vt == 0x7e ? 0x50 : 0x45);
@@ -1773,7 +1848,7 @@ static bool static_value(const DynIrProgram *ir, DynExprId id, unsigned depth) {
     return false;
   const DynIrExpr *e = &ir->expressions[id];
   switch (e->kind) {
-  case DYN_EXPR_INT: case DYN_EXPR_FLOAT: case DYN_EXPR_BOOL: case DYN_EXPR_CHAR:
+  case DYN_EXPR_INT: case DYN_EXPR_INT128: case DYN_EXPR_FLOAT: case DYN_EXPR_BOOL: case DYN_EXPR_CHAR:
   case DYN_EXPR_STRING: case DYN_EXPR_NIL:
     return true;
   case DYN_EXPR_ENUM: case DYN_EXPR_STRUCT: case DYN_EXPR_ARRAY:

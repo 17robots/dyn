@@ -884,9 +884,11 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
 /* any retains its 64-bit tag and pointer at byte 8 on every target.
    String/slice fields instead follow the target pointer width. */
 static unsigned ssa_descriptor_bits(DynType type, unsigned field) {
+  if (int128_type(type)) return 64;
   return type == DYN_TYPE_ANY && !field ? 64 : backend_pointer_bits;
 }
 static unsigned ssa_descriptor_offset(DynType type, unsigned field) {
+  if (int128_type(type)) return field ? 8 : 0;
   return field ? (type == DYN_TYPE_ANY ? 8 : backend_pointer_bits / 8) : 0;
 }
 static int32_t ssa_descriptor_load(Ssa *s, int32_t address, DynType type, unsigned field) {
@@ -899,7 +901,7 @@ static void ssa_descriptor_store(Ssa *s, int32_t address, DynType type, unsigned
 }
 /* Value of a scalar local, global, field or element in memory. */
 static int32_t ssa_load_value(Ssa *s, int32_t address, DynType type, int32_t *second) {
-  if (descriptor(type)) {
+  if (pair_value(type)) {
     int32_t data = ssa_descriptor_load(s, address, type, 0);
     int32_t length = ssa_descriptor_load(s, address, type, 1);
     if (second) *second = length;
@@ -912,7 +914,7 @@ static int32_t ssa_load_value(Ssa *s, int32_t address, DynType type, int32_t *se
   return v;
 }
 static void ssa_store_value(Ssa *s, int32_t address, DynType type, int32_t value, int32_t second) {
-  if (descriptor(type)) {
+  if (pair_value(type)) {
     ssa_descriptor_store(s, address, type, 0, value);
     ssa_descriptor_store(s, address, type, 1, second);
     return;
@@ -963,10 +965,55 @@ static int32_t ssa_saturating_float_to_int(Ssa *s, int32_t value, DynType to) {
   s->current = join;
   return ssa_read(s, variable, join, SC_INT);
 }
-static int32_t ssa_cast(Ssa *s, const DynIrExpr *e, unsigned depth) {
+#include "ssa_wide.inc"
+static int32_t ssa_cast(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned depth) {
   const DynIrProgram *ir = s->ir;
   if (e->left >= ir->expression_count) { SSA_GIVE_UP(s); return 0; }
   DynType from = storage_type(ir, ir->expressions[e->left].type);
+  if (int128_type(e->type) || int128_type(from)) {
+    if (s->ctx->rv32 || s->ctx->t32) { SSA_GIVE_UP(s); return 0; }
+    if (int128_type(from) && int128_type(e->type))
+      return ssa_expr(s, e->left, second, depth + 1);
+    if (int128_type(from)) {
+      int32_t hi = -1;
+      int32_t lo = ssa_expr(s, e->left, &hi, depth + 1);
+      if (float_type(e->type) || is_f16(e->type))
+        return ssa_i128_to_float(s, from, e->type, lo, hi);
+      if (integer_type(e->type) || dyn_type_is_pointer(e->type) || dyn_type_is_function(e->type) || e->type == DYN_TYPE_RAWPTR ||
+          (dyn_type_is_enum(e->type) && !payload_enum(ir, e->type)))
+        return ssa_normalize(s, lo, e->type);
+      SSA_GIVE_UP(s); return 0;
+    }
+    int32_t v = ssa_expr(s, e->left, NULL, depth + 1);
+    if (float_type(from) || is_f16(from))
+      return ssa_float_to_i128(s, from, e->type, v, second);
+    if (integer_type(from) || dyn_type_is_pointer(from) || dyn_type_is_function(from) || from == DYN_TYPE_RAWPTR) {
+      int32_t hi = (integer_type(from) && signed_scalar(from))
+                       ? ssa_emit(s, SO_SAR, SC_INT, v, ssa_const(s, 63, SC_INT), -1, 0, 0)
+                       : ssa_const(s, 0, SC_INT);
+      if (second) *second = hi;
+      return v;
+    }
+    SSA_GIVE_UP(s); return 0;
+  }
+  if (is_f16(e->type) || is_f16(from)) {
+    int32_t v = ssa_expr(s, e->left, NULL, depth + 1);
+    if (is_f16(from) && is_f16(e->type)) return v;
+    if (is_f16(from)) {
+      int32_t f32 = ssa_f16_to_f32(s, v);
+      if (e->type == DYN_TYPE_F32) return f32;
+      if (e->type == DYN_TYPE_F64) return ssa_emit(s, SO_FCVT, SC_F64, f32, -1, -1, 0, 0);
+      if (integer_type(e->type)) return ssa_normalize(s, ssa_saturating_float_to_int(s, f32, e->type), e->type);
+      SSA_GIVE_UP(s); return 0;
+    }
+    if (from == DYN_TYPE_F32) return ssa_f32_to_f16(s, v);
+    if (from == DYN_TYPE_F64) return ssa_f64_to_f16(s, v);
+    if (integer_type(from)) {
+      int32_t f32 = ssa_emit(s, SO_ITOF, SC_F32, v, -1, -1, !signed_scalar(from) && integer_bits(from) == 64, 0);
+      return ssa_f32_to_f16(s, f32);
+    }
+    SSA_GIVE_UP(s); return 0;
+  }
   if (dyn_type_is_enum(e->type)) {
     if (payload_enum(ir, e->type) || !integer_type(from)) { SSA_GIVE_UP(s); return 0; }
     int32_t v = ssa_expr(s, e->left, NULL, depth + 1);
@@ -1016,6 +1063,49 @@ static int32_t ssa_unary(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned d
     int32_t pointer = ssa_expr(s, e->left, NULL, depth + 1);
     if (!e->boolean) ssa_checked_address(s, pointer, e->type);
     return ssa_load_value(s, pointer, e->type, second);
+  }
+  if (is_f16(e->type)) {
+    if (e->op != DYN_OP_NEG) { SSA_GIVE_UP(s); return 0; }
+    int32_t v = ssa_expr(s, e->left, NULL, depth + 1);
+    return ssa_emit(s, SO_XOR, SC_INT, v, ssa_const(s, 0x8000u, SC_INT), -1, 0, 0);
+  }
+  if (int128_type(e->type)) {
+    if (s->ctx->rv32 || s->ctx->t32) { SSA_GIVE_UP(s); return 0; }
+    if (e->op == DYN_OP_NEG && e->boolean) {
+      if (e->left >= ir->expression_count) { SSA_GIVE_UP(s); return 0; }
+      const DynIrExpr *opnd = &ir->expressions[e->left];
+      DynU128 val = {0, 0};
+      if (opnd->kind == DYN_EXPR_INT) val = (DynU128){opnd->integer, 0};
+      else if (opnd->kind == DYN_EXPR_INT128 && opnd->integer < ir->int128_count) val = ir->int128s[opnd->integer];
+      else { SSA_GIVE_UP(s); return 0; }
+      DynU128 neg = dyn_u128_neg(val);
+      if (second) *second = ssa_const(s, neg.hi, SC_INT);
+      return ssa_const(s, neg.lo, SC_INT);
+    }
+    int32_t hi = -1;
+    int32_t lo = ssa_expr(s, e->left, &hi, depth + 1);
+    if (e->op == DYN_OP_BIT_NOT) {
+      if (second) *second = ssa_emit(s, SO_NOT, SC_INT, hi, -1, -1, 0, 0);
+      return ssa_emit(s, SO_NOT, SC_INT, lo, -1, -1, 0, 0);
+    }
+    if (e->op == DYN_OP_NEG) {
+      int32_t z = ssa_const(s, 0, SC_INT);
+      if (!e->wrap) {
+        if (e->type == DYN_TYPE_U128) {
+          ssa_check(s, ssa_emit(s, SO_OR, SC_INT, lo, hi, -1, 0, 0), z, CC_E, GUARD_OVERFLOW);
+        } else {
+          int32_t is_min = ssa_emit(s, SO_AND, SC_INT,
+                                    ssa_compare(s, lo, z, CC_E),
+                                    ssa_compare(s, hi, ssa_const(s, UINT64_C(1) << 63, SC_INT), CC_E), -1, 0, 0);
+          ssa_check(s, is_min, z, CC_E, GUARD_OVERFLOW);
+        }
+      }
+      int32_t rlo, rhi;
+      ssa_i128_neg_pair(s, lo, hi, &rlo, &rhi);
+      if (second) *second = rhi;
+      return rlo;
+    }
+    SSA_GIVE_UP(s); return 0;
   }
   if (float_type(e->type)) {
     if (e->op != DYN_OP_NEG) { SSA_GIVE_UP(s); return 0; }
@@ -1487,17 +1577,29 @@ static int32_t ssa_expr_value(Ssa *s, DynExprId id, int32_t *second, unsigned de
   if (s->unwinding)
     for (uint32_t i = s->capture_count; i-- > 0;)
       if (s->captures[i].expression == id) {
-        if (descriptor(e->type) && second) *second = ssa_read(s, s->captures[i].variable + 1, s->current, SC_INT);
+        if (pair_value(e->type) && second) *second = ssa_read(s, s->captures[i].variable + 1, s->current, SC_INT);
         return ssa_read(s, s->captures[i].variable, s->current, ssa_class(e->type));
       }
   bool found;
   int32_t constant = ssa_constant_scalar(s, e, &found);
   if (found) return constant;
   switch (e->kind) {
-  case DYN_EXPR_INT: case DYN_EXPR_CHAR: case DYN_EXPR_BOOL: case DYN_EXPR_FLOAT:
+  case DYN_EXPR_INT:
+    if (int128_type(e->type)) {
+      if (second) *second = ssa_const(s, 0, SC_INT);
+      return ssa_const(s, e->integer, SC_INT);
+    }
+    SSA_GIVE_UP(s); return 0;
+  case DYN_EXPR_INT128:
+    if (int128_type(e->type) && e->integer < ir->int128_count) {
+      if (second) *second = ssa_const(s, ir->int128s[e->integer].hi, SC_INT);
+      return ssa_const(s, ir->int128s[e->integer].lo, SC_INT);
+    }
+    SSA_GIVE_UP(s); return 0;
+  case DYN_EXPR_CHAR: case DYN_EXPR_BOOL: case DYN_EXPR_FLOAT:
     SSA_GIVE_UP(s); return 0; /* constant_bits handles every valid literal */
   case DYN_EXPR_NIL:
-    if (descriptor(e->type)) { if (second) *second = ssa_const(s, 0, SC_INT); return ssa_const(s, 0, SC_INT); }
+    if (pair_value(e->type)) { if (second) *second = ssa_const(s, 0, SC_INT); return ssa_const(s, 0, SC_INT); }
     if (dyn_type_is_pointer(e->type) || e->type == DYN_TYPE_RAWPTR || dyn_type_is_function(e->type)) return ssa_const(s, 0, SC_INT);
     break;
   case DYN_EXPR_STRING: {
@@ -1528,7 +1630,7 @@ static int32_t ssa_expr_value(Ssa *s, DynExprId id, int32_t *second, unsigned de
     if (!ssa_local_index(s, e->integer, &local)) return 0;
     DynType type = ir->locals[e->integer].type;
     if (ssa_in_memory(s, local)) return ssa_load_value(s, ssa_local_address(s, local), type, second);
-    if (descriptor(type) && second) *second = ssa_read(s, 2 * local + 1, s->current, SC_INT);
+    if (pair_value(type) && second) *second = ssa_read(s, 2 * local + 1, s->current, SC_INT);
     return ssa_read(s, 2 * local, s->current, ssa_class(type));
   }
   case DYN_EXPR_GLOBAL: {
@@ -1580,13 +1682,15 @@ static int32_t ssa_expr_value(Ssa *s, DynExprId id, int32_t *second, unsigned de
     }
     /* fall through */
   case DYN_EXPR_CAST:
-    if (!scalar(ir, e->type)) break;
-    return ssa_cast(s, e, depth);
+    if (!scalar(ir, e->type) && !int128_type(e->type)) break;
+    return ssa_cast(s, e, second, depth);
   case DYN_EXPR_BITCAST: {
     if (e->left >= ir->expression_count) break;
     DynType from = ir->expressions[e->left].type;
-    if (!scalar(ir, from) || !(integer_type(e->type) || float_type(e->type)) ||
-        !(integer_type(from) || float_type(from)) || memory_bits(e->type) != memory_bits(from)) break;
+    if (int128_type(e->type) && int128_type(from))
+      return ssa_expr(s, e->left, second, depth + 1);
+    if (!scalar(ir, from) || !(integer_type(e->type) || float_type(e->type) || is_f16(e->type)) ||
+        !(integer_type(from) || float_type(from) || is_f16(from)) || memory_bits(e->type) != memory_bits(from)) break;
     int32_t v = ssa_expr(s, e->left, NULL, depth + 1);
     if (float_type(e->type) != float_type(from)) v = ssa_emit(s, SO_BITS, ssa_class(e->type), v, -1, -1, 0, 0);
     return ssa_normalize(s, v, e->type);
@@ -1622,6 +1726,16 @@ static int32_t ssa_expr_value(Ssa *s, DynExprId id, int32_t *second, unsigned de
       s->current = join;
       (void)from;
       return ssa_read(s, variable, join, SC_INT);
+    }
+    if (e->left < ir->expression_count && int128_type(ir->expressions[e->left].type)) {
+      if (s->ctx->rv32 || s->ctx->t32) { SSA_GIVE_UP(s); return 0; }
+      int32_t a_hi = -1, b_hi = -1;
+      int32_t a_lo = ssa_expr(s, e->left, &a_hi, depth + 1);
+      int32_t b_lo = (e->op == DYN_OP_SHL || e->op == DYN_OP_SHR)
+                         ? ssa_expr(s, e->right, NULL, depth + 1)
+                         : ssa_expr(s, e->right, &b_hi, depth + 1);
+      return ssa_i128_binary(s, ir->expressions[e->left].type, (DynOperator)e->op, e->wrap,
+                             a_lo, a_hi, b_lo, b_hi, second);
     }
     int32_t left = ssa_expr(s, e->left, NULL, depth + 1);
     int32_t right = ssa_expr(s, e->right, NULL, depth + 1);
@@ -1702,6 +1816,14 @@ static int32_t ssa_binary(Ssa *s, const DynIrExpr *e, int32_t left, int32_t righ
   const DynIrProgram *ir = s->ir;
   DynType operand = ir->expressions[e->left].type;
   bool comparison = e->op >= DYN_OP_EQ && e->op <= DYN_OP_GE;
+  if (is_f16(operand)) {
+    int32_t lf = ssa_f16_to_f32(s, left), rf = ssa_f16_to_f32(s, right);
+    if (comparison) return ssa_emit(s, SO_FCMP, SC_INT, lf, rf, -1, e->op - DYN_OP_EQ, 0);
+    SsaOp op = e->op == DYN_OP_ADD ? SO_FADD : e->op == DYN_OP_SUB ? SO_FSUB : e->op == DYN_OP_MUL ? SO_FMUL :
+               e->op == DYN_OP_DIV ? SO_FDIV : SO_COUNT;
+    if (op == SO_COUNT) { SSA_GIVE_UP(s); return 0; }
+    return ssa_f32_to_f16(s, ssa_emit(s, op, SC_F32, lf, rf, -1, 0, 0));
+  }
   if (float_type(operand)) {
     uint8_t cls = ssa_class(operand);
     if (comparison) {
@@ -1829,8 +1951,8 @@ static void ssa_pass(Ssa *s, SsaArguments *list, DynType type, int32_t value, in
   if (s->ctx->rv32 || s->ctx->t32) {
     /* Keep ABI pair/split classes distinct from SSA_TARGET and SSA_STACK.
        The slot emitter assigns outgoing offsets with stack_slot. */
-    if ((!scalar(ir, type) && !descriptor(type) && !aggregate(ir, type)) ||
-        list->count / 3 + count > 512 || (descriptor(type) && second < 0)) { SSA_GIVE_UP(s); return; }
+    if ((!scalar(ir, type) && !pair_value(type) && !aggregate(ir, type)) ||
+        list->count / 3 + count > 512 || (pair_value(type) && second < 0)) { SSA_GIVE_UP(s); return; }
     for (unsigned i = 0; i < count; ++i) {
       int32_t part = aggregate(ir, type)
         ? (float_type(parts[i].leaf)
@@ -2411,12 +2533,12 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
   s->calls = true;
   if (result == DYN_TYPE_VOID) return 0;
   if (sret) return result_address;
-  if (descriptor(result)) {
+  if (pair_value(result)) {
     int32_t data = ssa_emit(s, SO_RESULT, SC_INT, call, -1, -1, 0, (ctx->rv32 || ctx->t32) ? result : 0);
     int32_t length = (ret_len_param >= 0 && ret_len_arg >= 0)
                          ? ret_len_arg
                          : ssa_emit(s, SO_RESULT, SC_INT, call, -1, -1, 1, (ctx->rv32 || ctx->t32) ? result : 0);
-    if (ctx->rv32 || ctx->t32) {
+    if ((ctx->rv32 || ctx->t32) && descriptor(result)) {
       if (result != DYN_TYPE_ANY) data = ssa_normalize(s, data, DYN_TYPE_USIZE);
       length = ssa_normalize(s, length, DYN_TYPE_USIZE);
     }
@@ -2588,7 +2710,7 @@ static bool ssa_literal_in_place(Ssa *s, int32_t destination, DynType type, DynE
   if (e->check_origin) s->check_origin = e->check_origin;
   for (uint32_t i = 0; i < count; ++i) {
     seconds[i] = -1;
-    values[i] = ssa_expr(s, expressions[i], descriptor(types[i]) ? &seconds[i] : NULL, 3);
+    values[i] = ssa_expr(s, expressions[i], pair_value(types[i]) ? &seconds[i] : NULL, 3);
   }
   s->check_origin = saved_origin;
   if (s->failed || s->current == UINT32_MAX) return true;
@@ -2747,7 +2869,7 @@ static void ssa_set_local(Ssa *s, uint32_t local, int32_t value, int32_t second)
   DynType type = s->ir->locals[s->f->local_start + local].type;
   if (ssa_in_memory(s, local)) { ssa_store_value(s, ssa_local_address(s, local), type, value, second); return; }
   ssa_write(s, 2 * local, value);
-  if (descriptor(type)) ssa_write(s, 2 * local + 1, second);
+  if (pair_value(type)) ssa_write(s, 2 * local + 1, second);
 }
 /* A declaration can reuse its result storage only while it is private. Also
    reject references in its initializer, including a previous loop iteration. */
@@ -2820,11 +2942,22 @@ static void ssa_assign(Ssa *s, const DynIrStmt *st) {
     int32_t value, second = -1;
     if (st->assignment_op != DYN_OP_NONE) {
       if (st->target == DYN_NO_EXPR || descriptor(type)) { SSA_GIVE_UP(s); return; }
-      DynIrExpr operation = {.kind = DYN_EXPR_BINARY, .type = type, .op = st->assignment_op, .wrap = dyn_op_wraps(st->assignment_op),
-                             .left = st->target, .right = st->expression};
-      int32_t left = ssa_expr(s, st->target, NULL, 0);
-      int32_t right = ssa_expr(s, st->expression, NULL, 0);
-      value = ssa_binary(s, &operation, left, right);
+      if (int128_type(type)) {
+        if (s->ctx->rv32 || s->ctx->t32) { SSA_GIVE_UP(s); return; }
+        int32_t l_hi = -1, r_hi = -1;
+        int32_t l_lo = ssa_expr(s, st->target, &l_hi, 0);
+        int32_t r_lo = (st->assignment_op == DYN_OP_SHL || st->assignment_op == DYN_OP_SHR)
+                           ? ssa_expr(s, st->expression, NULL, 0)
+                           : ssa_expr(s, st->expression, &r_hi, 0);
+        value = ssa_i128_binary(s, type, (DynOperator)st->assignment_op, dyn_op_wraps(st->assignment_op),
+                                l_lo, l_hi, r_lo, r_hi, &second);
+      } else {
+        DynIrExpr operation = {.kind = DYN_EXPR_BINARY, .type = type, .op = st->assignment_op, .wrap = dyn_op_wraps(st->assignment_op),
+                               .left = st->target, .right = st->expression};
+        int32_t left = ssa_expr(s, st->target, NULL, 0);
+        int32_t right = ssa_expr(s, st->expression, NULL, 0);
+        value = ssa_binary(s, &operation, left, right);
+      }
     } else if (st->expression == DYN_NO_EXPR && st->kind == DYN_STMT_LOCAL) {
       value = ssa_const(s, 0, ssa_class(type)); second = ssa_const(s, 0, SC_INT);
     } else value = ssa_expr(s, st->expression, &second, 0);
@@ -2859,11 +2992,22 @@ static void ssa_assign(Ssa *s, const DynIrStmt *st) {
     int32_t value, second = -1;
     if (st->assignment_op != DYN_OP_NONE) {
       if (descriptor(type)) { SSA_GIVE_UP(s); return; }
-      DynIrExpr operation = {.kind = DYN_EXPR_BINARY, .type = type, .op = st->assignment_op, .wrap = dyn_op_wraps(st->assignment_op),
-                             .left = st->target, .right = st->expression};
-      int32_t left = ssa_expr(s, st->target, NULL, 0);
-      int32_t right = ssa_expr(s, st->expression, NULL, 0);
-      value = ssa_binary(s, &operation, left, right);
+      if (int128_type(type)) {
+        if (s->ctx->rv32 || s->ctx->t32) { SSA_GIVE_UP(s); return; }
+        int32_t l_hi = -1, r_hi = -1;
+        int32_t l_lo = ssa_expr(s, st->target, &l_hi, 0);
+        int32_t r_lo = (st->assignment_op == DYN_OP_SHL || st->assignment_op == DYN_OP_SHR)
+                           ? ssa_expr(s, st->expression, NULL, 0)
+                           : ssa_expr(s, st->expression, &r_hi, 0);
+        value = ssa_i128_binary(s, type, (DynOperator)st->assignment_op, dyn_op_wraps(st->assignment_op),
+                                l_lo, l_hi, r_lo, r_hi, &second);
+      } else {
+        DynIrExpr operation = {.kind = DYN_EXPR_BINARY, .type = type, .op = st->assignment_op, .wrap = dyn_op_wraps(st->assignment_op),
+                               .left = st->target, .right = st->expression};
+        int32_t left = ssa_expr(s, st->target, NULL, 0);
+        int32_t right = ssa_expr(s, st->expression, NULL, 0);
+        value = ssa_binary(s, &operation, left, right);
+      }
     } else value = ssa_expr(s, st->expression, &second, 0);
     int32_t address = ssa_symbol(s, s->ctx->global_symbols[target->integer], SYM_GLOBAL, 0);
     ssa_store_value(s, address, type, value, second);
@@ -2884,14 +3028,25 @@ static void ssa_assign(Ssa *s, const DynIrStmt *st) {
     ssa_store_bitfield(s, base, bf->bit_offset, bf->bit_width, value);
     return;
   }
-  if (!scalar(ir, type) && st->assignment_op != DYN_OP_NONE) { SSA_GIVE_UP(s); return; }
+  if (!scalar(ir, type) && !int128_type(type) && st->assignment_op != DYN_OP_NONE) { SSA_GIVE_UP(s); return; }
   int32_t address = ssa_address(s, st->target, 0), value, second = -1;
   if (st->assignment_op != DYN_OP_NONE) {
-    int32_t old = ssa_load_value(s, address, type, NULL);
-    int32_t right = ssa_expr(s, st->expression, NULL, 0);
-    DynIrExpr operation = {.kind = DYN_EXPR_BINARY, .type = type, .op = st->assignment_op, .wrap = dyn_op_wraps(st->assignment_op),
-                           .left = st->target, .right = st->expression};
-    value = ssa_binary(s, &operation, old, right);
+    if (int128_type(type)) {
+      if (s->ctx->rv32 || s->ctx->t32) { SSA_GIVE_UP(s); return; }
+      int32_t o_hi = -1, r_hi = -1;
+      int32_t o_lo = ssa_load_value(s, address, type, &o_hi);
+      int32_t r_lo = (st->assignment_op == DYN_OP_SHL || st->assignment_op == DYN_OP_SHR)
+                         ? ssa_expr(s, st->expression, NULL, 0)
+                         : ssa_expr(s, st->expression, &r_hi, 0);
+      value = ssa_i128_binary(s, type, (DynOperator)st->assignment_op, dyn_op_wraps(st->assignment_op),
+                              o_lo, o_hi, r_lo, r_hi, &second);
+    } else {
+      int32_t old = ssa_load_value(s, address, type, NULL);
+      int32_t right = ssa_expr(s, st->expression, NULL, 0);
+      DynIrExpr operation = {.kind = DYN_EXPR_BINARY, .type = type, .op = st->assignment_op, .wrap = dyn_op_wraps(st->assignment_op),
+                             .left = st->target, .right = st->expression};
+      value = ssa_binary(s, &operation, old, right);
+    }
   } else value = ssa_expr(s, st->expression, &second, 0);
   ssa_store_value(s, address, type, value, second);
 }
@@ -3827,7 +3982,7 @@ static void ssa_capture(Ssa *s, DynExprId id, unsigned depth) {
   s->hidden_variables += 2;
   s->captures[s->capture_count++] = (SsaCapture){id, variable};
   ssa_write(s, variable, value);
-  if (descriptor(type)) ssa_write(s, variable + 1, second);
+  if (pair_value(type)) ssa_write(s, variable + 1, second);
 }
 /* A deferred single call evaluates its callee and arguments now. */
 static void ssa_defer(Ssa *s, const DynIrStmt *st, uint32_t id) {
@@ -4089,7 +4244,7 @@ static void ssa_statement_value(Ssa *s, const DynIrStmt *st, unsigned depth) {
       if (st->for_index) ssa_set_local(s, index_binding, index, -1);
       if (st->for_pointer) ssa_set_local(s, binding, address, -1);
       else if (scalar(ir, element)) ssa_set_local(s, binding, ssa_load_value(s, address, element, NULL), -1);
-      else if (descriptor(element)) {
+      else if (pair_value(element)) {
         int32_t second = -1, first = ssa_load_value(s, address, element, &second);
         ssa_set_local(s, binding, first, second);
       } else if (!s->ctx->debug_mode && !s->address_exposed[binding] && s->alias[binding] < 0 &&
@@ -4367,7 +4522,7 @@ static void ssa_build(Ssa *s) {
     const DynIrParam *p = i < f->param_count ? &ir->params[f->param_start + i] : &packed;
     uint32_t local;
     if (!ssa_local_index(s, p->local_id, &local)) return;
-    unsigned n = descriptor(p->type) ? 2 : 1;
+    unsigned n = pair_value(p->type) ? 2 : 1;
     if (aggregate(ir, p->type)) {
       uint32_t size, alignment;
       if (!layout(ir, p->type, &size, &alignment, 0)) { SSA_GIVE_UP(s); return; }
@@ -4410,7 +4565,7 @@ static void ssa_build(Ssa *s) {
       Incoming *in = &incoming[next + k];
       values[k] = in->part.cls >= 0 ? in->value
                   : ssa_load(s, ssa_frame(s, 16 + in->part.stack), -1, 1, 0,
-                             descriptor(p->type) ? SSA_MEM(64, 0, 0) : ssa_memory_type(ir, p->type));
+                             pair_value(p->type) ? SSA_MEM(64, 0, 0) : ssa_memory_type(ir, p->type));
     }
     next += n;
     if (float_type(p->type) && incoming[next - n].part.cls >= 0 && incoming[next - n].part.cls < 8)

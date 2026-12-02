@@ -371,7 +371,27 @@ static DynExprId compact_expr_node(CompactNode node, const DynSource *s, DynAstP
       e.type = DYN_TYPE_I32;
       e.integer = parse_uint(compact_span(node), s, &ok);
       if (!ok) {
-        compact_diagnostic(node, s, errors, "integer literal exceeds u64");
+        DynU128 wide = {0, 0};
+        DynSpan sp = compact_span(node);
+        if (dyn_u128_parse(s->text + sp.start_byte, sp.end_byte - sp.start_byte, &wide)) {
+          if (a->int128_count == a->int128_capacity) {
+            size_t cap = a->int128_capacity ? a->int128_capacity * 2 : 16;
+            DynU128 *grown = realloc(a->int128s, cap * sizeof(*grown));
+            if (!grown) {
+              a->allocation_failed = true;
+              compact_diagnostic(node, s, errors, "out of memory");
+              return DYN_NO_EXPR;
+            }
+            a->int128s = grown;
+            a->int128_capacity = cap;
+          }
+          e.kind = DYN_EXPR_INT128;
+          e.type = DYN_TYPE_U128;
+          e.integer = a->int128_count;
+          a->int128s[a->int128_count++] = wide;
+        } else {
+          compact_diagnostic(node, s, errors, "integer literal exceeds u128");
+        }
       }
     }
   } else if (!(k != EXP_BOOL)) {

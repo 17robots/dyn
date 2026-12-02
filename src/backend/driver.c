@@ -794,7 +794,7 @@ static void saturating_float_to_int(BackendContext *ctx, bool f32, DynType to) {
 }
 static unsigned memory_bits(DynType type) {
   if (dyn_type_is_pointer(type) || dyn_type_is_function(type) || type==DYN_TYPE_RAWPTR) return backend_pointer_bits;
-  return type==DYN_TYPE_F32?32:integer_bits(type);
+  return type==DYN_TYPE_F16?16:type==DYN_TYPE_F32?32:integer_bits(type);
 }
 /* Address in RAX for loads; destination in R11 and value in RAX for stores. */
 static void load_memory(BackendContext *ctx, DynType type) {
@@ -888,9 +888,12 @@ static void guard(BackendContext *ctx, const DynIrFunction *f, Cond success, uns
 }
 static bool scalar(const DynIrProgram *ir, DynType);
 static bool float_type(DynType);
+static bool is_f16(DynType t) { return t == DYN_TYPE_F16; }
+static bool int128_type(DynType t) { return t == DYN_TYPE_I128 || t == DYN_TYPE_U128; }
 static bool descriptor(DynType t) { return dyn_type_is_slice(t) || t==DYN_TYPE_STRING || t==DYN_TYPE_ANY; }
+static bool pair_value(DynType t) { return descriptor(t) || int128_type(t); }
 static bool aggregate(const DynIrProgram *ir, DynType t) { return dyn_type_is_struct(t)||raw_aggregate(ir,t); }
-static bool value_type(const DynIrProgram *ir, DynType t) { return scalar(ir, t)||descriptor(t); }
+static bool value_type(const DynIrProgram *ir, DynType t) { return scalar(ir, t)||pair_value(t); }
 /* Struct layouts and field offsets memoized for the program being emitted.
    Each emission runs on one thread, like backend_pointer_bits. A struct entry
    records its nesting height so a cached hit fails at the same depth an
@@ -932,6 +935,7 @@ static bool layout_walk(const DynIrProgram *ir, DynType type, uint32_t *size, ui
     if (!e->alignment || e->alignment>65536 || (e->alignment & (e->alignment - 1)) || e->size>MAX_LAYOUT) return false;
     *size=(uint32_t)e->size; *alignment=(uint32_t)e->alignment; return true;
   }
+  if (int128_type(type)) { *size=16; *alignment=16; return true; }
   if (descriptor(type)) {
     /* any keeps a 64-bit type identifier; slices are two pointer-sized words. */
     unsigned word=type==DYN_TYPE_ANY?8:backend_pointer_bits/8;
@@ -1021,7 +1025,7 @@ static bool abi_classify(const DynIrProgram *ir,DynType type,unsigned offset,uns
 static bool abi_value(const DynIrProgram *ir,DynType type,unsigned *parts,unsigned cls[2]) {
   cls[0]=cls[1]=1;
   if (scalar(ir, type)) { *parts=1; cls[0]=float_type(type)?2:1; return true; }
-  if (descriptor(type)) { *parts=2; return true; }
+  if (pair_value(type)) { *parts=2; return true; }
   uint32_t size,alignment;
   if (!dyn_type_is_struct(type) || !layout(ir,type,&size,&alignment,0) || size>16) return false;
   cls[0]=cls[1]=0; *parts=(size+7)/8;
@@ -1053,9 +1057,9 @@ static bool array_parts(const DynIrProgram *ir,DynType type,uint32_t offset,Arra
       uint32_t at;
       if (!field_offset(ir,type,i,&at) || !array_parts(ir,ir->fields[record->field_start+i].type,offset+at,out,count,depth+1)) return false;
     }
-  } else if (descriptor(type)) {
+  } else if (pair_value(type)) {
     if (*count>510) return false;
-    if (backend_pointer_bits==32) {
+    if (backend_pointer_bits==32 && !int128_type(type)) {
       bool any=type==DYN_TYPE_ANY;
       out[(*count)++]=(ArrayPart){any?DYN_TYPE_U64:DYN_TYPE_USIZE,offset};out[(*count)++]=(ArrayPart){DYN_TYPE_USIZE,offset+(any?8:4)};
     } else { out[(*count)++]=(ArrayPart){DYN_TYPE_U64,offset};out[(*count)++]=(ArrayPart){DYN_TYPE_U64,offset+8}; }
@@ -1340,10 +1344,10 @@ static bool abi_assign(const BackendContext *ctx,const DynIrProgram *ir,DynType 
         float_type(leaves[i].type)&&*fp<8?(int)(*fp)+++(leaves[i].type==DYN_TYPE_F32?16:8):abi_gp(true,gp),leaves[i].type,0};
       return true;
     }
-    *count=descriptor(type)?2:1;
+    *count=pair_value(type)?2:1;
     if (*count>capacity) return false;
     for(unsigned i=0;i<*count;++i)parts[i]=(AbiPart){i*8,8,
-      float_type(type)&&!backend_rv_variadic&&*fp<8?(int)(*fp)+++(type==DYN_TYPE_F32?16:8):abi_gp(true,gp),descriptor(type)?DYN_TYPE_U64:type,0};
+      float_type(type)&&!backend_rv_variadic&&*fp<8?(int)(*fp)+++(type==DYN_TYPE_F32?16:8):abi_gp(true,gp),pair_value(type)?DYN_TYPE_U64:type,0};
     return true;
   }
   if (backend_winarm_variadic) {
@@ -1371,10 +1375,10 @@ static bool abi_assign(const BackendContext *ctx,const DynIrProgram *ir,DynType 
       parts[0]=(AbiPart){0,*indirect?8:size,win64_register(gp,false),*indirect?DYN_TYPE_RAWPTR:DYN_TYPE_U64,0};
       return true;
     }
-    *count=descriptor(type)?2:1;
+    *count=pair_value(type)?2:1;
     if (*count>capacity) return false;
     for (unsigned i=0;i<*count;++i)
-      parts[i]=(AbiPart){i*8,8,win64_register(gp,float_type(type)),descriptor(type)?DYN_TYPE_U64:type,0};
+      parts[i]=(AbiPart){i*8,8,win64_register(gp,float_type(type)),pair_value(type)?DYN_TYPE_U64:type,0};
     return true;
   }
   if (raw_aggregate(ir,type)) {
@@ -1404,10 +1408,10 @@ static bool abi_assign(const BackendContext *ctx,const DynIrProgram *ir,DynType 
     *count=chunks; return true;
   }
   if (a64) {
-    *count=descriptor(type)?2:1;
+    *count=pair_value(type)?2:1;
     if (*count>capacity) return false;
     for (unsigned i=0;i<*count;++i)
-      parts[i]=(AbiPart){i*8,8,float_type(type)?abi_fp(fp):abi_gp(true,gp),descriptor(type)?DYN_TYPE_U64:type,0};
+      parts[i]=(AbiPart){i*8,8,float_type(type)?abi_fp(fp):abi_gp(true,gp),pair_value(type)?DYN_TYPE_U64:type,0};
     return true;
   }
   if (abi_memory(ctx,ir,type)) {
@@ -1514,7 +1518,7 @@ static void shift(BackendContext *ctx, const DynIrFunction *f, bool signed_opera
 }
 static bool float_type(DynType t) { return t == DYN_TYPE_F32 || t == DYN_TYPE_F64; }
 static bool scalar(const DynIrProgram *ir, DynType t) {
-  return (dyn_type_is_enum(t) && t-DYN_TYPE_ENUM_BASE<ir->enum_count && !payload_enum(ir,t)) || integer_type(t) || float_type(t) || dyn_type_is_function(t) || dyn_type_is_pointer(t) || t==DYN_TYPE_RAWPTR;
+  return (dyn_type_is_enum(t) && t-DYN_TYPE_ENUM_BASE<ir->enum_count && !payload_enum(ir,t)) || integer_type(t) || float_type(t) || is_f16(t) || dyn_type_is_function(t) || dyn_type_is_pointer(t) || t==DYN_TYPE_RAWPTR;
 }
 static bool binary_result(BackendContext *ctx, const DynIrProgram *, const DynIrFunction *, const DynIrExpr *);
 static bool expression_value(BackendContext *ctx, const DynIrProgram *, const DynIrFunction *, const DynIrExpr *, unsigned);
@@ -1750,6 +1754,7 @@ static bool constant_bits(BackendContext *ctx, const DynIrProgram *ir, const Dyn
                           unsigned depth) {
   if (depth > 8) return false;
   if (e->kind == DYN_EXPR_FLOAT) {
+    if (e->type == DYN_TYPE_F16) { *bits = dyn_f64_to_f16(e->floating); return true; }
     if (e->type == DYN_TYPE_F32) { float value = (float)e->floating; uint32_t raw; memcpy(&raw, &value, 4); *bits = raw; }
     else memcpy(bits, &e->floating, 8);
     return e->type == DYN_TYPE_F32 || e->type == DYN_TYPE_F64;
@@ -3566,7 +3571,8 @@ static bool static_scalar(const DynIrProgram *ir, DynExprId id, uint64_t *value,
   else if (e->kind==DYN_EXPR_BOOL) *value=e->boolean;
   else if (e->kind==DYN_EXPR_NIL && (dyn_type_is_pointer(e->type)||e->type==DYN_TYPE_RAWPTR)) *value=0;
   else if (e->kind==DYN_EXPR_FLOAT) {
-    if (e->type==DYN_TYPE_F32) { float v=(float)e->floating; uint32_t raw; memcpy(&raw,&v,4); *value=raw; }
+    if (e->type==DYN_TYPE_F16) *value=dyn_f64_to_f16(e->floating);
+    else if (e->type==DYN_TYPE_F32) { float v=(float)e->floating; uint32_t raw; memcpy(&raw,&v,4); *value=raw; }
     else memcpy(value,&e->floating,8);
   } else if (e->kind==DYN_EXPR_GLOBAL) {
     if (e->integer>=ir->global_count || !ir->globals[e->integer].is_const ||
@@ -3576,7 +3582,8 @@ static bool static_scalar(const DynIrProgram *ir, DynExprId id, uint64_t *value,
         !static_scalar(ir,e->left,value,depth+1)) return false;
   } else if (e->kind==DYN_EXPR_UNARY && e->op==DYN_OP_NEG) {
     if (!static_scalar(ir,e->left,value,depth+1)) return false;
-    if (float_type(e->type)) *value^=UINT64_C(1)<<(e->type==DYN_TYPE_F32?31:63);
+    if (e->type==DYN_TYPE_F16) *value^=0x8000u;
+    else if (float_type(e->type)) *value^=UINT64_C(1)<<(e->type==DYN_TYPE_F32?31:63);
     else {
       if (!e->wrap && !e->boolean && ((!signed_scalar(e->type) && *value) ||
           (signed_scalar(e->type) && *value==(UINT64_C(0)-(UINT64_C(1)<<(integer_bits(e->type)-1)))))) return false;
@@ -3598,12 +3605,49 @@ static bool constant_relocation(BackendContext *ctx,uint32_t at,unsigned symbol,
   ctx->constant_relocations[ctx->constant_relocation_count++]=(Elf64_Rela){.r_offset=at,.r_info=ELF64_R_INFO(symbol,ctx->t32?2 /* R_ARM_ABS32 */:ctx->rv32?1:ctx->rv64?2:ctx->a64?R_AARCH64_ABS64:R_X86_64_64),.r_addend=addend};
   return true;
 }
+static bool static_int128(const DynIrProgram *ir, DynExprId id, DynU128 *out, unsigned depth) {
+  *out = (DynU128){0, 0};
+  if (id == DYN_NO_EXPR) return true;
+  if (id >= ir->expression_count || depth > MAX_DEPTH) return false;
+  const DynIrExpr *e = &ir->expressions[id];
+  if (e->kind == DYN_EXPR_INT) { *out = (DynU128){e->integer, 0}; return true; }
+  if (e->kind == DYN_EXPR_INT128 && e->integer < ir->int128_count) { *out = ir->int128s[e->integer]; return true; }
+  if (e->kind == DYN_EXPR_GLOBAL && e->integer < ir->global_count && ir->globals[e->integer].is_const)
+    return static_int128(ir, ir->globals[e->integer].initializer, out, depth + 1);
+  if (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_NEG) {
+    if (!static_int128(ir, e->left, out, depth + 1)) return false;
+    *out = dyn_u128_neg(*out);
+    return true;
+  }
+  if (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_BIT_NOT) {
+    if (!static_int128(ir, e->left, out, depth + 1)) return false;
+    out->lo = ~out->lo; out->hi = ~out->hi;
+    return true;
+  }
+  if ((e->kind == DYN_EXPR_CAST || e->kind == DYN_EXPR_CONVERT) && e->left < ir->expression_count) {
+    DynType from = ir->expressions[e->left].type;
+    if (int128_type(from)) return static_int128(ir, e->left, out, depth + 1);
+    uint64_t v = 0;
+    if (integer_type(from) && static_scalar(ir, e->left, &v, depth + 1)) {
+      *out = signed_scalar(from) ? dyn_u128_from_i64((int64_t)v) : dyn_u128_from_u64(v);
+      return true;
+    }
+  }
+  return false;
+}
 static bool constant_value(BackendContext *ctx,const DynIrProgram *ir,DynType type,DynExprId id,uint32_t offset,unsigned depth) {
   uint32_t size,alignment;
   if (depth > MAX_DEPTH || !layout(ir,type,&size,&alignment,0) || offset>ctx->constants_data.n || size>ctx->constants_data.n-offset) return false;
   if (id==DYN_NO_EXPR) return true;
   if (id>=ir->expression_count) return false;
   const DynIrExpr *e=&ir->expressions[id]; uint64_t value;
+  if (int128_type(type)) {
+    DynU128 w = {0, 0};
+    if (!static_int128(ir, id, &w, depth)) return false;
+    for (unsigned i = 0; i < 8; ++i) ctx->constants_data.data[offset + i] = (unsigned char)(w.lo >> (8 * i));
+    for (unsigned i = 0; i < 8; ++i) ctx->constants_data.data[offset + 8 + i] = (unsigned char)(w.hi >> (8 * i));
+    return true;
+  }
   if (scalar(ir,type) && static_scalar(ir,id,&value,0)) {
     if (size>8) return false;
     for (unsigned i=0;i<size;++i) ctx->constants_data.data[offset+i]=(unsigned char)(value>>(8*i));
@@ -3906,9 +3950,10 @@ static unsigned dwarf_type(BackendContext *ctx, const DynIrProgram *ir, DynType 
   BackendDwarf *d = ctx->dwarf;
   unsigned id = 0;
   const char *name = dyn_type_name(t);
-  if (integer_type(t) || float_type(t)) {
-    unsigned encoding = t == DYN_TYPE_BOOL ? 2 : float_type(t) ? 4 : signed_scalar(t) ? 5 : 7;
-    id = backend_dwarf_base_type(d, name, encoding, (memory_bits(t) + 7) / 8);
+  if (integer_type(t) || float_type(t) || is_f16(t) || int128_type(t)) {
+    unsigned encoding = t == DYN_TYPE_BOOL ? 2 : (float_type(t) || is_f16(t)) ? 4 : (signed_scalar(t) || t == DYN_TYPE_I128) ? 5 : 7;
+    unsigned bytes = int128_type(t) ? 16 : (memory_bits(t) + 7) / 8;
+    id = backend_dwarf_base_type(d, name, encoding, bytes);
   } else if (t == DYN_TYPE_RAWPTR || dyn_type_is_function(t)) {
     id = backend_dwarf_pointer_type(d, 0);
   } else if (dyn_type_is_pointer(t)) {
@@ -4017,7 +4062,7 @@ static bool suffix_functions(BackendContext *ctx, const DynIrProgram *ir) {
 /* --no-float: an f32 or f64 value anywhere in the code the program reaches
    (its own and the library's, after unused functions and case arms are
    dropped) is an error naming the use. */
-static bool no_float_type(DynType type) { return type == DYN_TYPE_F32 || type == DYN_TYPE_F64; }
+static bool no_float_type(DynType type) { return type == DYN_TYPE_F16 || type == DYN_TYPE_F32 || type == DYN_TYPE_F64; }
 static bool no_float_check(BackendContext *ctx, const DynSource *source, const DynIrProgram *ir) {
   unsigned reported = 0;
   for (size_t i = 0; i < ir->function_count && reported < 8; ++i) {
@@ -4038,7 +4083,7 @@ static bool no_float_check(BackendContext *ctx, const DynSource *source, const D
     if (!ctx->expression_live || !ctx->expression_live[i] || !no_float_type(e->type)) continue;
     char message[256];
     snprintf(message, sizeof(message), "--no-float: this is a %s value; float code needs FP registers",
-             e->type == DYN_TYPE_F32 ? "f32" : "f64");
+             e->type == DYN_TYPE_F16 ? "f16" : e->type == DYN_TYPE_F32 ? "f32" : "f64");
     dyn_diagnostic_source("error", source, e->span.start_byte, e->span.end_byte, message);
     ++reported;
   }

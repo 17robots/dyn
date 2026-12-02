@@ -72,6 +72,7 @@ static const char *builtin(DynType t) {
     B(I8,"i8"); B(I16,"i16"); B(I32,"i32"); B(I64,"i64");
     B(U8,"u8"); B(U16,"u16"); B(U32,"u32"); B(U64,"u64");
     B(ISIZE,"isize"); B(USIZE,"usize"); B(F32,"f32"); B(F64,"f64");
+    B(I128,"i128"); B(U128,"u128"); B(F16,"f16");
     B(STRING,"string"); B(RAWPTR,"rawptr"); B(ANY,"any");
 #undef B
     default: return NULL;
@@ -167,7 +168,7 @@ static void expression(Dump *d, const DynIrExpr *e) {
   const char *kind=NULL;
   switch(e->kind) {
 #define K(x,s) case DYN_EXPR_##x: kind=s; break
-    K(INT,"int"); K(FLOAT,"float"); K(BOOL,"bool"); K(CHAR,"char");
+    K(INT,"int"); K(INT128,"int128"); K(FLOAT,"float"); K(BOOL,"bool"); K(CHAR,"char");
     K(STRING,"string"); K(NAME,"name"); K(UNARY,"unary"); K(BINARY,"binary");
     K(CONVERT,"convert"); K(STRUCT,"struct"); K(FIELD,"field"); K(CALL,"call");
     K(NIL,"nil"); K(ARRAY,"array"); K(INDEX,"index"); K(SLICE,"slice");
@@ -184,6 +185,12 @@ static void expression(Dump *d, const DynIrExpr *e) {
   key(d,"kind"); text(d,kind); type(d,"type",e->type); CHECK(e->check_origin);
   switch(e->kind) {
     case DYN_EXPR_INT: case DYN_EXPR_CHAR: raw(d,"bits",e->integer); break;
+    case DYN_EXPR_INT128:
+      if (e->integer < p->int128_count) {
+        raw(d,"lo",p->int128s[e->integer].lo);
+        raw(d,"hi",p->int128s[e->integer].hi);
+      }
+      break;
     case DYN_EXPR_FLOAT: {
       uint64_t bits; memcpy(&bits,&e->floating,sizeof(bits)); raw(d,"bits",bits); break;
     }

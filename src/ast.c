@@ -130,7 +130,8 @@ const char *dyn_type_name(DynType t) {
   static const char *names[] = {
       "<infer>", "<error>", "void",       "bool",   "i8",  "i16",   "i32",
       "i64",     "u8",      "u16",        "u32",    "u64", "isize", "usize",
-      "f32",     "f64",     "[]const u8", "rawptr", "any"};
+      "f32",     "f64",     "[]const u8", "rawptr", "any", "i128",  "u128",
+      "f16"};
   return t < DYN_TYPE_STRUCT_BASE ? names[t]
          : dyn_type_is_enum(t)    ? "enum"
          : dyn_type_is_pointer(t) ? "pointer"
@@ -677,7 +678,9 @@ static DynType resolve_alias(DynAstProgram *a, uint32_t id,
   }
   bool numeric =
       (representation >= DYN_TYPE_I8 && representation <= DYN_TYPE_USIZE) ||
-      representation == DYN_TYPE_F32 || representation == DYN_TYPE_F64;
+      representation == DYN_TYPE_I128 || representation == DYN_TYPE_U128 ||
+      representation == DYN_TYPE_F16 || representation == DYN_TYPE_F32 ||
+      representation == DYN_TYPE_F64;
   if (x->target == DYN_TYPE_ERROR || x->target == DYN_TYPE_VOID ||
       x->target == DYN_TYPE_INFER || (x->distinct && !numeric)) {
     x->state = 3;
@@ -891,12 +894,13 @@ static DynType parse_type_name(DynSpan p, const DynSource *s, DynAstProgram *a) 
     DynType t;
   } m[] = {{"bool", DYN_TYPE_BOOL},   {"i8", DYN_TYPE_I8},
            {"i16", DYN_TYPE_I16},     {"i32", DYN_TYPE_I32},
-           {"i64", DYN_TYPE_I64},     {"u8", DYN_TYPE_U8},
-           {"u16", DYN_TYPE_U16},     {"u32", DYN_TYPE_U32},
-           {"u64", DYN_TYPE_U64},     {"isize", DYN_TYPE_ISIZE},
-           {"usize", DYN_TYPE_USIZE}, {"f32", DYN_TYPE_F32},
-           {"f64", DYN_TYPE_F64},     {"rawptr", DYN_TYPE_RAWPTR},
-           {"any", DYN_TYPE_ANY}};
+           {"i64", DYN_TYPE_I64},     {"i128", DYN_TYPE_I128},
+           {"u8", DYN_TYPE_U8},       {"u16", DYN_TYPE_U16},
+           {"u32", DYN_TYPE_U32},     {"u64", DYN_TYPE_U64},
+           {"u128", DYN_TYPE_U128},   {"isize", DYN_TYPE_ISIZE},
+           {"usize", DYN_TYPE_USIZE}, {"f16", DYN_TYPE_F16},
+           {"f32", DYN_TYPE_F32},     {"f64", DYN_TYPE_F64},
+           {"rawptr", DYN_TYPE_RAWPTR}, {"any", DYN_TYPE_ANY}};
   if (p.end_byte - p.start_byte == 3 && !memcmp(s->text + p.start_byte, "str", 3))
     return intern_slice(a, DYN_TYPE_U8, true);
   for (size_t i = 0; i < sizeof(m) / sizeof(m[0]); ++i)
@@ -946,6 +950,7 @@ void dyn_ast_program_free(DynAstProgram *a) {
   for (size_t i = 0; i < a->string_count; ++i)
     free(a->strings[i].data);
   free(a->strings);
+  free(a->int128s);
   free(a->expressions);
   free(a->items);
   free(a->fields);
@@ -1468,10 +1473,11 @@ static uint64_t type_layout(DynType t, bool alignment, DynAstProgram *a,
   if (dyn_type_is_slice(t) || t == DYN_TYPE_STRING)
     return alignment ? pointer : 2 * pointer;
   if (t == DYN_TYPE_ANY) return alignment ? 8 : 16;
+  if (t == DYN_TYPE_I128 || t == DYN_TYPE_U128) return 16;
   if (dyn_type_is_pointer(t) || dyn_type_is_function(t) || t == DYN_TYPE_RAWPTR ||
       t == DYN_TYPE_USIZE || t == DYN_TYPE_ISIZE) return pointer;
   uint64_t size = t == DYN_TYPE_BOOL || t == DYN_TYPE_I8 || t == DYN_TYPE_U8 ? 1
-                  : t == DYN_TYPE_I16 || t == DYN_TYPE_U16                   ? 2
+                  : t == DYN_TYPE_I16 || t == DYN_TYPE_U16 || t == DYN_TYPE_F16 ? 2
                   : t == DYN_TYPE_I32 || t == DYN_TYPE_U32 || t == DYN_TYPE_F32
                       ? 4
                       : 8;

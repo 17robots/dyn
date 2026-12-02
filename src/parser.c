@@ -312,7 +312,7 @@ static uint32_t src_block(Parser *p);
 static uint32_t aggregate(Parser *p);
 static uint32_t expression_tail(Parser *p, uint32_t left, bool primary, int minimum);
 static bool primitive(Parser *p) {
-  static const char *const names[] = {"i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "isize", "usize", "bool", "str", "rawptr", "any"};
+  static const char *const names[] = {"i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128", "f16", "f32", "f64", "isize", "usize", "bool", "str", "rawptr", "any"};
   for (size_t i = 0; i < sizeof(names) / sizeof(*names); ++i)
     if (is(p, names[i])) return true;
   return false;

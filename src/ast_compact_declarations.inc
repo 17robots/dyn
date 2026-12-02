@@ -738,7 +738,7 @@ static bool compact_add_function_signatures(const DynSource *s,
    the appended ids and interning each new type in its creation order, which
    assigns exactly the ids a serial lowering assigns. */
 typedef struct {
-  size_t expressions, items, statements, children, patterns, arms, strings;
+  size_t expressions, items, statements, children, patterns, arms, strings, int128s;
   size_t pointers, arrays, slices, fn_types, fn_type_params;
   uint32_t loops;
 } BodyBase;
@@ -778,10 +778,10 @@ static bool body_run_open(BodyRun *r, const DynAstProgram *a, const DynSource *s
   r->source.context.diagnostic_data = NULL;
   DynAstProgram *w = &r->w;
   w->expressions = NULL; w->items = NULL; w->statements = NULL; w->children = NULL;
-  w->patterns = NULL; w->case_arms = NULL; w->strings = NULL; w->pointers = NULL;
+  w->patterns = NULL; w->case_arms = NULL; w->strings = NULL; w->int128s = NULL; w->pointers = NULL;
   w->arrays = NULL; w->slices = NULL; w->fn_types = NULL; w->fn_type_params = NULL;
   w->expression_count = w->item_count = w->statement_count = w->child_count = 0;
-  w->pattern_count = w->case_arm_count = w->string_count = 0;
+  w->pattern_count = w->case_arm_count = w->string_count = w->int128_count = 0;
   return body_array((void **)&w->expressions, &w->expression_capacity, 0, sizeof(*w->expressions), NULL) &&
          body_array((void **)&w->items, &w->item_capacity, 0, sizeof(*w->items), NULL) &&
          body_array((void **)&w->statements, &w->statement_capacity, 0, sizeof(*w->statements), NULL) &&
@@ -789,6 +789,7 @@ static bool body_run_open(BodyRun *r, const DynAstProgram *a, const DynSource *s
          body_array((void **)&w->patterns, &w->pattern_capacity, 0, sizeof(*w->patterns), NULL) &&
          body_array((void **)&w->case_arms, &w->case_arm_capacity, 0, sizeof(*w->case_arms), NULL) &&
          body_array((void **)&w->strings, &w->string_capacity, 0, sizeof(*w->strings), NULL) &&
+         body_array((void **)&w->int128s, &w->int128_capacity, 0, sizeof(*w->int128s), NULL) &&
          body_array((void **)&w->pointers, &w->pointer_capacity, a->pointer_count, sizeof(*w->pointers), a->pointers) &&
          body_array((void **)&w->arrays, &w->array_capacity, a->array_count, sizeof(*w->arrays), a->arrays) &&
          body_array((void **)&w->slices, &w->slice_capacity, a->slice_count, sizeof(*w->slices), a->slices) &&
@@ -801,7 +802,7 @@ static void body_run_close(BodyRun *r, const BodyBase *base) {
   if (w->strings)
     for (size_t i = base->strings; i < w->string_count; ++i) free(w->strings[i].data);
   free(w->expressions); free(w->items); free(w->statements); free(w->children);
-  free(w->patterns); free(w->case_arms); free(w->strings); free(w->pointers);
+  free(w->patterns); free(w->case_arms); free(w->strings); free(w->int128s); free(w->pointers);
   free(w->arrays); free(w->slices); free(w->fn_types); free(w->fn_type_params);
   free(r->jobs);
 }
@@ -951,7 +952,7 @@ static bool body_merge(DynAstProgram *a, BodyRun *r, const BodyBase *b) {
   size_t ne = w->expression_count - b->expressions, ni = w->item_count - b->items;
   size_t nst = w->statement_count - b->statements, nc = w->child_count - b->children;
   size_t npt = w->pattern_count - b->patterns, nar = w->case_arm_count - b->arms;
-  size_t nstr = w->string_count - b->strings;
+  size_t nstr = w->string_count - b->strings, ni128 = w->int128_count - b->int128s;
   ok = ok &&
        body_grow((void **)&a->expressions, &a->expression_capacity, a->expression_count + ne, sizeof(*a->expressions)) &&
        body_grow((void **)&a->items, &a->item_capacity, a->item_count + ni, sizeof(*a->items)) &&
@@ -959,7 +960,8 @@ static bool body_merge(DynAstProgram *a, BodyRun *r, const BodyBase *b) {
        body_grow((void **)&a->children, &a->child_capacity, a->child_count + nc, sizeof(*a->children)) &&
        body_grow((void **)&a->patterns, &a->pattern_capacity, a->pattern_count + npt, sizeof(*a->patterns)) &&
        body_grow((void **)&a->case_arms, &a->case_arm_capacity, a->case_arm_count + nar, sizeof(*a->case_arms)) &&
-       body_grow((void **)&a->strings, &a->string_capacity, a->string_count + nstr, sizeof(*a->strings));
+       body_grow((void **)&a->strings, &a->string_capacity, a->string_count + nstr, sizeof(*a->strings)) &&
+       body_grow((void **)&a->int128s, &a->int128_capacity, a->int128_count + ni128, sizeof(*a->int128s));
   if (!ok) {
     a->allocation_failed = true;
     goto done;
@@ -968,7 +970,7 @@ static bool body_merge(DynAstProgram *a, BodyRun *r, const BodyBase *b) {
   uint32_t de = (uint32_t)(a->expression_count - b->expressions), di = (uint32_t)(a->item_count - b->items);
   uint32_t ds = (uint32_t)(a->statement_count - b->statements), dc = (uint32_t)(a->child_count - b->children);
   uint32_t dp = (uint32_t)(a->pattern_count - b->patterns), da = (uint32_t)(a->case_arm_count - b->arms);
-  uint32_t dstr = (uint32_t)(a->string_count - b->strings), dl = a->loop_count - b->loops;
+  uint32_t dstr = (uint32_t)(a->string_count - b->strings), di128 = (uint32_t)(a->int128_count - b->int128s), dl = a->loop_count - b->loops;
   uint32_t be = (uint32_t)b->expressions, bi = (uint32_t)b->items, bs = (uint32_t)b->statements;
   uint32_t bc = (uint32_t)b->children, bp = (uint32_t)b->patterns, ba = (uint32_t)b->arms;
   for (size_t k = 0; k < ne; ++k) {
@@ -980,6 +982,7 @@ static bool body_merge(DynAstProgram *a, BodyRun *r, const BodyBase *b) {
     else if (e.kind != DYN_EXPR_OFFSET) e.item_start = BODY_SHIFT(e.item_start, bi, di);
     if (e.kind == DYN_EXPR_SLICE) e.integer = BODY_SHIFT((uint32_t)e.integer, be, de);
     else if (e.kind == DYN_EXPR_STRING || e.kind == DYN_EXPR_ASM) e.integer = (uint32_t)e.integer + dstr;
+    else if (e.kind == DYN_EXPR_INT128) e.integer = (uint32_t)e.integer + di128;
     else if (e.kind == DYN_EXPR_CAST || e.kind == DYN_EXPR_BITCAST || e.kind == DYN_EXPR_OFFSET ||
              ((e.kind == DYN_EXPR_SIZE || e.kind == DYN_EXPR_ALIGN || e.kind == DYN_EXPR_TYPEOF ||
                e.kind == DYN_EXPR_LIMIT) && e.boolean))
@@ -1019,6 +1022,7 @@ static bool body_merge(DynAstProgram *a, BodyRun *r, const BodyBase *b) {
   }
   for (size_t k = 0; k < nstr; ++k) a->strings[a->string_count++] = w->strings[b->strings + k];
   w->string_count = b->strings; /* ownership moved */
+  for (size_t k = 0; k < ni128; ++k) a->int128s[a->int128_count++] = w->int128s[b->int128s + k];
   a->loop_count += w->loop_count - b->loops;
   if (r->expression) r->jobs[0].start = BODY_SHIFT(r->jobs[0].start, be, de);
   else
@@ -1096,7 +1100,7 @@ static bool body_parallel(const DynSource *s, DynAstProgram *a, BodyJob *jobs, s
   (void)find_enum(a, (DynSpan){0}, s);
   (void)find_alias(a, (DynSpan){0}, s);
   if (a->allocation_failed) return false;
-  BodyBase base = {0, 0, 0, 0, 0, 0, 0, a->pointer_count, a->array_count, a->slice_count,
+  BodyBase base = {0, 0, 0, 0, 0, 0, 0, 0, a->pointer_count, a->array_count, a->slice_count,
                    a->fn_type_count, a->fn_type_param_count, a->loop_count};
   /* Runs of about equal source size, a few per worker for balance. */
   size_t run_count = 8 * (size_t)workers, total = 0;
@@ -1120,9 +1124,10 @@ static bool body_parallel(const DynSource *s, DynAstProgram *a, BodyJob *jobs, s
   /* Runs merge in order as soon as they finish, so at most the unmerged
      runs exist beside the program. Merging only appends; a run reporting a
      diagnostic truncates the program back to these counts. */
-  size_t before[12] = {a->expression_count, a->item_count, a->statement_count, a->child_count,
+  size_t before[13] = {a->expression_count, a->item_count, a->statement_count, a->child_count,
                        a->pattern_count, a->case_arm_count, a->string_count, a->pointer_count,
-                       a->array_count, a->slice_count, a->fn_type_count, a->fn_type_param_count};
+                       a->array_count, a->slice_count, a->fn_type_count, a->fn_type_param_count,
+                       a->int128_count};
   uint32_t loops = a->loop_count;
   BodyPool pool = {.runs = runs, .count = used, .done = calloc(used ? used : 1, sizeof(bool))};
   atomic_init(&pool.next, 0);
@@ -1158,6 +1163,7 @@ static bool body_parallel(const DynSource *s, DynAstProgram *a, BodyJob *jobs, s
     a->child_count = before[3]; a->pattern_count = before[4]; a->case_arm_count = before[5];
     a->string_count = before[6]; a->pointer_count = before[7]; a->array_count = before[8];
     a->slice_count = before[9]; a->fn_type_count = before[10]; a->fn_type_param_count = before[11];
+    a->int128_count = before[12];
     a->loop_count = loops;
   }
   /* Doubling while merging leaves slack the program would keep. */
@@ -1269,7 +1275,7 @@ static void global_runs_start(GlobalRuns **out, const DynSource *s, DynAstProgra
   if (!g) return;
   g->runs = calloc(count, sizeof(*g->runs));
   g->jobs = calloc(count, sizeof(*g->jobs));
-  g->base = (BodyBase){0, 0, 0, 0, 0, 0, 0, a->pointer_count, a->array_count, a->slice_count,
+  g->base = (BodyBase){0, 0, 0, 0, 0, 0, 0, 0, a->pointer_count, a->array_count, a->slice_count,
                        a->fn_type_count, a->fn_type_param_count, a->loop_count};
   bool ok = g->runs && g->jobs;
   for (uint32_t i = 0; ok && i < a->compact_declaration_count; ++i) {

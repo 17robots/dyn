@@ -2,6 +2,7 @@
 #define DYN_AST_H
 
 #include "dyn.h"
+#include "dyn_int128.h"
 
 /* Borrowed from the AST's retained compact declaration/body tables. */
 typedef struct {
@@ -43,6 +44,9 @@ enum {
   DYN_TYPE_STRING,
   DYN_TYPE_RAWPTR,
   DYN_TYPE_ANY,
+  DYN_TYPE_I128,
+  DYN_TYPE_U128,
+  DYN_TYPE_F16,
   DYN_TYPE_STRUCT_BASE = 256,
   DYN_TYPE_ENUM_BASE = 32768,
   DYN_TYPE_POINTER_BASE = 65536,
@@ -58,6 +62,7 @@ enum {
 
 typedef enum {
   DYN_EXPR_INT,
+  DYN_EXPR_INT128,
   DYN_EXPR_FLOAT,
   DYN_EXPR_BOOL,
   DYN_EXPR_CHAR,
@@ -430,6 +435,8 @@ typedef struct {
   size_t alias_count, alias_capacity;
   DynAstString *strings;
   size_t string_count, string_capacity;
+  DynU128 *int128s;
+  size_t int128_count, int128_capacity;
   DynAstStmt *statements;
   size_t statement_count, statement_capacity;
   DynAstPattern *patterns;

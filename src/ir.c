@@ -743,6 +743,7 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
   ir->variant_count = a->variant_count;
   ir->param_count = a->param_count;
   ir->string_count = a->string_count;
+  ir->int128_count = a->int128_count;
   ir->function_count = a->function_count;
   ir->global_count = a->global_count;
   ir->global_init_count = a->global_init_count;
@@ -764,7 +765,9 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
       !allocate((void **)&ir->global_init_order, ir->global_init_count, sizeof(*ir->global_init_order)) || !allocate((void **)&ir->pointers, ir->pointer_count, sizeof(*ir->pointers)) ||
       !allocate((void **)&ir->arrays, ir->array_count, sizeof(*ir->arrays)) || !allocate((void **)&ir->slices, ir->slice_count, sizeof(*ir->slices)) ||
       !allocate((void **)&ir->fn_types, ir->fn_type_count, sizeof(*ir->fn_types)) || !allocate((void **)&ir->fn_type_params, ir->fn_type_param_count, sizeof(*ir->fn_type_params)) ||
-      !allocate((void **)&ir->strings, ir->string_count, sizeof(*ir->strings)) || !allocate((void **)&ir->statements, ir->statement_count + text.statements, sizeof(*ir->statements)) ||
+      !allocate((void **)&ir->strings, ir->string_count, sizeof(*ir->strings)) ||
+      !allocate((void **)&ir->int128s, ir->int128_count, sizeof(*ir->int128s)) ||
+      !allocate((void **)&ir->statements, ir->statement_count + text.statements, sizeof(*ir->statements)) ||
       !allocate((void **)&ir->patterns, ir->pattern_count + text.patterns, sizeof(*ir->patterns)) || !allocate((void **)&ir->case_arms, ir->case_arm_count + text.arms, sizeof(*ir->case_arms)) ||
       !allocate((void **)&ir->children, ir->child_count + text.children, sizeof(*ir->children)) || !allocate((void **)&ir->locals, ir->local_count, sizeof(*ir->locals))) {
     dyn_ir_free(ir);
@@ -975,6 +978,7 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
   for (size_t i = 0; i < a->slice_count; ++i) ir->slices[i] = (DynIrSlice){lower_type(a, a->slices[i].element), a->slices[i].is_const};
   for (size_t i = 0; i < a->fn_type_count; ++i) ir->fn_types[i] = (DynIrFnType){ lower_type(a, a->fn_types[i].return_type), a->fn_types[i].param_start, a->fn_types[i].param_count, a->fn_types[i].variadic};
   for (size_t i = 0; i < a->fn_type_param_count; ++i) ir->fn_type_params[i] = lower_type(a, a->fn_type_params[i]);
+  for (size_t i = 0; i < a->int128_count; ++i) ir->int128s[i] = a->int128s[i];
   for (size_t i = 0; i < a->string_count; ++i) {
     ir->strings[i].length = a->strings[i].length;
     ir->strings[i].data = malloc(a->strings[i].length);
@@ -1114,6 +1118,7 @@ void dyn_ir_free(DynIrProgram *ir) {
   free(ir->case_arms);
   free(ir->children);
   free(ir->strings);
+  free(ir->int128s);
   free(ir->pointers);
   free(ir->arrays);
   free(ir->slices);

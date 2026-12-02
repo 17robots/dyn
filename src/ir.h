@@ -241,6 +241,8 @@ typedef struct DynIrProgram {
   size_t fn_type_param_count;
   DynIrString *strings;
   size_t string_count;
+  DynU128 *int128s;
+  size_t int128_count;
   DynIrStmt *statements;
   size_t statement_count;
   DynIrPattern *patterns;
