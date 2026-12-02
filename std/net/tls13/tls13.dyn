@@ -1,0 +1,1024 @@
+// Pure-Dyn RFC 8446 TLS 1.3 client and server over any core/io stream.
+// Zero C/OpenSSL dependencies: built directly on core/crypto (X25519,
+// AES-256-GCM, ChaCha20-Poly1305, SHA-256, SHA-384/SHA-512, HMAC, HKDF,
+// Ed25519, P-256, X.509) and std/crypto/random.
+
+use aes "core/crypto/aesgcm"
+use chacha "core/crypto/chacha20poly1305"
+use ed "core/crypto/ed25519"
+use hmac "core/crypto/hmac"
+use kdf "core/crypto/kdf"
+use p256 "core/crypto/p256"
+use sha "core/crypto/sha256"
+use sha512 "core/crypto/sha512"
+use x25519 "core/crypto/x25519"
+use x509 "core/crypto/x509"
+use bytes "core/bytes"
+use io "core/io"
+use slice "core/slice"
+use mem "heap/mem"
+use random "std/crypto/random"
+
+pub const CIPHER_AES_256_GCM_SHA384: u16 = 0x1302
+pub const CIPHER_CHACHA20_POLY1305_SHA256: u16 = 0x1303
+
+pub const SIG_ECDSA_SECP256R1_SHA256: u16 = 0x0403
+pub const SIG_ED25519: u16 = 0x0807
+
+const GROUP_X25519: u16 = 0x001d
+const VERSION_TLS13: u16 = 0x0304
+
+const RECORD_CHANGE_CIPHER: u8 = 20
+const RECORD_ALERT: u8 = 21
+const RECORD_HANDSHAKE: u8 = 22
+const RECORD_APP_DATA: u8 = 23
+
+const HS_CLIENT_HELLO: u8 = 1
+const HS_SERVER_HELLO: u8 = 2
+const HS_ENCRYPTED_EXTENSIONS: u8 = 8
+const HS_CERTIFICATE: u8 = 11
+const HS_CERTIFICATE_VERIFY: u8 = 15
+const HS_FINISHED: u8 = 20
+
+const MAX_PLAINTEXT: usize = 16384
+const MAX_RECORD: usize = 16384 + 256
+
+pub struct ClientConfig {
+  hostname: []const u8,
+  alpn: []const u8,
+  cipher_suite: u16,
+  anchors: []const []const u8,
+  now_unix: i64,
+  insecure_skip_verify: bool,
+}
+
+pub struct ServerConfig {
+  certificate_der: []const u8,
+  signature_scheme: u16,
+  private_key: []const u8,
+  public_key: []const u8,
+  cipher_suite: u16,
+  alpn: []const u8,
+}
+
+struct TrafficKeys {
+  key: [32]u8,
+  iv: [12]u8,
+  seq: u64,
+  key_len: usize,
+  active: bool,
+}
+
+pub struct Session {
+  input: io.Reader,
+  output: io.Writer,
+  cipher_suite: u16,
+  read_keys: TrafficKeys,
+  write_keys: TrafficKeys,
+  client_app_secret: [48]u8,
+  server_app_secret: [48]u8,
+  read_buf: [MAX_RECORD + 32]u8,
+  work_buf: [MAX_RECORD + 32]u8,
+  scratch_buf: [MAX_RECORD + 32]u8,
+  read_pos: usize,
+  read_len: usize,
+  closed: bool,
+}
+
+// ---- Big-endian helpers ----
+
+fn put_u16(dst: []u8, pos: usize, v: u16) {
+  dst[pos] = #cast(u8, v >> 8)
+  dst[pos + 1] = #cast(u8, v & 0xff)
+}
+
+fn put_u24(dst: []u8, pos: usize, v: usize) {
+  dst[pos] = #cast(u8, (v >> 16) & 0xff)
+  dst[pos + 1] = #cast(u8, (v >> 8) & 0xff)
+  dst[pos + 2] = #cast(u8, v & 0xff)
+}
+
+fn get_u16(src: []const u8, pos: usize) u16 {
+  return (#cast(u16, src[pos]) << 8) | #cast(u16, src[pos + 1])
+}
+
+fn get_u24(src: []const u8, pos: usize) usize {
+  return (#cast(usize, src[pos]) << 16) | (#cast(usize, src[pos + 1]) << 8) | #cast(usize, src[pos + 2])
+}
+
+fn read_exact(r: io.Reader, dst: []u8) !io.IoErr {
+  got: usize = 0
+  for got < dst.len {
+    n := try io.read(r, dst[got..])
+    if n == 0 { fail .InvalidInput }
+    got += n
+  }
+}
+
+fn write_all(w: io.Writer, src: []const u8) !io.IoErr {
+  try io.write(w, src)
+}
+
+// ---- SHA-384 (FIPS 180-4) over core/crypto/sha512 ----
+
+fn sha384_init(state: *sha512.State) {
+  state.* = sha512.State{
+    words: [
+      0xcbbb9d5dc1059ed8,
+      0x629a292a367cd507,
+      0x9159015a3070dd17,
+      0x152fecd8f70e5939,
+      0x67332667ffc00b31,
+      0x8eb44a8768581511,
+      0xdb0c2e0d64f98fa7,
+      0x47b5481dbefa4fa4,
+    ],
+    initialized: true,
+  }
+}
+
+fn sha384_finish(state: *sha512.State, out: []u8) {
+  full: [64]u8
+  _ = sha512.finish(state, full[..])
+  _ = slice.copy(out[..48], full[..48])
+}
+
+fn hmac_sha384(out: []u8, key: []const u8, msg: []const u8) {
+  kblock: [128]u8
+  if key.len > 128 {
+    ks: sha512.State
+    sha384_init(&ks)
+    sha512.update(&ks, key)
+    sha384_finish(&ks, kblock[..48])
+  } else {
+    _ = slice.copy(kblock[..key.len], key)
+  }
+  ipad: [128]u8
+  opad: [128]u8
+  for i in 0..128 {
+    ipad[i] = kblock[i] ^ 0x36
+    opad[i] = kblock[i] ^ 0x5c
+  }
+  inner: sha512.State
+  sha384_init(&inner)
+  sha512.update(&inner, ipad[..])
+  sha512.update(&inner, msg)
+  inner_sum: [48]u8
+  sha384_finish(&inner, inner_sum[..])
+
+  outer: sha512.State
+  sha384_init(&outer)
+  sha512.update(&outer, opad[..])
+  sha512.update(&outer, inner_sum[..])
+  sha384_finish(&outer, out[..48])
+}
+
+fn hkdf_extract_384(out: []u8, salt: []const u8, ikm: []const u8) {
+  zero48: [48]u8
+  if salt.len == 0 {
+    hmac_sha384(out, zero48[..], ikm)
+  } else {
+    hmac_sha384(out, salt, ikm)
+  }
+}
+
+fn hkdf_expand_384(out: []u8, prk: []const u8, info: []const u8) !io.IoErr {
+  if out.len > 48 * 255 || prk.len < 48 { fail .InvalidInput }
+  prev: [48]u8
+  prev_len: usize = 0
+  written: usize = 0
+  counter: u8 = 1
+  for written < out.len {
+    in_buf: [600]u8
+    if prev_len + info.len + 1 > in_buf.len { fail .InvalidInput }
+    if prev_len > 0 {
+      _ = slice.copy(in_buf[..prev_len], prev[..prev_len])
+    }
+    _ = slice.copy(in_buf[prev_len..prev_len + info.len], info)
+    in_buf[prev_len + info.len] = counter
+    hmac_sha384(prev[..], prk, in_buf[..prev_len + info.len + 1])
+    prev_len = 48
+    take := out.len - written
+    if take > 48 { take = 48 }
+    _ = slice.copy(out[written..written + take], prev[..take])
+    written += take
+    counter += 1
+  }
+}
+
+struct Transcript {
+  h256: sha.State,
+  h384: sha512.State,
+}
+
+fn transcript_init(t: *Transcript) {
+  sha.init(&t.h256)
+  sha384_init(&t.h384)
+}
+
+fn transcript_update(t: *Transcript, data: []const u8) {
+  sha.update(&t.h256, data)
+  sha512.update(&t.h384, data)
+}
+
+fn cipher_hash_len(cipher_suite: u16) usize {
+  if cipher_suite == CIPHER_AES_256_GCM_SHA384 { return 48 }
+  return 32
+}
+
+fn transcript_digest(t: *const Transcript, cipher_suite: u16, out: []u8) usize {
+  if cipher_suite == CIPHER_AES_256_GCM_SHA384 {
+    c := t.h384
+    sha384_finish(&c, out[..48])
+    return 48
+  }
+  c := t.h256
+  _ = sha.finish(&c, out[..32])
+  return 32
+}
+
+fn empty_hash(cipher_suite: u16, out: []u8) usize {
+  empty: [0]u8
+  if cipher_suite == CIPHER_AES_256_GCM_SHA384 {
+    s: sha512.State
+    sha384_init(&s)
+    sha384_finish(&s, out[..48])
+    return 48
+  }
+  _ = sha.sum(out[..32], empty[..])
+  return 32
+}
+
+// ---- RFC 8446 Section 7.1 Key Schedule ----
+
+fn hkdf_expand_label_for(cipher_suite: u16, out: []u8, secret: []const u8, label: []const u8, context: []const u8) !io.IoErr {
+  full_label_len := 6 + label.len
+  if full_label_len > 255 || context.len > 255 { fail .InvalidInput }
+  info_buf: [520]u8
+  pos: usize = 0
+  put_u16(info_buf[..], pos, #cast(u16, out.len))
+  pos += 2
+  info_buf[pos] = #cast(u8, full_label_len)
+  pos += 1
+  prefix := "tls13 "
+  for i in 0..6 {
+    info_buf[pos + i] = prefix[i]
+  }
+  pos += 6
+  for i in 0..label.len {
+    info_buf[pos + i] = label[i]
+  }
+  pos += label.len
+  info_buf[pos] = #cast(u8, context.len)
+  pos += 1
+  for i in 0..context.len {
+    info_buf[pos + i] = context[i]
+  }
+  pos += context.len
+  if cipher_suite == CIPHER_AES_256_GCM_SHA384 {
+    try hkdf_expand_384(out, secret, info_buf[..pos])
+    return
+  }
+  kdf.hkdf_expand(out, secret, info_buf[..pos]) catch {
+    fail .InvalidInput
+  }
+}
+
+pub fn hkdf_expand_label(out: []u8, secret: []const u8, label: []const u8, context: []const u8) !io.IoErr {
+  try hkdf_expand_label_for(CIPHER_CHACHA20_POLY1305_SHA256, out, secret, label, context)
+}
+
+pub fn derive_secret(out: []u8, secret: []const u8, label: []const u8, transcript_hash: []const u8) !io.IoErr {
+  try hkdf_expand_label(out, secret, label, transcript_hash)
+}
+
+fn hkdf_extract_for(cipher_suite: u16, out: []u8, salt: []const u8, ikm: []const u8) {
+  if cipher_suite == CIPHER_AES_256_GCM_SHA384 {
+    hkdf_extract_384(out, salt, ikm)
+    return
+  }
+  _ = kdf.hkdf_extract(out, salt, ikm)
+}
+
+fn set_traffic_keys(keys: *TrafficKeys, secret: []const u8, cipher_suite: u16) !io.IoErr {
+  keys.* = TrafficKeys{}
+  keys.key_len = 32
+  empty: [0]u8
+  try hkdf_expand_label_for(cipher_suite, keys.key[..32], secret, "key", empty[..])
+  try hkdf_expand_label_for(cipher_suite, keys.iv[..], secret, "iv", empty[..])
+  keys.seq = 0
+  keys.active = true
+}
+
+fn compute_nonce(keys: *const TrafficKeys) [12]u8 {
+  nonce := keys.iv
+  seq := keys.seq
+  for i in 0..8 {
+    shift := #cast(u64, 56 - i * 8)
+    nonce[4 + i] ^= #cast(u8, (seq >> shift) & 0xff)
+  }
+  return nonce
+}
+
+fn compute_finished_verify(cipher_suite: u16, out: []u8, traffic_secret: []const u8, transcript: []const u8) !io.IoErr {
+  hlen := cipher_hash_len(cipher_suite)
+  fin_key: [48]u8
+  empty: [0]u8
+  try hkdf_expand_label_for(cipher_suite, fin_key[..hlen], traffic_secret, "finished", empty[..])
+  if cipher_suite == CIPHER_AES_256_GCM_SHA384 {
+    hmac_sha384(out[..48], fin_key[..48], transcript)
+    return
+  }
+  _ = hmac.sha256(out[..32], fin_key[..32], transcript)
+}
+
+fn build_cert_verify_input(out: []u8, transcript: []const u8) usize {
+  for i in 0..64 {
+    out[i] = 0x20
+  }
+  ctx := "TLS 1.3, server CertificateVerify"
+  for i in 0..ctx.len {
+    out[64 + i] = ctx[i]
+  }
+  out[97] = 0
+  for i in 0..transcript.len {
+    out[98 + i] = transcript[i]
+  }
+  return 98 + transcript.len
+}
+
+// ---- Record layer ----
+
+fn send_record(session: *Session, content_type: u8, payload: []const u8) !io.IoErr {
+  if payload.len > MAX_PLAINTEXT { fail .InvalidInput }
+  if !session.write_keys.active {
+    hdr: [5]u8
+    hdr[0] = content_type
+    hdr[1] = 0x03
+    hdr[2] = 0x03
+    put_u16(hdr[..], 3, #cast(u16, payload.len))
+    try write_all(session.output, hdr[..])
+    try write_all(session.output, payload)
+    return
+  }
+  inner_len := payload.len + 1
+  plain := session.work_buf[..inner_len]
+  _ = slice.copy(plain[..payload.len], payload)
+  plain[payload.len] = content_type
+
+  ct_len := inner_len + 16
+  hdr: [5]u8
+  hdr[0] = RECORD_APP_DATA
+  hdr[1] = 0x03
+  hdr[2] = 0x03
+  put_u16(hdr[..], 3, #cast(u16, ct_len))
+
+  nonce := compute_nonce(&session.write_keys)
+  session.write_keys.seq += 1
+
+  out := session.scratch_buf[..ct_len]
+  if session.cipher_suite == CIPHER_CHACHA20_POLY1305_SHA256 {
+    chacha.seal(out[..inner_len], out[inner_len..ct_len], plain[..inner_len], hdr[..], session.write_keys.key[..32], nonce[..]) catch {
+      fail .InvalidInput
+    }
+  } else {
+    aes.seal(out[..inner_len], out[inner_len..ct_len], plain[..inner_len], hdr[..], session.write_keys.key[..32], nonce[..]) catch {
+      fail .InvalidInput
+    }
+  }
+  try write_all(session.output, hdr[..])
+  try write_all(session.output, out[..ct_len])
+}
+
+struct ReceivedRecord {
+  content_type: u8,
+  length: usize,
+}
+
+fn recv_record(session: *Session, dst: []u8) ReceivedRecord!io.IoErr {
+  for {
+    hdr: [5]u8
+    try read_exact(session.input, hdr[..])
+    rec_type := hdr[0]
+    rec_len := #cast(usize, get_u16(hdr[..], 3))
+    if rec_len > MAX_RECORD || rec_len > dst.len { fail .InvalidInput }
+    if rec_type == RECORD_CHANGE_CIPHER {
+      // Middlebox compatibility CCS ignored in TLS 1.3.
+      discard: [64]u8
+      if rec_len > 64 { fail .InvalidInput }
+      try read_exact(session.input, discard[..rec_len])
+      continue
+    }
+    if !session.read_keys.active {
+      try read_exact(session.input, dst[..rec_len])
+      return ReceivedRecord{ content_type: rec_type, length: rec_len }
+    }
+    if rec_type != RECORD_APP_DATA || rec_len < 17 { fail .InvalidInput }
+    raw := session.scratch_buf[..rec_len]
+    try read_exact(session.input, raw)
+    ct_len := rec_len - 16
+    nonce := compute_nonce(&session.read_keys)
+    session.read_keys.seq += 1
+    if session.cipher_suite == CIPHER_CHACHA20_POLY1305_SHA256 {
+      chacha.open(dst[..ct_len], raw[..ct_len], raw[ct_len..rec_len], hdr[..], session.read_keys.key[..32], nonce[..]) catch {
+        fail .PermissionDenied
+      }
+    } else {
+      aes.open(dst[..ct_len], raw[..ct_len], raw[ct_len..rec_len], hdr[..], session.read_keys.key[..32], nonce[..]) catch {
+        fail .PermissionDenied
+      }
+    }
+    // Strip trailing zero padding bytes to locate inner content type.
+    end := ct_len
+    for end > 0 && dst[end - 1] == 0 {
+      end -= 1
+    }
+    if end == 0 { fail .InvalidInput }
+    inner_type := dst[end - 1]
+    return ReceivedRecord{ content_type: inner_type, length: end - 1 }
+  }
+  fail .InvalidInput
+}
+
+fn recv_handshake_msg(session: *Session, dst: []u8, expected_type: u8) usize!io.IoErr {
+  rec := try recv_record(session, dst)
+  if rec.content_type == RECORD_ALERT { fail .PermissionDenied }
+  if rec.content_type != RECORD_HANDSHAKE || rec.length < 4 { fail .InvalidInput }
+  if dst[0] != expected_type { fail .InvalidInput }
+  msg_len := get_u24(dst, 1)
+  if msg_len + 4 != rec.length { fail .InvalidInput }
+  return rec.length
+}
+
+fn derive_handshake_and_master(
+  cipher_suite: u16,
+  shared_secret: []const u8,
+  ch_sh_hash: []const u8,
+  client_hs: []u8,
+  server_hs: []u8,
+  derived_hs: []u8,
+) !io.IoErr {
+  hlen := cipher_hash_len(cipher_suite)
+  zero: [48]u8
+  early_secret: [48]u8
+  hkdf_extract_for(cipher_suite, early_secret[..hlen], zero[..hlen], zero[..hlen])
+
+  empty_h: [48]u8
+  _ = empty_hash(cipher_suite, empty_h[..])
+  derived_early: [48]u8
+  try hkdf_expand_label_for(cipher_suite, derived_early[..hlen], early_secret[..hlen], "derived", empty_h[..hlen])
+
+  hs_secret: [48]u8
+  hkdf_extract_for(cipher_suite, hs_secret[..hlen], derived_early[..hlen], shared_secret)
+
+  try hkdf_expand_label_for(cipher_suite, client_hs[..hlen], hs_secret[..hlen], "c hs traffic", ch_sh_hash)
+  try hkdf_expand_label_for(cipher_suite, server_hs[..hlen], hs_secret[..hlen], "s hs traffic", ch_sh_hash)
+  try hkdf_expand_label_for(cipher_suite, derived_hs[..hlen], hs_secret[..hlen], "derived", empty_h[..hlen])
+}
+
+// ---- Client Handshake ----
+
+pub fn client_handshake(arena: *mem.Arena, input: io.Reader, output: io.Writer, config: ClientConfig) *Session!io.IoErr {
+  mark := mem.arena_mark(arena)
+  errdefer mem.arena_rewind(arena, mark)
+  session := mem.push<Session>(arena)
+  session.input = input
+  session.output = output
+  transcript: Transcript
+  transcript_init(&transcript)
+
+  // Generate ephemeral X25519 keypair + 32-byte client random.
+  priv: [32]u8
+  pub_key: [32]u8
+  client_random: [32]u8
+  random.fill(priv[..]) catch { fail .Unsupported }
+  random.fill(client_random[..]) catch { fail .Unsupported }
+  x25519.public_key(pub_key[..], priv[..]) catch { fail .InvalidInput }
+
+  // Build ClientHello.
+  ch: [512]u8
+  pos: usize = 0
+  ch[0] = HS_CLIENT_HELLO
+  pos = 4
+  // legacy_version = 0x0303
+  put_u16(ch[..], pos, 0x0303)
+  pos += 2
+  _ = slice.copy(ch[pos..pos + 32], client_random[..])
+  pos += 32
+  // legacy_session_id (empty)
+  ch[pos] = 0
+  pos += 1
+  // cipher_suites
+  if config.cipher_suite == CIPHER_CHACHA20_POLY1305_SHA256 {
+    put_u16(ch[..], pos, 4)
+    pos += 2
+    put_u16(ch[..], pos, CIPHER_CHACHA20_POLY1305_SHA256)
+    pos += 2
+    put_u16(ch[..], pos, CIPHER_AES_256_GCM_SHA384)
+    pos += 2
+  } else {
+    put_u16(ch[..], pos, 4)
+    pos += 2
+    put_u16(ch[..], pos, CIPHER_AES_256_GCM_SHA384)
+    pos += 2
+    put_u16(ch[..], pos, CIPHER_CHACHA20_POLY1305_SHA256)
+    pos += 2
+  }
+  // legacy_compression_methods = [0]
+  ch[pos] = 1
+  ch[pos + 1] = 0
+  pos += 2
+
+  ext_len_pos := pos
+  pos += 2
+
+  // Extension: server_name (0x0000)
+  if config.hostname.len > 0 && config.hostname.len <= 200 {
+    put_u16(ch[..], pos, 0x0000)
+    pos += 2
+    put_u16(ch[..], pos, #cast(u16, config.hostname.len + 5))
+    pos += 2
+    put_u16(ch[..], pos, #cast(u16, config.hostname.len + 3))
+    pos += 2
+    ch[pos] = 0
+    pos += 1
+    put_u16(ch[..], pos, #cast(u16, config.hostname.len))
+    pos += 2
+    _ = slice.copy(ch[pos..pos + config.hostname.len], config.hostname)
+    pos += config.hostname.len
+  }
+
+  // Extension: supported_versions (0x002b) = [0x0304]
+  put_u16(ch[..], pos, 0x002b)
+  put_u16(ch[..], pos + 2, 3)
+  ch[pos + 4] = 2
+  put_u16(ch[..], pos + 5, VERSION_TLS13)
+  pos += 7
+
+  // Extension: supported_groups (0x000a) = [x25519]
+  put_u16(ch[..], pos, 0x000a)
+  put_u16(ch[..], pos + 2, 4)
+  put_u16(ch[..], pos + 4, 2)
+  put_u16(ch[..], pos + 6, GROUP_X25519)
+  pos += 8
+
+  // Extension: signature_algorithms (0x000d) = [ecdsa_secp256r1_sha256, ed25519]
+  put_u16(ch[..], pos, 0x000d)
+  put_u16(ch[..], pos + 2, 6)
+  put_u16(ch[..], pos + 4, 4)
+  put_u16(ch[..], pos + 6, SIG_ECDSA_SECP256R1_SHA256)
+  put_u16(ch[..], pos + 8, SIG_ED25519)
+  pos += 10
+
+  // Extension: key_share (0x0033) = [x25519 pub_key]
+  put_u16(ch[..], pos, 0x0033)
+  put_u16(ch[..], pos + 2, 38)
+  put_u16(ch[..], pos + 4, 36)
+  put_u16(ch[..], pos + 6, GROUP_X25519)
+  put_u16(ch[..], pos + 8, 32)
+  _ = slice.copy(ch[pos + 10..pos + 42], pub_key[..])
+  pos += 42
+
+  // Optional ALPN (0x0010)
+  if config.alpn.len > 0 && config.alpn.len <= 64 {
+    put_u16(ch[..], pos, 0x0010)
+    put_u16(ch[..], pos + 2, #cast(u16, config.alpn.len + 3))
+    put_u16(ch[..], pos + 4, #cast(u16, config.alpn.len + 1))
+    ch[pos + 6] = #cast(u8, config.alpn.len)
+    _ = slice.copy(ch[pos + 7..pos + 7 + config.alpn.len], config.alpn)
+    pos += 7 + config.alpn.len
+  }
+
+  put_u16(ch[..], ext_len_pos, #cast(u16, pos - ext_len_pos - 2))
+  put_u24(ch[..], 1, pos - 4)
+
+  transcript_update(&transcript, ch[..pos])
+  try send_record(session, RECORD_HANDSHAKE, ch[..pos])
+
+  // Receive ServerHello.
+  buf := session.read_buf[..MAX_RECORD]
+  sh_len := try recv_handshake_msg(session, buf, HS_SERVER_HELLO)
+  transcript_update(&transcript, buf[..sh_len])
+  if sh_len < 42 { fail .InvalidInput }
+  sess_id_len := #cast(usize, buf[38])
+  off := 39 + sess_id_len
+  if off + 5 > sh_len { fail .InvalidInput }
+  cipher := get_u16(buf[..], off)
+  if cipher != CIPHER_AES_256_GCM_SHA384 && cipher != CIPHER_CHACHA20_POLY1305_SHA256 {
+    fail .Unsupported
+  }
+  hlen := cipher_hash_len(cipher)
+  session.cipher_suite = cipher
+  off += 3 // cipher(2) + compression(1)
+  ext_total := #cast(usize, get_u16(buf[..], off))
+  off += 2
+  if off + ext_total > sh_len { fail .InvalidInput }
+  ext_end := off + ext_total
+  peer_pub: [32]u8
+  got_key_share := false
+  got_tls13 := false
+  for off + 4 <= ext_end {
+    etype := get_u16(buf[..], off)
+    elen := #cast(usize, get_u16(buf[..], off + 2))
+    off += 4
+    if off + elen > ext_end { fail .InvalidInput }
+    if etype == 0x002b && elen == 2 && get_u16(buf[..], off) == VERSION_TLS13 {
+      got_tls13 = true
+    } else if etype == 0x0033 && elen == 36 && get_u16(buf[..], off) == GROUP_X25519 && get_u16(buf[..], off + 2) == 32 {
+      _ = slice.copy(peer_pub[..], buf[off + 4..off + 36])
+      got_key_share = true
+    }
+    off += elen
+  }
+  if !got_tls13 || !got_key_share { fail .InvalidInput }
+
+  // Derive handshake traffic keys.
+  shared: [32]u8
+  x25519.shared(shared[..], priv[..], peer_pub[..]) catch { fail .PermissionDenied }
+  ch_sh_hash: [48]u8
+  _ = transcript_digest(&transcript, cipher, ch_sh_hash[..])
+  client_hs: [48]u8
+  server_hs: [48]u8
+  derived_hs: [48]u8
+  try derive_handshake_and_master(cipher, shared[..], ch_sh_hash[..hlen], client_hs[..hlen], server_hs[..hlen], derived_hs[..hlen])
+  try set_traffic_keys(&session.read_keys, server_hs[..hlen], cipher)
+  try set_traffic_keys(&session.write_keys, client_hs[..hlen], cipher)
+
+  // Receive EncryptedExtensions.
+  ee_len := try recv_handshake_msg(session, buf, HS_ENCRYPTED_EXTENSIONS)
+  transcript_update(&transcript, buf[..ee_len])
+
+  // Receive Certificate.
+  cert_len := try recv_handshake_msg(session, buf, HS_CERTIFICATE)
+  transcript_update(&transcript, buf[..cert_len])
+  if cert_len < 8 { fail .InvalidInput }
+  ctx_len := #cast(usize, buf[4])
+  cpos := 5 + ctx_len
+  if cpos + 3 > cert_len { fail .InvalidInput }
+  list_len := get_u24(buf[..], cpos)
+  cpos += 3
+  if cpos + list_len > cert_len || list_len < 5 { fail .InvalidInput }
+  leaf_len := get_u24(buf[..], cpos)
+  cpos += 3
+  if cpos + leaf_len > cert_len { fail .InvalidInput }
+  if leaf_len > 4096 { fail .InvalidInput }
+  leaf_der := session.work_buf[..leaf_len]
+  _ = slice.copy(leaf_der, buf[cpos..cpos + leaf_len])
+
+  // Optional X.509 anchor chain validation.
+  if !config.insecure_skip_verify && config.anchors.len > 0 {
+    chain: [1][]const u8 = [leaf_der]
+    opts := x509.Options{ now: config.now_unix, hostname: config.hostname, purpose: .Server }
+    _ = x509.validate(chain[..], config.anchors, opts) catch {
+      fail .PermissionDenied
+    }
+  }
+
+  // Receive CertificateVerify and verify transcript signature.
+  cv_transcript: [48]u8
+  _ = transcript_digest(&transcript, cipher, cv_transcript[..])
+  cv_len := try recv_handshake_msg(session, buf, HS_CERTIFICATE_VERIFY)
+  if cv_len < 8 { fail .InvalidInput }
+  sig_scheme := get_u16(buf[..], 4)
+  sig_len := #cast(usize, get_u16(buf[..], 6))
+  if 8 + sig_len != cv_len { fail .InvalidInput }
+  if !config.insecure_skip_verify {
+    view := x509.inspect(leaf_der) catch { fail .PermissionDenied }
+    cv_msg: [146]u8
+    cv_msg_len := build_cert_verify_input(cv_msg[..], cv_transcript[..hlen])
+    if sig_scheme == SIG_ED25519 && view.key_algorithm == .Ed25519 {
+      if !ed.verify(buf[8..8 + sig_len], cv_msg[..cv_msg_len], view.public_key) { fail .PermissionDenied }
+    } else if sig_scheme == SIG_ECDSA_SECP256R1_SHA256 && view.key_algorithm == .P256 {
+      if !p256.verify(buf[8..8 + sig_len], cv_msg[..cv_msg_len], view.public_key) { fail .PermissionDenied }
+    } else {
+      fail .PermissionDenied
+    }
+  }
+  transcript_update(&transcript, buf[..cv_len])
+
+  // Receive Server Finished and verify HMAC.
+  sf_transcript: [48]u8
+  _ = transcript_digest(&transcript, cipher, sf_transcript[..])
+  sf_len := try recv_handshake_msg(session, buf, HS_FINISHED)
+  if sf_len != 4 + hlen { fail .InvalidInput }
+  expected_sf: [48]u8
+  try compute_finished_verify(cipher, expected_sf[..hlen], server_hs[..hlen], sf_transcript[..hlen])
+  if !bytes.equal(buf[4..4 + hlen], expected_sf[..hlen]) { fail .PermissionDenied }
+  transcript_update(&transcript, buf[..sf_len])
+
+  // Derive application traffic secrets (from transcript through Server Finished).
+  app_transcript: [48]u8
+  _ = transcript_digest(&transcript, cipher, app_transcript[..])
+  zero48: [48]u8
+  master_secret: [48]u8
+  hkdf_extract_for(cipher, master_secret[..hlen], derived_hs[..hlen], zero48[..hlen])
+  try hkdf_expand_label_for(cipher, session.client_app_secret[..hlen], master_secret[..hlen], "c ap traffic", app_transcript[..hlen])
+  try hkdf_expand_label_for(cipher, session.server_app_secret[..hlen], master_secret[..hlen], "s ap traffic", app_transcript[..hlen])
+
+  // Send Client Finished (encrypted with client handshake key).
+  cf_msg: [52]u8
+  cf_msg[0] = HS_FINISHED
+  put_u24(cf_msg[..], 1, hlen)
+  try compute_finished_verify(cipher, cf_msg[4..4 + hlen], client_hs[..hlen], app_transcript[..hlen])
+  try send_record(session, RECORD_HANDSHAKE, cf_msg[..4 + hlen])
+
+  // Switch both directions to application traffic keys.
+  try set_traffic_keys(&session.read_keys, session.server_app_secret[..hlen], cipher)
+  try set_traffic_keys(&session.write_keys, session.client_app_secret[..hlen], cipher)
+  return session
+}
+
+// ---- Server Handshake ----
+
+pub fn server_handshake(arena: *mem.Arena, input: io.Reader, output: io.Writer, config: ServerConfig) *Session!io.IoErr {
+  mark := mem.arena_mark(arena)
+  errdefer mem.arena_rewind(arena, mark)
+  session := mem.push<Session>(arena)
+  session.input = input
+  session.output = output
+  transcript: Transcript
+  transcript_init(&transcript)
+
+  buf := session.read_buf[..MAX_RECORD]
+  ch_len := try recv_handshake_msg(session, buf, HS_CLIENT_HELLO)
+  transcript_update(&transcript, buf[..ch_len])
+  if ch_len < 44 { fail .InvalidInput }
+  // Parse ClientHello cipher suites and X25519 key_share.
+  sid_len := #cast(usize, buf[38])
+  off := 39 + sid_len
+  if off + 2 > ch_len { fail .InvalidInput }
+  cs_len := #cast(usize, get_u16(buf[..], off))
+  off += 2
+  if off + cs_len + 2 > ch_len { fail .InvalidInput }
+  chosen_cipher: u16 = 0
+  want_cipher := config.cipher_suite
+  if want_cipher == 0 {
+    want_cipher = CIPHER_AES_256_GCM_SHA384
+  }
+  ci: usize = 0
+  for ci + 2 <= cs_len {
+    c := get_u16(buf[..], off + ci)
+    if c == want_cipher {
+      chosen_cipher = c
+      break
+    }
+    if chosen_cipher == 0 && (c == CIPHER_AES_256_GCM_SHA384 || c == CIPHER_CHACHA20_POLY1305_SHA256) {
+      chosen_cipher = c
+    }
+    ci += 2
+  }
+  if chosen_cipher == 0 { fail .Unsupported }
+  hlen := cipher_hash_len(chosen_cipher)
+  session.cipher_suite = chosen_cipher
+  off += cs_len
+  comp_len := #cast(usize, buf[off])
+  off += 1 + comp_len
+  if off + 2 > ch_len { fail .InvalidInput }
+  ext_len := #cast(usize, get_u16(buf[..], off))
+  off += 2
+  if off + ext_len > ch_len { fail .InvalidInput }
+  ext_end := off + ext_len
+  client_pub: [32]u8
+  got_key := false
+  for off + 4 <= ext_end {
+    etype := get_u16(buf[..], off)
+    elen := #cast(usize, get_u16(buf[..], off + 2))
+    off += 4
+    if off + elen > ext_end { fail .InvalidInput }
+    if etype == 0x0033 && elen >= 2 {
+      kpos := off + 2
+      kend := off + elen
+      for kpos + 4 <= kend {
+        grp := get_u16(buf[..], kpos)
+        klen := #cast(usize, get_u16(buf[..], kpos + 2))
+        kpos += 4
+        if kpos + klen > kend { fail .InvalidInput }
+        if grp == GROUP_X25519 && klen == 32 {
+          _ = slice.copy(client_pub[..], buf[kpos..kpos + 32])
+          got_key = true
+        }
+        kpos += klen
+      }
+    }
+    off += elen
+  }
+  if !got_key { fail .InvalidInput }
+
+  // Generate server ephemeral X25519 keypair + random.
+  priv: [32]u8
+  pub_key: [32]u8
+  srv_random: [32]u8
+  random.fill(priv[..]) catch { fail .Unsupported }
+  random.fill(srv_random[..]) catch { fail .Unsupported }
+  x25519.public_key(pub_key[..], priv[..]) catch { fail .InvalidInput }
+
+  // Build and send ServerHello.
+  sh: [128]u8
+  sh[0] = HS_SERVER_HELLO
+  pos: usize = 4
+  put_u16(sh[..], pos, 0x0303)
+  pos += 2
+  _ = slice.copy(sh[pos..pos + 32], srv_random[..])
+  pos += 32
+  sh[pos] = 0
+  pos += 1
+  put_u16(sh[..], pos, chosen_cipher)
+  pos += 2
+  sh[pos] = 0
+  pos += 1
+  // Extensions: supported_versions (6B) + key_share (40B) = 46B
+  put_u16(sh[..], pos, 46)
+  pos += 2
+  put_u16(sh[..], pos, 0x002b)
+  put_u16(sh[..], pos + 2, 2)
+  put_u16(sh[..], pos + 4, VERSION_TLS13)
+  pos += 6
+  put_u16(sh[..], pos, 0x0033)
+  put_u16(sh[..], pos + 2, 36)
+  put_u16(sh[..], pos + 4, GROUP_X25519)
+  put_u16(sh[..], pos + 6, 32)
+  _ = slice.copy(sh[pos + 8..pos + 40], pub_key[..])
+  pos += 40
+  put_u24(sh[..], 1, pos - 4)
+
+  transcript_update(&transcript, sh[..pos])
+  try send_record(session, RECORD_HANDSHAKE, sh[..pos])
+
+  // Derive handshake traffic keys.
+  shared: [32]u8
+  x25519.shared(shared[..], priv[..], client_pub[..]) catch { fail .PermissionDenied }
+  ch_sh_hash: [48]u8
+  _ = transcript_digest(&transcript, chosen_cipher, ch_sh_hash[..])
+  client_hs: [48]u8
+  server_hs: [48]u8
+  derived_hs: [48]u8
+  try derive_handshake_and_master(chosen_cipher, shared[..], ch_sh_hash[..hlen], client_hs[..hlen], server_hs[..hlen], derived_hs[..hlen])
+  try set_traffic_keys(&session.read_keys, client_hs[..hlen], chosen_cipher)
+  try set_traffic_keys(&session.write_keys, server_hs[..hlen], chosen_cipher)
+
+  // Send EncryptedExtensions (empty).
+  ee: [6]u8 = [HS_ENCRYPTED_EXTENSIONS, 0, 0, 2, 0, 0]
+  transcript_update(&transcript, ee[..])
+  try send_record(session, RECORD_HANDSHAKE, ee[..])
+
+  // Send Certificate.
+  if config.certificate_der.len > 4096 { fail .InvalidInput }
+  cert_msg := session.read_buf[..4200]
+  cert_msg[0] = HS_CERTIFICATE
+  cpos: usize = 4
+  cert_msg[cpos] = 0 // empty certificate_request_context
+  cpos += 1
+  entry_total := 3 + config.certificate_der.len + 2
+  put_u24(cert_msg, cpos, entry_total)
+  cpos += 3
+  put_u24(cert_msg, cpos, config.certificate_der.len)
+  cpos += 3
+  _ = slice.copy(cert_msg[cpos..cpos + config.certificate_der.len], config.certificate_der)
+  cpos += config.certificate_der.len
+  put_u16(cert_msg, cpos, 0) // empty cert extensions
+  cpos += 2
+  put_u24(cert_msg, 1, cpos - 4)
+  transcript_update(&transcript, cert_msg[..cpos])
+  try send_record(session, RECORD_HANDSHAKE, cert_msg[..cpos])
+
+  // Send CertificateVerify.
+  cv_transcript: [48]u8
+  _ = transcript_digest(&transcript, chosen_cipher, cv_transcript[..])
+  cv_input: [146]u8
+  cv_input_len := build_cert_verify_input(cv_input[..], cv_transcript[..hlen])
+  cv_msg: [128]u8
+  cv_msg[0] = HS_CERTIFICATE_VERIFY
+  scheme := config.signature_scheme
+  if scheme == 0 {
+    scheme = SIG_ED25519
+  }
+  put_u16(cv_msg[..], 4, scheme)
+  sig_len: usize = 0
+  if scheme == SIG_ED25519 {
+    ed.sign(cv_msg[8..72], cv_input[..cv_input_len], config.private_key) catch { fail .InvalidInput }
+    sig_len = 64
+  } else if scheme == SIG_ECDSA_SECP256R1_SHA256 {
+    p256.sign(cv_msg[8..72], cv_input[..cv_input_len], config.private_key) catch { fail .InvalidInput }
+    sig_len = 64
+  } else {
+    fail .Unsupported
+  }
+  put_u16(cv_msg[..], 6, #cast(u16, sig_len))
+  put_u24(cv_msg[..], 1, 4 + sig_len)
+  cv_total := 8 + sig_len
+  transcript_update(&transcript, cv_msg[..cv_total])
+  try send_record(session, RECORD_HANDSHAKE, cv_msg[..cv_total])
+
+  // Send Server Finished.
+  sf_transcript: [48]u8
+  _ = transcript_digest(&transcript, chosen_cipher, sf_transcript[..])
+  sf_msg: [52]u8
+  sf_msg[0] = HS_FINISHED
+  put_u24(sf_msg[..], 1, hlen)
+  try compute_finished_verify(chosen_cipher, sf_msg[4..4 + hlen], server_hs[..hlen], sf_transcript[..hlen])
+  transcript_update(&transcript, sf_msg[..4 + hlen])
+  try send_record(session, RECORD_HANDSHAKE, sf_msg[..4 + hlen])
+
+  // Derive application traffic secrets.
+  app_transcript: [48]u8
+  _ = transcript_digest(&transcript, chosen_cipher, app_transcript[..])
+  zero48: [48]u8
+  master_secret: [48]u8
+  hkdf_extract_for(chosen_cipher, master_secret[..hlen], derived_hs[..hlen], zero48[..hlen])
+  try hkdf_expand_label_for(chosen_cipher, session.client_app_secret[..hlen], master_secret[..hlen], "c ap traffic", app_transcript[..hlen])
+  try hkdf_expand_label_for(chosen_cipher, session.server_app_secret[..hlen], master_secret[..hlen], "s ap traffic", app_transcript[..hlen])
+
+  // Receive and verify Client Finished.
+  cf_len := try recv_handshake_msg(session, buf, HS_FINISHED)
+  if cf_len != 4 + hlen { fail .InvalidInput }
+  expected_cf: [48]u8
+  try compute_finished_verify(chosen_cipher, expected_cf[..hlen], client_hs[..hlen], app_transcript[..hlen])
+  if !bytes.equal(buf[4..4 + hlen], expected_cf[..hlen]) { fail .PermissionDenied }
+
+  // Switch both directions to application traffic keys.
+  try set_traffic_keys(&session.read_keys, session.client_app_secret[..hlen], chosen_cipher)
+  try set_traffic_keys(&session.write_keys, session.server_app_secret[..hlen], chosen_cipher)
+  return session
+}
+
+// ---- Application Data I/O ----
+
+pub fn write(session: *Session, data: []const u8) usize!io.IoErr {
+  if session.closed { fail .InvalidInput }
+  sent: usize = 0
+  for sent < data.len {
+    chunk := data.len - sent
+    if chunk > MAX_PLAINTEXT {
+      chunk = MAX_PLAINTEXT
+    }
+    try send_record(session, RECORD_APP_DATA, data[sent..sent + chunk])
+    sent += chunk
+  }
+  return sent
+}
+
+pub fn read(session: *Session, dst: []u8) usize!io.IoErr {
+  if dst.len == 0 { return 0 }
+  if session.read_pos < session.read_len {
+    avail := session.read_len - session.read_pos
+    take := if_min(avail, dst.len)
+    _ = slice.copy(dst[..take], session.read_buf[session.read_pos..session.read_pos + take])
+    session.read_pos += take
+    return take
+  }
+  if session.closed { return 0 }
+  for {
+    rec := try recv_record(session, session.read_buf[..])
+    if rec.content_type == RECORD_APP_DATA {
+      if rec.length == 0 { continue }
+      session.read_pos = 0
+      session.read_len = rec.length
+      take := if_min(rec.length, dst.len)
+      _ = slice.copy(dst[..take], session.read_buf[..take])
+      session.read_pos = take
+      return take
+    }
+    if rec.content_type == RECORD_ALERT {
+      session.closed = true
+      if rec.length >= 2 && session.read_buf[1] == 0 {
+        // close_notify
+        return 0
+      }
+      fail .PermissionDenied
+    }
+    if rec.content_type == RECORD_HANDSHAKE {
+      // Ignore post-handshake NewSessionTicket messages cleanly.
+      continue
+    }
+    fail .InvalidInput
+  }
+  return 0
+}
+
+pub fn close_notify(session: *Session) !io.IoErr {
+  if session.closed { return }
+  alert: [2]u8 = [1, 0] // warning, close_notify
+  try send_record(session, RECORD_ALERT, alert[..])
+  session.closed = true
+}
+
+fn if_min(a, b: usize) usize {
+  if a < b { return a }
+  return b
+}
+
+fn session_read_cb(data: rawptr, dst: []u8) usize!io.IoErr {
+  return try read(#cast(*Session, data), dst)
+}
+
+fn session_write_cb(data: rawptr, src: []const u8) usize!io.IoErr {
+  return try write(#cast(*Session, data), src)
+}
+
+pub fn reader(session: *Session) io.Reader {
+  return io.Reader{ data: session, read: session_read_cb }
+}
+
+pub fn writer(session: *Session) io.Writer {
+  return io.Writer{ data: session, write: session_write_cb }
+}

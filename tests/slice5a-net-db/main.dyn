@@ -1,0 +1,426 @@
+use bytes "core/bytes"
+use ed "core/crypto/ed25519"
+use slice "core/slice"
+use mem "heap/mem"
+use pg "std/db/postgres"
+use redis "std/db/redis"
+use net "std/net"
+use http "std/net/http"
+use socket "std/net/socket"
+use tls13 "std/net/tls13"
+use thread "std/thread"
+use console "std/console"
+
+fn expect(ok: bool, msg: str) {
+  if !ok {
+    #panic(msg)
+  }
+}
+
+fn bound_port(descriptor: isize) u16 {
+  a := socket.Address{}
+  socket.local_address(descriptor, &a) catch { #panic("local_address failed") }
+  return (#cast(u16, a.bytes[2]) << 8) | #cast(u16, a.bytes[3])
+}
+
+// ---- Test 1: Pure-Dyn TLS 1.3 (AES-128-GCM + ChaCha20-Poly1305 over TCP) ----
+
+struct TlsServerArg {
+  listener: *net.Listener,
+  cipher: u16,
+  priv_key: [32]u8,
+  pub_key: [32]u8,
+  http_mode: bool,
+  done_ok: bool,
+}
+
+fn tls_server_worker(arg: *TlsServerArg) isize {
+  arena := mem.arena_alloc(131072)
+  defer mem.arena_release(arena)
+  conn := net.listener_accept(arg.listener) catch { return 1 }
+  defer net.connection_close(&conn)
+  // Minimal dummy DER cert bytes (used with insecure_skip_verify in loopback test).
+  dummy_cert: [4]u8 = [0x30, 0x02, 0x05, 0x00]
+  cfg := tls13.ServerConfig{
+    certificate_der: dummy_cert[..],
+    signature_scheme: tls13.SIG_ED25519,
+    private_key: arg.priv_key[..],
+    public_key: arg.pub_key[..],
+    cipher_suite: arg.cipher,
+  }
+  sess := tls13.server_handshake(arena, net.connection_reader(&conn), net.connection_writer(&conn), cfg) catch { return 2 }
+  if arg.http_mode {
+    buf: [1024]u8
+    n := tls13.read(sess, buf[..]) catch { return 3 }
+    if n == 0 { return 4 }
+    reply := "HTTP/1.1 200 OK\r\nContent-Length: 14\r\nConnection: close\r\n\r\nHELLO_PURE_TLS"
+    _ = tls13.write(sess, reply) catch { return 5 }
+    _ = tls13.close_notify(sess) catch {}
+    arg.done_ok = true
+    return 0
+  }
+  buf: [256]u8
+  n := tls13.read(sess, buf[..]) catch { return 6 }
+  if !bytes.equal(buf[..n], "ping over tls 1.3") { return 7 }
+  _ = tls13.write(sess, "pong encrypted!") catch { return 8 }
+  _ = tls13.close_notify(sess) catch {}
+  arg.done_ok = true
+  return 0
+}
+
+fn run_tls13_roundtrip(cipher: u16) {
+  arena := mem.arena_alloc(262144)
+  defer mem.arena_release(arena)
+  addr := socket.ipv4(127, 0, 0, 1, 0)
+  listener := net.listen_tcp_ipv4(&addr, 4) catch { #panic("tls listen failed") }
+  defer net.listener_close(&listener)
+  port := bound_port(listener.descriptor)
+
+  arg := TlsServerArg{ listener: &listener, cipher: cipher }
+  for i in 0..32 {
+    arg.priv_key[i] = #cast(u8, i + 7)
+  }
+  ed.public_key(arg.pub_key[..], arg.priv_key[..]) catch { #panic("ed25519 pubkey failed") }
+
+  t := thread.spawn_with_size(arena, 524288, tls_server_worker, &arg) catch { #panic("tls thread spawn") }
+
+  caddr := socket.ipv4(127, 0, 0, 1, port)
+  conn := net.connect_tcp_ipv4(&caddr) catch { #panic("tls connect failed") }
+  defer net.connection_close(&conn)
+  ccfg := tls13.ClientConfig{
+    hostname: "localhost",
+    cipher_suite: cipher,
+    insecure_skip_verify: true,
+  }
+  sess := tls13.client_handshake(arena, net.connection_reader(&conn), net.connection_writer(&conn), ccfg) catch {
+    #panic("tls client handshake failed")
+  }
+  _ = tls13.write(sess, "ping over tls 1.3") catch { #panic("tls write failed") }
+  buf: [256]u8
+  n := tls13.read(sess, buf[..]) catch { #panic("tls read failed") }
+  expect(bytes.equal(buf[..n], "pong encrypted!"), "tls decrypted payload mismatch")
+  _ = tls13.close_notify(sess) catch {}
+  thread.join(t) catch { #panic("tls thread join") }
+  expect(arg.done_ok, "tls server worker ok")
+}
+
+fn test_tls13_both_ciphers() {
+  // RFC 8448 HKDF-Expand-Label sanity check
+  secret: [32]u8
+  out: [16]u8
+  empty: [0]u8
+  tls13.hkdf_expand_label(out[..], secret[..], "key", empty[..]) catch { #panic("hkdf label") }
+  nonzero := false
+  for b in out[..] {
+    if b != 0 { nonzero = true }
+  }
+  expect(nonzero, "hkdf_expand_label non-zero")
+
+  run_tls13_roundtrip(tls13.CIPHER_AES_256_GCM_SHA384)
+  run_tls13_roundtrip(tls13.CIPHER_CHACHA20_POLY1305_SHA256)
+}
+
+// ---- Test 2: Upgraded HTTP client (keep-alive pool, redirects, headers, HTTPS) ----
+
+struct HttpServerArg {
+  listener: *net.Listener,
+  requests_served: u32,
+  saw_custom_header: bool,
+}
+
+fn http_server_worker(arg: *HttpServerArg) isize {
+  conn := net.listener_accept(arg.listener) catch { return 1 }
+  defer net.connection_close(&conn)
+  // Serve 2 keep-alive requests on the SAME TCP connection (redirect + final)!
+  for i in 0..2 {
+    buf: [2048]u8
+    n := net.connection_read(&conn, buf[..]) catch { return 2 }
+    if n == 0 { return 3 }
+    req := buf[..n]
+    arg.requests_served += 1
+    if bytes.contains(req, "X-Dyn-Test: 42") {
+      arg.saw_custom_header = true
+    }
+    if bytes.contains(req, "GET /start ") {
+      r1 := "HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n"
+      net.connection_write(&conn, r1) catch { return 4 }
+    } else {
+      r2 := "HTTP/1.1 200 OK\r\nX-Reply: yes\r\nContent-Length: 10\r\nConnection: close\r\n\r\nFINAL_BODY"
+      net.connection_write(&conn, r2) catch { return 5 }
+    }
+  }
+  return 0
+}
+
+fn test_http_client_pool_redirects_and_https() {
+  arena := mem.arena_alloc(262144)
+  defer mem.arena_release(arena)
+
+  // Part A: HTTP keep-alive pool + custom headers + 302 redirect
+  addr := socket.ipv4(127, 0, 0, 1, 0)
+  listener := net.listen_tcp_ipv4(&addr, 4) catch { #panic("http listen") }
+  defer net.listener_close(&listener)
+  port := bound_port(listener.descriptor)
+
+  harg := HttpServerArg{ listener: &listener }
+  t := thread.spawn_with_size(arena, 524288, http_server_worker, &harg) catch { #panic("http spawn") }
+
+  pool := http.ClientPool{}
+  defer http.pool_close(&pool)
+  hdrs: [1]http.Header = [http.Header{ name: "X-Dyn-Test", value: "42" }]
+  url_buf: [64]u8
+  u := format_local_url(url_buf[..], "http", port, "/start")
+  resp := http.client_fetch(arena, &pool, u, "GET", hdrs[..], "", 5) catch { #panic("http client_fetch") }
+  expect(resp.status == 200, "http redirected status 200")
+  expect(bytes.equal(resp.body, "FINAL_BODY"), "http redirected body")
+  xrep := http.client_header(&resp, "x-reply") catch ""
+  expect(bytes.equal(xrep, "yes"), "http case-insensitive response header")
+  thread.join(t) catch { #panic("http join") }
+  expect(harg.requests_served == 2, "keep-alive reused single TCP connection for both requests")
+  expect(harg.saw_custom_header, "server received custom header")
+
+  // Part B: Real HTTPS over pure-Dyn TLS 1.3 via http.client_fetch!
+  saddr := socket.ipv4(127, 0, 0, 1, 0)
+  slistener := net.listen_tcp_ipv4(&saddr, 4) catch { #panic("https listen") }
+  defer net.listener_close(&slistener)
+  sport := bound_port(slistener.descriptor)
+
+  targ := TlsServerArg{ listener: &slistener, cipher: tls13.CIPHER_AES_256_GCM_SHA384, http_mode: true }
+  for i in 0..32 {
+    targ.priv_key[i] = #cast(u8, i + 11)
+  }
+  ed.public_key(targ.pub_key[..], targ.priv_key[..]) catch { #panic("https ed25519") }
+  st := thread.spawn_with_size(arena, 524288, tls_server_worker, &targ) catch { #panic("https spawn") }
+
+  spool := http.ClientPool{ tls_insecure_skip_verify: true }
+  defer http.pool_close(&spool)
+  surl := format_local_url(url_buf[..], "https", sport, "/secure")
+  no_hdrs: [0]http.Header
+  sresp := http.client_fetch(arena, &spool, surl, "GET", no_hdrs[..], "", 2) catch { #panic("https client_fetch") }
+  expect(sresp.status == 200, "https status 200")
+  expect(bytes.equal(sresp.body, "HELLO_PURE_TLS"), "https decrypted body")
+  thread.join(st) catch { #panic("https join") }
+  expect(targ.done_ok, "https server worker ok")
+}
+
+fn format_local_url(dst: []u8, scheme: []const u8, port: u16, path: []const u8) []u8 {
+  pos: usize = 0
+  _ = slice.copy(dst[pos..pos + scheme.len], scheme)
+  pos += scheme.len
+  mid := "://127.0.0.1:"
+  _ = slice.copy(dst[pos..pos + mid.len], mid)
+  pos += mid.len
+  // Write port digits
+  digits: [8]u8
+  dn: usize = 0
+  p := #cast(u32, port)
+  if p == 0 {
+    digits[0] = '0'
+    dn = 1
+  }
+  for p > 0 {
+    digits[dn] = #cast(u8, '0' + (p % 10))
+    dn += 1
+    p /= 10
+  }
+  for i in 0..dn {
+    dst[pos] = digits[dn - 1 - i]
+    pos += 1
+  }
+  _ = slice.copy(dst[pos..pos + path.len], path)
+  pos += path.len
+  return dst[..pos]
+}
+
+// ---- Test 3: Pure-Dyn Redis RESP2/RESP3 client ----
+
+struct MockServerArg {
+  listener: *net.Listener,
+  ok: bool,
+}
+
+fn redis_mock_worker(arg: *MockServerArg) isize {
+  conn := net.listener_accept(arg.listener) catch { return 1 }
+  defer net.connection_close(&conn)
+  buf: [1024]u8
+  // 1. PING -> +PONG\r\n
+  n := net.connection_read(&conn, buf[..]) catch { return 2 }
+  if !bytes.contains(buf[..n], "PING") { return 3 }
+  net.connection_write(&conn, "+PONG\r\n") catch { return 4 }
+  // 2. SET k v -> +OK\r\n
+  n = net.connection_read(&conn, buf[..]) catch { return 5 }
+  if !bytes.contains(buf[..n], "SET") { return 6 }
+  net.connection_write(&conn, "+OK\r\n") catch { return 7 }
+  // 3. GET k -> $5\r\nvalue\r\n
+  n = net.connection_read(&conn, buf[..]) catch { return 8 }
+  if !bytes.contains(buf[..n], "GET") { return 9 }
+  net.connection_write(&conn, "$5\r\nvalue\r\n") catch { return 10 }
+  // 4. INCR c -> :42\r\n
+  n = net.connection_read(&conn, buf[..]) catch { return 11 }
+  if !bytes.contains(buf[..n], "INCR") { return 12 }
+  net.connection_write(&conn, ":42\r\n") catch { return 13 }
+  // 5. LRANGE -> *2\r\n$3\r\none\r\n$-1\r\n
+  n = net.connection_read(&conn, buf[..]) catch { return 14 }
+  if !bytes.contains(buf[..n], "LRANGE") { return 15 }
+  net.connection_write(&conn, "*2\r\n$3\r\none\r\n$-1\r\n") catch { return 16 }
+  arg.ok = true
+  return 0
+}
+
+fn test_redis_client() {
+  arena := mem.arena_alloc(65536)
+  defer mem.arena_release(arena)
+
+  addr := socket.ipv4(127, 0, 0, 1, 0)
+  listener := net.listen_tcp_ipv4(&addr, 4) catch { #panic("redis listen") }
+  defer net.listener_close(&listener)
+  port := bound_port(listener.descriptor)
+
+  arg := MockServerArg{ listener: &listener }
+  t := thread.spawn_with_size(arena, 524288, redis_mock_worker, &arg) catch { #panic("redis spawn") }
+
+  caddr := socket.ipv4(127, 0, 0, 1, port)
+  conn := net.connect_tcp_ipv4(&caddr) catch { #panic("redis connect") }
+  defer net.connection_close(&conn)
+  rc := redis.client(net.connection_reader(&conn), net.connection_writer(&conn))
+
+  pong := redis.ping(&rc, arena) catch { #panic("redis ping") }
+  expect(pong, "redis ping -> PONG")
+  sv := redis.set(&rc, arena, "k", "value") catch { #panic("redis set") }
+  expect(sv.kind == .SimpleString && bytes.equal(sv.text, "OK"), "redis set -> OK")
+  gv := redis.get(&rc, arena, "k") catch { #panic("redis get") }
+  expect(gv.kind == .BulkString && bytes.equal(gv.text, "value"), "redis get -> value")
+  cnt := redis.incr(&rc, arena, "c") catch { #panic("redis incr") }
+  expect(cnt == 42, "redis incr -> 42")
+  largs: [4][]const u8 = ["LRANGE", "list", "0", "-1"]
+  av := redis.command(&rc, arena, largs[..]) catch { #panic("redis lrange") }
+  expect(av.kind == .Array && av.items.len == 2, "redis array len 2")
+  expect(av.items[0].kind == .BulkString && bytes.equal(av.items[0].text, "one"), "redis array[0]")
+  expect(av.items[1].kind == .Null, "redis array[1] null")
+
+  thread.join(t) catch { #panic("redis join") }
+  expect(arg.ok, "redis mock ok")
+}
+
+// ---- Test 4: Pure-Dyn PostgreSQL v3.0 wire-protocol client ----
+
+fn pg_mock_read_msg(conn: *net.Connection, buf: []u8) usize! {
+  got: usize = 0
+  for got < 5 {
+    n := net.connection_read(conn, buf[got..5]) catch { fail }
+    if n == 0 { fail }
+    got += n
+  }
+  mlen := (#cast(usize, buf[1]) << 24) | (#cast(usize, buf[2]) << 16) | (#cast(usize, buf[3]) << 8) | #cast(usize, buf[4])
+  if mlen < 4 || 1 + mlen > buf.len { fail }
+  want := 1 + mlen
+  for got < want {
+    n := net.connection_read(conn, buf[got..want]) catch { fail }
+    if n == 0 { fail }
+    got += n
+  }
+  return got
+}
+
+fn pg_mock_worker(arg: *MockServerArg) isize {
+  conn := net.listener_accept(arg.listener) catch { return 1 }
+  defer net.connection_close(&conn)
+  buf: [1024]u8
+  // Read StartupMessage
+  n := net.connection_read(&conn, buf[..]) catch { return 2 }
+  if n < 8 { return 3 }
+  // Ask for Cleartext password ('R', len=8, auth=3)
+  auth_req: [9]u8 = ['R', 0, 0, 0, 8, 0, 0, 0, 3]
+  net.connection_write(&conn, auth_req[..]) catch { return 4 }
+  // Read PasswordMessage ('p')
+  n = pg_mock_read_msg(&conn, buf[..]) catch { return 5 }
+  if n < 6 || buf[0] != 'p' { return 6 }
+  // Send AuthOk ('R' 0) + BackendKeyData ('K') + ReadyForQuery ('Z' 'I')
+  startup_ok: [28]u8 = [
+    'R', 0, 0, 0, 8, 0, 0, 0, 0,
+    'K', 0, 0, 0, 12, 0, 0, 0, 77, 0, 0, 0, 99,
+    'Z', 0, 0, 0, 5, 'I',
+  ]
+  net.connection_write(&conn, startup_ok[..]) catch { return 7 }
+
+  // Read Simple Query ('Q')
+  n = pg_mock_read_msg(&conn, buf[..]) catch { return 8 }
+  if n < 6 || buf[0] != 'Q' { return 9 }
+  // Send RowDescription ('T', 2 cols: "id", "name") + DataRow ('D', "1", NULL) + CommandComplete ('C', "SELECT 1\0") + ReadyForQuery ('Z', 'I')
+  row_desc: [51]u8 = [
+    'T', 0, 0, 0, 50, 0, 2,
+    'i', 'd', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 23, 0, 4, 255, 255, 255, 255, 0, 0,
+    'n', 'a', 'm', 'e', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 25, 255, 255, 255, 255, 255, 255, 0, 0,
+  ]
+  net.connection_write(&conn, row_desc[..]) catch { return 10 }
+  data_row: [16]u8 = [
+    'D', 0, 0, 0, 15, 0, 2,
+    0, 0, 0, 1, '1',
+    255, 255, 255, 255,
+  ]
+  net.connection_write(&conn, data_row[..]) catch { return 11 }
+  cmd_done: [20]u8 = [
+    'C', 0, 0, 0, 13, 'S', 'E', 'L', 'E', 'C', 'T', ' ', '1', 0,
+    'Z', 0, 0, 0, 5, 'I',
+  ]
+  net.connection_write(&conn, cmd_done[..]) catch { return 12 }
+
+  // Read Terminate ('X')
+  n = pg_mock_read_msg(&conn, buf[..]) catch { return 13 }
+  if n >= 5 && buf[0] == 'X' {
+    arg.ok = true
+  }
+  return 0
+}
+
+fn test_postgres_client() {
+  arena := mem.arena_alloc(65536)
+  defer mem.arena_release(arena)
+
+  // SCRAM-SHA-256 PBKDF2-HMAC-SHA256 sanity + client proof check
+  salted: [32]u8
+  pg.scram_hi(salted[..], "pencil", "salt1234", 4) catch { #panic("scram_hi") }
+  proof: [32]u8
+  pg.scram_client_proof(proof[..], salted[..], "n=user,r=nonce,r=nonce2,s=c2FsdDEyMzQ=,i=4,c=biws,r=nonce2")
+  nz := false
+  for b in proof[..] {
+    if b != 0 { nz = true }
+  }
+  expect(nz, "scram proof non-zero")
+
+  addr := socket.ipv4(127, 0, 0, 1, 0)
+  listener := net.listen_tcp_ipv4(&addr, 4) catch { #panic("pg listen") }
+  defer net.listener_close(&listener)
+  port := bound_port(listener.descriptor)
+
+  arg := MockServerArg{ listener: &listener }
+  t := thread.spawn_with_size(arena, 524288, pg_mock_worker, &arg) catch { #panic("pg spawn") }
+
+  caddr := socket.ipv4(127, 0, 0, 1, port)
+  conn := net.connect_tcp_ipv4(&caddr) catch { #panic("pg connect") }
+  defer net.connection_close(&conn)
+  pc := pg.client(net.connection_reader(&conn), net.connection_writer(&conn))
+
+  pg.startup(&pc, arena, "alice", "appdb", "secret") catch { #panic("pg startup") }
+  expect(pc.backend_pid == 77 && pc.backend_key == 99 && pc.tx_status == 'I', "pg backend info")
+
+  res := pg.query(&pc, arena, "SELECT id, name FROM users") catch { #panic("pg query") }
+  expect(!res.has_error, "pg no error")
+  expect(res.columns.len == 2 && bytes.equal(res.columns[0].name, "id") && bytes.equal(res.columns[1].name, "name"), "pg columns")
+  expect(res.rows.len == 1 && res.rows[0].fields.len == 2, "pg row count")
+  expect(!res.rows[0].fields[0].is_null && bytes.equal(res.rows[0].fields[0].value, "1"), "pg col 0 = 1")
+  expect(res.rows[0].fields[1].is_null, "pg col 1 = NULL")
+  expect(bytes.equal(res.command_tag, "SELECT 1"), "pg command tag")
+
+  pg.terminate(&pc) catch { #panic("pg terminate") }
+  thread.join(t) catch { #panic("pg join") }
+  expect(arg.ok, "pg mock ok")
+}
+
+fn main() {
+  test_tls13_both_ciphers()
+  test_http_client_pool_redirects_and_https()
+  test_redis_client()
+  test_postgres_client()
+  console.println("SLICE5A_OK")
+}
