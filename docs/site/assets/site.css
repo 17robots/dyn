@@ -11,31 +11,31 @@
   --measure: 47rem;
   --radius: 5px;
 
-  /* Light theme (crisp paper + emerald / pine green) */
+  /* Light theme (matte graphite + surgical emerald) */
   --bg: #ffffff;
-  --bg-side: #f5f7f6;
-  --bg-soft: #eaeef0;
+  --bg-side: #f6f7f8;
+  --bg-soft: #eceef1;
   --bg-raised: #ffffff;
-  --bg-band-alt: #f3f7f5;
-  --bg-band-why: #0b4f3e;
-  --fg-band-why: #ffffff;
-  --fg-band-why-soft: #d2efe6;
-  --fg: #181c1b;
-  --fg-soft: #454d4b;
-  --fg-faint: #6c7572;
-  --line: #dde4e1;
-  --line-strong: #c2cdc8;
+  --bg-band-alt: #f6f7f8;
+  --bg-band-why: #14181b;
+  --fg-band-why: #f8fafc;
+  --fg-band-why-soft: #bcc4cc;
+  --fg: #14171a;
+  --fg-soft: #484f56;
+  --fg-faint: #707882;
+  --line: #e2e5e9;
+  --line-strong: #c8cdd4;
   --accent: #059669;
   --accent-hover: #047857;
   --accent-soft: #ecfdf5;
   --accent-fg: #ffffff;
-  --link: #0369a1;
-  --code-bg: #f5f7f6;
-  --code-inline: #edf2f0;
-  --sig-bg: #f3f8f6;
+  --link: #047857;
+  --code-bg: #f6f7f9;
+  --code-inline: #eef0f3;
+  --sig-bg: #f6f8f9;
   --sig-border: #059669;
   --mark: #d1fae5;
-  --shadow: 0 1px 3px rgb(0 0 0 / 7%), 0 8px 24px rgb(0 0 0 / 7%);
+  --shadow: 0 1px 3px rgb(0 0 0 / 6%), 0 8px 24px rgb(0 0 0 / 7%);
 
   /* Semantic API symbol colors */
   --sym-struct: #0e7490;
@@ -51,35 +51,35 @@
   --hl-b: #047857;
   --hl-s: #15803d;
   --hl-n: #4338ca;
-  --hl-c: #6b7673;
+  --hl-c: #6e7781;
 }
 
 /* Warm paper theme */
 :root[data-theme="warm"] {
   --bg: #eceae2;
-  --bg-side: #e0ddd2;
-  --bg-soft: #d5d1c4;
+  --bg-side: #e1ded4;
+  --bg-soft: #d6d2c6;
   --bg-raised: #f4f2eb;
-  --bg-band-alt: #e3e0d5;
-  --bg-band-why: #114738;
+  --bg-band-alt: #e4e1d7;
+  --bg-band-why: #212220;
   --fg-band-why: #faf8f2;
-  --fg-band-why-soft: #d4ebe3;
-  --fg: #242522;
-  --fg-soft: #4a4c45;
-  --fg-faint: #707168;
-  --line: #ccc8ba;
-  --line-strong: #b4b0a0;
+  --fg-band-why-soft: #c7c5bc;
+  --fg: #222320;
+  --fg-soft: #4a4b46;
+  --fg-faint: #70716a;
+  --line: #ccc8bc;
+  --line-strong: #b4b0a2;
   --accent: #047857;
   --accent-hover: #065f46;
-  --accent-soft: #d8e8e0;
+  --accent-soft: #dae7e0;
   --accent-fg: #ffffff;
-  --link: #0c5f8a;
-  --code-bg: #e4e1d6;
-  --code-inline: #dfdcd0;
-  --sig-bg: #dfe3da;
+  --link: #047857;
+  --code-bg: #e5e2d8;
+  --code-inline: #dfdcd2;
+  --sig-bg: #e3e1d7;
   --sig-border: #047857;
   --mark: #c8e6d4;
-  --shadow: 0 1px 3px rgb(36 37 34 / 10%), 0 8px 22px rgb(36 37 34 / 10%);
+  --shadow: 0 1px 3px rgb(34 35 32 / 10%), 0 8px 22px rgb(34 35 32 / 10%);
 
   --sym-struct: #0c657d;
   --sym-enum: #047857;
@@ -93,36 +93,36 @@
   --hl-b: #047857;
   --hl-s: #166534;
   --hl-n: #3730a3;
-  --hl-c: #6d6c64;
+  --hl-c: #6e6d66;
 }
 
-/* Dark theme (deep charcoal-slate + vibrant emerald) */
+/* Dark theme (obsidian graphite + surgical emerald) */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]):not([data-theme="warm"]) {
-    --bg: #0c1012;
-    --bg-side: #11171a;
-    --bg-soft: #182125;
-    --bg-raised: #141b1f;
-    --bg-band-alt: #101619;
-    --bg-band-why: #0c352b;
-    --fg-band-why: #f0faf6;
-    --fg-band-why-soft: #b3e0d3;
-    --fg: #e4ecea;
-    --fg-soft: #a6b5b1;
-    --fg-faint: #738480;
-    --line: #202b2f;
-    --line-strong: #2e3d42;
+    --bg: #0b0d0f;
+    --bg-side: #101316;
+    --bg-soft: #181d22;
+    --bg-raised: #13171b;
+    --bg-band-alt: #0f1215;
+    --bg-band-why: #14191e;
+    --fg-band-why: #f4f7f9;
+    --fg-band-why-soft: #a9b4be;
+    --fg: #e6eaee;
+    --fg-soft: #a4aeb8;
+    --fg-faint: #737e8a;
+    --line: #21272e;
+    --line-strong: #303842;
     --accent: #34d399;
     --accent-hover: #6ee7b7;
-    --accent-soft: #0f2922;
-    --accent-fg: #052018;
-    --link: #38bdf8;
-    --code-bg: #11181c;
-    --code-inline: #192328;
-    --sig-bg: #131e21;
+    --accent-soft: #0f261f;
+    --accent-fg: #051c15;
+    --link: #34d399;
+    --code-bg: #111519;
+    --code-inline: #191f25;
+    --sig-bg: #12171c;
     --sig-border: #34d399;
-    --mark: #124234;
-    --shadow: 0 2px 6px rgb(0 0 0 / 40%), 0 12px 32px rgb(0 0 0 / 50%);
+    --mark: #123e31;
+    --shadow: 0 2px 6px rgb(0 0 0 / 42%), 0 12px 32px rgb(0 0 0 / 52%);
 
     --sym-struct: #38bdf8;
     --sym-enum: #34d399;
@@ -136,35 +136,35 @@
     --hl-b: #34d399;
     --hl-s: #86efac;
     --hl-n: #a5b4fc;
-    --hl-c: #6b7d7a;
+    --hl-c: #6c7784;
   }
 }
 
 :root[data-theme="dark"] {
-  --bg: #0c1012;
-  --bg-side: #11171a;
-  --bg-soft: #182125;
-  --bg-raised: #141b1f;
-  --bg-band-alt: #101619;
-  --bg-band-why: #0c352b;
-  --fg-band-why: #f0faf6;
-  --fg-band-why-soft: #b3e0d3;
-  --fg: #e4ecea;
-  --fg-soft: #a6b5b1;
-  --fg-faint: #738480;
-  --line: #202b2f;
-  --line-strong: #2e3d42;
+  --bg: #0b0d0f;
+  --bg-side: #101316;
+  --bg-soft: #181d22;
+  --bg-raised: #13171b;
+  --bg-band-alt: #0f1215;
+  --bg-band-why: #14191e;
+  --fg-band-why: #f4f7f9;
+  --fg-band-why-soft: #a9b4be;
+  --fg: #e6eaee;
+  --fg-soft: #a4aeb8;
+  --fg-faint: #737e8a;
+  --line: #21272e;
+  --line-strong: #303842;
   --accent: #34d399;
   --accent-hover: #6ee7b7;
-  --accent-soft: #0f2922;
-  --accent-fg: #052018;
-  --link: #38bdf8;
-  --code-bg: #11181c;
-  --code-inline: #192328;
-  --sig-bg: #131e21;
+  --accent-soft: #0f261f;
+  --accent-fg: #051c15;
+  --link: #34d399;
+  --code-bg: #111519;
+  --code-inline: #191f25;
+  --sig-bg: #12171c;
   --sig-border: #34d399;
-  --mark: #124234;
-  --shadow: 0 2px 6px rgb(0 0 0 / 40%), 0 12px 32px rgb(0 0 0 / 50%);
+  --mark: #123e31;
+  --shadow: 0 2px 6px rgb(0 0 0 / 42%), 0 12px 32px rgb(0 0 0 / 52%);
 
   --sym-struct: #38bdf8;
   --sym-enum: #34d399;
@@ -178,7 +178,7 @@
   --hl-b: #34d399;
   --hl-s: #86efac;
   --hl-n: #a5b4fc;
-  --hl-c: #6b7d7a;
+  --hl-c: #6c7784;
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -998,12 +998,14 @@ tr[hidden] { display: none; }
 .hero-code .code { margin: 0; box-shadow: var(--shadow); border-color: var(--line-strong); }
 .hero-code .code pre { padding: 1.15rem 1.25rem; font-size: 0.82rem; }
 
-/* Signature pine-green "Why Dyn?" band */
+/* Matte graphite "Why Dyn?" band with surgical emerald rule */
 .band-why {
   background: var(--bg-band-why);
   color: var(--fg-band-why);
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
 }
-.band-why .band-title { color: var(--fg-band-why); border-bottom-color: #34d399; }
+.band-why .band-title { color: var(--fg-band-why); border-bottom-color: #10b981; }
 .why-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1011,7 +1013,7 @@ tr[hidden] { display: none; }
 }
 .why-grid h3 { margin: 0 0 0.55rem; font-size: 1.22rem; font-weight: 700; color: var(--fg-band-why); }
 .why-grid p { margin: 0; color: var(--fg-band-why-soft); font-size: 0.95rem; line-height: 1.62; }
-.why-grid code { background: rgb(0 0 0 / 24%); color: #ffffff; padding: 0.08em 0.34em; border-radius: 4px; }
+.why-grid code { background: rgb(255 255 255 / 10%); color: #6ee7b7; padding: 0.08em 0.34em; border-radius: 4px; }
 
 /* "Build it in Dyn" domain band */
 .band-build { background: var(--bg); }
@@ -1045,14 +1047,15 @@ tr[hidden] { display: none; }
 .crate-card {
   display: block;
   padding: 1.15rem 1.2rem;
-  border: 1px solid var(--line-strong);
-  border-top: 3px solid var(--accent);
+  border: 1px solid var(--line);
+  border-top: 2px solid var(--line-strong);
   border-radius: var(--radius);
   background: var(--bg-raised);
   color: var(--fg);
   text-decoration: none;
+  transition: border-color 0.14s, box-shadow 0.14s;
 }
-.crate-card:hover { border-color: var(--accent); box-shadow: var(--shadow); }
+.crate-card:hover { border-color: var(--accent); border-top-color: var(--accent); box-shadow: var(--shadow); }
 .crate-head {
   display: flex;
   align-items: baseline;
