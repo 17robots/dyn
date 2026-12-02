@@ -1025,15 +1025,20 @@ static void derive_pdb_guid(CLinker *linker, const char *pdb_path, uint8_t guid[
 }
 
 /* Write a valid Microsoft MSF 7.00 PDB container (SuperBlock, FPM, Stream
-   Directory, PDB Info, TPI, DBI, IPI, and Global S_PUB32 Symbol Records). */
+   Directory, PDB Info, TPI, DBI, IPI, Symbol Record Stream, and Publics Stream). */
 static bool write_pdb_file(CLinker *linker, const char *pdb_path, const uint8_t guid[16]) {
-  /* Stream 1: PDB Info (VC70 = 20000404, sig=0, age=1, GUID, empty named map) */
-  uint8_t s1[32] = {0};
+  /* Stream 1: PDB Info (VC70 = 20000404, sig=0, age=1, GUID, empty NamedStreamMap
+     = 4-byte string length 0 + 16-byte empty HashTable {size=0, cap=1, 0, 0}) */
+  uint8_t s1[48] = {0};
   write32(s1 + 0, 20000404u);
   write32(s1 + 4, 0u);
   write32(s1 + 8, 1u);
   memcpy(s1 + 12, guid, 16);
-  write32(s1 + 28, 0u);
+  write32(s1 + 28, 0u); /* NamedStreamMap StringBufferSize = 0 */
+  write32(s1 + 32, 0u); /* HashTable Size = 0 */
+  write32(s1 + 36, 1u); /* HashTable Capacity = 1 */
+  write32(s1 + 40, 0u); /* PresentBitVector word count = 0 */
+  write32(s1 + 44, 0u); /* DeletedBitVector word count = 0 */
 
   /* Stream 2 & 4: Empty TPI/IPI v80 headers (56 bytes each) */
   uint8_t s_tpi[56] = {0};
@@ -1046,10 +1051,12 @@ static bool write_pdb_file(CLinker *linker, const char *pdb_path, const uint8_t 
   write32(s_tpi + 24, 4u);       /* HashKeySize */
   write32(s_tpi + 28, 0x3ffffu); /* NumHashBuckets */
 
-  /* Stream 5: Symbol Record Stream (S_PUB32 = 0x110E for all defined symbols) */
+  /* Stream 5: Symbol Record Stream (S_PUB32 = 0x110E for all defined code symbols) */
   size_t sym_cap = 256, sym_len = 0;
+  size_t pub_count = 0, pub_cap = 32;
   uint8_t *s5 = malloc(sym_cap);
-  if (!s5) return false;
+  uint32_t *pub_offs = malloc(pub_cap * sizeof(uint32_t));
+  if (!s5 || !pub_offs) { free(s5); free(pub_offs); return false; }
   for (size_t i = 0; i < linker->table_capacity; ++i) {
     CSymbol *sym = linker->table[i];
     if (!sym || !sym->defined || sym->absolute || !sym->section || sym->section->output < 0) continue;
@@ -1064,9 +1071,16 @@ static bool write_pdb_file(CLinker *linker, const char *pdb_path, const uint8_t 
     if (sym_len + total > sym_cap) {
       while (sym_len + total > sym_cap) sym_cap *= 2;
       uint8_t *grown = realloc(s5, sym_cap);
-      if (!grown) { free(s5); return false; }
+      if (!grown) { free(s5); free(pub_offs); return false; }
       s5 = grown;
     }
+    if (pub_count == pub_cap) {
+      pub_cap *= 2;
+      uint32_t *goffs = realloc(pub_offs, pub_cap * sizeof(uint32_t));
+      if (!goffs) { free(s5); free(pub_offs); return false; }
+      pub_offs = goffs;
+    }
+    pub_offs[pub_count++] = (uint32_t)sym_len;
     uint8_t *p = s5 + sym_len;
     memset(p, 0, total);
     write16(p + 0, (uint16_t)(rec_len + pad));
@@ -1078,26 +1092,56 @@ static bool write_pdb_file(CLinker *linker, const char *pdb_path, const uint8_t 
     sym_len += total;
   }
 
-  /* Stream 3: DBI Stream v70 (64-byte header pointing to Stream 5) */
+  /* Stream 6: Publics Stream (PublicsStreamHeader + GSIHashHeader + HRFile + Bitmap + Buckets + AddrMap) */
+  uint32_t hr_size = (uint32_t)(pub_count * 8u);
+  uint32_t bmap_bytes = 516u;
+  uint32_t buckets_bytes = pub_count ? 4u : 0u;
+  uint32_t sym_hash_bytes = 16u + hr_size + bmap_bytes + buckets_bytes;
+  uint32_t addr_map_bytes = (uint32_t)(pub_count * 4u);
+  size_t s6_len = 28u + sym_hash_bytes + addr_map_bytes;
+  uint8_t *s6 = calloc(1, s6_len);
+  if (!s6) { free(s5); free(pub_offs); return false; }
+  write32(s6 + 0, sym_hash_bytes);
+  write32(s6 + 4, addr_map_bytes);
+  write32(s6 + 28, 0xffffffffu);
+  write32(s6 + 32, 0xeffe0000u + 19990810u);
+  write32(s6 + 36, hr_size);
+  write32(s6 + 40, bmap_bytes + buckets_bytes);
+  for (size_t i = 0; i < pub_count; ++i) {
+    write32(s6 + 44 + i * 8u, pub_offs[i] + 1u);
+    write32(s6 + 44 + i * 8u + 4u, 1u);
+  }
+  size_t bmap_off = 44u + hr_size;
+  if (pub_count) {
+    s6[bmap_off] = 1u;
+    write32(s6 + bmap_off + bmap_bytes, 0u);
+  }
+  size_t amap_off = bmap_off + bmap_bytes + buckets_bytes;
+  for (size_t i = 0; i < pub_count; ++i) {
+    write32(s6 + amap_off + i * 4u, pub_offs[i]);
+  }
+  free(pub_offs);
+
+  /* Stream 3: DBI Stream v70 (64-byte header pointing to Stream 5 & Stream 6) */
   uint8_t s3[64] = {0};
   write32(s3 + 0, 0xffffffffu);  /* VersionSignature = -1 */
   write32(s3 + 4, 19990903u);    /* DbiStreamVersion::V70 */
   write32(s3 + 8, 1u);           /* Age = 1 */
   write16(s3 + 12, 0xffffu);     /* GlobalStreamIndex = nil */
   write16(s3 + 14, 0x8000u);     /* BuildNumber (new format) */
-  write16(s3 + 16, 0xffffu);     /* PublicStreamIndex = nil */
+  write16(s3 + 16, 6u);          /* PublicStreamIndex = 6 */
   write16(s3 + 20, 5u);          /* SymRecordStream = 5 */
   write16(s3 + 56, linker->machine);
 
-  const uint8_t *streams[6] = {NULL, s1, s_tpi, s3, s_tpi, s5};
-  uint32_t sizes[6] = {0u, (uint32_t)sizeof(s1), (uint32_t)sizeof(s_tpi), (uint32_t)sizeof(s3), (uint32_t)sizeof(s_tpi), (uint32_t)sym_len};
+  const uint8_t *streams[7] = {NULL, s1, s_tpi, s3, s_tpi, s5, s6};
+  uint32_t sizes[7] = {0u, (uint32_t)sizeof(s1), (uint32_t)sizeof(s_tpi), (uint32_t)sizeof(s3),
+                       (uint32_t)sizeof(s_tpi), (uint32_t)sym_len, (uint32_t)s6_len};
   const uint32_t block_size = 4096u;
-  uint32_t blocks_per[6];
-  uint32_t first_block[6];
-  /* Blocks 0=SuperBlock, 1=FPM1, 2=FPM2, 3..=stream data, then dir, then dir map */
+  uint32_t blocks_per[7];
+  uint32_t first_block[7];
   uint32_t next_block = 3u;
-  uint32_t dir_entries = 1u + 6u; /* num_streams + 6 sizes */
-  for (int i = 0; i < 6; ++i) {
+  uint32_t dir_entries = 1u + 7u;
+  for (int i = 0; i < 7; ++i) {
     blocks_per[i] = sizes[i] ? (sizes[i] + block_size - 1u) / block_size : 0u;
     first_block[i] = blocks_per[i] ? next_block : 0u;
     next_block += blocks_per[i];
@@ -1111,44 +1155,39 @@ static bool write_pdb_file(CLinker *linker, const char *pdb_path, const uint8_t 
   uint32_t total_blocks = next_block;
 
   uint8_t *msf = calloc(total_blocks, block_size);
-  if (!msf) { free(s5); return false; }
+  if (!msf) { free(s5); free(s6); return false; }
 
-  /* Block 0: MSF 7.00 SuperBlock */
   static const char magic[32] = "Microsoft C/C++ MSF 7.00\r\n\x1a\x44\x53\0\0";
   memcpy(msf, magic, 32);
   write32(msf + 32, block_size);
-  write32(msf + 36, 1u); /* FreeBlockMapBlock */
+  write32(msf + 36, 1u);
   write32(msf + 40, total_blocks);
   write32(msf + 44, dir_bytes);
   write32(msf + 48, 0u);
   write32(msf + 52, map_block);
 
-  /* Blocks 1 & 2: Free Page Maps (0xff = free, clear bits for allocated blocks) */
   memset(msf + block_size, 0xff, block_size * 2u);
   for (uint32_t b = 0; b < total_blocks && b / 8u < block_size; ++b) {
     msf[block_size + b / 8u] &= (uint8_t)~(1u << (b & 7u));
     msf[2u * block_size + b / 8u] &= (uint8_t)~(1u << (b & 7u));
   }
 
-  /* Stream contents */
-  for (int i = 0; i < 6; ++i) {
+  for (int i = 0; i < 7; ++i) {
     if (sizes[i] && streams[i])
       memcpy(msf + (size_t)first_block[i] * block_size, streams[i], sizes[i]);
   }
 
-  /* Stream directory */
   uint8_t *dir = msf + (size_t)dir_start * block_size;
-  write32(dir, 6u);
+  write32(dir, 7u);
   uint32_t off = 4u;
-  for (int i = 0; i < 6; ++i) { write32(dir + off, sizes[i]); off += 4u; }
-  for (int i = 0; i < 6; ++i) {
+  for (int i = 0; i < 7; ++i) { write32(dir + off, sizes[i]); off += 4u; }
+  for (int i = 0; i < 7; ++i) {
     for (uint32_t k = 0; k < blocks_per[i]; ++k) {
       write32(dir + off, first_block[i] + k);
       off += 4u;
     }
   }
 
-  /* Block map pointing to directory blocks */
   uint8_t *bmap = msf + (size_t)map_block * block_size;
   for (uint32_t k = 0; k < dir_blocks; ++k)
     write32(bmap + k * 4u, dir_start + k);
@@ -1158,6 +1197,7 @@ static bool write_pdb_file(CLinker *linker, const char *pdb_path, const uint8_t 
   if (f && fclose(f)) ok = false;
   free(msf);
   free(s5);
+  free(s6);
   return ok;
 }
 

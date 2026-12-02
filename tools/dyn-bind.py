@@ -1025,12 +1025,32 @@ class C11Parser:
 
         name: str | None = None
         if self.peek() == ("SYM", "(") and self.peek(1) == ("SYM", "*"):
-            # Function pointer declarator: ret (*name)(params)
+            # Function pointer declarator: ret (*name)(params) or nested (*(*name)(...))(...)
             self.take("(")
             self.take("*")
+            if self.peek() == ("SYM", "("):
+                # Nested function-pointer-returning-function-pointer (e.g. sqlite3_vfs.xDlSym)
+                depth = 1
+                while self.peek() is not None and depth > 0:
+                    t = self.take()
+                    if t == ("SYM", "("):
+                        depth += 1
+                    elif t == ("SYM", ")"):
+                        depth -= 1
+                    elif name is None and t[0] == "ID" and t[1] not in ("const", "volatile", "restrict"):
+                        name = t[1]
+                while self.peek() == ("SYM", "("):
+                    self.take("(")
+                    self.skip_balanced("(", ")")
+                return name, "rawptr"
             if self.peek() is not None and self.peek()[0] == "ID":
                 name = self.take()[1]
-            self.take(")")
+            if not self.match(")"):
+                self.skip_balanced("(", ")")
+                while self.peek() == ("SYM", "("):
+                    self.take("(")
+                    self.skip_balanced("(", ")")
+                return name, "rawptr"
             params_types = self.parse_param_list_types()
             if params_types is None:
                 return name, None
@@ -1222,22 +1242,134 @@ def generate(
     parser.parse_all()
 
     output = ['use "heap/c"', ""]
+    defined_names: set[str] = set()
+    known_types: set[str] = {
+        "void", "bool", "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128",
+        "isize", "usize", "f16", "f32", "f64", "rawptr", "any", "str",
+        "c.char", "c.schar", "c.uchar", "c.short", "c.ushort", "c.int", "c.uint",
+        "c.long", "c.unsigned_long", "c.ulong", "c.longlong", "c.ulonglong", "c.size", "c.ssize",
+    }
+
     for en in parser.enums:
-        output.append(f"pub type {safe_name(en.name)} = i32")
+        ename = safe_name(en.name)
+        if ename in defined_names:
+            continue
+        defined_names.add(ename)
+        known_types.add(ename)
+        output.append(f"pub type {ename} = i32")
         for item_name, val in en.items:
-            output.append(f"pub const {safe_name(item_name)}: {safe_name(en.name)} = {val}")
+            iname = safe_name(item_name)
+            if iname in defined_names:
+                continue
+            defined_names.add(iname)
+            output.append(f"pub const {iname}: {ename} = {val}")
         output.append("")
+
+    # Emit records first (deduplicated by Dyn identifier; align(N) precedes packed).
+    emitted_records: list[CRecord] = []
+    for rec in parser.records:
+        rname = safe_name(rec.name)
+        if rname in defined_names:
+            continue
+        defined_names.add(rname)
+        known_types.add(rname)
+        emitted_records.append(rec)
+
+    # Collect typedefs (deduplicated; omit self-referential or va_list aliases).
+    pending_aliases: list[tuple[str, str]] = []
+    seen_alias_names: set[str] = set()
+    for alias, target in parser.typedefs:
+        aname = safe_name(alias)
+        if aname in defined_names or aname in seen_alias_names or aname == target or "va_list" in target:
+            continue
+        seen_alias_names.add(aname)
+        pending_aliases.append((aname, target))
+
+    # Synthesize opaque structs for forward-declared C types referenced behind pointers
+    # (e.g. `struct internal_state;` in zlib.h or `typedef struct sqlite3 sqlite3;` in sqlite3.h).
+    ptr_target_re = re.compile(r"\*(?:const\s+)?([A-Za-z_]\w*)")
+    opaque_types: list[str] = []
+    all_declared_alias_names = set(seen_alias_names)
+
+    def _collect_opaque(ty: str) -> None:
+        for m in ptr_target_re.finditer(ty):
+            cand = m.group(1)
+            sc = safe_name(cand)
+            if cand not in known_types and sc not in all_declared_alias_names and cand not in ("const", "fn", "va_list", "__builtin_va_list"):
+                if sc not in defined_names:
+                    defined_names.add(sc)
+                    known_types.add(sc)
+                    known_types.add(cand)
+                    opaque_types.append(sc)
+
+    for rec in emitted_records:
+        for f in rec.fields:
+            _collect_opaque(f.dyn_type)
+    for _, target in pending_aliases:
+        _collect_opaque(target)
+    for fn in parser.functions:
+        _collect_opaque(fn.ret_type)
+        for _, ptype in fn.params:
+            _collect_opaque(ptype)
+
+    def _type_known(ty: str) -> bool:
+        if "va_list" in ty or "__builtin_va_list" in ty:
+            return False
+        stripped = re.sub(r"\[\d*\]", " ", ty)
+        for tok in re.findall(r"c\.[A-Za-z_]\w*|[A-Za-z_]\w*", stripped):
+            if tok in ("const", "fn"):
+                continue
+            if tok not in known_types:
+                return False
+        return True
+
+    # Iteratively accept typedefs whose targets are fully known (handles chains like uLong -> uLongf).
+    emitted_aliases: list[tuple[str, str]] = []
+    changed = True
+    while changed:
+        changed = False
+        remaining: list[tuple[str, str]] = []
+        for aname, target in pending_aliases:
+            if _type_known(target):
+                defined_names.add(aname)
+                known_types.add(aname)
+                emitted_aliases.append((aname, target))
+                changed = True
+            else:
+                remaining.append((aname, target))
+        pending_aliases = remaining
+    for aname, target in pending_aliases:
+        parser.unsupported.append(f"typedef {aname}: references unresolved foreign type {target}")
 
     if macro_lines:
-        output.extend(macro_lines)
+        filtered_macros = []
+        for ml in macro_lines:
+            m = re.match(r"pub const (\w+):", ml)
+            if m and m.group(1) in defined_names:
+                continue
+            if m:
+                defined_names.add(m.group(1))
+            filtered_macros.append(ml)
+        if filtered_macros:
+            output.extend(filtered_macros)
+            output.append("")
+
+    for opq in opaque_types:
+        output.append(f"pub struct {opq} {{ _opaque: u8 }}")
+    if opaque_types:
         output.append("")
 
-    for rec in parser.records:
+    for rec in emitted_records:
+        if any(not _type_known(f.dyn_type) for f in rec.fields):
+            parser.unsupported.append(f"record {rec.name}: references unresolved foreign type")
+            output.append(f"pub struct {safe_name(rec.name)} {{ _opaque: u8 }}")
+            output.append("")
+            continue
         mods: list[str] = []
-        if rec.packed:
-            mods.append("packed")
         if rec.alignment > 0:
             mods.append(f"align({rec.alignment})")
+        if rec.packed:
+            mods.append("packed")
         mod_prefix = (" ".join(mods) + " ") if mods else ""
         output.append(f"pub {mod_prefix}{rec.kind} {safe_name(rec.name)} {{")
         for f in rec.fields:
@@ -1247,21 +1379,31 @@ def generate(
                 output.append(f"  {safe_name(f.name)}: {f.dyn_type},")
         output.extend(["}", ""])
 
-    emitted_aliases: set[str] = set()
-    for alias, target in parser.typedefs:
-        if alias in emitted_aliases or alias in parser.record_names:
+    alias_lines: list[str] = []
+    for aname, target in emitted_aliases:
+        if not _type_known(target):
+            parser.unsupported.append(f"typedef {aname}: references unresolved foreign type {target}")
             continue
-        emitted_aliases.add(alias)
-        output.append(f"pub type {safe_name(alias)} = {target}")
-    if emitted_aliases:
+        alias_lines.append(f"pub type {aname} = {target}")
+    if alias_lines:
+        output.extend(alias_lines)
         output.append("")
 
     for fn in parser.functions:
+        fname = safe_name(fn.name)
+        if fname in defined_names:
+            continue
+        if (fn.ret_type != "void" and not _type_known(fn.ret_type)) or any(
+            not _type_known(ptype) for _, ptype in fn.params
+        ):
+            parser.unsupported.append(f"function {fn.name}: uses ABI-opaque or unresolved parameter/return type")
+            continue
+        defined_names.add(fname)
         plist = [f"{safe_name(pname)}: {ptype}" for pname, ptype in fn.params]
         if fn.variadic:
             plist.append("...")
         ret = "" if fn.ret_type == "void" else f" {fn.ret_type}"
-        output.append(f'pub extern fn {safe_name(fn.name)} "{fn.name}"({", ".join(plist)}){ret}')
+        output.append(f'pub extern fn {fname} "{fn.name}"({", ".join(plist)}){ret}')
     if output and output[-1] != "":
         output.append("")
 
