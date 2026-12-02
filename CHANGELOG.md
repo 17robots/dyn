@@ -12,6 +12,33 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.59
+
+### Compiler, Tooling & Documentation
+
+- **SDK import suggestions & auto-fix (`dyn check`, `dyn fix`, `dyn lsp`):**
+  Unresolved `use` imports that guess the wrong layer (`use "std/json"`,
+  `use "core/crypto/pem"`), omit a prefix (`use "array"`), or contain a typo
+  (`use "heap/mme"`) now suggest matching SDK modules. Exact wrong-layer and
+  short-name matches carry certain auto-fixes applied by `dyn fix` and LSP Quick
+  Fix; fuzzy typos emit non-certain suggestions.
+- **Missing-import fixes for qualified calls & types:** Writing an unimported
+  SDK qualifier such as `console.println(...)`, `mem.arena_alloc(0)`, or
+  `*mem.Arena` now reports `add use "..."` with a certain `dyn fix` / LSP Quick
+  Fix that inserts the `use` line after `#!`, `#target`, and existing imports.
+  Candidate modules are verified against public declarations to disambiguate
+  overlapping names (such as `font.open` → `heap/font`) and avoid false
+  positives on local names.
+- **Short module names in `dyn docs` & LSP `use "..."` completion:** `dyn docs`
+  now accepts short or wrong-layer SDK names (`dyn docs json`, `dyn docs mem`,
+  `dyn docs array`), listing candidates when ambiguous (`dyn docs sys`). Typing
+  inside `use "..."` in `dyn lsp` now suggests matching full SDK paths (e.g.
+  `use "js` → `heap/encoding/json`).
+- **Stdlib task guide & `str` clarity:** Added a "Find a module by task" table
+  to `docs/guide/std.md` (and `src/guide.inc`), clarified `str` as a built-in
+  alias for `[]const u8` in `examples/tour/main.dyn`, and documented the new
+  import/docs tooling in Book Chapter 13.
+
 ## 0.1.0-preview.58
 
 ### Standard Library

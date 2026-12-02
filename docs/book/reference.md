@@ -4,9 +4,12 @@ Generated automatically by `tools/sync-book.py` from this commit's compiler,
 standard library and `CHANGELOG.md`. Every list and sample output below is
 verified by `tests/book.py`.
 
-## Release 0.1.0-preview.58
+## Release 0.1.0-preview.59
 
-- **Power-of-two size classes for oversized sub-arena blocks (`heap/mem`):** `arena_grow` and `try_arena_grow` now round oversized growth blocks (`> 64 KiB`) on unbounded custom sources (`mem.within` / `mem.sub_arena` with `limit == 0`) up to power-of-two multiples of `block_size` (with fallback to exact `need` for tight backing buffers).
+- **SDK import suggestions & auto-fix (`dyn check`, `dyn fix`, `dyn lsp`):** Unresolved `use` imports that guess the wrong layer (`use "std/json"`, `use "core/crypto/pem"`), omit a prefix (`use "array"`), or contain a typo (`use "heap/mme"`) now suggest matching SDK modules.
+- **Missing-import fixes for qualified calls & types:** Writing an unimported SDK qualifier such as `console.println(...)`, `mem.arena_alloc(0)`, or `*mem.Arena` now reports `add use "..."` with a certain `dyn fix` / LSP Quick Fix that inserts the `use` line after `#!`, `#target`, and existing imports.
+- **Short module names in `dyn docs` & LSP `use "..."` completion:** `dyn docs` now accepts short or wrong-layer SDK names (`dyn docs json`, `dyn docs mem`, `dyn docs array`), listing candidates when ambiguous (`dyn docs sys`).
+- **Stdlib task guide & `str` clarity:** Added a "Find a module by task" table to `docs/guide/std.md` (and `src/guide.inc`), clarified `str` as a built-in alias for `[]const u8` in `examples/tour/main.dyn`, and documented the new import/docs tooling in Book Chapter 13.
 
 ## Language lexicon
 
