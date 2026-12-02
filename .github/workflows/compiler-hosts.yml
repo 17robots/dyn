@@ -100,7 +100,7 @@ jobs:
       - name: Build and exercise native compiler
         shell: msys2 {0}
         env:
-          CC: clang
+          CC: clang --driver-mode=gcc
           CLANG: clang
         run: |
           python tools/build.py host

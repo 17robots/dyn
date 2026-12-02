@@ -61,6 +61,10 @@ if sys.platform == 'win32':
     compiler_version = subprocess.check_output([*cc, '--version'], text=True)
     if 'clang' not in compiler_version.lower():
         link_cppflags += ['-static-libgcc']
+    elif not any(flag.startswith('--driver-mode=') for flag in cc):
+        # MSYS2 clang64 hardlinks clang.exe and clang++.exe; force C driver mode
+        # so NTFS link-name resolution never treats .c inputs as C++.
+        cc += ['--driver-mode=gcc']
 
 def compiler_objects(kind, optimize, extra_sources=(), extra_inputs=()):
     names = []
