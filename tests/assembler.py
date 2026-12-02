@@ -26,8 +26,8 @@ BUILD = Path(os.environ.get('BUILD', ROOT / 'build')).resolve()
 TOOL = BUILD / 'asm-tool'
 
 LLVM = {
-    'riscv64': ['--triple=riscv64', '-mattr=+m,+a,+f,+d,+zicsr,+zifencei'],
-    'riscv32': ['--triple=riscv32', '-mattr=+m,+a,+f,+d,+zicsr,+zifencei'],
+    'riscv64': ['--triple=riscv64', '-mattr=+m,+a,+f,+d,+v,+zicsr,+zifencei'],
+    'riscv32': ['--triple=riscv32', '-mattr=+m,+a,+f,+d,+v,+zicsr,+zifencei'],
     'aarch64': ['--triple=aarch64', '-mattr=+v8a,+aes,+sha2'],
     'x86_64': ['--triple=x86_64', '-x86-asm-syntax=intel', '-output-asm-variant=1'],
     'thumbv7em': ['--triple=thumbv7em', '-mattr=+fp-armv8d16'],
@@ -134,6 +134,8 @@ def rv_samples(mnemonic, pattern, xlen):
                 ops.append('1b')
             elif p == 'S':
                 ops.append('target')
+            elif p == 'v':
+                ops.append(['v1', 'v7', 'v17'][(n + k) % 3])
             else:
                 raise SystemExit(f'riscv: no sample for {p} in {mnemonic}')
         text = f'{mnemonic} {", ".join(ops)}'.strip()

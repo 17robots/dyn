@@ -4548,6 +4548,21 @@ static bool ssa_tree_only(const DynIrFunction *f) {
     p = end + 1;
   }
 }
+static void ssa_align_locals(Ssa *s) {
+  const DynIrProgram *ir = s->ir;
+  const DynIrFunction *f = s->f;
+  uint32_t stack_align = ssa_stack_align(s);
+  for (uint32_t i = 0; i < f->local_count; ++i) {
+    if (!s->memory_local[i]) continue;
+    uint32_t size, alignment;
+    if (!frame_layout(ir, ir->locals[f->local_start + i].type, &size, &alignment, 0)) { SSA_GIVE_UP(s); return; }
+    if (alignment > stack_align) {
+      int32_t p = ssa_frame(s, s->local_offset[i]);
+      int32_t q = ssa_emit(s, SO_ADD, SC_INT, p, ssa_const(s, alignment - 1, SC_INT), -1, 0, 0);
+      s->alias[i] = ssa_emit(s, SO_AND, SC_INT, q, ssa_const(s, ~(uint64_t)(alignment - 1), SC_INT), -1, 0, 0);
+    }
+  }
+}
 static void ssa_build(Ssa *s) {
   if (ssa_tree_only(s->f)) { SSA_GIVE_UP(s); return; }
   if ((s->ctx->rv32 || s->ctx->t32) && !ssa32_signature(s)) { SSA_GIVE_UP(s); return; }
@@ -4595,16 +4610,6 @@ static void ssa_build(Ssa *s) {
   if (s->failed) return;
   s->blocks[entry].sealed = true;
   s->current = entry;
-  for (uint32_t i = 0; i < f->local_count; ++i) {
-    if (!s->memory_local[i]) continue;
-    uint32_t size, alignment;
-    if (!frame_layout(ir, ir->locals[f->local_start + i].type, &size, &alignment, 0)) { SSA_GIVE_UP(s); return; }
-    if (alignment > stack_align) {
-      int32_t p = ssa_frame(s, s->local_offset[i]);
-      int32_t q = ssa_emit(s, SO_ADD, SC_INT, p, ssa_const(s, alignment - 1, SC_INT), -1, 0, 0);
-      s->alias[i] = ssa_emit(s, SO_AND, SC_INT, q, ssa_const(s, ~(uint64_t)(alignment - 1), SC_INT), -1, 0, 0);
-    }
-  }
   BackendContext *ctx = s->ctx;
   if (ctx->rv32 || ctx->t32) {
     ssa32_parameters(s);
@@ -4651,6 +4656,10 @@ static void ssa_build(Ssa *s) {
     s->return_slot = ssa_reserve(s, 8, 8);
     ssa_store(s, ssa_frame(s, s->return_slot), -1, 1, 0, SSA_MEM(64, 0, 0), result_pointer);
   }
+  /* Emit over-aligned local base addresses after all SO_PARAM captures so
+     alignment arithmetic cannot clobber incoming argument registers. */
+  ssa_align_locals(s);
+  if (s->unsupported || s->failed) return;
   /* Pass 2: values into variables or frame memory. */
   unsigned next = 0;
   for (uint32_t i = 0; i < f->param_count + (unsigned)f->variadic && !s->unsupported; ++i) {

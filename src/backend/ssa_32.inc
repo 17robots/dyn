@@ -46,6 +46,8 @@ static void ssa32_parameters(Ssa *s) {
   int32_t values[512];
   for (unsigned i = 0; i < total; ++i)
     values[i] = ssa_emit(s, SO_PARAM, ssa_class(parts[i].leaf), -1, -1, -1, i, parts[i].leaf);
+  ssa_align_locals(s);
+  if (s->unsupported || s->failed) return;
   bool sret = abi_memory(s->ctx, s->ir, s->f->return_type);
   unsigned at = sret ? 1 : 0, gp = at, fp = 0;
   if (sret) {

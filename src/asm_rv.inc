@@ -12,7 +12,7 @@
 enum {
   RV_R, RV_I, RV_LOAD, RV_STORE, RV_BRANCH, RV_U, RV_JAL, RV_JALR, RV_SHIFT, RV_CSR, RV_CSRI, RV_AMO, RV_LR,
   RV_FIXED, RV_FENCE, RV_SFENCE1, RV_SFENCE2, RV_FR, RV_FR1, RV_FR4, RV_FLOAD, RV_FSTORE, RV_FTOX, RV_XTOF,
-  RV_FCMP,
+  RV_FCMP, RV_VVV, RV_VVV_MACC, RV_VV_S1, RV_VV_S2, RV_VX, RV_VLD, RV_VST,
   /* pseudo-instructions */
   RV_P_MV, RV_P_LI, RV_P_NOT, RV_P_NEG, RV_P_NEGW, RV_P_SEXTW, RV_P_SEQZ, RV_P_SNEZ, RV_P_J, RV_P_JR, RV_P_JALR1,
   RV_P_RET, RV_P_CALL, RV_P_TAIL, RV_P_BZ, RV_P_BSWAP, RV_P_CSRR, RV_P_CSRW, RV_P_CSRWI, RV_P_JAL1, RV_P_LA,
@@ -49,6 +49,10 @@ enum {
 #define RVXF(m, f7, rs2, f3, w) RVE(m, "fs", "wr", RV_XTOF, (uint32_t)(f7) << 25 | (rs2) << 20 | (f3) << 12 | 0x53, 0, 0, 0, w)
 #define RVFC(m, f7, f3) RVE(m, "dgh", "wrr", RV_FCMP, (uint32_t)(f7) << 25 | (f3) << 12 | 0x53, 0, 0, 0, 0)
 #define RVF4(m, op, fmt) RVE(m, "fghk", "wrrr", RV_FR4, (uint32_t)(fmt) << 25 | 7u << 12 | (op), 0, 0, 0, 0)
+#define RVV(m, f6, f3) RVE(m, "vvv", "wrr", RV_VVV, (uint32_t)(f6) << 26 | 1u << 25 | (uint32_t)(f3) << 12 | 0x57u, 0, 0, 0, 0)
+#define RVVMACC(m, f6, f3) RVE(m, "vvv", "xrr", RV_VVV_MACC, (uint32_t)(f6) << 26 | 1u << 25 | (uint32_t)(f3) << 12 | 0x57u, 0, 0, 0, 0)
+#define RVVLD(m, wbits) RVE(m, "vM", "wr", RV_VLD, 1u << 25 | (uint32_t)(wbits) << 12 | 0x07u, 0, ASM_MEMORY_READ, 0, 0)
+#define RVVST(m, wbits) RVE(m, "vM", "rr", RV_VST, 1u << 25 | (uint32_t)(wbits) << 12 | 0x27u, 0, ASM_MEMORY_WRITE, 0, 0)
 
 static const AsmEntry rv_table[] = {
   /* RV32I / RV64I */
@@ -190,6 +194,21 @@ static const AsmEntry rv_table[] = {
   RVE("fneg.d", "fg", "wr", RV_P_FMV, 17u << 25 | 1u << 12 | 0x53, RV_PSEUDO, 0, 0, 0),
   RVE("fabs.s", "fg", "wr", RV_P_FMV, 16u << 25 | 2u << 12 | 0x53, RV_PSEUDO, 0, 0, 0),
   RVE("fabs.d", "fg", "wr", RV_P_FMV, 17u << 25 | 2u << 12 | 0x53, RV_PSEUDO, 0, 0, 0),
+  /* RVV 1.0 (RISC-V Vector Extension) */
+  RVE("vsetvl", "dst", "wrr", RV_R, 0x80007057u, 0, 0, 0, 0),
+  RVVLD("vle8.v", 0), RVVLD("vle16.v", 5), RVVLD("vle32.v", 6), RVVLD("vle64.v", 7),
+  RVVST("vse8.v", 0), RVVST("vse16.v", 5), RVVST("vse32.v", 6), RVVST("vse64.v", 7),
+  RVV("vadd.vv", 0x00, 0), RVV("vsub.vv", 0x02, 0),
+  RVV("vminu.vv", 0x04, 0), RVV("vmin.vv", 0x05, 0), RVV("vmaxu.vv", 0x06, 0), RVV("vmax.vv", 0x07, 0),
+  RVV("vand.vv", 0x09, 0), RVV("vor.vv", 0x0a, 0), RVV("vxor.vv", 0x0b, 0),
+  RVV("vsll.vv", 0x25, 0), RVV("vsrl.vv", 0x28, 0), RVV("vsra.vv", 0x29, 0),
+  RVV("vmul.vv", 0x25, 2), RVVMACC("vmacc.vv", 0x2d, 2),
+  RVV("vfadd.vv", 0x00, 1), RVV("vfsub.vv", 0x02, 1),
+  RVV("vfmin.vv", 0x04, 1), RVV("vfmax.vv", 0x06, 1),
+  RVV("vfdiv.vv", 0x20, 1), RVV("vfmul.vv", 0x24, 1), RVVMACC("vfmacc.vv", 0x2c, 1),
+  RVE("vmv.v.v", "vv", "wr", RV_VV_S1, 0x17u << 26 | 1u << 25 | 0x57u, 0, 0, 0, 0),
+  RVE("vmv.v.x", "vs", "wr", RV_VX, 0x17u << 26 | 1u << 25 | 4u << 12 | 0x57u, 0, 0, 0, 0),
+  RVE("vfsqrt.v", "vv", "wr", RV_VV_S2, 0x13u << 26 | 1u << 25 | 1u << 12 | 0x57u, 0, 0, 0, 0),
 };
 static const char *const rv_names[32] = {
   "zero", "ra", "sp", "gp", "tp", "t0", "t1", "t2", "s0", "s1", "a0", "a1", "a2", "a3", "a4", "a5",
@@ -300,6 +319,16 @@ static bool rv_operand(AsmBlock *b, uint32_t line, const char *text, size_t leng
     out->cls = fpr ? ASM_CLASS_FPR : ASM_CLASS_GPR;
     return true;
   }
+  if (length >= 2 && (text[0] == 'v' || text[0] == 'V') && isdigit((unsigned char)text[1])) {
+    int64_t vn;
+    if (parse_integer(text + 1, length - 1, &vn) && vn >= 0 && vn < 32) {
+      out->kind = ASM_OPERAND_REG;
+      out->reg = (int16_t)vn;
+      out->cls = ASM_CLASS_FPR;
+      out->width = 128;
+      return true;
+    }
+  }
   if (parse_integer(text, length, &out->imm)) {
     out->kind = ASM_OPERAND_IMM;
     return true;
@@ -379,8 +408,11 @@ static bool rv_match_common(const AsmEntry *e, AsmInstruction *in, const AsmHole
       return false;
     }
     case 'f': case 'g': case 'h': case 'k':
-      if (op->kind == ASM_OPERAND_REG) { if (op->cls != ASM_CLASS_FPR) return false; break; }
+      if (op->kind == ASM_OPERAND_REG) { if (op->cls != ASM_CLASS_FPR || op->width == 128) return false; break; }
       if (op->kind == ASM_OPERAND_HOLE && hole_as_register(infos, count, op->hole, 0, ASM_CLASS_FPR, uses, access)) break;
+      return false;
+    case 'v':
+      if (op->kind == ASM_OPERAND_REG && op->cls == ASM_CLASS_FPR && op->width == 128) break;
       return false;
     case 'i': case 'u': case 'j': case 'z': case 'L': {
       int64_t low = p == 'i' ? -2048 : 0, high = p == 'i' ? 2047 : p == 'u' ? 0xfffff : p == 'z' ? 31 :
@@ -673,6 +705,23 @@ static bool rv_encode_common(const AsmInstruction *in, const AsmHoleValue *v, in
     emit32(out, op | d << 7 | s << 15 | s << 20);
     return true;
   }
+  case RV_VVV:
+    emit32(out, op | (uint32_t)rv_reg_of(&o[0], v) << 7 | (uint32_t)rv_reg_of(&o[2], v) << 15 |
+                (uint32_t)rv_reg_of(&o[1], v) << 20);
+    return true;
+  case RV_VVV_MACC:
+    emit32(out, op | (uint32_t)rv_reg_of(&o[0], v) << 7 | (uint32_t)rv_reg_of(&o[1], v) << 15 |
+                (uint32_t)rv_reg_of(&o[2], v) << 20);
+    return true;
+  case RV_VV_S1: case RV_VX:
+    emit32(out, op | (uint32_t)rv_reg_of(&o[0], v) << 7 | (uint32_t)rv_reg_of(&o[1], v) << 15);
+    return true;
+  case RV_VV_S2:
+    emit32(out, op | (uint32_t)rv_reg_of(&o[0], v) << 7 | (uint32_t)rv_reg_of(&o[1], v) << 20);
+    return true;
+  case RV_VLD: case RV_VST:
+    emit32(out, op | (uint32_t)rv_reg_of(&o[0], v) << 7 | (uint32_t)rv_base_of(&o[1], v) << 15);
+    return true;
   default:
     snprintf(error, capacity, "line %u: %s cannot be encoded", in->line, e->mnemonic);
     return false;
@@ -702,6 +751,10 @@ static uint32_t rv_mask(const AsmEntry *e) {
   case RV_FENCE: return 0xf00fffff;
   case RV_SFENCE1: return 0xfff07fff;
   case RV_SFENCE2: return 0xfe007fff;
+  case RV_VVV: case RV_VVV_MACC: return 0xfe00707fu;
+  case RV_VV_S1: case RV_VX: return 0xfff0707fu;
+  case RV_VV_S2: return 0xfe0ff07fu;
+  case RV_VLD: case RV_VST: return 0xfff0707fu;
   default: return 0;
   }
 }
@@ -770,6 +823,12 @@ static size_t rv_disassemble(bool rv32, const unsigned char *bytes, size_t size,
   }
   case RV_SFENCE1: snprintf(text, capacity, "%s %s", m, rv_names[rs1]); break;
   case RV_SFENCE2: snprintf(text, capacity, "%s %s, %s", m, rv_names[rs1], rv_names[rs2]); break;
+  case RV_VVV: snprintf(text, capacity, "%s v%u, v%u, v%u", m, rd, rs2, rs1); break;
+  case RV_VVV_MACC: snprintf(text, capacity, "%s v%u, v%u, v%u", m, rd, rs1, rs2); break;
+  case RV_VV_S1: snprintf(text, capacity, "%s v%u, v%u", m, rd, rs1); break;
+  case RV_VX: snprintf(text, capacity, "%s v%u, %s", m, rd, rv_names[rs1]); break;
+  case RV_VV_S2: snprintf(text, capacity, "%s v%u, v%u", m, rd, rs2); break;
+  case RV_VLD: case RV_VST: snprintf(text, capacity, "%s v%u, (%s)", m, rd, rv_names[rs1]); break;
   default: return 0;
   }
   return 4;

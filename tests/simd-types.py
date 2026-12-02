@@ -200,6 +200,26 @@ def test_asm_vector_crypto_tables():
         )
         run([DYN, "build", "--emit-object", "--target", "aarch64-linux", a64_dir, "--output", Path(td) / "a64.o"])
 
+        # RISC-V 64: RVV 1.0 vector load/store, arithmetic, float FMA
+        rv_dir = Path(td) / "asm_rv64"
+        rv_dir.mkdir()
+        (rv_dir / "main.dyn").write_text(
+            "fn rvv_kernel(p: *u8) {\n"
+            "  #asm({\n"
+            '    "vle32.v v1, ({})"\n'
+            '    "vle32.v v2, ({})"\n'
+            '    "vadd.vv v3, v1, v2"\n'
+            '    "vfadd.vv v4, v1, v2"\n'
+            '    "vfmacc.vv v4, v1, v2"\n'
+            '    "vfsqrt.v v5, v4"\n'
+            '    "vmv.v.v v6, v5"\n'
+            '    "vse32.v v6, ({})"\n'
+            "  }, p, p, p)\n"
+            "}\n"
+            "fn main() {\n  buf: [32]u8\n  rvv_kernel(&buf[0])\n}\n"
+        )
+        run([DYN, "build", "--emit-object", "--target", "riscv64-linux", rv_dir, "--output", Path(td) / "rv64.o"])
+
 
 if __name__ == "__main__":
     test_slice4_native_and_modes()
