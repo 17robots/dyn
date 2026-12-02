@@ -85,21 +85,22 @@ fn followup() {
   _ = mem.push_bytes(arena, 16)
   check(mem.arena_used(arena) == 16, "used excludes header")
   mem.arena_reset(arena)
-  _ = mem.push_bytes(arena, 368)
-  _ = mem.push_bytes(arena, 368)
+  payload := 512 - mem.ArenaHeader
+  _ = mem.push_bytes(arena, payload)
+  _ = mem.push_bytes(arena, payload)
   check(arena.backing == 1024, "exact aligned block fits limit")
-  check(mem.arena_used(arena) == 736, "chain used excludes headers")
+  check(mem.arena_used(arena) == 2 * payload, "chain used excludes headers")
   mem.arena_release(arena)
   last_source := mem.pages(1000)
   last_source.block_size = 512
   last := mem.arena_from_source(last_source)
-  _ = mem.push_bytes(last, 368)
+  _ = mem.push_bytes(last, payload)
   _ = mem.push_bytes(last, 100)
   check(last.backing == 1000, "smaller final block uses remaining budget")
   check(blocks(last) == 2, "smaller last block chains")
   mem.arena_release(last)
-  check(mem.ArenaBufferOverhead == 159, "documented caller overhead")
-  backing: [256]u8
+  check(mem.ArenaBufferOverhead == mem.ArenaHeader + 15, "documented caller overhead")
+  backing: [288]u8
   for offset in 0..16 {
     slice.fill(backing[..], 171)
     begin := 16 + offset
@@ -108,12 +109,12 @@ fn followup() {
     _ = mem.push_bytes(fixed, 64)
     mem.arena_release(fixed)
     for i in 0..begin { check(backing[i] == 171, "overhead leading canary") }
-    for i in end..256 { check(backing[i] == 171, "overhead trailing canary") }
+    for i in end..288 { check(backing[i] == 171, "overhead trailing canary") }
   }
 }
 fn pending_blocks() {
   source := mem.pages(1024)
-  source.block_size = 176
+  source.block_size = mem.ArenaHeader + 32
   arena := mem.arena_from_source(source)
   defer mem.arena_release(arena)
   live := mem.push_bytes(arena, 8)

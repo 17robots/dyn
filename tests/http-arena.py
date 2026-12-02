@@ -110,9 +110,9 @@ fn prefixes(first: []const u8, forced: []const u8) {
   for byte in forced { if byte!=82 { #panic("chain later prefix") } }
 }
 fn chain_check(wire: []const u8, expected: []const u8, valid: bool) {
-  for block in [160,176] {
+  for block in [mem.ArenaHeader + 16, mem.ArenaHeader + 32] {
     for step in [1,7,65536] {
-      arena := mem.arena_alloc(#cast(usize,block))
+      arena := mem.arena_alloc(block)
       first := mem.push_bytes(arena,16)
       for *byte in first { byte.*=71 }
       forced := mem.push_bytes(arena,33)

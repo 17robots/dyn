@@ -46,7 +46,7 @@ fn moving(block: usize, bounded: bool) {
 }
 fn current_block() {
   source := mem.pages(2048)
-  source.block_size = 256
+  source.block_size = mem.ArenaHeader + 112
   arena := mem.arena_from_source(source)
   defer mem.arena_release(arena)
   guard := mem.push_bytes(arena, 100)
@@ -69,16 +69,16 @@ fn current_block() {
   require(bytes.equal(builder.bytes(&state), "seed"))
 }
 fn main() {
-  for size in [160, 176, 192] {
-    moving(#cast(usize, size), false)
-    moving(#cast(usize, size), true)
+  for size in [mem.ArenaHeader + 16, mem.ArenaHeader + 32, mem.ArenaHeader + 48] {
+    moving(size, false)
+    moving(size, true)
   }
   current_block()
 }
 '''
 PANICS = {
-    'bounded': '''source := mem.pages(320)
-  source.block_size = 160
+    'bounded': '''source := mem.pages(2 * (mem.ArenaHeader + 16))
+  source.block_size = mem.ArenaHeader + 16
   arena := mem.arena_from_source(source)
   defer mem.arena_release(arena)
   state: builder.Builder

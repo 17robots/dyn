@@ -72,12 +72,12 @@ fn main() {
  empty_file := read_outcome(fixed_empty, "DIR/empty", 100)
  empty := empty_file.data
  require(!empty_file.failed && empty.len==0 && fixed_empty.fixed_buffer && !fixed_empty.owns_memory,"fixed empty")
- bounded := mem.arena_from_source(mem.pages(160))
+ bounded := mem.arena_from_source(mem.pages(mem.ArenaHeader + 16))
  defer mem.arena_release(bounded)
  bounded_small_file := read_outcome(bounded, "DIR/small", 100)
  bounded_small := bounded_small_file.data
  require(!bounded_small_file.failed && bytes.equal(bounded_small,"abcdef"),"bounded preferred capacity")
- chained := mem.arena_alloc(160)
+ chained := mem.arena_alloc(mem.ArenaHeader + 16)
  defer mem.arena_release(chained)
  first := mem.push_bytes(chained,16)
  for *byte in first { byte.*=71 }

@@ -24,7 +24,7 @@ fn check(ok:bool) { if !ok { #panic("chained producer contract") } }
 struct Fixture { arena:*mem.Arena, prefix:[]u8, second:[]u8 }
 fn fresh() Fixture {
  source:=mem.pages(8*mem.MiB)
- source.block_size=160
+ source.block_size=mem.ArenaHeader+16
  arena:=mem.arena_from_source(source)
  prefix:=mem.push_bytes(arena,16)
  slice.fill(prefix,91)
