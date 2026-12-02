@@ -23,6 +23,7 @@ documentation site, the Book and the guides, is built by
 | [12 An operating system kernel](chapters/12-kernel.txt) | `projects/kernel-eval-v4` | boards, `#volatile_load`/`#volatile_store`, `#asm`, `export fn`, traps |
 | [13 Tools and migrations](chapters/13-tools.txt) | the `dyn` command | `test`, `vet`, `fmt`, `fix`, targets, the language server |
 | [14 Layout, SIMD and work-stealing fibers](chapters/14-systems.txt) | low-level & concurrency | `align(N)`, `union`, bitfields, `f32x4`/`core/simd`, `thread_local`, `fiber.WorkPool` |
+| [Current release & surface](reference.md) | auto-generated | release notes, CLI commands, targets, boards, lexicon, std layers, verified sample outputs |
 
 ## Building the site
 
@@ -39,24 +40,42 @@ reads `search.json`, built at the same time. Search needs the site served
 over HTTP (`python3 -m http.server -d build/site`); everything else works
 from the files.
 
-## Every sample compiles
+## Every sample compiles and stays in sync
 
 `tests/book.py` (part of `tests/run.py`) takes every fenced block that
 starts with a `dyn` fence line out of the chapters, checks its layout with
-`dyn fmt --check`, builds it in debug and release, and runs the host programs
-that do not serve forever. A fence line can name `target=NAME`,
+`dyn fmt --check`, builds it in debug and release, runs the host programs
+that do not serve forever, and checks their output against
+[outputs.json](outputs.json). A fence line can name `target=NAME`,
 `board=NAME` or `test` (run with `dyn test`). Write each sample as a whole
-`main.dyn`. It also builds the site and checks it: every chapter and guide is
-listed, every page is balanced HTML, every link and `#anchor` resolves (a
-link to another repository file must name a file that exists), and the
-search index points at real sections.
+`main.dyn`. It also verifies [reference.md](reference.md) (`tools/sync-book.py --check`),
+checks surface and prose drift against the compiler (`tools/book-drift.py --check`),
+builds the site and checks that every chapter and guide is listed, every page
+is balanced HTML with no raw backticks leaking from chapter prose, every link
+and `#anchor` resolves, and the search index points at real sections.
+
+To refresh the Book after changing the compiler, language or standard library:
+
+```sh
+just sync-book      # dyn fix + fmt on Book samples & examples, refresh outputs.json, reference.md, std-index.md & guide.inc
+just book-drift     # list any compiler/std surface changes or stale prose against src/removed_*.inc
+just book-check     # run tests/book.py end to end
+```
+
+When a release or feature changes the language/std surface, update the affected
+chapters (or run `python3 tools/book-drift.py --prompt` / `tools/book-auto-author.py`),
+then record the synced baseline with `python3 tools/book-drift.py --update`.
 
 ## Publishing
 
 [.github/workflows/book.yml](../../.github/workflows/book.yml) publishes the
-site to GitHub Pages on every push to `main` that touches `docs/book/`,
-`docs/guide/`, `docs/site/`, `docs/README.md`, `examples/08-site/` or the
-compiler tables the highlighter reads, and when run by hand. It builds the compiler from the
-same commit, runs `tests/book.py`, builds the site and deploys it. Pages
-must be set to deploy from GitHub Actions (Settings > Pages > Source);
-until then the deploy job fails and nothing is published.
+site to GitHub Pages on every push to `main` touching the Book, guides, site,
+standard library or compiler tables, on every `v*` release tag, and when run by
+hand. [.github/workflows/release.yml](../../.github/workflows/release.yml) gates
+every release on `tests/book.py` so a release cannot publish with a stale or
+broken Book. [.github/workflows/book-update.yml](../../.github/workflows/book-update.yml)
+automates post-release / on-demand Book sync PRs (deterministic sync plus
+optional AI-assisted prose updates when an API key secret is configured, gated
+by `tests/book.py`). Pages must be set to deploy from GitHub Actions
+(Settings > Pages > Source); until then the deploy job fails and nothing is
+published.

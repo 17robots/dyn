@@ -3,10 +3,10 @@ Chapter 10: Threads and atomics
 Built on examples/09-primes, a prime counter that shares work between threads without a lock.
 
 # The ideas
-- thread.spawn takes a typed context: the entry is fn(*C) isize and the context a *C
-- each worker owns its own struct; only join makes its results safe to read
-- core/sync/atomic cells change in one indivisible step, and every operation names its ordering
-- Relaxed is enough for a counter that only hands out numbers; SeqCst is the strongest and the default to reach for when in doubt; Acquire and Release pair up to publish data
+- `thread.spawn` (caller-owned stack) and `thread.spawn_with_size` (thread-owned stack) take a typed context: the entry is `fn(*C) isize` and the context a `*C`; `thread.scope` / `scope_spawn` join a group automatically on block exit
+- each worker owns its own struct; only `join` makes its results safe to read
+- `core/sync/atomic` cells change in one indivisible step, and every operation names its ordering
+- `Relaxed` is enough for a counter that only hands out numbers; `SeqCst` is the strongest and the default to reach for when in doubt; `Acquire` and `Release` pair up to publish data
 
 ```dyn
 use "core/sync/atomic"

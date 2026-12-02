@@ -1,0 +1,106 @@
+# Keeps the Dyn Book synchronized with compiler, language and std changes.
+# Runs deterministic sync (dyn fix, dyn fmt, sample outputs, reference.md,
+# std-index.md, guide.inc) and optionally runs tools/book-auto-author.py when
+# an LLM API key secret is configured, then opens/updates a PR for review.
+name: Book Auto-Update
+on:
+  workflow_dispatch:
+    inputs:
+      provider:
+        description: 'Optional LLM provider (anthropic, gemini, openai; empty = auto-detect secret)'
+        required: false
+        default: ''
+        type: string
+      model:
+        description: 'Optional model override'
+        required: false
+        default: ''
+        type: string
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: book-auto-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Build the compiler and runtimes
+        run: python3 tools/build.py all dyn dyn-release
+      - name: Run deterministic Book sync
+        run: DYN_SDK="$PWD" python3 tools/sync-book.py
+      - name: Rebuild compiler if src/guide.inc changed
+        run: |
+          if ! git diff --quiet -- src/guide.inc; then
+            python3 tools/build.py dyn dyn-release
+          fi
+      - name: Run optional AI prose/example update when drift exists
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          PROVIDER: ${{ inputs.provider }}
+          MODEL: ${{ inputs.model }}
+        run: |
+          args=()
+          if [ -n "$PROVIDER" ]; then args+=(--provider "$PROVIDER"); fi
+          if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); fi
+          DYN_SDK="$PWD" python3 tools/book-auto-author.py "${args[@]}"
+      - name: Capture remaining drift brief (if any)
+        run: |
+          DYN_SDK="$PWD" python3 tools/book-drift.py --prompt > /tmp/book-drift-brief.md || true
+      - name: Verify Book samples and site
+        id: verify
+        continue-on-error: true
+        run: DYN_SDK="$PWD" python3 tests/book.py
+      - name: Open or update Book sync PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFY_OUTCOME: ${{ steps.verify.outcome }}
+        run: |
+          set -euo pipefail
+          if git status --porcelain | grep -q .; then
+            BRANCH="book/auto-update"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git checkout -B "$BRANCH"
+            git add docs/book docs/guide examples src/guide.inc docs/site
+            git commit -m "docs(book): sync Book with current compiler and std"
+            git push --force origin "$BRANCH"
+            BODY=$(mktemp)
+            {
+              echo "Automated Book sync from \`tools/sync-book.py\`."
+              echo ""
+              echo "- \`tests/book.py\` status: **$VERIFY_OUTCOME**"
+              echo ""
+              echo "<details><summary>Drift brief</summary>"
+              echo ""
+              cat /tmp/book-drift-brief.md
+              echo ""
+              echo "</details>"
+            } > "$BODY"
+            if gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number' | grep -q .; then
+              gh pr edit "$BRANCH" --body-file "$BODY"
+            else
+              gh pr create --base main --head "$BRANCH" \
+                --title "docs: sync Book with compiler and std" \
+                --body-file "$BODY"
+            fi
+          else
+            echo "Book is already up to date; no PR needed."
+            if [ "$VERIFY_OUTCOME" != "success" ]; then
+              echo "Drift remains — configure ANTHROPIC_API_KEY / GEMINI_API_KEY / OPENAI_API_KEY or update manually:"
+              cat /tmp/book-drift-brief.md
+              exit 1
+            fi
+          fi

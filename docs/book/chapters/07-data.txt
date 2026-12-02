@@ -3,10 +3,10 @@ Chapter 07: Data, maps and sorting
 Built on examples/06-ledger, an expense report from a CSV file.
 
 # The ideas
-- distinct type Cents = i64 keeps money from mixing with plain numbers
-- core/encoding/csv reads records field by field
-- map.Map<K, V> totals values by key; map.get returns nil for a missing key
-- functions are values: sort.sort_by takes the comparison as an argument
+- `distinct type Cents = i64` keeps money from mixing with plain numbers
+- `core/encoding/csv` reads records field by field
+- `map.Map<K, V>` (constructed with `map.make` or `map.init`) totals values by key; `map.get` returns `nil` for a missing key
+- functions are values: `sort.sort_by` takes the comparison as an argument
 
 ```dyn
 use "core/sort"

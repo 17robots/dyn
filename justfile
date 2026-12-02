@@ -74,6 +74,28 @@ alias install-check := package
 release-check:
     python3 tools/release-check.py
 
+# Sync Book samples, examples transcripts, outputs.json, reference.md, std-index and guide.inc.
+sync-book: release
+    python3 tools/sync-book.py
+
+# Report Book surface/prose drift against this compiler and std.
+book-drift: release
+    python3 tools/book-drift.py --report
+
+# Check Book samples, verified outputs, reference.md, drift and built HTML site.
+book-check: release
+    python3 tests/book.py
+
+# Build the Book and guides HTML site into build/site.
+book-site: release
+    python3 docs/site/build.py build/site
+
+# Full release Book prep: deterministic sync + optional AI prose update + verification.
+release-book: release
+    python3 tools/sync-book.py
+    python3 tools/book-auto-author.py
+    python3 tests/book.py
+
 # Cold check/debug/release lines per second; fails below the regression floors.
 bench-scale: release
     python3 tools/scale-benchmark.py --budget

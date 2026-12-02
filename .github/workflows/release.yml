@@ -55,8 +55,10 @@ jobs:
       release_version: ${{ needs.version.outputs.value }}
   vendors:
     uses: ./.github/workflows/vendor-native.yml
+  book:
+    uses: ./.github/workflows/book.yml
   bundle:
-    needs: [version, linux, native, compiler-hosts, vendors]
+    needs: [version, linux, native, compiler-hosts, vendors, book]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4

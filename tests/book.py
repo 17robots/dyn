@@ -1,21 +1,24 @@
 #!/usr/bin/env python3
 """The Dyn Book (docs/book): every code sample compiles with this compiler,
-and docs/site builds the documentation site, the Book and the guides.
+matches its verified output in docs/book/outputs.json, matches the generated
+docs/book/reference.md and docs/book/surface.json drift checks, and docs/site
+builds the documentation site, the Book and the guides.
 
 A sample is a fenced block whose fence line is ```dyn, optionally followed
 by words: target=NAME builds for that target, board=NAME with that board
 (which names the target), and test runs dyn test instead of building.
 Every sample is a whole module (main.dyn): it is formatted, and built in
-debug and release. Host samples without a server also run. Thirteen
-chapters, each titled "Chapter NN: ...", so the site's title order is the
-reading order.
+debug and release. Host samples without a server also run and must match
+docs/book/outputs.json in both debug and release.
 
 The site: every page docs/site/nav.txt lists is built, every chapter and
-guide is listed, every page is balanced HTML with unique ids, every internal
-link and #anchor resolves (links to other repository files must name files
-that exist), the search index names real pages and anchors, and code is
-highlighted with the compiler's keyword and builtin lists."""
+guide is listed, every page is balanced HTML with unique ids and no raw
+backticks in chapter prose, every internal link and #anchor resolves (links
+to other repository files must name files that exist), the search index
+names real pages and anchors, and code is highlighted with the compiler's
+keyword and builtin lists."""
 import html.parser
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -27,14 +30,23 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-ENV = dict(os.environ, DYN_SDK=str(ROOT))
+ENV = dict(os.environ, DYN_SDK=str(ROOT), DYN=DYN)
 CHAPTERS = sorted((ROOT / 'docs/book/chapters').glob('*.txt'))
 GUIDES = sorted((ROOT / 'docs/guide').glob('*.md'))
 REPOSITORY = 'https://github.com/17robots/dyn/'
 # The home page's program, shown on the site: checked like a Book sample.
 HOME = ROOT / 'docs/site/home/main.dyn'
+OUTPUTS_FILE = ROOT / 'docs/book/outputs.json'
+REFERENCE_FILE = ROOT / 'docs/book/reference.md'
 # Samples that serve until stopped: built, never run.
 SERVERS = ('evented.serve',)
+
+
+def load_tool(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / 'tools' / f'{name}.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def samples(path):
@@ -63,9 +75,11 @@ VOID = {'meta', 'link', 'br', 'img', 'input', 'hr', 'wbr', 'source', 'circle', '
 class Page(html.parser.HTMLParser):
     """The ids and links of one page, and whether its tags balance."""
 
-    def __init__(self):
+    def __init__(self, check_backticks=False):
         super().__init__()
         self.ids, self.links, self.open, self.errors = set(), [], [], []
+        self.check_backticks = check_backticks
+        self.code_depth = 0
 
     def handle_starttag(self, tag, attributes):
         attributes = dict(attributes)
@@ -74,16 +88,24 @@ class Page(html.parser.HTMLParser):
                 self.errors.append(f'duplicate id {attributes["id"]!r}')
             self.ids.add(attributes['id'])
         self.links += [attributes[name] for name in ('href', 'src') if name in attributes]
+        if tag in ('code', 'pre', 'script', 'style'):
+            self.code_depth += 1
         if tag not in VOID:
             self.open.append((tag, self.getpos()))
 
     def handle_endtag(self, tag):
+        if tag in ('code', 'pre', 'script', 'style') and self.code_depth > 0:
+            self.code_depth -= 1
         if tag in VOID:
             return
         if not self.open or self.open[-1][0] != tag:
             self.errors.append(f'</{tag}> at line {self.getpos()[0]} closes {self.open[-1] if self.open else "nothing"}')
         else:
             self.open.pop()
+
+    def handle_data(self, data):
+        if self.check_backticks and self.code_depth == 0 and '`' in data:
+            self.errors.append(f'raw backtick in prose at line {self.getpos()[0]}: {data.strip()!r}')
 
 
 def lexicon():
@@ -103,16 +125,18 @@ def check_site(site, report):
         problems.append(f'site: the highlighter should find {lexicon()} in the compiler sources: {report}')
     listed = [line.strip().split('  ')[0] for line in (ROOT / 'docs/site/nav.txt').read_text().splitlines()
               if line.startswith(' ') and line.strip()]
-    for path in CHAPTERS + GUIDES:
+    for path in CHAPTERS + GUIDES + [REFERENCE_FILE]:
         if str(path.relative_to(ROOT)) not in listed:
             problems.append(f'docs/site/nav.txt does not list {path.relative_to(ROOT)}')
     for name in ('index.html', 'search.json', 'site.css', 'site.js', 'favicon.svg', 'book/01-start.html',
-                 'book/index.html', 'guide/index.html', 'guide/language.html', 'guide/std-index.html'):
+                 'book/index.html', 'book/reference.html', 'guide/index.html', 'guide/language.html',
+                 'guide/std-index.html'):
         if not (site / name).is_file():
             problems.append(f'site: no {name}')
     pages = {}
     for path in sorted(site.rglob('*.html')):
-        page = Page()
+        is_book_chapter = path.parent.name == 'book' and re.match(r'^\d\d-', path.name) is not None
+        page = Page(check_backticks=is_book_chapter)
         page.feed(path.read_text())
         page.close()
         if page.open:
@@ -148,8 +172,8 @@ def check_site(site, report):
         target = (site / url).resolve()
         if target not in pages or (anchor and anchor not in pages[target].ids):
             problems.append(f'search.json: {url}#{anchor} ({title}) does not exist')
-    for wanted in ('Dyn language reference', 'Chapter 05: Arenas and lifetimes', 'core/bytes.find',
-                   'heap/container/map.Map'):
+    for wanted in ('Dyn language reference', 'Chapter 05: Arenas and lifetimes', 'Current release and compiler surface',
+                   'core/bytes.find', 'heap/container/map.Map'):
         if wanted not in titles:
             problems.append(f'search.json: no entry {wanted!r}')
     # Highlighting reads the compiler's lists: a keyword, a primitive type and
@@ -164,18 +188,21 @@ def check_site(site, report):
     return problems
 
 
-assert len(CHAPTERS) == 14, [path.name for path in CHAPTERS]
+assert len(CHAPTERS) >= 14, [path.name for path in CHAPTERS]
 titles = [path.read_text().splitlines()[0] for path in CHAPTERS]
 for index, title in enumerate(titles, 1):
     assert re.fullmatch(rf'Chapter {index:02}: \S.*', title), title
 failures = []
 count = 0
+observed_outputs = {}
 with tempfile.TemporaryDirectory(prefix='dyn-book-') as temporary:
     for chapter in CHAPTERS + [HOME]:
         found = samples(chapter) if chapter != HOME else [(1, {}, HOME.read_text())]
-        for line, options, source in found:
+        key_prefix = 'home/main.dyn' if chapter == HOME else chapter.name
+        for sample_index, (line, options, source) in enumerate(found, 1):
             count += 1
             label = f'{chapter.name}:{line}'
+            sample_key = f'{key_prefix}#{sample_index}'
             project = Path(temporary) / f'{chapter.parent.name}-{chapter.stem}-{line}'
             project.mkdir()
             (project / 'main.dyn').write_text(source)
@@ -190,6 +217,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-book-') as temporary:
                 continue
             where = ['--board', options['board']] if 'board' in options else \
                 ['--target', options['target']] if 'target' in options else []
+            mode_outputs = {}
             for mode in ('--debug', '--release'):
                 output = project / ('out' + mode)
                 built = run([DYN, 'build', str(project), mode, '--no-cache', '--quiet', *where, '--output', str(output)])
@@ -201,32 +229,60 @@ with tempfile.TemporaryDirectory(prefix='dyn-book-') as temporary:
                 ran = run([str(output)], cwd=project)
                 if ran.returncode:
                     failures.append(f'{label}: {mode} run exited {ran.returncode}\n{ran.stdout}{ran.stderr}')
+                else:
+                    mode_outputs[mode] = ran.stdout
+            if len(mode_outputs) == 2 and 'nondeterministic' not in options:
+                if mode_outputs['--debug'] != mode_outputs['--release']:
+                    failures.append(
+                        f'{label}: debug/release output mismatch: {mode_outputs["--debug"]!r} != {mode_outputs["--release"]!r}'
+                    )
+                else:
+                    observed_outputs[sample_key] = mode_outputs['--release']
+
+    # Verified sample outputs and auto-generated docs/book/reference.md.
+    expected_outputs_text = json.dumps(observed_outputs, indent=2, sort_keys=True) + '\n'
+    if not OUTPUTS_FILE.is_file() or OUTPUTS_FILE.read_text() != expected_outputs_text:
+        failures.append('docs/book/outputs.json is out of date: run python3 tools/sync-book.py')
+    sync_mod = load_tool('sync-book')
+    expected_reference = sync_mod.render_reference(DYN, ENV, observed_outputs)
+    if not REFERENCE_FILE.is_file() or REFERENCE_FILE.read_text() != expected_reference:
+        failures.append('docs/book/reference.md is out of date: run python3 tools/sync-book.py')
+
+    # Compiler/std surface and stale-prose drift checks.
+    drift = run([sys.executable, str(ROOT / 'tools/book-drift.py'), '--check'])
+    if drift.returncode:
+        failures.append(f'book-drift:\n{drift.stdout}{drift.stderr}')
+
     # The site: docs/site over the repository.
     site = Path(temporary) / 'site'
     built = subprocess.run([sys.executable, str(ROOT / 'docs/site/build.py'), str(site)], capture_output=True,
-                           text=True, timeout=300, env=dict(ENV, DYN=DYN))
+                           text=True, timeout=300, env=ENV)
     if built.returncode:
         failures.append(f'site: docs/site/build.py\n{built.stdout}{built.stderr}')
     else:
         failures += check_site(site, built.stdout)
-# The Pages workflow: main pushes and manual runs only; it checks the samples
-# with this commit's compiler, builds the site where the upload reads it, and
-# deploys with the Pages actions. It runs when the pages, the generator or
-# the compiler tables the highlighter reads change.
+
+# The Pages and release workflows: main pushes, published releases, workflow_call
+# from release.yml, and manual runs. It checks the samples and drift with this
+# commit's compiler, builds the site and deploys it.
 workflow = (ROOT / '.github/workflows/book.yml').read_text()
 assert not (ROOT / 'docs/book/pages.yml').exists(), 'the Pages workflow lives in .github/workflows/book.yml'
 trigger = workflow[workflow.index('\non:\n') + 1:workflow.index('\npermissions:')]
-assert re.findall(r'^  (\w+):', trigger, re.M) == ['push', 'workflow_dispatch'], trigger
+assert set(re.findall(r'^  (\w+):', trigger, re.M)) == {'push', 'release', 'workflow_dispatch', 'workflow_call'}, trigger
 assert re.search(r'^    branches: \[main\]$', trigger, re.M) and 'pull_request' not in trigger, trigger
 assert not (ROOT / 'docs/book/build.py').exists(), 'docs/site/build.py builds the site'
 for path in ('docs/book/**', 'docs/guide/**', 'docs/site/**', 'docs/README.md', 'src/builtins.inc', 'src/parser.c',
-             'src/parser_source.inc'):
+             'src/parser_source.inc', 'src/target.c', 'core/**', 'heap/**', 'std/**'):
     assert f"      - '{path}'" in trigger, f'.github/workflows/book.yml: no trigger on {path}'
 for step in ('python3 tools/build.py all dyn-release', 'python3 tests/book.py', 'python3 docs/site/build.py build/site',
              'actions/upload-pages-artifact@', 'path: build/site', 'actions/deploy-pages@', 'pages: write',
              'id-token: write', 'name: github-pages'):
     assert step in workflow, f'.github/workflows/book.yml: no {step!r}'
+release_wf = (ROOT / '.github/workflows/release.yml').read_text()
+assert 'uses: ./.github/workflows/book.yml' in release_wf, '.github/workflows/release.yml must gate on book.yml'
+assert (ROOT / '.github/workflows/book-update.yml').is_file(), 'missing .github/workflows/book-update.yml'
 assert not failures, '\n'.join(failures)
-print(f'PASS book: {count} samples in {len(CHAPTERS)} chapters and the home page build (debug and release); '
-      f'the site builds {len(CHAPTERS) + len(GUIDES)} chapters and guides with every link resolving; '
-      'the Pages workflow publishes it')
+print(f'PASS book: {count} samples in {len(CHAPTERS)} chapters and the home page build (debug and release) '
+      f'matching outputs.json; reference.md and surface.json are fresh; '
+      f'the site builds {len(CHAPTERS) + len(GUIDES) + 1} chapters, reference and guides with every link resolving; '
+      'the release and Pages workflows keep it synced and published')

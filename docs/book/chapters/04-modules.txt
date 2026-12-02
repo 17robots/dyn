@@ -4,10 +4,11 @@ Built on examples/03-todo, a task list saved to a file.
 
 # The ideas
 - every .dyn file in a directory shares one namespace; split a module into files by topic
-- an enum names a closed set of values; case checks that every one is handled
-- case on text compares bytes, and _ takes everything else
-- your own error enum says what went wrong in your terms; !(A | B) fails with either
-- .Variant is enough wherever one enum is expected
+- `str` is a transparent alias for `[]const u8`: use whichever reads clearer
+- an enum names a closed set of values; `case` checks that every one is handled, and single-statement arms can omit braces (`pattern => stmt`)
+- `case` on text compares bytes, and `_` takes everything else
+- your own error enum says what went wrong in your terms; `!(A | B)` fails with either
+- `.Variant` is enough wherever one enum is expected, and unit variants compare directly with `==` / `!=`
 
 ```dyn
 use "core/parse"
@@ -24,16 +25,16 @@ enum CommandErr {
   BadNumber,
 }
 
-fn command(word: []const u8) Command!CommandErr {
+fn command(word: str) Command!CommandErr {
   case word {
-    "add" => { return .Add }
-    "done" => { return .Done }
-    "list" => { return .List }
-    _ => { fail .Unknown }
+    "add" => return .Add
+    "done" => return .Done
+    "list" => return .List
+    _ => fail .Unknown
   }
 }
 
-fn task_number(text: []const u8) u32!CommandErr {
+fn task_number(text: str) u32!CommandErr {
   return parse.value<u32>(text) catch { fail .BadNumber }
 }
 
@@ -44,9 +45,9 @@ fn main() {
   }
   number := task_number("2") catch 0
   case which {
-    .Add => { console.println("add") }
-    .Done => { console.println("done {}", number) }
-    .List => { console.println("list") }
+    .Add => console.println("add")
+    .Done => console.println("done {}", number)
+    .List => console.println("list")
   }
 }
 ```

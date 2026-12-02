@@ -1,7 +1,8 @@
 // A Book chapter, in the page format of examples/08-site: the first line is
 // the title, "# " starts a heading, "- " a list item, other lines are
 // paragraphs separated by blank lines, and a line of three backticks opens a
-// code block kept exactly as written. Text is literal: no inline markup.
+// code block kept exactly as written. Inline `code` spans render as <code>;
+// all other text is literal so *T and []const u8 stay intact.
 
 use "core/bytes"
 use "heap/container/array"
@@ -11,6 +12,41 @@ enum Block {
   Nothing,
   Paragraph,
   List,
+}
+
+fn book_inline(o: *Out, source: []const u8, plain: bool) {
+  start: usize = 0
+  i: usize = 0
+  for i < source.len {
+    if source[i] == '`' {
+      run := backtick_run(source, i)
+      close := code_close(source, i + run, run)
+      if close == source.len {
+        i += run
+        continue
+      }
+      piece(o, plain, source[start..i])
+      code := code_content(source[i + run..close])
+      if plain {
+        raw(o, code)
+      } else {
+        raw(o, "<code>")
+        text(o, code)
+        raw(o, "</code>")
+      }
+      i = close + run
+      start = i
+    } else {
+      i += 1
+    }
+  }
+  piece(o, plain, source[start..])
+}
+
+fn book_plain(r: *Render, source: []const u8) []const u8 {
+  o := out(r.scratch)
+  book_inline(&o, source, true)
+  return written(&o)
 }
 
 fn close_block(o: *Out, block: Block) {
@@ -57,7 +93,7 @@ fn book_chapter(r: *Render, o: *Out, source: []const u8) {
     line := bytes.trim(raw_line)
     if block == .Paragraph && (line.len == 0 || bytes.starts_with(line, "```") || bytes.starts_with(line, "# ") ||
         bytes.starts_with(line, "- ")) {
-      paragraph_words(r, strings.join(r.scratch, paragraph.items, " "))
+      paragraph_words(r, book_plain(r, strings.join(r.scratch, paragraph.items, " ")))
       array.clear(&paragraph)
     }
     if bytes.starts_with(line, "```") {
@@ -87,7 +123,7 @@ fn book_chapter(r: *Render, o: *Out, source: []const u8) {
         block = .List
       }
       raw(o, "<li>")
-      text(o, line[2..])
+      book_inline(o, line[2..], false)
       raw(o, "</li>\n")
     } else {
       if block == .Paragraph {
@@ -97,13 +133,13 @@ fn book_chapter(r: *Render, o: *Out, source: []const u8) {
         raw(o, "<p>")
         block = .Paragraph
       }
-      text(o, line)
+      book_inline(o, line, false)
       array.push(&paragraph, line)
     }
     i += 1
   }
   close_block(o, block)
   if paragraph.items.len != 0 {
-    paragraph_words(r, strings.join(r.scratch, paragraph.items, " "))
+    paragraph_words(r, book_plain(r, strings.join(r.scratch, paragraph.items, " ")))
   }
 }

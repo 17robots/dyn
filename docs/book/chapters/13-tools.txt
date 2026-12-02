@@ -3,12 +3,14 @@ Chapter 13: Tools and migrations
 The compiler is the whole toolchain: building, testing, formatting, docs, the language server and the migrations between releases.
 
 # The ideas
-- dyn test runs every test_ function, including those in *_test.dyn files
-- dyn vet reports suspicious code that compiles, such as a result never checked
-- dyn fmt has one layout; dyn fmt --check fails when a file needs it
-- dyn fix applies the fixes dyn check reports: renamed APIs, moved modules, changed call shapes
-- dyn build --target names any supported target: x86_64-linux, aarch64-macos, x86_64-windows, wasm32-wasi, riscv64-none and more
-- dyn lsp is the language server every editor in dyn-editors starts
+- `dyn test` runs every `test_` function (including `*_test.dyn`); `dyn bench` runs `bench_` benchmarks in release mode, and `dyn fuzz` mutates inputs against `fuzz_` targets
+- `dyn FILE.dyn` runs a single file directly as a script (including `#!/usr/bin/env dyn`)
+- `dyn vet` reports suspicious code that compiles, such as a result never checked; `--check-overflow`, `--check-lifetimes` and `--race` add runtime checks for overflow, stale arena memory and data races
+- `dyn fmt` has one layout; `dyn fmt --check` fails when a file needs it
+- `dyn fix` applies the fixes `dyn check` reports: renamed APIs, moved modules, changed call shapes
+- `dyn get` fetches dependencies declared in `dyn.dcf` into `deps/`, pinned by commit and hash in `dyn.lock`
+- `dyn build --target` names any supported target: `x86_64-linux`, `aarch64-macos`, `x86_64-windows`, `wasm32-wasi`, `riscv64-none` and more
+- `dyn lsp` is the language server every editor in `dyn-editors` starts
 
 ```dyn test
 use "core/bytes"
@@ -40,10 +42,4 @@ fn main() {}
 Run it with dyn test DIR.
 
 # Migrating to a new release
-A release that renames or moves an API says so in its changelog and teaches dyn fix the rewrite. Run dyn fix on every source directory, once for each target its files are for (--target aarch64-macos, --target x86_64-windows), and again until it applies 0 fixes: an error in one file can hold back the fixes of another. Then read what dyn check still reports; docs/migrations explains the parts that need a person, such as choosing an atomic ordering weaker than SeqCst.
-
-# Where to go next
-- docs/guide/idiomatic-dyn.md: how to write clear, correct Dyn
-- docs/guide/language.md: the exact rules
-- docs/guide/std.md and dyn docs MODULE: the standard library
-- docs/guide/bare-metal.md: targets, boards and kernels
+A release that renames or moves an API says so in its changelog and teaches `dyn fix` the rewrite. Run `dyn fix --all-targets` (or `--targets aarch64-macos,x86_64-windows`) on every source directory so `#target` files are migrated in the same pass, and repeat until it applies 0 fixes: an error in one file can hold back the fixes of another. Then read what `dyn check` still reports; `docs/migrations` explains the parts that need a person, such as choosing an atomic ordering weaker than `SeqCst`.

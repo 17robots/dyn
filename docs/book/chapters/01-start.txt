@@ -24,4 +24,4 @@ Then run it with dyn run hello. The commands you use every day:
 - dyn docs std/console prints any module's API
 
 # How the book is laid out
-Chapters 2 to 10 follow the programs in examples/, from Conway's Game of Life to a multi-threaded prime counter. Chapter 11 builds a web service on the route table, chapter 12 a kernel that boots under QEMU, and chapter 13 covers the tools around the code. Each chapter names the example it is built on: read it next to the chapter, run it, and try its exercises.
+Chapters 2 to 10 follow the programs in examples/, from Conway's Game of Life to a multi-threaded prime counter. Chapter 11 builds a web service on the route table, chapter 12 a kernel that boots under QEMU, chapter 13 covers the tools around the code, and chapter 14 covers low-level layout, SIMD and work-stealing fibers. Each chapter names the example it is built on: read it next to the chapter, run it, and try its exercises. The generated reference page (docs/book/reference.md) summarizes the current release, CLI commands, targets, lexicon and standard library.

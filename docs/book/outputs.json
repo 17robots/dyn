@@ -1,0 +1,14 @@
+{
+  "01-start.txt#1": "Hello, Dyn!\n",
+  "02-values.txt#1": "4 cells alive\n",
+  "03-files.txt#1": "",
+  "04-modules.txt#1": "done 2\n",
+  "05-arenas.txt#1": "note 1, note 2, note 3\n",
+  "06-parsing.txt#1": "40 + 2 = 42\n",
+  "07-data.txt#1": "rent 90000\nbooks 2400\nfood 2050\n",
+  "08-generics.txt#1": "undo delete line 3\nthen insert line 1\n",
+  "09-site.txt#1": "<h1>Fish &amp; &lt;Chips&gt;</h1>\nout/fish.html\n",
+  "10-threads.txt#1": "1000 tickets, 4 workers done\n",
+  "14-systems.txt#1": "hdr=2 bits=0x3fc00000 max=8 pool=40\n",
+  "home/main.dyn#1": ""
+}

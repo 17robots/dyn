@@ -54,7 +54,7 @@ shape:
 | Growing list on a shared arena | a chunk list (`heap/container/chunk`) |
 | Trees, free lists, an item in several lists | intrusive links (`core/container/list`) |
 | Lookup by key | `map.Map<K, V>` with `map.init` (`heap/container/map`) |
-| Lookup through your own nodes | hash slots chained through `hash_next` (`heap/container/hash`) |
+| Lookup through your own nodes | hash slots chained through `hash_next` (`heap/container/chain`) |
 | Objects deleted one by one, referred to by handle | `pool.Pool<T>` with `pool.init(&pool, arena, capacity)` (`heap/container/pool`) |
 | References into slots you lay out yourself | generation handles (`core/container/slot_map`) |
 | First in, first out over fixed storage | `ring.Ring<T>` with `ring.init(&ring, storage)` (`core/container/ring`) |

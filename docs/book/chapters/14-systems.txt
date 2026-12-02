@@ -5,7 +5,7 @@ Hardware registers, packet headers, vectorized math and cooperative concurrency 
 # The ideas
 - `align(N)` pins a struct, union, global or function to a power-of-two byte boundary (such as a 64-byte cache line)
 - `union` lays out fields at offset 0 with no tag; `packed struct` supports explicit LSB-first bitfields (`field: T : W`)
-- `i128`, `u128`, `f16` and fixed-width SIMD vectors (`u8x16` through `f64x4`) are primitive value types lowered to SSE2/AVX2, NEON or Wasm SIMD128
+- `i128`, `u128`, `f16` and fixed-width SIMD vectors (`u8x16` through `f64x4`) are primitive value types lowered to SSE2/AVX2, NEON, RISC-V RVV 1.0 or Wasm SIMD128
 - `core/simd` provides lane comparisons, masks, blends, shuffles, FMA, square root and horizontal reductions
 - `thread_local` globals give each OS thread its own storage, and `fiber.WorkPool` schedules stackful fibers across OS threads with per-worker lock-free Chase-Lev work-stealing deques
 
@@ -86,3 +86,10 @@ fn main() {
 # Try it
 - Add a 256-bit `f32x8` dot product with `simd.dot_f32x8` and compile with `--release --cpu native`.
 - Increase the worker count to 4 and check `fiber.pool_steals(pool)` when fibers submit child jobs from inside a worker.
+
+# Where to go next
+- `docs/book/reference.md`: the live release snapshot, CLI commands, targets, lexicon and standard library overview
+- `docs/guide/idiomatic-dyn.md`: how to write clear, correct Dyn
+- `docs/guide/language.md`: the exact rules
+- `docs/guide/std.md` and `dyn docs MODULE`: the standard library
+- `docs/guide/bare-metal.md`: targets, boards and kernels

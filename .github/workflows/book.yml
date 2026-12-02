@@ -11,13 +11,28 @@ on:
       - 'docs/guide/**'
       - 'docs/site/**'
       - 'docs/README.md'
-      - 'examples/08-site/**'
-      # The highlighter reads the keyword, type and builtin lists from these.
+      - 'examples/**'
+      - 'CHANGELOG.md'
+      - 'core/**'
+      - 'heap/**'
+      - 'std/**'
+      - 'boards/**'
+      # The highlighter and surface checker read compiler tables from these.
       - 'src/builtins.inc'
       - 'src/parser.c'
       - 'src/parser_source.inc'
+      - 'src/target.c'
+      - 'src/removed_modules.inc'
+      - 'src/removed_api.inc'
+      - 'src/renamed_members.inc'
+      - 'tools/book_surface.py'
+      - 'tools/sync-book.py'
+      - 'tools/book-drift.py'
       - '.github/workflows/book.yml'
+  release:
+    types: [published]
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 # One deployment at a time; a newer push waits instead of cancelling one
@@ -35,14 +50,16 @@ jobs:
       # the runner image are all it needs.
       - name: Build the compiler and runtimes
         run: python3 tools/build.py all dyn-release
-      - name: Check every sample (fmt, debug and release builds, runs)
+      - name: Check every sample, outputs, reference and drift
         run: DYN_SDK="$PWD" python3 tests/book.py
       - name: Build the site
         run: DYN_SDK="$PWD" python3 docs/site/build.py build/site
-      - uses: actions/upload-pages-artifact@v3
+      - if: github.event_name != 'workflow_call'
+        uses: actions/upload-pages-artifact@v3
         with:
           path: build/site
   deploy:
+    if: github.event_name != 'workflow_call'
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 10

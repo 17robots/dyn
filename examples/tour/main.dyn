@@ -54,9 +54,9 @@ fn numbers() {
   ratio := #cast(f64, wide) / 3.0
   bits := #bitcast(u64, ratio)       // same size, bits unchanged
   console.println("numbers: {} {} {} {}", wide, narrow, ratio, bits != 0)
-  // Debug builds stop with overflow.ok when + - * << or negation overflows;
-  // release builds wrap. Code that means to wrap, like a hash, says so with
-  // #wrapping(a + b). Division by zero always
+  // Integer arithmetic wraps in debug and release builds; --check-overflow
+  // makes + - * << or negation panic with overflow.ok. Code that means to wrap,
+  // like a hash, says so with #wrapping(a + b). Division by zero always
   // panics. Floats are IEEE-754. Float to integer casts saturate, and NaN
   // becomes 0, on every target.
   console.println("saturate: {}", #cast(u8, 1000.0))
@@ -117,7 +117,8 @@ fn structs() {
 
 // ------------------------------------------------------------------ Enums ---
 // Variants are numbered 0, 1, 2 in order. The first variant is the zero
-// value, so it should mean "nothing". Always write Enum.Variant.
+// value, so it should mean "nothing". Write Enum.Variant, or .Variant where the
+// enum type is already known.
 enum Color {
   Null,
   Red,
@@ -339,7 +340,7 @@ fn cleanup() {
 }
 
 // ------------------------------------------------------------- Generics ---
-// $T declares a type parameter, inferred from the argument. No constraints:
+// <T> declares a type parameter, inferred from the argument. No constraints:
 // each instance is checked as ordinary code.
 fn largest<T>(values: []const T) T {
   best := values[0]
@@ -357,8 +358,8 @@ fn zeroed<T>() T {
   return value
 }
 
-// Generic structs and enums write their type arguments everywhere, including
-// literals: Pair(u8){ first: 1, second: 2 }.
+// Generic structs and enums write their type arguments in angle brackets,
+// including literals: Pair<u8>{ first: 1, second: 2 }.
 struct Pair<T> {
   first: T,
   second: T,
@@ -449,7 +450,7 @@ fn collections() {
   array.push(&names, "ada")
   array.push(&names, "grace")
   array.push(&names, "ada")
-  // A hash map: you pass the arena and the hash and equality functions.
+  // A hash map: pass the arena and a starting capacity (0 grows on demand).
   counts: map.Map<[]const u8, u32>
   map.init(&counts, arena, 0)
   for name in names.items {

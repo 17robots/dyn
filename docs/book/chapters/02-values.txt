@@ -45,7 +45,7 @@ fn main() {
 ```
 
 # Read the code
-examples/01-life/main.dyn computes each generation as a new Board value. Notice how neighbours adds the board size before subtracting one, so an index never goes below zero: a debug build stops on overflow.
+examples/01-life/main.dyn computes each generation as a new Board value. Notice how neighbours adds the board size before subtracting one, so an index never wraps below zero: integer arithmetic wraps in both debug and release builds, and `--check-overflow` makes overflow panic in either mode.
 
 # Try it
 - Make the board 40 by 20 and start from a random pattern.

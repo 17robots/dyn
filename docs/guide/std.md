@@ -80,7 +80,8 @@ import path names its layer: `use "core/bytes"`, `use "heap/mem"`,
   images, builders.
 - **std**: needs an operating system: `std/console` (`print`, `println`,
   `stdin`, `stdout`, `stderr`), files (`std/fs`), sockets, processes, threads,
-  clocks, and the raw system bindings in `std/os`. std depends on one vendor
+  clocks, and the raw system bindings in `std/os/linux`, `std/os/macos`,
+  `std/os/windows` and `std/os/wasi`. std depends on one vendor
   package, `vendor/openssl` for `std/net/tls`; every other native binding
   lives in `vendor/` with its Dyn facade (`vendor/zstd`).
 

@@ -8,8 +8,12 @@ review; the tag is the only step that ships.
 1. Rename the changelog's `## Unreleased` section to the version, for example
    `## 0.1.0-preview.21`, and merge that change. Breaking releases also add a
    guide under `docs/migrations/` and link it from the changelog.
-2. Tag the merged commit on `main` with `v<version>` and push the tag.
-3. `.github/workflows/release.yml` runs and publishes only when every job passes:
+2. Refresh the Book and generated docs (`just sync-book`, check `just book-drift`,
+   update chapters for any new language/std surface or run `just release-book`,
+   then `python3 tools/book-drift.py --update` and `just book-check`), and
+   rebuild the compiler if `src/guide.inc` changed.
+3. Tag the merged commit on `main` with `v<version>` and push the tag.
+4. `.github/workflows/release.yml` runs and publishes only when every job passes:
    - `linux`: the C compiler suite, sanitizers and the relocated SDK
      (`c-compiler.yml`);
    - `native`: runtime and std tests on native Linux AArch64, macOS and Windows
@@ -17,9 +21,11 @@ review; the tag is the only step that ships.
    - `compiler-hosts`: the compiler built and tested on macOS and Windows hosts
      (`compiler-hosts.yml`);
    - `vendors`: vendor bindings against native libraries (`vendor-native.yml`);
+   - `book`: Book samples, verified outputs, generated reference, drift check
+     and HTML site (`book.yml`; publishes GitHub Pages once the release is live);
    - `bundle`: `tools/prepare-release.py` checks every job's evidence and
      checksums, assembles the archives and creates the GitHub release.
-4. Point the README and `mise.example.toml` at the new version and its
+5. Point the README and `mise.example.toml` at the new version and its
    checksums, then update `dyn-editors` (`scripts/update-release.py <version>`)
    and downstream projects.
 
