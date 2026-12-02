@@ -268,7 +268,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-book-') as temporary:
 workflow = (ROOT / '.github/workflows/book.yml').read_text()
 assert not (ROOT / 'docs/book/pages.yml').exists(), 'the Pages workflow lives in .github/workflows/book.yml'
 trigger = workflow[workflow.index('\non:\n') + 1:workflow.index('\npermissions:')]
-assert set(re.findall(r'^  (\w+):', trigger, re.M)) == {'push', 'release', 'workflow_dispatch', 'workflow_call'}, trigger
+assert set(re.findall(r'^  (\w+):', trigger, re.M)) == {'push', 'release', 'workflow_dispatch'}, trigger
 assert re.search(r'^    branches: \[main\]$', trigger, re.M) and 'pull_request' not in trigger, trigger
 assert not (ROOT / 'docs/book/build.py').exists(), 'docs/site/build.py builds the site'
 for path in ('docs/book/**', 'docs/guide/**', 'docs/site/**', 'docs/README.md', 'src/builtins.inc', 'src/parser.c',
@@ -279,7 +279,7 @@ for step in ('python3 tools/build.py all dyn-release', 'python3 tests/book.py', 
              'id-token: write', 'name: github-pages'):
     assert step in workflow, f'.github/workflows/book.yml: no {step!r}'
 release_wf = (ROOT / '.github/workflows/release.yml').read_text()
-assert 'uses: ./.github/workflows/book.yml' in release_wf, '.github/workflows/release.yml must gate on book.yml'
+assert 'python3 tests/book.py' in release_wf and ', book]' in release_wf, '.github/workflows/release.yml must gate on book'
 assert (ROOT / '.github/workflows/book-update.yml').is_file(), 'missing .github/workflows/book-update.yml'
 assert not failures, '\n'.join(failures)
 print(f'PASS book: {count} samples in {len(CHAPTERS)} chapters and the home page build (debug and release) '
