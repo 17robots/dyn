@@ -70,7 +70,7 @@ fn top_bar(o: *Out, prefix: []const u8, active_section: []const u8, has_sidebar:
   raw(o, "</nav>\n<div class=\"search\" role=\"search\">")
   raw(o, SearchIcon)
   raw(o, "<input id=\"dyn-search\" type=\"search\" placeholder=\"Search docs (S or /)...\" autocomplete=\"off\" spellcheck=\"false\" aria-label=\"Search the documentation\" aria-controls=\"dyn-results\"><kbd>S</kbd><ul id=\"dyn-results\" role=\"listbox\" hidden></ul></div>\n")
-  raw(o, "<button class=\"icon theme\" type=\"button\" title=\"Switch theme (Light / Rust / Dark)\" aria-label=\"Switch color theme\">")
+  raw(o, "<button class=\"icon theme\" type=\"button\" title=\"Switch theme (Light / Warm / Dark)\" aria-label=\"Switch color theme\">")
   raw(o, ThemeIcon)
   raw(o, "</button>\n<a class=\"repo\" href=\"")
   raw(o, Repository)
