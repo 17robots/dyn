@@ -50,3 +50,23 @@ fn close_number() i64 {
 fn read_number() i64 {
   return 0
 }
+fn tls_block_size(memsz: usize, _align: usize) usize {
+  return memsz + 16
+}
+fn tls_block_data(base: usize, _memsz: usize, _align: usize) usize {
+  return base
+}
+fn tls_block_tp(base: usize, memsz: usize, _align: usize) usize {
+  return base + memsz
+}
+fn tls_needs_self_pointer() bool {
+  return true
+}
+fn tls_get_tp() usize {
+  fs: usize = 0
+  _ = syscall_raw(158, 0x1003, #cast(i64, #cast(usize, &fs)), 0, 0, 0, 0)
+  return fs
+}
+fn tls_set_tp(tp: usize) {
+  _ = syscall_raw(158, 0x1002, #cast(i64, tp), 0, 0, 0, 0)
+}

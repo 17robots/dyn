@@ -1,0 +1,199 @@
+use "std/testing"
+use mem "heap/mem"
+use thread "std/thread"
+use fiber "std/fiber"
+use event "std/event"
+use clock "std/time"
+
+thread_local tl_init: u64 = 0x123456789abcdef0
+thread_local tl_zero: u64
+align(64) thread_local tl_aligned: [8]u64
+
+struct TlsWorkerCtx {
+  id: u64,
+  saw_init: u64,
+  saw_zero: u64,
+  final_val: u64,
+  aligned_ok: bool,
+  addr: usize,
+}
+
+fn tls_worker(ctx: *TlsWorkerCtx) isize {
+  ctx.saw_init = tl_init
+  ctx.saw_zero = tl_zero
+  ctx.aligned_ok = (#cast(usize, &tl_aligned[0]) & 63) == 0
+  ctx.addr = #cast(usize, &tl_init)
+  p := &tl_init
+  p.* = 1000 + ctx.id
+  tl_zero = 2000 + ctx.id
+  for i in 0..100 {
+    tl_zero += 1
+    if (i & 15) == 0 {
+      thread.yield_now()
+    }
+  }
+  ctx.final_val = tl_init + tl_zero
+  return 0
+}
+
+fn test_thread_local_isolation() {
+  testing.expect(tl_init == 0x123456789abcdef0, "main thread tdata init")
+  testing.expect(tl_zero == 0, "main thread tbss zero")
+  testing.expect((#cast(usize, &tl_aligned[0]) & 63) == 0, "main thread align(64) tls")
+
+  tl_init = 777
+  tl_zero = 888
+
+  arena := mem.arena_alloc(65536)
+  defer mem.arena_release(arena)
+
+  ctxs: [4]TlsWorkerCtx
+  handles: [4]*thread.Thread
+  for i in 0..4 {
+    ctxs[i].id = i + 1
+    h := thread.spawn_with_size<TlsWorkerCtx>(arena, 65536, tls_worker, &ctxs[i]) catch {
+      #panic("thread spawn failed")
+    }
+    handles[i] = h
+  }
+  for i in 0..4 {
+    thread.join(handles[i]) catch {
+      #panic("thread join failed")
+    }
+  }
+
+  // Main thread's TLS must be untouched by worker threads.
+  testing.expect(tl_init == 777, "main tl_init untouched")
+  testing.expect(tl_zero == 888, "main tl_zero untouched")
+
+  main_addr := #cast(usize, &tl_init)
+  for i in 0..4 {
+    testing.expect(ctxs[i].saw_init == 0x123456789abcdef0, "worker saw initial tdata")
+    testing.expect(ctxs[i].saw_zero == 0, "worker saw initial tbss")
+    testing.expect(ctxs[i].aligned_ok, "worker align(64) tls")
+    testing.expect(ctxs[i].addr != main_addr, "worker tls address distinct from main")
+    expected := (1000 + #cast(u64, i + 1)) + (2000 + #cast(u64, i + 1) + 100)
+    testing.expect(ctxs[i].final_val == expected, "worker tls arithmetic isolated")
+  }
+}
+
+struct FiberWork {
+  steps: u64,
+  should_panic: bool,
+}
+
+fn fiber_body(w: *FiberWork) {
+  for _ in 0..5 {
+    w.steps += 1
+    fiber.yield_now()
+  }
+  if w.should_panic {
+    #panic("isolated boom")
+  }
+  w.steps += 100
+}
+
+struct ThreadFiberCtx {
+  id: u64,
+  ok: bool,
+  panicked_isolated: bool,
+}
+
+fn thread_fiber_worker(ctx: *ThreadFiberCtx) isize {
+  arena := mem.arena_alloc(65536)
+  defer mem.arena_release(arena)
+
+  w1 := FiberWork{ should_panic: false }
+  w2 := FiberWork{ should_panic: true }
+  f1 := fiber.alloc<FiberWork>(arena, 65536, fiber_body, &w1) catch { return 1 }
+  defer fiber.release(f1)
+  f2 := fiber.alloc_isolated<FiberWork>(arena, 65536, fiber_body, &w2) catch { return 1 }
+  defer fiber.release(f2)
+
+  for {
+    s1 := fiber.resume(f1)
+    s2 := fiber.resume(f2)
+    if s1 != .Suspended && s2 != .Suspended { break }
+  }
+  ctx.ok = w1.steps == 105 && fiber.current() == nil
+  ctx.panicked_isolated = f2.state == .Panicked && fiber.panic_message(f2).len > 0
+  return 0
+}
+
+fn test_multithreaded_fibers() {
+  arena := mem.arena_alloc(65536)
+  defer mem.arena_release(arena)
+
+  ctxs: [4]ThreadFiberCtx
+  handles: [4]*thread.Thread
+  for i in 0..4 {
+    ctxs[i].id = i
+    h := thread.spawn_with_size<ThreadFiberCtx>(arena, 131072, thread_fiber_worker, &ctxs[i]) catch {
+      #panic("thread spawn failed")
+    }
+    handles[i] = h
+  }
+  for i in 0..4 {
+    thread.join(handles[i]) catch {
+      #panic("thread join failed")
+    }
+    testing.expect(ctxs[i].ok, "concurrent fiber completed cleanly")
+    testing.expect(ctxs[i].panicked_isolated, "concurrent isolated fiber panic caught per-thread")
+  }
+}
+
+struct SchedCtx {
+  waker: event.Waker,
+  got_readable: bool,
+  woke_peer: bool,
+  timed_out: bool,
+}
+
+fn waiter_fiber(ctx: *SchedCtx) {
+  ev := event.wait_io(ctx.waker.descriptor, event.Readable, 2 * clock.Second) catch 0
+  if (ev & event.Readable) != 0 {
+    event.waker_drain(&ctx.waker)
+    ctx.got_readable = true
+  }
+  // Also test short timeout when nothing wakes it
+  ev2 := event.wait_io(ctx.waker.descriptor, event.Readable, 5 * clock.Millisecond) catch 99
+  ctx.timed_out = ev2 == 0
+}
+
+fn waker_fiber(ctx: *SchedCtx) {
+  event.sleep_ns(10 * clock.Millisecond)
+  event.wake(&ctx.waker)
+  ctx.woke_peer = true
+}
+
+fn test_event_fiber_scheduler() {
+  arena := mem.arena_alloc(131072)
+  defer mem.arena_release(arena)
+  scratch := mem.arena_alloc(65536)
+  defer mem.arena_release(scratch)
+
+  sched := event.scheduler_open(arena, 16) catch {
+    #panic("scheduler_open failed")
+  }
+  defer event.scheduler_close(&sched)
+
+  waker := event.waker_open() catch {
+    #panic("waker_open failed")
+  }
+  defer event.waker_close(&waker)
+
+  ctx := SchedCtx{ waker: waker }
+  event.scheduler_spawn<SchedCtx>(&sched, arena, 65536, waiter_fiber, &ctx) catch {
+    #panic("spawn waiter failed")
+  }
+  event.scheduler_spawn<SchedCtx>(&sched, arena, 65536, waker_fiber, &ctx) catch {
+    #panic("spawn waker failed")
+  }
+  event.scheduler_run(&sched, scratch) catch {
+    #panic("scheduler_run failed")
+  }
+
+  testing.expect(ctx.woke_peer, "sleeping fiber woke peer")
+  testing.expect(ctx.got_readable, "wait_io fiber woke on Readable")
+  testing.expect(ctx.timed_out, "wait_io fiber returned 0 on timeout")
+}

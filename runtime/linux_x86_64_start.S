@@ -3,6 +3,7 @@
 .global _start
 .type _start,@function
 _start:
+    call dyn_tls_init_main
     call main
     mov %eax, %edi
     # Returning from main ends the process. With a C library linked, its
@@ -108,7 +109,7 @@ dyn_syscall6:
     ret
 
 # clone-based thread. Stack storage belongs to caller and must outlive join.
-# isize dyn_thread_spawn(void *base, usize size, fn, context, u32 *tid)
+# isize dyn_thread_spawn(void *base, usize size, fn, context, u32 *tid, usize tls)
 .section .text.dyn_thread_spawn,"ax",@progbits
 .global dyn_thread_spawn
 .type dyn_thread_spawn,@function
@@ -121,9 +122,13 @@ dyn_thread_spawn:
     mov %rdi, %rsi
     mov %r8, %rdx
     mov %r8, %r10
-    xor %r8d, %r8d
-    mov $56, %eax
+    mov %r9, %r8
     mov $0x350f00, %edi
+    test %r8, %r8
+    jz 1f
+    mov $0x3d0f00, %edi
+1:
+    mov $56, %eax
     syscall
     test %rax, %rax
     jz .Ldyn_thread_child

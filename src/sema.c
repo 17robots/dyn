@@ -6922,6 +6922,10 @@ static bool sema_program(Sema *sema, DynAstProgram *a, const DynSource *s,
         !compile_time_expr(a, g->initializer, s, constant_globals))
       error_span(g->name, s, errors,
                  "constant initializer must be compile-time expression");
+    if (g->is_thread_local && g->initializer != DYN_NO_EXPR &&
+        !compile_time_expr(a, g->initializer, s, constant_globals))
+      error_span(g->name, s, errors,
+                 "thread_local initializer must be a compile-time constant");
   }
   /* Each default is checked once on its own copy; uses copy it again. */
   for (uint32_t i = 0; i < a->struct_count && dyn_work_step(&s->context, 1); ++i) {

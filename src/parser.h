@@ -46,7 +46,8 @@ typedef enum {
   EXP_WRAPPING = 8192, /* #wrapping(expr): a group whose arithmetic wraps */
   EXP_INDEXED = 4096, /* for x, i in xs: the condition holds an index name */
   EXP_NOCOPY = 16384, /* nocopy struct: values cannot be implicitly copied */
-  EXP_EXPORT = 32768 /* export fn: the body is emitted under its link-name string */
+  EXP_EXPORT = 32768, /* export fn: the body is emitted under its link-name string */
+  EXP_THREAD_LOCAL = 32768 /* thread_local global (SRC_VARIABLE only; EXP_EXPORT is SRC_FN only) */
 } ExpFlag;
 typedef enum {
   EXP_ROLE_NONE, EXP_ROLE_NAME, EXP_ROLE_LINK_NAME, EXP_ROLE_PATH,

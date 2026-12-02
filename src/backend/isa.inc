@@ -377,6 +377,122 @@ static void isa_symbol_address(BackendContext *ctx, Reg r, unsigned symbol) {
   byte(ctx, x86_extended[r] ? 0x4c : 0x48); byte(ctx, ctx->win64 ? 0x8d : 0x8b); byte(ctx, 0x05 | x86_code[r] << 3);
   relocate(ctx, symbol, ctx->win64 ? R_X86_64_PC32 : R_X86_64_GOTPCREL, -4); word(ctx, 0);
 }
+/* Load the current thread's address of TLS symbol into architectural register d. */
+static void isa_tls_address_reg(BackendContext *ctx, unsigned d, unsigned symbol) {
+  if (ctx->rv64) {
+    relocate(ctx, symbol, R_RISCV_TPREL_HI20, 0);
+    word(ctx, 0x37u | d << 7); /* lui xD, %tprel_hi(sym) */
+    relocate(ctx, symbol, R_RISCV_TPREL_ADD, 0);
+    word(ctx, 0x33u | d << 7 | d << 15 | 4u << 20); /* add xD, xD, tp */
+    relocate(ctx, symbol, R_RISCV_TPREL_LO12_I, 0);
+    word(ctx, 0x13u | d << 7 | d << 15); /* addi xD, xD, %tprel_lo(sym) */
+    return;
+  }
+  if (ctx->a64) {
+    if (ctx->darwin) {
+      a64_word(ctx, 0xa9bf7be0u); /* stp x0, x30, [sp, #-16]! */
+      a64_word(ctx, 0xa9bf27e8u); /* stp x8, x9, [sp, #-16]! */
+      relocate(ctx, symbol, R_AARCH64_ADR_PREL_PG_HI21, 0);
+      a64_word(ctx, 0x90000000u); /* adrp x0, sym@PAGE */
+      relocate(ctx, symbol, R_AARCH64_ADD_ABS_LO12_NC, 0);
+      a64_word(ctx, 0x91000000u); /* add x0, x0, sym@PAGEOFF */
+      a64_word(ctx, 0xf9400008u); /* ldr x8, [x0] */
+      a64_word(ctx, 0xd63f0100u); /* blr x8 */
+      if (d != 0 && d != 8 && d != 9 && d != 30) a64_word(ctx, 0xaa0003e0u | d); /* mov xD, x0 */
+      else if (d == 8 || d == 9 || d == 30) a64_word(ctx, 0xaa0003f0u); /* mov x16, x0 */
+      a64_word(ctx, 0xa8c127e8u); /* ldp x8, x9, [sp], #16 */
+      if (d == 0) {
+        a64_word(ctx, 0xf94007feu); /* ldr x30, [sp, #8] */
+        a64_word(ctx, 0x910043ffu); /* add sp, sp, #16 */
+      } else {
+        a64_word(ctx, 0xa8c17be0u); /* ldp x0, x30, [sp], #16 */
+        if (d == 8 || d == 9 || d == 30) a64_word(ctx, 0xaa1003e0u | d); /* mov xD, x16 */
+      }
+      return;
+    }
+    if (ctx->winarm64) {
+      unsigned idx = runtime_symbol(ctx, RUNTIME_TLS_INDEX);
+      relocate(ctx, idx, R_AARCH64_ADR_PREL_PG_HI21, 0);
+      a64_word(ctx, 0x90000000u | 16u); /* adrp x16, _tls_index */
+      relocate(ctx, idx, R_AARCH64_ADD_ABS_LO12_NC, 0);
+      a64_word(ctx, 0x91000000u | 16u << 5 | 16u); /* add x16, x16, #:lo12:_tls_index */
+      a64_word(ctx, 0xb9400000u | 16u << 5 | 16u); /* ldr w16, [x16] */
+      a64_word(ctx, 0xf9402e51u); /* ldr x17, [x18, #0x58] */
+      a64_word(ctx, 0xf8707a20u | d); /* ldr xD, [x17, x16, lsl #3] */
+      relocate(ctx, symbol, R_AARCH64_TLSLE_ADD_TPREL_HI12, 0);
+      a64_word(ctx, 0x91400000u | d << 5 | d);
+      relocate(ctx, symbol, R_AARCH64_TLSLE_ADD_TPREL_LO12_NC, 0);
+      a64_word(ctx, 0x91000000u | d << 5 | d);
+      return;
+    }
+    a64_word(ctx, 0xd53bd040u | d); /* mrs xD, tpidr_el0 */
+    relocate(ctx, symbol, R_AARCH64_TLSLE_ADD_TPREL_HI12, 0);
+    a64_word(ctx, 0x91400000u | d << 5 | d);
+    relocate(ctx, symbol, R_AARCH64_TLSLE_ADD_TPREL_LO12_NC, 0);
+    a64_word(ctx, 0x91000000u | d << 5 | d);
+    return;
+  }
+  if (ctx->darwin) {
+    /* x86-64 Darwin TLV: call *(%rdi) on __thread_vars descriptor, preserving all regs except d. */
+    byte(ctx, 0x57); /* push rdi */
+    byte(ctx, 0x50); /* push rax (16-byte aligned) */
+    CODE(0x48, 0x8d, 0x3d); /* lea sym(%rip), %rdi */
+    relocate(ctx, symbol, R_X86_64_PC32, -4); word(ctx, 0);
+    CODE(0xff, 0x17); /* call *(%rdi) */
+    if (d == 0) {
+      CODE(0x48, 0x83, 0xc4, 0x08); /* add $8, %rsp */
+      byte(ctx, 0x5f); /* pop rdi */
+    } else if (d == 7) {
+      CODE(0x48, 0x89, 0xc7); /* mov rax, rdi */
+      byte(ctx, 0x58); /* pop rax */
+      CODE(0x48, 0x83, 0xc4, 0x08); /* add $8, %rsp */
+    } else {
+      byte(ctx, (uint8_t)(0x48 | (d >= 8 ? 1 : 0)));
+      byte(ctx, 0x89);
+      byte(ctx, (uint8_t)(0xc0 | (d & 7))); /* mov rax, d */
+      byte(ctx, 0x58); /* pop rax */
+      byte(ctx, 0x5f); /* pop rdi */
+    }
+    return;
+  }
+  if (ctx->win64) {
+    unsigned idx = runtime_symbol(ctx, RUNTIME_TLS_INDEX);
+    unsigned tmp = d == 10 ? 11u : 10u;
+    byte(ctx, 0x41); byte(ctx, (uint8_t)(0x50 | (tmp & 7))); /* push r10/r11 */
+    if (d >= 8) byte(ctx, 0x44); /* REX.R */
+    byte(ctx, 0x8b); byte(ctx, (uint8_t)(0x05 | ((d & 7) << 3))); /* mov _tls_index(%rip), d32 */
+    relocate(ctx, idx, R_X86_64_PC32, -4); word(ctx, 0);
+    byte(ctx, 0x65); /* GS prefix */
+    byte(ctx, 0x4c); /* REX.W | REX.R */
+    byte(ctx, 0x8b); byte(ctx, (uint8_t)(0x04 | ((tmp & 7) << 3))); byte(ctx, 0x25); word(ctx, 0x58); /* mov gs:0x58, tmp */
+    byte(ctx, (uint8_t)(0x49 | (d >= 8 ? 6 : 0))); /* REX.W | R(d) | X(d) | B(tmp) */
+    byte(ctx, 0x8b);
+    byte(ctx, (uint8_t)(0x04 | ((d & 7) << 3)));
+    byte(ctx, (uint8_t)(0xc0 | ((d & 7) << 3) | (tmp & 7))); /* mov (%tmp, %d, 8), %d */
+    byte(ctx, 0x41); byte(ctx, (uint8_t)(0x58 | (tmp & 7))); /* pop r10/r11 */
+    byte(ctx, (uint8_t)(0x48 | (d >= 8 ? 1 : 0)));
+    byte(ctx, 0x81); byte(ctx, (uint8_t)(0xc0 | (d & 7))); /* add $sym@SECREL, d */
+    relocate(ctx, symbol, R_X86_64_TPOFF32, 0); word(ctx, 0);
+    return;
+  }
+  /* x86-64 ELF Local-Exec TLS: mov %fs:0, %d; add $tpoff(sym), %d */
+  byte(ctx, 0x64);
+  byte(ctx, (uint8_t)(0x48 | (d >= 8 ? 4 : 0)));
+  byte(ctx, 0x8b);
+  byte(ctx, (uint8_t)(0x04 | ((d & 7) << 3)));
+  byte(ctx, 0x25);
+  word(ctx, 0);
+  byte(ctx, (uint8_t)(0x48 | (d >= 8 ? 1 : 0)));
+  byte(ctx, 0x81);
+  byte(ctx, (uint8_t)(0xc0 | (d & 7)));
+  relocate(ctx, symbol, R_X86_64_TPOFF32, 0);
+  word(ctx, 0);
+}
+static void isa_tls_address(BackendContext *ctx, Reg r, unsigned symbol) {
+  if (ctx->rv64) { isa_tls_address_reg(ctx, rv_reg[r], symbol); return; }
+  if (ctx->a64) { isa_tls_address_reg(ctx, a64_reg[r], symbol); return; }
+  isa_tls_address_reg(ctx, (unsigned)(x86_code[r] + (x86_extended[r] ? 8 : 0)), symbol);
+}
 /* Panic message arguments: pointer and length in the first two argument registers. */
 static void isa_string_arguments(BackendContext *ctx, size_t offset, size_t length) {
   if (ctx->t32) { t32_string_arguments(ctx, offset, length); return; }

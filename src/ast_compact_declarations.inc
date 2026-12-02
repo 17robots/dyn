@@ -517,6 +517,7 @@ static bool compact_add_globals_with(const DynSource *s, DynAstProgram *a, unsig
         .is_const = is_const,
         .foreign = foreign,
         .is_public = is_public,
+        .is_thread_local = !foreign && !is_const && compact_flag(v, EXP_THREAD_LOCAL),
         .module_owner = declaration_owner(ns, s),
         .explicit_align = explicit_align};
   }

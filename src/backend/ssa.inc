@@ -84,7 +84,7 @@ typedef enum {
   SO_COUNT
 } SsaOp;
 enum { SC_NONE, SC_INT, SC_F64, SC_F32 };
-enum { SYM_GLOBAL, SYM_FUNCTION, SYM_LOCAL };
+enum { SYM_GLOBAL, SYM_FUNCTION, SYM_LOCAL, SYM_TLS };
 /* Symbol of a deferred string literal; its offset holds the IR string index. */
 #define SSA_PENDING_LITERAL UINT32_MAX
 /* Memory types: bits | signed << 8 | float << 9. */
@@ -805,7 +805,7 @@ static int32_t ssa_address_value(Ssa *s, DynExprId id, unsigned depth) {
   }
   if (e->kind == DYN_EXPR_GLOBAL) {
     if (e->integer >= ir->global_count || !s->ctx->global_symbols[e->integer]) { SSA_GIVE_UP(s); return 0; }
-    return ssa_symbol(s, s->ctx->global_symbols[e->integer], SYM_GLOBAL, 0);
+    return ssa_symbol(s, s->ctx->global_symbols[e->integer], s->ctx->global_tls[e->integer] ? SYM_TLS : SYM_GLOBAL, 0);
   }
   if (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_DEREF) {
     if (dyn_type_is_function(e->type)) { SSA_GIVE_UP(s); return 0; }
@@ -1635,7 +1635,7 @@ static int32_t ssa_expr_value(Ssa *s, DynExprId id, int32_t *second, unsigned de
   }
   case DYN_EXPR_GLOBAL: {
     if (e->integer >= ir->global_count || !s->ctx->global_symbols[e->integer]) break;
-    int32_t address = ssa_symbol(s, s->ctx->global_symbols[e->integer], SYM_GLOBAL, 0);
+    int32_t address = ssa_symbol(s, s->ctx->global_symbols[e->integer], s->ctx->global_tls[e->integer] ? SYM_TLS : SYM_GLOBAL, 0);
     return ssa_load_value(s, address, e->type, second);
   }
   case DYN_EXPR_FUNCTION:
@@ -3009,7 +3009,7 @@ static void ssa_assign(Ssa *s, const DynIrStmt *st) {
         value = ssa_binary(s, &operation, left, right);
       }
     } else value = ssa_expr(s, st->expression, &second, 0);
-    int32_t address = ssa_symbol(s, s->ctx->global_symbols[target->integer], SYM_GLOBAL, 0);
+    int32_t address = ssa_symbol(s, s->ctx->global_symbols[target->integer], s->ctx->global_tls[target->integer] ? SYM_TLS : SYM_GLOBAL, 0);
     ssa_store_value(s, address, type, value, second);
     return;
   }
@@ -3206,7 +3206,7 @@ static bool ssa_byte_fill(Ssa *s, const DynIrStmt *st) {
            ir->expressions[stop->left].integer == base->integer) count = array->length;
   else return false;
   if (count < 64 || count > UINT32_MAX || count > array->length) return false;
-  int32_t address = ssa_symbol(s, s->ctx->global_symbols[base->integer], SYM_GLOBAL, 0);
+  int32_t address = ssa_symbol(s, s->ctx->global_symbols[base->integer], s->ctx->global_tls[base->integer] ? SYM_TLS : SYM_GLOBAL, 0);
   ssa_emit(s, SO_FILLMEM, SC_NONE, address, -1, -1, (int64_t)count, (int64_t)value->integer);
   if (s->ctx->optimization_remarks)
     fprintf(stderr, "remark: %s: bulk byte fill %llu elements with %llu\n", s->f->name,
@@ -6289,8 +6289,10 @@ static bool ssa_pure(const SsaValue *v) {
   case SO_CONST: case SO_ADD: case SO_SUB: case SO_MUL: case SO_AND: case SO_OR: case SO_XOR:
   case SO_SHL: case SO_SHR: case SO_SAR: case SO_NEG: case SO_NOT: case SO_EXT: case SO_CMP: case SO_FCMP:
   case SO_FADD: case SO_FSUB: case SO_FMUL: case SO_FDIV: case SO_FNEG: case SO_MATH: case SO_ITOF: case SO_FTOI:
-  case SO_FCVT: case SO_BITS: case SO_FRAME: case SO_SYMBOL: case SO_LEA: case SO_MULH: case SO_SELECT:
+  case SO_FCVT: case SO_BITS: case SO_FRAME: case SO_LEA: case SO_MULH: case SO_SELECT:
     return true;
+  case SO_SYMBOL:
+    return v->aux2 != SYM_TLS;
   default:
     return false;
   }
@@ -14146,6 +14148,11 @@ static void ssa_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
   }
   case SO_SYMBOL: {
     d = ssa_target(e, v);
+    if (v->aux2 == SYM_TLS) {
+      isa_tls_address_reg(ctx, d, (unsigned)v->aux);
+      ssa_put(e, v, d);
+      return;
+    }
     bool got = v->aux2 != SYM_LOCAL && !ctx->win64; /* COFF has no GOT */
     x86_rex(ctx, true, d, 0, 0, false);
     byte(ctx, got ? 0x8b : 0x8d); byte(ctx, 0x05 | (d & 7) << 3);

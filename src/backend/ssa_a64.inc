@@ -261,6 +261,7 @@ static void a64s_zero_memory(SsaEmit *e, SsaValue *v) {
 }
 static void a64s_symbol(SsaEmit *e, unsigned d, SsaValue *v) {
   BackendContext *ctx = e->ctx;
+  if (v->aux2 == SYM_TLS) { isa_tls_address_reg(ctx, d, (unsigned)v->aux); return; }
   bool got = v->aux2 != SYM_LOCAL && !ctx->winarm64; /* COFF uses direct symbol addresses. */
   if (got) {
     relocate(ctx, (unsigned)v->aux, R_AARCH64_ADR_GOT_PAGE, 0); a64_word(ctx, 0x90000000u | d);

@@ -51,3 +51,61 @@ pub fn dyn_fault_install() {
 fn trace_thread_started() {
   dyn_fault_install()
 }
+
+extern __dyn_tdata_start: u8
+extern __dyn_tdata_end: u8
+extern __dyn_tls_memsz: u8
+extern __dyn_tls_align: u8
+
+fn tls_init_block(base: usize, memsz: usize, align: usize) usize {
+  tdata_start := #cast(usize, &__dyn_tdata_start)
+  tdata_end := #cast(usize, &__dyn_tdata_end)
+  tdata_len := tdata_end - tdata_start
+  tp := tls_block_tp(base, memsz, align)
+  data_dst := tls_block_data(base, memsz, align)
+  for i in 0..tdata_len {
+    #cast(*u8, data_dst + i).* = #cast(*const u8, tdata_start + i).*
+  }
+  for i in tdata_len..memsz {
+    #cast(*u8, data_dst + i).* = 0
+  }
+  if tls_needs_self_pointer() {
+    #cast(*usize, tp).* = tp
+  }
+  return tp
+}
+
+// Initializes main-thread TLS on freestanding Linux binaries (when ld.so has
+// not already configured a thread pointer).
+pub fn dyn_tls_init_main() {
+  memsz := #cast(usize, &__dyn_tls_memsz)
+  if memsz == 0 { return }
+  if tls_get_tp() != 0 { return }
+  align := #cast(usize, &__dyn_tls_align)
+  if align < 16 { align = 16 }
+  total := tls_block_size(memsz, align)
+  raw := #cast(usize, runtime_pages(#cast(u64, total + align)))
+  if raw == 0 { return }
+  base := (raw + align - 1) & ~(align - 1)
+  tp := tls_init_block(base, memsz, align)
+  tls_set_tp(tp)
+}
+
+// Carves and initializes a per-thread TLS block at the top of a spawned
+// thread's stack, shrinking *stack_size_ptr accordingly, and returns the TP
+// value to pass to clone(CLONE_SETTLS), or 0 when the binary has no TLS.
+pub fn dyn_tls_prepare_thread(stack_base: usize, stack_size: *usize) usize {
+  memsz := #cast(usize, &__dyn_tls_memsz)
+  if memsz == 0 { return 0 }
+  align := #cast(usize, &__dyn_tls_align)
+  if align < 16 { align = 16 }
+  total := tls_block_size(memsz, align)
+  size := stack_size.*
+  if size <= total + align + 256 { return 0 }
+  top := stack_base + size
+  block := (top - total) & ~(align - 1)
+  new_top := block & ~#cast(usize, 15)
+  if new_top <= stack_base + 256 { return 0 }
+  stack_size.* = new_top - stack_base
+  return tls_init_block(block, memsz, align)
+}

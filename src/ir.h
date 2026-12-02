@@ -83,7 +83,7 @@ typedef struct {
   DynSpan span;
   DynType type;
   DynExprId initializer;
-  bool is_const, foreign, is_public;
+  bool is_const, foreign, is_public, is_thread_local;
   uint64_t module_owner;
   uint32_t alignment;
 } DynIrGlobal;

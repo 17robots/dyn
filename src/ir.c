@@ -965,6 +965,7 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
     ir->globals[i].is_const = a->globals[i].is_const;
     ir->globals[i].foreign = a->globals[i].foreign;
     ir->globals[i].is_public = a->globals[i].is_public;
+    ir->globals[i].is_thread_local = a->globals[i].is_thread_local;
     ir->globals[i].module_owner = a->globals[i].module_owner;
     ir->globals[i].alignment = a->globals[i].explicit_align;
     if (!(ir->globals[i].symbol = ir_symbol(ir->globals[i].name, ir->globals[i].link_name, ir->globals[i].foreign))) {

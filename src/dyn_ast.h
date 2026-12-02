@@ -239,7 +239,7 @@ typedef struct {
   DynSpan name, link_name;
   DynType type;
   DynExprId initializer;
-  bool is_const, foreign, is_public;
+  bool is_const, foreign, is_public, is_thread_local;
   /* An inferred constant built from literals adapts at each use like a
      literal; untyped holds an unchecked copy of its initializer. */
   bool has_untyped;

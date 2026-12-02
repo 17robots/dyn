@@ -768,6 +768,15 @@ static uint32_t src_declaration(Parser *p) {
            (src_peek(p).kind == NAME || src_peek(p).kind == STRING)) {
     fail(p, p->token.start, "Dyn imports a module with use, as in use \"std/console\"");
     child = NONE;
+  } else if (is(p, "thread_local") && src_peek(p).kind == NAME) {
+    uint32_t tl_start = p->token.start;
+    lex(p);
+    if (is(p, "const") || is(p, "extern") || is(p, "fn") || is(p, "struct") || is(p, "enum") || is(p, "type") || is(p, "union")) {
+      fail(p, tl_start, "thread_local applies only to mutable global variables");
+      return NONE;
+    }
+    align_allowed = true;
+    child = mark(p, src_variable(p), EXP_THREAD_LOCAL);
   } else if (p->token.kind == NAME && src_peek(p).kind == END) {
     /* A dangling declaration name is the offending token, not the empty
        position after its trailing newline. Editors need a visible range. */

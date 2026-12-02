@@ -500,7 +500,7 @@ class Assembler:
                    'sctlr_el1': (3, 0, 1, 0, 0), 'tcr_el1': (3, 0, 2, 0, 2), 'ttbr0_el1': (3, 0, 2, 0, 0),
                    'mair_el1': (3, 0, 10, 2, 0), 'hcr_el2': (3, 4, 1, 1, 0), 'cnthctl_el2': (3, 4, 14, 1, 0),
                    'cntvoff_el2': (3, 4, 14, 0, 3), 'spsr_el2': (3, 4, 4, 0, 0), 'elr_el2': (3, 4, 4, 0, 1),
-                   'id_aa64isar0_el1': (3, 0, 0, 6, 0)}
+                   'id_aa64isar0_el1': (3, 0, 0, 6, 0), 'tpidr_el0': (3, 3, 13, 0, 2)}
     A64_FIXED = {'ret': 0xd65f03c0, 'clrex': 0xd5033f5f, 'eret': 0xd69f03e0, 'isb': 0xd5033fdf, 'wfi': 0xd503207f,
                  'wfe': 0xd503205f, 'nop': 0xd503201f, 'dsb ish': 0xd5033b9f, 'dsb sy': 0xd5033f9f,
                  'tlbi vmalle1': 0xd508871f}

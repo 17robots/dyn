@@ -50,6 +50,8 @@ static bool coff_relocations(bool a64, const Elf64_Rela *items, size_t count, un
         put32(bytes+r->r_offset,insn); coff=4; break;
       case R_AARCH64_ADD_ABS_LO12_NC:
         insn|=((uint32_t)r->r_addend & 0xfff)<<10; put32(bytes+r->r_offset,insn); coff=6; break;
+      case R_AARCH64_TLSLE_ADD_TPREL_HI12: coff=10; break; /* IMAGE_REL_ARM64_SECREL_HIGH12A */
+      case R_AARCH64_TLSLE_ADD_TPREL_LO12_NC: coff=9; break; /* IMAGE_REL_ARM64_SECREL_LOW12A */
       default: return false;
       }
       put32(out+10*i,(uint32_t)r->r_offset); put32(out+10*i+4,symbol_map[symbol]); put16(out+10*i+8,(uint16_t)coff);
@@ -67,6 +69,9 @@ static bool coff_relocations(bool a64, const Elf64_Rela *items, size_t count, un
       int64_t addend = r->r_addend + 4;
       if (r->r_offset + 4 > size || addend < INT32_MIN || addend > INT32_MAX) return false;
       put32(bytes + r->r_offset, (uint32_t)addend); coff = DYN_COFF_REL_AMD64_REL32;
+    } else if (type == R_X86_64_TPOFF32) {
+      if (r->r_offset + 4 > size) return false;
+      put32(bytes + r->r_offset, (uint32_t)r->r_addend); coff = DYN_COFF_REL_AMD64_SECREL;
     } else return false;
     if (a64) coff = coff == DYN_COFF_REL_AMD64_ADDR64 ? 14 : coff == DYN_COFF_REL_AMD64_SECREL ? 8 : 2;
     put32(out + 10 * i, (uint32_t)r->r_offset); put32(out + 10 * i + 4, symbol_map ? symbol_map[symbol] : symbol); put16(out + 10 * i + 8, (uint16_t)coff);
@@ -145,13 +150,29 @@ static bool write_coff(BackendContext *ctx, const char *path, const Elf64_Sym *s
      section symbols driver.c reserved. */
   /* Null, the .rodata section symbol and, with debug info, the .text and DWARF
      section symbols; COFF section symbols replace them all. */
+  bool has_tls = ctx->tdata_image.n > 0 || ctx->tbss_size > 0;
   unsigned section_symbols = ctx->dwarf ? 7 : 2;
-  unsigned section_count = ctx->dwarf ? COFF_SECTION_LIMIT : COFF_PDATA;
+  unsigned base_sections = ctx->dwarf ? COFF_SECTION_LIMIT : COFF_PDATA;
+  unsigned sec_tls = has_tls ? base_sections + 1 : 0; /* 1-based COFF section number */
+  unsigned section_count = base_sections + (has_tls ? 1 : 0);
   unsigned coff_count = section_count + symbol_count - section_symbols;
   unsigned *symbol_map = calloc(symbol_count, sizeof(*symbol_map));
   if (!symbol_map) return false;
   symbol_map[1] = COFF_RODATA - 1;
   for (unsigned i = section_symbols; i < symbol_count; ++i) symbol_map[i] = section_count + i - section_symbols;
+
+  unsigned char *tls_buf = NULL;
+  size_t tls_size = 0, tls_tbss_base = 0;
+  if (has_tls) {
+    size_t tbss_align = ctx->tbss_align > 16 ? ctx->tbss_align : 16;
+    tls_tbss_base = (ctx->tdata_image.n + tbss_align - 1) & ~(tbss_align - 1);
+    tls_size = tls_tbss_base + ctx->tbss_size;
+    if (tls_size) {
+      tls_buf = calloc(tls_size, 1);
+      if (!tls_buf) { free(symbol_map); return false; }
+      if (ctx->tdata_image.n) memcpy(tls_buf, ctx->tdata_image.data, ctx->tdata_image.n);
+    }
+  }
 
   /* .pdata: {begin, end, unwind info} per function, image-relative. */
   Bytes xdata = {0}, pdata = {0};
@@ -172,11 +193,12 @@ static bool write_coff(BackendContext *ctx, const char *path, const Elf64_Sym *s
     else coff_unwind_info(&xdata, frame);
   }
 
-  const unsigned char *contents[COFF_SECTION_LIMIT] = {ctx->text.data, ctx->rodata.data, ctx->globals_data.data,
+  enum { COFF_MAX_SECTIONS = COFF_SECTION_LIMIT + 1 };
+  const unsigned char *contents[COFF_MAX_SECTIONS] = {ctx->text.data, ctx->rodata.data, ctx->globals_data.data,
     ctx->constants_data.data, ctx->data_image.data, xdata.data, pdata.data};
-  size_t sizes[COFF_SECTION_LIMIT] = {ctx->text.n, ctx->rodata.n, ctx->globals_data.n, ctx->constants_data.n, ctx->data_image.n,
+  size_t sizes[COFF_MAX_SECTIONS] = {ctx->text.n, ctx->rodata.n, ctx->globals_data.n, ctx->constants_data.n, ctx->data_image.n,
     xdata.n, pdata.n};
-  const char *names[COFF_SECTION_LIMIT] = {".text", ".rdata", ".bss", ".rdata", ".data", ".xdata", ".pdata",
+  const char *names[COFF_MAX_SECTIONS] = {".text", ".rdata", ".bss", ".rdata", ".data", ".xdata", ".pdata",
     ".debug_info", ".debug_abbrev", ".debug_line", ".debug_frame"};
   uint32_t coff_aligns[5] = {
     ctx->text_align > 16 ? ctx->text_align : 16,
@@ -185,7 +207,7 @@ static bool write_coff(BackendContext *ctx, const char *path, const Elf64_Sym *s
     ctx->constants_align > 16 ? ctx->constants_align : 16,
     ctx->data_align > 16 ? ctx->data_align : 16
   };
-  uint32_t flags[COFF_SECTION_LIMIT] = {
+  uint32_t flags[COFF_MAX_SECTIONS] = {
     0x60500020u, /* code, execute, read, 16-byte aligned */
     0x40500040u, /* initialized data, read, 16-byte aligned */
     0xc0500080u, /* zero-filled data, read, write, 16-byte aligned */
@@ -199,14 +221,14 @@ static bool write_coff(BackendContext *ctx, const char *path, const Elf64_Sym *s
     while (a > 1) { a >>= 1; ++p; }
     flags[i] = (flags[i] & ~0x00f00000u) | ((p + 1u) << 20);
   }
-  const Elf64_Rela *relocations[COFF_SECTION_LIMIT] = {ctx->relocations, NULL, NULL, ctx->constant_relocations, ctx->data_relocations,
+  const Elf64_Rela *relocations[COFF_MAX_SECTIONS] = {ctx->relocations, NULL, NULL, ctx->constant_relocations, ctx->data_relocations,
     NULL, table_relocations};
-  size_t relocation_counts[COFF_SECTION_LIMIT] = {ctx->relocation_count, 0, 0, ctx->constant_relocation_count, ctx->data_relocation_count,
+  size_t relocation_counts[COFF_MAX_SECTIONS] = {ctx->relocation_count, 0, 0, ctx->constant_relocation_count, ctx->data_relocation_count,
     0, (ctx->a64?2:3) * (size_t)frames};
   /* DWARF relocations name DWARF sections or .text; regroup them per section. */
   Elf64_Rela *debug_relocations = calloc(debug->relocation_count + 1, sizeof(*debug_relocations));
-  if (!debug_relocations) { free(symbol_map); free(table_relocations); free(xdata.data); free(pdata.data); return false; }
-  for (unsigned i = COFF_DEBUG - 1, at = 0; i < section_count; ++i) {
+  if (!debug_relocations) { free(tls_buf); free(symbol_map); free(table_relocations); free(xdata.data); free(pdata.data); return false; }
+  for (unsigned i = COFF_DEBUG - 1, at = 0; ctx->dwarf && i < COFF_SECTION_LIMIT; ++i) {
     const BackendDwarfBytes *section = &debug->sections[i - (COFF_DEBUG - 1)];
     contents[i] = section->data; sizes[i] = section->size;
     flags[i] = 0x42100040u; /* initialized data, discardable, read, 1-byte aligned */
@@ -219,8 +241,21 @@ static bool write_coff(BackendContext *ctx, const char *path, const Elf64_Sym *s
       ++relocation_counts[i];
     }
   }
+  if (has_tls) {
+    unsigned ti = sec_tls - 1;
+    uint32_t ta = ctx->tdata_align > ctx->tbss_align ? ctx->tdata_align : ctx->tbss_align;
+    if (ta < 16) ta = 16;
+    if (ta > 8192) ta = 8192;
+    uint32_t tp = 0;
+    while (ta > 1) { ta >>= 1; ++tp; }
+    names[ti] = ".tls$";
+    contents[ti] = tls_buf; sizes[ti] = tls_size;
+    flags[ti] = 0xc0000040u | ((tp + 1u) << 20);
+    relocations[ti] = ctx->tdata_relocations;
+    relocation_counts[ti] = ctx->tdata_relocation_count;
+  }
 
-  size_t header = 20 + 40 * section_count, cursor = header, raw[COFF_SECTION_LIMIT], relocation_at[COFF_SECTION_LIMIT];
+  size_t header = 20 + 40 * section_count, cursor = header, raw[COFF_MAX_SECTIONS], relocation_at[COFF_MAX_SECTIONS];
   for (unsigned i = 0; i < section_count; ++i) {
     raw[i] = cursor = (cursor + 15) & ~(size_t)15;
     if (i != COFF_DATA - 1) cursor += sizes[i];
@@ -240,7 +275,7 @@ static bool write_coff(BackendContext *ctx, const char *path, const Elf64_Sym *s
   if (total > LIMIT || xdata.failed || pdata.failed) ok = false;
   unsigned char *data = ok ? calloc(total, 1) : NULL;
   if (!data) {
-    free(symbol_map); free(table_relocations); free(debug_relocations); free(xdata.data); free(pdata.data);
+    free(tls_buf); free(symbol_map); free(table_relocations); free(debug_relocations); free(xdata.data); free(pdata.data);
     return false;
   }
 
@@ -271,8 +306,9 @@ static bool write_coff(BackendContext *ctx, const char *path, const Elf64_Sym *s
         characteristics |= 0x01000000u; /* IMAGE_SCN_LNK_NRELOC_OVFL */
         put16(h + 32, 0xffff); put32(out, (uint32_t)(count + 1)); out += 10;
       } else put16(h + 32, (uint16_t)count);
+      bool raw_sec_syms = i == COFF_PDATA - 1 || (ctx->dwarf && i >= COFF_DEBUG - 1 && i < COFF_SECTION_LIMIT);
       ok = coff_relocations(ctx->a64, relocations[i], count, data + raw[i], sizes[i],
-                           i >= COFF_PDATA - 1 ? NULL : symbol_map, symbol_count, out);
+                           raw_sec_syms ? NULL : symbol_map, symbol_count, out);
     }
     put32(h + 36, characteristics);
   }
@@ -284,14 +320,17 @@ static bool write_coff(BackendContext *ctx, const char *path, const Elf64_Sym *s
     size_t length = strlen(name);
     if (length <= 8) memcpy(entry, name, length);
     else { put32(entry + 4, (uint32_t)string_at); memcpy(string_table + string_at, name, length + 1); string_at += length + 1; }
-    int section = coff_section(symbol->st_shndx);
+    bool is_tdata = has_tls && symbol->st_shndx == SHNDX_TDATA;
+    bool is_tbss = has_tls && symbol->st_shndx == SHNDX_TBSS;
+    int section = (is_tdata || is_tbss) ? (int)sec_tls : coff_section(symbol->st_shndx);
     if (symbol->st_shndx != SHN_UNDEF && !section) { ok = false; break; }
-    put32(entry + 8, (uint32_t)symbol->st_value); put16(entry + 12, (uint16_t)section);
+    uint32_t val = is_tbss ? (uint32_t)(tls_tbss_base + symbol->st_value) : (uint32_t)symbol->st_value;
+    put32(entry + 8, val); put16(entry + 12, (uint16_t)section);
     put16(entry + 14, (symbol->st_info & 0xf) == STT_FUNC ? 0x20 : 0);
     entry[16] = ELF64_ST_BIND(symbol->st_info) == STB_GLOBAL ? 2 : 3; /* EXTERNAL or STATIC */
   }
   put32(string_table, (uint32_t)string_size);
   if (ok) ok = backend_write_object(path, data, total);
-  free(data); free(symbol_map); free(table_relocations); free(debug_relocations); free(xdata.data); free(pdata.data);
+  free(data); free(tls_buf); free(symbol_map); free(table_relocations); free(debug_relocations); free(xdata.data); free(pdata.data);
   return ok;
 }

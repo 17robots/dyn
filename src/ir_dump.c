@@ -364,6 +364,7 @@ static void walk(Dump *d,const DynTarget *t) {
     type(d,"type",g->type); EX("initializer",g->initializer);
     flag(d,"const",g->is_const); flag(d,"foreign",g->foreign);
     flag(d,"public",g->is_public);
+    if(g->is_thread_local) flag(d,"thread_local",true);
     if(g->alignment) raw(d,"align",g->alignment);
     END;
   }

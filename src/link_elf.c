@@ -55,6 +55,7 @@ enum {
   R_AARCH64_TSTBR14 = 279, R_AARCH64_CONDBR19 = 280, R_AARCH64_JUMP26 = 282, R_AARCH64_CALL26 = 283,
   R_AARCH64_LDST16_ABS_LO12_NC = 284, R_AARCH64_LDST32_ABS_LO12_NC = 285, R_AARCH64_LDST64_ABS_LO12_NC = 286,
   R_AARCH64_LDST128_ABS_LO12_NC = 299, R_AARCH64_ADR_GOT_PAGE = 311, R_AARCH64_LD64_GOT_LO12_NC = 312,
+  R_AARCH64_TLSLE_ADD_TPREL_HI12 = 549, R_AARCH64_TLSLE_ADD_TPREL_LO12_NC = 551,
   R_AARCH64_COPY = 1024, R_AARCH64_GLOB_DAT = 1025, R_AARCH64_JUMP_SLOT = 1026, R_AARCH64_RELATIVE = 1027,
 };
 enum {
@@ -65,6 +66,7 @@ enum {
   R_RISCV_CALL = 18, R_RISCV_CALL_PLT = 19, R_RISCV_GOT_HI20 = 20,
   R_RISCV_PCREL_HI20 = 23, R_RISCV_PCREL_LO12_I = 24, R_RISCV_PCREL_LO12_S = 25,
   R_RISCV_HI20 = 26, R_RISCV_LO12_I = 27, R_RISCV_LO12_S = 28,
+  R_RISCV_TPREL_HI20 = 29, R_RISCV_TPREL_LO12_I = 30, R_RISCV_TPREL_LO12_S = 31, R_RISCV_TPREL_ADD = 32,
   R_RISCV_ADD8 = 33, R_RISCV_ADD16 = 34, R_RISCV_ADD32 = 35, R_RISCV_ADD64 = 36,
   R_RISCV_SUB8 = 37, R_RISCV_SUB16 = 38, R_RISCV_SUB32 = 39, R_RISCV_SUB64 = 40,
   R_RISCV_RELAX = 51, R_RISCV_SUB6 = 52, R_RISCV_SET6 = 53, R_RISCV_SET8 = 54,
@@ -440,7 +442,9 @@ static SymbolUse symbol_use(const Linker *linker, uint32_t type) {
     case R_AARCH64_CALL26: case R_AARCH64_JUMP26: return USE_CALL;
     case R_AARCH64_ABS64: return USE_WORD;
     case R_AARCH64_ABS32: case R_AARCH64_ABS16: return USE_ABSOLUTE;
-    case R_AARCH64_NONE: case 0: return USE_OTHER;
+    case R_AARCH64_NONE: case 0:
+    case R_AARCH64_TLSLE_ADD_TPREL_HI12: case R_AARCH64_TLSLE_ADD_TPREL_LO12_NC:
+      return USE_OTHER;
     default:
       if (type >= R_AARCH64_MOVW_UABS_G0 && type <= R_AARCH64_MOVW_UABS_G3) return USE_ABSOLUTE;
       return USE_ADDRESS;
@@ -663,8 +667,8 @@ static bool load_object64(Linker *linker, const char *path, const uint8_t *data,
       return fail(linker, "'%s' has a malformed symbol name%s", path, "");
     uint8_t binding = entry[4] >> 4, type = entry[4] & 15;
     uint16_t index = read16(entry + 6);
-    if (type == STT_TLS && (linker->machine != MACHINE_X86_64 || linker->shared_output))
-      return fail(linker, "'%s' needs TLS outside the supported x86-64 executable model%s", path, "");
+    if (type == STT_TLS && (linker->shared_output || (linker->machine != MACHINE_X86_64 && linker->machine != MACHINE_AARCH64 && linker->machine != MACHINE_RISCV)))
+      return fail(linker, "'%s' needs TLS outside the supported executable model%s", path, "");
     if (index == SHN_XINDEX) return fail(linker, "'%s' needs extended section indexes%s", path, "");
     LinkSection *section = index && index < count ? &object->sections[index] : NULL;
     bool discarded = section && section->discarded;
@@ -1375,8 +1379,8 @@ static bool assign_outputs(Linker *linker) {
       LinkSection *section = &object->sections[i];
       if (!section->live) continue;
       if (section->flags & SHF_TLS) {
-        if (linker->machine != MACHINE_X86_64 || linker->shared_output || !linker->dynamic)
-          return fail(linker, "'%s' needs TLS outside the supported x86-64 dynamic executable model%s", object->path, "");
+        if (linker->shared_output || (linker->machine != MACHINE_X86_64 && linker->machine != MACHINE_AARCH64 && linker->machine != MACHINE_RISCV))
+          return fail(linker, "'%s' needs TLS outside the supported executable model%s", object->path, "");
         linker->has_tls = true;
       }
       int kind = classify(section);
@@ -1775,7 +1779,7 @@ static size_t layout(Linker *linker, Segment *segments, uint64_t header_size) {
     bool any = g == 0 && !linker->bare;
     for (int k = groups[g][0]; k <= groups[g][1]; ++k) any |= linker->outputs[k].count != 0;
     if (g == 0) any |= linker->outputs[OUT_DATA_REL_RO].count != 0;
-    if (g == 2) any |= linker->outputs[OUT_BSS].count != 0;
+    if (g == 2) any |= linker->outputs[OUT_BSS].count != 0 || linker->outputs[OUT_TBSS].count != 0;
     if (!any) continue;
     uint64_t start = g ? offset : 0;
     uint64_t address = g ? align_up(end, page) + (offset & (page - 1)) : linker->base;
@@ -1815,6 +1819,10 @@ static size_t layout(Linker *linker, Segment *segments, uint64_t header_size) {
     if (g == 2) {
       uint64_t tls_end = offset;
       place(&linker->outputs[OUT_TBSS], &tls_end, delta, true);
+      if (!linker->outputs[OUT_TDATA].count && linker->outputs[OUT_TBSS].count) {
+        linker->outputs[OUT_TDATA].address = linker->outputs[OUT_TBSS].address;
+        linker->outputs[OUT_TDATA].file_offset = linker->outputs[OUT_TBSS].file_offset;
+      }
       uint64_t bss = offset;
       place(&linker->outputs[OUT_BSS], &bss, delta, true);
       memory_end = bss + linker->outputs[OUT_BSS].size;
@@ -1857,9 +1865,23 @@ static uint64_t symbol_address(const LinkSymbol *symbol) {
   if (symbol->absolute || !symbol->section) return symbol->value;
   return symbol->section->address + symbol->value;
 }
+static void tls_layout(const Linker *linker, uint64_t *start_out, uint64_t *memsz_out, uint64_t *align_out) {
+  const LinkOutput *data = &linker->outputs[OUT_TDATA], *bss = &linker->outputs[OUT_TBSS];
+  uint64_t align = data->align > bss->align ? data->align : bss->align;
+  if (align < 1) align = 1;
+  uint64_t start = data->count ? data->address : bss->address;
+  uint64_t end = bss->count ? bss->address + bss->size : data->address + data->size;
+  uint64_t memsz = end > start ? align_up(end - start, align) : 0;
+  if (start_out) *start_out = start;
+  if (memsz_out) *memsz_out = memsz;
+  if (align_out) *align_out = align;
+}
 static void define_linker_symbols(Linker *linker, Segment *segments, size_t segment_count) {
   const LinkOutput *init = &linker->outputs[OUT_INIT_ARRAY], *fini = &linker->outputs[OUT_FINI_ARRAY];
   const LinkOutput *bss = &linker->outputs[OUT_BSS], *text = &linker->outputs[OUT_TEXT];
+  const LinkOutput *tdata = &linker->outputs[OUT_TDATA];
+  uint64_t tls_start = 0, tls_memsz = 0, tls_align = 0;
+  if (linker->has_tls) tls_layout(linker, &tls_start, &tls_memsz, &tls_align);
   const Segment *last = &segments[segment_count - 1];
   struct { const char *name; uint64_t value; } defined[] = {
     {"__ehdr_start", linker->base}, {"__executable_start", linker->base},
@@ -1873,6 +1895,10 @@ static void define_linker_symbols(Linker *linker, Segment *segments, size_t segm
     {"edata", last->address + last->file_size},
     {"_end", linker->reserve_start ? linker->reserve_start : last->address + last->memory_size},
     {"end", linker->reserve_start ? linker->reserve_start : last->address + last->memory_size},
+    {"__dyn_tdata_start", linker->has_tls ? tls_start : 0},
+    {"__dyn_tdata_end", linker->has_tls ? tls_start + tdata->size : 0},
+    {"__dyn_tls_memsz", linker->has_tls ? tls_memsz : 0},
+    {"__dyn_tls_align", linker->has_tls ? (tls_align < 16 ? 16 : tls_align) : 0},
   };
   for (size_t i = 0; i < sizeof(defined) / sizeof(*defined); ++i) {
     LinkSymbol *symbol = symbol_find(linker, defined[i].name);
@@ -2049,6 +2075,20 @@ static bool relocate_aarch64(Linker *linker, LinkSection *section, LinkRela *rel
     break;
   }
   case R_AARCH64_LD64_GOT_LO12_NC: set_bits(at, 0xfff, 10, (got & 0xfff) >> 3); break;
+  case R_AARCH64_TLSLE_ADD_TPREL_HI12: case R_AARCH64_TLSLE_ADD_TPREL_LO12_NC: {
+    if (!symbol || symbol->type != STT_TLS) return fail(linker, "invalid TLS offset in '%s'%s", section->object->path, "");
+    uint64_t tls_start = 0, tls_align = 16;
+    tls_layout(linker, &tls_start, NULL, &tls_align);
+    uint64_t tcb = align_up(16, tls_align);
+    uint64_t tprel = tcb + (value - tls_start) + rela->addend;
+    if (rela->type == R_AARCH64_TLSLE_ADD_TPREL_HI12) {
+      ok = tprel < (1ull << 24);
+      set_bits(at, 0xfff, 10, (tprel >> 12) & 0xfff);
+    } else {
+      set_bits(at, 0xfff, 10, tprel & 0xfff);
+    }
+    break;
+  }
   default:
     if (rela->type >= R_AARCH64_MOVW_UABS_G0 && rela->type <= R_AARCH64_MOVW_UABS_G3) {
       if ((linker->relocatable_image || linker->efi_stub.size) && !debug && target >= linker->base &&
@@ -2151,6 +2191,22 @@ static bool relocate_riscv(Linker *linker, LinkSection *section, const LinkRela 
   case R_RISCV_SET8: *at = (uint8_t)target; return true;
   case R_RISCV_SET16: write16(at, (uint16_t)target); return true;
   case R_RISCV_SET32: write32(at, (uint32_t)target); return true;
+  case R_RISCV_TPREL_ADD: return true;
+  case R_RISCV_TPREL_HI20: case R_RISCV_TPREL_LO12_I: case R_RISCV_TPREL_LO12_S: {
+    if (!symbol || symbol->type != STT_TLS) return fail(linker, "invalid TLS offset in '%s'%s", section->object->path, "");
+    uint64_t tls_start = 0;
+    tls_layout(linker, &tls_start, NULL, NULL);
+    int64_t tprel = (int64_t)((value - tls_start) + rela->addend);
+    if (type == R_RISCV_TPREL_HI20) {
+      if (tprel > INT64_MAX - 0x800 || !fits_signed((tprel + 0x800) >> 12, 20)) break;
+      write32(at, (read32(at) & 0xfff) | ((uint32_t)(tprel + 0x800) & 0xfffff000));
+    } else if (type == R_RISCV_TPREL_LO12_I) {
+      write32(at, (read32(at) & 0xfffff) | (uint32_t)tprel << 20);
+    } else {
+      write32(at, (read32(at) & 0x01fff07f) | ((uint32_t)tprel & 0xfe0) << 20 | ((uint32_t)tprel & 31) << 7);
+    }
+    return true;
+  }
   default: {
     char number[32]; snprintf(number, sizeof(number), "%u", type);
     return fail(linker, "unsupported RISC-V relocation %s in '%s'", number, section->object->path);
@@ -2257,9 +2313,8 @@ static bool relocate(Linker *linker, LinkSection *section, uint8_t *out) {
       width = rela->type == R_X86_64_DTPOFF64 ? 64 : 32; break;
     case R_X86_64_TPOFF32: case R_X86_64_TPOFF64: {
       if (!symbol || symbol->type != STT_TLS) return fail(linker, "invalid TLS offset in '%s'%s", object->path, "");
-      uint64_t start = linker->outputs[OUT_TDATA].address;
-      uint64_t size = linker->outputs[OUT_TBSS].address + linker->outputs[OUT_TBSS].size - start;
-      size = align_up(size, linker->outputs[OUT_TDATA].align);
+      uint64_t start = 0, size = 0;
+      tls_layout(linker, &start, &size, NULL);
       result = value - start - size + addend;
       width = rela->type == R_X86_64_TPOFF64 ? 64 : 32; break;
     }
@@ -3047,9 +3102,10 @@ static bool write_image(Linker *linker, const char *entry_name, const Segment *s
       PROGRAM_HEADER(PT_DYNAMIC, 6, dynamic->file_offset, dynamic->address, dynamic->size, dynamic->size, 8);
     }
     if (linker->has_tls) {
-      const LinkOutput *data = &linker->outputs[OUT_TDATA], *bss = &linker->outputs[OUT_TBSS];
-      PROGRAM_HEADER(PT_TLS, 4, data->file_offset, data->address, data->size,
-                     bss->address + bss->size - data->address, data->align);
+      const LinkOutput *data = &linker->outputs[OUT_TDATA];
+      uint64_t tls_start = 0, tls_memsz = 0, tls_align = 1;
+      tls_layout(linker, &tls_start, &tls_memsz, &tls_align);
+      PROGRAM_HEADER(PT_TLS, 4, data->file_offset, tls_start, data->size, tls_memsz, tls_align);
     }
     if (linker->outputs[OUT_NOTE].count) {
       const LinkOutput *note = &linker->outputs[OUT_NOTE];

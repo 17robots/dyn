@@ -756,6 +756,10 @@ static bool relocate(CLinker *linker, CSection *section, uint8_t *out, Relocatio
         uint32_t value=(uint32_t)(address&4095)+(((insn>>10)&4095)<<scale);
         if(value&((1u<<scale)-1)) return fail(linker,"unaligned ARM64 reference to '%s'%s",symbol->name,"");
         write32(at,(insn&~0x003ffc00u)|((value>>scale)&4095)<<10);
+      } else if(type==9 || type==10) {
+        uint32_t secrel = target->section ? symbol_rva(linker, target) - linker->outputs[target->section->output].rva : 0;
+        uint32_t imm = type == 10 ? (secrel >> 12) & 0xfffu : secrel & 0xfffu;
+        write32(at, (insn & ~0x003ffc00u) | (imm << 10));
       } else return fail(linker,"unsupported ARM64 relocation for '%s'%s",symbol->name,"");
       continue;
     }
@@ -1025,6 +1029,35 @@ static bool write_output(CLinker *linker, const char *entry_name, const char *im
     for (size_t i = 0; i < linker->output_count; ++i)
       for (size_t s = 0; s < linker->outputs[i].count; ++s) linker->outputs[i].sections[s]->output = (int)i;
   }
+  /* Implicit PE TLS: when any .tls section exists, define _tls_index if needed
+     and synthesize IMAGE_TLS_DIRECTORY64 in .rdata for DataDirectory[9]. */
+  CSection *tls_dir = NULL;
+  CSymbol *tls_index_sym = NULL;
+  bool has_tls_output = false;
+  for (size_t i = 0; i < linker->output_count; ++i)
+    if (!strcmp(linker->outputs[i].name, ".tls") && linker->outputs[i].count) { has_tls_output = true; break; }
+  if (has_tls_output) {
+    tls_index_sym = symbol_intern(linker, "_tls_index");
+    if (!tls_index_sym) { free(exports); return fail(linker, "out of memory%s%s", "", ""); }
+    if (!tls_index_sym->defined) {
+      CSection *idx_sec = synthetic(linker, ".bss", 4, 4, SCN_CNT_UNINITIALIZED | SCN_MEM_READ | SCN_MEM_WRITE);
+      if (!idx_sec || !add_contribution(linker, idx_sec)) { free(exports); return fail(linker, "out of memory%s%s", "", ""); }
+      tls_index_sym->section = idx_sec;
+      tls_index_sym->value = 0;
+      tls_index_sym->defined = true;
+      tls_index_sym->external = true;
+    }
+    tls_dir = synthetic(linker, ".rdata$tls", 40, 8, SCN_CNT_INITIALIZED | SCN_MEM_READ);
+    if (!tls_dir || !add_contribution(linker, tls_dir)) { free(exports); return fail(linker, "out of memory%s%s", "", ""); }
+    for (size_t i = 1; i < linker->output_count; ++i)
+      for (size_t j = i; j > 0 && rank(linker->outputs[j - 1].name) > rank(linker->outputs[j].name); --j) {
+        COutput swap = linker->outputs[j - 1];
+        linker->outputs[j - 1] = linker->outputs[j];
+        linker->outputs[j] = swap;
+      }
+    for (size_t i = 0; i < linker->output_count; ++i)
+      for (size_t s = 0; s < linker->outputs[i].count; ++s) linker->outputs[i].sections[s]->output = (int)i;
+  }
   /* Sizes first: Windows rejects a section with neither virtual nor raw
      size, so empty outputs get no header (their symbols take the next RVA). */
   for (size_t i = 0; i < linker->output_count; ++i) {
@@ -1109,6 +1142,31 @@ static bool write_output(CLinker *linker, const char *entry_name, const char *im
       memcpy(string, exports[k]->name, length);
       string += length;
       string_rva += (uint32_t)length;
+    }
+  }
+  uint32_t tls_dir_rva = 0;
+  if (ok && tls_dir) {
+    COutput *tls_out = NULL;
+    for (size_t i = 0; i < linker->output_count; ++i)
+      if (!strcmp(linker->outputs[i].name, ".tls") && linker->outputs[i].count) { tls_out = &linker->outputs[i]; break; }
+    if (tls_out) {
+      COutput *dir_out = &linker->outputs[tls_dir->output];
+      uint8_t *td = contents[tls_dir->output] + tls_dir->offset;
+      tls_dir_rva = dir_out->rva + tls_dir->offset;
+      write64(td + 0, linker->base + tls_out->rva);
+      write64(td + 8, linker->base + tls_out->rva + tls_out->size);
+      write64(td + 16, linker->base + symbol_rva(linker, tls_index_sym));
+      write64(td + 24, 0);
+      write32(td + 32, 0);
+      write32(td + 36, 0);
+      if (relocatable) {
+        for (uint32_t off = 0; off <= 16; off += 8) {
+          if (!grow((void **)&base_relocations.rvas, &base_relocations.capacity, base_relocations.count, sizeof(uint32_t))) {
+            ok = fail(linker, "out of memory%s%s", "", ""); break;
+          }
+          base_relocations.rvas[base_relocations.count++] = tls_dir_rva + off;
+        }
+      }
     }
   }
   /* Base relocations, one block per 4 KiB page. */
@@ -1229,6 +1287,7 @@ static bool write_output(CLinker *linker, const char *entry_name, const char *im
       }
     }
     if (relocatable && reloc_size) { write32(directories + 40, reloc_rva); write32(directories + 44, reloc_size); }
+    if (tls_dir_rva) { write32(directories + 72, tls_dir_rva); write32(directories + 76, 40); }
     uint8_t *section_header = optional + 240;
     uint32_t string_at = 4;
     for (size_t i = 0; i < linker->output_count; ++i) {

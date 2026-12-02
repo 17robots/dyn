@@ -21,8 +21,8 @@
 // of the platform's calling convention, on Windows also the thread's stack
 // bounds and guaranteed stack bytes, and nothing else.
 //
-// One thread at a time uses this module: the running fiber and the panic
-// hook for isolated fibers are process-wide.
+// Each OS thread has its own running fiber and isolated-fiber panic hook, so
+// multiple threads can run and yield independent fibers concurrently.
 
 use mem "heap/mem"
 
@@ -48,7 +48,7 @@ pub nocopy struct Fiber {
   message_length: usize,
 }
 
-running: *Fiber
+thread_local running: *Fiber
 
 extern fn switch_stack "dyn_fiber_switch"(save: *usize, load: usize)
 extern fn swap_panic_hook "dyn_swap_panic_hook"(hook: fn(*const u8, u64)) fn(*const u8, u64)

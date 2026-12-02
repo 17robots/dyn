@@ -9,17 +9,21 @@ use atomic "core/sync/atomic"
 pub struct Thread { tid: atomic.AtomicU32, stack: []u8 }
 extern fn race_sync "dyn_race_sync"()
 
+extern fn tls_prepare_thread "dyn_tls_prepare_thread"(stack_base: usize, stack_size: *usize) usize
+
 extern fn spawn_raw "dyn_thread_spawn"(
   stack: *u8,
   size: usize,
   entry: fn(rawptr) isize,
   context: rawptr,
   tid: *atomic.AtomicU32,
+  tls: usize,
 ) isize
 
 // Ownership: returns a stable node in the caller arena. Do not move its storage
 // or rewind, reset, or release it before successful join. Stack and context are
-// borrowed until successful join. Linux raw threads do not provide libc/pthread TLS.
+// borrowed until successful join. Dyn thread_local globals are initialized per
+// thread; libc/pthread TLS is not provided on Linux raw threads.
 // Allocation: one zeroed Thread; arena exhaustion panics.
 // Failure: invalid input has no native code; OS errors retain their negative code.
 // Failed creation rewinds the arena to its entry mark; no worker starts.
@@ -29,9 +33,11 @@ fn spawn_untyped(arena: *mem.Arena, stack: []u8, entry: fn(rawptr) isize, contex
   if stack.len < 256 || entry == nil { fail .InvalidInput }
   mark := mem.arena_mark(arena)
   thread := mem.push<Thread>(arena)
+  usable := stack.len
+  tls := tls_prepare_thread(#cast(usize, &stack[0]), &usable)
   race_sync()
   signals := os.block_quit_signals()
-  value := spawn_raw(&stack[0], stack.len, entry, context, &thread.tid)
+  value := spawn_raw(&stack[0], usable, entry, context, &thread.tid, tls)
   os.restore_signals(signals)
   if value < 0 {
     mem.arena_rewind(arena, mark)
@@ -53,9 +59,11 @@ fn spawn_with_size_untyped(arena: *mem.Arena, size: usize, entry: fn(rawptr) isi
     fail io.linux_err(stack.code)
   }
   thread.stack = stack.bytes
+  usable := thread.stack.len - os.StackGuard
+  tls := tls_prepare_thread(#cast(usize, &thread.stack[os.StackGuard]), &usable)
   race_sync()
   signals := os.block_quit_signals()
-  value := spawn_raw(&thread.stack[os.StackGuard], thread.stack.len - os.StackGuard, entry, context, &thread.tid)
+  value := spawn_raw(&thread.stack[os.StackGuard], usable, entry, context, &thread.tid, tls)
   os.restore_signals(signals)
   if value < 0 {
     os.stack_unmap(thread.stack)
