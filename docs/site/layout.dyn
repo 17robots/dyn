@@ -184,11 +184,6 @@ fn sidebar(o: *Out, site: *const Site, current: usize, headings: []const Heading
       end += 1
     }
 
-    // Skip redundant 1-item Vendor Overview group (already in layer-pills).
-    if is_api && bytes.equal(group, "Vendor Overview") {
-      i = end
-      continue
-    }
     // On API tab, layer-pills already jump to core/heap/std/vendor; show just Overview.
     if is_api && bytes.equal(group, "API Reference") {
       raw(o, "<div class=\"nav-section\">\n<ul>\n")

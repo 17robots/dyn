@@ -989,11 +989,9 @@ def generate(staging_dir, dyn_bin=None):
         '  api/core.md  Core packages',
         '  api/heap.md  Heap packages',
         '  api/std.md  Std packages',
+        '  api/vendor.md  Vendor packages',
     ]
     for layer, label, _ in LAYERS:
-        if layer == 'vendor':
-            nav.append('Vendor Overview')
-            nav.append('  api/vendor.md  Overview')
         nav.append(label)
         for mod in by_layer[layer]:
             short = mod.removeprefix(f'{layer}/')

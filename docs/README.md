@@ -5,8 +5,9 @@ the Game of Life to a multi-threaded prime counter, each adding a few ideas to t
 [The tour](../examples/tour/main.dyn) is a single program that runs, for the whole
 language in one sitting. Then read [idiomatic Dyn](guide/idiomatic-dyn.md) and keep the
 [language reference](guide/language.md) and [standard library](guide/std.md)
-pages at hand. `dyn docs std/<module>` prints any module's declarations and
-contracts straight from the source.
+pages at hand. `dyn docs <module>` (e.g. `dyn docs json`, `dyn docs std/fs`,
+or `dyn docs vendor/sqlite`) prints any module's declarations and contracts
+straight from the source.
 
 [The Dyn Book](book/README.md) follows the same projects chapter by chapter, then builds a
 web service and a kernel. All of it is published as one site,
