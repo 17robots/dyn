@@ -713,12 +713,13 @@ def render_module_page(mod, layer, doc_json, decls, example_code, example_source
                 out.append(f'| `{badge}` | [`{title}`](#{anchor}) | {summary} |')
         out.append('')
 
-    # Public API grouped cleanly by kind
+    # Public API grouped cleanly by kind (rustdoc order: signature first, then doc, then source)
     out += ['## Public API', '']
     for heading, anchored in anchored_groups:
         out += [f'### {heading}', '']
         for title, _, d in anchored:
             out += [f'#### `{title}`', '']
+            out += ['```dyn', d['full_sig'], '```', '']
             if d['comments']:
                 cleaned = '\n'.join(
                     line.strip().lstrip('/').strip()
@@ -726,9 +727,8 @@ def render_module_page(mod, layer, doc_json, decls, example_code, example_source
                 ).strip()
                 if cleaned:
                     out += [cleaned, '']
-            out += ['```dyn', d['full_sig'], '```', '']
             if d['file']:
-                out += [f'[Source: {d["file"]}:{d["line"]}]({REPO}/blob/main/{d["file"]}#L{d["line"]})', '']
+                out += [f'[src: {d["file"]}:{d["line"]}]({REPO}/blob/main/{d["file"]}#L{d["line"]})', '']
     return '\n'.join(out)
 
 

@@ -1,36 +1,58 @@
-// The Dyn documentation site: theme toggle, navigation drawer, sidebar module
-// filter, API quick-index kind filter, copy buttons, "On this page" tracking,
-// and instant search over search.json. Zero dependencies; every page works without it.
+// The Dyn documentation site:
+//   - 3-way theme toggle (Light / Warm "Rust" / Dark "Ayu")
+//   - mdBook-style desktop sidebar collapse & mobile drawer
+//   - rustdoc-style 's' / '/' / Cmd+K global search shortcut
+//   - Sidebar module filter & API Quick Index semantic kind filter
+//   - Copy buttons & active "On this page" tracking
+// Zero dependencies; every page works without JS.
 (function () {
   "use strict";
   var doc = document;
   var root = doc.documentElement;
   var base = root.getAttribute("data-root") || "";
 
-  // Theme: follows the system until the reader picks one.
-  var toggle = doc.querySelector(".theme");
-  if (toggle) toggle.addEventListener("click", function () {
-    var dark = root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
-    root.dataset.theme = dark ? "light" : "dark";
-    try { localStorage.setItem("dyn-theme", root.dataset.theme); } catch (e) {}
-  });
+  // 3-way theme cycle: light -> warm (Rust sepia) -> dark (Ayu).
+  var themes = ["light", "warm", "dark"];
+  var themeToggle = doc.querySelector(".theme");
+  function currentTheme() {
+    if (root.dataset.theme && themes.indexOf(root.dataset.theme) >= 0) return root.dataset.theme;
+    return matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  }
+  if (themeToggle) {
+    themeToggle.addEventListener("click", function () {
+      var cur = currentTheme();
+      var next = themes[(themes.indexOf(cur) + 1) % themes.length];
+      root.dataset.theme = next;
+      themeToggle.title = "Theme: " + next + " (click to cycle Light / Warm / Dark)";
+      try { localStorage.setItem("dyn-theme", next); } catch (e) {}
+    });
+  }
 
-  // Navigation drawer on narrow screens.
+  // Sidebar toggle: mobile slide-out drawer on narrow screens, mdBook-style
+  // collapsible sidebar on desktop.
   var menu = doc.querySelector(".menu");
+  var narrow = function () { return matchMedia("(max-width: 58rem)").matches; };
   function drawer(open) {
     doc.body.classList.toggle("nav-open", open);
     if (menu) menu.setAttribute("aria-expanded", String(open));
   }
-  if (menu) menu.addEventListener("click", function () { drawer(!doc.body.classList.contains("nav-open")); });
+  if (menu) {
+    menu.addEventListener("click", function () {
+      if (narrow()) {
+        drawer(!doc.body.classList.contains("nav-open"));
+      } else {
+        var collapsed = doc.body.classList.toggle("side-collapsed");
+        menu.setAttribute("aria-expanded", String(!collapsed));
+      }
+    });
+  }
   doc.addEventListener("click", function (event) {
     if (doc.body.classList.contains("nav-open") && !event.target.closest(".sidebar, .menu")) drawer(false);
   });
   var current = doc.querySelector(".sidebar [aria-current=\"page\"]");
   if (current) current.scrollIntoView({ block: "center" });
 
-  // Sidebar quick filter (API and Vendor tabs): matches whitespace-separated
-  // words against the group title and each item label, opening matching
-  // collapsible groups and restoring defaults when cleared.
+  // Sidebar quick filter (API and Vendor tabs).
   var sideFilter = doc.getElementById("dyn-side-filter");
   if (sideFilter) {
     var containers = Array.prototype.slice.call(doc.querySelectorAll(".sidebar .nav-group, .sidebar .nav-section"));
@@ -72,20 +94,21 @@
     });
   }
 
-  // API module Quick Index interactive filter (kind pills + instant search).
+  // API module Quick Index: tag every row with data-kind for rustdoc semantic
+  // coloring, and add kind pills + instant symbol search on larger modules.
   var quickHeading = doc.getElementById("quick-index");
   if (quickHeading && quickHeading.nextElementSibling && quickHeading.nextElementSibling.classList.contains("table")) {
     var tableWrap = quickHeading.nextElementSibling;
     var rows = Array.prototype.slice.call(tableWrap.querySelectorAll("tbody tr"));
+    var kinds = [];
+    var seen = {};
+    rows.forEach(function (tr) {
+      var first = tr.querySelector("td");
+      var k = first ? first.textContent.trim().toLowerCase() : "";
+      tr.dataset.kind = k;
+      if (k && !seen[k]) { seen[k] = true; kinds.push(k); }
+    });
     if (rows.length >= 6) {
-      var kinds = [];
-      var seen = {};
-      rows.forEach(function (tr) {
-        var first = tr.querySelector("td");
-        var k = first ? first.textContent.trim().toLowerCase() : "";
-        tr.dataset.kind = k;
-        if (k && !seen[k]) { seen[k] = true; kinds.push(k); }
-      });
       var bar = doc.createElement("div");
       bar.className = "api-filter";
       var activeKind = "all";
@@ -103,7 +126,7 @@
         buttons.push(b);
         bar.appendChild(b);
       };
-      addPill("all", "All (" + rows.length + ")");
+      addPill("all", "all (" + rows.length + ")");
       if (kinds.length > 1) {
         kinds.forEach(function (k) {
           var n = rows.filter(function (r) { return r.dataset.kind === k; }).length;
@@ -150,13 +173,13 @@
     block.appendChild(button);
   });
 
-  // "On this page" follows the heading at the top of the screen.
+  // "On this page" tracks the active heading (Book & Guides right TOC).
   var links = {};
   doc.querySelectorAll(".toc a").forEach(function (a) { links[a.getAttribute("href").slice(1)] = a; });
   var headings = Array.prototype.filter.call(doc.querySelectorAll(".doc h2[id], .doc h3[id]"), function (h) { return links[h.id]; });
   var active = null;
   function track() {
-    var line = 110, found = headings[0];
+    var line = 105, found = headings[0];
     for (var i = 0; i < headings.length; i++) {
       if (headings[i].getBoundingClientRect().top < line) found = headings[i]; else break;
     }
@@ -171,8 +194,7 @@
     track();
   }
 
-  // Search: search.json is loaded on first use. Every word must match the
-  // title, the excerpt or the page name; titles weigh most.
+  // Search over search.json: press 's', '/', or Cmd/Ctrl+K anywhere (rustdoc style).
   var input = doc.getElementById("dyn-search");
   var list = doc.getElementById("dyn-results");
   if (!input || !list) return;
@@ -268,8 +290,8 @@
   if (asked) { input.value = asked; load().then(render, function () {}); }
   doc.addEventListener("keydown", function (event) {
     var t = event.target;
-    var typing = t.tagName === "INPUT" || t.tagName === "TEXTAREA";
-    if ((event.key === "/" && !event.ctrlKey && !event.metaKey && !typing) ||
+    var typing = t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable;
+    if ((!typing && !event.ctrlKey && !event.metaKey && !event.altKey && (event.key === "/" || event.key === "s" || event.key === "S")) ||
         ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k")) {
       event.preventDefault();
       input.focus();
