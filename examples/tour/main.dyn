@@ -45,7 +45,8 @@ fn bump() {
 
 // ------------------------------------------------------------------ Types ---
 // Integers: i8 i16 i32 i64 isize, u8 u16 u32 u64 usize. Floats: f32 f64.
-// bool. Strings are []const u8: a pointer and a length, not zero-terminated.
+// bool. Strings are []const u8 (or the built-in alias `str`): a pointer and a
+// length, not zero-terminated. Stdlib signatures usually write []const u8.
 // Implicit conversions only widen losslessly; everything else is #cast.
 fn numbers() {
   small: u8 = 200

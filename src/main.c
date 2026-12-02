@@ -1046,6 +1046,21 @@ static int execute_command(DynOptions *options, const char *compiler) {
       if (sdk_path) {
         options->input = sdk_path;
         available = dyn_path_is_directory(options->input) || single_file_module(options);
+      } else {
+        DynModuleSuggestions sug;
+        if (dyn_sdk_suggest_modules(options->input, NULL, &sug) == 1) {
+          sdk_path = dyn_module_resolve_sdk(sug.paths[0]);
+          if (sdk_path) {
+            options->input = sdk_path;
+            available = dyn_path_is_directory(options->input) || single_file_module(options);
+          }
+        } else if (sug.count > 1) {
+          fprintf(stderr, "error: module '%s' matches multiple SDK modules:", options->input);
+          for (size_t i = 0; i < sug.count; ++i)
+            fprintf(stderr, "%s %s", i ? "," : "", sug.paths[i]);
+          fputc('\n', stderr);
+          return 2;
+        }
       }
     }
     char gone[2048];

@@ -44,6 +44,42 @@ static CompactNode compact_unwrap(CompactNode n) {
 static void compact_diagnostic(CompactNode n, const DynSource *s, unsigned *errors, const char *message) {
   diagnostic_span(compact_span(n), s, errors, message);
 }
+static void compact_report_unknown_type(CompactNode n, const DynSource *s, unsigned *errors, const char *fallback) {
+  DynSpan sp = compact_span(n);
+  if (sp.start_byte < sp.end_byte && sp.end_byte <= s->length) {
+    const char *p = s->text + sp.start_byte, *end = s->text + sp.end_byte;
+    for (const char *dot = p; dot < end; ++dot) {
+      if (*dot != '.') continue;
+      const char *ms = dot;
+      while (ms > p && (isalnum((unsigned char)ms[-1]) || ms[-1] == '_')) --ms;
+      const char *te = dot + 1;
+      while (te < end && (isalnum((unsigned char)*te) || *te == '_')) ++te;
+      size_t mlen = (size_t)(dot - ms), tlen = (size_t)(te - (dot + 1));
+      if (mlen > 0 && mlen < 64 && tlen > 0 && tlen < 64) {
+        char mod[64], typ[64];
+        memcpy(mod, ms, mlen); mod[mlen] = 0;
+        memcpy(typ, dot + 1, tlen); typ[tlen] = 0;
+        DynModuleSuggestions sug;
+        if (dyn_sdk_suggest_modules(mod, typ, &sug) > 0) {
+          char msg[1024];
+          if (sug.count == 1) {
+            snprintf(msg, sizeof(msg), "unknown type '%s.%s'; add use \"%s\"", mod, typ, sug.paths[0]);
+            dyn_diagnostic_fix_insert_use(s, sp.start_byte, sug.paths[0], true);
+          } else if (sug.count == 2) {
+            snprintf(msg, sizeof(msg), "unknown type '%s.%s'; did you mean use \"%s\" or use \"%s\"?",
+                     mod, typ, sug.paths[0], sug.paths[1]);
+          } else {
+            snprintf(msg, sizeof(msg), "unknown type '%s.%s'; did you mean use \"%s\", use \"%s\", or use \"%s\"?",
+                     mod, typ, sug.paths[0], sug.paths[1], sug.paths[2]);
+          }
+          diagnostic_span(sp, s, errors, msg);
+          return;
+        }
+      }
+    }
+  }
+  diagnostic_span(sp, s, errors, fallback);
+}
 static DynOperator compact_operator(CompactNode n, const DynSource *s) {
   const ExpNode *node = compact_data(n);
   char op[8];
@@ -299,7 +335,7 @@ static DynType compact_case_type(CompactNode n, const DynSource *s, DynAstProgra
 }
 static DynExprId compact_type_expr(CompactNode n, const DynSource *s, DynAstProgram *a, unsigned *errors) {
   DynType parsed = compact_type(n, s, a);
-  if (parsed == DYN_TYPE_ERROR) { compact_diagnostic(n, s, errors, "unknown type"); return DYN_NO_EXPR; }
+  if (parsed == DYN_TYPE_ERROR) { compact_report_unknown_type(n, s, errors, "unknown type"); return DYN_NO_EXPR; }
   if (!reserve_expr(a)) { compact_diagnostic(n, s, errors, "out of memory"); return DYN_NO_EXPR; }
   a->expressions[a->expression_count] = (DynAstExpr){.kind = DYN_EXPR_TYPE, .type = parsed,
     .span = compact_span(n), .left = DYN_NO_EXPR, .right = DYN_NO_EXPR};
@@ -517,7 +553,7 @@ static DynExprId compact_expr_node(CompactNode node, const DynSource *s, DynAstP
     if (count && compact_kind(compact_child(node, 0)) == EXP_GENERIC_TYPE) {
       /* Box(i32){...} names its instance directly. */
       e.type = compact_type(compact_child(node, 0), s, a);
-      if (e.type == DYN_TYPE_ERROR) compact_diagnostic(compact_child(node, 0), s, errors, "unknown type");
+      if (e.type == DYN_TYPE_ERROR) compact_report_unknown_type(compact_child(node, 0), s, errors, "unknown type");
       first = 1;
     } else
     while (
@@ -985,7 +1021,7 @@ static uint32_t compact_stmt(CompactNode n, const DynSource *s, DynAstProgram *a
       }
     }
     if (st.declared_type == DYN_TYPE_ERROR)
-      compact_diagnostic(n, s, errors, "unknown or invalid local type");
+      compact_report_unknown_type(n, s, errors, "unknown or invalid local type");
     if (st.is_const && st.expression == DYN_NO_EXPR)
       compact_diagnostic(n, s, errors, "local constant requires initializer");
   } else if (!(k != SRC_ASSIGNMENT)) {

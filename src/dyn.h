@@ -353,6 +353,17 @@ char *dyn_module_resolve_sdk(const char *path);
    removed, writes "moved to 'heap/unicode'" or "was removed: use heap/io" and
    returns true. */
 bool dyn_module_gone(const char *path, char *message, size_t capacity);
+typedef struct DynModuleSuggestions {
+  char paths[8][256];
+  size_t count;
+  bool exact;
+} DynModuleSuggestions;
+/* Suggest SDK module paths (core/, heap/, std/, vendor/) for an unresolved
+   import path or bare module name (such as "std/json", "core/mem", "json",
+   or "console"). When member is non-NULL, requires an exact module-name match
+   and verifies that the module declares a public symbol named member. */
+size_t dyn_sdk_suggest_modules(const char *query, const char *member,
+                               DynModuleSuggestions *out);
 /* An SDK path, such as "heap/fmt", resolved; sets *oom when allocation fails. */
 char *dyn_sdk_resolve(const char *path, bool *oom);
 /* A wasm32-browser app's APP.js glue and index.html beside wasm_path (src/browser_glue.c). */
@@ -400,6 +411,10 @@ void dyn_diagnostic_source(const char *severity, const DynSource *source, size_t
    up reporting nothing leaves no stale fix behind. */
 void dyn_diagnostic_fix(const DynSource *source, size_t at, size_t start, size_t end, const char *replacement,
                         bool certain);
+/* A fix that inserts `use "<module>"\n` at the top of the file containing byte
+   at of source (after any leading #!, #target, and existing use lines). Safe
+   to call from ast/sema on merged multi-file sources. */
+void dyn_diagnostic_fix_insert_use(const DynSource *source, size_t at, const char *module, bool certain);
 /* A second edit for the pending fix, in the same file: replace bytes
    start..end of source with replacement as well. A member that moved to
    another module uses it to add the `use` line its rewritten call needs.
@@ -444,6 +459,7 @@ typedef struct DynDiagnosticRecord {
   size_t fix_start, fix_end;
   char *replacement;
   bool certain;
+  bool insert_use;
   size_t also_start, also_end;
   char *also;
 } DynDiagnosticRecord;

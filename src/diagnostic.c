@@ -29,7 +29,7 @@ typedef struct PendingFix {
   const DynSource *source;
   size_t at, start, end;
   char replacement[256];
-  bool set, certain;
+  bool set, certain, insert_use;
   /* The second edit; see dyn_diagnostic_fix_also. */
   size_t also_start, also_end;
   char also[256];
@@ -48,6 +48,15 @@ void dyn_diagnostic_fix(const DynSource *source, size_t at, size_t start, size_t
   if (!source || end < start || length >= sizeof(pending_fix.replacement)) return;
   pending_fix = (PendingFix){.source = source, .at = at, .start = start, .end = end, .set = true, .certain = certain};
   memcpy(pending_fix.replacement, replacement ? replacement : "", length + 1);
+}
+void dyn_diagnostic_fix_insert_use(const DynSource *source, size_t at, const char *module, bool certain) {
+  if (!source || !module || !module[0]) return;
+  char line[256];
+  int written = snprintf(line, sizeof(line), "use \"%s\"\n", module);
+  if (written <= 0 || (size_t)written >= sizeof(line)) return;
+  pending_fix = (PendingFix){.source = source, .at = at, .start = at, .end = at, .set = true, .certain = certain,
+                             .insert_use = true};
+  memcpy(pending_fix.replacement, line, (size_t)written + 1);
 }
 void dyn_diagnostic_fix_also(const DynSource *source, size_t start, size_t end, const char *replacement) {
   size_t length = replacement ? strlen(replacement) : 0;
@@ -201,7 +210,8 @@ static bool diagnostic_keep(DynDiagnosticCapture *capture, const char *severity,
   }
   capture->items[capture->count++] = (DynDiagnosticRecord){source, start, end, kept_severity, kept_message,
                                                            fix ? fix->start : 0, fix ? fix->end : 0, kept_fix,
-                                                           fix && fix->certain, kept_also ? fix->also_start : 0,
+                                                           fix && fix->certain, fix && fix->insert_use,
+                                                           kept_also ? fix->also_start : 0,
                                                            kept_also ? fix->also_end : 0, kept_also};
   return true;
 }
@@ -210,11 +220,55 @@ void dyn_diagnostic_replay(DynDiagnosticCapture *capture, size_t first, size_t c
   dyn_diagnostic_capture = NULL;
   for (size_t i = first; i < first + count && i < capture->count; ++i) {
     DynDiagnosticRecord *r = &capture->items[i];
-    if (r->replacement) dyn_diagnostic_fix(r->source, r->start, r->fix_start, r->fix_end, r->replacement, r->certain);
+    if (r->replacement) {
+      dyn_diagnostic_fix(r->source, r->start, r->fix_start, r->fix_end, r->replacement, r->certain);
+      pending_fix.insert_use = r->insert_use;
+    }
     if (r->replacement && r->also) dyn_diagnostic_fix_also(r->source, r->also_start, r->also_end, r->also);
     dyn_diagnostic_source(r->severity, r->source, r->start, r->end, r->message);
   }
   dyn_diagnostic_capture = kept;
+}
+/* Byte offset in an original file where a new `use` line belongs: right after
+   the last leading `use` line, or after leading #! / #target lines. */
+static size_t file_use_insert_offset(const char *text, size_t length, unsigned *line_out) {
+  size_t at = 0, after_header = 0, after_use = 0;
+  bool seen_code = false;
+  while (at < length && !seen_code) {
+    size_t line_start = at;
+    size_t nl = at;
+    while (nl < length && text[nl] != '\n') ++nl;
+    size_t next = nl < length ? nl + 1 : nl;
+    size_t trim = line_start;
+    while (trim < nl && (text[trim] == ' ' || text[trim] == '\t' || text[trim] == '\r')) ++trim;
+    if (trim == nl || (trim + 1 < nl && text[trim] == '/' && text[trim + 1] == '/')) {
+      at = next;
+      continue;
+    }
+    if (line_start == 0 && trim + 1 < nl && text[trim] == '#' && text[trim + 1] == '!') {
+      after_header = next;
+      at = next;
+      continue;
+    }
+    if (trim + 7 <= nl && !memcmp(text + trim, "#target", 7)) {
+      after_header = next;
+      at = next;
+      continue;
+    }
+    if (trim + 4 <= nl && !memcmp(text + trim, "use", 3) &&
+        (text[trim + 3] == ' ' || text[trim + 3] == '\t')) {
+      after_use = next;
+      at = next;
+      continue;
+    }
+    seen_code = true;
+  }
+  size_t insert = after_use ? after_use : after_header;
+  unsigned line = 1;
+  for (size_t i = 0; i < insert && i < length; ++i)
+    if (text[i] == '\n') ++line;
+  *line_out = line;
+  return insert;
 }
 void dyn_diagnostic_capture_free(DynDiagnosticCapture *capture) {
   for (size_t i = 0; i < capture->count; ++i) {
@@ -245,7 +299,23 @@ void dyn_diagnostic_source(const char *severity, const DynSource *source,
   /* A fix inside one file, located in that file's own bytes. */
   Fix located = {0};
   bool has_fix = false;
-  if (fix) {
+  if (fix && fix->insert_use) {
+    const char *fix_path, *text;
+    size_t length, orig_at;
+    dyn_source_position(source, start, &fix_path, &text, &length, &orig_at);
+    if (fix_path && text) {
+      unsigned ins_line = 1;
+      size_t ins_at = file_use_insert_offset(text, length, &ins_line);
+      located = (Fix){.replacement = fix->replacement, .path = fix_path, .text = text, .start = ins_at, .end = ins_at,
+                      .line = ins_line, .column = 1, .end_line = ins_line, .end_column = 1, .certain = fix->certain};
+      has_fix = true;
+      if (fix_sink) {
+        DynFixReport reported = {fix_path, fix->replacement, ins_at, 0, ins_line, 1, ins_line, 1, fix->certain,
+                                 NULL, 0, 0, 0, 0, 0, 0};
+        fix_sink(&reported, fix_sink_data);
+      }
+    }
+  } else if (fix) {
     const char *fix_path, *fix_end_path, *text;
     size_t length, fix_at, fix_end_at;
     dyn_source_position(source, fix->start, &fix_path, &text, &length, &fix_at);

@@ -1,10 +1,37 @@
 # Standard library
 
 Every std package is ordinary Dyn source shipped with the SDK. The source is the
-API reference: `dyn docs heap/strings` prints a module's public declarations and
-their contracts, and `dyn docs heap/strings --json` gives the same as JSON.
+API reference: `dyn docs heap/strings` (or short names like `dyn docs strings`,
+`dyn docs json`, `dyn docs array`) prints a module's public declarations and
+their contracts, and `--json` gives the same as JSON. If you guess the wrong
+layer (`use "std/json"`) or omit a `use` line (`console.println(...)`,
+`*mem.Arena`), `dyn check` points to the exact SDK path and `dyn fix` / `dyn lsp`
+can insert or rewrite the import automatically.
 [The std index](std-index.md) lists every public declaration in one page, one line each, so a
 search for a word finds the function that does it.
+
+## Find a module by task
+
+| Need | Module | Notes |
+| --- | --- | --- |
+| Print to stdout / stderr | `std/console` | `println`, `eprintln`, `print` |
+| Format into a buffer / writer | `core/fmt` | Allocation-free formatting |
+| Byte search, trim, ASCII case | `core/bytes` | Allocation-free slice ops |
+| Parse numbers from text | `core/parse` | `parse.value<T>` |
+| Allocate/split/join/build strings | `heap/strings` | Arena-backed `Builder`, `clone`, `format` |
+| Arenas & sub-arenas | `heap/mem` | `arena_alloc`, `sub_arena`, `push`, `push_bytes` |
+| Dynamic arrays, maps, pools | `heap/container/{array,map,pool}` | Arena-backed; `pool.arena` attaches per-slot sub-arenas |
+| Intrusive lists, rings, slot maps | `core/container/{list,ring,slot_map}` | Zero-allocation containers |
+| JSON, TOML, CSV, XML | `heap/encoding/{json,toml,xml}`, `core/encoding/csv` | Streaming JSON scanner in `core/encoding/json/scan` |
+| Regular expressions & diffs | `heap/text/regex`, `heap/text/diff` | Arena-backed |
+| CLI flags | `heap/flags` | Typed flag parsing |
+| Files, paths, watching | `std/fs`, `heap/path`, `std/fs/watch` | `fs.read_all`, `fs.write_all` |
+| Processes, PTYs, terminal | `std/process`, `std/process/pty`, `std/terminal` | Subprocess spawning & TUI |
+| HTTP, TLS, WebSockets, URLs | `std/net/http`, `std/net/tls`, `std/net/websocket`, `heap/net/url` | Evented HTTP/1.1 & HTTP/2 in `std/net/http/evented` |
+| Hashing & crypto | `core/crypto/{sha256,ed25519,aesgcm}`, `heap/crypto/pem`, `std/crypto/random` | Primitives in `core/`, OS entropy in `std/` |
+| Threads, atomics, sync, time | `std/thread`, `core/sync/atomic`, `std/sync`, `std/time` | Locks, channels, clocks |
+| Compression & archives | `heap/compress/{gzip,deflate}`, `core/archive/tar`, `heap/archive/zip` | `tar` is zero-alloc; `zip`/`gzip` use arenas |
+| Tests & assertions | `std/testing` | Used with `dyn test` |
 
 ## Conventions
 

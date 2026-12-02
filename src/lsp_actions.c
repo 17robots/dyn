@@ -392,8 +392,11 @@ static bool lsp_fix_actions(long id, const LspDocument *document, const char *ur
       end_character = lsp_wire_column(document->text, end_line, end_character, true);
       char *escaped = json_escape(text, strlen(text));
       char title[160];
-      if (!text[0]) snprintf(title, sizeof(title), "%s: delete", certain ? "Fix" : "Suggestion");
-      else snprintf(title, sizeof(title), "%s: write '%.100s'", certain ? "Fix" : "Suggestion", text);
+      size_t shown = strlen(text);
+      while (shown > 0 && (text[shown - 1] == '\n' || text[shown - 1] == '\r')) --shown;
+      if (!shown) snprintf(title, sizeof(title), "%s: delete", certain ? "Fix" : "Suggestion");
+      else snprintf(title, sizeof(title), "%s: write '%.*s'", certain ? "Fix" : "Suggestion",
+                    shown > 100 ? 100 : (int)shown, text);
       char *escaped_title = json_escape(title, strlen(title));
       /* A second edit, such as the `use` line a moved member needs, goes in
          the same workspace edit. */

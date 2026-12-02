@@ -3763,9 +3763,41 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
           (nlen == 7 && !memcmp(s->text + name.start_byte, "nullptr", 7)))
         error_format(name, s, errors, "unknown name '%.*s'; Dyn writes 'nil' for null pointers",
                      (int)nlen, s->text + name.start_byte);
-      else
-        error_format(name, s, errors, "unknown name '%.*s'", (int)nlen,
-                     s->text + name.start_byte);
+      else {
+        bool hinted = false;
+        size_t after = name.end_byte;
+        while (after < s->length && (s->text[after] == ' ' || s->text[after] == '\t')) ++after;
+        if (nlen > 0 && nlen < 64 && after < s->length && s->text[after] == '.') {
+          size_t ms = after + 1;
+          while (ms < s->length && (s->text[ms] == ' ' || s->text[ms] == '\t')) ++ms;
+          size_t me = ms;
+          while (me < s->length && (isalnum((unsigned char)s->text[me]) || s->text[me] == '_')) ++me;
+          size_t mlen = me - ms;
+          if (mlen > 0 && mlen < 64) {
+            char mod[64], member[64];
+            memcpy(mod, s->text + name.start_byte, nlen); mod[nlen] = 0;
+            memcpy(member, s->text + ms, mlen); member[mlen] = 0;
+            DynModuleSuggestions sug;
+            if (dyn_sdk_suggest_modules(mod, member, &sug) > 0) {
+              if (sug.count == 1) {
+                dyn_diagnostic_fix_insert_use(s, name.start_byte, sug.paths[0], true);
+                error_format(name, s, errors, "unknown name '%s'; add use \"%s\"", mod, sug.paths[0]);
+              } else if (sug.count == 2) {
+                error_format(name, s, errors, "unknown name '%s'; did you mean use \"%s\" or use \"%s\"?",
+                             mod, sug.paths[0], sug.paths[1]);
+              } else {
+                error_format(name, s, errors,
+                             "unknown name '%s'; did you mean use \"%s\", use \"%s\", or use \"%s\"?",
+                             mod, sug.paths[0], sug.paths[1], sug.paths[2]);
+              }
+              hinted = true;
+            }
+          }
+        }
+        if (!hinted)
+          error_format(name, s, errors, "unknown name '%.*s'", (int)nlen,
+                       s->text + name.start_byte);
+      }
     }
     return a->expressions[id].type = DYN_TYPE_ERROR;
   }

@@ -7,10 +7,11 @@ The compiler is the whole toolchain: building, testing, formatting, docs, the la
 - `dyn FILE.dyn` runs a single file directly as a script (including `#!/usr/bin/env dyn`)
 - `dyn vet` reports suspicious code that compiles, such as a result never checked; `--check-overflow`, `--check-lifetimes` and `--race` add runtime checks for overflow, stale arena memory and data races
 - `dyn fmt` has one layout; `dyn fmt --check` fails when a file needs it
-- `dyn fix` applies the fixes `dyn check` reports: renamed APIs, moved modules, changed call shapes
+- `dyn fix` applies the fixes `dyn check` reports: renamed APIs, moved modules, wrong-layer or missing SDK imports, changed call shapes
+- `dyn docs` prints any module's public API and accepts short names such as `dyn docs json` or `dyn docs array`
 - `dyn get` fetches dependencies declared in `dyn.dcf` into `deps/`, pinned by commit and hash in `dyn.lock`
 - `dyn build --target` names any supported target: `x86_64-linux`, `aarch64-macos`, `x86_64-windows`, `wasm32-wasi`, `riscv64-none` and more
-- `dyn lsp` is the language server every editor in `dyn-editors` starts
+- `dyn lsp` is the language server every editor in `dyn-editors` starts, including SDK module completion inside `use "..."` and quick fixes for missing or wrong-layer imports
 
 ```dyn test
 use "core/bytes"

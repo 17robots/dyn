@@ -125,6 +125,39 @@ static void lsp_completion_namespace(const char *label, char *body,
   *comma = true;
 }
 
+static void lsp_completion_sdk_by_name(const char *directory, const char *import_path,
+                                       const char *typed, size_t typed_len, char *body,
+                                       size_t capacity, size_t *at, bool *comma, unsigned depth) {
+  if (depth > 6 || *at + 512 >= capacity) return;
+  if (depth > 0 && lsp_directory_has_dyn(directory)) {
+    const char *base = strrchr(import_path, '/');
+    base = base ? base + 1 : import_path;
+    const char *after_root = strchr(import_path, '/');
+    after_root = after_root ? after_root + 1 : import_path;
+    if (!strncasecmp(base, typed, typed_len) || !strncasecmp(after_root, typed, typed_len)) {
+      *at += (size_t)lsp_bounded_printf(
+          body + *at, capacity - *at,
+          "%s{\"label\":\"%s\",\"kind\":19,\"detail\":\"Dyn SDK module\",\"insertText\":\"%s\"}",
+          *comma ? "," : "", import_path, import_path);
+      *comma = true;
+    }
+  }
+  DIR *dir = opendir(directory);
+  if (!dir) return;
+  struct dirent *entry;
+  while (lsp_work_step(1) && *at + 512 < capacity && (entry = readdir(dir))) {
+    if (entry->d_name[0] == '.' || !lsp_import_path_representable(entry->d_name)) continue;
+    char *path = dyn_path_join(directory, entry->d_name);
+    if (!path || !dyn_path_is_directory(path)) { free(path); continue; }
+    char child[1024];
+    int n = snprintf(child, sizeof(child), "%s/%s", import_path, entry->d_name);
+    if (n > 0 && (size_t)n < sizeof(child))
+      lsp_completion_sdk_by_name(path, child, typed, typed_len, body, capacity, at, comma, depth + 1);
+    free(path);
+  }
+  closedir(dir);
+}
+
 static void lsp_completion_imports(const LspDocument *document,
                                    const char *typed, char *body,
                                    size_t capacity, size_t *at, bool *comma) {
@@ -170,8 +203,18 @@ static void lsp_completion_imports(const LspDocument *document,
       }
     } else if (library < LSP_LIBRARY_COUNT)
       lsp_completion_namespace(lsp_library_names[library], body, capacity, at, comma);
-    else
+    else {
       directory = project ? strdup(project) : NULL;
+      size_t tlen = strlen(typed);
+      if (tlen >= 2 && typed[0] != '.') {
+        for (size_t i = 0; i < LSP_LIBRARY_COUNT; ++i) {
+          char *root = lsp_library_root(i);
+          if (root)
+            lsp_completion_sdk_by_name(root, lsp_library_names[i], typed, tlen, body, capacity, at, comma, 0);
+          free(root);
+        }
+      }
+    }
   }
   if (directory)
     lsp_completion_packages(directory, body, capacity, at, comma);
