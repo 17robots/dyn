@@ -153,18 +153,21 @@ can detach existing JavaScript views. Recreate views from `exports.memory.buffer
 after such calls. Numeric Dyn pointers remain stable. Use `--link --max-memory=N`
 (bytes, multiple of 65536) to set a linker-enforced memory ceiling.
 
-Fatal Dyn checks and `#panic` trap. Normal returns run `defer`; explicit local
-panic cleanup follows existing code generation, but Wasm traps and JavaScript
-exceptions do not unwind caller defers. Discard an instance after a trap or an
-exception crossing an import; its stack or application state may be incomplete.
-The initial stack reservation is 1 MiB. Panic text/native stack traces are not
-exposed by this minimal runtime.
+Fatal Dyn checks and `#panic` trap. When a browser module imports `std/browser`,
+`#panic(msg)` writes its message via `browser_console_write` (`console.error`) before
+trapping; freestanding Wasm modules with no `std/browser` import keep zero extra imports.
+Normal returns run `defer`; explicit local panic cleanup follows existing code generation,
+but Wasm traps and JavaScript exceptions do not unwind caller defers. Discard an instance
+after a trap or an exception crossing an import; its stack or application state may be
+incomplete. The initial stack reservation is 1 MiB.
 
 Native syscalls are rejected. Files, sockets, processes, threads and native shared
-libraries are not supplied by the browser target. The console, DOM, timers, fetch
-and canvas are `std/browser`'s (see [Browser apps](#browser-apps)); implement other
-browser services through explicit JavaScript imports. Only the exercised
-SDK subset is qualified; adding a target does not make every std package portable.
+libraries are not supplied by the browser target. The console, DOM (with dynamically
+growing listener tables), timers, fetch, canvas, WebSocket (`std/browser/websocket`),
+WebGL2 (`std/browser/webgl`), and WebAudio (`std/browser/audio`) are `std/browser`'s
+(see [Browser apps](#browser-apps)); implement other browser services through explicit
+JavaScript imports. Only the exercised SDK subset is qualified; adding a target does not
+make every std package portable.
 
 ## Evidence
 
@@ -198,8 +201,10 @@ code generation, not the native incremental object cache. `dyn run` is rejected:
 run the `.wasm` using an explicit host. Shared/reactor modules and Preview 2
 components are not implemented.
 
-`std/os/wasi` supplies argument copies into a caller arena, descriptor read/write,
-close, relative read-only opens, random bytes and clock time. `io.stdin`,
+`std/os/wasi` supplies Preview 1 argument copies into a caller arena, descriptor read/write,
+close, relative read-only opens, random bytes and clock time; `std/os/wasi/preview2` provides
+a Preview 2-shaped interface (`monotonic_now`, `wall_now`, `get_random_bytes`/`u64`,
+`InputStream`/`OutputStream`, `Pollable`/`poll_list`, `cli_arguments`, `Descriptor`). `io.stdin`,
 `io.stdout` and `io.stderr` work as on native targets. File operations use directory
 descriptors granted by the host; the included runner grants none. Broader `std/fs`,
 processes, sockets and threads are not ported. Low-level WASI errors remain errno

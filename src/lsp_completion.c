@@ -608,16 +608,30 @@ void lsp_completion(long id, LspDocument *documents, size_t count,
     if (requested)
       lsp_completion_auto_imports(requested, word_prefix, body, capacity, &at,
                                   &comma);
-    const char *words[] = {"pub",      "type",     "const", "else",
-                           "return",   "true",     "false", "nil",
-                           "try",      "catch",    "fail",  "errdefer",
-                           "nocopy",   "break",    "continue"};
+    const char *words[] = {"pub",          "type",     "const",  "else",
+                           "return",       "true",     "false",  "nil",
+                           "try",          "catch",    "fail",   "errdefer",
+                           "nocopy",       "packed",   "distinct", "align",
+                           "thread_local", "break",    "continue"};
     for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); ++i)
       at += (size_t)lsp_bounded_printf(
           body + at, capacity - at,
           "%s{\"label\":\"%s\",\"kind\":14,\"detail\":\"keyword\"}",
           comma ? "," : "", words[i]),
           comma = true;
+    const char *primitives[] = {
+        "i8",    "i16",   "i32",   "i64",   "i128",  "u8",    "u16",
+        "u32",   "u64",   "u128",  "f16",   "f32",   "f64",   "isize",
+        "usize", "bool",  "str",   "rawptr","any",   "u8x16", "i8x16",
+        "u16x8", "i16x8", "u32x4", "i32x4", "u64x2", "i64x2", "f32x4",
+        "f64x2", "u32x8", "i32x8", "f32x8", "f64x4"};
+    for (size_t i = 0; i < sizeof(primitives) / sizeof(primitives[0]); ++i)
+      if (!lsp_completion_has_label(body, at, primitives[i], strlen(primitives[i])))
+        at += (size_t)lsp_bounded_printf(
+            body + at, capacity - at,
+            "%s{\"label\":\"%s\",\"kind\":25,\"detail\":\"type\"}",
+            comma ? "," : "", primitives[i]),
+            comma = true;
     for (size_t i = 0; i < sizeof(dyn_builtins) / sizeof(dyn_builtins[0]); ++i) {
       const DynBuiltin *builtin = &dyn_builtins[i];
       char *signature = json_escape(builtin->signature, strlen(builtin->signature));
@@ -636,8 +650,8 @@ void lsp_completion(long id, LspDocument *documents, size_t count,
       free(snippet);
     }
     const char *labels[] = {"fn",     "main", "if",       "for",   "case",
-                            "struct", "enum", "use",      "defer", "errdefer",
-                            "catch"};
+                            "struct", "union", "enum",    "use",   "defer",
+                            "errdefer", "catch"};
     const char *snippets[] = {
         "fn ${1:name}(${2}) {\\n  $0\\n}",
         "fn main() {\\n  $0\\n}",
@@ -645,6 +659,7 @@ void lsp_completion(long id, LspDocument *documents, size_t count,
         "for ${1:item} in ${2:items} {\\n  $0\\n}",
         "case ${1:value} {\\n  ${2:_ => { $0 }}\\n}",
         "struct ${1:Name} {\\n  ${2:field}: ${3:type},\\n}",
+        "union ${1:Name} {\\n  ${2:field}: ${3:type},\\n}",
         "enum ${1:Name} {\\n  ${2:Value},\\n}",
         "use \\\"${1:std/package}\\\"$0",
         "defer {\\n  $0\\n}",

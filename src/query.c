@@ -92,7 +92,7 @@ int dyn_query_sources(const DynSources *sources, const char *main_path) {
   for (size_t i = 0; i < a.function_count; ++i) QUERY_SYMBOL("function",i,a.functions[i].name,a.functions[i].span,a.functions[i].return_type,a.functions[i].is_public);
   for (size_t i = 0; i < a.global_count; ++i) QUERY_SYMBOL("global",i,a.globals[i].name,a.globals[i].name,a.globals[i].type,a.globals[i].is_public);
   for (size_t i = 0; i < a.local_count; ++i) QUERY_SYMBOL("local",i,a.locals[i].name,a.locals[i].name,a.locals[i].type,false);
-  for (size_t i = 0; i < a.struct_count; ++i) if (!a.structs[i].template_of) QUERY_SYMBOL("struct",i,a.structs[i].name,a.structs[i].span,DYN_TYPE_STRUCT_BASE+(DynType)i,a.structs[i].is_public);
+  for (size_t i = 0; i < a.struct_count; ++i) if (!a.structs[i].template_of) QUERY_SYMBOL(a.structs[i].is_union ? "union" : "struct",i,a.structs[i].name,a.structs[i].span,DYN_TYPE_STRUCT_BASE+(DynType)i,a.structs[i].is_public);
   for (size_t i = 0; i < a.enum_count; ++i) if (!a.enums[i].template_of && !a.enums[i].is_fallible && !a.enums[i].is_error_union) QUERY_SYMBOL("enum",i,a.enums[i].name,a.enums[i].span,DYN_TYPE_ENUM_BASE+(DynType)i,a.enums[i].is_public);
   for (size_t i = 0; i < a.alias_count; ++i) QUERY_SYMBOL("alias",i,a.aliases[i].name,a.aliases[i].name,a.aliases[i].target,a.aliases[i].is_public);
 #undef QUERY_SYMBOL
@@ -138,7 +138,7 @@ int dyn_query_sources(const DynSources *sources, const char *main_path) {
     query_location(&merged,e->span); putchar('}');
   }
   printf("],\"types\":["); comma = false;
-  const size_t counts[] = {DYN_TYPE_ANY+1,a.struct_count,a.enum_count,a.pointer_count,a.array_count,a.slice_count,a.fn_type_count,a.alias_count};
+  const size_t counts[] = {DYN_TYPE_F64X4+1,a.struct_count,a.enum_count,a.pointer_count,a.array_count,a.slice_count,a.fn_type_count,a.alias_count};
   const DynType bases[] = {0,DYN_TYPE_STRUCT_BASE,DYN_TYPE_ENUM_BASE,DYN_TYPE_POINTER_BASE,DYN_TYPE_ARRAY_BASE,DYN_TYPE_SLICE_BASE,DYN_TYPE_FN_BASE,DYN_TYPE_DISTINCT_BASE};
   for (size_t group = 0; group < 8; ++group) for (size_t i = 0; i < counts[group]; ++i) {
     if (group == 7 && !a.aliases[i].distinct) continue;
