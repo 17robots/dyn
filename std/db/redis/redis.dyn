@@ -280,3 +280,115 @@ pub fn pipeline_exec(c: *Client, p: *Pipeline, arena: *mem.Arena) []Value!io.IoE
   p.count = 0
   return replies
 }
+
+// ---- Pub/Sub ----
+
+pub struct PubSubMessage {
+  kind: []const u8,
+  channel: []const u8,
+  pattern: []const u8,
+  payload: []const u8,
+  count: i64,
+}
+
+fn parse_pubsub_value(v: Value) PubSubMessage!io.IoErr {
+  if v.kind != .Array || v.items.len < 3 { fail .InvalidInput }
+  kind := v.items[0].text
+  if bytes.equal(kind, "pmessage") && v.items.len >= 4 {
+    return PubSubMessage{
+      kind: kind,
+      pattern: v.items[1].text,
+      channel: v.items[2].text,
+      payload: v.items[3].text,
+    }
+  }
+  if bytes.equal(kind, "message") {
+    return PubSubMessage{
+      kind: kind,
+      channel: v.items[1].text,
+      payload: v.items[2].text,
+    }
+  }
+  return PubSubMessage{
+    kind: kind,
+    channel: v.items[1].text,
+    count: v.items[2].integer,
+  }
+}
+
+pub fn publish(c: *Client, arena: *mem.Arena, channel: []const u8, msg: []const u8) i64!io.IoErr {
+  args: [3][]const u8 = ["PUBLISH", channel, msg]
+  v := try command(c, arena, args[..])
+  if v.kind != .Integer { fail .InvalidInput }
+  return v.integer
+}
+
+pub fn subscribe(c: *Client, arena: *mem.Arena, channel: []const u8) PubSubMessage!io.IoErr {
+  args: [2][]const u8 = ["SUBSCRIBE", channel]
+  v := try command(c, arena, args[..])
+  return try parse_pubsub_value(v)
+}
+
+pub fn psubscribe(c: *Client, arena: *mem.Arena, pattern: []const u8) PubSubMessage!io.IoErr {
+  args: [2][]const u8 = ["PSUBSCRIBE", pattern]
+  v := try command(c, arena, args[..])
+  return try parse_pubsub_value(v)
+}
+
+pub fn unsubscribe(c: *Client, arena: *mem.Arena, channel: []const u8) PubSubMessage!io.IoErr {
+  args: [2][]const u8 = ["UNSUBSCRIBE", channel]
+  v := try command(c, arena, args[..])
+  return try parse_pubsub_value(v)
+}
+
+pub fn next_message(c: *Client, arena: *mem.Arena) PubSubMessage!io.IoErr {
+  v := try read_value(c, arena)
+  return try parse_pubsub_value(v)
+}
+
+// ---- Streams (XADD, XLEN, XRANGE, XREAD, XACK) ----
+
+// Appends an entry to a Redis stream. `fields` contains alternating field/value pairs.
+pub fn xadd(
+  c: *Client,
+  arena: *mem.Arena,
+  stream: []const u8,
+  id: []const u8,
+  fields: []const []const u8,
+) []const u8!io.IoErr {
+  if fields.len == 0 || (fields.len & 1) != 0 { fail .InvalidInput }
+  args := mem.push_array<[]const u8>(arena, 3 + fields.len)
+  args[0] = "XADD"
+  args[1] = stream
+  args[2] = id
+  for i in 0..fields.len {
+    args[3 + i] = fields[i]
+  }
+  v := try command(c, arena, args)
+  if v.kind != .BulkString && v.kind != .SimpleString { fail .InvalidInput }
+  return v.text
+}
+
+pub fn xlen(c: *Client, arena: *mem.Arena, stream: []const u8) i64!io.IoErr {
+  args: [2][]const u8 = ["XLEN", stream]
+  v := try command(c, arena, args[..])
+  if v.kind != .Integer { fail .InvalidInput }
+  return v.integer
+}
+
+pub fn xrange(c: *Client, arena: *mem.Arena, stream: []const u8, start: []const u8, end: []const u8) Value!io.IoErr {
+  args: [4][]const u8 = ["XRANGE", stream, start, end]
+  return try command(c, arena, args[..])
+}
+
+pub fn xread(c: *Client, arena: *mem.Arena, stream: []const u8, last_id: []const u8) Value!io.IoErr {
+  args: [4][]const u8 = ["XREAD", "STREAMS", stream, last_id]
+  return try command(c, arena, args[..])
+}
+
+pub fn xack(c: *Client, arena: *mem.Arena, stream: []const u8, group: []const u8, id: []const u8) i64!io.IoErr {
+  args: [4][]const u8 = ["XACK", stream, group, id]
+  v := try command(c, arena, args[..])
+  if v.kind != .Integer { fail .InvalidInput }
+  return v.integer
+}

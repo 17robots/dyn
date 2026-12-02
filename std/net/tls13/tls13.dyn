@@ -25,6 +25,7 @@ pub const CIPHER_CHACHA20_POLY1305_SHA256: u16 = 0x1303
 pub const SIG_RSA_PKCS1_SHA256: u16 = 0x0401
 pub const SIG_ECDSA_SECP256R1_SHA256: u16 = 0x0403
 pub const SIG_RSA_PKCS1_SHA384: u16 = 0x0501
+pub const SIG_ECDSA_SECP384R1_SHA384: u16 = 0x0503
 pub const SIG_RSA_PKCS1_SHA512: u16 = 0x0601
 pub const SIG_RSA_PSS_RSAE_SHA256: u16 = 0x0804
 pub const SIG_RSA_PSS_RSAE_SHA384: u16 = 0x0805
@@ -41,10 +42,12 @@ const RECORD_APP_DATA: u8 = 23
 
 const HS_CLIENT_HELLO: u8 = 1
 const HS_SERVER_HELLO: u8 = 2
+const HS_NEW_SESSION_TICKET: u8 = 4
 const HS_ENCRYPTED_EXTENSIONS: u8 = 8
 const HS_CERTIFICATE: u8 = 11
 const HS_CERTIFICATE_VERIFY: u8 = 15
 const HS_FINISHED: u8 = 20
+const HS_KEY_UPDATE: u8 = 24
 
 const MAX_PLAINTEXT: usize = 16384
 const MAX_RECORD: usize = 16384 + 256
@@ -75,10 +78,23 @@ struct TrafficKeys {
   active: bool,
 }
 
+pub struct SessionTicket {
+  lifetime: u32,
+  age_add: u32,
+  nonce: [64]u8,
+  nonce_len: usize,
+  ticket: [1024]u8,
+  ticket_len: usize,
+  valid: bool,
+}
+
 pub struct Session {
   input: io.Reader,
   output: io.Writer,
   cipher_suite: u16,
+  is_server: bool,
+  key_updates: u32,
+  ticket: SessionTicket,
   read_keys: TrafficKeys,
   write_keys: TrafficKeys,
   client_app_secret: [48]u8,
@@ -534,6 +550,7 @@ pub fn client_handshake(arena: *mem.Arena, input: io.Reader, output: io.Writer, 
   session := mem.push<Session>(arena)
   session.input = input
   session.output = output
+  session.is_server = false
   transcript: Transcript
   transcript_init(&transcript)
 
@@ -614,15 +631,16 @@ pub fn client_handshake(arena: *mem.Arena, input: io.Reader, output: io.Writer, 
 
   // Extension: signature_algorithms (0x000d)
   put_u16(ch[..], pos, 0x000d)
-  put_u16(ch[..], pos + 2, 14)
-  put_u16(ch[..], pos + 4, 12)
+  put_u16(ch[..], pos + 2, 16)
+  put_u16(ch[..], pos + 4, 14)
   put_u16(ch[..], pos + 6, SIG_ECDSA_SECP256R1_SHA256)
-  put_u16(ch[..], pos + 8, SIG_ED25519)
-  put_u16(ch[..], pos + 10, SIG_RSA_PSS_RSAE_SHA256)
-  put_u16(ch[..], pos + 12, SIG_RSA_PSS_RSAE_SHA384)
-  put_u16(ch[..], pos + 14, SIG_RSA_PSS_RSAE_SHA512)
-  put_u16(ch[..], pos + 16, SIG_RSA_PKCS1_SHA256)
-  pos += 18
+  put_u16(ch[..], pos + 8, SIG_ECDSA_SECP384R1_SHA384)
+  put_u16(ch[..], pos + 10, SIG_ED25519)
+  put_u16(ch[..], pos + 12, SIG_RSA_PSS_RSAE_SHA256)
+  put_u16(ch[..], pos + 14, SIG_RSA_PSS_RSAE_SHA384)
+  put_u16(ch[..], pos + 16, SIG_RSA_PSS_RSAE_SHA512)
+  put_u16(ch[..], pos + 18, SIG_RSA_PKCS1_SHA256)
+  pos += 20
 
   // Extension: key_share (0x0033) = [x25519 pub_key]
   put_u16(ch[..], pos, 0x0033)
@@ -765,6 +783,8 @@ pub fn client_handshake(arena: *mem.Arena, input: io.Reader, output: io.Writer, 
       sig_ok = verify_cert_sig(&leaf_cert, .Ed25519, cv_input[..cv_input_len], sig_bytes)
     } else if sig_scheme == SIG_ECDSA_SECP256R1_SHA256 {
       sig_ok = verify_cert_sig(&leaf_cert, .EcdsaP256Sha256, cv_input[..cv_input_len], sig_bytes)
+    } else if sig_scheme == SIG_ECDSA_SECP384R1_SHA384 {
+      sig_ok = verify_cert_sig(&leaf_cert, .EcdsaP384Sha384, cv_input[..cv_input_len], sig_bytes)
     } else if sig_scheme == SIG_RSA_PSS_RSAE_SHA256 {
       sig_ok = verify_cert_sig(&leaf_cert, .RsaPssSha256, cv_input[..cv_input_len], sig_bytes)
     } else if sig_scheme == SIG_RSA_PSS_RSAE_SHA384 {
@@ -822,6 +842,7 @@ pub fn server_handshake(arena: *mem.Arena, input: io.Reader, output: io.Writer, 
   session := mem.push<Session>(arena)
   session.input = input
   session.output = output
+  session.is_server = true
   transcript: Transcript
   transcript_init(&transcript)
 
@@ -1044,6 +1065,81 @@ pub fn write(session: *Session, data: []const u8) usize!io.IoErr {
   return sent
 }
 
+fn ratchet_secret(cipher: u16, secret: []u8) !io.IoErr {
+  hlen := cipher_hash_len(cipher)
+  next: [48]u8
+  empty: [0]u8
+  try hkdf_expand_label_for(cipher, next[..hlen], secret[..hlen], "traffic upd", empty[..])
+  _ = slice.copy(secret[..hlen], next[..hlen])
+}
+
+// Initiates a TLS 1.3 KeyUpdate (RFC 8446 §4.6.3), ratcheting write traffic keys.
+pub fn update_keys(session: *Session, request_peer_update: bool) !io.IoErr {
+  if session.closed { fail .InvalidInput }
+  msg: [5]u8 = [HS_KEY_UPDATE, 0, 0, 1, 0]
+  if request_peer_update {
+    msg[4] = 1
+  }
+  try send_record(session, RECORD_HANDSHAKE, msg[..])
+  hlen := cipher_hash_len(session.cipher_suite)
+  if session.is_server {
+    try ratchet_secret(session.cipher_suite, session.server_app_secret[..])
+    try set_traffic_keys(&session.write_keys, session.server_app_secret[..hlen], session.cipher_suite)
+  } else {
+    try ratchet_secret(session.cipher_suite, session.client_app_secret[..])
+    try set_traffic_keys(&session.write_keys, session.client_app_secret[..hlen], session.cipher_suite)
+  }
+  session.key_updates += 1
+}
+
+pub fn last_ticket(session: *const Session) SessionTicket {
+  return session.ticket
+}
+
+fn handle_post_handshake(session: *Session, payload: []const u8) !io.IoErr {
+  pos: usize = 0
+  for pos + 4 <= payload.len {
+    htype := payload[pos]
+    mlen := get_u24(payload, pos + 1)
+    if pos + 4 + mlen > payload.len { break }
+    body := payload[pos + 4..pos + 4 + mlen]
+    pos += 4 + mlen
+    if htype == HS_KEY_UPDATE && mlen == 1 {
+      req := body[0]
+      if req > 1 { fail .InvalidInput }
+      hlen := cipher_hash_len(session.cipher_suite)
+      if session.is_server {
+        try ratchet_secret(session.cipher_suite, session.client_app_secret[..])
+        try set_traffic_keys(&session.read_keys, session.client_app_secret[..hlen], session.cipher_suite)
+      } else {
+        try ratchet_secret(session.cipher_suite, session.server_app_secret[..])
+        try set_traffic_keys(&session.read_keys, session.server_app_secret[..hlen], session.cipher_suite)
+      }
+      session.key_updates += 1
+      if req == 1 {
+        try update_keys(session, false)
+      }
+    } else if htype == HS_NEW_SESSION_TICKET && mlen >= 13 {
+      // ticket_lifetime(4) + ticket_age_add(4) + nonce_len(1) + nonce + ticket_len(2) + ticket
+      lt := (#cast(u32, body[0]) << 24) | (#cast(u32, body[1]) << 16) | (#cast(u32, body[2]) << 8) | #cast(u32, body[3])
+      aa := (#cast(u32, body[4]) << 24) | (#cast(u32, body[5]) << 16) | (#cast(u32, body[6]) << 8) | #cast(u32, body[7])
+      nlen := #cast(usize, body[8])
+      if 9 + nlen + 2 <= body.len {
+        tlen := #cast(usize, get_u16(body, 9 + nlen))
+        if 11 + nlen + tlen <= body.len && nlen <= 64 && tlen <= 1024 {
+          session.ticket.lifetime = lt
+          session.ticket.age_add = aa
+          session.ticket.nonce_len = nlen
+          _ = slice.copy(session.ticket.nonce[..nlen], body[9..9 + nlen])
+          session.ticket.ticket_len = tlen
+          _ = slice.copy(session.ticket.ticket[..tlen], body[11 + nlen..11 + nlen + tlen])
+          session.ticket.valid = true
+        }
+      }
+    }
+  }
+}
+
 pub fn read(session: *Session, dst: []u8) usize!io.IoErr {
   if dst.len == 0 { return 0 }
   if session.read_pos < session.read_len {
@@ -1074,7 +1170,8 @@ pub fn read(session: *Session, dst: []u8) usize!io.IoErr {
       fail .PermissionDenied
     }
     if rec.content_type == RECORD_HANDSHAKE {
-      // Ignore post-handshake NewSessionTicket messages cleanly.
+      // Handle post-handshake KeyUpdate and NewSessionTicket messages.
+      try handle_post_handshake(session, session.read_buf[..rec.length])
       continue
     }
     fail .InvalidInput

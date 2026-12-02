@@ -752,3 +752,190 @@ pub fn pool_close(pool: *Pool) {
     }
   }
 }
+
+// ---- Prepared Statements (Extended Query Protocol) ----
+
+pub struct PreparedStmt {
+  name: []const u8,
+  sql: []const u8,
+}
+
+// Sends Parse ('P') + Sync ('S') to prepare a named statement on the server.
+pub fn prepare(c: *Client, arena: *mem.Arena, name: []const u8, sql: []const u8) PreparedStmt!io.IoErr {
+  pbuf := mem.push_bytes(arena, name.len + 1 + sql.len + 1 + 2)
+  pos: usize = 0
+  _ = slice.copy(pbuf[pos..pos + name.len], name)
+  pos += name.len
+  pbuf[pos] = 0
+  pos += 1
+  _ = slice.copy(pbuf[pos..pos + sql.len], sql)
+  pos += sql.len
+  pbuf[pos] = 0
+  pos += 1
+  put_u16(pbuf, pos, 0) // 0 explicit parameter OIDs
+  try send_tagged(c, 'P', pbuf)
+  empty: [0]u8
+  try send_tagged(c, 'S', empty[..])
+  res := try collect_query_result(c, arena)
+  if res.has_error { fail .InvalidInput }
+  return PreparedStmt{ name: name, sql: sql }
+}
+
+// Executes a prepared statement via Bind ('B') + Describe ('D','P') + Execute ('E') + Sync ('S').
+pub fn exec_prepared(
+  c: *Client,
+  arena: *mem.Arena,
+  stmt: *const PreparedStmt,
+  params: []const []const u8,
+  binary_results: bool,
+) QueryResult!io.IoErr {
+  res_fmt_bytes: usize = 2
+  if binary_results { res_fmt_bytes = 4 }
+  blen: usize = 1 + stmt.name.len + 1 + 2 + 2 + res_fmt_bytes
+  for p in params {
+    blen += 4 + p.len
+  }
+  bbuf := mem.push_bytes(arena, blen)
+  pos: usize = 0
+  bbuf[pos] = 0 // unnamed portal
+  pos += 1
+  _ = slice.copy(bbuf[pos..pos + stmt.name.len], stmt.name)
+  pos += stmt.name.len
+  bbuf[pos] = 0
+  pos += 1
+  put_u16(bbuf, pos, 0) // default text parameter format
+  pos += 2
+  put_u16(bbuf, pos, #cast(u16, params.len))
+  pos += 2
+  for p in params {
+    put_u32(bbuf, pos, #cast(u32, p.len))
+    pos += 4
+    _ = slice.copy(bbuf[pos..pos + p.len], p)
+    pos += p.len
+  }
+  if binary_results {
+    put_u16(bbuf, pos, 1)
+    put_u16(bbuf, pos + 2, 1) // binary format for all result columns
+  } else {
+    put_u16(bbuf, pos, 0)
+  }
+  try send_tagged(c, 'B', bbuf)
+
+  desc: [2]u8 = ['P', 0]
+  try send_tagged(c, 'D', desc[..])
+
+  ebuf: [5]u8 = [0, 0, 0, 0, 0]
+  try send_tagged(c, 'E', ebuf[..])
+
+  empty: [0]u8
+  try send_tagged(c, 'S', empty[..])
+  return try collect_query_result(c, arena)
+}
+
+// Closes a prepared statement via Close ('C','S',name) + Sync ('S').
+pub fn close_prepared(c: *Client, arena: *mem.Arena, stmt: *const PreparedStmt) !io.IoErr {
+  cbuf := mem.push_bytes(arena, 1 + stmt.name.len + 1)
+  cbuf[0] = 'S'
+  _ = slice.copy(cbuf[1..1 + stmt.name.len], stmt.name)
+  cbuf[1 + stmt.name.len] = 0
+  try send_tagged(c, 'C', cbuf)
+  empty: [0]u8
+  try send_tagged(c, 'S', empty[..])
+  res := try collect_query_result(c, arena)
+  if res.has_error { fail .InvalidInput }
+}
+
+// ---- Transactions & Savepoints ----
+
+pub fn begin(c: *Client, arena: *mem.Arena) QueryResult!io.IoErr {
+  return try query(c, arena, "BEGIN")
+}
+
+pub fn commit(c: *Client, arena: *mem.Arena) QueryResult!io.IoErr {
+  return try query(c, arena, "COMMIT")
+}
+
+pub fn rollback(c: *Client, arena: *mem.Arena) QueryResult!io.IoErr {
+  return try query(c, arena, "ROLLBACK")
+}
+
+fn concat_sql(arena: *mem.Arena, prefix: []const u8, name: []const u8) []const u8 {
+  buf := mem.push_bytes(arena, prefix.len + name.len)
+  _ = slice.copy(buf[..prefix.len], prefix)
+  _ = slice.copy(buf[prefix.len..], name)
+  return buf
+}
+
+pub fn savepoint(c: *Client, arena: *mem.Arena, name: []const u8) QueryResult!io.IoErr {
+  return try query(c, arena, concat_sql(arena, "SAVEPOINT ", name))
+}
+
+pub fn rollback_to(c: *Client, arena: *mem.Arena, name: []const u8) QueryResult!io.IoErr {
+  return try query(c, arena, concat_sql(arena, "ROLLBACK TO SAVEPOINT ", name))
+}
+
+pub fn release_savepoint(c: *Client, arena: *mem.Arena, name: []const u8) QueryResult!io.IoErr {
+  return try query(c, arena, concat_sql(arena, "RELEASE SAVEPOINT ", name))
+}
+
+// ---- COPY IN / COPY OUT Streaming ----
+
+// Starts a COPY ... FROM STDIN operation; expects CopyInResponse ('G').
+pub fn copy_in_start(c: *Client, arena: *mem.Arena, sql: []const u8) !io.IoErr {
+  qbuf := mem.push_bytes(arena, sql.len + 1)
+  _ = slice.copy(qbuf[..sql.len], sql)
+  qbuf[sql.len] = 0
+  try send_tagged(c, 'Q', qbuf)
+  for {
+    m := try read_msg(c, arena)
+    if m.tag == 'G' { return }
+    if m.tag == 'E' { fail .InvalidInput }
+    if m.tag == 'Z' { fail .InvalidInput }
+  }
+}
+
+// Sends one CopyData ('d') chunk during an active COPY IN operation.
+pub fn copy_in_data(c: *Client, data: []const u8) !io.IoErr {
+  try send_tagged(c, 'd', data)
+}
+
+// Finishes a COPY IN operation with CopyDone ('c') and returns the completion result.
+pub fn copy_in_end(c: *Client, arena: *mem.Arena) QueryResult!io.IoErr {
+  empty: [0]u8
+  try send_tagged(c, 'c', empty[..])
+  return try collect_query_result(c, arena)
+}
+
+// Executes a COPY ... TO STDOUT operation and collects all CopyData ('d') chunks.
+pub fn copy_out(c: *Client, arena: *mem.Arena, sql: []const u8) []const []const u8!io.IoErr {
+  qbuf := mem.push_bytes(arena, sql.len + 1)
+  _ = slice.copy(qbuf[..sql.len], sql)
+  qbuf[sql.len] = 0
+  try send_tagged(c, 'Q', qbuf)
+  cap: usize = 16
+  chunks := mem.push_array<[]const u8>(arena, cap)
+  count: usize = 0
+  for {
+    m := try read_msg(c, arena)
+    if m.tag == 'H' { continue } // CopyOutResponse
+    if m.tag == 'd' {
+      if count == cap {
+        nc := cap * 2
+        grown := mem.push_array<[]const u8>(arena, nc)
+        for i in 0..count { grown[i] = chunks[i] }
+        chunks = grown
+        cap = nc
+      }
+      chunks[count] = m.body
+      count += 1
+      continue
+    }
+    if m.tag == 'c' || m.tag == 'C' { continue }
+    if m.tag == 'E' { fail .InvalidInput }
+    if m.tag == 'Z' {
+      if m.body.len >= 1 { c.tx_status = m.body[0] }
+      return chunks[..count]
+    }
+  }
+  return chunks[..count]
+}

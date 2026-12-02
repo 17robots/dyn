@@ -6,6 +6,7 @@ use bytes "core/bytes"
 use der "core/crypto/der"
 use ed "core/crypto/ed25519"
 use p256 "core/crypto/p256"
+use p384 "core/crypto/p384"
 use rsa "core/crypto/rsa"
 use x509 "core/crypto/x509"
 use io "core/io"
@@ -21,7 +22,9 @@ const OID_RSA_SHA512: []const u8 = "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0d"
 const OID_RSA_PSS: []const u8 = "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0a"
 const OID_EC_PUB: []const u8 = "\x2a\x86\x48\xce\x3d\x02\x01"
 const OID_P256: []const u8 = "\x2a\x86\x48\xce\x3d\x03\x01\x07"
+const OID_P384: []const u8 = "\x2b\x81\x04\x00\x22"
 const OID_ECDSA_SHA256: []const u8 = "\x2a\x86\x48\xce\x3d\x04\x03\x02"
+const OID_ECDSA_SHA384: []const u8 = "\x2a\x86\x48\xce\x3d\x04\x03\x03"
 const OID_ED25519: []const u8 = "\x2b\x65\x70"
 const OID_SHA256: []const u8 = "\x60\x86\x48\x01\x65\x03\x04\x02\x01"
 const OID_SHA384: []const u8 = "\x60\x86\x48\x01\x65\x03\x04\x02\x02"
@@ -34,6 +37,7 @@ enum CertKeyKind {
   Unknown,
   Ed25519,
   P256,
+  P384,
   Rsa,
 }
 
@@ -41,6 +45,7 @@ enum CertSigKind {
   Unknown,
   Ed25519,
   EcdsaP256Sha256,
+  EcdsaP384Sha384,
   RsaPkcs1Sha256,
   RsaPkcs1Sha384,
   RsaPkcs1Sha512,
@@ -91,6 +96,33 @@ fn der_ecdsa_to_raw64(sig: []const u8, out: []u8) bool {
   for i in 0..64 { out[i] = 0 }
   _ = slice.copy(out[32 - r.len..32], r)
   _ = slice.copy(out[64 - s.len..64], s)
+  return true
+}
+
+fn der_ecdsa_to_raw96(sig: []const u8, out: []u8) bool {
+  if out.len < 96 { return false }
+  if sig.len == 96 && sig[0] != 0x30 {
+    _ = slice.copy(out[..96], sig)
+    return true
+  }
+  cur := der.cursor(sig)
+  seq := der.next(&cur) catch { return false }
+  if cur.ended || seq.tag != 48 || !der.finished(&cur) { return false }
+  inner := der.enter(seq)
+  r_el := der.next(&inner) catch { return false }
+  if inner.ended || r_el.tag != 2 { return false }
+  s_el := der.next(&inner) catch { return false }
+  if inner.ended || s_el.tag != 2 || !der.finished(&inner) { return false }
+  r := r_el.content
+  s := s_el.content
+  if r.len == 0 || (r[0] & 0x80) != 0 { return false }
+  if s.len == 0 || (s[0] & 0x80) != 0 { return false }
+  for r.len > 0 && r[0] == 0 { r = r[1..] }
+  for s.len > 0 && s[0] == 0 { s = s[1..] }
+  if r.len > 48 || s.len > 48 { return false }
+  for i in 0..96 { out[i] = 0 }
+  _ = slice.copy(out[48 - r.len..48], r)
+  _ = slice.copy(out[96 - s.len..96], s)
   return true
 }
 
@@ -145,6 +177,7 @@ fn parse_sig_alg(encoded: []const u8) CertSigKind {
   oid := oid_el.content
   if bytes.equal(oid, OID_ED25519) { return .Ed25519 }
   if bytes.equal(oid, OID_ECDSA_SHA256) { return .EcdsaP256Sha256 }
+  if bytes.equal(oid, OID_ECDSA_SHA384) { return .EcdsaP384Sha384 }
   if bytes.equal(oid, OID_RSA_SHA256) { return .RsaPkcs1Sha256 }
   if bytes.equal(oid, OID_RSA_SHA384) { return .RsaPkcs1Sha384 }
   if bytes.equal(oid, OID_RSA_SHA512) { return .RsaPkcs1Sha512 }
@@ -297,6 +330,9 @@ fn parse_cert(cert_der: []const u8) ParsedCert!io.IoErr {
     if !ac.ended && curve_oid.tag == 6 && bytes.equal(curve_oid.content, OID_P256) && kbytes.len == 65 {
       out.key_kind = .P256
       out.key_bytes = kbytes
+    } else if !ac.ended && curve_oid.tag == 6 && bytes.equal(curve_oid.content, OID_P384) && kbytes.len == 97 {
+      out.key_kind = .P384
+      out.key_bytes = kbytes
     }
   } else if bytes.equal(key_oid.content, OID_RSA_ENC) {
     rk := rsa.parse_pkcs1(kbytes) catch { fail .InvalidInput }
@@ -324,6 +360,14 @@ fn verify_cert_sig(issuer: *const ParsedCert, sig_kind: CertSigKind, msg: []cons
       raw: [64]u8
       if !der_ecdsa_to_raw64(sig_bits, raw[..]) { return false }
       return p256.verify(raw[..], msg, issuer.key_bytes)
+    }
+    .EcdsaP384Sha384 => {
+      if issuer.key_kind != .P384 { return false }
+      raw: [96]u8
+      if !der_ecdsa_to_raw96(sig_bits, raw[..]) { return false }
+      digest: [48]u8
+      rsa.sha384_sum(digest[..], msg)
+      return p384.verify(issuer.key_bytes, digest[..], raw[..])
     }
     .RsaPkcs1Sha256 => {
       return issuer.key_kind == .Rsa && rsa.verify_pkcs1v15(issuer.rsa_key, .Sha256, msg, sig_bits)
