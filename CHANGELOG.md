@@ -12,6 +12,43 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.57
+
+### Standard Library
+
+- **Recyclable sub-arenas (`heap/mem.sub_arena`, `mem.within`):** Added
+  `mem.sub_arena(parent, limit)` and block recycling on `mem.within` via an
+  intrusive `recycled_blocks` free list on `mem.Arena` (`ArenaHeader` increases
+  from `144` to `160` bytes, `ArenaBufferOverhead` to `175`). Releasing or
+  rewinding a child arena returns its blocks to `parent` so later sub-arenas
+  reuse them with zero parent growth and zero OS syscalls; `arena_rewind`
+  prunes recycled blocks past the mark, and `--check-lifetimes` poisons
+  returned blocks with `0xDD`.
+- **Lazy per-slot pool arenas (`heap/container/pool.arena`):** Added
+  `pool.arena(&pool, handle)` to lazily attach a `mem.sub_arena` to any live
+  pool slot, unifying `pool.Pool<T>` handles with the standard `*mem.Arena`
+  allocator used across `heap/` and `std/`. `pool.release` and `pool.clear`
+  automatically release and recycle each slot's sub-arena back to the pool's
+  backing arena; flat pools that never call `pool.arena` pay zero sub-arena
+  overhead.
+
+### Tooling & Documentation
+
+- **Automated Book sync and release gating:** Added `tools/book_surface.py`,
+  `tools/sync-book.py`, `tools/book-drift.py`, `tools/book-auto-author.py`,
+  and `just sync-book`/`book-drift`/`book-check`/`release-book` recipes.
+  `tests/book.py` now verifies debug/release sample outputs (`docs/book/outputs.json`),
+  auto-generated compiler/release reference (`docs/book/reference.md`),
+  compiler/std surface & stale-prose drift (`docs/book/surface.json` against
+  `src/removed_*.inc`), and inline `` `code` `` rendering in `docs/site/book.dyn`.
+  `.github/workflows/release.yml` now gates every release on `book.yml`,
+  `.github/workflows/book.yml` redeploys Pages on published releases, and
+  `.github/workflows/book-update.yml` automates post-release sync PRs.
+- **Book and guide fixes:** Fixed Preview 56 drift across Chapters 01, 02, 04,
+  05, 06, 07, 10, 13 and 14, `docs/guide/{brief,collections,costs,memory,memory-patterns,std}.md`,
+  `examples/01-life`, `examples/tour`, and regenerated `src/guide.inc` and
+  `docs/guide/std-index.md`.
+
 ## 0.1.0-preview.56
 
 ### Language & Compiler
