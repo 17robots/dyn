@@ -22,7 +22,13 @@ use random "std/crypto/random"
 pub const CIPHER_AES_256_GCM_SHA384: u16 = 0x1302
 pub const CIPHER_CHACHA20_POLY1305_SHA256: u16 = 0x1303
 
+pub const SIG_RSA_PKCS1_SHA256: u16 = 0x0401
 pub const SIG_ECDSA_SECP256R1_SHA256: u16 = 0x0403
+pub const SIG_RSA_PKCS1_SHA384: u16 = 0x0501
+pub const SIG_RSA_PKCS1_SHA512: u16 = 0x0601
+pub const SIG_RSA_PSS_RSAE_SHA256: u16 = 0x0804
+pub const SIG_RSA_PSS_RSAE_SHA384: u16 = 0x0805
+pub const SIG_RSA_PSS_RSAE_SHA512: u16 = 0x0806
 pub const SIG_ED25519: u16 = 0x0807
 
 const GROUP_X25519: u16 = 0x001d
@@ -440,6 +446,50 @@ fn recv_record(session: *Session, dst: []u8) ReceivedRecord!io.IoErr {
   fail .InvalidInput
 }
 
+const MAX_HANDSHAKE_BUF: usize = 65536
+
+struct HandshakeReader {
+  buf: [MAX_HANDSHAKE_BUF]u8,
+  pos: usize,
+  len: usize,
+}
+
+fn hs_fill(session: *Session, hr: *HandshakeReader) !io.IoErr {
+  if hr.pos > 0 {
+    rem := hr.len - hr.pos
+    for i in 0..rem {
+      hr.buf[i] = hr.buf[hr.pos + i]
+    }
+    hr.pos = 0
+    hr.len = rem
+  }
+  rec := try recv_record(session, session.work_buf[..MAX_RECORD])
+  if rec.content_type == RECORD_ALERT { fail .PermissionDenied }
+  if rec.content_type != RECORD_HANDSHAKE { fail .InvalidInput }
+  if hr.len + rec.length > MAX_HANDSHAKE_BUF { fail .InvalidInput }
+  _ = slice.copy(hr.buf[hr.len..hr.len + rec.length], session.work_buf[..rec.length])
+  hr.len += rec.length
+}
+
+// Reads one complete TLS 1.3 handshake message (supporting both coalesced
+// messages inside a single record and messages fragmented across records).
+fn recv_handshake_msg_stream(session: *Session, hr: *HandshakeReader, arena: *mem.Arena, expected_type: u8) []u8!io.IoErr {
+  for hr.len - hr.pos < 4 {
+    try hs_fill(session, hr)
+  }
+  if hr.buf[hr.pos] != expected_type { fail .InvalidInput }
+  msg_len := get_u24(hr.buf[..], hr.pos + 1)
+  total := 4 + msg_len
+  if total > MAX_HANDSHAKE_BUF { fail .InvalidInput }
+  for hr.len - hr.pos < total {
+    try hs_fill(session, hr)
+  }
+  out := mem.push_bytes(arena, total)
+  _ = slice.copy(out, hr.buf[hr.pos..hr.pos + total])
+  hr.pos += total
+  return out
+}
+
 fn recv_handshake_msg(session: *Session, dst: []u8, expected_type: u8) usize!io.IoErr {
   rec := try recv_record(session, dst)
   if rec.content_type == RECORD_ALERT { fail .PermissionDenied }
@@ -562,13 +612,17 @@ pub fn client_handshake(arena: *mem.Arena, input: io.Reader, output: io.Writer, 
   put_u16(ch[..], pos + 6, GROUP_X25519)
   pos += 8
 
-  // Extension: signature_algorithms (0x000d) = [ecdsa_secp256r1_sha256, ed25519]
+  // Extension: signature_algorithms (0x000d)
   put_u16(ch[..], pos, 0x000d)
-  put_u16(ch[..], pos + 2, 6)
-  put_u16(ch[..], pos + 4, 4)
+  put_u16(ch[..], pos + 2, 14)
+  put_u16(ch[..], pos + 4, 12)
   put_u16(ch[..], pos + 6, SIG_ECDSA_SECP256R1_SHA256)
   put_u16(ch[..], pos + 8, SIG_ED25519)
-  pos += 10
+  put_u16(ch[..], pos + 10, SIG_RSA_PSS_RSAE_SHA256)
+  put_u16(ch[..], pos + 12, SIG_RSA_PSS_RSAE_SHA384)
+  put_u16(ch[..], pos + 14, SIG_RSA_PSS_RSAE_SHA512)
+  put_u16(ch[..], pos + 16, SIG_RSA_PKCS1_SHA256)
+  pos += 18
 
   // Extension: key_share (0x0033) = [x25519 pub_key]
   put_u16(ch[..], pos, 0x0033)
@@ -595,22 +649,26 @@ pub fn client_handshake(arena: *mem.Arena, input: io.Reader, output: io.Writer, 
   transcript_update(&transcript, ch[..pos])
   try send_record(session, RECORD_HANDSHAKE, ch[..pos])
 
+  hs_mark := mem.arena_mark(arena)
+  defer mem.arena_rewind(arena, hs_mark)
+  hr := mem.push<HandshakeReader>(arena)
+
   // Receive ServerHello.
-  buf := session.read_buf[..MAX_RECORD]
-  sh_len := try recv_handshake_msg(session, buf, HS_SERVER_HELLO)
-  transcript_update(&transcript, buf[..sh_len])
+  sh_msg := try recv_handshake_msg_stream(session, hr, arena, HS_SERVER_HELLO)
+  sh_len := sh_msg.len
+  transcript_update(&transcript, sh_msg)
   if sh_len < 42 { fail .InvalidInput }
-  sess_id_len := #cast(usize, buf[38])
+  sess_id_len := #cast(usize, sh_msg[38])
   off := 39 + sess_id_len
   if off + 5 > sh_len { fail .InvalidInput }
-  cipher := get_u16(buf[..], off)
+  cipher := get_u16(sh_msg, off)
   if cipher != CIPHER_AES_256_GCM_SHA384 && cipher != CIPHER_CHACHA20_POLY1305_SHA256 {
     fail .Unsupported
   }
   hlen := cipher_hash_len(cipher)
   session.cipher_suite = cipher
   off += 3 // cipher(2) + compression(1)
-  ext_total := #cast(usize, get_u16(buf[..], off))
+  ext_total := #cast(usize, get_u16(sh_msg, off))
   off += 2
   if off + ext_total > sh_len { fail .InvalidInput }
   ext_end := off + ext_total
@@ -618,14 +676,14 @@ pub fn client_handshake(arena: *mem.Arena, input: io.Reader, output: io.Writer, 
   got_key_share := false
   got_tls13 := false
   for off + 4 <= ext_end {
-    etype := get_u16(buf[..], off)
-    elen := #cast(usize, get_u16(buf[..], off + 2))
+    etype := get_u16(sh_msg, off)
+    elen := #cast(usize, get_u16(sh_msg, off + 2))
     off += 4
     if off + elen > ext_end { fail .InvalidInput }
-    if etype == 0x002b && elen == 2 && get_u16(buf[..], off) == VERSION_TLS13 {
+    if etype == 0x002b && elen == 2 && get_u16(sh_msg, off) == VERSION_TLS13 {
       got_tls13 = true
-    } else if etype == 0x0033 && elen == 36 && get_u16(buf[..], off) == GROUP_X25519 && get_u16(buf[..], off + 2) == 32 {
-      _ = slice.copy(peer_pub[..], buf[off + 4..off + 36])
+    } else if etype == 0x0033 && elen == 36 && get_u16(sh_msg, off) == GROUP_X25519 && get_u16(sh_msg, off + 2) == 32 {
+      _ = slice.copy(peer_pub[..], sh_msg[off + 4..off + 36])
       got_key_share = true
     }
     off += elen
@@ -645,66 +703,94 @@ pub fn client_handshake(arena: *mem.Arena, input: io.Reader, output: io.Writer, 
   try set_traffic_keys(&session.write_keys, client_hs[..hlen], cipher)
 
   // Receive EncryptedExtensions.
-  ee_len := try recv_handshake_msg(session, buf, HS_ENCRYPTED_EXTENSIONS)
-  transcript_update(&transcript, buf[..ee_len])
+  ee_msg := try recv_handshake_msg_stream(session, hr, arena, HS_ENCRYPTED_EXTENSIONS)
+  transcript_update(&transcript, ee_msg)
 
-  // Receive Certificate.
-  cert_len := try recv_handshake_msg(session, buf, HS_CERTIFICATE)
-  transcript_update(&transcript, buf[..cert_len])
+  // Receive Certificate (supporting multi-certificate chains).
+  cert_msg := try recv_handshake_msg_stream(session, hr, arena, HS_CERTIFICATE)
+  cert_len := cert_msg.len
+  transcript_update(&transcript, cert_msg)
   if cert_len < 8 { fail .InvalidInput }
-  ctx_len := #cast(usize, buf[4])
+  ctx_len := #cast(usize, cert_msg[4])
   cpos := 5 + ctx_len
   if cpos + 3 > cert_len { fail .InvalidInput }
-  list_len := get_u24(buf[..], cpos)
+  list_len := get_u24(cert_msg, cpos)
   cpos += 3
-  if cpos + list_len > cert_len || list_len < 5 { fail .InvalidInput }
-  leaf_len := get_u24(buf[..], cpos)
-  cpos += 3
-  if cpos + leaf_len > cert_len { fail .InvalidInput }
-  if leaf_len > 4096 { fail .InvalidInput }
-  leaf_der := session.work_buf[..leaf_len]
-  _ = slice.copy(leaf_der, buf[cpos..cpos + leaf_len])
+  list_end := cpos + list_len
+  if list_end > cert_len || list_len < 5 { fail .InvalidInput }
+  chain_ders: [16][]const u8
+  chain_count: usize = 0
+  for cpos < list_end && chain_count < 16 {
+    if cpos + 3 > list_end { fail .InvalidInput }
+    clen := get_u24(cert_msg, cpos)
+    cpos += 3
+    if cpos + clen + 2 > list_end { fail .InvalidInput }
+    chain_ders[chain_count] = cert_msg[cpos..cpos + clen]
+    chain_count += 1
+    cpos += clen
+    cext_len := #cast(usize, get_u16(cert_msg, cpos))
+    cpos += 2 + cext_len
+    if cpos > list_end { fail .InvalidInput }
+  }
+  if chain_count == 0 { fail .InvalidInput }
+  leaf_der := chain_ders[0]
 
-  // Optional X.509 anchor chain validation.
-  if !config.insecure_skip_verify && config.anchors.len > 0 {
-    chain: [1][]const u8 = [leaf_der]
-    opts := x509.Options{ now: config.now_unix, hostname: config.hostname, purpose: .Server }
-    _ = x509.validate(chain[..], config.anchors, opts) catch {
-      fail .PermissionDenied
+  // Multi-certificate X.509 chain & hostname validation.
+  if !config.insecure_skip_verify {
+    anchors := config.anchors
+    if anchors.len == 0 && config.hostname.len > 0 {
+      anchors = load_system_roots(arena) catch anchors
+    }
+    if anchors.len > 0 {
+      try verify_cert_chain(arena, chain_ders[..chain_count], anchors, config.hostname)
     }
   }
 
   // Receive CertificateVerify and verify transcript signature.
   cv_transcript: [48]u8
   _ = transcript_digest(&transcript, cipher, cv_transcript[..])
-  cv_len := try recv_handshake_msg(session, buf, HS_CERTIFICATE_VERIFY)
+  cv_msg := try recv_handshake_msg_stream(session, hr, arena, HS_CERTIFICATE_VERIFY)
+  cv_len := cv_msg.len
   if cv_len < 8 { fail .InvalidInput }
-  sig_scheme := get_u16(buf[..], 4)
-  sig_len := #cast(usize, get_u16(buf[..], 6))
+  sig_scheme := get_u16(cv_msg, 4)
+  sig_len := #cast(usize, get_u16(cv_msg, 6))
   if 8 + sig_len != cv_len { fail .InvalidInput }
   if !config.insecure_skip_verify {
-    view := x509.inspect(leaf_der) catch { fail .PermissionDenied }
-    cv_msg: [146]u8
-    cv_msg_len := build_cert_verify_input(cv_msg[..], cv_transcript[..hlen])
-    if sig_scheme == SIG_ED25519 && view.key_algorithm == .Ed25519 {
-      if !ed.verify(buf[8..8 + sig_len], cv_msg[..cv_msg_len], view.public_key) { fail .PermissionDenied }
-    } else if sig_scheme == SIG_ECDSA_SECP256R1_SHA256 && view.key_algorithm == .P256 {
-      if !p256.verify(buf[8..8 + sig_len], cv_msg[..cv_msg_len], view.public_key) { fail .PermissionDenied }
-    } else {
-      fail .PermissionDenied
+    leaf_cert := try parse_cert(leaf_der)
+    cv_input: [146]u8
+    cv_input_len := build_cert_verify_input(cv_input[..], cv_transcript[..hlen])
+    sig_bytes := cv_msg[8..8 + sig_len]
+    sig_ok := false
+    if sig_scheme == SIG_ED25519 {
+      sig_ok = verify_cert_sig(&leaf_cert, .Ed25519, cv_input[..cv_input_len], sig_bytes)
+    } else if sig_scheme == SIG_ECDSA_SECP256R1_SHA256 {
+      sig_ok = verify_cert_sig(&leaf_cert, .EcdsaP256Sha256, cv_input[..cv_input_len], sig_bytes)
+    } else if sig_scheme == SIG_RSA_PSS_RSAE_SHA256 {
+      sig_ok = verify_cert_sig(&leaf_cert, .RsaPssSha256, cv_input[..cv_input_len], sig_bytes)
+    } else if sig_scheme == SIG_RSA_PSS_RSAE_SHA384 {
+      sig_ok = verify_cert_sig(&leaf_cert, .RsaPssSha384, cv_input[..cv_input_len], sig_bytes)
+    } else if sig_scheme == SIG_RSA_PSS_RSAE_SHA512 {
+      sig_ok = verify_cert_sig(&leaf_cert, .RsaPssSha512, cv_input[..cv_input_len], sig_bytes)
+    } else if sig_scheme == SIG_RSA_PKCS1_SHA256 {
+      sig_ok = verify_cert_sig(&leaf_cert, .RsaPkcs1Sha256, cv_input[..cv_input_len], sig_bytes)
+    } else if sig_scheme == SIG_RSA_PKCS1_SHA384 {
+      sig_ok = verify_cert_sig(&leaf_cert, .RsaPkcs1Sha384, cv_input[..cv_input_len], sig_bytes)
+    } else if sig_scheme == SIG_RSA_PKCS1_SHA512 {
+      sig_ok = verify_cert_sig(&leaf_cert, .RsaPkcs1Sha512, cv_input[..cv_input_len], sig_bytes)
     }
+    if !sig_ok { fail .PermissionDenied }
   }
-  transcript_update(&transcript, buf[..cv_len])
+  transcript_update(&transcript, cv_msg)
 
   // Receive Server Finished and verify HMAC.
   sf_transcript: [48]u8
   _ = transcript_digest(&transcript, cipher, sf_transcript[..])
-  sf_len := try recv_handshake_msg(session, buf, HS_FINISHED)
-  if sf_len != 4 + hlen { fail .InvalidInput }
+  sf_msg := try recv_handshake_msg_stream(session, hr, arena, HS_FINISHED)
+  if sf_msg.len != 4 + hlen { fail .InvalidInput }
   expected_sf: [48]u8
   try compute_finished_verify(cipher, expected_sf[..hlen], server_hs[..hlen], sf_transcript[..hlen])
-  if !bytes.equal(buf[4..4 + hlen], expected_sf[..hlen]) { fail .PermissionDenied }
-  transcript_update(&transcript, buf[..sf_len])
+  if !bytes.equal(sf_msg[4..4 + hlen], expected_sf[..hlen]) { fail .PermissionDenied }
+  transcript_update(&transcript, sf_msg)
 
   // Derive application traffic secrets (from transcript through Server Finished).
   app_transcript: [48]u8
@@ -898,8 +984,9 @@ pub fn server_handshake(arena: *mem.Arena, input: io.Reader, output: io.Writer, 
     ed.sign(cv_msg[8..72], cv_input[..cv_input_len], config.private_key) catch { fail .InvalidInput }
     sig_len = 64
   } else if scheme == SIG_ECDSA_SECP256R1_SHA256 {
-    p256.sign(cv_msg[8..72], cv_input[..cv_input_len], config.private_key) catch { fail .InvalidInput }
-    sig_len = 64
+    raw_sig: [64]u8
+    p256.sign(raw_sig[..], cv_input[..cv_input_len], config.private_key) catch { fail .InvalidInput }
+    sig_len = raw64_to_der_ecdsa(raw_sig[..], cv_msg[8..])
   } else {
     fail .Unsupported
   }

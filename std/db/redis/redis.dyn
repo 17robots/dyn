@@ -5,7 +5,11 @@ use fmt "core/fmt"
 use io "core/io"
 use parse "core/parse"
 use slice "core/slice"
+use array "heap/container/array"
 use mem "heap/mem"
+use net "std/net"
+use socket "std/net/socket"
+use tls13 "std/net/tls13"
 
 pub enum RespKind {
   SimpleString,
@@ -208,4 +212,71 @@ pub fn incr(c: *Client, arena: *mem.Arena, key: []const u8) i64!io.IoErr {
   v := try command(c, arena, args[..])
   if v.kind != .Integer { fail .InvalidInput }
   return v.integer
+}
+
+// Wraps an existing TLS 1.3 session as a Redis client.
+pub fn client_from_tls(session: *tls13.Session) Client {
+  return client(tls13.reader(session), tls13.writer(session))
+}
+
+pub struct TlsConn {
+  tcp: net.Connection,
+  tls: *tls13.Session,
+  redis: Client,
+}
+
+// Connects over TCP + pure-Dyn TLS 1.3 to a TLS-enabled Redis server.
+pub fn connect_tls(arena: *mem.Arena, addr: *const socket.Ipv4Address, cfg: tls13.ClientConfig) *TlsConn!io.IoErr {
+  conn := try net.connect_tcp_ipv4(addr)
+  errdefer net.connection_close(&conn)
+  out := mem.push<TlsConn>(arena)
+  out.tcp = conn
+  sess := try tls13.client_handshake(arena, net.connection_reader(&out.tcp), net.connection_writer(&out.tcp), cfg)
+  out.tls = sess
+  out.redis = client_from_tls(sess)
+  return out
+}
+
+pub fn close_tls(conn: *TlsConn) {
+  if conn.tls != nil {
+    _ = tls13.close_notify(conn.tls) catch {}
+    conn.tls = nil
+  }
+  net.connection_close(&conn.tcp)
+}
+
+// ---- Command Pipelining ----
+
+pub struct Pipeline {
+  wire: array.Array<u8>,
+  count: usize,
+}
+
+pub fn pipeline_init(arena: *mem.Arena) Pipeline {
+  p := Pipeline{}
+  array.init(&p.wire, arena, 256)
+  return p
+}
+
+pub fn pipeline_push(p: *Pipeline, arena: *mem.Arena, args: []const []const u8) {
+  mark := mem.arena_mark(arena)
+  encoded := encode_command(arena, args)
+  for b in encoded {
+    array.push(&p.wire, b)
+  }
+  mem.arena_rewind(arena, mark)
+  p.count += 1
+}
+
+// Flushes all queued pipeline commands in one write and reads every reply in order.
+pub fn pipeline_exec(c: *Client, p: *Pipeline, arena: *mem.Arena) []Value!io.IoErr {
+  if p.count == 0 { return mem.push_array<Value>(arena, 0) }
+  try io.write(c.output, p.wire.items)
+  replies := mem.push_array<Value>(arena, p.count)
+  for i in 0..p.count {
+    replies[i] = try read_value(c, arena)
+  }
+  p.wire.items = p.wire.items[..0]
+  p.count = 0
+  return replies
 }

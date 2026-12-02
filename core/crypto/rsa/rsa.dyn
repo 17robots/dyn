@@ -1,0 +1,436 @@
+// Pure-Dyn allocation-free RSA public-key verification (RFC 8017):
+// RSASSA-PKCS1-v1_5 and RSASSA-PSS with SHA-256, SHA-384, and SHA-512,
+// supporting 1024-bit through 4096-bit keys via Montgomery exponentiation.
+
+use bytes "core/bytes"
+use der "core/crypto/der"
+use sha256 "core/crypto/sha256"
+use sha512 "core/crypto/sha512"
+use parse "core/parse"
+use slice "core/slice"
+
+const MAX_LIMBS: usize = 64 // 64 * 64 = 4096 bits
+const MAX_MOD_BYTES: usize = 512
+
+pub enum HashAlg {
+  Sha256,
+  Sha384,
+  Sha512,
+}
+
+pub struct PublicKey {
+  modulus: []const u8,
+  exponent: []const u8,
+}
+
+// FIPS 180-4 SHA-384 computed over core/crypto/sha512.
+pub fn sha384_init(state: *sha512.State) {
+  state.* = sha512.State{
+    words: [
+      0xcbbb9d5dc1059ed8,
+      0x629a292a367cd507,
+      0x9159015a3070dd17,
+      0x152fecd8f70e5939,
+      0x67332667ffc00b31,
+      0x8eb44a8768581511,
+      0xdb0c2e0d64f98fa7,
+      0x47b5481dbefa4fa4,
+    ],
+    initialized: true,
+  }
+}
+
+pub fn sha384_finish(state: *sha512.State, out: []u8) {
+  full: [64]u8
+  _ = sha512.finish(state, full[..])
+  _ = slice.copy(out[..48], full[..48])
+}
+
+pub fn sha384_sum(out: []u8, msg: []const u8) {
+  st: sha512.State
+  sha384_init(&st)
+  sha512.update(&st, msg)
+  sha384_finish(&st, out)
+}
+
+fn hash_len(alg: HashAlg) usize {
+  case alg {
+    .Sha256 => { return 32 }
+    .Sha384 => { return 48 }
+    .Sha512 => { return 64 }
+  }
+}
+
+fn hash_sum(alg: HashAlg, out: []u8, msg: []const u8) usize {
+  case alg {
+    .Sha256 => {
+      _ = sha256.sum(out[..32], msg)
+      return 32
+    }
+    .Sha384 => {
+      sha384_sum(out[..48], msg)
+      return 48
+    }
+    .Sha512 => {
+      _ = sha512.sum(out[..64], msg)
+      return 64
+    }
+  }
+}
+
+fn strip_leading_zeros(b: []const u8) []const u8 {
+  i: usize = 0
+  for i < b.len && b[i] == 0 {
+    i += 1
+  }
+  return b[i..]
+}
+
+// Parses DER RSAPublicKey ::= SEQUENCE { modulus INTEGER, publicExponent INTEGER }.
+pub fn parse_pkcs1(pkcs1_der: []const u8) PublicKey!parse.ParseErr {
+  cur := der.cursor(pkcs1_der)
+  seq := try der.next(&cur)
+  if cur.ended || seq.tag != 48 || !der.finished(&cur) { fail .Invalid(0) }
+  inner := der.enter(seq)
+  mod_el := try der.next(&inner)
+  if inner.ended || mod_el.tag != 2 { fail .Invalid(0) }
+  exp_el := try der.next(&inner)
+  if inner.ended || exp_el.tag != 2 || !der.finished(&inner) { fail .Invalid(0) }
+  if mod_el.content.len == 0 || (mod_el.content[0] & 0x80) != 0 { fail .Invalid(0) }
+  if exp_el.content.len == 0 || (exp_el.content[0] & 0x80) != 0 { fail .Invalid(0) }
+  modulus := strip_leading_zeros(mod_el.content)
+  exponent := strip_leading_zeros(exp_el.content)
+  if modulus.len < 64 || modulus.len > MAX_MOD_BYTES { fail .Invalid(0) }
+  if (modulus[modulus.len - 1] & 1) == 0 { fail .Invalid(0) }
+  if exponent.len == 0 || exponent.len > 8 { fail .Invalid(0) }
+  if (exponent[exponent.len - 1] & 1) == 0 { fail .Invalid(0) }
+  return PublicKey{ modulus: modulus, exponent: exponent }
+}
+
+// Parses SubjectPublicKeyInfo for rsaEncryption (OID 1.2.840.113549.1.1.1).
+pub fn parse_spki(spki_der: []const u8) PublicKey!parse.ParseErr {
+  cur := der.cursor(spki_der)
+  seq := try der.next(&cur)
+  if cur.ended || seq.tag != 48 || !der.finished(&cur) { fail .Invalid(0) }
+  inner := der.enter(seq)
+  alg := try der.next(&inner)
+  if inner.ended || alg.tag != 48 { fail .Invalid(0) }
+  bits := try der.next(&inner)
+  if inner.ended || bits.tag != 3 || !der.finished(&inner) { fail .Invalid(0) }
+  if bits.content.len < 2 || bits.content[0] != 0 { fail .Invalid(0) }
+  alg_cur := der.enter(alg)
+  oid_el := try der.next(&alg_cur)
+  if alg_cur.ended || oid_el.tag != 6 { fail .Invalid(0) }
+  rsa_oid := "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01"
+  if !bytes.equal(oid_el.content, rsa_oid) { fail .Invalid(0) }
+  return try parse_pkcs1(bits.content[1..])
+}
+
+// ---- Big-integer Montgomery arithmetic (up to 4096-bit) ----
+
+fn be_to_limbs(dst: []u64, src: []const u8, k: usize) {
+  for i in 0..k {
+    dst[i] = 0
+  }
+  n := src.len
+  for i in 0..n {
+    byte_pos := n - 1 - i
+    limb_idx := i / 8
+    shift := #cast(u64, (i % 8) * 8)
+    if limb_idx < k {
+      dst[limb_idx] |= #cast(u64, src[byte_pos]) << shift
+    }
+  }
+}
+
+fn limbs_to_be(dst: []u8, src: []const u64, k: usize) {
+  n := dst.len
+  for i in 0..n {
+    dst[i] = 0
+  }
+  for i in 0..n {
+    limb_idx := i / 8
+    shift := #cast(u64, (i % 8) * 8)
+    if limb_idx < k {
+      dst[n - 1 - i] = #cast(u8, (src[limb_idx] >> shift) & 0xff)
+    }
+  }
+}
+
+fn limbs_ge(a: []const u64, b: []const u64, k: usize) bool {
+  i := k
+  for i > 0 {
+    i -= 1
+    if a[i] > b[i] { return true }
+    if a[i] < b[i] { return false }
+  }
+  return true
+}
+
+fn limbs_sub(a: []u64, b: []const u64, k: usize) {
+  borrow: u128 = 0
+  for i in 0..k {
+    ai := #cast(u128, a[i])
+    bi := #cast(u128, b[i]) + borrow
+    if ai >= bi {
+      a[i] = #cast(u64, ai - bi)
+      borrow = 0
+    } else {
+      a[i] = #cast(u64, (#cast(u128, 1) << 64) + ai - bi)
+      borrow = 1
+    }
+  }
+}
+
+fn mont_inv64(n0: u64) u64 {
+  inv: u64 = 1
+  for _ in 0..6 {
+    inv = #wrapping(inv * #wrapping(2 - #wrapping(n0 * inv)))
+  }
+  return #wrapping(0 - inv)
+}
+
+fn mont_mul(out: []u64, a: []const u64, b: []const u64, n: []const u64, k: usize, n0_inv: u64) {
+  t: [MAX_LIMBS + 2]u64
+  for i in 0..k {
+    c: u128 = 0
+    ai := #cast(u128, a[i])
+    for j in 0..k {
+      sum := #cast(u128, t[j]) + ai * #cast(u128, b[j]) + c
+      t[j] = #cast(u64, sum)
+      c = sum >> 64
+    }
+    sum_hi := #cast(u128, t[k]) + c
+    t[k] = #cast(u64, sum_hi)
+    t[k + 1] = #cast(u64, sum_hi >> 64)
+
+    m := #wrapping(t[0] * n0_inv)
+    cm: u128 = (#cast(u128, t[0]) + #cast(u128, m) * #cast(u128, n[0])) >> 64
+    for j in 1..k {
+      sum2 := #cast(u128, t[j]) + #cast(u128, m) * #cast(u128, n[j]) + cm
+      t[j - 1] = #cast(u64, sum2)
+      cm = sum2 >> 64
+    }
+    sum_k := #cast(u128, t[k]) + cm
+    t[k - 1] = #cast(u64, sum_k)
+    t[k] = #wrapping(t[k + 1] + #cast(u64, sum_k >> 64))
+    t[k + 1] = 0
+  }
+  if t[k] != 0 || limbs_ge(t[..k], n[..k], k) {
+    limbs_sub(t[..k], n[..k], k)
+  }
+  for i in 0..k {
+    out[i] = t[i]
+  }
+}
+
+// Computes R^2 mod N where R = 2^(64*k), by repeated modular doubling.
+fn compute_r2(r2: []u64, n: []const u64, k: usize) {
+  for i in 0..k {
+    r2[i] = 0
+  }
+  r2[0] = 1
+  total_bits := k * 128
+  for _ in 0..total_bits {
+    carry: u64 = 0
+    for i in 0..k {
+      v := r2[i]
+      r2[i] = (v << 1) | carry
+      carry = v >> 63
+    }
+    if carry != 0 || limbs_ge(r2[..k], n[..k], k) {
+      limbs_sub(r2[..k], n[..k], k)
+    }
+  }
+}
+
+// Computes out = (base ^ exp) mod mod_bytes, big-endian, out.len == mod_bytes.len.
+pub fn modexp(out: []u8, base: []const u8, exp: []const u8, mod_bytes: []const u8) !parse.ParseErr {
+  if mod_bytes.len == 0 || mod_bytes.len > MAX_MOD_BYTES { fail .Invalid(0) }
+  if out.len != mod_bytes.len || base.len > mod_bytes.len { fail .Invalid(0) }
+  if (mod_bytes[mod_bytes.len - 1] & 1) == 0 { fail .Invalid(0) }
+  k := (mod_bytes.len + 7) / 8
+  if k > MAX_LIMBS { fail .Invalid(0) }
+
+  n: [MAX_LIMBS]u64
+  b_limbs: [MAX_LIMBS]u64
+  be_to_limbs(n[..], mod_bytes, k)
+  be_to_limbs(b_limbs[..], base, k)
+  if limbs_ge(b_limbs[..k], n[..k], k) { fail .Invalid(0) }
+
+  n0_inv := mont_inv64(n[0])
+  r2: [MAX_LIMBS]u64
+  compute_r2(r2[..], n[..], k)
+
+  one: [MAX_LIMBS]u64
+  one[0] = 1
+  acc: [MAX_LIMBS]u64
+  base_m: [MAX_LIMBS]u64
+  tmp: [MAX_LIMBS]u64
+  mont_mul(acc[..], one[..], r2[..], n[..], k, n0_inv)
+  mont_mul(base_m[..], b_limbs[..], r2[..], n[..], k, n0_inv)
+
+  started := false
+  for bi in 0..exp.len {
+    eb := exp[bi]
+    bit: usize = 8
+    for bit > 0 {
+      bit -= 1
+      if started {
+        mont_mul(tmp[..], acc[..], acc[..], n[..], k, n0_inv)
+        for i in 0..k { acc[i] = tmp[i] }
+      }
+      if ((eb >> #cast(u8, bit)) & 1) != 0 {
+        if !started {
+          for i in 0..k { acc[i] = base_m[i] }
+          started = true
+        } else {
+          mont_mul(tmp[..], acc[..], base_m[..], n[..], k, n0_inv)
+          for i in 0..k { acc[i] = tmp[i] }
+        }
+      }
+    }
+  }
+
+  mont_mul(tmp[..], acc[..], one[..], n[..], k, n0_inv)
+  limbs_to_be(out, tmp[..], k)
+}
+
+// ---- RSASSA-PKCS1-v1_5 (RFC 8017 Section 8.2.2) ----
+
+const PREFIX_SHA256: [19]u8 = [
+  0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20,
+]
+const PREFIX_SHA384: [19]u8 = [
+  0x30, 0x41, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02, 0x05, 0x00, 0x04, 0x30,
+]
+const PREFIX_SHA512: [19]u8 = [
+  0x30, 0x51, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03, 0x05, 0x00, 0x04, 0x40,
+]
+
+pub fn verify_pkcs1v15(key: PublicKey, alg: HashAlg, msg: []const u8, sig: []const u8) bool {
+  k := key.modulus.len
+  if sig.len != k || k < 64 || k > MAX_MOD_BYTES { return false }
+  em: [MAX_MOD_BYTES]u8
+  modexp(em[..k], sig, key.exponent, key.modulus) catch { return false }
+
+  digest: [64]u8
+  hlen := hash_sum(alg, digest[..], msg)
+  tlen := 19 + hlen
+  if k < tlen + 11 { return false }
+
+  if em[0] != 0x00 || em[1] != 0x01 { return false }
+  ps_end := k - tlen - 1
+  for i in 2..ps_end {
+    if em[i] != 0xff { return false }
+  }
+  if em[ps_end] != 0x00 { return false }
+
+  prefix_pos := ps_end + 1
+  case alg {
+    .Sha256 => {
+      if !bytes.equal(em[prefix_pos..prefix_pos + 19], PREFIX_SHA256[..]) { return false }
+    }
+    .Sha384 => {
+      if !bytes.equal(em[prefix_pos..prefix_pos + 19], PREFIX_SHA384[..]) { return false }
+    }
+    .Sha512 => {
+      if !bytes.equal(em[prefix_pos..prefix_pos + 19], PREFIX_SHA512[..]) { return false }
+    }
+  }
+  return bytes.equal(em[prefix_pos + 19..k], digest[..hlen])
+}
+
+// ---- RSASSA-PSS (RFC 8017 Section 8.1.2, MGF1 with matching hash) ----
+
+fn mgf1_xor(alg: HashAlg, dst: []u8, seed: []const u8) {
+  hlen := hash_len(alg)
+  in_buf: [72]u8
+  if seed.len > 64 { return }
+  _ = slice.copy(in_buf[..seed.len], seed)
+  pos: usize = 0
+  counter: u32 = 0
+  block: [64]u8
+  for pos < dst.len {
+    in_buf[seed.len] = #cast(u8, (counter >> 24) & 0xff)
+    in_buf[seed.len + 1] = #cast(u8, (counter >> 16) & 0xff)
+    in_buf[seed.len + 2] = #cast(u8, (counter >> 8) & 0xff)
+    in_buf[seed.len + 3] = #cast(u8, counter & 0xff)
+    _ = hash_sum(alg, block[..], in_buf[..seed.len + 4])
+    take := dst.len - pos
+    if take > hlen { take = hlen }
+    for i in 0..take {
+      dst[pos + i] ^= block[i]
+    }
+    pos += take
+    counter += 1
+  }
+}
+
+fn mod_bit_length(mod_bytes: []const u8) usize {
+  if mod_bytes.len == 0 { return 0 }
+  top := mod_bytes[0]
+  bits: usize = 0
+  v := top
+  for v > 0 {
+    bits += 1
+    v >>= 1
+  }
+  return (mod_bytes.len - 1) * 8 + bits
+}
+
+pub fn verify_pss(key: PublicKey, alg: HashAlg, msg: []const u8, sig: []const u8) bool {
+  k := key.modulus.len
+  if sig.len != k || k < 64 || k > MAX_MOD_BYTES { return false }
+  em_bits := mod_bit_length(key.modulus) - 1
+  em_len := (em_bits + 7) / 8
+  hlen := hash_len(alg)
+  if em_len < hlen + 2 || em_len > k { return false }
+
+  raw_em: [MAX_MOD_BYTES]u8
+  modexp(raw_em[..k], sig, key.exponent, key.modulus) catch { return false }
+  offset := k - em_len
+  for i in 0..offset {
+    if raw_em[i] != 0 { return false }
+  }
+  em := raw_em[offset..k]
+  if em[em_len - 1] != 0xbc { return false }
+
+  db_len := em_len - hlen - 1
+  db: [MAX_MOD_BYTES]u8
+  _ = slice.copy(db[..db_len], em[..db_len])
+  h := em[db_len..db_len + hlen]
+
+  unused_bits := 8 * em_len - em_bits
+  if unused_bits > 0 {
+    top_mask := #cast(u8, 0xff << #cast(u8, 8 - unused_bits))
+    if (db[0] & top_mask) != 0 { return false }
+  }
+
+  mgf1_xor(alg, db[..db_len], h)
+  if unused_bits > 0 {
+    db[0] &= #cast(u8, 0xff >> #cast(u8, unused_bits))
+  }
+
+  // Locate 0x00* || 0x01 || salt
+  sep: usize = 0
+  for sep < db_len && db[sep] == 0 {
+    sep += 1
+  }
+  if sep >= db_len || db[sep] != 0x01 { return false }
+  salt := db[sep + 1..db_len]
+
+  mhash: [64]u8
+  _ = hash_sum(alg, mhash[..], msg)
+
+  // M' = 0x00^8 || mHash || salt
+  mprime: [MAX_MOD_BYTES]u8
+  if 8 + hlen + salt.len > MAX_MOD_BYTES { return false }
+  for i in 0..8 { mprime[i] = 0 }
+  _ = slice.copy(mprime[8..8 + hlen], mhash[..hlen])
+  _ = slice.copy(mprime[8 + hlen..8 + hlen + salt.len], salt)
+
+  hprime: [64]u8
+  _ = hash_sum(alg, hprime[..], mprime[..8 + hlen + salt.len])
+  return bytes.equal(h, hprime[..hlen])
+}

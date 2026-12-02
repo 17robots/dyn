@@ -635,6 +635,19 @@ needs an operating system.
 - `fn authenticate(message: []const u8, key: []const u8) [16]u8!`
 - `fn equal(left: []const u8, right: []const u8) bool`: Fixed 16-byte comparison;
 
+## core/crypto/rsa
+
+- `enum HashAlg { Sha256, Sha384, Sha512, }`
+- `struct PublicKey { modulus: []const u8, exponent: []const u8, }`
+- `fn sha384_init(state: *sha512.State)`: FIPS 180-4 SHA-384 computed over core/crypto/sha512.
+- `fn sha384_finish(state: *sha512.State, out: []u8)`
+- `fn sha384_sum(out: []u8, msg: []const u8)`
+- `fn parse_pkcs1(pkcs1_der: []const u8) PublicKey!parse.ParseErr`: Parses DER RSAPublicKey ::= SEQUENCE { modulus INTEGER, publicExponent INTEGER }.
+- `fn parse_spki(spki_der: []const u8) PublicKey!parse.ParseErr`: Parses SubjectPublicKeyInfo for rsaEncryption (OID 1.2.840.113549.1.1.1).
+- `fn modexp(out: []u8, base: []const u8, exp: []const u8, mod_bytes: []const u8) !parse.ParseErr`: Computes out = (base ^ exp) mod mod_bytes, big-endian, out.len == mod_bytes.len.
+- `fn verify_pkcs1v15(key: PublicKey, alg: HashAlg, msg: []const u8, sig: []const u8) bool`
+- `fn verify_pss(key: PublicKey, alg: HashAlg, msg: []const u8, sig: []const u8) bool`
+
 ## core/crypto/sha256
 
 - `fn compress(state: *[8]u32, data: []const u8)`: Compresses each whole 64-byte block of data into state, a raw SHA-256 chaining value, with no padding or length.
@@ -2483,12 +2496,27 @@ needs an operating system.
 - `struct Client { input: io.Reader, output: io.Writer, backend_pid: i32, backend_key: i32, tx_status: u8, }`
 - `fn client(input: io.Reader, output: io.Writer) Client`
 - `fn encode_startup(arena: *mem.Arena, user: []const u8, database: []const u8) []u8`: Encodes a PostgreSQL v3.0 StartupMessage into arena.
-- `fn startup(c: *Client, arena: *mem.Arena, user: []const u8, database: []const u8, password: []const u8) !io.IoErr`: Performs PostgreSQL v3.0 startup & authentication (Trust / Cleartext / SCRAM-SHA-256).
+- `fn upgrade_tls(arena: *mem.Arena, raw_in: io.Reader, raw_out: io.Writer, cfg: tls13.ClientConfig) *tls13.Session!io.IoErr`: Sends PostgreSQL SSLRequest (80877103) and upgrades the stream via pure-Dyn TLS 1.3.
+- `fn startup(c: *Client, arena: *mem.Arena, user: []const u8, database: []const u8, password: []const u8) !io.IoErr`: Performs PostgreSQL v3.0 startup & authentication (Trust / Cleartext / full RFC 7677 SCRAM-SHA-256).
 - `fn scram_hi(out: []u8, password: []const u8, salt: []const u8, iterations: u32) !io.IoErr`: PBKDF2-HMAC-SHA256 helper for SCRAM-SHA-256 key derivation.
 - `fn scram_client_proof(out: []u8, salted_password: []const u8, auth_message: []const u8)`: Computes SCRAM-SHA-256 client proof (SaltedPassword -> ClientKey -> StoredKey -> ClientSignature -> XOR).
 - `fn query(c: *Client, arena: *mem.Arena, sql: []const u8) QueryResult!io.IoErr`: Executes a Simple Query ('Q') and collects all columns, rows, and command tag in arena.
 - `fn query_params(c: *Client, arena: *mem.Arena, sql: []const u8, params: []const []const u8) QueryResult!io.IoErr`: Executes a parameterized Extended Query (Parse + Bind + Execute + Sync).
 - `fn terminate(c: *Client) !io.IoErr`
+- `fn encode_i32_be(dst: []u8, v: i32)`
+- `fn encode_i64_be(dst: []u8, v: i64)`
+- `fn decode_i32_be(src: []const u8) i32!io.IoErr`
+- `fn decode_i64_be(src: []const u8) i64!io.IoErr`
+- `fn decode_bool(src: []const u8) bool!io.IoErr`
+- `fn decode_f64_be(src: []const u8) f64!io.IoErr`
+- `fn query_binary(c: *Client, arena: *mem.Arena, sql: []const u8, params: []const []const u8) QueryResult!io.IoErr`: Executes a parameterized Extended Query requesting binary result columns (format code 1).
+- `struct PoolConfig { addr: socket.Ipv4Address, user: []const u8, database: []const u8, password: []const u8, use_tls: bool, tls: tls13.ClientConfig, }`
+- `struct PooledConn { conn: net.Connection, tls: *tls13.Session, pg: Client, active: bool, in_use: bool, }`
+- `struct Pool { config: PoolConfig, slots: [8]PooledConn, }`
+- `fn pool_init(config: PoolConfig) Pool`
+- `fn pool_acquire(pool: *Pool, arena: *mem.Arena) *PooledConn!io.IoErr`
+- `fn pool_release(slot: *PooledConn)`
+- `fn pool_close(pool: *Pool)`
 
 ## std/db/redis
 
@@ -2504,6 +2532,14 @@ needs an operating system.
 - `fn set(c: *Client, arena: *mem.Arena, key: []const u8, val: []const u8) Value!io.IoErr`
 - `fn del(c: *Client, arena: *mem.Arena, key: []const u8) i64!io.IoErr`
 - `fn incr(c: *Client, arena: *mem.Arena, key: []const u8) i64!io.IoErr`
+- `fn client_from_tls(session: *tls13.Session) Client`: Wraps an existing TLS 1.3 session as a Redis client.
+- `struct TlsConn { tcp: net.Connection, tls: *tls13.Session, redis: Client, }`
+- `fn connect_tls(arena: *mem.Arena, addr: *const socket.Ipv4Address, cfg: tls13.ClientConfig) *TlsConn!io.IoErr`: Connects over TCP + pure-Dyn TLS 1.3 to a TLS-enabled Redis server.
+- `fn close_tls(conn: *TlsConn)`
+- `struct Pipeline { wire: array.Array<u8>, count: usize, }`
+- `fn pipeline_init(arena: *mem.Arena) Pipeline`
+- `fn pipeline_push(p: *Pipeline, arena: *mem.Arena, args: []const []const u8)`
+- `fn pipeline_exec(c: *Client, p: *Pipeline, arena: *mem.Arena) []Value!io.IoErr`: Flushes all queued pipeline commands in one write and reads every reply in order.
 
 ## std/dynlib
 
@@ -3051,9 +3087,18 @@ needs an operating system.
 
 ## std/net/tls13
 
+- `fn verify_cert_chain( arena: *mem.Arena, chain_ders: []const []const u8, anchors: []const []const u8, hostname: []const u8, ) !io.IoErr`: Verifies a leaf-first X.509 certificate chain against explicit trust anchors and optional hostname (supports Ed25519, ECDSA P-256 ...
+- `fn load_pem_roots(arena: *mem.Arena, pem_text: []const u8) []const []const u8!io.IoErr`: Decodes every `-----BEGIN CERTIFICATE-----` block in pem_text into DER slices.
+- `fn load_system_roots(arena: *mem.Arena) []const []const u8!io.IoErr`: Loads OS system root CA certificates from standard PEM bundle locations.
 - `const CIPHER_AES_256_GCM_SHA384: u16 = 0x1302`
 - `const CIPHER_CHACHA20_POLY1305_SHA256: u16 = 0x1303`
+- `const SIG_RSA_PKCS1_SHA256: u16 = 0x0401`
 - `const SIG_ECDSA_SECP256R1_SHA256: u16 = 0x0403`
+- `const SIG_RSA_PKCS1_SHA384: u16 = 0x0501`
+- `const SIG_RSA_PKCS1_SHA512: u16 = 0x0601`
+- `const SIG_RSA_PSS_RSAE_SHA256: u16 = 0x0804`
+- `const SIG_RSA_PSS_RSAE_SHA384: u16 = 0x0805`
+- `const SIG_RSA_PSS_RSAE_SHA512: u16 = 0x0806`
 - `const SIG_ED25519: u16 = 0x0807`
 - `struct ClientConfig { hostname: []const u8, alpn: []const u8, cipher_suite: u16, anchors: []const []const u8, now_unix: i64, insecure_skip_verify: bool, }`
 - `struct ServerConfig { certificate_der: []const u8, signature_scheme: u16, private_key: []const u8, public_key: []const u8, cipher_suite: u16, alpn: []const u8, }`
