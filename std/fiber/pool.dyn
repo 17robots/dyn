@@ -59,9 +59,7 @@ fn deque_steal(d: *WorkDeque) *Fiber {
   b := atomic.load_usize(&d.bottom, atomic.SeqCst)
   if t < b {
     item := atomic.load_ptr<Fiber>(&d.slots[t & DEQUE_MASK], atomic.Relaxed)
-    if atomic.compare_exchange_usize(&d.top, t, t + 1, atomic.SeqCst) {
-      return item
-    }
+    if atomic.compare_exchange_usize(&d.top, t, t + 1, atomic.SeqCst) { return item }
   }
   return nil
 }
@@ -189,14 +187,14 @@ fn worker_entry(w: *WorkerSlot) isize {
     f := worker_next_task(w)
     if f == nil {
       if atomic.load_u32(&pool.stopping, atomic.Acquire) != 0 &&
-         atomic.load_usize(&pool.pending, atomic.Acquire) == 0 {
+        atomic.load_usize(&pool.pending, atomic.Acquire) == 0 {
         break
       }
       // Re-check once under lock before sleeping so no wakeup is missed.
       sync.lock(&pool.global_mu)
       if pool.global_count == 0 {
         if atomic.load_u32(&pool.stopping, atomic.Acquire) != 0 &&
-           atomic.load_usize(&pool.pending, atomic.Acquire) == 0 {
+          atomic.load_usize(&pool.pending, atomic.Acquire) == 0 {
           sync.unlock(&pool.global_mu)
           break
         }

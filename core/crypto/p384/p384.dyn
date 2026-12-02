@@ -55,7 +55,7 @@ fn is_zero(a: [6]u64) bool {
 
 fn equal(a, b: [6]u64) bool {
   return ((a[0] ^ b[0]) | (a[1] ^ b[1]) | (a[2] ^ b[2]) |
-          (a[3] ^ b[3]) | (a[4] ^ b[4]) | (a[5] ^ b[5])) == 0
+      (a[3] ^ b[3]) | (a[4] ^ b[4]) | (a[5] ^ b[5])) == 0
 }
 
 fn gte(a, b: [6]u64) bool {
@@ -92,16 +92,12 @@ fn add_mod(a, b, m: [6]u64) [6]u64 {
     out[i] = #cast(u64, s)
     carry = s >> 64
   }
-  if carry != 0 || gte(out, m) {
-    return sub_raw(out, m)
-  }
+  if carry != 0 || gte(out, m) { return sub_raw(out, m) }
   return out
 }
 
 fn sub_mod(a, b, m: [6]u64) [6]u64 {
-  if gte(a, b) {
-    return sub_raw(a, b)
-  }
+  if gte(a, b) { return sub_raw(a, b) }
   // a + m - b
   out: [6]u64
   borrow: u128 = 0
@@ -154,9 +150,7 @@ fn mont_mul(a, b, m: [6]u64, m0_inv: u64) [6]u64 {
     t[7] = 0
   }
   res: [6]u64 = [t[0], t[1], t[2], t[3], t[4], t[5]]
-  if t[6] != 0 || gte(res, m) {
-    return sub_raw(res, m)
-  }
+  if t[6] != 0 || gte(res, m) { return sub_raw(res, m) }
   return res
 }
 
@@ -210,9 +204,7 @@ struct JacPoint {
 }
 
 fn jac_double(p: JacPoint) JacPoint {
-  if p.inf || is_zero(p.y) {
-    return JacPoint{ inf: true }
-  }
+  if p.inf || is_zero(p.y) { return JacPoint{ inf: true } }
   // a = -3 doubling formula:
   // delta = Z^2, gamma = Y^2, beta = X*gamma
   // alpha = 3*(X - delta)*(X + delta)
@@ -255,9 +247,7 @@ fn jac_add(p, q: JacPoint) JacPoint {
   h := fp_sub(u2, u1)
   r := fp_sub(s2, s1)
   if is_zero(h) {
-    if is_zero(r) {
-      return jac_double(p)
-    }
+    if is_zero(r) { return jac_double(p) }
     return JacPoint{ inf: true }
   }
   hh := fp_sqr(h)

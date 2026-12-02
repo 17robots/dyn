@@ -743,73 +743,97 @@ pub fn store_i32x8(destination: []i32, value: i32x8) {
 
 pub fn min_f32x4(a, b: f32x4) f32x4 {
   out: f32x4
-  for i in 0..4 { if a[i] < b[i] { out[i] = a[i] } else { out[i] = b[i] } }
+  for i in 0..4 {
+    if a[i] < b[i] { out[i] = a[i] } else { out[i] = b[i] }
+  }
   return out
 }
 
 pub fn max_f32x4(a, b: f32x4) f32x4 {
   out: f32x4
-  for i in 0..4 { if a[i] > b[i] { out[i] = a[i] } else { out[i] = b[i] } }
+  for i in 0..4 {
+    if a[i] > b[i] { out[i] = a[i] } else { out[i] = b[i] }
+  }
   return out
 }
 
 pub fn min_f64x2(a, b: f64x2) f64x2 {
   out: f64x2
-  for i in 0..2 { if a[i] < b[i] { out[i] = a[i] } else { out[i] = b[i] } }
+  for i in 0..2 {
+    if a[i] < b[i] { out[i] = a[i] } else { out[i] = b[i] }
+  }
   return out
 }
 
 pub fn max_f64x2(a, b: f64x2) f64x2 {
   out: f64x2
-  for i in 0..2 { if a[i] > b[i] { out[i] = a[i] } else { out[i] = b[i] } }
+  for i in 0..2 {
+    if a[i] > b[i] { out[i] = a[i] } else { out[i] = b[i] }
+  }
   return out
 }
 
 pub fn min_f32x8(a, b: f32x8) f32x8 {
   out: f32x8
-  for i in 0..8 { if a[i] < b[i] { out[i] = a[i] } else { out[i] = b[i] } }
+  for i in 0..8 {
+    if a[i] < b[i] { out[i] = a[i] } else { out[i] = b[i] }
+  }
   return out
 }
 
 pub fn max_f32x8(a, b: f32x8) f32x8 {
   out: f32x8
-  for i in 0..8 { if a[i] > b[i] { out[i] = a[i] } else { out[i] = b[i] } }
+  for i in 0..8 {
+    if a[i] > b[i] { out[i] = a[i] } else { out[i] = b[i] }
+  }
   return out
 }
 
 pub fn min_f64x4(a, b: f64x4) f64x4 {
   out: f64x4
-  for i in 0..4 { if a[i] < b[i] { out[i] = a[i] } else { out[i] = b[i] } }
+  for i in 0..4 {
+    if a[i] < b[i] { out[i] = a[i] } else { out[i] = b[i] }
+  }
   return out
 }
 
 pub fn max_f64x4(a, b: f64x4) f64x4 {
   out: f64x4
-  for i in 0..4 { if a[i] > b[i] { out[i] = a[i] } else { out[i] = b[i] } }
+  for i in 0..4 {
+    if a[i] > b[i] { out[i] = a[i] } else { out[i] = b[i] }
+  }
   return out
 }
 
 pub fn min_i32x4(a, b: i32x4) i32x4 {
   out: i32x4
-  for i in 0..4 { if a[i] < b[i] { out[i] = a[i] } else { out[i] = b[i] } }
+  for i in 0..4 {
+    if a[i] < b[i] { out[i] = a[i] } else { out[i] = b[i] }
+  }
   return out
 }
 
 pub fn max_i32x4(a, b: i32x4) i32x4 {
   out: i32x4
-  for i in 0..4 { if a[i] > b[i] { out[i] = a[i] } else { out[i] = b[i] } }
+  for i in 0..4 {
+    if a[i] > b[i] { out[i] = a[i] } else { out[i] = b[i] }
+  }
   return out
 }
 
 pub fn min_u32x4(a, b: u32x4) u32x4 {
   out: u32x4
-  for i in 0..4 { if a[i] < b[i] { out[i] = a[i] } else { out[i] = b[i] } }
+  for i in 0..4 {
+    if a[i] < b[i] { out[i] = a[i] } else { out[i] = b[i] }
+  }
   return out
 }
 
 pub fn max_u32x4(a, b: u32x4) u32x4 {
   out: u32x4
-  for i in 0..4 { if a[i] > b[i] { out[i] = a[i] } else { out[i] = b[i] } }
+  for i in 0..4 {
+    if a[i] > b[i] { out[i] = a[i] } else { out[i] = b[i] }
+  }
   return out
 }
 
@@ -828,61 +852,81 @@ pub fn clamp_i32x4(v, lo, hi: i32x4) i32x4 {
 // Per-lane comparisons returning all-1s (0xff / 0xffffffff) for true, 0 for false.
 pub fn cmp_eq_u8x16(a, b: u8x16) u8x16 {
   out: u8x16
-  for i in 0..16 { if a[i] == b[i] { out[i] = 0xff } else { out[i] = 0 } }
+  for i in 0..16 {
+    if a[i] == b[i] { out[i] = 0xff } else { out[i] = 0 }
+  }
   return out
 }
 
 pub fn cmp_eq_i32x4(a, b: i32x4) u32x4 {
   out: u32x4
-  for i in 0..4 { if a[i] == b[i] { out[i] = 0xffffffff } else { out[i] = 0 } }
+  for i in 0..4 {
+    if a[i] == b[i] { out[i] = 0xffffffff } else { out[i] = 0 }
+  }
   return out
 }
 
 pub fn cmp_lt_i32x4(a, b: i32x4) u32x4 {
   out: u32x4
-  for i in 0..4 { if a[i] < b[i] { out[i] = 0xffffffff } else { out[i] = 0 } }
+  for i in 0..4 {
+    if a[i] < b[i] { out[i] = 0xffffffff } else { out[i] = 0 }
+  }
   return out
 }
 
 pub fn cmp_gt_i32x4(a, b: i32x4) u32x4 {
   out: u32x4
-  for i in 0..4 { if a[i] > b[i] { out[i] = 0xffffffff } else { out[i] = 0 } }
+  for i in 0..4 {
+    if a[i] > b[i] { out[i] = 0xffffffff } else { out[i] = 0 }
+  }
   return out
 }
 
 pub fn cmp_eq_f32x4(a, b: f32x4) u32x4 {
   out: u32x4
-  for i in 0..4 { if a[i] == b[i] { out[i] = 0xffffffff } else { out[i] = 0 } }
+  for i in 0..4 {
+    if a[i] == b[i] { out[i] = 0xffffffff } else { out[i] = 0 }
+  }
   return out
 }
 
 pub fn cmp_lt_f32x4(a, b: f32x4) u32x4 {
   out: u32x4
-  for i in 0..4 { if a[i] < b[i] { out[i] = 0xffffffff } else { out[i] = 0 } }
+  for i in 0..4 {
+    if a[i] < b[i] { out[i] = 0xffffffff } else { out[i] = 0 }
+  }
   return out
 }
 
 pub fn cmp_le_f32x4(a, b: f32x4) u32x4 {
   out: u32x4
-  for i in 0..4 { if a[i] <= b[i] { out[i] = 0xffffffff } else { out[i] = 0 } }
+  for i in 0..4 {
+    if a[i] <= b[i] { out[i] = 0xffffffff } else { out[i] = 0 }
+  }
   return out
 }
 
 pub fn cmp_gt_f32x4(a, b: f32x4) u32x4 {
   out: u32x4
-  for i in 0..4 { if a[i] > b[i] { out[i] = 0xffffffff } else { out[i] = 0 } }
+  for i in 0..4 {
+    if a[i] > b[i] { out[i] = 0xffffffff } else { out[i] = 0 }
+  }
   return out
 }
 
 pub fn cmp_lt_f32x8(a, b: f32x8) u32x8 {
   out: u32x8
-  for i in 0..8 { if a[i] < b[i] { out[i] = 0xffffffff } else { out[i] = 0 } }
+  for i in 0..8 {
+    if a[i] < b[i] { out[i] = 0xffffffff } else { out[i] = 0 }
+  }
   return out
 }
 
 pub fn cmp_gt_f32x8(a, b: f32x8) u32x8 {
   out: u32x8
-  for i in 0..8 { if a[i] > b[i] { out[i] = 0xffffffff } else { out[i] = 0 } }
+  for i in 0..8 {
+    if a[i] > b[i] { out[i] = 0xffffffff } else { out[i] = 0 }
+  }
   return out
 }
 
@@ -933,25 +977,33 @@ pub fn select_u32x4(mask, a, b: u32x4) u32x4 {
 
 pub fn select_i32x4(mask: u32x4, a, b: i32x4) i32x4 {
   out: i32x4
-  for i in 0..4 { if (mask[i] & 0x80000000) != 0 { out[i] = a[i] } else { out[i] = b[i] } }
+  for i in 0..4 {
+    if (mask[i] & 0x80000000) != 0 { out[i] = a[i] } else { out[i] = b[i] }
+  }
   return out
 }
 
 pub fn select_f32x4(mask: u32x4, a, b: f32x4) f32x4 {
   out: f32x4
-  for i in 0..4 { if (mask[i] & 0x80000000) != 0 { out[i] = a[i] } else { out[i] = b[i] } }
+  for i in 0..4 {
+    if (mask[i] & 0x80000000) != 0 { out[i] = a[i] } else { out[i] = b[i] }
+  }
   return out
 }
 
 pub fn select_f64x2(mask: u64x2, a, b: f64x2) f64x2 {
   out: f64x2
-  for i in 0..2 { if (mask[i] & 0x8000000000000000) != 0 { out[i] = a[i] } else { out[i] = b[i] } }
+  for i in 0..2 {
+    if (mask[i] & 0x8000000000000000) != 0 { out[i] = a[i] } else { out[i] = b[i] }
+  }
   return out
 }
 
 pub fn select_f32x8(mask: u32x8, a, b: f32x8) f32x8 {
   out: f32x8
-  for i in 0..8 { if (mask[i] & 0x80000000) != 0 { out[i] = a[i] } else { out[i] = b[i] } }
+  for i in 0..8 {
+    if (mask[i] & 0x80000000) != 0 { out[i] = a[i] } else { out[i] = b[i] }
+  }
   return out
 }
 
@@ -996,37 +1048,49 @@ pub fn shuffle_i32x4(a, b: i32x4, i0, i1, i2, i3: u8) i32x4 {
 // Horizontal min/max reductions.
 pub fn hmin_f32x4(v: f32x4) f32 {
   m := v[0]
-  for i in 1..4 { if v[i] < m { m = v[i] } }
+  for i in 1..4 {
+    if v[i] < m { m = v[i] }
+  }
   return m
 }
 
 pub fn hmax_f32x4(v: f32x4) f32 {
   m := v[0]
-  for i in 1..4 { if v[i] > m { m = v[i] } }
+  for i in 1..4 {
+    if v[i] > m { m = v[i] }
+  }
   return m
 }
 
 pub fn hmin_f32x8(v: f32x8) f32 {
   m := v[0]
-  for i in 1..8 { if v[i] < m { m = v[i] } }
+  for i in 1..8 {
+    if v[i] < m { m = v[i] }
+  }
   return m
 }
 
 pub fn hmax_f32x8(v: f32x8) f32 {
   m := v[0]
-  for i in 1..8 { if v[i] > m { m = v[i] } }
+  for i in 1..8 {
+    if v[i] > m { m = v[i] }
+  }
   return m
 }
 
 pub fn hmin_i32x4(v: i32x4) i32 {
   m := v[0]
-  for i in 1..4 { if v[i] < m { m = v[i] } }
+  for i in 1..4 {
+    if v[i] < m { m = v[i] }
+  }
   return m
 }
 
 pub fn hmax_i32x4(v: i32x4) i32 {
   m := v[0]
-  for i in 1..4 { if v[i] > m { m = v[i] } }
+  for i in 1..4 {
+    if v[i] > m { m = v[i] }
+  }
   return m
 }
 
