@@ -1,0 +1,88 @@
+Chapter 14: Layout, SIMD and work-stealing fibers
+
+Hardware registers, packet headers, vectorized math and cooperative concurrency in one program.
+
+# The ideas
+- `align(N)` pins a struct, union, global or function to a power-of-two byte boundary (such as a 64-byte cache line)
+- `union` lays out fields at offset 0 with no tag; `packed struct` supports explicit LSB-first bitfields (`field: T : W`)
+- `i128`, `u128`, `f16` and fixed-width SIMD vectors (`u8x16` through `f64x4`) are primitive value types lowered to SSE2/AVX2, NEON or Wasm SIMD128
+- `core/simd` provides lane comparisons, masks, blends, shuffles, FMA, square root and horizontal reductions
+- `thread_local` globals give each OS thread its own storage, and `fiber.WorkPool` schedules stackful fibers across OS threads with per-worker lock-free Chase-Lev work-stealing deques
+
+```dyn
+use "core/simd"
+use "core/sync/atomic"
+use "heap/mem"
+use "std/console"
+use "std/fiber"
+use "std/process"
+
+packed struct PacketHeader {
+  version: u8 : 4,
+  flags: u8 : 4,
+  length: u16,
+}
+
+union FloatBits {
+  f: f32,
+  bits: u32,
+}
+
+align(64) struct Counter {
+  total: atomic.AtomicU64,
+}
+
+thread_local worker_hits: u64
+
+struct Job {
+  counter: *Counter,
+  a: f32x4,
+  b: f32x4,
+}
+
+fn run_job(job: *Job) {
+  worker_hits += 1
+  fiber.pool_yield()
+  acc := simd.dot_f32x4(job.a, job.b)
+  _ = atomic.fetch_add_u64(&job.counter.total, #cast(u64, acc), atomic.Relaxed)
+}
+
+fn main() {
+  program := process.start()
+
+  hdr := PacketHeader{ version: 2, flags: 5, length: 64 }
+  fb := FloatBits{ f: 1.5 }
+  v := simd.fma_f32x4([1.0, 2.0, 3.0, 4.0], #cast(f32x4, 2.0), [1.0, 1.0, 1.0, 1.0])
+  clipped := simd.clamp_f32x4(v, [0.0, 0.0, 0.0, 0.0], [8.0, 8.0, 8.0, 8.0])
+
+  pool := fiber.pool_start(program.arena, 2, 32 * mem.KiB) catch {
+    #panic("cannot start fiber pool")
+  }
+  defer fiber.pool_shutdown(pool)
+
+  counter: Counter
+  jobs: [4]Job
+  for i in 0..4 {
+    jobs[i] = Job{ counter: &counter, a: [1.0, 2.0, 3.0, 4.0], b: [1.0, 1.0, 1.0, 1.0] }
+    fiber.pool_submit<Job>(pool, run_job, &jobs[i]) catch {
+      #panic("cannot submit job")
+    }
+  }
+  fiber.pool_wait_idle(pool)
+
+  console.println(
+    "hdr={} bits=0x{:x} max={} pool={}",
+    hdr.version,
+    fb.bits,
+    simd.hmax_f32x4(clipped),
+    atomic.load_u64(&counter.total, atomic.Acquire),
+  )
+}
+```
+
+# Read the code
+`PacketHeader` packs two 4-bit fields into one byte next to `u16`, `FloatBits` reinterprets a 32-bit float as `u32` without a tag, and `Counter` sits on its own 64-byte cache line. Inside `run_job`, ordinary straight-line code yields with `fiber.pool_yield()` and runs vectorized dot products without async/await coloring.
+
+# Try it
+- Add a 256-bit `f32x8` dot product with `simd.dot_f32x8` and compile with `--release --cpu native`.
+- Increase the worker count to 4 and check `fiber.pool_steals(pool)` when fibers submit child jobs from inside a worker.

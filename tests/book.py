@@ -164,7 +164,7 @@ def check_site(site, report):
     return problems
 
 
-assert len(CHAPTERS) == 13, [path.name for path in CHAPTERS]
+assert len(CHAPTERS) == 14, [path.name for path in CHAPTERS]
 titles = [path.read_text().splitlines()[0] for path in CHAPTERS]
 for index, title in enumerate(titles, 1):
     assert re.fullmatch(rf'Chapter {index:02}: \S.*', title), title

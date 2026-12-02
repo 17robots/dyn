@@ -612,6 +612,10 @@ needs an operating system.
 - `fn sign_hash(output: []u8, digest: []const u8, private_key: []const u8) !`: RFC6979 deterministic ECDSA.
 - `fn sign(output: []u8, message: []const u8, private_key: []const u8) !`
 
+## core/crypto/p384
+
+- `fn verify(public_key: []const u8, digest: []const u8, signature: []const u8) bool`: Verifies an ECDSA-P384 signature over a 48-byte SHA-384 digest.
+
 ## core/crypto/password
 
 - `struct Argon2Parameters { // Memory in KiB blocks, at least 8 per lane. memory: u32, iterations: u32, parallelism: u32, }`
@@ -1369,10 +1373,70 @@ needs an operating system.
 - `fn fma_f64x2(a, b, c: f64x2) f64x2`
 - `fn fma_f32x8(a, b, c: f32x8) f32x8`
 - `fn fma_f64x4(a, b, c: f64x4) f64x4`
+- `fn sqrt_f32x4(v: f32x4) f32x4`
+- `fn sqrt_f64x2(v: f64x2) f64x2`
+- `fn sqrt_f32x8(v: f32x8) f32x8`
+- `fn sqrt_f64x4(v: f64x4) f64x4`
+- `fn abs_f32x4(v: f32x4) f32x4`
+- `fn abs_f64x2(v: f64x2) f64x2`
+- `fn abs_f32x8(v: f32x8) f32x8`
+- `fn abs_f64x4(v: f64x4) f64x4`
+- `fn abs_i32x4(v: i32x4) i32x4`
+- `fn load_i32x4(source: []const i32) i32x4`
+- `fn store_i32x4(destination: []i32, value: i32x4)`
+- `fn load_u32x8(source: []const u32) u32x8`
+- `fn store_u32x8(destination: []u32, value: u32x8)`
+- `fn load_i32x8(source: []const i32) i32x8`
+- `fn store_i32x8(destination: []i32, value: i32x8)`
 - `fn min_f32x4(a, b: f32x4) f32x4`
 - `fn max_f32x4(a, b: f32x4) f32x4`
+- `fn min_f64x2(a, b: f64x2) f64x2`
+- `fn max_f64x2(a, b: f64x2) f64x2`
+- `fn min_f32x8(a, b: f32x8) f32x8`
+- `fn max_f32x8(a, b: f32x8) f32x8`
+- `fn min_f64x4(a, b: f64x4) f64x4`
+- `fn max_f64x4(a, b: f64x4) f64x4`
 - `fn min_i32x4(a, b: i32x4) i32x4`
 - `fn max_i32x4(a, b: i32x4) i32x4`
+- `fn min_u32x4(a, b: u32x4) u32x4`
+- `fn max_u32x4(a, b: u32x4) u32x4`
+- `fn clamp_f32x4(v, lo, hi: f32x4) f32x4`
+- `fn clamp_f32x8(v, lo, hi: f32x8) f32x8`
+- `fn clamp_i32x4(v, lo, hi: i32x4) i32x4`
+- `fn cmp_eq_u8x16(a, b: u8x16) u8x16`: Per-lane comparisons returning all-1s (0xff / 0xffffffff) for true, 0 for false.
+- `fn cmp_eq_i32x4(a, b: i32x4) u32x4`
+- `fn cmp_lt_i32x4(a, b: i32x4) u32x4`
+- `fn cmp_gt_i32x4(a, b: i32x4) u32x4`
+- `fn cmp_eq_f32x4(a, b: f32x4) u32x4`
+- `fn cmp_lt_f32x4(a, b: f32x4) u32x4`
+- `fn cmp_le_f32x4(a, b: f32x4) u32x4`
+- `fn cmp_gt_f32x4(a, b: f32x4) u32x4`
+- `fn cmp_lt_f32x8(a, b: f32x8) u32x8`
+- `fn cmp_gt_f32x8(a, b: f32x8) u32x8`
+- `fn movemask_u8x16(mask: u8x16) u16`: Mask extraction & boolean reductions (high bit per lane).
+- `fn movemask_u32x4(mask: u32x4) u8`
+- `fn movemask_u32x8(mask: u32x8) u8`
+- `fn any_u8x16(mask: u8x16) bool`
+- `fn all_u8x16(mask: u8x16) bool`
+- `fn any_u32x4(mask: u32x4) bool`
+- `fn all_u32x4(mask: u32x4) bool`
+- `fn select_u8x16(mask, a, b: u8x16) u8x16`: Lane-wise select / blend (picks lane from a where mask high bit is set, else b).
+- `fn select_u32x4(mask, a, b: u32x4) u32x4`
+- `fn select_i32x4(mask: u32x4, a, b: i32x4) i32x4`
+- `fn select_f32x4(mask: u32x4, a, b: f32x4) f32x4`
+- `fn select_f64x2(mask: u64x2, a, b: f64x2) f64x2`
+- `fn select_f32x8(mask: u32x8, a, b: f32x8) f32x8`
+- `fn shuffle_u8x16(table, idx: u8x16) u8x16`: Byte table shuffle (PSHUFB / NEON TBL semantics: high bit set -> 0, else table[idx & 15]).
+- `fn swizzle_f32x4(a: f32x4, i0, i1, i2, i3: u8) f32x4`
+- `fn shuffle_f32x4(a, b: f32x4, i0, i1, i2, i3: u8) f32x4`
+- `fn swizzle_i32x4(a: i32x4, i0, i1, i2, i3: u8) i32x4`
+- `fn shuffle_i32x4(a, b: i32x4, i0, i1, i2, i3: u8) i32x4`
+- `fn hmin_f32x4(v: f32x4) f32`: Horizontal min/max reductions.
+- `fn hmax_f32x4(v: f32x4) f32`
+- `fn hmin_f32x8(v: f32x8) f32`
+- `fn hmax_f32x8(v: f32x8) f32`
+- `fn hmin_i32x4(v: i32x4) i32`
+- `fn hmax_i32x4(v: i32x4) i32`
 
 ## core/slice
 
@@ -2517,6 +2581,20 @@ needs an operating system.
 - `fn pool_acquire(pool: *Pool, arena: *mem.Arena) *PooledConn!io.IoErr`
 - `fn pool_release(slot: *PooledConn)`
 - `fn pool_close(pool: *Pool)`
+- `struct PreparedStmt { name: []const u8, sql: []const u8, }`
+- `fn prepare(c: *Client, arena: *mem.Arena, name: []const u8, sql: []const u8) PreparedStmt!io.IoErr`: Sends Parse ('P') + Sync ('S') to prepare a named statement on the server.
+- `fn exec_prepared( c: *Client, arena: *mem.Arena, stmt: *const PreparedStmt, params: []const []const u8, binary_results: bool, ) QueryResult!io.IoErr`: Executes a prepared statement via Bind ('B') + Describe ('D','P') + Execute ('E') + Sync ('S').
+- `fn close_prepared(c: *Client, arena: *mem.Arena, stmt: *const PreparedStmt) !io.IoErr`: Closes a prepared statement via Close ('C','S',name) + Sync ('S').
+- `fn begin(c: *Client, arena: *mem.Arena) QueryResult!io.IoErr`
+- `fn commit(c: *Client, arena: *mem.Arena) QueryResult!io.IoErr`
+- `fn rollback(c: *Client, arena: *mem.Arena) QueryResult!io.IoErr`
+- `fn savepoint(c: *Client, arena: *mem.Arena, name: []const u8) QueryResult!io.IoErr`
+- `fn rollback_to(c: *Client, arena: *mem.Arena, name: []const u8) QueryResult!io.IoErr`
+- `fn release_savepoint(c: *Client, arena: *mem.Arena, name: []const u8) QueryResult!io.IoErr`
+- `fn copy_in_start(c: *Client, arena: *mem.Arena, sql: []const u8) !io.IoErr`: Starts a COPY ...
+- `fn copy_in_data(c: *Client, data: []const u8) !io.IoErr`: Sends one CopyData ('d') chunk during an active COPY IN operation.
+- `fn copy_in_end(c: *Client, arena: *mem.Arena) QueryResult!io.IoErr`: Finishes a COPY IN operation with CopyDone ('c') and returns the completion result.
+- `fn copy_out(c: *Client, arena: *mem.Arena, sql: []const u8) []const []const u8!io.IoErr`: Executes a COPY ...
 
 ## std/db/redis
 
@@ -2540,6 +2618,17 @@ needs an operating system.
 - `fn pipeline_init(arena: *mem.Arena) Pipeline`
 - `fn pipeline_push(p: *Pipeline, arena: *mem.Arena, args: []const []const u8)`
 - `fn pipeline_exec(c: *Client, p: *Pipeline, arena: *mem.Arena) []Value!io.IoErr`: Flushes all queued pipeline commands in one write and reads every reply in order.
+- `struct PubSubMessage { kind: []const u8, channel: []const u8, pattern: []const u8, payload: []const u8, count: i64, }`
+- `fn publish(c: *Client, arena: *mem.Arena, channel: []const u8, msg: []const u8) i64!io.IoErr`
+- `fn subscribe(c: *Client, arena: *mem.Arena, channel: []const u8) PubSubMessage!io.IoErr`
+- `fn psubscribe(c: *Client, arena: *mem.Arena, pattern: []const u8) PubSubMessage!io.IoErr`
+- `fn unsubscribe(c: *Client, arena: *mem.Arena, channel: []const u8) PubSubMessage!io.IoErr`
+- `fn next_message(c: *Client, arena: *mem.Arena) PubSubMessage!io.IoErr`
+- `fn xadd( c: *Client, arena: *mem.Arena, stream: []const u8, id: []const u8, fields: []const []const u8, ) []const u8!io.IoErr`: Appends an entry to a Redis stream.
+- `fn xlen(c: *Client, arena: *mem.Arena, stream: []const u8) i64!io.IoErr`
+- `fn xrange(c: *Client, arena: *mem.Arena, stream: []const u8, start: []const u8, end: []const u8) Value!io.IoErr`
+- `fn xread(c: *Client, arena: *mem.Arena, stream: []const u8, last_id: []const u8) Value!io.IoErr`
+- `fn xack(c: *Client, arena: *mem.Arena, stream: []const u8, group: []const u8, id: []const u8) i64!io.IoErr`
 
 ## std/dynlib
 
@@ -2596,6 +2685,14 @@ needs an operating system.
 - `fn run_isolated<C>(arena: *mem.Arena, stack_size: usize, work: fn(*C), context: *C) !FiberErr`: Runs work(context) on a new isolated fiber until it finishes, resuming it each time it yields.
 - `const StackGuard: usize = os.StackGuard`: Bytes of no access below every stack: 64 KiB covers 64 KiB pages.
 - `const StackGuard: usize = 65536`: Bytes of no access below every stack: four 16 KiB pages.
+- `nocopy struct WorkPool { workers: [POOL_MAX_WORKERS]WorkerSlot, worker_count: usize, stack_size: usize, arena: *mem.Arena, alloc_mu: sync.Mutex, free_list: *Fiber, global_mu: sync.Mutex, wake_cond: sync.Condition, idle_cond: sync.Condition, global_q: [GLOBAL_Q_CAP]*Fiber, global_head: usize, global_count: usize, pending: atomic.AtomicUsize, steals: atomic.AtomicUsize, completed: atomic.AtomicUsize, stopping: atomic.AtomicU32, }`
+- `fn pool_start(arena: *mem.Arena, worker_count: usize, stack_size: usize) *WorkPool!FiberErr`: Starts a multi-threaded work-stealing fiber pool with `worker_count` OS threads (clamped to 1..POOL_MAX_WORKERS).
+- `fn pool_submit<C>(pool: *WorkPool, work: fn(*C), context: *C) !FiberErr`: Submits a fiber task to the work-stealing pool.
+- `fn pool_yield()`: Yields the running pool fiber back to the work-stealing scheduler.
+- `fn pool_wait_idle(pool: *WorkPool)`: Blocks until all submitted fibers have completed.
+- `fn pool_steals(pool: *const WorkPool) usize`: Returns the number of cross-thread work steals performed by the pool.
+- `fn pool_completed(pool: *const WorkPool) usize`: Returns the total number of fibers completed by the pool.
+- `fn pool_shutdown(pool: *WorkPool)`: Waits for all pending work to finish, stops all worker threads, and joins them.
 
 ## std/font/system
 
@@ -3095,6 +3192,7 @@ needs an operating system.
 - `const SIG_RSA_PKCS1_SHA256: u16 = 0x0401`
 - `const SIG_ECDSA_SECP256R1_SHA256: u16 = 0x0403`
 - `const SIG_RSA_PKCS1_SHA384: u16 = 0x0501`
+- `const SIG_ECDSA_SECP384R1_SHA384: u16 = 0x0503`
 - `const SIG_RSA_PKCS1_SHA512: u16 = 0x0601`
 - `const SIG_RSA_PSS_RSAE_SHA256: u16 = 0x0804`
 - `const SIG_RSA_PSS_RSAE_SHA384: u16 = 0x0805`
@@ -3102,12 +3200,15 @@ needs an operating system.
 - `const SIG_ED25519: u16 = 0x0807`
 - `struct ClientConfig { hostname: []const u8, alpn: []const u8, cipher_suite: u16, anchors: []const []const u8, now_unix: i64, insecure_skip_verify: bool, }`
 - `struct ServerConfig { certificate_der: []const u8, signature_scheme: u16, private_key: []const u8, public_key: []const u8, cipher_suite: u16, alpn: []const u8, }`
-- `struct Session { input: io.Reader, output: io.Writer, cipher_suite: u16, read_keys: TrafficKeys, write_keys: TrafficKeys, client_app_secret: [48]u8, server_app_secret: [48]u8, read_buf: [MAX_RECORD + 32]u8, work_buf: [MAX_RECORD + 32]u8, scratch_buf: [MAX_RECORD + 32]u8, read_pos: usize, read_len: usize, closed: bool, }`
+- `struct SessionTicket { lifetime: u32, age_add: u32, nonce: [64]u8, nonce_len: usize, ticket: [1024]u8, ticket_len: usize, valid: bool, }`
+- `struct Session { input: io.Reader, output: io.Writer, cipher_suite: u16, is_server: bool, key_updates: u32, ticket: SessionTicket, read_keys: TrafficKeys, write_keys: TrafficKeys, client_app_secret: [48]u8, server_app_secret: [48]u8, read_buf: [MAX_RECORD + 32]u8, work_buf: [MAX_RECORD + 32]u8, scratch_buf: [MAX_RECORD + 32]u8, read_pos: usize, read_len: usize, closed: bool, }`
 - `fn hkdf_expand_label(out: []u8, secret: []const u8, label: []const u8, context: []const u8) !io.IoErr`
 - `fn derive_secret(out: []u8, secret: []const u8, label: []const u8, transcript_hash: []const u8) !io.IoErr`
 - `fn client_handshake(arena: *mem.Arena, input: io.Reader, output: io.Writer, config: ClientConfig) *Session!io.IoErr`
 - `fn server_handshake(arena: *mem.Arena, input: io.Reader, output: io.Writer, config: ServerConfig) *Session!io.IoErr`
 - `fn write(session: *Session, data: []const u8) usize!io.IoErr`
+- `fn update_keys(session: *Session, request_peer_update: bool) !io.IoErr`: Initiates a TLS 1.3 KeyUpdate (RFC 8446 §4.6.3), ratcheting write traffic keys.
+- `fn last_ticket(session: *const Session) SessionTicket`
 - `fn read(session: *Session, dst: []u8) usize!io.IoErr`
 - `fn close_notify(session: *Session) !io.IoErr`
 - `fn reader(session: *Session) io.Reader`
