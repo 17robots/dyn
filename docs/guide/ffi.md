@@ -122,16 +122,17 @@ dyn-bind api.h -o bindings.dyn --report bindings.json \
   --verify-layout x86_64-linux --cc cc --dyn build/dyn-release --run-layout
 ```
 
-The JSON report lists known omissions with kind, name, reason and source line.
-It explicitly describes the text frontend's incomplete parsing scope: includes,
-conditionals, attributes and arbitrary declarators require review. It is not a
-complete inventory of every C declaration. Ordinary UTF-8 source string literals
+The JSON report lists any omitted declarations with kind, name, reason and source line.
+`tools/dyn-bind.py` includes a pure-Python C11 preprocessor (`#include`, `-I`, `-D`,
+object and function-like `#define` macros with `#` stringification and `##` token pasting,
+`#ifdef`/`#ifndef`/`#if`/`#elif`/`#else`/`#endif`, `#pragma once`/`pack`) and recursive-descent
+C11 parser translating `struct`, `packed`, `align(N)`, bitfields, `union`, `enum` expressions,
+`typedef`, function pointers, and `__int128`/`_Float16`. Ordinary UTF-8 source string literals
 are translated byte-for-byte, including C octal/hex/simple escapes; wide/universal
 escapes and out-of-byte-range escapes are reported instead of guessed. Comment
 markers inside literals remain data. Nested pointer `const` stays on its original
 level. Empty `()` C declarations and callback types are treated as non-prototypes
-under the C11 baseline and omitted; write `(void)` for a no-argument prototype. Use a preprocessed, reviewed small
-header surface or write an adapter for complex system headers.
+under the C11 baseline and omitted; write `(void)` for a no-argument prototype.
 
 Layout verification compiles C `sizeof`, `_Alignof`, and `offsetof` oracle functions
 from the actual header, links them against the generated Dyn records, and compares

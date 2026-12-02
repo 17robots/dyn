@@ -46,6 +46,8 @@ static void ssa32_parameters(Ssa *s) {
   int32_t values[512];
   for (unsigned i = 0; i < total; ++i)
     values[i] = ssa_emit(s, SO_PARAM, ssa_class(parts[i].leaf), -1, -1, -1, i, parts[i].leaf);
+  ssa_align_locals(s);
+  if (s->unsupported || s->failed) return;
   bool sret = abi_memory(s->ctx, s->ir, s->f->return_type);
   unsigned at = sret ? 1 : 0, gp = at, fp = 0;
   if (sret) {
@@ -59,7 +61,7 @@ static void ssa32_parameters(Ssa *s) {
     if (!ssa_local_index(s, p->local_id, &local) ||
         !abi_assign(s->ctx, s->ir, p->type, &gp, &fp, assigned, &count, 512, &indirect)) { SSA_GIVE_UP(s); return; }
     if (aggregate(s->ir, p->type)) {
-      int32_t address = ssa_frame(s, s->local_offset[local]);
+      int32_t address = ssa_local_address(s, local);
       if (indirect) {
         uint32_t size, alignment;
         if (!layout(s->ir, p->type, &size, &alignment, 0)) { SSA_GIVE_UP(s); return; }

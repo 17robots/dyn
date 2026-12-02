@@ -47,8 +47,10 @@ for name, target in [('windows','x86_64-windows'), ('macos','aarch64-macos'), ('
         for label, fixture in fixtures:
             run([DYN,'build',ROOT/'tests'/fixture,'--no-check-overflow','--target',target,'--no-cache','--quiet',
                  '--output',destination/(label+suffix), *(['--release'] if mode == 'release' else [])])
-        # macOS debug builds keep <output>.dynnative.o for the debugger; it is not a probe.
-        for kept in destination.glob('*.dynnative.o'): kept.unlink()
+        # macOS debug builds keep <output>.dynnative.o and Windows debug builds
+        # emit <output>.pdb for the debugger; neither is a runnable probe.
+        for pattern in ('*.dynnative.o', '*.pdb'):
+            for kept in destination.glob(pattern): kept.unlink()
         for artifact in sorted(destination.iterdir()):
             rows.append({'path':str(artifact.relative_to(OUT)), 'mode':mode,
                          'sha256':hashlib.sha256(artifact.read_bytes()).hexdigest()})

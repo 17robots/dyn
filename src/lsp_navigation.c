@@ -1481,17 +1481,27 @@ static void lsp_struct_hover(LspSemantic *semantic, uint32_t index, char *out,
                                     (semantic->source.text + s->name.start_byte))
                          : s->name.end_byte - s->name.start_byte;
   lsp_unmangle_name(sname, sname_len, &sname, &sname_len);
-  APPEND_STRUCT("%s%sstruct %.*s {", s->is_public ? "pub " : "",
-                s->packed ? "packed " : "", (int)sname_len, sname);
+  char align_buf[32] = {0};
+  if (s->explicit_align)
+    snprintf(align_buf, sizeof(align_buf), "align(%llu) ", (unsigned long long)s->explicit_align);
+  APPEND_STRUCT("%s%s%s%s%s %.*s {", s->is_public ? "pub " : "", align_buf,
+                s->nocopy ? "nocopy " : "", s->packed ? "packed " : "",
+                s->is_union ? "union" : "struct", (int)sname_len, sname);
   uint32_t shown = s->field_count < 8 ? s->field_count : 8;
   for (uint32_t i = 0; i < shown; ++i) {
     DynAstField *field = &a->fields[s->field_start + i];
     char type[128];
     if (!lsp_field_source_type(semantic, field, type, sizeof(type)))
       lsp_type_format(semantic, field->type, type, sizeof(type));
-    APPEND_STRUCT("\n  %.*s: %s",
-                  (int)(field->name.end_byte - field->name.start_byte),
-                  semantic->source.text + field->name.start_byte, type);
+    if (field->bit_width)
+      APPEND_STRUCT("\n  %.*s: %s : %u",
+                    (int)(field->name.end_byte - field->name.start_byte),
+                    semantic->source.text + field->name.start_byte, type,
+                    (unsigned)field->bit_width);
+    else
+      APPEND_STRUCT("\n  %.*s: %s",
+                    (int)(field->name.end_byte - field->name.start_byte),
+                    semantic->source.text + field->name.start_byte, type);
   }
   if (shown < s->field_count)
     APPEND_STRUCT("\n  ... %u more", s->field_count - shown);
@@ -1555,8 +1565,13 @@ static void lsp_global_hover(LspSemantic *semantic, uint32_t index, char *out,
   const char *gname = semantic->source.text + global->name.start_byte;
   size_t gname_len = global->name.end_byte - global->name.start_byte;
   lsp_unmangle_name(gname, gname_len, &gname, &gname_len);
-  snprintf(out, capacity, "%s%s %.*s: %s", global->is_public ? "pub " : "",
-           global->is_const ? "const" : "global", (int)gname_len, gname, type);
+  char align_buf[32] = {0};
+  if (global->explicit_align)
+    snprintf(align_buf, sizeof(align_buf), "align(%u) ", global->explicit_align);
+  snprintf(out, capacity, "%s%s%s %.*s: %s", global->is_public ? "pub " : "",
+           align_buf,
+           global->is_const ? "const" : global->is_thread_local ? "thread_local" : "global",
+           (int)gname_len, gname, type);
 }
 
 bool lsp_typed_symbol(LspSemantic *semantic, uint32_t offset, char *hover,

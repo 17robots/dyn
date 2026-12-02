@@ -123,12 +123,14 @@ overflow: check `fmt.overflowed(&buffer)` once, or let `finish` fail.
 - `arena := mem.arena_alloc(0)` then `defer mem.arena_release(arena)`.
   Fixed storage: `mem.arena_from_buffer(storage[..])`.
 - `mem.push<T>(arena)`, `mem.push_value(arena, value)`,
-  `mem.push_array<T>(arena, n)` (zeroed), `mem.push_bytes(arena, n)` (uninitialized).
+  `mem.push_array<T>(arena, n)` (zeroed), `mem.push_bytes(arena, n)` (uninitialized);
+  use `mem.try_push*` for fallible allocation (`T!mem.MemErr`).
 - Temporary work: `mark := mem.arena_mark(arena)`,
   `defer mem.arena_rewind(arena, mark)`. Per loop or request:
-  `mem.arena_reset(arena)`.
-- Running out panics. Functions that allocate take the arena first:
-  `fs.read_all(arena, path, maximum)`.
+  `mem.arena_reset(arena)`. `dyn vet` warns on stale arena views across straight-line
+  code, branches, and loops.
+- `mem.push*` panics on out-of-memory; `mem.try_push*` returns an error. Functions
+  that allocate take the arena first: `fs.read_all(arena, path, maximum)`.
 - Growing lists: `heap/container/array`; bytes/strings: `strings.Builder` (`heap/strings`).
 
 ## Where things are

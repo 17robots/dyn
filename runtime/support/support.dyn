@@ -3,7 +3,7 @@ use atomic "core/sync/atomic"
 // No std imports, allocations, defer, or tracing may be introduced here.
 // A thread's slot: trace holds the frames of its panic (see trace_walk).
 struct UnwindSlot {
-  tid: u64, trace_total: u64, trace: [trace_frames]usize
+  tid: u64, trace_total: u64, panic_hook: fn(*const u8, u64), trace: [trace_frames]usize
 }
 // Slots live in chunks obtained from the platform on first use, so programs
 // that never register a cleanup frame reserve nothing. Chunks are never
@@ -116,14 +116,28 @@ panic_hook: fn(*const u8, u64)
 pub fn dyn_set_panic_hook(hook: fn(*const u8, u64)) {
   panic_hook = hook
 }
-// Replaces the panic hook and returns the one it replaced. std/fiber uses it
-// to catch panics inside isolated fibers.
+// Replaces the calling thread's panic hook and returns the one it replaced.
+// std/fiber uses it to catch panics inside isolated fibers on any thread.
 pub fn dyn_swap_panic_hook(hook: fn(*const u8, u64)) fn(*const u8, u64) {
-  previous := panic_hook
-  panic_hook = hook
+  slot := unwind_slot(hook != nil)
+  if slot == nil {
+    previous := panic_hook
+    panic_hook = hook
+    return previous
+  }
+  previous := slot.panic_hook
+  slot.panic_hook = hook
   return previous
 }
 fn run_panic_hook(message: *const u8, length: u64) {
+  slot := unwind_slot(false)
+  if slot != nil {
+    thook := slot.panic_hook
+    if thook != nil {
+      slot.panic_hook = nil
+      thook(message, length)
+    }
+  }
   hook := panic_hook
   if hook != nil {
     panic_hook = nil

@@ -1,18 +1,287 @@
 #target(kernel: windows)
 use "std/net/socket"
-// Readiness uses WSAPoll. IOCP reports completion of submitted operations and
-// cannot replace readiness without a separate operation/buffer lifetime API.
+use win "std/os/windows"
+use "std/dynlib"
+use atomic "core/sync/atomic"
+
+// Windows readiness over IOCP (CreateIoCompletionPort + GetQueuedCompletionStatusEx
+// + AFD IOCTL_AFD_POLL), with automatic fallback to WSAPoll if AFD cannot be opened.
+
+const InvalidHandle: usize = #max(usize)
+const IoctlAfdPoll: u32 = 0x00012024
+const SioBaseHandle: u32 = 0x48000022
+const StatusPending: i32 = 0x00000103
+const FileSkipCompletionPortOnSuccess: u8 = 1
+
+const AfdPollReceive: u32 = 0x0001
+const AfdPollSend: u32 = 0x0004
+const AfdPollDisconnect: u32 = 0x0008
+const AfdPollAbort: u32 = 0x0010
+const AfdPollLocalClose: u32 = 0x0020
+const AfdPollAccept: u32 = 0x0080
+const AfdPollConnectFail: u32 = 0x0100
+
+struct OverlappedEntry {
+  key: usize,
+  overlapped: rawptr,
+  internal: usize,
+  transferred: u32,
+  pad: u32,
+}
+
+struct IoStatusBlock {
+  status: usize,
+  information: usize,
+}
+
+struct AfdPollHandleInfo {
+  handle: usize,
+  events: u32,
+  status: i32,
+}
+
+struct AfdPollInfo {
+  timeout: i64,
+  handle_count: u32,
+  exclusive: u32,
+  info: AfdPollHandleInfo,
+}
+
+struct UnicodeString {
+  length: u16,
+  max_length: u16,
+  pad: u32,
+  buffer: *const u16,
+}
+
+struct ObjectAttributes {
+  length: u32,
+  pad0: u32,
+  root: rawptr,
+  name: *const UnicodeString,
+  attributes: u32,
+  pad1: u32,
+  security_desc: rawptr,
+  security_qos: rawptr,
+}
+
+struct IocpApi {
+  create_iocp: fn(usize, usize, usize, u32) usize,
+  get_queued_ex: fn(usize, *OverlappedEntry, u32, *u32, u32, i32) i32,
+  post_queued: fn(usize, u32, usize, rawptr) i32,
+  cancel_io_ex: fn(usize, rawptr) i32,
+  nt_create_file: fn(*usize, u32, *const ObjectAttributes, *IoStatusBlock, rawptr, u32, u32, u32, u32, rawptr, u32) i32,
+  nt_device_io_control: fn(usize, usize, rawptr, rawptr, *IoStatusBlock, u32, rawptr, u32, rawptr, u32) i32,
+  wsa_ioctl: fn(usize, u32, rawptr, u32, rawptr, u32, *u32, rawptr, rawptr) i32,
+  ready: bool,
+}
+
+iocp_api_state: atomic.AtomicU32 = atomic.AtomicU32{}
+iocp_api: IocpApi = IocpApi{}
+
+fn load_iocp_api() *const IocpApi {
+  if atomic.load_u32(&iocp_api_state, atomic.SeqCst) != 2 {
+    if atomic.compare_exchange_u32(&iocp_api_state, 0, 1, atomic.SeqCst) {
+      k32 := dynlib.open("kernel32.dll", 0) catch nil
+      nt := dynlib.open("ntdll.dll", 0) catch nil
+      ws := dynlib.open("ws2_32.dll", 0) catch nil
+      if k32 != nil && nt != nil && ws != nil {
+        p_create := dynlib.symbol(k32, "CreateIoCompletionPort") catch nil
+        p_getex := dynlib.symbol(k32, "GetQueuedCompletionStatusEx") catch nil
+        p_post := dynlib.symbol(k32, "PostQueuedCompletionStatus") catch nil
+        p_cancel := dynlib.symbol(k32, "CancelIoEx") catch nil
+        p_ntcreate := dynlib.symbol(nt, "NtCreateFile") catch nil
+        p_ntioctl := dynlib.symbol(nt, "NtDeviceIoControlFile") catch nil
+        p_wsaioctl := dynlib.symbol(ws, "WSAIoctl") catch nil
+        if p_create != nil && p_getex != nil && p_post != nil && p_cancel != nil && p_ntcreate != nil && p_ntioctl != nil && p_wsaioctl != nil {
+          iocp_api.create_iocp = #cast(fn(usize, usize, usize, u32) usize, p_create)
+          iocp_api.get_queued_ex = #cast(fn(usize, *OverlappedEntry, u32, *u32, u32, i32) i32, p_getex)
+          iocp_api.post_queued = #cast(fn(usize, u32, usize, rawptr) i32, p_post)
+          iocp_api.cancel_io_ex = #cast(fn(usize, rawptr) i32, p_cancel)
+          iocp_api.nt_create_file = #cast(fn(*usize, u32, *const ObjectAttributes, *IoStatusBlock, rawptr, u32, u32, u32, u32, rawptr, u32) i32, p_ntcreate)
+          iocp_api.nt_device_io_control = #cast(fn(usize, usize, rawptr, rawptr, *IoStatusBlock, u32, rawptr, u32, rawptr, u32) i32, p_ntioctl)
+          iocp_api.wsa_ioctl = #cast(fn(usize, u32, rawptr, u32, rawptr, u32, *u32, rawptr, rawptr) i32, p_wsaioctl)
+          iocp_api.ready = true
+        }
+      }
+      atomic.store_u32(&iocp_api_state, 2, atomic.SeqCst)
+    } else {
+      for atomic.load_u32(&iocp_api_state, atomic.SeqCst) != 2 {}
+    }
+  }
+  return &iocp_api
+}
+
+fn open_afd_handle(api: *const IocpApi, iocp: usize) usize {
+  // \Device\Afd\Dyn
+  name_utf16: [15]u16 = [92, 68, 101, 118, 105, 99, 101, 92, 65, 102, 100, 92, 68, 121, 110]
+  ustr := UnicodeString{ length: 30, max_length: 30, buffer: &name_utf16[0] }
+  oa := ObjectAttributes{ length: #cast(u32, #sizeof(ObjectAttributes)), name: &ustr, attributes: 0x40 }
+  iosb := IoStatusBlock{}
+  afd: usize = 0
+  // SYNCHRONIZE | GENERIC_READ | GENERIC_WRITE; FILE_SHARE_READ | FILE_SHARE_WRITE; FILE_OPEN
+  status := api.nt_create_file(&afd, 0x00100000 | 0x80000000 | 0x40000000, &oa, &iosb, nil, 0, 3, 1, 0, nil, 0)
+  if status < 0 || afd == 0 { return 0 }
+  bound := api.create_iocp(afd, iocp, 0, 0)
+  if bound == 0 {
+    _ = win.close_handle_raw(#cast(rawptr, afd))
+    return 0
+  }
+  return afd
+}
+
+fn base_socket_handle(api: *const IocpApi, sock: usize) usize {
+  base: usize = sock
+  out_bytes: u32 = 0
+  if api.wsa_ioctl(sock, SioBaseHandle, nil, 0, &base, #cast(u32, #sizeof(usize)), &out_bytes, nil, nil) == 0 && base != 0 {
+    return base
+  }
+  return sock
+}
+
+fn interest_to_afd(events: u32) u32 {
+  mask: u32 = AfdPollAbort | AfdPollDisconnect | AfdPollConnectFail | AfdPollLocalClose
+  if (events & Readable) != 0 { mask |= AfdPollReceive | AfdPollAccept }
+  if (events & Writable) != 0 { mask |= AfdPollSend }
+  return mask
+}
+
+fn afd_to_events(afd_events: u32, interest: u32) u32 {
+  out: u32 = 0
+  if (afd_events & (AfdPollReceive | AfdPollAccept)) != 0 && (interest & Readable) != 0 { out |= Readable }
+  if (afd_events & AfdPollSend) != 0 && (interest & Writable) != 0 { out |= Writable }
+  if (afd_events & (AfdPollDisconnect | AfdPollLocalClose)) != 0 { out |= Hangup }
+  if (afd_events & (AfdPollAbort | AfdPollConnectFail)) != 0 { out |= Error }
+  return out
+}
+
+// Each Queue.native holds batch OverlappedEntry records (32 bytes each).
+const NativeEventSize: usize = 32
+
 fn native_open() isize!io.IoErr {
-  return 0
+  api := load_iocp_api()
+  if !api.ready { return 0 }
+  iocp := api.create_iocp(InvalidHandle, 0, 0, 1)
+  if iocp == 0 { return 0 }
+  return #cast(isize, iocp)
 }
-fn native_close(_handle: isize) {
+
+fn native_close(handle: isize) {
+  if handle != 0 {
+    _ = win.close_handle_raw(#cast(rawptr, #cast(usize, handle)))
+  }
 }
+
 fn native_control(_queue: *Queue, _index: usize, _entry: Entry) !io.IoErr {
 }
-// Windows builds its poll list per wait from the entries.
-const NativeEventSize: usize = 0
 
-fn native_wait(arena: *mem.Arena, queue: *Queue, timeout: i32) []Event!io.IoErr {
+fn wait_iocp_afd(arena: *mem.Arena, queue: *Queue, timeout: i32) []Event!io.IoErr {
+  api := load_iocp_api()
+  iocp := #cast(usize, queue.handle)
+  afd := open_afd_handle(api, iocp)
+  if afd == 0 { return try wait_wsapoll(arena, queue, timeout) }
+  defer _ = win.close_handle_raw(#cast(rawptr, afd))
+
+  count: usize = 0
+  for entry in queue.entries {
+    if entry.active { count += 1 }
+  }
+  if count == 0 {
+    if timeout > 0 { win.sleep_raw(#cast(u32, timeout)) }
+    empty: []Event
+    return empty
+  }
+
+  iosbs := mem.push_array<IoStatusBlock>(arena, count)
+  polls := mem.push_array<AfdPollInfo>(arena, count)
+  indices := mem.push_array<usize>(arena, count)
+  events := mem.push_array<Event>(arena, count)
+  ready_count: usize = 0
+  pending_count: usize = 0
+
+  at: usize = 0
+  for i in 0..queue.entries.len {
+    entry := queue.entries[i]
+    if !entry.active { continue }
+    slot := at
+    at += 1
+    indices[slot] = i
+    polls[slot] = AfdPollInfo{
+      timeout: #max(i64),
+      handle_count: 1,
+      exclusive: 0,
+      info: AfdPollHandleInfo{
+        handle: base_socket_handle(api, #cast(usize, entry.descriptor)),
+        events: interest_to_afd(entry.events),
+        status: 0,
+      },
+    }
+    status := api.nt_device_io_control(
+      afd,
+      0,
+      nil,
+      #cast(rawptr, slot + 1),
+      &iosbs[slot],
+      IoctlAfdPoll,
+      &polls[slot],
+      #cast(u32, #sizeof(AfdPollInfo)),
+      &polls[slot],
+      #cast(u32, #sizeof(AfdPollInfo)),
+    )
+    if status == 0 {
+      ev := afd_to_events(polls[slot].info.events, entry.events)
+      if ev != 0 {
+        events[ready_count] = Event{ descriptor: entry.descriptor, token: entry.token, events: ev }
+        ready_count += 1
+      }
+      pending_count += 1
+    } else if status == StatusPending {
+      pending_count += 1
+    } else {
+      return try wait_wsapoll(arena, queue, timeout)
+    }
+  }
+
+  wait_ms: u32 = 0
+  if ready_count == 0 {
+    if timeout < 0 { wait_ms = #max(u32) } else { wait_ms = #cast(u32, timeout) }
+  }
+  max_entries := #cast(u32, queue.batch)
+  if max_entries == 0 { max_entries = 1 }
+  removed: u32 = 0
+  out_buf := #cast(*OverlappedEntry, &queue.native[0])
+  ok := api.get_queued_ex(iocp, out_buf, max_entries, &removed, wait_ms, 0)
+  if ok != 0 {
+    completed := #slice(out_buf, #cast(usize, removed))
+    for item in completed {
+      tag := #cast(usize, item.overlapped)
+      if tag == 0 || tag > count { continue }
+      slot := tag - 1
+      idx := indices[slot]
+      entry := queue.entries[idx]
+      ev := afd_to_events(polls[slot].info.events, entry.events)
+      if ev == 0 { continue }
+      // Avoid duplicating entries already recorded on synchronous completion.
+      dup := false
+      for j in 0..ready_count {
+        if events[j].descriptor == entry.descriptor {
+          events[j].events |= ev
+          dup = true
+          break
+        }
+      }
+      if !dup && ready_count < events.len {
+        events[ready_count] = Event{ descriptor: entry.descriptor, token: entry.token, events: ev }
+        ready_count += 1
+      }
+    }
+  }
+  // Cancel any still-pending AFD poll IRPs before closing afd and unwinding arena.
+  _ = api.cancel_io_ex(afd, nil)
+  return events[..ready_count]
+}
+
+fn wait_wsapoll(arena: *mem.Arena, queue: *Queue, timeout: i32) []Event!io.IoErr {
   count: usize = 0
   for entry in queue.entries {
     if entry.active {
@@ -41,4 +310,9 @@ fn native_wait(arena: *mem.Arena, queue: *Queue, timeout: i32) []Event!io.IoErr 
     }
   }
   return events[..at]
+}
+
+fn native_wait(arena: *mem.Arena, queue: *Queue, timeout: i32) []Event!io.IoErr {
+  if queue.handle != 0 { return try wait_iocp_afd(arena, queue, timeout) }
+  return try wait_wsapoll(arena, queue, timeout)
 }

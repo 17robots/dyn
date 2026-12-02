@@ -16,8 +16,11 @@ enum {
   A_ADDI, A_ADDR, A_LOGR, A_LOGI, A_MOVW, A_DP2, A_DP3, A_MUL, A_MULH, A_BFM, A_SHIFTI, A_EXTEND, A_CSEL, A_CSET,
   A_B, A_BCOND, A_CBZ, A_TBZ, A_BR, A_RET0, A_LDST, A_LDSTREG, A_LDSTPRE, A_LDSTPOST, A_LDP, A_LDPPRE, A_LDPPOST,
   A_EXCL_LOAD, A_EXCL_STORE, A_ACQ, A_BARRIER, A_ISB, A_MRS, A_MSR, A_MSRI, A_FIXED, A_EXC, A_ADR, A_MOVR,
-  A_MOVSP, A_CMPI, A_CMPR, A_TSTR, A_NEG, A_MVN, A_MOVI, A_TSTI, A_SYS
+  A_MOVSP, A_CMPI, A_CMPR, A_TSTR, A_NEG, A_MVN, A_MOVI, A_TSTI, A_SYS,
+  A_SIMD3, A_SIMD2, A_SIMD3_FIXED, A_SIMD2_FIXED
 };
+/* A_SIMD extra flags: 1 = float (.4s/.2d), 2 = int no-.2d (mul). */
+enum { A64_ARR_16B = 1, A64_ARR_8H = 2, A64_ARR_4S = 3, A64_ARR_2D = 4, A64_ARR_1Q = 5, A64_ARR_1D = 6 };
 #define A64(m, p, a, fmt, op, mem, flow, w) {m, p, a, fmt, op, 0, mem, flow, 0, 0, w, false}
 #define A64X(m, p, a, fmt, op, ex, mem, flow, w) {m, p, a, fmt, op, ex, mem, flow, 0, 0, w, false}
 /* An entry that also writes fixed registers (a bit per register). */
@@ -198,6 +201,38 @@ static const AsmEntry a64_table[] = {
   A64("sevl", "", "", A_FIXED, 0xd50320bfu, 0, 0, 0),
   A64("adr", "Xa", "w-", A_ADR, 0x10000000u, 0, 0, 64),
   A64("adrp", "Xa", "w-", A_ADR, 0x90000000u, 0, 0, 64),
+  /* NEON 128-bit vector loads/stores, arithmetic, bitwise, and ARMv8 Crypto */
+  A64X("ldr", "Vm", "wr", A_LDST, 0x3dc00000u, 4, ASM_MEMORY_READ, 0, 128),
+  A64X("str", "Vm", "rr", A_LDST, 0x3d800000u, 4, ASM_MEMORY_WRITE, 0, 128),
+  A64X("fadd", "vvv", "wrr", A_SIMD3, 0x4e20d400u, 1, 0, 0, 128),
+  A64X("fsub", "vvv", "wrr", A_SIMD3, 0x4ea0d400u, 1, 0, 0, 128),
+  A64X("fmul", "vvv", "wrr", A_SIMD3, 0x6e20dc00u, 1, 0, 0, 128),
+  A64X("fdiv", "vvv", "wrr", A_SIMD3, 0x6e20fc00u, 1, 0, 0, 128),
+  A64X("fmla", "vvv", "xrr", A_SIMD3, 0x4e20cc00u, 1, 0, 0, 128),
+  A64X("fmls", "vvv", "xrr", A_SIMD3, 0x4ea0cc00u, 1, 0, 0, 128),
+  A64X("fneg", "vv", "wr", A_SIMD2, 0x6ea0f800u, 1, 0, 0, 128),
+  A64X("fabs", "vv", "wr", A_SIMD2, 0x4ea0f800u, 1, 0, 0, 128),
+  A64X("fsqrt", "vv", "wr", A_SIMD2, 0x6ea1f800u, 1, 0, 0, 128),
+  A64X("add", "vvv", "wrr", A_SIMD3, 0x4e208400u, 0, 0, 0, 128),
+  A64X("sub", "vvv", "wrr", A_SIMD3, 0x6e208400u, 0, 0, 0, 128),
+  A64X("mul", "vvv", "wrr", A_SIMD3, 0x4e209c00u, 2, 0, 0, 128),
+  A64X("cmeq", "vvv", "wrr", A_SIMD3, 0x6e208c00u, 0, 0, 0, 128),
+  A64X("neg", "vv", "wr", A_SIMD2, 0x6e20b800u, 0, 0, 0, 128),
+  A64("and", "ZZZ", "wrr", A_SIMD3_FIXED, 0x4e201c00u, 0, 0, 128),
+  A64("orr", "ZZZ", "wrr", A_SIMD3_FIXED, 0x4ea01c00u, 0, 0, 128),
+  A64("eor", "ZZZ", "wrr", A_SIMD3_FIXED, 0x6e201c00u, 0, 0, 128),
+  A64("bic", "ZZZ", "wrr", A_SIMD3_FIXED, 0x4e601c00u, 0, 0, 128),
+  A64("mvn", "ZZ", "wr", A_SIMD2_FIXED, 0x6e205800u, 0, 0, 128),
+  A64("aese", "ZZ", "xr", A_SIMD2_FIXED, 0x4e284800u, 0, 0, 128),
+  A64("aesd", "ZZ", "xr", A_SIMD2_FIXED, 0x4e285800u, 0, 0, 128),
+  A64("aesmc", "ZZ", "wr", A_SIMD2_FIXED, 0x4e286800u, 0, 0, 128),
+  A64("aesimc", "ZZ", "wr", A_SIMD2_FIXED, 0x4e287800u, 0, 0, 128),
+  A64("pmull", "UEE", "wrr", A_SIMD3_FIXED, 0x0ee0e000u, 0, 0, 128),
+  A64("pmull2", "Uvv", "wrr", A_SIMD3_FIXED, 0x4ee0e000u, 0, 0, 128),
+  A64("sha256h", "VVJ", "xrr", A_SIMD3_FIXED, 0x5e004000u, 0, 0, 128),
+  A64("sha256h2", "VVJ", "xrr", A_SIMD3_FIXED, 0x5e005000u, 0, 0, 128),
+  A64("sha256su0", "JJ", "xr", A_SIMD2_FIXED, 0x5e282800u, 0, 0, 128),
+  A64("sha256su1", "JJJ", "xrr", A_SIMD3_FIXED, 0x5e006000u, 0, 0, 128),
 };
 
 static const char *const a64_conditions[16] = {"eq", "ne", "hs", "lo", "mi", "pl", "vs", "vc",
@@ -357,6 +392,39 @@ static bool a64_operand(AsmBlock *b, uint32_t line, const char *text, size_t len
     out->width = (uint8_t)width;
     return true;
   }
+  /* NEON / FP registers: q0-q31 and v0-v31.{16b,8h,4s,2d,1q,1d}. */
+  if (length >= 2 && (text[0] == 'q' || text[0] == 'Q') && isdigit((unsigned char)text[1])) {
+    int64_t n;
+    if (parse_integer(text + 1, length - 1, &n) && n >= 0 && n <= 31) {
+      out->kind = ASM_OPERAND_REG;
+      out->reg = (int16_t)n;
+      out->cls = ASM_CLASS_FPR;
+      out->width = 128;
+      return true;
+    }
+  }
+  if (length >= 4 && (text[0] == 'v' || text[0] == 'V') && isdigit((unsigned char)text[1])) {
+    const char *dot = memchr(text, '.', length);
+    if (dot) {
+      int64_t n;
+      char arr[8];
+      size_t alen = (size_t)(text + length - (dot + 1));
+      if (parse_integer(text + 1, (size_t)(dot - (text + 1)), &n) && n >= 0 && n <= 31 && alen > 0 && alen < sizeof(arr)) {
+        lower_word(dot + 1, alen, arr, sizeof(arr));
+        uint8_t tag = !strcmp(arr, "16b") ? A64_ARR_16B : !strcmp(arr, "8h") ? A64_ARR_8H :
+                      !strcmp(arr, "4s") ? A64_ARR_4S : !strcmp(arr, "2d") ? A64_ARR_2D :
+                      !strcmp(arr, "1q") ? A64_ARR_1Q : !strcmp(arr, "1d") ? A64_ARR_1D : 0;
+        if (tag) {
+          out->kind = ASM_OPERAND_REG;
+          out->reg = (int16_t)n;
+          out->cls = ASM_CLASS_FPR;
+          out->width = 128;
+          out->scale = tag;
+          return true;
+        }
+      }
+    }
+  }
   /* #{} is a hole immediate. */
   if (length > 1 && text[0] == '#' && parse_hole(text + 1, length - 1, next_hole, &out->hole)) {
     out->kind = ASM_OPERAND_HOLE;
@@ -491,6 +559,28 @@ static bool a64_match(const AsmEntry *e, AsmInstruction *in, const AsmHoleInfo *
           infos[op->hole].width != e->width)
         return false;
       break;
+    case 'V':
+      if (op->kind == ASM_OPERAND_REG && op->cls == ASM_CLASS_FPR && !op->scale) break;
+      return false;
+    case 'v':
+      if (op->kind != ASM_OPERAND_REG || op->cls != ASM_CLASS_FPR || !op->scale || op->scale > A64_ARR_2D) return false;
+      if (e->extra == 1 && op->scale != A64_ARR_4S && op->scale != A64_ARR_2D) return false;
+      if (e->extra == 2 && op->scale == A64_ARR_2D) return false;
+      if (e->format == A_SIMD3_FIXED && op->scale != A64_ARR_2D) return false; /* pmull2 .1q, .2d, .2d */
+      if ((e->format == A_SIMD3 || e->format == A_SIMD2) && k > 0 && op->scale != in->operands[0].scale) return false;
+      break;
+    case 'Z':
+      if (op->kind == ASM_OPERAND_REG && op->cls == ASM_CLASS_FPR && op->scale == A64_ARR_16B) break;
+      return false;
+    case 'J':
+      if (op->kind == ASM_OPERAND_REG && op->cls == ASM_CLASS_FPR && op->scale == A64_ARR_4S) break;
+      return false;
+    case 'U':
+      if (op->kind == ASM_OPERAND_REG && op->cls == ASM_CLASS_FPR && op->scale == A64_ARR_1Q) break;
+      return false;
+    case 'E':
+      if (op->kind == ASM_OPERAND_REG && op->cls == ASM_CLASS_FPR && op->scale == A64_ARR_1D) break;
+      return false;
     case 'i': case 'h': case 'l': case 'k': case 'T': case 'I': {
       int64_t low = p == 'I' ? -256 : 0, high = p == 'i' ? 4095 : p == 'h' || p == 'k' ? 65535 :
                     p == 'I' ? 255 : p == 'T' ? (e->width == 32 ? 31 : 63) : (e->width == 32 ? 31 : 63);
@@ -736,6 +826,22 @@ static bool a64_encode(const AsmInstruction *in, const AsmHoleValue *v, int64_t 
   case A_EXCL_STORE:
     w |= a64_reg(&o[0], v) << 16 | a64_base(&o[2], v) << 5 | a64_reg(&o[1], v);
     break;
+  case A_SIMD3: {
+    unsigned sz = e->extra == 1 ? (o[0].scale == A64_ARR_2D ? 1u : 0u) : (unsigned)(o[0].scale - 1);
+    w |= sz << 22 | a64_reg(&o[2], v) << 16 | a64_reg(&o[1], v) << 5 | a64_reg(&o[0], v);
+    break;
+  }
+  case A_SIMD2: {
+    unsigned sz = e->extra == 1 ? (o[0].scale == A64_ARR_2D ? 1u : 0u) : (unsigned)(o[0].scale - 1);
+    w |= sz << 22 | a64_reg(&o[1], v) << 5 | a64_reg(&o[0], v);
+    break;
+  }
+  case A_SIMD3_FIXED:
+    w |= a64_reg(&o[2], v) << 16 | a64_reg(&o[1], v) << 5 | a64_reg(&o[0], v);
+    break;
+  case A_SIMD2_FIXED:
+    w |= a64_reg(&o[1], v) << 5 | a64_reg(&o[0], v);
+    break;
   case A_BARRIER:
     w |= (uint32_t)(o[0].kind == ASM_OPERAND_IMM ? o[0].imm : o[0].reg) << 8;
     break;
@@ -820,6 +926,10 @@ static uint32_t a64_mask(const AsmEntry *e) {
   case A_EXC: return 0xffe0001f;
   case A_ADR: return 0x9f000000;
   case A_LDP: case A_LDPPRE: case A_LDPPOST: return 0xffc00000;
+  case A_SIMD3: return e->extra == 1 ? 0xffa0fc00u : 0xff20fc00u;
+  case A_SIMD2: return e->extra == 1 ? 0xffbffc00u : 0xff3ffc00u;
+  case A_SIMD3_FIXED: return 0xffe0fc00u;
+  case A_SIMD2_FIXED: return 0xfffffc00u;
   default: return 0;
   }
 }
@@ -839,16 +949,18 @@ static size_t a64_disassemble(const unsigned char *bytes, size_t size, uint64_t 
       const AsmEntry *e = &a64_table[i];
       if (e->format != A_LDST || e->opcode != base) continue;
       unsigned bits = e->width == 64 ? 64 : 32;
+      char rt_buf[8];
+      const char *rt = e->width == 128 ? (snprintf(rt_buf, sizeof(rt_buf), "q%u", rd), rt_buf) : R(rd, bits);
       int64_t imm9 = (int64_t)((int32_t)(((w >> 12) & 511) << 23) >> 23);
       unsigned kind = (w >> 10) & 3;
       if ((w >> 21) & 1) {
         if (kind != 2 || ((w >> 13) & 7) != 3) return 0;
         if ((w >> 12) & 1)
-          snprintf(text, capacity, "%s %s, [%s, %s, lsl #%u]", e->mnemonic, R(rd, bits), RSP(rn, 64), R(rm, 64), e->extra);
-        else snprintf(text, capacity, "%s %s, [%s, %s]", e->mnemonic, R(rd, bits), RSP(rn, 64), R(rm, 64));
-      } else if (kind == 0) snprintf(text, capacity, "%s %s, [%s, #%lld]", e->mnemonic, R(rd, bits), RSP(rn, 64), (long long)imm9);
-      else if (kind == 3) snprintf(text, capacity, "%s %s, [%s, #%lld]!", e->mnemonic, R(rd, bits), RSP(rn, 64), (long long)imm9);
-      else if (kind == 1) snprintf(text, capacity, "%s %s, [%s], #%lld", e->mnemonic, R(rd, bits), RSP(rn, 64), (long long)imm9);
+          snprintf(text, capacity, "%s %s, [%s, %s, lsl #%u]", e->mnemonic, rt, RSP(rn, 64), R(rm, 64), e->extra);
+        else snprintf(text, capacity, "%s %s, [%s, %s]", e->mnemonic, rt, RSP(rn, 64), R(rm, 64));
+      } else if (kind == 0) snprintf(text, capacity, "%s %s, [%s, #%lld]", e->mnemonic, rt, RSP(rn, 64), (long long)imm9);
+      else if (kind == 3) snprintf(text, capacity, "%s %s, [%s, #%lld]!", e->mnemonic, rt, RSP(rn, 64), (long long)imm9);
+      else if (kind == 1) snprintf(text, capacity, "%s %s, [%s], #%lld", e->mnemonic, rt, RSP(rn, 64), (long long)imm9);
       else return 0;
       return 4;
     }
@@ -937,7 +1049,9 @@ static size_t a64_disassemble(const unsigned char *bytes, size_t size, uint64_t 
       return 4;
     case A_LDST: {
       unsigned scale = e->extra, bits = e->width == 64 ? 64 : 32;
-      snprintf(text, capacity, "%s %s, [%s, #%u]", m, R(rd, bits), RSP(rn, 64), ((w >> 10) & 4095) << scale);
+      char rt_buf[8];
+      const char *rt = e->width == 128 ? (snprintf(rt_buf, sizeof(rt_buf), "q%u", rd), rt_buf) : R(rd, bits);
+      snprintf(text, capacity, "%s %s, [%s, #%u]", m, rt, RSP(rn, 64), ((w >> 10) & 4095) << scale);
       return 4;
     }
     case A_EXCL_LOAD: case A_ACQ:
@@ -1002,6 +1116,34 @@ static size_t a64_disassemble(const unsigned char *bytes, size_t size, uint64_t 
       else if (e->format == A_LDPPRE)
         snprintf(text, capacity, "%s %s, %s, [%s, #%lld]!", m, R(rd, bits), R(rt2, bits), RSP(rn, 64), (long long)disp);
       else snprintf(text, capacity, "%s %s, %s, [%s], #%lld", m, R(rd, bits), R(rt2, bits), RSP(rn, 64), (long long)disp);
+      return 4;
+    }
+    case A_SIMD3: case A_SIMD2: {
+      static const char *const int_arrs[4] = {".16b", ".8h", ".4s", ".2d"};
+      unsigned sz = e->extra == 1 ? ((w >> 22) & 1) : ((w >> 22) & 3);
+      if (e->extra == 2 && sz == 3) continue;
+      const char *arr = e->extra == 1 ? (sz ? ".2d" : ".4s") : int_arrs[sz];
+      if (e->format == A_SIMD3)
+        snprintf(text, capacity, "%s v%u%s, v%u%s, v%u%s", m, rd, arr, rn, arr, rm, arr);
+      else
+        snprintf(text, capacity, "%s v%u%s, v%u%s", m, rd, arr, rn, arr);
+      return 4;
+    }
+    case A_SIMD3_FIXED: case A_SIMD2_FIXED: {
+      char op0[16], op1[16], op2[16];
+      unsigned regs[3] = {rd, rn, rm};
+      char *outs[3] = {op0, op1, op2};
+      unsigned nops = e->format == A_SIMD3_FIXED ? 3u : 2u;
+      for (unsigned k = 0; k < nops; ++k) {
+        char pk = e->pattern[k];
+        if (pk == 'V') snprintf(outs[k], 16, "q%u", regs[k]);
+        else {
+          const char *arr = pk == 'Z' ? ".16b" : pk == 'J' ? ".4s" : pk == 'U' ? ".1q" : pk == 'E' ? ".1d" : ".2d";
+          snprintf(outs[k], 16, "v%u%s", regs[k], arr);
+        }
+      }
+      if (nops == 3) snprintf(text, capacity, "%s %s, %s, %s", m, op0, op1, op2);
+      else snprintf(text, capacity, "%s %s, %s", m, op0, op1);
       return 4;
     }
     default:

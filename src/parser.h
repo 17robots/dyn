@@ -31,11 +31,14 @@ typedef enum {
   /* Recovering parses replace a failed statement or declaration with this leaf. */
   SRC_ERROR,
   SRC_FAIL,
-  SRC_ERRDEFER
+  SRC_ERRDEFER,
+  SRC_ALIGN,
+  SRC_BITWIDTH
 } ExpSourceKind;
 
 typedef enum {
   EXP_CONST = 1, EXP_PUBLIC = 2, EXP_PACKED = 4, EXP_DISTINCT = 8,
+  EXP_UNION = 8, /* union declaration (SRC_STRUCT only; EXP_DISTINCT is SRC_ALIAS only) */
   EXP_POINTER_BINDING = 16, EXP_INCLUSIVE = 32, EXP_ITERATION = 64,
   EXP_PRIMARY = 128, EXP_BITCAST = 256, EXP_WILDCARD = 512,
   EXP_FALLIBLE_VOID = 1024, /* !E or ! return type: void ok payload */
@@ -43,7 +46,8 @@ typedef enum {
   EXP_WRAPPING = 8192, /* #wrapping(expr): a group whose arithmetic wraps */
   EXP_INDEXED = 4096, /* for x, i in xs: the condition holds an index name */
   EXP_NOCOPY = 16384, /* nocopy struct: values cannot be implicitly copied */
-  EXP_EXPORT = 32768 /* export fn: the body is emitted under its link-name string */
+  EXP_EXPORT = 32768, /* export fn: the body is emitted under its link-name string */
+  EXP_THREAD_LOCAL = 32768 /* thread_local global (SRC_VARIABLE only; EXP_EXPORT is SRC_FN only) */
 } ExpFlag;
 typedef enum {
   EXP_ROLE_NONE, EXP_ROLE_NAME, EXP_ROLE_LINK_NAME, EXP_ROLE_PATH,

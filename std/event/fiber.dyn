@@ -1,0 +1,245 @@
+#target(pointer_bits: 64)
+use fiber "std/fiber"
+
+// Cooperative fiber scheduler integrated with std/event.
+//
+// Each OS thread can own its own Scheduler (stored in a thread_local pointer
+// while scheduler_run is active). Inside a scheduled fiber, ordinary code calls
+// event.wait_io(...) or event.sleep_ns(...) to suspend cooperatively until the
+// kernel event queue or monotonic deadline wakes it.
+
+enum TaskState { Free, Runnable, WaitingIo, Sleeping }
+
+struct Task {
+  f: *fiber.Fiber,
+  state: TaskState,
+  descriptor: isize,
+  wait_events: u32,
+  ready_events: u32,
+  has_deadline: bool,
+  deadline_ns: i64,
+}
+
+pub nocopy struct Scheduler {
+  queue: Queue,
+  tasks: []Task,
+  ready: []u32,
+  ready_head: usize,
+  ready_count: usize,
+  live_count: usize,
+  running_task: i32,
+}
+
+thread_local current_scheduler: *Scheduler
+
+// Opens a fiber scheduler backed by an OS event queue of `capacity` descriptors.
+pub fn scheduler_open(arena: *mem.Arena, capacity: usize) Scheduler!io.IoErr {
+  q := try open(arena, capacity)
+  return Scheduler{
+    queue: q,
+    tasks: mem.push_array<Task>(arena, capacity),
+    ready: mem.push_array<u32>(arena, capacity),
+    running_task: -1,
+  }
+}
+
+// Releases any remaining fibers and closes the underlying event queue.
+pub fn scheduler_close(sched: *Scheduler) {
+  for i in 0..sched.tasks.len {
+    if sched.tasks[i].f != nil {
+      fiber.release(sched.tasks[i].f)
+      sched.tasks[i] = Task{}
+    }
+  }
+  close(&sched.queue)
+  sched.ready_head = 0
+  sched.ready_count = 0
+  sched.live_count = 0
+  sched.running_task = -1
+}
+
+fn push_ready(sched: *Scheduler, task_idx: usize) {
+  if sched.ready_count >= sched.ready.len {
+    #panic("event.Scheduler ready queue overflow")
+  }
+  tail := (sched.ready_head + sched.ready_count) % sched.ready.len
+  sched.ready[tail] = #cast(u32, task_idx)
+  sched.ready_count += 1
+}
+
+fn pop_ready(sched: *Scheduler) usize {
+  idx := #cast(usize, sched.ready[sched.ready_head])
+  sched.ready_head = (sched.ready_head + 1) % sched.ready.len
+  sched.ready_count -= 1
+  return idx
+}
+
+fn spawn_task(sched: *Scheduler, f: *fiber.Fiber) !fiber.FiberErr {
+  for i in 0..sched.tasks.len {
+    if sched.tasks[i].state == .Free {
+      sched.tasks[i] = Task{ f: f, state: .Runnable, descriptor: -1 }
+      sched.live_count += 1
+      push_ready(sched, i)
+      return
+    }
+  }
+  fiber.release(f)
+  fail .InvalidInput
+}
+
+// Spawns a fiber onto sched. The fiber runs during scheduler_run.
+pub fn scheduler_spawn<C>(sched: *Scheduler, arena: *mem.Arena, stack_size: usize, work: fn(*C), context: *C) !fiber.FiberErr {
+  f := try fiber.alloc<C>(arena, stack_size, work, context)
+  try spawn_task(sched, f)
+}
+
+// Spawns an isolated fiber onto sched; panics inside it terminate only that fiber.
+pub fn scheduler_spawn_isolated<C>(sched: *Scheduler, arena: *mem.Arena, stack_size: usize, work: fn(*C), context: *C) !fiber.FiberErr {
+  f := try fiber.alloc_isolated<C>(arena, stack_size, work, context)
+  try spawn_task(sched, f)
+}
+
+// True when called from a fiber currently driven by scheduler_run.
+pub fn in_scheduler() bool {
+  return current_scheduler != nil && current_scheduler.running_task >= 0
+}
+
+// Suspends the running scheduled fiber until descriptor reports one of events
+// (Readable and/or Writable), or until timeout_ns nanoseconds elapse (< 0 waits
+// indefinitely). Returns the reported event bits, or 0 on timeout.
+pub fn wait_io(descriptor: isize, events: u32, timeout_ns: i64) u32!io.IoErr {
+  sched := current_scheduler
+  if sched == nil || sched.running_task < 0 { fail .InvalidInput }
+  idx := #cast(usize, sched.running_task)
+  try add(&sched.queue, descriptor, events, #cast(u64, idx + 1))
+  task := &sched.tasks[idx]
+  task.state = .WaitingIo
+  task.descriptor = descriptor
+  task.wait_events = events
+  task.ready_events = 0
+  if timeout_ns >= 0 {
+    task.has_deadline = true
+    task.deadline_ns = clock.monotonic() + timeout_ns
+  } else {
+    task.has_deadline = false
+    task.deadline_ns = 0
+  }
+  fiber.yield_now()
+  return task.ready_events
+}
+
+// Suspends the running scheduled fiber for at least duration_ns nanoseconds.
+pub fn sleep_ns(duration_ns: i64) {
+  sched := current_scheduler
+  if sched == nil || sched.running_task < 0 {
+    if duration_ns > 0 { clock.sleep(duration_ns) }
+    return
+  }
+  if duration_ns <= 0 {
+    fiber.yield_now()
+    return
+  }
+  idx := #cast(usize, sched.running_task)
+  task := &sched.tasks[idx]
+  task.state = .Sleeping
+  task.descriptor = -1
+  task.has_deadline = true
+  task.deadline_ns = clock.monotonic() + duration_ns
+  fiber.yield_now()
+}
+
+// Drives all spawned fibers on sched until none remain alive.
+// scratch is rewound between event.wait calls.
+pub fn scheduler_run(sched: *Scheduler, scratch: *mem.Arena) !io.IoErr {
+  prev := current_scheduler
+  current_scheduler = sched
+  defer current_scheduler = prev
+
+  for sched.live_count > 0 {
+    // 1. Run all currently runnable fibers.
+    for sched.ready_count > 0 {
+      idx := pop_ready(sched)
+      task := &sched.tasks[idx]
+      if task.state != .Runnable || task.f == nil { continue }
+      sched.running_task = #cast(i32, idx)
+      st := fiber.resume(task.f)
+      sched.running_task = -1
+      case st {
+        .Done, .Panicked => {
+          if task.descriptor >= 0 {
+            _ = remove(&sched.queue, task.descriptor) catch {}
+          }
+          fiber.release(task.f)
+          sched.tasks[idx] = Task{}
+          sched.live_count -= 1
+        }
+        .Suspended => {
+          // A plain fiber.yield_now() leaves state == .Runnable; re-enqueue it.
+          if task.state == .Runnable {
+            push_ready(sched, idx)
+          }
+        }
+        .Running => {
+          #panic("event.Scheduler resumed fiber still running")
+        }
+      }
+    }
+
+    if sched.live_count == 0 { break }
+
+    // 2. Wake any expired timers/IO deadlines and find the earliest remaining deadline.
+    now := clock.monotonic()
+    has_next := false
+    next_deadline: i64 = 0
+    has_io := false
+    for i in 0..sched.tasks.len {
+      task := &sched.tasks[i]
+      if task.state == .Sleeping || task.state == .WaitingIo {
+        if task.state == .WaitingIo { has_io = true }
+        if task.has_deadline {
+          if task.deadline_ns <= now {
+            if task.state == .WaitingIo && task.descriptor >= 0 {
+              _ = remove(&sched.queue, task.descriptor) catch {}
+              task.descriptor = -1
+            }
+            task.ready_events = 0
+            task.has_deadline = false
+            task.state = .Runnable
+            push_ready(sched, i)
+          } else if !has_next || task.deadline_ns < next_deadline {
+            has_next = true
+            next_deadline = task.deadline_ns
+          }
+        }
+      }
+    }
+    if sched.ready_count > 0 { continue }
+
+    // 3. Block until I/O readiness or the earliest timer deadline.
+    timeout_ns: i64 = -1
+    if has_next {
+      timeout_ns = next_deadline - now
+      if timeout_ns < 0 { timeout_ns = 0 }
+    }
+    if !has_io {
+      if timeout_ns > 0 { clock.sleep(timeout_ns) }
+      continue
+    }
+
+    mark := mem.arena_mark(scratch)
+    events := try wait(scratch, &sched.queue, timeout_ns)
+    for ev in events {
+      if ev.token == 0 || ev.token > sched.tasks.len { continue }
+      idx := #cast(usize, ev.token - 1)
+      task := &sched.tasks[idx]
+      if task.state != .WaitingIo || task.descriptor != ev.descriptor { continue }
+      _ = remove(&sched.queue, task.descriptor) catch {}
+      task.descriptor = -1
+      task.has_deadline = false
+      task.ready_events = ev.events
+      task.state = .Runnable
+      push_ready(sched, idx)
+    }
+    mem.arena_rewind(scratch, mark)
+  }
+}

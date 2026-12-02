@@ -103,6 +103,11 @@ jobs:
           CC: clang
           CLANG: clang
         run: |
+          # MSYS2 clang-23.1.6-2 hardlinks clang.exe/cc.exe to clang++.exe; give
+          # C drivers their own NTFS file entries so LLVM resolves their C names.
+          for bin in /clang64/bin/clang.exe /clang64/bin/cc.exe /clang64/bin/gcc.exe; do
+            [ -f "$bin" ] && cp --remove-destination "$bin" "$bin.tmp" && mv -f "$bin.tmp" "$bin"
+          done
           python tools/build.py host
           python tests/compiler-host.py
           python tests/lsp-navigation.py

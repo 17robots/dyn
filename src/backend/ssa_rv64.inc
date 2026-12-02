@@ -429,7 +429,8 @@ static void rvs_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
   }
   case SO_SYMBOL:
     d = rvs_target(v);
-    rv_symbol(ctx, d, (unsigned)v->aux, v->aux2 == SYM_LOCAL ? v->c : 0, v->aux2 != SYM_LOCAL);
+    if (v->aux2 == SYM_TLS) isa_tls_address_reg(ctx, d, (unsigned)v->aux);
+    else rv_symbol(ctx, d, (unsigned)v->aux, v->aux2 == SYM_LOCAL ? v->c : 0, v->aux2 != SYM_LOCAL);
     rvs_put(e, v, d);
     return;
   case SO_CHECK: {

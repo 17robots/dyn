@@ -3,6 +3,7 @@
 .global _start
 .type _start,%function
 _start:
+    bl dyn_tls_init_main
     bl main
     // Returning from main ends the process: through the C library's exit()
     // when one is linked (atexit handlers, stdio), else exit_group (94), so
@@ -114,7 +115,7 @@ dyn_fiber_boot:
     blr x19
     brk #0
 
-// isize dyn_thread_spawn(void *base, usize size, fn, context, u32 *tid)
+// isize dyn_thread_spawn(void *base, usize size, fn, context, u32 *tid, usize tls)
 .section .text.dyn_thread_spawn,"ax",%progbits
 .global dyn_thread_spawn
 .type dyn_thread_spawn,%function
@@ -124,10 +125,12 @@ dyn_thread_spawn:
     sub x1, x1, #16
     stp x2, x3, [x1]
     mov x2, x4
-    mov x3, xzr
+    mov x3, x5
     mov x0, #0x0f00
     movk x0, #0x35, lsl #16
-    mov x8, #220
+    cbz x5, 1f
+    movk x0, #0x3d, lsl #16
+1:  mov x8, #220
     svc #0
     cbz x0, .Ldyn_thread_child
     ret
@@ -142,6 +145,20 @@ dyn_thread_spawn:
     svc #0
     brk #0
 
+.section .text.dyn_tls_get_tp,"ax",%progbits
+.global dyn_tls_get_tp
+.type dyn_tls_get_tp,%function
+dyn_tls_get_tp:
+    mrs x0, tpidr_el0
+    ret
+
+.section .text.dyn_tls_set_tp,"ax",%progbits
+.global dyn_tls_set_tp
+.type dyn_tls_set_tp,%function
+dyn_tls_set_tp:
+    msr tpidr_el0, x0
+    ret
+
 # libc's atexit/pthread_atfork wrappers require the CRT DSO identity.
 # An external C driver may provide a strong crtbegin definition instead.
 .section .data.__dso_handle,"aw",@progbits
@@ -154,3 +171,16 @@ __dso_handle:
 #else
     .quad 0
 #endif
+
+.section .rodata
+.p2align 3
+.weak __dyn_tdata_start
+.weak __dyn_tdata_end
+.weak __dyn_tls_memsz
+.weak __dyn_tls_align
+__dyn_tdata_start:
+__dyn_tdata_end:
+__dyn_tls_memsz:
+    .quad 0
+__dyn_tls_align:
+    .quad 16

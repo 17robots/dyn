@@ -45,6 +45,7 @@ const FlagConst: u16 = 1
 const FlagPublic: u16 = 2
 const FlagPacked: u16 = 4
 const FlagDistinct: u16 = 8
+const FlagUnion: u16 = 8
 const FlagPointerBinding: u16 = 16
 const FlagInclusive: u16 = 32
 const FlagIteration: u16 = 64
@@ -57,6 +58,7 @@ const FlagIndexed: u16 = 4096
 const FlagWrapping: u16 = 8192
 const FlagNocopy: u16 = 16384
 const FlagExport: u16 = 32768
+const FlagThreadLocal: u16 = 32768
 
 fn add_node(p: *Parser, kind: u16, start: u32, end: u32, first: u32) u32 {
   if p.tree.failed { return None }
@@ -122,7 +124,12 @@ fn precedence(p: *const Parser) i32 {
 }
 
 fn primitive(p: *const Parser) bool {
-  names: [16][]const u8 = ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64", "isize", "usize", "bool", "str", "rawptr", "any"]
+  names: [33][]const u8 = [
+    "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128",
+    "f16", "f32", "f64", "isize", "usize", "bool", "str", "rawptr", "any",
+    "u8x16", "i8x16", "u16x8", "i16x8", "u32x4", "i32x4", "u64x2", "i64x2",
+    "f32x4", "f64x2", "u32x8", "i32x8", "f32x8", "f64x4",
+  ]
   for candidate in names {
     if token_is(p, candidate) { return true }
   }

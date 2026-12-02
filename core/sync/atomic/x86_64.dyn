@@ -78,3 +78,79 @@ pub fn fetch_add_u64(cell: *AtomicU64, amount: u64, order: Ordering) u64 {
   #asm("lock xadd qword ptr [{}], {}", cell, old)
   return old
 }
+
+pub fn load_u8(cell: *const AtomicU8, order: Ordering) u8 {
+  value: u8 = 0
+  #asm("mov {}, byte ptr [{}]", value, cell)
+  return value
+}
+
+pub fn store_u8(cell: *AtomicU8, desired: u8, order: Ordering) {
+  case order.kind {
+    0, 2 => { #asm("mov byte ptr [{}], {}", cell, desired) }
+    _ => {
+      swap := desired
+      #asm("xchg byte ptr [{}], {}", cell, swap)
+    }
+  }
+}
+
+pub fn exchange_u8(cell: *AtomicU8, desired: u8, order: Ordering) u8 {
+  old := desired
+  #asm("xchg byte ptr [{}], {}", cell, old)
+  return old
+}
+
+pub fn compare_exchange_u8(cell: *AtomicU8, expected: u8, desired: u8, order: Ordering) bool {
+  stored := false
+  #asm({
+    "mov al, {}"
+    "lock cmpxchg byte ptr [{}], {}"
+    "sete {}"
+  }, expected, cell, desired, stored)
+  return stored
+}
+
+pub fn fetch_add_u8(cell: *AtomicU8, amount: u8, order: Ordering) u8 {
+  old := amount
+  #asm("lock xadd byte ptr [{}], {}", cell, old)
+  return old
+}
+
+pub fn load_u16(cell: *const AtomicU16, order: Ordering) u16 {
+  value: u16 = 0
+  #asm("mov {}, word ptr [{}]", value, cell)
+  return value
+}
+
+pub fn store_u16(cell: *AtomicU16, desired: u16, order: Ordering) {
+  case order.kind {
+    0, 2 => { #asm("mov word ptr [{}], {}", cell, desired) }
+    _ => {
+      swap := desired
+      #asm("xchg word ptr [{}], {}", cell, swap)
+    }
+  }
+}
+
+pub fn exchange_u16(cell: *AtomicU16, desired: u16, order: Ordering) u16 {
+  old := desired
+  #asm("xchg word ptr [{}], {}", cell, old)
+  return old
+}
+
+pub fn compare_exchange_u16(cell: *AtomicU16, expected: u16, desired: u16, order: Ordering) bool {
+  stored := false
+  #asm({
+    "mov ax, {}"
+    "lock cmpxchg word ptr [{}], {}"
+    "sete {}"
+  }, expected, cell, desired, stored)
+  return stored
+}
+
+pub fn fetch_add_u16(cell: *AtomicU16, amount: u16, order: Ordering) u16 {
+  old := amount
+  #asm("lock xadd word ptr [{}], {}", cell, old)
+  return old
+}

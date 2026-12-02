@@ -210,14 +210,19 @@ either as `[]const u8` or via its transparent built-in alias `str` (the two are 
 A backtick string, `` `C:\temp\n` ``, is raw: no escape is processed and it may span lines, so
 `` `a\nb` `` is four bytes and a multi-line template keeps its newlines.
 
-`distinct`, `packed`, `union`, `nocopy` and `type` are reserved keywords and cannot be names.
-`union` is only reserved: it declares nothing, and Dyn has no union types. To share storage
-between shapes, use a payload enum; to reinterpret a number's bits, `#bitcast`; to match a C
-union's layout, a field of the largest member's size and alignment, such as `[4]u32` for a
-16-byte, 4-aligned union. (The error-enum union `A | B` is written with `|`, not the keyword;
-see [errors](#errors).) The vector names `u8x16`, `i8x16`, `u16x8`, `i16x8`, `u32x4`, `i32x4`,
-`u64x2`, `i64x2`, `f32x4` and `f64x2` are reserved for 128-bit vector types and cannot be
-names; today `core/simd` provides the vectors as library code.
+`distinct`, `packed`, `union`, `nocopy`, `align`, `thread_local` and `type` are reserved keywords and cannot be names.
+
+Untagged `union Name { a: T, b: U }` lays all fields at byte offset 0 with size and alignment equal to the maximum across members; reading or writing union fields is flagged by `dyn vet --unsafe` (for tagged sum types, prefer a payload `enum`; for single-scalar bit reinterpretation, `#bitcast`; the error-enum union `A | B` is written with `|`, see [errors](#errors)).
+
+`align(N)` (where `N` is a compile-time power of two) may precede a `struct`, `union`, `fn`, `export fn`, `const`, `thread_local`, or mutable global declaration to raise its minimum alignment.
+
+Inside a `packed struct`, integer fields may specify an explicit bit width with `field: T : W` (`1 <= W <= bits(T)`), packed LSB-first with zero padding between adjacent bitfields.
+
+Primitive scalar types include signed integers (`i8`, `i16`, `i32`, `i64`, `i128`, `isize`), unsigned integers (`u8`, `u16`, `u32`, `u64`, `u128`, `usize`), IEEE-754 floats (`f16`, `f32`, `f64`), `bool`, `str` (`[]const u8`), `rawptr`, and `any`.
+
+Fixed-width SIMD vector types are first-class primitives: 128-bit `u8x16`, `i8x16`, `u16x8`, `i16x8`, `u32x4`, `i32x4`, `u64x2`, `i64x2`, `f32x4`, `f64x2` and 256-bit `u32x8`, `i32x8`, `f32x8`, `f64x4`. They support elementwise arithmetic, bitwise ops, lane indexing, and hardware lowering (SSE2/AVX2 on x86-64, NEON on AArch64, with scalar fallback elsewhere); `core/simd` provides additional vector helpers.
+
+Module-level mutable globals may be declared `thread_local name: T = init` for per-thread storage across Linux, macOS, and Windows.
 
 `type` creates module-level transparent aliases; aliases may be forward-referenced and
 alias cycles fail. There are no local aliases; declare them at module scope.
@@ -763,7 +768,7 @@ one of them.
 
 ## Removed/deferred syntax
 
-No `inline`, `thread_local`, `as`, wrapping operators such as `+%`, `~=`, C-style casts,
+No `inline`, `as`, wrapping operators such as `+%`, `~=`, C-style casts,
 `.{ ... }` literals without a type, or chained comparisons.
 `#cast(T, value)` and `#bitcast(T, value)` are explicit. Unary `!` is bool-only;
 unary `~` is integer-only. Comments do not nest; whitespace is insignificant; semicolons are

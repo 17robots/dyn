@@ -4,7 +4,15 @@
    addresses into a function's own frame across straight-line code, branches
    (if/else, case), loops (fixpoint iteration with break/continue), structs,
    #take, and out-parameters. Knows no library function by name. */
-typedef struct { bool stack; uint32_t address; } LifeValue;
+typedef struct {
+  bool stack;
+  uint32_t address;
+  uint32_t arena_local; /* 1 + local_id of *Arena variable, or 0 */
+  uint32_t arena_epoch; /* allocation epoch, or mark epoch when is_mark */
+  bool arena_dead;      /* true after arena_rewind/reset/release invalidated this provenance */
+  bool arena_dead_cfg;  /* true when arena_dead crossed a CFG join or loop backedge */
+  bool is_mark;         /* true for ArenaMark returned by arena_mark */
+} LifeValue;
 typedef struct { uint32_t local, field; LifeValue value; } LifeField;
 #define LIFE_INLINE_LOCALS 64
 #define LIFE_INLINE_FIELDS 8
@@ -27,6 +35,7 @@ typedef struct {
   LifeField *fields; size_t field_count, field_capacity;
   bool *addr_taken;
   bool emit_errors;
+  uint32_t arena_epoch_counter;
   LifeLoop loops[64];
   uint32_t loop_depth;
 } Life;
@@ -35,6 +44,18 @@ static LifeValue life_join(LifeValue a, LifeValue b) {
   a.stack |= b.stack;
   if (!a.address) a.address = b.address;
   else if (b.address && a.address != b.address) a.address = 0;
+  a.arena_dead |= b.arena_dead;
+  a.arena_dead_cfg |= b.arena_dead_cfg;
+  if (!a.arena_local) {
+    a.arena_local = b.arena_local;
+    a.arena_epoch = b.arena_epoch;
+    a.is_mark = b.is_mark;
+  } else if (b.arena_local == a.arena_local) {
+    if (b.arena_epoch > a.arena_epoch) a.arena_epoch = b.arena_epoch;
+    a.is_mark = a.is_mark && b.is_mark;
+  } else if (b.arena_local) {
+    a.is_mark = false;
+  }
   return a;
 }
 static LifeValue *life_local(Life *l, uint32_t id) {
@@ -211,7 +232,10 @@ static bool life_state_join(const Life *l, LifeState *dst, bool *dst_valid, cons
   for (size_t i = 0; i < dst->field_count; ++i) {
     LifeValue sv = life_state_field_val(l, src, dst->fields[i].local, dst->fields[i].field);
     LifeValue joined = life_join(dst->fields[i].value, sv);
-    if (joined.stack != dst->fields[i].value.stack) changed = true;
+    if (joined.arena_dead) joined.arena_dead_cfg = true;
+    if (joined.stack != dst->fields[i].value.stack || joined.arena_dead != dst->fields[i].value.arena_dead ||
+        joined.arena_dead_cfg != dst->fields[i].value.arena_dead_cfg ||
+        joined.arena_local != dst->fields[i].value.arena_local) changed = true;
     dst->fields[i].value = joined;
   }
   for (size_t i = 0; i < src->field_count; ++i) {
@@ -222,13 +246,18 @@ static bool life_state_join(const Life *l, LifeState *dst, bool *dst_valid, cons
     if (!exists) {
       LifeValue dv = loc >= l->first && loc - l->first < l->count ? dst->locals[loc - l->first] : (LifeValue){0};
       LifeValue joined = life_join(dv, src->fields[i].value);
+      if (joined.arena_dead) joined.arena_dead_cfg = true;
       if (life_state_set_field(l, dst, loc, fld, joined)) changed = true;
     }
   }
   for (uint32_t i = 0; i < l->count; ++i) {
-    bool prev = dst->locals[i].stack;
-    dst->locals[i] = life_join(dst->locals[i], src->locals[i]);
-    if (dst->locals[i].stack != prev) changed = true;
+    LifeValue prev = dst->locals[i];
+    LifeValue joined = life_join(dst->locals[i], src->locals[i]);
+    if (joined.arena_dead) joined.arena_dead_cfg = true;
+    dst->locals[i] = joined;
+    if (dst->locals[i].stack != prev.stack || dst->locals[i].arena_dead != prev.arena_dead ||
+        dst->locals[i].arena_dead_cfg != prev.arena_dead_cfg ||
+        dst->locals[i].arena_local != prev.arena_local) changed = true;
   }
   return changed;
 }
@@ -298,6 +327,58 @@ static void life_scan_block(Life *l, uint32_t start, uint32_t count, unsigned de
   }
 }
 
+/* Identify arena lifecycle calls by base function name (strips module prefix
+   and generic type arguments). */
+static bool life_fn_is(const DynAstProgram *a, const DynSource *s, uint32_t fn_id, const char *name) {
+  if (fn_id >= a->function_count) return false;
+  DynSpan sp = a->functions[fn_id].name;
+  if (sp.end_byte <= sp.start_byte || sp.end_byte > s->length) return false;
+  const char *p = s->text + sp.start_byte;
+  size_t len = sp.end_byte - sp.start_byte;
+  size_t prefix = dyn_module_prefix_length(p, len);
+  p += prefix;
+  len -= prefix;
+  for (size_t i = 0; i < len; ++i) {
+    if (p[i] == '<') { len = i; break; }
+  }
+  return strlen(name) == len && memcmp(p, name, len) == 0;
+}
+
+static uint32_t life_arena_arg_local(Life *l, DynExprId id) {
+  DynAstProgram *a = l->a;
+  for (unsigned step = 0; step < 8 && id != DYN_NO_EXPR && id < a->expression_count; ++step) {
+    DynAstExpr *e = &a->expressions[id];
+    if (e->kind == DYN_EXPR_CONVERT || e->kind == DYN_EXPR_CAST ||
+        (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_ADDRESS)) {
+      id = e->left;
+      continue;
+    }
+    if (e->kind == DYN_EXPR_NAME && life_local(l, (uint32_t)e->integer))
+      return (uint32_t)e->integer + 1;
+    break;
+  }
+  return 0;
+}
+
+static void life_invalidate_arena(Life *l, uint32_t arena_local, uint32_t min_epoch) {
+  for (uint32_t i = 0; i < l->count; ++i) {
+    if (l->locals[i].arena_local == arena_local && !l->locals[i].is_mark &&
+        l->locals[i].arena_epoch >= min_epoch)
+      l->locals[i].arena_dead = true;
+  }
+  for (size_t j = 0; j < l->field_count; ++j) {
+    if (l->fields[j].value.arena_local == arena_local && !l->fields[j].value.is_mark &&
+        l->fields[j].value.arena_epoch >= min_epoch)
+      l->fields[j].value.arena_dead = true;
+  }
+}
+
+static void life_check_arena_use(Life *l, LifeValue v, DynSpan span) {
+  if (l->emit_errors && l->source->context.vet && v.arena_dead && v.arena_dead_cfg)
+    sema_vet_note(l->source, span, false,
+                  "uses value pointing into arena storage after an earlier branch or loop iteration rewound, reset, or released the arena");
+}
+
 static LifeValue life_expr(Life *l, DynExprId id, unsigned depth) {
   LifeValue v = {0}; DynAstProgram *a = l->a;
   if (id == DYN_NO_EXPR || id >= a->expression_count || depth > 128 || !dyn_work_step(&l->source->context, 1)) return v;
@@ -308,7 +389,12 @@ static LifeValue life_expr(Life *l, DynExprId id, unsigned depth) {
     for (size_t i = 0; i < l->field_count; ++i)
       if (l->fields[i].local == e->integer) v = life_join(v, l->fields[i].value);
   } else if (e->kind == DYN_EXPR_FIELD && a->expressions[e->left].kind == DYN_EXPR_NAME && !e->boolean) {
-    v = life_field(l, (uint32_t)a->expressions[e->left].integer, (uint32_t)e->integer);
+    uint32_t base_loc = (uint32_t)a->expressions[e->left].integer;
+    if (dyn_type_is_pointer(a->expressions[e->left].type)) {
+      LifeValue *bp = life_local(l, base_loc);
+      if (bp) life_check_arena_use(l, *bp, e->span);
+    }
+    v = life_field(l, base_loc, (uint32_t)e->integer);
   } else if (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_ADDRESS && a->expressions[e->left].kind == DYN_EXPR_NAME) {
     uint32_t local = (uint32_t)a->expressions[e->left].integer;
     v.stack = life_local(l, local) != NULL; v.address = local + 1;
@@ -346,17 +432,58 @@ static LifeValue life_expr(Life *l, DynExprId id, unsigned depth) {
   } else {
     LifeValue left = life_expr(l, e->left, depth + 1), right = life_expr(l, e->right, depth + 1);
     if (e->kind == DYN_EXPR_SLICE) (void)life_expr(l, (DynExprId)e->integer, depth + 1);
+    /* Check dereference / index / slice / pointer-field access on dead arena values. */
+    if ((e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_DEREF) ||
+        e->kind == DYN_EXPR_INDEX || e->kind == DYN_EXPR_SLICE ||
+        (e->kind == DYN_EXPR_FIELD && e->left != DYN_NO_EXPR && dyn_type_is_pointer(a->expressions[e->left].type)))
+      life_check_arena_use(l, left, e->span);
     bool view = e->kind == DYN_EXPR_SLICE || e->kind == DYN_EXPR_CAST || e->kind == DYN_EXPR_CONVERT ||
                 e->kind == DYN_EXPR_BITCAST || e->kind == DYN_EXPR_FIELD || e->kind == DYN_EXPR_INDEX ||
                 e->kind == DYN_EXPR_UNARY;
     if (view && life_borrow_type(a, e->type, 0)) v = left;
     (void)right;
     if (returns_local_borrow(l->sema, a, id)) v.stack = true;
+    LifeValue arg0_val = {0}, arg1_val = {0};
     if (e->kind != DYN_EXPR_OFFSET) {
       for (uint32_t i = 0; i < e->item_count; ++i) {
-        LifeValue item = life_expr(l, a->items[e->item_start + i].expression, depth + 1);
+        DynExprId arg_id = a->items[e->item_start + i].expression;
+        LifeValue item = life_expr(l, arg_id, depth + 1);
+        if (i == 0) arg0_val = item;
+        if (i == 1) arg1_val = item;
         if (e->kind == DYN_EXPR_STRUCT || e->kind == DYN_EXPR_ARRAY || e->kind == DYN_EXPR_ENUM)
           v = life_join(v, item);
+        else if (e->kind == DYN_EXPR_CALL || e->kind == DYN_EXPR_INDIRECT_CALL)
+          life_check_arena_use(l, item, arg_id < a->expression_count ? a->expressions[arg_id].span : e->span);
+      }
+    }
+    (void)arg0_val;
+    if (e->kind == DYN_EXPR_CALL && e->item_count >= 1) {
+      uint32_t fn_id = (uint32_t)e->integer;
+      uint32_t al = life_arena_arg_local(l, a->items[e->item_start].expression);
+      if (al) {
+        if (life_fn_is(a, l->source, fn_id, "arena_mark")) {
+          ++l->arena_epoch_counter;
+          v.arena_local = al;
+          v.arena_epoch = l->arena_epoch_counter;
+          v.is_mark = true;
+        } else if (life_fn_is(a, l->source, fn_id, "push") ||
+                   life_fn_is(a, l->source, fn_id, "push_bytes") ||
+                   life_fn_is(a, l->source, fn_id, "push_array") ||
+                   life_fn_is(a, l->source, fn_id, "push_zeroed") ||
+                   life_fn_is(a, l->source, fn_id, "try_push") ||
+                   life_fn_is(a, l->source, fn_id, "try_push_bytes") ||
+                   life_fn_is(a, l->source, fn_id, "try_push_array")) {
+          v.arena_local = al;
+          v.arena_epoch = l->arena_epoch_counter;
+          v.arena_dead = false;
+          v.arena_dead_cfg = false;
+        } else if (life_fn_is(a, l->source, fn_id, "arena_reset") ||
+                   life_fn_is(a, l->source, fn_id, "arena_release")) {
+          life_invalidate_arena(l, al, 0);
+        } else if (life_fn_is(a, l->source, fn_id, "arena_rewind") && e->item_count >= 2) {
+          if (arg1_val.is_mark && arg1_val.arena_local == al)
+            life_invalidate_arena(l, al, arg1_val.arena_epoch);
+        }
       }
     }
     /* A callee may overwrite any address-exposed local, but cannot mutate
@@ -364,7 +491,9 @@ static LifeValue life_expr(Life *l, DynExprId id, unsigned depth) {
     if (e->kind == DYN_EXPR_CALL || e->kind == DYN_EXPR_INDIRECT_CALL)
       life_forget_aliased(l);
   }
-  if (!life_borrow_type(a, e->type, 0)) { v.stack = false; v.address = 0; }
+  if (!v.is_mark && !life_borrow_type(a, e->type, 0)) {
+    v.stack = false; v.address = 0; v.arena_local = 0; v.arena_epoch = 0; v.arena_dead = false; v.arena_dead_cfg = false;
+  }
   return v;
 }
 
@@ -559,6 +688,7 @@ static bool life_block(Life *l, uint32_t start, uint32_t count, unsigned depth) 
     if (st->kind == DYN_STMT_RETURN || st->kind == DYN_STMT_FAIL) {
       if (l->emit_errors && value.stack && !returns_local_borrow(l->sema, l->a, st->expression))
         error_span(st->span, l->source, l->errors, "returned value borrows function-local storage through an alias");
+      life_check_arena_use(l, value, st->span);
       return true;
     }
     if (st->kind == DYN_STMT_LOCAL || (st->kind == DYN_STMT_ASSIGN && st->target == DYN_NO_EXPR && st->assignment_op == DYN_OP_NONE && !discard_name(st->name, l->source))) {
@@ -609,7 +739,7 @@ static void life_check_function(Sema *sema, DynAstProgram *a, const DynSource *s
   bool stack_addr[LIFE_INLINE_LOCALS];
   Life l = {.sema = sema, .a = a, .source = s, .errors = errors,
             .first = fn->local_start, .count = fn->local_count,
-            .params = fn->param_count, .emit_errors = true};
+            .params = fn->param_count, .emit_errors = true, .arena_epoch_counter = 1};
   if (l.count <= LIFE_INLINE_LOCALS) {
     memset(stack_locals, 0, l.count * sizeof(*stack_locals));
     memset(stack_addr, 0, l.count * sizeof(*stack_addr));

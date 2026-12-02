@@ -82,10 +82,12 @@ The compiler knows nothing of packages: `deps/dynjson` is an ordinary
 directory of the project. Commit `deps/` too if builds must not need `dyn get`
 at all, or ignore it and run `dyn get` first.
 
-A package with its own `dyn.dcf` keeps its dependencies there, and they must
-be named in the project's `dyn.dcf` as well, with the same names: `dyn get`
-says which are missing and adds nothing by itself. Each name has one version
-in a project.
+A package with its own `dyn.dcf` has its transitive dependencies resolved
+automatically into `deps/` and pinned in `dyn.lock`. If two packages request the
+same dependency name with conflicting sources or versions, `dyn get` reports the
+conflict unless the root project's `dyn.dcf` declares an explicit override for
+that name; dependency cycles are detected and rejected. Each name has one
+version in a project.
 
 ## Commands
 

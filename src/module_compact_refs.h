@@ -22,11 +22,12 @@ static bool compact_ref_value_type(const ExpSnapshotTree *tree, uint32_t id) {
   return parent != UINT32_MAX && (tree->nodes[parent].kind == EXP_TYPEOF ||
     tree->nodes[parent].kind == EXP_SIZE || tree->nodes[parent].kind == EXP_ALIGN);
 }
-/* Names reserved for 128-bit vector types, so they can be added without
-   breaking a program that used one as an ordinary name. */
+/* Names reserved for built-in vector types, so they cannot be shadowed
+   by an ordinary identifier. */
 static bool compact_reserved_vector_name(const char *text, size_t length) {
   static const char *const names[] = {"u8x16", "i8x16", "u16x8", "i16x8", "u32x4",
-                                      "i32x4", "u64x2", "i64x2", "f32x4", "f64x2"};
+                                      "i32x4", "u64x2", "i64x2", "f32x4", "f64x2",
+                                      "u32x8", "i32x8", "f32x8", "f64x4"};
   for (size_t i = 0; i < sizeof(names) / sizeof(*names); ++i)
     if (length == strlen(names[i]) && !memcmp(text, names[i], length)) return true;
   return false;

@@ -1,6 +1,14 @@
 # TLS
 
-`std/net/tls` provides client and server TLS through OpenSSL 3 on Linux.
+Dyn provides two TLS implementations:
+
+- **`std/net/tls13` (pure Dyn, zero C dependencies):** RFC 8446 TLS 1.3 client and server
+  supporting `TLS_AES_256_GCM_SHA384` (hardware-accelerated AES-NI/PCLMULQDQ via
+  `core/crypto/aesgcm`) and `TLS_CHACHA20_POLY1305_SHA256`, X25519 key exchange,
+  Ed25519/P-256/RSA certificate verification, SNI/SAN hostname matching, OS trust-store
+  loading, and arena-allocated `*Session` state. Used automatically by `std/net/http` for
+  `https://` requests on every hosted target (Linux, macOS, Windows).
+- **`std/net/tls` (OpenSSL 3 on Linux):** Client and server TLS through OpenSSL 3.
 The binding uses `SSL_get1_peer_certificate`; OpenSSL 1.1.1 is not supported.
 
 - `client_config_create` loads provider-default trust roots and enables peer verification.

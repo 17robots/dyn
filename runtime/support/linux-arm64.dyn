@@ -39,3 +39,20 @@ fn close_number() i64 {
 fn read_number() i64 {
   return 63
 }
+fn tls_tcb(align: usize) usize {
+  return (16 + align - 1) & ~(align - 1)
+}
+fn tls_block_size(memsz: usize, align: usize) usize {
+  return tls_tcb(align) + memsz
+}
+fn tls_block_data(base: usize, _memsz: usize, align: usize) usize {
+  return base + tls_tcb(align)
+}
+fn tls_block_tp(base: usize, _memsz: usize, _align: usize) usize {
+  return base
+}
+fn tls_needs_self_pointer() bool {
+  return false
+}
+extern fn tls_get_tp "dyn_tls_get_tp"() usize
+extern fn tls_set_tp "dyn_tls_set_tp"(tp: usize)

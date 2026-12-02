@@ -14,7 +14,7 @@
      6   word register or memory (movzx/movsx source, ltr) */
 enum {
   X_FIXED, X_RM, X_MR, X_MI, X_M, X_O, X_OI, X_AI, X_JCC, X_JMP, X_CALL, X_PUSHI, X_IMUL3, X_SHIFT1, X_CR, X_SSE,
-  X_SSE_STORE, X_INOUT, X_XCHG
+  X_SSE_STORE, X_SSE_IMM, X_VEX, X_INOUT, X_XCHG
 };
 /* extra: low 3 bits the ModRM digit; flags above. */
 #define XD 0x8u          /* has a /digit */
@@ -26,8 +26,14 @@ enum {
 #define XL1 0x000u
 #define XL2 0x200u       /* opcode length 2 (0F xx) */
 #define XL3 0x400u       /* opcode length 3 (0F 38 xx, 0F 3A xx) */
-#define XIB 0x800u       /* SSE entry with a trailing imm8 */
+#define XIB 0x800u       /* SSE/VEX entry with a trailing imm8 */
 #define XRIGHT 0x1000u   /* in/out: port operand on the right (in) */
+#define XV1 0x2000u      /* VEX map 1 (0F) */
+#define XV2 0x4000u      /* VEX map 2 (0F 38) */
+#define XV3 0x6000u      /* VEX map 3 (0F 3A) */
+#define XVL 0x8000u      /* VEX.L = 1 (256-bit ymm) */
+#define XV_STORE 0x10000u /* VEX memory store: m, y (vvvv=0) */
+#define XV_2OP 0x20000u   /* VEX 2-operand load/move: y, Y (vvvv=0) */
 #define RAX 1u
 #define RCX 2u
 #define RDX 4u
@@ -206,6 +212,90 @@ static const AsmEntry x86_table[] = {
   XE("movd", "gx", "wr", X_SSE_STORE, 0x0f7e, XL2 | X66, 32, 0, 0, 0, 0),
   XE("roundsd", "xXu", "wr-", X_SSE, 0x0f3a0b, XL3 | X66 | XIB, 0, 0, 0, 0, 0),
   XE("roundss", "xXu", "wr-", X_SSE, 0x0f3a0a, XL3 | X66 | XIB, 0, 0, 0, 0, 0),
+  /* SSE2 / SSSE3 / SSE4.1 packed vector & crypto (AES-NI, PCLMUL, SHA-NI) */
+  XSSE("movdqu", XF3, 0x6f, "xX", "wr"), XE("movdqu", "mx", "wr", X_SSE_STORE, 0x0f7f, XL2 | XF3, 128, ASM_MEMORY_WRITE, 0, 0, 0),
+  XSSE("movdqa", X66, 0x6f, "xX", "wr"), XE("movdqa", "mx", "wr", X_SSE_STORE, 0x0f7f, XL2 | X66, 128, ASM_MEMORY_WRITE, 0, 0, 0),
+  XSSE("movups", 0, 0x10, "xX", "wr"), XE("movups", "mx", "wr", X_SSE_STORE, 0x0f11, XL2, 128, ASM_MEMORY_WRITE, 0, 0, 0),
+  XSSE("movupd", X66, 0x10, "xX", "wr"), XE("movupd", "mx", "wr", X_SSE_STORE, 0x0f11, XL2 | X66, 128, ASM_MEMORY_WRITE, 0, 0, 0),
+  XE("movaps", "mx", "wr", X_SSE_STORE, 0x0f29, XL2, 128, ASM_MEMORY_WRITE, 0, 0, 0),
+  XE("movapd", "mx", "wr", X_SSE_STORE, 0x0f29, XL2 | X66, 128, ASM_MEMORY_WRITE, 0, 0, 0),
+  XSSE("addps", 0, 0x58, "xX", "xr"), XSSE("subps", 0, 0x5c, "xX", "xr"), XSSE("mulps", 0, 0x59, "xX", "xr"),
+  XSSE("divps", 0, 0x5e, "xX", "xr"), XSSE("sqrtps", 0, 0x51, "xX", "wr"), XSSE("minps", 0, 0x5d, "xX", "xr"),
+  XSSE("maxps", 0, 0x5f, "xX", "xr"), XSSE("andps", 0, 0x54, "xX", "xr"), XSSE("andnps", 0, 0x55, "xX", "xr"),
+  XSSE("orps", 0, 0x56, "xX", "xr"),
+  XSSE("addpd", X66, 0x58, "xX", "xr"), XSSE("subpd", X66, 0x5c, "xX", "xr"), XSSE("mulpd", X66, 0x59, "xX", "xr"),
+  XSSE("divpd", X66, 0x5e, "xX", "xr"), XSSE("sqrtpd", X66, 0x51, "xX", "wr"), XSSE("minpd", X66, 0x5d, "xX", "xr"),
+  XSSE("maxpd", X66, 0x5f, "xX", "xr"),
+  XSSE("paddb", X66, 0xfc, "xX", "xr"), XSSE("paddw", X66, 0xfd, "xX", "xr"), XSSE("paddd", X66, 0xfe, "xX", "xr"),
+  XSSE("paddq", X66, 0xd4, "xX", "xr"), XSSE("psubb", X66, 0xf8, "xX", "xr"), XSSE("psubw", X66, 0xf9, "xX", "xr"),
+  XSSE("psubd", X66, 0xfa, "xX", "xr"), XSSE("psubq", X66, 0xfb, "xX", "xr"),
+  XSSE("pmullw", X66, 0xd5, "xX", "xr"), XSSE("pmuludq", X66, 0xf4, "xX", "xr"),
+  XSSE("pand", X66, 0xdb, "xX", "xr"), XSSE("pandn", X66, 0xdf, "xX", "xr"), XSSE("por", X66, 0xeb, "xX", "xr"),
+  XSSE("pcmpeqb", X66, 0x74, "xX", "xr"), XSSE("pcmpeqw", X66, 0x75, "xX", "xr"), XSSE("pcmpeqd", X66, 0x76, "xX", "xr"),
+  XSSE("punpcklbw", X66, 0x60, "xX", "xr"), XSSE("punpckhbw", X66, 0x68, "xX", "xr"),
+  XSSE("punpcklwd", X66, 0x61, "xX", "xr"), XSSE("punpckhwd", X66, 0x69, "xX", "xr"),
+  XSSE("punpckldq", X66, 0x62, "xX", "xr"), XSSE("punpckhdq", X66, 0x6a, "xX", "xr"),
+  XSSE("packuswb", X66, 0x67, "xX", "xr"),
+  XE("pmovmskb", "gx", "wr", X_SSE, 0x0fd7, XL2 | X66, 32, 0, 0, 0, 0),
+  XE("movmskps", "gx", "wr", X_SSE, 0x0f50, XL2, 32, 0, 0, 0, 0),
+  XE("movmskpd", "gx", "wr", X_SSE, 0x0f50, XL2 | X66, 32, 0, 0, 0, 0),
+  XE("pshufd", "xXu", "wr-", X_SSE, 0x0f70, XL2 | X66 | XIB, 0, 0, 0, 0, 0),
+  XE("pshufb", "xX", "xr", X_SSE, 0x0f3800, XL3 | X66, 0, 0, 0, 0, 0),
+  XE("palignr", "xXu", "xr-", X_SSE, 0x0f3a0f, XL3 | X66 | XIB, 0, 0, 0, 0, 0),
+  XE("pmulld", "xX", "xr", X_SSE, 0x0f3840, XL3 | X66, 0, 0, 0, 0, 0),
+  XE("psrlw", "xu", "x-", X_SSE_IMM, 0x0f71, XL2 | X66 | XD | 2, 0, 0, 0, 0, 0),
+  XE("psllw", "xu", "x-", X_SSE_IMM, 0x0f71, XL2 | X66 | XD | 6, 0, 0, 0, 0, 0),
+  XE("psrld", "xu", "x-", X_SSE_IMM, 0x0f72, XL2 | X66 | XD | 2, 0, 0, 0, 0, 0),
+  XE("pslld", "xu", "x-", X_SSE_IMM, 0x0f72, XL2 | X66 | XD | 6, 0, 0, 0, 0, 0),
+  XE("psrlq", "xu", "x-", X_SSE_IMM, 0x0f73, XL2 | X66 | XD | 2, 0, 0, 0, 0, 0),
+  XE("psllq", "xu", "x-", X_SSE_IMM, 0x0f73, XL2 | X66 | XD | 6, 0, 0, 0, 0, 0),
+  XE("psrldq", "xu", "x-", X_SSE_IMM, 0x0f73, XL2 | X66 | XD | 3, 0, 0, 0, 0, 0),
+  XE("pslldq", "xu", "x-", X_SSE_IMM, 0x0f73, XL2 | X66 | XD | 7, 0, 0, 0, 0, 0),
+  /* AES-NI, PCLMULQDQ, SHA-NI */
+  XE("aesenc", "xX", "xr", X_SSE, 0x0f38dc, XL3 | X66, 0, 0, 0, 0, 0),
+  XE("aesenclast", "xX", "xr", X_SSE, 0x0f38dd, XL3 | X66, 0, 0, 0, 0, 0),
+  XE("aesdec", "xX", "xr", X_SSE, 0x0f38de, XL3 | X66, 0, 0, 0, 0, 0),
+  XE("aesdeclast", "xX", "xr", X_SSE, 0x0f38df, XL3 | X66, 0, 0, 0, 0, 0),
+  XE("aesimc", "xX", "wr", X_SSE, 0x0f38db, XL3 | X66, 0, 0, 0, 0, 0),
+  XE("aeskeygenassist", "xXu", "wr-", X_SSE, 0x0f3adf, XL3 | X66 | XIB, 0, 0, 0, 0, 0),
+  XE("pclmulqdq", "xXu", "xr-", X_SSE, 0x0f3a44, XL3 | X66 | XIB, 0, 0, 0, 0, 0),
+  XE("sha256rnds2", "xX", "xr", X_SSE, 0x0f38cb, XL3, 0, 0, 0, 0, 0),
+  XE("sha256msg1", "xX", "xr", X_SSE, 0x0f38cc, XL3, 0, 0, 0, 0, 0),
+  XE("sha256msg2", "xX", "xr", X_SSE, 0x0f38cd, XL3, 0, 0, 0, 0, 0),
+  /* AVX / AVX2 / FMA3 (256-bit ymm) */
+  XE("vzeroupper", "", "", X_FIXED, 0xc5f877, XL3, 0, 0, 0, 0, 0),
+  XE("vmovdqu", "yY", "wr", X_VEX, 0x6f, XF3 | XV1 | XVL | XV_2OP, 0, 0, 0, 0, 0),
+  XE("vmovdqu", "my", "wr", X_VEX, 0x7f, XF3 | XV1 | XVL | XV_STORE, 255, ASM_MEMORY_WRITE, 0, 0, 0),
+  XE("vmovdqa", "yY", "wr", X_VEX, 0x6f, X66 | XV1 | XVL | XV_2OP, 0, 0, 0, 0, 0),
+  XE("vmovdqa", "my", "wr", X_VEX, 0x7f, X66 | XV1 | XVL | XV_STORE, 255, ASM_MEMORY_WRITE, 0, 0, 0),
+  XE("vmovups", "yY", "wr", X_VEX, 0x10, XV1 | XVL | XV_2OP, 0, 0, 0, 0, 0),
+  XE("vmovups", "my", "wr", X_VEX, 0x11, XV1 | XVL | XV_STORE, 255, ASM_MEMORY_WRITE, 0, 0, 0),
+  XE("vmovaps", "yY", "wr", X_VEX, 0x28, XV1 | XVL | XV_2OP, 0, 0, 0, 0, 0),
+  XE("vmovaps", "my", "wr", X_VEX, 0x29, XV1 | XVL | XV_STORE, 255, ASM_MEMORY_WRITE, 0, 0, 0),
+  XE("vaddps", "yyY", "wrr", X_VEX, 0x58, XV1 | XVL, 0, 0, 0, 0, 0),
+  XE("vsubps", "yyY", "wrr", X_VEX, 0x5c, XV1 | XVL, 0, 0, 0, 0, 0),
+  XE("vmulps", "yyY", "wrr", X_VEX, 0x59, XV1 | XVL, 0, 0, 0, 0, 0),
+  XE("vdivps", "yyY", "wrr", X_VEX, 0x5e, XV1 | XVL, 0, 0, 0, 0, 0),
+  XE("vaddpd", "yyY", "wrr", X_VEX, 0x58, X66 | XV1 | XVL, 0, 0, 0, 0, 0),
+  XE("vsubpd", "yyY", "wrr", X_VEX, 0x5c, X66 | XV1 | XVL, 0, 0, 0, 0, 0),
+  XE("vmulpd", "yyY", "wrr", X_VEX, 0x59, X66 | XV1 | XVL, 0, 0, 0, 0, 0),
+  XE("vdivpd", "yyY", "wrr", X_VEX, 0x5e, X66 | XV1 | XVL, 0, 0, 0, 0, 0),
+  XE("vfmadd231ps", "yyY", "xrr", X_VEX, 0xb8, X66 | XV2 | XVL, 0, 0, 0, 0, 0),
+  XE("vfmadd231pd", "yyY", "xrr", X_VEX, 0xb8, X66 | XV2 | XVL | XW, 0, 0, 0, 0, 0),
+  XE("vpaddb", "yyY", "wrr", X_VEX, 0xfc, X66 | XV1 | XVL, 0, 0, 0, 0, 0),
+  XE("vpaddw", "yyY", "wrr", X_VEX, 0xfd, X66 | XV1 | XVL, 0, 0, 0, 0, 0),
+  XE("vpaddd", "yyY", "wrr", X_VEX, 0xfe, X66 | XV1 | XVL, 0, 0, 0, 0, 0),
+  XE("vpaddq", "yyY", "wrr", X_VEX, 0xd4, X66 | XV1 | XVL, 0, 0, 0, 0, 0),
+  XE("vpsubb", "yyY", "wrr", X_VEX, 0xf8, X66 | XV1 | XVL, 0, 0, 0, 0, 0),
+  XE("vpsubw", "yyY", "wrr", X_VEX, 0xf9, X66 | XV1 | XVL, 0, 0, 0, 0, 0),
+  XE("vpsubd", "yyY", "wrr", X_VEX, 0xfa, X66 | XV1 | XVL, 0, 0, 0, 0, 0),
+  XE("vpsubq", "yyY", "wrr", X_VEX, 0xfb, X66 | XV1 | XVL, 0, 0, 0, 0, 0),
+  XE("vpmullw", "yyY", "wrr", X_VEX, 0xd5, X66 | XV1 | XVL, 0, 0, 0, 0, 0),
+  XE("vpmulld", "yyY", "wrr", X_VEX, 0x40, X66 | XV2 | XVL, 0, 0, 0, 0, 0),
+  XE("vpand", "yyY", "wrr", X_VEX, 0xdb, X66 | XV1 | XVL, 0, 0, 0, 0, 0),
+  XE("vpor", "yyY", "wrr", X_VEX, 0xeb, X66 | XV1 | XVL, 0, 0, 0, 0, 0),
+  XE("vpxor", "yyY", "wrr", X_VEX, 0xef, X66 | XV1 | XVL, 0, 0, 0, 0, 0),
+  XE("vpshufb", "yyY", "wrr", X_VEX, 0x00, X66 | XV2 | XVL, 0, 0, 0, 0, 0),
 };
 
 static const char *const x86_names64[16] = {"rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi",
@@ -250,6 +340,11 @@ static int x86_register(const char *text, size_t length, uint8_t *cls, unsigned 
   if (!strncmp(name, "xmm", 3) && parse_integer(name + 3, strlen(name + 3), &n) && n >= 0 && n <= 15) {
     *cls = ASM_CLASS_FPR;
     *width = 128;
+    return (int)n;
+  }
+  if (!strncmp(name, "ymm", 3) && parse_integer(name + 3, strlen(name + 3), &n) && n >= 0 && n <= 15) {
+    *cls = ASM_CLASS_FPR;
+    *width = 255; /* sentinel for 256-bit YMM register */
     return (int)n;
   }
   return -1;
@@ -331,7 +426,7 @@ static bool x86_operand(AsmBlock *b, uint32_t line, const char *text, size_t len
   }
   /* "dword ptr [..]" */
   static const struct { const char *word; uint8_t bits; } sizes[] = {
-    {"byte", 8}, {"word", 16}, {"dword", 32}, {"qword", 64}, {"xmmword", 128}};
+    {"byte", 8}, {"word", 16}, {"dword", 32}, {"qword", 64}, {"xmmword", 128}, {"ymmword", 255}};
   for (size_t i = 0; i < sizeof(sizes) / sizeof(*sizes); ++i) {
     size_t n = strlen(sizes[i].word);
     if (length > n && word_is(text, n, sizes[i].word) && isspace((unsigned char)text[n])) {
@@ -447,19 +542,26 @@ static bool x86_match(const AsmEntry *e, AsmInstruction *in, const AsmHoleInfo *
     }
     case 'm':
       if (!x86_memory_ok(op, width, infos, count, uses)) return false;
-      if (!op->mem_width && width && e->format != X_SSE_STORE) return false;
+      if (!op->mem_width && width && e->format != X_SSE_STORE && e->format != X_VEX) return false;
       break;
     case 'M':
       if (!x86_memory_ok(op, 0, infos, count, uses)) return false;
       break;
     case 'x':
-      if (op->kind == ASM_OPERAND_REG) { if (op->cls != ASM_CLASS_FPR) return false; break; }
+      if (op->kind == ASM_OPERAND_REG) { if (op->cls != ASM_CLASS_FPR || op->width != 128) return false; break; }
       if (op->kind == ASM_OPERAND_HOLE && hole_as_register(infos, count, op->hole, 0, ASM_CLASS_FPR, uses, access)) break;
       return false;
     case 'X':
-      if (op->kind == ASM_OPERAND_REG) { if (op->cls != ASM_CLASS_FPR) return false; break; }
+      if (op->kind == ASM_OPERAND_REG) { if (op->cls != ASM_CLASS_FPR || op->width != 128) return false; break; }
       if (op->kind == ASM_OPERAND_MEM && x86_memory_ok(op, 0, infos, count, uses)) break;
       if (op->kind == ASM_OPERAND_HOLE && hole_as_register(infos, count, op->hole, 0, ASM_CLASS_FPR, uses, access)) break;
+      return false;
+    case 'y':
+      if (op->kind == ASM_OPERAND_REG && op->cls == ASM_CLASS_FPR && op->width == 255) break;
+      return false;
+    case 'Y':
+      if (op->kind == ASM_OPERAND_REG && op->cls == ASM_CLASS_FPR && op->width == 255) break;
+      if (op->kind == ASM_OPERAND_MEM && x86_memory_ok(op, 0, infos, count, uses)) break;
       return false;
     case 'K':
       if (op->kind == ASM_OPERAND_REG && op->cls == ASM_CLASS_CONTROL) break;
@@ -682,6 +784,48 @@ static bool x86_encode_into(const AsmInstruction *in, const AsmHoleValue *v, int
     if (e->extra & XIB) x86_imm(out, x86_imm_of(&o[2], v), 1);
     return true;
   }
+  case X_SSE_IMM: {
+    X86Rm rm = x86_rm_of(&o[0], v);
+    x86_prefixes(out, e, in->lock, false, 0, &rm, false);
+    x86_opcode(out, e, 0);
+    x86_emit_rm(out, e->extra & 7, &rm, 1);
+    x86_imm(out, x86_imm_of(&o[1], v), 1);
+    return true;
+  }
+  case X_VEX: {
+    unsigned ex = e->extra;
+    bool store_op = (ex & XV_STORE) != 0;
+    bool two_op = (ex & XV_2OP) != 0 || store_op;
+    int reg = x86_reg_of(&o[store_op ? 1 : 0], v);
+    unsigned vvvv = two_op ? 0u : (unsigned)x86_reg_of(&o[1], v);
+    X86Rm rm = x86_rm_of(&o[store_op ? 0 : (two_op ? 1 : 2)], v);
+    unsigned map = (ex & XV3) == XV3 ? 3u : (ex & XV2) ? 2u : 1u;
+    unsigned pp = (ex & X66) ? 1u : (ex & XF3) ? 2u : (ex & XF2) ? 3u : 0u;
+    unsigned vop = e->opcode & 0xffu;
+    if (two_op && !store_op && !rm.memory && map == 1u && !w && reg < 8 && rm.base >= 8 &&
+        (vop == 0x6fu || vop == 0x10u || vop == 0x28u)) {
+      int tmp = reg;
+      reg = rm.base;
+      rm.base = tmp;
+      vop = vop == 0x6fu ? 0x7fu : vop + 1u;
+    }
+    unsigned r_bit = reg >= 8 ? 0u : 1u;
+    unsigned x_bit = (rm.memory && rm.index >= 8) ? 0u : 1u;
+    unsigned b_bit = (rm.base >= 8 && rm.base < 16) ? 0u : 1u;
+    if (map == 1u && x_bit == 1u && b_bit == 1u && !w) {
+      emit_byte(out, 0xc5);
+      emit_byte(out, (r_bit << 7) | (((~vvvv) & 0xfu) << 3) | ((ex & XVL) ? 4u : 0u) | pp);
+    } else {
+      emit_byte(out, 0xc4);
+      emit_byte(out, (r_bit << 7) | (x_bit << 6) | (b_bit << 5) | map);
+      emit_byte(out, ((w ? 1u : 0u) << 7) | (((~vvvv) & 0xfu) << 3) | ((ex & XVL) ? 4u : 0u) | pp);
+    }
+    emit_byte(out, vop);
+    unsigned trailing = (ex & XIB) ? 1u : 0u;
+    x86_emit_rm(out, (unsigned)reg, &rm, trailing);
+    if (trailing) x86_imm(out, x86_imm_of(&o[two_op ? 2 : 3], v), 1);
+    return true;
+  }
   case X_MI: case X_M: case X_SHIFT1: {
     X86Rm rm = x86_rm_of(&o[0], v);
     unsigned w8 = e->pattern[0] == '8' ? 8 : width;
@@ -791,12 +935,12 @@ static size_t x86_size(const AsmInstruction *in, const AsmHoleValue *v, int64_t 
 /* --- decoding ----------------------------------------------------------- */
 static void x86_print_rm(char *text, size_t capacity, const X86Rm *r, unsigned width, bool sized, uint8_t cls) {
   if (!r->memory) {
-    if (cls == ASM_CLASS_FPR) snprintf(text, capacity, "xmm%d", r->base);
+    if (cls == ASM_CLASS_FPR) snprintf(text, capacity, "%s%d", width == 255 ? "ymm" : "xmm", r->base);
     else snprintf(text, capacity, "%s", x86_register_name(r->base, width));
     return;
   }
   const char *size = !sized ? "" : width == 8 ? "byte ptr " : width == 16 ? "word ptr " : width == 32 ? "dword ptr " :
-                     width == 64 ? "qword ptr " : width == 128 ? "xmmword ptr " : "";
+                     width == 64 ? "qword ptr " : width == 128 ? "xmmword ptr " : width == 255 ? "ymmword ptr " : "";
   char inner[64] = "";
   size_t used = 0;
   if (r->rip) used += (size_t)snprintf(inner + used, sizeof(inner) - used, "rip");
@@ -870,6 +1014,64 @@ static size_t x86_disassemble(const unsigned char *bytes, size_t size, uint64_t 
     ++at;
   }
   unsigned rex = 0;
+  /* VEX-encoded AVX/AVX2/FMA instructions (2-byte 0xc5 or 3-byte 0xc4). */
+  if (!lock && !p66 && !pf2 && !pf3 && at + 2 < size && (bytes[at] == 0xc5 || (bytes[at] == 0xc4 && at + 3 < size))) {
+    unsigned vex_r, vex_x = 1, vex_b = 1, vex_map = 1, vex_w = 0, vex_vvvv, vex_l, vex_pp;
+    size_t vpos = at;
+    if (bytes[vpos] == 0xc5) {
+      unsigned b1 = bytes[vpos + 1];
+      vex_r = (b1 >> 7) & 1;
+      vex_vvvv = (~(b1 >> 3)) & 0xfu;
+      vex_l = (b1 >> 2) & 1;
+      vex_pp = b1 & 3;
+      vpos += 2;
+    } else {
+      unsigned b1 = bytes[vpos + 1], b2 = bytes[vpos + 2];
+      vex_r = (b1 >> 7) & 1;
+      vex_x = (b1 >> 6) & 1;
+      vex_b = (b1 >> 5) & 1;
+      vex_map = b1 & 0x1f;
+      vex_w = (b2 >> 7) & 1;
+      vex_vvvv = (~(b2 >> 3)) & 0xfu;
+      vex_l = (b2 >> 2) & 1;
+      vex_pp = b2 & 3;
+      vpos += 3;
+    }
+    if (vpos < size) {
+      unsigned vop = bytes[vpos++];
+      unsigned vrex = (vex_w << 3) | ((vex_r ? 0u : 1u) << 2) | ((vex_x ? 0u : 1u) << 1) | (vex_b ? 0u : 1u);
+      X86Rm rm;
+      unsigned reg;
+      size_t used = x86_decode_rm(bytes + vpos, size - vpos, vrex, &rm, &reg);
+      if (used) {
+        for (size_t i = 0; i < sizeof(x86_table) / sizeof(*x86_table); ++i) {
+          const AsmEntry *e = &x86_table[i];
+          if (e->format != X_VEX) continue;
+          unsigned ex = e->extra;
+          unsigned emap = (ex & XV3) == XV3 ? 3u : (ex & XV2) ? 2u : 1u;
+          unsigned epp = (ex & X66) ? 1u : (ex & XF3) ? 2u : (ex & XF2) ? 3u : 0u;
+          unsigned el = (ex & XVL) ? 1u : 0u;
+          unsigned ew = (ex & XW) ? 1u : 0u;
+          if ((e->opcode & 0xffu) != vop || emap != vex_map || epp != vex_pp || el != vex_l || ew != vex_w) continue;
+          bool store_op = (ex & XV_STORE) != 0;
+          bool two_op = (ex & XV_2OP) != 0 || store_op;
+          if (two_op && vex_vvvv != 0) continue;
+          size_t end = vpos + used;
+          if ((ex & XIB) && end + 1 > size) continue;
+          unsigned rwidth = vex_l ? 255u : 128u;
+          const char *rp = vex_l ? "ymm" : "xmm";
+          char rmbuf[64];
+          x86_print_rm(rmbuf, sizeof(rmbuf), &rm, rwidth, true, ASM_CLASS_FPR);
+          if (store_op) snprintf(text, capacity, "%s %s, %s%u", e->mnemonic, rmbuf, rp, reg);
+          else if (two_op && (ex & XIB)) snprintf(text, capacity, "%s %s%u, %s, %u", e->mnemonic, rp, reg, rmbuf, bytes[end]);
+          else if (two_op) snprintf(text, capacity, "%s %s%u, %s", e->mnemonic, rp, reg, rmbuf);
+          else if (ex & XIB) snprintf(text, capacity, "%s %s%u, %s%u, %s, %u", e->mnemonic, rp, reg, rp, vex_vvvv, rmbuf, bytes[end]);
+          else snprintf(text, capacity, "%s %s%u, %s%u, %s", e->mnemonic, rp, reg, rp, vex_vvvv, rmbuf);
+          return end + ((ex & XIB) ? 1u : 0u);
+        }
+      }
+    }
+  }
   if (at < size && (bytes[at] & 0xf0) == 0x40) rex = bytes[at++];
   bool w = (rex & 8) != 0;
   /* xchg with the accumulator: 90+r (90 alone is nop) */
@@ -883,7 +1085,7 @@ static size_t x86_disassemble(const unsigned char *bytes, size_t size, uint64_t 
     const AsmEntry *e = &x86_table[i];
     unsigned length = e->extra & XL3 ? 3 : e->extra & XL2 ? 2 : 1;
     uint32_t op = e->opcode;
-    bool sse = e->format == X_SSE || e->format == X_SSE_STORE;
+    bool sse = e->format == X_SSE || e->format == X_SSE_STORE || e->format == X_SSE_IMM;
     /* the mandatory prefixes and operand size */
     bool want66 = (e->extra & X66) || (e->width == 16 && !sse);
     if (want66 != p66 || ((e->extra & XF2) != 0) != pf2 || ((e->extra & XF3) != 0) != pf3) {
@@ -1069,6 +1271,11 @@ static size_t x86_disassemble(const unsigned char *bytes, size_t size, uint64_t 
       }
       snprintf(text, capacity, "%s xmm%u, %s", m, reg, b);
       return end;
+    }
+    case X_SSE_IMM: {
+      if (rm.memory || end + 1 > size) continue;
+      snprintf(text, capacity, "%s xmm%d, %u", m, rm.base, bytes[end]);
+      return end + 1;
     }
     default:
       continue;

@@ -22,6 +22,7 @@ documentation site, the Book and the guides, is built by
 | [11 A web service](chapters/11-web.txt) | 10-web, new here | the route table, handlers, `evented.serve_router`, request arenas |
 | [12 An operating system kernel](chapters/12-kernel.txt) | `projects/kernel-eval-v4` | boards, `#volatile_load`/`#volatile_store`, `#asm`, `export fn`, traps |
 | [13 Tools and migrations](chapters/13-tools.txt) | the `dyn` command | `test`, `vet`, `fmt`, `fix`, targets, the language server |
+| [14 Layout, SIMD and work-stealing fibers](chapters/14-systems.txt) | low-level & concurrency | `align(N)`, `union`, bitfields, `f32x4`/`core/simd`, `thread_local`, `fiber.WorkPool` |
 
 ## Building the site
 

@@ -33,6 +33,8 @@ const TebDeallocationStack: usize = 0x1478
 const TebGuaranteedBytes: usize = 0x1748
 
 teb: [8192]u8
+tls_ptrs: [4]usize
+tls_area: [4096]u8
 main_base: usize
 main_limit: usize
 main_deallocation: usize
@@ -483,6 +485,8 @@ fn main() {
   set_word(#cast(usize, &teb[TebStackLimit]), main_limit)
   set_word(#cast(usize, &teb[TebDeallocationStack]), main_deallocation)
   set_word(#cast(usize, &teb[0x30]), #cast(usize, &teb[0]))
+  tls_ptrs[0] = #cast(usize, &tls_area[0])
+  set_word(#cast(usize, &teb[0x58]), #cast(usize, &tls_ptrs[0]))
   tib := #cast(usize, &teb[0])
   start := #cast(fn(), base + entry)
   #asm("mov x18, {}", tib)

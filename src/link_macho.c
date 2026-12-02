@@ -398,7 +398,7 @@ static bool load_object(MLinker *linker, const char *path, const uint8_t *data, 
         section->flags = read32(h + 64);
         section->output = -1;
         uint8_t type = section->flags & 0xff;
-        if (type != S_ZEROFILL && type != S_GB_ZEROFILL) {
+        if (type != S_ZEROFILL && type != S_GB_ZEROFILL && type != 0x12) {
           if (!in_bounds(size, read32(h + 48), section->size)) return fail(linker, "'%s' has a section outside the file%s", path, "");
           section->data = data + read32(h + 48);
         }
@@ -790,7 +790,8 @@ static MSection *synthetic(MLinker *linker, const char *segment, const char *nam
   return section;
 }
 static bool zerofill(const MSection *section) {
-  return (section->flags & 0xff) == S_ZEROFILL || (section->flags & 0xff) == S_GB_ZEROFILL;
+  uint8_t t = section->flags & 0xff;
+  return t == S_ZEROFILL || t == S_GB_ZEROFILL || t == 0x12;
 }
 static bool assign_outputs(MLinker *linker) {
   /* Fixed outputs first so the segment order is stable. */
@@ -951,7 +952,8 @@ static void place_outputs(MLinker *linker, MSegment *segment, uint64_t *address,
   for (size_t i = 0; i < linker->output_count; ++i) {
     MOutput *output = &linker->outputs[i];
     if (strcmp(output->segment, name) || !output->count) continue;
-    bool zero = (output->flags & 0xff) == S_ZEROFILL || (output->flags & 0xff) == S_GB_ZEROFILL;
+    bool zero = (output->flags & 0xff) == S_ZEROFILL || (output->flags & 0xff) == S_GB_ZEROFILL ||
+                (output->flags & 0xff) == 0x12;
     if (zero != zero_pass) continue;
     *address = align_up(*address, output->align);
     if (!zero) *offset = align_up(*offset, output->align);
@@ -968,8 +970,8 @@ static void place_outputs(MLinker *linker, MSegment *segment, uint64_t *address,
     output->size = size;
     *address += size;
     if (!zero) *offset += size;
-    if (segment->first < 0) segment->first = (int)i;
-    segment->last = (int)i;
+    if (segment->first < 0 || (int)i < segment->first) segment->first = (int)i;
+    if ((int)i > segment->last) segment->last = (int)i;
   }
 }
 

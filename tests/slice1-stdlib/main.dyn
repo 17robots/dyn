@@ -1,0 +1,291 @@
+use atomic "core/sync/atomic"
+use bytes "core/bytes"
+use json "heap/encoding/json"
+use heap "heap/mem/heap"
+use mem "heap/mem"
+use slice "core/slice"
+use sort "core/sort"
+
+struct Item {
+  id: u32,
+  x: i32,
+  tag: u32,
+}
+
+struct Origin {
+  x: i32,
+}
+
+fn item_dist_less(a: Item, b: Item, origin: *Origin) bool {
+  da := a.x - origin.x
+  if da < 0 { da = -da }
+  db := b.x - origin.x
+  if db < 0 { db = -db }
+  return da < db
+}
+
+fn item_near(a: Item, origin: *Origin) bool {
+  d := a.x - origin.x
+  if d < 0 { d = -d }
+  return d <= 2
+}
+
+fn item_eq_id(a: Item, b: Item) bool {
+  return a.id == b.id
+}
+
+fn item_eq_with_tol(a: Item, b: Item, tol: *i32) bool {
+  d := a.x - b.x
+  if d < 0 { d = -d }
+  return d <= tol.*
+}
+
+fn item_is_even(a: Item) bool {
+  return (a.id & 1) == 0
+}
+
+fn item_at_least(a: Item, origin: *Origin) bool {
+  return a.x >= origin.x
+}
+
+fn test_sort_by_ctx() {
+  items: [6]Item = [
+    Item{ id: 1, x: 100, tag: 1 },
+    Item{ id: 2, x: 12, tag: 2 },
+    Item{ id: 3, x: 8, tag: 3 },
+    Item{ id: 4, x: 10, tag: 4 },
+    Item{ id: 5, x: 50, tag: 5 },
+    Item{ id: 6, x: 12, tag: 6 },
+  ]
+  origin := Origin{ x: 10 }
+  scratch: [6]Item
+  sort.stable_by_ctx(items[..], scratch[..], item_dist_less, &origin)
+  if !sort.is_sorted_by_ctx(items[..], item_dist_less, &origin) {
+    #panic("stable_by_ctx not sorted")
+  }
+  // Distance 0: id 4 (x=10); Distance 2: id 2 (x=12), id 3 (x=8), id 6 (x=12) preserving order.
+  if items[0].id != 4 || items[1].id != 2 || items[2].id != 3 || items[3].id != 6 || items[4].id != 5 || items[5].id != 1 {
+    #panic("stable_by_ctx order mismatch")
+  }
+
+  // Test sort_by_ctx on larger input (> 16 elements to exercise introsort_by_ctx).
+  big: [24]Item
+  for i in 0..24 {
+    big[i] = Item{ id: #cast(u32, i), x: #cast(i32, (23 - i) * 3) }
+  }
+  sort.sort_by_ctx(big[..], item_dist_less, &origin)
+  if !sort.is_sorted_by_ctx(big[..], item_dist_less, &origin) {
+    #panic("sort_by_ctx not sorted")
+  }
+
+  // Test search_by_ctx on ascending x.
+  asc: [4]Item = [
+    Item{ id: 1, x: 2 },
+    Item{ id: 2, x: 5 },
+    Item{ id: 3, x: 10 },
+    Item{ id: 4, x: 20 },
+  ]
+  idx := sort.search_by_ctx(asc[..], item_at_least, &origin)
+  if idx != 2 { #panic("search_by_ctx wrong index") }
+}
+
+fn test_slice_by() {
+  a: [3]Item = [
+    Item{ id: 1, x: 10 },
+    Item{ id: 2, x: 20 },
+    Item{ id: 3, x: 30 },
+  ]
+  b: [3]Item = [
+    Item{ id: 1, x: 11 },
+    Item{ id: 2, x: 21 },
+    Item{ id: 3, x: 31 },
+  ]
+  if !slice.equal_by(a[..], b[..], item_eq_id) { #panic("equal_by failed") }
+  tol: i32 = 1
+  if !slice.equal_by_ctx(a[..], b[..], item_eq_with_tol, &tol) { #panic("equal_by_ctx failed") }
+  tol = 0
+  if slice.equal_by_ctx(a[..], b[..], item_eq_with_tol, &tol) { #panic("equal_by_ctx should be false") }
+
+  first_even := slice.find_by(a[..], item_is_even) catch { #panic("find_by failed") }
+  if first_even != 1 { #panic("find_by wrong index") }
+  last_even := slice.find_last_by(a[..], item_is_even) catch { #panic("find_last_by failed") }
+  if last_even != 1 { #panic("find_last_by wrong index") }
+  if !slice.contains_by(a[..], item_is_even) { #panic("contains_by failed") }
+
+  near := Origin{ x: 29 }
+  near_idx := slice.find_by_ctx(a[..], item_near, &near) catch { #panic("find_by_ctx failed") }
+  if near_idx != 2 { #panic("find_by_ctx wrong index") }
+  last_near := slice.find_last_by_ctx(a[..], item_near, &near) catch { #panic("find_last_by_ctx failed") }
+  if last_near != 2 { #panic("find_last_by_ctx wrong index") }
+  if !slice.contains_by_ctx(a[..], item_near, &near) { #panic("contains_by_ctx failed") }
+}
+
+fn test_mem_try_push() {
+  backing: [512]u8
+  arena := mem.arena_from_buffer(backing[..])
+  p := mem.try_push<Item>(arena) catch { #panic("try_push should succeed") }
+  p.id = 77
+  pv := mem.try_push_value(arena, Item{ id: 88, x: -5 }) catch { #panic("try_push_value should succeed") }
+  if pv.id != 88 || pv.x != -5 { #panic("try_push_value wrong value") }
+  arr := mem.try_push_array<u64>(arena, 8) catch { #panic("try_push_array should succeed") }
+  if arr.len != 8 || arr[7] != 0 { #panic("try_push_array bad") }
+  raw := mem.try_push_bytes(arena, 32) catch { #panic("try_push_bytes should succeed") }
+  if raw.len != 32 { #panic("try_push_bytes bad") }
+
+  // Exhaustion must return OutOfMemory instead of panicking.
+  oom := false
+  for {
+    _ = mem.try_push_bytes(arena, 4096) catch err {
+      case err {
+        .OutOfMemory => { oom = true }
+        _ => { #panic("expected OutOfMemory") }
+      }
+      break
+    }
+    break
+  }
+  if !oom { #panic("expected try_push_bytes to fail with OutOfMemory") }
+
+  ovf := false
+  for {
+    _ = mem.try_push_array<u64>(arena, #max(usize)) catch err {
+      case err {
+        .Overflow => { ovf = true }
+        _ => { #panic("expected Overflow") }
+      }
+      break
+    }
+    break
+  }
+  if !ovf { #panic("expected try_push_array to fail with Overflow") }
+}
+
+fn test_heap_pages_reclaim() {
+  h := heap.heap_pages()
+  defer heap.destroy(&h)
+
+  // Small allocations across multiple slabs + release + reclaim.
+  ptrs: [64]*Item
+  for i in 0..64 {
+    p := heap.try_alloc<Item>(&h) catch { #panic("heap try_alloc failed") }
+    p.id = #cast(u32, i + 1)
+    ptrs[i] = p
+  }
+  if heap.mapped_bytes(&h) == 0 { #panic("expected mapped_bytes > 0") }
+  for i in 0..64 {
+    if ptrs[i].id != #cast(u32, i + 1) { #panic("corrupt heap item") }
+    heap.release(&h, ptrs[i])
+  }
+  heap.reclaim(&h)
+  if heap.mapped_bytes(&h) != 0 { #panic("expected all small slabs reclaimed") }
+
+  // Large allocation (> 64 KiB) returns to OS immediately on release_array.
+  big := heap.try_alloc_array<u64>(&h, 16384) catch { #panic("large try_alloc_array failed") }
+  if big.len != 16384 || big[0] != 0 || big[16383] != 0 { #panic("bad large array") }
+  big[1234] = 9999
+  grown := heap.try_resize_array(&h, big, 20000) catch { #panic("large try_resize_array failed") }
+  if grown[1234] != 9999 || grown[19999] != 0 { #panic("bad grown array") }
+  heap.release_array(&h, grown)
+  if heap.mapped_bytes(&h) != 0 { #panic("expected large block returned to OS") }
+}
+
+fn test_atomics_extended() {
+  // u8
+  a8 := atomic.atomic_u8(10)
+  if atomic.load_u8(&a8, atomic.Acquire) != 10 { #panic("load_u8") }
+  atomic.store_u8(&a8, 20, atomic.Release)
+  if atomic.exchange_u8(&a8, 30, atomic.SeqCst) != 20 { #panic("exchange_u8") }
+  if !atomic.compare_exchange_u8(&a8, 30, 40, atomic.AcqRel) { #panic("cas_u8 ok") }
+  if atomic.compare_exchange_u8(&a8, 30, 50, atomic.AcqRel) { #panic("cas_u8 fail") }
+  if atomic.fetch_add_u8(&a8, 5, atomic.SeqCst) != 40 { #panic("fetch_add_u8") }
+  if atomic.fetch_sub_u8(&a8, 15, atomic.SeqCst) != 45 { #panic("fetch_sub_u8") }
+  if atomic.fetch_or_u8(&a8, 0x01, atomic.SeqCst) != 30 { #panic("fetch_or_u8") }
+  if atomic.fetch_and_u8(&a8, 0x0f, atomic.SeqCst) != 31 { #panic("fetch_and_u8") }
+  if atomic.fetch_xor_u8(&a8, 0x05, atomic.SeqCst) != 15 { #panic("fetch_xor_u8") }
+  if atomic.load_u8(&a8, atomic.SeqCst) != 10 { #panic("final u8") }
+
+  // u16
+  a16 := atomic.atomic_u16(1000)
+  if atomic.fetch_add_u16(&a16, 234, atomic.SeqCst) != 1000 { #panic("fetch_add_u16") }
+  if atomic.fetch_sub_u16(&a16, 200, atomic.SeqCst) != 1234 { #panic("fetch_sub_u16") }
+  if !atomic.compare_exchange_u16(&a16, 1034, 2048, atomic.SeqCst) { #panic("cas_u16") }
+  if atomic.load_u16(&a16, atomic.Acquire) != 2048 { #panic("load_u16") }
+
+  // u32 / u64 bitwise + sub
+  a32 := atomic.atomic_u32(0xf0)
+  if atomic.fetch_or_u32(&a32, 0x0a, atomic.SeqCst) != 0xf0 { #panic("or_u32") }
+  if atomic.fetch_and_u32(&a32, 0x3f, atomic.SeqCst) != 0xfa { #panic("and_u32") }
+  if atomic.fetch_xor_u32(&a32, 0x0f, atomic.SeqCst) != 0x3a { #panic("xor_u32") }
+  if atomic.fetch_sub_u32(&a32, 5, atomic.SeqCst) != 0x35 { #panic("sub_u32") }
+  if atomic.load_u32(&a32, atomic.Relaxed) != 0x30 { #panic("final_u32") }
+
+  a64 := atomic.atomic_u64(100)
+  if atomic.fetch_sub_u64(&a64, 40, atomic.SeqCst) != 100 { #panic("sub_u64") }
+  if atomic.fetch_or_u64(&a64, 3, atomic.SeqCst) != 60 { #panic("or_u64") }
+  if atomic.fetch_and_u64(&a64, 0xff, atomic.SeqCst) != 63 { #panic("and_u64") }
+  if atomic.fetch_xor_u64(&a64, 7, atomic.SeqCst) != 63 { #panic("xor_u64") }
+  if atomic.load_u64(&a64, atomic.Relaxed) != 56 { #panic("final_u64") }
+
+  // usize & ptr
+  au := atomic.atomic_usize(42)
+  if atomic.fetch_add_usize(&au, 8, atomic.SeqCst) != 42 { #panic("add_usize") }
+  if atomic.fetch_sub_usize(&au, 10, atomic.SeqCst) != 50 { #panic("sub_usize") }
+  if atomic.load_usize(&au, atomic.SeqCst) != 40 { #panic("final_usize") }
+
+  x := Item{ id: 1 }
+  y := Item{ id: 2 }
+  ap := atomic.atomic_ptr(&x)
+  if atomic.load_ptr(&ap, atomic.Acquire) != &x { #panic("load_ptr") }
+  if !atomic.compare_exchange_ptr(&ap, &x, &y, atomic.SeqCst) { #panic("cas_ptr") }
+  if atomic.exchange_ptr(&ap, nil, atomic.SeqCst) != &y { #panic("exchange_ptr") }
+  if atomic.load_ptr(&ap, atomic.Relaxed) != nil { #panic("final_ptr") }
+}
+
+enum Status { Pending, Active, Done }
+distinct type UserId = u64
+
+struct Meta {
+  score: i32,
+  status: Status,
+}
+
+struct Record {
+  id: UserId,
+  name: []const u8,
+  meta: Meta,
+  tags: []const []const u8,
+  nums: [3]u32,
+  extra: *const Meta,
+  missing: *const Meta,
+}
+
+fn test_json_nested_object_of() {
+  extra := Meta{ score: 99, status: .Done }
+  tags: [2][]const u8 = ["fast", "clean"]
+  rec := Record{
+    id: #cast(UserId, 7),
+    name: "dyn",
+    meta: Meta{ score: 42, status: .Active },
+    tags: tags[..],
+    nums: [1, 2, 3],
+    extra: &extra,
+    missing: nil,
+  }
+  buf: [1024]u8
+  w := json.writer(buf[..])
+  json.object_of(&w, rec)
+  out := json.finish(&w) catch { #panic("json.object_of nested failed") }
+  expected := `{"id":7,"name":"dyn","meta":{"score":42,"status":"Active"},"tags":["fast","clean"],"nums":[1,2,3],"extra":{"score":99,"status":"Done"},"missing":null}`
+  if !bytes.equal(out, expected) {
+    #panic("json.object_of nested output mismatch")
+  }
+
+  // Also test value_of on a slice of ints.
+  w2 := json.writer(buf[..])
+  vals: [3]i32 = [-1, 0, 5]
+  json.value_of(&w2, vals[..])
+  out2 := json.finish(&w2) catch { #panic("json.value_of slice failed") }
+  if !bytes.equal(out2, "[-1,0,5]") {
+    #panic("json.value_of slice mismatch")
+  }
+}

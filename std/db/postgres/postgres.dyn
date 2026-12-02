@@ -1,0 +1,941 @@
+// Pure-Dyn PostgreSQL v3.0 wire-protocol client over any core/io stream.
+// Supports Startup, Authentication (Ok, Cleartext, MD5, SCRAM-SHA-256),
+// Simple Query, Extended Query (Parse/Bind/Execute/Sync), and Terminate.
+
+use bytes "core/bytes"
+use hmac "core/crypto/hmac"
+use sha "core/crypto/sha256"
+use io "core/io"
+use parse "core/parse"
+use slice "core/slice"
+use mem "heap/mem"
+use random "std/crypto/random"
+use net "std/net"
+use socket "std/net/socket"
+use tls13 "std/net/tls13"
+
+pub const PROTOCOL_V3: u32 = 196608 // (3 << 16) | 0
+pub const SSL_REQUEST_CODE: u32 = 80877103
+
+pub struct Column {
+  name: []const u8,
+  type_oid: u32,
+  type_size: i16,
+}
+
+pub struct Field {
+  value: []const u8,
+  is_null: bool,
+}
+
+pub struct Row {
+  fields: []Field,
+}
+
+pub struct QueryResult {
+  columns: []Column,
+  rows: []Row,
+  command_tag: []const u8,
+  error_message: []const u8,
+  has_error: bool,
+}
+
+pub struct Client {
+  input: io.Reader,
+  output: io.Writer,
+  backend_pid: i32,
+  backend_key: i32,
+  tx_status: u8,
+}
+
+pub fn client(input: io.Reader, output: io.Writer) Client {
+  return Client{ input: input, output: output, tx_status: 'I' }
+}
+
+fn put_u16(dst: []u8, pos: usize, v: u16) {
+  dst[pos] = #cast(u8, v >> 8)
+  dst[pos + 1] = #cast(u8, v & 0xff)
+}
+
+fn put_u32(dst: []u8, pos: usize, v: u32) {
+  dst[pos] = #cast(u8, (v >> 24) & 0xff)
+  dst[pos + 1] = #cast(u8, (v >> 16) & 0xff)
+  dst[pos + 2] = #cast(u8, (v >> 8) & 0xff)
+  dst[pos + 3] = #cast(u8, v & 0xff)
+}
+
+fn get_u16(src: []const u8, pos: usize) u16 {
+  return (#cast(u16, src[pos]) << 8) | #cast(u16, src[pos + 1])
+}
+
+fn get_u32(src: []const u8, pos: usize) u32 {
+  return (#cast(u32, src[pos]) << 24) | (#cast(u32, src[pos + 1]) << 16) |
+    (#cast(u32, src[pos + 2]) << 8) | #cast(u32, src[pos + 3])
+}
+
+fn read_exact(r: io.Reader, dst: []u8) !io.IoErr {
+  got: usize = 0
+  for got < dst.len {
+    n := try io.read(r, dst[got..])
+    if n == 0 { fail .InvalidInput }
+    got += n
+  }
+}
+
+fn write_all(w: io.Writer, src: []const u8) !io.IoErr {
+  try io.write(w, src)
+}
+
+struct BackendMsg {
+  tag: u8,
+  body: []u8,
+}
+
+fn read_msg(c: *Client, arena: *mem.Arena) BackendMsg!io.IoErr {
+  hdr: [5]u8
+  try read_exact(c.input, hdr[..])
+  tag := hdr[0]
+  total_len := get_u32(hdr[..], 1)
+  if total_len < 4 { fail .InvalidInput }
+  body_len := #cast(usize, total_len - 4)
+  body := mem.push_bytes(arena, body_len)
+  if body_len > 0 {
+    try read_exact(c.input, body)
+  }
+  return BackendMsg{ tag: tag, body: body }
+}
+
+fn send_tagged(c: *Client, tag: u8, body: []const u8) !io.IoErr {
+  hdr: [5]u8
+  hdr[0] = tag
+  put_u32(hdr[..], 1, #cast(u32, body.len + 4))
+  try write_all(c.output, hdr[..])
+  if body.len > 0 {
+    try write_all(c.output, body)
+  }
+}
+
+fn cstr_end(buf: []const u8, start: usize) usize {
+  i := start
+  for i < buf.len && buf[i] != 0 {
+    i += 1
+  }
+  return i
+}
+
+fn parse_error_message(body: []const u8) []const u8 {
+  pos: usize = 0
+  for pos < body.len && body[pos] != 0 {
+    code := body[pos]
+    pos += 1
+    end := cstr_end(body, pos)
+    if code == 'M' { return body[pos..end] }
+    pos = end + 1
+  }
+  return "postgres error"
+}
+
+// Encodes a PostgreSQL v3.0 StartupMessage into arena.
+pub fn encode_startup(arena: *mem.Arena, user: []const u8, database: []const u8) []u8 {
+  total := 4 + 4 + 5 + user.len + 1 + 9 + database.len + 1 + 1
+  buf := mem.push_bytes(arena, total)
+  put_u32(buf, 0, #cast(u32, total))
+  put_u32(buf, 4, PROTOCOL_V3)
+  pos: usize = 8
+  u_key := "user"
+  _ = slice.copy(buf[pos..pos + 4], u_key)
+  pos += 4
+  buf[pos] = 0
+  pos += 1
+  _ = slice.copy(buf[pos..pos + user.len], user)
+  pos += user.len
+  buf[pos] = 0
+  pos += 1
+  d_key := "database"
+  _ = slice.copy(buf[pos..pos + 8], d_key)
+  pos += 8
+  buf[pos] = 0
+  pos += 1
+  _ = slice.copy(buf[pos..pos + database.len], database)
+  pos += database.len
+  buf[pos] = 0
+  pos += 1
+  buf[pos] = 0
+  return buf
+}
+
+const PG_B64_CHARS: []const u8 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+fn pg_b64_encode(dst: []u8, src: []const u8) usize {
+  pos: usize = 0
+  i: usize = 0
+  for i + 3 <= src.len {
+    v := (#cast(u32, src[i]) << 16) | (#cast(u32, src[i + 1]) << 8) | #cast(u32, src[i + 2])
+    dst[pos] = PG_B64_CHARS[#cast(usize, (v >> 18) & 63)]
+    dst[pos + 1] = PG_B64_CHARS[#cast(usize, (v >> 12) & 63)]
+    dst[pos + 2] = PG_B64_CHARS[#cast(usize, (v >> 6) & 63)]
+    dst[pos + 3] = PG_B64_CHARS[#cast(usize, v & 63)]
+    pos += 4
+    i += 3
+  }
+  rem := src.len - i
+  if rem == 1 {
+    v := #cast(u32, src[i]) << 16
+    dst[pos] = PG_B64_CHARS[#cast(usize, (v >> 18) & 63)]
+    dst[pos + 1] = PG_B64_CHARS[#cast(usize, (v >> 12) & 63)]
+    dst[pos + 2] = '='
+    dst[pos + 3] = '='
+    pos += 4
+  } else if rem == 2 {
+    v := (#cast(u32, src[i]) << 16) | (#cast(u32, src[i + 1]) << 8)
+    dst[pos] = PG_B64_CHARS[#cast(usize, (v >> 18) & 63)]
+    dst[pos + 1] = PG_B64_CHARS[#cast(usize, (v >> 12) & 63)]
+    dst[pos + 2] = PG_B64_CHARS[#cast(usize, (v >> 6) & 63)]
+    dst[pos + 3] = '='
+    pos += 4
+  }
+  return pos
+}
+
+fn pg_b64_val(c: u8) i32 {
+  if c >= 'A' && c <= 'Z' { return #cast(i32, c - 'A') }
+  if c >= 'a' && c <= 'z' { return #cast(i32, c - 'a') + 26 }
+  if c >= '0' && c <= '9' { return #cast(i32, c - '0') + 52 }
+  if c == '+' { return 62 }
+  if c == '/' { return 63 }
+  return -1
+}
+
+fn pg_b64_decode(dst: []u8, src: []const u8) usize!io.IoErr {
+  n: usize = 0
+  vals: [4]u32
+  vc: usize = 0
+  pads: usize = 0
+  for i in 0..src.len {
+    c := src[i]
+    if c == '=' {
+      vals[vc] = 0
+      vc += 1
+      pads += 1
+    } else {
+      v := pg_b64_val(c)
+      if v < 0 { fail .InvalidInput }
+      vals[vc] = #cast(u32, v)
+      vc += 1
+    }
+    if vc == 4 {
+      t := (vals[0] << 18) | (vals[1] << 12) | (vals[2] << 6) | vals[3]
+      if n >= dst.len { fail .InvalidInput }
+      dst[n] = #cast(u8, (t >> 16) & 0xff)
+      n += 1
+      if pads < 2 {
+        if n >= dst.len { fail .InvalidInput }
+        dst[n] = #cast(u8, (t >> 8) & 0xff)
+        n += 1
+      }
+      if pads < 1 {
+        if n >= dst.len { fail .InvalidInput }
+        dst[n] = #cast(u8, t & 0xff)
+        n += 1
+      }
+      vc = 0
+      pads = 0
+    }
+  }
+  if vc != 0 { fail .InvalidInput }
+  return n
+}
+
+fn scram_find_attr(msg: []const u8, key: u8) []const u8 {
+  pos: usize = 0
+  for pos < msg.len {
+    end := pos
+    for end < msg.len && msg[end] != ',' {
+      end += 1
+    }
+    if end >= pos + 2 && msg[pos] == key && msg[pos + 1] == '=' { return msg[pos + 2..end] }
+    pos = end + 1
+  }
+  return ""
+}
+
+// Sends PostgreSQL SSLRequest (80877103) and upgrades the stream via pure-Dyn TLS 1.3.
+pub fn upgrade_tls(arena: *mem.Arena, raw_in: io.Reader, raw_out: io.Writer, cfg: tls13.ClientConfig) *tls13.Session!io.IoErr {
+  req: [8]u8
+  put_u32(req[..], 0, 8)
+  put_u32(req[..], 4, SSL_REQUEST_CODE)
+  try write_all(raw_out, req[..])
+  reply: [1]u8
+  try read_exact(raw_in, reply[..])
+  if reply[0] != 'S' { fail .Unsupported }
+  return try tls13.client_handshake(arena, raw_in, raw_out, cfg)
+}
+
+// Performs PostgreSQL v3.0 startup & authentication (Trust / Cleartext / full RFC 7677 SCRAM-SHA-256).
+pub fn startup(c: *Client, arena: *mem.Arena, user: []const u8, database: []const u8, password: []const u8) !io.IoErr {
+  mark := mem.arena_mark(arena)
+  msg := encode_startup(arena, user, database)
+  try write_all(c.output, msg)
+  mem.arena_rewind(arena, mark)
+
+  client_nonce: [24]u8
+  client_first_bare: [64]u8
+  client_first_bare_len: usize = 0
+  expected_server_sig: [32]u8
+  has_expected_sig := false
+
+  for {
+    rmark := mem.arena_mark(arena)
+    m := try read_msg(c, arena)
+    if m.tag == 'R' {
+      if m.body.len < 4 { fail .InvalidInput }
+      auth_kind := get_u32(m.body, 0)
+      if auth_kind == 0 {
+        // AuthenticationOk
+        mem.arena_rewind(arena, rmark)
+        continue
+      }
+      if auth_kind == 3 {
+        // AuthenticationCleartextPassword
+        pw := mem.push_bytes(arena, password.len + 1)
+        _ = slice.copy(pw[..password.len], password)
+        pw[password.len] = 0
+        try send_tagged(c, 'p', pw)
+        mem.arena_rewind(arena, rmark)
+        continue
+      }
+      if auth_kind == 10 {
+        // AuthenticationSASL (SCRAM-SHA-256 initial client-first-message)
+        nonce_raw: [18]u8
+        random.fill(nonce_raw[..]) catch { fail .Unsupported }
+        _ = pg_b64_encode(client_nonce[..], nonce_raw[..])
+        // client-first-message-bare = "n=,r=" + client_nonce (29 bytes)
+        bare_prefix := "n=,r="
+        _ = slice.copy(client_first_bare[..5], bare_prefix)
+        _ = slice.copy(client_first_bare[5..29], client_nonce[..])
+        client_first_bare_len = 29
+
+        mech := "SCRAM-SHA-256"
+        first_len := 3 + client_first_bare_len // "n,," + bare
+        payload := mem.push_bytes(arena, mech.len + 1 + 4 + first_len)
+        _ = slice.copy(payload[..mech.len], mech)
+        payload[mech.len] = 0
+        put_u32(payload, mech.len + 1, #cast(u32, first_len))
+        payload[mech.len + 5] = 'n'
+        payload[mech.len + 6] = ','
+        payload[mech.len + 7] = ','
+        _ = slice.copy(payload[mech.len + 8..], client_first_bare[..client_first_bare_len])
+        try send_tagged(c, 'p', payload)
+        mem.arena_rewind(arena, rmark)
+        continue
+      }
+      if auth_kind == 11 {
+        // AuthenticationSASLContinue: server-first-message ("r=...,s=...,i=...")
+        if client_first_bare_len == 0 { fail .InvalidInput }
+        srv_first := m.body[4..]
+        full_nonce := scram_find_attr(srv_first, 'r')
+        salt_b64 := scram_find_attr(srv_first, 's')
+        iter_txt := scram_find_attr(srv_first, 'i')
+        if full_nonce.len < 24 || !bytes.equal(full_nonce[..24], client_nonce[..]) {
+          fail .PermissionDenied
+        }
+        salt_buf: [128]u8
+        salt_len := try pg_b64_decode(salt_buf[..], salt_b64)
+        iters := parse.value<u32>(iter_txt) catch { fail .InvalidInput }
+        if iters == 0 || iters > 1000000 { fail .InvalidInput }
+
+        salted: [32]u8
+        try scram_hi(salted[..], password, salt_buf[..salt_len], iters)
+
+        // client-final-message-without-proof = "c=biws,r=" + full_nonce
+        cf_wo_len := 9 + full_nonce.len
+        cf_wo := mem.push_bytes(arena, cf_wo_len)
+        _ = slice.copy(cf_wo[..9], "c=biws,r=")
+        _ = slice.copy(cf_wo[9..], full_nonce)
+
+        // auth_message = client_first_bare + "," + srv_first + "," + cf_wo
+        am_len := client_first_bare_len + 1 + srv_first.len + 1 + cf_wo_len
+        auth_msg := mem.push_bytes(arena, am_len)
+        apos: usize = 0
+        _ = slice.copy(auth_msg[apos..apos + client_first_bare_len], client_first_bare[..client_first_bare_len])
+        apos += client_first_bare_len
+        auth_msg[apos] = ','
+        apos += 1
+        _ = slice.copy(auth_msg[apos..apos + srv_first.len], srv_first)
+        apos += srv_first.len
+        auth_msg[apos] = ','
+        apos += 1
+        _ = slice.copy(auth_msg[apos..apos + cf_wo_len], cf_wo)
+
+        proof: [32]u8
+        scram_client_proof(proof[..], salted[..], auth_msg)
+        server_key: [32]u8
+        _ = hmac.sha256(server_key[..], salted[..], "Server Key")
+        _ = hmac.sha256(expected_server_sig[..], server_key[..], auth_msg)
+        has_expected_sig = true
+
+        proof_b64: [44]u8
+        _ = pg_b64_encode(proof_b64[..], proof[..])
+
+        final_msg := mem.push_bytes(arena, cf_wo_len + 3 + 44)
+        _ = slice.copy(final_msg[..cf_wo_len], cf_wo)
+        final_msg[cf_wo_len] = ','
+        final_msg[cf_wo_len + 1] = 'p'
+        final_msg[cf_wo_len + 2] = '='
+        _ = slice.copy(final_msg[cf_wo_len + 3..], proof_b64[..])
+        try send_tagged(c, 'p', final_msg)
+        mem.arena_rewind(arena, rmark)
+        continue
+      }
+      if auth_kind == 12 {
+        // AuthenticationSASLFinal: verify server signature "v=..."
+        if !has_expected_sig { fail .PermissionDenied }
+        v_b64 := scram_find_attr(m.body[4..], 'v')
+        got_sig: [48]u8
+        got_len := try pg_b64_decode(got_sig[..], v_b64)
+        if got_len != 32 || !bytes.equal(got_sig[..32], expected_server_sig[..]) {
+          fail .PermissionDenied
+        }
+        mem.arena_rewind(arena, rmark)
+        continue
+      }
+      fail .Unsupported
+    }
+    if m.tag == 'K' {
+      if m.body.len >= 8 {
+        c.backend_pid = #cast(i32, get_u32(m.body, 0))
+        c.backend_key = #cast(i32, get_u32(m.body, 4))
+      }
+      mem.arena_rewind(arena, rmark)
+      continue
+    }
+    if m.tag == 'S' || m.tag == 'N' {
+      mem.arena_rewind(arena, rmark)
+      continue
+    }
+    if m.tag == 'Z' {
+      if m.body.len >= 1 {
+        c.tx_status = m.body[0]
+      }
+      mem.arena_rewind(arena, rmark)
+      return
+    }
+    if m.tag == 'E' { fail .PermissionDenied }
+    fail .InvalidInput
+  }
+}
+
+// PBKDF2-HMAC-SHA256 helper for SCRAM-SHA-256 key derivation.
+pub fn scram_hi(out: []u8, password: []const u8, salt: []const u8, iterations: u32) !io.IoErr {
+  if out.len != 32 || iterations == 0 { fail .InvalidInput }
+  key := hmac.sha256_key(password)
+  msg_buf: [260]u8
+  if salt.len > 256 { fail .InvalidInput }
+  _ = slice.copy(msg_buf[..salt.len], salt)
+  put_u32(msg_buf[..], salt.len, 1)
+  u_cur: [32]u8
+  _ = hmac.sha256_with(u_cur[..], &key, msg_buf[..salt.len + 4])
+  _ = slice.copy(out, u_cur[..])
+  i: u32 = 1
+  for i < iterations {
+    u_next: [32]u8
+    _ = hmac.sha256_with(u_next[..], &key, u_cur[..])
+    for j in 0..32 {
+      out[j] ^= u_next[j]
+      u_cur[j] = u_next[j]
+    }
+    i += 1
+  }
+}
+
+// Computes SCRAM-SHA-256 client proof (SaltedPassword -> ClientKey -> StoredKey -> ClientSignature -> XOR).
+pub fn scram_client_proof(out: []u8, salted_password: []const u8, auth_message: []const u8) {
+  client_key: [32]u8
+  stored_key: [32]u8
+  client_sig: [32]u8
+  _ = hmac.sha256(client_key[..], salted_password, "Client Key")
+  _ = sha.sum(stored_key[..], client_key[..])
+  _ = hmac.sha256(client_sig[..], stored_key[..], auth_message)
+  for i in 0..32 {
+    out[i] = client_key[i] ^ client_sig[i]
+  }
+}
+
+// Executes a Simple Query ('Q') and collects all columns, rows, and command tag in arena.
+pub fn query(c: *Client, arena: *mem.Arena, sql: []const u8) QueryResult!io.IoErr {
+  qbuf := mem.push_bytes(arena, sql.len + 1)
+  _ = slice.copy(qbuf[..sql.len], sql)
+  qbuf[sql.len] = 0
+  try send_tagged(c, 'Q', qbuf)
+  return try collect_query_result(c, arena)
+}
+
+// Executes a parameterized Extended Query (Parse + Bind + Execute + Sync).
+pub fn query_params(c: *Client, arena: *mem.Arena, sql: []const u8, params: []const []const u8) QueryResult!io.IoErr {
+  // Parse ('P'): unnamed stmt "", query, 0 param OIDs
+  pbuf := mem.push_bytes(arena, 1 + sql.len + 1 + 2)
+  pbuf[0] = 0
+  _ = slice.copy(pbuf[1..1 + sql.len], sql)
+  pbuf[1 + sql.len] = 0
+  put_u16(pbuf, 2 + sql.len, 0)
+  try send_tagged(c, 'P', pbuf)
+
+  // Bind ('B'): portal "", stmt "", 0 format codes, N params, 0 result formats
+  blen: usize = 1 + 1 + 2 + 2 + 2
+  for p in params {
+    blen += 4 + p.len
+  }
+  bbuf := mem.push_bytes(arena, blen)
+  bpos: usize = 0
+  bbuf[bpos] = 0
+  bbuf[bpos + 1] = 0
+  bpos += 2
+  put_u16(bbuf, bpos, 0)
+  bpos += 2
+  put_u16(bbuf, bpos, #cast(u16, params.len))
+  bpos += 2
+  for p in params {
+    put_u32(bbuf, bpos, #cast(u32, p.len))
+    bpos += 4
+    _ = slice.copy(bbuf[bpos..bpos + p.len], p)
+    bpos += p.len
+  }
+  put_u16(bbuf, bpos, 0)
+  try send_tagged(c, 'B', bbuf)
+
+  // Describe Portal ('D'): 'P' + ""
+  desc: [2]u8 = ['P', 0]
+  try send_tagged(c, 'D', desc[..])
+
+  // Execute ('E'): portal "" + max_rows 0 (unlimited)
+  exec: [5]u8 = [0, 0, 0, 0, 0]
+  try send_tagged(c, 'E', exec[..])
+
+  // Sync ('S')
+  empty: [0]u8
+  try send_tagged(c, 'S', empty[..])
+
+  return try collect_query_result(c, arena)
+}
+
+fn collect_query_result(c: *Client, arena: *mem.Arena) QueryResult!io.IoErr {
+  res := QueryResult{}
+  row_cap: usize = 16
+  rows := mem.push_array<Row>(arena, row_cap)
+  row_count: usize = 0
+
+  for {
+    m := try read_msg(c, arena)
+    if m.tag == '1' || m.tag == '2' || m.tag == 'n' || m.tag == 'N' || m.tag == 'I' { continue }
+    if m.tag == 'T' {
+      if m.body.len < 2 { fail .InvalidInput }
+      ncols := #cast(usize, get_u16(m.body, 0))
+      cols := mem.push_array<Column>(arena, ncols)
+      pos: usize = 2
+      for i in 0..ncols {
+        end := cstr_end(m.body, pos)
+        if end + 19 > m.body.len { fail .InvalidInput }
+        cname := m.body[pos..end]
+        pos = end + 1
+        // table_oid(4) + col_attr(2) + type_oid(4) + type_size(2) + type_mod(4) + fmt(2) = 18
+        toid := get_u32(m.body, pos + 6)
+        tsize := #cast(i16, get_u16(m.body, pos + 10))
+        cols[i] = Column{ name: cname, type_oid: toid, type_size: tsize }
+        pos += 18
+      }
+      res.columns = cols
+      continue
+    }
+    if m.tag == 'D' {
+      if m.body.len < 2 { fail .InvalidInput }
+      nf := #cast(usize, get_u16(m.body, 0))
+      fields := mem.push_array<Field>(arena, nf)
+      pos: usize = 2
+      for i in 0..nf {
+        if pos + 4 > m.body.len { fail .InvalidInput }
+        flen := #cast(i32, get_u32(m.body, pos))
+        pos += 4
+        if flen < 0 {
+          fields[i] = Field{ is_null: true }
+        } else {
+          ulen := #cast(usize, flen)
+          if pos + ulen > m.body.len { fail .InvalidInput }
+          fields[i] = Field{ value: m.body[pos..pos + ulen], is_null: false }
+          pos += ulen
+        }
+      }
+      if row_count == row_cap {
+        next_cap := row_cap * 2
+        grown := mem.push_array<Row>(arena, next_cap)
+        for k in 0..row_count {
+          grown[k] = rows[k]
+        }
+        rows = grown
+        row_cap = next_cap
+      }
+      rows[row_count] = Row{ fields: fields }
+      row_count += 1
+      continue
+    }
+    if m.tag == 'C' {
+      end := cstr_end(m.body, 0)
+      res.command_tag = m.body[..end]
+      continue
+    }
+    if m.tag == 'E' {
+      res.has_error = true
+      res.error_message = parse_error_message(m.body)
+      continue
+    }
+    if m.tag == 'Z' {
+      if m.body.len >= 1 {
+        c.tx_status = m.body[0]
+      }
+      res.rows = rows[..row_count]
+      return res
+    }
+  }
+  return res
+}
+
+pub fn terminate(c: *Client) !io.IoErr {
+  empty: [0]u8
+  try send_tagged(c, 'X', empty[..])
+}
+
+// ---- Binary format parameter & row helpers ----
+
+pub fn encode_i32_be(dst: []u8, v: i32) {
+  put_u32(dst, 0, #cast(u32, v))
+}
+
+pub fn encode_i64_be(dst: []u8, v: i64) {
+  u := #cast(u64, v)
+  put_u32(dst, 0, #cast(u32, u >> 32))
+  put_u32(dst, 4, #cast(u32, u & 0xffffffff))
+}
+
+pub fn decode_i32_be(src: []const u8) i32!io.IoErr {
+  if src.len != 4 { fail .InvalidInput }
+  return #cast(i32, get_u32(src, 0))
+}
+
+pub fn decode_i64_be(src: []const u8) i64!io.IoErr {
+  if src.len != 8 { fail .InvalidInput }
+  hi := #cast(u64, get_u32(src, 0))
+  lo := #cast(u64, get_u32(src, 4))
+  return #cast(i64, (hi << 32) | lo)
+}
+
+pub fn decode_bool(src: []const u8) bool!io.IoErr {
+  if src.len != 1 { fail .InvalidInput }
+  return src[0] != 0
+}
+
+pub fn decode_f64_be(src: []const u8) f64!io.IoErr {
+  bits := try decode_i64_be(src)
+  return #bitcast(f64, #cast(u64, bits))
+}
+
+// Executes a parameterized Extended Query requesting binary result columns (format code 1).
+pub fn query_binary(c: *Client, arena: *mem.Arena, sql: []const u8, params: []const []const u8) QueryResult!io.IoErr {
+  pbuf := mem.push_bytes(arena, 1 + sql.len + 1 + 2)
+  pbuf[0] = 0
+  _ = slice.copy(pbuf[1..1 + sql.len], sql)
+  pbuf[1 + sql.len] = 0
+  put_u16(pbuf, 2 + sql.len, 0)
+  try send_tagged(c, 'P', pbuf)
+
+  blen: usize = 1 + 1 + 2 + 2 + 4 // 1 result format code (binary = 1)
+  for p in params {
+    blen += 4 + p.len
+  }
+  bbuf := mem.push_bytes(arena, blen)
+  bpos: usize = 0
+  bbuf[bpos] = 0
+  bbuf[bpos + 1] = 0
+  bpos += 2
+  put_u16(bbuf, bpos, 0)
+  bpos += 2
+  put_u16(bbuf, bpos, #cast(u16, params.len))
+  bpos += 2
+  for p in params {
+    put_u32(bbuf, bpos, #cast(u32, p.len))
+    bpos += 4
+    _ = slice.copy(bbuf[bpos..bpos + p.len], p)
+    bpos += p.len
+  }
+  put_u16(bbuf, bpos, 1)
+  put_u16(bbuf, bpos + 2, 1)
+  try send_tagged(c, 'B', bbuf)
+
+  desc: [2]u8 = ['P', 0]
+  try send_tagged(c, 'D', desc[..])
+  exec: [5]u8 = [0, 0, 0, 0, 0]
+  try send_tagged(c, 'E', exec[..])
+  empty: [0]u8
+  try send_tagged(c, 'S', empty[..])
+  return try collect_query_result(c, arena)
+}
+
+// ---- Connection Pool ----
+
+pub struct PoolConfig {
+  addr: socket.Ipv4Address,
+  user: []const u8,
+  database: []const u8,
+  password: []const u8,
+  use_tls: bool,
+  tls: tls13.ClientConfig,
+}
+
+pub struct PooledConn {
+  conn: net.Connection,
+  tls: *tls13.Session,
+  pg: Client,
+  active: bool,
+  in_use: bool,
+}
+
+pub struct Pool {
+  config: PoolConfig,
+  slots: [8]PooledConn,
+}
+
+pub fn pool_init(config: PoolConfig) Pool {
+  return Pool{ config: config }
+}
+
+pub fn pool_acquire(pool: *Pool, arena: *mem.Arena) *PooledConn!io.IoErr {
+  for *s in pool.slots[..] {
+    if s.active && !s.in_use {
+      s.in_use = true
+      return s
+    }
+  }
+  for *s in pool.slots[..] {
+    if !s.active {
+      conn := try net.connect_tcp_ipv4(&pool.config.addr)
+      errdefer net.connection_close(&conn)
+      s.* = PooledConn{ conn: conn }
+      if pool.config.use_tls {
+        sess := try upgrade_tls(arena, net.connection_reader(&s.conn), net.connection_writer(&s.conn), pool.config.tls)
+        s.tls = sess
+        s.pg = client(tls13.reader(sess), tls13.writer(sess))
+      } else {
+        s.pg = client(net.connection_reader(&s.conn), net.connection_writer(&s.conn))
+      }
+      try startup(&s.pg, arena, pool.config.user, pool.config.database, pool.config.password)
+      s.active = true
+      s.in_use = true
+      return s
+    }
+  }
+  fail .WouldBlock
+}
+
+pub fn pool_release(slot: *PooledConn) {
+  slot.in_use = false
+}
+
+pub fn pool_close(pool: *Pool) {
+  for *s in pool.slots[..] {
+    if s.active {
+      _ = terminate(&s.pg) catch {}
+      if s.tls != nil {
+        _ = tls13.close_notify(s.tls) catch {}
+        s.tls = nil
+      }
+      net.connection_close(&s.conn)
+      s.active = false
+      s.in_use = false
+    }
+  }
+}
+
+// ---- Prepared Statements (Extended Query Protocol) ----
+
+pub struct PreparedStmt {
+  name: []const u8,
+  sql: []const u8,
+}
+
+// Sends Parse ('P') + Sync ('S') to prepare a named statement on the server.
+pub fn prepare(c: *Client, arena: *mem.Arena, name: []const u8, sql: []const u8) PreparedStmt!io.IoErr {
+  pbuf := mem.push_bytes(arena, name.len + 1 + sql.len + 1 + 2)
+  pos: usize = 0
+  _ = slice.copy(pbuf[pos..pos + name.len], name)
+  pos += name.len
+  pbuf[pos] = 0
+  pos += 1
+  _ = slice.copy(pbuf[pos..pos + sql.len], sql)
+  pos += sql.len
+  pbuf[pos] = 0
+  pos += 1
+  put_u16(pbuf, pos, 0) // 0 explicit parameter OIDs
+  try send_tagged(c, 'P', pbuf)
+  empty: [0]u8
+  try send_tagged(c, 'S', empty[..])
+  res := try collect_query_result(c, arena)
+  if res.has_error { fail .InvalidInput }
+  return PreparedStmt{ name: name, sql: sql }
+}
+
+// Executes a prepared statement via Bind ('B') + Describe ('D','P') + Execute ('E') + Sync ('S').
+pub fn exec_prepared(
+  c: *Client,
+  arena: *mem.Arena,
+  stmt: *const PreparedStmt,
+  params: []const []const u8,
+  binary_results: bool,
+) QueryResult!io.IoErr {
+  res_fmt_bytes: usize = 2
+  if binary_results { res_fmt_bytes = 4 }
+  blen: usize = 1 + stmt.name.len + 1 + 2 + 2 + res_fmt_bytes
+  for p in params {
+    blen += 4 + p.len
+  }
+  bbuf := mem.push_bytes(arena, blen)
+  pos: usize = 0
+  bbuf[pos] = 0 // unnamed portal
+  pos += 1
+  _ = slice.copy(bbuf[pos..pos + stmt.name.len], stmt.name)
+  pos += stmt.name.len
+  bbuf[pos] = 0
+  pos += 1
+  put_u16(bbuf, pos, 0) // default text parameter format
+  pos += 2
+  put_u16(bbuf, pos, #cast(u16, params.len))
+  pos += 2
+  for p in params {
+    put_u32(bbuf, pos, #cast(u32, p.len))
+    pos += 4
+    _ = slice.copy(bbuf[pos..pos + p.len], p)
+    pos += p.len
+  }
+  if binary_results {
+    put_u16(bbuf, pos, 1)
+    put_u16(bbuf, pos + 2, 1) // binary format for all result columns
+  } else {
+    put_u16(bbuf, pos, 0)
+  }
+  try send_tagged(c, 'B', bbuf)
+
+  desc: [2]u8 = ['P', 0]
+  try send_tagged(c, 'D', desc[..])
+
+  ebuf: [5]u8 = [0, 0, 0, 0, 0]
+  try send_tagged(c, 'E', ebuf[..])
+
+  empty: [0]u8
+  try send_tagged(c, 'S', empty[..])
+  return try collect_query_result(c, arena)
+}
+
+// Closes a prepared statement via Close ('C','S',name) + Sync ('S').
+pub fn close_prepared(c: *Client, arena: *mem.Arena, stmt: *const PreparedStmt) !io.IoErr {
+  cbuf := mem.push_bytes(arena, 1 + stmt.name.len + 1)
+  cbuf[0] = 'S'
+  _ = slice.copy(cbuf[1..1 + stmt.name.len], stmt.name)
+  cbuf[1 + stmt.name.len] = 0
+  try send_tagged(c, 'C', cbuf)
+  empty: [0]u8
+  try send_tagged(c, 'S', empty[..])
+  res := try collect_query_result(c, arena)
+  if res.has_error { fail .InvalidInput }
+}
+
+// ---- Transactions & Savepoints ----
+
+pub fn begin(c: *Client, arena: *mem.Arena) QueryResult!io.IoErr {
+  return try query(c, arena, "BEGIN")
+}
+
+pub fn commit(c: *Client, arena: *mem.Arena) QueryResult!io.IoErr {
+  return try query(c, arena, "COMMIT")
+}
+
+pub fn rollback(c: *Client, arena: *mem.Arena) QueryResult!io.IoErr {
+  return try query(c, arena, "ROLLBACK")
+}
+
+fn concat_sql(arena: *mem.Arena, prefix: []const u8, name: []const u8) []const u8 {
+  buf := mem.push_bytes(arena, prefix.len + name.len)
+  _ = slice.copy(buf[..prefix.len], prefix)
+  _ = slice.copy(buf[prefix.len..], name)
+  return buf
+}
+
+pub fn savepoint(c: *Client, arena: *mem.Arena, name: []const u8) QueryResult!io.IoErr {
+  return try query(c, arena, concat_sql(arena, "SAVEPOINT ", name))
+}
+
+pub fn rollback_to(c: *Client, arena: *mem.Arena, name: []const u8) QueryResult!io.IoErr {
+  return try query(c, arena, concat_sql(arena, "ROLLBACK TO SAVEPOINT ", name))
+}
+
+pub fn release_savepoint(c: *Client, arena: *mem.Arena, name: []const u8) QueryResult!io.IoErr {
+  return try query(c, arena, concat_sql(arena, "RELEASE SAVEPOINT ", name))
+}
+
+// ---- COPY IN / COPY OUT Streaming ----
+
+// Starts a COPY ... FROM STDIN operation; expects CopyInResponse ('G').
+pub fn copy_in_start(c: *Client, arena: *mem.Arena, sql: []const u8) !io.IoErr {
+  qbuf := mem.push_bytes(arena, sql.len + 1)
+  _ = slice.copy(qbuf[..sql.len], sql)
+  qbuf[sql.len] = 0
+  try send_tagged(c, 'Q', qbuf)
+  for {
+    m := try read_msg(c, arena)
+    if m.tag == 'G' { return }
+    if m.tag == 'E' { fail .InvalidInput }
+    if m.tag == 'Z' { fail .InvalidInput }
+  }
+}
+
+// Sends one CopyData ('d') chunk during an active COPY IN operation.
+pub fn copy_in_data(c: *Client, data: []const u8) !io.IoErr {
+  try send_tagged(c, 'd', data)
+}
+
+// Finishes a COPY IN operation with CopyDone ('c') and returns the completion result.
+pub fn copy_in_end(c: *Client, arena: *mem.Arena) QueryResult!io.IoErr {
+  empty: [0]u8
+  try send_tagged(c, 'c', empty[..])
+  return try collect_query_result(c, arena)
+}
+
+// Executes a COPY ... TO STDOUT operation and collects all CopyData ('d') chunks.
+pub fn copy_out(c: *Client, arena: *mem.Arena, sql: []const u8) []const []const u8!io.IoErr {
+  qbuf := mem.push_bytes(arena, sql.len + 1)
+  _ = slice.copy(qbuf[..sql.len], sql)
+  qbuf[sql.len] = 0
+  try send_tagged(c, 'Q', qbuf)
+  cap: usize = 16
+  chunks := mem.push_array<[]const u8>(arena, cap)
+  count: usize = 0
+  for {
+    m := try read_msg(c, arena)
+    if m.tag == 'H' { continue } // CopyOutResponse
+    if m.tag == 'd' {
+      if count == cap {
+        nc := cap * 2
+        grown := mem.push_array<[]const u8>(arena, nc)
+        for i in 0..count { grown[i] = chunks[i] }
+        chunks = grown
+        cap = nc
+      }
+      chunks[count] = m.body
+      count += 1
+      continue
+    }
+    if m.tag == 'c' || m.tag == 'C' { continue }
+    if m.tag == 'E' { fail .InvalidInput }
+    if m.tag == 'Z' {
+      if m.body.len >= 1 { c.tx_status = m.body[0] }
+      return chunks[..count]
+    }
+  }
+  return chunks[..count]
+}

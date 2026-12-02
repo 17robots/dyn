@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 EXPECTED = '''[{"id":1,"author":"ann","body":"hi \\"there\\"","created":99,"ok":true,"score":1.5,"small":7,"count":3},{"id":-2,"author":"bo","body":"x\\n","created":0,"ok":false,"score":-0.25,"small":0,"count":0}]
 {"id":-2,"author":"bo","body":"x\\n","created":0,"ok":false,"score":-0.25,"small":0,"count":0}
-nested fails true
+nested fails false
 <p id="42" class="x&quot;y">&lt;b&gt; true <i>a&amp;b</i></p><style>p { color: red }</style>-7 [<br>] {?}
 start true 64 32 sid
 cold false

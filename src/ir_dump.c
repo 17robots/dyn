@@ -72,6 +72,11 @@ static const char *builtin(DynType t) {
     B(I8,"i8"); B(I16,"i16"); B(I32,"i32"); B(I64,"i64");
     B(U8,"u8"); B(U16,"u16"); B(U32,"u32"); B(U64,"u64");
     B(ISIZE,"isize"); B(USIZE,"usize"); B(F32,"f32"); B(F64,"f64");
+    B(I128,"i128"); B(U128,"u128"); B(F16,"f16");
+    B(U8X16,"u8x16"); B(I8X16,"i8x16"); B(U16X8,"u16x8"); B(I16X8,"i16x8");
+    B(U32X4,"u32x4"); B(I32X4,"i32x4"); B(U64X2,"u64x2"); B(I64X2,"i64x2");
+    B(F32X4,"f32x4"); B(F64X2,"f64x2"); B(U32X8,"u32x8"); B(I32X8,"i32x8");
+    B(F32X8,"f32x8"); B(F64X4,"f64x4");
     B(STRING,"string"); B(RAWPTR,"rawptr"); B(ANY,"any");
 #undef B
     default: return NULL;
@@ -167,7 +172,7 @@ static void expression(Dump *d, const DynIrExpr *e) {
   const char *kind=NULL;
   switch(e->kind) {
 #define K(x,s) case DYN_EXPR_##x: kind=s; break
-    K(INT,"int"); K(FLOAT,"float"); K(BOOL,"bool"); K(CHAR,"char");
+    K(INT,"int"); K(INT128,"int128"); K(FLOAT,"float"); K(BOOL,"bool"); K(CHAR,"char");
     K(STRING,"string"); K(NAME,"name"); K(UNARY,"unary"); K(BINARY,"binary");
     K(CONVERT,"convert"); K(STRUCT,"struct"); K(FIELD,"field"); K(CALL,"call");
     K(NIL,"nil"); K(ARRAY,"array"); K(INDEX,"index"); K(SLICE,"slice");
@@ -184,6 +189,12 @@ static void expression(Dump *d, const DynIrExpr *e) {
   key(d,"kind"); text(d,kind); type(d,"type",e->type); CHECK(e->check_origin);
   switch(e->kind) {
     case DYN_EXPR_INT: case DYN_EXPR_CHAR: raw(d,"bits",e->integer); break;
+    case DYN_EXPR_INT128:
+      if (e->integer < p->int128_count) {
+        raw(d,"lo",p->int128s[e->integer].lo);
+        raw(d,"hi",p->int128s[e->integer].hi);
+      }
+      break;
     case DYN_EXPR_FLOAT: {
       uint64_t bits; memcpy(&bits,&e->floating,sizeof(bits)); raw(d,"bits",bits); break;
     }
@@ -327,7 +338,9 @@ static void walk(Dump *d,const DynTarget *t) {
   SECTION(structs,struct_count) {
     const DynIrStruct *s=&p->structs[i]; row(d,"struct",i);
     declaration(d,s->name,s->module_owner,false,i);
-    flag(d,"packed",s->packed); flag(d,"public",s->is_public);
+    flag(d,"packed",s->packed);
+    if(s->is_union) flag(d,"union",true);
+    flag(d,"public",s->is_public);
     range(d,"fields","field",s->field_start,s->field_count,p->field_count); END;
   }
   SECTION(enums,enum_count) {
@@ -339,6 +352,7 @@ static void walk(Dump *d,const DynTarget *t) {
   SECTION(fields,field_count) {
     const DynIrField *f=&p->fields[i]; row(d,"field",i);
     name(d,"name",f->name,false); type(d,"type",f->type);
+    if(f->bit_width) { raw(d,"bit_width",f->bit_width); raw(d,"bit_offset",f->bit_offset); }
     END;
   }
   SECTION(variants,variant_count) {
@@ -353,7 +367,10 @@ static void walk(Dump *d,const DynTarget *t) {
     if(g->foreign) name(d,"link_name",g->link_name,true);
     type(d,"type",g->type); EX("initializer",g->initializer);
     flag(d,"const",g->is_const); flag(d,"foreign",g->foreign);
-    flag(d,"public",g->is_public); END;
+    flag(d,"public",g->is_public);
+    if(g->is_thread_local) flag(d,"thread_local",true);
+    if(g->alignment) raw(d,"align",g->alignment);
+    END;
   }
   SECTION(global_init_order,global_init_count) {
     row(d,"global_init",i); ref(d,"global","global",p->global_init_order[i],p->global_count,false); END;
@@ -372,6 +389,7 @@ static void walk(Dump *d,const DynTarget *t) {
     if(f->variadic) {
       type(d,"variadic_type",f->variadic_type); LOCAL("variadic_local",f->variadic_local_id);
     }
+    if(f->alignment) raw(d,"align",f->alignment);
     END;
   }
   SECTION(params,param_count) {

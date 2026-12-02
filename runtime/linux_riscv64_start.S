@@ -3,6 +3,7 @@
 #ifndef DYN_SHARED
 .global _start
 _start:
+    call dyn_tls_init_main
     call main
     lga t0, exit
     beq t0, zero, .Lexit
@@ -67,8 +68,11 @@ dyn_thread_spawn:
     sd a2, 0(a1)
     sd a3, 8(a1)
     mv a2, a4
-    li a3, 0
+    mv a3, a5
     li a0, 0x350f00
+    beq a5, zero, .Ltls_done
+    li a0, 0x3d0f00
+.Ltls_done:
     li a7, 220
     ecall
     beq a0, zero, .Lchild
@@ -84,6 +88,14 @@ dyn_thread_spawn:
     li a7, 93
     ecall
     ebreak
+.global dyn_tls_get_tp
+dyn_tls_get_tp:
+    mv a0, tp
+    ret
+.global dyn_tls_set_tp
+dyn_tls_set_tp:
+    mv tp, a0
+    ret
 # void dyn_fiber_switch(usize *save, usize load): saves ra, s0-s11 and
 # fs0-fs11 on the current stack, stores its pointer in *save and resumes the
 # stack at load. A new fiber's first frame returns into dyn_fiber_boot with
@@ -165,3 +177,16 @@ __dso_handle:
 #else
     .quad 0
 #endif
+
+.section .rodata
+.p2align 3
+.weak __dyn_tdata_start
+.weak __dyn_tdata_end
+.weak __dyn_tls_memsz
+.weak __dyn_tls_align
+__dyn_tdata_start:
+__dyn_tdata_end:
+__dyn_tls_memsz:
+    .quad 0
+__dyn_tls_align:
+    .quad 16

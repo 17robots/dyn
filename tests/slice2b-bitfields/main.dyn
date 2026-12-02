@@ -1,0 +1,141 @@
+use "std/testing"
+
+packed struct TcpFlags {
+  data_offset: u8 : 4,
+  reserved: u8 : 4,
+  fin: bool : 1,
+  syn: bool : 1,
+  rst: bool : 1,
+  psh: bool : 1,
+  ack: bool : 1,
+  urg: bool : 1,
+  ece: bool : 1,
+  cwr: bool : 1,
+}
+
+packed struct PageEntry {
+  present: bool : 1,
+  writable: bool : 1,
+  user: bool : 1,
+  reserved: u64 : 9,
+  pfn: u64 : 40,
+  avail: u64 : 11,
+  nx: bool : 1,
+}
+
+// 3-byte odd-sized packed struct (tests no out-of-bounds 4-byte reads!)
+packed struct ThreeBytes {
+  lo: u16 : 12,
+  hi: u16 : 12,
+}
+
+// Signed bitfields + non-bitfield mixed with bitfields + defaults
+packed struct SignedBits {
+  a: i8 : 4 = -3,
+  b: i16 : 12 = -1000,
+  tag: u8 = 0x5a,
+}
+
+// 64-bit bitfield starting at non-byte-aligned bit offset (9-byte span!)
+packed struct Unaligned64 {
+  flag: bool : 1,
+  wide: u64 : 64,
+  tail: u8 : 7,
+}
+
+const STATIC_PTE := PageEntry{
+  present: true,
+  writable: true,
+  user: false,
+  pfn: 0x123456789a,
+  avail: 0x555,
+  nx: true,
+}
+
+fn test_bitfield_sizes() {
+  testing.expect(#sizeof(TcpFlags) == 2, "TcpFlags is 2 bytes")
+  testing.expect(#alignof(TcpFlags) == 1, "TcpFlags align 1")
+  testing.expect(#sizeof(PageEntry) == 8, "PageEntry is 8 bytes")
+  testing.expect(#sizeof(ThreeBytes) == 3, "ThreeBytes is 3 bytes")
+  testing.expect(#sizeof(SignedBits) == 3, "SignedBits is 3 bytes")
+  testing.expect(#offsetof(SignedBits, tag) == 2, "non-bitfield after 16 bits is at byte 2")
+  testing.expect(#sizeof(Unaligned64) == 9, "Unaligned64 is 9 bytes")
+}
+
+fn test_bitfield_read_write() {
+  h := TcpFlags{
+    data_offset: 5,
+    reserved: 0xa,
+    syn: true,
+    ack: true,
+  }
+  testing.expect(h.data_offset == 5, "data_offset")
+  testing.expect(h.reserved == 0xa, "reserved")
+  testing.expect(!h.fin && h.syn && !h.rst && h.ack && !h.cwr, "flags")
+
+  // Verify raw wire bytes (LSB-first: data_offset=5 in bits 0..3, reserved=0xa in bits 4..7 => 0xa5)
+  raw := #cast(*const [2]u8, #cast(rawptr, &h))
+  testing.expect(raw.*[0] == 0xa5, "wire byte 0")
+  testing.expect(raw.*[1] == 0x12, "wire byte 1 (syn=bit1, ack=bit4 => 0x12)")
+
+  // Compound assignment and mutation through pointer
+  p := &h
+  p.data_offset += 3
+  p.fin = true
+  p.ack = false
+  testing.expect(h.data_offset == 8, "compound +=")
+  testing.expect(h.fin && h.syn && !h.ack, "pointer mutation")
+  testing.expect(raw.*[0] == 0xa8, "wire byte 0 after mutation")
+  testing.expect(raw.*[1] == 0x03, "wire byte 1 after mutation")
+}
+
+fn test_page_entry_and_static_const() {
+  testing.expect(STATIC_PTE.present, "static present")
+  testing.expect(STATIC_PTE.writable, "static writable")
+  testing.expect(!STATIC_PTE.user, "static user")
+  testing.expect(STATIC_PTE.pfn == 0x123456789a, "static pfn")
+  testing.expect(STATIC_PTE.avail == 0x555, "static avail")
+  testing.expect(STATIC_PTE.nx, "static nx")
+
+  // Verify exact 64-bit word encoding
+  word := #cast(*const u64, #cast(rawptr, &STATIC_PTE)).*
+  expected: u64 = 1 | (1 << 1) | (0x123456789a << 12) | (0x555 << 52) | (1 << 63)
+  testing.expect(word == expected, "PageEntry raw u64 matches hardware layout")
+
+  // Runtime PageEntry mutation
+  pte := STATIC_PTE
+  pte.pfn = 0xabcdef0123
+  pte.nx = false
+  testing.expect(pte.pfn == 0xabcdef0123, "mutated pfn")
+  testing.expect(!pte.nx, "mutated nx")
+  testing.expect(pte.avail == 0x555, "neighboring avail untouched")
+  testing.expect(pte.present && pte.writable, "neighboring low bits untouched")
+}
+
+fn test_signed_odd_and_unaligned64() {
+  // 3-byte struct
+  tb := ThreeBytes{lo: 0xabc, hi: 0xdef}
+  testing.expect(tb.lo == 0xabc && tb.hi == 0xdef, "3-byte bitfields")
+  tb.hi = 0x123
+  testing.expect(tb.lo == 0xabc && tb.hi == 0x123, "3-byte write preserves lo")
+
+  // Signed bitfields with defaults
+  sb: SignedBits
+  testing.expect(sb.a == -3, "signed 4-bit default -3")
+  testing.expect(sb.b == -1000, "signed 12-bit default -1000")
+  testing.expect(sb.tag == 0x5a, "trailing non-bitfield default")
+  sb.a = 7
+  sb.b = 2047
+  testing.expect(sb.a == 7 && sb.b == 2047 && sb.tag == 0x5a, "max positive signed")
+  sb.a = -8
+  sb.b = -2048
+  testing.expect(sb.a == -8 && sb.b == -2048 && sb.tag == 0x5a, "min negative signed")
+
+  // 9-byte span (64-bit field at bit offset 1)
+  u := Unaligned64{flag: true, wide: 0xfedcba9876543210, tail: 0x55}
+  testing.expect(u.flag, "u.flag")
+  testing.expect(u.wide == 0xfedcba9876543210, "u.wide 64-bit at bit offset 1")
+  testing.expect(u.tail == 0x55, "u.tail")
+  u.wide = 0x0123456789abcdef
+  testing.expect(u.flag && u.wide == 0x0123456789abcdef && u.tail == 0x55, "u.wide mutation preserves neighbors")
+}

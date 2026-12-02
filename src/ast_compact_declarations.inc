@@ -1,6 +1,27 @@
 /* Ordered declaration phases for complete compact source partitions. Semantic
    interning, name resolution, layout and diagnostics remain shared with ast.c. */
 #define compact_report(n,s,e,m) _Generic((n), CompactNode: compact_diagnostic, DynSpan: diagnostic_span)((n),(s),(e),(m))
+static uint32_t compact_decl_align(CompactNode wrapper, const DynSource *s,
+                                   DynAstProgram *a, unsigned *errors) {
+  CompactNode d = compact_first(wrapper);
+  CompactNode al = compact_null(d) ? d : compact_next(d);
+  if (compact_null(al) || compact_kind(al) != SRC_ALIGN) return 0;
+  CompactNode expr = compact_child(al, 0);
+  uint64_t value = 0;
+  unsigned remaining = 4096;
+  if (compact_null(expr) ||
+      !compact_extent(compact_unwrap(expr), s, a, &value, 0, &remaining)) {
+    compact_report(al, s, errors,
+                   "align(N) requires a constant positive integer power of two");
+    return 0;
+  }
+  if (!value || (value & (value - 1)) != 0 || value > 65536) {
+    compact_report(al, s, errors,
+                   "align(N) must be a power of two between 1 and 65536");
+    return 0;
+  }
+  return (uint32_t)value;
+}
 static bool compact_add_enum_names(const DynSource *s, DynAstProgram *a,
                            unsigned *errors) {
   for (uint32_t i = 0; i < a->compact_declaration_count && dyn_work_step(&s->context, 1); ++i) {
@@ -73,7 +94,9 @@ static bool compact_add_struct_names(const DynSource *s, DynAstProgram *a,
       return false;
     }
     bool packed = compact_flag(d, EXP_PACKED);
+    bool is_union = compact_flag(d, EXP_UNION);
     bool nocopy = compact_flag(d, EXP_NOCOPY);
+    uint32_t explicit_align = compact_decl_align(wrapper, s, a, errors);
     uint32_t template_parameters = 0;
     for (CompactNode c = compact_child(d, 1); !compact_null(c); c = compact_next(c))
       if (compact_kind(c) == EXP_TYPE_PARAMETER) ++template_parameters;
@@ -85,10 +108,12 @@ static bool compact_add_struct_names(const DynSource *s, DynAstProgram *a,
         (DynAstStruct){.span = compact_span(d),
                        .name = ns,
                        .packed = packed,
+                       .is_union = is_union,
                        .nocopy = nocopy,
                        .is_template = template_parameters != 0,
                        .type_param_count = template_parameters,
                        .alignment = 0,
+                       .explicit_align = explicit_align,
                        .is_public = is_public,
                        .module_owner = declaration_owner(ns, s)};
   }
@@ -156,13 +181,15 @@ static bool compact_add_struct_fields(const DynSource *s, DynAstProgram *a,
       }
       if ((compact_kind(m) != SRC_STRUCT_MEMBER))
         continue;
-      CompactNode tq = {0}, init = {0};
+      CompactNode tq = {0}, bw = {0}, init = {0};
       for (CompactNode c = compact_first(m); !compact_null(c); c = compact_next(c)) {
         uint16_t ck = compact_kind(c);
-        /* The initializer is the one operand that is not the name or type;
+        /* The initializer is the one operand that is not the name, type, or bitwidth;
            a value identifier stays wrapped in primary. */
         if (ck == SRC_QUALIFIER)
           tq = c;
+        else if (ck == SRC_BITWIDTH)
+          bw = c;
         else if ((ck != EXP_NAME || compact_flag(c, EXP_PRIMARY)))
           init = c;
       }
@@ -172,6 +199,44 @@ static bool compact_add_struct_fields(const DynSource *s, DynAstProgram *a,
       st = &a->structs[struct_id]; /* an instance may have moved the table */
       if (type == DYN_TYPE_ERROR)
         compact_report(tq, s, errors, "unknown or unsupported struct field type");
+      uint8_t bit_width = 0;
+      if (!compact_null(bw)) {
+        if (!st->packed || st->is_union) {
+          compact_report(bw, s, errors, "bitfields are only allowed in packed structs");
+        } else {
+          uint64_t width_val = 0;
+          unsigned remaining = 4096;
+          CompactNode bw_expr = compact_child(bw, 0);
+          if (compact_null(bw_expr) ||
+              !compact_extent(compact_unwrap(bw_expr), s, a, &width_val, 0, &remaining)) {
+            compact_report(bw, s, errors, "bitfield width must be a constant positive integer");
+          } else {
+            DynType base = type;
+            unsigned depth = 0;
+            while (dyn_type_is_distinct(base) && depth++ < 64 &&
+                   base - DYN_TYPE_DISTINCT_BASE < a->alias_count)
+              base = a->aliases[base - DYN_TYPE_DISTINCT_BASE].target;
+            if (dyn_type_is_enum(base) && base - DYN_TYPE_ENUM_BASE < a->enum_count &&
+                !a->enums[base - DYN_TYPE_ENUM_BASE].has_payload)
+              base = a->enums[base - DYN_TYPE_ENUM_BASE].tag_type;
+            unsigned max_bits = 0;
+            if (base == DYN_TYPE_BOOL) max_bits = 1;
+            else if (base == DYN_TYPE_I8 || base == DYN_TYPE_U8) max_bits = 8;
+            else if (base == DYN_TYPE_I16 || base == DYN_TYPE_U16) max_bits = 16;
+            else if (base == DYN_TYPE_I32 || base == DYN_TYPE_U32) max_bits = 32;
+            else if (base == DYN_TYPE_I64 || base == DYN_TYPE_U64) max_bits = 64;
+            else if (base == DYN_TYPE_ISIZE || base == DYN_TYPE_USIZE)
+              max_bits = dyn_target_pointer_bytes(dyn_context_target(&s->context)) * 8;
+            if (!max_bits) {
+              compact_report(bw, s, errors, "bitfield type must be bool, an integer, or a plain enum");
+            } else if (width_val == 0 || width_val > max_bits) {
+              compact_report(bw, s, errors, "bitfield width must be between 1 and the bit width of its type");
+            } else {
+              bit_width = (uint8_t)width_val;
+            }
+          }
+        }
+      }
       for (CompactNode c = compact_first(m); !compact_null(c); c = compact_next(c)) {
         if (compact_kind(c) != EXP_NAME || compact_flag(c, EXP_PRIMARY))
           continue;
@@ -188,11 +253,15 @@ static bool compact_add_struct_fields(const DynSource *s, DynAstProgram *a,
           compact_report(c, s, errors, "out of memory");
           return false;
         }
-        DynAstField field = {.name = name, .type = type, .default_value = DYN_NO_EXPR};
+        DynAstField field = {.name = name, .type = type, .bit_width = bit_width, .default_value = DYN_NO_EXPR};
         if (!compact_null(init)) {
-          field.has_default = true;
-          field.default_value = compact_expr(init, s, a, errors);
-          st = &a->structs[struct_id];
+          if (st->is_union) {
+            compact_report(init, s, errors, "union fields cannot have default values");
+          } else {
+            field.has_default = true;
+            field.default_value = compact_expr(init, s, a, errors);
+            st = &a->structs[struct_id];
+          }
         }
         a->fields[a->field_count++] = field;
         ++st->field_count;
@@ -438,6 +507,7 @@ static bool compact_add_globals_with(const DynSource *s, DynAstProgram *a, unsig
                        ? ns
                        : (DynSpan){compact_span(link_name).start_byte + 1,
                                    compact_span(link_name).end_byte - 1};
+    uint32_t explicit_align = compact_decl_align(wrapper, s, a, errors);
     a->globals[a->global_count++] = (DynAstGlobal){
         .name = ns,
         .link_name = link,
@@ -447,7 +517,9 @@ static bool compact_add_globals_with(const DynSource *s, DynAstProgram *a, unsig
         .is_const = is_const,
         .foreign = foreign,
         .is_public = is_public,
-        .module_owner = declaration_owner(ns, s)};
+        .is_thread_local = !foreign && !is_const && compact_flag(v, EXP_THREAD_LOCAL),
+        .module_owner = declaration_owner(ns, s),
+        .explicit_align = explicit_align};
   }
   return true;
 }
@@ -487,7 +559,7 @@ static bool compact_has_type_parameter(CompactNode n, const DynSource *s) {
   return false;
 }
 static bool compact_add_generic(const DynSource *s, DynAstProgram *a, unsigned *errors,
-                        CompactNode d, DynSpan ns, bool is_public) {
+                        CompactNode d, DynSpan ns, bool is_public, uint32_t explicit_align) {
   size_t parameter_capacity = 0;
   for (CompactNode c = compact_first(d); !compact_null(c); c = compact_next(c))
     if (compact_kind(c) == SRC_FN_PARAM) parameter_capacity += compact_count(c);
@@ -554,7 +626,8 @@ static bool compact_add_generic(const DynSource *s, DynAstProgram *a, unsigned *
       .return_type = DYN_TYPE_VOID, .param_start = (uint32_t)a->param_count,
       .is_public = is_public, .interface_only = true, .is_generic = true,
       .generic = (uint32_t)a->generic_count++,
-      .module_owner = declaration_owner(ns, s)};
+      .module_owner = declaration_owner(ns, s),
+      .explicit_align = explicit_align};
   return ok;
 }
 static bool compact_add_function_signatures(const DynSource *s,
@@ -580,10 +653,11 @@ static bool compact_add_function_signatures(const DynSource *s,
       compact_report(d, s, errors, "out of memory");
       return false;
     }
+    uint32_t explicit_align = compact_decl_align(wrapper, s, a, errors);
     if (!foreign && compact_has_type_parameter(d, s)) {
       /* A bad generic signature is already reported and declared with no
          parameters; keep declaring the rest so their bodies check normally. */
-      (void)compact_add_generic(s, a, errors, d, ns, is_public);
+      (void)compact_add_generic(s, a, errors, d, ns, is_public, explicit_align);
       continue;
     }
     DynAstFn fn = {.span = compact_span(d),
@@ -592,7 +666,8 @@ static bool compact_add_function_signatures(const DynSource *s,
                    .param_start = (uint32_t)a->param_count,
                    .foreign = foreign,
                    .is_public = is_public,
-                   .module_owner = declaration_owner(ns, s)};
+                   .module_owner = declaration_owner(ns, s),
+                   .explicit_align = explicit_align};
     CompactNode link_name = compact_field(d, EXP_ROLE_LINK_NAME);
     fn.link_name = compact_null(link_name)
                        ? ns
@@ -664,7 +739,7 @@ static bool compact_add_function_signatures(const DynSource *s,
    the appended ids and interning each new type in its creation order, which
    assigns exactly the ids a serial lowering assigns. */
 typedef struct {
-  size_t expressions, items, statements, children, patterns, arms, strings;
+  size_t expressions, items, statements, children, patterns, arms, strings, int128s;
   size_t pointers, arrays, slices, fn_types, fn_type_params;
   uint32_t loops;
 } BodyBase;
@@ -704,10 +779,10 @@ static bool body_run_open(BodyRun *r, const DynAstProgram *a, const DynSource *s
   r->source.context.diagnostic_data = NULL;
   DynAstProgram *w = &r->w;
   w->expressions = NULL; w->items = NULL; w->statements = NULL; w->children = NULL;
-  w->patterns = NULL; w->case_arms = NULL; w->strings = NULL; w->pointers = NULL;
+  w->patterns = NULL; w->case_arms = NULL; w->strings = NULL; w->int128s = NULL; w->pointers = NULL;
   w->arrays = NULL; w->slices = NULL; w->fn_types = NULL; w->fn_type_params = NULL;
   w->expression_count = w->item_count = w->statement_count = w->child_count = 0;
-  w->pattern_count = w->case_arm_count = w->string_count = 0;
+  w->pattern_count = w->case_arm_count = w->string_count = w->int128_count = 0;
   return body_array((void **)&w->expressions, &w->expression_capacity, 0, sizeof(*w->expressions), NULL) &&
          body_array((void **)&w->items, &w->item_capacity, 0, sizeof(*w->items), NULL) &&
          body_array((void **)&w->statements, &w->statement_capacity, 0, sizeof(*w->statements), NULL) &&
@@ -715,6 +790,7 @@ static bool body_run_open(BodyRun *r, const DynAstProgram *a, const DynSource *s
          body_array((void **)&w->patterns, &w->pattern_capacity, 0, sizeof(*w->patterns), NULL) &&
          body_array((void **)&w->case_arms, &w->case_arm_capacity, 0, sizeof(*w->case_arms), NULL) &&
          body_array((void **)&w->strings, &w->string_capacity, 0, sizeof(*w->strings), NULL) &&
+         body_array((void **)&w->int128s, &w->int128_capacity, 0, sizeof(*w->int128s), NULL) &&
          body_array((void **)&w->pointers, &w->pointer_capacity, a->pointer_count, sizeof(*w->pointers), a->pointers) &&
          body_array((void **)&w->arrays, &w->array_capacity, a->array_count, sizeof(*w->arrays), a->arrays) &&
          body_array((void **)&w->slices, &w->slice_capacity, a->slice_count, sizeof(*w->slices), a->slices) &&
@@ -727,7 +803,7 @@ static void body_run_close(BodyRun *r, const BodyBase *base) {
   if (w->strings)
     for (size_t i = base->strings; i < w->string_count; ++i) free(w->strings[i].data);
   free(w->expressions); free(w->items); free(w->statements); free(w->children);
-  free(w->patterns); free(w->case_arms); free(w->strings); free(w->pointers);
+  free(w->patterns); free(w->case_arms); free(w->strings); free(w->int128s); free(w->pointers);
   free(w->arrays); free(w->slices); free(w->fn_types); free(w->fn_type_params);
   free(r->jobs);
 }
@@ -877,7 +953,7 @@ static bool body_merge(DynAstProgram *a, BodyRun *r, const BodyBase *b) {
   size_t ne = w->expression_count - b->expressions, ni = w->item_count - b->items;
   size_t nst = w->statement_count - b->statements, nc = w->child_count - b->children;
   size_t npt = w->pattern_count - b->patterns, nar = w->case_arm_count - b->arms;
-  size_t nstr = w->string_count - b->strings;
+  size_t nstr = w->string_count - b->strings, ni128 = w->int128_count - b->int128s;
   ok = ok &&
        body_grow((void **)&a->expressions, &a->expression_capacity, a->expression_count + ne, sizeof(*a->expressions)) &&
        body_grow((void **)&a->items, &a->item_capacity, a->item_count + ni, sizeof(*a->items)) &&
@@ -885,7 +961,8 @@ static bool body_merge(DynAstProgram *a, BodyRun *r, const BodyBase *b) {
        body_grow((void **)&a->children, &a->child_capacity, a->child_count + nc, sizeof(*a->children)) &&
        body_grow((void **)&a->patterns, &a->pattern_capacity, a->pattern_count + npt, sizeof(*a->patterns)) &&
        body_grow((void **)&a->case_arms, &a->case_arm_capacity, a->case_arm_count + nar, sizeof(*a->case_arms)) &&
-       body_grow((void **)&a->strings, &a->string_capacity, a->string_count + nstr, sizeof(*a->strings));
+       body_grow((void **)&a->strings, &a->string_capacity, a->string_count + nstr, sizeof(*a->strings)) &&
+       body_grow((void **)&a->int128s, &a->int128_capacity, a->int128_count + ni128, sizeof(*a->int128s));
   if (!ok) {
     a->allocation_failed = true;
     goto done;
@@ -894,7 +971,7 @@ static bool body_merge(DynAstProgram *a, BodyRun *r, const BodyBase *b) {
   uint32_t de = (uint32_t)(a->expression_count - b->expressions), di = (uint32_t)(a->item_count - b->items);
   uint32_t ds = (uint32_t)(a->statement_count - b->statements), dc = (uint32_t)(a->child_count - b->children);
   uint32_t dp = (uint32_t)(a->pattern_count - b->patterns), da = (uint32_t)(a->case_arm_count - b->arms);
-  uint32_t dstr = (uint32_t)(a->string_count - b->strings), dl = a->loop_count - b->loops;
+  uint32_t dstr = (uint32_t)(a->string_count - b->strings), di128 = (uint32_t)(a->int128_count - b->int128s), dl = a->loop_count - b->loops;
   uint32_t be = (uint32_t)b->expressions, bi = (uint32_t)b->items, bs = (uint32_t)b->statements;
   uint32_t bc = (uint32_t)b->children, bp = (uint32_t)b->patterns, ba = (uint32_t)b->arms;
   for (size_t k = 0; k < ne; ++k) {
@@ -906,6 +983,7 @@ static bool body_merge(DynAstProgram *a, BodyRun *r, const BodyBase *b) {
     else if (e.kind != DYN_EXPR_OFFSET) e.item_start = BODY_SHIFT(e.item_start, bi, di);
     if (e.kind == DYN_EXPR_SLICE) e.integer = BODY_SHIFT((uint32_t)e.integer, be, de);
     else if (e.kind == DYN_EXPR_STRING || e.kind == DYN_EXPR_ASM) e.integer = (uint32_t)e.integer + dstr;
+    else if (e.kind == DYN_EXPR_INT128) e.integer = (uint32_t)e.integer + di128;
     else if (e.kind == DYN_EXPR_CAST || e.kind == DYN_EXPR_BITCAST || e.kind == DYN_EXPR_OFFSET ||
              ((e.kind == DYN_EXPR_SIZE || e.kind == DYN_EXPR_ALIGN || e.kind == DYN_EXPR_TYPEOF ||
                e.kind == DYN_EXPR_LIMIT) && e.boolean))
@@ -945,6 +1023,7 @@ static bool body_merge(DynAstProgram *a, BodyRun *r, const BodyBase *b) {
   }
   for (size_t k = 0; k < nstr; ++k) a->strings[a->string_count++] = w->strings[b->strings + k];
   w->string_count = b->strings; /* ownership moved */
+  for (size_t k = 0; k < ni128; ++k) a->int128s[a->int128_count++] = w->int128s[b->int128s + k];
   a->loop_count += w->loop_count - b->loops;
   if (r->expression) r->jobs[0].start = BODY_SHIFT(r->jobs[0].start, be, de);
   else
@@ -1022,7 +1101,7 @@ static bool body_parallel(const DynSource *s, DynAstProgram *a, BodyJob *jobs, s
   (void)find_enum(a, (DynSpan){0}, s);
   (void)find_alias(a, (DynSpan){0}, s);
   if (a->allocation_failed) return false;
-  BodyBase base = {0, 0, 0, 0, 0, 0, 0, a->pointer_count, a->array_count, a->slice_count,
+  BodyBase base = {0, 0, 0, 0, 0, 0, 0, 0, a->pointer_count, a->array_count, a->slice_count,
                    a->fn_type_count, a->fn_type_param_count, a->loop_count};
   /* Runs of about equal source size, a few per worker for balance. */
   size_t run_count = 8 * (size_t)workers, total = 0;
@@ -1046,9 +1125,10 @@ static bool body_parallel(const DynSource *s, DynAstProgram *a, BodyJob *jobs, s
   /* Runs merge in order as soon as they finish, so at most the unmerged
      runs exist beside the program. Merging only appends; a run reporting a
      diagnostic truncates the program back to these counts. */
-  size_t before[12] = {a->expression_count, a->item_count, a->statement_count, a->child_count,
+  size_t before[13] = {a->expression_count, a->item_count, a->statement_count, a->child_count,
                        a->pattern_count, a->case_arm_count, a->string_count, a->pointer_count,
-                       a->array_count, a->slice_count, a->fn_type_count, a->fn_type_param_count};
+                       a->array_count, a->slice_count, a->fn_type_count, a->fn_type_param_count,
+                       a->int128_count};
   uint32_t loops = a->loop_count;
   BodyPool pool = {.runs = runs, .count = used, .done = calloc(used ? used : 1, sizeof(bool))};
   atomic_init(&pool.next, 0);
@@ -1084,6 +1164,7 @@ static bool body_parallel(const DynSource *s, DynAstProgram *a, BodyJob *jobs, s
     a->child_count = before[3]; a->pattern_count = before[4]; a->case_arm_count = before[5];
     a->string_count = before[6]; a->pointer_count = before[7]; a->array_count = before[8];
     a->slice_count = before[9]; a->fn_type_count = before[10]; a->fn_type_param_count = before[11];
+    a->int128_count = before[12];
     a->loop_count = loops;
   }
   /* Doubling while merging leaves slack the program would keep. */
@@ -1195,7 +1276,7 @@ static void global_runs_start(GlobalRuns **out, const DynSource *s, DynAstProgra
   if (!g) return;
   g->runs = calloc(count, sizeof(*g->runs));
   g->jobs = calloc(count, sizeof(*g->jobs));
-  g->base = (BodyBase){0, 0, 0, 0, 0, 0, 0, a->pointer_count, a->array_count, a->slice_count,
+  g->base = (BodyBase){0, 0, 0, 0, 0, 0, 0, 0, a->pointer_count, a->array_count, a->slice_count,
                        a->fn_type_count, a->fn_type_param_count, a->loop_count};
   bool ok = g->runs && g->jobs;
   for (uint32_t i = 0; ok && i < a->compact_declaration_count; ++i) {

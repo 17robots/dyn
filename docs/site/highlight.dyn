@@ -113,11 +113,8 @@ fn load_lexicon(arena: *mem.Arena, root: []const u8) Lexicon!io.IoErr {
   at := bytes.find(parser, marker) catch parser.len
   if at < parser.len {
     rest := parser[at + marker.len..]
-    nl := bytes.find_byte(rest, '\n') catch rest.len
-    if nl < rest.len {
-      rest = rest[nl + 1..]
-      quoted_words(&types, rest[..(bytes.find_byte(rest, '\n') catch rest.len)])
-    }
+    end := bytes.find(rest, "};") catch rest.len
+    quoted_words(&types, rest[..end])
   }
 
   builtins: array.Array<[]const u8>

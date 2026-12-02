@@ -864,6 +864,7 @@ static bool harness_discover_and_append(const DynContext *context, DynSources *s
    --runtime applied. A board names the target when --target is absent and
    must agree with it otherwise; float = "none" means --no-float. */
 static int select_board(DynOptions *options, DynBoard *board) {
+  dyn_board_free(board);
   if (options->board_path) {
     if (!dyn_board_load(options->board_path, board)) return 2;
     if (!options->target_set) options->target = board->target;

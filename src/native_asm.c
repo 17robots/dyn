@@ -259,11 +259,12 @@ static bool coff(Assembly *a) {
       dest->at = get(r, 4);
       dest->symbol = (unsigned)get(r + 4, 4);
       dest->type = (unsigned)get(r + 8, 2);
-      dest->width = dest->type == (a->machine == 183 ? 14u : 1u) ? 8 : 4;
+      dest->width = dest->type == (a->machine == 183 ? 14u : 1u) ? 8
+                  : dest->type == (a->machine == 183 ? 13u : 10u) ? 2 : 4;
       if (dest->at > out->size || dest->width > out->size - dest->at)
         return false;
       uint64_t v = get(out->data + dest->at, dest->width);
-      dest->addend = dest->width == 4 ? (int32_t)v : (int64_t)v;
+      dest->addend = dest->width == 2 ? (int16_t)v : dest->width == 4 ? (int32_t)v : (int64_t)v;
     }
   }
   for (unsigned i = 0; i < count; ++i) {
@@ -463,12 +464,13 @@ static const char *elf_reloc(unsigned machine, unsigned type) {
 static bool relocation(Assembly *a, Section *s, Reloc *r) {
   Text *t = &a->text;
   if (a->format == COFF && a->machine == 183) {
-    uint32_t word=(uint32_t)get(s->data+r->at,4);
+    uint32_t word = r->width >= 4 ? (uint32_t)get(s->data + r->at, 4) : 0;
     unsigned rd=word&31,rn=(word>>5)&31;
     switch(r->type) {
     case 14: print(t,"  .quad "); break;
     case 2: print(t,"  .rva "); break;
     case 8: print(t,"  .secrel32 "); break;
+    case 13: print(t,"  .secidx "); break;
     case 3: print(t,(word&0x80000000)?"  bl ":"  b "); break;
     case 4: print(t,"  adrp x%u, ",rd); break;
     case 6: print(t,"  add x%u, x%u, :lo12:",rd,rn); break;
@@ -492,6 +494,9 @@ static bool relocation(Assembly *a, Section *s, Reloc *r) {
     case 4:
       print(t, "  .long ");
       break;
+    case 10:
+      print(t, "  .secidx ");
+      break;
     case 11:
       print(t, "  .secrel32 ");
       break;
@@ -500,6 +505,10 @@ static bool relocation(Assembly *a, Section *s, Reloc *r) {
     }
     if (!symbol(a, r->symbol))
       return false;
+    if (r->type == 10) {
+      print(t, "\n");
+      return true;
+    }
     if (r->type == 4)
       print(t, " - . - 4");
     print(t, " %c 0x%" PRIx64 "\n", r->addend < 0 ? '-' : '+',

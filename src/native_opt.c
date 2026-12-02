@@ -1081,7 +1081,8 @@ static unsigned inline_expression_cost(const DynIrProgram *ir, DynExprId id,
               (e->kind == DYN_EXPR_INT || e->kind == DYN_EXPR_BOOL || e->kind == DYN_EXPR_CHAR ||
                e->kind == DYN_EXPR_NIL ||
                ((e->kind == DYN_EXPR_CAST || e->kind == DYN_EXPR_CONVERT) && e->type < DYN_TYPE_STRUCT_BASE &&
-                e->type != DYN_TYPE_F32 && e->type != DYN_TYPE_F64));
+                e->type != DYN_TYPE_F16 && e->type != DYN_TYPE_F32 && e->type != DYN_TYPE_F64 &&
+                e->type != DYN_TYPE_I128 && e->type != DYN_TYPE_U128 && !dyn_type_is_simd(e->type)));
   unsigned cost = e->kind == DYN_EXPR_CALL ? 8 : free ? 0 : 1;
   cost += inline_expression_cost(ir, e->left, depth + 1, discount);
   if (cost > 256) return 257;
@@ -2490,18 +2491,18 @@ static bool inline_pure_expr(const DynIrProgram *ir, DynExprId id, unsigned *rem
   --*remaining;
   const DynIrExpr *e = &ir->expressions[id];
   switch (e->kind) {
-  case DYN_EXPR_INT: case DYN_EXPR_FLOAT: case DYN_EXPR_BOOL:
+  case DYN_EXPR_INT: case DYN_EXPR_INT128: case DYN_EXPR_FLOAT: case DYN_EXPR_BOOL:
   case DYN_EXPR_CHAR: case DYN_EXPR_NIL: case DYN_EXPR_NAME:
     return true;
   case DYN_EXPR_UNARY:
     if (e->op != DYN_OP_NOT && e->op != DYN_OP_BIT_NOT &&
-        !(e->op == DYN_OP_NEG && (e->wrap || e->type == DYN_TYPE_F32 || e->type == DYN_TYPE_F64)))
+        !(e->op == DYN_OP_NEG && (e->wrap || e->type == DYN_TYPE_F16 || e->type == DYN_TYPE_F32 || e->type == DYN_TYPE_F64 || dyn_type_is_simd(e->type))))
       return false;
     break;
   case DYN_EXPR_BINARY:
     if (e->op == DYN_OP_DIV || e->op == DYN_OP_REM)
       return false;
-    if (dyn_op_wraps(e->op) && !e->wrap && e->type != DYN_TYPE_F32 && e->type != DYN_TYPE_F64)
+    if (dyn_op_wraps(e->op) && !e->wrap && e->type != DYN_TYPE_F16 && e->type != DYN_TYPE_F32 && e->type != DYN_TYPE_F64 && !dyn_type_is_simd(e->type))
       return false;
     break;
   case DYN_EXPR_FIELD:
@@ -2554,10 +2555,10 @@ static bool inline_hoistable(const Inline *b, DynExprId id, unsigned depth) {
     return false;
   /* The node itself must be pure; its operands are checked recursively. */
   if (e->kind == DYN_EXPR_UNARY && e->op != DYN_OP_NOT && e->op != DYN_OP_BIT_NOT &&
-      !(e->op == DYN_OP_NEG && (e->wrap || e->type == DYN_TYPE_F32 || e->type == DYN_TYPE_F64)))
+      !(e->op == DYN_OP_NEG && (e->wrap || e->type == DYN_TYPE_F16 || e->type == DYN_TYPE_F32 || e->type == DYN_TYPE_F64 || dyn_type_is_simd(e->type))))
     return false;
   if (e->kind == DYN_EXPR_BINARY && (e->op == DYN_OP_DIV || e->op == DYN_OP_REM ||
-      (dyn_op_wraps(e->op) && !e->wrap && e->type != DYN_TYPE_F32 && e->type != DYN_TYPE_F64)))
+      (dyn_op_wraps(e->op) && !e->wrap && e->type != DYN_TYPE_F16 && e->type != DYN_TYPE_F32 && e->type != DYN_TYPE_F64 && !dyn_type_is_simd(e->type))))
     return false;
   return inline_hoistable(b, e->left, depth + 1) && inline_hoistable(b, e->right, depth + 1);
 }

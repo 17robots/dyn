@@ -1,0 +1,394 @@
+// Pure-Dyn Redis RESP2/RESP3 wire-protocol client over any core/io stream.
+
+use bytes "core/bytes"
+use fmt "core/fmt"
+use io "core/io"
+use parse "core/parse"
+use slice "core/slice"
+use array "heap/container/array"
+use mem "heap/mem"
+use net "std/net"
+use socket "std/net/socket"
+use tls13 "std/net/tls13"
+
+pub enum RespKind {
+  SimpleString,
+  Error,
+  Integer,
+  BulkString,
+  Null,
+  Array,
+  Boolean,
+}
+
+pub struct Value {
+  kind: RespKind,
+  text: []const u8,
+  integer: i64,
+  boolean: bool,
+  items: []Value,
+}
+
+pub struct Client {
+  input: io.Reader,
+  output: io.Writer,
+  buf: [8192]u8,
+  pos: usize,
+  len: usize,
+}
+
+pub fn client(input: io.Reader, output: io.Writer) Client {
+  return Client{ input: input, output: output }
+}
+
+// Encodes a Redis command array into arena using RESP2 bulk-array framing:
+// *<argc>\r\n$<len>\r\n<arg>\r\n...
+pub fn encode_command(arena: *mem.Arena, args: []const []const u8) []u8 {
+  size: usize = 32
+  for arg in args {
+    size += 24 + arg.len
+  }
+  mark := mem.arena_mark(arena)
+  storage := mem.push_bytes(arena, size)
+  out := fmt.buffer(storage)
+  fmt.write(&out, "*")
+  fmt.write_u64(&out, args.len)
+  fmt.write(&out, "\r\n")
+  for arg in args {
+    fmt.write(&out, "$")
+    fmt.write_u64(&out, arg.len)
+    fmt.write(&out, "\r\n")
+    fmt.write(&out, arg)
+    fmt.write(&out, "\r\n")
+  }
+  mem.arena_rewind(arena, mark + out.length)
+  return storage[..out.length]
+}
+
+fn fill_buf(c: *Client) !io.IoErr {
+  if c.pos < c.len {
+    rem := c.len - c.pos
+    for i in 0..rem {
+      c.buf[i] = c.buf[c.pos + i]
+    }
+    c.pos = 0
+    c.len = rem
+  } else {
+    c.pos = 0
+    c.len = 0
+  }
+  n := try io.read(c.input, c.buf[c.len..])
+  if n == 0 { fail .InvalidInput }
+  c.len += n
+}
+
+fn read_byte(c: *Client) u8!io.IoErr {
+  if c.pos >= c.len {
+    try fill_buf(c)
+  }
+  b := c.buf[c.pos]
+  c.pos += 1
+  return b
+}
+
+fn read_exact_into(c: *Client, dst: []u8) !io.IoErr {
+  got: usize = 0
+  for got < dst.len {
+    if c.pos >= c.len {
+      try fill_buf(c)
+    }
+    avail := c.len - c.pos
+    take := dst.len - got
+    if avail < take {
+      take = avail
+    }
+    _ = slice.copy(dst[got..got + take], c.buf[c.pos..c.pos + take])
+    c.pos += take
+    got += take
+  }
+}
+
+fn read_line(c: *Client, arena: *mem.Arena) []u8!io.IoErr {
+  tmp: [4096]u8
+  n: usize = 0
+  for {
+    b := try read_byte(c)
+    if b == '\r' {
+      lf := try read_byte(c)
+      if lf != '\n' { fail .InvalidInput }
+      out := mem.push_bytes(arena, n)
+      _ = slice.copy(out, tmp[..n])
+      return out
+    }
+    if n >= 4096 { fail .InvalidInput }
+    tmp[n] = b
+    n += 1
+  }
+  fail .InvalidInput
+}
+
+fn parse_i64(s: []const u8) i64!io.IoErr {
+  if s.len == 0 { fail .InvalidInput }
+  v := parse.value<i64>(s) catch { fail .InvalidInput }
+  return v
+}
+
+pub fn read_value(c: *Client, arena: *mem.Arena) Value!io.IoErr {
+  return try read_value_depth(c, arena, 0)
+}
+
+fn read_value_depth(c: *Client, arena: *mem.Arena, depth: usize) Value!io.IoErr {
+  if depth > 32 { fail .InvalidInput }
+  prefix := try read_byte(c)
+  line := try read_line(c, arena)
+  if prefix == '+' { return Value{ kind: .SimpleString, text: line } }
+  if prefix == '-' { return Value{ kind: .Error, text: line } }
+  if prefix == ':' {
+    n := try parse_i64(line)
+    return Value{ kind: .Integer, integer: n }
+  }
+  if prefix == '_' { return Value{ kind: .Null } }
+  if prefix == '#' {
+    if line.len != 1 { fail .InvalidInput }
+    return Value{ kind: .Boolean, boolean: line[0] == 't' }
+  }
+  if prefix == '$' {
+    n := try parse_i64(line)
+    if n < 0 { return Value{ kind: .Null } }
+    blen := #cast(usize, n)
+    data := mem.push_bytes(arena, blen)
+    try read_exact_into(c, data)
+    cr := try read_byte(c)
+    lf := try read_byte(c)
+    if cr != '\r' || lf != '\n' { fail .InvalidInput }
+    return Value{ kind: .BulkString, text: data }
+  }
+  if prefix == '*' {
+    n := try parse_i64(line)
+    if n < 0 { return Value{ kind: .Null } }
+    count := #cast(usize, n)
+    items := mem.push_array<Value>(arena, count)
+    for i in 0..count {
+      items[i] = try read_value_depth(c, arena, depth + 1)
+    }
+    return Value{ kind: .Array, items: items }
+  }
+  fail .InvalidInput
+}
+
+pub fn command(c: *Client, arena: *mem.Arena, args: []const []const u8) Value!io.IoErr {
+  mark := mem.arena_mark(arena)
+  wire := encode_command(arena, args)
+  try io.write(c.output, wire)
+  mem.arena_rewind(arena, mark)
+  return try read_value(c, arena)
+}
+
+pub fn ping(c: *Client, arena: *mem.Arena) bool!io.IoErr {
+  args: [1][]const u8 = ["PING"]
+  v := try command(c, arena, args[..])
+  return v.kind == .SimpleString && bytes.equal(v.text, "PONG")
+}
+
+pub fn get(c: *Client, arena: *mem.Arena, key: []const u8) Value!io.IoErr {
+  args: [2][]const u8 = ["GET", key]
+  return try command(c, arena, args[..])
+}
+
+pub fn set(c: *Client, arena: *mem.Arena, key: []const u8, val: []const u8) Value!io.IoErr {
+  args: [3][]const u8 = ["SET", key, val]
+  return try command(c, arena, args[..])
+}
+
+pub fn del(c: *Client, arena: *mem.Arena, key: []const u8) i64!io.IoErr {
+  args: [2][]const u8 = ["DEL", key]
+  v := try command(c, arena, args[..])
+  if v.kind != .Integer { fail .InvalidInput }
+  return v.integer
+}
+
+pub fn incr(c: *Client, arena: *mem.Arena, key: []const u8) i64!io.IoErr {
+  args: [2][]const u8 = ["INCR", key]
+  v := try command(c, arena, args[..])
+  if v.kind != .Integer { fail .InvalidInput }
+  return v.integer
+}
+
+// Wraps an existing TLS 1.3 session as a Redis client.
+pub fn client_from_tls(session: *tls13.Session) Client {
+  return client(tls13.reader(session), tls13.writer(session))
+}
+
+pub struct TlsConn {
+  tcp: net.Connection,
+  tls: *tls13.Session,
+  redis: Client,
+}
+
+// Connects over TCP + pure-Dyn TLS 1.3 to a TLS-enabled Redis server.
+pub fn connect_tls(arena: *mem.Arena, addr: *const socket.Ipv4Address, cfg: tls13.ClientConfig) *TlsConn!io.IoErr {
+  conn := try net.connect_tcp_ipv4(addr)
+  errdefer net.connection_close(&conn)
+  out := mem.push<TlsConn>(arena)
+  out.tcp = conn
+  sess := try tls13.client_handshake(arena, net.connection_reader(&out.tcp), net.connection_writer(&out.tcp), cfg)
+  out.tls = sess
+  out.redis = client_from_tls(sess)
+  return out
+}
+
+pub fn close_tls(conn: *TlsConn) {
+  if conn.tls != nil {
+    _ = tls13.close_notify(conn.tls) catch {}
+    conn.tls = nil
+  }
+  net.connection_close(&conn.tcp)
+}
+
+// ---- Command Pipelining ----
+
+pub struct Pipeline {
+  wire: array.Array<u8>,
+  count: usize,
+}
+
+pub fn pipeline_init(arena: *mem.Arena) Pipeline {
+  p := Pipeline{}
+  array.init(&p.wire, arena, 256)
+  return p
+}
+
+pub fn pipeline_push(p: *Pipeline, arena: *mem.Arena, args: []const []const u8) {
+  mark := mem.arena_mark(arena)
+  encoded := encode_command(arena, args)
+  for b in encoded {
+    array.push(&p.wire, b)
+  }
+  mem.arena_rewind(arena, mark)
+  p.count += 1
+}
+
+// Flushes all queued pipeline commands in one write and reads every reply in order.
+pub fn pipeline_exec(c: *Client, p: *Pipeline, arena: *mem.Arena) []Value!io.IoErr {
+  if p.count == 0 { return mem.push_array<Value>(arena, 0) }
+  try io.write(c.output, p.wire.items)
+  replies := mem.push_array<Value>(arena, p.count)
+  for i in 0..p.count {
+    replies[i] = try read_value(c, arena)
+  }
+  p.wire.items = p.wire.items[..0]
+  p.count = 0
+  return replies
+}
+
+// ---- Pub/Sub ----
+
+pub struct PubSubMessage {
+  kind: []const u8,
+  channel: []const u8,
+  pattern: []const u8,
+  payload: []const u8,
+  count: i64,
+}
+
+fn parse_pubsub_value(v: Value) PubSubMessage!io.IoErr {
+  if v.kind != .Array || v.items.len < 3 { fail .InvalidInput }
+  kind := v.items[0].text
+  if bytes.equal(kind, "pmessage") && v.items.len >= 4 {
+    return PubSubMessage{
+      kind: kind,
+      pattern: v.items[1].text,
+      channel: v.items[2].text,
+      payload: v.items[3].text,
+    }
+  }
+  if bytes.equal(kind, "message") {
+    return PubSubMessage{
+      kind: kind,
+      channel: v.items[1].text,
+      payload: v.items[2].text,
+    }
+  }
+  return PubSubMessage{
+    kind: kind,
+    channel: v.items[1].text,
+    count: v.items[2].integer,
+  }
+}
+
+pub fn publish(c: *Client, arena: *mem.Arena, channel: []const u8, msg: []const u8) i64!io.IoErr {
+  args: [3][]const u8 = ["PUBLISH", channel, msg]
+  v := try command(c, arena, args[..])
+  if v.kind != .Integer { fail .InvalidInput }
+  return v.integer
+}
+
+pub fn subscribe(c: *Client, arena: *mem.Arena, channel: []const u8) PubSubMessage!io.IoErr {
+  args: [2][]const u8 = ["SUBSCRIBE", channel]
+  v := try command(c, arena, args[..])
+  return try parse_pubsub_value(v)
+}
+
+pub fn psubscribe(c: *Client, arena: *mem.Arena, pattern: []const u8) PubSubMessage!io.IoErr {
+  args: [2][]const u8 = ["PSUBSCRIBE", pattern]
+  v := try command(c, arena, args[..])
+  return try parse_pubsub_value(v)
+}
+
+pub fn unsubscribe(c: *Client, arena: *mem.Arena, channel: []const u8) PubSubMessage!io.IoErr {
+  args: [2][]const u8 = ["UNSUBSCRIBE", channel]
+  v := try command(c, arena, args[..])
+  return try parse_pubsub_value(v)
+}
+
+pub fn next_message(c: *Client, arena: *mem.Arena) PubSubMessage!io.IoErr {
+  v := try read_value(c, arena)
+  return try parse_pubsub_value(v)
+}
+
+// ---- Streams (XADD, XLEN, XRANGE, XREAD, XACK) ----
+
+// Appends an entry to a Redis stream. `fields` contains alternating field/value pairs.
+pub fn xadd(
+  c: *Client,
+  arena: *mem.Arena,
+  stream: []const u8,
+  id: []const u8,
+  fields: []const []const u8,
+) []const u8!io.IoErr {
+  if fields.len == 0 || (fields.len & 1) != 0 { fail .InvalidInput }
+  args := mem.push_array<[]const u8>(arena, 3 + fields.len)
+  args[0] = "XADD"
+  args[1] = stream
+  args[2] = id
+  for i in 0..fields.len {
+    args[3 + i] = fields[i]
+  }
+  v := try command(c, arena, args)
+  if v.kind != .BulkString && v.kind != .SimpleString { fail .InvalidInput }
+  return v.text
+}
+
+pub fn xlen(c: *Client, arena: *mem.Arena, stream: []const u8) i64!io.IoErr {
+  args: [2][]const u8 = ["XLEN", stream]
+  v := try command(c, arena, args[..])
+  if v.kind != .Integer { fail .InvalidInput }
+  return v.integer
+}
+
+pub fn xrange(c: *Client, arena: *mem.Arena, stream: []const u8, start: []const u8, end: []const u8) Value!io.IoErr {
+  args: [4][]const u8 = ["XRANGE", stream, start, end]
+  return try command(c, arena, args[..])
+}
+
+pub fn xread(c: *Client, arena: *mem.Arena, stream: []const u8, last_id: []const u8) Value!io.IoErr {
+  args: [4][]const u8 = ["XREAD", "STREAMS", stream, last_id]
+  return try command(c, arena, args[..])
+}
+
+pub fn xack(c: *Client, arena: *mem.Arena, stream: []const u8, group: []const u8, id: []const u8) i64!io.IoErr {
+  args: [4][]const u8 = ["XACK", stream, group, id]
+  v := try command(c, arena, args[..])
+  if v.kind != .Integer { fail .InvalidInput }
+  return v.integer
+}

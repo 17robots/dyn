@@ -612,6 +612,10 @@ needs an operating system.
 - `fn sign_hash(output: []u8, digest: []const u8, private_key: []const u8) !`: RFC6979 deterministic ECDSA.
 - `fn sign(output: []u8, message: []const u8, private_key: []const u8) !`
 
+## core/crypto/p384
+
+- `fn verify(public_key: []const u8, digest: []const u8, signature: []const u8) bool`: Verifies an ECDSA-P384 signature over a 48-byte SHA-384 digest.
+
 ## core/crypto/password
 
 - `struct Argon2Parameters { // Memory in KiB blocks, at least 8 per lane. memory: u32, iterations: u32, parallelism: u32, }`
@@ -634,6 +638,19 @@ needs an operating system.
 - `fn finish(state: *State) [16]u8`: The 16-byte tag.
 - `fn authenticate(message: []const u8, key: []const u8) [16]u8!`
 - `fn equal(left: []const u8, right: []const u8) bool`: Fixed 16-byte comparison;
+
+## core/crypto/rsa
+
+- `enum HashAlg { Sha256, Sha384, Sha512, }`
+- `struct PublicKey { modulus: []const u8, exponent: []const u8, }`
+- `fn sha384_init(state: *sha512.State)`: FIPS 180-4 SHA-384 computed over core/crypto/sha512.
+- `fn sha384_finish(state: *sha512.State, out: []u8)`
+- `fn sha384_sum(out: []u8, msg: []const u8)`
+- `fn parse_pkcs1(pkcs1_der: []const u8) PublicKey!parse.ParseErr`: Parses DER RSAPublicKey ::= SEQUENCE { modulus INTEGER, publicExponent INTEGER }.
+- `fn parse_spki(spki_der: []const u8) PublicKey!parse.ParseErr`: Parses SubjectPublicKeyInfo for rsaEncryption (OID 1.2.840.113549.1.1.1).
+- `fn modexp(out: []u8, base: []const u8, exp: []const u8, mod_bytes: []const u8) !parse.ParseErr`: Computes out = (base ^ exp) mod mod_bytes, big-endian, out.len == mod_bytes.len.
+- `fn verify_pkcs1v15(key: PublicKey, alg: HashAlg, msg: []const u8, sig: []const u8) bool`
+- `fn verify_pss(key: PublicKey, alg: HashAlg, msg: []const u8, sig: []const u8) bool`
 
 ## core/crypto/sha256
 
@@ -1330,6 +1347,96 @@ needs an operating system.
 - `fn f64x2_sub(a, b: F64x2) F64x2`
 - `fn f64x2_mul(a, b: F64x2) F64x2`
 - `fn f64x2_div(a, b: F64x2) F64x2`
+- `fn load_u8x16(source: []const u8) u8x16`
+- `fn store_u8x16(destination: []u8, value: u8x16)`
+- `fn load_u32x4(source: []const u32) u32x4`
+- `fn store_u32x4(destination: []u32, value: u32x4)`
+- `fn load_f32x4(source: []const f32) f32x4`
+- `fn store_f32x4(destination: []f32, value: f32x4)`
+- `fn load_f64x2(source: []const f64) f64x2`
+- `fn store_f64x2(destination: []f64, value: f64x2)`
+- `fn load_f32x8(source: []const f32) f32x8`
+- `fn store_f32x8(destination: []f32, value: f32x8)`
+- `fn load_f64x4(source: []const f64) f64x4`
+- `fn store_f64x4(destination: []f64, value: f64x4)`
+- `fn sum_u32x4(v: u32x4) u32`
+- `fn sum_i32x4(v: i32x4) i32`
+- `fn sum_f32x4(v: f32x4) f32`
+- `fn sum_f64x2(v: f64x2) f64`
+- `fn sum_f32x8(v: f32x8) f32`
+- `fn sum_f64x4(v: f64x4) f64`
+- `fn dot_f32x4(a, b: f32x4) f32`
+- `fn dot_f64x2(a, b: f64x2) f64`
+- `fn dot_f32x8(a, b: f32x8) f32`
+- `fn dot_f64x4(a, b: f64x4) f64`
+- `fn fma_f32x4(a, b, c: f32x4) f32x4`
+- `fn fma_f64x2(a, b, c: f64x2) f64x2`
+- `fn fma_f32x8(a, b, c: f32x8) f32x8`
+- `fn fma_f64x4(a, b, c: f64x4) f64x4`
+- `fn sqrt_f32x4(v: f32x4) f32x4`
+- `fn sqrt_f64x2(v: f64x2) f64x2`
+- `fn sqrt_f32x8(v: f32x8) f32x8`
+- `fn sqrt_f64x4(v: f64x4) f64x4`
+- `fn abs_f32x4(v: f32x4) f32x4`
+- `fn abs_f64x2(v: f64x2) f64x2`
+- `fn abs_f32x8(v: f32x8) f32x8`
+- `fn abs_f64x4(v: f64x4) f64x4`
+- `fn abs_i32x4(v: i32x4) i32x4`
+- `fn load_i32x4(source: []const i32) i32x4`
+- `fn store_i32x4(destination: []i32, value: i32x4)`
+- `fn load_u32x8(source: []const u32) u32x8`
+- `fn store_u32x8(destination: []u32, value: u32x8)`
+- `fn load_i32x8(source: []const i32) i32x8`
+- `fn store_i32x8(destination: []i32, value: i32x8)`
+- `fn min_f32x4(a, b: f32x4) f32x4`
+- `fn max_f32x4(a, b: f32x4) f32x4`
+- `fn min_f64x2(a, b: f64x2) f64x2`
+- `fn max_f64x2(a, b: f64x2) f64x2`
+- `fn min_f32x8(a, b: f32x8) f32x8`
+- `fn max_f32x8(a, b: f32x8) f32x8`
+- `fn min_f64x4(a, b: f64x4) f64x4`
+- `fn max_f64x4(a, b: f64x4) f64x4`
+- `fn min_i32x4(a, b: i32x4) i32x4`
+- `fn max_i32x4(a, b: i32x4) i32x4`
+- `fn min_u32x4(a, b: u32x4) u32x4`
+- `fn max_u32x4(a, b: u32x4) u32x4`
+- `fn clamp_f32x4(v, lo, hi: f32x4) f32x4`
+- `fn clamp_f32x8(v, lo, hi: f32x8) f32x8`
+- `fn clamp_i32x4(v, lo, hi: i32x4) i32x4`
+- `fn cmp_eq_u8x16(a, b: u8x16) u8x16`: Per-lane comparisons returning all-1s (0xff / 0xffffffff) for true, 0 for false.
+- `fn cmp_eq_i32x4(a, b: i32x4) u32x4`
+- `fn cmp_lt_i32x4(a, b: i32x4) u32x4`
+- `fn cmp_gt_i32x4(a, b: i32x4) u32x4`
+- `fn cmp_eq_f32x4(a, b: f32x4) u32x4`
+- `fn cmp_lt_f32x4(a, b: f32x4) u32x4`
+- `fn cmp_le_f32x4(a, b: f32x4) u32x4`
+- `fn cmp_gt_f32x4(a, b: f32x4) u32x4`
+- `fn cmp_lt_f32x8(a, b: f32x8) u32x8`
+- `fn cmp_gt_f32x8(a, b: f32x8) u32x8`
+- `fn movemask_u8x16(mask: u8x16) u16`: Mask extraction & boolean reductions (high bit per lane).
+- `fn movemask_u32x4(mask: u32x4) u8`
+- `fn movemask_u32x8(mask: u32x8) u8`
+- `fn any_u8x16(mask: u8x16) bool`
+- `fn all_u8x16(mask: u8x16) bool`
+- `fn any_u32x4(mask: u32x4) bool`
+- `fn all_u32x4(mask: u32x4) bool`
+- `fn select_u8x16(mask, a, b: u8x16) u8x16`: Lane-wise select / blend (picks lane from a where mask high bit is set, else b).
+- `fn select_u32x4(mask, a, b: u32x4) u32x4`
+- `fn select_i32x4(mask: u32x4, a, b: i32x4) i32x4`
+- `fn select_f32x4(mask: u32x4, a, b: f32x4) f32x4`
+- `fn select_f64x2(mask: u64x2, a, b: f64x2) f64x2`
+- `fn select_f32x8(mask: u32x8, a, b: f32x8) f32x8`
+- `fn shuffle_u8x16(table, idx: u8x16) u8x16`: Byte table shuffle (PSHUFB / NEON TBL semantics: high bit set -> 0, else table[idx & 15]).
+- `fn swizzle_f32x4(a: f32x4, i0, i1, i2, i3: u8) f32x4`
+- `fn shuffle_f32x4(a, b: f32x4, i0, i1, i2, i3: u8) f32x4`
+- `fn swizzle_i32x4(a: i32x4, i0, i1, i2, i3: u8) i32x4`
+- `fn shuffle_i32x4(a, b: i32x4, i0, i1, i2, i3: u8) i32x4`
+- `fn hmin_f32x4(v: f32x4) f32`: Horizontal min/max reductions.
+- `fn hmax_f32x4(v: f32x4) f32`
+- `fn hmin_f32x8(v: f32x8) f32`
+- `fn hmax_f32x8(v: f32x8) f32`
+- `fn hmin_i32x4(v: i32x4) i32`
+- `fn hmax_i32x4(v: i32x4) i32`
 
 ## core/slice
 
@@ -1337,6 +1444,14 @@ needs an operating system.
 - `fn find<T>(items: []const T, target: T) usize!`: Returns the first index where `items[i] == target`, or fails if absent.
 - `fn find_last<T>(items: []const T, target: T) usize!`: Returns the last index where `items[i] == target`, or fails if absent.
 - `fn contains<T>(items: []const T, target: T) bool`: Returns true when `target` appears in `items`.
+- `fn equal_by<T>(a: []const T, b: []const T, eq: fn(T, T) bool) bool`: Returns true when `a` and `b` have the same length and equal(a[i], b[i]) holds for every element.
+- `fn equal_by_ctx<T, C>(a: []const T, b: []const T, eq: fn(T, T, *C) bool, context: *C) bool`: Context-passing element-wise equality check.
+- `fn find_by<T>(items: []const T, predicate: fn(T) bool) usize!`: Returns the first index where `predicate(items[i])` is true, or fails if absent.
+- `fn find_by_ctx<T, C>(items: []const T, predicate: fn(T, *C) bool, context: *C) usize!`: Returns the first index where `predicate(items[i], context)` is true, or fails if absent.
+- `fn find_last_by<T>(items: []const T, predicate: fn(T) bool) usize!`: Returns the last index where `predicate(items[i])` is true, or fails if absent.
+- `fn find_last_by_ctx<T, C>(items: []const T, predicate: fn(T, *C) bool, context: *C) usize!`: Returns the last index where `predicate(items[i], context)` is true, or fails if absent.
+- `fn contains_by<T>(items: []const T, predicate: fn(T) bool) bool`: Returns true when `predicate` matches at least one element of `items`.
+- `fn contains_by_ctx<T, C>(items: []const T, predicate: fn(T, *C) bool, context: *C) bool`: Returns true when `predicate(item, context)` matches at least one element of `items`.
 - `fn copy<T>(destination: []T, source: []const T) usize`: Copies source into the start of destination and returns source.len.
 - `fn move<T>(destination: []T, source: []const T) usize`: Like copy, but destination and source may overlap: copies as if through a temporary.
 - `fn swap<T>(a, b: *T)`: Exchanges the values behind a and b.
@@ -1354,6 +1469,10 @@ needs an operating system.
 - `fn is_sorted_by<T>(values: []const T, less: fn(T, T) bool) bool`: Whether values is ordered according to less.
 - `fn lower_bound<T>(values: []const T, target: T) usize`: First index in sorted values where !(values[i] < target), or values.len.
 - `fn search_by<T>(values: []const T, predicate: fn(T) bool) usize`: First index in values where predicate(values[i]) is true, assuming predicate is false on a prefix and true on the remaining suffix, or ...
+- `fn sort_by_ctx<T, C>(values: []T, less: fn(T, T, *C) bool, context: *C)`: Sorts in place by less(a, b, context) without allocating.
+- `fn stable_by_ctx<T, C>(values: []T, scratch: []T, less: fn(T, T, *C) bool, context: *C)`: Sorts in place by less(a, b, context), keeping equal elements in original order.
+- `fn is_sorted_by_ctx<T, C>(values: []const T, less: fn(T, T, *C) bool, context: *C) bool`: Whether values is ordered according to less(a, b, context).
+- `fn search_by_ctx<T, C>(values: []const T, predicate: fn(T, *C) bool, context: *C) usize`: First index in values where predicate(values[i], context) is true, or values.len.
 
 ## core/sync/atomic
 
@@ -1367,16 +1486,63 @@ needs an operating system.
 - `fn exchange_u64(cell: *AtomicU64, desired: u64, order: Ordering) u64`
 - `fn compare_exchange_u64(cell: *AtomicU64, expected: u64, desired: u64, order: Ordering) bool`
 - `fn fetch_add_u64(cell: *AtomicU64, amount: u64, order: Ordering) u64`
+- `fn load_u8(cell: *const AtomicU8, order: Ordering) u8`
+- `fn store_u8(cell: *AtomicU8, desired: u8, order: Ordering)`
+- `fn exchange_u8(cell: *AtomicU8, desired: u8, order: Ordering) u8`
+- `fn compare_exchange_u8(cell: *AtomicU8, expected: u8, desired: u8, order: Ordering) bool`
+- `fn fetch_add_u8(cell: *AtomicU8, amount: u8, order: Ordering) u8`
+- `fn load_u16(cell: *const AtomicU16, order: Ordering) u16`
+- `fn store_u16(cell: *AtomicU16, desired: u16, order: Ordering)`
+- `fn exchange_u16(cell: *AtomicU16, desired: u16, order: Ordering) u16`
+- `fn compare_exchange_u16(cell: *AtomicU16, expected: u16, desired: u16, order: Ordering) bool`
+- `fn fetch_add_u16(cell: *AtomicU16, amount: u16, order: Ordering) u16`
 - `struct Ordering { kind: u32 }`: A memory ordering.
 - `const Relaxed := Ordering{ kind: 0 }`: No ordering beyond the operation's own atomicity.
 - `const Acquire := Ordering{ kind: 1 }`: Later reads and writes stay after this load.
 - `const Release := Ordering{ kind: 2 }`: Earlier reads and writes stay before this store.
 - `const AcqRel := Ordering{ kind: 3 }`: Acquire and Release, for a read-modify-write.
 - `const SeqCst := Ordering{ kind: 4 }`: One total order of every SeqCst operation, plus AcqRel.
+- `struct AtomicU8 { value: u8 }`
+- `struct AtomicU16 { value: u16 }`
 - `struct AtomicU32 { value: u32 }`
 - `struct AtomicU64 { value: u64 }`
-- `fn atomic_u32(value: u32) AtomicU32`: A cell holding value, for a struct literal or a global's initializer.
+- `struct AtomicUsize { value: usize }`
+- `struct AtomicPtr<T> { value: usize }`
+- `fn atomic_u8(value: u8) AtomicU8`: Cells holding initial values, for struct literals or global initializers.
+- `fn atomic_u16(value: u16) AtomicU16`
+- `fn atomic_u32(value: u32) AtomicU32`
 - `fn atomic_u64(value: u64) AtomicU64`
+- `fn atomic_usize(value: usize) AtomicUsize`
+- `fn atomic_ptr<T>(value: *T) AtomicPtr<T>`
+- `fn fetch_sub_u32(cell: *AtomicU32, amount: u32, order: Ordering) u32`: Bitwise and subtraction read-modify-writes on u32 and u64.
+- `fn fetch_and_u32(cell: *AtomicU32, mask: u32, order: Ordering) u32`
+- `fn fetch_or_u32(cell: *AtomicU32, mask: u32, order: Ordering) u32`
+- `fn fetch_xor_u32(cell: *AtomicU32, mask: u32, order: Ordering) u32`
+- `fn fetch_sub_u64(cell: *AtomicU64, amount: u64, order: Ordering) u64`
+- `fn fetch_and_u64(cell: *AtomicU64, mask: u64, order: Ordering) u64`
+- `fn fetch_or_u64(cell: *AtomicU64, mask: u64, order: Ordering) u64`
+- `fn fetch_xor_u64(cell: *AtomicU64, mask: u64, order: Ordering) u64`
+- `fn fetch_sub_u8(cell: *AtomicU8, amount: u8, order: Ordering) u8`
+- `fn fetch_and_u8(cell: *AtomicU8, mask: u8, order: Ordering) u8`
+- `fn fetch_or_u8(cell: *AtomicU8, mask: u8, order: Ordering) u8`
+- `fn fetch_xor_u8(cell: *AtomicU8, mask: u8, order: Ordering) u8`
+- `fn fetch_sub_u16(cell: *AtomicU16, amount: u16, order: Ordering) u16`
+- `fn fetch_and_u16(cell: *AtomicU16, mask: u16, order: Ordering) u16`
+- `fn fetch_or_u16(cell: *AtomicU16, mask: u16, order: Ordering) u16`
+- `fn fetch_xor_u16(cell: *AtomicU16, mask: u16, order: Ordering) u16`
+- `fn load_usize(cell: *const AtomicUsize, order: Ordering) usize`: Pointer-width atomics (usize), compiling to u64 on 64-bit targets and u32 on 32-bit targets.
+- `fn store_usize(cell: *AtomicUsize, desired: usize, order: Ordering)`
+- `fn exchange_usize(cell: *AtomicUsize, desired: usize, order: Ordering) usize`
+- `fn compare_exchange_usize(cell: *AtomicUsize, expected: usize, desired: usize, order: Ordering) bool`
+- `fn fetch_add_usize(cell: *AtomicUsize, amount: usize, order: Ordering) usize`
+- `fn fetch_sub_usize(cell: *AtomicUsize, amount: usize, order: Ordering) usize`
+- `fn fetch_and_usize(cell: *AtomicUsize, mask: usize, order: Ordering) usize`
+- `fn fetch_or_usize(cell: *AtomicUsize, mask: usize, order: Ordering) usize`
+- `fn fetch_xor_usize(cell: *AtomicUsize, mask: usize, order: Ordering) usize`
+- `fn load_ptr<T>(cell: *const AtomicPtr<T>, order: Ordering) *T`: Typed atomic pointers.
+- `fn store_ptr<T>(cell: *AtomicPtr<T>, desired: *T, order: Ordering)`
+- `fn exchange_ptr<T>(cell: *AtomicPtr<T>, desired: *T, order: Ordering) *T`
+- `fn compare_exchange_ptr<T>(cell: *AtomicPtr<T>, expected: *T, desired: *T, order: Ordering) bool`
 - `struct SpinLock { held: AtomicU32 }`: A test-and-set lock for short critical sections between harts or CPUs.
 - `fn try_lock(lock: *SpinLock) bool`
 - `fn lock(lock: *SpinLock)`
@@ -1733,6 +1899,7 @@ needs an operating system.
 - `fn raw(target: *Writer, encoded: []const u8)`: Already-encoded JSON, written as is: output of another Writer or encode.
 - `fn field(target: *Writer, name: []const u8, value: any)`: An object member in one call: key, then value written as text ([]const u8 or []u8), integer (any width), unsigned, float or bool.
 - `fn object_of<T>(target: *Writer, value: T)`: Writes the struct value as a JSON object: each field by name, in declaration order.
+- `fn value_of<T>(target: *Writer, value: T)`: Writes any JSON-representable value (struct, slice, array, primitive, plain enum, distinct number, or pointer) through reflection.
 - `fn array_of<T>(target: *Writer, values: []const T)`: Writes the structs in values as a JSON array of objects (see object_of).
 
 ## heap/encoding/mdesk
@@ -1938,6 +2105,9 @@ needs an operating system.
 - `fn arena_from_zeroed(storage: []u8) *Arena`: Like arena_from_buffer, for storage known to be all zero, such as a push_array(u8, ...) from an arena on OS pages: pushes skip zeroing it ...
 - `fn arena_alloc(block_size: usize) *Arena`: An arena on OS pages.
 - `fn arena_from_source(source: Source) *Arena`: An arena whose blocks come from source.
+- `enum AllocErr { OutOfMemory, Overflow, InvalidAlignment, }`: Failure reasons for fallible allocation (try_push*, try_pages_alloc).
+- `fn try_pages_alloc(size: usize) []u8!AllocErr`: Allocates a committed, zeroed OS-page region of at least size bytes.
+- `fn pages_release(bytes: []u8)`: Returns a region obtained from try_pages_alloc to the OS.
 - `fn arena_release(arena: *Arena)`: Returns owned blocks to where they came from.
 - `fn arena_used(arena: *const Arena) usize`: Bytes pushed, padding included, headers excluded.
 - `fn arena_room(arena: *const Arena) usize`: The largest push that cannot run out: what is left of a buffer arena, or of a limit, or #max(usize).
@@ -1954,6 +2124,10 @@ needs an operating system.
 - `fn ref_valid<T>(ref: Ref<T>) bool`: Reports whether ref still points into a live generation of its arena.
 - `fn push_array<T>(arena: *Arena, count: usize) []T`: Pushes count zeroed elements.
 - `fn push_bytes(arena: *Arena, count: usize) []u8`: Pushes count uninitialized bytes, for buffers that are written before they are read.
+- `fn try_push<T>(arena: *Arena) *T!AllocErr`: Fallible push of one fresh T: zeroed, then T's field defaults.
+- `fn try_push_value<T>(arena: *Arena, value: T) *T!AllocErr`: Fallible push of one T initialized to value.
+- `fn try_push_array<T>(arena: *Arena, count: usize) []T!AllocErr`: Fallible push of count zeroed T elements.
+- `fn try_push_bytes(arena: *Arena, count: usize) []u8!AllocErr`: Fallible push of count uninitialized bytes.
 - `fn set_region(start: usize, end: usize)`: Bare metal: arenas take their memory from [start, end) from now on, instead of the board's heap or the memory found at boot.
 - `const KiB: usize = 1024`: Binary byte units.
 - `const MiB: usize = 1024 * KiB`
@@ -1961,13 +2135,20 @@ needs an operating system.
 
 ## heap/mem/heap
 
-- `nocopy struct Heap { arena: *mem.Arena, free: [13]*Free, large: *Large, }`
+- `nocopy struct Heap { arena: *mem.Arena, use_pages: bool, free: [13]*Free, slabs: [13]*Slab, large: *Large, mapped_bytes: usize, }`
 - `fn heap(arena: *mem.Arena) Heap`
+- `fn heap_pages() Heap`: A heap backed directly by OS pages instead of an arena.
+- `fn reclaim(h: *Heap)`: Returns every empty OS slab in a page-backed heap to the OS.
+- `fn destroy(h: *Heap)`: Releases all slabs owned by a page-backed heap and resets h to zero.
+- `fn mapped_bytes(h: *const Heap) usize`: Current OS bytes mapped by a page-backed heap (0 for arena-backed heaps).
 - `fn alloc<T>(h: *Heap) *T`: One fresh T: zeroed, then T's field defaults.
-- `fn release<T>(h: *Heap, value: *T)`: Gives value's block back for reuse.
+- `fn try_alloc<T>(h: *Heap) *T!mem.AllocErr`: Fallible allocation of one fresh T.
+- `fn release<T>(h: *Heap, value: *T)`: Gives value's block back for reuse (or back to the OS for page-backed heaps).
 - `fn alloc_array<T>(h: *Heap, count: usize) []T`: count fresh elements.
+- `fn try_alloc_array<T>(h: *Heap, count: usize) []T!mem.AllocErr`: Fallible allocation of count fresh elements.
 - `fn release_array<T>(h: *Heap, items: []T)`: Gives a slice from alloc_array or resize_array back, whole.
 - `fn resize_array<T>(h: *Heap, items: []T, count: usize) []T`: A slice of count elements that starts with items' elements;
+- `fn try_resize_array<T>(h: *Heap, items: []T, count: usize) []T!mem.AllocErr`: Fallible resize_array: on failure, items remains live and untouched.
 
 ## heap/net/url
 
@@ -2224,11 +2405,11 @@ needs an operating system.
 
 ## std/browser
 
-- `enum BrowserErr { // The listener table is full: forget a listener first. Full, // No element, property or value of that name. NotFound, // JavaScript threw, or a request failed. Failed, }`
+- `enum BrowserErr { // Out of WebAssembly memory while growing the listener table. Full, // No element, property or value of that name. NotFound, // JavaScript threw, or a request failed. Failed, }`
 - `struct Event { handle: u32, }`: A JavaScript value an event delivers: valid while its callback runs.
 - `struct Listener { slot: u32, }`
 - `struct Timer { id: u32, }`
-- `const ListenerCapacity: usize = 256`: How many listeners can be registered at once.
+- `const ListenerCapacity: usize = 256`: Initial inline listener capacity before the table grows dynamically on Wasm pages.
 - `fn address(text: []const u8) usize`: The address of text's first byte, for the glue (0 for empty text).
 - `fn buffer_address(buffer: []u8) usize`: The address of buffer's first byte (0 for an empty buffer).
 - `fn log(text: []const u8)`: console.log, console.warn and console.error with UTF-8 text.
@@ -2245,6 +2426,26 @@ needs an operating system.
 - `fn event_text(event: Event, name: []const u8, buffer: []u8) []u8`: The event's string property of that name (type, key, a target's value through "target.value"), copied into buffer as UTF-8 and cut to fit;
 - `fn prevent_default(event: Event)`: event.preventDefault().
 - `fn release(handle: u32)`: Drops a handle the glue keeps (an element, a context): the JavaScript value can then be collected.
+
+## std/browser/audio
+
+- `const WAVE_SINE: u32 = 0`
+- `const WAVE_SQUARE: u32 = 1`
+- `const WAVE_SAWTOOTH: u32 = 2`
+- `const WAVE_TRIANGLE: u32 = 3`
+- `struct Context { handle: u32, }`
+- `struct Node { handle: u32, }`
+- `fn context() Context!browser.BrowserErr`
+- `fn resume(ctx: Context)`
+- `fn current_time(ctx: Context) f64`
+- `fn oscillator(ctx: Context, wave: u32, frequency: f64) Node!browser.BrowserErr`
+- `fn gain(ctx: Context, level: f64) Node!browser.BrowserErr`
+- `fn connect(src: Node, dst: Node)`
+- `fn connect_destination(ctx: Context, src: Node)`
+- `fn start(node: Node, when: f64)`
+- `fn stop(node: Node, when: f64)`
+- `fn set_frequency(osc: Node, hz: f64)`
+- `fn set_gain(g: Node, level: f64)`
 
 ## std/browser/canvas
 
@@ -2292,6 +2493,47 @@ needs an operating system.
 - `fn size(reply: browser.Event) usize`: The body's size in bytes.
 - `fn read(reply: browser.Event, buffer: []u8) []u8`: The body, copied into buffer and cut to fit.
 
+## std/browser/webgl
+
+- `const COLOR_BUFFER_BIT: u32 = 0x4000`
+- `const DEPTH_BUFFER_BIT: u32 = 0x0100`
+- `const VERTEX_SHADER: u32 = 0x8B31`
+- `const FRAGMENT_SHADER: u32 = 0x8B30`
+- `const ARRAY_BUFFER: u32 = 0x8892`
+- `const STATIC_DRAW: u32 = 0x88E4`
+- `const DYNAMIC_DRAW: u32 = 0x88E8`
+- `const TRIANGLES: u32 = 0x0004`
+- `const LINES: u32 = 0x0001`
+- `const POINTS: u32 = 0x0000`
+- `struct Context { handle: u32, }`
+- `struct Shader { handle: u32, }`
+- `struct Program { handle: u32, }`
+- `struct Buffer { handle: u32, }`
+- `fn context(canvas: dom.Element) Context!browser.BrowserErr`
+- `fn viewport(gl: Context, x: i32, y: i32, width: i32, height: i32)`
+- `fn clear_color(gl: Context, r: f32, g: f32, b: f32, a: f32)`
+- `fn clear(gl: Context, mask: u32)`
+- `fn compile_shader(gl: Context, kind: u32, source: []const u8) Shader!browser.BrowserErr`
+- `fn link_program(gl: Context, vert: Shader, frag: Shader) Program!browser.BrowserErr`
+- `fn use_program(gl: Context, program: Program)`
+- `fn create_buffer(gl: Context, target: u32, data: []const u8, usage: u32) Buffer!browser.BrowserErr`
+- `fn vertex_attrib_f32(gl: Context, program: Program, name: []const u8, components: i32, stride: i32, offset: i32)`
+- `fn uniform_1f(gl: Context, program: Program, name: []const u8, value: f32)`
+- `fn draw_arrays(gl: Context, mode: u32, first: i32, count: i32)`
+
+## std/browser/websocket
+
+- `const STATE_CONNECTING: u32 = 0`
+- `const STATE_OPEN: u32 = 1`
+- `const STATE_CLOSING: u32 = 2`
+- `const STATE_CLOSED: u32 = 3`
+- `struct Socket { handle: u32, }`
+- `fn connect(url: []const u8, listener: browser.Listener) Socket!browser.BrowserErr`
+- `fn send_text(sock: Socket, text: []const u8) !browser.BrowserErr`
+- `fn send_bytes(sock: Socket, data: []const u8) !browser.BrowserErr`
+- `fn state(sock: Socket) u32`
+- `fn close(sock: Socket, code: u32, reason: []const u8)`
+
 ## std/console
 
 - `fn stdin() io.Reader`
@@ -2306,6 +2548,87 @@ needs an operating system.
 ## std/crypto/random
 
 - `fn fill(destination: []u8) !`: Fills destination with cryptographically secure random bytes.
+
+## std/db/postgres
+
+- `const PROTOCOL_V3: u32 = 196608`
+- `const SSL_REQUEST_CODE: u32 = 80877103`
+- `struct Column { name: []const u8, type_oid: u32, type_size: i16, }`
+- `struct Field { value: []const u8, is_null: bool, }`
+- `struct Row { fields: []Field, }`
+- `struct QueryResult { columns: []Column, rows: []Row, command_tag: []const u8, error_message: []const u8, has_error: bool, }`
+- `struct Client { input: io.Reader, output: io.Writer, backend_pid: i32, backend_key: i32, tx_status: u8, }`
+- `fn client(input: io.Reader, output: io.Writer) Client`
+- `fn encode_startup(arena: *mem.Arena, user: []const u8, database: []const u8) []u8`: Encodes a PostgreSQL v3.0 StartupMessage into arena.
+- `fn upgrade_tls(arena: *mem.Arena, raw_in: io.Reader, raw_out: io.Writer, cfg: tls13.ClientConfig) *tls13.Session!io.IoErr`: Sends PostgreSQL SSLRequest (80877103) and upgrades the stream via pure-Dyn TLS 1.3.
+- `fn startup(c: *Client, arena: *mem.Arena, user: []const u8, database: []const u8, password: []const u8) !io.IoErr`: Performs PostgreSQL v3.0 startup & authentication (Trust / Cleartext / full RFC 7677 SCRAM-SHA-256).
+- `fn scram_hi(out: []u8, password: []const u8, salt: []const u8, iterations: u32) !io.IoErr`: PBKDF2-HMAC-SHA256 helper for SCRAM-SHA-256 key derivation.
+- `fn scram_client_proof(out: []u8, salted_password: []const u8, auth_message: []const u8)`: Computes SCRAM-SHA-256 client proof (SaltedPassword -> ClientKey -> StoredKey -> ClientSignature -> XOR).
+- `fn query(c: *Client, arena: *mem.Arena, sql: []const u8) QueryResult!io.IoErr`: Executes a Simple Query ('Q') and collects all columns, rows, and command tag in arena.
+- `fn query_params(c: *Client, arena: *mem.Arena, sql: []const u8, params: []const []const u8) QueryResult!io.IoErr`: Executes a parameterized Extended Query (Parse + Bind + Execute + Sync).
+- `fn terminate(c: *Client) !io.IoErr`
+- `fn encode_i32_be(dst: []u8, v: i32)`
+- `fn encode_i64_be(dst: []u8, v: i64)`
+- `fn decode_i32_be(src: []const u8) i32!io.IoErr`
+- `fn decode_i64_be(src: []const u8) i64!io.IoErr`
+- `fn decode_bool(src: []const u8) bool!io.IoErr`
+- `fn decode_f64_be(src: []const u8) f64!io.IoErr`
+- `fn query_binary(c: *Client, arena: *mem.Arena, sql: []const u8, params: []const []const u8) QueryResult!io.IoErr`: Executes a parameterized Extended Query requesting binary result columns (format code 1).
+- `struct PoolConfig { addr: socket.Ipv4Address, user: []const u8, database: []const u8, password: []const u8, use_tls: bool, tls: tls13.ClientConfig, }`
+- `struct PooledConn { conn: net.Connection, tls: *tls13.Session, pg: Client, active: bool, in_use: bool, }`
+- `struct Pool { config: PoolConfig, slots: [8]PooledConn, }`
+- `fn pool_init(config: PoolConfig) Pool`
+- `fn pool_acquire(pool: *Pool, arena: *mem.Arena) *PooledConn!io.IoErr`
+- `fn pool_release(slot: *PooledConn)`
+- `fn pool_close(pool: *Pool)`
+- `struct PreparedStmt { name: []const u8, sql: []const u8, }`
+- `fn prepare(c: *Client, arena: *mem.Arena, name: []const u8, sql: []const u8) PreparedStmt!io.IoErr`: Sends Parse ('P') + Sync ('S') to prepare a named statement on the server.
+- `fn exec_prepared( c: *Client, arena: *mem.Arena, stmt: *const PreparedStmt, params: []const []const u8, binary_results: bool, ) QueryResult!io.IoErr`: Executes a prepared statement via Bind ('B') + Describe ('D','P') + Execute ('E') + Sync ('S').
+- `fn close_prepared(c: *Client, arena: *mem.Arena, stmt: *const PreparedStmt) !io.IoErr`: Closes a prepared statement via Close ('C','S',name) + Sync ('S').
+- `fn begin(c: *Client, arena: *mem.Arena) QueryResult!io.IoErr`
+- `fn commit(c: *Client, arena: *mem.Arena) QueryResult!io.IoErr`
+- `fn rollback(c: *Client, arena: *mem.Arena) QueryResult!io.IoErr`
+- `fn savepoint(c: *Client, arena: *mem.Arena, name: []const u8) QueryResult!io.IoErr`
+- `fn rollback_to(c: *Client, arena: *mem.Arena, name: []const u8) QueryResult!io.IoErr`
+- `fn release_savepoint(c: *Client, arena: *mem.Arena, name: []const u8) QueryResult!io.IoErr`
+- `fn copy_in_start(c: *Client, arena: *mem.Arena, sql: []const u8) !io.IoErr`: Starts a COPY ...
+- `fn copy_in_data(c: *Client, data: []const u8) !io.IoErr`: Sends one CopyData ('d') chunk during an active COPY IN operation.
+- `fn copy_in_end(c: *Client, arena: *mem.Arena) QueryResult!io.IoErr`: Finishes a COPY IN operation with CopyDone ('c') and returns the completion result.
+- `fn copy_out(c: *Client, arena: *mem.Arena, sql: []const u8) []const []const u8!io.IoErr`: Executes a COPY ...
+
+## std/db/redis
+
+- `enum RespKind { SimpleString, Error, Integer, BulkString, Null, Array, Boolean, }`
+- `struct Value { kind: RespKind, text: []const u8, integer: i64, boolean: bool, items: []Value, }`
+- `struct Client { input: io.Reader, output: io.Writer, buf: [8192]u8, pos: usize, len: usize, }`
+- `fn client(input: io.Reader, output: io.Writer) Client`
+- `fn encode_command(arena: *mem.Arena, args: []const []const u8) []u8`: Encodes a Redis command array into arena using RESP2 bulk-array framing: *<argc>\r\n$<len>\r\n<arg>\r\n...
+- `fn read_value(c: *Client, arena: *mem.Arena) Value!io.IoErr`
+- `fn command(c: *Client, arena: *mem.Arena, args: []const []const u8) Value!io.IoErr`
+- `fn ping(c: *Client, arena: *mem.Arena) bool!io.IoErr`
+- `fn get(c: *Client, arena: *mem.Arena, key: []const u8) Value!io.IoErr`
+- `fn set(c: *Client, arena: *mem.Arena, key: []const u8, val: []const u8) Value!io.IoErr`
+- `fn del(c: *Client, arena: *mem.Arena, key: []const u8) i64!io.IoErr`
+- `fn incr(c: *Client, arena: *mem.Arena, key: []const u8) i64!io.IoErr`
+- `fn client_from_tls(session: *tls13.Session) Client`: Wraps an existing TLS 1.3 session as a Redis client.
+- `struct TlsConn { tcp: net.Connection, tls: *tls13.Session, redis: Client, }`
+- `fn connect_tls(arena: *mem.Arena, addr: *const socket.Ipv4Address, cfg: tls13.ClientConfig) *TlsConn!io.IoErr`: Connects over TCP + pure-Dyn TLS 1.3 to a TLS-enabled Redis server.
+- `fn close_tls(conn: *TlsConn)`
+- `struct Pipeline { wire: array.Array<u8>, count: usize, }`
+- `fn pipeline_init(arena: *mem.Arena) Pipeline`
+- `fn pipeline_push(p: *Pipeline, arena: *mem.Arena, args: []const []const u8)`
+- `fn pipeline_exec(c: *Client, p: *Pipeline, arena: *mem.Arena) []Value!io.IoErr`: Flushes all queued pipeline commands in one write and reads every reply in order.
+- `struct PubSubMessage { kind: []const u8, channel: []const u8, pattern: []const u8, payload: []const u8, count: i64, }`
+- `fn publish(c: *Client, arena: *mem.Arena, channel: []const u8, msg: []const u8) i64!io.IoErr`
+- `fn subscribe(c: *Client, arena: *mem.Arena, channel: []const u8) PubSubMessage!io.IoErr`
+- `fn psubscribe(c: *Client, arena: *mem.Arena, pattern: []const u8) PubSubMessage!io.IoErr`
+- `fn unsubscribe(c: *Client, arena: *mem.Arena, channel: []const u8) PubSubMessage!io.IoErr`
+- `fn next_message(c: *Client, arena: *mem.Arena) PubSubMessage!io.IoErr`
+- `fn xadd( c: *Client, arena: *mem.Arena, stream: []const u8, id: []const u8, fields: []const []const u8, ) []const u8!io.IoErr`: Appends an entry to a Redis stream.
+- `fn xlen(c: *Client, arena: *mem.Arena, stream: []const u8) i64!io.IoErr`
+- `fn xrange(c: *Client, arena: *mem.Arena, stream: []const u8, start: []const u8, end: []const u8) Value!io.IoErr`
+- `fn xread(c: *Client, arena: *mem.Arena, stream: []const u8, last_id: []const u8) Value!io.IoErr`
+- `fn xack(c: *Client, arena: *mem.Arena, stream: []const u8, group: []const u8, id: []const u8) i64!io.IoErr`
 
 ## std/dynlib
 
@@ -2337,6 +2660,15 @@ needs an operating system.
 - `fn wake(waker: *const Waker)`: Never blocks.
 - `fn waker_drain(waker: *const Waker)`: Discards pending wakes.
 - `fn waker_close(waker: *Waker)`
+- `nocopy struct Scheduler { queue: Queue, tasks: []Task, ready: []u32, ready_head: usize, ready_count: usize, live_count: usize, running_task: i32, }`
+- `fn scheduler_open(arena: *mem.Arena, capacity: usize) Scheduler!io.IoErr`: Opens a fiber scheduler backed by an OS event queue of `capacity` descriptors.
+- `fn scheduler_close(sched: *Scheduler)`: Releases any remaining fibers and closes the underlying event queue.
+- `fn scheduler_spawn<C>(sched: *Scheduler, arena: *mem.Arena, stack_size: usize, work: fn(*C), context: *C) !fiber.FiberErr`: Spawns a fiber onto sched.
+- `fn scheduler_spawn_isolated<C>(sched: *Scheduler, arena: *mem.Arena, stack_size: usize, work: fn(*C), context: *C) !fiber.FiberErr`: Spawns an isolated fiber onto sched;
+- `fn in_scheduler() bool`: True when called from a fiber currently driven by scheduler_run.
+- `fn wait_io(descriptor: isize, events: u32, timeout_ns: i64) u32!io.IoErr`: Suspends the running scheduled fiber until descriptor reports one of events (Readable and/or Writable), or until timeout_ns nanoseconds ...
+- `fn sleep_ns(duration_ns: i64)`: Suspends the running scheduled fiber for at least duration_ns nanoseconds.
+- `fn scheduler_run(sched: *Scheduler, scratch: *mem.Arena) !io.IoErr`: Drives all spawned fibers on sched until none remain alive.
 
 ## std/fiber
 
@@ -2353,6 +2685,14 @@ needs an operating system.
 - `fn run_isolated<C>(arena: *mem.Arena, stack_size: usize, work: fn(*C), context: *C) !FiberErr`: Runs work(context) on a new isolated fiber until it finishes, resuming it each time it yields.
 - `const StackGuard: usize = os.StackGuard`: Bytes of no access below every stack: 64 KiB covers 64 KiB pages.
 - `const StackGuard: usize = 65536`: Bytes of no access below every stack: four 16 KiB pages.
+- `nocopy struct WorkPool { workers: [POOL_MAX_WORKERS]WorkerSlot, worker_count: usize, stack_size: usize, arena: *mem.Arena, alloc_mu: sync.Mutex, free_list: *Fiber, global_mu: sync.Mutex, wake_cond: sync.Condition, idle_cond: sync.Condition, global_q: [GLOBAL_Q_CAP]*Fiber, global_head: usize, global_count: usize, pending: atomic.AtomicUsize, steals: atomic.AtomicUsize, completed: atomic.AtomicUsize, stopping: atomic.AtomicU32, }`
+- `fn pool_start(arena: *mem.Arena, worker_count: usize, stack_size: usize) *WorkPool!FiberErr`: Starts a multi-threaded work-stealing fiber pool with `worker_count` OS threads (clamped to 1..POOL_MAX_WORKERS).
+- `fn pool_submit<C>(pool: *WorkPool, work: fn(*C), context: *C) !FiberErr`: Submits a fiber task to the work-stealing pool.
+- `fn pool_yield()`: Yields the running pool fiber back to the work-stealing scheduler.
+- `fn pool_wait_idle(pool: *WorkPool)`: Blocks until all submitted fibers have completed.
+- `fn pool_steals(pool: *const WorkPool) usize`: Returns the number of cross-thread work steals performed by the pool.
+- `fn pool_completed(pool: *const WorkPool) usize`: Returns the total number of fibers completed by the pool.
+- `fn pool_shutdown(pool: *WorkPool)`: Waits for all pending work to finish, stops all worker threads, and joins them.
 
 ## std/font/system
 
@@ -2531,6 +2871,13 @@ needs an operating system.
 - `fn client_do_connection(arena: *mem.Arena, connection: *net.Connection, method: []const u8, target: []const u8, host: []const u8, body: []const u8) ClientResponse!io.IoErr`
 - `fn write_request(arena: *mem.Arena, method: []const u8, target: []const u8, host: []const u8, body: []const u8) []u8`: A complete HTTP/1.1 request with Connection: close, in arena.
 - `fn write_response(arena: *mem.Arena, code: u16, reason: []const u8, content_type: []const u8, body: []const u8) []u8`: A complete HTTP/1.1 response with Connection: close, in arena.
+- `struct ClientRequest { method: []const u8, target: []const u8, host: []const u8, headers: []const Header, body: []const u8, keep_alive: bool, }`
+- `fn write_request_with( arena: *mem.Arena, method: []const u8, target: []const u8, host: []const u8, headers: []const Header, body: []const u8, keep_alive: bool, ) []u8`
+- `fn client_header(response: *const ClientResponse, name: []const u8) []const u8!io.IoErr`: Case-insensitive header lookup on a ClientResponse.
+- `fn client_do_with( arena: *mem.Arena, input: io.Reader, output: io.Writer, request: ClientRequest, ) ClientResponse!io.IoErr`
+- `struct ClientPool { entries: [8]PooledConn, tls_insecure_skip_verify: bool, tls_anchors: []const []const u8, tls_now_unix: i64, }`
+- `fn pool_close(pool: *ClientPool)`
+- `fn client_fetch( arena: *mem.Arena, pool: *ClientPool, url_text: []const u8, method: []const u8, headers: []const Header, body: []const u8, max_redirects: u32, ) ClientResponse!io.IoErr`: Performs an HTTP/HTTPS request with connection pooling, custom headers, keep-alive reuse, and automatic 301/302/303/307/308 redirect ...
 - `const CompressMinimum: usize = 1024`: Bodies shorter than this go out as they are: a gzip member has 18 bytes of framing, and small bodies fit one packet either way.
 - `const CompressHeaders: usize = 30`: Extra headers respond_compressed can carry besides Content-Encoding and Vary.
 - `fn respond_compressed(response: *Response, request: *const Request, body: []const u8, options: ResponseOptions, level: i32, encoder: *deflate.Encoder) !io.IoErr`: Like respond, with body gzipped at level (1-9) when that helps: the content type compresses (text, JSON, XML, SVG, JavaScript ...
@@ -2834,6 +3181,38 @@ needs an operating system.
 - `fn connection_release(connection: *Connection)`: Frees the connection state and clears the handle.
 - `fn reader(connection: *Connection) io.Reader`: Blocking I/O adapters borrow the Connection slot and its live handle.
 - `fn writer(connection: *Connection) io.Writer`
+
+## std/net/tls13
+
+- `fn verify_cert_chain( arena: *mem.Arena, chain_ders: []const []const u8, anchors: []const []const u8, hostname: []const u8, ) !io.IoErr`: Verifies a leaf-first X.509 certificate chain against explicit trust anchors and optional hostname (supports Ed25519, ECDSA P-256 ...
+- `fn load_pem_roots(arena: *mem.Arena, pem_text: []const u8) []const []const u8!io.IoErr`: Decodes every `-----BEGIN CERTIFICATE-----` block in pem_text into DER slices.
+- `fn load_system_roots(arena: *mem.Arena) []const []const u8!io.IoErr`: Loads OS system root CA certificates from standard PEM bundle locations.
+- `const CIPHER_AES_256_GCM_SHA384: u16 = 0x1302`
+- `const CIPHER_CHACHA20_POLY1305_SHA256: u16 = 0x1303`
+- `const SIG_RSA_PKCS1_SHA256: u16 = 0x0401`
+- `const SIG_ECDSA_SECP256R1_SHA256: u16 = 0x0403`
+- `const SIG_RSA_PKCS1_SHA384: u16 = 0x0501`
+- `const SIG_ECDSA_SECP384R1_SHA384: u16 = 0x0503`
+- `const SIG_RSA_PKCS1_SHA512: u16 = 0x0601`
+- `const SIG_RSA_PSS_RSAE_SHA256: u16 = 0x0804`
+- `const SIG_RSA_PSS_RSAE_SHA384: u16 = 0x0805`
+- `const SIG_RSA_PSS_RSAE_SHA512: u16 = 0x0806`
+- `const SIG_ED25519: u16 = 0x0807`
+- `struct ClientConfig { hostname: []const u8, alpn: []const u8, cipher_suite: u16, anchors: []const []const u8, now_unix: i64, insecure_skip_verify: bool, }`
+- `struct ServerConfig { certificate_der: []const u8, signature_scheme: u16, private_key: []const u8, public_key: []const u8, cipher_suite: u16, alpn: []const u8, }`
+- `struct SessionTicket { lifetime: u32, age_add: u32, nonce: [64]u8, nonce_len: usize, ticket: [1024]u8, ticket_len: usize, valid: bool, }`
+- `struct Session { input: io.Reader, output: io.Writer, cipher_suite: u16, is_server: bool, key_updates: u32, ticket: SessionTicket, read_keys: TrafficKeys, write_keys: TrafficKeys, client_app_secret: [48]u8, server_app_secret: [48]u8, read_buf: [MAX_RECORD + 32]u8, work_buf: [MAX_RECORD + 32]u8, scratch_buf: [MAX_RECORD + 32]u8, read_pos: usize, read_len: usize, closed: bool, }`
+- `fn hkdf_expand_label(out: []u8, secret: []const u8, label: []const u8, context: []const u8) !io.IoErr`
+- `fn derive_secret(out: []u8, secret: []const u8, label: []const u8, transcript_hash: []const u8) !io.IoErr`
+- `fn client_handshake(arena: *mem.Arena, input: io.Reader, output: io.Writer, config: ClientConfig) *Session!io.IoErr`
+- `fn server_handshake(arena: *mem.Arena, input: io.Reader, output: io.Writer, config: ServerConfig) *Session!io.IoErr`
+- `fn write(session: *Session, data: []const u8) usize!io.IoErr`
+- `fn update_keys(session: *Session, request_peer_update: bool) !io.IoErr`: Initiates a TLS 1.3 KeyUpdate (RFC 8446 §4.6.3), ratcheting write traffic keys.
+- `fn last_ticket(session: *const Session) SessionTicket`
+- `fn read(session: *Session, dst: []u8) usize!io.IoErr`
+- `fn close_notify(session: *Session) !io.IoErr`
+- `fn reader(session: *Session) io.Reader`
+- `fn writer(session: *Session) io.Writer`
 
 ## std/net/websocket
 
@@ -3228,6 +3607,54 @@ needs an operating system.
 - `fn process_id() isize`
 - `fn environment_get(name: []const u8, destination: []u8) []u8!io.IoErr`: Reads the process environment through getenv, copying the value into destination.
 
+## std/os/macos/objc
+
+- `type Id = rawptr`
+- `type Class = rawptr`
+- `type Sel = rawptr`
+- `type Protocol = rawptr`
+- `type Ivar = rawptr`
+- `type Method = rawptr`
+- `const NIL: Id = nil`
+- `fn msg_send_ptr() rawptr`
+- `fn get_class(name: []const u8) Class`
+- `fn sel(name: []const u8) Sel`
+- `fn sel_name(s: Sel) *const u8`
+- `fn get_protocol(name: []const u8) Protocol`
+- `fn allocate_class_pair(superclass: Class, name: []const u8, extra_bytes: usize) Class`
+- `fn register_class_pair(cls: Class)`
+- `fn object_class(obj: Id) Class`
+- `fn class_name(cls: Class) *const u8`
+- `fn class_superclass(cls: Class) Class`
+- `fn class_add_method(cls: Class, selector: Sel, imp: rawptr, type_encoding: []const u8) bool`
+- `fn class_add_ivar(cls: Class, name: []const u8, size: usize, alignment_log2: u8, type_encoding: []const u8) bool`
+- `fn class_add_protocol(cls: Class, protocol: Protocol) bool`
+- `fn ivar_offset(cls: Class, name: []const u8) isize`
+- `fn autorelease_push() rawptr`
+- `fn autorelease_pop(pool: rawptr)`
+- `fn retain(obj: Id) Id`
+- `fn release(obj: Id)`
+- `fn send_id(target: Id, selector: Sel) Id`
+- `fn send_id_1(target: Id, selector: Sel, a0: rawptr) Id`
+- `fn send_id_2(target: Id, selector: Sel, a0: rawptr, a1: rawptr) Id`
+- `fn send_id_3(target: Id, selector: Sel, a0: rawptr, a1: rawptr, a2: rawptr) Id`
+- `fn send_id_u64(target: Id, selector: Sel, a0: u64) Id`
+- `fn send_void(target: Id, selector: Sel)`
+- `fn send_void_1(target: Id, selector: Sel, a0: rawptr)`
+- `fn send_void_2(target: Id, selector: Sel, a0: rawptr, a1: rawptr)`
+- `fn send_void_bool(target: Id, selector: Sel, a0: bool)`
+- `fn send_void_i64(target: Id, selector: Sel, a0: i64)`
+- `fn send_void_f64(target: Id, selector: Sel, a0: f64)`
+- `fn send_i64(target: Id, selector: Sel) i64`
+- `fn send_i64_1(target: Id, selector: Sel, a0: rawptr) i64`
+- `fn send_u64(target: Id, selector: Sel) u64`
+- `fn send_bool(target: Id, selector: Sel) bool`
+- `fn send_bool_1(target: Id, selector: Sel, a0: rawptr) bool`
+- `fn send_f64(target: Id, selector: Sel) f64`
+- `fn send_cstr(target: Id, selector: Sel) *const u8`
+- `fn alloc_init(class_name_str: []const u8) Id`
+- `fn nsstring(text: []const u8) Id`: Creates a retained NSString from a UTF-8 Dyn slice without NUL-copying.
+
 ## std/os/macos/sys
 
 - `fn syscall0(number: u64) isize`
@@ -3313,6 +3740,34 @@ needs an operating system.
 
 ## std/os/wasi
 
+- `type Instant = u64`
+- `type Duration = u64`
+- `struct Datetime { seconds: u64, nanoseconds: u32, }`
+- `fn monotonic_now() Instant`
+- `fn monotonic_resolution() Duration`
+- `fn wall_now() Datetime`
+- `fn get_random_bytes(dst: []u8) !io.IoErr`
+- `fn get_random_u64() u64!io.IoErr`
+- `struct InputStream { fd: u32, closed: bool, }`
+- `struct OutputStream { fd: u32, closed: bool, }`
+- `fn stdin_stream() InputStream`
+- `fn stdout_stream() OutputStream`
+- `fn stderr_stream() OutputStream`
+- `fn stream_read(stream: *InputStream, dst: []u8) usize!io.IoErr`
+- `fn stream_blocking_write_and_flush(stream: *OutputStream, src: []const u8) !io.IoErr`
+- `fn drop_input_stream(stream: *InputStream)`
+- `fn drop_output_stream(stream: *OutputStream)`
+- `enum PollableKind { Immediate, Deadline, Stream, }`
+- `struct Pollable { kind: PollableKind, deadline_ns: u64, fd: u32, }`
+- `fn subscribe_instant(when: Instant) Pollable`
+- `fn subscribe_duration(len: Duration) Pollable`
+- `fn pollable_ready(p: Pollable) bool`
+- `fn pollable_block(p: Pollable)`
+- `fn poll_list(list: []const Pollable, ready_out: []u32) usize`: Returns indices of ready pollables in `list` into `ready_out`.
+- `fn cli_arguments(arena: *mem.Arena) [][]const u8!io.IoErr`
+- `struct Descriptor { fd: u32, }`
+- `fn preopen_directory(fd: u32) Descriptor`
+- `fn descriptor_open_read(dir: Descriptor, path: []const u8) InputStream!io.IoErr`
 - `extern fn read_raw "dyn_wasi_read"(fd: u32, data: rawptr, length: usize, received: *usize) u32`: The runtime's read and write: the WASI errno, 0 on success, with the count in received or written.
 - `extern fn write_raw "dyn_wasi_write"(fd: u32, data: rawptr, length: usize, written: *usize) u32`
 - `extern fn close "dyn_wasi_close"(fd: u32) u32`

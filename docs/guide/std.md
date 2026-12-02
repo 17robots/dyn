@@ -161,13 +161,13 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `std/thread`, `std/sync` | Arena-backed thread handles, scopes that join every thread; portable synchronization and bounded channels |
 | `std/thread/posix` | Threads from libc's pthreads, for threads that call into C libraries: std/thread's raw Linux kernel threads have no libc thread state. `posix.spawner()` hands them to a server or pool |
 | `std/thread/pool` | Fixed worker pool over a bounded arena queue with typed `submit`, and wait groups |
-| `std/fiber` | Stackful fibers on Linux, macOS and Windows: `resume`/`yield_now`, guarded stacks, isolated fibers whose panics stop only the fiber |
+| `std/fiber` | Multi-threaded stackful fibers on Linux, macOS and Windows: `resume`/`yield_now`, guarded stacks, per-thread panic hooks, isolated fibers whose panics stop only the fiber |
 | `std/sync/cache` | Per-worker copies of shared data: writers call `changed`, each worker rebuilds when `stale` says so |
 | `std/time` | Monotonic and realtime clocks, durations, deadlines, calendar dates and UTC ISO-8601 |
 | `std/time/zone` | Time zones from TZif files, POSIX rules or the Windows zone; local time, strftime-style formatting and RFC 3339 |
 | `std/terminal` | Raw mode, terminal size, key decoding, virtual-terminal sequences on Windows, and full-screen sessions: alternate screen, bracketed paste, mouse and kitty keyboard modes, suspend to the shell and restore on a crash |
 | `std/dynlib` | Dynamic library loading (on Linux, link libc explicitly) |
-| `std/os/linux`, `macos`, `unix`, `windows`, `wasi` | Platform services, and the POSIX process start Linux and macOS share; prefer the portable packages above |
+| `std/os/linux`, `macos`, `macos/objc`, `unix`, `windows`, `wasi`, `wasi/preview2` | Platform services, including the macOS Objective-C runtime bridge (`std/os/macos/objc`), WASI Preview 1 & Preview 2 (`std/os/wasi/preview2`), and POSIX startup; prefer the portable packages above |
 | `core/parse` | Allocation-free number and bool parsing, and the shared failures for parsers, decoders and stream decoders |
 | `heap/c` | C ABI scalar aliases and C-string helpers |
 
@@ -186,14 +186,17 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `heap/audio/wav` | PCM and IEEE floating-point WAVE decoding and encoding |
 | `heap/image/pnm` | Plain/binary PPM and PGM decoding and binary encoding |
 | `heap/encoding/protobuf`, `msgpack`, `cbor` | Borrowed streaming tokens and arena-owned wire encoders |
-| `std/event` | Portable level-triggered readiness queues: epoll, kqueue and WSAPoll |
+| `std/event` | Portable readiness queues: epoll, kqueue, WSAPoll, and Windows IOCP, with `std/fiber` scheduler integration |
 | `std/net` | Stream `Listener` and `Connection` values over TCP (IPv4, IPv6) and Unix sockets |
 | `std/net/socket` | Socket descriptors, addresses, options, UDP, IPv4 multicast and polling; readiness queues are `std/event` |
 | `std/net/dns` | DNS queries into caller storage |
-| `std/net/http`, `http/evented`, `http/session` | HTTP/1 client, protocol core, typed router, cookies, static assets, pages, multipart, SSE and rate limits; the event-loop server (epoll/kqueue) with thread-pool jobs, streams, WebSockets, HTTP/2 and HTTP/3; and cookie sessions with a per-worker cache. See [web apps](web-apps.md) |
+| `std/net/http`, `http/evented`, `http/session` | HTTP/1 client (with keep-alive pooling, redirects, and pure-Dyn `https://`), protocol core, typed router, cookies, static assets, pages, multipart, SSE and rate limits; the event-loop server (epoll/kqueue) with thread-pool jobs, streams, WebSockets, HTTP/2 and HTTP/3; and cookie sessions with a per-worker cache. See [web apps](web-apps.md) |
 | `std/net/websocket` | RFC 6455 handshake and frame codec |
 | `heap/net/url` | URL parsing and component encoding |
+| `std/net/tls13` | Pure-Dyn RFC 8446 TLS 1.3 client and server (`AES_256_GCM_SHA384` and `CHACHA20_POLY1305_SHA256`, X25519, Ed25519/P-256/RSA, no C dependencies) |
 | `std/net/tls` | Verified TLS client and server through OpenSSL; link it explicitly |
+| `std/db/redis`, `std/db/postgres` | Pure-Dyn RESP2/RESP3 Redis client and PostgreSQL v3.0 wire-protocol client (simple/extended query, SCRAM-SHA-256, TLS, pooling) |
+| `std/browser`, `browser/websocket`, `browser/webgl`, `browser/audio` | Browser DOM, dynamic listener tables, timers, fetch, canvas, WebSocket, WebGL2, and WebAudio bindings for `wasm32-browser` |
 | `core/crypto/sha256`, `sha512`, `blake2b`, `hmac`, `kdf`, `password` | SHA-256 and SHA-512, BLAKE2b, HMAC-SHA-256 with prepared keys, HKDF, PBKDF2 and Argon2id |
 | `heap/crypto/aead`, `chacha20` | AES-256-GCM and ChaCha20-Poly1305 into an arena, chosen by `aead.Cipher`; the ChaCha20 stream cipher |
 | `core/crypto/aesgcm`, `chacha20poly1305`, `poly1305` | Native caller-storage AEAD and one-time authentication |

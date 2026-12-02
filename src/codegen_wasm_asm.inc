@@ -403,6 +403,26 @@ static void wa_body(WG *g, WB *out, WARead *r, const WSym *symbol,
         wa_print(out, "\tmemory.fill 0\n");
       } else
         g->failed = true;
+    } else if (opcode == 0xfd) {
+      uint64_t sub = wa_unsigned(r);
+      if (sub == 0 || sub == 11) {
+        uint64_t align = wa_unsigned(r), offset = wa_unsigned(r);
+        wa_print(out, "\t%s %" PRIu64 " # p2align=%" PRIu64 "\n",
+                 sub == 0 ? "v128.load" : "v128.store", offset, align);
+      } else {
+        const char *m =
+            sub == 15 ? "i8x16.splat" : sub == 16 ? "i16x8.splat" : sub == 17 ? "i32x4.splat" :
+            sub == 18 ? "i64x2.splat" : sub == 19 ? "f32x4.splat" : sub == 20 ? "f64x2.splat" :
+            sub == 77 ? "v128.not" : sub == 78 ? "v128.and" : sub == 80 ? "v128.or" : sub == 81 ? "v128.xor" :
+            sub == 97 ? "i8x16.neg" : sub == 110 ? "i8x16.add" : sub == 113 ? "i8x16.sub" :
+            sub == 129 ? "i16x8.neg" : sub == 142 ? "i16x8.add" : sub == 145 ? "i16x8.sub" : sub == 149 ? "i16x8.mul" :
+            sub == 161 ? "i32x4.neg" : sub == 174 ? "i32x4.add" : sub == 177 ? "i32x4.sub" : sub == 181 ? "i32x4.mul" :
+            sub == 193 ? "i64x2.neg" : sub == 206 ? "i64x2.add" : sub == 209 ? "i64x2.sub" : sub == 213 ? "i64x2.mul" :
+            sub == 225 ? "f32x4.neg" : sub == 228 ? "f32x4.add" : sub == 229 ? "f32x4.sub" : sub == 230 ? "f32x4.mul" : sub == 231 ? "f32x4.div" :
+            sub == 237 ? "f64x2.neg" : sub == 240 ? "f64x2.add" : sub == 241 ? "f64x2.sub" : sub == 242 ? "f64x2.mul" : sub == 243 ? "f64x2.div" : NULL;
+        if (m) wa_print(out, "\t%s\n", m);
+        else g->failed = true;
+      }
     } else
       g->failed = true;
   }

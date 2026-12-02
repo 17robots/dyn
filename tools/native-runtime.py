@@ -167,7 +167,10 @@ class Assembler:
             except Exception as error:
                 raise ValueError(f'{path.name}: {line}: {error}') from error
         for alias, original in self.aliases.items():
-            self.symbols[alias] = self.symbols[original]
+            if re.fullmatch(r'-?(?:0x[0-9a-fA-F]+|\d+)', original):
+                self.symbols[alias] = ('*ABS*', int(original, 0))
+            else:
+                self.symbols[alias] = self.symbols[original]
         # Branch displacements within a section need no linker relocation.
         for section, offset, name, kind in self.fixups:
             target_section, target = self.symbols[name]
@@ -500,7 +503,7 @@ class Assembler:
                    'sctlr_el1': (3, 0, 1, 0, 0), 'tcr_el1': (3, 0, 2, 0, 2), 'ttbr0_el1': (3, 0, 2, 0, 0),
                    'mair_el1': (3, 0, 10, 2, 0), 'hcr_el2': (3, 4, 1, 1, 0), 'cnthctl_el2': (3, 4, 14, 1, 0),
                    'cntvoff_el2': (3, 4, 14, 0, 3), 'spsr_el2': (3, 4, 4, 0, 0), 'elr_el2': (3, 4, 4, 0, 1),
-                   'id_aa64isar0_el1': (3, 0, 0, 6, 0)}
+                   'id_aa64isar0_el1': (3, 0, 0, 6, 0), 'tpidr_el0': (3, 3, 13, 0, 2)}
     A64_FIXED = {'ret': 0xd65f03c0, 'clrex': 0xd5033f5f, 'eret': 0xd69f03e0, 'isb': 0xd5033fdf, 'wfi': 0xd503207f,
                  'wfe': 0xd503205f, 'nop': 0xd503201f, 'dsb ish': 0xd5033b9f, 'dsb sy': 0xd5033f9f,
                  'tlbi vmalle1': 0xd508871f}
@@ -856,10 +859,11 @@ class Assembler:
             at = len(strings); strings.extend(name.encode() + b'\0')
             sec, offset = self.symbols.get(name, (None, 0))
             binding = 0 if name in local else 2 if name in self.weak else 1
-            kind = 2 if sec and sec.startswith('.text') else 1 if sec else 0
+            shndx = 0xfff1 if sec == '*ABS*' else ids.get(sec, 0)
+            kind = 0 if sec == '*ABS*' else (2 if sec and sec.startswith('.text') else 1 if sec else 0)
             if self.thumb and re.fullmatch(r'\$[td]\.\d+', name):
                 kind = 0  # ARM mapping symbols are local STT_NOTYPE, never functions.
-            symtab.extend(pack('IIIBBH', at, offset, 0, binding << 4 | kind, 2 if name in self.hidden else 0, ids.get(sec, 0)))
+            symtab.extend(pack('IIIBBH', at, offset, 0, binding << 4 | kind, 2 if name in self.hidden else 0, shndx))
         records = []
         for section in sections:
             executable = section.name.startswith('.text')
@@ -907,8 +911,9 @@ class Assembler:
             at = len(strings); strings.extend(name.encode() + b'\0')
             sec, offset = self.symbols.get(name, (None, 0))
             binding = 0 if name in local else 2 if name in self.weak else 1
-            kind = 2 if sec and sec.startswith('.text') else 1 if sec else 0
-            symtab.extend(pack('IBBHQQ', at, binding << 4 | kind, 2 if name in self.hidden else 0, ids.get(sec, 0), offset, 0))
+            shndx = 0xfff1 if sec == '*ABS*' else ids.get(sec, 0)
+            kind = 0 if sec == '*ABS*' else (2 if sec and sec.startswith('.text') else 1 if sec else 0)
+            symtab.extend(pack('IBBHQQ', at, binding << 4 | kind, 2 if name in self.hidden else 0, shndx, offset, 0))
         # name, type, flags, data, link, info, alignment, entry size
         records = []
         for section in sections:

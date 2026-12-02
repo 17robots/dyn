@@ -234,7 +234,8 @@ static int link_coff(const char *runtime, const char *support, const char *const
   DynCoffOptions options = {.shared = import_library != NULL,
                             .entry = import_library ? "DllMainCRTStartup" : "dyn_start",
                             .dll_name = slash ? slash + 1 : output_path,
-                            .import_library = import_library};
+                            .import_library = import_library,
+                            .final_output = output_path};
   int status = dyn_link_coff(inputs, count, temporary, &options);
   free(inputs);
   if (status)

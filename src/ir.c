@@ -220,10 +220,12 @@ static void prove_array_bounds(DynIrProgram *ir, DynExprId id, RangeLocals local
   prove_array_bounds(ir, e->left, locals, pointer_bytes, depth + 1);
   prove_array_bounds(ir, e->right, locals, pointer_bytes, depth + 1);
   for (uint32_t i = 0; i < e->item_count; ++i) prove_array_bounds(ir, ir->items[e->item_start + i].expression, locals, pointer_bytes, depth + 1);
-  if (e->kind != DYN_EXPR_INDEX || !dyn_type_is_array(ir->expressions[e->left].type)) return;
+  if (e->kind != DYN_EXPR_INDEX) return;
+  DynType bt = ir->expressions[e->left].type;
+  if (!dyn_type_is_array(bt) && !dyn_type_is_simd(bt)) return;
   UIntRange index = uint_range(ir, e->right, locals, pointer_bytes, 0);
-  DynIrArray *array = &ir->arrays[ir->expressions[e->left].type - DYN_TYPE_ARRAY_BASE];
-  if (index.valid && index.max < array->length) e->boolean = true;
+  uint64_t len = dyn_type_is_simd(bt) ? dyn_simd_lanes(bt) : ir->arrays[bt - DYN_TYPE_ARRAY_BASE].length;
+  if (index.valid && index.max < len) e->boolean = true;
 }
 static void prove_unsigned_loop(DynIrProgram *ir, DynIrStmt *loop, RangeLocals outer, unsigned pointer_bytes) {
   if (loop->for_range || loop->expression == DYN_NO_EXPR || !simple_loop_body(ir, loop)) return;
@@ -743,6 +745,7 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
   ir->variant_count = a->variant_count;
   ir->param_count = a->param_count;
   ir->string_count = a->string_count;
+  ir->int128_count = a->int128_count;
   ir->function_count = a->function_count;
   ir->global_count = a->global_count;
   ir->global_init_count = a->global_init_count;
@@ -764,7 +767,9 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
       !allocate((void **)&ir->global_init_order, ir->global_init_count, sizeof(*ir->global_init_order)) || !allocate((void **)&ir->pointers, ir->pointer_count, sizeof(*ir->pointers)) ||
       !allocate((void **)&ir->arrays, ir->array_count, sizeof(*ir->arrays)) || !allocate((void **)&ir->slices, ir->slice_count, sizeof(*ir->slices)) ||
       !allocate((void **)&ir->fn_types, ir->fn_type_count, sizeof(*ir->fn_types)) || !allocate((void **)&ir->fn_type_params, ir->fn_type_param_count, sizeof(*ir->fn_type_params)) ||
-      !allocate((void **)&ir->strings, ir->string_count, sizeof(*ir->strings)) || !allocate((void **)&ir->statements, ir->statement_count + text.statements, sizeof(*ir->statements)) ||
+      !allocate((void **)&ir->strings, ir->string_count, sizeof(*ir->strings)) ||
+      !allocate((void **)&ir->int128s, ir->int128_count, sizeof(*ir->int128s)) ||
+      !allocate((void **)&ir->statements, ir->statement_count + text.statements, sizeof(*ir->statements)) ||
       !allocate((void **)&ir->patterns, ir->pattern_count + text.patterns, sizeof(*ir->patterns)) || !allocate((void **)&ir->case_arms, ir->case_arm_count + text.arms, sizeof(*ir->case_arms)) ||
       !allocate((void **)&ir->children, ir->child_count + text.children, sizeof(*ir->children)) || !allocate((void **)&ir->locals, ir->local_count, sizeof(*ir->locals))) {
     dyn_ir_free(ir);
@@ -815,7 +820,11 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
     }
   for (size_t i = 0; i < a->item_count; ++i) ir->items[i] = (DynIrItem){a->items[i].expression, a->items[i].field_index};
   for (size_t i = 0; i < a->field_count; ++i) {
-    ir->fields[i] = (DynIrField){.name = copy_span(a->fields[i].name, source, &cursor), .type = lower_type(a, a->fields[i].type)};
+    ir->fields[i] = (DynIrField){.name = copy_span(a->fields[i].name, source, &cursor),
+                                 .type = lower_type(a, a->fields[i].type),
+                                 .offset = (uint32_t)a->fields[i].offset,
+                                 .bit_offset = a->fields[i].bit_offset,
+                                 .bit_width = a->fields[i].bit_width};
   }
   for (size_t i = 0; i < a->struct_count; ++i) {
     ir->structs[i] =
@@ -823,6 +832,7 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
                                                         : copy_span(a->structs[i].name, source, &cursor),
                       .span = a->structs[i].span,
                       .packed = a->structs[i].packed,
+                      .is_union = a->structs[i].is_union,
                       .is_public = a->structs[i].is_public,
                       .module_owner = a->structs[i].module_owner,
                       .field_start = a->structs[i].field_start,
@@ -921,6 +931,7 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
     ir->functions[i].asm_ends = a->functions[i].asm_ends;
     ir->functions[i].asm_kept = a->functions[i].asm_kept;
     ir->functions[i].module_owner = a->functions[i].module_owner;
+    ir->functions[i].alignment = a->functions[i].explicit_align;
     ir->functions[i].variadic_type = lower_type(a, a->functions[i].variadic_type);
     ir->functions[i].math_intrinsic = proofs ? math_identity(source, ir, &ir->functions[i]) : DYN_MATH_INTRINSIC_NONE;
     if (!(ir->functions[i].symbol = ir_symbol(ir->functions[i].name, ir->functions[i].link_name,
@@ -956,7 +967,9 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
     ir->globals[i].is_const = a->globals[i].is_const;
     ir->globals[i].foreign = a->globals[i].foreign;
     ir->globals[i].is_public = a->globals[i].is_public;
+    ir->globals[i].is_thread_local = a->globals[i].is_thread_local;
     ir->globals[i].module_owner = a->globals[i].module_owner;
+    ir->globals[i].alignment = a->globals[i].explicit_align;
     if (!(ir->globals[i].symbol = ir_symbol(ir->globals[i].name, ir->globals[i].link_name, ir->globals[i].foreign))) {
       dyn_ir_free(ir);
       return false;
@@ -968,6 +981,7 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
   for (size_t i = 0; i < a->slice_count; ++i) ir->slices[i] = (DynIrSlice){lower_type(a, a->slices[i].element), a->slices[i].is_const};
   for (size_t i = 0; i < a->fn_type_count; ++i) ir->fn_types[i] = (DynIrFnType){ lower_type(a, a->fn_types[i].return_type), a->fn_types[i].param_start, a->fn_types[i].param_count, a->fn_types[i].variadic};
   for (size_t i = 0; i < a->fn_type_param_count; ++i) ir->fn_type_params[i] = lower_type(a, a->fn_type_params[i]);
+  for (size_t i = 0; i < a->int128_count; ++i) ir->int128s[i] = a->int128s[i];
   for (size_t i = 0; i < a->string_count; ++i) {
     ir->strings[i].length = a->strings[i].length;
     ir->strings[i].data = malloc(a->strings[i].length);
@@ -1107,6 +1121,7 @@ void dyn_ir_free(DynIrProgram *ir) {
   free(ir->case_arms);
   free(ir->children);
   free(ir->strings);
+  free(ir->int128s);
   free(ir->pointers);
   free(ir->arrays);
   free(ir->slices);

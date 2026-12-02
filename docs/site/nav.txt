@@ -18,6 +18,7 @@ The Dyn Book
   docs/book/chapters/11-web.txt
   docs/book/chapters/12-kernel.txt
   docs/book/chapters/13-tools.txt
+  docs/book/chapters/14-systems.txt
 Writing Dyn
   docs/README.md  All documentation
   docs/guide/brief.md  Dyn in brief

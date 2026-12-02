@@ -1,0 +1,341 @@
+#target(pointer_bits: 64)
+// Multi-threaded work-stealing fiber pool backed by per-worker Chase-Lev
+// lock-free deques (cache-line padded to prevent false sharing).
+//
+// Each OS worker thread runs fibers from its own local LIFO deque, steals
+// FIFO from peer workers when idle, and falls back to the global injection
+// queue before parking on a condition variable.
+
+use atomic "core/sync/atomic"
+use sync "std/sync"
+use thread "std/thread"
+
+const POOL_MAX_WORKERS: usize = 16
+const DEQUE_CAP: usize = 256
+const DEQUE_MASK: usize = DEQUE_CAP - 1
+const GLOBAL_Q_CAP: usize = 512
+
+// Cache-line padded Chase-Lev work-stealing deque (single-owner push/pop,
+// multi-thief steal).
+align(64) struct WorkDeque {
+  top: atomic.AtomicUsize,
+  _pad0: [56]u8,
+  bottom: atomic.AtomicUsize,
+  _pad1: [56]u8,
+  slots: [DEQUE_CAP]atomic.AtomicPtr<Fiber>,
+}
+
+fn deque_push(d: *WorkDeque, item: *Fiber) bool {
+  b := atomic.load_usize(&d.bottom, atomic.Relaxed)
+  t := atomic.load_usize(&d.top, atomic.Acquire)
+  if b - t >= DEQUE_CAP { return false }
+  atomic.store_ptr<Fiber>(&d.slots[b & DEQUE_MASK], item, atomic.Relaxed)
+  atomic.store_usize(&d.bottom, b + 1, atomic.Release)
+  return true
+}
+
+fn deque_pop(d: *WorkDeque) *Fiber {
+  b := atomic.load_usize(&d.bottom, atomic.Relaxed)
+  if b == 0 { return nil }
+  b_next := b - 1
+  atomic.store_usize(&d.bottom, b_next, atomic.SeqCst)
+  t := atomic.load_usize(&d.top, atomic.SeqCst)
+  if t <= b_next {
+    item := atomic.load_ptr<Fiber>(&d.slots[b_next & DEQUE_MASK], atomic.Relaxed)
+    if t == b_next {
+      if !atomic.compare_exchange_usize(&d.top, t, t + 1, atomic.SeqCst) {
+        item = nil
+      }
+      atomic.store_usize(&d.bottom, t + 1, atomic.Relaxed)
+    }
+    return item
+  }
+  atomic.store_usize(&d.bottom, t, atomic.Relaxed)
+  return nil
+}
+
+fn deque_steal(d: *WorkDeque) *Fiber {
+  t := atomic.load_usize(&d.top, atomic.SeqCst)
+  b := atomic.load_usize(&d.bottom, atomic.SeqCst)
+  if t < b {
+    item := atomic.load_ptr<Fiber>(&d.slots[t & DEQUE_MASK], atomic.Relaxed)
+    if atomic.compare_exchange_usize(&d.top, t, t + 1, atomic.SeqCst) { return item }
+  }
+  return nil
+}
+
+align(64) struct WorkerSlot {
+  deque: WorkDeque,
+  pool: *WorkPool,
+  os_thread: *thread.Thread,
+  id: usize,
+  rng: u64,
+}
+
+pub nocopy struct WorkPool {
+  workers: [POOL_MAX_WORKERS]WorkerSlot,
+  worker_count: usize,
+  stack_size: usize,
+  arena: *mem.Arena,
+  alloc_mu: sync.Mutex,
+  free_list: *Fiber,
+  global_mu: sync.Mutex,
+  wake_cond: sync.Condition,
+  idle_cond: sync.Condition,
+  global_q: [GLOBAL_Q_CAP]*Fiber,
+  global_head: usize,
+  global_count: usize,
+  pending: atomic.AtomicUsize,
+  steals: atomic.AtomicUsize,
+  completed: atomic.AtomicUsize,
+  stopping: atomic.AtomicU32,
+}
+
+thread_local active_worker: *WorkerSlot
+
+fn pool_alloc_fiber(pool: *WorkPool, work: fn(rawptr), context: rawptr, isolated: bool) *Fiber!FiberErr {
+  if work == nil { fail .InvalidInput }
+  stack := stack_map(pool.stack_size)
+  if stack.code < 0 { fail .System(stack.code) }
+
+  sync.lock(&pool.alloc_mu)
+  f: *Fiber = nil
+  if pool.free_list != nil {
+    f = pool.free_list
+    pool.free_list = f.previous
+  } else {
+    f = mem.push<Fiber>(pool.arena)
+  }
+  sync.unlock(&pool.alloc_mu)
+
+  f.* = Fiber{
+    mapping: stack.bytes,
+    work: work,
+    context: context,
+    isolated: isolated,
+    sp: first_frame(f, #cast(usize, &stack.bytes[0]) + stack.bytes.len),
+  }
+  return f
+}
+
+fn pool_recycle_fiber(pool: *WorkPool, f: *Fiber) {
+  release(f)
+  sync.lock(&pool.alloc_mu)
+  f.previous = pool.free_list
+  pool.free_list = f
+  sync.unlock(&pool.alloc_mu)
+}
+
+fn pool_push_global(pool: *WorkPool, f: *Fiber) bool {
+  sync.lock(&pool.global_mu)
+  if pool.global_count >= GLOBAL_Q_CAP {
+    sync.unlock(&pool.global_mu)
+    return false
+  }
+  tail := (pool.global_head + pool.global_count) % GLOBAL_Q_CAP
+  pool.global_q[tail] = f
+  pool.global_count += 1
+  sync.condition_signal(&pool.wake_cond)
+  sync.unlock(&pool.global_mu)
+  return true
+}
+
+fn pool_pop_global(pool: *WorkPool) *Fiber {
+  sync.lock(&pool.global_mu)
+  f: *Fiber = nil
+  if pool.global_count > 0 {
+    f = pool.global_q[pool.global_head]
+    pool.global_head = (pool.global_head + 1) % GLOBAL_Q_CAP
+    pool.global_count -= 1
+  }
+  sync.unlock(&pool.global_mu)
+  return f
+}
+
+fn worker_next_task(w: *WorkerSlot) *Fiber {
+  pool := w.pool
+  // 1. Local LIFO deque (hot cache, lock-free).
+  local := deque_pop(&w.deque)
+  if local != nil { return local }
+
+  // 2. Global injection queue.
+  glob := pool_pop_global(pool)
+  if glob != nil { return glob }
+
+  // 3. Work-stealing FIFO from peer workers starting at a pseudo-random victim.
+  if pool.worker_count > 1 {
+    w.rng = w.rng * 6364136223846793005 + 1442695040888963407
+    start := #cast(usize, (w.rng >> 32)) % pool.worker_count
+    for step in 0..pool.worker_count {
+      victim := (start + step) % pool.worker_count
+      if victim == w.id { continue }
+      stolen := deque_steal(&pool.workers[victim].deque)
+      if stolen != nil {
+        _ = atomic.fetch_add_usize(&pool.steals, 1, atomic.Relaxed)
+        return stolen
+      }
+    }
+  }
+  return nil
+}
+
+fn worker_entry(w: *WorkerSlot) isize {
+  active_worker = w
+  defer active_worker = nil
+  pool := w.pool
+  for {
+    f := worker_next_task(w)
+    if f == nil {
+      if atomic.load_u32(&pool.stopping, atomic.Acquire) != 0 &&
+        atomic.load_usize(&pool.pending, atomic.Acquire) == 0 {
+        break
+      }
+      // Re-check once under lock before sleeping so no wakeup is missed.
+      sync.lock(&pool.global_mu)
+      if pool.global_count == 0 {
+        if atomic.load_u32(&pool.stopping, atomic.Acquire) != 0 &&
+          atomic.load_usize(&pool.pending, atomic.Acquire) == 0 {
+          sync.unlock(&pool.global_mu)
+          break
+        }
+        if atomic.load_usize(&pool.pending, atomic.Acquire) == 0 {
+          sync.condition_wait(&pool.wake_cond, &pool.global_mu)
+        } else {
+          sync.unlock(&pool.global_mu)
+          thread.yield_now()
+          continue
+        }
+      }
+      sync.unlock(&pool.global_mu)
+      continue
+    }
+
+    st := resume(f)
+    case st {
+      .Suspended => {
+        // Re-enqueue onto local deque (or global fallback) so it can run or be stolen.
+        if !deque_push(&w.deque, f) {
+          if !pool_push_global(pool, f) {
+            #panic("fiber.WorkPool queue overflow on yield")
+          }
+        } else if pool.worker_count > 1 {
+          sync.condition_signal(&pool.wake_cond)
+        }
+      }
+      .Done, .Panicked => {
+        pool_recycle_fiber(pool, f)
+        _ = atomic.fetch_add_usize(&pool.completed, 1, atomic.Relaxed)
+        prev := atomic.fetch_sub_usize(&pool.pending, 1, atomic.AcqRel)
+        if prev == 1 {
+          sync.lock(&pool.global_mu)
+          sync.condition_broadcast(&pool.idle_cond)
+          sync.condition_broadcast(&pool.wake_cond)
+          sync.unlock(&pool.global_mu)
+        }
+      }
+      .Running => {
+        #panic("fiber.WorkPool resumed fiber still running")
+      }
+    }
+  }
+  return 0
+}
+
+// Starts a multi-threaded work-stealing fiber pool with `worker_count` OS threads
+// (clamped to 1..POOL_MAX_WORKERS). `arena` holds the WorkPool and Fiber headers
+// and must stay alive until `pool_shutdown` returns.
+pub fn pool_start(arena: *mem.Arena, worker_count: usize, stack_size: usize) *WorkPool!FiberErr {
+  if stack_size < 4096 || stack_size > #max(usize) - StackGuard - 65536 { fail .InvalidInput }
+  nw := worker_count
+  if nw == 0 { nw = 1 }
+  if nw > POOL_MAX_WORKERS { nw = POOL_MAX_WORKERS }
+
+  pool := mem.push<WorkPool>(arena)
+  pool.worker_count = nw
+  pool.stack_size = stack_size
+  pool.arena = arena
+  pool.alloc_mu = sync.mutex()
+  pool.global_mu = sync.mutex()
+  pool.wake_cond = sync.condition()
+  pool.idle_cond = sync.condition()
+
+  for i in 0..nw {
+    w := &pool.workers[i]
+    w.pool = pool
+    w.id = i
+    w.rng = #cast(u64, i + 1) * 0x9e3779b97f4a7c15
+    t := thread.spawn_with_size<WorkerSlot>(arena, 262144, worker_entry, w) catch {
+      atomic.store_u32(&pool.stopping, 1, atomic.Release)
+      sync.lock(&pool.global_mu)
+      sync.condition_broadcast(&pool.wake_cond)
+      sync.unlock(&pool.global_mu)
+      for j in 0..i {
+        _ = thread.join(pool.workers[j].os_thread) catch {}
+      }
+      fail .InvalidInput
+    }
+    w.os_thread = t
+  }
+  return pool
+}
+
+// Submits a fiber task to the work-stealing pool. When called from inside a
+// running pool fiber, pushes lock-free onto the worker's local Chase-Lev deque
+// (where idle peers can steal it); otherwise injects via the global queue.
+pub fn pool_submit<C>(pool: *WorkPool, work: fn(*C), context: *C) !FiberErr {
+  f := try pool_alloc_fiber(pool, #cast(fn(rawptr), work), context, false)
+  _ = atomic.fetch_add_usize(&pool.pending, 1, atomic.AcqRel)
+  w := active_worker
+  if w != nil && w.pool == pool {
+    if deque_push(&w.deque, f) {
+      if pool.worker_count > 1 {
+        sync.condition_signal(&pool.wake_cond)
+      }
+      return
+    }
+  }
+  if !pool_push_global(pool, f) {
+    _ = atomic.fetch_sub_usize(&pool.pending, 1, atomic.AcqRel)
+    pool_recycle_fiber(pool, f)
+    fail .InvalidInput
+  }
+}
+
+// Yields the running pool fiber back to the work-stealing scheduler.
+pub fn pool_yield() {
+  yield_now()
+}
+
+// Blocks until all submitted fibers have completed.
+pub fn pool_wait_idle(pool: *WorkPool) {
+  sync.lock(&pool.global_mu)
+  for atomic.load_usize(&pool.pending, atomic.Acquire) > 0 {
+    sync.condition_wait(&pool.idle_cond, &pool.global_mu)
+  }
+  sync.unlock(&pool.global_mu)
+}
+
+// Returns the number of cross-thread work steals performed by the pool.
+pub fn pool_steals(pool: *const WorkPool) usize {
+  return atomic.load_usize(&pool.steals, atomic.Relaxed)
+}
+
+// Returns the total number of fibers completed by the pool.
+pub fn pool_completed(pool: *const WorkPool) usize {
+  return atomic.load_usize(&pool.completed, atomic.Relaxed)
+}
+
+// Waits for all pending work to finish, stops all worker threads, and joins them.
+pub fn pool_shutdown(pool: *WorkPool) {
+  pool_wait_idle(pool)
+  atomic.store_u32(&pool.stopping, 1, atomic.Release)
+  sync.lock(&pool.global_mu)
+  sync.condition_broadcast(&pool.wake_cond)
+  sync.unlock(&pool.global_mu)
+  for i in 0..pool.worker_count {
+    if pool.workers[i].os_thread != nil {
+      _ = thread.join(pool.workers[i].os_thread) catch {}
+      pool.workers[i].os_thread = nil
+    }
+  }
+}

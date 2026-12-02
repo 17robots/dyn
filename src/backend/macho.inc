@@ -76,22 +76,69 @@ static bool macho_relocations(bool a64, const Elf64_Rela *items, size_t count, u
 static bool write_macho(BackendContext *ctx, const char *path, const Elf64_Sym *symbols, unsigned symbol_count,
                         const char *strings, BackendDwarfOutput *debug) {
   bool dwarf = ctx->dwarf != NULL;
-  unsigned section_count = MACHO_DEBUG + (dwarf ? BACKEND_DWARF_SECTION_COUNT : 0);
+  bool has_tls = ctx->tdata_image.n > 0 || ctx->tbss_size > 0;
+  unsigned sec_tdata = 6, sec_tbss = 7, sec_tvars = 8;
+  unsigned debug_base = has_tls ? 9 : MACHO_DEBUG;
+  unsigned section_count = debug_base + (dwarf ? BACKEND_DWARF_SECTION_COUNT : 0);
   uint64_t initialize=0;
   Elf64_Rela initializer={.r_info=ELF64_R_INFO(ctx->initializer_symbol,ctx->a64?R_AARCH64_ABS64:R_X86_64_64)};
-  const void *contents[MACHO_DEBUG + BACKEND_DWARF_SECTION_COUNT] = {ctx->text.data, ctx->rodata.data, ctx->globals_data.data, ctx->constants_data.data, &initialize, ctx->data_image.data};
-  size_t sizes[MACHO_DEBUG + BACKEND_DWARF_SECTION_COUNT] = {ctx->text.n, ctx->rodata.n, ctx->globals_data.n, ctx->constants_data.n, ctx->initializer_symbol?8:0, ctx->data_image.n};
-  const char *section_names[][2] = {{"__text", "__TEXT"}, {"__const", "__TEXT"}, {"__bss", "__DATA"}, {"__const", "__DATA"}, {"__mod_init_func", "__DATA"}, {"__data", "__DATA"},
-                                    {"__debug_info", "__DWARF"}, {"__debug_abbrev", "__DWARF"}, {"__debug_line", "__DWARF"}, {"__debug_frame", "__DWARF"}};
+
+  /* Build __DATA,__thread_vars descriptors (24 bytes each: thunk, key, offset) for all TLS symbols. */
+  unsigned char *tvars_buf = NULL;
+  Elf64_Rela *tvars_relocs = NULL;
+  size_t tvars_size = 0, tvars_reloc_count = 0;
+  uint64_t *tvar_offset = has_tls ? calloc(symbol_count, sizeof(*tvar_offset)) : NULL;
+  if (has_tls) {
+    if (!tvar_offset) return false;
+    size_t tls_syms = 0;
+    for (unsigned i = 0; i < symbol_count; ++i)
+      if (symbols[i].st_shndx == SHNDX_TDATA || symbols[i].st_shndx == SHNDX_TBSS) ++tls_syms;
+    tvars_size = tls_syms * 24;
+    tvars_buf = tvars_size ? calloc(tvars_size, 1) : NULL;
+    tvars_relocs = tls_syms ? calloc(tls_syms, sizeof(*tvars_relocs)) : NULL;
+    if (tls_syms && (!tvars_buf || !tvars_relocs)) { free(tvar_offset); free(tvars_buf); free(tvars_relocs); return false; }
+    uint64_t tbss_align = ctx->tbss_align > 16 ? ctx->tbss_align : 16;
+    uint64_t tbss_base = (ctx->tdata_image.n + tbss_align - 1) & ~(tbss_align - 1);
+    unsigned boot_sym = ctx->runtime_index[RUNTIME_TLV_BOOTSTRAP];
+    size_t slot_idx = 0;
+    for (unsigned i = 0; i < symbol_count; ++i) {
+      if (symbols[i].st_shndx != SHNDX_TDATA && symbols[i].st_shndx != SHNDX_TBSS) continue;
+      uint64_t off = (uint64_t)slot_idx * 24;
+      tvar_offset[i] = off;
+      uint64_t tmpl_off = symbols[i].st_shndx == SHNDX_TDATA ? symbols[i].st_value : tbss_base + symbols[i].st_value;
+      put64(tvars_buf + off + 16, tmpl_off);
+      tvars_relocs[tvars_reloc_count++] = (Elf64_Rela){
+        .r_offset = off,
+        .r_info = ELF64_R_INFO(boot_sym, ctx->a64 ? R_AARCH64_ABS64 : R_X86_64_64),
+        .r_addend = 0
+      };
+      ++slot_idx;
+    }
+  }
+
+  enum { MACHO_MAX_SECTIONS = 9 + BACKEND_DWARF_SECTION_COUNT };
+  const void *contents[MACHO_MAX_SECTIONS] = {ctx->text.data, ctx->rodata.data, ctx->globals_data.data, ctx->constants_data.data, &initialize, ctx->data_image.data};
+  size_t sizes[MACHO_MAX_SECTIONS] = {ctx->text.n, ctx->rodata.n, ctx->globals_data.n, ctx->constants_data.n, ctx->initializer_symbol?8:0, ctx->data_image.n};
+  const char *section_names[MACHO_MAX_SECTIONS][2] = {{"__text", "__TEXT"}, {"__const", "__TEXT"}, {"__bss", "__DATA"}, {"__const", "__DATA"}, {"__mod_init_func", "__DATA"}, {"__data", "__DATA"}};
+  if (has_tls) {
+    contents[sec_tdata] = ctx->tdata_image.data; sizes[sec_tdata] = ctx->tdata_image.n;
+    section_names[sec_tdata][0] = "__thread_data"; section_names[sec_tdata][1] = "__DATA";
+    contents[sec_tbss] = NULL; sizes[sec_tbss] = ctx->tbss_size;
+    section_names[sec_tbss][0] = "__thread_bss"; section_names[sec_tbss][1] = "__DATA";
+    contents[sec_tvars] = tvars_buf; sizes[sec_tvars] = tvars_size;
+    section_names[sec_tvars][0] = "__thread_vars"; section_names[sec_tvars][1] = "__DATA";
+  }
+  static const char *const dwarf_sec_names[BACKEND_DWARF_SECTION_COUNT] = {"__debug_info", "__debug_abbrev", "__debug_line", "__debug_frame"};
   for (unsigned i = 0; dwarf && i < BACKEND_DWARF_SECTION_COUNT; ++i) {
-    contents[MACHO_DEBUG + i] = debug->sections[i].data; sizes[MACHO_DEBUG + i] = debug->sections[i].size;
+    contents[debug_base + i] = debug->sections[i].data; sizes[debug_base + i] = debug->sections[i].size;
+    section_names[debug_base + i][0] = dwarf_sec_names[i]; section_names[debug_base + i][1] = "__DWARF";
   }
 
   /* nlist order: locals, defined externals, undefined externals. ELF symbol 1
      (the .rodata section symbol) becomes a local at the start of __TEXT,__const. */
   unsigned *symbol_map = calloc(symbol_count, sizeof(*symbol_map));
   unsigned *order = calloc(symbol_count, sizeof(*order));
-  if (!symbol_map || !order) { free(symbol_map); free(order); return false; }
+  if (!symbol_map || !order) { free(symbol_map); free(order); free(tvar_offset); free(tvars_buf); free(tvars_relocs); return false; }
   unsigned first = ctx->dwarf ? 7 : 2, nsyms = 0, locals, defined;
   order[nsyms++] = 1;
   for (unsigned i = first; i < symbol_count; ++i) if (ELF64_ST_BIND(symbols[i].st_info) == STB_LOCAL) order[nsyms++] = i;
@@ -104,29 +151,46 @@ static bool write_macho(BackendContext *ctx, const char *path, const Elf64_Sym *
   for (unsigned i = 0; i < nsyms; ++i) symbol_map[order[i]] = i;
 
   /* Zero-fill storage belongs at the VM tail and consumes no file bytes. */
-  uint64_t address[MACHO_DEBUG + BACKEND_DWARF_SECTION_COUNT], vm = 0;
+  uint64_t sec_align[MACHO_MAX_SECTIONS];
   for (unsigned i = 0; i < section_count; ++i) {
-    if (i == MACHO_DATA) continue;
-    uint64_t alignment = i == MACHO_RODATA || i == MACHO_CONSTANTS || i == MACHO_INITIALIZED ? 16 : 8;
+    uint64_t a = i == MACHO_TEXT ? (ctx->text_align > 4 ? ctx->text_align : 4)
+               : i == MACHO_RODATA ? (ctx->rodata_align > 16 ? ctx->rodata_align : 16)
+               : i == MACHO_DATA ? (ctx->bss_align > 16 ? ctx->bss_align : 16)
+               : i == MACHO_CONSTANTS ? (ctx->constants_align > 16 ? ctx->constants_align : 16)
+               : i == MACHO_INITIALIZED ? (ctx->data_align > 16 ? ctx->data_align : 16)
+               : (has_tls && i == sec_tdata) ? (ctx->tdata_align > 16 ? ctx->tdata_align : 16)
+               : (has_tls && i == sec_tbss) ? (ctx->tbss_align > 16 ? ctx->tbss_align : 16)
+               : (has_tls && i == sec_tvars) ? 8
+               : i >= debug_base ? 1 : 8;
+    sec_align[i] = a;
+  }
+  uint64_t address[MACHO_MAX_SECTIONS], vm = 0;
+  for (unsigned i = 0; i < section_count; ++i) {
+    if (i == MACHO_DATA || (has_tls && i == sec_tbss)) continue;
+    uint64_t alignment = sec_align[i] > 8 ? sec_align[i] : 8;
     vm = (vm + alignment - 1) & ~(alignment - 1); address[i] = vm; vm += sizes[i];
   }
-  vm = (vm + 15) & ~(uint64_t)15; address[MACHO_DATA] = vm; vm += sizes[MACHO_DATA];
+  vm = (vm + sec_align[MACHO_DATA] - 1) & ~(sec_align[MACHO_DATA] - 1); address[MACHO_DATA] = vm; vm += sizes[MACHO_DATA];
+  if (has_tls) {
+    vm = (vm + sec_align[sec_tbss] - 1) & ~(sec_align[sec_tbss] - 1); address[sec_tbss] = vm; vm += sizes[sec_tbss];
+  }
   size_t commands = 72 + 80 * (size_t)section_count + 24 + 24 + 80;
-  size_t cursor = 32 + commands, offsets[MACHO_DEBUG + BACKEND_DWARF_SECTION_COUNT];
+  size_t cursor = 32 + commands, offsets[MACHO_MAX_SECTIONS];
   size_t data_start = (cursor + 15) & ~(size_t)15;
   cursor = data_start;
   for (unsigned i = 0; i < section_count; ++i) {
-    if (i == MACHO_DATA) { offsets[i] = 0; continue; }
-    size_t alignment = i == MACHO_RODATA || i == MACHO_CONSTANTS || i == MACHO_INITIALIZED ? 16 : 8;
+    if (i == MACHO_DATA || (has_tls && i == sec_tbss)) { offsets[i] = 0; continue; }
+    size_t alignment = sec_align[i] > 8 ? (size_t)sec_align[i] : 8;
     cursor = (cursor + alignment - 1) & ~(alignment - 1); offsets[i] = cursor; cursor += sizes[i];
   }
   size_t data_end = cursor;
-  const Elf64_Rela *relocations[4] = {ctx->relocations, ctx->constant_relocations, &initializer, ctx->data_relocations};
-  size_t relocation_counts[4] = {ctx->relocation_count, ctx->constant_relocation_count, ctx->initializer_symbol?1:0, ctx->data_relocation_count},
-         entries[4], relocation_at[4];
-  unsigned relocated[4] = {MACHO_TEXT, MACHO_CONSTANTS, MACHO_INIT, MACHO_INITIALIZED};
+  unsigned reloc_groups = has_tls ? 6 : 4;
+  const Elf64_Rela *relocations[6] = {ctx->relocations, ctx->constant_relocations, &initializer, ctx->data_relocations, ctx->tdata_relocations, tvars_relocs};
+  size_t relocation_counts[6] = {ctx->relocation_count, ctx->constant_relocation_count, ctx->initializer_symbol?1:0, ctx->data_relocation_count, ctx->tdata_relocation_count, tvars_reloc_count},
+         entries[6], relocation_at[6];
+  unsigned relocated[6] = {MACHO_TEXT, MACHO_CONSTANTS, MACHO_INIT, MACHO_INITIALIZED, sec_tdata, sec_tvars};
   bool ok = true;
-  for (unsigned i = 0; i < 4 && ok; ++i) {
+  for (unsigned i = 0; i < reloc_groups && ok; ++i) {
     ok = macho_relocations(ctx->a64, relocations[i], relocation_counts[i], NULL, sizes[relocated[i]], symbol_map, symbol_count, NULL, &entries[i]);
     cursor = (cursor + 7) & ~(size_t)7; relocation_at[i] = cursor; cursor += 8 * entries[i];
   }
@@ -135,7 +199,7 @@ static bool write_macho(BackendContext *ctx, const char *path, const Elf64_Sym *
   string_size += sizeof("ltmp_rodata");
   size_t total = string_at + string_size;
   unsigned char *data = ok && total <= LIMIT ? calloc(total, 1) : NULL;
-  if (!data) { free(symbol_map); free(order); return false; }
+  if (!data) { free(symbol_map); free(order); free(tvar_offset); free(tvars_buf); free(tvars_relocs); return false; }
 
   unsigned char *h = data;
   put32(h, 0xfeedfacfu); put32(h + 4, ctx->a64 ? 0x0100000cu : 0x01000007u); put32(h + 8, ctx->a64 ? 0 : 3); /* MH_MAGIC_64, CPU_TYPE_ARM64 */
@@ -144,16 +208,19 @@ static bool write_macho(BackendContext *ctx, const char *path, const Elf64_Sym *
   put32(c, 0x19); put32(c + 4, (uint32_t)(72 + 80 * section_count)); /* LC_SEGMENT_64 */
   put64(c + 32, vm); put64(c + 40, data_start); put64(c + 48, data_end - data_start);
   put32(c + 56, 7); put32(c + 60, 7); put32(c + 64, section_count);
-  unsigned text_alignment = 2;
   for (unsigned i = 0; i < section_count; ++i) {
     unsigned char *s = c + 72 + 80 * i;
+    unsigned log2_align = 0;
+    for (uint64_t a = sec_align[i]; a > 1; a >>= 1) ++log2_align;
     memcpy(s, section_names[i][0], strlen(section_names[i][0])); memcpy(s + 16, section_names[i][1], strlen(section_names[i][1]));
     put64(s + 32, address[i]); put64(s + 40, sizes[i]); put32(s + 48, (uint32_t)offsets[i]);
-    put32(s + 52, i == MACHO_TEXT ? text_alignment : i >= MACHO_DEBUG ? 0 :
-                         (i == MACHO_RODATA || i == MACHO_DATA || i == MACHO_CONSTANTS || i == MACHO_INITIALIZED) ? 4 : 3);
-    put32(s + 64, i == MACHO_TEXT ? 0x80000400u : i == MACHO_INIT ? 9u : i == MACHO_DATA ? 1u : i >= MACHO_DEBUG ? 0x02000000u : 0); /* instructions; debug */
-    for (unsigned k = 0; k < 4; ++k) if (relocated[k] == i && entries[k]) { put32(s + 56, (uint32_t)relocation_at[k]); put32(s + 60, (uint32_t)entries[k]); }
-    if (sizes[i] && i != MACHO_DATA) memcpy(data + offsets[i], contents[i], sizes[i]);
+    put32(s + 52, i >= debug_base ? 0 : log2_align);
+    uint32_t sflags = i == MACHO_TEXT ? 0x80000400u : i == MACHO_INIT ? 9u : i == MACHO_DATA ? 1u
+                    : (has_tls && i == sec_tdata) ? 0x11u : (has_tls && i == sec_tbss) ? 0x12u
+                    : (has_tls && i == sec_tvars) ? 0x13u : i >= debug_base ? 0x02000000u : 0;
+    put32(s + 64, sflags);
+    for (unsigned k = 0; k < reloc_groups; ++k) if (relocated[k] == i && entries[k]) { put32(s + 56, (uint32_t)relocation_at[k]); put32(s + 60, (uint32_t)entries[k]); }
+    if (sizes[i] && i != MACHO_DATA && !(has_tls && i == sec_tbss)) memcpy(data + offsets[i], contents[i], sizes[i]);
   }
   c += 72 + 80 * section_count;
   put32(c, 0x32); put32(c + 4, 24); put32(c + 8, 1); put32(c + 12, 0x000f0000); /* LC_BUILD_VERSION macOS 15.0 */
@@ -164,7 +231,7 @@ static bool write_macho(BackendContext *ctx, const char *path, const Elf64_Sym *
   put32(c, 0xb); put32(c + 4, 80); put32(c + 8, 0); put32(c + 12, locals); /* LC_DYSYMTAB */
   put32(c + 16, locals); put32(c + 20, defined); put32(c + 24, locals + defined); put32(c + 28, nsyms - locals - defined);
 
-  for (unsigned i = 0; i < 4 && ok; ++i) {
+  for (unsigned i = 0; i < reloc_groups && ok; ++i) {
     size_t written;
     ok = macho_relocations(ctx->a64, relocations[i], relocation_counts[i], data + offsets[relocated[i]], sizes[relocated[i]],
                            symbol_map, symbol_count, data + relocation_at[i], &written);
@@ -173,8 +240,8 @@ static bool write_macho(BackendContext *ctx, const char *path, const Elf64_Sym *
   for (size_t i = 0; dwarf && ok && i < debug->relocation_count; ++i) {
     const BackendDwarfRelocation *r = &debug->relocations[i];
     unsigned bytes = r->type == R_X86_64_64 ? 8 : 4;
-    if (r->offset + bytes > sizes[MACHO_DEBUG + r->section]) { ok = false; break; }
-    unsigned char *at = data + offsets[MACHO_DEBUG + r->section] + r->offset;
+    if (r->offset + bytes > sizes[debug_base + r->section]) { ok = false; break; }
+    unsigned char *at = data + offsets[debug_base + r->section] + r->offset;
     uint64_t value = (uint64_t)r->addend + (r->target == BACKEND_DWARF_TEXT ? address[MACHO_TEXT] : 0);
     if (bytes == 8) put64(at, value); else put32(at, (uint32_t)value);
   }
@@ -192,7 +259,9 @@ static bool write_macho(BackendContext *ctx, const char *path, const Elf64_Sym *
     if (i) names[name++] = '_';
     memcpy(names + name, text, length + 1); name += length + 1;
     if (!i) { entry[4] = 0x0e; entry[5] = MACHO_RODATA + 1; put64(entry + 8, address[MACHO_RODATA]); continue; }
-    int section = symbol->st_shndx == 1 ? MACHO_TEXT : symbol->st_shndx == 2 ? MACHO_RODATA
+    bool is_tlv = has_tls && (symbol->st_shndx == SHNDX_TDATA || symbol->st_shndx == SHNDX_TBSS);
+    int section = is_tlv ? (int)sec_tvars
+                : symbol->st_shndx == 1 ? MACHO_TEXT : symbol->st_shndx == 2 ? MACHO_RODATA
                 : symbol->st_shndx == 8 ? MACHO_DATA : symbol->st_shndx == 11 ? MACHO_CONSTANTS
                 : symbol->st_shndx == 13 ? MACHO_INITIALIZED : -1;
     bool external = ELF64_ST_BIND(symbol->st_info) != STB_LOCAL;
@@ -200,9 +269,9 @@ static bool write_macho(BackendContext *ctx, const char *path, const Elf64_Sym *
     if (section < 0) { ok = false; break; }
     entry[4] = (unsigned char)(0x0e | external | (external && symbol->st_other == 2 ? 0x10 : 0)); entry[5] = (unsigned char)(section + 1); /* N_SECT */
     if (ELF64_ST_BIND(symbol->st_info) == STB_WEAK) entry[6] |= 0x80; /* N_WEAK_DEF, in n_desc */
-    put64(entry + 8, address[section] + symbol->st_value);
+    put64(entry + 8, address[section] + (is_tlv ? tvar_offset[order[i]] : symbol->st_value));
   }
   if (ok) ok = backend_write_object(path, data, total);
-  free(data); free(symbol_map); free(order);
+  free(data); free(symbol_map); free(order); free(tvar_offset); free(tvars_buf); free(tvars_relocs);
   return ok;
 }

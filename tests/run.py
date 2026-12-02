@@ -35,7 +35,7 @@ def execute(item):
     command, timeout=item
     started=time.monotonic()
     try:
-        result=subprocess.run(command,cwd=ROOT,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=timeout)
+        result=subprocess.run(command,cwd=ROOT,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=timeout)
         status, output=result.returncode, result.stdout
     except subprocess.TimeoutExpired as error:
         status, output=f'timeout after {timeout}s', error.stdout or b''
@@ -80,6 +80,15 @@ run(sys.executable, ROOT/'tests/mdesk.py')
 run(sys.executable, ROOT/'tests/wrap-enum-values.py')
 run(sys.executable, ROOT/'tests/pointer-builtins.py')
 run(sys.executable, ROOT/'tests/unions.py')
+run(sys.executable, ROOT/'tests/bitfields.py')
+run(sys.executable, ROOT/'tests/wide-types.py')
+run(sys.executable, ROOT/'tests/tls.py')
+run(sys.executable, ROOT/'tests/simd-types.py')
+run(sys.executable, ROOT/'tests/slice-programs.py')
+run(sys.executable, ROOT/'tests/slice5b-platform.py')
+run(sys.executable, ROOT/'tests/slice6-scale-codegen-life-pkg.py')
+run(sys.executable, ROOT/'tests/hardening-tls-db.py')
+run(sys.executable, ROOT/'tests/hardening-platform.py')
 run(sys.executable, ROOT/'tests/enum-helpers.py')
 run(sys.executable, ROOT/'tests/float-cast-saturate.py')
 run(sys.executable, ROOT/'tests/check-line.py')

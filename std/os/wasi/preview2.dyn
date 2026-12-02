@@ -1,0 +1,175 @@
+#target(kernel: wasi)
+// WASI Preview 2 interface layer (wasi:clocks, wasi:random, wasi:io/streams,
+// wasi:io/poll, wasi:cli/environment, wasi:filesystem/preopens) built on top
+// of Dyn's WASI runtime so wasm32-wasi modules can target Preview 2 semantics
+// cleanly today and migrate seamlessly to component hosts.
+
+use io "core/io"
+use mem "heap/mem"
+
+// ---- wasi:clocks/monotonic-clock & wall-clock ----
+
+pub type Instant = u64
+pub type Duration = u64
+
+pub struct Datetime {
+  seconds: u64,
+  nanoseconds: u32,
+}
+
+const CLOCK_REALTIME: u32 = 0
+const CLOCK_MONOTONIC: u32 = 1
+
+pub fn monotonic_now() Instant {
+  ns: u64 = 0
+  _ = clock_time(CLOCK_MONOTONIC, 1, &ns)
+  return ns
+}
+
+pub fn monotonic_resolution() Duration {
+  return 1
+}
+
+pub fn wall_now() Datetime {
+  ns: u64 = 0
+  _ = clock_time(CLOCK_REALTIME, 1, &ns)
+  return Datetime{
+    seconds: ns / 1000000000,
+    nanoseconds: #cast(u32, ns % 1000000000),
+  }
+}
+
+// ---- wasi:random/random ----
+
+pub fn get_random_bytes(dst: []u8) !io.IoErr {
+  err := random(dst)
+  if err != 0 { fail wasi_failed(err) }
+}
+
+pub fn get_random_u64() u64!io.IoErr {
+  buf: [8]u8
+  try get_random_bytes(buf[..])
+  out: u64 = 0
+  for i in 0..8 {
+    out |= #cast(u64, buf[i]) << #cast(u64, i * 8)
+  }
+  return out
+}
+
+// ---- wasi:io/streams ----
+
+pub struct InputStream {
+  fd: u32,
+  closed: bool,
+}
+
+pub struct OutputStream {
+  fd: u32,
+  closed: bool,
+}
+
+pub fn stdin_stream() InputStream {
+  return InputStream{ fd: 0 }
+}
+
+pub fn stdout_stream() OutputStream {
+  return OutputStream{ fd: 1 }
+}
+
+pub fn stderr_stream() OutputStream {
+  return OutputStream{ fd: 2 }
+}
+
+pub fn stream_read(stream: *InputStream, dst: []u8) usize!io.IoErr {
+  if stream.closed { fail .InvalidInput }
+  return try read(stream.fd, dst)
+}
+
+pub fn stream_blocking_write_and_flush(stream: *OutputStream, src: []const u8) !io.IoErr {
+  if stream.closed { fail .InvalidInput }
+  sent: usize = 0
+  for sent < src.len {
+    n := try write(stream.fd, src[sent..])
+    if n == 0 { fail .InvalidInput }
+    sent += n
+  }
+}
+
+pub fn drop_input_stream(stream: *InputStream) {
+  if !stream.closed && stream.fd > 2 {
+    _ = close(stream.fd)
+  }
+  stream.closed = true
+}
+
+pub fn drop_output_stream(stream: *OutputStream) {
+  if !stream.closed && stream.fd > 2 {
+    _ = close(stream.fd)
+  }
+  stream.closed = true
+}
+
+// ---- wasi:io/poll ----
+
+pub enum PollableKind {
+  Immediate,
+  Deadline,
+  Stream,
+}
+
+pub struct Pollable {
+  kind: PollableKind,
+  deadline_ns: u64,
+  fd: u32,
+}
+
+pub fn subscribe_instant(when: Instant) Pollable {
+  return Pollable{ kind: .Deadline, deadline_ns: when }
+}
+
+pub fn subscribe_duration(len: Duration) Pollable {
+  return Pollable{ kind: .Deadline, deadline_ns: monotonic_now() + len }
+}
+
+pub fn pollable_ready(p: Pollable) bool {
+  if p.kind == .Immediate { return true }
+  if p.kind == .Deadline { return monotonic_now() >= p.deadline_ns }
+  return true
+}
+
+pub fn pollable_block(p: Pollable) {
+  if p.kind == .Deadline {
+    for monotonic_now() < p.deadline_ns {}
+  }
+}
+
+// Returns indices of ready pollables in `list` into `ready_out`.
+pub fn poll_list(list: []const Pollable, ready_out: []u32) usize {
+  count: usize = 0
+  for p, idx in list {
+    if pollable_ready(p) && count < ready_out.len {
+      ready_out[count] = #cast(u32, idx)
+      count += 1
+    }
+  }
+  return count
+}
+
+// ---- wasi:cli/environment & wasi:filesystem/preopens ----
+
+pub fn cli_arguments(arena: *mem.Arena) [][]const u8!io.IoErr {
+  return try arguments(arena)
+}
+
+pub struct Descriptor {
+  fd: u32,
+}
+
+pub fn preopen_directory(fd: u32) Descriptor {
+  return Descriptor{ fd: fd }
+}
+
+pub fn descriptor_open_read(dir: Descriptor, path: []const u8) InputStream!io.IoErr {
+  fd := try open_read(dir.fd, path)
+  return InputStream{ fd: fd }
+}
