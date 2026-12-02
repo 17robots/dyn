@@ -13,8 +13,8 @@ compiler and SDK, not necessarily the latest published preview.
 ## Fixed budgets and array allocation
 
 `mem.push_array<T>(arena, count)` checks the multiplication and returns zeroed
-`[]T`. Exhausting a fixed arena panics. The buffer below includes 159 bytes
-for the 144-byte header and up to 15 bytes of alignment padding, guaranteeing
+`[]T`. Exhausting a fixed arena panics. The buffer below includes 175 bytes
+for the 160-byte header and up to 15 bytes of alignment padding, guaranteeing
 at least `WorkspaceBytes` of payload capacity.
 
 ```dyn

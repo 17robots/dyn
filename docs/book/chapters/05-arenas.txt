@@ -5,7 +5,8 @@ Built on examples/04-journal, an interactive note keeper with undo.
 # The ideas
 - an arena hands out memory by moving one offset; releasing it frees everything at once
 - choose the arena by how long the data lives: the program, one command, one call
-- arena_mark and arena_rewind give back everything pushed since the mark, which is undo
+- `mem.sub_arena(parent, limit)` carves a cleanable child arena inside a parent arena; releasing it recycles its blocks back to `parent` for the next sub-arena
+- `arena_mark` and `arena_rewind` give back everything pushed since the mark, which is undo
 - nothing allocates behind your back: a function that needs memory takes an arena
 
 ```dyn

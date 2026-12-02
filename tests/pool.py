@@ -8,16 +8,31 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 
-PROGRAM = '''use mem "heap/mem"
+PROGRAM = '''use bytes "core/bytes"
+use array "heap/container/array"
+use mem "heap/mem"
 use pool "heap/container/pool"
+use strings "heap/strings"
 
 struct Enemy {
   hp: i32,
   name: []const u8,
 }
 
+struct Room {
+  name: str,
+  messages: array.Array<str>,
+}
+
 fn check(ok: bool, what: []const u8) {
   if !ok { #panic(what) }
+}
+
+fn missing_arena(rooms: *pool.Pool<Room>, handle: pool.Handle) bool {
+  _ = pool.arena(rooms, handle) catch err {
+    return err == .Missing
+  }
+  return false
 }
 
 fn missing(enemies: *pool.Pool<Enemy>, handle: pool.Handle) bool {
@@ -103,6 +118,55 @@ fn main() {
   none: pool.Pool<u8>
   pool.init(&none, arena, 0)
   check(!pool.is_live(&none, pool.Handle{ generation: 1 }), "empty pool")
+
+  // Flat pools never allocate per-slot arena metadata.
+  check(enemies.arenas.len == 0, "flat pool has no arena table")
+
+  // Per-slot lazy sub-arenas: pool.arena + auto-recycle on release and clear.
+  app := mem.arena_alloc(0)
+  defer mem.arena_release(app)
+  rooms := pool.make<Room>(app, 8)
+  check(missing_arena(&rooms, pool.Handle{}), "zero handle arena Missing")
+  lobby := pool.alloc(&rooms, Room{}) catch { #panic("alloc lobby") }
+  games := pool.alloc(&rooms, Room{}) catch { #panic("alloc games") }
+
+  a_lobby := pool.arena(&rooms, lobby) catch { #panic("arena lobby") }
+  check((pool.arena(&rooms, lobby) catch { #panic("arena lobby 2") }) == a_lobby, "same slot arena")
+  r_lobby := pool.get(&rooms, lobby) catch { #panic("get lobby") }
+  r_lobby.name = strings.clone(a_lobby, "lobby")
+  r_lobby.messages = array.make<str>(a_lobby)
+  array.push(&r_lobby.messages, strings.format(a_lobby, "hi {}", 1))
+
+  a_games := pool.arena(&rooms, games) catch { #panic("arena games") }
+  r_games := pool.get(&rooms, games) catch { #panic("get games") }
+  r_games.name = strings.clone(a_games, "games")
+  r_games.messages = array.make<str>(a_games)
+  array.push(&r_games.messages, strings.format(a_games, "chess"))
+
+  used_before := mem.arena_used(app)
+  // Releasing lobby returns its sub-arena block to app; reopening reuses it with 0 growth.
+  pool.release(&rooms, lobby)
+  check(missing_arena(&rooms, lobby), "stale handle arena Missing")
+  music := pool.alloc(&rooms, Room{}) catch { #panic("alloc music") }
+  a_music := pool.arena(&rooms, music) catch { #panic("arena music") }
+  r_music := pool.get(&rooms, music) catch { #panic("get music") }
+  r_music.name = strings.clone(a_music, "music")
+  check(mem.arena_used(app) == used_before, "pool.release recycled sub-arena block")
+  check(bytes.equal(r_games.name, "games") && bytes.equal(r_games.messages.items[0], "chess"), "sibling intact")
+  check(bytes.equal(r_music.name, "music"), "reopened room intact")
+
+  // pool.clear releases every live slot's sub-arena and recycles all blocks.
+  pool.clear(&rooms)
+  check(pool.is_empty(&rooms), "clear emptied rooms")
+  check(missing_arena(&rooms, games) && missing_arena(&rooms, music), "cleared handles Missing")
+  for _ in 0..5 {
+    h1 := pool.alloc(&rooms, Room{}) catch { #panic("loop h1") }
+    h2 := pool.alloc(&rooms, Room{}) catch { #panic("loop h2") }
+    _ = strings.clone(pool.arena(&rooms, h1) catch { #panic("loop a1") }, "one")
+    _ = strings.clone(pool.arena(&rooms, h2) catch { #panic("loop a2") }, "two")
+    pool.clear(&rooms)
+  }
+  check(mem.arena_used(app) == used_before, "pool.clear recycled all blocks with zero growth")
 }
 '''
 

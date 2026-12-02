@@ -287,8 +287,13 @@ fn main() {
   from the arena. `alloc` fails with `Full` when every slot is live.
 - `get` fails with `Missing` for a released, reused, zero or out-of-range
   handle. `is_live` asks the same question as a `bool`.
-- `release` zeroes the value and frees the slot; releasing a stale handle
-  does nothing, like releasing nil.
+- `arena(&pool, handle)` lazily creates a per-slot `mem.sub_arena` inside the
+  pool's backing arena for dynamic strings, arrays, or maps owned by that slot.
+  `release` and `clear` automatically release the slot's sub-arena and recycle
+  its blocks back to the backing arena. Flat pools that never call `arena` pay
+  no sub-arena cost.
+- `release` zeroes the value, releases any per-slot sub-arena, and frees the
+  slot; releasing a stale handle does nothing, like releasing nil.
 - `next_item(&pool, &cursor)` walks the live values in slot order, with each
   one's handle in `cursor.handle`, and sets `cursor.ended` after the last.
 - Values never move, so the pointer from `get` is good until its slot is

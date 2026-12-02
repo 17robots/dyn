@@ -19,6 +19,14 @@
 
 use atomic "core/sync/atomic"
 
+// Stored in the first bytes of a released sub-arena block kept on its
+// parent's recycled list. Every block is >= ArenaHeader bytes and 16-byte
+// aligned, so this fits inside the dead block with no extra metadata.
+struct RecycledBlock {
+  next: *RecycledBlock,
+  size: usize,
+}
+
 // An arena is a chain of blocks. Each block starts with an Arena header, so a
 // *Arena refers to its backing header. Do not copy the public header or use
 // an owning handle after release. The first block's header is the handle: it
@@ -64,6 +72,9 @@ pub nocopy struct Arena {
   owner_thread: u64,
   // This block only: byte offset from which pages are currently PROT_NONE (0 = none).
   protected_from: usize,
+  // First block only: blocks returned by released sub-arenas (mem.within /
+  // mem.sub_arena), reused by later sub-arenas before carving fresh bytes.
+  recycled_blocks: *RecycledBlock,
 }
 
 // Where an arena's blocks come from. With take nil, blocks are OS pages,
@@ -86,7 +97,7 @@ struct Mapping { bytes: []u8, committed: usize, error: isize, ok: bool, zeroed: 
 
 // Bytes the arena header takes at the start of each block, and of every
 // arena_from_buffer buffer. See ArenaBufferOverhead for unaligned caller buffers.
-pub const ArenaHeader: usize = 144
+pub const ArenaHeader: usize = 160
 // Maximum bytes consumed by the header and aligning arbitrary caller storage.
 // A buffer of payload + ArenaBufferOverhead bytes guarantees payload capacity.
 pub const ArenaBufferOverhead: usize = ArenaHeader + 15
@@ -167,19 +178,68 @@ pub fn pages(limit: usize) Source {
   return Source{ limit: limit }
 }
 
-// Blocks carved from parent, at most limit bytes in all (zero: no cap). A
-// rewind or reset of parent that takes back those bytes invalidates the
-// arena and everything pushed into it.
+// Blocks carved from parent and recycled back to parent when the child arena
+// rewinds or is released, at most limit bytes in all (zero: no cap). A rewind
+// or reset of parent that takes back those bytes invalidates the child arena
+// and everything pushed into it.
 pub fn within(parent: *Arena, limit: usize) Source {
-  return Source{ context: parent, take: take_within, limit: limit, block_size: 64 * KiB }
+  return Source{
+    context: parent,
+    take: take_within,
+    give: give_within,
+    limit: limit,
+    block_size: 64 * KiB,
+  }
 }
+
+// A sub-arena carved inside parent, capped at limit bytes (zero: no cap).
+// Releasing or rewinding the sub-arena returns its blocks to parent so later
+// sub-arenas reuse them without growing parent or calling the OS.
+pub fn sub_arena(parent: *Arena, limit: usize) *Arena {
+  return arena_from_source(within(parent, limit))
+}
+
 fn take_within(context: rawptr, size: usize) []u8 {
+  parent := #cast(*Arena, context)
+  arena_check_thread(parent)
+  prev: *RecycledBlock
+  node := parent.recycled_blocks
+  for node != nil {
+    if node.size == size {
+      if prev == nil {
+        parent.recycled_blocks = node.next
+      } else {
+        prev.next = node.next
+      }
+      return #slice(#cast(*u8, node), size)
+    }
+    prev = node
+    node = node.next
+  }
   if size > #max(usize) - 15 {
     #panic("arena size overflow")
   }
-  bytes := push_bytes(#cast(*Arena, context), size + 15)
+  bytes := try_push_bytes(parent, size + 15) catch {
+    empty: []u8
+    return empty
+  }
   skip := align_size(#cast(usize, &bytes[0]), 16) - #cast(usize, &bytes[0])
   return bytes[skip..skip + size]
+}
+
+fn give_within(context: rawptr, bytes: []u8) {
+  parent := #cast(*Arena, context)
+  arena_check_thread(parent)
+  if bytes.len < #sizeof(RecycledBlock) || (#cast(usize, &bytes[0]) & 15) != 0 { return }
+  if parent.poison_on_rewind {
+    for i in 0..bytes.len {
+      bytes[i] = 221
+    }
+  }
+  node := #cast(*RecycledBlock, &bytes[0])
+  node.next = parent.recycled_blocks
+  node.size = bytes.len
+  parent.recycled_blocks = node
 }
 
 // Places an arena in caller storage. The header takes the first ArenaHeader
@@ -373,6 +433,7 @@ fn release_blocks_after(arena: *Arena, keep: *Arena) {
 pub fn arena_release(arena: *Arena) {
   if arena == nil { return }
   arena_check_thread(arena)
+  arena.recycled_blocks = nil
   arena.generation += 1
   if arena.generation == 0 { arena.generation = 1 }
   release_blocks_after(arena, arena)
@@ -453,6 +514,50 @@ pub fn arena_reset(arena: *Arena) {
   arena_rewind(arena, header_size())
 }
 
+fn recycled_block_lives_before(keep: *const Arena, keep_at: usize, addr: usize, size: usize) bool {
+  keep_base := #cast(usize, &keep.data[0])
+  keep_start := keep_base + header_size()
+  keep_end := keep_base + keep_at
+  if addr >= keep_start && addr <= keep_end && size <= keep_end - addr { return true }
+  block := keep.previous
+  for block != nil {
+    base := #cast(usize, &block.data[0])
+    start := base + header_size()
+    end := base + block.offset
+    if addr >= start && addr <= end && size <= end - addr { return true }
+    block = block.previous
+  }
+  return false
+}
+
+fn prune_recycled_after(arena: *Arena, target: usize) {
+  if arena.recycled_blocks == nil { return }
+  if target <= header_size() {
+    arena.recycled_blocks = nil
+    return
+  }
+  keep := arena.current
+  for keep != arena && target <= keep.base + header_size() {
+    keep = keep.previous
+  }
+  keep_at := target - keep.base
+  prev: *RecycledBlock
+  node := arena.recycled_blocks
+  for node != nil {
+    next := node.next
+    if recycled_block_lives_before(keep, keep_at, #cast(usize, node), node.size) {
+      prev = node
+    } else {
+      if prev == nil {
+        arena.recycled_blocks = next
+      } else {
+        prev.next = next
+      }
+    }
+    node = next
+  }
+}
+
 // Takes back everything pushed after mark, and frees the blocks added since.
 pub fn arena_rewind(arena: *Arena, mark: usize) {
   arena_check_thread(arena)
@@ -466,6 +571,7 @@ pub fn arena_rewind(arena: *Arena, mark: usize) {
   if target < header_size() {
     target = header_size()
   }
+  prune_recycled_after(arena, target)
   for arena.current != arena && target <= arena.current.base + header_size() {
     block := arena.current
     arena.current = block.previous

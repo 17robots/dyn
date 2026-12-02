@@ -68,6 +68,84 @@ fn main() {
   expect(cleared[0] == 0 && cleared[31] == 0)
   expect(growing.current == growing)
   mem.arena_release(growing)
+
+  // Sub-arena block recycling inside a parent arena (mem.sub_arena / mem.within).
+  parent := mem.arena_alloc(0)
+  defer mem.arena_release(parent)
+
+  // 1. Repeated open/release reuses blocks with zero parent growth and zeroes typed pushes.
+  first_sub := mem.sub_arena(parent, 0)
+  dirty := mem.push_bytes(first_sub, 128)
+  for i in 0..dirty.len { dirty[i] = 0x5A }
+  mem.arena_release(first_sub)
+  used_after_one := mem.arena_used(parent)
+  for _ in 0..20 {
+    sub := mem.sub_arena(parent, 0)
+    z := mem.push_array<u64>(sub, 16)
+    expect(z[0] == 0 && z[15] == 0)
+    z[0] = 0xCAFE
+    z[15] = 0xBEEF
+    mem.arena_release(sub)
+  }
+  expect(mem.arena_used(parent) == used_after_one)
+
+  // 2. Multi-block sub-arena returns all its blocks; sibling sub-arenas stay isolated.
+  big := mem.sub_arena(parent, 0)
+  _ = mem.push_bytes(big, 64 * mem.KiB)
+  _ = mem.push_bytes(big, 32 * mem.KiB)
+  mem.arena_release(big)
+  used_after_big := mem.arena_used(parent)
+  sib_a := mem.sub_arena(parent, 0)
+  sib_b := mem.sub_arena(parent, 0)
+  expect(mem.arena_used(parent) == used_after_big)
+  msg_a := strings.clone(sib_a, "room-a")
+  msg_b := strings.clone(sib_b, "room-b")
+  mem.arena_release(sib_a)
+  sib_c := mem.sub_arena(parent, 0)
+  msg_c := strings.clone(sib_c, "room-c")
+  expect(bytes.equal(msg_b, "room-b") && bytes.equal(msg_c, "room-c"))
+  expect(mem.arena_used(parent) == used_after_big)
+  mem.arena_release(sib_b)
+  mem.arena_release(sib_c)
+
+  // 3. Rewinding parent prunes recycled blocks past mark without touching earlier ones.
+  rw_parent := mem.arena_alloc(0)
+  defer mem.arena_release(rw_parent)
+  pre := mem.sub_arena(rw_parent, 0)
+  pre_addr := #cast(usize, pre)
+  mem.arena_release(pre)
+  rw_mark := mem.arena_mark(rw_parent)
+  post := mem.sub_arena(rw_parent, 4 * mem.KiB)
+  mem.arena_release(post)
+  mem.arena_rewind(rw_parent, rw_mark)
+  sentinel := mem.push_array<u8>(rw_parent, 64)
+  for i in 0..sentinel.len { sentinel[i] = 77 }
+  reused_pre := mem.sub_arena(rw_parent, 0)
+  expect(#cast(usize, reused_pre) == pre_addr)
+  _ = mem.push_array<u8>(reused_pre, 128)
+  expect(sentinel[0] == 77 && sentinel[63] == 77)
+  mem.arena_release(reused_pre)
+
+  // 4. Nested sub-arenas (parent -> child -> grandchild) and parent reset.
+  mid := mem.sub_arena(rw_parent, 0)
+  leaf := mem.sub_arena(mid, 4 * mem.KiB)
+  leaf_s := strings.clone(leaf, "nested")
+  expect(bytes.equal(leaf_s, "nested"))
+  mem.arena_release(leaf)
+  mem.arena_release(mid)
+  mem.arena_reset(rw_parent)
+  expect(mem.arena_used(rw_parent) == 0)
+
+  // 5. Sub-arena recycling inside a fixed buffer that only fits ONE sub-arena.
+  fixed_buf: [4 * mem.KiB + mem.ArenaBufferOverhead + 64]u8
+  fixed_parent := mem.arena_from_buffer(fixed_buf[..])
+  for _ in 0..10 {
+    chunk := mem.sub_arena(fixed_parent, 4 * mem.KiB)
+    w := mem.push_array<u32>(chunk, 64)
+    expect(w[0] == 0 && w[63] == 0)
+    w[0] = 123
+    mem.arena_release(chunk)
+  }
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-std-memory-') as temporary:

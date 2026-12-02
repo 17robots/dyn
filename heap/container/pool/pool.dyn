@@ -40,10 +40,13 @@ const NoSlot: u32 = 4294967295
 const LastGeneration: u32 = 4294967293
 
 pub nocopy struct Pool<T> {
+  parent: *mem.Arena,
   items: []T,
   generations: []u32,
   // The next free slot after this one while it is free; NoSlot at the end.
   links: []u32,
+  // Lazily allocated on the first pool.arena() call; empty for flat pools.
+  arenas: []*mem.Arena,
   free_first: u32,
   // Live slots.
   count: usize,
@@ -66,6 +69,7 @@ pub fn init<T>(pool: *Pool<T>, arena: *mem.Arena, capacity: usize) {
     #panic("pool capacity does not fit a handle index")
   }
   #init(pool)
+  pool.parent = arena
   pool.items = mem.push_array<T>(arena, capacity)
   pool.generations = mem.push_array<u32>(arena, capacity)
   pool.links = mem.push_array<u32>(arena, capacity)
@@ -102,6 +106,23 @@ pub fn get<T>(pool: *Pool<T>, handle: Handle) *T!PoolErr {
   return &pool.items[slot]
 }
 
+// A per-slot sub-arena carved from the pool's backing arena, created lazily
+// on first request and released automatically when handle is released or the
+// pool is cleared (recycling its blocks back into the backing arena). Fails
+// with Missing when handle is not live. Flat pools that never call arena pay
+// no per-slot arena cost.
+pub fn arena<T>(pool: *Pool<T>, handle: Handle) *mem.Arena!PoolErr {
+  if !is_live(pool, handle) { fail .Missing }
+  if pool.arenas.len == 0 {
+    pool.arenas = mem.push_array<*mem.Arena>(pool.parent, pool.items.len)
+  }
+  slot := #cast(usize, handle.index)
+  if pool.arenas[slot] == nil {
+    pool.arenas[slot] = mem.sub_arena(pool.parent, 0)
+  }
+  return pool.arenas[slot]
+}
+
 // Returns an initialized pool with capacity slots from arena.
 pub fn make<T>(arena: *mem.Arena, capacity: usize) Pool<T> {
   p: Pool<T>
@@ -120,12 +141,18 @@ pub fn contains<T>(pool: *const Pool<T>, handle: Handle) bool {
   return is_live(pool, handle)
 }
 
-// Frees handle's slot, so every copy of the handle stops resolving. The
-// value's bytes are zeroed. Releasing a stale or zero handle does nothing,
-// like releasing nil; test is_live first where that would be a bug.
+// Frees handle's slot, so every copy of the handle stops resolving. Any
+// sub-arena created through pool.arena for this slot is released first
+// (returning its blocks to the pool's backing arena), and the value's bytes
+// are zeroed. Releasing a stale or zero handle does nothing, like releasing
+// nil; test is_live first where that would be a bug.
 pub fn release<T>(pool: *Pool<T>, handle: Handle) {
   if !is_live(pool, handle) { return }
   slot := #cast(usize, handle.index)
+  if pool.arenas.len != 0 && pool.arenas[slot] != nil {
+    mem.arena_release(pool.arenas[slot])
+    pool.arenas[slot] = nil
+  }
   #init(&pool.items[slot])
   pool.generations[slot] = handle.generation + 1
   pool.count -= 1

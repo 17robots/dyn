@@ -42,6 +42,7 @@ The whole API:
 | `arena_from_buffer(storage)` | An arena in caller storage that never grows |
 | `arena_from_zeroed(storage)` | The same, for storage known to be zero (a `push_array(u8, ...)` from OS pages): pushes skip zeroing it, so untouched pages cost no memory |
 | `arena_from_source(source)` | An arena whose blocks come from a `Source` |
+| `sub_arena(parent, limit)` | A recyclable sub-arena carved inside `parent`; `arena_release` returns its blocks to `parent` |
 | `push(T, arena)` | One zeroed `T` |
 | `push_array(T, arena, count)` | `count` zeroed `T`s; on OS pages never handed out, the zeros are the OS's and the pages stay untouched |
 | `push_bytes(arena, count)` | `count` uninitialized bytes, right at the cursor |
@@ -56,11 +57,11 @@ The whole API:
   default: 64 GiB per block on 64-bit hosts, 4 MiB on wasm32, and 1 MiB on
   bare-metal targets. Host pages generally cost physical memory when touched;
   wasm32 obtains backed linear memory immediately.
-- Each block reserves `mem.ArenaHeader` (144 bytes) for its header.
+- Each block reserves `mem.ArenaHeader` (160 bytes) for its header.
   `mem.arena_from_buffer(storage)` also consumes up to 15 initial bytes to
   align the header. To guarantee a given payload capacity with arbitrarily
   aligned caller storage, provide payload size plus
-  `mem.ArenaBufferOverhead` (159 bytes). Smaller buffers that cannot hold the
+  `mem.ArenaBufferOverhead` (175 bytes). Smaller buffers that cannot hold the
   aligned header panic, including empty buffers.
 - Buffer arenas borrow their storage and never add blocks or fall back to OS
   allocation. After release, call `arena_from_buffer` again before reusing
@@ -80,9 +81,12 @@ may use (`limit`, headers included, zero for no cap):
 
 - `mem.pages(limit)` takes OS pages. `arena_alloc` is
   `arena_from_source(pages(0))` with a block size.
-- `mem.within(parent, limit)` pushes each block onto another arena, so a
-  child arena lives inside its parent and goes away when the parent rewinds
-  past it.
+- `mem.within(parent, limit)` carves 64 KiB blocks from another arena and
+  recycles them back to `parent` when the child arena rewinds or is released,
+  so later sub-arenas reuse the same memory without growing `parent` or
+  calling the OS. `mem.sub_arena(parent, limit)` is the shorthand for
+  `mem.arena_from_source(mem.within(parent, limit))`. Rewinding or resetting
+  `parent` past a child invalidates that child and everything pushed into it.
 - Your own source sets `take` (return a 16-byte aligned block of at least the
   asked size, or an empty slice) and, optionally, `give` (take one back on
   rewind or release). A static region on a microcontroller or a pool of fixed

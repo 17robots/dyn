@@ -15,7 +15,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 MOCK = r'''
-const DefaultBlock: usize = 160
+const DefaultBlock: usize = ArenaHeader + 16
 mock_storage: [16][8208]u8
 mock_slot: usize
 mock_calls: usize
@@ -64,7 +64,7 @@ SOURCE = r'''use mem "./model"
 fn require(ok: bool) { if !ok { #panic("arena native contract") } }
 fn bounded() *mem.Arena {
  source := mem.pages(4096)
- source.block_size = 160
+ source.block_size = mem.ArenaHeader + 16
  return mem.arena_from_source(source)
 }
 fn growth() {
