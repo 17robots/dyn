@@ -489,7 +489,8 @@ static char *fetch_archive(const char *work, const char *name, const char *archi
 typedef struct {
   char *name, *git, *rev, *archive, *sha256, *dir;
   char *commit, *hash; /* from the lock */
-  bool locked, update;
+  char *requested_by;  /* parent package name for transitive dependencies, or NULL for root */
+  bool locked, update, transitive;
 } Package;
 
 typedef struct {
@@ -517,7 +518,7 @@ static void free_packages(Packages *packages) {
   for (size_t i = 0; i < packages->count; ++i) {
     Package *p = &packages->items[i];
     free(p->name); free(p->git); free(p->rev); free(p->archive); free(p->sha256); free(p->dir);
-    free(p->commit); free(p->hash);
+    free(p->commit); free(p->hash); free(p->requested_by);
   }
   free(packages->items);
   packages->items = NULL;
@@ -753,8 +754,64 @@ done:
   return ok;
 }
 
-/* The packages of the lock that the manifest still names with the same
-   source are kept; the rest are resolved again. */
+static bool package_source_same(const Package *a, const Package *b) {
+  return text_same(a->git, b->git) && text_same(a->rev, b->rev) &&
+         text_same(a->archive, b->archive) && text_same(a->sha256, b->sha256) &&
+         text_same(a->dir, b->dir);
+}
+
+static void match_lock_entry(Package *p, const Packages *lock, bool *lock_changed) {
+  if (p->update) {
+    *lock_changed = true;
+    return;
+  }
+  for (size_t j = 0; j < lock->count; ++j) {
+    const Package *l = &lock->items[j];
+    if (strcmp(l->name, p->name) || !package_source_same(l, p) || !l->hash) continue;
+    p->hash = strdup(l->hash);
+    p->commit = l->commit ? strdup(l->commit) : NULL;
+    p->locked = true;
+    return;
+  }
+  *lock_changed = true;
+}
+
+static bool has_ancestor(const Packages *manifest, const char *start_name, const char *target_name) {
+  const char *cur = start_name;
+  for (size_t hops = 0; cur && hops <= manifest->count; ++hops) {
+    if (!strcmp(cur, target_name)) return true;
+    const char *next = NULL;
+    for (size_t i = 0; i < manifest->count; ++i) {
+      if (!strcmp(manifest->items[i].name, cur)) {
+        next = manifest->items[i].requested_by;
+        break;
+      }
+    }
+    cur = next;
+  }
+  return false;
+}
+
+static bool append_package(Packages *manifest, const Package *src, const char *requester) {
+  Package *grown = realloc(manifest->items, (manifest->count + 1) * sizeof(Package));
+  if (!grown) return report("out of memory");
+  manifest->items = grown;
+  Package *dst = &manifest->items[manifest->count++];
+  memset(dst, 0, sizeof(*dst));
+  dst->name = src->name ? strdup(src->name) : NULL;
+  dst->git = src->git ? strdup(src->git) : NULL;
+  dst->rev = src->rev ? strdup(src->rev) : NULL;
+  dst->archive = src->archive ? strdup(src->archive) : NULL;
+  dst->sha256 = src->sha256 ? strdup(src->sha256) : NULL;
+  dst->dir = src->dir ? strdup(src->dir) : NULL;
+  dst->requested_by = requester ? strdup(requester) : NULL;
+  dst->transitive = requester != NULL;
+  return dst->name != NULL;
+}
+
+/* The packages of the lock that the manifest (and transitive dyn.dcf files)
+   still name with the same source are kept; the rest are resolved and pinned
+   by SHA-256 content hash. */
 static int get(GetOptions *o) {
   char *manifest_path = joined(o->project, "dyn.dcf");
   char *lock_path = joined(o->project, "dyn.lock");
@@ -767,17 +824,7 @@ static int get(GetOptions *o) {
   for (size_t i = 0; i < manifest.count; ++i) {
     Package *p = &manifest.items[i];
     p->update = o->update_all || (o->only && !strcmp(o->only, p->name));
-    for (size_t j = 0; j < lock.count && !p->update; ++j) {
-      Package *l = &lock.items[j];
-      if (strcmp(l->name, p->name) || !text_same(l->git, p->git) || !text_same(l->rev, p->rev) ||
-          !text_same(l->archive, p->archive) || !text_same(l->sha256, p->sha256) || !text_same(l->dir, p->dir) ||
-          !l->hash)
-        continue;
-      p->hash = strdup(l->hash);
-      p->commit = l->commit ? strdup(l->commit) : NULL;
-      p->locked = true;
-    }
-    if (!p->locked) lock_changed = true;
+    match_lock_entry(p, &lock, &lock_changed);
   }
   if (o->only) {
     bool named = false;
@@ -787,45 +834,87 @@ static int get(GetOptions *o) {
       goto done;
     }
   }
-  lock_changed |= lock.count != manifest.count;
-  if (o->check && lock_changed) {
-    report("dyn.lock does not match dyn.dcf; run dyn get");
-    goto done;
-  }
   bool ok = true;
+  /* Worklist loop: fetch each package (from cache/lock or network/local) and
+     recursively discover transitive dependencies from its dyn.dcf. */
   for (size_t i = 0; i < manifest.count && ok; ++i) {
     Package *p = &manifest.items[i];
-    char *stored = cache_entry(o->cache, p->hash);
+    char *stored = p->hash ? cache_entry(o->cache, p->hash) : NULL;
     bool cached = stored && is_directory(stored);
     free(stored);
-    if (p->locked && (cached || o->check)) continue;
-    if (o->offline) {
-      ok = report("%s is not %s, and --offline stops dyn get from fetching it", p->name,
-                  p->locked ? "in the cache" : "in dyn.lock");
-      break;
+    if (!(p->locked && (cached || o->check))) {
+      if (o->offline) {
+        ok = report("%s is not %s, and --offline stops dyn get from fetching it", p->name,
+                    p->locked ? "in the cache" : "in dyn.lock");
+        break;
+      }
+      if (!fetch(o, p)) {
+        if (p->requested_by)
+          report("%s needs %s; add an override to dyn.dcf or fix its source", p->requested_by, p->name);
+        ok = false;
+        break;
+      }
+      if (!p->locked) {
+        printf("locked %s %s\n", p->name, p->hash);
+      }
     }
-    ok = fetch(o, p);
-    if (ok && !p->locked) {
-      printf("locked %s %s\n", p->name, p->hash);
+    /* Inspect the package's own dyn.dcf for transitive dependencies. */
+    char *pkg_dir = p->hash ? cache_entry(o->cache, p->hash) : NULL;
+    if (pkg_dir && !is_directory(pkg_dir)) {
+      free(pkg_dir);
+      char *deps_dir = joined(o->project, "deps");
+      pkg_dir = deps_dir ? joined(deps_dir, p->name) : NULL;
+      free(deps_dir);
     }
-  }
-  /* A package's own dyn.dcf: its dependencies must be the project's too. */
-  for (size_t i = 0; i < manifest.count && ok; ++i) {
-    char *stored = cache_entry(o->cache, manifest.items[i].hash);
-    char *inner = stored ? joined(stored, "dyn.dcf") : NULL;
+    char *inner = pkg_dir ? joined(pkg_dir, "dyn.dcf") : NULL;
     Packages nested = {0};
-    if (inner && !access(inner, R_OK) && read_packages(inner, manifest_schema, "dependencies", false, false, &nested)) {
-      for (size_t k = 0; k < nested.count && ok; ++k) {
-        bool named = false;
-        for (size_t j = 0; j < manifest.count; ++j) named |= !strcmp(manifest.items[j].name, nested.items[k].name);
-        if (!named)
-          ok = report("%s needs %s; add it to dyn.dcf (dyn get does not add dependencies of dependencies)",
-                      manifest.items[i].name, nested.items[k].name);
+    if (inner && !access(inner, R_OK)) {
+      if (!read_packages(inner, manifest_schema, "dependencies", false, false, &nested)) {
+        ok = false;
+      } else {
+        for (size_t k = 0; k < nested.count && ok; ++k) {
+          const Package *dep = &nested.items[k];
+          if (has_ancestor(&manifest, p->name, dep->name)) {
+            ok = report("dependency cycle involving %s and %s", p->name, dep->name);
+            break;
+          }
+          Package *existing = NULL;
+          for (size_t j = 0; j < manifest.count; ++j) {
+            if (!strcmp(manifest.items[j].name, dep->name)) {
+              existing = &manifest.items[j];
+              break;
+            }
+          }
+          if (existing) {
+            /* Root dyn.dcf pins override transitive specs; two conflicting
+               transitive specs without a root pin are an error. */
+            if (existing->transitive && !package_source_same(existing, dep)) {
+              ok = report("dependency conflict for %s: %s and %s disagree on source; pin %s in dyn.dcf",
+                          dep->name, existing->requested_by ? existing->requested_by : "dyn.dcf", p->name, dep->name);
+              break;
+            }
+            continue;
+          }
+          if (!append_package(&manifest, dep, p->name)) {
+            ok = false;
+            break;
+          }
+          /* Re-fetch pointer after possible realloc. */
+          p = &manifest.items[i];
+          Package *added = &manifest.items[manifest.count - 1];
+          added->update = o->update_all || (o->only && !strcmp(o->only, added->name));
+          match_lock_entry(added, &lock, &lock_changed);
+        }
       }
     }
     free_packages(&nested);
-    free(stored);
+    free(pkg_dir);
     free(inner);
+  }
+  lock_changed |= lock.count != manifest.count;
+  if (ok && o->check && lock_changed) {
+    report("dyn.lock does not match dyn.dcf; run dyn get");
+    goto done;
   }
   if (ok && lock_changed && !write_lock(lock_path, &manifest)) ok = false;
   for (size_t i = 0; i < manifest.count && ok; ++i) {

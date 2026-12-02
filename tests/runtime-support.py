@@ -97,17 +97,19 @@ with tempfile.TemporaryDirectory(prefix='dyn-runtime-support-') as directory:
         subprocess.run([str(compiler),'build',str(module),'--backend','native','--no-cache',
                         '--link',str(work/'tls.o'),'--output',str(work/'tls')],check=True)
         subprocess.run([str(work/'tls')],check=True,timeout=10)
-    # Freestanding executables have no loader to establish the thread pointer;
-    # shared TLS also needs relocation models this linker does not implement.
+    # Freestanding executables establish the main thread's TLS via dyn_tls_init_main;
+    # shared TLS still requires relocation models the built-in linker rejects.
     (work/'tls-boundary.c').write_text('_Thread_local int boundary = 7; int read_boundary(void) { return boundary; }\n')
     subprocess.run([*shlex.split(os.environ.get('CC','cc')), '-fPIC', '-ftls-model=local-exec',
                     '-c',str(work/'tls-boundary.c'),'-o',str(work/'tls-boundary.o')],check=True)
-    (module/'main.dyn').write_text('extern fn read "read_boundary"() i32\nfn main() { _ = read() }\npub fn boundary_value() i32 { return read() }\n')
-    for flags in ([], ['--shared']):
-        result=subprocess.run([str(compiler),'build',str(module),'--backend','native','--no-cache',
-                               '--link',str(work/'tls-boundary.o'),'--output',str(work/'tls-unsupported'),*flags],
-                              capture_output=True,text=True,timeout=30)
-        assert result.returncode != 0 and 'needs TLS outside the supported x86-64' in result.stderr, (flags,result.returncode,result.stderr)
+    (module/'main.dyn').write_text('extern fn read "read_boundary"() i32\nfn main() { if read() != 7 { #panic("static TLS") } }\npub fn boundary_value() i32 { return read() }\n')
+    subprocess.run([str(compiler),'build',str(module),'--backend','native','--no-cache',
+                    '--link',str(work/'tls-boundary.o'),'--output',str(work/'tls-static')],check=True,timeout=30)
+    subprocess.run([str(work/'tls-static')],check=True,timeout=10)
+    result=subprocess.run([str(compiler),'build',str(module),'--backend','native','--no-cache',
+                           '--link',str(work/'tls-boundary.o'),'--output',str(work/'tls-unsupported'),'--shared'],
+                          capture_output=True,text=True,timeout=30)
+    assert result.returncode != 0 and 'needs TLS outside the supported executable model' in result.stderr, (result.returncode,result.stderr)
     # Large sparse heap records must not inherit the stack aggregate bound.
     (module/'main.dyn').write_text('use "heap/mem"\nstruct Sparse { first: u8, pad: [2147483648]u8, last: u8 }\nfn main() { arena := mem.arena_alloc(#sizeof(Sparse) * 2)\ndefer mem.arena_release(arena)\np := #cast(*Sparse, &mem.push_bytes(arena, #sizeof(Sparse) * 2)[0])\np.first = 17\np.last = 29\nview := #slice(p, 2)\nif #cast(usize, &view[1]) - #cast(usize, p) != #sizeof(Sparse) { #panic("large stride") }\nif p.first != 17 || p.last != 29 { #panic("large offset") }\nif #cast(usize, &p.last) - #cast(usize, p) != 2147483649 { #panic("offset sign") } }\n')
     for flags in ([],['--release']):

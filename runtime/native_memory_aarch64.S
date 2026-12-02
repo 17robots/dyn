@@ -94,3 +94,19 @@ memset:
     add x3, x3, #1
     sub x2, x2, #1
     b .Lmemory_fill_bytes
+#ifndef DYN_WINDOWS
+#ifndef DYN_MACOS
+.section .rodata
+.p2align 3
+.weak __dyn_tdata_start
+.weak __dyn_tdata_end
+.weak __dyn_tls_memsz
+.weak __dyn_tls_align
+__dyn_tdata_start:
+__dyn_tdata_end:
+__dyn_tls_memsz:
+    .zero 8
+__dyn_tls_align:
+    .zero 8
+#endif
+#endif

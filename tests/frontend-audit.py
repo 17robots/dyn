@@ -77,11 +77,9 @@ fn main() {}
     check(project(root, 'pointer-layout-cycle', '''struct Node { next: *Node }
 fn main() {}
 '''))
-    # 256..32767 are struct IDs; the following ID belongs to enums.
-    declarations = ''.join(f'struct S{i} {{}}\n' for i in range(32512))
-    check(project(root, 'struct-capacity-boundary', declarations + 'fn main() {}\n'))
-    check(project(root, 'struct-capacity-overflow', declarations +
-                  'struct Overflow {}\nfn main() {}\n'), 'struct type capacity exceeded')
+    # Type IDs use a 27-bit stride (134M per kind), so > 32,512 structs succeed.
+    declarations = ''.join(f'struct S{i} {{}}\n' for i in range(32513))
+    check(project(root, 'struct-capacity-past-32k', declarations + 'fn main() {}\n'))
     embedded = project(root, 'load', '''use lib "./lib"
 const LOCAL: []const u8 = #load("assets/data.bin")
 fn main() {

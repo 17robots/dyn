@@ -50,14 +50,17 @@ fn close_number() i64 {
 fn read_number() i64 {
   return 0
 }
-fn tls_block_size(memsz: usize, _align: usize) usize {
-  return memsz + 16
+fn tls_aligned(memsz: usize, align: usize) usize {
+  return (memsz + align - 1) & ~(align - 1)
 }
-fn tls_block_data(base: usize, _memsz: usize, _align: usize) usize {
-  return base
+fn tls_block_size(memsz: usize, align: usize) usize {
+  return tls_aligned(memsz, align) + 16
 }
-fn tls_block_tp(base: usize, memsz: usize, _align: usize) usize {
-  return base + memsz
+fn tls_block_tp(base: usize, memsz: usize, align: usize) usize {
+  return base + tls_aligned(memsz, align)
+}
+fn tls_block_data(base: usize, memsz: usize, align: usize) usize {
+  return tls_block_tp(base, memsz, align) - memsz
 }
 fn tls_needs_self_pointer() bool {
   return true

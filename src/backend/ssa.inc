@@ -58,6 +58,7 @@ typedef enum {
   SO_FILLMEM,    /* x86 only: fill aux bytes at global address a with byte aux2 */
   SO_BYTE_COUNT, /* x86 only: count predicate matches in a[0..b], starting at c */
   SO_AXPY,       /* x86 only: dst[i] +/- v * src[i]; a: frame {dst, src, count, v}; aux: bytes, aux2: operator */
+  SO_SVECTOR,    /* dst[i] = lhs[i] op rhs[i] over slices; a: frame {dst, lhs, rhs, count}; aux: bytes | (flt<<4), aux2: op */
   SO_SUM,        /* x86 only: wrapping sum of a[0..b] from c; aux: bytes, aux2: bit 0 squares, bit 1 signed */
   SO_COPYN,      /* x86 only: copy c bytes from b to a, as a forward byte loop would */
   SO_PANIC,      /* dyn_panic(a, b) */
@@ -428,7 +429,7 @@ static int32_t ssa_value(Ssa *s, uint32_t block, SsaOp op, uint8_t cls, int32_t 
   v->pos = s->pos;
   v->block = block; v->reg = v->slot = -1; v->hint = -1; v->scale = 1;
   v->effect = op == SO_CHECK || op == SO_CHECK_SHL || op == SO_ADDO || op == SO_SUBO || op == SO_MULO ||
-              op == SO_LOAD || op == SO_STORE || op == SO_CALL || op == SO_COPYMEM || op == SO_ZEROMEM || op == SO_FILLMEM || op == SO_BYTE_COUNT || op == SO_SUM || op == SO_AXPY || op == SO_COPYN || op == SO_VLOOP ||
+              op == SO_LOAD || op == SO_STORE || op == SO_CALL || op == SO_COPYMEM || op == SO_ZEROMEM || op == SO_FILLMEM || op == SO_BYTE_COUNT || op == SO_SUM || op == SO_AXPY || op == SO_SVECTOR || op == SO_COPYN || op == SO_VLOOP ||
               op == SO_PANIC || op == SO_DIV || op == SO_REM || op == SO_RESULT || op == SO_PARAM || op == SO_VECTOR || op == SO_SIMD || op == SO_SIMD_CMP || op == SO_TRAP ||
               op == SO_VLOAD || op == SO_VSTORE || op == SO_ASM || op == SO_ASM_OUT;
   return (int32_t)s->value_count++;
@@ -3779,6 +3780,85 @@ static bool ssa_vector(Ssa *s, const DynIrStmt *st) {
             s->f->name, (unsigned long long)n, lanes, (unsigned long long)(n % lanes));
   return true;
 }
+/* Elementwise binary slice loop: `for i in 0..n { dst[i] = lhs[i] op rhs[i] }`
+   for u32/i32/u64/i64 (#wrapping +/-, &, |, ^) and f32/f64 (+, -, *).
+   Guards bounds and falls back to the ordinary loop on out-of-bounds. */
+static bool ssa_vector_slice(Ssa *s, const DynIrStmt *st, unsigned depth) {
+  if (s->ctx->no_float) return false;
+  const DynIrProgram *ir = s->ir;
+  if (s->scalar_loop == st || !s->ctx->vectorize || s->ctx->rv64 || s->ctx->rv32 || s->ctx->t32 ||
+      !st->for_range || st->for_reverse || st->for_inclusive || st->for_pointer || st->body_count != 1 ||
+      st->body_start >= ir->child_count || st->target >= ir->expression_count ||
+      st->expression >= ir->expression_count || !ssa_byte_count_private(s, st->local_id)) return false;
+  const DynIrExpr *start = &ir->expressions[st->target];
+  if (start->kind != DYN_EXPR_INT || start->integer || !ssa_axpy_pure(s, st->expression, st->local_id, 0)) return false;
+  const DynIrStmt *assign = &ir->statements[ir->children[st->body_start]];
+  if (assign->kind != DYN_STMT_ASSIGN || assign->assignment_op != DYN_OP_NONE ||
+      assign->target == DYN_NO_EXPR || assign->expression >= ir->expression_count) return false;
+  const DynIrExpr *op = &ir->expressions[assign->expression];
+  if (op->kind != DYN_EXPR_BINARY || op->left >= ir->expression_count || op->right >= ir->expression_count) return false;
+  uint32_t dst_sl, lhs_sl, rhs_sl;
+  DynExprId dst_off, lhs_off, rhs_off;
+  DynType type, lt, rt;
+  if (!ssa_axpy_element(s, assign->target, st->local_id, &dst_sl, &dst_off, &type) ||
+      !ssa_axpy_element(s, op->left, st->local_id, &lhs_sl, &lhs_off, &lt) ||
+      !ssa_axpy_element(s, op->right, st->local_id, &rhs_sl, &rhs_off, &rt) ||
+      type != lt || type != rt || op->type != type) return false;
+  bool is_flt = (type == DYN_TYPE_F32 || type == DYN_TYPE_F64);
+  bool is_int = (type == DYN_TYPE_U32 || type == DYN_TYPE_I32 || type == DYN_TYPE_U64 || type == DYN_TYPE_I64);
+  if (is_flt) {
+    if (op->op != DYN_OP_ADD && op->op != DYN_OP_SUB && op->op != DYN_OP_MUL) return false;
+  } else if (is_int) {
+    if (!((op->wrap && (op->op == DYN_OP_ADD || op->op == DYN_OP_SUB)) ||
+          op->op == DYN_OP_BIT_AND || op->op == DYN_OP_BIT_OR || op->op == DYN_OP_BIT_XOR)) return false;
+  } else {
+    return false;
+  }
+  unsigned bytes = (type == DYN_TYPE_U64 || type == DYN_TYPE_I64 || type == DYN_TYPE_F64) ? 8 : 4;
+  uint32_t scalar_path = ssa_block(s), join = ssa_block(s);
+  int32_t count = ssa_expr(s, st->expression, NULL, 0), zero = ssa_const(s, 0, SC_INT);
+  int32_t pd = dst_off == DYN_NO_EXPR ? zero : ssa_expr(s, dst_off, NULL, 0);
+  int32_t pl = lhs_off == DYN_NO_EXPR ? zero : ssa_expr(s, lhs_off, NULL, 0);
+  int32_t pr = rhs_off == DYN_NO_EXPR ? zero : ssa_expr(s, rhs_off, NULL, 0);
+  int32_t dlen = ssa_read(s, 2 * dst_sl + 1, s->current, SC_INT);
+  int32_t llen = ssa_read(s, 2 * lhs_sl + 1, s->current, SC_INT);
+  int32_t rlen = ssa_read(s, 2 * rhs_sl + 1, s->current, SC_INT);
+  ssa_axpy_guard(s, count, dlen, scalar_path);
+  ssa_axpy_guard(s, count, llen, scalar_path);
+  ssa_axpy_guard(s, count, rlen, scalar_path);
+  if (dst_off != DYN_NO_EXPR) ssa_axpy_guard(s, pd, ssa_emit(s, SO_SUB, SC_INT, dlen, count, -1, 0, 0), scalar_path);
+  if (lhs_off != DYN_NO_EXPR) ssa_axpy_guard(s, pl, ssa_emit(s, SO_SUB, SC_INT, llen, count, -1, 0, 0), scalar_path);
+  if (rhs_off != DYN_NO_EXPR) ssa_axpy_guard(s, pr, ssa_emit(s, SO_SUB, SC_INT, rlen, count, -1, 0, 0), scalar_path);
+  int64_t word = SSA_MEM(64, 0, 0);
+  int32_t frame = ssa_frame(s, ssa_reserve(s, 32, 8));
+  int32_t size = ssa_const(s, bytes, SC_INT);
+  int32_t dptr = ssa_read(s, 2 * dst_sl, s->current, SC_INT);
+  int32_t lptr = ssa_read(s, 2 * lhs_sl, s->current, SC_INT);
+  int32_t rptr = ssa_read(s, 2 * rhs_sl, s->current, SC_INT);
+  if (dst_off != DYN_NO_EXPR) dptr = ssa_emit(s, SO_ADD, SC_INT, dptr, ssa_emit(s, SO_MUL, SC_INT, pd, size, -1, 0, 0), -1, 0, 0);
+  if (lhs_off != DYN_NO_EXPR) lptr = ssa_emit(s, SO_ADD, SC_INT, lptr, ssa_emit(s, SO_MUL, SC_INT, pl, size, -1, 0, 0), -1, 0, 0);
+  if (rhs_off != DYN_NO_EXPR) rptr = ssa_emit(s, SO_ADD, SC_INT, rptr, ssa_emit(s, SO_MUL, SC_INT, pr, size, -1, 0, 0), -1, 0, 0);
+  ssa_store(s, frame, -1, 1, 0, word, dptr);
+  ssa_store(s, frame, -1, 1, 8, word, lptr);
+  ssa_store(s, frame, -1, 1, 16, word, rptr);
+  ssa_store(s, frame, -1, 1, 24, word, count);
+  ssa_emit(s, SO_SVECTOR, SC_NONE, frame, -1, -1, bytes | (is_flt ? 16 : 0), op->op);
+  ssa_jump(s, join);
+  ssa_seal(s, scalar_path);
+  s->current = scalar_path;
+  const DynIrStmt *outer = s->scalar_loop;
+  s->scalar_loop = st;
+  ssa_statement_value(s, st, depth);
+  s->scalar_loop = outer;
+  if (s->failed) return true;
+  if (s->current != UINT32_MAX) ssa_jump(s, join);
+  ssa_seal(s, join);
+  s->current = s->blocks[join].preds.count ? join : UINT32_MAX;
+  ++s->vectorized;
+  if (s->ctx->optimization_remarks)
+    fprintf(stderr, "remark: %s: vectorized slice element loop (%u lanes)\n", s->f->name, 16 / bytes);
+  return true;
+}
 /* The value a case pattern matches, as the subject compares it. */
 static bool ssa_pattern_range(Ssa *s, const DynIrPattern *p, DynType type, bool any, uint64_t *first, uint64_t *last) {
   const DynIrProgram *ir = s->ir;
@@ -4198,6 +4278,7 @@ static void ssa_statement_value(Ssa *s, const DynIrStmt *st, unsigned depth) {
     if (patterns && ssa_slice_zero_fill(s, st)) return;
     if (patterns && ssa_byte_count(s, st)) return;
     if (patterns && ssa_vector(s, st)) return;
+    if (patterns && ssa_vector_slice(s, st, depth)) return;
     if (patterns && ssa_sum(s, st, depth)) return;
     if (patterns && ssa_axpy(s, st, depth)) return;
     if (patterns && ssa_copy_loop(s, st, depth)) return;
@@ -6796,7 +6877,7 @@ static void ssa_classify_regions(Ssa *s, const uint32_t *order, uint32_t n, uint
                                       ssa_access_size(v), &at, &inside);
         if (!memory || !inside) {
           state[r] |= REGION_ESCAPED;
-          if (((v->op == SO_BYTE_COUNT || v->op == SO_SUM || v->op == SO_AXPY) && address) ||
+          if (((v->op == SO_BYTE_COUNT || v->op == SO_SUM || v->op == SO_AXPY || v->op == SO_SVECTOR) && address) ||
               (v->op == SO_COPYN && source) ||
               (v->op == SO_SIMD && !address) ||
               v->op == SO_SIMD_CMP) state[r] |= REGION_READ;
@@ -10898,7 +10979,7 @@ static bool ssa_located(const SsaValue *v) {
 }
 static uint64_t ssa_clobbers(Ssa *s, const SsaValue *v) {
   if (v->op == SO_ASM) return s->asm_blocks[v->aux].clobbers;
-  if (s->ctx->a64 && v->op == SO_VLOOP) return A64_CALLER_SAVED;
+  if (s->ctx->a64 && (v->op == SO_VLOOP || v->op == SO_SVECTOR)) return A64_CALLER_SAVED;
   if ((s->ctx->a64 || s->ctx->rv64) && v->op != SO_CALL && v->op != SO_PANIC) return 0;
   switch (v->op) {
   case SO_VLOOP: return SSA_CALLER_SAVED;
@@ -10920,6 +11001,8 @@ static uint64_t ssa_clobbers(Ssa *s, const SsaValue *v) {
   case SO_AXPY:
   case SO_BYTE_COUNT: return UINT64_C(1) << X_RAX | UINT64_C(1) << X_RCX | UINT64_C(1) << X_RDX |
                             UINT64_C(1) << X_R10 | UINT64_C(1) << X_R11;
+  case SO_SVECTOR: return UINT64_C(1) << X_RAX | UINT64_C(1) << X_RCX | UINT64_C(1) << X_RDX |
+                          UINT64_C(1) << X_R8 | UINT64_C(1) << X_R9 | UINT64_C(1) << X_R10 | UINT64_C(1) << X_R11;
   case SO_COPYN: return UINT64_C(1) << X_RAX | UINT64_C(1) << X_RCX | UINT64_C(1) << X_RSI | UINT64_C(1) << X_RDI |
                         UINT64_C(1) << X_R11;
   case SO_SIMD: return UINT64_C(1) << X_RAX | UINT64_C(1) << X_RCX | UINT64_C(1) << X_RDX;
@@ -13374,6 +13457,74 @@ static void ssa_pad_nops(BackendContext *ctx, unsigned pad) {
     {0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00}, {0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00}};
   while (pad) { unsigned n = pad > 9 ? 9 : pad; code(ctx, nops[n - 1], n); pad -= n; }
 }
+static void ssa_svector_emit(SsaEmit *e, SsaValue *v) {
+  BackendContext *ctx = e->ctx;
+  int32_t frame = (int32_t)e->s->values[v->a].aux;
+  unsigned bytes = (unsigned)(v->aux & 0xf), lanes = 16 / bytes;
+  bool is_flt = (v->aux & 16) != 0, wide = bytes == 8;
+  unsigned one = SSA_XS1 - X_XMM0, two = SSA_XS2 - X_XMM0;
+  unsigned op = (unsigned)v->aux2;
+  x86_mem_op(ctx, -1, true, OP1(0x8b), X_R10, (SsaMemory){X_RBP, -1, 1, frame}, false);
+  x86_mem_op(ctx, -1, true, OP1(0x8b), X_R8,  (SsaMemory){X_RBP, -1, 1, frame + 8}, false);
+  x86_mem_op(ctx, -1, true, OP1(0x8b), X_R9,  (SsaMemory){X_RBP, -1, 1, frame + 16}, false);
+  x86_mem_op(ctx, -1, true, OP1(0x8b), X_RCX, (SsaMemory){X_RBP, -1, 1, frame + 24}, false);
+  /* Fall back to scalar loop if dst overlaps lhs or rhs within a 16-byte vector window. */
+  CODE(0x4c,0x89,0xd0, 0x4c,0x29,0xc0, 0x48,0x8d,0x50,0xff, 0x48,0x83,0xfa,0x0f); /* dst - lhs - 1 < 15 */
+  size_t overlap1 = isa_branch(ctx, CC_B);
+  CODE(0x4c,0x89,0xd0, 0x4c,0x29,0xc8, 0x48,0x8d,0x50,0xff, 0x48,0x83,0xfa,0x0f); /* dst - rhs - 1 < 15 */
+  size_t overlap2 = isa_branch(ctx, CC_B);
+  CODE(0x48,0x89,0xc8);                           /* mov rax, rcx */
+  CODE(0x48,0x83,0xe0); byte(ctx, 256 - lanes);   /* and rax, -lanes */
+  CODE(0x48,0xc1,0xe0); byte(ctx, wide ? 3 : 2);  /* shl rax, log2(bytes) */
+  CODE(0x48,0x85,0xc0);                           /* test rax, rax */
+  size_t tail = isa_branch(ctx, CC_E);
+  CODE(0x31,0xd2);                                /* xor edx, edx */
+  size_t loop = ctx->text.n;
+  x86_mem_op(ctx, 0xf3, false, OP2(0x0f, 0x6f), two, (SsaMemory){X_R8, X_RDX, 1, 0}, false);
+  x86_mem_op(ctx, 0xf3, false, OP2(0x0f, 0x6f), one, (SsaMemory){X_R9, X_RDX, 1, 0}, false);
+  if (is_flt) {
+    unsigned char fop = op == DYN_OP_ADD ? 0x58 : op == DYN_OP_SUB ? 0x5c : 0x59;
+    x86_reg_op(ctx, wide ? 0x66 : -1, false, OP2(0x0f, fop), two, one, false);
+  } else {
+    unsigned char iop = op == DYN_OP_ADD ? (wide ? 0xd4 : 0xfe) : op == DYN_OP_SUB ? (wide ? 0xfb : 0xfa)
+                      : op == DYN_OP_BIT_AND ? 0xdb : op == DYN_OP_BIT_OR ? 0xeb : 0xef;
+    x86_reg_op(ctx, 0x66, false, OP2(0x0f, iop), two, one, false);
+  }
+  x86_mem_op(ctx, 0xf3, false, OP2(0x0f, 0x7f), two, (SsaMemory){X_R10, X_RDX, 1, 0}, false);
+  CODE(0x48,0x83,0xc2,0x10);                      /* add rdx, 16 */
+  CODE(0x48,0x39,0xc2);                           /* cmp rdx, rax */
+  isa_patch(ctx, isa_branch(ctx, CC_B), loop);
+  x86_reg_op(ctx, -1, true, OP1(0x01), X_RAX, X_R10, false);
+  x86_reg_op(ctx, -1, true, OP1(0x01), X_RAX, X_R8, false);
+  x86_reg_op(ctx, -1, true, OP1(0x01), X_RAX, X_R9, false);
+  CODE(0x48,0x83,0xe1); byte(ctx, lanes - 1);     /* and rcx, lanes - 1 */
+  isa_patch(ctx, overlap1, ctx->text.n);
+  isa_patch(ctx, overlap2, ctx->text.n);
+  isa_patch(ctx, tail, ctx->text.n);
+  CODE(0x48,0x85,0xc9);                           /* test rcx, rcx */
+  size_t done = isa_branch(ctx, CC_E), scalar = ctx->text.n;
+  if (is_flt) {
+    int single = wide ? 0xf2 : 0xf3;
+    unsigned char fop = op == DYN_OP_ADD ? 0x58 : op == DYN_OP_SUB ? 0x5c : 0x59;
+    x86_mem_op(ctx, single, false, OP2(0x0f, 0x10), two, (SsaMemory){X_R8, -1, 1, 0}, false);
+    x86_mem_op(ctx, single, false, OP2(0x0f, 0x10), one, (SsaMemory){X_R9, -1, 1, 0}, false);
+    x86_reg_op(ctx, single, false, OP2(0x0f, fop), two, one, false);
+    x86_mem_op(ctx, single, false, OP2(0x0f, 0x11), two, (SsaMemory){X_R10, -1, 1, 0}, false);
+  } else {
+    x86_mem_op(ctx, -1, wide, OP1(0x8b), X_RAX, (SsaMemory){X_R8, -1, 1, 0}, false);
+    x86_mem_op(ctx, -1, wide, OP1(0x8b), X_RDX, (SsaMemory){X_R9, -1, 1, 0}, false);
+    unsigned char iop = op == DYN_OP_ADD ? 0x01 : op == DYN_OP_SUB ? 0x29
+                      : op == DYN_OP_BIT_AND ? 0x21 : op == DYN_OP_BIT_OR ? 0x09 : 0x31;
+    x86_reg_op(ctx, -1, wide, OP1(iop), X_RDX, X_RAX, false);
+    x86_mem_op(ctx, -1, wide, OP1(0x89), X_RAX, (SsaMemory){X_R10, -1, 1, 0}, false);
+  }
+  x86_reg_op(ctx, -1, true, OP1(0x83), 0, X_R10, false); byte(ctx, bytes);
+  x86_reg_op(ctx, -1, true, OP1(0x83), 0, X_R8, false);  byte(ctx, bytes);
+  x86_reg_op(ctx, -1, true, OP1(0x83), 0, X_R9, false);  byte(ctx, bytes);
+  CODE(0x48,0xff,0xc9);                           /* dec rcx */
+  isa_patch(ctx, isa_branch(ctx, CC_NE), scalar);
+  isa_patch(ctx, done, ctx->text.n);
+}
 static void ssa_axpy_emit(SsaEmit *e, SsaValue *v) {
   BackendContext *ctx = e->ctx;
   int32_t frame = (int32_t)e->s->values[v->a].aux;
@@ -14256,6 +14407,7 @@ static void ssa_emit_value(SsaEmit *e, SsaBlock *block, uint32_t *k) {
   case SO_ASM_OUT: return;
   case SO_BYTE_COUNT: ssa_byte_count_emit(e, v); return;
   case SO_SUM: ssa_sum_emit(e, v); return;
+  case SO_SVECTOR: ssa_svector_emit(e, v); return;
   case SO_COPYN: ssa_copy_bytes(e, v); return;
   case SO_AXPY: ssa_axpy_emit(e, v); return;
   case SO_VLOOP: ssa_vloop_emit(e, v); return;
@@ -16651,7 +16803,7 @@ static BackendContext *ssa_shard_new(const BackendContext *ctx) {
   shard->trace_names = NULL; shard->trace_names_size = shard->trace_names_capacity = 0;
   /* The driver's DWARF pointer stays so code is chosen the same way; only
      the driver writes through it (ssa_shard_dwarf records instead). */
-  shard->dwarf_types = NULL;
+  shard->dwarf_types = NULL; shard->dwarf_type_cap = shard->dwarf_type_count = 0;
   shard->ssa_prepared = NULL; shard->ssa_prepared_count = 0; shard->ssa_pipeline = NULL; shard->ssa_pool = NULL;
   shard->rv_anchor_count = shard->unwind_frame_count = shard->arm_epilogue_count = 0;
   for (unsigned r = 0; r < RUNTIME_COUNT; ++r) shard->runtime_index[r] = SHARD_RUNTIME_SYMBOL + r;

@@ -36,3 +36,15 @@ memset:
     bne a2, zero, .Lset
 .Lsetdone:
     ret
+.section .rodata
+.p2align 3
+.weak __dyn_tdata_start
+.weak __dyn_tdata_end
+.weak __dyn_tls_memsz
+.weak __dyn_tls_align
+__dyn_tdata_start:
+__dyn_tdata_end:
+__dyn_tls_memsz:
+    .zero 8
+__dyn_tls_align:
+    .zero 8

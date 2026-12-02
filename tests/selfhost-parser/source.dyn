@@ -40,6 +40,8 @@ const SrcQualifier: u16 = 1037
 const SrcReverse: u16 = 1038
 const SrcFail: u16 = 1040
 const SrcErrdefer: u16 = 1041
+const SrcAlign: u16 = 1042
+const SrcBitwidth: u16 = 1043
 
 fn src_end(p: *const Parser, id: u32, fallback: u32) u32 {
   if id == None { return fallback }
@@ -68,11 +70,29 @@ fn src_distinct(p: *Parser) bool {
 }
 
 fn src_packed(p: *Parser) bool {
-  return token_is(p, "packed") || token_is(p, "union")
+  return token_is(p, "packed") || (token_is(p, "union") && !src_next_is(p, ":") && !src_next_is(p, ":="))
 }
 
 fn src_nocopy(p: *Parser) bool {
-  return token_is(p, "nocopy") && (src_next_is(p, "struct") || src_next_is(p, "packed"))
+  return token_is(p, "nocopy") && (src_next_is(p, "struct") || src_next_is(p, "union") || src_next_is(p, "packed"))
+}
+
+fn src_align_start(p: *Parser) bool {
+  return token_is(p, "align") && src_next_is(p, "(")
+}
+
+fn src_align(p: *Parser) u32 {
+  start := p.token.start
+  first := None
+  last := None
+  expect(p, "align")
+  expect(p, "(")
+  p.bracket_depth += 1
+  chain(p, &first, &last, expression(p, 0))
+  p.bracket_depth -= 1
+  end := p.token.end
+  expect(p, ")")
+  return add_node(p, SrcAlign, start, end, first)
 }
 
 fn src_type_pattern(p: *Parser) bool {
@@ -426,7 +446,13 @@ fn src_case(p: *Parser) u32 {
       }
     }
     expect(p, "=>")
-    chain(p, &arm_first, &arm_last, src_block(p))
+    if token_is(p, "{") {
+      chain(p, &arm_first, &arm_last, src_block(p))
+    } else {
+      sbegin := p.token.start
+      single := src_statement(p)
+      chain(p, &arm_first, &arm_last, add_node(p, SrcBlock, sbegin, src_end(p, single, sbegin), single))
+    }
     flags: u16
     if wildcard {
       flags |= FlagWildcard
@@ -773,10 +799,6 @@ fn src_struct(p: *Parser) u32 {
   start := p.token.start
   first := None
   last := None
-  if token_is(p, "union") {
-    fail(p, start, "union types were removed; use #bitcast or a payload enum")
-    return None
-  }
   is_packed := false
   is_nocopy := false
   for {
@@ -788,7 +810,10 @@ fn src_struct(p: *Parser) u32 {
       break
     }
   }
-  expect(p, "struct")
+  is_union := take(p, "union")
+  if !is_union {
+    expect(p, "struct")
+  }
   chain(p, &first, &last, parse_name(p))
   src_type_parameters(p, &first, &last)
   expect(p, "{")
@@ -801,6 +826,11 @@ fn src_struct(p: *Parser) u32 {
       chain(p, &member_first, &member_last, parse_name(p))
     }
     chain(p, &member_first, &member_last, src_qualifier(p))
+    if take(p, ":") {
+      bw_start := p.token.start
+      bw_expr := expression(p, 0)
+      chain(p, &member_first, &member_last, add_node(p, SrcBitwidth, bw_start, src_end(p, bw_expr, bw_start), bw_expr))
+    }
     if take(p, "=") {
       chain(p, &member_first, &member_last, expression(p, 0))
     }
@@ -815,6 +845,9 @@ fn src_struct(p: *Parser) u32 {
   }
   if is_nocopy {
     flags |= FlagNocopy
+  }
+  if is_union {
+    flags |= FlagUnion
   }
   return mark(p, add_node(p, SrcStruct, start, end, first), flags)
 }
@@ -867,7 +900,7 @@ fn src_export(p: *Parser) bool {
 }
 
 fn src_declaration_keyword(p: *Parser) bool {
-  if src_distinct(p) || src_packed(p) || src_nocopy(p) || src_export(p) { return true }
+  if src_distinct(p) || src_packed(p) || src_nocopy(p) || src_align_start(p) || src_export(p) { return true }
   keywords: [8][]const u8 = ["fn", "pub", "const", "extern", "struct", "enum", "type", "use"]
   for keyword in keywords {
     if token_is(p, keyword) { return true }
@@ -952,9 +985,16 @@ fn src_declaration(p: *Parser) u32 {
   start := p.token.start
   child := None
   public := take(p, "pub")
+  align_node := None
+  if src_align_start(p) {
+    align_node = src_align(p)
+  }
+  align_allowed := false
   if token_is(p, "fn") {
+    align_allowed = true
     child = src_function(p, false, false)
   } else if src_export(p) {
+    align_allowed = true
     child = src_function(p, false, true)
   } else if token_is(p, "extern") {
     if src_next_is(p, "fn") {
@@ -972,10 +1012,12 @@ fn src_declaration(p: *Parser) u32 {
       child = add_node(p, SrcExternVariable, begin, src_end(p, last, begin), first)
     }
   } else if token_is(p, "struct") || src_packed(p) || src_nocopy(p) {
+    align_allowed = true
     child = src_struct(p)
   } else if token_is(p, "enum") {
     child = src_enum(p)
   } else if token_is(p, "const") {
+    align_allowed = true
     child = src_const(p)
   } else if token_is(p, "type") || src_distinct(p) {
     child = src_alias(p)
@@ -986,12 +1028,30 @@ fn src_declaration(p: *Parser) u32 {
   } else if !public && (token_is(p, "import") || token_is(p, "package")) &&
     (src_peek(p).kind == .Name || src_peek(p).kind == .Text) {
     fail(p, p.token.start, "Dyn imports a module with use, as in use \"std/console\"")
+  } else if token_is(p, "thread_local") && src_peek(p).kind == .Name {
+    tl_start := p.token.start
+    lex(p)
+    if token_is(p, "const") || token_is(p, "extern") || token_is(p, "fn") || token_is(p, "struct") ||
+      token_is(p, "enum") || token_is(p, "type") || token_is(p, "union") {
+      fail(p, tl_start, "thread_local applies only to mutable global variables")
+      return None
+    }
+    align_allowed = true
+    child = mark(p, src_variable(p), FlagThreadLocal)
   } else if p.token.kind == .Name && src_peek(p).kind == .End {
     // A dangling declaration name is the offending token, not the empty
     // position after its trailing newline. Editors need a visible range.
     fail(p, p.token.start, "incomplete or invalid syntax")
   } else {
+    align_allowed = true
     child = src_variable(p)
+  }
+  if align_node != None && !align_allowed && !p.tree.failed {
+    fail(p, p.tree.nodes[align_node].start, "align(N) applies only to structs, unions, functions, and globals")
+    return None
+  }
+  if align_node != None && child != None {
+    p.tree.nodes[child].next = align_node
   }
   flags: u16
   if public {

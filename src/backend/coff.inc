@@ -60,7 +60,7 @@ static bool coff_relocations(bool a64, const Elf64_Rela *items, size_t count, un
     if (!symbol_map && type == DYN_COFF_SYNTH_SECTION) {
       if (r->r_offset + 2 > size) return false;
       put16(bytes + r->r_offset, 0);
-      coff = a64 ? 7u : DYN_COFF_REL_AMD64_SECTION;
+      coff = a64 ? 13u : DYN_COFF_REL_AMD64_SECTION;
       put32(out + 10 * i, (uint32_t)r->r_offset); put32(out + 10 * i + 4, symbol); put16(out + 10 * i + 8, (uint16_t)coff);
       continue;
     }
@@ -182,7 +182,8 @@ static bool coff_build_codeview(BackendContext *ctx, const char *obj_path, const
   size_t rel_cap = 0;
   /* S_OBJNAME (0x1101) */
   {
-    const char *name = obj_path ? obj_path : "dyn.obj";
+    (void)obj_path;
+    const char *name = "dyn.obj";
     size_t nlen = strlen(name) + 1;
     size_t rec_len = 2 + 4 + nlen;
     size_t pad = (4 - ((2 + rec_len) & 3u)) & 3u;
@@ -252,7 +253,7 @@ static bool coff_build_codeview(BackendContext *ctx, const char *obj_path, const
   coff_cv_pad4(out);
 
   /* Subsection 2 & 3: DEBUG_S_STRINGTABLE (0xF3) + DEBUG_S_FILECHKSMS (0xF4) */
-  const char *src_path = (ctx->debug_source && ctx->debug_source->path) ? ctx->debug_source->path : (obj_path ? obj_path : "main.dyn");
+  const char *src_path = (ctx->debug_source && ctx->debug_source->path) ? ctx->debug_source->path : "main.dyn";
   size_t sp_len = strlen(src_path) + 1;
   put32(sub_hdr, 0xf3u);
   put32(sub_hdr + 4, (uint32_t)(1 + sp_len));

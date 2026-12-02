@@ -185,8 +185,8 @@ typedef struct {
   size_t table_capacity, table_count;
   LinkSection **commons;
   size_t common_count, common_capacity;
-  LinkSection got, tls_index;
-  uint8_t tls_index_data[16];
+  LinkSection got, tls_index, tls_info;
+  uint8_t tls_index_data[16], tls_info_data[16];
   bool has_tls;
   LinkSymbol **got_symbols;
   size_t got_count, got_capacity;
@@ -1411,6 +1411,12 @@ static bool assign_outputs(Linker *linker) {
   }
   for (size_t i = 0; i < linker->common_count; ++i)
     if (!add_to_output(linker, &linker->outputs[OUT_BSS], linker->commons[i])) return false;
+  if (linker->has_tls) {
+    linker->tls_info = (LinkSection){.name = ".rodata", .data = linker->tls_info_data,
+        .size = 16, .align = 8, .type = SHT_PROGBITS, .flags = SHF_ALLOC,
+        .live = true, .output = OUT_RODATA};
+    if (!add_to_output(linker, &linker->outputs[OUT_RODATA], &linker->tls_info)) return false;
+  }
   /* A bare-metal RISC-V image starts executing at its first byte (QEMU
      -bios none, a board's reset vector): the input section holding the
      entry symbol goes first. On Arm the vector table is first instead. */
@@ -1883,28 +1889,60 @@ static void define_linker_symbols(Linker *linker, Segment *segments, size_t segm
   uint64_t tls_start = 0, tls_memsz = 0, tls_align = 0;
   if (linker->has_tls) tls_layout(linker, &tls_start, &tls_memsz, &tls_align);
   const Segment *last = &segments[segment_count - 1];
-  struct { const char *name; uint64_t value; } defined[] = {
-    {"__ehdr_start", linker->base}, {"__executable_start", linker->base},
-    {"_DYNAMIC", linker->outputs[OUT_DYNAMIC].address},
-    {"__init_array_start", init->address}, {"__init_array_end", init->address + init->size},
-    {"__preinit_array_start", init->address}, {"__preinit_array_end", init->address},
-    {"__fini_array_start", fini->address}, {"__fini_array_end", fini->address + fini->size},
-    {"_etext", text->address + text->size}, {"etext", text->address + text->size},
-    {"__data_start", last->address}, {"__data_load", last->load_address},
-    {"__bss_start", bss->address}, {"_edata", last->address + last->file_size},
-    {"edata", last->address + last->file_size},
-    {"_end", linker->reserve_start ? linker->reserve_start : last->address + last->memory_size},
-    {"end", linker->reserve_start ? linker->reserve_start : last->address + last->memory_size},
-    {"__dyn_tdata_start", linker->has_tls ? tls_start : 0},
-    {"__dyn_tdata_end", linker->has_tls ? tls_start + tdata->size : 0},
-    {"__dyn_tls_memsz", linker->has_tls ? tls_memsz : 0},
-    {"__dyn_tls_align", linker->has_tls ? (tls_align < 16 ? 16 : tls_align) : 0},
+  struct { const char *name; uint64_t value; bool override_weak; } defined[] = {
+    {"__ehdr_start", linker->base, false}, {"__executable_start", linker->base, false},
+    {"_DYNAMIC", linker->outputs[OUT_DYNAMIC].address, false},
+    {"__init_array_start", init->address, false}, {"__init_array_end", init->address + init->size, false},
+    {"__preinit_array_start", init->address, false}, {"__preinit_array_end", init->address, false},
+    {"__fini_array_start", fini->address, false}, {"__fini_array_end", fini->address + fini->size, false},
+    {"_etext", text->address + text->size, false}, {"etext", text->address + text->size, false},
+    {"__data_start", last->address, false}, {"__data_load", last->load_address, false},
+    {"__bss_start", bss->address, false}, {"_edata", last->address + last->file_size, false},
+    {"edata", last->address + last->file_size, false},
+    {"_end", linker->reserve_start ? linker->reserve_start : last->address + last->memory_size, false},
+    {"end", linker->reserve_start ? linker->reserve_start : last->address + last->memory_size, false},
   };
   for (size_t i = 0; i < sizeof(defined) / sizeof(*defined); ++i) {
     LinkSymbol *symbol = symbol_find(linker, defined[i].name);
-    if (!symbol || symbol->defined) continue;
+    if (!symbol || (symbol->defined && !(defined[i].override_weak && symbol->binding == STB_WEAK))) continue;
     symbol->defined = symbol->absolute = true;
+    symbol->binding = STB_GLOBAL;
     symbol->value = defined[i].value;
+  }
+  if (linker->has_tls) {
+    uint64_t eff_align = tls_align < 16 ? 16 : tls_align;
+    write64(linker->tls_info_data, tls_memsz);
+    write64(linker->tls_info_data + 8, eff_align);
+    LinkSymbol *s_start = symbol_find(linker, "__dyn_tdata_start");
+    if (s_start && (!s_start->defined || s_start->binding == STB_WEAK)) {
+      s_start->defined = s_start->absolute = true;
+      s_start->section = NULL;
+      s_start->binding = STB_GLOBAL;
+      s_start->value = tls_start;
+    }
+    LinkSymbol *s_end = symbol_find(linker, "__dyn_tdata_end");
+    if (s_end && (!s_end->defined || s_end->binding == STB_WEAK)) {
+      s_end->defined = s_end->absolute = true;
+      s_end->section = NULL;
+      s_end->binding = STB_GLOBAL;
+      s_end->value = tls_start + tdata->size;
+    }
+    LinkSymbol *s_memsz = symbol_find(linker, "__dyn_tls_memsz");
+    if (s_memsz && (!s_memsz->defined || s_memsz->binding == STB_WEAK)) {
+      s_memsz->defined = true;
+      s_memsz->absolute = false;
+      s_memsz->section = &linker->tls_info;
+      s_memsz->binding = STB_GLOBAL;
+      s_memsz->value = 0;
+    }
+    LinkSymbol *s_align = symbol_find(linker, "__dyn_tls_align");
+    if (s_align && (!s_align->defined || s_align->binding == STB_WEAK)) {
+      s_align->defined = true;
+      s_align->absolute = false;
+      s_align->section = &linker->tls_info;
+      s_align->binding = STB_GLOBAL;
+      s_align->value = 8;
+    }
   }
 }
 
@@ -2427,10 +2465,17 @@ static bool build_symtab(Linker *linker, Bytes *symbols, Bytes *names, uint32_t 
         return false;
     }
   }
+  for (size_t i = 0; i < linker->table_capacity; ++i) {
+    LinkSymbol *symbol = linker->table[i];
+    if (symbol && symbol->visibility == STV_HIDDEN && listed(symbol) &&
+        (linker->bare || !symbol->absolute) && !symbol_entry(linker, symbols, names, symbol, false))
+      return false;
+  }
   *first_global = (uint32_t)(symbols->size / 24);
   for (size_t i = 0; i < linker->table_capacity; ++i) {
     LinkSymbol *symbol = linker->table[i];
-    if (symbol && listed(symbol) && (linker->bare || !symbol->absolute) && !symbol_entry(linker, symbols, names, symbol, true))
+    if (symbol && symbol->visibility != STV_HIDDEN && listed(symbol) &&
+        (linker->bare || !symbol->absolute) && !symbol_entry(linker, symbols, names, symbol, true))
       return false;
   }
   return true;

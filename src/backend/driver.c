@@ -28,8 +28,8 @@
 /* Functions and globals in one object. Relocations name shard placeholders
    from SHARD_RUNTIME_SYMBOL (0x3f000000) up, so symbols stay well below. */
 #define SYMBOL_LIMIT (1u << 28)
-#define MAX_SCRATCH (1u << 21) /* frame eightbytes: 16 MiB */
-#define MAX_AGGREGATE (1u << 24)
+#define MAX_SCRATCH (1u << 23) /* frame eightbytes: 64 MiB */
+#define MAX_AGGREGATE (1u << 26) /* 64 MiB aggregate bound */
 #define MAX_LAYOUT (UINT32_MAX - 15u) /* Sparse heap layouts; frame limits remain separate. */
 #define MAX_NODES (1u << 22)
 /* Recursion bound for expressions, statements and types; matches the syntax depth limit. */
@@ -224,7 +224,8 @@ typedef struct {
   uint8_t asm_kernel; /* AsmKernel: what an #asm system call writes */
   unsigned unwind_frame_count; /* see unwind_frames */
   unsigned arm_epilogue_count;
-  unsigned *dwarf_types; /* DynType -> DWARF type id + 1 for this object; 1 means unknown */
+  struct DwarfTypeEntry { DynType key; unsigned value; } *dwarf_types; /* open-addressed DynType -> DWARF id + 1 */
+  size_t dwarf_type_cap, dwarf_type_count;
   size_t message_offsets[GUARD_COUNT], message_lengths[GUARD_COUNT];
   uint32_t check_origin, message_origins[GUARD_COUNT], stub_origins[GUARD_COUNT];
   /* Debug builds name the failing statement, so its line keys messages and stubs. */
@@ -3991,10 +3992,54 @@ static bool global_initializer(BackendContext *ctx,const DynIrProgram *ir) {
   isa_return(ctx);
   return !ctx->stack_slots && !ctx->text.failed && !ctx->relocation_failed;
 }
+static unsigned dwarf_type_get(const BackendContext *ctx, DynType t) {
+  if (!ctx->dwarf_type_cap) return 0;
+  size_t mask = ctx->dwarf_type_cap - 1;
+  size_t i = ((size_t)t * 2654435761u) & mask;
+  for (;;) {
+    if (!ctx->dwarf_types[i].value) return 0;
+    if (ctx->dwarf_types[i].key == t) return ctx->dwarf_types[i].value;
+    i = (i + 1) & mask;
+  }
+}
+static void dwarf_type_set(BackendContext *ctx, DynType t, unsigned val) {
+  if (!val) return;
+  if ((ctx->dwarf_type_count + 1) * 2 > ctx->dwarf_type_cap) {
+    size_t ncap = ctx->dwarf_type_cap ? ctx->dwarf_type_cap * 2 : 1024;
+    struct DwarfTypeEntry *nt = calloc(ncap, sizeof(*nt));
+    if (!nt) return;
+    size_t nmask = ncap - 1;
+    for (size_t j = 0; j < ctx->dwarf_type_cap; ++j) {
+      if (!ctx->dwarf_types[j].value) continue;
+      size_t k = ((size_t)ctx->dwarf_types[j].key * 2654435761u) & nmask;
+      while (nt[k].value) k = (k + 1) & nmask;
+      nt[k] = ctx->dwarf_types[j];
+    }
+    free(ctx->dwarf_types);
+    ctx->dwarf_types = nt;
+    ctx->dwarf_type_cap = ncap;
+  }
+  size_t mask = ctx->dwarf_type_cap - 1;
+  size_t i = ((size_t)t * 2654435761u) & mask;
+  for (;;) {
+    if (!ctx->dwarf_types[i].value) {
+      ctx->dwarf_types[i].key = t;
+      ctx->dwarf_types[i].value = val;
+      ++ctx->dwarf_type_count;
+      return;
+    }
+    if (ctx->dwarf_types[i].key == t) {
+      ctx->dwarf_types[i].value = val;
+      return;
+    }
+    i = (i + 1) & mask;
+  }
+}
 /* Mirrors codegen.c debug_type. Unknown types yield zero and omit the variable. */
 static unsigned dwarf_type(BackendContext *ctx, const DynIrProgram *ir, DynType t, unsigned depth) {
   if (t >= DYN_TYPE_PARAM_BASE || depth > 64) return 0;
-  if (ctx->dwarf_types[t]) return ctx->dwarf_types[t] - 1;
+  unsigned cached = dwarf_type_get(ctx, t);
+  if (cached) return cached - 1;
   BackendDwarf *d = ctx->dwarf;
   unsigned id = 0;
   const char *name = dyn_type_name(t);
@@ -4005,7 +4050,7 @@ static unsigned dwarf_type(BackendContext *ctx, const DynIrProgram *ir, DynType 
   } else if (t == DYN_TYPE_RAWPTR || dyn_type_is_function(t)) {
     id = backend_dwarf_pointer_type(d, 0);
   } else if (dyn_type_is_pointer(t)) {
-    ctx->dwarf_types[t] = 1 + (id = backend_dwarf_pointer_type(d, 0));
+    dwarf_type_set(ctx, t, 1 + (id = backend_dwarf_pointer_type(d, 0)));
     unsigned target = dwarf_type(ctx, ir, ir->pointers[t - DYN_TYPE_POINTER_BASE].pointee, depth + 1);
     if (target) id = backend_dwarf_pointer_type(d, target);
   } else if (t == DYN_TYPE_ANY) {
@@ -4018,7 +4063,7 @@ static unsigned dwarf_type(BackendContext *ctx, const DynIrProgram *ir, DynType 
     DynType element = t == DYN_TYPE_STRING ? DYN_TYPE_U8 : ir->slices[t - DYN_TYPE_SLICE_BASE].element;
     id = backend_dwarf_struct_type(d, name, backend_pointer_bits / 4, 2);
     if (id) {
-      ctx->dwarf_types[t] = id + 1;
+      dwarf_type_set(ctx, t, id + 1);
       unsigned data = dwarf_type(ctx, ir, element, depth + 1);
       backend_dwarf_member(d, id, 0, "data", data ? backend_dwarf_pointer_type(d, data) : dwarf_type(ctx, ir, DYN_TYPE_RAWPTR, depth + 1), 0);
       backend_dwarf_member(d, id, 1, "len", dwarf_type(ctx, ir, DYN_TYPE_USIZE, depth + 1), backend_pointer_bits / 8);
@@ -4035,7 +4080,7 @@ static unsigned dwarf_type(BackendContext *ctx, const DynIrProgram *ir, DynType 
         d, dyn_symbol_readable(record->name, readable, sizeof(readable)) ? readable : record->name,
         record->size, record->field_count);
     if (id) {
-      ctx->dwarf_types[t] = id + 1;
+      dwarf_type_set(ctx, t, id + 1);
       for (uint32_t i = 0; i < record->field_count; ++i) {
         const DynIrField *field = &ir->fields[record->field_start + i];
         uint32_t offset;
@@ -4069,7 +4114,7 @@ static unsigned dwarf_type(BackendContext *ctx, const DynIrProgram *ir, DynType 
       }
     }
   }
-  ctx->dwarf_types[t] = id + 1;
+  dwarf_type_set(ctx, t, id + 1);
   return id;
 }
 static bool dwarf_variables(BackendContext *ctx, const DynIrProgram *ir, const DynIrFunction *f) {
@@ -5096,8 +5141,7 @@ static bool object_target_mode(const DynSource *source, const DynIrProgram *ir,
   ctx->winarm64 = target == TARGET_A64_COFF;
   ctx->win64 = target == TARGET_X64_COFF; ctx->darwin = target == TARGET_A64_MACHO || target == TARGET_X64_MACHO;
   ctx->asm_kernel = (uint8_t)asm_kernel_for(dyn_context_target(&source->context)->kernel);
-  if (debug_info && (!(ctx->dwarf=ctx->rv32?backend_dwarf_create_rv32():ctx->t32?backend_dwarf_create_t32():ctx->rv64?backend_dwarf_create_rv64():a64?backend_dwarf_create_a64():backend_dwarf_create()) ||
-                     !(ctx->dwarf_types=calloc(DYN_TYPE_PARAM_BASE, sizeof(*ctx->dwarf_types))))) {
+  if (debug_info && !(ctx->dwarf=ctx->rv32?backend_dwarf_create_rv32():ctx->t32?backend_dwarf_create_t32():ctx->rv64?backend_dwarf_create_rv64():a64?backend_dwarf_create_a64():backend_dwarf_create())) {
     backend_dwarf_free(ctx->dwarf); symbol_arrays_free(ctx); free(ctx); return false;
   }
   layout_cache_begin(ir);
