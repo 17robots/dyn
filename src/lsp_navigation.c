@@ -524,9 +524,21 @@ void lsp_selection_range(long id, const LspDocument *document,
   lsp_send(body);
 }
 
+static bool lsp_name_is_import_alias(const LspDocument *document, DynNode node,
+                                     const LspImport *imports, size_t import_count) {
+  uint32_t start = dyn_node_start(node), end = dyn_node_end(node);
+  size_t len = end - start;
+  for (size_t i = 0; i < import_count; ++i)
+    if (strlen(imports[i].alias) == len && !memcmp(imports[i].alias, document->text + start, len))
+      return true;
+  return false;
+}
+
 static void lsp_semantic_token_nodes(const LspDocument *document, char *body,
                                      size_t capacity, size_t *at, bool *comma,
                                      const uint32_t *constants, size_t constant_count) {
+  LspImport imports[128];
+  size_t import_count = lsp_imports(document, imports, 128);
   unsigned previous_line = 0, previous_column = 0;
   bool first = true;
   DynNode root = dyn_node_root(lsp_tree(document));
@@ -539,22 +551,67 @@ static void lsp_semantic_token_nodes(const LspDocument *document, char *body,
     unsigned type = 5, modifiers = 0;
     if (kind == SRC_VARIABLE && dyn_node_is(dyn_node_parent(parent), SRC_CONST))
       modifiers = 1;
-    if (kind == SRC_FN || kind == SRC_EXTERN_FN) {
+    if (kind == SRC_IMPORT || kind == SRC_USE) {
+      type = 0;
+    } else if (kind == SRC_FN || kind == SRC_EXTERN_FN) {
       if (dyn_node_field(parent, EXP_ROLE_NAME).id == node.id)
         type = 8;
-    } else if (kind == SRC_FN_PARAM || kind == SRC_VARIADIC_PARAM)
+    } else if (kind == SRC_FN_PARAM || kind == SRC_VARIADIC_PARAM) {
       type = 4;
-    else if (kind == SRC_STRUCT)
+    } else if (kind == SRC_STRUCT) {
       type = 2;
-    else if (kind == SRC_ENUM)
+    } else if (kind == SRC_ENUM) {
       type = 3;
-    else if (kind == SRC_STRUCT_MEMBER ||
-             (kind == EXP_FIELD && dyn_node_first(parent).id != node.id))
-      type = 6;
-    else if (kind == SRC_ENUM_MEMBER || kind == EXP_DOT_NAME)
-      type = 7;
-    else if (kind == EXP_FIELD_TYPE || kind == EXP_TYPE)
+    } else if (kind == SRC_ALIAS || kind == EXP_TYPE_PARAMETER) {
       type = 1;
+    } else if (kind == SRC_STRUCT_MEMBER ||
+               (kind == EXP_MEMBER && dyn_node_first(parent).id == node.id)) {
+      type = 6;
+    } else if (kind == SRC_ENUM_MEMBER || kind == EXP_DOT_NAME) {
+      type = 7;
+    } else if (kind == EXP_CALL && dyn_node_first(parent).id == node.id) {
+      type = 8;
+    } else if (kind == EXP_GENERIC_TYPE && dyn_node_first(parent).id == node.id) {
+      DynNode gp = dyn_node_parent(parent);
+      unsigned gkind = dyn_node_null(gp) ? 0 : dyn_node_kind(gp);
+      if (gkind == EXP_CALL && dyn_node_first(gp).id == parent.id)
+        type = 8;
+      else if (gkind == EXP_STRUCT)
+        type = 2;
+      else
+        type = 1;
+    } else if (kind == EXP_STRUCT) {
+      DynNode first_child = dyn_node_first(parent);
+      DynNode second_child = dyn_node_null(first_child) ? first_child : dyn_node_next(first_child);
+      if (first_child.id == node.id)
+        type = (!dyn_node_null(second_child) && dyn_node_is(second_child, EXP_NAME)) ? 0 : 2;
+      else if (!dyn_node_null(second_child) && second_child.id == node.id)
+        type = 2;
+    } else if (kind == EXP_FIELD) {
+      if (dyn_node_first(parent).id == node.id) {
+        if (lsp_name_is_import_alias(document, node, imports, import_count))
+          type = 0;
+      } else {
+        DynNode gp = dyn_node_parent(parent);
+        bool is_call = !dyn_node_null(gp) &&
+            ((dyn_node_is(gp, EXP_CALL) && dyn_node_first(gp).id == parent.id) ||
+             (dyn_node_is(gp, EXP_GENERIC_TYPE) && dyn_node_first(gp).id == parent.id &&
+              !dyn_node_null(dyn_node_parent(gp)) && dyn_node_is(dyn_node_parent(gp), EXP_CALL) &&
+              dyn_node_first(dyn_node_parent(gp)).id == gp.id));
+        type = is_call ? 8 : 6;
+      }
+    } else if (kind == EXP_FIELD_TYPE) {
+      DynNode first_child = dyn_node_first(parent);
+      DynNode second_child = dyn_node_null(first_child) ? first_child : dyn_node_next(first_child);
+      if (first_child.id == node.id && !dyn_node_null(second_child) &&
+          dyn_node_is(second_child, EXP_NAME) &&
+          lsp_name_is_import_alias(document, node, imports, import_count))
+        type = 0;
+      else
+        type = 1;
+    } else if (kind == EXP_TYPE) {
+      type = 1;
+    }
     uint32_t byte = dyn_node_start(node);
     size_t low = 0, high = constant_count;
     while (low < high) {
@@ -650,19 +707,31 @@ static uint32_t *lsp_const_offsets(LspSemantic *semantic, LspDocument *document,
 
 void lsp_semantic_tokens(long id, LspDocument *documents, size_t count,
                          LspDocument *document) {
-  size_t capacity = 1024u * 1024u, at = 0;
-  char *body = malloc(capacity);
-  if (!body)
-    return;
-  at = (size_t)lsp_bounded_printf(
-      body, capacity, "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":{\"data\":[",
-      id);
   LspSemantic semantic =
       lsp_semantic_project(documents, count, document, document->text);
+  DynWork *work = lsp_work_current();
+  if (work && work->status == DYN_WORK_CANCELLED) {
+    lsp_semantic_free(&semantic);
+    char response[128];
+    lsp_bounded_printf(response, sizeof(response),
+                       "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"error\":{\"code\":-32800,\"message\":\"request cancelled\"}}",
+                       id);
+    lsp_send(response);
+    return;
+  }
   if (!semantic.ok) {
     lsp_semantic_free(&semantic);
     semantic = lsp_semantic_build_related(documents, count, document);
   }
+  size_t capacity = 1024u * 1024u, at = 0;
+  char *body = malloc(capacity);
+  if (!body) {
+    lsp_semantic_free(&semantic);
+    return;
+  }
+  at = (size_t)lsp_bounded_printf(
+      body, capacity, "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":{\"data\":[",
+      id);
   size_t constant_count = 0;
   uint32_t *constants = lsp_const_offsets(&semantic, document, &constant_count);
   bool comma = false;

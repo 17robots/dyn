@@ -31,7 +31,9 @@ typedef struct {
   uint32_t *line_starts;
   uint32_t line_count;
   uint64_t parsed_revision; /* revision of text that syntax describes */
-  bool dirty, syntax_too_deep;
+  uint64_t published_syntax_revision;
+  int64_t version;
+  bool has_version, dirty, syntax_too_deep;
 } LspDocument;
 typedef struct {
   DynSource source;

@@ -762,27 +762,39 @@ bool lsp_publish_syntax(LspDocument *document) {
     return false;
   size_t length = strlen(document->text);
   ExpSnapshot *tree = document->syntax;
+  const ExpSnapshotTree *syntax = exp_snapshot_tree(tree);
+  uint32_t errors = !document->syntax_too_deep && syntax
+                        ? (syntax->error_count < DYN_SYNTAX_ERROR_LIMIT ? syntax->error_count : DYN_SYNTAX_ERROR_LIMIT)
+                        : 0;
+  /* Never flash an empty publishDiagnostics before semantic analysis finishes:
+     only send syntax diagnostics early when syntax errors actually exist. */
+  if (!document->syntax_too_deep && !errors)
+    return false;
+  if (document->published_syntax_revision == document->revision)
+    return true;
   char *uri = json_escape(document->uri, strlen(document->uri));
-  if (!uri) return false;
+  if (!uri) return true;
+  char version_field[64] = "";
+  if (document->has_version)
+    snprintf(version_field, sizeof(version_field), ",\"version\":%lld", (long long)document->version);
   if (document->syntax_too_deep) {
-    size_t capacity = strlen(uri) + 384;
+    size_t capacity = strlen(uri) + 448;
     char *body = malloc(capacity);
     if (body) {
-      snprintf(body, capacity, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"%s\",\"diagnostics\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}},\"severity\":1,\"message\":\"syntax nesting exceeds 1024 tree levels\"}]}}", uri);
+      snprintf(body, capacity, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"%s\"%s,\"diagnostics\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":0}},\"severity\":1,\"message\":\"syntax nesting exceeds 1024 tree levels\"}]}}", uri, version_field);
       lsp_send(body); free(body);
     }
+    document->published_syntax_revision = document->revision;
     free(uri);
     return true;
   }
   /* Every recovered error, with the parser's message for its token. */
-  const ExpSnapshotTree *syntax = exp_snapshot_tree(tree);
-  uint32_t errors = syntax->error_count < DYN_SYNTAX_ERROR_LIMIT ? syntax->error_count : DYN_SYNTAX_ERROR_LIMIT;
-  size_t capacity = strlen(uri) + 256 + (size_t)errors * 1024;
+  size_t capacity = strlen(uri) + 320 + (size_t)errors * 1024;
   char *body = malloc(capacity);
   if (body) {
     size_t at = (size_t)lsp_bounded_printf(body, capacity,
         "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\","
-        "\"params\":{\"uri\":\"%s\",\"diagnostics\":[", uri);
+        "\"params\":{\"uri\":\"%s\"%s,\"diagnostics\":[", uri, version_field);
     for (uint32_t i = 0; i < errors; ++i) {
       const ExpSyntaxError *error = &syntax->errors[i];
       char message[160];
@@ -809,6 +821,7 @@ bool lsp_publish_syntax(LspDocument *document) {
     lsp_bounded_printf(body + at, capacity - at, "]}}");
     lsp_send(body);
   }
+  document->published_syntax_revision = document->revision;
   free(body);
   free(uri);
   return syntax->error_count != 0;

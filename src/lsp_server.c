@@ -371,6 +371,12 @@ int dyn_lsp(const DynTarget *target) {
         document->analysis_cache = &analysis_cache;
         document->revision = ++revision;
         document->content_hash = dyn_analysis_text_hash(text, strlen(text));
+        const char *td = lsp_json_find(body, "\"textDocument\"");
+        size_t doc_version = 0;
+        if (td && lsp_json_size(lsp_json_member(td, "\"version\""), &doc_version)) {
+          document->version = (int64_t)doc_version;
+          document->has_version = true;
+        }
         /* Requests between a change and its diagnostics must not see the
            previous revision's syntax. */
         if (changing) { document->dirty = true; dirty = true; (void)lsp_document_parse(document); }
@@ -885,17 +891,25 @@ int dyn_lsp(const DynTarget *target) {
       free(next_method);
       if (more_changes) ++coalesced;
       else if (completion_waiting) {
-        /* Refresh syntax for context-sensitive completion, but defer the
-           expensive project-wide semantic diagnostics until after its reply. */
+        /* Refresh syntax for context-sensitive completion without wiping
+           existing diagnostics; semantic diagnostics flush right after. */
         for (size_t i = 0; i < document_count; ++i) if (documents[i].dirty) {
-          (void)lsp_publish_syntax(&documents[i]); documents[i].dirty = false;
+          (void)lsp_document_parse(&documents[i]);
         }
       }
       else {
-        for (size_t i = 0; i < document_count; ++i) if (documents[i].dirty) {
-          (void)lsp_publish_syntax(&documents[i]); documents[i].dirty = false;
+        bool any_clean = false;
+        for (size_t i = 0; i < document_count; ++i) {
+          if (documents[i].dirty) {
+            bool syntax_error = lsp_publish_syntax(&documents[i]);
+            documents[i].dirty = false;
+            if (!syntax_error) any_clean = true;
+          } else if (!documents[i].syntax_too_deep &&
+                     !(lsp_tree(&documents[i]) && lsp_tree(&documents[i])->error_count)) {
+            any_clean = true;
+          }
         }
-        lsp_publish_semantic(documents, document_count);
+        if (any_clean) lsp_publish_semantic(documents, document_count);
         dirty = false;
       }
     }

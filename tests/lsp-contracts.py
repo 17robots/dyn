@@ -920,6 +920,55 @@ class Contracts(unittest.TestCase):
             edit = actions[0]['edit']['changes'][path.as_uri()][0]
             self.assertEqual((edit['newText'], edit['range'], actions[0]['isPreferred']), (replacement, fix_range, certain))
 
+    def test_no_blank_diagnostic_flicker_and_version_echoed(self):
+        text = 'fn main() { x: i32 = "bad" _ = x }\n'
+        edited = 'fn main() { x: i32 = "still_bad" _ = x }\n'
+        path = self.file('main.dyn', text)
+        responses, stderr = run_lsp([
+            opened(path, text),
+            request('textDocument/didChange', {
+                'textDocument': {'uri': path.as_uri(), 'version': 2},
+                'contentChanges': [{'text': edited}],
+            }),
+        ])
+        self.assertEqual(stderr, '')
+        pubs = [r['params'] for r in responses
+                if r.get('method') == 'textDocument/publishDiagnostics' and r['params']['uri'] == path.as_uri()]
+        # One publish for didOpen (v1) and one for didChange (v2) — no blank [] flicker in between.
+        self.assertEqual(len(pubs), 2, pubs)
+        self.assertEqual([p.get('version') for p in pubs], [1, 2], pubs)
+        self.assertTrue(all(len(p['diagnostics']) > 0 for p in pubs), pubs)
+
+    def test_semantic_tokens_preserve_calls_structs_and_namespaces(self):
+        self.file('lib/lib.dyn', 'pub fn answer() i32 { return 42 }\n')
+        text = ('use lib "./lib"\nstruct Point { x: i32 }\n'
+                'fn helper() Point { return Point{ x: lib.answer() } }\n'
+                'fn main() { _ = helper() }\n')
+        path = self.file('main.dyn', text)
+        responses, stderr = run_lsp([
+            opened(path, text),
+            request('textDocument/semanticTokens/full', {'textDocument': {'uri': path.as_uri()}}, 2),
+        ])
+        self.assertEqual(stderr, '')
+        legend = next(r['result']['capabilities']['semanticTokensProvider']['legend']
+                      for r in responses if r.get('id') == 1)
+        types = legend['tokenTypes']
+        data = next(r['result']['data'] for r in responses if r.get('id') == 2)
+        lines = text.splitlines()
+        tokens = []
+        row = col = 0
+        for i in range(0, len(data), 5):
+            dl, dc, length, kind, mods = data[i:i + 5]
+            row += dl
+            col = dc if dl else col + dc
+            tokens.append((row, lines[row][col:col + length], types[kind]))
+        self.assertIn((0, 'lib', 'namespace'), tokens)
+        self.assertIn((2, 'Point', 'struct'), tokens)
+        self.assertIn((2, 'x', 'property'), tokens)
+        self.assertIn((2, 'lib', 'namespace'), tokens)
+        self.assertIn((2, 'answer', 'function'), tokens)
+        self.assertIn((3, 'helper', 'function'), tokens)
+
 
 if __name__ == '__main__':
     unittest.main()

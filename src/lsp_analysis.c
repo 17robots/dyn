@@ -607,6 +607,13 @@ void lsp_publish_semantic(LspDocument *documents, size_t count) {
           lsp_semantic_build_related(documents, count, &documents[group]);
     }
     LspDiagnostics *diagnostics = &semantic.diagnostics;
+    DynWork *work = lsp_work_current();
+    if (work && work->status != DYN_WORK_RUNNING) {
+      lsp_semantic_free(&semantic);
+      lsp_module_analyses_free(&modules);
+      free(root);
+      return;
+    }
     if (diagnostics->allocation_failed)
       lsp_send("{\"jsonrpc\":\"2.0\",\"method\":\"window/logMessage\",\"params\":{\"type\":1,\"message\":\"Diagnostic allocation failed; results are incomplete\"}}");
     for (size_t d = 0; d < count; ++d) {
@@ -621,17 +628,20 @@ void lsp_publish_semantic(LspDocument *documents, size_t count) {
         continue;
       }
       char *uri = json_escape(documents[d].uri, strlen(documents[d].uri));
-      char *body = uri ? malloc(strlen(uri) + 64 * 512 + 192) : NULL;
+      char *body = uri ? malloc(strlen(uri) + 64 * 512 + 256) : NULL;
       if (!body) {
         free(uri);
         continue;
       }
-      size_t capacity = strlen(uri) + 64 * 512 + 192;
+      char version_field[64] = "";
+      if (documents[d].has_version)
+        snprintf(version_field, sizeof(version_field), ",\"version\":%lld", (long long)documents[d].version);
+      size_t capacity = strlen(uri) + 64 * 512 + 256;
       size_t at = (size_t)lsp_bounded_printf(
           body, capacity,
           "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/"
-          "publishDiagnostics\",\"params\":{\"uri\":\"%s\",\"diagnostics\":[",
-          uri);
+          "publishDiagnostics\",\"params\":{\"uri\":\"%s\"%s,\"diagnostics\":[",
+          uri, version_field);
       bool comma = false;
       for (size_t i = 0; i < diagnostics->count && at + 4096 < capacity; ++i) {
         LspDiagnostic *item = &diagnostics->items[i];
