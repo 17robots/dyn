@@ -465,6 +465,61 @@ static void lsp_completion_module(LspDocument *documents, size_t count,
   }
 }
 
+typedef enum {
+  LSP_STR_NONE = 0,
+  LSP_STR_INSIDE,
+  LSP_STR_AFTER_CLOSE,
+} LspStringState;
+
+static LspStringState lsp_completion_string_state(const char *row,
+                                                  const char *cursor) {
+  bool in_string = false, in_char = false;
+  const char *last_close = NULL;
+  for (const char *p = row; p < cursor; ++p) {
+    if (in_string) {
+      if (*p == '\\' && p + 1 < cursor) {
+        ++p;
+      } else if (*p == '"') {
+        in_string = false;
+        last_close = p;
+      }
+    } else if (in_char) {
+      if (*p == '\\' && p + 1 < cursor) {
+        ++p;
+      } else if (*p == '\'') {
+        in_char = false;
+      }
+    } else if (*p == '/' && p + 1 < cursor && p[1] == '/') {
+      return LSP_STR_NONE;
+    } else if (*p == '"') {
+      in_string = true;
+    } else if (*p == '\'') {
+      in_char = true;
+    }
+  }
+  if (in_string)
+    return LSP_STR_INSIDE;
+  if (last_close && last_close + 1 == cursor)
+    return LSP_STR_AFTER_CLOSE;
+  return LSP_STR_NONE;
+}
+
+static const char *lsp_skip_ws_comments(const char *p, const char *cursor) {
+  for (;;) {
+    while (p < cursor && isspace((unsigned char)*p))
+      ++p;
+    if (cursor - p < 2 || p[0] != '/' || p[1] != '*')
+      break;
+    p += 2;
+    while (cursor - p >= 2 && !(p[0] == '*' && p[1] == '/'))
+      ++p;
+    if (cursor - p < 2)
+      return NULL;
+    p += 2;
+  }
+  return p;
+}
+
 static bool lsp_completion_import_prefix(const char *row, const char *cursor,
                                          char *out, size_t capacity) {
   const char *p = row;
@@ -475,19 +530,18 @@ static bool lsp_completion_import_prefix(const char *row, const char *cursor,
   p += 3;
   if (p < cursor && (isalnum((unsigned char)*p) || *p == '_'))
     return false;
-  for (;;) {
-    while (p < cursor && isspace((unsigned char)*p))
+  p = lsp_skip_ws_comments(p, cursor);
+  if (!p || p == cursor)
+    return false;
+  /* Optional import alias: use alias "path" */
+  if (isalpha((unsigned char)*p) || *p == '_') {
+    while (p < cursor && (isalnum((unsigned char)*p) || *p == '_'))
       ++p;
-    if (cursor - p < 2 || p[0] != '/' || p[1] != '*')
-      break;
-    p += 2;
-    while (cursor - p >= 2 && !(p[0] == '*' && p[1] == '/'))
-      ++p;
-    if (cursor - p < 2)
+    p = lsp_skip_ws_comments(p, cursor);
+    if (!p || p == cursor)
       return false;
-    p += 2;
   }
-  if (p == cursor || *p++ != '"')
+  if (*p++ != '"')
     return false;
   size_t length = (size_t)(cursor - p);
   if (length >= capacity || memchr(p, '"', length))
@@ -509,6 +563,7 @@ void lsp_completion(long id, LspDocument *documents, size_t count,
   char qualifier[128] = {0}, word_prefix[128] = {0};
   bool qualified = false;
   bool import_path = false;
+  LspStringState string_state = LSP_STR_NONE;
   char import_typed[1024] = {0};
   if (requested && requested->text) {
     const char *p = requested->text;
@@ -557,6 +612,7 @@ void lsp_completion(long id, LspDocument *documents, size_t count,
           p + (character > (size_t)(end - p) ? (size_t)(end - p) : character);
       import_path = lsp_completion_import_prefix(p, cursor, import_typed,
                                                  sizeof(import_typed));
+      string_state = lsp_completion_string_state(p, cursor);
     }
   }
   if (requested && requested->text) {
@@ -587,7 +643,11 @@ void lsp_completion(long id, LspDocument *documents, size_t count,
   if (import_path)
     lsp_completion_imports(requested, import_typed, body, capacity, &at,
                            &comma);
-  else if (qualified) {
+  else if (string_state == LSP_STR_INSIDE ||
+           string_state == LSP_STR_AFTER_CLOSE) {
+    /* Never spam keywords/snippets inside ordinary string literals or
+       immediately after typing a closing quote (e.g. `use "std/console"`). */
+  } else if (qualified) {
     LspImport imports[32];
     size_t n = lsp_imports(requested, imports, 32);
     bool imported = false;
@@ -731,6 +791,15 @@ static void lsp_completion_type_fields(LspSemantic *semantic, DynType type,
     if (p < semantic->ast.pointer_count)
       type = semantic->ast.pointers[p].pointee;
   }
+  if (dyn_type_is_array(type) || dyn_type_is_slice(type) ||
+      dyn_type_is_simd(type) || type == DYN_TYPE_STRING) {
+    *at += (size_t)lsp_bounded_printf(
+        body + *at, capacity - *at,
+        "%s{\"label\":\"len\",\"kind\":5,\"detail\":\"usize\"}",
+        *comma ? "," : "");
+    *comma = true;
+    return;
+  }
   if (!dyn_type_is_struct(type))
     return;
   uint32_t sid = type - DYN_TYPE_STRUCT_BASE;
@@ -751,6 +820,75 @@ static void lsp_completion_type_fields(LspSemantic *semantic, DynType type,
   }
 }
 
+static bool lsp_line_has_token(const char *from, const char *to,
+                               const char *needle) {
+  size_t n = strlen(needle);
+  if (!n || (size_t)(to - from) < n)
+    return false;
+  for (const char *p = from; p + n <= to; ++p)
+    if (!memcmp(p, needle, n))
+      return true;
+  return false;
+}
+
+/* Computes closing delimiters (and ` {}` for incomplete if/for/case headers)
+   needed so an in-progress line parses when a completion marker is spliced in. */
+static void lsp_completion_line_closers(const char *row, const char *start,
+                                        const char *end, const char *row_end,
+                                        char *out, size_t capacity) {
+  char stack[32];
+  size_t depth = 0;
+  bool in_str = false, in_chr = false;
+  const char *first = row;
+  while (first < start && isspace((unsigned char)*first))
+    ++first;
+  bool block_header =
+      ((size_t)(start - first) >= 3 && !memcmp(first, "if ", 3)) ||
+      ((size_t)(start - first) >= 4 && !memcmp(first, "for ", 4)) ||
+      ((size_t)(start - first) >= 5 && !memcmp(first, "case ", 5));
+  for (const char *p = row; p < start; ++p) {
+    if (in_str) {
+      if (*p == '\\' && p + 1 < start) ++p;
+      else if (*p == '"') in_str = false;
+      continue;
+    }
+    if (in_chr) {
+      if (*p == '\\' && p + 1 < start) ++p;
+      else if (*p == '\'') in_chr = false;
+      continue;
+    }
+    if (*p == '/' && p + 1 < start && p[1] == '/') break;
+    if (*p == '"') { in_str = true; continue; }
+    if (*p == '\'') { in_chr = true; continue; }
+    if (*p == '(' || *p == '[') {
+      if (depth < sizeof(stack)) stack[depth++] = *p == '(' ? ')' : ']';
+    } else if (*p == '{') {
+      const char *prev = p;
+      while (prev > row && isspace((unsigned char)prev[-1])) --prev;
+      bool looks_struct = !block_header && prev > row &&
+          (isalnum((unsigned char)prev[-1]) || prev[-1] == '_' || prev[-1] == '>');
+      if (looks_struct && depth < sizeof(stack))
+        stack[depth++] = '}';
+    } else if (*p == ')' || *p == ']' || *p == '}') {
+      if (depth && stack[depth - 1] == *p) --depth;
+    }
+  }
+  for (const char *p = end; p < row_end; ++p) {
+    if (*p == ')' || *p == ']' || *p == '}') {
+      if (depth && stack[depth - 1] == *p) --depth;
+    }
+  }
+  size_t at = 0;
+  while (depth && at + 1 < capacity)
+    out[at++] = stack[--depth];
+  if (block_header && !memchr(end, '{', (size_t)(row_end - end)) &&
+      at + 3 < capacity) {
+    memcpy(out + at, " {}", 3);
+    at += 3;
+  }
+  out[at] = 0;
+}
+
 static void lsp_completion_fields(LspDocument *documents, size_t count,
                                   const char *name, char *body, size_t capacity,
                                   size_t *at, bool *comma) {
@@ -767,6 +905,31 @@ static void lsp_completion_fields(LspDocument *documents, size_t count,
   }
   lsp_completion_type_fields(&semantic, type, body, capacity, at, comma);
   lsp_semantic_free(&semantic);
+}
+
+static bool lsp_completion_probe_fields(
+    LspDocument *documents, size_t count, LspDocument *requested,
+    const char *patched, const char *marker, size_t marker_len, char *body,
+    size_t capacity, size_t *at, bool *comma) {
+  bool found = false;
+  LspSemantic semantic =
+      lsp_semantic_project(documents, count, requested, patched);
+  if (semantic.ok)
+    for (size_t i = semantic.ast.expression_count; i > 0; --i) {
+      DynAstExpr *e = &semantic.ast.expressions[i - 1];
+      size_t n = e->span.end_byte - e->span.start_byte;
+      if (e->kind == DYN_EXPR_FIELD && n == marker_len &&
+          !memcmp(semantic.source.text + e->span.start_byte, marker, n) &&
+          e->left < semantic.ast.expression_count) {
+        lsp_completion_type_fields(&semantic,
+                                   semantic.ast.expressions[e->left].type, body,
+                                   capacity, at, comma);
+        found = true;
+        break;
+      }
+    }
+  lsp_semantic_free(&semantic);
+  return found;
 }
 
 static void lsp_completion_expression_fields(
@@ -809,29 +972,6 @@ static void lsp_completion_expression_fields(
       ((size_t)(cursor - first) >= 3 && !memcmp(first, "if ", 3)) ||
       ((size_t)(cursor - first) >= 4 && !memcmp(first, "for ", 4)) ||
       ((size_t)(cursor - first) >= 5 && !memcmp(first, "case ", 5));
-  if (contextual && !memchr(cursor, '{', (size_t)(row_end - cursor))) {
-    const char *expression = first;
-    while (expression < start && !isspace((unsigned char)*expression))
-      ++expression;
-    while (expression < start && isspace((unsigned char)*expression))
-      ++expression;
-    size_t prefix = (size_t)(first - requested->text),
-           value = (size_t)(start - expression), suffix = strlen(row_end);
-    char *repaired =
-        malloc(prefix + 4 + value + sizeof(marker) - 1 + suffix + 1);
-    if (!repaired) {
-      free(patched);
-      return;
-    }
-    memcpy(repaired, requested->text, prefix);
-    memcpy(repaired + prefix, "_ = ", 4);
-    memcpy(repaired + prefix + 4, expression, value);
-    memcpy(repaired + prefix + 4 + value, marker, sizeof(marker) - 1);
-    memcpy(repaired + prefix + 4 + value + sizeof(marker) - 1, row_end,
-           suffix + 1);
-    free(patched);
-    patched = repaired;
-  }
   const char *chain = start - 1;
   while (chain > row && (isalnum((unsigned char)chain[-1]) ||
                          chain[-1] == '_' || chain[-1] == '.'))
@@ -860,23 +1000,29 @@ static void lsp_completion_expression_fields(
     free(patched);
     patched = wrapped;
   }
-  LspSemantic semantic =
-      lsp_semantic_project(documents, count, requested, patched);
+  bool found = lsp_completion_probe_fields(documents, count, requested, patched,
+                                           marker, sizeof(marker) - 1, body,
+                                           capacity, at, comma);
   free(patched);
-  if (semantic.ok)
-    for (size_t i = semantic.ast.expression_count; i > 0; --i) {
-      DynAstExpr *e = &semantic.ast.expressions[i - 1];
-      size_t n = e->span.end_byte - e->span.start_byte;
-      if (e->kind == DYN_EXPR_FIELD && n == sizeof(marker) - 1 &&
-          !memcmp(semantic.source.text + e->span.start_byte, marker, n) &&
-          e->left < semantic.ast.expression_count) {
-        lsp_completion_type_fields(&semantic,
-                                   semantic.ast.expressions[e->left].type, body,
-                                   capacity, at, comma);
-        break;
+  if (!found) {
+    char closers[64];
+    lsp_completion_line_closers(row, start, end, row_end, closers,
+                                sizeof(closers));
+    if (closers[0]) {
+      size_t clen = strlen(closers);
+      char *repaired = malloc(before + sizeof(marker) - 1 + clen + after + 1);
+      if (repaired) {
+        memcpy(repaired, requested->text, before);
+        memcpy(repaired + before, marker, sizeof(marker) - 1);
+        memcpy(repaired + before + sizeof(marker) - 1, closers, clen);
+        memcpy(repaired + before + sizeof(marker) - 1 + clen, end, after + 1);
+        (void)lsp_completion_probe_fields(documents, count, requested, repaired,
+                                          marker, sizeof(marker) - 1, body,
+                                          capacity, at, comma);
+        free(repaired);
       }
     }
-  lsp_semantic_free(&semantic);
+  }
 }
 
 static void lsp_completion_locals(LspDocument *documents, size_t count,
@@ -1166,6 +1312,41 @@ static void lsp_completion_enum_variants(LspDocument *documents, size_t count,
   lsp_semantic_free(&semantic);
 }
 
+static bool lsp_completion_probe_shorthand(
+    LspDocument *documents, size_t count, LspDocument *requested, size_t before,
+    const char *end, size_t after, const char *marker, size_t marker_len,
+    const char *suffix, char *body, size_t capacity, size_t *at, bool *comma) {
+  size_t slen = strlen(suffix);
+  char *patched = malloc(before + marker_len + slen + after + 1);
+  if (!patched)
+    return false;
+  memcpy(patched, requested->text, before);
+  memcpy(patched + before, marker, marker_len);
+  memcpy(patched + before + marker_len, suffix, slen);
+  memcpy(patched + before + marker_len + slen, end, after + 1);
+  LspSemantic semantic =
+      lsp_semantic_project(documents, count, requested, patched);
+  free(patched);
+  bool found = false;
+  if (semantic.ok)
+    for (size_t i = 0; i < semantic.ast.expression_count && !found; ++i) {
+      DynAstExpr *e = &semantic.ast.expressions[i];
+      size_t n = e->span.end_byte - e->span.start_byte;
+      if (e->kind != DYN_EXPR_ENUM || e->type != DYN_TYPE_ERROR ||
+          n != marker_len ||
+          memcmp(semantic.source.text + e->span.start_byte, marker, n) ||
+          !dyn_type_is_enum((DynType)e->integer) ||
+          e->integer - DYN_TYPE_ENUM_BASE >= semantic.ast.enum_count)
+        continue;
+      lsp_completion_enum_items(&semantic,
+                                (uint32_t)(e->integer - DYN_TYPE_ENUM_BASE), "",
+                                body, capacity, at, comma);
+      found = true;
+    }
+  lsp_semantic_free(&semantic);
+  return found;
+}
+
 /* `.` with nothing before it is the .Variant shorthand. The checker resolves
    the enum from context (fail, case arms, ==, assignments, arguments, returns),
    so the dot is completed by checking a probe variant in its place and reading
@@ -1204,33 +1385,25 @@ static bool lsp_completion_shorthand_enum(LspDocument *documents, size_t count,
   while (end < row_end && (isalnum((unsigned char)*end) || *end == '_'))
     ++end;
   size_t before = (size_t)(start - requested->text), after = strlen(end);
-  char *patched = malloc(before + sizeof(marker) - 1 + after + 1);
-  if (!patched)
-    return false;
-  memcpy(patched, requested->text, before);
-  memcpy(patched + before, marker, sizeof(marker) - 1);
-  memcpy(patched + before + sizeof(marker) - 1, end, after + 1);
-  LspSemantic semantic =
-      lsp_semantic_project(documents, count, requested, patched);
-  free(patched);
-  bool found = false;
-  if (semantic.ok)
-    for (size_t i = 0; i < semantic.ast.expression_count && !found; ++i) {
-      DynAstExpr *e = &semantic.ast.expressions[i];
-      size_t n = e->span.end_byte - e->span.start_byte;
-      if (e->kind != DYN_EXPR_ENUM || e->type != DYN_TYPE_ERROR ||
-          n != sizeof(marker) - 1 ||
-          memcmp(semantic.source.text + e->span.start_byte, marker, n) ||
-          !dyn_type_is_enum((DynType)e->integer) ||
-          e->integer - DYN_TYPE_ENUM_BASE >= semantic.ast.enum_count)
-        continue;
-      lsp_completion_enum_items(&semantic,
-                                (uint32_t)(e->integer - DYN_TYPE_ENUM_BASE), "",
-                                body, capacity, at, comma);
-      found = true;
-    }
-  lsp_semantic_free(&semantic);
-  return found;
+  if (lsp_completion_probe_shorthand(documents, count, requested, before, end,
+                                     after, marker, sizeof(marker) - 1, "",
+                                     body, capacity, at, comma))
+    return true;
+  char closers[64];
+  lsp_completion_line_closers(row, start, end, row_end, closers,
+                              sizeof(closers));
+  if (closers[0] &&
+      lsp_completion_probe_shorthand(documents, count, requested, before, end,
+                                     after, marker, sizeof(marker) - 1, closers,
+                                     body, capacity, at, comma))
+    return true;
+  /* Incomplete case arm: `  .` or `  .A, .` before typing `=>`. */
+  if (!lsp_line_has_token(end, row_end, "=>") &&
+      lsp_completion_probe_shorthand(documents, count, requested, before, end,
+                                     after, marker, sizeof(marker) - 1,
+                                     " => {}", body, capacity, at, comma))
+    return true;
+  return false;
 }
 
 static void lsp_completion_expected_enum(LspDocument *documents, size_t count,

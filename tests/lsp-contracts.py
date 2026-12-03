@@ -969,6 +969,88 @@ class Contracts(unittest.TestCase):
         self.assertIn((2, 'answer', 'function'), tokens)
         self.assertIn((3, 'helper', 'function'), tokens)
 
+    def test_closing_quote_returns_no_completions_and_aliased_import_completes(self):
+        text = 'use "std/console"\nuse arch "core/arch/\nfn main() { s := "hi" _ = s }\n'
+        path = self.file('main.dyn', text)
+        responses, stderr = run_lsp([
+            opened(path, text),
+            # Right after closing quote of `use "std/console"`
+            request('textDocument/completion', {
+                'textDocument': {'uri': path.as_uri()},
+                'position': {'line': 0, 'character': 17},
+            }, 2),
+            # Inside aliased import `use arch "core/arch/`
+            request('textDocument/completion', {
+                'textDocument': {'uri': path.as_uri()},
+                'position': {'line': 1, 'character': 20},
+            }, 3),
+            # Right after closing quote of normal string `"hi"`
+            request('textDocument/completion', {
+                'textDocument': {'uri': path.as_uri()},
+                'position': {'line': 2, 'character': 21},
+            }, 4),
+            # Inside normal string `"hi"`
+            request('textDocument/completion', {
+                'textDocument': {'uri': path.as_uri()},
+                'position': {'line': 2, 'character': 19},
+            }, 5),
+        ])
+        self.assertEqual(stderr, '')
+        after_import = next(r['result'] for r in responses if r.get('id') == 2)
+        aliased = [item['label'] for item in next(r['result'] for r in responses if r.get('id') == 3)]
+        after_str = next(r['result'] for r in responses if r.get('id') == 4)
+        inside_str = next(r['result'] for r in responses if r.get('id') == 5)
+        self.assertEqual(after_import, [], after_import)
+        self.assertIn('riscv64', aliased)
+        self.assertEqual(after_str, [], after_str)
+        self.assertEqual(inside_str, [], inside_str)
+
+    def test_len_completion_on_slices_arrays_strings_and_incomplete_lines(self):
+        text = (
+            'fn inspect(s: str, buf: []u8, arr: [4]u8, v: f32x4) {\n'
+            '  a := s.\n'
+            '  b := buf.\n'
+            '  c := arr.\n'
+            '  d := v.\n'
+            '  if s.\n'
+            '  for i in 0..arr.\n'
+            '}\n'
+        )
+        path = self.file('main.dyn', text)
+        positions = [(1, 9), (2, 11), (3, 11), (4, 9), (5, 7), (6, 18)]
+        reqs = [opened(path, text)]
+        for idx, (ln, ch) in enumerate(positions, start=2):
+            reqs.append(request('textDocument/completion', {
+                'textDocument': {'uri': path.as_uri()},
+                'position': {'line': ln, 'character': ch},
+            }, idx))
+        responses, stderr = run_lsp(reqs)
+        self.assertEqual(stderr, '')
+        for idx, pos in enumerate(positions, start=2):
+            labels = [item['label'] for item in next(r['result'] for r in responses if r.get('id') == idx)]
+            self.assertIn('len', labels, (pos, labels))
+
+    def test_shorthand_enum_completion_in_incomplete_contexts(self):
+        cases = [
+            ('incomplete case arm', 'enum Mode { Fast, Safe }\nfn f(m: Mode) {\n  case m {\n    .\n  }\n}\n', 3, 5),
+            ('incomplete if eq', 'enum Mode { Fast, Safe }\nfn f(m: Mode) {\n  if m == .\n}\n', 2, 11),
+            ('unclosed call', 'enum Mode { Fast, Safe }\nfn use_mode(m: Mode) { _ = m }\nfn f() {\n  use_mode(.\n}\n', 3, 12),
+            ('unclosed struct literal', 'enum Mode { Fast, Safe }\nstruct Opt { mode: Mode }\nfn f() {\n  _ = Opt{ mode: .\n}\n', 3, 18),
+        ]
+        for label, text, ln, ch in cases:
+            path = self.file('main.dyn', text)
+            responses, stderr = run_lsp([
+                opened(path, text),
+                request('textDocument/completion', {
+                    'textDocument': {'uri': path.as_uri()},
+                    'position': {'line': ln, 'character': ch},
+                }, 2),
+            ])
+            self.assertEqual(stderr, '')
+            labels = [item['label'] for item in next(r['result'] for r in responses if r.get('id') == 2)]
+            self.assertIn('Fast', labels, (label, labels))
+            self.assertIn('Safe', labels, (label, labels))
+
 
 if __name__ == '__main__':
     unittest.main()
