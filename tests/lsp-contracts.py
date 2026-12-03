@@ -1033,6 +1033,9 @@ class Contracts(unittest.TestCase):
     def test_shorthand_enum_completion_in_incomplete_contexts(self):
         cases = [
             ('incomplete case arm', 'enum Mode { Fast, Safe }\nfn f(m: Mode) {\n  case m {\n    .\n  }\n}\n', 3, 5),
+            ('unclosed case block', 'enum Mode { Fast, Safe }\nfn f(m: Mode) {\n  case m {\n    .\n}\n', 3, 5),
+            ('unclosed case 2nd arm', 'enum Mode { Fast, Safe }\nfn f(m: Mode) i32 {\n  case m {\n    .Fast => return 1\n    .\n}\n', 4, 5),
+            ('case arm with empty arrow', 'enum Mode { Fast, Safe }\nfn f(m: Mode) {\n  case m {\n    . =>\n  }\n}\n', 3, 5),
             ('incomplete if eq', 'enum Mode { Fast, Safe }\nfn f(m: Mode) {\n  if m == .\n}\n', 2, 11),
             ('unclosed call', 'enum Mode { Fast, Safe }\nfn use_mode(m: Mode) { _ = m }\nfn f() {\n  use_mode(.\n}\n', 3, 12),
             ('unclosed struct literal', 'enum Mode { Fast, Safe }\nstruct Opt { mode: Mode }\nfn f() {\n  _ = Opt{ mode: .\n}\n', 3, 18),

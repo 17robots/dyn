@@ -1397,12 +1397,29 @@ static bool lsp_completion_shorthand_enum(LspDocument *documents, size_t count,
                                      after, marker, sizeof(marker) - 1, closers,
                                      body, capacity, at, comma))
     return true;
-  /* Incomplete case arm: `  .` or `  .A, .` before typing `=>`. */
-  if (!lsp_line_has_token(end, row_end, "=>") &&
-      lsp_completion_probe_shorthand(documents, count, requested, before, end,
-                                     after, marker, sizeof(marker) - 1,
-                                     " => {}", body, capacity, at, comma))
-    return true;
+  /* Incomplete case arm: `  .`, `  .A, .`, `  . =>`, or unclosed `case` block. */
+  if (!lsp_line_has_token(end, row_end, "=>")) {
+    if (lsp_completion_probe_shorthand(documents, count, requested, before, end,
+                                       after, marker, sizeof(marker) - 1,
+                                       " => {}", body, capacity, at, comma))
+      return true;
+    if (lsp_completion_probe_shorthand(documents, count, requested, before, end,
+                                       after, marker, sizeof(marker) - 1,
+                                       " => {}\n}", body, capacity, at, comma))
+      return true;
+  } else {
+    size_t row_after = strlen(row_end);
+    if (lsp_completion_probe_shorthand(documents, count, requested, before,
+                                       row_end, row_after, marker,
+                                       sizeof(marker) - 1, " => {}", body,
+                                       capacity, at, comma))
+      return true;
+    if (lsp_completion_probe_shorthand(documents, count, requested, before,
+                                       row_end, row_after, marker,
+                                       sizeof(marker) - 1, " => {}\n}", body,
+                                       capacity, at, comma))
+      return true;
+  }
   return false;
 }
 
