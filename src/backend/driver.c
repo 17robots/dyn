@@ -832,7 +832,7 @@ static void guard(BackendContext *ctx, const DynIrFunction *f, Cond success, uns
       ctx->message_bytes[check] != ctx->check_byte) {
     ctx->message_origins[check] = ctx->check_origin;
     ctx->message_bytes[check] = ctx->check_byte;
-    /* dyn_check_failed builds "runtime check failed (KIND) in NAME" from the
+    /* dyn_check_failed builds "WHAT FAILED (KIND) in NAME" from the
        name and kind << 24 | name length, so each name is stored once. */
     const DynIrFunction *origin = ctx->check_origin && ctx->check_origin <= ctx->active_ir->function_count
         ? &ctx->active_ir->functions[ctx->check_origin - 1] : f;

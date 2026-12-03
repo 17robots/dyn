@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-signed-index-') as temporary:
                            check=True, timeout=120)
             result = subprocess.run([*runner, str(program)], input='', capture_output=True, text=True, timeout=30)
             assert result.returncode == 101 and result.stdout == 'ok\n', (target, result)
-            assert 'runtime check failed (index.ok) in pick' in result.stderr, result.stderr
+            assert 'index out of bounds (index.ok) in pick' in result.stderr, result.stderr
             ran.append(target)
     if shutil.which('node'):
         program = work / 'test.wasm'

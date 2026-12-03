@@ -374,7 +374,7 @@ SECTIONS
                 if shutil.which('qemu-system-riscv64'):
                     result = run('timeout', '20', *QEMU['riscv64-none'], image)
                     out = result.stdout.replace('\r', '')
-                    want = 'entry 5 42\n' + ('runtime check failed (index.ok) in main' if panic else '')
+                    want = 'entry 5 42\n' + ('index out of bounds (index.ok) in main' if panic else '')
                     expect(out.startswith(want) and result.returncode == (7 if panic else 0),
                            f'bare {panic} {mode}: {result.returncode} {out!r}')
                     expect(not panic or out.endswith('(kernel panic hook)\n'), f'panic hook: {out!r}')

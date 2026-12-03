@@ -1535,8 +1535,9 @@ raise AssertionError('overflow returned normally')
                       'div_leaf' if name in ('call_after','call_short','call_branch','loop_call_div','indirect_panic') else name)
             # Debug builds also name the source line: "... in f at main.dyn:12".
             first = results[0].splitlines()[0]
-            assert first == f'runtime check failed ({diagnostic}) in {origin}' or \
-                first.startswith(f'runtime check failed ({diagnostic}) in {origin} at '), (mode,name,origin,results[0])
+            # The message is plain words, then the check id: "division by zero (divide.ok) in f".
+            assert re.fullmatch(rf".+ \({re.escape(diagnostic)}\) in {re.escape(origin)}( at .*)?", first), \
+                (mode,name,origin,results[0])
             panic_count += 1
     rejected = {
         'unreachable-aggregate': 'pub fn fail(a:u64) u64 { if false { x:[8388609]u64\n_=x }\nreturn a }',

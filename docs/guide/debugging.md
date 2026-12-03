@@ -71,11 +71,13 @@ way. An instance of a generic function appends each type argument: a plain type 
 use their link symbol. Names never depend on where the project or the SDK is on disk, so two
 checkouts build identical objects.
 
-A failed runtime check names the function, file and line, and a failed index check also the index
-and the length it had to be below:
+A failed runtime check says what failed in plain words, with the check's name in parentheses
+(`nil pointer dereference (pointer.nonnull.ok)`, `division by zero (divide.ok)`), then the
+function, file and line; a failed index check also gives the index and the length it had to be
+below:
 
 ```text
-runtime check failed (index.ok) in get at src/main.dyn:6: index 9, length 4
+index out of bounds (index.ok) in get at src/main.dyn:6: index 9, length 4
 ```
 
 Native FFI libraries remain visible through their own debug information. Debugger expression

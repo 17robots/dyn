@@ -71,7 +71,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-phi-ranges-') as directory:
         ran = run(output)
         # The second wide probe passes the table end: index 1024 must still fail.
         assert ran.returncode != 0 and ran.stdout == '6 7\n', (mode, tree, ran)
-        assert 'runtime check failed (index.ok) in wide' in ran.stderr, (mode, tree, ran.stderr)
+        assert 'index out of bounds (index.ok) in wide' in ran.stderr, (mode, tree, ran.stderr)
         # Debug builds name the values.
         assert mode != '--debug' or 'index 1024, length 1024' in ran.stderr, ran.stderr
         if mode != '--release' or tree != '0':

@@ -43,14 +43,24 @@ static uint64_t check_number(unsigned char *out, uint64_t at, uint64_t value) {
 }
 /* Debug builds set bit 23 for an index check and pass the index and limit. */
 void dyn_check_failed(const unsigned char *name, uint64_t packed, uint64_t index, uint64_t limit) {
-  static const char *const kinds[] = {"overflow.ok", "divide.ok", "division.overflow.ok", "shift.count.ok",
-    "function.nonnull.ok", "pointer.nonnull.ok", "pointer.aligned.ok", "index.ok", "slice.order.ok",
-    "slice.bounds.ok", "enum.cast.ok", "enum.tag.ok"};
+  /* What failed in plain words, then the check's name for searching. */
+  static const char *const kinds[] = {
+    "integer overflow (overflow.ok)",
+    "division by zero (divide.ok)",
+    "division overflow: the minimum integer divided by -1 (division.overflow.ok)",
+    "shift count not below the bit width (shift.count.ok)",
+    "call through a nil function pointer (function.nonnull.ok)",
+    "nil pointer dereference (pointer.nonnull.ok)",
+    "misaligned pointer dereference (pointer.aligned.ok)",
+    "index out of bounds (index.ok)",
+    "slice start after its end (slice.order.ok)",
+    "slice end out of bounds (slice.bounds.ok)",
+    "value is not a variant of the enum (enum.cast.ok)",
+    "invalid enum tag (enum.tag.ok)"};
   static unsigned char message[1024];
   uint64_t kind = packed >> 24, length = packed & 0x7fffff;
-  uint64_t used = check_append(message, 0, "runtime check failed (");
-  used = check_append(message, used, kind < 12 ? kinds[kind] : "unknown");
-  used = check_append(message, used, ") in ");
+  uint64_t used = check_append(message, 0, kind < 12 ? kinds[kind] : "runtime check failed");
+  used = check_append(message, used, " in ");
   for (uint64_t i = 0; i < length && i < 800; ++i) message[used++] = name[i];
   if (packed & 0x800000) {
     used = check_append(message, used, ": index ");

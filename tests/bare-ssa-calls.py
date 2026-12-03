@@ -228,7 +228,7 @@ def main():
             cases = [
                 ('success', src, (0, b'CALLS OK\n', b'')),
                 ('null', src.replace('cb=cwide', 'cb=cwide\n_=invoke(nil,1)'),
-                 (101, b'runtime check failed (function.nonnull.ok) in invoke\n', b'')),
+                 (101, b'call through a nil function pointer (function.nonnull.ok) in invoke\n', b'')),
                 ('overflow', src.replace('cb=cwide', 'cb=cwide\n_=checkedcall(0x6789abcde543210f)'),
                  (0, b'CALLS OK\n', b'')),  # integer overflow wraps
             ]

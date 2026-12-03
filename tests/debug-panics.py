@@ -53,13 +53,13 @@ with tempfile.TemporaryDirectory(prefix='dyn-debug-panics-') as directory:
         result = subprocess.run([str(output)], capture_output=True, text=True, timeout=30)
         assert result.returncode == 101, result
         lines = result.stderr.splitlines()
-        assert lines[0] == f'runtime check failed (index.ok) in get at {main}:6: index 9, length 4', (tree, lines)
+        assert lines[0] == f'index out of bounds (index.ok) in get at {main}:6: index 9, length 4', (tree, lines)
         assert lines[1:5] == ['stack trace:', f'  at get ({main}:6)', f'  at middle ({main}:11)',
                               f'  at main ({main}:25)'], (tree, lines)
         # A pending defer does not run on a failed check, and the report
         # still carries the values.
         result = subprocess.run([str(output), 'x'], capture_output=True, text=True, timeout=30)
-        expected = f'runtime check failed (index.ok) in cleaned at {main}:16: index 6, length 4'
+        expected = f'index out of bounds (index.ok) in cleaned at {main}:16: index 6, length 4'
         assert result.stdout == '' and result.stderr.splitlines()[0] == expected, (tree, result)
         assert result.stderr.splitlines()[1:4] == ['stack trace:', f'  at cleaned ({main}:16)',
                                                    f'  at main ({main}:23)'], (tree, result)

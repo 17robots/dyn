@@ -295,7 +295,7 @@ fn arrays() {
   // middle sees the doubled values: a slice shares the array's storage.
   console.println("len {} sum {} middle {} index {}", primes.len, sum(primes[..]), sum(middle),
     index_of(primes[..], 14))
-  // Indexing is bounds-checked: primes[9] panics with index.ok.
+  // Indexing is bounds-checked: primes[9] panics with "index out of bounds".
 }
 
 // ---------------------------------------------------------------- Memory ---
