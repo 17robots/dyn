@@ -2014,14 +2014,94 @@ static DynExprId reflection_members(DynAstProgram *a, const DynSource *s,
   return slice;
 }
 
-/* dyn vet, like Go's vet for printf: a call that passes a string literal
-   with braces as the last fixed argument, right before a ...any pack, is
-   taken as a format template and its {} count is checked against the
-   values. Only vet looks; the compiler treats every function the same, and
-   a mismatch prints {?} or {+value} at run time. */
-static void vet_format_template(const DynAstProgram *a, const DynAstFn *callee, DynExprId call, const DynSource *s) {
-  if (!s->context.vet || !callee->param_count || callee->variadic_type == DYN_TYPE_ERROR) return;
-  DynAstSlice *pack = slice_info((DynAstProgram *)a, callee->variadic_type);
+/* Format templates, by shape: a call that passes a string literal as the
+   last fixed argument, right before a ...any pack, passes a template, and
+   dyn check rejects a spec fmt.template_piece does not know, a lone brace, a
+   hole count that differs from the values, and a spec the value's type
+   cannot take. The rules here match fmt.template_piece; a template made at
+   run time prints its mismatch instead. No function is known by name. */
+typedef enum { SPEC_TEXT, SPEC_HOLE, SPEC_HEX, SPEC_BAD, SPEC_STRAY } SpecKind;
+typedef struct {
+  SpecKind kind;
+  size_t end;
+  bool precision, zero;
+} SpecPiece;
+static bool spec_byte(unsigned char c) {
+  return c > ' ' && c != '{' && c != '}' && c != '"' && c < 127;
+}
+static bool spec_digit(unsigned char c) { return c >= '0' && c <= '9'; }
+/* The spec between the braces of {spec}, as fmt's spec_piece reads it. */
+static SpecKind spec_kind(const unsigned char *spec, size_t n, SpecPiece *piece) {
+  if (n == 0) return SPEC_HOLE;
+  if (n == 1 && (spec[0] == 'x' || spec[0] == 'X')) return SPEC_HEX;
+  if (spec[0] != ':') return SPEC_BAD;
+  size_t i = 1;
+  bool align = false;
+  if (i < n && (spec[i] == '<' || spec[i] == '>')) { align = true; ++i; }
+  if (i < n && spec[i] == '0' && !align) { piece->zero = true; ++i; }
+  unsigned width = 0, width_digits = 0;
+  while (i < n && spec_digit(spec[i])) {
+    width = width * 10 + (unsigned)(spec[i] - '0');
+    if (++width_digits > 5 || width > 65535) return SPEC_BAD;
+    ++i;
+  }
+  if ((align || piece->zero) && width == 0) return SPEC_BAD;
+  if (width_digits && !width) return SPEC_BAD;
+  if (i < n && spec[i] == '.') {
+    ++i;
+    unsigned precision = 0, precision_digits = 0;
+    while (i < n && spec_digit(spec[i])) {
+      precision = precision * 10 + (unsigned)(spec[i] - '0');
+      if (++precision_digits > 2 || precision > 15) return SPEC_BAD;
+      ++i;
+    }
+    if (!precision_digits) return SPEC_BAD;
+    piece->precision = true;
+  }
+  SpecKind kind = SPEC_HOLE;
+  if (i < n && (spec[i] == 'x' || spec[i] == 'X') && !piece->precision && width) { kind = SPEC_HEX; ++i; }
+  if (i != n || (!width && !piece->precision)) return SPEC_BAD;
+  return kind;
+}
+static SpecPiece spec_piece_at(const unsigned char *t, size_t n, size_t at) {
+  SpecPiece piece = {SPEC_TEXT, at, false, false};
+  while (piece.end < n && t[piece.end] != '{' && t[piece.end] != '}') ++piece.end;
+  if (piece.end > at) return piece;
+  unsigned char c = t[at];
+  if (at + 1 < n && t[at + 1] == c) { piece.end = at + 2; return piece; }
+  size_t close = at + 1;
+  if (c == '{')
+    while (close < n && close - at <= 33 && spec_byte(t[close])) ++close;
+  if (c != '{' || close >= n || close - at > 33 || t[close] != '}') {
+    piece.kind = SPEC_STRAY;
+    piece.end = at + 1;
+    return piece;
+  }
+  piece.kind = spec_kind(t + at + 1, close - at - 1, &piece);
+  piece.end = close + 1;
+  return piece;
+}
+/* The bytes of a template's text in the source, when the literal is
+   written as is, with no escape: diagnostics then point at the spec. */
+static DynSpan template_text_span(const DynAstString *text, DynSpan literal, size_t from, size_t to, const DynSource *s) {
+  size_t start = literal.start_byte;
+  if (literal.end_byte - start != text->length + 2 || s->text[start] != '"' ||
+      memcmp(s->text + start + 1, text->data, text->length) != 0)
+    return literal;
+  DynSpan span = literal;
+  span.start_byte = (uint32_t)(start + 1 + from);
+  span.end_byte = (uint32_t)(start + 1 + to);
+  return span;
+}
+static void error_spec_note(DynSpan span, const DynSource *s, unsigned *errors, const char *message, const char *note) {
+  unsigned before = *errors;
+  error_span(span, s, errors, message);
+  if (*errors > before && !sema_work && !sema_report.assert_failed) note_span(span, s, note);
+}
+static void check_format_template(Sema *sema, DynAstProgram *a, const DynAstFn *callee, DynExprId call,
+                                  const DynSource *s, unsigned *errors) {
+  if (!callee->param_count || callee->variadic_type == DYN_TYPE_ERROR) return;
+  DynAstSlice *pack = slice_info(a, callee->variadic_type);
   if (!pack || pack->element != DYN_TYPE_ANY) return;
   uint32_t item_count = a->expressions[call].item_count;
   if (item_count < callee->param_count) return;
@@ -2030,54 +2110,57 @@ static void vet_format_template(const DynAstProgram *a, const DynAstFn *callee, 
     template = a->expressions[template].left;
   if (template == DYN_NO_EXPR || a->expressions[template].kind != DYN_EXPR_STRING) return;
   const DynAstString *text = &a->strings[a->expressions[template].integer];
-  uint32_t holes = 0;
-  bool braces = false;
-  for (size_t i = 0; i < text->length; ++i) {
-    unsigned char c = text->data[i];
-    if (c != '{' && c != '}') continue;
-    braces = true;
-    unsigned char next = i + 1 < text->length ? text->data[i + 1] : 0;
-    if (c == '{' && next == '}') {
-      ++holes;
-    } else if (c == '{' && (next == 'x' || next == 'X') && i + 2 < text->length && text->data[i + 2] == '}') {
-      ++holes;
-      ++i;
-    } else if (c == '{' && next == ':') {
-      size_t j = i + 2;
-      bool valid = false;
-      if (j < text->length && (text->data[j] == '<' || text->data[j] == '>')) ++j;
-      else if (j < text->length && text->data[j] == '0') ++j;
-      while (j < text->length && text->data[j] >= '0' && text->data[j] <= '9') { valid = true; ++j; }
-      if (j < text->length && text->data[j] == '.') {
-        ++j;
-        bool has_prec = false;
-        while (j < text->length && text->data[j] >= '0' && text->data[j] <= '9') { has_prec = true; ++j; }
-        if (!has_prec) valid = false;
-        else valid = true;
+  DynSpan literal = a->expressions[template].span;
+  const unsigned char *t = (const unsigned char *)text->data;
+  uint32_t values = item_count - callee->param_count, holes = 0;
+  bool wrong = false;
+  char message[256];
+  for (size_t at = 0; at < text->length;) {
+    SpecPiece piece = spec_piece_at(t, text->length, at);
+    DynSpan span = template_text_span(text, literal, at, piece.end, s);
+    int length = (int)(piece.end - at);
+    if (piece.kind == SPEC_STRAY) {
+      wrong = true;
+      snprintf(message, sizeof(message), "lone '%c' in format template; write %s for a brace",
+               t[at], t[at] == '{' ? "{{" : "}}");
+      error_span(span, s, errors, message);
+    } else if (piece.kind == SPEC_BAD) {
+      wrong = true;
+      snprintf(message, sizeof(message), "unknown format spec '%.*s'", length, (const char *)t + at);
+      error_spec_note(span, s, errors, message,
+                      "specs: {} {x} {X} {:N} {:<N} {:>N} {:0N} {:.P} {:N.P} {:08x}; {{ and }} write a brace");
+    } else if (piece.kind == SPEC_HOLE || piece.kind == SPEC_HEX) {
+      if (holes < values) {
+        DynExprId value = a->items[a->expressions[call].item_start + callee->param_count + holes].expression;
+        while (value != DYN_NO_EXPR && a->expressions[value].kind == DYN_EXPR_CONVERT &&
+               a->expressions[value].left != DYN_NO_EXPR)
+          value = a->expressions[value].left;
+        DynType type = value == DYN_NO_EXPR ? DYN_TYPE_ANY : a->expressions[value].type;
+        bool is_integer = type >= DYN_TYPE_I8 && type <= DYN_TYPE_USIZE;
+        bool is_float = type == DYN_TYPE_F32 || type == DYN_TYPE_F64;
+        const char *needs = NULL;
+        if (type == DYN_TYPE_ANY || type == DYN_TYPE_ERROR) needs = NULL;
+        else if (piece.kind == SPEC_HEX && !is_integer) needs = "an integer";
+        else if (piece.precision && !is_float) needs = "an f32 or f64";
+        else if (piece.zero && !is_integer && !is_float) needs = "a number";
+        if (needs) {
+          char found[128];
+          display_type_name(a, type, s, found, sizeof(found));
+          snprintf(message, sizeof(message), "format spec '%.*s' needs %s, but the value is %s", length,
+                   (const char *)t + at, needs, found);
+          error_span(a->expressions[value].span, s, errors, message);
+        }
       }
-      if (j < text->length && (text->data[j] == 'x' || text->data[j] == 'X')) { valid = true; ++j; }
-      if (valid && j < text->length && text->data[j] == '}') {
-        ++holes;
-        i = j;
-        continue;
-      }
-      sema_vet_note(s, a->expressions[template].span, false,
-                    "format template: invalid specifier; use {}, {x}, {X}, or {:08x}/{:04}/{:8}/{:<8}/{:>8}/{:.2}; write {{ for a literal brace");
-      return;
-    } else if (next != c) {
-      sema_vet_note(s, a->expressions[template].span, false,
-                    c == '{' ? "format template: use {}, {x}, {X}, or {:spec}; write {{ for a literal brace"
-                             : "format template: write }} for a literal brace");
-      return;
+      ++holes;
     }
-    ++i;
+    at = piece.end;
   }
-  uint32_t arguments = item_count - callee->param_count;
-  if (!braces || holes == arguments) return;
-  char message[160];
-  snprintf(message, sizeof(message), "format template has %u {} but the call passes %u value%s",
-           (unsigned)holes, (unsigned)arguments, arguments == 1 ? "" : "s");
-  sema_vet_note(s, a->expressions[call].span, false, message);
+  if (wrong || holes == values) return;
+  snprintf(message, sizeof(message), "format template has %u hole%s but the call passes %u value%s",
+           (unsigned)holes, holes == 1 ? "" : "s", (unsigned)values, values == 1 ? "" : "s");
+  error_spec_note(a->expressions[call].span, s, errors, message,
+                  "each {} or {:spec} takes the next value; {{ and }} write a brace");
+  (void)sema;
 }
 static DynType check_expr(Sema *, DynAstProgram *, DynExprId, const DynSource *,
                           unsigned *, DynType);
@@ -2586,7 +2669,7 @@ static DynType check_generic_call(Sema *sema, DynAstProgram *a, DynExprId id,
   a->expressions[id].left = DYN_NO_EXPR;
   a->expressions[id].integer = function;
   if (a->functions[function].variadic && !a->functions[function].foreign)
-    vet_format_template(a, &a->functions[function], id, s);
+    check_format_template(sema, a, &a->functions[function], id, s, errors);
   return a->expressions[id].type = a->functions[function].return_type;
 }
 /* Literal-only constant expressions: 64, -1, 1 << 12, LIMIT * 2. */
@@ -3692,7 +3775,7 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
           }
         }
       if (callee->variadic && !callee->foreign)
-        vet_format_template(a, callee, id, s);
+        check_format_template(sema, a, callee, id, s, errors);
       return a->expressions[id].type = return_type;
     }
   }

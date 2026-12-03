@@ -629,11 +629,13 @@ is for floats and does not combine with hexadecimal, and a hexadecimal spec afte
 width (`{x}` is the plain form). Width counts bytes and applies to every value with a text form.
 The default alignment follows Rust and Python: numbers right, text and everything else left.
 
-`dyn vet`, like Go's vet, checks calls that pass a literal with braces right before the values:
-a lone brace or a `{}` count that differs from the number of values is reported. A template that
-does not match prints anyway: a missing value prints `{?}`, an extra one prints at the end as
-`{+value}`, a bad spec such as `{:<x10}` prints as written in place of its value, and a value
-with no text form, such as a pointer, prints `{?}`.
+A string literal passed right before a `...any` pack is a template, whatever the function:
+`dyn check`, `build` and `run` reject a spec not in the table, a lone brace, a hole count that
+differs from the number of values, and a spec the value cannot take (`{:.2}` on text, `{x}` on a
+float, `{:08}` on a bool). The check looks at the call's shape only; no function is known by
+name. A template made at run time is not checked: a missing value prints `{?}`, an extra one
+prints at the end as `{+value}`, a bad spec such as `{:<x10}` prints as written in place of its
+value, and a value with no text form, such as a pointer, prints `{?}`.
 
 A struct or enum value prints its contents, read at run time through its `TypeInfo`:
 `io.println("{}", unit)` prints `Unit{name: ada, at: Vec2{x: 1.5, y: 2}, op: Sub}`. A plain enum

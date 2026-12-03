@@ -90,7 +90,8 @@ fn main() i32 {
   pads to N columns (numbers right, text left), `{:<N}`/`{:>N}` left/right,
   `{:0N}` zero-padded number, `{:.P}` float decimals, `{:N.P}` both,
   `{:08x}` hex with width, `{{`/`}}` a brace. Structs and enums print their
-  fields and variants.
+  fields and variants. `dyn check` rejects a literal template whose specs or
+  value count are wrong.
 - `defer` runs at block exit. A panic ends the program; it is for bugs.
   `panic.assert(condition, "message")` (`core/panic`) checks one at run time,
   in every build; `#assert` checks constants at compile time.

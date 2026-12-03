@@ -119,3 +119,11 @@ ordinary Dyn code: the compiler never treats code differently by its name or pat
     braceless single-statement `case` arms (`pattern => stmt`).
   - Format templates support `{X}` uppercase hex and width/zero-pad/precision
     specifiers (`{:8}`, `{:04}`, `{:08x}`, `{:08X}`, `{:.2}`).
+- 2026-12-03: format templates are checked when they compile. A string literal
+  right before a `...any` pack is a template by shape; `dyn check` rejects an
+  unknown spec, a lone brace, a hole count that differs from the values, and a
+  spec the value's type cannot take (precision on text is an error, not a
+  truncation). `{:<N}` and `{:>N}` align any value; by default numbers go
+  right and everything else left, as in Rust and Python. Enums with a payload
+  print `Variant(payload)` and an error union the member it holds, through
+  `TypeInfo`; `element_id` of an enum is its tag type.

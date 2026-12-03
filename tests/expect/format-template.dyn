@@ -1,12 +1,21 @@
-// Templates are ordinary arguments: the compiler checks nothing in them
-// (dyn vet does), and a mismatch prints {?} or {+value} at run time.
+// A string literal right before a ...any pack is a format template, by
+// shape: dyn check rejects a bad spec, a lone brace, a hole count that
+// differs from the values, and a spec the value cannot take. A template made
+// at run time is not checked; a mismatch prints {?} or {+value}.
 use "std/console"
 
 fn main() {
-  console.println("{} and {}", 1)
-  console.println("{}", 1, 2)
-  console.println("{:x}", 255)
-  console.println("{{}} {}", 3)
+  console.println("{} and {}", 1) // error: format template has 2 holes but the call passes 1 value
+  console.println("{}", 1, 2) // error: format template has 1 hole but the call passes 2 values
+  console.println("x =", 1) // error: format template has 0 holes but the call passes 1 value
+  console.println("[{:<x10}] {}", 1, 2) // error: unknown format spec '{:<x10}'
+  console.println("{name} {0} {:x} {:^5} {:.} {:.16}", 1, 2, 3, 4, 5, 6) // error: '{name}' // error: '{0}' // error: '{:x}' // error: '{:^5}' // error: '{:.}' // error: '{:.16}'
+  console.println("a { b") // error: lone '{' in format template; write {{ for a brace
+  console.println("a } b") // error: lone '}' in format template; write }} for a brace
+  console.println("{:.2}", "text") // error: format spec '{:.2}' needs an f32 or f64, but the value is []const u8
+  console.println("{x}", 2.5) // error: format spec '{x}' needs an integer, but the value is f64
+  console.println("{:08}", true) // error: format spec '{:08}' needs a number, but the value is bool
+  console.println("{{}} {} {x} {X} {:8} {:<8} {:>8} {:08} {:.2} {:8.3} {:<10.2} {:08x} {:<4X}", 1, 2, 3, "a", "b", 4, 5, 1.5, 2.5, 3.5, 6, 7)
   text := "{}"
   console.println(text, 1, 2)
 }
