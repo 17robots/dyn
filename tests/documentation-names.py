@@ -9,6 +9,8 @@ checks:
 
 - a module path (`heap/mem`, `"std/fs"`, `heap/container/{array,map}`) names
   an SDK module or a directory of modules;
+- in a table row that starts with module paths, a short name after one
+  (`heap/compress/deflate`, `gzip`) names a sibling module;
 - `alias.member` and `path.member`, where alias is an SDK module's last path
   segment (or a `use` alias in the same block), name a pub declaration of
   that module (`member*` matches a prefix).
@@ -160,5 +162,21 @@ for document in documents():
                        for path in candidates):
                 failures.append(f'{relative}:{line(match.start())}: {alias}.{member} is not in '
                                 f'{" or ".join(candidates)}')
+    # Table rows: `heap/compress/deflate`, `gzip` names heap/compress/gzip.
+    for number, row in enumerate(text.splitlines(), 1):
+        cell = row.split('|')[1] if row.startswith('| `') else ''
+        names = re.findall(r'`([^`]+)`', cell)
+        full = r'(?:core|heap|std|vendor)/[a-z0-9_/]+'
+        if not names or not re.fullmatch(full, names[0]):
+            continue
+        parent = names[0].rsplit('/', 1)[0]
+        for name in names[1:]:
+            if re.fullmatch(full, name):
+                parent = name.rsplit('/', 1)[0]
+            elif re.fullmatch(r'[a-z0-9_/]+', name):
+                paths += 1
+                sibling = f'{parent}/{name}'
+                if sibling not in MODULES and sibling not in GROUPS:
+                    failures.append(f'{relative}:{number}: `{name}` after `{parent}/...` is no SDK module {sibling}')
 assert not failures, '\n'.join(failures)
 print(f'PASS {checked} module.member references and {paths} module paths in the documentation exist')

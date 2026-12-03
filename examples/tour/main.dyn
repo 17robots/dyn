@@ -500,7 +500,8 @@ fn layout() {
 
 // ------------------------------------------------------------------ main ---
 // console.println prints to stdout and returns nothing. io.println_to(writer, ...)
-// returns the result, and a discarded result is written _ = so it shows.
+// can fail (!io.IoErr), so it takes try or catch. A value result you do not
+// need is discarded with _ = so it shows.
 fn main() {
   panic.set_handler(crash_report)
   console.println("{} {}", Greeting, add(ScreenWidth, 1))

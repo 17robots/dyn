@@ -166,7 +166,7 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `heap/encoding/hex`, `base32`, `base64` | Codecs into caller buffers that validate before writing |
 | `core/encoding/binary` | Fixed-width endian and unsigned LEB128 encoding |
 | `core/semver` | Semantic Versioning 2.0 values |
-| `heap/compress/deflate`, `gzip`, `zstd` | DEFLATE encode (zlib-level sizes) and decode, gzip members, zstd compress and decompress |
+| `heap/compress/deflate`, `gzip` | DEFLATE encode (zlib-level sizes) and decode, gzip members; zstd compress and decompress is the `vendor/zstd` facade over libzstd |
 | `core/archive/tar`, `heap/archive/zip` | TAR (ustar, PAX, GNU) and ZIP reading |
 | `core/image` | The decoded `Image` every codec returns, strided pixel views and RGBA color |
 | `heap/image/png`, `qoi` | PNG and QOI encode and decode, with caller RGBA storage |
@@ -274,10 +274,10 @@ loop simply does not run.
 | `std/db/redis`, `std/db/postgres` | Pure-Dyn RESP2/RESP3 Redis client and PostgreSQL v3.0 wire-protocol client (simple/extended query, SCRAM-SHA-256, TLS, pooling) |
 | `std/browser`, `browser/websocket`, `browser/webgl`, `browser/audio` | Browser DOM, dynamic listener tables, timers, fetch, canvas, WebSocket, WebGL2, and WebAudio bindings for `wasm32-browser` |
 | `core/crypto/sha256`, `sha512`, `blake2b`, `hmac`, `kdf`, `password` | SHA-256 and SHA-512, BLAKE2b, HMAC-SHA-256 with prepared keys, HKDF, PBKDF2 and Argon2id |
-| `heap/crypto/aead`, `chacha20` | AES-256-GCM and ChaCha20-Poly1305 into an arena, chosen by `aead.Cipher`; the ChaCha20 stream cipher |
+| `heap/crypto/aead`, `core/crypto/chacha20` | AES-256-GCM and ChaCha20-Poly1305 into an arena, chosen by `aead.Cipher`; the ChaCha20 stream cipher |
 | `core/crypto/aesgcm`, `chacha20poly1305`, `poly1305` | Native caller-storage AEAD and one-time authentication |
 | `core/crypto/x25519`, `ed25519`, `p256` | Native X25519, Ed25519 and deterministic ECDSA P-256 |
-| `core/crypto/der`, `pem`, `x509` | Borrowed DER and PEM, certificate envelopes and explicit native trust-path validation |
+| `core/crypto/der`, `heap/crypto/pem`, `core/crypto/x509` | Borrowed DER and PEM, certificate envelopes and explicit native trust-path validation |
 | `core/crypto/core` | Constant-time comparison and the AEAD argument checks the crypto modules share |
 | `std/crypto/random` | OS entropy |
 

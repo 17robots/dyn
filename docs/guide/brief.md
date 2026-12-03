@@ -160,7 +160,7 @@ arena, and `std/` needs an operating system.
 | `heap/strings` | `format`, `format_u64`, `split`, `join`, `concat`, `ascii_lower`, `clone` |
 | `core/bytes` | `equal`, `find`, `cut`, `trim`, `contains`, `starts_with`, `ends_with`, `glob_match` |
 | `heap/path` | `join`, `basename`, `extension` |
-| `heap/container/array`, `map`, `ring` | `array.make<T>(arena)` / `map.make<K, V>(arena)`; `ring.init(&ring, storage)` |
+| `heap/container/array`, `map`, `core/container/ring` | `array.make<T>(arena)` / `map.make<K, V>(arena)`; `ring.init(&ring, storage)` |
 | `std/thread`, `std/sync` | `scope`/`scope_spawn`/`scope_join`, `channel<T>`, mutexes |
 
 ## Not X, write Y

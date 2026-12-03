@@ -34,10 +34,10 @@ failure or compiler crash.
 `use "std/terminal"` binds `terminal`; `use raw_io "core/io"` binds `raw_io`. Each `use` imports
 one module, on its own line. An alias always comes before its path; `as` is invalid. Relative
 imports use `./` or `../` but cannot escape project root. Other paths resolve from project
-root; `std/` and `vendor/` resolve only inside the SDK. Third-party libraries
+root; `core/`, `heap/`, `std/` and `vendor/` resolve only inside the SDK. Third-party libraries
 are copied into the project (see [style](style.md#third-party-code)) and must use
 relative paths for their own modules. `DYN_SDK` may name an SDK root containing
-`std/` and `vendor/` collections, which is useful for SDK development and alternate installations.
+the `core/`, `heap/`, `std/` and `vendor/` layers, which is useful for SDK development and alternate installations.
 Import paths are canonicalized. Declarations across
 same module see each other regardless of file/source order. `pub` controls imported access.
 Imported functions and types must currently be module-qualified; imports never inject names into
