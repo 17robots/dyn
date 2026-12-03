@@ -157,8 +157,10 @@ mise exec -- dyn run hello
 
 With a manual installation on PATH, use `dyn check hello` and `dyn run hello`.
 Expected output: `Hello, Dyn!`. No package manifest is needed for this example.
-To build an executable, use `dyn build hello --release --output hello-app`
-(`--output hello-app.exe` on Windows). Prefix with `mise exec --` when using mise.
+To build an executable, use `dyn build hello`: next to the `hello` directory it
+writes `hello/hello` (`hello\hello.exe` on Windows) and prints `built hello/hello`.
+`--release` optimizes and `--output hello-app` names the file. Prefix with
+`mise exec --` when using mise.
 
 Standard streams are `io.stdin()`, `io.stdout()` and `io.stderr()` on all three
 native hosts and WASI. They borrow process handles and use caller-owned buffers.

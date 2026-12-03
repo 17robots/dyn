@@ -21,6 +21,12 @@
 | `dyn cache` | Inspect or clean the shared compilation cache |
 | `dyn get` | Fetch the dependencies `dyn.dcf` names into `deps/`, pinned in `dyn.lock`; see [packages](packages.md) |
 
+`dyn build DIR` names the executable after the directory and writes it in the current
+directory: `dyn build .` inside `hello/` writes `./hello`. Run from the directory that holds
+`hello/`, that name is the module directory itself, so `dyn build hello` writes `hello/hello`
+(`hello\hello.exe` for Windows) instead; the `built` line names the file. `--output PATH`
+chooses another name.
+
 `check`, `build`, `run` and `fmt` also take a single file: `dyn run hello.dyn` builds a
 module of that one file, which needs `fn main()` like a `main.dyn`. `dyn build hello.dyn`
 writes `./hello`.

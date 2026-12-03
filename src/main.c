@@ -1364,8 +1364,19 @@ static int execute_command(DynOptions *options, const char *compiler) {
     remove(run_output);
   }
   const char *output = run ? run_output : options->output ? options->output : base;
-  /* Writing a file over a directory (the default output is the source
-     directory's name) fails late with "rename output"; say so first. */
+  /* `dyn build hello` beside the module directory hello: the default name
+     is the directory itself, so the executable goes inside it, as
+     hello/hello ("built hello/hello" says where). */
+  char inside_output[4096];
+  if (!run && !options->output && !options->no_link && dyn_path_is_directory(output)) {
+    size_t directory_length = strlen(options->input);
+    while (directory_length > 1 && options->input[directory_length - 1] == '/') --directory_length;
+    const char *suffix = !strcmp(context.target->kernel, "windows") ? ".exe" : "";
+    int n = snprintf(inside_output, sizeof(inside_output), "%.*s/%s%s", (int)directory_length, options->input, base, suffix);
+    if (n > 0 && (size_t)n < sizeof(inside_output)) output = inside_output;
+  }
+  /* Writing a file over a directory fails late with "rename output"; say
+     so first. */
   if (!run && !options->no_link && dyn_path_is_directory(output)) {
     fprintf(stderr, "error: output '%s' is a directory; name the output file with --output\n", output);
     dyn_sources_free(&sources); free(main_path); free(base); return 2;
