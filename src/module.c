@@ -331,11 +331,14 @@ static int load_manifest(Resolver *r) {
   free(path);
   return result;
 }
-static bool has_workspace_manifest(const char *dir) {
+static bool has_workspace_manifest(const char *dir, bool *oom) {
   static const char *const files[] = {"dyn.dcf", "dyn.project"};
   for (size_t i = 0; i < 2; ++i) {
     char *path = dyn_path_join(dir, files[i]);
-    if (!path) continue;
+    if (!path) {
+      *oom = true;
+      return false;
+    }
     bool exists = access(path, F_OK) == 0 && !dyn_path_is_directory(path);
     free(path);
     if (exists) return true;
@@ -346,7 +349,12 @@ static char *find_workspace_root(const char *dir) {
   char *at = strdup(dir);
   if (!at) return NULL;
   for (;;) {
-    if (has_workspace_manifest(at)) return at;
+    bool oom = false;
+    if (has_workspace_manifest(at, &oom)) return at;
+    if (oom) {
+      free(at);
+      return NULL;
+    }
     char *slash = strrchr(at, '/');
 #ifdef _WIN32
     char *back = strrchr(at, '\\');
