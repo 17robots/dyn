@@ -145,6 +145,9 @@ static void error_out_of_memory(DynSpan span, const DynSource *s, unsigned *e) {
 }
 static void note_span(DynSpan span, const DynSource *s, const char *m) {
   char name[4096];
+  /* A note belongs to an error, which a parallel worker leaves to the
+     serial check that follows: that check reports both. */
+  if (sema_work) return;
   if (dyn_source_target_gap(s, span.start_byte, name, sizeof(name))) return;
   dyn_diagnostic_source("note", s, span.start_byte, span.end_byte, m);
 }
@@ -6187,8 +6190,11 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
       int value = type == DYN_TYPE_BOOL ? assert_value(a, st->expression, 0) : -1;
       if (type != DYN_TYPE_BOOL)
         error_span(st->span, s, errors, "#assert condition must be bool");
-      else if (value < 0)
+      else if (value < 0) {
         error_span(st->span, s, errors, "#assert condition must be a compile-time constant");
+        note_span(st->span, s, "for a check at run time, call testing.expect(condition, message) from std/testing "
+                               "in a test, or panic.assert(condition, message) from core/panic");
+      }
       else if (!value) {
         char message[512];
         DynSpan m = st->label;
