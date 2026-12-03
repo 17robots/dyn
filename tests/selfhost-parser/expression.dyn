@@ -859,6 +859,10 @@ fn expression_tail(p: *Parser, operand: u32, primary_operand: bool, minimum: i32
         fail(p, p.token.start, "expected field name")
         break
       }
+      if p.token.start != token.end {
+        fail(p, token.end, "write the field name right after '.': a.b")
+        break
+      }
       field := p.token
       lex(p)
       field_name := add_node(p, ExpName, field.start, field.end, None)

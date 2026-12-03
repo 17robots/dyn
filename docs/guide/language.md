@@ -599,7 +599,8 @@ for an empty aggregate must remain bounded by written initializer count rather t
 
 Postfix forms bind tightest: calls, indexing, slicing, and field access. Prefix `-`, `!`, `~`, and
 `&` come next and apply to the whole postfix chain, so `-a[i]` is `-(a[i])`. `#cast(T, value)` and
-other builtins are self-delimiting and act like primary expressions.
+other builtins are self-delimiting and act like primary expressions. A field name follows its
+dot directly: `a.b`, not `a. b` or `a.` with the name on the next line.
 
 Binary operators, tightest first. Every binary operator is left-associative.
 

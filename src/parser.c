@@ -839,6 +839,8 @@ static uint32_t expression_tail(Parser *p, uint32_t left, bool primary, int mini
       left = mark(p, node(p, EXP_DEREF, start, token.end, left, token), EXP_PRIMARY); primary = true;
     } else if ((primary || p->tree->nodes[left].kind == EXP_STRING || p->tree->nodes[left].kind == EXP_ARRAY || p->tree->nodes[left].kind == EXP_STRUCT) && take(p, ".")) {
       if (p->token.kind != NAME) { fail(p, p->token.start, "expected field name"); break; }
+      /* The name follows the dot directly: `a.b`, never `a. b` or `a.` then a newline. */
+      if (p->token.start != token.end) { fail(p, token.end, "write the field name right after '.': a.b"); break; }
       Token field = p->token; lex(p);
       uint32_t name = node(p, EXP_NAME, field.start, field.end, NONE, (Token){0});
       if (name == NONE) break;

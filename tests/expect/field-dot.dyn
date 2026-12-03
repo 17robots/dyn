@@ -1,0 +1,10 @@
+// A field name follows its dot directly, as the editor grammar requires.
+struct P {
+  x: i32,
+}
+
+fn main() {
+  p := P{ x: 1 }
+  a := p. x // error: write the field name right after '.': a.b
+  _ = a
+}
