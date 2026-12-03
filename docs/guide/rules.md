@@ -22,6 +22,7 @@ behavior (std, vendor) is not language and is documented with each module.
    exactly one enum type is expected, `.Variant` is enough.
 6. **Generics take `<T>`.** Functions, structs and enums declare type parameters in angle
    brackets; a call infers them from its arguments or writes them, `mem.push<Node>(arena)`.
+   Arguments that give one parameter different types meet at the type the others widen to.
 
 ## Values and conversions
 
@@ -37,8 +38,8 @@ behavior (std, vendor) is not language and is documented with each module.
    `i32`, a float literal `f64`, a character literal `u32` and a string `[]const u8`. A range of
    two literals counts in `usize`.
 9. **Mixed number operands meet at the wider type** when one widens to the other without loss.
-10. **Arithmetic is target-typed.** Where a value goes into a wider number type, the operators
-   compute in that type. `#cast` and `:=` give no target.
+10. **Arithmetic is target-typed.** Where a value goes into a wider number type of the same kind
+   (integer or float), the operators compute in that type. `#cast` and `:=` give no target.
 11. **Signed and unsigned integers compare by value.** One operand is read twice, so at least one
     side must contain no calls.
 12. **Three operators narrow without a cast** where their range fits: `x & M`, unsigned `x >> k`
