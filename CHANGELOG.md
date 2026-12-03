@@ -12,6 +12,18 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.62
+
+### Language Server (`dyn lsp`)
+
+- **Punctuation-only `triggerCharacters`:** Removed letters and `_` from
+  `completionProvider.triggerCharacters` (keeping only `"."`, `"/"`, `"#"`,
+  `"\""`) so editors like DNA can filter open completion popups smoothly in
+  memory instead of firing a server round-trip on every keystroke.
+- **`.Variant` completion in unclosed `case` blocks:** `lsp_completion_shorthand_enum`
+  now completes enum variants in unclosed `case` blocks (`case m { .` before
+  typing `}`) and arms with an empty `=>` (`case m { . =>`).
+
 ## 0.1.0-preview.61
 
 ### Language Server (`dyn lsp`), Standard Library & Book

@@ -4,12 +4,10 @@ Generated automatically by `tools/sync-book.py` from this commit's compiler,
 standard library and `CHANGELOG.md`. Every list and sample output below is
 verified by `tests/book.py`.
 
-## Release 0.1.0-preview.61
+## Release 0.1.0-preview.62
 
-- **No diagnostic or semantic-token flicker (`dyn lsp`):** Removed the blank intermediate `publishDiagnostics: []` flash before semantic analysis, echoed `textDocument.version` on diagnostic publishes, returned LSP `-32800` (`RequestCancelled`) on cancelled `semanticTokens/full` requests, and fixed semantic token classification for function calls, struct literals, fields, type aliases, and import namespaces.
-- **LSP completion fixes (`dyn lsp`):** Stopped spamming completions when typing a closing `"` on `use "..."` or ordinary strings; added aliased import completion (`use alias "..."`); added `.len` completion on slices, `str`, fixed arrays, and SIMD vectors; expanded context-aware `.Variant` completion to incomplete `case` arms, `if`/`for` conditions, unclosed calls, and unclosed struct literals; and added uppercase `"A"`–`"Z"` trigger characters.
-- **Progressive-disclosure HTTP, thread, and fiber defaults:** - `std/net/socket`: added `socket.parse_ipv4` (`"127.0.0.1:8080"`, `"localhost:8080"`, `":8080"`).
-- **The Dyn Book overhaul:** Expanded all chapters with walkthroughs and explanations (including `core`/`heap`/`std`, `mem.sub_arena`, `heap/container/pool`, `std/thread/pool`, stateless HTTP, and splitting low-level layout, SIMD, and work-stealing fibers into Chapters 14, 15, and 16).
+- **Punctuation-only `triggerCharacters`:** Removed letters and `_` from `completionProvider.triggerCharacters` (keeping only `"."`, `"/"`, `"#"`, `"\""`) so editors like DNA can filter open completion popups smoothly in memory instead of firing a server round-trip on every keystroke.
+- **`.Variant` completion in unclosed `case` blocks:** `lsp_completion_shorthand_enum` now completes enum variants in unclosed `case` blocks (`case m { .` before typing `}`) and arms with an empty `=>` (`case m { . =>`).
 
 ## Language lexicon
 
