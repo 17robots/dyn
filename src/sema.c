@@ -285,11 +285,14 @@ static bool error_field_argument(Sema *sema, DynAstProgram *a, DynExprId argumen
   error_span(x->span, s, e, message);
   return true;
 }
+static void error_value_types(Sema *sema, DynAstProgram *a, DynSpan span, DynExprId value, const DynSource *s,
+                              unsigned *e, const char *m, DynType expected, DynType found);
 static void error_argument(Sema *sema, DynAstProgram *a, const DynSource *s, unsigned *e, DynExprId argument,
                            DynType expected, DynType found) {
   if (error_array_argument(a, argument, s, e, expected, found)) return;
   if (error_field_argument(sema, a, argument, s, e, expected, found)) return;
-  error_types(a, a->expressions[argument].span, s, e, "function argument type mismatch", expected, found);
+  error_value_types(sema, a, a->expressions[argument].span, argument, s, e, "function argument type mismatch",
+                    expected, found);
 }
 /* Two neighboring arguments that each fit the other's parameter:
    "arguments 1 and 2 look swapped (expected *Arena, *Status; found *Status,
@@ -328,6 +331,38 @@ static bool signed_int(Sema *sema, DynType t) {
 static bool numeric(Sema *sema, DynType t) {
   t = underlying_type(sema->program, t);
   return integer(sema, t) || t == DYN_TYPE_F16 || t == DYN_TYPE_F32 || t == DYN_TYPE_F64;
+}
+
+/* A value of one number type where another goes: the message shows the
+   #cast that converts it, and suggests it when value is not a literal (a
+   literal that does not fit wants a different literal or type instead).
+   Other types get the plain mismatch. */
+static void error_value_types(Sema *sema, DynAstProgram *a, DynSpan span, DynExprId value, const DynSource *s,
+                              unsigned *e, const char *m, DynType expected, DynType found) {
+  if (!numeric(sema, expected) || !numeric(sema, found) || value == DYN_NO_EXPR) {
+    error_types(a, span, s, e, m, expected, found);
+    return;
+  }
+  char want[384], got[384];
+  display_type_name(a, expected, s, want, sizeof(want));
+  display_type_name(a, found, s, got, sizeof(got));
+  DynSpan written = a->expressions[value].span;
+  int length = (int)(written.end_byte - written.start_byte);
+  bool shown = length > 0 && length <= 48 && !memchr(s->text + written.start_byte, '\n', (size_t)length);
+  DynExprKind kind = a->expressions[value].kind;
+  bool literal = kind == DYN_EXPR_INT || kind == DYN_EXPR_FLOAT || kind == DYN_EXPR_CHAR;
+  if (literal) {
+    error_types(a, span, s, e, m, expected, found);
+    return;
+  }
+  if (!shown) {
+    error_format(span, s, e, "%s (expected %s, found %s): convert with #cast(%s, value)", m, want, got, want);
+    return;
+  }
+  char replacement[512];
+  snprintf(replacement, sizeof(replacement), "#cast(%s, %.*s)", want, length, s->text + written.start_byte);
+  dyn_diagnostic_fix(s, span.start_byte, written.start_byte, written.end_byte, replacement, false);
+  error_format(span, s, e, "%s (expected %s, found %s): write %s", m, want, got, replacement);
 }
 
 static unsigned name_distance(DynSpan unknown, DynSpan candidate,
@@ -2715,8 +2750,8 @@ static DynType check_generic_call(Sema *sema, DynAstProgram *a, DynExprId id,
         arg = convert_expr(a, arg, target);
       else
         if (!error_array_argument(a, arg, s, errors, target, values[i]))
-          error_types(a, a->expressions[arg].span, s, errors,
-                      "function argument type mismatch", target, values[i]);
+          error_value_types(sema, a, a->expressions[arg].span, arg, s, errors,
+                            "function argument type mismatch", target, values[i]);
     }
     a->items[item_start + kept++] = (DynAstItem){.expression = arg, .field_index = UINT32_MAX};
   }
@@ -3905,8 +3940,9 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
         if (can_convert(sema, a, value, want))
           a->items[arg_index].expression = convert_expr(a, a->items[arg_index].expression, want);
         else
-          error_types(a, a->expressions[a->items[arg_index].expression].span, s, errors,
-                      "function pointer argument type mismatch", want, value);
+          error_value_types(sema, a, a->expressions[a->items[arg_index].expression].span,
+                            a->items[arg_index].expression, s, errors, "function pointer argument type mismatch",
+                            want, value);
       }
     }
     if (signature->variadic)
@@ -4160,7 +4196,11 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
     DynAstArray *ar = array_info(a, base);
     DynAstSlice *sl = slice_info(a, base);
     if (!ar && !sl && !dyn_type_is_simd(base)) {
-      error_span(a->expressions[id].span, s, errors, "indexing requires array, slice, or vector");
+      if (dyn_type_is_pointer(base))
+        error_span(a->expressions[id].span, s, errors,
+                   "a pointer is not indexable: make a slice with #slice(pointer, count) and index it");
+      else
+        error_span(a->expressions[id].span, s, errors, "indexing requires array, slice, or vector");
       return a->expressions[id].type = DYN_TYPE_ERROR;
     }
     return a->expressions[id].type = ar ? ar->element : sl ? sl->element : dyn_simd_elem(base);
@@ -5058,12 +5098,20 @@ binary_left_checked:
     return DYN_TYPE_BOOL;
   }
   if (left != right) {
-    char lhs[128], rhs[128], message[384];
+    char lhs[128], rhs[128], message[1024];
     type_name_into(a, left, s, lhs, sizeof(lhs));
     type_name_into(a, right, s, rhs, sizeof(rhs));
-    snprintf(message, sizeof(message),
-             "operator has mismatched types %s and %s; cast one operand", lhs,
-             rhs);
+    DynSpan l = a->expressions[a->expressions[id].left].span, r = a->expressions[a->expressions[id].right].span;
+    int ll = (int)(l.end_byte - l.start_byte), rl = (int)(r.end_byte - r.start_byte);
+    bool add = op == DYN_OP_ADD || op == DYN_OP_SUB;
+    if ((dyn_type_is_pointer(left) || dyn_type_is_pointer(right)) && add && (integer(sema, left) || integer(sema, right)))
+      snprintf(message, sizeof(message), "Dyn has no pointer arithmetic: make a slice with #slice(pointer, count) "
+               "and index it");
+    else if (numeric(sema, left) && numeric(sema, right) && ll > 0 && ll <= 32 && rl > 0 && rl <= 32)
+      snprintf(message, sizeof(message), "operator has mismatched types %s and %s; write #cast(%s, %.*s) or "
+               "#cast(%s, %.*s)", lhs, rhs, lhs, rl, s->text + r.start_byte, rhs, ll, s->text + l.start_byte);
+    else
+      snprintf(message, sizeof(message), "operator has mismatched types %s and %s; cast one operand", lhs, rhs);
     error_span(a->expressions[id].span, s, errors, message);
     return a->expressions[id].type = DYN_TYPE_ERROR;
   }
@@ -6201,8 +6249,8 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
         if (can_convert(sema, a, value, ret_t))
           st->expression = convert_expr(a, st->expression, ret_t);
         else
-          error_types(a, st->span, s, errors, "return type mismatch",
-                      ret_t, value);
+          error_value_types(sema, a, st->span, st->expression, s, errors, "return type mismatch",
+                            ret_t, value);
       }
     }
     return true;
@@ -6562,8 +6610,8 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
         if (can_convert(sema, a, value, type))
           st->expression = convert_expr(a, st->expression, type);
         else
-          error_types(a, st->span, s, errors, "initializer type mismatch", type,
-                      value);
+          error_value_types(sema, a, st->span, st->expression, s, errors, "initializer type mismatch", type,
+                            value);
       }
     }
     if (type == DYN_TYPE_STRING || type == DYN_TYPE_VOID) {
@@ -6635,8 +6683,8 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
           compound_widens(sema, st->assignment_op, value, target))
         st->expression = convert_expr(a, st->expression, target);
       else
-        error_types(a, st->span, s, errors, "field assignment type mismatch",
-                    target, value);
+        error_value_types(sema, a, st->span, st->expression, s, errors, "field assignment type mismatch",
+                          target, value);
     }
     if (st->assignment_op != DYN_OP_NONE) {
       bool valid = numeric(sema, target) && (st->assignment_op >= DYN_OP_ADD &&
@@ -6722,8 +6770,8 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
         compound_widens(sema, st->assignment_op, value, target))
       st->expression = convert_expr(a, st->expression, target);
     else
-      error_types(a, st->span, s, errors, "assignment type mismatch", target,
-                  value);
+      error_value_types(sema, a, st->span, st->expression, s, errors, "assignment type mismatch", target,
+                        value);
   }
   if (st->assignment_op != DYN_OP_NONE) {
     bool valid = numeric(sema, target) && (st->assignment_op >= DYN_OP_ADD &&
