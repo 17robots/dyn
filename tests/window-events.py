@@ -519,10 +519,13 @@ with tempfile.TemporaryDirectory(prefix='dyn-window-events-') as directory:
             text_xml=str(Path(protocol_root)/'unstable/text-input/text-input-unstable-v3.xml')
             subprocess.run(['wayland-scanner','client-header',text_xml,str(work/'text-input-unstable-v3-client-protocol.h')],check=True)
             subprocess.run(['wayland-scanner','private-code',text_xml,str(work/'text-input-unstable-v3-protocol.c')],check=True)
+            time_xml=str(Path(protocol_root)/'stable/presentation-time/presentation-time.xml')
+            subprocess.run(['wayland-scanner','client-header',time_xml,str(work/'presentation-time-client-protocol.h')],check=True)
+            subprocess.run(['wayland-scanner','private-code',time_xml,str(work/'presentation-time-protocol.c')],check=True)
             (work/'wayland-probe.c').write_text(WAYLAND_MOCK, encoding='utf-8')
             flags=shlex.split(subprocess.check_output(['pkg-config','--cflags','--libs','wayland-client','wayland-egl','wayland-cursor','xkbcommon','egl'],text=True))
             output=work/'wayland-probe'
-            subprocess.run([*CC,'-std=c11','-D_GNU_SOURCE','-Wall','-Wextra','-Werror','-I'+str(ROOT/'vendor/window/native'),'-I'+str(work),str(work/'wayland-probe.c'),str(work/'xdg-shell-protocol.c'),str(work/'text-input-unstable-v3-protocol.c'),*flags,'-o',str(output)],check=True,timeout=120)
+            subprocess.run([*CC,'-std=c11','-D_GNU_SOURCE','-Wall','-Wextra','-Werror','-I'+str(ROOT/'vendor/window/native'),'-I'+str(work),str(work/'wayland-probe.c'),str(work/'xdg-shell-protocol.c'),str(work/'text-input-unstable-v3-protocol.c'),str(work/'presentation-time-protocol.c'),*flags,'-o',str(output)],check=True,timeout=120)
             subprocess.run([str(output)],check=True,timeout=20)
             if os.environ.get('WAYLAND_DISPLAY'):
                 bridge=work/'libdyn_window.so'

@@ -214,7 +214,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-ime-native-') as directory:
             probe=work/'wayland-probe.c';probe.write_text(WAYLAND, encoding='utf-8')
             flags=shlex.split(subprocess.check_output(['pkg-config','--cflags','--libs','wayland-client','wayland-egl','wayland-cursor','xkbcommon','egl'],text=True))
             output=work/'wayland-probe'
-            subprocess.run([*cc,'-std=c11','-D_GNU_SOURCE','-Wall','-Wextra','-Werror','-I'+str(NATIVE),'-I'+str(work),str(probe),str(work/'xdg-shell-protocol.c'),str(work/'text-input-unstable-v3-protocol.c'),*flags,'-o',str(output)],check=True,timeout=120)
+            subprocess.run([*cc,'-std=c11','-D_GNU_SOURCE','-Wall','-Wextra','-Werror','-I'+str(NATIVE),'-I'+str(work),str(probe),str(work/'xdg-shell-protocol.c'),str(work/'text-input-unstable-v3-protocol.c'),str(work/'presentation-time-protocol.c'),*flags,'-o',str(output)],check=True,timeout=120)
             subprocess.run([str(output)],check=True,timeout=30)
     if sys.platform.startswith('linux') and shutil.which('zig'):
         probe=work/'windows.c';probe.write_text(WINDOWS, encoding='utf-8')

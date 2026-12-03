@@ -138,7 +138,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-wayland-live-') as directory:
         subprocess.run(['wayland-scanner',mode,str(work/'virtual-keyboard.xml'),str(work/output)],check=True)
     (work/'probe.c').write_text(PROBE)
     flags=shlex.split(subprocess.check_output(['pkg-config','--cflags','--libs','wayland-client','wayland-egl','wayland-cursor','xkbcommon','egl'],text=True))
-    subprocess.run(['cc','-std=c11','-D_GNU_SOURCE','-Wall','-Wextra','-Werror','-I'+str(NATIVE),'-I'+str(work),str(work/'probe.c'),str(work/'xdg-shell-protocol.c'),str(work/'text-input-unstable-v3-protocol.c'),str(work/'virtual-keyboard-protocol.c'),*flags,'-o',str(work/'probe')],check=True,timeout=120)
+    subprocess.run(['cc','-std=c11','-D_GNU_SOURCE','-Wall','-Wextra','-Werror','-I'+str(NATIVE),'-I'+str(work),str(work/'probe.c'),str(work/'xdg-shell-protocol.c'),str(work/'text-input-unstable-v3-protocol.c'),str(work/'presentation-time-protocol.c'),str(work/'virtual-keyboard-protocol.c'),*flags,'-o',str(work/'probe')],check=True,timeout=120)
     if command:
         (work/'inject.c').write_text(INJECT)
         subprocess.run(['cc','-std=c11','-D_GNU_SOURCE','-Wall','-Wextra','-Werror','-I'+str(work),str(work/'inject.c'),str(work/'virtual-keyboard-protocol.c'),*flags,'-o',str(work/'inject')],check=True,timeout=120)

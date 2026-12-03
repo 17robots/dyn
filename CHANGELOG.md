@@ -12,6 +12,33 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.64
+
+### Window layer
+
+- **Frame signals and presentation timing (`vendor/window`):**
+  `request_frame(&window)` asks the window system to signal when the next
+  frame should be drawn. `frame_timing(&window)` reports which frames were
+  requested, answered and shown on screen, with the refresh period and time.
+  `vendor/window/pacing` adds `due` and `refresh_near`. A signal wakes
+  `wait`, so a program draws once per refresh and sleeps while idle.
+  Wayland uses frame callbacks and `wp_presentation`, and Windows uses DWM.
+  X11/GLX and macOS return `Unsupported`, so programs keep their own pacing.
+- **Wayland `wait`:** `wait` no longer sleeps through events that EGL has
+  already queued.
+
+### Language
+
+- **Field access (breaking):** a field name follows its dot directly. `a. b`,
+  and `a.` with the name on the next line, are errors, matching the editor
+  grammar. No existing code wrote either form.
+
+### Grammar
+
+- **Grammar pin:** tree-sitter-dyn `b74da434` keeps statement keywords out of
+  unfinished expressions, so editors no longer recolor the next line while
+  code is half typed.
+
 ## 0.1.0-preview.63
 
 Newcomer fixes from three evaluations: a Go/Python developer, a C/Zig/Odin

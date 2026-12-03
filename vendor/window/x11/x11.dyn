@@ -3,6 +3,7 @@ use mem "heap/mem"
 use c "heap/c"
 use io "core/io"
 use ui "heap/ui"
+use pacing "vendor/window/pacing"
 #link("X11")
 #link("GL")
 // Xlib and GLX are thread-affine. Keep this owner alive until close; do not
@@ -254,3 +255,13 @@ pub fn close(window: *Window) {
   window.* = Window{}
 }
 
+pub type Timing = pacing.Timing
+// No frame signal on X11: GLX drivers need not present through the Present
+// extension (NVIDIA's does not). Pace with set_swap_interval instead.
+pub fn request_frame(window: *Window) !io.IoErr {
+  if window.display == nil || window.context == nil { fail .InvalidInput }
+  fail .Unsupported
+}
+pub fn frame_timing(_window: *const Window) Timing {
+  return Timing{}
+}

@@ -6,6 +6,7 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <imm.h>
+#include <dwmapi.h>
 typedef struct Host {
   HWND window;
   HDC dc;
@@ -25,9 +26,13 @@ typedef struct Host {
   Surrounding reconvert;
   uint32_t reconvert_start, reconvert_end;
   int reconvert_pending, reconvert_active, reconvert_done;
-
+  /* Frame pacing from the DWM clock; signal_at is a QueryPerformanceCounter time. */
+  dyn_window_timing timing;
+  int frame_armed;
+  LONGLONG signal_at;
 } Host;
 #define DYN_WAKE_MESSAGE (WM_APP + 983)
+static void frame_check(Host *h);
 static uint32_t modifiers(void) {
   uint32_t value = 0;
   if (GetKeyState(VK_SHIFT) & 0x8000)
@@ -666,6 +671,7 @@ int32_t dyn_window_poll(void *p, dyn_window_frame *out) {
       DispatchMessageW(&message);
     }
   }
+  frame_check(h);
   *out = h->frame;
   h->frame.flags &= DYN_DOWN | DYN_CLOSE;
   return 1;
@@ -699,13 +705,89 @@ int32_t dyn_window_set_swap_interval(void *p, int32_t interval) {
   if (!set || (uintptr_t)set <= 3 || (intptr_t)set == -1) return -1;
   return set(interval) != 0;
 }
+/* DWM composes once per vertical blank. A requested frame is signaled at the
+ * first DWM vertical blank after its swap. DWM reports no per-window
+ * presentation, so shown frames stay unknown. */
+static int dwm_timing(LONGLONG *vblank, LONGLONG *period) {
+  typedef HRESULT(WINAPI * Timing)(HWND, DWM_TIMING_INFO *);
+  static Timing query;
+  static int loaded;
+  if (!loaded) {
+    loaded = 1;
+    HMODULE module = LoadLibraryW(L"dwmapi.dll");
+    if (module)
+      query = (Timing)(void *)GetProcAddress(module, "DwmGetCompositionTimingInfo");
+  }
+  if (!query)
+    return 0;
+  DWM_TIMING_INFO info;
+  memset(&info, 0, sizeof(info));
+  info.cbSize = sizeof(info);
+  if (FAILED(query(NULL, &info)) || info.qpcRefreshPeriod <= 0)
+    return 0;
+  *vblank = (LONGLONG)info.qpcVBlank;
+  *period = (LONGLONG)info.qpcRefreshPeriod;
+  return 1;
+}
+/* Counter ticks to nanoseconds, as std/time.monotonic converts them. */
+static int64_t counter_ns(LONGLONG value) {
+  LARGE_INTEGER frequency;
+  if (!QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 0)
+    return 0;
+  LONGLONG rest = value % frequency.QuadPart;
+  return (int64_t)(value / frequency.QuadPart) * 1000000000 +
+         (int64_t)((double)rest / (double)frequency.QuadPart * 1000000000.0);
+}
+static LONGLONG counter_now(void) {
+  LARGE_INTEGER now;
+  QueryPerformanceCounter(&now);
+  return now.QuadPart;
+}
+static void frame_check(Host *h) {
+  if (h->timing.signaled >= h->timing.requested)
+    return;
+  LONGLONG now = counter_now();
+  if (now >= h->signal_at) {
+    h->timing.signaled = h->timing.requested;
+    h->timing.signal_ns = counter_ns(now);
+  }
+}
+int32_t dyn_window_request_frame(void *p) {
+  Host *h = p;
+  LONGLONG vblank, period;
+  if (!h)
+    return 0;
+  if (!dwm_timing(&vblank, &period))
+    return -1;
+  h->frame_armed = 1;
+  return 1;
+}
+void dyn_window_frame_timing(void *p, dyn_window_timing *out) {
+  Host *h = p;
+  LONGLONG vblank, period;
+  frame_check(h);
+  *out = h->timing;
+  out->support = dwm_timing(&vblank, &period) ? DYN_FRAME_SIGNAL : 0;
+}
 int32_t dyn_window_current(void *p) {
   Host *h = p;
   return wglMakeCurrent(h->dc, h->context) != 0;
 }
 int32_t dyn_window_swap(void *p) {
   Host *h = p;
-  return SwapBuffers(h->dc) != 0;
+  int ok = SwapBuffers(h->dc) != 0;
+  uint64_t frame = h->timing.frame + 1;
+  h->timing.frame = frame;
+  LONGLONG vblank, period;
+  if (h->frame_armed && dwm_timing(&vblank, &period)) {
+    LONGLONG now = counter_now();
+    LONGLONG count = now >= vblank ? (now - vblank) / period + 1 : 1;
+    h->signal_at = vblank + count * period;
+    h->timing.requested = frame;
+    h->timing.refresh_ns = counter_ns(period);
+  }
+  h->frame_armed = 0;
+  return ok;
 }
 
 static float window_scale(Host *h) {
@@ -811,6 +893,18 @@ void dyn_window_wait(void *p, int32_t timeout) {
   Host *h = p;
   if (!h || h->desktop.event_count || h->desktop.event_dropped)
     return;
+  /* A pending frame signal ends the wait at its vertical blank. */
+  if (h->timing.signaled < h->timing.requested) {
+    LARGE_INTEGER frequency;
+    LONGLONG left = h->signal_at - counter_now();
+    if (left <= 0)
+      return;
+    if (QueryPerformanceFrequency(&frequency) && frequency.QuadPart > 0) {
+      LONGLONG ms = (left * 1000 + frequency.QuadPart - 1) / frequency.QuadPart;
+      if (timeout < 0 || ms < timeout)
+        timeout = (int32_t)ms;
+    }
+  }
   MsgWaitForMultipleObjects(
       0, NULL, FALSE, timeout < 0 ? INFINITE : (DWORD)timeout, QS_ALLINPUT);
 }

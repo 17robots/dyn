@@ -2,6 +2,7 @@
 #include "desktop_common.h"
 #include "xdg-shell-client-protocol.h"
 #include "text-input-unstable-v3-client-protocol.h"
+#include "presentation-time-client-protocol.h"
 #include <fcntl.h>
 #include <locale.h>
 #include <sys/mman.h>
@@ -32,6 +33,14 @@ typedef struct ClipboardOffer {
   struct wl_data_offer *offer;
   int text;
 } ClipboardOffer;
+struct Host;
+/* Presentation feedback for one swap; frame is that swap's id. */
+typedef struct FrameFeedback {
+  struct Host *host;
+  struct wp_presentation_feedback *feedback;
+  uint64_t frame;
+} FrameFeedback;
+enum { FRAME_FEEDBACKS = 8 };
 typedef struct Host {
   /* Input method (text-input-v3): pending state applies on done. */
   struct zwp_text_input_manager_v3 *text_manager;
@@ -99,13 +108,73 @@ typedef struct Host {
   uint32_t pointer_serial;
   int cursor;
   int32_t scale;
+  /* Frame pacing: one frame callback for the latest requested swap, and
+   * presentation feedback for recent swaps. */
+  struct wp_presentation *presentation;
+  clockid_t presentation_clock;
+  struct wl_callback *frame_callback;
+  uint64_t frame_callback_id;
+  int frame_armed;
+  FrameFeedback feedbacks[FRAME_FEEDBACKS];
+  dyn_window_timing timing;
 } Host;
 static int64_t now_ms(void) {
   struct timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);
   return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
+static int64_t clock_ns(clockid_t id) {
+  struct timespec t;
+  clock_gettime(id, &t);
+  return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
+}
 static void apply_cursor(Host *h);
+static void frame_done(void *p, struct wl_callback *callback, uint32_t time) {
+  Host *h = p;
+  (void)time;
+  if (callback == h->frame_callback) {
+    h->frame_callback = NULL;
+    h->timing.signaled = h->frame_callback_id;
+    h->timing.signal_ns = clock_ns(CLOCK_MONOTONIC);
+  }
+  wl_callback_destroy(callback);
+}
+static const struct wl_callback_listener frame_listener = {.done = frame_done};
+static void feedback_output(void *p, struct wp_presentation_feedback *f, struct wl_output *o) {
+  (void)p; (void)f; (void)o;
+}
+/* Shown times arrive on the presentation clock; report them on CLOCK_MONOTONIC. */
+static void feedback_presented(void *p, struct wp_presentation_feedback *f, uint32_t sec_hi,
+                               uint32_t sec_lo, uint32_t nsec, uint32_t refresh, uint32_t seq_hi,
+                               uint32_t seq_lo, uint32_t flags) {
+  FrameFeedback *slot = p;
+  Host *h = slot->host;
+  int64_t shown = (int64_t)(((uint64_t)sec_hi << 32) | sec_lo) * 1000000000 + nsec;
+  if (h->presentation_clock != CLOCK_MONOTONIC)
+    shown = clock_ns(CLOCK_MONOTONIC) - (clock_ns(h->presentation_clock) - shown);
+  if (slot->frame > h->timing.presented) {
+    h->timing.presented = slot->frame;
+    h->timing.shown_ns = shown;
+    h->timing.refresh_ns = refresh;
+    h->timing.sequence = ((uint64_t)seq_hi << 32) | seq_lo;
+    h->timing.flags = flags & 15;
+  }
+  wp_presentation_feedback_destroy(f);
+  slot->feedback = NULL;
+}
+static void feedback_discarded(void *p, struct wp_presentation_feedback *f) {
+  FrameFeedback *slot = p;
+  slot->host->timing.discarded += 1;
+  wp_presentation_feedback_destroy(f);
+  slot->feedback = NULL;
+}
+static const struct wp_presentation_feedback_listener feedback_listener = {
+    .sync_output = feedback_output, .presented = feedback_presented, .discarded = feedback_discarded};
+static void presentation_clock(void *p, struct wp_presentation *w, uint32_t id) {
+  (void)w;
+  ((Host *)p)->presentation_clock = (clockid_t)id;
+}
+static const struct wp_presentation_listener presentation_listener = {.clock_id = presentation_clock};
 static void ping(void *p, struct xdg_wm_base *wm, uint32_t serial) {
   (void)p;
   xdg_wm_base_pong(wm, serial);
@@ -781,6 +850,9 @@ static void global(void *p, struct wl_registry *r, uint32_t name,
     h->data_manager = wl_registry_bind(r, name, &wl_data_device_manager_interface, 3);
   } else if (!strcmp(interface, "wl_shm") && !h->shm) {
     h->shm = wl_registry_bind(r, name, &wl_shm_interface, 1);
+  } else if (!strcmp(interface, "wp_presentation") && !h->presentation) {
+    h->presentation = wl_registry_bind(r, name, &wp_presentation_interface, 1);
+    wp_presentation_add_listener(h->presentation, &presentation_listener, h);
   } else if (!strcmp(interface, "wl_output") && version >= 2) {
     struct wl_output *output = wl_registry_bind(r, name, &wl_output_interface, 2);
     wl_output_add_listener(output, &output_listener, h);
@@ -812,6 +884,13 @@ void dyn_window_close(void *p) {
   }
   if (h->window)
     wl_egl_window_destroy(h->window);
+  if (h->frame_callback)
+    wl_callback_destroy(h->frame_callback);
+  for (int i = 0; i < FRAME_FEEDBACKS; i++)
+    if (h->feedbacks[i].feedback)
+      wp_presentation_feedback_destroy(h->feedbacks[i].feedback);
+  if (h->presentation)
+    wp_presentation_destroy(h->presentation);
   if (h->toplevel)
     xdg_toplevel_destroy(h->toplevel);
   if (h->xdg)
@@ -872,6 +951,7 @@ void *dyn_window_open(const char *title, int32_t width, int32_t height) {
   h->frame.width = width;
   h->frame.height = height;
   h->scale = 1;
+  h->presentation_clock = CLOCK_MONOTONIC;
   h->receive_fd = -1;
   h->clipboard_status = -4;
   h->wake_fd = eventfd(0,EFD_CLOEXEC|EFD_NONBLOCK);
@@ -1110,9 +1190,45 @@ int32_t dyn_window_current(void *p) {
   Host *h = p;
   return eglMakeCurrent(h->egl, h->target, h->target, h->context) == EGL_TRUE;
 }
+/* Frame requests join the surface state that eglSwapBuffers commits. Only the
+ * latest request keeps a callback: compositors answer older ones no later. */
 int32_t dyn_window_swap(void *p) {
   Host *h = p;
+  uint64_t frame = h->timing.frame + 1;
+  if (h->frame_armed) {
+    h->frame_armed = 0;
+    if (h->frame_callback)
+      wl_callback_destroy(h->frame_callback);
+    h->frame_callback = wl_surface_frame(h->surface);
+    h->frame_callback_id = frame;
+    h->timing.requested = frame;
+    if (h->frame_callback)
+      wl_callback_add_listener(h->frame_callback, &frame_listener, h);
+    FrameFeedback *slot = &h->feedbacks[frame % FRAME_FEEDBACKS];
+    if (h->presentation) {
+      if (slot->feedback)
+        wp_presentation_feedback_destroy(slot->feedback);
+      slot->host = h;
+      slot->frame = frame;
+      slot->feedback = wp_presentation_feedback(h->presentation, h->surface);
+      if (slot->feedback)
+        wp_presentation_feedback_add_listener(slot->feedback, &feedback_listener, slot);
+    }
+  }
+  h->timing.frame = frame;
   return eglSwapBuffers(h->egl, h->target) == EGL_TRUE;
+}
+int32_t dyn_window_request_frame(void *p) {
+  Host *h = p;
+  if (!h || !h->surface)
+    return 0;
+  h->frame_armed = 1;
+  return 1;
+}
+void dyn_window_frame_timing(void *p, dyn_window_timing *out) {
+  Host *h = p;
+  *out = h->timing;
+  out->support = DYN_FRAME_SIGNAL | (h->presentation ? DYN_FRAME_PRESENTATION : 0);
 }
 void *dyn_window_proc(const char *name) {
   return (void *)eglGetProcAddress(name);
@@ -1225,6 +1341,9 @@ void dyn_window_wait(void *p, int32_t timeout) {
     if (timeout < 0 || left < timeout)
       timeout = (int32_t)left;
   }
+  /* Events another reader queued (EGL reads the same socket) would not wake poll. */
+  if (wl_display_prepare_read(h->display) != 0)
+    return;
   wl_display_flush(h->display);
   if (h->receive_fd >= 0) {
     int64_t left = h->clipboard_deadline - now_ms();
@@ -1238,6 +1357,7 @@ void dyn_window_wait(void *p, int32_t timeout) {
   for (ClipboardSend *send = h->clipboard_sends; send && count < 11; send = send->next)
     fds[count++] = (struct pollfd){.fd = send->fd, .events = POLLOUT};
   poll(fds, count, timeout);
+  wl_display_cancel_read(h->display);
 }
 
 void dyn_window_composition_get(void *p, dyn_window_composition *out) {
