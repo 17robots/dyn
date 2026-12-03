@@ -394,7 +394,7 @@ Pointers are thin. Dereference checks nil and alignment, but not lifetime or all
 bounds. Thin pointers cannot be indexed or sliced with `[..]`. `#slice(pointer, count)` makes a slice
 from a pointer and a length the compiler cannot verify, so a wrong count reads out of bounds. Slices are `{data, len}` descriptors and are
 never comparable. Fixed arrays copy by value; omitted literal elements zero-fill, including typed
-`[]`. Array/slice indexing is bounds-checked. Indexes and slice bounds accept any integer type no wider than `usize`, as in C; a negative signed value fails the bounds check like any other out-of-range index. Use `#cast` for wider types, such as `i64` on 32-bit targets. Exclusive ranges support `[..]`, `[..end]`,
+`[]`. Array/slice indexing is bounds-checked. Indexes and slice bounds accept an integer type that converts to `usize` on every target: one of at most 32 bits, signed or not, or `usize` or `isize`. A negative signed value fails the bounds check like any other out-of-range index. A 64-bit index may not fit `usize` on a 32-bit target, so `i64` and `u64` need `#cast(usize, i)` on every target; the compiler offers that fix. Exclusive ranges support `[..]`, `[..end]`,
 `[start..]`, and `[start..end]`, checking `start <= end <= len`. `xs.len` is the length of an array
 or slice, a `usize`. Slices are not comparable with `==`; `slice.equal<T>(a, b)` from `core/slice` and
 `bytes.equal` compare contents.

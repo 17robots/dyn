@@ -46,7 +46,7 @@ struct Box {
 fn put(t: *Table, key: u64) {
   i := key & t.mask
   for {
-    slot := &t.slots[i]
+    slot := &t.slots[#cast(usize, i)]
     if !slot.used {
       slot.used = true
       slot.key = key
@@ -59,7 +59,7 @@ fn put(t: *Table, key: u64) {
 fn find_mask(t: *Table, key: u64) bool {
   i := key & t.mask
   for {
-    slot := &t.slots[i]
+    slot := &t.slots[#cast(usize, i)]
     if !slot.used { return false }
     if slot.key == key { return true }
     i = (i + 1) & t.mask
@@ -69,7 +69,7 @@ fn find_mask(t: *Table, key: u64) bool {
 fn find_len(t: *Table, key: u64) bool {
   i := key & (t.slots.len - 1)
   for {
-    slot := &t.slots[i]
+    slot := &t.slots[#cast(usize, i)]
     if !slot.used { return false }
     if slot.key == key { return true }
     i = (i + 1) & (t.slots.len - 1)
@@ -79,7 +79,7 @@ fn find_len(t: *Table, key: u64) bool {
 fn find_rem(t: *Table, key: u64) bool {
   i := key % t.slots.len
   for {
-    slot := &t.slots[i]
+    slot := &t.slots[#cast(usize, i)]
     if !slot.used { return false }
     if slot.key == key { return true }
     i = (i + 1) % t.slots.len

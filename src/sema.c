@@ -1548,9 +1548,10 @@ typedef struct {
   bool valid, overflow;
   int64_t value;
 } ConstantInt;
-/* Indexes and slice bounds accept any integer up to usize width, as in C, but
-   stay bounds checked: a signed operand converts to usize with sign
-   extension, so a negative value becomes huge and fails the length check. */
+/* Indexes and slice bounds take an integer that converts to usize on every
+   target (rule 7): up to 32 bits, or usize and isize. They stay bounds
+   checked: a signed operand converts to usize with sign extension, so a
+   negative value becomes huge and fails the length check. */
 static DynExprId index_operand(Sema *sema, DynAstProgram *a, DynExprId operand, DynType t,
                                DynSpan span, const DynSource *s, unsigned *errors,
                                const char *what) {
@@ -1569,9 +1570,21 @@ static DynExprId index_operand(Sema *sema, DynAstProgram *a, DynExprId operand, 
       vet_cast_report(s, cast->span, a->expressions[cast->left].span, t == DYN_TYPE_USIZE &&
           (from == DYN_TYPE_USIZE || (from != DYN_TYPE_ISIZE && integer(sema, from) && bits(sema, from) <= 32)));
   }
-  if (bits(sema, t) > bits(sema, DYN_TYPE_USIZE)) {
-    snprintf(message, sizeof(message), "%s type is wider than usize on this target; use #cast", what);
-    error_span(span, s, errors, message);
+  DynType base = underlying_type(a, t);
+  if (base != DYN_TYPE_USIZE && base != DYN_TYPE_ISIZE && bits(sema, base) > 32) {
+    char type[128], replacement[512];
+    display_type_name(a, t, s, type, sizeof(type));
+    DynSpan written = a->expressions[operand].span;
+    int length = (int)(written.end_byte - written.start_byte);
+    if (length > 0 && length < 400) {
+      snprintf(replacement, sizeof(replacement), "#cast(usize, %.*s)", length, s->text + written.start_byte);
+      dyn_diagnostic_fix(s, span.start_byte, written.start_byte, written.end_byte, replacement, true);
+      error_format(span, s, errors, "%s of type %s may not fit usize on 32-bit targets: write %s", what, type,
+                   replacement);
+    } else {
+      error_format(span, s, errors, "%s of type %s may not fit usize on 32-bit targets: write #cast(usize, value)",
+                   what, type);
+    }
     return operand;
   }
   if (!signed_int(sema, t)) return operand;

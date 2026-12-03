@@ -26,7 +26,7 @@ def function(i):
 fn work{i}(values: []u64, n: u64) u64 {{
   total: u64 = {i}
   for k in 0..n {{
-    total += values[k % values.len] * {i + 1}
+    total += values[#cast(usize, k) % values.len] * {i + 1}
   }}
   case total % 6 {{
     0 => {{ total += 11 }}

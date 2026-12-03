@@ -99,7 +99,7 @@ pub fn agg_slice(a: u64, b: u64) u64 {
   return total + #cast(u64, s.len)
 }
 pub fn agg_index(a: u64) u64 { data: [4]u64 = [10, 20, 30, 40]
-return data[a] }
+return data[#cast(usize, a)] }
 pub fn agg_string(a: u64) u64 { text := "hello, native arm"
 part := text[a % 5..]
 return #cast(u64, part[0]) + #cast(u64, part.len) }

@@ -19,7 +19,7 @@ use "std/process"
 
 fn get(values: []i32, at: i64) i32 {
   next := at + 1
-  return values[next]
+  return values[#cast(usize, next)]
 }
 
 fn middle(values: []i32, at: i64) i32 {
@@ -73,7 +73,7 @@ fn shallow(n: u64) u64 {
 
 fn deep(n: u64, values: []u64) u64 {
   if n == 0 {
-    return values[n + 3]
+    return values[#cast(usize, n) + 3]
   }
   return deep(n - 1, values) + 1
 }
