@@ -1,0 +1,16 @@
+use "std/console"
+
+const limit := 3
+
+fn main() {
+  big: i64 = 300
+  small := #cast(u8, big)
+  for i in 0..limit {
+    if i == 0 && !(small == 0) {
+      console.println("first")
+    } else if i == 1 || i == 2 {
+      console.println("later")
+    }
+  }
+  console.println("{}", small)
+}

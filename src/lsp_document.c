@@ -795,10 +795,11 @@ bool lsp_publish_syntax(LspDocument *document) {
     size_t at = (size_t)lsp_bounded_printf(body, capacity,
         "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\","
         "\"params\":{\"uri\":\"%s\"%s,\"diagnostics\":[", uri, version_field);
+    bool first = true;
     for (uint32_t i = 0; i < errors; ++i) {
       const ExpSyntaxError *error = &syntax->errors[i];
-      char message[160];
-      uint32_t end;
+      char message[256];
+      uint32_t end, offset = error->offset;
       dyn_syntax_error_message(document->text, length, error->offset, error->message,
                                error->expected, message, sizeof(message), &end);
       DynSyntaxFix fix;
@@ -808,14 +809,15 @@ bool lsp_publish_syntax(LspDocument *document) {
       lsp_fix_data(data, sizeof(data), fix.set, true, fix_start.row + 1, fix_start.column + 1, fix_end.row + 1,
                    fix_end.column + 1, fix.replacement, NULL);
       char *escaped = json_escape(message, strlen(message));
-      DynPoint a = lsp_point(document, error->offset), b = lsp_point(document, end);
+      DynPoint a = lsp_point(document, offset), b = lsp_point(document, end);
       if (a.row == b.row && a.column == b.column)
         ++b.column;
       at += (size_t)lsp_bounded_printf(body + at, capacity - at,
           "%s{\"range\":{\"start\":{\"line\":%u,\"character\":%u},\"end\":{"
           "\"line\":%u,\"character\":%u}},\"severity\":1,\"source\":\"dyn\","
           "\"code\":\"syntax\",\"message\":\"%s\"%s}",
-          i ? "," : "", a.row, a.column, b.row, b.column, escaped ? escaped : "syntax error", data);
+          first ? "" : ",", a.row, a.column, b.row, b.column, escaped ? escaped : "syntax error", data);
+      first = false;
       free(escaped);
     }
     lsp_bounded_printf(body + at, capacity - at, "]}}");

@@ -41,6 +41,34 @@ CASES = (
     ('struct Pair { a: []const u8, b: []const u8 }\nfn take(text: []const u8) {\n  _ = text\n}\n\nfn main() {\n'
      '  pair: Pair\n  take(pair)\n}\n',
      "function argument type mismatch (expected []const u8, found Pair)\n"),
+    # Other languages' syntax gets Dyn's spelling, with a fix where the
+    # rewrite is mechanical.
+    ('fn main() {\n  big: i64 = 300\n  small := big as u8\n  _ = small\n}\n',
+     "Dyn has no 'as' casts: write #cast(u8, big)\n 3 |   small := big as u8\n   |                ^~\n"
+     " fix: replace 'big as u8' with '#cast(u8, big)'"),
+    ('fn f(x: i64) u8 {\n  return x + 1 as u8\n}\n\nfn main() {}\n', "Dyn has no 'as' casts: write #cast(u8, 1)\n"
+     " 2 |   return x + 1 as u8\n   |                ^~\n"),
+    ('fn main() {\n  x := 3\n  if x > 5 {\n    x = 1\n  } elif x > 2 {\n    x = 2\n  }\n}\n',
+     "Dyn writes 'else if', not 'elif'\n 5 |   } elif x > 2 {\n   |     ^~~~\n fix: replace 'elif' with 'else if'"),
+    ('fn main() {\n  for i := 0; i < 3; i++ {\n    _ = i\n  }\n}\n',
+     "Dyn has no C-style for loop: write 'for i in 0..3 {'\n 2 |   for i := 0; i < 3; i++ {\n   |         ^~\n"
+     " fix: replace 'for i := 0; i < 3; i++ {' with 'for i in 0..3 {'\n"),
+    ('fn main() {\n  for i := 0; i < 9; i += 2 {\n    _ = i\n  }\n}\n',
+     "Dyn has no C-style for loop: write 'for i in first..last {', or a condition loop 'for i < last {'\n"
+     " 2 |   for i := 0; i < 9; i += 2 {\n   |         ^~\n"),
+    ('fn main() {\n  add := fn(x: i32) i32 { return x + 1 }\n  _ = add\n}\n',
+     "Dyn has no closures or anonymous functions: declare a named fn at module level and pass what it needs as arguments"),
+    ('fn main() {\n  add := |x| x + 1\n  _ = add\n}\n', "Dyn has no closures or anonymous functions"),
+    ('struct HitCounter {\n  value: i32,\n  fn bump(self) {\n    self.value += 1\n  }\n}\n\nfn main() {}\n',
+     "structs hold only fields: declare 'fn bump(hit_counter: *HitCounter)' at module level"),
+    ('func main() {\n}\n', "write 'fn', not 'func'\n 1 | func main() {\n   |      ^~~~\n fix: replace 'func' with 'fn'"),
+    ('def main() {\n}\n', "write 'fn', not 'def'"),
+    ('fn main() {\n  const limit = 10\n  _ = limit\n}\n',
+     "a constant takes ':=': write 'const limit := 10'\n 2 |   const limit = 10\n   |               ^\n"
+     " fix: replace '=' with ':='"),
+    ('fn main() {\n  a := true\n  b := false\n  if a and not b {\n  }\n}\n',
+     "Dyn has no 'and', 'or' or 'not': write &&, || and !\n 4 |   if a and not b {\n   |        ^~~\n"
+     " fix: replace 'and not ' with '&& !'"),
 )
 with tempfile.TemporaryDirectory(prefix='dyn-diagnostic-hints-') as temporary:
     for index, (source, message) in enumerate(CASES):
@@ -65,4 +93,4 @@ with tempfile.TemporaryDirectory(prefix='dyn-diagnostic-hints-') as temporary:
     (project / 'main.dyn').write_text('import: i32 = 5\n\nfn main() {\n  _ = import\n}\n')
     checked = subprocess.run([DYN, 'check', str(project)], capture_output=True, text=True, timeout=60)
     assert checked.returncode == 0, checked.stderr
-print('PASS diagnostic hints: member suggestions, related members, moved functions, private members, use instead of import, array literals, swapped arguments, a struct for its field, a wrong argument count alone')
+print('PASS diagnostic hints: member suggestions, related members, moved functions, private members, use instead of import, array literals, swapped arguments, a struct for its field, a wrong argument count alone, other languages\' syntax')

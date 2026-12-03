@@ -174,6 +174,9 @@ From Go, Rust, Zig and C:
 | `while cond { }`, `loop { }` | `for cond { }`, `for { }` |
 | `for (i = 0; i < n; i++)` | `for i in 0..n { }` |
 | `x++`, `x--` | `x += 1`, `x -= 1` |
+| `elif`, `func`, `def`, `a and not b` | `else if`, `fn`, `fn`, `a && !b` |
+| `const n = 1` | `const n := 1` |
+| `fn(x: i32) i32 { ... }` as a value, closures | a named `fn` at module level, state passed as arguments |
 | `cond ? a : b` | `if cond { x = a } else { x = b }` |
 | `if x { }` on a number or pointer | `if x != 0 { }`, `if p != nil { }` |
 | `a + b` on strings | `strings.format(arena, "{}{}", a, b)` |

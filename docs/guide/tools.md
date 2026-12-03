@@ -104,8 +104,11 @@ main.dyn:5:12: error: 'mem.push_bytes_uninit' was removed: use mem.push_bytes(ar
 
 A `fix:` keeps the program's meaning: a renamed std function, `for *const`
 written as `for *`, or syntax from another language spelled the Dyn way
-(`let x = 1` to `x := 1`, `while` to `for`, `x++` to `x += 1`, an array
-passed where a slice goes to `values[..]`). `dyn fix` applies these. A
+(`let x = 1` to `x := 1`, `while` to `for`, `x++` to `x += 1`, `x as u8`
+to `#cast(u8, x)`, `elif` to `else if`, `func` or `def` to `fn`,
+`const n = 1` to `const n := 1`, `and`, `or` and `not` to `&&`, `||` and
+`!`, `for i := 0; i < n; i++ {` to `for i in 0..n {`, an array passed where a
+slice goes to `values[..]`). `dyn fix` applies these. A
 `suggestion:` is a guess, such as the closest name to a misspelled one, and
 only a person or agent should apply it.
 
