@@ -650,9 +650,24 @@ A string literal passed right before a `...any` pack is a template, whatever the
 `dyn check`, `build` and `run` reject a spec not in the table, a lone brace, a hole count that
 differs from the number of values, and a spec the value cannot take (`{:.2}` on text, `{x}` on a
 float, `{:08}` on a bool). The check looks at the call's shape only; no function is known by
-name. A template made at run time is not checked: a missing value prints `{?}`, an extra one
-prints at the end as `{+value}`, a bad spec such as `{:<x10}` prints as written in place of its
-value, and a value with no text form, such as a pointer, prints `{?}`.
+name. A template made at run time is not checked.
+
+At run time a template that does not match its values still prints, and, like Go's
+`%!d(MISSING)` and Odin's `%!(MISSING ARGUMENT)`, marks each place it went wrong with a marker
+that starts with `{!` and says why. Every SDK print path writes the same markers (`console`,
+`io`, `fmt`, `strings.format`, builders; `html` writes the first two), and no marker shifts a
+later value:
+
+| Marker | Where |
+| --- | --- |
+| `{!missing}` | a hole with no value left |
+| `{!extra: 42}` | each value with no hole, at the end |
+| `{!bad spec ':<x10': 3.5}` | a spec not in the table, with the value it took |
+| `{!spec ':.2' on text: hello}` | a spec the value's type cannot take |
+| `{!no text: *Node}` | a value with no text form, by its type; not a mismatch |
+
+A lone brace prints as itself. `io` functions fail with `InvalidInput` after writing a line
+with markers; `console` ignores that, and `strings.format` returns the text.
 
 A struct or enum value prints its contents, read at run time through its `TypeInfo`:
 `console.println("{}", unit)` prints `Unit{name: ada, at: Vec2{x: 1.5, y: 2}, op: Sub}`. A plain enum

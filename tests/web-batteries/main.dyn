@@ -51,7 +51,7 @@ fn main() {
   inner := html.writer(inner_storage[..])
   html.print(&inner, "<i>{}</i>", "a&b")
   page := html.writer(storage[..])
-  // A template made at run time is not checked: the missing value prints {?}.
+  // A template made at run time is not checked: the missing value prints {!missing}.
   page_template := "<p id=\"{}\" class=\"{}\">{} {} {}</p><style>p {{ color: red }}</style>{} [{}] {}"
   html.print(&page, page_template, 42, "x\"y", "<b>", true, html.output(&inner), -7, html.trusted("<br>"))
   console.println("{}", html.output(&page).bytes)

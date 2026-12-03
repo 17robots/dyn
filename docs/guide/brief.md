@@ -91,7 +91,8 @@ fn main() i32 {
   `{:0N}` zero-padded number, `{:.P}` float decimals, `{:N.P}` both,
   `{:08x}` hex with width, `{{`/`}}` a brace. Structs and enums print their
   fields and variants. `dyn check` rejects a literal template whose specs or
-  value count are wrong.
+  value count are wrong; at run time a mismatch prints a marker such as
+  `{!missing}` or `{!extra: 42}` in place.
 - `defer` runs at block exit. A panic ends the program; it is for bugs.
   `panic.assert(condition, "message")` (`core/panic`) checks one at run time,
   in every build; `#assert` checks constants at compile time.

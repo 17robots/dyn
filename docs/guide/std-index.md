@@ -879,6 +879,8 @@ needs an operating system.
 - `struct Piece { text: []const u8, end: usize, kind: PieceKind, width: u16, precision: u8, has_precision: bool, zero_pad: bool, uppercase: bool, align: Align, }`: A piece of a print template, from template_piece.
 - `fn template_piece(template: []const u8, at: usize) Piece`: The piece of template that starts at at, which must be below template.len.
 - `fn union_member(value: any, member: *any) bool`: The member an error union value holds, such as the io.IoErr inside an io.IoErr | ParseErr, pointed at by member, which borrows value's ...
+- `fn write_piece(state: *Buffer, piece: Piece, value: any) bool`: Writes value as piece says, or, when piece cannot show it, the marker print writes in its place, such as {!spec '.2' on text: hi};
+- `fn write_missing(state: *Buffer, piece: Piece)`: Writes what print writes for a hole with no value left: {!missing}, or {!bad spec ':<x10'} for a bad spec.
 - `fn write_formatted(state: *Buffer, piece: Piece, value: any)`: Writes value according to piece (handling {}, {x}, {X}, width, alignment, zero-padding, and float precision).
 - `fn write_hex(state: *Buffer, value: any)`: value, an integer, as {x} writes it: lowercase hexadecimal at its width.
 

@@ -74,8 +74,10 @@ pub fn text(destination: *Writer, value: []const u8) {
 // Writes template with each {} replaced by the next value: Trusted template as
 // it is, and anything else as fmt writes it, escaped: text, numbers, bools,
 // structs. {{ and }} write one brace, as in fmt.print; a missing value
-// writes {?}. The template is what the program wrote, such as a literal;
-// never pass request data as the template.
+// writes {!missing} and each extra one {!extra: value} at the end. Only {}
+// is a hole here: fmt's specs such as {:8} are text, and dyn vet does not
+// check html templates. The template is what the program wrote, such as a
+// literal; never pass request data as the template.
 //
 // print reads the template on every call, eight bytes at a time between
 // braces. A template written many times, such as a table row, can be read
@@ -97,7 +99,7 @@ pub fn print(destination: *Writer, template: []const u8, values: ...any) {
       if next < values.len {
         write_value(destination, values[next])
       } else {
-        fmt.write(&destination.buffer, "{?}")
+        fmt.write(&destination.buffer, "{!missing}")
       }
       next += 1
       at += 2
@@ -110,6 +112,12 @@ pub fn print(destination: *Writer, template: []const u8, values: ...any) {
     start = at
   }
   fmt.write(&destination.buffer, template[start..])
+  for next < values.len {
+    fmt.write(&destination.buffer, " {!extra: ")
+    write_value(destination, values[next])
+    fmt.write(&destination.buffer, "}")
+    next += 1
+  }
 }
 
 // One value of print or render.
@@ -217,10 +225,16 @@ pub fn render(destination: *Writer, template: *const Template, values: ...any) {
       if next < values.len {
         write_value(destination, values[next])
       } else {
-        fmt.write(&destination.buffer, "{?}")
+        fmt.write(&destination.buffer, "{!missing}")
       }
       next += 1
     }
+  }
+  for next < values.len {
+    fmt.write(&destination.buffer, " {!extra: ")
+    write_value(destination, values[next])
+    fmt.write(&destination.buffer, "}")
+    next += 1
   }
 }
 

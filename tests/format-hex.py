@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """{x} in print templates: lowercase hexadecimal of an integer's bits at its
 width, through heap/io, heap/fmt and heap/strings, debug and release, on the
-host and riscv64 bare metal (QEMU, when installed); a non-integer prints {?}
-from a template made at run time; dyn check counts {x} as a hole."""
+host and riscv64 bare metal (QEMU, when installed); a non-integer prints
+{!spec 'x' on bool: true} from a template made at run time; dyn check counts {x}
+as a hole."""
 import os
 from pathlib import Path
 import shutil
@@ -31,7 +32,7 @@ fn main() {
   console.println("{}", strings.format(arena, "<{x}>", #cast(u32, 3054)))
 }
 '''
-EXPECTED = '0x1f40 ff ff fffffffe 0 10 {x}\n{?}|ffffffff\n[beef]ffffffffffffffff\n<bee>\n'
+EXPECTED = '0x1f40 ff ff fffffffe 0 10 {x}\n{!spec \'x\' on bool: true}|ffffffff\n[beef]ffffffffffffffff\n<bee>\n'
 
 
 def run(*command, check=True):

@@ -531,11 +531,17 @@ pub fn write_values(state: *Buffer, values: ...any) {
 
 // Formats template into the buffer: {} inserts the next argument, {x} the
 // next integer in lowercase hexadecimal, {:N} pads to N columns, and {{ and
-// }} write braces; template_piece lists every spec. dyn check rejects a
-// literal template that does not match its arguments. A template made at run
-// time that does not match prints {?} for a missing value, a bad spec as
-// written in place of its value, and {+value} for an extra one, as io.print
-// does. Sticky like the other writes.
+// }} write braces; template_piece lists every spec. dyn vet checks a literal
+// template against its arguments. Where a template and its arguments
+// disagree, print writes a marker that starts with {! and says why, and
+// later values stay in place:
+//   {!missing}                  a hole with no value left
+//   {!extra: 42}                a value with no hole, at the end
+//   {!bad spec ':<x10': 3.5}    a spec template_piece does not know, and its value
+//   {!spec '.2' on text: hi}    a spec the value's type cannot take
+//   {!no text: *Node}           a value with no text form, by its type
+// io.print and the other SDK print functions write the same markers. Sticky
+// like the other writes.
 pub fn print(state: *Buffer, template: []const u8, arguments: ...any) {
   print_arguments(state, template, arguments)
 }
@@ -552,18 +558,14 @@ pub fn print_arguments(state: *Buffer, template: []const u8, arguments: []const 
     if piece.kind == .Text || piece.kind == .Stray {
       ok = put(state, piece.text)
     } else if next_argument < arguments.len {
-      if piece.kind == .Bad {
-        ok = put(state, piece.text)
-      } else {
-        ok = put_piece_value(state, piece, arguments[next_argument])
-      }
+      ok = put_piece_value(state, piece, arguments[next_argument])
       next_argument += 1
     } else {
-      ok = put(state, "{?}")
+      ok = put_missing(state, piece)
     }
   }
   for ok && next_argument < arguments.len {
-    ok = put(state, " {+") && put_value(state, arguments[next_argument]) && put(state, "}")
+    ok = put(state, " {!extra: ") && put_value(state, arguments[next_argument]) && put(state, "}")
     next_argument += 1
   }
   if !ok {
@@ -907,14 +909,83 @@ fn put_piece_raw(state: *Buffer, piece: Piece, value: any) bool {
 // has no form for piece or does not fit.
 fn put_piece(state: *Buffer, piece: Piece, value: any) bool {
   start := state.length
-  if put_piece_raw(state, piece, value) && pad_written(state, start, piece, number(value)) { return true }
+  numeric := number(value)
+  // {:0N} pads numbers only.
+  if piece.zero_pad && !numeric { return false }
+  if put_piece_raw(state, piece, value) && pad_written(state, start, piece, numeric) { return true }
   state.length = start
   return false
 }
 
+// The spec inside a piece's braces, such as :<x10.
+fn spec_text(piece: Piece) []const u8 {
+  if piece.text.len < 2 { return piece.text }
+  return piece.text[1..piece.text.len - 1]
+}
+
+// What a value's type is called in a marker: text for text, else its
+// TypeInfo name.
+fn put_type_name(state: *Buffer, value: any) bool {
+  case value {
+    []const u8 => { return put(state, "text") }
+    []u8 => { return put(state, "text") }
+    _ => {}
+  }
+  name := #typeof(value).name
+  if name.len == 0 { return put(state, "?") }
+  return put(state, name)
+}
+
+// The marker for a hole with no value left.
+fn put_missing(state: *Buffer, piece: Piece) bool {
+  if piece.kind == .Bad { return put(state, "{!bad spec '") && put(state, spec_text(piece)) && put(state, "'}") }
+  return put(state, "{!missing}")
+}
+
+// The marker for a value piece cannot show: a bad spec, a spec the value's
+// type cannot take, or a value with no text form.
+fn put_mismatch(state: *Buffer, piece: Piece, value: any) bool {
+  if piece.kind == .Bad {
+    return put(state, "{!bad spec '") && put(state, spec_text(piece)) && put(state, "': ") && put_value(state, value) && put(state, "}")
+  }
+  start := state.length
+  if !put_one(state, value) {
+    state.length = start
+    return !stopped(state) && put(state, "{!no text: ") && put_type_name(state, value) && put(state, "}")
+  }
+  state.length = start
+  return put(state, "{!spec '") && put(state, spec_text(piece)) && put(state, "' on ") && put_type_name(state, value) &&
+    put(state, ": ") && put_one(state, value) && put(state, "}")
+}
+
 fn put_piece_value(state: *Buffer, piece: Piece, value: any) bool {
   if put_piece(state, piece, value) { return true }
-  return !stopped(state) && put(state, "{?}")
+  return !stopped(state) && put_mismatch(state, piece, value)
+}
+
+// Writes value as piece says, or, when piece cannot show it, the marker
+// print writes in its place, such as {!spec '.2' on text: hi}; false then.
+// A write that does not fit fails the buffer, as every write does.
+pub fn write_piece(state: *Buffer, piece: Piece, value: any) bool {
+  if stopped(state) { return false }
+  start := state.length
+  if put_piece(state, piece, value) { return true }
+  if !put_mismatch(state, piece, value) {
+    state.length = start
+    _ = full(state)
+  }
+  return false
+}
+
+// Writes what print writes for a hole with no value left: {!missing}, or
+// {!bad spec ':<x10'} for a bad spec.
+pub fn write_missing(state: *Buffer, piece: Piece) {
+  if stopped(state) { return }
+  start := state.length
+  if !put_missing(state, piece) {
+    state.length = start
+    _ = full(state)
+  }
 }
 
 // Writes value according to piece (handling {}, {x}, {X}, width, alignment,
@@ -927,14 +998,6 @@ pub fn write_formatted(state: *Buffer, piece: Piece, value: any) {
   }
 }
 
-// A {x} argument: its hexadecimal form, or {?} when it is not an integer.
-fn put_hex_value(state: *Buffer, value: any) bool {
-  start := state.length
-  if put_hex(state, value) { return true }
-  state.length = start
-  return !stopped(state) && put(state, "{?}")
-}
-
 // value, an integer, as {x} writes it: lowercase hexadecimal at its width.
 // A value of another type fails the write.
 pub fn write_hex(state: *Buffer, value: any) {
@@ -943,10 +1006,10 @@ pub fn write_hex(state: *Buffer, value: any) {
   }
 }
 
+// value as {} writes it; a type with no text form writes its marker.
 fn put_value(state: *Buffer, value: any) bool {
   start := state.length
   if put_one(state, value) { return true }
   state.length = start
-  // put_arguments rolled back; a type with no text form prints a marker.
-  return !stopped(state) && put(state, "{?}")
+  return !stopped(state) && put(state, "{!no text: ") && put_type_name(state, value) && put(state, "}")
 }

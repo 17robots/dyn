@@ -2,7 +2,7 @@
 """heap/html's print and template/render against a Python model of the
 template rules: {} takes the next value (escaped text, numbers, Trusted as
 is), {{ and }} write one brace, a lone brace stays, a missing value writes
-{?} and extra values are ignored. Random templates with braces at every
+{!missing} and each extra value {!extra: value} at the end. Random templates with braces at every
 position of the eight-byte scan, long literal runs, and the piece limit
 (debug and release)."""
 import os
@@ -30,7 +30,7 @@ def render(template, values):
         c = template[at]
         following = template[at + 1] if at + 1 < len(template) else ''
         if c == '{' and following == '}':
-            out.append(values[used] if used < len(values) else '{?}')
+            out.append(values[used] if used < len(values) else '{!missing}')
             used += 1
             at += 2
         elif c in '{}':
@@ -39,6 +39,8 @@ def render(template, values):
         else:
             out.append(c)
             at += 1
+    for value in values[used:]:
+        out.append(' {!extra: ' + value + '}')
     return ''.join(out)
 
 
