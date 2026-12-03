@@ -80,7 +80,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-controls-') as directory:
     subprocess.run(['python3',str(NATIVE/'build.py'),'--output',str(work/'libdyn_window.so')],check=True)
     (work/'probe.c').write_text(PROBE)
     flags=shlex.split(subprocess.check_output(['pkg-config','--cflags','--libs','wayland-client','wayland-egl','wayland-cursor','xkbcommon','egl'],text=True))
-    subprocess.run(['cc','-std=c11','-D_GNU_SOURCE','-Wall','-Wextra','-Werror','-I'+str(NATIVE),'-I'+str(work),str(work/'probe.c'),str(work/'xdg-shell-protocol.c'),str(work/'text-input-unstable-v3-protocol.c'),*flags,'-o',str(work/'probe')],check=True)
+    subprocess.run(['cc','-std=c11','-D_GNU_SOURCE','-Wall','-Wextra','-Werror','-I'+str(NATIVE),'-I'+str(work),str(work/'probe.c'),str(work/'xdg-shell-protocol.c'),str(work/'text-input-unstable-v3-protocol.c'),str(work/'presentation-time-protocol.c'),*flags,'-o',str(work/'probe')],check=True)
     subprocess.run([str(work/'probe')],check=True,timeout=30)
     if not shutil.which('zig'):
         print('SKIP Windows x64/ARM64 cross-build: zig unavailable')

@@ -626,6 +626,15 @@ int32_t dyn_window_set_swap_interval(void *p, int32_t interval) {
   [context getValues:&value forParameter:NSOpenGLCPSwapInterval];
   return value == interval;
 }
+/* No frame signal yet: CVDisplayLink pacing needs macOS qualification. Callers
+ * keep their swap-interval pacing. */
+int32_t dyn_window_request_frame(void *p) {
+  return p ? -1 : 0;
+}
+void dyn_window_frame_timing(void *p, dyn_window_timing *out) {
+  (void)p;
+  memset(out, 0, sizeof(*out));
+}
 int32_t dyn_window_current(void *p) {
   if (![NSThread isMainThread])
     return 0;

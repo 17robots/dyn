@@ -135,6 +135,22 @@ DYN_WINDOW_EXPORT int32_t dyn_window_poll(void *, dyn_window_frame *);
 DYN_WINDOW_EXPORT int32_t dyn_window_set_title(void *, const uint8_t *, uint32_t);
 DYN_WINDOW_EXPORT int32_t dyn_window_set_size(void *, int32_t, int32_t);
 DYN_WINDOW_EXPORT int32_t dyn_window_set_swap_interval(void *, int32_t);
+/* Frame pacing, mirrored by vendor/window/pacing.Timing. request_frame arms a
+ * frame signal (and presentation feedback where available) for the content of
+ * the next swap: 1 armed, -1 unsupported, 0 invalid. Frame ids count swaps
+ * from one; the next frame is due when signaled reaches requested. Times are
+ * nanoseconds on the std/time.monotonic clock (CLOCK_MONOTONIC, QPC). */
+enum { DYN_FRAME_SIGNAL = 1, DYN_FRAME_PRESENTATION = 2 };
+enum { DYN_PRESENT_VSYNC = 1, DYN_PRESENT_HW_CLOCK = 2, DYN_PRESENT_HW_COMPLETION = 4,
+ DYN_PRESENT_ZERO_COPY = 8 };
+typedef struct dyn_window_timing {
+  uint64_t frame, requested, signaled, presented, sequence, discarded;
+  int64_t signal_ns, shown_ns, refresh_ns;
+  uint32_t flags, support;
+} dyn_window_timing;
+DYN_WINDOW_EXPORT int32_t dyn_window_request_frame(void *);
+/* Copies the timing that poll last updated. */
+DYN_WINDOW_EXPORT void dyn_window_frame_timing(void *, dyn_window_timing *);
 DYN_WINDOW_EXPORT int32_t dyn_window_current(void *);
 DYN_WINDOW_EXPORT int32_t dyn_window_swap(void *);
 DYN_WINDOW_EXPORT void *dyn_window_proc(const char *);

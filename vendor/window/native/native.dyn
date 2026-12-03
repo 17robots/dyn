@@ -1,5 +1,6 @@
 use surrounding_edit "heap/text/edit"
 use ordered "vendor/window/events"
+use pacing "vendor/window/pacing"
 pub type OrderedEvent = ordered.Event
 pub type EventKind = ordered.Kind
 use mem "heap/mem"
@@ -45,6 +46,8 @@ extern fn native_text_input "dyn_window_set_text_input"(handle: rawptr, enabled:
 extern fn native_listen_events "dyn_window_listen_events"(handle: rawptr, enabled: i32)
 extern fn native_next_event "dyn_window_next_event"(handle: rawptr, event: *OrderedEvent) i32
 extern fn native_wake "dyn_window_wake"(handle: rawptr) i32
+extern fn native_request_frame "dyn_window_request_frame"(handle: rawptr) i32
+extern fn native_frame_timing "dyn_window_frame_timing"(handle: rawptr, timing: *Timing)
 pub fn open(window: *Window, title: []const u8, width, height: i32) !io.IoErr {
   if window.handle != nil { fail .InvalidInput }
   if width <= 0 || height <= 0 || title.len > 4095 { fail .InvalidInput }
@@ -287,3 +290,18 @@ pub fn paste_status(window: *const Window) !io.IoErr {
   try checked_status(native_paste_status(window.handle))
 }
 
+pub type Timing = pacing.Timing
+// Arms a frame signal, and presentation feedback where the window system has
+// it, for the content of the next swap. Unsupported: keep your own pacing.
+pub fn request_frame(window: *Window) !io.IoErr {
+  if window.handle == nil { fail .InvalidInput }
+  try checked_status(native_request_frame(window.handle))
+}
+// Frame signals and presentation feedback as of the latest poll.
+pub fn frame_timing(window: *const Window) Timing {
+  value := Timing{}
+  if window.handle != nil {
+    native_frame_timing(window.handle, &value)
+  }
+  return value
+}

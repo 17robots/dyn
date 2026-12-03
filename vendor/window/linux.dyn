@@ -103,3 +103,12 @@ pub fn set_swap_interval(window: *Window, interval: i32) !io.IoErr {
 }
 
 // Records a window-system failure of kind for operation.
+
+// Frame pacing: see vendor/window/pacing and README "Frame pacing".
+pub type Timing = x11.Timing
+pub fn request_frame(window: *Window) !io.IoErr {
+  try x11.request_frame(window)
+}
+pub fn frame_timing(window: *const Window) Timing {
+  return x11.frame_timing(window)
+}

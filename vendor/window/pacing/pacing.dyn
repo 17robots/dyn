@@ -1,0 +1,63 @@
+// Frame pacing shared by every window backend. request_frame arms a frame
+// signal for the content of the next swap; poll then updates Timing as the
+// window system answers. Frame ids count swaps from one. Times are
+// nanoseconds on the clock of std/time.monotonic.
+// Mirrors dyn_window_timing in vendor/window/native/window.h.
+
+// support bits: the backend delivers frame signals, presentation feedback.
+pub const Signal: u32 = 1
+pub const Presentation: u32 = 2
+// flags bits of a shown frame, as the window system reports them.
+pub const Vsync: u32 = 1
+pub const HardwareClock: u32 = 2
+pub const HardwareCompletion: u32 = 4
+pub const ZeroCopy: u32 = 8
+
+pub struct Timing {
+  // The id of the latest swap.
+  frame: u64,
+  // The latest swap that carried a frame request, and the latest request the
+  // window system has signaled. The next frame is due when they are equal.
+  requested: u64,
+  signaled: u64,
+  // The latest frame known to be on screen, the display's refresh counter
+  // when it was shown (zero when unknown), and frames replaced unseen.
+  presented: u64,
+  sequence: u64,
+  discarded: u64,
+  // When the latest signal was received and the presented frame was shown.
+  signal_ns: i64,
+  shown_ns: i64,
+  // The refresh period of the output that showed it; zero when unknown or
+  // variable.
+  refresh_ns: i64,
+  flags: u32,
+  support: u32,
+}
+#assert(#sizeof(Timing) == 80)
+#assert(#offsetof(Timing, signal_ns) == 48)
+#assert(#offsetof(Timing, flags) == 72)
+
+// Whether the window system has asked for the next frame: true once the
+// latest requested signal has arrived, and when no request is outstanding.
+pub fn due(timing: *const Timing) bool {
+  return timing.signaled >= timing.requested
+}
+
+// The refresh nearest to at, on the grid of the latest shown frame; zero
+// without presentation feedback or a fixed refresh period.
+pub fn refresh_near(timing: *const Timing, at: i64) i64 {
+  period := timing.refresh_ns
+  if timing.shown_ns == 0 || period <= 0 { return 0 }
+  offset := at - timing.shown_ns
+  count := offset / period
+  rest := offset % period
+  if rest < 0 {
+    count -= 1
+    rest += period
+  }
+  if rest * 2 >= period {
+    count += 1
+  }
+  return timing.shown_ns + count * period
+}

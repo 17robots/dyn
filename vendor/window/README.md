@@ -214,6 +214,46 @@ capability returns `Unsupported`, while X/GLX errors return `Library`. Driver or
 compositor policy can still override requested pacing. See the
 [Khronos swap-control contract](https://github.com/KhronosGroup/OpenGL-Registry/blob/main/extensions/EXT/EXT_swap_control.txt).
 
+### Frame pacing
+
+`request_frame(&host)` asks the window system to signal when the frame after
+the next `swap` should be drawn. Call it before `swap`. `frame_timing(&host)`
+returns a `window.Timing` (`vendor/window/pacing`) as of the latest `poll`:
+
+- `frame` is the latest swap's id; ids count swaps from one.
+- `requested` is the latest swap that carried a request; `signaled` is the
+  latest one the window system answered. `pacing.due(&timing)` is true when
+  they match, and while nothing is requested.
+- `presented`, `shown_ns`, `refresh_ns`, `sequence` and `flags` describe the
+  latest frame known to be on screen; `discarded` counts frames replaced unseen.
+- `support` has `pacing.Signal` and `pacing.Presentation` bits.
+
+Times are nanoseconds on the `std/time.monotonic` clock. `pacing.refresh_near`
+snaps a time to the refresh grid of the latest shown frame.
+
+A paced loop draws while `due` is true, requests a frame, swaps and then waits.
+The signal wakes `wait`, so no timer is needed and an idle program sleeps. Keep
+the swap interval at 0 on Wayland, so `swap` never blocks; the compositor shows
+the latest committed frame. When `request_frame` returns `Unsupported`, keep
+timer or swap-interval pacing.
+
+| Backend | Frame signal | Shown frames |
+| --- | --- | --- |
+| Wayland | `wl_surface.frame` | `wp_presentation`, when the compositor offers it |
+| Windows | next DWM vertical blank (`DwmGetCompositionTimingInfo`) | unknown; `refresh_ns` only |
+| X11/GLX | `Unsupported` | unknown |
+| Cocoa | `Unsupported` | unknown |
+
+Wayland keeps one frame callback, for the latest requested swap; compositors
+answer older ones no later. Presentation feedback is kept for the eight most
+recent requested swaps. Compositors may hold or slow frame callbacks for hidden
+windows, so a hidden window is rarely due. Some compositors (gamescope) report
+the refresh a frame was latched for slightly before it happens.
+GLX drivers need not present through the X Present extension, so X11 has no
+portable signal. Cocoa CVDisplayLink pacing still needs native macOS
+qualification. `tests/window-frame-pacing.py` checks the helpers and the
+Wayland bridge, and runs a live loop on a private headless gamescope.
+
 ### Native controls and checked clipboard
 
 Wayland, Windows and Cocoa expose `set_title`, `set_size` and

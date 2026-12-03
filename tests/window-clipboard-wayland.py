@@ -103,5 +103,5 @@ with tempfile.TemporaryDirectory(prefix='dyn-clipboard-wayland-') as directory:
     source=prefix_fixture().replace('#include "wayland.c"',EXTRA+'\n#include "wayland.c"')+MAIN
     (work/'probe.c').write_text(source)
     flags=shlex.split(subprocess.check_output(['pkg-config','--cflags','--libs','wayland-client','wayland-egl','wayland-cursor','xkbcommon','egl'],text=True))
-    subprocess.run([*shlex.split(os.environ.get('CC','cc')),'-std=c11','-D_GNU_SOURCE','-Wall','-Wextra','-Werror','-I'+str(NATIVE),'-I'+str(work),str(work/'probe.c'),str(work/'xdg-shell-protocol.c'),str(work/'text-input-unstable-v3-protocol.c'),*flags,'-o',str(work/'probe')],check=True,timeout=120)
+    subprocess.run([*shlex.split(os.environ.get('CC','cc')),'-std=c11','-D_GNU_SOURCE','-Wall','-Wextra','-Werror','-I'+str(NATIVE),'-I'+str(work),str(work/'probe.c'),str(work/'xdg-shell-protocol.c'),str(work/'text-input-unstable-v3-protocol.c'),str(work/'presentation-time-protocol.c'),*flags,'-o',str(work/'probe')],check=True,timeout=120)
     subprocess.run([str(work/'probe')],check=True,timeout=30)

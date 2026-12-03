@@ -94,3 +94,12 @@ pub fn paste_pending(window: *const Window) bool {
 pub fn paste_status(window: *const Window) !io.IoErr {
   try native.paste_status(window)
 }
+
+// Frame pacing: see vendor/window/pacing and README "Frame pacing".
+pub type Timing = native.Timing
+pub fn request_frame(window: *Window) !io.IoErr {
+  try native.request_frame(window)
+}
+pub fn frame_timing(window: *const Window) Timing {
+  return native.frame_timing(window)
+}

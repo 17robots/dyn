@@ -423,6 +423,7 @@ MODULE_SUMMARIES = {
     'vendor/vulkan/compute': 'Headless Vulkan compute pipeline, storage buffer, and dispatch helper.',
     'vendor/window': 'Cross-platform native windowing and GPU surface abstraction (X11, Wayland, Win32, Cocoa).',
     'vendor/window/events': 'Normalized keyboard, mouse, touch, IME, and window lifecycle events.',
+    'vendor/window/pacing': 'Frame signals and presentation timing shared by the window backends.',
     'vendor/window/native': 'OS native windowing bridge and surface handle management.',
     'vendor/window/wayland': 'Native Linux Wayland/EGL windowing and input backend.',
     'vendor/window/x11': 'Native Linux X11/GLX windowing and XIM text input backend.',
