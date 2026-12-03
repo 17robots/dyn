@@ -7,8 +7,16 @@ shutdown. Each section names the std pieces and the costs they carry. The
 
 ## The server
 
-`evented` runs one event loop per worker thread over many nonblocking
-keep-alive connections. All memory is fixed at start from one arena:
+For a quick start without manual worker or arena setup, use `evented.listen`
+with stateless routes (`http.handle_get`, `http.handle_post`, ...),
+`evented.listen_handler` for a single handler, or `evented.listen_with` when
+routes share an `*App` state pointer. All three accept an address string such
+as `"127.0.0.1:8080"` or `":8080"` and an `evented.ListenOptions` struct whose
+zero fields pick sensible defaults (2 workers, default buffer sizes).
+
+When you want explicit control over worker storage, TLS, HTTP/2, HTTP/3 or
+graceful shutdown, `evented` runs one event loop per worker thread over many
+nonblocking keep-alive connections. All memory is fixed at start from one arena:
 `evented.storage_size(config, workers)` says how much. Each worker's share is
 one block marked `mem.advise_sparse`: buffers cost memory only when used,
 even where the kernel would otherwise back them with 2 MiB huge pages. A handler

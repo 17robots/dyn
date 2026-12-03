@@ -35,7 +35,7 @@ fn show(tasks: []const Task) {
 
 // Task numbers start at 1 on the command line and at 0 in the array.
 // parse.u64_decimal fails instead of guessing at bad text.
-fn task_index(text: []const u8, count: usize) usize {
+fn task_index(text: str, count: usize) usize {
   number := parse.value<u64>(text) catch 0
   if number == 0 || number > count {
     return count       // the miss value: one past the end, as find does
@@ -44,7 +44,7 @@ fn task_index(text: []const u8, count: usize) usize {
 }
 
 // The task named by "todo done N", or count after reporting why not.
-fn chosen(args: [][]const u8, count: usize) usize {
+fn chosen(args: []str, count: usize) usize {
   if args.len != 3 {
     _ = usage()
     return count
@@ -136,10 +136,10 @@ fn main() i32 {
 }
 
 // Prints what failed, such as "todo: todo.txt: permission denied".
-fn report(path: []const u8, err: io.IoErr | StoreErr) i32 {
+fn report(path: str, err: io.IoErr | StoreErr) i32 {
   case err {
-    StoreErr.BadLine(line) => { console.eprintln("todo: {}: line {} is not a task", path, line) }
-    io.IoErr(read) => { console.eprintln("todo: {}: {}", path, read) }
+    StoreErr.BadLine(line) => console.eprintln("todo: {}: line {} is not a task", path, line)
+    io.IoErr(read) => console.eprintln("todo: {}: {}", path, read)
   }
   return 1
 }

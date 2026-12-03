@@ -1,27 +1,26 @@
 Chapter 03: Files, arguments and failure
 
-Built on examples/02-wordcount, a wc clone that streams any file through one buffer on the stack.
+Built on `examples/02-wordcount`, a `wc` clone that streams any file through one fixed buffer on the stack.
 
 # The ideas
-- process.start gives the arguments and an arena for the whole program
-- a call that can fail returns T!E; try passes the failure up, catch handles it
-- io.Reader is the seam every input shares: a file, standard input, a socket
-- defer runs when the function returns, however it returns
-- main may return an i32, the process's exit code
+- `process.start()` gives you command-line arguments (`program.args`) and a program-lifetime arena (`program.arena`)
+- a function that can fail returns `T!E`: `try` passes a failure straight up to the caller, and `catch` handles it locally
+- `str` is a transparent alias for `[]const u8` (a read-only slice of bytes)
+- `defer` runs a cleanup statement whenever the current function returns, whether by `return`, `try`, or `fail`
+- `main` may return an `i32` to set the process exit code
 
 ```dyn
-use "core/io"
 use "std/console"
 use "std/fs"
 use "std/process"
 
-fn count_lines(name: []const u8) u64!io.IoErr {
+fn count_lines(name: str) u64!fs.IoErr {
   file := try fs.open(name)
   defer fs.close(&file)
   chunk: [4096]u8
   lines: u64 = 0
   for {
-    count := try io.read(fs.reader(&file), chunk[..])
+    count := try fs.read(&file, chunk[..])
     if count == 0 { break }
     for byte in chunk[..count] {
       if byte == '\n' {
@@ -47,11 +46,17 @@ fn main() i32 {
 }
 ```
 
-A missing file prints lines: missing.txt: not found and the program goes on to the next one. The error is an io.IoErr value: print it, compare it, or case on it.
+# Walking through it
+Notice how little plumbing this needs: `fs.open`, `fs.read` and `fs.IoErr` all live in `std/fs`, so reading a file takes no extra imports. `chunk: [4096]u8` sits on the stack and is reused on every iteration of `for {}` (an unbounded loop exited by `break`). Writing `chunk[..]` explicitly borrows the fixed stack array as a slice `[]u8`; slicing `chunk[..count]` narrows it to just the bytes `fs.read` actually filled.
+
+If `fs.open(name)` fails (for example, the file does not exist), `try` immediately returns that `fs.IoErr` from `count_lines`. Because `defer fs.close(&file)` is placed right after `fs.open`, the file is guaranteed to close even if a later `fs.read` fails. Back in `main`, `catch err { ... }` catches the failure, prints a readable message (`lines: missing.txt: not found`), records a non-zero exit status, and moves on to the next filename.
+
+# When you want core/io
+`fs.read` works directly on a file. When you want one function that works on any byte source — a file, standard input, a network socket, or an in-memory buffer — import `core/io`, take an `io.Reader` parameter, and hand it `fs.reader(&file)` or `io.cursor_reader(...)`. Because `fs.IoErr` is a transparent alias for `io.IoErr`, errors compose seamlessly with `try`.
 
 # Read the code
-examples/02-wordcount counts lines, words, characters and bytes chunk by chunk, keeping the state that crosses a chunk boundary in a struct. Its rows are written into a fmt.Buffer, which keeps its overflow so one check at the end is enough.
+`examples/02-wordcount` counts lines, words, characters and bytes chunk by chunk using `io.Reader` so the exact same counter handles both files and standard input. Its formatted rows go into a `fmt.Buffer`, which remembers overflow so one check at the end is enough.
 
 # Try it
-- Add a -l flag that prints only line counts.
-- Read standard input when the only argument is -.
+- Add a `-l` flag that prints only line counts.
+- Read standard input when the only argument is `-`.

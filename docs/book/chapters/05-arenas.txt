@@ -1,25 +1,26 @@
-Chapter 05: Arenas and lifetimes
+Chapter 05: Arenas, sub-arenas and pools
 
-Built on examples/04-journal, an interactive note keeper with undo.
+Built on `examples/04-journal`, an interactive note keeper with undo.
 
-# The ideas
-- an arena hands out memory by moving one offset; releasing it frees everything at once
-- choose the arena by how long the data lives: the program, one command, one call
-- `mem.sub_arena(parent, limit)` carves a cleanable child arena inside a parent arena; releasing it recycles its blocks back to `parent` for the next sub-arena
-- `arena_mark` and `arena_rewind` give back everything pushed since the mark, which is undo
-- nothing allocates behind your back: a function that needs memory takes an arena
+# Why arenas?
+In many languages, memory is either freed object by object (`malloc`/`free`) or reclaimed by a garbage collector. Dyn chooses a third default: group allocations by how long the data lives, and free an entire group at once.
+
+An arena (`*mem.Arena`) bumps a single offset forward to hand out memory, and `mem.arena_release` frees all of its blocks together in one step. Nothing allocates behind your back: any function that needs heap memory takes an `*mem.Arena` parameter, so you can see at a glance which functions allocate and where their memory will live. Calling `mem.arena_alloc(64 * mem.KiB)` chooses the block size (64 KiB per backing block — it grows by adding new blocks if you allocate more, rather than crashing at 64 KiB).
+
+# Long-lived and scratch arenas
+Most programs only need two lifetimes: data that stays (`keep`) and temporary work discarded after each step (`scratch`). `mem.arena_mark` saves the scratch arena's current offset, and `mem.arena_rewind` hands back everything allocated since that mark:
 
 ```dyn
-use "std/console"
 use "heap/mem"
 use "heap/strings"
+use "std/console"
 
 fn main() {
   keep := mem.arena_alloc(64 * mem.KiB)
   defer mem.arena_release(keep)
   scratch := mem.arena_alloc(64 * mem.KiB)
   defer mem.arena_release(scratch)
-  notes: [3][]const u8
+  notes: [3]str
   for i in 0..3 {
     mark := mem.arena_mark(scratch)
     draft := strings.format(scratch, "note {}", i + 1)
@@ -30,11 +31,60 @@ fn main() {
 }
 ```
 
-Each draft lives in scratch only until it is copied into keep; the rewind hands its bytes back, so the loop uses the same scratch memory every time.
+Each `draft` is formatted in `scratch`, copied into `keep`, and immediately discarded by `arena_rewind`. Whether the loop runs three times or three million times, `scratch` reuses the same bytes.
+
+# Sub-arenas and object pools
+Bump arenas handle bulk lifetimes, but two other patterns come up in real programs:
+- A bounded child lifetime inside a parent arena (such as one job, one document or one request): `mem.sub_arena(parent, limit)` carves a cleanable child arena out of `parent`. When you call `mem.arena_release(child)`, its blocks recycle straight back to `parent` for the next sub-arena without asking the OS for new pages.
+- Objects that are created and destroyed out of order (such as game entities, open connections or UI nodes): `heap/container/pool` gives you a fixed-capacity slot pool with generation-checked handles (`pool.Handle`). Releasing a slot bumps its generation, so a stale handle fails with `.Missing` instead of reading reused memory. Even better, `pool.arena(&pool, handle)` lazily creates a per-slot sub-arena that automatically releases and recycles its blocks when you release that slot.
+
+```dyn
+use "heap/container/pool"
+use "heap/mem"
+use "heap/strings"
+use "std/console"
+
+struct Connection {
+  label: str,
+}
+
+fn main() {
+  root := mem.arena_alloc(64 * mem.KiB)
+  defer mem.arena_release(root)
+
+  // 1. Sub-arena: bounded child lifetime whose blocks recycle back to root.
+  job := mem.sub_arena(root, 16 * mem.KiB)
+  banner := strings.format(job, "job #{}", 7)
+  console.println("sub-arena: {}", banner)
+  mem.arena_release(job)
+
+  // 2. Object pool: out-of-order lifetimes with stale-handle protection.
+  conns: pool.Pool<Connection>
+  pool.init(&conns, root, 8)
+  h := pool.alloc(&conns, Connection{}) catch { #panic("pool full") }
+  slot_arena := pool.arena(&conns, h) catch { #panic("missing") }
+  conn := pool.get(&conns, h) catch { #panic("missing") }
+  conn.label = strings.format(slot_arena, "client-{}", 1)
+  console.println("live: {}", conn.label)
+
+  // Releasing the handle frees the slot and recycles its per-slot sub-arena.
+  pool.release(&conns, h)
+  _ = pool.get(&conns, h) catch err {
+    console.println("after release: {}", err)
+    return
+  }
+}
+```
+
+# Picking the right allocator
+- One phase or request: bump `*mem.Arena` (or `arena_mark`/`arena_rewind` for scratch inside a loop).
+- A subsystem with a memory cap inside a larger arena: `mem.sub_arena(parent, limit)`.
+- Many values of one type created and freed in arbitrary order: `heap/container/pool` (and `pool.arena` if each slot also owns variable-sized data).
+- Arbitrary independent allocations of varying sizes that cannot share a scope: `heap/mem/heap` (`heap.heap_pages()`, `heap.alloc`, `heap.release`, `heap.resize_array`).
 
 # Read the code
-examples/04-journal reads commands with bufio, keeps notes in a permanent arena and builds each command's output in a frame arena that it resets after the command.
+`examples/04-journal` reads commands with `bufio`, keeps notes in a permanent arena and builds each command's output in a frame arena that it resets after the command.
 
 # Try it
-- Add a redo command next to undo.
-- Print how many bytes each arena uses after every command.
+- Add a `redo` command next to `undo`.
+- Print how many bytes each arena uses (`mem.arena_used`) after every command.

@@ -241,6 +241,26 @@ fn worker_entry(w: *WorkerSlot) isize {
   return 0
 }
 
+// Default per-fiber stack size used by pool_open when PoolOptions.stack_size is 0.
+pub const DefaultStackSize: usize = 64 * mem.KiB
+
+// Options for pool_open. Zero fields pick defaults: 4 worker threads and
+// DefaultStackSize per fiber.
+pub struct PoolOptions {
+  workers: usize,
+  stack_size: usize,
+}
+
+// Starts a work-stealing fiber pool using options with defaults for any zero
+// fields. Use pool_start when you want explicit positional control.
+pub fn pool_open(arena: *mem.Arena, options: PoolOptions) *WorkPool!FiberErr {
+  workers := options.workers
+  if workers == 0 { workers = 4 }
+  stack_size := options.stack_size
+  if stack_size == 0 { stack_size = DefaultStackSize }
+  return try pool_start(arena, workers, stack_size)
+}
+
 // Starts a multi-threaded work-stealing fiber pool with `worker_count` OS threads
 // (clamped to 1..POOL_MAX_WORKERS). `arena` holds the WorkPool and Fiber headers
 // and must stay alive until `pool_shutdown` returns.

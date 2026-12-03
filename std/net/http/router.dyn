@@ -153,6 +153,97 @@ fn match_captures(pattern: []const u8, path: []const u8, captures: []Header) isi
   return #cast(isize, count)
 }
 
+// A stateless route: a method, a path pattern (with optional :name segments),
+// and a plain Handler with no shared state parameter.
+pub struct PlainRoute {
+  method: str,
+  pattern: str,
+  handler: Handler,
+}
+
+pub fn handle_get(pattern: str, handler: Handler) PlainRoute {
+  return PlainRoute{ method: "GET", pattern: pattern, handler: handler }
+}
+pub fn handle_post(pattern: str, handler: Handler) PlainRoute {
+  return PlainRoute{ method: "POST", pattern: pattern, handler: handler }
+}
+pub fn handle_put(pattern: str, handler: Handler) PlainRoute {
+  return PlainRoute{ method: "PUT", pattern: pattern, handler: handler }
+}
+pub fn handle_patch(pattern: str, handler: Handler) PlainRoute {
+  return PlainRoute{ method: "PATCH", pattern: pattern, handler: handler }
+}
+pub fn handle_delete(pattern: str, handler: Handler) PlainRoute {
+  return PlainRoute{ method: "DELETE", pattern: pattern, handler: handler }
+}
+pub fn handle(method: str, pattern: str, handler: Handler) PlainRoute {
+  return PlainRoute{ method: method, pattern: pattern, handler: handler }
+}
+
+// A stateless route table checked once by plain_router.
+pub struct PlainRouter {
+  routes: []const PlainRoute,
+  fallback: Handler,
+  failed: bool,
+  failure: io.IoErr,
+  failed_route: usize,
+}
+
+pub fn plain_router(routes: []const PlainRoute) PlainRouter {
+  table := PlainRouter{ routes: routes }
+  for i in 0..routes.len {
+    candidate := routes[i]
+    if candidate.handler == nil || candidate.pattern.len == 0 || candidate.pattern[0] != '/' ||
+      pattern_params(candidate.pattern) > MaxParams {
+      table.failed = true
+      table.failure = .InvalidInput
+      table.failed_route = i
+      break
+    }
+  }
+  return table
+}
+
+pub fn dispatch_plain(table: *PlainRouter, response: *Response, request: *const Request) !io.IoErr {
+  if table.failed { fail table.failure }
+  captures: [MaxParams]Header
+  allow_storage: [128]u8
+  allow := fmt.buffer(allow_storage[..])
+  for i in 0..table.routes.len {
+    candidate := &table.routes[i]
+    count := match_captures(candidate.pattern, request.path, captures[..])
+    if count < 0 { continue }
+    if method_matches(candidate.method, request.method) {
+      if count == 0 {
+        try candidate.handler(response, request)
+        return
+      }
+      matched := request.*
+      for k in 0..#cast(usize, count) {
+        matched.params[k] = captures[k]
+      }
+      matched.param_count = #cast(usize, count)
+      try candidate.handler(response, &matched)
+      return
+    }
+    if allow.length > 0 {
+      fmt.write(&allow, ", ")
+    }
+    fmt.write(&allow, candidate.method)
+  }
+  if allow.length > 0 && !fmt.overflowed(&allow) {
+    headers: [1]Header = [Header{ name: "Allow", value: fmt.bytes(&allow) }]
+    try respond(response, "method not allowed\n", ResponseOptions{ status: StatusMethodNotAllowed,
+      content_type: "text/plain; charset=utf-8", headers: headers[..] })
+    return
+  }
+  if table.fallback != nil {
+    try table.fallback(response, request)
+    return
+  }
+  try respond(response, "not found\n", ResponseOptions{ status: StatusNotFound, content_type: "text/plain; charset=utf-8" })
+}
+
 // Path parameter captured by a route pattern, still percent-encoded.
 // NotFound when the pattern has no such parameter.
 pub fn param(request: *const Request, name: []const u8) []const u8!io.IoErr {

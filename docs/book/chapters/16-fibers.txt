@@ -1,0 +1,70 @@
+Chapter 16: Work-stealing fibers and thread-locals
+
+OS threads (chapter 10) are great for a handful of long-running workers, one per CPU core. When you want to break a workload into hundreds or thousands of lightweight cooperative tasks — especially tasks that yield or spawn child tasks — OS threads are too heavy. Dyn provides stackful fibers in `std/fiber` alongside `thread_local` globals for per-worker state.
+
+# Fibers vs OS threads
+- An OS thread is scheduled by the kernel and has a relatively expensive context switch. Use `thread.scope` or `std/thread/pool` for CPU-bound workers or blocking system calls.
+- A fiber is a lightweight stack scheduled in user space by `fiber.WorkPool` across a small number of OS worker threads. Each worker keeps its own lock-free Chase-Lev deque: when a worker runs out of work, it steals fibers from a busy peer automatically.
+- Because fibers have their own stacks, any normal Dyn function can pause with `fiber.pool_yield()` and resume later without `async`/`await` function coloring.
+- `thread_local` gives each OS worker thread its own independent copy of a global variable, so per-worker counters or caches need zero locks.
+
+```dyn
+use "core/sync/atomic"
+use "heap/mem"
+use "std/console"
+use "std/fiber"
+
+thread_local worker_runs: u64
+
+struct Task {
+  amount: u64,
+  total: *atomic.AtomicU64,
+}
+
+fn run_task(task: *Task) {
+  worker_runs += 1
+  fiber.pool_yield()
+  _ = atomic.fetch_add_u64(task.total, task.amount, atomic.Relaxed)
+}
+
+fn main() {
+  arena := mem.arena_alloc(128 * mem.KiB)
+  defer mem.arena_release(arena)
+  pool := fiber.pool_open(arena, fiber.PoolOptions{ workers: 2 }) catch {
+    #panic("cannot start fiber pool")
+  }
+  defer fiber.pool_shutdown(pool)
+
+  total := atomic.AtomicU64{}
+  tasks: [8]Task
+  for i in 0..8 {
+    tasks[i] = Task{ amount: #cast(u64, i + 1), total: &total }
+    fiber.pool_submit(pool, run_task, &tasks[i]) catch {
+      #panic("cannot submit task")
+    }
+  }
+  fiber.pool_wait_idle(pool)
+  console.println(
+    "sum={} completed={}",
+    atomic.load_u64(&total, atomic.Acquire),
+    fiber.pool_completed(pool),
+  )
+}
+```
+
+# Walking through it
+`fiber.pool_open(arena, fiber.PoolOptions{ workers: 2 })` starts two OS worker threads with the default 64 KiB stack per fiber (`fiber.DefaultStackSize`; set `stack_size` in `PoolOptions` only if a fiber needs deeper recursion). Submitting tasks with `fiber.pool_submit(pool, run_task, &tasks[i])` infers `<Task>` from `&tasks[i]`.
+
+Inside `run_task`, `worker_runs += 1` increments only the current OS worker thread's private copy of `worker_runs` — no atomic or lock required. Calling `fiber.pool_yield()` cooperatively hands the worker thread to another ready fiber and resumes right on the next line when rescheduled. Back in `main`, `fiber.pool_wait_idle(pool)` blocks until every submitted fiber (including any child fibers submitted from inside workers) finishes, and `defer fiber.pool_shutdown(pool)` stops the worker threads cleanly.
+
+# Try it
+- Have `run_task` submit child tasks back into `pool` and print `fiber.pool_steals(pool)` with 4 workers to watch work-stealing in action.
+- Increase the task count to 64 and compare `fiber.pool_completed(pool)` against your expected sum.
+
+# Where to go next
+- `docs/book/reference.md`: the live release snapshot, CLI commands, targets, lexicon and standard library overview
+- `docs/guide/idiomatic-dyn.md`: how to write clear, correct Dyn
+- `docs/guide/language.md`: the exact language rules
+- `docs/guide/memory.md` and `docs/guide/memory-patterns.md`: deep dive into arenas, sub-arenas, pools and lifetimes
+- `docs/guide/std.md` and `dyn docs MODULE`: the standard library
+- `docs/guide/bare-metal.md`: targets, boards and kernels

@@ -1,12 +1,12 @@
 Chapter 01: Getting started
 
-Dyn is a small systems language: explicit memory, failure as a value, no hidden costs, and a batteries-included standard library. This book builds real programs, one chapter at a time. Every program in it is compiled by the release it describes, so what you read here builds.
+Dyn is a small systems language built around four rules: explicit memory, failure as a value, no hidden control flow, and a batteries-included standard library. This book teaches both how to write Dyn and why it is put together the way it is. Every code sample in these chapters is compiled and run by the toolchain it describes, so everything you read here works as written.
 
 # Install
-Pin a release with mise (mise.example.toml in the compiler repository has the current version and checksums), run mise install, and check it with dyn version. Restart your editor's language server after an upgrade.
+Pin a release with `mise` (`mise.example.toml` in the compiler repository has the current version and checksums), run `mise install`, and check the installation with `dyn version`. Restart your editor's language server after an upgrade.
 
 # The first program
-A directory is a module, and a program's entry point is fn main in main.dyn. Save this as hello/main.dyn:
+A directory is a module, and an executable module starts at `fn main` in `main.dyn`. Save this as `hello/main.dyn`:
 
 ```dyn
 use "std/console"
@@ -16,12 +16,20 @@ fn main() {
 }
 ```
 
-Then run it with dyn run hello. The commands you use every day:
-- dyn run DIR builds and runs; arguments after -- go to the program
-- dyn build DIR --output NAME makes an executable; add --release to optimize
-- dyn check DIR and dyn vet DIR find mistakes without building
-- dyn fmt DIR lays code out the one way Dyn code is written
-- dyn docs std/console prints any module's API
+Run it with `dyn run hello`, or run a single file directly as a script with `dyn hello.dyn`. The commands you use every day:
+- `dyn run DIR` builds and runs; arguments after `--` go to the program
+- `dyn build DIR --output NAME` makes an executable; add `--release` to optimize
+- `dyn check DIR` and `dyn vet DIR` find mistakes without building
+- `dyn fmt DIR` lays code out the one way Dyn code is written
+- `dyn docs std/console` (or `dyn docs console`) prints any module's API
+
+# Why core, heap and std?
+As you read through the book, you will see imports starting with `core/`, `heap/` or `std/`. Those three prefixes tell you what a module depends on:
+- `core/` needs neither an operating system nor an allocator: bytes, text parsing, sorting, SIMD, atomics, `io.Reader`/`io.Writer`. Every `core/` module works identically in a CLI app, WebAssembly or a bare-metal kernel.
+- `heap/` needs memory (an arena you pass in), still no operating system: `heap/mem`, `heap/strings`, `heap/path`, `heap/container/map`, `heap/container/pool`.
+- `std/` talks to the operating system: `std/console`, `std/fs`, `std/process`, `std/thread`, `std/fiber`, `std/net/http`.
+
+You do not need to memorize which layer holds what: `dyn lsp` autocompletes SDK imports inside `use "..."` and offers one-click fixes if you write the wrong layer or forget an import, and `dyn docs --search NAME` finds any module. High-level `std/` modules also re-export common types like `IoErr` (`fs.IoErr`, `http.IoErr`, `thread.IoErr`) so everyday programs only need to import what they directly use.
 
 # How the book is laid out
-Chapters 2 to 10 follow the programs in examples/, from Conway's Game of Life to a multi-threaded prime counter. Chapter 11 builds a web service on the route table, chapter 12 a kernel that boots under QEMU, chapter 13 covers the tools around the code, and chapter 14 covers low-level layout, SIMD and work-stealing fibers. Each chapter names the example it is built on: read it next to the chapter, run it, and try its exercises. The generated reference page (docs/book/reference.md) summarizes the current release, CLI commands, targets, lexicon and standard library.
+Chapters 2 to 10 build up from small programs in `examples/`, starting with Conway's Game of Life and working through files, errors, arenas and pools, parsing, maps, generics, static sites and threads. Chapter 11 builds a web service, chapter 12 boots an operating system kernel under QEMU, chapter 13 covers the toolchain, chapter 14 covers low-level data layout (`align`, `union`, bitfields), chapter 15 covers SIMD vector math, and chapter 16 covers work-stealing fibers and thread-local storage. The generated reference page (`docs/book/reference.md`) summarizes the current release, CLI commands, targets, lexicon and standard library.

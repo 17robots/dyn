@@ -1,16 +1,16 @@
 Chapter 08: Generic types
 
-Built on examples/07-editor, a line editor with undo and redo.
+Built on `examples/07-editor`, a line editor with undo and redo.
 
 # The ideas
-- a generic type takes its element type in angle brackets: Stack<T>
-- a generic function names T in angle brackets, and calls infer it from the arguments
-- a local module, ./stack, is imported by a relative path
-- an edit is data: undo replays the inverse edit, so no copy of the text is kept
+- a generic struct takes type parameters in angle brackets: `Stack<T>`
+- a generic function names `<T>` on its declaration, and callers normally let the compiler infer `T` from the arguments
+- a local module (`use "./stack"`) is imported by a relative path
+- representing edits as data lets undo replay the inverse edit without copying the whole document
 
 ```dyn
-use "std/console"
 use "heap/mem"
+use "std/console"
 
 struct Stack<T> {
   items: []T,
@@ -36,7 +36,7 @@ fn pop<T>(s: *Stack<T>) T {
 fn main() {
   arena := mem.arena_alloc(4 * mem.KiB)
   defer mem.arena_release(arena)
-  undo := Stack<[]const u8>{ items: mem.push_array<[]const u8>(arena, 8) }
+  undo := Stack<str>{ items: mem.push_array<str>(arena, 8) }
   push(&undo, "insert line 1")
   push(&undo, "delete line 3")
   console.println("undo {}", pop(&undo))
@@ -44,9 +44,12 @@ fn main() {
 }
 ```
 
+# Walking through it
+When you construct `Stack<str>`, you name the concrete element type once (`Stack<str>` and `mem.push_array<str>(arena, 8)`). After that, `push(&undo, "insert line 1")` and `pop(&undo)` infer `T = str` from `&undo` automatically — no repeated `<str>` noise at call sites. The compiler monomorphizes each concrete instantiation, so `Stack<str>` runs at the exact same speed as a hand-written string stack.
+
 # Read the code
-examples/07-editor keeps its Stack<T> in the local module ./stack, which grows by copying into its arena. Every command becomes an Edit value pushed on the undo stack; undo pops it, applies its inverse and pushes that on the redo stack.
+`examples/07-editor` keeps its `Stack<T>` in the local module `./stack`, which grows by copying into its arena. Every command becomes an `Edit` value pushed onto the undo stack; undo pops it, applies its inverse and pushes that onto the redo stack.
 
 # Try it
 - Add a command that joins two lines, with undo.
-- Give Stack a peek function that does not remove the top.
+- Give `Stack` a `peek` function that does not remove the top element.

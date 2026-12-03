@@ -39,7 +39,7 @@ HOME = ROOT / 'docs/site/home/main.dyn'
 OUTPUTS_FILE = ROOT / 'docs/book/outputs.json'
 REFERENCE_FILE = ROOT / 'docs/book/reference.md'
 # Samples that serve until stopped: built, never run.
-SERVERS = ('evented.serve',)
+SERVERS = ('evented.serve', 'evented.listen')
 
 
 def load_tool(name):
@@ -185,7 +185,7 @@ def check_site(site, report):
         target = (site / url).resolve()
         if target not in pages or (anchor and anchor not in pages[target].ids):
             problems.append(f'search.json: {url}#{anchor} ({title}) does not exist')
-    for wanted in ('Dyn language reference', 'Chapter 05: Arenas and lifetimes', 'Current release and compiler surface',
+    for wanted in ('Dyn language reference', 'Chapter 05: Arenas, sub-arenas and pools', 'Current release and compiler surface',
                    'core/bytes.find', 'heap/container/map.Map', 'API & Vendor Reference', 'vendor/sqlite',
                    'vendor/sqlite.open_schema'):
         if wanted not in titles:

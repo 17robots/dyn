@@ -1,14 +1,13 @@
 Chapter 04: Modules, enums and your own errors
 
-Built on examples/03-todo, a task list saved to a file.
+Built on `examples/03-todo`, a task list saved to a file.
 
 # The ideas
-- every .dyn file in a directory shares one namespace; split a module into files by topic
-- `str` is a transparent alias for `[]const u8`: use whichever reads clearer
-- an enum names a closed set of values; `case` checks that every one is handled, and single-statement arms can omit braces (`pattern => stmt`)
-- `case` on text compares bytes, and `_` takes everything else
-- your own error enum says what went wrong in your terms; `!(A | B)` fails with either
-- `.Variant` is enough wherever one enum is expected, and unit variants compare directly with `==` / `!=`
+- every `.dyn` file in a directory shares one namespace; split a module into files by topic without extra imports between them
+- an `enum` names a closed set of values; `case` checks at compile time that every variant is handled, and single-statement arms can omit braces (`pattern => stmt`)
+- `case` on `str` compares bytes, and `_` catches everything else
+- define your own error enum so failures speak your application's vocabulary; `T!(A | B)` fails with either error type
+- `.Variant` infers the enum type from context, and unit variants compare directly with `==` and `!=`
 
 ```dyn
 use "core/parse"
@@ -52,9 +51,14 @@ fn main() {
 }
 ```
 
+# Walking through it
+`task_number` converts a low-level `parse.ParseErr` into our own `CommandErr.BadNumber` using `catch { fail .BadNumber }`. That keeps internal parser details from leaking into callers. In `main`, `catch` appears in two forms: a block that logs and returns early when a failure is fatal (`command("done") catch { ... }`), and a shorthand fallback value (`task_number("2") catch 0`) when a default makes sense.
+
+Notice that the final `case which` has no `_` arm. Because `Command` only has `.Add`, `.Done` and `.List`, the compiler verifies exhaustiveness: if you later add a `.Remove` variant, every `case` that forgot to handle it becomes a compile error.
+
 # Read the code
-examples/03-todo keeps tasks in task.dyn and the file format in store.dyn. Saving writes a new file and renames it over the old one, so a crash never leaves half a list.
+`examples/03-todo` keeps tasks in `task.dyn` and the file format in `store.dyn`. Saving writes a new temporary file and renames it over the old one, so a crash never leaves half a list.
 
 # Try it
 - Add a due date to each task and sort the list by it.
-- Give StoreErr a variant for a duplicate task.
+- Give `StoreErr` a variant for a duplicate task.

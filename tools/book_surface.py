@@ -13,7 +13,7 @@ import shutil
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-SERVERS = ('evented.serve',)
+SERVERS = ('evented.serve', 'evented.listen')
 
 
 def find_compiler(root=ROOT):

@@ -1,11 +1,10 @@
-use "core/io"
 use "heap/mem"
 use "std/console"
 use "std/fs"
 use "std/process"
 
 // Counts the lines of each file named on the command line.
-fn count_lines(arena: *mem.Arena, name: []const u8) usize!io.IoErr {
+fn count_lines(arena: *mem.Arena, name: str) usize!fs.IoErr {
   text := try fs.read_all(arena, name, 1 << 20)
   lines: usize = 0
   for byte in text {

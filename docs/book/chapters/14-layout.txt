@@ -1,0 +1,42 @@
+Chapter 14: Low-level data layout
+
+Most code never needs to worry about exact byte offsets in memory: the compiler lays out normal structs automatically for fast aligned access. When you talk to hardware registers, parse binary network headers, interoperate with C, or avoid cache contention across CPU cores, Dyn gives you three explicit layout tools: `packed struct` (with optional bitfields), `union`, and `align(N)`.
+
+# Why each one exists
+- `packed struct`: removes alignment padding between fields and lets you pack sub-byte integers (`field: T : W`, LSB-first) directly into a wire format or hardware register.
+- `union`: places every field at byte offset 0 with no hidden tag — useful when you want to inspect the raw bits of a float (`f32` vs `u32`) or match a C union. For safe tagged variants in normal Dyn code, use a tagged `enum` instead.
+- `align(N)`: pins a struct, union, global or function to a power-of-two byte boundary. Aligning per-thread counters with `align(64)` puts each counter on its own 64-byte CPU cache line so two cores updating adjacent counters do not invalidate each other's caches (false sharing).
+
+```dyn
+use "std/console"
+
+packed struct PacketHeader {
+  version: u8 : 4,
+  flags: u8 : 4,
+  length: u16,
+}
+
+union FloatBits {
+  f: f32,
+  bits: u32,
+}
+
+align(64) struct PaddedCounter {
+  value: u64,
+}
+
+fn main() {
+  hdr := PacketHeader{ version: 2, flags: 5, length: 64 }
+  fb := FloatBits{ f: 1.5 }
+  console.println("header={}B version={} flags={}", #sizeof(PacketHeader), hdr.version, hdr.flags)
+  console.println("1.5 as hex bits = 0x{:x}", fb.bits)
+  console.println("counter align={}B size={}B", #alignof(PaddedCounter), #sizeof(PaddedCounter))
+}
+```
+
+# Walking through it
+`PacketHeader` packs two 4-bit fields (`version` and `flags`) into a single byte right before the 2-byte `length`, so `#sizeof(PacketHeader)` is 3 bytes with zero padding. `FloatBits{ f: 1.5 }` writes an IEEE-754 32-bit float and reads back the exact same 4 bytes as `u32` (`0x3fc00000`). Finally, `#alignof(PaddedCounter)` is 64 bytes, so an array `[4]PaddedCounter` places each element in its own cache line.
+
+# Try it
+- Add an 8-bit `checksum` field to `PacketHeader` and verify `#sizeof(PacketHeader)` grows to 4 bytes.
+- Inspect the raw bits of `-0.0` and `0.0` using `FloatBits`.

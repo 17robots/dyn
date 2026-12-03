@@ -1,6 +1,31 @@
 use mem "heap/mem"
 use io "core/io"
 
+pub type IoErr = io.IoErr
+
+// Default thread stack size used by run and scope_run when SpawnOptions.stack_size is 0.
+pub const DefaultStackSize: usize = 128 * mem.KiB
+
+// Options for run and scope_run. stack_size == 0 uses DefaultStackSize.
+pub struct SpawnOptions {
+  stack_size: usize,
+}
+
+struct VoidEntry {
+  run: fn(rawptr),
+  data: rawptr,
+}
+
+fn run_void_entry(entry: *VoidEntry) isize {
+  entry.run(entry.data)
+  return 0
+}
+
+fn resolved_stack_size(options: SpawnOptions) usize {
+  if options.stack_size == 0 { return DefaultStackSize }
+  return options.stack_size
+}
+
 // A thread creator chosen by the caller, for code that starts threads on
 // someone else's behalf (servers, pools). spawn returns a handle or nil;
 // join waits for it and returns false on failure, keeping the handle.
@@ -23,6 +48,16 @@ pub fn spawn<C>(arena: *mem.Arena, stack: []u8, entry: fn(*C) isize, context: *C
 // As spawn, with a stack of size bytes that the thread owns until join.
 pub fn spawn_with_size<C>(arena: *mem.Arena, size: usize, entry: fn(*C) isize, context: *C) *Thread!io.IoErr {
   return try spawn_with_size_untyped(arena, size, #cast(fn(rawptr) isize, entry), context)
+}
+
+// Starts entry(context) on a new thread with no exit code required and a
+// default stack size (DefaultStackSize when options.stack_size == 0).
+pub fn run<C>(arena: *mem.Arena, entry: fn(*C), context: *C, options: SpawnOptions) *Thread!io.IoErr {
+  if entry == nil { fail .InvalidInput }
+  box := mem.push<VoidEntry>(arena)
+  box.run = #cast(fn(rawptr), entry)
+  box.data = context
+  return try spawn_with_size(arena, resolved_stack_size(options), run_void_entry, box)
 }
 
 // Threads started through a scope are all joined by scope_join, so their
@@ -53,6 +88,17 @@ pub fn scope(arena: *mem.Arena) Scope {
 pub fn scope_spawn<C>(scope: *Scope, stack_size: usize, entry: fn(*C) isize, context: *C) !io.IoErr {
   if scope.arena == nil { #panic("create a scope with thread.scope before scope_spawn") }
   started := try spawn_with_size(scope.arena, stack_size, entry, context)
+  node := mem.push<ScopeThread>(scope.arena)
+  node.thread = started
+  node.next = scope.first
+  scope.first = node
+}
+
+// Starts entry(context) inside scope with no exit code required and a default
+// stack size (DefaultStackSize when options.stack_size == 0).
+pub fn scope_run<C>(scope: *Scope, entry: fn(*C), context: *C, options: SpawnOptions) !io.IoErr {
+  if scope.arena == nil { #panic("create a scope with thread.scope before scope_run") }
+  started := try run(scope.arena, entry, context, options)
   node := mem.push<ScopeThread>(scope.arena)
   node.thread = started
   node.next = scope.first

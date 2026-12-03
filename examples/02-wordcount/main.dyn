@@ -24,14 +24,14 @@ struct Counts {
 
 fn is_space(byte: u8) bool {
   case byte {
-    ' ', '\t', '\n', '\r' => { return true }
-    _ => { return false }
+    ' ', '\t', '\n', '\r' => return true
+    _ => return false
   }
 }
 
 // Counting happens chunk by chunk, so the state lives in Counts, not in a
 // local of this function.
-fn count_chunk(counts: *Counts, chunk: []const u8) {
+fn count_chunk(counts: *Counts, chunk: str) {
   counts.bytes += chunk.len
   for byte in chunk {
     if byte == '\n' {
@@ -64,7 +64,7 @@ fn count_reader(reader: io.Reader, counts: *Counts) !io.IoErr {
 }
 
 // Counts one file through the same reader code.
-fn count_file(name: []const u8, counts: *Counts) !io.IoErr {
+fn count_file(name: str, counts: *Counts) !io.IoErr {
   file := try fs.open(name)
   // defer runs when this function returns, however it returns.
   defer fs.close(&file)
@@ -81,7 +81,7 @@ fn add(total: *Counts, part: Counts) {
 // One right-aligned row. A fmt.Buffer writes into storage you give it and
 // keeps its overflow: after one write does not fit, the rest do nothing, and
 // fmt.overflowed says so once at the end.
-fn show(counts: Counts, name: []const u8) {
+fn show(counts: Counts, name: str) {
   storage: [256]u8
   row := fmt.buffer(storage[..])
   fmt.write_u64_width(&row, counts.lines, 8, ' ')
@@ -99,7 +99,7 @@ fn show(counts: Counts, name: []const u8) {
 }
 
 // Prints what failed, such as "wordcount: missing.txt: not found".
-fn report(name: []const u8, err: io.IoErr) {
+fn report(name: str, err: io.IoErr) {
   console.eprintln("wordcount: {}: {}", name, err)
 }
 

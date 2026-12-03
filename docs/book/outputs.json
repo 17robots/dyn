@@ -4,11 +4,16 @@
   "03-files.txt#1": "",
   "04-modules.txt#1": "done 2\n",
   "05-arenas.txt#1": "note 1, note 2, note 3\n",
+  "05-arenas.txt#2": "sub-arena: job #7\nlive: client-1\nafter release: Missing\n",
   "06-parsing.txt#1": "40 + 2 = 42\n",
   "07-data.txt#1": "rent 90000\nbooks 2400\nfood 2050\n",
   "08-generics.txt#1": "undo delete line 3\nthen insert line 1\n",
   "09-site.txt#1": "<h1>Fish &amp; &lt;Chips&gt;</h1>\nout/fish.html\n",
-  "10-threads.txt#1": "1000 tickets, 4 workers done\n",
-  "14-systems.txt#1": "hdr=2 bits=0x3fc00000 max=8 pool=40\n",
+  "10-threads.txt#1": "1000 tickets\n",
+  "10-threads.txt#2": "sum of squares = 30\n",
+  "14-layout.txt#1": "header=3B version=2 flags=5\n1.5 as hex bits = 0x3fc00000\ncounter align=64B size=64B\n",
+  "15-simd.txt#1": "lanes: 12 24 36 48\n",
+  "15-simd.txt#2": "dot=49.5 peak=10\n",
+  "16-fibers.txt#1": "sum=36 completed=8\n",
   "home/main.dyn#1": ""
 }

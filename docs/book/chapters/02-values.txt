@@ -1,14 +1,13 @@
 Chapter 02: Values, structs and loops
 
-Built on examples/01-life, Conway's Game of Life on a board whose edges wrap.
+Built on `examples/01-life`, Conway's Game of Life on a board whose edges wrap.
 
 # The ideas
-- const values built from literals take the type each use needs
-- a struct groups values; a fixed array is a value, so assigning one copies it
-- a declaration without a value starts at zero
-- for value, index in a collection; the index is a usize
-- a *T parameter lets a function change the caller's value; a T parameter gets a copy
-- #panic is for broken invariants, the bugs; it stops the program
+- `const` values built from literals adapt to the type each use needs
+- structs and fixed-size arrays (`[N]T`) are plain values: passing one copies it unless you pass a pointer `*T`
+- every variable starts zero-initialized (`0`, `false`, empty slice, `nil`), so there is no uninitialized memory
+- Dyn has plain functions and structs rather than methods or classes: reading `fill_diagonal(&grid)` tells you immediately which function runs and that it may mutate `grid`
+- `#panic` is for bugs and broken invariants, not user errors; it stops the program immediately
 
 ```dyn
 use "std/console"
@@ -44,8 +43,13 @@ fn main() {
 }
 ```
 
+# Walking through it
+`grid: Grid` starts with every cell set to `false` because every declaration without an initializer is zeroed. Passing `&grid` to `fill_diagonal(grid: *Grid)` lets the function mutate the caller's struct in place, and Dyn dereferences `grid.cells` through the pointer automatically. By contrast, `count(grid: Grid)` takes `Grid` by value, so you can see at the call site `count(grid)` that `main`'s grid will not be modified.
+
+`for i in 0..Size` loops over `0, 1, 2, 3` (use `0..=Size` for an inclusive upper bound). `for row in grid.cells` iterates over each element; add a second name (`for row, idx in grid.cells`) whenever you also want the `usize` index.
+
 # Read the code
-examples/01-life/main.dyn computes each generation as a new Board value. Notice how neighbours adds the board size before subtracting one, so an index never wraps below zero: integer arithmetic wraps in both debug and release builds, and `--check-overflow` makes overflow panic in either mode.
+`examples/01-life/main.dyn` computes each generation as a new `Board` value. Notice how `neighbours` adds the board size before subtracting one so an index never wraps below zero: integer arithmetic wraps in both debug and release builds, and `--check-overflow` makes overflow panic in either mode.
 
 # Try it
 - Make the board 40 by 20 and start from a random pattern.

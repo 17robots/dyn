@@ -178,6 +178,8 @@ pub struct Body {
   staging: []u8,
 }
 
+pub type IoErr = io.IoErr
+
 // Handles one request: writes the response. A failure is a failed write;
 // what a server does then depends on the server. Application failures are
 // responses the handler writes, such as 404.

@@ -6,6 +6,27 @@ use mem "heap/mem"
 use sync "std/sync"
 use thread "std/thread"
 use io "core/io"
+
+pub type IoErr = io.IoErr
+
+// Options for open. Zero fields pick sensible defaults: 4 workers, a queue
+// capacity of 64 tasks, and thread.DefaultStackSize per worker.
+pub struct Options {
+  workers: usize,
+  capacity: usize,
+  stack_size: usize,
+}
+
+// Opens a thread pool using options with defaults for any zero fields.
+pub fn open(arena: *mem.Arena, options: Options) *Pool!io.IoErr {
+  workers := options.workers
+  if workers == 0 { workers = 4 }
+  capacity := options.capacity
+  if capacity == 0 { capacity = 64 }
+  stack_size := options.stack_size
+  if stack_size == 0 { stack_size = thread.DefaultStackSize }
+  return try start(arena, workers, capacity, stack_size)
+}
 // One queued unit of work. Private to this module: build tasks with submit.
 struct Task { run: fn(rawptr), data: rawptr }
 

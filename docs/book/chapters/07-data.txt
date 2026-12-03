@@ -1,23 +1,23 @@
 Chapter 07: Data, maps and sorting
 
-Built on examples/06-ledger, an expense report from a CSV file.
+Built on `examples/06-ledger`, an expense report from a CSV file.
 
 # The ideas
-- `distinct type Cents = i64` keeps money from mixing with plain numbers
-- `core/encoding/csv` reads records field by field
-- `map.Map<K, V>` (constructed with `map.make` or `map.init`) totals values by key; `map.get` returns `nil` for a missing key
-- functions are values: `sort.sort_by` takes the comparison as an argument
+- `distinct type Cents = i64` creates a separate type backed by `i64` so money can never accidentally mix with plain integers
+- `map.make<K, V>(arena)` builds a hash map in an arena; `map.get` returns a pointer `*V` (or `nil` when missing) so you can update entries in place
+- functions are plain values: `sort.sort_by` takes a comparator function directly as an argument
+- `core/encoding/csv` reads CSV records field by field without hidden allocations
 
 ```dyn
 use "core/sort"
 use "heap/container/map"
-use "std/console"
 use "heap/mem"
+use "std/console"
 
 distinct type Cents = i64
 
 struct Row {
-  name: []const u8,
+  name: str,
   total: Cents,
 }
 
@@ -33,8 +33,7 @@ fn larger(a: Row, b: Row) bool {
 fn main() {
   arena := mem.arena_alloc(64 * mem.KiB)
   defer mem.arena_release(arena)
-  totals: map.Map<[]const u8, Cents>
-  map.init(&totals, arena, 0)
+  totals := map.make<str, Cents>(arena)
   spent: [4]Row = [
     Row{ name: "food", total: cents(1250) },
     Row{ name: "rent", total: cents(90000) },
@@ -63,8 +62,13 @@ fn main() {
 }
 ```
 
+# Walking through it
+Unlike `type str = []const u8` (a transparent alias), `distinct type Cents = i64` forbids passing a raw `i64` where `Cents` is expected, while still letting two `Cents` values be added (`found.* += row.total`) or compared (`a.total > b.total`).
+
+`map.make<str, Cents>(arena)` initializes the map in one line; all its bucket storage lives in `arena`. Looking up a key with `map.get(&totals, row.name)` returns `*Cents` directly into the bucket, so updating an existing category (`found.* += row.total`) avoids a second lookup. Finally, `map.walk` + `map.next` visits every live entry so we can copy the totals into a flat array and sort them with `sort.sort_by(rows[..count], larger)`.
+
 # Read the code
-examples/06-ledger parses money without floating point, totals by category and by month, and prints aligned tables. A key from the CSV points into a buffer that the next field overwrites, so a new key is copied into the arena before it goes into the map.
+`examples/06-ledger` parses money without floating point, totals by category and by month, and prints aligned tables. A key read from CSV points into a buffer that the next field overwrites, so a new key is cloned into the arena before it goes into the map.
 
 # Try it
 - Add an average column.

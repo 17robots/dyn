@@ -1,19 +1,18 @@
 Chapter 09: Directories, paths and safe HTML
 
-Built on examples/08-site, a static site generator. The generator that publishes this book, docs/site, grew from it.
+Built on `examples/08-site`, a static site generator. The generator that publishes this book, `docs/site`, grew from it.
 
 # The ideas
-- fs.list copies a directory's entries into an arena; the order is the file system's, so sort
-- path.join and path.extension work on text and never touch the disk
-- html.Writer escapes all text; markup must be marked trusted, so a page can never inject a tag
-- scratch memory per unit of work: mark, defer the rewind, and keep only what outlives the page
-- size buffers for the worst case: escaping turns one byte into at most six
+- `fs.list` copies a directory's entries into an arena; filesystem order is unspecified, so sort the slice before rendering
+- `path.join` and `path.extension` work purely on text and never touch the disk
+- `html.Writer` escapes every byte written through `html.text` by default; raw HTML tags must be wrapped in `html.trusted`, making XSS bugs obvious at code review
+- size scratch buffers for the worst case: HTML escaping turns one byte (`"` or `&` or `<`) into at most six bytes
 
 ```dyn
 use "core/html"
-use "std/console"
 use "heap/mem"
 use "heap/path"
+use "std/console"
 
 fn main() {
   scratch := mem.arena_alloc(64 * mem.KiB)
@@ -31,8 +30,11 @@ fn main() {
 }
 ```
 
+# Walking through it
+`html.Writer` writes into a caller-provided byte slice rather than allocating piecemeal on every tag. Passing `6 * title.len + 64` bytes from `scratch` guarantees room even if every character in `title` needs escaping, and checking `html.overflowed(&writer)` once at the end replaces per-write error checks. `html.markup` only accepts an `html.Trusted` value (created by `html.trusted`), while `html.text` escapes `&`, `<`, `>` and quotes automatically — turning `"Fish & <Chips>"` into `Fish &amp; &lt;Chips&gt;`.
+
 # This book is a site
-Each chapter of this book is a page in docs/book/chapters, written in the site's text format: the first line is the title, # starts a heading, - a list item, and a line of three backticks opens a code block. docs/site is examples/08-site grown up: the same state machine over lines and the same scratch per page, plus a Markdown renderer for the guides, a syntax highlighter that reads its keywords from the compiler's own sources, navigation and a search index. python3 docs/site/build.py builds it and runs it on the repository.
+Each chapter of this book is a page in `docs/book/chapters`, written in the site's text format: the first line is the title, `# ` starts a heading, `- ` starts a list item, and triple backticks open a code block. `docs/site` is `examples/08-site` grown up: the same state machine over lines and the same scratch arena per page, plus a Markdown renderer for the guides, a syntax highlighter that reads its keywords from the compiler's own sources, navigation and a search index. `python3 docs/site/build.py` builds it and runs it on the repository.
 
 # Try it
 - Add a next-chapter link at the bottom of each page.

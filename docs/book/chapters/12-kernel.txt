@@ -1,16 +1,18 @@
 Chapter 12: An operating system kernel
 
-Built on projects/kernel-eval-v4, two small kernels made with nothing but Dyn: one for riscv64 under OpenSBI, one for x86_64 under Limine.
+Built on `projects/kernel-eval-v4`, two small kernels written completely in Dyn: one for `riscv64` under OpenSBI, and one for `x86_64` under Limine.
+
+# Why bare metal works without changing languages
+Because `core/` never depends on an operating system or heap allocator, the same Dyn compiler and `core/` modules that build a CLI tool also target bare-metal machines like `riscv64-none` or `x86_64-none`. Instead of an OS, you give the compiler a board file (`.dcf`) that describes where RAM, the kernel image and the boot stack live.
 
 # The ideas
-- a bare-metal target such as riscv64-none has no operating system; a board file (DCF) says where memory, the image and the stack are
-- #volatile_load and #volatile_store make exactly one device access that no optimization removes, merges or reorders
-- #asm runs instructions of the build target in place; each {} takes the next operand
-- export fn name "symbol" gives a Dyn function an exact linker symbol, for a trap vector, a boot loader or assembly
-- core/arch has the CPU's instructions as functions, core/embedded the devicetree, MMIO and page pools
+- `#volatile_load` and `#volatile_store` perform one exact memory-mapped device access that the optimizer will never delete, merge or reorder
+- `#asm` emits target CPU instructions inline; each `{}` binds the next operand
+- `export fn name "symbol"` gives a Dyn function an exact linker symbol so a bootloader, trap vector or assembly stub can call it
+- `core/arch` wraps CPU control registers and instructions as ordinary functions, and `core/embedded` parses devicetrees and manages MMIO and page pools
 
 # Hello from machine mode
-The built-in board for riscv64-none is QEMU's virt machine in machine mode, with its UART at 0x10000000. This program writes to it directly:
+The built-in board for `riscv64-none` is QEMU's `virt` machine in machine mode, whose serial UART sits at address `0x10000000`. Writing each byte with `#volatile_store` sends text straight to the console:
 
 ```dyn target=riscv64-none
 const Uart: usize = 0x10000000
@@ -26,14 +28,14 @@ fn main() {
 }
 ```
 
-Build it with dyn build hello --target riscv64-none --output hello.elf and run it with qemu-system-riscv64 -machine virt -nographic -bios none -kernel hello.elf.
+Build it with `dyn build hello --target riscv64-none --output hello.elf` and boot it under QEMU with `qemu-system-riscv64 -machine virt -nographic -bios none -kernel hello.elf`.
 
 # Traps, CSRs and assembly
-Under OpenSBI the kernel runs in supervisor mode (--board qemu-virt-riscv64-sbi). core/arch/riscv64's trap entry saves every register and calls the export fn named dyn_hook_trap. This kernel takes two breakpoints and steps over each:
+Under OpenSBI (`--board qemu-virt-riscv64-sbi`), the kernel runs in supervisor mode. `core/arch/riscv64` provides a trap entry stub that saves all registers into an `arch.TrapFrame` and calls the exported symbol `dyn_hook_trap`. This kernel triggers two software breakpoints (`ebreak`) and advances `frame.epc` past each instruction so execution resumes cleanly:
 
 ```dyn board=qemu-virt-riscv64-sbi
-use "std/console"
 use arch "core/arch/riscv64"
+use "std/console"
 
 breakpoints: u64
 
@@ -42,7 +44,7 @@ export fn trap "dyn_hook_trap"(frame: *arch.TrapFrame) {
     #panic("unexpected trap")
   }
   breakpoints += 1
-  // A compressed ebreak is 2 bytes, a full one 4.
+  // A compressed RISC-V ebreak is 2 bytes; a full instruction is 4 bytes.
   low := #volatile_load(u16, frame.epc)
   if (low & 3) == 3 {
     frame.epc += 4
@@ -67,7 +69,7 @@ fn main() {
 ```
 
 # Read the code
-kernel-eval-v4/riscv64 reads the RAM and the UART from the devicetree (core/embedded/fdt), runs Sv39 page tables, a timer, two harts and a user program built separately and embedded with .incbin through --link asm/user_blob.S. kernel-eval-v4/x86_64 boots from Limine with an export fn entry and its requests in .data. run-all.sh builds and boots both in debug and release.
+`projects/kernel-eval-v4/riscv64` discovers RAM and the UART from the devicetree (`core/embedded/fdt`), sets up Sv39 page tables, runs a timer across two harts and embeds a separate user program with `.incbin` via `--link asm/user_blob.S`. `projects/kernel-eval-v4/x86_64` boots from Limine with an `export fn` entry point and its requests placed in `.data`.
 
 # Try it
 - Print the timer's tick count from the trap handler every second.

@@ -1,0 +1,59 @@
+Chapter 15: SIMD vector math
+
+CPUs have wide vector registers that can add, multiply or compare 4, 8 or 16 numbers in a single instruction (Single Instruction, Multiple Data — SIMD). Dyn includes fixed-width vector types (`u8x16` through `f64x4`) right in the language so you can write portable vectorized math that lowers to SSE2/AVX2 on x86_64, NEON on ARM64, RVV 1.0 on RISC-V, or SIMD128 on WebAssembly.
+
+# Start with plain operators (zero imports)
+A `f32x4` holds four 32-bit floats packed together. You do not need any library import for lane-by-lane arithmetic: `+`, `-`, `*`, `/` work directly on vector values, and `#cast(f32x4, 2.0)` broadcasts ("splats") one scalar across all four lanes:
+
+```dyn
+use "std/console"
+
+fn main() {
+  a: f32x4 = [1.0, 2.0, 3.0, 4.0]
+  b: f32x4 = [10.0, 20.0, 30.0, 40.0]
+  doubled := a * #cast(f32x4, 2.0) + b
+  console.println("lanes: {} {} {} {}", doubled[0], doubled[1], doubled[2], doubled[3])
+}
+```
+
+That single `a * #cast(f32x4, 2.0) + b` multiplies and adds all four elements at once. Indexing a vector (`doubled[0]`) reads an individual lane back out as a regular `f32`.
+
+# Vectorizing a loop with core/simd
+When you need operations that are not standard operators — fused multiply-add (`fma`), clamping (`clamp`), dot products (`dot`), horizontal min/max (`hmin`/`hmax`), lane comparisons or shuffles — import `core/simd`.
+
+Here is how a typical SIMD loop processes an array four floats at a time, computing a dot product and finding the largest value after clamping:
+
+```dyn
+use "core/simd"
+use "std/console"
+
+fn main() {
+  prices: [8]f32 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+  weights: [8]f32 = [0.5, 0.5, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0]
+  lo := #cast(f32x4, 0.0)
+  hi := #cast(f32x4, 10.0)
+
+  dot_total: f32 = 0.0
+  peak: f32 = 0.0
+  i: usize = 0
+  for i + 4 <= prices.len {
+    p: f32x4 = [prices[i], prices[i + 1], prices[i + 2], prices[i + 3]]
+    w: f32x4 = [weights[i], weights[i + 1], weights[i + 2], weights[i + 3]]
+    dot_total += simd.dot_f32x4(p, w)
+    scaled := simd.clamp_f32x4(p * w, lo, hi)
+    chunk_max := simd.hmax_f32x4(scaled)
+    if chunk_max > peak {
+      peak = chunk_max
+    }
+    i += 4
+  }
+  console.println("dot={} peak={}", dot_total, peak)
+}
+```
+
+# Walking through it
+Each pass of the loop packs 4 elements into `p` and `w`, computes all 4 products and sums them with `simd.dot_f32x4(p, w)`, clamps `p * w` between `lo` and `hi` in parallel with `simd.clamp_f32x4`, and collapses the 4 lanes to one scalar maximum with `simd.hmax_f32x4`. For arrays whose length is not a multiple of 4, add a plain scalar loop from `i` to `prices.len` after the vector loop to finish the leftover 1 to 3 elements.
+
+# Try it
+- Switch the loop to 8-wide `f32x8` with `simd.dot_f32x8` and build with `--release --cpu native` to emit AVX2 instructions on x86_64.
+- Add a scalar tail loop so the function handles slices of any length.

@@ -1,6 +1,8 @@
 use "heap/mem"
 use io "core/io"
 use "core/slice"
+pub type IoErr = io.IoErr
+
 // Files and directories. Every call that can fail returns T!io.IoErr.
 //
 // A file handle is a plain value: copy it freely, and close it once. Closing

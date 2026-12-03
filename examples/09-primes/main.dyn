@@ -9,13 +9,12 @@
 //
 // Run: dyn run examples/09-primes --release -- 10000000 8
 
-use "std/console"
 use "core/math"
-use "heap/mem"
 use "core/parse"
+use "core/sync/atomic"
+use "std/console"
 use "std/process"
 use "std/thread"
-use "core/sync/atomic"
 
 const MaxWorkers: usize = 64
 const BlockSize: u64 = 10000
@@ -47,9 +46,9 @@ fn is_prime(n: u64) bool {
   return true
 }
 
-// A thread's entry point takes a pointer to its context, typed: thread.spawn
+// A thread's entry point takes a pointer to its context, typed: thread.scope_run
 // infers C from the function and checks that the context is a *C.
-fn work(w: *Worker) isize {
+fn work(w: *Worker) {
   limit := w.shared.limit
   for {
     block := atomic.fetch_add_u64(&w.shared.next_block, 1, atomic.Relaxed)
@@ -64,10 +63,9 @@ fn work(w: *Worker) isize {
     }
     w.blocks += 1
   }
-  return 0
 }
 
-fn argument(args: [][]const u8, index: usize, fallback: u64) u64 {
+fn argument(args: []str, index: usize, fallback: u64) u64 {
   if index >= args.len { return fallback }
   value := parse.value<u64>(args[index]) catch {
     console.eprintln("primes: {} is not a number", args[index])
@@ -86,25 +84,22 @@ fn main() i32 {
   }
 
   shared := Shared{ limit: limit }
-  // The workers live in main's frame, which outlives every thread: main
-  // joins them all before it returns. Each thread gets its own stack.
+  // The workers live in main's frame, which outlives every thread: scope_join
+  // joins them all before main reads their results.
   workers: [MaxWorkers]Worker
-  threads: [MaxWorkers]*thread.Thread
-  // A thread that cannot start or join ends the program.
+  scope := thread.scope(program.arena)
   for i in 0..count {
     workers[i].shared = &shared
-    threads[i] = thread.spawn_with_size(program.arena, 256 * mem.KiB, work, &workers[i]) catch {
+    thread.scope_run(&scope, work, &workers[i], thread.SpawnOptions{}) catch {
       #panic("cannot start a worker thread")
     }
   }
+  thread.scope_join(&scope)
 
   total: u64 = 0
   largest: u64 = 0
   for i in 0..count {
-    thread.join(threads[i]) catch {
-      #panic("cannot join a worker thread")
-    }
-    // After join, the worker's thread is done: reading its struct is safe.
+    // After scope_join, every worker thread is done: reading its struct is safe.
     total += workers[i].primes
     largest = math.max(largest, workers[i].largest)
     console.eprintln("worker {}: {} blocks, {} primes", i + 1, workers[i].blocks, workers[i].primes)

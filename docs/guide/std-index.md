@@ -2691,6 +2691,9 @@ needs an operating system.
 - `const StackGuard: usize = os.StackGuard`: Bytes of no access below every stack: 64 KiB covers 64 KiB pages.
 - `const StackGuard: usize = 65536`: Bytes of no access below every stack: four 16 KiB pages.
 - `nocopy struct WorkPool { workers: [POOL_MAX_WORKERS]WorkerSlot, worker_count: usize, stack_size: usize, arena: *mem.Arena, alloc_mu: sync.Mutex, free_list: *Fiber, global_mu: sync.Mutex, wake_cond: sync.Condition, idle_cond: sync.Condition, global_q: [GLOBAL_Q_CAP]*Fiber, global_head: usize, global_count: usize, pending: atomic.AtomicUsize, steals: atomic.AtomicUsize, completed: atomic.AtomicUsize, stopping: atomic.AtomicU32, }`
+- `const DefaultStackSize: usize = 64 * mem.KiB`: Default per-fiber stack size used by pool_open when PoolOptions.stack_size is 0.
+- `struct PoolOptions { workers: usize, stack_size: usize, }`: Options for pool_open.
+- `fn pool_open(arena: *mem.Arena, options: PoolOptions) *WorkPool!FiberErr`: Starts a work-stealing fiber pool using options with defaults for any zero fields.
 - `fn pool_start(arena: *mem.Arena, worker_count: usize, stack_size: usize) *WorkPool!FiberErr`: Starts a multi-threaded work-stealing fiber pool with `worker_count` OS threads (clamped to 1..POOL_MAX_WORKERS).
 - `fn pool_submit<C>(pool: *WorkPool, work: fn(*C), context: *C) !FiberErr`: Submits a fiber task to the work-stealing pool.
 - `fn pool_yield()`: Yields the running pool fiber back to the work-stealing scheduler.
@@ -2714,6 +2717,7 @@ needs an operating system.
 
 ## std/fs
 
+- `type IoErr = io.IoErr`
 - `struct File { descriptor: isize, active: bool, ended: bool, path: []const u8 }`: Files and directories.
 - `struct Metadata { size: u64, inode: u64, device: u64, mode: u16, modified_seconds: i64, modified_nanoseconds: u32, changed_seconds: i64, changed_nanoseconds: u32, }`: Size, inode, device and the POSIX mode (type and permission bits), then when the contents were last modified and when the file last changed ...
 - `enum EntryKind { Unknown, File, Directory, Symlink, Other }`: What a directory entry names.
@@ -2942,6 +2946,7 @@ needs an operating system.
 - `struct Server { failed: bool, ended: bool, input: io.Reader, output: io.Writer, storage: []u8, used: usize, consumed: usize, // Copied into every received Request. context: rawptr, }`: After a failure the stream position is lost, so the server stays failed: later receives fail with InvalidInput.
 - `struct Received { request: Request, response: Response, ended: bool }`: A received request and the response to write.
 - `struct Body { output: io.Writer, finished: bool, // A HEAD response: writes succeed and send nothing. discard: bool, // The response's staging, where small chunks are framed; empty: a stack // buffer, zeroed on each write. staging: []u8, }`: A streamed response body.
+- `type IoErr = io.IoErr`
 - `type Handler = fn(*Response, *const Request) !io.IoErr`: Handles one request: writes the response.
 - `fn server(input: io.Reader, output: io.Writer, storage: []u8) Server`
 - `enum FrameStatus { Incomplete, Ready }`: Ready, or Incomplete: read more and frame again.
@@ -2987,6 +2992,16 @@ needs an operating system.
 - `struct Router<T> { routes: []const Route<T>, state: *T, // Runs when no route matches the path; nil answers 404. fallback: fn(*Response, *const Request, *T) !io.IoErr, failed: bool, failure: io.IoErr, failed_route: usize, }`: A route table bound to its state.
 - `fn router<T>(routes: []const Route<T>, state: *T) Router<T>`
 - `fn dispatch<T>(table: *Router<T>, response: *Response, request: *const Request) !io.IoErr`: Runs the matching route.
+- `struct PlainRoute { method: str, pattern: str, handler: Handler, }`: A stateless route: a method, a path pattern (with optional :name segments), and a plain Handler with no shared state parameter.
+- `fn handle_get(pattern: str, handler: Handler) PlainRoute`
+- `fn handle_post(pattern: str, handler: Handler) PlainRoute`
+- `fn handle_put(pattern: str, handler: Handler) PlainRoute`
+- `fn handle_patch(pattern: str, handler: Handler) PlainRoute`
+- `fn handle_delete(pattern: str, handler: Handler) PlainRoute`
+- `fn handle(method: str, pattern: str, handler: Handler) PlainRoute`
+- `struct PlainRouter { routes: []const PlainRoute, fallback: Handler, failed: bool, failure: io.IoErr, failed_route: usize, }`: A stateless route table checked once by plain_router.
+- `fn plain_router(routes: []const PlainRoute) PlainRouter`
+- `fn dispatch_plain(table: *PlainRouter, response: *Response, request: *const Request) !io.IoErr`
 - `fn param(request: *const Request, name: []const u8) []const u8!io.IoErr`: Path parameter captured by a route pattern, still percent-encoded.
 - `struct Asset { // URL path below the mount, without a leading slash: "css/app.css". path: []const u8, content_type: []const u8, body: []const u8, // Empty when gzip would not be smaller. gzip: []const u8, // Quoted strong validator: "\"0123456789abcdef\"". etag: []const u8, // Unix seconds for Last-Modified, or 0 to leave it out. modified: i64, }`
 - `struct Assets { items: []Asset, count: usize }`: Assets in caller storage;
@@ -3039,6 +3054,11 @@ needs an operating system.
 - `fn respond_gzip(response: *http.Response, request: *const http.Request, body: []const u8, options: http.ResponseOptions) !io.IoErr`: http.respond_compressed with the worker's encoder at Config.compress_level: body is gzipped when the client accepts it and that helps.
 - `fn arena(response: *http.Response) *mem.Arena`: Scratch for the current handler, in the worker's request arena: allocate from it and never free.
 - `fn worker_index(response: *http.Response) usize`: Which of the started workers runs this handler, from 0: an index into per-worker state, such as one database connection each, which then ...
+- `type IoErr = io.IoErr`
+- `struct ListenOptions { workers: usize, connections_per_worker: usize, request_arena_size: usize, extra_arena: usize, }`: High-level options for listen / listen_handler / listen_with.
+- `fn listen(address: str, routes: []const http.PlainRoute, options: ListenOptions) !io.IoErr`: Listens on address ("127.0.0.1:8080", "localhost:8080" or ":8080") with a stateless route table (http.handle_get / handle_post / ...) until ...
+- `fn listen_handler(address: str, handler: http.Handler, options: ListenOptions) !io.IoErr`: Listens on address with a single stateless handler until SIGINT or SIGTERM.
+- `fn listen_with<T>(address: str, routes: []const http.Route<T>, state: *T, options: ListenOptions) !io.IoErr`: Listens on address with a stateful route table (http.get / post / ...) and shared state pointer until SIGINT or SIGTERM.
 - `fn serve<T>(arena: *mem.Arena, workers: []Worker, address: socket.Ipv4Address, config: Config, handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) !io.IoErr`: Runs the server until SIGINT or SIGTERM: watches the signals first (before any thread starts, as std/process/signal requires), starts ...
 - `fn serve_router<T>(arena: *mem.Arena, workers: []Worker, address: socket.Ipv4Address, config: Config, table: *http.Router<T>) !io.IoErr`: serve with a route table.
 - `const Http2Streams: usize = 100`
@@ -3109,6 +3129,7 @@ needs an operating system.
 - `fn listen(descriptor: isize, backlog: usize) !io.IoErr`
 - `fn shutdown(descriptor: isize, how: usize) !io.IoErr`
 - `fn ipv4(a: u8, b: u8, c: u8, d: u8, port: u16) Ipv4Address`
+- `fn parse_ipv4(text: str) Ipv4Address!io.IoErr`: Parses "a.b.c.d:port", "localhost:port" (127.0.0.1) or ":port" (0.0.0.0).
 - `fn ipv6(bytes: [16]u8, port: u16, scope: u32) Ipv6Address`
 - `fn unix(path: []const u8) UnixAddress`: Native sockaddr_un.
 - `fn connect_ipv4(descriptor: isize, address: *const Ipv4Address) !io.IoErr`
@@ -3996,12 +4017,17 @@ needs an operating system.
 
 ## std/thread
 
+- `type IoErr = io.IoErr`
+- `const DefaultStackSize: usize = 128 * mem.KiB`: Default thread stack size used by run and scope_run when SpawnOptions.stack_size is 0.
+- `struct SpawnOptions { stack_size: usize, }`: Options for run and scope_run.
 - `struct Spawner { data: rawptr, spawn: fn(rawptr, *mem.Arena, usize, fn(rawptr) isize, rawptr) rawptr, join: fn(rawptr, rawptr) bool, }`: A thread creator chosen by the caller, for code that starts threads on someone else's behalf (servers, pools).
 - `fn spawn<C>(arena: *mem.Arena, stack: []u8, entry: fn(*C) isize, context: *C) *Thread!io.IoErr`: Starts entry(context) on a new thread with stack as its stack.
 - `fn spawn_with_size<C>(arena: *mem.Arena, size: usize, entry: fn(*C) isize, context: *C) *Thread!io.IoErr`: As spawn, with a stack of size bytes that the thread owns until join.
+- `fn run<C>(arena: *mem.Arena, entry: fn(*C), context: *C, options: SpawnOptions) *Thread!io.IoErr`: Starts entry(context) on a new thread with no exit code required and a default stack size (DefaultStackSize when options.stack_size == 0).
 - `nocopy struct Scope { arena: *mem.Arena, first: *ScopeThread, }`: Threads started through a scope are all joined by scope_join, so their contexts may live on the stack of the function that owns the scope:  ...
 - `fn scope(arena: *mem.Arena) Scope`
 - `fn scope_spawn<C>(scope: *Scope, stack_size: usize, entry: fn(*C) isize, context: *C) !io.IoErr`: Starts entry(context) on a new thread with an owned stack of stack_size bytes.
+- `fn scope_run<C>(scope: *Scope, entry: fn(*C), context: *C, options: SpawnOptions) !io.IoErr`: Starts entry(context) inside scope with no exit code required and a default stack size (DefaultStackSize when options.stack_size == 0).
 - `fn scope_join(scope: *Scope)`: Waits for every thread the scope started, newest first.
 - `struct Thread { handle: rawptr, identifier: u32, entry: fn(rawptr) isize, context: rawptr, ready: atomic.AtomicU32 }`
 - `fn join(thread: *Thread) !io.IoErr`: Ownership: success ends worker access and clears the native owner.
@@ -4013,6 +4039,9 @@ needs an operating system.
 
 ## std/thread/pool
 
+- `type IoErr = io.IoErr`
+- `struct Options { workers: usize, capacity: usize, stack_size: usize, }`: Options for open.
+- `fn open(arena: *mem.Arena, options: Options) *Pool!io.IoErr`: Opens a thread pool using options with defaults for any zero fields.
 - `nocopy struct Pool { lock: sync.Mutex, ready: sync.Condition, idle: sync.Condition, tasks: []Task, head: usize, count: usize, running: usize, stopping: bool, workers: []*thread.Thread, // Handles from spawner instead of workers, when started by start_spawned. natives: []rawptr, spawner: *const thread.Spawner, started: usize, }`: Pools live in the caller's arena and must not move.
 - `fn start(arena: *mem.Arena, workers: usize, capacity: usize, stack_size: usize) *Pool!io.IoErr`: Starts workers threads, each with an owned stack of stack_size bytes, and a queue of capacity tasks.
 - `fn submit<C>(pool: *Pool, work: fn(*C), context: *C) bool`: Queues work(context) to run on a worker thread.
