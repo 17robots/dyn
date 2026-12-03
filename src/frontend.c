@@ -112,7 +112,21 @@ DynAnalysisResult dyn_analyze(const DynSource *source, DynAstProgram *ast, DynAn
   const DynBoard *board = source->context.optimization ? (const DynBoard *)source->context.optimization->board : NULL;
   if (options.require_main && !result.has_main && !(board && board->runtime_none) &&
       (!options.owner_key || !strcmp(options.owner_key, "root"))) {
-    dyn_diagnostic_source("error", source, 0, 0, "executable module requires 'fn main()' in main.dyn");
+    /* No source line holds the mistake: name the module, or the file of a
+       single-file build, and show no snippet. */
+    const char *main_path = options.main_path ? options.main_path : source->path;
+    char message[4400];
+    size_t length = main_path ? strlen(main_path) : 0, name = length;
+    while (name && main_path[name - 1] != '/' && main_path[name - 1] != '\\') --name;
+    if (!main_path)
+      snprintf(message, sizeof(message), "no 'fn main()' found; an executable needs one (dyn check accepts a library)");
+    else if (strcmp(main_path + name, "main.dyn"))
+      snprintf(message, sizeof(message), "no 'fn main()' found in %s; an executable needs one "
+               "(dyn check accepts a library)", main_path);
+    else
+      snprintf(message, sizeof(message), "no 'fn main()' found in module %.*s; an executable needs one "
+               "(dyn check accepts a library)", name > 1 ? (int)(name - 1) : 1, name > 1 ? main_path : ".");
+    dyn_diagnostic_module(&source->context, "error", main_path, message);
     ++result.errors;
   }
   dyn_timing_phase(&source->context, &phase, "parse");

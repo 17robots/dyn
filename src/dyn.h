@@ -445,6 +445,11 @@ typedef struct DynSyntaxFix {
   char replacement[96];
   bool set;
 } DynSyntaxFix;
+/* A diagnostic about a whole module or file, with no source line: plain
+   "error: message" text, or the file's first line for editors and JSON. */
+void dyn_diagnostic_module(const DynContext *context, const char *severity, const char *path, const char *message);
+/* Whether byte lies in the compiler's prelude ahead of a merged module's files. */
+bool dyn_source_in_prelude(const DynSource *s, size_t byte);
 void dyn_syntax_hint(const char *text, size_t length, size_t start, const char *error, char *message,
                      size_t capacity, DynSyntaxFix *fix);
 /* A module-level declaration at start, or the end of file where '}' was

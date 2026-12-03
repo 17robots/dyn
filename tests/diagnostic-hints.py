@@ -110,6 +110,21 @@ with tempfile.TemporaryDirectory(prefix='dyn-diagnostic-hints-') as temporary:
     (project / 'main.dyn').write_text('import: i32 = 5\n\nfn main() {\n  _ = import\n}\n')
     checked = subprocess.run([DYN, 'check', str(project)], capture_output=True, text=True, timeout=60)
     assert checked.returncode == 0, checked.stderr
+    # A missing main names the module or file, with no source line: nothing
+    # of the compiler's own prelude shows.
+    project = Path(temporary) / 'library'
+    project.mkdir()
+    (project / 'lib.dyn').write_text('pub fn helper() i32 {\n  return 1\n}\n')
+    built = subprocess.run([DYN, 'build', str(project), '--no-cache', '--output', str(project / 'out')],
+                           capture_output=True, text=True, timeout=60)
+    assert built.returncode == 1 and built.stderr == (f"error: no 'fn main()' found in module {project}; an executable "
+                                                      "needs one (dyn check accepts a library)\n"), built.stderr
+    single = project / 'single.dyn'
+    single.write_text('fn helper() {}\n')
+    built = subprocess.run([DYN, 'build', str(single), '--no-cache', '--output', str(project / 'out')],
+                           capture_output=True, text=True, timeout=60)
+    assert built.returncode == 1 and built.stderr == (f"error: no 'fn main()' found in {single}; an executable "
+                                                      "needs one (dyn check accepts a library)\n"), built.stderr
     # An unclosed block is reported at its '{', with where the parser noticed.
     project = Path(temporary) / 'unclosed'
     project.mkdir()
@@ -119,4 +134,4 @@ with tempfile.TemporaryDirectory(prefix='dyn-diagnostic-hints-') as temporary:
     assert checked.stderr.count('error:') == 1, checked.stderr
     assert "main.dyn:2:12: error: unclosed '{': no '}' closes this block\n 2 |   if x > 0 {\n" in checked.stderr, checked.stderr
     assert "main.dyn:7:1: note: this declaration is still inside that block" in checked.stderr, checked.stderr
-print('PASS diagnostic hints: member suggestions, related members, moved functions, private members, use instead of import, array literals, swapped arguments, a struct for its field, a wrong argument count alone, other languages\' syntax, unclosed blocks')
+print('PASS diagnostic hints: member suggestions, related members, moved functions, private members, use instead of import, array literals, swapped arguments, a struct for its field, a wrong argument count alone, other languages\' syntax, unclosed blocks, a missing main')

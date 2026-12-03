@@ -91,6 +91,14 @@ void dyn_diagnostic(const DynContext *context, const char *severity,
                     const char *message) {
   report(context, severity, path, line, column, end_line, end_column, message, NULL);
 }
+void dyn_diagnostic_module(const DynContext *context, const char *severity, const char *path, const char *message) {
+  /* Editors and JSON readers need a place: the module's first line. */
+  if (context && (context->diagnostic || context->json_diagnostics || (context->work && context->work->status))) {
+    report(context, severity, path, 1, 1, 1, 1, message, NULL);
+    return;
+  }
+  fprintf(stderr, "%s: %s\n", severity, message);
+}
 static void report(const DynContext *context, const char *severity,
                    const char *path, unsigned line, unsigned column,
                    unsigned end_line, unsigned end_column,
@@ -368,7 +376,8 @@ void dyn_diagnostic_source(const char *severity, const DynSource *source,
   dyn_source_position(source, start, &path, &text, &length, &at);
   dyn_source_position(source, end, &end_path, &text, &length, &end_at);
   if (path != end_path && (!path || !end_path || strcmp(path, end_path))) end_at = at;
-  diagnostic_snippet(text, length, at, end_at, line);
+  /* The compiler's prelude is not the reader's source. */
+  if (!dyn_source_in_prelude(source, start)) diagnostic_snippet(text, length, at, end_at, line);
   if (has_fix) {
     /* dyn fix applies a fix; a suggestion is a guess to check by hand. */
     const char *label = located.certain ? "fix" : "suggestion";
