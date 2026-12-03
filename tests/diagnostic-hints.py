@@ -125,6 +125,9 @@ with tempfile.TemporaryDirectory(prefix='dyn-diagnostic-hints-') as temporary:
                            capture_output=True, text=True, timeout=60)
     assert built.returncode == 1 and built.stderr == (f"error: no 'fn main()' found in {single}; an executable "
                                                       "needs one (dyn check accepts a library)\n"), built.stderr
+    # A misspelled command names the closest one.
+    typo = subprocess.run([DYN, 'chek', str(project)], capture_output=True, text=True, timeout=60)
+    assert typo.returncode == 2 and typo.stderr == "error: unknown command 'chek'; did you mean 'check'?\n", typo.stderr
     # An unclosed block is reported at its '{', with where the parser noticed.
     project = Path(temporary) / 'unclosed'
     project.mkdir()
@@ -134,4 +137,4 @@ with tempfile.TemporaryDirectory(prefix='dyn-diagnostic-hints-') as temporary:
     assert checked.stderr.count('error:') == 1, checked.stderr
     assert "main.dyn:2:12: error: unclosed '{': no '}' closes this block\n 2 |   if x > 0 {\n" in checked.stderr, checked.stderr
     assert "main.dyn:7:1: note: this declaration is still inside that block" in checked.stderr, checked.stderr
-print('PASS diagnostic hints: member suggestions, related members, moved functions, private members, use instead of import, array literals, swapped arguments, a struct for its field, a wrong argument count alone, other languages\' syntax, unclosed blocks, a missing main')
+print('PASS diagnostic hints: member suggestions, related members, moved functions, private members, use instead of import, array literals, swapped arguments, a struct for its field, a wrong argument count alone, other languages\' syntax, unclosed blocks, a missing main, a misspelled command')

@@ -1098,7 +1098,22 @@ static int execute_command(DynOptions *options, const char *compiler) {
   /* `dyn fix` and `dyn vet` include the module's *_test.dyn files too. */
   if (options->fix_pass || vet) context.include_tests = true;
   if (!is_command(options, "check") && !vet && !is_command(options, "build") && !is_command(options, "query") && !run) {
-    fprintf(stderr, "error: command '%s' is not implemented\n", options->command);
+    /* A misspelled command names the closest one. */
+    static const char *const commands[] = {"check", "fix", "vet", "build", "run", "test", "bench", "fuzz", "fmt",
+                                           "docs", "guide", "query", "lsp", "cache", "get", "help", "version"};
+    const char *closest = NULL;
+    unsigned best = 3;
+    for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); ++i) {
+      unsigned distance = dyn_edit_distance(options->command, commands[i]);
+      if (distance < best && distance < strlen(commands[i])) {
+        best = distance;
+        closest = commands[i];
+      }
+    }
+    if (closest)
+      fprintf(stderr, "error: unknown command '%s'; did you mean '%s'?\n", options->command, closest);
+    else
+      fprintf(stderr, "error: unknown command '%s'; dyn help lists the commands\n", options->command);
     return 2;
   }
   if (!options->input) {

@@ -335,6 +335,8 @@ uint64_t dyn_codegen_chunk_instances(const DynSource *source, const struct DynIr
 int dyn_link_executable(const DynContext *context, const char *object_path, const char *output_path, const char *const *link_inputs, size_t link_input_count, bool release, bool verbose);
 int dyn_link_executable_objects(const DynContext *context, const char *const *object_paths, size_t object_count, const char *output_path, const char *const *link_inputs, size_t link_input_count, bool release, bool verbose);
 int dyn_link_shared(const DynContext *context, const char *object_path, const char *output_path, const char *const *link_inputs, size_t link_input_count, bool verbose);
+/* Edits (insert, delete, change, swap two neighbors) from a to b; 99 past 63 bytes. */
+unsigned dyn_edit_distance(const char *a, const char *b);
 char *dyn_path_join(const char *left, const char *right);
 char *dyn_path_basename(const char *path);
 bool dyn_path_is_directory(const char *path);
