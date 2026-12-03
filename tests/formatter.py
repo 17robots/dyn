@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """dyn fmt: canonical indentation, } else { joining, operator and colon spacing,
-brace spacing, parentheses around a whole condition,
+brace spacing, parentheses around a whole condition, --diff hunks,
 idempotence, comment preservation, clean std."""
 import os
 from pathlib import Path
@@ -154,6 +154,17 @@ fn main() {
   }
 }
 '''
+DIFF_BEFORE = ''.join(f'// line {n}\n' for n in range(1, 9)) + 'fn main(){\n}\n' + ''.join(f'// tail {n}\n' for n in range(1, 9))
+DIFF_HUNK = '''@@ -6,7 +6,7 @@
+ // line 6
+ // line 7
+ // line 8
+-fn main(){
++fn main() {
+ }
+ // tail 1
+ // tail 2
+'''
 
 with tempfile.TemporaryDirectory(prefix='dyn-formatter-') as temporary:
     work = Path(temporary)
@@ -193,6 +204,16 @@ with tempfile.TemporaryDirectory(prefix='dyn-formatter-') as temporary:
     assert fmt(braces, '--check').returncode == 0
     checked = subprocess.run([DYN, 'check', str(braces), '--quiet'], capture_output=True, text=True)
     assert checked.returncode == 0, checked.stderr
+
+    # --diff prints unified hunks with three lines of context.
+    diffed = work / 'diffed'
+    diffed.mkdir()
+    (diffed / 'main.dyn').write_text(DIFF_BEFORE)
+    shown = fmt(diffed, '--diff')
+    assert shown.returncode == 1, shown.stderr
+    path = str(diffed / 'main.dyn')
+    assert shown.stdout == f'--- {path}\n+++ {path}\n' + DIFF_HUNK, shown.stdout
+    assert (diffed / 'main.dyn').read_text() == DIFF_BEFORE
 
     # Every std, runtime and vendor module stays formatted. Flattening their
     # indentation and reformatting reproduces them exactly, keeping comments.

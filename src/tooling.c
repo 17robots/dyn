@@ -767,25 +767,135 @@ static int tooling_load(const char *directory, DynSources *sources) {
   return tooling_load_ex(directory, sources, false);
 }
 
+/* --diff: a unified diff with three lines of context and @@ hunk headers,
+   from a shortest line edit script (Myers). Past FORMAT_DIFF_LIMIT edits the
+   whole file is one hunk, which keeps the trace small. */
+#define FORMAT_DIFF_CONTEXT 3
+#define FORMAT_DIFF_LIMIT 2000
+typedef struct {
+  const char *text;
+  size_t length;
+  bool newline;
+} DiffLine;
+static DiffLine *diff_lines(const char *text, size_t length, size_t *count) {
+  size_t lines = 0;
+  for (size_t i = 0; i < length; ++i) lines += text[i] == '\n';
+  DiffLine *out = malloc((lines + 2) * sizeof(*out));
+  if (!out) return NULL;
+  size_t n = 0;
+  for (size_t start = 0; start < length;) {
+    size_t end = start;
+    while (end < length && text[end] != '\n') ++end;
+    out[n++] = (DiffLine){text + start, end - start, end < length};
+    start = end + 1;
+  }
+  *count = n;
+  return out;
+}
+static bool diff_same(const DiffLine *a, const DiffLine *b) {
+  return a->length == b->length && a->newline == b->newline && !memcmp(a->text, b->text, a->length);
+}
+/* Ops '=', '-', '+' in order; NULL when out of memory or past the limit. */
+static char *diff_script(const DiffLine *a, size_t n, const DiffLine *b, size_t m, size_t *count) {
+  size_t max = n + m, limit = max < FORMAT_DIFF_LIMIT ? max : FORMAT_DIFF_LIMIT;
+  long offset = (long)max + 1;
+  long *v = calloc(2 * max + 3, sizeof(long));
+  long **trace = calloc(limit + 1, sizeof(long *));
+  char *ops = NULL;
+  size_t found = SIZE_MAX;
+  for (size_t d = 0; v && trace && d <= limit && found == SIZE_MAX; ++d) {
+    long D = (long)d;
+    trace[d] = malloc((2 * d + 3) * sizeof(long));
+    if (!trace[d]) break;
+    memcpy(trace[d], v + offset - D - 1, (2 * d + 3) * sizeof(long));
+    for (long k = -D; k <= D; k += 2) {
+      long x = (k == -D || (k != D && v[offset + k - 1] < v[offset + k + 1])) ? v[offset + k + 1] : v[offset + k - 1] + 1;
+      long y = x - k;
+      while ((size_t)x < n && (size_t)y < m && diff_same(&a[x], &b[y])) ++x, ++y;
+      v[offset + k] = x;
+      if ((size_t)x >= n && (size_t)y >= m) {
+        found = d;
+        break;
+      }
+    }
+  }
+  if (found != SIZE_MAX && (ops = malloc(max + 1))) {
+    size_t at = max + 1, length = 0;
+    long x = (long)n, y = (long)m;
+    for (long d = (long)found; d > 0; --d) {
+      const long *previous = trace[d] + d + 1; /* index k is previous[k] */
+      long k = x - y;
+      long previous_k = (k == -d || (k != d && previous[k - 1] < previous[k + 1])) ? k + 1 : k - 1;
+      long previous_x = previous[previous_k], previous_y = previous_x - previous_k;
+      while (x > previous_x && y > previous_y) ops[--at] = '=', --x, --y, ++length;
+      ops[--at] = x == previous_x ? '+' : '-';
+      ++length;
+      x = previous_x;
+      y = previous_y;
+    }
+    while (x > 0 && y > 0) ops[--at] = '=', --x, --y, ++length;
+    memmove(ops, ops + at, length);
+    *count = length;
+  }
+  for (size_t d = 0; trace && d <= limit; ++d) free(trace[d]);
+  free(trace);
+  free(v);
+  return ops;
+}
+static void diff_print_line(char sign, const DiffLine *line) {
+  printf("%c%.*s\n", sign, (int)line->length, line->text);
+  if (!line->newline) printf("\\ No newline at end of file\n");
+}
 static void format_print_diff(const char *path, const char *old_text, size_t old_len,
                               const char *new_text, size_t new_len) {
-  printf("--- %s\n+++ %s\n", path, path);
-  size_t oi = 0, ni = 0, line = 1;
-  while (oi < old_len || ni < new_len) {
-    size_t oe = oi;
-    while (oe < old_len && old_text[oe] != '\n') ++oe;
-    size_t ne = ni;
-    while (ne < new_len && new_text[ne] != '\n') ++ne;
-    size_t ol = oe - oi, nl = ne - ni;
-    if (ol != nl || (ol && memcmp(old_text + oi, new_text + ni, ol))) {
-      printf("@@ -%zu +%zu @@\n", line, line);
-      if (oi < old_len) printf("-%.*s\n", (int)ol, old_text + oi);
-      if (ni < new_len) printf("+%.*s\n", (int)nl, new_text + ni);
+  size_t n = 0, m = 0, count = 0;
+  DiffLine *a = diff_lines(old_text, old_len, &n), *b = diff_lines(new_text, new_len, &m);
+  char *ops = a && b ? diff_script(a, n, b, m, &count) : NULL;
+  if (!ops && a && b) {
+    /* Too many changes to trace: every old line goes, every new one comes. */
+    ops = malloc(n + m + 1);
+    if (ops) {
+      memset(ops, '-', n);
+      memset(ops + n, '+', m);
+      count = n + m;
     }
-    oi = oe + (oe < old_len);
-    ni = ne + (ne < new_len);
-    ++line;
   }
+  printf("--- %s\n+++ %s\n", path, path);
+  /* old and new line numbers before each op */
+  size_t *old_at = ops ? malloc((count + 1) * sizeof(size_t)) : NULL, *new_at = old_at ? malloc((count + 1) * sizeof(size_t)) : NULL;
+  if (new_at) {
+    old_at[0] = new_at[0] = 0;
+    for (size_t p = 0; p < count; ++p) {
+      old_at[p + 1] = old_at[p] + (ops[p] != '+');
+      new_at[p + 1] = new_at[p] + (ops[p] != '-');
+    }
+    for (size_t p = 0; p < count;) {
+      if (ops[p] == '=') {
+        ++p;
+        continue;
+      }
+      /* A hunk: changes whose gaps hold at most twice the context. */
+      size_t first = p >= FORMAT_DIFF_CONTEXT ? p - FORMAT_DIFF_CONTEXT : 0, last = p;
+      for (size_t q = p; q < count; ++q) {
+        if (ops[q] != '=') last = q;
+        else if (q - last > 2 * FORMAT_DIFF_CONTEXT) break;
+      }
+      size_t end = last + 1 + FORMAT_DIFF_CONTEXT < count ? last + 1 + FORMAT_DIFF_CONTEXT : count;
+      size_t old_count = old_at[end] - old_at[first], new_count = new_at[end] - new_at[first];
+      printf("@@ -%zu,%zu +%zu,%zu @@\n", old_at[first] + (old_count != 0), old_count,
+             new_at[first] + (new_count != 0), new_count);
+      for (size_t q = first; q < end; ++q) {
+        if (ops[q] == '+') diff_print_line('+', &b[new_at[q]]);
+        else diff_print_line(ops[q] == '-' ? '-' : ' ', &a[old_at[q]]);
+      }
+      p = end;
+    }
+  }
+  free(old_at);
+  free(new_at);
+  free(ops);
+  free(a);
+  free(b);
 }
 
 int dyn_format_directory_ex(const char *directory, bool check, bool diff) {
