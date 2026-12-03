@@ -185,6 +185,9 @@ It also checks failure handling by shape:
   struct with a `failed` field that nothing checks. Write `_ = state` to drop
   it on purpose. A local passed to several calls, or to one call in a loop,
   is not reported: each call reads what the one before recorded.
+- `catch err { }`: an empty block that binds the error drops it without
+  saying so. Write `catch {}` to ignore the failure on purpose (vet's fix), or
+  handle `err`.
 - A result tested for being empty (`text.len == 0`) before the state its
   call filled in is read. An empty result can be a success, such as an empty
   file; test the state's own flag.

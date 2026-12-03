@@ -82,4 +82,15 @@ fn main() {
     aliases = subprocess.run([DYN, 'vet', str(root)], capture_output=True, text=True, timeout=60)
     found = sorted(int(line.split(':')[1]) for line in aliases.stderr.splitlines() if 'warning' in line)
     assert found == [12], aliases.stderr
-print('PASS vet: unused locals, implicit casts and the unsafe report')
+    # `catch err { }` drops the error without saying so: write `catch {}`.
+    # `catch {}`, `catch _ {}` and a block that uses err are fine.
+    (root/'main.dyn').write_text('use "std/fs"\nfn main() {\n  fs.remove("a") catch err { }\n'
+                                 '  fs.remove("b") catch {}\n  fs.remove("c") catch _ {}\n'
+                                 '  fs.remove("d") catch err {\n    _ = err\n  }\n}\n')
+    dropped = subprocess.run([DYN, 'vet', str(root)], capture_output=True, text=True, timeout=60)
+    warnings = [line for line in dropped.stderr.splitlines() if 'warning' in line]
+    assert len(warnings) == 1 and warnings[0].endswith("main.dyn:3:24: warning: the error 'err' is dropped by an empty "
+                                                       "block; write `catch {}` to ignore the failure on purpose, or "
+                                                       "handle 'err'"), dropped.stderr
+    assert " fix: replace 'err { }' with '{}'" in dropped.stderr, dropped.stderr
+print('PASS vet: unused locals, implicit casts, the unsafe report and errors dropped by an empty catch')

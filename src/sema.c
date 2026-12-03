@@ -3650,6 +3650,21 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
     uint32_t targets = sema->catch_target_count;
     bool target = in_ok != DYN_TYPE_VOID && targets < sizeof(sema->catch_targets) / sizeof(*sema->catch_targets);
     if (target) sema->catch_targets[sema->catch_target_count++] = (struct SemaCatchTarget){id, in_ok};
+    if (clocal != UINT32_MAX && !bcount && !discard_name(cname, s) && s->context.vet) {
+      /* `catch err { }` drops err without saying so; `catch {}` says it. */
+      uint32_t open = cname.end_byte, close;
+      while (open < s->length && isspace((unsigned char)s->text[open])) ++open;
+      close = open + 1;
+      while (close < s->length && isspace((unsigned char)s->text[close])) ++close;
+      int length = (int)(cname.end_byte - cname.start_byte);
+      if (open < s->length && s->text[open] == '{' && close < s->length && s->text[close] == '}')
+        dyn_diagnostic_fix(s, cname.start_byte, cname.start_byte, close + 1, "{}", true);
+      char message[256];
+      snprintf(message, sizeof(message), "the error '%.*s' is dropped by an empty block; write `catch {}` to ignore "
+               "the failure on purpose, or handle '%.*s'", length, s->text + cname.start_byte, length,
+               s->text + cname.start_byte);
+      sema_vet_note(s, cname, false, message);
+    }
     bool terminates = sema_block(sema, a, bstart, bcount, s, errors, true);
     sema->catch_target_count = targets;
     if (clocal != UINT32_MAX) a->locals[clocal].active = false;
