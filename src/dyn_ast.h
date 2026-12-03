@@ -368,6 +368,9 @@ typedef struct {
   uint32_t function, param_start, param_count, type_param_count;
   DynType return_pattern;
   DynSpan type_names[DYN_MAX_TYPE_PARAMS];
+  bool variadic;
+  DynSpan variadic_name;
+  DynType variadic_pattern;
 } DynAstGeneric;
 typedef struct {
   uint32_t generic, function, depth;

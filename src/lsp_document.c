@@ -173,6 +173,11 @@ char *lsp_project_root(const char *uri) {
     char *manifest = dyn_path_join(at, "dyn.project");
     bool found = manifest && !access(manifest, F_OK);
     free(manifest);
+    if (!found) {
+      char *dcf = dyn_path_join(at, "dyn.dcf");
+      found = dcf && !access(dcf, F_OK);
+      free(dcf);
+    }
     if (found) {
       free(candidate);
       return at;

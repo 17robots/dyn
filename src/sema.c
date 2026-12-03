@@ -2265,6 +2265,10 @@ static uint64_t instance_hash(DynAstProgram *a, const DynSource *s,
 static DynType generic_function_value(Sema *sema, DynAstProgram *a, DynExprId id, uint32_t generic,
                                       const DynType *args, DynSpan call, const DynSource *s, unsigned *errors) {
   DynAstGeneric g = a->generics[generic];
+  if (g.variadic) {
+    error_span(call, s, errors, "native variadic function pointers are not supported");
+    return a->expressions[id].type = DYN_TYPE_ERROR;
+  }
   uint32_t function = UINT32_MAX;
   for (size_t i = 0; i < a->instance_count && function == UINT32_MAX; ++i)
     if (a->instances[i].generic == generic &&
@@ -2325,7 +2329,8 @@ static DynType check_generic_call(Sema *sema, DynAstProgram *a, DynExprId id,
     return generic_function_value(sema, a, id, generic, args, call, s, errors);
   }
   uint32_t value_count = item_count - type_arg_count;
-  if (value_count != g.param_count) {
+  if ((!g.variadic && value_count != g.param_count) ||
+      (g.variadic && value_count < g.param_count)) {
     error_span(call, s, errors, "function argument count mismatch");
     return a->expressions[id].type = DYN_TYPE_ERROR;
   }
@@ -2337,14 +2342,17 @@ static DynType check_generic_call(Sema *sema, DynAstProgram *a, DynExprId id,
     error_span(call, s, errors, message);
     return a->expressions[id].type = DYN_TYPE_ERROR;
   }
-  DynType args[DYN_MAX_TYPE_PARAMS] = {0}, values[64];
-  for (uint32_t i = 0; i < 64; ++i) values[i] = DYN_TYPE_INFER;
+  DynType args[DYN_MAX_TYPE_PARAMS] = {0}, local_values[64], *values = local_values;
+  if (value_count > 64) {
+    values = malloc(value_count * sizeof(*values));
+    if (!values) {
+      error_out_of_memory(call, s, errors);
+      return a->expressions[id].type = DYN_TYPE_ERROR;
+    }
+  }
+  for (uint32_t i = 0; i < value_count; ++i) values[i] = DYN_TYPE_INFER;
   DynExprId binder[DYN_MAX_TYPE_PARAMS];
   for (uint32_t k = 0; k < DYN_MAX_TYPE_PARAMS; ++k) binder[k] = DYN_NO_EXPR;
-  if (value_count > 64) {
-    error_span(call, s, errors, "too many arguments for a generic function");
-    return a->expressions[id].type = DYN_TYPE_ERROR;
-  }
   bool failed = false;
   for (uint32_t k = 0; k < type_arg_count; ++k) {
     DynExprId ta = a->items[item_start + k].expression;
@@ -2356,14 +2364,17 @@ static DynType check_generic_call(Sema *sema, DynAstProgram *a, DynExprId id,
     args[k] = a->expressions[ta].type;
     binder[k] = ta;
   }
-  if (failed) return a->expressions[id].type = DYN_TYPE_ERROR;
+  if (failed) {
+    if (values != local_values) free(values);
+    return a->expressions[id].type = DYN_TYPE_ERROR;
+  }
   bool all_explicit = type_arg_count == g.type_param_count;
   if (!all_explicit) {
     /* Infer remaining type parameters from value arguments; typed arguments
        bind first and untyped literals take the bound type. */
     for (int pass = 0; pass < 2; ++pass)
       for (uint32_t i = 0; i < value_count; ++i) {
-        DynAstGenericParam p = a->generic_params[g.param_start + i];
+        DynType pattern = i < g.param_count ? a->generic_params[g.param_start + i].pattern : g.variadic_pattern;
         DynExprId arg = a->items[item_start + type_arg_count + i].expression;
         if (arg == DYN_NO_EXPR) {
           failed = true;
@@ -2379,20 +2390,20 @@ static DynType check_generic_call(Sema *sema, DynAstProgram *a, DynExprId id,
           continue;
         DynType expected = DYN_TYPE_INFER;
         if (pass == 1) {
-          DynType known = sema_work ? (sema_work_abort(), DYN_TYPE_ERROR) : dyn_ast_substitute(a, p.pattern, args);
+          DynType known = sema_work ? (sema_work_abort(), DYN_TYPE_ERROR) : dyn_ast_substitute(a, pattern, args);
           /* A literal takes the parameter's type once every type parameter
              the parameter names is bound (a concrete parameter names none). */
           bool bound = true;
           for (uint32_t k = 0; k < g.type_param_count; ++k)
-            if (args[k] == DYN_TYPE_INFER && pattern_mentions(a, p.pattern, DYN_TYPE_PARAM_BASE + k, 0)) bound = false;
+            if (args[k] == DYN_TYPE_INFER && pattern_mentions(a, pattern, DYN_TYPE_PARAM_BASE + k, 0)) bound = false;
           if (bound) expected = known;
         }
         values[i] = check_expr(sema, a, arg, s, errors, expected);
         uint32_t conflict = 0;
         DynType before[DYN_MAX_TYPE_PARAMS];
         memcpy(before, args, sizeof(before));
-        bool bound_now = bind_pattern(a, p.pattern, values[i], args, &conflict);
-        if (!bound_now && p.pattern == DYN_TYPE_PARAM_BASE + conflict &&
+        bool bound_now = bind_pattern(a, pattern, values[i], args, &conflict);
+        if (!bound_now && pattern == DYN_TYPE_PARAM_BASE + conflict &&
             args[conflict] != DYN_TYPE_ANY && a->bind_conflict != DYN_TYPE_ANY) {
           if (can_convert(sema, a, a->bind_conflict, args[conflict])) {
             bound_now = true;
@@ -2400,9 +2411,9 @@ static DynType check_generic_call(Sema *sema, DynAstProgram *a, DynExprId id,
             /* Only widen T when no prior parameter constrained T invariantly (e.g. *Array<T>). */
             bool fixed_inv = type_arg_count > conflict;
             for (uint32_t prev = 0; prev < i && !fixed_inv; ++prev) {
-              DynAstGenericParam pp = a->generic_params[g.param_start + prev];
-              if (pp.pattern != DYN_TYPE_PARAM_BASE + conflict &&
-                  pattern_mentions(a, pp.pattern, DYN_TYPE_PARAM_BASE + conflict, 0))
+              DynType prev_pattern = prev < g.param_count ? a->generic_params[g.param_start + prev].pattern : g.variadic_pattern;
+              if (prev_pattern != DYN_TYPE_PARAM_BASE + conflict &&
+                  pattern_mentions(a, prev_pattern, DYN_TYPE_PARAM_BASE + conflict, 0))
                 fixed_inv = true;
             }
             if (!fixed_inv) {
@@ -2448,16 +2459,17 @@ static DynType check_generic_call(Sema *sema, DynAstProgram *a, DynExprId id,
                               (int)(name.end_byte - name.start_byte), s->text + name.start_byte);
           DynSpan at = call;
           for (uint32_t i = 0; i < value_count && used > 0; ++i) {
-            DynAstGenericParam p = a->generic_params[g.param_start + i];
+            DynType pat = i < g.param_count ? a->generic_params[g.param_start + i].pattern : g.variadic_pattern;
+            DynSpan pname = i < g.param_count ? a->generic_params[g.param_start + i].name : g.variadic_name;
             if (values[i] == DYN_TYPE_INFER || values[i] == DYN_TYPE_ERROR ||
-                !pattern_mentions(a, p.pattern, DYN_TYPE_PARAM_BASE + k, 0))
+                !pattern_mentions(a, pat, DYN_TYPE_PARAM_BASE + k, 0))
               continue;
             char want[384], got[384];
-            type_name_params(a, p.pattern, s, want, sizeof(want), g.type_names);
+            type_name_params(a, pat, s, want, sizeof(want), g.type_names);
             dyn_type_format(a, values[i], s, got, sizeof(got));
             snprintf(message + used, sizeof(message) - (size_t)used,
                      ": parameter '%.*s' has type %s, but this argument is %s",
-                     (int)(p.name.end_byte - p.name.start_byte), s->text + p.name.start_byte, want, got);
+                     (int)(pname.end_byte - pname.start_byte), s->text + pname.start_byte, want, got);
             at = a->expressions[a->items[item_start + type_arg_count + i].expression].span;
             break;
           }
@@ -2465,8 +2477,10 @@ static DynType check_generic_call(Sema *sema, DynAstProgram *a, DynExprId id,
         }
         failed = true;
       }
-    if (failed)
+    if (failed) {
+      if (values != local_values) free(values);
       return a->expressions[id].type = DYN_TYPE_ERROR;
+    }
   }
   /* #volatile_load(T, address) and #volatile_store(T, address, value): T is
      a plain integer of 1, 2, 4 or 8 bytes. */
@@ -2483,6 +2497,7 @@ static DynType check_generic_call(Sema *sema, DynAstProgram *a, DynExprId id,
       display_type_name(a, width, s, name, sizeof(name));
       error_format(call, s, errors, "%s needs an integer type of 1, 2, 4 or 8 bytes, not %s",
                    load ? "#volatile_load" : "#volatile_store", name);
+      if (values != local_values) free(values);
       return a->expressions[id].type = DYN_TYPE_ERROR;
     }
   }
@@ -2498,29 +2513,47 @@ static DynType check_generic_call(Sema *sema, DynAstProgram *a, DynExprId id,
   if (function == UINT32_MAX) {
     if (depth >= DYN_MAX_INSTANCE_DEPTH) {
       error_span(call, s, errors, "generic instances nest too deeply (limit 32)");
+      if (values != local_values) free(values);
       return a->expressions[id].type = DYN_TYPE_ERROR;
     }
-    SEMA_SERIAL_ONLY(return a->expressions[id].type = DYN_TYPE_ERROR);
+    SEMA_SERIAL_ONLY({ if (values != local_values) free(values); return a->expressions[id].type = DYN_TYPE_ERROR; });
     function = dyn_ast_instantiate(a, s, generic, args, depth, call,
                                    instance_hash(a, s, args, g.type_param_count));
     if (function == UINT32_MAX) {
       error_out_of_memory(call, s, errors);
+      if (values != local_values) free(values);
       return a->expressions[id].type = DYN_TYPE_ERROR;
     }
   }
   /* Check value arguments against the concrete parameters, dropping leading
      explicit type arguments from the call. */
+  uint32_t fixed = a->functions[function].param_count;
+  DynType variadic_element = DYN_TYPE_ERROR;
+  if (a->functions[function].variadic) {
+    DynAstSlice *sl = slice_info(a, a->functions[function].variadic_type);
+    if (sl) variadic_element = sl->element;
+  }
   uint32_t kept = 0;
   for (uint32_t i = 0; i < value_count; ++i) {
     DynExprId arg = a->items[item_start + type_arg_count + i].expression;
-    DynType target = a->params[a->functions[function].param_start + i].type;
+    bool is_var = i >= fixed;
+    DynType target = is_var ? variadic_element : a->params[a->functions[function].param_start + i].type;
     if (all_explicit) {
       values[i] = check_expr(sema, a, arg, s, errors, target);
-      target = a->params[a->functions[function].param_start + i].type;
-      vet_cast(sema, a, s, arg, target);
+      target = is_var ? variadic_element : a->params[a->functions[function].param_start + i].type;
+      if (!is_var) vet_cast(sema, a, s, arg, target);
     }
     check_nocopy_value(a, arg, s, errors);
-    if (values[i] != target && values[i] != DYN_TYPE_ERROR && target != DYN_TYPE_ERROR) {
+    if (is_var) {
+      if (target != DYN_TYPE_ANY && values[i] != target &&
+          values[i] != DYN_TYPE_ERROR && target != DYN_TYPE_ERROR) {
+        if (can_convert(sema, a, values[i], target))
+          arg = convert_expr(a, arg, target);
+        else
+          error_span(a->expressions[arg].span, s, errors,
+                     "variadic argument type mismatch");
+      }
+    } else if (values[i] != target && values[i] != DYN_TYPE_ERROR && target != DYN_TYPE_ERROR) {
       if (can_convert(sema, a, values[i], target))
         arg = convert_expr(a, arg, target);
       else
@@ -2530,6 +2563,7 @@ static DynType check_generic_call(Sema *sema, DynAstProgram *a, DynExprId id,
     }
     a->items[item_start + kept++] = (DynAstItem){.expression = arg, .field_index = UINT32_MAX};
   }
+  if (values != local_values) free(values);
   if (!sema_c_abi_function(a, &a->functions[function]))
     error_span(call, s, errors,
                "type has no supported C ABI; use C-compatible storage or a pointer adapter");
@@ -2537,6 +2571,8 @@ static DynType check_generic_call(Sema *sema, DynAstProgram *a, DynExprId id,
   a->expressions[id].type_arg_count = 0;
   a->expressions[id].left = DYN_NO_EXPR;
   a->expressions[id].integer = function;
+  if (a->functions[function].variadic && !a->functions[function].foreign)
+    vet_format_template(a, &a->functions[function], id, s);
   return a->expressions[id].type = a->functions[function].return_type;
 }
 /* Literal-only constant expressions: 64, -1, 1 << 12, LIMIT * 2. */
@@ -2609,8 +2645,10 @@ static DynExprId copy_untyped(DynAstProgram *a, DynExprId id) {
   DynAstExpr e = a->expressions[id];
   e.left = copy_untyped(a, e.left);
   e.right = copy_untyped(a, e.right);
+  if (e.kind == DYN_EXPR_SLICE && (DynExprId)e.integer != DYN_NO_EXPR)
+    e.integer = copy_untyped(a, (DynExprId)e.integer);
   if (e.item_count && (e.kind == DYN_EXPR_STRUCT || e.kind == DYN_EXPR_ARRAY ||
-                       e.kind == DYN_EXPR_CALL)) {
+                       e.kind == DYN_EXPR_CALL || e.kind == DYN_EXPR_ENUM)) {
     uint32_t start = (uint32_t)a->item_count;
     if (!reserve_reflection_items(a, e.item_count)) return DYN_NO_EXPR;
     a->item_count += e.item_count;
@@ -3716,6 +3754,11 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
            its type arguments from that type: f: fn(u32) u32 = doubled. */
         uint32_t generic = a->functions[fn].generic;
         DynAstGeneric g = a->generics[generic];
+        if (g.variadic) {
+          error_span(a->expressions[id].span, s, errors,
+                     "native variadic function pointers are not supported");
+          return a->expressions[id].type = DYN_TYPE_ERROR;
+        }
         /* A function value's type is a pointer to its signature. */
         DynAstPointer *pointer = pointer_info(a, expected);
         DynAstFnType *want = fn_type_info(a, pointer ? pointer->pointee : expected);
@@ -3824,7 +3867,11 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
       error_span(a->expressions[id].span, s, errors, "vector literal has too many elements");
       return a->expressions[id].type = DYN_TYPE_ERROR;
     }
-    DynType element = want ? want->element : want_simd ? dyn_simd_elem(expected) : DYN_TYPE_INFER;
+    bool coerce_slice = want_slice && want_slice->is_const;
+    DynType element = want ? want->element
+                      : coerce_slice ? want_slice->element
+                      : want_simd ? dyn_simd_elem(expected)
+                                  : DYN_TYPE_INFER;
     uint32_t item_start = a->expressions[id].item_start;
     uint32_t item_count = a->expressions[id].item_count;
     if (element == DYN_TYPE_INFER && item_count > 1) {
@@ -3852,7 +3899,7 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
       else if (value != element && value != DYN_TYPE_ERROR) {
         if (can_convert(sema, a, value, element)) {
           a->items[item_index].expression = convert_expr(a, a->items[item_index].expression, element);
-        } else if (!want && !want_simd && can_convert(sema, a, element, value)) {
+        } else if (!want && !coerce_slice && !want_simd && can_convert(sema, a, element, value)) {
           /* Widen earlier elements when a later element has a strictly wider compatible type (e.g. [a_u8, b_u32]). */
           element = value;
           for (uint32_t k = 0; k < i; ++k) {
@@ -3865,6 +3912,25 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
                      "array element type mismatch");
         }
       }
+    }
+    if (coerce_slice) {
+      DynType array_type = sema_intern_array(a, element, item_count);
+      if (array_type == DYN_TYPE_ERROR || !sema_reserve_expr(a)) {
+        if (a->allocation_failed) error_out_of_memory(a->expressions[id].span, s, errors);
+        return a->expressions[id].type = DYN_TYPE_ERROR;
+      }
+      DynExprId inner = (DynExprId)a->expression_count++;
+      a->expressions[inner] = a->expressions[id];
+      a->expressions[inner].type = array_type;
+      a->expressions[id] = (DynAstExpr){
+          .kind = DYN_EXPR_SLICE,
+          .span = a->expressions[inner].span,
+          .type = expected,
+          .left = inner,
+          .right = DYN_NO_EXPR,
+          .integer = DYN_NO_EXPR,
+      };
+      return expected;
     }
     return a->expressions[id].type =
                (want || want_simd) ? expected : sema_intern_array(a, element, item_count);
@@ -4197,12 +4263,15 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
       }
       if (extra && reserve_reflection_items(a, given + extra)) {
         uint32_t start = (uint32_t)a->item_count;
+        a->item_count += given + extra;
         for (uint32_t i = 0; i < given; ++i)
           a->items[start + i] = a->items[a->expressions[id].item_start + i];
-        a->item_count += given;
+        uint32_t out = given;
         model = &a->structs[sid];
-        for (uint32_t f = 0; f < model->field_count; ++f) {
-          DynAstField field = a->fields[model->field_start + f];
+        uint32_t field_count = model->field_count;
+        uint32_t field_start = model->field_start;
+        for (uint32_t f = 0; f < field_count; ++f) {
+          DynAstField field = a->fields[field_start + f];
           bool named = false;
           for (uint32_t i = 0; i < given && !named; ++i)
             named = dyn_span_text_equal(a->items[start + i].name, field.name, s);
@@ -4210,11 +4279,11 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
           DynExprId value = field.has_default ? copy_untyped(a, field.default_value)
                                               : fresh_struct(a, field.type, a->expressions[id].span);
           if (value == DYN_NO_EXPR) break;
-          a->items[a->item_count++] = (DynAstItem){.name = field.name, .expression = value,
-                                                   .field_index = UINT32_MAX};
+          a->items[start + out++] = (DynAstItem){.name = field.name, .expression = value,
+                                                 .field_index = UINT32_MAX};
         }
         a->expressions[id].item_start = start;
-        a->expressions[id].item_count = (uint32_t)(a->item_count - start);
+        a->expressions[id].item_count = out;
       }
     }
     DynAstStruct *st = &a->structs[sid];
@@ -5083,6 +5152,16 @@ static bool compile_time_expr(DynAstProgram *a, DynExprId id, const DynSource *s
     if (e->kind == DYN_EXPR_BINARY) {
       stack[count++] = (ConstantFrame){e->right, false};
       stack[count++] = (ConstantFrame){e->left, false}; continue;
+    }
+    if (e->kind == DYN_EXPR_SLICE && e->right == DYN_NO_EXPR &&
+        (DynExprId)e->integer == DYN_NO_EXPR &&
+        e->left < a->expression_count &&
+        a->expressions[e->left].kind == DYN_EXPR_ARRAY) {
+      DynAstSlice *sl = slice_info(a, e->type);
+      if (sl && sl->is_const) {
+        stack[count++] = (ConstantFrame){e->left, false};
+        continue;
+      }
     }
     if (e->kind == DYN_EXPR_STRUCT || e->kind == DYN_EXPR_ARRAY) {
       for (uint32_t i = 0; i < e->item_count; ++i)

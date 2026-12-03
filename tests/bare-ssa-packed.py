@@ -95,7 +95,7 @@ src+='fn main() {\nanydebug()\n'+''.join(f'if {x} {{ #panic("case{i}") }}\n' for
 cases={
 'anyreturn':'pub fn bad(x:any) any { return x }\nfn main() {}',
 'pointer':'fn packed_call(x:...u32) u32 { return #cast(u32,x.len) }\nfn main() { p:=packed_call\n_=p(1) }',
-'generic':'fn packed_call<T>(x:...T) u32 { return #cast(u32,x.len) }\nfn main() { _=packed_call(1) }',
+'generic':'fn packed_call<T>(x:...T) u32 { return #cast(u32,x.len) }\nfn main() { p:=packed_call<u32>\n_=p(1) }',
 'groups512':'pub fn packed_call('+','.join(f'a{i}:u32' for i in range(512))+',x:...u32) u32 { return #cast(u32,x.len) }\nfn main() { _=packed_call('+','.join(['1']*512)+') }',
 'extras513':'pub fn packed_call(x:...u32) u32 { return #cast(u32,x.len) }\nfn main() { _=packed_call('+','.join(['1']*513)+') }'
 }
@@ -134,7 +134,7 @@ def rejections(base):
                 log = result.stdout + result.stderr
                 expected = {'anyreturn': 'returning any would escape borrowed storage',
                     'pointer': 'native variadic function pointers are not supported',
-                    'generic': 'generic functions cannot be variadic'}.get(name, 'native emission failed')
+                    'generic': 'native variadic function pointers are not supported'}.get(name, 'native emission failed')
                 assert result.returncode != 0 and expected in log, (target, name, mode, log)
                 completed += 1
     assert completed == 40

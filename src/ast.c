@@ -1319,6 +1319,12 @@ uint32_t dyn_ast_instantiate(DynAstProgram *a, const DynSource *s, uint32_t gene
   fn.param_start = (uint32_t)a->param_count;
   fn.param_count = 0;
   fn.return_type = dyn_ast_substitute(a, g.return_pattern, args);
+  if (g.variadic) {
+    fn.variadic = true;
+    fn.variadic_name = g.variadic_name;
+    fn.variadic_type = intern_slice(a, dyn_ast_substitute(a, g.variadic_pattern, args), true);
+    fn.variadic_local_id = UINT32_MAX;
+  }
   for (uint32_t i = 0; i < g.param_count; ++i) {
     DynAstGenericParam p = a->generic_params[g.param_start + i];
     if (p.is_type)

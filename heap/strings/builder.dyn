@@ -6,11 +6,11 @@ use "core/slice"
 // validation is implied. A builder grows in an arena: start from strings.Builder{},
 // strings.make_builder(arena, capacity), or strings.Builder{ storage: bytes } to use
 // caller storage first. For fixed storage that must not grow, write into a fmt.Buffer.
-pub struct Builder { storage: []u8, length: usize }
+pub struct Builder { storage: []u8, length: usize, arena: *mem.Arena }
 
 // Returns a builder with at least capacity bytes preallocated in arena.
 pub fn make_builder(arena: *mem.Arena, capacity: usize) Builder {
-  state: Builder
+  state := Builder{ arena: arena }
   if capacity > 0 {
     reserve(arena, &state, capacity)
   }
@@ -71,6 +71,9 @@ fn at_cursor(arena: *const mem.Arena, data: []const u8, extra: usize) bool {
 // the selected capacity. Existing views must be reacquired after mutation.
 // Source may borrow this builder.
 pub fn append(arena: *mem.Arena, state: *Builder, source: []const u8) {
+  if state.arena == nil {
+    state.arena = arena
+  }
   if state.length > state.storage.len {
     #panic("builder length is past its storage")
   }
@@ -127,5 +130,30 @@ pub fn writer(state: *Writer) io.Writer {
 // Formats template with arguments directly onto the end of state, growing in arena.
 pub fn append_format(arena: *mem.Arena, state: *Builder, template: []const u8, arguments: ...any) {
   w := Writer{ arena: arena, builder: state }
+  io.print_arguments(writer(&w), template, arguments) catch {}
+}
+
+// Appends source using the arena bound to state (via make_builder or a prior append).
+pub fn push(state: *Builder, source: []const u8) {
+  if state.arena == nil {
+    #panic("strings.push requires a builder with an arena (use strings.make_builder)")
+  }
+  append(state.arena, state, source)
+}
+
+// Appends one byte using the arena bound to state.
+pub fn push_byte(state: *Builder, byte: u8) {
+  if state.arena == nil {
+    #panic("strings.push_byte requires a builder with an arena (use strings.make_builder)")
+  }
+  append_byte(state.arena, state, byte)
+}
+
+// Formats template with arguments onto state using the arena bound to state.
+pub fn push_format(state: *Builder, template: []const u8, arguments: ...any) {
+  if state.arena == nil {
+    #panic("strings.push_format requires a builder with an arena (use strings.make_builder)")
+  }
+  w := Writer{ arena: state.arena, builder: state }
   io.print_arguments(writer(&w), template, arguments) catch {}
 }

@@ -4,7 +4,8 @@
 /* Concrete source-reference checks over immutable compact nodes. Module lookup
    and diagnostics share the production policy; recovery keeps its TS walker. */
 static uint32_t compact_ref_unwrap(const ExpSnapshotTree *tree, uint32_t node) {
-  while (node != UINT32_MAX && tree->nodes[node].first != UINT32_MAX &&
+  while (node != UINT32_MAX && tree->nodes[node].kind != EXP_DOT_NAME &&
+         tree->nodes[node].first != UINT32_MAX &&
          tree->nodes[tree->nodes[node].first].next == UINT32_MAX)
     node = tree->nodes[node].first;
   return node;

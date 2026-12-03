@@ -585,8 +585,22 @@ static bool compact_add_generic(const DynSource *s, DynAstProgram *a, unsigned *
         a->scope_explicit[param - DYN_TYPE_PARAM_BASE] = true;
       }
     } else if (!(kind != SRC_VARIADIC_PARAM)) {
-      compact_report(c, s, errors, "generic functions cannot be variadic");
-      ok = false;
+      CompactNode written_type = compact_field(c, EXP_ROLE_TYPE);
+      a->type_param_error = NULL;
+      DynType type = compact_type(written_type, s, a);
+      if (type == DYN_TYPE_ERROR) {
+        if (a->type_param_error)
+          compact_report(written_type, s, errors, a->type_param_error);
+        else
+          compact_report_unknown_type(written_type, s, errors, "unknown type in parameter");
+        ok = false;
+      } else if (type == DYN_TYPE_VOID) {
+        compact_report(written_type, s, errors, "parameter requires a non-void type");
+        ok = false;
+      }
+      g.variadic = true;
+      g.variadic_name = compact_span(compact_field(c, EXP_ROLE_NAME));
+      g.variadic_pattern = type;
     } else if (!(kind != SRC_FN_PARAM)) {
       CompactNode qualifier = compact_last(c);
       CompactNode written_type = compact_child(qualifier, 0);

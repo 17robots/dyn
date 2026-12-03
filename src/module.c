@@ -33,6 +33,7 @@ typedef struct {
   char **stack;
   size_t stack_count;
   char *root;
+  char *entry;
   char **dependency_names;
   char **dependency_roots;
   size_t dependency_count;
@@ -205,9 +206,33 @@ static char *resolve_checked(Resolver *r, const char *current, const char *path,
       return result;
     }
   }
-  char *candidate = (!strncmp(path, "./", 2) || !strncmp(path, "../", 3))
-                        ? dyn_path_join(current, path)
-                        : dyn_path_join(r->root, path);
+  if (!strncmp(path, "./", 2) || !strncmp(path, "../", 3)) {
+    char *candidate = dyn_path_join(current, path);
+    if (!candidate) {
+      *oom = true;
+      return NULL;
+    }
+    char *result = realpath(candidate, NULL);
+    free(candidate);
+    if (!result || !within(r->root, result)) {
+      free(result);
+      return NULL;
+    }
+    return result;
+  }
+  if (r->entry && strcmp(r->entry, r->root) != 0) {
+    char *candidate = dyn_path_join(r->entry, path);
+    if (!candidate) {
+      *oom = true;
+      return NULL;
+    }
+    char *result = realpath(candidate, NULL);
+    free(candidate);
+    if (result && within(r->root, result))
+      return result;
+    free(result);
+  }
+  char *candidate = dyn_path_join(r->root, path);
   if (!candidate) {
     *oom = true;
     return NULL;
@@ -306,13 +331,45 @@ static int load_manifest(Resolver *r) {
   free(path);
   return result;
 }
+static bool has_workspace_manifest(const char *dir) {
+  static const char *const files[] = {"dyn.dcf", "dyn.project"};
+  for (size_t i = 0; i < 2; ++i) {
+    char *path = dyn_path_join(dir, files[i]);
+    if (!path) continue;
+    bool exists = access(path, F_OK) == 0 && !dyn_path_is_directory(path);
+    free(path);
+    if (exists) return true;
+  }
+  return false;
+}
+static char *find_workspace_root(const char *dir) {
+  char *at = strdup(dir);
+  if (!at) return NULL;
+  for (;;) {
+    if (has_workspace_manifest(at)) return at;
+    char *slash = strrchr(at, '/');
+#ifdef _WIN32
+    char *back = strrchr(at, '\\');
+    if (back && (!slash || back > slash)) slash = back;
+#endif
+    if (!slash || slash == at) break;
+    *slash = 0;
+  }
+  free(at);
+  return strdup(dir);
+}
 char *dyn_module_resolve_import(const DynContext *context,
                                 const char *project_root, const char *current,
                                 const char *path) {
-  char *root = realpath(project_root, NULL);
-  if (!root)
+  char *entry = realpath(project_root, NULL);
+  if (!entry)
     return NULL;
-  Resolver r = {.root = root};
+  char *root = find_workspace_root(entry);
+  if (!root) {
+    free(entry);
+    return NULL;
+  }
+  Resolver r = {.root = root, .entry = entry};
   if (context)
     r.context = *context;
   char *result = load_manifest(&r) ? NULL : resolve(&r, current, path);
@@ -323,6 +380,7 @@ char *dyn_module_resolve_import(const DynContext *context,
   free(r.dependency_names);
   free(r.dependency_roots);
   free(root);
+  free(entry);
   return result;
 }
 static uint64_t interface_hash(const char *s) {
@@ -1515,7 +1573,7 @@ static void prefetch_worker(void *raw, unsigned id, unsigned total) {
   pthread_mutex_unlock(&queue->lock);
 }
 /* Only allocation failure is an error: anything else is left for visit. */
-static int prefetch(Resolver *r, const DynSources *root_sources) {
+static int prefetch(Resolver *r, const char *entry, const DynSources *root_sources) {
   if (r->overrides || r->context.work || r->context.syntax_cache)
     return 0;
   unsigned workers = dyn_pool_online();
@@ -1523,7 +1581,7 @@ static int prefetch(Resolver *r, const DynSources *root_sources) {
     return 0;
   char **targets = NULL;
   size_t target_count = 0;
-  if (!prefetch_targets(r, r->root, root_sources, &targets, &target_count)) {
+  if (!prefetch_targets(r, entry, root_sources, &targets, &target_count)) {
     for (size_t k = 0; k < target_count; ++k) free(targets[k]);
     free(targets);
     return 2;
@@ -1673,10 +1731,15 @@ static int load(const char *project_root, const DynSources *root_sources,
                 const DynSources *overrides, DynSources *out) {
   if (out)
     memset(out, 0, sizeof(*out));
-  char *root = realpath(project_root, NULL);
-  if (!root)
+  char *entry = realpath(project_root, NULL);
+  if (!entry)
     return 1;
-  Resolver r = {.root = root, .out = out, .overrides = overrides};
+  char *root = find_workspace_root(entry);
+  if (!root) {
+    free(entry);
+    return 2;
+  }
+  Resolver r = {.root = root, .entry = entry, .out = out, .overrides = overrides};
   if (root_sources->count)
     r.context = root_sources->items[0].context;
   else if (overrides && overrides->count)
@@ -1684,11 +1747,11 @@ static int load(const char *project_root, const DynSources *root_sources,
   int result = load_manifest(&r);
 #ifndef _WIN32
   if (!result && out)
-    result = prefetch(&r, root_sources);
+    result = prefetch(&r, entry, root_sources);
   r.defer_refs = out && !overrides && !r.context.work && !r.context.syntax_cache;
 #endif
   if (!result)
-    result = visit(&r, root, root_sources);
+    result = visit(&r, entry, root_sources);
   prefetch_free(&r);
   DynScopeIndex *scopes = NULL;
   bool *scope_ready = NULL;
@@ -1697,7 +1760,7 @@ static int load(const char *project_root, const DynSources *root_sources,
     result = check_deferred_refs(&r, &scopes, &scope_ready, &scope_first, &scope_count);
   free_deferred_refs(&r);
   if (!result && out)
-    result = dyn_module_rewrite_project_scopes(root, out, scopes, scope_ready, scope_first, scope_count);
+    result = dyn_module_rewrite_project_scopes(entry, out, scopes, scope_ready, scope_first, scope_count);
   if (scopes) {
     for (size_t i = 0; i < scope_count; ++i)
       dyn_scope_free(&scopes[i]);
@@ -1720,6 +1783,7 @@ static int load(const char *project_root, const DynSources *root_sources,
   free(r.interfaces);
   free(r.interface_buckets);
   free(root);
+  free(entry);
   if (result && out)
     dyn_sources_free(out);
   return result;
