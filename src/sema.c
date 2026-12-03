@@ -6601,8 +6601,22 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
       error_span(st->span, s, errors, "assignment target is not assignable");
     if (!field_shift)
       vet_cast(sema, a, s, st->expression, target);
-    if (lvalue_const(a, st->target))
-      error_span(st->span, s, errors, "assignment through *const pointer");
+    if (lvalue_const(a, st->target)) {
+      /* s[0] = 'H' on a string: the reader wrote no pointer. */
+      const DynAstExpr *written = &a->expressions[st->target];
+      DynAstSlice *text = written->kind == DYN_EXPR_INDEX ? slice_info(a, a->expressions[written->left].type) : NULL;
+      if (text && text->is_const && text->element == DYN_TYPE_U8) {
+        error_span(st->span, s, errors, "a []const u8 is read-only: a string's bytes cannot be changed in place");
+        DynSpan view = a->expressions[written->left].span;
+        int length = (int)(view.end_byte - view.start_byte);
+        char note[256];
+        snprintf(note, sizeof(note), "copy it into a []u8 buffer and change the copy, as in "
+                 "copy := strings.clone(arena, %.*s) from heap/strings", length > 64 ? 4 : length,
+                 length > 64 ? "text" : s->text + view.start_byte);
+        note_span(st->span, s, note);
+      } else
+        error_span(st->span, s, errors, "assignment through *const pointer");
+    }
     if (field_shift) {
       if (target != DYN_TYPE_ERROR && value != DYN_TYPE_ERROR) {
         if (!integer(sema, target) || !integer(sema, value) || signed_int(sema, value))
