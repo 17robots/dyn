@@ -243,7 +243,7 @@ loop simply does not run.
 | `std/time/zone` | Time zones from TZif files, POSIX rules or the Windows zone; local time, strftime-style formatting and RFC 3339 |
 | `std/terminal` | Raw mode, terminal size, key decoding, virtual-terminal sequences on Windows, and full-screen sessions: alternate screen, bracketed paste, mouse and kitty keyboard modes, suspend to the shell and restore on a crash |
 | `std/dynlib` | Dynamic library loading (on Linux, link libc explicitly) |
-| `std/os/linux`, `macos`, `macos/objc`, `unix`, `windows`, `wasi`, `wasi/preview2` | Platform services, including the macOS Objective-C runtime bridge (`std/os/macos/objc`), WASI Preview 1 & Preview 2 (`std/os/wasi/preview2`), and POSIX startup; prefer the portable packages above |
+| `std/os/linux`, `macos`, `macos/objc`, `unix`, `windows`, `wasi` | Platform services, including the macOS Objective-C runtime bridge (`std/os/macos/objc`), WASI Preview 1 and a Preview 2-shaped interface (both in `std/os/wasi`), and POSIX startup; prefer the portable packages above |
 | `core/parse` | Allocation-free number and bool parsing, and the shared failures for parsers, decoders and stream decoders |
 | `heap/c` | C ABI scalar aliases and C-string helpers |
 

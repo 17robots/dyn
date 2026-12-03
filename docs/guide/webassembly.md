@@ -202,7 +202,7 @@ run the `.wasm` using an explicit host. Shared/reactor modules and Preview 2
 components are not implemented.
 
 `std/os/wasi` supplies Preview 1 argument copies into a caller arena, descriptor read/write,
-close, relative read-only opens, random bytes and clock time; `std/os/wasi/preview2` provides
+close, relative read-only opens, random bytes and clock time; the same module also provides
 a Preview 2-shaped interface (`monotonic_now`, `wall_now`, `get_random_bytes`/`u64`,
 `InputStream`/`OutputStream`, `Pollable`/`poll_list`, `cli_arguments`, `Descriptor`). `console.stdin`,
 `console.stdout` and `console.stderr` work as on native targets. File operations use directory

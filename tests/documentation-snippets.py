@@ -89,7 +89,8 @@ complete = 0
 fragments = 0
 failures = []
 with tempfile.TemporaryDirectory(prefix='dyn-doc-snippets-') as directory:
-    for document in sorted((ROOT / 'docs').rglob('*.md')) + [ROOT / 'README.md']:
+    documents = sorted((ROOT / 'docs').rglob('*.md')) + [ROOT / 'README.md'] + sorted((ROOT / 'examples').rglob('*.md'))
+    for document in documents:
         relative = document.relative_to(ROOT).as_posix()
         if relative.startswith(SKIP):
             continue
