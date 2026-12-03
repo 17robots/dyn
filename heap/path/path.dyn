@@ -6,6 +6,7 @@ use "core/bytes"
 // input was rejected.
 struct Built { value: []u8, valid: bool }
 
+// Returns the final path component (excluding trailing slashes), or "/" for root.
 pub fn basename(path: []const u8) []const u8 {
   end := path.len
   for end > 1 && path[end - 1] == '/' {
@@ -18,6 +19,7 @@ pub fn basename(path: []const u8) []const u8 {
   }
   return path[start..end]
 }
+// Returns the parent directory of path, or "." if path has no directory separator.
 pub fn dirname(path: []const u8) []const u8 {
   end := path.len
   for end > 1 && path[end - 1] == '/' {
@@ -32,6 +34,7 @@ pub fn dirname(path: []const u8) []const u8 {
   if end == 0 { return "." }
   return path[..end]
 }
+// Returns the final dot extension of basename(path) (for example ".dyn"), or "" if none.
 pub fn extension(path: []const u8) []const u8 {
   name := basename(path)
   i := name.len
@@ -44,6 +47,13 @@ pub fn extension(path: []const u8) []const u8 {
   }
   return ""
 }
+// The filename without its final extension (dotfiles like ".env" keep their name).
+pub fn stem(path: []const u8) []const u8 {
+  name := basename(path)
+  ext := extension(path)
+  return name[..name.len - ext.len]
+}
+// Returns true when path starts with '/'.
 pub fn is_absolute(path: []const u8) bool {
   return path.len > 0 && path[0] == '/'
 }
@@ -173,9 +183,11 @@ fn safe_join_into(destination: []u8, root: []const u8, child: []const u8) Built 
 // start is where the last component returned begins. ended turns true when
 // next_component finds no component left; that call returns "".
 pub struct Components { text: []const u8, offset: usize, start: usize, ended: bool }
+// Creates a lexical path component iterator over text.
 pub fn components(text: []const u8) Components {
   return Components{ text: text }
 }
+// Returns the next non-empty path component, or "" once exhausted.
 pub fn next_component(state: *Components) []const u8 {
   for state.offset < state.text.len && state.text[state.offset] == '/' {
     state.offset += 1

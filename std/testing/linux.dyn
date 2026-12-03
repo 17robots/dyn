@@ -1,3 +1,13 @@
 #target(kernel: linux)
-// The process id in temporary names.
+// The process id and temporary root on Linux.
 use platform "std/os/linux"
+use proc "std/process"
+use mem "heap/mem"
+
+fn temporary_root(arena: *mem.Arena) []const u8 {
+  root := proc.environment_or(arena, "TMPDIR", "/tmp")
+  if root.len == 0 { return "/tmp" }
+  return root
+}
+
+const TempSeparator: []const u8 = "/"

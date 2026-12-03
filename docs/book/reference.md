@@ -4,12 +4,17 @@ Generated automatically by `tools/sync-book.py` from this commit's compiler,
 standard library and `CHANGELOG.md`. Every list and sample output below is
 verified by `tests/book.py`.
 
-## Release 0.1.0-preview.64
+## Release 0.1.0-preview.65
 
-- **Frame signals and presentation timing (`vendor/window`):** `request_frame(&window)` asks the window system to signal when the next frame should be drawn.
-- **Wayland `wait`:** `wait` no longer sleeps through events that EGL has already queued.
-- **Field access (breaking):** a field name follows its dot directly.
-- **Grammar pin:** tree-sitter-dyn `b74da434` keeps statement keywords out of unfinished expressions, so editors no longer recolor the next line while code is half typed.
+- **Faster workspace scanning and caching (`dyn lsp`):** Directory walkers skip `build/`, `target/`, `node_modules/`, and `dist/`; label deduplication is now O(1); syntax-only probing avoids full project reloads; and the analysis cache expanded to 128 MiB.
+- **LSP features & doc hover:** `dyn lsp` now surfaces `//` and `///` doc comments on hover for both local declarations and imported SDK/project modules, adds `documentLink`, populates `signatureHelp` `parameters`, guards `prepareRename` against keywords, and fixes an `inlayHint` hang.
+- **Live manifest support (`dyn.dcf` / `dyn.lock`):** `dyn lsp` validates, hovers, and completes `dyn.dcf` and `dyn.lock` using the synced DCF 0.4.1 C99 core (`vendor/dcf/dcf.h`).
+- **Stdin formatting (`dyn fmt -` / `--stdin`):** `dyn fmt` now reads source from standard input (supporting `--check` and `--diff`) for direct editor integration.
+- **`std/dynlib` macOS ABI fix:** Corrected macOS `RTLD_GLOBAL` / `RTLD_LOCAL` flags with a dedicated `#target(kernel: darwin)` module.
+- **Removed legacy `str` signatures:** Migrated all remaining `str` parameters and return types in `std/net/socket`, `std/net/http/router`, and `std/net/http/evented` to `[]const u8`.
+- **Cross-platform `std/testing`:** `testing.temporary` now supports Linux, macOS, and Windows (honoring `TMPDIR`/`TEMP`/`TMP`) and adds `testing.remove_temporary_in(arena, &dir)`.
+- **New stdlib helpers:** - `std/process`: `process_id()`, `exit(code)`, `current_directory(arena)`, and `set_current_directory(path)` across Linux, macOS, and Windows.
+- **SDK docs:** Completed `//` doc comments across `core/bytes`, `heap/path`, and `heap/strings`, and clarified `std/net/tls` (OpenSSL adapter) vs pure-Dyn `std/net/tls13`.
 
 ## Language lexicon
 
@@ -54,7 +59,7 @@ See [target support scope](../internals/release.md#support-scope) and [bare meta
 
 ## Standard library layers
 
-The SDK ships **169 modules** (3,602 public declarations in the [std index](../guide/std-index.md)), split into three layers:
+The SDK ships **169 modules** (3,620 public declarations in the [std index](../guide/std-index.md)), split into three layers:
 
 | Layer | Contract | Modules |
 | --- | --- | ---: |

@@ -222,6 +222,8 @@ import_jump dyn_win_job_assign, AssignProcessToJobObject
 import_jump dyn_win_job_terminate, TerminateJobObject
 import_jump dyn_win_compare_ordinal, CompareStringOrdinal
 import_jump dyn_win_environment, GetEnvironmentVariableW
+import_jump dyn_win_get_current_directory, GetCurrentDirectoryW
+import_jump dyn_win_set_current_directory, SetCurrentDirectoryW
 import_jump dyn_win_set_last_error, SetLastError
 import_jump dyn_win_tick_count, GetTickCount64
 import_jump dyn_win_sleep, Sleep
@@ -400,6 +402,8 @@ kernel_lookup:
     thunk UpdateProcThreadAttribute
     thunk DeleteProcThreadAttributeList
     thunk GetEnvironmentVariableW
+    thunk GetCurrentDirectoryW
+    thunk SetCurrentDirectoryW
     thunk ResetEvent
     thunk ReadDirectoryChangesW
     thunk GetOverlappedResult
@@ -538,6 +542,8 @@ iat InitializeProcThreadAttributeList
 iat UpdateProcThreadAttribute
 iat DeleteProcThreadAttributeList
 iat GetEnvironmentVariableW
+iat GetCurrentDirectoryW
+iat SetCurrentDirectoryW
 iat ResetEvent
 iat ReadDirectoryChangesW
 iat GetOverlappedResult
@@ -669,6 +675,8 @@ hint InitializeProcThreadAttributeList
 hint UpdateProcThreadAttribute
 hint DeleteProcThreadAttributeList
 hint GetEnvironmentVariableW
+hint GetCurrentDirectoryW
+hint SetCurrentDirectoryW
 hint ResetEvent
 hint ReadDirectoryChangesW
 hint GetOverlappedResult

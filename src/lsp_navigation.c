@@ -46,8 +46,6 @@ static uint32_t lsp_function_for_span(LspSemantic *semantic, DynSpan span);
 static bool lsp_call_data(const char *body, uint32_t *function, char **uri);
 static void lsp_function_hover(LspSemantic *semantic, uint32_t index, char *out,
                                size_t capacity);
-static bool lsp_field_source_type(LspSemantic *semantic, DynAstField *field,
-                                  char *out, size_t capacity);
 static void lsp_struct_hover(LspSemantic *semantic, uint32_t index, char *out,
                              size_t capacity);
 static void lsp_enum_hover(LspSemantic *semantic, uint32_t index, char *out,
@@ -874,19 +872,39 @@ void lsp_inlay_hints(long id, LspDocument *documents, size_t count,
                      LspDocument *requested, size_t range_start,
                      size_t range_end) {
   LspSemantic semantic =
-      lsp_semantic_build_related(documents, count, requested);
+      lsp_semantic_project(documents, count, requested, requested->text);
+  bool from_project = semantic.ok;
+  if (!semantic.ok) {
+    lsp_semantic_free(&semantic);
+    semantic = lsp_semantic_build_related(documents, count, requested);
+  }
+  const char *req_path = lsp_file_path(requested->uri);
   char body[65536];
   size_t at = (size_t)lsp_bounded_printf(
       body, sizeof(body), "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":[", id);
   bool comma = false;
   for (size_t i = 0; semantic.ok && i < semantic.ast.local_count; ++i) {
     DynAstLocal *local = &semantic.ast.locals[i];
-    LspDocument *document = NULL;
     size_t line = 0, column = 0;
-    if (!lsp_span_location(documents, count, local->name, &document, &line,
-                           &column) ||
-        document != requested || line < range_start || line > range_end)
-      continue;
+    if (from_project) {
+      const char *path = NULL;
+      unsigned mapped_line = 0, mapped_column = 0;
+      dyn_source_location(&semantic.source, local->name.start_byte, &path,
+                          &mapped_line, &mapped_column);
+      if (!path || !req_path || strcmp(path, req_path) || !mapped_line ||
+          !mapped_column)
+        continue;
+      line = mapped_line - 1;
+      column = mapped_column - 1;
+      if (line < range_start || line > range_end)
+        continue;
+    } else {
+      LspDocument *document = NULL;
+      if (!lsp_span_location(documents, count, local->name, &document, &line,
+                             &column) ||
+          document != requested || line < range_start || line > range_end)
+        continue;
+    }
     size_t length = local->name.end_byte - local->name.start_byte;
     const char *row = requested->text;
     for (size_t r = 0; r < line && row; ++r) {
@@ -1478,8 +1496,13 @@ static void lsp_function_hover(LspSemantic *semantic, uint32_t index, char *out,
 #undef APPEND
 }
 
-static bool lsp_field_source_type(LspSemantic *semantic, DynAstField *field,
-                                  char *out, size_t capacity) {
+static bool lsp_field_source_type_with_tree(LspSemantic *semantic,
+                                            DynAstField *field,
+                                            const char *cached_path,
+                                            const char *cached_text,
+                                            size_t cached_length,
+                                            ExpSnapshot *cached_tree,
+                                            char *out, size_t capacity) {
   if (!capacity || field->name.end_byte >= semantic->source.length)
     return false;
   const char *text = semantic->source.text, *p = text + field->name.end_byte;
@@ -1509,7 +1532,15 @@ static bool lsp_field_source_type(LspSemantic *semantic, DynAstField *field,
     p += source_column - 1;
     break;
   }
-  ExpSnapshot *tree = lsp_parse(text, length);
+  bool owned_tree = false;
+  ExpSnapshot *tree = NULL;
+  if (cached_tree && cached_path && path && !strcmp(cached_path, path) &&
+      cached_text == text && cached_length == length) {
+    tree = cached_tree;
+  } else {
+    tree = lsp_parse(text, length);
+    owned_tree = true;
+  }
   if (!tree)
     return false;
   uint32_t offset = (uint32_t)(p - text);
@@ -1527,7 +1558,8 @@ static bool lsp_field_source_type(LspSemantic *semantic, DynAstField *field,
       out[n] = 0;
     }
   }
-  exp_snapshot_release(tree);
+  if (owned_tree)
+    exp_snapshot_release(tree);
   return found;
 }
 
@@ -1557,10 +1589,36 @@ static void lsp_struct_hover(LspSemantic *semantic, uint32_t index, char *out,
                 s->nocopy ? "nocopy " : "", s->packed ? "packed " : "",
                 s->is_union ? "union" : "struct", (int)sname_len, sname);
   uint32_t shown = s->field_count < 8 ? s->field_count : 8;
+  /* Parse the struct's defining source file at most once for all shown fields. */
+  const char *cached_path = NULL, *cached_text = NULL;
+  size_t cached_length = 0;
+  ExpSnapshot *cached_tree = NULL;
+  if (shown > 0) {
+    DynAstField *first_field = &a->fields[s->field_start];
+    if (first_field->name.end_byte < semantic->source.length) {
+      unsigned fline = 0, fcol = 0;
+      dyn_source_location(&semantic->source, first_field->name.end_byte,
+                          &cached_path, &fline, &fcol);
+      cached_text = semantic->source.text;
+      cached_length = semantic->source.length;
+      for (size_t i = 0; cached_path && i < semantic->source.map_count; ++i) {
+        DynSourceMap *map = &semantic->source.maps[i];
+        if (!strcmp(map->path, cached_path)) {
+          cached_text = map->original_text;
+          cached_length = map->original_length;
+          break;
+        }
+      }
+      if (cached_text)
+        cached_tree = lsp_parse(cached_text, cached_length);
+    }
+  }
   for (uint32_t i = 0; i < shown; ++i) {
     DynAstField *field = &a->fields[s->field_start + i];
     char type[128];
-    if (!lsp_field_source_type(semantic, field, type, sizeof(type)))
+    if (!lsp_field_source_type_with_tree(semantic, field, cached_path,
+                                         cached_text, cached_length,
+                                         cached_tree, type, sizeof(type)))
       lsp_type_format(semantic, field->type, type, sizeof(type));
     if (field->bit_width)
       APPEND_STRUCT("\n  %.*s: %s : %u",
@@ -1572,6 +1630,8 @@ static void lsp_struct_hover(LspSemantic *semantic, uint32_t index, char *out,
                     (int)(field->name.end_byte - field->name.start_byte),
                     semantic->source.text + field->name.start_byte, type);
   }
+  if (cached_tree)
+    exp_snapshot_release(cached_tree);
   if (shown < s->field_count)
     APPEND_STRUCT("\n  ... %u more", s->field_count - shown);
   APPEND_STRUCT("\n}");
@@ -2034,6 +2094,53 @@ void lsp_import_hover_text(const char *path, size_t line, char *out,
           ++after;
         if (!out[after] || out[after] == '\n')
           memmove(out + offset, out + offset + 1, strlen(out + offset));
+      }
+    }
+    /* Append contiguous `///` or `//` doc comments right above the declaration. */
+    size_t line_start = start;
+    while (line_start > 0 && text[line_start - 1] != '\n')
+      --line_start;
+    if (line_start > 0) {
+      const char *doc_lines[32];
+      size_t doc_count = 0;
+      size_t cursor = line_start;
+      while (cursor > 0 && doc_count < 32) {
+        size_t prev_end = cursor - 1;
+        if (prev_end > 0 && text[prev_end - 1] == '\r')
+          --prev_end;
+        size_t prev_start = prev_end;
+        while (prev_start > 0 && text[prev_start - 1] != '\n')
+          --prev_start;
+        const char *row = text + prev_start;
+        while (row < text + prev_end && (*row == ' ' || *row == '\t'))
+          ++row;
+        if (row + 2 <= text + prev_end && row[0] == '/' && row[1] == '/') {
+          doc_lines[doc_count++] = row;
+          cursor = prev_start;
+        } else {
+          break;
+        }
+      }
+      size_t used_doc = strlen(out);
+      if (doc_count > 0 && used_doc + 2 < capacity) {
+        out[used_doc++] = '\n';
+        for (size_t j = doc_count; j > 0 && used_doc + 2 < capacity; --j) {
+          const char *row = doc_lines[j - 1];
+          row += (row[2] == '/') ? 3 : 2;
+          if (*row == ' ')
+            ++row;
+          const char *row_end = row;
+          while (*row_end && *row_end != '\n' && *row_end != '\r')
+            ++row_end;
+          if (j < doc_count && used_doc + 1 < capacity)
+            out[used_doc++] = '\n';
+          size_t n = (size_t)(row_end - row);
+          if (used_doc + n >= capacity)
+            n = capacity - used_doc - 1;
+          memcpy(out + used_doc, row, n);
+          used_doc += n;
+        }
+        out[used_doc] = 0;
       }
     }
     break;

@@ -156,27 +156,27 @@ fn match_captures(pattern: []const u8, path: []const u8, captures: []Header) isi
 // A stateless route: a method, a path pattern (with optional :name segments),
 // and a plain Handler with no shared state parameter.
 pub struct PlainRoute {
-  method: str,
-  pattern: str,
+  method: []const u8,
+  pattern: []const u8,
   handler: Handler,
 }
 
-pub fn handle_get(pattern: str, handler: Handler) PlainRoute {
+pub fn handle_get(pattern: []const u8, handler: Handler) PlainRoute {
   return PlainRoute{ method: "GET", pattern: pattern, handler: handler }
 }
-pub fn handle_post(pattern: str, handler: Handler) PlainRoute {
+pub fn handle_post(pattern: []const u8, handler: Handler) PlainRoute {
   return PlainRoute{ method: "POST", pattern: pattern, handler: handler }
 }
-pub fn handle_put(pattern: str, handler: Handler) PlainRoute {
+pub fn handle_put(pattern: []const u8, handler: Handler) PlainRoute {
   return PlainRoute{ method: "PUT", pattern: pattern, handler: handler }
 }
-pub fn handle_patch(pattern: str, handler: Handler) PlainRoute {
+pub fn handle_patch(pattern: []const u8, handler: Handler) PlainRoute {
   return PlainRoute{ method: "PATCH", pattern: pattern, handler: handler }
 }
-pub fn handle_delete(pattern: str, handler: Handler) PlainRoute {
+pub fn handle_delete(pattern: []const u8, handler: Handler) PlainRoute {
   return PlainRoute{ method: "DELETE", pattern: pattern, handler: handler }
 }
-pub fn handle(method: str, pattern: str, handler: Handler) PlainRoute {
+pub fn handle(method: []const u8, pattern: []const u8, handler: Handler) PlainRoute {
   return PlainRoute{ method: method, pattern: pattern, handler: handler }
 }
 

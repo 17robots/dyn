@@ -128,6 +128,9 @@ typedef struct {
   bool timings;
   DynWork *work; /* Borrowed, never owned by a source or cached snapshot. */
   DynSyntaxCache *syntax_cache; /* Optional owner-scoped immutable source trees. */
+  /* When true, syntax_cache serves hits without evicting or overwriting entries
+     (used by speculative completion probes with patched source text). */
+  bool syntax_cache_readonly;
   /* Batch commands: a handwritten-parser syntax error ends source loading.
      Editors keep partial trees for recovery. */
   bool strict_syntax;
@@ -490,6 +493,7 @@ bool dyn_format_source(const DynSource *, char **, size_t *);
 bool dyn_format_syntax_ok(const DynSource *, bool);
 int dyn_format_directory(const char *, bool);
 int dyn_format_directory_ex(const char *, bool check, bool diff);
+int dyn_format_stdin(bool check, bool diff);
 int dyn_docs_directory(const char *, bool);
 int dyn_docs_list(const char *search);
 /* `dyn guide [--brief | TOPIC]`. */

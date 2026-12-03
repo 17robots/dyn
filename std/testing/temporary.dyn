@@ -1,4 +1,3 @@
-#target(family: unix)
 use "core/fmt"
 use fs "std/fs"
 use io "core/io"
@@ -6,11 +5,11 @@ use mem "heap/mem"
 use atomic "core/sync/atomic"
 use "core/slice"
 pub struct TemporaryDirectory { path: []const u8, active: bool }
-// Reserves a private 0700 directory. Its path is in arena. A prefix holding
-// NUL or '/' fails with InvalidInput.
+// Reserves a private temporary directory. Its path is in arena. A prefix
+// holding NUL, '/' or '\' fails with InvalidInput.
 pub fn temporary_directory(arena: *mem.Arena, prefix: []const u8) TemporaryDirectory!io.IoErr {
   for byte in prefix {
-    if byte == 0 || byte == '/' { fail .InvalidInput }
+    if byte == 0 || byte == '/' || byte == '\\' { fail .InvalidInput }
   }
   for attempt in 0..128 {
     path := temporary_path(arena, prefix, "")
@@ -32,13 +31,24 @@ pub fn remove_temporary(directory: *TemporaryDirectory, frames: []fs.RemovalFram
   directory.active = false
 }
 
+// Removes a temporary directory using temporary traversal storage in arena.
+pub fn remove_temporary_in(arena: *mem.Arena, directory: *TemporaryDirectory) !io.IoErr {
+  if !directory.active { return }
+  try fs.remove_tree_in(arena, directory.path)
+  directory.active = false
+}
+
 // Generates a process-local unique candidate name; it does not reserve a file.
 // Use fs.create_exclusive to claim it, or a caller-selected private directory.
 temporary_path_sequence: atomic.AtomicU64
 pub fn temporary_path(arena: *mem.Arena, prefix: []const u8, suffix: []const u8) []u8 {
+  root := temporary_root(arena)
+  for root.len > 1 && (root[root.len - 1] == '/' || root[root.len - 1] == '\\') {
+    root = root[..root.len - 1]
+  }
   storage: [4096]u8
   state := fmt.buffer(storage[..])
-  fmt.write_values(&state, "/tmp/", prefix, "-", platform.process_id(), "-", atomic.fetch_add_u64(&temporary_path_sequence, 1, atomic.SeqCst), suffix)
+  fmt.write_values(&state, root, TempSeparator, prefix, "-", platform.process_id(), "-", atomic.fetch_add_u64(&temporary_path_sequence, 1, atomic.SeqCst), suffix)
   if fmt.overflowed(&state) {
     #panic("temporary path longer than 4096 bytes")
   }

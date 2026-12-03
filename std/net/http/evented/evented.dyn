@@ -1843,7 +1843,7 @@ fn plain_route_dispatch(response: *http.Response, request: *const http.Request, 
 // stateless route table (http.handle_get / handle_post / ...) until SIGINT or
 // SIGTERM. Allocates and releases its own worker storage; use serve_router or
 // start_shared when you want to supply the arena, workers or TLS config.
-pub fn listen(address: str, routes: []const http.PlainRoute, options: ListenOptions) !io.IoErr {
+pub fn listen(address: []const u8, routes: []const http.PlainRoute, options: ListenOptions) !io.IoErr {
   table := http.plain_router(routes)
   if table.failed { fail table.failure }
   parsed := try socket.parse_ipv4(address)
@@ -1856,7 +1856,7 @@ pub fn listen(address: str, routes: []const http.PlainRoute, options: ListenOpti
 }
 
 // Listens on address with a single stateless handler until SIGINT or SIGTERM.
-pub fn listen_handler(address: str, handler: http.Handler, options: ListenOptions) !io.IoErr {
+pub fn listen_handler(address: []const u8, handler: http.Handler, options: ListenOptions) !io.IoErr {
   if handler == nil { fail .InvalidInput }
   parsed := try socket.parse_ipv4(address)
   config := listen_config(options)
@@ -1869,7 +1869,7 @@ pub fn listen_handler(address: str, handler: http.Handler, options: ListenOption
 
 // Listens on address with a stateful route table (http.get / post / ...) and
 // shared state pointer until SIGINT or SIGTERM.
-pub fn listen_with<T>(address: str, routes: []const http.Route<T>, state: *T, options: ListenOptions) !io.IoErr {
+pub fn listen_with<T>(address: []const u8, routes: []const http.Route<T>, state: *T, options: ListenOptions) !io.IoErr {
   table := http.router(routes, state)
   if table.failed { fail table.failure }
   parsed := try socket.parse_ipv4(address)

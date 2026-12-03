@@ -2,6 +2,7 @@ use "core/encoding/binary"
 
 // Allocation-free byte-slice operations. Returned slices borrow input or caller storage.
 
+// Returns true when left and right have the same length and identical bytes.
 pub fn equal(left: []const u8, right: []const u8) bool {
   if left.len != right.len { return false }
   length := left.len
@@ -60,10 +61,12 @@ fn mismatch(left: []const u8, right: []const u8, count: usize) usize {
   return at
 }
 
+// Returns true if value begins with prefix.
 pub fn starts_with(value: []const u8, prefix: []const u8) bool {
   return prefix.len <= value.len && equal(value[..prefix.len], prefix)
 }
 
+// Returns true if value ends with suffix.
 pub fn ends_with(value: []const u8, suffix: []const u8) bool {
   return suffix.len <= value.len && equal(value[value.len - suffix.len..], suffix)
 }
@@ -72,6 +75,7 @@ pub fn ends_with(value: []const u8, suffix: []const u8) bool {
 // Handle a miss with try, catch fallback (e.g. `bytes.find_byte(s, ':') catch s.len`),
 // or catch { ... }.
 
+// Returns the first index of byte in value, or fails if absent.
 pub fn find_byte(value: []const u8, byte: u8) usize! {
   at := find_byte_target(value, byte)
   if at == value.len { fail }
@@ -112,6 +116,7 @@ fn find_last_byte_raw(value: []const u8, byte: u8) usize {
   return value.len
 }
 
+// Returns the last index of byte in value, or fails if absent.
 pub fn find_last_byte(value: []const u8, byte: u8) usize! {
   at := find_last_byte_raw(value, byte)
   if at == value.len { fail }
@@ -194,6 +199,7 @@ fn find_last_kmp(value: []const u8, needle: []const u8) usize {
   return value.len
 }
 
+// Returns true when needle occurs anywhere inside value.
 pub fn contains(value: []const u8, needle: []const u8) bool {
   if needle.len == 0 { return true }
   _ = find(value, needle) catch { return false }
@@ -227,6 +233,7 @@ pub struct Splitter {
   ended: bool,
 }
 
+// Creates a streaming splitter over value delimited by non-empty separator.
 pub fn splitter(value: []const u8, separator: []const u8) Splitter {
   if separator.len == 0 {
     #panic("split separator must not be empty")
@@ -263,6 +270,48 @@ pub fn next_split(state: *Splitter) []const u8 {
   return state.item
 }
 
+// Line iterator over '\n' or '\r\n'-delimited text. Unlike splitter("\n"), a
+// trailing newline does not produce an extra empty line, and '\r' before '\n'
+// is stripped automatically.
+pub struct Lines {
+  value: []const u8,
+  offset: usize,
+  item: []const u8,
+  ended: bool,
+}
+
+// Creates a line iterator over value handling both '\n' and '\r\n'.
+pub fn lines(value: []const u8) Lines {
+  return Lines{ value: value, offset: 0, item: "", ended: false }
+}
+
+// Advances to the next line, storing it in state.item and returning true.
+// Returns false and sets state.ended after the final line.
+pub fn next_line(state: *Lines) bool {
+  if state.offset >= state.value.len {
+    state.item = ""
+    state.ended = true
+    return false
+  }
+  rest := state.value[state.offset..]
+  nl := find_byte(rest, '\n') catch {
+    line := rest
+    if line.len > 0 && line[line.len - 1] == '\r' {
+      line = line[..line.len - 1]
+    }
+    state.item = line
+    state.offset = state.value.len
+    return true
+  }
+  line := rest[..nl]
+  if line.len > 0 && line[line.len - 1] == '\r' {
+    line = line[..line.len - 1]
+  }
+  state.item = line
+  state.offset += nl + 1
+  return true
+}
+
 // Empty slices never overlap. Uses differences so address addition cannot overflow.
 pub fn overlaps(left: []const u8, right: []const u8) bool {
   if left.len == 0 || right.len == 0 { return false }
@@ -275,21 +324,27 @@ pub fn overlaps(left: []const u8, right: []const u8) bool {
 // ASCII classes and case. Bytes outside ASCII are neither letters, digits
 // nor whitespace, and case conversion leaves them as they are.
 
+// Returns true if byte is an ASCII decimal digit ('0'..'9').
 pub fn ascii_is_digit(byte: u8) bool {
   return byte >= '0' && byte <= '9'
 }
+// Returns true if byte is an ASCII lowercase letter ('a'..'z').
 pub fn ascii_is_lower(byte: u8) bool {
   return byte >= 'a' && byte <= 'z'
 }
+// Returns true if byte is an ASCII uppercase letter ('A'..'Z').
 pub fn ascii_is_upper(byte: u8) bool {
   return byte >= 'A' && byte <= 'Z'
 }
+// Returns true if byte is an ASCII letter ('a'..'z' or 'A'..'Z').
 pub fn ascii_is_alpha(byte: u8) bool {
   return ascii_is_lower(byte) || ascii_is_upper(byte)
 }
+// Returns true if byte is an ASCII letter or decimal digit.
 pub fn ascii_is_alnum(byte: u8) bool {
   return ascii_is_alpha(byte) || ascii_is_digit(byte)
 }
+// Returns true if byte is an ASCII hexadecimal digit ('0'..'9', 'a'..'f', 'A'..'F').
 pub fn ascii_is_hex_digit(byte: u8) bool {
   return ascii_is_digit(byte) || (byte >= 'a' && byte <= 'f') || (byte >= 'A' && byte <= 'F')
 }
@@ -297,10 +352,12 @@ pub fn ascii_is_hex_digit(byte: u8) bool {
 pub fn ascii_is_whitespace(byte: u8) bool {
   return byte == ' ' || byte == 9 || byte == 10 || byte == 13
 }
+// Converts an ASCII uppercase letter to lowercase, leaving other bytes unchanged.
 pub fn ascii_lower(byte: u8) u8 {
   if byte >= 'A' && byte <= 'Z' { return byte + ('a' - 'A') }
   return byte
 }
+// Converts an ASCII lowercase letter to uppercase, leaving other bytes unchanged.
 pub fn ascii_upper(byte: u8) u8 {
   if byte >= 'a' && byte <= 'z' { return byte - ('a' - 'A') }
   return byte
@@ -336,6 +393,7 @@ pub fn equal_ascii_fold(left: []const u8, right: []const u8) bool {
 pub fn trim(text: []const u8) []const u8 {
   return trim_right(trim_left(text))
 }
+// Strips leading ASCII whitespace from text.
 pub fn trim_left(text: []const u8) []const u8 {
   at: usize = 0
   for at < text.len && ascii_is_whitespace(text[at]) {
@@ -343,6 +401,7 @@ pub fn trim_left(text: []const u8) []const u8 {
   }
   return text[at..]
 }
+// Strips trailing ASCII whitespace from text.
 pub fn trim_right(text: []const u8) []const u8 {
   end := text.len
   for end > 0 && ascii_is_whitespace(text[end - 1]) {

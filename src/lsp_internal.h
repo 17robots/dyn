@@ -214,4 +214,8 @@ void lsp_send(const char *body);
 int lsp_bounded_printf(char *, size_t, const char *, ...);
 size_t lsp_wire_column(const char *, size_t, size_t, bool);
 bool lsp_import_path_representable(const char *path);
+bool lsp_is_manifest_uri(const char *uri, bool *is_lock);
+void dyn_validate_manifest_text(const char *path, const char *text,
+                                size_t length, bool is_lock,
+                                DynDiagnosticSink sink, void *data);
 #endif

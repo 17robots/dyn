@@ -83,3 +83,19 @@ fn arguments_native(arena: *mem.Arena) [][]const u8!io.IoErr {
   }
   return result
 }
+
+fn process_id_native() isize {
+  return os.process_id()
+}
+
+fn exit_native(code: i32) {
+  os.exit_process(#cast(u8, code & 255))
+}
+
+fn current_directory_native(destination: []u8) []u8!io.IoErr {
+  return try os.current_directory(destination)
+}
+
+fn set_current_directory_native(path: []const u8) !io.IoErr {
+  try os.set_current_directory(path)
+}

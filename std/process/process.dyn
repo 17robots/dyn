@@ -115,6 +115,44 @@ pub fn start() Program {
   return Program{ arena: arena, args: args }
 }
 
+// Returns the current process's operating-system identifier.
+pub fn process_id() isize {
+  return process_id_native()
+}
+
+// Terminates the current process immediately with exit status code.
+pub fn exit(code: i32) {
+  exit_native(code)
+}
+
+// Returns the current process working directory as UTF-8 bytes in arena.
+pub fn current_directory(arena: *mem.Arena) []u8!io.IoErr {
+  mark := mem.arena_mark(arena)
+  errdefer mem.arena_rewind(arena, mark)
+  capacity: usize = 256
+  for {
+    buffer := mem.push_bytes(arena, capacity)
+    value := current_directory_native(buffer) catch err {
+      case err {
+        .Capacity => {
+          mem.arena_rewind(arena, mark)
+          if capacity >= 65536 { fail .Capacity }
+          capacity = capacity * 2
+          continue
+        }
+        _ => { fail err }
+      }
+    }
+    mem.arena_rewind(arena, mark + value.len)
+    return value
+  }
+}
+
+// Changes the current process working directory to path.
+pub fn set_current_directory(path: []const u8) !io.IoErr {
+  try set_current_directory_native(path)
+}
+
 // Includes argv[0]. Descriptors and argument bytes belong to arena.
 // Unix preserves native bytes; Windows converts UTF-16 to UTF-8.
 // Failure rewinds arena; success lives until its next reset/rewind/destroy.

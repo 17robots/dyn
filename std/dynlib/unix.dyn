@@ -9,7 +9,7 @@ extern fn native_error "dlerror"() *const u8
 
 fn platform_open(path: *const u8, flags: i32) Handle!io.IoErr {
   _ = native_error()
-  value := native_open(path, flags)
+  value := native_open(path, platform_dlopen_flags(flags))
   if value == nil { fail .NotFound }
   return value
 }

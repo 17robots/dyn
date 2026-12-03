@@ -203,6 +203,18 @@ pub fn current_directory(destination: []u8) []u8!io.IoErr {
   return destination[..#cast(usize, count) - 1]
 }
 
+// Changes the current process working directory to path.
+pub fn set_current_directory(path: []const u8) !io.IoErr {
+  if path.len == 0 || path.len >= 4096 { fail .InvalidInput }
+  buf: [4096]u8
+  for b, i in path {
+    if b == 0 { fail .InvalidInput }
+    buf[i] = b
+  }
+  buf[path.len] = 0
+  _ = try check(sys.syscall1(sys.Chdir, &buf[0]))
+}
+
 struct SignalDisposition { handler: usize, flags: usize, restorer: usize, mask: u64 }
 fn signal_disposition(signal: usize, handler: usize) !io.IoErr {
   action := SignalDisposition{ handler: handler }

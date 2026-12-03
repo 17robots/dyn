@@ -1063,6 +1063,128 @@ class Contracts(unittest.TestCase):
             self.assertIn('Fast', labels, (label, labels))
             self.assertIn('Safe', labels, (label, labels))
 
+    def test_inlay_hint_signature_params_doc_hover_rename_guard_and_links(self):
+        self.file('helper/helper.dyn', '// Adds two integers.\npub fn add(a: i32, b: i32) i32 {\n  return a + b\n}\n')
+        text = (
+            'use "./helper"\n'
+            '/// Greets a caller.\n'
+            'fn greet(who: []const u8, times: i32) i32 {\n'
+            '  return times\n'
+            '}\n'
+            'fn main() i32 {\n'
+            '  total := helper.add(1, 2)\n'
+            '  _ = greet("hi", total)\n'
+            '  return 0\n'
+            '}\n'
+        )
+        path = self.file('main.dyn', text)
+        responses, stderr = run_lsp([
+            opened(path, text),
+            request('textDocument/inlayHint', {
+                'textDocument': {'uri': 'file:///nonexistent.dyn'},
+                'range': {'start': {'line': 0, 'character': 0}, 'end': {'line': 10, 'character': 0}},
+            }, 2),
+            request('textDocument/inlayHint', {
+                'textDocument': {'uri': path.as_uri()},
+                'range': {'start': {'line': 0, 'character': 0}, 'end': {'line': 10, 'character': 0}},
+            }, 3),
+            request('textDocument/signatureHelp', {
+                'textDocument': {'uri': path.as_uri()},
+                'position': {'line': 7, 'character': 18},
+            }, 4),
+            request('textDocument/prepareRename', {
+                'textDocument': {'uri': path.as_uri()},
+                'position': {'line': 8, 'character': 3},
+            }, 5),
+            request('textDocument/hover', {
+                'textDocument': {'uri': path.as_uri()},
+                'position': {'line': 7, 'character': 8},
+            }, 6),
+            request('textDocument/documentLink', {
+                'textDocument': {'uri': path.as_uri()},
+            }, 7),
+            request('textDocument/hover', {
+                'textDocument': {'uri': path.as_uri()},
+                'position': {'line': 6, 'character': 19},
+            }, 8),
+        ])
+        self.assertEqual(stderr, '')
+        by_id = {r['id']: r['result'] for r in responses if 'id' in r}
+        self.assertEqual(by_id[2], [])
+        self.assertTrue(any('i32' in h['label'] for h in by_id[3]), by_id[3])
+        params_meta = by_id[4]['signatures'][0].get('parameters', [])
+        self.assertEqual(len(params_meta), 2, by_id[4])
+        self.assertIn('who', params_meta[0]['label'])
+        self.assertIsNone(by_id[5])
+        self.assertIn('Greets a caller.', by_id[6]['contents']['value'])
+        self.assertEqual(len(by_id[7]), 1, by_id[7])
+        self.assertTrue(by_id[7][0]['target'].endswith('helper.dyn'), by_id[7])
+        self.assertIn('Adds two integers.', by_id[8]['contents']['value'])
+
+    def test_dyn_dcf_and_lock_live_validation(self):
+        valid_manifest = (
+            'dependencies {\n'
+            '  json {\n'
+            '    git = "https://example.com/dynjson.git"\n'
+            '    rev = "v1.0.0"\n'
+            '    \n'
+            '  }\n'
+            '}\n'
+        )
+        invalid_manifest = (
+            'dependencies {\n'
+            '  BadName {\n'
+            '    git = "https://example.com/a.git"\n'
+            '    archive = "https://example.com/a.tar.gz"\n'
+            '    dir = "../escape"\n'
+            '  }\n'
+            '}\n'
+            'unknown_root_key = 42\n'
+        )
+        invalid_lock = 'version = 99\n'
+        manifest_path = self.file('dyn.dcf', valid_manifest)
+        lock_path = self.file('dyn.lock', invalid_lock)
+        responses, stderr = run_lsp([
+            opened(manifest_path, valid_manifest),
+            opened(lock_path, invalid_lock),
+            request('textDocument/hover', {
+                'textDocument': {'uri': manifest_path.as_uri()},
+                'position': {'line': 2, 'character': 5},
+            }, 2),
+            request('textDocument/completion', {
+                'textDocument': {'uri': manifest_path.as_uri()},
+                'position': {'line': 4, 'character': 4},
+            }, 3),
+            request('textDocument/completion', {
+                'textDocument': {'uri': manifest_path.as_uri()},
+                'position': {'line': 0, 'character': 0},
+            }, 4),
+            request('textDocument/didChange', {
+                'textDocument': {'uri': manifest_path.as_uri(), 'version': 2},
+                'contentChanges': [{'text': invalid_manifest}],
+            }),
+        ])
+        self.assertEqual(stderr, '')
+        by_id = {r['id']: r['result'] for r in responses if 'id' in r}
+        self.assertIn('git repository', by_id[2]['contents']['value'])
+        dep_labels = {item['label'] for item in by_id[3]}
+        self.assertTrue({'git', 'rev', 'archive', 'sha256', 'dir'} <= dep_labels, dep_labels)
+        root_labels = {item['label'] for item in by_id[4]}
+        self.assertIn('dependencies', root_labels)
+        manifest_diags = [r['params']['diagnostics'] for r in responses
+                          if r.get('method') == 'textDocument/publishDiagnostics'
+                          and r['params']['uri'] == manifest_path.as_uri()]
+        self.assertEqual(manifest_diags[0], [], manifest_diags)
+        latest = manifest_diags[-1]
+        msgs = '\n'.join(d['message'] for d in latest)
+        self.assertIn('unknown_root_key', msgs)
+        self.assertIn('BadName', msgs)
+        self.assertIn('git or archive', msgs)
+        self.assertIn('relative path', msgs)
+        lock_diags = diagnostics(responses, lock_path)
+        self.assertTrue(lock_diags, lock_diags)
+        self.assertEqual(lock_diags[0]['source'], 'dyn-dcf')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -11,6 +11,302 @@ const DynTarget *lsp_target_current(void) { return lsp_target; }
 #include "lsp_input.h"
 #include "lsp_work.h"
 
+static bool lsp_is_keyword(const char *word, size_t length) {
+  static const char *const keywords[] = {
+      "fn",      "pub",    "struct",  "enum",    "union",    "type",
+      "const",   "use",    "if",      "else",    "for",      "in",
+      "case",    "return", "break",   "continue","defer",    "try",
+      "catch",   "extern", "packed",  "nocopy",  "distinct", "true",
+      "false",   "nil",    "and",     "or",      "not",      "as",
+      "comptime","inline", "align",   "asm",     "volatile", "any",
+      "void",    "bool",   "str",     "rawptr",  "i8",       "i16",
+      "i32",     "i64",    "i128",    "isize",   "u8",       "u16",
+      "u32",     "u64",    "u128",    "usize",   "f16",      "f32",
+      "f64",     NULL};
+  for (size_t i = 0; keywords[i]; ++i)
+    if (strlen(keywords[i]) == length && !memcmp(keywords[i], word, length))
+      return true;
+  return false;
+}
+
+static void lsp_append_doc_comment(const DynSource *source, DynSpan span,
+                                   char *out, size_t capacity) {
+  if (!capacity || span.end_byte <= span.start_byte)
+    return;
+  const char *path = NULL;
+  unsigned mapped_line = 0, mapped_column = 0;
+  dyn_source_location(source, span.start_byte, &path, &mapped_line,
+                      &mapped_column);
+  if (!path || mapped_line <= 1)
+    return;
+  size_t path_len = strlen(path);
+  if (path_len >= 5 && !strcmp(path + path_len - 5, ".dyni"))
+    return;
+  const char *text = NULL;
+  char *owned = NULL;
+  for (size_t i = 0; i < source->map_count; ++i)
+    if (source->maps[i].path && !strcmp(source->maps[i].path, path)) {
+      text = source->maps[i].original_text;
+      break;
+    }
+  if (!text)
+    text = owned = lsp_read_source(path);
+  if (!text)
+    return;
+  /* Collect line start pointers up to mapped_line - 1. */
+  size_t line_cap = mapped_line + 1;
+  const char **lines = malloc(line_cap * sizeof(*lines));
+  if (!lines) {
+    free(owned);
+    return;
+  }
+  size_t count = 0;
+  const char *p = text;
+  while (p && count < mapped_line) {
+    lines[count++] = p;
+    const char *nl = strchr(p, '\n');
+    p = nl ? nl + 1 : NULL;
+  }
+  /* Walk upward from the line immediately preceding the declaration to collect
+     contiguous `///` or `//` doc comments (matching `dyn docs` and the SDK). */
+  size_t first = count - 1;
+  while (first > 0) {
+    const char *row = lines[first - 1];
+    while (*row == ' ' || *row == '\t')
+      ++row;
+    if (row[0] == '/' && row[1] == '/' && strncmp(row, "// targets:", 11) != 0)
+      --first;
+    else
+      break;
+  }
+  size_t used = strlen(out);
+  if (first < count - 1 && used + 2 < capacity) {
+    out[used++] = '\n';
+    for (size_t i = first; i < count - 1 && used + 2 < capacity; ++i) {
+      const char *row = lines[i];
+      while (*row == ' ' || *row == '\t')
+        ++row;
+      row += (row[2] == '/') ? 3 : 2;
+      if (*row == ' ')
+        ++row;
+      const char *end = row;
+      while (*end && *end != '\n' && *end != '\r')
+        ++end;
+      if (i > first && used + 1 < capacity)
+        out[used++] = '\n';
+      size_t n = (size_t)(end - row);
+      if (used + n >= capacity)
+        n = capacity - used - 1;
+      memcpy(out + used, row, n);
+      used += n;
+    }
+    out[used] = 0;
+  }
+  free(lines);
+  free(owned);
+}
+
+static void lsp_send_signature_help(long id, const char *display,
+                                    size_t display_length, size_t active) {
+  char *escaped = json_escape(display, display_length);
+  if (!escaped)
+    return;
+  /* Extract comma-separated top-level parameters inside the first `(...)`. */
+  char params_json[4096];
+  size_t pat = 0;
+  params_json[0] = 0;
+  const char *open = memchr(display, '(', display_length);
+  if (open) {
+    const char *p = open + 1, *end = display + display_length;
+    int depth = 0;
+    const char *param_start = p;
+    bool first = true;
+    while (p < end) {
+      char c = *p;
+      if (c == '(' || c == '[' || c == '{' || c == '<')
+        ++depth;
+      else if (c == ')' || c == ']' || c == '}' || c == '>') {
+        if (c == ')' && depth == 0) {
+          const char *s = param_start, *e = p;
+          while (s < e && isspace((unsigned char)*s))
+            ++s;
+          while (e > s && isspace((unsigned char)e[-1]))
+            --e;
+          if (e > s) {
+            char *pe = json_escape(s, (size_t)(e - s));
+            if (pe) {
+              pat += (size_t)lsp_bounded_printf(
+                  params_json + pat, sizeof(params_json) - pat,
+                  "%s{\"label\":\"%s\"}", first ? "" : ",", pe);
+              first = false;
+              free(pe);
+            }
+          }
+          break;
+        }
+        if (depth > 0)
+          --depth;
+      } else if (c == ',' && depth == 0) {
+        const char *s = param_start, *e = p;
+        while (s < e && isspace((unsigned char)*s))
+          ++s;
+        while (e > s && isspace((unsigned char)e[-1]))
+          --e;
+        if (e > s) {
+          char *pe = json_escape(s, (size_t)(e - s));
+          if (pe) {
+            pat += (size_t)lsp_bounded_printf(
+                params_json + pat, sizeof(params_json) - pat,
+                "%s{\"label\":\"%s\"}", first ? "" : ",", pe);
+            first = false;
+            free(pe);
+          }
+        }
+        param_start = p + 1;
+      }
+      ++p;
+    }
+  }
+  size_t capacity = strlen(escaped) + pat + 256;
+  char *response = malloc(capacity);
+  if (response) {
+    lsp_bounded_printf(
+        response, capacity,
+        "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":{"
+        "\"signatures\":[{\"label\":\"%s\",\"parameters\":[%s]}],"
+        "\"activeSignature\":0,\"activeParameter\":%zu}}",
+        id, escaped, params_json, active);
+    lsp_send(response);
+  }
+  free(escaped);
+  free(response);
+}
+
+bool lsp_is_manifest_uri(const char *uri, bool *is_lock) {
+  if (!uri) return false;
+  const char *slash = strrchr(uri, '/');
+  const char *base = slash ? slash + 1 : uri;
+  if (!strcmp(base, "dyn.dcf")) {
+    if (is_lock) *is_lock = false;
+    return true;
+  }
+  if (!strcmp(base, "dyn.lock")) {
+    if (is_lock) *is_lock = true;
+    return true;
+  }
+  return false;
+}
+
+typedef struct {
+  char *body;
+  size_t capacity;
+  size_t at;
+  bool comma;
+} ManifestPublish;
+
+static void lsp_manifest_diag_sink(const char *path, const char *severity,
+                                   unsigned start_line, unsigned start_column,
+                                   unsigned end_line, unsigned end_column,
+                                   const char *message, void *data) {
+  (void)path;
+  (void)severity;
+  ManifestPublish *pub = data;
+  if (!pub || !pub->body || !message) return;
+  size_t sl = start_line ? start_line - 1 : 0;
+  size_t sc = start_column ? start_column - 1 : 0;
+  size_t el = end_line ? end_line - 1 : sl;
+  size_t ec = end_column ? end_column - 1 : sc + 1;
+  if (el == sl && ec <= sc) ec = sc + 1;
+  char *escaped = json_escape(message, strlen(message));
+  if (!escaped) return;
+  if (pub->at + strlen(escaped) + 192 < pub->capacity) {
+    pub->at += (size_t)lsp_bounded_printf(
+        pub->body + pub->at, pub->capacity - pub->at,
+        "%s{\"range\":{\"start\":{\"line\":%zu,\"character\":%zu},"
+        "\"end\":{\"line\":%zu,\"character\":%zu}},\"severity\":1,"
+        "\"source\":\"dyn-dcf\",\"message\":\"%s\"}",
+        pub->comma ? "," : "", sl, sc, el, ec, escaped);
+    pub->comma = true;
+  }
+  free(escaped);
+}
+
+static void lsp_publish_manifest_diagnostics(const LspDocument *document,
+                                             bool is_lock) {
+  if (!document || !document->uri || !document->text) return;
+  char *escaped_uri = json_escape(document->uri, strlen(document->uri));
+  if (!escaped_uri) return;
+  size_t capacity = 65536;
+  char *body = malloc(capacity);
+  if (body) {
+    ManifestPublish pub = {.body = body, .capacity = capacity, .at = 0, .comma = false};
+    pub.at = (size_t)lsp_bounded_printf(
+        body, capacity,
+        "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\","
+        "\"params\":{\"uri\":\"%s\",\"version\":%ld,\"diagnostics\":[",
+        escaped_uri, document->version);
+    const char *path = lsp_file_path(document->uri);
+    dyn_validate_manifest_text(path && *path ? path : document->uri,
+                               document->text, strlen(document->text), is_lock,
+                               lsp_manifest_diag_sink, &pub);
+    lsp_bounded_printf(body + pub.at, capacity - pub.at, "]}}");
+    lsp_send(body);
+    free(body);
+  }
+  free(escaped_uri);
+}
+
+static void lsp_send_document_links(long id, const LspDocument *document) {
+  if (!document) {
+    char response[96];
+    lsp_bounded_printf(response, sizeof(response),
+                       "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":[]}", id);
+    lsp_send(response);
+    return;
+  }
+  LspImport imports[128];
+  size_t n = lsp_imports(document, imports, 128);
+  char body[65536];
+  size_t at = (size_t)lsp_bounded_printf(
+      body, sizeof(body), "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":[", id);
+  bool comma = false;
+  for (size_t i = 0; i < n; ++i) {
+    char *dir = lsp_resolve_import(document, imports[i].path);
+    if (!dir)
+      continue;
+    char *file = dyn_path_is_directory(dir) ? lsp_first_dyn_file(dir) : strdup(dir);
+    free(dir);
+    if (!file)
+      continue;
+    char *target_uri = lsp_path_uri(file);
+    free(file);
+    if (!target_uri)
+      continue;
+    /* Find the quoted string range inside the import span. */
+    const char *seg = document->text + imports[i].start;
+    size_t seg_len = imports[i].end - imports[i].start;
+    const char *q1 = memchr(seg, '"', seg_len);
+    const char *q2 = q1 ? memchr(q1 + 1, '"', seg_len - (size_t)(q1 + 1 - seg)) : NULL;
+    uint32_t s_off = q1 ? imports[i].start + (uint32_t)(q1 - seg) + 1 : imports[i].start;
+    uint32_t e_off = q2 ? imports[i].start + (uint32_t)(q2 - seg) : imports[i].end;
+    DynPoint sp = dyn_text_point(document->text, s_off);
+    DynPoint ep = dyn_text_point(document->text, e_off);
+    char *escaped = json_escape(target_uri, strlen(target_uri));
+    free(target_uri);
+    if (escaped && at + strlen(escaped) + 160 < sizeof(body)) {
+      at += (size_t)lsp_bounded_printf(
+          body + at, sizeof(body) - at,
+          "%s{\"range\":{\"start\":{\"line\":%zu,\"character\":%zu},"
+          "\"end\":{\"line\":%zu,\"character\":%zu}},\"target\":\"%s\"}",
+          comma ? "," : "", sp.row, sp.column, ep.row, ep.column, escaped);
+      comma = true;
+    }
+    free(escaped);
+  }
+  at += (size_t)lsp_bounded_printf(body + at, sizeof(body) - at, "]}");
+  lsp_send(body);
+}
+
 static long request_id(const char *body) {
   const char *p = lsp_json_member(body, "\"id\"");
   if (!p)
@@ -193,6 +489,155 @@ char *json_escape(const char *text, size_t length) {
   return out;
 }
 
+typedef struct {
+  const char *name;
+  const char *type;
+  const char *doc;
+  int min_depth;
+  int max_depth;
+  bool in_manifest;
+  bool in_lock;
+} LspManifestField;
+
+static const LspManifestField lsp_manifest_fields[] = {
+    {"dependencies", "map { { git?, rev?, archive?, sha256?, dir? } }",
+     "Each member names a dependency; `dyn get` places its files in `deps/NAME`.",
+     0, 0, true, false},
+    {"version", "int (1)", "Lockfile schema version (`1`).", 0, 0, false, true},
+    {"packages", "map { { git?, rev?, archive?, sha256?, dir?, commit?, hash } }",
+     "Locked package entries written by `dyn get`.", 0, 0, false, true},
+    {"git", "string",
+     "A git repository URL or path. Specify `git` or `archive`, not both.",
+     2, 8, true, true},
+    {"rev", "string",
+     "With `git`: the commit, tag, or branch to pin (defaults to `HEAD`).",
+     2, 8, true, true},
+    {"archive", "string",
+     "A `.tar`, `.tar.gz`, or `.tgz` archive path or `file`/`http`/`https` URL.",
+     2, 8, true, true},
+    {"sha256", "string",
+     "With `archive`: the archive's SHA-256 hex digest, verified on fetch.",
+     2, 8, true, true},
+    {"dir", "string",
+     "Relative subdirectory of the repository or archive containing the package.",
+     2, 8, true, true},
+    {"commit", "string",
+     "With `git`: the exact resolved commit hash recorded in `dyn.lock`.",
+     2, 8, false, true},
+    {"hash", "string",
+     "Content hash (`sha256:...`) of the fetched package files.",
+     2, 8, false, true},
+};
+
+static int lsp_manifest_brace_depth(const char *text, size_t target_line,
+                                    size_t target_col) {
+  int depth = 0;
+  size_t line = 0, col = 0;
+  bool in_quote = false, in_raw = false;
+  for (size_t i = 0; text[i]; ++i) {
+    if (line > target_line || (line == target_line && col >= target_col))
+      break;
+    char c = text[i];
+    if (in_raw) {
+      if (c == '`') in_raw = false;
+    } else if (in_quote) {
+      if (c == '\\' && text[i + 1]) { ++i; ++col; continue; }
+      if (c == '"') in_quote = false;
+    } else if (c == '/' && text[i + 1] == '/') {
+      while (text[i] && text[i] != '\n') ++i;
+      if (!text[i]) break;
+      ++line; col = 0;
+      continue;
+    } else if (c == '"') {
+      in_quote = true;
+    } else if (c == '`') {
+      in_raw = true;
+    } else if (c == '{') {
+      ++depth;
+    } else if (c == '}' && depth > 0) {
+      --depth;
+    }
+    if (c == '\n') { ++line; col = 0; }
+    else ++col;
+  }
+  return depth;
+}
+
+static void lsp_manifest_hover(long id, const LspDocument *document,
+                               size_t line, size_t character, bool is_lock) {
+  const char *word = NULL;
+  size_t len = 0;
+  if (document && document->text &&
+      identifier_at(document->text, line, character, &word, &len)) {
+    for (size_t i = 0; i < sizeof(lsp_manifest_fields) / sizeof(lsp_manifest_fields[0]); ++i) {
+      const LspManifestField *f = &lsp_manifest_fields[i];
+      if ((is_lock ? !f->in_lock : !f->in_manifest)) continue;
+      if (strlen(f->name) == len && memcmp(f->name, word, len) == 0) {
+        char md[512];
+        int md_len = snprintf(md, sizeof(md), "```dcf\n%s: %s\n```\n%s",
+                              f->name, f->type, f->doc);
+        char *escaped = md_len > 0 ? json_escape(md, (size_t)md_len) : NULL;
+        if (escaped) {
+          size_t cap = strlen(escaped) + 160;
+          char *resp = malloc(cap);
+          if (resp) {
+            lsp_bounded_printf(resp, cap,
+                               "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":{"
+                               "\"contents\":{\"kind\":\"markdown\",\"value\":\"%s\"}}}",
+                               id, escaped);
+            lsp_send(resp);
+            free(resp);
+          }
+          free(escaped);
+          return;
+        }
+      }
+    }
+  }
+  char response[96];
+  lsp_bounded_printf(response, sizeof(response),
+                     "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":null}", id);
+  lsp_send(response);
+}
+
+static void lsp_manifest_completion(long id, const LspDocument *document,
+                                    size_t line, size_t character, bool is_lock) {
+  char out[4096];
+  size_t at = (size_t)snprintf(out, sizeof(out),
+                               "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":[", id);
+  int depth = document && document->text
+                  ? lsp_manifest_brace_depth(document->text, line, character)
+                  : 0;
+  const char *prefix = NULL;
+  size_t prefix_len = 0;
+  if (document && document->text && character > 0)
+    (void)identifier_at(document->text, line, character - 1, &prefix, &prefix_len);
+  bool first = true;
+  for (size_t i = 0; i < sizeof(lsp_manifest_fields) / sizeof(lsp_manifest_fields[0]); ++i) {
+    const LspManifestField *f = &lsp_manifest_fields[i];
+    if ((is_lock ? !f->in_lock : !f->in_manifest)) continue;
+    if (depth < f->min_depth || depth > f->max_depth) continue;
+    if (prefix && prefix_len > 0 && strncmp(f->name, prefix, prefix_len) != 0)
+      continue;
+    char *esc_detail = json_escape(f->type, strlen(f->type));
+    char *esc_doc = json_escape(f->doc, strlen(f->doc));
+    if (esc_detail && esc_doc && at + 256 < sizeof(out)) {
+      int n = snprintf(out + at, sizeof(out) - at,
+                       "%s{\"label\":\"%s\",\"kind\":5,\"detail\":\"%s\","
+                       "\"documentation\":\"%s\"}",
+                       first ? "" : ",", f->name, esc_detail, esc_doc);
+      if (n > 0 && at + (size_t)n < sizeof(out) - 4) {
+        at += (size_t)n;
+        first = false;
+      }
+    }
+    free(esc_detail);
+    free(esc_doc);
+  }
+  snprintf(out + at, sizeof(out) - at, "]}");
+  lsp_send(out);
+}
+
 int dyn_lsp(const DynTarget *target) {
   lsp_target = target;
   dyn_diagnostic_fix_sink(lsp_note_fix, NULL);
@@ -284,7 +729,8 @@ int dyn_lsp(const DynTarget *target) {
           "true},"
           "\"documentSymbolProvider\":true,\"workspaceSymbolProvider\":true,"
           "\"documentFormattingProvider\":true,\"inlayHintProvider\":true,"
-          "\"codeActionProvider\":true,"
+          "\"codeActionProvider\":true,\"documentLinkProvider\":{"
+          "\"resolveProvider\":false},"
           "\"documentHighlightProvider\":true,\"foldingRangeProvider\":true,"
           "\"selectionRangeProvider\":true,\"callHierarchyProvider\":true,"
           "\"semanticTokensProvider\":{\"legend\":{\"tokenTypes\":["
@@ -375,8 +821,13 @@ int dyn_lsp(const DynTarget *target) {
         }
         /* Requests between a change and its diagnostics must not see the
            previous revision's syntax. */
-        if (changing) { document->dirty = true; dirty = true; (void)lsp_document_parse(document); }
-        else {
+        bool manifest_lock = false;
+        if (lsp_is_manifest_uri(document->uri, &manifest_lock)) {
+          if (changing) { document->dirty = true; dirty = true; }
+          else lsp_publish_manifest_diagnostics(document, manifest_lock);
+        } else if (changing) {
+          document->dirty = true; dirty = true; (void)lsp_document_parse(document);
+        } else {
           bool syntax_error = lsp_publish_syntax(document);
           if (!syntax_error) lsp_publish_semantic(documents, document_count);
         }
@@ -503,6 +954,12 @@ int dyn_lsp(const DynTarget *target) {
           uri ? lsp_document(documents, document_count, uri) : NULL;
       lsp_format(id, document);
       free(uri);
+    } else if ((!strcmp(method, "textDocument/documentLink"))) {
+      char *uri = json_string_after(body, "\"uri\"", 64u * 1024u);
+      LspDocument *document =
+          uri ? lsp_document(documents, document_count, uri) : NULL;
+      lsp_send_document_links(id, document);
+      free(uri);
     } else if ((!strcmp(method, "textDocument/inlayHint"))) {
       char *uri = json_string_after(body, "\"uri\"", 64u * 1024u);
       size_t first = 0, a = 0, last = SIZE_MAX, b = 0;
@@ -511,6 +968,13 @@ int dyn_lsp(const DynTarget *target) {
           uri ? lsp_document(documents, document_count, uri) : NULL;
       if (document)
         lsp_inlay_hints(id, documents, document_count, document, first, last);
+      else {
+        char response[96];
+        lsp_bounded_printf(response, sizeof(response),
+                           "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":[]}",
+                           id);
+        lsp_send(response);
+      }
       free(uri);
     } else if ((!strcmp(method, "textDocument/completion"))) {
       char *uri = json_string_after(body, "\"uri\"", 64u * 1024u);
@@ -518,7 +982,11 @@ int dyn_lsp(const DynTarget *target) {
       LspDocument *requested =
           uri ? lsp_document(documents, document_count, uri) : NULL;
       (void)json_position(body, &line, &character);
-      lsp_completion(id, documents, document_count, requested, line, character);
+      bool manifest_lock = false;
+      if (requested && lsp_is_manifest_uri(requested->uri, &manifest_lock))
+        lsp_manifest_completion(id, requested, line, character, manifest_lock);
+      else
+        lsp_completion(id, documents, document_count, requested, line, character);
       free(uri);
     } else if ((!strcmp(method, "textDocument/typeDefinition"))) {
       char *uri = json_string_after(body, "\"uri\"", 64u * 1024u);
@@ -592,7 +1060,8 @@ int dyn_lsp(const DynTarget *target) {
           uri ? lsp_document(documents, document_count, uri) : NULL;
       (void)json_position(body, &line, &character);
       if (document &&
-          identifier_at(document->text, line, character, &word, &length)) {
+          identifier_at(document->text, line, character, &word, &length) &&
+          !lsp_is_keyword(word, length)) {
         const char *row = document->text;
         for (size_t i = 0; i < line; ++i) {
           row = strchr(row, '\n');
@@ -636,9 +1105,21 @@ int dyn_lsp(const DynTarget *target) {
           uri ? lsp_document(documents, document_count, uri) : NULL;
       LspDocument *definition = NULL, external = {0};
       bool import_found = false, builtin_found = false;
-      char import_hover[512] = {0}, signature[512] = {0};
+      char import_hover[2048] = {0}, signature[512] = {0};
       bool positioned = requested && requested->text &&
                         json_position(body, &line, &character);
+      bool manifest_lock = false;
+      if (requested && lsp_is_manifest_uri(requested->uri, &manifest_lock)) {
+        if (!strcmp(method, "textDocument/hover") && positioned)
+          lsp_manifest_hover(id, requested, line, character, manifest_lock);
+        else {
+          char response[96];
+          lsp_bounded_printf(response, sizeof(response),
+                             "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":null}", id);
+          lsp_send(response);
+        }
+        goto manifest_nav_done;
+      }
       bool navigation = (!strcmp(method, "textDocument/definition")) ||
                         (!strcmp(method, "textDocument/declaration")) ||
                         (!strcmp(method, "textDocument/implementation"));
@@ -705,14 +1186,17 @@ int dyn_lsp(const DynTarget *target) {
         display = signature;
         display_length = strlen(signature);
       }
+      bool skip_semantic =
+          builtin_found && (!strcmp(method, "textDocument/hover"));
       LspSemantic semantic =
-          requested ? lsp_semantic_project(documents, document_count, requested,
-                                           requested->text)
-                    : (LspSemantic){0};
-      char typed_hover[512];
+          (requested && !skip_semantic)
+              ? lsp_semantic_project(documents, document_count, requested,
+                                     requested->text)
+              : (LspSemantic){0};
+      char typed_hover[1024];
       DynSpan typed_definition = {0};
       uint32_t typed_offset = 0;
-      if (requested && !semantic.ok) {
+      if (requested && !skip_semantic && !semantic.ok) {
         lsp_semantic_free(&semantic);
         semantic =
             lsp_semantic_build_related(documents, document_count, requested);
@@ -725,6 +1209,8 @@ int dyn_lsp(const DynTarget *target) {
       if (!builtin_found && !import_found && typed &&
           (!strcmp(method, "textDocument/hover")) &&
           (!found || typed_definition.end_byte > typed_definition.start_byte)) {
+        lsp_append_doc_comment(&semantic.source, typed_definition, typed_hover,
+                               sizeof(typed_hover));
         display = typed_hover;
         display_length = strlen(typed_hover);
         found = true;
@@ -815,20 +1301,8 @@ int dyn_lsp(const DynTarget *target) {
         free(escaped);
         free(response);
       } else if ((!strcmp(method, "textDocument/signatureHelp"))) {
-        char *escaped = json_escape(display, display_length);
-        size_t capacity = (escaped ? strlen(escaped) : 0) + 192;
-        char *response = malloc(capacity);
         size_t active = lsp_active_parameter(requested->text, line, character);
-        if (escaped && response) {
-          lsp_bounded_printf(response, capacity,
-                             "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":{"
-                             "\"signatures\":[{\"label\":\"%s\"}],"
-                             "\"activeSignature\":0,\"activeParameter\":%zu}}",
-                             id, escaped, active);
-          lsp_send(response);
-        }
-        free(escaped);
-        free(response);
+        lsp_send_signature_help(id, display, display_length, active);
       } else {
         char *escaped_uri =
             json_escape(definition->uri, strlen(definition->uri));
@@ -849,6 +1323,7 @@ int dyn_lsp(const DynTarget *target) {
       }
       lsp_semantic_free(&semantic);
       free(external.uri);
+    manifest_nav_done:
       free(uri);
     } else if ((!strcmp(method, "shutdown"))) {
       char response[96];
@@ -896,6 +1371,14 @@ int dyn_lsp(const DynTarget *target) {
       else {
         bool any_clean = false;
         for (size_t i = 0; i < document_count; ++i) {
+          bool is_lock = false;
+          if (lsp_is_manifest_uri(documents[i].uri, &is_lock)) {
+            if (documents[i].dirty) {
+              lsp_publish_manifest_diagnostics(&documents[i], is_lock);
+              documents[i].dirty = false;
+            }
+            continue;
+          }
           if (documents[i].dirty) {
             bool syntax_error = lsp_publish_syntax(&documents[i]);
             documents[i].dirty = false;

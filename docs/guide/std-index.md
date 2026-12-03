@@ -435,36 +435,39 @@ needs an operating system.
 
 ## core/bytes
 
-- `fn equal(left: []const u8, right: []const u8) bool`
+- `fn equal(left: []const u8, right: []const u8) bool`: Returns true when left and right have the same length and identical bytes.
 - `fn compare(left: []const u8, right: []const u8) i32`: -1, 0 or 1 as left sorts before, with or after right, byte by byte;
-- `fn starts_with(value: []const u8, prefix: []const u8) bool`
-- `fn ends_with(value: []const u8, suffix: []const u8) bool`
-- `fn find_byte(value: []const u8, byte: u8) usize!`
-- `fn find_last_byte(value: []const u8, byte: u8) usize!`
+- `fn starts_with(value: []const u8, prefix: []const u8) bool`: Returns true if value begins with prefix.
+- `fn ends_with(value: []const u8, suffix: []const u8) bool`: Returns true if value ends with suffix.
+- `fn find_byte(value: []const u8, byte: u8) usize!`: Returns the first index of byte in value, or fails if absent.
+- `fn find_last_byte(value: []const u8, byte: u8) usize!`: Returns the last index of byte in value, or fails if absent.
 - `fn find(value: []const u8, needle: []const u8) usize!`: An empty needle matches at zero.
 - `fn find_last(value: []const u8, needle: []const u8) usize!`: An empty needle matches at value.len.
-- `fn contains(value: []const u8, needle: []const u8) bool`
+- `fn contains(value: []const u8, needle: []const u8) bool`: Returns true when needle occurs anywhere inside value.
 - `fn count_occurrences(value: []const u8, needle: []const u8) usize`: Non-overlapping occurrences of needle, left to right.
 - `struct Splitter { value: []const u8, separator: []const u8, offset: usize, // Current piece set by next (and next_split). item: []const u8, // Set after the last piece is returned. done: bool, // Set by the next/next_split call after that, which returns false / "". ended: bool, }`
-- `fn splitter(value: []const u8, separator: []const u8) Splitter`
+- `fn splitter(value: []const u8, separator: []const u8) Splitter`: Creates a streaming splitter over value delimited by non-empty separator.
 - `fn next(state: *Splitter) bool`: Advances to the next piece, storing it in state.item and returning true.
 - `fn next_split(state: *Splitter) []const u8`: The next piece.
+- `struct Lines { value: []const u8, offset: usize, item: []const u8, ended: bool, }`: Line iterator over '\n' or '\r\n'-delimited text.
+- `fn lines(value: []const u8) Lines`: Creates a line iterator over value handling both '\n' and '\r\n'.
+- `fn next_line(state: *Lines) bool`: Advances to the next line, storing it in state.item and returning true.
 - `fn overlaps(left: []const u8, right: []const u8) bool`: Empty slices never overlap.
-- `fn ascii_is_digit(byte: u8) bool`
-- `fn ascii_is_lower(byte: u8) bool`
-- `fn ascii_is_upper(byte: u8) bool`
-- `fn ascii_is_alpha(byte: u8) bool`
-- `fn ascii_is_alnum(byte: u8) bool`
-- `fn ascii_is_hex_digit(byte: u8) bool`
+- `fn ascii_is_digit(byte: u8) bool`: Returns true if byte is an ASCII decimal digit ('0'..'9').
+- `fn ascii_is_lower(byte: u8) bool`: Returns true if byte is an ASCII lowercase letter ('a'..'z').
+- `fn ascii_is_upper(byte: u8) bool`: Returns true if byte is an ASCII uppercase letter ('A'..'Z').
+- `fn ascii_is_alpha(byte: u8) bool`: Returns true if byte is an ASCII letter ('a'..'z' or 'A'..'Z').
+- `fn ascii_is_alnum(byte: u8) bool`: Returns true if byte is an ASCII letter or decimal digit.
+- `fn ascii_is_hex_digit(byte: u8) bool`: Returns true if byte is an ASCII hexadecimal digit ('0'..'9', 'a'..'f', 'A'..'F').
 - `fn ascii_is_whitespace(byte: u8) bool`: Space, tab, line feed or carriage return.
-- `fn ascii_lower(byte: u8) u8`
-- `fn ascii_upper(byte: u8) u8`
+- `fn ascii_lower(byte: u8) u8`: Converts an ASCII uppercase letter to lowercase, leaving other bytes unchanged.
+- `fn ascii_upper(byte: u8) u8`: Converts an ASCII lowercase letter to uppercase, leaving other bytes unchanged.
 - `fn ascii_lower_in_place(text: []u8)`: Lowers the ASCII letters of text in place.
 - `fn ascii_upper_in_place(text: []u8)`: Raises the ASCII letters of text in place.
 - `fn equal_ascii_fold(left: []const u8, right: []const u8) bool`: Whether left and right are equal when ASCII letters are compared without case;
 - `fn trim(text: []const u8) []const u8`: text without leading and trailing ASCII whitespace.
-- `fn trim_left(text: []const u8) []const u8`
-- `fn trim_right(text: []const u8) []const u8`
+- `fn trim_left(text: []const u8) []const u8`: Strips leading ASCII whitespace from text.
+- `fn trim_right(text: []const u8) []const u8`: Strips trailing ASCII whitespace from text.
 - `fn strip_prefix(text: []const u8, prefix: []const u8) []const u8`: text without prefix when it starts with prefix, else text.
 - `fn strip_suffix(text: []const u8, suffix: []const u8) []const u8`: text without suffix when it ends with suffix, else text.
 - `struct Cut { before: []const u8, after: []const u8, found: bool, }`: Result of bytes.cut: before and after the first separator.
@@ -2169,13 +2172,14 @@ needs an operating system.
 
 ## heap/path
 
-- `fn basename(path: []const u8) []const u8`
-- `fn dirname(path: []const u8) []const u8`
-- `fn extension(path: []const u8) []const u8`
-- `fn is_absolute(path: []const u8) bool`
+- `fn basename(path: []const u8) []const u8`: Returns the final path component (excluding trailing slashes), or "/" for root.
+- `fn dirname(path: []const u8) []const u8`: Returns the parent directory of path, or "." if path has no directory separator.
+- `fn extension(path: []const u8) []const u8`: Returns the final dot extension of basename(path) (for example ".dyn"), or "" if none.
+- `fn stem(path: []const u8) []const u8`: The filename without its final extension (dotfiles like ".env" keep their name).
+- `fn is_absolute(path: []const u8) bool`: Returns true when path starts with '/'.
 - `struct Components { text: []const u8, offset: usize, start: usize, ended: bool }`: start is where the last component returned begins.
-- `fn components(text: []const u8) Components`
-- `fn next_component(state: *Components) []const u8`
+- `fn components(text: []const u8) Components`: Creates a lexical path component iterator over text.
+- `fn next_component(state: *Components) []const u8`: Returns the next non-empty path component, or "" once exhausted.
 - `fn join(arena: *mem.Arena, left: []const u8, right: []const u8) []u8`: left and right joined by one slash, in arena.
 - `fn clean(arena: *mem.Arena, path: []const u8) []u8`: path with .
 - `fn safe_join(arena: *mem.Arena, root: []const u8, child: []const u8) []u8!`: root joined with a relative child that cannot climb out of root, in arena.
@@ -2193,7 +2197,7 @@ needs an operating system.
 - `fn append(arena: *mem.Arena, state: *Builder, source: []const u8)`: Appends source, growing geometrically.
 - `fn append_byte(arena: *mem.Arena, state: *Builder, byte: u8)`: Appends one byte, growing geometrically in arena when needed.
 - `struct Writer { arena: *mem.Arena, builder: *Builder, }`: Binds an arena and Builder so io.print_to and io.write can grow the builder.
-- `fn make_writer(arena: *mem.Arena, state: *Builder) Writer`
+- `fn make_writer(arena: *mem.Arena, state: *Builder) Writer`: Creates an io.Writer adapter that appends written bytes into state using arena.
 - `fn writer(state: *Writer) io.Writer`: An io.Writer that appends into state.builder using state.arena.
 - `fn append_format(arena: *mem.Arena, state: *Builder, template: []const u8, arguments: ...any)`: Formats template with arguments directly onto the end of state, growing in arena.
 - `fn push(state: *Builder, source: []const u8)`: Appends source using the arena bound to state (via make_builder or a prior append).
@@ -2207,12 +2211,12 @@ needs an operating system.
 - `fn split(arena: *mem.Arena, source: []const u8, separator: []const u8) [][]const u8`: Splits source on separator.
 - `fn replace(arena: *mem.Arena, source: []const u8, needle: []const u8, replacement: []const u8) []u8`: A copy of source with every needle replaced.
 - `fn format_u64_base(arena: *mem.Arena, value: u64, base: u8, uppercase: bool) []u8`: value in base 2 through 36.
-- `fn format_u64(arena: *mem.Arena, value: u64) []u8`
-- `fn format_i64(arena: *mem.Arena, value: i64) []u8`
+- `fn format_u64(arena: *mem.Arena, value: u64) []u8`: Formats an unsigned 64-bit integer in base 10 into arena.
+- `fn format_i64(arena: *mem.Arena, value: i64) []u8`: Formats a signed 64-bit integer in base 10 into arena.
 - `fn format_f64(arena: *mem.Arena, value: f64, precision: usize) []u8`: Rounded decimal with up to 15 fractional digits;
 - `fn format_f64_shortest(arena: *mem.Arena, value: f64) []u8`: The shortest round-trip text of value in arena storage;
 - `fn format_arguments(arena: *mem.Arena, template: []const u8, arguments: []const any) []u8`: Formats into arena using the io.print template language: {} inserts a value, {x} an integer in hexadecimal, {{ and }} write literal braces.
-- `fn format(arena: *mem.Arena, template: []const u8, arguments: ...any) []u8`
+- `fn format(arena: *mem.Arena, template: []const u8, arguments: ...any) []u8`: Formats template (with `{}` placeholders) and arguments into arena.
 - `struct ListNode { next: *ListNode, value: []const u8, }`: Singly linked list of string views whose nodes live in an arena.
 - `struct List { first: *ListNode, last: *ListNode, count: usize, total: usize, }`
 - `fn list_push(arena: *mem.Arena, list: *List, value: []const u8)`: Pushes one node;
@@ -2552,6 +2556,8 @@ needs an operating system.
 - `fn println(template: []const u8, arguments: ...any)`
 - `fn eprint(template: []const u8, arguments: ...any)`
 - `fn eprintln(template: []const u8, arguments: ...any)`
+- `fn read_line(arena: *mem.Arena) []const u8!io.IoErr`: Reads one line from stdin into arena, stripping trailing '\n' (and '\r').
+- `fn read_all(arena: *mem.Arena, maximum: usize) []const u8!io.IoErr`: Reads all bytes from stdin into arena, up to maximum bytes.
 - `extern fn standard_handle "dyn_stdio_handle"(kind: u32) rawptr`
 
 ## std/crypto/random
@@ -2778,6 +2784,8 @@ needs an operating system.
 - `fn copy_range(source: *File, offset: u64, destination: *File, length: u64, scratch: []u8) u64!io.IoErr`: Copies length bytes of source, starting at offset, to destination at its position, and advances destination's position past them.
 - `fn clone_file(source: *File, path: []const u8, scratch: []u8) File!io.IoErr`: Creates path holding a copy of source's contents and returns it open for writing, positioned at its start.
 - `fn copy_file(source: []const u8, destination: []const u8, scratch: []u8) usize!io.IoErr`: Copies source to destination, replacing it, and returns the bytes copied.
+- `fn copy_file_in(arena: *mem.Arena, source: []const u8, destination: []const u8) usize!io.IoErr`: Copies source to destination using a temporary 16 KiB buffer in arena (rewound before returning) and returns the bytes copied.
+- `fn remove_tree_in(arena: *mem.Arena, path: []const u8) !io.IoErr`: Recursively removes path and its contents using temporary traversal storage in arena (rewound before returning).
 - `fn symbolic_link(target: []const u8, link: []const u8) !io.IoErr`: Creates the symbolic link link pointing at target.
 - `fn read_link(arena: *mem.Arena, path: []const u8) []u8!io.IoErr`: The target of the symbolic link at path, in arena.
 - `fn sync_directory(path: []const u8) !io.IoErr`: Makes a directory's entries durable, such as a rename into it.
@@ -2996,13 +3004,13 @@ needs an operating system.
 - `struct Router<T> { routes: []const Route<T>, state: *T, // Runs when no route matches the path; nil answers 404. fallback: fn(*Response, *const Request, *T) !io.IoErr, failed: bool, failure: io.IoErr, failed_route: usize, }`: A route table bound to its state.
 - `fn router<T>(routes: []const Route<T>, state: *T) Router<T>`
 - `fn dispatch<T>(table: *Router<T>, response: *Response, request: *const Request) !io.IoErr`: Runs the matching route.
-- `struct PlainRoute { method: str, pattern: str, handler: Handler, }`: A stateless route: a method, a path pattern (with optional :name segments), and a plain Handler with no shared state parameter.
-- `fn handle_get(pattern: str, handler: Handler) PlainRoute`
-- `fn handle_post(pattern: str, handler: Handler) PlainRoute`
-- `fn handle_put(pattern: str, handler: Handler) PlainRoute`
-- `fn handle_patch(pattern: str, handler: Handler) PlainRoute`
-- `fn handle_delete(pattern: str, handler: Handler) PlainRoute`
-- `fn handle(method: str, pattern: str, handler: Handler) PlainRoute`
+- `struct PlainRoute { method: []const u8, pattern: []const u8, handler: Handler, }`: A stateless route: a method, a path pattern (with optional :name segments), and a plain Handler with no shared state parameter.
+- `fn handle_get(pattern: []const u8, handler: Handler) PlainRoute`
+- `fn handle_post(pattern: []const u8, handler: Handler) PlainRoute`
+- `fn handle_put(pattern: []const u8, handler: Handler) PlainRoute`
+- `fn handle_patch(pattern: []const u8, handler: Handler) PlainRoute`
+- `fn handle_delete(pattern: []const u8, handler: Handler) PlainRoute`
+- `fn handle(method: []const u8, pattern: []const u8, handler: Handler) PlainRoute`
 - `struct PlainRouter { routes: []const PlainRoute, fallback: Handler, failed: bool, failure: io.IoErr, failed_route: usize, }`: A stateless route table checked once by plain_router.
 - `fn plain_router(routes: []const PlainRoute) PlainRouter`
 - `fn dispatch_plain(table: *PlainRouter, response: *Response, request: *const Request) !io.IoErr`
@@ -3060,9 +3068,9 @@ needs an operating system.
 - `fn worker_index(response: *http.Response) usize`: Which of the started workers runs this handler, from 0: an index into per-worker state, such as one database connection each, which then ...
 - `type IoErr = io.IoErr`
 - `struct ListenOptions { workers: usize, connections_per_worker: usize, request_arena_size: usize, extra_arena: usize, }`: High-level options for listen / listen_handler / listen_with.
-- `fn listen(address: str, routes: []const http.PlainRoute, options: ListenOptions) !io.IoErr`: Listens on address ("127.0.0.1:8080", "localhost:8080" or ":8080") with a stateless route table (http.handle_get / handle_post / ...) until ...
-- `fn listen_handler(address: str, handler: http.Handler, options: ListenOptions) !io.IoErr`: Listens on address with a single stateless handler until SIGINT or SIGTERM.
-- `fn listen_with<T>(address: str, routes: []const http.Route<T>, state: *T, options: ListenOptions) !io.IoErr`: Listens on address with a stateful route table (http.get / post / ...) and shared state pointer until SIGINT or SIGTERM.
+- `fn listen(address: []const u8, routes: []const http.PlainRoute, options: ListenOptions) !io.IoErr`: Listens on address ("127.0.0.1:8080", "localhost:8080" or ":8080") with a stateless route table (http.handle_get / handle_post / ...) until ...
+- `fn listen_handler(address: []const u8, handler: http.Handler, options: ListenOptions) !io.IoErr`: Listens on address with a single stateless handler until SIGINT or SIGTERM.
+- `fn listen_with<T>(address: []const u8, routes: []const http.Route<T>, state: *T, options: ListenOptions) !io.IoErr`: Listens on address with a stateful route table (http.get / post / ...) and shared state pointer until SIGINT or SIGTERM.
 - `fn serve<T>(arena: *mem.Arena, workers: []Worker, address: socket.Ipv4Address, config: Config, handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) !io.IoErr`: Runs the server until SIGINT or SIGTERM: watches the signals first (before any thread starts, as std/process/signal requires), starts ...
 - `fn serve_router<T>(arena: *mem.Arena, workers: []Worker, address: socket.Ipv4Address, config: Config, table: *http.Router<T>) !io.IoErr`: serve with a route table.
 - `const Http2Streams: usize = 100`
@@ -3133,7 +3141,7 @@ needs an operating system.
 - `fn listen(descriptor: isize, backlog: usize) !io.IoErr`
 - `fn shutdown(descriptor: isize, how: usize) !io.IoErr`
 - `fn ipv4(a: u8, b: u8, c: u8, d: u8, port: u16) Ipv4Address`
-- `fn parse_ipv4(text: str) Ipv4Address!io.IoErr`: Parses "a.b.c.d:port", "localhost:port" (127.0.0.1) or ":port" (0.0.0.0).
+- `fn parse_ipv4(text: []const u8) Ipv4Address!io.IoErr`: Parses "a.b.c.d:port", "localhost:port" (127.0.0.1) or ":port" (0.0.0.0).
 - `fn ipv6(bytes: [16]u8, port: u16, scope: u32) Ipv6Address`
 - `fn unix(path: []const u8) UnixAddress`: Native sockaddr_un.
 - `fn connect_ipv4(descriptor: isize, address: *const Ipv4Address) !io.IoErr`
@@ -3341,6 +3349,7 @@ needs an operating system.
 - `fn exit_process(status: u8)`: Ends the whole process: exit_group, so other threads end with it.
 - `fn environment_get(name: []const u8, destination: []u8) []u8!io.IoErr`: Reads the process's initial environment.
 - `fn current_directory(destination: []u8) []u8!io.IoErr`: The working directory, in destination.
+- `fn set_current_directory(path: []const u8) !io.IoErr`: Changes the current process working directory to path.
 - `fn signal_ignore(signal: usize) !io.IoErr`
 - `fn signal_default(signal: usize) !io.IoErr`
 - `fn block_quit_signals() u64`: Blocks SIGHUP, SIGINT and SIGTERM for the calling thread and returns the mask it had, for restore_signals.
@@ -3636,6 +3645,8 @@ needs an operating system.
 - `fn errno() i32`: The calling thread's errno: the reason the last failed libSystem call gave.
 - `fn process_id() isize`
 - `fn environment_get(name: []const u8, destination: []u8) []u8!io.IoErr`: Reads the process environment through getenv, copying the value into destination.
+- `fn current_directory(destination: []u8) []u8!io.IoErr`: The working directory, in destination.
+- `fn set_current_directory(path: []const u8) !io.IoErr`: Changes the current process working directory to path.
 
 ## std/os/macos/objc
 
@@ -3850,6 +3861,8 @@ needs an operating system.
 - `fn process_id() isize`: A new Job Object that kills every process in it when its last handle closes (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE).
 - `fn job_kill_on_close() rawptr!io.IoErr`
 - `fn environment_get(name: []const u8, destination: []u8) []u8!io.IoErr`: The value of environment variable name, as UTF-8 in destination.
+- `fn current_directory(destination: []u8) []u8!io.IoErr`: The working directory, as UTF-8 in destination.
+- `fn set_current_directory(path: []const u8) !io.IoErr`: Changes the current process working directory to path.
 
 ## std/process
 
@@ -3868,6 +3881,10 @@ needs an operating system.
 - `fn environment(arena: *mem.Arena, name: []const u8) []u8!io.IoErr`: The value of environment variable name, in arena.
 - `struct Program { arena: *mem.Arena, args: [][]const u8 }`: What process.start() returns: an arena that lives for the whole program and the arguments, argv[0] first, stored in it.
 - `fn start() Program`: Call it on main's first line: `program := process.start()`.
+- `fn process_id() isize`: Returns the current process's operating-system identifier.
+- `fn exit(code: i32)`: Terminates the current process immediately with exit status code.
+- `fn current_directory(arena: *mem.Arena) []u8!io.IoErr`: Returns the current process working directory as UTF-8 bytes in arena.
+- `fn set_current_directory(path: []const u8) !io.IoErr`: Changes the current process working directory to path.
 - `fn arguments(arena: *mem.Arena) [][]const u8!io.IoErr`: Includes argv[0].
 - `fn find_executable(arena: *mem.Arena, name: []const u8) []u8!io.IoErr`: The path of the program name would run as, looked up like `which` on PATH from the environment, in arena.
 - `fn find_executable_in(arena: *mem.Arena, name: []const u8, search: []const u8) []u8!io.IoErr`: The path of the program name, looked up in search, a list of directories in PATH syntax (':' between entries, ';' on Windows), in arena;
@@ -4008,8 +4025,9 @@ needs an operating system.
 - `struct Samples { count: usize, minimum, median, p90, maximum: i64 }`
 - `fn summarize(samples: []i64) Samples!`: Sorts caller-owned nanosecond samples in place;
 - `struct TemporaryDirectory { path: []const u8, active: bool }`
-- `fn temporary_directory(arena: *mem.Arena, prefix: []const u8) TemporaryDirectory!io.IoErr`: Reserves a private 0700 directory.
+- `fn temporary_directory(arena: *mem.Arena, prefix: []const u8) TemporaryDirectory!io.IoErr`: Reserves a private temporary directory.
 - `fn remove_temporary(directory: *TemporaryDirectory, frames: []fs.RemovalFrame, scratch: []u8) !io.IoErr`
+- `fn remove_temporary_in(arena: *mem.Arena, directory: *TemporaryDirectory) !io.IoErr`: Removes a temporary directory using temporary traversal storage in arena.
 - `fn temporary_path(arena: *mem.Arena, prefix: []const u8, suffix: []const u8) []u8`
 - `fn expect(condition: bool, message: []const u8)`
 - `fn expect_false(condition: bool, message: []const u8)`

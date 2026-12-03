@@ -25,9 +25,10 @@ void dyn_cli_help(const char *command) {
       return;
     }
     if (!strcmp(command, "fmt")) {
-      puts("Usage: dyn fmt [--check|--diff] <directory|file.dyn>\n\n"
+      puts("Usage: dyn fmt [--check|--diff] <directory|file.dyn|->\n\n"
            "Canonicalize Dyn source layout (including *_test.dyn).\n"
-           "Options: --check (exit 1 if unformatted)  --diff (print unified diff without writing)");
+           "Pass '-' or '--stdin' to read source from stdin and write formatted output to stdout.\n"
+           "Options: --stdin  --check (exit 1 if unformatted)  --diff (print unified diff without writing)");
       return;
     }
     if (!strcmp(command, "docs")) {
@@ -284,6 +285,10 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
       o->format_check = true;
     else if (strcmp(a, "--diff") == 0)
       o->format_diff = true;
+    else if (strcmp(a, "--stdin") == 0 && !strcmp(o->command, "fmt"))
+      o->input = "-";
+    else if (strcmp(a, "-") == 0 && !strcmp(o->command, "fmt") && !o->input)
+      o->input = "-";
     else if (strcmp(a, "--dry-run") == 0)
       o->fix_dry_run = true;
     else if (strcmp(a, "--brief") == 0 && !strcmp(o->command, "guide"))

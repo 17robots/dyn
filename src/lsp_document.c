@@ -359,7 +359,10 @@ bool lsp_directory_contains_dyn(const char *directory, unsigned depth) {
   struct dirent *entry;
   bool found = false;
   while (!found && lsp_work_step(1) && (entry = readdir(dir))) {
-    if (entry->d_name[0] == '.')
+    if (entry->d_name[0] == '.' || !strcmp(entry->d_name, "build") ||
+        !strcmp(entry->d_name, "target") ||
+        !strcmp(entry->d_name, "node_modules") ||
+        !strcmp(entry->d_name, "dist"))
       continue;
     char *path = dyn_path_join(directory, entry->d_name);
     if (path && dyn_path_is_directory(path))

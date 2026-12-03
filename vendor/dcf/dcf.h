@@ -1,4 +1,4 @@
-/* dcf.h: DCF 0.3 reader and schema checker for C99, in one file.
+/* dcf.h: DCF 0.4 reader and schema checker for C99, in one file.
    https://github.com/17robots/dcf
    Copyright (c) 2026 Matthew Dray. MIT License; the full text is at the end
    of this file.
@@ -19,8 +19,8 @@
      uint64_t number = dcf_uint64(port);
      dcf_free(document);
 
-   A schema, written as type lines (name: string required), is read with
-   dcf_schema_parse. dcf_check checks a document
+   A schema, written as type lines (name: string), is read with
+   dcf_schema_parse. dcf_check / dcf_check_all check a document
    against it; dcf_resolve checks and then adds each absent key's default to
    the document, so code reads defaults like any other value.
 
@@ -38,7 +38,7 @@
 extern "C" {
 #endif
 
-#define DCF_VERSION "0.3.0"
+#define DCF_VERSION "0.4.1"
 
 typedef enum {
   DCF_MISSING, DCF_STRING, DCF_INTEGER, DCF_FLOAT, DCF_BOOL, DCF_DURATION, DCF_SIZE, DCF_LIST, DCF_TABLE
@@ -108,9 +108,12 @@ uint64_t dcf_size_bytes(const dcf_value *value);
    by key; scalars and lists replace. */
 dcf_status dcf_merge(dcf_document *base, const dcf_value *overlay);
 
+typedef void (*dcf_problem_fn)(const dcf_problem *problem, void *user);
+
 dcf_status dcf_schema_parse(const char *text, size_t length, dcf_schema **schema, dcf_problem *problem);
 void dcf_schema_free(dcf_schema *schema);
 dcf_status dcf_check(const dcf_value *root, const dcf_schema *schema, dcf_problem *problem);
+dcf_status dcf_check_all(const dcf_value *root, const dcf_schema *schema, dcf_problem_fn on_problem, void *user);
 dcf_status dcf_resolve(dcf_document *document, const dcf_schema *schema, dcf_problem *problem);
 
 #ifdef __cplusplus
@@ -1002,19 +1005,31 @@ dcf_status dcf_parse(const char *text, size_t length, dcf_document **out, dcf_pr
 
 typedef enum {
   DCF_T_STRING, DCF_T_BOOL, DCF_T_I8, DCF_T_I16, DCF_T_I32, DCF_T_I64, DCF_T_U8, DCF_T_U16, DCF_T_U32, DCF_T_U64,
-  DCF_T_F32, DCF_T_F64, DCF_T_DURATION, DCF_T_SIZE, DCF_T_LIST, DCF_T_TABLE, DCF_T_MAP
+  DCF_T_F32, DCF_T_F64, DCF_T_DURATION, DCF_T_SIZE, DCF_T_LIST, DCF_T_TABLE, DCF_T_MAP, DCF_T_UNION
 } dcf_type;
 
 static const char *const dcf_type_names[] = {"string", "bool", "i8", "i16", "i32", "i64", "u8", "u16", "u32",
-                                             "u64", "f32", "f64", "duration", "size", "list", "table", "map"};
+                                             "u64", "f32", "f64", "duration", "size", "list", "table", "map", "table"};
+
+typedef enum {
+  DCF_FMT_NONE, DCF_FMT_URL, DCF_FMT_EMAIL, DCF_FMT_IP, DCF_FMT_IPV4, DCF_FMT_IPV6,
+  DCF_FMT_HOST, DCF_FMT_HOSTPORT, DCF_FMT_SEMVER, DCF_FMT_DATE, DCF_FMT_RFC3339, DCF_FMT_UUID
+} dcf_format;
+
+static const char *const dcf_format_names[] = {
+  "", "url", "email", "ip", "ipv4", "ipv6", "host", "hostport", "semver", "date", "rfc3339", "uuid"
+};
 
 typedef struct dcf_rule {
   const char *name;
   size_t name_length;
   dcf_type type;
+  dcf_format fmt;
   int required;
   const dcf_value *def, *min, *max, *one_of;
-  struct dcf_rule *fields, *next, *item, *value;
+  struct dcf_rule *fields, *next, *item, *value, *key_rule, *variants;
+  const char *tag_key;
+  size_t tag_key_length;
   unsigned line, column;
 } dcf_rule;
 
@@ -1041,6 +1056,9 @@ typedef struct {
 typedef struct {
   dcf_document *document;
   dcf_problem *problem;
+  dcf_problem_fn on_problem;
+  void *user;
+  size_t error_count;
   dcf_segment path[DCF_MAX_DEPTH];
   size_t depth;
   dcf_status status;
@@ -1055,26 +1073,361 @@ static void dcf_push(dcf_checker *c, const char *key, size_t key_length, size_t 
 static void dcf_pop(dcf_checker *c) { c->depth--; }
 
 static void dcf_complain(dcf_checker *c, unsigned line, unsigned column, const char *format, ...) {
-  if (c->problem) {
-    c->problem->line = line ? line : 1;
-    c->problem->column = line ? column : 1;
-    size_t used = 0, size = sizeof(c->problem->path);
-    c->problem->path[0] = 0;
+  dcf_problem local;
+  dcf_problem *out = c->on_problem ? &local : c->problem;
+  if (out) {
+    out->line = line ? line : 1;
+    out->column = line ? column : 1;
+    size_t used = 0, size = sizeof(out->path);
+    out->path[0] = 0;
     size_t count = c->depth < DCF_MAX_DEPTH ? c->depth : DCF_MAX_DEPTH;
     for (size_t i = 0; i < count && used < size; i++) {
       const dcf_segment *s = &c->path[i];
-      int n = s->is_index ? snprintf(c->problem->path + used, size - used, "[%zu]", s->index)
-                          : snprintf(c->problem->path + used, size - used, "%s%.*s", i ? "." : "", (int)s->key_length,
+      int n = s->is_index ? snprintf(out->path + used, size - used, "[%zu]", s->index)
+                          : snprintf(out->path + used, size - used, "%s%.*s", i ? "." : "", (int)s->key_length,
                                      s->key);
       if (n < 0) break;
       used += (size_t)n;
     }
     va_list args;
     va_start(args, format);
-    vsnprintf(c->problem->message, sizeof(c->problem->message), format, args);
+    vsnprintf(out->message, sizeof(out->message), format, args);
     va_end(args);
   }
+  if (c->on_problem) {
+    c->error_count++;
+    c->on_problem(&local, c->user);
+    return;
+  }
   longjmp(c->fail, 1);
+}
+
+/* ------------------------------------------------------------ string formats */
+
+static int dcf_is_hex(unsigned char ch) {
+  return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
+}
+
+static int dcf_is_alpha(unsigned char ch) {
+  return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+}
+
+static int dcf_is_alnum(unsigned char ch) {
+  return dcf_is_alpha(ch) || (ch >= '0' && ch <= '9');
+}
+
+static int dcf_fmt_ipv4(const char *s, size_t n) {
+  size_t i = 0;
+  for (int part = 0; part < 4; part++) {
+    if (part > 0) {
+      if (i >= n || s[i] != '.') return 0;
+      i++;
+    }
+    size_t start = i;
+    unsigned val = 0;
+    while (i < n && s[i] >= '0' && s[i] <= '9') {
+      if (i - start >= 3) return 0;
+      val = val * 10 + (unsigned)(s[i] - '0');
+      i++;
+    }
+    size_t len = i - start;
+    if (len == 0 || (len > 1 && s[start] == '0') || val > 255) return 0;
+  }
+  return i == n;
+}
+
+static int dcf_fmt_ipv6(const char *s, size_t n) {
+  if (n < 2) return 0;
+  size_t i = 0;
+  int groups = 0, seen_double = 0;
+  if (s[0] == ':') {
+    if (n < 2 || s[1] != ':') return 0;
+    seen_double = 1;
+    i = 2;
+    if (i == n) return 1;
+  }
+  while (i < n) {
+    if (groups > 8) return 0;
+    size_t start = i;
+    int has_dot = 0;
+    while (i < n && s[i] != ':') {
+      if (s[i] == '.') has_dot = 1;
+      i++;
+    }
+    size_t len = i - start;
+    if (has_dot) {
+      if (i != n || !dcf_fmt_ipv4(s + start, len)) return 0;
+      groups += 2;
+      break;
+    }
+    if (len == 0 || len > 4) return 0;
+    for (size_t k = start; k < i; k++)
+      if (!dcf_is_hex((unsigned char)s[k])) return 0;
+    groups++;
+    if (i == n) break;
+    i++; /* consume ':' */
+    if (i == n) return 0; /* trailing single ':' */
+    if (s[i] == ':') {
+      if (seen_double) return 0;
+      seen_double = 1;
+      i++;
+      if (i == n) break;
+    }
+  }
+  return seen_double ? (groups < 8) : (groups == 8);
+}
+
+static int dcf_fmt_hostname(const char *s, size_t n) {
+  if (n == 0 || n > 253) return 0;
+  size_t i = 0;
+  int last_all_digits = 0;
+  while (i < n) {
+    size_t start = i;
+    while (i < n && s[i] != '.') i++;
+    size_t len = i - start;
+    if (len == 0 || len > 63) return 0;
+    if (!dcf_is_alnum((unsigned char)s[start]) || !dcf_is_alnum((unsigned char)s[i - 1])) return 0;
+    int all_digits = 1;
+    for (size_t k = start; k < i; k++) {
+      unsigned char ch = (unsigned char)s[k];
+      if (!dcf_is_alnum(ch) && ch != '-') return 0;
+      if (ch < '0' || ch > '9') all_digits = 0;
+    }
+    last_all_digits = all_digits;
+    if (i < n) {
+      i++;
+      if (i == n) return 0; /* trailing '.' */
+    }
+  }
+  return !last_all_digits;
+}
+
+static int dcf_fmt_port(const char *s, size_t n) {
+  if (n == 0 || n > 5 || s[0] == '0') return 0;
+  unsigned val = 0;
+  for (size_t i = 0; i < n; i++) {
+    if (s[i] < '0' || s[i] > '9') return 0;
+    val = val * 10 + (unsigned)(s[i] - '0');
+  }
+  return val >= 1 && val <= 65535;
+}
+
+static int dcf_fmt_hostport(const char *s, size_t n) {
+  if (n < 3) return 0;
+  if (s[0] == '[') {
+    size_t close = 1;
+    while (close < n && s[close] != ']') close++;
+    if (close + 2 > n || s[close] != ']' || s[close + 1] != ':') return 0;
+    return dcf_fmt_ipv6(s + 1, close - 1) && dcf_fmt_port(s + close + 2, n - (close + 2));
+  }
+  size_t colon = n;
+  for (size_t i = 0; i < n; i++) {
+    if (s[i] == ':') {
+      if (colon != n) return 0; /* bare IPv6 without brackets */
+      colon = i;
+    }
+  }
+  if (colon == 0 || colon >= n - 1) return 0;
+  return (dcf_fmt_ipv4(s, colon) || dcf_fmt_hostname(s, colon)) && dcf_fmt_port(s + colon + 1, n - colon - 1);
+}
+
+static int dcf_fmt_url_authority(const char *auth, size_t n) {
+  if (n == 0) return 0;
+  size_t host_start = 0;
+  for (size_t i = 0; i < n; i++) {
+    if (auth[i] == '@') {
+      if (host_start != 0 || i == 0) return 0;
+      host_start = i + 1;
+    }
+  }
+  const char *host = auth + host_start;
+  size_t hlen = n - host_start;
+  if (hlen == 0) return 0;
+  if (host[0] == '[') {
+    size_t close = 1;
+    while (close < hlen && host[close] != ']') close++;
+    if (close >= hlen || host[close] != ']') return 0;
+    if (!dcf_fmt_ipv6(host + 1, close - 1)) return 0;
+    if (close + 1 == hlen) return 1;
+    return host[close + 1] == ':' && dcf_fmt_port(host + close + 2, hlen - (close + 2));
+  }
+  size_t colon = hlen;
+  for (size_t i = 0; i < hlen; i++) {
+    if (host[i] == ':') {
+      if (colon != hlen) return 0;
+      colon = i;
+    }
+  }
+  if (colon < hlen) {
+    if (colon == 0 || !dcf_fmt_port(host + colon + 1, hlen - colon - 1)) return 0;
+    hlen = colon;
+  }
+  return dcf_fmt_ipv4(host, hlen) || dcf_fmt_hostname(host, hlen);
+}
+
+static int dcf_fmt_url(const char *s, size_t n) {
+  if (n < 5) return 0;
+  for (size_t i = 0; i < n; i++) {
+    unsigned char ch = (unsigned char)s[i];
+    if (ch <= 0x20 || ch >= 0x7f) return 0;
+  }
+  size_t sep = 0;
+  while (sep + 2 < n && !(s[sep] == ':' && s[sep + 1] == '/' && s[sep + 2] == '/')) sep++;
+  if (sep == 0 || sep + 3 >= n) return 0;
+  if (!dcf_is_alpha((unsigned char)s[0])) return 0;
+  for (size_t i = 1; i < sep; i++) {
+    unsigned char ch = (unsigned char)s[i];
+    if (!dcf_is_alnum(ch) && ch != '+' && ch != '-' && ch != '.') return 0;
+  }
+  size_t auth = sep + 3;
+  size_t end = auth;
+  while (end < n && s[end] != '/' && s[end] != '?' && s[end] != '#') end++;
+  return dcf_fmt_url_authority(s + auth, end - auth);
+}
+
+static int dcf_fmt_email_local_byte(unsigned char ch) {
+  if (dcf_is_alnum(ch)) return 1;
+  return ch == '.' || ch == '!' || ch == '#' || ch == '$' || ch == '%' || ch == '&' ||
+    ch == '\'' || ch == '*' || ch == '+' || ch == '-' || ch == '/' || ch == '=' ||
+    ch == '?' || ch == '^' || ch == '_' || ch == '`' || ch == '{' || ch == '|' ||
+    ch == '}' || ch == '~';
+}
+
+static int dcf_fmt_email(const char *s, size_t n) {
+  size_t at = n;
+  for (size_t i = 0; i < n; i++) {
+    unsigned char ch = (unsigned char)s[i];
+    if (ch <= 0x20 || ch >= 0x7f) return 0;
+    if (ch == '@') {
+      if (at != n) return 0;
+      at = i;
+    }
+  }
+  if (at == 0 || at > 64 || at + 3 >= n) return 0;
+  if (s[0] == '.' || s[at - 1] == '.') return 0;
+  for (size_t i = 0; i < at; i++) {
+    if (!dcf_fmt_email_local_byte((unsigned char)s[i])) return 0;
+    if (s[i] == '.' && i + 1 < at && s[i + 1] == '.') return 0;
+  }
+  int has_dot = 0;
+  for (size_t i = at + 1; i < n; i++)
+    if (s[i] == '.') has_dot = 1;
+  return has_dot && dcf_fmt_hostname(s + at + 1, n - at - 1);
+}
+
+static int dcf_fmt_semver_ident(const char *s, size_t *pos, size_t n, int allow_leading_zero) {
+  int count = 0;
+  for (;;) {
+    size_t start = *pos;
+    int all_digits = 1;
+    while (*pos < n && (dcf_is_alnum((unsigned char)s[*pos]) || s[*pos] == '-')) {
+      if (s[*pos] < '0' || s[*pos] > '9') all_digits = 0;
+      (*pos)++;
+    }
+    size_t len = *pos - start;
+    if (len == 0) return 0;
+    if (!allow_leading_zero && all_digits && len > 1 && s[start] == '0') return 0;
+    count++;
+    if (*pos < n && s[*pos] == '.') { (*pos)++; continue; }
+    return count > 0;
+  }
+}
+
+static int dcf_fmt_semver(const char *s, size_t n) {
+  size_t i = 0;
+  for (int part = 0; part < 3; part++) {
+    if (part > 0) {
+      if (i >= n || s[i] != '.') return 0;
+      i++;
+    }
+    size_t start = i;
+    while (i < n && s[i] >= '0' && s[i] <= '9') i++;
+    size_t len = i - start;
+    if (len == 0 || (len > 1 && s[start] == '0')) return 0;
+  }
+  if (i < n && s[i] == '-') {
+    i++;
+    if (!dcf_fmt_semver_ident(s, &i, n, 0)) return 0;
+  }
+  if (i < n && s[i] == '+') {
+    i++;
+    if (!dcf_fmt_semver_ident(s, &i, n, 1)) return 0;
+  }
+  return i == n;
+}
+
+static int dcf_parse_2d(const char *s) {
+  if (s[0] < '0' || s[0] > '9' || s[1] < '0' || s[1] > '9') return -1;
+  return (s[0] - '0') * 10 + (s[1] - '0');
+}
+
+static int dcf_fmt_date(const char *s, size_t n) {
+  if (n != 10 || s[4] != '-' || s[7] != '-') return 0;
+  int y1 = dcf_parse_2d(s), y2 = dcf_parse_2d(s + 2);
+  int month = dcf_parse_2d(s + 5), day = dcf_parse_2d(s + 8);
+  if (y1 < 0 || y2 < 0 || month < 1 || month > 12 || day < 1) return 0;
+  int year = y1 * 100 + y2;
+  static const int mdays[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+  int maxd = mdays[month - 1];
+  if (month == 2 && ((year % 4 == 0 && year % 100 != 0) || (year % 400 == 0))) maxd = 29;
+  return day <= maxd;
+}
+
+static int dcf_fmt_rfc3339(const char *s, size_t n) {
+  if (n < 20 || !dcf_fmt_date(s, 10)) return 0;
+  if (s[10] != 'T' && s[10] != 't' && s[10] != ' ') return 0;
+  if (s[13] != ':' || s[16] != ':') return 0;
+  int hh = dcf_parse_2d(s + 11), mm = dcf_parse_2d(s + 14), ss = dcf_parse_2d(s + 17);
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 60) return 0;
+  size_t i = 19;
+  if (i < n && s[i] == '.') {
+    i++;
+    size_t fstart = i;
+    while (i < n && s[i] >= '0' && s[i] <= '9') i++;
+    if (i == fstart) return 0;
+  }
+  if (i >= n) return 0;
+  if (s[i] == 'Z' || s[i] == 'z') return i + 1 == n;
+  if (s[i] != '+' && s[i] != '-') return 0;
+  if (i + 6 != n || s[i + 3] != ':') return 0;
+  int oh = dcf_parse_2d(s + i + 1), om = dcf_parse_2d(s + i + 4);
+  return oh >= 0 && oh <= 23 && om >= 0 && om <= 59;
+}
+
+static int dcf_fmt_uuid(const char *s, size_t n) {
+  if (n != 36) return 0;
+  for (size_t i = 0; i < 36; i++) {
+    if (i == 8 || i == 13 || i == 18 || i == 23) {
+      if (s[i] != '-') return 0;
+    } else if (!dcf_is_hex((unsigned char)s[i])) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static int dcf_check_format(dcf_format fmt, const char *s, size_t n) {
+  switch (fmt) {
+    case DCF_FMT_NONE: return 1;
+    case DCF_FMT_URL: return dcf_fmt_url(s, n);
+    case DCF_FMT_EMAIL: return dcf_fmt_email(s, n);
+    case DCF_FMT_IP: return dcf_fmt_ipv4(s, n) || dcf_fmt_ipv6(s, n);
+    case DCF_FMT_IPV4: return dcf_fmt_ipv4(s, n);
+    case DCF_FMT_IPV6: return dcf_fmt_ipv6(s, n);
+    case DCF_FMT_HOST: return dcf_fmt_ipv4(s, n) || dcf_fmt_ipv6(s, n) || dcf_fmt_hostname(s, n);
+    case DCF_FMT_HOSTPORT: return dcf_fmt_hostport(s, n);
+    case DCF_FMT_SEMVER: return dcf_fmt_semver(s, n);
+    case DCF_FMT_DATE: return dcf_fmt_date(s, n);
+    case DCF_FMT_RFC3339: return dcf_fmt_rfc3339(s, n);
+    case DCF_FMT_UUID: return dcf_fmt_uuid(s, n);
+  }
+  return 0;
+}
+
+static dcf_format dcf_format_named(const char *s, size_t n) {
+  for (size_t i = 1; i < sizeof(dcf_format_names) / sizeof(dcf_format_names[0]); i++)
+    if (strlen(dcf_format_names[i]) == n && memcmp(dcf_format_names[i], s, n) == 0) return (dcf_format)i;
+  return DCF_FMT_NONE;
 }
 
 static int dcf_compare(const dcf_value *a, const dcf_value *b) {
@@ -1136,13 +1489,59 @@ static void dcf_check_table(dcf_checker *c, const dcf_value *table, const dcf_ru
   for (const dcf_value *m = table->first; m; m = m->next) {
     dcf_rule *f = dcf_find_rule(r, m->key, m->key_length);
     dcf_push(c, m->key, m->key_length, 0, 0);
-    if (!f) dcf_complain(c, m->key_line, m->key_column, "no rule for key \"%.*s\"", (int)m->key_length, m->key);
+    if (!f) {
+      dcf_complain(c, m->key_line, m->key_column, "no rule for key \"%.*s\"", (int)m->key_length, m->key);
+      dcf_pop(c);
+      continue;
+    }
     dcf_check_value(c, m, f);
     dcf_pop(c);
   }
   for (const dcf_rule *f = r->fields; f; f = f->next)
     if (f->required && dcf_get_n(table, f->name, f->name_length)->kind == DCF_MISSING)
       dcf_complain(c, table->line, table->column, "missing required key \"%.*s\"", (int)f->name_length, f->name);
+}
+
+static const dcf_rule *dcf_match_union_variant(const dcf_value *table, const dcf_rule *r) {
+  const dcf_value *tag = dcf_get_n(table, r->tag_key, r->tag_key_length);
+  if (tag->kind == DCF_MISSING) return NULL;
+  for (const dcf_rule *v = r->variants; v; v = v->next) {
+    const dcf_rule *tf = dcf_find_rule(v, r->tag_key, r->tag_key_length);
+    if (!tf || !tf->one_of) continue;
+    for (const dcf_value *choice = tf->one_of->first; choice; choice = choice->next)
+      if (dcf_same(tag, choice)) return v;
+  }
+  return NULL;
+}
+
+static void dcf_check_union(dcf_checker *c, const dcf_value *table, const dcf_rule *r) {
+  const dcf_value *tag = dcf_get_n(table, r->tag_key, r->tag_key_length);
+  if (tag->kind == DCF_MISSING) {
+    dcf_complain(c, table->line, table->column, "missing required key \"%.*s\"", (int)r->tag_key_length, r->tag_key);
+    return;
+  }
+  const dcf_rule *matched = dcf_match_union_variant(table, r);
+  if (matched) {
+    dcf_check_table(c, table, matched);
+    return;
+  }
+  char allowed[200];
+  size_t used = 0;
+  allowed[0] = 0;
+  for (const dcf_rule *v = r->variants; v && used < sizeof(allowed); v = v->next) {
+    const dcf_rule *tf = dcf_find_rule(v, r->tag_key, r->tag_key_length);
+    if (!tf || !tf->one_of) continue;
+    for (const dcf_value *choice = tf->one_of->first; choice && used < sizeof(allowed); choice = choice->next) {
+      const char *text = choice->kind == DCF_BOOL ? (choice->boolean ? "true" : "false") : choice->text;
+      int n = snprintf(allowed + used, sizeof(allowed) - used, choice->kind == DCF_STRING ? "%s\"%s\"" : "%s%s",
+                       used ? ", " : "", text);
+      if (n < 0) break;
+      used += (size_t)n;
+    }
+  }
+  dcf_push(c, r->tag_key, r->tag_key_length, 0, 0);
+  dcf_complain(c, tag->line, tag->column, "expected one of %s", allowed);
+  dcf_pop(c);
 }
 
 static void dcf_mismatch(dcf_checker *c, const dcf_value *v, const dcf_rule *r) {
@@ -1154,30 +1553,32 @@ static void dcf_check_value(dcf_checker *c, const dcf_value *v, const dcf_rule *
   amount.kind = DCF_INTEGER;
   switch (r->type) {
     case DCF_T_STRING:
-      if (v->kind != DCF_STRING) dcf_mismatch(c, v, r);
+      if (v->kind != DCF_STRING) { dcf_mismatch(c, v, r); return; }
       amount.magnitude = dcf_codepoints(v->text, v->length);
       dcf_limits(c, v, r, &amount, "the length");
+      if (r->fmt != DCF_FMT_NONE && !dcf_check_format(r->fmt, v->text, v->length))
+        dcf_complain(c, v->line, v->column, "invalid %s format", dcf_format_names[r->fmt]);
       break;
     case DCF_T_BOOL:
-      if (v->kind != DCF_BOOL) dcf_mismatch(c, v, r);
+      if (v->kind != DCF_BOOL) { dcf_mismatch(c, v, r); return; }
       break;
     case DCF_T_DURATION:
-      if (v->kind != DCF_DURATION) dcf_mismatch(c, v, r);
+      if (v->kind != DCF_DURATION) { dcf_mismatch(c, v, r); return; }
       dcf_limits(c, v, r, v, "the value");
       break;
     case DCF_T_SIZE:
-      if (v->kind != DCF_SIZE) dcf_mismatch(c, v, r);
+      if (v->kind != DCF_SIZE) { dcf_mismatch(c, v, r); return; }
       dcf_limits(c, v, r, v, "the value");
       break;
     case DCF_T_F32:
     case DCF_T_F64:
-      if (v->kind != DCF_INTEGER && v->kind != DCF_FLOAT) dcf_mismatch(c, v, r);
+      if (v->kind != DCF_INTEGER && v->kind != DCF_FLOAT) { dcf_mismatch(c, v, r); return; }
       if (r->type == DCF_T_F32 && isinf((float)dcf_float64(v)))
         dcf_complain(c, v->line, v->column, "the value is out of range for f32");
       dcf_limits(c, v, r, v, "the value");
       break;
     case DCF_T_LIST: {
-      if (v->kind != DCF_LIST) dcf_mismatch(c, v, r);
+      if (v->kind != DCF_LIST) { dcf_mismatch(c, v, r); return; }
       amount.magnitude = v->count;
       dcf_limits(c, v, r, &amount, "the item count");
       size_t index = 0;
@@ -1190,22 +1591,34 @@ static void dcf_check_value(dcf_checker *c, const dcf_value *v, const dcf_rule *
       break;
     }
     case DCF_T_TABLE:
-      if (v->kind != DCF_TABLE) dcf_mismatch(c, v, r);
+      if (v->kind != DCF_TABLE) { dcf_mismatch(c, v, r); return; }
       dcf_check_table(c, v, r);
       break;
+    case DCF_T_UNION:
+      if (v->kind != DCF_TABLE) { dcf_mismatch(c, v, r); return; }
+      dcf_check_union(c, v, r);
+      break;
     case DCF_T_MAP:
-      if (v->kind != DCF_TABLE) dcf_mismatch(c, v, r);
+      if (v->kind != DCF_TABLE) { dcf_mismatch(c, v, r); return; }
       amount.magnitude = v->count;
       dcf_limits(c, v, r, &amount, "the member count");
-      if (r->value)
-        for (const dcf_value *m = v->first; m; m = m->next) {
-          dcf_push(c, m->key, m->key_length, 0, 0);
-          dcf_check_value(c, m, r->value);
-          dcf_pop(c);
+      for (const dcf_value *m = v->first; m; m = m->next) {
+        dcf_push(c, m->key, m->key_length, 0, 0);
+        if (r->key_rule) {
+          dcf_value kv = {0};
+          kv.kind = DCF_STRING;
+          kv.text = m->key;
+          kv.length = m->key_length;
+          kv.line = m->key_line;
+          kv.column = m->key_column;
+          dcf_check_value(c, &kv, r->key_rule);
         }
+        if (r->value) dcf_check_value(c, m, r->value);
+        dcf_pop(c);
+      }
       break;
     default:
-      if (v->kind != DCF_INTEGER) dcf_mismatch(c, v, r);
+      if (v->kind != DCF_INTEGER) { dcf_mismatch(c, v, r); return; }
       if (!dcf_fits(v, r->type))
         dcf_complain(c, v->line, v->column, "%s is out of range for %s", v->text, dcf_type_names[r->type]);
       dcf_limits(c, v, r, v, "the value");
@@ -1341,12 +1754,15 @@ static void dcf_parse_limit(dcf_schema_reader *reader, dcf_rule *r, int is_min, 
     dcf_fail(p, "%s takes a number", label);
   }
   dcf_value *limit = dcf_number(p);
-  if (r->type == DCF_T_BOOL || r->type == DCF_T_TABLE)
+  if (r->type == DCF_T_BOOL || r->type == DCF_T_TABLE || r->type == DCF_T_UNION)
     dcf_complain(c, word_line, word_column, "%s does not apply to %s", label, dcf_type_names[r->type]);
   if (r->type == DCF_T_DURATION) {
     if (limit->kind != DCF_DURATION) dcf_complain(c, limit->line, limit->column, "%s on a duration takes a duration literal", label);
   } else if (r->type == DCF_T_SIZE) {
     if (limit->kind != DCF_SIZE) dcf_complain(c, limit->line, limit->column, "%s on a size takes a size literal", label);
+  } else if (r->type == DCF_T_STRING || r->type == DCF_T_LIST || r->type == DCF_T_MAP) {
+    if (limit->kind != DCF_INTEGER || limit->negative)
+      dcf_complain(c, limit->line, limit->column, "%s on %s takes a non-negative integer", label, dcf_type_names[r->type]);
   } else {
     if (limit->kind != DCF_INTEGER && limit->kind != DCF_FLOAT)
       dcf_complain(c, limit->line, limit->column, "%s on %s takes a number", label, dcf_type_names[r->type]);
@@ -1354,9 +1770,66 @@ static void dcf_parse_limit(dcf_schema_reader *reader, dcf_rule *r, int is_min, 
   if (is_min) r->min = limit; else r->max = limit;
 }
 
+static void dcf_parse_format(dcf_schema_reader *reader, dcf_rule *r, unsigned word_line, unsigned word_column) {
+  dcf_parser *p = reader->p;
+  dcf_checker *c = reader->c;
+  if (r->fmt != DCF_FMT_NONE) dcf_fail_at(p, word_line, word_column, "format appears twice");
+  dcf_schema_space(p);
+  unsigned arg_line = p->line, arg_column = dcf_column_at(p, p->at);
+  if (!dcf_key_start(dcf_peek(p))) dcf_fail(p, "format takes a format name");
+  size_t start = p->at;
+  while (dcf_key_byte(dcf_peek(p))) p->at++;
+  const char *name = p->source + start;
+  size_t n = p->at - start;
+  if (r->type != DCF_T_STRING) dcf_complain(c, word_line, word_column, "format only applies to string");
+  dcf_format fmt = dcf_format_named(name, n);
+  if (fmt == DCF_FMT_NONE)
+    dcf_complain(c, arg_line, arg_column, "unknown format \"%.*s\"", (int)(n > 64 ? 64 : n), name);
+  r->fmt = fmt;
+}
+
 static dcf_rule *dcf_parse_type(dcf_schema_reader *reader);
 
-/* Inside [...] (list) or map { ... } (map): a type and optional min/max limits. */
+/* Inside map ( KEY_TYPE [min/max/format] ) { ... } */
+static dcf_rule *dcf_parse_map_key(dcf_schema_reader *reader) {
+  dcf_parser *p = reader->p;
+  dcf_checker *c = reader->c;
+  p->at++; /* consume '(' */
+  dcf_enter(p);
+  dcf_schema_blank(p);
+  dcf_rule *key_rule = dcf_parse_type(reader);
+  if (key_rule->type != DCF_T_STRING)
+    dcf_complain(c, key_rule->line, key_rule->column, "a map key type must be string");
+  for (;;) {
+    dcf_schema_blank(p);
+    if (dcf_peek(p) == ')') break;
+    if (dcf_peek(p) == '=') dcf_complain(c, p->line, dcf_column_at(p, p->at), "a map key cannot have a default");
+    if (dcf_peek(p) == '?') dcf_complain(c, p->line, dcf_column_at(p, p->at), "a map key cannot be optional");
+    if (!dcf_key_start(dcf_peek(p))) break;
+    unsigned word_line = p->line, word_column = dcf_column_at(p, p->at);
+    size_t start = p->at;
+    while (dcf_key_byte(dcf_peek(p))) p->at++;
+    const char *name = p->source + start;
+    size_t n = p->at - start;
+    if (n == 8 && memcmp(name, "required", 8) == 0) {
+      dcf_complain(c, word_line, word_column, "a map key cannot be required");
+    } else if (n == 3 && (memcmp(name, "min", 3) == 0 || memcmp(name, "max", 3) == 0)) {
+      dcf_parse_limit(reader, key_rule, name[1] == 'i', word_line, word_column);
+    } else if (n == 6 && memcmp(name, "format", 6) == 0) {
+      dcf_parse_format(reader, key_rule, word_line, word_column);
+    } else {
+      dcf_fail_at(p, word_line, word_column, "unknown modifier \"%.*s\": expected min, max, or format",
+                  (int)(n > 64 ? 64 : n), name);
+    }
+  }
+  if (dcf_peek(p) != ')') dcf_fail(p, "expected \")\" after the map's key type");
+  p->at++;
+  p->depth--;
+  dcf_validate(c, key_rule);
+  return key_rule;
+}
+
+/* Inside [...] (list) or map { ... } (map): a type and optional min/max/format limits. */
 static dcf_rule *dcf_parse_container(dcf_schema_reader *reader, int is_map) {
   dcf_parser *p = reader->p;
   dcf_checker *c = reader->c;
@@ -1387,8 +1860,10 @@ static dcf_rule *dcf_parse_container(dcf_schema_reader *reader, int is_map) {
       dcf_complain(c, word_line, word_column, "%s cannot be required", what);
     } else if (n == 3 && (memcmp(name, "min", 3) == 0 || memcmp(name, "max", 3) == 0)) {
       dcf_parse_limit(reader, inner, name[1] == 'i', word_line, word_column);
+    } else if (n == 6 && memcmp(name, "format", 6) == 0) {
+      dcf_parse_format(reader, inner, word_line, word_column);
     } else {
-      dcf_fail_at(p, word_line, word_column, "unknown modifier \"%.*s\": expected min or max",
+      dcf_fail_at(p, word_line, word_column, "unknown modifier \"%.*s\": expected min, max, or format",
                   (int)(n > 64 ? 64 : n), name);
     }
   }
@@ -1399,8 +1874,89 @@ static dcf_rule *dcf_parse_container(dcf_schema_reader *reader, int is_map) {
   return inner;
 }
 
-/* TYPE: a scalar or alias name, { members }, [TYPE limits], map { TYPE limits },
-   or a choice v1 | v2. */
+static dcf_rule *dcf_parse_single_table_variant(dcf_schema_reader *reader) {
+  dcf_parser *p = reader->p;
+  dcf_checker *c = reader->c;
+  dcf_rule *v = (dcf_rule *)dcf_need(p, sizeof(dcf_rule));
+  v->line = p->line;
+  v->column = dcf_column_at(p, p->at);
+  if (dcf_peek(p) == '{') {
+    p->at++;
+    dcf_enter(p);
+    v->type = DCF_T_TABLE;
+    v->fields = dcf_type_members(reader, '}');
+    p->depth--;
+    return v;
+  }
+  if (dcf_word_start(p)) {
+    size_t start = p->at;
+    size_t n = dcf_word(p, '|');
+    const char *name = p->source + start;
+    const dcf_alias *alias = dcf_find_alias(reader->aliases_head, name, n);
+    if (alias && alias->rule->type == DCF_T_TABLE) {
+      v->type = DCF_T_TABLE;
+      v->fields = alias->rule->fields;
+      return v;
+    }
+  }
+  dcf_complain(c, v->line, v->column, "each variant of a table union must be a table schema");
+  return v;
+}
+
+static void dcf_finalize_union(dcf_checker *c, dcf_rule *u) {
+  const dcf_rule *first = u->variants;
+  for (const dcf_rule *cand = first->fields; cand; cand = cand->next) {
+    if (!cand->required || !cand->one_of || !cand->one_of->first) continue;
+    dcf_kind tag_kind = cand->one_of->first->kind;
+    int ok = 1;
+    for (const dcf_rule *v = first->next; v && ok; v = v->next) {
+      const dcf_rule *vf = dcf_find_rule(v, cand->name, cand->name_length);
+      if (!vf || !vf->required || !vf->one_of || !vf->one_of->first || vf->one_of->first->kind != tag_kind) {
+        ok = 0;
+        break;
+      }
+      /* Check pairwise disjointness against all earlier variants. */
+      for (const dcf_rule *prev = first; prev != v && ok; prev = prev->next) {
+        const dcf_rule *pf = dcf_find_rule(prev, cand->name, cand->name_length);
+        for (const dcf_value *a = pf->one_of->first; a && ok; a = a->next)
+          for (const dcf_value *b = vf->one_of->first; b && ok; b = b->next)
+            if (dcf_same(a, b)) ok = 0;
+      }
+    }
+    if (ok) {
+      u->tag_key = cand->name;
+      u->tag_key_length = cand->name_length;
+      return;
+    }
+  }
+  dcf_complain(c, u->line, u->column,
+               "a table union needs a shared required choice field with distinct values across variants");
+}
+
+static dcf_rule *dcf_finish_table_union(dcf_schema_reader *reader, dcf_rule *first_variant) {
+  dcf_parser *p = reader->p;
+  dcf_rule *u = (dcf_rule *)dcf_need(p, sizeof(dcf_rule));
+  u->type = DCF_T_UNION;
+  u->line = first_variant->line;
+  u->column = first_variant->column;
+  first_variant->next = NULL;
+  u->variants = first_variant;
+  dcf_rule *tail = first_variant;
+  while (dcf_peek(p) == '|') {
+    p->at++;
+    dcf_schema_blank(p);
+    dcf_rule *v = dcf_parse_single_table_variant(reader);
+    v->next = NULL;
+    tail->next = v;
+    tail = v;
+    dcf_schema_space(p);
+  }
+  dcf_finalize_union(reader->c, u);
+  return u;
+}
+
+/* TYPE: a scalar or alias name, { members }, { ... } | { ... }, [TYPE limits],
+   map [(KEY)] { TYPE limits }, or a choice v1 | v2. */
 static dcf_rule *dcf_parse_type(dcf_schema_reader *reader) {
   dcf_parser *p = reader->p;
   dcf_checker *c = reader->c;
@@ -1414,6 +1970,8 @@ static dcf_rule *dcf_parse_type(dcf_schema_reader *reader) {
     r->type = DCF_T_TABLE;
     r->fields = dcf_type_members(reader, '}');
     p->depth--;
+    dcf_schema_space(p);
+    if (dcf_peek(p) == '|') return dcf_finish_table_union(reader, r);
     return r;
   }
   if (ch == '[') {
@@ -1421,9 +1979,13 @@ static dcf_rule *dcf_parse_type(dcf_schema_reader *reader) {
     r->item = dcf_parse_container(reader, 0);
     return r;
   }
-  if (p->at + 4 <= p->length && memcmp(p->source + p->at, "map{", 4) == 0) {
+  if (p->at + 4 <= p->length && (memcmp(p->source + p->at, "map{", 4) == 0 || memcmp(p->source + p->at, "map(", 4) == 0)) {
     p->at += 3;
     r->type = DCF_T_MAP;
+    if (dcf_peek(p) == '(') {
+      r->key_rule = dcf_parse_map_key(reader);
+      dcf_schema_space(p);
+    }
     r->value = dcf_parse_container(reader, 1);
     return r;
   }
@@ -1434,11 +1996,15 @@ static dcf_rule *dcf_parse_type(dcf_schema_reader *reader) {
   if (dcf_word_start(p)) {
     size_t start = p->at;
     size_t n = dcf_word(p, '|');
+    const char *name = p->source + start;
     dcf_schema_space(p);
     if (dcf_peek(p) != '|') {
-      const char *name = p->source + start;
       if (n == 3 && memcmp(name, "map", 3) == 0) {
         r->type = DCF_T_MAP;
+        if (dcf_peek(p) == '(') {
+          r->key_rule = dcf_parse_map_key(reader);
+          dcf_schema_space(p);
+        }
         r->value = dcf_parse_container(reader, 1);
         return r;
       }
@@ -1446,15 +2012,26 @@ static dcf_rule *dcf_parse_type(dcf_schema_reader *reader) {
       const dcf_alias *alias = dcf_find_alias(reader->aliases_head, name, n);
       if (alias) {
         r->type = alias->rule->type;
+        r->fmt = alias->rule->fmt;
         r->min = alias->rule->min;
         r->max = alias->rule->max;
         r->one_of = alias->rule->one_of;
         r->fields = alias->rule->fields;
         r->item = alias->rule->item;
         r->value = alias->rule->value;
+        r->key_rule = alias->rule->key_rule;
+        r->variants = alias->rule->variants;
+        r->tag_key = alias->rule->tag_key;
+        r->tag_key_length = alias->rule->tag_key_length;
         return r;
       }
       dcf_complain(c, r->line, r->column, "unknown type \"%.*s\"", (int)(n > 64 ? 64 : n), name);
+    }
+    const dcf_alias *table_alias = dcf_find_alias(reader->aliases_head, name, n);
+    if (table_alias && table_alias->rule->type == DCF_T_TABLE) {
+      r->type = DCF_T_TABLE;
+      r->fields = table_alias->rule->fields;
+      return dcf_finish_table_union(reader, r);
     }
     p->at = start;
   } else if (ch != '"' && ch != '`' && ch != '-' && !dcf_digit(ch) && ch != '.') {
@@ -1529,10 +2106,12 @@ static void dcf_parse_type_alias(dcf_schema_reader *reader) {
     size_t mn = p->at - wstart;
     if (mn == 3 && (memcmp(mname, "min", 3) == 0 || memcmp(mname, "max", 3) == 0)) {
       dcf_parse_limit(reader, r, mname[1] == 'i', word_line, word_column);
+    } else if (mn == 6 && memcmp(mname, "format", 6) == 0) {
+      dcf_parse_format(reader, r, word_line, word_column);
     } else if (mn == 8 && memcmp(mname, "required", 8) == 0) {
       dcf_complain(c, word_line, word_column, "a type alias cannot be required");
     } else {
-      dcf_fail_at(p, word_line, word_column, "unknown modifier \"%.*s\": expected min or max",
+      dcf_fail_at(p, word_line, word_column, "unknown modifier \"%.*s\": expected min, max, or format",
                   (int)(mn > 64 ? 64 : mn), mname);
     }
   }
@@ -1597,11 +2176,13 @@ static dcf_rule *dcf_type_member(dcf_schema_reader *reader, const dcf_rule *sibl
     size_t n = p->at - start;
     if (n == 3 && (memcmp(name, "min", 3) == 0 || memcmp(name, "max", 3) == 0)) {
       dcf_parse_limit(reader, r, name[1] == 'i', word_line, word_column);
+    } else if (n == 6 && memcmp(name, "format", 6) == 0) {
+      dcf_parse_format(reader, r, word_line, word_column);
     } else if (n == 8 && memcmp(name, "required", 8) == 0) {
       dcf_fail_at(p, word_line, word_column,
                   "keys are required by default in DCF 0.3; use key?: TYPE for optional (dcf migrate-schema converts 0.1/0.2 schemas)");
     } else {
-      dcf_fail_at(p, word_line, word_column, "unknown modifier \"%.*s\": expected min or max",
+      dcf_fail_at(p, word_line, word_column, "unknown modifier \"%.*s\": expected min, max, or format",
                   (int)(n > 64 ? 64 : n), name);
     }
   }
@@ -1723,6 +2304,18 @@ dcf_status dcf_check(const dcf_value *root, const dcf_schema *schema, dcf_proble
   return DCF_OK;
 }
 
+dcf_status dcf_check_all(const dcf_value *root, const dcf_schema *schema, dcf_problem_fn on_problem, void *user) {
+  dcf_checker *c = (dcf_checker *)calloc(1, sizeof(dcf_checker));
+  if (!c) return DCF_OUT_OF_MEMORY;
+  c->on_problem = on_problem;
+  c->user = user;
+  c->status = DCF_DATA;
+  dcf_check_value(c, root, &schema->root);
+  dcf_status status = c->error_count > 0 ? DCF_DATA : DCF_OK;
+  free(c);
+  return status;
+}
+
 /* Copies value (and its children) into document, so defaults and merges outlive
    their source. */
 static dcf_value *dcf_copy(dcf_document *document, const dcf_value *value) {
@@ -1777,6 +2370,9 @@ static int dcf_fill_value(dcf_document *document, dcf_value *v, const dcf_rule *
       }
       if (!dcf_fill_value(document, member, f)) return 0;
     }
+  } else if (r->type == DCF_T_UNION && v->kind == DCF_TABLE) {
+    const dcf_rule *matched = dcf_match_union_variant(v, r);
+    if (matched && !dcf_fill_value(document, v, matched)) return 0;
   } else if (r->type == DCF_T_LIST && v->kind == DCF_LIST && r->item) {
     for (dcf_value *item = v->first; item; item = item->next)
       if (!dcf_fill_value(document, item, r->item)) return 0;

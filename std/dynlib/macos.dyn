@@ -1,0 +1,16 @@
+#target(kernel: darwin)
+// macOS libSystem dlopen flag encoding: RTLD_LAZY=1, RTLD_NOW=2, RTLD_LOCAL=4, RTLD_GLOBAL=8.
+fn platform_dlopen_flags(flags: i32) i32 {
+  native: i32 = 0
+  if (flags & Now) != 0 {
+    native = native | 2
+  } else {
+    native = native | 1
+  }
+  if (flags & Global) != 0 {
+    native = native | 8
+  } else {
+    native = native | 4
+  }
+  return native
+}

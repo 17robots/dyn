@@ -66,6 +66,7 @@ static void syntax_cache_store(DynSyntaxCache *cache, const DynSource *source,
 }
 static ExpSnapshot *source_parse(DynSource *source, ExpSnapshotError *error) {
   DynSyntaxCache *cache = source->path ? source->context.syntax_cache : NULL;
+  bool readonly = source->context.syntax_cache_readonly;
   if (cache) {
     for (DynSyntaxCacheEntry **at = &cache->entries; *at; at = &(*at)->next) {
       DynSyntaxCacheEntry *entry = *at;
@@ -78,7 +79,7 @@ static ExpSnapshot *source_parse(DynSource *source, ExpSnapshotError *error) {
         *error = (ExpSnapshotError){EXP_OK, NULL, 0, NULL};
         return entry->snapshot;
       }
-      syntax_cache_drop(cache, at);
+      if (!readonly) syntax_cache_drop(cache, at);
       break;
     }
     ++cache->misses;
@@ -87,7 +88,7 @@ static ExpSnapshot *source_parse(DynSource *source, ExpSnapshotError *error) {
      partial tree. */
   ExpOptions options = {.work = compact_source_work, .data = &source->context, .recover = true};
   ExpSnapshot *snapshot = exp_snapshot_create(source->text, source->length, &options, error);
-  if (snapshot && cache) syntax_cache_store(cache, source, snapshot);
+  if (snapshot && cache && !readonly) syntax_cache_store(cache, source, snapshot);
   return snapshot;
 }
 /* A source may arrive with an adopted snapshot of its exact text; its facts

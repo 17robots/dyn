@@ -131,11 +131,13 @@ pub fn format_u64_base(arena: *mem.Arena, value: u64, base: u8, uppercase: bool)
   return clone(arena, fmt.u64_base_to(storage[..], value, base, uppercase))
 }
 
+// Formats an unsigned 64-bit integer in base 10 into arena.
 pub fn format_u64(arena: *mem.Arena, value: u64) []u8 {
   storage: [20]u8
   return clone(arena, fmt.u64_decimal_to(storage[..], value))
 }
 
+// Formats a signed 64-bit integer in base 10 into arena.
 pub fn format_i64(arena: *mem.Arena, value: i64) []u8 {
   storage: [20]u8
   return clone(arena, fmt.i64_decimal_to(storage[..], value))
@@ -187,6 +189,7 @@ pub fn format_arguments(arena: *mem.Arena, template: []const u8, arguments: []co
   return output
 }
 
+// Formats template (with `{}` placeholders) and arguments into arena.
 pub fn format(arena: *mem.Arena, template: []const u8, arguments: ...any) []u8 {
   return format_arguments(arena, template, arguments)
 }

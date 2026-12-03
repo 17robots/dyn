@@ -630,6 +630,25 @@ pub fn copy_file(source: []const u8, destination: []const u8, scratch: []u8) usi
   return copied
 }
 
+// Copies source to destination using a temporary 16 KiB buffer in arena
+// (rewound before returning) and returns the bytes copied.
+pub fn copy_file_in(arena: *mem.Arena, source: []const u8, destination: []const u8) usize!io.IoErr {
+  mark := mem.arena_mark(arena)
+  defer mem.arena_rewind(arena, mark)
+  scratch := mem.push_bytes(arena, 16384)
+  return try copy_file(source, destination, scratch)
+}
+
+// Recursively removes path and its contents using temporary traversal storage
+// in arena (rewound before returning). Does not follow symbolic links.
+pub fn remove_tree_in(arena: *mem.Arena, path: []const u8) !io.IoErr {
+  mark := mem.arena_mark(arena)
+  defer mem.arena_rewind(arena, mark)
+  frames := mem.push_array<RemovalFrame>(arena, 64)
+  scratch := mem.push_bytes(arena, 64 * RemovalScratch)
+  try remove_tree(path, frames, scratch)
+}
+
 // Creates the symbolic link link pointing at target. On Windows a link to
 // a directory (target resolved from link's directory when relative) is a
 // directory link, '/' in target is written as '\\', and creating one needs

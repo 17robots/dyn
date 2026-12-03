@@ -1,0 +1,15 @@
+#target(kernel: windows)
+// The process id and temporary root on Windows.
+use platform "std/os/windows"
+use proc "std/process"
+use mem "heap/mem"
+
+fn temporary_root(arena: *mem.Arena) []const u8 {
+  root := proc.environment_or(arena, "TEMP", "")
+  if root.len == 0 {
+    root = proc.environment_or(arena, "TMP", "C:\\Windows\\Temp")
+  }
+  return root
+}
+
+const TempSeparator: []const u8 = "\\"

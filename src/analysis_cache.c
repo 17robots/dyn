@@ -10,8 +10,8 @@
 /* Bound retained projects. Oversized sources still analyze without caching. */
 enum {
   ANALYSIS_CACHE_LIMIT = 4,
-  ANALYSIS_CACHE_SOURCE_LIMIT = 8 * 1024 * 1024,
-  ANALYSIS_CACHE_BYTE_LIMIT = 32 * 1024 * 1024
+  ANALYSIS_CACHE_SOURCE_LIMIT = 16 * 1024 * 1024,
+  ANALYSIS_CACHE_BYTE_LIMIT = 128 * 1024 * 1024
 };
 struct DynAnalysisCacheEntry {
   char *root;
@@ -314,6 +314,7 @@ static bool analysis_fingerprint(DynAnalysisCacheEntry *entry,
       while ((item = readdir(dir))) {
         size_t length = strlen(item->d_name);
         if (strcmp(item->d_name, "dyn.project") &&
+            strcmp(item->d_name, "dyn.dcf") &&
             (length < 4 || strcmp(item->d_name + length - 4, ".dyn")))
           continue;
         char *path = dyn_path_join(directory, item->d_name);

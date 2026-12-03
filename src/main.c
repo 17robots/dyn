@@ -1065,6 +1065,8 @@ static int execute_command(DynOptions *options, const char *compiler) {
     return dyn_docs_list(options->docs_search);
   }
   if (is_command(options, "fmt") || is_command(options, "docs")) {
+    if (is_command(options, "fmt") && options->input && !strcmp(options->input, "-"))
+      return dyn_format_stdin(options->format_check, options->format_diff);
     char *sdk_path = NULL;
     bool available = options->input && (dyn_path_is_directory(options->input) || single_file_module(options));
     if (!available && is_command(options, "docs")) {

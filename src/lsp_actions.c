@@ -52,7 +52,11 @@ static void lsp_find_public_import(const char *directory, const char *import_pat
   if (!dir) return;
   struct dirent *entry;
   while ((entry = readdir(dir))) {
-    if (entry->d_name[0] == '.' || !lsp_import_path_representable(entry->d_name)) continue;
+    if (entry->d_name[0] == '.' || !strcmp(entry->d_name, "build") ||
+        !strcmp(entry->d_name, "target") ||
+        !strcmp(entry->d_name, "node_modules") ||
+        !strcmp(entry->d_name, "dist") ||
+        !lsp_import_path_representable(entry->d_name)) continue;
     char *path = dyn_path_join(directory, entry->d_name);
     if (!path) continue;
     if (dyn_path_is_directory(path)) {

@@ -12,6 +12,46 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.65
+
+### Tooling & LSP
+
+- **Faster workspace scanning and caching (`dyn lsp`):** Directory walkers skip
+  `build/`, `target/`, `node_modules/`, and `dist/`; label deduplication is
+  now O(1); syntax-only probing avoids full project reloads; and the analysis
+  cache expanded to 128 MiB.
+- **LSP features & doc hover:** `dyn lsp` now surfaces `//` and `///` doc
+  comments on hover for both local declarations and imported SDK/project
+  modules, adds `documentLink`, populates `signatureHelp` `parameters`, guards
+  `prepareRename` against keywords, and fixes an `inlayHint` hang.
+- **Live manifest support (`dyn.dcf` / `dyn.lock`):** `dyn lsp` validates,
+  hovers, and completes `dyn.dcf` and `dyn.lock` using the synced DCF 0.4.1
+  C99 core (`vendor/dcf/dcf.h`).
+- **Stdin formatting (`dyn fmt -` / `--stdin`):** `dyn fmt` now reads source
+  from standard input (supporting `--check` and `--diff`) for direct editor
+  integration.
+
+### Standard library & SDK
+
+- **`std/dynlib` macOS ABI fix:** Corrected macOS `RTLD_GLOBAL` / `RTLD_LOCAL`
+  flags with a dedicated `#target(kernel: darwin)` module.
+- **Removed legacy `str` signatures:** Migrated all remaining `str` parameters
+  and return types in `std/net/socket`, `std/net/http/router`, and
+  `std/net/http/evented` to `[]const u8`.
+- **Cross-platform `std/testing`:** `testing.temporary` now supports Linux,
+  macOS, and Windows (honoring `TMPDIR`/`TEMP`/`TMP`) and adds
+  `testing.remove_temporary_in(arena, &dir)`.
+- **New stdlib helpers:**
+  - `std/process`: `process_id()`, `exit(code)`, `current_directory(arena)`,
+    and `set_current_directory(path)` across Linux, macOS, and Windows.
+  - `std/console`: `read_line(arena)` and `read_all(arena, maximum)`.
+  - `std/fs`: `copy_file_in(arena, src, dst)` and `remove_tree_in(arena, path)`.
+  - `core/bytes`: `bytes.lines(value)` and `bytes.next_line(&it)`.
+  - `heap/path`: `path.stem(path)`.
+- **SDK docs:** Completed `//` doc comments across `core/bytes`, `heap/path`,
+  and `heap/strings`, and clarified `std/net/tls` (OpenSSL adapter) vs pure-Dyn
+  `std/net/tls13`.
+
 ## 0.1.0-preview.64
 
 ### Window layer

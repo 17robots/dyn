@@ -33,9 +33,13 @@ static void lsp_completion_auto_imports(const LspDocument *document,
 static void lsp_call_snippet(const char *name, size_t name_length,
                              DynNode declaration, const char *source, char *out,
                              size_t capacity);
-static void lsp_completion_decls(const char *text, bool public_only, char *body,
-                                 size_t capacity, size_t *at, bool *comma);
+static void lsp_completion_decls_tree(const char *text,
+                                      const ExpSnapshotTree *snap_tree,
+                                      bool public_only, char *body,
+                                      size_t capacity, size_t *at,
+                                      bool *comma);
 static void lsp_completion_module(LspDocument *documents, size_t count,
+                                  LspDocument *requested,
                                   const char *directory, bool public_only,
                                   char *body, size_t capacity, size_t *at,
                                   bool *comma);
@@ -223,8 +227,56 @@ static void lsp_completion_imports(const LspDocument *document,
   free(current);
 }
 
+/* Fast O(1) label deduplication table for completion responses (avoids O(N^2)
+   linear rescans of a multi-hundred-KiB JSON buffer on large modules like DNA). */
+enum { LSP_LABEL_SLOTS = 8192 };
+typedef struct {
+  uint64_t hashes[LSP_LABEL_SLOTS];
+  size_t count;
+} LspLabelSet;
+
+static LspLabelSet *lsp_active_labels = NULL;
+
+static uint64_t lsp_label_hash(const char *label, size_t len) {
+  uint64_t h = UINT64_C(14695981039346656037);
+  for (size_t i = 0; i < len; ++i) {
+    h ^= (unsigned char)label[i];
+    h *= UINT64_C(1099511628211);
+  }
+  return h ? h : 1;
+}
+
+static void lsp_label_set_insert(LspLabelSet *set, const char *label,
+                                 size_t len) {
+  if (!set || set->count * 2 >= LSP_LABEL_SLOTS)
+    return;
+  uint64_t h = lsp_label_hash(label, len);
+  size_t idx = (size_t)(h & (LSP_LABEL_SLOTS - 1));
+  while (set->hashes[idx]) {
+    if (set->hashes[idx] == h)
+      return;
+    idx = (idx + 1) & (LSP_LABEL_SLOTS - 1);
+  }
+  set->hashes[idx] = h;
+  ++set->count;
+}
+
 static bool lsp_completion_has_label(const char *body, size_t length,
                                      const char *label, size_t label_length) {
+  if (lsp_active_labels && lsp_active_labels->count * 2 < LSP_LABEL_SLOTS) {
+    uint64_t h = lsp_label_hash(label, label_length);
+    size_t idx = (size_t)(h & (LSP_LABEL_SLOTS - 1));
+    bool maybe = false;
+    while (lsp_active_labels->hashes[idx]) {
+      if (lsp_active_labels->hashes[idx] == h) {
+        maybe = true;
+        break;
+      }
+      idx = (idx + 1) & (LSP_LABEL_SLOTS - 1);
+    }
+    if (!maybe)
+      return false;
+  }
   const char prefix[] = "\"label\":\"";
   const char *p = body, *end = body + length;
   while (p < end && (p = memchr(p, '"', (size_t)(end - p)))) {
@@ -279,7 +331,10 @@ static void lsp_completion_auto_import_directory(const LspDocument *document,
     return;
   struct dirent *entry;
   while (lsp_work_step(1) && (entry = readdir(dir))) {
-    if (entry->d_name[0] == '.')
+    if (entry->d_name[0] == '.' || !strcmp(entry->d_name, "build") ||
+        !strcmp(entry->d_name, "target") ||
+        !strcmp(entry->d_name, "node_modules") ||
+        !strcmp(entry->d_name, "dist"))
       continue;
     char *path = dyn_path_join(directory, entry->d_name);
     if (!path)
@@ -375,15 +430,19 @@ static void lsp_call_snippet(const char *name, size_t name_length,
   lsp_bounded_printf(out + at, capacity - at, ")");
 }
 
-static void lsp_completion_decls(const char *text, bool public_only, char *body,
-                                 size_t capacity, size_t *at, bool *comma) {
-  ExpSnapshot *tree = lsp_parse(text, strlen(text));
-  if (!tree)
+static void lsp_completion_decls_tree(const char *text,
+                                      const ExpSnapshotTree *snap_tree,
+                                      bool public_only, char *body,
+                                      size_t capacity, size_t *at,
+                                      bool *comma) {
+  if (!snap_tree)
     return;
   static const char *details[] = {"function", "struct",   "enum",
                                   "type",     "constant", "global"};
-  for (DynNode wrapper = dyn_node_first(dyn_node_root(exp_snapshot_tree(tree)));
+  for (DynNode wrapper = dyn_node_first(dyn_node_root(snap_tree));
        !dyn_node_null(wrapper) && lsp_work_step(1); wrapper = dyn_node_next(wrapper)) {
+    if (*at + 256 >= capacity)
+      break;
     DynDeclaration decl;
     if (!dyn_node_declaration(wrapper, &decl) ||
         (public_only && !decl.is_public))
@@ -395,17 +454,24 @@ static void lsp_completion_decls(const char *text, bool public_only, char *body,
     size_t length = dyn_node_end(decl.name) - dyn_node_start(decl.name);
     if (!length || lsp_completion_has_label(body, *at, name, length))
       continue;
+    lsp_label_set_insert(lsp_active_labels, name, length);
     if (item_kind == 3) {
       size_t start = dyn_node_start(declaration),
              end = dyn_node_end(declaration);
-      char *source = strndup(text + start, end - start);
-      if (!source)
-        continue;
+      DynNode block = dyn_node_child_kind(declaration, SRC_BLOCK);
+      if (!dyn_node_null(block) && dyn_node_start(block) > start &&
+          dyn_node_start(block) < end)
+        end = dyn_node_start(block);
+      size_t hdr_len = end - start;
+      if (hdr_len >= 512)
+        hdr_len = 511;
+      char header[512];
+      memcpy(header, text + start, hdr_len);
+      header[hdr_len] = 0;
       char signature[512], snippet[512];
-      lsp_completion_signature(source, signature, sizeof(signature));
+      lsp_completion_signature(header, signature, sizeof(signature));
       lsp_call_snippet(name, length, declaration, text, snippet,
                        sizeof(snippet));
-      free(source);
       char *escaped_signature = json_escape(signature, strlen(signature));
       char *escaped_snippet = json_escape(snippet, strlen(snippet));
       if (escaped_signature && escaped_snippet) {
@@ -431,18 +497,25 @@ static void lsp_completion_decls(const char *text, bool public_only, char *body,
       *comma = true;
     }
   }
-  exp_snapshot_release(tree);
 }
 
 static void lsp_completion_module(LspDocument *documents, size_t count,
+                                  LspDocument *requested,
                                   const char *directory, bool public_only,
                                   char *body, size_t capacity, size_t *at,
                                   bool *comma) {
   if (!directory)
     return;
   DynSources sources = {0};
+  DynContext context = {
+      .target = lsp_target_current(),
+      .work = lsp_work_current(),
+      .diagnostic = lsp_ignore_diagnostic,
+      .syntax_cache = (requested && requested->analysis_cache)
+                          ? &requested->analysis_cache->syntax
+                          : NULL};
   if (dyn_path_is_directory(directory) &&
-      !dyn_sources_load(NULL, directory, &sources)) {
+      !dyn_sources_load(&context, directory, &sources)) {
     for (size_t i = 0; i < sources.count; ++i) {
       bool opened = false;
       for (size_t j = 0; j < count; ++j)
@@ -450,17 +523,31 @@ static void lsp_completion_module(LspDocument *documents, size_t count,
           opened = true;
           break;
         }
-      if (!opened)
-        lsp_completion_decls(sources.items[i].text, public_only, body, capacity,
-                             at, comma);
+      if (!opened) {
+        if (!sources.items[i].compact)
+          (void)dyn_source_prepare(&sources.items[i]);
+        const ExpSnapshotTree *snap_tree =
+            exp_snapshot_tree(sources.items[i].compact);
+        if (snap_tree) {
+          lsp_completion_decls_tree(sources.items[i].text, snap_tree,
+                                    public_only, body, capacity, at, comma);
+        } else {
+          ExpSnapshot *parsed =
+              lsp_parse(sources.items[i].text, sources.items[i].length);
+          lsp_completion_decls_tree(sources.items[i].text,
+                                    exp_snapshot_tree(parsed), public_only,
+                                    body, capacity, at, comma);
+          exp_snapshot_release(parsed);
+        }
+      }
     }
   }
   dyn_sources_free(&sources);
   for (size_t i = 0; i < count; ++i) {
     char *parent = lsp_directory(lsp_file_path(documents[i].uri));
     if (parent && !strcmp(parent, directory))
-      lsp_completion_decls(documents[i].text, public_only, body, capacity, at,
-                           comma);
+      lsp_completion_decls_tree(documents[i].text, lsp_tree(&documents[i]),
+                                public_only, body, capacity, at, comma);
     free(parent);
   }
 }
@@ -555,8 +642,13 @@ void lsp_completion(long id, LspDocument *documents, size_t count,
                     LspDocument *requested, size_t line, size_t character) {
   size_t capacity = 1024u * 1024u, at = 0;
   char *body = malloc(capacity);
-  if (!body)
+  LspLabelSet *labels = calloc(1, sizeof(*labels));
+  if (!body) {
+    free(labels);
     return;
+  }
+  LspLabelSet *prev_labels = lsp_active_labels;
+  lsp_active_labels = labels;
   at = (size_t)lsp_bounded_printf(
       body, capacity, "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":[", id);
   bool comma = false;
@@ -654,8 +746,8 @@ void lsp_completion(long id, LspDocument *documents, size_t count,
     for (size_t i = 0; i < n; ++i)
       if (!strcmp(imports[i].alias, qualifier)) {
         char *target = lsp_resolve_import(requested, imports[i].path);
-        lsp_completion_module(documents, count, target, true, body, capacity,
-                              &at, &comma);
+        lsp_completion_module(documents, count, requested, target, true, body,
+                              capacity, &at, &comma);
         free(target);
         imported = true;
         break;
@@ -687,8 +779,8 @@ void lsp_completion(long id, LspDocument *documents, size_t count,
     }
     char *directory =
         requested ? lsp_directory(lsp_file_path(requested->uri)) : NULL;
-    lsp_completion_module(documents, count, directory, false, body, capacity,
-                          &at, &comma);
+    lsp_completion_module(documents, count, requested, directory, false, body,
+                          capacity, &at, &comma);
     free(directory);
     if (requested) {
       LspImport imports[32];
@@ -696,6 +788,7 @@ void lsp_completion(long id, LspDocument *documents, size_t count,
       for (size_t i = 0; i < n; ++i) {
         size_t length = strlen(imports[i].alias);
         if (!lsp_completion_has_label(body, at, imports[i].alias, length)) {
+          lsp_label_set_insert(lsp_active_labels, imports[i].alias, length);
           char *label = json_escape(imports[i].alias, length);
           if (label) {
             at += (size_t)lsp_bounded_printf(
@@ -716,12 +809,14 @@ void lsp_completion(long id, LspDocument *documents, size_t count,
                            "try",          "catch",    "fail",   "errdefer",
                            "nocopy",       "packed",   "distinct", "align",
                            "thread_local", "break",    "continue"};
-    for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); ++i)
+    for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); ++i) {
+      lsp_label_set_insert(lsp_active_labels, words[i], strlen(words[i]));
       at += (size_t)lsp_bounded_printf(
           body + at, capacity - at,
           "%s{\"label\":\"%s\",\"kind\":14,\"detail\":\"keyword\"}",
-          comma ? "," : "", words[i]),
-          comma = true;
+          comma ? "," : "", words[i]);
+      comma = true;
+    }
     const char *primitives[] = {
         "i8",    "i16",   "i32",   "i64",   "i128",  "u8",    "u16",
         "u32",   "u64",   "u128",  "f16",   "f32",   "f64",   "isize",
@@ -729,12 +824,14 @@ void lsp_completion(long id, LspDocument *documents, size_t count,
         "u16x8", "i16x8", "u32x4", "i32x4", "u64x2", "i64x2", "f32x4",
         "f64x2", "u32x8", "i32x8", "f32x8", "f64x4"};
     for (size_t i = 0; i < sizeof(primitives) / sizeof(primitives[0]); ++i)
-      if (!lsp_completion_has_label(body, at, primitives[i], strlen(primitives[i])))
+      if (!lsp_completion_has_label(body, at, primitives[i], strlen(primitives[i]))) {
+        lsp_label_set_insert(lsp_active_labels, primitives[i], strlen(primitives[i]));
         at += (size_t)lsp_bounded_printf(
             body + at, capacity - at,
             "%s{\"label\":\"%s\",\"kind\":25,\"detail\":\"type\"}",
-            comma ? "," : "", primitives[i]),
-            comma = true;
+            comma ? "," : "", primitives[i]);
+        comma = true;
+      }
     for (size_t i = 0; i < sizeof(dyn_builtins) / sizeof(dyn_builtins[0]); ++i) {
       const DynBuiltin *builtin = &dyn_builtins[i];
       char *signature = json_escape(builtin->signature, strlen(builtin->signature));
@@ -780,6 +877,8 @@ void lsp_completion(long id, LspDocument *documents, size_t count,
   }
   lsp_bounded_printf(body + at, capacity - at, "]}");
   lsp_send(body);
+  lsp_active_labels = prev_labels;
+  free(labels);
   free(body);
 }
 
@@ -1103,30 +1202,60 @@ static void lsp_completion_locals(LspDocument *documents, size_t count,
       return;
     }
   }
-  LspSemantic semantic =
-      lsp_semantic_project(documents, count, requested, patched);
-  if (!semantic.ok) {
-    exp_snapshot_release(scope_snapshot);
-    free(patched);
-    lsp_semantic_free(&semantic);
-    return;
-  }
-  const char *position = strstr(semantic.source.text, marker),
-             *scope_position = strstr(patched, marker);
-  if (!position || !scope_position) {
-    exp_snapshot_release(scope_snapshot);
-    free(patched);
-    lsp_semantic_free(&semantic);
-    return;
-  }
-  uint32_t offset = (uint32_t)(position - semantic.source.text),
-           owner = UINT32_MAX;
-  for (uint32_t i = 0; i < semantic.ast.function_count; ++i) {
-    DynAstFn *fn = &semantic.ast.functions[i];
-    if (offset >= fn->span.start_byte && offset <= fn->span.end_byte) {
-      owner = i;
-      break;
+  /* Fast path: reuse the already-cached unpatched project snapshot when the
+     cursor lies inside a parsed function body, avoiding a speculative rebuild. */
+  LspSemantic semantic = {0};
+  uint32_t offset = 0, owner = UINT32_MAX;
+  if (requested->analysis_cache) {
+    LspSemantic cached =
+        lsp_semantic_project(documents, count, requested, requested->text);
+    uint32_t cached_offset = 0;
+    if (cached.ok &&
+        lsp_semantic_offset(&cached, requested, line, character, &cached_offset)) {
+      for (uint32_t i = 0; i < cached.ast.function_count; ++i) {
+        DynAstFn *fn = &cached.ast.functions[i];
+        if (cached_offset >= fn->span.start_byte &&
+            cached_offset <= fn->span.end_byte) {
+          semantic = cached;
+          offset = cached_offset;
+          owner = i;
+          break;
+        }
+      }
     }
+    if (owner == UINT32_MAX)
+      lsp_semantic_free(&cached);
+  }
+  if (owner == UINT32_MAX) {
+    semantic = lsp_semantic_project(documents, count, requested, patched);
+    if (!semantic.ok) {
+      exp_snapshot_release(scope_snapshot);
+      free(patched);
+      lsp_semantic_free(&semantic);
+      return;
+    }
+    const char *position = strstr(semantic.source.text, marker);
+    if (!position) {
+      exp_snapshot_release(scope_snapshot);
+      free(patched);
+      lsp_semantic_free(&semantic);
+      return;
+    }
+    offset = (uint32_t)(position - semantic.source.text);
+    for (uint32_t i = 0; i < semantic.ast.function_count; ++i) {
+      DynAstFn *fn = &semantic.ast.functions[i];
+      if (offset >= fn->span.start_byte && offset <= fn->span.end_byte) {
+        owner = i;
+        break;
+      }
+    }
+  }
+  const char *scope_position = strstr(patched, marker);
+  if (!scope_position) {
+    exp_snapshot_release(scope_snapshot);
+    free(patched);
+    lsp_semantic_free(&semantic);
+    return;
   }
   uint32_t document_offset = (uint32_t)(scope_position - patched);
   if (owner != UINT32_MAX)
@@ -1171,6 +1300,7 @@ static void lsp_completion_locals(LspDocument *documents, size_t count,
       lsp_type_format(&semantic, local->type, type,
                       sizeof(type));
       if (!lsp_completion_has_label(body, *at, name, length)) {
+        lsp_label_set_insert(lsp_active_labels, name, length);
         *at += (size_t)lsp_bounded_printf(
             body + *at, capacity - *at,
             "%s{\"label\":\"%.*s\",\"kind\":6,\"detail\":\"%s\",\"sortText\":"

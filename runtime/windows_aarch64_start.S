@@ -375,6 +375,16 @@ dyn_win_environment:
     adrp x16, __imp_GetEnvironmentVariableW
     ldr x16, [x16, :lo12:__imp_GetEnvironmentVariableW]
     br x16
+.global dyn_win_get_current_directory
+dyn_win_get_current_directory:
+    adrp x16, __imp_GetCurrentDirectoryW
+    ldr x16, [x16, :lo12:__imp_GetCurrentDirectoryW]
+    br x16
+.global dyn_win_set_current_directory
+dyn_win_set_current_directory:
+    adrp x16, __imp_SetCurrentDirectoryW
+    ldr x16, [x16, :lo12:__imp_SetCurrentDirectoryW]
+    br x16
 .global dyn_win_set_last_error
 dyn_win_set_last_error:
     adrp x16, __imp_SetLastError
@@ -834,6 +844,8 @@ kernel_lookup:
     thunk UpdateProcThreadAttribute
     thunk DeleteProcThreadAttributeList
     thunk GetEnvironmentVariableW
+    thunk GetCurrentDirectoryW
+    thunk SetCurrentDirectoryW
     thunk ResetEvent
     thunk ReadDirectoryChangesW
     thunk GetOverlappedResult
@@ -972,6 +984,8 @@ iat InitializeProcThreadAttributeList
 iat UpdateProcThreadAttribute
 iat DeleteProcThreadAttributeList
 iat GetEnvironmentVariableW
+iat GetCurrentDirectoryW
+iat SetCurrentDirectoryW
 iat ResetEvent
 iat ReadDirectoryChangesW
 iat GetOverlappedResult
@@ -1103,6 +1117,8 @@ hint InitializeProcThreadAttributeList
 hint UpdateProcThreadAttribute
 hint DeleteProcThreadAttributeList
 hint GetEnvironmentVariableW
+hint GetCurrentDirectoryW
+hint SetCurrentDirectoryW
 hint ResetEvent
 hint ReadDirectoryChangesW
 hint GetOverlappedResult

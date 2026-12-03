@@ -83,7 +83,7 @@ fn host_is_localhost(host: []const u8) bool {
 }
 
 // Parses "a.b.c.d:port", "localhost:port" (127.0.0.1) or ":port" (0.0.0.0).
-pub fn parse_ipv4(text: str) Ipv4Address!io.IoErr {
+pub fn parse_ipv4(text: []const u8) Ipv4Address!io.IoErr {
   colon: usize = text.len
   for i in 0..text.len {
     if text[i] == ':' {

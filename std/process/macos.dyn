@@ -70,3 +70,21 @@ fn arguments_native(arena: *mem.Arena) [][]const u8!io.IoErr {
   }
   return result
 }
+
+extern fn native_exit "_exit"(status: i32)
+
+fn process_id_native() isize {
+  return os.process_id()
+}
+
+fn exit_native(code: i32) {
+  native_exit(code)
+}
+
+fn current_directory_native(destination: []u8) []u8!io.IoErr {
+  return try os.current_directory(destination)
+}
+
+fn set_current_directory_native(path: []const u8) !io.IoErr {
+  try os.set_current_directory(path)
+}

@@ -112,6 +112,7 @@ pub struct Writer {
   builder: *Builder,
 }
 
+// Creates an io.Writer adapter that appends written bytes into state using arena.
 pub fn make_writer(arena: *mem.Arena, state: *Builder) Writer {
   return Writer{ arena: arena, builder: state }
 }

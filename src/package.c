@@ -7,8 +7,9 @@
    the project imports them (`use json "deps/dynjson"`). Later runs, and
    builds on other machines, take the same bytes from the lock; a fetched
    tree whose hash differs from the lock is an error. There are no version
-   ranges: dyn get -u moves the pins forward, and a package's own
-   dependencies must be named in the project's dyn.dcf too.
+   ranges: dyn get -u moves the pins forward, and transitive dyn.dcf
+   dependencies are resolved automatically with root overrides taking
+   precedence on conflicts.
 
    Fetching runs git, curl (for http and https archives only) and tar.
    Nothing else touches the network. */
@@ -970,4 +971,89 @@ int dyn_get_command(int argc, char **argv) {
   o.project = resolved;
   o.cache = cache;
   return get(&o);
+}
+
+typedef struct {
+  const char *path;
+  DynDiagnosticSink sink;
+  void *data;
+} ManifestDiagCtx;
+
+static void manifest_dcf_cb(const dcf_problem *problem, void *data) {
+  ManifestDiagCtx *ctx = data;
+  char msg[640];
+  if (problem->path[0])
+    snprintf(msg, sizeof(msg), "%s: %s", problem->path, problem->message);
+  else
+    snprintf(msg, sizeof(msg), "%s", problem->message);
+  unsigned line = problem->line ? problem->line : 1;
+  unsigned col = problem->column ? problem->column : 1;
+  ctx->sink(ctx->path, "error", line, col, line, col + 1, msg, ctx->data);
+}
+
+void dyn_validate_manifest_text(const char *path, const char *text,
+                                size_t length, bool is_lock,
+                                DynDiagnosticSink sink, void *data) {
+  if (!path || !text || !sink) return;
+  const char *schema_text = is_lock ? lock_schema : manifest_schema;
+  const char *section = is_lock ? "packages" : "dependencies";
+  dcf_problem problem;
+  dcf_schema *schema = NULL;
+  dcf_document *document = NULL;
+  if (dcf_schema_parse(schema_text, strlen(schema_text), &schema, &problem) != DCF_OK)
+    return;
+  if (dcf_parse(text, length, &document, &problem) != DCF_OK) {
+    unsigned line = problem.line ? problem.line : 1;
+    unsigned col = problem.column ? problem.column : 1;
+    sink(path, "error", line, col, line, col + 1, problem.message, data);
+    dcf_schema_free(schema);
+    return;
+  }
+  ManifestDiagCtx ctx = {.path = path, .sink = sink, .data = data};
+  (void)dcf_check_all(dcf_root(document), schema, manifest_dcf_cb, &ctx);
+  const dcf_value *members = dcf_get(dcf_root(document), section);
+  if (members && members->kind == DCF_TABLE) {
+    for (const dcf_value *m = members->first; m; m = m->next) {
+      if (m->kind != DCF_TABLE) continue;
+      char *name = strndup(m->key, m->key_length);
+      char *git = field(m, "git");
+      char *rev = field(m, "rev");
+      char *archive = field(m, "archive");
+      char *sha256 = field(m, "sha256");
+      char *dir = field(m, "dir");
+      unsigned line = m->line ? m->line : 1;
+      unsigned col = m->column ? m->column : 1;
+      char msg[512];
+      if (!name || !valid_name(name)) {
+        snprintf(msg, sizeof(msg),
+                 "dependency name '%s' must be lowercase letters, digits and _",
+                 name ? name : "");
+        sink(path, "error", line, col, line, col + (unsigned)(m->key_length ? m->key_length : 1), msg, data);
+      }
+      if (!git == !archive) {
+        snprintf(msg, sizeof(msg), "%s needs git or archive, and not both",
+                 name ? name : "");
+        sink(path, "error", line, col, line, col + (unsigned)(m->key_length ? m->key_length : 1), msg, data);
+      }
+      if (git && sha256) {
+        snprintf(msg, sizeof(msg),
+                 "%s: sha256 is for archives; a git dependency is pinned by the lock",
+                 name ? name : "");
+        sink(path, "error", line, col, line, col + (unsigned)(m->key_length ? m->key_length : 1), msg, data);
+      }
+      if (archive && rev) {
+        snprintf(msg, sizeof(msg), "%s: rev is for git", name ? name : "");
+        sink(path, "error", line, col, line, col + (unsigned)(m->key_length ? m->key_length : 1), msg, data);
+      }
+      if (dir && (!*dir || !safe_member(dir))) {
+        snprintf(msg, sizeof(msg),
+                 "%s: dir must be a relative path inside the package",
+                 name ? name : "");
+        sink(path, "error", line, col, line, col + (unsigned)(m->key_length ? m->key_length : 1), msg, data);
+      }
+      free(name); free(git); free(rev); free(archive); free(sha256); free(dir);
+    }
+  }
+  dcf_free(document);
+  dcf_schema_free(schema);
 }

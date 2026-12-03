@@ -584,6 +584,9 @@ static bool lsp_module_analyses(LspModuleAnalyses *all, LspDocument *documents,
 
 void lsp_publish_semantic(LspDocument *documents, size_t count) {
   for (size_t group = 0; group < count; ++group) {
+    bool is_lock = false;
+    if (lsp_is_manifest_uri(documents[group].uri, &is_lock))
+      continue;
     char *root = lsp_project_root(documents[group].uri);
     if (!root)
       continue;
@@ -617,6 +620,9 @@ void lsp_publish_semantic(LspDocument *documents, size_t count) {
     if (diagnostics->allocation_failed)
       lsp_send("{\"jsonrpc\":\"2.0\",\"method\":\"window/logMessage\",\"params\":{\"type\":1,\"message\":\"Diagnostic allocation failed; results are incomplete\"}}");
     for (size_t d = 0; d < count; ++d) {
+      bool doc_lock = false;
+      if (lsp_is_manifest_uri(documents[d].uri, &doc_lock))
+        continue;
       char *document_root = lsp_project_root(documents[d].uri);
       bool same = document_root && !strcmp(root, document_root);
       free(document_root);
@@ -781,6 +787,117 @@ static LspSemantic lsp_snapshot_view(DynAnalysisSnapshot *snapshot) {
                        .diagnostics = snapshot->diagnostics};
 }
 
+/* Speculative completion probe fast-path: compose only the edited module
+   against cached DynInterfaces for all sibling/imported modules, avoiding a
+   full monolithic merge+typecheck of large projects (e.g. DNA). */
+static bool lsp_semantic_module_probe(DynSources *project,
+                                      LspDocument *requested, const char *root,
+                                      DynContext context,
+                                      LspSemantic *semantic) {
+  DynAnalysisCache *cache = requested->analysis_cache;
+  if (!cache || project->count < 2)
+    return false;
+  const char *req_path = lsp_file_path(requested->uri);
+  if (!req_path || !req_path[0])
+    return false;
+  size_t capacity = project->count;
+  DynInterface *interfaces = calloc(capacity, sizeof(*interfaces));
+  size_t *firsts = calloc(capacity, sizeof(*firsts));
+  size_t *counts = calloc(capacity, sizeof(*counts));
+  if (!interfaces || !firsts || !counts) {
+    free(interfaces); free(firsts); free(counts);
+    return false;
+  }
+  size_t mod_count = 0, target_mod = SIZE_MAX;
+  bool ok = true;
+  for (size_t first = 0; first < capacity && ok;) {
+    size_t end = first + 1;
+    while (end < capacity && lsp_same_module(project->items[first].path,
+                                             project->items[end].path))
+      ++end;
+    size_t idx = mod_count++;
+    firsts[idx] = first;
+    counts[idx] = end - first;
+    if (lsp_same_module(project->items[first].path, req_path))
+      target_mod = idx;
+    first = end;
+  }
+  if (mod_count < 2 || target_mod == SIZE_MAX) {
+    free(interfaces); free(firsts); free(counts);
+    return false;
+  }
+  for (size_t i = 0; i < mod_count && ok; ++i) {
+    DynSources slice = {project->items + firsts[i], counts[i]};
+    if (i == target_mod) {
+      if (dyn_interface_build(&slice, &interfaces[i]))
+        ok = false;
+    } else if (!dyn_analysis_interface_get(cache, &slice, &interfaces[i])) {
+      if (dyn_interface_build(&slice, &interfaces[i]))
+        ok = false;
+      else
+        dyn_analysis_interface_put(cache, &slice, &interfaces[i]);
+    }
+  }
+  bool analyzed = false;
+  if (ok) {
+    const char *path = project->items[firsts[target_mod]].path;
+    if (dyn_interface_compose(project, firsts[target_mod], counts[target_mod],
+                              interfaces, mod_count, path,
+                              &semantic->source) == 0) {
+      char *dir = lsp_directory(path);
+      char owner[8200] = "root", module_path[4096] = "";
+      char *root_dir = lsp_root_directory(root);
+      if (dir) {
+        char *canonical_dir = realpath(dir, NULL);
+        char *canonical_root = root_dir ? realpath(root_dir, NULL) : NULL;
+        bool named = dyn_module_symbol_path(
+            canonical_dir ? canonical_dir : dir,
+            canonical_root ? canonical_root : root_dir, module_path,
+            sizeof(module_path));
+        free(canonical_dir);
+        free(canonical_root);
+        bool at_root = root_dir && !strcmp(dir, root_dir);
+        if (!at_root && named) {
+          static const char digits[] = "0123456789abcdef";
+          size_t used = 5;
+          memcpy(owner, "dyn_m", 5);
+          for (const char *c = module_path; *c && used + 2 < sizeof(owner); ++c) {
+            owner[used++] = digits[(unsigned char)*c >> 4];
+            owner[used++] = digits[(unsigned char)*c & 15];
+          }
+          owner[used] = 0;
+        }
+      }
+      free(root_dir);
+      free(dir);
+      size_t root_length = strlen(root);
+      char *entry = root_length > 4 && !strcmp(root + root_length - 4, ".dyn")
+                        ? strdup(root)
+                        : dyn_path_join(root, "main.dyn");
+      semantic->source.context = context;
+      DynAnalysisResult analysis = dyn_analyze(
+          &semantic->source, &semantic->ast,
+          (DynAnalysisOptions){.recover = true,
+                               .owner_key = owner,
+                               .main_path = entry ? entry : ""});
+      free(entry);
+      semantic->source.context.diagnostic = NULL;
+      semantic->source.context.diagnostic_data = NULL;
+      if (analysis.parsed) {
+        semantic->ok = analysis.parsed;
+        semantic->checked = analysis.checked;
+        analyzed = true;
+      } else {
+        lsp_semantic_free(semantic);
+      }
+    }
+  }
+  for (size_t i = 0; i < mod_count; ++i)
+    dyn_interface_free(&interfaces[i]);
+  free(interfaces); free(firsts); free(counts);
+  return analyzed;
+}
+
 LspSemantic lsp_semantic_project(LspDocument *documents, size_t count,
                                  LspDocument *requested,
                                  const char *replacement) {
@@ -816,13 +933,25 @@ LspSemantic lsp_semantic_project(LspDocument *documents, size_t count,
   /* A confirm-mode collector with no candidates reports no casts: the cast
      check needs every target, so it runs in dyn vet, not on each edit. */
   static DynVetCasts no_casts = {.confirm = true};
-  // Editors show vet findings as warnings, as gopls does.
-  DynContext context = {.target = lsp_target_current(), .work = lsp_work_current(), .diagnostic = lsp_collect_diagnostic,
-                        .diagnostic_data = &diagnostics, .vet = true, .vet_casts = &no_casts,
+  // Editors show vet findings as warnings, as gopls does. Speculative
+  // completion probes (!cacheable) skip vet and keep syntax_cache read-only
+  // so they never evict the real document's parsed tree.
+  DynContext context = {.target = lsp_target_current(), .work = lsp_work_current(),
+                        .diagnostic = cacheable ? lsp_collect_diagnostic : lsp_ignore_diagnostic,
+                        .diagnostic_data = cacheable ? &diagnostics : NULL,
+                        .vet = cacheable, .vet_casts = &no_casts,
                         .syntax_cache = requested->analysis_cache
-                            ? &requested->analysis_cache->syntax : NULL};
+                            ? &requested->analysis_cache->syntax : NULL,
+                        .syntax_cache_readonly = !cacheable};
   int loaded = lsp_load_semantic_project(documents, count, requested, replacement,
                                         root, context, &project);
+  if (!loaded && !cacheable &&
+      lsp_semantic_module_probe(&project, requested, root, context, &semantic)) {
+    free(inputs);
+    dyn_sources_free(&project);
+    free(root);
+    return semantic;
+  }
   if (!loaded &&
       dyn_sources_merge(&project, "<lsp-completion>", &semantic.source) == 0) {
     semantic.source.context = context;

@@ -300,3 +300,19 @@ fn arguments_native(arena: *mem.Arena) [][]const u8!io.IoErr {
   if length == 32767 { fail .Capacity }
   return try split_wide(arena, #slice(raw, length))
 }
+
+fn process_id_native() isize {
+  return win.process_id()
+}
+
+fn exit_native(code: i32) {
+  _ = win.terminate_process_raw(win.current_process_raw(), #cast(u32, code))
+}
+
+fn current_directory_native(destination: []u8) []u8!io.IoErr {
+  return try win.current_directory(destination)
+}
+
+fn set_current_directory_native(path: []const u8) !io.IoErr {
+  try win.set_current_directory(path)
+}

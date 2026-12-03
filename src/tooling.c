@@ -898,6 +898,79 @@ static void format_print_diff(const char *path, const char *old_text, size_t old
   free(b);
 }
 
+int dyn_format_stdin(bool check, bool diff) {
+  size_t capacity = 4096, length = 0;
+  const size_t limit = 64u * 1024u * 1024u;
+  char *buf = malloc(capacity);
+  if (!buf) {
+    fprintf(stderr, "error: out of memory reading stdin\n");
+    return 2;
+  }
+  for (;;) {
+    if (length + 1 >= capacity) {
+      if (capacity >= limit) {
+        fprintf(stderr, "error: stdin input exceeds 64 MiB limit\n");
+        free(buf);
+        return 2;
+      }
+      size_t next_cap = capacity * 2;
+      if (next_cap > limit) next_cap = limit;
+      char *next = realloc(buf, next_cap);
+      if (!next) {
+        fprintf(stderr, "error: out of memory reading stdin\n");
+        free(buf);
+        return 2;
+      }
+      buf = next;
+      capacity = next_cap;
+    }
+    size_t got = fread(buf + length, 1, capacity - length - 1, stdin);
+    length += got;
+    if (got == 0) {
+      if (ferror(stdin)) {
+        fprintf(stderr, "error: failed reading stdin\n");
+        free(buf);
+        return 2;
+      }
+      break;
+    }
+  }
+  buf[length] = '\0';
+  DynSource source = {0};
+  source.path = "<stdin>";
+  source.text = buf;
+  source.length = length;
+  if (!dyn_format_syntax_ok(&source, true)) {
+    free(buf);
+    return 1;
+  }
+  char *formatted = NULL;
+  size_t out_len = 0;
+  if (!dyn_format_source(&source, &formatted, &out_len)) {
+    free(buf);
+    return 2;
+  }
+  int result = 0;
+  bool changed = (out_len != length || memcmp(formatted, buf, out_len) != 0);
+  if (diff) {
+    if (changed) {
+      format_print_diff("<stdin>", buf, length, formatted, out_len);
+      result = 1;
+    }
+  } else if (check) {
+    if (changed) {
+      fprintf(stderr, "<stdin>: needs formatting\n");
+      result = 1;
+    }
+  } else {
+    if (out_len > 0 && fwrite(formatted, 1, out_len, stdout) != out_len)
+      result = 2;
+  }
+  free(formatted);
+  free(buf);
+  return result;
+}
+
 int dyn_format_directory_ex(const char *directory, bool check, bool diff) {
   DynSources sources = {0};
   int loaded = tooling_load_ex(directory, &sources, true);
