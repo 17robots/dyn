@@ -1,0 +1,27 @@
+use "std/console"
+
+struct Counter {
+  value: i32,
+}
+
+struct Circle {
+  r: f64,
+}
+
+fn bump(counter: *Counter, by: i32) {
+  counter.value += by
+}
+
+fn area(circle: Circle) f64 {
+  return circle.r * circle.r * 3.0
+}
+
+fn main() {
+  counter := Counter{value: 0}
+  bump(&counter, 2)
+  pointer := &counter
+  bump(pointer, 1)
+  circle := Circle{r: 2.0}
+  name := "dyn"
+  console.println("{} {} {}", counter.value, area(circle), name.len)
+}

@@ -66,6 +66,17 @@ CASES = (
     ('fn main() {\n  const limit = 10\n  _ = limit\n}\n',
      "a constant takes ':=': write 'const limit := 10'\n 2 |   const limit = 10\n   |               ^\n"
      " fix: replace '=' with ':='"),
+    # Dyn has no methods: a call on a struct value names the module function
+    # that takes it, by pointer or by value as its first parameter says.
+    ('struct Counter { value: i32 }\nfn bump(counter: *Counter) {\n  counter.value += 1\n}\n\nfn main() {\n'
+     '  c := Counter{value: 0}\n  c.bump()\n}\n',
+     "Dyn has no methods: call bump(&c)\n 8 |   c.bump()\n   |     ^~~~\n fix: replace 'c.bump(' with 'bump(&c'"),
+    ('struct Circle { r: f64 }\nfn area(circle: Circle, scale: f64) f64 {\n  return circle.r * scale\n}\n\n'
+     'fn main() {\n  c := Circle{r: 1.0}\n  _ = c.area(2.0)\n}\n',
+     "Dyn has no methods: call area(c, ...)\n 8 |   _ = c.area(2.0)\n   |         ^~~~\n"
+     " fix: replace 'c.area(' with 'area(c, '"),
+    ('fn main() {\n  name := "dyn"\n  _ = name.len()\n}\n',
+     "'len' is a field, not a method: write name.len\n 3 |   _ = name.len()\n   |            ^~~\n fix: delete '()'"),
     # Another language's type is a guess; True, None and a primitive in the
     # wrong case have one Dyn spelling.
     ('fn main() {\n  x: int = 3\n  _ = x\n}\n', " suggestion: replace 'int' with 'i32'"),

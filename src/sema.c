@@ -57,6 +57,12 @@ typedef struct {
   /* Per function: an #asm wrote sp (an error unless the body is only #asm). */
   bool function_writes_sp;
   DynSpan function_sp_span;
+  /* The field expression a call is about to check as its callee, as in
+     p.bump(): a missing field there may be a method written as in other
+     languages. */
+  DynExprId method_target;
+  bool method_target_set;
+  uint32_t method_argument_count;
 } Sema;
 #define SEMA_HOIST_PENDING UINT32_MAX
 #define SEMA_HOIST_DROPPED (UINT32_MAX - 1)
@@ -649,6 +655,47 @@ static uint32_t sema_find_function(Sema *sema, DynAstProgram *a, DynSpan name,
       sema_find_global_name(sema, a, name, s) != UINT32_MAX)
     return UINT32_MAX;
   return sema_name_lookup(&sema->functions, a, name, s, true);
+}
+/* A call such as p.bump() where P has no field bump but this module has a
+   function bump whose first parameter takes a P or a *P: Dyn has no methods,
+   so name the call to write, with the fix when the receiver can be passed. */
+static bool method_call_error(Sema *sema, DynAstProgram *a, DynExprId field, DynType base, const DynSource *s,
+                              unsigned *errors) {
+  DynSpan name = a->expressions[field].span;
+  uint32_t fn = sema_find_function(sema, a, name, s);
+  if (fn == UINT32_MAX || !a->functions[fn].param_count) return false;
+  DynType first = a->params[a->functions[fn].param_start].type;
+  DynAstPointer *pointer = dyn_type_is_pointer(first) ? pointer_info(a, first) : NULL;
+  bool by_pointer = pointer && pointer->pointee == base;
+  if (!by_pointer && first != base) return false;
+  bool receiver_pointer = a->expressions[field].boolean;
+  DynSpan receiver = a->expressions[a->expressions[field].left].span;
+  int receiver_length = (int)(receiver.end_byte - receiver.start_byte), name_length = (int)(name.end_byte - name.start_byte);
+  const char *prefix = by_pointer && !receiver_pointer ? "&" : "";
+  const char *suffix = !by_pointer && receiver_pointer ? ".*" : "";
+  const char *more = sema->method_argument_count ? ", ..." : "";
+  bool simple = receiver.end_byte > receiver.start_byte && receiver_length <= 64;
+  for (uint32_t i = receiver.start_byte; simple && i < receiver.end_byte; ++i) {
+    char c = s->text[i];
+    simple = isalnum((unsigned char)c) || c == '_' || c == '.' || c == '[' || c == ']';
+  }
+  if (!simple) {
+    error_format(name, s, errors, "Dyn has no methods: call %.*s(...) with the value as its first argument",
+                 name_length, s->text + name.start_byte);
+    return true;
+  }
+  /* The edit: `p.bump(` becomes `bump(&p` and, before arguments, `, `. */
+  uint32_t open = name.end_byte;
+  while (open < s->length && (s->text[open] == ' ' || s->text[open] == '\t')) ++open;
+  if (open < s->length && s->text[open] == '(') {
+    char replacement[200];
+    snprintf(replacement, sizeof(replacement), "%.*s(%s%.*s%s%s", name_length, s->text + name.start_byte, prefix,
+             receiver_length, s->text + receiver.start_byte, suffix, sema->method_argument_count ? ", " : "");
+    dyn_diagnostic_fix(s, name.start_byte, receiver.start_byte, open + 1, replacement, true);
+  }
+  error_format(name, s, errors, "Dyn has no methods: call %.*s(%s%.*s%s%s)", name_length, s->text + name.start_byte,
+               prefix, receiver_length, s->text + receiver.start_byte, suffix, more);
+  return true;
 }
 static bool sema_is_untyped_const(Sema *sema, DynAstProgram *a, DynExprId id, const DynSource *s) {
   if (id == DYN_NO_EXPR) return false;
@@ -3796,12 +3843,41 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
     DynExprId target_expr = a->expressions[id].left;
     uint32_t item_start = a->expressions[id].item_start, item_count = a->expressions[id].item_count;
     DynSpan call_span = a->expressions[id].span;
+    /* p.bump() and name.len(): a field called like a method. */
+    bool member = a->expressions[target_expr].kind == DYN_EXPR_FIELD;
+    uint32_t receiver_start = member ? a->expressions[a->expressions[target_expr].left].span.start_byte : 0;
+    DynSpan member_name = a->expressions[target_expr].span;
+    DynExprId kept_target = sema->method_target;
+    bool kept_set = sema->method_target_set;
+    uint32_t kept_count = sema->method_argument_count;
+    sema->method_target = target_expr;
+    sema->method_target_set = member;
+    sema->method_argument_count = item_count;
     DynType target =
         check_expr(sema, a, target_expr, s, errors, DYN_TYPE_INFER);
+    sema->method_target = kept_target;
+    sema->method_target_set = kept_set;
+    sema->method_argument_count = kept_count;
     DynAstPointer *p = pointer_info(a, target);
     DynAstFnType *signature = p ? fn_type_info(a, p->pointee) : NULL;
     if (!signature) {
-      if (target != DYN_TYPE_ERROR)
+      if (member && target != DYN_TYPE_ERROR && !item_count) {
+        /* The parentheses go: `name.len()` is `name.len`. */
+        uint32_t open = member_name.end_byte, close;
+        while (open < s->length && (s->text[open] == ' ' || s->text[open] == '\t')) ++open;
+        close = open + 1;
+        while (close < s->length && (s->text[close] == ' ' || s->text[close] == '\t')) ++close;
+        int field_length = (int)(member_name.end_byte - member_name.start_byte);
+        int written = (int)(member_name.end_byte - receiver_start);
+        if (open < s->length && s->text[open] == '(' && close < s->length && s->text[close] == ')' && written <= 80)
+          dyn_diagnostic_fix(s, member_name.start_byte, member_name.end_byte, close + 1, "", true);
+        if (written <= 80)
+          error_format(member_name, s, errors, "'%.*s' is a field, not a method: write %.*s", field_length,
+                       s->text + member_name.start_byte, written, s->text + receiver_start);
+        else
+          error_format(member_name, s, errors, "'%.*s' is a field, not a method: leave out the ()", field_length,
+                       s->text + member_name.start_byte);
+      } else if (target != DYN_TYPE_ERROR)
         error_span(call_span, s, errors,
                    "call target must be function pointer");
       for (uint32_t i = 0; i < item_count; ++i)
@@ -4496,6 +4572,8 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
       char type_text[400], message[512];
       DynSpan name = a->expressions[id].span;
       if (renamed_member_error(struct_declaration_name(a, sid), name, s, errors, false, "field"))
+        return a->expressions[id].type = DYN_TYPE_ERROR;
+      if (sema->method_target_set && sema->method_target == id && method_call_error(sema, a, id, base, s, errors))
         return a->expressions[id].type = DYN_TYPE_ERROR;
       type_name_into(a, base, s, type_text, sizeof(type_text));
       snprintf(message, sizeof(message), "%s has no field '%.*s'", type_text,
