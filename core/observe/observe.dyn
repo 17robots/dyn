@@ -6,7 +6,7 @@ pub enum Kind { Allocated, AllocationFailed, Reclaimed, Released, ResourceOpened
 pub struct Event { kind: Kind, resource: u64, value: u64, source: []const u8, line: usize }
 pub struct Log { events: []Event, count: usize, dropped: usize }
 pub fn log(events: []Event) Log {
-  return Log{events: events}
+  return Log{ events: events }
 }
 // Full logs drop new events and count them in dropped; they never overwrite
 // earlier events or allocate.

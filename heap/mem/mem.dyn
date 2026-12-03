@@ -117,7 +117,7 @@ fn mapping_with_header(size: usize) Mapping {
   if mapping.committed < header_size() {
     if !mapping_commit(mapping.bytes, 0, header_size()) {
       _ = mapping_release(mapping.bytes)
-      return Mapping{error: -12}
+      return Mapping{ error: -12 }
     }
     mapping.committed = header_size()
   }

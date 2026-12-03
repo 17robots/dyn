@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """dyn fmt: canonical indentation, } else { joining, operator and colon spacing,
+brace spacing, parentheses around a whole condition,
 idempotence, comment preservation, clean std."""
 import os
 from pathlib import Path
@@ -90,13 +91,68 @@ fn add(a, b: i32, c: *const u8, rest: ...any) i32 {
   total: i32 = a + b * 2
   other := total - 1 // a-b stays in comments
   if total != other && a <= b { total += 1 }
-  p := Point{x: 1, y: total % -4}
+  p := Point{ x: 1, y: total % -4 }
   q := &p
   _ = "x:=y+1"
   _ = q.x >> 1
   return total * -other + p.x
 }
 fn main() { _ = add(1, 2, nil) }
+'''
+
+BRACES = '''struct P{x: i32}
+enum E{A, B}
+fn read() i32!E{
+  return 1
+}
+fn main(){
+  p := P{x: 1}
+  empty := P{}
+  _ = empty
+  if (p.x > 2) {
+    return
+  }
+  if(p.x > 3){
+    return
+  }
+  for ( p.x < 0 ) {
+  }
+  if (read() catch 0) == 1 {
+  }
+  if (P{x: 1}.x == 1) {
+  }
+  if #wrapping(p.x + 1) == 0 {
+  }
+  case p.x{
+    1 => {}
+    _ => {return}
+  }
+}
+'''
+BRACED = '''struct P { x: i32 }
+enum E { A, B }
+fn read() i32!E {
+  return 1
+}
+fn main() {
+  p := P{ x: 1 }
+  empty := P{}
+  _ = empty
+  if p.x > 2 { return }
+  if p.x > 3 { return }
+  for p.x < 0 {
+  }
+  if (read() catch 0) == 1 {
+  }
+  if (P{ x: 1 }.x == 1) {
+  }
+  if #wrapping(p.x + 1) == 0 {
+  }
+  case p.x {
+    1 => {}
+    _ => { return }
+  }
+}
 '''
 
 with tempfile.TemporaryDirectory(prefix='dyn-formatter-') as temporary:
@@ -124,6 +180,19 @@ with tempfile.TemporaryDirectory(prefix='dyn-formatter-') as temporary:
     assert (spacing / 'main.dyn').read_text() == SPACED, (spacing / 'main.dyn').read_text()
     assert fmt(spacing, '--check').returncode == 0
     assert subprocess.run([DYN, 'check', str(spacing), '--quiet'], capture_output=True).returncode == 0
+
+    # A space before a block's or declaration's brace and inside a struct
+    # literal's; parentheses around a whole condition go unless the
+    # condition needs them (a catch, a struct literal).
+    braces = work / 'braces'
+    braces.mkdir()
+    (braces / 'main.dyn').write_text(BRACES)
+    assert subprocess.run([DYN, 'check', str(braces), '--quiet'], capture_output=True).returncode == 0
+    assert fmt(braces).returncode == 0
+    assert (braces / 'main.dyn').read_text() == BRACED, (braces / 'main.dyn').read_text()
+    assert fmt(braces, '--check').returncode == 0
+    checked = subprocess.run([DYN, 'check', str(braces), '--quiet'], capture_output=True, text=True)
+    assert checked.returncode == 0, checked.stderr
 
     # Every std, runtime and vendor module stays formatted. Flattening their
     # indentation and reformatting reproduces them exactly, keeping comments.

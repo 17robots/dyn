@@ -162,7 +162,7 @@ pub fn parse_ipv6(arena: *mem.Arena, packet: []const u8, identifier: u16, name: 
 // bounded packet so records may arrive in any order without heap allocation.
 fn canonical_owner(packet: []const u8, start: usize, answers: usize, owner: []u8) Name {
   current := read_name(packet, 12, owner)
-  if !current.ok { return Name{offset: 12} }
+  if !current.ok { return Name{ offset: 12 } }
   hop: usize = 0
   for hop <= answers && hop < 128 {
     cursor := start
@@ -174,19 +174,19 @@ fn canonical_owner(packet: []const u8, start: usize, answers: usize, owner: []u8
       record_start := cursor
       record_name: [254]u8
       parsed := read_name(packet, cursor, record_name[..])
-      if !parsed.ok || parsed.end + 10 > packet.len { return Name{offset: record_start} }
+      if !parsed.ok || parsed.end + 10 > packet.len { return Name{ offset: record_start } }
       cursor = parsed.end
       kind := load_u16(packet, cursor)
       class := load_u16(packet, cursor + 2)
       length := #cast(usize, load_u16(packet, cursor + 8))
       cursor += 10
-      if length > packet.len - cursor { return Name{offset: record_start} }
+      if length > packet.len - cursor { return Name{ offset: record_start } }
       if kind == 5 && class == 1 && bytes.equal(record_name[..parsed.length], owner[..current.length]) {
         candidate: [254]u8
         alias := read_name(packet, cursor, candidate[..])
-        if !alias.ok || alias.end != cursor + length { return Name{offset: record_start} }
+        if !alias.ok || alias.end != cursor + length { return Name{ offset: record_start } }
         if found && !bytes.equal(target[..target_length], candidate[..alias.length]) {
-          return Name{offset: record_start}
+          return Name{ offset: record_start }
         }
         target_length = alias.length
         for j in 0..target_length {
@@ -204,7 +204,7 @@ fn canonical_owner(packet: []const u8, start: usize, answers: usize, owner: []u8
     current.length = target_length
     hop += 1
   }
-  return Name{offset: start}
+  return Name{ offset: start }
 }
 // A malformed response fails with InvalidInput.
 fn parse(packet: []const u8, identifier: u16, name: []const u8, addresses: []Ipv4, ipv6: []Ipv6, query_kind: u16, writing: bool) usize!io.IoErr {

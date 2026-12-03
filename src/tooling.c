@@ -19,12 +19,16 @@ static int replace_file(const DynSource *s, const char *text, size_t length);
 int dyn_format_directory(const char *directory, bool check);
 int dyn_docs_directory(const char *directory, bool json);
 
-/* Layout edits are insertions only, so they cannot change tokens. */
+/* Layout edits insert whitespace. The one edit that removes a token takes
+   the parentheses off a whole if or for condition, which cannot change how
+   the condition parses (format_condition_parens). */
 typedef struct {
   size_t offset;
-  unsigned indent; /* UINT_MAX inserts one space; otherwise newline + indent */
-  size_t end;      /* past offset: the whitespace up to end becomes one space */
+  unsigned indent; /* UINT_MAX inserts one space, FORMAT_DELETE nothing;
+                      otherwise newline + indent */
+  size_t end;      /* past offset: the text up to end is replaced */
 } FormatInsert;
+#define FORMAT_DELETE (UINT_MAX - 1)
 
 typedef struct {
   const char *text;
@@ -231,6 +235,65 @@ static void format_space_after(FormatEdits *edits, size_t at, size_t ceiling) {
   if (at < ceiling && !format_space_at(edits->text, at)) format_insert(edits, at, UINT_MAX);
 }
 
+/* The '{' of a node that owns its braces (a struct or enum declaration, a
+   struct literal, a case): the first in the gaps between its children, or
+   SIZE_MAX when a gap before it holds a comment. */
+static size_t format_open_brace(const char *text, const ExpNode *nodes, uint32_t id) {
+  const ExpNode *node = &nodes[id];
+  size_t from = node->start;
+  for (uint32_t child = node->first;; child = nodes[child].next) {
+    size_t to = child == UINT32_MAX ? node->end : nodes[child].start;
+    for (size_t i = from; i < to; ++i) {
+      if (text[i] == '/') return SIZE_MAX;
+      if (text[i] == '{') return i;
+    }
+    if (child == UINT32_MAX) return SIZE_MAX;
+    from = nodes[child].end;
+  }
+}
+
+/* Braces at open and close: a space before open when spaced, and a space
+   inside each brace of a nonempty pair on one line: `fn main() {`,
+   `P{ x: 1 }`, `struct P { x: i32 }`, `{ return }`. */
+static void format_braces(FormatEdits *edits, size_t open, size_t close, bool spaced) {
+  const char *text = edits->text;
+  if (open == SIZE_MAX || close <= open || text[open] != '{' || text[close] != '}') return;
+  if (spaced) format_space_before(edits, open, 0);
+  if (close == open + 1) return;
+  format_space_after(edits, open + 1, close);
+  if (!format_space_at(text, close - 1)) format_insert(edits, close, UINT_MAX);
+}
+
+static bool format_holds_kind(const ExpNode *nodes, uint32_t id, uint16_t kind) {
+  if (nodes[id].kind == kind) return true;
+  for (uint32_t child = nodes[id].first; child != UINT32_MAX; child = nodes[child].next)
+    if (format_holds_kind(nodes, child, kind)) return true;
+  return false;
+}
+
+/* `if (x > 2) {` becomes `if x > 2 {`: parentheses that hold an if or for
+   condition whole, on one line. Kept when the condition holds a brace (a
+   struct literal or block a bare condition would end at), a catch (whose
+   fallback needs them), or a comment, and for #wrapping(...). */
+static void format_condition_parens(FormatEdits *edits, const ExpNode *nodes, uint32_t group) {
+  const char *text = edits->text;
+  const ExpNode *node = &nodes[group];
+  if (node->kind != EXP_GROUP || (node->flags & EXP_WRAPPING) || node->end < node->start + 3) return;
+  size_t open = node->start, close = node->end - 1;
+  if (text[open] != '(' || text[close] != ')') return;
+  for (size_t i = open; i <= close; ++i)
+    if (strchr("{}\n/\"`", text[i])) return;
+  if (format_holds_kind(nodes, group, EXP_CATCH) || format_holds_kind(nodes, group, EXP_STRUCT)) return;
+  size_t first = open + 1, last = close;
+  while (first < close && format_space_at(text, first)) ++first;
+  while (last > first && format_space_at(text, last - 1)) --last;
+  /* `if(x)` keeps a space where the parenthesis was. */
+  format_insert(edits, open, open && !format_space_at(text, open - 1) ? UINT_MAX : FORMAT_DELETE);
+  if (!edits->failed) edits->items[edits->count - 1].end = first;
+  format_insert(edits, last, FORMAT_DELETE);
+  if (!edits->failed) edits->items[edits->count - 1].end = close + 1;
+}
+
 /* One space around a binary operator or an assignment, one after a declared
    name's colon (name: type, field: value) and around := and a declaration's
    =. Declaration punctuation lies between a node's children: names, types and
@@ -274,6 +337,23 @@ static void format_spacing(FormatEdits *edits, const ExpNode *nodes, uint32_t id
     }
     break;
   }
+  case SRC_BLOCK:
+    format_braces(edits, node->start, node->end - 1, true);
+    break;
+  case SRC_STRUCT: case SRC_ENUM: case SRC_CASE:
+    format_braces(edits, format_open_brace(text, nodes, id), node->end - 1, true);
+    break;
+  case EXP_STRUCT:
+    format_braces(edits, format_open_brace(text, nodes, id), node->end - 1, false);
+    break;
+  case SRC_IF:
+    if (node->first != UINT32_MAX) format_condition_parens(edits, nodes, node->first);
+    break;
+  case SRC_FOR_CONDITION:
+    if (node->first != UINT32_MAX && nodes[node->first].next == UINT32_MAX &&
+        nodes[node->first].start == node->start && nodes[node->first].end == node->end)
+      format_condition_parens(edits, nodes, node->first);
+    break;
   default:
     break;
   }
@@ -514,7 +594,7 @@ static bool format_pass(const DynSource *s, bool join, char **result, size_t *le
   format_compact(&edits, s);
   size_t extra = 0;
   for (size_t i = 0; i < edits.count; ++i)
-    extra += edits.items[i].indent == UINT_MAX ? 1 : 1 + edits.items[i].indent;
+    extra += edits.items[i].indent == FORMAT_DELETE ? 0 : edits.items[i].indent == UINT_MAX ? 1 : 1 + edits.items[i].indent;
   char *out = edits.failed ? NULL : malloc(s->length + extra + 2);
   if (!out) {
     free(edits.items);
@@ -527,8 +607,8 @@ static bool format_pass(const DynSource *s, bool join, char **result, size_t *le
   for (size_t i = 0; i <= s->length; ++i) {
     size_t skip = i;
     for (; next < edits.count && edits.items[next].offset == i; ++next) {
-      if (edits.items[next].indent == UINT_MAX) {
-        out[at++] = ' ';
+      if (edits.items[next].indent == UINT_MAX || edits.items[next].indent == FORMAT_DELETE) {
+        if (edits.items[next].indent == UINT_MAX) out[at++] = ' ';
         if (edits.items[next].end > skip) skip = edits.items[next].end;
         continue;
       }

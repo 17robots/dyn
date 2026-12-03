@@ -20,7 +20,7 @@ fn bump() {
 
 fn find(key: i32) Point!LookupErr {
   if key < 0 { fail .Missing }
-  return Point{x: key, y: key * 2}
+  return Point{ x: key, y: key * 2 }
 }
 
 fn either(key: i32) i32!(LookupErr | OtherErr) {
@@ -119,7 +119,7 @@ fn main() {
   console.println("name {} {}", name_value("3"), name_value("bad"))
   console.println("union {} {} {}", union_error(5), union_error(1), union_error(2))
   p := find(-1) catch {
-    break Point{x: 9, y: 9}
+    break Point{ x: 9, y: 9 }
   }
   q := find(4) catch {
     break Point{}

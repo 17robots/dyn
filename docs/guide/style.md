@@ -12,6 +12,12 @@ The naming rules are conventions; the formatter does not rename anything.
   `if wide { return 8 } else { return 4 }`. `else if` chains stay on separate lines.
 - One space after every comma: `add(4, 2)`, `[1, 2, 3]`. A comma before a closing bracket or at a
   line end gets no space.
+- A space before the `{` of a block or a declaration: `fn main() {`, `struct Point { x: i32 }`,
+  `case kind {`. A struct literal's `{` follows its type, with a space inside each brace when it
+  is not empty: `Point{ x: 1, y: 2 }`, `Point{}`.
+- No parentheses around a whole `if` or `for` condition: `if (x > 2) {` becomes `if x > 2 {`.
+  They stay when the condition needs them: around a `catch` with a fallback
+  (`if (read() catch 0) == 1 {`) or a struct literal.
 - LF line endings, no trailing spaces or tabs, and a final newline.
 
 ## Layout (by convention)

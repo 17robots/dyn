@@ -79,7 +79,7 @@ fn shape(arena: *mem.Arena, api: *const hb.Api, text: []const u8, clusters: []Cl
   at := first
   for at < last {
     cluster := clusters[at]
-    run := Run{start: cluster.start, end: cluster.end, first: at, last: at + 1, level: level(cluster, adjusted, first_scalar), script: cluster.script, face: cluster.face, tab: cluster.tab}
+    run := Run{ start: cluster.start, end: cluster.end, first: at, last: at + 1, level: level(cluster, adjusted, first_scalar), script: cluster.script, face: cluster.face, tab: cluster.tab }
     at += 1
     for at < last && !run.tab && !clusters[at].tab && level(clusters[at], adjusted, first_scalar) == run.level && clusters[at].script == run.script && clusters[at].face.font == run.face.font && clusters[at].face.data == run.face.data {
       run.end = clusters[at].end
@@ -87,7 +87,7 @@ fn shape(arena: *mem.Arena, api: *const hb.Api, text: []const u8, clusters: []Cl
       at += 1
     }
     if run.tab {
-      units[unit_count] = Unit{start: run.start, end: run.end, tab: true, break_after: true}
+      units[unit_count] = Unit{ start: run.start, end: run.end, tab: true, break_after: true }
       unit_count += 1
     } else {
       direction := hb.LeftToRight
@@ -107,7 +107,7 @@ fn shape(arena: *mem.Arena, api: *const hb.Api, text: []const u8, clusters: []Cl
       if soft && run.last == last {
         item_length -= 1
       }
-      shaped := hb.shape_run(arena, api, run.face.font, context_text, hb.Options{direction: direction, script: run.script, cluster_level: hb.MonotoneGraphemes, flags: flags, item_offset: #cast(u32, item_offset), has_item_length: true, item_length: #cast(i32, item_length)}, features[..]) catch err { return Span{ kind: problem_of(err) } }
+      shaped := hb.shape_run(arena, api, run.face.font, context_text, hb.Options{ direction: direction, script: run.script, cluster_level: hb.MonotoneGraphemes, flags: flags, item_offset: #cast(u32, item_offset), has_item_length: true, item_length: #cast(i32, item_length) }, features[..]) catch err { return Span{ kind: problem_of(err) } }
       run.glyphs = shaped
       for g in shaped {
         if g.cluster < item_offset { return Span{ kind: .InvalidInput } }
@@ -150,7 +150,7 @@ fn shape(arena: *mem.Arena, api: *const hb.Api, text: []const u8, clusters: []Cl
         if e == clusters.len || clusters[e].start != end {
           snapped_end = clusters[e - 1].end
         }
-        units[unit_count] = Unit{start: snapped_start, end: snapped_end, advance: advance}
+        units[unit_count] = Unit{ start: snapped_start, end: snapped_end, advance: advance }
         unit_count += 1
         run.advance += advance
         previous = source
@@ -181,7 +181,7 @@ fn shape(arena: *mem.Arena, api: *const hb.Api, text: []const u8, clusters: []Cl
       // A native shaper may remove a format-only run. Keep its source range
       // as an invisible, zero-width unit so byte positions remain queryable.
       if unit_count == begin_units {
-        units[unit_count] = Unit{start: run.start, end: run.end}
+        units[unit_count] = Unit{ start: run.start, end: run.end }
         unit_count += 1
       }
     }
@@ -246,12 +246,12 @@ fn emit(output: *Output, api: *const hb.Api, bidi_api: *const bidi.Api, text: []
     run := span.runs[ordered]
     if run.tab {
       width := (math.floor(x / tab) + 1.0) * tab - x
-      append(output, Glyph{font: run.face.data, start: base + run.start, end: base + run.end, x: x, y: y, advance: width, rtl: (run.level & 1) != 0, hidden: true})
+      append(output, Glyph{ font: run.face.data, start: base + run.start, end: base + run.end, x: x, y: y, advance: width, rtl: (run.level & 1) != 0, hidden: true })
       x += width
       continue
     }
     if run.glyphs.len == 0 {
-      append(output, Glyph{font: run.face.data, start: base + run.start, end: base + run.end, x: x, y: y, rtl: (run.level & 1) != 0, hidden: true})
+      append(output, Glyph{ font: run.face.data, start: base + run.start, end: base + run.end, x: x, y: y, rtl: (run.level & 1) != 0, hidden: true })
     }
     previous := run.end
     i: usize = 0
@@ -282,14 +282,14 @@ fn emit(output: *Output, api: *const hb.Api, bidi_api: *const bidi.Api, text: []
       for j in i..next {
         g := run.glyphs[j]
         width := #cast(f64, g.x_advance) / 64.0
-        append(output, Glyph{id: g.index, font: run.face.data, start: base + snapped_start, end: base + snapped_end, x: x, y: y, x_offset: #cast(f64, g.x_offset) / 64.0, y_offset: 0.0 - #cast(f64, g.y_offset) / 64.0, advance: width, rtl: (run.level & 1) != 0})
+        append(output, Glyph{ id: g.index, font: run.face.data, start: base + snapped_start, end: base + snapped_end, x: x, y: y, x_offset: #cast(f64, g.x_offset) / 64.0, y_offset: 0.0 - #cast(f64, g.y_offset) / 64.0, advance: width, rtl: (run.level & 1) != 0 })
         x += width
       }
       previous = source
       i = next
     }
   }
-  line_append(output, Line{start: base + start, end: base + end, glyph_start: glyph_start, glyph_count: output.glyph_count - glyph_start, width: x, y: y, rtl: paragraph.base == bidi.RightToLeft})
+  line_append(output, Line{ start: base + start, end: base + end, glyph_start: glyph_start, glyph_count: output.glyph_count - glyph_start, width: x, y: y, rtl: paragraph.base == bidi.RightToLeft })
   return .None
 }
 fn paragraph(output: *Output, api: *const hb.Api, bidi_api: *const bidi.Api, text: []const u8, base: usize, font: Font, options: Options) Problem {
@@ -318,7 +318,7 @@ fn paragraph(output: *Output, api: *const hb.Api, bidi_api: *const bidi.Api, tex
       }
       at += cp.width
     }
-    clusters[used] = Cluster{start: start, end: iterator.offset, scalar: scalar, level: resolved.levels[scalar], script: script, face: face, tab: utf8.decode(text, start).codepoint == 9}
+    clusters[used] = Cluster{ start: start, end: iterator.offset, scalar: scalar, level: resolved.levels[scalar], script: script, face: face, tab: utf8.decode(text, start).codepoint == 9 }
     scalar += utf8.codepoint_count(grapheme)
     used += 1
   }
@@ -391,7 +391,7 @@ fn paragraph(output: *Output, api: *const hb.Api, bidi_api: *const bidi.Api, tex
     accepted := false
     for !accepted {
       mem.arena_reset(candidate)
-      temporary := Output{arena: candidate, line_count: output.line_count}
+      temporary := Output{ arena: candidate, line_count: output.line_count }
       kind := emit(&temporary, api, bidi_api, text, &resolved, clusters, measured.units[u].start, measured.units[end - 1].end, base, font, tab)
       if kind != .None {
         mem.arena_release(candidate)
@@ -448,7 +448,7 @@ pub fn build(arena: *mem.Arena, source: []const u8, font: Font, api: *const hb.A
   }
   work := mem.arena_alloc(0)
   defer mem.arena_release(work)
-  output := Output{arena: work}
+  output := Output{ arena: work }
   begin: usize = 0
   at: usize = 0
   for at < source.len {
@@ -486,7 +486,7 @@ pub fn build(arena: *mem.Arena, source: []const u8, font: Font, api: *const hb.A
     line_node = line_node.next
   }
   success = true
-  return Layout{text: text, glyphs: glyphs, lines: lines, width: output.width, height: #cast(f64, output.line_count) * #cast(f64, font.line_height), line_height: font.line_height}
+  return Layout{ text: text, glyphs: glyphs, lines: lines, width: output.width, height: #cast(f64, output.line_count) * #cast(f64, font.line_height), line_height: font.line_height }
 }
 
 fn hit(layout: *const Layout, line_index, offset: usize) Hit {
@@ -652,7 +652,7 @@ fn selection_walk(layout: *const Layout, start, end: usize, destination: []Selec
               selection_store(destination, count, pending)
               count += 1
             }
-            pending = SelectionRect{line: line_index, start: glyph.start, end: glyph.end, x: left, y: line.y, width: right - left, height: layout.line_height}
+            pending = SelectionRect{ line: line_index, start: glyph.start, end: glyph.end, x: left, y: line.y, width: right - left, height: layout.line_height }
             active = true
           }
         } else if active {

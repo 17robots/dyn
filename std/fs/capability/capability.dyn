@@ -28,18 +28,18 @@ pub fn read(directory: *const Directory, path: []const u8, destination: []u8) us
     name[i] = path[i]
   }
   // O_CLOEXEC | O_NONBLOCK, RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | NO_MAGICLINKS.
-  how := OpenHow{flags: 526336, resolve: 14}
+  how := OpenHow{ flags: 526336, resolve: 14 }
   descriptor := sys.syscall4(sys.Openat2, directory.descriptor, &name[0], &how, #sizeof(OpenHow))
   if descriptor < 0 {
     if directory.events != nil {
       observe.record(directory.events,
-        observe.Event{kind: .Denied, resource: directory.resource, source: "std/fs/capability"})
+        observe.Event{ kind: .Denied, resource: directory.resource, source: "std/fs/capability" })
     }
     fail io.linux_err(descriptor)
   }
   if directory.events != nil {
     observe.record(directory.events,
-      observe.Event{kind: .ResourceOpened, resource: directory.resource, source: "std/fs/capability"})
+      observe.Event{ kind: .ResourceOpened, resource: directory.resource, source: "std/fs/capability" })
   }
   value: isize = 0
   if destination.len != 0 {
@@ -48,7 +48,7 @@ pub fn read(directory: *const Directory, path: []const u8, destination: []u8) us
   closed := sys.syscall1(sys.Close, descriptor)
   if directory.events != nil {
     observe.record(directory.events,
-      observe.Event{kind: .ResourceClosed, resource: directory.resource, source: "std/fs/capability"})
+      observe.Event{ kind: .ResourceClosed, resource: directory.resource, source: "std/fs/capability" })
   }
   if value < 0 { fail io.linux_err(value) }
   if closed < 0 { fail io.linux_err(closed) }
