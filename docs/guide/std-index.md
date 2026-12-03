@@ -4011,7 +4011,7 @@ needs an operating system.
 - `fn temporary_path(arena: *mem.Arena, prefix: []const u8, suffix: []const u8) []u8`
 - `fn expect(condition: bool, message: []const u8)`
 - `fn expect_false(condition: bool, message: []const u8)`
-- `fn expect_equal<T>(left, right: T, message: []const u8)`: Panics with message unless left and right are equal.
+- `fn expect_equal<T>(actual, expected: T, message: []const u8)`: Panics unless actual equals expected, with message and both values, as console.println prints them (text quoted).
 - `struct Benchmark { started: clock.Instant, iterations: usize }`
 - `fn benchmark_start(iterations: usize) Benchmark`
 - `fn benchmark_elapsed(benchmark: *Benchmark) i64`: Nanoseconds since benchmark_start.

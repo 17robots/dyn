@@ -1,6 +1,7 @@
 use clock "std/time"
 use io "core/io"
 use bytes "core/bytes"
+use fmt "core/fmt"
 pub fn expect(condition: bool, message: []const u8) {
   if !condition {
     #panic(message)
@@ -11,17 +12,39 @@ pub fn expect_false(condition: bool, message: []const u8) {
     #panic(message)
   }
 }
-// Panics with message unless left and right are equal. Text ([]u8, str)
-// compares by content; other values with ==.
-pub fn expect_equal<T>(left, right: T, message: []const u8) {
+// Panics unless actual equals expected, with message and both values, as
+// console.println prints them (text quoted). Text ([]u8, str) compares by
+// content; other values with ==.
+pub fn expect_equal<T>(actual, expected: T, message: []const u8) {
   case T {
     []const u8, []u8 => {
-      if !bytes.equal(left, right) { #panic(message) }
+      if !bytes.equal(actual, expected) { text_not_equal(message, actual, expected) }
     }
     _ => {
-      if left != right { #panic(message) }
+      if actual != expected { not_equal(message, actual, expected) }
     }
   }
+}
+// The report: message, then "  expected: VALUE" and "  actual:   VALUE".
+fn not_equal(message: []const u8, actual: any, expected: any) {
+  storage: [2048]u8
+  out := fmt.buffer(storage[..])
+  fmt.write(&out, message)
+  fmt.write(&out, "\n  expected: ")
+  fmt.write_value(&out, expected)
+  fmt.write(&out, "\n  actual:   ")
+  fmt.write_value(&out, actual)
+  #panic(fmt.bytes(&out))
+}
+fn text_not_equal(message: []const u8, actual: []const u8, expected: []const u8) {
+  storage: [2048]u8
+  out := fmt.buffer(storage[..])
+  fmt.write(&out, message)
+  fmt.write(&out, "\n  expected: ")
+  fmt.write_quoted(&out, expected)
+  fmt.write(&out, "\n  actual:   ")
+  fmt.write_quoted(&out, actual)
+  #panic(fmt.bytes(&out))
 }
 
 // The xorshift generator fuzz and check_property mutate inputs with. Its
