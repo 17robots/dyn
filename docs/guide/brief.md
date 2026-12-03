@@ -86,6 +86,11 @@ fn main() i32 {
 - Generics use `<T>`: `fn max<T>(a: T, b: T) T` infers `T` from arguments;
   `mem.push<Node>(arena)` names it. Inside a generic, `case T { ... }` picks
   code per type at compile time.
+- Print templates: `{}` the next value, `{x}`/`{X}` hexadecimal, `{:N}`
+  pads to N columns (numbers right, text left), `{:<N}`/`{:>N}` left/right,
+  `{:0N}` zero-padded number, `{:.P}` float decimals, `{:N.P}` both,
+  `{:08x}` hex with width, `{{`/`}}` a brace. Structs and enums print their
+  fields and variants.
 - `defer` runs at block exit. A panic ends the program; it is for bugs.
   `panic.assert(condition, "message")` (`core/panic`) checks one at run time,
   in every build; `#assert` checks constants at compile time.
@@ -146,7 +151,7 @@ arena, and `std/` needs an operating system.
 | --- | --- |
 | `std/console` | `print`, `println`, `eprint`, `eprintln`, `stdin()`, `stdout()`, `stderr()` |
 | `core/io` | `Reader`, `Writer`, `read`, `write`, `copy`, `print_to`, `Cursor`, `IoErr` |
-| `core/fmt` | `Buffer`, `print`, `{x}`, `{X}`, `{:08x}`, `{:04}`, `{:.2}`, `write_f64_shortest` |
+| `core/fmt` | `Buffer`, `print`, `{x}`, `{X}`, `{:<8}`, `{:08x}`, `{:04}`, `{:.2}`, `write_f64_shortest` |
 | `core/bufio` | `reader(console.stdin(), storage)`, `read_line`, buffered `writer` |
 | `std/fs` | `open`, `create`, `read`, `write`, `close`, `read_all`, `write_all`, `exists`, `list`, `remove`, `rename`, `metadata`, `make_directory`, `make_directory_all`, `atomic_begin`/`atomic_commit` |
 | `std/process` | `start().args`, `environment`, `spawn`, `wait` |
@@ -180,4 +185,5 @@ From Go, Rust, Zig and C:
 | `Vec<T>`, `ArrayList(T)`, `append` | `items: array.Array<T>`, `array.init(&items, arena, 0)`, `array.push` (`heap/container/array`) |
 | `fmt.Printf("%d", n)`, `println!("{}", n)` | `console.println("{}", n)` |
 | `printf("%#lx", n)`, `println!("{:#x}", n)` | `console.println("0x{x}", n)` |
+| `printf("%-8s %6.2f", s, x)`, `{:<8} {:>6.2}` | `console.println("{:<8} {:6.2}", s, x)` |
 | `import "fmt"`, `@import("std")` | `use "core/fmt"` |

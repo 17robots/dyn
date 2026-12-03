@@ -609,11 +609,31 @@ Comparisons do not chain: `0 <= i < n` is an error, written `0 <= i && i < n`. W
 ## Format templates
 
 Formatting is ordinary library code: `io.println`, `io.print_to`, `strings.format` and
-`fmt.print` take a template and `...any` values. `{}` inserts the next value and `{{` and `}}`
-write a brace. A missing value prints `{?}`, an extra one prints at the end as `{+value}`, and a
-value with no text form prints `{?}`. The compiler treats these functions like any other.
+`fmt.print` take a template and `...any` values. Each hole takes the next value; `{{` and `}}`
+write a brace.
+
+| Spec | Meaning |
+| --- | --- |
+| `{}` | the value's text form |
+| `{x}` `{X}` | an integer in lower- or uppercase hexadecimal, no prefix (`0x{x}`) |
+| `{:N}` | at least `N` columns: numbers on the right, anything else on the left |
+| `{:<N}` `{:>N}` | at least `N` columns, on the left or on the right |
+| `{:0N}` | a number padded with zeroes to `N` columns, after any minus sign |
+| `{:.P}` | an `f32` or `f64` rounded to `P` decimals, 0 to 15 |
+| `{:N.P}` `{:<N.P}` `{:>N.P}` | width and precision together |
+| `{:08x}` `{:<8X}` | hexadecimal with a width |
+
+The grammar is `{}`, `{x}`, `{X}` or `{:` [`<` or `>`] [`0`] [width] [`.` precision] [`x` or `X`]
+`}`. Width is 1 to 65535; an alignment or `0` needs one, and `0` takes no alignment. Precision
+is for floats and does not combine with hexadecimal, and a hexadecimal spec after `:` needs a
+width (`{x}` is the plain form). Width counts bytes and applies to every value with a text form.
+The default alignment follows Rust and Python: numbers right, text and everything else left.
+
 `dyn vet`, like Go's vet, checks calls that pass a literal with braces right before the values:
-a lone brace or a `{}` count that differs from the number of values is reported.
+a lone brace or a `{}` count that differs from the number of values is reported. A template that
+does not match prints anyway: a missing value prints `{?}`, an extra one prints at the end as
+`{+value}`, a bad spec such as `{:<x10}` prints as written in place of its value, and a value
+with no text form, such as a pointer, prints `{?}`.
 
 A struct or enum value prints its contents, read at run time through its `TypeInfo`:
 `io.println("{}", unit)` prints `Unit{name: ada, at: Vec2{x: 1.5, y: 2}, op: Sub}`. A plain enum

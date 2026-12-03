@@ -872,13 +872,14 @@ needs an operating system.
 - `fn write_u64_hex_upper(state: *Buffer, value: u64)`
 - `fn write_value(state: *Buffer, value: any)`: One value, as print would insert it;
 - `fn write_values(state: *Buffer, values: ...any)`: Each value in turn, as print would insert it;
-- `fn print(state: *Buffer, template: []const u8, arguments: ...any)`: Formats template into the buffer: {} inserts the next argument, {x} the next integer in lowercase hexadecimal, {{ and }} write braces.
+- `fn print(state: *Buffer, template: []const u8, arguments: ...any)`: Formats template into the buffer: {} inserts the next argument, {x} the next integer in lowercase hexadecimal, {:N} pads to N columns, and ...
 - `fn print_arguments(state: *Buffer, template: []const u8, arguments: []const any)`
-- `enum PieceKind { Text, Hole, Stray, Hex }`: What a template piece is: Text to write as is, a Hole ({} or {:spec}) for the next argument, a Stray lone brace, written as is though the ...
-- `struct Piece { text: []const u8, end: usize, kind: PieceKind, width: u16, precision: u8, has_precision: bool, zero_pad: bool, uppercase: bool, }`: A piece of a print template, from template_piece.
+- `enum PieceKind { Text, Hole, Stray, Hex, Bad }`: What a template piece is: Text to write as is, a Hole ({} or {:spec}) or a Hex hole ({x}, {X}, {:08x}) for the next argument, a Stray lone ...
+- `enum Align { Auto, Left, Right }`: Where a hole puts its value in its width: Auto puts numbers on the right and everything else (text, bools, structs, enums) on the left.
+- `struct Piece { text: []const u8, end: usize, kind: PieceKind, width: u16, precision: u8, has_precision: bool, zero_pad: bool, uppercase: bool, align: Align, }`: A piece of a print template, from template_piece.
 - `fn template_piece(template: []const u8, at: usize) Piece`: The piece of template that starts at at, which must be below template.len.
 - `fn union_member(value: any, member: *any) bool`: The member an error union value holds, such as the io.IoErr inside an io.IoErr | ParseErr, pointed at by member, which borrows value's ...
-- `fn write_formatted(state: *Buffer, piece: Piece, value: any)`: Writes value according to piece (handling {}, {x}, {X}, width, zero-padding, and float precision).
+- `fn write_formatted(state: *Buffer, piece: Piece, value: any)`: Writes value according to piece (handling {}, {x}, {X}, width, alignment, zero-padding, and float precision).
 - `fn write_hex(state: *Buffer, value: any)`: value, an integer, as {x} writes it: lowercase hexadecimal at its width.
 
 ## core/hash

@@ -125,63 +125,78 @@ fn own_text(value: any, shown: *[]const u8) bool {
   }
 }
 
-// Text and IoErr print here; every other value prints through
-// fmt.write_value. A value with no text form prints as a marker rather than
-// ending the line.
-fn print_value(writer: Writer, value: any) !IoErr {
+fn write_spaces(writer: Writer, count: usize) !IoErr {
+  spaces := "                                "
+  left := count
+  for left > 0 {
+    step := left
+    if step > spaces.len { step = spaces.len }
+    try write(writer, spaces[..step])
+    left -= step
+  }
+}
+
+// Text and IoErr print here, padded as piece says; every other value
+// prints through fmt.write_formatted. A value with no form for piece prints
+// as a marker rather than ending the line; false then.
+fn print_value(writer: Writer, piece: fmt.Piece, value: any) bool!IoErr {
   shown: []const u8 = ""
-  if own_text(value, &shown) {
+  if piece.kind == .Hole && !piece.has_precision && own_text(value, &shown) {
+    pad: usize = 0
+    if piece.width > shown.len { pad = piece.width - shown.len }
+    if piece.align == .Right { try write_spaces(writer, pad) }
     try write(writer, shown)
-    return
+    if piece.align != .Right { try write_spaces(writer, pad) }
+    return true
   }
   // Numbers fit 64 bytes; a struct may need the larger buffer.
   small: [64]u8
   rendered := fmt.buffer(small[..])
-  fmt.write_value(&rendered, value)
+  fmt.write_formatted(&rendered, piece, value)
   if rendered.broken {
     large: [1024]u8
     rendered = fmt.buffer(large[..])
-    fmt.write_value(&rendered, value)
+    fmt.write_formatted(&rendered, piece, value)
   }
   // Nothing written means the value has no text form.
   if rendered.broken || rendered.length == 0 {
     try write(writer, "{?}")
-  } else {
-    try write(writer, rendered.data[..rendered.length])
+    return false
   }
+  try write(writer, fmt.bytes(&rendered))
+  return true
 }
 
-// print_arguments is the non-variadic entry point used by forwarding wrappers.
-// The format language is intentionally small: {} inserts a value, {x} an
-// integer in lowercase hexadecimal (no prefix: write "0x{x}"); {{ and }}
-// write literal braces. dyn vet checks a literal template's {} count. A
-// template made at run time that does not match its arguments still prints:
-// a {} with no argument prints {?}, a lone brace prints as itself, and each
-// extra argument prints at the end as {+value}. The call then fails with
-// InvalidInput after everything is written.
+// print_arguments is the non-variadic entry point used by forwarding
+// wrappers. The format language is small: {} inserts a value, {x} an integer
+// in lowercase hexadecimal (no prefix: write "0x{x}"), {:N} pads it to N
+// columns; fmt.template_piece lists every spec. {{ and }} write literal
+// braces. dyn check rejects a literal template that does not match its
+// values. A template made at run time that does not match its arguments
+// still prints: a {} with no argument prints {?}, a lone brace prints as
+// itself, a bad spec such as {:<x10} prints as written in place of its
+// value, and each extra argument prints at the end as {+value}. The call
+// then fails with InvalidInput after everything is written.
 pub fn print_arguments(writer: Writer, template: []const u8, arguments: []const any) !IoErr {
   argument_index: usize = 0
   mismatch := false
   at: usize = 0
+  plain := fmt.Piece{ kind: .Hole }
   for at < template.len {
     piece := fmt.template_piece(template, at)
     at = piece.end
-    if piece.kind != .Hole && piece.kind != .Hex {
+    if piece.kind == .Text || piece.kind == .Stray {
       mismatch = mismatch || piece.kind == .Stray
       try write(writer, piece.text)
     } else if argument_index < arguments.len {
-      if piece.kind == .Hole && piece.width == 0 && !piece.has_precision {
-        try print_value(writer, arguments[argument_index])
+      if piece.kind == .Bad {
+        mismatch = true
+        try write(writer, piece.text)
       } else {
-        small: [128]u8
-        rendered := fmt.buffer(small[..])
-        fmt.write_formatted(&rendered, piece, arguments[argument_index])
-        if rendered.broken {
-          mismatch = true
-          try write(writer, "{?}")
-        } else {
-          try write(writer, rendered.data[..rendered.length])
-        }
+        shown := try print_value(writer, piece, arguments[argument_index])
+        // A plain {} of a value with no text form is no mismatch.
+        plain_hole := piece.kind == .Hole && piece.width == 0 && !piece.has_precision
+        mismatch = mismatch || (!shown && !plain_hole)
       }
       argument_index += 1
     } else {
@@ -192,7 +207,7 @@ pub fn print_arguments(writer: Writer, template: []const u8, arguments: []const 
   for argument_index < arguments.len {
     mismatch = true
     try write(writer, " {+")
-    try print_value(writer, arguments[argument_index])
+    _ = try print_value(writer, plain, arguments[argument_index])
     try write(writer, "}")
     argument_index += 1
   }

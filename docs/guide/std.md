@@ -130,7 +130,7 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `core/bytes` | Byte-slice operations, search, trimming, ASCII classes and case folding, and a splitter |
 | `core/bytes/search` | Prepared KMP search |
 | `heap/strings` | Split, join, format, replace, ASCII case, `Builder`, and string lists in an arena; byte search, trimming and glob matching are in `core/bytes`, number parsing in `core/parse`, line scanning in `core/text/scanner` |
-| `core/fmt` | Formatting into a bounded caller buffer, including `{x}`/`{X}`, width/zero-padding/precision specifiers and shortest round-trip floats |
+| `core/fmt` | Formatting into a bounded caller buffer: the template specs `{}` `{x}` `{X}` `{:N}` `{:<N}` `{:>N}` `{:0N}` `{:.P}` `{:N.P}` `{:08x}` (see [Format templates](language.md#format-templates)), structs and enums through `TypeInfo`, and shortest round-trip floats |
 | `heap/unicode`, `core/unicode/utf8`, `utf16` | Case folding, normalization, and grapheme, word and line segmentation; strict UTF-8 and UTF-16 |
 | `core/text/scanner` | Line, field and delimiter scanner with line and column positions |
 | `core/text/position` | Line/column positions in bytes, UTF-16 units or code points and the byte offsets they name, with LSP line breaks |

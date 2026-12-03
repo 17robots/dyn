@@ -2045,7 +2045,8 @@ static void vet_format_template(const DynAstProgram *a, const DynAstFn *callee, 
     } else if (c == '{' && next == ':') {
       size_t j = i + 2;
       bool valid = false;
-      if (j < text->length && text->data[j] == '0') ++j;
+      if (j < text->length && (text->data[j] == '<' || text->data[j] == '>')) ++j;
+      else if (j < text->length && text->data[j] == '0') ++j;
       while (j < text->length && text->data[j] >= '0' && text->data[j] <= '9') { valid = true; ++j; }
       if (j < text->length && text->data[j] == '.') {
         ++j;
@@ -2061,7 +2062,7 @@ static void vet_format_template(const DynAstProgram *a, const DynAstFn *callee, 
         continue;
       }
       sema_vet_note(s, a->expressions[template].span, false,
-                    "format template: invalid specifier; use {}, {x}, {X}, or {:08x}/{:04}/{:8}/{:.2}; write {{ for a literal brace");
+                    "format template: invalid specifier; use {}, {x}, {X}, or {:08x}/{:04}/{:8}/{:<8}/{:>8}/{:.2}; write {{ for a literal brace");
       return;
     } else if (next != c) {
       sema_vet_note(s, a->expressions[template].span, false,
