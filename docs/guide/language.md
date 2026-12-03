@@ -120,10 +120,14 @@ fn first<T>(items: []T) T {
 ```
 
 A call infers the type arguments from its arguments when every type parameter appears in a
-parameter's type: `max(x, y)`, `sort.sort(values)`. Arguments must agree exactly, with no implicit
-widening; a number literal or `nil` takes the type the other arguments give, so
-`thread.spawn(arena, stack, worker, nil)` infers `C` from `worker`. `max(x, y)` with `x: i32` and
-`y: i64` is an error (`T is both i32 and i64`); cast one argument. When a type parameter appears
+parameter's type: `max(x, y)`, `sort.sort(values)`. When the arguments give a type parameter
+different types, it becomes the one the others convert to without loss: `max(x, y)` with `x: i32`
+and `y: i64` is the `i64` instance, and an `i32` beside an `f64` gives `f64`. Types with no lossless
+meeting are an error naming both, as `max(a, b)` with `a: i64` and `b: u64` reports
+``T is i64 from `a`, but this argument makes it u64``; cast one argument. A type parameter an earlier
+parameter fixes exactly, as `items: *Array<T>` does, or one written explicitly, does not widen. A
+number literal or `nil` takes the type the other arguments give, so
+`thread.spawn(arena, stack, worker, nil)` infers `C` from `worker`. When a type parameter appears
 only in the result or the body, the call writes the arguments: `mem.push<Node>(arena)`,
 `size<u8>()`. Explicit arguments are always allowed, as in `max<i64>(1, 2)`.
 
@@ -245,7 +249,10 @@ memory; for a fixed-size `T` it compiles to stores in place. Zeroed bulk memory 
 a loop when its elements need defaults.
 
 Implicit numeric conversion is allowed only when destination represents every source-type
-value exactly. Constants adapt when their specific value fits, and a literal that does not fit
+value exactly. That includes integers into floats whose significand holds every value: integers
+of up to 32 bits (`u8` through `u32`, `i8` through `i32`) convert to `f64`, up to 16 bits to
+`f32`, and up to 8 bits to `f16`; `i64`, `u64`, `isize` and `usize` need `#cast` to become a
+float. Constants adapt when their specific value fits, and a literal that does not fit
 its context is a compile error, checked again for each type a generic function is called with.
 An integer literal in a float context is that float when it is exact (up to 2^24 for `f32`,
 2^53 for `f64`), so `x * 2` works for any numeric `T`. Integer overflow
@@ -299,13 +306,17 @@ have stable element stride and distinct elements have distinct addresses.
 An `if`, `for` or `case` header cannot hold a bare struct literal, since its `{` would read as the
 body: write `if p == (Point{ x: 1 }) { ... }`.
 
-`nocopy struct File { ... }` makes a type that owns something, such as a handle or an arena, and
-must not be duplicated. Copying a value of it is a compile error: binding it to a new name,
-passing it by value, assigning it, or reading it through a pointer with `p.*`. The rule carries
-over to every struct, array or enum that contains one. Pass `&file` to borrow it. `#take(&file)`
-moves the value out and leaves `file` fresh, as a declaration without an initializer would, so the
-old name can no longer close the same handle. A function may still return a `nocopy` value it made.
-`mem.Arena`, `heap.Heap` (`heap/mem/heap`), `sync.Channel<T>`, `thread.Scope` and `fiber.Fiber` are `nocopy`.
+`nocopy struct Session { ... }` makes a type whose value owns state that must exist exactly once,
+such as an arena header, a channel's queue or a fiber's stack. Copying a value of it is a compile
+error: binding it to a new name, passing it by value, assigning it, or reading it through a pointer
+with `p.*`. The rule carries over to every struct, array or enum that contains one. Pass `&session`
+to borrow it. `#take(&session)` moves the value out and leaves `session` fresh, as a declaration
+without an initializer would, so the old name no longer owns it. A function may still return a
+`nocopy` value it made. `mem.Arena`, `heap.Heap` (`heap/mem/heap`), `pool.Pool<T>`
+(`heap/container/pool`), `sync.Channel<T>`, `thread.Scope` and `fiber.Fiber` are `nocopy`.
+Handles to outside resources, such as `fs.File` or `net.Connection`, are plain values instead: a
+copy names the same descriptor, and the program decides which variable closes it (see
+[handles](memory.md#handles)).
 
 Functions may accept and return primitive or struct values. Neighbouring parameters of one type
 may share it: `fn elapsed(start, end: Instant) i64` declares `start: Instant, end: Instant`.
@@ -321,14 +332,14 @@ tags to match external numbers: `enum(i32) Errno { Ok = 0, NoEnt = 2, Intr = 4, 
 where an unset tag is the previous one plus one (`Io` is 5). Set tags are constant integers, must
 increase, and the first must be 0, so zeroed storage (`x: Color`, omitted struct fields,
 `mem.push`) always holds the first variant; make that variant mean empty, `Null` or `Ok`. Enums
-with payloads keep automatic tags. `enums.from_int(Errno, n)` turns an external number into the
+with payloads keep automatic tags. `enums.from_int<Errno>(n)` turns an external number into the
 variant with that tag, or the first variant when none has it; dense enums check a range and enums
 with set tags search their variants. Variants are written `Enum.Variant`. Where exactly one enum type is expected, in an assignment,
 a return, a struct literal field, an argument, a comparison with an enum value, `fail` or a
 `case` arm, `.Variant` is enough:
 `c: Color = .Green`, `fail .NotFound`. On a union `A | B` the enum is always written. Enums support
 equality and copy by value. `#cast(u8, op)` gives the tag. An integer
-becomes an enum only through `enums.from_int(Op, byte)`, which gives the first variant for a tag
+becomes an enum only through `enums.from_int<Op>(byte)`, which gives the first variant for a tag
 that names none; `#cast(Op, byte)` is an error. An exhaustive `case` that meets a tag matching no
 variant panics with `enum.tag.ok`. Enums without payloads have the size and alignment of the
 backing integer.
@@ -556,8 +567,10 @@ the operands of a binary operator: when one operand's type widens to the other's
 the operator works in the wider type, so `count_u32 * size_u64` is a `u64` and `index_u32 < limit_i64`
 compares as `i64`. Arithmetic is target-typed: where the value goes into a wider number type (a
 typed variable, an assignment, a field, an argument or a result), the operators compute in that
-type, so `total: u64 = a_u32 * b_u32` multiplies in `u64` and cannot wrap at 32 bits. Integers
-widen only to integers and floats only to floats; `#cast` and `:=` give no target, so
+type, so `total: u64 = a_u32 * b_u32` multiplies in `u64` and cannot wrap at 32 bits. The
+target type reaches an operator only from integer to wider integer and from float to wider float:
+`x: f64 = a_i32 * b_i32` multiplies in `i32` and then converts the product. `#cast` and `:=` give
+no target, so
 `n := a_u32 * b_u32` is a `u32`. Write the narrow type explicitly where wrapping is meant, as in
 `hashed: u32 = value * 2654435761`. `x += y` widens `y` to `x`'s type the same way. Shifts keep
 their rule: the result has the left operand's type, or the target's when that is wider.
@@ -608,7 +621,7 @@ Comparisons do not chain: `0 <= i < n` is an error, written `0 <= i && i < n`. W
 
 ## Format templates
 
-Formatting is ordinary library code: `io.println`, `io.print_to`, `strings.format` and
+Formatting is ordinary library code: `console.println`, `io.print_to`, `strings.format` and
 `fmt.print` take a template and `...any` values. Each hole takes the next value; `{{` and `}}`
 write a brace.
 
@@ -638,7 +651,7 @@ prints at the end as `{+value}`, a bad spec such as `{:<x10}` prints as written 
 value, and a value with no text form, such as a pointer, prints `{?}`.
 
 A struct or enum value prints its contents, read at run time through its `TypeInfo`:
-`io.println("{}", unit)` prints `Unit{name: ada, at: Vec2{x: 1.5, y: 2}, op: Sub}`. A plain enum
+`console.println("{}", unit)` prints `Unit{name: ada, at: Vec2{x: 1.5, y: 2}, op: Sub}`. A plain enum
 prints its variant's name, an enum with a payload `Variant(payload)`, such as `Invalid(4)`, and
 an error union `A | B` the member it holds. Any expression works, such as `spot()` or
 `points[i]`, and each is evaluated once like any other argument. `core/io` prints an `io.IoErr`,

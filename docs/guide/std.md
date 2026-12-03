@@ -167,7 +167,7 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `core/encoding/binary` | Fixed-width endian and unsigned LEB128 encoding |
 | `core/semver` | Semantic Versioning 2.0 values |
 | `heap/compress/deflate`, `gzip`, `zstd` | DEFLATE encode (zlib-level sizes) and decode, gzip members, zstd compress and decompress |
-| `core/archive/tar`, `zip` | TAR (ustar, PAX, GNU) and ZIP reading |
+| `core/archive/tar`, `heap/archive/zip` | TAR (ustar, PAX, GNU) and ZIP reading |
 | `core/image` | The decoded `Image` every codec returns, strided pixel views and RGBA color |
 | `heap/image/png`, `qoi` | PNG and QOI encode and decode, with caller RGBA storage |
 | `heap/image/bmp`, `tga`, `gif`, `jpeg` | BMP/TGA read-write, first-frame GIF and baseline JPEG decode |
@@ -274,8 +274,8 @@ checked, including intermediate dot products.
 `Mat3` and `Mat4` store columns and multiply column vectors; the right operand
 is applied first. Mat3 transforms are homogeneous 2D transforms. Rotations use
 radians and a right-handed convention. Cameras look down −Z; projection depth
-maps the near plane to −1 and the far plane to +1. Inverses and fallible
-constructors return `{value, ok}`; failure has a zero value. Inversion uses
+maps the near plane to −1 and the far plane to +1. Inverses and degenerate
+constructors (a singular matrix, a zero axis) return the zero value. Inversion uses
 partial pivoting and does not guarantee a useful answer for ill-conditioned
 matrices. Quaternions store `x, y, z, w`.
 

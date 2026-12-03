@@ -39,12 +39,12 @@ executable, and run it by name:
 ```text
 $ cat count.dyn
 #!/usr/bin/env dyn
-use "core/io"
+use "std/console"
 use process "std/process"
 
 fn main() {
   program := process.start()
-  io.println("{} arguments", program.args.len - 1)
+  console.println("{} arguments", program.args.len - 1)
 }
 $ chmod +x count.dyn
 $ ./count.dyn a b

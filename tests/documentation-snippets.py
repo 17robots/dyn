@@ -26,8 +26,8 @@ SKIP = ('docs/migrations/', 'docs/internals/generics-design.md',
 
 
 # A fragment's own words for the SDK that are gone (src/module.c, sema.c).
-STALE = re.compile(r"has no pub member|was removed|moved to '|moved to \S+ as|module '[^']*' not found in the selected"
-                   r"|was renamed '")
+STALE = re.compile(r"has no pub member|was removed|moved to '|moved to \S+ as|moved to \S+: write"
+                   r"|module '[^']*' not found|was renamed '")
 FOR_TARGET = re.compile(r' is for ([a-z0-9_-]+)[,;]')
 
 

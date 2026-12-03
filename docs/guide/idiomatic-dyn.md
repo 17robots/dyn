@@ -6,7 +6,8 @@ the [language reference](language.md); for the standard library, see [std](std.m
 ## The basic shape
 
 A directory is one module. All immediate `.dyn` files share a namespace. Put the executable entry
-point in `main.dyn`; it must be exactly `fn main()` (optionally `pub`). Import other modules with
+point in `main.dyn`: `fn main()`, or `fn main() i32` to return the process exit code. `main` is
+never `pub` and takes no parameters (call `process.start()` for the arguments). Import other modules with
 `use`, and qualify imported declarations. Import aliases are shared by all files in the
 module. Repeating an alias for the same module in another file is accepted and
 internally deduplicated; different aliases may also refer to the same module.
@@ -94,6 +95,10 @@ later blocks, retaining the first block. Rewind invalidates later allocations an
 frees blocks added after the mark. Release invalidates the arena pointer too:
 release an owner once, then discard or nil the pointer. Releasing nil is safe.
 
+Where running out is an expected outcome, such as a fixed buffer sized for
+typical input, `mem.try_push<T>`, `try_push_array<T>`, `try_push_value` and
+`try_push_bytes` fail with `mem.AllocErr` instead of panicking.
+
 Caller-buffer arenas never grow. The aligned header consumes `mem.ArenaHeader`
 bytes plus up to 15 initial alignment bytes, so provide payload size plus
 `mem.ArenaBufferOverhead` bytes to guarantee that payload capacity. A smaller
@@ -123,8 +128,10 @@ zeroed `[]Item`.
 
 ## Slices, strings, arrays, and pointers
 
-A string is immutable UTF-8 bytes: `[]const u8`. It is length-based, not zero-terminated. Slices and
-pointers borrow storage; they do not own it.
+A string is a `[]const u8`: a pointer and a byte count, not zero-terminated. Text from source files
+is UTF-8, but the type does not guarantee it: check outside input with `utf8.valid`
+(`core/unicode/utf8`) where it matters. `const` stops writes through this view only; another `[]u8`
+of the same memory can still change the bytes. Slices and pointers borrow storage; they do not own it.
 
 ```dyn
 storage: [64]u8
@@ -166,10 +173,10 @@ fn lookup(app: *const App, id: UserId) *const User {
 }
 ```
 
-Implicit numeric conversion happens only when every source value is exactly representable. Thus
-`u32 -> usize` and `i32 -> isize` are valid on a 64-bit target, while `i32 -> usize`, narrowing, and
-distinct-type conversion require `#cast`. A literal needs no cast into a distinct type:
-`id: UserId = 7`.
+Implicit numeric conversion happens only when every source value is exactly representable on every
+target. Thus `u32 -> usize`, `i32 -> isize`, `u8 -> f64` and `i32 -> f64` are implicit, while
+`i32 -> usize`, `u64 -> usize`, `i64 -> f64`, narrowing, and distinct-type conversion require `#cast`.
+A literal needs no cast into a distinct type: `id: UserId = 7`.
 
 Use native variadics through their named slice:
 
@@ -203,7 +210,7 @@ fn copy(arena: *mem.Arena, path: []const u8, copy_path: []const u8) !io.IoErr {
 
 ```dyn
 copy(arena, path, copy_path) catch err {
-  io.eprintln("tool: copy {}: {}", path, err)
+  console.eprintln("tool: copy {}: {}", path, err)
   return 1
 }
 ```
@@ -265,9 +272,13 @@ pub fn unpack(arena: *mem.Arena, data: []const u8, limit: usize) []const u8!pars
 
 Other outcomes are values, not failures:
 
-- **Absence in memory you own:** `map.get` returns `nil`, tree navigation
-  returns an empty stub, and every byte `find*` returns `text.len` on a
-  miss. Lookups into input (JSON, INI, HTTP) fail with `NotFound` instead.
+- **Absence in memory you own:** `map.get` returns `nil` and tree navigation
+  returns an empty stub. Lookups into input (JSON, INI, HTTP) fail with
+  `NotFound` instead.
+- **A search that misses fails:** every byte `find*` (`bytes.find`,
+  `find_byte`, `find_last`) and `sort.search` returns `usize!`. Handle the
+  miss with `try`, a fallback such as `bytes.find(text, ",") catch text.len`,
+  or `catch { ... }`.
 - **The end of an iterator** is `ended` on its state, set by the call that
   found nothing left; it is the one end-of-input flag. A field that says one
   unit is whole, such as `websocket.WebSocketFrame.complete`, is not about
@@ -298,8 +309,9 @@ for {
 }
 ```
 
-`pop` on `heap/container/array` and `core/container/ring` returns the zero value
-when empty; check the count first where empty is possible.
+`pop` on `heap/container/array` and `core/container/ring` returns `T!` and fails
+when the container is empty: `last := try array.pop(&items)`, or
+`array.pop(&items) catch fallback`.
 
 Ownership is independent of success: say whether a returned slice borrows the
 input, occupies caller storage or lives in a supplied arena, and never allocate
@@ -343,9 +355,10 @@ choice, not an arbitrary collection of flags.
 
 ## Text and I/O
 
-`core/io` owns the small `Reader`/`Writer` seam, standard streams, and formatted output.
-`core/fmt` remains useful when text must first be constructed in caller-owned
-storage. None of these require printing to be a compiler builtin or allocate implicitly.
+`core/io` owns the small `Reader`/`Writer` seam and formatted output to any writer;
+`std/console` owns the standard streams and printing to them. `core/fmt` remains useful when text
+must first be constructed in caller-owned storage. None of these require printing to be a compiler
+builtin or allocate implicitly.
 
 ```dyn
 use "core/io"
@@ -355,9 +368,11 @@ console.println("count: {}", count)
 try io.println_to(log_file, "count: {}", count)
 ```
 
-`io.print` and `io.println` write to standard output and `io.eprint` and `io.eprintln` to standard
-error; they ignore write failures such as a closed pipe. `io.print_to` and `io.println_to` take any
-writer and return `!io.IoErr`. All of them support `{}` substitutions and `{{`/`}}` literal braces.
+`console.print` and `console.println` write to standard output and `console.eprint` and
+`console.eprintln` to standard error; they ignore write failures such as a closed pipe.
+`console.stdin()`, `console.stdout()` and `console.stderr()` are the streams themselves, as
+`io.Reader` and `io.Writer` values. `io.print_to` and `io.println_to` take any writer and return
+`!io.IoErr`. All of them support `{}` substitutions and `{{`/`}}` literal braces.
 `std/terminal` provides terminal controls.
 
 A `Reader` or `Writer` is a data pointer and one function that returns `usize!io.IoErr`. `io.read`

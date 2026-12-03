@@ -10,7 +10,7 @@ To produce into fixed storage, wrap it in an arena:
 ```dyn
 storage: [64 + mem.ArenaBufferOverhead]u8
 arena := mem.arena_from_buffer(storage[..])
-text := fmt.format_u64(arena, 42)
+text := strings.format_u64(arena, 42)
 ```
 
 Running out of arena panics, like every arena push. Producers that cannot know
@@ -42,12 +42,12 @@ Caller storage remains at fixed-size, streaming, and raw ABI boundaries:
 
 Failure of an arena producer pushes nothing: the arena is rewound to where it
 was. Input that is not valid (bad UTF-8, a malformed escape, a corrupt stream)
-is reported as `ok` false; size never is.
+fails with `parse.ParseErr` and the byte offset; size never fails.
 
 | Producer | Result |
 | --- | --- |
 | `strings.clone`, `join`, `split`, `replace`, `format` | Slice in arena; `split` elements borrow the source |
-| `fmt.format_u64`, `i64_decimal`, `f64_decimal`, `u64_base` | Text in arena |
+| `strings.format_u64`, `format_i64`, `format_f64`, `format_u64_base` | Text in arena |
 | Hex/Base32/Base64 `encode`, `decode` | Bytes in arena; `decode` fails with `Invalid` at the offending byte |
 | JSON `encode`, `encode_pretty`, `write_string` | Text in arena; empty when the value is not encodable |
 | `path.join`, `clean`, `safe_join`, `relative`, `url.percent_encode`, `percent_decode`, `file_uri_from_path`, `path_from_file_uri` | Text in arena |
@@ -55,7 +55,7 @@ is reported as `ok` false; size never is.
 | `c.string_from_bytes` | NUL-terminated copy in arena; embedded NUL is invalid input |
 | `deflate.decompress`, `gzip.decompress`, `zstd.compress`, `decompress`, `zip.extract` | Bytes in arena |
 | `png`, `qoi` `encode`, `decode` | Bytes or pixels in arena |
-| Unicode `case_fold`, `normalize` | Text in arena; `ok` false for invalid UTF-8 |
+| Unicode `case_fold`, `normalize` | Text in arena; invalid UTF-8 fails with `parse.ParseErr` |
 | HTTP and WebSocket writers, DNS queries, `time.format_iso8601`, `debug.hexdump`, `flags.usage` | Bytes in arena |
 | `process.environment`, `fs.read_link`, `fs.app_directory` | Text in arena |
 

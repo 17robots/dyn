@@ -24,7 +24,7 @@ dyn run examples/02-wordcount < examples/02-wordcount/poem.txt
   however it returns; closing a file that never opened does nothing.
 - **Streaming through a seam.** `count_reader` takes an `io.Reader`, so the
   same code reads a file (`fs.reader(&file)`) and standard input
-  (`io.stdin()`). It reads 64 KiB at a time into one stack buffer, so a file
+  (`console.stdin()`). It reads 64 KiB at a time into one stack buffer, so a file
   of any size uses the same memory.
 - **State across chunks.** A word can be cut in two by a chunk boundary, so
   `Counts.in_word` carries that state from one chunk to the next.

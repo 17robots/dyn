@@ -49,7 +49,7 @@ shape:
 
 | Job | Shape |
 | --- | --- |
-| Fixed list | a slice from `mem.push_array<T>(&arena, n)` |
+| Fixed list | a slice from `mem.push_array<T>(arena, n)` |
 | Growing list | `array.Array<T>` with `array.init` (`heap/container/array`) |
 | Growing list on a shared arena | a chunk list (`heap/container/chunk`) |
 | Trees, free lists, an item in several lists | intrusive links (`core/container/list`) |
@@ -98,8 +98,8 @@ fn main() {
 
 - `items` is an ordinary slice: index it, walk it, pass it on.
 - `push` adds to the end; `push_ref` also returns the new element. `push_all`
-  adds a slice, `pop` removes the last element as a `{value, ok}` result, and
-  `clear` empties the array.
+  adds a slice, `pop` removes and returns the last element and fails (`T!`)
+  when the array is empty, and `clear` empties the array.
 - `get` returns nil past the end.
 - The last argument of `init` is a starting capacity: `array.init(&a, arena, n)`
   takes room for `n` elements at once, and 0 takes nothing until the first push.

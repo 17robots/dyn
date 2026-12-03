@@ -152,7 +152,9 @@ enum(i32) Errno {
   Io,
 }
 
-// A variant may carry one value. The first variant carries nothing.
+// A variant may carry one value. Here the first variant, Null, carries
+// nothing, so a zeroed Shape is empty; a first variant with a payload is
+// allowed too, and zeroed it holds a zero payload.
 enum Shape {
   Null,
   Circle(f32),          // radius

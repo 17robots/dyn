@@ -131,7 +131,7 @@ overflow: check `fmt.overflowed(&buffer)` once, or let `finish` fail.
   Fixed storage: `mem.arena_from_buffer(storage[..])`.
 - `mem.push<T>(arena)`, `mem.push_value(arena, value)`,
   `mem.push_array<T>(arena, n)` (zeroed), `mem.push_bytes(arena, n)` (uninitialized);
-  use `mem.try_push*` for fallible allocation (`T!mem.MemErr`).
+  use `mem.try_push*` for fallible allocation (`T!mem.AllocErr`).
 - Temporary work: `mark := mem.arena_mark(arena)`,
   `defer mem.arena_rewind(arena, mark)`. Per loop or request:
   `mem.arena_reset(arena)`. `dyn vet` warns on stale arena views across straight-line

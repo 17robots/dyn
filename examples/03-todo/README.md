@@ -22,10 +22,10 @@ Tasks are saved in `./todo.txt`, or the file named by `TODO_FILE`. See
 - **`case` on text** compares bytes: `case command { "list" => {...} _ => {...} }`.
   A text case always needs `_`.
 - **A growing array.** `array.Array<Task>` keeps its items in an arena;
-  `array.push` adds, `array.pop` removes the last one and says whether it found one.
+  `array.push` adds, `array.pop` removes the last one and fails when there is none.
 - **A parser that fails.** `parse_task` returns `Task!parse.ParseErr`, like
   the std parsers: `fail .Invalid(offset)` gives the byte where the line went
-  wrong. `parse.u64_decimal` reports bad numbers the same way.
+  wrong. `parse.value<u64>` reports bad numbers the same way.
 - **An error enum of your own.** `load` returns `!(io.IoErr | StoreErr)`:
   either the read failed, or `StoreErr.BadLine` names the line that is not a
   task. `report` uses `case` to print each kind. `save` returns `!io.IoErr`:

@@ -62,12 +62,12 @@ stack trace:
 
 Debuggers, profilers, `nm` and stack traces see the same names. A function of the main module
 keeps its own name (`main`, `fail`). A function of any other module is named by the path the
-program imports the module by, with `/` written as `.`: `heap.io.println`, `core.math.min`, and
+program imports the module by, with `/` written as `.`: `std.console.println`, `core.math.min`, and
 `drivers.uart.init` for the project module `./drivers/uart` (a module outside the project, such as
 `../shared/log`, starts with `^` for each `..`: `^.shared.log.write`). Globals are named the same
 way. An instance of a generic function appends each type argument: a plain type name after a dot
 (`core.math.min.u32`), anything else in parentheses with its Dyn spelling
-(`heap.list.push.([]const u8)`, `heap.list.push.(heap.io.Writer)`). `extern fn` and `export fn`
+(`heap.container.array.push.([]const u8)`, `heap.container.array.push.(core.io.Writer)`). `extern fn` and `export fn`
 use their link symbol. Names never depend on where the project or the SDK is on disk, so two
 checkouts build identical objects.
 

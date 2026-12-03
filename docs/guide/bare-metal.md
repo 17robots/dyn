@@ -71,12 +71,12 @@ board moves the image, stack and arena memory.
 | Need | RISC-V (`virt`) | Cortex-M7 (`mps2-an500`) |
 | --- | --- | --- |
 | Start | Code starts at `0x80000000`. The runtime sets the stack, enables the FPU, clears `.bss` and calls `main`. | The vector table is at address 0 in SSRAM1 (4 MiB, which holds the whole image). The runtime enables the FPU and the UART, clears `.bss` and calls `main`. |
-| Output | `io.stdout()` and `io.stderr()` write to the NS16550 UART at `0x10000000`. | The CMSDK UART0 at `0x40004000`. |
+| Output | `console.stdout()` and `console.stderr()` (and so `console.println`) write to the NS16550 UART at `0x10000000`. | The CMSDK UART0 at `0x40004000`. |
 | Memory | Arenas use the RAM between the end of the image and the stack. | Arenas use 3 MiB of SSRAM2/3 from `0x20000000`. |
 | Stack | The last 1 MiB of the default 128 MiB of RAM. | The last 1 MiB of SSRAM2/3, below `0x20400000`. |
 | Exit | Returning from `main` exits with status 0 through the SiFive test device at `0x100000`. | Arm semihosting (`SYS_EXIT_EXTENDED`); QEMU needs `-semihosting-config enable=on,target=native`. |
 
-On both boards `io.stdin()` reports end of input, and arenas take memory in
+On both boards `console.stdin()` reports end of input, and arenas take memory in
 last-in first-out order. A panic runs the panic handler, prints the message (and a stack
 trace in debug builds) to the UART, then exits with status 101. Any trap or
 fault prints `unexpected trap` and exits with status 102. Generated Dyn code
@@ -279,7 +279,7 @@ program exports. Each has a weak default:
 
 | Hook | Called for | Default |
 | --- | --- | --- |
-| `export fn f "dyn_hook_console_write"(data: *const u8, size: usize)` | `io.stdout()`, `io.stderr()`, panic messages and traces | discards the bytes |
+| `export fn f "dyn_hook_console_write"(data: *const u8, size: usize)` | `console.stdout()`, `console.stderr()`, panic messages and traces | discards the bytes |
 | `export fn f "dyn_hook_exit"(status: i32)` | after a panic (101) or a stack overflow (104) | interrupts off, then waits for interrupts forever |
 | `export fn f "dyn_hook_panic"(message: *const u8, size: usize)` | a panic, after the trace is captured and the panic handler ran | writes the message (and the trace in debug builds) to the console, then exits with 101 |
 
@@ -377,7 +377,7 @@ export fn entry "kmain"() {
 
 fn kernel_main() {
   stack.set_bottom(#cast(usize, &stack_bottom))
-  io.println("limine revision {}", base_revision[2] == 0)
+  console.println("limine revision {}", base_revision[2] == 0)
 }
 ```
 
@@ -759,7 +759,7 @@ the firmware's error code as an `SbiErr` (`InvalidParam`, `Denied`,
 
 ```dyn
 sbi.hart_start(1, arch.hart_entry(), top) catch err {
-  io.println("hart 1 did not start")
+  console.println("hart 1 did not start")
 }
 ```
 
@@ -945,7 +945,7 @@ value in the code the program reaches, its own or a library's, is an error
 that names the use. Reachability is the executable's: only what `main`,
 `export fn` and initializers reach counts, even for `--emit-object`, and a
 `case` arm on `any` for a float type that is never boxed is dropped, so
-`io.println("{}", count)` is fine, and so is printing an enum: reflection
+`console.println("{}", count)` is fine, and so is printing an enum: reflection
 can only produce a type that some TypeInfo names (a boxed type, a
 `#typeof(T)` type, or a field, element or payload type inside one), so a
 struct with an `f64` field brings the float formatting back, and an enum
