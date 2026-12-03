@@ -4,7 +4,7 @@
 Tests run in parallel (DYN_TEST_JOBS, default half the CPUs; 1 runs them in
 order). Tests that measure time, drive a desktop session or rebuild shared
 build outputs run alone after the parallel group. DYN_TEST_ONLY=a,b runs only
-the named tests."""
+the named tests (with or without .py)."""
 import concurrent.futures
 import os
 from pathlib import Path
@@ -16,7 +16,7 @@ ROOT=Path(__file__).resolve().parents[1]
 BUILD=Path(os.environ.get('BUILD',ROOT/'build')).resolve()
 TIMES=os.environ.get('DYN_TEST_TIMES')
 JOBS=max(1,int(os.environ.get('DYN_TEST_JOBS',max(1,(os.cpu_count() or 2)//2))))
-ONLY={name.strip() for name in os.environ.get('DYN_TEST_ONLY','').split(',') if name.strip()}
+ONLY={Path(name.strip()).stem for name in os.environ.get('DYN_TEST_ONLY','').split(',') if name.strip()}
 # Run alone: timing budgets, desktop sessions, and tests that rebuild or
 # rewrite shared files under BUILD.
 SERIAL_PREFIXES=('window-','vulkan-','ui-','native-ui','scale-benchmark','performance-','compile-budget',
