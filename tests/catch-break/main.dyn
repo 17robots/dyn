@@ -1,0 +1,129 @@
+// `break value` in a catch block ends the block and gives the catch its
+// value (rules.md rule 24): in a loop, nested, with defer, past an inner
+// loop, beside a label break, with a union error and a struct result.
+use "core/parse"
+use "std/console"
+
+enum LookupErr { Missing }
+enum OtherErr { Broken }
+
+struct Point {
+  x: i32,
+  y: i32,
+}
+
+counter: i32 = 0
+
+fn bump() {
+  counter += 1
+}
+
+fn find(key: i32) Point!LookupErr {
+  if key < 0 { fail .Missing }
+  return Point{x: key, y: key * 2}
+}
+
+fn either(key: i32) i32!(LookupErr | OtherErr) {
+  if key == 1 { fail LookupErr.Missing }
+  if key == 2 { fail OtherErr.Broken }
+  return key
+}
+
+fn sum(texts: []const []const u8) i32 {
+  total: i32 = 0
+  for text in texts {
+    n := parse.value<i32>(text) catch err {
+      console.eprintln("bad number {}: {}", text, err)
+      break 0
+    }
+    total += n
+  }
+  return total
+}
+
+fn nested(text: []const u8) i32 {
+  outer := parse.value<i32>(text) catch {
+    inner := parse.value<i32>("7") catch {
+      break -1
+    }
+    break inner + 100
+  }
+  return outer
+}
+
+fn with_defer(text: []const u8) i32 {
+  n := parse.value<i32>(text) catch {
+    defer bump()
+    if counter > 100 { break 2 }
+    break 1
+  }
+  return n
+}
+
+fn in_inner_loop(text: []const u8) i32 {
+  n := parse.value<i32>(text) catch {
+    for i: i32 in 0..10 {
+      if i == 3 { break i * 10 }
+    }
+    break 99
+  }
+  return n
+}
+
+fn labeled(texts: []const []const u8) i32 {
+  seen: i32 = 0
+  outer: for text in texts {
+    n := parse.value<i32>(text) catch {
+      if text.len > 3 { break outer }
+      break -1
+    }
+    seen += n
+  }
+  return seen
+}
+
+fn name_value(text: []const u8) i32 {
+  fallback: i32 = 42
+  n := parse.value<i32>(text) catch {
+    break fallback
+  }
+  return n
+}
+
+fn union_error(key: i32) i32 {
+  v := either(key) catch err {
+    case err {
+      LookupErr.Missing => { break -1 }
+      OtherErr.Broken => { break -2 }
+    }
+  }
+  return v
+}
+
+fn constant_branch(text: []const u8) i32 {
+  n := parse.value<i32>(text) catch {
+    if true { break 7 }
+    break 3
+  }
+  return n
+}
+
+fn main() {
+  texts: [4][]const u8 = ["1", "x", "20", "300"]
+  console.println("sum {}", sum(texts[..]))
+  console.println("nested {} {}", nested("5"), nested("bad"))
+  console.println("defer {} {} counter {}", with_defer("8"), with_defer("bad"), counter)
+  console.println("loop {} {}", in_inner_loop("4"), in_inner_loop("bad"))
+  words: [4][]const u8 = ["1", "no", "2", "long!"]
+  console.println("labeled {}", labeled(words[..]))
+  console.println("name {} {}", name_value("3"), name_value("bad"))
+  console.println("union {} {} {}", union_error(5), union_error(1), union_error(2))
+  p := find(-1) catch {
+    break Point{x: 9, y: 9}
+  }
+  q := find(4) catch {
+    break Point{}
+  }
+  console.println("struct {} {} {} {}", p.x, p.y, q.x, q.y)
+  console.println("constant {}", constant_branch("bad"))
+}

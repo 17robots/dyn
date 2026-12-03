@@ -264,7 +264,7 @@ evaluates its target once, so `a[i()] += f()` calls `i()` once. Struct literal f
 written order, not declaration order.
 
 `if` and condition-form `for` require `bool`. Bare `for {}` is an infinite loop. `break` and
-`continue` require an enclosing loop. Block locals are inaccessible after block exit. `for value in
+`continue` require an enclosing loop; `break value` belongs to catch blocks (see [errors](#errors)). Block locals are inaccessible after block exit. `for value in
 collection` accepts arrays and slices, evaluates the collection once, and copies each element into
 the loop-local binding. `for *value` binds a pointer to each source element. The pointer is `*const` when the collection is
 a const slice, so writing through it is an error there; arrays must be assignable.
@@ -500,8 +500,24 @@ the error and one flag.
 - `call() catch fallback` gives a value of the result type instead of failing; the fallback is
   evaluated only on failure. `call() catch {}` ignores the failure of a call that returns nothing.
 - `call() catch err { ... }` handles the failure with `err` bound to the error. On a call that
-  returns a value, the block must leave the enclosing code: `return`, `fail`, `break`, `continue`
-  or `#panic`. To make a value from a failure, return it from a small function.
+  returns a value, the block must not fall off its end: it leaves with `break value`, or leaves
+  the enclosing code with `return`, `fail`, `break`, `continue` or `#panic`. `break value` ends
+  the block, and the value becomes the result of the catch, so a program can report a failure
+  and go on with a default:
+
+  ```dyn
+  n := parse.value<i32>(text) catch {
+    console.eprintln("bad number {}, counting it as 0", text)
+    break 0
+  }
+  ```
+
+  The value must fit the call's result type, as a `catch fallback` must. `break value` ends the
+  innermost catch block on a call with a value, also from inside a loop in that block (a catch
+  block on a call with no value is passed over); a bare `break` still leaves the innermost loop.
+  `break name` is a label break when an enclosing loop has that label and otherwise gives the
+  value `name`; when `name` is both a label and a value in the block, it is an error. Defers in the
+  block run as it ends. Outside such a block, `break value` is an error.
 - `case err` matches the error: variants such as `.NotFound`, payloads such as `.Invalid(at)`,
   and on a union whole constituents, `io.IoErr(read) =>`, or single variants, `StoreErr.BadLine(n) =>`.
 - `errdefer statement` runs when the function fails after it, and not when it returns normally.

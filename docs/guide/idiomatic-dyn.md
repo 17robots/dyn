@@ -209,6 +209,15 @@ copy(arena, path, copy_path) catch err {
 ```
 
 React to one kind with `case`: `.NotFound => { ... }`, `_ => { fail err }`.
+To report a failure and go on with a value, end the block with `break value`;
+use `catch fallback` when there is nothing to report:
+
+```dyn
+limit := parse.value<u32>(text) catch {
+  console.eprintln("limit {} is not a number; using 100", text)
+  break 100
+}
+```
 
 Parsers and decoders (`heap/encoding/*`, `core/parse`, `core/semver`, URLs and
 HTTP heads) fail with `parse.ParseErr`: `Invalid(offset)` for malformed input

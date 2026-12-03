@@ -36,6 +36,10 @@ typedef struct {
   struct SemaHoist { DynExprId call, init; uint32_t local, stmt, local_stmt; } *hoists;
   size_t hoist_count, hoist_capacity;
   uint32_t defer_depth;
+  /* The catch blocks on calls with a value that enclose the statement being
+     checked, innermost last: what `break value` ends. */
+  struct SemaCatchTarget { DynExprId catch_expr; DynType type; } catch_targets[32];
+  uint32_t catch_target_count;
   /* Checking a case pattern on an error union or enum. */
   bool union_pattern;
   bool in_case_pattern;
@@ -3450,10 +3454,15 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
       }
     }
     uint32_t bstart = a->expressions[id].item_start, bcount = a->expressions[id].item_count;
+    /* `break value` inside the block ends it with that value. */
+    uint32_t targets = sema->catch_target_count;
+    bool target = in_ok != DYN_TYPE_VOID && targets < sizeof(sema->catch_targets) / sizeof(*sema->catch_targets);
+    if (target) sema->catch_targets[sema->catch_target_count++] = (struct SemaCatchTarget){id, in_ok};
     bool terminates = sema_block(sema, a, bstart, bcount, s, errors, true);
+    sema->catch_target_count = targets;
     if (clocal != UINT32_MAX) a->locals[clocal].active = false;
     if (in_ok != DYN_TYPE_VOID && !terminates)
-      error_span(span, s, errors, "catch block for non-void fallible expression must exit via return, fail, break, continue, or #panic");
+      error_span(span, s, errors, "a catch block on a call with a value must end with `break value`, return, fail, break, continue or #panic");
     return a->expressions[id].type = in_ok;
   }
   /* Recursive checks may grow expression, item and interned-type tables.
@@ -5826,6 +5835,70 @@ static void sema_place_hoists(Sema *sema, DynAstProgram *a, DynAstFn *fn, const 
   if (any && !hoist_block(sema, a, &fn->body_start, &fn->body_count, 0)) error_out_of_memory(fn->name, s, errors);
   sema->hoist_count = 0;
 }
+/* `break value` ends the innermost catch block on a call with a value, and
+   the value becomes the catch's result. `break name` is a label break when
+   an enclosing loop has that label, else a value. Returns false for a loop
+   break, which resolve_loop_control handles. */
+static bool sema_break_value(Sema *sema, DynAstProgram *a, DynAstStmt *st, const DynSource *s,
+                             unsigned *errors) {
+  bool in_catch = sema->catch_target_count > 0;
+  if (st->expression == DYN_NO_EXPR) {
+    if (!span_present(st->control_label)) return false;
+    bool label = false;
+    for (size_t i = sema->active_loop_count; i > 0 && !label; --i)
+      label = span_present(sema->active_loops[i - 1]->label) &&
+              dyn_span_text_equal(st->control_label, sema->active_loops[i - 1]->label, s);
+    bool value = find_local(sema, a, st->control_label, s) != UINT32_MAX ||
+                 sema_find_global_name(sema, a, st->control_label, s) != UINT32_MAX;
+    if (!in_catch) {
+      if (label || !value) return false;
+      int length = (int)(st->control_label.end_byte - st->control_label.start_byte);
+      error_format(st->span, s, errors,
+                   "no enclosing loop is labeled %.*s, and `break value` works only in a catch block "
+                   "on a call that returns a value",
+                   length, s->text + st->control_label.start_byte);
+      return true;
+    }
+    if (label && value) {
+      int length = (int)(st->control_label.end_byte - st->control_label.start_byte);
+      const char *text = s->text + st->control_label.start_byte;
+      error_format(st->control_label, s, errors,
+                   "`break %.*s` is ambiguous: %.*s is both a loop label and a value here; rename one",
+                   length, text, length, text);
+      return true;
+    }
+    if (label) return false;
+    SEMA_SERIAL_ONLY(return true);
+    DynExprId name = sema_push_expr(a, (DynAstExpr){.kind = DYN_EXPR_NAME, .span = st->control_label,
+                                                    .left = DYN_NO_EXPR, .right = DYN_NO_EXPR});
+    if (name == DYN_NO_EXPR) {
+      error_out_of_memory(st->span, s, errors);
+      return true;
+    }
+    st->expression = name;
+    st->control_label = (DynSpan){0};
+  }
+  if (!in_catch) {
+    error_span(st->span, s, errors,
+               "`break value` works only in a catch block on a call that returns a value; "
+               "a loop's break takes no value");
+    (void)check_expr(sema, a, st->expression, s, errors, DYN_TYPE_INFER);
+    st->expression = DYN_NO_EXPR;
+    return true;
+  }
+  struct SemaCatchTarget target = sema->catch_targets[sema->catch_target_count - 1];
+  a->expressions[target.catch_expr].catch_break = true;
+  DynType value = check_expr(sema, a, st->expression, s, errors, target.type);
+  check_nocopy_value(a, st->expression, s, errors);
+  vet_cast(sema, a, s, st->expression, target.type);
+  if (value != target.type && value != DYN_TYPE_ERROR) {
+    if (can_convert(sema, a, value, target.type))
+      st->expression = convert_expr(a, st->expression, target.type);
+    else
+      error_types(a, st->span, s, errors, "break value type mismatch", target.type, value);
+  }
+  return true;
+}
 static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
                               const DynSource *s, unsigned *errors) {
   if (st->kind == DYN_STMT_INVALID)
@@ -6015,6 +6088,8 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
                  "discard non-void call result with '_ = call()'");
     return false;
   }
+  if (st->kind == DYN_STMT_BREAK && sema_break_value(sema, a, st, s, errors))
+    return true;
   if (st->kind == DYN_STMT_BREAK || st->kind == DYN_STMT_CONTINUE) {
     (void)resolve_loop_control(sema, st, s, errors);
     return true;
@@ -7019,6 +7094,7 @@ static void sema_check_function(Sema *sema, DynAstProgram *a, const DynSource *s
     }
     sema->hoist_count = 0;
     sema->defer_depth = 0;
+    sema->catch_target_count = 0;
     sema->function_writes_sp = false;
     bool terminated =
         sema_block(sema, a, fn->body_start, fn->body_count, s, errors, false);

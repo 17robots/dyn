@@ -402,8 +402,21 @@ static uint32_t src_statement_body(Parser *p) {
         fail(p, p->token.start, "loop labels do not use a colon: write `break label` or `continue label`");
         return NONE;
       }
+      /* `break name` names a loop label or, in a catch block, a value;
+         sema decides. Anything longer is `break value`. */
+      bool alone = false;
       if (p->token.kind == NAME && !is(p, "true") && !is(p, "false") && !is(p, "nil")) {
-        child = name(p);
+        Token next = src_peek(p);
+        alone = next.newline || next.kind == END ||
+                (next.end - next.start == 1 && p->text[next.start] == '}');
+      }
+      if (alone || kind == SRC_CONTINUE) {
+        if (p->token.kind == NAME && !is(p, "true") && !is(p, "false") && !is(p, "nil")) {
+          child = name(p);
+          end = src_end(p, child, end);
+        }
+      } else if (!is(p, "}") && p->token.kind != END && src_expression_start(p)) {
+        child = expression(p, 0);
         end = src_end(p, child, end);
       }
     }

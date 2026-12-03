@@ -19,6 +19,7 @@ use "heap/container/array"
 use "heap/container/map"
 use files "std/fs"       // an import can be renamed
 use "core/panic"
+use "core/parse"
 
 // --------------------------------------------------- Constants and globals ---
 // Constants and types are PascalCase; functions, locals and fields are
@@ -316,6 +317,13 @@ fn memory() {
 // enum. try passes the failure up, catch handles it there, and case picks
 // out the kinds that matter.
 fn read_config(arena: *mem.Arena) {
+  // break value ends a catch block with the catch's value: report the
+  // failure, then go on with a default.
+  port := parse.value<u16>("80x") catch {
+    console.println("bad port, using 8080")
+    break 8080
+  }
+  console.println("port {}", port)
   text := files.read_all(arena, "does-not-exist.conf", 1 << 20) catch err {
     case err {
       .NotFound => { console.println("config missing") }

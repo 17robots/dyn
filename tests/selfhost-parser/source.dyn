@@ -570,8 +570,20 @@ fn src_statement_body(p: *Parser) u32 {
         fail(p, p.token.start, "loop labels do not use a colon: write `break label` or `continue label`")
         return None
       }
+      // `break name` names a loop label or, in a catch block, a value;
+      // sema decides. Anything longer is `break value`.
+      alone := false
       if p.token.kind == .Name && !token_is(p, "true") && !token_is(p, "false") && !token_is(p, "nil") {
-        child = parse_name(p)
+        next := src_peek(p)
+        alone = next.newline || next.kind == .End || (next.end - next.start == 1 && at(p, next.start, "}"))
+      }
+      if alone || kind == SrcContinue {
+        if p.token.kind == .Name && !token_is(p, "true") && !token_is(p, "false") && !token_is(p, "nil") {
+          child = parse_name(p)
+          end = src_end(p, child, end)
+        }
+      } else if !token_is(p, "}") && p.token.kind != .End && src_expression_start(p) {
+        child = expression(p, 0)
         end = src_end(p, child, end)
       }
     }

@@ -45,6 +45,11 @@ typedef struct {
   uint32_t race_read_fn;
   uint32_t race_write_fn;
   bool oom;
+  /* Enclosing catch blocks that `break value` leaves, innermost last: the
+     local that holds the catch's result and the one-pass loop the block
+     became. */
+  struct { uint32_t value_local, loop_id; } catch_breaks[32];
+  uint32_t catch_break_count;
 } ErrLower;
 
 static bool el_reserve_stmt(DynAstProgram *a) {
@@ -541,7 +546,41 @@ static DynExprId el_lower_expr(ErrLower *el, DynExprId id, ErrStmtBuf *pre, uint
     /* Arm 1: Err */
     uint32_t err_start = 0, err_count = 0;
     uint32_t err_bind = UINT32_MAX;
-    if (copy.boolean) {
+    if (copy.boolean && copy.catch_break && val_local != UINT32_MAX &&
+        el->catch_break_count < sizeof(el->catch_breaks) / sizeof(*el->catch_breaks)) {
+      /* A block that `break value` leaves becomes a loop that runs once:
+         `break value` sets the result and breaks out, running the block's
+         defers as at any exit. The block never falls through (sema), and a
+         final break guards the loop anyway. */
+      err_bind = copy.catch_local;
+      uint32_t body_start = copy.item_start, body_count = copy.item_count;
+      uint32_t loop_id = a->loop_count++;
+      el->catch_breaks[el->catch_break_count].value_local = val_local;
+      el->catch_breaks[el->catch_break_count].loop_id = loop_id;
+      ++el->catch_break_count;
+      el_lower_block(el, &body_start, &body_count, loop_depth + 1);
+      --el->catch_break_count;
+      ErrStmtBuf body;
+      el_buf_init(&body);
+      for (uint32_t k = 0; k < body_count; ++k) el_buf_push(&body, a->children[body_start + k], a);
+      el_buf_push(&body, el_push_stmt(el, (DynAstStmt){
+          .kind = DYN_STMT_BREAK, .span = copy.span, .expression = DYN_NO_EXPR,
+          .target = DYN_NO_EXPR, .local_id = UINT32_MAX,
+          .loop_depth = loop_depth + 1, .target_loop_id = loop_id}), a);
+      uint32_t loop_start = 0, loop_count = 0;
+      el_commit_children(el, &body, &loop_start, &loop_count);
+      el_buf_free(&body);
+      uint32_t loop = el_push_stmt(el, (DynAstStmt){
+          .kind = DYN_STMT_FOR, .span = copy.span, .declared_type = DYN_TYPE_INFER,
+          .expression = DYN_NO_EXPR, .target = DYN_NO_EXPR, .local_id = UINT32_MAX,
+          .body_start = loop_start, .body_count = loop_count, .for_broken = true,
+          .loop_depth = loop_depth, .loop_id = loop_id, .target_loop_id = UINT32_MAX});
+      ErrStmtBuf arm;
+      el_buf_init(&arm);
+      el_buf_push(&arm, loop, a);
+      el_commit_children(el, &arm, &err_start, &err_count);
+      el_buf_free(&arm);
+    } else if (copy.boolean) {
       err_bind = copy.catch_local;
       err_start = copy.item_start;
       err_count = copy.item_count;
@@ -1163,6 +1202,17 @@ static void el_lower_stmt(ErrLower *el, uint32_t stmt_id, ErrStmtBuf *out, uint3
   if (el->oom) return;
   DynAstProgram *a = el->a;
   DynAstStmt st = a->statements[stmt_id];
+  if (st.kind == DYN_STMT_BREAK && st.expression != DYN_NO_EXPR && el->catch_break_count) {
+    /* `break value`: set the catch's result, then leave its loop. */
+    uint32_t local = el->catch_breaks[el->catch_break_count - 1].value_local;
+    uint32_t loop_id = el->catch_breaks[el->catch_break_count - 1].loop_id;
+    DynExprId value = el_lower_expr(el, st.expression, out, loop_depth);
+    el_buf_push(out, el_stmt_assign_local(el, local, value, st.span, loop_depth), a);
+    a->statements[stmt_id].expression = DYN_NO_EXPR;
+    a->statements[stmt_id].target_loop_id = loop_id;
+    el_buf_push(out, stmt_id, a);
+    return;
+  }
   if (st.kind == DYN_STMT_FAIL) {
     DynExprId err_e = st.expression != DYN_NO_EXPR ? el_lower_expr(el, st.expression, out, loop_depth) : DYN_NO_EXPR;
     if (el->failed_local != UINT32_MAX) {
@@ -1670,4 +1720,10 @@ static void sema_lower_errors_all(DynAstProgram *a, const DynSource *s) {
       a->body_count = fn->body_count;
     }
   }
+  /* Lowering gave every reachable `break value` its loop. One left over is
+     in a branch a compile-time condition dropped: keep its checked value as
+     an inert statement so no break without a target remains. */
+  for (size_t i = 0; i < a->statement_count; ++i)
+    if (a->statements[i].kind == DYN_STMT_BREAK && a->statements[i].expression != DYN_NO_EXPR)
+      a->statements[i].kind = DYN_STMT_EXPR;
 }

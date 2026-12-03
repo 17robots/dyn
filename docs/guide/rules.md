@@ -59,8 +59,8 @@ behavior (std, vendor) is not language and is documented with each module.
     over an array or slice (`for value in values`, `for *value`, `for value, i`). A range steps by
     one; any other step is a condition loop.
 19. **`break` and `continue` act on the innermost loop, or on the loop their label names**
-    (`break outer`). A `for` with no condition and no `break` leaves only by `return` or a panic,
-    so no `return` needs to follow it.
+    (`break outer`). `break value` is the one exception (rule 24). A `for` with no condition and
+    no `break` leaves only by `return` or a panic, so no `return` needs to follow it.
 20. **`case` on an enum lists every variant or has `_`; `case` on an integer or text always has `_`.**
 21. **`defer` runs at block exit, last first,** on every exit: fall-through, `return`, `break`,
     `continue`.
@@ -72,8 +72,11 @@ behavior (std, vendor) is not language and is documented with each module.
 23. **A function that can fail returns `T!E`.** `E` is an enum or a union of enums (`A | B`);
     `T!` and `!` fail with no value. Failure is a return value: no exceptions, no unwinding.
 24. **Every failure is handled.** `try` passes it on, `catch fallback` replaces it with a value,
-    and `catch err { ... }` handles it; a block on a call with a value must leave with `return`,
-    `fail`, `break`, `continue` or `#panic`. `errdefer` runs only when the function fails.
+    and `catch err { ... }` handles it; a block on a call with a value must leave with
+    `break value`, `return`, `fail`, `break`, `continue` or `#panic`. `break value` ends the
+    innermost such block, even from a loop inside it, and the value, typed like a fallback,
+    becomes the catch's result. `break name` names a value only when no enclosing loop has that
+    label. `errdefer` runs only when the function fails.
 
 ## Memory
 

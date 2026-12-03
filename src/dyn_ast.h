@@ -205,6 +205,7 @@ typedef struct {
   bool wrap : 1; /* Set during lowering for integer +, -, *, unary - and <<. */
   bool enum_match : 1; /* x == .Variant / x == .Variant(v) on a payload enum */
   bool pointer_binding : 1; /* x == .Variant(*v) */
+  bool catch_break : 1; /* a catch block that some `break value` leaves */
   DynType type;
   DynSpan span;
   DynExprId left, right;

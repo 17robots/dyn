@@ -15,6 +15,8 @@ in range, odd flags
 control 25 -2 true four
 len 5 sum 56 middle 30 index 3
 memory bob 100 99 1 7
+bad port, using 8080
+port 8080
 config missing
 counter after defers 2
 generics 9 1.5 0 2 7

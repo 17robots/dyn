@@ -97,9 +97,10 @@ fn main() i32 {
    success. `fail .NotFound` fails; `return value` succeeds.
 2. `try f()` passes a failure up to the caller (running `defer` and
    `errdefer`); the caller's error type must include it. `f() catch err { ... }`
-   handles it: the block must leave with `return`, `fail`, `break`,
-   `continue` or `#panic`. `f() catch fallback` gives a value instead, and a
-   void call can `catch {}`.
+   handles it: on a call with a value the block ends with `break value`
+   (the catch's result, such as a default after logging) or leaves with
+   `return`, `fail`, `break`, `continue` or `#panic`. `f() catch fallback`
+   gives a value instead, and a void call can `catch {}`.
 3. `if err == .NotFound { ... }` or `case err { .NotFound => ... _ => ... }`
    reacts to one kind. `io.IoErr` is the error of `core/io`, `std/fs` and
    `std/process`; `console.println("{}", err)` prints its meaning, such as
