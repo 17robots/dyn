@@ -4,14 +4,12 @@ Generated automatically by `tools/sync-book.py` from this commit's compiler,
 standard library and `CHANGELOG.md`. Every list and sample output below is
 verified by `tests/book.py`.
 
-## Release 0.1.0-preview.60
+## Release 0.1.0-preview.61
 
-- **Array literal to `[]const T` slice coercion:** Array literals (`[a, b]`) now coerce directly where a `[]const T` slice is expected (function arguments, option-struct fields, locals, `const` globals, and field defaults) without a trailing `[..]`, propagating the element type for `.Variant` enum shorthand and untyped literals.
-- **Struct literals in struct field defaults:** Fixed an AST item-table bug where struct fields whose default value was itself a struct literal (or tagged-union payload) leaked their inner field items into the enclosing struct literal.
-- **Generic variadic functions:** Generic functions may now declare a trailing variadic parameter (`fn query<T>(..., args: ...any)` or `fn sum<T>(xs: ...T)`), with type inference across variadic arguments, dynamic argument storage beyond 64 arguments, and `dyn vet` format-placeholder checking.
-- **Enum shorthand vs. imported symbol collision:** Calling `.Variant(...)` on a payload enum no longer triggers a false `imported function must be module-qualified` error when an imported module exports a type or function with the same name.
-- **Workspace root discovery via `dyn.dcf`:** `dyn check`, `dyn test`, `dyn vet`, `dyn build`, `dyn run`, and `dyn lsp` now walk parent directories for `dyn.dcf` or `dyn.project` to establish the workspace import boundary while keeping the target subdirectory as the entry module (resolving bare imports against the entry directory first).
-- **`strings.Builder` arena ergonomics (`heap/strings`):** `strings.make_builder` now binds the arena on `Builder`, enabling `strings.push(&b, s)`, `strings.push_byte(&b, ch)`, and `strings.push_format(&b, template, args...)` without threading `arena` into every call; existing `strings.append*` functions remain unchanged.
+- **No diagnostic or semantic-token flicker (`dyn lsp`):** Removed the blank intermediate `publishDiagnostics: []` flash before semantic analysis, echoed `textDocument.version` on diagnostic publishes, returned LSP `-32800` (`RequestCancelled`) on cancelled `semanticTokens/full` requests, and fixed semantic token classification for function calls, struct literals, fields, type aliases, and import namespaces.
+- **LSP completion fixes (`dyn lsp`):** Stopped spamming completions when typing a closing `"` on `use "..."` or ordinary strings; added aliased import completion (`use alias "..."`); added `.len` completion on slices, `str`, fixed arrays, and SIMD vectors; expanded context-aware `.Variant` completion to incomplete `case` arms, `if`/`for` conditions, unclosed calls, and unclosed struct literals; and added uppercase `"A"`–`"Z"` trigger characters.
+- **Progressive-disclosure HTTP, thread, and fiber defaults:** - `std/net/socket`: added `socket.parse_ipv4` (`"127.0.0.1:8080"`, `"localhost:8080"`, `":8080"`).
+- **The Dyn Book overhaul:** Expanded all chapters with walkthroughs and explanations (including `core`/`heap`/`std`, `mem.sub_arena`, `heap/container/pool`, `std/thread/pool`, stateless HTTP, and splitting low-level layout, SIMD, and work-stealing fibers into Chapters 14, 15, and 16).
 
 ## Language lexicon
 

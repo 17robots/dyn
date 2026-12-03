@@ -12,6 +12,39 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.61
+
+### Language Server (`dyn lsp`), Standard Library & Book
+
+- **No diagnostic or semantic-token flicker (`dyn lsp`):** Removed the blank
+  intermediate `publishDiagnostics: []` flash before semantic analysis, echoed
+  `textDocument.version` on diagnostic publishes, returned LSP `-32800`
+  (`RequestCancelled`) on cancelled `semanticTokens/full` requests, and fixed
+  semantic token classification for function calls, struct literals, fields,
+  type aliases, and import namespaces.
+- **LSP completion fixes (`dyn lsp`):** Stopped spamming completions when
+  typing a closing `"` on `use "..."` or ordinary strings; added aliased import
+  completion (`use alias "..."`); added `.len` completion on slices, `str`,
+  fixed arrays, and SIMD vectors; expanded context-aware `.Variant` completion
+  to incomplete `case` arms, `if`/`for` conditions, unclosed calls, and
+  unclosed struct literals; and added uppercase `"A"`–`"Z"` trigger characters.
+- **Progressive-disclosure HTTP, thread, and fiber defaults:**
+  - `std/net/socket`: added `socket.parse_ipv4` (`"127.0.0.1:8080"`, `"localhost:8080"`, `":8080"`).
+  - `std/net/http` & `std/net/http/evented`: added stateless routes
+    (`http.PlainRoute`, `http.handle_get`/`handle_post`/..., `http.plain_router`,
+    `http.dispatch_plain`) and high-level `evented.listen`, `evented.listen_handler`,
+    and `evented.listen_with` with `evented.ListenOptions` (no `App` struct or
+    manual worker/arena wiring required unless you want it).
+  - `std/thread`, `std/thread/pool`, `std/fiber`: added `DefaultStackSize`,
+    option structs (`SpawnOptions`, `pool.Options`, `fiber.PoolOptions`),
+    `thread.run`, `thread.scope_run`, `pool.open`, and `fiber.pool_open`.
+  - Re-exported `pub type IoErr = io.IoErr` in `std/fs`, `std/net/http`,
+    `std/net/http/evented`, `std/thread`, and `std/thread/pool`.
+- **The Dyn Book overhaul:** Expanded all chapters with walkthroughs and
+  explanations (including `core`/`heap`/`std`, `mem.sub_arena`, `heap/container/pool`,
+  `std/thread/pool`, stateless HTTP, and splitting low-level layout, SIMD, and
+  work-stealing fibers into Chapters 14, 15, and 16).
+
 ## 0.1.0-preview.60
 
 ### Language, Compiler & Standard Library
