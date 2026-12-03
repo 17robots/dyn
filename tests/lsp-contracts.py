@@ -676,6 +676,15 @@ class Contracts(unittest.TestCase):
         self.assertTrue(any(d.get('code') == 'syntax' for d in diagnostics(responses, path)),
                         diagnostics(responses, path))
 
+    def test_unclosed_block_is_one_diagnostic_at_its_brace(self):
+        text = 'fn helper(x: i32) i32 {\n  if x > 0 {\n    return 1\n  return 0\n}\n\nfn main() {\n  _ = helper(2)\n}\n'
+        path = self.file('main.dyn', text)
+        responses, stderr = run_lsp([opened(path, text)])
+        self.assertEqual(stderr, '')
+        found = diagnostics(responses, path)
+        self.assertEqual([(d['message'], d['range']['start']) for d in found],
+                         [("unclosed '{': no '}' closes this block", {'line': 1, 'character': 11})], found)
+
     def test_library_import_diagnostics(self):
         text = 'use "core/io"\npub struct Sink { writer: io.Writer }\n'
         path = self.file('library.dyn', text)

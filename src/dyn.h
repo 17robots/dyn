@@ -447,6 +447,10 @@ typedef struct DynSyntaxFix {
 } DynSyntaxFix;
 void dyn_syntax_hint(const char *text, size_t length, size_t start, const char *error, char *message,
                      size_t capacity, DynSyntaxFix *fix);
+/* A module-level declaration at start, or the end of file where '}' was
+   expected, while a block is still open: open_at is the '{' that never
+   closed, judged by indentation where the braces alone cannot tell. */
+bool dyn_syntax_unclosed(const char *text, size_t length, size_t start, const char *expected, size_t *open_at);
 /* While a thread's capture is set, dyn_diagnostic_source keeps its
    diagnostics instead of reporting them; dyn_diagnostic_replay reports them
    later, in order, and empties the capture. Work done on worker threads

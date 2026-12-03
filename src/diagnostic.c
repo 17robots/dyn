@@ -836,6 +836,101 @@ static bool foreign_syntax_hint(const char *text, size_t length, size_t start, c
   }
   return word_operator_hint(text, length, start, message, capacity, fix);
 }
+/* Whether at starts a module-level declaration at column zero. */
+static bool declaration_start(const char *text, size_t length, size_t at) {
+  static const char *const words[] = {"fn", "pub", "struct", "enum", "union", "use", "extern", "export", "type",
+                                      "const", "distinct", "packed", "nocopy", "align", "thread_local"};
+  if (at >= length || (at && text[at - 1] != '\n')) return false;
+  for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); ++i)
+    if (word_is(text, length, at, words[i])) return true;
+  return false;
+}
+/* An open brace the indentation says was left open. */
+typedef struct OpenBrace {
+  size_t at, indent;
+} OpenBrace;
+enum { OPEN_BRACE_LIMIT = 256 };
+bool dyn_syntax_unclosed(const char *text, size_t length, size_t start, const char *expected, size_t *open_at) {
+  if (start > length) start = length;
+  bool at_end = start == length && expected && !strcmp(expected, "}");
+  if (!at_end) {
+    while (start && text[start - 1] != '\n') --start;
+    if (!declaration_start(text, length, start)) return false;
+  }
+  /* Braces as the parser counts them, past strings and comments, and blocks
+     as the indentation lays them out: a line indented no deeper than an open
+     block's own line, other than its '}', means that block never closed.
+     Both start over at each declaration outside every brace. */
+  OpenBrace real[OPEN_BRACE_LIMIT], shown[OPEN_BRACE_LIMIT];
+  size_t real_depth = 0, shown_depth = 0, found = SIZE_MAX;
+  bool raw = false;
+  size_t line = 0, depth_before = 0;
+  for (;;) {
+    size_t stop = line;
+    while (stop < length && text[stop] != '\n') ++stop;
+    bool raw_line = raw;
+    size_t first = line;
+    depth_before = real_depth;
+    while (first < stop && (text[first] == ' ' || text[first] == '\t')) ++first;
+    size_t last_brace = SIZE_MAX, last_code = SIZE_MAX;
+    for (size_t k = line; k < stop; ++k) {
+      char c = text[k];
+      if (raw) {
+        if (c == '`') raw = false;
+        continue;
+      }
+      if (c == '/' && k + 1 < stop && text[k + 1] == '/') break;
+      if (c == '`') {
+        raw = true;
+        continue;
+      }
+      if (c == '"' || c == '\'') {
+        for (++k; k < stop && text[k] != c; ++k)
+          if (text[k] == '\\') ++k;
+        last_code = k;
+        continue;
+      }
+      if (c == ' ' || c == '\t' || c == '\r') continue;
+      last_code = k;
+      if (c == '{') {
+        if (real_depth < OPEN_BRACE_LIMIT) real[real_depth] = (OpenBrace){k, first - line};
+        ++real_depth;
+        last_brace = k;
+      } else if (c == '}' && real_depth)
+        --real_depth;
+    }
+    if (!raw_line && first < stop && last_code != SIZE_MAX) {
+      size_t indent = first - line;
+      if (!indent && !depth_before) {
+        shown_depth = 0;
+        found = SIZE_MAX;
+      }
+      if (text[first] == '}') {
+        for (; shown_depth && shown[shown_depth - 1].indent > indent; --shown_depth)
+          if (found == SIZE_MAX) found = shown[shown_depth - 1].at;
+        if (shown_depth && shown[shown_depth - 1].indent == indent) --shown_depth;
+      } else
+        for (; shown_depth && shown[shown_depth - 1].indent >= indent; --shown_depth)
+          if (found == SIZE_MAX) found = shown[shown_depth - 1].at;
+      if (last_brace != SIZE_MAX && last_brace == last_code && shown_depth < OPEN_BRACE_LIMIT)
+        shown[shown_depth++] = (OpenBrace){last_brace, indent};
+    }
+    if (line >= start || stop >= length) break;
+    line = stop + 1;
+  }
+  /* Inside no block, the declaration is where it belongs. */
+  size_t open = at_end ? real_depth : depth_before;
+  if (!open) return false;
+  if (found != SIZE_MAX) {
+    *open_at = found;
+    return true;
+  }
+  if (open <= OPEN_BRACE_LIMIT) {
+    *open_at = real[open - 1].at;
+    return true;
+  }
+  return false;
+}
 /* Whether at's line starts with `loop`, as in Rust; line_at is where. */
 static bool loop_line_at(const char *text, size_t length, size_t at, size_t *line_at) {
   size_t ls = at;
@@ -900,8 +995,25 @@ void dyn_syntax_hint(const char *text, size_t length, size_t start, const char *
   } else
     foreign_syntax_hint(text, length, start, error, message, capacity, fix);
 }
+/* The brace last reported as unclosed, so the end of file that follows
+   does not report it again. */
+static _Thread_local struct {
+  const DynSource *source;
+  size_t at;
+} unclosed_reported;
 void dyn_report_syntax_error(const DynSource *source, uint32_t offset,
                              const char *error, const char *expected) {
+  size_t open_at;
+  if (dyn_syntax_unclosed(source->text, source->length, offset, expected, &open_at)) {
+    if (unclosed_reported.source == source && unclosed_reported.at == open_at) return;
+    unclosed_reported.source = source;
+    unclosed_reported.at = open_at;
+    bool at_end = offset >= source->length;
+    dyn_diagnostic_source("error", source, open_at, open_at + 1, "unclosed '{': no '}' closes this block");
+    dyn_diagnostic_source("note", source, offset, offset, at_end ? "the file ends inside that block"
+                                                                 : "this declaration is still inside that block");
+    return;
+  }
   char message[256];
   uint32_t end;
   dyn_syntax_error_message(source->text, source->length, offset, error, expected,

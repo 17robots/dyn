@@ -93,4 +93,13 @@ with tempfile.TemporaryDirectory(prefix='dyn-diagnostic-hints-') as temporary:
     (project / 'main.dyn').write_text('import: i32 = 5\n\nfn main() {\n  _ = import\n}\n')
     checked = subprocess.run([DYN, 'check', str(project)], capture_output=True, text=True, timeout=60)
     assert checked.returncode == 0, checked.stderr
-print('PASS diagnostic hints: member suggestions, related members, moved functions, private members, use instead of import, array literals, swapped arguments, a struct for its field, a wrong argument count alone, other languages\' syntax')
+    # An unclosed block is reported at its '{', with where the parser noticed.
+    project = Path(temporary) / 'unclosed'
+    project.mkdir()
+    (project / 'main.dyn').write_text('fn helper(x: i32) i32 {\n  if x > 0 {\n    return 1\n  return 0\n}\n\n'
+                                      'fn main() {\n  _ = helper(2)\n}\n')
+    checked = subprocess.run([DYN, 'check', str(project)], capture_output=True, text=True, timeout=60)
+    assert checked.stderr.count('error:') == 1, checked.stderr
+    assert "main.dyn:2:12: error: unclosed '{': no '}' closes this block\n 2 |   if x > 0 {\n" in checked.stderr, checked.stderr
+    assert "main.dyn:7:1: note: this declaration is still inside that block" in checked.stderr, checked.stderr
+print('PASS diagnostic hints: member suggestions, related members, moved functions, private members, use instead of import, array literals, swapped arguments, a struct for its field, a wrong argument count alone, other languages\' syntax, unclosed blocks')

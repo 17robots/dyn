@@ -795,6 +795,7 @@ bool lsp_publish_syntax(LspDocument *document) {
     size_t at = (size_t)lsp_bounded_printf(body, capacity,
         "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\","
         "\"params\":{\"uri\":\"%s\"%s,\"diagnostics\":[", uri, version_field);
+    size_t unclosed_at = SIZE_MAX;
     bool first = true;
     for (uint32_t i = 0; i < errors; ++i) {
       const ExpSyntaxError *error = &syntax->errors[i];
@@ -804,6 +805,16 @@ bool lsp_publish_syntax(LspDocument *document) {
                                error->expected, message, sizeof(message), &end);
       DynSyntaxFix fix;
       dyn_syntax_hint(document->text, length, error->offset, error->message, message, sizeof(message), &fix);
+      /* An unclosed block is reported once, at its '{'. */
+      size_t open_at;
+      if (dyn_syntax_unclosed(document->text, length, error->offset, error->expected, &open_at)) {
+        if (open_at == unclosed_at) continue;
+        unclosed_at = open_at;
+        snprintf(message, sizeof(message), "unclosed '{': no '}' closes this block");
+        fix = (DynSyntaxFix){0};
+        offset = (uint32_t)open_at;
+        end = offset + 1;
+      }
       char data[512];
       DynPoint fix_start = lsp_point(document, (uint32_t)fix.start), fix_end = lsp_point(document, (uint32_t)fix.end);
       lsp_fix_data(data, sizeof(data), fix.set, true, fix_start.row + 1, fix_start.column + 1, fix_end.row + 1,
