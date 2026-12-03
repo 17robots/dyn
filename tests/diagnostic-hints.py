@@ -66,6 +66,12 @@ CASES = (
     ('fn main() {\n  const limit = 10\n  _ = limit\n}\n',
      "a constant takes ':=': write 'const limit := 10'\n 2 |   const limit = 10\n   |               ^\n"
      " fix: replace '=' with ':='"),
+    # Another language's type is a guess; True, None and a primitive in the
+    # wrong case have one Dyn spelling.
+    ('fn main() {\n  x: int = 3\n  _ = x\n}\n', " suggestion: replace 'int' with 'i32'"),
+    ('fn main() {\n  x: U8 = 3\n  _ = x\n}\n', " fix: replace 'U8' with 'u8'"),
+    ('fn main() {\n  done := True\n  _ = done\n}\n', " fix: replace 'True' with 'true'"),
+    ('fn main() {\n  p: rawptr = NULL\n  _ = p\n}\n', " fix: replace 'NULL' with 'nil'"),
     ('fn main() {\n  a := true\n  b := false\n  if a and not b {\n  }\n}\n',
      "Dyn has no 'and', 'or' or 'not': write &&, || and !\n 4 |   if a and not b {\n   |        ^~~\n"
      " fix: replace 'and not ' with '&& !'"),

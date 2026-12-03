@@ -161,7 +161,10 @@ static void diagnostic_span(DynSpan p, const DynSource *s, unsigned *errors,
     ++*errors;
     return;
   }
-  dyn_diagnostic_source("error", s, p.start_byte, p.end_byte, message);
+  /* A type already reported as unknown shows as <error>: what follows from
+     it adds nothing the reader can act on. */
+  if (!(*errors && strstr(message, "<error>")))
+    dyn_diagnostic_source("error", s, p.start_byte, p.end_byte, message);
   ++*errors;
 }
 #define diagnostic(n, s, e, m) diagnostic_span((n), (s), (e), (m))

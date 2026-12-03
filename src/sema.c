@@ -120,6 +120,9 @@ static void error_span(DynSpan span, const DynSource *s, unsigned *e,
      serially, which reports it; locating it here would scan the source. */
   if (sema_work) return;
   if (sema_report.assert_failed) return;
+  /* A type already reported as unknown shows as <error>: what follows from
+     it adds nothing the reader can act on. */
+  if (*e > 1 && strstr(m, "<error>")) return;
   if (target_gap_reported(span, s)) return;
   if (sema_report.has_origin && span_in_library(s, span)) {
     dyn_diagnostic_source("error", s, sema_report.origin.start_byte, sema_report.origin.end_byte, m);
@@ -349,6 +352,16 @@ static unsigned name_distance(DynSpan unknown, DynSpan candidate,
     memcpy(previous, current, (bn + 1) * sizeof(*previous));
   }
   return previous[bn];
+}
+/* Another language's spelling of true, false or nil, or NULL. */
+static const char *foreign_literal(const char *text, size_t length) {
+  static const char *const words[][2] = {{"True", "true"}, {"TRUE", "true"}, {"False", "false"},
+                                         {"FALSE", "false"}, {"null", "nil"}, {"NULL", "nil"},
+                                         {"None", "nil"}, {"nullptr", "nil"}, {"Nil", "nil"},
+                                         {"NIL", "nil"}};
+  for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); ++i)
+    if (strlen(words[i][0]) == length && !memcmp(text, words[i][0], length)) return words[i][1];
+  return NULL;
 }
 static bool suggest_name(DynAstProgram *a, DynSpan unknown, const DynSource *s,
                          bool functions, char *message, size_t capacity) {
@@ -3919,16 +3932,22 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
     }
     char message[256];
     DynSpan name = a->expressions[id].span;
-    if (suggest_name(a, name, s, false, message, sizeof(message)))
+    const char *literal = foreign_literal(s->text + name.start_byte, name.end_byte - name.start_byte);
+    if (literal) {
+      /* True, None, nullptr and the like: one Dyn spelling each. */
+      int nlen = (int)(name.end_byte - name.start_byte);
+      dyn_diagnostic_fix(s, name.start_byte, name.start_byte, name.end_byte, literal, true);
+      if (!strcmp(literal, "nil"))
+        error_format(name, s, errors, "unknown name '%.*s'; Dyn writes 'nil' for null pointers", nlen,
+                     s->text + name.start_byte);
+      else
+        error_format(name, s, errors, "unknown name '%.*s'; did you mean '%s'?", nlen, s->text + name.start_byte,
+                     literal);
+    } else if (suggest_name(a, name, s, false, message, sizeof(message)))
       error_span(name, s, errors, message);
     else {
       size_t nlen = name.end_byte - name.start_byte;
-      if ((nlen == 4 && !memcmp(s->text + name.start_byte, "null", 4)) ||
-          (nlen == 4 && !memcmp(s->text + name.start_byte, "None", 4)) ||
-          (nlen == 7 && !memcmp(s->text + name.start_byte, "nullptr", 7)))
-        error_format(name, s, errors, "unknown name '%.*s'; Dyn writes 'nil' for null pointers",
-                     (int)nlen, s->text + name.start_byte);
-      else {
+      {
         bool hinted = false;
         size_t after = name.end_byte;
         while (after < s->length && (s->text[after] == ' ' || s->text[after] == '\t')) ++after;
