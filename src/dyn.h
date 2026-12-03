@@ -3,6 +3,11 @@
 
 #define DYN_FRONTEND_VERSION "12"
 #define DYN_FRONTEND_STAMP "dyn-c-frontend-" DYN_FRONTEND_VERSION
+/* The main file dyn test, bench and fuzz generate in the module directory.
+   Its functions are left out of debug stack traces. */
+#define DYN_HARNESS_FILE "__dyn_harness.dyn"
+/* The environment variable that numbers the function a harness runs. */
+#define DYN_HARNESS_INDEX "DYN_HARNESS_INDEX"
 
 #include <stdbool.h>
 #include <stddef.h>

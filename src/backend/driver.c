@@ -517,6 +517,12 @@ static bool trace_function(BackendContext *ctx, const DynIrFunction *f, const Dy
                            const DynLocationIndex *locations, uint32_t start, unsigned symbol) {
   const char *path = "?"; unsigned line, column;
   dyn_location_get(locations, source, f->source_offset, &path, &line, &column);
+  /* The test harness's main is dyn's, not the program's: a trace ends at
+     the test function. */
+  size_t path_length = path ? strlen(path) : 0, harness_length = strlen(DYN_HARNESS_FILE);
+  if (path_length >= harness_length && !strcmp(path + path_length - harness_length, DYN_HARNESS_FILE) &&
+      (path_length == harness_length || path[path_length - harness_length - 1] == '/'))
+    return true;
   char label[4096];
   int length = snprintf(label, sizeof(label), "%s (%s:", report_name(f), path ? path : "?");
   if (length < 0) return false;

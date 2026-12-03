@@ -88,19 +88,40 @@ the cache, `dyn cache stats` shows its size and `dyn cache clean` empties it.
 ## Tests, benchmarks and fuzzing
 
 `dyn test`, `dyn bench` and `dyn fuzz` find functions by name in the module
-and its `*_test.dyn` files, build one program that calls them in file order,
-and run it. `--filter TEXT` keeps the functions whose names contain `TEXT`.
+and its `*_test.dyn` files and build one program that can call each of them.
+They run that program once per function, in file order, with the environment
+variable `DYN_HARNESS_INDEX` naming the function, so a panic ends only its own
+function and the rest still run. `--filter TEXT` keeps the functions
+whose names contain `TEXT`.
 
 - `fn test_NAME()` passes when it returns and `fn test_NAME() !E` passes
-  unless it fails. A panic ends the run, so the tests after it do not run.
-  The last line is `test result: ok. N passed; 0 failed`, and the command
-  fails when any test failed.
+  unless it fails. After a test's own output comes `PASS test_NAME` or
+  `FAIL test_NAME`; a failure the test returned prints `error: VALUE` first.
+  The run ends with the failing names and
+  `test result: FAILED. N passed; M failed` (or `test result: ok. ...`), and
+  the command fails when any test failed.
+- `testing.expect_equal(actual, expected, message)` from `std/testing` panics
+  with the message and both values, as `console.println` prints them. The
+  stack trace of a debug build (the default) starts in `std/testing`; the
+  next line is the call in the test:
+
+  ```text
+  2 + 2 is not 5
+    expected: 5
+    actual:   4
+  stack trace:
+    at std.testing.not_equal (.../std/testing/testing.dyn:37)
+    at std.testing.expect_equal.i32 (.../std/testing/testing.dyn:24)
+    at test_add_wrong (math/math_test.dyn:7)
+  FAIL test_add_wrong
+  ```
 - `fn bench_NAME()` runs in a release build: ten calls to warm up, then
   eleven timed samples of `--iterations` calls (1000 by default). It prints
   the median and the slowest sample in nanoseconds per call.
 - `fn fuzz_NAME(input: []const u8)` gets `--iterations` inputs (1000 by
   default): empty, `[0]`, `[255]`, then up to 63 pseudo-random bytes from a
-  fixed seed, so a run repeats exactly. A panic is the failure.
+  fixed seed, so a run repeats exactly. A panic is the failure, and the
+  command prints `FUZZ fuzz_NAME: FAILED` and fails.
 
 A function with one of these prefixes but another shape (parameters a test
 does not take, a result, type parameters) is not run, and the command warns

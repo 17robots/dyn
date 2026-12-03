@@ -597,10 +597,15 @@ typedef struct {
   bool has_error_type;
 } HarnessTarget;
 
+/* Adds DYN_HARNESS_FILE to sources: a main that runs the function the
+   environment variable DYN_HARNESS_INDEX numbers (0 when unset) and returns
+   0 when it passed; the program's arguments stay the test's own. The
+   functions, in order, go to *found (owned by the caller). dyn runs the
+   program once per function, so a panic ends only its own test. */
 static bool harness_discover_and_append(const DynContext *context, DynSources *sources,
                                         const DynOptions *options, const char *input_dir,
                                         bool is_test, bool is_bench, bool is_fuzz,
-                                        size_t *found_count) {
+                                        HarnessTarget **found, size_t *found_count) {
   const char *prefix = is_test ? "test_" : is_bench ? "bench_" : "fuzz_";
   size_t prefix_len = strlen(prefix);
   HarnessTarget *targets = NULL;
@@ -690,107 +695,24 @@ static bool harness_discover_and_append(const DynContext *context, DynSources *s
   size_t len = 0, cap = 0;
   bool ok = strbuf_append(&code, &len, &cap,
                           "use __dyn_console \"std/console\"\n"
+                          "use __dyn_process \"std/process\"\n"
                           "use __dyn_fmt \"core/fmt\"\n");
   if (is_bench)
     ok = ok && strbuf_append(&code, &len, &cap, "use __dyn_time \"std/time\"\n");
   ok = ok && strbuf_append(&code, &len, &cap,
-                           is_test ? "fn main() i32 {\n  __dyn_buf: [1024]u8\n"
-                                   : "fn main() {\n  __dyn_buf: [1024]u8\n");
-  if (is_test) {
-    ok = ok && strbuf_append(&code, &len, &cap,
-                             "  __dyn_passed: u64 = 0\n"
-                             "  __dyn_failed: u64 = 0\n");
-    for (size_t i = 0; ok && i < target_count; ++i) {
-      char line[2048];
-      if (targets[i].is_fallible && targets[i].has_error_type) {
-        snprintf(line, sizeof(line),
-                 "  __dyn_ok_%zu := true\n"
-                 "  %s() catch __dyn_err_%zu {\n"
-                 "    __dyn_ok_%zu = false\n"
-                 "    __dyn_failed += 1\n"
-                 "    __dyn_console.println(\"FAIL %s: {}\", __dyn_err_%zu)\n"
-                 "  }\n"
-                 "  if __dyn_ok_%zu {\n"
-                 "    __dyn_passed += 1\n"
-                 "    __dyn_console.println(\"PASS %s\")\n"
-                 "  }\n",
-                 i, targets[i].name, i, i, targets[i].name, i, i, targets[i].name);
-      } else if (targets[i].is_fallible) {
-        snprintf(line, sizeof(line),
-                 "  __dyn_ok_%zu := true\n"
-                 "  %s() catch { __dyn_ok_%zu = false }\n"
-                 "  if __dyn_ok_%zu {\n"
-                 "    __dyn_passed += 1\n"
-                 "    __dyn_console.println(\"PASS %s\")\n"
-                 "  } else {\n"
-                 "    __dyn_failed += 1\n"
-                 "    __dyn_console.println(\"FAIL %s\")\n"
-                 "  }\n",
-                 i, targets[i].name, i, i, targets[i].name, targets[i].name);
-      } else {
-        snprintf(line, sizeof(line),
-                 "  %s()\n"
-                 "  __dyn_passed += 1\n"
-                 "  __dyn_console.println(\"PASS %s\")\n",
-                 targets[i].name, targets[i].name);
-      }
-      ok = strbuf_append(&code, &len, &cap, line);
-    }
-    ok = ok && strbuf_append(&code, &len, &cap,
-                             "  __dyn_out := __dyn_fmt.buffer(__dyn_buf[..])\n"
-                             "  if __dyn_failed == 0 {\n"
-                             "    __dyn_fmt.write(&__dyn_out, \"test result: ok. \")\n"
-                             "  } else {\n"
-                             "    __dyn_fmt.write(&__dyn_out, \"test result: FAILED. \")\n"
-                             "  }\n"
-                             "  __dyn_fmt.write_u64(&__dyn_out, __dyn_passed)\n"
-                             "  __dyn_fmt.write(&__dyn_out, \" passed; \")\n"
-                             "  __dyn_fmt.write_u64(&__dyn_out, __dyn_failed)\n"
-                             "  __dyn_fmt.write(&__dyn_out, \" failed\")\n"
-                             "  __dyn_console.println(__dyn_fmt.bytes(&__dyn_out))\n"
-                             "  if __dyn_failed != 0 { return 1 }\n"
-                             "  return 0\n");
-  } else if (is_bench) {
+                           "fn main() i32 {\n"
+                           "  __dyn_buf: [1024]u8\n"
+                           "  __dyn_program := __dyn_process.start()\n"
+                           "  __dyn_index: usize = 0\n"
+                           "  for __dyn_digit in __dyn_process.environment_or(__dyn_program.arena, \"" DYN_HARNESS_INDEX "\", \"0\") {\n"
+                           "    __dyn_index = __dyn_index * 10 + #cast(usize, __dyn_digit) - 48\n"
+                           "  }\n");
+  if (is_bench) {
     unsigned long long iters = options->iterations ? (unsigned long long)options->iterations : 1000ULL;
     char hdr[256];
     snprintf(hdr, sizeof(hdr), "  __dyn_iters: u64 = %llu\n  __dyn_samples: [11]i64\n", iters);
     ok = ok && strbuf_append(&code, &len, &cap, hdr);
-    for (size_t i = 0; ok && i < target_count; ++i) {
-      char blk[4096];
-      snprintf(blk, sizeof(blk),
-               "  for __dyn_w in 0..10 { %s() }\n"
-               "  for __dyn_s in 0..11 {\n"
-               "    __dyn_t0 := __dyn_time.monotonic_now()\n"
-               "    __dyn_k: u64 = 0\n"
-               "    for __dyn_k < __dyn_iters { %s()\n __dyn_k += 1 }\n"
-               "    __dyn_t1 := __dyn_time.monotonic_now()\n"
-               "    __dyn_dt := __dyn_time.elapsed(__dyn_t0, __dyn_t1)\n"
-               "    if __dyn_dt < 0 { __dyn_dt = 0 }\n"
-               "    __dyn_samples[__dyn_s] = __dyn_dt / #cast(i64, __dyn_iters)\n"
-               "  }\n"
-               "  for __dyn_a in 0..11 {\n"
-               "    for __dyn_b in __dyn_a + 1..11 {\n"
-               "      if __dyn_samples[__dyn_b] < __dyn_samples[__dyn_a] {\n"
-               "        __dyn_tmp := __dyn_samples[__dyn_a]\n"
-               "        __dyn_samples[__dyn_a] = __dyn_samples[__dyn_b]\n"
-               "        __dyn_samples[__dyn_b] = __dyn_tmp\n"
-               "      }\n"
-               "    }\n"
-               "  }\n"
-               "  __dyn_bo_%zu := __dyn_fmt.buffer(__dyn_buf[..])\n"
-               "  __dyn_fmt.write(&__dyn_bo_%zu, \"BENCH %s: iters=\")\n"
-               "  __dyn_fmt.write_u64(&__dyn_bo_%zu, __dyn_iters)\n"
-               "  __dyn_fmt.write(&__dyn_bo_%zu, \" median=\")\n"
-               "  __dyn_fmt.write_i64(&__dyn_bo_%zu, __dyn_samples[5])\n"
-               "  __dyn_fmt.write(&__dyn_bo_%zu, \" ns/op max=\")\n"
-               "  __dyn_fmt.write_i64(&__dyn_bo_%zu, __dyn_samples[10])\n"
-               "  __dyn_fmt.write(&__dyn_bo_%zu, \" ns/op\")\n"
-               "  __dyn_console.println(__dyn_fmt.bytes(&__dyn_bo_%zu))\n",
-               targets[i].name, targets[i].name,
-               i, i, targets[i].name, i, i, i, i, i, i, i);
-      ok = strbuf_append(&code, &len, &cap, blk);
-    }
-  } else {
+  } else if (is_fuzz) {
     unsigned long long iters = options->iterations ? (unsigned long long)options->iterations : 1000ULL;
     char hdr[256];
     snprintf(hdr, sizeof(hdr),
@@ -799,49 +721,97 @@ static bool harness_discover_and_append(const DynContext *context, DynSources *s
              "  __dyn_fbuf: [256]u8\n",
              iters);
     ok = ok && strbuf_append(&code, &len, &cap, hdr);
-    for (size_t i = 0; ok && i < target_count; ++i) {
-      char blk[4096];
+  }
+  for (size_t i = 0; ok && i < target_count; ++i) {
+    char blk[4096];
+    snprintf(blk, sizeof(blk), "  if __dyn_index == %zu {\n", i);
+    ok = strbuf_append(&code, &len, &cap, blk);
+    if (is_test) {
+      if (targets[i].is_fallible && targets[i].has_error_type)
+        snprintf(blk, sizeof(blk),
+                 "    %s() catch __dyn_err {\n"
+                 "      __dyn_console.println(\"error: {}\", __dyn_err)\n"
+                 "      return 1\n"
+                 "    }\n",
+                 targets[i].name);
+      else if (targets[i].is_fallible)
+        snprintf(blk, sizeof(blk), "    %s() catch { return 1 }\n", targets[i].name);
+      else
+        snprintf(blk, sizeof(blk), "    %s()\n", targets[i].name);
+    } else if (is_bench) {
       snprintf(blk, sizeof(blk),
-               "  __dyn_k_%zu: u64 = 0\n"
-               "  for __dyn_k_%zu < __dyn_iters {\n"
-               "    __dyn_seed ^= __dyn_seed << 13\n"
-               "    __dyn_seed ^= __dyn_seed >> 7\n"
-               "    __dyn_seed ^= __dyn_seed << 17\n"
-               "    __dyn_flen: usize = 0\n"
-               "    if __dyn_k_%zu == 0 {\n"
-               "      __dyn_flen = 0\n"
-               "    } else if __dyn_k_%zu == 1 {\n"
-               "      __dyn_flen = 1\n"
-               "      __dyn_fbuf[0] = 0\n"
-               "    } else if __dyn_k_%zu == 2 {\n"
-               "      __dyn_flen = 1\n"
-               "      __dyn_fbuf[0] = 255\n"
-               "    } else {\n"
-               "      __dyn_flen = #cast(usize, __dyn_seed & 63)\n"
-               "      for __dyn_j in 0..__dyn_flen {\n"
-               "        __dyn_seed ^= __dyn_seed << 13\n"
-               "        __dyn_seed ^= __dyn_seed >> 7\n"
-               "        __dyn_seed ^= __dyn_seed << 17\n"
-               "        __dyn_fbuf[__dyn_j] = #cast(u8, __dyn_seed & 255)\n"
+               "    for __dyn_w in 0..10 { %s() }\n"
+               "    for __dyn_s in 0..11 {\n"
+               "      __dyn_t0 := __dyn_time.monotonic_now()\n"
+               "      __dyn_k: u64 = 0\n"
+               "      for __dyn_k < __dyn_iters { %s()\n __dyn_k += 1 }\n"
+               "      __dyn_t1 := __dyn_time.monotonic_now()\n"
+               "      __dyn_dt := __dyn_time.elapsed(__dyn_t0, __dyn_t1)\n"
+               "      if __dyn_dt < 0 { __dyn_dt = 0 }\n"
+               "      __dyn_samples[__dyn_s] = __dyn_dt / #cast(i64, __dyn_iters)\n"
+               "    }\n"
+               "    for __dyn_a in 0..11 {\n"
+               "      for __dyn_b in __dyn_a + 1..11 {\n"
+               "        if __dyn_samples[__dyn_b] < __dyn_samples[__dyn_a] {\n"
+               "          __dyn_tmp := __dyn_samples[__dyn_a]\n"
+               "          __dyn_samples[__dyn_a] = __dyn_samples[__dyn_b]\n"
+               "          __dyn_samples[__dyn_b] = __dyn_tmp\n"
+               "        }\n"
                "      }\n"
                "    }\n"
-               "    %s(__dyn_fbuf[..__dyn_flen])\n"
-               "    __dyn_k_%zu += 1\n"
-               "  }\n"
-               "  __dyn_fo_%zu := __dyn_fmt.buffer(__dyn_buf[..])\n"
-               "  __dyn_fmt.write(&__dyn_fo_%zu, \"FUZZ %s: OK (\")\n"
-               "  __dyn_fmt.write_u64(&__dyn_fo_%zu, __dyn_iters)\n"
-               "  __dyn_fmt.write(&__dyn_fo_%zu, \" iterations)\")\n"
-               "  __dyn_console.println(__dyn_fmt.bytes(&__dyn_fo_%zu))\n",
-               i, i, i, i, i, targets[i].name, i,
-               i, i, targets[i].name, i, i, i);
-      ok = strbuf_append(&code, &len, &cap, blk);
+               "    __dyn_out := __dyn_fmt.buffer(__dyn_buf[..])\n"
+               "    __dyn_fmt.write(&__dyn_out, \"BENCH %s: iters=\")\n"
+               "    __dyn_fmt.write_u64(&__dyn_out, __dyn_iters)\n"
+               "    __dyn_fmt.write(&__dyn_out, \" median=\")\n"
+               "    __dyn_fmt.write_i64(&__dyn_out, __dyn_samples[5])\n"
+               "    __dyn_fmt.write(&__dyn_out, \" ns/op max=\")\n"
+               "    __dyn_fmt.write_i64(&__dyn_out, __dyn_samples[10])\n"
+               "    __dyn_fmt.write(&__dyn_out, \" ns/op\")\n"
+               "    __dyn_console.println(__dyn_fmt.bytes(&__dyn_out))\n",
+               targets[i].name, targets[i].name, targets[i].name);
+    } else {
+      snprintf(blk, sizeof(blk),
+               "    __dyn_k: u64 = 0\n"
+               "    for __dyn_k < __dyn_iters {\n"
+               "      __dyn_seed ^= __dyn_seed << 13\n"
+               "      __dyn_seed ^= __dyn_seed >> 7\n"
+               "      __dyn_seed ^= __dyn_seed << 17\n"
+               "      __dyn_flen: usize = 0\n"
+               "      if __dyn_k == 0 {\n"
+               "        __dyn_flen = 0\n"
+               "      } else if __dyn_k == 1 {\n"
+               "        __dyn_flen = 1\n"
+               "        __dyn_fbuf[0] = 0\n"
+               "      } else if __dyn_k == 2 {\n"
+               "        __dyn_flen = 1\n"
+               "        __dyn_fbuf[0] = 255\n"
+               "      } else {\n"
+               "        __dyn_flen = #cast(usize, __dyn_seed & 63)\n"
+               "        for __dyn_j in 0..__dyn_flen {\n"
+               "          __dyn_seed ^= __dyn_seed << 13\n"
+               "          __dyn_seed ^= __dyn_seed >> 7\n"
+               "          __dyn_seed ^= __dyn_seed << 17\n"
+               "          __dyn_fbuf[__dyn_j] = #cast(u8, __dyn_seed & 255)\n"
+               "        }\n"
+               "      }\n"
+               "      %s(__dyn_fbuf[..__dyn_flen])\n"
+               "      __dyn_k += 1\n"
+               "    }\n"
+               "    __dyn_out := __dyn_fmt.buffer(__dyn_buf[..])\n"
+               "    __dyn_fmt.write(&__dyn_out, \"FUZZ %s: OK (\")\n"
+               "    __dyn_fmt.write_u64(&__dyn_out, __dyn_iters)\n"
+               "    __dyn_fmt.write(&__dyn_out, \" iterations)\")\n"
+               "    __dyn_console.println(__dyn_fmt.bytes(&__dyn_out))\n",
+               targets[i].name, targets[i].name);
     }
+    ok = ok && strbuf_append(&code, &len, &cap, blk);
+    ok = ok && strbuf_append(&code, &len, &cap, "    return 0\n  }\n");
   }
+  ok = ok && strbuf_append(&code, &len, &cap, "  return 2\n");
   ok = ok && strbuf_append(&code, &len, &cap, "}\n");
-  free(targets);
-  if (!ok) { free(code); return false; }
-  char *hpath = dyn_path_join(input_dir, "__dyn_harness.dyn");
+  if (!ok) { free(targets); free(code); return false; }
+  *found = targets;
+  char *hpath = dyn_path_join(input_dir, DYN_HARNESS_FILE);
   if (!hpath) { free(code); return false; }
   DynSource *grown = realloc(sources->items, (sources->count + 1) * sizeof(*grown));
   if (!grown) { free(hpath); free(code); return false; }
@@ -858,6 +828,62 @@ static bool harness_discover_and_append(const DynContext *context, DynSources *s
   }
   sources->items[sources->count++] = hs;
   return true;
+}
+
+/* The functions the harness of this process's test, bench or fuzz command
+   runs, kept until exit. */
+static HarnessTarget *harness_targets;
+static size_t harness_count;
+/* Runs program once per target with DYN_HARNESS_INDEX set to its index, so
+   a panic ends only its own target, and reports each. command is "test",
+   "bench" or "fuzz". A test prints PASS or FAIL after the program's own
+   output and the run ends with the failures and a "test result:" line; a
+   benchmark or fuzz target that fails prints "FUZZ NAME: FAILED". Returns 1
+   when any failed. */
+static int run_harness(const char *program, const HarnessTarget *targets, size_t count, const char *command) {
+  bool test = !strcmp(command, "test");
+  const char *kind = !strcmp(command, "bench") ? "BENCH" : "FUZZ";
+  size_t passed = 0, failed = 0;
+  bool *failures = calloc(count ? count : 1, sizeof(bool));
+  if (!failures) return 2;
+  for (size_t i = 0; i < count; ++i) {
+    char index[32];
+    snprintf(index, sizeof(index), "%zu", i);
+    char *arguments[] = {(char *)program, NULL};
+    if (setenv(DYN_HARNESS_INDEX, index, 1)) {
+      free(failures);
+      return 2;
+    }
+    fflush(stdout);
+    fflush(stderr);
+    int status = dyn_host_spawn(arguments);
+    /* 127: the program could not start, as for another target's. */
+    if (status == 127 && i == 0) {
+      fprintf(stderr, "error: cannot run the %s program %s\n", command, program);
+      free(failures);
+      return 2;
+    }
+    /* 101 is a panic and 1 a test's failure, both already reported. */
+    char detail[64] = "";
+    if (status != 0 && status != 1 && status != 101) snprintf(detail, sizeof(detail), " (exit status %d)", status);
+    if (status) {
+      failures[i] = true;
+      ++failed;
+    } else ++passed;
+    if (test) printf("%s %s%s\n", status ? "FAIL" : "PASS", targets[i].name, detail);
+    else if (status) printf("%s %s: FAILED%s\n", kind, targets[i].name, detail);
+  }
+  if (test) {
+    if (failed) {
+      printf("\nfailures:\n");
+      for (size_t i = 0; i < count; ++i)
+        if (failures[i]) printf("  %s\n", targets[i].name);
+    }
+    printf("test result: %s. %zu passed; %zu failed\n", failed ? "FAILED" : "ok", passed, failed);
+  }
+  fflush(stdout);
+  free(failures);
+  return failed ? 1 : 0;
 }
 
 /* Bare metal: the --board file, or the target's built-in board, with
@@ -1266,14 +1292,13 @@ static int execute_command(DynOptions *options, const char *compiler) {
   int result = dyn_sources_load(&context, options->input, &sources);
   if (result) return result;
   if (harness_cmd) {
-    size_t found = 0;
     if (!harness_discover_and_append(&context, &sources, options, options->input,
-                                     test_cmd, bench_cmd, fuzz_cmd, &found)) {
+                                     test_cmd, bench_cmd, fuzz_cmd, &harness_targets, &harness_count)) {
       fprintf(stderr, "error: failed to construct %s harness\n", options->command);
       dyn_sources_free(&sources);
       return 2;
     }
-    if (!found) {
+    if (!harness_count) {
       dyn_sources_free(&sources);
       if (options->filter) {
         fprintf(stderr, "error: no %s functions matched --filter '%s'\n", options->command, options->filter);
@@ -1292,7 +1317,7 @@ static int execute_command(DynOptions *options, const char *compiler) {
   dyn_sources_free(&sources);
   sources = project_sources;
   if (options->timings) fprintf(stderr, "timing load %.3f ms\n", elapsed_ms(phase));
-  char *main_path = dyn_path_join(options->input, harness_cmd ? "__dyn_harness.dyn" : (single_file_name ? single_file_name : "main.dyn"));
+  char *main_path = dyn_path_join(options->input, harness_cmd ? DYN_HARNESS_FILE : (single_file_name ? single_file_name : "main.dyn"));
   if (options->emit_ir) {
     result = main_path ? emit_ir_dump(&sources, main_path, options) : 2;
     dyn_sources_free(&sources);
@@ -1532,7 +1557,10 @@ static int execute_command(DynOptions *options, const char *compiler) {
       output = run_program;
     } else run_cached = false;
   }
-  if (!result && run) {
+  if (!result && harness_cmd) {
+    result = run_harness(output, harness_targets, harness_count, options->command);
+    remove(output);
+  } else if (!result && run) {
     char **arguments = calloc(options->run_argument_count + 2, sizeof(char *));
     if (!arguments) result = 2;
     else {
