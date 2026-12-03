@@ -63,7 +63,9 @@ fn numbers() {
   console.println("saturate: {}", #cast(u8, 1000.0))
 }
 
-// distinct makes a new numeric type with the same representation.
+// distinct makes a new numeric type with the same representation. A literal
+// takes it like any number type (width: Meters = 2.5); a value of the base
+// type crosses only with #cast, so meters never mix with plain f64 by accident.
 distinct type Meters = f64
 
 // type makes a transparent alias, declared at module scope.
@@ -505,5 +507,6 @@ fn main() {
   layout()
   board[0] = 1
   grid: Grid = board
-  console.println("grid {} width {}", grid[0], #cast(f64, #cast(Meters, 2.5)))
+  width: Meters = 2.5
+  console.println("grid {} width {}", grid[0], #cast(f64, width))
 }

@@ -63,7 +63,7 @@ fn main() {
 ```
 
 # Walking through it
-Unlike `type str = []const u8` (a transparent alias), `distinct type Cents = i64` forbids passing a raw `i64` where `Cents` is expected, while still letting two `Cents` values be added (`found.* += row.total`) or compared (`a.total > b.total`).
+Unlike `type str = []const u8` (a transparent alias), `distinct type Cents = i64` forbids passing a raw `i64` where `Cents` is expected, while still letting two `Cents` values be added (`found.* += row.total`) or compared (`a.total > b.total`). A literal takes `Cents` by itself (`total: Cents = 0`, `row.total > 0`); only a plain `i64` value needs `#cast`.
 
 `map.make<str, Cents>(arena)` initializes the map in one line; all its bucket storage lives in `arena`. Looking up a key with `map.get(&totals, row.name)` returns `*Cents` directly into the bucket, so updating an existing category (`found.* += row.total`) avoids a second lookup. Finally, `map.walk` + `map.next` visits every live entry so we can copy the totals into a flat array and sort them with `sort.sort_by(rows[..count], larger)`.
 

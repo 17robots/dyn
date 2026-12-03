@@ -26,7 +26,10 @@ behavior (std, vendor) is not language and is documented with each module.
 
 7. **Conversions are implicit only when lossless on every target.** `usize` and `isize` count as
    anywhere from 32 to 64 bits. Everything else needs `#cast`.
-8. **Literals take the type they go into.** With nothing to go into, an integer literal is
+8. **Literals take the type they go into,** a distinct number type included: `price: Cents = 0`,
+   `price == 0`, `price + 1`. So do constant expressions of literals (`100 * 2`) and constants
+   declared without a type (`const Ten := 10`). A value of the base type still needs `#cast`.
+   With nothing to go into, an integer literal is
    `i32`, a float literal `f64`, a character literal `u32` and a string `[]const u8`. A range of
    two literals counts in `usize`.
 9. **Mixed number operands meet at the wider type** when one widens to the other without loss.

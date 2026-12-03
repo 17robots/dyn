@@ -263,7 +263,7 @@ fn test_json_nested_object_of() {
   extra := Meta{ score: 99, status: .Done }
   tags: [2][]const u8 = ["fast", "clean"]
   rec := Record{
-    id: #cast(UserId, 7),
+    id: 7,
     name: "dyn",
     meta: Meta{ score: 42, status: .Active },
     tags: tags[..],

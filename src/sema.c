@@ -1126,13 +1126,22 @@ static void vet_cast_report(const DynSource *s, DynSpan span, DynSpan inner, boo
                                               inner.start_byte, inner.end_byte, false};
 }
 static bool range_narrows(Sema *sema, DynAstProgram *a, DynExprId id, DynType from, DynType target);
+/* #cast(D, literal) to a distinct number type D: the literal takes D by
+   itself wherever D is expected, so the cast adds nothing there. */
+static bool vet_distinct_literal_cast(Sema *sema, DynAstProgram *a, const DynSource *s,
+                                      const DynAstExpr *e) {
+  return dyn_type_is_distinct(e->type) && a->expressions[e->left].type == e->type &&
+         untyped_numeric_literal(sema, a, e->left, s);
+}
 static void vet_cast(Sema *sema, DynAstProgram *a, const DynSource *s, DynExprId id,
                      DynType target) {
   if (!s->context.vet || id == DYN_NO_EXPR) return;
   if (sema->current_function != UINT32_MAX && a->functions[sema->current_function].is_instance)
     return;
   const DynAstExpr *e = &a->expressions[id];
-  if (e->kind != DYN_EXPR_CAST || e->left == DYN_NO_EXPR || !vet_cast_builtin(s, e->span)) return;
+  if (e->kind != DYN_EXPR_CAST || e->left == DYN_NO_EXPR ||
+      (!vet_cast_builtin(s, e->span) && !vet_distinct_literal_cast(sema, a, s, e)))
+    return;
   DynType from = a->expressions[e->left].type;
   if (from == DYN_TYPE_ERROR || e->type == DYN_TYPE_ERROR || target == DYN_TYPE_ERROR) return;
   vet_cast_report(s, e->span, a->expressions[e->left].span,
@@ -2629,12 +2638,18 @@ static void vet_operand_cast(Sema *sema, DynAstProgram *a, const DynSource *s, D
   if (sema->current_function != UINT32_MAX && a->functions[sema->current_function].is_instance)
     return;
   const DynAstExpr *e = &a->expressions[id];
-  if (e->kind != DYN_EXPR_CAST || e->left == DYN_NO_EXPR || !vet_cast_builtin(s, e->span)) return;
+  if (e->kind != DYN_EXPR_CAST || e->left == DYN_NO_EXPR ||
+      (!vet_cast_builtin(s, e->span) && !vet_distinct_literal_cast(sema, a, s, e)))
+    return;
   DynType from = a->expressions[e->left].type;
   if (from == DYN_TYPE_ERROR || e->type == DYN_TYPE_ERROR) return;
   /* Under target-typed arithmetic the operator already works in the cast's
      type, so a lossless widening cast beside a typed operand adds nothing. */
-  bool redundant = from == e->type ||
+  /* Beside a literal cast, only an operand that keeps its own type makes the
+     cast redundant: dropping casts on both sides changes the type. */
+  bool literal = vet_distinct_literal_cast(sema, a, s, e);
+  bool redundant = (from == e->type && !literal) ||
+      (literal && a->expressions[other].type == e->type && vet_fixed_type(sema, a, other, s, 0)) ||
       (a->expressions[other].kind != DYN_EXPR_CAST && a->expressions[other].type == e->type &&
        lossless(sema, from, e->type) && vet_fixed_type(sema, a, other, s, 0)) ||
       (target_typed && widens_to_target(sema, from, e->type) && vet_fixed_type(sema, a, other, s, 0));
@@ -3057,6 +3072,17 @@ static bool mutable_case_subject(DynAstProgram *a, DynExprId id);
 static DynType check_expr_allow_fallible(Sema *sema, DynAstProgram *a, DynExprId id,
                                          const DynSource *s, unsigned *errors,
                                          DynType expected, bool allow_fallible) {
+  /* A literal, or constant arithmetic of literals, takes a distinct number
+     type it goes into: checked against the base type, it then has the
+     distinct type. A value of the base type still needs #cast. */
+  if (dyn_type_is_distinct(expected) && id != DYN_NO_EXPR &&
+      untyped_numeric_literal(sema, a, id, s)) {
+    DynType base = underlying_type(a, expected);
+    if (numeric(sema, base) && !dyn_type_is_simd(base)) {
+      DynType t = check_expr_allow_fallible(sema, a, id, s, errors, base, allow_fallible);
+      return t == base ? (a->expressions[id].type = expected) : t;
+    }
+  }
   bool prev = sema->allow_fallible;
   sema->allow_fallible = allow_fallible;
   DynType type = check_expr_node(sema, a, id, s, errors, expected);
@@ -4133,7 +4159,7 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
        it, rather than the default i32 it may not fit. */
     DynExprId operand = a->expressions[id].left;
     DynType literal_type = dyn_type_is_simd(target) ? dyn_simd_elem(target) : DYN_TYPE_INFER;
-    if (operand != DYN_NO_EXPR && !dyn_type_is_distinct(target) && integer(sema, target)) {
+    if (operand != DYN_NO_EXPR && integer(sema, target)) {
       const DynAstExpr *oe = &a->expressions[operand];
       if (oe->kind == DYN_EXPR_INT && literal_fits(sema, oe->integer, target))
         literal_type = target;

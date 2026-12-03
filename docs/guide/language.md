@@ -226,9 +226,13 @@ Module-level mutable globals may be declared `thread_local name: T = init` for p
 
 `type` creates module-level transparent aliases; aliases may be forward-referenced and
 alias cycles fail. There are no local aliases; declare them at module scope.
-`distinct type Name = T` creates a nominal numeric type with `T`'s representation. Values cross
-the distinct boundary only through explicit `#cast`; same-type arithmetic preserves the distinct
-type. Structs/enums remain nominal.
+`distinct type Name = T` creates a nominal numeric type with `T`'s representation. A literal
+takes a distinct type as it takes any number type, when `T` can hold it: `price: Cents = 0`,
+`price == 0`, `price + 1`, `charge(250)`, `return 0` and `case price { 0 => ... }` need no cast.
+Constant expressions of literals (`100 * 2`) and constants declared without a type
+(`const Fee := 25`) adapt the same way. Every other value crosses the distinct boundary only
+through explicit `#cast`, so a plain `i64` never becomes `Cents` by accident; same-type arithmetic
+preserves the distinct type. Structs/enums remain nominal.
 
 A struct field may declare a default: `struct Player { health: i32 = 100, armor: i32 }`. Defaults
 are compile-time values. Every fresh value of the struct takes them: a literal's omitted fields
@@ -341,8 +345,9 @@ everywhere the enum is named: `Slot<i32>.Full(7)` builds one, and a `case` arm r
 a shorter name, and `IntSlot.Full(7)` works. A generic function infers `T` from a parameter such
 as `slot: Slot<T>`.
 
-Bit masks use distinct unsigned integer types, not special flag-enum syntax. Values explicitly
-cast into the mask type; ordinary integer `|`, `&`, `^`, and `~` then preserve its nominal type.
+Bit masks use distinct unsigned integer types, not special flag-enum syntax. A literal takes the
+mask type (`flags: Mask = 0x10 | 0x01`); other values cast into it explicitly. Ordinary integer
+`|`, `&`, `^`, and `~` then preserve its nominal type.
 Enums remain single-choice values.
 
 Pointers are thin and zero-initialize to `nil`. `&value` requires assignable storage; `pointer.*`

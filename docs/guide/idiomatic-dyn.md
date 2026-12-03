@@ -168,7 +168,8 @@ fn lookup(app: *const App, id: UserId) *const User {
 
 Implicit numeric conversion happens only when every source value is exactly representable. Thus
 `u32 -> usize` and `i32 -> isize` are valid on a 64-bit target, while `i32 -> usize`, narrowing, and
-distinct-type conversion require `#cast`.
+distinct-type conversion require `#cast`. A literal needs no cast into a distinct type:
+`id: UserId = 7`.
 
 Use native variadics through their named slice:
 
