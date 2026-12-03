@@ -1,0 +1,23 @@
+// A literal takes a distinct number type it goes into; a value of the base
+// type, a typed constant or a literal that does not fit still needs a cast.
+distinct type Cents = i64
+distinct type Small = u8
+const Typed: i64 = 7
+
+fn main() {
+  plain: i64 = 5
+  from_value: Cents = plain // error: initializer type mismatch (expected Cents, found i64)
+  from_typed: Cents = Typed // error: initializer type mismatch (expected Cents, found i64)
+  too_big: Small = 256 // error: integer literal is not representable in expected type u8
+  negative: Small = -1 // error: negative literal is not representable in expected type u8
+  fraction: Cents = 1.5 // error: initializer type mismatch (expected Cents, found f64)
+  ok: Cents = 0
+  if ok == plain { // error: operator has mismatched types Cents and i64
+    ok = 1
+  }
+  _ = from_value
+  _ = from_typed
+  _ = too_big
+  _ = negative
+  _ = fraction
+}

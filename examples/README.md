@@ -40,7 +40,8 @@ system.
 A few rules hold in every project, so it pays to know them up front.
 
 - **A directory is a module.** Every `.dyn` file in it shares one namespace;
-  a program's entry point is `fn main()` in `main.dyn`. Imported names are
+  a program's entry point is `fn main()` (or `fn main() i32`, whose result is
+  the exit code) in `main.dyn`. Imported names are
   always qualified: `console.println`, `mem.push`.
 - **Memory is explicit.** Nothing allocates behind your back. Small things
   live on the stack; everything else goes into an arena you create, pass and
@@ -55,6 +56,7 @@ A few rules hold in every project, so it pays to know them up front.
 
 ## Where to go next
 
+- [Dyn in brief](../docs/guide/brief.md): the whole language and its work loop on one page
 - [Idiomatic Dyn](../docs/guide/idiomatic-dyn.md): how to write clear, correct Dyn
 - [Language reference](../docs/guide/language.md): the exact rules
 - [Standard library](../docs/guide/std.md); `dyn docs core/io` prints any module's API

@@ -64,7 +64,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-check-overflow-') as directory:
             assert result.stdout.startswith('std 7\nwrapping 0 1\n'), result
             if checked:
                 assert result.returncode == 101, result
-                assert f'runtime check failed (overflow.ok)' in result.stderr, result.stderr
+                assert f'integer overflow (overflow.ok)' in result.stderr, result.stderr
                 # Release builds name the function but carry no line table.
                 assert '--release' in flags or f'main.dyn:{line}\n' in result.stderr, (line, result.stderr)
             else:

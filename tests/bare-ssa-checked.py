@@ -22,6 +22,15 @@ import tempfile
 # per-function compiler hooks), so keep every call out of line.
 os.environ['DYN_NO_INLINE'] = '1'
 
+# What a failed runtime check says, in plain words, before its name.
+CHECK_WORDS = {'overflow.ok': 'integer overflow', 'divide.ok': 'division by zero',
+               'division.overflow.ok': 'division overflow: the minimum integer divided by -1',
+               'shift.count.ok': 'shift count not below the bit width',
+               'function.nonnull.ok': 'call through a nil function pointer',
+               'pointer.nonnull.ok': 'nil pointer dereference', 'pointer.aligned.ok': 'misaligned pointer dereference',
+               'index.ok': 'index out of bounds', 'slice.order.ok': 'slice start after its end',
+               'slice.bounds.ok': 'slice end out of bounds', 'enum.cast.ok': 'value is not a variant of the enum',
+               'enum.tag.ok': 'invalid enum tag'}
 ROOT = Path(os.environ.get('ROOT', Path(__file__).resolve().parents[1])).resolve()
 DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
 TARGETS = (
@@ -139,7 +148,7 @@ def main():
                                 'shared': 'shared', 'cleanup': 'cleanup',
                                 'caller_cleanup': 'add_u64'}.get(name, name.replace('_min_', '_'))
                     prefix = {'cleanup': 'CLEAN\n', 'caller_cleanup': 'OUTER\n'}.get(name, '')
-                    expected = (prefix + f'runtime check failed ({predicate}) in {function}\n').encode()
+                    expected = (prefix + f'{CHECK_WORDS[predicate]} ({predicate}) in {function}\n').encode()
                     assert status == 101 and stdout == expected and stderr == b'', (target, name, outputs)
                 else:
                     assert (status, stdout, stderr) == (0, b'OK\n', b''), (target, name, outputs)

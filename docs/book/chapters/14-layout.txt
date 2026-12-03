@@ -29,7 +29,7 @@ fn main() {
   hdr := PacketHeader{ version: 2, flags: 5, length: 64 }
   fb := FloatBits{ f: 1.5 }
   console.println("header={}B version={} flags={}", #sizeof(PacketHeader), hdr.version, hdr.flags)
-  console.println("1.5 as hex bits = 0x{:x}", fb.bits)
+  console.println("1.5 as hex bits = 0x{x}", fb.bits)
   console.println("counter align={}B size={}B", #alignof(PaddedCounter), #sizeof(PaddedCounter))
 }
 ```

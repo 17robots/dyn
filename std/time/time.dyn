@@ -90,7 +90,7 @@ pub fn deadline_after(duration: i64) Deadline {
     seconds -= 1
     nanos += Second
   }
-  if (seconds > 0 && now.seconds > 9223372036854775807 - seconds) {
+  if seconds > 0 && now.seconds > 9223372036854775807 - seconds {
     return Deadline{ at: Instant{ seconds: 9223372036854775807, nanoseconds: Second - 1 } }
   }
   return Deadline{ at: Instant{ seconds: now.seconds + seconds, nanoseconds: nanos } }

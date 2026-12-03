@@ -1,0 +1,28 @@
+// Type names and literals from other languages name Dyn's spelling, and what
+// follows from a type already reported as unknown is not reported again.
+// Writing into a string says strings are read-only, not "*const pointer".
+fn greet(name: string) { // error: unknown type 'string'; Dyn strings are []const u8 (or str)
+  _ = name
+}
+
+fn ratio(x: float) double { // error: Dyn floats are f16, f32 and f64 (did you mean f32?) // error: unknown type 'double'
+  return x
+}
+
+fn main() {
+  x: int = 3 // error: unknown type 'int'; Dyn integers are i8..i64, u8..u64, isize and usize (did you mean i32?)
+  flag: Bool = True // error: unknown type 'Bool'; did you mean bool? // error: unknown name 'True'; did you mean 'true'?
+  count: Usize = 0 // error: unknown type 'Usize'; did you mean usize?
+  none := None // error: unknown name 'None'; Dyn writes 'nil' for null pointers
+  greet("dyn")
+  _ = ratio(1.5)
+  _ = x
+  _ = flag
+  _ = count
+  _ = none
+  _ = False // error: did you mean 'false'?
+}
+
+fn shout(word: []const u8) {
+  word[0] = 'H' // error: a []const u8 is read-only: a string's bytes cannot be changed in place // note: copy it into a []u8 buffer and change the copy, as in copy := strings.clone(arena, word) from heap/strings
+}

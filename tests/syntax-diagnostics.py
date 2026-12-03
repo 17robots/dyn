@@ -31,7 +31,8 @@ def run(command):
 
 CASES = {
     'missing-operand': ('fn main() {\n  x := 1 +\n}\n', '3:1: error: expected expression, found \'}\' [range 3:1-3:2]'),
-    'unclosed-block': ('fn main() {\n  if true {\n}\n', '4:1: error: expected \'}\', found end of file [range 4:1-4:1]'),
+    # An unclosed block is reported at its '{', found by indentation.
+    'unclosed-block': ('fn main() {\n  if true {\n}\n', '2:11: error: unclosed \'{\': no \'}\' closes this block [range 2:11-2:12]'),
     'unclosed-call': ('fn main() {\n  foo(1, 2\n  bar()\n}\n', '3:3: error: expected \')\', found \'bar\' [range 3:3-3:6]'),
     'missing-parameter': ('fn f(a: i32, -> i32 { return a }\nfn main() {}\n',
                           '1:14: error: expected identifier, found \'->\' [range 1:14-1:16]'),

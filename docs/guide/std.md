@@ -130,7 +130,7 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `core/bytes` | Byte-slice operations, search, trimming, ASCII classes and case folding, and a splitter |
 | `core/bytes/search` | Prepared KMP search |
 | `heap/strings` | Split, join, format, replace, ASCII case, `Builder`, and string lists in an arena; byte search, trimming and glob matching are in `core/bytes`, number parsing in `core/parse`, line scanning in `core/text/scanner` |
-| `core/fmt` | Formatting into a bounded caller buffer, including `{x}`/`{X}`, width/zero-padding/precision specifiers and shortest round-trip floats |
+| `core/fmt` | Formatting into a bounded caller buffer: the template specs `{}` `{x}` `{X}` `{:N}` `{:<N}` `{:>N}` `{:0N}` `{:.P}` `{:N.P}` `{:08x}` (see [Format templates](language.md#format-templates)), structs and enums through `TypeInfo`, and shortest round-trip floats |
 | `heap/unicode`, `core/unicode/utf8`, `utf16` | Case folding, normalization, and grapheme, word and line segmentation; strict UTF-8 and UTF-16 |
 | `core/text/scanner` | Line, field and delimiter scanner with line and column positions |
 | `core/text/position` | Line/column positions in bytes, UTF-16 units or code points and the byte offsets they name, with LSP line breaks |
@@ -166,11 +166,59 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `heap/encoding/hex`, `base32`, `base64` | Codecs into caller buffers that validate before writing |
 | `core/encoding/binary` | Fixed-width endian and unsigned LEB128 encoding |
 | `core/semver` | Semantic Versioning 2.0 values |
-| `heap/compress/deflate`, `gzip`, `zstd` | DEFLATE encode (zlib-level sizes) and decode, gzip members, zstd compress and decompress |
-| `core/archive/tar`, `zip` | TAR (ustar, PAX, GNU) and ZIP reading |
+| `heap/compress/deflate`, `gzip` | DEFLATE encode (zlib-level sizes) and decode, gzip members; zstd compress and decompress is the `vendor/zstd` facade over libzstd |
+| `core/archive/tar`, `heap/archive/zip` | TAR (ustar, PAX, GNU) and ZIP reading |
 | `core/image` | The decoded `Image` every codec returns, strided pixel views and RGBA color |
 | `heap/image/png`, `qoi` | PNG and QOI encode and decode, with caller RGBA storage |
 | `heap/image/bmp`, `tga`, `gif`, `jpeg` | BMP/TGA read-write, first-frame GIF and baseline JPEG decode |
+
+#### Reading JSON
+
+`json.parse(arena, text)` returns the root `*const json.Value` or fails with
+`parse.ParseErr`. `json.get<T>(object, key)` reads one member as an integer type, `f32`,
+`f64`, `bool`, `[]const u8` or `*const json.Value`, and fails with `NotFound`
+when it is missing or null, so `catch` gives an optional member its default.
+`json.as<T>(value)` reads a value itself by the same rules, and `json.kind`
+says what a value is.
+
+Objects and arrays are linked lists of their children: start at `value.first`
+and follow `next` until `nil`. An object member carries its name in `key`; an
+array element has an empty key. `json.at(array, i)` and `json.count(value)`
+also exist, but each walks the list, so loop with `first`/`next`:
+
+```dyn
+use "heap/encoding/json"
+use "heap/mem"
+use "std/console"
+
+fn main() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  source := `{"name": "ada", "scores": [90, 85, 77], "admin": true}`
+  root := json.parse(arena, source) catch {
+    console.eprintln("not valid JSON")
+    return
+  }
+  member := root.first
+  for member != nil {
+    console.println("{}: {}", member.key, json.kind(member))
+    member = member.next
+  }
+  total: i64 = 0
+  score := json.object_get(root, "scores").first
+  for score != nil {
+    total += json.as<i64>(score) catch 0
+    score = score.next
+  }
+  name := json.get<[]const u8>(root, "name") catch "anonymous"
+  console.println("{} scored {}", name, total)
+}
+```
+
+This prints `name: String`, `scores: Array`, `admin: Bool` and
+`ada scored 252`. A lookup that misses returns the read-only `json.Nil` stub
+(kind `Missing`), so `json.object_get(root, "absent").first` is `nil` and the
+loop simply does not run.
 
 ### Operating system
 
@@ -195,7 +243,7 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `std/time/zone` | Time zones from TZif files, POSIX rules or the Windows zone; local time, strftime-style formatting and RFC 3339 |
 | `std/terminal` | Raw mode, terminal size, key decoding, virtual-terminal sequences on Windows, and full-screen sessions: alternate screen, bracketed paste, mouse and kitty keyboard modes, suspend to the shell and restore on a crash |
 | `std/dynlib` | Dynamic library loading (on Linux, link libc explicitly) |
-| `std/os/linux`, `macos`, `macos/objc`, `unix`, `windows`, `wasi`, `wasi/preview2` | Platform services, including the macOS Objective-C runtime bridge (`std/os/macos/objc`), WASI Preview 1 & Preview 2 (`std/os/wasi/preview2`), and POSIX startup; prefer the portable packages above |
+| `std/os/linux`, `macos`, `macos/objc`, `unix`, `windows`, `wasi` | Platform services, including the macOS Objective-C runtime bridge (`std/os/macos/objc`), WASI Preview 1 and a Preview 2-shaped interface (both in `std/os/wasi`), and POSIX startup; prefer the portable packages above |
 | `core/parse` | Allocation-free number and bool parsing, and the shared failures for parsers, decoders and stream decoders |
 | `heap/c` | C ABI scalar aliases and C-string helpers |
 
@@ -226,10 +274,10 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `std/db/redis`, `std/db/postgres` | Pure-Dyn RESP2/RESP3 Redis client and PostgreSQL v3.0 wire-protocol client (simple/extended query, SCRAM-SHA-256, TLS, pooling) |
 | `std/browser`, `browser/websocket`, `browser/webgl`, `browser/audio` | Browser DOM, dynamic listener tables, timers, fetch, canvas, WebSocket, WebGL2, and WebAudio bindings for `wasm32-browser` |
 | `core/crypto/sha256`, `sha512`, `blake2b`, `hmac`, `kdf`, `password` | SHA-256 and SHA-512, BLAKE2b, HMAC-SHA-256 with prepared keys, HKDF, PBKDF2 and Argon2id |
-| `heap/crypto/aead`, `chacha20` | AES-256-GCM and ChaCha20-Poly1305 into an arena, chosen by `aead.Cipher`; the ChaCha20 stream cipher |
+| `heap/crypto/aead`, `core/crypto/chacha20` | AES-256-GCM and ChaCha20-Poly1305 into an arena, chosen by `aead.Cipher`; the ChaCha20 stream cipher |
 | `core/crypto/aesgcm`, `chacha20poly1305`, `poly1305` | Native caller-storage AEAD and one-time authentication |
 | `core/crypto/x25519`, `ed25519`, `p256` | Native X25519, Ed25519 and deterministic ECDSA P-256 |
-| `core/crypto/der`, `pem`, `x509` | Borrowed DER and PEM, certificate envelopes and explicit native trust-path validation |
+| `core/crypto/der`, `heap/crypto/pem`, `core/crypto/x509` | Borrowed DER and PEM, certificate envelopes and explicit native trust-path validation |
 | `core/crypto/core` | Constant-time comparison and the AEAD argument checks the crypto modules share |
 | `std/crypto/random` | OS entropy |
 
@@ -274,8 +322,8 @@ checked, including intermediate dot products.
 `Mat3` and `Mat4` store columns and multiply column vectors; the right operand
 is applied first. Mat3 transforms are homogeneous 2D transforms. Rotations use
 radians and a right-handed convention. Cameras look down −Z; projection depth
-maps the near plane to −1 and the far plane to +1. Inverses and fallible
-constructors return `{value, ok}`; failure has a zero value. Inversion uses
+maps the near plane to −1 and the far plane to +1. Inverses and degenerate
+constructors (a singular matrix, a zero axis) return the zero value. Inversion uses
 partial pivoting and does not guarantee a useful answer for ill-conditioned
 matrices. Quaternions store `x, y, z, w`.
 

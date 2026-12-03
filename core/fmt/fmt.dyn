@@ -530,9 +530,18 @@ pub fn write_values(state: *Buffer, values: ...any) {
 }
 
 // Formats template into the buffer: {} inserts the next argument, {x} the
-// next integer in lowercase hexadecimal, {{ and }} write braces. A literal template is checked by the compiler; a run-time
-// template that does not match prints {?} for a missing value and {+value}
-// for an extra one, as io.print does. Sticky like the other writes.
+// next integer in lowercase hexadecimal, {:N} pads to N columns, and {{ and
+// }} write braces; template_piece lists every spec. dyn vet checks a literal
+// template against its arguments. Where a template and its arguments
+// disagree, print writes a marker that starts with {! and says why, and
+// later values stay in place:
+//   {!missing}                  a hole with no value left
+//   {!extra: 42}                a value with no hole, at the end
+//   {!bad spec ':<x10': 3.5}    a spec template_piece does not know, and its value
+//   {!spec '.2' on text: hi}    a spec the value's type cannot take
+//   {!no text: *Node}           a value with no text form, by its type
+// io.print and the other SDK print functions write the same markers. Sticky
+// like the other writes.
 pub fn print(state: *Buffer, template: []const u8, arguments: ...any) {
   print_arguments(state, template, arguments)
 }
@@ -546,17 +555,17 @@ pub fn print_arguments(state: *Buffer, template: []const u8, arguments: []const 
   for ok && at < template.len {
     piece := template_piece(template, at)
     at = piece.end
-    if piece.kind != .Hole && piece.kind != .Hex {
+    if piece.kind == .Text || piece.kind == .Stray {
       ok = put(state, piece.text)
     } else if next_argument < arguments.len {
       ok = put_piece_value(state, piece, arguments[next_argument])
       next_argument += 1
     } else {
-      ok = put(state, "{?}")
+      ok = put_missing(state, piece)
     }
   }
   for ok && next_argument < arguments.len {
-    ok = put(state, " {+") && put_value(state, arguments[next_argument]) && put(state, "}")
+    ok = put(state, " {!extra: ") && put_value(state, arguments[next_argument]) && put(state, "}")
     next_argument += 1
   }
   if !ok {
@@ -565,14 +574,19 @@ pub fn print_arguments(state: *Buffer, template: []const u8, arguments: []const 
   }
 }
 
-// What a template piece is: Text to write as is, a Hole ({} or {:spec}) for
-// the next argument, a Stray lone brace, written as is though the template
-// language has no meaning for it, or a Hex hole ({x}, {X}, {:08x}, {:08X}).
-pub enum PieceKind { Text, Hole, Stray, Hex }
+// What a template piece is: Text to write as is, a Hole ({} or {:spec}) or
+// a Hex hole ({x}, {X}, {:08x}) for the next argument, a Stray lone brace,
+// written as is, or a Bad spec such as {:<x10} or {name}, which takes the
+// next argument and writes itself in its place.
+pub enum PieceKind { Text, Hole, Stray, Hex, Bad }
+
+// Where a hole puts its value in its width: Auto puts numbers on the right
+// and everything else (text, bools, structs, enums) on the left.
+pub enum Align { Auto, Left, Right }
 
 // A piece of a print template, from template_piece. text is what to write
-// for Text and Stray: a run of literal text, or one brace for {{, }} or a
-// lone brace. end is where the next piece starts.
+// for Text, Stray and Bad: a run of literal text, one brace for {{, }} or a
+// lone brace, or the whole bad spec. end is where the next piece starts.
 pub struct Piece {
   text: []const u8,
   end: usize,
@@ -582,13 +596,19 @@ pub struct Piece {
   has_precision: bool,
   zero_pad: bool,
   uppercase: bool,
+  align: Align,
 }
 
 // The piece of template that starts at at, which must be below
 // template.len. Every print function in fmt and core/io walks its template
-// with this: {} takes the next argument, {x}/{X} takes it in hexadecimal,
-// {:08x}/{:04}/{:8}/{:.2} add width, zero-padding, or float precision, and
-// {{ and }} are literal braces.
+// with this. The specs:
+//   {}  the next value             {x} {X}  an integer in hexadecimal
+//   {:N}  at least N columns: numbers on the right, anything else on the left
+//   {:<N} {:>N}  on the left, on the right   {:0N}  a number padded with zeroes
+//   {:.P}  a float with P decimals (0 to 15)   {:N.P}, {:<N.P}  both
+//   {:08x} {:<8X}  hexadecimal with width      {{ }}  a literal brace
+// A brace, up to 32 bytes with no space, quote or brace, and a closing
+// brace that is none of these is Bad; any other lone brace is Stray.
 pub fn template_piece(template: []const u8, at: usize) Piece {
   end := at
   for end < template.len && template[end] != '{' && template[end] != '}' {
@@ -596,72 +616,146 @@ pub fn template_piece(template: []const u8, at: usize) Piece {
   }
   if end > at { return Piece{ text: template[at..end], end: end } }
   byte := template[at]
-  following: u8 = 0
-  if at + 1 < template.len {
-    following = template[at + 1]
-  }
-  if byte == '{' && following == '}' { return Piece{ text: template[at..at], end: at + 2, kind: .Hole } }
-  if byte == '{' && (following == 'x' || following == 'X') && at + 2 < template.len && template[at + 2] == '}' {
-    return Piece{ text: template[at..at], end: at + 3, kind: .Hex, uppercase: following == 'X' }
-  }
-  if byte == '{' && following == ':' {
-    i := at + 2
-    zero_pad := false
-    width: u32 = 0
-    has_precision := false
-    precision: u32 = 0
-    kind: PieceKind = .Hole
-    uppercase := false
-    valid := false
-    if i < template.len && template[i] == '0' {
-      zero_pad = true
-      i += 1
-    }
-    for i < template.len && template[i] >= '0' && template[i] <= '9' {
-      valid = true
-      width = width * 10 + #cast(u32, template[i] - '0')
-      if width > 65535 { width = 65535 }
-      i += 1
-    }
-    if i < template.len && template[i] == '.' {
-      i += 1
-      has_prec_digit := false
-      for i < template.len && template[i] >= '0' && template[i] <= '9' {
-        has_prec_digit = true
-        precision = precision * 10 + #cast(u32, template[i] - '0')
-        if precision > 15 { precision = 15 }
-        i += 1
-      }
-      if !has_prec_digit { return Piece{ text: template[at..at + 1], end: at + 1, kind: .Stray } }
-      has_precision = true
-      valid = true
-    }
-    if i < template.len && (template[i] == 'x' || template[i] == 'X') {
-      kind = .Hex
-      uppercase = template[i] == 'X'
-      valid = true
-      i += 1
-    }
-    if valid && i < template.len && template[i] == '}' {
-      return Piece{
-        text: template[at..at],
-        end: i + 1,
-        kind: kind,
-        width: #cast(u16, width),
-        precision: #cast(u8, precision),
-        has_precision: has_precision,
-        zero_pad: zero_pad,
-        uppercase: uppercase,
-      }
+  if at + 1 < template.len && template[at + 1] == byte { return Piece{ text: template[at..at + 1], end: at + 2 } }
+  close := at + 1
+  if byte == '{' {
+    for close < template.len && close - at <= 33 && spec_byte(template[close]) {
+      close += 1
     }
   }
-  if following == byte { return Piece{ text: template[at..at + 1], end: at + 2 } }
-  return Piece{ text: template[at..at + 1], end: at + 1, kind: .Stray }
+  if byte != '{' || close >= template.len || close - at > 33 || template[close] != '}' {
+    return Piece{ text: template[at..at + 1], end: at + 1, kind: .Stray }
+  }
+  piece := spec_piece(template[at + 1..close])
+  piece.text = template[at..close + 1]
+  piece.end = close + 1
+  return piece
 }
 
-// A struct prints as Name{field: value, ...} and a plain enum as its
-// variant's name, read through the value's TypeInfo. Anything else has no
-// text form here.
+// A byte that can be inside a hole's braces: not a brace, quote or space.
+fn spec_byte(byte: u8) bool {
+  return byte > ' ' && byte != '{' && byte != '}' && byte != '"' && byte < 127
+}
+
+fn digit(byte: u8) bool {
+  return byte >= '0' && byte <= '9'
+}
+
+// The hole spec between the braces of {spec}; kind .Bad when it is no spec.
+fn spec_piece(spec: []const u8) Piece {
+  bad := Piece{ kind: .Bad }
+  if spec.len == 0 { return Piece{ kind: .Hole } }
+  if spec.len == 1 && (spec[0] == 'x' || spec[0] == 'X') {
+    return Piece{ kind: .Hex, uppercase: spec[0] == 'X' }
+  }
+  if spec[0] != ':' { return bad }
+  piece := Piece{ kind: .Hole }
+  i: usize = 1
+  if i < spec.len && (spec[i] == '<' || spec[i] == '>') {
+    piece.align = .Left
+    if spec[i] == '>' { piece.align = .Right }
+    i += 1
+  }
+  if i < spec.len && spec[i] == '0' && piece.align == .Auto {
+    piece.zero_pad = true
+    i += 1
+  }
+  width: u32 = 0
+  width_digits: usize = 0
+  for i < spec.len && digit(spec[i]) {
+    width = width * 10 + #cast(u32, spec[i] - '0')
+    width_digits += 1
+    if width_digits > 5 || width > 65535 { return bad }
+    i += 1
+  }
+  // A width is needed after an alignment or a 0, and is never 0.
+  if (piece.align != .Auto || piece.zero_pad) && width == 0 { return bad }
+  if width_digits > 0 && width == 0 { return bad }
+  piece.width = #cast(u16, width)
+  if i < spec.len && spec[i] == '.' {
+    i += 1
+    precision: u32 = 0
+    precision_digits: usize = 0
+    for i < spec.len && digit(spec[i]) {
+      precision = precision * 10 + #cast(u32, spec[i] - '0')
+      precision_digits += 1
+      if precision_digits > 2 || precision > 15 { return bad }
+      i += 1
+    }
+    if precision_digits == 0 { return bad }
+    piece.has_precision = true
+    piece.precision = #cast(u8, precision)
+  }
+  if i < spec.len && (spec[i] == 'x' || spec[i] == 'X') && !piece.has_precision && width > 0 {
+    piece.kind = .Hex
+    piece.uppercase = spec[i] == 'X'
+    i += 1
+  }
+  if i != spec.len || (width == 0 && !piece.has_precision) { return bad }
+  return piece
+}
+
+// What an enum value holds, read through its TypeInfo: the variant whose tag
+// it has (found is false when none has it), and where the payload starts.
+struct EnumValue { readable: bool, found: bool, tag: u64, variant: TypeMember, payload: usize }
+
+fn type_info_for(type_id: u64) TypeInfo {
+  probe: any
+  reflect.point(&probe, type_id, 0)
+  return #typeof(probe)
+}
+
+fn enum_value(info: TypeInfo, at: usize) EnumValue {
+  held := EnumValue{}
+  // Tags start at 0 and increase, so an unsigned read is exact.
+  tag_size := info.size
+  if info.element_id != 0 { tag_size = type_info_for(info.element_id).size }
+  if tag_size == 1 {
+    held.tag = #cast(*const u8, at).*
+  } else if tag_size == 2 {
+    held.tag = #cast(*const u16, at).*
+  } else if tag_size == 4 {
+    held.tag = #cast(*const u32, at).*
+  } else if tag_size == 8 {
+    held.tag = #cast(*const u64, at).*
+  } else {
+    return held
+  }
+  held.readable = true
+  // The payload starts after the tag, at the largest payload alignment.
+  alignment: usize = 1
+  for variant in info.variants {
+    if variant.type_id != 0 {
+      payload := type_info_for(variant.type_id)
+      if payload.alignment == 0 { return EnumValue{} }
+      if payload.alignment > alignment { alignment = payload.alignment }
+    }
+    if variant.value == held.tag {
+      held.found = true
+      held.variant = variant
+    }
+  }
+  held.payload = at + (tag_size + alignment - 1) / alignment * alignment
+  return held
+}
+
+// The member an error union value holds, such as the io.IoErr inside an
+// io.IoErr | ParseErr, pointed at by member, which borrows value's storage;
+// false when value is not a union. A union is an enum whose variants have
+// no name and each hold one constituent enum.
+pub fn union_member(value: any, member: *any) bool {
+  info := #typeof(value)
+  if info.kind != .Enum { return false }
+  held := enum_value(info, reflect.address(value))
+  if !held.found || held.variant.name.len != 0 || held.variant.type_id == 0 { return false }
+  reflect.point(member, held.variant.type_id, held.payload)
+  return true
+}
+
+// A struct prints as Name{field: value, ...}, a plain enum as its variant's
+// name, an enum with a payload as Variant(payload), and an error union as
+// the member it holds, read through the value's TypeInfo. Anything else has
+// no text form here.
 fn put_reflected(state: *Buffer, value: any) bool {
   info := #typeof(value)
   at := reflect.address(value)
@@ -678,24 +772,14 @@ fn put_reflected(state: *Buffer, value: any) bool {
     return put(state, "}")
   }
   if info.kind != .Enum { return false }
-  tag: u64 = 0
-  if info.size == 1 {
-    tag = #cast(*const u8, at).*
-  } else if info.size == 2 {
-    tag = #cast(*const u16, at).*
-  } else if info.size == 4 {
-    tag = #cast(*const u32, at).*
-  } else if info.size == 8 {
-    tag = #cast(*const u64, at).*
-  } else {
-    return false
-  }
-  for variant in info.variants {
-    // A variant with a payload has no plain text form.
-    if variant.type_id != 0 { return false }
-    if variant.value == tag { return put(state, variant.name) }
-  }
-  return put_u64(state, tag)
+  held := enum_value(info, at)
+  if !held.readable { return false }
+  if !held.found { return put_u64(state, held.tag) }
+  if held.variant.type_id == 0 { return put(state, held.variant.name) }
+  payload: any
+  reflect.point(&payload, held.variant.type_id, held.payload)
+  if held.variant.name.len == 0 { return put_value(state, payload) }
+  return put(state, held.variant.name) && put(state, "(") && put_value(state, payload) && put(state, ")")
 }
 
 fn put_hex_case(state: *Buffer, value: any, uppercase: bool) bool {
@@ -758,19 +842,59 @@ fn put_f64_fixed(state: *Buffer, value: f64, precision: usize) bool {
   return true
 }
 
-fn put_padded(state: *Buffer, rendered: []const u8, width: usize, zero_pad: bool) bool {
-  if width <= rendered.len { return put(state, rendered) }
-  pad := width - rendered.len
-  if zero_pad && rendered.len > 0 && rendered[0] == '-' {
-    return put_byte(state, '-') && put_padding(state, '0', pad) && put(state, rendered[1..])
+// Whether value is an integer or a float: what a hole puts on the right
+// and {:0N} pads with zeroes.
+fn number(value: any) bool {
+  case value {
+    f32 => { return true }
+    f64 => { return true }
+    i8 => { return true }
+    i16 => { return true }
+    i32 => { return true }
+    i64 => { return true }
+    isize => { return true }
+    u8 => { return true }
+    u16 => { return true }
+    u32 => { return true }
+    u64 => { return true }
+    usize => { return true }
+    _ => { return false }
   }
-  pad_byte: u8 = ' '
-  if zero_pad { pad_byte = '0' }
-  return put_padding(state, pad_byte, pad) && put(state, rendered)
+}
+
+// Pads what was written since start to the piece's width, in place.
+fn pad_written(state: *Buffer, start: usize, piece: Piece, numeric: bool) bool {
+  length := state.length - start
+  width := #cast(usize, piece.width)
+  if width <= length { return true }
+  pad := width - length
+  if pad > remaining(state) { return full(state) }
+  if piece.align == .Left || (piece.align == .Auto && !numeric) {
+    return put_padding(state, ' ', pad)
+  }
+  // Move the text right and fill in front of it, after a minus sign when
+  // padding with zeroes.
+  from := start
+  fill: u8 = ' '
+  if piece.zero_pad && numeric {
+    fill = '0'
+    if length > 0 && state.data[start] == '-' { from = start + 1 }
+  }
+  i := state.length
+  for i > from {
+    i -= 1
+    state.data[i + pad] = state.data[i]
+  }
+  for k in 0..pad {
+    state.data[from + k] = fill
+  }
+  state.length += pad
+  return true
 }
 
 fn put_piece_raw(state: *Buffer, piece: Piece, value: any) bool {
   if piece.kind == .Hex { return put_hex_case(state, value, piece.uppercase) }
+  if piece.kind != .Hole { return false }
   if piece.has_precision {
     case value {
       f32(item) => { return put_f64_fixed(state, item, piece.precision) }
@@ -781,50 +905,97 @@ fn put_piece_raw(state: *Buffer, piece: Piece, value: any) bool {
   return put_one(state, value)
 }
 
-fn put_piece_value(state: *Buffer, piece: Piece, value: any) bool {
+// value as piece writes it, padded; false, with nothing written, when value
+// has no form for piece or does not fit.
+fn put_piece(state: *Buffer, piece: Piece, value: any) bool {
   start := state.length
-  if piece.width == 0 {
-    if put_piece_raw(state, piece, value) { return true }
-    state.length = start
-    return !stopped(state) && put(state, "{?}")
-  }
-  temp: [128]u8
-  sub := buffer(temp[..])
-  if put_piece_raw(&sub, piece, value) {
-    if put_padded(state, bytes(&sub), piece.width, piece.zero_pad) { return true }
-    state.length = start
-    return false
-  }
+  numeric := number(value)
+  // {:0N} pads numbers only.
+  if piece.zero_pad && !numeric { return false }
+  if put_piece_raw(state, piece, value) && pad_written(state, start, piece, numeric) { return true }
   state.length = start
-  return !stopped(state) && put(state, "{?}")
+  return false
 }
 
-// Writes value according to piece (handling {}, {x}, {X}, width, zero-padding,
-// and float precision). Fails the buffer when value has no form for piece or
-// does not fit.
-pub fn write_formatted(state: *Buffer, piece: Piece, value: any) {
-  start := state.length
-  if piece.width == 0 {
-    if !put_piece_raw(state, piece, value) {
-      state.length = start
-      _ = full(state)
-    }
-    return
+// The spec inside a piece's braces, such as :<x10.
+fn spec_text(piece: Piece) []const u8 {
+  if piece.text.len < 2 { return piece.text }
+  return piece.text[1..piece.text.len - 1]
+}
+
+// What a value's type is called in a marker: text for text, else its
+// TypeInfo name.
+fn put_type_name(state: *Buffer, value: any) bool {
+  case value {
+    []const u8 => { return put(state, "text") }
+    []u8 => { return put(state, "text") }
+    _ => {}
   }
-  temp: [128]u8
-  sub := buffer(temp[..])
-  if !put_piece_raw(&sub, piece, value) || !put_padded(state, bytes(&sub), piece.width, piece.zero_pad) {
+  name := #typeof(value).name
+  if name.len == 0 { return put(state, "?") }
+  return put(state, name)
+}
+
+// The marker for a hole with no value left.
+fn put_missing(state: *Buffer, piece: Piece) bool {
+  if piece.kind == .Bad { return put(state, "{!bad spec '") && put(state, spec_text(piece)) && put(state, "'}") }
+  return put(state, "{!missing}")
+}
+
+// The marker for a value piece cannot show: a bad spec, a spec the value's
+// type cannot take, or a value with no text form.
+fn put_mismatch(state: *Buffer, piece: Piece, value: any) bool {
+  if piece.kind == .Bad {
+    return put(state, "{!bad spec '") && put(state, spec_text(piece)) && put(state, "': ") && put_value(state, value) && put(state, "}")
+  }
+  start := state.length
+  if !put_one(state, value) {
+    state.length = start
+    return !stopped(state) && put(state, "{!no text: ") && put_type_name(state, value) && put(state, "}")
+  }
+  state.length = start
+  return put(state, "{!spec '") && put(state, spec_text(piece)) && put(state, "' on ") && put_type_name(state, value) &&
+    put(state, ": ") && put_one(state, value) && put(state, "}")
+}
+
+fn put_piece_value(state: *Buffer, piece: Piece, value: any) bool {
+  if put_piece(state, piece, value) { return true }
+  return !stopped(state) && put_mismatch(state, piece, value)
+}
+
+// Writes value as piece says, or, when piece cannot show it, the marker
+// print writes in its place, such as {!spec '.2' on text: hi}; false then.
+// A write that does not fit fails the buffer, as every write does.
+pub fn write_piece(state: *Buffer, piece: Piece, value: any) bool {
+  if stopped(state) { return false }
+  start := state.length
+  if put_piece(state, piece, value) { return true }
+  if !put_mismatch(state, piece, value) {
+    state.length = start
+    _ = full(state)
+  }
+  return false
+}
+
+// Writes what print writes for a hole with no value left: {!missing}, or
+// {!bad spec ':<x10'} for a bad spec.
+pub fn write_missing(state: *Buffer, piece: Piece) {
+  if stopped(state) { return }
+  start := state.length
+  if !put_missing(state, piece) {
     state.length = start
     _ = full(state)
   }
 }
 
-// A {x} argument: its hexadecimal form, or {?} when it is not an integer.
-fn put_hex_value(state: *Buffer, value: any) bool {
-  start := state.length
-  if put_hex(state, value) { return true }
-  state.length = start
-  return !stopped(state) && put(state, "{?}")
+// Writes value according to piece (handling {}, {x}, {X}, width, alignment,
+// zero-padding, and float precision). Fails the buffer when value has no
+// form for piece or does not fit.
+pub fn write_formatted(state: *Buffer, piece: Piece, value: any) {
+  if stopped(state) { return }
+  if !put_piece(state, piece, value) {
+    _ = full(state)
+  }
 }
 
 // value, an integer, as {x} writes it: lowercase hexadecimal at its width.
@@ -835,10 +1006,10 @@ pub fn write_hex(state: *Buffer, value: any) {
   }
 }
 
+// value as {} writes it; a type with no text form writes its marker.
 fn put_value(state: *Buffer, value: any) bool {
   start := state.length
   if put_one(state, value) { return true }
   state.length = start
-  // put_arguments rolled back; a type with no text form prints a marker.
-  return !stopped(state) && put(state, "{?}")
+  return !stopped(state) && put(state, "{!no text: ") && put_type_name(state, value) && put(state, "}")
 }

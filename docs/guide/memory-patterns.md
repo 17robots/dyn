@@ -105,7 +105,7 @@ fn main() {
 ## Formatting into arenas and frames
 
 `strings.format(arena, template, ...)` writes exactly the formatted bytes into
-an arena, using the `io.print` template language. `strings.List` collects views
+an arena, using the `console.print` template language. `strings.List` collects views
 in arena-allocated nodes; `list_join` produces one allocation at the end. For
 per-frame work, keep two arenas and swap them each frame, resetting the one
 that becomes current, so last frame's data stays readable for one more frame.

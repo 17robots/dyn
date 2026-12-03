@@ -230,7 +230,7 @@ fn date(element: der.Element) Date {
   }
   ordinal := (153 * adjusted + 2) / 5 + day - 1
   total := era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + ordinal - 719468
-  return Date{seconds: total * 86400 + hour * 3600 + minute * 60 + second, ok: true}
+  return Date{ seconds: total * 86400 + hour * 3600 + minute * 60 + second, ok: true }
 }
 fn basic(source: []const u8, critical: bool, view: *View) bool {
   outer := one(source, 48)
@@ -385,7 +385,7 @@ fn extensions(element: der.Element, view: *View) !CertErr {
 // UnsupportedExtension (a critical one), or Malformed for any other defect.
 pub fn inspect(encoded: []const u8) View!CertErr {
   envelope := parse(encoded) catch { fail .Malformed }
-  view := View{envelope: envelope}
+  view := View{ envelope: envelope }
   outer := one(view.envelope.tbs, 48)
   if !outer.found { fail .Malformed }
   cursor := der.enter(outer.value)

@@ -218,7 +218,7 @@ _ = divide_loop(next(),0) }
     for flags in [['--debug'],['--release'],['--release','--opt-level','3']]:
         executable=root/'panic';build(project,executable,*flags);result=run(executable,success=False)
         assert result.stdout=='cleanup 1\n',result
-        assert re.match(r'^runtime check failed \(divide.ok\) in divide_loop(?:\n| at )',result.stderr),result
+        assert re.match(r'^division by zero \(divide.ok\) in divide_loop(?:\n| at )',result.stderr),result
     source.write_text('''use "std/console"
 use panic "core/panic"
 state:u64=0
@@ -234,7 +234,7 @@ _ = signed_loop(next_min(),-1) }
     for flags in [['--debug'],['--release'],['--release','--opt-level','3']]:
         executable=root/'signed-panic';build(project,executable,*flags);result=run(executable,success=False)
         assert result.stdout=='cleanup 1\n',result
-        assert re.match(r'^runtime check failed \(division\.overflow\.ok\) in signed_loop(?:\n| at )',result.stderr),result
+        assert re.match(r'^division overflow: the minimum integer divided by \-1 \(division\.overflow\.ok\) in signed_loop(?:\n| at )',result.stderr),result
     # No cloning: one function symbol remains despite several identical sites.
     if shutil.which('nm'):
         assert len(re.findall(r'\bdigit_sum\S*$',run('nm',root/'o2').stdout,re.M))==1

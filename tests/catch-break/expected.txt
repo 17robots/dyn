@@ -1,0 +1,9 @@
+sum 321
+nested 5 107
+defer 8 1 counter 1
+loop 4 30
+labeled 2
+name 3 42
+union 5 -1 -2
+struct 9 9 4 8
+constant 7

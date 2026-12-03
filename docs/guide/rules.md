@@ -12,7 +12,9 @@ behavior (std, vendor) is not language and is documented with each module.
    is still in scope, or of a global, function or module. A name is free again once its block
    or loop ends.
 3. **`:=` declares a mutable local from its value; `name: T` declares one of type `T`.**
-   `const` names a compile-time constant. Parameters are mutable copies.
+   `const` names a compile-time constant. Parameters are mutable copies. Neighbouring parameters
+   or struct fields of one type may share it: `fn elapsed(start, end: Instant)`,
+   `struct Vec3 { x, y, z: f32 }`.
 4. **Zero is a valid value of every type.** A declaration without a value is zero, or its
    struct's field defaults. `#init(p)` makes `*p` that same fresh value.
 5. **Types are written in full, with one shorthand.** A struct literal always names its type,
@@ -21,17 +23,23 @@ behavior (std, vendor) is not language and is documented with each module.
    exactly one enum type is expected, `.Variant` is enough.
 6. **Generics take `<T>`.** Functions, structs and enums declare type parameters in angle
    brackets; a call infers them from its arguments or writes them, `mem.push<Node>(arena)`.
+   Arguments that give one parameter different types meet at the type the others widen to.
 
 ## Values and conversions
 
 7. **Conversions are implicit only when lossless on every target.** `usize` and `isize` count as
-   anywhere from 32 to 64 bits. Everything else needs `#cast`.
-8. **Literals take the type they go into.** With nothing to go into, an integer literal is
+   anywhere from 32 to 64 bits. Everything else needs `#cast`. An index or slice bound converts
+   to `usize` the same way, so it is an integer of at most 32 bits, `usize` or `isize`; an `i64`
+   index needs `#cast(usize, i)` on every target. A negative signed index fails the bounds check.
+8. **Literals take the type they go into,** a distinct number type included: `price: Cents = 0`,
+   `price == 0`, `price + 1`. So do constant expressions of literals (`100 * 2`) and constants
+   declared without a type (`const Ten := 10`). A value of the base type still needs `#cast`.
+   With nothing to go into, an integer literal is
    `i32`, a float literal `f64`, a character literal `u32` and a string `[]const u8`. A range of
    two literals counts in `usize`.
 9. **Mixed number operands meet at the wider type** when one widens to the other without loss.
-10. **Arithmetic is target-typed.** Where a value goes into a wider number type, the operators
-   compute in that type. `#cast` and `:=` give no target.
+10. **Arithmetic is target-typed.** Where a value goes into a wider number type of the same kind
+   (integer or float), the operators compute in that type. `#cast` and `:=` give no target.
 11. **Signed and unsigned integers compare by value.** One operand is read twice, so at least one
     side must contain no calls.
 12. **Three operators narrow without a cast** where their range fits: `x & M`, unsigned `x >> k`
@@ -56,8 +64,8 @@ behavior (std, vendor) is not language and is documented with each module.
     over an array or slice (`for value in values`, `for *value`, `for value, i`). A range steps by
     one; any other step is a condition loop.
 19. **`break` and `continue` act on the innermost loop, or on the loop their label names**
-    (`break outer`). A `for` with no condition and no `break` leaves only by `return` or a panic,
-    so no `return` needs to follow it.
+    (`break outer`). `break value` is the one exception (rule 24). A `for` with no condition and
+    no `break` leaves only by `return` or a panic, so no `return` needs to follow it.
 20. **`case` on an enum lists every variant or has `_`; `case` on an integer or text always has `_`.**
 21. **`defer` runs at block exit, last first,** on every exit: fall-through, `return`, `break`,
     `continue`.
@@ -69,8 +77,11 @@ behavior (std, vendor) is not language and is documented with each module.
 23. **A function that can fail returns `T!E`.** `E` is an enum or a union of enums (`A | B`);
     `T!` and `!` fail with no value. Failure is a return value: no exceptions, no unwinding.
 24. **Every failure is handled.** `try` passes it on, `catch fallback` replaces it with a value,
-    and `catch err { ... }` handles it; a block on a call with a value must leave with `return`,
-    `fail`, `break`, `continue` or `#panic`. `errdefer` runs only when the function fails.
+    and `catch err { ... }` handles it; a block on a call with a value must leave with
+    `break value`, `return`, `fail`, `break`, `continue` or `#panic`. `break value` ends the
+    innermost such block, even from a loop inside it, and the value, typed like a fallback,
+    becomes the catch's result. `break name` names a value only when no enclosing loop has that
+    label. `errdefer` runs only when the function fails.
 
 ## Memory
 

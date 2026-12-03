@@ -49,7 +49,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-arena-strings-') as temporary:
     (mismatch / 'main.dyn').write_text('use mem "heap/mem"\nuse strings "heap/strings"\nuse "core/bytes"\n\nfn main() {\n'
                                        '  arena := mem.arena_alloc(0)\n  _ = strings.format(arena, "{} {}", 1)\n}\n')
     checked = subprocess.run([DYN, 'vet', str(mismatch)], cwd=ROOT, capture_output=True, text=True, timeout=60)
-    assert checked.returncode != 0 and 'format template has 2 {} but the call passes 1 value' in checked.stderr, checked.stderr
+    assert checked.returncode != 0 and 'format template has 2 holes but the call passes 1 value' in checked.stderr, checked.stderr
     for name, body in (('separator', 'strings.split(arena, "a,b", "")'),
                        ('exhausted', 'strings.format(arena, "{}", "too long for eight")')):
         panic = project / name

@@ -7,14 +7,18 @@ distance^2 25
 copy 0 original 15 fresh 100
 no target
 Vec2{x: 3, y: 4}
+[ada   ] [    15] [    2.50] ff
 color tag 2 op is Sub true errno 5
 areas 28.274311 6
+Circle(3)
 1.0 as bits 4607182418800017408
 C
 in range, odd flags
 control 25 -2 true four
 len 5 sum 56 middle 30 index 3
 memory bob 100 99 1 7
+bad port, using 8080
+port 8080
 config missing
 counter after defers 2
 generics 9 1.5 0 2 7

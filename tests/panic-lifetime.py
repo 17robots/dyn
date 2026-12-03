@@ -72,7 +72,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-panic-lifetime-') as temporary:
             assert result.returncode == 101, (name, mode, result.returncode, result.stderr)
             assert 'cleanup' not in result.stdout, (name, mode, result.stdout)
             if name == 'bounds':
-                assert 'runtime check failed (index.ok) in checked' in result.stderr, result.stderr
+                assert 'index out of bounds (index.ok) in checked' in result.stderr, result.stderr
             elif name == 'bounded':
                 first = result.stderr.splitlines()[0]
                 assert first == 'x' * 6000, (name, mode, len(first))

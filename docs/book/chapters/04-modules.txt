@@ -52,7 +52,7 @@ fn main() {
 ```
 
 # Walking through it
-`task_number` converts a low-level `parse.ParseErr` into our own `CommandErr.BadNumber` using `catch { fail .BadNumber }`. That keeps internal parser details from leaking into callers. In `main`, `catch` appears in two forms: a block that logs and returns early when a failure is fatal (`command("done") catch { ... }`), and a shorthand fallback value (`task_number("2") catch 0`) when a default makes sense.
+`task_number` converts a low-level `parse.ParseErr` into our own `CommandErr.BadNumber` using `catch { fail .BadNumber }`. That keeps internal parser details from leaking into callers. In `main`, `catch` appears in two forms: a block that logs and returns early when a failure is fatal (`command("done") catch { ... }`), and a shorthand fallback value (`task_number("2") catch 0`) when a default makes sense. A block can do both, report the failure and go on with a default: `break 0` as its last statement ends the block and makes `0` the value of the catch.
 
 Notice that the final `case which` has no `_` arm. Because `Command` only has `.Add`, `.Done` and `.List`, the compiler verifies exhaustiveness: if you later add a `.Remove` variant, every `case` that forgot to handle it becomes a compile error.
 

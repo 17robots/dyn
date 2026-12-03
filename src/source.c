@@ -720,6 +720,9 @@ void dyn_source_position(const DynSource *s, size_t byte, const char **path,
   if (!s->map_count && s->span_count) source_span_offset(s->spans, s->span_count, byte, &offset);
   *original = text; *original_length = length; *original_offset = offset;
 }
+bool dyn_source_in_prelude(const DynSource *s, size_t byte) {
+  return s->map_count && byte < s->maps[0].start;
+}
 void dyn_source_location(const DynSource *s, size_t byte, const char **path,
                          unsigned *line, unsigned *column) {
   const char *text;
@@ -931,7 +934,7 @@ static bool sdk_directory_declares_pub(const char *directory, const char *member
   return found;
 }
 
-static unsigned sdk_edit_distance(const char *a, const char *b) {
+unsigned dyn_edit_distance(const char *a, const char *b) {
   size_t m = strlen(a), n = strlen(b);
   if (m > 63 || n > 63) return 99;
   unsigned prev2[65], prev[65], curr[65];
@@ -998,8 +1001,8 @@ static void sdk_suggest_walk(SdkSuggestWalk *w, const char *dir, const char *mod
       tier = 2;
     } else if (w->allow_fuzzy && w->best_tier >= 3 && w->tail_len >= 3) {
       unsigned max_d = w->tail_len >= 6 ? 2 : 1;
-      unsigned d1 = sdk_edit_distance(w->tail, after_root);
-      unsigned d2 = sdk_edit_distance(w->tail, base);
+      unsigned d1 = dyn_edit_distance(w->tail, after_root);
+      unsigned d2 = dyn_edit_distance(w->tail, base);
       unsigned d = d1 < d2 ? d1 : d2;
       if (d <= max_d) {
         tier = 3;

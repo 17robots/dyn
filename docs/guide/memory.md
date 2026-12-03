@@ -40,12 +40,14 @@ The whole API:
 | --- | --- |
 | `arena_alloc(block_size)` | An arena on OS pages that adds blocks as needed |
 | `arena_from_buffer(storage)` | An arena in caller storage that never grows |
-| `arena_from_zeroed(storage)` | The same, for storage known to be zero (a `push_array(u8, ...)` from OS pages): pushes skip zeroing it, so untouched pages cost no memory |
+| `arena_from_zeroed(storage)` | The same, for storage known to be zero (a `push_array<u8>(...)` from OS pages): pushes skip zeroing it, so untouched pages cost no memory |
 | `arena_from_source(source)` | An arena whose blocks come from a `Source` |
 | `sub_arena(parent, limit)` | A recyclable sub-arena carved inside `parent`; `arena_release` returns its blocks to `parent` |
-| `push(T, arena)` | One zeroed `T` |
-| `push_array(T, arena, count)` | `count` zeroed `T`s; on OS pages never handed out, the zeros are the OS's and the pages stay untouched |
+| `push<T>(arena)` | One fresh `T`: zeroed, then its field defaults |
+| `push_value(arena, value)` | One `T` holding `value` |
+| `push_array<T>(arena, count)` | `count` zeroed `T`s; on OS pages never handed out, the zeros are the OS's and the pages stay untouched |
 | `push_bytes(arena, count)` | `count` uninitialized bytes, right at the cursor |
+| `try_push<T>`, `try_push_value`, `try_push_array<T>`, `try_push_bytes` | The same, failing with `mem.AllocErr` instead of panicking |
 | `arena_mark` / `arena_rewind` | Take back everything pushed after a mark |
 | `arena_reset` | Take back everything |
 | `arena_release` | Return the blocks; the arena is gone |
@@ -105,10 +107,20 @@ and rewind `scratch` around temporary work.
 
 ### Running out
 
-Every push either succeeds or stops the program, like an index out of range.
+Every `push*` either succeeds or stops the program, like an index out of range.
 A fixed buffer that is full, a limit that is reached, a source with no more
 memory and a size that overflows all panic with a message that says which.
-There is no fallible push to check: size each arena for its work.
+Size each arena for its work.
+
+Where running out is an expected outcome, such as a fixed buffer sized for
+typical input, use the `try_push*` forms. They fail with `mem.AllocErr`
+(`OutOfMemory`, `Overflow` or `InvalidAlignment`) instead:
+
+```dyn
+fn remember(arena: *mem.Arena, count: usize) []u64!mem.AllocErr {
+  return try mem.try_push_array<u64>(arena, count)
+}
+```
 
 Bounds checks, invalid rewinds and broken layout preconditions panic too.
 

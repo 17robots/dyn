@@ -21,6 +21,15 @@ import tempfile
 # per-function compiler hooks), so keep every call out of line.
 os.environ['DYN_NO_INLINE'] = '1'
 
+# What a failed runtime check says, in plain words, before its name.
+CHECK_WORDS = {'overflow.ok': 'integer overflow', 'divide.ok': 'division by zero',
+               'division.overflow.ok': 'division overflow: the minimum integer divided by -1',
+               'shift.count.ok': 'shift count not below the bit width',
+               'function.nonnull.ok': 'call through a nil function pointer',
+               'pointer.nonnull.ok': 'nil pointer dereference', 'pointer.aligned.ok': 'misaligned pointer dereference',
+               'index.ok': 'index out of bounds', 'slice.order.ok': 'slice start after its end',
+               'slice.bounds.ok': 'slice end out of bounds', 'enum.cast.ok': 'value is not a variant of the enum',
+               'enum.tag.ok': 'invalid enum tag'}
 ROOT = Path(os.environ.get('ROOT', Path(__file__).resolve().parents[1])).resolve()
 DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
 OBJDUMP = shlex.split(os.environ.get('LLVM_OBJDUMP', 'llvm-objdump'))
@@ -245,7 +254,7 @@ def main():
             functions = SOURCE.split('extern fn oracle()')[0] + ORDERED
             for label, expression, function, guard, trace in GUARDS:
                 source = functions + 'fn main() { _=' + expression + ' }\n'
-                expected = (101, (trace + f'runtime check failed ({guard}) in {function}\n').encode(), b'')
+                expected = (101, (trace + f'{CHECK_WORDS[guard]} ({guard}) in {function}\n').encode(), b'')
                 for mode in ('ssa', 'tree'):
                     execute(label, source, mode, expected, [function])
                     completed += 1

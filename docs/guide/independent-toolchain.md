@@ -90,7 +90,7 @@ dyn build app --release --profile-use app.prof --output build/app
 (x86-64, AArch64 or RISC-V64). It counts how often each function is called
 and how often each `if` arm, loop body and `case` arm runs, and writes the
 counts to FILE (resolved to an absolute path at build time) when `main`
-returns. A program that ends another way (`process.exit`, a panic, a signal)
+returns. A program that ends another way (an exit system call, a panic, a signal)
 writes nothing. A run adds its counts to a profile of the same program
 already in FILE, so training runs accumulate; delete the file to start over.
 The instrumented program is not inlined and runs its loops as written, so it

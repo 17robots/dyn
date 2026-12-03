@@ -91,6 +91,14 @@ void dyn_diagnostic(const DynContext *context, const char *severity,
                     const char *message) {
   report(context, severity, path, line, column, end_line, end_column, message, NULL);
 }
+void dyn_diagnostic_module(const DynContext *context, const char *severity, const char *path, const char *message) {
+  /* Editors and JSON readers need a place: the module's first line. */
+  if (context && (context->diagnostic || context->json_diagnostics || (context->work && context->work->status))) {
+    report(context, severity, path, 1, 1, 1, 1, message, NULL);
+    return;
+  }
+  fprintf(stderr, "%s: %s\n", severity, message);
+}
 static void report(const DynContext *context, const char *severity,
                    const char *path, unsigned line, unsigned column,
                    unsigned end_line, unsigned end_column,
@@ -368,7 +376,8 @@ void dyn_diagnostic_source(const char *severity, const DynSource *source,
   dyn_source_position(source, start, &path, &text, &length, &at);
   dyn_source_position(source, end, &end_path, &text, &length, &end_at);
   if (path != end_path && (!path || !end_path || strcmp(path, end_path))) end_at = at;
-  diagnostic_snippet(text, length, at, end_at, line);
+  /* The compiler's prelude is not the reader's source. */
+  if (!dyn_source_in_prelude(source, start)) diagnostic_snippet(text, length, at, end_at, line);
   if (has_fix) {
     /* dyn fix applies a fix; a suggestion is a guess to check by hand. */
     const char *label = located.certain ? "fix" : "suggestion";
@@ -488,13 +497,465 @@ static bool declaration_at(const char *text, size_t length, size_t at, size_t *n
   }
   return false;
 }
+static bool name_byte(char c) {
+  return isalnum((unsigned char)c) || c == '_';
+}
+/* Whether text at at is the word w and not part of a longer name. */
+static bool word_is(const char *text, size_t length, size_t at, const char *w) {
+  size_t n = strlen(w);
+  if (at > length || length - at < n || memcmp(text + at, w, n)) return false;
+  if (at && name_byte(text[at - 1])) return false;
+  return at + n == length || !name_byte(text[at + n]);
+}
+/* The first non-blank byte of at's line, and where the line's text ends. */
+static void line_text(const char *text, size_t length, size_t at, size_t *first, size_t *end) {
+  size_t s = at > length ? length : at;
+  while (s && text[s - 1] != '\n') --s;
+  size_t e = s;
+  while (e < length && text[e] != '\n') ++e;
+  while (e > s && (text[e - 1] == '\r' || text[e - 1] == ' ' || text[e - 1] == '\t')) --e;
+  while (s < e && (text[s] == ' ' || text[s] == '\t')) ++s;
+  *first = s;
+  *end = e;
+}
+static size_t skip_blanks(const char *text, size_t end, size_t at) {
+  while (at < end && (text[at] == ' ' || text[at] == '\t')) ++at;
+  return at;
+}
+static size_t skip_blanks_back(const char *text, size_t floor, size_t at) {
+  while (at > floor && (text[at - 1] == ' ' || text[at - 1] == '\t')) --at;
+  return at;
+}
+static size_t word_end(const char *text, size_t end, size_t at) {
+  while (at < end && name_byte(text[at])) ++at;
+  return at;
+}
+/* `value as T`. The fix is certain when value is one name, field, call or
+   index chain right after `=`, `(`, `,` or `return`, and T ends the line or
+   the argument: other languages bind `as` tighter than any operator there. */
+static bool as_cast_hint(const char *text, size_t length, size_t start, char *message, size_t capacity,
+                         DynSyntaxFix *fix) {
+  if (!word_is(text, length, start, "as")) return false;
+  size_t first, end;
+  line_text(text, length, start, &first, &end);
+  if (word_is(text, length, first, "use") || start + 2 >= end) return false;
+  size_t value_end = skip_blanks_back(text, first, start);
+  if (value_end == start || value_end == first) return false;
+  char last = text[value_end - 1];
+  if (!name_byte(last) && last != ')' && last != ']') return false;
+  size_t value = value_end;
+  bool whole = true;
+  while (value > first) {
+    char c = text[value - 1];
+    if (name_byte(c) || c == '.') {
+      --value;
+      continue;
+    }
+    if (c != ')' && c != ']') break;
+    char open = c == ')' ? '(' : '[';
+    size_t k = value;
+    int depth = 0;
+    do {
+      --k;
+      if (text[k] == c) ++depth;
+      else if (text[k] == open) --depth;
+    } while (depth && k > first);
+    if (depth) {
+      whole = false;
+      break;
+    }
+    value = k;
+  }
+  size_t type = skip_blanks(text, end, start + 2), type_end = type;
+  while (type_end < end && text[type_end] != ')' && text[type_end] != ',') ++type_end;
+  type_end = skip_blanks_back(text, type, type_end);
+  for (size_t i = type; i < type_end; ++i)
+    if (!name_byte(text[i]) && !strchr("*[]. ", text[i])) return false;
+  if (type == type_end) return false;
+  size_t before = skip_blanks_back(text, first, value);
+  bool placed = before > first && strchr("=(,", text[before - 1]);
+  if (!placed && before >= first + 6 && word_is(text, length, before - 6, "return")) placed = true;
+  int value_length = (int)(value_end - value), type_length = (int)(type_end - type);
+  if (value == value_end || value_length > 40 || type_length > 32) {
+    snprintf(message, capacity, "Dyn has no 'as' casts: write #cast(T, value)");
+    return true;
+  }
+  snprintf(message, capacity, "Dyn has no 'as' casts: write #cast(%.*s, %.*s)", type_length, text + type,
+           value_length, text + value);
+  if (whole && placed) {
+    *fix = (DynSyntaxFix){.start = value, .end = type_end, .set = true};
+    snprintf(fix->replacement, sizeof(fix->replacement), "#cast(%.*s, %.*s)", type_length, text + type,
+             value_length, text + value);
+  }
+  return true;
+}
+/* `} elif x {`, as in Python, Perl and the C preprocessor. */
+static bool elif_hint(const char *text, size_t length, size_t start, char *message, size_t capacity,
+                      DynSyntaxFix *fix) {
+  static const char *const words[] = {"elif", "elsif", "elseif"};
+  for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); ++i) {
+    if (!word_is(text, length, start, words[i])) continue;
+    size_t first, end;
+    line_text(text, length, start, &first, &end);
+    size_t before = skip_blanks_back(text, first, start);
+    bool after_brace = before > first && text[before - 1] == '}';
+    if (!after_brace && before != first) return false;
+    snprintf(message, capacity, "Dyn writes 'else if', not '%s'", words[i]);
+    if (after_brace)
+      *fix = (DynSyntaxFix){.start = start, .end = start + strlen(words[i]), .replacement = "else if", .set = true};
+    return true;
+  }
+  return false;
+}
+/* Whether [at, end) starts with s after blanks; at moves past both. */
+static bool take_text(const char *text, size_t end, size_t *at, const char *s) {
+  size_t k = skip_blanks(text, end, *at), n = strlen(s);
+  if (end - k < n || memcmp(text + k, s, n)) return false;
+  *at = skip_blanks(text, end, k + n);
+  return true;
+}
+/* The text up to the next ';' with blanks trimmed. */
+static bool take_clause(const char *text, size_t end, size_t *at, size_t *clause, size_t *clause_end) {
+  size_t k = skip_blanks(text, end, *at), stop = k;
+  while (stop < end && text[stop] != ';') ++stop;
+  if (stop == end) return false;
+  *clause = k;
+  *clause_end = skip_blanks_back(text, k, stop);
+  *at = stop + 1;
+  return *clause < *clause_end;
+}
+/* `for i := 0; i < n; i++ {`. The fix is certain for that exact counting
+   form, with `<` or `<=`, `i++` or `i += 1`, and optional parentheses. */
+static bool c_for_hint(const char *text, size_t length, size_t start, char *message, size_t capacity,
+                       DynSyntaxFix *fix) {
+  size_t first, end;
+  line_text(text, length, start, &first, &end);
+  if (!word_is(text, length, first, "for") || !memchr(text + first, ';', end - first)) return false;
+  snprintf(message, capacity,
+           "Dyn has no C-style for loop: write 'for i in first..last {', or a condition loop 'for i < last {'");
+  size_t k = first + 3, low, low_end, high, high_end;
+  bool paren = take_text(text, end, &k, "(");
+  size_t name = skip_blanks(text, end, k), name_stop = word_end(text, end, name);
+  int n = (int)(name_stop - name);
+  if (!n || n > 24) return true;
+  k = name_stop;
+  if (!take_text(text, end, &k, ":=") && !take_text(text, end, &k, "=")) return true;
+  if (!take_clause(text, end, &k, &low, &low_end)) return true;
+  k = skip_blanks(text, end, k);
+  if (word_end(text, end, k) != k + (size_t)n || memcmp(text + k, text + name, (size_t)n)) return true;
+  k += (size_t)n;
+  bool inclusive = take_text(text, end, &k, "<=");
+  if (!inclusive && !take_text(text, end, &k, "<")) return true;
+  if (!take_clause(text, end, &k, &high, &high_end)) return true;
+  k = skip_blanks(text, end, k);
+  if (word_end(text, end, k) != k + (size_t)n || memcmp(text + k, text + name, (size_t)n)) return true;
+  k += (size_t)n;
+  if (!take_text(text, end, &k, "++") && !(take_text(text, end, &k, "+=") && take_text(text, end, &k, "1")))
+    return true;
+  if (paren && !take_text(text, end, &k, ")")) return true;
+  if (!take_text(text, end, &k, "{") || k != end) return true;
+  int low_length = (int)(low_end - low), high_length = (int)(high_end - high);
+  if (low_length > 24 || high_length > 24 || memchr(text + low, ',', (size_t)low_length)) return true;
+  const char *range = inclusive ? "..=" : "..";
+  snprintf(message, capacity, "Dyn has no C-style for loop: write 'for %.*s in %.*s%s%.*s {'", n, text + name,
+           low_length, text + low, range, high_length, text + high);
+  *fix = (DynSyntaxFix){.start = first, .end = end, .set = true};
+  snprintf(fix->replacement, sizeof(fix->replacement), "for %.*s in %.*s%s%.*s {", n, text + name, low_length,
+           text + low, range, high_length, text + high);
+  return true;
+}
+/* `fn(x: i32) i32 { ... }` as a value, or `|x| x + 1`. */
+static bool closure_hint(const char *text, size_t length, size_t start, const char *error, char *message,
+                         size_t capacity) {
+  bool closure = false;
+  if (start < length && text[start] == '|' && !strncmp(error, "expected expression", 19)) closure = true;
+  if (!strncmp(message, "expected ')'", 12) && start < length && text[start] == ':') {
+    size_t first, end;
+    line_text(text, length, start, &first, &end);
+    size_t k = skip_blanks_back(text, first, start);
+    while (k > first && name_byte(text[k - 1])) --k;
+    k = skip_blanks_back(text, first, k);
+    if (k > first && text[k - 1] == '(') {
+      k = skip_blanks_back(text, first, k - 1);
+      closure = k >= first + 2 && word_is(text, length, k - 2, "fn") && k - 2 > first;
+    }
+  }
+  if (closure)
+    snprintf(message, capacity, "Dyn has no closures or anonymous functions: declare a named fn at module level "
+                                "and pass what it needs as arguments");
+  return closure;
+}
+/* `func main()`, `def main()`, `function main()`: a declaration keyword
+   from another language, read as the name of a global. */
+static bool fn_keyword_hint(const char *text, size_t length, size_t start, char *message, size_t capacity,
+                            DynSyntaxFix *fix) {
+  static const char *const words[] = {"func", "def", "function", "fun"};
+  size_t first, end;
+  line_text(text, length, start, &first, &end);
+  size_t at = first;
+  if (word_is(text, length, at, "pub")) at = skip_blanks(text, end, at + 3);
+  for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); ++i) {
+    size_t n = strlen(words[i]);
+    if (!word_is(text, length, at, words[i]) || skip_blanks(text, end, at + n) != start) continue;
+    snprintf(message, capacity, "write 'fn', not '%s'", words[i]);
+    *fix = (DynSyntaxFix){.start = at, .end = at + n, .replacement = "fn", .set = true};
+    return true;
+  }
+  return false;
+}
+/* `fn bump(...)` inside a struct declaration. */
+static bool method_hint(const char *text, size_t length, size_t start, char *message, size_t capacity) {
+  size_t first, end;
+  line_text(text, length, start, &first, &end);
+  size_t at = first;
+  if (word_is(text, length, at, "pub")) at = skip_blanks(text, end, at + 3);
+  if (!word_is(text, length, at, "fn") || skip_blanks(text, end, at + 2) != start) return false;
+  size_t line = first;
+  while (line && text[line - 1] != '\n') --line;
+  if (line == first) return false;
+  int method = (int)(word_end(text, length, start) - start);
+  if (!method || method > 40) return false;
+  /* The declaration the fn sits in: the nearest line above at column zero. */
+  while (line) {
+    size_t above = line - 1;
+    while (above && text[above - 1] != '\n') --above;
+    line = above;
+    if (text[line] == ' ' || text[line] == '\t' || text[line] == '\n' || text[line] == '\r' || text[line] == '}')
+      continue;
+    break;
+  }
+  size_t k = line, stop, ignored;
+  line_text(text, length, line, &ignored, &stop);
+  if (word_is(text, length, k, "pub")) k = skip_blanks(text, stop, k + 3);
+  if (word_is(text, length, k, "packed")) k = skip_blanks(text, stop, k + 6);
+  if (!word_is(text, length, k, "struct")) {
+    snprintf(message, capacity, "Dyn has no methods: declare 'fn %.*s(...)' at module level", method, text + start);
+    return true;
+  }
+  k = skip_blanks(text, stop, k + 6);
+  size_t type_end = word_end(text, stop, k);
+  if (type_end == k || type_end - k > 40) return false;
+  char parameter[96];
+  size_t used = 0;
+  for (size_t i = k; i < type_end && used + 2 < sizeof(parameter); ++i) {
+    char c = text[i];
+    if (isupper((unsigned char)c)) {
+      if (i > k && !isupper((unsigned char)text[i - 1])) parameter[used++] = '_';
+      c = (char)tolower((unsigned char)c);
+    }
+    parameter[used++] = c;
+  }
+  parameter[used] = 0;
+  snprintf(message, capacity, "structs hold only fields: declare 'fn %.*s(%s: *%.*s)' at module level", method,
+           text + start, parameter, (int)(type_end - k), text + k);
+  return true;
+}
+/* `const limit = 10`: a constant takes `:=`, or `: T =` with its type. */
+static bool const_hint(const char *text, size_t length, size_t start, char *message, size_t capacity,
+                       DynSyntaxFix *fix) {
+  if (start + 1 >= length || text[start] != '=' || text[start + 1] == '=') return false;
+  size_t first, end;
+  line_text(text, length, start, &first, &end);
+  size_t at = first;
+  if (word_is(text, length, at, "pub")) at = skip_blanks(text, end, at + 3);
+  if (!word_is(text, length, at, "const")) return false;
+  size_t name = skip_blanks(text, end, at + 5), stop = word_end(text, end, name);
+  if (stop == name || skip_blanks(text, end, stop) != start) return false;
+  size_t value = skip_blanks(text, end, start + 1);
+  int name_length = (int)(stop - name), value_length = (int)(end - value);
+  if (name_length > 40 || value_length > 40 || !value_length)
+    snprintf(message, capacity, "a constant takes ':=': write 'const name := value'");
+  else
+    snprintf(message, capacity, "a constant takes ':=': write 'const %.*s := %.*s'", name_length, text + name,
+             value_length, text + value);
+  *fix = (DynSyntaxFix){.start = start, .end = start + 1, .replacement = ":=", .set = true};
+  return true;
+}
+/* `a and not b`, as in Python. The fix rewrites every such word on the line
+   unless the line holds a string, character or comment. */
+static bool word_operator_hint(const char *text, size_t length, size_t start, char *message, size_t capacity,
+                               DynSyntaxFix *fix) {
+  size_t first, end;
+  line_text(text, length, start, &first, &end);
+  if (start > end) return false;
+  size_t word_first = SIZE_MAX, word_last = 0;
+  bool plain = true;
+  for (size_t k = first; k < end; ++k) {
+    char c = text[k];
+    if (c == '"' || c == '\'' || c == '`' || (c == '/' && k + 1 < end && text[k + 1] == '/')) {
+      plain = false;
+      break;
+    }
+    if (!name_byte(c) || (k > first && name_byte(text[k - 1]))) continue;
+    size_t stop = word_end(text, end, k);
+    if (word_is(text, length, k, "and") || word_is(text, length, k, "or") || word_is(text, length, k, "not")) {
+      if (word_first == SIZE_MAX) word_first = k;
+      word_last = stop;
+    }
+    k = stop - 1;
+  }
+  if (word_first == SIZE_MAX || word_first > start) return false;
+  if (word_last >= 3 && word_is(text, length, word_last - 3, "not")) word_last = skip_blanks(text, end, word_last);
+  snprintf(message, capacity, "Dyn has no 'and', 'or' or 'not': write &&, || and !");
+  if (!plain) return true;
+  char replacement[sizeof(fix->replacement)];
+  size_t used = 0;
+  for (size_t k = word_first; k < word_last; ++k) {
+    const char *with = NULL;
+    size_t skip = 0;
+    if (word_is(text, length, k, "and")) with = "&&", skip = 3;
+    else if (word_is(text, length, k, "or")) with = "||", skip = 2;
+    else if (word_is(text, length, k, "not")) with = "!", skip = 3;
+    if (used + 4 >= sizeof(replacement)) return true;
+    if (with) {
+      memcpy(replacement + used, with, strlen(with));
+      used += strlen(with);
+      k += skip - 1;
+      if (skip == 3 && with[0] == '!') k = skip_blanks(text, word_last, k + 1) - 1;
+      continue;
+    }
+    if (name_byte(text[k]) && (k == word_first || !name_byte(text[k - 1]))) {
+      size_t stop = word_end(text, word_last, k);
+      if (used + (stop - k) + 1 >= sizeof(replacement)) return true;
+      memcpy(replacement + used, text + k, stop - k);
+      used += stop - k;
+      k = stop - 1;
+      continue;
+    }
+    replacement[used++] = text[k];
+  }
+  replacement[used] = 0;
+  *fix = (DynSyntaxFix){.start = word_first, .end = word_last, .set = true};
+  memcpy(fix->replacement, replacement, used + 1);
+  return true;
+}
+/* Mistakes the parser meets as some other error: other languages' spellings
+   of a cast, else-if, a counting loop, a closure, a method, a function, a
+   constant and the logic operators. */
+static bool foreign_syntax_hint(const char *text, size_t length, size_t start, const char *error, char *message,
+                                size_t capacity, DynSyntaxFix *fix) {
+  if (as_cast_hint(text, length, start, message, capacity, fix)) return true;
+  if (elif_hint(text, length, start, message, capacity, fix)) return true;
+  if (c_for_hint(text, length, start, message, capacity, fix)) return true;
+  if (closure_hint(text, length, start, error, message, capacity)) return true;
+  if (!strncmp(message, "expected ':'", 12)) {
+    if (fn_keyword_hint(text, length, start, message, capacity, fix)) return true;
+    if (method_hint(text, length, start, message, capacity)) return true;
+    if (const_hint(text, length, start, message, capacity, fix)) return true;
+  }
+  return word_operator_hint(text, length, start, message, capacity, fix);
+}
+/* Whether at starts a module-level declaration at column zero. */
+static bool declaration_start(const char *text, size_t length, size_t at) {
+  static const char *const words[] = {"fn", "pub", "struct", "enum", "union", "use", "extern", "export", "type",
+                                      "const", "distinct", "packed", "nocopy", "align", "thread_local"};
+  if (at >= length || (at && text[at - 1] != '\n')) return false;
+  for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); ++i)
+    if (word_is(text, length, at, words[i])) return true;
+  return false;
+}
+/* An open brace the indentation says was left open. */
+typedef struct OpenBrace {
+  size_t at, indent;
+} OpenBrace;
+enum { OPEN_BRACE_LIMIT = 256 };
+bool dyn_syntax_unclosed(const char *text, size_t length, size_t start, const char *expected, size_t *open_at) {
+  if (start > length) start = length;
+  bool at_end = start == length && expected && !strcmp(expected, "}");
+  if (!at_end) {
+    while (start && text[start - 1] != '\n') --start;
+    if (!declaration_start(text, length, start)) return false;
+  }
+  /* Braces as the parser counts them, past strings and comments, and blocks
+     as the indentation lays them out: a line indented no deeper than an open
+     block's own line, other than its '}', means that block never closed.
+     Both start over at each declaration outside every brace. */
+  OpenBrace real[OPEN_BRACE_LIMIT], shown[OPEN_BRACE_LIMIT];
+  size_t real_depth = 0, shown_depth = 0, found = SIZE_MAX;
+  bool raw = false;
+  size_t line = 0, depth_before = 0;
+  for (;;) {
+    size_t stop = line;
+    while (stop < length && text[stop] != '\n') ++stop;
+    bool raw_line = raw;
+    size_t first = line;
+    depth_before = real_depth;
+    while (first < stop && (text[first] == ' ' || text[first] == '\t')) ++first;
+    size_t last_brace = SIZE_MAX, last_code = SIZE_MAX;
+    for (size_t k = line; k < stop; ++k) {
+      char c = text[k];
+      if (raw) {
+        if (c == '`') raw = false;
+        continue;
+      }
+      if (c == '/' && k + 1 < stop && text[k + 1] == '/') break;
+      if (c == '`') {
+        raw = true;
+        continue;
+      }
+      if (c == '"' || c == '\'') {
+        for (++k; k < stop && text[k] != c; ++k)
+          if (text[k] == '\\') ++k;
+        last_code = k;
+        continue;
+      }
+      if (c == ' ' || c == '\t' || c == '\r') continue;
+      last_code = k;
+      if (c == '{') {
+        if (real_depth < OPEN_BRACE_LIMIT) real[real_depth] = (OpenBrace){k, first - line};
+        ++real_depth;
+        last_brace = k;
+      } else if (c == '}' && real_depth)
+        --real_depth;
+    }
+    if (!raw_line && first < stop && last_code != SIZE_MAX) {
+      size_t indent = first - line;
+      if (!indent && !depth_before) {
+        shown_depth = 0;
+        found = SIZE_MAX;
+      }
+      if (text[first] == '}') {
+        for (; shown_depth && shown[shown_depth - 1].indent > indent; --shown_depth)
+          if (found == SIZE_MAX) found = shown[shown_depth - 1].at;
+        if (shown_depth && shown[shown_depth - 1].indent == indent) --shown_depth;
+      } else
+        for (; shown_depth && shown[shown_depth - 1].indent >= indent; --shown_depth)
+          if (found == SIZE_MAX) found = shown[shown_depth - 1].at;
+      if (last_brace != SIZE_MAX && last_brace == last_code && shown_depth < OPEN_BRACE_LIMIT)
+        shown[shown_depth++] = (OpenBrace){last_brace, indent};
+    }
+    if (line >= start || stop >= length) break;
+    line = stop + 1;
+  }
+  /* Inside no block, the declaration is where it belongs. */
+  size_t open = at_end ? real_depth : depth_before;
+  if (!open) return false;
+  if (found != SIZE_MAX) {
+    *open_at = found;
+    return true;
+  }
+  if (open <= OPEN_BRACE_LIMIT) {
+    *open_at = real[open - 1].at;
+    return true;
+  }
+  return false;
+}
+/* Whether at's line starts with `loop`, as in Rust; line_at is where. */
+static bool loop_line_at(const char *text, size_t length, size_t at, size_t *line_at) {
+  size_t ls = at;
+  while (ls > 0 && text[ls - 1] != '\n') --ls;
+  while (ls < at && (text[ls] == ' ' || text[ls] == '\t')) ++ls;
+  *line_at = ls;
+  return ls + 5 <= length && !memcmp(text + ls, "loop", 4) &&
+         (text[ls + 4] == ' ' || text[ls + 4] == '\t' || text[ls + 4] == '{');
+}
 /* Syntax from other languages, or removed Dyn syntax, gets Dyn's spelling:
    message is rewritten, and fix is set when the rewrite is mechanical. */
 void dyn_syntax_hint(const char *text, size_t length, size_t start, const char *error, char *message,
                      size_t capacity, DynSyntaxFix *fix) {
   *fix = (DynSyntaxFix){0};
   if (!error || start > length) return;
-  size_t rest = length - start, operator_at = 0, name_at = 0, name_end = 0, after = 0;
+  size_t rest = length - start, operator_at = 0, name_at = 0, name_end = 0, after = 0, line_at = 0;
   if (!strcmp(error, "expression is not a statement") &&
       declaration_at(text, length, start, &name_at, &name_end, &after)) {
     if (text[after] == ':') {
@@ -518,15 +979,9 @@ void dyn_syntax_hint(const char *text, size_t length, size_t start, const char *
              (text[start + 4] == ' ' || text[start + 4] == '\t' || text[start + 4] == '{')) {
     snprintf(message, capacity, "Dyn has no loop: write `for {`");
     *fix = (DynSyntaxFix){.start = start, .end = start + 4, .replacement = "for", .set = true};
-  } else if (start > 0 && strstr(message, "expected ':'")) {
-    size_t ls = start;
-    while (ls > 0 && text[ls - 1] != '\n') --ls;
-    while (ls < start && (text[ls] == ' ' || text[ls] == '\t')) ++ls;
-    if (ls + 5 <= length && !memcmp(text + ls, "loop", 4) &&
-        (text[ls + 4] == ' ' || text[ls + 4] == '\t' || text[ls + 4] == '{')) {
-      snprintf(message, capacity, "Dyn has no loop: write `for {`");
-      *fix = (DynSyntaxFix){.start = ls, .end = ls + 4, .replacement = "for", .set = true};
-    }
+  } else if (start > 0 && strstr(message, "expected ':'") && loop_line_at(text, length, start, &line_at)) {
+    snprintf(message, capacity, "Dyn has no loop: write `for {`");
+    *fix = (DynSyntaxFix){.start = line_at, .end = line_at + 4, .replacement = "for", .set = true};
   } else if (!strcmp(error, "expression is not a statement") &&
              ((rest >= 6 && !memcmp(text + start, "match", 5) && (text[start + 5] == ' ' || text[start + 5] == '(')) ||
               (rest >= 7 && !memcmp(text + start, "switch", 6) && (text[start + 6] == ' ' || text[start + 6] == '(')))) {
@@ -546,11 +1001,29 @@ void dyn_syntax_hint(const char *text, size_t length, size_t start, const char *
     size_t past = start + 5;
     while (past < length && (text[past] == ' ' || text[past] == '\t')) ++past;
     *fix = (DynSyntaxFix){.start = start, .end = past, .set = true};
-  }
+  } else
+    foreign_syntax_hint(text, length, start, error, message, capacity, fix);
 }
+/* The brace last reported as unclosed, so the end of file that follows
+   does not report it again. */
+static _Thread_local struct {
+  const DynSource *source;
+  size_t at;
+} unclosed_reported;
 void dyn_report_syntax_error(const DynSource *source, uint32_t offset,
                              const char *error, const char *expected) {
-  char message[160];
+  size_t open_at;
+  if (dyn_syntax_unclosed(source->text, source->length, offset, expected, &open_at)) {
+    if (unclosed_reported.source == source && unclosed_reported.at == open_at) return;
+    unclosed_reported.source = source;
+    unclosed_reported.at = open_at;
+    bool at_end = offset >= source->length;
+    dyn_diagnostic_source("error", source, open_at, open_at + 1, "unclosed '{': no '}' closes this block");
+    dyn_diagnostic_source("note", source, offset, offset, at_end ? "the file ends inside that block"
+                                                                 : "this declaration is still inside that block");
+    return;
+  }
+  char message[256];
   uint32_t end;
   dyn_syntax_error_message(source->text, source->length, offset, error, expected,
                            message, sizeof(message), &end);

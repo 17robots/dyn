@@ -872,12 +872,16 @@ needs an operating system.
 - `fn write_u64_hex_upper(state: *Buffer, value: u64)`
 - `fn write_value(state: *Buffer, value: any)`: One value, as print would insert it;
 - `fn write_values(state: *Buffer, values: ...any)`: Each value in turn, as print would insert it;
-- `fn print(state: *Buffer, template: []const u8, arguments: ...any)`: Formats template into the buffer: {} inserts the next argument, {x} the next integer in lowercase hexadecimal, {{ and }} write braces.
+- `fn print(state: *Buffer, template: []const u8, arguments: ...any)`: Formats template into the buffer: {} inserts the next argument, {x} the next integer in lowercase hexadecimal, {:N} pads to N columns, and ...
 - `fn print_arguments(state: *Buffer, template: []const u8, arguments: []const any)`
-- `enum PieceKind { Text, Hole, Stray, Hex }`: What a template piece is: Text to write as is, a Hole ({} or {:spec}) for the next argument, a Stray lone brace, written as is though the ...
-- `struct Piece { text: []const u8, end: usize, kind: PieceKind, width: u16, precision: u8, has_precision: bool, zero_pad: bool, uppercase: bool, }`: A piece of a print template, from template_piece.
+- `enum PieceKind { Text, Hole, Stray, Hex, Bad }`: What a template piece is: Text to write as is, a Hole ({} or {:spec}) or a Hex hole ({x}, {X}, {:08x}) for the next argument, a Stray lone ...
+- `enum Align { Auto, Left, Right }`: Where a hole puts its value in its width: Auto puts numbers on the right and everything else (text, bools, structs, enums) on the left.
+- `struct Piece { text: []const u8, end: usize, kind: PieceKind, width: u16, precision: u8, has_precision: bool, zero_pad: bool, uppercase: bool, align: Align, }`: A piece of a print template, from template_piece.
 - `fn template_piece(template: []const u8, at: usize) Piece`: The piece of template that starts at at, which must be below template.len.
-- `fn write_formatted(state: *Buffer, piece: Piece, value: any)`: Writes value according to piece (handling {}, {x}, {X}, width, zero-padding, and float precision).
+- `fn union_member(value: any, member: *any) bool`: The member an error union value holds, such as the io.IoErr inside an io.IoErr | ParseErr, pointed at by member, which borrows value's ...
+- `fn write_piece(state: *Buffer, piece: Piece, value: any) bool`: Writes value as piece says, or, when piece cannot show it, the marker print writes in its place, such as {!spec '.2' on text: hi};
+- `fn write_missing(state: *Buffer, piece: Piece)`: Writes what print writes for a hole with no value left: {!missing}, or {!bad spec ':<x10'} for a bad spec.
+- `fn write_formatted(state: *Buffer, piece: Piece, value: any)`: Writes value according to piece (handling {}, {x}, {X}, width, alignment, zero-padding, and float precision).
 - `fn write_hex(state: *Buffer, value: any)`: value, an integer, as {x} writes it: lowercase hexadecimal at its width.
 
 ## core/hash
@@ -4009,7 +4013,7 @@ needs an operating system.
 - `fn temporary_path(arena: *mem.Arena, prefix: []const u8, suffix: []const u8) []u8`
 - `fn expect(condition: bool, message: []const u8)`
 - `fn expect_false(condition: bool, message: []const u8)`
-- `fn expect_equal<T>(left, right: T, message: []const u8)`: Panics with message unless left and right are equal.
+- `fn expect_equal<T>(actual, expected: T, message: []const u8)`: Panics unless actual equals expected, with message and both values, as console.println prints them (text quoted).
 - `struct Benchmark { started: clock.Instant, iterations: usize }`
 - `fn benchmark_start(iterations: usize) Benchmark`
 - `fn benchmark_elapsed(benchmark: *Benchmark) i64`: Nanoseconds since benchmark_start.

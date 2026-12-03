@@ -402,8 +402,21 @@ static uint32_t src_statement_body(Parser *p) {
         fail(p, p->token.start, "loop labels do not use a colon: write `break label` or `continue label`");
         return NONE;
       }
+      /* `break name` names a loop label or, in a catch block, a value;
+         sema decides. Anything longer is `break value`. */
+      bool alone = false;
       if (p->token.kind == NAME && !is(p, "true") && !is(p, "false") && !is(p, "nil")) {
-        child = name(p);
+        Token next = src_peek(p);
+        alone = next.newline || next.kind == END ||
+                (next.end - next.start == 1 && p->text[next.start] == '}');
+      }
+      if (alone || kind == SRC_CONTINUE) {
+        if (p->token.kind == NAME && !is(p, "true") && !is(p, "false") && !is(p, "nil")) {
+          child = name(p);
+          end = src_end(p, child, end);
+        }
+      } else if (!is(p, "}") && p->token.kind != END && src_expression_start(p)) {
+        child = expression(p, 0);
         end = src_end(p, child, end);
       }
     }
@@ -475,12 +488,18 @@ static bool src_record(Parser *p) {
   t->errors[t->error_count++] = (ExpSyntaxError){t->error_offset, t->error, t->error_expected};
   return true;
 }
-/* An invalid token: resume lexing at the end of its line. */
-static void src_resume(Parser *p, uint32_t *end) {
+/* An invalid token: resume lexing at the end of its line. Braces skipped on
+   the way still count toward braces, when given: `for i := 0; i < n; i++ {`
+   opens a block after its invalid ';'. */
+static void src_resume(Parser *p, uint32_t *end, uint32_t *braces) {
   ExpTree *t = p->tree;
   while (t->error_kind == EXP_SYNTAX_ERROR) {
     uint32_t resume = t->error_offset > *end ? t->error_offset : *end;
-    while (resume < p->length && p->text[resume] != '\n') ++resume;
+    while (resume < p->length && p->text[resume] != '\n') {
+      if (braces && p->text[resume] == '{') ++*braces;
+      else if (braces && p->text[resume] == '}' && *braces) --*braces;
+      ++resume;
+    }
     t->error = NULL; t->error_expected = NULL; t->error_kind = EXP_OK;
     *end = resume; p->offset = resume; lex(p);
   }
@@ -510,7 +529,7 @@ static uint32_t src_recover(Parser *p, Parser saved, uint32_t count, bool top) {
     else if (brace) { if (braces) --braces; }
     else if (closer && parens) --parens;
     end = p->token.end; lex(p);
-    src_resume(p, &end);
+    src_resume(p, &end, &braces);
   }
   if (t->error) return NONE;
   return src_node(p, SRC_ERROR, start, end, NONE);
@@ -804,7 +823,7 @@ bool exp_parse_source_with_options(const char *source, size_t length, ExpTree *t
   lex(&p); uint32_t first = NONE, last = NONE;
   if (tree->error && src_record(&p)) {
     uint32_t end = 0;
-    src_resume(&p, &end);
+    src_resume(&p, &end, NULL);
   }
   while (p.token.kind != END && !tree->error) {
     uint32_t offset = p.token.start;

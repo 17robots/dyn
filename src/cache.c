@@ -401,13 +401,31 @@ static bool store_digest(const char *path, uint64_t key, uint64_t digest) {
   return ok;
 }
 
+#ifndef _WIN32
+extern char *realpath(const char *, char *);
+#endif
+/* The executable cache's stamp for output: "key digest", the build key and
+   the hash of the executable it wrote. It lives in the cache directory
+   under builds/, named by the output's absolute path, so a build leaves
+   nothing beside its output. The digest is checked against the file on
+   every hit, so a stamp can never vouch for an executable it did not see;
+   a stale one only costs a build. Each output path has one 34-byte stamp;
+   `dyn cache clean` removes them. */
 static char *cache_path(const char *output) {
-  size_t length = strlen(output);
-  char *path = malloc(length + sizeof(".dyncache"));
+  char root[4096], absolute[4096];
+  if (!realpath(output, absolute) || !dyn_cache_directory(root, sizeof(root)))
+    return NULL;
+  uint64_t hash = hash_bytes(UINT64_C(1469598103934665603), absolute, strlen(absolute) + 1);
+  size_t capacity = strlen(root) + sizeof("/builds/") + 16;
+  char *path = malloc(capacity);
   if (!path)
     return NULL;
-  memcpy(path, output, length);
-  memcpy(path + length, ".dyncache", sizeof(".dyncache"));
+  snprintf(path, capacity, "%s/builds", root);
+  if (!make_directories(path)) {
+    free(path);
+    return NULL;
+  }
+  snprintf(path, capacity, "%s/builds/%016llx", root, (unsigned long long)hash);
   return path;
 }
 
@@ -456,6 +474,10 @@ void dyn_cache_store(const DynSources *sources, const DynOptions *options,
   uint64_t digest = hash_file(UINT64_C(1469598103934665603), output);
   if (key && digest) store_digest(path, key, digest);
   free(path);
+  /* Earlier compilers kept the stamp beside the output: remove it. */
+  char *old = suffixed_path(output, ".dyncache");
+  if (old) remove(old);
+  free(old);
 }
 
 static bool object_cache_paths(uint64_t key, char *artifact, size_t capacity,
@@ -605,9 +627,6 @@ void dyn_module_cache_store(const DynSources *sources, size_t first,
     remove(metadata_temporary);
 }
 
-#ifndef _WIN32
-extern char *realpath(const char *, char *);
-#endif
 /* Script mode: `dyn run` keeps the program it built in the cache with a
    stamp listing every file the build read (size, modification time and a
    content hash) and the directory of each imported module. The next run

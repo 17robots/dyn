@@ -7,11 +7,11 @@ use f "core/crypto/curve25519"
 use bytes "core/bytes"
 use "core/crypto/sha512"
 struct Point { x: f.Field, y: f.Field, z: f.Field, t: f.Field }
-const D: f.Field = f.Field{limbs: [0x34dca135978a3, 0x1a8283b156ebd, 0x5e7a26001c029, 0x739c663a03cbb, 0x52036cee2b6ff]}
-const D2: f.Field = f.Field{limbs: [0x69b9426b2f159, 0x35050762add7a, 0x3cf44c0038052, 0x6738cc7407977, 0x2406d9dc56dff]}
-const X: f.Field = f.Field{limbs: [0x62d608f25d51a, 0x412a4b4f6592a, 0x75b7171a4b31d, 0x1ff60527118fe, 0x216936d3cd6e5]}
-const Y: f.Field = f.Field{limbs: [0x6666666666658, 0x4cccccccccccc, 0x1999999999999, 0x3333333333333, 0x6666666666666]}
-const I: f.Field = f.Field{limbs: [0x61b274a0ea0b0, 0xd5a5fc8f189d, 0x7ef5e9cbd0c60, 0x78595a6804c9e, 0x2b8324804fc1d]}
+const D: f.Field = f.Field{ limbs: [0x34dca135978a3, 0x1a8283b156ebd, 0x5e7a26001c029, 0x739c663a03cbb, 0x52036cee2b6ff] }
+const D2: f.Field = f.Field{ limbs: [0x69b9426b2f159, 0x35050762add7a, 0x3cf44c0038052, 0x6738cc7407977, 0x2406d9dc56dff] }
+const X: f.Field = f.Field{ limbs: [0x62d608f25d51a, 0x412a4b4f6592a, 0x75b7171a4b31d, 0x1ff60527118fe, 0x216936d3cd6e5] }
+const Y: f.Field = f.Field{ limbs: [0x6666666666658, 0x4cccccccccccc, 0x1999999999999, 0x3333333333333, 0x6666666666666] }
+const I: f.Field = f.Field{ limbs: [0x61b274a0ea0b0, 0xd5a5fc8f189d, 0x7ef5e9cbd0c60, 0x78595a6804c9e, 0x2b8324804fc1d] }
 const L: [32]i64 = [0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10]
 // p + q in extended coordinates (add-2008-hwcd-3 with k = 2d). Complete:
 // right for doubling and the identity too. r may be p or q.
@@ -72,7 +72,7 @@ fn double_to(r: *Point, p: *const Point) {
 }
 
 fn identity() Point {
-  return Point{y: f.number(1), z: f.number(1)}
+  return Point{ y: f.number(1), z: f.number(1) }
 }
 
 // key (32 little-endian bytes) times point, four bits at a time from the
@@ -112,7 +112,7 @@ fn scalar(point: Point, key: []const u8) Point {
 }
 
 fn base(key: []const u8) Point {
-  return scalar(Point{x: X, y: Y, z: f.number(1), t: f.multiply(X, Y)}, key)
+  return scalar(Point{ x: X, y: Y, z: f.number(1), t: f.multiply(X, Y) }, key)
 }
 
 fn encode(output: []u8, point: Point) {
@@ -229,7 +229,7 @@ fn decode(input: []const u8) Decoded {
   if f.parity(x) == (input[31] >> 7) {
     x = f.sub(f.number(0), x)
   }
-  return Decoded{point: Point{x: x, y: y, z: one, t: f.multiply(x, y)}, ok: true}
+  return Decoded{ point: Point{ x: x, y: y, z: one, t: f.multiply(x, y) }, ok: true }
 }
 fn public_point(key: []const u8) Decoded {
   if key.len != 32 { return Decoded{} }

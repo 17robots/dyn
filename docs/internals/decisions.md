@@ -119,3 +119,21 @@ ordinary Dyn code: the compiler never treats code differently by its name or pat
     braceless single-statement `case` arms (`pattern => stmt`).
   - Format templates support `{X}` uppercase hex and width/zero-pad/precision
     specifiers (`{:8}`, `{:04}`, `{:08x}`, `{:08X}`, `{:.2}`).
+- 2026-12-03: format templates are checked when they compile. A string literal
+  right before a `...any` pack is a template by shape; `dyn check` rejects an
+  unknown spec, a lone brace, a hole count that differs from the values, and a
+  spec the value's type cannot take (precision on text is an error, not a
+  truncation). `{:<N}` and `{:>N}` align any value; by default numbers go
+  right and everything else left, as in Rust and Python. Enums with a payload
+  print `Variant(payload)` and an error union the member it holds, through
+  `TypeInfo`; `element_id` of an enum is its tag type.
+- 2026-12-03 (later): the template check moves back to `dyn vet`, like Go vet's
+  printf check: it applies to calls of template functions, those that hand a
+  `[]const u8` parameter to `fmt.template_piece` or pass their template and
+  values on to one, inferred across modules. `exec(db, "... (?, ?)", a, b)`
+  and `log("login", id)` are never checked; `html.print`, whose holes are only
+  `{}`, is not a template function. At run time a mismatch prints a marker
+  that starts with `{!` and says why, like Go's `%!d(MISSING)`: `{!missing}`,
+  `{!extra: 42}`, `{!bad spec ':<x10': 3.5}`, `{!spec ':.2' on text: hi}`,
+  `{!no text: *Node}`. `strings.format` returns the marked text instead of
+  panicking.

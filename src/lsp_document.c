@@ -795,27 +795,40 @@ bool lsp_publish_syntax(LspDocument *document) {
     size_t at = (size_t)lsp_bounded_printf(body, capacity,
         "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\","
         "\"params\":{\"uri\":\"%s\"%s,\"diagnostics\":[", uri, version_field);
+    size_t unclosed_at = SIZE_MAX;
+    bool first = true;
     for (uint32_t i = 0; i < errors; ++i) {
       const ExpSyntaxError *error = &syntax->errors[i];
-      char message[160];
-      uint32_t end;
+      char message[256];
+      uint32_t end, offset = error->offset;
       dyn_syntax_error_message(document->text, length, error->offset, error->message,
                                error->expected, message, sizeof(message), &end);
       DynSyntaxFix fix;
       dyn_syntax_hint(document->text, length, error->offset, error->message, message, sizeof(message), &fix);
+      /* An unclosed block is reported once, at its '{'. */
+      size_t open_at;
+      if (dyn_syntax_unclosed(document->text, length, error->offset, error->expected, &open_at)) {
+        if (open_at == unclosed_at) continue;
+        unclosed_at = open_at;
+        snprintf(message, sizeof(message), "unclosed '{': no '}' closes this block");
+        fix = (DynSyntaxFix){0};
+        offset = (uint32_t)open_at;
+        end = offset + 1;
+      }
       char data[512];
       DynPoint fix_start = lsp_point(document, (uint32_t)fix.start), fix_end = lsp_point(document, (uint32_t)fix.end);
       lsp_fix_data(data, sizeof(data), fix.set, true, fix_start.row + 1, fix_start.column + 1, fix_end.row + 1,
                    fix_end.column + 1, fix.replacement, NULL);
       char *escaped = json_escape(message, strlen(message));
-      DynPoint a = lsp_point(document, error->offset), b = lsp_point(document, end);
+      DynPoint a = lsp_point(document, offset), b = lsp_point(document, end);
       if (a.row == b.row && a.column == b.column)
         ++b.column;
       at += (size_t)lsp_bounded_printf(body + at, capacity - at,
           "%s{\"range\":{\"start\":{\"line\":%u,\"character\":%u},\"end\":{"
           "\"line\":%u,\"character\":%u}},\"severity\":1,\"source\":\"dyn\","
           "\"code\":\"syntax\",\"message\":\"%s\"%s}",
-          i ? "," : "", a.row, a.column, b.row, b.column, escaped ? escaped : "syntax error", data);
+          first ? "" : ",", a.row, a.column, b.row, b.column, escaped ? escaped : "syntax error", data);
+      first = false;
       free(escaped);
     }
     lsp_bounded_printf(body + at, capacity - at, "]}}");

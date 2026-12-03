@@ -206,11 +206,11 @@ def fixtures():
       a,v=(mx,2) if op=='mul' else (mx,1) if op=='add' else (mn,1) if op=='sub' else (1,0)
       # Integer overflow wraps; only division keeps its runtime check.
       if op in ('div','rem'):
-       cases.append((name,f'_={name}({a},{v})',101,f'runtime check failed (divide.ok) in {name}\n'.encode()))
+       cases.append((name,f'_={name}({a},{v})',101,f'division by zero (divide.ok) in {name}\n'.encode()))
       else:
        cases.append((name,f'_={name}({a},{v})',0,b'CHECK\n'))
       if sign and op in ('div','rem'):
-       cases.append((name+'min',f'_={name}({mn},-1)',101,f'runtime check failed (division.overflow.ok) in {name}\n'.encode()))
+       cases.append((name+'min',f'_={name}({mn},-1)',101,f'division overflow: the minimum integer divided by -1 (division.overflow.ok) in {name}\n'.encode()))
     source+='pub fn shift(a:u64,b:u64) u64 { defer mark("CHECK\\n")\nreturn a<<b }\n'
     cases += [('shiftcount','_=shift(1,64)',0,b'CHECK\n'),('shiftbits','_=shift(18446744073709551615,1)',0,b'CHECK\n'),('mulbounds','if mul_i64(-9223372036854775808,1)!=-9223372036854775808 || mul_u64(18446744073709551615,1)!=18446744073709551615 || mul_i64(-3,-7)!=21 || mul_u64(0,18446744073709551615)!=0 { #panic("multiply") }',0,b'CHECK\n'*4)]
     assert len(cases) == 52 and len(re.findall(r"pub fn (\w+)", source)) == 48
@@ -259,7 +259,7 @@ def fixtures():
     _=opaque()
     boom() }
     '''
-    cases=[('nullcall','nullcall(#cast(fn(),#cast(rawptr,0)))',101,b'runtime check failed (function.nonnull.ok) in nullcall\n'),('index','_=index("abc",4)',101,b'runtime check failed (index.ok) in index\n'),('sliceorder','_=slicing("abc",2,1)',101,b'runtime check failed (slice.order.ok) in slicing\n'),('slicebounds','_=slicing("abc",0,4)',101,b'runtime check failed (slice.bounds.ok) in slicing\n'),('bank','bank(123456789.25,0xdeadbeef87654321)',101,b'BOOM\n')]
+    cases=[('nullcall','nullcall(#cast(fn(),#cast(rawptr,0)))',101,b'call through a nil function pointer (function.nonnull.ok) in nullcall\n'),('index','_=index("abc",4)',101,b'index out of bounds (index.ok) in index\n'),('sliceorder','_=slicing("abc",2,1)',101,b'slice start after its end (slice.order.ok) in slicing\n'),('slicebounds','_=slicing("abc",0,4)',101,b'slice end out of bounds (slice.bounds.ok) in slicing\n'),('bank','bank(123456789.25,0xdeadbeef87654321)',101,b'BOOM\n')]
     groups.append(('guards', source, cases))
     source = original
     source+=r'''
@@ -278,7 +278,7 @@ def fixtures():
     _=opaque()
     boom() }
     '''
-    cases=[('nonnull','_=deref(nil)',101,b'runtime check failed (pointer.nonnull.ok) in deref\n'),('aligned','_=deref(#cast(*u64,1))',101,b'runtime check failed (pointer.aligned.ok) in deref\n')]
+    cases=[('nonnull','_=deref(nil)',101,b'nil pointer dereference (pointer.nonnull.ok) in deref\n'),('aligned','_=deref(#cast(*u64,1))',101,b'misaligned pointer dereference (pointer.aligned.ok) in deref\n')]
     groups.append(('pointer-guards', source, cases))
     source = original
     source+=r'''

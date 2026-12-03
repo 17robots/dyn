@@ -1,6 +1,7 @@
 #include "sema.h"
 #include "dyn_pool.h"
 #include "asm.h"
+#include "dyn_symbols.h"
 #include <ctype.h>
 #include <limits.h>
 #include <stdarg.h>
@@ -36,6 +37,10 @@ typedef struct {
   struct SemaHoist { DynExprId call, init; uint32_t local, stmt, local_stmt; } *hoists;
   size_t hoist_count, hoist_capacity;
   uint32_t defer_depth;
+  /* The catch blocks on calls with a value that enclose the statement being
+     checked, innermost last: what `break value` ends. */
+  struct SemaCatchTarget { DynExprId catch_expr; DynType type; } catch_targets[32];
+  uint32_t catch_target_count;
   /* Checking a case pattern on an error union or enum. */
   bool union_pattern;
   bool in_case_pattern;
@@ -53,6 +58,12 @@ typedef struct {
   /* Per function: an #asm wrote sp (an error unless the body is only #asm). */
   bool function_writes_sp;
   DynSpan function_sp_span;
+  /* The field expression a call is about to check as its callee, as in
+     p.bump(): a missing field there may be a method written as in other
+     languages. */
+  DynExprId method_target;
+  bool method_target_set;
+  uint32_t method_argument_count;
 } Sema;
 #define SEMA_HOIST_PENDING UINT32_MAX
 #define SEMA_HOIST_DROPPED (UINT32_MAX - 1)
@@ -116,6 +127,9 @@ static void error_span(DynSpan span, const DynSource *s, unsigned *e,
      serially, which reports it; locating it here would scan the source. */
   if (sema_work) return;
   if (sema_report.assert_failed) return;
+  /* A type already reported as unknown shows as <error>: what follows from
+     it adds nothing the reader can act on. */
+  if (*e > 1 && strstr(m, "<error>")) return;
   if (target_gap_reported(span, s)) return;
   if (sema_report.has_origin && span_in_library(s, span)) {
     dyn_diagnostic_source("error", s, sema_report.origin.start_byte, sema_report.origin.end_byte, m);
@@ -132,6 +146,9 @@ static void error_out_of_memory(DynSpan span, const DynSource *s, unsigned *e) {
 }
 static void note_span(DynSpan span, const DynSource *s, const char *m) {
   char name[4096];
+  /* A note belongs to an error, which a parallel worker leaves to the
+     serial check that follows: that check reports both. */
+  if (sema_work) return;
   if (dyn_source_target_gap(s, span.start_byte, name, sizeof(name))) return;
   dyn_diagnostic_source("note", s, span.start_byte, span.end_byte, m);
 }
@@ -272,11 +289,14 @@ static bool error_field_argument(Sema *sema, DynAstProgram *a, DynExprId argumen
   error_span(x->span, s, e, message);
   return true;
 }
+static void error_value_types(Sema *sema, DynAstProgram *a, DynSpan span, DynExprId value, const DynSource *s,
+                              unsigned *e, const char *m, DynType expected, DynType found);
 static void error_argument(Sema *sema, DynAstProgram *a, const DynSource *s, unsigned *e, DynExprId argument,
                            DynType expected, DynType found) {
   if (error_array_argument(a, argument, s, e, expected, found)) return;
   if (error_field_argument(sema, a, argument, s, e, expected, found)) return;
-  error_types(a, a->expressions[argument].span, s, e, "function argument type mismatch", expected, found);
+  error_value_types(sema, a, a->expressions[argument].span, argument, s, e, "function argument type mismatch",
+                    expected, found);
 }
 /* Two neighboring arguments that each fit the other's parameter:
    "arguments 1 and 2 look swapped (expected *Arena, *Status; found *Status,
@@ -317,6 +337,38 @@ static bool numeric(Sema *sema, DynType t) {
   return integer(sema, t) || t == DYN_TYPE_F16 || t == DYN_TYPE_F32 || t == DYN_TYPE_F64;
 }
 
+/* A value of one number type where another goes: the message shows the
+   #cast that converts it, and suggests it when value is not a literal (a
+   literal that does not fit wants a different literal or type instead).
+   Other types get the plain mismatch. */
+static void error_value_types(Sema *sema, DynAstProgram *a, DynSpan span, DynExprId value, const DynSource *s,
+                              unsigned *e, const char *m, DynType expected, DynType found) {
+  if (!numeric(sema, expected) || !numeric(sema, found) || value == DYN_NO_EXPR) {
+    error_types(a, span, s, e, m, expected, found);
+    return;
+  }
+  char want[384], got[384];
+  display_type_name(a, expected, s, want, sizeof(want));
+  display_type_name(a, found, s, got, sizeof(got));
+  DynSpan written = a->expressions[value].span;
+  int length = (int)(written.end_byte - written.start_byte);
+  bool shown = length > 0 && length <= 48 && !memchr(s->text + written.start_byte, '\n', (size_t)length);
+  DynExprKind kind = a->expressions[value].kind;
+  bool literal = kind == DYN_EXPR_INT || kind == DYN_EXPR_FLOAT || kind == DYN_EXPR_CHAR;
+  if (literal) {
+    error_types(a, span, s, e, m, expected, found);
+    return;
+  }
+  if (!shown) {
+    error_format(span, s, e, "%s (expected %s, found %s): convert with #cast(%s, value)", m, want, got, want);
+    return;
+  }
+  char replacement[512];
+  snprintf(replacement, sizeof(replacement), "#cast(%s, %.*s)", want, length, s->text + written.start_byte);
+  dyn_diagnostic_fix(s, span.start_byte, written.start_byte, written.end_byte, replacement, false);
+  error_format(span, s, e, "%s (expected %s, found %s): write %s", m, want, got, replacement);
+}
+
 static unsigned name_distance(DynSpan unknown, DynSpan candidate,
                               const DynSource *s) {
   size_t an = 0, bn = candidate.end_byte - candidate.start_byte;
@@ -345,6 +397,16 @@ static unsigned name_distance(DynSpan unknown, DynSpan candidate,
     memcpy(previous, current, (bn + 1) * sizeof(*previous));
   }
   return previous[bn];
+}
+/* Another language's spelling of true, false or nil, or NULL. */
+static const char *foreign_literal(const char *text, size_t length) {
+  static const char *const words[][2] = {{"True", "true"}, {"TRUE", "true"}, {"False", "false"},
+                                         {"FALSE", "false"}, {"null", "nil"}, {"NULL", "nil"},
+                                         {"None", "nil"}, {"nullptr", "nil"}, {"Nil", "nil"},
+                                         {"NIL", "nil"}};
+  for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); ++i)
+    if (strlen(words[i][0]) == length && !memcmp(text, words[i][0], length)) return words[i][1];
+  return NULL;
 }
 static bool suggest_name(DynAstProgram *a, DynSpan unknown, const DynSource *s,
                          bool functions, char *message, size_t capacity) {
@@ -632,6 +694,47 @@ static uint32_t sema_find_function(Sema *sema, DynAstProgram *a, DynSpan name,
       sema_find_global_name(sema, a, name, s) != UINT32_MAX)
     return UINT32_MAX;
   return sema_name_lookup(&sema->functions, a, name, s, true);
+}
+/* A call such as p.bump() where P has no field bump but this module has a
+   function bump whose first parameter takes a P or a *P: Dyn has no methods,
+   so name the call to write, with the fix when the receiver can be passed. */
+static bool method_call_error(Sema *sema, DynAstProgram *a, DynExprId field, DynType base, const DynSource *s,
+                              unsigned *errors) {
+  DynSpan name = a->expressions[field].span;
+  uint32_t fn = sema_find_function(sema, a, name, s);
+  if (fn == UINT32_MAX || !a->functions[fn].param_count) return false;
+  DynType first = a->params[a->functions[fn].param_start].type;
+  DynAstPointer *pointer = dyn_type_is_pointer(first) ? pointer_info(a, first) : NULL;
+  bool by_pointer = pointer && pointer->pointee == base;
+  if (!by_pointer && first != base) return false;
+  bool receiver_pointer = a->expressions[field].boolean;
+  DynSpan receiver = a->expressions[a->expressions[field].left].span;
+  int receiver_length = (int)(receiver.end_byte - receiver.start_byte), name_length = (int)(name.end_byte - name.start_byte);
+  const char *prefix = by_pointer && !receiver_pointer ? "&" : "";
+  const char *suffix = !by_pointer && receiver_pointer ? ".*" : "";
+  const char *more = sema->method_argument_count ? ", ..." : "";
+  bool simple = receiver.end_byte > receiver.start_byte && receiver_length <= 64;
+  for (uint32_t i = receiver.start_byte; simple && i < receiver.end_byte; ++i) {
+    char c = s->text[i];
+    simple = isalnum((unsigned char)c) || c == '_' || c == '.' || c == '[' || c == ']';
+  }
+  if (!simple) {
+    error_format(name, s, errors, "Dyn has no methods: call %.*s(...) with the value as its first argument",
+                 name_length, s->text + name.start_byte);
+    return true;
+  }
+  /* The edit: `p.bump(` becomes `bump(&p` and, before arguments, `, `. */
+  uint32_t open = name.end_byte;
+  while (open < s->length && (s->text[open] == ' ' || s->text[open] == '\t')) ++open;
+  if (open < s->length && s->text[open] == '(') {
+    char replacement[200];
+    snprintf(replacement, sizeof(replacement), "%.*s(%s%.*s%s%s", name_length, s->text + name.start_byte, prefix,
+             receiver_length, s->text + receiver.start_byte, suffix, sema->method_argument_count ? ", " : "");
+    dyn_diagnostic_fix(s, name.start_byte, receiver.start_byte, open + 1, replacement, true);
+  }
+  error_format(name, s, errors, "Dyn has no methods: call %.*s(%s%.*s%s%s)", name_length, s->text + name.start_byte,
+               prefix, receiver_length, s->text + receiver.start_byte, suffix, more);
+  return true;
 }
 static bool sema_is_untyped_const(Sema *sema, DynAstProgram *a, DynExprId id, const DynSource *s) {
   if (id == DYN_NO_EXPR) return false;
@@ -1126,13 +1229,22 @@ static void vet_cast_report(const DynSource *s, DynSpan span, DynSpan inner, boo
                                               inner.start_byte, inner.end_byte, false};
 }
 static bool range_narrows(Sema *sema, DynAstProgram *a, DynExprId id, DynType from, DynType target);
+/* #cast(D, literal) to a distinct number type D: the literal takes D by
+   itself wherever D is expected, so the cast adds nothing there. */
+static bool vet_distinct_literal_cast(Sema *sema, DynAstProgram *a, const DynSource *s,
+                                      const DynAstExpr *e) {
+  return dyn_type_is_distinct(e->type) && a->expressions[e->left].type == e->type &&
+         untyped_numeric_literal(sema, a, e->left, s);
+}
 static void vet_cast(Sema *sema, DynAstProgram *a, const DynSource *s, DynExprId id,
                      DynType target) {
   if (!s->context.vet || id == DYN_NO_EXPR) return;
   if (sema->current_function != UINT32_MAX && a->functions[sema->current_function].is_instance)
     return;
   const DynAstExpr *e = &a->expressions[id];
-  if (e->kind != DYN_EXPR_CAST || e->left == DYN_NO_EXPR || !vet_cast_builtin(s, e->span)) return;
+  if (e->kind != DYN_EXPR_CAST || e->left == DYN_NO_EXPR ||
+      (!vet_cast_builtin(s, e->span) && !vet_distinct_literal_cast(sema, a, s, e)))
+    return;
   DynType from = a->expressions[e->left].type;
   if (from == DYN_TYPE_ERROR || e->type == DYN_TYPE_ERROR || target == DYN_TYPE_ERROR) return;
   vet_cast_report(s, e->span, a->expressions[e->left].span,
@@ -1437,9 +1549,10 @@ typedef struct {
   bool valid, overflow;
   int64_t value;
 } ConstantInt;
-/* Indexes and slice bounds accept any integer up to usize width, as in C, but
-   stay bounds checked: a signed operand converts to usize with sign
-   extension, so a negative value becomes huge and fails the length check. */
+/* Indexes and slice bounds take an integer that converts to usize on every
+   target (rule 7): up to 32 bits, or usize and isize. They stay bounds
+   checked: a signed operand converts to usize with sign extension, so a
+   negative value becomes huge and fails the length check. */
 static DynExprId index_operand(Sema *sema, DynAstProgram *a, DynExprId operand, DynType t,
                                DynSpan span, const DynSource *s, unsigned *errors,
                                const char *what) {
@@ -1458,9 +1571,21 @@ static DynExprId index_operand(Sema *sema, DynAstProgram *a, DynExprId operand, 
       vet_cast_report(s, cast->span, a->expressions[cast->left].span, t == DYN_TYPE_USIZE &&
           (from == DYN_TYPE_USIZE || (from != DYN_TYPE_ISIZE && integer(sema, from) && bits(sema, from) <= 32)));
   }
-  if (bits(sema, t) > bits(sema, DYN_TYPE_USIZE)) {
-    snprintf(message, sizeof(message), "%s type is wider than usize on this target; use #cast", what);
-    error_span(span, s, errors, message);
+  DynType base = underlying_type(a, t);
+  if (base != DYN_TYPE_USIZE && base != DYN_TYPE_ISIZE && bits(sema, base) > 32) {
+    char type[128], replacement[512];
+    display_type_name(a, t, s, type, sizeof(type));
+    DynSpan written = a->expressions[operand].span;
+    int length = (int)(written.end_byte - written.start_byte);
+    if (length > 0 && length < 400) {
+      snprintf(replacement, sizeof(replacement), "#cast(usize, %.*s)", length, s->text + written.start_byte);
+      dyn_diagnostic_fix(s, span.start_byte, written.start_byte, written.end_byte, replacement, true);
+      error_format(span, s, errors, "%s of type %s may not fit usize on 32-bit targets: write %s", what, type,
+                   replacement);
+    } else {
+      error_format(span, s, errors, "%s of type %s may not fit usize on 32-bit targets: write #cast(usize, value)",
+                   what, type);
+    }
     return operand;
   }
   if (!signed_int(sema, t)) return operand;
@@ -2001,69 +2126,155 @@ static DynExprId reflection_members(DynAstProgram *a, const DynSource *s,
   return slice;
 }
 
-/* dyn vet, like Go's vet for printf: a call that passes a string literal
-   with braces as the last fixed argument, right before a ...any pack, is
-   taken as a format template and its {} count is checked against the
-   values. Only vet looks; the compiler treats every function the same, and
-   a mismatch prints {?} or {+value} at run time. */
-static void vet_format_template(const DynAstProgram *a, const DynAstFn *callee, DynExprId call, const DynSource *s) {
-  if (!s->context.vet || !callee->param_count || callee->variadic_type == DYN_TYPE_ERROR) return;
-  DynAstSlice *pack = slice_info((DynAstProgram *)a, callee->variadic_type);
-  if (!pack || pack->element != DYN_TYPE_ANY) return;
+/* Format templates, for dyn vet: the spec grammar of fmt.template_piece, in
+   C. vet_format_templates below finds the template functions and checks
+   their calls that pass a literal template. */
+typedef enum { SPEC_TEXT, SPEC_HOLE, SPEC_HEX, SPEC_BAD, SPEC_STRAY } SpecKind;
+typedef struct {
+  SpecKind kind;
+  size_t end;
+  bool precision, zero;
+} SpecPiece;
+static bool spec_byte(unsigned char c) {
+  return c > ' ' && c != '{' && c != '}' && c != '"' && c < 127;
+}
+static bool spec_digit(unsigned char c) { return c >= '0' && c <= '9'; }
+/* The spec between the braces of {spec}, as fmt's spec_piece reads it. */
+static SpecKind spec_kind(const unsigned char *spec, size_t n, SpecPiece *piece) {
+  if (n == 0) return SPEC_HOLE;
+  if (n == 1 && (spec[0] == 'x' || spec[0] == 'X')) return SPEC_HEX;
+  if (spec[0] != ':') return SPEC_BAD;
+  size_t i = 1;
+  bool align = false;
+  if (i < n && (spec[i] == '<' || spec[i] == '>')) { align = true; ++i; }
+  if (i < n && spec[i] == '0' && !align) { piece->zero = true; ++i; }
+  unsigned width = 0, width_digits = 0;
+  while (i < n && spec_digit(spec[i])) {
+    width = width * 10 + (unsigned)(spec[i] - '0');
+    if (++width_digits > 5 || width > 65535) return SPEC_BAD;
+    ++i;
+  }
+  if ((align || piece->zero) && width == 0) return SPEC_BAD;
+  if (width_digits && !width) return SPEC_BAD;
+  if (i < n && spec[i] == '.') {
+    ++i;
+    unsigned precision = 0, precision_digits = 0;
+    while (i < n && spec_digit(spec[i])) {
+      precision = precision * 10 + (unsigned)(spec[i] - '0');
+      if (++precision_digits > 2 || precision > 15) return SPEC_BAD;
+      ++i;
+    }
+    if (!precision_digits) return SPEC_BAD;
+    piece->precision = true;
+  }
+  SpecKind kind = SPEC_HOLE;
+  if (i < n && (spec[i] == 'x' || spec[i] == 'X') && !piece->precision && width) { kind = SPEC_HEX; ++i; }
+  if (i != n || (!width && !piece->precision)) return SPEC_BAD;
+  return kind;
+}
+static SpecPiece spec_piece_at(const unsigned char *t, size_t n, size_t at) {
+  SpecPiece piece = {SPEC_TEXT, at, false, false};
+  while (piece.end < n && t[piece.end] != '{' && t[piece.end] != '}') ++piece.end;
+  if (piece.end > at) return piece;
+  unsigned char c = t[at];
+  if (at + 1 < n && t[at + 1] == c) { piece.end = at + 2; return piece; }
+  size_t close = at + 1;
+  if (c == '{')
+    while (close < n && close - at <= 33 && spec_byte(t[close])) ++close;
+  if (c != '{' || close >= n || close - at > 33 || t[close] != '}') {
+    piece.kind = SPEC_STRAY;
+    piece.end = at + 1;
+    return piece;
+  }
+  piece.kind = spec_kind(t + at + 1, close - at - 1, &piece);
+  piece.end = close + 1;
+  return piece;
+}
+/* The bytes of a template's text in the source, when the literal is
+   written as is, with no escape: diagnostics then point at the spec. */
+static DynSpan template_text_span(const DynAstString *text, DynSpan literal, size_t from, size_t to, const DynSource *s) {
+  size_t start = literal.start_byte;
+  if (literal.end_byte - start != text->length + 2 || s->text[start] != '"' ||
+      memcmp(s->text + start + 1, text->data, text->length) != 0)
+    return literal;
+  DynSpan span = literal;
+  span.start_byte = (uint32_t)(start + 1 + from);
+  span.end_byte = (uint32_t)(start + 1 + to);
+  return span;
+}
+/* A vet warning with a note at the same place, in the program's own code. */
+static void vet_note_with(const DynSource *s, DynSpan span, const char *message, const char *note) {
+  if (!s->context.vet) return;
+  const char *path, *text;
+  size_t length, at;
+  dyn_source_position(s, span.start_byte, &path, &text, &length, &at);
+  if (path && vet_path_skipped(path)) return;
+  sema_vet_note(s, span, false, message);
+  if (note) dyn_diagnostic_source("note", s, span.start_byte, span.end_byte, note);
+}
+/* A call to a template function whose template, at parameter template_at,
+   is a string literal and whose values are its ...any pack: a spec
+   fmt.template_piece does not know, a lone brace, a hole count that differs
+   from the values, and a spec the value's type cannot take. */
+static void vet_template_call(DynAstProgram *a, const DynSource *s, DynExprId call, uint32_t template_at) {
+  const DynAstFn *callee = &a->functions[a->expressions[call].integer];
   uint32_t item_count = a->expressions[call].item_count;
-  if (item_count < callee->param_count) return;
-  DynExprId template = a->items[a->expressions[call].item_start + callee->param_count - 1].expression;
+  if (item_count < callee->param_count || template_at >= callee->param_count) return;
+  DynExprId template = a->items[a->expressions[call].item_start + template_at].expression;
   while (template != DYN_NO_EXPR && a->expressions[template].kind == DYN_EXPR_CONVERT)
     template = a->expressions[template].left;
   if (template == DYN_NO_EXPR || a->expressions[template].kind != DYN_EXPR_STRING) return;
   const DynAstString *text = &a->strings[a->expressions[template].integer];
-  uint32_t holes = 0;
-  bool braces = false;
-  for (size_t i = 0; i < text->length; ++i) {
-    unsigned char c = text->data[i];
-    if (c != '{' && c != '}') continue;
-    braces = true;
-    unsigned char next = i + 1 < text->length ? text->data[i + 1] : 0;
-    if (c == '{' && next == '}') {
-      ++holes;
-    } else if (c == '{' && (next == 'x' || next == 'X') && i + 2 < text->length && text->data[i + 2] == '}') {
-      ++holes;
-      ++i;
-    } else if (c == '{' && next == ':') {
-      size_t j = i + 2;
-      bool valid = false;
-      if (j < text->length && text->data[j] == '0') ++j;
-      while (j < text->length && text->data[j] >= '0' && text->data[j] <= '9') { valid = true; ++j; }
-      if (j < text->length && text->data[j] == '.') {
-        ++j;
-        bool has_prec = false;
-        while (j < text->length && text->data[j] >= '0' && text->data[j] <= '9') { has_prec = true; ++j; }
-        if (!has_prec) valid = false;
-        else valid = true;
+  DynSpan literal = a->expressions[template].span;
+  const unsigned char *t = (const unsigned char *)text->data;
+  uint32_t values = item_count - callee->param_count, holes = 0;
+  bool wrong = false;
+  char message[256];
+  for (size_t at = 0; at < text->length;) {
+    SpecPiece piece = spec_piece_at(t, text->length, at);
+    DynSpan span = template_text_span(text, literal, at, piece.end, s);
+    int length = (int)(piece.end - at);
+    if (piece.kind == SPEC_STRAY) {
+      wrong = true;
+      snprintf(message, sizeof(message), "lone '%c' in format template; write %s for a brace",
+               t[at], t[at] == '{' ? "{{" : "}}");
+      vet_note_with(s, span, message, NULL);
+    } else if (piece.kind == SPEC_BAD) {
+      wrong = true;
+      snprintf(message, sizeof(message), "unknown format spec '%.*s'", length, (const char *)t + at);
+      vet_note_with(s, span, message,
+                    "specs: {} {x} {X} {:N} {:<N} {:>N} {:0N} {:.P} {:N.P} {:08x}; {{ and }} write a brace");
+    } else if (piece.kind == SPEC_HOLE || piece.kind == SPEC_HEX) {
+      if (holes < values) {
+        DynExprId value = a->items[a->expressions[call].item_start + callee->param_count + holes].expression;
+        while (value != DYN_NO_EXPR && a->expressions[value].kind == DYN_EXPR_CONVERT &&
+               a->expressions[value].left != DYN_NO_EXPR)
+          value = a->expressions[value].left;
+        DynType type = value == DYN_NO_EXPR ? DYN_TYPE_ANY : a->expressions[value].type;
+        bool is_integer = type >= DYN_TYPE_I8 && type <= DYN_TYPE_USIZE;
+        bool is_float = type == DYN_TYPE_F32 || type == DYN_TYPE_F64;
+        const char *needs = NULL;
+        if (type == DYN_TYPE_ANY || type == DYN_TYPE_ERROR) needs = NULL;
+        else if (piece.kind == SPEC_HEX && !is_integer) needs = "an integer";
+        else if (piece.precision && !is_float) needs = "an f32 or f64";
+        else if (piece.zero && !is_integer && !is_float) needs = "a number";
+        if (needs) {
+          char found[128];
+          display_type_name(a, type, s, found, sizeof(found));
+          snprintf(message, sizeof(message), "format spec '%.*s' needs %s, but the value is %s", length,
+                   (const char *)t + at, needs, found);
+          vet_note_with(s, a->expressions[value].span, message, NULL);
+        }
       }
-      if (j < text->length && (text->data[j] == 'x' || text->data[j] == 'X')) { valid = true; ++j; }
-      if (valid && j < text->length && text->data[j] == '}') {
-        ++holes;
-        i = j;
-        continue;
-      }
-      sema_vet_note(s, a->expressions[template].span, false,
-                    "format template: invalid specifier; use {}, {x}, {X}, or {:08x}/{:04}/{:8}/{:.2}; write {{ for a literal brace");
-      return;
-    } else if (next != c) {
-      sema_vet_note(s, a->expressions[template].span, false,
-                    c == '{' ? "format template: use {}, {x}, {X}, or {:spec}; write {{ for a literal brace"
-                             : "format template: write }} for a literal brace");
-      return;
+      ++holes;
     }
-    ++i;
+    at = piece.end;
   }
-  uint32_t arguments = item_count - callee->param_count;
-  if (!braces || holes == arguments) return;
-  char message[160];
-  snprintf(message, sizeof(message), "format template has %u {} but the call passes %u value%s",
-           (unsigned)holes, (unsigned)arguments, arguments == 1 ? "" : "s");
-  sema_vet_note(s, a->expressions[call].span, false, message);
+  if (wrong || holes == values) return;
+  snprintf(message, sizeof(message), "format template has %u hole%s but the call passes %u value%s",
+           (unsigned)holes, holes == 1 ? "" : "s", (unsigned)values, values == 1 ? "" : "s");
+  vet_note_with(s, a->expressions[call].span, message,
+                "each {} or {:spec} takes the next value; {{ and }} write a brace");
 }
 static DynType check_expr(Sema *, DynAstProgram *, DynExprId, const DynSource *,
                           unsigned *, DynType);
@@ -2262,6 +2473,11 @@ static uint64_t instance_hash(DynAstProgram *a, const DynSource *s,
    against the instance's concrete signature. Type arguments are removed from
    the call, so later passes see an ordinary direct call. */
 /* The instance of a generic function for args, as a function value. */
+/* The instance being checked, if any, made the call that created function. */
+static void sema_instance_caller(Sema *sema, DynAstProgram *a, uint32_t function) {
+  if (sema->current_function != UINT32_MAX && a->functions[sema->current_function].is_instance)
+    a->instances[a->functions[function].instance].caller = a->functions[sema->current_function].instance;
+}
 static DynType generic_function_value(Sema *sema, DynAstProgram *a, DynExprId id, uint32_t generic,
                                       const DynType *args, DynSpan call, const DynSource *s, unsigned *errors) {
   DynAstGeneric g = a->generics[generic];
@@ -2290,6 +2506,7 @@ static DynType generic_function_value(Sema *sema, DynAstProgram *a, DynExprId id
       error_out_of_memory(call, s, errors);
       return a->expressions[id].type = DYN_TYPE_ERROR;
     }
+    sema_instance_caller(sema, a, function);
   }
   DynAstExpr *e = &a->expressions[id];
   e->kind = DYN_EXPR_FUNCTION;
@@ -2524,6 +2741,7 @@ static DynType check_generic_call(Sema *sema, DynAstProgram *a, DynExprId id,
       if (values != local_values) free(values);
       return a->expressions[id].type = DYN_TYPE_ERROR;
     }
+    sema_instance_caller(sema, a, function);
   }
   /* Check value arguments against the concrete parameters, dropping leading
      explicit type arguments from the call. */
@@ -2558,8 +2776,8 @@ static DynType check_generic_call(Sema *sema, DynAstProgram *a, DynExprId id,
         arg = convert_expr(a, arg, target);
       else
         if (!error_array_argument(a, arg, s, errors, target, values[i]))
-          error_types(a, a->expressions[arg].span, s, errors,
-                      "function argument type mismatch", target, values[i]);
+          error_value_types(sema, a, a->expressions[arg].span, arg, s, errors,
+                            "function argument type mismatch", target, values[i]);
     }
     a->items[item_start + kept++] = (DynAstItem){.expression = arg, .field_index = UINT32_MAX};
   }
@@ -2571,8 +2789,6 @@ static DynType check_generic_call(Sema *sema, DynAstProgram *a, DynExprId id,
   a->expressions[id].type_arg_count = 0;
   a->expressions[id].left = DYN_NO_EXPR;
   a->expressions[id].integer = function;
-  if (a->functions[function].variadic && !a->functions[function].foreign)
-    vet_format_template(a, &a->functions[function], id, s);
   return a->expressions[id].type = a->functions[function].return_type;
 }
 /* Literal-only constant expressions: 64, -1, 1 << 12, LIMIT * 2. */
@@ -2629,12 +2845,18 @@ static void vet_operand_cast(Sema *sema, DynAstProgram *a, const DynSource *s, D
   if (sema->current_function != UINT32_MAX && a->functions[sema->current_function].is_instance)
     return;
   const DynAstExpr *e = &a->expressions[id];
-  if (e->kind != DYN_EXPR_CAST || e->left == DYN_NO_EXPR || !vet_cast_builtin(s, e->span)) return;
+  if (e->kind != DYN_EXPR_CAST || e->left == DYN_NO_EXPR ||
+      (!vet_cast_builtin(s, e->span) && !vet_distinct_literal_cast(sema, a, s, e)))
+    return;
   DynType from = a->expressions[e->left].type;
   if (from == DYN_TYPE_ERROR || e->type == DYN_TYPE_ERROR) return;
   /* Under target-typed arithmetic the operator already works in the cast's
      type, so a lossless widening cast beside a typed operand adds nothing. */
-  bool redundant = from == e->type ||
+  /* Beside a literal cast, only an operand that keeps its own type makes the
+     cast redundant: dropping casts on both sides changes the type. */
+  bool literal = vet_distinct_literal_cast(sema, a, s, e);
+  bool redundant = (from == e->type && !literal) ||
+      (literal && a->expressions[other].type == e->type && vet_fixed_type(sema, a, other, s, 0)) ||
       (a->expressions[other].kind != DYN_EXPR_CAST && a->expressions[other].type == e->type &&
        lossless(sema, from, e->type) && vet_fixed_type(sema, a, other, s, 0)) ||
       (target_typed && widens_to_target(sema, from, e->type) && vet_fixed_type(sema, a, other, s, 0));
@@ -2816,6 +3038,8 @@ static DynExprId reflection_info(Sema *sema, DynAstProgram *a, DynType operand, 
     element = slice_info(a, operand)->element;
   else if (dyn_type_is_function(operand))
     element = fn_type_info(a, operand)->return_type;
+  else if (dyn_type_is_enum(operand) && operand - DYN_TYPE_ENUM_BASE < a->enum_count)
+    element = a->enums[operand - DYN_TYPE_ENUM_BASE].tag_type;
   uint64_t element_id = element == DYN_TYPE_VOID ? 0 : reflection_type_id(a, element),
            underlying_id = underlying == DYN_TYPE_VOID ? 0 : reflection_type_id(a, underlying);
   DynExprId sign = reflection_expr(a, DYN_EXPR_BOOL, DYN_TYPE_BOOL, 0);
@@ -2937,7 +3161,7 @@ static void sema_fill_type_table(Sema *sema, DynAstProgram *a, const DynSource *
     }
   }
   /* The types inside: struct fields, array, slice and pointer elements,
-     enum payloads. A reader that fills a struct through reflection, such as
+     enum tags and payloads. A reader that fills a struct through reflection, such as
      a decoder of a []Route field, needs each element's TypeInfo. */
   for (size_t i = 0; i < count && ok; ++i) {
     DynType type = types[i];
@@ -2955,6 +3179,7 @@ static void sema_fill_type_table(Sema *sema, DynAstProgram *a, const DynSource *
       ok = type_table_add(a, &types, &count, &capacity, pointer_info(a, type)->pointee);
     else if (dyn_type_is_enum(type)) {
       const DynAstEnum *en = &a->enums[type - DYN_TYPE_ENUM_BASE];
+      ok = type_table_add(a, &types, &count, &capacity, en->tag_type);
       for (uint32_t v = 0; v < en->variant_count && ok; ++v)
         ok = type_table_add(a, &types, &count, &capacity, a->variants[en->variant_start + v].payload_type);
     }
@@ -3057,6 +3282,17 @@ static bool mutable_case_subject(DynAstProgram *a, DynExprId id);
 static DynType check_expr_allow_fallible(Sema *sema, DynAstProgram *a, DynExprId id,
                                          const DynSource *s, unsigned *errors,
                                          DynType expected, bool allow_fallible) {
+  /* A literal, or constant arithmetic of literals, takes a distinct number
+     type it goes into: checked against the base type, it then has the
+     distinct type. A value of the base type still needs #cast. */
+  if (dyn_type_is_distinct(expected) && id != DYN_NO_EXPR &&
+      untyped_numeric_literal(sema, a, id, s)) {
+    DynType base = underlying_type(a, expected);
+    if (numeric(sema, base) && !dyn_type_is_simd(base)) {
+      DynType t = check_expr_allow_fallible(sema, a, id, s, errors, base, allow_fallible);
+      return t == base ? (a->expressions[id].type = expected) : t;
+    }
+  }
   bool prev = sema->allow_fallible;
   sema->allow_fallible = allow_fallible;
   DynType type = check_expr_node(sema, a, id, s, errors, expected);
@@ -3424,10 +3660,30 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
       }
     }
     uint32_t bstart = a->expressions[id].item_start, bcount = a->expressions[id].item_count;
+    /* `break value` inside the block ends it with that value. */
+    uint32_t targets = sema->catch_target_count;
+    bool target = in_ok != DYN_TYPE_VOID && targets < sizeof(sema->catch_targets) / sizeof(*sema->catch_targets);
+    if (target) sema->catch_targets[sema->catch_target_count++] = (struct SemaCatchTarget){id, in_ok};
+    if (clocal != UINT32_MAX && !bcount && !discard_name(cname, s) && s->context.vet) {
+      /* `catch err { }` drops err without saying so; `catch {}` says it. */
+      uint32_t open = cname.end_byte, close;
+      while (open < s->length && isspace((unsigned char)s->text[open])) ++open;
+      close = open + 1;
+      while (close < s->length && isspace((unsigned char)s->text[close])) ++close;
+      int length = (int)(cname.end_byte - cname.start_byte);
+      if (open < s->length && s->text[open] == '{' && close < s->length && s->text[close] == '}')
+        dyn_diagnostic_fix(s, cname.start_byte, cname.start_byte, close + 1, "{}", true);
+      char message[256];
+      snprintf(message, sizeof(message), "the error '%.*s' is dropped by an empty block; write `catch {}` to ignore "
+               "the failure on purpose, or handle '%.*s'", length, s->text + cname.start_byte, length,
+               s->text + cname.start_byte);
+      sema_vet_note(s, cname, false, message);
+    }
     bool terminates = sema_block(sema, a, bstart, bcount, s, errors, true);
+    sema->catch_target_count = targets;
     if (clocal != UINT32_MAX) a->locals[clocal].active = false;
     if (in_ok != DYN_TYPE_VOID && !terminates)
-      error_span(span, s, errors, "catch block for non-void fallible expression must exit via return, fail, break, continue, or #panic");
+      error_span(span, s, errors, "a catch block on a call with a value must end with `break value`, return, fail, break, continue or #panic");
     return a->expressions[id].type = in_ok;
   }
   /* Recursive checks may grow expression, item and interned-type tables.
@@ -3652,8 +3908,6 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
                          "variadic argument type mismatch");
           }
         }
-      if (callee->variadic && !callee->foreign)
-        vet_format_template(a, callee, id, s);
       return a->expressions[id].type = return_type;
     }
   }
@@ -3661,12 +3915,41 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
     DynExprId target_expr = a->expressions[id].left;
     uint32_t item_start = a->expressions[id].item_start, item_count = a->expressions[id].item_count;
     DynSpan call_span = a->expressions[id].span;
+    /* p.bump() and name.len(): a field called like a method. */
+    bool member = a->expressions[target_expr].kind == DYN_EXPR_FIELD;
+    uint32_t receiver_start = member ? a->expressions[a->expressions[target_expr].left].span.start_byte : 0;
+    DynSpan member_name = a->expressions[target_expr].span;
+    DynExprId kept_target = sema->method_target;
+    bool kept_set = sema->method_target_set;
+    uint32_t kept_count = sema->method_argument_count;
+    sema->method_target = target_expr;
+    sema->method_target_set = member;
+    sema->method_argument_count = item_count;
     DynType target =
         check_expr(sema, a, target_expr, s, errors, DYN_TYPE_INFER);
+    sema->method_target = kept_target;
+    sema->method_target_set = kept_set;
+    sema->method_argument_count = kept_count;
     DynAstPointer *p = pointer_info(a, target);
     DynAstFnType *signature = p ? fn_type_info(a, p->pointee) : NULL;
     if (!signature) {
-      if (target != DYN_TYPE_ERROR)
+      if (member && target != DYN_TYPE_ERROR && !item_count) {
+        /* The parentheses go: `name.len()` is `name.len`. */
+        uint32_t open = member_name.end_byte, close;
+        while (open < s->length && (s->text[open] == ' ' || s->text[open] == '\t')) ++open;
+        close = open + 1;
+        while (close < s->length && (s->text[close] == ' ' || s->text[close] == '\t')) ++close;
+        int field_length = (int)(member_name.end_byte - member_name.start_byte);
+        int written = (int)(member_name.end_byte - receiver_start);
+        if (open < s->length && s->text[open] == '(' && close < s->length && s->text[close] == ')' && written <= 80)
+          dyn_diagnostic_fix(s, member_name.start_byte, member_name.end_byte, close + 1, "", true);
+        if (written <= 80)
+          error_format(member_name, s, errors, "'%.*s' is a field, not a method: write %.*s", field_length,
+                       s->text + member_name.start_byte, written, s->text + receiver_start);
+        else
+          error_format(member_name, s, errors, "'%.*s' is a field, not a method: leave out the ()", field_length,
+                       s->text + member_name.start_byte);
+      } else if (target != DYN_TYPE_ERROR)
         error_span(call_span, s, errors,
                    "call target must be function pointer");
       for (uint32_t i = 0; i < item_count; ++i)
@@ -3694,8 +3977,9 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
         if (can_convert(sema, a, value, want))
           a->items[arg_index].expression = convert_expr(a, a->items[arg_index].expression, want);
         else
-          error_types(a, a->expressions[a->items[arg_index].expression].span, s, errors,
-                      "function pointer argument type mismatch", want, value);
+          error_value_types(sema, a, a->expressions[a->items[arg_index].expression].span,
+                            a->items[arg_index].expression, s, errors, "function pointer argument type mismatch",
+                            want, value);
       }
     }
     if (signature->variadic)
@@ -3797,16 +4081,22 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
     }
     char message[256];
     DynSpan name = a->expressions[id].span;
-    if (suggest_name(a, name, s, false, message, sizeof(message)))
+    const char *literal = foreign_literal(s->text + name.start_byte, name.end_byte - name.start_byte);
+    if (literal) {
+      /* True, None, nullptr and the like: one Dyn spelling each. */
+      int nlen = (int)(name.end_byte - name.start_byte);
+      dyn_diagnostic_fix(s, name.start_byte, name.start_byte, name.end_byte, literal, true);
+      if (!strcmp(literal, "nil"))
+        error_format(name, s, errors, "unknown name '%.*s'; Dyn writes 'nil' for null pointers", nlen,
+                     s->text + name.start_byte);
+      else
+        error_format(name, s, errors, "unknown name '%.*s'; did you mean '%s'?", nlen, s->text + name.start_byte,
+                     literal);
+    } else if (suggest_name(a, name, s, false, message, sizeof(message)))
       error_span(name, s, errors, message);
     else {
       size_t nlen = name.end_byte - name.start_byte;
-      if ((nlen == 4 && !memcmp(s->text + name.start_byte, "null", 4)) ||
-          (nlen == 4 && !memcmp(s->text + name.start_byte, "None", 4)) ||
-          (nlen == 7 && !memcmp(s->text + name.start_byte, "nullptr", 7)))
-        error_format(name, s, errors, "unknown name '%.*s'; Dyn writes 'nil' for null pointers",
-                     (int)nlen, s->text + name.start_byte);
-      else {
+      {
         bool hinted = false;
         size_t after = name.end_byte;
         while (after < s->length && (s->text[after] == ' ' || s->text[after] == '\t')) ++after;
@@ -3943,7 +4233,11 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
     DynAstArray *ar = array_info(a, base);
     DynAstSlice *sl = slice_info(a, base);
     if (!ar && !sl && !dyn_type_is_simd(base)) {
-      error_span(a->expressions[id].span, s, errors, "indexing requires array, slice, or vector");
+      if (dyn_type_is_pointer(base))
+        error_span(a->expressions[id].span, s, errors,
+                   "a pointer is not indexable: make a slice with #slice(pointer, count) and index it");
+      else
+        error_span(a->expressions[id].span, s, errors, "indexing requires array, slice, or vector");
       return a->expressions[id].type = DYN_TYPE_ERROR;
     }
     return a->expressions[id].type = ar ? ar->element : sl ? sl->element : dyn_simd_elem(base);
@@ -4133,7 +4427,7 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
        it, rather than the default i32 it may not fit. */
     DynExprId operand = a->expressions[id].left;
     DynType literal_type = dyn_type_is_simd(target) ? dyn_simd_elem(target) : DYN_TYPE_INFER;
-    if (operand != DYN_NO_EXPR && !dyn_type_is_distinct(target) && integer(sema, target)) {
+    if (operand != DYN_NO_EXPR && integer(sema, target)) {
       const DynAstExpr *oe = &a->expressions[operand];
       if (oe->kind == DYN_EXPR_INT && literal_fits(sema, oe->integer, target))
         literal_type = target;
@@ -4355,6 +4649,8 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
       char type_text[400], message[512];
       DynSpan name = a->expressions[id].span;
       if (renamed_member_error(struct_declaration_name(a, sid), name, s, errors, false, "field"))
+        return a->expressions[id].type = DYN_TYPE_ERROR;
+      if (sema->method_target_set && sema->method_target == id && method_call_error(sema, a, id, base, s, errors))
         return a->expressions[id].type = DYN_TYPE_ERROR;
       type_name_into(a, base, s, type_text, sizeof(type_text));
       snprintf(message, sizeof(message), "%s has no field '%.*s'", type_text,
@@ -4839,12 +5135,20 @@ binary_left_checked:
     return DYN_TYPE_BOOL;
   }
   if (left != right) {
-    char lhs[128], rhs[128], message[384];
+    char lhs[128], rhs[128], message[1024];
     type_name_into(a, left, s, lhs, sizeof(lhs));
     type_name_into(a, right, s, rhs, sizeof(rhs));
-    snprintf(message, sizeof(message),
-             "operator has mismatched types %s and %s; cast one operand", lhs,
-             rhs);
+    DynSpan l = a->expressions[a->expressions[id].left].span, r = a->expressions[a->expressions[id].right].span;
+    int ll = (int)(l.end_byte - l.start_byte), rl = (int)(r.end_byte - r.start_byte);
+    bool add = op == DYN_OP_ADD || op == DYN_OP_SUB;
+    if ((dyn_type_is_pointer(left) || dyn_type_is_pointer(right)) && add && (integer(sema, left) || integer(sema, right)))
+      snprintf(message, sizeof(message), "Dyn has no pointer arithmetic: make a slice with #slice(pointer, count) "
+               "and index it");
+    else if (numeric(sema, left) && numeric(sema, right) && ll > 0 && ll <= 32 && rl > 0 && rl <= 32)
+      snprintf(message, sizeof(message), "operator has mismatched types %s and %s; write #cast(%s, %.*s) or "
+               "#cast(%s, %.*s)", lhs, rhs, lhs, rl, s->text + r.start_byte, rhs, ll, s->text + l.start_byte);
+    else
+      snprintf(message, sizeof(message), "operator has mismatched types %s and %s; cast one operand", lhs, rhs);
     error_span(a->expressions[id].span, s, errors, message);
     return a->expressions[id].type = DYN_TYPE_ERROR;
   }
@@ -5800,6 +6104,70 @@ static void sema_place_hoists(Sema *sema, DynAstProgram *a, DynAstFn *fn, const 
   if (any && !hoist_block(sema, a, &fn->body_start, &fn->body_count, 0)) error_out_of_memory(fn->name, s, errors);
   sema->hoist_count = 0;
 }
+/* `break value` ends the innermost catch block on a call with a value, and
+   the value becomes the catch's result. `break name` is a label break when
+   an enclosing loop has that label, else a value. Returns false for a loop
+   break, which resolve_loop_control handles. */
+static bool sema_break_value(Sema *sema, DynAstProgram *a, DynAstStmt *st, const DynSource *s,
+                             unsigned *errors) {
+  bool in_catch = sema->catch_target_count > 0;
+  if (st->expression == DYN_NO_EXPR) {
+    if (!span_present(st->control_label)) return false;
+    bool label = false;
+    for (size_t i = sema->active_loop_count; i > 0 && !label; --i)
+      label = span_present(sema->active_loops[i - 1]->label) &&
+              dyn_span_text_equal(st->control_label, sema->active_loops[i - 1]->label, s);
+    bool value = find_local(sema, a, st->control_label, s) != UINT32_MAX ||
+                 sema_find_global_name(sema, a, st->control_label, s) != UINT32_MAX;
+    if (!in_catch) {
+      if (label || !value) return false;
+      int length = (int)(st->control_label.end_byte - st->control_label.start_byte);
+      error_format(st->span, s, errors,
+                   "no enclosing loop is labeled %.*s, and `break value` works only in a catch block "
+                   "on a call that returns a value",
+                   length, s->text + st->control_label.start_byte);
+      return true;
+    }
+    if (label && value) {
+      int length = (int)(st->control_label.end_byte - st->control_label.start_byte);
+      const char *text = s->text + st->control_label.start_byte;
+      error_format(st->control_label, s, errors,
+                   "`break %.*s` is ambiguous: %.*s is both a loop label and a value here; rename one",
+                   length, text, length, text);
+      return true;
+    }
+    if (label) return false;
+    SEMA_SERIAL_ONLY(return true);
+    DynExprId name = sema_push_expr(a, (DynAstExpr){.kind = DYN_EXPR_NAME, .span = st->control_label,
+                                                    .left = DYN_NO_EXPR, .right = DYN_NO_EXPR});
+    if (name == DYN_NO_EXPR) {
+      error_out_of_memory(st->span, s, errors);
+      return true;
+    }
+    st->expression = name;
+    st->control_label = (DynSpan){0};
+  }
+  if (!in_catch) {
+    error_span(st->span, s, errors,
+               "`break value` works only in a catch block on a call that returns a value; "
+               "a loop's break takes no value");
+    (void)check_expr(sema, a, st->expression, s, errors, DYN_TYPE_INFER);
+    st->expression = DYN_NO_EXPR;
+    return true;
+  }
+  struct SemaCatchTarget target = sema->catch_targets[sema->catch_target_count - 1];
+  a->expressions[target.catch_expr].catch_break = true;
+  DynType value = check_expr(sema, a, st->expression, s, errors, target.type);
+  check_nocopy_value(a, st->expression, s, errors);
+  vet_cast(sema, a, s, st->expression, target.type);
+  if (value != target.type && value != DYN_TYPE_ERROR) {
+    if (can_convert(sema, a, value, target.type))
+      st->expression = convert_expr(a, st->expression, target.type);
+    else
+      error_types(a, st->span, s, errors, "break value type mismatch", target.type, value);
+  }
+  return true;
+}
 static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
                               const DynSource *s, unsigned *errors) {
   if (st->kind == DYN_STMT_INVALID)
@@ -5856,8 +6224,11 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
       int value = type == DYN_TYPE_BOOL ? assert_value(a, st->expression, 0) : -1;
       if (type != DYN_TYPE_BOOL)
         error_span(st->span, s, errors, "#assert condition must be bool");
-      else if (value < 0)
+      else if (value < 0) {
         error_span(st->span, s, errors, "#assert condition must be a compile-time constant");
+        note_span(st->span, s, "for a check at run time, call testing.expect(condition, message) from std/testing "
+                               "in a test, or panic.assert(condition, message) from core/panic");
+      }
       else if (!value) {
         char message[512];
         DynSpan m = st->label;
@@ -5918,8 +6289,8 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
         if (can_convert(sema, a, value, ret_t))
           st->expression = convert_expr(a, st->expression, ret_t);
         else
-          error_types(a, st->span, s, errors, "return type mismatch",
-                      ret_t, value);
+          error_value_types(sema, a, st->span, st->expression, s, errors, "return type mismatch",
+                            ret_t, value);
       }
     }
     return true;
@@ -5989,6 +6360,8 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
                  "discard non-void call result with '_ = call()'");
     return false;
   }
+  if (st->kind == DYN_STMT_BREAK && sema_break_value(sema, a, st, s, errors))
+    return true;
   if (st->kind == DYN_STMT_BREAK || st->kind == DYN_STMT_CONTINUE) {
     (void)resolve_loop_control(sema, st, s, errors);
     return true;
@@ -6277,8 +6650,8 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
         if (can_convert(sema, a, value, type))
           st->expression = convert_expr(a, st->expression, type);
         else
-          error_types(a, st->span, s, errors, "initializer type mismatch", type,
-                      value);
+          error_value_types(sema, a, st->span, st->expression, s, errors, "initializer type mismatch", type,
+                            value);
       }
     }
     if (type == DYN_TYPE_STRING || type == DYN_TYPE_VOID) {
@@ -6316,8 +6689,22 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
       error_span(st->span, s, errors, "assignment target is not assignable");
     if (!field_shift)
       vet_cast(sema, a, s, st->expression, target);
-    if (lvalue_const(a, st->target))
-      error_span(st->span, s, errors, "assignment through *const pointer");
+    if (lvalue_const(a, st->target)) {
+      /* s[0] = 'H' on a string: the reader wrote no pointer. */
+      const DynAstExpr *written = &a->expressions[st->target];
+      DynAstSlice *text = written->kind == DYN_EXPR_INDEX ? slice_info(a, a->expressions[written->left].type) : NULL;
+      if (text && text->is_const && text->element == DYN_TYPE_U8) {
+        error_span(st->span, s, errors, "a []const u8 is read-only: a string's bytes cannot be changed in place");
+        DynSpan view = a->expressions[written->left].span;
+        int length = (int)(view.end_byte - view.start_byte);
+        char note[256];
+        snprintf(note, sizeof(note), "copy it into a []u8 buffer and change the copy, as in "
+                 "copy := strings.clone(arena, %.*s) from heap/strings", length > 64 ? 4 : length,
+                 length > 64 ? "text" : s->text + view.start_byte);
+        note_span(st->span, s, note);
+      } else
+        error_span(st->span, s, errors, "assignment through *const pointer");
+    }
     if (field_shift) {
       if (target != DYN_TYPE_ERROR && value != DYN_TYPE_ERROR) {
         if (!integer(sema, target) || !integer(sema, value) || signed_int(sema, value))
@@ -6336,8 +6723,8 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
           compound_widens(sema, st->assignment_op, value, target))
         st->expression = convert_expr(a, st->expression, target);
       else
-        error_types(a, st->span, s, errors, "field assignment type mismatch",
-                    target, value);
+        error_value_types(sema, a, st->span, st->expression, s, errors, "field assignment type mismatch",
+                          target, value);
     }
     if (st->assignment_op != DYN_OP_NONE) {
       bool valid = numeric(sema, target) && (st->assignment_op >= DYN_OP_ADD &&
@@ -6423,8 +6810,8 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
         compound_widens(sema, st->assignment_op, value, target))
       st->expression = convert_expr(a, st->expression, target);
     else
-      error_types(a, st->span, s, errors, "assignment type mismatch", target,
-                  value);
+      error_value_types(sema, a, st->span, st->expression, s, errors, "assignment type mismatch", target,
+                        value);
   }
   if (st->assignment_op != DYN_OP_NONE) {
     bool valid = numeric(sema, target) && (st->assignment_op >= DYN_OP_ADD &&
@@ -6579,14 +6966,7 @@ failed:
 }
 /* The instance whose body contains this instance's call, or UINT32_MAX. */
 static uint32_t instance_caller(DynAstProgram *a, uint32_t instance) {
-  DynAstInstance in = a->instances[instance];
-  for (size_t f = 0; f < a->function_count; ++f) {
-    DynAstFn *fn = &a->functions[f];
-    if (fn->is_instance && fn->span.start_byte <= in.call.start_byte &&
-        in.call.end_byte <= fn->span.end_byte && a->instances[fn->instance].depth + 1 == in.depth)
-      return fn->instance;
-  }
-  return UINT32_MAX;
+  return a->instances[instance].caller;
 }
 /* Name the instance and the calls that required it, innermost first. */
 static void instance_trace(DynAstProgram *a, const DynSource *s, uint32_t instance) {
@@ -6993,6 +7373,7 @@ static void sema_check_function(Sema *sema, DynAstProgram *a, const DynSource *s
     }
     sema->hoist_count = 0;
     sema->defer_depth = 0;
+    sema->catch_target_count = 0;
     sema->function_writes_sp = false;
     bool terminated =
         sema_block(sema, a, fn->body_start, fn->body_count, s, errors, false);
@@ -7244,16 +7625,27 @@ static bool vet_local_name(const DynAstProgram *a, DynExprId id, uint32_t *local
 static bool vet_zero_literal(const DynAstProgram *a, DynExprId id) {
   return id < a->expression_count && a->expressions[id].kind == DYN_EXPR_INT && a->expressions[id].integer == 0;
 }
+/* Whether span lies in the body of a for loop. */
+static bool vet_in_loop(const DynAstProgram *a, DynSpan span) {
+  for (size_t i = 0; i < a->statement_count; ++i) {
+    const DynAstStmt *st = &a->statements[i];
+    if (st->kind == DYN_STMT_FOR && st->span.start_byte <= span.start_byte && span.end_byte <= st->span.end_byte)
+      return true;
+  }
+  return false;
+}
 static void vet_unread_state(const DynAstProgram *a, const DynSource *s) {
   if (!a->local_count || !a->expression_count) return;
   bool *zero_declared = calloc(a->local_count, sizeof(bool));
   uint32_t *passed = calloc(a->local_count, sizeof(uint32_t));
+  /* The call each local was last passed to, by pointer. */
+  DynSpan *passed_at = calloc(a->local_count, sizeof(DynSpan));
   uint32_t *reads = calloc(a->local_count, sizeof(uint32_t));
   bool *passed_name = calloc(a->expression_count, sizeof(bool));
   /* The struct local each local was initialized from by a call taking its address. */
   uint32_t *filled_by = malloc(a->local_count * sizeof(uint32_t));
   DynSpan *filled_at = calloc(a->local_count, sizeof(DynSpan));
-  if (!zero_declared || !passed || !reads || !passed_name || !filled_by || !filled_at) goto done;
+  if (!zero_declared || !passed || !passed_at || !reads || !passed_name || !filled_by || !filled_at) goto done;
   for (uint32_t i = 0; i < a->local_count; ++i) filled_by[i] = UINT32_MAX;
   for (size_t i = 0; i < a->statement_count; ++i) {
     const DynAstStmt *st = &a->statements[i];
@@ -7273,6 +7665,7 @@ static void vet_unread_state(const DynAstProgram *a, const DynSource *s) {
           !vet_local_name(a, address->left, &local)) continue;
       passed_name[address->left] = true;
       ++passed[local];
+      passed_at[local] = e->span;
     }
   }
   for (size_t i = 0; i < a->expression_count; ++i) {
@@ -7297,6 +7690,10 @@ static void vet_unread_state(const DynAstProgram *a, const DynSource *s) {
   }
   for (uint32_t local = 0; local < a->local_count; ++local) {
     if (!zero_declared[local] || !passed[local] || reads[local]) continue;
+    /* Passed to several calls, or to one call in a loop, it carries what
+       one call records to the next, which reads it through the pointer:
+       state such as a REPL's variables. */
+    if (passed[local] > 1 || vet_in_loop(a, passed_at[local])) continue;
     DynSpan name = a->locals[local].name;
     int length = (int)(name.end_byte - name.start_byte);
     char message[320];
@@ -7378,6 +7775,7 @@ static void vet_unread_state(const DynAstProgram *a, const DynSource *s) {
 done:
   free(zero_declared);
   free(passed);
+  free(passed_at);
   free(reads);
   free(passed_name);
   free(filled_by);
@@ -7726,6 +8124,140 @@ static void vet_rewind_block(VetRewind *v, uint32_t start, uint32_t count, unsig
       }
   }
 }
+/* dyn vet, like Go vet's printf check: a call to a template function with
+   a literal template is checked by vet_template_call. A template function
+   has a []const u8 template parameter and an any values parameter, a ...any
+   pack or a []const any, and either hands the template to
+   fmt.template_piece, the template walker every SDK print function uses, or
+   passes both parameters on to a template function, in any module. Any other
+   function, such as exec(db, "INSERT ... (?, ?)", a, b), is not one. */
+typedef struct { int32_t template_at, values_at; } VetTemplateFn;
+static bool vet_text_type(DynAstProgram *a, DynType t) {
+  if (t == DYN_TYPE_STRING) return true;
+  DynAstSlice *slice = dyn_type_is_slice(t) ? slice_info(a, t) : NULL;
+  return slice && slice->element == DYN_TYPE_U8;
+}
+/* The parameter that takes f's values: param_count for a ...any pack. */
+static int32_t vet_values_param(DynAstProgram *a, const DynAstFn *f) {
+  if (f->variadic && f->variadic_type != DYN_TYPE_ERROR) {
+    DynAstSlice *pack = slice_info(a, f->variadic_type);
+    if (pack && pack->element == DYN_TYPE_ANY) return (int32_t)f->param_count;
+  }
+  for (uint32_t p = 0; p < f->param_count; ++p) {
+    DynType t = a->params[f->param_start + p].type;
+    DynAstSlice *slice = dyn_type_is_slice(t) ? slice_info(a, t) : NULL;
+    if (slice && slice->element == DYN_TYPE_ANY) return (int32_t)p;
+  }
+  return -1;
+}
+/* fmt.template_piece: its name in core/fmt, which the module rewrite spells
+   dyn_m<hex of core/fmt>_template_piece, or template_piece when core/fmt
+   itself is checked. */
+static bool vet_template_walker(const DynSource *s, const DynAstFn *f) {
+  const char *name = s->text + f->name.start_byte;
+  size_t length = f->name.end_byte - f->name.start_byte;
+  size_t prefix = dyn_module_prefix_length(name, length);
+  if (length - prefix != 14 || memcmp(name + prefix, "template_piece", 14)) return false;
+  char module[64];
+  if (prefix) return dyn_module_prefix_path(name, prefix, module, sizeof(module)) == 8 && !memcmp(module, "core/fmt", 8);
+  const char *path, *text;
+  size_t line_length, at;
+  dyn_source_position(s, f->name.start_byte, &path, &text, &line_length, &at);
+  size_t path_length = path ? strlen(path) : 0;
+  return path_length >= 16 && dyn_path_in_library(path) && !strcmp(path + path_length - 16, "core/fmt/fmt.dyn");
+}
+static bool vet_passed_local(const DynAstProgram *a, DynExprId id, uint32_t *local) {
+  while (id < a->expression_count && a->expressions[id].kind == DYN_EXPR_CONVERT) id = a->expressions[id].left;
+  return vet_local_name(a, id, local);
+}
+static void vet_format_templates(DynAstProgram *a, const DynSource *s) {
+  if (!a->function_count || !a->local_count) return;
+  uint32_t *seen = NULL;
+  size_t seen_capacity = 0;
+  VetTemplateFn *found = malloc(a->function_count * sizeof(*found));
+  uint32_t *owner = malloc(a->local_count * sizeof(*owner));
+  int32_t *param = malloc(a->local_count * sizeof(*param));
+  if (!found || !owner || !param) goto done;
+  uint32_t walker = UINT32_MAX;
+  for (size_t i = 0; i < a->local_count; ++i) owner[i] = UINT32_MAX;
+  for (uint32_t f = 0; f < a->function_count; ++f) {
+    const DynAstFn *fn = &a->functions[f];
+    found[f] = (VetTemplateFn){-1, -1};
+    if (fn->is_generic || fn->foreign) continue;
+    if (walker == UINT32_MAX && vet_template_walker(s, fn)) walker = f;
+    for (uint32_t p = 0; p < fn->param_count; ++p) {
+      uint32_t local = a->params[fn->param_start + p].local_id;
+      if (local < a->local_count) { owner[local] = f; param[local] = (int32_t)p; }
+    }
+    if (fn->variadic && fn->variadic_local_id < a->local_count) {
+      owner[fn->variadic_local_id] = f;
+      param[fn->variadic_local_id] = (int32_t)fn->param_count;
+    }
+  }
+  if (walker == UINT32_MAX) goto done;
+  /* To a fixed point: a wrapper of a wrapper is found on a later pass. */
+  for (unsigned pass = 0; pass < 32; ++pass) {
+    bool changed = false;
+    for (size_t i = 0; i < a->expression_count; ++i) {
+      const DynAstExpr *e = &a->expressions[i];
+      if (e->kind != DYN_EXPR_CALL || e->integer >= a->function_count) continue;
+      uint32_t g = (uint32_t)e->integer;
+      bool base = g == walker;
+      if (!base && found[g].template_at < 0) continue;
+      uint32_t template_at = base ? 0 : (uint32_t)found[g].template_at;
+      if (template_at >= e->item_count) continue;
+      uint32_t local;
+      if (!vet_passed_local(a, a->items[e->item_start + template_at].expression, &local) || owner[local] == UINT32_MAX)
+        continue;
+      uint32_t f = owner[local];
+      const DynAstFn *fn = &a->functions[f];
+      if (found[f].template_at >= 0 || param[local] >= (int32_t)fn->param_count ||
+          !vet_text_type(a, a->params[fn->param_start + (uint32_t)param[local]].type))
+        continue;
+      int32_t values = vet_values_param(a, fn);
+      if (values < 0) continue;
+      if (!base) {
+        /* The callee's values must be f's own values parameter. */
+        int32_t values_at = found[g].values_at;
+        uint32_t passed;
+        if (values_at < 0 || (uint32_t)values_at >= e->item_count ||
+            (uint32_t)values_at >= a->functions[g].param_count ||
+            !vet_passed_local(a, a->items[e->item_start + (uint32_t)values_at].expression, &passed) ||
+            owner[passed] != f || param[passed] != values)
+          continue;
+      }
+      found[f] = (VetTemplateFn){param[local], values};
+      changed = true;
+    }
+    if (!changed) break;
+  }
+  /* Each instance of a generic has its own copy of a call: check one. */
+  size_t seen_count = 0;
+  for (size_t i = 0; i < a->expression_count; ++i) {
+    const DynAstExpr *e = &a->expressions[i];
+    if (e->kind != DYN_EXPR_CALL || e->integer >= a->function_count) continue;
+    const DynAstFn *g = &a->functions[e->integer];
+    VetTemplateFn t = found[e->integer];
+    if (t.template_at < 0 || t.values_at != (int32_t)g->param_count) continue;
+    bool again = false;
+    for (size_t k = 0; k < seen_count && !again; ++k) again = seen[k] == e->span.start_byte;
+    if (again) continue;
+    if (seen_count == seen_capacity) {
+      size_t grown = seen_capacity ? seen_capacity * 2 : 64;
+      uint32_t *more = realloc(seen, grown * sizeof(*more));
+      if (!more) break;
+      seen = more;
+      seen_capacity = grown;
+    }
+    seen[seen_count++] = e->span.start_byte;
+    vet_template_call(a, s, (DynExprId)i, (uint32_t)t.template_at);
+  }
+done:
+  free(seen);
+  free(found);
+  free(owner);
+  free(param);
+}
 static void vet_rewound_views(const DynAstProgram *a, const DynSource *s) {
   if (!a->function_count || !a->param_count) return;
   VetRewind v = {.a = a, .s = s};
@@ -7876,6 +8408,7 @@ bool dyn_sema_base(DynAstProgram *a, const DynSource *s, unsigned *errors) {
     vet_copied_handles(a, s);
     vet_unread_state(a, s);
     vet_rewound_views(a, s);
+    vet_format_templates(a, s);
     for (size_t i = 0; i < a->expression_count; ++i) {
       const DynAstExpr *e = &a->expressions[i];
       if (e->kind == DYN_EXPR_BINARY && e->op == DYN_OP_MUL &&

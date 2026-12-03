@@ -203,7 +203,7 @@ fn main() {
   builder.append_format(arena, &b, "{:04} {:08X} {:.2}", 7, #cast(u32, 0xbeef), 1.5)
   bw := builder.make_writer(arena, &b)
   io.print_to(builder.writer(&bw), " {:8}]", "ok") catch { #panic("bw") }
-  check(bytes.equal(builder.bytes(&b), "[0007 0000BEEF 1.50       ok]"), "builder + format specifiers")
+  check(bytes.equal(builder.bytes(&b), "[0007 0000BEEF 1.50 ok      ]"), "builder + format specifiers")
 
   nums: [5]i32 = [1, 3, 5, 5, 9]
   check((slice.find_last(nums[..], 5) catch 99) == 3, "slice.find_last")

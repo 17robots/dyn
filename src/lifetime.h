@@ -38,6 +38,11 @@ typedef struct {
   uint32_t arena_epoch_counter;
   LifeLoop loops[64];
   uint32_t loop_depth;
+  /* Catch blocks that `break value` leaves, innermost last: the state and
+     value each break carries to the code after the catch. Deeper nesting
+     than the array holds is not followed. */
+  struct LifeCatch { LifeState state; bool has; LifeValue value; } catches[8];
+  uint32_t catch_depth;
 } Life;
 
 static LifeValue life_join(LifeValue a, LifeValue b) {
@@ -421,8 +426,32 @@ static LifeValue life_expr(Life *l, DynExprId id, unsigned depth) {
     if (e->boolean) {
       LifeState saved = {0};
       if (life_state_clone(l, &saved)) {
+        uint32_t slot = l->catch_depth;
+        bool target = e->catch_break;
+        if (target) {
+          if (slot < sizeof(l->catches) / sizeof(*l->catches)) l->catches[slot] = (struct LifeCatch){0};
+          ++l->catch_depth;
+        }
         (void)life_block(l, e->item_start, e->item_count, depth + 1);
         life_state_restore(l, &saved);
+        if (target) {
+          --l->catch_depth;
+          if (slot < sizeof(l->catches) / sizeof(*l->catches)) {
+            struct LifeCatch *c = &l->catches[slot];
+            /* After the catch: the call's value, or a `break value` with the
+               state at that break. */
+            if (c->has) {
+              LifeState merged = {0};
+              bool valid = false;
+              life_state_join_live(l, &merged, &valid);
+              life_state_join(l, &merged, &valid, &c->state);
+              life_state_restore(l, &merged);
+              life_state_free(&merged);
+            }
+            v = life_join(v, c->value);
+            life_state_free(&c->state);
+          }
+        }
         life_state_free(&saved);
       }
     } else {
@@ -550,6 +579,15 @@ static bool life_block(Life *l, uint32_t start, uint32_t count, unsigned depth) 
         life_state_free(&saved);
       }
       continue;
+    }
+    if (st->kind == DYN_STMT_BREAK && st->expression != DYN_NO_EXPR) {
+      LifeValue value = life_expr(l, st->expression, 0);
+      uint32_t slot = l->catch_depth - 1;
+      if (l->catch_depth && slot < sizeof(l->catches) / sizeof(*l->catches)) {
+        l->catches[slot].value = life_join(l->catches[slot].value, value);
+        life_state_join_live(l, &l->catches[slot].state, &l->catches[slot].has);
+      }
+      return true;
     }
     if (st->kind == DYN_STMT_BREAK) {
       LifeLoop *lp = life_find_loop(l, st->target_loop_id);

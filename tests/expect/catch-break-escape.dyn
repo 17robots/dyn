@@ -1,0 +1,30 @@
+// The value a `break value` gives flows on like the call's own value, so
+// lifetime checks follow it. (Lifetimes run only on a program free of other
+// errors, so this case has its own file.)
+enum PickErr { Bad }
+
+fn pick(ok: bool, slot: *i32) *i32!PickErr {
+  if !ok { fail .Bad }
+  return slot
+}
+
+fn escape(slot: *i32) *i32 {
+  local: i32 = 1
+  p := pick(false, slot) catch {
+    break &local
+  }
+  return p // error: returned value borrows function-local storage
+}
+
+fn fine(slot: *i32) *i32 {
+  p := pick(false, slot) catch {
+    break slot
+  }
+  return p
+}
+
+fn main() {
+  value: i32 = 0
+  _ = escape(&value)
+  _ = fine(&value)
+}

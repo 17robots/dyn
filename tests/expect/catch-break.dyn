@@ -1,0 +1,84 @@
+// `break value` ends the innermost catch block on a call with a value, with a
+// value of the call's result type. A bare break and `break label` act on loops.
+use "core/parse"
+
+fn log(text: []const u8) ! {
+  if text.len == 0 { fail }
+}
+
+fn outside() {
+  break 0 // error: `break value` works only in a catch block on a call that returns a value
+}
+
+fn wrong_type(text: []const u8) i32 {
+  wrong := parse.value<i32>(text) catch {
+    break text.len // error: break value type mismatch (expected i32, found usize)
+  }
+  return wrong
+}
+
+fn not_a_label() {
+  count: i32 = 0
+  for {
+    break count // error: no enclosing loop is labeled count, and `break value` works only in a catch block
+  }
+}
+
+fn void_call() {
+  log("x") catch {
+    break 1 // error: `break value` works only in a catch block on a call that returns a value
+  }
+}
+
+fn label_break() {
+  outer: for item in 0..3 {
+    n := parse.value<i32>("2") catch {
+      break outer
+    }
+    _ = n
+    _ = item
+  }
+}
+
+fn ambiguous() {
+  total := 0
+  total: for step in 0..3 {
+    m := parse.value<i32>("3") catch {
+      break total // error: `break total` is ambiguous: total is both a loop label and a value here; rename one
+    }
+    _ = m
+    _ = step
+  }
+  _ = total
+}
+
+fn falls_through() i32 {
+  count: i32 = 0
+  lost := parse.value<i32>("4") catch { // error: a catch block on a call with a value must end with `break value`
+    count += 1
+  }
+  return lost + count
+}
+
+fn in_defer() i32 {
+  deferred := parse.value<i32>("5") catch {
+    defer {
+      _ = parse.value<i32>("6") catch {
+        break 0 // error: deferred block cannot contain control transfer
+      }
+    }
+    break 1
+  }
+  return deferred
+}
+
+fn main() {
+  outside()
+  _ = wrong_type("1")
+  not_a_label()
+  void_call()
+  label_break()
+  ambiguous()
+  _ = falls_through()
+  _ = in_defer()
+}

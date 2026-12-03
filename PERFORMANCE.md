@@ -1,5 +1,44 @@
 # Performance qualification
 
+## Loop-invariant loads and probe-loop index checks — 2026-12-03
+
+A newcomer's generic open-addressing hash map (`for { slot := &m.slots[i]
+... i = (i + 1) & m.mask }`) reloaded `m.slots` and `m.mask` through the
+pointer parameter on every probe. Now:
+
+- In a loop that writes no memory (no store, call, copy, asm or volatile
+  access), a load whose address comes from outside the loop moves to the
+  block entering it when that adds no memory access: that block already
+  reads the same place after its last write, or the load runs on every
+  entry before anything that can fail (`ssa_hoist_loads`). Load reuse
+  (`ssa_reuse_loads`) also carries a block's reads into a later block
+  whose only predecessor it is, and into a loop header whose loop writes
+  nothing, so the prover sees one `m.slots.len` inside and outside the
+  loop.
+- `x % xs.len <u xs.len` once the remainder ran (`ssa_reduced_by_cap`), also
+  for a probe phi `(i + 1) % xs.len`. `& (xs.len - 1)` probes already became
+  one `len != 0` check; it now leaves the loop when the header falls
+  straight into the block that has it.
+- `& m.mask` keeps its check: nothing relates a separate field to the
+  length, so removing it would need loop versioning. With the loads hoisted
+  it is a register compare and measured at no cost (below).
+
+Hash map, x86-64, each program pinned to one CPU, interleaved, median of 11
+(1M) and 7 (10M) runs, total wall ms (insert / hit / miss):
+
+| keys | gcc -O2 | Dyn before | Dyn after | after, `& (len - 1)` (no check) |
+| --- | ---: | ---: | ---: | ---: |
+| 1M | 71.2 (31/13/23) | 76.2 (31/14/26) | 75.1 (31/14/26) | 74.7 |
+| 10M | 1325 (511/245/556) | 1546 (574/270/690) | 1451 (544/261/629) | 1448 |
+
+What remains at 10M is not the probe loop: the miss phase calls
+`next_rand` and `key_hash` instead of inlining them (`map_get(&m,
+next_rand(&rng))`; with the argument in a local, `next_rand` inlines and
+`map_get` does not), and inserts zero each grown table, where `calloc` gets
+zero pages for free. Release kernels (`tests/kernels`, O3, median of 5)
+moved by -1.1% to +1.3%, within noise; DNA's release compile was 146.8 ms
+before and 147.2 ms after (median of 9).
+
 ## Memory of Dyn programs and of the compiler — 2026-11-30
 
 Peak RSS is `ru_maxrss` from `wait4` with a small C parent (a forked Python

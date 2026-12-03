@@ -1,0 +1,57 @@
+// Literals and constant arithmetic of literals take a distinct number type
+// wherever they go into one, as they take any number type (rules.md rule 8).
+use "std/console"
+
+distinct type Cents = i64
+distinct type Meters = f64
+distinct type Small = u8
+distinct type Mask = u32
+const Ten := 10
+
+struct Account {
+  balance: Cents,
+  limit: Cents = 500,
+}
+
+fn bump(c: Cents) Cents {
+  if c == 0 { return 1 }
+  return c + 1
+}
+
+fn label(c: Cents) []const u8 {
+  case c {
+    0 => {
+      return "zero"
+    }
+    1..=9 => {
+      return "small"
+    }
+    _ => {
+      return "big"
+    }
+  }
+}
+
+fn main() {
+  a: Cents = 0
+  a = 100 * 2
+  a += 5
+  b := bump(a)
+  c: Cents = Ten
+  d: Cents = -3
+  e: Cents = 'A'
+  big: Cents = 5000000000
+  cast := #cast(Cents, 5000000000)
+  m: Meters = 1.5
+  whole: Meters = 2
+  s: Small = 255
+  flags: Mask = 0x10 | 0x01
+  flags = flags & ~0x01
+  account := Account{balance: 42}
+  if b > 100 && account.balance != 0 && 0 < d + 4 {
+    console.println("{} {} {} {} {} {}", #cast(i64, a), #cast(i64, b), #cast(i64, c), #cast(i64, d), #cast(i64, e), #cast(i64, account.limit))
+  }
+  console.println("{} {} {} {}", #cast(i64, big), #cast(i64, cast), #cast(i64, bump(0)), #cast(u32, flags))
+  console.println("{} {} {}", #cast(f64, m + 0.5), #cast(f64, whole), #cast(u8, s))
+  console.println("{} {} {}", label(0), label(5), label(b))
+}

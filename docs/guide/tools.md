@@ -13,13 +13,19 @@
 | `dyn test DIR` | Run every `test_` function, `*_test.dyn` files included; see [tests, benchmarks and fuzzing](#tests-benchmarks-and-fuzzing) |
 | `dyn bench DIR` | Time every `bench_` function in a release build |
 | `dyn fuzz DIR` | Call every `fuzz_` function with generated inputs |
-| `dyn fmt DIR` | Format every file in the module: one statement per line, `} else {` on one line, two-space indentation, a space after commas, one on each side of a binary operator, assignment and `:=`, one after a declared name's colon (`name: type`, `field: value`), and a guard (`if` whose block is one return, break or continue, no else) on one line when it fits in 100 columns; `--check` only reports |
+| `dyn fmt DIR` | Format every file in the module: one statement per line, `} else {` on one line, two-space indentation, a space after commas, one on each side of a binary operator, assignment and `:=`, one after a declared name's colon (`name: type`, `field: value`), a space before a block's or declaration's `{` (`fn main() {`, `struct P { x: i32 }`) and inside a struct literal's braces (`P{ x: 1 }`), no parentheses around a whole `if` or `for` condition (`if x > 2 {`) unless it holds a `catch` or a struct literal, and a guard (`if` whose block is one return, break or continue, no else) on one line when it fits in 100 columns; `--check` only reports, `--diff` prints a unified diff with three lines of context |
 | `dyn docs DIR` | Print public declarations and their contracts; `--json` for tools |
 | `dyn guide` | Print the guide built into this compiler: `--brief` for one page, or a topic such as `rules` |
 | `dyn query DIR` | Export a semantic program index as JSON |
 | `dyn lsp` | Run the language server on stdio |
 | `dyn cache` | Inspect or clean the shared compilation cache |
 | `dyn get` | Fetch the dependencies `dyn.dcf` names into `deps/`, pinned in `dyn.lock`; see [packages](packages.md) |
+
+`dyn build DIR` names the executable after the directory and writes it in the current
+directory: `dyn build .` inside `hello/` writes `./hello`. Run from the directory that holds
+`hello/`, that name is the module directory itself, so `dyn build hello` writes `hello/hello`
+(`hello\hello.exe` for Windows) instead; the `built` line names the file. `--output PATH`
+chooses another name.
 
 `check`, `build`, `run` and `fmt` also take a single file: `dyn run hello.dyn` builds a
 module of that one file, which needs `fn main()` like a `main.dyn`. `dyn build hello.dyn`
@@ -33,12 +39,12 @@ executable, and run it by name:
 ```text
 $ cat count.dyn
 #!/usr/bin/env dyn
-use "core/io"
+use "std/console"
 use process "std/process"
 
 fn main() {
   program := process.start()
-  io.println("{} arguments", program.args.len - 1)
+  console.println("{} arguments", program.args.len - 1)
 }
 $ chmod +x count.dyn
 $ ./count.dyn a b
@@ -69,22 +75,53 @@ before. A one-file hello world: 0.3 ms kept, 15 ms on the first run.
 `--diagnostics json` for machine-readable errors, `--timings`, `--no-cache`
 and `--link PATH` to add a native object or library.
 
+## The cache
+
+Builds keep their work in one per-user cache directory: `DYN_CACHE_DIR` when set, else
+`$XDG_CACHE_HOME/dyn`, else `~/.cache/dyn` (`%LOCALAPPDATA%\dyn` on Windows). It holds
+native objects, the programs `dyn run` keeps, fetched packages, and one small stamp per
+executable `dyn build` wrote, named by the executable's absolute path. When the stamp's
+build key and the executable's contents still match, `dyn build` prints `cached PATH` and
+writes nothing; nothing is left beside the output. `--no-cache` neither reads nor writes
+the cache, `dyn cache stats` shows its size and `dyn cache clean` empties it.
+
 ## Tests, benchmarks and fuzzing
 
 `dyn test`, `dyn bench` and `dyn fuzz` find functions by name in the module
-and its `*_test.dyn` files, build one program that calls them in file order,
-and run it. `--filter TEXT` keeps the functions whose names contain `TEXT`.
+and its `*_test.dyn` files and build one program that can call each of them.
+They run that program once per function, in file order, with the environment
+variable `DYN_HARNESS_INDEX` naming the function, so a panic ends only its own
+function and the rest still run. `--filter TEXT` keeps the functions
+whose names contain `TEXT`.
 
 - `fn test_NAME()` passes when it returns and `fn test_NAME() !E` passes
-  unless it fails. A panic ends the run, so the tests after it do not run.
-  The last line is `test result: ok. N passed; 0 failed`, and the command
-  fails when any test failed.
+  unless it fails. After a test's own output comes `PASS test_NAME` or
+  `FAIL test_NAME`; a failure the test returned prints `error: VALUE` first.
+  The run ends with the failing names and
+  `test result: FAILED. N passed; M failed` (or `test result: ok. ...`), and
+  the command fails when any test failed.
+- `testing.expect_equal(actual, expected, message)` from `std/testing` panics
+  with the message and both values, as `console.println` prints them. The
+  stack trace of a debug build (the default) starts in `std/testing`; the
+  next line is the call in the test:
+
+  ```text
+  2 + 2 is not 5
+    expected: 5
+    actual:   4
+  stack trace:
+    at std.testing.not_equal (.../std/testing/testing.dyn:37)
+    at std.testing.expect_equal.i32 (.../std/testing/testing.dyn:24)
+    at test_add_wrong (math/math_test.dyn:7)
+  FAIL test_add_wrong
+  ```
 - `fn bench_NAME()` runs in a release build: ten calls to warm up, then
   eleven timed samples of `--iterations` calls (1000 by default). It prints
   the median and the slowest sample in nanoseconds per call.
 - `fn fuzz_NAME(input: []const u8)` gets `--iterations` inputs (1000 by
   default): empty, `[0]`, `[255]`, then up to 63 pseudo-random bytes from a
-  fixed seed, so a run repeats exactly. A panic is the failure.
+  fixed seed, so a run repeats exactly. A panic is the failure, and the
+  command prints `FUZZ fuzz_NAME: FAILED` and fails.
 
 A function with one of these prefixes but another shape (parameters a test
 does not take, a result, type parameters) is not run, and the command warns
@@ -104,8 +141,11 @@ main.dyn:5:12: error: 'mem.push_bytes_uninit' was removed: use mem.push_bytes(ar
 
 A `fix:` keeps the program's meaning: a renamed std function, `for *const`
 written as `for *`, or syntax from another language spelled the Dyn way
-(`let x = 1` to `x := 1`, `while` to `for`, `x++` to `x += 1`, an array
-passed where a slice goes to `values[..]`). `dyn fix` applies these. A
+(`let x = 1` to `x := 1`, `while` to `for`, `x++` to `x += 1`, `x as u8`
+to `#cast(u8, x)`, `elif` to `else if`, `func` or `def` to `fn`,
+`const n = 1` to `const n := 1`, `and`, `or` and `not` to `&&`, `||` and
+`!`, `for i := 0; i < n; i++ {` to `for i in 0..n {`, an array passed where a
+slice goes to `values[..]`). `dyn fix` applies these. A
 `suggestion:` is a guess, such as the closest name to a misspelled one, and
 only a person or agent should apply it.
 
@@ -176,11 +216,20 @@ Casts that set a type stay: `wide := #cast(u64, n)`, an operand beside a
 literal (`#cast(u64, n) * 2`), and casts on both operands. A cast is reported
 only when every target agrees, so `#cast(i32, descriptor)` stays when
 `socket.Descriptor` is `isize` on Windows.
+It checks print templates the way Go vet checks printf: a call to a template
+function (one that hands its template to `fmt.template_piece`, or passes its
+template and values on to one, such as `console.println`, `strings.format` or a
+wrapper of your own) with a literal template whose specs, braces or value count
+are wrong; see [format templates](language.md#format-templates).
 It also checks failure handling by shape:
 - A struct local declared without a value and only ever passed by pointer is
   never read, so what the calls record in it is lost. An example is a state
   struct with a `failed` field that nothing checks. Write `_ = state` to drop
-  it on purpose.
+  it on purpose. A local passed to several calls, or to one call in a loop,
+  is not reported: each call reads what the one before recorded.
+- `catch err { }`: an empty block that binds the error drops it without
+  saying so. Write `catch {}` to ignore the failure on purpose (vet's fix), or
+  handle `err`.
 - A result tested for being empty (`text.len == 0`) before the state its
   call filled in is read. An empty result can be a success, such as an empty
   file; test the state's own flag.

@@ -1,0 +1,10 @@
+// #assert checks at compile time; a condition known only at run time names
+// the run-time checks instead.
+fn add(a: i32, b: i32) i32 {
+  return a + b
+}
+
+fn main() {
+  total := add(2, 2)
+  #assert(total == 4) // error: #assert condition must be a compile-time constant // note: for a check at run time, call testing.expect(condition, message) from std/testing in a test, or panic.assert(condition, message) from core/panic
+}

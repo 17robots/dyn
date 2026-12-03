@@ -48,7 +48,7 @@ pub fn seal(arena: *mem.Arena, kind: Cipher, plaintext: []const u8, additional: 
     mem.arena_rewind(arena, mark)
     fail
   }
-  return Sealed{ciphertext: ciphertext, tag: tag}
+  return Sealed{ ciphertext: ciphertext, tag: tag }
 }
 
 // Produces arena-owned authenticated plaintext of ciphertext length. Same

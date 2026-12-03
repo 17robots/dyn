@@ -1,12 +1,14 @@
-// Templates are ordinary arguments: the compiler checks nothing in them
-// (dyn vet does), and a mismatch prints {?} or {+value} at run time.
+// Templates are ordinary arguments: dyn check accepts every one, dyn vet
+// reports a literal template that does not match its values
+// (tests/vet-templates.py), and at run time a mismatch prints a marker such
+// as {!missing} or {!extra: 2}.
 use "std/console"
 
 fn main() {
   console.println("{} and {}", 1)
   console.println("{}", 1, 2)
-  console.println("{:x}", 255)
-  console.println("{{}} {}", 3)
+  console.println("[{:<x10}] {:.2}", 1, "text")
+  console.println("a { b")
   text := "{}"
   console.println(text, 1, 2)
 }

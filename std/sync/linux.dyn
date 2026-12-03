@@ -13,7 +13,7 @@ fn native_wake(address: *atomic.AtomicU32, all: bool) {
 const UnfairLock: bool = false
 
 fn native_wait_timeout(address: *atomic.AtomicU32, expected: u32, duration: i64) isize {
-  request := time.Instant{seconds: duration / time.Second, nanoseconds: duration % time.Second}
+  request := time.Instant{ seconds: duration / time.Second, nanoseconds: duration % time.Second }
   code := sys.syscall6(sys.Futex, address, 0, expected, &request, 0, 0)
   if code == -110 { return 1 }
   if code == -11 { return 0 }

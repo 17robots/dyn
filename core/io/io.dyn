@@ -96,76 +96,117 @@ pub fn write(writer: Writer, source: []const u8) !IoErr {
   }
 }
 
-// Text and IoErr print here; every other value prints through
-// fmt.write_value. A value with no text form prints as a marker rather than
-// ending the line.
-fn print_value(writer: Writer, value: any) !IoErr {
+// The text io prints for value in place of fmt's form: text as it is, and
+// an IoErr, also inside an error union, as text(err).
+fn own_text(value: any, shown: *[]const u8) bool {
   case value {
-    []u8(item) => { try write(writer, item) }
-    []const u8(item) => { try write(writer, item) }
-    IoErr(item) => { try write(writer, text(item)) }
-    _ => {
-      // Numbers fit 64 bytes; a struct may need the larger buffer.
-      small: [64]u8
-      rendered := fmt.buffer(small[..])
-      fmt.write_value(&rendered, value)
-      if rendered.broken {
-        large: [1024]u8
-        rendered = fmt.buffer(large[..])
-        fmt.write_value(&rendered, value)
-      }
-      // Nothing written means the value has no text form.
-      if rendered.broken || rendered.length == 0 {
-        try write(writer, "{?}")
-      } else {
-        try write(writer, rendered.data[..rendered.length])
-      }
+    []u8(item) => {
+      shown.* = item
+      return true
     }
+    []const u8(item) => {
+      shown.* = item
+      return true
+    }
+    IoErr(item) => {
+      shown.* = text(item)
+      return true
+    }
+    _ => {}
+  }
+  member: any
+  if !fmt.union_member(value, &member) { return false }
+  case member {
+    IoErr(item) => {
+      shown.* = text(item)
+      return true
+    }
+    _ => { return false }
   }
 }
 
-// print_arguments is the non-variadic entry point used by forwarding wrappers.
-// The format language is intentionally small: {} inserts a value, {x} an
-// integer in lowercase hexadecimal (no prefix: write "0x{x}"); {{ and }}
-// write literal braces. dyn vet checks a literal template's {} count. A
-// template made at run time that does not match its arguments still prints:
-// a {} with no argument prints {?}, a lone brace prints as itself, and each
-// extra argument prints at the end as {+value}. The call then fails with
-// InvalidInput after everything is written.
+fn write_spaces(writer: Writer, count: usize) !IoErr {
+  spaces := "                                "
+  left := count
+  for left > 0 {
+    step := left
+    if step > spaces.len { step = spaces.len }
+    try write(writer, spaces[..step])
+    left -= step
+  }
+}
+
+// Text and IoErr print here, padded as piece says; every other value
+// prints through fmt.write_piece. A value piece cannot show prints fmt's
+// marker, such as {!no text: *Node}, rather than ending the line; false then.
+fn print_value(writer: Writer, piece: fmt.Piece, value: any) bool!IoErr {
+  shown: []const u8 = ""
+  if piece.kind == .Hole && !piece.has_precision && own_text(value, &shown) {
+    pad: usize = 0
+    if piece.width > shown.len { pad = piece.width - shown.len }
+    if piece.align == .Right { try write_spaces(writer, pad) }
+    try write(writer, shown)
+    if piece.align != .Right { try write_spaces(writer, pad) }
+    return true
+  }
+  // Numbers fit 64 bytes; a struct may need the larger buffer.
+  small: [64]u8
+  rendered := fmt.buffer(small[..])
+  shown_as_asked := fmt.write_piece(&rendered, piece, value)
+  if rendered.broken {
+    large: [1024]u8
+    rendered = fmt.buffer(large[..])
+    shown_as_asked = fmt.write_piece(&rendered, piece, value)
+  }
+  if rendered.broken {
+    try write(writer, "{!too long}")
+    return false
+  }
+  try write(writer, fmt.bytes(&rendered))
+  return shown_as_asked
+}
+
+// print_arguments is the non-variadic entry point used by forwarding
+// wrappers. The format language is small: {} inserts a value, {x} an integer
+// in lowercase hexadecimal (no prefix: write "0x{x}"), {:N} pads it to N
+// columns; fmt.template_piece lists every spec. {{ and }} write literal
+// braces. dyn vet checks a literal template against its values. A template
+// that does not match its arguments still prints, with fmt.print's markers
+// where they disagree: {!missing} for a hole with no value, {!extra: 42} at
+// the end for each extra value, {!bad spec ':<x10': 3.5} for a spec fmt does
+// not know, {!spec '.2' on text: hi} for a spec the value cannot take; a
+// lone brace prints as itself. The call then fails with InvalidInput after
+// everything is written. A value with no text form prints {!no text: *Node}
+// and is no mismatch.
 pub fn print_arguments(writer: Writer, template: []const u8, arguments: []const any) !IoErr {
   argument_index: usize = 0
   mismatch := false
   at: usize = 0
+  plain := fmt.Piece{ kind: .Hole }
   for at < template.len {
     piece := fmt.template_piece(template, at)
     at = piece.end
-    if piece.kind != .Hole && piece.kind != .Hex {
+    if piece.kind == .Text || piece.kind == .Stray {
       mismatch = mismatch || piece.kind == .Stray
       try write(writer, piece.text)
     } else if argument_index < arguments.len {
-      if piece.kind == .Hole && piece.width == 0 && !piece.has_precision {
-        try print_value(writer, arguments[argument_index])
-      } else {
-        small: [128]u8
-        rendered := fmt.buffer(small[..])
-        fmt.write_formatted(&rendered, piece, arguments[argument_index])
-        if rendered.broken {
-          mismatch = true
-          try write(writer, "{?}")
-        } else {
-          try write(writer, rendered.data[..rendered.length])
-        }
-      }
+      shown := try print_value(writer, piece, arguments[argument_index])
+      // A plain {} of a value with no text form is no mismatch.
+      plain_hole := piece.kind == .Hole && piece.width == 0 && !piece.has_precision
+      mismatch = mismatch || (!shown && !plain_hole)
       argument_index += 1
     } else {
       mismatch = true
-      try write(writer, "{?}")
+      marker: [48]u8
+      missing := fmt.buffer(marker[..])
+      fmt.write_missing(&missing, piece)
+      try write(writer, fmt.bytes(&missing))
     }
   }
   for argument_index < arguments.len {
     mismatch = true
-    try write(writer, " {+")
-    try print_value(writer, arguments[argument_index])
+    try write(writer, " {!extra: ")
+    _ = try print_value(writer, plain, arguments[argument_index])
     try write(writer, "}")
     argument_index += 1
   }

@@ -1,5 +1,10 @@
 # Dyn documentation
 
+**New to Dyn? Start with [Dyn in brief](guide/brief.md).** It is one page: the
+work loop, a whole program, the shape of the language, failures, memory, where
+things are in the standard library, and a "not X, write Y" table for habits
+from Go, Rust, Zig and C.
+
 Learn by building: [the examples](../examples/README.md) are nine small, tested programs, from
 the Game of Life to a multi-threaded prime counter, each adding a few ideas to the last.
 [The tour](../examples/tour/main.dyn) is a single program that runs, for the whole
@@ -16,8 +21,10 @@ web service and a kernel. All of it is published as one site,
 
 ## Writing Dyn
 
+- [Dyn in brief](guide/brief.md): the start page, everything a newcomer needs on one page
 - [Idiomatic Dyn](guide/idiomatic-dyn.md): how to write clear, correct Dyn
 - [Language reference](guide/language.md): the exact rules
+- [Rules](guide/rules.md): every language rule in one list
 - [Style](guide/style.md): layout and naming
 - [Memory and ownership](guide/memory.md): arenas, lifetimes and failure policy
 - [Memory patterns](guide/memory-patterns.md): tested example programs
@@ -45,6 +52,7 @@ web service and a kernel. All of it is published as one site,
 
 ## Compiler internals
 
+- [Toolchain, SDK contracts and qualification](internals/toolchain-and-sdk.md)
 - [Compiler architecture](internals/compiler.md)
 - [Shared frontend](internals/frontend.md): analysis used by the compiler and the language server
 - [Settled decisions](internals/decisions.md)

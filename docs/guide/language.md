@@ -34,10 +34,10 @@ failure or compiler crash.
 `use "std/terminal"` binds `terminal`; `use raw_io "core/io"` binds `raw_io`. Each `use` imports
 one module, on its own line. An alias always comes before its path; `as` is invalid. Relative
 imports use `./` or `../` but cannot escape project root. Other paths resolve from project
-root; `std/` and `vendor/` resolve only inside the SDK. Third-party libraries
+root; `core/`, `heap/`, `std/` and `vendor/` resolve only inside the SDK. Third-party libraries
 are copied into the project (see [style](style.md#third-party-code)) and must use
 relative paths for their own modules. `DYN_SDK` may name an SDK root containing
-`std/` and `vendor/` collections, which is useful for SDK development and alternate installations.
+the `core/`, `heap/`, `std/` and `vendor/` layers, which is useful for SDK development and alternate installations.
 Import paths are canonicalized. Declarations across
 same module see each other regardless of file/source order. `pub` controls imported access.
 Imported functions and types must currently be module-qualified; imports never inject names into
@@ -120,10 +120,14 @@ fn first<T>(items: []T) T {
 ```
 
 A call infers the type arguments from its arguments when every type parameter appears in a
-parameter's type: `max(x, y)`, `sort.sort(values)`. Arguments must agree exactly, with no implicit
-widening; a number literal or `nil` takes the type the other arguments give, so
-`thread.spawn(arena, stack, worker, nil)` infers `C` from `worker`. `max(x, y)` with `x: i32` and
-`y: i64` is an error (`T is both i32 and i64`); cast one argument. When a type parameter appears
+parameter's type: `max(x, y)`, `sort.sort(values)`. When the arguments give a type parameter
+different types, it becomes the one the others convert to without loss: `max(x, y)` with `x: i32`
+and `y: i64` is the `i64` instance, and an `i32` beside an `f64` gives `f64`. Types with no lossless
+meeting are an error naming both, as `max(a, b)` with `a: i64` and `b: u64` reports
+``T is i64 from `a`, but this argument makes it u64``; cast one argument. A type parameter an earlier
+parameter fixes exactly, as `items: *Array<T>` does, or one written explicitly, does not widen. A
+number literal or `nil` takes the type the other arguments give, so
+`thread.spawn(arena, stack, worker, nil)` infers `C` from `worker`. When a type parameter appears
 only in the result or the body, the call writes the arguments: `mem.push<Node>(arena)`,
 `size<u8>()`. Explicit arguments are always allowed, as in `max<i64>(1, 2)`.
 
@@ -226,9 +230,17 @@ Module-level mutable globals may be declared `thread_local name: T = init` for p
 
 `type` creates module-level transparent aliases; aliases may be forward-referenced and
 alias cycles fail. There are no local aliases; declare them at module scope.
-`distinct type Name = T` creates a nominal numeric type with `T`'s representation. Values cross
-the distinct boundary only through explicit `#cast`; same-type arithmetic preserves the distinct
-type. Structs/enums remain nominal.
+`distinct type Name = T` creates a nominal numeric type with `T`'s representation. A literal
+takes a distinct type as it takes any number type, when `T` can hold it: `price: Cents = 0`,
+`price == 0`, `price + 1`, `charge(250)`, `return 0` and `case price { 0 => ... }` need no cast.
+Constant expressions of literals (`100 * 2`) and constants declared without a type
+(`const Fee := 25`) adapt the same way. Every other value crosses the distinct boundary only
+through explicit `#cast`, so a plain `i64` never becomes `Cents` by accident; same-type arithmetic
+preserves the distinct type. Structs/enums remain nominal.
+
+Neighbouring fields of one type may share it: `struct Vec3 { x, y, z: f32 }` declares three `f32`
+fields, in that order, and a default written after the shared type, `lo, hi: i32 = 5`, applies to
+each of them.
 
 A struct field may declare a default: `struct Player { health: i32 = 100, armor: i32 }`. Defaults
 are compile-time values. Every fresh value of the struct takes them: a literal's omitted fields
@@ -241,7 +253,10 @@ memory; for a fixed-size `T` it compiles to stores in place. Zeroed bulk memory 
 a loop when its elements need defaults.
 
 Implicit numeric conversion is allowed only when destination represents every source-type
-value exactly. Constants adapt when their specific value fits, and a literal that does not fit
+value exactly. That includes integers into floats whose significand holds every value: integers
+of up to 32 bits (`u8` through `u32`, `i8` through `i32`) convert to `f64`, up to 16 bits to
+`f32`, and up to 8 bits to `f16`; `i64`, `u64`, `isize` and `usize` need `#cast` to become a
+float. Constants adapt when their specific value fits, and a literal that does not fit
 its context is a compile error, checked again for each type a generic function is called with.
 An integer literal in a float context is that float when it is exact (up to 2^24 for `f32`,
 2^53 for `f64`), so `x * 2` works for any numeric `T`. Integer overflow
@@ -260,7 +275,7 @@ evaluates its target once, so `a[i()] += f()` calls `i()` once. Struct literal f
 written order, not declaration order.
 
 `if` and condition-form `for` require `bool`. Bare `for {}` is an infinite loop. `break` and
-`continue` require an enclosing loop. Block locals are inaccessible after block exit. `for value in
+`continue` require an enclosing loop; `break value` belongs to catch blocks (see [errors](#errors)). Block locals are inaccessible after block exit. `for value in
 collection` accepts arrays and slices, evaluates the collection once, and copies each element into
 the loop-local binding. `for *value` binds a pointer to each source element. The pointer is `*const` when the collection is
 a const slice, so writing through it is an error there; arrays must be assignable.
@@ -295,16 +310,22 @@ have stable element stride and distinct elements have distinct addresses.
 An `if`, `for` or `case` header cannot hold a bare struct literal, since its `{` would read as the
 body: write `if p == (Point{ x: 1 }) { ... }`.
 
-`nocopy struct File { ... }` makes a type that owns something, such as a handle or an arena, and
-must not be duplicated. Copying a value of it is a compile error: binding it to a new name,
-passing it by value, assigning it, or reading it through a pointer with `p.*`. The rule carries
-over to every struct, array or enum that contains one. Pass `&file` to borrow it. `#take(&file)`
-moves the value out and leaves `file` fresh, as a declaration without an initializer would, so the
-old name can no longer close the same handle. A function may still return a `nocopy` value it made.
-`mem.Arena`, `heap.Heap` (`heap/mem/heap`), `sync.Channel<T>`, `thread.Scope` and `fiber.Fiber` are `nocopy`.
+`nocopy struct Session { ... }` makes a type whose value owns state that must exist exactly once,
+such as an arena header, a channel's queue or a fiber's stack. Copying a value of it is a compile
+error: binding it to a new name, passing it by value, assigning it, or reading it through a pointer
+with `p.*`. The rule carries over to every struct, array or enum that contains one. Pass `&session`
+to borrow it. `#take(&session)` moves the value out and leaves `session` fresh, as a declaration
+without an initializer would, so the old name no longer owns it. A function may still return a
+`nocopy` value it made. `mem.Arena`, `heap.Heap` (`heap/mem/heap`), `pool.Pool<T>`
+(`heap/container/pool`), `sync.Channel<T>`, `thread.Scope` and `fiber.Fiber` are `nocopy`.
+Handles to outside resources, such as `fs.File` or `net.Connection`, are plain values instead: a
+copy names the same descriptor, and the program decides which variable closes it (see
+[handles](memory.md#handles)).
 
-Functions may accept and return primitive or struct values. Arguments evaluate left-to-right and
-must match declared parameter count/types, subject to normal lossless conversions. Non-void
+Functions may accept and return primitive or struct values. Neighbouring parameters of one type
+may share it: `fn elapsed(start, end: Instant) i64` declares `start: Instant, end: Instant`.
+Arguments evaluate left-to-right and must match declared parameter count/types, subject to normal
+lossless conversions. Non-void
 functions must return on every reachable exit. A `for` with no condition and no `break` is not
 an exit, so a function may end with one; code after it is allowed but never runs. Calling a non-void function as a statement is an
 error; use `_ = call()` to discard its result. Forward calls and direct recursion are supported.
@@ -315,14 +336,14 @@ tags to match external numbers: `enum(i32) Errno { Ok = 0, NoEnt = 2, Intr = 4, 
 where an unset tag is the previous one plus one (`Io` is 5). Set tags are constant integers, must
 increase, and the first must be 0, so zeroed storage (`x: Color`, omitted struct fields,
 `mem.push`) always holds the first variant; make that variant mean empty, `Null` or `Ok`. Enums
-with payloads keep automatic tags. `enums.from_int(Errno, n)` turns an external number into the
+with payloads keep automatic tags. `enums.from_int<Errno>(n)` turns an external number into the
 variant with that tag, or the first variant when none has it; dense enums check a range and enums
 with set tags search their variants. Variants are written `Enum.Variant`. Where exactly one enum type is expected, in an assignment,
 a return, a struct literal field, an argument, a comparison with an enum value, `fail` or a
 `case` arm, `.Variant` is enough:
 `c: Color = .Green`, `fail .NotFound`. On a union `A | B` the enum is always written. Enums support
 equality and copy by value. `#cast(u8, op)` gives the tag. An integer
-becomes an enum only through `enums.from_int(Op, byte)`, which gives the first variant for a tag
+becomes an enum only through `enums.from_int<Op>(byte)`, which gives the first variant for a tag
 that names none; `#cast(Op, byte)` is an error. An exhaustive `case` that meets a tag matching no
 variant panics with `enum.tag.ok`. Enums without payloads have the size and alignment of the
 backing integer.
@@ -341,8 +362,9 @@ everywhere the enum is named: `Slot<i32>.Full(7)` builds one, and a `case` arm r
 a shorter name, and `IntSlot.Full(7)` works. A generic function infers `T` from a parameter such
 as `slot: Slot<T>`.
 
-Bit masks use distinct unsigned integer types, not special flag-enum syntax. Values explicitly
-cast into the mask type; ordinary integer `|`, `&`, `^`, and `~` then preserve its nominal type.
+Bit masks use distinct unsigned integer types, not special flag-enum syntax. A literal takes the
+mask type (`flags: Mask = 0x10 | 0x01`); other values cast into it explicitly. Ordinary integer
+`|`, `&`, `^`, and `~` then preserve its nominal type.
 Enums remain single-choice values.
 
 Pointers are thin and zero-initialize to `nil`. `&value` requires assignable storage; `pointer.*`
@@ -376,7 +398,7 @@ Pointers are thin. Dereference checks nil and alignment, but not lifetime or all
 bounds. Thin pointers cannot be indexed or sliced with `[..]`. `#slice(pointer, count)` makes a slice
 from a pointer and a length the compiler cannot verify, so a wrong count reads out of bounds. Slices are `{data, len}` descriptors and are
 never comparable. Fixed arrays copy by value; omitted literal elements zero-fill, including typed
-`[]`. Array/slice indexing is bounds-checked. Indexes and slice bounds accept any integer type no wider than `usize`, as in C; a negative signed value fails the bounds check like any other out-of-range index. Use `#cast` for wider types, such as `i64` on 32-bit targets. Exclusive ranges support `[..]`, `[..end]`,
+`[]`. Array/slice indexing is bounds-checked. Indexes and slice bounds accept an integer type that converts to `usize` on every target: one of at most 32 bits, signed or not, or `usize` or `isize`. A negative signed value fails the bounds check like any other out-of-range index. A 64-bit index may not fit `usize` on a 32-bit target, so `i64` and `u64` need `#cast(usize, i)` on every target; the compiler offers that fix. Exclusive ranges support `[..]`, `[..end]`,
 `[start..]`, and `[start..end]`, checking `start <= end <= len`. `xs.len` is the length of an array
 or slice, a `usize`. Slices are not comparable with `==`; `slice.equal<T>(a, b)` from `core/slice` and
 `bytes.equal` compare contents.
@@ -495,8 +517,24 @@ the error and one flag.
 - `call() catch fallback` gives a value of the result type instead of failing; the fallback is
   evaluated only on failure. `call() catch {}` ignores the failure of a call that returns nothing.
 - `call() catch err { ... }` handles the failure with `err` bound to the error. On a call that
-  returns a value, the block must leave the enclosing code: `return`, `fail`, `break`, `continue`
-  or `#panic`. To make a value from a failure, return it from a small function.
+  returns a value, the block must not fall off its end: it leaves with `break value`, or leaves
+  the enclosing code with `return`, `fail`, `break`, `continue` or `#panic`. `break value` ends
+  the block, and the value becomes the result of the catch, so a program can report a failure
+  and go on with a default:
+
+  ```dyn
+  n := parse.value<i32>(text) catch {
+    console.eprintln("bad number {}, counting it as 0", text)
+    break 0
+  }
+  ```
+
+  The value must fit the call's result type, as a `catch fallback` must. `break value` ends the
+  innermost catch block on a call with a value, also from inside a loop in that block (a catch
+  block on a call with no value is passed over); a bare `break` still leaves the innermost loop.
+  `break name` is a label break when an enclosing loop has that label and otherwise gives the
+  value `name`; when `name` is both a label and a value in the block, it is an error. Defers in the
+  block run as it ends. Outside such a block, `break value` is an error.
 - `case err` matches the error: variants such as `.NotFound`, payloads such as `.Invalid(at)`,
   and on a union whole constituents, `io.IoErr(read) =>`, or single variants, `StoreErr.BadLine(n) =>`.
 - `errdefer statement` runs when the function fails after it, and not when it returns normally.
@@ -533,8 +571,10 @@ the operands of a binary operator: when one operand's type widens to the other's
 the operator works in the wider type, so `count_u32 * size_u64` is a `u64` and `index_u32 < limit_i64`
 compares as `i64`. Arithmetic is target-typed: where the value goes into a wider number type (a
 typed variable, an assignment, a field, an argument or a result), the operators compute in that
-type, so `total: u64 = a_u32 * b_u32` multiplies in `u64` and cannot wrap at 32 bits. Integers
-widen only to integers and floats only to floats; `#cast` and `:=` give no target, so
+type, so `total: u64 = a_u32 * b_u32` multiplies in `u64` and cannot wrap at 32 bits. The
+target type reaches an operator only from integer to wider integer and from float to wider float:
+`x: f64 = a_i32 * b_i32` multiplies in `i32` and then converts the product. `#cast` and `:=` give
+no target, so
 `n := a_u32 * b_u32` is a `u32`. Write the narrow type explicitly where wrapping is meant, as in
 `hashed: u32 = value * 2654435761`. `x += y` widens `y` to `x`'s type the same way. Shifts keep
 their rule: the result has the left operand's type, or the target's when that is wider.
@@ -585,17 +625,62 @@ Comparisons do not chain: `0 <= i < n` is an error, written `0 <= i && i < n`. W
 
 ## Format templates
 
-Formatting is ordinary library code: `io.println`, `io.print_to`, `strings.format` and
-`fmt.print` take a template and `...any` values. `{}` inserts the next value and `{{` and `}}`
-write a brace. A missing value prints `{?}`, an extra one prints at the end as `{+value}`, and a
-value with no text form prints `{?}`. The compiler treats these functions like any other.
-`dyn vet`, like Go's vet, checks calls that pass a literal with braces right before the values:
-a lone brace or a `{}` count that differs from the number of values is reported.
+Formatting is ordinary library code: `console.println`, `io.print_to`, `strings.format` and
+`fmt.print` take a template and `...any` values. Each hole takes the next value; `{{` and `}}`
+write a brace.
 
-A struct or plain enum value prints its contents, read at run time through its `TypeInfo`:
-`io.println("{}", unit)` prints `Unit{name: ada, at: Vec2{x: 1.5, y: 2}, op: Sub}`. Any
-expression works, such as `spot()` or `points[i]`, and each is evaluated once like any other
-argument. An enum with a payload has no text form.
+| Spec | Meaning |
+| --- | --- |
+| `{}` | the value's text form |
+| `{x}` `{X}` | an integer in lower- or uppercase hexadecimal, no prefix (`0x{x}`) |
+| `{:N}` | at least `N` columns: numbers on the right, anything else on the left |
+| `{:<N}` `{:>N}` | at least `N` columns, on the left or on the right |
+| `{:0N}` | a number padded with zeroes to `N` columns, after any minus sign |
+| `{:.P}` | an `f32` or `f64` rounded to `P` decimals, 0 to 15 |
+| `{:N.P}` `{:<N.P}` `{:>N.P}` | width and precision together |
+| `{:08x}` `{:<8X}` | hexadecimal with a width |
+
+The grammar is `{}`, `{x}`, `{X}` or `{:` [`<` or `>`] [`0`] [width] [`.` precision] [`x` or `X`]
+`}`. Width is 1 to 65535; an alignment or `0` needs one, and `0` takes no alignment. Precision
+is for floats and does not combine with hexadecimal, and a hexadecimal spec after `:` needs a
+width (`{x}` is the plain form). Width counts bytes and applies to every value with a text form.
+The default alignment follows Rust and Python: numbers right, text and everything else left.
+
+The compiler treats templates like any other argument. `dyn vet`, like Go vet's printf check,
+checks every call to a *template function* that passes a string literal as the template: a
+spec not in the table, a lone brace, a hole count that differs from the number of values, and
+a spec the value cannot take (`{:.2}` on text, `{x}` on a float, `{:08}` on a bool). A template
+function hands a `[]const u8` parameter to `fmt.template_piece`, the template walker every SDK
+print function uses, or passes its own template and `...any` (or `[]const any`) values on to a
+template function, in any module. So `console.println`, `strings.format` and a program's own
+`fn report(template: []const u8, values: ...any)` that forwards to `io.println_arguments` are
+checked, while `exec(db, "INSERT INTO t VALUES (?, ?)", a, b)` or `log("login", id)` are not.
+`html.print` is not a template function: its holes are only `{}`.
+
+At run time a template that does not match its values still prints, and, like Go's
+`%!d(MISSING)` and Odin's `%!(MISSING ARGUMENT)`, marks each place it went wrong with a marker
+that starts with `{!` and says why. Every SDK print path writes the same markers (`console`,
+`io`, `fmt`, `strings.format`, builders; `html` writes the first two), and no marker shifts a
+later value:
+
+| Marker | Where |
+| --- | --- |
+| `{!missing}` | a hole with no value left |
+| `{!extra: 42}` | each value with no hole, at the end |
+| `{!bad spec ':<x10': 3.5}` | a spec not in the table, with the value it took |
+| `{!spec ':.2' on text: hello}` | a spec the value's type cannot take |
+| `{!no text: *Node}` | a value with no text form, by its type; not a mismatch |
+
+A lone brace prints as itself. `io` functions fail with `InvalidInput` after writing a line
+with markers; `console` ignores that, and `strings.format` returns the text.
+
+A struct or enum value prints its contents, read at run time through its `TypeInfo`:
+`console.println("{}", unit)` prints `Unit{name: ada, at: Vec2{x: 1.5, y: 2}, op: Sub}`. A plain enum
+prints its variant's name, an enum with a payload `Variant(payload)`, such as `Invalid(4)`, and
+an error union `A | B` the member it holds. Any expression works, such as `spot()` or
+`points[i]`, and each is evaluated once like any other argument. `core/io` prints an `io.IoErr`,
+also inside a union, as its meaning (`not found`); `core/fmt` and `strings.format` print its
+variant (`NotFound`, `System(-2)`).
 
 ## Builtins
 
@@ -756,7 +841,7 @@ keeps a table of the types the program boxes into `any` and the types inside the
 It requires no standard-library import. Metadata includes an ID (the same for a type and for an
 `any` holding it; unique in a program, not stable across builds), `TypeKind`, name, size,
 alignment, `signed` (an integer type that is signed, including a `distinct` one), `element_id` (a
-pointer's pointee, an array's or slice's element, a function's result), `underlying_id` (the type
+pointer's pointee, an array's or slice's element, a function's result, an enum's tag type), `underlying_id` (the type
 a `distinct` type is made from) and an array's `length`; an absent id is 0. `TypeKind` has
 `Rawptr` and `Any` for those two types. Only types passed to `#typeof` emit name metadata. Bare
 function names are accepted.

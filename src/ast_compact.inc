@@ -44,8 +44,92 @@ static CompactNode compact_unwrap(CompactNode n) {
 static void compact_diagnostic(CompactNode n, const DynSource *s, unsigned *errors, const char *message) {
   diagnostic_span(compact_span(n), s, errors, message);
 }
+/* A type name from another language: the message names Dyn's family of
+   types and the closest one. */
+static bool foreign_type_message(const char *name, size_t length, char *message, size_t capacity,
+                                 const char **replacement, bool *certain) {
+  static const char *const integers[][2] = {
+      {"int", "i32"}, {"Int", "i32"}, {"integer", "i32"}, {"Integer", "i32"}, {"long", "i64"},
+      {"short", "i16"}, {"uint", "u32"}, {"UInt", "u32"}, {"byte", "u8"}, {"Byte", "u8"},
+      {"char", "u8"}, {"size_t", "usize"}, {"ssize_t", "isize"}, {"int8", "i8"}, {"int16", "i16"},
+      {"int32", "i32"}, {"int64", "i64"}, {"uint8", "u8"}, {"uint16", "u16"}, {"uint32", "u32"},
+      {"uint64", "u64"}, {"Int8", "i8"}, {"Int16", "i16"}, {"Int32", "i32"}, {"Int64", "i64"},
+      {"UInt8", "u8"}, {"UInt16", "u16"}, {"UInt32", "u32"}, {"UInt64", "u64"}, {"int8_t", "i8"},
+      {"int16_t", "i16"}, {"int32_t", "i32"}, {"int64_t", "i64"}, {"uint8_t", "u8"}, {"uint16_t", "u16"},
+      {"uint32_t", "u32"}, {"uint64_t", "u64"}, {"usize_t", "usize"}, {"uintptr", "usize"},
+      {"uintptr_t", "usize"}, {"rune", "u32"}};
+  static const char *const floats[][2] = {
+      {"float", "f32"}, {"Float", "f32"}, {"double", "f64"}, {"Double", "f64"}, {"float32", "f32"},
+      {"float64", "f64"}, {"Float32", "f32"}, {"Float64", "f64"}, {"number", "f64"}};
+  static const char *const strings[] = {"string", "String", "Str"};
+  static const char *const booleans[] = {"boolean", "Boolean", "Bool", "BOOL", "bool_t", "_Bool"};
+  char word[40];
+  if (!length || length >= sizeof(word)) return false;
+  memcpy(word, name, length);
+  word[length] = 0;
+  for (size_t i = 0; i < sizeof(integers) / sizeof(integers[0]); ++i)
+    if (!strcmp(word, integers[i][0])) {
+      snprintf(message, capacity, "unknown type '%s'; Dyn integers are i8..i64, u8..u64, isize and usize "
+                                  "(did you mean %s?)", word, integers[i][1]);
+      *replacement = integers[i][1];
+      return true;
+    }
+  for (size_t i = 0; i < sizeof(floats) / sizeof(floats[0]); ++i)
+    if (!strcmp(word, floats[i][0])) {
+      snprintf(message, capacity, "unknown type '%s'; Dyn floats are f16, f32 and f64 (did you mean %s?)", word,
+               floats[i][1]);
+      *replacement = floats[i][1];
+      return true;
+    }
+  for (size_t i = 0; i < sizeof(strings) / sizeof(strings[0]); ++i)
+    if (!strcmp(word, strings[i])) {
+      snprintf(message, capacity, "unknown type '%s'; Dyn strings are []const u8 (or str)", word);
+      *replacement = "[]const u8";
+      return true;
+    }
+  for (size_t i = 0; i < sizeof(booleans) / sizeof(booleans[0]); ++i)
+    if (!strcmp(word, booleans[i])) {
+      snprintf(message, capacity, "unknown type '%s'; did you mean bool?", word);
+      *replacement = "bool";
+      *certain = true;
+      return true;
+    }
+  if (!strcmp(word, "void")) {
+    snprintf(message, capacity, "unknown type 'void'; a function that returns nothing leaves out its return type");
+    return true;
+  }
+  /* A primitive in the wrong case, such as I32 or Usize. */
+  static const char *const primitives[] = {"i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32",
+                                           "u64", "u128", "usize", "f16", "f32", "f64", "bool", "str", "rawptr"};
+  for (size_t i = 0; i < sizeof(primitives) / sizeof(primitives[0]); ++i) {
+    if (strlen(primitives[i]) != length) continue;
+    size_t k = 0;
+    while (k < length && tolower((unsigned char)word[k]) == primitives[i][k]) ++k;
+    if (k == length) {
+      snprintf(message, capacity, "unknown type '%s'; did you mean %s?", word, primitives[i]);
+      *replacement = primitives[i];
+      *certain = true;
+      return true;
+    }
+  }
+  return false;
+}
 static void compact_report_unknown_type(CompactNode n, const DynSource *s, unsigned *errors, const char *fallback) {
   DynSpan sp = compact_span(n);
+  if (sp.start_byte < sp.end_byte && sp.end_byte <= s->length) {
+    size_t length = sp.end_byte - sp.start_byte, k = 0;
+    const char *text = s->text + sp.start_byte;
+    while (k < length && (isalnum((unsigned char)text[k]) || text[k] == '_')) ++k;
+    char message[256];
+    const char *replacement = NULL;
+    bool certain = false;
+    if (k == length && foreign_type_message(text, length, message, sizeof(message), &replacement, &certain)) {
+      /* A primitive in the wrong case is certain; another language's type is a guess. */
+      if (replacement) dyn_diagnostic_fix(s, sp.start_byte, sp.start_byte, sp.end_byte, replacement, certain);
+      diagnostic_span(sp, s, errors, message);
+      return;
+    }
+  }
   if (sp.start_byte < sp.end_byte && sp.end_byte <= s->length) {
     const char *p = s->text + sp.start_byte, *end = s->text + sp.end_byte;
     for (const char *dot = p; dot < end; ++dot) {
@@ -1007,10 +1091,13 @@ static uint32_t compact_stmt(CompactNode n, const DynSource *s, DynAstProgram *a
     st.kind = DYN_STMT_LOCAL;
     st.name = compact_span(compact_child(n, 0));
     st.declared_type = DYN_TYPE_INFER;
+    CompactNode written = n;
     for (CompactNode c = compact_child(n, 1); !compact_null(c); c = compact_next(c)) {
       if (!(compact_kind(c) != SRC_QUALIFIER)) {
-        st.declared_type = compact_type(compact_child(c, 0), s, a);
+        written = compact_child(c, 0);
+        st.declared_type = compact_type(written, s, a);
       } else if (!(compact_kind(c) != EXP_TYPE)) {
+        written = c;
         st.declared_type = compact_type(c, s, a);
       } else {
         if (!st.is_const && compact_kind(compact_unwrap(c)) == EXP_ARRAY &&
@@ -1021,7 +1108,7 @@ static uint32_t compact_stmt(CompactNode n, const DynSource *s, DynAstProgram *a
       }
     }
     if (st.declared_type == DYN_TYPE_ERROR)
-      compact_report_unknown_type(n, s, errors, "unknown or invalid local type");
+      compact_report_unknown_type(written, s, errors, "unknown or invalid local type");
     if (st.is_const && st.expression == DYN_NO_EXPR)
       compact_diagnostic(n, s, errors, "local constant requires initializer");
   } else if (!(k != SRC_ASSIGNMENT)) {
@@ -1130,8 +1217,15 @@ static uint32_t compact_stmt(CompactNode n, const DynSource *s, DynAstProgram *a
                 &st.body_count);
   } else if (!(k != SRC_BREAK)) {
     st.kind = DYN_STMT_BREAK;
-    if (compact_count(n))
-      st.control_label = compact_span(compact_child(n, 0));
+    if (compact_count(n)) {
+      /* A lone name is a loop label or, in a catch block, a value; sema
+         decides. Any other expression is `break value`. */
+      CompactNode child = compact_child(n, 0);
+      if (compact_kind(child) == EXP_NAME)
+        st.control_label = compact_span(child);
+      else
+        st.expression = compact_expr(child, s, a, errors);
+    }
   } else if (!(k != SRC_CONTINUE)) {
     st.kind = DYN_STMT_CONTINUE;
     if (compact_count(n))

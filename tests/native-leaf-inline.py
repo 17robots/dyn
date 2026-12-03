@@ -131,7 +131,7 @@ third: i64 = 0
   }}
 }}
 ''')
-        expected = f'runtime check failed (divide.ok) in {origin}\n'
+        expected = f'division by zero (divide.ok) in {origin}\n'
         for tree in (False, True):
             environment = dict(os.environ, DYN_NO_SSA='1' if tree else '0')
             for level in (1, 2, 3):
@@ -162,7 +162,7 @@ fn main() { for i in 0..1 { value := leaf_compound(limit)
 _ = value } }
 ''', 'leaf_compound')):
         (module / 'main.dyn').write_text(source)
-        expected = f'runtime check failed (divide.ok) in {origin}\n'
+        expected = f'division by zero (divide.ok) in {origin}\n'
         for tree in (False, True):
             environment = dict(os.environ, DYN_NO_SSA='1' if tree else '0')
             for level in (1, 2, 3):

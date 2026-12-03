@@ -3,6 +3,11 @@
 
 #define DYN_FRONTEND_VERSION "12"
 #define DYN_FRONTEND_STAMP "dyn-c-frontend-" DYN_FRONTEND_VERSION
+/* The main file dyn test, bench and fuzz generate in the module directory.
+   Its functions are left out of debug stack traces. */
+#define DYN_HARNESS_FILE "__dyn_harness.dyn"
+/* The environment variable that numbers the function a harness runs. */
+#define DYN_HARNESS_INDEX "DYN_HARNESS_INDEX"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -335,6 +340,8 @@ uint64_t dyn_codegen_chunk_instances(const DynSource *source, const struct DynIr
 int dyn_link_executable(const DynContext *context, const char *object_path, const char *output_path, const char *const *link_inputs, size_t link_input_count, bool release, bool verbose);
 int dyn_link_executable_objects(const DynContext *context, const char *const *object_paths, size_t object_count, const char *output_path, const char *const *link_inputs, size_t link_input_count, bool release, bool verbose);
 int dyn_link_shared(const DynContext *context, const char *object_path, const char *output_path, const char *const *link_inputs, size_t link_input_count, bool verbose);
+/* Edits (insert, delete, change, swap two neighbors) from a to b; 99 past 63 bytes. */
+unsigned dyn_edit_distance(const char *a, const char *b);
 char *dyn_path_join(const char *left, const char *right);
 char *dyn_path_basename(const char *path);
 bool dyn_path_is_directory(const char *path);
@@ -445,8 +452,17 @@ typedef struct DynSyntaxFix {
   char replacement[96];
   bool set;
 } DynSyntaxFix;
+/* A diagnostic about a whole module or file, with no source line: plain
+   "error: message" text, or the file's first line for editors and JSON. */
+void dyn_diagnostic_module(const DynContext *context, const char *severity, const char *path, const char *message);
+/* Whether byte lies in the compiler's prelude ahead of a merged module's files. */
+bool dyn_source_in_prelude(const DynSource *s, size_t byte);
 void dyn_syntax_hint(const char *text, size_t length, size_t start, const char *error, char *message,
                      size_t capacity, DynSyntaxFix *fix);
+/* A module-level declaration at start, or the end of file where '}' was
+   expected, while a block is still open: open_at is the '{' that never
+   closed, judged by indentation where the braces alone cannot tell. */
+bool dyn_syntax_unclosed(const char *text, size_t length, size_t start, const char *expected, size_t *open_at);
 /* While a thread's capture is set, dyn_diagnostic_source keeps its
    diagnostics instead of reporting them; dyn_diagnostic_replay reports them
    later, in order, and empties the capture. Work done on worker threads

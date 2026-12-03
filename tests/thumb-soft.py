@@ -289,7 +289,7 @@ def guest_run(image, mode, panic=False):
         output, _ = guest.communicate(timeout=10)
         raise AssertionError(f'{mode} QEMU timeout: {output[-65536:]!r}')
     if panic:
-        assert guest.returncode == 101 and b'runtime check failed' in output, (mode, guest.returncode, output)
+        assert guest.returncode == 101 and b'.ok) in ' in output, (mode, guest.returncode, output)
         # A failed check runs no defers (rules.md, rule 22): the cleanups never print.
         assert output.count(b'UNWIND BANK PASS') == 0, output
     else:

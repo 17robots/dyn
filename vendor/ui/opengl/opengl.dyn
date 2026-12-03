@@ -196,7 +196,7 @@ pub fn render(renderer: *Renderer, commands: *const ui.Command, width, height: i
   api.uniform_1i(renderer.sampler, 0)
   command := commands
   for command != nil && command.kind != .None {
-    clip := ui.intersect(command.clip, ui.Rect{width: width, height: height})
+    clip := ui.intersect(command.clip, ui.Rect{ width: width, height: height })
     clip = ui.intersect(clip, command.bounds)
     if clip.width > 0 && clip.height > 0 && command.color.a != 0 {
       api.scissor(clip.x, height - clip.y - clip.height, clip.width, clip.height)

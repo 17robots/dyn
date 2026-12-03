@@ -149,46 +149,47 @@ fn run_panic_hook(message: *const u8, length: u64) {
 pub fn dyn_unwind_begin(message: *const u8, length: u64) {
   run_panic_hook(message, length)
 }
+// What failed in plain words, then the check's name for searching.
 fn check_name(kind: u64) []const u8 {
   case kind {
     0 => {
-      return "overflow.ok"
+      return "integer overflow (overflow.ok)"
     }
     1 => {
-      return "divide.ok"
+      return "division by zero (divide.ok)"
     }
     2 => {
-      return "division.overflow.ok"
+      return "division overflow: the minimum integer divided by -1 (division.overflow.ok)"
     }
     3 => {
-      return "shift.count.ok"
+      return "shift count not below the bit width (shift.count.ok)"
     }
     4 => {
-      return "function.nonnull.ok"
+      return "call through a nil function pointer (function.nonnull.ok)"
     }
     5 => {
-      return "pointer.nonnull.ok"
+      return "nil pointer dereference (pointer.nonnull.ok)"
     }
     6 => {
-      return "pointer.aligned.ok"
+      return "misaligned pointer dereference (pointer.aligned.ok)"
     }
     7 => {
-      return "index.ok"
+      return "index out of bounds (index.ok)"
     }
     8 => {
-      return "slice.order.ok"
+      return "slice start after its end (slice.order.ok)"
     }
     9 => {
-      return "slice.bounds.ok"
+      return "slice end out of bounds (slice.bounds.ok)"
     }
     10 => {
-      return "enum.cast.ok"
+      return "value is not a variant of the enum (enum.cast.ok)"
     }
     11 => {
-      return "enum.tag.ok"
+      return "invalid enum tag (enum.tag.ok)"
     }
     _ => {
-      return "unknown"
+      return "runtime check failed"
     }
   }
 }
@@ -207,9 +208,8 @@ pub fn dyn_check_failed(name: *const u8, packed_value: u64, index: u64, limit: u
   length := packed_value & 0x7fffff
   storage: [1024]u8
   buffer := storage[..]
-  used := append_bytes(buffer, 0, "runtime check failed (")
-  used = append_bytes(buffer, used, check_name(packed_value >> 24))
-  used = append_bytes(buffer, used, ") in ")
+  used := append_bytes(buffer, 0, check_name(packed_value >> 24))
+  used = append_bytes(buffer, used, " in ")
   if length != 0 && length <= 800 {
     used = append_bytes(buffer, used, #slice(name, #cast(usize, length)))
   }

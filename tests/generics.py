@@ -182,6 +182,20 @@ with tempfile.TemporaryDirectory(prefix='dyn-generics-') as temporary:
         checked = run('check', str(case))
         assert checked.returncode != 0 and message in checked.stderr, (message, checked.stderr)
 
+    # The chain of instance notes follows the calls that made each instance:
+    # map_put has three instances on one source span, and the note names the
+    # call that required the failing one, not the first.
+    case = root/'chain'
+    case.mkdir()
+    (case/'main.dyn').write_text('struct Point { x: i32, y: i32 }\nfn key_hash<K>(key: K) u64 {\n'
+                                 '  return #cast(u64, key)\n}\nfn map_put<K, V>(key: K, value: V) u64 {\n'
+                                 '  _ = value\n  return key_hash(key)\n}\nfn main() {\n  _ = map_put(1.5, 2)\n'
+                                 '  _ = map_put(7, 2)\n  _ = map_put(Point{x: 1, y: 2}, 2)\n}\n')
+    checked = run('check', str(case))
+    notes = [line.split('main.dyn:', 1)[1] for line in checked.stderr.splitlines() if ': note: ' in line]
+    assert notes == ['7:10: note: in instance key_hash(Point) required here',
+                     '12:7: note: in instance map_put(Point, i32) required here'], checked.stderr
+
     case = root/'repeated'
     case.mkdir()
     (case/'main.dyn').write_text('fn same<T>(a: T, b: T) T {\n  return a\n}\nfn main() {\n  _ = same(1, 2)\n}\n')

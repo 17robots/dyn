@@ -1,0 +1,23 @@
+// Neighbouring parameters or struct fields of one type may share it
+// (rules.md rule 3); a default after the shared type applies to each field.
+use "std/console"
+
+struct Vec3 {
+  x, y, z: f32,
+  w: f32 = 1,
+}
+
+struct Range {
+  low, high: i32 = 5,
+}
+
+fn sum(a, b: i32, scale: u8) i32 {
+  return (a + b) * #cast(i32, scale)
+}
+
+fn main() {
+  v := Vec3{ x: 1, y: 2, z: 3 }
+  r: Range
+  console.println("{} {} {} {} {} {} {}", v.x, v.y, v.z, v.w, r.low, r.high, sum(2, 3, 4))
+  console.println("{} {}", #sizeof(Vec3), #offsetof(Vec3, z))
+}

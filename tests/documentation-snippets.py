@@ -26,8 +26,8 @@ SKIP = ('docs/migrations/', 'docs/internals/generics-design.md',
 
 
 # A fragment's own words for the SDK that are gone (src/module.c, sema.c).
-STALE = re.compile(r"has no pub member|was removed|moved to '|moved to \S+ as|module '[^']*' not found in the selected"
-                   r"|was renamed '")
+STALE = re.compile(r"has no pub member|was removed|moved to '|moved to \S+ as|moved to \S+: write"
+                   r"|module '[^']*' not found|was renamed '")
 FOR_TARGET = re.compile(r' is for ([a-z0-9_-]+)[,;]')
 
 
@@ -89,7 +89,8 @@ complete = 0
 fragments = 0
 failures = []
 with tempfile.TemporaryDirectory(prefix='dyn-doc-snippets-') as directory:
-    for document in sorted((ROOT / 'docs').rglob('*.md')) + [ROOT / 'README.md']:
+    documents = sorted((ROOT / 'docs').rglob('*.md')) + [ROOT / 'README.md'] + sorted((ROOT / 'examples').rglob('*.md'))
+    for document in documents:
         relative = document.relative_to(ROOT).as_posix()
         if relative.startswith(SKIP):
             continue

@@ -1,0 +1,16 @@
+use "std/console"
+
+const limit = 3
+
+func main() {
+  big: i64 = 300
+  small := big as u8
+  for i := 0; i < limit; i++ {
+    if i == 0 and not (small == 0) {
+      console.println("first")
+    } elif i == 1 or i == 2 {
+      console.println("later")
+    }
+  }
+  console.println("{}", small)
+}

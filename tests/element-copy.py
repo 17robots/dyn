@@ -24,7 +24,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-element-copy-') as temporary:
         result = subprocess.run([str(program)], capture_output=True, text=True, timeout=60)
         assert result.returncode == 0 and result.stdout == EXPECTED, (name, result)
         failed = subprocess.run([str(program), 'short'], capture_output=True, text=True, timeout=60)
-        assert failed.returncode == 101 and 'runtime check failed (index.ok) in copy_bytes' in failed.stderr, (name, failed)
+        assert failed.returncode == 101 and 'index out of bounds (index.ok) in copy_bytes' in failed.stderr, (name, failed)
         if name == 'debug':
             assert 'index 10, length 10' in failed.stderr and '  at copy_bytes (' in failed.stderr, failed.stderr
 print('PASS element copy loops')

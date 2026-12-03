@@ -23,22 +23,22 @@ struct Modulus { value: Number, inverse: u64, one: Number, square: Number }
 // A point in projective coordinates, each in Montgomery form: (X/Z, Y/Z), or
 // the identity when Z is 0.
 struct Point { x: Number, y: Number, z: Number }
-const P: Number = Number{limbs: [0xffffffff, 0xffffffff, 0xffffffff, 0x0, 0x0, 0x0, 0x1, 0xffffffff]}
-const N: Number = Number{limbs: [0xfc632551, 0xf3b9cac2, 0xa7179e84, 0xbce6faad, 0xffffffff, 0xffffffff, 0x0, 0xffffffff]}
+const P: Number = Number{ limbs: [0xffffffff, 0xffffffff, 0xffffffff, 0x0, 0x0, 0x0, 0x1, 0xffffffff] }
+const N: Number = Number{ limbs: [0xfc632551, 0xf3b9cac2, 0xa7179e84, 0xbce6faad, 0xffffffff, 0xffffffff, 0x0, 0xffffffff] }
 const Field: Modulus = Modulus{
-  value: Number{limbs: [0xffffffff, 0xffffffff, 0xffffffff, 0x0, 0x0, 0x0, 0x1, 0xffffffff]},
+  value: Number{ limbs: [0xffffffff, 0xffffffff, 0xffffffff, 0x0, 0x0, 0x0, 0x1, 0xffffffff] },
   inverse: 1,
-  one: Number{limbs: [0x1, 0x0, 0x0, 0xffffffff, 0xffffffff, 0xffffffff, 0xfffffffe, 0x0]},
-  square: Number{limbs: [0x3, 0x0, 0xffffffff, 0xfffffffb, 0xfffffffe, 0xffffffff, 0xfffffffd, 0x4]},
+  one: Number{ limbs: [0x1, 0x0, 0x0, 0xffffffff, 0xffffffff, 0xffffffff, 0xfffffffe, 0x0] },
+  square: Number{ limbs: [0x3, 0x0, 0xffffffff, 0xfffffffb, 0xfffffffe, 0xffffffff, 0xfffffffd, 0x4] },
 }
 const Order: Modulus = Modulus{
-  value: Number{limbs: [0xfc632551, 0xf3b9cac2, 0xa7179e84, 0xbce6faad, 0xffffffff, 0xffffffff, 0x0, 0xffffffff]},
+  value: Number{ limbs: [0xfc632551, 0xf3b9cac2, 0xa7179e84, 0xbce6faad, 0xffffffff, 0xffffffff, 0x0, 0xffffffff] },
   inverse: 0xee00bc4f,
-  one: Number{limbs: [0x39cdaaf, 0xc46353d, 0x58e8617b, 0x43190552, 0x0, 0x0, 0xffffffff, 0x0]},
-  square: Number{limbs: [0xbe79eea2, 0x83244c95, 0x49bd6fa6, 0x4699799c, 0x2b6bec59, 0x2845b239, 0xf3d95620, 0x66e12d94]},
+  one: Number{ limbs: [0x39cdaaf, 0xc46353d, 0x58e8617b, 0x43190552, 0x0, 0x0, 0xffffffff, 0x0] },
+  square: Number{ limbs: [0xbe79eea2, 0x83244c95, 0x49bd6fa6, 0x4699799c, 0x2b6bec59, 0x2845b239, 0xf3d95620, 0x66e12d94] },
 }
 // The curve's b, in Montgomery form.
-const B: Number = Number{limbs: [0x29c4bddf, 0xd89cdf62, 0x78843090, 0xacf005cd, 0xf7212ed6, 0xe5a220ab, 0x4874834, 0xdc30061d]}
+const B: Number = Number{ limbs: [0x29c4bddf, 0xd89cdf62, 0x78843090, 0xacf005cd, 0xf7212ed6, 0xe5a220ab, 0x4874834, 0xdc30061d] }
 fn one() Number {
   result: Number
   result.limbs[0] = 1
@@ -423,10 +423,10 @@ fn from_field(a: Number) Number {
   return montgomery(a, one(), &Field)
 }
 fn select(p: Point, q: Point, bit: u64) Point {
-  return Point{x: choose(p.x, q.x, bit), y: choose(p.y, q.y, bit), z: choose(p.z, q.z, bit)}
+  return Point{ x: choose(p.x, q.x, bit), y: choose(p.y, q.y, bit), z: choose(p.z, q.z, bit) }
 }
 fn identity() Point {
-  return Point{y: Field.one}
+  return Point{ y: Field.one }
 }
 // Algorithm 4 of Renes, Costello and Batina: complete addition for a = -3.
 fn point_add(p: Point, q: Point) Point {
@@ -467,7 +467,7 @@ fn point_add(p: Point, q: Point) Point {
   z3 = mul(t4, z3)
   t1 = mul(t3, t0)
   z3 = add(z3, t1)
-  return Point{x: x3, y: y3, z: z3}
+  return Point{ x: x3, y: y3, z: z3 }
 }
 // Algorithm 6 of Renes, Costello and Batina: doubling for a = -3.
 fn double(p: Point) Point {
@@ -505,7 +505,7 @@ fn double(p: Point) Point {
   z3 = mul(t0, t1)
   z3 = add(z3, z3)
   z3 = add(z3, z3)
-  return Point{x: x3, y: y3, z: z3}
+  return Point{ x: x3, y: y3, z: z3 }
 }
 // Algorithm 5 of Renes, Costello and Batina: p plus the affine point (x, y),
 // which must not be the identity; p may be.
@@ -542,7 +542,7 @@ fn point_add_affine(p: Point, x: Number, y: Number) Point {
   z3 = mul(t4, z3)
   t1 = mul(t3, t0)
   z3 = add(z3, t1)
-  return Point{x: x3, y: y3, z: z3}
+  return Point{ x: x3, y: y3, z: z3 }
 }
 // value times the generator, by the four-table comb in comb.dyn: 15
 // doublings and 64 additions. Each addition reads all 16 entries of its
@@ -607,7 +607,7 @@ fn scalar(point: Point, value: Number) Point {
 struct Affine { x: Number, y: Number }
 fn affine(point: Point) Affine {
   inverse := invert(point.z)
-  return Affine{x: from_field(mul(point.x, inverse)), y: from_field(mul(point.y, inverse))}
+  return Affine{ x: from_field(mul(point.x, inverse)), y: from_field(mul(point.y, inverse)) }
 }
 struct Decoded { point: Point, ok: bool }
 fn public_point(public_key: []const u8) Decoded {
@@ -616,11 +616,11 @@ fn public_point(public_key: []const u8) Decoded {
   x := decode(public_key[1..33])
   y := decode(public_key[33..])
   if !canonical(x, P) || !canonical(y, P) { return Decoded{} }
-  q := Point{x: to_field(x), y: to_field(y), z: Field.one}
+  q := Point{ x: to_field(x), y: to_field(y), z: Field.one }
   // y^2 = x^3 - 3x + b.
   equation := sub(add(mul(mul(q.x, q.x), q.x), B), add(add(q.x, q.x), q.x))
   if zero_bit(sub(mul(q.y, q.y), equation)) == 0 { return Decoded{} }
-  return Decoded{point: q, ok: true}
+  return Decoded{ point: q, ok: true }
 }
 pub fn valid_public_key(public_key: []const u8) bool {
   return public_point(public_key).ok

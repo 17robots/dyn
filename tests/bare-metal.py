@@ -194,7 +194,7 @@ for target, bits, machine, low, high, variable, program, board in TARGETS:
             else:
                 assert ran.returncode == 101, (target, ran.returncode, output)
                 # A failed check runs no defers (rules.md, rule 22).
-                assert output.startswith('before\nruntime check failed (index.ok) in pick'), output
+                assert output.startswith('before\nindex out of bounds (index.ok) in pick'), output
                 # Debug builds name the statement and report the index and the length.
                 assert release or 'main.dyn:4: index 5, length 3\n' in output, (target, output)
                 assert ('stack trace:' in output) != release, output

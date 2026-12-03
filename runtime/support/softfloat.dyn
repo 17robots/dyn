@@ -17,9 +17,9 @@ struct SoftParts { sign: u64, exponent: i64, significand: u64, kind: u64 }
 // kind: 0 finite (including zero), 1 infinity, 2 NaN.
 fn soft_format(wide: bool) SoftFormat {
   if wide {
-    return SoftFormat{fraction: 52, bias: 1023, sign: 0x8000000000000000, infinity: 0x7ff0000000000000}
+    return SoftFormat{ fraction: 52, bias: 1023, sign: 0x8000000000000000, infinity: 0x7ff0000000000000 }
   }
-  return SoftFormat{fraction: 23, bias: 127, sign: 0x80000000, infinity: 0x7f800000}
+  return SoftFormat{ fraction: 23, bias: 127, sign: 0x80000000, infinity: 0x7f800000 }
 }
 fn soft_nan(f: SoftFormat) u64 {
   return f.infinity | (1 << (f.fraction - 1))
@@ -28,7 +28,7 @@ fn soft_unpack(bits: u64, f: SoftFormat) SoftParts {
   hidden: u64 = 1 << f.fraction
   fraction := bits & (hidden - 1)
   field := (bits & f.infinity) >> f.fraction
-  result := SoftParts{sign: bits & f.sign, exponent: 1 - f.bias, significand: fraction}
+  result := SoftParts{ sign: bits & f.sign, exponent: 1 - f.bias, significand: fraction }
   if (bits & f.infinity) == f.infinity {
     result.kind = 1
     if fraction != 0 {

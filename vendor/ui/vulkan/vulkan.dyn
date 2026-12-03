@@ -28,7 +28,7 @@ pub fn open(renderer: *Renderer, limits: Limits) !io.IoErr {
   if chosen.coverage_bytes == 0 {
     chosen.coverage_bytes = 67108864
   }
-  renderer.* = Renderer{handle: handle, limits: chosen}
+  renderer.* = Renderer{ handle: handle, limits: chosen }
 }
 pub fn close(renderer: *Renderer) {
   if renderer.handle != nil {
@@ -60,7 +60,7 @@ fn append(build: *Build, bounds: ui.Rect, tint: ui.Color, glyph: *const software
     build.coverage_bytes += count
   }
   draw := mem.push<Draw>(build.arena)
-  draw.* = Draw{bounds: bounds, tint: tint, coverage: pixels}
+  draw.* = Draw{ bounds: bounds, tint: tint, coverage: pixels }
   if build.last == nil { build.first = draw } else { build.last.next = draw }
   build.last = draw
   build.count += 1
@@ -106,7 +106,7 @@ fn glyph(build: *Build, clip: ui.Rect, tint: ui.Color, font: software.Font, code
     bottom = #cast(i64, clip.y) + #cast(i64, clip.height)
   }
   if right > gx && bottom > gy {
-    append(build, ui.Rect{x: #cast(i32, gx), y: #cast(i32, gy), width: #cast(i32, right - gx), height: #cast(i32, bottom - gy)}, tint, &bitmap, #cast(usize, gx - left), #cast(usize, gy - top))
+    append(build, ui.Rect{ x: #cast(i32, gx), y: #cast(i32, gy), width: #cast(i32, right - gx), height: #cast(i32, bottom - gy) }, tint, &bitmap, #cast(usize, gx - left), #cast(usize, gy - top))
   }
   return bitmap.advance
 }
@@ -122,8 +122,8 @@ pub fn render(renderer: *Renderer, scratch: *mem.Arena, surface: *software.Surfa
   if width > surface.pixels.len / 4 || surface.stride < width * 4 || height > surface.pixels.len / surface.stride {
     fail .InvalidInput
   }
-  build := Build{arena: scratch, limits: renderer.limits}
-  viewport := ui.Rect{width: surface.width, height: surface.height}
+  build := Build{ arena: scratch, limits: renderer.limits }
+  viewport := ui.Rect{ width: surface.width, height: surface.height }
   command := commands
   for command != nil && command.kind != .None {
     clip := ui.intersect(viewport, ui.intersect(command.clip, command.bounds))

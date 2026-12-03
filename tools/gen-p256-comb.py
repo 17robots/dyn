@@ -41,7 +41,7 @@ def multiply(k, point=G):
 
 
 def limbs(value):
-    return 'Number{limbs: [' + ', '.join(hex((value >> (32 * i)) & 0xffffffff) for i in range(8)) + ']}'
+    return 'Number{ limbs: [' + ', '.join(hex((value >> (32 * i)) & 0xffffffff) for i in range(8)) + '] }'
 
 
 lines = ['''// Generator multiples for scalar_base, written by tools/gen-p256-comb.py

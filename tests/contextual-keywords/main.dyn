@@ -19,7 +19,7 @@ fn describe(value: any) i64 {
 }
 
 fn main() {
-  length: Meters = #cast(Meters, 4)
+  length: Meters = 4
   header := Header{tag: 1, size: 2}
   total := 6 + #cast(i64, length) + #cast(i64, header.size)
   total += describe(#cast(i64, 10)) + describe(true)

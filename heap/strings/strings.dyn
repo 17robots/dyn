@@ -170,16 +170,20 @@ fn count_write(data: rawptr, source: []const u8) usize!io.IoErr {
 
 // Formats into arena using the io.print template language: {} inserts a value,
 // {x} an integer in hexadecimal, {{ and }} write literal braces. Allocates exactly the formatted length.
-// Panics on a bad template or argument count.
+// A template that does not match its arguments formats with io.print's
+// markers, such as {!missing}.
 pub fn format_arguments(arena: *mem.Arena, template: []const u8, arguments: []const any) []u8 {
   size: usize = 0
-  // A template that does not match its arguments formats with markers; see
-  // io.print_arguments.
   // Neither writer can fail: one counts, the other has exactly that room.
-  io.print_arguments(io.Writer{ data: &size, write: count_write }, template, arguments) catch { #panic("strings.format: count") }
+  // InvalidInput only says the markers were written.
+  io.print_arguments(io.Writer{ data: &size, write: count_write }, template, arguments) catch err {
+    if err != .InvalidInput { #panic("strings.format: count") }
+  }
   output := mem.push_bytes(arena, size)
   buffer := fmt.buffer(output)
-  io.print_arguments(io.buffer_writer(&buffer), template, arguments) catch { #panic("strings.format: write") }
+  io.print_arguments(io.buffer_writer(&buffer), template, arguments) catch err {
+    if err != .InvalidInput { #panic("strings.format: write") }
+  }
   return output
 }
 

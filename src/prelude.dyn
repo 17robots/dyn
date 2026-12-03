@@ -3,7 +3,8 @@
 // src/prelude.inc; no module may declare these names.
 
 // signed: an integer type that is signed. element_id: a pointer's pointee,
-// an array's or slice's element, a function's result (0 for void).
+// an array's or slice's element, a function's result (0 for void), an
+// enum's tag type.
 // underlying_id: the type a distinct type is made from, 0 for any other.
 enum TypeKind { Invalid, Void, Bool, Integer, Float, Pointer, Array, Slice, Struct, Enum, Function, Rawptr, Any }
 struct TypeMember { name: []const u8, type_id: u64, value: u64 }
