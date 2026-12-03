@@ -8,6 +8,7 @@ language rule; `dyn guide` lists the other topics.
 ```sh
 dyn docs std/fs            # public declarations of a module (--json for tools)
 dyn check app              # type-check; --diagnostics json for tools
+dyn vet app                # check, then warn on likely mistakes: print templates, stale arena views
 dyn fix app                # apply the fixes check reports, then check again
 dyn run app -- arguments   # build and run; dyn build app --release for a binary
 ```
@@ -90,7 +91,7 @@ fn main() i32 {
   pads to N columns (numbers right, text left), `{:<N}`/`{:>N}` left/right,
   `{:0N}` zero-padded number, `{:.P}` float decimals, `{:N.P}` both,
   `{:08x}` hex with width, `{{`/`}}` a brace. Structs and enums print their
-  fields and variants. `dyn check` rejects a literal template whose specs or
+  fields and variants. `dyn vet` reports a literal template whose specs or
   value count are wrong; at run time a mismatch prints a marker such as
   `{!missing}` or `{!extra: 42}` in place.
 - `defer` runs at block exit. A panic ends the program; it is for bugs.

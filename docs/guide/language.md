@@ -646,11 +646,16 @@ is for floats and does not combine with hexadecimal, and a hexadecimal spec afte
 width (`{x}` is the plain form). Width counts bytes and applies to every value with a text form.
 The default alignment follows Rust and Python: numbers right, text and everything else left.
 
-A string literal passed right before a `...any` pack is a template, whatever the function:
-`dyn check`, `build` and `run` reject a spec not in the table, a lone brace, a hole count that
-differs from the number of values, and a spec the value cannot take (`{:.2}` on text, `{x}` on a
-float, `{:08}` on a bool). The check looks at the call's shape only; no function is known by
-name. A template made at run time is not checked.
+The compiler treats templates like any other argument. `dyn vet`, like Go vet's printf check,
+checks every call to a *template function* that passes a string literal as the template: a
+spec not in the table, a lone brace, a hole count that differs from the number of values, and
+a spec the value cannot take (`{:.2}` on text, `{x}` on a float, `{:08}` on a bool). A template
+function hands a `[]const u8` parameter to `fmt.template_piece`, the template walker every SDK
+print function uses, or passes its own template and `...any` (or `[]const any`) values on to a
+template function, in any module. So `console.println`, `strings.format` and a program's own
+`fn report(template: []const u8, values: ...any)` that forwards to `io.println_arguments` are
+checked, while `exec(db, "INSERT INTO t VALUES (?, ?)", a, b)` or `log("login", id)` are not.
+`html.print` is not a template function: its holes are only `{}`.
 
 At run time a template that does not match its values still prints, and, like Go's
 `%!d(MISSING)` and Odin's `%!(MISSING ARGUMENT)`, marks each place it went wrong with a marker

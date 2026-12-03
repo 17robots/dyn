@@ -117,7 +117,7 @@ fn structs() {
   // A struct passed by name to a literal template prints its fields.
   console.println("{}", hero.position)
   // {:<N} and {:>N} pad to N columns; by default numbers go right and text
-  // left. {:.2} rounds a float, {x} is hexadecimal. dyn check rejects a
+  // left. {:.2} rounds a float, {x} is hexadecimal. dyn vet reports a
   // literal template with an unknown spec or the wrong number of values; at
   // run time a mismatch prints a marker such as {!missing} in its place.
   console.println("[{:<6}] [{:6}] [{:>8.2}] {x}", hero.name, hero.health, 2.5, 255)

@@ -2,8 +2,8 @@
 """{x} in print templates: lowercase hexadecimal of an integer's bits at its
 width, through heap/io, heap/fmt and heap/strings, debug and release, on the
 host and riscv64 bare metal (QEMU, when installed); a non-integer prints
-{!spec 'x' on bool: true} from a template made at run time; dyn check counts {x}
-as a hole."""
+{!spec 'x' on bool: true} from a template made at run time; dyn vet counts {x} as
+a hole and names the non-integer."""
 import os
 from pathlib import Path
 import shutil
@@ -59,9 +59,10 @@ with tempfile.TemporaryDirectory(prefix='dyn-format-hex-') as temporary:
                          '-kernel', image, check=False)
             assert result.stdout.replace('\r', '') == EXPECTED, result.stdout
     (app / 'main.dyn').write_text('use "std/console"\n\nfn main() {\n  console.println("{x} {}", 1)\n}\n')
-    checked = run(DYN, 'check', app, check=False)
-    assert checked.returncode and 'format template has 2 holes but the call passes 1 value' in checked.stdout, checked.stdout
+    assert run(DYN, 'check', app, check=False).returncode == 0
+    vetted = run(DYN, 'vet', app, check=False)
+    assert vetted.returncode and 'format template has 2 holes but the call passes 1 value' in vetted.stdout, vetted.stdout
     (app / 'main.dyn').write_text('use "std/console"\n\nfn main() {\n  console.println("{x}", true)\n}\n')
-    checked = run(DYN, 'check', app, check=False)
-    assert checked.returncode and "format spec '{x}' needs an integer, but the value is bool" in checked.stdout, checked.stdout
+    vetted = run(DYN, 'vet', app, check=False)
+    assert vetted.returncode and "format spec '{x}' needs an integer, but the value is bool" in vetted.stdout, vetted.stdout
 print('PASS {x} hexadecimal in io, fmt and strings templates on the host and riscv64 bare metal')

@@ -13,7 +13,8 @@ module. Repeating an alias for the same module in another file is accepted and
 internally deduplicated; different aliases may also refer to the same module.
 An alias cannot refer to different modules. Duplicate aliases within one file are
 errors; importing the same module under multiple aliases within one file is a
-`dyn vet` finding.
+`dyn vet` finding. Run `dyn vet` next to `dyn check`: it also reports print templates whose
+specs or value count are wrong.
 
 ```dyn
 use "std/console"

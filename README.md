@@ -105,7 +105,9 @@ Expected output: `Hello, Dyn!`. No package manifest is needed for this example.
 To build an executable, use `dyn build hello`: next to the `hello` directory it
 writes `hello/hello` (`hello\hello.exe` on Windows) and prints `built hello/hello`.
 `--release` optimizes and `--output hello-app` names the file. Prefix with
-`mise exec --` when using mise.
+`mise exec --` when using mise. Run `dyn vet hello` too: it warns about valid
+code that is likely wrong, such as a print template whose `{}` count does not
+match its values.
 
 ## Where to go next
 

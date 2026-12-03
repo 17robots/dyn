@@ -1,6 +1,7 @@
 #include "sema.h"
 #include "dyn_pool.h"
 #include "asm.h"
+#include "dyn_symbols.h"
 #include <ctype.h>
 #include <limits.h>
 #include <stdarg.h>
@@ -2125,12 +2126,9 @@ static DynExprId reflection_members(DynAstProgram *a, const DynSource *s,
   return slice;
 }
 
-/* Format templates, by shape: a call that passes a string literal as the
-   last fixed argument, right before a ...any pack, passes a template, and
-   dyn check rejects a spec fmt.template_piece does not know, a lone brace, a
-   hole count that differs from the values, and a spec the value's type
-   cannot take. The rules here match fmt.template_piece; a template made at
-   run time prints its mismatch instead. No function is known by name. */
+/* Format templates, for dyn vet: the spec grammar of fmt.template_piece, in
+   C. vet_format_templates below finds the template functions and checks
+   their calls that pass a literal template. */
 typedef enum { SPEC_TEXT, SPEC_HOLE, SPEC_HEX, SPEC_BAD, SPEC_STRAY } SpecKind;
 typedef struct {
   SpecKind kind;
@@ -2204,19 +2202,25 @@ static DynSpan template_text_span(const DynAstString *text, DynSpan literal, siz
   span.end_byte = (uint32_t)(start + 1 + to);
   return span;
 }
-static void error_spec_note(DynSpan span, const DynSource *s, unsigned *errors, const char *message, const char *note) {
-  unsigned before = *errors;
-  error_span(span, s, errors, message);
-  if (*errors > before && !sema_work && !sema_report.assert_failed) note_span(span, s, note);
+/* A vet warning with a note at the same place, in the program's own code. */
+static void vet_note_with(const DynSource *s, DynSpan span, const char *message, const char *note) {
+  if (!s->context.vet) return;
+  const char *path, *text;
+  size_t length, at;
+  dyn_source_position(s, span.start_byte, &path, &text, &length, &at);
+  if (path && vet_path_skipped(path)) return;
+  sema_vet_note(s, span, false, message);
+  if (note) dyn_diagnostic_source("note", s, span.start_byte, span.end_byte, note);
 }
-static void check_format_template(Sema *sema, DynAstProgram *a, const DynAstFn *callee, DynExprId call,
-                                  const DynSource *s, unsigned *errors) {
-  if (!callee->param_count || callee->variadic_type == DYN_TYPE_ERROR) return;
-  DynAstSlice *pack = slice_info(a, callee->variadic_type);
-  if (!pack || pack->element != DYN_TYPE_ANY) return;
+/* A call to a template function whose template, at parameter template_at,
+   is a string literal and whose values are its ...any pack: a spec
+   fmt.template_piece does not know, a lone brace, a hole count that differs
+   from the values, and a spec the value's type cannot take. */
+static void vet_template_call(DynAstProgram *a, const DynSource *s, DynExprId call, uint32_t template_at) {
+  const DynAstFn *callee = &a->functions[a->expressions[call].integer];
   uint32_t item_count = a->expressions[call].item_count;
-  if (item_count < callee->param_count) return;
-  DynExprId template = a->items[a->expressions[call].item_start + callee->param_count - 1].expression;
+  if (item_count < callee->param_count || template_at >= callee->param_count) return;
+  DynExprId template = a->items[a->expressions[call].item_start + template_at].expression;
   while (template != DYN_NO_EXPR && a->expressions[template].kind == DYN_EXPR_CONVERT)
     template = a->expressions[template].left;
   if (template == DYN_NO_EXPR || a->expressions[template].kind != DYN_EXPR_STRING) return;
@@ -2234,12 +2238,12 @@ static void check_format_template(Sema *sema, DynAstProgram *a, const DynAstFn *
       wrong = true;
       snprintf(message, sizeof(message), "lone '%c' in format template; write %s for a brace",
                t[at], t[at] == '{' ? "{{" : "}}");
-      error_span(span, s, errors, message);
+      vet_note_with(s, span, message, NULL);
     } else if (piece.kind == SPEC_BAD) {
       wrong = true;
       snprintf(message, sizeof(message), "unknown format spec '%.*s'", length, (const char *)t + at);
-      error_spec_note(span, s, errors, message,
-                      "specs: {} {x} {X} {:N} {:<N} {:>N} {:0N} {:.P} {:N.P} {:08x}; {{ and }} write a brace");
+      vet_note_with(s, span, message,
+                    "specs: {} {x} {X} {:N} {:<N} {:>N} {:0N} {:.P} {:N.P} {:08x}; {{ and }} write a brace");
     } else if (piece.kind == SPEC_HOLE || piece.kind == SPEC_HEX) {
       if (holes < values) {
         DynExprId value = a->items[a->expressions[call].item_start + callee->param_count + holes].expression;
@@ -2259,7 +2263,7 @@ static void check_format_template(Sema *sema, DynAstProgram *a, const DynAstFn *
           display_type_name(a, type, s, found, sizeof(found));
           snprintf(message, sizeof(message), "format spec '%.*s' needs %s, but the value is %s", length,
                    (const char *)t + at, needs, found);
-          error_span(a->expressions[value].span, s, errors, message);
+          vet_note_with(s, a->expressions[value].span, message, NULL);
         }
       }
       ++holes;
@@ -2269,9 +2273,8 @@ static void check_format_template(Sema *sema, DynAstProgram *a, const DynAstFn *
   if (wrong || holes == values) return;
   snprintf(message, sizeof(message), "format template has %u hole%s but the call passes %u value%s",
            (unsigned)holes, holes == 1 ? "" : "s", (unsigned)values, values == 1 ? "" : "s");
-  error_spec_note(a->expressions[call].span, s, errors, message,
-                  "each {} or {:spec} takes the next value; {{ and }} write a brace");
-  (void)sema;
+  vet_note_with(s, a->expressions[call].span, message,
+                "each {} or {:spec} takes the next value; {{ and }} write a brace");
 }
 static DynType check_expr(Sema *, DynAstProgram *, DynExprId, const DynSource *,
                           unsigned *, DynType);
@@ -2786,8 +2789,6 @@ static DynType check_generic_call(Sema *sema, DynAstProgram *a, DynExprId id,
   a->expressions[id].type_arg_count = 0;
   a->expressions[id].left = DYN_NO_EXPR;
   a->expressions[id].integer = function;
-  if (a->functions[function].variadic && !a->functions[function].foreign)
-    check_format_template(sema, a, &a->functions[function], id, s, errors);
   return a->expressions[id].type = a->functions[function].return_type;
 }
 /* Literal-only constant expressions: 64, -1, 1 << 12, LIMIT * 2. */
@@ -3907,8 +3908,6 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
                          "variadic argument type mismatch");
           }
         }
-      if (callee->variadic && !callee->foreign)
-        check_format_template(sema, a, callee, id, s, errors);
       return a->expressions[id].type = return_type;
     }
   }
@@ -8125,6 +8124,140 @@ static void vet_rewind_block(VetRewind *v, uint32_t start, uint32_t count, unsig
       }
   }
 }
+/* dyn vet, like Go vet's printf check: a call to a template function with
+   a literal template is checked by vet_template_call. A template function
+   has a []const u8 template parameter and an any values parameter, a ...any
+   pack or a []const any, and either hands the template to
+   fmt.template_piece, the template walker every SDK print function uses, or
+   passes both parameters on to a template function, in any module. Any other
+   function, such as exec(db, "INSERT ... (?, ?)", a, b), is not one. */
+typedef struct { int32_t template_at, values_at; } VetTemplateFn;
+static bool vet_text_type(DynAstProgram *a, DynType t) {
+  if (t == DYN_TYPE_STRING) return true;
+  DynAstSlice *slice = dyn_type_is_slice(t) ? slice_info(a, t) : NULL;
+  return slice && slice->element == DYN_TYPE_U8;
+}
+/* The parameter that takes f's values: param_count for a ...any pack. */
+static int32_t vet_values_param(DynAstProgram *a, const DynAstFn *f) {
+  if (f->variadic && f->variadic_type != DYN_TYPE_ERROR) {
+    DynAstSlice *pack = slice_info(a, f->variadic_type);
+    if (pack && pack->element == DYN_TYPE_ANY) return (int32_t)f->param_count;
+  }
+  for (uint32_t p = 0; p < f->param_count; ++p) {
+    DynType t = a->params[f->param_start + p].type;
+    DynAstSlice *slice = dyn_type_is_slice(t) ? slice_info(a, t) : NULL;
+    if (slice && slice->element == DYN_TYPE_ANY) return (int32_t)p;
+  }
+  return -1;
+}
+/* fmt.template_piece: its name in core/fmt, which the module rewrite spells
+   dyn_m<hex of core/fmt>_template_piece, or template_piece when core/fmt
+   itself is checked. */
+static bool vet_template_walker(const DynSource *s, const DynAstFn *f) {
+  const char *name = s->text + f->name.start_byte;
+  size_t length = f->name.end_byte - f->name.start_byte;
+  size_t prefix = dyn_module_prefix_length(name, length);
+  if (length - prefix != 14 || memcmp(name + prefix, "template_piece", 14)) return false;
+  char module[64];
+  if (prefix) return dyn_module_prefix_path(name, prefix, module, sizeof(module)) == 8 && !memcmp(module, "core/fmt", 8);
+  const char *path, *text;
+  size_t line_length, at;
+  dyn_source_position(s, f->name.start_byte, &path, &text, &line_length, &at);
+  size_t path_length = path ? strlen(path) : 0;
+  return path_length >= 16 && dyn_path_in_library(path) && !strcmp(path + path_length - 16, "core/fmt/fmt.dyn");
+}
+static bool vet_passed_local(const DynAstProgram *a, DynExprId id, uint32_t *local) {
+  while (id < a->expression_count && a->expressions[id].kind == DYN_EXPR_CONVERT) id = a->expressions[id].left;
+  return vet_local_name(a, id, local);
+}
+static void vet_format_templates(DynAstProgram *a, const DynSource *s) {
+  if (!a->function_count || !a->local_count) return;
+  uint32_t *seen = NULL;
+  size_t seen_capacity = 0;
+  VetTemplateFn *found = malloc(a->function_count * sizeof(*found));
+  uint32_t *owner = malloc(a->local_count * sizeof(*owner));
+  int32_t *param = malloc(a->local_count * sizeof(*param));
+  if (!found || !owner || !param) goto done;
+  uint32_t walker = UINT32_MAX;
+  for (size_t i = 0; i < a->local_count; ++i) owner[i] = UINT32_MAX;
+  for (uint32_t f = 0; f < a->function_count; ++f) {
+    const DynAstFn *fn = &a->functions[f];
+    found[f] = (VetTemplateFn){-1, -1};
+    if (fn->is_generic || fn->foreign) continue;
+    if (walker == UINT32_MAX && vet_template_walker(s, fn)) walker = f;
+    for (uint32_t p = 0; p < fn->param_count; ++p) {
+      uint32_t local = a->params[fn->param_start + p].local_id;
+      if (local < a->local_count) { owner[local] = f; param[local] = (int32_t)p; }
+    }
+    if (fn->variadic && fn->variadic_local_id < a->local_count) {
+      owner[fn->variadic_local_id] = f;
+      param[fn->variadic_local_id] = (int32_t)fn->param_count;
+    }
+  }
+  if (walker == UINT32_MAX) goto done;
+  /* To a fixed point: a wrapper of a wrapper is found on a later pass. */
+  for (unsigned pass = 0; pass < 32; ++pass) {
+    bool changed = false;
+    for (size_t i = 0; i < a->expression_count; ++i) {
+      const DynAstExpr *e = &a->expressions[i];
+      if (e->kind != DYN_EXPR_CALL || e->integer >= a->function_count) continue;
+      uint32_t g = (uint32_t)e->integer;
+      bool base = g == walker;
+      if (!base && found[g].template_at < 0) continue;
+      uint32_t template_at = base ? 0 : (uint32_t)found[g].template_at;
+      if (template_at >= e->item_count) continue;
+      uint32_t local;
+      if (!vet_passed_local(a, a->items[e->item_start + template_at].expression, &local) || owner[local] == UINT32_MAX)
+        continue;
+      uint32_t f = owner[local];
+      const DynAstFn *fn = &a->functions[f];
+      if (found[f].template_at >= 0 || param[local] >= (int32_t)fn->param_count ||
+          !vet_text_type(a, a->params[fn->param_start + (uint32_t)param[local]].type))
+        continue;
+      int32_t values = vet_values_param(a, fn);
+      if (values < 0) continue;
+      if (!base) {
+        /* The callee's values must be f's own values parameter. */
+        int32_t values_at = found[g].values_at;
+        uint32_t passed;
+        if (values_at < 0 || (uint32_t)values_at >= e->item_count ||
+            (uint32_t)values_at >= a->functions[g].param_count ||
+            !vet_passed_local(a, a->items[e->item_start + (uint32_t)values_at].expression, &passed) ||
+            owner[passed] != f || param[passed] != values)
+          continue;
+      }
+      found[f] = (VetTemplateFn){param[local], values};
+      changed = true;
+    }
+    if (!changed) break;
+  }
+  /* Each instance of a generic has its own copy of a call: check one. */
+  size_t seen_count = 0;
+  for (size_t i = 0; i < a->expression_count; ++i) {
+    const DynAstExpr *e = &a->expressions[i];
+    if (e->kind != DYN_EXPR_CALL || e->integer >= a->function_count) continue;
+    const DynAstFn *g = &a->functions[e->integer];
+    VetTemplateFn t = found[e->integer];
+    if (t.template_at < 0 || t.values_at != (int32_t)g->param_count) continue;
+    bool again = false;
+    for (size_t k = 0; k < seen_count && !again; ++k) again = seen[k] == e->span.start_byte;
+    if (again) continue;
+    if (seen_count == seen_capacity) {
+      size_t grown = seen_capacity ? seen_capacity * 2 : 64;
+      uint32_t *more = realloc(seen, grown * sizeof(*more));
+      if (!more) break;
+      seen = more;
+      seen_capacity = grown;
+    }
+    seen[seen_count++] = e->span.start_byte;
+    vet_template_call(a, s, (DynExprId)i, (uint32_t)t.template_at);
+  }
+done:
+  free(seen);
+  free(found);
+  free(owner);
+  free(param);
+}
 static void vet_rewound_views(const DynAstProgram *a, const DynSource *s) {
   if (!a->function_count || !a->param_count) return;
   VetRewind v = {.a = a, .s = s};
@@ -8275,6 +8408,7 @@ bool dyn_sema_base(DynAstProgram *a, const DynSource *s, unsigned *errors) {
     vet_copied_handles(a, s);
     vet_unread_state(a, s);
     vet_rewound_views(a, s);
+    vet_format_templates(a, s);
     for (size_t i = 0; i < a->expression_count; ++i) {
       const DynAstExpr *e = &a->expressions[i];
       if (e->kind == DYN_EXPR_BINARY && e->op == DYN_OP_MUL &&

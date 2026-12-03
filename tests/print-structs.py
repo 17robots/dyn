@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Structs and enums print their contents at run time through #typeof on an
-any, from any expression, on every backend; dyn check rejects a literal
-template whose hole count differs from its values."""
+any, from any expression, on every backend; dyn vet reports a literal
+template whose hole count differs from its values, and dyn check accepts it."""
 import os
 from pathlib import Path
 import shutil
@@ -70,8 +70,10 @@ with tempfile.TemporaryDirectory(prefix='dyn-print-structs-') as temporary:
         assert result.returncode == 0 and result.stdout == EXPECTED, (name, result)
     (work / 'bad').mkdir()
     (work / 'bad' / 'main.dyn').write_text('use "std/console"\n\nfn main() {\n  console.println("{} {}", 1)\n  console.println("{}", 1, 2)\n}\n')
-    checked = subprocess.run([DYN, 'check', str(work / 'bad')], capture_output=True, text=True, timeout=60)
+    built = subprocess.run([DYN, 'check', str(work / 'bad')], capture_output=True, text=True, timeout=60)
+    assert built.returncode == 0, built.stderr
+    checked = subprocess.run([DYN, 'vet', str(work / 'bad')], capture_output=True, text=True, timeout=60)
     assert checked.returncode != 0, checked
     assert 'format template has 2 holes but the call passes 1 value\n' in checked.stderr, checked.stderr
     assert 'format template has 1 hole but the call passes 2 values' in checked.stderr, checked.stderr
-print('PASS print structs: run-time TypeInfo walk on every backend; dyn check checks literal templates')
+print('PASS print structs: run-time TypeInfo walk on every backend; dyn vet checks literal templates')

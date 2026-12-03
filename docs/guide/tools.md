@@ -216,6 +216,11 @@ Casts that set a type stay: `wide := #cast(u64, n)`, an operand beside a
 literal (`#cast(u64, n) * 2`), and casts on both operands. A cast is reported
 only when every target agrees, so `#cast(i32, descriptor)` stays when
 `socket.Descriptor` is `isize` on Windows.
+It checks print templates the way Go vet checks printf: a call to a template
+function (one that hands its template to `fmt.template_piece`, or passes its
+template and values on to one, such as `console.println`, `strings.format` or a
+wrapper of your own) with a literal template whose specs, braces or value count
+are wrong; see [format templates](language.md#format-templates).
 It also checks failure handling by shape:
 - A struct local declared without a value and only ever passed by pointer is
   never read, so what the calls record in it is lost. An example is a state
