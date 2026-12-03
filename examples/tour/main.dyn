@@ -76,8 +76,7 @@ type Grid = [Cells]u8
 // A field may have a default; the rest start at zero. Literals, declarations
 // and mem.push all start from the defaults.
 struct Vec2 {
-  x: f32,
-  y: f32,
+  x, y: f32,   // neighbouring fields of one type share it
 }
 
 struct Player {

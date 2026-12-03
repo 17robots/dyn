@@ -12,8 +12,9 @@ behavior (std, vendor) is not language and is documented with each module.
    is still in scope, or of a global, function or module. A name is free again once its block
    or loop ends.
 3. **`:=` declares a mutable local from its value; `name: T` declares one of type `T`.**
-   `const` names a compile-time constant. Parameters are mutable copies; neighbouring parameters
-   of one type may share it: `fn elapsed(start, end: Instant)`.
+   `const` names a compile-time constant. Parameters are mutable copies. Neighbouring parameters
+   or struct fields of one type may share it: `fn elapsed(start, end: Instant)`,
+   `struct Vec3 { x, y, z: f32 }`.
 4. **Zero is a valid value of every type.** A declaration without a value is zero, or its
    struct's field defaults. `#init(p)` makes `*p` that same fresh value.
 5. **Types are written in full, with one shorthand.** A struct literal always names its type,

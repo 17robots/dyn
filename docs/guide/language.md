@@ -238,6 +238,10 @@ Constant expressions of literals (`100 * 2`) and constants declared without a ty
 through explicit `#cast`, so a plain `i64` never becomes `Cents` by accident; same-type arithmetic
 preserves the distinct type. Structs/enums remain nominal.
 
+Neighbouring fields of one type may share it: `struct Vec3 { x, y, z: f32 }` declares three `f32`
+fields, in that order, and a default written after the shared type, `lo, hi: i32 = 5`, applies to
+each of them.
+
 A struct field may declare a default: `struct Player { health: i32 = 100, armor: i32 }`. Defaults
 are compile-time values. Every fresh value of the struct takes them: a literal's omitted fields
 (`Player{}` or `Player{armor: 5}`), a declaration without an initializer (`p: Player`), and
