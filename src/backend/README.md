@@ -43,15 +43,26 @@ SSA code generation (`ssa.inc`), modeled on Go's compiler. Each function is
 built into SSA form while walking the IR (Braun et al.), then optimized:
 constant folding, dominator-based CSE that also removes repeated checks, a
 local load reuse pass that shares identical typed reads within one block until
-a store, call, copy, or other memory effect invalidates them, a
+a store, call, copy, or other memory effect invalidates them (a block whose
+only predecessor came earlier continues that block's reads, and a loop header
+whose loop writes no memory continues the reads of the block entering it), a
 range prover that removes bounds and overflow checks it can prove (including
+`xs[h % xs.len]`, and a probe index `(i + 1) % xs.len`, below the length once
+the remainder ran, and
 a counter counting down from an index already checked, `for at > used { at
 -= 1; line[at] = ... }`, and `whole[b..b + n]`, whose length folds to `n`), division
 by constants through multiplication (a dividend below 2^32 takes a 32-bit
 magic number, `ssa_magic32`: one `imul` and a shift; an even divisor
 whose 64-bit magic number needs 65 bits shifts the dividend first,
 `x / 100` as `mulhi(x >> 2, m) >> 2`, `ssa_magic_unsigned`), and loop-invariant
-code motion. A range test on one local with constant ends,
+code motion. In a loop that writes no memory (no store, call, copy, asm or
+volatile access), a load whose address comes from outside the loop moves to
+the block entering it when that adds no memory access: the entering block
+already reads the same place, or the load runs on every entry before anything
+that can fail (`ssa_hoist_loads`). A hash-table probe `for { slot :=
+&t.slots[i] ... i = (i + 1) & t.mask }` then reads `t.slots` and `t.mask`
+once. Its index check stays, since nothing relates `t.mask` to the length;
+with `& (t.slots.len - 1)` it becomes one `len != 0` check before the loop. A range test on one local with constant ends,
 `c >= 'a' && c <= 'z'`, is one unsigned compare, `c - 'a' <=u 25`
 (`ssa_range_test`), and in a value `a || b` or `a && b` whose right side
 cannot trap, call or read memory or-s or and-s the two bools instead of

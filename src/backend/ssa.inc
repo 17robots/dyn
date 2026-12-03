@@ -6536,17 +6536,28 @@ static bool ssa_value_writes(const SsaValue *v) {
 }
 /* Whether block sees the memory its immediate dominator had at its end:
    no block on a path between them writes memory. The walk goes back from
-   the predecessors and stops at the dominator; reaching block again (a
-   loop through it) or a long walk gives up. */
+   the predecessors and stops at the dominator; a long walk gives up.
+   Reaching block again is a loop through it: then block itself is on such
+   a path, so it must not write either (a loop header whose loop writes
+   nothing sees the memory it was entered with). */
 static bool ssa_quiet_since_idom(Ssa *s, uint32_t block, uint32_t *work, uint32_t *seen, uint32_t stamp) {
   uint32_t dominator = s->blocks[block].idom, top = 0, visits = 0;
   if (dominator == UINT32_MAX || dominator == block) return false;
   SsaBlock *b = &s->blocks[block];
+  if (b->preds.count > 64) return false;
   for (uint32_t p = 0; p < b->preds.count; ++p) work[top++] = b->preds.items[p];
+  bool looped = false;
   while (top) {
     uint32_t at = work[--top];
     if (at == dominator) continue;
-    if (at == block || at >= s->block_count || ++visits > 32) return false;
+    if (at == block) {
+      if (looped) continue;
+      looped = true;
+      for (uint32_t k = 0; k < b->values.count; ++k)
+        if (ssa_value_writes(&s->values[b->values.items[k]])) return false;
+      continue;
+    }
+    if (at >= s->block_count || ++visits > 32) return false;
     if (seen[at] == stamp) continue;
     seen[at] = stamp;
     SsaBlock *x = &s->blocks[at];
@@ -6619,8 +6630,12 @@ static bool ssa_reuse_loads(Ssa *s, const uint32_t *order, uint32_t n) {
     if (!continues) {
       store_count = live_count = 0;
       uint32_t idom = block->idom;
-      if (block->preds.count > 1 && idom < s->block_count && end_epoch[idom] &&
-          ssa_quiet_since_idom(s, order[i], work, seen, i + 1)) {
+      /* A block whose only predecessor came earlier, but not just before
+         it, sees that block's memory at its end; a join, its immediate
+         dominator's when no path between them writes. */
+      if (idom < s->block_count && end_epoch[idom] &&
+          (block->preds.count == 1 ? block->preds.items[0] == idom
+                                   : ssa_quiet_since_idom(s, order[i], work, seen, i + 1))) {
         epoch = end_epoch[idom];
         dominated = true;
         live_count = saved_n[idom];
@@ -8097,6 +8112,25 @@ static bool ssa_masked_by_cap_m1(Ssa *s, int32_t id, int32_t cap, unsigned depth
   }
   return false;
 }
+/* Whether id is an unsigned remainder by cap, or a phi of such remainders
+   and itself: x % cap <u cap whenever the remainder ran, since it cannot
+   run with cap == 0 (its own check or the hardware stops first). So
+   `xs[h % xs.len]` and a probe `i = (i + 1) % xs.len` stay in bounds. */
+static bool ssa_reduced_by_cap(Ssa *s, int32_t id, int32_t cap, unsigned depth) {
+  if (id < 0 || cap < 0 || depth > 2) return false;
+  SsaValue *v = &s->values[id];
+  if (v->op == SO_COPY) return ssa_reduced_by_cap(s, v->a, cap, depth + 1);
+  if (v->op == SO_REM) return !v->aux2 && v->cls == SC_INT && ssa_resolve(s, v->b) == ssa_resolve(s, cap);
+  if (v->op == SO_PHI && v->count && depth == 0) {
+    for (uint32_t p = 0; p < v->count; ++p) {
+      int32_t arm = (int32_t)s->lists[v->list + p];
+      if (arm == id) continue;
+      if (!ssa_reduced_by_cap(s, arm, cap, depth + 1)) return false;
+    }
+    return true;
+  }
+  return false;
+}
 static bool ssa_phi_step_le_sibling(Ssa *s, uint32_t block, uint32_t before, int32_t x, int32_t bound) {
   if (x < 0 || bound < 0 || !s->dom_enter) return false;
   int32_t p1 = x;
@@ -8330,7 +8364,8 @@ static bool ssa_prove(Ssa *s, const uint32_t *order, uint32_t n) {
                    ssa_down_count_below(s, b, kept, v->a, v->b) ||
                    ssa_below_via_phi_le(s, b, v->a, v->b) ||
                    ssa_phi_step_le_sibling(s, b, kept, v->a, v->b) ||
-                   ssa_phi_offset_below(s, b, v->a, v->b);
+                   ssa_phi_offset_below(s, b, v->a, v->b) ||
+                   ssa_reduced_by_cap(s, v->a, v->b, 0);
           /* Exact equivalence for all uint64 x, cap: (x & (cap - 1)) <u cap
              iff cap != 0. Rewriting makes the check loop-invariant so CSE and
              guarded hoisting collapse every probe/ring-buffer check into one. */
@@ -8838,9 +8873,6 @@ static void ssa_divisions(Ssa *s, const uint32_t *order, uint32_t n) {
     }
   }
 }
-/* Loop-invariant code motion: pure values whose operands come from outside
-   a loop move to the block that enters the loop. Checks, loads and calls stay
-   where they are, so panics and memory effects keep their order. */
 /* ---- Accumulator recursion ----
 
    `return f(a) + x` in a function that only computes, where + is checked
@@ -10447,6 +10479,123 @@ static bool ssa_zero_loops(Ssa *s, const uint32_t *order, uint32_t n) {
   }
   return changed;
 }
+/* An address operand with no operands of its own (a constant, frame or
+   symbol address): a copy of it computes the same value anywhere. */
+static bool ssa_rematerializable(const SsaValue *v) {
+  return (v->op == SO_CONST && v->cls == SC_INT) || v->op == SO_FRAME || (v->op == SO_SYMBOL && v->aux2 != SYM_TLS);
+}
+static bool ssa_same_operand(Ssa *s, int32_t x, int32_t y) {
+  if (x == y) return true;
+  if (x < 0 || y < 0) return false;
+  const SsaValue *a = &s->values[x], *b = &s->values[y];
+  return ssa_rematerializable(a) && a->op == b->op && a->cls == b->cls && a->aux == b->aux && a->aux2 == b->aux2 &&
+         a->c == b->c;
+}
+/* A load in `entry` reading what load `id` reads, with nothing after it
+   in `entry` that writes memory, or -1. */
+static int32_t ssa_entry_load(Ssa *s, uint32_t entry, uint32_t id) {
+  SsaBlock *e = &s->blocks[entry];
+  const SsaValue *v = &s->values[id];
+  for (uint32_t k = e->values.count; k-- > 0;) {
+    uint32_t other = e->values.items[k];
+    const SsaValue *o = &s->values[other];
+    if (o->dead) continue;
+    if (ssa_value_writes(o)) return -1;
+    if (o->op == SO_LOAD && other != id && o->cls == v->cls && o->aux == v->aux && o->aux2 == v->aux2 &&
+        o->scale == v->scale && ssa_same_operand(s, o->a, v->a) && ssa_same_operand(s, o->b, v->b))
+      return (int32_t)other;
+  }
+  return -1;
+}
+/* Loop-invariant loads. In a loop where nothing writes memory (no store,
+   call, copy, fill, asm or volatile access), a load whose address comes from
+   outside the loop reads the same bytes on every iteration. It moves to
+   `entry` when that cannot add a memory access the program would not make:
+   `entry` already reads the same place after its last write, so the loop's
+   load takes that value; or the load is in the header with nothing before
+   it there that can fail or read memory, so it runs on every entry before
+   anything observable, and runs at the end of `entry` instead. Loads of
+   `p.field`, `p.items.len` or a frame local in a probe loop then read memory
+   once per loop instead of once per iteration. */
+static bool ssa_hoist_loads(Ssa *s, const uint32_t *order, uint32_t n, uint32_t first, const uint32_t *chain,
+                            uint32_t chain_count, uint32_t entry, const uint32_t *stamp, uint32_t mark) {
+  for (uint32_t j = first; j < n; ++j) {
+    uint32_t b = order[j];
+    if (stamp[b] != mark) continue;
+    SsaBlock *block = &s->blocks[b];
+    for (uint32_t k = 0; k < block->values.count; ++k) {
+      const SsaValue *v = &s->values[block->values.items[k]];
+      if (!v->dead && ssa_value_writes(v)) return false;
+    }
+  }
+  uint32_t chain_at = 0;
+  bool chain_ok = true;
+  bool changed = false;
+  for (uint32_t j = first; j < n && !s->failed; ++j) {
+    uint32_t b = order[j];
+    if (stamp[b] != mark) continue;
+    /* On that path, the prefix before a load runs nothing that can fail
+       or touch memory, except loads already moved. */
+    bool clean = chain_ok && chain_at < chain_count && chain[chain_at] == b;
+    bool in_chain = clean;
+    uint32_t kept = 0;
+    for (uint32_t k = 0; k < s->blocks[b].values.count; ++k) {
+      uint32_t id = s->blocks[b].values.items[k];
+      SsaValue *v = &s->values[id];
+      if (v->dead) { s->blocks[b].values.items[kept++] = id; continue; }
+      if (v->op != SO_LOAD) {
+        if (v->op != SO_PHI && !ssa_pure(v)) clean = false;
+        s->blocks[b].values.items[kept++] = id;
+        continue;
+      }
+      bool invariant = true;
+      int32_t operands[2] = {v->a, v->b};
+      for (unsigned o = 0; o < 2 && invariant; ++o) {
+        int32_t op = operands[o];
+        if (op >= 0 && stamp[s->values[op].block] == mark && !ssa_rematerializable(&s->values[op])) invariant = false;
+      }
+      int32_t same = invariant ? ssa_entry_load(s, entry, id) : -1;
+      if (same >= 0) {
+        ssa_replace(s, id, same);
+        s->values[id].dead = true;
+        changed = true;
+        continue;
+      }
+      if (!invariant || !clean) {
+        clean = false;
+        s->blocks[b].values.items[kept++] = id;
+        continue;
+      }
+      /* Operands computed in the loop get copies in `entry`. */
+      for (unsigned o = 0; o < 2 && !s->failed; ++o) {
+        int32_t op = o ? s->values[id].b : s->values[id].a;
+        if (op < 0 || stamp[s->values[op].block] != mark) continue;
+        SsaValue original = s->values[op];
+        int32_t copy = ssa_value(s, entry, (SsaOp)original.op, original.cls, original.a, original.b, original.c,
+                                 original.aux, original.aux2);
+        if (s->failed) return changed;
+        s->values[copy].retain_constant = original.retain_constant;
+        ssa_push(s, &s->blocks[entry].values, (uint32_t)copy);
+        if (o) s->values[id].b = copy;
+        else s->values[id].a = copy;
+      }
+      if (s->failed) return changed;
+      s->values[id].block = entry;
+      ssa_push(s, &s->blocks[entry].values, id);
+      changed = true;
+    }
+    s->blocks[b].values.count = kept;
+    if (in_chain) { chain_ok = clean; ++chain_at; }
+  }
+  if (changed && s->ctx->optimization_remarks)
+    fprintf(stderr, "remark: %s: loop-invariant loads moved out of a loop that writes no memory\n", s->f->name);
+  return changed;
+}
+/* Loop-invariant code motion: pure values whose operands come from outside
+   a loop move to the block that enters the loop. Loads move only from loops
+   that write no memory (ssa_hoist_loads), and checks only where no other
+   failure or memory effect can come first, so panics and memory effects
+   keep their order. Calls stay where they are. */
 static bool ssa_hoist(Ssa *s, const uint32_t *order, uint32_t n) {
   uint32_t stamp_cap = s->block_count + 32;
   uint32_t *stamp = ssa_temp_zero(s, (size_t)stamp_cap * sizeof(uint32_t)), *work = ssa_temp(s, ((size_t)stamp_cap + 1) * sizeof(uint32_t));
@@ -10526,16 +10675,37 @@ static bool ssa_hoist(Ssa *s, const uint32_t *order, uint32_t n) {
       }
       block->values.count = kept;
     }
+    /* The header and the blocks it falls straight into: they run on every
+       entry, in this order. */
+    uint32_t chain[8], chain_count = 0;
+    for (uint32_t at = header; chain_count < 8;) {
+      chain[chain_count++] = at;
+      SsaBlock *x = &s->blocks[at];
+      if (x->kind != SB_PLAIN || x->succ[0] >= s->block_count || stamp[x->succ[0]] != mark) break;
+      at = x->succ[0];
+      if (at == header || s->blocks[at].preds.count != 1) break;
+    }
+    if (ssa_pass_on("hoist_loads") && ssa_hoist_loads(s, order, n, i, chain, chain_count, entry, stamp, mark))
+      changed = true;
+    if (s->failed) return changed;
     /* Hoist loop-invariant SO_CHECKs from `header` itself unconditionally into
        `entry`: a loop header always executes on entry from `entry`, so moving
-       invariant checks before any side effect needs no trip guard. */
-    h = &s->blocks[header];
-    if (!s->ctx->debug_mode && ssa_pass_on("hoist_checks")) {
+       invariant checks before any side effect needs no trip guard. Past the
+       header, along the blocks it falls straight into, only while nothing
+       before the check can fail or read memory: then no other failure can
+       come first. */
+    bool hstop = false, effects = false;
+    for (uint32_t ci = 0; ci < chain_count && !hstop && !(ci && effects) && !s->ctx->debug_mode &&
+                          ssa_pass_on("hoist_checks"); ++ci) {
+      h = &s->blocks[chain[ci]];
       uint32_t hkept = 0;
-      bool hstop = false;
       for (uint32_t hk = 0; hk < h->values.count; ++hk) {
         uint32_t hid = h->values.items[hk];
         SsaValue *hv = &s->values[hid];
+        if (!hstop && !hv->dead && hv->op != SO_CHECK && hv->effect) {
+          effects = true;
+          if (ci) hstop = true;
+        }
         if (!hstop && !hv->dead) {
           if (hv->op == SO_CALL || hv->op == SO_PANIC || hv->op == SO_TRAP || hv->op == SO_VLOOP ||
               hv->op == SO_VLOAD || hv->op == SO_VSTORE ||
@@ -10564,7 +10734,7 @@ static bool ssa_hoist(Ssa *s, const uint32_t *order, uint32_t n) {
               }
               s->values[hid].block = entry;
               ssa_push(s, &s->blocks[entry].values, hid);
-              h = &s->blocks[header];
+              h = &s->blocks[chain[ci]];
               changed = true;
               continue;
             }
