@@ -96,7 +96,9 @@ fn main() {
 }
 ```
 
-- `items` is an ordinary slice: index it, walk it, pass it on.
+- `items` is an ordinary slice: index it, walk it, pass it on. An `Array`
+  itself is not iterable, so `for e in enemies` is an error; loop over
+  `enemies.items`.
 - `push` adds to the end; `push_ref` also returns the new element. `push_all`
   adds a slice, `pop` removes and returns the last element and fails (`T!`)
   when the array is empty, and `clear` empties the array.
@@ -107,6 +109,32 @@ fn main() {
   `items` go stale at the next push. Storage that is the arena's newest push
   grows in place when its block has room; otherwise the array moves and the
   old storage stays in the arena. A capacity that covers the count avoids both.
+
+Walking an array uses the ordinary `for` forms on `items`: a copy of each
+element, a pointer to change it in place, and the index when the body needs it:
+
+```dyn
+use "heap/container/array"
+use "heap/mem"
+use "std/console"
+
+fn main() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  scores: array.Array<i32>
+  array.init(&scores, arena, 0)
+  array.push(&scores, 90)
+  array.push(&scores, 85)
+  for score, i in scores.items {
+    console.println("{}: {}", i, score)
+  }
+  for *score in scores.items {
+    score.* += 1
+  }
+  last := array.pop(&scores) catch 0 // pop fails when the array is empty
+  console.println("last {}, {} left", last, array.len(&scores))
+}
+```
 
 ## Chunk lists
 

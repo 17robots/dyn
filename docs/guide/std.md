@@ -172,6 +172,54 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 | `heap/image/png`, `qoi` | PNG and QOI encode and decode, with caller RGBA storage |
 | `heap/image/bmp`, `tga`, `gif`, `jpeg` | BMP/TGA read-write, first-frame GIF and baseline JPEG decode |
 
+#### Reading JSON
+
+`json.parse(arena, text)` returns the root `*const json.Value` or fails with
+`parse.ParseErr`. `json.get<T>(object, key)` reads one member as an integer type, `f32`,
+`f64`, `bool`, `[]const u8` or `*const json.Value`, and fails with `NotFound`
+when it is missing or null, so `catch` gives an optional member its default.
+`json.as<T>(value)` reads a value itself by the same rules, and `json.kind`
+says what a value is.
+
+Objects and arrays are linked lists of their children: start at `value.first`
+and follow `next` until `nil`. An object member carries its name in `key`; an
+array element has an empty key. `json.at(array, i)` and `json.count(value)`
+also exist, but each walks the list, so loop with `first`/`next`:
+
+```dyn
+use "heap/encoding/json"
+use "heap/mem"
+use "std/console"
+
+fn main() {
+  arena := mem.arena_alloc(0)
+  defer mem.arena_release(arena)
+  source := `{"name": "ada", "scores": [90, 85, 77], "admin": true}`
+  root := json.parse(arena, source) catch {
+    console.eprintln("not valid JSON")
+    return
+  }
+  member := root.first
+  for member != nil {
+    console.println("{}: {}", member.key, json.kind(member))
+    member = member.next
+  }
+  total: i64 = 0
+  score := json.object_get(root, "scores").first
+  for score != nil {
+    total += json.as<i64>(score) catch 0
+    score = score.next
+  }
+  name := json.get<[]const u8>(root, "name") catch "anonymous"
+  console.println("{} scored {}", name, total)
+}
+```
+
+This prints `name: String`, `scores: Array`, `admin: Bool` and
+`ada scored 252`. A lookup that misses returns the read-only `json.Nil` stub
+(kind `Missing`), so `json.object_get(root, "absent").first` is `nil` and the
+loop simply does not run.
+
 ### Operating system
 
 | Package | Purpose |
