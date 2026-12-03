@@ -2457,6 +2457,11 @@ static uint64_t instance_hash(DynAstProgram *a, const DynSource *s,
    against the instance's concrete signature. Type arguments are removed from
    the call, so later passes see an ordinary direct call. */
 /* The instance of a generic function for args, as a function value. */
+/* The instance being checked, if any, made the call that created function. */
+static void sema_instance_caller(Sema *sema, DynAstProgram *a, uint32_t function) {
+  if (sema->current_function != UINT32_MAX && a->functions[sema->current_function].is_instance)
+    a->instances[a->functions[function].instance].caller = a->functions[sema->current_function].instance;
+}
 static DynType generic_function_value(Sema *sema, DynAstProgram *a, DynExprId id, uint32_t generic,
                                       const DynType *args, DynSpan call, const DynSource *s, unsigned *errors) {
   DynAstGeneric g = a->generics[generic];
@@ -2485,6 +2490,7 @@ static DynType generic_function_value(Sema *sema, DynAstProgram *a, DynExprId id
       error_out_of_memory(call, s, errors);
       return a->expressions[id].type = DYN_TYPE_ERROR;
     }
+    sema_instance_caller(sema, a, function);
   }
   DynAstExpr *e = &a->expressions[id];
   e->kind = DYN_EXPR_FUNCTION;
@@ -2719,6 +2725,7 @@ static DynType check_generic_call(Sema *sema, DynAstProgram *a, DynExprId id,
       if (values != local_values) free(values);
       return a->expressions[id].type = DYN_TYPE_ERROR;
     }
+    sema_instance_caller(sema, a, function);
   }
   /* Check value arguments against the concrete parameters, dropping leading
      explicit type arguments from the call. */
@@ -6932,14 +6939,7 @@ failed:
 }
 /* The instance whose body contains this instance's call, or UINT32_MAX. */
 static uint32_t instance_caller(DynAstProgram *a, uint32_t instance) {
-  DynAstInstance in = a->instances[instance];
-  for (size_t f = 0; f < a->function_count; ++f) {
-    DynAstFn *fn = &a->functions[f];
-    if (fn->is_instance && fn->span.start_byte <= in.call.start_byte &&
-        in.call.end_byte <= fn->span.end_byte && a->instances[fn->instance].depth + 1 == in.depth)
-      return fn->instance;
-  }
-  return UINT32_MAX;
+  return a->instances[instance].caller;
 }
 /* Name the instance and the calls that required it, innermost first. */
 static void instance_trace(DynAstProgram *a, const DynSource *s, uint32_t instance) {

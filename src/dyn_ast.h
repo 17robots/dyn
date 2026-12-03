@@ -375,6 +375,10 @@ typedef struct {
 } DynAstGeneric;
 typedef struct {
   uint32_t generic, function, depth;
+  /* The instance whose body made the call that required this one, or
+     UINT32_MAX. Instances of one generic share their source span, so only
+     this tells which of them it was. */
+  uint32_t caller;
   DynType args[DYN_MAX_TYPE_PARAMS];
   DynSpan call;
   uint64_t hash;

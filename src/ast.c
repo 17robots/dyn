@@ -1340,7 +1340,7 @@ uint32_t dyn_ast_instantiate(DynAstProgram *a, const DynSource *s, uint32_t gene
     ++fn.param_count;
   }
   DynAstInstance instance = {.generic = generic, .function = (uint32_t)a->function_count,
-                             .depth = depth, .call = call, .hash = hash};
+                             .depth = depth, .caller = UINT32_MAX, .call = call, .hash = hash};
   memcpy(instance.args, args, g.type_param_count * sizeof(*args));
   a->instances[a->instance_count++] = instance;
   a->functions[a->function_count] = fn;
