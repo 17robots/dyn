@@ -7598,16 +7598,27 @@ static bool vet_local_name(const DynAstProgram *a, DynExprId id, uint32_t *local
 static bool vet_zero_literal(const DynAstProgram *a, DynExprId id) {
   return id < a->expression_count && a->expressions[id].kind == DYN_EXPR_INT && a->expressions[id].integer == 0;
 }
+/* Whether span lies in the body of a for loop. */
+static bool vet_in_loop(const DynAstProgram *a, DynSpan span) {
+  for (size_t i = 0; i < a->statement_count; ++i) {
+    const DynAstStmt *st = &a->statements[i];
+    if (st->kind == DYN_STMT_FOR && st->span.start_byte <= span.start_byte && span.end_byte <= st->span.end_byte)
+      return true;
+  }
+  return false;
+}
 static void vet_unread_state(const DynAstProgram *a, const DynSource *s) {
   if (!a->local_count || !a->expression_count) return;
   bool *zero_declared = calloc(a->local_count, sizeof(bool));
   uint32_t *passed = calloc(a->local_count, sizeof(uint32_t));
+  /* The call each local was last passed to, by pointer. */
+  DynSpan *passed_at = calloc(a->local_count, sizeof(DynSpan));
   uint32_t *reads = calloc(a->local_count, sizeof(uint32_t));
   bool *passed_name = calloc(a->expression_count, sizeof(bool));
   /* The struct local each local was initialized from by a call taking its address. */
   uint32_t *filled_by = malloc(a->local_count * sizeof(uint32_t));
   DynSpan *filled_at = calloc(a->local_count, sizeof(DynSpan));
-  if (!zero_declared || !passed || !reads || !passed_name || !filled_by || !filled_at) goto done;
+  if (!zero_declared || !passed || !passed_at || !reads || !passed_name || !filled_by || !filled_at) goto done;
   for (uint32_t i = 0; i < a->local_count; ++i) filled_by[i] = UINT32_MAX;
   for (size_t i = 0; i < a->statement_count; ++i) {
     const DynAstStmt *st = &a->statements[i];
@@ -7627,6 +7638,7 @@ static void vet_unread_state(const DynAstProgram *a, const DynSource *s) {
           !vet_local_name(a, address->left, &local)) continue;
       passed_name[address->left] = true;
       ++passed[local];
+      passed_at[local] = e->span;
     }
   }
   for (size_t i = 0; i < a->expression_count; ++i) {
@@ -7651,6 +7663,10 @@ static void vet_unread_state(const DynAstProgram *a, const DynSource *s) {
   }
   for (uint32_t local = 0; local < a->local_count; ++local) {
     if (!zero_declared[local] || !passed[local] || reads[local]) continue;
+    /* Passed to several calls, or to one call in a loop, it carries what
+       one call records to the next, which reads it through the pointer:
+       state such as a REPL's variables. */
+    if (passed[local] > 1 || vet_in_loop(a, passed_at[local])) continue;
     DynSpan name = a->locals[local].name;
     int length = (int)(name.end_byte - name.start_byte);
     char message[320];
@@ -7732,6 +7748,7 @@ static void vet_unread_state(const DynAstProgram *a, const DynSource *s) {
 done:
   free(zero_declared);
   free(passed);
+  free(passed_at);
   free(reads);
   free(passed_name);
   free(filled_by);

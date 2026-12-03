@@ -183,7 +183,8 @@ It also checks failure handling by shape:
 - A struct local declared without a value and only ever passed by pointer is
   never read, so what the calls record in it is lost. An example is a state
   struct with a `failed` field that nothing checks. Write `_ = state` to drop
-  it on purpose.
+  it on purpose. A local passed to several calls, or to one call in a loop,
+  is not reported: each call reads what the one before recorded.
 - A result tested for being empty (`text.len == 0`) before the state its
   call filled in is read. An empty result can be a success, such as an empty
   file; test the state's own flag.

@@ -71,6 +71,16 @@ fn main() {
   looked = Status{}
   save(&looked, "d.txt")
   _ = looked
+  // State that one call records and the next reads through the pointer,
+  // such as a REPL's variables, is not lost: in a loop, or several calls.
+  repl: Counts
+  for i in 0..3 {
+    _ = i
+    tally(&repl)
+  }
+  twice: Note
+  record(&twice)
+  record(&twice)
 }
 
 // Status-shaped helpers: the lint knows no function by name.
@@ -136,4 +146,4 @@ with tempfile.TemporaryDirectory(prefix='dyn-vet-unread-') as temporary:
     assert found('main.dyn:52:3:', "'reused' gets a new value before what the calls recorded in it is read"), warnings
     checked = subprocess.run([DYN, 'check', str(project)], capture_output=True, text=True, timeout=60, env=env)
     assert checked.returncode == 0, checked.stderr
-print('PASS vet unread state: lost failures, statuses reset before they are read, and empty results as failure tests, by shape')
+print('PASS vet unread state: lost failures, statuses reset before they are read, empty results as failure tests, and state carried between calls, by shape')
