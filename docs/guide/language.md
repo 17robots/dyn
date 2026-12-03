@@ -307,8 +307,10 @@ moves the value out and leaves `file` fresh, as a declaration without an initial
 old name can no longer close the same handle. A function may still return a `nocopy` value it made.
 `mem.Arena`, `heap.Heap` (`heap/mem/heap`), `sync.Channel<T>`, `thread.Scope` and `fiber.Fiber` are `nocopy`.
 
-Functions may accept and return primitive or struct values. Arguments evaluate left-to-right and
-must match declared parameter count/types, subject to normal lossless conversions. Non-void
+Functions may accept and return primitive or struct values. Neighbouring parameters of one type
+may share it: `fn elapsed(start, end: Instant) i64` declares `start: Instant, end: Instant`.
+Arguments evaluate left-to-right and must match declared parameter count/types, subject to normal
+lossless conversions. Non-void
 functions must return on every reachable exit. A `for` with no condition and no `break` is not
 an exit, so a function may end with one; code after it is allowed but never runs. Calling a non-void function as a statement is an
 error; use `_ = call()` to discard its result. Forward calls and direct recursion are supported.

@@ -12,7 +12,8 @@ behavior (std, vendor) is not language and is documented with each module.
    is still in scope, or of a global, function or module. A name is free again once its block
    or loop ends.
 3. **`:=` declares a mutable local from its value; `name: T` declares one of type `T`.**
-   `const` names a compile-time constant. Parameters are mutable copies.
+   `const` names a compile-time constant. Parameters are mutable copies; neighbouring parameters
+   of one type may share it: `fn elapsed(start, end: Instant)`.
 4. **Zero is a valid value of every type.** A declaration without a value is zero, or its
    struct's field defaults. `#init(p)` makes `*p` that same fresh value.
 5. **Types are written in full, with one shorthand.** A struct literal always names its type,
@@ -25,7 +26,10 @@ behavior (std, vendor) is not language and is documented with each module.
 ## Values and conversions
 
 7. **Conversions are implicit only when lossless on every target.** `usize` and `isize` count as
-   anywhere from 32 to 64 bits. Everything else needs `#cast`.
+   anywhere from 32 to 64 bits. Everything else needs `#cast`. An index or slice bound is the
+   one exception: it takes any integer type no wider than `usize` on the target, signed ones
+   included (a negative value fails the bounds check), so an `i64` index builds on 64-bit
+   targets and needs `#cast(usize, i)` on 32-bit ones.
 8. **Literals take the type they go into,** a distinct number type included: `price: Cents = 0`,
    `price == 0`, `price + 1`. So do constant expressions of literals (`100 * 2`) and constants
    declared without a type (`const Ten := 10`). A value of the base type still needs `#cast`.
