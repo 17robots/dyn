@@ -12,6 +12,98 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.63
+
+Newcomer fixes from three evaluations: a Go/Python developer, a C/Zig/Odin
+developer, and an audit of 75 common beginner mistakes.
+
+### Language
+
+- **Literals take distinct types:** `price: Cents = 1250` compiles where
+  `distinct type Cents = i64`. This also works for constant expressions of
+  literals and untyped `const` values, in every place a literal already adapts.
+  A plain value of the base type still needs `#cast`.
+- **`break value` in a catch block:** a catch block on a call that returns a
+  value can end with `break value`, and the value becomes the result of the
+  catch, so code can log the error and continue with a default. A bare `break`
+  still leaves the innermost loop. `break name` is a label break when a loop has
+  that label.
+- **Portable index rule (breaking):** an index or slice bound must be an
+  integer of at most 32 bits, or `usize`/`isize`, on every target. An `i64` or
+  `u64` index needs `#cast(usize, i)`, and `dyn fix` adds the cast.
+- **Documented:** grouped parameters and grouped struct fields
+  (`x, y: f32`, `fn span(start, end: i64)`).
+
+### Printing
+
+- **Enums with a payload print:** for example `Invalid(4)`. An error union prints
+  the member it holds, and `io.IoErr` keeps its plain-words text (`not found`).
+- **Alignment:** `{:<N}` and `{:>N}` work on every printable value and combine
+  with precision and hexadecimal. Numbers align right and everything else
+  aligns left by default (**changed:** `{:8}` on text used to pad on the left).
+  `{:x}` is removed; write `{x}`.
+- **Marked mistakes at run time:** a template mistake prints a marker in place
+  and never shifts later values: `{!missing}`, `{!extra: 3}`,
+  `{!bad spec ':<x10': 3.5}`, `{!spec ':.2' on text: hello}`,
+  `{!no text: *Node}`. `strings.format` no longer panics on a mismatch, and
+  `html` marks extra values.
+- **Template check in `dyn vet`:** vet checks the templates of template
+  functions, like Go vet's printf check. A template function hands its text to `fmt.template_piece`, directly
+  or through wrappers, across modules. Helpers such as SQL `exec` or loggers
+  are never flagged.
+
+### Diagnostics
+
+- **Hints for other languages' spellings:** most come with a `dyn fix` rewrite:
+  `as`, `elif`, a C-style `for`, closures, `fn` inside a struct, methods
+  (`p.bump()` suggests `bump(&p)`; `name.len()` suggests `name.len`), `func`,
+  `def`, `function`, a local `const x = ...`, `and`/`or`/`not`, `int`,
+  `string`, `True`, `None` and `null`.
+- A missing `}` is reported at the `{` it leaves open.
+- A missing `fn main` names the module, without showing internal source.
+- `<error>` placeholders no longer appear in follow-on errors.
+- Number mismatches show the `#cast(T, value)` that fixes them, and pointer
+  arithmetic points to `#slice`.
+- A run-time `#assert` points to `testing.expect` and `panic.assert`.
+- Runtime checks fail in plain words, such as
+  `nil pointer dereference (pointer.nonnull.ok)`.
+- `dyn chek` suggests `check`.
+- The note for a failed generic instance names the right call.
+- `dyn vet` no longer reports state carried from call to call as unread, and
+  it reports `catch err { }` that drops the error.
+
+### Tools
+
+- **Build from the parent directory:** `dyn build hello` writes `hello/hello`.
+- **Cache stamp:** the executable cache stamp moved from `OUTPUT.dyncache` to
+  the per-user cache directory. A stamp left by an older compiler is deleted.
+- **Isolated tests:** `dyn test`, `dyn fuzz` and `dyn bench` run each test in
+  its own process. A failure no longer stops the run, and the run ends with a
+  summary (`test result: FAILED. 3 passed; 2 failed`). Harness frames are hidden.
+  `expect_equal` prints the expected and actual values, and its parameters are
+  now `actual, expected`.
+- **`dyn fmt` layout:** fmt writes `fn main() {` and `P{ x: 1 }`, and removes
+  parentheses around a whole `if`/`for` condition. `--diff` prints unified hunks with three
+  lines of context.
+
+### Performance
+
+- Release builds read a struct field once, before a loop that writes no memory.
+- Index checks that can never fail are removed (`xs[h % xs.len]`).
+- The 10M-key hash-map benchmark gap to gcc -O2 went from +17% to +9.5%.
+
+### Documentation
+
+- **README:** opens with what Dyn is, install, a first program and where to
+  go next (`brief.md`). Toolchain internals moved to
+  `docs/internals/toolchain-and-sdk.md`.
+- **Doc fixes:** about 62 doc-vs-compiler mismatches are fixed. Examples:
+  printing lives in `std/console`; `find`/`pop` return `T!`; the `main` signatures; and
+  integer-to-float conversion.
+- **New `tests/documentation-names.py`:** checks every `module.member` and
+  module path the docs mention.
+- **New sections:** reading JSON objects and arrays, and iterating an `Array`.
+
 ## 0.1.0-preview.62
 
 ### Language Server (`dyn lsp`)

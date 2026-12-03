@@ -4,10 +4,24 @@ Generated automatically by `tools/sync-book.py` from this commit's compiler,
 standard library and `CHANGELOG.md`. Every list and sample output below is
 verified by `tests/book.py`.
 
-## Release 0.1.0-preview.62
+## Release 0.1.0-preview.63
 
-- **Punctuation-only `triggerCharacters`:** Removed letters and `_` from `completionProvider.triggerCharacters` (keeping only `"."`, `"/"`, `"#"`, `"\""`) so editors like DNA can filter open completion popups smoothly in memory instead of firing a server round-trip on every keystroke.
-- **`.Variant` completion in unclosed `case` blocks:** `lsp_completion_shorthand_enum` now completes enum variants in unclosed `case` blocks (`case m { .` before typing `}`) and arms with an empty `=>` (`case m { . =>`).
+- **Literals take distinct types:** `price: Cents = 1250` compiles where `distinct type Cents = i64`.
+- **`break value` in a catch block:** a catch block on a call that returns a value can end with `break value`, and the value becomes the result of the catch, so code can log the error and continue with a default.
+- **Portable index rule (breaking):** an index or slice bound must be an integer of at most 32 bits, or `usize`/`isize`, on every target.
+- **Documented:** grouped parameters and grouped struct fields (`x, y: f32`, `fn span(start, end: i64)`).
+- **Enums with a payload print:** for example `Invalid(4)`.
+- **Alignment:** `{:<N}` and `{:>N}` work on every printable value and combine with precision and hexadecimal.
+- **Marked mistakes at run time:** a template mistake prints a marker in place and never shifts later values: `{!missing}`, `{!extra: 3}`, `{!bad spec ':<x10': 3.5}`, `{!spec ':.2' on text: hello}`, `{!no text: *Node}`.
+- **Template check in `dyn vet`:** vet checks the templates of template functions, like Go vet's printf check.
+- **Hints for other languages' spellings:** most come with a `dyn fix` rewrite: `as`, `elif`, a C-style `for`, closures, `fn` inside a struct, methods (`p.bump()` suggests `bump(&p)`; `name.len()` suggests `name.len`), `func`, `def`, `function`, a local `const x = ...`, `and`/`or`/`not`, `int`, `string`, `True`, `None` and `null`.
+- **Build from the parent directory:** `dyn build hello` writes `hello/hello`.
+- **Cache stamp:** the executable cache stamp moved from `OUTPUT.dyncache` to the per-user cache directory.
+- **Isolated tests:** `dyn test`, `dyn fuzz` and `dyn bench` run each test in its own process.
+- **`dyn fmt` layout:** fmt writes `fn main() {` and `P{ x: 1 }`, and removes parentheses around a whole `if`/`for` condition.
+- **README:** opens with what Dyn is, install, a first program and where to go next (`brief.md`).
+- **Doc fixes:** about 62 doc-vs-compiler mismatches are fixed.
+- **New `tests/documentation-names.py`:** checks every `module.member` and module path the docs mention.
 
 ## Language lexicon
 
