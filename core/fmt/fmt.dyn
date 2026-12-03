@@ -659,9 +659,67 @@ pub fn template_piece(template: []const u8, at: usize) Piece {
   return Piece{ text: template[at..at + 1], end: at + 1, kind: .Stray }
 }
 
-// A struct prints as Name{field: value, ...} and a plain enum as its
-// variant's name, read through the value's TypeInfo. Anything else has no
-// text form here.
+// What an enum value holds, read through its TypeInfo: the variant whose tag
+// it has (found is false when none has it), and where the payload starts.
+struct EnumValue { readable: bool, found: bool, tag: u64, variant: TypeMember, payload: usize }
+
+fn type_info_for(type_id: u64) TypeInfo {
+  probe: any
+  reflect.point(&probe, type_id, 0)
+  return #typeof(probe)
+}
+
+fn enum_value(info: TypeInfo, at: usize) EnumValue {
+  held := EnumValue{}
+  // Tags start at 0 and increase, so an unsigned read is exact.
+  tag_size := info.size
+  if info.element_id != 0 { tag_size = type_info_for(info.element_id).size }
+  if tag_size == 1 {
+    held.tag = #cast(*const u8, at).*
+  } else if tag_size == 2 {
+    held.tag = #cast(*const u16, at).*
+  } else if tag_size == 4 {
+    held.tag = #cast(*const u32, at).*
+  } else if tag_size == 8 {
+    held.tag = #cast(*const u64, at).*
+  } else {
+    return held
+  }
+  held.readable = true
+  // The payload starts after the tag, at the largest payload alignment.
+  alignment: usize = 1
+  for variant in info.variants {
+    if variant.type_id != 0 {
+      payload := type_info_for(variant.type_id)
+      if payload.alignment == 0 { return EnumValue{} }
+      if payload.alignment > alignment { alignment = payload.alignment }
+    }
+    if variant.value == held.tag {
+      held.found = true
+      held.variant = variant
+    }
+  }
+  held.payload = at + (tag_size + alignment - 1) / alignment * alignment
+  return held
+}
+
+// The member an error union value holds, such as the io.IoErr inside an
+// io.IoErr | ParseErr, pointed at by member, which borrows value's storage;
+// false when value is not a union. A union is an enum whose variants have
+// no name and each hold one constituent enum.
+pub fn union_member(value: any, member: *any) bool {
+  info := #typeof(value)
+  if info.kind != .Enum { return false }
+  held := enum_value(info, reflect.address(value))
+  if !held.found || held.variant.name.len != 0 || held.variant.type_id == 0 { return false }
+  reflect.point(member, held.variant.type_id, held.payload)
+  return true
+}
+
+// A struct prints as Name{field: value, ...}, a plain enum as its variant's
+// name, an enum with a payload as Variant(payload), and an error union as
+// the member it holds, read through the value's TypeInfo. Anything else has
+// no text form here.
 fn put_reflected(state: *Buffer, value: any) bool {
   info := #typeof(value)
   at := reflect.address(value)
@@ -678,24 +736,14 @@ fn put_reflected(state: *Buffer, value: any) bool {
     return put(state, "}")
   }
   if info.kind != .Enum { return false }
-  tag: u64 = 0
-  if info.size == 1 {
-    tag = #cast(*const u8, at).*
-  } else if info.size == 2 {
-    tag = #cast(*const u16, at).*
-  } else if info.size == 4 {
-    tag = #cast(*const u32, at).*
-  } else if info.size == 8 {
-    tag = #cast(*const u64, at).*
-  } else {
-    return false
-  }
-  for variant in info.variants {
-    // A variant with a payload has no plain text form.
-    if variant.type_id != 0 { return false }
-    if variant.value == tag { return put(state, variant.name) }
-  }
-  return put_u64(state, tag)
+  held := enum_value(info, at)
+  if !held.readable { return false }
+  if !held.found { return put_u64(state, held.tag) }
+  if held.variant.type_id == 0 { return put(state, held.variant.name) }
+  payload: any
+  reflect.point(&payload, held.variant.type_id, held.payload)
+  if held.variant.name.len == 0 { return put_value(state, payload) }
+  return put(state, held.variant.name) && put(state, "(") && put_value(state, payload) && put(state, ")")
 }
 
 fn put_hex_case(state: *Buffer, value: any, uppercase: bool) bool {

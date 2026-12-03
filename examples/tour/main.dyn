@@ -182,6 +182,7 @@ fn enums() {
   circle := Shape.Circle(2.0)
   grow(&circle)
   console.println("areas {} {}", area(circle), area(.Rect(Vec2{ x: 2.0, y: 3.0 })))
+  console.println("{}", circle)               // a variant prints with its payload
   number: f64 = 1.0
   console.println("1.0 as bits {}", #bitcast(u64, number)) // same-size numbers only
 }

@@ -2835,6 +2835,8 @@ static DynExprId reflection_info(Sema *sema, DynAstProgram *a, DynType operand, 
     element = slice_info(a, operand)->element;
   else if (dyn_type_is_function(operand))
     element = fn_type_info(a, operand)->return_type;
+  else if (dyn_type_is_enum(operand) && operand - DYN_TYPE_ENUM_BASE < a->enum_count)
+    element = a->enums[operand - DYN_TYPE_ENUM_BASE].tag_type;
   uint64_t element_id = element == DYN_TYPE_VOID ? 0 : reflection_type_id(a, element),
            underlying_id = underlying == DYN_TYPE_VOID ? 0 : reflection_type_id(a, underlying);
   DynExprId sign = reflection_expr(a, DYN_EXPR_BOOL, DYN_TYPE_BOOL, 0);
@@ -2956,7 +2958,7 @@ static void sema_fill_type_table(Sema *sema, DynAstProgram *a, const DynSource *
     }
   }
   /* The types inside: struct fields, array, slice and pointer elements,
-     enum payloads. A reader that fills a struct through reflection, such as
+     enum tags and payloads. A reader that fills a struct through reflection, such as
      a decoder of a []Route field, needs each element's TypeInfo. */
   for (size_t i = 0; i < count && ok; ++i) {
     DynType type = types[i];
@@ -2974,6 +2976,7 @@ static void sema_fill_type_table(Sema *sema, DynAstProgram *a, const DynSource *
       ok = type_table_add(a, &types, &count, &capacity, pointer_info(a, type)->pointee);
     else if (dyn_type_is_enum(type)) {
       const DynAstEnum *en = &a->enums[type - DYN_TYPE_ENUM_BASE];
+      ok = type_table_add(a, &types, &count, &capacity, en->tag_type);
       for (uint32_t v = 0; v < en->variant_count && ok; ++v)
         ok = type_table_add(a, &types, &count, &capacity, a->variants[en->variant_start + v].payload_type);
     }

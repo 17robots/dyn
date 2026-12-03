@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Structs and plain enums print their contents at run time through
+"""Structs and enums print their contents at run time through
 #typeof on an any, from any expression, on every backend; dyn vet reports a
 literal template whose {} count differs from its values."""
 import os
@@ -45,7 +45,7 @@ fn main() {
 '''
 EXPECTED = ('Unit{name: ada, at: Vec2{x: 1.5, y: 2}, op: Sub, code: Missing, hp: -7, alive: true, size: 3}\n'
             'Unit{name: bo, at: Vec2{x: 0, y: 0}, op: Add, code: None, hp: 0, alive: false, size: 0} Sub\n'
-            '{?}\n'
+            'Circle(1)\n'
             '[Vec2{x: 1.5, y: 2}] Ok\n'
             '<p>Unit{name: &lt;b&gt;&amp;, at: Vec2{x: 0, y: 0}, op: Add, code: None, hp: 0, alive: false, size: 0}</p>\n')
 WASI = r'''

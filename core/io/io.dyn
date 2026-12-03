@@ -96,31 +96,58 @@ pub fn write(writer: Writer, source: []const u8) !IoErr {
   }
 }
 
+// The text io prints for value in place of fmt's form: text as it is, and
+// an IoErr, also inside an error union, as text(err).
+fn own_text(value: any, shown: *[]const u8) bool {
+  case value {
+    []u8(item) => {
+      shown.* = item
+      return true
+    }
+    []const u8(item) => {
+      shown.* = item
+      return true
+    }
+    IoErr(item) => {
+      shown.* = text(item)
+      return true
+    }
+    _ => {}
+  }
+  member: any
+  if !fmt.union_member(value, &member) { return false }
+  case member {
+    IoErr(item) => {
+      shown.* = text(item)
+      return true
+    }
+    _ => { return false }
+  }
+}
+
 // Text and IoErr print here; every other value prints through
 // fmt.write_value. A value with no text form prints as a marker rather than
 // ending the line.
 fn print_value(writer: Writer, value: any) !IoErr {
-  case value {
-    []u8(item) => { try write(writer, item) }
-    []const u8(item) => { try write(writer, item) }
-    IoErr(item) => { try write(writer, text(item)) }
-    _ => {
-      // Numbers fit 64 bytes; a struct may need the larger buffer.
-      small: [64]u8
-      rendered := fmt.buffer(small[..])
-      fmt.write_value(&rendered, value)
-      if rendered.broken {
-        large: [1024]u8
-        rendered = fmt.buffer(large[..])
-        fmt.write_value(&rendered, value)
-      }
-      // Nothing written means the value has no text form.
-      if rendered.broken || rendered.length == 0 {
-        try write(writer, "{?}")
-      } else {
-        try write(writer, rendered.data[..rendered.length])
-      }
-    }
+  shown: []const u8 = ""
+  if own_text(value, &shown) {
+    try write(writer, shown)
+    return
+  }
+  // Numbers fit 64 bytes; a struct may need the larger buffer.
+  small: [64]u8
+  rendered := fmt.buffer(small[..])
+  fmt.write_value(&rendered, value)
+  if rendered.broken {
+    large: [1024]u8
+    rendered = fmt.buffer(large[..])
+    fmt.write_value(&rendered, value)
+  }
+  // Nothing written means the value has no text form.
+  if rendered.broken || rendered.length == 0 {
+    try write(writer, "{?}")
+  } else {
+    try write(writer, rendered.data[..rendered.length])
   }
 }
 

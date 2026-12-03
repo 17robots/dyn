@@ -615,10 +615,13 @@ value with no text form prints `{?}`. The compiler treats these functions like a
 `dyn vet`, like Go's vet, checks calls that pass a literal with braces right before the values:
 a lone brace or a `{}` count that differs from the number of values is reported.
 
-A struct or plain enum value prints its contents, read at run time through its `TypeInfo`:
-`io.println("{}", unit)` prints `Unit{name: ada, at: Vec2{x: 1.5, y: 2}, op: Sub}`. Any
-expression works, such as `spot()` or `points[i]`, and each is evaluated once like any other
-argument. An enum with a payload has no text form.
+A struct or enum value prints its contents, read at run time through its `TypeInfo`:
+`io.println("{}", unit)` prints `Unit{name: ada, at: Vec2{x: 1.5, y: 2}, op: Sub}`. A plain enum
+prints its variant's name, an enum with a payload `Variant(payload)`, such as `Invalid(4)`, and
+an error union `A | B` the member it holds. Any expression works, such as `spot()` or
+`points[i]`, and each is evaluated once like any other argument. `core/io` prints an `io.IoErr`,
+also inside a union, as its meaning (`not found`); `core/fmt` and `strings.format` print its
+variant (`NotFound`, `System(-2)`).
 
 ## Builtins
 
@@ -779,7 +782,7 @@ keeps a table of the types the program boxes into `any` and the types inside the
 It requires no standard-library import. Metadata includes an ID (the same for a type and for an
 `any` holding it; unique in a program, not stable across builds), `TypeKind`, name, size,
 alignment, `signed` (an integer type that is signed, including a `distinct` one), `element_id` (a
-pointer's pointee, an array's or slice's element, a function's result), `underlying_id` (the type
+pointer's pointee, an array's or slice's element, a function's result, an enum's tag type), `underlying_id` (the type
 a `distinct` type is made from) and an array's `length`; an absent id is 0. `TypeKind` has
 `Rawptr` and `Any` for those two types. Only types passed to `#typeof` emit name metadata. Bare
 function names are accepted.

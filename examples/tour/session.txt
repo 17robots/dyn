@@ -9,6 +9,7 @@ no target
 Vec2{x: 3, y: 4}
 color tag 2 op is Sub true errno 5
 areas 28.274311 6
+Circle(3)
 1.0 as bits 4607182418800017408
 C
 in range, odd flags

@@ -107,8 +107,8 @@ fn main() i32 {
    "not found". Name the path in your message: the error does not carry it. A
    vendor wrapper's own failure is `.Library(code)`, printed as "library
    error"; the wrapper's `error_text(code)` (or `sdl3.last_error`) explains it.
-   Other error enums with payloads, such as `parse.ParseErr`, have no text
-   form: `case` on them.
+   Other error enums print their variant, such as `Invalid(4)`, and a union
+   prints the error it holds.
 
 Iterators return their value and set `ended` on their state at the end:
 `entry := try fs.next_entry(&directory)`, then
