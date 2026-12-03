@@ -12,6 +12,37 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.60
+
+### Language, Compiler & Standard Library
+
+- **Array literal to `[]const T` slice coercion:** Array literals (`[a, b]`) now
+  coerce directly where a `[]const T` slice is expected (function arguments,
+  option-struct fields, locals, `const` globals, and field defaults) without a
+  trailing `[..]`, propagating the element type for `.Variant` enum shorthand
+  and untyped literals. Mutable `[]T` slices continue to require explicit storage.
+- **Struct literals in struct field defaults:** Fixed an AST item-table bug where
+  struct fields whose default value was itself a struct literal (or tagged-union
+  payload) leaked their inner field items into the enclosing struct literal.
+- **Generic variadic functions:** Generic functions may now declare a trailing
+  variadic parameter (`fn query<T>(..., args: ...any)` or `fn sum<T>(xs: ...T)`),
+  with type inference across variadic arguments, dynamic argument storage beyond
+  64 arguments, and `dyn vet` format-placeholder checking.
+- **Enum shorthand vs. imported symbol collision:** Calling `.Variant(...)` on a
+  payload enum no longer triggers a false `imported function must be
+  module-qualified` error when an imported module exports a type or function with
+  the same name.
+- **Workspace root discovery via `dyn.dcf`:** `dyn check`, `dyn test`, `dyn vet`,
+  `dyn build`, `dyn run`, and `dyn lsp` now walk parent directories for `dyn.dcf`
+  or `dyn.project` to establish the workspace import boundary while keeping the
+  target subdirectory as the entry module (resolving bare imports against the
+  entry directory first).
+- **`strings.Builder` arena ergonomics (`heap/strings`):** `strings.make_builder`
+  now binds the arena on `Builder`, enabling `strings.push(&b, s)`,
+  `strings.push_byte(&b, ch)`, and `strings.push_format(&b, template, args...)`
+  without threading `arena` into every call; existing `strings.append*` functions
+  remain unchanged.
+
 ## 0.1.0-preview.59
 
 ### Compiler, Tooling & Documentation

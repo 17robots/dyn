@@ -4,12 +4,14 @@ Generated automatically by `tools/sync-book.py` from this commit's compiler,
 standard library and `CHANGELOG.md`. Every list and sample output below is
 verified by `tests/book.py`.
 
-## Release 0.1.0-preview.59
+## Release 0.1.0-preview.60
 
-- **SDK import suggestions & auto-fix (`dyn check`, `dyn fix`, `dyn lsp`):** Unresolved `use` imports that guess the wrong layer (`use "std/json"`, `use "core/crypto/pem"`), omit a prefix (`use "array"`), or contain a typo (`use "heap/mme"`) now suggest matching SDK modules.
-- **Missing-import fixes for qualified calls & types:** Writing an unimported SDK qualifier such as `console.println(...)`, `mem.arena_alloc(0)`, or `*mem.Arena` now reports `add use "..."` with a certain `dyn fix` / LSP Quick Fix that inserts the `use` line after `#!`, `#target`, and existing imports.
-- **Short module names in `dyn docs` & LSP `use "..."` completion:** `dyn docs` now accepts short or wrong-layer SDK names (`dyn docs json`, `dyn docs mem`, `dyn docs array`), listing candidates when ambiguous (`dyn docs sys`).
-- **Stdlib task guide & `str` clarity:** Added a "Find a module by task" table to `docs/guide/std.md` (and `src/guide.inc`), clarified `str` as a built-in alias for `[]const u8` in `examples/tour/main.dyn`, and documented the new import/docs tooling in Book Chapter 13.
+- **Array literal to `[]const T` slice coercion:** Array literals (`[a, b]`) now coerce directly where a `[]const T` slice is expected (function arguments, option-struct fields, locals, `const` globals, and field defaults) without a trailing `[..]`, propagating the element type for `.Variant` enum shorthand and untyped literals.
+- **Struct literals in struct field defaults:** Fixed an AST item-table bug where struct fields whose default value was itself a struct literal (or tagged-union payload) leaked their inner field items into the enclosing struct literal.
+- **Generic variadic functions:** Generic functions may now declare a trailing variadic parameter (`fn query<T>(..., args: ...any)` or `fn sum<T>(xs: ...T)`), with type inference across variadic arguments, dynamic argument storage beyond 64 arguments, and `dyn vet` format-placeholder checking.
+- **Enum shorthand vs. imported symbol collision:** Calling `.Variant(...)` on a payload enum no longer triggers a false `imported function must be module-qualified` error when an imported module exports a type or function with the same name.
+- **Workspace root discovery via `dyn.dcf`:** `dyn check`, `dyn test`, `dyn vet`, `dyn build`, `dyn run`, and `dyn lsp` now walk parent directories for `dyn.dcf` or `dyn.project` to establish the workspace import boundary while keeping the target subdirectory as the entry module (resolving bare imports against the entry directory first).
+- **`strings.Builder` arena ergonomics (`heap/strings`):** `strings.make_builder` now binds the arena on `Builder`, enabling `strings.push(&b, s)`, `strings.push_byte(&b, ch)`, and `strings.push_format(&b, template, args...)` without threading `arena` into every call; existing `strings.append*` functions remain unchanged.
 
 ## Language lexicon
 
@@ -54,7 +56,7 @@ See [target support scope](../internals/release.md#support-scope) and [bare meta
 
 ## Standard library layers
 
-The SDK ships **169 modules** (3,566 public declarations in the [std index](../guide/std-index.md)), split into three layers:
+The SDK ships **169 modules** (3,569 public declarations in the [std index](../guide/std-index.md)), split into three layers:
 
 | Layer | Contract | Modules |
 | --- | --- | ---: |

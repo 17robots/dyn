@@ -2179,7 +2179,7 @@ needs an operating system.
 
 ## heap/strings
 
-- `struct Builder { storage: []u8, length: usize }`: Byte and UTF-8 string construction share this byte-oriented builder.
+- `struct Builder { storage: []u8, length: usize, arena: *mem.Arena }`: Byte and UTF-8 string construction share this byte-oriented builder.
 - `fn make_builder(arena: *mem.Arena, capacity: usize) Builder`: Returns a builder with at least capacity bytes preallocated in arena.
 - `fn bytes(state: *const Builder) []const u8`: Ownership: returned view borrows builder storage;
 - `fn len(state: *const Builder) usize`: Number of bytes currently written to state.
@@ -2192,6 +2192,9 @@ needs an operating system.
 - `fn make_writer(arena: *mem.Arena, state: *Builder) Writer`
 - `fn writer(state: *Writer) io.Writer`: An io.Writer that appends into state.builder using state.arena.
 - `fn append_format(arena: *mem.Arena, state: *Builder, template: []const u8, arguments: ...any)`: Formats template with arguments directly onto the end of state, growing in arena.
+- `fn push(state: *Builder, source: []const u8)`: Appends source using the arena bound to state (via make_builder or a prior append).
+- `fn push_byte(state: *Builder, byte: u8)`: Appends one byte using the arena bound to state.
+- `fn push_format(state: *Builder, template: []const u8, arguments: ...any)`: Formats template with arguments onto state using the arena bound to state.
 - `fn clone(arena: *mem.Arena, source: []const u8) []u8`: Copies source into arena.
 - `fn ascii_lower(arena: *mem.Arena, source: []const u8) []u8`: Copies source into arena with ASCII uppercase letters lowered.
 - `fn ascii_upper(arena: *mem.Arena, source: []const u8) []u8`: Copies source into arena with ASCII lowercase letters raised.
