@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Native release cache must invalidate imported bodies."""
+"""Native release cache must invalidate imported bodies, and keeps its
+executable stamp in the cache directory, not beside the output."""
 import os
 from pathlib import Path
 import platform
@@ -38,8 +39,14 @@ with tempfile.TemporaryDirectory(prefix='dyn-release-cache-') as directory:
         return result.stderr
 
     build('first')
+    assert sorted(path.name for path in root.iterdir()) == ['cache', 'program', 'src'], list(root.iterdir())
+    assert len(list((cache/'builds').iterdir())) == 1, list((cache/'builds').iterdir())
     warm = build('first', preserve_output=True)
     assert 'timing detail native emit' not in warm, warm
+    # A stamp left beside the output by an older compiler is removed.
+    (root/'program.dyncache').write_text('0 0\n')
+    build('first')
+    assert not (root/'program.dyncache').exists()
     relinked = build('first')
     assert 'timing detail native emit' not in relinked, relinked
     body.write_text('pub fn text() []const u8 { return "second" }\n')
@@ -52,4 +59,4 @@ with tempfile.TemporaryDirectory(prefix='dyn-release-cache-') as directory:
     build('second', '--no-cache')
     assert not isolated.exists(), '--no-cache created a cache directory'
 
-print('PASS native release cache reuse, imported-body invalidation and no-cache')
+print('PASS native release cache reuse, imported-body invalidation, stamp location and no-cache')

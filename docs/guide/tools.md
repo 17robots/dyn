@@ -75,6 +75,16 @@ before. A one-file hello world: 0.3 ms kept, 15 ms on the first run.
 `--diagnostics json` for machine-readable errors, `--timings`, `--no-cache`
 and `--link PATH` to add a native object or library.
 
+## The cache
+
+Builds keep their work in one per-user cache directory: `DYN_CACHE_DIR` when set, else
+`$XDG_CACHE_HOME/dyn`, else `~/.cache/dyn` (`%LOCALAPPDATA%\dyn` on Windows). It holds
+native objects, the programs `dyn run` keeps, fetched packages, and one small stamp per
+executable `dyn build` wrote, named by the executable's absolute path. When the stamp's
+build key and the executable's contents still match, `dyn build` prints `cached PATH` and
+writes nothing; nothing is left beside the output. `--no-cache` neither reads nor writes
+the cache, `dyn cache stats` shows its size and `dyn cache clean` empties it.
+
 ## Tests, benchmarks and fuzzing
 
 `dyn test`, `dyn bench` and `dyn fuzz` find functions by name in the module
