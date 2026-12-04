@@ -786,10 +786,15 @@ def render_module_page(mod, layer, doc_json, decls, example_code, example_source
         elif ver:
             cols.append('Upstream')
             vals.append(f'`{ver}`')
-    targets = doc_json.get('targets', [])
+    targets = doc_json.get('targets')
     if targets:
-        cols.append('Targets')
-        vals.append(f'`{", ".join(targets)}`')
+        if isinstance(targets, str):
+            target_list = [t.strip() for t in targets.split(',') if t.strip()]
+        else:
+            target_list = [str(t).strip() for t in targets if str(t).strip()]
+        if target_list:
+            cols.append('Targets')
+            vals.append(', '.join(f'`{t}`' for t in target_list))
     out += [
         '| ' + ' | '.join(cols) + ' |',
         '| ' + ' | '.join('---' for _ in cols) + ' |',
