@@ -220,9 +220,7 @@ pub fn current_directory(destination: []u8) []u8!io.IoErr {
   if destination.len == 0 { fail .Capacity }
   wide_buf: [32768]u16
   length := get_current_directory_raw(32768, &wide_buf[0])
-  if length == 0 {
-    fail io.windows_err(0 - #cast(isize, last_error_raw()))
-  }
+  if length == 0 { fail io.windows_err(0 - #cast(isize, last_error_raw())) }
   if length >= 32768 { fail .Capacity }
   units := wide_buf[..length]
   used := utf16.to_utf8(destination, units)

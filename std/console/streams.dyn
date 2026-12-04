@@ -37,9 +37,7 @@ pub fn read_line(arena: *mem.Arena) []const u8!io.IoErr {
     builder.append(arena, &line, one[..])
   }
   text := builder.bytes(&line)
-  if text.len > 0 && text[text.len - 1] == '\r' {
-    return text[..text.len - 1]
-  }
+  if text.len > 0 && text[text.len - 1] == '\r' { return text[..text.len - 1] }
   return text
 }
 
