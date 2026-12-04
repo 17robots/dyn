@@ -1,11 +1,11 @@
-# Verified preview 64 SDK assets; keep checksums and version together.
+# Verified preview 65 SDK assets; keep checksums and version together.
 [tools."github:17robots/dyn"]
-version = "0.1.0-preview.64"
+version = "0.1.0-preview.65"
 prerelease = true
 strip_components = 1
 bin_path = "bin"
 
 [tools."github:17robots/dyn".platforms]
-linux-x64 = { asset_pattern = "dyn-0.1.0-preview.64-linux-x86_64-glibc2.39.tar.gz", checksum = "sha256:a4279a49de56c951a03ddd1bb2b398a6f7155c23d24b9a669248b127c3603ffd" }
-macos-arm64 = { asset_pattern = "dyn-0.1.0-preview.64-macos-aarch64.tar.gz", checksum = "sha256:7d9f8e3ce236ee8c84837190b0c830dd4fa21ed8ca63d3e96768242d002003f5" }
-windows-x64 = { asset_pattern = "dyn-0.1.0-preview.64-windows-x86_64.zip", checksum = "sha256:4006f4edd22aeb8be3bcb4db0e8f1e8e0ebda8c364101061e8464df182c1f052" }
+linux-x64 = { asset_pattern = "dyn-0.1.0-preview.65-linux-x86_64-glibc2.39.tar.gz", checksum = "sha256:8e9eb2cfb9c1526f0488b17c6abb89bb342660eb084a4d9bf95477f73a529d3e" }
+macos-arm64 = { asset_pattern = "dyn-0.1.0-preview.65-macos-aarch64.tar.gz", checksum = "sha256:86d7a66ab24f4469c60b88303bf79c513156439052b101f777e0d8fad31fda69" }
+windows-x64 = { asset_pattern = "dyn-0.1.0-preview.65-windows-x86_64.zip", checksum = "sha256:e4cee3274e47c1959b248edd02750c5432bdfc6eaca2b65a28cb02de95f98be9" }
