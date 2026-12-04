@@ -7,24 +7,41 @@ format of [examples/08-site](../../examples/08-site/README.md). The
 documentation site, the Book and the guides, is built by
 [docs/site](../site/main.dyn), a generator written in Dyn that grew from it.
 
+## Part I — Foundations
+
 | Chapter | Built on | You learn |
 | --- | --- | --- |
-| [01 Getting started](chapters/01-start.txt) | a first program | install, modules, `dyn run`, `build`, `check`, `fmt`, `docs` |
-| [02 Values, structs and loops](chapters/02-values.txt) | [01-life](../../examples/01-life) | constants, structs, fixed arrays, loops, pointers to mutate |
-| [03 Files, arguments and failure](chapters/03-files.txt) | [02-wordcount](../../examples/02-wordcount) | `T!E`, `try`, `catch`, `io.Reader`, `defer`, exit codes |
-| [04 Modules, enums and your own errors](chapters/04-modules.txt) | [03-todo](../../examples/03-todo) | modules of several files, enums, `case` on text, error enums |
-| [05 Arenas, sub-arenas and pools](chapters/05-arenas.txt) | [04-journal](../../examples/04-journal) | arenas per lifetime, `sub_arena`, `pool.Pool`, `Heap`, undo |
-| [06 Tagged enums and parsing](chapters/06-parsing.txt) | [05-calc](../../examples/05-calc) | payload variants, trees in an arena, recursive descent |
-| [07 Data, maps and sorting](chapters/07-data.txt) | [06-ledger](../../examples/06-ledger) | `distinct type`, CSV, `map.Map`, `sort.sort_by`, function values |
-| [08 Generic types](chapters/08-generics.txt) | [07-editor](../../examples/07-editor) | `Stack<T>`, generic functions, local modules, edits as data |
-| [09 Directories, paths and safe HTML](chapters/09-site.txt) | [08-site](../../examples/08-site) | `fs.list`, `path`, `html.Writer`, scratch per unit of work |
-| [10 Threads, thread pools and atomics](chapters/10-threads.txt) | [09-primes](../../examples/09-primes) | `thread.scope`, `std/thread/pool`, `core/sync/atomic` orderings |
-| [11 A web service](chapters/11-web.txt) | 10-web, new here | stateless `evented.listen`, stateful `listen_with`, request arenas |
-| [12 An operating system kernel](chapters/12-kernel.txt) | `projects/kernel-eval-v4` | boards, `#volatile_load`/`#volatile_store`, `#asm`, `export fn`, traps |
-| [13 Tools and migrations](chapters/13-tools.txt) | the `dyn` command | `test`, `vet`, `fmt`, `fix`, targets, the language server |
-| [14 Low-level data layout](chapters/14-layout.txt) | low-level data | `packed struct` bitfields, `union`, `align(N)` cache lines |
+| [01 Getting started](chapters/01-start.txt) | a first program | `mise` install, modules, `dyn run`/`build`/`check`/`fmt`/`docs`, `core`/`heap`/`std`/`vendor` |
+| [02 Values, types, structs and loops](chapters/02-values.txt) | [01-life](../../examples/01-life) | `:=` vs `: T`, zero init, structs, fixed arrays, slices, `*T` pointers, `for` loops |
+| [03 Error handling, files and CLI arguments](chapters/03-files.txt) | [02-wordcount](../../examples/02-wordcount) | `T!E`, `try`, `catch`, `fail`, `defer`, `process.start()`, `[]const u8`, exit codes |
+| [04 Modules, enums and pattern matching](chapters/04-modules.txt) | [03-todo](../../examples/03-todo) | multi-file modules, `pub`, `enum`, exhaustive `case`, domain error enums |
+| [05 Testing, tooling and packages](chapters/05-testing.txt) | the `dyn` toolchain | `dyn test`/`bench`/`fuzz`, `dyn vet`, `dyn fmt`, `dyn.dcf` + `dyn get`, `--target`, `dyn fix` |
+
+## Part II — Memory & Data
+
+| Chapter | Built on | You learn |
+| --- | --- | --- |
+| [06 Arenas, sub-arenas and pools](chapters/06-arenas.txt) | [04-journal](../../examples/04-journal) | `arena_alloc`/`mark`/`rewind`, `sub_arena`, `pool.make<T>`, per-slot sub-arenas |
+| [07 Strings, collections and sorting](chapters/07-collections.txt) | [06-ledger](../../examples/06-ledger) | `[]const u8` vs `strings.Builder`, `array.make`, `map.make`, `distinct type`, `sort.sort_by` |
+| [08 Tagged enums and recursive parsing](chapters/08-parsing.txt) | [05-calc](../../examples/05-calc) | payload enums, inline guards, arena ASTs (`*Expr`), recursive descent |
+| [09 Generic types and functions](chapters/09-generics.txt) | [07-editor](../../examples/07-editor) | `Stack<T>`, generic inference, monomorphization, local modules (`use "./stack"`) |
+| [10 Filesystems, paths and safe HTML](chapters/10-projects.txt) | [08-site](../../examples/08-site) | `fs.list`, `heap/path`, `process.current_directory`, scratch-per-item, `html.Writer` |
+
+## Part III — Concurrency & Services
+
+| Chapter | Built on | You learn |
+| --- | --- | --- |
+| [11 Threads, thread pools and atomics](chapters/11-threads.txt) | [09-primes](../../examples/09-primes) | explicit `*Context`, `thread.scope`, `std/thread/pool`, `core/sync/atomic` orderings |
+| [12 Work-stealing fibers and thread-locals](chapters/12-fibers.txt) | `std/fiber` | OS threads vs fibers, `fiber.WorkPool`, `pool_yield`, `thread_local` |
+| [13 Networking, TLS and web services](chapters/13-web.txt) | `std/net/http` | `evented.listen`, `listen_with`, request arenas, pure-Dyn `tls13`, `std/db` & `vendor/sqlite` |
+
+## Part IV — Systems & Low-Level
+
+| Chapter | Built on | You learn |
+| --- | --- | --- |
+| [14 Low-level data layout](chapters/14-layout.txt) | memory layout | `packed struct` bitfields, `union`, `align(N)` cache lines, `#sizeof`/`#alignof` |
 | [15 SIMD vector math](chapters/15-simd.txt) | vectorized math | `f32x4` operators, `#cast` splats, `core/simd` reductions and clamping |
-| [16 Work-stealing fibers and thread-locals](chapters/16-fibers.txt) | lightweight concurrency | `fiber.WorkPool`, `pool_open`, `pool_yield`, `thread_local` |
+| [16 Bare metal and operating system kernels](chapters/16-kernel.txt) | `projects/kernel-eval-v4` | `--board`, `#volatile_load`/`#volatile_store`, `#asm`, `export fn`, traps |
 | [Current release & surface](reference.md) | auto-generated | release notes, CLI commands, targets, boards, lexicon, std layers, verified sample outputs |
 
 ## Building the site

@@ -1,53 +1,61 @@
 # Dyn documentation
 
-**New to Dyn? Start with [Dyn in brief](guide/brief.md).** It is one page: the
-work loop, a whole program, the shape of the language, failures, memory, where
-things are in the standard library, and a "not X, write Y" table for habits
-from Go, Rust, Zig and C.
+## Which document should I read?
 
-Learn by building: [the examples](../examples/README.md) are nine small, tested programs, from
-the Game of Life to a multi-threaded prime counter, each adding a few ideas to the last.
-[The tour](../examples/tour/main.dyn) is a single program that runs, for the whole
-language in one sitting. Then read [idiomatic Dyn](guide/idiomatic-dyn.md) and keep the
-[language reference](guide/language.md) and [standard library](guide/std.md)
-pages at hand. `dyn docs <module>` (e.g. `dyn docs json`, `dyn docs std/fs`,
-or `dyn docs vendor/sqlite`) prints any module's declarations and contracts
-straight from the source.
+| If you want to… | Start here |
+| --- | --- |
+| Learn Dyn step-by-step from zero | [**The Dyn Book**](book/README.md) (4 progressive parts, 16 tested chapters) |
+| Get the whole language on one page | [**Dyn in brief**](guide/brief.md) (syntax, errors, arenas, std cheatsheet, "Not X, write Y") |
+| Look up a module or function | [**Standard library**](guide/std.md), [**Vendor packages**](guide/vendor.md), or `dyn docs <module>` |
+| Check exact grammar or semantics | [**Language reference**](guide/language.md) and [**Rules**](guide/rules.md) |
+| Master arenas, pools, and collections | [**Memory & ownership**](guide/memory.md) and [**Collections**](guide/collections.md) |
+| Build web apps, Wasm, FFI, or kernels | [**Web apps**](guide/web-apps.md), [**WebAssembly**](guide/webassembly.md), [**FFI**](guide/ffi.md), [**Bare metal**](guide/bare-metal.md) |
 
-[The Dyn Book](book/README.md) follows the same projects chapter by chapter, then builds a
-web service and a kernel. All of it is published as one site,
-[17robots.github.io/dyn](https://17robots.github.io/dyn/), built by the Dyn program in
-[docs/site](site/main.dyn).
+All of this documentation (plus 207 generated API & Vendor reference pages) is published as one site at [17robots.github.io/dyn](https://17robots.github.io/dyn/), built by the pure-Dyn generator in [docs/site](site/main.dyn). You can also browse [the runnable examples](../examples/README.md) or [the single-file tour](../examples/tour/main.dyn).
 
-## Writing Dyn
+## Start & idioms
 
-- [Dyn in brief](guide/brief.md): the start page, everything a newcomer needs on one page
-- [Idiomatic Dyn](guide/idiomatic-dyn.md): how to write clear, correct Dyn
-- [Language reference](guide/language.md): the exact rules
+- [Dyn in brief](guide/brief.md): everything a newcomer needs on one page
+- [Idiomatic Dyn](guide/idiomatic-dyn.md): writing clear, idiomatic Dyn
+- [Language reference](guide/language.md): exact syntax, types, and evaluation rules
 - [Rules](guide/rules.md): every language rule in one list
-- [Style](guide/style.md): layout and naming
-- [Memory and ownership](guide/memory.md): arenas, lifetimes and failure policy
-- [Memory patterns](guide/memory-patterns.md): tested example programs
-- [Buffer contracts](guide/buffer-contracts.md): caller-buffer functions and their errors
-- [Collections](guide/collections.md): builder, string map and slot map
-- [Standard library](guide/std.md): conventions and every package
-- [Operation costs](guide/costs.md)
-- [Writing Dyn with an agent](guide/agent-guide.md)
+- [Style](guide/style.md): layout and naming conventions
+- [Writing Dyn with an agent](guide/agent-guide.md): working with AI coding agents on Dyn
 
-## Platforms and interop
+## Memory & collections
 
-- [C interop (FFI)](guide/ffi.md)
-- [Vendor packages](guide/vendor.md): optional native library bindings
-- [SQLite](guide/sqlite.md) and [TLS](guide/tls.md)
-- [WebAssembly](guide/webassembly.md)
+- [Memory and ownership](guide/memory.md): arenas, sub-arenas, lifetimes, and failure policy
+- [Memory patterns](guide/memory-patterns.md): five tested runnable arena patterns
+- [Collections](guide/collections.md): `strings.Builder`, `array.make`, `map.make`, `pool.make`, chunk & intrusive lists
+- [Buffer contracts](guide/buffer-contracts.md): caller-buffer functions and `IoErr.Capacity`
+- [Operation costs](guide/costs.md): performance characteristics of core operations
 
-## Tools and process
+## Standard library & data
 
-- [Tools](guide/tools.md): the `dyn` command, queries, sandbox and benchmarks
-- [Packages](guide/packages.md): `dyn get`, `dyn.dcf` and `dyn.lock`
-- [Debugging](guide/debugging.md)
-- [Security](guide/security.md) and [constant-time crypto](guide/constant-time.md)
-- [Stability](guide/stability.md): what may change between releases
+- [Standard library](guide/std.md): `core/` vs `heap/` vs `std/` conventions and task table
+- [Std index](guide/std-index.md): every public declaration in one searchable list
+- [TLS](guide/tls.md): pure-Dyn `std/net/tls13` vs OpenSSL `std/net/tls`
+- [SQLite](guide/sqlite.md): embedded SQL via `vendor/sqlite` (for Postgres & Redis, see `std/db/`)
+- [Constant-time crypto](guide/constant-time.md): constant-time primitives and verification
+
+## Platforms & native bindings
+
+- [Web applications](guide/web-apps.md): evented HTTP/1.1 & HTTP/2, sessions, CSRF, SSE/WebSockets
+- [WebAssembly](guide/webassembly.md): WASI and browser DOM bindings
+- [Bare metal](guide/bare-metal.md): targets, board `.dcf` files, traps, and kernels
+- [Android and iOS](guide/mobile.md): mobile cross-compilation and ABI notes
+- [C interop (FFI)](guide/ffi.md): calling C libraries and ABI rules
+- [Vendor packages](guide/vendor.md): optional native bindings (`sqlite`, `window`, `sdl3`, `vulkan`, `opengl`, `tree_sitter`, etc.)
+- [Target ABI notes](guide/target-abi-notes.md): native target qualification notes
+
+## Tooling & policy
+
+- [Tools](guide/tools.md): `dyn test`/`bench`/`fuzz`/`fmt`/`vet`/`fix`/`lsp`/`docs`
+- [Packages](guide/packages.md): `dyn.dcf`, `dyn get`, and `dyn.lock`
+- [Debugging](guide/debugging.md): DWARF, LLDB/GDB, `--check-lifetimes`, `--race`
+- [Independent toolchain](guide/independent-toolchain.md): Dyn's built-in backend, assembler, and linker
+- [Security](guide/security.md): security model and review checklist
+- [Stability](guide/stability.md): preview compatibility and support policy
 - [Changelog](../CHANGELOG.md) and [migration guides](migrations/)
 
 ## Compiler internals

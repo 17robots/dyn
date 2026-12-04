@@ -1,8 +1,9 @@
-// A Book chapter, in the page format of examples/08-site: the first line is
-// the title, "# " starts a heading, "- " a list item, other lines are
-// paragraphs separated by blank lines, and a line of three backticks opens a
-// code block kept exactly as written. Inline `code` spans render as <code>;
-// all other text is literal so *T and []const u8 stay intact.
+// A Book chapter: the first line is the title ("Chapter NN: ..."), "# " starts
+// a section heading (h2), "## " starts a subsection heading (h3), "- " starts
+// a bullet list item, "> " starts a callout (> Note:, > Tip:, > Pitfall:,
+// > Warning:) or blockquote, pipe rows form a table, and three backticks open
+// a code block kept verbatim. Inline `code`, **bold**, and [text](url) are
+// formatted while *T and []const u8 stay intact.
 
 use "core/bytes"
 use "heap/container/array"
@@ -14,7 +15,47 @@ enum Block {
   List,
 }
 
-fn book_inline(o: *Out, source: []const u8, plain: bool) {
+fn find_book_bold_end(source: []const u8, from: usize) usize {
+  i := from
+  for i + 1 < source.len {
+    if source[i] == '`' {
+      run := backtick_run(source, i)
+      close := code_close(source, i + run, run)
+      if close < source.len {
+        i = close + run
+        continue
+      }
+    }
+    if source[i] == '*' && source[i + 1] == '*' && i > from && source[i - 1] != ' ' { return i }
+    i += 1
+  }
+  return source.len
+}
+
+fn find_book_link_end(source: []const u8, from: usize) usize {
+  depth: usize = 0
+  i := from
+  for i < source.len {
+    if source[i] == '`' {
+      run := backtick_run(source, i)
+      close := code_close(source, i + run, run)
+      if close < source.len {
+        i = close + run
+        continue
+      }
+    }
+    if source[i] == '[' {
+      depth += 1
+    } else if source[i] == ']' {
+      if depth == 0 { return i }
+      depth -= 1
+    }
+    i += 1
+  }
+  return source.len
+}
+
+fn book_inline(r: *Render, o: *Out, source: []const u8, plain: bool) {
   start: usize = 0
   i: usize = 0
   for i < source.len {
@@ -36,6 +77,45 @@ fn book_inline(o: *Out, source: []const u8, plain: bool) {
       }
       i = close + run
       start = i
+    } else if source[i] == '*' && i + 2 < source.len && source[i + 1] == '*' && source[i + 2] != ' ' && source[i + 2] != '*' {
+      close := find_book_bold_end(source, i + 2)
+      if close == source.len {
+        i += 2
+        continue
+      }
+      piece(o, plain, source[start..i])
+      if plain {
+        book_inline(r, o, source[i + 2..close], true)
+      } else {
+        raw(o, "<strong>")
+        book_inline(r, o, source[i + 2..close], false)
+        raw(o, "</strong>")
+      }
+      i = close + 2
+      start = i
+    } else if source[i] == '[' {
+      label_end := find_book_link_end(source, i + 1)
+      if label_end + 1 < source.len && source[label_end + 1] == '(' {
+        href_end := bytes.find_byte(source[label_end + 2..], ')') catch source.len
+        if href_end < source.len {
+          piece(o, plain, source[start..i])
+          label := source[i + 1..label_end]
+          href := bytes.trim(source[label_end + 2..label_end + 2 + href_end])
+          if plain {
+            book_inline(r, o, label, true)
+          } else {
+            raw(o, "<a href=\"")
+            text(o, resolve_link(r, href))
+            raw(o, "\">")
+            book_inline(r, o, label, false)
+            raw(o, "</a>")
+          }
+          i = label_end + 2 + href_end + 1
+          start = i
+          continue
+        }
+      }
+      i += 1
     } else {
       i += 1
     }
@@ -45,7 +125,7 @@ fn book_inline(o: *Out, source: []const u8, plain: bool) {
 
 fn book_plain(r: *Render, source: []const u8) []const u8 {
   o := out(r.scratch)
-  book_inline(&o, source, true)
+  book_inline(r, &o, source, true)
   return written(&o)
 }
 
@@ -74,6 +154,72 @@ fn chapter_name(title: []const u8) []const u8 {
   return title[colon + 2..]
 }
 
+fn render_book_callout(r: *Render, o: *Out, joined: []const u8) {
+  kind: []const u8 = ""
+  label: []const u8 = ""
+  body := joined
+  if bytes.starts_with(joined, "Note: ") {
+    kind = "note"
+    label = "Note"
+    body = joined["Note: ".len..]
+  } else if bytes.starts_with(joined, "Tip: ") {
+    kind = "tip"
+    label = "Tip"
+    body = joined["Tip: ".len..]
+  } else if bytes.starts_with(joined, "Pitfall: ") {
+    kind = "pitfall"
+    label = "Common pitfall"
+    body = joined["Pitfall: ".len..]
+  } else if bytes.starts_with(joined, "Warning: ") {
+    kind = "warn"
+    label = "Warning"
+    body = joined["Warning: ".len..]
+  }
+  if kind.len != 0 {
+    raw(o, "<aside class=\"callout callout-")
+    raw(o, kind)
+    raw(o, "\"><p class=\"callout-title\">")
+    raw(o, label)
+    raw(o, "</p><p>")
+    book_inline(r, o, body, false)
+    raw(o, "</p></aside>\n")
+  } else {
+    raw(o, "<blockquote><p>")
+    book_inline(r, o, body, false)
+    raw(o, "</p></blockquote>\n")
+  }
+}
+
+fn render_book_table(r: *Render, o: *Out, lines: []const []const u8, start: usize) usize {
+  header := table_cells(r, lines[start])
+  aligns_raw := table_cells(r, lines[start + 1])
+  raw(o, "<div class=\"table\"><table>\n<thead><tr>")
+  for col in 0..header.len {
+    raw(o, "<th")
+    if col < aligns_raw.len { raw(o, alignment(aligns_raw[col])) }
+    raw(o, ">")
+    book_inline(r, o, header[col], false)
+    raw(o, "</th>")
+  }
+  raw(o, "</tr></thead>\n<tbody>\n")
+  i := start + 2
+  for i < lines.len && bytes.starts_with(bytes.trim_left(lines[i]), "|") {
+    cells := table_cells(r, lines[i])
+    raw(o, "<tr>")
+    for col in 0..header.len {
+      raw(o, "<td")
+      if col < aligns_raw.len { raw(o, alignment(aligns_raw[col])) }
+      raw(o, ">")
+      if col < cells.len { book_inline(r, o, cells[col], false) }
+      raw(o, "</td>")
+    }
+    raw(o, "</tr>\n")
+    i += 1
+  }
+  raw(o, "</tbody>\n</table></div>\n")
+  return i
+}
+
 fn book_chapter(r: *Render, o: *Out, source: []const u8) {
   lines := split_lines(r, source)
   title := bytes.trim(lines[0])
@@ -85,14 +231,15 @@ fn book_chapter(r: *Render, o: *Out, source: []const u8) {
   }
   heading(r, o, 1, chapter_name(title), true)
   block := Block.Nothing
-  paragraph: array.Array<[]const u8>
-  array.init(&paragraph, r.scratch, 0)
+  paragraph := array.make<[]const u8>(r.scratch)
   i: usize = 1
   for i < lines.len {
     raw_line := lines[i]
     line := bytes.trim(raw_line)
-    if block == .Paragraph && (line.len == 0 || bytes.starts_with(line, "```") || bytes.starts_with(line, "# ") ||
-        bytes.starts_with(line, "- ")) {
+    is_special := line.len == 0 || bytes.starts_with(line, "```") || bytes.starts_with(line, "# ") ||
+      bytes.starts_with(line, "## ") || bytes.starts_with(line, "- ") || bytes.starts_with(line, "> ") ||
+      starts_table(lines, i)
+    if block == .Paragraph && is_special {
       paragraph_words(r, book_plain(r, strings.join(r.scratch, paragraph.items, " ")))
       array.clear(&paragraph)
     }
@@ -101,17 +248,36 @@ fn book_chapter(r: *Render, o: *Out, source: []const u8) {
       block = .Nothing
       info := bytes.trim(line[3..])
       language := info[..(bytes.find_byte(info, ' ') catch info.len)]
-      body: array.Array<[]const u8>
-      array.init(&body, r.scratch, 0)
+      body := array.make<[]const u8>(r.scratch)
       i += 1
       for i < lines.len && !bytes.starts_with(bytes.trim(lines[i]), "```") {
         array.push(&body, lines[i])
         i += 1
       }
       code_block(r, o, language, strings.join(r.scratch, body.items, "\n"))
+    } else if starts_table(lines, i) {
+      close_block(o, block)
+      block = .Nothing
+      i = render_book_table(r, o, lines, i)
+      continue
+    } else if bytes.starts_with(line, "> ") {
+      close_block(o, block)
+      block = .Nothing
+      quote_lines := array.make<[]const u8>(r.scratch)
+      for i < lines.len && bytes.starts_with(bytes.trim(lines[i]), "> ") {
+        q := bytes.trim(lines[i])
+        array.push(&quote_lines, q[2..])
+        i += 1
+      }
+      render_book_callout(r, o, strings.join(r.scratch, quote_lines.items, " "))
+      continue
     } else if line.len == 0 {
       close_block(o, block)
       block = .Nothing
+    } else if bytes.starts_with(line, "## ") {
+      close_block(o, block)
+      block = .Nothing
+      heading(r, o, 3, line[3..], true)
     } else if bytes.starts_with(line, "# ") {
       close_block(o, block)
       block = .Nothing
@@ -123,7 +289,7 @@ fn book_chapter(r: *Render, o: *Out, source: []const u8) {
         block = .List
       }
       raw(o, "<li>")
-      book_inline(o, line[2..], false)
+      book_inline(r, o, line[2..], false)
       raw(o, "</li>\n")
     } else {
       if block == .Paragraph {
@@ -133,7 +299,7 @@ fn book_chapter(r: *Render, o: *Out, source: []const u8) {
         raw(o, "<p>")
         block = .Paragraph
       }
-      book_inline(o, line, false)
+      book_inline(r, o, line, false)
       array.push(&paragraph, line)
     }
     i += 1

@@ -1,13 +1,23 @@
-Chapter 04: Modules, enums and your own errors
+Chapter 04: Modules, enums and pattern matching
 
-Built on `examples/03-todo`, a task list saved to a file.
+Built on `examples/03-todo`, a command-line task list stored on disk. This chapter covers splitting code across files, defining closed `enum` types, exhaustive `case` matching, and translating low-level errors into your own domain error types.
 
-# The ideas
-- every `.dyn` file in a directory shares one namespace; split a module into files by topic without extra imports between them
-- an `enum` names a closed set of values; `case` checks at compile time that every variant is handled, and single-statement arms can omit braces (`pattern => stmt`)
-- `case` on `str` compares bytes, and `_` catches everything else
-- define your own error enum so failures speak your application's vocabulary; `T!(A | B)` fails with either error type
-- `.Variant` infers the enum type from context, and unit variants compare directly with `==` and `!=`
+# Directory modules and visibility
+In Dyn, **every `.dyn` file in the same directory belongs to the same module** and shares one namespace. You can split a growing program into `main.dyn`, `task.dyn`, and `store.dyn` without adding imports between them.
+
+- Declarations without `pub` are **module-private** (visible to all `.dyn` files in that directory, hidden from importers).
+- Declarations marked `pub` (`pub fn`, `pub struct`, `pub enum`, `pub const`) form the module's public API and appear in `dyn docs`.
+- Importing a module with `use "core/parse"` binds its last path segment (`parse`); write `use p "core/parse"` to choose a different local alias.
+
+# Enums and exhaustive pattern matching
+An `enum` defines a closed set of variants. When you branch on an enum with `case`, the compiler **checks exhaustiveness at compile time** — forgetting a variant is a compile error, not a runtime surprise.
+
+- `.Variant` infers the enum type from context (`return .Add`, `fail .Unknown`, or inside `case` arms).
+- Single-statement `case` arms can omit braces: `.Add => console.println("add")`.
+- `case` also works on integers and byte slices (`[]const u8`), where `_` catches all remaining inputs.
+
+# Domain error enums
+Good Dyn code translates low-level errors (`parse.ParseErr`, `fs.IoErr`) into an application error enum at module boundaries so callers handle meaningful failures instead of internal details. When a function genuinely has two distinct error categories, `T!(A | B)` lets it fail with either.
 
 ```dyn
 use "core/parse"
@@ -24,7 +34,7 @@ enum CommandErr {
   BadNumber,
 }
 
-fn command(word: str) Command!CommandErr {
+fn command(word: []const u8) Command!CommandErr {
   case word {
     "add" => return .Add
     "done" => return .Done
@@ -33,7 +43,7 @@ fn command(word: str) Command!CommandErr {
   }
 }
 
-fn task_number(text: str) u32!CommandErr {
+fn task_number(text: []const u8) u32!CommandErr {
   return parse.value<u32>(text) catch { fail .BadNumber }
 }
 
@@ -52,13 +62,20 @@ fn main() {
 ```
 
 # Walking through it
-`task_number` converts a low-level `parse.ParseErr` into our own `CommandErr.BadNumber` using `catch { fail .BadNumber }`. That keeps internal parser details from leaking into callers. In `main`, `catch` appears in two forms: a block that logs and returns early when a failure is fatal (`command("done") catch { ... }`), and a shorthand fallback value (`task_number("2") catch 0`) when a default makes sense. A block can do both, report the failure and go on with a default: `break 0` as its last statement ends the block and makes `0` the value of the catch.
+`task_number` converts `parse.ParseErr` into `CommandErr.BadNumber` with `catch { fail .BadNumber }`. Notice how `main` uses both forms of `catch`:
 
-Notice that the final `case which` has no `_` arm. Because `Command` only has `.Add`, `.Done` and `.List`, the compiler verifies exhaustiveness: if you later add a `.Remove` variant, every `case` that forgot to handle it becomes a compile error.
+- A **block** (`command("done") catch { ... }`) when failure should log and return early.
+- A **default value** (`task_number("2") catch 0`) when a fallback makes sense.
+
+> Tip: Need to log an error *and* fall back to a default value? End a `catch err { ... }` block with `break 0` — the value passed to `break` becomes the result of the `catch` expression.
+
+In the final `case which`, there is intentionally no `_` arm. If you later add `.Remove` to `Command`, the compiler immediately points to every `case` in the codebase that needs to handle `.Remove`.
+
+> Pitfall: Avoid slapping `_ => {}` onto every enum `case`. Exhaustive matching is one of the best refactoring safety nets in Dyn — keep it working for you.
 
 # Read the code
-`examples/03-todo` keeps tasks in `task.dyn` and the file format in `store.dyn`. Saving writes a new temporary file and renames it over the old one, so a crash never leaves half a list.
+`examples/03-todo` splits task types into `task.dyn` and persistence into `store.dyn`. Saving uses atomic write-and-rename (`fs.atomic_begin` / `fs.atomic_commit`) so a crash mid-write never corrupts the task file.
 
 # Try it
-- Add a due date to each task and sort the list by it.
-- Give `StoreErr` a variant for a duplicate task.
+- Add a `.Remove` command to the sample above and watch the compiler flag the `case` in `main` until you handle it.
+- Extend `task_number` to reject task `0` with a new `CommandErr.OutOfRange` variant.

@@ -1,0 +1,122 @@
+Chapter 11: Threads, thread pools and atomics
+
+Built on `examples/09-primes`, a prime counter that splits work across CPU cores without a mutex. This chapter introduces Dyn's explicit concurrency model: scoped OS threads, bounded thread pools, and atomic memory orderings.
+
+# How Dyn threads work (and why)
+Dyn intentionally has no closures. Starting a thread takes a plain function pointer `fn(*C)` and a pointer `*C` to a context struct holding everything the worker needs. Defining that small struct takes a few lines, and in return **every single byte shared across threads is visible right in the type definition** — nothing is captured implicitly behind your back.
+
+Choose the level of control that matches your workload:
+
+| Tool | Best for |
+| --- | --- |
+| `thread.scope` + `thread.scope_run` | Fan-out/fan-in work borrowing data from the current stack frame |
+| `std/thread/pool` (`pool.open` / `pool.submit`) | Many small jobs sharing a fixed set of reusable worker threads |
+| `std/fiber` (Chapter 12) | Hundreds or thousands of cooperative tasks that yield or spawn children |
+| `thread.run` / `thread.spawn_with_size` | Long-lived daemon threads or custom stack buffers / exit codes |
+
+# Scoped threads and atomics
+In this example, four threads race to claim 1,000 numbered tickets from one shared atomic counter (`atomic.AtomicU64`). Each worker only writes to its own `Worker` struct, so no mutex is needed:
+
+```dyn
+use "core/sync/atomic"
+use "heap/mem"
+use "std/console"
+use "std/thread"
+
+struct Shared {
+  next: atomic.AtomicU64,
+}
+
+struct Worker {
+  shared: *Shared,
+  taken: u64,
+}
+
+fn work(w: *Worker) {
+  for {
+    ticket := atomic.fetch_add_u64(&w.shared.next, 1, atomic.Relaxed)
+    if ticket >= 1000 { break }
+    w.taken += 1
+  }
+}
+
+fn main() {
+  arena := mem.arena_alloc(64 * mem.KiB)
+  defer mem.arena_release(arena)
+  shared := Shared{}
+  workers: [4]Worker
+  scope := thread.scope(arena)
+  for i in 0..4 {
+    workers[i].shared = &shared
+    thread.scope_run(&scope, work, &workers[i], thread.SpawnOptions{}) catch {
+      #panic("cannot start a thread")
+    }
+  }
+  thread.scope_join(&scope)
+  total: u64 = 0
+  for w in workers {
+    total += w.taken
+  }
+  console.println("{} tickets", total)
+}
+```
+
+# Walking through it
+`thread.scope_run(&scope, work, &workers[i], thread.SpawnOptions{})` starts a thread with the default stack (`thread.DefaultStackSize` = 128 KiB). Because `thread.scope_join(&scope)` waits for all four threads to finish before `main` reads `workers[i].taken`, every worker's writes are guaranteed visible when `main` sums them.
+
+## Choosing an atomic memory ordering
+
+| Ordering | Guarantee | Typical use |
+| --- | --- | --- |
+| `atomic.Relaxed` | Indivisible operation only; no ordering with other variables | Ticket counters, metrics, statistics |
+| `atomic.Release` / `atomic.Acquire` | Synchronizes writes before `Release` with reads after `Acquire` | Publishing data structures, producer/consumer flags |
+| `atomic.SeqCst` | Single global total order across all threads | Default whenever you are unsure |
+
+> Pitfall: Arenas (`*mem.Arena`) are **thread-confined** — never allocate from the same arena concurrently on two threads. Give each worker thread its own arena (or pass `dyn test --race` to catch accidental shared-memory races dynamically).
+
+# Reusing workers with a thread pool
+When you have hundreds of jobs, spawning a fresh OS thread per job is wasteful. `std/thread/pool` keeps a fixed worker pool alive and drains a bounded job queue:
+
+```dyn
+use "core/sync/atomic"
+use "heap/mem"
+use "std/console"
+use "std/thread/pool"
+
+struct Job {
+  value: u64,
+  sum: *atomic.AtomicU64,
+}
+
+fn add_square(job: *Job) {
+  _ = atomic.fetch_add_u64(job.sum, job.value * job.value, atomic.Relaxed)
+}
+
+fn main() {
+  arena := mem.arena_alloc(64 * mem.KiB)
+  defer mem.arena_release(arena)
+  workers := pool.open(arena, pool.Options{ workers: 2 }) catch {
+    #panic("cannot start pool")
+  }
+  total := atomic.AtomicU64{}
+  jobs: [4]Job
+  for i in 0..4 {
+    jobs[i] = Job{ value: #cast(u64, i + 1), sum: &total }
+    if !pool.submit(workers, add_square, &jobs[i]) {
+      #panic("queue full")
+    }
+  }
+  pool.wait(workers)
+  pool.stop(workers) catch { #panic("cannot stop pool") }
+  console.println("sum of squares = {}", atomic.load_u64(&total, atomic.Acquire))
+}
+```
+
+`pool.submit` never allocates: if the bounded queue is full it returns `false` so you can apply backpressure explicitly. `pool.wait` blocks until all queued jobs complete, and `pool.stop` joins the workers cleanly.
+
+# Read the code
+`examples/09-primes` divides an integer range into dynamic chunks claimed via `atomic.fetch_add_u64` across CPU cores so faster threads automatically pick up extra work without locking.
+
+# Try it
+- Run the scoped-threads sample with `dyn run --race` to verify it is data-race free.
+- Pass `std/sync` channels (`sync.channel<T>`) between a producer and consumer thread.

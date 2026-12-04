@@ -1,0 +1,60 @@
+Chapter 09: Generic types and functions
+
+Built on `examples/07-editor`, a line editor with undo and redo. Dyn supports compile-time generics for both structs and functions, using monomorphization so generic data structures have zero runtime overhead.
+
+# Generic structs and type inference
+- A **generic struct** lists its type parameters in angle brackets: `struct Stack<T> { ... }`.
+- A **generic function** lists `<T>` after the function name: `fn push<T>(s: *Stack<T>, value: T)`.
+- At call sites, **the compiler infers `T` from the arguments** whenever possible (`push(&undo, "insert line 1")` infers `T = []const u8` from `&undo`). You only need explicit `<T>` when `T` cannot be deduced from arguments — such as `mem.push_array<[]const u8>(arena, 8)` or `array.make<i32>(arena)`.
+
+```dyn
+use "heap/mem"
+use "std/console"
+
+struct Stack<T> {
+  items: []T,
+  count: usize,
+}
+
+fn push<T>(s: *Stack<T>, value: T) {
+  if s.count == s.items.len {
+    #panic("stack is full")
+  }
+  s.items[s.count] = value
+  s.count += 1
+}
+
+fn pop<T>(s: *Stack<T>) T {
+  if s.count == 0 {
+    #panic("stack is empty")
+  }
+  s.count -= 1
+  return s.items[s.count]
+}
+
+fn main() {
+  arena := mem.arena_alloc(4 * mem.KiB)
+  defer mem.arena_release(arena)
+  undo := Stack<[]const u8>{ items: mem.push_array<[]const u8>(arena, 8) }
+  push(&undo, "insert line 1")
+  push(&undo, "delete line 3")
+  console.println("undo {}", pop(&undo))
+  console.println("then {}", pop(&undo))
+}
+```
+
+# Walking through it
+## Monomorphization cost model
+When you construct `Stack<[]const u8>`, the compiler generates a specialized layout and specialized `push`/`pop` functions for `[]const u8` — identical in speed and memory layout to hand-written non-generic code, with no boxing or virtual dispatch.
+
+## Local modules
+When a generic data structure is reusable across parts of your project, place it in a subdirectory (such as `stack/stack.dyn`) and import it by relative path: `use "./stack"`. Mark the struct and functions `pub` so callers outside `stack/` can use them.
+
+> Tip: Keep generic parameters focused on data structures and small utilities (containers, sorting, parsing). For application logic, plain structs and function pointers (`fn(*Context)`) keep compile times fast and error messages short.
+
+# Read the code
+`examples/07-editor` keeps its growable `Stack<T>` in the local module `./stack`. Every user command becomes an `Edit` value pushed onto the undo stack; undoing pops it, applies the inverse edit, and pushes that onto the redo stack without copying the whole document.
+
+# Try it
+- Change `pop<T>` to return `T!` (failing when empty instead of panicking), matching `array.pop`.
+- Add a `peek<T>(s: *const Stack<T>) *const T` function that returns `nil` when the stack is empty.

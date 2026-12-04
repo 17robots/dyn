@@ -1,0 +1,93 @@
+Chapter 07: Strings, collections and sorting
+
+Built on `examples/06-ledger`, an expense report computed from CSV data. Now that you know how arenas work, this chapter introduces Dyn's everyday data structures: byte slices vs `strings.Builder`, `array.make`, `map.make`, `distinct type`, and sorting with function values.
+
+# Byte slices, strings and collections
+In Dyn, text is a plain byte slice (`[]const u8`): there is no hidden heap-allocated `String` class. Choose the lightest tool for the job:
+
+| Need | Module | Typical usage |
+| --- | --- | --- |
+| Search, split, trim, line iteration (zero alloc) | `core/bytes` | `bytes.trim`, `bytes.find_byte`, `bytes.lines` |
+| Build or format owned text in an arena | `heap/strings` | `strings.format(arena, ...)`, `strings.Builder`, `strings.clone` |
+| Growing dynamic list | `heap/container/array` | `list := array.make<T>(arena)`, `array.push(&list, v)` |
+| Hash map (strings, integers, enums, pointers) | `heap/container/map` | `m := map.make<K, V>(arena)`, `map.get` / `map.insert` / `map.walk` |
+| Fixed-capacity object slots with stale checks | `heap/container/pool` | `p := pool.make<T>(arena, n)` |
+
+> Tip: `array.make<T>(arena)` and `map.make<K, V>(arena)` are the everyday one-line constructors. Use `array.init(&a, arena, cap)` or `map.init(&m, arena, cap)` when you want to pre-allocate an exact initial capacity or initialize a field inside an existing struct.
+
+# Distinct types, maps and sorting
+`distinct type Cents = i64` creates a brand-new type backed by `i64` so money amounts can never accidentally mix with raw integers or counts. Functions are ordinary values too, so `sort.sort_by` accepts a plain comparator function directly.
+
+```dyn
+use "core/sort"
+use "heap/container/array"
+use "heap/container/map"
+use "heap/mem"
+use "std/console"
+
+distinct type Cents = i64
+
+struct Row {
+  name: []const u8,
+  total: Cents,
+}
+
+// Crossing into a distinct type takes an explicit cast.
+fn cents(amount: i64) Cents {
+  return #cast(Cents, amount)
+}
+
+fn larger(a: Row, b: Row) bool {
+  return a.total > b.total
+}
+
+fn main() {
+  arena := mem.arena_alloc(64 * mem.KiB)
+  defer mem.arena_release(arena)
+
+  totals := map.make<[]const u8, Cents>(arena)
+  spent: [4]Row = [
+    Row{ name: "food", total: cents(1250) },
+    Row{ name: "rent", total: cents(90000) },
+    Row{ name: "food", total: cents(800) },
+    Row{ name: "books", total: cents(2400) },
+  ]
+  for row in spent {
+    found := map.get(&totals, row.name)
+    if found == nil {
+      map.insert(&totals, row.name, row.total)
+    } else {
+      found.* += row.total
+    }
+  }
+
+  rows := array.make<Row>(arena)
+  walk := map.walk(&totals)
+  for map.next(&walk) {
+    array.push(&rows, Row{ name: walk.entry.key, total: walk.entry.value })
+  }
+  sort.sort_by(rows.items, larger)
+  for row in rows.items {
+    console.println("{} {}", row.name, #cast(i64, row.total))
+  }
+}
+```
+
+# Walking through it
+## Type safety with distinct type
+Unlike a transparent alias (`type Bytes = []const u8`), `distinct type Cents = i64` forbids passing a raw `i64` where `Cents` is expected, while still letting two `Cents` values be added (`found.* += row.total`) or compared (`a.total > b.total`). Untyped numeric literals still work directly (`total: Cents = 0`, `row.total > 0`); only an already-typed `i64` requires `#cast`.
+
+## Updating map entries in place
+`map.make<[]const u8, Cents>(arena)` allocates its bucket table from `arena` with built-in byte-slice hashing and equality. Calling `map.get(&totals, row.name)` returns `*Cents` pointing directly into the bucket (or `nil` if absent), so updating an existing category (`found.* += row.total`) avoids a second hash lookup. You can also write `slot := map.upsert(&totals, row.name, 0); slot.* += row.total` in two lines.
+
+## Iterating array.Array
+An `array.Array<T>` stores its live elements in the ordinary slice `rows.items`. Pass `rows.items` straight to `sort.sort_by` and iterate with `for row in rows.items`.
+
+> Pitfall: Never store a slice pointing into a temporary buffer (like a CSV reader's scratch line) as a map key without cloning it into the map's arena first (`strings.clone(arena, key)`). Once the scratch buffer is overwritten, the map's key bytes would change underneath its hash!
+
+# Read the code
+`examples/06-ledger` parses CSV with `core/encoding/csv` without floating point, totals expenses by category and month, clones new keys into the arena before inserting, and prints aligned reports. See [Arena-backed collections](../../guide/collections.md) for chunk lists, intrusive lists, and ring buffers.
+
+# Try it
+- Replace the `map.get` / `map.insert` branch with `map.upsert(&totals, row.name, 0)`.
+- Format each total as dollars and cents (`$900.00`) using `strings.Builder`.

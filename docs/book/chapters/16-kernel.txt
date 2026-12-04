@@ -1,0 +1,93 @@
+Chapter 16: Bare metal and operating system kernels
+
+Built on `projects/kernel-eval-v4`, two small kernels written completely in Dyn: one for `riscv64` under OpenSBI, and one for `x86_64` under Limine. This capstone chapter shows how the exact same Dyn language and `core/` layer scale all the way down to bare metal.
+
+# Why bare metal works without changing languages
+Because `core/` never depends on an operating system or heap allocator, the same Dyn compiler, syntax, slices, tagged enums, and `core/` packages that build a CLI tool also target bare-metal machines like `riscv64-none`, `aarch64-none`, `x86_64-none`, and `thumbv7em-none`. Instead of an OS, you pass a board spec (`--board NAME` or `.dcf` file) describing RAM, image sections, and the boot stack.
+
+## Bare-metal primitives
+
+| Primitive | Purpose |
+| --- | --- |
+| `#volatile_load(T, addr)` / `#volatile_store(T, addr, val)` | Exact MMIO device access that the optimizer never deletes, merges, or reorders |
+| `#asm("...")` | Inline target CPU instructions (`{}` binds operands) |
+| `export fn name "symbol"` | Exports an exact linker symbol for bootloaders, trap vectors, or assembly stubs |
+| `core/arch` & `core/embedded` | CPU control registers, trap frames, devicetree (`fdt`) parsing, MMIO & page pools |
+
+# Hello from machine mode
+The built-in board for `riscv64-none` targets QEMU's `virt` machine in machine mode, where the serial UART lives at physical address `0x10000000`:
+
+```dyn target=riscv64-none
+const Uart: usize = 0x10000000
+
+fn put(byte: u8) {
+  #volatile_store(u8, Uart, byte)
+}
+
+fn main() {
+  for byte in "hello from bare metal\n" {
+    put(byte)
+  }
+}
+```
+
+Build and boot it with no external cross-compiler:
+
+```sh
+dyn build hello --target riscv64-none --output hello.elf
+qemu-system-riscv64 -machine virt -nographic -bios none -kernel hello.elf
+```
+
+# Traps, CSRs and assembly
+Under OpenSBI (`--board qemu-virt-riscv64-sbi`), the kernel runs in supervisor mode. `core/arch/riscv64` provides a trap entry stub that saves all registers into an `arch.TrapFrame` and calls the exported symbol `dyn_hook_trap`. This kernel triggers two software breakpoints (`ebreak`) and advances `frame.epc` past each instruction so execution resumes cleanly:
+
+```dyn board=qemu-virt-riscv64-sbi
+use arch "core/arch/riscv64"
+use "std/console"
+
+breakpoints: u64
+
+export fn trap "dyn_hook_trap"(frame: *arch.TrapFrame) {
+  if frame.cause != 3 {
+    #panic("unexpected trap")
+  }
+  breakpoints += 1
+  // A compressed RISC-V ebreak is 2 bytes; a full instruction is 4 bytes.
+  low := #volatile_load(u16, frame.epc)
+  if (low & 3) == 3 {
+    frame.epc += 4
+  } else {
+    frame.epc += 2
+  }
+}
+
+fn wait() {
+  #asm("wfi")
+}
+
+fn main() {
+  arch.write_stvec(arch.trap_entry())
+  arch.ebreak()
+  arch.ebreak()
+  console.println("{} breakpoints", breakpoints)
+  for {
+    wait()
+  }
+}
+```
+
+# Read the code
+`projects/kernel-eval-v4/riscv64` discovers RAM and the UART from the devicetree (`core/embedded/fdt`), sets up Sv39 page tables, runs a timer across two harts, and embeds a user program with `--link asm/user_blob.S`. `projects/kernel-eval-v4/x86_64` boots from Limine with an `export fn` entry point.
+
+# Try it
+- Print the timer's tick count from the trap handler every second.
+- Read the UART's line status register before each write, as a real hardware driver must.
+
+# Where to go next
+You now know the full arc of Dyn — from your first `hello/main.dyn` to arenas, generics, work-stealing fibers, evented HTTP servers, SIMD, and bare-metal kernels. Keep these references close as you build:
+
+- [Current release & surface](../reference.md) — live release notes, CLI commands, targets, boards, lexicon, and verified sample outputs.
+- [Idiomatic Dyn](../../guide/idiomatic-dyn.md) and [Language reference](../../guide/language.md) — everyday style and exact language rules.
+- [Memory & ownership](../../guide/memory.md) and [Arena-backed collections](../../guide/collections.md) — deep dive into arenas, sub-arenas, pools, `array.make`, and `map.make`.
+- [Standard library](../../guide/std.md) and [Vendor packages](../../guide/vendor.md) — task cheatsheets and the pure-Dyn vs C-binding boundary (plus `dyn docs MODULE` from your terminal).
+- [Bare metal guide](../../guide/bare-metal.md) — boards, linker scripts, interrupts, and UEFI.

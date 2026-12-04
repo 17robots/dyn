@@ -50,12 +50,12 @@ shape:
 | Job | Shape |
 | --- | --- |
 | Fixed list | a slice from `mem.push_array<T>(arena, n)` |
-| Growing list | `array.Array<T>` with `array.init` (`heap/container/array`) |
+| Growing list | `array.Array<T>` with `array.make<T>(arena)` (`heap/container/array`) |
 | Growing list on a shared arena | a chunk list (`heap/container/chunk`) |
 | Trees, free lists, an item in several lists | intrusive links (`core/container/list`) |
-| Lookup by key | `map.Map<K, V>` with `map.init` (`heap/container/map`) |
+| Lookup by key | `map.Map<K, V>` with `map.make<K, V>(arena)` (`heap/container/map`) |
 | Lookup through your own nodes | hash slots chained through `hash_next` (`heap/container/chain`) |
-| Objects deleted one by one, referred to by handle | `pool.Pool<T>` with `pool.init(&pool, arena, capacity)` (`heap/container/pool`) |
+| Objects deleted one by one, referred to by handle | `pool.Pool<T>` with `pool.make<T>(arena, capacity)` (`heap/container/pool`) |
 | References into slots you lay out yourself | generation handles (`core/container/slot_map`) |
 | First in, first out over fixed storage | `ring.Ring<T>` with `ring.init(&ring, storage)` (`core/container/ring`) |
 
@@ -81,8 +81,7 @@ struct Enemy {
 
 fn main() {
   arena := mem.arena_alloc(0)
-  enemies: array.Array<Enemy>
-  array.init(&enemies, arena, 0)
+  enemies := array.make<Enemy>(arena)
   array.push(&enemies, Enemy{ hp: 10 })
   boss := array.push_ref(&enemies, Enemy{ hp: 300 })
   boss.hp -= 50
@@ -96,6 +95,7 @@ fn main() {
 }
 ```
 
+- `array.make<T>(arena)` is the everyday one-line constructor (starts empty and allocates on the first push). Use `array.init(&a, arena, n)` when you want to pre-allocate room for `n` elements up front or initialize a field inside an existing struct.
 - `items` is an ordinary slice: index it, walk it, pass it on. An `Array`
   itself is not iterable, so `for e in enemies` is an error; loop over
   `enemies.items`.
@@ -103,12 +103,10 @@ fn main() {
   adds a slice, `pop` removes and returns the last element and fails (`T!`)
   when the array is empty, and `clear` empties the array.
 - `get` returns nil past the end.
-- The last argument of `init` is a starting capacity: `array.init(&a, arena, n)`
-  takes room for `n` elements at once, and 0 takes nothing until the first push.
 - A full array grows to twice the size, so element pointers and copies of
   `items` go stale at the next push. Storage that is the arena's newest push
   grows in place when its block has room; otherwise the array moves and the
-  old storage stays in the arena. A capacity that covers the count avoids both.
+  old storage stays in the arena. A pre-sized capacity (`array.init` or `array.reserve`) avoids both.
 
 Walking an array uses the ordinary `for` forms on `items`: a copy of each
 element, a pointer to change it in place, and the index when the body needs it:
@@ -121,8 +119,7 @@ use "std/console"
 fn main() {
   arena := mem.arena_alloc(0)
   defer mem.arena_release(arena)
-  scores: array.Array<i32>
-  array.init(&scores, arena, 0)
+  scores := array.make<i32>(arena)
   array.push(&scores, 90)
   array.push(&scores, 85)
   for score, i in scores.items {
@@ -211,15 +208,13 @@ use "heap/mem"
 
 fn main() {
   arena := mem.arena_alloc(0)
-  ages: map.Map<[]const u8, i32>
-  map.init(&ages, arena, 0)
+  ages := map.make<[]const u8, i32>(arena)
   map.insert(&ages, "ada", 36)
   age := map.get(&ages, "ada")
   if age != nil {
     age.* += 1
   }
-  visits: map.Map<[]const u8, u64>
-  map.init(&visits, arena, 0)
+  visits := map.make<[]const u8, u64>(arena)
   map.upsert(&visits, "ada", 0).* += 1
   it := map.walk(&visits)
   for map.next(&it) {
@@ -228,9 +223,9 @@ fn main() {
 }
 ```
 
-`map.init(&m, arena, 0)` works for keys that are integers, enums, bools, pointers or text
+`map.make<K, V>(arena)` (and `map.init(&m, arena, cap)` for pre-sized or in-place initialization) works for keys that are integers, enums, bools, pointers or text
 (`[]u8`, `[]const u8`): they hash and compare by value, text by content. Any other key type is a
-compile error at that `init`; give `map.init_with(&m, arena, 0, map.DefaultSeed, hash, equal)`
+compile error at that `make`/`init`; give `map.init_with(&m, arena, 0, map.DefaultSeed, hash, equal)`
 a pair instead: `fn(seed: u64, key: K) u64` and `fn(a: K, b: K) bool`.
 
 `get` returns a pointer or nil, and that pointer goes stale at the next `insert`. Text
@@ -302,8 +297,7 @@ fn hit(enemies: *pool.Pool<Enemy>, target: pool.Handle) !pool.PoolErr {
 
 fn main() {
   arena := mem.arena_alloc(0)
-  enemies: pool.Pool<Enemy>
-  pool.init(&enemies, arena, 1024)
+  enemies := pool.make<Enemy>(arena, 1024)
   boss := pool.alloc(&enemies, Enemy{ hp: 300 }) catch { #panic("no room") }
   hit(&enemies, boss) catch {}
   pool.release(&enemies, boss)
@@ -311,7 +305,7 @@ fn main() {
 }
 ```
 
-- `init` takes all the storage at once: `capacity * (#sizeof(T) + 8)` bytes
+- `pool.make<T>(arena, capacity)` (or `pool.init(&pool, arena, capacity)` for in-place struct fields) takes all the storage at once: `capacity * (#sizeof(T) + 8)` bytes
   from the arena. `alloc` fails with `Full` when every slot is live.
 - `get` fails with `Missing` for a released, reused, zero or out-of-range
   handle. `is_live` asks the same question as a `bool`.

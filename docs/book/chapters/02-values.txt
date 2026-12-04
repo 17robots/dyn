@@ -1,13 +1,31 @@
-Chapter 02: Values, structs and loops
+Chapter 02: Values, types, structs and loops
 
-Built on `examples/01-life`, Conway's Game of Life on a board whose edges wrap.
+Built on `examples/01-life`, Conway's Game of Life on a wrapping grid. This chapter introduces Dyn's core building blocks: declarations, types, structs, fixed arrays, pointers, and loops.
 
-# The ideas
-- `const` values built from literals adapt to the type each use needs
-- structs and fixed-size arrays (`[N]T`) are plain values: passing one copies it unless you pass a pointer `*T`
-- every variable starts zero-initialized (`0`, `false`, empty slice, `nil`), so there is no uninitialized memory
-- Dyn has plain functions and structs rather than methods or classes: reading `fill_diagonal(&grid)` tells you immediately which function runs and that it may mutate `grid`
-- `#panic` is for bugs and broken invariants, not user errors; it stops the program immediately
+# Declarations and zero initialization
+Dyn has two ways to introduce a local variable:
+
+- **Type-inferred:** `x := 42` binds `x` with an initial value.
+- **Explicitly typed:** `count: u32 = 0` or `grid: Grid` declares a variable with an exact type.
+
+Every variable declared without an initializer is **automatically zero-initialized** (`0` for numbers, `false` for `bool`, empty slice for `[]T`, `nil` for pointers, and all-zero fields for structs and arrays). There is no uninitialized memory in Dyn.
+
+Constants declared with `const Size := 4` are untyped until used, so they adapt naturally to `usize`, `i32`, or an array length `[Size]bool` without casts.
+
+## Everyday primitive types
+
+| Kind | Types | Notes |
+| --- | --- | --- |
+| Signed integers | `i8`, `i16`, `i32`, `i64`, `isize` | Two's complement; explicit `#cast` between widths |
+| Unsigned integers | `u8`, `u16`, `u32`, `u64`, `usize` | `usize` indexes slices and arrays |
+| Floating point | `f32`, `f64` | IEEE-754; no implicit int-to-float conversion |
+| Boolean & byte | `bool`, `u8` | Character literals like `'a'` are byte constants |
+| Slices | `[]T`, `[]const T` | Pointer + `len` pair; `"hello"` has type `[]const u8` |
+
+# Structs, fixed arrays and pointers
+Structs and fixed-size arrays (`[N]T`) are **plain values**. Passing a struct by value copies it; passing a pointer (`*T` for mutable access, `*const T` for read-only access) lets a function operate on the caller's value without copying.
+
+Dyn intentionally has **plain functions and structs rather than methods or classes**. Reading `fill_diagonal(&grid)` tells you two things immediately: which function runs, and that `&grid` allows it to mutate `grid`.
 
 ```dyn
 use "std/console"
@@ -44,13 +62,28 @@ fn main() {
 ```
 
 # Walking through it
-`grid: Grid` starts with every cell set to `false` because every declaration without an initializer is zeroed. Passing `&grid` to `fill_diagonal(grid: *Grid)` lets the function mutate the caller's struct in place, and Dyn dereferences `grid.cells` through the pointer automatically. By contrast, `count(grid: Grid)` takes `Grid` by value, so you can see at the call site `count(grid)` that `main`'s grid will not be modified.
+## Zero-initialized structs and auto-deref
+`grid: Grid` starts with all 16 booleans set to `false`. Inside `fill_diagonal(grid: *Grid)`, writing `grid.cells[i][i] = true` dereferences the pointer automatically when accessing fields; to read or write the pointed-to value itself, write `p.*`.
 
-`for i in 0..Size` loops over `0, 1, 2, 3` (use `0..=Size` for an inclusive upper bound). `for row in grid.cells` iterates over each element; add a second name (`for row, idx in grid.cells`) whenever you also want the `usize` index.
+## Loops: one keyword for every form
+Dyn uses `for` for every kind of loop (there is no `while` or `loop` keyword):
+
+| Form | Meaning |
+| --- | --- |
+| `for i in 0..Size` | Half-open range `0, 1, ..., Size - 1` (use `0..=Size` for inclusive) |
+| `for row in grid.cells` | Iterate elements by value (`for row, idx in ...` also binds the `usize` index) |
+| `for *cell in row` | Iterate mutable pointers so you can update elements in place (`cell.* = true`) |
+| `for n > 0` | Condition loop (like `while` in C/Go) |
+| `for` | Infinite loop exited with `break` or `return` |
+
+> Pitfall: Integer arithmetic wraps in both debug and release builds (for example, subtracting `1` from `0` on a `usize` wraps around). Pass `--check-overflow` to `dyn build` or `dyn test` to turn arithmetic overflow into an immediate panic during development.
+
+> Note: Use `#panic("message")` only for programmer bugs and broken invariants, never for expected user or I/O errors. Chapter 3 covers Dyn's fallible return values (`T!E`).
 
 # Read the code
-`examples/01-life/main.dyn` computes each generation as a new `Board` value. Notice how `neighbours` adds the board size before subtracting one so an index never wraps below zero: integer arithmetic wraps in both debug and release builds, and `--check-overflow` makes overflow panic in either mode.
+Open `examples/01-life/main.dyn` to see the complete Game of Life program. Notice how `neighbours` adds the board size before subtracting `1` so wrapping indices never underflow below zero.
 
 # Try it
-- Make the board 40 by 20 and start from a random pattern.
+- Make the board 40 by 20 and start from a glider pattern.
+- Change `count` to take `grid: *const Grid` so larger boards are not copied on each call.
 - Count generations until the population stops changing.

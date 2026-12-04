@@ -1,6 +1,8 @@
 Chapter 01: Getting started
 
-Dyn is a small systems language built around four rules: explicit memory, failure as a value, no hidden control flow, and a batteries-included standard library. This book teaches both how to write Dyn and why it is put together the way it is. Every code sample in these chapters is compiled and run by the toolchain it describes, so everything you read here works as written.
+Dyn is a small systems language built around four rules: **explicit memory**, **failure as a value**, **no hidden control flow**, and a **batteries-included standard library**. This book teaches both how to write Dyn from scratch and why the language is shaped the way it is.
+
+> Note: Every Dyn program in this book is compiled, formatted, and run by the toolchain it describes — what you read here is tested end to end on every release.
 
 # Install
 The fastest way to install Dyn (Linux x64, macOS ARM64, or Windows x64 — no LLVM, Homebrew, or MSYS2 required) is with `mise`:
@@ -10,10 +12,12 @@ mise use -g 'github:17robots/dyn[prerelease=true,strip_components=1,bin_path=bin
 dyn version
 ```
 
-For reproducible project pins with SHA-256 checksums, copy `mise.example.toml` from the compiler repository into your project and run `mise install`. You can also download prebuilt archives directly from GitHub Releases and add `dyn-sdk/bin` to your `PATH`. Restart your editor's language server after upgrading.
+For reproducible project pins with SHA-256 checksums, copy `mise.example.toml` from the compiler repository into your project and run `mise install`. You can also download prebuilt archives directly from GitHub Releases and add `dyn-sdk/bin` to your `PATH`.
+
+> Tip: Install editor syntax and `dyn lsp` support from `17robots/dyn-editors` (VS Code, Zed, Helix, Neovim, Sublime) or open your project in DNA. Restart your editor's language server after upgrading Dyn.
 
 # The first program
-A directory is a module, and an executable module starts at `fn main` in `main.dyn`. Save this as `hello/main.dyn`:
+In Dyn, a **directory is a module**, and an executable module starts at `fn main` in `main.dyn`. Create a directory `hello` and save this as `hello/main.dyn`:
 
 ```dyn
 use "std/console"
@@ -23,20 +27,39 @@ fn main() {
 }
 ```
 
-Run it with `dyn run hello`, or run a single file directly as a script with `dyn hello.dyn`. The commands you use every day:
-- `dyn run DIR` builds and runs; arguments after `--` go to the program
-- `dyn build DIR --output NAME` makes an executable; add `--release` to optimize
-- `dyn check DIR` and `dyn vet DIR` find mistakes without building
-- `dyn fmt DIR` lays code out the one way Dyn code is written
-- `dyn docs std/console` (or `dyn docs console`) prints any module's API
+Run it with `dyn run hello`, or run a standalone file directly as a script with `dyn hello.dyn`.
 
-# Why core, heap and std?
-As you read through the book, you will see imports starting with `core/`, `heap/` or `std/`. Those three prefixes tell you what a module depends on:
-- `core/` needs neither an operating system nor an allocator: bytes, text parsing, sorting, SIMD, atomics, `io.Reader`/`io.Writer`. Every `core/` module works identically in a CLI app, WebAssembly or a bare-metal kernel.
-- `heap/` needs memory (an arena you pass in), still no operating system: `heap/mem`, `heap/strings`, `heap/path`, `heap/container/map`, `heap/container/pool`.
-- `std/` talks to the operating system: `std/console`, `std/fs`, `std/process`, `std/thread`, `std/fiber`, `std/net/http`.
+## Everyday commands
 
-You do not need to memorize which layer holds what: `dyn lsp` autocompletes SDK imports inside `use "..."` and offers one-click fixes if you write the wrong layer or forget an import, and `dyn docs --search NAME` finds any module. High-level `std/` modules also re-export common types like `IoErr` (`fs.IoErr`, `http.IoErr`, `thread.IoErr`) so everyday programs only need to import what they directly use.
+| Command | What it does |
+| --- | --- |
+| `dyn run DIR` | Build and run a module; arguments after `--` go to the program |
+| `dyn build DIR --output NAME` | Produce a native binary (add `--release` to optimize) |
+| `dyn check DIR` / `dyn vet DIR` | Type-check or lint without writing an output binary |
+| `dyn test DIR` | Discover and run every `test_*` function |
+| `dyn fmt DIR` | Format source to Dyn's one canonical layout (`dyn fmt -` reads stdin) |
+| `dyn docs MODULE` | Print any SDK or vendor module's public API (`dyn docs json`, `dyn docs std/fs`) |
 
-# How the book is laid out
-Chapters 2 to 10 build up from small programs in `examples/`, starting with Conway's Game of Life and working through files, errors, arenas and pools, parsing, maps, generics, static sites and threads. Chapter 11 builds a web service, chapter 12 boots an operating system kernel under QEMU, chapter 13 covers the toolchain, chapter 14 covers low-level data layout (`align`, `union`, bitfields), chapter 15 covers SIMD vector math, and chapter 16 covers work-stealing fibers and thread-local storage. The generated reference page (`docs/book/reference.md`) summarizes the current release, CLI commands, targets, lexicon and standard library.
+# How core, heap, std and vendor fit together
+Every import path starts with one of four prefixes that tell you immediately what a module depends on:
+
+| Layer | Needs OS? | Needs Arena? | Examples |
+| --- | --- | --- | --- |
+| `core/` | No | No | `core/bytes`, `core/fmt`, `core/parse`, `core/simd`, `core/sync/atomic`, `core/io` |
+| `heap/` | No | Yes (`*mem.Arena`) | `heap/mem`, `heap/strings`, `heap/path`, `heap/container/{array,map,pool}`, `heap/encoding/json` |
+| `std/` | Yes | Sometimes | `std/console`, `std/fs`, `std/process`, `std/thread`, `std/fiber`, `std/net/{http,tls13}`, `std/db/{postgres,redis}` |
+| `vendor/` | Optional C lib | Sometimes | `vendor/sqlite`, `vendor/window`, `vendor/opengl`, `vendor/vulkan`, `vendor/tree_sitter`, `vendor/sdl3` |
+
+Pure-Dyn code using `core/`, `heap/`, and `std/` builds with **zero external C libraries**. Importing a `vendor/` package links only the C library you asked for.
+
+> Tip: You never need to memorize which layer holds a module. `dyn lsp` autocompletes SDK paths inside `use "..."`, `dyn docs --search NAME` searches every module, and `dyn fix` automatically corrects a wrong layer or missing SDK import.
+
+# How this book is organized
+The book progresses through four parts, from first principles to bare metal:
+
+- **Part I — Foundations (Chapters 1–5):** Installation, values and loops, error handling and files, modules and pattern matching, and testing, formatting, and packages.
+- **Part II — Memory & Data (Chapters 6–10):** Arenas, sub-arenas, and pools; strings, `array.make`, `map.make`, and sorting; tagged enums and parsing; generic types; and building real filesystem CLIs.
+- **Part III — Concurrency & Services (Chapters 11–13):** OS threads, thread pools, and atomics; work-stealing fibers and thread-locals; and evented HTTP web services with TLS 1.3 and databases.
+- **Part IV — Systems & Low-Level (Chapters 14–16):** `packed struct`, `union`, and `align(N)`; portable SIMD vector math; and booting bare-metal operating system kernels in chapter 16.
+
+After chapter 16, keep the generated [Current release & surface](../reference.md) page and the [Guides](../../README.md) handy as your daily reference.

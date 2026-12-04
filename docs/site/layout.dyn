@@ -474,9 +474,9 @@ fn home(o: *Out, site: *const Site, program: []const u8) {
   // Band 3: "Build it in Dyn" use-cases band
   raw(o, "<section class=\"band band-build\">\n<div class=\"band-inner\">\n<h2 class=\"band-title\">Build it in Dyn</h2>\n<p class=\"band-sub\">From fast CLI tools and network services to WebAssembly, native desktop apps, and bare-metal kernels.</p>\n<div class=\"domain-grid\">\n")
   domain_card(o, "book/01-start.html", "Command Line", "Fast single-binary CLIs with explicit arena memory, structured errors, and zero startup overhead.", "Read the Book")
-  domain_card(o, "book/11-web.html", "Networking & Web", "Evented HTTP/1.1 & HTTP/2, pure-Dyn TLS 1.3, WebSockets, PostgreSQL & Redis clients, plus SQLite in vendor.", "Build a web service")
+  domain_card(o, "book/13-web.html", "Networking & Web", "Evented HTTP/1.1 & HTTP/2, pure-Dyn TLS 1.3, WebSockets, PostgreSQL & Redis clients, plus SQLite in vendor.", "Build a web service")
   domain_card(o, "guide/webassembly.html", "WebAssembly", "Compile directly to compact Wasm with zero-allocation core modules and browser DOM bindings.", "WebAssembly guide")
-  domain_card(o, "book/12-kernel.html", "Bare Metal & Native", "Boot an OS kernel under QEMU, or link native Wayland/X11/Win32 windows, Vulkan, OpenGL, SDL3, and GGML.", "Bare metal & Vendor")
+  domain_card(o, "book/16-kernel.html", "Bare Metal & Native", "Boot an OS kernel under QEMU, or link native Wayland/X11/Win32 windows, Vulkan, OpenGL, SDL3, and GGML.", "Bare metal & Vendor")
   raw(o, "</div>\n</div>\n</section>\n")
 
   // Band 4: Real-world "Built in Dyn" ecosystem showcase

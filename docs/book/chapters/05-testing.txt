@@ -1,0 +1,88 @@
+Chapter 05: Testing, tooling and packages
+
+One of Dyn's biggest productivity advantages is that **the `dyn` binary is the entire toolchain**: compiler, test runner, benchmarker, fuzzer, formatter, linter, package manager, docs viewer, and language server. Learning these tools early makes every chapter from here on faster to work through.
+
+# Writing and running tests
+Any zero-argument function whose name starts with `test_` (in normal `.dyn` files or in `*_test.dyn` test files) is discovered automatically by `dyn test DIR`. Use `std/testing` for readable assertions and cross-platform temporary directories (`testing.temporary_directory` + `testing.remove_temporary_in`), or `#panic` directly.
+
+```dyn test
+use "core/bytes"
+
+fn reverse(text: []u8) {
+  if text.len < 2 { return }
+  i: usize = 0
+  j := text.len - 1
+  for i < j {
+    swap := text[i]
+    text[i] = text[j]
+    text[j] = swap
+    i += 1
+    j -= 1
+  }
+}
+
+fn test_reverse() {
+  word: [3]u8 = ['d', 'y', 'n']
+  reverse(word[..])
+  if !bytes.equal(word[..], "nyd") {
+    #panic("reverse")
+  }
+}
+
+fn main() {}
+```
+
+Run tests with `dyn test DIR`, or narrow to matching names with `dyn test DIR --filter reverse`.
+
+## Benchmarks, fuzzing and runtime checks
+The same discovery pattern powers benchmarking and fuzzing:
+
+| Command | Discovers | What it checks |
+| --- | --- | --- |
+| `dyn test DIR` | `test_*()` | Unit & integration tests |
+| `dyn bench DIR` | `bench_*()` | Release-mode microbenchmarks |
+| `dyn fuzz DIR` | `fuzz_*([]const u8)` | Mutation-guided fuzz targets |
+| `dyn vet DIR` | All modules | Suspicious patterns (e.g. ignored results) |
+
+Add runtime bug detectors to `dyn build`, `dyn run`, or `dyn test` whenever you want extra checking:
+- `--check-overflow`: panic immediately on integer arithmetic overflow.
+- `--check-lifetimes`: poison rewound arena pages and catch stale arena pointers on access.
+- `--race`: instrument shared memory accesses for dynamic data-race detection.
+
+# Formatting, LSP and docs
+Dyn enforces **one canonical source layout** with `dyn fmt`:
+
+- `dyn fmt DIR` formats every `.dyn` file in `DIR` in place.
+- `dyn fmt --check DIR` exits non-zero in CI if any file needs formatting.
+- `dyn fmt -` (or `dyn fmt --stdin`) formats standard input to standard output — used directly by editors like DNA.
+- `dyn docs MODULE` prints any module's public declarations straight from the SDK (short names like `dyn docs json` or `dyn docs array` work too).
+- `dyn lsp` runs the built-in language server with diagnostics, hover documentation (for both local and SDK symbols), completion inside `use "..."`, formatting, and live `dyn.dcf` / `dyn.lock` validation.
+
+# Managing dependencies with dyn.dcf
+External dependencies are declared in a `dyn.dcf` manifest at the root of your project (written in DCF, Dyn's configuration language) and pinned to exact commits and hashes in `dyn.lock`:
+
+```dcf
+name = "myapp"
+version = "0.1.0"
+
+dependencies {
+  dcf { git = "https://github.com/17robots/dcf.git", tag = "v0.4.1" }
+}
+```
+
+Run `dyn get` to fetch dependencies into `deps/` and write `dyn.lock`. Use `dyn get --check` in CI to ensure the lockfile matches `dyn.dcf`, or `dyn get --offline` in air-gapped builds. See the [Packages guide](../../guide/packages.md) for full manifest rules.
+
+# Cross-compiling and upgrading releases
+Because Dyn ships its own backend, assembler, and linker, cross-compiling requires no cross-toolchain setup:
+
+```sh
+dyn build . --release --target aarch64-macos --output myapp-mac
+dyn build . --release --target x86_64-windows --output myapp.exe
+dyn check --all-targets .
+```
+
+> Tip: When upgrading to a new Dyn preview release, run `dyn fix --all-targets DIR` until it applies zero fixes. Every release teaches `dyn fix` its automated API rewrites, and `--all-targets` makes sure `#target(...)` platform files are updated in the same pass.
+
+# Try it
+- Add a `test_reverse_empty` and `test_reverse_single` function to the sample above and run `dyn test`.
+- Run `dyn docs core/bytes` and `dyn docs --search http` from your terminal to explore the SDK.

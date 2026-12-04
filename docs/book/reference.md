@@ -81,16 +81,16 @@ Every runnable host sample in the Book is compiled in debug and release mode and
 | [02-values.txt#1](chapters/02-values.txt) | `4 cells alive` |
 | [03-files.txt#1](chapters/03-files.txt) | *(no output)* |
 | [04-modules.txt#1](chapters/04-modules.txt) | `done 2` |
-| [05-arenas.txt#1](chapters/05-arenas.txt) | `note 1, note 2, note 3` |
-| [05-arenas.txt#2](chapters/05-arenas.txt) | `sub-arena: job #7 / live: client-1 / after release: Missing` |
-| [06-parsing.txt#1](chapters/06-parsing.txt) | `40 + 2 = 42` |
-| [07-data.txt#1](chapters/07-data.txt) | `rent 90000 / books 2400 / food 2050` |
-| [08-generics.txt#1](chapters/08-generics.txt) | `undo delete line 3 / then insert line 1` |
-| [09-site.txt#1](chapters/09-site.txt) | `<h1>Fish &amp; &lt;Chips&gt;</h1> / out/fish.html` |
-| [10-threads.txt#1](chapters/10-threads.txt) | `1000 tickets` |
-| [10-threads.txt#2](chapters/10-threads.txt) | `sum of squares = 30` |
+| [06-arenas.txt#1](chapters/06-arenas.txt) | `note 1, note 2, note 3` |
+| [06-arenas.txt#2](chapters/06-arenas.txt) | `sub-arena: job #7 / live: client-1 / after release: Missing` |
+| [07-collections.txt#1](chapters/07-collections.txt) | `rent 90000 / books 2400 / food 2050` |
+| [08-parsing.txt#1](chapters/08-parsing.txt) | `40 + 2 = 42` |
+| [09-generics.txt#1](chapters/09-generics.txt) | `undo delete line 3 / then insert line 1` |
+| [10-projects.txt#1](chapters/10-projects.txt) | `<h1>Fish &amp; &lt;Chips&gt;</h1> / out/fish.html` |
+| [11-threads.txt#1](chapters/11-threads.txt) | `1000 tickets` |
+| [11-threads.txt#2](chapters/11-threads.txt) | `sum of squares = 30` |
+| [12-fibers.txt#1](chapters/12-fibers.txt) | `sum=36 completed=8` |
 | [14-layout.txt#1](chapters/14-layout.txt) | `header=3B version=2 flags=5 / 1.5 as hex bits = 0x3fc00000 / counter align=64B size=64B` |
 | [15-simd.txt#1](chapters/15-simd.txt) | `lanes: 12 24 36 48` |
 | [15-simd.txt#2](chapters/15-simd.txt) | `dot=49.5 peak=10` |
-| [16-fibers.txt#1](chapters/16-fibers.txt) | `sum=36 completed=8` |
 | [home/main.dyn](../site/home/main.dyn) | *(no output)* |

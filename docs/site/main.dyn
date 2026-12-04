@@ -101,8 +101,7 @@ fn read_nav(keep: *mem.Arena, scratch: *mem.Arena, base: []const u8, nav_rel: []
 
 // The pages nav.txt lists (plus optional EXTRA/nav.txt), with their titles.
 fn read_pages(keep: *mem.Arena, scratch: *mem.Arena, root: []const u8, extra: []const u8) []Page!io.IoErr {
-  pages: array.Array<Page>
-  array.init(&pages, keep, 0)
+  pages := array.make<Page>(keep)
   try read_nav(keep, scratch, root, "docs/site/nav.txt", false, &pages)
   if extra.len != 0 {
     try read_nav(keep, scratch, extra, "nav.txt", true, &pages)
@@ -117,9 +116,14 @@ fn build_page(site: *Site, keep: *mem.Arena, scratch: *mem.Arena, index: usize) 
   defer mem.arena_rewind(scratch, mark)
   page := site.pages[index]
   source := try fs.read_all(scratch, path.join(scratch, page.base, page.source), MaxPageBytes)
-  r := Render{ site: site, page: index, keep: keep, scratch: scratch }
-  array.init(&r.headings, scratch, 0)
-  array.init(&r.ids, scratch, 0)
+  r := Render{
+    site: site,
+    page: index,
+    keep: keep,
+    scratch: scratch,
+    headings: array.make<Heading>(scratch),
+    ids: array.make<[]const u8>(scratch),
+  }
   add_entry(&r, "", page.title)
   body := out(scratch)
   if page.book {
@@ -223,8 +227,15 @@ fn main() i32 {
   lexicon := load_lexicon(keep, root) catch err { return report(root, err) }
   release := load_release(keep, scratch, root)
   pages := read_pages(keep, scratch, root, extra) catch err { return report("docs/site/nav.txt", err) }
-  site := Site{ root: root, extra: extra, output: output, release: release, pages: pages, lexicon: lexicon }
-  array.init(&site.entries, keep, 0)
+  site := Site{
+    root: root,
+    extra: extra,
+    output: output,
+    release: release,
+    pages: pages,
+    lexicon: lexicon,
+    entries: array.make<Entry>(keep),
+  }
   for folder in Folders {
     directory := path.join(keep, output, folder)
     fs.make_directory(directory) catch err { return report(directory, err) }

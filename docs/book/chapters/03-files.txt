@@ -1,20 +1,32 @@
-Chapter 03: Files, arguments and failure
+Chapter 03: Error handling, files and CLI arguments
 
-Built on `examples/02-wordcount`, a `wc` clone that streams any file through one fixed buffer on the stack.
+Built on `examples/02-wordcount`, a `wc`-style line counter that streams any file through a fixed buffer on the stack. This chapter introduces Dyn's failure model (`T!E`), `try` and `catch`, `defer`, and command-line arguments.
 
-# The ideas
-- `process.start()` gives you command-line arguments (`program.args`) and a program-lifetime arena (`program.arena`)
-- a function that can fail returns `T!E`: `try` passes a failure straight up to the caller, and `catch` handles it locally
-- `str` is a transparent alias for `[]const u8` (a read-only slice of bytes)
-- `defer` runs a cleanup statement whenever the current function returns, whether by `return`, `try`, or `fail`
-- `main` may return an `i32` to set the process exit code
+# Failure is a value
+Dyn has no exceptions and no hidden stack unwinding. A function that can fail declares a **fallible return type**:
+
+- `T!E` returns either a value of type `T` or an error of type `E` (for example, `u64!fs.IoErr`).
+- `!E` returns nothing on success or an error of type `E`.
+- `T!` returns either `T` or a payload-free miss (used by lookups like `bytes.find_byte`, where "not found" is the only failure).
+
+Every fallible call must be handled explicitly at the call site:
+
+| Construct | What it does |
+| --- | --- |
+| `x := try f()` | Unwrap `x`, or immediately return the error from the current function |
+| `x := f() catch fallback` | Unwrap `x`, or use `fallback` if `f()` failed |
+| `x := f() catch err { ... }` | Inspect `err` in a block; `return`, `continue`, `break`, or `break value` |
+| `fail .NotFound` | Return an error from the current fallible function |
+
+# Streaming a file with defer
+`process.start()` gives a program its command-line arguments (`program.args`, each a `[]const u8`) and a program-lifetime arena (`program.arena`). `defer` schedules a cleanup statement to run whenever the enclosing function exits — whether by normal `return`, `try`, or `fail`.
 
 ```dyn
 use "std/console"
 use "std/fs"
 use "std/process"
 
-fn count_lines(name: str) u64!fs.IoErr {
+fn count_lines(name: []const u8) u64!fs.IoErr {
   file := try fs.open(name)
   defer fs.close(&file)
   chunk: [4096]u8
@@ -47,16 +59,25 @@ fn main() i32 {
 ```
 
 # Walking through it
-Notice how little plumbing this needs: `fs.open`, `fs.read` and `fs.IoErr` all live in `std/fs`, so reading a file takes no extra imports. `chunk: [4096]u8` sits on the stack and is reused on every iteration of `for {}` (an unbounded loop exited by `break`). Writing `chunk[..]` explicitly borrows the fixed stack array as a slice `[]u8`; slicing `chunk[..count]` narrows it to just the bytes `fs.read` actually filled.
+## Slices and explicit borrowing
+Strings in Dyn are plain byte slices: `[]const u8` (immutable) or `[]u8` (mutable). In `count_lines`, `chunk: [4096]u8` lives on the stack and is reused on every iteration of `for`. Writing `chunk[..]` explicitly borrows the fixed array as a slice `[]u8`; slicing `chunk[..count]` narrows the view to just the bytes `fs.read` actually read.
 
-If `fs.open(name)` fails (for example, the file does not exist), `try` immediately returns that `fs.IoErr` from `count_lines`. Because `defer fs.close(&file)` is placed right after `fs.open`, the file is guaranteed to close even if a later `fs.read` fails. Back in `main`, `catch err { ... }` catches the failure, prints a readable message (`lines: missing.txt: not found`), records a non-zero exit status, and moves on to the next filename.
+## Propagating vs handling errors
+Notice how clean the happy path stays:
+- If `fs.open(name)` fails (for example, the file does not exist), `try` exits `count_lines` immediately with that `fs.IoErr`.
+- Because `defer fs.close(&file)` sits right after `fs.open`, the descriptor is always closed even if a later `fs.read` fails.
+- In `main`, `catch err { ... }` logs a human-readable message (`lines: missing.txt: not found`), records exit code `1`, and continues to the remaining files. Returning an `i32` from `main` sets the process exit code.
 
-# When you want core/io
-`fs.read` works directly on a file. When you want one function that works on any byte source — a file, standard input, a network socket, or an in-memory buffer — import `core/io`, take an `io.Reader` parameter, and hand it `fs.reader(&file)` or `io.cursor_reader(...)`. Because `fs.IoErr` is a transparent alias for `io.IoErr`, errors compose seamlessly with `try`.
+> Tip: For small files that fit comfortably in memory, `fs.read_all(arena, path, max_bytes)` reads the whole file in one call, and `bytes.lines(text)` splits it line by line without extra allocations.
+
+> Pitfall: Multiple `defer` statements in the same function run in **last-in, first-out (LIFO)** order when the function returns — not at the end of an inner `if` or `for` block. Inside loops, close resources explicitly or extract a small helper function.
+
+# Generic I/O with core/io
+`fs.read` works directly on an `fs.File`. When you want one function to accept a file, `console.stdin()`, a TCP socket, or an in-memory `io.Cursor`, accept an `io.Reader` from `core/io` and pass `fs.reader(&file)` at the call site.
 
 # Read the code
-`examples/02-wordcount` counts lines, words, characters and bytes chunk by chunk using `io.Reader` so the exact same counter handles both files and standard input. Its formatted rows go into a `fmt.Buffer`, which remembers overflow so one check at the end is enough.
+`examples/02-wordcount/main.dyn` counts lines, words, and bytes across multiple files (or standard input when no filenames are given) using a single 16 KiB stack buffer and zero heap allocations.
 
 # Try it
-- Add a `-l` flag that prints only line counts.
-- Read standard input when the only argument is `-`.
+- When `program.args.len == 1`, read from `console.stdin()` using `io.read` instead of returning early.
+- Count both bytes and lines and print them in aligned columns using `console.println("{:>8} {:>8} {}", lines, bytes, name)`.

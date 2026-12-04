@@ -152,18 +152,19 @@ arena, and `std/` needs an operating system.
 
 | Module | Use it for |
 | --- | --- |
-| `std/console` | `print`, `println`, `eprint`, `eprintln`, `stdin()`, `stdout()`, `stderr()` |
+| `std/console` | `print`, `println`, `eprint`, `eprintln`, `read_line`, `read_all`, `stdin()`, `stdout()`, `stderr()` |
 | `core/io` | `Reader`, `Writer`, `read`, `write`, `copy`, `print_to`, `Cursor`, `IoErr` |
 | `core/fmt` | `Buffer`, `print`, `{x}`, `{X}`, `{:<8}`, `{:08x}`, `{:04}`, `{:.2}`, `write_f64_shortest` |
 | `core/bufio` | `reader(console.stdin(), storage)`, `read_line`, buffered `writer` |
-| `std/fs` | `open`, `create`, `read`, `write`, `close`, `read_all`, `write_all`, `exists`, `list`, `remove`, `rename`, `metadata`, `make_directory`, `make_directory_all`, `atomic_begin`/`atomic_commit` |
-| `std/process` | `start().args`, `environment`, `spawn`, `wait` |
+| `std/fs` | `open`, `create`, `read`, `write`, `close`, `read_all`, `write_all`, `copy_file_in`, `remove_tree_in`, `exists`, `list`, `remove`, `rename`, `metadata`, `make_directory`, `make_directory_all`, `atomic_begin`/`atomic_commit` |
+| `std/process` | `start().args`, `current_directory`, `set_current_directory`, `process_id`, `exit`, `environment`, `spawn`, `wait` |
 | `heap/encoding/json` | `parse`, `get<T>(value, key)`, `is_string`, `is_number`, `writer` |
-| `heap/strings` | `format`, `format_u64`, `split`, `join`, `concat`, `ascii_lower`, `clone` |
-| `core/bytes` | `equal`, `find`, `cut`, `trim`, `contains`, `starts_with`, `ends_with`, `glob_match` |
-| `heap/path` | `join`, `basename`, `extension` |
-| `heap/container/array`, `map`, `core/container/ring` | `array.make<T>(arena)` / `map.make<K, V>(arena)`; `ring.init(&ring, storage)` |
-| `std/thread`, `std/sync` | `scope`/`scope_spawn`/`scope_join`, `channel<T>`, mutexes |
+| `heap/strings` | `format`, `format_u64`, `Builder`, `split`, `join`, `concat`, `ascii_lower`, `clone` |
+| `core/bytes` | `equal`, `find`, `cut`, `trim`, `lines`, `contains`, `starts_with`, `ends_with`, `glob_match` |
+| `heap/path` | `join`, `basename`, `dirname`, `stem`, `extension` |
+| `heap/container/array`, `map`, `pool`, `core/container/ring` | `array.make<T>(arena)`, `map.make<K, V>(arena)`, `pool.make<T>(arena, n)`; `ring.init(&ring, storage)` |
+| `std/net/http`, `tls13`, `std/db/{postgres,redis}` | Evented HTTP/1.1 & HTTP/2, pure-Dyn TLS 1.3, WebSockets, Postgres & Redis clients |
+| `std/thread`, `std/fiber`, `std/sync` | `scope`/`scope_spawn`/`scope_join`, `fiber.WorkPool`, `channel<T>`, mutexes |
 
 ## Not X, write Y
 
@@ -188,7 +189,7 @@ From Go, Rust, Zig and C:
 | `file.close()`, methods | `fs.close(&file)` |
 | `f()?`, `err != nil` | `try f()`, `f() catch err { ... }` |
 | `malloc`, `Box::new`, `allocator.create` | `mem.push<T>(arena)` |
-| `Vec<T>`, `ArrayList(T)`, `append` | `items: array.Array<T>`, `array.init(&items, arena, 0)`, `array.push` (`heap/container/array`) |
+| `Vec<T>`, `ArrayList(T)`, `append` | `items := array.make<T>(arena)`, `array.push(&items, v)` (`heap/container/array`) |
 | `fmt.Printf("%d", n)`, `println!("{}", n)` | `console.println("{}", n)` |
 | `printf("%#lx", n)`, `println!("{:#x}", n)` | `console.println("0x{x}", n)` |
 | `printf("%-8s %6.2f", s, x)`, `{:<8} {:>6.2}` | `console.println("{:<8} {:6.2}", s, x)` |

@@ -1,0 +1,48 @@
+Chapter 10: Filesystems, paths and safe HTML
+
+Built on `examples/08-site`, a static site generator — and the exact foundation that grew into `docs/site`, the pure-Dyn program that builds this book. This chapter ties Part II together: paths, directory listings, scratch-per-item loops, and XSS-safe HTML generation.
+
+# Filesystems and paths
+Dyn keeps pure path math separate from disk I/O:
+
+- **`heap/path`** (`path.join`, `path.dirname`, `path.basename`, `path.stem`, `path.extension`, `path.clean`) operates purely on byte slices and never touches the filesystem.
+- **`std/fs`** handles disk I/O: `fs.list` reads directory entries into an arena (filesystem order is unspecified, so sort the slice before rendering), `fs.copy_file_in(arena, src, dst)` copies files with bounded scratch, and `fs.remove_tree_in(arena, dir)` recursively removes a directory tree.
+- **`std/process`** gives you `process.current_directory(arena)` and `process.set_current_directory(path)` portably across Linux, macOS, and Windows.
+
+# Safe HTML by construction
+`core/html` separates untrusted text from trusted markup in the type system:
+
+- `html.text(&writer, text)` **escapes every `<`, `>`, `&`, and quote automatically**, making accidental XSS bugs impossible.
+- `html.markup(&writer, html.trusted("<h1>"))` only accepts an `html.Trusted` value, making every raw HTML injection point stand out immediately during code review.
+- Because `html.Writer` writes into a caller-supplied buffer, size it once for the worst case (`6 * text.len + overhead`, since one `"` or `&` expands to at most 6 bytes) and check `html.overflowed(&writer)` once at the end.
+
+```dyn
+use "core/html"
+use "heap/mem"
+use "heap/path"
+use "std/console"
+
+fn main() {
+  scratch := mem.arena_alloc(64 * mem.KiB)
+  defer mem.arena_release(scratch)
+  title := "Fish & <Chips>"
+  writer := html.writer(mem.push_bytes(scratch, 6 * title.len + 64))
+  html.markup(&writer, html.trusted("<h1>"))
+  html.text(&writer, title)
+  html.markup(&writer, html.trusted("</h1>"))
+  if html.overflowed(&writer) {
+    #panic("the buffer is sized for the worst case")
+  }
+  console.println("{}", html.output(&writer).bytes)
+  console.println("{}", path.join(scratch, "out", "fish.html"))
+}
+```
+
+# Walking through it
+Notice how `html.Writer` needs no per-write error checks and no hidden heap allocations. Turning `"Fish & <Chips>"` into `Fish &amp; &lt;Chips&gt;` happens directly into the `scratch` buffer. In a real generator processing hundreds of pages, you wrap each page's render in `mark := mem.arena_mark(scratch); defer mem.arena_rewind(scratch, mark)` so peak memory stays bounded by a single page.
+
+> Note: **This very book is built that way.** `docs/site` is `examples/08-site` grown up: the same line-by-line parser, the same scratch arena per page, a Markdown renderer for the guides, a syntax highlighter that reads Dyn's keywords directly from the compiler's own sources, and a search index — all compiled into one native Dyn binary.
+
+# Try it
+- Use `path.stem("chapters/10-projects.txt")` to print `"10-projects"` without extension.
+- Walk a directory with `fs.list`, sort its entries with `core/sort`, and render an HTML `<ul>` list of links.

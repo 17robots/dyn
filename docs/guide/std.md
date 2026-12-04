@@ -14,24 +14,25 @@ search for a word finds the function that does it.
 
 | Need | Module | Notes |
 | --- | --- | --- |
-| Print to stdout / stderr | `std/console` | `println`, `eprintln`, `print` |
+| Print & read console I/O | `std/console` | `println`, `eprintln`, `print`, `read_line`, `read_all` |
 | Format into a buffer / writer | `core/fmt` | Allocation-free formatting |
-| Byte search, trim, ASCII case | `core/bytes` | Allocation-free slice ops |
+| Byte search, trim, lines, ASCII case | `core/bytes` | Allocation-free slice ops (`lines`, `find_byte`, `trim`) |
 | Parse numbers from text | `core/parse` | `parse.value<T>` |
 | Allocate/split/join/build strings | `heap/strings` | Arena-backed `Builder`, `clone`, `format` |
 | Arenas & sub-arenas | `heap/mem` | `arena_alloc`, `sub_arena`, `push`, `push_bytes` |
-| Dynamic arrays, maps, pools | `heap/container/{array,map,pool}` | Arena-backed; `pool.arena` attaches per-slot sub-arenas |
+| Dynamic arrays, maps, pools | `heap/container/{array,map,pool}` | `array.make`, `map.make`, `pool.make` (+ per-slot `pool.arena`) |
 | Intrusive lists, rings, slot maps | `core/container/{list,ring,slot_map}` | Zero-allocation containers |
 | JSON, TOML, CSV, XML | `heap/encoding/{json,toml,xml}`, `core/encoding/csv` | Streaming JSON scanner in `core/encoding/json/scan` |
 | Regular expressions & diffs | `heap/text/regex`, `heap/text/diff` | Arena-backed |
 | CLI flags | `heap/flags` | Typed flag parsing |
-| Files, paths, watching | `std/fs`, `heap/path`, `std/fs/watch` | `fs.read_all`, `fs.write_all` |
-| Processes, PTYs, terminal | `std/process`, `std/process/pty`, `std/terminal` | Subprocess spawning & TUI |
-| HTTP, TLS, WebSockets, URLs | `std/net/http`, `std/net/tls`, `std/net/websocket`, `heap/net/url` | Evented HTTP/1.1 & HTTP/2 in `std/net/http/evented` |
+| Files, paths, watching | `std/fs`, `heap/path`, `std/fs/watch` | `read_all`, `write_all`, `copy_file_in`, `remove_tree_in`, `path.stem` |
+| Processes, cwd, PTYs, terminal | `std/process`, `std/process/pty`, `std/terminal` | `start`, `current_directory`, `set_current_directory`, `spawn`, `exit` |
+| HTTP, TLS 1.3, WebSockets, URLs | `std/net/http`, `std/net/tls13`, `std/net/websocket`, `heap/net/url` | Evented HTTP/1.1 & HTTP/2, pure-Dyn TLS 1.3 (`std/net/tls` adapts OpenSSL) |
+| Databases (Postgres, Redis, SQLite) | `std/db/{postgres,redis}`, `vendor/sqlite` | Pure-Dyn Postgres & Redis clients in `std/`; SQLite C binding in `vendor/` |
 | Hashing & crypto | `core/crypto/{sha256,ed25519,aesgcm}`, `heap/crypto/pem`, `std/crypto/random` | Primitives in `core/`, OS entropy in `std/` |
-| Threads, atomics, sync, time | `std/thread`, `core/sync/atomic`, `std/sync`, `std/time` | Locks, channels, clocks |
+| Threads, fibers, atomics, sync, time | `std/thread`, `std/fiber`, `core/sync/atomic`, `std/sync`, `std/time` | Scoped threads, work-stealing fibers, locks, channels, clocks |
 | Compression & archives | `heap/compress/{gzip,deflate}`, `core/archive/tar`, `heap/archive/zip` | `tar` is zero-alloc; `zip`/`gzip` use arenas |
-| Tests & assertions | `std/testing` | Used with `dyn test` |
+| Tests & temporary dirs | `std/testing` | Used with `dyn test` (`temporary_directory`, `remove_temporary_in`) |
 
 ## Conventions
 

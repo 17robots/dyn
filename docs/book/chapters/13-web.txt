@@ -1,0 +1,90 @@
+Chapter 13: Networking, TLS and web services
+
+Dyn ships a pure-Dyn networking stack right in `std/`: non-blocking sockets, DNS, HTTP/1.1 & HTTP/2, WebSockets, pure-Dyn TLS 1.3 (`std/net/tls13`), and pure-Dyn PostgreSQL and Redis clients (`std/db/postgres`, `std/db/redis`).
+
+The HTTP server (`std/net/http` + `std/net/http/evented`) runs an event loop (`epoll` on Linux, `kqueue` on macOS) per worker thread, so thousands of idle keep-alive connections never tie up threads.
+
+# A stateless server first
+When your endpoints do not need shared state, write plain handlers with signature `fn(*http.Response, *const http.Request) !http.IoErr`, declare routes as a plain array, and call `evented.listen`:
+
+```dyn
+use "std/console"
+use "std/net/http"
+use "std/net/http/evented"
+
+fn home(res: *http.Response, req: *const http.Request) !http.IoErr {
+  _ = req
+  try http.text(res, 200, "hello from dyn\n")
+}
+
+fn greet(res: *http.Response, req: *const http.Request) !http.IoErr {
+  name := try http.param(req, "name")
+  try http.text(res, 200, name)
+}
+
+fn main() i32 {
+  routes := [
+    http.handle_get("/", home),
+    http.handle_get("/hello/:name", greet),
+  ]
+  console.println("listening on http://127.0.0.1:8080")
+  evented.listen("127.0.0.1:8080", routes[..], evented.ListenOptions{}) catch err {
+    console.eprintln("server: {}", err)
+    return 1
+  }
+  return 0
+}
+```
+
+# Walking through it
+Only three imports are needed (`http.IoErr` is re-exported from `core/io`, and `evented.listen` parses `"127.0.0.1:8080"` or `":8080"` for you). Route pattern `/hello/:name` captures one path segment and exposes it through `http.param(req, "name")`. If a route pattern is invalid, `evented.listen` fails immediately before binding a socket; otherwise it serves until `SIGINT` or `SIGTERM` and releases its worker arenas cleanly on exit.
+
+Passing `evented.ListenOptions{}` uses defaults (2 workers and standard buffer sizes). Tune only the fields you need — for example, `evented.ListenOptions{ workers: 4 }`.
+
+# Shared state and per-request arenas
+Once handlers need shared configuration, a cache, or a database handle, put it in an `App` struct, register routes with `http.get` / `http.post` (whose handlers receive `*App`), and call `evented.listen_with`:
+
+```dyn
+use "heap/strings"
+use "std/console"
+use "std/net/http"
+use "std/net/http/evented"
+
+struct App {
+  notes: [8][]const u8,
+  count: usize,
+}
+
+fn index(res: *http.Response, req: *const http.Request, app: *App) !http.IoErr {
+  _ = req
+  scratch := evented.arena(res)
+  page := strings.format(scratch, "{} notes\n", app.count)
+  try http.text(res, 200, page)
+}
+
+fn main() i32 {
+  app := App{}
+  routes := [http.get("/", index)]
+  console.println("listening on http://127.0.0.1:8080")
+  evented.listen_with("127.0.0.1:8080", routes[..], &app, evented.ListenOptions{ workers: 2 }) catch err {
+    console.eprintln("notes: {}", err)
+    return 1
+  }
+  return 0
+}
+```
+
+Notice `scratch := evented.arena(res)`: every worker owns a **per-request arena that resets automatically before the next request**, so formatting HTML or JSON for one response requires zero manual cleanup.
+
+> Pitfall: Because worker threads run concurrently, read-only fields on `App` are free to share, while mutable shared state must be guarded with atomics, a `sync.Mutex`, or per-worker slots indexed by `evented.worker_index(res)`.
+
+# TLS and databases
+- **TLS:** Use pure-Dyn `std/net/tls13` (RFC 8446 TLS 1.3, zero C dependencies — used automatically by `std/net/http` for `https://` requests on Linux, macOS, and Windows). Use `std/net/tls` (`vendor/openssl/tls`) only if you specifically need OpenSSL 3 on Linux. See the [TLS guide](../../guide/tls.md).
+- **Databases:** `std/db/postgres` (PostgreSQL v3.0 wire protocol) and `std/db/redis` (RESP2/RESP3) are pure Dyn with zero C dependencies. For an embedded local SQL database, import `vendor/sqlite` (see the [SQLite guide](../../guide/sqlite.md)).
+
+# Going further
+For production services needing full manual control (custom arena sizing via `evented.storage_size`, TLS, HTTP/2, WebSockets, or custom graceful shutdown), drop down to `http.router` + `evented.serve_router` — your route handlers stay identical. Read the [Web applications guide](../../guide/web-apps.md) for sessions, CSRF, passwords, static files, and offloading slow work to a thread pool.
+
+# Try it
+- Add a `POST /notes` route that reads a form field with `http.form` and appends it under a `sync.Mutex`.
+- Return `404` for `/notes/:id` when `id` is out of range.
