@@ -61,7 +61,9 @@ def section_of(obj, name):
     for line in run('llvm-objdump', '-t', obj).splitlines():
         parts = line.split()
         if parts and parts[-1] == name:
-            return parts[-3] if parts[-3] != '*ABS*' else parts[-3], int(parts[0], 16)
+            # Skip optional ELF visibility token (e.g. .hidden) before the name.
+            idx = -4 if len(parts) >= 4 and parts[-2] in ('.hidden', '.protected', '.internal') else -3
+            return parts[idx], int(parts[0], 16)
     raise SystemExit(f'{name} not in {obj}')
 
 
@@ -81,7 +83,7 @@ def object_data(path, section_name):
     symbols = {}
     for line in run('llvm-objdump', '-t', path).splitlines():
         coff = re.match(r'^\[\s*\d+\]\(sec\s+(-?\d+)\).*\s0x([0-9a-f]+) (\S+)$', line)
-        macho = re.match(r'^([0-9a-f]+) .* (?:__\w+,)?(\S+) _?(\S+)$', line)
+        macho = re.match(r'^([0-9a-f]+) .* (?:__\w+,)?(?!\.hidden\b)(\S+)(?: \.hidden)? _?(\S+)$', line)
         if coff:
             number = int(coff.group(1))
             section = headers[number - 1][0] if number > 0 else '*UND*'

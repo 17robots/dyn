@@ -143,7 +143,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-repro-a-') as first, tempfile.Tempo
         exe = app.parent / ('asm-' + ('release' if mode else 'debug'))
         run(DYN, 'build', app, '--quiet', '--no-cache', '--link', app / 'call.o', '--output', exe, *mode)
         assert run(exe) == '41\n', mode
-        assert any(line.endswith(' T parts.greet.secret') for line in run('nm', exe).splitlines()), mode
+        assert any(line.endswith((' T parts.greet.secret', ' t parts.greet.secret'))
+                   for line in run('nm', exe).splitlines()), mode
 
     # A stack trace names module functions readably.
     trace = Path(first) / 'trace'

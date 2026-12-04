@@ -847,7 +847,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-scalar-backend-') as directory:
     for mode in ('debug', 'release'):
         obj = root / ('scalar-' + mode + '.o')
         native = root / ('scalar-' + mode + '.so')
-        run([BACKEND, *(['--debug'] if mode == 'debug' else []), source, obj])
+        run([BACKEND, '--shared', *(['--debug'] if mode == 'debug' else []), source, obj])
         inspect(obj, mode == 'debug')
         runtime = root / ('runtime-' + mode + '.o')
         # Production shared builds use dynrt_shared.o in both modes.
@@ -1144,7 +1144,7 @@ Packed c_packed(Packed x) { x.value+=x.tag;return x; }
 """)
         run([*CC,'-O2','-fPIC','-c',provider,'-o',provider_obj])
         foreign_obj=root/('foreign-'+mode+'.o');foreign_native=root/('foreign-native-'+mode+'.so');foreign_compiler=root/('foreign-production-'+mode+'.so')
-        run([BACKEND,*(['--debug'] if mode=='debug' else []),foreign_source,foreign_obj])
+        run([BACKEND,'--shared',*(['--debug'] if mode=='debug' else []),foreign_source,foreign_obj])
         run([*CC,'-shared','-Wl,--no-undefined',foreign_obj,runtime,support,provider_obj,'-o',foreign_native])
         run([DYN,'build',foreign_root,'--no-check-overflow','--shared','--'+mode,'--no-cache','--jobs','1','--link',provider_obj,'--output',foreign_compiler])
         for library in (foreign_native,foreign_compiler):

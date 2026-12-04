@@ -5203,12 +5203,14 @@ static bool object(const DynSource *source, const DynIrProgram *ir, const char *
   return object_mode(source, ir, path, false);
 }
 int main(int argc, char **argv) {
-  bool debug_mode=false,debug_info=false;
-  while (argc>3 && (!strcmp(argv[1],"--debug") || !strcmp(argv[1],"--debug-info"))) {
-    if (!strcmp(argv[1],"--debug")) debug_mode=true; else debug_info=true;
+  bool debug_mode=false,debug_info=false,shared=false;
+  while (argc>3 && (!strcmp(argv[1],"--debug") || !strcmp(argv[1],"--debug-info") || !strcmp(argv[1],"--shared"))) {
+    if (!strcmp(argv[1],"--debug")) debug_mode=true;
+    else if (!strcmp(argv[1],"--debug-info")) debug_info=true;
+    else shared=true;
     --argc; ++argv;
   }
-  if (argc != 3) { fprintf(stderr, "usage: scalar-backend [--debug] [--debug-info] input.dyn output.o\n"); return 2; }
+  if (argc != 3) { fprintf(stderr, "usage: scalar-backend [--debug] [--debug-info] [--shared] input.dyn output.o\n"); return 2; }
   /* This standalone command only writes x86-64 Linux ELF objects. */
 #if !defined(__x86_64__) || !defined(__linux__)
   fprintf(stderr, "native backend requires x86-64 Linux host\n"); return 2;
@@ -5231,7 +5233,8 @@ int main(int argc, char **argv) {
   bool ok = input_ok && dyn_sources_merge(&inputs,source.path,&merged)==0;
   if (ok) ok=dyn_analyze(&merged,&ast,(DynAnalysisOptions){0}).checked;
   if (ok) ok = dyn_ir_lower(&ast, &merged, &ir);
-  if (ok) ok = debug_info ? object_options(&merged, &ir, argv[2], debug_mode, true)
+  if (ok) ok = shared ? object_target_mode(&merged, &ir, argv[2], debug_mode, debug_info, true, TARGET_X64_ELF, true)
+               : debug_info ? object_options(&merged, &ir, argv[2], debug_mode, true)
                : debug_mode ? object_mode(&merged, &ir, argv[2], true) : object(&merged, &ir, argv[2]);
   dyn_ir_free(&ir); dyn_ast_program_free(&ast); dyn_source_free(&merged); dyn_source_free(&source);
   return ok ? 0 : 1;

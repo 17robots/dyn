@@ -199,7 +199,7 @@ def main():
             paths = [oracle]
             if not args.oracle_only:
                 obj = root / (mode+'.o')
-                run([BUILD/'scalar-backend',*(['--debug'] if mode == 'debug' else []),source,obj])
+                run([BUILD/'scalar-backend','--shared',*(['--debug'] if mode == 'debug' else []),source,obj])
                 symbols = subprocess.check_output(['readelf','-Ws',str(obj)],text=True)
                 for symbol in ('small_global','signed_global'):
                     row = next(line.split() for line in symbols.splitlines() if line.split() and line.split()[-1] == symbol)
