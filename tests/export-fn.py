@@ -6,6 +6,7 @@ and release; the symbols survive inlining and dead-code removal on hosted,
 bare-metal and wasm output; each rejected form reports its error."""
 import os
 from pathlib import Path
+import platform
 import subprocess
 import tempfile
 
@@ -124,4 +125,39 @@ with tempfile.TemporaryDirectory(prefix='dyn-export-') as temporary:
     # `export` is a declaration keyword, like `extern`; a local may still use the word.
     (errors / 'main.dyn').write_text('fn main() {\n  export := 3\n  export += 1\n}\n')
     run(DYN, 'build', errors, '--quiet', '--no-cache', '--output', errors / 'out')
-print('PASS export fn: C calls, kept global symbols on four targets and wasm, and every rejected form')
+
+    # Ordinary root `pub fn` and `pub` globals in an executable must stay hidden
+    # from `.dynsym` so they cannot interpose libc calls made by shared libraries.
+    if platform.system() == 'Linux':
+        interpose = work / 'interpose'
+        interpose.mkdir()
+        (work / 'shlib.c').write_text(
+            '#include <fcntl.h>\n'
+            '#include <unistd.h>\n'
+            'int shlib_open_close(void) {\n'
+            '  int fd = open("/dev/null", O_RDONLY);\n'
+            '  return fd >= 0 && close(fd) == 0 ? 7 : -1;\n'
+            '}\n'
+        )
+        shlib = work / 'libshlib.so'
+        run('cc', '-shared', '-fPIC', work / 'shlib.c', '-o', shlib)
+        (interpose / 'main.dyn').write_text(
+            'use "std/console"\n'
+            'extern fn shlib_open_close() i32\n'
+            'pub errno: i64 = 123\n'
+            'pub fn close(p: *i64) i64 {\n'
+            '  return p.* + errno\n'
+            '}\n'
+            'fn main() {\n'
+            '  if shlib_open_close() != 7 { #panic("shlib close failed") }\n'
+            '  x: i64 = 42\n'
+            '  console.println("{}", close(&x))\n'
+            '}\n'
+        )
+        for mode in ([], ['--release']):
+            out = work / ('interpose-release' if mode else 'interpose-debug')
+            run(DYN, 'build', interpose, '--quiet', '--no-cache', '--link', shlib, '--output', out, *mode)
+            env_run = dict(ENV, LD_LIBRARY_PATH=str(work))
+            res = subprocess.run([str(out)], env=env_run, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30)
+            assert res.returncode == 0 and res.stdout == '165\n', (mode, res.returncode, res.stdout)
+print('PASS export fn: C calls, kept global symbols on four targets and wasm, hidden executable pub symbols, and every rejected form')

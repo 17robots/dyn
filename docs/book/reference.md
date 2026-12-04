@@ -4,10 +4,9 @@ Generated automatically by `tools/sync-book.py` from this commit's compiler,
 standard library and `CHANGELOG.md`. Every list and sample output below is
 verified by `tests/book.py`.
 
-## Release 0.1.0-preview.66
+## Release 0.1.0-preview.67
 
-- **Fixed fused-select register coalescing miscompilation (`--release` / `-O2+`):** `ssa_phi_hole` and `ssa_used_from` now treat fused users (such as `SO_CMP` fused into multiple `SO_SELECT` instructions for a slice's `ptr` and `len`) as live through the end of their block, matching `ssa_live` and `ssa_dead_index`.
-- **Revamped Dyn Book & static site:** Reorganized the Dyn Book into four progressive parts, modernized the Guides, upgraded the Book home page, install UX, reading tools, and search, and fixed string target rendering in API module metadata tables.
+- **Prevented non-exported executable symbols from interposing shared library calls:** In non-`--shared` builds (executables and `dyn test`), defined non-`foreign`, non-`export fn` global functions and globals now emit `STV_HIDDEN` visibility (`N_PEXT` on Mach-O) instead of `STV_DEFAULT`.
 
 ## Language lexicon
 

@@ -4384,10 +4384,13 @@ static bool emit_live_functions(void *raw) {
         !trace_function(ctx, f, source, locations, (uint32_t)begin, ctx->function_symbols[i])) { *st->names = names; return false; }
     if (ctx->dwarf && !f->foreign && !f->asm_only &&
         (!dwarf_variables(ctx, ir, f) || !backend_dwarf_end(ctx->dwarf,ctx->text.n))) { *st->names = names; return false; }
+    unsigned char bind = f->foreign||f->is_public||f->is_main||f->exported||f->linked?(imported_into_runtime(source,name)&&!f->foreign?runtime_import_binding(source):STB_GLOBAL):STB_LOCAL;
     symbols[ctx->function_symbols[i]] = (Elf64_Sym){.st_name = (Elf64_Word)names,
-      .st_info = ELF64_ST_INFO(f->foreign||f->is_public||f->is_main||f->exported||f->linked?(imported_into_runtime(source,name)&&!f->foreign?runtime_import_binding(source):STB_GLOBAL):STB_LOCAL, STT_FUNC), .st_shndx = f->foreign ? SHN_UNDEF : 1,
+      .st_info = ELF64_ST_INFO(bind, STT_FUNC), .st_shndx = f->foreign ? SHN_UNDEF : 1,
       .st_value = f->foreign ? 0 : begin, .st_size = ctx->text.n - begin};
-    if (source->context.runtime_support && !f->foreign)
+    /* Keep non-exported executable symbols hidden so they cannot interpose libc
+       or shared library symbols (e.g. a root `pub fn close` with libsqlite3). */
+    if (!f->foreign && (source->context.runtime_support || (bind != STB_LOCAL && !ctx->shared && !f->exported)))
       symbols[ctx->function_symbols[i]].st_other = 2; /* STV_HIDDEN */
     memcpy(strings + names, name, strlen(name));
     if (ctx->function_suffixed[i]) memcpy(strings + names + strlen(name), ".dyn", 4);
@@ -4660,8 +4663,11 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
       : ctx->global_tls[i] ? (Elf64_Half)(ctx->global_tdata[i] ? SHNDX_TDATA : SHNDX_TBSS)
       : placed ? (Elf64_Half)(ctx->dwarf ? 23 + 2 * (placed - 1) : 15 + 2 * (placed - 1))
       : ctx->global_data[i] ? 13 : ctx->global_rodata[i] ? 2 : ctx->global_static[i] ? 11 : 8;
+    unsigned char bind = g->foreign||g->is_public?(imported_into_runtime(source,name)?runtime_import_binding(source):STB_GLOBAL):STB_LOCAL;
     symbols[ctx->global_symbols[i]]=(Elf64_Sym){.st_name=(Elf64_Word)names,
-      .st_info=ELF64_ST_INFO(g->foreign||g->is_public?(imported_into_runtime(source,name)?runtime_import_binding(source):STB_GLOBAL):STB_LOCAL,sym_type),.st_shndx=sym_shndx,.st_value=at,.st_size=size};
+      .st_info=ELF64_ST_INFO(bind,sym_type),.st_shndx=sym_shndx,.st_value=at,.st_size=size};
+    if (!g->foreign && (source->context.runtime_support || (bind != STB_LOCAL && !ctx->shared)))
+      symbols[ctx->global_symbols[i]].st_other = 2; /* STV_HIDDEN */
     if (limit_word && !source->context.runtime_support) {
       uint32_t offset;
       if (!stack_limit_word(ctx,&offset)) goto done;

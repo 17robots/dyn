@@ -12,6 +12,19 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.67
+
+### Backend & Linker
+
+- **Prevented non-exported executable symbols from interposing shared library calls:**
+  In non-`--shared` builds (executables and `dyn test`), defined non-`foreign`,
+  non-`export fn` global functions and globals now emit `STV_HIDDEN` visibility
+  (`N_PEXT` on Mach-O) instead of `STV_DEFAULT`. Keeps root `pub fn` and `pub`
+  globals usable by static `--link` objects and visible in `.symtab`, while
+  excluding them from `.dynsym` so names like `pub fn close` or `pub errno`
+  cannot hijack libc calls made by linked shared libraries (e.g., `libsqlite3`).
+  `export fn` and `--shared` library exports retain `STV_DEFAULT`.
+
 ## 0.1.0-preview.66
 
 ### Backend & Optimizer
