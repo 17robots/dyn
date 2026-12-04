@@ -120,6 +120,32 @@ fn main() {
   if step(&state) { #panic("NESTED CONDITION FALSE") }
 }
 """, None)
+# A comparison fused into multiple selects (e.g. a slice's ptr and len) reads
+# its operand at every select; ssa_phi_hole must treat fused users as live to
+# the end of their block so the first select cannot overwrite the condition's
+# register before the second select uses it.
+CASES['fused_select_phi_hole'] = ("""struct Node { text: []const u8, next: *Node }
+fn pick_first(head: *Node) []const u8 {
+  first: []const u8 = ""
+  it := head
+  for it != nil {
+    v := it.text
+    if first.len == 0 { first = v }
+    it = it.next
+  }
+  return first
+}
+fn main() {
+  n3 := Node{ text: "DELETE", next: nil }
+  n2 := Node{ text: "POST", next: &n3 }
+  n1 := Node{ text: "GET", next: &n2 }
+  a := pick_first(&n1)
+  if a.len != 3 || a[0] != 'G' || a[1] != 'E' || a[2] != 'T' { #panic("WRONG FIRST SLICE") }
+  n0 := Node{ text: "", next: &n2 }
+  b := pick_first(&n0)
+  if b.len != 4 || b[0] != 'P' || b[1] != 'O' || b[2] != 'S' || b[3] != 'T' { #panic("WRONG SECOND SLICE") }
+}
+""", None)
 
 
 # A terminating cleanup replaces each exit and prevents older cleanups from

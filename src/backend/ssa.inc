@@ -11293,7 +11293,7 @@ static bool ssa_used_from(SsaAlloc *a, uint32_t block, uint32_t position, uint32
   for (uint32_t k = 0; k < b->values.count; ++k) {
     uint32_t user = b->values.items[k];
     SsaValue *u = &s->values[user];
-    if (u->dead || u->start < position) continue;
+    if (u->dead || (!u->fused && u->start < position)) continue;
     uint32_t n = ssa_operands(s, user, ssa_slots, SSA_MAX_OPERANDS);
     for (uint32_t j = 0; j < n; ++j)
       if (*ssa_slots[j] == (int32_t)id) return true;
@@ -11726,11 +11726,13 @@ static bool ssa_phi_hole(SsaAlloc *a, uint32_t phi, uint32_t id) {
       int32_t operands[SSA_MAX_OPERANDS]; uint32_t count = 0; bool is_phi = false; uint32_t at = a->block_end[b];
       if (k < block->values.count) {
         uint32_t user = block->values.items[k];
-        if (s->values[user].dead) continue;
+        SsaValue *u = &s->values[user];
+        if (u->dead) continue;
         uint32_t c = ssa_operands(s, user, ssa_slots, SSA_MAX_OPERANDS);
         for (uint32_t j = 0; j < c; ++j) operands[count++] = *ssa_slots[j];
-        is_phi = s->values[user].op == SO_PHI;
-        at = s->values[user].start;
+        is_phi = u->op == SO_PHI;
+        at = u->fused ? a->block_end[b] : u->start;
+        if ((u->op == SO_CALL || u->op == SO_PANIC) && u->cond) at = u->start + 1;
       } else {
         if (block->control >= 0) operands[count++] = block->control;
         if (block->control2 >= 0) operands[count++] = block->control2;

@@ -4,17 +4,10 @@ Generated automatically by `tools/sync-book.py` from this commit's compiler,
 standard library and `CHANGELOG.md`. Every list and sample output below is
 verified by `tests/book.py`.
 
-## Release 0.1.0-preview.65
+## Release 0.1.0-preview.66
 
-- **Faster workspace scanning and caching (`dyn lsp`):** Directory walkers skip `build/`, `target/`, `node_modules/`, and `dist/`; label deduplication is now O(1); syntax-only probing avoids full project reloads; and the analysis cache expanded to 128 MiB.
-- **LSP features & doc hover:** `dyn lsp` now surfaces `//` and `///` doc comments on hover for both local declarations and imported SDK/project modules, adds `documentLink`, populates `signatureHelp` `parameters`, guards `prepareRename` against keywords, and fixes an `inlayHint` hang.
-- **Live manifest support (`dyn.dcf` / `dyn.lock`):** `dyn lsp` validates, hovers, and completes `dyn.dcf` and `dyn.lock` using the synced DCF 0.4.1 C99 core (`vendor/dcf/dcf.h`).
-- **Stdin formatting (`dyn fmt -` / `--stdin`):** `dyn fmt` now reads source from standard input (supporting `--check` and `--diff`) for direct editor integration.
-- **`std/dynlib` macOS ABI fix:** Corrected macOS `RTLD_GLOBAL` / `RTLD_LOCAL` flags with a dedicated `#target(kernel: darwin)` module.
-- **Removed legacy `str` signatures:** Migrated all remaining `str` parameters and return types in `std/net/socket`, `std/net/http/router`, and `std/net/http/evented` to `[]const u8`.
-- **Cross-platform `std/testing`:** `testing.temporary` now supports Linux, macOS, and Windows (honoring `TMPDIR`/`TEMP`/`TMP`) and adds `testing.remove_temporary_in(arena, &dir)`.
-- **New stdlib helpers:** - `std/process`: `process_id()`, `exit(code)`, `current_directory(arena)`, and `set_current_directory(path)` across Linux, macOS, and Windows.
-- **SDK docs:** Completed `//` doc comments across `core/bytes`, `heap/path`, and `heap/strings`, and clarified `std/net/tls` (OpenSSL adapter) vs pure-Dyn `std/net/tls13`.
+- **Fixed fused-select register coalescing miscompilation (`--release` / `-O2+`):** `ssa_phi_hole` and `ssa_used_from` now treat fused users (such as `SO_CMP` fused into multiple `SO_SELECT` instructions for a slice's `ptr` and `len`) as live through the end of their block, matching `ssa_live` and `ssa_dead_index`.
+- **Revamped Dyn Book & static site:** Reorganized the Dyn Book into four progressive parts, modernized the Guides, upgraded the Book home page, install UX, reading tools, and search, and fixed string target rendering in API module metadata tables.
 
 ## Language lexicon
 
