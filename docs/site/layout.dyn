@@ -18,8 +18,8 @@ const SearchIcon: []const u8 = "<svg class=\"sicon\" viewBox=\"0 0 24 24\" aria-
 const ThemeIcon: []const u8 = "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M12 3v18\"/><path d=\"M12 7.5l4.5 4.5-4.5 4.5\"/></svg>"
 
 // Runs before the first paint so the stored theme (light, warm, or dark)
-// never flashes.
-const ThemeScript: []const u8 = "<script>try{var t=localStorage.getItem(\"dyn-theme\");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>"
+// and collapsed sidebar state never flash.
+const ThemeScript: []const u8 = "<script>try{var t=localStorage.getItem(\"dyn-theme\");if(t)document.documentElement.dataset.theme=t;if(localStorage.getItem(\"dyn-side\")===\"1\")document.documentElement.classList.add(\"side-collapsed\")}catch(e){}</script>"
 
 fn section_tab(o: *Out, prefix: []const u8, target: []const u8, label: []const u8, active: bool) {
   raw(o, "<a href=\"")
@@ -68,7 +68,7 @@ fn top_bar(o: *Out, prefix: []const u8, active_section: []const u8, has_sidebar:
   section_tab(o, prefix, "api/index.html", "API", bytes.equal(active_section, "api"))
   raw(o, "</nav>\n<div class=\"search\" role=\"search\">")
   raw(o, SearchIcon)
-  raw(o, "<input id=\"dyn-search\" type=\"search\" placeholder=\"Search docs (S or /)...\" autocomplete=\"off\" spellcheck=\"false\" aria-label=\"Search the documentation\" aria-controls=\"dyn-results\"><kbd>S</kbd><ul id=\"dyn-results\" role=\"listbox\" hidden></ul></div>\n")
+  raw(o, "<input id=\"dyn-search\" type=\"search\" placeholder=\"Search docs...\" autocomplete=\"off\" spellcheck=\"false\" aria-label=\"Search the documentation\" aria-controls=\"dyn-results\"><kbd>/</kbd><div id=\"dyn-panel\" class=\"search-panel\" hidden><div id=\"dyn-search-tabs\" class=\"search-tabs\" role=\"tablist\" aria-label=\"Filter search results\"></div><ul id=\"dyn-results\" role=\"listbox\"></ul><div id=\"dyn-search-foot\" class=\"search-foot\"><span><kbd>&#8593;</kbd><kbd>&#8595;</kbd> navigate</span><span><kbd>&#8629;</kbd> open</span><span><kbd>Esc</kbd> close</span></div></div></div>\n")
   raw(o, "<button class=\"icon theme\" type=\"button\" title=\"Switch theme (Light / Warm / Dark)\" aria-label=\"Switch color theme\">")
   raw(o, ThemeIcon)
   raw(o, "</button>\n<a class=\"repo\" href=\"")
@@ -316,6 +316,9 @@ fn page_frame(r: *Render, o: *Out, body: []const u8) {
   if page.api_module { raw(o, " api-module") }
   raw(o, "\">\n")
   top_bar(o, prefix, page.section, true)
+  if !is_rustdoc {
+    raw(o, "<div class=\"progress\" aria-hidden=\"true\"><div class=\"progress-bar\" id=\"dyn-progress\"></div></div>\n")
+  }
   raw(o, "<div class=\"frame\">\n")
   sidebar(o, site, r.page, r.headings.items)
   raw(o, "<main id=\"dyn-content\" class=\"main\">\n<article class=\"doc\">\n")
@@ -398,56 +401,109 @@ fn domain_card(o: *Out, href: []const u8, title: []const u8, words: []const u8, 
   raw(o, " &#8594;</a></div>\n")
 }
 
-// The home page: rust-lang.org-inspired bold banded layout.
+fn ecosystem_card(o: *Out, href: []const u8, badge: []const u8, name: []const u8, words: []const u8, meta: []const u8) {
+  raw(o, "<a class=\"eco-card\" href=\"")
+  text(o, href)
+  raw(o, "\"><div class=\"eco-top\"><span class=\"eco-badge\">")
+  text(o, badge)
+  raw(o, "</span><span class=\"eco-arrow\" aria-hidden=\"true\">&#8599;</span></div><h3>")
+  text(o, name)
+  raw(o, "</h3><p>")
+  text(o, words)
+  raw(o, "</p><span class=\"eco-meta\">")
+  text(o, meta)
+  raw(o, "</span></a>\n")
+}
+
+fn stat_cell(o: *Out, count: usize, label: []const u8) {
+  raw(o, "<div class=\"stat\"><span class=\"stat-n\">")
+  number(o, count)
+  raw(o, "</span><span class=\"stat-l\">")
+  text(o, label)
+  raw(o, "</span></div>\n")
+}
+
+// The home page: bold, crisp, zero-dependency showcase.
 fn home(o: *Out, site: *const Site, program: []const u8) {
   core_n: usize = 0
   heap_n: usize = 0
   std_n: usize = 0
   vendor_n: usize = 0
+  chapter_n: usize = 0
   for page in site.pages {
+    if page.chapter != 0 { chapter_n += 1 }
     if !page.api_module { continue }
     if bytes.equal(page.group, "Core") { core_n += 1 }
     if bytes.equal(page.group, "Heap") { heap_n += 1 }
     if bytes.equal(page.group, "Std") { std_n += 1 }
     if bytes.equal(page.group, "Vendor") { vendor_n += 1 }
   }
+  total_mods := core_n + heap_n + std_n + vendor_n
 
   head(o, "", "Dyn Programming Language", Tagline)
   raw(o, "<body class=\"home\">\n")
   top_bar(o, "", "", false)
   raw(o, "<main id=\"dyn-content\">\n")
 
-  // Band 1: Bold clean hero
-  raw(o, "<section class=\"band band-hero\">\n<div class=\"band-inner hero\">\n<div class=\"pitch\">\n<h1>Dyn</h1>\n<p class=\"lead\">")
+  // Band 1: Atmospheric hero with release pill, one-line install, and windowed code sample
+  raw(o, "<section class=\"band band-hero\">\n<div class=\"band-inner hero\">\n<div class=\"pitch\">\n<a class=\"release-pill\" href=\"book/reference.html\"><span class=\"dot\" aria-hidden=\"true\"></span><span>v")
+  text(o, site.release)
+  raw(o, "</span><span class=\"sep\" aria-hidden=\"true\">&#183;</span><span>Public Preview &#8594;</span></a>\n<h1>Dyn</h1>\n<p class=\"lead\">")
   text(o, Tagline)
-  raw(o, "</p>\n<p class=\"actions\"><a class=\"button primary\" href=\"book/01-start.html\">Get Started</a><a class=\"button\" href=\"book/index.html\">Read the Book</a><a class=\"button\" href=\"api/index.html\">Explore API</a></p>\n</div>\n<div class=\"hero-code\">\n<div class=\"code\" data-lang=\"dyn\"><pre><code>")
+  raw(o, "</p>\n<p class=\"actions\"><a class=\"button primary\" href=\"book/01-start.html\">Get Started</a><a class=\"button\" href=\"book/index.html\">Read the Book</a><a class=\"button\" href=\"api/index.html\">Explore API</a></p>\n")
+  raw(o, "<div class=\"hero-install\">\n<div class=\"install-box\"><span class=\"prompt\" aria-hidden=\"true\">$</span><code id=\"dyn-install-cmd\">mise use -g 'github:17robots/dyn[prerelease=true,strip_components=1,bin_path=bin]@")
+  text(o, site.release)
+  raw(o, "'</code><button type=\"button\" class=\"install-copy\" data-copy-target=\"dyn-install-cmd\" aria-label=\"Copy install command\">Copy</button></div>\n<p class=\"install-meta\">Linux x64 &#183; macOS ARM64 &#183; Windows x64 &#183; Zero LLVM or system toolchain required</p>\n</div>\n</div>\n")
+  raw(o, "<div class=\"hero-code\">\n<div class=\"hero-window\">\n<div class=\"hero-chrome\"><span class=\"dots\" aria-hidden=\"true\"><i></i><i></i><i></i></span><span class=\"file-tab\">main.dyn</span><span class=\"chrome-tag\">native binary</span></div>\n<div class=\"code\" data-lang=\"dyn\"><pre><code>")
   highlight_dyn(o, &site.lexicon, bytes.trim_right(program))
-  raw(o, "</code></pre></div>\n</div>\n</div>\n</section>\n")
+  raw(o, "</code></pre></div>\n<div class=\"hero-term\"><span class=\"t-prompt\">$</span> <span class=\"t-cmd\">dyn run . -- main.dyn</span><span class=\"t-out\">26 main.dyn</span></div>\n</div>\n</div>\n</div>\n")
+  raw(o, "<div class=\"band-inner\">\n<div class=\"stats-bar\">\n")
+  stat_cell(o, chapter_n, "Tested Book Chapters")
+  stat_cell(o, total_mods, "SDK & Vendor Modules")
+  stat_cell(o, site.lexicon.keywords.len, "Language Keywords")
+  raw(o, "<div class=\"stat\"><span class=\"stat-n\">0</span><span class=\"stat-l\">External Toolchains</span></div>\n")
+  raw(o, "</div>\n</div>\n</section>\n")
 
-  // Band 2: Signature teal/slate "Why Dyn?" band (rust-lang.org style)
+  // Band 2: Matte graphite "Why Dyn?" band with surgical emerald rule
   raw(o, "<section class=\"band band-why\">\n<div class=\"band-inner\">\n<h2 class=\"band-title\">Why Dyn?</h2>\n<div class=\"why-grid\">\n")
-  raw(o, "<div><h3>Performance</h3><p>Dyn compiles directly to native machine code through its own backend, assembler, and linker. No garbage collector, no hidden runtime, and arenas that give back entire allocations in one step.</p></div>\n")
-  raw(o, "<div><h3>Reliability</h3><p>Failure is a value (<code>T!E</code>) handled with <code>try</code> and <code>catch</code>. Explicit lifetimes, bounds-checked slices, and zero hidden allocations make costs visible right in the source.</p></div>\n")
-  raw(o, "<div><h3>Productivity</h3><p>One cohesive toolchain: formatter (<code>dyn fmt</code>), checker, linter (<code>dyn vet</code>), test runner, LSP, and searchable docs (<code>dyn docs</code>) for every standard and vendor module.</p></div>\n")
+  raw(o, "<div class=\"why-card\"><span class=\"why-num\">01</span><h3>Performance</h3><p>Dyn compiles directly to native machine code through its own backend, assembler, and linker. No garbage collector, no hidden runtime, and arenas that release entire allocations in one step.</p></div>\n")
+  raw(o, "<div class=\"why-card\"><span class=\"why-num\">02</span><h3>Reliability</h3><p>Failure is a value (<code>T!E</code>) handled with <code>try</code> and <code>catch</code>. Explicit lifetimes, bounds-checked slices, and zero hidden allocations make every cost visible right in the source.</p></div>\n")
+  raw(o, "<div class=\"why-card\"><span class=\"why-num\">03</span><h3>Productivity</h3><p>One cohesive binary: formatter (<code>dyn fmt</code>), checker, linter (<code>dyn vet</code>), test runner, language server (<code>dyn lsp</code>), and searchable docs (<code>dyn docs</code>) for every standard and vendor module.</p></div>\n")
   raw(o, "</div>\n</div>\n</section>\n")
 
   // Band 3: "Build it in Dyn" use-cases band
-  raw(o, "<section class=\"band band-build\">\n<div class=\"band-inner\">\n<h2 class=\"band-title\">Build it in Dyn</h2>\n<p class=\"band-sub\">From command-line tools to web services, WebAssembly apps, native GUI/games, and operating system kernels.</p>\n<div class=\"domain-grid\">\n")
+  raw(o, "<section class=\"band band-build\">\n<div class=\"band-inner\">\n<h2 class=\"band-title\">Build it in Dyn</h2>\n<p class=\"band-sub\">From fast CLI tools and network services to WebAssembly, native desktop apps, and bare-metal kernels.</p>\n<div class=\"domain-grid\">\n")
   domain_card(o, "book/01-start.html", "Command Line", "Fast single-binary CLIs with explicit arena memory, structured errors, and zero startup overhead.", "Read the Book")
-  domain_card(o, "book/11-web.html", "Networking & Web", "Evented HTTP/1.1, HTTP/2, HTTP/3, TLS, WebSockets, and SQLite built into the standard library.", "Build a web service")
+  domain_card(o, "book/11-web.html", "Networking & Web", "Evented HTTP/1.1 & HTTP/2, pure-Dyn TLS 1.3, WebSockets, PostgreSQL & Redis clients, plus SQLite in vendor.", "Build a web service")
   domain_card(o, "guide/webassembly.html", "WebAssembly", "Compile directly to compact Wasm with zero-allocation core modules and browser DOM bindings.", "WebAssembly guide")
-  domain_card(o, "book/12-kernel.html", "Bare Metal & Native", "Boot an OS kernel under QEMU, or link native SDL3, Vulkan, OpenGL, Box2D, and GGML apps.", "Bare metal & Vendor")
+  domain_card(o, "book/12-kernel.html", "Bare Metal & Native", "Boot an OS kernel under QEMU, or link native Wayland/X11/Win32 windows, Vulkan, OpenGL, SDL3, and GGML.", "Bare metal & Vendor")
   raw(o, "</div>\n</div>\n</section>\n")
 
-  // Band 4: Standard Library & Vendor Packages (rustdoc-style crate directory)
+  // Band 4: Real-world "Built in Dyn" ecosystem showcase
+  raw(o, "<section class=\"band band-ecosystem\">\n<div class=\"band-inner\">\n<h2 class=\"band-title\">Built in Dyn</h2>\n<p class=\"band-sub\">Real tools written in Dyn and shipped as native cross-platform binaries — proving the compiler, arenas, and FFI under daily use.</p>\n<div class=\"eco-grid\">\n")
+  ecosystem_card(o, "https://github.com/17robots/dna", "Editor", "DNA", "A native Wayland, X11, and TUI modal code editor with Tree-sitter highlighting, LSP, smooth animations, and a Linux Landlock plugin sandbox.", "Wayland · X11 · TUI · Landlock")
+  ecosystem_card(o, "https://github.com/17robots/dcf", "Config", "DCF", "A schema-validated configuration language with a formatter, JSON Schema exporter, quick-fix LSP server, and C99/Dyn parity.", "Schemas · Formatter · LSP")
+  ecosystem_card(o, "https://github.com/17robots/dyn-editors", "IDE Support", "Dyn Editors", "Official syntax highlighting, Tree-sitter queries, and dyn/dcf LSP integration for VS Code, Zed, Helix, Neovim, and Sublime.", "VS Code · Zed · Helix · Neovim")
+  raw(o, "</div>\n</div>\n</section>\n")
+
+  // Band 5: Standard Library & Vendor Packages (rustdoc-style crate directory)
   raw(o, "<section class=\"band band-crates\">\n<div class=\"band-inner\">\n<h2 class=\"band-title\">Standard Library &amp; Vendor Packages</h2>\n<p class=\"band-sub\">Every module page includes a highlighted Dyn usage example, quick symbol index, and full source links.</p>\n<div class=\"crate-grid\">\n")
   crate_row(o, "api/core.html", "core/", core_n, "Zero-allocation primitives, bytes, formatting, parsing, crypto, codecs, and bare-metal arch support.")
   crate_row(o, "api/heap.html", "heap/", heap_n, "Arenas, dynamic arrays, hash maps, pools, strings, JSON, images, font shaping, and UI layout.")
-  crate_row(o, "api/std.html", "std/", std_n, "Files, processes, threads, work-stealing fibers, sockets, TLS, HTTP servers, and browser bindings.")
-  crate_row(o, "api/vendor.html", "vendor/", vendor_n, "Pinned native bindings for SQLite, SDL3, Vulkan, OpenGL, Box2D, GGML, Tree-sitter, FreeType, and more.")
-  raw(o, "</div>\n<p class=\"crates-more\"><a href=\"guide/std.html\">Find a module by task &#8594;</a><a href=\"guide/language.html\">Language reference &#8594;</a><a href=\"guide/index.html\">All guides &#8594;</a></p>\n</div>\n</section>\n")
+  crate_row(o, "api/std.html", "std/", std_n, "Files, processes, threads, work-stealing fibers, sockets, pure-Dyn TLS 1.3, HTTP, Postgres, and Redis.")
+  crate_row(o, "api/vendor.html", "vendor/", vendor_n, "Optional native C bindings for SQLite, native windows, SDL3, Vulkan, OpenGL, Tree-sitter, FreeType, and more.")
+  raw(o, "</div>\n<p class=\"crates-more\"><a href=\"guide/std.html\">Find a module by task &#8594;</a><a href=\"guide/language.html\">Language reference &#8594;</a><a href=\"guide/vendor.html\">Std vs Vendor &#8594;</a><a href=\"guide/index.html\">All guides &#8594;</a></p>\n</div>\n</section>\n")
 
-  raw(o, "</main>\n<div class=\"band-foot\"><div class=\"band-inner\">")
-  footer(o)
-  raw(o, "</div></div>\n</body>\n</html>\n")
+  raw(o, "</main>\n<div class=\"band-foot\"><div class=\"band-inner\">\n<div class=\"foot-grid\">\n")
+  raw(o, "<div class=\"foot-brand\"><div class=\"brand\">")
+  raw(o, Logo)
+  raw(o, "<span>Dyn</span></div><p>Small systems language with explicit memory. Built by a static generator written in Dyn (v")
+  text(o, site.release)
+  raw(o, ").</p></div>\n")
+  raw(o, "<div class=\"foot-col\"><h4>Learn</h4><ul><li><a href=\"book/01-start.html\">Getting started</a></li><li><a href=\"book/index.html\">The Dyn Book</a></li><li><a href=\"guide/brief.html\">Dyn in brief</a></li><li><a href=\"guide/memory.html\">Memory &amp; arenas</a></li></ul></div>\n")
+  raw(o, "<div class=\"foot-col\"><h4>Reference</h4><ul><li><a href=\"api/index.html\">API &amp; Vendor docs</a></li><li><a href=\"guide/language.html\">Language reference</a></li><li><a href=\"guide/std.html\">Standard library</a></li><li><a href=\"book/reference.html\">Current release</a></li></ul></div>\n")
+  raw(o, "<div class=\"foot-col\"><h4>Ecosystem</h4><ul><li><a href=\"")
+  raw(o, Repository)
+  raw(o, "\">Dyn on GitHub</a></li><li><a href=\"https://github.com/17robots/dna\">DNA Editor</a></li><li><a href=\"https://github.com/17robots/dcf\">DCF Config</a></li><li><a href=\"https://github.com/17robots/dyn-editors\">Editor Plugins</a></li></ul></div>\n")
+  raw(o, "</div>\n</div></div>\n</body>\n</html>\n")
 }

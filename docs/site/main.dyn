@@ -191,6 +191,21 @@ fn report(where: []const u8, err: io.IoErr) i32 {
   return 1
 }
 
+fn load_release(keep: *mem.Arena, scratch: *mem.Arena, root: []const u8) []const u8 {
+  mark := mem.arena_mark(scratch)
+  defer mem.arena_rewind(scratch, mark)
+  text := fs.read_all(scratch, path.join(scratch, root, "docs/book/surface.json"), MaxPageBytes) catch {
+    return "0.1.0-preview"
+  }
+  needle := "\"release\":"
+  at := bytes.find(text, needle) catch { return "0.1.0-preview" }
+  rest := text[at + needle.len..]
+  open := bytes.find_byte(rest, '"') catch { return "0.1.0-preview" }
+  after := rest[open + 1..]
+  close := bytes.find_byte(after, '"') catch { return "0.1.0-preview" }
+  return strings.clone(keep, after[..close])
+}
+
 fn main() i32 {
   program := process.start()
   if program.args.len != 3 && program.args.len != 4 {
@@ -206,8 +221,9 @@ fn main() i32 {
   defer mem.arena_release(scratch)
 
   lexicon := load_lexicon(keep, root) catch err { return report(root, err) }
+  release := load_release(keep, scratch, root)
   pages := read_pages(keep, scratch, root, extra) catch err { return report("docs/site/nav.txt", err) }
-  site := Site{ root: root, extra: extra, output: output, pages: pages, lexicon: lexicon }
+  site := Site{ root: root, extra: extra, output: output, release: release, pages: pages, lexicon: lexicon }
   array.init(&site.entries, keep, 0)
   for folder in Folders {
     directory := path.join(keep, output, folder)

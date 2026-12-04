@@ -3,7 +3,14 @@ Chapter 01: Getting started
 Dyn is a small systems language built around four rules: explicit memory, failure as a value, no hidden control flow, and a batteries-included standard library. This book teaches both how to write Dyn and why it is put together the way it is. Every code sample in these chapters is compiled and run by the toolchain it describes, so everything you read here works as written.
 
 # Install
-Pin a release with `mise` (`mise.example.toml` in the compiler repository has the current version and checksums), run `mise install`, and check the installation with `dyn version`. Restart your editor's language server after an upgrade.
+The fastest way to install Dyn (Linux x64, macOS ARM64, or Windows x64 — no LLVM, Homebrew, or MSYS2 required) is with `mise`:
+
+```sh
+mise use -g 'github:17robots/dyn[prerelease=true,strip_components=1,bin_path=bin]@0.1.0-preview.65'
+dyn version
+```
+
+For reproducible project pins with SHA-256 checksums, copy `mise.example.toml` from the compiler repository into your project and run `mise install`. You can also download prebuilt archives directly from GitHub Releases and add `dyn-sdk/bin` to your `PATH`. Restart your editor's language server after upgrading.
 
 # The first program
 A directory is a module, and an executable module starts at `fn main` in `main.dyn`. Save this as `hello/main.dyn`:
