@@ -18,6 +18,15 @@ verified by `tests/book.py`.
 - **New modules & APIs:** - `heap/errors`: contextual error wrapping (`errors.wrap`, `errors.format`, `errors.io_cause`, `errors.parse_cause`).
 - **Stdlib audit, deduplication & hot-path fixes:** - Fixed Redis `pipeline_push` use-after-rewind and stack-buffered line headers; constant-time session tokens & Postgres `ServerSignature`; `std/time/zone` month bounds guard; `std/fs.same_file` zero-identity check.
 
+### Unreleased changes on main
+
+- **`dyn init` project scaffolding:** Added `dyn init [--lib] [dir]` to create a canonical, vetted, testable starter executable (`dyn.dcf`, `main.dyn`, `main_test.dyn`, `.gitignore`) or library (`lib.dyn`, `lib_test.dyn`) module without overwriting existing files.
+- **Nested direct-call argument inlining:** The native IR inliner now plans and expands eligible call arguments (such as `map_get(&m, next_rand(&rng))`) even when the outer call itself stays a direct call, strictly preserving left-to-right evaluation and side-effect order.
+- **AArch64 and RISC-V64 optimizer parity:** Enabled runtime quotient/remainder reuse (`ssa_division_pair`) and uniform constant-argument propagation across all 64-bit SSA targets (`x86_64`, `aarch64`, and `riscv64`).
+- **Expanded `core/simd`:** Added saturating integer arithmetic (`add_sat_*`/`sub_sat_*` for `u8x16`/`i8x16`/`u16x8`/`i16x8`), widening and saturating narrowing conversions (`widen_*`, `narrow_sat_*`, `i32x* <-> f32x*`), `sum_i32x8`/`sum_u32x8`, and `hmin_f64x*`/`hmax_f64x*`.
+- **Dynamic race-detector sync across thread backends:** Added `dyn_race_sync()` happens-before edges to `std/thread/posix`, `std/thread/macos`, and `std/thread/windows` spawn and join paths so `--race` no longer reports false positives on thread-spawn handoffs.
+- **Crypto & TLS 1.3 fuzz coverage:** Added `tests/crypto-tls-fuzz.py` exercising DER, X.509, RSA, PEM, P-256, Ed25519, AEAD, and TLS 1.3 client/server handshakes under `dyn fuzz` (debug and `--release --check-lifetimes`).
+
 ## Language lexicon
 
 - **Keywords (31):** `align`, `break`, `case`, `catch`, `const`, `continue`, `defer`, `distinct`, `else`, `enum`, `errdefer`, `export`, `extern`, `fail`, `false`, `fn`, `for`, `if`, `in`, `nil`, `nocopy`, `packed`, `pub`, `return`, `struct`, `thread_local`, `true`, `try`, `type`, `union`, `use`
@@ -46,6 +55,7 @@ See the [language reference](../guide/language.md) for exact rules.
 | `dyn query` | export semantic program index as JSON |
 | `dyn lsp` | run stdio language server |
 | `dyn cache` | inspect or clean shared compilation cache |
+| `dyn init` | create a starter Dyn project (or --lib) in a directory |
 | `dyn get` | fetch dyn.dcf's dependencies into deps/, pinned in dyn.lock (-u updates, --offline, --check) |
 | `dyn help` | show help (dyn help <command>) |
 | `dyn version` | show version |
@@ -61,7 +71,7 @@ See [target support scope](../internals/release.md#support-scope) and [bare meta
 
 ## Standard library layers
 
-The SDK ships **170 modules** (3,650 public declarations in the [std index](../guide/std-index.md)), split into three layers:
+The SDK ships **170 modules** (3,679 public declarations in the [std index](../guide/std-index.md)), split into three layers:
 
 | Layer | Contract | Modules |
 | --- | --- | ---: |

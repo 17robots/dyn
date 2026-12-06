@@ -1447,6 +1447,35 @@ needs an operating system.
 - `fn hmax_f32x8(v: f32x8) f32`
 - `fn hmin_i32x4(v: i32x4) i32`
 - `fn hmax_i32x4(v: i32x4) i32`
+- `fn hmin_f64x2(v: f64x2) f64`
+- `fn hmax_f64x2(v: f64x2) f64`
+- `fn hmin_f64x4(v: f64x4) f64`
+- `fn hmax_f64x4(v: f64x4) f64`
+- `fn sum_i32x8(v: i32x8) i32`: Wrapping horizontal 256-bit integer lane sums.
+- `fn sum_u32x8(v: u32x8) u32`
+- `fn add_sat_u8x16(a, b: u8x16) u8x16`: Saturating integer lane arithmetic (clamps on overflow/underflow).
+- `fn sub_sat_u8x16(a, b: u8x16) u8x16`
+- `fn add_sat_i8x16(a, b: i8x16) i8x16`
+- `fn sub_sat_i8x16(a, b: i8x16) i8x16`
+- `fn add_sat_u16x8(a, b: u16x8) u16x8`
+- `fn sub_sat_u16x8(a, b: u16x8) u16x8`
+- `fn add_sat_i16x8(a, b: i16x8) i16x8`
+- `fn sub_sat_i16x8(a, b: i16x8) i16x8`
+- `fn widen_u8x16_to_u16x8_lo(v: u8x16) u16x8`: Lane widening conversions (low / high half).
+- `fn widen_u8x16_to_u16x8_hi(v: u8x16) u16x8`
+- `fn widen_i8x16_to_i16x8_lo(v: i8x16) i16x8`
+- `fn widen_i8x16_to_i16x8_hi(v: i8x16) i16x8`
+- `fn widen_u16x8_to_u32x4_lo(v: u16x8) u32x4`
+- `fn widen_u16x8_to_u32x4_hi(v: u16x8) u32x4`
+- `fn widen_i16x8_to_i32x4_lo(v: i16x8) i32x4`
+- `fn widen_i16x8_to_i32x4_hi(v: i16x8) i32x4`
+- `fn narrow_sat_u16x8_to_u8x16(lo, hi: u16x8) u8x16`: Saturating narrowing conversions (pack lo and hi halves into one vector).
+- `fn narrow_sat_i16x8_to_i8x16(lo, hi: i16x8) i8x16`
+- `fn narrow_sat_i32x4_to_i16x8(lo, hi: i32x4) i16x8`
+- `fn i32x4_to_f32x4(v: i32x4) f32x4`: Per-lane integer <-> float conversions.
+- `fn f32x4_to_i32x4(v: f32x4) i32x4`
+- `fn i32x8_to_f32x8(v: i32x8) f32x8`
+- `fn f32x8_to_i32x8(v: f32x8) i32x8`
 
 ## core/slice
 

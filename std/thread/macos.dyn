@@ -20,6 +20,7 @@ pub struct Thread { handle: rawptr, identifier: u32, entry: fn(rawptr) isize, co
 // Debug programs give each thread a stack for fault reports; release
 // programs return at once.
 extern fn trace_thread "dyn_trace_thread"()
+extern fn race_sync "dyn_race_sync"()
 
 fn trampoline(context: rawptr) rawptr {
   trace_thread()
@@ -61,6 +62,7 @@ fn spawn_with_size_untyped(arena: *mem.Arena, stack_size: usize, entry: fn(rawpt
   thread.entry = entry
   thread.context = context
   atomic.store_u32(&thread.ready, 0, atomic.SeqCst)
+  race_sync()
   handle: rawptr = nil
   error = create(&handle, &attributes, trampoline, thread)
   if error != 0 {
@@ -85,6 +87,7 @@ pub fn join(thread: *Thread) !io.IoErr {
     code := 0 - #cast(isize, error)
     fail io.darwin_err(code)
   }
+  race_sync()
   thread.handle = nil
   thread.identifier = 0
   thread.entry = nil

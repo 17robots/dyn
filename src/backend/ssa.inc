@@ -8970,7 +8970,7 @@ static void ssa_divisions(Ssa *s, const uint32_t *order, uint32_t n) {
       uint64_t d;
       if (v->op != SO_DIV && v->op != SO_REM) continue;
       if (!ssa_is_const(s, v->b, &d)) {
-        if (!s->ctx->a64 && !s->ctx->rv64) ssa_division_pair(s, b, &k, id, recent, &initialized, &pair_budget);
+        ssa_division_pair(s, b, &k, id, recent, &initialized, &pair_budget);
         if (s->failed) return;
         continue;
       }

@@ -864,7 +864,7 @@ static void inline_uniform_call(Inline *b, const DynIrExpr *call) {
     return;
   const DynIrFunction *f = &b->in->functions[call->integer];
   if (f->is_public || f->exported || f->linked || f->is_main || f->foreign || f->generic || f->variadic ||
-      f->param_count > 8 || f->param_count != call->item_count ||
+      f->asm_kept || f->param_count > 8 || f->param_count != call->item_count ||
       (uint64_t)f->param_start + f->param_count > b->in->param_count ||
       (uint64_t)call->item_start + call->item_count > b->in->item_count)
     return;
@@ -1892,6 +1892,14 @@ static DynExprId inline_spine(const DynIrProgram *ir, const bool *addressed, Dyn
   *wrapper_count = count;
   return id;
 }
+static bool inline_would_expand(const Inline *b, const InlineScope *scope, DynExprId id, unsigned depth);
+static bool inline_stable_arg(const DynIrProgram *ir, const bool *addressed, DynExprId id) {
+  if (inline_stable_operand(ir, addressed, id)) return true;
+  if (id >= ir->expression_count) return false;
+  const DynIrExpr *e = &ir->expressions[id];
+  return e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_ADDRESS &&
+         e->left < ir->expression_count && ir->expressions[e->left].kind == DYN_EXPR_NAME;
+}
 static bool inline_cast_call(Inline *b, const InlineScope *scope,
                              DynExprId id, InlineList *list,
                              DynExprId *result, unsigned depth) {
@@ -1902,21 +1910,14 @@ static bool inline_cast_call(Inline *b, const InlineScope *scope,
   if (id >= b->in->expression_count) return false;
   const DynIrExpr *site = &b->in->expressions[id];
   if (site->kind != DYN_EXPR_CALL && site->kind != DYN_EXPR_INDIRECT_CALL) return false;
-  /* Capture only for a call that will expand, so a kept call costs nothing. */
+  /* Capture only for a call (or a direct call's argument) that will expand,
+     so a kept call with kept arguments costs nothing. */
   bool needs_capture = false;
   for (unsigned i = 0; i < count; ++i)
     if (right[i] && !inline_stable_operand(b->in, b->addressed, b->in->expressions[wrappers[i]].left))
       needs_capture = true;
-  if (needs_capture) {
-    uint64_t target = site->integer;
-    if (site->kind == DYN_EXPR_INDIRECT_CALL)
-      target = site->left < b->in->expression_count
-                   ? inline_guess(b, b->in->expressions[site->left].type) : UINT32_MAX;
-    if (target == UINT32_MAX ||
-        !inline_admits(b, scope, target, site->item_count, depth,
-                       inline_plan_node(b, scope, inline_site(b, site))))
-      return false;
-  }
+  if (needs_capture && !inline_would_expand(b, scope, id, depth))
+    return false;
   /* Read each unstable left operand into a local, outermost first, before the call. */
   uint32_t hoisted[32];
   InlineList captures = {0}, body = {0};
@@ -1933,10 +1934,73 @@ static bool inline_cast_call(Inline *b, const InlineScope *scope,
     capture.expression = inline_expr(b, scope, w->left, 0);
     inline_statement(b, &captures, capture);
   }
-  /* A call that does not expand leaves no captures behind. */
+  /* A call that does not expand leaves no captures behind unless an argument
+     of a non-variadic direct call expands in left-to-right order before the
+     call runs. */
   bool expanded = !b->failed &&
                   (inline_call(b, scope, site, &body, result, depth) ||
                    inline_guarded_call(b, scope, site, &body, result, depth));
+  if (!expanded && !b->failed && scope->expand && depth < 16 &&
+      site->kind == DYN_EXPR_CALL && site->integer < b->in->function_count &&
+      !b->in->functions[site->integer].variadic &&
+      site->item_count > 0 && site->item_count <= 32 &&
+      (uint64_t)site->item_start + site->item_count <= b->in->item_count) {
+    int last_expanding = -1;
+    for (uint32_t i = 0; i < site->item_count; ++i) {
+      DynExprId arg = b->in->items[site->item_start + i].expression;
+      if (inline_would_expand(b, scope, arg, depth + 1)) last_expanding = (int)i;
+    }
+    if (last_expanding >= 0) {
+      DynExprId args[32];
+      bool any_arg_expanded = false;
+      for (uint32_t i = 0; i < site->item_count && !b->failed; ++i) {
+        DynExprId arg = b->in->items[site->item_start + i].expression;
+        InlineList arg_body = {0};
+        DynExprId arg_val = DYN_NO_EXPR;
+        bool arg_exp = inline_cast_call(b, scope, arg, &arg_body, &arg_val, depth + 1);
+        for (size_t j = 0; j < arg_body.count; ++j) inline_list(b, &body, arg_body.ids[j]);
+        inline_list_release(b, &arg_body);
+        if (b->failed) break;
+        if (arg_exp) {
+          any_arg_expanded = true;
+          if ((int)i < last_expanding && arg_val < b->out.expression_count &&
+              b->out.expressions[arg_val].kind != DYN_EXPR_NAME &&
+              !inline_literal(&b->out.expressions[arg_val])) {
+            DynIrLocal holder = {.name = "__inline_arg", .type = b->out.expressions[arg_val].type};
+            uint32_t local;
+            INLINE_APPEND(b, local, locals_cap, holder, local);
+            if (!b->failed) {
+              DynIrStmt cap = inline_empty(DYN_STMT_LOCAL, site->span);
+              cap.check_origin = scope->check_origin;
+              cap.local_id = local;
+              cap.expression = arg_val;
+              inline_statement(b, &body, cap);
+              arg_val = inline_name(b, local, site->span);
+            }
+          }
+          args[i] = arg_val;
+        } else if ((int)i < last_expanding && !inline_stable_arg(b->in, b->addressed, arg)) {
+          DynIrLocal holder = {.name = "__inline_arg", .type = b->in->expressions[arg].type};
+          uint32_t local;
+          INLINE_APPEND(b, local, locals_cap, holder, local);
+          if (!b->failed) {
+            DynIrStmt cap = inline_empty(DYN_STMT_LOCAL, site->span);
+            cap.check_origin = scope->check_origin;
+            cap.local_id = local;
+            cap.expression = inline_expr(b, scope, arg, 0);
+            inline_statement(b, &body, cap);
+            args[i] = inline_name(b, local, site->span);
+          }
+        } else {
+          args[i] = inline_expr(b, scope, arg, 0);
+        }
+      }
+      if (!b->failed && any_arg_expanded) {
+        *result = inline_call_of(b, site, DYN_EXPR_CALL, site->integer, DYN_NO_EXPR, args);
+        expanded = true;
+      }
+    }
+  }
   if (expanded || b->failed) {
     for (size_t i = 0; i < captures.count; ++i) inline_list(b, list, captures.ids[i]);
     for (size_t i = 0; i < body.count; ++i) inline_list(b, list, body.ids[i]);
@@ -1965,9 +2029,11 @@ static bool inline_logical(const DynIrProgram *ir, DynExprId id) {
   const DynIrExpr *e = &ir->expressions[id];
   return e->kind == DYN_EXPR_BINARY && (e->op == DYN_OP_LOGICAL_AND || e->op == DYN_OP_LOGICAL_OR);
 }
-/* Whether the call that id's spine starts with would expand. It only looks
-   at the plan and the budget, and changes neither. */
+/* Whether the call that id's spine starts with (or, for a direct call, any of
+   its arguments) would expand. It only looks at the plan and the budget, and
+   changes neither. */
 static bool inline_would_expand(const Inline *b, const InlineScope *scope, DynExprId id, unsigned depth) {
+  if (depth > 16) return false;
   DynExprId wrappers[32];
   bool right[32];
   unsigned count = 0;
@@ -1979,8 +2045,17 @@ static bool inline_would_expand(const Inline *b, const InlineScope *scope, DynEx
     target = site->left < b->in->expression_count ? inline_guess(b, b->in->expressions[site->left].type) : UINT32_MAX;
   else if (site->kind != DYN_EXPR_CALL) return false;
   if (b->substitute && b->substitute[id]) return false;
-  return target != UINT32_MAX &&
-         inline_admits(b, scope, target, site->item_count, depth, inline_plan_node(b, scope, id));
+  if (target != UINT32_MAX &&
+      inline_admits(b, scope, target, site->item_count, depth, inline_plan_node(b, scope, id)))
+    return true;
+  if (site->kind == DYN_EXPR_CALL && depth < 16 && site->integer < b->in->function_count &&
+      !b->in->functions[site->integer].variadic && site->item_count > 0 && site->item_count <= 32 &&
+      (uint64_t)site->item_start + site->item_count <= b->in->item_count) {
+    for (uint32_t i = 0; i < site->item_count; ++i)
+      if (inline_would_expand(b, scope, b->in->items[site->item_start + i].expression, depth + 1))
+        return true;
+  }
+  return false;
 }
 static bool inline_short_circuit(const Inline *b, const InlineScope *scope, DynExprId id, unsigned depth,
                                  unsigned level);
@@ -2305,15 +2380,21 @@ static void inline_plan_add(Inline *b, uint32_t parent, DynExprId site, uint32_t
                      .literal_params = inline_literal_params(b, site, function)};
   b->plan[b->plan_count++] = node;
 }
-/* The call an expression's spine starts with, as a plan node. */
-static void inline_plan_site(Inline *b, uint32_t parent, DynExprId expression, double weight) {
+/* The call an expression's spine starts with, plus nested direct-call
+   arguments, as plan nodes. */
+static void inline_plan_site(Inline *b, uint32_t parent, DynExprId expression, double weight, unsigned level) {
   DynExprId wrappers[32]; bool right[32]; unsigned n = 0;
   DynExprId e = inline_spine(b->in, b->addressed, expression, wrappers, right, &n);
   if (e >= b->in->expression_count) return;
   const DynIrExpr *call = &b->in->expressions[e];
-  if (call->kind == DYN_EXPR_CALL && call->integer < b->in->function_count)
+  if (call->kind == DYN_EXPR_CALL && call->integer < b->in->function_count) {
     inline_plan_add(b, parent, e, (uint32_t)call->integer, weight);
-  else if (call->kind == DYN_EXPR_INDIRECT_CALL && call->left < b->in->expression_count) {
+    if (level < 16 && !b->in->functions[call->integer].variadic && call->item_count <= 32 &&
+        (uint64_t)call->item_start + call->item_count <= b->in->item_count) {
+      for (uint32_t i = 0; i < call->item_count; ++i)
+        inline_plan_site(b, parent, b->in->items[call->item_start + i].expression, weight, level + 1);
+    }
+  } else if (level == 0 && call->kind == DYN_EXPR_INDIRECT_CALL && call->left < b->in->expression_count) {
     uint32_t guess = inline_guess(b, b->in->expressions[call->left].type);
     if (guess != UINT32_MAX) inline_plan_add(b, parent, e, guess, weight);
   }
@@ -2330,7 +2411,7 @@ static void inline_plan_value(Inline *b, uint32_t parent, DynExprId id, double w
     inline_plan_value(b, parent, b->in->expressions[id].right, weight / 2, level + 1);
     return;
   }
-  inline_plan_site(b, parent, id, weight);
+  inline_plan_site(b, parent, id, weight, 0);
 }
 /* With a profile, scale turns a statement's measured region count into
    runs per call of the caller being planned (negative: no counts, so the
@@ -3388,8 +3469,10 @@ static bool optimize(const DynSource *source, const DynIrProgram *input, DynIrPr
     owned->expressions = NULL; owned->statements = NULL;
   }
   const char *no_ssa = getenv("DYN_NO_SSA");
-  /* Uniform-parameter inlining serves the x86-64 SSA backend. */
-  bool uniform_params = allow_ssa_intrinsics && !strcmp(dyn_context_target(&source->context)->arch, "x86_64") &&
+  /* Uniform-parameter inlining serves all 64-bit SSA backends. */
+  const char *arch = dyn_context_target(&source->context)->arch;
+  bool uniform_params = allow_ssa_intrinsics &&
+                        (!strcmp(arch, "x86_64") || !strcmp(arch, "aarch64") || !strcmp(arch, "riscv64")) &&
                         (!no_ssa || !*no_ssa || !strcmp(no_ssa, "0"));
   /* O2 and O3 share the ranked inliner; O2, which plain --release uses,
      grows each caller by about a third as much. At 128, a quarter, mem.push

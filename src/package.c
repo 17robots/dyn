@@ -973,6 +973,134 @@ int dyn_get_command(int argc, char **argv) {
   return get(&o);
 }
 
+static bool path_exists(const char *path) {
+  struct stat status;
+  return !stat(path, &status);
+}
+
+static bool write_text_file(const char *path, const char *content) {
+  FILE *f = fopen(path, "wb");
+  if (!f) return report("cannot create %s", path);
+  size_t len = strlen(content);
+  bool ok = fwrite(content, 1, len, f) == len;
+  if (fclose(f) != 0) ok = false;
+  if (!ok) return report("cannot write %s", path);
+  return true;
+}
+
+int dyn_init_command(int argc, char **argv) {
+  bool lib = false;
+  const char *dir = ".";
+  bool have_dir = false;
+  for (int i = 2; i < argc; ++i) {
+    const char *a = argv[i];
+    if (!strcmp(a, "--lib")) {
+      lib = true;
+    } else if (!strcmp(a, "-h") || !strcmp(a, "--help")) {
+      dyn_cli_help("init");
+      return 0;
+    } else if (a[0] == '-') {
+      fprintf(stderr, "error: unknown option '%s' for init\n", a);
+      return 2;
+    } else if (!have_dir) {
+      dir = a;
+      have_dir = true;
+    } else {
+      fprintf(stderr, "error: unexpected argument '%s' for init\n", a);
+      return 2;
+    }
+  }
+  if (!*dir) {
+    fprintf(stderr, "error: directory path cannot be empty\n");
+    return 2;
+  }
+  if (path_exists(dir) && !is_directory(dir)) {
+    fprintf(stderr, "error: %s exists and is not a directory\n", dir);
+    return 1;
+  }
+  const char *src_name = lib ? "lib.dyn" : "main.dyn";
+  const char *test_name = lib ? "lib_test.dyn" : "main_test.dyn";
+  char *manifest_path = joined(dir, "dyn.dcf");
+  char *src_path = joined(dir, src_name);
+  char *test_path = joined(dir, test_name);
+  char *ignore_path = joined(dir, ".gitignore");
+  if (!manifest_path || !src_path || !test_path || !ignore_path) {
+    free(manifest_path); free(src_path); free(test_path); free(ignore_path);
+    fprintf(stderr, "error: out of memory\n");
+    return 2;
+  }
+  int status = 1;
+  if (path_exists(manifest_path)) {
+    report("%s already exists", manifest_path);
+    goto done;
+  }
+  if (path_exists(src_path)) {
+    report("%s already exists", src_path);
+    goto done;
+  }
+  if (path_exists(test_path)) {
+    report("%s already exists", test_path);
+    goto done;
+  }
+  if (!is_directory(dir) && !make_path(dir)) {
+    report("cannot create directory %s", dir);
+    goto done;
+  }
+  static const char dcf_content[] =
+      "// Project dependencies. Run `dyn get` to fetch and pin them in dyn.lock.\n"
+      "dependencies: {}\n";
+  static const char main_content[] =
+      "use \"std/console\"\n"
+      "\n"
+      "fn greet(name: []const u8) []const u8 {\n"
+      "  if name.len == 0 { return \"world\" }\n"
+      "  return name\n"
+      "}\n"
+      "\n"
+      "fn main() {\n"
+      "  console.println(\"hello, {}\", greet(\"dyn\"))\n"
+      "}\n";
+  static const char main_test_content[] =
+      "use \"std/testing\"\n"
+      "\n"
+      "fn test_greet() {\n"
+      "  testing.expect_equal(greet(\"\"), \"world\", \"empty name falls back to world\")\n"
+      "  testing.expect_equal(greet(\"dyn\"), \"dyn\", \"keeps provided name\")\n"
+      "}\n";
+  static const char lib_content[] =
+      "pub fn add(a, b: i64) i64 {\n"
+      "  return a + b\n"
+      "}\n";
+  static const char lib_test_content[] =
+      "use \"std/testing\"\n"
+      "\n"
+      "fn test_add() {\n"
+      "  testing.expect_equal(add(2, 3), 5, \"2 + 3 == 5\")\n"
+      "}\n";
+  static const char gitignore_content[] =
+      "/deps/\n"
+      "/build/\n";
+  if (!write_text_file(manifest_path, dcf_content) ||
+      !write_text_file(src_path, lib ? lib_content : main_content) ||
+      !write_text_file(test_path, lib ? lib_test_content : main_test_content))
+    goto done;
+  bool wrote_ignore = false;
+  if (!path_exists(ignore_path)) {
+    if (!write_text_file(ignore_path, gitignore_content)) goto done;
+    wrote_ignore = true;
+  }
+  printf("initialized %s module in %s:\n", lib ? "library" : "executable", dir);
+  printf("  %s\n  %s\n  %s\n", manifest_path, src_path, test_path);
+  if (wrote_ignore) printf("  %s\n", ignore_path);
+  status = 0;
+done:
+  free(manifest_path);
+  free(src_path);
+  free(test_path);
+  free(ignore_path);
+  return status;
+}
+
 typedef struct {
   const char *path;
   DynDiagnosticSink sink;

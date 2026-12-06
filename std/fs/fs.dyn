@@ -501,11 +501,10 @@ pub fn create_private_executable(path: []const u8) File!io.IoErr {
 // Renames old_path to new_path like rename, but fails with AlreadyExists
 // instead of replacing anything at new_path. The check and the rename are
 // one step (renameat2 with RENAME_NOREPLACE, renamex_np with RENAME_EXCL, or
-// MoveFileExW without MOVEFILE_REPLACE_EXISTING), except on Linux where the
-// file system or the architecture lacks that renameat2 (AArch64 and RISC-V
-// until the compiler maps it): there a file is linked under new_path, then
-// unlinked from old_path, so a crash between the two leaves both names, and
-// a directory fails with Unsupported. Windows never copies across volumes.
+// MoveFileExW without MOVEFILE_REPLACE_EXISTING), except on Linux file systems
+// that lack renameat2 RENAME_NOREPLACE: there a file is linked under new_path,
+// then unlinked from old_path, so a crash between the two leaves both names,
+// and a directory fails with Unsupported. Windows never copies across volumes.
 pub fn rename_exclusive(old_path: []const u8, new_path: []const u8) !io.IoErr {
   try check(native_rename_exclusive(old_path, new_path))
 }
@@ -513,8 +512,7 @@ pub fn rename_exclusive(old_path: []const u8, new_path: []const u8) !io.IoErr {
 // Sets the permission bits of an open file to mode, at most 0o7777 (more
 // fails with InvalidInput). Windows keeps only the owner write bit: without
 // it the file becomes read-only, with it writable; access control lists are
-// unchanged (create_private makes a file private there). Linux AArch64 and
-// RISC-V fail with Unsupported until the compiler maps fchmod.
+// unchanged (create_private makes a file private there).
 pub fn set_permissions(file: *File, mode: usize) !io.IoErr {
   try usable(file)
   if mode > 0o7777 { fail .InvalidInput }
@@ -533,8 +531,7 @@ pub fn preserve_permissions(file: *File, source_path: []const u8) !io.IoErr {
 }
 
 // Whether path (following links) is a regular file this process may run.
-// Linux and macOS ask the system (access with X_OK); Linux AArch64 and
-// RISC-V, until the compiler maps faccessat, accept any execute bit. Windows
+// Linux and macOS ask the system (faccessat/access with X_OK). Windows
 // accepts a file whose extension PATHEXT lists (.COM;.EXE;.BAT;.CMD when it
 // is unset), compared without case. Any failure is false.
 pub fn is_executable(path: []const u8) bool {

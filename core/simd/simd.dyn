@@ -987,13 +987,13 @@ pub fn shuffle_u8x16(table, idx: u8x16) u8x16 {
   out: u8x16
   for i in 0..16 {
     k := idx[i]
-    if (k & 0x80) != 0 { out[i] = 0 } else { out[i] = table[#cast(usize, k & 15)] }
+    if (k & 0x80) != 0 { out[i] = 0 } else { out[i] = table[k & 15] }
   }
   return out
 }
 
 pub fn swizzle_f32x4(a: f32x4, i0, i1, i2, i3: u8) f32x4 {
-  return [a[#cast(usize, i0 & 3)], a[#cast(usize, i1 & 3)], a[#cast(usize, i2 & 3)], a[#cast(usize, i3 & 3)]]
+  return [a[i0 & 3], a[i1 & 3], a[i2 & 3], a[i3 & 3]]
 }
 
 pub fn shuffle_f32x4(a, b: f32x4, i0, i1, i2, i3: u8) f32x4 {
@@ -1001,13 +1001,13 @@ pub fn shuffle_f32x4(a, b: f32x4, i0, i1, i2, i3: u8) f32x4 {
   out: f32x4
   for lane in 0..4 {
     k := idxs[lane] & 7
-    if k < 4 { out[lane] = a[#cast(usize, k)] } else { out[lane] = b[#cast(usize, k - 4)] }
+    if k < 4 { out[lane] = a[k] } else { out[lane] = b[k - 4] }
   }
   return out
 }
 
 pub fn swizzle_i32x4(a: i32x4, i0, i1, i2, i3: u8) i32x4 {
-  return [a[#cast(usize, i0 & 3)], a[#cast(usize, i1 & 3)], a[#cast(usize, i2 & 3)], a[#cast(usize, i3 & 3)]]
+  return [a[i0 & 3], a[i1 & 3], a[i2 & 3], a[i3 & 3]]
 }
 
 pub fn shuffle_i32x4(a, b: i32x4, i0, i1, i2, i3: u8) i32x4 {
@@ -1015,7 +1015,7 @@ pub fn shuffle_i32x4(a, b: i32x4, i0, i1, i2, i3: u8) i32x4 {
   out: i32x4
   for lane in 0..4 {
     k := idxs[lane] & 7
-    if k < 4 { out[lane] = a[#cast(usize, k)] } else { out[lane] = b[#cast(usize, k - 4)] }
+    if k < 4 { out[lane] = a[k] } else { out[lane] = b[k - 4] }
   }
   return out
 }
@@ -1067,5 +1067,265 @@ pub fn hmax_i32x4(v: i32x4) i32 {
     if v[i] > m { m = v[i] }
   }
   return m
+}
+
+pub fn hmin_f64x2(v: f64x2) f64 {
+  if v[0] < v[1] { return v[0] }
+  return v[1]
+}
+
+pub fn hmax_f64x2(v: f64x2) f64 {
+  if v[0] > v[1] { return v[0] }
+  return v[1]
+}
+
+pub fn hmin_f64x4(v: f64x4) f64 {
+  m := v[0]
+  for i in 1..4 {
+    if v[i] < m { m = v[i] }
+  }
+  return m
+}
+
+pub fn hmax_f64x4(v: f64x4) f64 {
+  m := v[0]
+  for i in 1..4 {
+    if v[i] > m { m = v[i] }
+  }
+  return m
+}
+
+// Wrapping horizontal 256-bit integer lane sums.
+pub fn sum_i32x8(v: i32x8) i32 {
+  lo := #wrapping(#wrapping(v[0] + v[1]) + #wrapping(v[2] + v[3]))
+  hi := #wrapping(#wrapping(v[4] + v[5]) + #wrapping(v[6] + v[7]))
+  return #wrapping(lo + hi)
+}
+
+pub fn sum_u32x8(v: u32x8) u32 {
+  lo := #wrapping(#wrapping(v[0] + v[1]) + #wrapping(v[2] + v[3]))
+  hi := #wrapping(#wrapping(v[4] + v[5]) + #wrapping(v[6] + v[7]))
+  return #wrapping(lo + hi)
+}
+
+// Saturating integer lane arithmetic (clamps on overflow/underflow).
+pub fn add_sat_u8x16(a, b: u8x16) u8x16 {
+  out: u8x16
+  for i in 0..16 {
+    s := #cast(u16, a[i]) + #cast(u16, b[i])
+    if s > 255 { out[i] = 255 } else { out[i] = #cast(u8, s) }
+  }
+  return out
+}
+
+pub fn sub_sat_u8x16(a, b: u8x16) u8x16 {
+  out: u8x16
+  for i in 0..16 {
+    if a[i] > b[i] { out[i] = a[i] - b[i] } else { out[i] = 0 }
+  }
+  return out
+}
+
+pub fn add_sat_i8x16(a, b: i8x16) i8x16 {
+  out: i8x16
+  for i in 0..16 {
+    s := #cast(i16, a[i]) + #cast(i16, b[i])
+    if s > 127 {
+      out[i] = 127
+    } else if s < -128 {
+      out[i] = -128
+    } else {
+      out[i] = #cast(i8, s)
+    }
+  }
+  return out
+}
+
+pub fn sub_sat_i8x16(a, b: i8x16) i8x16 {
+  out: i8x16
+  for i in 0..16 {
+    d := #cast(i16, a[i]) - #cast(i16, b[i])
+    if d > 127 {
+      out[i] = 127
+    } else if d < -128 {
+      out[i] = -128
+    } else {
+      out[i] = #cast(i8, d)
+    }
+  }
+  return out
+}
+
+pub fn add_sat_u16x8(a, b: u16x8) u16x8 {
+  out: u16x8
+  for i in 0..8 {
+    s := #cast(u32, a[i]) + #cast(u32, b[i])
+    if s > 65535 { out[i] = 65535 } else { out[i] = #cast(u16, s) }
+  }
+  return out
+}
+
+pub fn sub_sat_u16x8(a, b: u16x8) u16x8 {
+  out: u16x8
+  for i in 0..8 {
+    if a[i] > b[i] { out[i] = a[i] - b[i] } else { out[i] = 0 }
+  }
+  return out
+}
+
+pub fn add_sat_i16x8(a, b: i16x8) i16x8 {
+  out: i16x8
+  for i in 0..8 {
+    s := #cast(i32, a[i]) + #cast(i32, b[i])
+    if s > 32767 {
+      out[i] = 32767
+    } else if s < -32768 {
+      out[i] = -32768
+    } else {
+      out[i] = #cast(i16, s)
+    }
+  }
+  return out
+}
+
+pub fn sub_sat_i16x8(a, b: i16x8) i16x8 {
+  out: i16x8
+  for i in 0..8 {
+    d := #cast(i32, a[i]) - #cast(i32, b[i])
+    if d > 32767 {
+      out[i] = 32767
+    } else if d < -32768 {
+      out[i] = -32768
+    } else {
+      out[i] = #cast(i16, d)
+    }
+  }
+  return out
+}
+
+// Lane widening conversions (low / high half).
+pub fn widen_u8x16_to_u16x8_lo(v: u8x16) u16x8 {
+  out: u16x8
+  for i in 0..8 { out[i] = v[i] }
+  return out
+}
+
+pub fn widen_u8x16_to_u16x8_hi(v: u8x16) u16x8 {
+  out: u16x8
+  for i in 0..8 { out[i] = v[i + 8] }
+  return out
+}
+
+pub fn widen_i8x16_to_i16x8_lo(v: i8x16) i16x8 {
+  out: i16x8
+  for i in 0..8 { out[i] = v[i] }
+  return out
+}
+
+pub fn widen_i8x16_to_i16x8_hi(v: i8x16) i16x8 {
+  out: i16x8
+  for i in 0..8 { out[i] = v[i + 8] }
+  return out
+}
+
+pub fn widen_u16x8_to_u32x4_lo(v: u16x8) u32x4 {
+  out: u32x4
+  for i in 0..4 { out[i] = v[i] }
+  return out
+}
+
+pub fn widen_u16x8_to_u32x4_hi(v: u16x8) u32x4 {
+  out: u32x4
+  for i in 0..4 { out[i] = v[i + 4] }
+  return out
+}
+
+pub fn widen_i16x8_to_i32x4_lo(v: i16x8) i32x4 {
+  out: i32x4
+  for i in 0..4 { out[i] = v[i] }
+  return out
+}
+
+pub fn widen_i16x8_to_i32x4_hi(v: i16x8) i32x4 {
+  out: i32x4
+  for i in 0..4 { out[i] = v[i + 4] }
+  return out
+}
+
+// Saturating narrowing conversions (pack lo and hi halves into one vector).
+pub fn narrow_sat_u16x8_to_u8x16(lo, hi: u16x8) u8x16 {
+  out: u8x16
+  for i in 0..8 {
+    if lo[i] > 255 { out[i] = 255 } else { out[i] = #cast(u8, lo[i]) }
+    if hi[i] > 255 { out[i + 8] = 255 } else { out[i + 8] = #cast(u8, hi[i]) }
+  }
+  return out
+}
+
+pub fn narrow_sat_i16x8_to_i8x16(lo, hi: i16x8) i8x16 {
+  out: i8x16
+  for i in 0..8 {
+    if lo[i] > 127 {
+      out[i] = 127
+    } else if lo[i] < -128 {
+      out[i] = -128
+    } else {
+      out[i] = #cast(i8, lo[i])
+    }
+    if hi[i] > 127 {
+      out[i + 8] = 127
+    } else if hi[i] < -128 {
+      out[i + 8] = -128
+    } else {
+      out[i + 8] = #cast(i8, hi[i])
+    }
+  }
+  return out
+}
+
+pub fn narrow_sat_i32x4_to_i16x8(lo, hi: i32x4) i16x8 {
+  out: i16x8
+  for i in 0..4 {
+    if lo[i] > 32767 {
+      out[i] = 32767
+    } else if lo[i] < -32768 {
+      out[i] = -32768
+    } else {
+      out[i] = #cast(i16, lo[i])
+    }
+    if hi[i] > 32767 {
+      out[i + 4] = 32767
+    } else if hi[i] < -32768 {
+      out[i + 4] = -32768
+    } else {
+      out[i + 4] = #cast(i16, hi[i])
+    }
+  }
+  return out
+}
+
+// Per-lane integer <-> float conversions.
+pub fn i32x4_to_f32x4(v: i32x4) f32x4 {
+  out: f32x4
+  for i in 0..4 { out[i] = #cast(f32, v[i]) }
+  return out
+}
+
+pub fn f32x4_to_i32x4(v: f32x4) i32x4 {
+  out: i32x4
+  for i in 0..4 { out[i] = #cast(i32, v[i]) }
+  return out
+}
+
+pub fn i32x8_to_f32x8(v: i32x8) f32x8 {
+  out: f32x8
+  for i in 0..8 { out[i] = #cast(f32, v[i]) }
+  return out
+}
+
+pub fn f32x8_to_i32x8(v: f32x8) i32x8 {
+  out: i32x8
+  for i in 0..8 { out[i] = #cast(i32, v[i]) }
+  return out
 }
 

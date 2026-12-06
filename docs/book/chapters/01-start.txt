@@ -33,6 +33,7 @@ Run it with `dyn run hello`, or run a standalone file directly as a script with 
 
 | Command | What it does |
 | --- | --- |
+| `dyn init [DIR]` | Scaffold a starter project (`dyn.dcf`, `main.dyn`, `main_test.dyn`, `.gitignore`); `--lib` for a library |
 | `dyn run DIR` | Build and run a module; arguments after `--` go to the program |
 | `dyn build DIR --output NAME` | Produce a native binary (add `--release` to optimize) |
 | `dyn check DIR` / `dyn vet DIR` | Type-check or lint without writing an output binary |
