@@ -337,6 +337,18 @@ static bool numeric(Sema *sema, DynType t) {
   return integer(sema, t) || t == DYN_TYPE_F16 || t == DYN_TYPE_F32 || t == DYN_TYPE_F64;
 }
 
+/* Full source span for expressions whose own span only covers a trailing
+   token (such as DYN_EXPR_FIELD, which stores only the field name). */
+static DynSpan expr_full_span(const DynAstProgram *a, DynExprId id, unsigned depth) {
+  if (id == DYN_NO_EXPR || id >= a->expression_count) return (DynSpan){0, 0};
+  const DynAstExpr *e = &a->expressions[id];
+  DynSpan sp = e->span;
+  if (depth < 32 && e->kind == DYN_EXPR_FIELD && e->left != DYN_NO_EXPR) {
+    DynSpan left = expr_full_span(a, e->left, depth + 1);
+    if (left.start_byte < sp.start_byte) sp.start_byte = left.start_byte;
+  }
+  return sp;
+}
 /* A value of one number type where another goes: the message shows the
    #cast that converts it, and suggests it when value is not a literal (a
    literal that does not fit wants a different literal or type instead).
@@ -350,7 +362,7 @@ static void error_value_types(Sema *sema, DynAstProgram *a, DynSpan span, DynExp
   char want[384], got[384];
   display_type_name(a, expected, s, want, sizeof(want));
   display_type_name(a, found, s, got, sizeof(got));
-  DynSpan written = a->expressions[value].span;
+  DynSpan written = expr_full_span(a, value, 0);
   int length = (int)(written.end_byte - written.start_byte);
   bool shown = length > 0 && length <= 48 && !memchr(s->text + written.start_byte, '\n', (size_t)length);
   DynExprKind kind = a->expressions[value].kind;
@@ -1188,10 +1200,55 @@ static bool vet_cast_builtin(const DynSource *s, DynSpan span) {
     if (strlen(names[i]) == end - at && !memcmp(s->text + at, names[i], end - at)) return true;
   return false;
 }
+/* Extract the exact value-argument span from `#cast(T, expr)` so quick-fixes
+   preserve receivers, calls, slices, and parentheses even when the AST node's
+   own span points only at a trailing member or operator token. */
+static DynSpan vet_cast_inner_span(const DynSource *s, DynSpan cast_span, DynSpan fallback) {
+  if (cast_span.end_byte > s->length || cast_span.end_byte < cast_span.start_byte + 8)
+    return fallback;
+  size_t at = cast_span.start_byte;
+  if (memcmp(s->text + at, "#cast", 5) != 0) return fallback;
+  at += 5;
+  while (at < cast_span.end_byte && isspace((unsigned char)s->text[at])) ++at;
+  if (at >= cast_span.end_byte || s->text[at] != '(') return fallback;
+  ++at;
+  int depth = 0;
+  while (at < cast_span.end_byte) {
+    char c = s->text[at];
+    if (c == ',' && depth == 0) break;
+    if (c == '(' || c == '[' || c == '{' || c == '<') ++depth;
+    else if ((c == ')' || c == ']' || c == '}' || c == '>') && depth > 0) --depth;
+    ++at;
+  }
+  if (at >= cast_span.end_byte || s->text[at] != ',') return fallback;
+  ++at;
+  while (at < cast_span.end_byte && isspace((unsigned char)s->text[at])) ++at;
+  size_t end = cast_span.end_byte;
+  if (end > at && s->text[end - 1] == ')') --end;
+  while (end > at && isspace((unsigned char)s->text[end - 1])) --end;
+  if (end <= at) return fallback;
+  return (DynSpan){at, end};
+}
+/* Whether a source slice is already enclosed in one balanced pair of parens. */
+static bool vet_span_parenthesized(const DynSource *s, DynSpan sp) {
+  if (sp.end_byte <= sp.start_byte + 1 || sp.end_byte > s->length) return false;
+  if (s->text[sp.start_byte] != '(' || s->text[sp.end_byte - 1] != ')') return false;
+  int depth = 0;
+  for (size_t i = sp.start_byte; i < sp.end_byte; ++i) {
+    char c = s->text[i];
+    if (c == '(') ++depth;
+    else if (c == ')') {
+      --depth;
+      if (depth == 0 && i + 1 < sp.end_byte) return false;
+    }
+  }
+  return depth == 0;
+}
 /* A builtin-type cast in a typed slot. Redundant ones are reported, or
    collected for the other targets to confirm; a target that needs the cast
    marks it so it is not reported. */
 static void vet_cast_report(const DynSource *s, DynSpan span, DynSpan inner, bool redundant) {
+  if (inner.end_byte > inner.start_byte) inner = vet_cast_inner_span(s, span, inner);
   DynVetCasts *casts = s->context.vet_casts;
   if (!casts) {
     if (redundant) {
@@ -1575,7 +1632,7 @@ static DynExprId index_operand(Sema *sema, DynAstProgram *a, DynExprId operand, 
   if (base != DYN_TYPE_USIZE && base != DYN_TYPE_ISIZE && bits(sema, base) > 32) {
     char type[128], replacement[512];
     display_type_name(a, t, s, type, sizeof(type));
-    DynSpan written = a->expressions[operand].span;
+    DynSpan written = expr_full_span(a, operand, 0);
     int length = (int)(written.end_byte - written.start_byte);
     if (length > 0 && length < 400) {
       snprintf(replacement, sizeof(replacement), "#cast(usize, %.*s)", length, s->text + written.start_byte);
@@ -2860,7 +2917,12 @@ static void vet_operand_cast(Sema *sema, DynAstProgram *a, const DynSource *s, D
       (a->expressions[other].kind != DYN_EXPR_CAST && a->expressions[other].type == e->type &&
        lossless(sema, from, e->type) && vet_fixed_type(sema, a, other, s, 0)) ||
       (target_typed && widens_to_target(sema, from, e->type) && vet_fixed_type(sema, a, other, s, 0));
-  vet_cast_report(s, e->span, a->expressions[e->left].span, redundant);
+  DynSpan inner = a->expressions[e->left].span;
+  if (a->expressions[e->left].kind == DYN_EXPR_BINARY) {
+    DynSpan full = vet_cast_inner_span(s, e->span, inner);
+    if (!vet_span_parenthesized(s, full)) inner = (DynSpan){0, 0};
+  }
+  vet_cast_report(s, e->span, inner, redundant);
 }
 static DynExprId copy_untyped(DynAstProgram *a, DynExprId id) {
   if (id == DYN_NO_EXPR) return id;
@@ -7873,6 +7935,7 @@ static bool vet_takes_back_block(VetRewind *v, const DynAstFn *f, uint32_t start
   if (depth > 256) return false;
   for (uint32_t i = 0; i < count; ++i) {
     const DynAstStmt *st = &a->statements[a->children[start + i]];
+    if (st->kind == DYN_STMT_ERRDEFER) continue;
     uint32_t local;
     if (st->kind == DYN_STMT_ASSIGN && vet_generation_field(a, v->s, st->target, &local)) {
       int p = vet_param_index(a, f, local);

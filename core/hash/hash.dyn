@@ -90,33 +90,15 @@ pub fn adler32_update(previous: u32, source: []const u8) u32 {
 
 // wyhash final version 4.3 with the default secret: fast, well distributed
 // 64-bit hashing for tables. Not for cryptography or untrusted keys where
-// collisions matter; use the seeded SipHash in heap/container/hash for those.
+// collisions matter; use siphash13 in this module for those.
 const wy_secret0: u64 = 0x2d358dccaa6c78a5
 const wy_secret1: u64 = 0x8bb84b93962eacc9
 const wy_secret2: u64 = 0x4b33a62ed433d4a3
 const wy_secret3: u64 = 0x4d5a2da51de1aa47
 
-struct Wide { low: u64, high: u64 }
-
-// The full 128-bit product, built from 32-bit halves on every target.
-fn multiply_wide(a: u64, b: u64) Wide {
-  a_low := a & 0xffffffff
-  a_high := a >> 32
-  b_low := b & 0xffffffff
-  b_high := b >> 32
-  low_low := a_low * b_low
-  low_high := a_low * b_high
-  high_low := a_high * b_low
-  high_high := a_high * b_high
-  middle := (low_low >> 32) + (low_high & 0xffffffff) + (high_low & 0xffffffff)
-  low := (low_low & 0xffffffff) | #wrapping(middle << 32)
-  high := high_high + (low_high >> 32) + (high_low >> 32) + (middle >> 32)
-  return Wide{ low: low, high: high }
-}
-
 fn wy_mix(a: u64, b: u64) u64 {
-  product := multiply_wide(a, b)
-  return product.low ^ product.high
+  product := #cast(u128, a) * #cast(u128, b)
+  return #cast(u64, product) ^ #cast(u64, product >> 64)
 }
 
 fn wy_read8(source: []const u8, at: usize) u64 {
@@ -166,8 +148,8 @@ pub fn wyhash(seed: u64, source: []const u8) u64 {
   }
   a ^= wy_secret1
   b ^= value
-  product := multiply_wide(a, b)
-  return wy_mix(product.low ^ wy_secret0 ^ length, product.high ^ wy_secret1)
+  product := #cast(u128, a) * #cast(u128, b)
+  return wy_mix(#cast(u64, product) ^ wy_secret0 ^ length, #cast(u64, product >> 64) ^ wy_secret1)
 }
 
 fn sip_rotate(value: u64, bits: u64) u64 {
@@ -205,10 +187,7 @@ pub fn siphash13(seed: u64, source: []const u8) u64 {
   full := length - length % 8
   i: usize = 0
   for i < full {
-    word: u64 = 0
-    for b in 0..8 {
-      word |= #cast(u64, source[i + b]) << #cast(u64, 8 * b)
-    }
+    word := binary.load_u64_le(source[i..i + 8])
     s.v3 ^= word
     sip_round(&s)
     s.v0 ^= word

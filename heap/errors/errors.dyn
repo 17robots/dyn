@@ -1,0 +1,88 @@
+// Contextual application errors for T!errors.Err.
+// Preserves underlying io.IoErr and parse.ParseErr causes across nested wraps
+// while formatting human-readable messages into a caller-supplied arena.
+
+use io "core/io"
+use parse "core/parse"
+use mem "heap/mem"
+use strings "heap/strings"
+
+pub struct WrappedIo {
+  message: []const u8,
+  cause: io.IoErr,
+}
+
+pub struct WrappedParse {
+  message: []const u8,
+  cause: parse.ParseErr,
+}
+
+pub enum Err {
+  Message([]const u8),
+  Io(WrappedIo),
+  Parse(WrappedParse),
+}
+
+// Wraps an existing message with no allocation.
+pub fn text(message: []const u8) Err {
+  return .Message(message)
+}
+
+// Builds a formatted error message in arena.
+pub fn format(arena: *mem.Arena, template: []const u8, arguments: ...any) Err {
+  return .Message(strings.format_arguments(arena, template, arguments))
+}
+
+// Returns the human-readable message carried by err.
+pub fn message(err: Err) []const u8 {
+  case err {
+    .Message(m) => { return m }
+    .Io(w) => { return w.message }
+    .Parse(w) => { return w.message }
+  }
+}
+
+// Returns the underlying io.IoErr when err wraps one, or fails if it does not.
+pub fn io_cause(err: Err) io.IoErr! {
+  case err {
+    .Io(w) => { return w.cause }
+    _ => { fail }
+  }
+}
+
+// Returns the underlying parse.ParseErr when err wraps one, or fails if it does not.
+pub fn parse_cause(err: Err) parse.ParseErr! {
+  case err {
+    .Parse(w) => { return w.cause }
+    _ => { fail }
+  }
+}
+
+// Wraps any error value (io.IoErr, parse.ParseErr, errors.Err, or a custom
+// error enum) with a formatted context prefix in arena: "<context>: <cause>".
+// Preserves the underlying io.IoErr or parse.ParseErr across nested wraps.
+pub fn wrap(arena: *mem.Arena, cause: any, template: []const u8, arguments: ...any) Err {
+  prefix := strings.format_arguments(arena, template, arguments)
+  case cause {
+    io.IoErr(e) => {
+      full := strings.format(arena, "{}: {}", prefix, e)
+      return .Io(WrappedIo{ message: full, cause: e })
+    }
+    parse.ParseErr(e) => {
+      full := strings.format(arena, "{}: {}", prefix, e)
+      return .Parse(WrappedParse{ message: full, cause: e })
+    }
+    Err(e) => {
+      full := strings.format(arena, "{}: {}", prefix, message(e))
+      case e {
+        .Message(_) => { return .Message(full) }
+        .Io(w) => { return .Io(WrappedIo{ message: full, cause: w.cause }) }
+        .Parse(w) => { return .Parse(WrappedParse{ message: full, cause: w.cause }) }
+      }
+    }
+    _ => {
+      full := strings.format(arena, "{}: {}", prefix, cause)
+      return .Message(full)
+    }
+  }
+}

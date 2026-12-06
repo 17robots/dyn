@@ -333,10 +333,6 @@ fn pdqsort<T>(input: []T, bad_limit: usize, is_leftmost: bool, pred_value: T) {
     right_len := length - 1 - pivot_pos
     highly_unbalanced := left_len < length / 8 || right_len < length / 8
     if highly_unbalanced {
-      if bad_allowed == 0 {
-        heap(values)
-        return
-      }
       bad_allowed -= 1
       if left_len > 24 {
         t := values[0]

@@ -174,8 +174,11 @@ fn fiber_panicked(message: *const u8, length: u64) {
   count := #cast(usize, length)
   if count > f.message.len { count = f.message.len }
   if message == nil { count = 0 }
-  for i in 0..count {
-    f.message[i] = #slice(message, count)[i]
+  if count > 0 {
+    src := #slice(message, count)
+    for i in 0..count {
+      f.message[i] = src[i]
+    }
   }
   f.message_length = count
   f.state = .Panicked

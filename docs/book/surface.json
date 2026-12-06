@@ -1,5 +1,5 @@
 {
-  "release": "0.1.0-preview.67",
+  "release": "0.1.0-preview.68",
   "keywords": [
     "align",
     "break",
@@ -288,6 +288,7 @@
     "heap/encoding/protobuf",
     "heap/encoding/toml",
     "heap/encoding/xml",
+    "heap/errors",
     "heap/flags",
     "heap/font",
     "heap/image/bmp",

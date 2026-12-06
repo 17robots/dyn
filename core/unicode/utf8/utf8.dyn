@@ -96,11 +96,7 @@ pub fn codepoint_count(text: []const u8) usize {
       continue
     }
     decoded := decode(text, offset)
-    if decoded.valid {
-      offset += decoded.width
-    } else {
-      offset += 1
-    }
+    offset += decoded.width
     total += 1
   }
   return total

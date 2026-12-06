@@ -48,8 +48,9 @@ const BufferCapacity: usize = 4096
 distinct type UserId = u32
 ```
 
-Fixed-array lengths accept integer constants and simple nonnegative constant
-arithmetic: `[BufferCapacity]u8` or, after importing `heap/mem`, `[4 * mem.KiB]u8`.
+Fixed-array lengths accept integer constants, simple nonnegative constant
+arithmetic (`[BufferCapacity]u8`, `[4 * mem.KiB]u8`), or `[_]T` on a variable
+or constant initialized with an array literal (`routes: [_]Route = [...]`).
 They do not accept runtime lengths. See the tested
 [memory patterns](memory-patterns.md) for complete examples.
 
@@ -217,6 +218,19 @@ copy(arena, path, copy_path) catch err {
 ```
 
 React to one kind with `case`: `.NotFound => { ... }`, `_ => { fail err }`.
+When an application layer needs human-readable messages with context (paths,
+names, nested operations) without inventing ad-hoc `{ ok: bool, error: str }`
+structs, return `T!errors.Err` from `heap/errors`:
+
+```dyn
+raw := fs.read_all(arena, path, mem.MiB) catch err {
+  fail errors.wrap(arena, err, "reading config {}", path)
+}
+```
+
+`errors.message(err)` yields the formatted message, and `errors.io_cause(err)` /
+`errors.parse_cause(err)` preserve the underlying cause across nested wraps.
+
 To report a failure and go on with a value, end the block with `break value`;
 use `catch fallback` when there is nothing to report:
 

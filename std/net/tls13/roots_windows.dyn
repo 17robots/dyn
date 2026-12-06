@@ -1,0 +1,52 @@
+#target(kernel: windows)
+
+use io "core/io"
+use slice "core/slice"
+use array "heap/container/array"
+use mem "heap/mem"
+use dynlib "std/dynlib"
+
+// Prefix of Win32 CERT_CONTEXT (wincrypt.h) on 64-bit Windows.
+struct WinCertContext {
+  encoding: u32,
+  encoded: *const u8,
+  size: u32,
+}
+
+type CertOpenSystemStoreFn = fn(rawptr, *const u8) rawptr
+type CertEnumCertificatesFn = fn(rawptr, *const WinCertContext) *const WinCertContext
+type CertCloseStoreFn = fn(rawptr, u32) i32
+
+// Loads trusted root CA DER certificates from the Windows ROOT certificate
+// store via crypt32.dll without requiring static crypt32 link flags.
+fn load_platform_roots(arena: *mem.Arena) []const []const u8!io.IoErr {
+  lib := try dynlib.open("crypt32.dll", 0)
+  defer dynlib.close(&lib)
+  open_sym := try dynlib.symbol(lib, "CertOpenSystemStoreA")
+  enum_sym := try dynlib.symbol(lib, "CertEnumCertificatesInStore")
+  close_sym := try dynlib.symbol(lib, "CertCloseStore")
+  open_fn := #cast(CertOpenSystemStoreFn, open_sym)
+  enum_fn := #cast(CertEnumCertificatesFn, enum_sym)
+  close_fn := #cast(CertCloseStoreFn, close_sym)
+
+  store_name: [5]u8 = ['R', 'O', 'O', 'T', 0]
+  store := open_fn(nil, &store_name[0])
+  if store == nil { fail .NotFound }
+  defer { _ = close_fn(store, 0) }
+
+  list: array.Array<[]const u8>
+  array.init(&list, arena, 32)
+  cur: *const WinCertContext = nil
+  for {
+    cur = enum_fn(store, cur)
+    if cur == nil { break }
+    // X509_ASN_ENCODING == 1.
+    if (cur.encoding & 1) == 0 || cur.encoded == nil || cur.size == 0 { continue }
+    n := #cast(usize, cur.size)
+    dst := mem.push_bytes(arena, n)
+    _ = slice.copy(dst, #slice(cur.encoded, n))
+    array.push(&list, dst)
+  }
+  if list.items.len == 0 { fail .NotFound }
+  return list.items
+}

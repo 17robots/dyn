@@ -3,7 +3,6 @@
 // keeps sessions where it likes (a SQLite table, say): start makes a new
 // one to store, cached answers from memory, remember adds what the store
 // returned, and forget invalidates every worker's cache after a logout.
-use bytes "core/bytes"
 use versions "std/sync/cache"
 use crypto "core/crypto/core"
 use io "core/io"
@@ -12,6 +11,8 @@ use hex "heap/encoding/hex"
 use mem "heap/mem"
 use http "std/net/http"
 use "core/slice"
+
+const NanosecondsPerSecond: i64 = 1_000_000_000
 
 // The cookie's name, and the lengths of a token and a CSRF secret (hex).
 pub const CookieName: []const u8 = "sid"
@@ -58,7 +59,7 @@ pub fn cached(cache: *Cache, shared: *Shared, token: []const u8, now: i64) Sessi
   // No session token, or not cached.
   if token.len != TokenLength { fail .NotFound }
   slot := slot_of(cache, token)
-  if slot.expires <= now || !bytes.equal(slot.token[..], token) { fail .NotFound }
+  if slot.expires <= now || !crypto.equal_constant_time(slot.token[..], token) { fail .NotFound }
   return Session{ user: slot.user, csrf: slot.csrf[..], data: slot.data[..slot.data_length] }
 }
 
@@ -81,7 +82,7 @@ pub fn remember(cache: *Cache, token: []const u8, user: i64, csrf: []const u8, d
 // in ResponseOptions.cookies or to http.redirect. Fails with System when the
 // system has no randomness.
 pub fn start(arena: *mem.Arena, duration: i64) New!io.IoErr {
-  seconds := duration / 1000000000
+  seconds := duration / NanosecondsPerSecond
   // Hex takes two characters a byte.
   raw: [TokenLength / 2]u8
   random.fill(raw[..]) catch { fail .System(0) }
@@ -105,7 +106,14 @@ pub fn csrf_ok(session: *const Session, presented: []const u8) bool {
   return session.csrf.len == CsrfLength && crypto.equal_constant_time(presented, session.csrf)
 }
 
-// The token's last bytes are random hex: they pick its slot.
+fn hex_nibble(c: u8) usize {
+  if c >= '0' && c <= '9' { return #cast(usize, c - '0') }
+  if c >= 'a' && c <= 'f' { return #cast(usize, c - 'a') + 10 }
+  if c >= 'A' && c <= 'F' { return #cast(usize, c - 'A') + 10 }
+  return #cast(usize, c) & 15
+}
+
+// The token's last bytes are random hex: decode their nibbles to pick its slot uniformly.
 fn slot_of(cache: *Cache, token: []const u8) *Slot {
-  return &cache.slots[(#cast(usize, token[TokenLength - 2]) * 16 + #cast(usize, token[TokenLength - 1])) % Slots]
+  return &cache.slots[(hex_nibble(token[TokenLength - 2]) * 16 + hex_nibble(token[TokenLength - 1])) % Slots]
 }

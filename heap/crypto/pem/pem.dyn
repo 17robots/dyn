@@ -1,25 +1,12 @@
+use bytes "core/bytes"
 use parse "core/parse"
+use slice "core/slice"
 use mem "heap/mem"
 use base64 "heap/encoding/base64"
 
 // A decoded block: data is arena-owned, label borrows the source, consumed
 // counts the source bytes through the END line.
 pub struct Block { data: []u8, label: []const u8, consumed: usize }
-fn equal_at(source: []const u8, at: usize, expected: []const u8) bool {
-  if at > source.len || expected.len > source.len - at { return false }
-  for i in 0..expected.len {
-    if source[at + i] != expected[i] { return false }
-  }
-  return true
-}
-fn append(destination: []u8, at: *usize, source: []const u8) bool {
-  if source.len > destination.len - at.* { return false }
-  for byte in source {
-    destination[at.*] = byte
-    at.* += 1
-  }
-  return true
-}
 
 // Restores the entry arena mark and returns the failure at offset.
 fn malformed(arena: *mem.Arena, mark: usize, offset: usize) parse.ParseErr {
@@ -29,61 +16,74 @@ fn malformed(arena: *mem.Arena, mark: usize, offset: usize) parse.ParseErr {
 // Decodes the first PEM block. Malformed text fails with Invalid at the
 // offending line and restores the entry arena mark.
 pub fn decode(arena: *mem.Arena, source: []const u8) Block!parse.ParseErr {
-  mark := mem.arena_mark(arena)
-  base64_storage := mem.push_bytes(arena, source.len)
   begin: []const u8 = "-----BEGIN "
   end_prefix: []const u8 = "-----END "
-  start: usize = 0
-  for start + begin.len <= source.len && !equal_at(source, start, begin) {
-    start += 1
-  }
-  if start + begin.len > source.len { fail malformed(arena, mark, source.len) }
+  start := bytes.find(source, begin) catch { fail .Invalid(source.len) }
   label_start := start + begin.len
-  label_end := label_start
-  for label_end + 5 <= source.len && !equal_at(source, label_end, "-----") {
-    label_end += 1
-  }
-  if label_end == label_start || label_end + 5 > source.len {
-    fail malformed(arena, mark, label_end)
-  }
+  rel_dashes := bytes.find(source[label_start..], "-----") catch { fail .Invalid(source.len) }
+  label_end := label_start + rel_dashes
+  if label_end == label_start { fail .Invalid(label_end) }
   label := source[label_start..label_end]
   at := label_end + 5
   if at < source.len && source[at] == '\r' {
     at += 1
   }
-  if at >= source.len || source[at] != '\n' { fail malformed(arena, mark, at) }
+  if at >= source.len || source[at] != '\n' { fail .Invalid(at) }
   at += 1
   body_start := at
+
+  // First pass: locate the matching END line and measure stripped base64 length
+  // without allocating from arena.
   encoded_length: usize = 0
   found_end := false
+  body_end := at
   for at < source.len {
     line_start := at
     for at < source.len && source[at] != '\r' && source[at] != '\n' {
       at += 1
     }
     line := source[line_start..at]
-    if line.len >= end_prefix.len && equal_at(line, 0, end_prefix) {
-      if line.len != end_prefix.len + label.len + 5 || !equal_at(line, end_prefix.len, label) || !equal_at(line, end_prefix.len + label.len, "-----") {
-        fail malformed(arena, mark, line_start)
+    if line.len >= end_prefix.len && bytes.starts_with(line, end_prefix) {
+      if line.len != end_prefix.len + label.len + 5 ||
+        !bytes.equal(line[end_prefix.len..end_prefix.len + label.len], label) ||
+        !bytes.equal(line[end_prefix.len + label.len..], "-----") {
+        fail .Invalid(line_start)
       }
+      body_end = line_start
       found_end = true
-      if at < source.len && source[at] == '\r' {
-        at += 1
-      }
-      if at < source.len && source[at] == '\n' {
-        at += 1
-      }
+      if at < source.len && source[at] == '\r' { at += 1 }
+      if at < source.len && source[at] == '\n' { at += 1 }
       break
     }
-    if !append(base64_storage, &encoded_length, line) { fail malformed(arena, mark, line_start) }
-    if at < source.len && source[at] == '\r' {
-      at += 1
-    }
-    if at < source.len && source[at] == '\n' {
-      at += 1
-    }
+    encoded_length += line.len
+    if at < source.len && source[at] == '\r' { at += 1 }
+    if at < source.len && source[at] == '\n' { at += 1 }
   }
-  if !found_end { fail malformed(arena, mark, at) }
-  decoded := base64.decode(arena, base64_storage[..encoded_length]) catch { fail malformed(arena, mark, body_start) }
+  if !found_end { fail .Invalid(at) }
+
+  // Allocate final output first, stage stripped base64 right after it, decode
+  // directly into output, then rewind the staging buffer so zero scratch leaks.
+  mark := mem.arena_mark(arena)
+  max_out := (encoded_length / 4) * 3 + 3
+  out := mem.push_bytes(arena, max_out)
+  after_out := mem.arena_mark(arena)
+  staged := mem.push_bytes(arena, encoded_length)
+  pos: usize = 0
+  scan := body_start
+  for scan < body_end {
+    line_start := scan
+    for scan < body_end && source[scan] != '\r' && source[scan] != '\n' {
+      scan += 1
+    }
+    line := source[line_start..scan]
+    if line.len > 0 {
+      _ = slice.copy(staged[pos..pos + line.len], line)
+      pos += line.len
+    }
+    if scan < body_end && source[scan] == '\r' { scan += 1 }
+    if scan < body_end && source[scan] == '\n' { scan += 1 }
+  }
+  decoded := base64.decode_to(out, staged[..pos]) catch { fail malformed(arena, mark, body_start) }
+  mem.arena_rewind(arena, after_out - max_out + decoded.len)
   return Block{ data: decoded, label: label, consumed: at }
 }

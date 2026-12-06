@@ -159,6 +159,56 @@ dyn_tls_set_tp:
     msr tpidr_el0, x0
     ret
 
+.section .text.dyn_weak_pthread_create,"ax",%progbits
+.global dyn_weak_pthread_create
+.hidden dyn_weak_pthread_create
+.type dyn_weak_pthread_create,%function
+dyn_weak_pthread_create:
+    adrp x0, :got:pthread_create
+    ldr x0, [x0, :got_lo12:pthread_create]
+    ret
+.weak pthread_create
+
+.section .text.dyn_weak_pthread_join,"ax",%progbits
+.global dyn_weak_pthread_join
+.hidden dyn_weak_pthread_join
+.type dyn_weak_pthread_join,%function
+dyn_weak_pthread_join:
+    adrp x0, :got:pthread_join
+    ldr x0, [x0, :got_lo12:pthread_join]
+    ret
+.weak pthread_join
+
+.section .text.dyn_weak_pthread_attr_init,"ax",%progbits
+.global dyn_weak_pthread_attr_init
+.hidden dyn_weak_pthread_attr_init
+.type dyn_weak_pthread_attr_init,%function
+dyn_weak_pthread_attr_init:
+    adrp x0, :got:pthread_attr_init
+    ldr x0, [x0, :got_lo12:pthread_attr_init]
+    ret
+.weak pthread_attr_init
+
+.section .text.dyn_weak_pthread_attr_setstacksize,"ax",%progbits
+.global dyn_weak_pthread_attr_setstacksize
+.hidden dyn_weak_pthread_attr_setstacksize
+.type dyn_weak_pthread_attr_setstacksize,%function
+dyn_weak_pthread_attr_setstacksize:
+    adrp x0, :got:pthread_attr_setstacksize
+    ldr x0, [x0, :got_lo12:pthread_attr_setstacksize]
+    ret
+.weak pthread_attr_setstacksize
+
+.section .text.dyn_weak_pthread_attr_destroy,"ax",%progbits
+.global dyn_weak_pthread_attr_destroy
+.hidden dyn_weak_pthread_attr_destroy
+.type dyn_weak_pthread_attr_destroy,%function
+dyn_weak_pthread_attr_destroy:
+    adrp x0, :got:pthread_attr_destroy
+    ldr x0, [x0, :got_lo12:pthread_attr_destroy]
+    ret
+.weak pthread_attr_destroy
+
 # libc's atexit/pthread_atfork wrappers require the CRT DSO identity.
 # An external C driver may provide a strong crtbegin definition instead.
 .section .data.__dso_handle,"aw",@progbits

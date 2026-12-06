@@ -408,17 +408,6 @@ fn read<T>(value: *const Value) T!io.IoErr {
   return result
 }
 
-// Copies text into storage at used, as much as fits; the new used.
-fn put_text(storage: []u8, used: usize, text: []const u8) usize {
-  at := used
-  for byte in text {
-    if at == storage.len { return at }
-    storage[at] = byte
-    at += 1
-  }
-  return at
-}
-
 // Stores value into target; the problem when it is not that kind, else "".
 fn read_into(value: *const Value, target: any) []const u8 {
   case target {

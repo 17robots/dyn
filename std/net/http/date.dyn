@@ -70,6 +70,7 @@ pub fn parse_date(text: []const u8) i64!parse.ParseErr {
   for i in 0..12 {
     if bytes.equal(text[8..11], MonthNames[i * 3..i * 3 + 3]) {
       month = i
+      break
     }
   }
   day := two_digits(text, 5)

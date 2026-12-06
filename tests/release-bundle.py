@@ -41,11 +41,15 @@ with tempfile.TemporaryDirectory(prefix='dyn-release-bundle-') as directory:
     module.prepare(version,evidence,native,output,hosts)
     config = tomllib.loads((output/'mise.toml').read_text())['tools']['github:17robots/dyn']
     assert config['version']==version and config['platforms']['linux-x64']['checksum']=='sha256:'+module.sha(archive)
-    assert len(list((output/'public').iterdir())) == 4
+    assert len(list((output/'public').iterdir())) == 5
+    assert (output/'public'/'SHA256SUMS').is_file()
     assert set(config['platforms']) == {'linux-x64','macos-arm64','windows-x64'}
     for line in (output/'SHA256SUMS').read_text().splitlines():
         digest,name=line.split('  ')
         assert module.sha(output/name)==digest
+    for line in (output/'public'/'SHA256SUMS').read_text().splitlines():
+        digest,name=line.split('  ')
+        assert module.sha(output/'public'/name)==digest
     # A version-specific guide is linked, attached, and covered by checksums.
     saved_root = module.ROOT
     module.ROOT = work/'source'

@@ -37,7 +37,9 @@ fn channel_check<T>(c: *const Channel<T>) {
 
 // Caller holds the lock and has checked that there is room.
 fn channel_put<T>(c: *Channel<T>, value: T) {
-  c.items[(c.head + c.count) % c.items.len] = value
+  idx := c.head + c.count
+  if idx >= c.items.len { idx -= c.items.len }
+  c.items[idx] = value
   c.count += 1
   condition_signal(&c.readable)
 }
@@ -46,7 +48,9 @@ fn channel_put<T>(c: *Channel<T>, value: T) {
 fn channel_take<T>(c: *Channel<T>) T {
   value := c.items[c.head]
   #init(&c.items[c.head])
-  c.head = (c.head + 1) % c.items.len
+  next := c.head + 1
+  if next == c.items.len { next = 0 }
+  c.head = next
   c.count -= 1
   condition_signal(&c.writable)
   return value

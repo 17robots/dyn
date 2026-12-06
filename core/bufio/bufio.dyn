@@ -1,3 +1,4 @@
+use "core/bytes"
 use "core/io"
 // Buffered streams. Calls fail with io.IoErr; the buffers keep no failure of
 // their own, so a flush whose bytes are still buffered can be retried.
@@ -198,24 +199,33 @@ pub fn read_line(state: *Reader) []const u8!io.IoErr {
   }
   scanned := state.start
   for {
-    for state.skipping && state.start < state.end {
-      if state.storage[state.start] == 10 {
-        state.skipping = false
+    if state.skipping && state.start < state.end {
+      rel := bytes.find_byte(state.storage[state.start..state.end], 10) catch {
+        state.start = state.end
+        scanned = state.start
+        break state.end
       }
-      state.start += 1
-      scanned = state.start
+      if rel < state.end {
+        state.skipping = false
+        state.start += rel + 1
+        scanned = state.start
+      }
     }
-    for !state.skipping && scanned < state.end {
-      if state.storage[scanned] == 10 {
-        line_end := scanned
+    if !state.skipping && scanned < state.end {
+      rel := bytes.find_byte(state.storage[scanned..state.end], 10) catch {
+        scanned = state.end
+        break state.end
+      }
+      if rel < state.end {
+        nl := scanned + rel
+        line_end := nl
         if line_end > state.start && state.storage[line_end - 1] == 13 {
           line_end -= 1
         }
         line := state.storage[state.start..line_end]
-        state.start = scanned + 1
+        state.start = nl + 1
         return line
       }
-      scanned += 1
     }
     if state.input_done {
       if state.skipping || state.start == state.end { return line_ended(state) }

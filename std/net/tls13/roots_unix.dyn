@@ -1,0 +1,9 @@
+#target(family: unix)
+
+use io "core/io"
+use mem "heap/mem"
+
+fn load_platform_roots(arena: *mem.Arena) []const []const u8!io.IoErr {
+  _ = arena
+  fail .NotFound
+}

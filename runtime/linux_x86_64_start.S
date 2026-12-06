@@ -246,6 +246,54 @@ dyn_sort_directory_entries:
     pop %r12
     pop %rbx
     ret
+
+# Optional libc pthread hooks: each returns the function pointer when libc is
+# linked (directly or transitively) and 0 in freestanding static executables.
+.section .text.dyn_weak_pthread_create,"ax",@progbits
+.global dyn_weak_pthread_create
+.hidden dyn_weak_pthread_create
+.type dyn_weak_pthread_create,@function
+dyn_weak_pthread_create:
+    movq pthread_create@GOTPCREL(%rip), %rax
+    ret
+.weak pthread_create
+
+.section .text.dyn_weak_pthread_join,"ax",@progbits
+.global dyn_weak_pthread_join
+.hidden dyn_weak_pthread_join
+.type dyn_weak_pthread_join,@function
+dyn_weak_pthread_join:
+    movq pthread_join@GOTPCREL(%rip), %rax
+    ret
+.weak pthread_join
+
+.section .text.dyn_weak_pthread_attr_init,"ax",@progbits
+.global dyn_weak_pthread_attr_init
+.hidden dyn_weak_pthread_attr_init
+.type dyn_weak_pthread_attr_init,@function
+dyn_weak_pthread_attr_init:
+    movq pthread_attr_init@GOTPCREL(%rip), %rax
+    ret
+.weak pthread_attr_init
+
+.section .text.dyn_weak_pthread_attr_setstacksize,"ax",@progbits
+.global dyn_weak_pthread_attr_setstacksize
+.hidden dyn_weak_pthread_attr_setstacksize
+.type dyn_weak_pthread_attr_setstacksize,@function
+dyn_weak_pthread_attr_setstacksize:
+    movq pthread_attr_setstacksize@GOTPCREL(%rip), %rax
+    ret
+.weak pthread_attr_setstacksize
+
+.section .text.dyn_weak_pthread_attr_destroy,"ax",@progbits
+.global dyn_weak_pthread_attr_destroy
+.hidden dyn_weak_pthread_attr_destroy
+.type dyn_weak_pthread_attr_destroy,@function
+dyn_weak_pthread_attr_destroy:
+    movq pthread_attr_destroy@GOTPCREL(%rip), %rax
+    ret
+.weak pthread_attr_destroy
+
 .section .note.GNU-stack,"",@progbits
 
 # libc's atexit/pthread_atfork wrappers require the CRT DSO identity.

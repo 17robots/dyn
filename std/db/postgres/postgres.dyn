@@ -3,11 +3,15 @@
 // Simple Query, Extended Query (Parse/Bind/Execute/Sync), and Terminate.
 
 use bytes "core/bytes"
+use crypto "core/crypto/core"
 use hmac "core/crypto/hmac"
+use pbkdf "core/crypto/password"
 use sha "core/crypto/sha256"
+use binary "core/encoding/binary"
 use io "core/io"
 use parse "core/parse"
 use slice "core/slice"
+use base64 "heap/encoding/base64"
 use mem "heap/mem"
 use random "std/crypto/random"
 use net "std/net"
@@ -53,24 +57,19 @@ pub fn client(input: io.Reader, output: io.Writer) Client {
 }
 
 fn put_u16(dst: []u8, pos: usize, v: u16) {
-  dst[pos] = #cast(u8, v >> 8)
-  dst[pos + 1] = #cast(u8, v & 0xff)
+  binary.store_u16_be(dst[pos..pos + 2], v)
 }
 
 fn put_u32(dst: []u8, pos: usize, v: u32) {
-  dst[pos] = #cast(u8, (v >> 24) & 0xff)
-  dst[pos + 1] = #cast(u8, (v >> 16) & 0xff)
-  dst[pos + 2] = #cast(u8, (v >> 8) & 0xff)
-  dst[pos + 3] = #cast(u8, v & 0xff)
+  binary.store_u32_be(dst[pos..pos + 4], v)
 }
 
 fn get_u16(src: []const u8, pos: usize) u16 {
-  return (#cast(u16, src[pos]) << 8) | #cast(u16, src[pos + 1])
+  return binary.load_u16_be(src[pos..pos + 2])
 }
 
 fn get_u32(src: []const u8, pos: usize) u32 {
-  return (#cast(u32, src[pos]) << 24) | (#cast(u32, src[pos + 1]) << 16) |
-    (#cast(u32, src[pos + 2]) << 8) | #cast(u32, src[pos + 3])
+  return binary.load_u32_be(src[pos..pos + 4])
 }
 
 fn read_exact(r: io.Reader, dst: []u8) !io.IoErr {
@@ -116,11 +115,9 @@ fn send_tagged(c: *Client, tag: u8, body: []const u8) !io.IoErr {
 }
 
 fn cstr_end(buf: []const u8, start: usize) usize {
-  i := start
-  for i < buf.len && buf[i] != 0 {
-    i += 1
-  }
-  return i
+  if start >= buf.len { return start }
+  rel := bytes.find_byte(buf[start..], 0) catch buf.len - start
+  return start + rel
 }
 
 fn parse_error_message(body: []const u8) []const u8 {
@@ -164,86 +161,15 @@ pub fn encode_startup(arena: *mem.Arena, user: []const u8, database: []const u8)
   return buf
 }
 
-const PG_B64_CHARS: []const u8 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-
 fn pg_b64_encode(dst: []u8, src: []const u8) usize {
-  pos: usize = 0
-  i: usize = 0
-  for i + 3 <= src.len {
-    v := (#cast(u32, src[i]) << 16) | (#cast(u32, src[i + 1]) << 8) | #cast(u32, src[i + 2])
-    dst[pos] = PG_B64_CHARS[#cast(usize, (v >> 18) & 63)]
-    dst[pos + 1] = PG_B64_CHARS[#cast(usize, (v >> 12) & 63)]
-    dst[pos + 2] = PG_B64_CHARS[#cast(usize, (v >> 6) & 63)]
-    dst[pos + 3] = PG_B64_CHARS[#cast(usize, v & 63)]
-    pos += 4
-    i += 3
-  }
-  rem := src.len - i
-  if rem == 1 {
-    v := #cast(u32, src[i]) << 16
-    dst[pos] = PG_B64_CHARS[#cast(usize, (v >> 18) & 63)]
-    dst[pos + 1] = PG_B64_CHARS[#cast(usize, (v >> 12) & 63)]
-    dst[pos + 2] = '='
-    dst[pos + 3] = '='
-    pos += 4
-  } else if rem == 2 {
-    v := (#cast(u32, src[i]) << 16) | (#cast(u32, src[i + 1]) << 8)
-    dst[pos] = PG_B64_CHARS[#cast(usize, (v >> 18) & 63)]
-    dst[pos + 1] = PG_B64_CHARS[#cast(usize, (v >> 12) & 63)]
-    dst[pos + 2] = PG_B64_CHARS[#cast(usize, (v >> 6) & 63)]
-    dst[pos + 3] = '='
-    pos += 4
-  }
-  return pos
-}
-
-fn pg_b64_val(c: u8) i32 {
-  if c >= 'A' && c <= 'Z' { return #cast(i32, c - 'A') }
-  if c >= 'a' && c <= 'z' { return #cast(i32, c - 'a') + 26 }
-  if c >= '0' && c <= '9' { return #cast(i32, c - '0') + 52 }
-  if c == '+' { return 62 }
-  if c == '/' { return 63 }
-  return -1
+  return base64.encode_to(dst, src).len
 }
 
 fn pg_b64_decode(dst: []u8, src: []const u8) usize!io.IoErr {
-  n: usize = 0
-  vals: [4]u32
-  vc: usize = 0
-  pads: usize = 0
-  for i in 0..src.len {
-    c := src[i]
-    if c == '=' {
-      vals[vc] = 0
-      vc += 1
-      pads += 1
-    } else {
-      v := pg_b64_val(c)
-      if v < 0 { fail .InvalidInput }
-      vals[vc] = #cast(u32, v)
-      vc += 1
-    }
-    if vc == 4 {
-      t := (vals[0] << 18) | (vals[1] << 12) | (vals[2] << 6) | vals[3]
-      if n >= dst.len { fail .InvalidInput }
-      dst[n] = #cast(u8, (t >> 16) & 0xff)
-      n += 1
-      if pads < 2 {
-        if n >= dst.len { fail .InvalidInput }
-        dst[n] = #cast(u8, (t >> 8) & 0xff)
-        n += 1
-      }
-      if pads < 1 {
-        if n >= dst.len { fail .InvalidInput }
-        dst[n] = #cast(u8, t & 0xff)
-        n += 1
-      }
-      vc = 0
-      pads = 0
-    }
-  }
-  if vc != 0 { fail .InvalidInput }
-  return n
+  needed := base64.decoded_len(src) catch { fail .InvalidInput }
+  if needed > dst.len { fail .InvalidInput }
+  out := base64.decode_to(dst, src) catch { fail .InvalidInput }
+  return out.len
 }
 
 fn scram_find_attr(msg: []const u8, key: u8) []const u8 {
@@ -393,7 +319,7 @@ pub fn startup(c: *Client, arena: *mem.Arena, user: []const u8, database: []cons
         v_b64 := scram_find_attr(m.body[4..], 'v')
         got_sig: [48]u8
         got_len := try pg_b64_decode(got_sig[..], v_b64)
-        if got_len != 32 || !bytes.equal(got_sig[..32], expected_server_sig[..]) {
+        if got_len != 32 || !crypto.equal_constant_time(got_sig[..32], expected_server_sig[..]) {
           fail .PermissionDenied
         }
         mem.arena_rewind(arena, rmark)
@@ -427,25 +353,9 @@ pub fn startup(c: *Client, arena: *mem.Arena, user: []const u8, database: []cons
 
 // PBKDF2-HMAC-SHA256 helper for SCRAM-SHA-256 key derivation.
 pub fn scram_hi(out: []u8, password: []const u8, salt: []const u8, iterations: u32) !io.IoErr {
-  if out.len != 32 || iterations == 0 { fail .InvalidInput }
-  key := hmac.sha256_key(password)
-  msg_buf: [260]u8
-  if salt.len > 256 { fail .InvalidInput }
-  _ = slice.copy(msg_buf[..salt.len], salt)
-  put_u32(msg_buf[..], salt.len, 1)
-  u_cur: [32]u8
-  _ = hmac.sha256_with(u_cur[..], &key, msg_buf[..salt.len + 4])
-  _ = slice.copy(out, u_cur[..])
-  i: u32 = 1
-  for i < iterations {
-    u_next: [32]u8
-    _ = hmac.sha256_with(u_next[..], &key, u_cur[..])
-    for j in 0..32 {
-      out[j] ^= u_next[j]
-      u_cur[j] = u_next[j]
-    }
-    i += 1
-  }
+  if out.len != 32 || iterations == 0 || salt.len > 256 { fail .InvalidInput }
+  scratch: [260]u8
+  pbkdf.pbkdf2_sha256(out, password, salt, iterations, scratch[..salt.len + 4]) catch { fail .InvalidInput }
 }
 
 // Computes SCRAM-SHA-256 client proof (SaltedPassword -> ClientKey -> StoredKey -> ClientSignature -> XOR).

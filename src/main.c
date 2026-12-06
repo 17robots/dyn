@@ -1075,6 +1075,11 @@ static int execute_command(DynOptions *options, const char *compiler) {
         options->input = sdk_path;
         available = dyn_path_is_directory(options->input) || single_file_module(options);
       } else {
+        char gone[2048];
+        if (dyn_module_gone(options->input, gone, sizeof(gone))) {
+          fprintf(stderr, "error: module '%s' %s\n", options->input, gone);
+          return 2;
+        }
         DynModuleSuggestions sug;
         if (dyn_sdk_suggest_modules(options->input, NULL, &sug) == 1) {
           sdk_path = dyn_module_resolve_sdk(sug.paths[0]);
@@ -1090,12 +1095,6 @@ static int execute_command(DynOptions *options, const char *compiler) {
           return 2;
         }
       }
-    }
-    char gone[2048];
-    if (!available && is_command(options, "docs") && dyn_module_gone(options->input, gone, sizeof(gone))) {
-      fprintf(stderr, "error: module '%s' %s\n", options->input, gone);
-      free(sdk_path);
-      return 2;
     }
     if (!available) {
       fprintf(stderr, "error: %s requires a module directory or a .dyn file\n", options->command);
@@ -1424,9 +1423,9 @@ static int execute_command(DynOptions *options, const char *compiler) {
     return 0;
   }
   char object[4096], assembly[4096];
-  /* A native object is private unless requested: "<output>.o" may name a --link input. On macOS it is kept beside the output instead, because the executable's debug map refers to the object's DWARF. */
+  /* A native object is private unless requested: "<output>.o" may name a --link input. On macOS it is kept beside the output when DWARF is emitted, because the executable's debug map refers to the object's DWARF. */
   bool private_object = native && !options->emit_object && !options->no_link;
-  bool kept_object = private_object && !strcmp(context.target->kernel, "darwin");
+  bool kept_object = private_object && options->debug_info && !strcmp(context.target->kernel, "darwin");
   if (kept_object) {
     private_object = false;
     if (snprintf(object, sizeof(object), "%s.dynnative.o", output) >= (int)sizeof(object)) {
@@ -1435,15 +1434,23 @@ static int execute_command(DynOptions *options, const char *compiler) {
     }
   }
   if (private_object) {
-    if (snprintf(object, sizeof(object), "%s/dyn-object-XXXXXX", temporary_root) >= (int)sizeof(object)) {
+    char temp_base[4090];
+    if (snprintf(temp_base, sizeof(temp_base), "%s/dyn-object-XXXXXX", temporary_root) >= (int)sizeof(temp_base)) {
       dyn_sources_free(&sources); free(main_path); free(base); return 2;
     }
-    int temporary = mkstemp(object);
+    int temporary = mkstemp(temp_base);
     if (temporary < 0) {
       perror("error: create native object");
       dyn_sources_free(&sources); free(main_path); free(base); return 2;
     }
     close(temporary);
+    /* External linkers such as zig cc require an .o suffix on object inputs. */
+    snprintf(object, sizeof(object), "%s.o", temp_base);
+    if (rename(temp_base, object) != 0) {
+      remove(temp_base);
+      perror("error: rename native object");
+      dyn_sources_free(&sources); free(main_path); free(base); return 2;
+    }
   }
   /* An object that is itself the output (--emit-object --no-link) keeps a
      name that already ends in .o or .obj; otherwise it is "<output>.o". */

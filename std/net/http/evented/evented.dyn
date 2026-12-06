@@ -1377,6 +1377,8 @@ fn refresh_date(worker: *Worker) {
 }
 
 fn worker_main(worker: *Worker) isize {
+  if worker.scratch != nil { mem.arena_transfer(worker.scratch) }
+  if worker.request_arena != nil { mem.arena_transfer(worker.request_arena) }
   last_sweep := clock.monotonic()
   refresh_date(worker)
   for atomic.load_u32(&worker.stopping, atomic.SeqCst) == 0 {

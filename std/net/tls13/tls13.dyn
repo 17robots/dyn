@@ -5,6 +5,7 @@
 
 use aes "core/crypto/aesgcm"
 use chacha "core/crypto/chacha20poly1305"
+use crypto "core/crypto/core"
 use ed "core/crypto/ed25519"
 use hmac "core/crypto/hmac"
 use kdf "core/crypto/kdf"
@@ -12,7 +13,7 @@ use p256 "core/crypto/p256"
 use sha "core/crypto/sha256"
 use sha512 "core/crypto/sha512"
 use x25519 "core/crypto/x25519"
-use x509 "core/crypto/x509"
+use binary "core/encoding/binary"
 use bytes "core/bytes"
 use io "core/io"
 use slice "core/slice"
@@ -110,8 +111,7 @@ pub struct Session {
 // ---- Big-endian helpers ----
 
 fn put_u16(dst: []u8, pos: usize, v: u16) {
-  dst[pos] = #cast(u8, v >> 8)
-  dst[pos + 1] = #cast(u8, v & 0xff)
+  binary.store_u16_be(dst[pos..pos + 2], v)
 }
 
 fn put_u24(dst: []u8, pos: usize, v: usize) {
@@ -121,7 +121,7 @@ fn put_u24(dst: []u8, pos: usize, v: usize) {
 }
 
 fn get_u16(src: []const u8, pos: usize) u16 {
-  return (#cast(u16, src[pos]) << 8) | #cast(u16, src[pos + 1])
+  return binary.load_u16_be(src[pos..pos + 2])
 }
 
 fn get_u24(src: []const u8, pos: usize) usize {
@@ -141,37 +141,12 @@ fn write_all(w: io.Writer, src: []const u8) !io.IoErr {
   try io.write(w, src)
 }
 
-// ---- SHA-384 (FIPS 180-4) over core/crypto/sha512 ----
-
-fn sha384_init(state: *sha512.State) {
-  state.* = sha512.State{
-    words: [
-      0xcbbb9d5dc1059ed8,
-      0x629a292a367cd507,
-      0x9159015a3070dd17,
-      0x152fecd8f70e5939,
-      0x67332667ffc00b31,
-      0x8eb44a8768581511,
-      0xdb0c2e0d64f98fa7,
-      0x47b5481dbefa4fa4,
-    ],
-    initialized: true,
-  }
-}
-
-fn sha384_finish(state: *sha512.State, out: []u8) {
-  full: [64]u8
-  _ = sha512.finish(state, full[..])
-  _ = slice.copy(out[..48], full[..48])
-}
+// ---- SHA-384 HMAC / HKDF over core/crypto/sha512 ----
 
 fn hmac_sha384(out: []u8, key: []const u8, msg: []const u8) {
   kblock: [128]u8
   if key.len > 128 {
-    ks: sha512.State
-    sha384_init(&ks)
-    sha512.update(&ks, key)
-    sha384_finish(&ks, kblock[..48])
+    _ = sha512.sha384_sum(kblock[..48], key)
   } else {
     _ = slice.copy(kblock[..key.len], key)
   }
@@ -182,17 +157,17 @@ fn hmac_sha384(out: []u8, key: []const u8, msg: []const u8) {
     opad[i] = kblock[i] ^ 0x5c
   }
   inner: sha512.State
-  sha384_init(&inner)
+  sha512.sha384_init(&inner)
   sha512.update(&inner, ipad[..])
   sha512.update(&inner, msg)
   inner_sum: [48]u8
-  sha384_finish(&inner, inner_sum[..])
+  _ = sha512.sha384_finish(&inner, inner_sum[..])
 
   outer: sha512.State
-  sha384_init(&outer)
+  sha512.sha384_init(&outer)
   sha512.update(&outer, opad[..])
   sha512.update(&outer, inner_sum[..])
-  sha384_finish(&outer, out[..48])
+  _ = sha512.sha384_finish(&outer, out[..48])
 }
 
 fn hkdf_extract_384(out: []u8, salt: []const u8, ikm: []const u8) {
@@ -231,16 +206,22 @@ fn hkdf_expand_384(out: []u8, prk: []const u8, info: []const u8) !io.IoErr {
 struct Transcript {
   h256: sha.State,
   h384: sha512.State,
+  cipher: u16,
 }
 
 fn transcript_init(t: *Transcript) {
   sha.init(&t.h256)
-  sha384_init(&t.h384)
+  sha512.sha384_init(&t.h384)
+  t.cipher = 0
 }
 
 fn transcript_update(t: *Transcript, data: []const u8) {
-  sha.update(&t.h256, data)
-  sha512.update(&t.h384, data)
+  if t.cipher == 0 || t.cipher != CIPHER_AES_256_GCM_SHA384 {
+    sha.update(&t.h256, data)
+  }
+  if t.cipher == 0 || t.cipher == CIPHER_AES_256_GCM_SHA384 {
+    sha512.update(&t.h384, data)
+  }
 }
 
 fn cipher_hash_len(cipher_suite: u16) usize {
@@ -251,7 +232,7 @@ fn cipher_hash_len(cipher_suite: u16) usize {
 fn transcript_digest(t: *const Transcript, cipher_suite: u16, out: []u8) usize {
   if cipher_suite == CIPHER_AES_256_GCM_SHA384 {
     c := t.h384
-    sha384_finish(&c, out[..48])
+    _ = sha512.sha384_finish(&c, out[..48])
     return 48
   }
   c := t.h256
@@ -262,9 +243,7 @@ fn transcript_digest(t: *const Transcript, cipher_suite: u16, out: []u8) usize {
 fn empty_hash(cipher_suite: u16, out: []u8) usize {
   empty: [0]u8
   if cipher_suite == CIPHER_AES_256_GCM_SHA384 {
-    s: sha512.State
-    sha384_init(&s)
-    sha384_finish(&s, out[..48])
+    _ = sha512.sha384_sum(out[..48], empty[..])
     return 48
   }
   _ = sha.sum(out[..32], empty[..])
@@ -680,6 +659,7 @@ pub fn client_handshake(arena: *mem.Arena, input: io.Reader, output: io.Writer, 
   off := 39 + sess_id_len
   if off + 5 > sh_len { fail .InvalidInput }
   cipher := get_u16(sh_msg, off)
+  transcript.cipher = cipher
   if cipher != CIPHER_AES_256_GCM_SHA384 && cipher != CIPHER_CHACHA20_POLY1305_SHA256 {
     fail .Unsupported
   }
@@ -809,7 +789,7 @@ pub fn client_handshake(arena: *mem.Arena, input: io.Reader, output: io.Writer, 
   if sf_msg.len != 4 + hlen { fail .InvalidInput }
   expected_sf: [48]u8
   try compute_finished_verify(cipher, expected_sf[..hlen], server_hs[..hlen], sf_transcript[..hlen])
-  if !bytes.equal(sf_msg[4..4 + hlen], expected_sf[..hlen]) { fail .PermissionDenied }
+  if !crypto.equal_constant_time(sf_msg[4..4 + hlen], expected_sf[..hlen]) { fail .PermissionDenied }
   transcript_update(&transcript, sf_msg)
 
   // Derive application traffic secrets (from transcript through Server Finished).
@@ -877,6 +857,7 @@ pub fn server_handshake(arena: *mem.Arena, input: io.Reader, output: io.Writer, 
   if chosen_cipher == 0 { fail .Unsupported }
   hlen := cipher_hash_len(chosen_cipher)
   session.cipher_suite = chosen_cipher
+  transcript.cipher = chosen_cipher
   off += cs_len
   comp_len := #cast(usize, buf[off])
   off += 1 + comp_len
@@ -1041,7 +1022,7 @@ pub fn server_handshake(arena: *mem.Arena, input: io.Reader, output: io.Writer, 
   if cf_len != 4 + hlen { fail .InvalidInput }
   expected_cf: [48]u8
   try compute_finished_verify(chosen_cipher, expected_cf[..hlen], client_hs[..hlen], app_transcript[..hlen])
-  if !bytes.equal(buf[4..4 + hlen], expected_cf[..hlen]) { fail .PermissionDenied }
+  if !crypto.equal_constant_time(buf[4..4 + hlen], expected_cf[..hlen]) { fail .PermissionDenied }
 
   // Switch both directions to application traffic keys.
   try set_traffic_keys(&session.read_keys, session.client_app_secret[..hlen], chosen_cipher)

@@ -182,7 +182,31 @@ static bool compact_comparison(DynOperator op) {
 static bool compact_bitwise(DynOperator op) {
   return op == DYN_OP_BIT_AND || op == DYN_OP_BIT_OR || op == DYN_OP_BIT_XOR;
 }
+static bool compact_is_underscore(CompactNode n, const DynSource *s) {
+  n = compact_unwrap(n);
+  if (compact_kind(n) != EXP_NAME) return false;
+  DynSpan sp = compact_span(n);
+  return sp.end_byte == sp.start_byte + 1 && s->text[sp.start_byte] == '_';
+}
 static DynType compact_type(CompactNode, const DynSource *, DynAstProgram *);
+static DynType compact_type_for_init(CompactNode type_node, CompactNode init_node, bool has_init,
+                                     const DynSource *s, DynAstProgram *a, unsigned *errors, bool *reported) {
+  CompactNode n = compact_unwrap(type_node);
+  while (compact_kind(n) == EXP_TYPE || compact_kind(n) == EXP_TYPE_ARGUMENT) n = compact_first(n);
+  if (compact_kind(n) == EXP_ARRAY_TYPE && compact_count(n) > 1 && compact_is_underscore(compact_first(n), s)) {
+    if (!has_init || compact_kind(compact_unwrap(init_node)) != EXP_ARRAY) {
+      compact_diagnostic(type_node, s, errors,
+                         "inferred array length '[_]' requires an array literal initializer");
+      if (reported) *reported = true;
+      return DYN_TYPE_ERROR;
+    }
+    DynType element = compact_type(compact_last(n), s, a);
+    if (element == DYN_TYPE_ERROR) return DYN_TYPE_ERROR;
+    uint64_t length = compact_count(compact_unwrap(init_node));
+    return intern_array(a, element, length);
+  }
+  return compact_type(type_node, s, a);
+}
 static DynType compact_instance(CompactNode, CompactNode, const DynSource *, DynAstProgram *);
 static DynExprId compact_expr(CompactNode, const DynSource *, DynAstProgram *, unsigned *);
 static CompactNode compact_parent(CompactNode n) {
@@ -342,6 +366,11 @@ static DynType compact_type(CompactNode n, const DynSource *s, DynAstProgram *a)
     if (element == DYN_TYPE_ERROR) return element;
     if (compact_count(n) > 1) {
       CompactNode extent = compact_first(n); uint64_t length;
+      if (compact_is_underscore(extent, s)) {
+        a->type_param_error =
+            "inferred array length '[_]' is only allowed in a variable or constant declaration with an array literal initializer";
+        return DYN_TYPE_ERROR;
+      }
       unsigned remaining = 4096;
       if (compact_extent(extent, s, a, &length, 0, &remaining)) return intern_array(a, element, length);
       if (!a->invalid_array_extent.end_byte) a->invalid_array_extent = compact_span(extent);
@@ -1091,24 +1120,36 @@ static uint32_t compact_stmt(CompactNode n, const DynSource *s, DynAstProgram *a
     st.kind = DYN_STMT_LOCAL;
     st.name = compact_span(compact_child(n, 0));
     st.declared_type = DYN_TYPE_INFER;
-    CompactNode written = n;
+    CompactNode written = n, init_node = {0};
+    bool has_type = false, has_init = false;
     for (CompactNode c = compact_child(n, 1); !compact_null(c); c = compact_next(c)) {
       if (!(compact_kind(c) != SRC_QUALIFIER)) {
         written = compact_child(c, 0);
-        st.declared_type = compact_type(written, s, a);
+        has_type = true;
       } else if (!(compact_kind(c) != EXP_TYPE)) {
         written = c;
-        st.declared_type = compact_type(c, s, a);
+        has_type = true;
       } else {
         if (!st.is_const && compact_kind(compact_unwrap(c)) == EXP_ARRAY &&
             compact_count(compact_unwrap(c)) == 0)
           compact_diagnostic(c, s, errors,
               "a declaration without an initializer is already zero; drop '= []'");
+        init_node = c;
+        has_init = true;
         st.expression = compact_expr(c, s, a, errors);
       }
     }
-    if (st.declared_type == DYN_TYPE_ERROR)
-      compact_report_unknown_type(written, s, errors, "unknown or invalid local type");
+    bool reported = false;
+    if (has_type) {
+      a->type_param_error = NULL;
+      st.declared_type = compact_type_for_init(written, init_node, has_init, s, a, errors, &reported);
+    }
+    if (st.declared_type == DYN_TYPE_ERROR && !reported) {
+      if (a->type_param_error)
+        compact_diagnostic(written, s, errors, a->type_param_error);
+      else
+        compact_report_unknown_type(written, s, errors, "unknown or invalid local type");
+    }
     if (st.is_const && st.expression == DYN_NO_EXPR)
       compact_diagnostic(n, s, errors, "local constant requires initializer");
   } else if (!(k != SRC_ASSIGNMENT)) {
@@ -1411,7 +1452,7 @@ static bool compact_shape_supported(CompactNode n, const DynSource *s) {
    require the existing declaration-order and local-shadowing resolver. */
 static bool compact_extent_supported(CompactNode n, const DynSource *s) {
   if (!dyn_work_step(&s->context, 1)) return false;
-  if (compact_kind(n) == EXP_NAME) return false;
+  if (compact_kind(n) == EXP_NAME) return compact_is_underscore(n, s);
   for (CompactNode c = compact_first(n); !compact_null(c); c = compact_next(c))
     if (!compact_extent_supported(c, s)) return false;
   return true;

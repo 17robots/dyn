@@ -154,3 +154,34 @@ pub fn sum(destination: []u8, input: []const u8) []u8 {
   update(&state, input)
   return finish(&state, destination)
 }
+// Starts state as an empty FIPS 180-4 SHA-384 stream.
+pub fn sha384_init(state: *State) {
+  state.* = State{
+    words: [
+      0xcbbb9d5dc1059ed8, 0x629a292a367cd507, 0x9159015a3070dd17, 0x152fecd8f70e5939,
+      0x67332667ffc00b31, 0x8eb44a8768581511, 0xdb0c2e0d64f98fa7, 0x47b5481dbefa4fa4,
+    ],
+    initialized: true,
+  }
+}
+// Finishes a SHA-384 stream into 48 caller-owned bytes, or empty slice on failure/short destination.
+pub fn sha384_finish(state: *State, destination: []u8) []u8 {
+  if !state.initialized {
+    sha384_init(state)
+  }
+  if state.failed || destination.len < 48 { return destination[..0] }
+  full: [64]u8
+  digest := finish(state, full[..])
+  if digest.len < 48 { return destination[..0] }
+  for i in 0..48 {
+    destination[i] = digest[i]
+  }
+  return destination[..48]
+}
+// Writes the 48-byte SHA-384 digest. Empty slice means destination too small.
+pub fn sha384_sum(destination: []u8, input: []const u8) []u8 {
+  state := State{}
+  sha384_init(&state)
+  update(&state, input)
+  return sha384_finish(&state, destination)
+}

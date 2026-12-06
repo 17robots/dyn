@@ -93,4 +93,20 @@ fn main() {
                                                        "block; write `catch {}` to ignore the failure on purpose, or "
                                                        "handle 'err'"), dropped.stderr
     assert " fix: replace 'err { }' with '{}'" in dropped.stderr, dropped.stderr
+    # Redundant cast quick-fix must keep the full receiver expression (e.g. resp.status,
+    # not just `status`), and must not emit an unparenthesized binary replacement in an operator.
+    (root/'main.dyn').write_text('''struct Resp { status: u16 }
+fn take64(x: u64) u64 { return x }
+fn main() {
+  resp := Resp{ status: 200 }
+  a: u32 = 3
+  b: u32 = 4
+  c: u64 = 5
+  _ = take64(#cast(u64, resp.status))
+  _ = c * #cast(u64, a + b)
+}
+''')
+    cast_fix = subprocess.run([DYN, 'vet', str(root)], capture_output=True, text=True, timeout=60)
+    assert "fix: replace '#cast(u64, resp.status)' with 'resp.status'" in cast_fix.stderr, cast_fix.stderr
+    assert "with 'a + b'" not in cast_fix.stderr, cast_fix.stderr
 print('PASS vet: unused locals, implicit casts, the unsafe report and errors dropped by an empty catch')

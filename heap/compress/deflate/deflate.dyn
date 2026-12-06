@@ -1,6 +1,7 @@
 use mem "heap/mem"
 use parse "core/parse"
 use "core/io"
+use "core/slice"
 use hashing "core/hash"
 use binary "core/encoding/binary"
 
@@ -248,8 +249,13 @@ fn decoder_read(data: rawptr, destination: []u8) usize!io.IoErr {
   if amount > destination.len {
     amount = destination.len
   }
-  for copy_at in 0..amount {
-    destination[copy_at] = state.output_storage[(state.offset + copy_at) % state.output_storage.len]
+  capacity := state.output_storage.len
+  start := state.offset % capacity
+  first := capacity - start
+  if first > amount { first = amount }
+  _ = slice.copy(destination[..first], state.output_storage[start..start + first])
+  if amount > first {
+    _ = slice.copy(destination[first..amount], state.output_storage[..amount - first])
   }
   state.offset += amount
   return amount
@@ -707,9 +713,25 @@ fn resume_impl(state: *InflateState, destination: []u8, input: []const u8, parti
           }
           break
         }
-        for i in 0..length {
-          destination[output_index(state.written, destination.len, partial)] = destination[output_index(state.written - back, destination.len, partial)]
-          state.written += 1
+        if partial {
+          cap := destination.len
+          dst_i := state.written % cap
+          src_i := (state.written - back) % cap
+          for i in 0..length {
+            destination[dst_i] = destination[src_i]
+            dst_i += 1
+            if dst_i == cap { dst_i = 0 }
+            src_i += 1
+            if src_i == cap { src_i = 0 }
+          }
+          state.written += length
+        } else {
+          dst_i := state.written
+          src_i := state.written - back
+          for i in 0..length {
+            destination[dst_i + i] = destination[src_i + i]
+          }
+          state.written += length
         }
       }
     }

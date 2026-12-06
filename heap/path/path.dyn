@@ -1,5 +1,6 @@
 use mem "heap/mem"
 use "core/bytes"
+use "core/slice"
 
 // Slash-separated lexical paths. Operations do not access filesystem.
 // A bounded producer's output; valid is false when it did not fit or the
@@ -50,7 +51,7 @@ pub fn extension(path: []const u8) []const u8 {
 // The filename without its final extension (dotfiles like ".env" keep their name).
 pub fn stem(path: []const u8) []const u8 {
   name := basename(path)
-  ext := extension(path)
+  ext := extension(name)
   return name[..name.len - ext.len]
 }
 // Returns true when path starts with '/'.
@@ -69,17 +70,17 @@ fn join_into(destination: []u8, left: []const u8, right: []const u8) Built {
   }
   if needed > destination.len { return Built{ value: destination[..0], valid: false } }
   at: usize = 0
-  for left_byte in left {
-    destination[at] = left_byte
-    at += 1
+  if left.len > 0 {
+    _ = slice.copy(destination[..left.len], left)
+    at = left.len
   }
   if separator {
     destination[at] = '/'
     at += 1
   }
-  for right_byte in right {
-    destination[at] = right_byte
-    at += 1
+  if right.len > 0 {
+    _ = slice.copy(destination[at..at + right.len], right)
+    at += right.len
   }
   return Built{ value: destination[..at], valid: true }
 }

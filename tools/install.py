@@ -38,8 +38,8 @@ else:
     (prefix/'lib/dyn/android').mkdir(parents=True, exist_ok=True)
     for stub in sorted((COMPILER/'runtime/android').glob('lib*.so')):
         shutil.copy2(stub, prefix/'lib/dyn/android'/stub.name)
-    shutil.copy2(COMPILER/'LICENSE', prefix/'share/dyn/LICENSE')
-    shutil.copy2(COMPILER/'THIRD_PARTY_NOTICES.md', prefix/'share/dyn/THIRD_PARTY_NOTICES.md')
+    for license_file in ('LICENSE', 'LICENSE-MIT', 'LICENSE-APACHE', 'THIRD_PARTY_NOTICES.md'):
+        shutil.copy2(COMPILER/license_file, prefix/'share/dyn'/license_file)
     for library in ('core', 'heap', 'std', 'vendor', 'boards'):
         shutil.copytree(COMPILER/library, prefix/'share/dyn'/library, dirs_exist_ok=True)
     (prefix/'share/gdb').mkdir(parents=True, exist_ok=True)

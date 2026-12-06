@@ -1,9 +1,11 @@
 use mem "heap/mem"
+use binary "core/encoding/binary"
 use io "core/io"
 use random "std/crypto/random"
 use time "std/time"
 use bytes "core/bytes"
 use "core/slice"
+use fs "std/fs"
 use "std/net/socket"
 
 pub struct Ipv4 { a: u8, b: u8, c: u8, d: u8 }
@@ -15,11 +17,10 @@ fn conflicts(arena: *mem.Arena, input: []const u8) bool {
 }
 
 fn load_u16(data: []const u8, offset: usize) u16 {
-  return #cast(u16, data[offset]) * 256 + #cast(u16, data[offset + 1])
+  return binary.load_u16_be(data[offset..offset + 2])
 }
 fn store_u16(data: []u8, offset: usize, value: u16) {
-  data[offset] = (value >> 8)
-  data[offset + 1] = #cast(u8, value)
+  binary.store_u16_be(data[offset..offset + 2], value)
 }
 struct Name { end: usize, length: usize, ok: bool, offset: usize }
 fn read_name(packet: []const u8, start: usize, destination: []u8) Name {
@@ -416,4 +417,359 @@ fn exchange(name: []const u8, server: *const socket.Ipv4Address, packet: []u8,
   }
   empty: Packet
   return empty
+}
+
+// Parses a dotted-quad IPv4 literal ("127.0.0.1") into an Ipv4 value.
+pub fn parse_ipv4_literal(text: []const u8) Ipv4! {
+  octets: [4]u8
+  part: usize = 0
+  val: u32 = 0
+  digits: usize = 0
+  for i in 0..text.len {
+    c := text[i]
+    if c >= '0' && c <= '9' {
+      val = val * 10 + #cast(u32, c - '0')
+      if val > 255 { fail }
+      digits += 1
+    } else if c == '.' {
+      if digits == 0 || part >= 3 { fail }
+      octets[part] = #cast(u8, val)
+      part += 1
+      val = 0
+      digits = 0
+    } else {
+      fail
+    }
+  }
+  if digits == 0 || part != 3 { fail }
+  octets[3] = #cast(u8, val)
+  return Ipv4{ a: octets[0], b: octets[1], c: octets[2], d: octets[3] }
+}
+
+fn hex_val(c: u8) i32 {
+  if c >= '0' && c <= '9' { return #cast(i32, c - '0') }
+  if c >= 'a' && c <= 'f' { return #cast(i32, c - 'a') + 10 }
+  if c >= 'A' && c <= 'F' { return #cast(i32, c - 'A') + 10 }
+  return -1
+}
+
+// Parses an IPv6 literal (with optional surrounding `[...]` and optional
+// `%zone` suffix, including `::` compression and IPv4-mapped `::ffff:1.2.3.4`).
+pub fn parse_ipv6_literal(text: []const u8) Ipv6! {
+  s := text
+  if s.len >= 2 && s[0] == '[' && s[s.len - 1] == ']' {
+    s = s[1..s.len - 1]
+  }
+  zone := bytes.find_byte(s, '%') catch s.len
+  s = s[..zone]
+  if s.len < 2 { fail }
+
+  head: [8]u16
+  head_count: usize = 0
+  tail: [8]u16
+  tail_count: usize = 0
+  has_double := false
+  pos: usize = 0
+
+  if s[0] == ':' {
+    if s.len < 2 || s[1] != ':' { fail }
+    has_double = true
+    pos = 2
+    if pos == s.len { return Ipv6{} }
+  }
+
+  for pos < s.len {
+    group_start := pos
+    // Check if the remainder is an embedded IPv4 dotted-quad tail.
+    has_dot := false
+    scan := pos
+    for scan < s.len && s[scan] != ':' {
+      if s[scan] == '.' { has_dot = true }
+      scan += 1
+    }
+    if has_dot {
+      if scan != s.len { fail }
+      ip4 := try parse_ipv4_literal(s[group_start..])
+      hi := (#cast(u16, ip4.a) << 8) | #cast(u16, ip4.b)
+      lo := (#cast(u16, ip4.c) << 8) | #cast(u16, ip4.d)
+      if has_double {
+        if head_count + tail_count + 2 > 8 { fail }
+        tail[tail_count] = hi
+        tail[tail_count + 1] = lo
+        tail_count += 2
+      } else {
+        if head_count + 2 > 8 { fail }
+        head[head_count] = hi
+        head[head_count + 1] = lo
+        head_count += 2
+      }
+      pos = s.len
+      break
+    }
+
+    val: u32 = 0
+    digits: usize = 0
+    for pos < s.len && s[pos] != ':' {
+      d := hex_val(s[pos])
+      if d < 0 || digits >= 4 { fail }
+      val = (val << 4) | #cast(u32, d)
+      digits += 1
+      pos += 1
+    }
+    if digits == 0 { fail }
+    if has_double {
+      if head_count + tail_count >= 8 { fail }
+      tail[tail_count] = #cast(u16, val)
+      tail_count += 1
+    } else {
+      if head_count >= 8 { fail }
+      head[head_count] = #cast(u16, val)
+      head_count += 1
+    }
+    if pos < s.len {
+      if s[pos] != ':' { fail }
+      pos += 1
+      if pos == s.len { fail }
+      if s[pos] == ':' {
+        if has_double { fail }
+        has_double = true
+        pos += 1
+        if pos == s.len { break }
+      }
+    }
+  }
+
+  total := head_count + tail_count
+  if has_double {
+    if total >= 8 { fail }
+  } else {
+    if total != 8 { fail }
+  }
+  groups: [8]u16
+  for i in 0..head_count {
+    groups[i] = head[i]
+  }
+  tail_start := 8 - tail_count
+  for i in 0..tail_count {
+    groups[tail_start + i] = tail[i]
+  }
+  out := Ipv6{}
+  for i in 0..8 {
+    out.bytes[i * 2] = #cast(u8, groups[i] >> 8)
+    out.bytes[i * 2 + 1] = #cast(u8, groups[i] & 0xff)
+  }
+  return out
+}
+
+fn is_space(c: u8) bool {
+  return c == ' ' || c == '\t' || c == '\r'
+}
+
+// Looks up IPv4 entries for name in the OS hosts file (/etc/hosts on Unix).
+pub fn lookup_hosts_ipv4(arena: *mem.Arena, name: []const u8) []Ipv4!io.IoErr {
+  if conflicts(arena, name) || name.len == 0 { fail .InvalidInput }
+  paths: [2][]const u8 = [
+    "/etc/hosts",
+    "C:\\Windows\\System32\\drivers\\etc\\hosts",
+  ]
+  mark := mem.arena_mark(arena)
+  raw: []const u8
+  found_file := false
+  for path in paths {
+    data := fs.read_all(arena, path, 2 * mem.MiB) catch { continue }
+    raw = data
+    found_file = true
+    break
+  }
+  if !found_file {
+    mem.arena_rewind(arena, mark)
+    fail .NotFound
+  }
+  found: [32]Ipv4
+  count: usize = 0
+  it := bytes.lines(raw)
+  for bytes.next_line(&it) {
+    line := it.item
+    comment := bytes.find_byte(line, '#') catch line.len
+    entry := bytes.trim(line[..comment])
+    if entry.len == 0 { continue }
+    // First whitespace-delimited token is the IP address.
+    pos: usize = 0
+    for pos < entry.len && !is_space(entry[pos]) { pos += 1 }
+    ip_token := entry[..pos]
+    ip := parse_ipv4_literal(ip_token) catch { continue }
+    // Remaining tokens are hostnames.
+    for pos < entry.len {
+      for pos < entry.len && is_space(entry[pos]) { pos += 1 }
+      start := pos
+      for pos < entry.len && !is_space(entry[pos]) { pos += 1 }
+      if pos > start && bytes.equal_ascii_fold(entry[start..pos], name) {
+        if count < 32 {
+          found[count] = ip
+          count += 1
+        }
+        break
+      }
+    }
+  }
+  mem.arena_rewind(arena, mark)
+  if count == 0 { fail .NotFound }
+  out := mem.push_array<Ipv4>(arena, count)
+  for i in 0..count { out[i] = found[i] }
+  return out
+}
+
+// Looks up IPv6 entries for name in the OS hosts file (/etc/hosts on Unix).
+pub fn lookup_hosts_ipv6(arena: *mem.Arena, name: []const u8) []Ipv6!io.IoErr {
+  if conflicts(arena, name) || name.len == 0 { fail .InvalidInput }
+  paths: [2][]const u8 = [
+    "/etc/hosts",
+    "C:\\Windows\\System32\\drivers\\etc\\hosts",
+  ]
+  mark := mem.arena_mark(arena)
+  raw: []const u8
+  found_file := false
+  for path in paths {
+    data := fs.read_all(arena, path, 2 * mem.MiB) catch { continue }
+    raw = data
+    found_file = true
+    break
+  }
+  if !found_file {
+    mem.arena_rewind(arena, mark)
+    fail .NotFound
+  }
+  found: [32]Ipv6
+  count: usize = 0
+  it := bytes.lines(raw)
+  for bytes.next_line(&it) {
+    line := it.item
+    comment := bytes.find_byte(line, '#') catch line.len
+    entry := bytes.trim(line[..comment])
+    if entry.len == 0 { continue }
+    pos: usize = 0
+    for pos < entry.len && !is_space(entry[pos]) { pos += 1 }
+    ip := parse_ipv6_literal(entry[..pos]) catch { continue }
+    for pos < entry.len {
+      for pos < entry.len && is_space(entry[pos]) { pos += 1 }
+      start := pos
+      for pos < entry.len && !is_space(entry[pos]) { pos += 1 }
+      if pos > start && bytes.equal_ascii_fold(entry[start..pos], name) {
+        if count < 32 {
+          found[count] = ip
+          count += 1
+        }
+        break
+      }
+    }
+  }
+  mem.arena_rewind(arena, mark)
+  if count == 0 { fail .NotFound }
+  out := mem.push_array<Ipv6>(arena, count)
+  for i in 0..count { out[i] = found[i] }
+  return out
+}
+
+// Reads IPv4 nameservers from /etc/resolv.conf, falling back to public
+// resolvers (1.1.1.1, 8.8.8.8) only when no system resolv.conf entries exist.
+pub fn system_nameservers(arena: *mem.Arena) []socket.Ipv4Address {
+  mark := mem.arena_mark(arena)
+  found: [16]socket.Ipv4Address
+  count: usize = 0
+  empty_bytes: []u8
+  raw := fs.read_all(arena, "/etc/resolv.conf", 256 * mem.KiB) catch empty_bytes
+  if raw.len > 0 {
+    it := bytes.lines(raw)
+    for bytes.next_line(&it) {
+      line := it.item
+      comment := bytes.find_byte(line, '#') catch line.len
+      trimmed := bytes.trim(line[..comment])
+      if trimmed.len == 0 { continue }
+      rest := bytes.strip_prefix(trimmed, "nameserver")
+      if rest.len == trimmed.len || rest.len == 0 || !is_space(rest[0]) { continue }
+      addr_text := bytes.trim(rest)
+      end: usize = 0
+      for end < addr_text.len && !is_space(addr_text[end]) { end += 1 }
+      ip := parse_ipv4_literal(addr_text[..end]) catch { continue }
+      if count < 16 {
+        found[count] = socket.ipv4(ip.a, ip.b, ip.c, ip.d, 53)
+        count += 1
+      }
+    }
+  }
+  mem.arena_rewind(arena, mark)
+  if count == 0 {
+    found[0] = socket.ipv4(1, 1, 1, 1, 53)
+    found[1] = socket.ipv4(8, 8, 8, 8, 53)
+    count = 2
+  }
+  out := mem.push_array<socket.Ipv4Address>(arena, count)
+  for i in 0..count { out[i] = found[i] }
+  return out
+}
+
+// Resolves a hostname or IPv4 literal to one or more IPv4 addresses using:
+// 1. direct IPv4 literal parsing,
+// 2. "localhost" loopback,
+// 3. OS hosts file (/etc/hosts),
+// 4. OS nameservers (/etc/resolv.conf).
+// timeout is per nameserver query in nanoseconds (negative waits forever).
+pub fn lookup_ipv4(arena: *mem.Arena, name: []const u8, timeout: i64) []Ipv4!io.IoErr {
+  if conflicts(arena, name) || name.len == 0 { fail .InvalidInput }
+  parsed := parse_ipv4_literal(name) catch {
+    if bytes.equal_ascii_fold(name, "localhost") {
+      one := mem.push_array<Ipv4>(arena, 1)
+      one[0] = Ipv4{ a: 127, b: 0, c: 0, d: 1 }
+      return one
+    }
+    hosts := lookup_hosts_ipv4(arena, name) catch []
+    if hosts.len > 0 { return hosts }
+    servers := system_nameservers(arena)
+    last_err: io.IoErr = .NotFound
+    for server in servers {
+      results := resolve_ipv4(arena, name, &server, timeout) catch err {
+        last_err = err
+        continue
+      }
+      if results.len > 0 { return results }
+      last_err = .NotFound
+    }
+    fail last_err
+  }
+  one := mem.push_array<Ipv4>(arena, 1)
+  one[0] = parsed
+  return one
+}
+
+// Resolves a hostname or IPv6 literal to one or more IPv6 (AAAA) addresses using:
+// 1. direct IPv6 literal parsing,
+// 2. "localhost" loopback (::1),
+// 3. OS hosts file (/etc/hosts),
+// 4. OS nameservers (/etc/resolv.conf) AAAA query.
+pub fn lookup_ipv6(arena: *mem.Arena, name: []const u8, timeout: i64) []Ipv6!io.IoErr {
+  if conflicts(arena, name) || name.len == 0 { fail .InvalidInput }
+  parsed := parse_ipv6_literal(name) catch {
+    if bytes.equal_ascii_fold(name, "localhost") {
+      one := mem.push_array<Ipv6>(arena, 1)
+      one[0] = Ipv6{}
+      one[0].bytes[15] = 1
+      return one
+    }
+    hosts := lookup_hosts_ipv6(arena, name) catch []
+    if hosts.len > 0 { return hosts }
+    servers := system_nameservers(arena)
+    last_err: io.IoErr = .NotFound
+    for server in servers {
+      results := resolve_ipv6(arena, name, &server, timeout) catch err {
+        last_err = err
+        continue
+      }
+      if results.len > 0 { return results }
+      last_err = .NotFound
+    }
+    fail last_err
+  }
+  one := mem.push_array<Ipv6>(arena, 1)
+  one[0] = parsed
+  return one
 }

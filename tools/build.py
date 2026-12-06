@@ -85,6 +85,7 @@ backend = COMPILER/'src/backend'
 native_sources = [backend/'compiler.c', backend/'dwarf.c']
 native_inputs = [backend/'vector.inc', backend/'allocation.inc', backend/'driver.c', backend/'isa.inc', backend/'a64.inc', backend/'rv64.inc', backend/'rv32.inc', backend/'t32.inc', COMPILER/'src/elf_class.h',
                  backend/'coff.inc', backend/'macho.inc', backend/'reachability.inc', backend/'ssa.inc', backend/'ssa_a64.inc', backend/'ssa_rv64.inc', backend/'ssa_32.inc',
+                 backend/'ssa_simd.inc', backend/'ssa_simd_emit.inc', backend/'ssa_simd_promote.inc',
                  backend/'elf64.h', backend/'output.h', backend/'dwarf.h']
 # The shipped compiler carries symbols but no DWARF: 1 MB instead of 4.6 MB.
 # Debug the unoptimized build/dyn instead.

@@ -322,8 +322,9 @@ fn parse_f64_into(text: []const u8, output: *f64) bool {
     at += 1
   }
   if at == text.len { return false }
-  numerator := DecimalInteger{}
-  // The first digits again as a u64, for the fast path below.
+  mantissa_start := at
+  // Accumulate up to 15 significant digits in u64 for Clinger's fast path,
+  // deferring the 512-byte DecimalInteger bignum until the slow path needs it.
   small: u64 = 0
   significant: usize = 0
   digits: usize = 0
@@ -341,8 +342,9 @@ fn parse_f64_into(text: []const u8, output: *f64) bool {
         shift -= 1
       }
       if significant < 800 {
-        decimal_multiply(&numerator, 10, (byte - '0'))
-        small = #wrapping(small * 10 + #cast(u64, byte - '0'))
+        if significant <= 15 {
+          small = #wrapping(small * 10 + #cast(u64, byte - '0'))
+        }
         if byte != '0' || significant > 0 {
           significant += 1
         }
@@ -357,6 +359,7 @@ fn parse_f64_into(text: []const u8, output: *f64) bool {
       break
     }
   }
+  mantissa_end := at
   if digits == 0 { return false }
   exponent: i64 = 0
   exponent_negative := false
@@ -377,7 +380,7 @@ fn parse_f64_into(text: []const u8, output: *f64) bool {
   }
   if at != text.len { return false }
   bits: u64 = 0
-  if numerator.used != 0 {
+  if significant != 0 {
     if exponent_negative {
       if shift < exponent - 2000 { shift = -2000 } else { shift -= exponent }
     } else {
@@ -404,6 +407,17 @@ fn parse_f64_into(text: []const u8, output: *f64) bool {
     } else if order > 309 {
       bits = 9218868437227405312
     } else if order >= -323 {
+      numerator := DecimalInteger{}
+      sig_built: usize = 0
+      for idx in mantissa_start..mantissa_end {
+        byte := text[idx]
+        if digit_byte(byte) && sig_built < 800 {
+          decimal_multiply(&numerator, 10, (byte - '0'))
+          if byte != '0' || sig_built > 0 {
+            sig_built += 1
+          }
+        }
+      }
       denominator := DecimalInteger{}
       decimal_multiply(&denominator, 1, 1)
       for shift > 0 {

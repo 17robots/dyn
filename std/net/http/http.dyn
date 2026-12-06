@@ -351,6 +351,7 @@ pub fn receive(state: *Server) Received!io.IoErr {
   head := HttpHead{}
   head_scan: usize = 0
   head_checked := false
+  chunks := ChunkProgress{}
   for true {
     if !head_checked && head_complete(state.storage[..state.used], &head_scan) {
       parsed := http_parse_head(state.storage[..state.used], false)
@@ -360,19 +361,22 @@ pub fn receive(state: *Server) Received!io.IoErr {
       if parsed.failed { fail receive_failed(state, .InvalidInput) }
     }
     if head_checked && head.chunked {
-      // Decoded in place once the whole body is here.
-      framed := frame_request_decoding(state.storage[..state.used], state.storage.len) catch err {
-        case err {
-          .TooLarge(_) => { fail receive_failed(state, .Capacity) }
-          _ => { fail receive_failed(state, .InvalidInput) }
-        }
-      }
-      if framed.status == .Ready {
-        request := framed.request
+      // Track chunked progress incrementally across reads (O(N), not O(chunks^2)),
+      // and decode in place once the final chunk + trailer CRLF arrive.
+      body := state.storage[head.header_length..state.used]
+      scanned := chunk_progress(&chunks, body)
+      if scanned.scan == .Done {
+        decoded := scan_chunked(body, body, true)
+        if decoded.scan != .Done { fail receive_failed(state, .InvalidInput) }
+        framed := head
+        framed.content_length = decoded.count
+        request := request_parts(state.storage[..state.used], framed)
         request.context = state.context
-        state.consumed = framed.consumed
+        if request.method.len == 0 { fail receive_failed(state, .InvalidInput) }
+        state.consumed = head.header_length + scanned.consumed
         return Received{ request: request, response: Response{ output: state.output, head_only: bytes.equal(request.method, "HEAD") } }
       }
+      if scanned.scan != .More { fail receive_failed(state, .InvalidInput) }
     } else if head_checked {
       if head.content_length > state.storage.len - head.header_length {
         fail receive_failed(state, .Capacity)
@@ -466,21 +470,7 @@ pub fn status_has_body(status: u16) bool {
 // value in decimal at the start of destination; empty when it does not fit.
 // Called for every response's Content-Length: no arena, no copies.
 fn decimal(destination: []u8, value: usize) []const u8 {
-  digits: [20]u8
-  at: usize = 20
-  rest := value
-  for {
-    at -= 1
-    digits[at] = #cast(u8, rest % 10) + '0'
-    rest /= 10
-    if rest == 0 { break }
-  }
-  count := 20 - at
-  if count > destination.len { return destination[..0] }
-  for i in 0..count {
-    destination[i] = digits[at + i]
-  }
-  return destination[..count]
+  return fmt.u64_decimal_to(destination, value)
 }
 
 // Writes source to the client. A failure finishes the response.

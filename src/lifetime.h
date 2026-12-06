@@ -29,6 +29,11 @@ typedef struct {
   bool has_break, has_cont;
 } LifeLoop;
 typedef struct {
+  uint32_t arena_local;
+  uint32_t min_epoch;
+  bool is_errdefer;
+} LifeDeferInvalidation;
+typedef struct {
   Sema *sema; DynAstProgram *a; const DynSource *source; unsigned *errors;
   uint32_t first, count, params;
   LifeValue *locals;
@@ -38,6 +43,10 @@ typedef struct {
   uint32_t arena_epoch_counter;
   LifeLoop loops[64];
   uint32_t loop_depth;
+  LifeDeferInvalidation defers[64];
+  uint32_t defer_depth;
+  bool recording_defer;
+  bool recording_errdefer;
   /* Catch blocks that `break value` leaves, innermost last: the state and
      value each break carries to the code after the catch. Deeper nesting
      than the array holds is not followed. */
@@ -349,6 +358,20 @@ static bool life_fn_is(const DynAstProgram *a, const DynSource *s, uint32_t fn_i
   return strlen(name) == len && memcmp(p, name, len) == 0;
 }
 
+static bool life_is_arena_ptr(const DynAstProgram *a, const DynSource *s, DynType t) {
+  if (!dyn_type_is_pointer(t)) return false;
+  DynType elem = a->pointers[t - DYN_TYPE_POINTER_BASE].pointee;
+  if (!dyn_type_is_struct(elem)) return false;
+  const DynAstStruct *st = &a->structs[elem - DYN_TYPE_STRUCT_BASE];
+  for (uint32_t i = 0; i < st->field_count; ++i) {
+    DynSpan sp = a->fields[st->field_start + i].name;
+    if (sp.end_byte > sp.start_byte && sp.end_byte <= s->length &&
+        sp.end_byte - sp.start_byte == 10 && memcmp(s->text + sp.start_byte, "generation", 10) == 0)
+      return true;
+  }
+  return false;
+}
+
 static uint32_t life_arena_arg_local(Life *l, DynExprId id) {
   DynAstProgram *a = l->a;
   for (unsigned step = 0; step < 8 && id != DYN_NO_EXPR && id < a->expression_count; ++step) {
@@ -366,6 +389,10 @@ static uint32_t life_arena_arg_local(Life *l, DynExprId id) {
 }
 
 static void life_invalidate_arena(Life *l, uint32_t arena_local, uint32_t min_epoch) {
+  if (l->recording_defer && l->defer_depth < 64) {
+    l->defers[l->defer_depth++] = (LifeDeferInvalidation){
+        .arena_local = arena_local, .min_epoch = min_epoch, .is_errdefer = l->recording_errdefer};
+  }
   for (uint32_t i = 0; i < l->count; ++i) {
     if (l->locals[i].arena_local == arena_local && !l->locals[i].is_mark &&
         l->locals[i].arena_epoch >= min_epoch)
@@ -376,6 +403,16 @@ static void life_invalidate_arena(Life *l, uint32_t arena_local, uint32_t min_ep
         l->fields[j].value.arena_epoch >= min_epoch)
       l->fields[j].value.arena_dead = true;
   }
+}
+
+static bool life_defer_invalidates(const Life *l, LifeValue v, bool on_fail) {
+  if (!v.arena_local || v.is_mark) return false;
+  for (uint32_t i = 0; i < l->defer_depth; ++i) {
+    const LifeDeferInvalidation *d = &l->defers[i];
+    if (d->is_errdefer && !on_fail) continue;
+    if (d->arena_local == v.arena_local && v.arena_epoch >= d->min_epoch) return true;
+  }
+  return false;
 }
 
 static void life_check_arena_use(Life *l, LifeValue v, DynSpan span) {
@@ -488,30 +525,36 @@ static LifeValue life_expr(Life *l, DynExprId id, unsigned depth) {
     (void)arg0_val;
     if (e->kind == DYN_EXPR_CALL && e->item_count >= 1) {
       uint32_t fn_id = (uint32_t)e->integer;
-      uint32_t al = life_arena_arg_local(l, a->items[e->item_start].expression);
+      DynExprId arg0_id = a->items[e->item_start].expression;
+      uint32_t al = life_arena_arg_local(l, arg0_id);
       if (al) {
         if (life_fn_is(a, l->source, fn_id, "arena_mark")) {
           ++l->arena_epoch_counter;
           v.arena_local = al;
           v.arena_epoch = l->arena_epoch_counter;
           v.is_mark = true;
-        } else if (life_fn_is(a, l->source, fn_id, "push") ||
-                   life_fn_is(a, l->source, fn_id, "push_bytes") ||
-                   life_fn_is(a, l->source, fn_id, "push_array") ||
-                   life_fn_is(a, l->source, fn_id, "push_zeroed") ||
-                   life_fn_is(a, l->source, fn_id, "try_push") ||
-                   life_fn_is(a, l->source, fn_id, "try_push_bytes") ||
-                   life_fn_is(a, l->source, fn_id, "try_push_array")) {
-          v.arena_local = al;
-          v.arena_epoch = l->arena_epoch_counter;
-          v.arena_dead = false;
-          v.arena_dead_cfg = false;
         } else if (life_fn_is(a, l->source, fn_id, "arena_reset") ||
                    life_fn_is(a, l->source, fn_id, "arena_release")) {
           life_invalidate_arena(l, al, 0);
         } else if (life_fn_is(a, l->source, fn_id, "arena_rewind") && e->item_count >= 2) {
           if (arg1_val.is_mark && arg1_val.arena_local == al)
             life_invalidate_arena(l, al, arg1_val.arena_epoch);
+        } else if (life_fn_is(a, l->source, fn_id, "push") ||
+                   life_fn_is(a, l->source, fn_id, "push_bytes") ||
+                   life_fn_is(a, l->source, fn_id, "push_array") ||
+                   life_fn_is(a, l->source, fn_id, "push_value") ||
+                   life_fn_is(a, l->source, fn_id, "push_zeroed") ||
+                   life_fn_is(a, l->source, fn_id, "try_push") ||
+                   life_fn_is(a, l->source, fn_id, "try_push_bytes") ||
+                   life_fn_is(a, l->source, fn_id, "try_push_array") ||
+                   life_fn_is(a, l->source, fn_id, "try_push_value") ||
+                   (arg0_id < a->expression_count &&
+                    life_is_arena_ptr(a, l->source, a->expressions[arg0_id].type) &&
+                    life_borrow_type(a, e->type, 0))) {
+          v.arena_local = al;
+          v.arena_epoch = l->arena_epoch_counter;
+          v.arena_dead = false;
+          v.arena_dead_cfg = false;
         }
       }
     }
@@ -565,16 +608,22 @@ static LifeLoop *life_find_loop(Life *l, uint32_t target_loop_id) {
   return &l->loops[l->loop_depth - 1];
 }
 
-static bool life_block(Life *l, uint32_t start, uint32_t count, unsigned depth) {
+static bool life_block_body(Life *l, uint32_t start, uint32_t count, unsigned depth) {
   if (depth > 128) { life_forget(l); return false; }
   for (uint32_t i = 0; i < count && dyn_work_step(&l->source->context, 1); ++i) {
     DynAstStmt *st = &l->a->statements[l->a->children[start + i]];
     if (st->kind == DYN_STMT_DEFER || st->kind == DYN_STMT_ERRDEFER) {
-      /* Check defer bodies for pointer escapes without applying their
-         invalidations inline to statements that follow the defer. */
+      /* Check defer bodies for pointer escapes and record any arena
+         rewinds/resets/releases they will perform on exit, without applying
+         those invalidations inline to statements that follow the defer. */
       LifeState saved = {0};
       if (life_state_clone(l, &saved)) {
-        (void)life_block(l, st->body_start, st->body_count, depth + 1);
+        bool prev_rec = l->recording_defer, prev_err = l->recording_errdefer;
+        l->recording_defer = true;
+        l->recording_errdefer = st->kind == DYN_STMT_ERRDEFER;
+        (void)life_block_body(l, st->body_start, st->body_count, depth + 1);
+        l->recording_defer = prev_rec;
+        l->recording_errdefer = prev_err;
         life_state_restore(l, &saved);
         life_state_free(&saved);
       }
@@ -727,6 +776,11 @@ static bool life_block(Life *l, uint32_t start, uint32_t count, unsigned depth) 
       if (l->emit_errors && value.stack && !returns_local_borrow(l->sema, l->a, st->expression))
         error_span(st->span, l->source, l->errors, "returned value borrows function-local storage through an alias");
       life_check_arena_use(l, value, st->span);
+      if (l->emit_errors && l->source->context.vet &&
+          life_defer_invalidates(l, value, st->kind == DYN_STMT_FAIL)) {
+        sema_vet_note(l->source, st->span, false,
+                      "returned value points into arena storage that a deferred call will rewind, reset, or release before return");
+      }
       return true;
     }
     if (st->kind == DYN_STMT_LOCAL || (st->kind == DYN_STMT_ASSIGN && st->target == DYN_NO_EXPR && st->assignment_op == DYN_OP_NONE && !discard_name(st->name, l->source))) {
@@ -764,11 +818,40 @@ static bool life_block(Life *l, uint32_t start, uint32_t count, unsigned depth) 
       else {
         if (l->emit_errors && value.stack && life_target_escapes(l, st->target, 0))
           error_span(st->span, l->source, l->errors, "stores the address of function-local storage where it outlives the function");
+        if (l->emit_errors && l->source->context.vet && life_target_escapes(l, st->target, 0) &&
+            life_defer_invalidates(l, value, false))
+          sema_vet_note(l->source, st->span, false,
+                        "stores value pointing into arena storage that a deferred call will rewind, reset, or release");
         life_forget_aliased(l);
       }
     }
   }
   return false;
+}
+
+static bool life_block(Life *l, uint32_t start, uint32_t count, unsigned depth) {
+  uint32_t defer_mark = l->defer_depth;
+  bool terminated = life_block_body(l, start, count, depth);
+  if (!terminated) {
+    /* Apply this block's own non-errdefer arena invalidations at block exit. */
+    for (uint32_t d = l->defer_depth; d > defer_mark; --d) {
+      LifeDeferInvalidation inv = l->defers[d - 1];
+      if (!inv.is_errdefer) {
+        bool prev_rec = l->recording_defer;
+        l->recording_defer = false;
+        life_invalidate_arena(l, inv.arena_local, inv.min_epoch);
+        for (uint32_t i = 0; i < l->count; ++i)
+          if (l->locals[i].arena_local == inv.arena_local && l->locals[i].arena_dead)
+            l->locals[i].arena_dead_cfg = true;
+        for (size_t j = 0; j < l->field_count; ++j)
+          if (l->fields[j].value.arena_local == inv.arena_local && l->fields[j].value.arena_dead)
+            l->fields[j].value.arena_dead_cfg = true;
+        l->recording_defer = prev_rec;
+      }
+    }
+  }
+  l->defer_depth = defer_mark;
+  return terminated;
 }
 
 static void life_check_function(Sema *sema, DynAstProgram *a, const DynSource *s, unsigned *errors, DynAstFn *fn) {

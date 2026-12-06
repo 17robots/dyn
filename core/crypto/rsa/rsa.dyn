@@ -23,34 +23,17 @@ pub struct PublicKey {
   exponent: []const u8,
 }
 
-// FIPS 180-4 SHA-384 computed over core/crypto/sha512.
+// FIPS 180-4 SHA-384 wrappers forwarding to core/crypto/sha512.
 pub fn sha384_init(state: *sha512.State) {
-  state.* = sha512.State{
-    words: [
-      0xcbbb9d5dc1059ed8,
-      0x629a292a367cd507,
-      0x9159015a3070dd17,
-      0x152fecd8f70e5939,
-      0x67332667ffc00b31,
-      0x8eb44a8768581511,
-      0xdb0c2e0d64f98fa7,
-      0x47b5481dbefa4fa4,
-    ],
-    initialized: true,
-  }
+  sha512.sha384_init(state)
 }
 
 pub fn sha384_finish(state: *sha512.State, out: []u8) {
-  full: [64]u8
-  _ = sha512.finish(state, full[..])
-  _ = slice.copy(out[..48], full[..48])
+  _ = sha512.sha384_finish(state, out)
 }
 
 pub fn sha384_sum(out: []u8, msg: []const u8) {
-  st: sha512.State
-  sha384_init(&st)
-  sha512.update(&st, msg)
-  sha384_finish(&st, out)
+  _ = sha512.sha384_sum(out, msg)
 }
 
 fn hash_len(alg: HashAlg) usize {

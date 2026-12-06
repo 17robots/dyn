@@ -1,6 +1,8 @@
 // Pure-Dyn allocation-free NIST P-384 (secp384r1) ECDSA verification
 // using 6-limb u64/u128 Montgomery arithmetic and Jacobian coordinates.
 
+use binary "core/encoding/binary"
+
 const P: [6]u64 = [
   0x00000000ffffffff, 0xffffffff00000000, 0xfffffffffffffffe,
   0xffffffffffffffff, 0xffffffffffffffff, 0xffffffffffffffff,
@@ -98,20 +100,8 @@ fn add_mod(a, b, m: [6]u64) [6]u64 {
 
 fn sub_mod(a, b, m: [6]u64) [6]u64 {
   if gte(a, b) { return sub_raw(a, b) }
-  // a + m - b
-  out: [6]u64
-  borrow: u128 = 0
-  for i in 0..6 {
-    av := #cast(u128, a[i])
-    bv := #cast(u128, b[i]) + borrow
-    if av >= bv {
-      out[i] = #cast(u64, av - bv)
-      borrow = 0
-    } else {
-      out[i] = #cast(u64, (av + (#cast(u128, 1) << 64)) - bv)
-      borrow = 1
-    }
-  }
+  // a < b: compute (a - b mod 2^384) + m = a + m - b.
+  out := sub_raw(a, b)
   carry: u128 = 0
   for i in 0..6 {
     s := #cast(u128, out[i]) + #cast(u128, m[i]) + carry
@@ -187,11 +177,7 @@ fn from_be48(src: []const u8) [6]u64 {
   out: [6]u64
   for i in 0..6 {
     off := (5 - i) * 8
-    v: u64 = 0
-    for k in 0..8 {
-      v = (v << 8) | #cast(u64, src[off + k])
-    }
-    out[i] = v
+    out[i] = binary.load_u64_be(src[off..off + 8])
   }
   return out
 }
@@ -260,6 +246,27 @@ fn jac_add(p, q: JacPoint) JacPoint {
   return JacPoint{ x: x3, y: y3, z: z3, inf: false }
 }
 
+// Mixed Jacobian + affine addition (q.z == 1): 11 muls/sqrs instead of 16.
+fn jac_add_affine(p: JacPoint, qx, qy: [6]u64) JacPoint {
+  if p.inf { return JacPoint{ x: qx, y: qy, z: ONE_P, inf: false } }
+  z1z1 := fp_sqr(p.z)
+  u2 := fp_mul(qx, z1z1)
+  s2 := fp_mul(qy, fp_mul(p.z, z1z1))
+  h := fp_sub(u2, p.x)
+  r := fp_sub(s2, p.y)
+  if is_zero(h) {
+    if is_zero(r) { return jac_double(p) }
+    return JacPoint{ inf: true }
+  }
+  hh := fp_sqr(h)
+  hhh := fp_mul(h, hh)
+  v := fp_mul(p.x, hh)
+  x3 := fp_sub(fp_sub(fp_sqr(r), hhh), fp_add(v, v))
+  y3 := fp_sub(fp_mul(r, fp_sub(v, x3)), fp_mul(p.y, hhh))
+  z3 := fp_mul(p.z, h)
+  return JacPoint{ x: x3, y: y3, z: z3, inf: false }
+}
+
 fn get_bit(a: [6]u64, bit: usize) u64 {
   return (a[bit / 64] >> #cast(u64, bit % 64)) & 1
 }
@@ -300,10 +307,11 @@ pub fn verify(public_key: []const u8, digest: []const u8, signature: []const u8)
   u1 := fn_from_mont(fn_mul(fn_to_mont(z_raw), w_m))
   u2 := fn_from_mont(fn_mul(fn_to_mont(r_raw), w_m))
 
-  // Shamir's trick for u1*G + u2*Q
-  gp := JacPoint{ x: fp_to_mont(GX), y: fp_to_mont(GY), z: ONE_P, inf: false }
-  qp := JacPoint{ x: qx, y: qy, z: ONE_P, inf: false }
-  gq := jac_add(gp, qp)
+  // Shamir's trick for u1*G + u2*Q using mixed Jacobian+affine addition for G and Q.
+  gx_m := fp_to_mont(GX)
+  gy_m := fp_to_mont(GY)
+  gp := JacPoint{ x: gx_m, y: gy_m, z: ONE_P, inf: false }
+  gq := jac_add_affine(gp, qx, qy)
 
   acc := JacPoint{ inf: true }
   for i in 0..384 {
@@ -314,9 +322,9 @@ pub fn verify(public_key: []const u8, digest: []const u8, signature: []const u8)
     if b1 != 0 && b2 != 0 {
       acc = jac_add(acc, gq)
     } else if b1 != 0 {
-      acc = jac_add(acc, gp)
+      acc = jac_add_affine(acc, gx_m, gy_m)
     } else if b2 != 0 {
-      acc = jac_add(acc, qp)
+      acc = jac_add_affine(acc, qx, qy)
     }
   }
   if acc.inf || is_zero(acc.z) { return false }

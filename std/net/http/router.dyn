@@ -56,12 +56,34 @@ pub struct Router<T> {
   failed_route: usize,
 }
 
+fn valid_route_pattern(pattern: []const u8) bool {
+  return pattern.len > 0 && pattern[0] == '/' && pattern_params(pattern) <= MaxParams
+}
+
+fn fill_params(request: *const Request, captures: []const Header, count: usize) Request {
+  matched := request.*
+  for k in 0..count {
+    matched.params[k] = captures[k]
+  }
+  matched.param_count = count
+  return matched
+}
+
+fn respond_method_not_allowed(response: *Response, allow: []const u8) !io.IoErr {
+  headers: [1]Header = [Header{ name: "Allow", value: allow }]
+  try respond(response, "method not allowed\n", ResponseOptions{ status: StatusMethodNotAllowed,
+    content_type: "text/plain; charset=utf-8", headers: headers[..] })
+}
+
+fn respond_not_found(response: *Response) !io.IoErr {
+  try respond(response, "not found\n", ResponseOptions{ status: StatusNotFound, content_type: "text/plain; charset=utf-8" })
+}
+
 pub fn router<T>(routes: []const Route<T>, state: *T) Router<T> {
   table := Router<T>{ routes: routes, state: state }
   for i in 0..routes.len {
     candidate := routes[i]
-    if candidate.handler == nil || candidate.pattern.len == 0 || candidate.pattern[0] != '/' ||
-      pattern_params(candidate.pattern) > MaxParams {
+    if candidate.handler == nil || !valid_route_pattern(candidate.pattern) {
       table.failed = true
       table.failure = .InvalidInput
       table.failed_route = i
@@ -88,30 +110,22 @@ pub fn dispatch<T>(table: *Router<T>, response: *Response, request: *const Reque
         return
       }
       // Only a pattern with :name segments pays for a Request copy.
-      matched := request.*
-      for k in 0..#cast(usize, count) {
-        matched.params[k] = captures[k]
-      }
-      matched.param_count = #cast(usize, count)
+      matched := fill_params(request, captures[..], #cast(usize, count))
       try candidate.handler(response, &matched, table.state)
       return
     }
-    if allow.length > 0 {
-      fmt.write(&allow, ", ")
-    }
+    if allow.length > 0 { fmt.write(&allow, ", ") }
     fmt.write(&allow, candidate.method)
   }
   if allow.length > 0 && !fmt.overflowed(&allow) {
-    headers: [1]Header = [Header{ name: "Allow", value: fmt.bytes(&allow) }]
-    try respond(response, "method not allowed\n", ResponseOptions{ status: StatusMethodNotAllowed,
-      content_type: "text/plain; charset=utf-8", headers: headers[..] })
+    try respond_method_not_allowed(response, fmt.bytes(&allow))
     return
   }
   if table.fallback != nil {
     try table.fallback(response, request, table.state)
     return
   }
-  try respond(response, "not found\n", ResponseOptions{ status: StatusNotFound, content_type: "text/plain; charset=utf-8" })
+  try respond_not_found(response)
 }
 
 fn pattern_params(pattern: []const u8) usize {
@@ -193,8 +207,7 @@ pub fn plain_router(routes: []const PlainRoute) PlainRouter {
   table := PlainRouter{ routes: routes }
   for i in 0..routes.len {
     candidate := routes[i]
-    if candidate.handler == nil || candidate.pattern.len == 0 || candidate.pattern[0] != '/' ||
-      pattern_params(candidate.pattern) > MaxParams {
+    if candidate.handler == nil || !valid_route_pattern(candidate.pattern) {
       table.failed = true
       table.failure = .InvalidInput
       table.failed_route = i
@@ -218,30 +231,22 @@ pub fn dispatch_plain(table: *PlainRouter, response: *Response, request: *const 
         try candidate.handler(response, request)
         return
       }
-      matched := request.*
-      for k in 0..#cast(usize, count) {
-        matched.params[k] = captures[k]
-      }
-      matched.param_count = #cast(usize, count)
+      matched := fill_params(request, captures[..], #cast(usize, count))
       try candidate.handler(response, &matched)
       return
     }
-    if allow.length > 0 {
-      fmt.write(&allow, ", ")
-    }
+    if allow.length > 0 { fmt.write(&allow, ", ") }
     fmt.write(&allow, candidate.method)
   }
   if allow.length > 0 && !fmt.overflowed(&allow) {
-    headers: [1]Header = [Header{ name: "Allow", value: fmt.bytes(&allow) }]
-    try respond(response, "method not allowed\n", ResponseOptions{ status: StatusMethodNotAllowed,
-      content_type: "text/plain; charset=utf-8", headers: headers[..] })
+    try respond_method_not_allowed(response, fmt.bytes(&allow))
     return
   }
   if table.fallback != nil {
     try table.fallback(response, request)
     return
   }
-  try respond(response, "not found\n", ResponseOptions{ status: StatusNotFound, content_type: "text/plain; charset=utf-8" })
+  try respond_not_found(response)
 }
 
 // Path parameter captured by a route pattern, still percent-encoded.

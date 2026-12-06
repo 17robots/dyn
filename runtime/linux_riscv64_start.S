@@ -165,6 +165,46 @@ dyn_fiber_boot:
     mv a0, s2
     jalr s1
     ebreak
+
+.section .text.dyn_weak_pthread_create,"ax",@progbits
+.global dyn_weak_pthread_create
+.hidden dyn_weak_pthread_create
+dyn_weak_pthread_create:
+    lga a0, pthread_create
+    ret
+.weak pthread_create
+
+.section .text.dyn_weak_pthread_join,"ax",@progbits
+.global dyn_weak_pthread_join
+.hidden dyn_weak_pthread_join
+dyn_weak_pthread_join:
+    lga a0, pthread_join
+    ret
+.weak pthread_join
+
+.section .text.dyn_weak_pthread_attr_init,"ax",@progbits
+.global dyn_weak_pthread_attr_init
+.hidden dyn_weak_pthread_attr_init
+dyn_weak_pthread_attr_init:
+    lga a0, pthread_attr_init
+    ret
+.weak pthread_attr_init
+
+.section .text.dyn_weak_pthread_attr_setstacksize,"ax",@progbits
+.global dyn_weak_pthread_attr_setstacksize
+.hidden dyn_weak_pthread_attr_setstacksize
+dyn_weak_pthread_attr_setstacksize:
+    lga a0, pthread_attr_setstacksize
+    ret
+.weak pthread_attr_setstacksize
+
+.section .text.dyn_weak_pthread_attr_destroy,"ax",@progbits
+.global dyn_weak_pthread_attr_destroy
+.hidden dyn_weak_pthread_attr_destroy
+dyn_weak_pthread_attr_destroy:
+    lga a0, pthread_attr_destroy
+    ret
+.weak pthread_attr_destroy
 .section .rodata
 .Lnewline: .byte 10
 .section .data

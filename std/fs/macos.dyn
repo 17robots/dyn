@@ -1,12 +1,11 @@
 #target(kernel: darwin)
 use io "core/io"
-use mem "heap/mem"
 use cstrings "heap/c"
 use "std/os/macos/sys"
 
 // A descriptor, or a negative code: -22 for a path that cannot be passed.
 fn native_open(path: []const u8, mode: u8) isize {
-  storage: [4096 + mem.ArenaBufferOverhead]u8
+  storage: [4096]u8
   name := terminated(path, storage[..])
   if name == nil { return -22 }
   flags: usize = 16777216 // O_CLOEXEC

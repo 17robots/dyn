@@ -51,11 +51,7 @@ pub fn codepoint_count(source: []const u16) usize {
   offset: usize = 0
   for offset < source.len {
     decoded := decode(source, offset)
-    if decoded.valid {
-      offset += decoded.width
-    } else {
-      offset += 1
-    }
+    offset += decoded.width
     count += 1
   }
   return count

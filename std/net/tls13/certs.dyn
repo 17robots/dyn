@@ -12,8 +12,11 @@ use x509 "core/crypto/x509"
 use io "core/io"
 use slice "core/slice"
 use array "heap/container/array"
+use pem "heap/crypto/pem"
 use mem "heap/mem"
 use fs "std/fs"
+use dns "std/net/dns"
+use process "std/process"
 
 const OID_RSA_ENC: []const u8 = "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01"
 const OID_RSA_SHA256: []const u8 = "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0b"
@@ -71,11 +74,12 @@ struct ParsedCert {
 }
 
 // Decodes ASN.1 DER ECDSA signature SEQUENCE { INTEGER r, INTEGER s } into
-// raw 64-byte big-endian r || s. Also accepts raw 64-byte signatures directly.
-fn der_ecdsa_to_raw64(sig: []const u8, out: []u8) bool {
-  if out.len < 64 { return false }
-  if sig.len == 64 && sig[0] != 0x30 {
-    _ = slice.copy(out[..64], sig)
+// raw 2*half-byte big-endian r || s (also accepts raw signatures directly).
+fn der_ecdsa_to_raw(sig: []const u8, out: []u8, half: usize) bool {
+  total := half * 2
+  if out.len < total { return false }
+  if sig.len == total && sig[0] != 0x30 {
+    _ = slice.copy(out[..total], sig)
     return true
   }
   cur := der.cursor(sig)
@@ -92,38 +96,19 @@ fn der_ecdsa_to_raw64(sig: []const u8, out: []u8) bool {
   if s.len == 0 || (s[0] & 0x80) != 0 { return false }
   for r.len > 0 && r[0] == 0 { r = r[1..] }
   for s.len > 0 && s[0] == 0 { s = s[1..] }
-  if r.len > 32 || s.len > 32 { return false }
-  for i in 0..64 { out[i] = 0 }
-  _ = slice.copy(out[32 - r.len..32], r)
-  _ = slice.copy(out[64 - s.len..64], s)
+  if r.len > half || s.len > half { return false }
+  for i in 0..total { out[i] = 0 }
+  _ = slice.copy(out[half - r.len..half], r)
+  _ = slice.copy(out[total - s.len..total], s)
   return true
 }
 
+fn der_ecdsa_to_raw64(sig: []const u8, out: []u8) bool {
+  return der_ecdsa_to_raw(sig, out, 32)
+}
+
 fn der_ecdsa_to_raw96(sig: []const u8, out: []u8) bool {
-  if out.len < 96 { return false }
-  if sig.len == 96 && sig[0] != 0x30 {
-    _ = slice.copy(out[..96], sig)
-    return true
-  }
-  cur := der.cursor(sig)
-  seq := der.next(&cur) catch { return false }
-  if cur.ended || seq.tag != 48 || !der.finished(&cur) { return false }
-  inner := der.enter(seq)
-  r_el := der.next(&inner) catch { return false }
-  if inner.ended || r_el.tag != 2 { return false }
-  s_el := der.next(&inner) catch { return false }
-  if inner.ended || s_el.tag != 2 || !der.finished(&inner) { return false }
-  r := r_el.content
-  s := s_el.content
-  if r.len == 0 || (r[0] & 0x80) != 0 { return false }
-  if s.len == 0 || (s[0] & 0x80) != 0 { return false }
-  for r.len > 0 && r[0] == 0 { r = r[1..] }
-  for s.len > 0 && s[0] == 0 { s = s[1..] }
-  if r.len > 48 || s.len > 48 { return false }
-  for i in 0..96 { out[i] = 0 }
-  _ = slice.copy(out[48 - r.len..48], r)
-  _ = slice.copy(out[96 - s.len..96], s)
-  return true
+  return der_ecdsa_to_raw(sig, out, 48)
 }
 
 // Encodes raw 64-byte r || s into ASN.1 DER SEQUENCE { INTEGER r, INTEGER s }.
@@ -391,17 +376,9 @@ fn verify_cert_sig(issuer: *const ParsedCert, sig_kind: CertSigKind, msg: []cons
   }
 }
 
-fn ascii_equal_ci(a: []const u8, b: []const u8) bool {
-  if a.len != b.len { return false }
-  for i in 0..a.len {
-    if bytes.ascii_lower(a[i]) != bytes.ascii_lower(b[i]) { return false }
-  }
-  return true
-}
-
 fn dns_pattern_matches(pattern: []const u8, host: []const u8) bool {
   if pattern.len == 0 || host.len == 0 { return false }
-  if ascii_equal_ci(pattern, host) { return true }
+  if bytes.equal_ascii_fold(pattern, host) { return true }
   // RFC 6125 single-label leftmost wildcard: *.example.com
   if pattern.len > 2 && pattern[0] == '*' && pattern[1] == '.' {
     rest := pattern[1..] // ".example.com"
@@ -411,40 +388,35 @@ fn dns_pattern_matches(pattern: []const u8, host: []const u8) bool {
     for i in 0..prefix_len {
       if host[i] == '.' { return false }
     }
-    return ascii_equal_ci(host[prefix_len..], rest)
+    return bytes.equal_ascii_fold(host[prefix_len..], rest)
   }
   return false
-}
-
-fn parse_ipv4(host: []const u8, out: []u8) bool {
-  part: usize = 0
-  val: u32 = 0
-  digits: usize = 0
-  for i in 0..host.len {
-    c := host[i]
-    if c == '.' {
-      if digits == 0 || part >= 3 || val > 255 { return false }
-      out[part] = #cast(u8, val)
-      part += 1
-      val = 0
-      digits = 0
-    } else if c >= '0' && c <= '9' {
-      val = val * 10 + #cast(u32, c - '0')
-      digits += 1
-      if val > 255 { return false }
-    } else {
-      return false
-    }
-  }
-  if part != 3 || digits == 0 || val > 255 { return false }
-  out[3] = #cast(u8, val)
-  return true
 }
 
 fn match_hostname(cert: *const ParsedCert, hostname: []const u8) bool {
   if hostname.len == 0 { return true }
   ip4: [4]u8
-  is_ip4 := parse_ipv4(hostname, ip4[..])
+  is_ip4 := true
+  parsed4 := dns.parse_ipv4_literal(hostname) catch {
+    is_ip4 = false
+    break dns.Ipv4{}
+  }
+  if is_ip4 {
+    ip4 = [parsed4.a, parsed4.b, parsed4.c, parsed4.d]
+  }
+  ip6: [16]u8
+  is_ip6 := false
+  if !is_ip4 {
+    is_ip6 = true
+    parsed6 := dns.parse_ipv6_literal(hostname) catch {
+      is_ip6 = false
+      break dns.Ipv6{}
+    }
+    if is_ip6 {
+      ip6 = parsed6.bytes
+    }
+  }
+  is_ip := is_ip4 || is_ip6
   if cert.has_san {
     sc := der.cursor(cert.san_der)
     seq := der.next(&sc) catch { return false }
@@ -453,18 +425,21 @@ fn match_hostname(cert: *const ParsedCert, hostname: []const u8) bool {
     for !der.finished(&entries) {
       entry := der.next(&entries) catch { break }
       // dNSName [2] IMPLICIT IA5String (tag 0x82)
-      if !is_ip4 && entry.tag == 0x82 {
+      if !is_ip && entry.tag == 0x82 {
         if dns_pattern_matches(entry.content, hostname) { return true }
       }
       // iPAddress [7] IMPLICIT OCTET STRING (tag 0x87)
       if is_ip4 && entry.tag == 0x87 && entry.content.len == 4 {
         if bytes.equal(entry.content, ip4[..]) { return true }
       }
+      if is_ip6 && entry.tag == 0x87 && entry.content.len == 16 {
+        if bytes.equal(entry.content, ip6[..]) { return true }
+      }
     }
     return false
   }
   // Fallback to Subject CN when no SAN extension is present.
-  if !is_ip4 && cert.cn.len > 0 { return dns_pattern_matches(cert.cn, hostname) }
+  if !is_ip && cert.cn.len > 0 { return dns_pattern_matches(cert.cn, hostname) }
   return false
 }
 
@@ -486,27 +461,23 @@ pub fn verify_cert_chain(
   }
   if hostname.len > 0 && !match_hostname(&parsed_chain[0], hostname) { fail .PermissionDenied }
 
-  // Parse trust anchors (skip any unparseable/unsupported roots in OS bundles).
-  parsed_anchors := mem.push_array<ParsedCert>(arena, anchors.len)
-  anchor_valid := mem.push_array<bool>(arena, anchors.len)
-  for i in 0..anchors.len {
-    pc := parse_cert(anchors[i]) catch { continue }
-    parsed_anchors[i] = pc
-    anchor_valid[i] = true
-  }
-
-  // Walk from leaf upward (max 8 hops).
+  // Walk from leaf upward (max 8 hops), lazily parsing only trust anchors
+  // whose DER bytes contain the current certificate's issuer Name sequence.
   cur := parsed_chain[0]
   for hop in 0..8 {
     // Direct match against a pinned anchor?
     for ai in 0..anchors.len {
-      if anchor_valid[ai] && bytes.equal(cur.raw, anchors[ai]) { return }
+      if bytes.equal(cur.raw, anchors[ai]) { return }
     }
     // Signed directly by a trust anchor?
     for ai in 0..anchors.len {
-      if !anchor_valid[ai] { continue }
-      if bytes.equal(cur.issuer, parsed_anchors[ai].subject) {
-        if verify_cert_sig(&parsed_anchors[ai], cur.sig_kind, cur.tbs, cur.sig_bits) { return }
+      // Every signing anchor contains the issuer's exact DER Name as its subject.
+      if cur.issuer.len > 0 {
+        _ = bytes.find(anchors[ai], cur.issuer) catch { continue }
+      }
+      anchor := parse_cert(anchors[ai]) catch { continue }
+      if bytes.equal(cur.issuer, anchor.subject) {
+        if verify_cert_sig(&anchor, cur.sig_kind, cur.tbs, cur.sig_bits) { return }
       }
     }
     // Otherwise find the next intermediate CA in the presented chain.
@@ -528,92 +499,72 @@ pub fn verify_cert_chain(
   fail .PermissionDenied
 }
 
-// ---- PEM base64 decoder & OS system root CA loader ----
-
-fn b64_val(c: u8) i32 {
-  if c >= 'A' && c <= 'Z' { return #cast(i32, c - 'A') }
-  if c >= 'a' && c <= 'z' { return #cast(i32, c - 'a') + 26 }
-  if c >= '0' && c <= '9' { return #cast(i32, c - '0') + 52 }
-  if c == '+' { return 62 }
-  if c == '/' { return 63 }
-  return -1
-}
-
-fn decode_pem_block(arena: *mem.Arena, body: []const u8) []u8!io.IoErr {
-  out := mem.push_bytes(arena, (body.len * 3) / 4 + 4)
-  n: usize = 0
-  vals: [4]u32
-  vcount: usize = 0
-  pads: usize = 0
-  for i in 0..body.len {
-    c := body[i]
-    if c == ' ' || c == '\t' || c == '\r' || c == '\n' { continue }
-    if c == '=' {
-      vals[vcount] = 0
-      vcount += 1
-      pads += 1
-    } else {
-      v := b64_val(c)
-      if v < 0 { fail .InvalidInput }
-      vals[vcount] = #cast(u32, v)
-      vcount += 1
-    }
-    if vcount == 4 {
-      triple := (vals[0] << 18) | (vals[1] << 12) | (vals[2] << 6) | vals[3]
-      out[n] = #cast(u8, (triple >> 16) & 0xff)
-      n += 1
-      if pads < 2 {
-        out[n] = #cast(u8, (triple >> 8) & 0xff)
-        n += 1
-      }
-      if pads < 1 {
-        out[n] = #cast(u8, triple & 0xff)
-        n += 1
-      }
-      vcount = 0
-      pads = 0
-    }
-  }
-  return out[..n]
-}
+// ---- PEM root CA loader (delegating to heap/crypto/pem) ----
 
 // Decodes every `-----BEGIN CERTIFICATE-----` block in pem_text into DER slices.
 pub fn load_pem_roots(arena: *mem.Arena, pem_text: []const u8) []const []const u8!io.IoErr {
-  begin_tag := "-----BEGIN CERTIFICATE-----"
-  end_tag := "-----END CERTIFICATE-----"
   list: array.Array<[]const u8>
   array.init(&list, arena, 8)
   pos: usize = 0
   for pos < pem_text.len {
-    rel := bytes.find(pem_text[pos..], begin_tag) catch { break }
-    body_start := pos + rel + begin_tag.len
-    rel_end := bytes.find(pem_text[body_start..], end_tag) catch { break }
-    body_end := body_start + rel_end
-    der_bytes := decode_pem_block(arena, pem_text[body_start..body_end]) catch {
-      pos = body_end + end_tag.len
+    rel := bytes.find(pem_text[pos..], "-----BEGIN ") catch { break }
+    block := pem.decode(arena, pem_text[pos + rel..]) catch {
+      pos += rel + 11
       continue
     }
-    if der_bytes.len > 0 {
-      array.push(&list, der_bytes)
+    if block.data.len > 0 && bytes.equal(block.label, "CERTIFICATE") {
+      array.push(&list, block.data)
     }
-    pos = body_end + end_tag.len
+    pos += rel + block.consumed
   }
   return list.items
 }
 
-// Loads OS system root CA certificates from standard PEM bundle locations.
+// Loads OS system root CA certificates from SSL_CERT_FILE / CURL_CA_BUNDLE
+// (when set), the native Windows ROOT certificate store, or standard system
+// PEM bundle locations on Linux, macOS, BSD, and Windows.
 pub fn load_system_roots(arena: *mem.Arena) []const []const u8!io.IoErr {
-  candidates: [5][]const u8 = [
+  empty_bytes: []u8
+  empty_roots: []const []const u8
+  env_vars: [2][]const u8 = ["SSL_CERT_FILE", "CURL_CA_BUNDLE"]
+  for env_name in env_vars {
+    em := mem.arena_mark(arena)
+    env_file := process.environment(arena, env_name) catch empty_bytes
+    if env_file.len > 0 {
+      raw := fs.read_all(arena, env_file, 16 * mem.MiB) catch empty_bytes
+      if raw.len > 0 {
+        roots := load_pem_roots(arena, raw) catch empty_roots
+        if roots.len > 0 { return roots }
+      }
+    }
+    mem.arena_rewind(arena, em)
+  }
+  native_roots := load_platform_roots(arena) catch empty_roots
+  if native_roots.len > 0 { return native_roots }
+  candidates: [10][]const u8 = [
     "/etc/ssl/certs/ca-certificates.crt",
     "/etc/pki/tls/certs/ca-bundle.crt",
     "/etc/ssl/ca-bundle.pem",
     "/etc/ssl/cert.pem",
     "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+    "/usr/local/share/certs/ca-root-nss.crt",
+    "/opt/homebrew/etc/openssl@3/cert.pem",
+    "/usr/local/etc/openssl@3/cert.pem",
+    "C:\\Program Files\\Git\\mingw64\\etc\\ssl\\certs\\ca-bundle.crt",
+    "C:\\Program Files\\Common Files\\SSL\\cert.pem",
   ]
   for path in candidates {
-    raw := fs.read_all(arena, path, 8 * mem.MiB) catch { continue }
-    roots := load_pem_roots(arena, raw) catch { continue }
+    pm := mem.arena_mark(arena)
+    raw := fs.read_all(arena, path, 16 * mem.MiB) catch {
+      mem.arena_rewind(arena, pm)
+      continue
+    }
+    roots := load_pem_roots(arena, raw) catch {
+      mem.arena_rewind(arena, pm)
+      continue
+    }
     if roots.len > 0 { return roots }
+    mem.arena_rewind(arena, pm)
   }
   fail .NotFound
 }

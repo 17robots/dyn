@@ -88,9 +88,23 @@ bin_path = "bin"
                                'before upgrading existing code. The guide is also included under `docs/migrations` in each SDK.\n')
         checksums = ''.join(f'{sha(p)}  public/{p.name}\n' for p in sorted(public.iterdir()))
         (output/'SHA256SUMS').write_text(checksums)
+        public_checksums = checksums.replace('  public/', '  ')
+        (public/'SHA256SUMS').write_text(public_checksums)
         notes = f'''# Dyn {version}
 {migration_notes}
-Download the archive for your system, extract it, and add its `bin` directory to PATH.
+### Quick install (Linux / macOS)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/17robots/dyn/v{version}/tools/install.sh | sh -s -- --version {version}
+```
+
+### Quick install (Windows PowerShell)
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/17robots/dyn/v{version}/tools/install.ps1))) -Version {version}
+```
+
+Or download the archive for your system below, extract it, and add its `bin` directory to PATH.
 The compiler, standard library, runtime and host linker are included.
 
 | Download | Requirements |
@@ -100,7 +114,7 @@ The compiler, standard library, runtime and host linker are included.
 | macOS Apple Silicon | macOS 15+; no Homebrew or developer tools needed |
 
 The runtime-sources archive is corresponding source for Linux's bundled GNU libraries;
-it is not needed to run Dyn. Licenses and dependency notices are inside each SDK.
+it is not needed to run Dyn. Licenses (`MIT OR Apache-2.0`) and dependency notices are inside each SDK.
 macOS binaries are ad-hoc signed, not notarized. Optional native providers remain external.
 
 To install with mise, copy the configuration below into `mise.toml` (project) or
@@ -114,7 +128,7 @@ Then run `mise install github:17robots/dyn` and `mise exec -- dyn version`.
 {config}```
 
 ```text
-{checksums.replace('public/', '')}```
+{public_checksums}```
 </details>
 
 Compiler, native output, isolated SDK and mise checks passed before publication.

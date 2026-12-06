@@ -74,9 +74,9 @@ fn main() i32 {
   hold a value: `enum Shape { Dot, Circle(f64) }`. Write `Shape.Circle(1.5)`,
   or `.Circle(1.5)` where the enum type is already known. Conversions that
   can lose information need `#cast(T, value)`.
-- Text is `[]const u8`: bytes and a length. `[N]T` is an array, `[]T` a
-  slice (`xs.len`), `*T` a pointer (`p.*` reads it; fields auto-deref).
-  Raw strings use backticks.
+- Text is `[]const u8`: bytes and a length. `[N]T` is an array (`x: [_]T = [...]`
+  infers `N` from the literal), `[]T` a slice (`xs.len`), `*T` a pointer
+  (`p.*` reads it; fields auto-deref). Raw strings use backticks.
 - `for` is the only loop: `for cond`, `for {}`, `for i in 0..n`,
   `for value in values`, `for *value in values`, `for value, i in values`.
   A label names a loop for `break` and `continue`: `outer: for { break outer }`.

@@ -157,7 +157,8 @@ between the program image and the stack (see [bare metal](bare-metal.md)).
 
 | Package | Purpose |
 | --- | --- |
-| `heap/encoding/json` | Validation, arena-backed mutable DOM parsing, queries and writing; a Writer into caller storage |
+| `heap/encoding/json` | Validation, arena-backed mutable DOM parsing, queries, streaming writer, and `#typeof` reflection `marshal`/`unmarshal`/`write_value` |
+| `heap/errors` | Contextual application errors (`errors.Err`, `text`, `format`, `wrap`, `message`, `io_cause`, `parse_cause`) |
 | `core/encoding/jsonrpc` | Content-Length message framing (LSP and DAP base protocol): headers, and an incremental decoder with header and body limits |
 | `core/encoding/csv` | RFC 4180 field scanner, stream scanners (read-ahead, or a record at a time in caller storage) and writer |
 | `heap/encoding/ini` | INI scanner and one-pass `parse` into an arena table |
@@ -235,8 +236,8 @@ loop simply does not run.
 | `std/process` | Spawn, capture, process trees, nonblocking pipes, PATH lookup, shell and Windows quoting, environment and arguments (no spawning on iOS) |
 | `std/process/pty` | Pseudo-terminals: a child on a terminal this program reads, types into and resizes; POSIX ptys and Windows ConPTY (not iOS) |
 | `std/process/signal` | Interrupt, terminate, hangup, window-change, suspend and continue signals as queued events, read with `poll` or `wait`; `stop_job` for job control |
-| `std/thread`, `std/sync` | Arena-backed thread handles, scopes that join every thread; portable synchronization and bounded channels |
-| `std/thread/posix` | Threads from libc's pthreads, for threads that call into C libraries: std/thread's raw Linux kernel threads have no libc thread state. `posix.spawner()` hands them to a server or pool |
+| `std/thread`, `std/sync` | Arena-backed thread handles, scopes that join every thread (auto-uses libc pthreads when libc is linked on Linux); portable synchronization and bounded channels |
+| `std/thread/posix` | Explicit POSIX pthread spawner (`posix.spawner()`) and handles; on Linux `std/thread` already switches to pthreads automatically whenever libc is linked |
 | `std/thread/pool` | Fixed worker pool over a bounded arena queue with typed `submit`, and wait groups |
 | `std/fiber` | Multi-threaded stackful fibers on Linux, macOS and Windows: `resume`/`yield_now`, guarded stacks, per-thread panic hooks, isolated fibers whose panics stop only the fiber |
 | `std/sync/cache` | Per-worker copies of shared data: writers call `changed`, each worker rebuilds when `stale` says so |
