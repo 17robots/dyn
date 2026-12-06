@@ -475,105 +475,86 @@ pub fn f64x2_div(a, b: F64x2) F64x2 {
 
 pub fn load_u8x16(source: []const u8) u8x16 {
   if source.len < 16 {
-    #panic("short SIMD load")
+    #panic("simd.load_u8x16: slice has fewer than 16 lanes")
   }
-  out: u8x16
-  for i in 0..16 {
-    out[i] = source[i]
-  }
-  return out
+  return #bitcast(u8x16, (#cast(*const [16]u8, #cast(rawptr, &source[0]))).*)
 }
 
 pub fn store_u8x16(destination: []u8, value: u8x16) {
   if destination.len < 16 {
-    #panic("short SIMD store")
+    #panic("simd.store_u8x16: slice has fewer than 16 lanes")
   }
-  for i in 0..16 {
-    destination[i] = value[i]
-  }
+  (#cast(*[16]u8, #cast(rawptr, &destination[0]))).* = #bitcast([16]u8, value)
 }
 
 pub fn load_u32x4(source: []const u32) u32x4 {
   if source.len < 4 {
-    #panic("short SIMD load")
+    #panic("simd.load_u32x4: slice has fewer than 4 lanes")
   }
-  return [source[0], source[1], source[2], source[3]]
+  return #bitcast(u32x4, (#cast(*const [16]u8, #cast(rawptr, &source[0]))).*)
 }
 
 pub fn store_u32x4(destination: []u32, value: u32x4) {
   if destination.len < 4 {
-    #panic("short SIMD store")
+    #panic("simd.store_u32x4: slice has fewer than 4 lanes")
   }
-  for i in 0..4 {
-    destination[i] = value[i]
-  }
+  (#cast(*[16]u8, #cast(rawptr, &destination[0]))).* = #bitcast([16]u8, value)
 }
 
 pub fn load_f32x4(source: []const f32) f32x4 {
   if source.len < 4 {
-    #panic("short SIMD load")
+    #panic("simd.load_f32x4: slice has fewer than 4 lanes")
   }
-  return [source[0], source[1], source[2], source[3]]
+  return #bitcast(f32x4, (#cast(*const [16]u8, #cast(rawptr, &source[0]))).*)
 }
 
 pub fn store_f32x4(destination: []f32, value: f32x4) {
   if destination.len < 4 {
-    #panic("short SIMD store")
+    #panic("simd.store_f32x4: slice has fewer than 4 lanes")
   }
-  for i in 0..4 {
-    destination[i] = value[i]
-  }
+  (#cast(*[16]u8, #cast(rawptr, &destination[0]))).* = #bitcast([16]u8, value)
 }
 
 pub fn load_f64x2(source: []const f64) f64x2 {
   if source.len < 2 {
-    #panic("short SIMD load")
+    #panic("simd.load_f64x2: slice has fewer than 2 lanes")
   }
-  return [source[0], source[1]]
+  return #bitcast(f64x2, (#cast(*const [16]u8, #cast(rawptr, &source[0]))).*)
 }
 
 pub fn store_f64x2(destination: []f64, value: f64x2) {
   if destination.len < 2 {
-    #panic("short SIMD store")
+    #panic("simd.store_f64x2: slice has fewer than 2 lanes")
   }
-  destination[0] = value[0]
-  destination[1] = value[1]
+  (#cast(*[16]u8, #cast(rawptr, &destination[0]))).* = #bitcast([16]u8, value)
 }
 
 pub fn load_f32x8(source: []const f32) f32x8 {
   if source.len < 8 {
-    #panic("short SIMD load")
+    #panic("simd.load_f32x8: slice has fewer than 8 lanes")
   }
-  out: f32x8
-  for i in 0..8 {
-    out[i] = source[i]
-  }
-  return out
+  return #bitcast(f32x8, (#cast(*const [32]u8, #cast(rawptr, &source[0]))).*)
 }
 
 pub fn store_f32x8(destination: []f32, value: f32x8) {
   if destination.len < 8 {
-    #panic("short SIMD store")
+    #panic("simd.store_f32x8: slice has fewer than 8 lanes")
   }
-  for i in 0..8 {
-    destination[i] = value[i]
-  }
+  (#cast(*[32]u8, #cast(rawptr, &destination[0]))).* = #bitcast([32]u8, value)
 }
 
 pub fn load_f64x4(source: []const f64) f64x4 {
   if source.len < 4 {
-    #panic("short SIMD load")
+    #panic("simd.load_f64x4: slice has fewer than 4 lanes")
   }
-  return [source[0], source[1], source[2], source[3]]
+  return #bitcast(f64x4, (#cast(*const [32]u8, #cast(rawptr, &source[0]))).*)
 }
 
 pub fn store_f64x4(destination: []f64, value: f64x4) {
   if destination.len < 4 {
-    #panic("short SIMD store")
+    #panic("simd.store_f64x4: slice has fewer than 4 lanes")
   }
-  for i in 0..4 {
-    destination[i] = value[i]
-  }
+  (#cast(*[32]u8, #cast(rawptr, &destination[0]))).* = #bitcast([32]u8, value)
 }
 
 pub fn sum_u32x4(v: u32x4) u32 {
@@ -707,38 +688,32 @@ pub fn abs_i32x4(v: i32x4) i32x4 {
 
 pub fn load_i32x4(source: []const i32) i32x4 {
   if source.len < 4 { #panic("simd.load_i32x4: slice has fewer than 4 lanes") }
-  out: i32x4
-  for i in 0..4 { out[i] = source[i] }
-  return out
+  return #bitcast(i32x4, (#cast(*const [16]u8, #cast(rawptr, &source[0]))).*)
 }
 
 pub fn store_i32x4(destination: []i32, value: i32x4) {
   if destination.len < 4 { #panic("simd.store_i32x4: slice has fewer than 4 lanes") }
-  for i in 0..4 { destination[i] = value[i] }
+  (#cast(*[16]u8, #cast(rawptr, &destination[0]))).* = #bitcast([16]u8, value)
 }
 
 pub fn load_u32x8(source: []const u32) u32x8 {
   if source.len < 8 { #panic("simd.load_u32x8: slice has fewer than 8 lanes") }
-  out: u32x8
-  for i in 0..8 { out[i] = source[i] }
-  return out
+  return #bitcast(u32x8, (#cast(*const [32]u8, #cast(rawptr, &source[0]))).*)
 }
 
 pub fn store_u32x8(destination: []u32, value: u32x8) {
   if destination.len < 8 { #panic("simd.store_u32x8: slice has fewer than 8 lanes") }
-  for i in 0..8 { destination[i] = value[i] }
+  (#cast(*[32]u8, #cast(rawptr, &destination[0]))).* = #bitcast([32]u8, value)
 }
 
 pub fn load_i32x8(source: []const i32) i32x8 {
   if source.len < 8 { #panic("simd.load_i32x8: slice has fewer than 8 lanes") }
-  out: i32x8
-  for i in 0..8 { out[i] = source[i] }
-  return out
+  return #bitcast(i32x8, (#cast(*const [32]u8, #cast(rawptr, &source[0]))).*)
 }
 
 pub fn store_i32x8(destination: []i32, value: i32x8) {
   if destination.len < 8 { #panic("simd.store_i32x8: slice has fewer than 8 lanes") }
-  for i in 0..8 { destination[i] = value[i] }
+  (#cast(*[32]u8, #cast(rawptr, &destination[0]))).* = #bitcast([32]u8, value)
 }
 
 pub fn min_f32x4(a, b: f32x4) f32x4 {

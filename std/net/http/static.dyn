@@ -79,8 +79,19 @@ pub fn content_type(name: []const u8) []const u8 {
   slash := bytes.find_last_byte(name, '/') catch name.len
   if slash != name.len && slash > dot { return "application/octet-stream" }
   extension := name[dot + 1..]
-  for item in MimeTypes {
-    if bytes.equal_ascii_fold(item.extension, extension) { return item.content_type }
+  if extension.len == 0 || extension.len > 16 { return "application/octet-stream" }
+  lower: [16]u8
+  for i in 0..extension.len {
+    lower[i] = bytes.ascii_lower(extension[i])
+  }
+  key := lower[..extension.len]
+  low: usize = 0
+  high := MimeTypes.len
+  for low < high {
+    mid := low + (high - low) / 2
+    cmp := bytes.compare(MimeTypes[mid].extension, key)
+    if cmp == 0 { return MimeTypes[mid].content_type }
+    if cmp < 0 { low = mid + 1 } else { high = mid }
   }
   return "application/octet-stream"
 }
@@ -157,8 +168,9 @@ pub fn find_asset(assets: *const Assets, path: []const u8) *const Asset {
   for low < high {
     middle := low + (high - low) / 2
     candidate := &assets.items[middle]
-    if bytes.equal(candidate.path, path) { return candidate }
-    if bytes.compare(candidate.path, path) < 0 {
+    cmp := bytes.compare(candidate.path, path)
+    if cmp == 0 { return candidate }
+    if cmp < 0 {
       low = middle + 1
     } else {
       high = middle
@@ -179,11 +191,20 @@ pub fn load_directory(arena: *mem.Arena, root: []const u8, storage: []Asset, max
   return assets
 }
 
+fn join_temp_path(scratch: []u8, arena: *mem.Arena, left: []const u8, right: []const u8) []const u8 {
+  if left.len + right.len + 2 + mem.ArenaBufferOverhead <= scratch.len {
+    temp := mem.arena_from_buffer(scratch)
+    return paths.join(temp, left, right)
+  }
+  return paths.join(arena, left, right)
+}
+
 fn load_tree(arena: *mem.Arena, root: []const u8, relative: []const u8, assets: *Assets, maximum: usize, depth: usize) !io.IoErr {
   if depth > 32 { fail .InvalidInput }
+  path_scratch: [1024 + mem.ArenaBufferOverhead]u8
   directory_path := root
   if relative.len > 0 {
-    directory_path = paths.join(arena, root, relative)
+    directory_path = join_temp_path(path_scratch[..], arena, root, relative)
   }
   listing: [4096]u8
   directory := try files.open_directory(directory_path, listing[..])
@@ -192,15 +213,16 @@ fn load_tree(arena: *mem.Arena, root: []const u8, relative: []const u8, assets: 
     entry := try files.next_entry(&directory)
     if directory.ended { return }
     if entry.name.len == 0 || entry.name[0] == '.' { continue }
-    child := paths.join(arena, relative, entry.name)
     if entry.kind == .Directory {
-      try load_tree(arena, root, child, assets, maximum, depth + 1)
+      child_dir := join_temp_path(path_scratch[..], arena, relative, entry.name)
+      try load_tree(arena, root, child_dir, assets, maximum, depth + 1)
       continue
     }
     if entry.kind != .File { continue }
     // More files than asset storage.
     if assets.count == assets.items.len { fail .Capacity }
-    path := paths.join(arena, root, child)
+    child := paths.join(arena, relative, entry.name)
+    path := join_temp_path(path_scratch[..], arena, root, child)
     // A failed read must not become an empty asset.
     contents := try files.read_all(arena, path, maximum)
     assets.items[assets.count] = push_asset(arena, child, contents)
@@ -243,17 +265,13 @@ pub fn accepts_encoding(request: *const Request, coding: []const u8) bool {
   return wildcard
 }
 
-// If-None-Match against etag: "*" or a listed tag, comparing weakly (W/
-// prefixes ignored), as RFC 9110 13.1.2 requires for GET and HEAD.
-pub fn etag_matches(request: *const Request, etag: []const u8) bool {
-  header := find_header(request, "If-None-Match")
-  if !header.found { return false }
-  if bytes.equal(trim_ows(header.value), "*") { return true }
+fn etag_matches_value(header_value: []const u8, etag: []const u8) bool {
+  if bytes.equal(trim_ows(header_value), "*") { return true }
   wanted := etag
   if bytes.starts_with(wanted, "W/") {
     wanted = wanted[2..]
   }
-  rest := header.value
+  rest := header_value
   for rest.len > 0 {
     end := bytes.find_byte(rest, ',') catch rest.len
     item := trim_ows(rest[..end])
@@ -265,6 +283,14 @@ pub fn etag_matches(request: *const Request, etag: []const u8) bool {
     rest = rest[end + 1..]
   }
   return false
+}
+
+// If-None-Match against etag: "*" or a listed tag, comparing weakly (W/
+// prefixes ignored), as RFC 9110 13.1.2 requires for GET and HEAD.
+pub fn etag_matches(request: *const Request, etag: []const u8) bool {
+  header := find_header(request, "If-None-Match")
+  if !header.found { return false }
+  return etag_matches_value(header.value, etag)
 }
 
 // A single byte range of a representation, as a half-open interval.
@@ -370,8 +396,9 @@ pub fn serve_asset(response: *Response, request: *const Request, asset: *const A
     count += 1
   }
   not_modified := false
-  if find_header(request, "If-None-Match").found {
-    not_modified = etag_matches(request, asset.etag)
+  if_none_match := find_header(request, "If-None-Match")
+  if if_none_match.found {
+    not_modified = etag_matches_value(if_none_match.value, asset.etag)
   } else if asset.modified != 0 {
     since := find_header(request, "If-Modified-Since")
     if since.found {

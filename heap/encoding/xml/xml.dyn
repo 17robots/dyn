@@ -1,5 +1,6 @@
 use "core/io"
 use parse "core/parse"
+use "core/slice"
 use utf8 "core/unicode/utf8"
 use bytes "core/bytes"
 
@@ -25,8 +26,8 @@ pub fn stream_scanner(input: io.Reader, storage: []u8) StreamScanner {
 fn shift_stream(state: *StreamScanner) {
   if state.consumed == 0 { return }
   remaining := state.used - state.consumed
-  for i in 0..remaining {
-    state.storage[i] = state.storage[state.consumed + i]
+  if remaining > 0 {
+    _ = slice.move(state.storage[..remaining], state.storage[state.consumed..state.used])
   }
   state.used = remaining
   state.consumed = 0
@@ -42,23 +43,30 @@ fn stream_ended(state: *StreamScanner) Event {
 }
 pub fn next_stream(state: *StreamScanner) Event!io.IoErr {
   if state.failed { return stream_ended(state) }
-  shift_stream(state)
+  if state.consumed == state.used {
+    state.used = 0
+    state.consumed = 0
+    state.scanned = 0
+    state.quote = 0
+  }
   for true {
-    if state.used > 0 {
-      complete := state.storage[0] != '<'
+    avail := state.used - state.consumed
+    if avail > 0 {
+      window := state.storage[state.consumed..state.used]
+      complete := window[0] != '<'
       // Delay classification until the comment prefix can be distinguished.
-      if state.used >= 9 || state.input_done || (state.used >= 4 && state.storage[2] != '[') {
-        comment := starts(state.storage[..state.used], 0, "<!--")
-        cdata := starts(state.storage[..state.used], 0, "<![CDATA[")
-        processing := starts(state.storage[..state.used], 0, "<?")
-        for !complete && state.scanned < state.used {
+      if avail >= 9 || state.input_done || (avail >= 4 && window[2] != '[') {
+        comment := starts(window, 0, "<!--")
+        cdata := starts(window, 0, "<![CDATA[")
+        processing := starts(window, 0, "<?")
+        for !complete && state.scanned < avail {
           at := state.scanned
-          byte := state.storage[at]
+          byte := window[at]
           state.scanned += 1
           if cdata {
-            complete = at >= 2 && byte == '>' && state.storage[at - 1] == ']' && state.storage[at - 2] == ']'
+            complete = at >= 2 && byte == '>' && window[at - 1] == ']' && window[at - 2] == ']'
           } else if comment {
-            complete = at >= 2 && byte == '>' && state.storage[at - 1] == '-' && state.storage[at - 2] == '-'
+            complete = at >= 2 && byte == '>' && window[at - 1] == '-' && window[at - 2] == '-'
           } else if state.quote != 0 {
             if byte == state.quote {
               state.quote = 0
@@ -66,26 +74,37 @@ pub fn next_stream(state: *StreamScanner) Event!io.IoErr {
           } else if byte == 39 || byte == '"' {
             state.quote = byte
           } else if byte == '>' {
-            complete = !processing || (at > 0 && state.storage[at - 1] == '?')
+            complete = !processing || (at > 0 && window[at - 1] == '?')
           }
         }
       }
       if complete || state.input_done {
-        candidate := scanner(state.storage[..state.used])
+        candidate := scanner(window)
         parsed := next(&candidate) catch {
           state.failed = true
           _ = stream_ended(state)
           fail .InvalidInput
         }
         if candidate.ended { return stream_ended(state) }
-        state.consumed = candidate.offset
+        state.consumed += candidate.offset
+        state.scanned = 0
+        state.quote = 0
         return parsed
       }
     } else if state.input_done { return stream_ended(state) }
     if state.used == state.storage.len {
-      state.failed = true
-      _ = stream_ended(state)
-      fail .Capacity
+      if state.consumed > 0 {
+        // Compact only when the buffer runs out of tail room.
+        saved_scanned := state.scanned
+        saved_quote := state.quote
+        shift_stream(state)
+        state.scanned = saved_scanned
+        state.quote = saved_quote
+      } else {
+        state.failed = true
+        _ = stream_ended(state)
+        fail .Capacity
+      }
     }
     count := io.read(state.input, state.storage[state.used..]) catch err {
       state.failed = true
@@ -241,15 +260,7 @@ fn valid_text(text: []const u8, attribute: bool) bool {
         }
         if index == entity.len { return false }
         for index < entity.len {
-          byte := entity[index]
-          digit: u32 = 16
-          if byte >= '0' && byte <= '9' {
-            digit = (byte - '0')
-          } else if byte >= 'a' && byte <= 'f' {
-            digit = #cast(u32, (byte - 'a')) + 10
-          } else if byte >= 'A' && byte <= 'F' {
-            digit = #cast(u32, (byte - 'A')) + 10
-          }
+          digit := #cast(u32, parse.digit_value(entity[index]))
           if digit >= base || value > (1114111 - digit) / base { return false }
           value = value * base + digit
           index += 1
@@ -404,16 +415,32 @@ pub fn next_attribute(state: *AttributeScanner) Attribute!parse.ParseErr {
   return Attribute{ name: name, value: value }
 }
 fn valid_attributes(event: Event) bool {
+  seen: [32][]const u8
+  seen_count: usize = 0
   scan := attributes(event)
   for {
     before := scan.offset
     item := next_attribute(&scan) catch { return false }
     if scan.ended { return true }
-    previous := attributes(event)
-    for previous.offset < before {
-      other := next_attribute(&previous) catch { return false }
-      if previous.ended { break }
-      if bytes.equal(other.name, item.name) { return false }
+    if seen_count < 32 {
+      for i in 0..seen_count {
+        if bytes.equal(seen[i], item.name) { return false }
+      }
+      seen[seen_count] = item.name
+      seen_count += 1
+    } else {
+      for i in 0..32 {
+        if bytes.equal(seen[i], item.name) { return false }
+      }
+      // Rare >32 attributes on one element: scan remaining prior names.
+      previous := attributes(event)
+      skipped: usize = 0
+      for previous.offset < before {
+        other := next_attribute(&previous) catch { return false }
+        if previous.ended { break }
+        if skipped >= 32 && bytes.equal(other.name, item.name) { return false }
+        skipped += 1
+      }
     }
   }
   return false

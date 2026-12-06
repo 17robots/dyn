@@ -1474,9 +1474,14 @@ static bool preemptible(const Linker *linker, const LinkSymbol *symbol) {
            !symbol->absolute;
   /* A hidden reference binds inside this module, even if a dependency exports
      the same name. In particular, runtime unwind boundary references are
-     defined by this linker after layout, not imported from another DSO. */
+     defined by this linker after layout, not imported from another DSO.
+     Undefined weak GOT references in dynamic executables (such as exit or
+     pthread_create) also emit a dynamic GLOB_DAT relocation so ld.so resolves
+     them when libc is loaded directly or transitively, while static binaries
+     leave the GOT slot at zero. */
   return symbol->visibility == STV_DEFAULT &&
-         (symbol->shared || (linker->shared_output && symbol->referenced));
+         (symbol->shared || (linker->dynamic && !linker->shared_output && symbol->got && !symbol->strong_reference) ||
+          (linker->shared_output && symbol->referenced));
 }
 static bool function_like(const LinkSymbol *symbol) {
   return symbol->shared_type == STT_FUNC || symbol->shared_type == STT_GNU_IFUNC;

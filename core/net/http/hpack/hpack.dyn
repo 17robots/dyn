@@ -8,6 +8,7 @@
 // encoder never uses a dynamic table, so it needs no state.
 use bytes "core/bytes"
 use parse "core/parse"
+use "core/slice"
 
 // The table size both sides start with (SETTINGS_HEADER_TABLE_SIZE).
 pub const DefaultTableSize: usize = 4096
@@ -127,9 +128,7 @@ pub fn read_string(block: []const u8, prefix: u8, destination: []u8) Text!parse.
   encoded := block[length.consumed..length.consumed + length.value]
   if !huffman {
     if encoded.len > destination.len { fail .TooLarge(length.consumed) }
-    for i in 0..encoded.len {
-      destination[i] = encoded[i]
-    }
+    _ = slice.copy(destination[..encoded.len], encoded)
     return Text{ length: encoded.len, consumed: length.consumed + length.value }
   }
   decoded := huffman_decode(encoded, destination) catch err { fail parse.shifted(err, length.consumed) }
@@ -210,7 +209,8 @@ fn static_value(index: usize) []const u8 {
 
 // Dynamic entry index (1 is the newest).
 fn dynamic_entry(table: *const Table, index: usize) Entry {
-  position := (table.first + table.count - index) % table.entries.len
+  position := table.first + table.count - index
+  if position >= table.entries.len { position -= table.entries.len }
   return table.entries[position]
 }
 
@@ -218,7 +218,8 @@ fn evict_oldest(table: *Table) {
   oldest := table.entries[table.first]
   table.size -= oldest.name_length + oldest.value_length + EntryOverhead
   table.start = oldest.offset + oldest.name_length + oldest.value_length
-  table.first = (table.first + 1) % table.entries.len
+  table.first += 1
+  if table.first == table.entries.len { table.first = 0 }
   table.count -= 1
   if table.count == 0 {
     table.start = 0
@@ -243,25 +244,22 @@ fn insert(table: *Table, name: []const u8, value: []const u8) {
   if table.end + size > table.storage.len {
     // Compact: live bytes are contiguous, oldest first.
     live := table.end - table.start
-    for i in 0..live {
-      table.storage[i] = table.storage[table.start + i]
-    }
-    for i in 0..table.count {
-      position := (table.first + i) % table.entries.len
+    _ = slice.move(table.storage[..live], table.storage[table.start..table.end])
+    position := table.first
+    for _ in 0..table.count {
       table.entries[position].offset -= table.start
+      position += 1
+      if position == table.entries.len { position = 0 }
     }
     table.start = 0
     table.end = live
   }
   at := table.end
-  for i in 0..name.len {
-    table.storage[at + i] = name[i]
-  }
-  for i in 0..value.len {
-    table.storage[at + name.len + i] = value[i]
-  }
+  _ = slice.copy(table.storage[at..at + name.len], name)
+  _ = slice.copy(table.storage[at + name.len..at + size], value)
   table.end += size
-  position := (table.first + table.count) % table.entries.len
+  position := table.first + table.count
+  if position >= table.entries.len { position -= table.entries.len }
   table.entries[position] = Entry{ offset: at, name_length: name.len, value_length: value.len }
   table.count += 1
   table.size += size + EntryOverhead
@@ -284,9 +282,7 @@ fn lookup(table: *const Table, index: usize) Named {
 
 fn copy_into(destination: []u8, source: []const u8) bool {
   if source.len > destination.len { return false }
-  for i in 0..source.len {
-    destination[i] = source[i]
-  }
+  _ = slice.copy(destination[..source.len], source)
   return true
 }
 
@@ -392,9 +388,7 @@ pub fn write_string(destination: []u8, flags: u8, prefix: u8, text: []const u8, 
   }
   head := write_integer(destination, flags, prefix, source.len)
   if head == 0 || source.len > destination.len - head { return 0 }
-  for i in 0..source.len {
-    destination[head + i] = source[i]
-  }
+  _ = slice.copy(destination[head..head + source.len], source)
   return head + source.len
 }
 

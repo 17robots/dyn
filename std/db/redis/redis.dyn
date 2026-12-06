@@ -108,20 +108,17 @@ fn read_exact_into(c: *Client, dst: []u8) !io.IoErr {
   }
 }
 
-fn read_line(c: *Client, arena: *mem.Arena) []u8!io.IoErr {
-  tmp: [4096]u8
+fn read_line_into(c: *Client, dst: []u8) []u8!io.IoErr {
   n: usize = 0
   for {
     b := try read_byte(c)
     if b == '\r' {
       lf := try read_byte(c)
       if lf != '\n' { fail .InvalidInput }
-      out := mem.push_bytes(arena, n)
-      _ = slice.copy(out, tmp[..n])
-      return out
+      return dst[..n]
     }
-    if n >= 4096 { fail .InvalidInput }
-    tmp[n] = b
+    if n >= dst.len { fail .InvalidInput }
+    dst[n] = b
     n += 1
   }
   fail .InvalidInput
@@ -140,9 +137,14 @@ pub fn read_value(c: *Client, arena: *mem.Arena) Value!io.IoErr {
 fn read_value_depth(c: *Client, arena: *mem.Arena, depth: usize) Value!io.IoErr {
   if depth > 32 { fail .InvalidInput }
   prefix := try read_byte(c)
-  line := try read_line(c, arena)
-  if prefix == '+' { return Value{ kind: .SimpleString, text: line } }
-  if prefix == '-' { return Value{ kind: .Error, text: line } }
+  line_buf: [4096]u8
+  line := try read_line_into(c, line_buf[..])
+  if prefix == '+' || prefix == '-' {
+    out := mem.push_bytes(arena, line.len)
+    _ = slice.copy(out, line)
+    if prefix == '+' { return Value{ kind: .SimpleString, text: out } }
+    return Value{ kind: .Error, text: out }
+  }
   if prefix == ':' {
     n := try parse_i64(line)
     return Value{ kind: .Integer, integer: n }
@@ -258,13 +260,31 @@ pub fn pipeline_init(arena: *mem.Arena) Pipeline {
   return p
 }
 
-pub fn pipeline_push(p: *Pipeline, arena: *mem.Arena, args: []const []const u8) {
-  mark := mem.arena_mark(arena)
-  encoded := encode_command(arena, args)
-  for b in encoded {
-    array.push(&p.wire, b)
+fn pipeline_append(wire: *array.Array<u8>, text: []const u8) {
+  for b in text {
+    array.push(wire, b)
   }
-  mem.arena_rewind(arena, mark)
+}
+
+fn pipeline_append_u64(wire: *array.Array<u8>, value: u64) {
+  buf: [32]u8
+  out := fmt.buffer(buf[..])
+  fmt.write_u64(&out, value)
+  pipeline_append(wire, out.data[..out.length])
+}
+
+pub fn pipeline_push(p: *Pipeline, arena: *mem.Arena, args: []const []const u8) {
+  _ = arena
+  array.push(&p.wire, '*')
+  pipeline_append_u64(&p.wire, args.len)
+  pipeline_append(&p.wire, "\r\n")
+  for arg in args {
+    array.push(&p.wire, '$')
+    pipeline_append_u64(&p.wire, arg.len)
+    pipeline_append(&p.wire, "\r\n")
+    pipeline_append(&p.wire, arg)
+    pipeline_append(&p.wire, "\r\n")
+  }
   p.count += 1
 }
 

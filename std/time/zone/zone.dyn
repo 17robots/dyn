@@ -453,11 +453,15 @@ fn put_offset(output: []u8, used: *usize, offset: i32, colon: bool) bool {
 // %b and %B month, %Z abbreviation, %z offset as +hhmm, %:z as +hh:mm and %%
 // a percent sign. Other bytes copy through. An unknown directive returns "".
 pub fn format(arena: *mem.Arena, pattern: []const u8, value: *const Local) []u8 {
+  date := &value.value
+  if !time.valid(date) {
+    empty: []u8
+    return empty
+  }
   mark := mem.arena_mark(arena)
   capacity := pattern.len * (12 + value.abbreviation.len) + 16
   output := mem.push_bytes(arena, capacity)
   used: usize = 0
-  date := &value.value
   at: usize = 0
   ok := true
   for ok && at < pattern.len {

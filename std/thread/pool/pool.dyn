@@ -57,7 +57,9 @@ fn worker(pool: *Pool) isize {
     }
     if pool.count == 0 { break }
     task := pool.tasks[pool.head]
-    pool.head = (pool.head + 1) % pool.tasks.len
+    next := pool.head + 1
+    if next == pool.tasks.len { next = 0 }
+    pool.head = next
     pool.count -= 1
     pool.running += 1
     sync.unlock(&pool.lock)
@@ -113,7 +115,9 @@ fn submit_task(pool: *Pool, task: Task) bool {
     sync.unlock(&pool.lock)
     return false
   }
-  pool.tasks[(pool.head + pool.count) % pool.tasks.len] = task
+  idx := pool.head + pool.count
+  if idx >= pool.tasks.len { idx -= pool.tasks.len }
+  pool.tasks[idx] = task
   pool.count += 1
   sync.condition_signal(&pool.ready)
   sync.unlock(&pool.lock)

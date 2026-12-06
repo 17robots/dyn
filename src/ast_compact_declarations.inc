@@ -193,12 +193,17 @@ static bool compact_add_struct_fields(const DynSource *s, DynAstProgram *a,
         else if ((ck != EXP_NAME || compact_flag(c, EXP_PRIMARY)))
           init = c;
       }
+      a->type_param_error = NULL;
       DynType type = compact_null(tq)
                          ? DYN_TYPE_ERROR
                          : compact_type(compact_child(tq, 0), s, a);
       st = &a->structs[struct_id]; /* an instance may have moved the table */
-      if (type == DYN_TYPE_ERROR)
-        compact_report_unknown_type(tq, s, errors, "unknown or unsupported struct field type");
+      if (type == DYN_TYPE_ERROR) {
+        if (a->type_param_error)
+          compact_report(compact_child(tq, 0), s, errors, a->type_param_error);
+        else
+          compact_report_unknown_type(tq, s, errors, "unknown or unsupported struct field type");
+      }
       uint8_t bit_width = 0;
       if (!compact_null(bw)) {
         if (!st->packed || st->is_union) {
@@ -484,15 +489,21 @@ static bool compact_add_globals_with(const DynSource *s, DynAstProgram *a, unsig
       else if ((ck != EXP_NAME || compact_flag(c, EXP_PRIMARY)))
         init = c;
     }
+    CompactNode written_type = compact_null(tq)
+                                   ? (CompactNode){0}
+                                   : (!(compact_kind(tq) != SRC_QUALIFIER) ? compact_child(tq, 0) : tq);
+    bool type_reported = false;
+    a->type_param_error = NULL;
     DynType type = compact_null(tq)
                        ? DYN_TYPE_INFER
-                       : compact_type(!(compact_kind(tq) != SRC_QUALIFIER)
-                                        ? compact_child(tq, 0)
-                                        : tq,
-                                    s, a);
-    if (type == DYN_TYPE_ERROR)
-      compact_report_unknown_type(!(compact_kind(tq) != SRC_QUALIFIER) ? compact_child(tq, 0) : tq, s, errors,
-                                  "unknown type in global declaration");
+                       : compact_type_for_init(written_type, init, !foreign && !compact_null(init),
+                                               s, a, errors, &type_reported);
+    if (type == DYN_TYPE_ERROR && !type_reported) {
+      if (a->type_param_error)
+        compact_report(written_type, s, errors, a->type_param_error);
+      else
+        compact_report_unknown_type(written_type, s, errors, "unknown type in global declaration");
+    }
     if (!is_const && !compact_null(init) && compact_kind(compact_unwrap(init)) == EXP_ARRAY &&
         compact_count(compact_unwrap(init)) == 0)
       compact_report(init, s, errors,
@@ -713,13 +724,17 @@ static bool compact_add_function_signatures(const DynSource *s,
           if (!(compact_kind(q) != SRC_QUALIFIER))
             tq = q;
         }
+        a->type_param_error = NULL;
         DynType type = compact_null(tq)
                            ? DYN_TYPE_ERROR
                            : compact_type(compact_child(tq, 0), s, a);
-        if (type == DYN_TYPE_ERROR)
-          compact_report_unknown_type(compact_null(tq) ? c : compact_child(tq, 0), s, errors,
-                                      "unknown type in parameter");
-        else if (type == DYN_TYPE_VOID)
+        if (type == DYN_TYPE_ERROR) {
+          if (a->type_param_error)
+            compact_report(compact_null(tq) ? c : compact_child(tq, 0), s, errors, a->type_param_error);
+          else
+            compact_report_unknown_type(compact_null(tq) ? c : compact_child(tq, 0), s, errors,
+                                        "unknown type in parameter");
+        } else if (type == DYN_TYPE_VOID)
           compact_report(tq, s, errors, "parameter requires a non-void type");
         for (CompactNode q = compact_child(c, 0); !compact_null(q); q = compact_next(q)) {
           if ((compact_kind(q) != EXP_NAME))
@@ -741,9 +756,14 @@ static bool compact_add_function_signatures(const DynSource *s,
       } else if (!(compact_kind(c) != SRC_VARIADIC))
         fn.variadic = true;
       else if (!(compact_kind(c) != EXP_TYPE)) {
+        a->type_param_error = NULL;
         fn.return_type = compact_type(c, s, a);
-        if (fn.return_type == DYN_TYPE_ERROR)
-          compact_report_unknown_type(c, s, errors, "unknown type in return signature");
+        if (fn.return_type == DYN_TYPE_ERROR) {
+          if (a->type_param_error)
+            compact_report(c, s, errors, a->type_param_error);
+          else
+            compact_report_unknown_type(c, s, errors, "unknown type in return signature");
+        }
       }
     }
     a->functions[a->function_count++] = fn;

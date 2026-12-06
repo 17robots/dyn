@@ -646,7 +646,7 @@ needs an operating system.
 
 - `enum HashAlg { Sha256, Sha384, Sha512, }`
 - `struct PublicKey { modulus: []const u8, exponent: []const u8, }`
-- `fn sha384_init(state: *sha512.State)`: FIPS 180-4 SHA-384 computed over core/crypto/sha512.
+- `fn sha384_init(state: *sha512.State)`: FIPS 180-4 SHA-384 wrappers forwarding to core/crypto/sha512.
 - `fn sha384_finish(state: *sha512.State, out: []u8)`
 - `fn sha384_sum(out: []u8, msg: []const u8)`
 - `fn parse_pkcs1(pkcs1_der: []const u8) PublicKey!parse.ParseErr`: Parses DER RSAPublicKey ::= SEQUENCE { modulus INTEGER, publicExponent INTEGER }.
@@ -671,6 +671,9 @@ needs an operating system.
 - `fn update(state: *State, input: []const u8)`: Adds input.
 - `fn finish(state: *State, destination: []u8) []u8`: Finishes into 64 caller-owned bytes, or returns an empty slice when destination is shorter or an update failed.
 - `fn sum(destination: []u8, input: []const u8) []u8`: Writes the 64-byte SHA-512 digest.
+- `fn sha384_init(state: *State)`: Starts state as an empty FIPS 180-4 SHA-384 stream.
+- `fn sha384_finish(state: *State, destination: []u8) []u8`: Finishes a SHA-384 stream into 48 caller-owned bytes, or empty slice on failure/short destination.
+- `fn sha384_sum(destination: []u8, input: []const u8) []u8`: Writes the 48-byte SHA-384 digest.
 
 ## core/crypto/x25519
 
@@ -1854,6 +1857,11 @@ needs an operating system.
 
 ## heap/encoding/json
 
+- `fn marshal<T>(arena: *mem.Arena, value: T) []u8!io.IoErr`: Encodes value as compact JSON in arena, sizing the allocation exactly.
+- `fn marshal_pretty<T>(arena: *mem.Arena, value: T, indent: usize) []u8!io.IoErr`: Encodes value as pretty-printed JSON in arena, indented by indent spaces per nesting level.
+- `fn write_value<T>(destination: io.Writer, value: T) !io.IoErr`: Streams value directly as compact JSON to destination without building an intermediate Value tree or arena copy.
+- `fn decode<T>(arena: *mem.Arena, value: *const Value) T!parse.ParseErr`: Decodes a parsed JSON Value into a typed Dyn value T, allocating slices, mutable byte buffers, and pointed-to values in arena.
+- `fn unmarshal<T>(arena: *mem.Arena, source: []const u8) T!parse.ParseErr`: Parses JSON source and decodes it directly into a typed Dyn value T.
 - `enum Kind { Missing, Null, Bool, Number, String, Array, Object }`: A value's kind.
 - `enum TokenKind { End, Invalid, Null, Bool, Number, String, ArrayBegin, ArrayEnd, ObjectBegin, ObjectEnd, Colon, Comma, }`
 - `struct Tokenizer { source: []const u8, offset: usize }`
@@ -1997,6 +2005,18 @@ needs an operating system.
 - `fn attributes(event: Event) AttributeScanner`
 - `fn next_attribute(state: *AttributeScanner) Attribute!parse.ParseErr`
 - `fn valid(source: []const u8, stack: [][]const u8) bool`
+
+## heap/errors
+
+- `struct WrappedIo { message: []const u8, cause: io.IoErr, }`
+- `struct WrappedParse { message: []const u8, cause: parse.ParseErr, }`
+- `enum Err { Message([]const u8), Io(WrappedIo), Parse(WrappedParse), }`
+- `fn text(message: []const u8) Err`: Wraps an existing message with no allocation.
+- `fn format(arena: *mem.Arena, template: []const u8, arguments: ...any) Err`: Builds a formatted error message in arena.
+- `fn message(err: Err) []const u8`: Returns the human-readable message carried by err.
+- `fn io_cause(err: Err) io.IoErr!`: Returns the underlying io.IoErr when err wraps one, or fails if it does not.
+- `fn parse_cause(err: Err) parse.ParseErr!`: Returns the underlying parse.ParseErr when err wraps one, or fails if it does not.
+- `fn wrap(arena: *mem.Arena, cause: any, template: []const u8, arguments: ...any) Err`: Wraps any error value (io.IoErr, parse.ParseErr, errors.Err, or a custom error enum) with a formatted context prefix in arena: "<context> ...
 
 ## heap/flags
 
@@ -2700,7 +2720,7 @@ needs an operating system.
 - `fn run_isolated<C>(arena: *mem.Arena, stack_size: usize, work: fn(*C), context: *C) !FiberErr`: Runs work(context) on a new isolated fiber until it finishes, resuming it each time it yields.
 - `const StackGuard: usize = os.StackGuard`: Bytes of no access below every stack: 64 KiB covers 64 KiB pages.
 - `const StackGuard: usize = 65536`: Bytes of no access below every stack: four 16 KiB pages.
-- `nocopy struct WorkPool { workers: [POOL_MAX_WORKERS]WorkerSlot, worker_count: usize, stack_size: usize, arena: *mem.Arena, alloc_mu: sync.Mutex, free_list: *Fiber, global_mu: sync.Mutex, wake_cond: sync.Condition, idle_cond: sync.Condition, global_q: [GLOBAL_Q_CAP]*Fiber, global_head: usize, global_count: usize, pending: atomic.AtomicUsize, steals: atomic.AtomicUsize, completed: atomic.AtomicUsize, stopping: atomic.AtomicU32, }`
+- `nocopy struct WorkPool { workers: [POOL_MAX_WORKERS]WorkerSlot, worker_count: usize, stack_size: usize, arena: *mem.Arena, alloc_mu: sync.Mutex, free_list: *Fiber, free_count: usize, global_mu: sync.Mutex, wake_cond: sync.Condition, idle_cond: sync.Condition, global_q: [GLOBAL_Q_CAP]*Fiber, global_head: usize, global_count: usize, pending: atomic.AtomicUsize, steals: atomic.AtomicUsize, completed: atomic.AtomicUsize, stopping: atomic.AtomicU32, }`
 - `const DefaultStackSize: usize = 64 * mem.KiB`: Default per-fiber stack size used by pool_open when PoolOptions.stack_size is 0.
 - `struct PoolOptions { workers: usize, stack_size: usize, }`: Options for pool_open.
 - `fn pool_open(arena: *mem.Arena, options: PoolOptions) *WorkPool!FiberErr`: Starts a work-stealing fiber pool using options with defaults for any zero fields.
@@ -2884,6 +2904,13 @@ needs an operating system.
 - `fn parse_ipv6(arena: *mem.Arena, packet: []const u8, identifier: u16, name: []const u8) []Ipv6!io.IoErr`
 - `fn resolve_ipv4(arena: *mem.Arena, name: []const u8, server: *const socket.Ipv4Address, timeout: i64) []Ipv4!io.IoErr`: The server transport address is IPv4;
 - `fn resolve_ipv6(arena: *mem.Arena, name: []const u8, server: *const socket.Ipv4Address, timeout: i64) []Ipv6!io.IoErr`
+- `fn parse_ipv4_literal(text: []const u8) Ipv4!`: Parses a dotted-quad IPv4 literal ("127.0.0.1") into an Ipv4 value.
+- `fn parse_ipv6_literal(text: []const u8) Ipv6!`: Parses an IPv6 literal (with optional surrounding `[...]` and optional `%zone` suffix, including `::` compression and IPv4-mapped ...
+- `fn lookup_hosts_ipv4(arena: *mem.Arena, name: []const u8) []Ipv4!io.IoErr`: Looks up IPv4 entries for name in the OS hosts file (/etc/hosts on Unix).
+- `fn lookup_hosts_ipv6(arena: *mem.Arena, name: []const u8) []Ipv6!io.IoErr`: Looks up IPv6 entries for name in the OS hosts file (/etc/hosts on Unix).
+- `fn system_nameservers(arena: *mem.Arena) []socket.Ipv4Address`: Reads IPv4 nameservers from /etc/resolv.conf, falling back to public resolvers (1.1.1.1, 8.8.8.8) only when no system resolv.conf entries ...
+- `fn lookup_ipv4(arena: *mem.Arena, name: []const u8, timeout: i64) []Ipv4!io.IoErr`: Resolves a hostname or IPv4 literal to one or more IPv4 addresses using: 1.
+- `fn lookup_ipv6(arena: *mem.Arena, name: []const u8, timeout: i64) []Ipv6!io.IoErr`: Resolves a hostname or IPv6 literal to one or more IPv6 (AAAA) addresses using: 1.
 
 ## std/net/http
 
@@ -2896,9 +2923,15 @@ needs an operating system.
 - `fn write_request_with( arena: *mem.Arena, method: []const u8, target: []const u8, host: []const u8, headers: []const Header, body: []const u8, keep_alive: bool, ) []u8`
 - `fn client_header(response: *const ClientResponse, name: []const u8) []const u8!io.IoErr`: Case-insensitive header lookup on a ClientResponse.
 - `fn client_do_with( arena: *mem.Arena, input: io.Reader, output: io.Writer, request: ClientRequest, ) ClientResponse!io.IoErr`
-- `struct ClientPool { entries: [8]PooledConn, tls_insecure_skip_verify: bool, tls_anchors: []const []const u8, tls_now_unix: i64, }`
+- `struct TlsTransport { handle: rawptr, reader: io.Reader, writer: io.Writer, close: fn(rawptr), }`: Optional custom TLS transport returned by ClientPool.tls_dial (for example, to plug in std/net/tls for TLS 1.2 / OpenSSL or custom mTLS ...
+- `type TlsDialFn = fn(*mem.Arena, rawptr, *net.Connection, []const u8) TlsTransport!io.IoErr`
+- `struct ClientPool { entries: [8]PooledConn, tls_insecure_skip_verify: bool, tls_anchors: []const []const u8, tls_now_unix: i64, // Per-operation socket/DNS timeout in nanoseconds; 0 disables timeouts. timeout_ns: i64, // Optional explicit DNS server for testing or custom resolution. dns_server: socket.Ipv4Address, has_dns_server: bool, // Optional custom TLS dialer (overrides built-in pure-Dyn tls13 when non-nil). tls_dial: TlsDialFn, tls_dial_user: rawptr, }`
+- `fn pool_load_system_roots(arena: *mem.Arena, pool: *ClientPool) !io.IoErr`: Preloads OS system root CAs into pool from a pool-lived arena so repeated HTTPS handshakes do not re-read the OS certificate bundle.
 - `fn pool_close(pool: *ClientPool)`
-- `fn client_fetch( arena: *mem.Arena, pool: *ClientPool, url_text: []const u8, method: []const u8, headers: []const Header, body: []const u8, max_redirects: u32, ) ClientResponse!io.IoErr`: Performs an HTTP/HTTPS request with connection pooling, custom headers, keep-alive reuse, and automatic 301/302/303/307/308 redirect ...
+- `fn client_fetch( arena: *mem.Arena, pool: *ClientPool, url_text: []const u8, method: []const u8, headers: []const Header, body: []const u8, max_redirects: u32, ) ClientResponse!io.IoErr`: Performs an HTTP/HTTPS request with DNS resolution (IPv4 + IPv6), OS system CA roots, connection pooling, custom headers, keep-alive reuse ...
+- `fn client_request( arena: *mem.Arena, url_text: []const u8, method: []const u8, headers: []const Header, body: []const u8, ) ClientResponse!io.IoErr`: One-shot HTTP/HTTPS request with DNS, OS root CAs, redirects (up to 5), and a 30-second default timeout.
+- `fn client_get(arena: *mem.Arena, url_text: []const u8) ClientResponse!io.IoErr`: One-shot HTTP/HTTPS GET request.
+- `fn client_post( arena: *mem.Arena, url_text: []const u8, content_type: []const u8, body: []const u8, ) ClientResponse!io.IoErr`: One-shot HTTP/HTTPS POST request with Content-Type and body.
 - `const CompressMinimum: usize = 1024`: Bodies shorter than this go out as they are: a gzip member has 18 bytes of framing, and small bodies fit one packet either way.
 - `const CompressHeaders: usize = 30`: Extra headers respond_compressed can carry besides Content-Encoding and Vary.
 - `fn respond_compressed(response: *Response, request: *const Request, body: []const u8, options: ResponseOptions, level: i32, encoder: *deflate.Encoder) !io.IoErr`: Like respond, with body gzipped at level (1-9) when that helps: the content type compresses (text, JSON, XML, SVG, JavaScript ...
@@ -3224,7 +3257,7 @@ needs an operating system.
 
 - `fn verify_cert_chain( arena: *mem.Arena, chain_ders: []const []const u8, anchors: []const []const u8, hostname: []const u8, ) !io.IoErr`: Verifies a leaf-first X.509 certificate chain against explicit trust anchors and optional hostname (supports Ed25519, ECDSA P-256 ...
 - `fn load_pem_roots(arena: *mem.Arena, pem_text: []const u8) []const []const u8!io.IoErr`: Decodes every `-----BEGIN CERTIFICATE-----` block in pem_text into DER slices.
-- `fn load_system_roots(arena: *mem.Arena) []const []const u8!io.IoErr`: Loads OS system root CA certificates from standard PEM bundle locations.
+- `fn load_system_roots(arena: *mem.Arena) []const []const u8!io.IoErr`: Loads OS system root CA certificates from SSL_CERT_FILE / CURL_CA_BUNDLE (when set), the native Windows ROOT certificate store, or standard ...
 - `const CIPHER_AES_256_GCM_SHA384: u16 = 0x1302`
 - `const CIPHER_CHACHA20_POLY1305_SHA256: u16 = 0x1303`
 - `const SIG_RSA_PKCS1_SHA256: u16 = 0x0401`
@@ -4056,7 +4089,7 @@ needs an operating system.
 - `fn id(thread: *const Thread) u32`: Mach thread identifier while unjoined;
 - `fn yield_now()`
 - `fn cpu_count() usize`: Logical CPUs currently available (hw.activecpu), at least 1.
-- `struct Thread { tid: atomic.AtomicU32, stack: []u8 }`: stack is the mapping spawn_with_size made for the thread, or empty.
+- `struct Thread { tid: atomic.AtomicU32, stack: []u8, pthread_handle: rawptr, pthread_entry: fn(rawptr) isize, pthread_context: rawptr, is_pthread: bool, joined: bool, }`: stack is the mapping spawn_with_size made for the thread, or empty.
 - `struct Thread { native: win.Thread }`
 
 ## std/thread/pool

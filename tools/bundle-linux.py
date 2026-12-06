@@ -47,7 +47,8 @@ def runtime_sources(dist, version):
         work = Path(temporary)
         root = Path(__file__).resolve().parents[1]
         shutil.copytree(root/'runtime', work/'runtime')
-        shutil.copy2(root/'LICENSE', work/'LICENSE')
+        for license_file in ('LICENSE', 'LICENSE-MIT', 'LICENSE-APACHE'):
+            shutil.copy2(root/license_file, work/license_file)
         shutil.copy2(root/'tools/build.py', work/'build.py')
         for tool in ('wasm-runtime.py', 'native-runtime.py', 'build-native-support.py'):
             shutil.copy2(root/'tools'/tool, work/tool)

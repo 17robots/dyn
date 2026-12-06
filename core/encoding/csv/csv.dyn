@@ -6,6 +6,7 @@
 // input or after a failure; that field's text is empty.
 use "core/io"
 use parse "core/parse"
+use "core/slice"
 // final_returned is set once the input's last field has been returned; the
 // next call then sets ended.
 pub struct Scanner { source: []const u8, offset: usize, final_returned: bool, ended: bool }
@@ -166,17 +167,21 @@ pub fn write_field(state: *Writer, value: []const u8, end_record: bool) !io.IoEr
       break
     }
   }
-  if quoted { try io.write(state.sink, "\"") }
-  start: usize = 0
-  for i in 0..value.len {
-    if value[i] == '"' {
-      if i > start { try io.write(state.sink, value[start..i]) }
-      try io.write(state.sink, "\"\"")
-      start = i + 1
+  if quoted {
+    try io.write(state.sink, "\"")
+    start: usize = 0
+    for i in 0..value.len {
+      if value[i] == '"' {
+        if i > start { try io.write(state.sink, value[start..i]) }
+        try io.write(state.sink, "\"\"")
+        start = i + 1
+      }
     }
+    if start < value.len { try io.write(state.sink, value[start..]) }
+    try io.write(state.sink, "\"")
+  } else if value.len > 0 {
+    try io.write(state.sink, value)
   }
-  if start < value.len { try io.write(state.sink, value[start..]) }
-  if quoted { try io.write(state.sink, "\"") }
   state.fields += 1
   if end_record {
     try io.write(state.sink, "\r\n")
@@ -331,9 +336,7 @@ fn buffered_record(state: *BufferedScanner) bool!io.IoErr {
     if state.consumed > 0 {
       // Move the unread bytes to the front to make room.
       remaining := state.used - state.consumed
-      for i in 0..remaining {
-        state.storage[i] = state.storage[state.consumed + i]
-      }
+      _ = slice.move(state.storage[..remaining], state.storage[state.consumed..state.used])
       state.used = remaining
       state.consumed = 0
     }

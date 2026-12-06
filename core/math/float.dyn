@@ -45,28 +45,33 @@ pub fn is_finite<T>(x: T) bool {
 
 pub fn sqrt<T>(x: T) T {
   #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
-  return #cast(T, sqrt_f64(#cast(f64, x)))
+  return #sqrt(x)
 }
 pub fn floor<T>(x: T) T {
   #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
-  return #cast(T, floor_f64(#cast(f64, x)))
+  return #floor(x)
 }
 pub fn ceil<T>(x: T) T {
   #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
-  return #cast(T, ceil_f64(#cast(f64, x)))
+  return #ceil(x)
 }
 pub fn trunc<T>(x: T) T {
   #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
-  return #cast(T, trunc_f64(#cast(f64, x)))
+  return #trunc(x)
 }
 // Rounds half away from zero.
 pub fn round<T>(x: T) T {
   #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
-  return #cast(T, round_f64(#cast(f64, x)))
+  return #round(x)
 }
 // x's magnitude with sign's sign.
 pub fn copysign<T>(x, sign: T) T {
   #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+  if #sizeof(T) == 4 {
+    magnitude := #bitcast(u32, #cast(f32, x)) & 0x7fffffff
+    sign_bit := #bitcast(u32, #cast(f32, sign)) & 0x80000000
+    return #cast(T, #bitcast(f32, magnitude | sign_bit))
+  }
   return #cast(T, copysign_f64(#cast(f64, x), #cast(f64, sign)))
 }
 // x * y + z with one rounding.
@@ -75,10 +80,12 @@ pub fn fma<T>(x, y, z: T) T {
 }
 pub fn sin<T>(x: T) T {
   #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+  if #sizeof(T) == 4 { return #cast(T, sin_f32(#cast(f32, x))) }
   return #cast(T, sin_f64(#cast(f64, x)))
 }
 pub fn cos<T>(x: T) T {
   #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+  if #sizeof(T) == 4 { return #cast(T, cos_f32(#cast(f32, x))) }
   return #cast(T, cos_f64(#cast(f64, x)))
 }
 pub fn tan<T>(x: T) T {
@@ -103,10 +110,12 @@ pub fn atan2<T>(y, x: T) T {
 }
 pub fn exp<T>(x: T) T {
   #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+  if #sizeof(T) == 4 { return #cast(T, exp_f32(#cast(f32, x))) }
   return #cast(T, exp_f64(#cast(f64, x)))
 }
 pub fn exp2<T>(x: T) T {
   #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+  if #sizeof(T) == 4 { return #cast(T, exp2_f32(#cast(f32, x))) }
   return #cast(T, exp2_f64(#cast(f64, x)))
 }
 pub fn log<T>(x: T) T {
@@ -123,6 +132,7 @@ pub fn log10<T>(x: T) T {
 }
 pub fn pow<T>(x, y: T) T {
   #assert(#typeof(T).kind == .Float, "core/math takes f32 or f64; #cast an integer first")
+  if #sizeof(T) == 4 { return #cast(T, pow_f32(#cast(f32, x), #cast(f32, y))) }
   if signaling_nan(x) || signaling_nan(y) { return #cast(T, nan()) }
   return #cast(T, pow_f64(#cast(f64, x), #cast(f64, y)))
 }
@@ -218,30 +228,15 @@ fn copysign_f64(x, sign: f64) f64 {
   return #bitcast(f64, magnitude | sign_bit)
 }
 
-// #trunc, #floor, #ceil, #round, #sqrt and #fma are compiler builtins: one
-// instruction where the target has it, a software routine elsewhere.
+// #trunc and #sqrt are compiler builtins: one instruction where the target has
+// it, a software routine elsewhere.
 fn trunc_f64(x: f64) f64 {
   return #trunc(x)
-}
-fn floor_f64(x: f64) f64 {
-  return #floor(x)
-}
-fn ceil_f64(x: f64) f64 {
-  return #ceil(x)
-}
-// Rounds half away from zero.
-fn round_f64(x: f64) f64 {
-  return #round(x)
 }
 
 // Correctly rounded.
 fn sqrt_f64(x: f64) f64 {
   return #sqrt(x)
-}
-
-// x * y + z with one rounding.
-fn fma_f64(x, y, z: f64) f64 {
-  return #fma(x, y, z)
 }
 
 struct Split { mantissa: u64, exponent: i32, negative: bool }
@@ -257,6 +252,31 @@ fn split_float(x: f64) Split {
 
 // fdlibm-style kernels below. Constants are the published fdlibm values.
 
+fn exp_f32(x: f32) f32 {
+  if x != x { return x }
+  xd := #cast(f64, x)
+  if xd > 89.0 { return #cast(f32, inf()) }
+  if xd < -105.0 { return 0.0 }
+  inverse_ln2: f64 = 1.44269504088896338700e+00
+  ln2_high: f64 = 6.93147180369123816490e-01
+  ln2_low: f64 = 1.90821492927058770002e-10
+  k := round_even(xd * inverse_ln2)
+  r := (xd - k * ln2_high) - k * ln2_low
+  p: f64 = 1.0 + r * (1.0 + r * (0.5 + r * (1.66666666666666657415e-01 + r * (4.16666666666666643537e-02 + r * (8.33333333333333321769e-03 + r * (1.38888888888888894190e-03 + r * 1.98412698412698412698e-04))))))
+  return #cast(f32, p * power2(#cast(i32, k)))
+}
+
+fn exp2_f32(x: f32) f32 {
+  if x != x { return x }
+  xd := #cast(f64, x)
+  if xd >= 128.0 { return #cast(f32, inf()) }
+  if xd < -151.0 { return 0.0 }
+  k := round_even(xd)
+  r := (xd - k) * Ln2
+  p: f64 = 1.0 + r * (1.0 + r * (0.5 + r * (1.66666666666666657415e-01 + r * (4.16666666666666643537e-02 + r * (8.33333333333333321769e-03 + r * (1.38888888888888894190e-03 + r * 1.98412698412698412698e-04))))))
+  return #cast(f32, p * power2(#cast(i32, k)))
+}
+
 fn exp_f64(x: f64) f64 {
   if is_nan(x) { return x }
   if x > 709.782712893383973096 { return inf() }
@@ -269,21 +289,23 @@ fn exp_f64(x: f64) f64 {
     absolute = -absolute
   }
   if absolute < 3.7252902984e-09 { return 1.0 + x }
-  k := round_f64(x * inverse_ln2)
+  k := round_even(x * inverse_ln2)
   high_part := x - k * ln2_high
   low_part := k * ln2_low
   r := high_part - low_part
   z := r * r
   c := r - z * (1.66666666666666019037e-01 + z * (-2.77777777770155933842e-03 + z * (6.61375632143793436117e-05 + z * (-1.65339022054652515390e-06 + z * 4.13813679705723846039e-08))))
   y: f64 = 1.0 - ((low_part - (r * c) / (2.0 - c)) - high_part)
-  return scale(y, #cast(i32, k))
+  ki := #cast(i32, k)
+  if ki >= -1022 && ki <= 1023 { return y * power2(ki) }
+  return scale(y, ki)
 }
 
 fn exp2_f64(x: f64) f64 {
   if is_nan(x) { return x }
   if x >= 1024.0 { return inf() }
   if x < -1075.0 { return 0.0 }
-  k := round_f64(x)
+  k := round_even(x)
   f := x - k
   return scale(exp_f64(f * Ln2), #cast(i32, k))
 }
@@ -578,10 +600,54 @@ fn reduce_pi2(x: f64) Remainder {
 }
 
 fn round_even(x: f64) f64 {
-  // Adding and subtracting 1.5 * 2^52 rounds to the nearest integer.
+  // Adding and subtracting 1.5 * 2^52 rounds |x| <= 2^51 to the nearest even integer.
   magic: f64 = 6755399441055744.0
-  if x >= 0.0 { return (x + magic) - magic }
-  return -((-x + magic) - magic)
+  return (x + magic) - magic
+}
+
+fn sin_f32_poly(r: f64) f64 {
+  z := r * r
+  return r + r * z * (-1.66666666666666324348e-01 + z * (8.33333333332248946124e-03 + z * (-1.98412698298579493134e-04 + z * 2.75573137070700676789e-06)))
+}
+
+fn cos_f32_poly(r: f64) f64 {
+  z := r * r
+  return 1.0 + z * (-0.5 + z * (4.16666666666666019037e-02 + z * (-1.38888888888741095749e-03 + z * 2.48015872894767294178e-05)))
+}
+
+fn sin_f32(x: f32) f32 {
+  if x == 0.0 { return x }
+  ax := #bitcast(u32, x) & 0x7fffffff
+  if ax >= 0x49800000 { return #cast(f32, sin_f64(#cast(f64, x))) }
+  xd := #cast(f64, x)
+  if ax <= 0x3f490fdb { return #cast(f32, sin_f32_poly(xd)) }
+  inverse_pio2: f64 = 6.36619772367581382433e-01
+  pio2_1: f64 = 1.57079632673412561417e+00
+  pio2_1t: f64 = 6.07710050650619224932e-11
+  k := round_even(xd * inverse_pio2)
+  r := (xd - k * pio2_1) - k * pio2_1t
+  q := #cast(i64, k) & 3
+  if q == 0 { return #cast(f32, sin_f32_poly(r)) }
+  if q == 1 { return #cast(f32, cos_f32_poly(r)) }
+  if q == 2 { return #cast(f32, -sin_f32_poly(r)) }
+  return #cast(f32, -cos_f32_poly(r))
+}
+
+fn cos_f32(x: f32) f32 {
+  ax := #bitcast(u32, x) & 0x7fffffff
+  if ax >= 0x49800000 { return #cast(f32, cos_f64(#cast(f64, x))) }
+  xd := #cast(f64, x)
+  if ax <= 0x3f490fdb { return #cast(f32, cos_f32_poly(xd)) }
+  inverse_pio2: f64 = 6.36619772367581382433e-01
+  pio2_1: f64 = 1.57079632673412561417e+00
+  pio2_1t: f64 = 6.07710050650619224932e-11
+  k := round_even(xd * inverse_pio2)
+  r := (xd - k * pio2_1) - k * pio2_1t
+  q := #cast(i64, k) & 3
+  if q == 0 { return #cast(f32, cos_f32_poly(r)) }
+  if q == 1 { return #cast(f32, -sin_f32_poly(r)) }
+  if q == 2 { return #cast(f32, -cos_f32_poly(r)) }
+  return #cast(f32, sin_f32_poly(r))
 }
 
 fn kernel_sin(x, y: f64, has_tail: bool) f64 {
@@ -899,7 +965,7 @@ fn is_odd(y: f64) bool {
   return trunc_f64(half) != half
 }
 
-// Double-double operations use the portable fused integer implementation.
+// Double-double operations using Veltkamp/Dekker two-product (no software #fma).
 struct DoubleDouble { hi: f64, lo: f64 }
 
 fn dd_add(a, b: DoubleDouble) DoubleDouble {
@@ -911,38 +977,125 @@ fn dd_add(a, b: DoubleDouble) DoubleDouble {
 }
 fn dd_mul(a, b: DoubleDouble) DoubleDouble {
   h := a.hi * b.hi
-  l := fma_f64(a.hi, b.hi, -h) + a.hi * b.lo + a.lo * b.hi
-  r := h + l
-  return DoubleDouble{ hi: r, lo: (h - r) + l }
-}
-fn dd_div_integer(a: DoubleDouble, n: f64) DoubleDouble {
-  h := a.hi / n
-  l := (fma_f64(-h, n, a.hi) + a.lo) / n
+  l := two_product_error(a.hi, b.hi, h) + a.hi * b.lo + a.lo * b.hi
   r := h + l
   return DoubleDouble{ hi: r, lo: (h - r) + l }
 }
 
-// log(m) = 2 atanh((m-1)/(m+1)); |s| < 0.172. Twenty-six terms
-// leave a truncation error below 2^-130. This is not a global pow ulp proof:
-// double-double rounding and the final exp approximation also contribute.
+const log_dd_hi: [10]f64 = [
+  4.76190476190476164e-02,
+  5.26315789473684181e-02,
+  5.88235294117647051e-02,
+  6.66666666666666657e-02,
+  7.69230769230769273e-02,
+  9.09090909090909116e-02,
+  1.11111111111111105e-01,
+  1.42857142857142849e-01,
+  2.00000000000000011e-01,
+  3.33333333333333315e-01,
+]
+const log_dd_lo: [10]f64 = [
+  2.64338815386942019e-18,
+  2.92163953848725389e-18,
+  8.16340459283203327e-19,
+  9.25185853854297104e-19,
+  -4.27008855625060232e-18,
+  -2.52323414687535584e-18,
+  6.16790569236198044e-18,
+  7.93016446160826056e-18,
+  -1.11022302462515660e-17,
+  1.85037170770859413e-17,
+]
+
+// log(m) = 2 * s * (1 + z/3 + z^2/5 + ... + z^25/51), |s| < 0.172, z = s^2 < 0.03.
+// Terms z^11/23 .. z^25/51 are below 2^-60 relative to 1, so f64 Horner suffices
+// for the tail and precomputed double-double Horner covers the first 10 terms.
 fn logarithm_dd(f: f64) DoubleDouble {
   d: f64 = 2.0 + f
   dl: f64 = (2.0 - d) + f
   h := f / d
-  l := (fma_f64(-h, d, f) - h * dl) / d
-  term := DoubleDouble{ hi: h, lo: l }
-  square := dd_mul(term, term)
-  sum := term
-  n: i32 = 3
-  for n <= 51 {
-    term = dd_mul(term, square)
-    sum = dd_add(sum, dd_div_integer(term, n))
-    n += 2
+  hd := h * d
+  l := (((f - hd) - two_product_error(h, d, hd)) - h * dl) / d
+  s := DoubleDouble{ hi: h, lo: l }
+  z := dd_mul(s, s)
+  zf := z.hi
+  tail: f64 = (1.0 / 23.0) + zf * ((1.0 / 25.0) + zf * ((1.0 / 27.0) + zf * ((1.0 / 29.0) + zf * ((1.0 / 31.0) + zf * ((1.0 / 33.0) + zf * ((1.0 / 35.0) + zf * ((1.0 / 37.0) + zf * ((1.0 / 39.0) + zf * ((1.0 / 41.0) + zf * ((1.0 / 43.0) + zf * ((1.0 / 45.0) + zf * ((1.0 / 47.0) + zf * ((1.0 / 49.0) + zf * (1.0 / 51.0))))))))))))))
+  acc := DoubleDouble{ hi: tail, lo: 0.0 }
+  for i in 0..10 {
+    acc = dd_add(DoubleDouble{ hi: log_dd_hi[i], lo: log_dd_lo[i] }, dd_mul(acc, z))
   }
+  sum := dd_add(s, dd_mul(dd_mul(s, z), acc))
   return DoubleDouble{ hi: 2.0 * sum.hi, lo: 2.0 * sum.lo }
 }
 
+fn pow_f32_pos(base: f32, y: f32) f32 {
+  if y == 1.0 { return base }
+  if y == -1.0 { return 1.0 / base }
+  p := #cast(f64, y) * log2_f64(#cast(f64, base))
+  if p >= 128.0 { return #cast(f32, inf()) }
+  if p < -151.0 { return 0.0 }
+  k := round_even(p)
+  r := (p - k) * Ln2
+  e: f64 = 1.0 + r * (1.0 + r * (0.5 + r * (1.66666666666666657415e-01 + r * (4.16666666666666643537e-02 + r * (8.33333333333333321769e-03 + r * (1.38888888888888894190e-03 + r * 1.98412698412698412698e-04))))))
+  return #cast(f32, e * power2(#cast(i32, k)))
+}
+
+fn pow_f32(x, y: f32) f32 {
+  if signaling_nan(x) || signaling_nan(y) { return #cast(f32, nan()) }
+  xb := #bitcast(u32, x)
+  yb := #bitcast(u32, y)
+  if xb > 0 && xb < 0x7f800000 && (yb & 0x7fffffff) < 0x7f800000 {
+    if (yb & 0x7fffffff) == 0 || xb == 0x3f800000 { return 1.0 }
+    return pow_f32_pos(x, y)
+  }
+  if y == 0.0 || x == 1.0 { return 1.0 }
+  if x != x || y != y { return x + y }
+  y_abs := y
+  if y_abs < 0.0 { y_abs = -y_abs }
+  y_integer := false
+  y_odd := false
+  if (yb & 0x7fffffff) < 0x7f800000 {
+    if y_abs >= 16777216.0 {
+      y_integer = true
+    } else if y_abs >= 8388608.0 {
+      y_integer = true
+      y_odd = (yb & 1) != 0
+    } else {
+      yi := #cast(i32, y)
+      y_integer = #cast(f32, yi) == y
+      y_odd = y_integer && (yi & 1) != 0
+    }
+  }
+  if x == 0.0 {
+    negative_zero := (xb >> 31) != 0
+    if y < 0.0 {
+      if y_odd && negative_zero { return #cast(f32, -inf()) }
+      return #cast(f32, inf())
+    }
+    if y_odd && negative_zero { return -0.0 }
+    return 0.0
+  }
+  if (yb & 0x7fffffff) == 0x7f800000 {
+    absolute := x
+    if absolute < 0.0 { absolute = -absolute }
+    if absolute == 1.0 { return 1.0 }
+    if (absolute > 1.0) == (y > 0.0) { return #cast(f32, inf()) }
+    return 0.0
+  }
+  if (xb & 0x7fffffff) == 0x7f800000 {
+    if x < 0.0 { return pow_f32(-0.0, -y) }
+    if y < 0.0 { return 0.0 }
+    return #cast(f32, inf())
+  }
+  // Finite negative base, finite non-zero y.
+  if !y_integer { return #cast(f32, nan()) }
+  result := pow_f32_pos(-x, y)
+  if y_odd { return -result }
+  return result
+}
+
 fn pow_positive(base, y: f64) f64 {
+  if base == 1.0 { return 1.0 }
   if y == 1.0 { return base }
   if y == -1.0 { return 1.0 / base }
   reduced := reduce_log(base)
@@ -963,10 +1116,10 @@ fn pow_positive(base, y: f64) f64 {
     if product.lo > 0.0 { return #bitcast(f64, #cast(u64, 1)) }
     return 0.0
   }
-  n := round_f64(sum)
+  n := round_even(sum)
   fraction := dd_add(product, DoubleDouble{ hi: -n, lo: 0.0 })
   argument := dd_mul(fraction, DoubleDouble{ hi: Ln2, lo: 2.319046813846299558e-17 })
   result := exp_f64(argument.hi)
-  result = fma_f64(result, argument.lo, result)
+  result = result + result * argument.lo
   return scale(result, #cast(i32, n))
 }

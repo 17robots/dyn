@@ -234,10 +234,9 @@ fn field_in(head: []const u8, name: []const u8) HttpHeader {
 }
 
 fn hex(value: u8) i16 {
-  if value >= '0' && value <= '9' { return (value - '0') }
-  lower := bytes.ascii_lower(value)
-  if lower >= 'a' && lower <= 'f' { return (lower - 'a' + 10) }
-  return -1
+  d := parse.digit_value(value)
+  if d >= 16 { return -1 }
+  return #cast(i16, d)
 }
 
 // Decodes a complete chunked body into caller storage. Extensions are skipped.

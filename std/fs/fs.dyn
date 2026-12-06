@@ -231,13 +231,20 @@ pub fn read_contents(arena: *mem.Arena, file: *File, maximum: usize) []u8!io.IoE
   hint: usize = 0
   unknown: Metadata
   info := file_metadata(file) catch unknown
-  if info.size != 0 && info.size <= maximum {
+  if is_file(info) && info.size != 0 && info.size <= maximum {
     hint = #cast(usize, info.size)
+    wanted := hint
+    room := mem.arena_room(arena)
+    if wanted > room { wanted = room }
+    if wanted > 0 {
+      output = mem.push_bytes(arena, wanted)
+      output_mark = mem.arena_mark(arena) - wanted
+    }
   }
   for {
     capacity := output.len - total
-    if capacity > 65536 {
-      capacity = 65536
+    if capacity > 1048576 {
+      capacity = 1048576
     }
     if capacity == 0 {
       // Probe before growing: empty files need no allocation, and a full
@@ -276,6 +283,11 @@ pub fn read_contents(arena: *mem.Arena, file: *File, maximum: usize) []u8!io.IoE
     part := try read(file, output[total..total + capacity])
     total += part
     if part == 0 { break }
+  }
+  if total == 0 {
+    mem.arena_rewind(arena, mark)
+    empty: []u8
+    return empty
   }
   if output.len != 0 {
     mem.arena_rewind(arena, output_mark + total)
@@ -617,7 +629,7 @@ pub fn copy_file(source: []const u8, destination: []const u8, scratch: []u8) usi
   defer close(&output)
   source_info := try file_metadata(&input)
   destination_info := try file_metadata(&output)
-  if source_info.device == destination_info.device && source_info.inode == destination_info.inode { fail .InvalidInput }
+  if same_file(source_info, destination_info) { fail .InvalidInput }
   if !is_file(source_info) || !is_file(destination_info) { fail .InvalidInput }
   try check(native_resize(output.descriptor, 0))
   copied: usize = 0

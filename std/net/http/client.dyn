@@ -1,4 +1,5 @@
 use "core/slice"
+use dns "std/net/dns"
 use socket "std/net/socket"
 use tls13 "std/net/tls13"
 // The HTTP/1.1 client: one exchange over a connection, pooled keep-alive
@@ -256,39 +257,9 @@ pub fn write_request_with(
 // Case-insensitive header lookup on a ClientResponse.
 pub fn client_header(response: *const ClientResponse, name: []const u8) []const u8!io.IoErr {
   head_end := response.raw.len - response.body.len
-  header_bytes := response.raw[..head_end]
-  pos: usize = 0
-  // Skip status line.
-  for pos + 1 < header_bytes.len {
-    if header_bytes[pos] == '\r' && header_bytes[pos + 1] == '\n' {
-      pos += 2
-      break
-    }
-    pos += 1
-  }
-  for pos < header_bytes.len {
-    line_start := pos
-    for pos + 1 < header_bytes.len && !(header_bytes[pos] == '\r' && header_bytes[pos + 1] == '\n') {
-      pos += 1
-    }
-    line := header_bytes[line_start..pos]
-    if pos + 2 <= header_bytes.len {
-      pos += 2
-    }
-    if line.len == 0 { break }
-    colon: usize = 0
-    for colon < line.len && line[colon] != ':' {
-      colon += 1
-    }
-    if colon < line.len && colon == name.len && starts_ascii_case(line, 0, name) {
-      val_start := colon + 1
-      for val_start < line.len && (line[val_start] == ' ' || line[val_start] == '\t') {
-        val_start += 1
-      }
-      return line[val_start..]
-    }
-  }
-  fail .NotFound
+  found := field_in(response.raw[..head_end], name)
+  if !found.found { fail .NotFound }
+  return found.value
 }
 
 pub fn client_do_with(
@@ -305,6 +276,18 @@ pub fn client_do_with(
   return try client_receive(arena, input, request.method)
 }
 
+// Optional custom TLS transport returned by ClientPool.tls_dial (for example,
+// to plug in std/net/tls for TLS 1.2 / OpenSSL or custom mTLS without forcing
+// OpenSSL link dependencies into std/net/http).
+pub struct TlsTransport {
+  handle: rawptr,
+  reader: io.Reader,
+  writer: io.Writer,
+  close: fn(rawptr),
+}
+
+pub type TlsDialFn = fn(*mem.Arena, rawptr, *net.Connection, []const u8) TlsTransport!io.IoErr
+
 struct PooledConn {
   host: [256]u8,
   host_len: usize,
@@ -313,6 +296,9 @@ struct PooledConn {
   active: bool,
   conn: net.Connection,
   tls: *tls13.Session,
+  tls_arena: *mem.Arena,
+  custom_tls: bool,
+  transport: TlsTransport,
 }
 
 pub struct ClientPool {
@@ -320,51 +306,134 @@ pub struct ClientPool {
   tls_insecure_skip_verify: bool,
   tls_anchors: []const []const u8,
   tls_now_unix: i64,
+  // Per-operation socket/DNS timeout in nanoseconds; 0 disables timeouts.
+  timeout_ns: i64,
+  // Optional explicit DNS server for testing or custom resolution.
+  dns_server: socket.Ipv4Address,
+  has_dns_server: bool,
+  // Optional custom TLS dialer (overrides built-in pure-Dyn tls13 when non-nil).
+  tls_dial: TlsDialFn,
+  tls_dial_user: rawptr,
+}
+
+// Preloads OS system root CAs into pool from a pool-lived arena so repeated
+// HTTPS handshakes do not re-read the OS certificate bundle.
+pub fn pool_load_system_roots(arena: *mem.Arena, pool: *ClientPool) !io.IoErr {
+  pool.tls_anchors = try tls13.load_system_roots(arena)
 }
 
 pub fn pool_close(pool: *ClientPool) {
-  for *e in pool.entries[..] {
-    if e.active {
-      if e.secure && e.tls != nil {
-        _ = tls13.close_notify(e.tls) catch {}
+  for idx in 0..pool.entries.len {
+    pool_drop_slot(pool, idx)
+  }
+}
+
+struct AcquiredConn {
+  index: usize,
+  reused: bool,
+}
+
+fn pool_resolve_ipv4(arena: *mem.Arena, pool: *const ClientPool, host: []const u8) []dns.Ipv4!io.IoErr {
+  timeout := pool.timeout_ns
+  if timeout <= 0 { timeout = 5 * clock.Second }
+  if pool.has_dns_server {
+    parsed := dns.parse_ipv4_literal(host) catch {
+      return try dns.resolve_ipv4(arena, host, &pool.dns_server, timeout)
+    }
+    one := mem.push_array<dns.Ipv4>(arena, 1)
+    one[0] = parsed
+    return one
+  }
+  return try dns.lookup_ipv4(arena, host, timeout)
+}
+
+fn pool_resolve_ipv6(arena: *mem.Arena, pool: *const ClientPool, host: []const u8) []dns.Ipv6!io.IoErr {
+  timeout := pool.timeout_ns
+  if timeout <= 0 { timeout = 5 * clock.Second }
+  if pool.has_dns_server {
+    parsed := dns.parse_ipv6_literal(host) catch {
+      return try dns.resolve_ipv6(arena, host, &pool.dns_server, timeout)
+    }
+    one := mem.push_array<dns.Ipv6>(arena, 1)
+    one[0] = parsed
+    return one
+  }
+  return try dns.lookup_ipv6(arena, host, timeout)
+}
+
+fn pool_connect_tcp(arena: *mem.Arena, pool: *const ClientPool, host: []const u8, port: u16) net.Connection!io.IoErr {
+  // Direct IPv6 literal (e.g. "::1" from "http://[::1]:8080/").
+  ip6_lit := dns.parse_ipv6_literal(host) catch {
+    // Try IPv4 first (literal, hosts, A record), then fall back to IPv6 (hosts, AAAA record).
+    last_err: io.IoErr = .NotFound
+    empty4: []dns.Ipv4
+    ips4 := pool_resolve_ipv4(arena, pool, host) catch err {
+      last_err = err
+      break empty4
+    }
+    for ip in ips4 {
+      addr := socket.ipv4(ip.a, ip.b, ip.c, ip.d, port)
+      c := net.connect_tcp_ipv4(&addr) catch err {
+        last_err = err
+        continue
       }
-      net.connection_close(&e.conn)
-      e.tls = nil
-      e.active = false
+      return c
     }
+    // Don't attempt IPv6 DNS lookup on an IPv4 literal.
+    is_ip4 := true
+    _ = dns.parse_ipv4_literal(host) catch {
+      is_ip4 = false
+      break dns.Ipv4{}
+    }
+    if !is_ip4 {
+      empty6: []dns.Ipv6
+      ips6 := pool_resolve_ipv6(arena, pool, host) catch err {
+        if last_err == .NotFound { last_err = err }
+        break empty6
+      }
+      for ip6 in ips6 {
+        addr6 := socket.ipv6(ip6.bytes, port, 0)
+        c := net.connect_tcp_ipv6(&addr6) catch err {
+          last_err = err
+          continue
+        }
+        return c
+      }
+    }
+    fail last_err
   }
+  addr6 := socket.ipv6(ip6_lit.bytes, port, 0)
+  return try net.connect_tcp_ipv6(&addr6)
 }
 
-fn parse_ipv4_literal(host: []const u8, out: []u8) bool {
-  part: usize = 0
-  val: u32 = 0
-  digits: usize = 0
-  for i in 0..host.len {
-    c := host[i]
-    if c >= '0' && c <= '9' {
-      val = val * 10 + #cast(u32, c - '0')
-      if val > 255 { return false }
-      digits += 1
-    } else if c == '.' {
-      if digits == 0 || part >= 3 { return false }
-      out[part] = #cast(u8, val)
-      part += 1
-      val = 0
-      digits = 0
-    } else {
-      return false
+fn pool_drop_slot(pool: *ClientPool, idx: usize) {
+  e := &pool.entries[idx]
+  if !e.active { return }
+  if e.secure {
+    if e.custom_tls {
+      if e.transport.close != nil {
+        e.transport.close(e.transport.handle)
+      }
+      e.transport = TlsTransport{}
+      e.custom_tls = false
+    } else if e.tls != nil {
+      _ = tls13.close_notify(e.tls) catch {}
     }
   }
-  if digits == 0 || part != 3 { return false }
-  out[3] = #cast(u8, val)
-  return true
+  net.connection_close(&e.conn)
+  e.tls = nil
+  if e.tls_arena != nil {
+    mem.arena_release(e.tls_arena)
+    e.tls_arena = nil
+  }
+  e.active = false
 }
 
-fn pool_acquire(arena: *mem.Arena, pool: *ClientPool, host: []const u8, port: u16, secure: bool) usize!io.IoErr {
+fn pool_acquire(arena: *mem.Arena, pool: *ClientPool, host: []const u8, port: u16, secure: bool) AcquiredConn!io.IoErr {
   if host.len == 0 || host.len > 256 { fail .InvalidInput }
   for *e, idx in pool.entries[..] {
     if e.active && e.port == port && e.secure == secure && e.host_len == host.len && bytes.equal(e.host[..e.host_len], host) {
-      return idx
+      return AcquiredConn{ index: idx, reused: true }
     }
   }
   slot_idx: usize = 0
@@ -377,22 +446,20 @@ fn pool_acquire(arena: *mem.Arena, pool: *ClientPool, host: []const u8, port: u1
     }
   }
   if !found {
-    // Evict slot 0.
-    if pool.entries[0].secure && pool.entries[0].tls != nil {
-      _ = tls13.close_notify(pool.entries[0].tls) catch {}
-    }
-    net.connection_close(&pool.entries[0].conn)
-    pool.entries[0].active = false
-    pool.entries[0].tls = nil
+    pool_drop_slot(pool, 0)
     slot_idx = 0
   }
-  octets: [4]u8
-  if bytes.equal(host, "localhost") {
-    octets = [127, 0, 0, 1]
-  } else if !parse_ipv4_literal(host, octets[..]) { fail .Unsupported }
-  addr := socket.ipv4(octets[0], octets[1], octets[2], octets[3], port)
-  conn := try net.connect_tcp_ipv4(&addr)
+  connect_mark := mem.arena_mark(arena)
+  conn := pool_connect_tcp(arena, pool, host, port) catch err {
+    mem.arena_rewind(arena, connect_mark)
+    fail err
+  }
+  mem.arena_rewind(arena, connect_mark)
   errdefer net.connection_close(&conn)
+  if pool.timeout_ns > 0 {
+    try socket.receive_timeout(conn.descriptor, pool.timeout_ns)
+    try socket.send_timeout(conn.descriptor, pool.timeout_ns)
+  }
   e := &pool.entries[slot_idx]
   e.* = PooledConn{}
   _ = slice.copy(e.host[..host.len], host)
@@ -401,21 +468,42 @@ fn pool_acquire(arena: *mem.Arena, pool: *ClientPool, host: []const u8, port: u1
   e.secure = secure
   e.conn = conn
   if secure {
-    cfg := tls13.ClientConfig{
-      hostname: host,
-      alpn: "http/1.1",
-      anchors: pool.tls_anchors,
-      now_unix: pool.tls_now_unix,
-      insecure_skip_verify: pool.tls_insecure_skip_verify,
+    // Dedicated slot-lived arena so rewinding the caller's per-request arena
+    // never invalidates pooled TLS session state or custom transport handles.
+    slot_arena := mem.arena_alloc(64 * mem.KiB)
+    errdefer mem.arena_release(slot_arena)
+    if pool.tls_dial != nil {
+      e.transport = try pool.tls_dial(slot_arena, pool.tls_dial_user, &e.conn, host)
+      e.custom_tls = true
+    } else {
+      anchors := pool.tls_anchors
+      roots_mark := mem.arena_mark(arena)
+      defer mem.arena_rewind(arena, roots_mark)
+      if !pool.tls_insecure_skip_verify && anchors.len == 0 {
+        anchors = try tls13.load_system_roots(arena)
+      }
+      now_unix := pool.tls_now_unix
+      if now_unix == 0 {
+        now_unix = clock.realtime_now().seconds
+      }
+      cfg := tls13.ClientConfig{
+        hostname: host,
+        alpn: "http/1.1",
+        anchors: anchors,
+        now_unix: now_unix,
+        insecure_skip_verify: pool.tls_insecure_skip_verify,
+      }
+      e.tls = try tls13.client_handshake(slot_arena, net.connection_reader(&e.conn), net.connection_writer(&e.conn), cfg)
     }
-    e.tls = try tls13.client_handshake(arena, net.connection_reader(&e.conn), net.connection_writer(&e.conn), cfg)
+    e.tls_arena = slot_arena
   }
   e.active = true
-  return slot_idx
+  return AcquiredConn{ index: slot_idx, reused: false }
 }
 
-// Performs an HTTP/HTTPS request with connection pooling, custom headers,
-// keep-alive reuse, and automatic 301/302/303/307/308 redirect following.
+// Performs an HTTP/HTTPS request with DNS resolution (IPv4 + IPv6), OS system
+// CA roots, connection pooling, custom headers, keep-alive reuse (retrying once
+// on a closed idle socket), and automatic 301/302/303/307/308 redirects.
 pub fn client_fetch(
   arena: *mem.Arena,
   pool: *ClientPool,
@@ -431,40 +519,45 @@ pub fn client_fetch(
   redirects: u32 = 0
   for {
     parsed := parse_url(cur_url) catch { fail .InvalidInput }
-    idx := try pool_acquire(arena, pool, parsed.host, parsed.port, parsed.secure)
-    e := &pool.entries[idx]
-    req := ClientRequest{
-      method: cur_method,
-      target: parsed.target,
-      host: parsed.host,
-      headers: headers,
-      body: cur_body,
-      keep_alive: true,
-    }
     resp: ClientResponse
-    if e.secure {
-      resp = client_do_with(arena, tls13.reader(e.tls), tls13.writer(e.tls), req) catch {
-        net.connection_close(&e.conn)
-        e.tls = nil
-        e.active = false
-        fail .InvalidInput
+    slot_idx: usize = 0
+    for attempt in 0..2 {
+      acq := try pool_acquire(arena, pool, parsed.host, parsed.port, parsed.secure)
+      slot_idx = acq.index
+      e := &pool.entries[slot_idx]
+      req := ClientRequest{
+        method: cur_method,
+        target: parsed.target,
+        host: parsed.host,
+        headers: headers,
+        body: cur_body,
+        keep_alive: true,
       }
-    } else {
-      resp = client_do_with(arena, net.connection_reader(&e.conn), net.connection_writer(&e.conn), req) catch {
-        net.connection_close(&e.conn)
-        e.active = false
-        fail .InvalidInput
+      if e.secure {
+        tls_in := e.transport.reader
+        tls_out := e.transport.writer
+        if !e.custom_tls {
+          tls_in = tls13.reader(e.tls)
+          tls_out = tls13.writer(e.tls)
+        }
+        resp = client_do_with(arena, tls_in, tls_out, req) catch err {
+          pool_drop_slot(pool, slot_idx)
+          if acq.reused && attempt == 0 { continue }
+          fail err
+        }
+      } else {
+        resp = client_do_with(arena, net.connection_reader(&e.conn), net.connection_writer(&e.conn), req) catch err {
+          pool_drop_slot(pool, slot_idx)
+          if acq.reused && attempt == 0 { continue }
+          fail err
+        }
       }
+      break
     }
     // Check if peer requested Connection: close.
     conn_hdr := client_header(&resp, "Connection") catch ""
     if conn_hdr.len > 0 && starts_ascii_case(conn_hdr, 0, "close") {
-      if e.secure && e.tls != nil {
-        _ = tls13.close_notify(e.tls) catch {}
-      }
-      net.connection_close(&e.conn)
-      e.tls = nil
-      e.active = false
+      pool_drop_slot(pool, slot_idx)
     }
     is_redir := resp.status == 301 || resp.status == 302 || resp.status == 303 || resp.status == 307 || resp.status == 308
     if is_redir && redirects < max_redirects {
@@ -476,11 +569,14 @@ pub fn client_fetch(
         }
         if loc[0] == '/' {
           // Relative redirect: rebuild full URL against current scheme/host/port.
-          url_buf := mem.push_bytes(arena, parsed.scheme.len + 3 + parsed.host.len + 8 + loc.len)
+          has_colon := (bytes.find_byte(parsed.host, ':') catch parsed.host.len) < parsed.host.len
+          url_buf := mem.push_bytes(arena, parsed.scheme.len + 5 + parsed.host.len + 8 + loc.len)
           uout := fmt.buffer(url_buf)
           fmt.write(&uout, parsed.scheme)
           fmt.write(&uout, "://")
+          if has_colon { fmt.write(&uout, "[") }
           fmt.write(&uout, parsed.host)
+          if has_colon { fmt.write(&uout, "]") }
           fmt.write(&uout, ":")
           fmt.write_u64(&uout, parsed.port)
           fmt.write(&uout, loc)
@@ -495,4 +591,40 @@ pub fn client_fetch(
     return resp
   }
   fail .InvalidInput
+}
+
+// One-shot HTTP/HTTPS request with DNS, OS root CAs, redirects (up to 5),
+// and a 30-second default timeout. Use ClientPool + client_fetch directly to
+// reuse keep-alive connections across multiple calls.
+pub fn client_request(
+  arena: *mem.Arena,
+  url_text: []const u8,
+  method: []const u8,
+  headers: []const Header,
+  body: []const u8,
+) ClientResponse!io.IoErr {
+  pool := ClientPool{ timeout_ns: 30 * clock.Second }
+  defer pool_close(&pool)
+  return try client_fetch(arena, &pool, url_text, method, headers, body, 5)
+}
+
+// One-shot HTTP/HTTPS GET request.
+pub fn client_get(arena: *mem.Arena, url_text: []const u8) ClientResponse!io.IoErr {
+  no_headers: []const Header
+  return try client_request(arena, url_text, "GET", no_headers, "")
+}
+
+// One-shot HTTP/HTTPS POST request with Content-Type and body.
+pub fn client_post(
+  arena: *mem.Arena,
+  url_text: []const u8,
+  content_type: []const u8,
+  body: []const u8,
+) ClientResponse!io.IoErr {
+  if content_type.len > 0 {
+    headers: [1]Header = [Header{ name: "Content-Type", value: content_type }]
+    return try client_request(arena, url_text, "POST", headers[..], body)
+  }
+  no_headers: []const Header
+  return try client_request(arena, url_text, "POST", no_headers, body)
 }

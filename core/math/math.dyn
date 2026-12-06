@@ -111,11 +111,12 @@ pub fn is_pow2<T>(value: T) bool {
 // The smallest power of two at least value. Panics when it does not fit in T.
 pub fn next_pow2<T>(value: T) T {
   result: T = 1
+  limit := #max(T) >> 1
   for result < value {
-    if mul_overflows(result, #cast(T, 2)) {
+    if result > limit {
       #panic("next_pow2 overflows")
     }
-    result *= 2
+    result <<= 1
   }
   return result
 }

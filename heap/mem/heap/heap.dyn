@@ -5,7 +5,7 @@
 //
 //   h := heap.heap(arena)
 //   node := heap.alloc<Node>(&h)
-//   heap.free(&h, node)
+//   heap.release(&h, node)
 //
 // All memory comes from arena and goes back to it only when the arena is
 // reset or released; freed blocks are reused by later allocations. Blocks
@@ -16,6 +16,7 @@
 // Not thread-safe: one thread uses a heap at a time, as with its arena.
 // Freeing a block twice, or with another type, corrupts the heap.
 
+use "core/slice"
 use mem "heap/mem"
 
 const min_shift: usize = 4
@@ -162,9 +163,7 @@ pub fn resize_array<T>(h: *Heap, items: []T, count: usize) []T {
   fresh := alloc_array<T>(h, count)
   kept := items.len
   if count < kept { kept = count }
-  for i in 0..kept {
-    fresh[i] = items[i]
-  }
+  _ = slice.copy(fresh[..kept], items[..kept])
   release_array(h, items)
   return fresh
 }
@@ -174,15 +173,15 @@ pub fn try_resize_array<T>(h: *Heap, items: []T, count: usize) []T!mem.AllocErr 
   fresh := try try_alloc_array<T>(h, count)
   kept := items.len
   if count < kept { kept = count }
-  for i in 0..kept {
-    fresh[i] = items[i]
-  }
+  _ = slice.copy(fresh[..kept], items[..kept])
   release_array(h, items)
   return fresh
 }
 
 fn try_block_size(size: usize, alignment: usize) usize!mem.AllocErr {
   if alignment > page { fail .InvalidAlignment }
+  // A block is aligned to its own size up to a page, so a class of at least
+  // the alignment is aligned enough.
   need := size
   if need < alignment { need = alignment }
   if need > largest_class {
@@ -198,21 +197,10 @@ fn try_block_size(size: usize, alignment: usize) usize!mem.AllocErr {
 }
 
 fn block_size(size: usize, alignment: usize) usize {
-  if alignment > page { #panic("heap blocks align to at most 4096 bytes") }
-  // A block is aligned to its own size up to a page, so a class of at least
-  // the alignment is aligned enough.
-  need := size
-  if need < alignment { need = alignment }
-  if need > largest_class {
-    if need > #max(usize) - page { #panic("heap size overflow") }
-    return (need + page - 1) / page * page
+  return try_block_size(size, alignment) catch err {
+    if err == .InvalidAlignment { #panic("heap blocks align to at most 4096 bytes") }
+    #panic("heap size overflow")
   }
-  one: usize = 1
-  shift := min_shift
-  for (one << shift) < need {
-    shift += 1
-  }
-  return one << shift
 }
 
 fn class_of(size: usize) usize {
@@ -243,9 +231,6 @@ fn alloc_page_slab(h: *Heap, class: usize, bytes: usize) *Slab!mem.AllocErr {
     header_bytes = bytes
   } else {
     header_bytes = (header_bytes + slab_header_align - 1) / slab_header_align * slab_header_align
-  }
-  if header_bytes < bytes {
-    header_bytes = bytes
   }
   // Ensure payload starts aligned to bytes (up to page) and holds at least 8 blocks.
   payload_offset := (header_bytes + bytes - 1) / bytes * bytes
@@ -295,6 +280,13 @@ fn take_pages(h: *Heap, bytes: usize) *u8!mem.AllocErr {
   }
   if slab == nil {
     slab = try alloc_page_slab(h, class, bytes)
+  } else if slab != h.slabs[class] {
+    // Move slab with free slots to the front so subsequent allocations stay O(1).
+    unlink_slab(h, class, slab)
+    slab.prev = nil
+    slab.next = h.slabs[class]
+    if h.slabs[class] != nil { h.slabs[class].prev = slab }
+    h.slabs[class] = slab
   }
   node := slab.free
   slab.free = node.next
@@ -321,19 +313,18 @@ fn give_pages(h: *Heap, memory: *u8, bytes: usize) {
         unlink_slab(h, class, slab)
         h.mapped_bytes -= slab.mapping.len
         mem.pages_release(slab.mapping)
+      } else if slab != h.slabs[class] {
+        unlink_slab(h, class, slab)
+        slab.prev = nil
+        slab.next = h.slabs[class]
+        if h.slabs[class] != nil { h.slabs[class].prev = slab }
+        h.slabs[class] = slab
       }
       return
     }
     slab = slab.next
   }
   #panic("heap.release: pointer does not belong to this page-backed heap")
-}
-
-fn push_pages(arena: *mem.Arena, size: usize) []u8 {
-  bytes := mem.push_bytes(arena, size + page - 1)
-  address := #cast(usize, &bytes[0])
-  start := (page - address % page) % page
-  return bytes[start..start + size]
 }
 
 fn try_push_pages(arena: *mem.Arena, size: usize) []u8!mem.AllocErr {
@@ -357,32 +348,14 @@ fn try_take(h: *Heap, size: usize, alignment: usize) *u8!mem.AllocErr {
 }
 
 fn take(h: *Heap, size: usize, alignment: usize) *u8 {
-  bytes := block_size(size, alignment)
-  if h.use_pages {
-    return take_pages(h, bytes) catch { #panic("heap out of memory") }
+  return try_take(h, size, alignment) catch err {
+    if err == .InvalidAlignment { #panic("heap blocks align to at most 4096 bytes") }
+    if err == .Overflow { #panic("heap size overflow") }
+    #panic("heap out of memory")
   }
-  if h.arena == nil { #panic("create a heap with heap.heap or heap.heap_pages before allocating") }
-  if bytes > largest_class { return take_large(h, bytes) }
-  class := class_of(bytes)
-  if h.free[class] == nil { refill(h, class, bytes) }
-  node := h.free[class]
-  h.free[class] = node.next
-  return #cast(*u8, node)
 }
 
 // Carves a page-aligned slab of at least eight blocks into the class list.
-fn refill(h: *Heap, class: usize, bytes: usize) {
-  slab_size := bytes * 8
-  if slab_size < page { slab_size = page }
-  slab := push_pages(h.arena, slab_size)
-  count := slab_size / bytes
-  for i in 0..count {
-    node := #cast(*Free, &slab[(count - 1 - i) * bytes])
-    node.next = h.free[class]
-    h.free[class] = node
-  }
-}
-
 fn try_refill(h: *Heap, class: usize, bytes: usize) !mem.AllocErr {
   slab_size := bytes * 8
   if slab_size < page { slab_size = page }
@@ -396,19 +369,6 @@ fn try_refill(h: *Heap, class: usize, bytes: usize) !mem.AllocErr {
 }
 
 // First fit that wastes at most half the block.
-fn take_large(h: *Heap, bytes: usize) *u8 {
-  link := &h.large
-  for link.* != nil {
-    node := link.*
-    if node.size >= bytes && node.size / 2 <= bytes {
-      link.* = node.next
-      return #cast(*u8, node)
-    }
-    link = &node.next
-  }
-  return &push_pages(h.arena, bytes)[0]
-}
-
 fn try_take_large(h: *Heap, bytes: usize) *u8!mem.AllocErr {
   link := &h.large
   for link.* != nil {

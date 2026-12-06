@@ -25,6 +25,22 @@ The SDKs include the compiler, standard library, runtime, host linker and librar
 dependencies. LLVM, MSYS2 and Homebrew are not required to use the
 prebuilt SDKs. Choose either mise or a manual download below.
 
+### Quick install (recommended)
+
+On Linux x64 or macOS Apple Silicon (verifies SHA-256 checksums automatically):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/17robots/dyn/main/tools/install.sh | sh
+```
+
+On Windows x64 PowerShell:
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/17robots/dyn/main/tools/install.ps1)))
+```
+
+Pass `--version 0.1.0-preview.65` (or `-Version 0.1.0-preview.65` on Windows) to pin a specific release, or `--dir /custom/path` to choose the install prefix.
+
 ### With mise
 
 1. [Install mise](https://mise.jdx.dev/getting-started.html) (tested with 2026.9.9).
@@ -235,8 +251,9 @@ Linux runtime-source archive supplies corresponding sources for bundled GNU libr
 
 ## License
 
-Copyright (c) 2026 Matthew Dray <mdray@duck.com>. See [LICENSE](LICENSE) and
-[third-party notices](THIRD_PARTY_NOTICES.md). Commercial application development
-is allowed. Dyn modifications and independent distributions are restricted by the
-license. This is source-available software, not open source.
+Copyright (c) 2026 Matthew Dray <mdray@duck.com>.
+
+Dyn is dual-licensed under the [MIT License](LICENSE-MIT) and the
+[Apache License, Version 2.0](LICENSE-APACHE) (`MIT OR Apache-2.0`), at your
+option. See [LICENSE](LICENSE) and [third-party notices](THIRD_PARTY_NOTICES.md).
 

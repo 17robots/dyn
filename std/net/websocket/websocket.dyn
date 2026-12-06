@@ -1,3 +1,4 @@
+use binary "core/encoding/binary"
 use io "core/io"
 use mem "heap/mem"
 use base64 "heap/encoding/base64"
@@ -99,71 +100,78 @@ fn ws_sha1_block(state: []u32, block: []const u8) {
 }
 
 // Whether key is base64 for 16 bytes, as RFC 6455 requires.
-fn key_decodes(arena: *mem.Arena, key: []const u8) bool {
-  decoded := base64.decode(arena, key) catch { return false }
-  return decoded.len == 16
+fn key_decodes(key: []const u8) bool {
+  n := base64.decoded_len(key) catch { return false }
+  return n == 16
+}
+
+// Finds a header value inside an already-validated HTTP head without re-parsing.
+fn ws_header(head: []const u8, name: []const u8) []const u8!io.IoErr {
+  pos: usize = 0
+  // Skip request/status line.
+  for pos + 1 < head.len {
+    if head[pos] == '\r' && head[pos + 1] == '\n' {
+      pos += 2
+      break
+    }
+    pos += 1
+  }
+  for pos + 1 < head.len {
+    rel := bytes.find_byte(head[pos..], '\r') catch { break }
+    line_end := pos + rel
+    if line_end + 1 >= head.len || head[line_end + 1] != '\n' { break }
+    line := head[pos..line_end]
+    pos = line_end + 2
+    if line.len == 0 { break }
+    colon := bytes.find_byte(line, ':') catch line.len
+    if colon == name.len && bytes.equal_ascii_fold(line[..colon], name) {
+      val := colon + 1
+      for val < line.len && (line[val] == ' ' || line[val] == '\t') {
+        val += 1
+      }
+      return line[val..]
+    }
+  }
+  fail .InvalidInput
 }
 
 // The RFC 6455 Sec-WebSocket-Accept value for key, in the first 28 bytes of
 // destination; empty for a key that is not base64 for 16 bytes or a
 // destination shorter than 28 bytes.
 pub fn accept(destination: []u8, key: []const u8) []u8 {
-  decoded: [18 + mem.ArenaBufferOverhead]u8
-  decoded_arena := mem.arena_from_buffer(decoded[..])
-  if key.len != 24 || !key_decodes(decoded_arena, key) || destination.len < 28 {
-    return destination[..0]
-  }
+  if key.len != 24 || !key_decodes(key) || destination.len < 28 { return destination[..0] }
   guid: []const u8 = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
   message: [128]u8
-  i: usize = 0
-  for i < key.len {
-    message[i] = key[i]
-    i += 1
-  }
-  for j in 0..guid.len {
-    message[i + j] = guid[j]
-  }
+  _ = slice.copy(message[..key.len], key)
+  _ = slice.copy(message[key.len..key.len + guid.len], guid)
   message_length := key.len + guid.len
   message[message_length] = 128
   bit_length := message_length * 8
-  message[126] = #cast(u8, (bit_length >> 8))
-  message[127] = #cast(u8, bit_length)
+  binary.store_u16_be(message[126..128], #cast(u16, bit_length))
   state: [5]u32 = [1732584193, 4023233417, 2562383102, 271733878, 3285377520]
   ws_sha1_block(state[..], message[..64])
   ws_sha1_block(state[..], message[64..])
   digest: [20]u8
-  i = 0
-  for i < 5 {
-    digest[i * 4] = (state[i] >> 24)
-    digest[i * 4 + 1] = #cast(u8, (state[i] >> 16))
-    digest[i * 4 + 2] = #cast(u8, (state[i] >> 8))
-    digest[i * 4 + 3] = #cast(u8, state[i])
-    i += 1
+  for i in 0..5 {
+    binary.store_u32_be(digest[i * 4..i * 4 + 4], state[i])
   }
-  encoding_storage: [28 + mem.ArenaBufferOverhead]u8
-  encoded := mem.arena_from_buffer(encoding_storage[..])
-  text := base64.encode(encoded, digest[..])
-  for j in 0..text.len {
-    destination[j] = text[j]
-  }
-  return destination[..text.len]
+  return base64.encode_to(destination[..28], digest[..])
 }
 
 // Checks the RFC 6455 upgrade fields of a request head; the client's key,
 // borrowing request. Fails with InvalidInput.
 pub fn validate_upgrade_request(request: []const u8) []const u8!io.IoErr {
-  _ = http.parse_request(request) catch { fail .InvalidInput }
+  head := http.parse_request(request) catch { fail .InvalidInput }
   // Not a GET request.
   if request.len < 4 || !bytes.equal(request[..4], "GET ") { fail .InvalidInput }
   // A missing field is a bad handshake.
-  upgrade := http.header(request, "Upgrade") catch { fail .InvalidInput }
-  connection_header := http.header(request, "Connection") catch { fail .InvalidInput }
-  version := http.header(request, "Sec-WebSocket-Version") catch { fail .InvalidInput }
-  key := http.header(request, "Sec-WebSocket-Key") catch { fail .InvalidInput }
-  scratch: [18 + mem.ArenaBufferOverhead]u8
-  scratch_arena := mem.arena_from_buffer(scratch[..])
+  head_bytes := request[..head.header_length]
+  upgrade := try ws_header(head_bytes, "Upgrade")
+  connection_header := try ws_header(head_bytes, "Connection")
+  version := try ws_header(head_bytes, "Sec-WebSocket-Version")
+  key := try ws_header(head_bytes, "Sec-WebSocket-Key")
   if !bytes.equal_ascii_fold(upgrade, "websocket") || !bytes.equal_ascii_fold(connection_header, "Upgrade") || !bytes.equal(version, "13") ||
-    !key_decodes(scratch_arena, key) { fail .InvalidInput }
+    !key_decodes(key) { fail .InvalidInput }
   return key
 }
 
@@ -171,9 +179,10 @@ pub fn validate_upgrade_request(request: []const u8) []const u8!io.IoErr {
 pub fn validate_upgrade_response(response: []const u8, key: []const u8) !io.IoErr {
   head := http.parse_response(response) catch { fail .InvalidInput }
   if head.code != 101 { fail .InvalidInput }
-  upgrade := http.header(response, "Upgrade") catch { fail .InvalidInput }
-  connection_header := http.header(response, "Connection") catch { fail .InvalidInput }
-  accept_header := http.header(response, "Sec-WebSocket-Accept") catch { fail .InvalidInput }
+  head_bytes := response[..head.header_length]
+  upgrade := try ws_header(head_bytes, "Upgrade")
+  connection_header := try ws_header(head_bytes, "Connection")
+  accept_header := try ws_header(head_bytes, "Sec-WebSocket-Accept")
   expected: [28]u8
   expected_accept := accept(expected[..], key)
   if !bytes.equal_ascii_fold(upgrade, "websocket") || !bytes.equal_ascii_fold(connection_header, "Upgrade") || !bytes.equal(accept_header, expected_accept) {
@@ -234,16 +243,28 @@ pub fn write_frame_head(destination: []u8, opcode: u8, length: usize, final: boo
   return destination[..size]
 }
 
+fn ws_xor_copy(dst: []u8, src: []const u8, keys: []const u8) {
+  key4 := binary.load_u32_le(keys[..4])
+  key8 := #cast(u64, key4) | (#cast(u64, key4) << 32)
+  i: usize = 0
+  for i + 8 <= src.len {
+    w := binary.load_u64_le(src[i..i + 8]) ^ key8
+    binary.store_u64_le(dst[i..i + 8], w)
+    i += 8
+  }
+  for i < src.len {
+    dst[i] = src[i] ^ keys[i & 3]
+    i += 1
+  }
+}
+
 // Writes one RFC 6455 frame. Client callers supply a fresh unpredictable mask.
 fn frame_into(destination: []u8, opcode: u8, payload: []const u8, final: bool, masked: bool, mask: u32) []u8 {
   head := write_frame_head(destination, opcode, payload.len, final, masked, mask)
   if head.len == 0 || payload.len > destination.len - head.len { return destination[..0] }
   output := destination[head.len..head.len + payload.len]
   if masked {
-    keys := head[head.len - 4..]
-    for i in 0..payload.len {
-      output[i] = payload[i] ^ keys[i & 3]
-    }
+    ws_xor_copy(output, payload, head[head.len - 4..])
   } else {
     _ = slice.copy(output, payload)
   }
@@ -291,15 +312,14 @@ fn scan_frame(input: []const u8) Scanned {
 
 fn ws_decode_at(destination: []u8, at: usize, frame: WebSocketFrame) bool {
   if at > destination.len || frame.payload.len > destination.len - at { return false }
-  keys: [4]u8 = [#cast(u8, (frame.mask >> 24)), #cast(u8, (frame.mask >> 16)), #cast(u8, (frame.mask >> 8)), #cast(u8, frame.mask)]
-  i: usize = 0
-  for i < frame.payload.len {
-    destination[at + i] = frame.payload[i]
-    if frame.masked {
-      destination[at + i] = destination[at + i] ^ keys[i & 3]
-    }
-    i += 1
+  dst := destination[at..at + frame.payload.len]
+  if !frame.masked {
+    _ = slice.copy(dst, frame.payload)
+    return true
   }
+  keys: [4]u8
+  binary.store_u32_be(keys[..], frame.mask)
+  ws_xor_copy(dst, frame.payload, keys[..])
   return true
 }
 

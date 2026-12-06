@@ -12,6 +12,90 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.68
+
+### License & Distribution
+
+- **Dual-licensed under `MIT OR Apache-2.0`:**
+  Replaced the custom source-available preview license with standard open-source
+  `MIT OR Apache-2.0` dual licensing (`LICENSE`, `LICENSE-MIT`, `LICENSE-APACHE`).
+  All SDK install and packaging scripts now ship both license texts alongside
+  `THIRD_PARTY_NOTICES.md`.
+- **Checksum-verifying one-line installers (`tools/install.sh`, `tools/install.ps1`):**
+  Added POSIX `sh` (Linux x64 / macOS Apple Silicon) and PowerShell (Windows x64)
+  installers that download a release SDK and verify its SHA-256 digest against
+  the published `SHA256SUMS` asset before installing. `tools/prepare-release.py`
+  now emits `public/SHA256SUMS` alongside release archives.
+
+### Language, Vet & Tooling
+
+- **Inferred fixed-size array length (`[_]T`):**
+  Supported `[_]T` in variable declarations initialized by an array literal (e.g.
+  `xs: [_]i32 = [1, 2, 3]`), with formatting and diagnostics support.
+- **`dyn vet` lifetime & quick-fix improvements:**
+  - Added static detection of deferred `mem.arena_release` / `mem.arena_rewind`
+    escaping returned arena-backed values (without false positives on `errdefer`).
+  - Fixed `dyn vet` implicit-cast quick-fix spans so receiver expressions are
+    preserved (`#cast(u32, resp.status)` suggests `resp.status`, not `status`).
+- **Clean release builds on macOS (`aarch64-macos` / `x86_64-macos`):**
+  Private native objects are only kept beside the output (`<out>.dynnative.o`)
+  when `--debug-info` is enabled; `--release` uses a `.o` temp object in the
+  temporary directory and deletes it after linking.
+
+### Backend, SIMD & Linker
+
+- **Register-resident SIMD promotion on x86-64 (SSE2/AVX2/FMA) and AArch64 (NEON):**
+  Added `src/backend/ssa_simd_promote.inc` and AArch64 `SC_V128` NEON lowering
+  so SIMD accumulators and copy-connected vector slots stay in XMM/YMM/Q
+  registers across loops instead of spilling to stack slots on every iteration,
+  hoisting `vzeroupper` out of loops and eliding redundant scalar element stores
+  after `SO_ZEROMEM` on all-zero vector literals.
+- **Zero-copy unaligned SIMD slice helpers (`core/simd`):**
+  All 16 `load_*` / `store_*` helpers (`u8x16` through `f64x4`) now use
+  1-byte-aligned `[16]u8`/`[32]u8` `#bitcast` copies — legal under Wasm32
+  alignment checks and lowered to single unaligned vector instructions natively.
+- **Automatic `std/thread` pthread dispatch when libc is linked:**
+  Added weak `pthread_*` GOT stubs in Linux startup objects and dynamic
+  `GLOB_DAT` emission in `src/link_elf.c` so `std/thread` automatically uses
+  `pthread_create`/`pthread_join` when libc is linked (e.g., with SQLite/SDL3)
+  while staying raw `clone` in static libc-free binaries.
+- **Expanded backend & linker test matrix (`tests/backend-linker-matrix.py`):**
+  Added 8-way bit-exact debug/release differential parity across `x86_64-linux`,
+  `aarch64-linux`, `riscv64-linux`, and `wasm32-wasi`, plus Mach-O and PE/COFF
+  binary/import verification.
+
+### Standard Library
+
+- **New modules & APIs:**
+  - `heap/errors`: contextual error wrapping (`errors.wrap`, `errors.format`,
+    `errors.io_cause`, `errors.parse_cause`).
+  - `heap/encoding/json`: reflection-based typed codec (`json.marshal`,
+    `json.marshal_pretty`, `json.write_value`, `json.decode`, `json.unmarshal`).
+  - `std/net/dns`: IPv6 (`AAAA`) resolution, `/etc/hosts` + literal parsing
+    (`parse_ipv4_literal`, `parse_ipv6_literal`, `lookup_ipv6`), and fixed
+    `/etc/hosts` & `/etc/resolv.conf` caller-arena leaks.
+  - `std/net/http`: dual-stack IPv4/IPv6 `ClientPool`, bracketed IPv6 relative
+    redirects, `pool_load_system_roots`, `client_get`/`client_post`/`client_request`,
+    optional `TlsTransport`/`TlsDialFn` hook, and dedicated per-slot `tls_arena`
+    so per-request `arena_rewind` never invalidates pooled HTTPS sessions.
+  - `std/net/tls13`: native Windows `"ROOT"` CA store via `crypt32.dll`,
+    `CURL_CA_BUNDLE` support, lazy trust-anchor parsing, IPv6 SAN `iPAddress`
+    matching, and constant-time `Finished` checks.
+  - `core/crypto/sha512`: consolidated `sha384_init`/`sha384_finish`/`sha384_sum`.
+- **Stdlib audit, deduplication & hot-path fixes:**
+  - Fixed Redis `pipeline_push` use-after-rewind and stack-buffered line headers;
+    constant-time session tokens & Postgres `ServerSignature`; `std/time/zone`
+    month bounds guard; `std/fs.same_file` zero-identity check.
+  - Eliminated quadratic behavior in chunked HTTP `receive` (`ChunkProgress`),
+    `heap/crypto/pem.decode`, `heap/encoding/xml` stream shifting and attribute
+    validation, and `heap/mem/heap` page-backed slab reuse.
+  - Removed duplicated Base64/PBKDF2/PEM/SHA-384/hex/BE/JSON-text/router/heap
+    code across `core/`, `heap/`, and `std/`; preallocated regular files in
+    `std/fs.read_contents` with 1 MiB read chunks; added 8-byte XOR fast paths
+    in `std/net/websocket`, mixed Jacobian+affine addition in `core/crypto/p384`,
+    and branch-wrap ring indexing in `core/net/http/hpack`, `std/sync/channel`,
+    `std/thread/pool`, and `core/container/ring`.
+
 ## 0.1.0-preview.67
 
 ### Backend & Linker
