@@ -12,6 +12,33 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## Unreleased
+
+### Tooling, Optimizer & Standard Library
+
+- **`dyn init` project scaffolding:** Added `dyn init [--lib] [dir]` to create a
+  canonical, vetted, testable starter executable (`dyn.dcf`, `main.dyn`,
+  `main_test.dyn`, `.gitignore`) or library (`lib.dyn`, `lib_test.dyn`) module
+  without overwriting existing files.
+- **Nested direct-call argument inlining:** The native IR inliner now plans and
+  expands eligible call arguments (such as `map_get(&m, next_rand(&rng))`) even
+  when the outer call itself stays a direct call, strictly preserving
+  left-to-right evaluation and side-effect order.
+- **AArch64 and RISC-V64 optimizer parity:** Enabled runtime quotient/remainder
+  reuse (`ssa_division_pair`) and uniform constant-argument propagation across
+  all 64-bit SSA targets (`x86_64`, `aarch64`, and `riscv64`).
+- **Expanded `core/simd`:** Added saturating integer arithmetic
+  (`add_sat_*`/`sub_sat_*` for `u8x16`/`i8x16`/`u16x8`/`i16x8`), widening and
+  saturating narrowing conversions (`widen_*`, `narrow_sat_*`, `i32x* <-> f32x*`),
+  `sum_i32x8`/`sum_u32x8`, and `hmin_f64x*`/`hmax_f64x*`.
+- **Dynamic race-detector sync across thread backends:** Added `dyn_race_sync()`
+  happens-before edges to `std/thread/posix`, `std/thread/macos`, and
+  `std/thread/windows` spawn and join paths so `--race` no longer reports false
+  positives on thread-spawn handoffs.
+- **Crypto & TLS 1.3 fuzz coverage:** Added `tests/crypto-tls-fuzz.py` exercising
+  DER, X.509, RSA, PEM, P-256, Ed25519, AEAD, and TLS 1.3 client/server
+  handshakes under `dyn fuzz` (debug and `--release --check-lifetimes`).
+
 ## 0.1.0-preview.68
 
 ### License & Distribution

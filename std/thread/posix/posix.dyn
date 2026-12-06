@@ -24,6 +24,7 @@ extern fn attr_stack_size "pthread_attr_setstacksize"(attributes: rawptr, size: 
 extern fn attr_destroy "pthread_attr_destroy"(attributes: rawptr) i32
 extern fn create "pthread_create"(thread: rawptr, attributes: rawptr, entry: fn(rawptr) rawptr, context: rawptr) i32
 extern fn wait "pthread_join"(thread: rawptr, value: *rawptr) i32
+extern fn race_sync "dyn_race_sync"()
 
 // One shape on Linux and macOS. The arena owns it; keep it unmoved until
 // join succeeds.
@@ -58,6 +59,7 @@ fn spawn_untyped(arena: *mem.Arena, stack_size: usize, entry: fn(rawptr) isize, 
   thread := mem.push<Thread>(arena)
   thread.entry = entry
   thread.context = context
+  race_sync()
   signals := block_signals()
   error = create(&thread.handle, &attributes, trampoline, thread)
   restore_signals(signals)
@@ -74,6 +76,7 @@ pub fn join(thread: *Thread) !io.IoErr {
   value: rawptr = nil
   error := wait(thread.handle, &value)
   if error != 0 { fail native_err(error) }
+  race_sync()
   thread.joined = true
 }
 

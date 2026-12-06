@@ -375,6 +375,28 @@ fn main() {
 """
 run_dyn(race_good_src, extra_args=("--race",), expect_rc=0)
 
+posix_race_good_src = """
+use "heap/mem"
+use "std/thread/posix"
+
+struct Task { input: u64, output: u64 }
+
+fn posix_worker(t: *Task) isize {
+  t.output = t.input * 2 + 1
+  return 0
+}
+
+fn main() {
+  ta := mem.arena_alloc(65536)
+  defer mem.arena_release(ta)
+  task := Task{ input: 21, output: 0 }
+  th := posix.spawn<Task>(ta, 65536, posix_worker, &task) catch { #panic("spawn") }
+  posix.join(th) catch { #panic("join") }
+  if task.output != 43 { #panic("wrong output") }
+}
+"""
+run_dyn(posix_race_good_src, extra_args=("--race",), expect_rc=0)
+
 # 6. *_test.dyn exclusion + dyn test / dyn bench / dyn fuzz
 with tempfile.TemporaryDirectory(prefix="dyn-p4-suite-") as d:
     root = Path(d)

@@ -110,6 +110,7 @@
     "get",
     "guide",
     "help",
+    "init",
     "lsp",
     "query",
     "run",

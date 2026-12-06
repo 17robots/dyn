@@ -6,6 +6,12 @@
 
 void dyn_cli_help(const char *command) {
   if (command && *command) {
+    if (!strcmp(command, "init")) {
+      puts("Usage: dyn init [--lib] [directory]\n\n"
+           "Create a starter Dyn project (dyn.dcf, main.dyn, main_test.dyn, .gitignore).\n"
+           "Options: --lib (create a library module with lib.dyn and lib_test.dyn)");
+      return;
+    }
     if (!strcmp(command, "check")) {
       puts("Usage: dyn check [options] <directory|file.dyn>\n\n"
            "Parse and type-check a module without building.\n"
@@ -66,6 +72,7 @@ void dyn_cli_help(const char *command) {
       "  query    export semantic program index as JSON\n"
       "  lsp      run stdio language server\n"
       "  cache    inspect or clean shared compilation cache\n"
+      "  init     create a starter Dyn project (or --lib) in a directory\n"
       "  get      fetch dyn.dcf's dependencies into deps/, pinned in dyn.lock (-u updates, --offline, --check)\n"
       "  help     show help (dyn help <command>)\n  version  show version\n\n"
       "Build options:\n  --output <path>  --debug  --release  --debug-info\n"
@@ -96,7 +103,7 @@ void dyn_cli_help(const char *command) {
    starts with #!: the script form of run. */
 static bool dyn_cli_script(const char *word) {
   static const char *commands[] = {"check", "fix", "vet", "build", "run", "test", "bench", "fuzz", "fmt",
-                                   "docs", "guide", "query", "lsp", "cache", "help", "version", "get"};
+                                   "docs", "guide", "query", "lsp", "cache", "help", "version", "get", "init"};
   for (size_t i = 0; i < sizeof(commands) / sizeof(*commands); ++i)
     if (!strcmp(word, commands[i])) return false;
   if (word[0] == '-') return false;
