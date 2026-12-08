@@ -1921,7 +1921,7 @@ static const char *const guide_page_4[] = {
     "stale pointers safe.\n",
     "\n",
     "To find stale pointers, run `dyn vet`, which reports a view used after a\n",
-    "rewind, reset or release it can see, and build with `--check-lifetimes`,\n",
+    "rewind, reset or release it can see, and build with `--check-memory`,\n",
     "which makes rewound pages and released blocks fault. See\n",
     "[debugging](debugging.md#stale-arena-memory).\n",
     "\n",

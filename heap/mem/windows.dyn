@@ -31,7 +31,7 @@ fn mapping_sparse(bytes: []u8) {
   _ = bytes
 }
 
-extern fn rt_lifetime_checks "dyn_lifetime_checks_enabled"() bool
+extern fn rt_memory_checks "dyn_memory_checks_enabled"() bool
 
 // Inaccessible: the whole pages inside bytes[from..to] are decommitted, so
 // any access faults. Accessible again: the pages touching it are committed
@@ -60,6 +60,13 @@ fn mapping_thread_id() u64 {
   return 0
 }
 
-fn mapping_check_lifetimes() bool {
-  return rt_lifetime_checks()
+fn mapping_check_memory() bool {
+  return rt_memory_checks()
+}
+
+extern fn rt_set_memory_hooks "dyn_set_memory_hooks"(describe: fn(u64, *u8, u64) u64, report: fn(*u8, u64) u64)
+
+// Hands the runtime the --check-memory fault and exit hooks.
+fn mapping_install_hooks(describe: fn(u64, *u8, u64) u64, report: fn(*u8, u64) u64) {
+  rt_set_memory_hooks(describe, report)
 }

@@ -147,8 +147,8 @@ def main():
         proj = Path(td)
         (proj / "fuzz_test.dyn").write_text(FUZZ_SOURCE)
         run(str(DYN), "fuzz", str(proj), "--iterations", ITERATIONS, "--no-cache")
-        run(str(DYN), "fuzz", str(proj), "--release", "--check-lifetimes", "--iterations", ITERATIONS, "--no-cache")
-    print(f"PASS crypto/TLS fuzz ({ITERATIONS} iterations per target, debug + release --check-lifetimes)")
+        run(str(DYN), "fuzz", str(proj), "--release", "--check-memory", "--iterations", ITERATIONS, "--no-cache")
+    print(f"PASS crypto/TLS fuzz ({ITERATIONS} iterations per target, debug + release --check-memory)")
 
 
 if __name__ == "__main__":

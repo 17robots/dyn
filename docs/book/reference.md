@@ -13,6 +13,12 @@ verified by `tests/book.py`.
 - **Dynamic race-detector sync across thread backends:** Added `dyn_race_sync()` happens-before edges to `std/thread/posix`, `std/thread/macos`, and `std/thread/windows` spawn and join paths so `--race` no longer reports false positives on thread-spawn handoffs.
 - **Crypto & TLS 1.3 fuzz coverage:** Added `tests/crypto-tls-fuzz.py` exercising DER, X.509, RSA, PEM, P-256, Ed25519, AEAD, and TLS 1.3 client/server handshakes under `dyn fuzz` (debug and `--release --check-lifetimes`).
 
+### Unreleased changes on main
+
+- **Lifetime pass removed:** The compiler no longer tracks arena marks, rewinds or borrows across statements.
+- **Reflection memory facts:** `TypeInfo` gains `has_pointers` and `nocopy`, both usable in `#assert`.
+- **`--check-memory` replaces `--check-lifetimes`:** Debug builds with `--check-memory` never reuse rewound or released arena memory, protect and poison it, name the arena in the fault message, check thread affinity, and warn at exit about arenas that were never released.
+
 ## Language lexicon
 
 - **Keywords (31):** `align`, `break`, `case`, `catch`, `const`, `continue`, `defer`, `distinct`, `else`, `enum`, `errdefer`, `export`, `extern`, `fail`, `false`, `fn`, `for`, `if`, `in`, `nil`, `nocopy`, `packed`, `pub`, `return`, `struct`, `thread_local`, `true`, `try`, `type`, `union`, `use`
@@ -46,7 +52,7 @@ See the [language reference](../guide/language.md) for exact rules.
 | `dyn help` | show help (dyn help <command>) |
 | `dyn version` | show version |
 
-**Build and global flags (41):** `--all-targets`, `--backend`, `--board`, `--check`, `--check-lifetimes`, `--check-overflow`, `--cpu`, `--debug`, `--debug-info`, `--diagnostics`, `--diff`, `--dry-run`, `--emit-asm`, `--emit-ir`, `--emit-object`, `--filter`, `--iterations`, `--jobs`, `--json`, `--link`, `--linker-script`, `--max-work`, `--no-cache`, `--no-float`, `--no-link`, `--opt-level`, `--opt-remarks`, `--output`, `--profile-generate`, `--profile-use`, `--quiet`, `--race`, `--release`, `--runtime`, `--sample-profile`, `--search`, `--shared`, `--target`, `--targets`, `--timings`, `--verbose`
+**Build and global flags (41):** `--all-targets`, `--backend`, `--board`, `--check`, `--check-memory`, `--check-overflow`, `--cpu`, `--debug`, `--debug-info`, `--diagnostics`, `--diff`, `--dry-run`, `--emit-asm`, `--emit-ir`, `--emit-object`, `--filter`, `--iterations`, `--jobs`, `--json`, `--link`, `--linker-script`, `--max-work`, `--no-cache`, `--no-float`, `--no-link`, `--opt-level`, `--opt-remarks`, `--output`, `--profile-generate`, `--profile-use`, `--quiet`, `--race`, `--release`, `--runtime`, `--sample-profile`, `--search`, `--shared`, `--target`, `--targets`, `--timings`, `--verbose`
 
 ## Targets and boards
 
@@ -57,7 +63,7 @@ See [target support scope](../internals/release.md#support-scope) and [bare meta
 
 ## Standard library layers
 
-The SDK ships **170 modules** (3,679 public declarations in the [std index](../guide/std-index.md)), split into three layers:
+The SDK ships **170 modules** (3,680 public declarations in the [std index](../guide/std-index.md)), split into three layers:
 
 | Layer | Contract | Modules |
 | --- | --- | ---: |

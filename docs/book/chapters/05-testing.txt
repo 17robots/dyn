@@ -46,7 +46,7 @@ The same discovery pattern powers benchmarking and fuzzing:
 
 Add runtime bug detectors to `dyn build`, `dyn run`, or `dyn test` whenever you want extra checking:
 - `--check-overflow`: panic immediately on integer arithmetic overflow.
-- `--check-lifetimes`: poison rewound arena pages and catch stale arena pointers on access.
+- `--check-memory`: poison rewound arena pages and catch stale arena pointers on access.
 - `--race`: instrument shared memory accesses for dynamic data-race detection.
 
 # Formatting, LSP and docs

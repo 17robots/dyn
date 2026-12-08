@@ -50,6 +50,10 @@ fn fault_report(information: rawptr) {
     write_string("memory fault: stack overflow\n")
   } else {
     write_string("memory fault: invalid address\n")
+    // An access violation's record holds the address at ExceptionInformation[1].
+    if #cast(*const u32, record).* == 0xC0000005 {
+      memory_describe(#cast(*const u64, #cast(usize, record) + 40).*)
+    }
   }
   context := #cast(*const usize, #cast(usize, information) + #sizeof(usize)).*
   trace_fault(fault_pc(context), fault_fp(context))

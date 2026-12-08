@@ -32,20 +32,21 @@ def run(*command, check=True):
 def fp_instructions(obj, target):
     found = []
     # Dyn's RISC-V objects carry no attributes section: name the extensions,
-    # or objdump prints F/D instructions as <unknown>.
-    extensions = ['--mattr=+m,+a,+f,+d,+c'] if target.startswith('riscv') else []
+    # or objdump prints F/D/V instructions as <unknown>. With them named, what
+    # is still <unknown> on RISC-V is data, such as a case jump table.
+    extensions = ['--mattr=+m,+a,+f,+d,+c,+v'] if target.startswith('riscv') else []
     for line in run('llvm-objdump', '-d', '--no-show-raw-insn', *extensions, obj).stdout.splitlines():
         m = re.match(r'^\s*[0-9a-f]+:\s+(\S+)\s*(.*)$', line)
         if not m:
             continue
         mnemonic, operands = m.group(1), m.group(2).split('<')[0]
         if mnemonic == '<unknown>':
-            bad = True
+            bad = not target.startswith('riscv')
         elif target.startswith('x86'):
             bad = mnemonic.startswith('f') or re.search(r'%[xyz]mm|%st\b|%mm', operands)
         elif target.startswith('riscv'):
-            bad = (mnemonic.startswith('f') and not mnemonic.startswith('fence')) or \
-                re.search(r'\b(f[0-9]+|ft[0-9]+|fs[0-9]+|fa[0-9]+|frm|fflags|fcsr)\b', operands)
+            bad = (mnemonic.startswith('f') and not mnemonic.startswith('fence')) or mnemonic.startswith('vset') or \
+                re.search(r'\b(f[0-9]+|ft[0-9]+|fs[0-9]+|fa[0-9]+|frm|fflags|fcsr|v[0-9]+)\b', operands)
         else:
             bad = mnemonic.startswith('f') or mnemonic in ('scvtf', 'ucvtf') or \
                 re.search(r'\b[vqdshb]([0-9]|[12][0-9]|3[01])\b', operands)

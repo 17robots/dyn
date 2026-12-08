@@ -229,7 +229,7 @@ static uint64_t optimization_key(uint64_t hash, const DynOptions *options) {
   hash = hash_bytes(hash, cpu, strlen(cpu) + 1);
   hash = hash_bytes(hash, features, strlen(features) + 1);
   hash = hash_bytes(hash, &o->check_overflow, sizeof(o->check_overflow));
-  hash = hash_bytes(hash, &o->check_lifetimes, sizeof(o->check_lifetimes));
+  hash = hash_bytes(hash, &o->check_memory, sizeof(o->check_memory));
   hash = hash_bytes(hash, &o->race, sizeof(o->race));
   hash = hash_bytes(hash, &o->no_float, sizeof(o->no_float));
   /* The board decides placement, stack checks and the link layout. */

@@ -28,9 +28,9 @@ __attribute__((noreturn)) void dyn_panic(const char *message, size_t count) {
   __builtin_trap();
 }
 
-static unsigned long long dyn_lifetime_checks_flag = 0;
-void dyn_set_lifetime_checks(unsigned long long enabled) { dyn_lifetime_checks_flag = enabled; }
-unsigned char dyn_lifetime_checks_enabled(void) { return dyn_lifetime_checks_flag != 0; }
+static unsigned long long dyn_memory_checks_flag = 0;
+void dyn_set_memory_checks(unsigned long long enabled) { dyn_memory_checks_flag = enabled; }
+unsigned char dyn_memory_checks_enabled(void) { return dyn_memory_checks_flag != 0; }
 void dyn_race_sync(void) {}
 void dyn_race_read(unsigned long long address, unsigned long long size) { (void)address; (void)size; }
 void dyn_race_write(unsigned long long address, unsigned long long size) { (void)address; (void)size; }
@@ -57,3 +57,5 @@ u128 __multi3(u128 left, u128 right) {
     a.words.high * b.words.low + a.words.low * b.words.high;
   return out.value;
 }
+void dyn_set_memory_hooks(void *describe, void *report) { (void)describe; (void)report; }
+void dyn_memory_exit(void) {}

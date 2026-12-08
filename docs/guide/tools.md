@@ -239,7 +239,7 @@ It also checks failure handling by shape:
   `fs.close(&copy)`. Whatever it releases is released twice.
 - A pointer or slice from an arena used after the arena took that memory
   back: after `mem.arena_rewind` to an earlier mark, `arena_reset` or
-  `arena_release`, in the same block. `--check-lifetimes` finds the rest at
+  `arena_release`, in the same block. `--check-memory` finds the rest at
   run time; see [debugging](debugging.md#stale-arena-memory).
 
 Editors flag unused parameters except those named with a leading `_`, such as

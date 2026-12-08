@@ -70,8 +70,8 @@ typedef struct {
   /* Debug builds with --check-overflow: + - * << and negation in the
      program's own modules panic on overflow instead of wrapping. */
   bool check_overflow;
-  /* --check-lifetimes: enables hardened arena diagnostics (PROT_NONE, poison, thread affinity). */
-  bool check_lifetimes;
+  /* --check-memory: enables hardened arena diagnostics (PROT_NONE, poison, thread affinity). */
+  bool check_memory;
   /* --race: instruments shared memory reads/writes for dynamic data-race detection. */
   bool race;
   /* --no-float: the program and the library code it reaches use no float

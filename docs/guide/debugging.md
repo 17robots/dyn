@@ -121,7 +121,7 @@ function is known by name: a call takes back memory when its function adds to it
 `generation` field, or passes the parameter to a function that does, so an arena of your own that
 keeps a generation gets the same check.
 
-`--check-lifetimes` (debug or release) makes stale use fault at run time on Linux, macOS and
+`--check-memory` (debug or release) makes stale use fault at run time on Linux, macOS and
 Windows. Every arena on OS pages then:
 
 - fills what a rewind or reset takes back with `0xDD`, and makes its whole pages inaccessible

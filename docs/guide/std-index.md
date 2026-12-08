@@ -2153,6 +2153,7 @@ needs an operating system.
 - `struct Source { context: rawptr, take: fn(rawptr, usize) []u8, give: fn(rawptr, []u8), // Preferred size of each block; zero picks the default for the source. block_size: usize, // Cap on backing bytes across all blocks, headers included; zero means none. limit: usize, }`: Where an arena's blocks come from.
 - `const ArenaHeader: usize = 160`: Bytes the arena header takes at the start of each block, and of every arena_from_buffer buffer.
 - `const ArenaBufferOverhead: usize = ArenaHeader + 15`: Maximum bytes consumed by the header and aligning arbitrary caller storage.
+- `fn arena_label(arena: *Arena, label: []const u8)`: Names an arena for --check-memory reports: a fault in its memory and the list of arenas never released say "arena 'request'".
 - `fn arena_enable_protect(arena: *Arena)`: Makes rewound and reset whole OS pages of this arena inaccessible, and keeps its released OS blocks reserved with no access, as ...
 - `fn arena_enable_thread_check(arena: *Arena)`: Enables thread-affinity checks on this arena, binding it to the calling thread.
 - `fn arena_transfer(arena: *Arena)`: Transfers thread-affinity ownership of arena to the calling thread.
