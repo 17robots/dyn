@@ -1110,7 +1110,7 @@ DynType dyn_ast_enum_instance(DynAstProgram *a, uint32_t template_id, const DynT
     return DYN_TYPE_ERROR;
   }
   DynAstEnum model = a->enums[template_id];
-  DynAstEnum en = {.span = model.span, .tag_type = model.tag_type, .alignment = 1,
+  DynAstEnum en = {.span = model.span, .tag_type = model.tag_type, .alignment = 1, .nocopy = model.nocopy,
                    .is_public = model.is_public, .module_owner = model.module_owner,
                    .template_of = template_id + 1, .type_param_count = count};
   for (uint32_t i = 0; i < count; ++i) {

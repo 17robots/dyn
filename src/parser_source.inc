@@ -48,6 +48,11 @@ static bool src_packed(Parser *p) {
 static bool src_nocopy(Parser *p) {
   return is(p, "nocopy") && (src_next_is(p, "struct") || src_next_is(p, "union") || src_next_is(p, "packed"));
 }
+/* nocopy on an enum or a distinct type: `nocopy enum E {}`, `nocopy distinct type Fd = i32`. */
+static bool src_nocopy_enum(Parser *p) { return is(p, "nocopy") && src_next_is(p, "enum"); }
+static bool src_nocopy_alias(Parser *p) {
+  return is(p, "nocopy") && (src_next_is(p, "distinct") || src_next_is(p, "type"));
+}
 static bool src_align_start(Parser *p) {
   return is(p, "align") && src_next_is(p, "(");
 }
@@ -112,9 +117,13 @@ static uint32_t src_const(Parser *p) {
 }
 static uint32_t src_alias(Parser *p) {
   uint32_t start = p->token.start, first = NONE, last = NONE;
-  bool distinct = take(p, "distinct"); expect(p, "type"); append(p, &first, &last, name(p));
+  bool nocopy = take(p, "nocopy");
+  bool distinct = take(p, "distinct");
+  if (nocopy && !distinct) fail(p, start, "nocopy needs a distinct type: write `nocopy distinct type Name = T`");
+  expect(p, "type"); append(p, &first, &last, name(p));
   expect(p, "="); append(p, &first, &last, type(p));
-  return mark(p, src_node(p, SRC_ALIAS, start, src_end(p, last, start), first), distinct ? EXP_DISTINCT : 0);
+  return mark(p, src_node(p, SRC_ALIAS, start, src_end(p, last, start), first),
+              (distinct ? EXP_DISTINCT : 0) | (nocopy ? EXP_NOCOPY : 0));
 }
 static uint32_t src_block(Parser *p);
 static uint32_t src_statement(Parser *p);
@@ -686,6 +695,7 @@ static uint32_t src_struct(Parser *p) {
 }
 static uint32_t src_enum(Parser *p) {
   uint32_t start = p->token.start, first = NONE, last = NONE;
+  bool nocopy = take(p, "nocopy");
   expect(p, "enum");
   if (take(p, "(")) {
     if (!primitive(p) && p->token.kind != NAME) fail(p, p->token.start, "invalid enum tag type");
@@ -714,12 +724,13 @@ static uint32_t src_enum(Parser *p) {
     if (!take(p, ",")) break;
   }
   uint32_t end = p->token.end; expect(p, "}");
-  return src_node(p, SRC_ENUM, start, end, first);
+  return mark(p, src_node(p, SRC_ENUM, start, end, first), nocopy ? EXP_NOCOPY : 0);
 }
 static bool src_export(Parser *p) { return is(p, "export"); }
 static bool src_declaration_keyword(Parser *p) {
   return is(p, "fn") || is(p, "pub") || is(p, "const") || is(p, "extern") || src_export(p) ||
-      is(p, "struct") || src_packed(p) || src_nocopy(p) || src_align_start(p) || is(p, "enum") || is(p, "type") ||
+      is(p, "struct") || src_packed(p) || src_nocopy(p) || src_nocopy_enum(p) || src_nocopy_alias(p) ||
+      src_align_start(p) || is(p, "enum") || is(p, "type") ||
       src_distinct(p) || is(p, "use");
 }
 static uint32_t src_use(Parser *p) {
@@ -778,9 +789,9 @@ static uint32_t src_declaration(Parser *p) {
       child = src_node(p, SRC_EXTERN_VARIABLE, begin, src_end(p, last, begin), first);
     }
   } else if (is(p, "struct") || src_packed(p) || src_nocopy(p)) { align_allowed = true; child = src_struct(p); }
-  else if (is(p, "enum")) child = src_enum(p);
+  else if (is(p, "enum") || src_nocopy_enum(p)) child = src_enum(p);
   else if (is(p, "const")) { align_allowed = true; child = src_const(p); }
-  else if (is(p, "type") || src_distinct(p)) child = src_alias(p);
+  else if (is(p, "type") || src_distinct(p) || src_nocopy_alias(p)) child = src_alias(p);
   else if (!public && is(p, "use")) child = src_use(p);
   else if (!public && is(p, "#assert")) child = src_assert(p);
   else if (!public && (is(p, "import") || is(p, "package")) &&
